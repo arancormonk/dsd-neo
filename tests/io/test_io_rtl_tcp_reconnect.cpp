@@ -1004,6 +1004,119 @@ test_initial_open_succeeds_and_cancelled_initial_open_stops(void) {
     input_ring_destroy(&ring);
 }
 
+/* A loopback port nothing listens on: bound, then closed, so a connect to it is refused. */
+int
+refused_port(void) {
+    const dsd_socket_t s = dsd_socket_create(AF_INET, SOCK_STREAM, 0);
+    assert(s != DSD_INVALID_SOCKET);
+    struct sockaddr_in addr;
+    assert(dsd_socket_resolve("127.0.0.1", 0, &addr) == 0);
+    assert(dsd_socket_bind(s, reinterpret_cast<const struct sockaddr*>(&addr), (int)sizeof addr) == 0);
+    struct sockaddr_in bound;
+    socklen_t len = sizeof bound;
+    assert(getsockname(s, reinterpret_cast<struct sockaddr*>(&bound), &len) == 0);
+    dsd_socket_close(s);
+    return (int)ntohs(bound.sin_port);
+}
+
+dsd_input_failure_record
+latch(void) {
+    dsd_input_failure_record record{};
+    dsd_input_failure_get_record(&record);
+    return record;
+}
+
+/* Raise the exit flag once a reconnected connection was released to the reader, before it takes an open failure
+ * back (and before it acknowledges the release, which the controller waits for). */
+std::atomic<int> g_released_exits{0};
+
+void
+exit_on_release(void* ctx) {
+    (void)ctx;
+    g_released_exits.fetch_add(1);
+    dsd_exitflag_store(1);
+}
+
+/* open_failure_latch (issue #1027): a failed open reports its failure as an open's, which only a connection that
+ * opened takes back: its header read and published (the session's first), or handed over and released to the reader
+ * (a reconnect), never the TCP connect alone. A server that sends no header leaves an earlier failure as it was, a
+ * cancelled open neither reports nor clears (a stop after the release included), and a failure that is not an open's
+ * stays through a reconnect. */
+void
+test_open_failure_latch(void) {
+    const auto ring_owner = std::make_unique<input_ring_state>();
+    input_ring_state& ring = *ring_owner;
+    assert(input_ring_init(&ring, 4096U) == 0);
+    dsd_input_failure_clear();
+    dsd_exitflag_store(0);
+
+    /* Refused: an open failure. */
+    assert(rtl_device_create_tcp("127.0.0.1", refused_port(), &ring, 0) == nullptr);
+    dsd_input_failure_record refused = latch();
+    assert(refused.kind == DSD_INPUT_FAILURE_REFUSED && refused.open_failure == 1);
+
+    /* Connected, but no rtl_tcp header: nothing opened, so the refusal stays, unwritten. */
+    conn_script bad;
+    bad.magic_ok = 0;
+    server_reset(bad);
+    assert(rtl_device_create_tcp("127.0.0.1", g_srv.port, &ring, 0) == nullptr);
+    dsd_input_failure_record now = latch();
+    assert(now.kind == DSD_INPUT_FAILURE_REFUSED && now.generation == refused.generation);
+
+    /* Cancelled while it waits for the header: neither a report nor a clear. */
+    conn_script silent;
+    silent.send_header = 0;
+    silent.stream = 0;
+    server_reset(silent);
+    dsd_thread_t quitter{};
+    start_thread(&quitter, exit_when_served, nullptr);
+    assert(rtl_device_create_tcp("127.0.0.1", g_srv.port, &ring, 0) == nullptr);
+    dsd_thread_join(quitter);
+    dsd_exitflag_store(0);
+    now = latch();
+    assert(now.kind == DSD_INPUT_FAILURE_REFUSED && now.generation == refused.generation);
+    input_ring_destroy(&ring);
+
+    /* An open that succeeds takes the refusal back. */
+    server_reset(default_script());
+    const auto r_owner = std::make_unique<dev_rig>();
+    dev_rig& r = *r_owner;
+    rig_open(r, 0, 0);
+    now = latch();
+    assert(now.kind == DSD_INPUT_FAILURE_NONE && now.generation == refused.generation + 1U);
+    rig_start(r);
+
+    /* A reconnect released to the reader takes an open failure back. */
+    dsd_input_failure_report_open(DSD_INPUT_FAILURE_TIMEOUT, 110);
+    const int released = r.released.load();
+    lose_connection(r);
+    assert(wait_until([&] { return r.released.load() > released && latch().kind == DSD_INPUT_FAILURE_NONE; }, kWaitMs));
+
+    /* A failure that is not an open's stays through one. */
+    dsd_input_failure_report(DSD_INPUT_FAILURE_DEVICE, -19);
+    const dsd_input_failure_record held = latch();
+    const int released_again = r.released.load();
+    lose_connection(r);
+    assert(wait_until([&] { return r.released.load() > released_again; }, kWaitMs));
+    now = latch();
+    assert(now.kind == DSD_INPUT_FAILURE_DEVICE && now.native_code == -19 && now.generation == held.generation);
+    rtl_device_test_tcp_set_released_hook(exit_on_release, nullptr);
+
+    /* A stop that lands after the release: the open failure reported before it stays, unwritten. */
+    dsd_input_failure_clear();
+    dsd_input_failure_report_open(DSD_INPUT_FAILURE_TIMEOUT, 110);
+    const dsd_input_failure_record before_release = latch();
+    lose_connection(r);
+    assert(wait_until([] { return g_released_exits.load() > 0; }, kWaitMs));
+    rig_close(r);
+    rtl_device_test_tcp_set_released_hook(nullptr, nullptr);
+    now = latch();
+    assert(now.kind == DSD_INPUT_FAILURE_TIMEOUT && now.native_code == 110 && now.open_failure == 1);
+    assert(now.generation == before_release.generation);
+    dsd_exitflag_store(0);
+    dsd_input_failure_clear();
+}
+
 /* stop_before_successful_connect: the server is gone and the reader keeps reconnecting (refused, backing off longer
  * each time); a stop joins it within a slice or two, wherever it was. */
 void
@@ -3232,6 +3345,7 @@ const named_test kTests[] = {
     {"concurrent_hook_replacement", test_concurrent_hook_replacement},
     {"header_has_no_gain_table", test_header_has_no_gain_table},
     {"header_fragmented_across_timeouts", test_header_fragmented_across_timeouts},
+    {"open_failure_latch", test_open_failure_latch},
     {
         "initial_open_succeeds_and_cancelled_initial_open_stops",
         test_initial_open_succeeds_and_cancelled_initial_open_stops,

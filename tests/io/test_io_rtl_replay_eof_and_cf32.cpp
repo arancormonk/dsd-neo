@@ -2222,6 +2222,86 @@ test_replay_read_error_ends_stream(void) {
     return rc;
 }
 
+/* Issue #1027: a restart queued while a replay that could not be read is still draining stops that replay, and the
+ * replay the restart opens again (an open that succeeds) leaves the read failure and its code latched: it is not an
+ * open's, so the run still ends with exit status 1. */
+static int
+test_replay_read_error_survives_a_restart(void) {
+    int rc = 0;
+    char metadata_path[DSD_TEST_PATH_MAX];
+    rc |= make_replay_fixture(metadata_path, sizeof(metadata_path), DSD_IQ_FORMAT_CU8, "post_mute_pre_widen", 1,
+                              8U * kReplayChunkBytes);
+    if (rc != 0) {
+        return 1;
+    }
+    dsd_input_failure_clear();
+    clear_end_notices();
+    /* The first read fails, so the failure is reported before the input ring fills with nobody reading it. */
+    rtl_device_test_replay_inject_read_error(0, DSD_IQ_ERR_IO);
+    std::unique_ptr<dsd_opts> opts;
+    RtlSdrContext* ctx = NULL;
+    if (start_replay_stream(metadata_path, &opts, &ctx) != 0) {
+        rtl_device_test_replay_inject_read_error(-1, 0);
+        stop_and_destroy_stream(ctx);
+        return 1;
+    }
+    const uint64_t deadline_ms = dsd_realtime_mono_ms() + 5000U;
+    dsd_input_failure failure;
+    do {
+        dsd_input_failure_get(&failure);
+        if (failure.kind == DSD_INPUT_FAILURE_FILE) {
+            break;
+        }
+        dsd_sleep_ms(1U);
+    } while (dsd_realtime_mono_ms() < deadline_ms);
+    rc |= expect_int_eq("restart over a read error: the read error is reported", failure.kind, DSD_INPUT_FAILURE_FILE);
+    /* The restart: the failed replay stops before it drained, and the replay opens again. */
+    stop_and_destroy_stream(ctx);
+    rtl_device_test_replay_inject_read_error(-1, 0);
+    ctx = NULL;
+    if (start_replay_stream(metadata_path, &opts, &ctx) != 0) {
+        stop_and_destroy_stream(ctx);
+        return 1;
+    }
+    dsd_input_failure_record record;
+    dsd_input_failure_get_record(&record);
+    rc |= expect_int_eq("restart over a read error: the read error stays", record.kind, DSD_INPUT_FAILURE_FILE);
+    rc |= expect_int_eq("restart over a read error: its code stays", record.native_code, DSD_IQ_ERR_IO);
+    rc |= expect_int_eq("restart over a read error: not an open's failure", record.open_failure, 0);
+    stop_and_destroy_stream(ctx);
+    dsd_exitflag_store(0);
+    dsd_input_failure_clear();
+    return rc;
+}
+
+/* Issue #1027: a replay that opens takes back a failure an earlier open reported (a device a switch could not open),
+ * as every other input's open does. */
+static int
+test_replay_open_takes_back_an_open_failure(void) {
+    int rc = 0;
+    char metadata_path[DSD_TEST_PATH_MAX];
+    rc |= make_replay_fixture(metadata_path, sizeof(metadata_path), DSD_IQ_FORMAT_CU8, "post_mute_pre_widen", 1,
+                              2U * kReplayChunkBytes);
+    if (rc != 0) {
+        return 1;
+    }
+    dsd_input_failure_clear();
+    dsd_input_failure_report_open(DSD_INPUT_FAILURE_DEVICE, -5);
+    std::unique_ptr<dsd_opts> opts;
+    RtlSdrContext* ctx = NULL;
+    if (start_replay_stream(metadata_path, &opts, &ctx) != 0) {
+        stop_and_destroy_stream(ctx);
+        return 1;
+    }
+    dsd_input_failure failure;
+    dsd_input_failure_get(&failure);
+    rc |= expect_int_eq("a replay that opens takes an open failure back", failure.kind, DSD_INPUT_FAILURE_NONE);
+    stop_and_destroy_stream(ctx);
+    dsd_exitflag_store(0);
+    dsd_input_failure_clear();
+    return rc;
+}
+
 namespace {
 struct ReplayStart {
     RtlSdrContext* ctx = nullptr;
@@ -4322,6 +4402,8 @@ main(void) {
     rc |= test_replay_reports_the_recorded_tuner_gain();
     rc |= test_replay_read_survives_clear_at_eof();
     rc |= test_replay_read_error_ends_stream();
+    rc |= test_replay_read_error_survives_a_restart();
+    rc |= test_replay_open_takes_back_an_open_failure();
     rc |= test_replay_reader_start_failure_unwinds();
     rc |= test_replay_eof_wait_does_not_spin();
     rc |= test_replay_blocks_follow_capture_chunks(0);

@@ -203,7 +203,9 @@ iq_net_same_endpoint(const struct sockaddr_in* a, const struct sockaddr_in* b) {
 static int
 iq_net_publish(dsd_iq_net_reader* r, dsd_socket_t sock) {
     (void)dsd_mutex_lock(&r->sock_lock);
-    if (atomic_load(&r->stop)) {
+    /* The last check of the cancellation token, an exit included (issue #1027): a socket is never published after
+       either. */
+    if (iq_net_cancelled(r)) {
         (void)dsd_mutex_unlock(&r->sock_lock);
         return -1;
     }
@@ -232,6 +234,7 @@ iq_net_close_socket(dsd_iq_net_reader* r) {
 typedef struct {
     int kind;
     int code;
+    int cancelled; /* a stop or exit ended the open, which is no failure of the input (issue #1027) */
 } iq_net_failure;
 
 static void
@@ -241,6 +244,7 @@ iq_net_open_error_fill(const dsd_iq_net_reader* r, const iq_net_failure* f, dsd_
     }
     err->failure_kind = f->kind;
     err->native_code = f->code;
+    err->cancelled = f->cancelled;
     const char* what = r->spec.kind == DSD_IQ_NET_KIND_TCP ? "cannot connect to" : "cannot receive on";
     switch (f->kind) {
         case DSD_INPUT_FAILURE_RESOLVE:
@@ -372,10 +376,12 @@ static dsd_socket_t
 iq_net_tcp_connect(dsd_iq_net_reader* r, iq_net_failure* f) {
     iq_net_count(&r->counters.connect_attempts, 1U);
     struct sockaddr_in addr;
-    if (iq_net_resolve(r, &addr) != IQ_NET_RESOLVED) {
+    const int resolved = iq_net_resolve(r, &addr);
+    if (resolved != IQ_NET_RESOLVED) {
         /* The resolver reports through its own code (h_errno, getaddrinfo's result), which this call does not see. */
         f->kind = DSD_INPUT_FAILURE_RESOLVE;
         f->code = 0;
+        f->cancelled = resolved == IQ_NET_RESOLVE_CANCELLED;
         return DSD_INVALID_SOCKET;
     }
     dsd_socket_t sock = dsd_socket_create(AF_INET, SOCK_STREAM, 0);
@@ -395,6 +401,7 @@ iq_net_tcp_connect(dsd_iq_net_reader* r, iq_net_failure* f) {
         (void)dsd_socket_close(sock);
         f->kind = (int)dsd_input_failure_classify_socket(code);
         f->code = code;
+        f->cancelled = iq_net_cancelled(r);
         return DSD_INVALID_SOCKET;
     }
     return sock;
@@ -403,10 +410,12 @@ iq_net_tcp_connect(dsd_iq_net_reader* r, iq_net_failure* f) {
 static dsd_socket_t
 iq_net_udp_bind(dsd_iq_net_reader* r, iq_net_failure* f) {
     struct sockaddr_in addr;
-    if (iq_net_resolve(r, &addr) != IQ_NET_RESOLVED) {
+    const int resolved = iq_net_resolve(r, &addr);
+    if (resolved != IQ_NET_RESOLVED) {
         /* The resolver reports through its own code (h_errno, getaddrinfo's result), which this call does not see. */
         f->kind = DSD_INPUT_FAILURE_RESOLVE;
         f->code = 0;
+        f->cancelled = resolved == IQ_NET_RESOLVE_CANCELLED;
         return DSD_INVALID_SOCKET;
     }
     dsd_socket_t sock = dsd_socket_create(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
@@ -483,13 +492,15 @@ dsd_iq_net_reader_open(dsd_iq_net_reader* reader, dsd_iq_net_open_error* err) {
         atomic_store(&g_published_reconnecting, 0);
     }
     iq_net_set_state(reader, DSD_IQ_NET_STATE_CONNECTING);
-    iq_net_failure f = {DSD_INPUT_FAILURE_NONE, 0};
+    iq_net_failure f = {DSD_INPUT_FAILURE_NONE, 0, 0};
     const dsd_socket_t sock =
         reader->spec.kind == DSD_IQ_NET_KIND_TCP ? iq_net_tcp_connect(reader, &f) : iq_net_udp_bind(reader, &f);
     if (sock != DSD_INVALID_SOCKET && iq_net_publish(reader, sock) != 0) {
+        /* Refused only once a stop or exit latched: a cancelled open. */
         (void)dsd_socket_close(sock);
         f.kind = DSD_INPUT_FAILURE_NETWORK;
         f.code = 0;
+        f.cancelled = 1;
     } else if (sock != DSD_INVALID_SOCKET) {
         iq_net_set_state(reader, DSD_IQ_NET_STATE_WAITING);
         atomic_store(&reader->runnable, 1);
@@ -809,7 +820,7 @@ iq_net_tcp_reconnect(dsd_iq_net_reader* r, unsigned* attempt) {
             }
         }
         (*attempt)++;
-        iq_net_failure f = {DSD_INPUT_FAILURE_NONE, 0};
+        iq_net_failure f = {DSD_INPUT_FAILURE_NONE, 0, 0};
         const dsd_socket_t sock = iq_net_tcp_connect(r, &f);
         if (sock == DSD_INVALID_SOCKET) {
             continue;

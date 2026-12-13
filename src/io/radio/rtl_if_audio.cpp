@@ -611,7 +611,7 @@ if_audio_make_converter(rtl_if_audio* a, const rtl_if_audio_config* cfg) {
     if (!a->conv) {
         LOG_ERROR("IF audio: an IF of %u Hz at 48 kHz cannot be converted: %s.\n", (unsigned)params.if_hz,
                   dsd_real_if_status_text(status));
-        dsd_input_failure_report(DSD_INPUT_FAILURE_CONFIGURATION, 0);
+        dsd_input_failure_report_open(DSD_INPUT_FAILURE_CONFIGURATION, 0);
         return false;
     }
     return true;
@@ -626,7 +626,7 @@ if_audio_launch(rtl_if_audio* a) {
     if (a->ops.init != nullptr && a->ops.init() != 0) {
         LOG_ERROR("IF audio: the audio backend did not start: %s.\n",
                   a->ops.get_error != nullptr && a->ops.get_error() != nullptr ? a->ops.get_error() : "unknown error");
-        dsd_input_failure_report(DSD_INPUT_FAILURE_DEVICE, 0);
+        dsd_input_failure_report_open(DSD_INPUT_FAILURE_DEVICE, 0);
         return false;
     }
     if_audio_publish(a->spec_key, RTL_IF_AUDIO_STATE_OPENING, 0);
@@ -654,7 +654,7 @@ if_audio_launch(rtl_if_audio* a) {
     if (cancelled) {
         LOG_INFO("IF audio: stopped before the input started.\n");
     } else {
-        dsd_input_failure_report(DSD_INPUT_FAILURE_DEVICE, 0);
+        dsd_input_failure_report_open(DSD_INPUT_FAILURE_DEVICE, 0);
     }
     return false;
 }
@@ -692,6 +692,9 @@ rtl_if_audio_create(const rtl_if_audio_config* cfg, input_ring_state* ring) {
         if_audio_free(a);
         return nullptr;
     }
+    /* Opened: an earlier open's failure is not this session's, as an RTL-SDR's or Airspy's open takes it back
+       (issue #1027); a failure that is not an open's stays. */
+    dsd_input_failure_open_succeeded();
     LOG_INFO("IF audio: reading %s at 48 kHz, %d channel%s.\n",
              a->spec.device[0] ? a->spec.device : "the default input device", a->channels_open.load(),
              a->channels_open.load() == 1 ? "" : "s");

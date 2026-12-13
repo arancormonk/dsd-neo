@@ -12296,25 +12296,37 @@ static int g_config_rtl_airspy_stops_after_open;
    the capture opened (an Airspy then clears the latch), without opening the capture. One-shot. */
 static int g_config_rtl_next_fail_opens;
 
-/* Issue #578: the input failure a start latches for the session (dsd_input_failure_report()), as the io does: an Airspy
-   that does not open latches a device failure, which ends the session with a failure exit
-   (dsd_engine_run_with_lifecycle()), and one that opens clears the latch (airspy_source_open()). A width refused before
-   the device opens latches nothing, and the other inputs here latch nothing and clear nothing. @p opened says whether
-   the start opened its device. */
+/* Issue #578: the input failure a start latches for the session, as the io does (issue #1027). Every device or stream
+   that opens takes back a failure an earlier open reported (dsd_input_failure_open_succeeded(): an RTL-SDR's USB open,
+   rtl_tcp once its header is read, an Airspy's, a SoapySDR's, an I/Q stream's or replay's, an IF audio input's), and
+   never one that is not an open's. One that does not open reports an open failure where the io does: an Airspy, a USB
+   RTL-SDR or an IF audio input a device failure, which ends the session with a failure exit
+   (dsd_engine_run_with_lifecycle()), an rtl_tcp server or I/Q stream that refuses the connect a refusal; a SoapySDR
+   or replay create reports none. A width refused before the device opens latches nothing. @p opened says whether the
+   start opened its device. */
 static void
 config_rtl_start_latch(int opened) {
-    if (strncmp(g_config_rtl_create_dev, "airspy", 6) != 0) {
+    const char* dev = g_config_rtl_create_dev;
+    const int airspy = dsd_opts_audio_in_dev_is_airspy_spec(dev);
+    if (opened) {
+        dsd_input_failure_open_succeeded();
+        if (airspy && g_config_rtl_airspy_stops_after_open) {
+            /* The Airspy's monitor thread, after the open: not an open's failure. */
+            g_config_rtl_airspy_stops_after_open = 0;
+            dsd_input_failure_report(DSD_INPUT_FAILURE_DEVICE, -1);
+        }
         return;
     }
-    if (!opened) {
-        dsd_input_failure_report(DSD_INPUT_FAILURE_DEVICE, -5);
+    if (dsd_opts_audio_in_dev_is_soapy_spec(dev) || dsd_opts_audio_in_dev_is_iqreplay_spec(dev)) {
         return;
     }
-    dsd_input_failure_clear();
-    if (g_config_rtl_airspy_stops_after_open) {
-        g_config_rtl_airspy_stops_after_open = 0;
-        dsd_input_failure_report(DSD_INPUT_FAILURE_DEVICE, -1);
+    if (dsd_opts_audio_in_dev_is_rtltcp_spec(dev)
+        || (dsd_opts_audio_in_dev_is_fixed_stream_spec(dev)
+            && dsd_opts_audio_in_dev_fixed_stream_kind(dev) != DSD_FIXED_STREAM_IF_AUDIO)) {
+        dsd_input_failure_report_open(DSD_INPUT_FAILURE_REFUSED, 111);
+        return;
     }
+    dsd_input_failure_report_open(DSD_INPUT_FAILURE_DEVICE, -5);
 }
 
 /* Issue #701: a fake I/Q replay stream, for a run-time re-plan of its rate chain. While g_fake_replay.active, the re-plan
@@ -29107,13 +29119,14 @@ expect_input_failure(const char* label, int kind) {
  * Issue #578: a start that fails on the input that replaced the one that ran can latch a failure of that input for the
  * session: an Airspy that does not open latches a device failure, which turns the session's normal end into a failure
  * exit (dsd_engine_run_with_lifecycle()). A rollback that has the input that ran running again puts back the failure
- * the session had latched before the change, whatever that input is: a PCM input only put back, or an RTL-SDR or
- * SoapySDR input started again, whose start neither latches nor clears one. Input > Switch source and a config apply's
- * reopen both do, and so do a DSP bandwidth change and an Airspy setting, whose Airspy opens again; a failure latched
- * before the change (an rtl_tcp server that refused an earlier connect) stands as it was. A failure the restarted input
- * latches itself stands too: an Airspy whose device stops at once, which its monitor thread latches before the start
- * returns. A rollback whose restart fails as well leaves the session with no input, and the failure latched stands,
- * even one the restart latched that reads as the failure put back.
+ * the session had latched before the change, whatever that input is: a PCM input only put back, or an RTL-SDR, SoapySDR
+ * or Airspy input started again, whose open then takes back an open failure put back (issue #1027: it is stale once
+ * the input that ran opened again). Input > Switch source and a config apply's reopen both do, and so do a DSP
+ * bandwidth change and an Airspy setting, whose Airspy opens again; a failure latched before a switch from PCM (an
+ * rtl_tcp server that refused an earlier connect) stands as it was. A failure the restarted input latches itself
+ * stands too: an Airspy whose device stops at once, which its monitor thread latches before the start returns. A
+ * rollback whose restart fails as well leaves the session with no input, and the failure latched stands, even one the
+ * restart latched that reads as the failure put back.
  */
 static int
 test_rollback_puts_back_the_input_failure(void) {
@@ -29141,7 +29154,7 @@ test_rollback_puts_back_the_input_failure(void) {
     reset_config_rtl_wrap();
     g_config_rtl_open_ok = 1;
     g_config_rtl_fail_starts = 1;
-    dsd_input_failure_report(DSD_INPUT_FAILURE_REFUSED, 111);
+    dsd_input_failure_report_open(DSD_INPUT_FAILURE_REFUSED, 111);
     rc |= switch_input_from(&opts, &state, DSD_APP_CMD_AIRSPY_ENABLE_INPUT, "latch pcm to airspy, earlier drained");
     rc |= expect_input_failure("latch pcm to airspy, earlier: the earlier one", DSD_INPUT_FAILURE_REFUSED);
 
@@ -29205,6 +29218,8 @@ test_rollback_puts_back_the_input_failure(void) {
         g_config_rtl_open_ok = 1;
         g_config_rtl_fail_starts = 1;
         g_config_rtl_airspy_stops_after_open = 1;
+        /* Each case on its own: the ending a case latches is not an open's, and holds until the session's reset. */
+        dsd_input_failure_clear();
         if (caller == 0) {
             rc |= submit_dsp_bandwidth(&opts, &state, 24, label);
         } else if (caller == 1) {
@@ -29221,6 +29236,7 @@ test_rollback_puts_back_the_input_failure(void) {
 
     /* The Airspy switched to an RTL-SDR that does not open, and its own restart does not open either: no input runs,
        and the failure the Airspy latched stands. */
+    dsd_input_failure_clear();
     reset_config_rtl_wrap();
     g_config_rtl_open_ok = 1;
     g_config_rtl_fail_starts = 2;
@@ -29241,7 +29257,8 @@ test_rollback_puts_back_the_input_failure(void) {
         g_config_rtl_open_ok = 1;
         g_config_rtl_fail_starts = 2;
         g_config_rtl_next_fail_opens = 1;
-        dsd_input_failure_report(DSD_INPUT_FAILURE_DEVICE, -5);
+        dsd_input_failure_clear();
+        dsd_input_failure_report_open(DSD_INPUT_FAILURE_DEVICE, -5);
         if (caller == 0) {
             rc |= submit_dsp_bandwidth(&opts, &state, 24, label);
         } else {
@@ -35091,8 +35108,8 @@ test_recovery_without_a_report_notes_the_capture(void) {
         init_running_radio(&opts, &state, "rtl:0:851375000:22:0:48:0:2");
         opts.iq_capture_requested = 1;
         DSD_SNPRINTF(opts.iq_capture_path, sizeof opts.iq_capture_path, "%s", "cap.iq");
-        dsd_input_failure failure;
-        dsd_input_failure_get(&failure);
+        dsd_input_failure_record failure;
+        dsd_input_failure_get_record(&failure);
         int stopped = 0;
         rc |= expect_int(tag,
                          svc_rtl_restart_recovery_locked(&opts, &state, 1, 1, &failure, reported ? &stopped : NULL), 0);

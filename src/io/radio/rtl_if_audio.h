@@ -61,8 +61,10 @@ struct rtl_if_audio_config {
 };
 
 /* Build the converter and buffers, start the reader and wait for its first open: NULL, with the reason logged and
- * reported (dsd_input_failure_report()), when the device does not open or the IF settings cannot be converted. The
- * reader holds the open device and reads nothing until rtl_if_audio_start(). */
+ * reported as an open's failure (dsd_input_failure_report_open()), when the device does not open or the IF settings
+ * cannot be converted; a stop or exit that cancels the open reports nothing. An open that succeeds takes back a
+ * failure an earlier open reported (dsd_input_failure_open_succeeded()), as an RTL-SDR's or Airspy's does, and never
+ * one that is not an open's. The reader holds the open device and reads nothing until rtl_if_audio_start(). */
 struct rtl_if_audio* rtl_if_audio_create(const struct rtl_if_audio_config* cfg, struct input_ring_state* ring);
 
 /* Let the reader write to the input ring; 0, or -1 when it cannot (it ended, or started already). */

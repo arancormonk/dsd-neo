@@ -1518,6 +1518,61 @@ test_startup_failures(void) {
     dsd_input_failure_clear();
 }
 
+dsd_input_failure_record
+latch(void) {
+    dsd_input_failure_record record{};
+    dsd_input_failure_get_record(&record);
+    return record;
+}
+
+/* Issue #1027: a create that opens takes back a failure an earlier open reported (the row reopening the IF input after
+   a switch whose input did not open), and never one that is not an open's (a receiver that ended); a create an exit
+   cancels changes neither. */
+void
+test_open_takes_back_an_open_failure(void) {
+    {
+        /* A create whose device does not open, then one whose device opens. */
+        dsd_input_failure_clear();
+        {
+            rig r;
+            r.fake.stereo_fails = -1;
+            r.fake.mono_fails = -1;
+            expect(!r.create("Receiver", DSD_REAL_IF_SETTINGS_LANE_MIX), "the first create fails");
+        }
+        const dsd_input_failure_record failed = latch();
+        expect(failed.kind == DSD_INPUT_FAILURE_DEVICE && failed.open_failure == 1, "the failed open is an open's");
+        rig r;
+        expect(r.create("Receiver", DSD_REAL_IF_SETTINGS_LANE_MIX), "the second create opens");
+        expect(latch().kind == DSD_INPUT_FAILURE_NONE, "an open that succeeds takes the open failure back");
+    }
+    {
+        dsd_input_failure_clear();
+        dsd_input_failure_report(DSD_INPUT_FAILURE_DEVICE, -19);
+        const dsd_input_failure_record held = latch();
+        rig r;
+        expect(r.create("Receiver", DSD_REAL_IF_SETTINGS_LANE_MIX), "the create opens");
+        const dsd_input_failure_record now = latch();
+        expect(now.kind == DSD_INPUT_FAILURE_DEVICE && now.native_code == -19 && now.generation == held.generation,
+               "a failure that is not an open's stays");
+    }
+    for (int non_open = 0; non_open < 2; ++non_open) {
+        rig r;
+        dsd_input_failure_clear();
+        if (non_open != 0) {
+            dsd_input_failure_report(DSD_INPUT_FAILURE_DEVICE, -19);
+        } else {
+            dsd_input_failure_report_open(DSD_INPUT_FAILURE_DEVICE, -5);
+        }
+        const dsd_input_failure_record held = latch();
+        if (create_with_exit_during_open(r, true, "a cancelled create fails")) {
+            const dsd_input_failure_record now = latch();
+            expect(now.kind == held.kind && now.native_code == held.native_code && now.generation == held.generation,
+                   "a cancelled create reports nothing and clears nothing");
+        }
+    }
+    dsd_input_failure_clear();
+}
+
 } // namespace
 
 int
@@ -1546,6 +1601,7 @@ main(void) {
     test_outage_before_close();
     test_startup_stop();
     test_startup_failures();
+    test_open_takes_back_an_open_failure();
     test_stream_cannot_tune();
     test_pipeline_failures_name_the_input();
     expect(g_bad_calls.load() == 0, "the reader reads its own stream without recovery and marks a reconnect gap");

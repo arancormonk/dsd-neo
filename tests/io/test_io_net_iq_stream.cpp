@@ -1987,6 +1987,78 @@ test_open_failures_fail_the_start(void) {
     (void)rtl_stream_destroy(ctx);
 }
 
+dsd_input_failure_record
+latch(void) {
+    dsd_input_failure_record record{};
+    dsd_input_failure_get_record(&record);
+    return record;
+}
+
+/* Start a stream on @p spec with the latch as the caller seeded it (after the stream's own start would not clear it),
+ * with the exit flag raised first when @p exiting. Returns whether the start succeeded; the stream is destroyed. */
+int
+start_seeded(const std::string& spec, int exiting) {
+    auto opts = std::make_unique<dsd_opts>();
+    DSD_MEMSET(opts.get(), 0, sizeof(dsd_opts));
+    opts->audio_in_type = AUDIO_IN_RTL;
+    opts->rtl_dsp_bw_khz = 48;
+    opts->frame_dmr = 1;
+    DSD_SNPRINTF(opts->audio_in_dev, sizeof opts->audio_in_dev, "%s", spec.c_str());
+    RtlSdrContext* ctx = nullptr;
+    assert(rtl_stream_create(opts.get(), &ctx) == 0);
+    if (exiting != 0) {
+        dsd_exitflag_store(1);
+    }
+    const int started = rtl_stream_start(ctx) == 0 ? 1 : 0;
+    (void)rtl_stream_destroy(ctx);
+    dsd_exitflag_store(0);
+    return started;
+}
+
+/* open_failure_latch (issue #1027): an open that succeeds takes back a failure an earlier open reported, never one
+ * that is not an open's; a refusal reports an open failure; an open a stop or exit cancels, TCP or UDP, neither
+ * reports nor clears. */
+void
+test_open_failure_latch(void) {
+    int port = 0;
+    const dsd_socket_t listener = open_listener(4, &port);
+    dsd_exitflag_store(0);
+
+    /* A stale open failure, then an open that succeeds: taken back. */
+    dsd_input_failure_clear();
+    dsd_input_failure_report_open(DSD_INPUT_FAILURE_DEVICE, -5);
+    assert(start_seeded(tcp_spec(port, kRate, "cs16", 0U), 0) == 1);
+    dsd_input_failure_record now = latch();
+    assert(now.kind == DSD_INPUT_FAILURE_NONE);
+
+    /* A failure that is not an open's stays. */
+    dsd_input_failure_report(DSD_INPUT_FAILURE_DEVICE, -19);
+    dsd_input_failure_record held = latch();
+    assert(start_seeded(tcp_spec(port, kRate, "cs16", 0U), 0) == 1);
+    now = latch();
+    assert(now.kind == DSD_INPUT_FAILURE_DEVICE && now.native_code == -19 && now.generation == held.generation);
+
+    /* Cancelled (the exit flag raised before the open): TCP and UDP report nothing and clear nothing. */
+    dsd_input_failure_clear();
+    dsd_input_failure_report_open(DSD_INPUT_FAILURE_DEVICE, -5);
+    held = latch();
+    assert(start_seeded(tcp_spec(port, kRate, "cs16", 0U), 1) == 0);
+    now = latch();
+    assert(now.kind == DSD_INPUT_FAILURE_DEVICE && now.generation == held.generation);
+    int udp_port = 0;
+    (void)dsd_socket_close(bound_socket(SOCK_DGRAM, &udp_port));
+    assert(start_seeded(udp_spec(udp_port, kRate, "cs16"), 1) == 0);
+    now = latch();
+    assert(now.kind == DSD_INPUT_FAILURE_DEVICE && now.generation == held.generation);
+    (void)dsd_socket_close(listener);
+
+    /* A real refusal: reported as an open's failure, over the stale one. */
+    assert(start_seeded(tcp_spec(port, kRate, "cs16", 0U), 0) == 0);
+    now = latch();
+    assert(now.kind == DSD_INPUT_FAILURE_REFUSED && now.open_failure == 1 && now.generation == held.generation + 1U);
+    dsd_input_failure_clear();
+}
+
 struct named_test {
     const char* name;
     void (*run)(void);
@@ -2020,6 +2092,7 @@ const named_test kTests[] = {
     {"gap_reasons_reset_as_stream_gaps", test_gap_reasons_reset_as_stream_gaps},
     {"fp_mode_applied_on_the_reader", test_fp_mode_applied_on_the_reader},
     {"open_failures_fail_the_start", test_open_failures_fail_the_start},
+    {"open_failure_latch", test_open_failure_latch},
 };
 
 } // namespace
@@ -2051,7 +2124,7 @@ main(int argc, char** argv) {
         assert(log_count(kLogStall) >= 3 && log_count(kLogResume) >= 2);
         assert(log_count(kLogLost) >= 1 && log_count(kLogReconnected) >= 1);
         assert(log_count(kLogMalformed) == 1);
-        assert(log_count(kLogRefused) == 1 && log_count(kLogBindRefused) == 1 && log_count(kLogNoPlan) == 1);
+        assert(log_count(kLogRefused) == 2 && log_count(kLogBindRefused) == 1 && log_count(kLogNoPlan) == 1);
         assert(log_count(kLogAboveCeiling) == 1);
     }
     DSD_FPRINTF(stderr, "IO_NET_IQ_STREAM: OK\n");

@@ -795,7 +795,7 @@ dsd_engine_setup_parse_tcp_input(dsd_opts* opts, dsd_state* state) {
             continue;
         }
         const int code = dsd_socket_get_error();
-        dsd_input_failure_report(dsd_input_failure_classify_socket(code), code);
+        dsd_input_failure_report_open(dsd_input_failure_classify_socket(code), code);
         LOG_ERROR("TCP Connection Failure.\n");
         return -1;
     }
@@ -5926,6 +5926,19 @@ dsd_engine_decode_clock_leave_replay(dsd_opts* opts, dsd_state* state) {
     dsd_state_rebase_decode_timestamps(opts, state);
 }
 
+/* Whether the session's input failure turns the run's normal end into a failure exit: a receiver that failed, an I/Q
+   replay whose capture could not be read (the replay reader latches a file failure, then ends the stream like its
+   EOF), or a stream that stopped on a configuration it could not run (a restored rate that cannot run the analog
+   filter: a CONFIGURATION failure that is not an open's, issue #1027 B24). */
+static int
+engine_input_failure_fails_run(const dsd_opts* opts) {
+    dsd_input_failure_record failure;
+    dsd_input_failure_get_record(&failure);
+    return failure.kind == DSD_INPUT_FAILURE_DEVICE
+           || (failure.kind == DSD_INPUT_FAILURE_FILE && opts->iq_replay_requested)
+           || (failure.kind == DSD_INPUT_FAILURE_CONFIGURATION && !failure.open_failure);
+}
+
 /* What a run starts from, before anything of it runs: no input failure, nothing processed, no Signal search visit, no
    earlier session's manual tune, fresh filters and FEC tables. */
 static void
@@ -6028,12 +6041,7 @@ ENGINE_OUT:
     /* The stream has stopped: the next session's decode time is the system's again. */
     dsd_engine_decode_clock_leave_replay(opts, state);
     dsd_engine_set_decoder_thread(0);
-    dsd_input_failure failure;
-    dsd_input_failure_get(&failure);
-    /* A receiver that failed, or an I/Q replay whose capture could not be read (the replay reader latches a file
-       failure, then ends the stream like its EOF), turns the normal end into a failure exit. */
-    if (failure.kind == DSD_INPUT_FAILURE_DEVICE
-        || (failure.kind == DSD_INPUT_FAILURE_FILE && opts->iq_replay_requested)) {
+    if (engine_input_failure_fails_run(opts)) {
         rc = 1;
     }
     return rc;

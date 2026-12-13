@@ -297,6 +297,37 @@ test_rtl_racing_verdicts_report_once(input_ring_state* ring) {
     assert(dsd_input_failure_generation() == generation + 1U);
 }
 
+/* Issue #1027: a receiver's ending published while a switch stops its stream (the monitor's verdict passed its checks
+ * and is held before the report while the stop runs) is the run's: the next input's open, which succeeds, takes back
+ * no ending and no failure that is not an open's, so the run still ends as a failure and Android's unpolled result
+ * keeps the receiver's ending. */
+void
+test_rtl_ending_during_a_stop_survives_the_next_open(input_ring_state* ring) {
+    rtl_device_test_set_progress_limit_ms(kLimitMs);
+    reset_session();
+    const unsigned int paused = rtl_device_test_verdicts_paused();
+    rtl_device_test_pause_next_verdict_ms(kLimitMs);
+    rtl_device* dev = rtl_device_test_usb_stream_start(ring);
+    assert(dev);
+    wait_verdict_paused(paused);
+    expect_running();
+    /* The switch stops the stream; the held verdict reports and commits during the stop. */
+    rtl_device_test_usb_stream_stop(dev);
+    assert(wait_receiver_ended(2000U) != 0U);
+    const unsigned int generation = dsd_input_failure_generation();
+    /* The switch's next input: a USB RTL-SDR that opens. */
+    auto dongle = std::make_unique<rtl_device_test_usb_dongle>();
+    rtl_device_test_usb_dongle_install(dongle.get());
+    rtl_device* next = rtl_device_create(0, ring);
+    assert(next != nullptr);
+    rtl_device_destroy(next);
+    rtl_device_test_usb_dongle_install(nullptr);
+    rtl_device_clear_open_error();
+    expect_receiver_ending(-ETIMEDOUT);
+    assert(dsd_input_failure_generation() == generation);
+    reset_session();
+}
+
 /* A stall recovery is only for a receiver identified at open (issue #518 D2): this one was not, so with a recovery
  * callback registered all the same, the silence ends the session as before and the callback is never asked. */
 int g_recovery_requests = 0;
@@ -558,6 +589,7 @@ main(void) {
     test_rtl_stop_inside_grace(ring.get());
     test_rtl_reader_exit_inside_monitor_grace(ring.get());
     test_rtl_racing_verdicts_report_once(ring.get());
+    test_rtl_ending_during_a_stop_survives_the_next_open(ring.get());
     test_rtl_monitor_start_refused(ring.get());
     test_rtl_ineligible_receiver_ends_as_before(ring.get());
 

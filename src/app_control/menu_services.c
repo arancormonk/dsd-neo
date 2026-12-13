@@ -2427,7 +2427,7 @@ svc_rtl_start_on_the_profile_that_ran_locked(dsd_opts* opts, dsd_state* state) {
 
 int
 svc_rtl_restart_recovery_locked(dsd_opts* opts, dsd_state* state, int stream_stopped, int capture_before,
-                                const dsd_input_failure* failure_before, int* out_capture_stopped) {
+                                const dsd_input_failure_record* failure_before, int* out_capture_stopped) {
     if (out_capture_stopped) {
         *out_capture_stopped = 0;
     }
@@ -2444,29 +2444,27 @@ svc_rtl_restart_recovery_locked(dsd_opts* opts, dsd_state* state, int stream_sto
     /* The input that ran runs again, so a failure the failed change latched is not the session's: the latch goes back
        to the one from before the change once the stream the change left is gone and before the restart starts
        anything, so a failure the restarted stream latches stands, even one its threads latch before its start returns
-       (an Airspy whose device stops at once). A restart that fails and leaves no failure of its own latched gets the
-       change's back, with no input running: one that wrote nothing to the latch since the put-back, or whose writes
-       left it clear (an Airspy that opened, then failed). The latch's write count tells what the restart wrote, not
-       its value, which reads as the one put back when the restart latches that failure again (an Airspy that again
-       does not open); it is read right after the put-back, while no stream runs to write the latch. */
+       (an Airspy whose device stops at once). The put-back replaces only the change's own write (issue #1027): the
+       latch as the change left it is read before the stop here, and the put-back is refused when anything wrote the
+       latch since, or when the latch holds a failure that is not an open's (a receiver that ended during the change,
+       a replay that could not be read), which stays for the session. A restart that fails and leaves no failure of its
+       own latched gets the change's back, with no input running: one that wrote nothing to the latch since the
+       put-back, or whose writes left it clear (an Airspy that opened, then failed), checked in the same locked step as
+       the write. The latch's write count tells what the restart wrote, not its value, which reads as the one put back
+       when the restart latches that failure again (an Airspy that again does not open). */
+    dsd_input_failure_record failed;
+    dsd_input_failure_get_record(&failed);
     svc_rtl_stop_locked(opts, state);
-    dsd_input_failure failed;
-    dsd_input_failure_get(&failed);
     unsigned int put_back_generation = 0U;
-    if (failure_before) {
-        dsd_input_failure_report((dsd_input_failure_kind)failure_before->kind, failure_before->native_code);
-        put_back_generation = dsd_input_failure_generation();
-    }
+    const int put_back =
+        failure_before
+        && dsd_input_failure_restore_if_unchanged(failed.generation, failure_before, 0, &put_back_generation);
     const int rc = svc_rtl_start_on_the_profile_that_ran_locked(opts, state);
     /* The input that ran is back, on the centre it ran: a tune a stop dropped lands if that is its target (issue #644).
        A stream still running stopped above, and noted its own. */
     svc_rtl_scans_stream_reopened(opts, state, rc);
-    if (rc != 0 && failure_before) {
-        dsd_input_failure now;
-        dsd_input_failure_get(&now);
-        if (dsd_input_failure_generation() == put_back_generation || now.kind == DSD_INPUT_FAILURE_NONE) {
-            dsd_input_failure_report((dsd_input_failure_kind)failed.kind, failed.native_code);
-        }
+    if (rc != 0 && put_back) {
+        (void)dsd_input_failure_restore_if_unchanged(put_back_generation, &failed, 1, NULL);
     }
     if (capture_stopped && !out_capture_stopped) {
         /* A caller with no toast of its own for it (a scan-row gain edit, a trunk-scan gain settle): the drain says it,
@@ -2511,8 +2509,8 @@ svc_airspy_reopen_impl(dsd_opts* opts, dsd_state* state, const dsd_airspy_config
     if (!guard_held) {
         p25_sm_tick_guard_enter();
     }
-    dsd_input_failure failure_before;
-    dsd_input_failure_get(&failure_before);
+    dsd_input_failure_record failure_before;
+    dsd_input_failure_get_record(&failure_before);
     const int stream_stopped = state->rtl_ctx != NULL;
     const int capture_before = opts->iq_capture_requested;
     svc_airspy_select(opts, config);
@@ -2682,8 +2680,8 @@ static int
 svc_rtl_device_reopen(dsd_opts* opts, dsd_state* state, const svc_rtl_device_choice* next,
                       const svc_rtl_device_choice* previous, int* out_capture_stopped) {
     p25_sm_tick_guard_enter();
-    dsd_input_failure failure_before;
-    dsd_input_failure_get(&failure_before);
+    dsd_input_failure_record failure_before;
+    dsd_input_failure_get_record(&failure_before);
     const int stream_stopped = state->rtl_ctx != NULL;
     const int capture_before = opts->iq_capture_requested;
     svc_rtl_device_select(opts, next);
@@ -3215,8 +3213,8 @@ svc_trunk_scan_settle_gain(dsd_opts* opts, dsd_state* state, const dsd_trunk_sca
     if (opts->audio_in_type != AUDIO_IN_RTL) {
         return;
     }
-    dsd_input_failure failure_before;
-    dsd_input_failure_get(&failure_before);
+    dsd_input_failure_record failure_before;
+    dsd_input_failure_get_record(&failure_before);
     const int stream_stopped = state->rtl_ctx != NULL;
     const int capture_before = opts->iq_capture_requested;
     if (svc_rtl_restart_locked(opts, state) != 0) {

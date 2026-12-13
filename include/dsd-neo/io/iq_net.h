@@ -152,6 +152,10 @@ typedef struct {
 typedef struct {
     int failure_kind; /**< a dsd_input_failure_kind (<dsd-neo/runtime/input_failure.h>) */
     int native_code;  /**< the native socket error, 0 when there is none */
+    /** 1 when a stop or the process exit flag ended the open (during the lookup, the connect or before the socket was
+        published), which is no failure of the input: the kind and code are what the cut-short call left, and the
+        caller reports nothing (issue #1027). The open still returns -1. */
+    int cancelled;
     char message[DSD_IQ_NET_HOST_MAX + 96];
 } dsd_iq_net_open_error;
 

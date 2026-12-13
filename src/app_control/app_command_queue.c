@@ -1713,7 +1713,7 @@ typedef struct {
     /* The IF settings the input ran (issue #947): a replay a config leaves running keeps them, and a restore puts them
        back. */
     dsd_real_if_settings real_if;
-    dsd_input_failure failure;
+    dsd_input_failure_record failure;
     /* The frequency the receiver was tuned to (dsd_opts_tuned_freq_hz()): during a replay, the centre its capture
        recorded last. Read only to tell a carrier boundary (issue #575); nothing puts it back. */
     uint32_t tuned_freq_hz;
@@ -1761,7 +1761,7 @@ ui_capture_radio_input(const dsd_opts* opts, const dsd_state* state, ui_radio_in
     DSD_MEMCPY(out->soapy_gains, opts->soapy_gains, sizeof out->soapy_gains);
     out->soapy_bandwidth_hz = opts->soapy_bandwidth_hz;
     out->real_if = opts->real_if;
-    dsd_input_failure_get(&out->failure);
+    dsd_input_failure_get_record(&out->failure);
 }
 
 /* Put back the input @p in describes. The caller has it running again (svc_rtl_restart_recovery_locked()). */
