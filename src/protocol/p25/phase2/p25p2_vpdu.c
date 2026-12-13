@@ -94,12 +94,23 @@ p25p2_vpdu_print_target_label(const dsd_state* state, dsd_call_kind kind, uint32
     }
 }
 
+/* The label of a call's source radio; a special address names no radio, so it has none (issue #1041). */
 static void
 p25p2_vpdu_print_source_label(const dsd_state* state, uint32_t id) {
     char name[DSD_SOURCE_ALIAS_NAME_MAX];
-    if (id != 0U && dsd_source_label_lookup(state, id, NULL, 0, name, sizeof(name))) {
+    if (p25_source_id_is_subscriber(id) && dsd_source_label_lookup(state, id, NULL, 0, name, sizeof(name))) {
         DSD_FPRINTF(stderr, " [%s]", name);
     }
+}
+
+/* " SRC: n" for an activity notice whose source is a radio, "" otherwise: a special address names none (issue #1041). */
+static const char*
+p25p2_vpdu_source_fragment(char* out, size_t out_size, int source) {
+    out[0] = '\0';
+    if (source > 0 && p25_source_id_is_subscriber((uint32_t)source)) {
+        DSD_SNPRINTF(out, out_size, " SRC: %d", source);
+    }
+    return out;
 }
 
 static void p25p2_vpdu_publish_activityf(dsd_state* state, uint8_t index, dsd_call_kind kind, uint64_t target,
@@ -150,6 +161,9 @@ typedef struct {
     int crc_ok; /* 0: a MAC_SIGNAL -F let through with a failed CRC (process_MAC_VPDU_crc()) */
     /* 1: one Phase 1 TSBK in MAC form; process_MAC_VPDU_bridged_p1() alone sets it. */
     int bridged_p1;
+    /* 1 while the voice user being observed carries no source field by design (the telephone interconnect voice user,
+       issue #1041): its call is not a radio's (dsd_call_observation::source_absent). */
+    int voice_source_absent;
 } p25p2_vpdu_ctx;
 
 static int
@@ -319,7 +333,6 @@ p25p2_vpdu_observe_voice(const p25p2_vpdu_ctx* ctx, int slot, dsd_call_kind kind
                          const dsd_call_source_home* home, int service_options, int regroup) {
     dsd_opts* opts = ctx->opts;
     dsd_state* state = ctx->state;
-    const int crc_ok = ctx->crc_ok;
     if (!p25p2_vpdu_voice_observable(opts, state, slot, kind, target)) {
         return 0;
     }
@@ -349,6 +362,7 @@ p25p2_vpdu_observe_voice(const p25p2_vpdu_ctx* ctx, int slot, dsd_call_kind kind
         .ota_target_id = target,
         .policy_target_id = p25p2_vpdu_voice_policy_target(state, slot, kind, target, had_before ? &before : NULL),
         .ota_source_id = subscriber_source,
+        .source_absent = (uint8_t)(ctx->voice_source_absent != 0 && subscriber_source == 0U),
         .service_options = svc,
         .emergency = (uint8_t)((svc & 0x80U) != 0U),
         .priority = (uint8_t)(svc & 0x07U),
@@ -356,7 +370,7 @@ p25p2_vpdu_observe_voice(const p25p2_vpdu_ctx* ctx, int slot, dsd_call_kind kind
     };
     const int began = dsd_call_state_observe(state, &observation, DSD_CALL_BOUNDARY_CONTINUE);
     if (began >= 0) {
-        p25p2_vpdu_note_voice_user(opts, state, slot, kind, target, source, home, crc_ok);
+        p25p2_vpdu_note_voice_user(ctx->opts, state, slot, kind, target, source, home, ctx->crc_ok);
     }
     p25p2_vpdu_heard_voice_user(ctx, slot, kind, target, regroup, began, had_before ? &before : NULL);
     const int encrypted_probe = p25p2_vpdu_is_encrypted_probe(opts, service_options);
@@ -608,8 +622,8 @@ p25p2_mac_handle_indiv(const p25p2_vpdu_ctx* ctx, int channel, int svc_bits, int
     if (!data_for_policy && opts->trunk_tune_enc_calls == 0) {
         enc_for_policy = 0;
     }
-    if (dsd_tg_policy_evaluate_private_call(opts, state, (uint32_t)source, (uint32_t)target, enc_for_policy,
-                                            data_for_policy, &decision)
+    if (dsd_tg_policy_evaluate_private_call(opts, state, p25_source_id_subscriber_or_zero((uint32_t)source),
+                                            (uint32_t)target, enc_for_policy, data_for_policy, &decision)
             != 0
         || !decision.tune_allowed) {
         return;
@@ -1716,9 +1730,11 @@ p25p2_vpdu_handle_unit_to_unit_grant_abbreviated(p25p2_vpdu_ctx* ctx, int opcode
 
     char suffix[32];
     p25_format_chan_suffix(state, (uint16_t)channel, -1, suffix, sizeof suffix);
-    p25p2_vpdu_publish_activityf(state, 0U, DSD_CALL_KIND_PRIVATE_VOICE, (uint64_t)target, (uint64_t)source,
-                                 (uint16_t)channel, freq, 0U, "Active Ch: %04X%s TGT: %d SRC: %d; ", channel, suffix,
-                                 target, source);
+    char src_text[24];
+    p25p2_vpdu_publish_activityf(state, 0U, DSD_CALL_KIND_PRIVATE_VOICE, (uint64_t)target,
+                                 p25_source_id_subscriber_or_zero((uint32_t)source), (uint16_t)channel, freq, 0U,
+                                 "Active Ch: %04X%s TGT: %d%s; ", channel, suffix, target,
+                                 p25p2_vpdu_source_fragment(src_text, sizeof src_text, source));
 
     if (opts->trunk_tune_private_calls == 0) {
         ctx->skip_rest = 1;
@@ -1764,9 +1780,11 @@ p25p2_vpdu_handle_unit_to_unit_grant_extended(p25p2_vpdu_ctx* ctx, int opcode) {
 
     char suffix[32];
     p25_format_chan_suffix(state, (uint16_t)channelt, -1, suffix, sizeof suffix);
-    p25p2_vpdu_publish_activityf(state, 0U, DSD_CALL_KIND_PRIVATE_VOICE, (uint64_t)target, (uint64_t)source,
-                                 (uint16_t)channelt, freq, 0U, "Active Ch: %04X%s TGT: %d SRC: %d; ", channelt, suffix,
-                                 target, source);
+    char src_text[24];
+    p25p2_vpdu_publish_activityf(state, 0U, DSD_CALL_KIND_PRIVATE_VOICE, (uint64_t)target,
+                                 p25_source_id_subscriber_or_zero((uint32_t)source), (uint16_t)channelt, freq, 0U,
+                                 "Active Ch: %04X%s TGT: %d%s; ", channelt, suffix, target,
+                                 p25p2_vpdu_source_fragment(src_text, sizeof src_text, source));
 
     if (opts->trunk_tune_private_calls == 0) {
         ctx->skip_rest = 1;
@@ -5002,8 +5020,14 @@ p25p2_vpdu_handle_telephone_interconnect_voice_user(p25p2_vpdu_ctx* ctx) {
     DSD_FPRINTF(stderr, "\n Telephone Interconnect Voice Channel User");
     DSD_FPRINTF(stderr, "\n  SVC [%02X] Target [%d] Timer [%0.1fs]", svc, target, (double)timer / 10.0);
     p25p2_vpdu_print_svc_with_slot_state(ctx->opts, state, slot_idx, svc, /*set_packet_bit*/ 0);
-    if (p25p2_vpdu_observe_voice(ctx, slot_idx, DSD_CALL_KIND_PRIVATE_VOICE, (uint64_t)(uint32_t)target, 0U, NULL, svc,
-                                 /*regroup*/ 0)) {
+    /* No source field (TIA-102.BBAD-A Telephone Interconnect Voice Channel User): the call is not a radio's, and the
+       boundary falls at this first observation, before anything changes the radio's call (issue #1041). */
+    ctx->voice_source_absent = 1;
+    const int observed =
+        p25p2_vpdu_observe_voice(ctx, slot_idx, DSD_CALL_KIND_PRIVATE_VOICE, (uint64_t)(uint32_t)target, 0U, NULL, svc,
+                                 /*regroup*/ 0);
+    ctx->voice_source_absent = 0;
+    if (observed) {
         p25p2_vpdu_store_slot_svc(state, slot_idx, svc);
     }
     p25p2_vpdu_publish_activityf(state, 0U, DSD_CALL_KIND_PRIVATE_VOICE, (uint64_t)target, 0U, 0U, 0, (uint16_t)svc,
@@ -5609,7 +5633,7 @@ p25p2_vpdu_handle_harris_data_channel_grant(p25p2_vpdu_ctx* ctx, int opcode) {
 
     /* As the SNDCP data grant: the activity row and the playback frequency only from a MAC whose CRC passed. */
     p25_format_chan_suffix(state, (uint16_t)channel, -1, suffix, sizeof suffix);
-    if (ctx->crc_ok && source != 0) {
+    if (ctx->crc_ok && p25_source_id_is_subscriber((uint32_t)source)) {
         p25p2_vpdu_publish_activityf(state, 0U, DSD_CALL_KIND_DATA, (uint64_t)target, (uint64_t)source,
                                      (uint16_t)channel, freq, 0U, "Harris Data Ch: %04X%s TGT: %d SRC: %d; ", channel,
                                      suffix, target, source);
@@ -5931,9 +5955,12 @@ p25p2_vpdu_handle_multifrag_unit_to_unit_grant(p25p2_vpdu_ctx* ctx, int is_servi
         (void)process_channel_to_freq(opts, state, channelr);
     }
     p25_format_chan_suffix(state, (uint16_t)channelt, -1, suffix, sizeof suffix);
-    p25p2_vpdu_publish_activityf(state, 0U, DSD_CALL_KIND_PRIVATE_VOICE, (uint64_t)target, (uint64_t)source,
-                                 (uint16_t)channelt, freq, (uint16_t)svc, "%s Active Ch: %04X%s TGT: %d SRC: %d; ",
-                                 is_service_grant ? "UU-SVC-L" : "UU-UP-L", channelt, suffix, target, source);
+    char src_text[24];
+    p25p2_vpdu_publish_activityf(state, 0U, DSD_CALL_KIND_PRIVATE_VOICE, (uint64_t)target,
+                                 p25_source_id_subscriber_or_zero((uint32_t)source), (uint16_t)channelt, freq,
+                                 (uint16_t)svc, "%s Active Ch: %04X%s TGT: %d%s; ",
+                                 is_service_grant ? "UU-SVC-L" : "UU-UP-L", channelt, suffix, target,
+                                 p25p2_vpdu_source_fragment(src_text, sizeof src_text, source));
 
     const int dispatch =
         opts->trunk_tune_private_calls ? p25p2_vpdu_can_dispatch_grant(opts, state, freq) : P25P2_DISPATCH_NONE;

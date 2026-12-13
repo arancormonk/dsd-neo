@@ -1603,6 +1603,86 @@ slot0(const dsd_state* state) {
     return snapshot;
 }
 
+// Issue #1041: a call whose message carries no source field by design (a P25 telephone interconnect call) is a talker of
+// its own: against a radio or a checked 0, either way round, it is another call, also across a sync-loss reacquire.
+// It marks a call with no source, sticks for it, and rides a reacquisition naming no source.
+static void
+test_source_absent_is_another_call_than_a_radio(void) {
+    dsd_state* state = (dsd_state*)calloc(1U, sizeof(*state));
+    assert(state != NULL);
+
+    /* A radio's call, then a telephone observation of the same target: a new epoch, marked, with no source. */
+    dsd_call_observation obs = p25_conventional_call(100U, 4321U, 0, 1.0);
+    assert(dsd_call_state_observe(state, &obs, DSD_CALL_BOUNDARY_BEGIN) == 1);
+    const uint64_t radio = slot0(state).epoch;
+    obs = p25_conventional_call(100U, 0U, 0, 1.1);
+    obs.source_absent = 1U;
+    assert(dsd_call_state_observe(state, &obs, DSD_CALL_BOUNDARY_CONTINUE) == 1);
+    dsd_call_snapshot snapshot = slot0(state);
+    assert(snapshot.epoch != radio && snapshot.ota_source_id == 0U && snapshot.source_absent == 1U);
+    const uint64_t telephone = snapshot.epoch;
+
+    /* Its repeats and an observation naming no source continue it. */
+    assert(dsd_call_state_observe(state, &obs, DSD_CALL_BOUNDARY_CONTINUE) == 0);
+    obs = p25_conventional_call(100U, 0U, 0, 1.2);
+    assert(dsd_call_state_observe(state, &obs, DSD_CALL_BOUNDARY_CONTINUE) == 0);
+    assert(slot0(state).epoch == telephone && slot0(state).source_absent == 1U);
+
+    /* A radio after it is another call, unmarked. */
+    obs = p25_conventional_call(100U, 4321U, 0, 1.3);
+    assert(dsd_call_state_observe(state, &obs, DSD_CALL_BOUNDARY_CONTINUE) == 1);
+    snapshot = slot0(state);
+    assert(snapshot.epoch != telephone && snapshot.ota_source_id == 4321U && snapshot.source_absent == 0U);
+
+    /* After the radio's sync loss, a telephone observation is no reacquisition: nothing of the radio carries. */
+    assert(dsd_call_state_end_ex(state, 0U, 1.4, DSD_CALL_END_SYNC_LOSS) == 1);
+    const uint64_t radio_ended = slot0(state).epoch;
+    obs = p25_conventional_call(100U, 0U, 0, 1.5);
+    obs.source_absent = 1U;
+    assert(dsd_call_state_observe(state, &obs, DSD_CALL_BOUNDARY_CONTINUE) == 1);
+    snapshot = slot0(state);
+    assert(snapshot.epoch != radio_ended && dsd_call_snapshot_transmission(&snapshot) == snapshot.epoch);
+    assert(snapshot.ota_source_id == 0U && snapshot.source_absent == 1U);
+
+    /* A reacquisition of the telephone call naming no source carries the mark. */
+    const uint64_t telephone_ended = snapshot.epoch;
+    assert(dsd_call_state_end_ex(state, 0U, 1.6, DSD_CALL_END_SYNC_LOSS) == 1);
+    obs = p25_conventional_call(100U, 0U, 0, 1.7);
+    assert(dsd_call_state_observe(state, &obs, DSD_CALL_BOUNDARY_CONTINUE) == 1);
+    snapshot = slot0(state);
+    assert(dsd_call_snapshot_transmission(&snapshot) == telephone_ended && snapshot.source_absent == 1U);
+
+    /* A checked 0's call, then a telephone observation: another call, which takes neither the checked 0 nor its
+       restriction; the same after the checked 0's sync loss. */
+    obs = p25_conventional_call(100U, 0U, 1, 1.75);
+    assert(dsd_call_state_observe(state, &obs, DSD_CALL_BOUNDARY_BEGIN) == 1);
+    const uint64_t zero_call = slot0(state).epoch;
+    obs = p25_conventional_call(100U, 0U, 0, 1.76);
+    obs.source_absent = 1U;
+    assert(dsd_call_state_observe(state, &obs, DSD_CALL_BOUNDARY_CONTINUE) == 1);
+    snapshot = slot0(state);
+    assert(snapshot.epoch != zero_call && snapshot.source_absent == 1U && snapshot.source_zero_checked == 0U);
+    obs = p25_conventional_call(100U, 0U, 1, 1.77);
+    assert(dsd_call_state_observe(state, &obs, DSD_CALL_BOUNDARY_BEGIN) == 1);
+    assert(dsd_call_state_end_ex(state, 0U, 1.78, DSD_CALL_END_SYNC_LOSS) == 1);
+    const uint64_t zero_ended = slot0(state).epoch;
+    obs = p25_conventional_call(100U, 0U, 0, 1.79);
+    obs.source_absent = 1U;
+    assert(dsd_call_state_observe(state, &obs, DSD_CALL_BOUNDARY_CONTINUE) == 1);
+    snapshot = slot0(state);
+    assert(snapshot.epoch != zero_ended && dsd_call_snapshot_transmission(&snapshot) == snapshot.epoch);
+    assert(snapshot.source_absent == 1U && snapshot.source_zero_checked == 0U);
+
+    /* A checked 0 is a talker too: against a telephone call, another call. */
+    obs = p25_conventional_call(100U, 0U, 1, 1.8);
+    assert(dsd_call_state_observe(state, &obs, DSD_CALL_BOUNDARY_CONTINUE) == 1);
+    snapshot = slot0(state);
+    assert(snapshot.source_zero_checked == 1U && snapshot.source_absent == 0U);
+
+    dsd_state_ext_free_all(state);
+    free(state);
+}
+
 // Issue #1036: a source checked as the literal 0 belongs to the call, as a known radio does. It marks an epoch whose
 // source is 0, sticks for it (an observation naming no source keeps it, the end keeps it, snapshot copies carry it)
 // and rides a reacquisition with the identity. Against a nonzero source, either way round, it is another talker: a new
@@ -1753,6 +1833,7 @@ main(void) {
     test_reacquire_identity_less_kept();
     test_reacquire_channel_only_t3_then_conplus_refused();
     test_source_zero_checked_belongs_to_the_call();
+    test_source_absent_is_another_call_than_a_radio();
     dsd_state_ext_free_all(state);
     free(state);
     return 0;

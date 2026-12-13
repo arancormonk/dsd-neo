@@ -32,6 +32,7 @@
 #include <dsd-neo/core/keyring.h>
 #include <dsd-neo/core/opts.h>
 #include <dsd-neo/core/parse.h>
+#include <dsd-neo/core/position.h>
 #include <dsd-neo/core/receive.h>
 #include <dsd-neo/core/receive_types.h>
 #include <dsd-neo/core/state.h>
@@ -3576,7 +3577,8 @@ sdrtrunk_json_publish_call(dsd_state* state, sdrtrunk_json_context* ctx) {
         .kind = ctx->kind,
         .ota_target_id = ctx->target_id,
         .policy_target_id = ctx->target_id,
-        .ota_source_id = ctx->source_id,
+        /* A P25 special address ($FFFFFC-$FFFFFF) names no radio: the source is unknown, as a live call's (issue #1041). */
+        .ota_source_id = dsd_position_source_names_radio(state->synctype, ctx->source_id) ? ctx->source_id : 0U,
         .identity_unread = ctx->id_unread,
     };
     if (dsd_call_state_observe(state, &observation, DSD_CALL_BOUNDARY_CONTINUE) > 0) {

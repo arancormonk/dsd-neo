@@ -137,13 +137,20 @@ lifecycle_leave(void) {
     atomic_fetch_sub(&g_in_lifecycle, 1);
 }
 
+/* Initializations and terminations, each held a while so two unserialized callers would overlap. */
+static atomic_int g_pa_initializes;
+static atomic_int g_pa_terminates;
+
 PaError
 Pa_Initialize(void) {
+    atomic_fetch_add(&g_pa_initializes, 1);
+    usleep(20000);
     return paNoError;
 }
 
 PaError
 Pa_Terminate(void) {
+    atomic_fetch_add(&g_pa_terminates, 1);
     return paNoError;
 }
 
@@ -983,9 +990,32 @@ test_exact_device_without_a_name_opens_the_default(void) {
     g_device_count = 1;
 }
 
+static void*
+init_from_a_thread(void* arg) {
+    (void)arg;
+    assert(dsd_audio_init() == 0);
+    return NULL;
+}
+
+/* The first open or device listing initializes PortAudio, on whichever thread gets there first: a running output's
+   device switch on the decoder thread (issue #1020) can meet the terminal's device chooser. PortAudio counts its
+   initializations, so two would need two terminations; it is initialized once, and terminated once. */
+static void
+test_two_threads_initialize_portaudio_once(void) {
+    pthread_t a;
+    pthread_t b;
+    assert(pthread_create(&a, NULL, init_from_a_thread, NULL) == 0);
+    assert(pthread_create(&b, NULL, init_from_a_thread, NULL) == 0);
+    assert(pthread_join(a, NULL) == 0);
+    assert(pthread_join(b, NULL) == 0);
+    assert(atomic_load(&g_pa_initializes) == 1);
+}
+
 int
 main(void) {
+    test_two_threads_initialize_portaudio_once();
     assert(dsd_audio_init() == 0);
+    assert(atomic_load(&g_pa_initializes) == 1);
     test_async_recovery_on_the_opening_thread();
     test_streams_on_two_threads_never_overlap_in_portaudio();
     test_input_discard_reads_what_is_available();
@@ -1000,6 +1030,8 @@ main(void) {
     test_exact_device_never_lands_on_another();
     test_exact_device_without_a_name_opens_the_default();
     dsd_audio_cleanup();
+    dsd_audio_cleanup();
+    assert(atomic_load(&g_pa_terminates) == 1);
     printf("PLATFORM_AUDIO_PORTAUDIO_RECOVERY: OK\n");
     return 0;
 }

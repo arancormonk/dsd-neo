@@ -18,6 +18,21 @@ Item {
         source: uiDir + "/Main.qml"
     }
 
+    // Issue #1044: each switch roaming ends, and how.
+    SignalSpy {
+        id: roamEnded
+        target: siteRoaming
+        signalName: "transactionEnded"
+    }
+    function refusedRoams() {
+        var n = 0;
+        for (var i = 0; i < roamEnded.count; ++i) {
+            if (roamEnded.signalArguments[i][1] === "refused")
+                ++n;
+        }
+        return n;
+    }
+
     TestCase {
         id: tc
         name: "SiteRoaming"
@@ -735,17 +750,38 @@ Item {
             compare(receiver.port, 4321);
         }
 
-        function test_15_argv_error_host_refusal_and_failed_pause_roaming() {
-            // A start the build refuses.
+        // Issue #1044 (B5): a destination whose start the build would refuse is refused before the site it leaves
+        // stops: Hill keeps listening, roaming says it could not switch, and its readings go, so the same fix does not
+        // try again. Fresh readings are checked again, still before any stop; mended, they switch.
+        function test_15a_a_destination_its_start_refuses_keeps_the_session() {
             verify(savedSystems.update(1, {ppm: "x"}));
+            var stops = calls().switchStops;
+            roamEnded.clear();
             qualifyB();
-            testContext.setLifecyclePhase(0);
-            tryVerify(function () { return app.startError.length > 0; });
-            compare(decoderHost.sessionState, 0);
+            compare(calls().switchStops, stops, "Hill was never stopped");
+            compare(decoderHost.sessionState, 2, "Hill runs on");
             compare(siteRoaming.statusText, "Could not switch to Lake");
-            verify(app.showFailure, "the usual failure card");
-            app.startError = "";
-            savedSystems.update(1, {ppm: ""});
+            verify(!siteRoaming.transactionActive);
+            verify(!app.showFailure, "no card: nothing failed to start");
+            compare(refusedRoams(), 1, "one switch, refused");
+            tick(1000);
+            tick(1000);
+            compare(refusedRoams(), 1, "the same fix does not try again");
+            nearB(10000);
+            nearB(10000);
+            nearB(10000);
+            compare(refusedRoams(), 2, "fresh readings try once more, checked before any stop");
+            compare(calls().switchStops, stops);
+            compare(decoderHost.sessionState, 2);
+            verify(savedSystems.update(1, {ppm: ""}));
+            nearB(10000);
+            nearB(10000);
+            nearB(10000);
+            compare(refusedRoams(), 2);
+            compare(calls().switchStops, stops + 1, "mended, fresh readings switch");
+        }
+
+        function test_15_argv_error_host_refusal_and_failed_pause_roaming() {
             // A start the host refuses.
             qualifyB();
             testContext.setLifecycleAcceptStart(false);

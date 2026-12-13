@@ -41,6 +41,7 @@
 #include <dsd-neo/io/control.h>
 #include <dsd-neo/io/rtl_stream_c.h>
 #include <dsd-neo/io/udp_socket_connect.h>
+#include <dsd-neo/platform/audio.h>
 #include <dsd-neo/platform/file_compat.h>
 #include <dsd-neo/platform/input_backlog.h>
 #include <dsd-neo/platform/posix_compat.h>
@@ -73,11 +74,7 @@
 #include <dsd-neo/core/opts_fwd.h>
 #include <dsd-neo/core/state_fwd.h>
 #include <dsd-neo/io/rtl_stream_fwd.h>
-#include <dsd-neo/platform/platform.h>
 #include <dsd-neo/platform/sockets.h>
-#if !DSD_PLATFORM_WIN_NATIVE
-#include <sys/socket.h>
-#endif
 
 /* LOG_INFO lines saying an I/Q replay restarted on the system clock (svc_rtl_stop_locked()). */
 static int g_replay_restart_notices;
@@ -103,6 +100,20 @@ dsd_audio_switch_input(dsd_opts* opts, dsd_state* state, const dsd_audio_input_r
     DSD_SNPRINTF(g_switch_host, sizeof g_switch_host, "%s", req->host ? req->host : "");
     g_switch_port = req->port;
     return g_switch_result;
+}
+
+/* The output device switch the Pulse output service asks for (issue #1020), recorded rather than run:
+   CORE_AUDIO_SWITCH_OUTPUT tests it. */
+static int g_output_switch_calls;
+static int g_output_switch_result;
+static char g_output_switch_name[DSD_AUDIO_DEVICE_NAME_MAX + 1];
+
+int
+dsd_audio_switch_output_device(dsd_opts* opts, const char* name) {
+    (void)opts;
+    g_output_switch_calls++;
+    DSD_SNPRINTF(g_output_switch_name, sizeof g_output_switch_name, "%s", name ? name : "");
+    return g_output_switch_result;
 }
 
 int
@@ -580,26 +591,28 @@ dsd_event_history_reset(dsd_state* state) {
     }
 }
 
-static int g_udp_connect_result = -1;
-static int g_udp_connectA_calls = 0;
-static int g_udp_connectA_result = -1;
-/* What udp_socket_connectA() leaves in udp_sockfdA: the socket it opened when it succeeds; when it fails, a socket it
- * created before its setsockopt or address resolve failed, or DSD_INVALID_SOCKET when the create itself failed. */
-static dsd_socket_t g_udp_connectA_leftover = DSD_INVALID_SOCKET;
+/* The UDP output target change (issue #1020 B3): recorded rather than run; IO_UDP_SOCKET_BACKENDS tests it. */
+static int g_retarget_calls = 0;
+static int g_retarget_result = -1;
+static char g_retarget_host[256];
+static int g_retarget_port = 0;
 
 int
-udp_socket_connect(dsd_opts* opts, dsd_state* state) {
+udp_audio_retarget(dsd_opts* opts, const char* host, int port) {
     (void)opts;
-    (void)state;
-    return g_udp_connect_result;
+    g_retarget_calls++;
+    DSD_SNPRINTF(g_retarget_host, sizeof g_retarget_host, "%s", host ? host : "");
+    g_retarget_port = port;
+    return g_retarget_result;
 }
 
-int
-udp_socket_connectA(dsd_opts* opts, dsd_state* state) {
-    (void)state;
-    g_udp_connectA_calls++;
-    opts->udp_sockfdA = g_udp_connectA_leftover;
-    return g_udp_connectA_result;
+/* The local device streams a switch to UDP closes. */
+static int g_close_output_calls = 0;
+
+void
+closeAudioOutput(dsd_opts* opts) {
+    (void)opts;
+    g_close_output_calls++;
 }
 
 static int g_io_control_set_freq_result = -1;
@@ -1374,10 +1387,30 @@ test_payload_symbol_and_pulse_state(void) {
     DSD_MEMSET(&opts, 0, sizeof(opts));
     DSD_MEMSET(&state, 0, sizeof(state));
 
+    /* The Pulse output moves through the output switch (issue #1020), which writes the options itself; the service
+       writes nothing of its own, so a device that does not open leaves them as they were. */
+    g_output_switch_calls = 0;
     rc |= expect_int("pulse output null opts", svc_set_pulse_output(NULL, "1"), -1);
+    rc |= expect_int("pulse output null opts asks nothing", g_output_switch_calls, 0);
+    static char long_name[DSD_AUDIO_DEVICE_NAME_MAX + 2];
+    DSD_MEMSET(long_name, 'n', DSD_AUDIO_DEVICE_NAME_MAX + 1);
+    rc |= expect_int("pulse output name too long", svc_set_pulse_output(&opts, long_name), -1);
+    rc |= expect_int("pulse output name too long asks nothing", g_output_switch_calls, 0);
+    DSD_SNPRINTF(opts.audio_out_dev, sizeof opts.audio_out_dev, "%s", "udp:127.0.0.1:23456");
+    opts.audio_out_type = 8;
+    g_output_switch_result = 0;
     rc |= expect_int("pulse output valid index", svc_set_pulse_output(&opts, "2"), 0);
-    rc |= expect_str("pulse output device set", opts.audio_out_dev, "pulse");
-    rc |= expect_int("pulse output type set", opts.audio_out_type, 0);
+    rc |= expect_int("pulse output switches", g_output_switch_calls, 1);
+    rc |= expect_str("pulse output device asked for", g_output_switch_name, "2");
+    g_output_switch_result = -1;
+    rc |= expect_int("pulse output that does not open", svc_set_pulse_output(&opts, ":USB"), -1);
+    rc |= expect_str("a ':'-led name goes whole", g_output_switch_name, ":USB");
+    rc |= expect_str("a failed switch leaves the spec", opts.audio_out_dev, "udp:127.0.0.1:23456");
+    rc |= expect_int("a failed switch leaves the output type", opts.audio_out_type, 8);
+    g_output_switch_result = 0;
+    rc |= expect_int("pulse output default device", svc_set_pulse_output(&opts, ""), 0);
+    rc |= expect_str("the default device is asked for as \"\"", g_output_switch_name, "");
+    opts.audio_out_type = 0;
 
     /* Pulse input is an input switch (issue #634): the device asked for, "" for the default. */
     reset_switch_stub(DSD_AUDIO_INPUT_SWITCHED);
@@ -2763,10 +2796,6 @@ test_file_network_and_import_failure_contracts(void) {
     rc |= expect_int("dsp output flag set", opts.use_dsp_output, 1);
 
     rc |= expect_int("udp output invalid port", svc_udp_output_config(&opts, &state, "127.0.0.1", 0), -1);
-    rc |= expect_int("udp output socket failure", svc_udp_output_config(&opts, &state, "239.0.0.1", 23456), -1);
-    rc |= expect_str("udp output host stored before connect", opts.udp_hostname, "239.0.0.1");
-    rc |= expect_int("udp output port stored before connect", opts.udp_portno, 23456);
-    rc |= expect_int("udp output type not enabled on connect failure", opts.audio_out_type, 0);
 
     g_chan_import_result = -1;
     rc |= expect_int("channel import failure", svc_import_channel_map(&opts, &state, "channels.csv"), -1);
@@ -2783,160 +2812,61 @@ test_file_network_and_import_failure_contracts(void) {
     return rc;
 }
 
-/* UDP output with the source monitor on also opens the analog socket (port + 2). When that fails, the descriptor must
- * end invalid, not 0 (a valid descriptor), since a later switch to Analog reopens the sink only from invalid, and a
- * socket udp_socket_connectA() created before failing must be closed, not leaked. */
+/* The UDP output change (issue #1020 B3-B6): the target goes to udp_audio_retarget(), which makes both sockets for it
+ * before the old ones close (IO_UDP_SOCKET_BACKENDS tests that). A target it refuses changes nothing here either: the
+ * output type stays and the local streams play on. Once UDP is in force the local device streams close, and a trunked
+ * EDACS session turns the -8 monitor off as at startup. While the M17 UDP/IP frame receiver runs, which reads its
+ * frames from the UDP output's socket, the change is refused before anything is asked; the flag left beside MBE
+ * playback or an M17 encoder, which the engine runs instead, does not refuse it. */
 static int
-test_udp_output_analog_socket_failure(void) {
+test_udp_output_change(void) {
     int rc = 0;
     static dsd_opts opts;
     static dsd_state state;
     DSD_MEMSET(&opts, 0, sizeof(opts));
     DSD_MEMSET(&state, 0, sizeof(state));
-    if (dsd_socket_init() != 0) {
-        DSD_FPRINTF(stderr, "FAIL: socket init\n");
-        return 1;
-    }
-    g_udp_connect_result = 0;
+    opts.audio_out_type = 0;
+    g_retarget_calls = 0;
+    g_close_output_calls = 0;
 
-    /* Failing after it created the socket. */
-    const dsd_socket_t half_open = dsd_socket_create(AF_INET, SOCK_DGRAM, 0);
-    if (half_open == DSD_INVALID_SOCKET) {
-        DSD_FPRINTF(stderr, "FAIL: UDP socket create\n");
-        g_udp_connect_result = -1;
-        return 1;
-    }
-    g_udp_connectA_leftover = half_open;
-    g_udp_connectA_calls = 0;
-    opts.monitor_input_audio = 1;
-    opts.udp_sockfdA = DSD_INVALID_SOCKET;
-    rc |= expect_int("udp output with a failing analog socket",
-                     svc_udp_output_config(&opts, &state, "127.0.0.1", 23456), 0);
-    rc |= expect_int("udp output enabled", opts.audio_out_type, 8);
-    rc |= expect_int("analog socket attempted", g_udp_connectA_calls, 1);
-    rc |= expect_int("failed analog socket left invalid", opts.udp_sockfdA == DSD_INVALID_SOCKET, 1);
-    rc |= expect_int("half-created analog socket closed", dsd_socket_close(half_open) != 0, 1);
+    g_retarget_result = -1;
+    rc |= expect_int("a refused udp target", svc_udp_output_config(&opts, &state, "bad.invalid", 23456), -1);
+    rc |= expect_int("the target is asked for", g_retarget_calls, 1);
+    rc |= expect_str("its host", g_retarget_host, "bad.invalid");
+    rc |= expect_int("its port", g_retarget_port, 23456);
+    rc |= expect_int("the output type stays", opts.audio_out_type, 0);
+    rc |= expect_int("the local streams play on", g_close_output_calls, 0);
 
-    /* Failing before it created one. */
-    g_udp_connectA_leftover = DSD_INVALID_SOCKET;
-    opts.udp_sockfdA = DSD_INVALID_SOCKET;
-    rc |= expect_int("udp output with no analog socket", svc_udp_output_config(&opts, &state, "127.0.0.1", 23456), 0);
-    rc |= expect_int("uncreated analog socket left invalid", opts.udp_sockfdA == DSD_INVALID_SOCKET, 1);
+    g_retarget_result = 0;
+    rc |= expect_int("a udp target", svc_udp_output_config(&opts, &state, "127.0.0.1", 23456), 0);
+    rc |= expect_int("udp output in force", opts.audio_out_type, 8);
+    rc |= expect_int("the local streams close", g_close_output_calls, 1);
 
-    /* Without the source monitor or ProVoice there is no analog socket to open. */
-    g_udp_connectA_calls = 0;
-    opts.monitor_input_audio = 0;
-    rc |= expect_int("digital-only udp output", svc_udp_output_config(&opts, &state, "127.0.0.1", 23456), 0);
-    rc |= expect_int("digital-only udp output opens no analog socket", g_udp_connectA_calls, 0);
-    /* Auto enables ProVoice, but with no EDACS addressing selected it writes no analog audio: no socket. Selecting
-       EDACS (standard addressing, as -fh -fa) makes it an EDACS session, which does. */
-    opts.frame_p25p1 = opts.frame_dmr = opts.frame_nxdn48 = opts.frame_provoice = opts.frame_m17 = 1;
-    state.ea_mode = -1;
-    rc |= expect_int("auto udp output", svc_udp_output_config(&opts, &state, "127.0.0.1", 23456), 0);
-    rc |= expect_int("auto udp output opens no analog socket", g_udp_connectA_calls, 0);
+    /* A trunked EDACS session (-fh -T -8): the -8 monitor goes off, as `-o udp` at startup turns it off. */
+    opts.frame_provoice = 1;
     state.ea_mode = 0;
-    rc |= expect_int("edacs udp output", svc_udp_output_config(&opts, &state, "127.0.0.1", 23456), 0);
-    rc |= expect_int("edacs udp output opens the analog socket", g_udp_connectA_calls, 1);
-    opts.udp_sockfdA = DSD_INVALID_SOCKET;
-    opts.frame_p25p1 = opts.frame_dmr = opts.frame_nxdn48 = opts.frame_provoice = opts.frame_m17 = 0;
-
-    g_udp_connect_result = -1;
-    return rc;
-}
-
-/* A new UDP target while an analog socket (port + 2) is open: that socket sends to the old host and port, so it is
- * closed and reopened for the new target, whether or not the current mode writes to it. The -8 source monitor can be
- * turned back on later, and its toggle opens no socket: it must find one, as it did before the target changed. A
- * reopen that fails leaves the descriptor invalid, for the lazy open of a later switch to Analog
- * (dsd_audio_ensure_analog_output() opens from an invalid descriptor only, see CORE_AUDIO_ENSURE_OUTPUT). A target
- * the primary connection refuses changes nothing about the analog socket. */
-static int
-test_udp_output_target_change_moves_analog_socket(void) {
-    int rc = 0;
-    static dsd_opts opts;
-    static dsd_state state;
-    DSD_MEMSET(&opts, 0, sizeof(opts));
-    DSD_MEMSET(&state, 0, sizeof(state));
-    if (dsd_socket_init() != 0) {
-        DSD_FPRINTF(stderr, "FAIL: socket init\n");
-        return 1;
-    }
-    g_udp_connect_result = 0;
-
-    /* A -8 session with the source monitor turned off since: the analog socket is still open. */
-    const dsd_socket_t old_analog = dsd_socket_create(AF_INET, SOCK_DGRAM, 0);
-    const dsd_socket_t moved = dsd_socket_create(AF_INET, SOCK_DGRAM, 0);
-    if (old_analog == DSD_INVALID_SOCKET || moved == DSD_INVALID_SOCKET) {
-        DSD_FPRINTF(stderr, "FAIL: UDP socket create\n");
-        g_udp_connect_result = -1;
-        return 1;
-    }
-    opts.udp_sockfdA = old_analog;
-    opts.monitor_input_audio = 0;
-    g_udp_connectA_leftover = moved;
-    g_udp_connectA_result = 0;
-    g_udp_connectA_calls = 0;
+    opts.trunk_enable = 1;
+    opts.monitor_input_audio = 1;
     rc |=
-        expect_int("new udp target with the monitor off", svc_udp_output_config(&opts, &state, "127.0.0.2", 23466), 0);
-    rc |= expect_int("an open analog socket is reopened with the monitor off", g_udp_connectA_calls, 1);
-    rc |= expect_int("analog socket moved to the new target", opts.udp_sockfdA == moved, 1);
-    rc |= expect_int("stale analog socket closed", dsd_socket_close(old_analog) != 0, 1);
-    /* Source monitoring back on: the toggle only sets the flag, and the socket is there for it. */
-    opts.monitor_input_audio = 1;
-    rc |= expect_int("monitor back on finds the analog socket", opts.udp_sockfdA != DSD_INVALID_SOCKET, 1);
-    opts.monitor_input_audio = 0;
+        expect_int("a trunked EDACS session's udp target", svc_udp_output_config(&opts, &state, "127.0.0.1", 23456), 0);
+    rc |= expect_int("turns the -8 monitor off", opts.monitor_input_audio, 0);
+    opts.frame_provoice = 0;
+    opts.trunk_enable = 0;
 
-    /* The reopen fails: the descriptor is left invalid for the lazy open. */
-    g_udp_connectA_leftover = DSD_INVALID_SOCKET;
-    g_udp_connectA_result = -1;
-    g_udp_connectA_calls = 0;
-    rc |=
-        expect_int("new udp target with a failing reopen", svc_udp_output_config(&opts, &state, "127.0.0.4", 23486), 0);
-    rc |= expect_int("failing reopen attempted", g_udp_connectA_calls, 1);
-    rc |= expect_int("failed reopen left invalid for the lazy open", opts.udp_sockfdA == DSD_INVALID_SOCKET, 1);
-    rc |= expect_int("moved analog socket closed before the reopen", dsd_socket_close(moved) != 0, 1);
-
-    /* The same with the source monitor on: the analog socket is reopened for the new target at once. */
-    const dsd_socket_t stale = dsd_socket_create(AF_INET, SOCK_DGRAM, 0);
-    const dsd_socket_t fresh = dsd_socket_create(AF_INET, SOCK_DGRAM, 0);
-    if (stale == DSD_INVALID_SOCKET || fresh == DSD_INVALID_SOCKET) {
-        DSD_FPRINTF(stderr, "FAIL: UDP socket create\n");
-        g_udp_connect_result = -1;
-        return 1;
-    }
-    opts.udp_sockfdA = stale;
-    opts.monitor_input_audio = 1;
-    g_udp_connectA_leftover = fresh;
-    g_udp_connectA_result = 0;
-    g_udp_connectA_calls = 0;
-    rc |= expect_int("new udp target with the monitor on", svc_udp_output_config(&opts, &state, "127.0.0.3", 23476), 0);
-    rc |= expect_int("monitor on reopens the analog socket", g_udp_connectA_calls, 1);
-    rc |= expect_int("analog socket is the reopened one", opts.udp_sockfdA == fresh, 1);
-    rc |= expect_int("stale analog socket closed before the reopen", dsd_socket_close(stale) != 0, 1);
-    rc |= expect_int("reopened analog socket left open", dsd_socket_close(fresh), 0);
-
-    /* A new target the primary connection refuses leaves a working analog socket where it was, still open and
-       untouched, as before the analog socket followed the target. */
-    const dsd_socket_t working = dsd_socket_create(AF_INET, SOCK_DGRAM, 0);
-    if (working == DSD_INVALID_SOCKET) {
-        DSD_FPRINTF(stderr, "FAIL: UDP socket create\n");
-        g_udp_connect_result = -1;
-        return 1;
-    }
-    opts.udp_sockfdA = working;
-    opts.monitor_input_audio = 1;
-    g_udp_connect_result = -1;
-    g_udp_connectA_leftover = DSD_INVALID_SOCKET;
-    g_udp_connectA_calls = 0;
-    rc |= expect_int("refused udp target", svc_udp_output_config(&opts, &state, "bad.invalid", 23496), -1);
-    rc |= expect_int("refused udp target keeps the analog socket", opts.udp_sockfdA == working, 1);
-    rc |= expect_int("refused udp target does not reopen the analog socket", g_udp_connectA_calls, 0);
-    rc |= expect_int("working analog socket left open", dsd_socket_close(working), 0);
-
-    opts.udp_sockfdA = DSD_INVALID_SOCKET;
-    g_udp_connectA_leftover = DSD_INVALID_SOCKET;
-    g_udp_connectA_result = -1;
-    g_udp_connect_result = -1;
+    /* The M17 UDP/IP receiver owns the socket. */
+    opts.m17decoderip = 1;
+    g_retarget_calls = 0;
+    rc |= expect_int("refused while the M17 receiver runs", svc_udp_output_config(&opts, &state, "127.0.0.1", 23456),
+                     SVC_UDP_OUTPUT_M17_RECEIVER);
+    rc |= expect_int("nothing asked", g_retarget_calls, 0);
+    opts.playfiles = 1;
+    rc |= expect_int("MBE playback runs instead", svc_udp_output_config(&opts, &state, "127.0.0.1", 23456), 0);
+    opts.playfiles = 0;
+    opts.m17encoder = 1;
+    rc |= expect_int("an M17 encoder runs instead", svc_udp_output_config(&opts, &state, "127.0.0.1", 23456), 0);
+    opts.m17encoder = 0;
+    opts.m17decoderip = 0;
+    g_retarget_result = -1;
     return rc;
 }
 
@@ -3838,8 +3768,7 @@ main(void) {
     rc |= test_am_bandwidth_services();
 #endif
     rc |= test_file_network_and_import_failure_contracts();
-    rc |= test_udp_output_analog_socket_failure();
-    rc |= test_udp_output_target_change_moves_analog_socket();
+    rc |= test_udp_output_change();
     rc |= test_channel_map_reimport_replaces_previous_map();
     rc |= test_channel_map_import_warns_over_configured_policy();
     rc |= test_channel_map_keys_adopt_and_clear();

@@ -74,6 +74,7 @@
 #include <dsd-neo/platform/input_backlog.h>
 #include <dsd-neo/platform/posix_compat.h>
 #include <dsd-neo/platform/sockets.h>
+#include <dsd-neo/platform/threading.h>
 #include <dsd-neo/platform/timing.h>
 #include <dsd-neo/protocol/dmr/dmr.h>
 #include <dsd-neo/protocol/dmr/dmr_t3_channels.h>
@@ -5429,14 +5430,19 @@ dsd_engine_cleanup_close_radio(dsd_opts* opts, dsd_state* state) {
 
 static void
 dsd_engine_cleanup_close_net(dsd_opts* opts) {
+    /* Each closed socket is marked closed: a host that runs another session on these options would otherwise close
+       a number the system has handed to a new socket (a UDP output change closes the sockets it replaces). */
     if (opts->udp_sockfd != DSD_INVALID_SOCKET) {
         dsd_socket_close(opts->udp_sockfd);
+        opts->udp_sockfd = DSD_INVALID_SOCKET;
     }
     if (opts->udp_sockfdA != DSD_INVALID_SOCKET) {
         dsd_socket_close(opts->udp_sockfdA);
+        opts->udp_sockfdA = DSD_INVALID_SOCKET;
     }
     if (opts->m17_udp_sock != DSD_INVALID_SOCKET) {
         dsd_socket_close(opts->m17_udp_sock);
+        opts->m17_udp_sock = DSD_INVALID_SOCKET;
     }
     if (opts->udp_in_ctx) {
         udp_input_stop(opts);
@@ -5987,7 +5993,13 @@ dsd_engine_run_with_lifecycle(dsd_opts* opts, dsd_state* state, const dsd_engine
        returns: a host that runs one session after another on this thread starts each from its own mode. */
     dsd_fp_mode_scope host_fp_mode;
     dsd_bootstrap_apply_fp_mode(&host_fp_mode);
+    /* The decoder thread opens and closes the session's audio devices (the output a device switch moves, a Pulse input),
+       so it is prepared for audio for the run (on Windows a COM apartment, which a blocking WASAPI stream needs on the
+       thread that opens it), whichever thread initialized the audio backend: the terminal's device chooser can list
+       the devices first, on its own thread. Left after the session closed its streams. */
+    const int audio_thread = dsd_thread_audio_enter();
     const int rc = engine_run_session(opts, state, hooks);
+    dsd_thread_audio_leave(audio_thread);
     dsd_runtime_fp_mode_scope_leave(&host_fp_mode);
     return rc;
 }

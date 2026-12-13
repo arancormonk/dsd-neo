@@ -169,6 +169,12 @@ typedef struct {
      */
     uint8_t source_zero_checked;
     /**
+     * Non-zero when the message carries no source field by design, so the call has no talker to name (a P25 telephone
+     * interconnect voice user, issue #1041); with @ref ota_source_id 0 only. 0 says nothing
+     * (dsd_call_snapshot::source_absent).
+     */
+    uint8_t source_absent;
+    /**
      * dsd_analog_mode (<dsd-neo/core/analog_mode.h>) of an analog (DSD_SYNC_ANALOG) call; 0 (unknown) otherwise.
      * Taken by the observation that begins an epoch; a later observation never changes it.
      */
@@ -433,6 +439,14 @@ typedef struct {
      * attribution still treat source 0 as no radio.
      */
     uint8_t source_zero_checked;
+    /**
+     * 1 when a message of this call carried no source field by design while ota_source_id is 0
+     * (dsd_call_observation::source_absent, issue #1041: a P25 telephone interconnect call, whose other party is the
+     * telephone network). Sticky for the epoch and carried into a reacquired epoch. In the identity comparison it is a
+     * talker of its own: against a nonzero source or a checked 0, either way round, it names another call, so a radio's
+     * call and a telephone call to the same address never merge. Nothing else reads it: the source stays unknown.
+     */
+    uint8_t source_absent;
     /**
      * 1 when the call ended on a terminator its own protocol's decoder verified, of a call kind that does not
      * contradict its own (dsd_call_state_end_own_terminator()), 0 for any other end, another protocol's terminator or

@@ -87,7 +87,6 @@ p25_sm_tick_guard_leave(void) {
     }
 }
 
-static int g_close_audio_calls;
 static int g_open_audio_rc;
 static int g_reset_history_calls;
 static int g_disable_event_log_calls;
@@ -95,8 +94,9 @@ static int g_set_event_log_calls;
 static int g_set_event_log_rc;
 static char g_set_event_log_path[256];
 
+/* An unmute reopens the streams (dsd_audio_reopen_output(): CORE_AUDIO_ENSURE_OUTPUT tests which ones). */
 int
-openAudioOutput(dsd_opts* opts, const dsd_state* state) {
+dsd_audio_reopen_output(dsd_opts* opts, const dsd_state* state) {
     (void)opts;
     (void)state;
     g_open_audio_calls++;
@@ -112,12 +112,6 @@ dsd_audio_ensure_analog_output(dsd_opts* opts) {
     (void)opts;
     g_ensure_analog_calls++;
     return g_ensure_analog_rc;
-}
-
-void
-closeAudioOutput(dsd_opts* opts) {
-    (void)opts;
-    g_close_audio_calls++;
 }
 
 void
@@ -571,22 +565,18 @@ test_audio_actions(void) {
     opts.audio_out = 0;
     opts.audio_out_type = 0;
     g_open_audio_calls = 0;
-    g_close_audio_calls = 0;
     g_open_audio_rc = -1;
     cmd.id = DSD_APP_CMD_TOGGLE_MUTE;
     cmd.n = 0;
     dispatch_one(dsd_app_actions_audio, &opts, &state, &cmd);
     rc |= expect_int("mute failed open leaves output off", opts.audio_out, 0);
-    rc |= expect_int("mute failed open calls close", g_close_audio_calls, 1);
-    rc |= expect_int("mute failed open calls open", g_open_audio_calls, 1);
+    rc |= expect_int("mute failed open reopens the output", g_open_audio_calls, 1);
     rc |= expect_true("mute failed open toast", strstr(state.ui_msg, "open failed") != NULL);
     g_open_audio_calls = 0;
-    g_close_audio_calls = 0;
     g_open_audio_rc = 0;
     dispatch_one(dsd_app_actions_audio, &opts, &state, &cmd);
     rc |= expect_int("mute successful open enables output", opts.audio_out, 1);
-    rc |= expect_int("mute successful open calls close", g_close_audio_calls, 1);
-    rc |= expect_int("mute successful open calls open", g_open_audio_calls, 1);
+    rc |= expect_int("mute successful open reopens the output", g_open_audio_calls, 1);
     rc |= expect_true("mute successful open toast", strstr(state.ui_msg, "Output: On") != NULL);
     dispatch_one(dsd_app_actions_audio, &opts, &state, &cmd);
     rc |= expect_int("mute toggle disables output", opts.audio_out, 0);

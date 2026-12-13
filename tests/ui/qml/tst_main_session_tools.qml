@@ -1526,6 +1526,95 @@ Item {
             }
         }
 
+        // Issue #1044 (B1): a start the decoder's check of its arguments would refuse is found when Listen is asked
+        // for, before the session stops: a saved system's own arguments, and the app's arguments for a list held on
+        // its row. Each is shown disabled with the reason, the session kept; checked again when picked, after a
+        // Settings change made while the menu was open.
+        function test_listen_refuses_before_the_session_stops() {
+            savedSystems.add({name: "County", sourceType: "rtltcp", host: "127.0.0.1", port: 1234,
+                freqMhz: "852.0125", extraArgs: "--bogus"});
+            var county = savedSystems.get(savedSystems.count - 1).uid;
+            var hospital = addScanList("Hospital", "ER desk", "852.0125");
+            try {
+                exploreOn("852.012500");
+                var button = listenButton();
+                tryVerify(function () { return button.visible; });
+                var stops = decoderHost.stopCalls();
+                button.activate();
+                var menu = findChild(app, "listenMenu");
+                tryVerify(function () { return menu.visible; });
+                compare(decoderHost.stopCalls(), stops, "asking stops nothing");
+                var saved = findChild(menu, "actionMenuAction1");
+                verify(!saved.enabled, "the saved system's start is refused");
+                compare(saved.Accessible.name, "Start “County”. “County” has Extra decoder arguments the decoder "
+                        + "refuses: Unrecognized option (argument 1).");
+                var held = findChild(menu, "actionMenuAction0");
+                verify(held.enabled, "the list can start");
+                // The app's arguments change while the menu is open, and the tuning moves off the channel: the
+                // pick checks again, stops nothing, and the menu it came from comes back with the row refused.
+                prefs.extraArgs = "-J --print-config -F";
+                testContext.setMetrics({centerFreqHz: 853500000, channelBandwidthHz: 12500});
+                held.activate();
+                compare(decoderHost.stopCalls(), stops, "the pick stops nothing");
+                verify(!app.pendingRestart);
+                tryVerify(function () { return menu.visible; }, 5000, "the menu again, refreshed");
+                compare(menu.actions.length, 2, "the rows it was picked from");
+                var refused = findChild(menu, "actionMenuAction0");
+                verify(!refused.enabled);
+                compare(refused.Accessible.name, "Listen to Hospital / ER desk with its settings. “Hospital”: The Extra "
+                        + "decoder arguments in Settings were refused: -J needs a value, but an option follows it.");
+                compare(decoderHost.sessionState, 2, "the Explore session runs on");
+                // Mended, the same pick starts the list held on its row.
+                prefs.extraArgs = "";
+                testContext.setMetrics({centerFreqHz: 852012500, channelBandwidthHz: 12500});
+                menu.visible = false;
+                button.activate();
+                tryVerify(function () { return menu.visible; });
+                findChild(menu, "actionMenuAction0").activate();
+                tryCompare(decoderHost, "sessionState", 1);
+                compare(heldTarget(testContext.lastStartArgs()), hospital.entries[0].uid);
+            } finally {
+                prefs.extraArgs = "";
+                endExplore();
+                testContext.setLifecyclePhase(2);
+                removeScanLists([hospital.uid]);
+                var at = savedSystems.rowForUid(county);
+                if (at >= 0)
+                    savedSystems.remove(at);
+            }
+        }
+
+        // Issue #1044 (B1): one action alone, enabled as offered, whose start the decoder's check refuses: Listen checks
+        // it once, stops nothing, and shows the menu with it disabled and why.
+        function test_listen_refuses_a_lone_action_before_the_session_stops() {
+            savedSystems.add({name: "Depot", sourceType: "rtltcp", host: "127.0.0.1", port: 1234,
+                freqMhz: "853.0125", extraArgs: "--bogus"});
+            var depot = savedSystems.get(savedSystems.count - 1).uid;
+            try {
+                exploreOn("853.012500");
+                var button = listenButton();
+                tryVerify(function () { return button.visible; });
+                compare(button.text, "Start “Depot”");
+                var stops = decoderHost.stopCalls();
+                button.activate();
+                var menu = findChild(app, "listenMenu");
+                tryVerify(function () { return menu.visible; });
+                var row = findChild(menu, "actionMenuAction0");
+                verify(!row.enabled);
+                compare(row.Accessible.name, "Start “Depot”. “Depot” has Extra decoder arguments the decoder refuses: "
+                        + "Unrecognized option (argument 1).");
+                compare(decoderHost.stopCalls(), stops, "nothing stops");
+                verify(!app.pendingRestart);
+                compare(decoderHost.sessionState, 2);
+            } finally {
+                endExplore();
+                testContext.setLifecyclePhase(2);
+                var at = savedSystems.rowForUid(depot);
+                if (at >= 0)
+                    savedSystems.remove(at);
+            }
+        }
+
         // A scan list's entry for a saved system is a target of that list too: on the system's channel, Explore
         // offers to listen with the list held on that entry, beside starting the saved system itself.
         function test_listen_offers_a_list_held_on_its_saved_system_entry() {

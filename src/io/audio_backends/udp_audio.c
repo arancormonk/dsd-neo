@@ -13,11 +13,13 @@
 #include <dsd-neo/runtime/decode_clock.h>
 #include <dsd-neo/runtime/log.h>
 #if !DSD_PLATFORM_WIN_NATIVE
+#include <arpa/inet.h>
 #include <errno.h>
 #include <netinet/in.h>
 #endif
 #include <stdint.h>
 #include <stdio.h>
+#include <string.h>
 #if !DSD_PLATFORM_WIN_NATIVE
 #include <sys/socket.h>
 #endif
@@ -217,5 +219,68 @@ udp_socket_connectA(dsd_opts* opts, dsd_state* state) {
     }
 
     DSD_MEMSET(&g_udp_report_analog, 0, sizeof(g_udp_report_analog));
+    return 0;
+}
+
+/* A UDP socket that can send to a broadcast address, or DSD_INVALID_SOCKET with *@p error the socket error of the call
+   that failed, read before the cleanup can overwrite it. */
+static dsd_socket_t
+udp_audio_new_socket(int* error) {
+    const dsd_socket_t sock = dsd_socket_create(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    if (sock == DSD_INVALID_SOCKET) {
+        *error = dsd_socket_get_error();
+        return DSD_INVALID_SOCKET;
+    }
+    int broadcast = 1;
+    if (dsd_socket_setsockopt(sock, SOL_SOCKET, SO_BROADCAST, &broadcast, sizeof(broadcast)) != 0) {
+        *error = dsd_socket_get_error();
+        (void)dsd_socket_close(sock);
+        return DSD_INVALID_SOCKET;
+    }
+    return sock;
+}
+
+int
+udp_audio_retarget(dsd_opts* opts, const char* host, int port) {
+    if (!opts || !host || host[0] == '\0' || strlen(host) >= sizeof opts->udp_hostname || port <= 0
+        || port > 65535 - 2) {
+        LOG_ERROR("UDP output: %s:%d is not a target with an analog port (port + 2); the output is unchanged\n",
+                  host ? host : "", port);
+        return -1;
+    }
+    /* One lookup for both: a name with several addresses cannot split the digital and the analog audio. */
+    struct sockaddr_in digital;
+    if (dsd_socket_resolve(host, port, &digital) != 0) {
+        LOG_ERROR("UDP output: %s does not resolve; the output is unchanged\n", host);
+        return -1;
+    }
+    struct sockaddr_in analog = digital;
+    analog.sin_port = htons((uint16_t)(port + 2));
+    int error = 0;
+    const dsd_socket_t sock = udp_audio_new_socket(&error);
+    const dsd_socket_t sockA = (sock != DSD_INVALID_SOCKET) ? udp_audio_new_socket(&error) : DSD_INVALID_SOCKET;
+    if (sockA == DSD_INVALID_SOCKET) {
+        if (sock != DSD_INVALID_SOCKET) {
+            (void)dsd_socket_close(sock);
+        }
+        LOG_ERROR("UDP output: no socket for %s:%d (socket error %d); the output is unchanged\n", host, port, error);
+        return -1;
+    }
+    if (opts->udp_sockfd != DSD_INVALID_SOCKET) {
+        (void)dsd_socket_close(opts->udp_sockfd);
+    }
+    if (opts->udp_sockfdA != DSD_INVALID_SOCKET) {
+        (void)dsd_socket_close(opts->udp_sockfdA);
+    }
+    opts->udp_sockfd = sock;
+    opts->udp_sockfdA = sockA;
+    address = digital;
+    addressA = analog;
+    DSD_MEMSET(&g_udp_report_digital, 0, sizeof(g_udp_report_digital));
+    DSD_MEMSET(&g_udp_report_analog, 0, sizeof(g_udp_report_analog));
+    if (host != opts->udp_hostname) {
+        DSD_SNPRINTF(opts->udp_hostname, sizeof opts->udp_hostname, "%s", host);
+    }
+    opts->udp_portno = port;
     return 0;
 }
