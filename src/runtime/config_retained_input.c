@@ -196,6 +196,17 @@ dsd_user_config_retain_input(dsd_state* state, const dsdneoUserConfig* cfg) {
     return 0;
 }
 
+int
+dsd_user_config_reserve_retained_input(dsd_state* state) {
+    if (state == NULL) {
+        return -1;
+    }
+    if (retained_input_of(state) != NULL) {
+        return 0;
+    }
+    return retained_input_slot(state) != NULL ? 1 : -1;
+}
+
 /* One [input] key of the merge: its field, and the field of its `_is_set` flag (0 for none: has_input, at offset 0, is
    no key's flag). A flagged key counts as set when its flag is; any other when it differs from the default. */
 typedef struct {

@@ -2225,36 +2225,59 @@ ui_restore_released_pulse(dsd_opts* opts, dsd_state* state) {
     return -1;
 }
 
+/* The input a radio row leaves for an I/Q replay (ui_input_left_for_replay()): its copy, and whether the row reserved
+   the storage the replay retains it in (dsd_user_config_reserve_retained_input()). */
+typedef struct {
+    dsdneoUserConfig* left;
+    int reserved;
+} ui_replay_return;
+
 /*
  * The input a radio row leaves for an I/Q replay (issue #743): the RTL-SDR row reopens the replay a switch to PCM left
  * (svc_rtl_row_destination()), and the replay session saves the input it ran until then, the last one a save could
- * describe, so leaving the replay and coming back never drops the [input] from the save. NULL when the row opens no
- * replay, the session already runs one, or the copy cannot be allocated.
+ * describe, so leaving the replay and coming back never drops the [input] from the save. Its copy, in @p out, and the
+ * storage the replay retains it in are allocated before the row switches (issue #1027 B27): the input can hold a key
+ * the config cannot hold whole, whose mark only the copy carries to the replay's saves. 0, @p out holding no copy when
+ * the row opens no replay or the session already runs one; -1 when either allocation failed, and the row is refused.
  */
-static dsdneoUserConfig*
-ui_input_left_for_replay(const dsd_opts* opts, const dsd_state* state, int cmd_id) {
+static int
+ui_input_left_for_replay(const dsd_opts* opts, dsd_state* state, int cmd_id, ui_replay_return* out) {
+    out->left = NULL;
+    out->reserved = 0;
     if (cmd_id != DSD_APP_CMD_RTL_ENABLE_INPUT || dsd_opts_input_saves_loaded_input(opts)) {
-        return NULL;
+        return 0;
     }
     char destination[sizeof opts->audio_in_dev];
     svc_rtl_row_destination(opts, destination, sizeof destination);
     if (!dsd_opts_audio_in_dev_saves_loaded_input(destination)) {
-        return NULL;
+        return 0;
     }
-    dsdneoUserConfig* left = (dsdneoUserConfig*)malloc(sizeof *left);
-    if (left) {
-        dsd_snapshot_opts_to_user_config(opts, state, left);
+    out->left = (dsdneoUserConfig*)malloc(sizeof *out->left);
+    const int reserved = out->left ? dsd_user_config_reserve_retained_input(state) : -1;
+    if (reserved < 0) {
+        free(out->left);
+        out->left = NULL;
+        LOG_WARN("Input: out of memory keeping the input before the replay; the input is left as it is.\n");
+        return -1;
     }
-    return left;
+    out->reserved = reserved;
+    dsd_snapshot_opts_to_user_config(opts, state, out->left);
+    return 0;
 }
 
-/* The replay the row opened saves @p left (ui_input_left_for_replay()); a start that failed put the input back. */
+/* The replay the row opened saves the input it left (ui_input_left_for_replay()); a start that failed put the input
+   back, and the storage the row reserved for it goes. */
 static void
-ui_keep_input_left_for_replay(const dsd_opts* opts, dsd_state* state, dsdneoUserConfig* left) {
+ui_keep_input_left_for_replay(const dsd_opts* opts, dsd_state* state, const ui_replay_return* kept) {
+    dsdneoUserConfig* left = kept->left;
     if (!left) {
         return;
     }
-    if (dsd_opts_input_saves_loaded_input(opts)) {
+    if (!dsd_opts_input_saves_loaded_input(opts)) {
+        if (kept->reserved) {
+            dsd_user_config_forget_retained_input(state);
+        }
+    } else {
         if (dsd_user_config_retain_input(state, left) != 0) {
             LOG_WARN("Input: out of memory keeping the input before the replay; a save writes no [input].\n");
         } else if (dsd_user_config_unholdable_key(left) != NULL) {
@@ -2342,6 +2365,30 @@ ui_radio_row_start_locked(dsd_opts* opts, dsd_state* state, int cmd_id, ui_radio
     }
 }
 
+/* What a radio row's start (@p out) says, and the command's status. */
+static int
+ui_rtl_enable_input_result(dsd_state* state, int cmd_id, const ui_radio_row_outcome* out) {
+    int result = ui_cmd_apply_status_from_service_rc(out->rc);
+    if (out->rc == 0) {
+        if (!out->output_failed) {
+            ui_set_toast(state, 3, "Applied: %s input enabled",
+                         cmd_id == DSD_APP_CMD_AIRSPY_ENABLE_INPUT ? "Airspy" : "RTL");
+        } else {
+            result = UI_CMD_APPLY_FAILED;
+        }
+    } else if (out->pulse_lost) {
+        ui_set_toast(state, 5, "Failed: the IF audio input did not start, and the Pulse input did not open again");
+    } else if (out->if_audio_lost) {
+        ui_set_toast(state, 5, "Failed: the IF audio input stopped, choose it again to reopen it; %s did not start: %s",
+                     cmd_id == DSD_APP_CMD_AIRSPY_ENABLE_INPUT ? "Airspy" : "the radio", out->why);
+    } else if (!out->failed) {
+        ui_set_toast(state, 3, "Unsupported: active radio backend cannot enable RTL input");
+    } else {
+        ui_set_rollback_toast(state, out->refused ? "Refused: " : "Failed: ", out->why, out->capture_stopped);
+    }
+    return result;
+}
+
 static int
 ui_cmd_handle_rtl_enable_input(dsd_opts* opts, dsd_state* state, const struct dsd_app_command* c) {
     if (opts && state && ui_input_switch_refused(opts, state)) {
@@ -2355,31 +2402,16 @@ ui_cmd_handle_rtl_enable_input(dsd_opts* opts, dsd_state* state, const struct ds
     }
     ui_radio_row_outcome out;
     DSD_MEMSET(&out, 0, sizeof out);
-    dsdneoUserConfig* left_for_replay = ui_input_left_for_replay(opts, state, c->id);
+    ui_replay_return left_for_replay;
+    if (ui_input_left_for_replay(opts, state, c->id, &left_for_replay) != 0) {
+        ui_set_toast(state, 5, "Failed: RTL input -> out of memory; input unchanged");
+        return UI_CMD_APPLY_FAILED;
+    }
     p25_sm_tick_guard_enter();
     ui_radio_row_start_locked(opts, state, c->id, &out);
     p25_sm_tick_guard_leave();
-    ui_keep_input_left_for_replay(opts, state, left_for_replay);
-
-    int result = ui_cmd_apply_status_from_service_rc(out.rc);
-    if (out.rc == 0) {
-        if (!out.output_failed) {
-            ui_set_toast(state, 3, "Applied: %s input enabled",
-                         c->id == DSD_APP_CMD_AIRSPY_ENABLE_INPUT ? "Airspy" : "RTL");
-        } else {
-            result = UI_CMD_APPLY_FAILED;
-        }
-    } else if (out.pulse_lost) {
-        ui_set_toast(state, 5, "Failed: the IF audio input did not start, and the Pulse input did not open again");
-    } else if (out.if_audio_lost) {
-        ui_set_toast(state, 5, "Failed: the IF audio input stopped, choose it again to reopen it; %s did not start: %s",
-                     c->id == DSD_APP_CMD_AIRSPY_ENABLE_INPUT ? "Airspy" : "the radio", out.why);
-    } else if (!out.failed) {
-        ui_set_toast(state, 3, "Unsupported: active radio backend cannot enable RTL input");
-    } else {
-        ui_set_rollback_toast(state, out.refused ? "Refused: " : "Failed: ", out.why, out.capture_stopped);
-    }
-    return result;
+    ui_keep_input_left_for_replay(opts, state, &left_for_replay);
+    return ui_rtl_enable_input_result(state, c->id, &out);
 }
 
 static int

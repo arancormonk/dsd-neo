@@ -1167,6 +1167,18 @@ void dsd_snapshot_opts_to_user_config_as_run(const dsd_opts* opts, const dsd_sta
 int dsd_user_config_retain_input(dsd_state* state, const dsdneoUserConfig* cfg);
 
 /**
+ * @brief Allocate @p state's retained-[input] storage when it has none, so a later dsd_user_config_retain_input()
+ *        cannot fail for memory (issue #1027): a change that must retain an input after it switches reserves the
+ *        storage first, and is refused when it cannot.
+ *
+ * Storage this reserved holds no [input] (a snapshot of it saves none) until an input is retained into it; a caller
+ * that retains nothing after all drops it (dsd_user_config_forget_retained_input()).
+ *
+ * @return 1 when it allocated the storage, 0 when @p state had it, -1 when @p state is NULL or the allocation failed.
+ */
+int dsd_user_config_reserve_retained_input(dsd_state* state);
+
+/**
  * @brief Merge the [input] keys @p patch sets into the retained [input] (retained whole when none is held).
  *
  * A key counts as set when its value differs from dsd_user_config_init()'s, or, for a key with an `_is_set` flag

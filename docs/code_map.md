@@ -6162,7 +6162,9 @@ suite runs under this compiler.
       stream whose keys build no spec, or whose RATE no plan takes, is refused before anything changes, as the next start
       would refuse the save. An `[input]` that is a file input of a non-file spec
       (`dsd_user_config_file_path_is_input_spec()`) is never retained. The RTL-SDR row that returns a PCM session to the
-      replay it left retains the snapshot of the input it leaves (`ui_input_left_for_replay()`);
+      replay it left retains the snapshot of the input it leaves (`ui_input_left_for_replay()`), the copy and the
+      retained storage (`dsd_user_config_reserve_retained_input()`) allocated before it switches: one that cannot be
+      allocated refuses the row, the input unchanged;
       `dsd_app_drain_cmds()` drops the copy after any command that left the replay. An input value the snapshot could
       not hold whole (issue #1027 B22, B27: `snapshot_copy_whole()` leaves the field empty and sets its
       `DSD_USER_CONFIG_UNHOLDABLE_*` bit in `input_unholdable`, inside the `[input]` block) is retained marked, so every

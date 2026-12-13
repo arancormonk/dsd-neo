@@ -12586,6 +12586,21 @@ __wrap_rtl_stream_replay_replan_check_request(const dsd_opts* opts, const rtl_st
     return fake_replay_replan_check(req, out_dsp_rate_hz, out_resampled, why, why_size);
 }
 
+/* The next allocation of a dsdneoUserConfig fails (an out-of-memory case); others go through. */
+static int g_fail_next_config_alloc;
+
+void* __real_malloc(size_t size);
+void* __wrap_malloc(size_t size);
+
+void*
+__wrap_malloc(size_t size) {
+    if (g_fail_next_config_alloc && size == sizeof(dsdneoUserConfig)) {
+        g_fail_next_config_alloc = 0;
+        return NULL;
+    }
+    return __real_malloc(size);
+}
+
 int __wrap_rtl_stream_get_digital_resample_mode(void);
 
 /* The fake replay's or fixed stream's demodulator policy (-1 for any other case's stream, which so never reopens for
@@ -19037,6 +19052,66 @@ test_replay_return_keeps_an_unholdable_input_refused(void) {
     freeState(&state);
     reset_rx_family_wrap();
     dsd_decode_clock_use_system();
+    return rc;
+}
+
+/*
+ * Issue #1027 B27 (plan review r3): the copy of the input the RTL-SDR row leaves for the replay is made before the
+ * switch. When it could not be allocated, the switch went ahead and the replay's saves wrote the input retained before
+ * it, never refusing the file path the session ran, which the config cannot hold whole. The row is refused before it
+ * switches: the file input runs on, nothing opens, and the replay's saves never see it.
+ */
+static int
+test_replay_return_refused_when_its_copy_cannot_be_made(void) {
+    dsd_opts* opts = NULL;
+    dsd_state* state = NULL;
+    if (heap_fixture_new(&opts, &state) != 0) {
+        return 1;
+    }
+    static void* fake_ctx[2];
+    dsdneoUserConfig* loaded = (dsdneoUserConfig*)calloc(1, sizeof *loaded);
+    if (loaded == NULL) {
+        heap_fixture_free(opts, state);
+        return 1;
+    }
+    int rc = 0;
+    init_replay_loaded_input(loaded);
+    init_replay_replan_context(opts, state, fake_ctx, 48000U, 48, 48, DSD_RTL_DSP_BW_SOURCE_DEFAULT);
+    rc |= expect_int("copy fails: retained", dsd_user_config_retain_input(state, loaded), 0);
+    arm_open_audio_input_stub(1, 0);
+    rc |= expect_int("copy fails: leave for pulse", post_empty(DSD_APP_CMD_INPUT_SET_PULSE),
+                     DSD_APP_COMMAND_SUBMIT_QUEUED);
+    rc |= expect_int("copy fails: drained", dsd_app_drain_cmds(opts, state), 1);
+    arm_open_audio_input_stub(0, 0);
+    char long_path[1500];
+    DSD_MEMSET(long_path, 'p', sizeof long_path - 1U);
+    long_path[0] = '/';
+    long_path[sizeof long_path - 1U] = '\0';
+    DSD_SNPRINTF(opts->audio_in_dev, sizeof opts->audio_in_dev, "%s", long_path);
+    opts->audio_in_type = AUDIO_IN_WAV;
+    DSD_SNPRINTF(opts->radio_in_dev, sizeof opts->radio_in_dev, "%s", "iqreplay:capture.iq.json");
+    state->rtl_ctx = NULL;
+    g_config_rtl_open_ok = 1;
+    g_config_rtl_creates = 0;
+    g_fail_next_config_alloc = 1;
+    state->ui_msg[0] = '\0';
+    rc |= expect_int("copy fails: back to the replay", post_empty(DSD_APP_CMD_RTL_ENABLE_INPUT),
+                     DSD_APP_COMMAND_SUBMIT_QUEUED);
+    rc |= expect_int("copy fails: drained", dsd_app_drain_cmds(opts, state), 1);
+    g_fail_next_config_alloc = 0;
+    g_config_rtl_open_ok = 0;
+    rc |= expect_int("copy fails: failed", dsd_app_command_test_last_failed(), 1);
+    rc |= expect_true("copy fails: the file input runs on", !dsd_opts_input_is_iq_replay(opts)
+                                                                && opts->audio_in_type == AUDIO_IN_WAV
+                                                                && strcmp(opts->audio_in_dev, long_path) == 0);
+    rc |= expect_int("copy fails: nothing opened", g_config_rtl_creates, 0);
+    rc |= expect_toast("copy fails: toast", state, "out of memory");
+    state->rtl_ctx = NULL;
+    freeState(state);
+    reset_rx_family_wrap();
+    dsd_decode_clock_use_system();
+    free(loaded);
+    heap_fixture_free(opts, state);
     return rc;
 }
 
@@ -37591,6 +37666,7 @@ cmd_queue_behaviour_cases(void) {
     rc |= test_replay_input_switches_keep_a_saved_input();
     rc |= test_replay_saves_digital_resample_it_runs();
     rc |= test_replay_return_keeps_an_unholdable_input_refused();
+    rc |= test_replay_return_refused_when_its_copy_cannot_be_made();
     rc |= test_replay_widths_held_to_the_planned_rate();
     rc |= test_if_audio_replan_refused();
 #ifdef DSD_NEO_TEST_IO_CONTROL_WRAP
