@@ -1423,6 +1423,11 @@ quoted_key_survives(const dsdneoUserConfig* cfg, const quoted_key* k) {
     }
     const size_t size = value == bounded ? sizeof bounded : k->size;
     bool survives = user_config_quoted_value_survives(k->key, value, size) != 0;
+    if (survives && (k->flags & QK_SERIAL_MARKED) != 0U && value[0] != '\0') {
+        /* A raw serial (a C caller's; a refused one is written as its marker, quoted_key_branch()) is read back only
+           when the loader takes it as a serial (apply_rtl_serial()), else it clears it and refuses the input. */
+        survives = dsd_rtl_serial_is_valid(value) != 0;
+    }
     if (survives && (k->flags & QK_PATH) != 0U) {
         char expanded[2048];
         survives = dsd_config_expand_path(value, expanded, sizeof expanded) == 0 && strcmp(expanded, value) == 0;
@@ -1450,8 +1455,8 @@ config_quoted_values_survive(const char* path, const dsdneoUserConfig* cfg) {
             continue;
         }
         LOG_WARN("WARNING: Config not saved to %s: its [%s] %s cannot be written so that it reads back unchanged (a "
-                 "line break, a quote and a comment character the loader would cut it at, or in a path a $ or ~ the "
-                 "loader would expand); the file is left as it was.\n",
+                 "line break, a quote and a comment character the loader would cut it at, in a path a $ or ~ the "
+                 "loader would expand, or an RTL-SDR serial the loader refuses); the file is left as it was.\n",
                  path, k.section, k.key);
         return 0;
     }
@@ -1723,7 +1728,8 @@ render_quoted_key(FILE* out, const dsdneoUserConfig* cfg, int id) {
     }
     if (!quoted_key_survives(cfg, k)) {
         LOG_WARN("WARNING: %s is left out: the config cannot hold its value as it is (a line break, a quote and a "
-                 "comment character the loader would cut it at, or in a path a $ or ~ the loader would expand).\n",
+                 "comment character the loader would cut it at, in a path a $ or ~ the loader would expand, or an "
+                 "RTL-SDR serial the loader refuses).\n",
                  k->key);
         return;
     }

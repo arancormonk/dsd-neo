@@ -603,6 +603,55 @@ test_quoted_text_keys_read_back(void) {
 }
 
 /*
+ * Issue #1027 B5: a C caller's raw rtl_serial (not marked refused) is written only when the loader takes it as a serial
+ * (dsd_rtl_serial_is_valid()): `bad:serial` or a serial with a leading or trailing space saved fine, and the reload
+ * cleared it and refused the RTL-SDR input (apply_rtl_serial()). Its save is refused naming the key and the render
+ * leaves it out; a valid serial saves and reads back, and a serial marked refused saves as the marker.
+ */
+int
+test_raw_rtl_serial_the_loader_refuses(void) {
+    dsdneoUserConfig* cfg = rt_new_config();
+    dsdneoUserConfig* back = rt_new_config();
+    if (cfg == nullptr || back == nullptr) {
+        free(cfg);
+        free(back);
+        return 1;
+    }
+    const rt_text_key k = {"input", "rtl_serial", "rtl", 0};
+    static const char* refused[] = {"bad:serial", " leading", "trailing ", "ctl\x01char"};
+    int rc = 0;
+    for (const char* value : refused) {
+        rt_text_key_config(cfg, k, value);
+        rc |= rt_expect_refused(k, value, cfg, "raw serial");
+    }
+
+    static const struct {
+        const char* value;
+        int marked;
+        const char* line;
+    } kept[] = {
+        {"00000001", 0, "rtl_serial = \"00000001\"\n"},
+        {"bad:serial", 1, "rtl_serial = \":\"\n"},
+    };
+
+    for (const auto& c : kept) {
+        rt_text_key_config(cfg, k, c.value);
+        cfg->rtl_serial_invalid = c.marked;
+        int save_rc = -1;
+        const std::string text = rt_render(cfg);
+        if (rt_save_and_reload(cfg, back, &save_rc) != 0 || save_rc != 0 || rt_count(text, c.line) != 1U
+            || back->rtl_serial_invalid != c.marked || (c.marked == 0 && strcmp(back->rtl_serial, c.value) != 0)) {
+            DSD_FPRINTF(stderr, "FAIL: raw serial %s (marked %d): save rc %d, reloaded invalid %d; rendered:\n%s\n",
+                        c.value, c.marked, save_rc, back->rtl_serial_invalid, text.c_str());
+            rc |= 1;
+        }
+    }
+    free(cfg);
+    free(back);
+    return rc;
+}
+
+/*
  * Issue #1027 B21: a path key is also expanded on load ($VAR, ${VAR}, a ~ that is a whole path component at its
  * start): a value holding one (a session's literal `-i '/tmp/$B.wav'`, a C caller's path) saved fine and reloaded as
  * another file. Its save is refused naming the key and the render leaves it out; a '$' no variable follows, and a '~'
@@ -1234,6 +1283,7 @@ config_round_trip_tests(void) {
     rc |= test_pcm_snapshot_keeps_digital_resample();
     rc |= test_retained_digital_resample_follows_what_runs();
     rc |= test_quoted_text_keys_read_back();
+    rc |= test_raw_rtl_serial_the_loader_refuses();
     rc |= test_path_keys_refuse_what_the_loader_expands();
     rc |= test_snapshot_values_held_whole();
     rc |= test_retained_input_keeps_an_unholdable_mark();

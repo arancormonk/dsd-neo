@@ -427,7 +427,8 @@ A save writes every text value quoted (`key = "value"`), and only a value the lo
 a value holding a line break, or a `"` that leaves a `#` or `;` outside the quotes on the written line (`x"#y`, which
 would read back as `x`), cannot be written, and neither can a path key's value (`file_path`, the `[trunking]` and
 `[trunk_scan]` CSV paths, the log paths, `per_call_wav_dir`, `static_wav`, `raw_wav`) holding a `$VAR`, `${VAR}` or a
-`~` path component, which the loader would expand into another path. Nor can an input value longer than its key holds,
+`~` path component, which the loader would expand into another path, or an `rtl_serial` the serial rule refuses (one
+set by a program through the API; a serial refused at load saves as its marker, below). Nor can an input value longer than its key holds,
 which the session runs whole: a `-i` file path over 1023 bytes, a SoapySDR argument string over 255, an rtl_tcp or TCP
 host over 127, a UDP address over 63, an RTL-SDR frequency field over 63. The save fails, the log naming the key (never
 its value, which may be a credential), and leaves the file as it was (the exit autosave too, with a warning);
