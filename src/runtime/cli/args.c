@@ -351,8 +351,16 @@ cli_resolve_api_token(dsd_opts* opts, const cli_net_args* net, int enabled) {
         return -1;
     }
     if (file && cli_read_api_token_file(file, opts->api_token, sizeof opts->api_token) != 0) {
-        LOG_ERROR("Cannot read an API token from %s" CLI_Q " (expected one line of 1 to %u bytes)\n", src, CLI_QA(file),
-                  max_len);
+        /* A command-line path passed the value check (no leading '-', no control character), so it is named as given,
+           UTF-8 included; the environment's only when it may be printed (issue #1037). */
+        const int named =
+            strcmp(src, "--api-token-file") == 0 ? !dsd_text_has_control_byte(file) : dsd_cli_value_is_printable(file);
+        if (named) {
+            LOG_ERROR("Cannot read an API token from %s \"%s\" (expected one line of 1 to %u bytes)\n", src, file,
+                      max_len);
+        } else {
+            LOG_ERROR("Cannot read an API token from %s (expected one line of 1 to %u bytes)\n", src, max_len);
+        }
         return -1;
     }
     return 0;

@@ -3842,9 +3842,10 @@ trunk_scan_analog_check_rate(const dsd_opts* opts, const dsd_state* state) {
     return (opts->audio_in_type == AUDIO_IN_RTL && rate_hz <= 0) ? TRUNK_SCAN_ANALOG_CHECK_DEFERRED : rate_hz;
 }
 
+/* @p shown: how the target is named (TRUNK_SCAN_SHOWN() once its runtime exists, else TRUNK_SCAN_TARGET_SHOWN()). */
 static void
-trunk_scan_analog_target_label(const dsd_trunk_scan_target* target, char* label, size_t label_size) {
-    DSD_SNPRINTF(label, label_size, "Trunk scan target '%s'", TRUNK_SCAN_TARGET_SHOWN(target));
+trunk_scan_analog_target_label(const char* shown, char* label, size_t label_size) {
+    DSD_SNPRINTF(label, label_size, "Trunk scan target '%s'", shown);
 }
 
 /* Hold an analog target's width to @p dsp_rate_hz, counting it in @p skipped (for the status line) when that skips it
@@ -3852,11 +3853,11 @@ trunk_scan_analog_target_label(const dsd_trunk_scan_target* target, char* label,
  * width that changed and is counted otherwise (dsd_engine_scan_row_named_again()). */
 static void
 trunk_scan_warn_analog_width(const dsd_opts* opts, const dsd_state* state, const dsd_trunk_scan_target* target,
-                             const dsd_scan_option_values* values, int dsp_rate_hz, unsigned configured_changed,
-                             dsd_engine_scan_skipped* skipped) {
+                             const char* shown, const dsd_scan_option_values* values, int dsp_rate_hz,
+                             unsigned configured_changed, dsd_engine_scan_skipped* skipped) {
     char label[96];
     char brief[DSD_ANALOG_ERROR_TEXT_MAX];
-    trunk_scan_analog_target_label(target, label, sizeof label);
+    trunk_scan_analog_target_label(shown, label, sizeof label);
     const int kind = dsd_scan_mode_analog_kind(trunk_scan_target_mode(target->type));
     const int target_skipped =
         dsd_engine_scan_row_named_again(values, kind, configured_changed)
@@ -3885,7 +3886,7 @@ trunk_scan_tetra_warn_cause(const dsd_opts* opts, const dsd_state* state, dsd_tr
  * the status line still counts every target skipped. */
 static void
 trunk_scan_warn_tetra_target(const dsd_opts* opts, const dsd_state* state, const dsd_trunk_scan_target* target,
-                             int rate_hz, int* warned, dsd_engine_scan_skipped* skipped) {
+                             const char* shown, int rate_hz, int* warned, dsd_engine_scan_skipped* skipped) {
     const dsd_engine_tetra_row why = trunk_scan_tetra_warn_cause(opts, state, target->type, rate_hz);
     if (why == DSD_ENGINE_TETRA_ROW_OK) {
         return;
@@ -3893,14 +3894,14 @@ trunk_scan_warn_tetra_target(const dsd_opts* opts, const dsd_state* state, const
     char text[DSD_ENGINE_TETRA_ROW_TEXT_MAX];
     if (!warned || !*warned) {
         dsd_engine_scan_tetra_row_text(opts, why, rate_hz, 0, text, sizeof text);
-        LOG_WARN("WARNING: Trunk scan target '%s': %s; it is skipped at every visit%s.\n",
-                 TRUNK_SCAN_TARGET_SHOWN(target), text, why == DSD_ENGINE_TETRA_ROW_INPUT ? "" : " until then");
+        LOG_WARN("WARNING: Trunk scan target '%s': %s; it is skipped at every visit%s.\n", shown, text,
+                 why == DSD_ENGINE_TETRA_ROW_INPUT ? "" : " until then");
     }
     if (warned) {
         *warned = 1;
     }
     char label[96];
-    trunk_scan_analog_target_label(target, label, sizeof label);
+    trunk_scan_analog_target_label(shown, label, sizeof label);
     dsd_engine_scan_tetra_row_text(opts, why, rate_hz, 1, text, sizeof text);
     dsd_engine_scan_skipped_add(skipped, label, text);
 }
@@ -3930,11 +3931,13 @@ trunk_scan_recheck_analog_targets(const dsd_opts* opts, dsd_state* state, dsd_tr
         const dsd_trunk_scan_target* target = &coord->targets[i].target;
         if (trunk_scan_type_is_analog(target->type)) {
             dsd_scan_option_values scratch;
-            trunk_scan_warn_analog_width(opts, state, target, trunk_scan_target_values(&coord->targets[i], &scratch),
-                                         rate_hz, same_rate ? configured_changed : 0U, &skipped);
+            trunk_scan_warn_analog_width(opts, state, target, TRUNK_SCAN_SHOWN(&coord->targets[i]),
+                                         trunk_scan_target_values(&coord->targets[i], &scratch), rate_hz,
+                                         same_rate ? configured_changed : 0U, &skipped);
         } else if (!same_rate && trunk_scan_type_is_tetra(target->type)) {
             /* A TETRA DMO target's chain follows the rate, not a configured width (issue #890). */
-            trunk_scan_warn_tetra_target(opts, state, target, rate_hz, &coord->targets[i].tetra_warned, &skipped);
+            trunk_scan_warn_tetra_target(opts, state, target, TRUNK_SCAN_SHOWN(&coord->targets[i]), rate_hz,
+                                         &coord->targets[i].tetra_warned, &skipped);
         }
     }
     dsd_engine_scan_note_skipped_rows(state, &skipped);
@@ -4842,16 +4845,18 @@ trunk_scan_warn_targets(const dsd_opts* opts, dsd_state* state, const dsd_trunk_
                          TRUNK_SCAN_TARGET_SHOWN(target), target->row_options.squelch_db);
             }
             if (trunk_scan_type_is_tetra(target->type)) {
-                trunk_scan_warn_tetra_target(opts, state, target, check_rate_hz, NULL, &skipped);
+                trunk_scan_warn_tetra_target(opts, state, target, TRUNK_SCAN_TARGET_SHOWN(target), check_rate_hz, NULL,
+                                             &skipped);
             }
             continue;
         }
         char label[96];
-        trunk_scan_analog_target_label(target, label, sizeof label);
+        const char* shown = TRUNK_SCAN_TARGET_SHOWN(target); /* before the runtimes exist: by its row */
+        trunk_scan_analog_target_label(shown, label, sizeof label);
         const int am = trunk_scan_target_mode(target->type) == DSD_SCAN_MODE_AM;
         (void)dsd_engine_scan_warn_analog_squelch(opts, state, &target->row_options, am, label);
         if (check_rate_hz != TRUNK_SCAN_ANALOG_CHECK_DEFERRED) {
-            trunk_scan_warn_analog_width(opts, state, target, &target->row_options, check_rate_hz, 0U, &skipped);
+            trunk_scan_warn_analog_width(opts, state, target, shown, &target->row_options, check_rate_hz, 0U, &skipped);
         }
     }
     dsd_engine_scan_note_skipped_rows(state, &skipped);
