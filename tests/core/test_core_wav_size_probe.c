@@ -12,6 +12,7 @@
 #include <dsd-neo/platform/file_compat.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <string.h>
 #include "core/file/wav_size_test_support.h"
 #include "sparse_file.h"
 #include "test_support.h"
@@ -52,7 +53,8 @@ test_small_and_missing(const char* dir) {
 }
 
 /* A temp file grown to @p size as a sparse file by the test support (dsd_test_grow_sparse()), independently of the
-   seek the probe uses, its path in @p path: 0, or -1 (removed) when the filesystem cannot hold one. */
+   seek the probe uses, its path in @p path: 0, DSD_TEST_SPARSE_SKIP (removed) when the filesystem cannot hold one, or
+   -1 (removed) when it could not be made for any other reason. */
 static int
 make_sparse(char* path, size_t path_size, int64_t size) {
     const int fd = dsd_test_mkstemp(path, path_size, "dsdneo_wavsize");
@@ -60,9 +62,15 @@ make_sparse(char* path, size_t path_size, int64_t size) {
         return -1;
     }
     const int grown = dsd_test_grow_sparse(fd, size);
+    const int grow_errno = errno;
     const int closed = dsd_close(fd);
     if (grown != 0 || closed != 0) {
         (void)dsd_remove_file(path);
+        if (grown == DSD_TEST_SPARSE_SKIP && closed == 0) {
+            return DSD_TEST_SPARSE_SKIP;
+        }
+        DSD_FPRINTF(stderr, "making a sparse file of %lld bytes failed: %s\n", (long long)size,
+                    strerror(grown != 0 ? grow_errno : errno));
         return -1;
     }
     return 0;
@@ -73,14 +81,22 @@ make_sparse(char* path, size_t path_size, int64_t size) {
 static int
 test_over_2gib(void) {
     char path[DSD_TEST_PATH_MAX];
-    if (make_sparse(path, sizeof path, (int64_t)1 << 20) != 0) {
+    int made = make_sparse(path, sizeof path, (int64_t)1 << 20);
+    if (made == DSD_TEST_SPARSE_SKIP) {
         printf("SKIP: the filesystem cannot hold a sparse file\n");
         return SKIP_CODE;
     }
+    if (made != 0) {
+        return 1;
+    }
     (void)dsd_remove_file(path);
-    if (make_sparse(path, sizeof path, SPARSE_SIZE) != 0) {
+    made = make_sparse(path, sizeof path, SPARSE_SIZE);
+    if (made == DSD_TEST_SPARSE_SKIP) {
         printf("SKIP: the filesystem cannot hold a sparse file past 2 GiB\n");
         return SKIP_CODE;
+    }
+    if (made != 0) {
+        return 1;
     }
     int rc = 0;
     dsd_stat_t st;
