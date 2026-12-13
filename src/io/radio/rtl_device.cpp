@@ -7813,20 +7813,24 @@ rtl_tcp_reconnect(struct rtl_device* s, struct rtl_tcp_conn* lost, const char* w
         DSD_FPRINTF(stderr, "rtl_tcp: %s; attempting to reconnect to %s:%d...\n", why, s->host, s->port);
     }
 
-    int attempt = 0;
+    /* 64-bit so the count logged cannot overflow in any outage; the wait comes from the I/Q stream's saturating backoff
+       (200 ms more per attempt, at most 2 s), which forms no product past its cap. */
+    uint64_t attempt = 0U;
     while (rtl_tcp_reconnect_continues(s)) {
         attempt++;
         struct rtl_tcp_conn* conn = nullptr;
         const int got = rtl_tcp_reconnect_attempt(s, st, skip_odd, &conn);
         if (got > 0) {
-            DSD_FPRINTF(stderr, "rtl_tcp: reconnected on attempt %d.\n", attempt);
+            DSD_FPRINTF(stderr, "rtl_tcp: reconnected on attempt %llu.\n", (unsigned long long)attempt);
             return conn;
         }
         if (got < 0) {
             return nullptr;
         }
         /* Back off, a slice at a time so a stop is not kept waiting. */
-        const uint64_t until_ms = dsd_realtime_mono_ms() + (uint64_t)(200 * (attempt < 10 ? attempt : 10));
+        const unsigned backoff_attempt =
+            attempt >= DSD_IQ_NET_BACKOFF_CAP_ATTEMPT ? DSD_IQ_NET_BACKOFF_CAP_ATTEMPT : (unsigned)attempt;
+        const uint64_t until_ms = dsd_realtime_mono_ms() + (uint64_t)dsd_iq_net_backoff_wait_ms(backoff_attempt);
         while (rtl_tcp_reconnect_continues(s) && dsd_realtime_mono_ms() < until_ms) {
             dsd_sleep_ms(10U);
         }
