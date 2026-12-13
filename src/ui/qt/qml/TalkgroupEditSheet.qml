@@ -41,7 +41,29 @@ ModalSheet {
         var count = decryptionProfiles.count;
         return decryptionProfiles.forRuntimeReference(observedCrypto.profileRef || metrics.keyProfileRef || "");
     }
-    readonly property bool canAssignDmrKey: pattern.length === 0 && idStart === idEnd && (keyProfile.uid || "").length > 0 && keyProfile.mode === "automatic" && (observedCrypto.dmr === true || (listed && keyProfile.protocol === "dmr"))
+    // DMR talkgroup key assignment: an automatic DMR profile whose mappings are edited here (not an imported mapping file),
+    // for a talkgroup last heard on DMR, or listed and heard on no other protocol (issue #995).
+    readonly property bool observedOtherProtocol: observedCrypto.protocol !== undefined && observedCrypto.protocol !== "dmr"
+    readonly property bool canAssignDmrKey: pattern.length === 0 && idStart === idEnd && (keyProfile.uid || "").length > 0 && keyProfile.mode === "automatic" && keyProfile.protocol === "dmr" && !keyProfile.mappingCsvPath && !observedOtherProtocol && (observedCrypto.dmr === true || listed)
+    // The key the last observed call named, for a protocol whose keys profiles manage by key ID.
+    readonly property bool canMatchKey: (observedCrypto.keyId || "").length > 0 && observedCrypto.keyed === true
+    // One complete sentence per case, for translation (issue #995): no "algorithm: 0", and a key ID alone reads alone.
+    readonly property string observedText: {
+        var crypto = observedCrypto.crypto;
+        if (crypto === undefined || crypto === 0)
+            return "";
+        if (crypto === 1)
+            return qsTr("Last observed: unencrypted");
+        var algorithm = observedCrypto.algorithm || "";
+        var keyId = observedCrypto.keyId || "";
+        if (algorithm.length && keyId.length)
+            return qsTr("Last observed algorithm: %1 · key ID %2").arg(algorithm).arg(keyId);
+        if (algorithm.length)
+            return qsTr("Last observed algorithm: %1").arg(algorithm);
+        if (keyId.length)
+            return qsTr("Last observed key ID: %1").arg(keyId);
+        return qsTr("Last observed: encrypted");
+    }
     property bool canSaveList: false
     property string saveListText: qsTr("Save talkgroup list")
     // The policy version this sheet opened with: the export saves that table (issue #903).
@@ -134,22 +156,22 @@ ModalSheet {
     }
     ReadableText {
         width: parent.width
-        visible: sheet.observedCrypto.algorithm !== undefined
-        text: sheet.observedCrypto.crypto === 1 ? qsTr("Last observed: unencrypted") : qsTr("Last observed algorithm: %1").arg(sheet.observedCrypto.algorithm || "") + (sheet.observedCrypto.keyId ? qsTr(" · key ID %1").arg(sheet.observedCrypto.keyId) : "")
+        visible: sheet.observedText.length > 0
+        text: sheet.observedText
         wrapMode: Text.Wrap
         color: Theme.textSecondary
         font.pixelSize: Theme.fontSize(13)
     }
     OutlineButton {
         width: parent.width
-        visible: typeof decryptionProfiles !== "undefined" && (sheet.canAssignDmrKey || (sheet.observedCrypto.keyId || "").length > 0)
+        visible: typeof decryptionProfiles !== "undefined" && (sheet.canAssignDmrKey || sheet.canMatchKey)
         text: sheet.canAssignDmrKey ? qsTr("Decryption key selection") : qsTr("Manage matching decryption key")
         onClicked: {
             var profile = sheet.keyProfile;
             if (sheet.canAssignDmrKey)
                 profileEditor.openTalkgroup(profile.uid, "dmr", Number(sheet.idStart));
-            else if (sheet.observedCrypto.keyId.length)
-                profileEditor.openMatching(profile.uid || "", sheet.observedCrypto.dmr ? "dmr" : "p25", parseInt(sheet.observedCrypto.keyId, 16), "scalar");
+            else if (sheet.canMatchKey)
+                profileEditor.openMatching(profile.uid || "", sheet.observedCrypto.protocol, parseInt(sheet.observedCrypto.keyId, 16), sheet.observedCrypto.materialKind);
         }
     }
     DecryptionProfileEditor {

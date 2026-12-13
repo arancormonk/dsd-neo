@@ -799,6 +799,9 @@ dmr_flco_handle_irrecoverable_hytera_enhanced(dmr_flco_ctx* ctx) {
             dmr_enc_class_release_hold(ctx->state, ctx->slot);
         }
         dmr_le_vendor_set(ctx->state, ctx->slot, DMR_LE_VENDOR_HYTERA_ENH);
+        // Its own checksum named the call's key ID: the call's evidence, though not a CRC (issue #995).
+        (void)dmr_note_kid_evidence(ctx->state, ctx->slot, (uint8_t)DSD_CALL_KID_EVIDENCE_UNCHECKED, (uint8_t)alg,
+                                    (uint16_t)key);
         *ctx->IrrecoverableErrors = 0;
         dmr_flco_note_hytera_rekey(ctx, cipher_known);
     } else {
@@ -887,6 +890,9 @@ dmr_flco_drop_held_crypto(const dmr_flco_ctx* ctx) {
     *live.algid = 0;
     *live.keyid = 0;
     *live.mi = 0ULL;
+    // A PI held for the call goes with them, its received bits and key ID evidence both: the call says it is clear, so
+    // the next encrypted LC within the hold must not bring that key ID back (issue #995).
+    dmr_pi_precall_drop_hold(ctx->state, ctx->voice_slot);
     // A Kirisun PI header's encrypted late-entry mode went with that cipher (dmr_pi_handle_kirisun()): left, it would
     // key the clear call again from its next single burst. A Kirisun LC's own clear mode stays.
     if (ctx->state->dmr_le_vendor[ctx->voice_slot] == DMR_LE_VENDOR_KIRISUN_ENC) {
@@ -1169,6 +1175,47 @@ dmr_flco_publish_has_key(const dmr_flco_ctx* ctx, uint8_t slot, uint8_t algid) {
                             : dsd_dmr_voice_kid_can_decrypt(ctx->state, slot, class_algid, &key);
 }
 
+/* Key ID evidence a held pre-call message named (dsd_state::dmr_pi_precall_ev). */
+typedef struct {
+    uint8_t kind;
+    uint8_t alg;
+    uint16_t kid;
+} dmr_flco_held_evidence;
+
+/* The key ID evidence a fresh held message named is this call's, whatever the live values hold by now (a forced fallback
+   cleared, an inference rewritten): it transfers on its own (issue #995), in this LC's own update, so it beats the
+   received bits the same hold credits and never retires the vendor verdict this LC sets. A call the -9 Kenwood scrambler
+   key decrypts takes none: no keyring cipher of a PI describes it. The hold goes with it. */
+static dmr_flco_held_evidence
+dmr_flco_take_held_evidence(const dmr_flco_ctx* ctx, uint8_t slot) {
+    dsd_state* state = ctx->state;
+    dmr_flco_held_evidence held = {0U, 0U, 0U};
+    if (!dmr_flco_kenwood_descrambled(ctx) && dmr_pi_precall_ev_fresh(state, slot, dsd_decode_now_mono_s())) {
+        held.kind = state->dmr_pi_precall_ev[slot];
+        held.alg = state->dmr_pi_precall_ev_alg[slot];
+        held.kid = state->dmr_pi_precall_ev_kid[slot];
+    }
+    dmr_pi_precall_drop_hold(state, slot);
+    return held;
+}
+
+/* The call record's verdict that the -9 Kenwood scrambler key, not the keyring, decrypts this LC's call (issue #995):
+   exactly while the call is read as descrambled; any other LC retires it. Record only. */
+static uint8_t
+dmr_flco_lc_vendor_key(const dmr_flco_ctx* ctx) {
+    return (uint8_t)(dmr_flco_kenwood_descrambled(ctx) ? DSD_CALL_VENDOR_KEY_KENWOOD_SCRAMBLER
+                                                       : DSD_CALL_VENDOR_KEY_NONE);
+}
+
+/* The key ID evidence this LC's crypto update names: the held message's (dmr_flco_take_held_evidence()); for a call it
+   reads as clear (@p encrypted 0) or the -9 scrambler key decrypts, none, withdrawn, whatever a PI held before it received (its received bits stay the
+   decoder's history): no keyring key ID describes it. */
+static uint8_t
+dmr_flco_lc_kid_evidence(const dmr_flco_ctx* ctx, const dmr_flco_held_evidence* held, int encrypted) {
+    // A call this LC reads as clear names no key either: what an earlier message of it named goes (issue #995).
+    return (dmr_flco_kenwood_descrambled(ctx) || !encrypted) ? (uint8_t)DSD_CALL_KID_EVIDENCE_WITHDRAWN : held->kind;
+}
+
 /* @p replaced_other_protocol: this LC's call replaced another protocol's call on the slot
    (dmr_flco_publish_voice()). */
 static void
@@ -1189,7 +1236,7 @@ dmr_flco_publish_crypto(const dmr_flco_ctx* ctx, uint8_t slot, int replaced_othe
     // inferred value written since is not what the PI carried. Once in the call they stay with it; a later LC adds
     // nothing.
     const uint8_t received = dmr_flco_precall_received(ctx, slot, algid, kid);
-    dmr_pi_precall_drop_hold(ctx->state, slot);
+    const dmr_flco_held_evidence held = dmr_flco_take_held_evidence(ctx, slot);
     // A PI held while another protocol's call was open is this call's own, as dmr_pi() says of a PI it publishes:
     // that call left no DMR values behind. Replacing a DMR call (an identity-less epoch the voice opened, its LCs
     // lost), the live values are still that transmission's, the PI's included, and stay carried.
@@ -1216,9 +1263,17 @@ dmr_flco_publish_crypto(const dmr_flco_ctx* ctx, uint8_t slot, int replaced_othe
            scrambler LC's under -9 is the received one (dmr_flco_lc_privacy_observed()). */
         .enc_observed =
             dmr_flco_lc_privacy_observed(ctx) ? DSD_CALL_ENC_OBSERVED_ENCRYPTED : DSD_CALL_ENC_OBSERVED_CLEAR,
+        .vendor_key = dmr_flco_lc_vendor_key(ctx),
+        .kid_evidence = dmr_flco_lc_kid_evidence(ctx, &held, encrypted),
+        .evidence_alg = held.alg,
+        .evidence_kid = held.kid,
     };
     if (dsd_call_state_update_crypto(ctx->state, slot, DSD_SYNC_DMR_BS_VOICE_POS, &crypto) > 0) {
         dmr_note_published_live_crypto(ctx->state, slot, algid, kid);
+    }
+    // A carried update names no evidence; the held message's is still this call's.
+    if (carried && held.kind != (uint8_t)DSD_CALL_KID_EVIDENCE_NONE) {
+        (void)dmr_note_kid_evidence(ctx->state, slot, held.kind, held.alg, held.kid);
     }
 }
 
@@ -1504,6 +1559,11 @@ dmr_flco_publish_voice(dmr_flco_ctx* ctx) {
     // evidence decoded before any call was active (a PI after a lost voice LC header).
     if (was_active && (boundary == DSD_CALL_BOUNDARY_BEGIN || epoch_forked)) {
         dmr_le_vendor_reset(ctx->state, slot);
+        // A PI held for the replaced DMR transmission (its LC header lost, its voice since carried) is that one's, not
+        // this call's (issue #995). One held while another protocol's call was open stays for this call.
+        if (DSD_SYNC_IS_DMR(before.protocol)) {
+            dmr_pi_precall_drop_hold(ctx->state, slot);
+        }
         // Where the canonical layer kept the epoch (it names an identity-less one after this call), the record still
         // holds what the replaced transmission published into it: none of that is this call's.
         if (have_after && after.epoch == before.epoch) {

@@ -131,6 +131,37 @@ load_single_burst(dsd_state* state, uint8_t slot) {
     }
 }
 
+/* Copy of the Hamming(16,11,4) parity-check matrix in src/fec/fec.c, as test_dmr_sbrc_rc_event.c keeps it. */
+static const uint8_t k_hamming_16_11_4_h[5][16] = {
+    {1, 1, 1, 1, 0, 1, 0, 1, 1, 0, 0, 1, 0, 0, 0, 0}, {0, 1, 1, 1, 1, 0, 1, 0, 1, 1, 0, 0, 1, 0, 0, 0},
+    {0, 0, 1, 1, 1, 1, 0, 1, 0, 1, 1, 0, 0, 1, 0, 0}, {1, 1, 1, 0, 1, 0, 1, 1, 0, 0, 1, 0, 0, 0, 1, 0},
+    {1, 0, 1, 0, 0, 1, 1, 0, 1, 1, 1, 0, 0, 0, 0, 1},
+};
+
+/* An 11-bit SB/RC value in the slot's embedded-signalling cache; @p odd_parity selects the reverse-channel BPTC variant
+   (second row the complement), as test_dmr_sbrc_rc_event.c builds it. */
+static void
+load_sbrc_value(dsd_state* state, uint8_t slot, uint16_t value, int odd_parity) {
+    uint8_t data_matrix[32];
+    for (int i = 0; i < 11; i++) {
+        data_matrix[i] = (uint8_t)((value >> (10 - i)) & 1U);
+    }
+    for (int row = 0; row < 5; row++) {
+        uint8_t p = 0;
+        for (int j = 0; j < 11; j++) {
+            p ^= (uint8_t)(k_hamming_16_11_4_h[row][j] & data_matrix[j]);
+        }
+        data_matrix[11 + row] = p;
+    }
+    for (int i = 0; i < 16; i++) {
+        data_matrix[16 + i] = (uint8_t)(data_matrix[i] ^ (odd_parity ? 1U : 0U));
+    }
+    for (int i = 0; i < 32; i++) {
+        state->dmr_embedded_signalling[slot][5][i + 8] =
+            data_matrix[DeInterleaveReverseChannelBptcPlacement[DeInterleaveReverseChannelBptc[i]]];
+    }
+}
+
 static dsd_state*
 fresh_state(void) {
     dsd_state* state = (dsd_state*)calloc(1U, sizeof(*state));
@@ -533,6 +564,8 @@ test_replacing_call_shows_the_decoders_choice(dsd_opts* opts) {
         dsd_app_slot_call view;
         dsd_app_slot_call_view(state, 0U, dsd_decode_now_mono_s(), &view);
         assert(view.enc != 0U && view.algid == want && view.kid == 0xFFU);
+        // The raw placeholder stays for the API; no display takes it as the call's key ID (issue #995).
+        assert(view.alg_known == 1U && view.kid_known == 0U);
         // Decryption keeps the same live values, as it always has.
         assert(state->payload_algid == (int)want && state->payload_keyid == 0xFF);
         state->M = 0;
@@ -684,6 +717,283 @@ test_held_pi_expires(dsd_opts* opts) {
     free_state(state);
 }
 
+/* Issue #995: the call's key ID, as displays read it (dsd_call_snapshot_key_id()). */
+static int
+key_id_of(const dsd_state* state, uint8_t slot, uint16_t* kid) {
+    const dsd_call_snapshot call = call_on(state, slot);
+    return dsd_call_snapshot_key_id(&call, kid);
+}
+
+static uint8_t
+hytera_checksum(const uint8_t* bytes, size_t length) {
+    uint8_t checksum = 0;
+    for (size_t i = 0; i < length; i++) {
+        checksum = (uint8_t)(checksum + bytes[i]);
+    }
+    return (uint8_t)(0U - checksum);
+}
+
+/* A checked Hytera Enhanced PI (MFID 0x68) naming ALG 0x02 and @p kid, whose standard CRC failed in scope: only its own
+   vendor checksum checked it. */
+static void
+run_hytera_pi(dsd_opts* opts, dsd_state* state, uint8_t slot, uint8_t kid) {
+    uint8_t pi[11] = {0x02U, 0x68U, kid, 0x01U, 0x23U, 0x45U, 0x67U, 0x89U, 0xABU, 0x00U, 0x00U};
+    pi[9] = hytera_checksum(pi, 9U);
+    state->currentslot = slot;
+    state->event_crc_invalid[slot] = DSD_CRC_FAILED;
+    dmr_pi(opts, state, pi, 0U, 0U);
+    state->event_crc_invalid[slot] = 0U;
+}
+
+/* An encrypted call with no PI, and the decoder's placeholders, name no key ID; a received key ID 0 is one, kept through
+   republished live values, and withdrawn by a checked PI naming a cipher the decoder does not know. */
+static void
+test_key_id_is_what_the_call_named(dsd_opts* opts) {
+    dsd_state* state = fresh_state();
+    uint16_t kid = 0xBEEFU;
+    run_lc(opts, state, 0U, 1U, 0x40U, 1001U, 2002U);
+    assert(!key_id_of(state, 0U, &kid));
+    // --dmr-force-algid: ALG 0x24 with the 0xFF placeholder, then force turned off with the pair still live.
+    state->M = 0x24;
+    state->currentslot = 0;
+    assert(dsd_dmr_apply_forced_algid(state) == 1);
+    run_lc(opts, state, 0U, 3U, 0x40U, 1001U, 2002U);
+    dsd_call_snapshot call = call_on(state, 0U);
+    assert(call.kid == 0xFFU && !dsd_call_snapshot_key_id(&call, &kid));
+    state->M = 0;
+    run_lc(opts, state, 0U, 3U, 0x40U, 1001U, 2002U);
+    assert(!key_id_of(state, 0U, &kid));
+    // Its own PI names key ID 0: the call's key ID, through later LCs and a cleared live pair.
+    run_pi(opts, state, 0U, 0x21U, 0x00U);
+    assert(key_id_of(state, 0U, &kid) && kid == 0U);
+    state->payload_keyid = 0x77;
+    run_lc(opts, state, 0U, 3U, 0x40U, 1001U, 2002U);
+    assert(key_id_of(state, 0U, &kid) && kid == 0U);
+    // A checked DMRA PI naming an algorithm the decoder does not know contradicts it (and the received fields).
+    run_pi(opts, state, 0U, 0x30U, 0x05U);
+    call = call_on(state, 0U);
+    assert(!dsd_call_snapshot_key_id(&call, &kid) && call.crypto_received == 0U && call.algid == 0U);
+    free_state(state);
+}
+
+/* A checked PI that names 0x21/0xFF while --dmr-force-algid 0x21 is set is the call's key ID; the same pair left live
+   for the next transmission (the previous terminator missed) is not that one's. */
+static void
+test_inherited_pair_is_not_the_next_calls_key_id(dsd_opts* opts) {
+    dsd_state* state = fresh_state();
+    dsd_decode_clock_use_test(44000000000ULL);
+    state->M = 0x21;
+    uint16_t kid = 0U;
+    run_lc(opts, state, 0U, 1U, 0x40U, 1001U, 2002U);
+    run_pi(opts, state, 0U, 0x21U, 0xFFU);
+    assert(key_id_of(state, 0U, &kid) && kid == 0xFFU);
+    assert(dsd_call_state_update_media(state, 0U, 1, 0.0) > 0);
+    dsd_decode_clock_test_set_ns(44500000000ULL);
+    run_lc(opts, state, 0U, 1U, 0x40U, 3333U, 4444U);
+    dsd_call_snapshot call = call_on(state, 0U);
+    assert(call.ota_target_id == 3333U && call.algid == 0x21U && call.kid == 0xFFU);
+    assert(!dsd_call_snapshot_key_id(&call, &kid));
+    state->M = 0;
+    dsd_decode_clock_use_system();
+    free_state(state);
+}
+
+/* Evidence held before the call (its voice LC header lost) transfers to the call the next checked LC opens, whatever
+   the live pair holds by then; it expires with the hold, and the replacing DMR transmission does not take it. */
+static void
+test_held_evidence_transfers_on_its_own(dsd_opts* opts) {
+    dsd_state* state = fresh_state();
+    dsd_decode_clock_use_test(45000000000ULL);
+    uint16_t kid = 0xBEEFU;
+    run_pi(opts, state, 0U, 0x21U, 0x00U);
+    state->payload_keyid = 0x77; // a forced fallback or inference rewrote the live pair before the LC
+    run_lc(opts, state, 0U, 1U, 0x40U, 1001U, 2002U);
+    assert(key_id_of(state, 0U, &kid) && kid == 0U);
+    // An expired hold names nothing, over several LCs.
+    run_lc(opts, state, 0U, 2U, 0x40U, 1001U, 2002U);
+    dsd_decode_clock_test_set_ns(50000000000ULL);
+    run_pi(opts, state, 0U, 0x21U, 0x05U);
+    dsd_decode_clock_test_set_ns(50000000000ULL + (uint64_t)((DMR_PI_PRECALL_HOLD_S + 0.5) * 1e9));
+    run_lc(opts, state, 0U, 1U, 0x40U, 1111U, 2222U);
+    run_lc(opts, state, 0U, 3U, 0x40U, 1111U, 2222U);
+    assert(!key_id_of(state, 0U, &kid));
+    run_lc(opts, state, 0U, 2U, 0x40U, 1111U, 2222U);
+    // A hold for a transmission whose voice opened an identity-less epoch goes with it when another DMR call replaces it.
+    dsd_decode_clock_test_set_ns(60000000000ULL);
+    run_pi(opts, state, 0U, 0x21U, 0x05U);
+    run_media_mark(state, 0U);
+    assert(dsd_call_state_update_media(state, 0U, 1, 0.0) > 0);
+    dsd_decode_clock_test_set_ns(60500000000ULL);
+    run_lc(opts, state, 0U, 1U, 0x40U, 3333U, 4444U);
+    assert(call_on(state, 0U).ota_target_id == 3333U && !key_id_of(state, 0U, &kid));
+    dsd_decode_clock_use_system();
+    free_state(state);
+}
+
+/* A Kirisun PI's derived index is the call's key ID, 0 included, for a Kirisun cipher the decoder knows; one naming ALG
+   ID 0 derives nothing. */
+static void
+test_kirisun_derived_index(dsd_opts* opts) {
+    dsd_state* state = fresh_state();
+    uint16_t kid = 0xBEEFU;
+    run_lc(opts, state, 0U, 1U, 0x40U, 1001U, 2002U);
+    uint8_t kirisun[10] = {0x00, 0x0A, 0x40, 0x11, 0x22, 0x33, 0x44, 0x00, 0x00, 0x80};
+    state->currentslot = 0;
+    dmr_pi(opts, state, kirisun, 1U, 0U);
+    assert(!key_id_of(state, 0U, &kid));
+    kirisun[0] = 0x36; // 0x36 * 0x80 = 0x1B00: index 0
+    dmr_pi(opts, state, kirisun, 1U, 0U);
+    assert(key_id_of(state, 0U, &kid) && kid == 0U);
+    dsd_call_snapshot call = call_on(state, 0U);
+    assert(call.kid_evidence == DSD_CALL_KID_EVIDENCE_DERIVED && call.evidence_alg == 0x36U);
+    free_state(state);
+}
+
+/* A Hytera Enhanced PI only its vendor checksum checked names the call's key ID (unchecked), on an open call and held
+   for a call whose LC header was lost (an NXDN call still open on the slot included). Received fields stay unset. */
+static void
+test_hytera_checksum_pi_names_key_id(dsd_opts* opts) {
+    dsd_state* state = fresh_state();
+    dsd_decode_clock_use_test(46000000000ULL);
+    uint16_t kid = 0xBEEFU;
+    run_lc(opts, state, 0U, 1U, 0x40U, 1001U, 2002U);
+    run_hytera_pi(opts, state, 0U, 0x34U);
+    dsd_call_snapshot call = call_on(state, 0U);
+    assert(dsd_call_snapshot_key_id(&call, &kid) && kid == 0x34U && call.crypto_received == 0U);
+    assert(call.kid_evidence == DSD_CALL_KID_EVIDENCE_UNCHECKED);
+    const dsd_call_observation nxdn = {
+        .protocol = DSD_SYNC_NXDN_POS,
+        .slot = 1U,
+        .kind = DSD_CALL_KIND_GROUP_VOICE,
+        .ota_target_id = 77U,
+        .policy_target_id = 77U,
+        .ota_source_id = 88U,
+    };
+    assert(dsd_call_state_observe(state, &nxdn, DSD_CALL_BOUNDARY_BEGIN) > 0);
+    run_hytera_pi(opts, state, 1U, 0x00U);
+    run_lc(opts, state, 1U, 3U, 0x40U, 3003U, 4004U);
+    call = call_on(state, 1U);
+    assert(DSD_SYNC_IS_DMR(call.protocol) && dsd_call_snapshot_key_id(&call, &kid) && kid == 0U);
+    dsd_decode_clock_use_system();
+    free_state(state);
+}
+
+/* An accepted late-entry identifier is the open call's key ID (unchecked); one heard before the call is held for it,
+   and a newer message of the call replaces held evidence. */
+static void
+test_late_entry_identifier_names_key_id(dsd_opts* opts) {
+    dsd_state* state = fresh_state();
+    opts->dmr_le = 1;
+    dsd_decode_clock_use_test(47000000000ULL);
+    uint16_t kid = 0U;
+    run_lc(opts, state, 0U, 1U, 0x40U, 1001U, 2002U);
+    load_single_burst(state, 0U);
+    state->currentslot = 0;
+    dmr_sbrc(opts, state, 0);
+    dsd_call_snapshot call = call_on(state, 0U);
+    assert(dsd_call_snapshot_key_id(&call, &kid) && kid == 0x44U && call.evidence_alg == 0x25U);
+    assert(call.kid_evidence == DSD_CALL_KID_EVIDENCE_UNCHECKED && call.crypto_received == 0U);
+    // A reverse-channel word whose CRC7 failed (power 1) is no identifier of the call's, though its bits read as one and
+    // the decoder takes them as before (0x009: ALG 0x21, key 0x01).
+    run_lc(opts, state, 1U, 1U, 0x40U, 3003U, 4004U);
+    load_sbrc_value(state, 1U, 0x009U, 1);
+    state->currentslot = 1;
+    dmr_sbrc(opts, state, 1);
+    assert(state->payload_algidR == 0x21 && state->payload_keyidR == 0x01);
+    call = call_on(state, 1U);
+    assert(!dsd_call_snapshot_key_id(&call, &kid));
+    run_lc(opts, state, 1U, 2U, 0x40U, 3003U, 4004U);
+    // Held: an older PI, then the call's own late-entry identifier before its LC; the LC takes the newer.
+    run_pi(opts, state, 1U, 0x21U, 0x11U);
+    assert(dmr_note_kid_evidence(state, 1U, DSD_CALL_KID_EVIDENCE_UNCHECKED, 0x21U, 0x34U) == 0);
+    run_lc(opts, state, 1U, 3U, 0x40U, 3003U, 4004U);
+    call = call_on(state, 1U);
+    assert(dsd_call_snapshot_key_id(&call, &kid) && kid == 0x34U);
+    opts->dmr_le = 0;
+    dsd_decode_clock_use_system();
+    free_state(state);
+}
+
+/* A message of the call newer than a held PI (a Hytera Enhanced LC on the identity-less epoch its voice opened) is the
+   call's key ID: the checked LC that names the call takes the PI's received bits, never its older key ID back. */
+static void
+test_newer_evidence_beats_the_held_pi(dsd_opts* opts) {
+    dsd_state* state = fresh_state();
+    dsd_decode_clock_use_test(48000000000ULL);
+    uint16_t kid = 0U;
+    run_pi(opts, state, 0U, 0x21U, 0x11U);
+    run_media_mark(state, 0U);
+    assert(dmr_note_kid_evidence(state, 0U, DSD_CALL_KID_EVIDENCE_UNCHECKED, 0x02U, 0x34U) == 1);
+    state->payload_algid = 0x21; // a packet header writes the PI's pair back into the live values
+    state->payload_keyid = 0x11;
+    run_lc(opts, state, 0U, 3U, 0x40U, 1001U, 2002U);
+    dsd_call_snapshot call = call_on(state, 0U);
+    assert(dsd_call_snapshot_key_id(&call, &kid) && kid == 0x34U);
+    dsd_decode_clock_use_system();
+    free_state(state);
+}
+
+/* A checked clear Kirisun LC that ends the slot's hold says the call is clear: a PI held before it names no key ID of
+   the call's, also for an encrypted LC that follows within the hold window. */
+static void
+test_clear_lc_drops_held_evidence(dsd_opts* opts) {
+    for (int zero = 0; zero < 2; zero++) {
+        dsd_state* state = fresh_state();
+        dsd_decode_clock_use_test(49000000000ULL);
+        uint16_t kid = 0U;
+        // A cipher the decoder has no keystream for: the voice stays held. Key ID 0 too: the cleared live pair then equals
+        // the held one, and the PI's received bits must not name it again.
+        run_pi(opts, state, 0U, 0x23U, zero ? 0x00U : 0x77U);
+        run_media_mark(state, 0U);
+        state->dmr_enc_class_held[0] = 1U;
+        uint8_t bits[80];
+        DSD_MEMSET(bits, 0, sizeof(bits));
+        write_bits(bits, 8U, 0x0AU, 8U); // Kirisun FID, service options clear
+        write_bits(bits, 24U, 1001U, 24U);
+        write_bits(bits, 48U, 2002U, 24U);
+        uint32_t irr = 0;
+        state->currentslot = 0;
+        dmr_flco(opts, state, bits, 1U, &irr, 3U);
+        assert(state->payload_algid == 0 && state->payload_keyid == 0);
+        run_lc(opts, state, 0U, 3U, 0x40U, 1001U, 2002U);
+        dsd_call_snapshot call = call_on(state, 0U);
+        assert(!dsd_call_snapshot_key_id(&call, &kid));
+        dsd_decode_clock_use_system();
+        free_state(state);
+    }
+}
+
+/* A PI published to the call its voice opened, then a checked standard LC reading the call clear: the PI's key ID goes,
+   and the call's next encrypted LC does not bring it back. */
+static void
+test_clear_lc_withdraws_the_calls_key_id(dsd_opts* opts) {
+    dsd_state* state = fresh_state();
+    uint16_t kid = 0U;
+    run_media_mark(state, 0U);
+    run_pi(opts, state, 0U, 0x21U, 0x77U);
+    assert(key_id_of(state, 0U, &kid) && kid == 0x77U);
+    run_lc(opts, state, 0U, 3U, 0x00U, 1001U, 2002U);
+    run_lc(opts, state, 0U, 3U, 0x00U, 1001U, 2002U);
+    run_lc(opts, state, 0U, 3U, 0x40U, 1001U, 2002U);
+    run_lc(opts, state, 0U, 3U, 0x40U, 1001U, 2002U);
+    assert(!key_id_of(state, 0U, &kid));
+    free_state(state);
+}
+
+/* A Hytera Enhanced PI its vendor checksum checked names its key ID even with no cipher (ALG 0). */
+static void
+test_hytera_pi_key_id_without_cipher(dsd_opts* opts) {
+    dsd_state* state = fresh_state();
+    uint16_t kid = 0U;
+    run_lc(opts, state, 0U, 1U, 0x40U, 1001U, 2002U);
+    uint8_t pi[11] = {0x00U, 0x68U, 0x34U, 0x01U, 0x23U, 0x45U, 0x67U, 0x89U, 0xABU, 0x00U, 0x00U};
+    pi[9] = hytera_checksum(pi, 9U);
+    state->currentslot = 0;
+    dmr_pi(opts, state, pi, 1U, 0U);
+    assert(key_id_of(state, 0U, &kid) && kid == 0x34U);
+    free_state(state);
+}
+
 /* What the search's evidence hook and the scan hold each heard from the last report. */
 static int evidence_reports;
 static uint32_t evidence_target, evidence_source;
@@ -763,6 +1073,16 @@ main(void) {
     test_specialized_epoch_drops_the_replaced_crypto(opts);
     test_heal_keeps_the_inherited_mark(opts);
     test_new_call_enc_indication_is_its_own_lc(opts);
+    test_key_id_is_what_the_call_named(opts);
+    test_inherited_pair_is_not_the_next_calls_key_id(opts);
+    test_held_evidence_transfers_on_its_own(opts);
+    test_kirisun_derived_index(opts);
+    test_hytera_checksum_pi_names_key_id(opts);
+    test_late_entry_identifier_names_key_id(opts);
+    test_newer_evidence_beats_the_held_pi(opts);
+    test_clear_lc_drops_held_evidence(opts);
+    test_clear_lc_withdraws_the_calls_key_id(opts);
+    test_hytera_pi_key_id_without_cipher(opts);
     dsd_signal_search_call_set(NULL);
     free(opts);
     return 0;

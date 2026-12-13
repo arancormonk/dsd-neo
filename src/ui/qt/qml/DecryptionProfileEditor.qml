@@ -71,8 +71,12 @@ ModalSheet {
         loading = false;
         visible = true;
     }
+    // A profile of another protocol cannot hold the call's key (issue #995): its key goes in a new profile of the call's
+    // protocol. An existing entry at the ID holding other material opens as it is, with a notice saying so.
     function openMatching(uid, protocol, kid, kind) {
-        open(uid, protocol);
+        var stored = uid.length ? decryptionProfiles.get(uid) : ({});
+        var fits = !uid.length || stored.protocol === "mixed" || stored.protocol === protocol;
+        open(fits ? uid : "", protocol);
         if (draft.mode !== "automatic") {
             showError(qsTr("This profile uses a direct or no-key configuration. Choose Automatic keys before adding entries selected by received ID."));
             return;
@@ -85,6 +89,10 @@ ModalSheet {
             return entry.lookup !== "destination" && Number(entry.keyId) === kid;
         });
         keyDialog.openFor(index);
+        // The call's key format, where it is known and the profile offers it: the dialog says when its entry differs.
+        keyDialog.neededKind = kind && kinds.some(function (entry) {
+            return entry.id === kind;
+        }) ? kind : "";
         if (index < 0) {
             keyId.text = kid.toString(16).toUpperCase();
             keyName.text = qsTr("Key %1").arg(keyId.text);
@@ -98,6 +106,11 @@ ModalSheet {
     }
     function openTalkgroup(uid, protocol, talkgroup) {
         open(uid, protocol);
+        // Talkgroup overrides are DMR's: a mixed or P25 profile cannot save one (issue #995).
+        if (draft.protocol !== "dmr") {
+            showError(qsTr("Talkgroup key overrides are kept in a DMR profile. Choose a DMR profile to add one."));
+            return;
+        }
         if (draft.mode !== "automatic" || draft.mappingCsvPath) {
             showError(qsTr("Choose automatic keys and managed talkgroup overrides before editing a mapping here. Imported mappings can be updated in Imported files."));
             return;
@@ -446,6 +459,8 @@ ModalSheet {
         // The chosen format's id: the format list is rebuilt from the draft's
         // protocol, so the choice is kept by id rather than by row.
         property string kindId: ""
+        // The format the call this entry was opened for needs (openMatching()); empty when not known (issue #995).
+        property string neededKind: ""
         property bool revealed: false
         // The dialog's fields as one key entry for the profile model's checks.
         function entry(kind, material) {
@@ -501,6 +516,7 @@ ModalSheet {
                 if (!keyDialog.visible) {
                     keyMaterial.text = "";
                     keyDialog.revealed = false;
+                    keyDialog.neededKind = "";
                 }
             }
         }
@@ -543,6 +559,17 @@ ModalSheet {
                 return kind.id === keyDialog.kindId;
             })
             onActivated: keyDialog.kindId = sheet.kinds[currentIndex].id
+        }
+        // Said where the format is chosen, and gone once the chosen format is the call's.
+        ReadableText {
+            objectName: "profileKeyNeededKind"
+            width: parent.width
+            visible: keyDialog.neededKind.length > 0 && keyDialog.kindId !== keyDialog.neededKind
+            text: visible ? qsTr("This call needs %1 material. Choose that format, or use another key ID for this call.").arg(sheet.kindLabel(keyDialog.neededKind)) : ""
+            wrapMode: Text.Wrap
+            color: Theme.alert
+            font.pixelSize: Theme.fontSize(13)
+            Accessible.role: Accessible.AlertMessage
         }
         // P25 selects keys by the received key ID only; a legacy destination
         // entry still shows its lookup so it can be changed.

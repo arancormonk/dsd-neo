@@ -2438,6 +2438,22 @@ typedef struct {
     uint8_t alg_id;
     uint8_t alg_seen;
     uint16_t key_id;
+    /* What the voice frame being read says of the call's key ID (issue #995): an "encryption_key_id" of the frame the
+       reader parsed (0 included) names it from the recording's metadata, with the frame's algorithm whatever order its
+       members come in; a P25 "encryption_algorithm" of 0x80 (clear: no key) withdraws it. Each holds for the frame it
+       was read in (key_frame, clear_frame: sdrtrunk_json_cursor::frame_seq) and is published only with that frame's
+       members; a frame naming neither leaves the call's, and a member outside a voice frame names nothing. frame_now:
+       the frame the member being processed belongs to, 0 for none (sdrtrunk_json_process_token()). */
+    uint8_t key_named;
+    uint8_t clear_named;
+    unsigned key_frame;
+    unsigned clear_frame;
+    unsigned frame_now;
+    /* The frame's own members, apart from the working alg_id/key_id a member outside it can rewrite: the key ID it
+       named, and the algorithm it named (alg_frame: the frame it was read in), the evidence pair published. */
+    uint16_t frame_kid;
+    uint8_t frame_alg;
+    unsigned alg_frame;
     int rc4_db;
     int rc4_mod;
     // Raw IV bytes of the last "encryption_mi", kept so a keystream can be rebuilt from the same
@@ -2482,6 +2498,7 @@ typedef struct {
     unsigned depth;        // objects and arrays open around the cursor
     unsigned record_depth; // the depth of a record's own members: 1, or 2 in a file that is one array of records
     unsigned frames_depth; // the depth inside the record's "frames" array; 0 outside one
+    unsigned frame_seq;    // voice frames entered so far: a new value at each object opened directly inside "frames"
 } sdrtrunk_json_cursor;
 
 static void
@@ -2490,6 +2507,7 @@ sdrtrunk_json_cursor_init(sdrtrunk_json_cursor* cursor, char* text) {
     cursor->depth = 0U;
     cursor->record_depth = 1U;
     cursor->frames_depth = 0U;
+    cursor->frame_seq = 0U;
 }
 
 /* Count one structural character the cursor passes over. */
@@ -2500,6 +2518,9 @@ sdrtrunk_json_cursor_pass(sdrtrunk_json_cursor* cursor, char c) {
             cursor->record_depth = c == '[' ? 2U : 1U;
         }
         cursor->depth++;
+        if (c == '{' && cursor->frames_depth != 0U && cursor->depth == cursor->frames_depth + 1U) {
+            cursor->frame_seq++;
+        }
     } else if (c == '}' || c == ']') {
         if (cursor->depth > 0U) {
             cursor->depth--;
@@ -2508,6 +2529,12 @@ sdrtrunk_json_cursor_pass(sdrtrunk_json_cursor* cursor, char c) {
             cursor->frames_depth = 0U;
         }
     }
+}
+
+/* Whether the member at @p cursor is a voice frame's: one directly inside an object of the record's "frames". */
+static int
+sdrtrunk_json_in_frame(const sdrtrunk_json_cursor* cursor) {
+    return cursor->frames_depth != 0U && cursor->depth == cursor->frames_depth + 1U;
 }
 
 /* The next token of the SDRTrunk export's JSON at @p cursor, which moves past it: a quoted string whole, spaces and
@@ -2611,6 +2638,14 @@ sdrtrunk_json_context_init(sdrtrunk_json_context* ctx) {
     ctx->alg_id = 0;
     ctx->alg_seen = 0;
     ctx->key_id = 0;
+    ctx->key_named = 0;
+    ctx->clear_named = 0;
+    ctx->key_frame = 0U;
+    ctx->clear_frame = 0U;
+    ctx->frame_now = 0U;
+    ctx->frame_kid = 0U;
+    ctx->frame_alg = 0U;
+    ctx->alg_frame = 0U;
     ctx->rc4_db = 256;
     ctx->rc4_mod = 13;
     DSD_MEMSET(ctx->mi_iv, 0, sizeof(ctx->mi_iv));
@@ -2941,6 +2976,9 @@ sdrtrunk_json_handle_alg(const dsd_opts* opts, const char* token, sdrtrunk_json_
         return 0;
     }
 
+    // Whether this member is a voice frame's, read before the value: reading a bare number moves the cursor past a
+    // closing brace that follows it.
+    const unsigned frame = ctx->frame_now;
     const char* value = sdrtrunk_json_next_value(str_saveptr);
     if (!value) {
         return 1;
@@ -2950,6 +2988,12 @@ sdrtrunk_json_handle_alg(const dsd_opts* opts, const char* token, sdrtrunk_json_
     if (dsd_parse_uint8_strict(value, 10, UINT8_MAX, &alg_id) == 0) {
         ctx->alg_id = alg_id;
         ctx->alg_seen = 1;
+        if (frame != 0U) {
+            ctx->clear_named = (uint8_t)(alg_id == 0x80U);
+            ctx->clear_frame = frame;
+            ctx->frame_alg = alg_id;
+            ctx->alg_frame = frame;
+        }
     }
     if (ctx->alg_id != previous_alg) {
         ctx->ks_built = 0;
@@ -2969,6 +3013,9 @@ sdrtrunk_json_handle_key_id(const dsd_opts* opts, const char* token, sdrtrunk_js
         return 0;
     }
 
+    // Whether this member is a voice frame's, read before the value: reading a bare number moves the cursor past a
+    // closing brace that follows it.
+    const unsigned frame = ctx->frame_now;
     const char* value = sdrtrunk_json_next_value(str_saveptr);
     if (!value) {
         return 1;
@@ -2977,6 +3024,11 @@ sdrtrunk_json_handle_key_id(const dsd_opts* opts, const char* token, sdrtrunk_js
     const uint16_t previous_key = ctx->key_id;
     if (dsd_parse_uint16_strict(value, 10, UINT16_MAX, &key_id) == 0) {
         ctx->key_id = key_id;
+        if (frame != 0U) {
+            ctx->key_named = 1;
+            ctx->key_frame = frame;
+            ctx->frame_kid = key_id;
+        }
     }
     if (ctx->key_id != previous_key) {
         ctx->ks_built = 0;
@@ -3499,6 +3551,21 @@ sdrtrunk_json_call_opened(dsd_state* state, sdrtrunk_json_context* ctx) {
     }
 }
 
+/* The key ID evidence the voice frame being read names (sdrtrunk_json_context::key_named). */
+static uint8_t
+sdrtrunk_json_kid_evidence(const dsd_state* state, const sdrtrunk_json_context* ctx) {
+    if (ctx->frame_now == 0U) {
+        return (uint8_t)DSD_CALL_KID_EVIDENCE_NONE; // a member outside a voice frame names nothing
+    }
+    if (ctx->clear_named && ctx->clear_frame == ctx->frame_now && DSD_SYNC_IS_P25(state->synctype)) {
+        return (uint8_t)DSD_CALL_KID_EVIDENCE_WITHDRAWN;
+    }
+    if (ctx->key_named && ctx->key_frame == ctx->frame_now) {
+        return (uint8_t)DSD_CALL_KID_EVIDENCE_METADATA;
+    }
+    return (uint8_t)DSD_CALL_KID_EVIDENCE_NONE;
+}
+
 static void
 sdrtrunk_json_publish_call(dsd_state* state, sdrtrunk_json_context* ctx) {
     if (!state || !ctx || state->synctype == DSD_SYNC_NONE) {
@@ -3525,6 +3592,10 @@ sdrtrunk_json_publish_call(dsd_state* state, sdrtrunk_json_context* ctx) {
         .kid = ctx->key_id,
         .mi = state->payload_mi,
         .audio_permitted = (uint8_t)(ctx->is_enc == 0U || ctx->ks_available != 0U),
+        .kid_evidence = sdrtrunk_json_kid_evidence(state, ctx),
+        /* The frame's own pair: its algorithm when it named one, else none (its key ID stands alone). */
+        .evidence_alg = ctx->alg_frame == ctx->frame_now ? ctx->frame_alg : 0U,
+        .evidence_kid = ctx->frame_kid,
     };
     (void)dsd_call_state_update_crypto(state, 0U, state->synctype, &crypto);
 }
@@ -3532,6 +3603,9 @@ sdrtrunk_json_publish_call(dsd_state* state, sdrtrunk_json_context* ctx) {
 static void
 sdrtrunk_json_process_token(dsd_opts* opts, dsd_state* state, sdrtrunk_json_context* ctx, const char* token,
                             sdrtrunk_json_cursor* str_saveptr) {
+    // The voice frame this member belongs to (0: none), taken before any handler reads its value: the key ID evidence it
+    // names, and its publication, are that frame's only (issue #995).
+    ctx->frame_now = sdrtrunk_json_in_frame(str_saveptr) ? str_saveptr->frame_seq : 0U;
     (void)sdrtrunk_json_handle_version(opts, token, str_saveptr, ctx);
     sdrtrunk_json_handle_protocol(state, token, str_saveptr, ctx);
     sdrtrunk_json_handle_call_type(token, str_saveptr, ctx);

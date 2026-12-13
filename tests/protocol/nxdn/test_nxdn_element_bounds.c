@@ -2803,6 +2803,70 @@ test_vcall_aes_key_flag_drives_crypto_state(void) {
     return rc;
 }
 
+/* Issue #995: an NXDN call's key ID is what its own applied VCALL or INFO1 named. A confirmed transmission's first VCALL
+ * names it unchecked, a corroborating one received; Type-C key ID 0 (user definable) is one. A Type-D INFO1 names it
+ * unchecked, and its key ID 0 ("Non-Ciphered Mode Default or Unspecified", TS 1-E Table 6.6-32) withdraws it. */
+static int
+test_named_key_is_the_calls_key_id(void) {
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(*opts));
+    dsd_state* state = (dsd_state*)calloc(1, sizeof(*state));
+    uint8_t bits[96];
+    uint8_t message[32];
+    if (!opts || !state) {
+        free(state);
+        free(opts);
+        return 1;
+    }
+    int rc = 0;
+    dsd_call_snapshot call;
+    uint16_t kid = 0xBEEFU;
+    state->nxdn_confirmed = 1;
+    opts->frame_nxdn48 = 1;
+    opts->frame_nxdn96 = 1;
+    state->sps_hunt_idx = DSD_FRAME_SYNC_SPS_PROFILE_2400_4;
+    DSD_MEMSET(bits, 0, sizeof(bits));
+    write_vcall_fields(bits, 0x01U, 0x20U, 1U, 2U, 0x1234U, 0x4567U, 1U, 0x00U);
+    NXDN_Elements_Content_decode(opts, state, bits, sizeof(bits));
+    rc |= expect_int("named-key-canonical", dsd_call_state_get(state, 0U, &call), 1);
+    rc |= expect_int("first vcall names key 0", dsd_call_snapshot_key_id(&call, &kid), 1);
+    rc |= expect_int("first vcall key 0 value", kid, 0);
+    rc |= expect_int("first vcall unchecked", call.kid_evidence, DSD_CALL_KID_EVIDENCE_UNCHECKED);
+    NXDN_Elements_Content_decode(opts, state, bits, sizeof(bits));
+    rc |= expect_int("named-key-canonical-2", dsd_call_state_get(state, 0U, &call), 1);
+    rc |= expect_int("corroborated vcall received", call.kid_evidence, DSD_CALL_KID_EVIDENCE_RECEIVED);
+    rc |= expect_int("corroborated key 0", dsd_call_snapshot_key_id(&call, &kid) == 1 && kid == 0U, 1);
+    dsd_state_ext_free_all(state);
+
+    DSD_MEMSET(state, 0, sizeof(*state));
+    const dsd_call_observation observation = {
+        .protocol = DSD_SYNC_NXDN_POS,
+        .slot = 0U,
+        .kind = DSD_CALL_KIND_GROUP_VOICE,
+    };
+    (void)dsd_call_state_observe(state, &observation, DSD_CALL_BOUNDARY_BEGIN);
+    state->nxdn_confirmed = 1;
+    DSD_MEMSET(message, 0, sizeof(message));
+    write_bits_u64(message, 0U, 3U, 2U);
+    write_bits_u64(message, 16U, 1U, 2U);
+    write_bits_u64(message, 18U, 0x2AU, 6U);
+    NXDN_decode_scch(opts, state, message, 1U);
+    rc |= expect_int("info1-canonical", dsd_call_state_get(state, 0U, &call), 1);
+    rc |= expect_int("info1 names key 2A", dsd_call_snapshot_key_id(&call, &kid) == 1 && kid == 0x2AU, 1);
+    rc |= expect_int("info1 unchecked", call.kid_evidence, DSD_CALL_KID_EVIDENCE_UNCHECKED);
+    DSD_MEMSET(message, 0, sizeof(message));
+    write_bits_u64(message, 0U, 3U, 2U);
+    write_bits_u64(message, 16U, 1U, 2U);
+    write_bits_u64(message, 18U, 0x00U, 6U);
+    NXDN_decode_scch(opts, state, message, 1U);
+    rc |= expect_int("info1-canonical-2", dsd_call_state_get(state, 0U, &call), 1);
+    rc |= expect_int("type-d key 0 names no key", dsd_call_snapshot_key_id(&call, &kid), 0);
+    rc |= expect_int("type-d key 0 applied", state->nxdn_key, 0);
+    dsd_state_ext_free_all(state);
+    free(state);
+    free(opts);
+    return rc;
+}
+
 /* A Type-D INFO1 call option publishes its cipher and key. An INFO1 with its Spare bit set (not defined, NXDN TS 1-E
  * Fig 6.5-10) changes neither the call's crypto nor the IV the decoder holds. */
 static int
@@ -4819,6 +4883,7 @@ main(void) {
     rc |= test_vcall_aes_fallback_needs_a_full_key();
     rc |= test_vcall_iv_keeps_the_vcall_key_choice();
     rc |= test_type_d_scch_publishes_call_option_crypto();
+    rc |= test_named_key_is_the_calls_key_id();
     rc |= test_unconfirmed_type_d_scch_acts_on_nothing();
     rc |= test_type_d_scch_never_touches_another_protocols_call();
     rc |= test_type_d_scch_values_are_not_access_codes();

@@ -4,6 +4,7 @@
  */
 
 #include "talkgroup_list_model.h"
+#include "call_key_view.h"
 #include "heard_talkgroup_source.h"
 #include "heard_talkgroup_store.h"
 
@@ -344,6 +345,44 @@ TalkgroupListModel::cryptoOwnerOf(quint64 ring, uint8_t slot, quint64 epoch, boo
     return true;
 }
 
+namespace {
+
+/* Whether an observation of call (@p ring, @p slot, @p epoch, started at @p started_m, @p active) replaces the one
+   @p cached holds for the same owner and talkgroup (issue #995): the same call refreshes it; another call replaces it
+   when it started later, or, on one decode-clock instant, when it is the newer epoch of the same ring and slot, else
+   when it is active and the cached one is not, else when it is on the lower slot. A later refresh of an older call on
+   the other slot never takes it back. */
+bool
+observation_replaces(const QVariantMap& cached, quint64 ring, uint8_t slot, quint64 epoch, double started_m,
+                     bool active) {
+    if (cached.isEmpty()) {
+        return true;
+    }
+    const quint64 cachedRing = cached.value(QStringLiteral("ring")).toULongLong();
+    const int cachedSlot = cached.value(QStringLiteral("slot")).toInt();
+    const quint64 cachedEpoch = cached.value(QStringLiteral("epoch")).toULongLong();
+    if (cachedRing == ring && cachedSlot == slot && cachedEpoch == epoch) {
+        return true;
+    }
+    const double cachedStarted = cached.value(QStringLiteral("startedM")).toDouble();
+    if (started_m > cachedStarted + 1e-9) {
+        return true;
+    }
+    if (started_m < cachedStarted - 1e-9) {
+        return false;
+    }
+    if (cachedRing == ring && cachedSlot == slot) {
+        return epoch > cachedEpoch;
+    }
+    const bool cachedActive = cached.value(QStringLiteral("active")).toBool();
+    if (active != cachedActive) {
+        return active;
+    }
+    return slot < cachedSlot;
+}
+
+} // namespace
+
 void
 TalkgroupListModel::observeDecryption(const dsd_state* snapshot) {
     const quint64 ring =
@@ -354,22 +393,37 @@ TalkgroupListModel::observeDecryption(const dsd_state* snapshot) {
             continue;
         }
         QString owner;
-        if (cryptoOwnerOf(ring, slot, call.epoch, call.phase == DSD_CALL_PHASE_ACTIVE, &owner)
-            && call.kind == DSD_CALL_KIND_GROUP_VOICE && call.ota_target_id != 0U && call.ota_target_id <= UINT32_MAX) {
-            const bool dmr = DSD_SYNC_IS_DMR(call.protocol);
-            m_observedCrypto[owner].insert(
-                static_cast<quint32>(call.ota_target_id),
-                {{"algorithm", call.crypto >= DSD_CALL_CRYPTO_ENCRYPTED_PENDING
-                                   ? QString::number(call.algid, 16).toUpper()
-                                   : QString()},
-                 {"crypto", static_cast<int>(call.crypto)},
-                 {"keyId", call.crypto >= DSD_CALL_CRYPTO_ENCRYPTED_PENDING && (!dmr || call.kid <= 255)
-                               ? QString::number(call.kid, 16).toUpper()
-                               : QString()},
-                 {"dmr", dmr},
-                 {"profileRef", QString::fromUtf8(call.key_selection.profile_ref)},
-                 {"lastObserved", true}});
+        const bool active = call.phase == DSD_CALL_PHASE_ACTIVE;
+        if (!cryptoOwnerOf(ring, slot, call.epoch, active, &owner) || call.kind != DSD_CALL_KIND_GROUP_VOICE
+            || call.ota_target_id == 0U || call.ota_target_id > UINT32_MAX) {
+            continue;
         }
+        const auto target = static_cast<quint32>(call.ota_target_id);
+        QHash<quint32, QVariantMap>& observed = m_observedCrypto[owner];
+        if (!observation_replaces(observed.value(target), ring, slot, call.epoch, call.started_m, active)) {
+            continue;
+        }
+        // Issue #995: the key ID the call's own messages named and the algorithm it went with (call_key_view()), the
+        // protocol and key material a matching entry needs. A call whose encryption is not known yet (UNKNOWN) is still
+        // the newest observation: it retires the previous call's, and the sheet says nothing of it.
+        const CallKeyView key = call_key_view(call);
+        observed.insert(
+            target,
+            {{"algorithm", key.encrypted ? key.keyAlgorithmText : QString()},
+             {"crypto", static_cast<int>(call.crypto)},
+             {"keyId", key.keyId},
+             {"dmr", key.dmr},
+             {"protocol", key.protocol},
+             {"keyed", key.keyed},
+             {"materialKind", key.materialKind},
+             {"profileRef", call_key_profile_ref(call, call_key_choice(call, key, snapshot->enc_lockout_key_epoch),
+                                                 snapshot->key_profile_ref)},
+             {"lastObserved", true},
+             {"ring", ring},
+             {"slot", static_cast<int>(slot)},
+             {"epoch", static_cast<quint64>(call.epoch)},
+             {"startedM", call.started_m},
+             {"active", active}});
     }
 }
 

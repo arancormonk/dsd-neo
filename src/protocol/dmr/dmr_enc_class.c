@@ -25,7 +25,9 @@
 #include <dsd-neo/core/call_state.h>
 #include <dsd-neo/core/keyring.h>
 #include <dsd-neo/core/state.h>
+#include <dsd-neo/core/synctype_ids.h>
 #include <dsd-neo/protocol/dmr/dmr.h>
+#include <dsd-neo/runtime/decode_clock.h>
 #include <stdint.h>
 
 #include "dsd-neo/core/state_fwd.h"
@@ -141,6 +143,18 @@ dmr_pi_precall_drop_hold(dsd_state* state, uint8_t slot) {
     state->dmr_pi_precall_algid[idx] = 0U;
     state->dmr_pi_precall_kid[idx] = 0U;
     state->dmr_pi_precall_m[idx] = 0.0;
+    state->dmr_pi_precall_ev[idx] = (uint8_t)DSD_CALL_KID_EVIDENCE_NONE;
+    state->dmr_pi_precall_ev_alg[idx] = 0U;
+    state->dmr_pi_precall_ev_kid[idx] = 0U;
+    state->dmr_pi_precall_ev_m[idx] = 0.0;
+}
+
+int
+dmr_pi_precall_ev_fresh(const dsd_state* state, uint8_t slot, double now_m) {
+    const uint8_t idx = dmr_enc_class_slot_index(slot);
+    const double held_m = state->dmr_pi_precall_ev_m[idx];
+    return state->dmr_pi_precall_ev[idx] != (uint8_t)DSD_CALL_KID_EVIDENCE_NONE && held_m > 0.0 && now_m >= held_m
+           && (now_m - held_m) <= DMR_PI_PRECALL_HOLD_S;
 }
 
 void
@@ -197,6 +211,33 @@ int
 dmr_enc_class_established_clear(const dsd_state* state, uint8_t slot) {
     const uint8_t idx = dmr_enc_class_slot_index(slot);
     return state->dmr_enc_class[idx] == DMR_ENC_CLASS_CLEAR && state->dmr_enc_class_est[idx] != 0U;
+}
+
+int
+dmr_note_kid_evidence(dsd_state* state, uint8_t slot, uint8_t kind, uint8_t alg, uint16_t kid) {
+    const uint8_t idx = dmr_enc_class_slot_index(slot);
+    dsd_call_snapshot call;
+    if (dsd_call_state_get(state, idx, &call) <= 0 || call.phase != DSD_CALL_PHASE_ACTIVE
+        || !DSD_SYNC_IS_DMR(call.protocol)) {
+        // No DMR call yet (its voice LC header lost): held with the pre-call PI hold for the call the next checked LC
+        // opens, replacing what an older message held (issue #995).
+        state->dmr_pi_precall_ev[idx] = kind;
+        state->dmr_pi_precall_ev_alg[idx] = alg;
+        state->dmr_pi_precall_ev_kid[idx] = kid;
+        state->dmr_pi_precall_ev_m[idx] = dsd_decode_now_mono_s();
+        return 0;
+    }
+    // The call's own newer message supersedes evidence an older one left held. A hold still pending (its received bits
+    // wait for the call's next checked LC) takes the newer evidence, so that LC does not bring the older back.
+    if (state->dmr_pi_precall_rx[idx] != 0U || state->dmr_pi_precall_ev[idx] != (uint8_t)DSD_CALL_KID_EVIDENCE_NONE) {
+        state->dmr_pi_precall_ev[idx] = kind;
+        state->dmr_pi_precall_ev_alg[idx] = alg;
+        state->dmr_pi_precall_ev_kid[idx] = kid;
+        state->dmr_pi_precall_ev_m[idx] = dsd_decode_now_mono_s();
+    }
+    return dsd_call_state_note_kid_evidence(state, idx, DSD_SYNC_DMR_BS_VOICE_POS, call.epoch,
+                                            (dsd_call_kid_evidence)kind, alg, kid)
+           > 0;
 }
 
 void

@@ -254,8 +254,47 @@ dmr_pi_handle_dmra(dsd_state* state, const uint8_t pi_byte[]) {
 // vendor derives one (Kirisun hashes it from the ALG and target). They count as received only when the burst's own
 // check verified (no RAS or failed-CRC acceptance under -F) and the PI names an algorithm. With no call active on the
 // slot -- its voice LC header was lost -- they are held for the call the next checked LC opens there.
+//
+// The key ID evidence (dmr_pi_named_evidence()) (issue #995) the PI names for its call: what it received (RECEIVED, through @p received), a
+// Kirisun PI's derived index (@p derived, only for a Kirisun cipher the decoder knows: an ALG ID it cannot name derives
+// an index no key selection uses), or, for a PI only its vendor checksum checked (@p vendor_checked, Hytera
+// Enhanced), UNCHECKED. A PI accepted with no check (RAS or a failed CRC under -F) names none. A checked DMRA PI naming
+// an algorithm the decoder does not know (normalized to 0/0) contradicts what the call received before.
+static uint8_t
+dmr_pi_named_evidence(uint8_t algid, uint8_t received, int checked, int derived, int vendor_checked) {
+    if (algid != 0U && (received & DSD_CALL_CRYPTO_RX_KID) != 0U) {
+        return (uint8_t)DSD_CALL_KID_EVIDENCE_RECEIVED;
+    }
+    if (derived && checked && dmr_vcrypt_vendor_cipher_known(0x0AU, (int)algid)) {
+        return (uint8_t)DSD_CALL_KID_EVIDENCE_DERIVED;
+    }
+    if (vendor_checked) {
+        // Its vendor checksum passed: the key ID it names is the call's, with or without a cipher (issue #995).
+        return (uint8_t)DSD_CALL_KID_EVIDENCE_UNCHECKED;
+    }
+    return (uint8_t)DSD_CALL_KID_EVIDENCE_NONE;
+}
+
+/* Hold what a PI decoded while no call was active on @p slot received, and the key ID evidence it named, for the call
+   the next checked LC opens there (dmr_flco_publish_crypto()). */
 static void
-dmr_pi_publish_crypto(dsd_opts* opts, dsd_state* state, uint8_t received) {
+dmr_pi_precall_hold(dsd_state* state, uint8_t slot, uint8_t received, uint8_t evidence, uint8_t algid, uint16_t kid) {
+    dmr_pi_precall_drop_hold(state, slot);
+    if (received == 0U && evidence == (uint8_t)DSD_CALL_KID_EVIDENCE_NONE) {
+        return;
+    }
+    state->dmr_pi_precall_rx[slot] = received;
+    state->dmr_pi_precall_algid[slot] = algid;
+    state->dmr_pi_precall_kid[slot] = kid;
+    state->dmr_pi_precall_m[slot] = dsd_decode_now_mono_s();
+    state->dmr_pi_precall_ev[slot] = evidence;
+    state->dmr_pi_precall_ev_alg[slot] = algid;
+    state->dmr_pi_precall_ev_kid[slot] = kid;
+    state->dmr_pi_precall_ev_m[slot] = state->dmr_pi_precall_m[slot];
+}
+
+static void
+dmr_pi_publish_crypto(dsd_opts* opts, dsd_state* state, uint8_t received, int derived, int vendor_checked) {
     const uint8_t slot = (uint8_t)((state->currentslot == 1) ? 1 : 0);
     const uint8_t algid = (uint8_t)(slot == 0U ? state->payload_algid : state->payload_algidR);
     const uint16_t kid = (uint16_t)(slot == 0U ? state->payload_keyid : state->payload_keyidR);
@@ -280,9 +319,14 @@ dmr_pi_publish_crypto(dsd_opts* opts, dsd_state* state, uint8_t received) {
 
     const int has_key = algid == 0U ? dsd_dmr_missing_alg_key_can_decrypt(state, slot)
                                     : dsd_dmr_voice_kid_can_decrypt(state, slot, algid, &key);
-    if (state->event_crc_invalid[slot] != 0U || algid == 0U) {
+    const int checked = state->event_crc_invalid[slot] == 0U;
+    const uint8_t contradicted = (checked && algid == 0U && !derived && !vendor_checked)
+                                     ? (uint8_t)(DSD_CALL_CRYPTO_RX_ALG | DSD_CALL_CRYPTO_RX_KID)
+                                     : 0U;
+    if (!checked || algid == 0U) {
         received = 0U;
     }
+    const uint8_t evidence = dmr_pi_named_evidence(algid, received, checked, derived, vendor_checked);
     // A PI belongs to the slot's active call, if any: its values are that call's own from now on, not ones a call
     // whose terminator was missed left behind.
     state->dmr_crypto_inherited[slot] = 0U;
@@ -293,6 +337,10 @@ dmr_pi_publish_crypto(dsd_opts* opts, dsd_state* state, uint8_t received) {
         .mi = mi,
         .audio_permitted = (uint8_t)has_key,
         .received = received,
+        .contradicted = contradicted,
+        .kid_evidence = evidence,
+        .evidence_alg = algid,
+        .evidence_kid = kid,
     };
     if (dsd_call_state_update_crypto(state, slot, DSD_SYNC_DMR_BS_VOICE_POS, &update) > 0) {
         dmr_note_published_live_crypto(state, slot, algid, kid);
@@ -301,13 +349,7 @@ dmr_pi_publish_crypto(dsd_opts* opts, dsd_state* state, uint8_t received) {
         dsd_signal_search_note_call(state, slot);
         return;
     }
-    dmr_pi_precall_drop_hold(state, slot);
-    if (received != 0U) {
-        state->dmr_pi_precall_rx[slot] = received;
-        state->dmr_pi_precall_algid[slot] = algid;
-        state->dmr_pi_precall_kid[slot] = kid;
-        state->dmr_pi_precall_m[slot] = dsd_decode_now_mono_s();
-    }
+    dmr_pi_precall_hold(state, slot, received, evidence, algid, kid);
 }
 
 /* A checked PI header of vendor @p mfid named the slot's cipher and prepared its first superframe's IV/MI (issue #729):
@@ -356,7 +398,7 @@ dmr_pi(dsd_opts* opts, dsd_state* state, uint8_t PI_BYTE[], uint32_t CRCCorrect,
     if (MFID == 0x0A && CRCCorrect == 1) { //Kirisun
         dmr_pi_handle_kirisun(state, PI_BYTE);
         dmr_pi_note_verified_first(opts, state, MFID, 0);
-        dmr_pi_publish_crypto(opts, state, DSD_CALL_CRYPTO_RX_ALG);
+        dmr_pi_publish_crypto(opts, state, DSD_CALL_CRYPTO_RX_ALG, 1, 0);
         return;
     }
 
@@ -364,7 +406,7 @@ dmr_pi(dsd_opts* opts, dsd_state* state, uint8_t PI_BYTE[], uint32_t CRCCorrect,
         dmr_pi_handle_hytera(opts, state, PI_BYTE);
         if (dmr_hytera_checksum(PI_BYTE, 9U) == PI_BYTE[9]) {
             dmr_pi_note_verified_first(opts, state, MFID, 1);
-            dmr_pi_publish_crypto(opts, state, DSD_CALL_CRYPTO_RX_ALG | DSD_CALL_CRYPTO_RX_KID);
+            dmr_pi_publish_crypto(opts, state, DSD_CALL_CRYPTO_RX_ALG | DSD_CALL_CRYPTO_RX_KID, 0, 1);
         }
         return;
     }
@@ -372,7 +414,7 @@ dmr_pi(dsd_opts* opts, dsd_state* state, uint8_t PI_BYTE[], uint32_t CRCCorrect,
     if (MFID == 0x10 && CRCCorrect == 1) { //DMRA
         dmr_pi_handle_dmra(state, PI_BYTE);
         dmr_pi_note_verified_first(opts, state, MFID, 0);
-        dmr_pi_publish_crypto(opts, state, DSD_CALL_CRYPTO_RX_ALG | DSD_CALL_CRYPTO_RX_KID);
+        dmr_pi_publish_crypto(opts, state, DSD_CALL_CRYPTO_RX_ALG | DSD_CALL_CRYPTO_RX_KID, 0, 0);
     }
 }
 

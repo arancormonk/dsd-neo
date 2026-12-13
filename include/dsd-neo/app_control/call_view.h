@@ -141,8 +141,15 @@ typedef struct {
     double started_m;    /**< Exact monotonic epoch start for ACTIVE and ENDED lines; 0 on other lines. */
     uint32_t elapsed_ms; /**< Since the epoch started; frozen at the end for ENDED. */
     uint32_t hold_id; /**< What a Hold of this call sends (dsd_tg_hold_id_of_snapshot(), not of @c tg_id); 0: none. */
+    /** The call's working ALG ID and key id as the record holds them (raw: an API reports them as they are). A display
+        shows @c shown_kid and @c algid only where @c kid_known / @c alg_known say they name one (issue #995). */
     uint16_t kid;
     uint8_t algid;
+    /** 1 when the call's own messages named its key ID (dsd_call_snapshot_key_id()), which is then @c shown_kid. */
+    uint8_t kid_known;
+    /** 1 when @c algid names the algorithm in use (dsd_call_snapshot_algorithm()). */
+    uint8_t alg_known;
+    uint16_t shown_kid;
     uint8_t kind; /**< dsd_call_kind of the call: a frontend words a private call or speech of no known kind apart. */
     uint8_t emergency;
     uint8_t priority;

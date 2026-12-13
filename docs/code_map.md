@@ -2986,9 +2986,63 @@ suite runs under this compiler.
   over-the-air-only hysteresis `dsd_state::nxdn_cipher_rx_*` established; a forced scrambler never is) and only when
   that VCALL itself carries the published cipher (a VCALL contradicting a received field withdraws it through
   `dsd_call_crypto_update::contradicted`), and M17 `m17_publish_lsf()` (encryption type only).
-  Nothing else does: dPMR's scrambling flag, TETRA, X2-TDMA, EDACS, SCCH and file playback set none. History, events,
-  the terminal and Monitor read `algid`/`kid`; only Signal search reads the received ones (`CORE_CALL_STATE`,
+  Nothing else does: dPMR's scrambling flag, TETRA, X2-TDMA, EDACS, SCCH and file playback set none. History, events
+  and the API read `algid`/`kid`; only Signal search reads the received ones (`CORE_CALL_STATE`,
   `DMR_SEARCH_CALL_NOTES`, `P25_CRYPTO_STATE`, `P25_P2_RELIABILITY`, `NXDN_ENC_CLASS`, `M17_STATE_DISPATCH`).
+- API note (a call's key ID, issue #995): the live `kid` is the decoder's working value and can be a placeholder
+  (`--dmr-force-algid` and the key-inferred ALG write KID 0xFF), a value a replaced call, a packet or an expired
+  pre-call PI left, a key edit's clear, or nothing signalled (0). A key ID is the call's only through
+  `dsd_call_snapshot::kid_evidence` (`dsd_call_kid_evidence`: RECEIVED, UNCHECKED, DERIVED, METADATA) with
+  `evidence_alg`/`evidence_kid`, written only by a message of the call that named or derived it: an update's
+  `kid_evidence` (or `received` with `DSD_CALL_CRYPTO_RX_KID`), or `dsd_call_state_note_kid_evidence()` for a message
+  with no crypto update of its own (no observation: the slot's revision stays, as `dmr_data.c` reads a revision change
+  during a voice header as one). Sticky for the epoch; replaced by the next evidence; withdrawn by
+  `DSD_CALL_KID_EVIDENCE_WITHDRAWN` (a P25 clear tuple, ALG 0x80; an NXDN Type-D key ID 0, TS 1-E Table 6.6-32) or by a
+  contradiction of `DSD_CALL_CRYPTO_RX_KID` (a checked DMRA PI naming an ALG the decoder does not know); ignored on a
+  carried update; copied on reacquire; cleared by both forget paths, which also clear `key_selection` and the vendor
+  verdict. Writers: DMR `dmr_pi_publish_crypto()` (received; a Kirisun PI's derived index for a cipher the decoder
+  knows; a Hytera Enhanced PI its vendor checksum checked: unchecked), `dmr_note_kid_evidence()` from a single-burst LE
+  identifier the slot took (never a reverse-channel word whose CRC7 failed) and the Hytera Enhanced LC (unchecked), each held with the pre-call PI hold (`dmr_pi_precall_ev*`, its own
+  stamp, the newest replacing an older; a replacing DMR transmission drops it) when no call is open, and refreshing a
+  hold still pending while one is; the LC that names the call carries held evidence in its own update, so it beats the
+  hold's received bits and never retires the verdict that update sets, and a Kenwood-descrambled call takes none
+  (WITHDRAWN), nor does a call the LC reads as clear; a checked clear LC that ends a voice hold drops the whole pre-call
+  hold, received bits included, with the live pair; P25
+  `p25_crypto_resolve_checked()` (received, unchecked for a soft-recovered tuple, withdrawn by 0x80); NXDN
+  `nxdn_named_key_evidence()` for a VCALL or INFO1 whose pair the hysteresis applied, the SCCH reopen copying it;
+  SDRTrunk replay when a voice frame carries `encryption_key_id` (0 included), with that frame's algorithm in any
+  member order, published only with that frame's members (`sdrtrunk_json_context::frame_now`, taken before a member's
+  value is read) and as the frame's own pair (`frame_alg`/`frame_kid`, never the working values a member outside the
+  frame rewrites), never from a member outside a frame or after it; a parsed X2-TDMA identifier. Evidence-only and
+  verdict-only changes move the record's revision but not the call's activity time (`updated_m`, which scan holds read:
+  `call_state_crypto_observation_differs()`). Display reads
+  `dsd_call_snapshot_key_id()` (no key ID for a P25 0x80 tuple) and `dsd_call_snapshot_algorithm()` (the algorithm in
+  use, forced or inferred included; none for 0 or P25 0x80): the app-control slot view (`dsd_app_slot_call::kid_known`,
+  `shown_kid`, `alg_known`, beside the raw `kid`/`algid` the API keeps), the Qt models (`call_key_view.h`) and the
+  terminal slot and NXDN lines. `dsd_call_snapshot::vendor_key` (with `vendor_key_epoch`) is the last update's verdict
+  that a vendor key decrypts the call (DMR `dmr_flco_publish_crypto()` while `dmr_flco_kenwood_descrambled()`: the -9
+  Kenwood scrambler key), applied on carried updates too and retired by any other DMR publication or evidence note; a
+  note that retires it sets `crypto_reevaluate`, so availability waits until the call's next crypto update or key choice
+  rather than reading the classification the vendor key left.
+  The keyloader records no key choice for a working ALG ID the call does not carry (`keyring_note_selection()`).
+  The Qt sheets take a recorded key choice only through `call_key_choice()` (`call_key_view.h`): it applies for the
+  current key generation and working pair, while the call's evidence algorithm (if any) is the one in use, and a choice
+  by the received key ID only for the key ID the call named; a choice for a call that named none (a placeholder the
+  keyloader tried) is ignored ("No key ID received", availability from the classification until the key generation
+  changes). Availability also waits while the call's evidence names another algorithm than the one in use, with or
+  without a choice. A named key ID shows unless the call is clear, before its classification is known too. Key formats
+  follow the protocol's own decrypted algorithms (`call_key_material_kind()`: P25 Phase 1/2, DMR, NXDN numbers apart;
+  empty for any other). The terminal takes a slot's algorithm and key ID from one call snapshot when a call is on it
+  (withheld calls included), and the P25 key-ID-only line needs an encrypted call. Limits: a late-entry identifier with key ID 0 is ignored as before
+  (`dmr_sbrc_apply_enc_identifier_slot*()`; dsd-fme ignores it too, SDRTrunk does not); an unsupported DMRA PI during
+  a sync-loss gap is held for no call, so the reacquired call keeps its evidence; in conventional `-fr` mono mode a TS2
+  PI keeps its own lane while the TS2 call's LC is folded onto lane 0 (the mono lane limit below), so its evidence can
+  miss the call or wait on the other lane; on SDRTrunk replay with a --dmr-tg-key-csv override no key choice is
+  recorded, so the key sheet names the recording's key ID as the source;
+  an SDRTrunk recording's explicit ALG 0 shows no algorithm; stderr diagnostics, event text and the API keep printing
+  the decoder's values. Tests: `CORE_CALL_STATE`, `DMR_SEARCH_CALL_NOTES`, `DMR_KENWOOD_SCRAMBLER`,
+  `CORE_DMR_TG_KEY_MAP`, `P25_CRYPTO_STATE`, `NXDN_ELEMENT_BOUNDS`, `CORE_MBE_FILE_IO`, `X2TDMA_VOICE_CRYPTO`,
+  `UI_NCURSES_PRINTER_HELPERS`, `UI_QT_METRICS_MODEL`, `UI_QT_TALKGROUP_LIST_MODEL`.
 - API note (a call's own crypto; decryption state is separate): a call record's `algid`/`kid`/`mi` hold only the
   epoch's own crypto -- what its own signalling or the decoder's forced or key-inferred choice for it published, or
   what a reacquired epoch was seeded with -- never live decoder values a call whose terminator was missed left
@@ -16848,8 +16902,9 @@ Private per-protocol modules worth knowing about:
   same as before in every case. Without `-9` nothing changes. Limits: `-9`, `-A` and `-S` share one keystream buffer
   and counter (issue #991); without `-9` a loaded key of another kind is taken to decrypt a Kenwood call (issue #992);
   under `-F` a header repeat accepted only as RAS after a checked Kenwood header is recorded as the decoder reads it,
-  so it can return the call record to clear, as before; the Qt key presentation of a `-9` Kenwood call (its key ID
-  shown as 0, and "No usable key material" after a missed terminator with the keyloader on) is issue #995.
+  so it can return the call record to clear, as before. The record's `vendor_key` verdict (issue #995) says the -9 key
+  decrypts the call, so the Qt key sheet reads "Kenwood scrambler key (-9)" whatever the keyloader chose for live values
+  a missed terminator left.
   Tests: `DMR_KENWOOD_SCRAMBLER`.
 - DMR reasons and C_AHOY meaning (`src/protocol/dmr/dmr_reason.{c,h}`). The Tier II NACK_Rsp Reason Code (TS 102 361-2
   Table 7.13) and the Tier III C_ACKD / C_ACKU / P_ACKD / P_ACKU Reason (TS 102 361-4 Tables 7.42-7.45, plus
@@ -24810,7 +24865,11 @@ Qt Quick frontend (`src/ui/qt`):
     show while it is off. `observedDecryption()` is kept per viewed owner: a call's encryption goes to the owner it was
     first seen active under (`cryptoOwnerOf()`, per slot by the ring and call epoch), an ended call keeps that owner (a
     release to manual tuning ends the calls but keeps their snapshots), and an ended call never seen active is
-    recorded nowhere.
+    recorded nowhere. Per owner and talkgroup it keeps the newest call (issue #995): the same call refreshes it, another
+    replaces it when it started later (on one instant: the newer epoch of the same ring and slot, else the active one,
+    else the lower slot), so an older call on the other slot never takes it back; a call whose encryption is UNKNOWN
+    is kept too and the sheet shows no line for it. Its `algorithm`/`keyId`/`protocol`/`materialKind` come from
+    `call_key_view()` (`call_key_view.h`), as the key sheet's do; the edit sheet reads it once, when it opens.
   - Forget and Clear (`forgetTalkgroup()`/`clearRemembered()` for the viewed owner, `forgetTalkgroupOf()`/
     `clearRememberedOf()` for an owner an edit sheet captured) remove every variant of the number from the store
     (`HeardTalkgroupStore::forget()` matches by `policyId()`; a forget or clear the store refuses changes nothing and

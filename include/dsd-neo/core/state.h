@@ -2395,6 +2395,14 @@ struct dsd_state {
     uint16_t dmr_pi_precall_kid[2];
     /* Decode-clock instant each held PI was decoded; it transfers only within DMR_PI_PRECALL_HOLD_S. */
     double dmr_pi_precall_m[2];
+    /* The key ID evidence the held PI names (dsd_call_kid_evidence: received, derived by a Kirisun PI, or a Hytera
+     * vendor checksum's, or a late-entry identifier or Hytera Enhanced LC heard before the call; the newest replaces an
+     * older one) and its ALG ID and key id, transferred to that call as evidence whatever the live values hold by then
+     * (issue #995), within DMR_PI_PRECALL_HOLD_S of dmr_pi_precall_ev_m. */
+    uint8_t dmr_pi_precall_ev[2];
+    uint8_t dmr_pi_precall_ev_alg[2];
+    uint16_t dmr_pi_precall_ev_kid[2];
+    double dmr_pi_precall_ev_m[2];
     /* The slot's live ALG ID and key id as a call found them when it replaced one whose terminator was missed. The
      * decoder keeps decrypting with them, as it always has; they are the replaced call's, so while the live values
      * still equal them the new call publishes them as carried (dsd_call_crypto_update::carried), never as its own.

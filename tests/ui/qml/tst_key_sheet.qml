@@ -82,6 +82,29 @@ Item {
             sheet.open();
             compare(field.input.echoMode, TextInput.Password);
         }
+        // Issue #995: talkgroup key selection is offered only for a profile it can be saved in: an automatic DMR profile
+        // whose mappings are edited here, re-read when the profile is saved.
+        function test_talkgroup_key_selection_needs_an_editable_dmr_profile() {
+            var direct = decryptionProfiles.saveProfile({label: "Direct DMR", protocol: "dmr", mode: "direct", directType: "basic", directValue: "51"});
+            var mixed = decryptionProfiles.saveProfile({label: "Mixed auto", protocol: "mixed", mode: "automatic", keySource: "managed"});
+            var dmr = decryptionProfiles.saveProfile({label: "DMR auto", protocol: "dmr", mode: "automatic", keySource: "managed"});
+            verify(direct.ok && mixed.ok && dmr.ok);
+            sheet.selectedProfileUid = direct.uid;
+            verify(!sheet.selectedMapsTalkgroups);
+            sheet.selectedProfileUid = mixed.uid;
+            verify(!sheet.selectedMapsTalkgroups);
+            sheet.selectedProfileUid = dmr.uid;
+            verify(sheet.selectedMapsTalkgroups);
+            var edited = decryptionProfiles.get(dmr.uid);
+            edited.mode = "direct";
+            edited.directType = "basic";
+            edited.directValue = "51";
+            verify(decryptionProfiles.saveProfile(edited).ok);
+            verify(!sheet.selectedMapsTalkgroups, "a save of the selected profile is read again");
+            sheet.selectedProfileUid = "";
+            for (var uid of [direct.uid, mixed.uid, dmr.uid])
+                decryptionProfiles.removeProfile(uid);
+        }
         function test_monitor_opens_sheet_and_blocks_underlying_controls() {
             sheet.visible = false;
             monitorLoader.active = true;

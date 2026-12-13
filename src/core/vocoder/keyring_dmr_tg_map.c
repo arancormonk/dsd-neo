@@ -198,7 +198,11 @@ keyring_note_selection(dsd_state* state, int slot, const dsd_call_snapshot* call
         && keyring_dmr_tg_map_kid(state, (uint32_t)call->ota_target_id, &mapped_kid) && need != DSD_KEY_NEED_NONE) {
         fallback = keyring_unapplied_row_fallback(state, mapped_kid);
     }
-    if (state->keyloader == 1 && call->phase == DSD_CALL_PHASE_ACTIVE) {
+    // The resolution is for the slot's working ALG ID; the store records the call's (dsd_call_snapshot::algid) beside it.
+    // Where they differ (a packet's identifiers between voice superframes, issue #995) the choice is not one for the
+    // call's algorithm, and recording it would join one cipher's availability to the other's identifier.
+    const int working_algid = slot == 0 ? state->payload_algid : state->payload_algidR;
+    if (state->keyloader == 1 && call->phase == DSD_CALL_PHASE_ACTIVE && working_algid == (int)call->algid) {
         (void)dsd_call_state_note_key_selection(
             state, (uint8_t)slot, DSD_SYNC_DMR_BS_VOICE_POS, call->epoch,
             mapped ? DSD_CALL_KEY_TALKGROUP : DSD_CALL_KEY_SIGNALED, signaled_kid, kid,

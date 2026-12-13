@@ -8,6 +8,7 @@
  *-----------------------------------------------------------------------------*/
 
 #include <dsd-neo/core/bit_packing.h>
+#include <dsd-neo/core/call_state.h>
 #include <dsd-neo/core/key_presence.h>
 #include <dsd-neo/runtime/decode_clock.h>
 
@@ -557,10 +558,11 @@ dmr_sbrc_print_alg_name(uint8_t alg) {
     }
 }
 
-static void
+/* Returns 1 when the slot took the identifier. */
+static int
 dmr_sbrc_apply_enc_identifier_slot0(const dsd_opts* opts, dsd_state* state, uint8_t alg, uint8_t key) {
     if (!(state->dmr_so & 0x40) || key == 0U || alg == 0U || state->M != 0) {
-        return;
+        return 0;
     }
 
     dmr_sbrc_line_open(opts);
@@ -575,7 +577,7 @@ dmr_sbrc_apply_enc_identifier_slot0(const dsd_opts* opts, dsd_state* state, uint
     if (state->dmr_crypto_pi_verified[0] != 0U && (state->payload_algid != alg + 0x20 || state->payload_keyid != key)) {
         DSD_FPRINTF(stderr, "%s(PI identifier kept)%s ", KCYN, KNRM);
         dmr_sbrc_line_close(opts);
-        return;
+        return 0;
     }
     if (state->payload_algid != alg + 0x20 || state->payload_keyid != key) {
         /* Another cipher or key than the slot's chain was built for: its MI anchors nothing now (issue #729). */
@@ -587,12 +589,13 @@ dmr_sbrc_apply_enc_identifier_slot0(const dsd_opts* opts, dsd_state* state, uint
     // ones a call whose terminator was missed left live.
     state->dmr_crypto_inherited[0] = 0U;
     dmr_sbrc_line_close(opts);
+    return 1;
 }
 
-static void
+static int
 dmr_sbrc_apply_enc_identifier_slot1(const dsd_opts* opts, dsd_state* state, uint8_t alg, uint8_t key) {
     if (!(state->dmr_soR & 0x40) || key == 0U || alg == 0U || state->M != 0) {
-        return;
+        return 0;
     }
 
     dmr_sbrc_line_open(opts);
@@ -607,7 +610,7 @@ dmr_sbrc_apply_enc_identifier_slot1(const dsd_opts* opts, dsd_state* state, uint
         && (state->payload_algidR != alg + 0x20 || state->payload_keyidR != key)) {
         DSD_FPRINTF(stderr, "%s(PI identifier kept)%s ", KCYN, KNRM);
         dmr_sbrc_line_close(opts);
-        return;
+        return 0;
     }
     if (state->payload_algidR != alg + 0x20 || state->payload_keyidR != key) {
         /* Another cipher or key than the slot's chain was built for: its MI anchors nothing now (issue #729). */
@@ -617,15 +620,23 @@ dmr_sbrc_apply_enc_identifier_slot1(const dsd_opts* opts, dsd_state* state, uint
     state->payload_algidR = alg + 0x20;  // assuming DMRA approved alg values (moto patent)
     state->dmr_crypto_inherited[1] = 0U; // the current call's own, as on slot 0
     dmr_sbrc_line_close(opts);
+    return 1;
 }
 
+/* @p single_burst: the payload is a single burst (power 0), not a reverse-channel word whose CRC7 failed. Only a single
+   burst's identifier, once the slot takes it, is the call's key ID evidence (issue #995), under the SB's FEC only. */
 static void
-dmr_sbrc_apply_enc_identifier(const dsd_opts* opts, dsd_state* state, uint8_t slot, uint8_t alg, uint8_t key) {
+dmr_sbrc_apply_enc_identifier(const dsd_opts* opts, dsd_state* state, uint8_t slot, uint8_t alg, uint8_t key,
+                              int single_burst) {
+    int taken = 0;
     if (slot == 0U) {
-        dmr_sbrc_apply_enc_identifier_slot0(opts, state, alg, key);
+        taken = dmr_sbrc_apply_enc_identifier_slot0(opts, state, alg, key);
     }
     if (slot == 1U) {
-        dmr_sbrc_apply_enc_identifier_slot1(opts, state, alg, key);
+        taken = dmr_sbrc_apply_enc_identifier_slot1(opts, state, alg, key);
+    }
+    if (taken && single_burst) {
+        (void)dmr_note_kid_evidence(state, slot, (uint8_t)DSD_CALL_KID_EVIDENCE_UNCHECKED, (uint8_t)(alg + 0x20), key);
     }
 }
 
@@ -683,7 +694,7 @@ dmr_sbrc_handle_standard_payload(dsd_opts* opts, dsd_state* state, const dmr_sbr
     }
 
     if (sbrc_opcode != 0U && sbrc_opcode != 3U) {
-        dmr_sbrc_apply_enc_identifier(opts, state, data->slot, alg, key);
+        dmr_sbrc_apply_enc_identifier(opts, state, data->slot, alg, key, data->power == 0U);
     }
 }
 

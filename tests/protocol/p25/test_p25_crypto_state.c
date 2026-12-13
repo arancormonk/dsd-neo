@@ -1238,6 +1238,41 @@ test_soft_recovered_p1_content_is_no_encryption_indication(void) {
     return rc;
 }
 
+/* Issue #995: a P25 call's key ID is what its own accepted tuples named: none before its first tuple (the pending
+   call's 0/0 is a placeholder), KID $0000 of an encrypting tuple (the default key, TIA-102.AAAD), a soft-recovered tuple
+   as unchecked, and never a clear tuple's $0000, hard or soft, which withdraws an earlier one. */
+static int
+test_resolution_names_the_calls_key_id(void) {
+    static dsd_opts opts;
+    static dsd_state state;
+    int rc = 0;
+    for (int soft = 0; soft < 2; soft++) {
+        reset_fixture(&opts, &state);
+        dsd_decode_clock_use_test(6000000000ULL);
+        state.synctype = DSD_SYNC_P25P1_POS;
+        state.lastsynctype = DSD_SYNC_P25P1_POS;
+        p25_sm_init_ctx(p25_sm_get_ctx(), &opts, &state);
+        (void)p25_sm_emit_active_call(&opts, &state, 0, 1001, 0, 101, 1, 0x40);
+        dsd_call_snapshot call;
+        uint16_t kid = 0xBEEFU;
+        rc |= expect_int("call active", dsd_call_state_get(&state, 0U, &call), 1);
+        rc |= expect_int("pending call names no key ID", dsd_call_snapshot_key_id(&call, &kid), 0);
+        (void)p25_crypto_resolve_checked(&opts, &state, DSD_P25_CRYPTO_PHASE1, 0, 0x84, 0x0000,
+                                         UINT64_C(0x0102030405060708), 1001, !soft);
+        rc |= expect_int("dsd_call_state_get", dsd_call_state_get(&state, 0U, &call), 1);
+        rc |= expect_int("default key ID 0 is the call's", dsd_call_snapshot_key_id(&call, &kid), 1);
+        rc |= expect_int("default key ID value", kid, 0);
+        rc |= expect_int(soft ? "soft tuple unchecked" : "hard tuple received", call.kid_evidence,
+                         soft ? DSD_CALL_KID_EVIDENCE_UNCHECKED : DSD_CALL_KID_EVIDENCE_RECEIVED);
+        (void)p25_crypto_resolve_checked(&opts, &state, DSD_P25_CRYPTO_PHASE1, 0, 0x80, 0x0000, 0U, 1001, !soft);
+        rc |= expect_int("dsd_call_state_get", dsd_call_state_get(&state, 0U, &call), 1);
+        rc |= expect_int("clear tuple withdraws the key ID", dsd_call_snapshot_key_id(&call, &kid), 0);
+        rc |= expect_int("clear tuple names no algorithm", dsd_call_snapshot_algorithm(&call, NULL), 0);
+    }
+    dsd_decode_clock_use_system();
+    return rc;
+}
+
 int
 main(void) {
     int rc = 0;
@@ -1257,6 +1292,7 @@ main(void) {
     rc |= test_slot_local_transition_purge_and_mi_refresh();
     rc |= test_phase1_resolution_stamps_only_this_carriers_frequency();
     rc |= test_resolution_publishes_received_crypto();
+    rc |= test_resolution_names_the_calls_key_id();
     rc |= test_conventional_p1_replacement_publishes_only_its_own_crypto();
     rc |= test_soft_recovered_p1_content_is_no_encryption_indication();
     return rc;
