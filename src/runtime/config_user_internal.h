@@ -25,7 +25,17 @@ void user_config_strip_inline_comment(char* line);
    section header (includes end there), USER_CONFIG_INCLUDE_PATH_TOO_LONG an include whose path does not fit
    @p out_include_path_size (issue #1027): an invalid include, skipped, never opened cut. */
 static constexpr int USER_CONFIG_INCLUDE_PATH_TOO_LONG = -2;
+/* The bytes an include path holds, NUL included, as written and once resolved (expanded, and joined to the including
+   file's directory): the loader and --validate-config read an include through the same limit (issue #1027). */
+static constexpr size_t USER_CONFIG_INCLUDE_PATH_SIZE = 1024U;
 int user_config_parse_include_directive_line(char* line, char* out_include_path, size_t out_include_path_size);
+/* The path @p inc_path, an include of the file at @p including_path (NULL for none), names: expanded, and joined to the
+   including file's directory when relative, into @p out (USER_CONFIG_INCLUDE_PATH_SIZE bytes). 0, or -1 (errno set:
+   ENAMETOOLONG for a path longer than that) when it does not resolve: the include is skipped, never opened cut. */
+int user_config_resolve_include_path(const char* including_path, const char* inc_path, char* out, size_t out_size);
+/* The bytes a path key's value expands into (copy_path_expanded()), NUL included: a save checks a path's expansion in
+   the same room the loader expands it in (issue #1027). */
+static constexpr size_t USER_CONFIG_PATH_EXPAND_SIZE = 1024U;
 int user_config_include_stack_contains_path(const char** include_stack, int include_stack_size, const char* path);
 int user_config_parse_decode_mode_value(const char* val, dsdneoUserDecodeMode* out_mode);
 int user_config_parse_bool_value(const char* val, int* out_value);

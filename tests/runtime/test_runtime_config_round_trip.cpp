@@ -744,6 +744,23 @@ test_path_keys_refuse_what_the_loader_expands(void) {
         }
     }
     (void)dsd_test_unsetenv("DSDNEO_RT_B");
+
+    /* The save checks a path's expansion in the room the loader expands it in: 1019 bytes and `$A$B`, A holding the
+       text `$A$B` and B unset, expands back to itself in 2048 bytes, but the loader's 1024 fill up at A, its $B left
+       unread, so it refused the path and the reload held none. */
+    (void)dsd_test_setenv("DSDNEO_RT_A", "$DSDNEO_RT_A$DSDNEO_RT_B", 1);
+    (void)dsd_test_unsetenv("DSDNEO_RT_B");
+    const std::string tail = "$DSDNEO_RT_A$DSDNEO_RT_B";
+    const std::string full = "/" + std::string(sizeof cfg->file_path - 1U - tail.size() - 1U, 'q') + tail;
+    const rt_text_key file_key = {"input", "file_path", "file", 1};
+    rt_text_key_config(cfg, file_key, "placeholder.wav");
+    DSD_SNPRINTF(cfg->file_path, sizeof cfg->file_path, "%s", full.c_str());
+    if (full.size() != sizeof cfg->file_path - 1U) {
+        DSD_FPRINTF(stderr, "FAIL: the expansion-room path is %zu bytes\n", full.size());
+        rc |= 1;
+    }
+    rc |= rt_expect_refused(file_key, full.c_str(), cfg, "path in the loader's room");
+    (void)dsd_test_unsetenv("DSDNEO_RT_A");
     free(cfg);
     free(back);
     return rc;
@@ -1380,6 +1397,118 @@ test_include_path_longer_than_its_buffer_is_skipped(void) {
     (void)remove(base);
     return rc;
 }
+
+/* Long directories under @p base (each made appended to @p made) and a file in the last, so the file's path is
+   @p want bytes; the file sets rdio_system_id = 77. Its path, "" on failure. */
+std::string
+rt_long_included_file(const std::string& base, size_t want, std::vector<std::string>* made, std::string* dir_out) {
+    std::string dir = base;
+    while (want - dir.size() - 1U > 255U) {
+        dir += "/" + std::string(200U, 'd');
+        if (dsd_mkdir(dir.c_str(), 0700) != 0) {
+            DSD_FPRINTF(stderr, "FAIL: mkdir of a long directory failed: %s\n", strerror(errno));
+            return "";
+        }
+        made->push_back(dir);
+    }
+    std::string file = dir + "/" + std::string(want - dir.size() - 1U, 'f');
+    FILE* out = dsd_fopen_private(file.c_str(), "wb");
+    if (out == nullptr) {
+        return "";
+    }
+    static const char k_included[] = "[recording]\nrdio_system_id = 77\n";
+    const bool wrote = fwrite(k_included, 1U, sizeof k_included - 1U, out) == sizeof k_included - 1U;
+    if (fclose(out) != 0 || !wrote) {
+        (void)remove(file.c_str());
+        return "";
+    }
+    *dir_out = dir;
+    return file;
+}
+
+/* @p root loaded and validated: 0 when the include on its line 1 was skipped with a warning naming the include, never
+   opened, and --validate-config reported an error on that line. */
+int
+rt_expect_include_skipped(const char* label, const char* root) {
+    dsdneoUserConfig* cfg = rt_new_config();
+    if (cfg == nullptr) {
+        return 1;
+    }
+    config_user_test_log_clear();
+    const int load_rc = dsd_user_config_load(root, cfg);
+    const std::string log = config_user_test_log();
+    dsdcfg_diagnostics_t diags;
+    DSD_MEMSET(&diags, 0, sizeof diags);
+    const int validate_rc = dsd_user_config_validate(root, &diags);
+    bool named = false;
+    for (int d = 0; d < diags.count; d++) {
+        named = named
+                || (diags.items[d].level == DSDCFG_DIAG_ERROR && strcmp(diags.items[d].key, "include") == 0
+                    && diags.items[d].line_number == 1);
+    }
+    dsdcfg_diags_free(&diags);
+    const bool warned = log.find("line 1") != std::string::npos && log.find("include") != std::string::npos;
+    int rc = 0;
+    if (load_rc != 0 || cfg->rdio_system_id == 77 || !warned || validate_rc != -1 || !named) {
+        DSD_FPRINTF(stderr, "FAIL: %s: load rc %d, the include %s, %s, --validate-config %d (error on its line %d)\n",
+                    label, load_rc, cfg->rdio_system_id == 77 ? "opened" : "not opened",
+                    warned ? "warned" : "no warning naming its line", validate_rc, named ? 1 : 0);
+        rc = 1;
+    }
+    free(cfg);
+    return rc;
+}
+
+/*
+ * Issue #1027 follow-up: an include whose path fits its buffer but resolves (after $VAR or ~ expansion, or joined to
+ * the including file's directory) to a path longer than the loader's 1024-byte buffer was skipped silently, while
+ * --validate-config, resolving into 2048 bytes, opened it and reported nothing. Both passes now resolve into the same
+ * buffer, and the loader warns naming the including file and line, as --validate-config reports an error there.
+ */
+int
+test_include_resolving_past_its_buffer_is_skipped(void) {
+    char base[DSD_TEST_PATH_MAX];
+    if (dsd_test_mkdtemp(base, sizeof base, "dsdneo_long_include") == nullptr) {
+        DSD_FPRINTF(stderr, "FAIL: dsd_test_mkdtemp failed: %s\n", strerror(errno));
+        return 1;
+    }
+    std::vector<std::string> made;
+    std::string dir;
+    const std::string file = rt_long_included_file(base, 1034U, &made, &dir);
+    int rc = file.empty() ? 1 : 0;
+    const std::string name = file.empty() ? std::string() : file.substr(dir.size() + 1U);
+    char root[DSD_TEST_PATH_MAX];
+    if (rc == 0) {
+        (void)dsd_test_setenv("DSDNEO_RT_LONG_DIR", dir.c_str(), 1);
+        if (rt_write_temp("include = \"$DSDNEO_RT_LONG_DIR/" + name + "\"\n", root, sizeof root) == 0) {
+            rc |= rt_expect_include_skipped("an include expanding to 1034 bytes", root);
+            (void)remove(root);
+        } else {
+            rc = 1;
+        }
+        (void)dsd_test_unsetenv("DSDNEO_RT_LONG_DIR");
+        /* A relative include, joined to the including file's directory. */
+        const std::string relative_root = dir + "/r.ini";
+        FILE* out = dsd_fopen_private(relative_root.c_str(), "wb");
+        if (out != nullptr) {
+            const std::string text = "include = \"" + name + "\"\n";
+            rc |= fwrite(text.data(), 1U, text.size(), out) != text.size() ? 1 : 0;
+            rc |= fclose(out) != 0 ? 1 : 0;
+            rc |= rt_expect_include_skipped("a relative include resolving to 1034 bytes", relative_root.c_str());
+            (void)remove(relative_root.c_str());
+        } else {
+            rc = 1;
+        }
+    }
+    if (!file.empty()) {
+        (void)remove(file.c_str());
+    }
+    for (auto it = made.rbegin(); it != made.rend(); ++it) {
+        (void)remove(it->c_str());
+    }
+    (void)remove(base);
+    return rc;
+}
 #endif
 
 } // namespace
@@ -1403,6 +1532,7 @@ config_round_trip_tests(void) {
     rc |= test_loader_refuses_text_longer_than_its_field();
 #if !DSD_PLATFORM_WIN_NATIVE
     rc |= test_include_path_longer_than_its_buffer_is_skipped();
+    rc |= test_include_resolving_past_its_buffer_is_skipped();
 #endif
     return rc;
 }

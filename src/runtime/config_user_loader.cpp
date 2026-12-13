@@ -67,7 +67,7 @@ copy_path_expanded(const char* key_lc, char* dst, size_t dst_size, const char* s
         return 0;
     }
 
-    char expanded[1024];
+    char expanded[USER_CONFIG_PATH_EXPAND_SIZE];
     if (dsd_config_expand_path(src, expanded, sizeof(expanded)) != 0 || strlen(expanded) >= dst_size) {
         LOG_WARN("Config: invalid %s; the path cannot be expanded or is too long, keeping previous/default value\n",
                  key_lc);
@@ -2026,6 +2026,25 @@ include_path_too_long_skipped(int parse_rc, const char** include_stack, int incl
     return 1;
 }
 
+int
+user_config_resolve_include_path(const char* including_path, const char* inc_path, char* out, size_t out_size) {
+    if (out == nullptr || out_size < USER_CONFIG_INCLUDE_PATH_SIZE) {
+        errno = EINVAL;
+        return -1;
+    }
+    return dsd_path_resolve_relative_to_file(including_path, inc_path, out, USER_CONFIG_INCLUDE_PATH_SIZE);
+}
+
+/* An include whose path does not resolve (user_config_resolve_include_path()): skipped, said with the including file
+   and @p line_num (issue #1027), never silently. */
+static void
+include_unresolved_skipped(const char** include_stack, int include_stack_size, int line_num) {
+    const int err = errno;
+    LOG_WARN("Config: %s line %d: an include path that cannot be resolved (%s) is skipped\n",
+             include_stack_size > 0 ? include_stack[include_stack_size - 1] : "(config)", line_num,
+             err == ENAMETOOLONG ? "it resolves to a path longer than 1023 bytes" : strerror(err));
+}
+
 static int
 process_includes_stream(FILE* fp, dsdneoUserConfig* cfg, int depth, const char** include_stack,
                         int include_stack_size) {
@@ -2041,7 +2060,7 @@ process_includes_stream(FILE* fp, dsdneoUserConfig* cfg, int depth, const char**
     int line_num = 0;
     while ((got = user_config_read_line(fp, line, sizeof line, NULL)) > 0) {
         line_num++;
-        char inc_path[1024];
+        char inc_path[USER_CONFIG_INCLUDE_PATH_SIZE];
         int parse_rc = user_config_parse_include_directive_line(line, inc_path, sizeof inc_path);
         if (include_path_too_long_skipped(parse_rc, include_stack, include_stack_size, line_num, sizeof inc_path)) {
             continue;
@@ -2052,10 +2071,11 @@ process_includes_stream(FILE* fp, dsdneoUserConfig* cfg, int depth, const char**
         if (parse_rc == 0) {
             continue;
         }
-        char resolved_inc_path[1024];
+        char resolved_inc_path[USER_CONFIG_INCLUDE_PATH_SIZE];
         const char* including_path = include_stack_size > 0 ? include_stack[include_stack_size - 1] : NULL;
-        if (dsd_path_resolve_relative_to_file(including_path, inc_path, resolved_inc_path, sizeof resolved_inc_path)
+        if (user_config_resolve_include_path(including_path, inc_path, resolved_inc_path, sizeof resolved_inc_path)
             != 0) {
+            include_unresolved_skipped(include_stack, include_stack_size, line_num);
             continue;
         }
         DSD_SNPRINTF(inc_path, sizeof inc_path, "%s", resolved_inc_path);

@@ -392,7 +392,7 @@ validate_path_entry(const dsdcfg_schema_entry_t* entry, const char* val, dsdcfg_
         return 0;
     }
     const size_t capacity = user_config_path_capacity(entry->section, entry->key);
-    char expanded[1024];
+    char expanded[USER_CONFIG_PATH_EXPAND_SIZE];
     if (val[0] != '\0'
         && (dsd_config_expand_path(val, expanded, sizeof expanded) != 0
             || strlen(expanded) >= (capacity > 0U ? capacity : sizeof expanded))) {
@@ -1444,10 +1444,12 @@ validate_include_directive(const char* source_path, const char* requested_path, 
         return;
     }
 
-    char resolved_path[2048];
-    if (dsd_path_resolve_relative_to_file(source_path, requested_path, resolved_path, sizeof resolved_path) != 0) {
+    char resolved_path[USER_CONFIG_INCLUDE_PATH_SIZE];
+    if (user_config_resolve_include_path(source_path, requested_path, resolved_path, sizeof resolved_path) != 0) {
+        const int err = errno;
         char msg[256];
-        DSD_SNPRINTF(msg, sizeof msg, "Cannot resolve include '%s': %s", requested_path, strerror(errno));
+        DSD_SNPRINTF(msg, sizeof msg, "Cannot resolve include '%.128s': %s; the include is skipped", requested_path,
+                     err == ENAMETOOLONG ? "it resolves to a path longer than 1023 bytes" : strerror(err));
         dsdcfg_diags_add(diags, DSDCFG_DIAG_ERROR, directive_line, "", "include", msg);
         return;
     }
@@ -1515,7 +1517,7 @@ parse_validation_include(config_validation_scan_t* scan, const char* line, char*
 
 static void
 validate_config_stream_line(char* line, int line_num, config_validation_scan_t* scan, dsdcfg_diagnostics_t* diags) {
-    char include_path[1024];
+    char include_path[USER_CONFIG_INCLUDE_PATH_SIZE];
     int include_parse_rc = parse_validation_include(scan, line, include_path, sizeof include_path);
     char* p = user_config_trim_ascii_whitespace(line);
     if (p[0] == '\0' || p[0] == '#' || p[0] == ';') {

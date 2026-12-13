@@ -1441,7 +1441,9 @@ quoted_key_survives(const dsdneoUserConfig* cfg, const quoted_key* k) {
         survives = dsd_rtl_serial_is_valid(value) != 0;
     }
     if (survives && (k->flags & QK_PATH) != 0U) {
-        char expanded[2048];
+        /* In the room the loader expands it in (copy_path_expanded()): a larger buffer can expand what the loader's
+           cannot, and a save would write a path that reloads empty. */
+        char expanded[USER_CONFIG_PATH_EXPAND_SIZE];
         survives = dsd_config_expand_path(value, expanded, sizeof expanded) == 0 && strcmp(expanded, value) == 0;
         DSD_SECURE_ZERO(expanded, sizeof expanded);
     }
