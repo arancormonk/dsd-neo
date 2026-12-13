@@ -68,7 +68,8 @@
       "paths": [
         "src/core/",
         "src/protocol/",
-        "include/"
+        "include/",
+        "src/crypto/hytera_ota.c"
       ],
       "distribution": [
         "source",
