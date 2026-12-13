@@ -18082,12 +18082,115 @@ test_if_audio_retained_under_replay(void) {
     cfg.if_channel_is_set = 1;
     rc |= submit_config(opts, state, &cfg, "replay ifaudio patch");
     rc |= expect_int("replay ifaudio patch: refused", dsd_app_command_test_last_failed(), 1);
+    /* Refused by the restart rule, judged on its own IF settings or the defaults, not the replay's 30 kHz IF. */
+    rc |= expect_contains("replay ifaudio patch: the restart rule", state->ui_msg,
+                          "Refused: the IF audio input opens only at a restart");
     DSD_MEMSET(&saved, 0, sizeof saved);
     (void)dsd_user_config_retained_input(state, &saved);
     rc |= expect_true("replay ifaudio patch: the replay and the save as they were",
                       opts->real_if.lane == DSD_REAL_IF_SETTINGS_LANE_MIX && saved.input_source == DSDCFG_INPUT_IFAUDIO
                           && !saved.if_channel_is_set);
     freeState(state);
+    reset_rx_family_wrap();
+    dsd_decode_clock_use_system();
+    heap_fixture_free(opts, state);
+    return rc;
+}
+
+/* The toast an IF audio [input] that selects the input gets in this build: its restart rule (@p restart_toast), or,
+   where the audio backend cannot open a sound card input exactly, that refusal, which a restart would hit too. */
+static void
+if_selecting_toast(char* want, size_t want_size, const char* restart_toast) {
+    const char* backend = dsd_if_audio_backend_refusal(dsd_audio_backend_name());
+    if (backend != NULL) {
+        DSD_SNPRINTF(want, want_size, "Config not applied: %.40s", backend);
+    } else {
+        DSD_SNPRINTF(want, want_size, "%s", restart_toast);
+    }
+}
+
+/*
+ * Issue #1027 (items 5 and 6): while the IF audio input is selected, running or stopped, its restart rule answers a
+ * config that names another input, never the running radio's remedy ("stop the receiver first"), which would only
+ * lead to the restart refusal. During a replay of a receiver's IF (a 30 kHz IF at 96 kHz), a config selecting the IF
+ * audio input with no if_hz is judged on the next start's defaults, so it gets the restart rule, never "cannot be
+ * converted" at the replay's IF; one naming an if_hz the sound card cannot convert says so first, as a restart would.
+ * A 65 MHz I/Q stream over the IF input still names its rate.
+ */
+static int
+test_if_audio_restart_rule_answers_first(void) {
+    dsd_opts* opts = NULL;
+    dsd_state* state = NULL;
+    static void* fake_ctx[2];
+    static dsdneoUserConfig cfg;
+    static dsd_app_config_load_payload payload;
+    if (heap_fixture_new(&opts, &state) != 0) {
+        return 1;
+    }
+    int rc = 0;
+
+    /* A Pulse [input] over the IF input, running, then stopped. */
+    for (int stopped = 0; stopped <= 1; stopped++) {
+        init_stream_replan_context(opts, state, fake_ctx, k_if_audio, 48, 48000);
+        dsd_real_if_settings_default(&opts->real_if);
+        if (stopped) {
+            state->rtl_ctx = NULL;
+        }
+        dsd_user_config_init(&cfg);
+        cfg.has_input = 1;
+        cfg.input_source = DSDCFG_INPUT_PULSE;
+        const char* tag = stopped ? "pulse over the stopped IF input" : "pulse over the running IF input";
+        rc |= submit_config(opts, state, &cfg, tag);
+        rc |= expect_contains(tag, state->ui_msg, "Refused: IF audio settings change only at a restart");
+        rc |= expect_true(tag, dsd_app_command_test_last_failed() == 1 && strcmp(opts->audio_in_dev, k_if_audio) == 0
+                                   && g_config_rtl_creates == 0);
+        freeState(state);
+    }
+
+    /* A 65 MHz I/Q stream over the running IF input: its rate, which a restart would refuse too. */
+    init_stream_replan_context(opts, state, fake_ctx, k_if_audio, 48, 48000);
+    dsd_real_if_settings_default(&opts->real_if);
+    stream_input_config(&cfg, "65M", "cs16");
+    rc |= submit_config(opts, state, &cfg, "65 MHz stream over the IF input");
+    rc |= expect_contains("65 MHz stream over the IF input", state->ui_msg,
+                          "Config not applied: the stream's rate (65000000 Hz) is above");
+    freeState(state);
+
+    /* During a replay of a receiver's 30 kHz IF: a loaded file and a patch selecting the IF audio input. */
+    char want[128];
+    for (int loaded = 0; loaded <= 1; loaded++) {
+        for (int bad_if = 0; bad_if <= 1; bad_if++) {
+            init_replay_replan_context(opts, state, fake_ctx, 96000U, 0, 48, DSD_RTL_DSP_BW_SOURCE_DEFAULT);
+            dsd_real_if_settings_default(&opts->real_if);
+            opts->real_if.if_hz = 30000U;
+            opts->iq_replay_real_if = 1;
+            if_audio_input_config(&cfg);
+            if (bad_if) {
+                cfg.if_settings.if_hz = 23000U;
+                cfg.if_hz_is_set = 1;
+                if_selecting_toast(want, sizeof want,
+                                   "Config not applied: an IF of 23000 Hz at 48 kHz cannot be converted");
+            } else {
+                if_selecting_toast(want, sizeof want, "Refused: the IF audio input opens only at a restart");
+            }
+            const char* tag = loaded ? (bad_if ? "replay load if_hz 23000" : "replay load no if_hz")
+                                     : (bad_if ? "replay patch if_hz 23000" : "replay patch no if_hz");
+            if (loaded) {
+                DSD_MEMSET(&payload, 0, sizeof payload);
+                payload.config = cfg;
+                rc |= expect_int(tag, dsd_app_command_submit(DSD_APP_CMD_CONFIG_APPLY, &payload, sizeof payload),
+                                 DSD_APP_COMMAND_SUBMIT_QUEUED);
+                state->ui_msg[0] = '\0';
+                (void)dsd_app_drain_cmds(opts, state);
+            } else {
+                rc |= submit_config(opts, state, &cfg, tag);
+            }
+            rc |= expect_contains(tag, state->ui_msg, want);
+            rc |= expect_true(tag, dsd_app_command_test_last_failed() == 1 && opts->real_if.if_hz == 30000U
+                                       && g_config_rtl_creates == 0);
+            freeState(state);
+        }
+    }
     reset_rx_family_wrap();
     dsd_decode_clock_use_system();
     heap_fixture_free(opts, state);
@@ -21241,15 +21344,16 @@ test_pcm_config_refused_over_a_radio_keeps_the_scan_row(void) {
         return expect_true("refused config fixture", 0);
     }
 
-    /* A Pulse [input]; an IF audio one (issue #947), refused under the running scan as a fixed live stream, and which a
-       live load never opens anyway; and a file input whose file_path names the IF audio input. */
+    /* A Pulse [input]; an IF audio one (issue #947), which a live load never opens, so its restart rule answers
+       before the scan's remedy (issue #1027), or this build's backend refusal; and a file input whose file_path names
+       the IF audio input. */
     static const struct {
         int source;
         const char* file_path;
         const char* why;
     } k_refused[] = {
         {DSDCFG_INPUT_PULSE, "", "Refused: this config selects"},
-        {DSDCFG_INPUT_IFAUDIO, "", "Config not applied: stop the scan first"},
+        {DSDCFG_INPUT_IFAUDIO, "", NULL},
         {DSDCFG_INPUT_FILE, "IFAUDIO::Receiver", "file_path does not open as a file here"},
     };
 
@@ -21267,7 +21371,13 @@ test_pcm_config_refused_over_a_radio_keeps_the_scan_row(void) {
         DSD_SNPRINTF(cfg->file_path, sizeof cfg->file_path, "%s", k_refused[i].file_path);
         rc |= expect_true("refused config: queued", dsd_app_command_apply_config(cfg) > 0);
         rc |= expect_int("refused config: drained", dsd_app_drain_cmds(opts, state), 1);
-        rc |= expect_contains("refused config: says why", state->ui_msg, k_refused[i].why);
+        char why[128];
+        if (k_refused[i].why == NULL) {
+            if_selecting_toast(why, sizeof why, "Refused: the IF audio input opens only at a restart");
+        } else {
+            DSD_SNPRINTF(why, sizeof why, "%s", k_refused[i].why);
+        }
+        rc |= expect_contains("refused config: says why", state->ui_msg, why);
         rc |=
             expect_true("refused config: the input is kept", strcmp(opts->audio_in_dev, "rtl:0:851.375M:0:0:24") == 0);
         rc |= expect_int("refused config: keeps the detected polarity", opts->inverted_p2, 1);
@@ -37775,6 +37885,7 @@ cmd_queue_behaviour_cases(void) {
     rc |= test_if_audio_config_apply();
     rc |= test_if_audio_retained_under_replay();
     rc |= test_replay_patch_leaving_an_unstartable_input();
+    rc |= test_if_audio_restart_rule_answers_first();
     rc |= test_retained_if_input_needs_no_backend();
 #ifdef DSD_NEO_TEST_RTL_WRAP
     rc |= test_kept_fixed_input_config_pushes_squelch();

@@ -10810,16 +10810,39 @@ cfg_check_retained_stream_patch(const dsd_opts* opts, dsd_state* state, const ds
     return rc;
 }
 
+static int cfg_check_if_audio_live_load(const dsd_opts* opts, dsd_state* state, const dsdneoUserConfig* cfg);
+
+/* An IF audio [input] (issues #947, #1027): first what a restart could not cure either, a spec its keys do not build,
+   an IF the sound card's 48 kHz cannot convert, or a build that cannot open it (cfg_check_if_audio_spec()), judged on
+   its own IF settings, else the running IF input's while that is the input, else the next start's defaults, never a
+   replay's --if-*; then the IF audio input's restart rule (cfg_check_if_audio_live_load()), which answers before a
+   scan's remedy: stopping the scan would only lead to it. */
+static int
+cfg_check_if_audio_input(const dsd_opts* opts, dsd_state* state, const dsdneoUserConfig* cfg) {
+    dsd_real_if_settings next_start;
+    dsd_real_if_settings_default(&next_start);
+    const dsd_real_if_settings* fallback = dsd_opts_input_is_if_audio(opts) ? &opts->real_if : &next_start;
+    const int rc = cfg_check_if_audio_spec(opts, state, cfg, fallback, 1);
+    return rc != UI_CMD_APPLY_COMPLETED ? rc : cfg_check_if_audio_live_load(opts, state, cfg);
+}
+
 /* A fixed live stream [input] (issues #743, #947): while a -Y scan or a trunk-scan coordinator decides the front end
    it is refused whole as the input rows refuse a switch (ui_input_switch_refused()): the stream could not carry on the
-   scan the config would leave running. A raw I/Q stream [input] is refused before anything changes when its keys
-   build no spec, or its RATE no plan takes to the DSP target the config leaves (cfg_check_iq_stream_spec()), with the
-   parser's or planner's reason, as --validate-config and the next start refuse it; so is a replay patch that leaves
-   the [input] the session saves such a stream (cfg_check_retained_stream_patch()). */
+   scan the config would leave running. An IF audio [input] is judged first on its own rules (cfg_check_if_audio_input()).
+   A raw I/Q stream [input] is refused before anything changes when its keys build no spec, or its RATE no plan takes to
+   the DSP target the config leaves (cfg_check_iq_stream_spec()), with the parser's or planner's reason, as
+   --validate-config and the next start refuse it; so is a replay patch that leaves the [input] the session saves such
+   a stream (cfg_check_retained_stream_patch()). */
 static int
 cfg_check_fixed_stream_input(const dsd_opts* opts, dsd_state* state, const dsdneoUserConfig* cfg, int loaded_file) {
     if (!cfg_is_fixed_stream_source(cfg)) {
         return cfg_check_retained_stream_patch(opts, state, cfg, loaded_file);
+    }
+    if (cfg_is_if_audio_source(cfg)) {
+        const int if_rc = cfg_check_if_audio_input(opts, state, cfg);
+        if (if_rc != UI_CMD_APPLY_COMPLETED) {
+            return if_rc;
+        }
     }
     if (dsd_user_config_input_sets_device(cfg)
         && (ui_scan_goes_on(opts, state) || (opts->trunk_scan_enabled == 1 && state->trunk_scan_target_count > 0U))) {
@@ -10828,9 +10851,6 @@ cfg_check_fixed_stream_input(const dsd_opts* opts, dsd_state* state, const dsdne
         LOG_WARN("Config not applied: %s cannot run a scan; stop the scan first.\n", words->a_input);
         ui_set_toast(state, 5, "Config not applied: stop the scan first");
         return UI_CMD_APPLY_FAILED;
-    }
-    if (cfg_is_if_audio_source(cfg)) {
-        return cfg_check_if_audio_spec(opts, state, cfg, &opts->real_if, 1);
     }
     return cfg_is_iq_stream_source(cfg) ? cfg_check_iq_stream_spec(opts, state, cfg, cfg) : UI_CMD_APPLY_COMPLETED;
 }
@@ -10858,11 +10878,14 @@ cfg_pcm_input_label(const dsdneoUserConfig* cfg) {
    I/Q capture untouched; Switch source opens the input, or the config applies once the receiver is stopped. Configs
    for the running receiver, or for another radio input (which reopens it), apply as before. The check runs before the
    command does anything (config_refused_over_running_radio()): a scan scope suspended and resumed around a refusal
-   puts back the row's polarity and ends the call tracking. */
+   puts back the row's polarity and ends the call tracking. A receiver's IF audio input is left to its own restart
+   rule. */
 static int
 cfg_check_input_over_running_radio(const dsd_opts* opts, dsd_state* state, const dsdneoUserConfig* cfg) {
     const char* label = cfg_pcm_input_label(cfg);
-    if (!label || !state->rtl_ctx || opts->audio_in_type != AUDIO_IN_RTL) {
+    /* While the IF audio input is the input, running or stopped, its restart rule refuses every other source
+       (cfg_check_if_audio_live_load(), issue #1027): this remedy would only lead to it. */
+    if (!label || !state->rtl_ctx || opts->audio_in_type != AUDIO_IN_RTL || dsd_opts_input_is_if_audio(opts)) {
         return UI_CMD_APPLY_COMPLETED;
     }
     LOG_WARN("Config not applied: its [input] selects %s while the radio runs; use Input > Switch source to open it, "
@@ -11095,7 +11118,8 @@ cfg_check_input_values(const dsd_opts* opts, dsd_state* state, const dsdneoUserC
     if (stream_rc != UI_CMD_APPLY_COMPLETED) {
         return stream_rc;
     }
-    return cfg_check_if_audio_live_load(opts, state, cfg);
+    /* An IF audio [input]'s restart rule has answered already (cfg_check_if_audio_input()). */
+    return cfg_is_if_audio_source(cfg) ? UI_CMD_APPLY_COMPLETED : cfg_check_if_audio_live_load(opts, state, cfg);
 }
 
 /* Check that the config @p cfg applies, before anything changes. A group file it names in place of the session's is
