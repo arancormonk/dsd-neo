@@ -281,6 +281,13 @@ typedef struct {
        repeat naming another talker than this one starts the slot's next call and spends regroup_sg (issue #903). Kept
        apart from src, which a failed-CRC message (-F) also sets for the follow. */
     uint32_t checked_src;
+    /* The subscriber the slot's continuing assignment was last judged with by a committed policy decision, 0 none
+       (issue #1041): a stored new assignment, an admitted repeat naming a subscriber, a committed voice-start recheck
+       (a radio-only rejection that keeps the call included). Never set by an evaluation alone (grant_allowed() also
+       serves rejected candidates, deferrals and probes). A voice start whose own checked message names another
+       subscriber rechecks policy (p25_voice_start_recheck_named_talker()). Cleared with the assignment, at an accepted
+       END that discards the talker, and when a repeat names another call without a source. */
+    uint32_t judged_src;
     p25_sm_published_identity published; // Identity last published for this slot's canonical call
 } p25_sm_slot_ctx_t;
 

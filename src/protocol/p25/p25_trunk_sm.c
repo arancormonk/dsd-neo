@@ -2087,6 +2087,7 @@ p25_slot_apply_identity_claim(p25_sm_slot_ctx_t* slot_ctx, const dsd_state* stat
         if (claim->source == 0U) {
             slot_ctx->src = 0;
             slot_ctx->checked_src = 0U;
+            slot_ctx->judged_src = 0U;
             checked &= (uint8_t)(P25_SM_IDENTITY_CHECKED_TARGET | P25_SM_IDENTITY_CHECKED_KIND);
         }
     }
@@ -2702,6 +2703,7 @@ p25_grant_clear_one_slot_state(p25_sm_ctx_t* ctx, int slot) {
     ctx->slots[slot].target_id = 0;
     ctx->slots[slot].ota_tg = 0;
     ctx->slots[slot].src = 0;
+    ctx->slots[slot].judged_src = 0U;
     ctx->slots[slot].dst = 0;
     ctx->slots[slot].is_group = 0;
     ctx->slots[slot].identity_checked = 0;
@@ -2842,6 +2844,7 @@ p25_grant_store_slot_context(p25_sm_ctx_t* ctx, const dsd_state* state, const p2
     slot_ctx->target_id = target_id;
     slot_ctx->ota_tg = ev->is_group ? ev->tg : 0;
     slot_ctx->src = (int)p25_grant_policy_source(ev);
+    slot_ctx->judged_src = p25_grant_policy_source(ev);
     slot_ctx->dst = ev->dst;
     slot_ctx->is_group = ev->is_group ? 1 : 0;
     slot_ctx->identity_checked = p25_sm_event_verdicts(ev);
@@ -3399,6 +3402,10 @@ p25_grant_duplicate_apply_identity(p25_sm_ctx_t* ctx, dsd_state* state, int call
     }
     const p25_sm_identity_claim claim = p25_sm_event_claim(ev);
     p25_slot_apply_identity_claim(&ctx->slots[call_slot], state, &claim);
+    /* The repeat passed admission naming this subscriber: the assignment was judged with it (issue #1041). */
+    if (p25_grant_policy_source(ev) != 0U) {
+        ctx->slots[call_slot].judged_src = p25_grant_policy_source(ev);
+    }
     if (!data_call) {
         p25_sm_merge_published_identity(&ctx->slots[call_slot].published, state, call_slot, &claim);
     }
@@ -4389,6 +4396,7 @@ p25_voice_close_slot_media(p25_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* state, 
     ctx->slots[slot].algid = 0;
     ctx->slots[slot].keyid = 0;
     ctx->slots[slot].src = 0;
+    ctx->slots[slot].judged_src = 0U; // the next transmission is judged afresh
     ctx->slots[slot].identity_checked &= 0xFEU /* ~P25_SM_IDENTITY_CHECKED_SOURCE */;
     ctx->slots[slot].crypto_attempt_m = 0.0;
 }
@@ -4420,6 +4428,7 @@ p25_voice_close_slot_media_preserve_crypto(p25_sm_ctx_t* ctx, dsd_opts* opts, ds
     ctx->slots[slot].voice_active = 0;
     ctx->slots[slot].last_active_m = 0.0;
     ctx->slots[slot].src = 0;
+    ctx->slots[slot].judged_src = 0U; // the next transmission is judged afresh
     ctx->slots[slot].identity_checked &= 0xFEU /* ~P25_SM_IDENTITY_CHECKED_SOURCE */;
 }
 
@@ -5110,6 +5119,7 @@ p25_voice_start_commit_identity(p25_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* st
     slot_ctx->ota_tg = call_ev->is_group ? call_ev->tg : 0;
     slot_ctx->dst = call_ev->is_group ? 0 : call_ev->dst;
     slot_ctx->src = call_ev->src;
+    slot_ctx->judged_src = p25_source_id_known(call_ev->src) ? (uint32_t)call_ev->src : 0U; // the recheck's subscriber
     slot_ctx->is_group = call_ev->is_group ? 1 : 0;
     slot_ctx->identity_checked = verdicts;
     slot_ctx->identity_rx_gen = dsd_state_reception_generation(state); // the verdicts were all read as they count now
@@ -5138,6 +5148,56 @@ p25_voice_start_commit_identity(p25_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* st
             slot_ctx->ptt_canonical_epoch = current.epoch;
         }
     }
+}
+
+/* A recheck rejected the call for more than a radio reason: the slot is released as before; the companion slot is
+ * untouched (p25_voice_release_or_preserve_companion()). */
+static void
+p25_voice_start_release_rejected(p25_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* state, int slot, double now_m) {
+    p25_call_end_slot(opts, state, slot, now_m);
+    p25_voice_close_slot_media(ctx, opts, state, slot);
+    p25_voice_clear_slot_grant(ctx, state, slot);
+    p25_voice_clear_slot_burst(state, slot);
+    p25_voice_release_or_preserve_companion(ctx, opts, state, slot, "policy-reject", "policy_reject_slot_only",
+                                            "policy-reject-slot-only");
+}
+
+/* Whether the voice start's own message names, with its source check passed (p25_sm_event_verdicts(): not soft, not
+ * a special address, not a home of another system), a subscriber the slot's assignment was not judged with
+ * (p25_sm_slot_ctx_t::judged_src). An inherited or anonymous source never counts. */
+static int
+p25_voice_start_names_unjudged_talker(const p25_sm_slot_ctx_t* slot_ctx, const p25_sm_event_t* input) {
+    return input->identity_valid && p25_source_id_known(input->src)
+           && (p25_sm_event_verdicts(input) & P25_SM_IDENTITY_CHECKED_SOURCE) != 0U
+           && (uint32_t)input->src != slot_ctx->judged_src;
+}
+
+/* A voice start that changes nothing else about the call but names a talker no committed decision judged (issue
+ * #1041: a Phase 2 MAC_ACTIVE whose voice user the VPDU pass already moved onto the slot): judge it as the voice start
+ * does, and nothing more. A rejection that is not only a radio's releases the slot; otherwise the followed-call ledger
+ * takes the call with that talker. No crypto, grant timing, media or epoch change. 0 when released. */
+static int
+p25_voice_start_recheck_named_talker(p25_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* state, int slot,
+                                     const p25_sm_event_t* call_ev, double now_m) {
+    dsd_tg_policy_decision decision;
+    DSD_MEMSET(&decision, 0, sizeof(decision));
+    p25_grant_eval_ctx_t eval_ctx;
+    const int admitted = grant_allowed(ctx, opts, state, call_ev, &decision, &eval_ctx, P25_GRANT_EVAL_RECHECK);
+    if (!admitted && !dsd_tg_policy_decision_only_radio_blocks(&decision)) {
+        p25_voice_start_release_rejected(ctx, opts, state, slot, now_m);
+        return 0;
+    }
+    p25_sm_slot_ctx_t* slot_ctx = &ctx->slots[slot];
+    p25_sm_diagf(opts, state, ctx, admitted ? "voice_source_recheck" : "voice_radio_blocked",
+                 "slot=%d target=%d src=%d", slot, p25_grant_ota_target_id(call_ev), call_ev->src);
+    dsd_tg_policy_call_route route;
+    p25_grant_fill_route(&route, call_ev, slot_ctx->freq_hz, ctx->vc_is_tdma ? slot : -1, 0,
+                         p25_grant_ota_target_id(call_ev));
+    (void)dsd_tg_policy_describe_followed_call(state, &route, &decision, p25_slot_followed_since(slot_ctx, now_m),
+                                               now_m);
+    ctx->vc_src = call_ev->src;
+    slot_ctx->judged_src = (uint32_t)call_ev->src;
+    return 1;
 }
 
 static int
@@ -5178,6 +5238,10 @@ p25_voice_start_apply_identity(p25_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* sta
     }
 
     if (!changes.requires_update) {
+        if (p25_voice_start_names_unjudged_talker(slot_ctx, input)
+            && !p25_voice_start_recheck_named_talker(ctx, opts, state, slot, &call_ev, now_m)) {
+            return 0;
+        }
         p25_voice_start_promote_identity(ctx, state, slot, input);
         p25_p1_hdu_crypto_consume_identity(ctx, state, input);
         // An unchanged identity skips the recheck; a patched call is still re-resolved on it.
@@ -5193,12 +5257,7 @@ p25_voice_start_apply_identity(p25_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* sta
     // it. Any other rejection releases the slot as before; the companion slot is untouched either way.
     const int admitted = grant_allowed(ctx, opts, state, &call_ev, &decision, &eval_ctx, P25_GRANT_EVAL_RECHECK);
     if (!admitted && !dsd_tg_policy_decision_only_radio_blocks(&decision)) {
-        p25_call_end_slot(opts, state, slot, now_m);
-        p25_voice_close_slot_media(ctx, opts, state, slot);
-        p25_voice_clear_slot_grant(ctx, state, slot);
-        p25_voice_clear_slot_burst(state, slot);
-        p25_voice_release_or_preserve_companion(ctx, opts, state, slot, "policy-reject", "policy_reject_slot_only",
-                                                "policy-reject-slot-only");
+        p25_voice_start_release_rejected(ctx, opts, state, slot, now_m);
         return 0;
     }
     if (!admitted) {
@@ -5949,6 +6008,7 @@ p25_voice_clear_slot_grant(p25_sm_ctx_t* ctx, dsd_state* state, int slot) {
     }
     p25_ptt_marker_invalidate(ctx, slot);
     ctx->slots[slot].grant_active = 0;
+    ctx->slots[slot].judged_src = 0U;
     ctx->slots[slot].crypto_attempt_m = 0.0;
     // The slot's assignment is abandoned: a later call there, even of the same talkgroup, is followed anew.
     ctx->slots[slot].followed_since_m = 0.0;

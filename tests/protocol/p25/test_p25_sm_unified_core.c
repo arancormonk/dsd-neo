@@ -3919,6 +3919,153 @@ test_repeat_naming_another_call_drops_the_talker(void) {
     return 0;
 }
 
+/* Issue #1041: a Phase 2 MAC_ACTIVE on voice slot 0 carrying an abbreviated Unit to Unit Voice Channel User (clear)
+   from @p src to @p target, with a valid CRC-12, through the real XCCH decoder: FACCH on slot 0, or the SACCH that
+   speaks for it. */
+static void
+send_mac_active_private_voice_user(int facch, uint32_t target, uint32_t src) {
+    uint8_t mac[21] = {0x80,
+                       0x02,
+                       0x00,
+                       (uint8_t)(target >> 16),
+                       (uint8_t)(target >> 8),
+                       (uint8_t)target,
+                       (uint8_t)(src >> 16),
+                       (uint8_t)(src >> 8),
+                       (uint8_t)src};
+    const int data_bits = facch ? 144 : 168;
+    int payload[180] = {0};
+    for (int i = 0; i < data_bits; i++) {
+        payload[i] = (mac[i / 8] >> (7 - (i % 8))) & 1;
+    }
+    for (int crc = 0; crc < 4096; crc++) {
+        for (int i = 0; i < 12; i++) {
+            payload[data_bits + i] = (crc >> (11 - i)) & 1;
+        }
+        if (crc12_xb_bridge(payload, data_bits) == 0) {
+            break;
+        }
+    }
+    if (facch) {
+        g_state.currentslot = 0;
+        process_FACCH_MAC_PDU(&g_opts, &g_state, payload);
+    } else {
+        g_state.currentslot = 1; // A SACCH carries the other slot's signalling: it speaks for voice slot 0.
+        process_SACCH_MAC_PDU(&g_opts, &g_state, payload);
+        g_state.currentslot = 0;
+    }
+}
+
+/* A followed Phase 2 private call to 500 on slot 0 whose grant named no source, its voice already started with the
+   assignment's service options. */
+static int
+start_private_tdma_call_without_source(void) {
+    reset_test_state();
+    g_opts.trunk_tune_private_calls = 1;
+    g_state.trunk_chan_map[0x1234] = 851500000;
+    g_state.p25_chan_tdma_explicit[1] = 2;
+    g_state.synctype = g_state.lastsynctype = DSD_SYNC_P25P2_POS;
+    p25_sm_ctx_t* ctx = p25_sm_get_ctx();
+    p25_sm_init_ctx(ctx, &g_opts, &g_state);
+    p25_sm_event_t ev = p25_sm_ev_indiv_grant(0x1234, 851500000, 500, 0, 0x00);
+    ev.identity_checked = P25_SM_IDENTITY_CHECKED_ALL;
+    p25_sm_event(ctx, &g_opts, &g_state, &ev);
+    ev = p25_sm_ev_active(0);
+    p25_sm_event(ctx, &g_opts, &g_state, &ev);
+    return ctx->state == P25_SM_TUNED && ctx->vc_is_tdma && ctx->slots[0].voice_active && ctx->slots[0].src == 0
+           && ctx->slots[0].svc_bits == 0x00;
+}
+
+/* Issue #1041: a MAC_ACTIVE that names a talker the private call's assignment was not judged with rechecks policy, on
+   FACCH and on SACCH, though the voice-user pass already moved the talker onto the slot. A party the group list blocks
+   releases the slot, as Phase 1 does; a radio row alone keeps the call (muted), judged once: a repeat changes nothing,
+   and grant timing is untouched. */
+static int
+test_mac_active_named_talker_is_rechecked(void) {
+    for (int facch = 0; facch <= 1; facch++) {
+        if (!start_private_tdma_call_without_source() || seed_exact(4242, "B", "BLOCKED") != 0) {
+            DSD_FPRINTF(stderr, "FAIL: The Phase 2 private call fixture was not followed (facch %d)\n", facch);
+            return 1;
+        }
+        send_mac_active_private_voice_user(facch, 500, 4242);
+        p25_sm_ctx_t* ctx = p25_sm_get_ctx();
+        if (ctx->slots[0].grant_active || g_return_requests == 0) {
+            DSD_FPRINTF(stderr, "FAIL: A MAC_ACTIVE naming a blocked party kept the private call (facch %d)\n", facch);
+            return 1;
+        }
+
+        if (!start_private_tdma_call_without_source()
+            || dsd_test_install_radio_policy(&g_state, 4242, "B", 0, 0, 0) != 0) {
+            return 1;
+        }
+        const double grant_m = ctx->slots[0].last_grant_m;
+        const uint32_t grant_seq = ctx->slots[0].grant_seq;
+        const int crypto_before = g_state.p25_crypto_state[0];
+        send_mac_active_private_voice_user(facch, 500, 4242);
+        if (ctx->state != P25_SM_TUNED || !ctx->slots[0].grant_active || g_return_requests != 0
+            || ctx->slots[0].src != 4242 || ctx->slots[0].judged_src != 4242U || ctx->vc_src != 4242) {
+            DSD_FPRINTF(stderr, "FAIL: A radio-row-only party released the call or was not judged (facch %d)\n", facch);
+            return 1;
+        }
+        if (dsd_p25p2_decode_audio_allowed(&g_opts, &g_state, 0, 0) != 0) {
+            DSD_FPRINTF(stderr, "FAIL: The kept call with a blocked radio was not muted (facch %d)\n", facch);
+            return 1;
+        }
+        if (ctx->slots[0].last_grant_m != grant_m || ctx->slots[0].grant_seq != grant_seq
+            || g_state.p25_crypto_state[0] != crypto_before) {
+            DSD_FPRINTF(stderr, "FAIL: The source recheck renewed the grant timing or the crypto (facch %d)\n", facch);
+            return 1;
+        }
+        send_mac_active_private_voice_user(facch, 500, 4242);
+        if (ctx->state != P25_SM_TUNED || !ctx->slots[0].grant_active || ctx->slots[0].judged_src != 4242U) {
+            DSD_FPRINTF(stderr, "FAIL: A repeated MAC_ACTIVE changed the kept call (facch %d)\n", facch);
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* Issue #1041: only the voice start's own checked message triggers that recheck. A talker an unchecked note moved onto
+   the slot, then named again by an unchecked voice start, leaves the call; the same voice start with its check passed
+   releases it. */
+static int
+test_unchecked_talker_is_not_rechecked(void) {
+    if (!start_private_tdma_call_without_source() || seed_exact(4242, "B", "BLOCKED") != 0) {
+        DSD_FPRINTF(stderr, "FAIL: The unchecked-talker fixture was not followed\n");
+        return 1;
+    }
+    p25_sm_ctx_t* ctx = p25_sm_get_ctx();
+    /* As the voice-user pass does: the call takes the talker, then the slot is told (here without a passed check). */
+    dsd_call_snapshot call;
+    if (dsd_call_state_get(&g_state, 0U, &call) <= 0) {
+        return 1;
+    }
+    const dsd_call_observation observation = {
+        .protocol = call.protocol,
+        .slot = 0U,
+        .kind = DSD_CALL_KIND_PRIVATE_VOICE,
+        .ota_target_id = 500U,
+        .policy_target_id = 500U,
+        .ota_source_id = 4242U,
+    };
+    (void)dsd_call_state_observe(&g_state, &observation, DSD_CALL_BOUNDARY_CONTINUE);
+    p25_sm_note_call_identity(&g_state, 0, 4242, 500, 0, 0U, 0U);
+    p25_sm_event_t ev = p25_sm_ev_active_call(0, 0, 500, 4242, 0, 0x00);
+    ev.identity_checked = 0U;
+    p25_sm_event(ctx, &g_opts, &g_state, &ev);
+    if (ctx->state != P25_SM_TUNED || !ctx->slots[0].grant_active) {
+        DSD_FPRINTF(stderr, "FAIL: An unchecked voice start released the call\n");
+        return 1;
+    }
+    ev.identity_checked = P25_SM_IDENTITY_CHECKED_ALL;
+    p25_sm_event(ctx, &g_opts, &g_state, &ev);
+    if (ctx->slots[0].grant_active || g_return_requests == 0) {
+        DSD_FPRINTF(stderr, "FAIL: A checked voice start naming a blocked party kept the call\n");
+        return 1;
+    }
+    return 0;
+}
+
 int
 main(void) {
     int fail = 0;
@@ -3999,6 +4146,8 @@ main(void) {
     fail += test_private_grant_learns_no_affiliation();
     fail += test_tables_refuse_special_addresses();
     fail += test_repeat_naming_another_call_drops_the_talker();
+    fail += test_mac_active_named_talker_is_rechecked();
+    fail += test_unchecked_talker_is_not_rechecked();
 
     if (fail) {
         printf("FAILED: %d test(s)\n", fail);
