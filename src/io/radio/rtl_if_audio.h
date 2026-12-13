@@ -146,6 +146,11 @@ struct rtl_if_audio_ops {
 #ifdef DSD_NEO_ENABLE_INTERNAL_TEST_HOOKS
 /* The calls the next reader created makes (NULL: the platform's). */
 void rtl_if_audio_test_set_ops(const struct rtl_if_audio_ops* ops);
+/* The reopen backoff's waits, for tests: called on the reader thread with the wait the backoff asks for, in ms, before
+   it waits; it returns the wait taken instead (a stop still ends it). Read by the next reader created, as the ops are;
+   NULL (the default) takes the wait asked for. Set while no reader is created. */
+typedef unsigned (*rtl_if_audio_backoff_fn)(unsigned requested_ms, void* ctx);
+void rtl_if_audio_test_set_backoff(rtl_if_audio_backoff_fn fn, void* ctx);
 #endif
 
 #endif /* DSD_NEO_IO_RADIO_RTL_IF_AUDIO_H */

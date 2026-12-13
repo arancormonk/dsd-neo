@@ -809,17 +809,17 @@ iq_net_backoff(dsd_iq_net_reader* r, unsigned ms) {
 }
 
 /* Reconnect until a connection is published (1) or the reader is cancelled (0). *attempt counts the attempts since
-   the last connection that delivered samples; each one after the first waits its backoff. */
+   the last connection that delivered samples, up to the backoff's cap; each one after the first waits its backoff
+   (dsd_iq_net_backoff_wait_ms()). */
 static int
 iq_net_tcp_reconnect(dsd_iq_net_reader* r, unsigned* attempt) {
     while (!iq_net_cancelled(r)) {
         if (*attempt > 0) {
-            const unsigned step = DSD_IQ_NET_BACKOFF_STEP_MS * *attempt;
-            if (iq_net_backoff(r, step < DSD_IQ_NET_BACKOFF_MAX_MS ? step : DSD_IQ_NET_BACKOFF_MAX_MS) != 0) {
+            if (iq_net_backoff(r, dsd_iq_net_backoff_wait_ms(*attempt)) != 0) {
                 return 0;
             }
         }
-        (*attempt)++;
+        *attempt = dsd_iq_net_backoff_next_attempt(*attempt);
         iq_net_failure f = {DSD_INPUT_FAILURE_NONE, 0, 0};
         const dsd_socket_t sock = iq_net_tcp_connect(r, &f);
         if (sock == DSD_INVALID_SOCKET) {

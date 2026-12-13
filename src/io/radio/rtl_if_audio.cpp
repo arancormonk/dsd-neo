@@ -55,6 +55,8 @@ const rtl_if_audio_ops kPlatformOps = {dsd_audio_open_input,   dsd_audio_read_he
 
 #ifdef DSD_NEO_ENABLE_INTERNAL_TEST_HOOKS
 std::atomic<const rtl_if_audio_ops*> g_test_ops{nullptr};
+std::atomic<rtl_if_audio_backoff_fn> g_test_backoff{nullptr};
+std::atomic<void*> g_test_backoff_ctx{nullptr};
 #endif
 
 /* The running input's state for frontends (rtl_stream_if_audio_state()): one input runs at a time, and a restart
@@ -78,6 +80,11 @@ struct rtl_if_audio {
     uint64_t blocks_when_down = 0U;
     uint64_t spec_key = 0U; /* if_audio_spec_key() of the input, set before the reader starts */
     unsigned outage_attempts = 0U;
+#ifdef DSD_NEO_ENABLE_INTERNAL_TEST_HOOKS
+    /* rtl_if_audio_test_set_backoff()'s, as the reader was created. */
+    rtl_if_audio_backoff_fn backoff = nullptr;
+    void* backoff_ctx = nullptr;
+#endif
     /* Audio taken since the last boundary (or the open): a stall after it is a gap, one before it is not. */
     bool audio_since_boundary = false;
     /* The channels the one-channel notice was last said for (0: none since the outage began, or since the start). */
@@ -179,6 +186,12 @@ rtl_stream_if_audio_state_of(const char* spec, const dsd_real_if_settings* setti
 void
 rtl_if_audio_test_set_ops(const rtl_if_audio_ops* ops) {
     g_test_ops.store(ops, std::memory_order_release);
+}
+
+void
+rtl_if_audio_test_set_backoff(rtl_if_audio_backoff_fn fn, void* ctx) {
+    g_test_backoff_ctx.store(ctx, std::memory_order_relaxed);
+    g_test_backoff.store(fn, std::memory_order_release);
 }
 #endif
 
@@ -382,16 +395,32 @@ if_audio_take(rtl_if_audio* a, size_t frames) {
     }
 }
 
+/* The wait before reopen attempt @p attempt (> 0) of the outage: the I/Q stream's backoff
+   (dsd_iq_net_backoff_wait_ms()), or what a test's hook takes instead. */
+static unsigned
+if_audio_backoff_ms(const rtl_if_audio* a, unsigned attempt) {
+    const unsigned wait_ms = dsd_iq_net_backoff_wait_ms(attempt);
+#ifdef DSD_NEO_ENABLE_INTERNAL_TEST_HOOKS
+    if (a->backoff != nullptr) {
+        return a->backoff(wait_ms, a->backoff_ctx);
+    }
+#else
+    (void)a;
+#endif
+    return wait_ms;
+}
+
 /* Reopen after a failure or a loss: at once, then after the I/Q stream's backoff per attempt of the outage, an open
    whose device failed before it delivered audio counted too (a device that opens and fails its first read is not
-   reopened at once each time). Returns true when the reader is to end (the device is then closed). */
+   reopened at once each time). The count stops at the backoff's cap (dsd_iq_net_backoff_next_attempt()), so however
+   long the outage runs it never wraps back to a reopen at once. Returns true when the reader is to end (the device is
+   then closed). */
 static bool
 if_audio_reopen(rtl_if_audio* a) {
     for (;;) {
         const unsigned attempt = a->outage_attempts;
         if (attempt > 0U) {
-            const unsigned step = DSD_IQ_NET_BACKOFF_STEP_MS * attempt;
-            if (if_audio_wait(a, step < DSD_IQ_NET_BACKOFF_MAX_MS ? step : DSD_IQ_NET_BACKOFF_MAX_MS)) {
+            if (if_audio_wait(a, if_audio_backoff_ms(a, attempt))) {
                 return true;
             }
         } else if (if_audio_stopping(a)) {
@@ -399,7 +428,7 @@ if_audio_reopen(rtl_if_audio* a) {
         }
         /* Quiet: the reader logged the loss once, and logs again when audio comes back. */
         const int rc = if_audio_open(a, 1);
-        a->outage_attempts++;
+        a->outage_attempts = dsd_iq_net_backoff_next_attempt(a->outage_attempts);
         if (if_audio_stopping(a)) {
             /* A stop that landed during the open: what opened is closed before the thread ends. */
             if_audio_close(a);
@@ -673,6 +702,8 @@ rtl_if_audio_create(const rtl_if_audio_config* cfg, input_ring_state* ring) {
     if (const rtl_if_audio_ops* ops = g_test_ops.load(std::memory_order_acquire)) {
         a->ops = *ops;
     }
+    a->backoff = g_test_backoff.load(std::memory_order_acquire);
+    a->backoff_ctx = g_test_backoff_ctx.load(std::memory_order_relaxed);
 #endif
     a->spec = cfg->spec;
     a->spec_key = if_audio_spec_key(&cfg->spec, &cfg->if_settings);

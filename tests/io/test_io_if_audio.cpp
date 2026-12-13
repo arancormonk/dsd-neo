@@ -730,6 +730,90 @@ test_backoff_across_opens(void) {
     }
 }
 
+/* The reopen backoff's requested waits (rtl_if_audio_test_set_backoff()), recorded on the reader thread; each wait is
+   taken as 0 ms, so a sequence that would take seconds of real waits runs at once. */
+struct backoff_log {
+    std::mutex lock;
+    std::vector<unsigned> waits;
+};
+
+unsigned
+record_backoff(unsigned requested_ms, void* ctx) {
+    auto* log = static_cast<backoff_log*>(ctx);
+    std::lock_guard<std::mutex> guard(log->lock);
+    log->waits.push_back(requested_ms);
+    return 0U;
+}
+
+std::vector<unsigned>
+backoff_waits(backoff_log& log) {
+    std::lock_guard<std::mutex> guard(log.lock);
+    return log.waits;
+}
+
+/* Issue #1027 (test item 3): the exact waits the backoff asks for. Twelve reopens that fail after a read failed: none
+   before the first, then 200 ms more per attempt up to the 2000 ms cap, which holds. Once audio is accepted the outage
+   is over: the next failed read reopens at once again, and a reopen that fails then waits 200 ms. */
+void
+test_backoff_requested_waits(void) {
+    backoff_log log;
+    rtl_if_audio_test_set_backoff(record_backoff, &log);
+    rig r;
+    expect(r.create("Receiver", DSD_REAL_IF_SETTINGS_LANE_MIX), "the create opens");
+    rtl_if_audio_test_set_backoff(nullptr, nullptr);
+    uint64_t phase = 0U;
+    r.queue(tone_read(13000.0, 960U, &phase, 1, 1));
+    expect(rtl_if_audio_start(r.a) == 0, "the reader starts");
+    expect(wait_until([&] { return r.state().frames_read == 960U; }, kWaitMs), "the first read is taken");
+    {
+        std::lock_guard<std::mutex> guard(r.fake.lock);
+        r.fake.stereo_fails = 12;
+        r.fake.mono_fails = 12;
+        r.fake.on_open = [](fake_audio* f) {
+            uint64_t p = 0U;
+            f->queued.push_back(tone_read(13000.0, 960U, &p, 1, 1));
+        };
+        r.fake.fail_next_read = 1;
+    }
+    expect(wait_until([&] { return r.state().frames_read == 1920U; }, kWaitMs), "the device reopens and is read");
+    const std::vector<unsigned> want = {200U, 400U, 600U, 800U, 1000U, 1200U, 1400U, 1600U, 1800U, 2000U, 2000U, 2000U};
+    expect(backoff_waits(log) == want, "200 ms more per failed attempt, held at 2000 ms");
+    {
+        std::lock_guard<std::mutex> guard(r.fake.lock);
+        r.fake.stereo_fails = 1;
+        r.fake.mono_fails = 1;
+        r.fake.fail_next_read = 1;
+    }
+    expect(wait_until([&] { return r.state().frames_read == 2880U; }, kWaitMs), "the device reopens again");
+    std::vector<unsigned> again = want;
+    again.push_back(200U);
+    expect(backoff_waits(log) == again, "accepted audio ends the outage: the next one starts from 200 ms");
+}
+
+/* Issue #1027 (test item 3): a device that opens and fails its first read each time keeps the outage's count across
+   its opens: exactly 200 ms, then 400 ms. */
+void
+test_backoff_requested_across_opens(void) {
+    backoff_log log;
+    rtl_if_audio_test_set_backoff(record_backoff, &log);
+    rig r;
+    expect(r.create("Receiver", DSD_REAL_IF_SETTINGS_LANE_MIX), "the create opens");
+    rtl_if_audio_test_set_backoff(nullptr, nullptr);
+    {
+        std::lock_guard<std::mutex> guard(r.fake.lock);
+        r.fake.fail_next_read = 3;
+        r.fake.on_open = [](fake_audio* f) {
+            uint64_t p = 0U;
+            f->queued.push_back(tone_read(13000.0, 960U, &p, 1, 1));
+        };
+    }
+    expect(rtl_if_audio_start(r.a) == 0, "the reader starts");
+    expect(wait_until([&] { return r.state().opens == 4U && r.state().frames_read == 960U; }, kWaitMs),
+           "the device is read once a read succeeds");
+    const std::vector<unsigned> want = {200U, 400U};
+    expect(backoff_waits(log) == want, "the count survives an open whose first read fails");
+}
+
 /* A stop that lands during the first poll of a reopened device: what that poll read goes, and no boundary runs. */
 void
 test_stop_during_final_poll(void) {
@@ -1583,6 +1667,8 @@ main(void) {
     test_loss_drops_and_reopens();
     test_loss_before_the_first_poll();
     test_backoff_across_opens();
+    test_backoff_requested_waits();
+    test_backoff_requested_across_opens();
     test_stop_during_final_poll();
     test_availability();
     test_soft_stop();
