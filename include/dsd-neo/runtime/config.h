@@ -1160,7 +1160,8 @@ int dsd_user_config_retain_input(dsd_state* state, const dsdneoUserConfig* cfg);
  * A key counts as set when its value differs from dsd_user_config_init()'s, or, for a key with an `_is_set` flag
  * (rtl_gain, rtl_ppm, the squelch keys, soapy_bandwidth_hz, input_warn_db), when its flag is set; a key written with
  * its default value is not told apart from an absent one. The source and the endpoint keys stay as held unless the
- * patch names them. A merge that would leave an [input] no config can start keeps the copy held.
+ * patch names them. digital_resample alone follows what the session runs: a patch that names none (or names it empty)
+ * leaves the retained [input] at auto, as apply_input_config() applies it (issue #1027). A merge that would leave an [input] no config can start keeps the copy held.
  *
  * @param state Decoder state that owns the copy.
  * @param patch Config whose [input] keys are merged (has_input set).

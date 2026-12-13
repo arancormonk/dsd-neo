@@ -6098,7 +6098,8 @@ suite runs under this compiler.
       provenance, below). A new quoted key needs a row there. `digital_resample` is written by name, once from the
       common `[input]` writer for every source (`render_digital_resample()`), from the bounded
       `dsd_user_config_digital_resample_after()`; the snapshot takes a non-auto policy for every input, and the loader
-      holds an empty value as "auto" so a patch's reset merges. A refused `airspy_serial` (`airspy_invalid`, or a
+      holds an empty value as "auto"; the retained merge takes auto from a patch whose `[input]` names no policy, as
+      the session runs it (`merge_input_keys()`), while every other key keeps the named-keys rule. A refused `airspy_serial` (`airspy_invalid`, or a
       session's `airspy_config_error`) renders as the marker `":"` (`dsd_airspy_config_render_refused()`).
     - RTL-SDR selector: `[input] rtl_serial` (the USB serial, `dsd_rtl_serial_is_valid()`) wins over `rtl_device` in
       the spec the apply builds (`format_rtl_device_field()`: `rtl:serial=<sn>:...` through

@@ -18857,6 +18857,32 @@ test_replay_saves_digital_resample_it_runs(void) {
                       strstr(text, "digital_resample = \"auto\"\n") != NULL);
     rc |= expect_int("replay digital_resample: the reload runs auto", dsd_user_config_digital_resample_after(&back, -1),
                      0); /* auto */
+
+    /* A patch whose [input] names no digital_resample runs auto (apply_input_config()), and the save holds what runs;
+       it kept the retained off. One naming off runs and saves off. */
+    static const struct {
+        const char* key;
+        const char* value;
+        int want;
+    } k_follow[] = {{"input_warn_db", "-30", 0}, {"digital_resample", "off", 2}};
+
+    for (size_t i = 0; i < sizeof k_follow / sizeof k_follow[0]; i++) {
+        static dsdneoUserConfig off_stream;
+        stream_input_config(&off_stream, "240k", "cs16");
+        DSD_SNPRINTF(off_stream.digital_resample, sizeof off_stream.digital_resample, "%s", "off");
+        rc |= expect_int("replay digital_resample follows: retained", dsd_user_config_retain_input(&state, &off_stream),
+                         0);
+        opts.digital_resample_mode = 2;
+        dsd_user_config_init(&cfg);
+        (void)dsd_user_config_apply_section(&cfg, "input");
+        (void)dsd_user_config_apply_key(&cfg, "input", k_follow[i].key, k_follow[i].value);
+        rc |= submit_config(&opts, &state, &cfg, "replay digital_resample follows: patch");
+        rc |= expect_int("replay digital_resample follows: not failed", dsd_app_command_test_last_failed(), 0);
+        rc |= expect_int("replay digital_resample follows: runs", opts.digital_resample_mode, k_follow[i].want);
+        dsd_snapshot_opts_to_user_config(&opts, &state, &snap);
+        rc |= expect_int("replay digital_resample follows: saves", dsd_user_config_digital_resample_after(&snap, -1),
+                         k_follow[i].want);
+    }
     state.rtl_ctx = NULL;
     freeState(&state);
     reset_rx_family_wrap();

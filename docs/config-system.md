@@ -435,11 +435,12 @@ that `[input]` is an I/Q stream (`iqtcp` or `iqudp`), the save writes `[trunking
 `[trunk_scan] enabled` off, even if the replay ran trunking or a scan (`-T`, `-Y`, `--trunk-scan`): the next start of
 the saved file runs the stream, which cannot run beside them. A config file loaded during the replay (Config > Load) whose `[input]` leaves the replay running is saved in its place. A
 config patch (the API's `config_apply`) changes only the `[input]` keys it names: one that sets `input_warn_db` alone
-keeps the saved source and its endpoint. A config without an `[input]`, or one that is not applied, keeps the saved one.
+keeps the saved source and its endpoint. The one exception is `digital_resample`: every `[input]` a config applies runs
+its policy, `auto` when it names none, so the saved policy follows what the replay runs (a patch whose `[input]` does
+not name it saves `auto`; one naming `off` saves `off`). A config without an `[input]`, or one that is not applied, keeps the saved one.
 Once the session leaves the replay, it saves the input it runs again; the RTL-SDR row that returns it to the replay
 keeps saving the input it left (an input value it ran that its key cannot hold whole, such as a `-i` path over 1023
-bytes, stays refused by every save of the replay, naming the key, until a config names that key). A patch naming
-`digital_resample = ""` resets the saved policy to `auto`, as the replay runs it. An `[input]` no config can start (a file input whose `file_path` is an `iqreplay:...`
+bytes, stays refused by every save of the replay, naming the key, until a config names that key). An `[input]` no config can start (a file input whose `file_path` is an `iqreplay:...`
 spec) is never kept for a save, and `--validate-config` reports such a `file_path` as an error. A bare `-i tcp` or
 `-i udp` is saved as the `tcp` or `udp` source it opens (the session's endpoint, `localhost:7355` or `127.0.0.1:7355` by
 default).

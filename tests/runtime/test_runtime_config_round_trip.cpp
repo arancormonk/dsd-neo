@@ -282,12 +282,14 @@ test_pcm_snapshot_keeps_digital_resample(void) {
 }
 
 /*
- * Issue #1027 B28: a patch that names digital_resample empty (the API's config_apply resetting it to auto, which the
- * session then runs) resets a replay's retained policy too: the merge could not tell the empty value from an omitted
- * key, so the save kept off. A patch naming only input_warn_db keeps the retained policy.
+ * Issue #1027 B28 and its follow-up: every [input] a config apply takes runs its digital_resample, auto when it names
+ * none (apply_input_config()), so a replay's retained [input] follows what runs. A patch naming it empty (reset to
+ * auto) resets the retained policy: the merge could not tell the empty value from an omitted key, so the save kept
+ * off. A patch whose [input] names only input_warn_db runs auto, and its save now holds auto too (it kept off). A
+ * patch naming off keeps off. The retained-key rule holds for every other key: the source and endpoint stay.
  */
 int
-test_retained_digital_resample_reset(void) {
+test_retained_digital_resample_follows_what_runs(void) {
     static dsd_state state;
     dsdneoUserConfig* retained = rt_new_config();
     dsdneoUserConfig* patch = rt_new_config();
@@ -298,27 +300,36 @@ test_retained_digital_resample_reset(void) {
         free(held);
         return 1;
     }
+
+    static const struct {
+        const char* label;
+        const char* key;
+        const char* value;
+        int runs;
+    } cases[] = {
+        {"reset to empty", "digital_resample", "", 0},
+        {"beside input_warn_db", "input_warn_db", "-30", 0},
+        {"named off", "digital_resample", "off", 2},
+    };
+
     int rc = 0;
-    for (int reset = 1; reset >= 0; reset--) {
+    for (const auto& c : cases) {
         DSD_MEMSET(&state, 0, sizeof state);
         rt_iq_stream_input(retained);
         (void)dsd_user_config_apply_key(retained, "input", "digital_resample", "off");
         rc |= dsd_user_config_retain_input(&state, retained) != 0 ? 1 : 0;
         dsd_user_config_init(patch);
         (void)dsd_user_config_apply_section(patch, "input");
-        if (reset) {
-            (void)dsd_user_config_apply_key(patch, "input", "digital_resample", "");
-        } else {
-            (void)dsd_user_config_apply_key(patch, "input", "input_warn_db", "-30");
-        }
+        (void)dsd_user_config_apply_key(patch, "input", c.key, c.value);
+        const int runs = dsd_user_config_digital_resample_after(patch, -1);
         rc |= dsd_user_config_merge_retained_input(&state, patch) != 0 ? 1 : 0;
         DSD_MEMSET(held, 0, sizeof *held);
         const int got = dsd_user_config_retained_input(&state, held);
         const int saves = dsd_user_config_digital_resample_after(held, -1);
-        const int want = reset ? 0 : 2;
-        if (!got || saves != want) {
-            DSD_FPRINTF(stderr, "FAIL: retained digital_resample %s: the save holds %d, want %d\n",
-                        reset ? "reset to empty" : "beside input_warn_db", saves, want);
+        if (!got || runs != c.runs || saves != c.runs || held->input_source != DSDCFG_INPUT_IQTCP
+            || strcmp(held->iq_host, "127.0.0.1") != 0) {
+            DSD_FPRINTF(stderr, "FAIL: retained digital_resample %s: runs %d, the save holds %d, want %d\n", c.label,
+                        runs, saves, c.runs);
             rc |= 1;
         }
         dsd_state_ext_free_all(&state);
@@ -943,7 +954,7 @@ config_round_trip_tests(void) {
     rc |= test_digital_resample_saves_its_effective_name();
     rc |= test_digital_resample_saved_for_every_source();
     rc |= test_pcm_snapshot_keeps_digital_resample();
-    rc |= test_retained_digital_resample_reset();
+    rc |= test_retained_digital_resample_follows_what_runs();
     rc |= test_quoted_text_keys_read_back();
     rc |= test_path_keys_refuse_what_the_loader_expands();
     rc |= test_snapshot_values_held_whole();
