@@ -384,6 +384,19 @@ call_state_checked_zero_meets_radio(const dsd_call_snapshot* current, const dsd_
     return (current_zero && observation->ota_source_id != 0U) || (observed_zero && current->ota_source_id != 0U);
 }
 
+// A call that carries no source field by design (issue #1041: a P25 telephone interconnect call) is a talker of its own in
+// this one comparison: against a nonzero source or a checked 0, either way round, it names another call.
+static int
+call_state_source_absent_meets_talker(const dsd_call_snapshot* current, const dsd_call_observation* observation) {
+    const int current_absent = current->source_absent != 0U && current->ota_source_id == 0U;
+    const int observed_absent = observation->source_absent != 0U && observation->ota_source_id == 0U;
+    const int current_talker =
+        current->ota_source_id != 0U || (current->source_zero_checked != 0U && current->ota_source_id == 0U);
+    const int observed_talker = observation->ota_source_id != 0U
+                                || (observation->source_zero_checked != 0U && observation->ota_source_id == 0U);
+    return (current_absent && observed_talker) || (observed_absent && current_talker);
+}
+
 // True when the observation names a different call than the one the slot holds.
 // An absent field on either side is not a change: protocols fill identity in
 // over several bursts, and a partial re-description must not fork the epoch.
@@ -403,7 +416,8 @@ call_state_observation_changes_identity(const dsd_call_snapshot* current, const 
         && current->ota_source_id != observation->ota_source_id) {
         return 1;
     }
-    if (call_state_checked_zero_meets_radio(current, observation)) {
+    if (call_state_checked_zero_meets_radio(current, observation)
+        || call_state_source_absent_meets_talker(current, observation)) {
         return 1;
     }
     // Route text is compared here rather than only where reacquisition consults it: both
@@ -630,6 +644,7 @@ call_state_seed_reacquired_snapshot(dsd_call_snapshot* snapshot, const dsd_call_
     if (!call_state_numbers_need_own_header(previous->protocol)) {
         snapshot->ota_source_id = previous->ota_source_id;
         snapshot->source_zero_checked = previous->source_zero_checked;
+        snapshot->source_absent = previous->source_absent;
         snapshot->ota_target_id = previous->ota_target_id;
         snapshot->policy_target_id = previous->policy_target_id;
     }
@@ -768,6 +783,11 @@ call_state_apply_observation(dsd_call_snapshot* snapshot, const dsd_call_observa
     // (call_state_checked_zero_meets_radio()).
     if (observation->source_zero_checked != 0U && observation->ota_source_id == 0U && snapshot->ota_source_id == 0U) {
         snapshot->source_zero_checked = 1U;
+    }
+    // Likewise only on a call with no source and no checked 0 (call_state_source_absent_meets_talker()).
+    if (observation->source_absent != 0U && observation->ota_source_id == 0U && snapshot->ota_source_id == 0U
+        && snapshot->source_zero_checked == 0U) {
+        snapshot->source_absent = 1U;
     }
 }
 

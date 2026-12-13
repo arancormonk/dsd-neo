@@ -161,6 +161,9 @@ typedef struct {
     int crc_ok; /* 0: a MAC_SIGNAL -F let through with a failed CRC (process_MAC_VPDU_crc()) */
     /* 1: one Phase 1 TSBK in MAC form; process_MAC_VPDU_bridged_p1() alone sets it. */
     int bridged_p1;
+    /* 1 while the voice user being observed carries no source field by design (the telephone interconnect voice user,
+       issue #1041): its call is not a radio's (dsd_call_observation::source_absent). */
+    int voice_source_absent;
 } p25p2_vpdu_ctx;
 
 static int
@@ -360,6 +363,7 @@ p25p2_vpdu_observe_voice(const p25p2_vpdu_ctx* ctx, int slot, dsd_call_kind kind
         .ota_target_id = target,
         .policy_target_id = p25p2_vpdu_voice_policy_target(state, slot, kind, target, had_before ? &before : NULL),
         .ota_source_id = subscriber_source,
+        .source_absent = (uint8_t)(ctx->voice_source_absent != 0 && subscriber_source == 0U),
         .service_options = svc,
         .emergency = (uint8_t)((svc & 0x80U) != 0U),
         .priority = (uint8_t)(svc & 0x07U),
@@ -5015,8 +5019,14 @@ p25p2_vpdu_handle_telephone_interconnect_voice_user(p25p2_vpdu_ctx* ctx) {
     DSD_FPRINTF(stderr, "\n Telephone Interconnect Voice Channel User");
     DSD_FPRINTF(stderr, "\n  SVC [%02X] Target [%d] Timer [%0.1fs]", svc, target, (double)timer / 10.0);
     p25p2_vpdu_print_svc_with_slot_state(ctx->opts, state, slot_idx, svc, /*set_packet_bit*/ 0);
-    if (p25p2_vpdu_observe_voice(ctx, slot_idx, DSD_CALL_KIND_PRIVATE_VOICE, (uint64_t)(uint32_t)target, 0U, NULL, svc,
-                                 /*regroup*/ 0)) {
+    /* No source field (TIA-102.BBAD-A Telephone Interconnect Voice Channel User): the call is not a radio's, and the
+       boundary falls at this first observation, before anything changes the radio's call (issue #1041). */
+    ctx->voice_source_absent = 1;
+    const int observed =
+        p25p2_vpdu_observe_voice(ctx, slot_idx, DSD_CALL_KIND_PRIVATE_VOICE, (uint64_t)(uint32_t)target, 0U, NULL, svc,
+                                 /*regroup*/ 0);
+    ctx->voice_source_absent = 0;
+    if (observed) {
         p25p2_vpdu_store_slot_svc(state, slot_idx, svc);
     }
     p25p2_vpdu_publish_activityf(state, 0U, DSD_CALL_KIND_PRIVATE_VOICE, (uint64_t)target, 0U, 0U, 0, (uint16_t)svc,

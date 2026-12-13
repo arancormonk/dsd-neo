@@ -1458,6 +1458,130 @@ test_fq_suid_special_unit_withdraws(void) {
     return rc;
 }
 
+/* Issue #1041: a link control as LDU1 dispatches it, hard-decoded: $03 (Unit to Unit Voice Channel User) from @p source
+ * to @p target, or $46 (Telephone Interconnect Voice Channel User) naming @p target. */
+static void
+send_private_lc(dsd_opts* opts, dsd_state* state, int telephone, uint32_t target, uint32_t source) {
+    uint8_t lcw[72];
+    DSD_MEMSET(lcw, 0, sizeof lcw);
+    if (telephone) {
+        set_bits_msb(lcw, 0, 8, 0x46);
+        set_bits_msb(lcw, 32, 16, 125U);
+        set_bits_msb(lcw, 48, 24, target);
+    } else {
+        set_bits_msb(lcw, 0, 8, 0x03);
+        set_bits_msb(lcw, 24, 24, target);
+        set_bits_msb(lcw, 48, 24, source);
+    }
+    p25_lcw(opts, state, lcw, 0);
+}
+
+static dsd_call_snapshot
+slot0_call(const dsd_state* state) {
+    dsd_call_snapshot call;
+    DSD_MEMSET(&call, 0, sizeof call);
+    (void)dsd_call_state_get(state, 0U, &call);
+    return call;
+}
+
+enum { TEL_UNIT = 0x034567, TEL_RADIO = 0x010203 };
+
+/* A followed private call from TEL_RADIO to TEL_UNIT on a trunked Phase 1 voice channel, its voice user decoded. */
+static int
+init_followed_private_call(dsd_opts* opts, dsd_state* state) {
+    if (!init_retained_p1_call(opts, state, 0x1234, TEL_RADIO)) {
+        return 0;
+    }
+    p25_sm_ctx_t* sm = p25_sm_get_ctx();
+    p25_sm_event_t ev = p25_sm_ev_indiv_grant(0x100A, 851125000, TEL_UNIT, TEL_RADIO, 0);
+    ev.identity_checked = P25_SM_IDENTITY_CHECKED_ALL;
+    p25_sm_event(sm, opts, state, &ev);
+    send_private_lc(opts, state, 0, TEL_UNIT, TEL_RADIO);
+    const dsd_call_snapshot call = slot0_call(state);
+    return sm->state == P25_SM_TUNED && sm->slots[0].src == TEL_RADIO && call.phase == DSD_CALL_PHASE_ACTIVE
+           && call.ota_source_id == TEL_RADIO && call.ota_target_id == TEL_UNIT;
+}
+
+/* Issue #1041: a telephone interconnect call ($06) has no source and is another call than a radio's private call to the
+ * same address, on a trunked voice channel: entering it from the radio's active call starts a new call with no source;
+ * its repeats continue it; the radio's voice user after it starts another call again. */
+static int
+test_trunked_telephone_call_is_not_the_radios(void) {
+    static dsd_opts opts;
+    static dsd_state state;
+    int rc = 0;
+    rc |= expect_eq_int("trunked telephone fixture", init_followed_private_call(&opts, &state), 1);
+    const uint64_t radio_epoch = slot0_call(&state).epoch;
+
+    send_private_lc(&opts, &state, 1, TEL_UNIT, 0U);
+    dsd_call_snapshot call = slot0_call(&state);
+    p25_sm_ctx_t* sm = p25_sm_get_ctx();
+    rc |= expect_eq_int("telephone after radio is another call", call.epoch != radio_epoch, 1);
+    rc |= expect_eq_int("telephone call has no source", (int)call.ota_source_id, 0);
+    rc |= expect_eq_int("telephone call marked", call.source_absent, 1);
+    rc |= expect_eq_int("telephone slot has no source", sm->slots[0].src, 0);
+    rc |= expect_eq_int("telephone stays tuned", sm->state, P25_SM_TUNED);
+    const uint64_t telephone_epoch = call.epoch;
+
+    send_private_lc(&opts, &state, 1, TEL_UNIT, 0U);
+    rc |= expect_eq_int("repeated telephone LC keeps the call", slot0_call(&state).epoch == telephone_epoch, 1);
+
+    send_private_lc(&opts, &state, 0, TEL_UNIT, TEL_RADIO);
+    call = slot0_call(&state);
+    rc |= expect_eq_int("radio after telephone is another call", call.epoch != telephone_epoch, 1);
+    rc |= expect_eq_int("radio after telephone named", (int)call.ota_source_id, TEL_RADIO);
+    rc |= expect_eq_int("radio call not marked", call.source_absent, 0);
+    dsd_state_ext_free_all(&state);
+    return rc;
+}
+
+/* Issue #1041 (control: main's accepted END already drops the talker, and the post-END guard holds back a repeat naming
+ * the ended call): after the radio's call ended, a repeat of its grant in hangtime, then the telephone voice user; the
+ * telephone call does not inherit the radio. */
+static int
+test_trunked_telephone_does_not_inherit_after_end(void) {
+    static dsd_opts opts;
+    static dsd_state state;
+    int rc = 0;
+    rc |= expect_eq_int("telephone hangtime fixture", init_followed_private_call(&opts, &state), 1);
+    rc |=
+        expect_eq_int("radio call ends",
+                      p25_sm_emit_end_call_at(&opts, &state, 0, TEL_UNIT, TEL_RADIO, dsd_decode_now_mono_s()) != 0, 1);
+    p25_sm_event_t ev = p25_sm_ev_indiv_grant_update(0x100A, 851125000, TEL_UNIT, TEL_RADIO, 0);
+    ev.identity_checked = P25_SM_IDENTITY_CHECKED_ALL;
+    p25_sm_event(p25_sm_get_ctx(), &opts, &state, &ev);
+    send_private_lc(&opts, &state, 1, TEL_UNIT, 0U);
+    const dsd_call_snapshot call = slot0_call(&state);
+    rc |= expect_eq_int("hangtime telephone call active", call.phase == DSD_CALL_PHASE_ACTIVE, 1);
+    rc |= expect_eq_int("hangtime telephone call has no source", (int)call.ota_source_id, 0);
+    rc |= expect_eq_int("hangtime telephone slot has no source", p25_sm_get_ctx()->slots[0].src, 0);
+    dsd_state_ext_free_all(&state);
+    return rc;
+}
+
+/* Issue #1041: the same on a conventional channel (trunking off), where no grant names anything: the telephone call
+ * after a radio's (its terminator missed) is another call with no source, and the radio after it another again. */
+static int
+test_conventional_telephone_call_is_not_the_radios(void) {
+    int rc = 0;
+    zero_fixture f = zero_fixture_open(0);
+    send_private_lc(f.opts, f.st, 0, TEL_UNIT, TEL_RADIO);
+    const uint64_t radio_epoch = zero_call(&f).epoch;
+    send_private_lc(f.opts, f.st, 1, TEL_UNIT, 0U);
+    dsd_call_snapshot call = zero_call(&f);
+    rc |= expect_eq_int("conventional telephone after radio is another call", call.epoch != radio_epoch, 1);
+    rc |= expect_eq_int("conventional telephone call has no source", (int)call.ota_source_id, 0);
+    const uint64_t telephone_epoch = call.epoch;
+    send_private_lc(f.opts, f.st, 1, TEL_UNIT, 0U);
+    rc |= expect_eq_int("conventional telephone repeat keeps the call", zero_call(&f).epoch == telephone_epoch, 1);
+    send_private_lc(f.opts, f.st, 0, TEL_UNIT, TEL_RADIO);
+    call = zero_call(&f);
+    rc |= expect_eq_int("conventional radio after telephone is another call", call.epoch != telephone_epoch, 1);
+    rc |= expect_eq_int("conventional radio after telephone named", (int)call.ota_source_id, TEL_RADIO);
+    zero_fixture_close(&f);
+    return rc;
+}
+
 int
 main(void) {
     int rc = 0;
@@ -1653,6 +1777,9 @@ main(void) {
     rc |= test_conventional_special_source_is_no_radio();
     rc |= test_conventional_special_source_escapes_radio_rows();
     rc |= test_fq_suid_special_unit_withdraws();
+    rc |= test_trunked_telephone_call_is_not_the_radios();
+    rc |= test_trunked_telephone_does_not_inherit_after_end();
+    rc |= test_conventional_telephone_call_is_not_the_radios();
     rc |= test_source_extension_fork_carries_crypto();
     rc |= test_checked_zero_source_scan_report();
 

@@ -288,6 +288,11 @@ typedef struct {
        subscriber rechecks policy (p25_voice_start_recheck_named_talker()). Cleared with the assignment, at an accepted
        END that discards the talker, and when a repeat names another call without a source. */
     uint32_t judged_src;
+    /* 1 while the slot's continuing call is a telephone interconnect call, which carries no source field by design
+       (issue #1041, p25_sm_event_t::source_absent): set by a committed voice start whose message carries none, cleared
+       by one naming a talker or another kind or target, by an accepted END and by a new assignment. Published as
+       dsd_call_observation::source_absent, so the call state keeps a radio's call and a telephone call apart. */
+    uint8_t source_absent;
     p25_sm_published_identity published; // Identity last published for this slot's canonical call
 } p25_sm_slot_ctx_t;
 

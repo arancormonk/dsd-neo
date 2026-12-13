@@ -120,6 +120,8 @@ typedef struct p25_lcw_ctx {
     uint8_t lc_hard; /* the link control passed a hard RS decode (not a soft-erasure retry; spec 2.20) */
     /* The voice user names its source field as a checked literal 0 (p25_lcw_voice_user_source_zero(), issue #1036). */
     uint8_t source_zero_checked;
+    /* 1 for a voice user that carries no source field by design (LCO $06, issue #1041): p25_sm_event_t::source_absent. */
+    uint8_t source_absent;
     int is_standard_mfid;
     const dsd_event_closing_call* closing; /* the call the TDULC carrying this LC ended; NULL otherwise */
     uint64_t ended_epoch;                  /* TDULC: the call it ended, or whose end it repeats (0: none) */
@@ -255,6 +257,7 @@ p25_lcw_emit_voice_user(p25_lcw_ctx* ctx, int tg, int dst, uint32_t source, int 
     ev.identity_checked = ctx->lc_hard ? P25_SM_IDENTITY_CHECKED_ALL : 0U;
     ev.source_nonlocal = (uint8_t)(source_local ? 0U : 1U);
     ev.source_zero_checked = ctx->source_zero_checked;
+    ev.source_absent = ctx->source_absent;
     return p25_sm_emit_voice_start(ctx->opts, ctx->state, &ev);
 }
 
@@ -598,7 +601,11 @@ p25_lcw_handle_format_46(p25_lcw_ctx* ctx) {
     DSD_FPRINTF(stderr, " Telephone Interconnect Voice Channel User - Target %d Timer %.1fs", target,
                 (double)timer / 10.0);
 
+    /* One Source/Target Address (TIA-102.AABF-D §7.3.6, §7.4): read as the target, the radio on the call; the other
+       party is the telephone network, which has no address. The call has no source, and never inherits one. */
+    ctx->source_absent = 1U;
     int identity_accepted = p25_lcw_accept_private_voice_user(ctx, target, 0, 1);
+    ctx->source_absent = 0U;
     if (ctx->allow_voice_start && !identity_accepted) {
         return;
     }

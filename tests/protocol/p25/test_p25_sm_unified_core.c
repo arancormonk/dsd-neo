@@ -3922,17 +3922,32 @@ test_repeat_naming_another_call_drops_the_talker(void) {
 /* Issue #1041: a Phase 2 MAC_ACTIVE on voice slot 0 carrying an abbreviated Unit to Unit Voice Channel User (clear)
    from @p src to @p target, with a valid CRC-12, through the real XCCH decoder: FACCH on slot 0, or the SACCH that
    speaks for it. */
+static void send_mac_active(int facch, const uint8_t mac[21]);
+
 static void
 send_mac_active_private_voice_user(int facch, uint32_t target, uint32_t src) {
-    uint8_t mac[21] = {0x80,
-                       0x02,
-                       0x00,
-                       (uint8_t)(target >> 16),
-                       (uint8_t)(target >> 8),
-                       (uint8_t)target,
-                       (uint8_t)(src >> 16),
-                       (uint8_t)(src >> 8),
-                       (uint8_t)src};
+    const uint8_t mac[21] = {0x80,
+                             0x02,
+                             0x00,
+                             (uint8_t)(target >> 16),
+                             (uint8_t)(target >> 8),
+                             (uint8_t)target,
+                             (uint8_t)(src >> 16),
+                             (uint8_t)(src >> 8),
+                             (uint8_t)src};
+    send_mac_active(facch, mac);
+}
+
+/* The same carrying a Telephone Interconnect Voice Channel User (clear, timer 12.5 s) naming @p target: no source. */
+static void
+send_mac_active_telephone_voice_user(int facch, uint32_t target) {
+    const uint8_t mac[21] = {0x80,           0x03, 0x00, 0x00, 0x7D, (uint8_t)(target >> 16), (uint8_t)(target >> 8),
+                             (uint8_t)target};
+    send_mac_active(facch, mac);
+}
+
+static void
+send_mac_active(int facch, const uint8_t mac[21]) {
     const int data_bits = facch ? 144 : 168;
     int payload[180] = {0};
     for (int i = 0; i < data_bits; i++) {
@@ -4066,6 +4081,46 @@ test_unchecked_talker_is_not_rechecked(void) {
     return 0;
 }
 
+/* Issue #1041: on Phase 2 the telephone voice user's call is another call than the radio's private call to the same
+   address: the VPDU pass and the voice start keep them apart, on FACCH and on SACCH, both ways round. */
+static int
+test_p2_telephone_call_is_not_the_radios(void) {
+    for (int facch = 0; facch <= 1; facch++) {
+        if (!start_private_tdma_call_without_source()) {
+            DSD_FPRINTF(stderr, "FAIL: The Phase 2 telephone fixture was not followed (facch %d)\n", facch);
+            return 1;
+        }
+        send_mac_active_private_voice_user(facch, 500, 4242);
+        dsd_call_snapshot call;
+        if (dsd_call_state_get(&g_state, 0U, &call) <= 0 || call.ota_source_id != 4242U) {
+            DSD_FPRINTF(stderr, "FAIL: The radio's voice user was not published (facch %d)\n", facch);
+            return 1;
+        }
+        const uint64_t radio_epoch = call.epoch;
+        send_mac_active_telephone_voice_user(facch, 500);
+        if (dsd_call_state_get(&g_state, 0U, &call) <= 0 || call.phase != DSD_CALL_PHASE_ACTIVE
+            || call.epoch == radio_epoch || call.ota_source_id != 0U || call.source_absent != 1U
+            || p25_sm_get_ctx()->slots[0].src != 0) {
+            DSD_FPRINTF(stderr, "FAIL: The telephone call kept the radio's call or source (facch %d, src %llu)\n",
+                        facch, (unsigned long long)call.ota_source_id);
+            return 1;
+        }
+        const uint64_t telephone_epoch = call.epoch;
+        send_mac_active_telephone_voice_user(facch, 500);
+        if (dsd_call_state_get(&g_state, 0U, &call) <= 0 || call.epoch != telephone_epoch) {
+            DSD_FPRINTF(stderr, "FAIL: A repeated telephone voice user started another call (facch %d)\n", facch);
+            return 1;
+        }
+        send_mac_active_private_voice_user(facch, 500, 4242);
+        if (dsd_call_state_get(&g_state, 0U, &call) <= 0 || call.epoch == telephone_epoch
+            || call.ota_source_id != 4242U) {
+            DSD_FPRINTF(stderr, "FAIL: The radio was merged into the telephone call (facch %d)\n", facch);
+            return 1;
+        }
+    }
+    return 0;
+}
+
 int
 main(void) {
     int fail = 0;
@@ -4148,6 +4203,7 @@ main(void) {
     fail += test_repeat_naming_another_call_drops_the_talker();
     fail += test_mac_active_named_talker_is_rechecked();
     fail += test_unchecked_talker_is_not_rechecked();
+    fail += test_p2_telephone_call_is_not_the_radios();
 
     if (fail) {
         printf("FAILED: %d test(s)\n", fail);
