@@ -100,11 +100,12 @@ The CTCSS/DCS tone filter (`--tone-allow`, `--tone-block`, `[analog] tone_filter
 `docs/cli.md`) mutes this stream and the local analog output together: nothing is sent while a transmission is being
 checked or after the filter rejected it. The `-6` raw WAV is not gated by it.
 
-Changing the UDP output target during a session moves an open port + 2 socket to the new host and port: it is closed,
-since it still sends to the old target, and reopened for the new one at once, so source monitoring turned back on
-later still has it. With no port + 2 socket open, the change opens one only when the current mode writes analog or
-source audio, and otherwise the next writer does (a switch to Analog, AM or EDACS/ProVoice, or Input Monitor turned
-on).
+Changing the UDP output target during a session (the terminal's UDP output..., the API's `udp_out_cfg`) looks the host
+up once and makes both sockets, the digital one and the port + 2 one, before the old ones close: a host that does not
+resolve, or a port above 65533 (no port + 2), leaves the output sending where it did, and the status line says
+`Failed, output unchanged (see log)`. A local sound device the session played to closes once UDP output is in force.
+The change is refused while M17 UDP/IP frames are decoded (`-fU`), since those frames arrive on the UDP output's
+socket; `-fU` with `-o udp` at startup sends the decoded audio to the wrong place (issue #1057).
 
 The analog/source monitor stream is:
 
