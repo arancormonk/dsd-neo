@@ -1521,13 +1521,28 @@ config_digital_resample_survives(const char* path, const dsdneoUserConfig* cfg) 
     return 0;
 }
 
+/* An Airspy [input] whose settings the writer cannot write (a C caller's raw ones the rules refuse, not marked
+   refused): dsd_airspy_config_render() writes no Airspy key for them, so the reload would open the first Airspy found.
+   The save is refused, the file left as it was (review round 2). */
+static int
+config_airspy_values_survive(const char* path, const dsdneoUserConfig* cfg) {
+    if (!cfg->has_input || cfg->input_source != DSDCFG_INPUT_AIRSPY || cfg->airspy_invalid
+        || dsd_airspy_config_valid(&cfg->airspy)) {
+        return 1;
+    }
+    LOG_WARN("WARNING: Config not saved to %s: its [input] Airspy settings (airspy_serial or a gain) are not ones the "
+             "config can hold; the file is left as it was.\n",
+             path);
+    return 0;
+}
+
 int
 dsd_user_config_save_atomic(const char* path, const dsdneoUserConfig* cfg) {
     if (!path || !*path || !cfg) {
         return -1;
     }
     if (!config_quoted_values_survive(path, cfg) || !config_if_values_survive(path, cfg)
-        || !config_digital_resample_survives(path, cfg)) {
+        || !config_digital_resample_survives(path, cfg) || !config_airspy_values_survive(path, cfg)) {
         return -1;
     }
 

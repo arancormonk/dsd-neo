@@ -17,6 +17,7 @@
 #include <dsd-neo/dsp/real_if.h>
 #include <dsd-neo/io/iq_net_spec.h>
 #include <dsd-neo/platform/atomic_compat.h>
+#include <dsd-neo/runtime/airspy_config.h>
 #include <dsd-neo/runtime/config.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -338,7 +339,9 @@ merge_airspy(dsdneoUserConfig* merged, const dsdneoUserConfig* patch, const dsdn
     }
     if (names_serial) {
         DSD_MEMCPY(merged->airspy.serial, patch->airspy.serial, sizeof merged->airspy.serial);
-        merged->airspy_invalid = patch->airspy_invalid;
+        /* A C caller's serial the rules refuse, without its refusal flag, refuses the selection too: it never clears a
+           refusal held (review round 2). */
+        merged->airspy_invalid = patch->airspy_invalid || !dsd_airspy_config_valid(&merged->airspy);
         merged->airspy_serial_is_set = 1;
     }
 }

@@ -1272,6 +1272,65 @@ test_corrected_airspy_serial_clears_its_refusal(void) {
     return rc;
 }
 
+/*
+ * Issue #1027 review round 2: a C caller's patch can name an Airspy serial the rules refuse without airspy_invalid.
+ * Over a retained refused selection it cleared the refusal, and the save wrote no Airspy keys at all
+ * (dsd_airspy_config_render() writes none for settings it refuses), so the reload opened the first Airspy. The merge
+ * keeps the refusal for such a serial, and a save of an Airspy [input] whose settings cannot be written is refused.
+ */
+int
+test_raw_invalid_airspy_serial_keeps_the_refusal(void) {
+    static const char k_ini[] = "[input]\nsource = \"airspy\"\nrtl_freq = \"851375000\"\nairspy_serial = \"bad\"\n";
+    rt_session session;
+    dsdneoUserConfig* cfg = rt_new_config();
+    dsdneoUserConfig* patch = rt_new_config();
+    dsdneoUserConfig* held = rt_new_config();
+    char path[DSD_TEST_PATH_MAX];
+    const bool ready = session.ok() && cfg != nullptr && patch != nullptr && held != nullptr
+                       && rt_write_temp(k_ini, path, sizeof path) == 0;
+    int rc = ready ? 0 : 1;
+    if (ready) {
+        dsd_user_config_init(cfg);
+        const int load_rc = dsd_user_config_load(path, cfg);
+        (void)remove(path);
+        rc |= load_rc != 0 || dsd_user_config_retain_input(session.state, cfg) != 0 ? 1 : 0;
+        dsd_user_config_init(patch);
+        patch->has_input = 1;
+        DSD_SNPRINTF(patch->airspy.serial, sizeof patch->airspy.serial, "%s", "wrong");
+        rc |= dsd_user_config_merge_retained_input(session.state, patch) != 0 ? 1 : 0;
+        DSD_MEMSET(held, 0, sizeof *held);
+        (void)dsd_user_config_retained_input(session.state, held);
+        const std::string text = rt_render(held);
+        if (!held->airspy_invalid || rt_count(text, "airspy_serial = \":\"\n") != 1U) {
+            DSD_FPRINTF(stderr, "FAIL: a raw invalid Airspy serial over a refusal: refused %d; rendered:\n%s\n",
+                        held->airspy_invalid, text.c_str());
+            rc |= 1;
+        }
+        /* An Airspy [input] whose raw settings the writer cannot write is not saved. */
+        dsd_user_config_init(cfg);
+        (void)dsd_user_config_apply_section(cfg, "input");
+        (void)dsd_user_config_apply_key(cfg, "input", "source", "airspy");
+        DSD_SNPRINTF(cfg->airspy.serial, sizeof cfg->airspy.serial, "%s", "wrong");
+        char before[DSD_TEST_PATH_MAX];
+        if (rt_write_temp(k_rt_before, before, sizeof before) == 0) {
+            const int save_rc = dsd_user_config_save_atomic(before, cfg);
+            const std::string after = rt_file_text(before);
+            (void)remove(before);
+            if (save_rc == 0 || after != k_rt_before) {
+                DSD_FPRINTF(stderr, "FAIL: an Airspy [input] with a raw invalid serial: save rc %d, file %s\n", save_rc,
+                            after == k_rt_before ? "kept" : "changed");
+                rc |= 1;
+            }
+        } else {
+            rc |= 1;
+        }
+    }
+    free(cfg);
+    free(patch);
+    free(held);
+    return rc;
+}
+
 /* A text key the loader holds in a field of @p field_size bytes, under @p source's [input] (nullptr: its own section). */
 struct rt_long_key {
     const char* section;
@@ -1675,6 +1734,7 @@ config_round_trip_tests(void) {
     rc |= test_replaced_key_drops_its_unholdable_mark();
     rc |= test_refused_airspy_selection_stays_refused();
     rc |= test_corrected_airspy_serial_clears_its_refusal();
+    rc |= test_raw_invalid_airspy_serial_keeps_the_refusal();
     rc |= test_loader_refuses_text_longer_than_its_field();
     rc |= test_invalid_line_diagnostic_names_the_refusing_keys();
     rc |= test_include_expanding_to_nothing_is_not_overlong();
