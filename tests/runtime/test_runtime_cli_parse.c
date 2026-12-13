@@ -13533,8 +13533,11 @@ test_nfm_bandwidth_rejects_invalid_values(void) {
                         cases[i].argv2 ? cases[i].argv2 : "", rc, exit_rc, opts->analog_nfm_bandwidth_hz);
             test_rc = 1;
         }
+        /* A value starting with '-' is never printed (issue #1037). */
+        const int dash_shown =
+            cases[i].argv2 != NULL && cases[i].argv2[0] == '-' && strstr(output, cases[i].argv2) != NULL;
         if (!strstr(output, "--nfm-bandwidth-hz") || !strstr(output, "8000") || !strstr(output, "25000")
-            || !strstr(output, cases[i].shown)) {
+            || !strstr(output, cases[i].shown) || dash_shown) {
             DSD_FPRINTF(stderr, "%s %s: error does not name the flag, range and value (%s): \"%s\"\n", cases[i].argv1,
                         cases[i].argv2 ? cases[i].argv2 : "", cases[i].shown, output);
             test_rc = 1;
@@ -16735,6 +16738,12 @@ test_refused_value_echo_is_printable_only(void) {
         {{"-v", "-HSENTINEL4", NULL}, "Invalid -v value"},
         {{"--iq-info", "x.wav", "--iq-replay-if", "--if-spectrum=up\nSENTINEL5", NULL},
          "--if-spectrum: is not upright or inverted"},
+        /* swallowed-key shapes at the other sites that quoted a value */
+        {{"-f-HSENTINEL6", NULL, NULL}, "-f: that is not a decode mode"},
+        {{"--dmr-udp-comp-port", "-HSENTINEL7", NULL}, "Invalid --dmr-udp-comp-port value"},
+        {{"--rtl-udp-control-bind", "-HSENTINEL8", NULL}, "--rtl-udp-control-bind"},
+        {{"--iq-capture-format", "-HSENTINEL9", NULL}, "Invalid --iq-capture-format value"},
+        {{"--nfm-bandwidth-hz", "-HSENTINEL10", NULL}, "--nfm-bandwidth-hz requires a width in Hz"},
     };
 
     int rc = 0;

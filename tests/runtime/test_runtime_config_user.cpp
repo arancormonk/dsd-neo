@@ -9497,6 +9497,78 @@ test_refused_device_name_fails_the_load(void) {
     return rc;
 }
 
+/* Issue #1037: a pulse_source or pulse_sink holding a control character (a tab here) is refused whole by the loader,
+   which logs the key and never the value, and --validate-config reports it as an error: a start would refuse that
+   output, and the log prints the name. Before, both took it. A name with ':' still loads. */
+static int
+test_device_name_control_byte_refused(void) {
+    static const struct {
+        const char* section;
+        const char* key;
+    } k_keys[] = {
+        {"[input]\nsource = \"pulse\"\n", "pulse_source"},
+        {"[output]\nbackend = \"pulse\"\n", "pulse_sink"},
+    };
+
+    const std::string kept = "[recording]\nrdio_system_id = 154\n";
+    int rc = 0;
+    for (const auto& k : k_keys) {
+        const std::string ini = kept + k.section + k.key + " = \"SECRETMARK\tb\"\n";
+        dsdneoUserConfig cfg{};
+        g_log_text[0] = '\0';
+        const int load_rc = load_device_config_bytes(ini, nullptr, &cfg);
+        if (load_rc != DSD_USER_CONFIG_DEVICE_NAME_REFUSED || cfg.rdio_system_id != 0
+            || strstr(g_log_text, "holds a control character; the config is refused whole") == nullptr
+            || strstr(g_log_text, "SECRETMARK") != nullptr) {
+            DSD_FPRINTF(stderr, "FAIL: %s with a tab: rc %d, kept %d (log: '%.200s')\n", k.key, load_rc,
+                        cfg.rdio_system_id, g_log_text);
+            rc = 1;
+        }
+        char path[DSD_TEST_PATH_MAX];
+        if (write_temp_config(ini.c_str(), path, sizeof path) != 0) {
+            return 1;
+        }
+        dsdcfg_diagnostics_t diags;
+        DSD_MEMSET(&diags, 0, sizeof diags);
+        (void)dsd_user_config_validate(path, &diags);
+        bool reported = false;
+        for (int j = 0; j < diags.count; j++) {
+            reported = reported
+                       || (diags.items[j].level == DSDCFG_DIAG_ERROR && strcmp(diags.items[j].key, k.key) == 0
+                           && strstr(diags.items[j].message, "Device name holds a control character") != nullptr
+                           && strstr(diags.items[j].message, "SECRETMARK") == nullptr);
+        }
+        if (!reported) {
+            DSD_FPRINTF(stderr, "FAIL: --validate-config did not report %s with a tab (%d errors)\n", k.key,
+                        diags.error_count);
+            rc = 1;
+        }
+        dsdcfg_diags_free(&diags);
+        (void)remove(path);
+    }
+    /* A device name with ':' (a Pulse sink's own form) loads and validates clean. */
+    const std::string fine = kept + "[output]\nbackend = \"pulse\"\npulse_sink = \"alsa_output.usb:analog-stereo\"\n";
+    dsdneoUserConfig cfg{};
+    if (load_device_config_bytes(fine, nullptr, &cfg) != 0 || cfg.rdio_system_id != 154
+        || strcmp(cfg.pulse_output, "alsa_output.usb:analog-stereo") != 0) {
+        DSD_FPRINTF(stderr, "FAIL: a device name with ':' did not load\n");
+        rc = 1;
+    }
+    char path[DSD_TEST_PATH_MAX];
+    if (write_temp_config(fine.c_str(), path, sizeof path) != 0) {
+        return 1;
+    }
+    dsdcfg_diagnostics_t diags;
+    DSD_MEMSET(&diags, 0, sizeof diags);
+    if (dsd_user_config_validate(path, &diags) != 0 || diags.error_count != 0) {
+        DSD_FPRINTF(stderr, "FAIL: a device name with ':' did not validate (%d errors)\n", diags.error_count);
+        rc = 1;
+    }
+    dsdcfg_diags_free(&diags);
+    (void)remove(path);
+    return rc;
+}
+
 /* Issue #1037: a save reads the -o value the one way the command line and the engine read it. A scheme in another case
    is that output (Pulse:Sink is the Pulse sink "Sink", NULL the null output); a word that only starts like one
    (pulsefoo) is none, and outputs with no INI form (udp) stay unset. Before, the save matched the scheme's first
@@ -9516,14 +9588,14 @@ test_snapshot_reads_output_spec(void) {
         {"udp:127.0.0.1:1", DSDCFG_OUTPUT_UNSET, ""},
     };
 
-    static dsd_opts opts;
-    static dsd_state state;
+    std::unique_ptr<dsd_opts> opts(new dsd_opts());
+    std::unique_ptr<dsd_state> state(new dsd_state());
     static dsdneoUserConfig snap;
     int rc = 0;
     for (const auto& c : cases) {
-        reset_opts_and_state(opts, state);
-        DSD_SNPRINTF(opts.audio_out_dev, sizeof opts.audio_out_dev, "%s", c.dev);
-        dsd_snapshot_opts_to_user_config(&opts, &state, &snap);
+        reset_opts_and_state(*opts, *state);
+        DSD_SNPRINTF(opts->audio_out_dev, sizeof opts->audio_out_dev, "%s", c.dev);
+        dsd_snapshot_opts_to_user_config(opts.get(), state.get(), &snap);
         if (!snap.has_output || snap.output_backend != c.backend || strcmp(snap.pulse_output, c.sink) != 0) {
             DSD_FPRINTF(stderr, "FAIL: snapshot of -o \"%s\": backend %d sink \"%s\", want %d \"%s\"\n", c.dev,
                         (int)snap.output_backend, snap.pulse_output, (int)c.backend, c.sink);
@@ -9541,6 +9613,7 @@ main(void) {
     rc |= test_snapshot_reads_output_spec();
     rc |= test_rtl_freq_too_long_is_refused();
     rc |= test_refused_device_name_fails_the_load();
+    rc |= test_device_name_control_byte_refused();
     rc |= test_rtl_volume_out_of_range_reads_as_default();
     rc |= test_receive_defaults_and_row_inheritance();
     rc |= test_receive_boundary_waits_for_resume();

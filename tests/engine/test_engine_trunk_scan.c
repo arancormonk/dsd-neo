@@ -18370,6 +18370,44 @@ test_tetra_dmo_target_skipped_off_a_tetra_rate(void) {
     return rc;
 }
 
+/* Issue #1037: a start none of whose targets can be visited names the first by its id only when that may be printed,
+   else by its list and row. Before, the refusal quoted the raw id (here a swallowed-key shape). A printable id keeps
+   its name (test_tetra_dmo_start_refused_when_nothing_can_be_visited()). */
+static int
+test_start_refusal_names_a_dash_id_by_its_row(void) {
+    char dir[DSD_TEST_PATH_MAX];
+    char path[DSD_TEST_PATH_MAX];
+    char err[DSD_TRUNK_SCAN_ERROR_MAX] = {0};
+    dsd_opts* opts = g_case_opts;
+    dsd_state* state = g_case_state;
+    if (make_temp_dir(dir, sizeof dir) != 0
+        || write_targets_file_with_header(dir, k_nfm_targets_header,
+                                          "-HSENTINEL,tetra-dmo-conventional,425000000,,250,250,,,,,,,\n", path,
+                                          sizeof path)
+               != 0) {
+        return 1;
+    }
+    reset_scan_opts_state(opts, state);
+    DSD_SNPRINTF(opts->trunk_scan_lists[0].path, sizeof opts->trunk_scan_lists[0].path, "%s", path);
+    opts->trunk_scan_list_count = 1;
+    g_scan_dsp_rate_hz = 48000;
+    trunk_scan_test_set_now(0.0);
+    const int init_rc = dsd_engine_trunk_scan_init(opts, state, err, sizeof err);
+    dsd_engine_trunk_scan_shutdown(opts, state);
+    g_scan_dsp_rate_hz = 0;
+    trunk_scan_test_clear_now();
+    cleanup_paths(dir, path, NULL);
+    if (init_rc == 0
+        || strstr(err, "--trunk-scan: no target can be visited on this input; target \"list 1 row 2\": TETRA needs a "
+                       "72 kHz DSP bandwidth")
+               == NULL
+        || strstr(err, "SENTINEL") != NULL) {
+        DSD_FPRINTF(stderr, "dash id start refusal: rc %d err '%s'\n", init_rc, err);
+        return 1;
+    }
+    return 0;
+}
+
 /* A start none of whose targets can be visited is refused, naming the first and why, with nothing tuned (issue #890
  * A3): TETRA DMO targets at 48 kHz, on a rigctl peer behind audio input, under --tetra-uplink and with the channel filter
  * forced off; and --trunk-scan-hold on a TETRA DMO target the scan cannot visit. A rate the radio has not published
@@ -26184,8 +26222,8 @@ test_hold_dash_id_never_logged(void) {
         "-HSENTINEL,dmr-trunk,451000000,,250,,\n"
         "b,dmr-conventional,452000000,,250,,\n",
     };
-    static dsd_opts opts;
-    static dsd_state state;
+    dsd_opts* opts = g_case_opts;
+    dsd_state* state = g_case_state;
     int test_rc = 0;
 
     /* Held and parked at once, then the same park refused (the warning names the target too). */
@@ -26194,42 +26232,42 @@ test_hold_dash_id_never_logged(void) {
         scan_list_files files;
         char err[256];
         g_counting_tune_to_cc_failures_remaining = refused ? 1 : 0;
-        const int rc = hold_scan_start_lists(&files, names, bodies, 1, 0, "-HSENTINEL", &opts, &state, err, sizeof err);
+        const int rc = hold_scan_start_lists(&files, names, bodies, 1, 0, "-HSENTINEL", opts, state, err, sizeof err);
         g_counting_tune_to_cc_failures_remaining = 0;
         test_rc |= expect_goto(what, rc == 0);
-        test_rc |= expect_goto_entry(&state, what, refused ? 1U : 0U, refused ? 0U : 1U, refused ? 0U : 1U);
+        test_rc |= expect_goto_entry(state, what, refused ? 1U : 0U, refused ? 0U : 1U, refused ? 0U : 1U);
         test_rc |= expect_hold_log(what, refused ? "WARNING: --trunk-scan-hold: the tune to target 'list 1 row "
                                                  : "NOTICE: Trunk scan starts held on target 'list 1 row ");
         if (strstr(g_hold_log, "SENTINEL") != NULL || strstr(err, "SENTINEL") != NULL) {
             DSD_FPRINTF(stderr, "%s: the id was printed\n%s\n%s\n", what, err, g_hold_log);
             test_rc = 1;
         }
-        (void)dsd_engine_scan_entry_take_failure(&state, NULL);
-        scan_lists_finish(&files, &opts, &state);
+        (void)dsd_engine_scan_entry_take_failure(state, NULL);
+        scan_lists_finish(&files, opts, state);
     }
 
     /* A printable id beside it keeps its name. */
     {
         scan_list_files files;
         char err[256];
-        const int rc = hold_scan_start_lists(&files, names, bodies, 1, 0, "b", &opts, &state, err, sizeof err);
+        const int rc = hold_scan_start_lists(&files, names, bodies, 1, 0, "b", opts, state, err, sizeof err);
         test_rc |= expect_goto("printable id, held", rc == 0);
         test_rc |= expect_hold_log("printable id, held", "NOTICE: Trunk scan starts held on target 'b' "
                                                          "(--trunk-scan-hold)\n");
-        scan_lists_finish(&files, &opts, &state);
+        scan_lists_finish(&files, opts, state);
     }
 
     /* An id no target has. */
     {
         scan_list_files files;
         char err[256];
-        const int rc = hold_scan_start(&files, 0, "-HSENTINEL", &opts, &state, err, sizeof err);
+        const int rc = hold_scan_start(&files, 0, "-HSENTINEL", opts, state, err, sizeof err);
         if (rc != -1 || strcmp(err, "--trunk-scan-hold: no target in the trunk-scan lists has that id") != 0
             || strstr(g_hold_log, "SENTINEL") != NULL) {
             DSD_FPRINTF(stderr, "unmatched dash id: rc=%d err=\"%s\"\n%s\n", rc, err, g_hold_log);
             test_rc = 1;
         }
-        scan_lists_finish(&files, &opts, &state);
+        scan_lists_finish(&files, opts, state);
     }
     return test_rc;
 }
@@ -26244,19 +26282,19 @@ test_target_dash_id_in_start_warnings_and_load_errors(void) {
         "-HSENTINEL,p25-trunk,851000000,,250,,,--squelch-db -60\n"
         "b,dmr-conventional,461000000,,250,,,--squelch-db 0\n",
     };
-    static dsd_opts opts;
-    static dsd_state state;
+    dsd_opts* opts = g_case_opts;
+    dsd_state* state = g_case_state;
     int test_rc = 0;
     scan_list_files files;
     if (scan_list_files_write(&files, k_squelch_targets_header, one, warn_bodies, 1) != 0) {
         scan_list_files_remove(&files);
         return 1;
     }
-    reset_scan_opts_state(&opts, &state);
-    scan_list_files_to_opts(&files, NULL, &opts);
-    opts.audio_in_type = AUDIO_IN_UDP;
-    opts.use_rigctl = 1;
-    state.rtl_ctx = NULL;
+    reset_scan_opts_state(opts, state);
+    scan_list_files_to_opts(&files, NULL, opts);
+    opts->audio_in_type = AUDIO_IN_UDP;
+    opts->use_rigctl = 1;
+    state->rtl_ctx = NULL;
     static char log[8192];
     char err[2048] = {0};
     dsd_test_capture_stderr cap;
@@ -26265,8 +26303,8 @@ test_target_dash_id_in_start_warnings_and_load_errors(void) {
         return 1;
     }
     trunk_scan_test_set_now(0.0);
-    const int rc = dsd_engine_trunk_scan_init(&opts, &state, err, sizeof err);
-    dsd_engine_trunk_scan_shutdown(&opts, &state);
+    const int rc = dsd_engine_trunk_scan_init(opts, state, err, sizeof err);
+    dsd_engine_trunk_scan_shutdown(opts, state);
     (void)dsd_test_capture_stderr_end(&cap);
     trunk_scan_test_clear_now();
     (void)dsd_test_capture_stderr_read(&cap, log, sizeof log);
@@ -26286,16 +26324,16 @@ test_target_dash_id_in_start_warnings_and_load_errors(void) {
         scan_list_files_remove(&files);
         return 1;
     }
-    reset_scan_opts_state(&opts, &state);
-    scan_list_files_to_opts(&files, NULL, &opts);
+    reset_scan_opts_state(opts, state);
+    scan_list_files_to_opts(&files, NULL, opts);
     err[0] = '\0';
-    if (dsd_engine_trunk_scan_init(&opts, &state, err, sizeof err) == 0
+    if (dsd_engine_trunk_scan_init(opts, state, err, sizeof err) == 0
         || strstr(err, "row 2: target id 'row 2' is also ") == NULL || strstr(err, "with another frequency_hz") == NULL
         || strstr(err, "SENTINEL") != NULL) {
         DSD_FPRINTF(stderr, "dash id in two lists: \"%s\"\n", err);
         test_rc = 1;
     }
-    dsd_engine_trunk_scan_shutdown(&opts, &state);
+    dsd_engine_trunk_scan_shutdown(opts, state);
     scan_list_files_remove(&files);
     return test_rc;
 }
@@ -31213,6 +31251,36 @@ test_scan_quiet_trunk_native_airspy_users_case(void) {
     return rc;
 }
 
+/* Issue #1037: the silent channel skip's WARN line names an unlabeled target by its id only when that may be printed,
+   else by its row: an NFM target "-HSENTINEL" with no width logs its no-width line as "row 3". Before, it printed the
+   raw id. */
+static int
+test_scan_quiet_trunk_warn_names_a_dash_id_by_its_row(void) {
+    char dir[DSD_TEST_PATH_MAX];
+    char path[DSD_TEST_PATH_MAX];
+    dsd_opts* opts = g_case_opts;
+    dsd_state* const state_p = qt_shared_state();
+    static const char k_targets[] = "n15,nfm-conventional,452000000,,2000,1000,,--nfm-bandwidth-hz 15000\n"
+                                    "-HSENTINEL,nfm-conventional,453000000,,2000,1000,,\n";
+    if (qt_warn_rig_start(opts, state_p, dir, sizeof dir, path, sizeof path, k_targets) != 0) {
+        return 1;
+    }
+    qt_warns_watch();
+    qt_next_target(opts, state_p, k_qt_hz_b, 384000);
+    for (int pass = 0; pass < 3; pass++) {
+        qt_decode_at(20U + 10U * (uint64_t)pass);
+        qt_pass(opts, state_p);
+        dsd_engine_trunk_scan_tick(opts, state_p);
+    }
+    int rc = qt_expect_quiet(state_p, "dash id, no NFM width", DSD_SCAN_QUIET_STATUS_NO_CHECK,
+                             DSD_SCAN_QUIET_REASON_NO_WIDTH);
+    rc |= qt_expect_warn("dash id, no NFM width: named by its row", 1, DSD_SCAN_QUIET_REASON_NO_WIDTH, 0, 0U, "row 3",
+                         k_qt_hz_b, DSD_ANALOG_DEMOD_FM, 0U);
+    rc |= qt_expect("dash id, no NFM width: no id printed", strstr(g_qt_warn, "SENTINEL") == NULL);
+    quiet_rig_finish(opts, state_p, dir, path);
+    return rc;
+}
+
 /* The reporter's case on an RTL capture: an NFM 15 kHz target is measured (Quiet check while it runs, the plain
    phrase once it reads busy); an NFM target with no width set gets no check: No check: width, and one WARN line naming
    it however many ticks follow. An RTL-SDR with offset tuning on (a capture with no Fs/4 rotation): No check: tuner,
@@ -31887,6 +31955,7 @@ test_scan_quiet_all(void) {
     rc |= run_with_default_tune_hook(test_scan_quiet_tick_setting_off_keeps_timing);
     rc |= run_with_default_tune_hook(test_scan_quiet_y_ready_declines_at_its_own_sites);
     rc |= run_with_default_tune_hook(test_scan_quiet_trunk_says_why_a_visit_is_not_checked);
+    rc |= run_with_default_tune_hook(test_scan_quiet_trunk_warn_names_a_dash_id_by_its_row);
     rc |= run_with_default_tune_hook(test_scan_quiet_trunk_tetra_dmo_says_no_check);
     rc |= test_scan_quiet_receiver_lines_name_the_native_airspy();
     rc |= run_with_default_tune_hook(test_scan_quiet_trunk_native_airspy_users_case);
@@ -32225,6 +32294,7 @@ main(void) {
     /* Issue #890: TETRA DMO targets. */
     rc |= run_with_default_tune_hook(test_tetra_dmo_target_skipped_off_a_tetra_rate);
     rc |= run_with_default_tune_hook(test_tetra_dmo_start_refused_when_nothing_can_be_visited);
+    rc |= run_with_default_tune_hook(test_start_refusal_names_a_dash_id_by_its_row);
     rc |= run_with_default_tune_hook(test_tetra_dmo_target_on_air_judged_again);
     rc |= run_with_default_tune_hook(test_tetra_dmo_failed_departure_keeps_its_cause);
     rc |= run_with_default_tune_hook(test_tetra_dmo_entry_reads_the_on_air_verdict);
