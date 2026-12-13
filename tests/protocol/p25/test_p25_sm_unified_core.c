@@ -4026,7 +4026,7 @@ test_mac_active_named_talker_is_rechecked(void) {
             DSD_FPRINTF(stderr, "FAIL: The kept call with a blocked radio was not muted (facch %d)\n", facch);
             return 1;
         }
-        if (ctx->slots[0].last_grant_m != grant_m || ctx->slots[0].grant_seq != grant_seq
+        if (fabs(ctx->slots[0].last_grant_m - grant_m) > 1e-9 || ctx->slots[0].grant_seq != grant_seq
             || g_state.p25_crypto_state[0] != crypto_before) {
             DSD_FPRINTF(stderr, "FAIL: The source recheck renewed the grant timing or the crypto (facch %d)\n", facch);
             return 1;

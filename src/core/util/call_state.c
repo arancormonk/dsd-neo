@@ -390,10 +390,8 @@ static int
 call_state_source_absent_meets_talker(const dsd_call_snapshot* current, const dsd_call_observation* observation) {
     const int current_absent = current->source_absent != 0U && current->ota_source_id == 0U;
     const int observed_absent = observation->source_absent != 0U && observation->ota_source_id == 0U;
-    const int current_talker =
-        current->ota_source_id != 0U || (current->source_zero_checked != 0U && current->ota_source_id == 0U);
-    const int observed_talker = observation->ota_source_id != 0U
-                                || (observation->source_zero_checked != 0U && observation->ota_source_id == 0U);
+    const int current_talker = current->ota_source_id != 0U || current->source_zero_checked != 0U;
+    const int observed_talker = observation->ota_source_id != 0U || observation->source_zero_checked != 0U;
     return (current_absent && observed_talker) || (observed_absent && current_talker);
 }
 
@@ -743,6 +741,23 @@ call_state_retain_rx_id(dsd_call_snapshot* snapshot, const dsd_received_identity
     }
 }
 
+/* The marks a source of 0 can carry: a checked literal 0 (issue #1036) and no source field by design (issue #1041). */
+static void
+call_state_apply_source_marks(dsd_call_snapshot* snapshot, const dsd_call_observation* observation) {
+    if (observation->ota_source_id != 0U || snapshot->ota_source_id != 0U) {
+        return;
+    }
+    // Only on a call with no source: one with a nonzero source would have begun a new epoch for it
+    // (call_state_checked_zero_meets_radio()).
+    if (observation->source_zero_checked != 0U) {
+        snapshot->source_zero_checked = 1U;
+    }
+    // Likewise only on a call with no checked 0 (call_state_source_absent_meets_talker()).
+    if (observation->source_absent != 0U && snapshot->source_zero_checked == 0U) {
+        snapshot->source_absent = 1U;
+    }
+}
+
 static void
 call_state_apply_observation(dsd_call_snapshot* snapshot, const dsd_call_observation* observation) {
     if (observation->protocol != DSD_SYNC_NONE) {
@@ -779,16 +794,7 @@ call_state_apply_observation(dsd_call_snapshot* snapshot, const dsd_call_observa
     if (observation->identity_unread != 0U) {
         snapshot->identity_unread = 1U;
     }
-    // Only on a call with no source: one with a nonzero source would have begun a new epoch for it
-    // (call_state_checked_zero_meets_radio()).
-    if (observation->source_zero_checked != 0U && observation->ota_source_id == 0U && snapshot->ota_source_id == 0U) {
-        snapshot->source_zero_checked = 1U;
-    }
-    // Likewise only on a call with no source and no checked 0 (call_state_source_absent_meets_talker()).
-    if (observation->source_absent != 0U && observation->ota_source_id == 0U && snapshot->ota_source_id == 0U
-        && snapshot->source_zero_checked == 0U) {
-        snapshot->source_absent = 1U;
-    }
+    call_state_apply_source_marks(snapshot, observation);
 }
 
 /* Voice-error windows belong to a call, including late-entry epochs opened by

@@ -22,6 +22,7 @@
 #include "dsd-neo/core/enc_lockout.h"
 #include "dsd-neo/core/opts_fwd.h"
 #include "dsd-neo/core/safe_api.h"
+#include "dsd-neo/core/source_alias.h"
 #include "dsd-neo/core/state_fwd.h"
 #include "dsd-neo/protocol/p25/p25_cc_candidates.h"
 
