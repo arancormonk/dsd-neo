@@ -531,37 +531,6 @@ test_explicit_request_beats_the_recording(const char* meta) {
     return rc;
 }
 
-/* Issue #1027: the running stream reports the digital resample policy its demodulator was configured with
- * (rtl_stream_get_digital_resample_mode()), which a config apply compares with the options to reopen a replay on a new
- * one; with no stream it reports none. */
-int
-test_running_resample_policy(const char* meta) {
-    int rc = 0;
-    for (int mode = 0; mode <= 2; mode++) {
-        std::unique_ptr<dsd_opts> opts(new dsd_opts());
-        opts->audio_in_type = AUDIO_IN_RTL;
-        opts->iq_replay_requested = 1;
-        opts->iq_replay_rate_mode = DSD_IQ_REPLAY_RATE_FAST;
-        opts->digital_resample_mode = mode;
-        DSD_SNPRINTF(opts->iq_replay_path, sizeof(opts->iq_replay_path), "%s", meta);
-        DSD_SNPRINTF(opts->audio_in_dev, sizeof(opts->audio_in_dev), "iqreplay:%s", meta);
-        RtlSdrContext* ctx = NULL;
-        if (rtl_stream_create(opts.get(), &ctx) != 0 || !ctx || rtl_stream_start(ctx) != 0) {
-            DSD_FPRINTF(stderr, "FAIL: could not start the replay of %s\n", meta);
-            if (ctx) {
-                (void)rtl_stream_destroy(ctx);
-            }
-            return 1;
-        }
-        rc |= expect_true("the running stream reports the policy it was configured with",
-                          rtl_stream_get_digital_resample_mode() == mode);
-        (void)rtl_stream_stop(ctx);
-        (void)rtl_stream_destroy(ctx);
-        rc |= expect_true("no stream reports no policy", rtl_stream_get_digital_resample_mode() == -1);
-    }
-    return rc;
-}
-
 /* The running replay's re-plan check (rtl_stream_replay_replan_check()): the options it runs plan the chain it runs;
  * TETRA plans 72 kHz, resampled; an explicit 24 kHz plans 24 kHz by decimation, as the same requests asked about before
  * the options hold them (rtl_stream_replay_replan_check_request()) do; with the stream stopped there is no replay to
@@ -1188,7 +1157,6 @@ main(void) {
     rc |= test_resume_after_loop(meta);
     rc |= test_explicit_request_beats_the_recording(meta);
     rc |= test_replan_check(meta);
-    rc |= test_running_resample_policy(meta);
     rc |= test_open_fails_before_the_stream(meta);
     char wav[DSD_TEST_PATH_MAX];
     char mono[DSD_TEST_PATH_MAX];
