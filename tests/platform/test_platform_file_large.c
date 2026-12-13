@@ -6,7 +6,8 @@
 /*
  * File sizes and offsets past 2 GiB and 4 GiB (issue #701): dsd_stat_path()/dsd_fstat() report the whole size, and
  * dsd_fseek64()/dsd_ftell64() reach and report offsets that a long (32 bits on Windows) cannot hold. The files are
- * sparse; where the filesystem cannot make one, the case is skipped.
+ * sparse; where the filesystem cannot make one, the case is skipped. Any other failure to make one fails, above all a
+ * build whose off_t cannot hold the size (POSIX without 64-bit file offsets): that is the defect these cases look for.
  */
 
 #include <dsd-neo/platform/file_compat.h>
@@ -74,12 +75,24 @@ check_large_file(const char* tag, int64_t size, int* ran) {
         DSD_FPRINTF(stderr, "FAIL: %s: mkstemp: %s\n", tag, strerror(errno));
         return 1;
     }
-    if (dsd_test_grow_sparse(fd, size) != 0) {
-        DSD_FPRINTF(stderr, "SKIP: %s: cannot make a sparse file of %" PRId64 " bytes here: %s\n", tag, size,
-                    strerror(errno));
+    const int grown = dsd_test_grow_sparse(fd, size);
+    if (grown != 0) {
+        const int grow_errno = errno;
         (void)dsd_close(fd);
         (void)remove(path);
-        return 0;
+        if (grown == DSD_TEST_SPARSE_SKIP) {
+            DSD_FPRINTF(stderr, "SKIP: %s: cannot make a sparse file of %" PRId64 " bytes here: %s\n", tag, size,
+                        strerror(grow_errno));
+            return 0;
+        }
+        if (grow_errno == EOVERFLOW) {
+            DSD_FPRINTF(stderr, "FAIL: %s: this build cannot address %" PRId64 " bytes (no 64-bit file offsets): %s\n",
+                        tag, size, strerror(grow_errno));
+        } else {
+            DSD_FPRINTF(stderr, "FAIL: %s: growing a sparse file of %" PRId64 " bytes: %s\n", tag, size,
+                        strerror(grow_errno));
+        }
+        return 1;
     }
     *ran = 1;
 
@@ -104,9 +117,13 @@ check_large_file(const char* tag, int64_t size, int* ran) {
     rc |= expect_true(tag, "close after writes", fclose(fp) == 0);
 
     dsd_stat_t st;
-    rc |= expect_true(tag, "stat path", dsd_stat_path(path, &st) == 0);
-    rc |= expect_i64(tag, "dsd_stat_path size", (int64_t)st.st_size, size);
-    rc |= expect_true(tag, "stat is regular", dsd_stat_is_regular(&st));
+    if (dsd_stat_path(path, &st) != 0) {
+        DSD_FPRINTF(stderr, "FAIL: %s: stat path: %s\n", tag, strerror(errno));
+        rc = 1;
+    } else {
+        rc |= expect_i64(tag, "dsd_stat_path size", (int64_t)st.st_size, size);
+        rc |= expect_true(tag, "stat is regular", dsd_stat_is_regular(&st));
+    }
 
     fp = dsd_fopen_existing_regular_file(path, "rb");
     if (!fp) {
@@ -115,8 +132,12 @@ check_large_file(const char* tag, int64_t size, int* ran) {
         return 1;
     }
     dsd_stat_t fst;
-    rc |= expect_true(tag, "fstat", dsd_fstat(dsd_fileno(fp), &fst) == 0);
-    rc |= expect_i64(tag, "dsd_fstat size", (int64_t)fst.st_size, size);
+    if (dsd_fstat(dsd_fileno(fp), &fst) != 0) {
+        DSD_FPRINTF(stderr, "FAIL: %s: fstat: %s\n", tag, strerror(errno));
+        rc = 1;
+    } else {
+        rc |= expect_i64(tag, "dsd_fstat size", (int64_t)fst.st_size, size);
+    }
 
     rc |= expect_true(tag, "head reads back", read_matches_at(fp, 0, "HEAD"));
     rc |= expect_true(tag, "2 GiB marker reads back", read_matches_at(fp, past_2g, "MARK2"));
