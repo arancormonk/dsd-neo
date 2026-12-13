@@ -1075,6 +1075,246 @@ test_reset_forgets_the_published_status(void) {
     destroy_state(state);
 }
 
+/* Expiry of the cached record (issue #1036 B3): a stalled input publishes nothing, so the record's lines must go when
+   the view would let them go, applied when the record is read. Every time below is an exact binary fraction of a second
+   on the TEST decode clock (2^-9 s = 1,953,125 ns), so each boundary is tested exactly. */
+#define EXPIRY_T0_S   1000.0
+#define EXPIRY_TICK_S (1.0 / 512.0)
+#define EXPIRY_VC_HZ  851012500L
+#define EXPIRY_CC_HZ  851006250L
+
+static void
+expiry_clock_at(double seconds) {
+    dsd_decode_clock_test_set_ns((uint64_t)(seconds * 1e9));
+}
+
+static void
+expiry_begin(void) {
+    dsd_app_notification_reset();
+    dsd_decode_clock_use_test((uint64_t)(EXPIRY_T0_S * 1e9));
+}
+
+static void
+expiry_end(dsd_state* state, dsd_opts* opts) {
+    dsd_decode_clock_use_system();
+    dsd_app_notification_reset();
+    destroy_state(state);
+    free(opts);
+}
+
+static dsd_opts*
+expiry_opts(int trunking, int tuned) {
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(dsd_opts));
+    assert(opts != NULL);
+    opts->trunk_enable = trunking;
+    opts->trunk_is_tuned = tuned;
+    return opts;
+}
+
+/* A named DMR group call on @p slot from @p start_s, ended on its terminator at @p end_s (0: left active). */
+static void
+expiry_named_call(dsd_state* state, uint8_t slot, uint64_t target, double start_s, double end_s) {
+    dsd_call_observation observation = dsd_call_observation_data(DSD_SYNC_DMR_BS_VOICE_POS, slot, 7001U, target);
+    observation.kind = DSD_CALL_KIND_GROUP_VOICE;
+    observation.observed_m = start_s;
+    assert(dsd_call_state_observe(state, &observation, DSD_CALL_BOUNDARY_BEGIN) > 0);
+    if (end_s > 0.0) {
+        assert(dsd_call_state_end_ex(state, slot, end_s, DSD_CALL_END_TERMINATOR) > 0);
+    }
+}
+
+/* The record's slot state and lead as the encoder writes them. */
+static void
+expect_encoded(int slot, const char* state, const char* lead) {
+    char record[DSD_APP_NOTIFICATION_RECORD_SIZE];
+    assert(dsd_app_notification_encode(record, sizeof(record)) > 0);
+    assert(record_field_is(record, NOTIFICATION_FIELD_LEAD_SLOT, lead));
+    assert(record_field_is(record, NOTIFICATION_HEADER_FIELDS + slot * NOTIFICATION_SLOT_FIELDS, state));
+}
+
+/* A sole ended call is shown up to the end of its hold and gone at it, read with no publish in between, by get() and by
+   the encoder alike. */
+static void
+test_ended_line_expires_without_a_publish(void) {
+    expiry_begin();
+    dsd_state* state = make_state();
+    expiry_named_call(state, 0U, 4101U, EXPIRY_T0_S, EXPIRY_T0_S + 0.5);
+    expiry_clock_at(EXPIRY_T0_S + 1.0);
+    dsd_app_notification_publish_state(state);
+
+    const double deadline = EXPIRY_T0_S + 0.5 + DSD_APP_CALL_LINE_ENDED_HOLD_S;
+    dsd_app_notification_status status;
+    expiry_clock_at(deadline - EXPIRY_TICK_S);
+    assert(dsd_app_notification_get(&status) == 1);
+    assert(status.slots[0].state == DSD_APP_CALL_LINE_ENDED && status.lead_slot == 0);
+    expect_encoded(0, "3", "0");
+
+    expiry_clock_at(deadline);
+    assert(dsd_app_notification_get(&status) == 1);
+    assert(status.slots[0].state == DSD_APP_CALL_LINE_IDLE && status.lead_slot == -1);
+    assert(status.slots[0].tg_text[0] == '\0' && status.slots[0].tg_id == 0U);
+    expect_encoded(0, "1", "-1");
+    expiry_end(state, NULL);
+}
+
+/* Two ended calls: the lowest leads, then the other once the first goes, its duration still frozen at its end, then
+   neither. */
+static void
+test_staggered_ended_lines_expire_in_turn(void) {
+    expiry_begin();
+    dsd_state* state = make_state();
+    expiry_named_call(state, 0U, 4101U, EXPIRY_T0_S, EXPIRY_T0_S + 0.5);
+    expiry_named_call(state, 1U, 4102U, EXPIRY_T0_S + 0.25, EXPIRY_T0_S + 1.0);
+    expiry_clock_at(EXPIRY_T0_S + 1.0);
+    dsd_app_notification_publish_state(state);
+
+    dsd_app_notification_status status;
+    assert(dsd_app_notification_get(&status) == 1);
+    assert(status.lead_slot == 0);
+    expiry_clock_at(EXPIRY_T0_S + 0.5 + DSD_APP_CALL_LINE_ENDED_HOLD_S);
+    assert(dsd_app_notification_get(&status) == 1);
+    assert(status.slots[0].state == DSD_APP_CALL_LINE_IDLE);
+    assert(status.slots[1].state == DSD_APP_CALL_LINE_ENDED && status.lead_slot == 1);
+    assert(status.slots[1].elapsed_ms == 750U);
+    expiry_clock_at(EXPIRY_T0_S + 1.0 + DSD_APP_CALL_LINE_ENDED_HOLD_S);
+    assert(dsd_app_notification_get(&status) == 1);
+    assert(status.slots[1].state == DSD_APP_CALL_LINE_IDLE && status.lead_slot == -1);
+    expiry_end(state, NULL);
+}
+
+/* A followed voice channel holds no expired line: during a stall, a trunked and tuned receiver's ended lead goes at
+   the end of its hold like any other (the decided limit: Android then reads the control channel though the receiver
+   is still on the voice channel), with no publish and whatever the options say. */
+static void
+test_followed_channel_holds_no_expired_lead(void) {
+    expiry_begin();
+    dsd_state* state = make_state();
+    dsd_opts* opts = expiry_opts(1, 1);
+    state->trunk_vc_freq[0] = EXPIRY_VC_HZ;
+    state->trunk_cc_freq = EXPIRY_CC_HZ;
+    dsd_app_notification_publish_opts(opts);
+    expiry_named_call(state, 0U, 4101U, EXPIRY_T0_S, EXPIRY_T0_S + 0.5);
+    dsd_app_notification_publish_state(state);
+    dsd_app_notification_status status;
+    expiry_clock_at(EXPIRY_T0_S + 0.5 + DSD_APP_CALL_LINE_ENDED_HOLD_S);
+    assert(dsd_app_notification_get(&status) == 1);
+    assert(status.slots[0].state == DSD_APP_CALL_LINE_IDLE && status.lead_slot == -1);
+    assert(status.trunking == 1U && status.trunk_tuned == 1U && status.vc_freq_hz == EXPIRY_VC_HZ);
+    expiry_end(state, opts);
+}
+
+/* get_at() as the first reader, at a time past a pending deadline: it applies the deadline at the time it is given (the
+   clock itself still before it), the revision advances once, and a read at an earlier time restores nothing. */
+static void
+test_get_at_applies_its_own_time(void) {
+    expiry_begin();
+    dsd_state* state = make_state();
+    expiry_named_call(state, 0U, 4101U, EXPIRY_T0_S, EXPIRY_T0_S + 0.5);
+    dsd_app_notification_publish_state(state);
+    const double deadline = EXPIRY_T0_S + 0.5 + DSD_APP_CALL_LINE_ENDED_HOLD_S;
+    dsd_app_notification_status status;
+    assert(dsd_app_notification_get_at(&status, deadline - EXPIRY_TICK_S) == 1);
+    assert(status.slots[0].state == DSD_APP_CALL_LINE_ENDED);
+    const uint64_t before = status.revision;
+    assert(dsd_app_notification_get_at(&status, deadline) == 1);
+    assert(status.slots[0].state == DSD_APP_CALL_LINE_IDLE && status.lead_slot == -1);
+    assert(status.revision == before + 1U);
+    assert(dsd_app_notification_get(&status) == 1); /* the clock is still at the publish */
+    assert(status.slots[0].state == DSD_APP_CALL_LINE_IDLE && status.revision == before + 1U);
+    expiry_end(state, NULL);
+}
+
+/* The encoder, the one reader Android polls, applies an ended line's deadline itself as the first read past it, and
+   later reads keep the expired record. */
+static void
+test_encode_first_past_an_ended_deadline(void) {
+    expiry_begin();
+    dsd_state* state = make_state();
+    expiry_named_call(state, 0U, 4101U, EXPIRY_T0_S, EXPIRY_T0_S + 0.5);
+    dsd_app_notification_publish_state(state);
+    expiry_clock_at(EXPIRY_T0_S + 0.5 + DSD_APP_CALL_LINE_ENDED_HOLD_S);
+    expect_encoded(0, "1", "-1");
+    dsd_app_notification_status status;
+    assert(dsd_app_notification_get(&status) == 1);
+    assert(status.slots[0].state == DSD_APP_CALL_LINE_IDLE && status.lead_slot == -1);
+    expiry_end(state, NULL);
+}
+
+/* A reset forgets a pending deadline: after it, an options-only publish reads as before, and nothing expires when the
+   old deadline passes (no slot line, no revision step). */
+static void
+test_reset_drops_a_pending_deadline(void) {
+    expiry_begin();
+    dsd_state* state = make_state();
+    expiry_named_call(state, 0U, 4101U, EXPIRY_T0_S, EXPIRY_T0_S + 0.5);
+    dsd_app_notification_publish_state(state);
+    dsd_app_notification_reset();
+    dsd_opts* opts = expiry_opts(0, 0);
+    dsd_app_notification_publish_opts(opts);
+    dsd_app_notification_status before;
+    assert(dsd_app_notification_get(&before) == 1);
+    expiry_clock_at(EXPIRY_T0_S + 0.5 + DSD_APP_CALL_LINE_ENDED_HOLD_S + 1.0);
+    dsd_app_notification_status after;
+    assert(dsd_app_notification_get(&after) == 1);
+    assert(after.revision == before.revision && after.lead_slot == -1);
+    assert(after.slots[0].state == DSD_APP_CALL_LINE_NONE && after.slots[1].state == DSD_APP_CALL_LINE_NONE);
+    expiry_end(state, opts);
+}
+
+/* A publish replaces the deadlines with its own: an ended slot that a new call took over expires no more. A reset
+   forgets them, an options-only publish then reads as before, and an expiry is applied once: later reads see the same
+   record, and a read at an earlier time restores nothing. A named call republished after its hold reads as on main. */
+static void
+test_expiry_lifecycle(void) {
+    expiry_begin();
+    dsd_state* state = make_state();
+    expiry_named_call(state, 0U, 4101U, EXPIRY_T0_S, EXPIRY_T0_S + 0.5);
+    dsd_app_notification_publish_state(state);
+    expiry_named_call(state, 0U, 4102U, EXPIRY_T0_S + 1.0, 0.0);
+    expiry_clock_at(EXPIRY_T0_S + 1.0);
+    dsd_app_notification_publish_state(state);
+    dsd_app_notification_status status;
+    expiry_clock_at(EXPIRY_T0_S + 10.0);
+    assert(dsd_app_notification_get(&status) == 1);
+    assert(status.slots[0].state == DSD_APP_CALL_LINE_ACTIVE && status.slots[0].tg_id == 4102U);
+
+    /* Reset, then options alone: readable, nothing to expire. */
+    dsd_app_notification_reset();
+    dsd_opts* opts = expiry_opts(0, 0);
+    dsd_app_notification_publish_opts(opts);
+    assert(dsd_app_notification_get(&status) == 1);
+    assert(status.lead_slot == -1 && status.slots[0].state == DSD_APP_CALL_LINE_NONE);
+
+    /* One expiry, applied once. */
+    assert(dsd_call_state_end_ex(state, 0U, EXPIRY_T0_S + 10.0, DSD_CALL_END_TERMINATOR) > 0);
+    dsd_app_notification_publish_state(state);
+    assert(dsd_app_notification_get(&status) == 1);
+    const uint64_t before = status.revision;
+    expiry_clock_at(EXPIRY_T0_S + 10.0 + DSD_APP_CALL_LINE_ENDED_HOLD_S);
+    dsd_app_notification_status first;
+    dsd_app_notification_status again;
+    assert(dsd_app_notification_get(&first) == 1);
+    assert(dsd_app_notification_get(&again) == 1);
+    assert(first.revision == before + 1U);
+    assert(again.revision == first.revision);
+    for (int slot = 0; slot < DSD_CALL_STATE_SLOT_COUNT; slot++) {
+        assert(again.slots[slot].state == first.slots[slot].state
+               && again.slots[slot].tg_id == first.slots[slot].tg_id);
+        assert(again.slots[slot].elapsed_ms == first.slots[slot].elapsed_ms);
+        assert(strcmp(again.slots[slot].name, first.slots[slot].name) == 0);
+    }
+    assert(first.lead_slot == -1 && again.lead_slot == -1);
+    assert(dsd_app_notification_get_at(&again, EXPIRY_T0_S + 10.0) == 1);
+    assert(again.slots[0].state == DSD_APP_CALL_LINE_IDLE && again.lead_slot == -1 && again.revision == first.revision);
+
+    /* Republished after its hold, the ended call reads idle (the view's rule, as on main). */
+    expiry_clock_at(EXPIRY_T0_S + 20.0);
+    dsd_app_notification_publish_state(state);
+    assert(dsd_app_notification_get(&status) == 1);
+    assert(status.slots[0].state == DSD_APP_CALL_LINE_IDLE && status.lead_slot == -1);
+    expiry_end(state, opts);
+}
+
 /* Both publishers early-return until a reader has asked once (g_wanted, notification_status.c).
    Every publish below therefore depends on a get() having happened first -- which today is
    incidental, because test_get_before_any_publish_reports_nothing() happens to run first.
@@ -1120,6 +1360,13 @@ main(void) {
     test_encode_carries_private_and_unidentified_calls();
     test_encode_writes_the_audible_stamp_unsigned();
     test_concurrent_publish_and_get_never_tears();
+    test_ended_line_expires_without_a_publish();
+    test_staggered_ended_lines_expire_in_turn();
+    test_followed_channel_holds_no_expired_lead();
+    test_expiry_lifecycle();
+    test_encode_first_past_an_ended_deadline();
+    test_get_at_applies_its_own_time();
+    test_reset_drops_a_pending_deadline();
     test_reset_forgets_the_published_status();
     printf("APP_CONTROL_NOTIFICATION_STATUS ok\n");
     return 0;

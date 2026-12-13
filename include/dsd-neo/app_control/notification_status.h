@@ -112,6 +112,22 @@ void dsd_app_notification_publish_opts(const dsd_opts* opts);
 int dsd_app_notification_get(dsd_app_notification_status* out);
 
 /**
+ * @brief dsd_app_notification_get() at decode-clock time @p now_m: the one get() reads with dsd_decode_now_mono_s().
+ *
+ * A record is published only when the decoder runs, so a stalled input would leave a line in it that the slot view
+ * would no longer show. Before copying, each cached line past its deadline at @p now_m reads idle, as a publish at
+ * @p now_m would have it: an ended call after its DSD_APP_CALL_LINE_ENDED_HOLD_S hold, whatever the receiver follows.
+ * Decided limit: during an input stall on a followed voice channel, once the last call goes a reader taking its
+ * frequency line from the lead reads the control channel though the receiver is still on the voice channel. The next
+ * publish applies the view's rules. When a line goes, the lead is chosen again, the remaining active lines' elapsed time runs to @p now_m and the revision advances once. The
+ * record keeps the change, so every later reader sees the same record, and an earlier @p now_m restores nothing.
+ *
+ * A caller that derives other records from the live state in the same update (the API feed) passes the same @p now_m,
+ * so the records agree at one instant.
+ */
+int dsd_app_notification_get_at(dsd_app_notification_status* out, double now_m);
+
+/**
  * @brief Forget everything published, so the next get() reports nothing again.
  *
  * The published record is a module static and outlives the session that filled it. The

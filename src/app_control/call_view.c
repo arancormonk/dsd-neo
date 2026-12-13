@@ -18,6 +18,7 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include "call_view_internal.h"
 #include "dmr_t3_view_internal.h"
 
 /* The one field whose width is copied rather than shared: dsd_app_slot_call::name is
@@ -276,7 +277,9 @@ dsd_app_call_line_state(int lookup, const dsd_call_snapshot* call, double now_m,
     if (call->phase != DSD_CALL_PHASE_ENDED) {
         return DSD_APP_CALL_LINE_IDLE;
     }
-    return ((now_m - call->ended_m) < hold_s) ? DSD_APP_CALL_LINE_ENDED : DSD_APP_CALL_LINE_IDLE;
+    /* Against the hold's end itself, the one sum the notification cache's deadline is (app_slot_call_view_expiry()), so
+       the live line and the cached one can never round apart at the boundary. */
+    return (now_m < call->ended_m + hold_s) ? DSD_APP_CALL_LINE_ENDED : DSD_APP_CALL_LINE_IDLE;
 }
 
 static uint32_t
@@ -333,8 +336,37 @@ dsd_app_call_lockout_target(const dsd_call_snapshot* call, int* why) {
     return call_action_target(call, why);
 }
 
+uint32_t
+app_slot_call_elapsed_ms(double started_m, double ref_m) {
+    const double elapsed = ref_m - started_m;
+    const double elapsed_ms = (elapsed > 0.0) ? (elapsed * 1000.0) : 0.0;
+    /* Saturating rather than a bare cast: converting a double whose value does not fit
+       the destination is undefined behavior, not a wrap (C11 6.3.1.4), and UBSan's
+       float-cast-overflow traps it. An ACTIVE epoch is held open by sync alone -- nothing
+       ages one out -- so 49.7 days is reachable in principle on a long-lived session. */
+    return (elapsed_ms >= (double)UINT32_MAX) ? UINT32_MAX : (uint32_t)elapsed_ms;
+}
+
+int
+app_slot_call_expired(const dsd_app_slot_call_expiry* expiry, double now_m) {
+    if (expiry == NULL || expiry->deadline_m <= 0.0) {
+        return 0;
+    }
+    return expiry->inclusive ? now_m >= expiry->deadline_m : now_m > expiry->deadline_m;
+}
+
 void
 dsd_app_slot_call_view(const dsd_state* state, uint8_t slot, double now_m, dsd_app_slot_call* out) {
+    app_slot_call_view_expiry(state, slot, now_m, out, NULL);
+}
+
+void
+app_slot_call_view_expiry(const dsd_state* state, uint8_t slot, double now_m, dsd_app_slot_call* out,
+                          dsd_app_slot_call_expiry* expiry) {
+    if (expiry != NULL) {
+        expiry->deadline_m = 0.0;
+        expiry->inclusive = 0U;
+    }
     if (out == NULL) {
         return;
     }
@@ -403,14 +435,14 @@ dsd_app_slot_call_view(const dsd_state* state, uint8_t slot, double now_m, dsd_a
     }
 
     out->started_m = call.started_m;
-    const double ref_m = (line == DSD_APP_CALL_LINE_ENDED) ? call.ended_m : now_m;
-    const double elapsed = ref_m - call.started_m;
-    const double elapsed_ms = (elapsed > 0.0) ? (elapsed * 1000.0) : 0.0;
-    /* Saturating rather than a bare cast: converting a double whose value does not fit
-       the destination is undefined behavior, not a wrap (C11 6.3.1.4), and UBSan's
-       float-cast-overflow traps it. An ACTIVE epoch is held open by sync alone -- nothing
-       ages one out -- so 49.7 days is reachable in principle on a long-lived session. */
-    out->elapsed_ms = (elapsed_ms >= (double)UINT32_MAX) ? UINT32_MAX : (uint32_t)elapsed_ms;
+    out->elapsed_ms =
+        app_slot_call_elapsed_ms(call.started_m, (line == DSD_APP_CALL_LINE_ENDED) ? call.ended_m : now_m);
+
+    /* An ended line goes when its hold runs out, as dsd_app_call_line_state() reads it. */
+    if (expiry != NULL && line == DSD_APP_CALL_LINE_ENDED) {
+        expiry->deadline_m = call.ended_m + DSD_APP_CALL_LINE_ENDED_HOLD_S;
+        expiry->inclusive = 1U;
+    }
 }
 
 int
