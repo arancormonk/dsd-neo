@@ -3410,7 +3410,8 @@ p25_grant_duplicate_apply_identity(p25_sm_ctx_t* ctx, dsd_state* state, int call
     const int talker_before = ctx->slots[call_slot].src;
     p25_slot_apply_identity_claim(&ctx->slots[call_slot], state, &claim);
     /* The carrier's source follows the call the repeat now describes (issue #1041). */
-    if (ctx->vc_src == talker_before && ctx->slots[call_slot].src != talker_before) {
+    if (ctx->vc_src == talker_before && ctx->vc_tg == ctx->slots[call_slot].target_id
+        && ctx->slots[call_slot].src != talker_before) {
         ctx->vc_src = ctx->slots[call_slot].src;
     }
     /* The repeat passed admission naming this subscriber: the assignment was judged with it (issue #1041). */
@@ -4171,8 +4172,8 @@ p25_call_begin_coalesces_into_active_epoch(const dsd_state* state, int slot, con
         && dsd_call_state_protocol_family(current.protocol) != dsd_call_state_protocol_family(observation->protocol)) {
         return 0;
     }
-    if (current.ota_source_id != 0U && observation->ota_source_id != 0U
-        && current.ota_source_id != observation->ota_source_id) {
+    // The store's own identity rule, a telephone call against a radio's included (issue #1041).
+    if (dsd_call_snapshot_contradicted_by(&current, observation)) {
         return 0;
     }
     const double now_m = observed_m > 0.0 ? observed_m : dsd_decode_now_mono_s();
@@ -4954,9 +4955,13 @@ p25_voice_canonical_lacks_telephone_mark(const dsd_state* state, int slot, const
     if (current.phase == DSD_CALL_PHASE_ENDED) {
         return current.end_reason == (uint8_t)DSD_CALL_END_SYNC_LOSS;
     }
-    return current.phase == DSD_CALL_PHASE_ACTIVE && DSD_SYNC_IS_P25(current.protocol)
-           && current.ota_target_id == (uint64_t)(uint32_t)p25_grant_ota_target_id(call_ev)
-           && current.ota_source_id == 0U && current.source_absent == 0U;
+    if (current.phase != DSD_CALL_PHASE_ACTIVE || !DSD_SYNC_IS_P25(current.protocol) || current.ota_source_id != 0U
+        || current.source_absent != 0U) {
+        return 0;
+    }
+    // An identity-less epoch the vocoder opened after a fade, or the assignment's own target reopened by the ESS.
+    return (current.ota_target_id == 0U && current.policy_target_id == 0U)
+           || current.ota_target_id == (uint64_t)(uint32_t)p25_grant_ota_target_id(call_ev);
 }
 
 static int
@@ -8456,23 +8461,6 @@ p25_sm_note_call_identity(dsd_state* state, int slot, uint32_t source, uint32_t 
     p25_sm_slot_ctx_t* slot_ctx = &p25_sm_get_ctx()->slots[slot];
     p25_sm_merge_published_identity(&slot_ctx->published, state, slot, &claim);
     p25_slot_note_voice_user(slot_ctx, state, &claim);
-}
-
-void
-p25_sm_note_telephone_call(const dsd_state* state, int slot, uint32_t target) {
-    if (!state || slot < 0 || slot > 1 || target == 0U) {
-        return;
-    }
-    p25_sm_slot_ctx_t* slot_ctx = &p25_sm_get_ctx()->slots[slot];
-    const p25_sm_identity_claim held = p25_sm_slot_claim(slot_ctx, state);
-    if (held.kind != (uint8_t)DSD_CALL_KIND_PRIVATE_VOICE || held.target != target) {
-        return;
-    }
-    slot_ctx->src = 0;
-    slot_ctx->checked_src = 0U;
-    slot_ctx->judged_src = 0U;
-    slot_ctx->identity_checked &= 0xFEU /* ~P25_SM_IDENTITY_CHECKED_SOURCE */;
-    slot_ctx->source_absent = 1U;
 }
 
 int

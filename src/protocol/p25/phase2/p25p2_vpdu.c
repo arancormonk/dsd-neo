@@ -303,18 +303,6 @@ p25p2_vpdu_note_voice_user(const dsd_opts* opts, dsd_state* state, int slot, dsd
                               crc_ok ? (uint8_t)P25_SM_IDENTITY_CHECKED_ALL : 0U, home_only);
 }
 
-/* p25p2_vpdu_note_voice_user() for a voice user that observed the slot's call; a telephone voice user, with no source
- * field, also drops the followed assignment's radio now, before any later message of this PDU (a grant update) can
- * republish it (issue #1041). */
-static void
-p25p2_vpdu_note_observed_voice_user(const p25p2_vpdu_ctx* ctx, int slot, dsd_call_kind kind, uint64_t target,
-                                    uint64_t source, const dsd_call_source_home* home) {
-    p25p2_vpdu_note_voice_user(ctx->opts, ctx->state, slot, kind, target, source, home, ctx->crc_ok);
-    if (ctx->voice_source_absent) {
-        p25_sm_note_telephone_call(ctx->state, slot, (uint32_t)target);
-    }
-}
-
 /* A CRC-passed group voice user that observed the slot's call (dsd_call_state_observe() returned @p began >= 0) waits
  * for that call's traffic to prove its group (issue #903); the regroup evidence is the message's own (@p regroup). One
  * that continued an epoch already noted (@p before, the slot's call before the observation: observe returns 0 only
@@ -382,7 +370,7 @@ p25p2_vpdu_observe_voice(const p25p2_vpdu_ctx* ctx, int slot, dsd_call_kind kind
     };
     const int began = dsd_call_state_observe(state, &observation, DSD_CALL_BOUNDARY_CONTINUE);
     if (began >= 0) {
-        p25p2_vpdu_note_observed_voice_user(ctx, slot, kind, target, source, home);
+        p25p2_vpdu_note_voice_user(ctx->opts, state, slot, kind, target, source, home, ctx->crc_ok);
     }
     p25p2_vpdu_heard_voice_user(ctx, slot, kind, target, regroup, began, had_before ? &before : NULL);
     const int encrypted_probe = p25p2_vpdu_is_encrypted_probe(opts, service_options);

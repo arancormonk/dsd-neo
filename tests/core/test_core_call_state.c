@@ -1445,6 +1445,27 @@ test_source_absent_is_another_call_than_a_radio(void) {
     snapshot = slot0(state);
     assert(dsd_call_snapshot_transmission(&snapshot) == telephone_ended && snapshot.source_absent == 1U);
 
+    /* A checked 0's call, then a telephone observation: another call, which takes neither the checked 0 nor its
+       restriction; the same after the checked 0's sync loss. */
+    obs = p25_conventional_call(100U, 0U, 1, 1.75);
+    assert(dsd_call_state_observe(state, &obs, DSD_CALL_BOUNDARY_BEGIN) == 1);
+    const uint64_t zero_call = slot0(state).epoch;
+    obs = p25_conventional_call(100U, 0U, 0, 1.76);
+    obs.source_absent = 1U;
+    assert(dsd_call_state_observe(state, &obs, DSD_CALL_BOUNDARY_CONTINUE) == 1);
+    snapshot = slot0(state);
+    assert(snapshot.epoch != zero_call && snapshot.source_absent == 1U && snapshot.source_zero_checked == 0U);
+    obs = p25_conventional_call(100U, 0U, 1, 1.77);
+    assert(dsd_call_state_observe(state, &obs, DSD_CALL_BOUNDARY_BEGIN) == 1);
+    assert(dsd_call_state_end_ex(state, 0U, 1.78, DSD_CALL_END_SYNC_LOSS) == 1);
+    const uint64_t zero_ended = slot0(state).epoch;
+    obs = p25_conventional_call(100U, 0U, 0, 1.79);
+    obs.source_absent = 1U;
+    assert(dsd_call_state_observe(state, &obs, DSD_CALL_BOUNDARY_CONTINUE) == 1);
+    snapshot = slot0(state);
+    assert(snapshot.epoch != zero_ended && dsd_call_snapshot_transmission(&snapshot) == snapshot.epoch);
+    assert(snapshot.source_absent == 1U && snapshot.source_zero_checked == 0U);
+
     /* A checked 0 is a talker too: against a telephone call, another call. */
     obs = p25_conventional_call(100U, 0U, 1, 1.8);
     assert(dsd_call_state_observe(state, &obs, DSD_CALL_BOUNDARY_CONTINUE) == 1);

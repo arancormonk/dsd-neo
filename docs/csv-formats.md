@@ -1227,11 +1227,13 @@ Notes:
     matches a group-list `0` row.
   - On P25 a special address in a source field (`16777212` to `16777215`: FNE use, System Default, Registration
     Default, all units; TIA-102.AABC-D Table 2.3.30-1) names no radio. The call's source is unknown (`0`), for grants,
-    conventional and trunked voice, activity rows and SDRTrunk JSON playback alike, so no row matches it, a row
-    covering those numbers and the exact `0` row included: such a call is judged on its talkgroup (and a private call
-    on its destination) only. Within a radio's call a frame naming one does not split the call: the call keeps that
-    radio and its row. A telephone interconnect call has no source either: it is never given the talker of a radio's
-    private call to the same address, and the two are separate calls.
+    conventional and trunked voice, the activity rows of calls (grants) and SDRTrunk JSON playback alike, so no row
+    matches it, a row covering those numbers and the exact `0` row included: such a call is judged on its talkgroup
+    (and a private call on its destination) only. Signalling rows (call alerts, status and message updates,
+    acknowledgements) still name such a sender, the network. Within a radio's call a frame naming one does not split
+    the call: the call keeps that radio and its row. A telephone interconnect call has no source either: once its own
+    voice user is decoded it is never given the talker of a radio's private call to the same address, and the two are
+    separate calls (a repeated telephone grant before that voice user can still show the radio).
   - One exception: on a conventional P25 Phase 1 call (trunking off), a source whose link control names it as `0` and
     passed its check is judged by this list's exact `0` row (`0`, `00` or `0-0`), as a known radio is by its row.
     The exception covers the source of a group or private call only; a destination of `0` stays unknown. The link

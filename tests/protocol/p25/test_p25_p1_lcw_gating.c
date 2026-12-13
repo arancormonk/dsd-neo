@@ -1649,6 +1649,29 @@ test_trunked_telephone_mark_returns_after_fade(void) {
     call = slot0_call(state);
     rc |= expect_eq_int("radio after the faded telephone call is another call", call.epoch != reopened.epoch, 1);
     rc |= expect_eq_int("radio after the faded telephone call named", (int)call.ota_source_id, TEL_RADIO);
+
+    /* The same after the vocoder opened an identity-less voice epoch (no target yet): the $06 names it in place. */
+    rc |= expect_eq_int("second fade fixture", init_followed_private_call(opts, state), 1);
+    send_private_lc(opts, state, 1, TEL_UNIT, 0U);
+    const double faded_m = dsd_decode_now_mono_s();
+    rc |= expect_eq_int("second fade ends the call",
+                        dsd_call_state_end_ex(state, 0U, faded_m, DSD_CALL_END_SYNC_LOSS) == 1, 1);
+    const dsd_call_observation media = {
+        .protocol = DSD_SYNC_P25P1_POS,
+        .slot = 0U,
+        .kind = DSD_CALL_KIND_VOICE,
+        .observed_m = faded_m + 30.0,
+    };
+    rc |= expect_eq_int("identity-less epoch opens",
+                        dsd_call_state_observe(state, &media, DSD_CALL_BOUNDARY_BEGIN) == 1, 1);
+    const uint64_t identityless = slot0_call(state).epoch;
+    send_private_lc(opts, state, 1, TEL_UNIT, 0U);
+    call = slot0_call(state);
+    rc |= expect_eq_int("telephone LC names the identity-less epoch in place", call.epoch == identityless, 1);
+    rc |= expect_eq_int("telephone LC gives it its target", (int)call.ota_target_id, TEL_UNIT);
+    rc |= expect_eq_int("telephone LC marks it", call.source_absent, 1);
+    send_private_lc(opts, state, 0, TEL_UNIT, TEL_RADIO);
+    rc |= expect_eq_int("radio after it is another call", slot0_call(state).epoch != identityless, 1);
     dsd_state_ext_free_all(state);
     free(state);
     free(opts);

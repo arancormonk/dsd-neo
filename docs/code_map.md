@@ -4712,16 +4712,23 @@ suite runs under this compiler.
     inherit a talker, and in the identity comparison the mark is a talker of its own, so a radio's call and a
     telephone call to the same address are separate calls, a sync-loss reopen included. Observers: the conventional
     publish, the trunk state machine (`p25_sm_slot_ctx_t::source_absent`, kept for the slot's continuing call; a
-    repeat naming a talker on it is another call) and the Phase 2 voice-user pass, whose telephone voice user also
-    retires the radio from the followed assignment at once (`p25_sm_note_telephone_call()`), so no later message of the
-    same MAC PDU republishes it. A telephone LC on a call the canonical slot reopened without the mark (the ESS after a
-    long fade) puts it back as identity recovery (`p25_voice_canonical_lacks_telephone_mark()`). The address is read as the call's target in every direction (TIA-102.AABF-D §7.4:
-    outbound names the target). Decided limits: a telephone grant repeated on the carrier of a radio's call to the same
-    address keeps the radio until the telephone voice user arrives (one LDU1 or MAC); the post-END guards may hold back
-    the first telephone update or voice user after a radio's call ended within their windows; a Phase 2 radio known
-    only by its home SUID is not told apart from a telephone call. Tests: `CORE_CALL_STATE`
-    (`test_source_absent_is_another_call_than_a_radio`), `P25_P1_LCW_GATING` (`test_*_telephone_*`),
-    `P25_SM_UNIFIED_CORE` (`test_p2_telephone_call_is_not_the_radios`, `test_p2_telephone_signal_retires_the_radio`).
+    repeat naming a talker on it is another call) and the Phase 2 voice-user pass, whose observation opens the
+    telephone call first; the voice start that follows retires the radio from the assignment and judges the new call.
+    A telephone LC on a call the canonical slot reopened without the mark (the ESS after a long fade, or an
+    identity-less voice epoch) puts it back as identity recovery (`p25_voice_canonical_lacks_telephone_mark()`). The
+    state machine's coalescing reads the store's own identity rule (`dsd_call_snapshot_contradicted_by()`). The address
+    is read as the call's target in every direction (TIA-102.AABF-D §7.4: outbound names the target). Decided limits:
+    a telephone grant repeated on the carrier of a radio's call to the same address keeps the radio until the telephone
+    voice user's voice start (one LDU1 or MAC_ACTIVE); a Phase 2 telephone voice user in a MAC_SIGNAL, which has no
+    voice start, and a grant update in the same MAC PDU as a telephone voice user, leave the radio on the assignment
+    until then, so such an update can republish it; a local `$49` or Tait full SUID naming a radio on a telephone call
+    does not clear the assignment's mark (#1062 ties the extension to its voice user); after a repeat naming a radio
+    replaces a telephone call, the radio's first voice user restarts the crypto classification, as after any repeat
+    naming another call; the post-END guards may hold back the first telephone update or voice user after a radio's
+    call ended within their windows; a Phase 2 radio known only by its home SUID is not told apart from a telephone
+    call. Tests: `CORE_CALL_STATE` (`test_source_absent_is_another_call_than_a_radio`), `P25_P1_LCW_GATING`
+    (`test_*_telephone_*`), `P25_SM_UNIFIED_CORE` (`test_p2_telephone_call_is_not_the_radios`,
+    `test_repeat_keeps_the_carrier_pair`).
   - A call whose target is unknown but whose source is known (`dsd_tg_policy_radio_blocked()`): the `-Y` voice gate
     holds no blocked radio (M17 stays outside policy) and the Qt block label names it.
   - The P25 Phase 2 verdict key carries the radio list's store id (`dsd_p25p2_policy_key::radio_store`), read from the

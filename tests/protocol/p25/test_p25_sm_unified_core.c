@@ -4227,36 +4227,6 @@ test_named_talker_recheck_keeps_crypto(void) {
     return 0;
 }
 
-/* Issue #1041: a telephone voice user in a MAC_SIGNAL, with no voice start after it, still retires the radio from the
-   followed private call: a later source-less grant update republishes no radio. */
-static int
-test_p2_telephone_signal_retires_the_radio(void) {
-    if (!start_private_tdma_call_without_source()) {
-        DSD_FPRINTF(stderr, "FAIL: The telephone signal fixture was not followed\n");
-        return 1;
-    }
-    send_mac_active_private_voice_user(1, 500, 4242);
-    const uint8_t mac[21] = {0x00, 0x03, 0x00, 0x00, 0x7D, 0x00, 0x01, 0xF4};
-    send_mac_active(0, mac);
-    p25_sm_ctx_t* ctx = p25_sm_get_ctx();
-    dsd_call_snapshot call;
-    if (dsd_call_state_get(&g_state, 0U, &call) <= 0 || call.ota_source_id != 0U || call.source_absent != 1U
-        || ctx->slots[0].src != 0 || ctx->slots[0].source_absent != 1U) {
-        DSD_FPRINTF(stderr, "FAIL: A telephone MAC_SIGNAL left the radio on the followed call (slot src %d)\n",
-                    ctx->slots[0].src);
-        return 1;
-    }
-    const uint64_t epoch = call.epoch;
-    p25_sm_event_t ev = p25_sm_ev_indiv_grant_update(0x1234, 851500000, 500, 0, P25_SM_SVC_UNKNOWN);
-    ev.identity_checked = P25_SM_IDENTITY_CHECKED_ALL;
-    p25_sm_event(ctx, &g_opts, &g_state, &ev);
-    if (dsd_call_state_get(&g_state, 0U, &call) <= 0 || call.epoch != epoch || call.ota_source_id != 0U) {
-        DSD_FPRINTF(stderr, "FAIL: A grant update republished the radio after the telephone voice user\n");
-        return 1;
-    }
-    return 0;
-}
-
 /* Issue #1041: with trunking off, a Phase 2 MAC_PTT or MAC_ACTIVE naming a special address publishes a call with no
    source. */
 static int
@@ -4274,6 +4244,35 @@ test_p2_conventional_special_source_is_no_radio(void) {
                         active ? "MAC_ACTIVE" : "MAC_PTT");
             return 1;
         }
+    }
+    return 0;
+}
+
+/* Issue #1041: a repeat naming a talker on one TDMA slot moves the carrier's source only when the carrier names that
+   slot's call: never a pair neither slot carries. */
+static int
+test_repeat_keeps_the_carrier_pair(void) {
+    reset_test_state();
+    g_opts.trunk_tune_private_calls = 1;
+    g_state.trunk_chan_map[0x1234] = 851500000;
+    g_state.trunk_chan_map[0x1235] = 851500000;
+    g_state.p25_chan_tdma_explicit[1] = 2;
+    p25_sm_ctx_t* ctx = p25_sm_get_ctx();
+    p25_sm_init_ctx(ctx, &g_opts, &g_state);
+    p25_sm_event_t ev = p25_sm_ev_indiv_grant(0x1234, 851500000, 500, 0, 0);
+    p25_sm_event(ctx, &g_opts, &g_state, &ev);
+    ev = p25_sm_ev_group_grant(0x1235, 851500000, 1001, 0, 0);
+    p25_sm_event(ctx, &g_opts, &g_state, &ev);
+    if (ctx->state != P25_SM_TUNED || ctx->vc_tg != 1001 || ctx->vc_src != 0) {
+        DSD_FPRINTF(stderr, "FAIL: The two-slot carrier fixture was not followed (vc %d:%d)\n", ctx->vc_tg,
+                    ctx->vc_src);
+        return 1;
+    }
+    ev = p25_sm_ev_indiv_grant_update(0x1234, 851500000, 500, 4242, 0);
+    p25_sm_event(ctx, &g_opts, &g_state, &ev);
+    if (ctx->slots[0].src != 4242 || ctx->vc_tg != 1001 || ctx->vc_src != 0) {
+        DSD_FPRINTF(stderr, "FAIL: A slot-0 repeat gave the carrier the pair %d:%d\n", ctx->vc_tg, ctx->vc_src);
+        return 1;
     }
     return 0;
 }
@@ -4363,8 +4362,8 @@ main(void) {
     fail += test_p2_telephone_call_is_not_the_radios();
     fail += test_mac_active_named_talker_is_judged_once();
     fail += test_named_talker_recheck_keeps_crypto();
-    fail += test_p2_telephone_signal_retires_the_radio();
     fail += test_p2_conventional_special_source_is_no_radio();
+    fail += test_repeat_keeps_the_carrier_pair();
 
     if (fail) {
         printf("FAILED: %d test(s)\n", fail);
