@@ -18556,6 +18556,12 @@ test_replay_saved_if_input_holds_the_autosave(void) {
     state->ui_msg[0] = '\0';
     (void)dsd_app_drain_cmds(opts, state);
     rc |= expect_true("start judged 25k: said once", state->ui_msg[0] == '\0');
+    /* A judgement that finds the hold as it was still says why it holds. */
+    char held_why[256];
+    rc |=
+        expect_int("judged again 25k: unchanged", dsd_config_composition_judge(opts, state, held_why, sizeof held_why),
+                   DSD_CONFIG_COMPOSITION_CHANGE_NONE);
+    rc |= expect_contains("judged again 25k: why it holds", held_why, "25000");
     /* A session off the replay (as a switch leaves it) saves its own [input]: the next command lifts the hold,
        silently. */
     state->rtl_ctx = NULL;

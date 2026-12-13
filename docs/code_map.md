@@ -6196,8 +6196,8 @@ suite runs under this compiler.
       `svc_check_analog_bandwidth()` before its width-0 return (the width commands), Analog entry with no width, and
       `RTL_SET_BW` before it stores anything; a `RTL_SET_BW` whose open fails puts the bandwidth back
       (`ui_cmd_handle_rtl_set_bw()`). During an I/Q replay that keeps a loaded IF audio `[input]` for its saves, the
-      config the session would save is dry-run at the run's start in the engine, with or without a frontend
-      (`dsd_config_composition_judge_start()`), and after every command and every setting put back
+      config the session would save is dry-run at every run's start in the engine, with or without a frontend and afresh
+      on a reused state (`dsd_config_composition_judge_start()`), and after every command and every setting put back
       (`cfg_judge_saved_composition()`), through the save's own check (`dsd_user_config_if_monitor_refused()`: the IF
       band and the planned rate's realizability, which `dsd_user_config_save_atomic()` shares, so Save and Save As refuse
       the same); nothing is refused, and while it fails `dsd_state::config_composition` holds the exit autosave

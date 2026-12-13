@@ -1087,15 +1087,15 @@ enum {
  * lifts (which says when a config load that did not apply still holds the exit autosave). Nothing else: a frontend
  * shows its own notice. Runs on the decoder thread.
  *
- * @param why [out] The refusal when held (may be NULL).
+ * @param why [out] The refusal whenever it holds, changed or not; empty otherwise (may be NULL).
  * @return DSD_CONFIG_COMPOSITION_CHANGE_*; -1 out of memory (nothing changed).
  */
 int dsd_config_composition_judge(const dsd_opts* opts, dsd_state* state, char* why, size_t why_size);
 
 /**
- * @brief The judgement of a run's start (dsd_config_composition_judge()), made by the engine whether or not a frontend
- * runs, once a session (while dsd_state::config_composition is unjudged). A hold it starts is marked for the first
- * frontend notice (dsd_state::config_composition_unshown).
+ * @brief The judgement of a run's start (dsd_config_composition_judge()), made by the engine at every run, whether or
+ * not a frontend runs: a verdict and a pending notice an earlier run on the same state left are dropped first. A hold
+ * it starts is marked for the first frontend notice (dsd_state::config_composition_unshown).
  */
 void dsd_config_composition_judge_start(const dsd_opts* opts, dsd_state* state);
 

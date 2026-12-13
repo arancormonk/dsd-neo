@@ -625,6 +625,10 @@ dsd_config_composition_judge(const dsd_opts* opts, dsd_state* state, char* why, 
         free(saves);
     }
     state->config_composition = refused ? DSD_CONFIG_COMPOSITION_HELD : DSD_CONFIG_COMPOSITION_SAVES;
+    /* Why it holds, whenever it holds: a refusal as it was, or one width's in place of another's. */
+    if (refused && why != NULL && why_size > 0U) {
+        DSD_SNPRINTF(why, why_size, "%s", text);
+    }
     if (refused == was_held) {
         return DSD_CONFIG_COMPOSITION_CHANGE_NONE;
     }
@@ -632,17 +636,18 @@ dsd_config_composition_judge(const dsd_opts* opts, dsd_state* state, char* why, 
                        : dsd_opts_input_saves_loaded_input(opts) ? DSD_CONFIG_COMPOSITION_CHANGE_LIFTED
                                                                  : DSD_CONFIG_COMPOSITION_CHANGE_LEFT;
     composition_log_change(state, change, text);
-    if (why != NULL && why_size > 0U) {
-        DSD_SNPRINTF(why, why_size, "%s", text);
-    }
     return change;
 }
 
 void
 dsd_config_composition_judge_start(const dsd_opts* opts, dsd_state* state) {
-    if (state == NULL || state->config_composition != DSD_CONFIG_COMPOSITION_UNJUDGED) {
+    if (state == NULL) {
         return;
     }
+    /* Every run judges its own start: a verdict or a notice an earlier run on this state left (an embedder runs the
+       engine again with no bootstrap between) is not this run's. */
+    state->config_composition = DSD_CONFIG_COMPOSITION_UNJUDGED;
+    state->config_composition_unshown = 0;
     if (dsd_config_composition_judge(opts, state, NULL, 0U) == DSD_CONFIG_COMPOSITION_CHANGE_HELD) {
         state->config_composition_unshown = 1;
     }

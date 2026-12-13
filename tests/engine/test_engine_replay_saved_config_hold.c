@@ -73,9 +73,11 @@ file_is(const char* path, const char* text) {
 }
 
 /* One headless run (-fA, --frontend none) of the AM tone fixture with the config at @p cfg holding @p text: the hold
-   the run's start judged, and whether the file kept its bytes. */
+   the run's start judged, and whether the file kept its bytes. With @p rerun_nfm_hz set, the host then runs the engine
+   again on the same state, with no bootstrap between (an embedder's reuse), at that NFM width: the second run's start
+   judges again, unheld, and its exit autosave writes. */
 static void
-run_case(const char* tag, const char* cfg, const char* text, int want_held) {
+run_case(const char* tag, const char* cfg, const char* text, int want_held, int rerun_nfm_hz) {
     char what[192];
     DSD_SNPRINTF(what, sizeof what, "%s: config written", tag);
     check(what, write_text(cfg, text) == 0);
@@ -122,6 +124,18 @@ run_case(const char* tag, const char* cfg, const char* text, int want_held) {
         DSD_SNPRINTF(what, sizeof what, "%s: %s", tag,
                      want_held ? "the config keeps its bytes" : "the exit autosave wrote the config");
         check(what, want_held ? file_is(cfg, text) : !file_is(cfg, text));
+        if (rerun_nfm_hz > 0) {
+            dsd_exitflag_store(0);
+            opts->analog_nfm_bandwidth_hz = rerun_nfm_hz;
+            const int rerun_rc = dsd_engine_run_with_lifecycle(opts, state, NULL);
+            DSD_SNPRINTF(what, sizeof what, "%s: the second run on the same state ran to its end", tag);
+            check(what, rerun_rc == 0);
+            DSD_SNPRINTF(what, sizeof what, "%s: the second run's start judged again, unheld", tag);
+            check(what,
+                  state->config_composition == DSD_CONFIG_COMPOSITION_SAVES && state->config_composition_unshown == 0);
+            DSD_SNPRINTF(what, sizeof what, "%s: the second run's exit autosave wrote the config", tag);
+            check(what, !file_is(cfg, text));
+        }
     }
     freeState(state);
     free(state);
@@ -143,8 +157,9 @@ main(void) {
     char fits[512];
     DSD_SNPRINTF(held, sizeof held, "%snfm_bandwidth_hz = 25000\n", k_config_head);
     DSD_SNPRINTF(fits, sizeof fits, "%snfm_bandwidth_hz = 12500\n", k_config_head);
-    run_case("unused 25 kHz width over a 12 kHz IF", cfg, held, 1);
-    run_case("12.5 kHz width over a 12 kHz IF", cfg, fits, 0);
+    run_case("unused 25 kHz width over a 12 kHz IF", cfg, held, 1, 0);
+    run_case("12.5 kHz width over a 12 kHz IF", cfg, fits, 0, 0);
+    run_case("held run, then a 12.5 kHz run on the same state", cfg, held, 1, 12500);
     (void)dsd_remove_file(cfg);
     if (dsd_test_rmdir(dir) != 0) {
         DSD_FPRINTF(stderr, "FAIL: the temp dir %s was left behind\n", dir);

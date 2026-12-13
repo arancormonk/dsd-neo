@@ -344,20 +344,33 @@ test_bootstrap_starts_a_new_session(void) {
     return rc;
 }
 
+/* The saved-config hold a run's commands left (issue #1027), set once the run started: the start judges its own. */
+static int
+set_composition_at_start(dsd_opts* opts, dsd_state* state, void* context) {
+    (void)opts;
+    state->config_composition = *(const uint8_t*)context;
+    return 0;
+}
+
 /* One run that processed its input with the saved-config hold at @p composition (issue #1027), the load guard held when
-   @p load_held, and autosave on when @p autosave: whether the config was autosaved. */
+   @p load_held, and autosave on when @p autosave: whether the config was autosaved. A hold left on the state before the
+   run is not the run's: its start judges afresh, so this playback run (no replay) is not held by it. */
 static int
 run_with_holds(const char* tag, uint8_t composition, int load_held, int autosave, int want_saved) {
     static autosave_run run;
     int rc = expect_true(
         tag, autosave_run_open(&run, "dsdneo_exit_autosave_hold", k_imb_one_frame, sizeof k_imb_one_frame) == 0);
     if (rc == 0) {
-        run.state->config_composition = composition;
+        static uint8_t during;
+        during = composition;
+        const dsd_engine_lifecycle_hooks hooks = {.start = set_composition_at_start, .context = &during};
+        run.state->config_composition = DSD_CONFIG_COMPOSITION_HELD;
+        run.state->config_composition_unshown = 1;
         run.state->config_autosave_enabled = autosave;
         if (load_held) {
             (void)dsd_config_load_guard_begin();
         }
-        (void)dsd_engine_run_with_lifecycle(run.opts, run.state, NULL);
+        (void)dsd_engine_run_with_lifecycle(run.opts, run.state, &hooks);
         char what[160];
         DSD_SNPRINTF(what, sizeof what, "%s: %s", tag,
                      want_saved ? "the config is autosaved" : "the config is left byte for byte");
