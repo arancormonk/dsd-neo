@@ -34,6 +34,20 @@ typedef struct _stat64 dsd_stat_t;
 #else
 #include <sys/stat.h>
 typedef struct stat dsd_stat_t;
+/* Every POSIX file builds with 64-bit file offsets (_FILE_OFFSET_BITS=64, the top-level CMakeLists.txt): without them
+ * a 32-bit build fails stat(), fstat(), readdir() and seeks with EOVERFLOW for a file over 2 GiB or a 64-bit inode
+ * number, and two files that disagree hand each other a dsd_stat_t of another layout. These stop a file built without
+ * them. st_ino is checked, not ino_t, which 32-bit bionic keeps at 32 bits while its st_ino holds 64. */
+#ifdef __cplusplus
+static_assert(sizeof(off_t) >= 8, "POSIX builds need 64-bit file offsets (_FILE_OFFSET_BITS=64)");
+static_assert(sizeof(dsd_stat_t::st_size) >= 8, "dsd_stat_t needs a 64-bit st_size (_FILE_OFFSET_BITS=64)");
+static_assert(sizeof(dsd_stat_t::st_ino) >= 8, "dsd_stat_t needs a 64-bit st_ino (_FILE_OFFSET_BITS=64)");
+#else
+_Static_assert(sizeof(off_t) >= 8, "POSIX builds need 64-bit file offsets (_FILE_OFFSET_BITS=64)");
+_Static_assert(sizeof(((const dsd_stat_t*)0)->st_size) >= 8,
+               "dsd_stat_t needs a 64-bit st_size (_FILE_OFFSET_BITS=64)");
+_Static_assert(sizeof(((const dsd_stat_t*)0)->st_ino) >= 8, "dsd_stat_t needs a 64-bit st_ino (_FILE_OFFSET_BITS=64)");
+#endif
 #endif
 
 /* ssize_t definition for Windows */

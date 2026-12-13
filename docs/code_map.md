@@ -2188,6 +2188,23 @@ Tests: `tests/engine/test_engine_trunk_scan.c` (`ENGINE_TRUNK_SCAN`) and
 - Target: `dsd-neo_platform`
 - Responsibilities: cross-platform primitives (audio backend, sockets, threading, timing, filesystem/curses
   compatibility, run-time library loading)
+  - 64-bit file offsets (issue #1027): every POSIX build compiles every file with `_FILE_OFFSET_BITS=64`, set by
+    `add_compile_definitions()` in the top-level `CMakeLists.txt` before the first subdirectory, so vendored code takes
+    it too, and on the command line, ahead of the forced `safe_api.h` include and every system header. On a 32-bit
+    glibc or bionic build `stat()`, `fstat()`, `readdir()` and the seeks otherwise fail with EOVERFLOW for a file over
+    2 GiB or a 64-bit inode number (overlayfs with `xino`, XFS, NFS): a FIFO given to `-i` was refused, an I/Q replay
+    or `--iq-info` over 2 GiB failed, and `dsd_dir_list()` stopped at the first such entry. It is a no-op wherever
+    `off_t` is already 64-bit (every 64-bit platform). Windows is left out (MSVC ignores it, mingw-w64 would remap
+    `off_t` and `lseek`); its `dsd_stat_t` is `struct _stat64`. `file_compat.h` asserts, after the POSIX `dsd_stat_t`
+    typedef, that `off_t` and `dsd_stat_t`'s `st_size` and `st_ino` are 64-bit (C11 `_Static_assert`, C++
+    `static_assert`), so a file built without the definition does not compile rather than hand another file a
+    `dsd_stat_t` of another layout; `st_ino` rather than `ino_t`, which 32-bit bionic keeps at 32 bits while its
+    `st_ino` holds 64. The APIs and types the project exchanges with external libraries (libsndfile, curl, PulseAudio,
+    PortAudio, libusb, Qt, mbelib-neo) pass no `off_t`, `ino_t` or `struct stat`, so the definition changes no external
+    call. Time stays 32-bit on a 32-bit glibc build except in `file_identity_posix.c` (next items): a stat call
+    elsewhere fails there with EOVERFLOW for a file dated past 2038. Tests: `PLATFORM_FILE_LARGE` (skips only where the
+    filesystem cannot hold its sparse file; EOVERFLOW, which a narrow build gives, fails), `PLATFORM_FILE_COMPAT` (a
+    FIFO through `dsd_stat_path()` and `dsd_open_stream_device_read()`)
   - Directory listing: `dsd_dir_list()` in `include/dsd-neo/platform/file_compat.h`, implemented once per
     platform in `file_compat_posix.c` and `file_compat_win32.c`
   - Environment overrides (#782): `include/dsd-neo/platform/env.h` (`src/platform/env.c`) is the program's only
@@ -2225,14 +2242,15 @@ Tests: `tests/engine/test_engine_trunk_scan.c` (`ENGINE_TRUNK_SCAN`) and
     missing file)
   - One file's identity (issue #902): `dsd_path_file_identity()` reads a regular file's `dsd_file_identity_t` without
     following a link: its size and modification time, whole seconds and nanoseconds apart so no date the file system
-    keeps overflows (`expect_path_file_identity` sets one in 2300); POSIX `lstat()` with 64-bit file offsets in a file of
-    its own (the project does not build with them; `src/platform/CMakeLists.txt` gives `file_identity_posix.c` alone
-    `_FILE_OFFSET_BITS=64` as a compile definition, ahead of the forced `safe_api.h` include, and the file asserts
-    `off_t` is 64-bit, so a 32-bit glibc or armv7 bionic build reads a file over 2 GiB; with `_TIME_BITS=64` too, so
-    32-bit glibc 2.34 and later read a file dated past 2038, asserted where the C library offers 64-bit time; no
-    `struct stat`, `off_t` or `time_t` leaves it). `file_compat_posix.c` cannot take the definitions, since
-    `file_compat.h` hands `struct stat` across files (`dsd_stat_t`): its regular-file openers open with `O_LARGEFILE`
-    and check the descriptor through the identity file (`dsd_fd_regular_file_internal()`). Decided limit: bionic on
+    keeps overflows (`expect_path_file_identity` sets one in 2300); POSIX `lstat()` in a file of its own,
+    `file_identity_posix.c`, built with 64-bit time as well as the 64-bit file offsets every POSIX file has:
+    `src/platform/CMakeLists.txt` gives it alone `_TIME_BITS=64` as a compile definition, ahead of the forced
+    `safe_api.h` include, so 32-bit glibc 2.34 and later read a file dated past 2038, asserted where the C library
+    offers 64-bit time. Invariant: 64-bit time changes the layout of `struct stat`, and so of `dsd_stat_t`, on 32-bit
+    glibc (96 bytes without it, 116 with it, on i686), and the width asserts in `file_compat.h` pass for both, so no
+    `struct stat`, `dsd_stat_t` or `time_t` crosses that file's functions. Time is the only reason it stands apart:
+    the regular-file openers in `file_compat_posix.c` check their descriptor through it
+    (`dsd_fd_regular_file_internal()`), so a file dated past 2038 opens there too. Decided limit: bionic on
     armv7 has no 64-bit `time_t`; there a file dated past 2038 reads with its time wrapped (checked under qemu-arm: no
     error, the same value each read, so a change still shows), and a lookup that does fail leaves the recording kept by
     the unread rule below, holding nothing else. Windows reads the name itself, opened with
@@ -6994,8 +7012,9 @@ suite runs under this compiler.
     `dsd_audio_log_file_refusal()` logs the reason and each line as records of their own, at startup, by the input
     switch and by a live config load, which then fails, the rest of the config applied and autosave off for the
     session (`cfg_turn_autosave_off()`). Startup probes a regular file with no extension the same way, looking at the
-    name without following a link (`dsd_path_type_nofollow()`, built with 64-bit file offsets on every POSIX build, so
-    a capture over 2 GiB is a file on a 32-bit one too): only a pipe or character device named directly opens headless,
+    name without following a link (`dsd_path_type_nofollow()`; every POSIX build has 64-bit file offsets, so on a
+    32-bit one too a capture over 2 GiB is a file, and a FIFO with a 64-bit inode number passes the stream-device
+    check and its descriptor's): only a pipe or character device named directly opens headless,
     opened once without following a link and checked on its own descriptor, which libsndfile reads
     (`dsd_open_stream_device_read()`, POSIX), a link is refused and a failed lookup is an error. A failure before libsndfile reads a file (the seek, the
     duplicate descriptor, a missing argument, memory) is said as that error, never as a refusal of the file's format. A

@@ -284,11 +284,12 @@ dsd_close_failed_fd(int fd) {
 }
 
 /*
- * The project does not build with 64-bit file offsets or time, and this file cannot take them on its own:
- * file_compat.h hands struct stat across files (dsd_stat_t), so it keeps the default layout. A 32-bit build's default
- * open() and fstat() fail with EOVERFLOW for a file over 2 GiB or dated past 2038, which a recording can be: the
- * openers below open with O_LARGEFILE, and check the descriptor in file_identity_posix.c, which is built with both
- * (dsd_fd_regular_file_internal()).
+ * Every POSIX file builds with 64-bit file offsets (the top-level CMakeLists.txt; file_compat.h asserts it), so open(),
+ * stat(), fstat(), readdir() and the seeks here handle a file over 2 GiB and a 64-bit inode number on a 32-bit build
+ * too (O_LARGEFILE below is what open() then adds by itself). Time is not 64-bit here: file_compat.h hands struct stat
+ * across files (dsd_stat_t), and 64-bit time would change its layout on 32-bit glibc. A 32-bit glibc build's fstat()
+ * still fails with EOVERFLOW for a file dated past 2038, so the regular-file openers below check the descriptor in
+ * file_identity_posix.c, which is built with 64-bit time (dsd_fd_regular_file_internal()).
  */
 
 /* An fd dsd_fopen_existing_regular_file() opened non-blocking: refuse (EINVAL) anything but a regular file, then make

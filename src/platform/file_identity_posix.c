@@ -4,11 +4,13 @@
  */
 
 /*
- * File identities and no-follow path types (file_compat.h) on POSIX, in a file of their own: the project does not build with 64-bit file offsets
- * everywhere, and on a 32-bit build without them lstat() fails with EOVERFLOW for a file over 2 GiB, which a recording
- * can be, or dated past 2038. src/platform/CMakeLists.txt compiles this file alone with _FILE_OFFSET_BITS=64 and
- * _TIME_BITS=64 (definitions on the command line, so they come before the forced safe_api.h include and every system
- * header). No struct stat, off_t or time_t leaves it, so nothing else sees another layout.
+ * File identities and no-follow path types (file_compat.h) on POSIX, in a file of their own for 64-bit time. Every
+ * POSIX file builds with 64-bit file offsets (the top-level CMakeLists.txt), so lstat() reads a file over 2 GiB, which
+ * a recording can be. A 32-bit glibc build still fails it with EOVERFLOW for a file dated past 2038:
+ * src/platform/CMakeLists.txt compiles this file alone with _TIME_BITS=64 too (on the command line, so it comes before
+ * the forced safe_api.h include and every system header). That changes the layout of struct stat, and so of
+ * dsd_stat_t, on 32-bit glibc: no struct stat, dsd_stat_t or time_t leaves this file, so nothing else sees the other
+ * layout.
  */
 
 #include <dsd-neo/core/safe_api.h>
