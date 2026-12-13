@@ -1071,6 +1071,34 @@ int dsd_user_config_if_band_width_refused(const dsdneoUserConfig* cfg, char* why
  */
 int dsd_user_config_if_monitor_refused(const dsdneoUserConfig* cfg, char* why, size_t why_size);
 
+/** What dsd_config_composition_judge() changed. */
+enum {
+    DSD_CONFIG_COMPOSITION_CHANGE_NONE = 0,   /* the hold is as it was */
+    DSD_CONFIG_COMPOSITION_CHANGE_HELD = 1,   /* the hold started */
+    DSD_CONFIG_COMPOSITION_CHANGE_LIFTED = 2, /* the config the replay saves fits again */
+    DSD_CONFIG_COMPOSITION_CHANGE_LEFT = 3,   /* the session left the replay, and with it the hold */
+};
+
+/**
+ * @brief Judge the config an I/Q replay's session would save (issue #1027, D16): the [input] the replay keeps for its
+ * saves beside the session's settings (dsd_snapshot_opts_to_user_config()), dry-run through
+ * dsd_user_config_if_monitor_refused(). Sets dsd_state::config_composition (HELD while it is refused, which holds the
+ * exit autosave; SAVES otherwise and off the replay) and logs a change: a warning when the hold starts, a note when it
+ * lifts (which says when a config load that did not apply still holds the exit autosave). Nothing else: a frontend
+ * shows its own notice. Runs on the decoder thread.
+ *
+ * @param why [out] The refusal when held (may be NULL).
+ * @return DSD_CONFIG_COMPOSITION_CHANGE_*; -1 out of memory (nothing changed).
+ */
+int dsd_config_composition_judge(const dsd_opts* opts, dsd_state* state, char* why, size_t why_size);
+
+/**
+ * @brief The judgement of a run's start (dsd_config_composition_judge()), made by the engine whether or not a frontend
+ * runs, once a session (while dsd_state::config_composition is unjudged). A hold it starts is marked for the first
+ * frontend notice (dsd_state::config_composition_unshown).
+ */
+void dsd_config_composition_judge_start(const dsd_opts* opts, dsd_state* state);
+
 /**
  * @brief Whether @p cfg names a tuner gain: an `rtl_gain` key that was read (0 included, which is AGC), or a nonzero
  * gain set in code. An omitted gain leaves the gain the session runs.

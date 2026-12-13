@@ -11821,17 +11821,15 @@ cfg_note_put_backs_since(dsd_state* state, unsigned int* seen) {
     return 1;
 }
 
-/* The hold starting (@p held 1) or lifting: logged with @p why, and one toast, after the command's own message when
-   @p said. With autosave off only a save is refused, and the words say which. */
+/* The hold starting (@p held 1) or lifting, the frontend's notice of it (the log says it, with why:
+   dsd_config_composition_judge()): one toast, after the message since the drain's last check when @p said (a command's
+   own, or the receiver's refusal of a setting it put back). With autosave off only a save is refused, and the words say
+   which. A lift while a config load that did not apply still holds the exit autosave (dsd_config_load_guard_held(), a
+   hold of its own) says only that a save works again. */
 static void
-cfg_note_saved_composition(dsd_state* state, int held, int said, const char* why) {
+cfg_note_saved_composition(dsd_state* state, int held, int said) {
     const int autosave = state->config_autosave_enabled != 0;
     if (held) {
-        LOG_WARN(
-            "Config: the [input] this replay saves (a receiver's IF audio input) cannot carry the session's analog "
-            "monitor: %s. The replay runs on; the exit autosave is held and a save is refused until the width, "
-            "the mode or the DSP bandwidth fits it.\n",
-            why);
         if (said) {
             cfg_toast_append_note(state, autosave
                                              ? "; exit autosave held: the saved IF input cannot carry it (see log)"
@@ -11842,82 +11840,71 @@ cfg_note_saved_composition(dsd_state* state, int held, int said, const char* why
         }
         return;
     }
-    LOG_INFO(
-        "Config: the [input] this replay saves carries the session's analog monitor again; the exit autosave is no "
-        "longer held.\n");
+    const int load_held = autosave && dsd_config_load_guard_held();
     if (said) {
-        cfg_toast_append_note(state, autosave ? "; exit autosave resumes" : "; the config saves again");
+        cfg_toast_append_note(state, load_held  ? "; the config saves again (exit autosave still held, see log)"
+                                     : autosave ? "; exit autosave resumes"
+                                                : "; the config saves again");
+    } else if (load_held) {
+        ui_set_toast(state, 3,
+                     "Config saves again: the replay's saved IF input carries the analog width; exit autosave "
+                     "still held (see log)");
     } else {
         ui_set_toast(state, 3, "%s: the replay's saved IF input carries the analog width",
                      autosave ? "Exit autosave resumes" : "Config saves again");
     }
 }
 
-/* The config the session would save, dry-run through the save's check: 1 refused (@p why says why), 0 fine, -1 out of
-   memory. */
-static int
-cfg_saved_composition_refused(const dsd_opts* opts, const dsd_state* state, char* why, size_t why_size) {
-    dsdneoUserConfig* saves = (dsdneoUserConfig*)calloc(1, sizeof *saves);
-    if (!saves) {
-        return -1;
-    }
-    dsd_snapshot_opts_to_user_config(opts, state, saves);
-    const int refused = dsd_user_config_if_monitor_refused(saves, why, why_size);
-    DSD_SECURE_ZERO(saves, sizeof *saves);
-    free(saves);
-    return refused ? 1 : 0;
-}
-
 /*
  * The config an I/Q replay's session would save (issue #1027, D16): the [input] the replay keeps for its saves
  * (issue #947 keeps a loaded IF audio input there) beside the session's settings, dry-run through the save's own check
- * of that IF audio input's analog monitor (dsd_user_config_if_monitor_refused(): its IF band and the planned rate's
- * realizability, empty [analog] resets and mode-only changes included). Nothing is refused: the replay runs what it
- * runs. While that config fails, the exit autosave is held (dsd_state::config_composition, read by the engine's exit
- * autosave beside the load guard, which it leaves alone), and a save refuses it too. One toast says so when it starts,
- * after the command's own message when @p msg_seq_before says the command gave one, and one when a later change makes
- * the config whole again. Judged at the first drain (a start already in that state), after every command (a config
- * apply's kept [input] settled, a width, mode or bandwidth change, a departure from the replay) and after a setting the
- * receiver put back. A session off the replay saves its own [input]: no hold, silently.
+ * of that IF audio input's analog monitor (dsd_config_composition_judge(), which sets the hold and logs it). Nothing is
+ * refused: the replay runs what it runs. While that config fails, the exit autosave is held (dsd_state::
+ * config_composition, read by the engine's exit autosave beside the load guard, which it leaves alone), and a save
+ * refuses it too. One toast says so when it starts, after the message given since @p msg_seq_before when @p follows
+ * (a command's own, or a refusal the settle reported), and one when a later change makes the config whole again. The
+ * run's start judges it first, with or without a frontend (dsd_config_composition_judge_start()); here after every
+ * command (a config apply's kept [input] settled, a width, mode or bandwidth change, a departure from the replay) and
+ * after a setting the receiver put back. A session off the replay saves its own [input]: no hold, silently.
  */
 static void
-cfg_judge_saved_composition(const dsd_opts* opts, dsd_state* state, int command_ran, uint32_t msg_seq_before) {
+cfg_judge_saved_composition(const dsd_opts* opts, dsd_state* state, int follows, uint32_t msg_seq_before) {
     if (!opts || !state) {
         return;
     }
-    const int was_held = state->config_composition == DSD_CONFIG_COMPOSITION_HELD;
-    if (!dsd_opts_input_saves_loaded_input(opts)) {
-        if (was_held) {
-            LOG_INFO("Config: the session left the replay; the exit autosave is no longer held for its saved "
-                     "[input].\n");
-        }
-        state->config_composition = DSD_CONFIG_COMPOSITION_SAVES;
-        return;
-    }
-    char why[256];
-    const int refused = cfg_saved_composition_refused(opts, state, why, sizeof why);
-    if (refused < 0) {
-        return; /* judged again after the next command */
-    }
-    state->config_composition = refused ? DSD_CONFIG_COMPOSITION_HELD : DSD_CONFIG_COMPOSITION_SAVES;
-    if (refused != was_held) {
-        cfg_note_saved_composition(state, refused, command_ran && state->ui_msg_seq != msg_seq_before, why);
+    const int change = dsd_config_composition_judge(opts, state, NULL, 0U);
+    if (change == DSD_CONFIG_COMPOSITION_CHANGE_HELD || change == DSD_CONFIG_COMPOSITION_CHANGE_LIFTED) {
+        state->config_composition_unshown = 0;
+        cfg_note_saved_composition(state, change == DSD_CONFIG_COMPOSITION_CHANGE_HELD,
+                                   follows && state->ui_msg_seq != msg_seq_before);
+    } else if (change == DSD_CONFIG_COMPOSITION_CHANGE_LEFT) {
+        state->config_composition_unshown = 0;
     }
 }
 
-/* The first drain of a session judges it (a start that already holds it), once. */
+/* The first drain of a session: a start the engine judged held, which no notice has said yet, gets the frontend's one
+   notice (the log said it at the start); a session no start judged (an embedder's) is judged here, once. */
 static void
 cfg_judge_saved_composition_once(const dsd_opts* opts, dsd_state* state) {
-    if (state && state->config_composition == DSD_CONFIG_COMPOSITION_UNJUDGED) {
+    if (!state) {
+        return;
+    }
+    if (state->config_composition == DSD_CONFIG_COMPOSITION_UNJUDGED) {
         cfg_judge_saved_composition(opts, state, 0, 0U);
+    } else if (state->config_composition_unshown) {
+        state->config_composition_unshown = 0;
+        if (state->config_composition == DSD_CONFIG_COMPOSITION_HELD) {
+            cfg_note_saved_composition(state, 1, 0);
+        }
     }
 }
 
-/* The put-backs since @p seen (cfg_note_put_backs_since()); any may change the config a replay saves. */
+/* The put-backs since @p seen (cfg_note_put_backs_since()); any may change the config a replay saves. A change of the
+   hold follows the message the settle gave since @p msg_seq_before (the receiver's "Refused: ..."), never replaces it. */
 static void
-cfg_settle_put_backs(const dsd_opts* opts, dsd_state* state, unsigned int* seen) {
+cfg_settle_put_backs(const dsd_opts* opts, dsd_state* state, unsigned int* seen, uint32_t msg_seq_before) {
     if (cfg_note_put_backs_since(state, seen)) {
-        cfg_judge_saved_composition(opts, state, 0, 0U);
+        cfg_judge_saved_composition(opts, state, 1, msg_seq_before);
     }
 }
 
@@ -13808,11 +13795,12 @@ dsd_app_drain_cmds(dsd_opts* opts, dsd_state* state) {
         /* Before each command, not only once per drain: the demod thread can take or refuse a receive request between
            two commands, and a switch between analog kinds or onto the monitor keeps the baseline of one still armed
            only while that one is unsettled (ui_arm_analog_entry()). */
+        const uint32_t settle_seq_before = state ? state->ui_msg_seq : 0U;
         ui_settle_receive_requests(opts, state);
         ui_settle_squelch(opts, state, 0);
         /* What the settle put back is no command's: counted before the command runs, so a load it adopts is not
            taken for undone by it (issue #1024). It may change the config a replay saves (issue #1027). */
-        cfg_settle_put_backs(opts, state, &put_backs_seen);
+        cfg_settle_put_backs(opts, state, &put_backs_seen, settle_seq_before);
         struct dsd_app_command cmd;
         int have = 0;
         dsd_mutex_lock(&g_mu);

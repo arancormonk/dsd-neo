@@ -6007,6 +6007,9 @@ engine_run_session(dsd_opts* opts, dsd_state* state, const dsd_engine_lifecycle_
         rc = 1;
         goto ENGINE_OUT;
     }
+    /* Whether the config a replay's session would save can be saved, judged before anything is decoded and whether or
+       not a frontend drains commands: a start that cannot is held from here (issue #1027). */
+    dsd_config_composition_judge_start(opts, state);
 
     dsd_engine_run_record_start_time_if_debug(state);
     /* The run's position feed: a new stream, allocated here and never on the decode path. A failed allocation leaves

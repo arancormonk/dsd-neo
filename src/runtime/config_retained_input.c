@@ -10,15 +10,19 @@
  */
 
 #include <dsd-neo/core/airspy_config.h>
+#include <dsd-neo/core/opts.h>
 #include <dsd-neo/core/real_if_settings.h>
 #include <dsd-neo/core/safe_api.h>
+#include <dsd-neo/core/state.h>
 #include <dsd-neo/core/state_ext.h>
 #include <dsd-neo/dsp/real_if.h>
 #include <dsd-neo/io/iq_net_spec.h>
 #include <dsd-neo/platform/atomic_compat.h>
 #include <dsd-neo/runtime/airspy_config.h>
 #include <dsd-neo/runtime/config.h>
+#include <dsd-neo/runtime/config_load_guard.h>
 #include <dsd-neo/runtime/input_spec.h>
+#include <dsd-neo/runtime/log.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -573,5 +577,72 @@ dsd_user_config_copy_retained_input(dsd_state* dst, const dsd_state* src) {
     retained_input* to = retained_input_slot(dst);
     if (to != NULL) {
         DSD_MEMCPY(to, from, sizeof *to);
+    }
+}
+
+/* The hold starting or lifting, said in the log (a frontend adds its own notice). */
+static void
+composition_log_change(const dsd_state* state, int change, const char* why) {
+    if (change == DSD_CONFIG_COMPOSITION_CHANGE_HELD) {
+        LOG_WARN(
+            "Config: the [input] this replay saves (a receiver's IF audio input) cannot carry the session's analog "
+            "monitor: %s. The replay runs on; the exit autosave is held and a save is refused until the width, "
+            "the mode or the DSP bandwidth fits it.\n",
+            why);
+    } else if (change == DSD_CONFIG_COMPOSITION_CHANGE_LEFT) {
+        LOG_INFO("Config: the session left the replay; the exit autosave is no longer held for its saved [input].\n");
+    } else if (state->config_autosave_enabled && dsd_config_load_guard_held()) {
+        LOG_INFO(
+            "Config: the [input] this replay saves carries the session's analog monitor again; a save works again, "
+            "but the exit autosave stays held: a config load did not apply.\n");
+    } else {
+        LOG_INFO("Config: the [input] this replay saves carries the session's analog monitor again; the exit autosave "
+                 "is no longer held.\n");
+    }
+}
+
+int
+dsd_config_composition_judge(const dsd_opts* opts, dsd_state* state, char* why, size_t why_size) {
+    char text[256];
+    text[0] = '\0';
+    if (why != NULL && why_size > 0U) {
+        why[0] = '\0';
+    }
+    if (opts == NULL || state == NULL) {
+        return DSD_CONFIG_COMPOSITION_CHANGE_NONE;
+    }
+    const int was_held = state->config_composition == DSD_CONFIG_COMPOSITION_HELD;
+    int refused = 0;
+    if (dsd_opts_input_saves_loaded_input(opts)) {
+        dsdneoUserConfig* saves = (dsdneoUserConfig*)calloc(1, sizeof *saves);
+        if (saves == NULL) {
+            return -1; /* judged again at the next chance */
+        }
+        dsd_snapshot_opts_to_user_config(opts, state, saves);
+        refused = dsd_user_config_if_monitor_refused(saves, text, sizeof text) ? 1 : 0;
+        DSD_SECURE_ZERO(saves, sizeof *saves);
+        free(saves);
+    }
+    state->config_composition = refused ? DSD_CONFIG_COMPOSITION_HELD : DSD_CONFIG_COMPOSITION_SAVES;
+    if (refused == was_held) {
+        return DSD_CONFIG_COMPOSITION_CHANGE_NONE;
+    }
+    const int change = refused                                   ? DSD_CONFIG_COMPOSITION_CHANGE_HELD
+                       : dsd_opts_input_saves_loaded_input(opts) ? DSD_CONFIG_COMPOSITION_CHANGE_LIFTED
+                                                                 : DSD_CONFIG_COMPOSITION_CHANGE_LEFT;
+    composition_log_change(state, change, text);
+    if (why != NULL && why_size > 0U) {
+        DSD_SNPRINTF(why, why_size, "%s", text);
+    }
+    return change;
+}
+
+void
+dsd_config_composition_judge_start(const dsd_opts* opts, dsd_state* state) {
+    if (state == NULL || state->config_composition != DSD_CONFIG_COMPOSITION_UNJUDGED) {
+        return;
+    }
+    if (dsd_config_composition_judge(opts, state, NULL, 0U) == DSD_CONFIG_COMPOSITION_CHANGE_HELD) {
+        state->config_composition_unshown = 1;
     }
 }

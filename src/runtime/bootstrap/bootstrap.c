@@ -1160,6 +1160,7 @@ bootstrap_reset_session(dsd_state* state) {
     state->config_autosave_off_session = 0;
     state->config_file_loaded_session = 0;
     state->config_composition = DSD_CONFIG_COMPOSITION_UNJUDGED;
+    state->config_composition_unshown = 0;
     dsd_config_load_guard_reset();
     dsd_user_config_forget_retained_input(state);
 }

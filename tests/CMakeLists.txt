@@ -10966,6 +10966,47 @@ if(DSD_HAS_RADIO)
     set_tests_properties(ENGINE_REPLAY_DECODE_CLOCK PROPERTIES TIMEOUT 60)
 endif()
 
+# Issue #1027: a headless replay (--frontend none, no API, so no command drain) whose saved
+# config cannot carry its analog width holds the exit autosave from the run's start.
+if(DSD_HAS_RADIO)
+    add_executable(
+        dsd-neo_test_engine_replay_saved_config_hold
+        engine/test_engine_replay_saved_config_hold.c
+    )
+    target_include_directories(
+        dsd-neo_test_engine_replay_saved_config_hold
+        PRIVATE ${PROJECT_SOURCE_DIR}/include
+    )
+    target_compile_definitions(
+        dsd-neo_test_engine_replay_saved_config_hold
+        PRIVATE
+            "DSD_NEO_TEST_IQ_FIXTURE_DIR=\"${PROJECT_SOURCE_DIR}/tests/fixtures/iq\""
+    )
+    if(NOT APPLE AND (CMAKE_C_COMPILER_ID MATCHES "GNU|Clang"))
+        target_link_libraries(
+            dsd-neo_test_engine_replay_saved_config_hold
+            PRIVATE
+                "-Wl,--start-group"
+                dsd-neo_engine
+                dsd-neo_io_radio
+                dsd-neo_io_iq
+                "-Wl,--end-group"
+                ${LIBS}
+                dsd-neo_test_support
+        )
+    else()
+        target_link_libraries(
+            dsd-neo_test_engine_replay_saved_config_hold
+            PRIVATE dsd-neo_engine ${LIBS} dsd-neo_test_support
+        )
+    endif()
+    add_test(
+        NAME ENGINE_REPLAY_SAVED_CONFIG_HOLD
+        COMMAND dsd-neo_test_engine_replay_saved_config_hold
+    )
+    set_tests_properties(ENGINE_REPLAY_SAVED_CONFIG_HOLD PROPERTIES TIMEOUT 60)
+endif()
+
 # End to end: a trunked P25 control channel replayed through the real engine, then a conventional P25 carrier of
 # another system on the same decoder state; the received identity record, the shared identity text and the second
 # carrier's history row carry none of the first system's WACN, SYS, site or control channel frequency.

@@ -320,6 +320,7 @@ test_bootstrap_starts_a_new_session(void) {
     state->config_autosave_off_session = 1;
     state->config_file_loaded_session = 1;
     state->config_composition = DSD_CONFIG_COMPOSITION_HELD;
+    state->config_composition_unshown = 1;
     (void)dsd_config_load_guard_begin();
     (void)dsd_test_unsetenv("DSD_NEO_CONFIG");
     char arg0[] = "dsd-neo";
@@ -335,7 +336,8 @@ test_bootstrap_starts_a_new_session(void) {
     rc |= expect_true("bootstrap: no load is held", !dsd_config_load_guard_held());
     rc |= expect_true("bootstrap: no config file loaded yet", !state->config_file_loaded_session);
     rc |= expect_true("bootstrap: the last session's saved-config hold is gone",
-                      state->config_composition == DSD_CONFIG_COMPOSITION_UNJUDGED);
+                      state->config_composition == DSD_CONFIG_COMPOSITION_UNJUDGED
+                          && state->config_composition_unshown == 0);
     freeState(state);
     free(state);
     free(opts);

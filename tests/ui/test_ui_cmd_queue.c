@@ -18372,7 +18372,8 @@ test_stopped_if_audio_bandwidth_rolls_back(void) {
 }
 
 /* A 48 kHz I/Q replay on the NFM monitor at @p nfm_hz, whose session saves a receiver's IF audio [input] with an IF of
-   @p if_hz and an rtl_bw_khz of @p held_bw_khz (0: none), judged once as the first drain judges it. */
+   @p if_hz and an rtl_bw_khz of @p held_bw_khz (0: none), with no config load held, judged once as the first drain
+   judges it. */
 static int
 init_replay_saving_if_input(dsd_opts* opts, dsd_state* state, void** fake_ctx, uint32_t if_hz, int held_bw_khz,
                             int nfm_hz) {
@@ -18386,6 +18387,8 @@ init_replay_saving_if_input(dsd_opts* opts, dsd_state* state, void** fake_ctx, u
     held.if_hz_is_set = 1;
     held.rtl_bw_khz = held_bw_khz;
     int rc = expect_int("replay saving IF: kept", dsd_user_config_retain_input(state, &held), 0);
+    /* No config load an earlier case left unsettled holds the exit autosave here. */
+    dsd_config_load_guard_reset();
     state->config_composition = DSD_CONFIG_COMPOSITION_UNJUDGED;
     state->config_autosave_enabled = 1;
     state->ui_msg[0] = '\0';
@@ -18466,16 +18469,64 @@ test_replay_saved_if_input_holds_the_autosave(void) {
     rc |= init_replay_saving_if_input(opts, state, fake_ctx, 9000U, 12, 0);
     rc |= expect_saved_composition("replay 9k IF at 12k", opts, state, 0);
     rc |= submit_saved_bandwidth_patch(opts, state, 48, "replay 9k IF patch rtl_bw_khz 48");
-    rc |= expect_contains("replay 9k IF patch rtl_bw_khz 48: one toast", state->ui_msg, "exit autosave held");
+    rc |= expect_contains("replay 9k IF patch rtl_bw_khz 48: one toast", state->ui_msg,
+                          "Exit autosave held: the replay's saved IF input cannot carry the analog width");
     rc |= expect_saved_composition("replay 9k IF patch rtl_bw_khz 48", opts, state, 1);
     freeState(state);
 
     rc |= init_replay_saving_if_input(opts, state, fake_ctx, 12000U, 48, 12500);
     rc |= submit_saved_bandwidth_patch(opts, state, 12, "replay IF patch rtl_bw_khz 12");
-    rc |= expect_contains("replay IF patch rtl_bw_khz 12: one toast", state->ui_msg, "exit autosave held");
+    rc |= expect_contains("replay IF patch rtl_bw_khz 12: one toast", state->ui_msg,
+                          "Exit autosave held: the replay's saved IF input cannot carry the analog width");
     rc |= expect_saved_composition("replay IF patch rtl_bw_khz 12", opts, state, 1);
     rc |= submit_saved_bandwidth_patch(opts, state, 48, "replay IF patch rtl_bw_khz 48 again");
     rc |= expect_saved_composition("replay IF patch rtl_bw_khz 48 again", opts, state, 0);
+    freeState(state);
+
+    /* A config load that did not apply holds the exit autosave beside this hold: a change that lifts this one says a
+       save works again, never that the exit autosave resumes, by a width command and by a corrective config patch
+       (whose message already says the load's hold). */
+    rc |= init_replay_saving_if_input(opts, state, fake_ctx, 12000U, 0, 12500);
+    rc |= submit_nfm_width(opts, state, 25000, "load held: nfm 25k");
+    (void)dsd_config_load_guard_begin();
+    rc |= submit_nfm_width(opts, state, 12500, "load held: nfm back to 12.5k");
+    rc |= expect_true("load held: nfm back to 12.5k: no resume claimed", strstr(state->ui_msg, "resumes") == NULL);
+    rc |= expect_contains("load held: nfm back to 12.5k: a save works again", state->ui_msg,
+                          "; the config saves again (exit autosave still held, see log)");
+    rc |= expect_saved_composition("load held: nfm back to 12.5k", opts, state, 0);
+    dsd_config_load_guard_reset();
+    freeState(state);
+    rc |= init_replay_saving_if_input(opts, state, fake_ctx, 12000U, 48, 12500);
+    rc |= submit_saved_bandwidth_patch(opts, state, 12, "load held: patch rtl_bw_khz 12");
+    (void)dsd_config_load_guard_begin();
+    rc |= submit_saved_bandwidth_patch(opts, state, 48, "load held: patch rtl_bw_khz 48");
+    rc |= expect_true("load held: patch rtl_bw_khz 48: no resume claimed", strstr(state->ui_msg, "resumes") == NULL);
+    rc |= expect_contains("load held: patch rtl_bw_khz 48: the load's hold first", state->ui_msg,
+                          "Exit autosave held (see log): ");
+    rc |= expect_saved_composition("load held: patch rtl_bw_khz 48", opts, state, 0);
+    dsd_config_load_guard_reset();
+    freeState(state);
+
+    /* The receiver refuses a width where it lands and the decoder puts the one it kept back (an empty drain settles
+       it): the refusal's toast stays, and the hold's note follows it, the hold starting or lifting. */
+    rc |= init_replay_saving_if_input(opts, state, fake_ctx, 12000U, 0, 25000);
+    rc |= submit_nfm_width(opts, state, 12500, "put back: nfm 12.5k over a held 25k");
+    demod_thread_refuses_analog_keeping(1, 25000);
+    state->ui_msg[0] = '\0';
+    (void)dsd_app_drain_cmds(opts, state);
+    rc |= expect_true("put back to 25k: the refusal stays", strncmp(state->ui_msg, "Refused: ", 9) == 0);
+    rc |= expect_contains("put back to 25k: the hold follows it", state->ui_msg,
+                          "; exit autosave held: the saved IF input cannot carry it (see log)");
+    rc |= expect_saved_composition("put back to 25k", opts, state, 1);
+    freeState(state);
+    rc |= init_replay_saving_if_input(opts, state, fake_ctx, 12000U, 0, 12500);
+    rc |= submit_nfm_width(opts, state, 25000, "put back: nfm 25k over 12.5k");
+    demod_thread_refuses_analog_keeping(1, 12500);
+    state->ui_msg[0] = '\0';
+    (void)dsd_app_drain_cmds(opts, state);
+    rc |= expect_true("put back to 12.5k: the refusal stays", strncmp(state->ui_msg, "Refused: ", 9) == 0);
+    rc |= expect_contains("put back to 12.5k: the lift follows it", state->ui_msg, "; exit autosave resumes");
+    rc |= expect_saved_composition("put back to 12.5k", opts, state, 0);
     freeState(state);
 
     /* With autosave off, the toast says a save is refused instead. */
@@ -18490,6 +18541,20 @@ test_replay_saved_if_input_holds_the_autosave(void) {
     rc |= expect_contains("replay IF start at 25k: one toast", state->ui_msg,
                           "Exit autosave held: the replay's saved IF input cannot carry the analog width");
     rc |= expect_saved_composition("replay IF start at 25k", opts, state, 1);
+    /* The run's start judged it already (the engine does, with or without a frontend, and logs it there): the first
+       drain shows the one notice, and no drain after it repeats it. */
+    state->config_composition = DSD_CONFIG_COMPOSITION_UNJUDGED;
+    dsd_config_composition_judge_start(opts, state);
+    rc |= expect_true("start judged 25k: held, not shown yet", state->config_composition == DSD_CONFIG_COMPOSITION_HELD
+                                                                   && state->config_composition_unshown == 1);
+    state->ui_msg[0] = '\0';
+    (void)dsd_app_drain_cmds(opts, state);
+    rc |= expect_contains("start judged 25k: the first drain's notice", state->ui_msg,
+                          "Exit autosave held: the replay's saved IF input cannot carry the analog width");
+    rc |= expect_true("start judged 25k: shown", state->config_composition_unshown == 0);
+    state->ui_msg[0] = '\0';
+    (void)dsd_app_drain_cmds(opts, state);
+    rc |= expect_true("start judged 25k: said once", state->ui_msg[0] == '\0');
     /* A session off the replay (as a switch leaves it) saves its own [input]: the next command lifts the hold,
        silently. */
     state->rtl_ctx = NULL;

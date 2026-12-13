@@ -6196,12 +6196,16 @@ suite runs under this compiler.
       `svc_check_analog_bandwidth()` before its width-0 return (the width commands), Analog entry with no width, and
       `RTL_SET_BW` before it stores anything; a `RTL_SET_BW` whose open fails puts the bandwidth back
       (`ui_cmd_handle_rtl_set_bw()`). During an I/Q replay that keeps a loaded IF audio `[input]` for its saves, the
-      config the session would save is dry-run after every command, every setting put back and at the first drain
-      (`cfg_judge_saved_composition()`) through the save's own check (`dsd_user_config_if_monitor_refused()`: the IF
+      config the session would save is dry-run at the run's start in the engine, with or without a frontend
+      (`dsd_config_composition_judge_start()`), and after every command and every setting put back
+      (`cfg_judge_saved_composition()`), through the save's own check (`dsd_user_config_if_monitor_refused()`: the IF
       band and the planned rate's realizability, which `dsd_user_config_save_atomic()` shares, so Save and Save As refuse
       the same); nothing is refused, and while it fails `dsd_state::config_composition` holds the exit autosave
-      (`autosave_user_config()`, a reason beside the load guard; bootstrap clears it), with one toast when the hold
-      starts and one when a change lifts it. The
+      (`autosave_user_config()`, a reason beside the load guard; bootstrap clears it). `dsd_config_composition_judge()`
+      (runtime) sets the hold and logs each change; app-control adds one toast when the hold starts and one when a change
+      lifts it (after the command's or the put-back's own message), and the first drain shows a hold the start judged
+      (`dsd_state::config_composition_unshown`). A lift while the load guard still holds the exit autosave says only that
+      a save works again. The
       start and `--print-config` refuse an IF it cannot convert and a width certain to exceed the band
       (`bootstrap_refuse_if_audio_settings()`, `dsd_if_audio_band_width_refusal()`, which `--validate-config` asks
       too); a recording's replay (`--iq-replay-if`, `--iq-info`) starts from the replay defaults, never the config's
