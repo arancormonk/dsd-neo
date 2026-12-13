@@ -124,7 +124,8 @@ it refuses ends with exit code 1 and a message that names the option or the argu
   printable ASCII and does not start with `-`; otherwise it names the option alone. A number is printed as the number
   it was read as (`-19.0 dBFS`): a negative number given where an attached key was meant is shown as that number. A
   file name is printed in file notices and errors as given, UTF-8 included (`Unable to open channel map file 'été'`):
-  the file rule above keeps a swallowed option and a control character out of it.
+  the file rule above keeps a swallowed option and a control character out of the name typed. A path the option
+  expands (`$VAR`, `~`) is printed as it expands, which that rule does not judge.
 
 ## Inputs (`-i`)
 

@@ -6066,12 +6066,16 @@ suite runs under this compiler.
     The value pass follows a sound structure (issue #1037 part 2): `dsd_cli_check_values()` (`argv_values.c`, pure)
     walks the same walk (`dsd_cli_argv_walk()` in the private `argv_internal.h`, which hands it each value as the
     parser applies it: a separate value, the rest of a short cluster, what follows `=` in a supported form, each `-r`
-    file) and refuses the first of: an empty value an option needs, a file or folder value starting with `-` or holding
-    a control character (`k_path_options`, every path option; `-i`/`-o` take `-` alone), a value longer than its option
-    holds (in the option's own words), an `-o` that is no output (`dsd_output_spec_classify()` in `input_spec.c`, which
-    the engine and the config snapshot read outputs through too). `dsd_cli_refuse_malformed_argv()` and
-    `dsd_runtime_check_start_argv()` run both checks. What a config, the environment or the filesystem decides stays
-    where it is applied. Diagnostics quote a command-line value only through `dsd_cli_value_is_printable()` (decided
+    file) and refuses the first of: a file or folder value that is empty, starts with `-`, holds a control character or
+    is longer than its option holds (`k_path_options`, every path option, in the option's own words); an `-i`/`-o`
+    value starting with `-` other than `-` or holding a control character, and an `-o` that is no output
+    (`dsd_output_spec_classify()` in `input_spec.c`, which the engine and the config snapshot read outputs through too;
+    a config's or host's device name is not judged for control characters); a short option's empty value; `-X` other
+    than 11 hex digits; `-M` with a control character; `-M`, `--trunk-scan-hold`, `--rdio-api-url` and `--api-token`
+    longer than what holds them (`k_sized_options`); a lone `.ini` argument checked as `--config`'s value.
+    `dsd_cli_refuse_malformed_argv()` and `dsd_runtime_check_start_argv()` run both checks. Nothing else is checked
+    there (numbers, choices, keys, long options' empty values are their options' own, in parse order), and what a
+    config, the environment or the filesystem decides stays where it is applied. Diagnostics quote a command-line value only through `dsd_cli_value_is_printable()` (decided
     on the whole original value; `CLI_Q`/`CLI_QA` in `args.c`), and trunk-scan logs name a target whose id is not
     printable by list and row (`TRUNK_SCAN_SHOWN()`), so no swallowed option reaches the log.
     `dsd_cli_option_takes_free_value()` names the options whose value is any text whatever it starts with, an option's

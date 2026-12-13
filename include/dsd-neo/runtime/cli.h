@@ -175,10 +175,13 @@ int dsd_cli_format_argv_refusal(const dsd_cli_argv_check* chk, char* out, size_t
  *
  * Pure, as dsd_cli_check_argv(): every value is visited in argument order as the parser will apply it (a separate
  * value, the rest of a short cluster, what follows `=` in a supported `--name=value` form, each file -r plays), and the
- * first refused is reported: an empty value an option needs, a file or folder value that starts with '-' (write
- * `./-name`; -i and -o take '-' alone, stdin and stdout) or holds a control character, a value longer than its option
- * holds, an -o value that is no output (dsd_output_spec_classify()). What depends on a config, the environment or the
- * filesystem is checked where it is applied.
+ * first refused is reported. It checks: a file or folder value (empty, starting with '-' -- write `./-name` --,
+ * holding a control character, longer than its option holds); -i and -o ('-' alone is stdin and stdout, any other
+ * value starting with '-' refused, a control character refused; -o only the outputs dsd_output_spec_classify()
+ * accepts); a short option's empty value; -X (exactly 11 hex digits); -M (a control character, its size); the sizes
+ * of --trunk-scan-hold, --rdio-api-url and --api-token; a lone .ini argument as --config's value. Nothing else: a
+ * number, a choice, a key or a long option's empty value is the parser's to refuse, so DSD_CLI_ARGV_OK does not mean
+ * the parser will accept the line.
  *
  * @return @p out->status (DSD_CLI_ARGV_OK when every value passes); @p out may be NULL.
  */

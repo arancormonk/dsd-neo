@@ -913,6 +913,10 @@ test_refusal_comes_before_any_side_effect(void) {
         {{"--config", "{ini}", "-C", "", "-h", NULL}, "Option -C requires a non-empty argument", 0},
         {{"--config", "{ini}", "-r", "--", "-x.amb", NULL}, "argument 5: a file name starting with '-'", 0},
         {{"--no-config", "-o", "pulsefoo", NULL}, "-o: no such output", 0},
+        /* the structure first, wherever each fault stands: the later -J collision, not the earlier bad -o */
+        {{"--config", "{ini}", "-o", "bogus", "-J", "--print-config", NULL},
+         "-J needs a value, but an option follows it",
+         0},
         /* limits (issue #1037): each value is checked against what holds it, an earlier over-long one not hidden by a
            later good one; before, the config loaded (and --no-config's notice printed) first */
         {{"--no-config", "--config", "{cfg1024}", "--config", "{ini}", "-h", NULL},

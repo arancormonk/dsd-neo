@@ -16758,6 +16758,11 @@ test_refused_value_echo_is_printable_only(void) {
          "Invalid --symbol-capture-format value (expected soft or legacy)"},
         {{"--iq-replay-rate", "-HSENTINEL21", NULL}, "Invalid --iq-replay-rate value (expected fast or realtime)"},
         {{"--iq-replay-rate=-HSENTINEL22", NULL, NULL}, "Invalid --iq-replay-rate value (expected fast or realtime)"},
+        {{"-g", "-HSENTINEL23", NULL}, "Invalid -g value (expected 0 for auto"},
+        {{"-n", "-HSENTINEL24", NULL}, "Invalid -n value (expected under"},
+        {{"-t", "-HSENTINEL25", NULL}, "Invalid -t value\n"},
+        {{"--iq-info", "x.wav", "--iq-replay-if", "--if-channel=-HSENTINEL26", NULL}, "--if-channel requires a value"},
+        {{"--iq-info", "x.wav", "--iq-replay-if", "--if-hz=k\nSENTINEL27", NULL}, "--if-hz: is not a frequency"},
     };
 
     int rc = 0;

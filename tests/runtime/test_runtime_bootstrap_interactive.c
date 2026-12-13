@@ -269,37 +269,44 @@ with_stdin_text(const char* text, bootstrap_interactive_fn fn, dsd_opts* opts, d
 }
 
 /* with_stdin_text(), with what the wizard wrote on stderr in @p err (empty when it could not be captured). */
+/* with_stdin_text() with what it wrote on stderr in @p err, through a pipe (no file: this test stubs the platform's
+   file layer, so the shared capture helper cannot link here). The wizard's few prompt lines fit the pipe's buffer. */
 static int
 with_stdin_text_capturing_stderr(const char* text, bootstrap_interactive_fn fn, dsd_opts* opts, dsd_state* state,
                                  char* err, size_t err_size) {
     err[0] = '\0';
-    char path[] = "dsd_neo_bootstrap_stderr_XXXXXX";
-    const int fd = mkstemp(path);
-    if (fd < 0) {
+    int fds[2];
+    if (pipe(fds) != 0) {
         return 1;
     }
     (void)fflush(stderr);
     const int saved = dup(STDERR_FILENO);
-    if (saved < 0 || dup2(fd, STDERR_FILENO) < 0) {
-        close(fd);
+    if (saved < 0 || dup2(fds[1], STDERR_FILENO) < 0) {
+        close(fds[0]);
+        close(fds[1]);
         if (saved >= 0) {
             close(saved);
         }
-        unlink(path);
         return 1;
     }
-    close(fd);
+    close(fds[1]);
     const int rc = with_stdin_text(text, fn, opts, state);
     (void)fflush(stderr);
-    (void)dup2(saved, STDERR_FILENO);
+    (void)dup2(saved, STDERR_FILENO); /* closes the pipe's last write end: the read below ends */
     close(saved);
-    FILE* f = fopen(path, "rb");
-    if (f != NULL) {
-        const size_t n = fread(err, 1U, err_size - 1U, f);
-        err[n] = '\0';
-        (void)fclose(f);
+    size_t used = 0U;
+    for (;;) {
+        const ssize_t n = read(fds[0], err + used, err_size - 1U - used);
+        if (n <= 0) {
+            break;
+        }
+        used += (size_t)n;
+        if (used + 1U >= err_size) {
+            break;
+        }
     }
-    unlink(path);
+    err[used] = '\0';
+    close(fds[0]);
     return rc;
 }
 
