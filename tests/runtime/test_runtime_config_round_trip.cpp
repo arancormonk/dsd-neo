@@ -695,6 +695,13 @@ test_quoted_text_keys_read_back(void) {
                 DSD_SNPRINTF(cfg->file_path, sizeof cfg->file_path, "%s", "kept.wav");
             }
             dsd_user_config_drop_if_keys(cfg);
+            /* The IF fields raw, their flags and named-key bookkeeping gone: the writer of another source writes
+               neither. */
+            if (strcmp(k.key, "if_device") == 0) {
+                DSD_SNPRINTF(cfg->if_device, sizeof cfg->if_device, "%s", k_rt_poison);
+            } else if (strcmp(k.key, "if_freq") == 0) {
+                DSD_SNPRINTF(cfg->if_freq, sizeof cfg->if_freq, "%s", k_rt_poison);
+            }
         } else if (strcmp(k.section, "output") == 0) {
             cfg->has_output = 0;
         } else if (strcmp(k.section, "mode") == 0) {
@@ -711,9 +718,8 @@ test_quoted_text_keys_read_back(void) {
             cfg->has_recording = 0;
         }
         const bool poisoned = rt_text_key_field_text(cfg, k) == k_rt_poison;
-        if (strcmp(k.key, "if_device") != 0 && strcmp(k.key, "if_freq") != 0
-            && (!poisoned || rt_has_key_line(rt_render(cfg), k.key) || rt_save_and_reload(cfg, back, &save_rc) != 0
-                || save_rc != 0)) {
+        if (!poisoned || rt_has_key_line(rt_render(cfg), k.key) || rt_save_and_reload(cfg, back, &save_rc) != 0
+            || save_rc != 0) {
             DSD_FPRINTF(stderr, "FAIL: quoted %s inactive (source %s): save rc %d, poisoned value %s\n", k.key,
                         k.source ? k.source : "-", save_rc, poisoned ? "kept" : "overwritten");
             rc |= 1;
@@ -994,6 +1000,40 @@ test_snapshot_values_held_whole(void) {
             rc |= rt_expect_refused(k, value.c_str(), snap, "whole");
             dsd_state_ext_free_all(&state);
         }
+    }
+    free(snap);
+    free(back);
+    return rc;
+}
+
+/*
+ * Issue #1027 B27 (review round 2): an RTL-SDR or rtl_tcp frequency field too long for rtl_freq is no loss when the
+ * session tuned to a frequency it holds as a number: the snapshot writes that number, and no mark refuses the save.
+ */
+int
+test_live_frequency_clears_the_overlong_mark(void) {
+    rt_session session;
+    dsdneoUserConfig* snap = rt_new_config();
+    dsdneoUserConfig* back = rt_new_config();
+    int rc = session.ok() && snap != nullptr && back != nullptr ? 0 : 1;
+    static const rt_whole_how k_hows[] = {RT_RTL_SPEC_FREQ, RT_RTLTCP_SPEC_FREQ};
+    for (size_t i = 0; rc == 0 && i < sizeof k_hows / sizeof k_hows[0]; i++) {
+        DSD_MEMSET(session.opts, 0, sizeof *session.opts);
+        DSD_MEMSET(session.state, 0, sizeof *session.state);
+        (void)rt_whole_set(session.opts, k_hows[i], sizeof(dsdneoUserConfig::rtl_freq));
+        session.opts->rtlsdr_center_freq = 851375000U;
+        dsd_snapshot_opts_to_user_config(session.opts, session.state, snap);
+        const char* marked = dsd_user_config_unholdable_key(snap);
+        int save_rc = -1;
+        const int harness = rt_save_and_reload(snap, back, &save_rc);
+        if (marked != nullptr || harness != 0 || save_rc != 0 || strcmp(back->rtl_freq, "851375000") != 0) {
+            DSD_FPRINTF(stderr,
+                        "FAIL: an overlong frequency field tuned to 851375000: marked %s, save rc %d, reloaded "
+                        "\"%s\"\n",
+                        marked ? marked : "(none)", save_rc, back->rtl_freq);
+            rc |= 1;
+        }
+        dsd_state_ext_free_all(session.state);
     }
     free(snap);
     free(back);
@@ -1732,6 +1772,7 @@ config_round_trip_tests(void) {
     rc |= test_snapshot_values_held_whole();
     rc |= test_retained_input_never_holds_an_unholdable_mark();
     rc |= test_replaced_key_drops_its_unholdable_mark();
+    rc |= test_live_frequency_clears_the_overlong_mark();
     rc |= test_refused_airspy_selection_stays_refused();
     rc |= test_corrected_airspy_serial_clears_its_refusal();
     rc |= test_raw_invalid_airspy_serial_keeps_the_refusal();
