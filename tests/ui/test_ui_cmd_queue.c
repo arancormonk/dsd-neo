@@ -12330,6 +12330,9 @@ typedef struct {
     int recorded_khz;
     uint32_t running_hz;
     uint32_t created_hz;
+    int policy_known;   /* the fake stream reports its demodulator's digital resample policy */
+    int running_policy; /* the digital resample policy the running stream's demodulator was configured with */
+    int created_policy;
     int refuse_tetra;
     int refuse_all;
     int checks;
@@ -12445,6 +12448,7 @@ __wrap_rtl_stream_create(dsd_opts* opts, RtlSdrContext** out_ctx) {
         made->real_if = opts->real_if;
     }
     g_fake_replay.created_hz = opts ? fake_replay_plan_hz(opts) : 0U;
+    g_fake_replay.created_policy = opts ? opts->digital_resample_mode : -1;
     if (opts && g_config_rtl_open_ok) {
         /* The stream opens a new channel: closed on the analog family (issue #899). */
         const dsd_squelch_setting opened = dsd_squelch_setting_of_opts(opts);
@@ -12474,6 +12478,7 @@ __wrap_rtl_stream_start_gated(RtlSdrContext* ctx, const rtl_stream_start_gate* s
         g_config_rtl_opened_capture = capturing;
         config_rtl_start_latch(1);
         g_fake_replay.running_hz = g_fake_replay.created_hz;
+        g_fake_replay.running_policy = g_fake_replay.created_policy;
         /* The receiver opens on the gate the start passes it (issue #899): with none, on the options copy's own. */
         g_config_rtl_start_gate_given = start_gate != NULL;
         g_config_rtl_start_gate_resolved = start_gate ? start_gate->resolved : -1;
@@ -12579,6 +12584,15 @@ __wrap_rtl_stream_replay_replan_check_request(const dsd_opts* opts, const rtl_st
         return RTL_STREAM_REPLAN_NO_REPLAY;
     }
     return fake_replay_replan_check(req, out_dsp_rate_hz, out_resampled, why, why_size);
+}
+
+int __wrap_rtl_stream_get_digital_resample_mode(void);
+
+/* The fake replay's or fixed stream's demodulator policy (-1 for any other case's stream, which so never reopens for
+   it). */
+int
+__wrap_rtl_stream_get_digital_resample_mode(void) {
+    return g_fake_replay.policy_known ? g_fake_replay.running_policy : -1;
 }
 
 int
@@ -16298,6 +16312,8 @@ init_replay_replan_context(dsd_opts* opts, dsd_state* state, void** fake_ctx, ui
     g_fake_replay.capture_hz = capture_hz;
     g_fake_replay.recorded_khz = recorded_khz;
     g_fake_replay.running_hz = fake_replay_plan_hz(opts);
+    g_fake_replay.policy_known = 1;
+    g_fake_replay.running_policy = opts->digital_resample_mode;
     g_fake_replay.checkpoint.data_offset = 30720U;
     g_fake_replay.checkpoint.event_index = 1U;
     g_fake_replay.checkpoint.timeline_samples = 16897U;
@@ -16689,6 +16705,8 @@ init_stream_replan_context(dsd_opts* opts, dsd_state* state, void** fake_ctx, co
     reset_rx_family_wrap();
     g_config_rtl_open_ok = 1;
     g_fake_request_rate_hz = running_hz;
+    g_fake_replay.policy_known = 1;
+    g_fake_replay.running_policy = opts->digital_resample_mode;
     dsd_engine_note_stream_source(opts, state, 0);
 }
 
@@ -16758,6 +16776,51 @@ test_stream_bandwidth_change_replans(void) {
     freeState(&state);
 
     reset_rx_family_wrap();
+    return rc;
+}
+
+/*
+ * Issue #1027: a config apply over a running raw I/Q stream whose [input] names no digital_resample runs auto
+ * (apply_input_config()), and the session saves auto; the stream's demodulator took the policy when it opened, so on
+ * the same rate plan it kept resampling by the old one. It restarts once on the new policy; a config that keeps the
+ * policy restarts nothing.
+ */
+static int
+test_stream_config_resample_policy_reaches_the_stream(void) {
+    dsd_opts* opts = NULL;
+    dsd_state* state = NULL;
+    if (heap_fixture_new(&opts, &state) != 0) {
+        return 1;
+    }
+    static void* fake_ctx[2];
+    dsdneoUserConfig* cfg = (dsdneoUserConfig*)calloc(1, sizeof *cfg);
+    int rc = cfg == NULL ? 1 : 0;
+
+    static const struct {
+        const char* key;
+        const char* value;
+        int want;
+    } k_cases[] = {{"input_warn_db", "-30", 0}, {"digital_resample", "off", 2}};
+
+    for (size_t i = 0; cfg != NULL && i < sizeof k_cases / sizeof k_cases[0]; i++) {
+        init_stream_replan_context(opts, state, fake_ctx, k_stream_240k, 48, 48000);
+        opts->digital_resample_mode = 2;
+        g_fake_replay.running_policy = 2;
+        dsd_user_config_init(cfg);
+        (void)dsd_user_config_apply_section(cfg, "input");
+        (void)dsd_user_config_apply_key(cfg, "input", k_cases[i].key, k_cases[i].value);
+        rc |= submit_config(opts, state, cfg, "stream resample policy: patch");
+        rc |= expect_int("stream resample policy: not failed", dsd_app_command_test_last_failed(), 0);
+        rc |= expect_int("stream resample policy: the options", opts->digital_resample_mode, k_cases[i].want);
+        rc |= expect_int("stream resample policy: the demodulator runs it", g_fake_replay.running_policy,
+                         k_cases[i].want);
+        rc |= expect_int("stream resample policy: restarts", g_config_rtl_creates, k_cases[i].want != 2 ? 1 : 0);
+        state->rtl_ctx = NULL;
+        freeState(state);
+    }
+    free(cfg);
+    reset_rx_family_wrap();
+    heap_fixture_free(opts, state);
     return rc;
 }
 
@@ -18859,7 +18922,10 @@ test_replay_saves_digital_resample_it_runs(void) {
                      0); /* auto */
 
     /* A patch whose [input] names no digital_resample runs auto (apply_input_config()), and the save holds what runs;
-       it kept the retained off. One naming off runs and saves off. */
+       it kept the retained off. One naming off runs and saves off. The replay's demodulator runs the policy too: it
+       took the policy only when the stream was configured, so the replay, whose rate chain the patch leaves alone,
+       kept resampling by the old one while the save said auto. It reopens where it stopped, once, on the new policy;
+       a patch that keeps the policy reopens nothing. */
     static const struct {
         const char* key;
         const char* value;
@@ -18873,12 +18939,26 @@ test_replay_saves_digital_resample_it_runs(void) {
         rc |= expect_int("replay digital_resample follows: retained", dsd_user_config_retain_input(&state, &off_stream),
                          0);
         opts.digital_resample_mode = 2;
+        g_fake_replay.running_policy = 2;
+        g_fake_replay.checkpoint_reads = 0;
+        g_fake_replay.checkpoint.data_offset = 30720U;
+        DSD_MEMSET(g_fake_replay_creates, 0, sizeof g_fake_replay_creates);
+        g_config_rtl_creates = 0;
         dsd_user_config_init(&cfg);
         (void)dsd_user_config_apply_section(&cfg, "input");
         (void)dsd_user_config_apply_key(&cfg, "input", k_follow[i].key, k_follow[i].value);
         rc |= submit_config(&opts, &state, &cfg, "replay digital_resample follows: patch");
         rc |= expect_int("replay digital_resample follows: not failed", dsd_app_command_test_last_failed(), 0);
         rc |= expect_int("replay digital_resample follows: runs", opts.digital_resample_mode, k_follow[i].want);
+        rc |= expect_int("replay digital_resample follows: the demodulator runs it", g_fake_replay.running_policy,
+                         k_follow[i].want);
+        const int reopens = k_follow[i].want != 2 ? 1 : 0;
+        rc |= expect_int("replay digital_resample follows: reopens", g_config_rtl_creates, reopens);
+        if (reopens) {
+            rc |= expect_resumed_at_checkpoint("replay digital_resample follows: resumes at the checkpoint", 0);
+            rc |= expect_true("replay digital_resample follows: decode time stays on the capture",
+                              dsd_decode_clock_source() == DSD_DECODE_CLOCK_REPLAY);
+        }
         dsd_snapshot_opts_to_user_config(&opts, &state, &snap);
         rc |= expect_int("replay digital_resample follows: saves", dsd_user_config_digital_resample_after(&snap, -1),
                          k_follow[i].want);
@@ -37489,6 +37569,7 @@ cmd_queue_behaviour_cases(void) {
     rc |= test_replay_refused_replan_restores_the_profile();
     rc |= test_replay_config_apply_replans();
     rc |= test_stream_bandwidth_change_replans();
+    rc |= test_stream_config_resample_policy_reaches_the_stream();
     rc |= test_config_same_dongle_keeps_the_input_level();
     rc |= test_rtl_row_reselect_keeps_the_input_level();
     rc |= test_stream_mode_change_replans();

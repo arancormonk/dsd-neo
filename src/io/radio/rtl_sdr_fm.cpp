@@ -14295,6 +14295,11 @@ rtl_stream_get_request_rate_hz(void) {
 }
 
 extern "C" int
+rtl_stream_get_digital_resample_mode(void) {
+    return g_stream ? g_pub_digital_resample_mode.load(std::memory_order_relaxed) : -1;
+}
+
+extern "C" int
 rtl_stream_get_complex_rate_hz(void) {
     return g_pub_complex_rate.load(std::memory_order_relaxed);
 }
