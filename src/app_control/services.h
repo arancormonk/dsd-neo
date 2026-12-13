@@ -1180,8 +1180,7 @@ typedef void (*svc_replay_profile_restore_fn)(dsd_opts* opts, dsd_state* state, 
  *        reopen it where it stopped (issue #701). Caller holds the P25 SM tick guard; decoder thread.
  *
  * Does nothing unless the input in force is a replay (dsd_opts_input_is_iq_replay()) with a stream running, and
- * nothing when the options plan the chain it runs and its demodulator runs their digital resample policy (a stream
- * takes the policy only when it opens: a new one reopens it here, on the same chain). A plan no chain reaches is refused before anything stops: @p restore
+ * nothing when the options plan the chain it runs. A plan no chain reaches is refused before anything stops: @p restore
  * puts the caller's profile back and @p why gets the planner's reason. Otherwise the stream stops with the decode clock
  * kept on the capture (the media time goes on from the checkpoint, so it never runs backwards), the reader's checkpoint
  * is taken (rtl_stream_replay_checkpoint()), and a start resumes from it. A start that fails puts the profile back and
@@ -1203,8 +1202,7 @@ int svc_rtl_replay_replan_locked(dsd_opts* opts, dsd_state* state, const char* r
  *        thread.
  *
  * The stream twin of svc_rtl_replay_replan_locked(). Does nothing unless the input in force is a fixed live stream
- * (dsd_opts_input_is_fixed_stream()) with a stream running, and nothing when its source rate plans the rate it runs
- * and its demodulator runs the options' digital resample policy.
+ * (dsd_opts_input_is_fixed_stream()) with a stream running, and nothing when its source rate plans the rate it runs.
  * The plan is asked from the spec before anything stops (dsd_input_dsp_stream_plan_check()): one no chain reaches is
  * refused, @p restore puts the caller's profile back and @p why gets the planner's reason, the stream running on.
  * Otherwise the stream restarts (svc_rtl_restart_locked(): it reconnects, or binds again, and the decoder takes a

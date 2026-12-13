@@ -1116,12 +1116,6 @@ rtl_stream_get_request_rate_hz(void) {
     return g_request_rate_hz >= 0 ? g_request_rate_hz : g_demod_rate_hz;
 }
 
-/* No case's stream reports a digital resample policy: a re-plan never reopens a stream for one. */
-int
-rtl_stream_get_digital_resample_mode(void) {
-    return -1;
-}
-
 /* The analog width view's reading of the unset NFM default where the channel filter runs but the rate cannot realize
    the default: the legacy WIDE plan's passband, which no rate these cases run at falls back on. */
 int

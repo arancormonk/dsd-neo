@@ -2293,16 +2293,6 @@ svc_rtl_replay_reopen_locked(dsd_opts* opts, dsd_state* state, const char* reaso
     return SVC_REPLAY_REPLAN_FAILED;
 }
 
-/* Whether the running stream's demodulator runs a digital resample policy other than the options' (issue #1027): it
-   copies the policy only when it is configured (rtl_demod_config_from_env_and_opts()), so a config apply that changes
-   it while the stream keeps its rate chain leaves the stream on the old one, and the session saves a policy the stream
-   does not run. The re-plan reopens such a stream on the options. */
-static int
-svc_rtl_stream_resample_policy_stale(const dsd_opts* opts) {
-    const int running = rtl_stream_get_digital_resample_mode();
-    return running >= 0 && running != opts->digital_resample_mode;
-}
-
 int
 svc_rtl_replay_replan_locked(dsd_opts* opts, dsd_state* state, const char* reason,
                              svc_replay_profile_restore_fn restore, const void* restore_ctx, uint32_t* out_dsp_rate_hz,
@@ -2314,8 +2304,7 @@ svc_rtl_replay_replan_locked(dsd_opts* opts, dsd_state* state, const char* reaso
     char reason_text[192];
     const int verdict =
         rtl_stream_replay_replan_check(opts, out_dsp_rate_hz, out_resampled, reason_text, sizeof reason_text);
-    if (verdict == RTL_STREAM_REPLAN_NO_REPLAY
-        || (verdict == RTL_STREAM_REPLAN_SAME && !svc_rtl_stream_resample_policy_stale(opts))) {
+    if (verdict == RTL_STREAM_REPLAN_NO_REPLAY || verdict == RTL_STREAM_REPLAN_SAME) {
         return SVC_REPLAY_REPLAN_KEPT;
     }
     if (verdict == RTL_STREAM_REPLAN_REFUSED) {
@@ -2358,7 +2347,7 @@ svc_fixed_stream_replan_locked(dsd_opts* opts, dsd_state* state, const char* rea
     if (out_dsp_rate_hz) {
         *out_dsp_rate_hz = rate_hz;
     }
-    if ((int)rate_hz == rtl_stream_get_request_rate_hz() && !svc_rtl_stream_resample_policy_stale(opts)) {
+    if ((int)rate_hz == rtl_stream_get_request_rate_hz()) {
         /* No start follows to say what a stream under TETRA needs; a switch to TETRA says it now. */
         dsd_engine_note_iq_stream_tetra(opts);
         return SVC_REPLAY_REPLAN_KEPT;

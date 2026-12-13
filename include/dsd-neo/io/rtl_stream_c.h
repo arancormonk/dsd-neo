@@ -845,17 +845,6 @@ int rtl_stream_analog_fits_band(int kind, int width_hz, int rate_hz, int band_hz
 int rtl_stream_get_request_rate_hz(void);
 
 /**
- * @brief The digital resample policy the running stream's demodulator was configured with.
- *
- * A stream copies dsd_opts::digital_resample_mode when it is configured (its open, or a reopen), and runs that policy
- * until it is configured again; a later change to the options reaches it only through a reopen. Read on the decoder
- * thread, which opens and stops the stream.
- *
- * @return A DSD_DIGITAL_RESAMPLE_* value, or -1 with no stream.
- */
-int rtl_stream_get_digital_resample_mode(void);
-
-/**
  * @brief When the input came back from the last retune's mute, on the decode clock.
  *
  * A retune arms a mute that discards the samples the device can still deliver from before it (a HackRF's whole
