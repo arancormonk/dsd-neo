@@ -3407,9 +3407,14 @@ dmr_cspdu_dispatch(dsd_opts* opts, dsd_state* state, uint8_t cs_pdu_bits[], uint
 
     const dmr_cspdu_shape* const shape = dmr_cspdu_current_shape();
     if (dmr_cspdu_malformed(state, cs_pdu_bits, csbk_o, csbk_fid, csbk_pf, shape)) {
-        DSD_FPRINTF(stderr, "%s", KRED);
-        DSD_FPRINTF(stderr, "\n Malformed Control Signalling Block (CSBKO %02X); ignored", csbk_o);
-        DSD_FPRINTF(stderr, "%s", KNRM);
+        // Refused either way. The label is a verdict on the content, so a single CSBK whose check failed (and that -F
+        // did not accept as RAS), or whose FEC failed, gets none: its fields were never read. An assembled MBC keeps
+        // its diagnostics.
+        if (shape->is_mbc != 0U || (CRCCorrect == 1 && IrrecoverableErrors == 0)) {
+            DSD_FPRINTF(stderr, "%s", KRED);
+            DSD_FPRINTF(stderr, "\n Malformed Control Signalling Block (CSBKO %02X); ignored", csbk_o);
+            DSD_FPRINTF(stderr, "%s", KNRM);
+        }
         return;
     }
     /* Activity for a scan quiet check (issue #834), from the bursts that proved it, now the PDU is not refused: with

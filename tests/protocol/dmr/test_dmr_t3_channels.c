@@ -39,6 +39,7 @@
 #include <sys/types.h>
 
 #include "dmr_abs_params.h"
+#include "dmr_bptc_off_code.h"
 #include "dmr_bptc_test_encoder.h"
 #include "dmr_crc_provenance.h"
 #include "dsd-neo/core/opts_fwd.h"
@@ -1188,9 +1189,11 @@ test_scan_activity_only_from_accepted_control(void) {
 
 /* A single CSBK through the burst handler on slot 0, what it printed to stderr in @p out: opcode @p csbko, feature set
    @p fid, protect flag @p pf, last-block bit @p lb, channel 0, TG 1001 and source 2002; its CRC passes when @p crc_ok,
-   otherwise its low bit is flipped (the BPTC stays on the code); reserved bits R = @p r. */
+   otherwise its low bit is flipped; reserved bits R = @p r. The BPTC stays on the code, or with @p off_code is left off
+   it with its payload intact (FEC failed, the CRC as sent). */
 static void
-send_csbk_captured(uint8_t csbko, uint8_t fid, uint8_t pf, uint8_t lb, int crc_ok, uint8_t r, char* out, size_t cap) {
+send_csbk_coded(uint8_t csbko, uint8_t fid, uint8_t pf, uint8_t lb, int crc_ok, uint8_t r, int off_code, char* out,
+                size_t cap) {
     uint8_t bytes[12] = {0};
     uint8_t bits[96];
     uint8_t info[196];
@@ -1209,11 +1212,20 @@ send_csbk_captured(uint8_t csbko, uint8_t fid, uint8_t pf, uint8_t lb, int crc_o
     advance_to_slot(0);
     g_state.currentslot = 0;
     dmr_test_encode_bptc_196x96(bits, reserved, info);
+    if (off_code) {
+        assert(dmr_test_bptc_make_off_code(info, bits, reserved));
+    }
     dsd_test_capture_stderr cap_err;
     assert(dsd_test_capture_stderr_begin(&cap_err, "dmr_csbk_labels") == 0);
     dmr_data_burst_handler_origin(&g_opts, &g_state, info, 0x03U, NULL, DMR_BURST_ORIGIN_BS);
     assert(dsd_test_capture_stderr_end(&cap_err) == 0);
     assert(dsd_test_capture_stderr_read(&cap_err, out, cap) == 0);
+}
+
+/* send_csbk_coded() with the BPTC on the code. */
+static void
+send_csbk_captured(uint8_t csbko, uint8_t fid, uint8_t pf, uint8_t lb, int crc_ok, uint8_t r, char* out, size_t cap) {
+    send_csbk_coded(csbko, fid, pf, lb, crc_ok, r, 0, out, cap);
 }
 
 /* What a CSBK left since prepare_no_effect_check(): the control channel heartbeat, the anchor and scan activity. */
@@ -1238,8 +1250,8 @@ prepare_csbk_case(int relaxed) {
     dsd_opts_set_relaxed_crc(&g_opts, relaxed);
 }
 
-/* "Protected Control Signalling Block(s)" is a verdict on a CSBK's content: one whose check failed (and that -F did
-   not accept as RAS) prints no label, its relaxed heartbeat as before. A checked or RAS-accepted one is labelled as
+/* "Protected Control Signalling Block(s)" is a verdict on a CSBK's content: one whose check or FEC failed (and that -F
+   did not accept as RAS) prints no label, its relaxed heartbeat as before. A checked or RAS-accepted one is labelled as
    before; the Hytera XPT opcodes that use the bit as a field are not. */
 static void
 test_csbk_protected_label_needs_checked_content(void) {
@@ -1267,6 +1279,19 @@ test_csbk_protected_label_needs_checked_content(void) {
     e = csbk_effects_since_prepare();
     assert(e.heartbeat && !e.anchor && !e.evidence);
 
+    /* Its CRC intact but its BPTC off the code, PF 1, strict CRC: FEC ERR, no label and no effect. */
+    prepare_csbk_case(0);
+    send_csbk_coded(25U, 0x00U, 1U, 1U, 1, 0U, 1, out, sizeof out);
+    assert(strstr(out, "(FEC ERR)") != NULL);
+    assert(strstr(out, "Protected Control Signalling Block") == NULL);
+    assert(no_effect_since_prepare());
+
+    /* A RAS signature (R = 4, check failed), PF 1, strict CRC: not accepted, so no label and no effect. */
+    prepare_csbk_case(0);
+    send_csbk_captured(25U, 0x00U, 1U, 1U, 0, 4U, out, sizeof out);
+    assert(strstr(out, "Protected Control Signalling Block") == NULL);
+    assert(no_effect_since_prepare());
+
     /* RAS-accepted (R = 4, check failed), PF 1, relaxed CRC: labelled, effects as a checked CSBK. */
     prepare_csbk_case(1);
     send_csbk_captured(25U, 0x00U, 1U, 1U, 0, 4U, out, sizeof out);
@@ -1283,6 +1308,69 @@ test_csbk_protected_label_needs_checked_content(void) {
     assert(strcmp(g_state.dmr_branding_sub, "XPT ") == 0);
     e = csbk_effects_since_prepare();
     assert(e.heartbeat && e.anchor && e.evidence);
+}
+
+/* "Malformed Control Signalling Block" is a verdict on a single CSBK's content: one whose check failed (and that -F
+   did not accept as RAS), or whose FEC failed, is refused before any effect as before, without the label. An assembled
+   MBC keeps its diagnostics. */
+static void
+test_csbk_malformed_label_needs_checked_content(void) {
+    char out[8192];
+
+    /* Passing standard C_BCAST single block without LB: malformed, labelled, refused before any effect. */
+    prepare_csbk_case(0);
+    send_csbk_captured(40U, 0x00U, 0U, 0U, 1, 0U, out, sizeof out);
+    assert(strstr(out, "Malformed Control Signalling Block (CSBKO 28)") != NULL);
+    assert(no_effect_since_prepare());
+
+    /* The same failing under relaxed CRC: no label, still refused before the heartbeat. */
+    prepare_csbk_case(1);
+    send_csbk_captured(40U, 0x00U, 0U, 0U, 0, 0U, out, sizeof out);
+    assert(strstr(out, "Malformed Control Signalling Block") == NULL);
+    assert(no_effect_since_prepare());
+
+    /* The same with its CRC intact but its BPTC off the code, strict CRC: no label, refused before any effect. */
+    prepare_csbk_case(0);
+    send_csbk_coded(40U, 0x00U, 0U, 0U, 1, 0U, 1, out, sizeof out);
+    assert(strstr(out, "(FEC ERR)") != NULL);
+    assert(strstr(out, "Malformed Control Signalling Block") == NULL);
+    assert(no_effect_since_prepare());
+
+    /* The same with a RAS signature (R = 4) under strict CRC: not accepted, no label, refused before any effect. */
+    prepare_csbk_case(0);
+    send_csbk_captured(40U, 0x00U, 0U, 0U, 0, 4U, out, sizeof out);
+    assert(strstr(out, "Malformed Control Signalling Block") == NULL);
+    assert(no_effect_since_prepare());
+
+    /* The same RAS-accepted (R = 4) under relaxed CRC: labelled, refused before any effect. */
+    prepare_csbk_case(1);
+    send_csbk_captured(40U, 0x00U, 0U, 0U, 0, 4U, out, sizeof out);
+    assert(strstr(out, "-RAS") != NULL);
+    assert(strstr(out, "Malformed Control Signalling Block (CSBKO 28)") != NULL);
+    assert(no_effect_since_prepare());
+
+    /* A failed absolute grant MBC of two continuations (CG_AP takes exactly one) keeps its diagnostics. */
+    prepare_csbk_case(1);
+    uint8_t blocks[2][96];
+    uint8_t all[2 * 96];
+    send_csbk_or_header(0, 49U, 0x0FFFU, 1);
+    build_abs_block(blocks[0], 49U, 123U, 451U, 400U);
+    build_abs_block(blocks[1], 49U, 0U, 0U, 0U);
+    put_bits(blocks[1], 0, 1U, 1);
+    DSD_MEMCPY(all, blocks[0], 96);
+    DSD_MEMCPY(all + 96, blocks[1], 96);
+    put_bits(blocks[1], 80, (uint32_t)(dsd_crc_ccitt16_bits(all, 2U * 96U - 16U) ^ 1U), 16); /* CRC16 fails */
+    dsd_test_capture_stderr cap_err;
+    assert(dsd_test_capture_stderr_begin(&cap_err, "dmr_mbc_labels") == 0);
+    send_burst(0, blocks[0], 0x05);
+    send_burst(0, blocks[1], 0x05);
+    assert(dsd_test_capture_stderr_end(&cap_err) == 0);
+    assert(dsd_test_capture_stderr_read(&cap_err, out, sizeof out) == 0);
+    assert(strstr(out, "Multi Block Control Message CRC16 ERR") != NULL);
+    assert(strstr(out, "Malformed Control Signalling Block (CSBKO 31)") != NULL);
+    assert(no_effect_since_prepare());
+    assert(not_followed(123U));
+    dsd_trunk_tuning_hooks_set((dsd_trunk_tuning_hooks){0});
 }
 
 /* C_BCAST announcements that name a channel by BC_AP or VN_AP (Ann_WD_TSCC's MBC form, Vote_Now and Adjacent_Site on
@@ -2687,6 +2775,7 @@ main(void) {
     test_header_only_mbc_refreshes_nothing();
     test_scan_activity_only_from_accepted_control();
     test_csbk_protected_label_needs_checked_content();
+    test_csbk_malformed_label_needs_checked_content();
     test_c_bcast_bad_abs_params_no_effect();
     test_chan_freq_header_fff_uses_bcap_chan();
     test_unmapped_grant_recorded_once_per_channel();
