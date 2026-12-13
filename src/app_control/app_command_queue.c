@@ -10227,15 +10227,16 @@ ui_publish_analog_bandwidth(dsd_opts* opts, dsd_state* state, int previous_hz) {
 }
 
 /* The analog kind the session runs once the config's [mode] is applied (dsd_analog_demod), or -1 when it does not run
-   the analog family: decode = "analog" is NFM and decode = "am" AM. A [mode] without a decode key (a demod or LRRP
-   setting alone) applies no preset (dsd_apply_decode_mode_preset() refuses DSDCFG_MODE_UNSET), so the session keeps its
-   family and kind, as it does without a [mode]. The M17 encoder never runs it. */
+   the analog family: decode = "analog" is NFM and decode = "am" AM. A [mode] whose decode value no preset implements
+   (no decode key, DSDCFG_MODE_UNSET, or a C caller's value outside the enum) applies no preset: staging refuses it with
+   nothing changed (dsd_decode_mode_has_preset()), so the session keeps its family and kind, as it does without a
+   [mode]. The M17 encoder never runs it. */
 static int
 cfg_analog_kind_after(const dsd_opts* opts, const dsdneoUserConfig* cfg) {
     if (opts->m17encoder == 1) {
         return -1;
     }
-    if (cfg->has_mode && cfg->decode_mode != DSDCFG_MODE_UNSET) {
+    if (cfg->has_mode && dsd_decode_mode_has_preset(cfg->decode_mode)) {
         if (cfg->decode_mode == DSDCFG_MODE_AM) {
             return DSD_ANALOG_DEMOD_AM;
         }
@@ -10287,7 +10288,7 @@ cfg_replay_rate_hz(const dsd_opts* opts, const dsd_state* state, const dsdneoUse
         bw_khz = dsd_analog_rtl_dsp_bw_or_default(cfg->rtl_bw_khz);
         bw_source = DSD_RTL_DSP_BW_SOURCE_EXPLICIT;
     }
-    const int has_mode = cfg->has_mode && cfg->decode_mode != DSDCFG_MODE_UNSET;
+    const int has_mode = cfg->has_mode && dsd_decode_mode_has_preset(cfg->decode_mode);
     const int frame_tetra = has_mode ? cfg->decode_mode == DSDCFG_MODE_TETRA : opts->frame_tetra == 1;
     const int analog_family =
         has_mode ? cfg_mode_is_analog_family(opts, cfg->decode_mode) : dsd_opts_is_analog_family(opts);
@@ -10681,7 +10682,7 @@ cfg_check_iq_stream_spec(const dsd_opts* opts, dsd_state* state, const dsdneoUse
     char spec[sizeof opts->audio_in_dev];
     char why[192];
     const int bw_khz = input->rtl_bw_khz ? dsd_analog_rtl_dsp_bw_or_default(input->rtl_bw_khz) : opts->rtl_dsp_bw_khz;
-    const int has_mode = cfg->has_mode && cfg->decode_mode != DSDCFG_MODE_UNSET;
+    const int has_mode = cfg->has_mode && dsd_decode_mode_has_preset(cfg->decode_mode);
     const int tetra = has_mode ? cfg->decode_mode == DSDCFG_MODE_TETRA : opts->frame_tetra == 1;
     if (dsd_user_config_iq_stream_input_spec(input, spec, sizeof spec, why, sizeof why) == 0
         && dsd_input_dsp_stream_plan_check(spec, bw_khz, tetra, NULL, why, sizeof why) == 0) {
@@ -11043,7 +11044,7 @@ cfg_if_audio_rate_changes(const dsd_opts* opts, const dsdneoUserConfig* cfg) {
     const int staged_bw = 0; /* no radio input to stage it for */
 #endif
     const int bw_after = staged_bw ? dsd_analog_rtl_dsp_bw_or_default(cfg->rtl_bw_khz) : opts->rtl_dsp_bw_khz;
-    const int has_mode = cfg->has_mode && cfg->decode_mode != DSDCFG_MODE_UNSET;
+    const int has_mode = cfg->has_mode && dsd_decode_mode_has_preset(cfg->decode_mode);
     const int tetra_after = has_mode ? cfg->decode_mode == DSDCFG_MODE_TETRA : opts->frame_tetra == 1;
     return bw_after != opts->rtl_dsp_bw_khz
            || dsd_input_dsp_target_hz(bw_after, 1, 0, tetra_after)
@@ -11163,8 +11164,9 @@ cfg_check_if_audio_replan(const dsd_opts* opts, dsd_state* state, const dsdneoUs
     /* The bandwidth and mode staging takes (apply_cfg_replay_replan(), the [mode] preset). */
     const int bw_khz = cfg_uses_rtl_runtime(cfg) && cfg->rtl_bw_khz ? dsd_analog_rtl_dsp_bw_or_default(cfg->rtl_bw_khz)
                                                                     : opts->rtl_dsp_bw_khz;
-    const int tetra = (cfg->has_mode && cfg->decode_mode != DSDCFG_MODE_UNSET) ? cfg->decode_mode == DSDCFG_MODE_TETRA
-                                                                               : opts->frame_tetra == 1;
+    const int tetra = (cfg->has_mode && dsd_decode_mode_has_preset(cfg->decode_mode))
+                          ? cfg->decode_mode == DSDCFG_MODE_TETRA
+                          : opts->frame_tetra == 1;
     char why[128];
     if (!svc_if_audio_replan_refused(opts, state, bw_khz, tetra, why, sizeof why)) {
         return UI_CMD_APPLY_COMPLETED;

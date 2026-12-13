@@ -18288,6 +18288,13 @@ test_stopped_if_audio_holds_widths_to_its_band(void) {
     rc |= expect_true("stopped IF load nfm 25k: nothing staged, nothing opened",
                       opts->analog_nfm_bandwidth_hz == 12500 && g_config_rtl_creates == 0);
     rc |= expect_next_save_ok("stopped IF load nfm 25k", opts, state, dir);
+    /* A decode value no preset implements leaves the session on the monitor, as staging refuses it: the width is held
+       to the band all the same. */
+    cfg.decode_mode = (dsdneoUserDecodeMode)(DSDCFG_MODE_TETRA + 1);
+    rc |= submit_config(opts, state, &cfg, "stopped IF load nfm 25k, unknown mode");
+    rc |= expect_true("stopped IF load nfm 25k, unknown mode: the width not taken",
+                      opts->analog_nfm_bandwidth_hz == 12500 && dsd_opts_is_analog_family(opts));
+    rc |= expect_next_save_ok("stopped IF load nfm 25k, unknown mode", opts, state, dir);
     freeState(state);
 
     init_stopped_if_audio(opts, state, fake_ctx, 9000U, 48, 1, 12500);
