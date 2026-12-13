@@ -660,9 +660,9 @@ typedef struct dsdneoUserConfig {
        DSD_USER_CONFIG_UNHOLDABLE_* bit each: a value longer than its field (a -i path past file_path's 1023 bytes, a
        Soapy argument string, an rtl_tcp, TCP or UDP host, an RTL-SDR frequency field) is left empty and marked, never
        cut to another name. A save refuses an [input] that writes a marked key, naming it, and --print-config leaves the
-       key out, saying so (dsd_user_config_unholdable_key()). A replay's retained [input] keeps the marks; a patch naming
-       a marked key clears its mark, and so does a value the key takes (dsd_user_config_apply_key(), a profile overlay);
-       one it refuses keeps it. 0 in a loaded config. */
+       key out, saying so (dsd_user_config_unholdable_key()). A marked [input] is never retained for a replay (the radio
+       row that would return to one refuses it, naming the key). A value the key takes clears its mark
+       (dsd_user_config_apply_key(), a profile overlay); one it refuses keeps it. 0 in a loaded config. */
     unsigned input_unholdable;
     double input_warn_db;     /* low input-level advisory threshold in dBFS */
     int input_warn_db_is_set; /* distinguish explicit value from default */
