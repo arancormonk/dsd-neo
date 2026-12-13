@@ -10,6 +10,7 @@
  * that need it pull in <windows.h>.
  */
 
+#include <dsd-neo/core/safe_api.h>
 #include <dsd-neo/platform/platform.h>
 
 #include <errno.h>
@@ -123,18 +124,26 @@ dsd_test_grow_sparse(int fd, int64_t size) {
     if (flags < 0) {
         return -1;
     }
-    if (!S_ISREG(st.st_mode) || (flags & O_ACCMODE) == O_RDONLY) {
+    const int access = flags & O_ACCMODE;
+    if (!S_ISREG(st.st_mode) || (access != O_WRONLY && access != O_RDWR)) {
         errno = EINVAL;
         return -1;
     }
     /* A process file-size limit below the size: with SIGXFSZ ignored, ftruncate() fails with EFBIG (POSIX) instead of
        the signal ending the test, and the case skips. Ignoring it, rather than reading the limit, works where rlim_t
        is narrower than off_t (32-bit bionic). */
-    void (*previous_xfsz)(int) = signal(SIGXFSZ, SIG_IGN);
+    struct sigaction ignore;
+    struct sigaction previous;
+    DSD_MEMSET(&ignore, 0, sizeof ignore);
+    ignore.sa_handler = SIG_IGN;
+    (void)sigemptyset(&ignore.sa_mask);
+    if (sigaction(SIGXFSZ, &ignore, &previous) != 0) {
+        return -1; /* unguarded, the grow could end the test: the helper's own failure */
+    }
     const int truncated = ftruncate(fd, (off_t)size);
     const int truncate_errno = errno;
-    if (previous_xfsz != SIG_ERR) {
-        (void)signal(SIGXFSZ, previous_xfsz);
+    if (sigaction(SIGXFSZ, &previous, NULL) != 0) {
+        return -1;
     }
     if (truncated != 0) {
         errno = truncate_errno;

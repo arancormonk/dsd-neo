@@ -2205,8 +2205,9 @@ Tests: `tests/engine/test_engine_trunk_scan.c` (`ENGINE_TRUNK_SCAN`) and
     whose types are already wide it passes with or without the definition; `st_ino` rather than `ino_t`, which 32-bit
     bionic keeps at 32 bits while its `st_ino` holds 64. The APIs and types the project exchanges with external
     libraries (libsndfile, curl, PulseAudio, PortAudio, libusb, Qt, mbelib-neo) pass no `off_t`, `ino_t` or `struct stat`, so the definition changes no external
-    call. Time stays 32-bit on a 32-bit glibc build except in `file_identity_posix.c` (next items): a stat call
-    elsewhere fails there with EOVERFLOW for a file dated past 2038. Tests: `PLATFORM_FILE_LARGE` (skips only where the
+    call. On a 32-bit glibc build using the 32-bit time ABI, time stays 32-bit except in `file_identity_posix.c` (next
+    items): a stat call elsewhere fails there with EOVERFLOW for a file dated past 2038 (a toolchain that sets
+    `_TIME_BITS=64` itself, or a 64-bit-time ABI, does not have this limit). Tests: `PLATFORM_FILE_LARGE` (skips only where the
     filesystem or the process's file-size limit cannot hold its sparse file; EOVERFLOW, which a narrow build gives,
     fails), `PLATFORM_FILE_COMPAT` (a
     FIFO through `dsd_stat_path()` and `dsd_open_stream_device_read()`)

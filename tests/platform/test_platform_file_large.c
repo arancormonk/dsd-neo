@@ -86,8 +86,10 @@ check_large_file(const char* tag, int64_t size, int* ran) {
             return 0;
         }
         if (grow_errno == EOVERFLOW) {
-            DSD_FPRINTF(stderr, "FAIL: %s: this build cannot address %" PRId64 " bytes (no 64-bit file offsets): %s\n",
-                        tag, size, strerror(grow_errno));
+            /* A size off_t cannot hold (no 64-bit file offsets), or a size, inode or time fstat() cannot report. */
+            DSD_FPRINTF(stderr,
+                        "FAIL: %s: a sparse file of %" PRId64 " bytes does not fit this build's file types: %s\n", tag,
+                        size, strerror(grow_errno));
         } else {
             DSD_FPRINTF(stderr, "FAIL: %s: growing a sparse file of %" PRId64 " bytes: %s\n", tag, size,
                         strerror(grow_errno));
