@@ -654,7 +654,7 @@ audio input) sound no alert.
 | Key | Type | Description | Default |
 |-----|------|-------------|---------|
 | `per_call_wav` | BOOL | Enable per-call WAV output: decoded voice, and conventional analog calls | `false` |
-| `per_call_wav_dir` | PATH | Per-call WAV output directory | `./WAV` |
+| `per_call_wav_dir` | PATH | Per-call WAV output directory; empty means the default (a save leaves an empty one out, so it reads back as `./WAV`; a live reload of an empty one keeps the directory in use) | `./WAV` |
 | `static_wav` | PATH | Static decoded voice WAV output file | (empty) |
 | `raw_wav` | PATH | Raw (48 kHz) audio WAV output file; input at another rate is converted to 48 kHz | (empty) |
 | `unknown_talkgroups_only` | BOOL | Record only calls whose talkgroup has no row in the group list (`--record-unknown-only`) | `false` |
@@ -662,7 +662,7 @@ audio input) sound no alert.
 | `analog_preroll_ms` | INT | Audio, 0 to 1000 ms, heard just before a conventional NFM call that each new recording of it starts with; only audio the tone filter allows; 0 is off; works only with `per_call_wav` on (`--analog-record-preroll-ms`) | `200` |
 | `rdio_mode` | ENUM | rdio export mode: off/dirwatch/api/both; any other value, an empty one included, is refused with a warning and the mode already loaded stays | `off` |
 | `rdio_system_id` | INT | rdio-scanner numeric system ID, 0 to 2147483647 (`--rdio-system-id`) | `0` |
-| `rdio_api_url` | STRING | rdio API base URL, up to 1023 bytes; a longer one is refused with a warning (`too long`) and the value already loaded stays; empty means none, and a session with none uploads to the default (a profile that sets it empty clears the base config's URL: leave the key out to keep it; a live reload of an empty one keeps the URL in use); a URL without a scheme is http, except one whose host starts with `ftp.`, `imap.` and the like, or that has a user name and password, which needs `http://` or `https://` in front; a URL with a query or fragment (`?`, `#`) is refused at upload; `--rdio-api-url` replaces it, and leaving that option out keeps it | `http://127.0.0.1:3000` |
+| `rdio_api_url` | STRING | rdio API base URL, up to 1023 bytes; a longer one is refused with a warning (`too long`) and the value already loaded stays; empty means the default: a session with none uploads to the default, and a save leaves an empty one out, so it reads back as the default (a profile that sets it empty clears the base config's URL: leave the key out to keep it; a live reload of an empty one keeps the URL in use); a URL without a scheme is http, except one whose host starts with `ftp.`, `imap.` and the like, or that has a user name and password, which needs `http://` or `https://` in front; a URL with a query or fragment (`?`, `#`) is refused at upload; `--rdio-api-url` replaces it, and leaving that option out keeps it | `http://127.0.0.1:3000` |
 | `rdio_api_key` | STRING | rdio API key, up to 255 bytes; a longer one is refused with a warning (`too long`) and the value already loaded stays | (empty) |
 | `rdio_upload_timeout_ms` | INT | rdio API timeout per call in ms | `5000` |
 | `rdio_upload_retries` | INT | rdio API upload attempts per call | `1` |
