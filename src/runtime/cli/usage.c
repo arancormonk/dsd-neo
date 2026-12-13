@@ -20,6 +20,8 @@ dsd_cli_usage_section_intro(void) {
     printf("Usage: dsd-neo [options]            Decoder/Trunking Mode\n");
     printf("  or:  dsd-neo [options] -r <files> Read/Play saved mbe data from file(s)\n");
     printf("  or:  dsd-neo -h                   Show help\n");
+    printf("  Refused: a long option where a value belongs (except as the value of --api-token, --profile and the\n");
+    printf("  others that take any text), and a word that is no option or value (except -r's files and one .ini).\n");
     printf("\n");
     printf("Config Options:\n");
     printf("      --config [PATH]        Enable INI config loading (default path if omitted)\n");

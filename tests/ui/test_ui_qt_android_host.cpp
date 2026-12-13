@@ -4550,6 +4550,9 @@ check_receiver_take_failures() {
          "refused", kAttemptUsbSerialDuplicate, DecoderHost::NoDeviceFailure},
         {"usb_serial_missing", "No RTL-SDR with serial 00000003 is plugged in.", "detached", kAttemptUsbSerialMissing,
          DecoderHost::DeviceDetached},
+        /* #1037: arguments refused before any take; the receiver is as it was. */
+        {"configuration", "The decoder arguments were refused: --frame-log needs a value, but an option follows it.",
+         "", kAttemptConfiguration, -1},
     };
     for (const Case& c : cases) {
         DecoderHostAndroid host;

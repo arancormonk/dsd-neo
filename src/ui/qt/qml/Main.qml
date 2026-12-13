@@ -67,6 +67,10 @@ Window {
             return qsTr("The previous session is still stopping. Tap Retry to start this one once it has stopped.");
         if (kind === 9)
             return qsTr("The decoder did not respond in time, so the session was not started. Tap Retry, or open Details if this keeps happening.");
+        // The service's text names the refused option or argument; a retry
+        // fails the same way until the arguments change.
+        if (kind === 15)
+            return qsTr("%1 Check Extra decoder arguments in this system and in Settings.").arg(decoderHost.failureText);
         var serialFailure = serialStartFailure(false);
         if (serialFailure.length)
             return serialFailure;
@@ -118,7 +122,7 @@ Window {
         return search ? qsTr("%1 Then start the search again.").arg(reason) : qsTr("%1 Then tap Retry.").arg(reason);
     }
     /**
-     * A start attempt's own failure (kinds 8-14, android/run_status.h) worded
+     * A start attempt's own failure (kinds 8-15, android/run_status.h) worded
      * for Signal search's screen, which has no Retry or Details: the search is
      * started again from its controls. Empty for any other failure.
      */
@@ -128,6 +132,8 @@ Window {
             return qsTr("The previous session is still stopping, so Signal search was not started. Start the search again once it has stopped.");
         if (kind === 9)
             return qsTr("The decoder did not respond in time, so Signal search was not started. Start the search again, or open Diagnostics in Settings if this keeps happening.");
+        if (kind === 15)
+            return qsTr("%1 Check Extra decoder arguments in Settings, then start the search again.").arg(decoderHost.failureText);
         var serialFailure = serialStartFailure(true);
         return serialFailure.length ? serialFailure : receiverStartFailure(true);
     }

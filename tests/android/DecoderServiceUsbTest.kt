@@ -132,6 +132,54 @@ private fun aFailedTakeFailsTheAttempt() {
     }
 }
 
+// #1037: arguments whose structure the bootstrap would refuse (an option where a value belongs) end the start before a
+// receiver is taken or anything is configured, as the attempt's failure, the refusal in the diagnostics. The start
+// predicts an RTL-SDR, so without the check the take would run.
+private fun aRefusedCommandLineTakesNoReceiver() {
+    val service = newService()
+    val args = RTL + arrayOf("--frame-log", "--print-config")
+    check(UsbReceiverKind.sourceOfArgs(args) == "usb") { "the arguments predict an RTL-SDR" }
+    DsdNative.checkRefusal = "--frame-log needs a value, but an option follows it"
+    val (attempt, intent) = hostStart(service, args)
+    val id = deliver(service, intent)
+    check(DsdNative.checks == 1 && DsdNative.checked.toList() == listOf(args.toList())) {
+        "the start's own arguments are checked, once: ${DsdNative.checked}"
+    }
+    check(UsbSourceManager.takes.isEmpty()) { "no receiver is taken: ${UsbSourceManager.takes}" }
+    check(DsdNative.configured.isEmpty()) { "nothing is configured" }
+    val failed = record()
+    check(failed.optLong("attemptId") == attempt && failed.optLong("reason") == DsdNative.RUN_FAILED.toLong() &&
+        failed.optString("failureKind") == "configuration" &&
+        failed.optString("lastError") == "resource-28(--frame-log needs a value, but an option follows it)") {
+        "the attempt fails as a configuration failure, with the service's text: $failed"
+    }
+    // The reason is on the card only: the log line names no option, as a key's name would be one (--rdio-api-key).
+    check("start refused before configure: its arguments were refused" in DsdNative.diagnostics &&
+        DsdNative.diagnostics.none { "--frame-log" in it }) { DsdNative.diagnostics }
+    // The start's own way out releases the wake lock; the service's teardown would release it anyway.
+    check(service.power.created.none { it.isHeld }) { "the refusal releases the wake lock" }
+    endsQuietly(service, id, "refused command line")
+}
+
+// A retirement that lands while the arguments are checked ends the start there: no receiver is taken, and for an input
+// that takes none, nothing is configured.
+private fun aRetirementDuringTheCheckTakesNothing() {
+    for (args in listOf(RTL, NETWORK)) {
+        val service = newService()
+        val (attempt, intent) = hostStart(service, args)
+        DsdNative.checkHook = { check(!DecoderService.retireAttempts(attempt)) { "a starting attempt can still be cancelled" } }
+        val id = deliver(service, intent)
+        DsdNative.checkHook = null
+        check(DsdNative.checks == 1 && UsbSourceManager.takes.isEmpty()) { "${args[1]}: no receiver is taken" }
+        check(DsdNative.configured.isEmpty() && DsdNative.discards == 0) { "${args[1]}: nothing is configured" }
+        val cancelled = record()
+        check(cancelled.optLong("attemptId") == attempt && cancelled.optLong("reason") == DsdNative.RUN_CANCELLED.toLong() &&
+            cancelled.optString("failureKind") == "") { "${args[1]}: the attempt ends cancelled: $cancelled" }
+        check(service.power.created.none { it.isHeld }) { "${args[1]}: the cancellation releases the wake lock" }
+        endsQuietly(service, id, "retired during the check")
+    }
+}
+
 // Task 4 review (minor 5): a retirement between IDLE->STARTING and the take neither opens a USB connection nor pays
 // for a bootstrap.
 private fun aRetirementBeforeTheTakeOpensNothing() {
@@ -225,6 +273,8 @@ fun main(args: Array<String>) {
         "retire_before_take" to ::aRetirementBeforeTheTakeOpensNothing,
         "retire_during_take" to ::aRetirementDuringTheTakeConfiguresNothing,
         "take_serial" to ::theTakeNamesTheArgumentsSerial,
+        "refused_command_line" to ::aRefusedCommandLineTakesNoReceiver,
+        "retire_during_check" to ::aRetirementDuringTheCheckTakesNothing,
     )
     for ((name, test) in tests) {
         if (args.isNotEmpty() && name !in args) continue

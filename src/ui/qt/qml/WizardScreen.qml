@@ -2121,8 +2121,9 @@ Item {
                                 label: qsTr("Extra decoder arguments")
                                 width: parent.width
                                 mono: true
-                                // Appended after the app-wide extras from Settings;
-                                // per-system channel/group imports live here.
+                                // Placed before the app-wide extras from Settings
+                                // (session_args.cpp); per-system channel/group
+                                // imports live here.
                                 placeholderText: qsTr("e.g. -C chan.csv -G group.csv")
                                 inputMethodHints: Qt.ImhNoAutoUppercase | Qt.ImhNoPredictiveText
                             }

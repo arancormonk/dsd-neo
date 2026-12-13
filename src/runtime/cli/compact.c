@@ -257,7 +257,6 @@ static const char* const k_skip_prefix[] = {
     "--m17-scrambler-key=",
     "--m17-aes-key=",
     "--key-profile-ref=",
-    "--config=",
     "--trunk-scan=",
     "--trunk-scan-off=",
     "--trunk-scan-hold=",
@@ -293,9 +292,11 @@ static const char* const k_skip_prefix[] = {
 
 int
 dsd_cli_option_takes_free_value(const char* arg) {
+    /* Their value is a name, a secret or a path the user picks, documented as taken whatever it starts with: the
+       structural check (dsd_cli_check_argv()) lets an option stand as their value (issue #1037). */
     static const char* const k_free_value_options[] = {
-        "--api-token",      "--api-token-file", "--trunk-scan-hold", "--dmr-chan-overrides",
-        "--dmr-tg-key-csv", "--p25-bandplan",   "--src-csv",
+        "--api-token",       "--api-token-file",     "--rdio-api-key",   "--profile",      "--key-profile-ref",
+        "--trunk-scan-hold", "--dmr-chan-overrides", "--dmr-tg-key-csv", "--p25-bandplan", "--src-csv",
     };
     return arg != NULL
            && compact_matches_exact(arg, k_free_value_options,
@@ -368,6 +369,74 @@ dsd_cli_short_option_takes_value(char letter) {
     return at != NULL && at[1] == ':';
 }
 
+static void
+compact_reverse(char** argv, int from, int to) {
+    for (--to; from < to; ++from, --to) {
+        char* t = argv[from];
+        argv[from] = argv[to];
+        argv[to] = t;
+    }
+}
+
+/* argv[from..mid) and argv[mid..to) swapped in place, each keeping its order. */
+static void
+compact_rotate(char** argv, int from, int mid, int to) {
+    compact_reverse(argv, from, mid);
+    compact_reverse(argv, mid, to);
+    compact_reverse(argv, from, to);
+}
+
+/* How many elements the short cluster at argv[i] spans for getopt: 2 when its last letter takes a value it does not
+   carry attached and an element follows, else 1. */
+static int
+compact_short_unit_span(int i, int w, char** argv) {
+    for (const char* p = argv[i] + 1; *p != '\0'; p++) {
+        if (dsd_cli_short_option_takes_value(*p)) {
+            return (p[1] == '\0' && i + 1 < w) ? 2 : 1;
+        }
+    }
+    return 1;
+}
+
+/* Whether the short cluster at @p i ends with a value letter that has no argument after it (`-J` last). */
+static int
+compact_short_unit_incomplete(int i, int w, char** argv) {
+    for (const char* p = argv[i] + 1; *p != '\0'; p++) {
+        if (dsd_cli_short_option_takes_value(*p)) {
+            return p[1] == '\0' && i + 1 >= w;
+        }
+    }
+    return 0;
+}
+
+/* The compacted argv[1..w) stably partitioned (issue #1037): every short option with its separate value first, in
+   order, then getopt's `--` when one is reached as no value, then every operand in order. Every getopt (glibc,
+   POSIXLY_CORRECT, MSVC, macOS, musl, bionic) then reads all options, and playback's files are the suffix. A last
+   cluster missing its value stays where it is, after the operands, so it never takes one of them as its value. In
+   place, allocation-free. */
+static void
+compact_partition_operands(int w, char** argv) {
+    int out = 1;
+    for (int i = 1; i < w;) {
+        const char* a = argv[i];
+        if (strcmp(a, "--") == 0) {
+            compact_rotate(argv, out, i, i + 1);
+            return;
+        }
+        if (a[0] == '-' && a[1] != '\0') {
+            if (compact_short_unit_incomplete(i, w, argv)) {
+                return;
+            }
+            const int span = compact_short_unit_span(i, w, argv);
+            compact_rotate(argv, out, i, i + span);
+            out += span;
+            i += span;
+            continue;
+        }
+        i++;
+    }
+}
+
 int
 dsd_cli_compact_args(int argc, char** argv) {
     if (argc <= 0 || argv == NULL) {
@@ -415,5 +484,6 @@ dsd_cli_compact_args(int argc, char** argv) {
         argv[w++] = argv[i];
     }
     argv[w] = NULL;
+    compact_partition_operands(w, argv);
     return w;
 }

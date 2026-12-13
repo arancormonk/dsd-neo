@@ -42,7 +42,9 @@ open class Context {
         return ComponentName()
     }
     fun startForegroundService(intent: Intent) = startService(intent)
-    fun getString(id: Int, vararg args: Any): String = "resource-$id"
+    /** A resource's id, and the arguments formatted into it, so a test sees what the text was built from. */
+    fun getString(id: Int, vararg args: Any): String =
+        if (args.isEmpty()) "resource-$id" else "resource-$id(${args.joinToString(",")})"
     fun getSystemService(name: String): Any = power
     fun <T> getSystemService(type: Class<T>): T = type.cast(notifications)
 }

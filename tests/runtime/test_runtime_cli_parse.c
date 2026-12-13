@@ -3952,13 +3952,14 @@ test_bootstrap_inherited_trunk_scan_disables_for_positional_input(void) {
     char arg0[] = "dsd-neo";
     char arg1[] = "--config";
     char arg2[1024];
-    char arg3[] = "input.amb";
+    char arg3[] = "-r";
+    char arg4[] = "input.amb";
     DSD_SNPRINTF(arg2, sizeof arg2, "%s", cfg_path);
-    char* argv[] = {arg0, arg1, arg2, arg3, NULL};
+    char* argv[] = {arg0, arg1, arg2, arg3, arg4, NULL};
 
     int argc_effective = 0;
     int exit_rc = -1;
-    int rc = dsd_runtime_bootstrap(4, argv, opts, state, &argc_effective, &exit_rc);
+    int rc = dsd_runtime_bootstrap(5, argv, opts, state, &argc_effective, &exit_rc);
 
     int test_rc = 0;
     if (rc != DSD_BOOTSTRAP_CONTINUE || exit_rc != 0) {
@@ -3970,9 +3971,9 @@ test_bootstrap_inherited_trunk_scan_disables_for_positional_input(void) {
                     opts->trunk_scan_enabled);
         test_rc = 1;
     }
-    if (argc_effective != 2 || strcmp(argv[1], "input.amb") != 0) {
-        DSD_FPRINTF(stderr, "expected positional playback arg to survive compaction, argc=%d arg1=%s\n", argc_effective,
-                    argc_effective > 1 ? argv[1] : "(missing)");
+    if (argc_effective != 3 || strcmp(argv[1], "-r") != 0 || strcmp(argv[2], "input.amb") != 0) {
+        DSD_FPRINTF(stderr, "expected the playback file to survive compaction, argc=%d arg2=%s\n", argc_effective,
+                    argc_effective > 2 ? argv[2] : "(missing)");
         test_rc = 1;
     }
 
@@ -3990,19 +3991,21 @@ static int bootstrap_with_ini(const char* ini, const char* const* args, int narg
                               size_t err_size, dsd_opts* opts, dsd_state* state);
 
 /* Issue #931 (gate r2): what follows an unconsumed "--" is an operand, a positional input, whatever it reads like: it
-   turns the config's [trunk_scan] off ("-- --iq-replay" as "-- input.amb"). Without one the scan stays on. */
+   turns the config's [trunk_scan] off ("-- --iq-replay" as "-- input.amb"). Without one the scan stays on. Operands
+   are -r's files (issue #1037); a "-r" that is only a free option's value plays nothing and keeps the scan. */
 static int
 test_bootstrap_inherited_trunk_scan_disables_after_terminator(void) {
     static const char ini[] = "[trunk_scan]\nenabled = true\ntargets_csv = \"targets.csv\"\n";
 
     static const struct {
-        const char* args[5];
+        const char* args[6];
         int nargs;
         const char* want;
     } cases[] = {
         {{"--config", "{ini}", "--print-config"}, 3, "[trunk_scan]\nenabled = true\n"},
-        {{"--config", "{ini}", "--print-config", "--", "--iq-replay"}, 5, "[trunk_scan]\nenabled = false\n"},
-        {{"--config", "{ini}", "--print-config", "--", "input.amb"}, 5, "[trunk_scan]\nenabled = false\n"},
+        {{"--config", "{ini}", "-r", "--print-config", "--", "--iq-replay"}, 6, "[trunk_scan]\nenabled = false\n"},
+        {{"--config", "{ini}", "-r", "--print-config", "--", "input.amb"}, 6, "[trunk_scan]\nenabled = false\n"},
+        {{"--config", "{ini}", "--api-token", "-r", "--print-config"}, 5, "[trunk_scan]\nenabled = true\n"},
     };
 
     int rc = 0;
@@ -5475,14 +5478,16 @@ test_show_keys_after_option_terminator_remains_positional(void) {
     initOpts(opts);
     initState(state);
 
+    /* After "--" a word is -r's file whatever it reads like (issue #1037: operands are -r's files). */
     char arg0[] = "dsd-neo";
+    char arg_r[] = "-r";
     char arg1[] = "--";
     char arg2[] = "--show-keys";
-    char* argv[] = {arg0, arg1, arg2, NULL};
+    char* argv[] = {arg0, arg_r, arg1, arg2, NULL};
 
     int argc_effective = 0;
     int exit_rc = -1;
-    int rc = dsd_parse_args(3, argv, opts, state, &argc_effective, &exit_rc);
+    int rc = dsd_parse_args(4, argv, opts, state, &argc_effective, &exit_rc);
     if (rc != DSD_PARSE_CONTINUE) {
         DSD_FPRINTF(stderr, "expected rc=%d, got %d (exit_rc=%d)\n", DSD_PARSE_CONTINUE, rc, exit_rc);
         freeState(state);
@@ -5496,11 +5501,11 @@ test_show_keys_after_option_terminator_remains_positional(void) {
         DSD_FPRINTF(stderr, "expected show_keys to remain redacted, got %u\n", (unsigned int)opts->show_keys);
         test_rc = 1;
     }
-    if (argc_effective != 3) {
-        DSD_FPRINTF(stderr, "expected compacted argc=3, got %d\n", argc_effective);
+    if (argc_effective != 4) {
+        DSD_FPRINTF(stderr, "expected compacted argc=4, got %d\n", argc_effective);
         test_rc = 1;
     }
-    if (argv[1] == NULL || strcmp(argv[1], "--") != 0 || argv[2] == NULL || strcmp(argv[2], "--show-keys") != 0) {
+    if (argv[2] == NULL || strcmp(argv[2], "--") != 0 || argv[3] == NULL || strcmp(argv[3], "--show-keys") != 0) {
         DSD_FPRINTF(stderr, "expected terminator and positional --show-keys to remain in argv\n");
         test_rc = 1;
     }
@@ -9697,10 +9702,11 @@ test_rejected_long_option_value_not_echoed(void) {
         const char* token;
         const char* want;
     } cases[] = {
-        {"--rdio-api-key=SENTINELKEY", "Unrecognized option '--rdio-api-key' (given with a value, not shown)"},
+        /* Refused by the structural check first (issue #1037): a known option by its name, an unknown one by position. */
+        {"--rdio-api-key=SENTINELKEY", "--rdio-api-key takes its value as the next argument, not after '='"},
         {"--rdio-api-url=https://u:SENTINELPW@host.invalid/api",
-         "Unrecognized option '--rdio-api-url' (given with a value, not shown)"},
-        {"--no-such-option=SENTINELVALUE", "Unrecognized option '--no-such-option' (given with a value, not shown)"},
+         "--rdio-api-url takes its value as the next argument, not after '='"},
+        {"--no-such-option=SENTINELVALUE", "Unrecognized option (argument 1)"},
         {"--airspy-gain-mode=SENTINELMODE", "Invalid Airspy option: --airspy-gain-mode\n"},
     };
 
@@ -9743,14 +9749,16 @@ test_rejected_long_option_value_not_echoed(void) {
         const char* args[4];
         const char* want;
     } swallowed[] = {
+        /* A swallowed "--rdio-api-key=..." is no form the parser takes: the structural check refuses it by the option's
+           name before the mode reads it (issue #1037). */
         {{"--rdio-mode", "--rdio-api-key=SENTINELKEY", "--rdio-mode", "api"},
-         "Invalid --rdio-mode value (expected off|dirwatch|api|both)"},
+         "--rdio-api-key takes its value as the next argument, not after '='"},
         {{"--frontend", "--rdio-api-key=SENTINELKEY", "--frontend", "none"},
-         "Invalid --frontend value (expected none|terminal|native)"},
+         "--rdio-api-key takes its value as the next argument, not after '='"},
         {{"--frontend=SENTINELVALUE", "--frontend", "none", NULL},
          "Invalid --frontend value (expected none|terminal|native)"},
         {{"--rdio-system-id", "--rdio-api-key=SENTINELKEY", "--rdio-system-id", "7"},
-         "Invalid --rdio-system-id value (expected 0..2147483647)"},
+         "--rdio-api-key takes its value as the next argument, not after '='"},
         {{"--rdio-analog-system-id", "SENTINEL9", NULL, NULL},
          "Invalid --rdio-analog-system-id value (expected 0..2147483647)"},
     };
@@ -14639,7 +14647,8 @@ test_bootstrap_steps_over_option_values(void) {
         const char* want_key;
     } cases[] = {
         {"key --print-config", {"--rdio-api-key", "--print-config"}, 2, DSD_BOOTSTRAP_CONTINUE, 0, "--print-config"},
-        {"key --config", {"--rdio-api-key", "--config", "{ini}"}, 3, DSD_BOOTSTRAP_CONTINUE, 0, "--config"},
+        /* The key is "--config"; the path after it is a stray word, so the start is refused and loads nothing (#1037). */
+        {"key --config", {"--rdio-api-key", "--config", "{ini}"}, 3, DSD_BOOTSTRAP_ERROR, 0, ""},
         /* The parser refuses a URL argument that starts with '-', and --print-config does not run (issue #931). */
         {"url --print-config", {"--rdio-api-url", "--print-config"}, 2, DSD_BOOTSTRAP_ERROR, 0, ""},
         /* Bootstrap steps over the refused value too: no config is loaded from it (the system would be 77). */
@@ -14650,7 +14659,8 @@ test_bootstrap_steps_over_option_values(void) {
          DSD_BOOTSTRAP_CONTINUE,
          77,
          ""},
-        {"--no-config -- --print-config", {"--no-config", "--", "--print-config"}, 3, DSD_BOOTSTRAP_CONTINUE, 0, ""},
+        /* After "--" the word is an operand, refused without -r (#1037): --print-config never runs. */
+        {"--no-config -- --print-config", {"--no-config", "--", "--print-config"}, 3, DSD_BOOTSTRAP_ERROR, 0, ""},
         {"--config path", {"--config", "{ini}", "--rdio-api-key", "k"}, 4, DSD_BOOTSTRAP_CONTINUE, 77, "k"},
         {"key -- then --config", {"--rdio-api-key", "--", "--config", "{ini}"}, 4, DSD_BOOTSTRAP_CONTINUE, 77, "--"},
     };
@@ -14661,7 +14671,7 @@ test_bootstrap_steps_over_option_values(void) {
         }
         const int url_ok = strcmp(cases[i].args[0], "--rdio-api-url") != 0
                            || (run.exit_rc == 1 && strcmp(run.url, "--print-config") != 0
-                               && strstr(run.err, "--rdio-api-url requires a URL") != NULL);
+                               && strstr(run.err, "--rdio-api-url needs a value, but an option follows it") != NULL);
         if (run.boot != cases[i].want_boot || run.system_id != cases[i].want_system
             || strcmp(run.key, cases[i].want_key) != 0 || !url_ok) {
             DSD_FPRINTF(stderr,
@@ -14738,16 +14748,17 @@ test_bootstrap_steps_over_option_values(void) {
         (void)remove(env_ini);
     }
 
-    /* --api takes the next argument whatever it is, as the parser does: in
-       "--api --rdio-api-key --print-config --api 0" the first port is "--rdio-api-key", so --print-config is the option
-       and the run prints (issue #931). */
+    /* An option where --api's port belongs is refused before anything runs (issue #1037): in
+       "--api --rdio-api-key --print-config --api 0" nothing is printed. */
     {
         static char api_printed[65536];
+        static char api_err[4096];
         const char* const api_args[] = {"--api", "--rdio-api-key", "--print-config", "--api", "0"};
-        if (print_config_with_ini(ini, api_args, 5, api_printed, sizeof api_printed) != 0
-            || strstr(api_printed, "[recording]") == NULL) {
-            DSD_FPRINTF(stderr, "--api --rdio-api-key --print-config --api 0 did not print the config:\n%s\n",
-                        api_printed);
+        if (print_config_with_ini_err(ini, api_args, 5, api_printed, sizeof api_printed, api_err, sizeof api_err) == 0
+            || strstr(api_printed, "[recording]") != NULL
+            || strstr(api_err, "--api needs a value, but an option follows it") == NULL) {
+            DSD_FPRINTF(stderr, "--api --rdio-api-key --print-config --api 0 was not refused:\n%s\n%s\n", api_printed,
+                        api_err);
             rc = 1;
         }
         /* ... and a port getopt never reads too: "--api -T --api 0" turns no trunking on. */
@@ -14800,30 +14811,23 @@ test_bootstrap_steps_over_option_values(void) {
         }
     }
 
-    /* Issue #931 (gate r1): only the parse's own getopt says whether it read -s. One that stops at the first operand
-       (POSIXLY_CORRECT, MSVC, musl) never reads the -s after "operand", and the config's rate stays; glibc's
-       permuting getopt does read it. */
-    const char* const after_operand[] = {"--config", "{ini}", "-i", "capture.wav", "operand", "-ps48000"};
-    (void)dsd_test_setenv("POSIXLY_CORRECT", "1", 1);
-    const int posix_rc = boot_values(file_ini, after_operand, 6, &run);
-    (void)dsd_test_unsetenv("POSIXLY_CORRECT");
-    if (posix_rc != 0 || run.boot != DSD_BOOTSTRAP_CONTINUE || run.sample_rate != 96000) {
-        DSD_FPRINTF(stderr, "POSIXLY_CORRECT: -s after an operand: bootstrap rc=%d rate=%d (want 96000)\n%s\n",
-                    run.boot, run.sample_rate, run.err);
-        rc = 1;
-    }
-#if defined(__GLIBC__)
-    if (getenv("POSIXLY_CORRECT") == NULL) {
-        if (boot_values(file_ini, after_operand, 6, &run) != 0) {
-            return 1;
+    /* Issue #1037: compaction puts every option before -r's files, so each getopt reads the -s after a file, a
+       stopping one (POSIXLY_CORRECT, MSVC, musl, bionic) as well as glibc's permuting one. */
+    const char* const after_operand[] = {"--config", "{ini}", "-r", "operand.amb", "-ps48000"};
+    for (int posix = 0; posix <= 1; posix++) {
+        if (posix) {
+            (void)dsd_test_setenv("POSIXLY_CORRECT", "1", 1);
         }
-        if (run.boot != DSD_BOOTSTRAP_CONTINUE || run.sample_rate != 48000) {
-            DSD_FPRINTF(stderr, "glibc: -s after an operand: bootstrap rc=%d rate=%d (want 48000)\n%s\n", run.boot,
-                        run.sample_rate, run.err);
+        const int boot_rc = boot_values(file_ini, after_operand, 5, &run);
+        if (posix) {
+            (void)dsd_test_unsetenv("POSIXLY_CORRECT");
+        }
+        if (boot_rc != 0 || run.boot != DSD_BOOTSTRAP_CONTINUE || run.sample_rate != 48000) {
+            DSD_FPRINTF(stderr, "%s: -s after a file: bootstrap rc=%d rate=%d (want 48000)\n%s\n",
+                        posix ? "POSIXLY_CORRECT" : "default getopt", run.boot, run.sample_rate, run.err);
             rc = 1;
         }
     }
-#endif
     return rc;
 }
 

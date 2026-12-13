@@ -3,7 +3,8 @@
 # A dsd-neo run that stops before decoding leaves no per-call recording behind (#782 gate r2 H3). The -P option once
 # opened each slot's WAV under a TEMP_ name while the options were parsed, and only the engine's cleanup closed it; it
 # now opens them at the run's start (issue #708), and the CLI still releases what a stopped parse opened. MODE names
-# how the run stops before the engine: PARSE_ERROR (an unknown option after -P), AIRSPY_LIST (--airspy-list, which
+# how the run stops before the engine: PARSE_ERROR (a value the parser refuses after -P; an unknown option is refused by
+# the structural check before -P is read, issue #1037), AIRSPY_LIST (--airspy-list, which
 # lists and exits) or RTL_LIST (--rtl-list, the same for RTL-SDR dongles: exit 0 with a list or "No RTL-SDR devices
 # found.", exit 1 only without RTL-SDR support).
 #
@@ -24,7 +25,8 @@ if(MODE STREQUAL "PARSE_ERROR")
         -7
         "${WORK_DIR}/wav"
         -P
-        --no-such-option
+        -s
+        notanumber
     )
     set(_want_rc_nonzero TRUE)
 elseif(MODE STREQUAL "AIRSPY_LIST")

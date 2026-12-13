@@ -494,9 +494,8 @@ cli_has_config_one_shot_arg(int argc, char** argv) {
         if (strcmp(arg, "--") == 0) {
             break;
         }
-        if (strcmp(arg, "--validate-config") == 0 || strncmp(arg, "--validate-config=", 18) == 0
-            || strcmp(arg, "--print-config") == 0 || strcmp(arg, "--list-profiles") == 0
-            || strcmp(arg, "--dump-config-template") == 0) {
+        if (strcmp(arg, "--validate-config") == 0 || strcmp(arg, "--print-config") == 0
+            || strcmp(arg, "--list-profiles") == 0 || strcmp(arg, "--dump-config-template") == 0) {
             return 1;
         }
         const int span = dsd_cli_long_option_span(argc, argv, i);
@@ -3690,9 +3689,10 @@ cli_finish_parse(dsd_opts* opts, const dsd_state* state, int parse_rc, int analo
     return parse_rc;
 }
 
-// CLI long options: the pre-scan collects them into the *_cli locals dsd_parse_args() starts with.
-int
-dsd_parse_args(int argc, char** argv, dsd_opts* opts, dsd_state* state, int* out_argc, int* out_exit_rc) {
+// CLI long options: the pre-scan collects them into the *_cli locals cli_parse_sound_args() starts with.
+/* dsd_parse_args() over an argv whose structure dsd_cli_check_argv() found sound. */
+static int
+cli_parse_sound_args(int argc, char** argv, dsd_opts* opts, dsd_state* state, int* out_argc, int* out_exit_rc) {
     dsd_neo_config_init();
     const dsdneoRuntimeConfig* cfg = dsd_neo_get_config();
     const char* calc_csv_cli = NULL;
@@ -3791,6 +3791,15 @@ dsd_parse_args(int argc, char** argv, dsd_opts* opts, dsd_state* state, int* out
         *out_argc = new_argc;
     }
     return parse_rc;
+}
+
+int
+dsd_parse_args(int argc, char** argv, dsd_opts* opts, dsd_state* state, int* out_argc, int* out_exit_rc) {
+    /* The argv's structure first (issue #1037): nothing is applied, opened or run for a refused one. */
+    if (dsd_cli_refuse_malformed_argv(argc, argv, out_exit_rc)) {
+        return DSD_PARSE_ERROR;
+    }
+    return cli_parse_sound_args(argc, argv, opts, state, out_argc, out_exit_rc);
 }
 
 /*

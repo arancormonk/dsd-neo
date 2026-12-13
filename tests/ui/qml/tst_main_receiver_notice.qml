@@ -456,7 +456,9 @@ Item {
                 {tag: "refused, previous session stopping", source: "usb", kind: 8, error: "A previous session is still stopping",
                     text: "The previous session is still stopping. Tap Retry to start this one once it has stopped."},
                 {tag: "not delivered", source: "usb", kind: 9, error: "The decoder service did not respond to the start",
-                    text: "The decoder did not respond in time, so the session was not started. Tap Retry, or open Details if this keeps happening."}
+                    text: "The decoder did not respond in time, so the session was not started. Tap Retry, or open Details if this keeps happening."},
+                {tag: "arguments refused", source: "usb", kind: 15, error: "The decoder arguments were refused: --frame-log needs a value, but an option follows it.",
+                    text: "The decoder arguments were refused: --frame-log needs a value, but an option follows it. Check Extra decoder arguments in this system and in Settings."}
             ];
         }
         function test_start_failure_says_what_happened(data) {
@@ -514,6 +516,25 @@ Item {
                 {tag: "reopen failed", kind: 11, text: "RTL-SDR could not be reopened, so Signal search was not started. Start the search again, or unplug it and plug it back in if this keeps happening."},
                 {tag: "gone", kind: 12, text: "RTL-SDR is no longer connected, so Signal search was not started. Plug it back in, then start the search again."}
             ];
+        }
+        // #1037: arguments refused before the receiver is taken. The service's
+        // text leads; the search screen and the card each say where to fix them.
+        function test_refused_arguments_in_signal_search() {
+            connect("usb");
+            app.attemptedSource = {kind: "explore", uid: "", remember: false,
+                system: {name: "Signal search", sourceType: "usb", signalSearch: true}};
+            home().signalSearch();
+            verify(app.signalSearchOpen);
+            var reason = "The decoder arguments were refused: --frame-log needs a value, but an option follows it.";
+            testContext.setLifecycleFailureKind(15);
+            testContext.setLifecycleFailure(reason);
+            testContext.setLifecyclePhase(4);
+            var search = findChild(app, "signalSearchScreen");
+            tryCompare(findChild(search, "searchMessage"), "text",
+                reason + " Check Extra decoder arguments in Settings, then start the search again.");
+            app.signalSearchOpen = false;
+            tryCompare(card(), "visible", true);
+            compare(card().message, reason + " Check Extra decoder arguments in this system and in Settings.");
         }
         function test_receiver_take_failure_in_signal_search(data) {
             connect("usb");

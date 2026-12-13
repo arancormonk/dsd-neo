@@ -37,6 +37,7 @@ qt_add_executable(
     dsdneo_jni.cpp
     presentation_scale.cpp
     session_objects.cpp
+    start_argv.cpp
     teardown_receiver.cpp
 )
 

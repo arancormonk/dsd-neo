@@ -246,7 +246,8 @@ explicitly requested.
 
 ### Enabling Config
 
-- CLI: `--config` (uses default path) or `--config /path/to/config.ini`
+- CLI: `--config` (uses default path) or `--config /path/to/config.ini`. `--config=PATH` is no form dsd-neo takes: it
+  is refused (exit code 1), as is `--validate-config=PATH`.
 - Convenience: `dsd-neo /path/to/config.ini` (single positional `*.ini`) is treated as `--config /path/to/config.ini`.
 - Environment: `DSD_NEO_CONFIG=/path/to/config.ini`
 - Explicit paths may be absolute, relative to the current working directory, or use `~`/environment expansion.
