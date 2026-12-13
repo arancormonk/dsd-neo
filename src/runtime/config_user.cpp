@@ -3098,7 +3098,10 @@ snapshot_input_config(const dsd_opts* opts, const dsd_state* state, dsdneoUserCo
 static void
 snapshot_output_config(const dsd_opts* opts, dsdneoUserConfig* cfg) {
     cfg->has_output = 1;
-    if (strncmp(opts->audio_out_dev, "pulse", 5) == 0) {
+    /* Read the one way -o is checked and the engine opens it (issue #1037); udp, m17udp and stdout have no INI form. */
+    dsd_output_backend backend = DSD_OUTPUT_BACKEND_NONE;
+    (void)dsd_output_spec_classify(opts->audio_out_dev, &backend);
+    if (backend == DSD_OUTPUT_BACKEND_PULSE) {
         cfg->output_backend = DSDCFG_OUTPUT_PULSE;
         const char* dev = NULL;
         if (opts->audio_out_dev[5] == ':') {
@@ -3108,7 +3111,7 @@ snapshot_output_config(const dsd_opts* opts, dsdneoUserConfig* cfg) {
         if (dev && *dev && strlen(dev) < sizeof cfg->pulse_output) {
             DSD_SNPRINTF(cfg->pulse_output, sizeof cfg->pulse_output, "%s", dev);
         }
-    } else if (strcmp(opts->audio_out_dev, "null") == 0) {
+    } else if (backend == DSD_OUTPUT_BACKEND_NULL) {
         cfg->output_backend = DSDCFG_OUTPUT_NULL;
     } else {
         cfg->output_backend = DSDCFG_OUTPUT_UNSET;

@@ -47,6 +47,15 @@ dsd_neo_add_fuzzer(
   dsd-neo_runtime
 )
 
+# The command-line checks that run before anything else (issue #1037): structure, then values, then the message.
+dsd_neo_add_fuzzer(
+  dsd-neo_fuzz_runtime_cli_argv
+  FUZZ_RUNTIME_CLI_ARGV
+  fuzz_runtime_cli_argv.c
+  runtime_cli_argv
+  dsd-neo_runtime
+)
+
 dsd_neo_add_fuzzer(
   dsd-neo_fuzz_io_iq_metadata
   FUZZ_IO_IQ_METADATA

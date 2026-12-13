@@ -6,6 +6,7 @@
 #include <dsd-neo/core/opts.h>
 #include <dsd-neo/core/parse.h>
 #include <dsd-neo/core/power.h>
+#include <dsd-neo/platform/audio.h>
 #include <dsd-neo/runtime/analog_channel.h>
 #include <dsd-neo/runtime/freq_parse.h>
 #include <dsd-neo/runtime/input_spec.h>
@@ -1013,6 +1014,119 @@ dsd_input_spec_normalize_scheme(char* spec) {
             DSD_MEMCPY(spec, k_schemes[k], len);
             return;
         }
+    }
+}
+
+int
+dsd_input_file_path_is_dash_name(const char* path) {
+    return path != NULL && path[0] == '-' && path[1] != '\0';
+}
+
+_Static_assert(DSD_AUDIO_DEVICE_NAME_MAX == 511, "dsd_output_spec_refusal() names the sink limit");
+
+/* The output kinds an `-o` spec names, by scheme (issue #1037). */
+static const struct {
+    const char* scheme;
+    dsd_output_backend backend;
+} k_output_schemes[] = {
+    {"pulse", DSD_OUTPUT_BACKEND_PULSE},
+    {"null", DSD_OUTPUT_BACKEND_NULL},
+    {"udp", DSD_OUTPUT_BACKEND_UDP},
+    {"m17udp", DSD_OUTPUT_BACKEND_M17UDP},
+};
+
+/* The output whose scheme is the first @p len bytes of a spec, ignoring case; NONE for no output kind. */
+static dsd_output_backend
+output_backend_of_scheme(const char* spec, size_t len) {
+    for (size_t k = 0; k < sizeof k_output_schemes / sizeof k_output_schemes[0]; k++) {
+        if (input_spec_scheme_matches(spec, len, k_output_schemes[k].scheme)) {
+            return k_output_schemes[k].backend;
+        }
+    }
+    return DSD_OUTPUT_BACKEND_NONE;
+}
+
+/* The fields after the scheme of a `udp`/`m17udp` output: at most a host and a port (1 to 65535). */
+static dsd_output_spec_status
+output_endpoint_fields_check(const char* fields) {
+    const char* host_end = strchr(fields, ':');
+    if (host_end == NULL) {
+        return DSD_OUTPUT_SPEC_OK; /* a host alone, or none */
+    }
+    const char* port = host_end + 1;
+    if (strchr(port, ':') != NULL) {
+        return DSD_OUTPUT_SPEC_EXTRA_FIELD;
+    }
+    int parsed = 0;
+    if (port[0] != '\0' && dsd_spec_parse_port(port, 1, &parsed) != 0) {
+        return DSD_OUTPUT_SPEC_BAD_PORT;
+    }
+    return DSD_OUTPUT_SPEC_OK;
+}
+
+dsd_output_spec_status
+dsd_output_spec_classify(const char* spec, dsd_output_backend* backend) {
+    if (backend != NULL) {
+        *backend = DSD_OUTPUT_BACKEND_NONE;
+    }
+    if (spec == NULL || spec[0] == '\0') {
+        return DSD_OUTPUT_SPEC_EMPTY;
+    }
+    const char* colon = strchr(spec, ':');
+    const size_t scheme_len = colon != NULL ? (size_t)(colon - spec) : strlen(spec);
+    const dsd_output_backend kind =
+        strcmp(spec, "-") == 0 ? DSD_OUTPUT_BACKEND_STDOUT : output_backend_of_scheme(spec, scheme_len);
+    /* The limits first, in the order -o has always named them: a sink name, then the value's own. */
+    if (kind == DSD_OUTPUT_BACKEND_PULSE && colon != NULL && strlen(colon + 1) > DSD_AUDIO_DEVICE_NAME_MAX) {
+        return DSD_OUTPUT_SPEC_SINK_TOO_LONG;
+    }
+    if (strlen(spec) >= DSD_OUTPUT_SPEC_MAX) {
+        return DSD_OUTPUT_SPEC_TOO_LONG;
+    }
+    if (kind == DSD_OUTPUT_BACKEND_NONE || (kind == DSD_OUTPUT_BACKEND_NULL && colon != NULL)) {
+        return DSD_OUTPUT_SPEC_UNKNOWN;
+    }
+    /* Everything after the one ':' of a pulse: spec is the sink's name, whole: a Pulse sink name may itself hold ':'. */
+    if (kind == DSD_OUTPUT_BACKEND_PULSE && colon != NULL && colon[1] == '\0') {
+        return DSD_OUTPUT_SPEC_EMPTY_SINK;
+    }
+    if ((kind == DSD_OUTPUT_BACKEND_UDP || kind == DSD_OUTPUT_BACKEND_M17UDP) && colon != NULL) {
+        const dsd_output_spec_status fields = output_endpoint_fields_check(colon + 1);
+        if (fields != DSD_OUTPUT_SPEC_OK) {
+            return fields;
+        }
+    }
+    if (backend != NULL) {
+        *backend = kind;
+    }
+    return DSD_OUTPUT_SPEC_OK;
+}
+
+void
+dsd_output_spec_normalize_scheme(char* spec) {
+    if (spec == NULL || dsd_output_spec_classify(spec, NULL) != DSD_OUTPUT_SPEC_OK) {
+        return;
+    }
+    for (char* c = spec; *c != '\0' && *c != ':'; c++) {
+        if (*c >= 'A' && *c <= 'Z') {
+            *c = (char)(*c - 'A' + 'a');
+        }
+    }
+}
+
+const char*
+dsd_output_spec_refusal(dsd_output_spec_status status) {
+    switch (status) {
+        case DSD_OUTPUT_SPEC_EMPTY: return "the output is empty";
+        case DSD_OUTPUT_SPEC_TOO_LONG: return "the value is too long";
+        case DSD_OUTPUT_SPEC_EMPTY_SINK: return "pulse: needs a sink name after the colon (or write pulse alone)";
+        case DSD_OUTPUT_SPEC_SINK_TOO_LONG: return "the device name after pulse: is longer than 511 bytes";
+        case DSD_OUTPUT_SPEC_BAD_PORT: return "the port must be a whole number from 1 to 65535";
+        case DSD_OUTPUT_SPEC_EXTRA_FIELD: return "udp and m17udp take at most a host and a port";
+        case DSD_OUTPUT_SPEC_UNKNOWN:
+            return "no such output; use pulse[:sink], null, udp[:host[:port]], m17udp[:host[:port]] or - (stdout)";
+        case DSD_OUTPUT_SPEC_OK:
+        default: return "";
     }
 }
 

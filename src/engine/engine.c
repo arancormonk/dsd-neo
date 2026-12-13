@@ -712,9 +712,39 @@ dsd_engine_setup_parse_udp_input(dsd_opts* opts) {
     return 0;
 }
 
+/* The output -o (or a host, or a config) named, read the one way the CLI's value check reads it (issue #1037). */
+static dsd_output_backend
+dsd_engine_output_backend(const dsd_opts* opts) {
+    dsd_output_backend backend = DSD_OUTPUT_BACKEND_NONE;
+    (void)dsd_output_spec_classify(opts->audio_out_dev, &backend);
+    return backend;
+}
+
+/* An output that is none refuses the start before any input opens (an unknown name never falls back to Pulse); one
+   in another case is read as its lower-case scheme. -1 when refused. */
+static int
+dsd_engine_setup_check_output(dsd_opts* opts) {
+    const dsd_output_spec_status st = dsd_output_spec_classify(opts->audio_out_dev, NULL);
+    if (st == DSD_OUTPUT_SPEC_BAD_PORT) {
+        /* Said as the endpoint reader always said it, naming the port and the spec (a host's own value: the command
+           line's is refused before any start). */
+        char host[sizeof opts->udp_hostname];
+        int port = 0;
+        host[0] = '\0';
+        (void)dsd_endpoint_spec_read(opts->audio_out_dev, 1, host, sizeof host, &port);
+        return -1;
+    }
+    if (st != DSD_OUTPUT_SPEC_OK) {
+        LOG_ERROR("Invalid audio output (-o): %s\n", dsd_output_spec_refusal(st));
+        return -1;
+    }
+    dsd_output_spec_normalize_scheme(opts->audio_out_dev);
+    return 0;
+}
+
 static int
 dsd_engine_setup_parse_m17_udp_output(dsd_opts* opts) {
-    if (strncmp(opts->audio_out_dev, "m17udp", 6) != 0) {
+    if (dsd_engine_output_backend(opts) != DSD_OUTPUT_BACKEND_M17UDP) {
         return 0;
     }
     if (dsd_endpoint_spec_read(opts->audio_out_dev, 1, opts->m17_hostname, sizeof opts->m17_hostname, &opts->m17_portno)
@@ -1233,7 +1263,7 @@ dsd_engine_setup_parse_pulse_input(dsd_opts* opts) {
 
 static int
 dsd_engine_setup_parse_udp_output(dsd_opts* opts, dsd_state* state) {
-    if (strncmp(opts->audio_out_dev, "udp", 3) != 0) {
+    if (dsd_engine_output_backend(opts) != DSD_OUTPUT_BACKEND_UDP) {
         return 0;
     }
     if (dsd_endpoint_spec_read(opts->audio_out_dev, 1, opts->udp_hostname, sizeof opts->udp_hostname, &opts->udp_portno)
@@ -1269,17 +1299,18 @@ dsd_engine_setup_parse_udp_output(dsd_opts* opts, dsd_state* state) {
 
 static int
 dsd_engine_setup_parse_simple_outputs(dsd_opts* opts) {
-    if (strncmp(opts->audio_out_dev, "pulse", 5) == 0) {
+    const dsd_output_backend backend = dsd_engine_output_backend(opts);
+    if (backend == DSD_OUTPUT_BACKEND_PULSE) {
         opts->audio_out_type = 0;
         if (parse_audio_output_string(opts, opts->audio_out_dev + 5) != 0) {
             return -1;
         }
     }
-    if (strncmp(opts->audio_out_dev, "null", 4) == 0) {
+    if (backend == DSD_OUTPUT_BACKEND_NULL) {
         opts->audio_out_type = 9;
         opts->audio_out = 0;
     }
-    if (strncmp(opts->audio_out_dev, "-", 1) == 0) {
+    if (backend == DSD_OUTPUT_BACKEND_STDOUT) {
         const int fd = dsd_fileno(stdout);
         if (fflush(stdout) != 0 || dsd_set_binary_mode(fd) != 0) {
             LOG_ERROR("Unable to configure stdout for binary audio output\n");
@@ -1436,6 +1467,9 @@ dsd_engine_setup_io(dsd_opts* opts, dsd_state* state) {
         return -1;
     }
     s_tuning_notice_owed = ENGINE_TUNING_NOTICE_NONE;
+    if (dsd_engine_setup_check_output(opts) != 0) {
+        return -1;
+    }
 
     if (dsd_opts_audio_in_dev_is_iqreplay_spec(opts->audio_in_dev) && !opts->iq_replay_requested) {
         LOG_ERROR("Direct -i iqreplay:... is not supported. Use --iq-replay <path>.\n");

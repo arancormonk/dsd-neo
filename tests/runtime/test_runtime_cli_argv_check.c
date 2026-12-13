@@ -17,6 +17,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "argv_internal.h"
 #include "dsd-neo/core/opts_fwd.h"
 #include "dsd-neo/core/safe_api.h"
 #include "dsd-neo/core/state_fwd.h"
@@ -254,6 +255,336 @@ test_missing_value_wording(void) {
 
 /* Compaction keeps taking the long options out and moves every short option, with its separate value, ahead of the
    files, in order, so every getopt reads them all and -r's files are the suffix. */
+
+/* The value pass (issue #1037 part 2): what each value refused is, in argument order, after a sound structure. */
+static int
+test_value_verdicts(void) {
+    static char long_path[1100];
+    DSD_MEMSET(long_path, 'a', 1024U);
+    long_path[1024] = '\0';
+
+    static const struct {
+        const char* args[ARGS_MAX];
+        dsd_cli_argv_status status;
+        int index;
+        const char* option;
+    } cases[] = {
+        /* a file value starting with '-' (the reported `-o -fs`, a swallowed key), every spelling */
+        {{"-J", "-fs", NULL}, DSD_CLI_ARGV_DASH_PATH, 1, "-J"},
+        {{"-J", "-HDEADBEEF", "--print-config", NULL}, DSD_CLI_ARGV_DASH_PATH, 1, "-J"},
+        {{"-NJ-x", NULL}, DSD_CLI_ARGV_DASH_PATH, 1, "-J"},
+        {{"-L", "--", "-J", "--print-config", "-h", NULL}, DSD_CLI_ARGV_DASH_PATH, 1, "-L"},
+        {{"--frame-log", "--my.log", NULL}, DSD_CLI_ARGV_DASH_PATH, 1, "--frame-log"},
+        {{"--src-csv", "--api-token=SENTINEL", NULL}, DSD_CLI_ARGV_DASH_PATH, 1, "--src-csv"},
+        {{"--api-token", "--", "--dmr-chan-overrides=-x", NULL}, DSD_CLI_ARGV_DASH_PATH, 3, "--dmr-chan-overrides"},
+        {{"--trunk-scan-off=-x", NULL}, DSD_CLI_ARGV_DASH_PATH, 1, "--trunk-scan-off"},
+        {{"--dmr-vertex-ks-csv", "-x.csv", NULL}, DSD_CLI_ARGV_DASH_PATH, 1, "--dmr-vertex-ks-csv"},
+        {{"-r", "--", "-x.amb", NULL}, DSD_CLI_ARGV_DASH_PATH, 3, ""},
+        {{"-", "-r", "-h", NULL}, DSD_CLI_ARGV_DASH_PATH, 1, ""},
+        /* -i and -o: '-' alone is stdin and stdout */
+        {{"-i", "-P", NULL}, DSD_CLI_ARGV_DASH_PATH, 1, "-i"},
+        {{"-i", "-capture.wav", NULL}, DSD_CLI_ARGV_DASH_PATH, 1, "-i"},
+        {{"-o", "-fs", NULL}, DSD_CLI_ARGV_BAD_OUTPUT, 1, "-o"},
+        {{"-o", "pulsefoo", NULL}, DSD_CLI_ARGV_BAD_OUTPUT, 1, "-o"},
+        {{"-o", "null:x", NULL}, DSD_CLI_ARGV_BAD_OUTPUT, 1, "-o"},
+        {{"-o", "udp:127.0.0.1:70000", NULL}, DSD_CLI_ARGV_BAD_OUTPUT, 1, "-o"},
+        {{"-o", "udp:h:1:extra", NULL}, DSD_CLI_ARGV_BAD_OUTPUT, 1, "-o"},
+        {{"-o", "pulse:", NULL}, DSD_CLI_ARGV_BAD_OUTPUT, 1, "-o"},
+        /* empty values, the -r file and the config paths included */
+        {{"-o", "", NULL}, DSD_CLI_ARGV_EMPTY_VALUE, 1, "-o"},
+        {{"-i", "", NULL}, DSD_CLI_ARGV_EMPTY_VALUE, 1, "-i"},
+        {{"-C", "", NULL}, DSD_CLI_ARGV_EMPTY_VALUE, 1, "-C"},
+        {{"--wav-journal", "", NULL}, DSD_CLI_ARGV_EMPTY_VALUE, 1, "--wav-journal"},
+        {{"--p25-sm-log", "", NULL}, DSD_CLI_ARGV_EMPTY_VALUE, 1, "--p25-sm-log"},
+        {{"-r", "", NULL}, DSD_CLI_ARGV_EMPTY_VALUE, 2, ""},
+        {{"", "-r", NULL}, DSD_CLI_ARGV_EMPTY_VALUE, 1, ""},
+        {{"--config", "", NULL}, DSD_CLI_ARGV_EMPTY_VALUE, 1, "--config"},
+        {{"--validate-config", "", NULL}, DSD_CLI_ARGV_EMPTY_VALUE, 1, "--validate-config"},
+        /* a control character, and a value too long to keep: an earlier bad one is not hidden by a later good one */
+        {{"-J", "log\nSENTINEL", NULL}, DSD_CLI_ARGV_CONTROL_BYTE, 1, "-J"},
+        {{"--frame-log", long_path, "--frame-log", "ok.log", NULL}, DSD_CLI_ARGV_TOO_LONG, 1, "--frame-log"},
+        {{"-h", "-o", "bogus", NULL}, DSD_CLI_ARGV_BAD_OUTPUT, 2, "-o"},
+        /* the first refusal in argument order */
+        {{"-o", "bogus", "-J", "-x", NULL}, DSD_CLI_ARGV_BAD_OUTPUT, 1, "-o"},
+        /* values that stay valid */
+        {{"-i", "-", "-o", "-", NULL}, DSD_CLI_ARGV_OK, 0, ""},
+        {{"-J", "./-h", "-i", "./-P", NULL}, DSD_CLI_ARGV_OK, 0, ""},
+        {{"-o", "NULL", NULL}, DSD_CLI_ARGV_OK, 0, ""},
+        {{"-o", "Pulse:Sink:With:Colons", NULL}, DSD_CLI_ARGV_OK, 0, ""},
+        {{"-o", "m17udp::", "-i", "m17udp::17005", NULL}, DSD_CLI_ARGV_OK, 0, ""},
+        {{"-o", "udp:127.0.0.1", NULL}, DSD_CLI_ARGV_OK, 0, ""},
+        {{"-r", "a.amb", "--", "./-x.amb", NULL}, DSD_CLI_ARGV_OK, 0, ""},
+        {{"--config", "--print-config", NULL}, DSD_CLI_ARGV_OK, 0, ""},
+        {{"--squelch", "-60", "--api-token", "-x", NULL}, DSD_CLI_ARGV_OK, 0, ""},
+        {{"--airspy-serial=", NULL}, DSD_CLI_ARGV_OK, 0, ""},
+    };
+
+    int rc = 0;
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        static char storage[ARGS_MAX + 1][ARG_BYTES];
+        char* argv[ARGS_MAX + 2];
+        const int argc = build_argv(cases[i].args, storage, argv);
+        dsd_cli_argv_check chk;
+        if (argc < 0 || dsd_cli_check_argv(argc, argv, &chk) != DSD_CLI_ARGV_OK) {
+            DSD_FPRINTF(stderr, "value case %zu: the structure is not sound (status %d)\n", i, (int)chk.status);
+            rc = 1;
+            continue;
+        }
+        const dsd_cli_argv_status got = dsd_cli_check_values(argc, argv, &chk);
+        char msg[256];
+        (void)dsd_cli_format_argv_refusal(&chk, msg, sizeof msg);
+        if (got != cases[i].status || chk.index != cases[i].index || strcmp(chk.option, cases[i].option) != 0
+            || (got != DSD_CLI_ARGV_OK && msg[0] == '\0') || strstr(msg, "SENTINEL") != NULL
+            || strstr(msg, "DEADBEEF") != NULL || strstr(msg, "-fs") != NULL || strstr(msg, "bogus") != NULL) {
+            DSD_FPRINTF(stderr, "value case %zu: status %d index %d option '%s' \"%s\"\n", i, (int)got, chk.index,
+                        chk.option, msg);
+            rc = 1;
+        }
+    }
+    return rc;
+}
+
+/* The words each value refusal is said in (option named, never the value), the parser's own where it had some. */
+static int
+test_value_wording(void) {
+    static const struct {
+        const char* args[ARGS_MAX];
+        const char* says;
+    } cases[] = {
+        {{"-J", "-x", NULL}, "-J: a file or folder name starting with '-' is written as ./<name>"},
+        {{"-i", "-P", NULL}, "-i: a value starting with '-' is no input; '-' alone is stdin"},
+        {{"-r", "--", "-x.amb", NULL}, "argument 3: a file name starting with '-' is written as ./<name> for -r"},
+        {{"-o", "bogus", NULL}, "-o: no such output; use pulse[:sink], null, udp[:host[:port]]"},
+        {{"-o", "udp:h:0", NULL}, "-o: the port must be a whole number from 1 to 65535"},
+        {{"-o", "udp:h:1:2", NULL}, "-o: udp and m17udp take at most a host and a port"},
+        {{"-o", "pulse:", NULL}, "-o: pulse: needs a sink name after the colon"},
+        {{"-o", "", NULL}, "Option -o requires a non-empty argument"},
+        {{"--trunk-scan-off", "", NULL}, "--trunk-scan-off requires a target CSV path"},
+        {{"--config", "", NULL}, "--config was given an empty path; give it alone for the default config"},
+        {{"-J", "a\tb", NULL}, "-J: the value holds a control character"},
+    };
+
+    int rc = 0;
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        static char storage[ARGS_MAX + 1][ARG_BYTES];
+        char* argv[ARGS_MAX + 2];
+        const int argc = build_argv(cases[i].args, storage, argv);
+        dsd_cli_argv_check chk;
+        char msg[256];
+        msg[0] = '\0';
+        if (argc >= 0 && dsd_cli_check_argv(argc, argv, &chk) == DSD_CLI_ARGV_OK
+            && dsd_cli_check_values(argc, argv, &chk) != DSD_CLI_ARGV_OK) {
+            (void)dsd_cli_format_argv_refusal(&chk, msg, sizeof msg);
+        }
+        if (strstr(msg, cases[i].says) == NULL) {
+            DSD_FPRINTF(stderr, "value wording %zu: \"%s\"\n", i, msg);
+            rc = 1;
+        }
+    }
+    /* the limits the parser has always named: a folder, a pulse: device, an over-long -o */
+    static char folder[1100];
+    DSD_MEMSET(folder, 'd', 1024U);
+    folder[1024] = '\0';
+    static char device[600];
+    DSD_MEMCPY(device, "pulse:", 6U);
+    DSD_MEMSET(device + 6, 'n', 512U);
+    device[518] = '\0';
+
+    const struct {
+        const char* option;
+        const char* value;
+        const char* says;
+    } limits[] = {
+        {"-d", folder, "-d: the folder path is longer than 1023 bytes"},
+        {"-i", device, "-i: the device name after pulse: is longer than 511 bytes"},
+        {"-o", device, "-o: the device name after pulse: is longer than 511 bytes"},
+        {"-o", folder, "-o value is too long"},
+        {"--p25-bandplan-export", folder, "Invalid --p25-bandplan-export value"},
+        {"-J", folder, "-J path is too long"},
+    };
+
+    for (size_t i = 0; i < sizeof limits / sizeof limits[0]; i++) {
+        const char* args[] = {limits[i].option, limits[i].value, NULL};
+        static char storage[ARGS_MAX + 1][ARG_BYTES];
+        char* argv[ARGS_MAX + 2];
+        const int argc = build_argv(args, storage, argv);
+        dsd_cli_argv_check chk;
+        char msg[256];
+        msg[0] = '\0';
+        if (argc >= 0 && dsd_cli_check_values(argc, argv, &chk) != DSD_CLI_ARGV_OK) {
+            (void)dsd_cli_format_argv_refusal(&chk, msg, sizeof msg);
+        }
+        if (strcmp(msg, limits[i].says) != 0) {
+            DSD_FPRINTF(stderr, "limit %zu (%s): \"%s\"\n", i, limits[i].option, msg);
+            rc = 1;
+        }
+    }
+    return rc;
+}
+
+/* Every option whose value names a file or folder, in each spelling the parser takes: '-x', "" and a control
+   character refused, './-x' kept. A `--name=value` form is tried only where the parser has one. */
+static int
+test_every_path_option(void) {
+    static const struct {
+        const char* option;
+        int has_equals_form;
+    } k_paths[] = {
+        {"-J", 0},
+        {"-L", 0},
+        {"-c", 0},
+        {"-w", 0},
+        {"-6", 0},
+        {"-7", 0},
+        {"-d", 0},
+        {"-Q", 0},
+        {"-C", 0},
+        {"-G", 0},
+        {"-K", 0},
+        {"-k", 0},
+        {"--frame-log", 0},
+        {"--p25-sm-log", 0},
+        {"--wav-journal", 0},
+        {"--p25-bandplan-export", 1},
+        {"--trunk-scan", 1},
+        {"--trunk-scan-off", 1},
+        {"--dmr-chan-overrides", 1},
+        {"--dmr-vertex-ks-csv", 1},
+        {"--dmr-tg-key-csv", 1},
+        {"--p25-bandplan", 1},
+        {"--src-csv", 1},
+        {"--api-token-file", 1},
+        {"--calc-lcn", 0},
+        {"--iq-capture", 1},
+        {"--iq-info", 1},
+        {"--iq-replay", 1},
+    };
+
+    static const struct {
+        const char* value;
+        dsd_cli_argv_status want;
+    } k_values[] = {
+        {"-x", DSD_CLI_ARGV_DASH_PATH},
+        {"", DSD_CLI_ARGV_EMPTY_VALUE},
+        {"a\x1b[2Jb", DSD_CLI_ARGV_CONTROL_BYTE},
+        {"./-x", DSD_CLI_ARGV_OK},
+    };
+
+    int rc = 0;
+    for (size_t p = 0; p < sizeof k_paths / sizeof k_paths[0]; p++) {
+        const char* opt = k_paths[p].option;
+        for (int form = 0; form < 3; form++) {
+            for (size_t v = 0; v < sizeof k_values / sizeof k_values[0]; v++) {
+                char joined[64];
+                const char* args[3] = {NULL, NULL, NULL};
+                if (form == 0) {
+                    args[0] = opt;
+                    args[1] = k_values[v].value;
+                } else if (form == 1 && k_paths[p].has_equals_form) {
+                    DSD_SNPRINTF(joined, sizeof joined, "%s=%s", opt, k_values[v].value);
+                    args[0] = joined;
+                } else if (form == 2 && opt[1] != '-' && k_values[v].value[0] != '\0') {
+                    DSD_SNPRINTF(joined, sizeof joined, "%s%s", opt, k_values[v].value); /* -Jvalue */
+                    args[0] = joined;
+                } else {
+                    continue;
+                }
+                static char storage[ARGS_MAX + 1][ARG_BYTES];
+                char* argv[ARGS_MAX + 2];
+                const int argc = build_argv(args, storage, argv);
+                dsd_cli_argv_check chk;
+                if (argc < 0 || dsd_cli_check_argv(argc, argv, &chk) != DSD_CLI_ARGV_OK) {
+                    DSD_FPRINTF(stderr, "path %s form %d value %zu: structure refused (%d)\n", opt, form, v,
+                                (int)chk.status);
+                    rc = 1;
+                    continue;
+                }
+                const dsd_cli_argv_status got = dsd_cli_check_values(argc, argv, &chk);
+                if (got != k_values[v].want || (got != DSD_CLI_ARGV_OK && strcmp(chk.option, opt) != 0)) {
+                    DSD_FPRINTF(stderr, "path %s form %d value %zu: status %d option '%s'\n", opt, form, v, (int)got,
+                                chk.option);
+                    rc = 1;
+                }
+            }
+        }
+        /* the option is in the arity tables as the forms above say */
+        char eq[64];
+        DSD_SNPRINTF(eq, sizeof eq, "%s=x", opt);
+        if (opt[1] == '-'
+            && ((dsd_cli_long_option_arity(eq) == DSD_CLI_LONG_ALONE) != (k_paths[p].has_equals_form != 0))) {
+            DSD_FPRINTF(stderr, "path %s: the =form table disagrees\n", opt);
+            rc = 1;
+        }
+    }
+    return rc;
+}
+
+/* The walk hands the value pass every value as the parser applies it: owner, value element, attachment, the value. */
+typedef struct {
+    char seen[16][96];
+    int count;
+} trace_log;
+
+static int
+trace_visit(void* ctx, const dsd_cli_argv_occurrence* occ, dsd_cli_argv_check* out) {
+    (void)out;
+    trace_log* log = (trace_log*)ctx;
+    if (log->count < 16) {
+        DSD_SNPRINTF(log->seen[log->count], sizeof log->seen[0], "%s@%d/%d%s=%s", occ->operand ? "op" : occ->option,
+                     occ->owner_index, occ->value_index, occ->attached ? "a" : "", occ->value ? occ->value : "");
+    }
+    log->count++;
+    return 0;
+}
+
+static int
+test_value_walk_trace(void) {
+    static const struct {
+        const char* args[ARGS_MAX];
+        const char* want[8];
+    } cases[] = {
+        {{"-NJ-x", NULL}, {"-J@1/1a=-x", NULL}},
+        {{"-J=", NULL}, {"-J@1/1a==", NULL}},
+        {{"--iq-info=a=b", NULL}, {"--iq-info@1/1a=a=b", NULL}},
+        {{"--api-token", "--", "--dmr-chan-overrides=-x", NULL},
+         {"--api-token@1/2=--", "--dmr-chan-overrides@3/3a=-x", NULL}},
+        {{"-L", "--", "-J", "--print-config", "-h", NULL}, {"-L@1/2=--", "-J@3/4=--print-config", NULL}},
+        {{"-L--", "--iq-info=x", NULL}, {"-L@1/1a=--", "--iq-info@2/2a=x", NULL}},
+        {{"one.amb", "-r", "--", "two.amb", "-x.amb", NULL},
+         {"op@1/1=one.amb", "op@4/4=two.amb", "op@5/5=-x.amb", NULL}},
+        {{"--config", "c.ini", "--frame-log", "f.log", "-o", "null", NULL},
+         {"--config@1/2=c.ini", "--frame-log@3/4=f.log", "-o@5/6=null", NULL}},
+    };
+
+    int rc = 0;
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        static char storage[ARGS_MAX + 1][ARG_BYTES];
+        char* argv[ARGS_MAX + 2];
+        const int argc = build_argv(cases[i].args, storage, argv);
+        trace_log log;
+        DSD_MEMSET(&log, 0, sizeof log);
+        dsd_cli_argv_check chk;
+        if (argc < 0 || dsd_cli_argv_walk(argc, argv, &chk, trace_visit, &log) != DSD_CLI_ARGV_OK) {
+            DSD_FPRINTF(stderr, "trace %zu: the walk refused (%d)\n", i, (int)chk.status);
+            rc = 1;
+            continue;
+        }
+        int n = 0;
+        for (; cases[i].want[n] != NULL; n++) {
+            if (n >= log.count || strcmp(log.seen[n], cases[i].want[n]) != 0) {
+                DSD_FPRINTF(stderr, "trace %zu: value %d is '%s', want '%s'\n", i, n, n < log.count ? log.seen[n] : "",
+                            cases[i].want[n]);
+                rc = 1;
+            }
+        }
+        if (log.count != n) {
+            DSD_FPRINTF(stderr, "trace %zu: %d values, want %d\n", i, log.count, n);
+            rc = 1;
+        }
+    }
+    return rc;
+}
+
 static int
 test_compaction_puts_options_before_files(void) {
     static const struct {
@@ -501,6 +832,15 @@ test_refusal_comes_before_any_side_effect(void) {
         {{"--config", "{ini}", "--if-hz", "-1", NULL}, "--if-hz requires a value", 0},
         /* a refusal comes before the --no-config notice too */
         {{"--no-config", "-J", NULL}, "Option -J requires an argument", 1},
+        /* values (issue #1037 part 2): refused before the config loads, -h runs or -d makes its folder */
+        {{"--config", "{ini}", "-J", "-x", "-h", NULL}, "-J: a file or folder name starting with '-'", 0},
+        {{"-h", "--config", "{ini}", "-o", "-fs", NULL}, "-o: no such output", 0},
+        {{"--config", "{ini}", "-d", "{dir}", "-i", "-P", NULL}, "-i: a value starting with '-' is no input", 0},
+        {{"--config", "{ini}", "--print-config", "-o", "udp:127.0.0.1:70000", NULL}, "-o: the port must be", 0},
+        {{"--config", "{ini}", "--frame-log", "", "--print-config", NULL}, "--frame-log requires a value", 0},
+        {{"--config", "{ini}", "-C", "", "-h", NULL}, "Option -C requires a non-empty argument", 0},
+        {{"--config", "{ini}", "-r", "--", "-x.amb", NULL}, "argument 5: a file name starting with '-'", 0},
+        {{"--no-config", "-o", "pulsefoo", NULL}, "-o: no such output", 0},
     };
 
     for (size_t i = 0; i < sizeof refused / sizeof refused[0]; i++) {
@@ -590,9 +930,9 @@ test_refusal_output_holds_no_secret(void) {
    suffix the parse keeps (state->cli_argv), in order, every option before them blanked. */
 static int
 test_bootstrap_keeps_the_playback_files(void) {
-    static const char* const args[] = {"one.amb", "--frontend", "none", "-Nr",   "--api-token", "-r",     "-L",
-                                       "--",      "two.amb",    "-s",   "48000", "--",          "-x.amb", NULL};
-    static const char* const files[] = {"one.amb", "two.amb", "-x.amb"};
+    static const char* const args[] = {"one.amb",  "--frontend", "none", "-Nr",   "--api-token", "-r",       "-L",
+                                       "./x.lrrp", "two.amb",    "-s",   "48000", "--",          "./-x.amb", NULL};
+    static const char* const files[] = {"one.amb", "two.amb", "./-x.amb"};
     boot_session session;
     boot_run* run = (boot_run*)calloc(1, sizeof *run);
     if (run == NULL || boot_session_open(&session) != 0) {
@@ -767,6 +1107,10 @@ main(void) {
     rc |= test_check_verdicts();
     rc |= test_messages_carry_no_argument_text();
     rc |= test_missing_value_wording();
+    rc |= test_value_verdicts();
+    rc |= test_value_wording();
+    rc |= test_every_path_option();
+    rc |= test_value_walk_trace();
     rc |= test_compaction_puts_options_before_files();
     rc |= test_refusal_comes_before_any_side_effect();
     rc |= test_refusal_output_holds_no_secret();

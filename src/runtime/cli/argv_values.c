@@ -1,0 +1,234 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+/*
+ * Copyright (C) 2026 by arancormonk <180709949+arancormonk@users.noreply.github.com>
+ */
+/*
+ * The value pass of a command line (issue #1037 part 2): see dsd_cli_check_values() in <dsd-neo/runtime/cli.h>. It
+ * runs after the structural check, over the same walk (argv_check.c), and refuses what the argv alone shows to be
+ * wrong before bootstrap loads a config, prints a notice, opens a file or runs a one-shot.
+ */
+
+#include <dsd-neo/core/opts.h>
+#include <dsd-neo/core/safe_api.h>
+#include <dsd-neo/platform/audio.h>
+#include <dsd-neo/platform/posix_compat.h>
+#include <dsd-neo/runtime/cli.h>
+#include <dsd-neo/runtime/input_spec.h>
+
+#include <stddef.h>
+#include <string.h>
+
+#include "argv_internal.h"
+
+#define OPTS_FIELD_SIZE(field) sizeof(((dsd_opts*)0)->field)
+
+/* How an over-long value of an option is said: in the words the parser has always used for it. */
+enum {
+    VALUE_LONG_NONE = 0,  /* no raw limit here: the option resolves or derives its path where it is applied */
+    VALUE_LONG_PATH,      /* "<opt> path is too long" */
+    VALUE_LONG_VALUE,     /* "<opt> value is too long" */
+    VALUE_LONG_FOLDER,    /* "<opt>: the folder path is longer than N bytes" */
+    VALUE_LONG_INVALID,   /* "Invalid <opt> value" */
+    VALUE_LONG_DEVICE,    /* "<opt>: the device name after pulse: is longer than N bytes" */
+    VALUE_LONG_IQ_REPLAY, /* "--iq-replay path is too long" (its iqreplay: spec must fit -i's value) */
+};
+
+/* Every option whose value names a file or folder (issue #1037: such a value never starts with '-', so a swallowed
+   option, an attached key or an `--api-token=` token can never become a file name that is printed or saved), with
+   what it holds. */
+static const struct {
+    const char* option;
+    size_t capacity; /* the bytes the option's value is kept in, its NUL included; 0 for no raw limit */
+    int too_long;    /* VALUE_LONG_* */
+} k_path_options[] = {
+    {"-J", OPTS_FIELD_SIZE(event_out_file), VALUE_LONG_PATH},
+    {"-L", OPTS_FIELD_SIZE(lrrp_out_file), VALUE_LONG_PATH},
+    {"-c", OPTS_FIELD_SIZE(symbol_out_file), VALUE_LONG_PATH},
+    {"-w", OPTS_FIELD_SIZE(wav_out_file), VALUE_LONG_PATH},
+    {"-6", OPTS_FIELD_SIZE(wav_out_file_raw), VALUE_LONG_PATH},
+    {"-7", OPTS_FIELD_SIZE(wav_out_dir), VALUE_LONG_FOLDER},
+    {"-d", OPTS_FIELD_SIZE(mbe_out_dir), VALUE_LONG_FOLDER},
+    {"-Q", 1024U, VALUE_LONG_PATH}, /* args.c's dsp_filename */
+    {"-C", OPTS_FIELD_SIZE(chan_in_file), VALUE_LONG_PATH},
+    {"-G", OPTS_FIELD_SIZE(group_in_file), VALUE_LONG_PATH},
+    {"-K", OPTS_FIELD_SIZE(key_in_file), VALUE_LONG_PATH},
+    {"-k", OPTS_FIELD_SIZE(key_in_file), VALUE_LONG_PATH},
+    {"--frame-log", OPTS_FIELD_SIZE(frame_log_file), VALUE_LONG_PATH},
+    {"--p25-sm-log", OPTS_FIELD_SIZE(p25_sm_log_file), VALUE_LONG_PATH},
+    {"--wav-journal", OPTS_FIELD_SIZE(wav_journal_file), VALUE_LONG_PATH},
+    {"--p25-bandplan-export", OPTS_FIELD_SIZE(p25_bandplan_export_file), VALUE_LONG_INVALID},
+    {"--trunk-scan", OPTS_FIELD_SIZE(trunk_scan_lists[0].path), VALUE_LONG_PATH},
+    {"--trunk-scan-off", OPTS_FIELD_SIZE(trunk_scan_lists[0].path), VALUE_LONG_PATH},
+    {"--dmr-chan-overrides", OPTS_FIELD_SIZE(dmr_chan_overrides_file), VALUE_LONG_PATH},
+    {"--dmr-vertex-ks-csv", 0U, VALUE_LONG_NONE},
+    {"--dmr-tg-key-csv", 0U, VALUE_LONG_NONE},
+    {"--p25-bandplan", 0U, VALUE_LONG_NONE},
+    {"--src-csv", 0U, VALUE_LONG_NONE},
+    {"--api-token-file", 0U, VALUE_LONG_NONE},
+    {"--calc-lcn", 0U, VALUE_LONG_NONE},
+    {"--iq-capture", 0U, VALUE_LONG_NONE},
+    {"--iq-info", 0U, VALUE_LONG_NONE},
+    {"--iq-replay", 0U, VALUE_LONG_IQ_REPLAY},
+    /* Their value is a config file; one starting with '-' is never their value (the structural check), and an empty
+       one is refused here (a bare --config reads the default path). */
+    {"--config", 0U, VALUE_LONG_NONE},
+    {"--validate-config", 0U, VALUE_LONG_NONE},
+};
+
+int
+dsd_cli_value_is_printable(const char* value) {
+    if (value == NULL || value[0] == '-') {
+        return 0;
+    }
+    for (const unsigned char* p = (const unsigned char*)value; *p != '\0'; p++) {
+        if (*p < 0x20U || *p > 0x7EU) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+static int
+values_has_control_byte(const char* value) {
+    for (const unsigned char* p = (const unsigned char*)value; *p != '\0'; p++) {
+        if (*p < 0x20U || *p == 0x7FU) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* Refuse the occurrence @p occ with @p status: by its option's name, or by its position for an operand. -1. */
+static int
+values_refuse(const dsd_cli_argv_occurrence* occ, dsd_cli_argv_check* out, dsd_cli_argv_status status, int detail) {
+    out->status = status;
+    out->index = occ->owner_index;
+    out->detail = detail;
+    DSD_SNPRINTF(out->option, sizeof out->option, "%s", occ->operand ? "" : occ->option);
+    return -1;
+}
+
+static int
+values_path_too_long(const char* value, size_t capacity, int too_long) {
+    const size_t len = strlen(value);
+    if (too_long == VALUE_LONG_IQ_REPLAY) {
+        return !dsd_opts_iqreplay_path_fits(len);
+    }
+    return capacity != 0U && len >= capacity;
+}
+
+/* A file or folder value: not empty, no control character, no leading '-', and short enough to keep. */
+static int
+values_check_path(const dsd_cli_argv_occurrence* occ, size_t capacity, int too_long, dsd_cli_argv_check* out) {
+    const char* v = occ->value;
+    if (v[0] == '\0') {
+        return values_refuse(occ, out, DSD_CLI_ARGV_EMPTY_VALUE, 0);
+    }
+    if (values_has_control_byte(v)) {
+        return values_refuse(occ, out, DSD_CLI_ARGV_CONTROL_BYTE, 0);
+    }
+    if (v[0] == '-') {
+        return values_refuse(occ, out, DSD_CLI_ARGV_DASH_PATH, 0);
+    }
+    if (values_path_too_long(v, capacity, too_long)) {
+        return values_refuse(occ, out, DSD_CLI_ARGV_TOO_LONG, too_long);
+    }
+    return 0;
+}
+
+/* -i: '-' alone is stdin; any other value starting with '-' is refused (a file is written ./-name); a value no input
+   holds, or a pulse: device name longer than a device is opened by, is refused as the parser refuses it. */
+static int
+values_check_input(const dsd_cli_argv_occurrence* occ, dsd_cli_argv_check* out) {
+    const char* v = occ->value;
+    if (strcmp(v, "-") == 0) {
+        return 0;
+    }
+    if (v[0] == '\0') {
+        return values_refuse(occ, out, DSD_CLI_ARGV_EMPTY_VALUE, 0);
+    }
+    if (values_has_control_byte(v)) {
+        return values_refuse(occ, out, DSD_CLI_ARGV_CONTROL_BYTE, 0);
+    }
+    if (v[0] == '-') {
+        return values_refuse(occ, out, DSD_CLI_ARGV_DASH_PATH, 0);
+    }
+    if (dsd_strncasecmp(v, "pulse:", 6) == 0 && strlen(v + 6) > DSD_AUDIO_DEVICE_NAME_MAX) {
+        return values_refuse(occ, out, DSD_CLI_ARGV_TOO_LONG, VALUE_LONG_DEVICE);
+    }
+    if (strlen(v) >= OPTS_FIELD_SIZE(audio_in_dev)) {
+        return values_refuse(occ, out, DSD_CLI_ARGV_TOO_LONG, VALUE_LONG_VALUE);
+    }
+    return 0;
+}
+
+static int
+values_check_output(const dsd_cli_argv_occurrence* occ, dsd_cli_argv_check* out) {
+    const dsd_output_spec_status st = dsd_output_spec_classify(occ->value, NULL);
+    if (st == DSD_OUTPUT_SPEC_OK) {
+        return 0;
+    }
+    if (st == DSD_OUTPUT_SPEC_EMPTY) {
+        return values_refuse(occ, out, DSD_CLI_ARGV_EMPTY_VALUE, 0);
+    }
+    return values_refuse(occ, out, DSD_CLI_ARGV_BAD_OUTPUT, (int)st);
+}
+
+static int
+values_visit(void* ctx, const dsd_cli_argv_occurrence* occ, dsd_cli_argv_check* out) {
+    (void)ctx;
+    if (occ->value == NULL) {
+        return 0;
+    }
+    if (occ->operand) {
+        return values_check_path(occ, 0U, VALUE_LONG_NONE, out); /* a file -r plays; its length is checked later */
+    }
+    if (strcmp(occ->option, "-i") == 0) {
+        return values_check_input(occ, out);
+    }
+    if (strcmp(occ->option, "-o") == 0) {
+        return values_check_output(occ, out);
+    }
+    for (size_t k = 0; k < sizeof k_path_options / sizeof k_path_options[0]; k++) {
+        if (strcmp(occ->option, k_path_options[k].option) == 0) {
+            return values_check_path(occ, k_path_options[k].capacity, k_path_options[k].too_long, out);
+        }
+    }
+    return 0;
+}
+
+dsd_cli_argv_status
+dsd_cli_check_values(int argc, char** argv, dsd_cli_argv_check* out) {
+    return dsd_cli_argv_walk(argc, argv, out, values_visit, NULL);
+}
+
+/* The bytes a too-long @p option's value holds, NUL included (0 when the table has no limit for it). */
+static size_t
+values_capacity_of(const char* option) {
+    for (size_t k = 0; k < sizeof k_path_options / sizeof k_path_options[0]; k++) {
+        if (strcmp(option, k_path_options[k].option) == 0) {
+            return k_path_options[k].capacity;
+        }
+    }
+    return 0U;
+}
+
+void
+dsd_cli_format_too_long(const dsd_cli_argv_check* chk, char* out, size_t out_size) {
+    const char* opt = chk->option;
+    switch (chk->detail) {
+        case VALUE_LONG_VALUE: DSD_SNPRINTF(out, out_size, "%s value is too long", opt); return;
+        case VALUE_LONG_FOLDER:
+            DSD_SNPRINTF(out, out_size, "%s: the folder path is longer than %d bytes", opt,
+                         (int)values_capacity_of(opt) - 1);
+            return;
+        case VALUE_LONG_INVALID: DSD_SNPRINTF(out, out_size, "Invalid %s value", opt); return;
+        case VALUE_LONG_DEVICE:
+            DSD_SNPRINTF(out, out_size, "%s: the device name after pulse: is longer than %d bytes", opt,
+                         DSD_AUDIO_DEVICE_NAME_MAX);
+            return;
+        case VALUE_LONG_PATH:
+        case VALUE_LONG_IQ_REPLAY:
+        default: DSD_SNPRINTF(out, out_size, "%s path is too long", opt); return;
+    }
+}

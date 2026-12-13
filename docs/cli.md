@@ -81,32 +81,42 @@ it refuses ends with exit code 1 and a message that names the option or the argu
 
 - A value-taking option takes the next argument, or the text attached to a short option (`-J log`, `-Jlog`). A long
   option dsd-neo knows where a value belongs is refused: `-J --frame-log log` says `-J needs a value, but an option
-  follows it`. Write a file named like one with a path (`-J ./--frame-log`). Anything else that starts with `-` is the
-  value: a short option (`-J -h` logs to a file named `-h`; `--frame-log -P` to one named `-P`), a negative number
-  (`--squelch -60`), `-` for stdin (`-i -`) and a `--word` dsd-neo does not know (`-J --my.log`). The exceptions:
+  follows it`. Anything else that starts with `-` is the value where the option takes one: a negative number
+  (`--squelch -60`), `-` for stdin and stdout (`-i -`, `-o -`). The exceptions:
   `--if-hz`, `--if-channel`, `--if-spectrum` and `--iq-replay-freq` take no value that starts with `-`, so one there
   is refused as missing; `--config` and `--validate-config` take their path only when it does not start with `-`, and
   read without one otherwise; and after a short option an `--airspy-` word is an Airspy option, refused when it names
   none (`-J --airspy-trace.log`), while a long option takes it as its value (`--frame-log --airspy-trace.log`). A
-  file name that starts with `-` is safest written as `./-name`.
+  file name that starts with `-` is written as `./-name` (next item).
+- A file or folder value never starts with `-` (issue #1037): `-J -h`, `-J --my.log`, `--frame-log -P` and
+  `--src-csv --api-token=x` are refused, saying how to write the name (`-J ./-h`). That holds for every option that
+  names a file or folder (`-J -L -c -w -6 -7 -d -Q -C -G -K -k`, `--frame-log`, `--p25-sm-log`, `--wav-journal`,
+  `--p25-bandplan-export`, `--trunk-scan`, `--trunk-scan-off`, the CSV options, `--api-token-file`, `--calc-lcn`,
+  `--iq-capture`, `--iq-replay`, `--iq-info`) and for each file `-r` plays, so an option the command line swallowed
+  (an attached key such as `-HDEADBEEF`, an `--api-token=` token) is never taken as a file name, printed or saved.
+  `-i` and `-o` take `-` alone (stdin, stdout) and refuse any other value starting with `-`. An empty value, a value
+  holding a control character and one longer than its option holds are refused too (`--frame-log ""`, `-C ""`,
+  `--config ""`; a bare `--config` reads the default path). These checks run before anything else as well, in argument
+  order, so a later good value never hides an earlier bad one.
 - These options take any next argument, an option's name included, since their value is a name, a secret or a path
   you pick: `--api-token`, `--api-token-file`, `--rdio-api-key`, `--profile`, `--key-profile-ref`,
   `--trunk-scan-hold`, `--dmr-chan-overrides`, `--dmr-tg-key-csv`, `--p25-bandplan`, `--src-csv`. An empty
-  `--profile ""` is refused: a profile needs a name.
+  `--profile ""` is refused: a profile needs a name. The paths among them follow the file rule above; the names and
+  secrets are never printed in a message.
 - A value goes after `=` only for the options that take that form, among them `--squelch=-60`, `--api-token=...`,
   `--frontend=none`, `--api=0` and the `--airspy-` options. `--config=PATH`, `--frame-log=x` and the like are refused (write `--config PATH`), and so is
   `=value` on a switch (`--no-slot-filter=`).
 - A word that is no option or value is refused unless `-r` plays files. With `-r`, the files may come before or after
   the other options, on every platform (`dsd-neo -r a.amb -w out.wav`, `dsd-neo a.amb -r`). A `--` that is no
-  option's value ends the options, and every word after it is a file (`-r -- -x.amb`). A `--` given as an option's
-  value is that value: after a long option's (`--api-token -- --print-config`) every option still reads; after a
-  short option's, short options still read (`-L -- -h` names the LRRP file `--` and prints help) but long options no
-  longer do (`-L -- --print-config` is refused as an unknown option). A single `.ini` argument is a config file, as
-  above.
+  option's value ends the options, and every word after it is a file (`-r -- ./-x.amb`). A `--` given as a long
+  option's value is that value (`--api-token -- --print-config`), and every option still reads after it; a short
+  option's file value cannot be `--` (the file rule above). A single `.ini` argument is a config file, as above.
 - An unknown option is refused by its position (`Unrecognized option (argument 3)`), since a mistyped option can be a
   key; an unknown short option by its letter (`Unrecognized option '-u'`), or by its position when it is no printable
   ASCII letter. When several things are wrong, the first in argument order is reported, and a stray word only when
-  nothing else is.
+  nothing else is. A message that quotes a value (`Invalid -s value "48k"`) quotes it only when it is printable ASCII
+  and does not start with `-`; otherwise it names the option alone. A number is printed as the number it was read as
+  (`-19.0 dBFS`): a negative number given where an attached key was meant is shown as that number.
 
 ## Inputs (`-i`)
 
@@ -254,7 +264,8 @@ it refuses ends with exit code 1 and a message that names the option or the argu
 - Ports: a port field must be a whole number from 1 to 65535 (`udp` input also takes `0` for its default). Anything
   else, such as `12x` or `70000`, stops startup with an error that names the field. The same holds for `-U`, where
   `0` means the default 4532.
-- stdin (raw PCM16LE mono): `-i -` (sample rate uses `-s`)
+- stdin (raw PCM16LE mono): `-i -` (sample rate uses `-s`). Only `-` alone is stdin: any other `-i` value starting
+  with `-` is refused, and a file of that name is opened as `-i ./-name`.
 - A TCP or stdin source that goes quiet keeps its input, in every mode. TCP audio stays connected however long its
   sender is silent (a squelched network audio source). Only a connection that closes or fails is lost: decoding then
   tries one reconnect after a short backoff and, if that fails, falls back to Pulse input (the session ends when Pulse
@@ -313,6 +324,11 @@ Tip: If paths or names contain spaces, wrap them in single quotes.
   audio one logged error: decoding, recording (`-w`, `-P`) and trunk following carry on.
 - A local sound device that fails mid-session (a PulseAudio or PipeWire restart, a device error) is reopened behind the
   scenes, with one line in the log when it fails and one when it plays again.
+- These are the only outputs (issue #1037). The kind is read in any case (`-o NULL` is `-o null`), the sink, host and
+  port as written. Anything else is refused at once with the list above, before a config loads or decoding starts:
+  an unknown name (`-o foo.raw`, `-o pulsefoo`), a value starting with `-` other than `-` itself (`-o -fs`), `pulse:`
+  with no sink name, `null:` with anything after it, a port that is no whole number from 1 to 65535, or a field after
+  the port (`-o udp:host:port:extra`). An empty `-o ""` is refused as well; no output falls back to PulseAudio.
 
 ## Display & UI
 
@@ -3275,7 +3291,8 @@ channel is delayed.
     hold comes once the target's park lands (on its learned control channel first, for a trunked target), and `y`
     continues the scan from it. A park that is refused, deferred or fails later leaves the scan running unheld, on to
     the next target, and the status line names the target once. An id names one target, however many lists hold it.
-    The start is refused, naming the id and the reason, when no target has the id, when every list holding the target
+    The start is refused, naming the target and the reason, when no target has the id (`--trunk-scan-hold: no target
+    in the trunk-scan lists has that id`: the id given is never printed), when every list holding the target
     starts off (`--trunk-scan-off`, or `lists_off` in a config;
     `--trunk-scan-hold: target "ROK" is in lists that are off (list 2, conv; list 3, low); start one of them on`), and
     when the target's width does not fit the input, for example
@@ -3285,7 +3302,9 @@ channel is delayed.
     without the hold waits for instead. Without a
     trunk scan (`--trunk-scan`, or a config's `[trunk_scan]` lists) the option is refused, saying why none runs: an
     option on this command line turned off the config's scan, or the config's lists are off (`enabled = false`). The id
-    is taken whatever it reads like, so an id that starts with `-` works in both spellings. The start logs whether the
+    is taken whatever it reads like, so an id that starts with `-` works in both spellings; the log then names such a
+    target by its list and row (`list 1 row 3`), never by an id a swallowed option could have been. The start logs
+    whether the
     target is held, holds once its tune lands, or was refused or deferred; a hold that comes once the tune lands shows
     as `HOLD (y continues)` on the Trunk Scan row, with no `Holding:` message. It has no INI key and is never saved: a
     start that wants the hold gives it again.

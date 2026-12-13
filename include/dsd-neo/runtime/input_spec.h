@@ -183,6 +183,55 @@ int dsd_rtl_input_spec_apply(dsd_opts* opts);
 int dsd_endpoint_spec_read(const char* spec, int min_port, char* host, size_t host_size, int* port);
 
 /**
+ * @brief 1 when @p path, as a file input's name (-i, a config's file_path), starts with '-' and is not '-' itself
+ * (issue #1037): '-' alone is stdin, and any other such name is no input; a file of that name is written ./-name. Pure.
+ */
+int dsd_input_file_path_is_dash_name(const char* path);
+
+/** @brief The output an `-o` spec names (dsd_output_spec_classify()). */
+typedef enum {
+    DSD_OUTPUT_BACKEND_NONE = 0,
+    DSD_OUTPUT_BACKEND_PULSE,  /**< `pulse` or `pulse:<sink>` */
+    DSD_OUTPUT_BACKEND_NULL,   /**< `null` */
+    DSD_OUTPUT_BACKEND_UDP,    /**< `udp[:host[:port]]` */
+    DSD_OUTPUT_BACKEND_M17UDP, /**< `m17udp[:host[:port]]` */
+    DSD_OUTPUT_BACKEND_STDOUT, /**< `-` */
+} dsd_output_backend;
+
+/** @brief Why dsd_output_spec_classify() refused an `-o` spec. Never carries the spec's text. */
+typedef enum {
+    DSD_OUTPUT_SPEC_OK = 0,
+    DSD_OUTPUT_SPEC_EMPTY,         /**< "" */
+    DSD_OUTPUT_SPEC_UNKNOWN,       /**< no output kind (`foo.raw`, `pulsefoo`, `-x`, `null:x`) */
+    DSD_OUTPUT_SPEC_TOO_LONG,      /**< longer than an option value holds (DSD_OUTPUT_SPEC_MAX - 1 bytes) */
+    DSD_OUTPUT_SPEC_EMPTY_SINK,    /**< `pulse:` with no sink name after the colon */
+    DSD_OUTPUT_SPEC_SINK_TOO_LONG, /**< a sink name longer than DSD_AUDIO_DEVICE_NAME_MAX bytes */
+    DSD_OUTPUT_SPEC_BAD_PORT,      /**< a port field that is no whole number from 1 to 65535 */
+    DSD_OUTPUT_SPEC_EXTRA_FIELD,   /**< `udp:host:port:more` */
+} dsd_output_spec_status;
+
+/** The size of the option value an `-o` spec is held in (dsd_opts::audio_out_dev). */
+#define DSD_OUTPUT_SPEC_MAX 1024
+
+/**
+ * @brief Classify an `-o` spec (issue #1037): `pulse[:<sink>]`, `null`, `udp[:host[:port]]`, `m17udp[:host[:port]]`
+ * or `-`, the scheme in any case. Pure: no logging, no state; the CLI's value check, the engine and the config
+ * snapshot read every output through it, so they agree on what each spec is.
+ *
+ * @param spec The spec (NULL reads as "").
+ * @param backend [out] The output it names, DSD_OUTPUT_BACKEND_NONE when refused (may be NULL).
+ * @return DSD_OUTPUT_SPEC_OK, or why it is refused.
+ */
+dsd_output_spec_status dsd_output_spec_classify(const char* spec, dsd_output_backend* backend);
+
+/** @brief Lower-case the scheme of an `-o` spec dsd_output_spec_classify() accepts (`NULL` → `null`,
+ * `Pulse:Sink` → `pulse:Sink`), in place; the sink, host and port stay as written. Anything else is left alone. */
+void dsd_output_spec_normalize_scheme(char* spec);
+
+/** @brief A value-free sentence saying why @p status refuses an `-o` spec, for "-o: <sentence>". */
+const char* dsd_output_spec_refusal(dsd_output_spec_status status);
+
+/**
  * @brief The DSP bandwidth a spec's bandwidth field @p token names, in kHz: a selectable one
  * (dsd_analog_rtl_dsp_bw_is_selectable()), and the 48 kHz default for anything else (NULL included), as
  * dsd_rtl_input_spec_apply() reads it.

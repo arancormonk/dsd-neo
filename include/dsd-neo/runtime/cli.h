@@ -130,12 +130,19 @@ typedef enum {
     DSD_CLI_ARGV_UNKNOWN_LONG,   /**< the `--word` at index is no option the parser knows */
     DSD_CLI_ARGV_UNKNOWN_SHORT,  /**< the short option letter in the cluster at index is none the parser knows */
     DSD_CLI_ARGV_OPERAND,        /**< the argument at index is no option or value, and no -r plays files */
+    /* Values (dsd_cli_check_values(), issue #1037 part 2): */
+    DSD_CLI_ARGV_EMPTY_VALUE,  /**< the option at index was given "" for a value it needs (or an empty -r file) */
+    DSD_CLI_ARGV_DASH_PATH,    /**< a file or folder value starting with '-' (write ./-name); -i/-o take '-' alone */
+    DSD_CLI_ARGV_CONTROL_BYTE, /**< a file or folder value holding a control character */
+    DSD_CLI_ARGV_TOO_LONG,     /**< a value longer than the option holds; detail says which wording */
+    DSD_CLI_ARGV_BAD_OUTPUT,   /**< an -o value that is no output; detail is the dsd_output_spec_status */
 } dsd_cli_argv_status;
 
 /** @brief dsd_cli_check_argv()'s verdict: never a raw argument's text, only its index and a name from the tables. */
 typedef struct {
     dsd_cli_argv_status status;
     int index;       /**< argv index of the argument at fault; 0 when OK */
+    int detail;      /**< what the status needs besides (the -o refusal, the too-long wording); 0 otherwise */
     char option[48]; /**< the option's canonical name ("-J", "--frame-log"), or "" when only the index is safe */
 } dsd_cli_argv_check;
 
@@ -162,8 +169,30 @@ dsd_cli_argv_status dsd_cli_check_argv(int argc, char** argv, dsd_cli_argv_check
 int dsd_cli_format_argv_refusal(const dsd_cli_argv_check* chk, char* out, size_t out_size);
 
 /**
- * @brief Check @p argv (dsd_cli_check_argv()); when it is refused, log the message (and the usage where the parser
- * prints it) and set *@p out_exit_rc to 1.
+ * @brief Check the values of a structurally sound @p argv (dsd_cli_check_argv() first) as far as the argv alone
+ * decides them, before anything runs (issue #1037 part 2).
+ *
+ * Pure, as dsd_cli_check_argv(): every value is visited in argument order as the parser will apply it (a separate
+ * value, the rest of a short cluster, what follows `=` in a supported `--name=value` form, each file -r plays), and the
+ * first refused is reported: an empty value an option needs, a file or folder value that starts with '-' (write
+ * `./-name`; -i and -o take '-' alone, stdin and stdout) or holds a control character, a value longer than its option
+ * holds, an -o value that is no output (dsd_output_spec_classify()). What depends on a config, the environment or the
+ * filesystem is checked where it is applied.
+ *
+ * @return @p out->status (DSD_CLI_ARGV_OK when every value passes); @p out may be NULL.
+ */
+dsd_cli_argv_status dsd_cli_check_values(int argc, char** argv, dsd_cli_argv_check* out);
+
+/**
+ * @brief Nonzero when a value from the command line may be printed in a diagnostic: it holds only printable ASCII
+ * ("" included) and does not start with '-', so it can be no option the command line swallowed (an attached key, an
+ * `--api-token=` token) and no control sequence. Decide on the whole original value, before splitting or converting it.
+ */
+int dsd_cli_value_is_printable(const char* value);
+
+/**
+ * @brief Check @p argv's structure (dsd_cli_check_argv()) and then its values (dsd_cli_check_values()); when it is
+ * refused, log the message (and the usage where the parser prints it) and set *@p out_exit_rc to 1.
  * @return 1 when refused, 0 when the argv is sound.
  */
 int dsd_cli_refuse_malformed_argv(int argc, char** argv, int* out_exit_rc);

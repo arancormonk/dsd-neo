@@ -53,6 +53,14 @@ namespace dsd_qt {
 
 namespace {
 
+/* A stored file or folder path as the decoder reads it: one starting with '-' is written ./-name, which the decoder
+   takes as that file (issue #1037: a path value starting with '-' is refused, so no option the command line swallowed
+   can become a file name). */
+QString
+file_arg(const QString& path) {
+    return path.startsWith(QLatin1Char('-')) ? QStringLiteral("./") + path : path;
+}
+
 /* Whether the short option @p letter takes a value, by the parser's own option string. */
 bool
 short_takes_value(QChar letter) {
@@ -363,7 +371,7 @@ append_input_args(QStringList& args, const QVariantMap& system, const QString& s
                     .arg(system.value(QStringLiteral("host")).toString().trimmed(),
                          QString::number(stored_int_or(system.value(QStringLiteral("port")), 0)));
     } else {
-        args << QStringLiteral("-i") << system.value(QStringLiteral("filePath")).toString();
+        args << QStringLiteral("-i") << file_arg(system.value(QStringLiteral("filePath")).toString());
     }
 }
 
@@ -378,24 +386,24 @@ void
 append_csv_args(QStringList& args, const QVariantMap& system) {
     const QString chan = system.value(QStringLiteral("chanCsvPath")).toString();
     if (!chan.isEmpty()) {
-        args << QStringLiteral("-C") << chan;
+        args << QStringLiteral("-C") << file_arg(chan);
     }
     const QString group = system.value(QStringLiteral("groupCsvPath")).toString();
     if (!group.isEmpty()) {
-        args << QStringLiteral("-G") << group;
+        args << QStringLiteral("-G") << file_arg(group);
     }
     const QString key = system.value(QStringLiteral("keyCsvPath")).toString();
     if (!key.isEmpty()) {
         args << (system.value(QStringLiteral("keyCsvHex")).toBool() ? QStringLiteral("-K") : QStringLiteral("-k"))
-             << key;
+             << file_arg(key);
     }
     const QString bandplan = system.value(QStringLiteral("p25BandplanCsvPath")).toString();
     if (!bandplan.isEmpty()) {
-        args << QStringLiteral("--p25-bandplan") << bandplan;
+        args << QStringLiteral("--p25-bandplan") << file_arg(bandplan);
     }
     const QString src = system.value(QStringLiteral("srcCsvPath")).toString();
     if (!src.isEmpty()) {
-        args << QStringLiteral("--src-csv") << src;
+        args << QStringLiteral("--src-csv") << file_arg(src);
     }
 }
 
@@ -434,8 +442,8 @@ append_recording_args(QStringList& args, const SessionArgPrefs& prefs) {
     if (prefs.recordingFolder.isEmpty()) {
         return;
     }
-    args << QStringLiteral("-7") << prefs.recordingFolder << QStringLiteral("--wav-journal")
-         << prefs.recordingFolder + QLatin1Char('/') + QLatin1String(kRecordingJournalFileName);
+    args << QStringLiteral("-7") << file_arg(prefs.recordingFolder) << QStringLiteral("--wav-journal")
+         << file_arg(prefs.recordingFolder + QLatin1Char('/') + QLatin1String(kRecordingJournalFileName));
     // Unknown-only travels with -P: with Record calls off, the switch Settings shows disabled must not filter a
     // recording the user's own extra options make (-w, an extra -P, MBE capture).
     if (prefs.recordCalls) {
@@ -711,12 +719,12 @@ static void
 appendScanOptions(QStringList& args, const QVariantMap& list, const QStringList& csvPaths,
                   const SessionArgPrefs& prefs) {
     for (const auto& csvPath : csvPaths) {
-        args << QStringLiteral("--trunk-scan") << csvPath;
+        args << QStringLiteral("--trunk-scan") << file_arg(csvPath);
     }
     for (const auto& field : {"groupCsvPath", "srcCsvPath"}) {
         if (!list.value(field).toString().isEmpty()) {
             args << (QString(field) == "groupCsvPath" ? QStringLiteral("-G") : QStringLiteral("--src-csv"))
-                 << list.value(field).toString();
+                 << file_arg(list.value(field).toString());
         }
     }
     if (stored_int_or(list.value("defaultDwellMs"), 0) != 0) {

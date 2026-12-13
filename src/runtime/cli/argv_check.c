@@ -11,9 +11,12 @@
 #include <dsd-neo/core/safe_api.h>
 #include <dsd-neo/runtime/analog_channel.h>
 #include <dsd-neo/runtime/cli.h>
+#include <dsd-neo/runtime/input_spec.h>
 #include <dsd-neo/runtime/log.h>
 
 #include <string.h>
+
+#include "argv_internal.h"
 
 /* What a `--word` is to the parser. */
 typedef enum {
@@ -34,6 +37,8 @@ typedef struct {
     int playback;      /* -r read as an option */
     int first_operand; /* argv index of the first operand, 0 for none */
     dsd_cli_argv_check* out;
+    dsd_cli_argv_visit_fn visit; /* the value pass (argv_values.c); NULL for the structural check alone */
+    void* visit_ctx;
 } argv_walk;
 
 static int
@@ -86,6 +91,38 @@ argv_set_short(argv_walk* w, dsd_cli_argv_status status, int index, char letter)
     argv_set(w, status, index, name, 2U);
 }
 
+/* Hand one value to the value pass, when one runs: @p option is its canonical name ("-J", "--frame-log"; NULL for an
+   operand), @p owner its argv index, @p value_index the element holding the value. 0, or -1 when the pass refused it
+   (the refusal is set). */
+static int
+argv_visit(argv_walk* w, const char* option, size_t option_len, int owner, int value_index, const char* value,
+           int attached) {
+    if (w->visit == NULL) {
+        return 0;
+    }
+    dsd_cli_argv_occurrence occ;
+    DSD_MEMSET(&occ, 0, sizeof occ);
+    if (option != NULL) {
+        if (option_len >= sizeof occ.option) {
+            option_len = 0U;
+        }
+        DSD_MEMCPY(occ.option, option, option_len);
+        occ.option[option_len] = '\0';
+    }
+    occ.owner_index = owner;
+    occ.value_index = value_index;
+    occ.value = value;
+    occ.attached = attached;
+    occ.operand = option == NULL;
+    return w->visit(w->visit_ctx, &occ, w->out) == 0 ? 0 : -1;
+}
+
+static int
+argv_visit_short(argv_walk* w, char letter, int owner, int value_index, const char* value, int attached) {
+    const char name[3] = {'-', letter, '\0'};
+    return argv_visit(w, name, 2U, owner, value_index, value, attached);
+}
+
 /* A `--word` at @p index that is no supported option, refused by what it is: the known base name for a malformed form,
    the index alone otherwise. */
 static void
@@ -107,6 +144,9 @@ argv_take_short_value(argv_walk* w, int index) {
     const char* v = w->argv[index];
     const int owner = w->pending_short;
     w->pending_short = 0;
+    if (argv_visit_short(w, w->pending_letter, owner, index, v, 0) != 0) {
+        return -1;
+    }
     if (!w->long_active) {
         return 0;
     }
@@ -144,7 +184,7 @@ argv_long_next_value(argv_walk* w, int index) {
         return -1;
     }
     if (dsd_cli_option_takes_free_value(opt) || !argv_is_long_token(v)) {
-        return 2;
+        return argv_visit(w, opt, opt_len, index, index + 1, v, 0) != 0 ? -1 : 2;
     }
     const argv_long_kind kind = argv_classify_long(v);
     if (kind == ARGV_LONG_SUPPORTED) {
@@ -157,7 +197,7 @@ argv_long_next_value(argv_walk* w, int index) {
     }
     /* An unknown `--word`, an `--airspy-` one included, is the value: this option takes it before the Airspy setter
        could see it (`--frame-log --airspy-trace.log`). */
-    return 2;
+    return argv_visit(w, opt, opt_len, index, index + 1, v, 0) != 0 ? -1 : 2;
 }
 
 /* A `--word` at @p index while the long pre-scan reads options: how many arguments it spans, or -1 with the refusal
@@ -171,6 +211,11 @@ argv_long_option(argv_walk* w, int index) {
         return -1;
     }
     if (arity == DSD_CLI_LONG_ALONE) {
+        /* A supported `--name=value` form: its value is what follows the first '='. */
+        const char* eq = strchr(opt, '=');
+        if (eq != NULL && argv_visit(w, opt, (size_t)(eq - opt), index, index, eq + 1, 1) != 0) {
+            return -1;
+        }
         return 1;
     }
     if (arity == DSD_CLI_LONG_NEXT) {
@@ -178,7 +223,7 @@ argv_long_option(argv_walk* w, int index) {
     }
     /* DSD_CLI_LONG_NEXT_NON_OPTION: the value is the next argument unless it starts with '-'. */
     if (index + 1 < w->argc && w->argv[index + 1] != NULL && w->argv[index + 1][0] != '-') {
-        return 2;
+        return argv_visit(w, opt, strlen(opt), index, index + 1, w->argv[index + 1], 0) != 0 ? -1 : 2;
     }
     if (dsd_cli_long_option_value_optional(opt)) {
         return 1;
@@ -209,8 +254,9 @@ argv_short_cluster(argv_walk* w, int index) {
             if (p[1] == '\0') {
                 w->pending_short = index;
                 w->pending_letter = c;
+                return 0; /* the next argument is its value */
             }
-            return 0; /* the rest of the cluster, or the next argument, is its value */
+            return argv_visit_short(w, c, index, index, p + 1, 1); /* the rest of the cluster is its value */
         }
     }
     return 0;
@@ -222,7 +268,7 @@ argv_step(argv_walk* w, int index) {
     const char* a = w->argv[index];
     if (w->ended) {
         w->first_operand = w->first_operand ? w->first_operand : index;
-        return 1;
+        return argv_visit(w, NULL, 0U, index, index, a, 0) != 0 ? -1 : 1;
     }
     if (w->pending_short) {
         return argv_take_short_value(w, index) < 0 ? -1 : 1;
@@ -243,20 +289,23 @@ argv_step(argv_walk* w, int index) {
         return argv_short_cluster(w, index) < 0 ? -1 : 1;
     }
     w->first_operand = w->first_operand ? w->first_operand : index;
-    return 1;
+    return argv_visit(w, NULL, 0U, index, index, a, 0) != 0 ? -1 : 1;
 }
 
 dsd_cli_argv_status
-dsd_cli_check_argv(int argc, char** argv, dsd_cli_argv_check* out) {
+dsd_cli_argv_walk(int argc, char** argv, dsd_cli_argv_check* out, dsd_cli_argv_visit_fn visit, void* visit_ctx) {
     dsd_cli_argv_check scratch;
     argv_walk w;
     DSD_MEMSET(&w, 0, sizeof w);
     w.argc = argc;
     w.argv = argv;
     w.long_active = 1;
+    w.visit = visit;
+    w.visit_ctx = visit_ctx;
     w.out = out != NULL ? out : &scratch;
     w.out->status = DSD_CLI_ARGV_OK;
     w.out->index = 0;
+    w.out->detail = 0;
     w.out->option[0] = '\0';
     if (argv == NULL) {
         return DSD_CLI_ARGV_OK;
@@ -276,6 +325,11 @@ dsd_cli_check_argv(int argc, char** argv, dsd_cli_argv_check* out) {
         argv_set(&w, DSD_CLI_ARGV_OPERAND, w.first_operand, NULL, 0U);
     }
     return w.out->status;
+}
+
+dsd_cli_argv_status
+dsd_cli_check_argv(int argc, char** argv, dsd_cli_argv_check* out) {
+    return dsd_cli_argv_walk(argc, argv, out, NULL, NULL);
 }
 
 /* What a long option needs, in the words the parser has always used for it given without its value (they are checked
@@ -350,6 +404,63 @@ argv_format_missing_long(const char* option, char* out, size_t out_size) {
     DSD_SNPRINTF(out, out_size, "%s requires a value", option);
 }
 
+/* An empty value: an -r file by its position, a long option in the words it is missing its value with. */
+static void
+argv_format_empty_value(const dsd_cli_argv_check* chk, char* out, size_t out_size) {
+    if (chk->option[0] == '\0') {
+        DSD_SNPRINTF(out, out_size, "argument %d is an empty file name", chk->index);
+    } else if (strcmp(chk->option, "--config") == 0 || strcmp(chk->option, "--validate-config") == 0) {
+        DSD_SNPRINTF(out, out_size, "%s was given an empty path; give it alone for the default config", chk->option);
+    } else if (chk->option[1] == '-') {
+        argv_format_missing_long(chk->option, out, out_size);
+    } else {
+        DSD_SNPRINTF(out, out_size, "Option %s requires a non-empty argument", chk->option);
+    }
+}
+
+/* A file or folder value starting with '-' (issue #1037): never echoed, the way to write it said. */
+static void
+argv_format_dash_path(const dsd_cli_argv_check* chk, char* out, size_t out_size) {
+    if (chk->option[0] == '\0') {
+        DSD_SNPRINTF(out, out_size, "argument %d: a file name starting with '-' is written as ./<name> for -r",
+                     chk->index);
+    } else if (strcmp(chk->option, "-i") == 0) {
+        DSD_SNPRINTF(
+            out, out_size, "%s",
+            "-i: a value starting with '-' is no input; '-' alone is stdin, and a file is written as ./<name>");
+    } else {
+        DSD_SNPRINTF(out, out_size, "%s: a file or folder name starting with '-' is written as ./<name>", chk->option);
+    }
+}
+
+static void
+argv_format_bad_output(const dsd_cli_argv_check* chk, char* out, size_t out_size) {
+    if (chk->detail == (int)DSD_OUTPUT_SPEC_TOO_LONG) {
+        DSD_SNPRINTF(out, out_size, "%s value is too long", chk->option);
+        return;
+    }
+    DSD_SNPRINTF(out, out_size, "%s: %s", chk->option, dsd_output_spec_refusal((dsd_output_spec_status)chk->detail));
+}
+
+/* A value refusal (dsd_cli_check_values()); 0 when @p chk is none. */
+static int
+argv_format_value_refusal(const dsd_cli_argv_check* chk, char* out, size_t out_size) {
+    switch (chk->status) {
+        case DSD_CLI_ARGV_EMPTY_VALUE: argv_format_empty_value(chk, out, out_size); return 1;
+        case DSD_CLI_ARGV_DASH_PATH: argv_format_dash_path(chk, out, out_size); return 1;
+        case DSD_CLI_ARGV_CONTROL_BYTE:
+            if (chk->option[0] == '\0') {
+                DSD_SNPRINTF(out, out_size, "argument %d holds a control character", chk->index);
+            } else {
+                DSD_SNPRINTF(out, out_size, "%s: the value holds a control character", chk->option);
+            }
+            return 1;
+        case DSD_CLI_ARGV_TOO_LONG: dsd_cli_format_too_long(chk, out, out_size); return 1;
+        case DSD_CLI_ARGV_BAD_OUTPUT: argv_format_bad_output(chk, out, out_size); return 1;
+        default: return 0;
+    }
+}
+
 /* An unknown short option: by its letter, or by its position when it is no printable ASCII letter. */
 static void
 argv_format_unknown_short(const dsd_cli_argv_check* chk, char* out, size_t out_size) {
@@ -395,15 +506,16 @@ dsd_cli_format_argv_refusal(const dsd_cli_argv_check* chk, char* out, size_t out
         case DSD_CLI_ARGV_OPERAND:
             DSD_SNPRINTF(out, out_size, "argument %d is an unexpected file name; use -r for MBE playback", chk->index);
             return 0;
-        case DSD_CLI_ARGV_OK:
-        default: return 0;
+        case DSD_CLI_ARGV_OK: return 0;
+        default: (void)argv_format_value_refusal(chk, out, out_size); return 0;
     }
 }
 
 int
 dsd_cli_refuse_malformed_argv(int argc, char** argv, int* out_exit_rc) {
     dsd_cli_argv_check chk;
-    if (dsd_cli_check_argv(argc, argv, &chk) == DSD_CLI_ARGV_OK) {
+    if (dsd_cli_check_argv(argc, argv, &chk) == DSD_CLI_ARGV_OK
+        && dsd_cli_check_values(argc, argv, &chk) == DSD_CLI_ARGV_OK) {
         return 0;
     }
     char msg[256];

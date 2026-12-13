@@ -58,6 +58,7 @@
 #include <dsd-neo/protocol/p25/p25_cc_candidates.h>
 #include <dsd-neo/protocol/p25/p25_sm_watchdog.h>
 #include <dsd-neo/protocol/p25/p25_trunk_sm.h>
+#include <dsd-neo/runtime/cli.h>
 #include <dsd-neo/runtime/log.h>
 #include <dsd-neo/runtime/path_policy.h>
 #include <dsd-neo/runtime/receive_policy.h>
@@ -307,6 +308,20 @@ typedef struct {
      * the rotation returns to it. */
     int tetra_warned;
 } dsd_trunk_scan_target_runtime;
+
+/* How the log names target @p rt (issue #1037): its id when that may be printed (dsd_cli_value_is_printable(): an id
+   starting with '-' can be the very text a --trunk-scan-hold took), else its row in its list. @p buf holds the latter. */
+static const char*
+trunk_scan_target_shown(const dsd_trunk_scan_target_runtime* rt, char* buf, size_t buf_size) {
+    if (dsd_cli_value_is_printable(rt->target.id)) {
+        return rt->target.id;
+    }
+    DSD_SNPRINTF(buf, buf_size, "list %u row %u", (unsigned)rt->list + 1U, rt->target.csv_row);
+    return buf;
+}
+
+/* trunk_scan_target_shown() with a buffer that lasts for the enclosing block. */
+#define TRUNK_SCAN_SHOWN(rt) trunk_scan_target_shown((rt), (char[32]){0}, 32U)
 
 /*
  * Enforced while parsing, not only where the array is allocated: an unbounded row count would ask
@@ -1054,7 +1069,12 @@ scan_parse_target_base_fields(char** fields, const dsd_trunk_scan_target_list* p
         return -1;
     }
     if (scan_has_duplicate_id(parsed, id)) {
-        scan_set_error(parse->err, parse->err_sz, "row %u duplicates trunk scan target id '%s'", parse->row, id);
+        if (dsd_cli_value_is_printable(id)) {
+            scan_set_error(parse->err, parse->err_sz, "row %u duplicates trunk scan target id '%s'", parse->row, id);
+        } else {
+            scan_set_error(parse->err, parse->err_sz, "row %u duplicates the id of an earlier trunk scan target",
+                           parse->row);
+        }
         return -1;
     }
 
@@ -3417,12 +3437,12 @@ trunk_scan_load_profile(dsd_trunk_scan_target_runtime* rt, char* error, size_t e
     rt->profile->values = rt->target.row_options;
     if ((rt->profile->values.present & DSD_SCAN_OPT_GROUP)
         && dsd_tg_policy_load(rt->profile->values.group_file, &rt->profile->groups)) {
-        scan_set_error(error, error_size, "failed to load group policy for target '%s'", rt->target.id);
+        scan_set_error(error, error_size, "failed to load group policy for target '%s'", TRUNK_SCAN_SHOWN(rt));
         return -1;
     }
     if ((rt->profile->values.present & DSD_SCAN_OPT_DMR_MAP) && rt->profile->values.dmr_map_file[0]
         && dsd_dmr_key_map_load(rt->profile->values.dmr_map_file, &rt->profile->dmr_map)) {
-        scan_set_error(error, error_size, "failed to import DMR key mapping for target '%s'", rt->target.id);
+        scan_set_error(error, error_size, "failed to import DMR key mapping for target '%s'", TRUNK_SCAN_SHOWN(rt));
         return -1;
     }
     return 0;
@@ -3449,7 +3469,7 @@ trunk_scan_build_target_runtime(dsd_trunk_scan_coord* coord, dsd_opts* opts, dsd
         const int have_key_files = rt->target.keys_hex_csv[0] != '\0' || rt->target.keys_dec_csv[0] != '\0';
         if (rt->target.single_keys_present != 0U && have_key_files) {
             scan_set_error(err, err_sz, "trunk scan target '%s' combines direct keys with key CSV files",
-                           rt->target.id);
+                           TRUNK_SCAN_SHOWN(rt));
             return -1;
         }
         if (rt->target.single_keys_present != 0U) {
@@ -3477,8 +3497,8 @@ trunk_scan_build_target_runtime(dsd_trunk_scan_coord* coord, dsd_opts* opts, dsd
                                      rt->target.keys_dec_csv[0] != '\0' ? rt->target.keys_dec_csv : NULL,
                                      opts->show_keys)
                 != 0) {
-                scan_set_error(err, err_sz, "failed to import keys for trunk scan target '%s' from '%s'", rt->target.id,
-                               key_src);
+                scan_set_error(err, err_sz, "failed to import keys for trunk scan target '%s' from '%s'",
+                               TRUNK_SCAN_SHOWN(rt), key_src);
                 return -1;
             }
         }
@@ -3659,7 +3679,7 @@ trunk_scan_share_peer_idens(const dsd_trunk_scan_coord* coord, dsd_state* state,
     if (shared > 0) {
         LOG_INFO("NOTICE: Trunk scan target '%s' seeded %d P25 identifier(s) from peer targets on WACN %05llX SYS "
                  "%03llX\n",
-                 rt->target.id, shared, state->p2_wacn, state->p2_sysid);
+                 TRUNK_SCAN_SHOWN(rt), shared, state->p2_wacn, state->p2_sysid);
     }
 }
 
@@ -4259,7 +4279,7 @@ trunk_scan_switch_to(dsd_opts* opts, dsd_state* state, dsd_trunk_scan_coord* coo
         dsd_engine_receiver_gate_hold(0);
         rt->retry_until_m = now_m + TRUNK_SCAN_RETUNE_RETRY_COOLDOWN_S;
         if (!trunk_scan_retune_skip_named(opts, state, &rt->target)) {
-            LOG_WARN("WARNING: Trunk scan target '%s' retune failed; cooling down briefly\n", rt->target.id);
+            LOG_WARN("WARNING: Trunk scan target '%s' retune failed; cooling down briefly\n", TRUNK_SCAN_SHOWN(rt));
         }
         return tune_result == DSD_TRUNK_TUNE_RESULT_DEFERRED ? TRUNK_SCAN_RETUNE_DEFERRED : -1;
     }
@@ -4273,7 +4293,8 @@ trunk_scan_switch_to(dsd_opts* opts, dsd_state* state, dsd_trunk_scan_coord* coo
     trunk_scan_arm_tune_completion(opts, state, coord, rt, tune_result, tune_request_id);
     dsd_engine_receiver_gate_hold(0);
     rt->retry_until_m = 0.0;
-    LOG_INFO("NOTICE: Trunk scan target '%s' at %ld Hz\n", rt->target.id, trunk_scan_retune_freq(state, &rt->target));
+    LOG_INFO("NOTICE: Trunk scan target '%s' at %ld Hz\n", TRUNK_SCAN_SHOWN(rt),
+             trunk_scan_retune_freq(state, &rt->target));
     return 0;
 }
 
@@ -4852,7 +4873,7 @@ trunk_scan_reconcile_p25_retune_recovery(dsd_trunk_scan_target_runtime* rt, uint
             rt->tune_request_id = sm_request_id;
             rt->tune_pending = 1;
             rt->tune_hz = 0U; /* the recovery's own tune: its frequency is the state machine's */
-            LOG_INFO("Trunk scan target '%s' adopted P25 recovery retune request %llu\n", rt->target.id,
+            LOG_INFO("Trunk scan target '%s' adopted P25 recovery retune request %llu\n", TRUNK_SCAN_SHOWN(rt),
                      (unsigned long long)sm_request_id);
             return 0;
         }
@@ -4970,7 +4991,8 @@ trunk_scan_resolve_pending_retune(const dsd_opts* opts, dsd_state* state, dsd_tr
     rt->tune_request_id = 0U;
     rt->tune_pending = 0;
     rt->retry_until_m = now_m + TRUNK_SCAN_RETUNE_RETRY_COOLDOWN_S;
-    LOG_WARN("WARNING: Trunk scan target '%s' asynchronous retune failed; cooling down briefly\n", rt->target.id);
+    LOG_WARN("WARNING: Trunk scan target '%s' asynchronous retune failed; cooling down briefly\n",
+             TRUNK_SCAN_SHOWN(rt));
     return -1;
 }
 
@@ -5351,7 +5373,8 @@ trunk_scan_service_visit_limit(dsd_opts* opts, dsd_state* state, dsd_trunk_scan_
         return 0;
     }
     const int limit_ms = trunk_scan_target_max_visit_ms(opts, rt);
-    LOG_INFO("NOTICE: Trunk scan target '%s' reached its %d ms visit limit; advancing\n", rt->target.id, limit_ms);
+    LOG_INFO("NOTICE: Trunk scan target '%s' reached its %d ms visit limit; advancing\n", TRUNK_SCAN_SHOWN(rt),
+             limit_ms);
     (void)trunk_scan_advance_releasing(opts, state, coord, now_m, 0, 1, coord->count);
     return 1;
 }
@@ -5908,7 +5931,7 @@ trunk_scan_judge_tetra_on_air(const dsd_opts* opts, dsd_state* state, dsd_trunk_
     rt->tetra_warned = 1;
     char text[DSD_ENGINE_TETRA_ROW_TEXT_MAX];
     dsd_engine_scan_tetra_row_text(opts, why, rate_hz, 0, text, sizeof text);
-    LOG_WARN("WARNING: Trunk scan target '%s': %s; the scan leaves it.\n", rt->target.id, text);
+    LOG_WARN("WARNING: Trunk scan target '%s': %s; the scan leaves it.\n", TRUNK_SCAN_SHOWN(rt), text);
     char label[96];
     trunk_scan_analog_target_label(&rt->target, label, sizeof label);
     dsd_engine_scan_tetra_row_text(opts, why, rate_hz, 1, text, sizeof text);
@@ -6740,7 +6763,7 @@ trunk_scan_log_missing_channel_summaries(dsd_trunk_scan_coord* coord, const dsd_
     }
     for (size_t i = 0; i < coord->count; i++) {
         const dsd_trunk_scan_target_runtime* rt = &coord->targets[i];
-        dmr_t3_missing_log_summary_for(&rt->snapshot.dmr_chan.missing, rt->target.id);
+        dmr_t3_missing_log_summary_for(&rt->snapshot.dmr_chan.missing, TRUNK_SCAN_SHOWN(rt));
         if (!trunk_scan_type_is_nxdn_trunk(rt->target.type)) {
             continue;
         }
@@ -7138,11 +7161,11 @@ trunk_scan_hold_lists_off(const dsd_trunk_scan_coord* coord, const dsd_trunk_sca
     if (off > 1) {
         scan_set_error(err, err_sz,
                        "--trunk-scan-hold: target \"%s\" is in lists that are off (%s); start one of them on",
-                       rt->target.id, named);
+                       TRUNK_SCAN_SHOWN(rt), named);
         return;
     }
     scan_set_error(err, err_sz, "--trunk-scan-hold: target \"%s\" is in a list that is off (%s); start that list on",
-                   rt->target.id, named);
+                   TRUNK_SCAN_SHOWN(rt), named);
 }
 
 /* Why --trunk-scan-hold cannot start on target @p rt (issue #644), in @p err: the reason a typed frequency's toast
@@ -7151,7 +7174,7 @@ static void
 trunk_scan_hold_refusal(const dsd_opts* opts, const dsd_state* state, const dsd_trunk_scan_coord* coord,
                         const dsd_trunk_scan_target_runtime* rt, dsd_scan_entry_reason reason, int rate_hz, char* err,
                         size_t err_sz) {
-    const char* id = rt->target.id;
+    const char* id = TRUNK_SCAN_SHOWN(rt);
     if (reason == DSD_SCAN_ENTRY_AVOIDED) {
         scan_set_error(err, err_sz, "--trunk-scan-hold: target \"%s\" is avoided", id);
         return;
@@ -7183,8 +7206,8 @@ trunk_scan_hold_target(const dsd_opts* opts, const dsd_state* state, const dsd_t
         index++;
     }
     if (index >= coord->count) {
-        scan_set_error(err, err_sz, "--trunk-scan-hold: no target in the trunk-scan lists has the id \"%s\"",
-                       opts->trunk_scan_hold_id);
+        /* Never the id given: a value the command line took whatever it starts with (issue #1037). */
+        scan_set_error(err, err_sz, "--trunk-scan-hold: no target in the trunk-scan lists has that id");
         return -1;
     }
     const dsd_trunk_scan_target_runtime* rt = &coord->targets[index];
@@ -7205,18 +7228,19 @@ trunk_scan_hold_target(const dsd_opts* opts, const dsd_state* state, const dsd_t
 static void
 trunk_scan_hold_started(dsd_state* state, dsd_trunk_scan_coord* coord, size_t index) {
     const dsd_scan_goto_result result = trunk_scan_goto_outcome(state, coord, index);
-    const dsd_trunk_scan_target* target = &coord->targets[index].target;
+    const dsd_trunk_scan_target_runtime* rt = &coord->targets[index];
+    const dsd_trunk_scan_target* target = &rt->target;
     if (result == DSD_SCAN_GOTO_HOLDING) {
-        LOG_INFO("NOTICE: Trunk scan starts held on target '%s' (--trunk-scan-hold)\n", target->id);
+        LOG_INFO("NOTICE: Trunk scan starts held on target '%s' (--trunk-scan-hold)\n", TRUNK_SCAN_SHOWN(rt));
         return;
     }
     if (result == DSD_SCAN_GOTO_PENDING) {
         LOG_INFO("NOTICE: Trunk scan starts on target '%s' (--trunk-scan-hold); it holds there once the tune lands\n",
-                 target->id);
+                 TRUNK_SCAN_SHOWN(rt));
         return;
     }
-    LOG_WARN("WARNING: --trunk-scan-hold: the tune to target '%s' was %s; the scan runs on unheld\n", target->id,
-             result == DSD_SCAN_GOTO_DEFERRED ? "deferred" : "refused");
+    LOG_WARN("WARNING: --trunk-scan-hold: the tune to target '%s' was %s; the scan runs on unheld\n",
+             TRUNK_SCAN_SHOWN(rt), result == DSD_SCAN_GOTO_DEFERRED ? "deferred" : "refused");
     const dsd_engine_scan_entry_intent intent = {
         .active = 1U,
         .by = (uint8_t)DSD_ENGINE_SCAN_LANDING_TARGET,
@@ -7472,7 +7496,7 @@ dsd_engine_trunk_scan_pause_ex_locked(dsd_opts* opts, dsd_state* state, dsd_trun
         out->monitor_request = monitor_request;
         out->restart_gain = restart_gain;
     }
-    LOG_INFO("NOTICE: Trunk scan paused at target '%s'\n", rt->target.id);
+    LOG_INFO("NOTICE: Trunk scan paused at target '%s'\n", TRUNK_SCAN_SHOWN(rt));
     return 0;
 }
 
@@ -7605,7 +7629,7 @@ trunk_scan_resume_from(dsd_opts* opts, dsd_state* state, dsd_trunk_scan_coord* c
     dsd_trunk_scan_target_runtime* rt = &coord->targets[coord->active];
     if (rc == 0) {
         state->operator_tuned = 0U;
-        LOG_INFO("NOTICE: Trunk scan resumed at target '%s'\n", rt->target.id);
+        LOG_INFO("NOTICE: Trunk scan resumed at target '%s'\n", TRUNK_SCAN_SHOWN(rt));
         return rt->tune_pending ? 1 : 0;
     }
     if (coord->active != paused_at) {

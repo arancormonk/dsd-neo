@@ -1028,6 +1028,9 @@ const file_path_spec_kind k_file_path_spec_kinds[] = {
     {dsd_opts_audio_in_dev_is_if_audio_spec,
      "file_path is an IF audio input (ifaudio:...), which a file input cannot start; use source = \"ifaudio\" with "
      "if_device and if_freq"},
+    /* issue #1037: '-' alone is stdin; a name starting with '-' is no file -i or a start opens */
+    {dsd_input_file_path_is_dash_name, "file_path starts with '-', which names no input ('-' alone is stdin); write a "
+                                       "file of that name as ./<name>"},
 };
 } // namespace
 

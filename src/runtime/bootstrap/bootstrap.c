@@ -1163,15 +1163,17 @@ dsd_runtime_check_start_argv(int argc, char** argv, char* msg, size_t msg_size) 
     bootstrap_parse_cli_args(argc, argv, &args);
     bootstrap_apply_positional_ini_shortcut(argc, argv, &args);
     dsd_cli_argv_check chk;
-    if (dsd_cli_check_argv(args.cfg_path_positional_ini ? 1 : argc, argv, &chk) == DSD_CLI_ARGV_OK) {
+    const int checked_argc = args.cfg_path_positional_ini ? 1 : argc;
+    if (dsd_cli_check_argv(checked_argc, argv, &chk) == DSD_CLI_ARGV_OK
+        && dsd_cli_check_values(checked_argc, argv, &chk) == DSD_CLI_ARGV_OK) {
         return 0;
     }
     (void)dsd_cli_format_argv_refusal(&chk, msg, msg_size);
     return 1;
 }
 
-/* The argv's structure first (issue #1037): a refused command line loads no config, prints no notice, opens no file and
-   runs no one-shot. A lone .ini argument is the config's path, not an operand. 1 when refused (said, exit code 1). */
+/* The argv's structure and then its values first (issue #1037): a refused command line loads no config, prints no notice,
+   opens no file and runs no one-shot. A lone .ini argument is the config's path, not an operand. 1 when refused (said, exit code 1). */
 static int
 bootstrap_refuse_malformed_argv(int argc, char** argv, const bootstrap_cli_args* args, int* out_exit_rc) {
     return dsd_cli_refuse_malformed_argv(args->cfg_path_positional_ini ? 1 : argc, argv, out_exit_rc);

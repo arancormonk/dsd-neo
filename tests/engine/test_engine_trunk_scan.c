@@ -26027,7 +26027,7 @@ test_hold_start_refusals(void) {
         int rate_hz;
         const char* want;
     } cases[] = {
-        {"zz", 0, 0, "--trunk-scan-hold: no target in the trunk-scan lists has the id \"zz\""},
+        {"zz", 0, 0, "--trunk-scan-hold: no target in the trunk-scan lists has that id"},
         {"c", 1, 0, "--trunk-scan-hold: target \"c\" is in a list that is off (list 2, state); start that list on"},
         {
             "fire",

@@ -4003,7 +4003,7 @@ test_bootstrap_inherited_trunk_scan_disables_after_terminator(void) {
         const char* want;
     } cases[] = {
         {{"--config", "{ini}", "--print-config"}, 3, "[trunk_scan]\nenabled = true\n"},
-        {{"--config", "{ini}", "-r", "--print-config", "--", "--iq-replay"}, 6, "[trunk_scan]\nenabled = false\n"},
+        {{"--config", "{ini}", "-r", "--print-config", "--", "./--iq-replay"}, 6, "[trunk_scan]\nenabled = false\n"},
         {{"--config", "{ini}", "-r", "--print-config", "--", "input.amb"}, 6, "[trunk_scan]\nenabled = false\n"},
         {{"--config", "{ini}", "--api-token", "-r", "--print-config"}, 5, "[trunk_scan]\nenabled = true\n"},
     };
@@ -5478,7 +5478,9 @@ test_show_keys_after_option_terminator_remains_positional(void) {
     initOpts(opts);
     initState(state);
 
-    /* After "--" a word is -r's file whatever it reads like (issue #1037: operands are -r's files). */
+    /* After "--" a word is -r's file, never an option; one that starts with '-' is refused, written ./-name (issue
+       #1037 part 2), so "--show-keys" there turns nothing on and plays nothing. (Compaction keeping such a word is
+       test_runtime_cli_compact's.) */
     char arg0[] = "dsd-neo";
     char arg_r[] = "-r";
     char arg1[] = "--";
@@ -5488,25 +5490,13 @@ test_show_keys_after_option_terminator_remains_positional(void) {
     int argc_effective = 0;
     int exit_rc = -1;
     int rc = dsd_parse_args(4, argv, opts, state, &argc_effective, &exit_rc);
-    if (rc != DSD_PARSE_CONTINUE) {
-        DSD_FPRINTF(stderr, "expected rc=%d, got %d (exit_rc=%d)\n", DSD_PARSE_CONTINUE, rc, exit_rc);
-        freeState(state);
-        free(opts);
-        free(state);
-        return 1;
-    }
-
     int test_rc = 0;
+    if (rc != DSD_PARSE_ERROR || exit_rc != 1) {
+        DSD_FPRINTF(stderr, "expected rc=%d exit 1, got %d (exit_rc=%d)\n", DSD_PARSE_ERROR, rc, exit_rc);
+        test_rc = 1;
+    }
     if (opts->show_keys != 0U) {
         DSD_FPRINTF(stderr, "expected show_keys to remain redacted, got %u\n", (unsigned int)opts->show_keys);
-        test_rc = 1;
-    }
-    if (argc_effective != 4) {
-        DSD_FPRINTF(stderr, "expected compacted argc=4, got %d\n", argc_effective);
-        test_rc = 1;
-    }
-    if (argv[2] == NULL || strcmp(argv[2], "--") != 0 || argv[3] == NULL || strcmp(argv[3], "--show-keys") != 0) {
-        DSD_FPRINTF(stderr, "expected terminator and positional --show-keys to remain in argv\n");
         test_rc = 1;
     }
 
@@ -8680,7 +8670,9 @@ test_rigctl_port_range(void) {
         if (am_cli_parse(args, 0, &run) != 0) {
             return 1;
         }
-        if (run.rc != DSD_PARSE_ERROR || run.exit_rc != 1 || !strstr(run.err, "-U") || !strstr(run.err, refused[i])
+        /* the value is quoted only when it does not start with '-' (issue #1037: it could be a swallowed option) */
+        const int quoted = strstr(run.err, refused[i]) != NULL;
+        if (run.rc != DSD_PARSE_ERROR || run.exit_rc != 1 || !strstr(run.err, "-U") || quoted != (refused[i][0] != '-')
             || !strstr(run.err, "65535")) {
             DSD_FPRINTF(stderr, "-U %s: rc=%d exit_rc=%d\n%s\n", refused[i], run.rc, run.exit_rc, run.err);
             test_rc = 1;
@@ -9129,7 +9121,7 @@ test_analog_record_max_gap_option(void) {
         {"--analog-record-max-gap-ms", "300", "--analog-record-max-gap-ms=900", DSD_PARSE_CONTINUE, 900, NULL},
         {"--analog-record-max-gap-ms=900", "--analog-record-max-gap-ms", "300", DSD_PARSE_CONTINUE, 300, NULL},
         {"--analog-record-max-gap-ms", "-1", NULL, DSD_PARSE_ERROR, 200,
-         "Invalid --analog-record-max-gap-ms value \"-1\" (expected 0..10000)"},
+         "Invalid --analog-record-max-gap-ms value (expected 0..10000)"},
         {"--analog-record-max-gap-ms=10001", NULL, NULL, DSD_PARSE_ERROR, 200,
          "Invalid --analog-record-max-gap-ms value \"10001\" (expected 0..10000)"},
         {"--analog-record-max-gap-ms", "2s", NULL, DSD_PARSE_ERROR, 200,
@@ -9184,7 +9176,7 @@ test_analog_record_preroll_option(void) {
             NULL,
             DSD_PARSE_ERROR,
             D,
-            "Invalid --analog-record-preroll-ms value \"-1\" (expected 0..1000)",
+            "Invalid --analog-record-preroll-ms value (expected 0..1000)",
         },
         {
             "--analog-record-preroll-ms=1001",
@@ -9297,7 +9289,7 @@ test_rdio_analog_options(void) {
             0,
             "Invalid --rdio-analog-talkgroup value \"4294971538\"",
         },
-        {"--rdio-analog-talkgroup", "-1", DSD_PARSE_ERROR, 0, 0, "Invalid --rdio-analog-talkgroup value \"-1\""},
+        {"--rdio-analog-talkgroup", "-1", DSD_PARSE_ERROR, 0, 0, "Invalid --rdio-analog-talkgroup value (expected"},
         {"--rdio-analog-talkgroup", "", DSD_PARSE_ERROR, 0, 0, "Invalid --rdio-analog-talkgroup value \"\""},
     };
 
@@ -9338,7 +9330,7 @@ test_rdio_unknown_talkgroup_option(void) {
         {"2147483647", DSD_PARSE_CONTINUE, 2147483647, NULL},
         {"2147483648", DSD_PARSE_ERROR, 0, "Invalid --rdio-unknown-talkgroup value \"2147483648\""},
         {"4294971538", DSD_PARSE_ERROR, 0, "Invalid --rdio-unknown-talkgroup value \"4294971538\""},
-        {"-1", DSD_PARSE_ERROR, 0, "Invalid --rdio-unknown-talkgroup value \"-1\""},
+        {"-1", DSD_PARSE_ERROR, 0, "Invalid --rdio-unknown-talkgroup value (expected"},
         {"9x", DSD_PARSE_ERROR, 0, "Invalid --rdio-unknown-talkgroup value \"9x\""},
         {"", DSD_PARSE_ERROR, 0, "Invalid --rdio-unknown-talkgroup value \"\""},
     };
@@ -11754,8 +11746,10 @@ test_dmr_chan_overrides_refusals(void) {
 }
 
 /* The bootstrap pre-scan steps over the channels file's separate value, as the parser does: a file
-   named like a one-shot option ("--print-config", in the working directory) is the file, never the option. Read as the
-   option, the bootstrap would print the config and exit 0 instead of starting with the file. */
+   named like a one-shot option ("--print-config", in the working directory) is never the option. Read as the
+   option, the bootstrap would print the config and exit 0 instead of starting with the file. Written as it is, the name
+   is refused as a path starting with '-' (issue #1037 part 2: it could be a swallowed option); as ./--print-config it is
+   the file. */
 static int
 test_dmr_chan_overrides_value_is_not_an_option(void) {
     if (!dsd_cli_option_takes_free_value("--dmr-chan-overrides")
@@ -11789,13 +11783,26 @@ test_dmr_chan_overrides_value_is_not_an_option(void) {
         char* argv[] = {arg0, arg1, arg2, NULL};
         int argc_effective = 0;
         int exit_rc = -1;
-        const int brc = dsd_runtime_bootstrap(3, argv, opts, state, &argc_effective, &exit_rc);
+        int brc = dsd_runtime_bootstrap(3, argv, opts, state, &argc_effective, &exit_rc);
+        test_rc = 0;
+        if (brc != DSD_BOOTSTRAP_ERROR || exit_rc != 1 || opts->dmr_chan_overrides_file[0] != '\0') {
+            DSD_FPRINTF(stderr, "bootstrap with --dmr-chan-overrides --print-config: rc=%d exit_rc=%d, want refused\n",
+                        brc, exit_rc);
+            test_rc = 1;
+        }
+        close_parse_outputs(opts);
+        freeState(state);
+        initOpts(opts);
+        initState(state);
+        char arg2_dot[] = "./--print-config";
+        char* argv_dot[] = {arg0, arg1, arg2_dot, NULL};
+        exit_rc = -1;
+        brc = dsd_runtime_bootstrap(3, argv_dot, opts, state, &argc_effective, &exit_rc);
         const size_t len = strlen(opts->dmr_chan_overrides_file);
         const int named = len >= sizeof k_name - 1U
                           && strcmp(opts->dmr_chan_overrides_file + len - (sizeof k_name - 1U), k_name) == 0;
-        test_rc = 0;
         if (brc != DSD_BOOTSTRAP_CONTINUE || !named) {
-            DSD_FPRINTF(stderr, "bootstrap with --dmr-chan-overrides --print-config: rc=%d exit_rc=%d file=\"%s\"\n",
+            DSD_FPRINTF(stderr, "bootstrap with --dmr-chan-overrides ./--print-config: rc=%d exit_rc=%d file=\"%s\"\n",
                         brc, exit_rc, opts->dmr_chan_overrides_file);
             test_rc = 1;
         }
@@ -11829,7 +11836,8 @@ file_option_was_read(const char* option, const dsd_opts* opts, const dsd_state* 
 
 /* The other options naming a CSV to read take a separate value whatever it starts with, as --dmr-chan-overrides does:
    the bootstrap pre-scan steps over a file named like a one-shot option (--dump-config-template) rather than running
-   that option. */
+   that option. The name as written is refused (a path starting with '-', issue #1037 part 2); ./--dump-config-template
+   is the file. */
 static int
 test_file_option_values_are_not_options(void) {
     static const struct {
@@ -11873,16 +11881,28 @@ test_file_option_values_are_not_options(void) {
             (void)dsd_test_setenv("DSD_NEO_NO_BOOTSTRAP", "1", 1);
             char arg0[] = "dsd-neo";
             char arg1[64];
-            char arg2[sizeof k_name];
+            char arg2[sizeof k_name + 2U];
             DSD_SNPRINTF(arg1, sizeof arg1, "%s", option);
             DSD_SNPRINTF(arg2, sizeof arg2, "%s", k_name);
             char* argv[] = {arg0, arg1, arg2, NULL};
             int argc_effective = 0;
             int exit_rc = -1;
-            const int brc = dsd_runtime_bootstrap(3, argv, opts, state, &argc_effective, &exit_rc);
+            int brc = dsd_runtime_bootstrap(3, argv, opts, state, &argc_effective, &exit_rc);
+            if (brc != DSD_BOOTSTRAP_ERROR || exit_rc != 1 || file_option_was_read(option, opts, state, k_name)) {
+                DSD_FPRINTF(stderr, "bootstrap with %s %s: rc=%d exit_rc=%d, want refused\n", option, k_name, brc,
+                            exit_rc);
+                test_rc = 1;
+            }
+            close_parse_outputs(opts);
+            freeState(state);
+            initOpts(opts);
+            initState(state);
+            DSD_SNPRINTF(arg2, sizeof arg2, "./%s", k_name);
+            exit_rc = -1;
+            brc = dsd_runtime_bootstrap(3, argv, opts, state, &argc_effective, &exit_rc);
             const int read = file_option_was_read(option, opts, state, k_name);
             if (brc != DSD_BOOTSTRAP_CONTINUE || !read) {
-                DSD_FPRINTF(stderr, "bootstrap with %s %s: rc=%d exit_rc=%d read=%d\n", option, k_name, brc, exit_rc,
+                DSD_FPRINTF(stderr, "bootstrap with %s ./%s: rc=%d exit_rc=%d read=%d\n", option, k_name, brc, exit_rc,
                             read);
                 test_rc = 1;
             }
@@ -13475,7 +13495,8 @@ test_nfm_bandwidth_rejects_invalid_values(void) {
         {"--nfm-bandwidth-hz=25001", NULL, "25001 Hz"},
         {"--nfm-bandwidth-hz", "12.5k", "\"12.5k\""},
         {"--nfm-bandwidth-hz=12500Hz", NULL, "\"12500Hz\""},
-        {"--nfm-bandwidth-hz", "-12500", "\"-12500\""},
+        {"--nfm-bandwidth-hz", "-12500",
+         "requires a width in Hz"}, /* a value starting with '-' is not quoted (issue #1037) */
         {"--nfm-bandwidth-hz=", NULL, "\"\""},
         {"--nfm-bandwidth-hz", "0", "0 Hz"},
         {"--nfm-bandwidth-hz", " 12500", "\" 12500\""},
@@ -14631,7 +14652,7 @@ boot_values(const char* ini, const char* const* args, int nargs, boot_values_run
    parser's arity, not only a free-value option's, so a key spelled like a bootstrap option is the key: "--print-config"
    runs the decoder, "--config" loads no config, and "--" ends no options. The options end at a "--" that is no value,
    so "--print-config" after it is an operand. --config still takes its path, and -s counts only where getopt reads it
-   as an option ("-o -s" is an output device). */
+   as an option ("--rdio-api-key -s" is a key). */
 static int
 test_bootstrap_steps_over_option_values(void) {
     static const char ini[] = "[recording]\nrdio_system_id = 77\n";
@@ -14797,7 +14818,6 @@ test_bootstrap_steps_over_option_values(void) {
         {"config rate", {"--config", "{ini}"}, 2, 96000},
         {"-s 48000", {"--config", "{ini}", "-s", "48000"}, 4, 48000},
         {"key -s", {"--config", "{ini}", "--rdio-api-key", "-s"}, 4, 96000},
-        {"-o -s", {"--config", "{ini}", "-o", "-s"}, 4, 96000},
     };
 
     for (size_t i = 0; i < sizeof rates / sizeof rates[0]; i++) {
@@ -14809,6 +14829,18 @@ test_bootstrap_steps_over_option_values(void) {
                         rates[i].want_rate, run.err);
             rc = 1;
         }
+    }
+
+    /* Issue #1037 part 2: `-o -s` is no output any more (an -o value starting with '-' is '-' alone): refused before
+       the config loads, where it was once an output device named "-s" that set no rate. */
+    const char* const o_dash_s[] = {"--config", "{ini}", "-o", "-s"};
+    if (boot_values(file_ini, o_dash_s, 4, &run) != 0) {
+        return 1;
+    }
+    if (run.boot != DSD_BOOTSTRAP_ERROR || strstr(run.err, "-o: no such output") == NULL
+        || strstr(run.err, "Loaded user config") != NULL) {
+        DSD_FPRINTF(stderr, "-o -s: bootstrap rc=%d, want a refusal before the config loads\n%s\n", run.boot, run.err);
+        rc = 1;
     }
 
     /* Issue #1037: compaction puts every option before -r's files, so each getopt reads the -s after a file, a

@@ -6042,7 +6042,7 @@ suite runs under this compiler.
     is (`--rdio-api-url` then refuses a value that is empty or starts with `-`, rather than sending uploads there) (the eight that validate a port, an address or a TETRA value
     included, so `--api -T --api 0` turns no trunking on). Bootstrap reads its own options in place, `--config`'s
     optional path, `--validate-config`'s and `--profile`'s name with them, and leaves `-s` to getopt itself: the parse
-    sets `opts->input_rate_cli_seen` where it reads `-s`, so `-o -s` sets no rate. So `--rdio-api-key --print-config`
+    sets `opts->input_rate_cli_seen` where it reads `-s`, so a `-s` taken as another option's value sets no rate. So `--rdio-api-key --print-config`
     is a key and a profile named `--` ends no options.
     The structural check runs first (issue #1037): `dsd_cli_check_argv()` (`src/runtime/cli/argv_check.c`, pure) reads the
     argv as the two passes do, in one walk (the long pre-scan while it lasts, then getopt's clusters, a short value letter
@@ -6061,6 +6061,17 @@ suite runs under this compiler.
     host deciding before it opens a receiver (the Android service, through `nativeCheckArgv()`). Compaction then puts
     every short option, with its separate value, ahead of the operands (`compact_partition_operands()`, a stable in-place
     partition after the long options are taken out), so every getopt reads all options and `-r`'s files are the suffix.
+    The value pass follows a sound structure (issue #1037 part 2): `dsd_cli_check_values()` (`argv_values.c`, pure)
+    walks the same walk (`dsd_cli_argv_walk()` in the private `argv_internal.h`, which hands it each value as the
+    parser applies it: a separate value, the rest of a short cluster, what follows `=` in a supported form, each `-r`
+    file) and refuses the first of: an empty value an option needs, a file or folder value starting with `-` or holding
+    a control character (`k_path_options`, every path option; `-i`/`-o` take `-` alone), a value longer than its option
+    holds (in the option's own words), an `-o` that is no output (`dsd_output_spec_classify()` in `input_spec.c`, which
+    the engine and the config snapshot read outputs through too). `dsd_cli_refuse_malformed_argv()` and
+    `dsd_runtime_check_start_argv()` run both checks. What a config, the environment or the filesystem decides stays
+    where it is applied. Diagnostics quote a command-line value only through `dsd_cli_value_is_printable()` (decided
+    on the whole original value; `CLI_Q`/`CLI_QA` in `args.c`), and trunk-scan logs name a target whose id is not
+    printable by list and row (`TRUNK_SCAN_SHOWN()`), so no swallowed option reaches the log.
     `dsd_cli_option_takes_free_value()` names the options whose value is any text whatever it starts with, an option's
     name included (`--api-token`, `--api-token-file`, `--rdio-api-key`, `--profile`, `--key-profile-ref`,
     `--trunk-scan-hold` and the CSV paths), which compaction steps over even when it starts with `-` and the structural
@@ -26713,7 +26724,7 @@ from; `connection`, a process-wide generation); while a session's `reopen()` run
 reopen (`reopening`), so the poll never reads the gap between the old connection's close and the new one's publish as
 not ready, and a failed reopen then publishes its own. Every session gets a connection of its own:
 `DecoderService.startDecoding()`, after IDLE→STARTING and before `nativeConfigure()`, first checks the arguments'
-structure as the bootstrap checks it first (`DsdNative.nativeCheckArgv()` → `dsd_runtime_check_start_argv()`, issue
+structure and values as the bootstrap checks them first (`DsdNative.nativeCheckArgv()` → `dsd_runtime_check_start_argv()`, issue
 #1037; it fails closed; `android/start_argv.cpp` converts the UTF-16 arguments, without JNI, `ANDROID_START_ARGV`), before
 the checkpoint that ends a retired attempt: a refused start ends before any take or configure as the attempt's `configuration` failure
 (`kAttemptConfiguration`, 15), its text "The decoder arguments were refused: <reason>." naming an option or an argument's

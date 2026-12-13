@@ -1407,8 +1407,14 @@ dsd_audio_select_radio_input(dsd_opts* opts) {
 
 static int
 dsd_audio_try_open_named_input(dsd_opts* opts) {
-    if (strncmp(opts->audio_in_dev, "-", 1) == 0) {
+    if (strcmp(opts->audio_in_dev, "-") == 0) {
         return (dsd_audio_open_stdin_input(opts) == 0) ? 1 : -1;
+    }
+    /* '-' alone is stdin; any other input name starting with '-' is none (issue #1037): -i and a config's file_path
+       refuse it, and a file of that name is opened as ./-name, as the input switch asks. */
+    if (opts->audio_in_dev[0] == '-') {
+        LOG_ERROR("Error: an input name starting with '-' is no input ('-' alone is stdin; write a file as ./-name)\n");
+        return -1;
     }
     if (dsd_opts_audio_in_dev_is_m17udp_spec(opts->audio_in_dev)) {
         opts->audio_in_type = AUDIO_IN_NULL;
