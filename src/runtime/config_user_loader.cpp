@@ -514,6 +514,13 @@ apply_rtl_sql_mode(const char* val, dsdneoUserConfig* cfg) {
     }
 }
 
+/* A key a session's snapshot marked unholdable (issue #1027 B22, B27) holds a value again once a replacement is taken:
+   its mark goes. A replacement refused (too long, a path that does not expand) leaves the field, and its mark. */
+static void
+unmark_unholdable(dsdneoUserConfig* cfg, unsigned bit) {
+    cfg->input_unholdable &= ~bit;
+}
+
 /* rtl_freq is kept as text. A value cut to fit would parse as another frequency ("146.52...M" without its M), so one
    too long for the field is refused and the key keeps what was there. */
 static void
@@ -523,6 +530,7 @@ apply_rtl_freq(const char* key_lc, const char* val, dsdneoUserConfig* cfg) {
         return;
     }
     copy_text_value(cfg->rtl_freq, sizeof cfg->rtl_freq, val);
+    unmark_unholdable(cfg, DSD_USER_CONFIG_UNHOLDABLE_RTL_FREQ);
 }
 
 static_assert(sizeof(((dsdneoUserConfig*)0)->rtl_serial) == DSD_RTL_SERIAL_MAX + 1,
@@ -609,10 +617,12 @@ static int
 apply_input_rtltcp_soapy_keys(dsdneoUserConfig* cfg, const char* key_lc, const char* val, user_cfg_parse_mode_t mode) {
     if (strcmp(key_lc, "rtltcp_host") == 0) {
         copy_text_value(cfg->rtltcp_host, sizeof cfg->rtltcp_host, val);
+        unmark_unholdable(cfg, DSD_USER_CONFIG_UNHOLDABLE_RTLTCP_HOST);
     } else if (strcmp(key_lc, "rtltcp_port") == 0) {
         (void)apply_integer_setting(val, 1234, mode, &cfg->rtltcp_port);
     } else if (strcmp(key_lc, "soapy_args") == 0) {
         copy_text_value(cfg->soapy_args, sizeof cfg->soapy_args, val);
+        unmark_unholdable(cfg, DSD_USER_CONFIG_UNHOLDABLE_SOAPY_ARGS);
     } else if (strcmp(key_lc, "soapy_profile") == 0) {
         copy_text_value(cfg->soapy_profile, sizeof cfg->soapy_profile, val);
     } else if (strcmp(key_lc, "soapy_stream_format") == 0) {
@@ -643,15 +653,19 @@ apply_input_rtltcp_soapy_keys(dsdneoUserConfig* cfg, const char* key_lc, const c
 static int
 apply_input_file_network_keys(dsdneoUserConfig* cfg, const char* key_lc, const char* val, user_cfg_parse_mode_t mode) {
     if (strcmp(key_lc, "file_path") == 0) {
-        (void)copy_path_expanded(key_lc, cfg->file_path, sizeof cfg->file_path, val);
+        if (copy_path_expanded(key_lc, cfg->file_path, sizeof cfg->file_path, val) == 0) {
+            unmark_unholdable(cfg, DSD_USER_CONFIG_UNHOLDABLE_FILE_PATH);
+        }
     } else if (strcmp(key_lc, "file_sample_rate") == 0) {
         (void)apply_integer_setting(val, 48000, mode, &cfg->file_sample_rate);
     } else if (strcmp(key_lc, "tcp_host") == 0) {
         copy_text_value(cfg->tcp_host, sizeof cfg->tcp_host, val);
+        unmark_unholdable(cfg, DSD_USER_CONFIG_UNHOLDABLE_TCP_HOST);
     } else if (strcmp(key_lc, "tcp_port") == 0) {
         (void)apply_integer_setting(val, 7355, mode, &cfg->tcp_port);
     } else if (strcmp(key_lc, "udp_addr") == 0) {
         copy_text_value(cfg->udp_addr, sizeof cfg->udp_addr, val);
+        unmark_unholdable(cfg, DSD_USER_CONFIG_UNHOLDABLE_UDP_ADDR);
     } else if (strcmp(key_lc, "udp_port") == 0) {
         (void)apply_integer_setting(val, 7355, mode, &cfg->udp_port);
     } else {

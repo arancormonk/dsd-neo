@@ -903,6 +903,69 @@ test_snapshot_values_held_whole(void) {
 }
 
 /*
+ * Issue #1027 B22, B27: a snapshot's unholdable mark goes when its key takes a replacement in memory
+ * (dsd_user_config_apply_key()): the field held the new value, but the mark stayed, so the save was refused and the
+ * render left the value out. A replacement the key refuses (one longer than the field) keeps the field and its mark.
+ */
+int
+test_replaced_key_drops_its_unholdable_mark(void) {
+    dsd_opts* opts = static_cast<dsd_opts*>(calloc(1, sizeof(dsd_opts)));
+    dsd_state* state = static_cast<dsd_state*>(calloc(1, sizeof(dsd_state)));
+    dsdneoUserConfig* snap = rt_new_config();
+    dsdneoUserConfig* back = rt_new_config();
+    const bool ready = opts != nullptr && state != nullptr && snap != nullptr && back != nullptr;
+    int rc = ready ? 0 : 1;
+
+    static const struct {
+        rt_whole_how how;
+        const char* key;
+        const char* good;
+    } cases[] = {
+        {RT_FILE_PATH, "file_path", "real.wav"},           {RT_SOAPY_ARGS, "soapy_args", "driver=rtlsdr"},
+        {RT_RTLTCP_SPEC_HOST, "rtltcp_host", "127.0.0.1"}, {RT_RTL_SPEC_FREQ, "rtl_freq", "851375000"},
+        {RT_TCP_SPEC_HOST, "tcp_host", "127.0.0.1"},       {RT_UDP_SPEC_ADDR, "udp_addr", "127.0.0.1"},
+    };
+
+    for (size_t i = 0; ready && i < sizeof cases / sizeof cases[0]; i++) {
+        const auto& c = cases[i];
+        size_t field_size = 0U;
+        for (const rt_whole_case& w : k_rt_whole_cases) {
+            if (w.how == c.how) {
+                field_size = w.field_size;
+            }
+        }
+        for (int refused = 1; refused >= 0; refused--) {
+            DSD_MEMSET(opts, 0, sizeof *opts);
+            DSD_MEMSET(state, 0, sizeof *state);
+            (void)rt_whole_set(opts, c.how, field_size);
+            dsd_snapshot_opts_to_user_config(opts, state, snap);
+            const std::string too_long(field_size + 16U, 'x');
+            const int key_rc = dsd_user_config_apply_key(snap, "input", c.key,
+                                                         refused ? (std::string("/") + too_long).c_str() : c.good);
+            const char* marked = dsd_user_config_unholdable_key(snap);
+            int save_rc = -1;
+            const int harness = rt_save_and_reload(snap, back, &save_rc);
+            const std::string line = std::string(c.key) + " = \"" + c.good + "\"\n";
+            const bool held = refused ? (marked != nullptr && strcmp(marked, c.key) == 0 && save_rc != 0)
+                                      : (key_rc == 1 && marked == nullptr && harness == 0 && save_rc == 0
+                                         && rt_render(back).find(line) != std::string::npos);
+            if (!held) {
+                DSD_FPRINTF(stderr, "FAIL: a marked %s, then %s: key rc %d, marked %s, save rc %d\n", c.key,
+                            refused ? "a replacement too long" : "a valid replacement", key_rc,
+                            marked ? marked : "(none)", save_rc);
+                rc |= 1;
+            }
+            dsd_state_ext_free_all(state);
+        }
+    }
+    free(opts);
+    free(state);
+    free(snap);
+    free(back);
+    return rc;
+}
+
+/*
  * Issue #1027 B22, B27 (plan review r3): a replay's retained [input] keeps a mark (a radio row that returns the session
  * to a replay retains the input it left, its snapshot), so every later save of the replay refuses it, naming the key;
  * a patch naming the key clears the mark, and one naming another key keeps it.
@@ -1334,6 +1397,7 @@ config_round_trip_tests(void) {
     rc |= test_path_keys_refuse_what_the_loader_expands();
     rc |= test_snapshot_values_held_whole();
     rc |= test_retained_input_keeps_an_unholdable_mark();
+    rc |= test_replaced_key_drops_its_unholdable_mark();
     rc |= test_refused_airspy_selection_stays_refused();
     rc |= test_corrected_airspy_serial_clears_its_refusal();
     rc |= test_loader_refuses_text_longer_than_its_field();
