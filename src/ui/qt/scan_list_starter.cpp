@@ -325,11 +325,32 @@ generatedTargetsError(const QVariantMap& prepared, const ScanListTargets& genera
 }
 
 /* Who fixes a scan build's refusal @p error (gate r1 F9): Settings' Extra decoder arguments for the app's own
-   (session_args_scan_extras_error()), the list otherwise. */
+   (session_args_scan_extras_error(), or a structural refusal @p fault puts in them, issue #1044), the list otherwise. */
 QString
-buildFailureCategory(const QString& error, const SessionArgPrefs& prefs) {
+buildFailureCategory(const QString& error, const SessionArgsFault& fault, const SessionArgPrefs& prefs) {
+    if (fault.field != SessionArgsField::None) {
+        return fault.field == SessionArgsField::AppExtras ? QStringLiteral("appExtras") : QStringLiteral("item");
+    }
     const QString extras = session_args_scan_extras_error(prefs);
     return !extras.isEmpty() && error == extras ? QStringLiteral("appExtras") : QStringLiteral("item");
+}
+
+/* A scan build's refusal @p refused with who fixes it and, for a structural one, the field it lies in (issue #1044). */
+QVariantMap
+withBuildFailure(QVariantMap refused, const QString& error, const SessionArgsFault& fault,
+                 const SessionArgPrefs& prefs) {
+    refused.insert("category", buildFailureCategory(error, fault, prefs));
+    if (fault.field != SessionArgsField::None) {
+        refused.insert("field", session_args_field_name(fault.field));
+    }
+    return refused;
+}
+
+/* Why a scan list cannot start held on a channel (issue #644): an id the hold cannot carry, or an argv the hold would
+   leave unsound (issue #1044). */
+QString
+heldStartRefusal() {
+    return QStringLiteral("This scan list cannot start held on that channel.");
 }
 
 /* A failed preparation: @p error, and who fixes it, @p category (session_args_error_owner()). */
@@ -705,9 +726,11 @@ ScanListStarter::startPrepared(const QVariantList& lists, const SessionArgPrefs&
     auto args = result.take("args").toStringList();
     if (result.value("ok").toBool() && !holdTargetId.isEmpty()) {
         args = session_args_with_scan_hold(args, holdTargetId);
-        if (args.isEmpty()) {
+        // Issue #1044: the argv the host gets, the hold in it, as the decoder's structural check reads it.
+        if (args.isEmpty() || !session_args_argv_sound(args)) {
+            args.clear();
             result.insert("ok", false);
-            result.insert("error", QStringLiteral("This scan list cannot start held on that channel."));
+            result.insert("error", heldStartRefusal());
         }
     }
     if (!args.isEmpty()) {
@@ -894,8 +917,12 @@ ScanListStarter::checkLists(const QVariantList& lists, const SessionArgPrefs& pr
         const QVariantMap list = value.toMap();
         const auto checked = prepare(list, prefs, false, tetraTargets);
         if (!checked.value("ok").toBool()) {
-            return refusal(quotedName(list) + QStringLiteral(": ") + checked.value("error").toString(),
-                           checked.value("category", QStringLiteral("item")).toString(), list);
+            QVariantMap refused = refusal(quotedName(list) + QStringLiteral(": ") + checked.value("error").toString(),
+                                          checked.value("category", QStringLiteral("item")).toString(), list);
+            if (checked.contains("field")) {
+                refused.insert("field", checked.value("field"));
+            }
+            return refused;
         }
         for (const auto& warning : checked.value("warnings").toStringList()) {
             *warnings << quotedName(list) + QStringLiteral(": ") + warning;
@@ -912,7 +939,12 @@ ScanListStarter::checkLists(const QVariantList& lists, const SessionArgPrefs& pr
 }
 
 QVariantMap
-ScanListStarter::preflightBundle(const QString& primaryUid, const QStringList& companionUids) const {
+ScanListStarter::preflightBundle(const QString& primaryUid, const QStringList& companionUids,
+                                 const QString& holdTarget) const {
+    // Issue #1044: a hold the start could not carry is refused here too, before any USB request.
+    if (!holdTarget.isEmpty() && !session_args_scan_hold_id_valid(holdTarget)) {
+        return {{"message", heldStartRefusal()}, {"category", "item"}, {"uid", primaryUid}};
+    }
     // Gate r4 K8: one session scans at most DSD_TRUNK_SCAN_MAX_LISTS lists, as startLists() refuses more.
     if (1 + companionUids.size() > DSD_TRUNK_SCAN_MAX_LISTS) {
         return {{"message", QStringLiteral("Scan at most %1 lists at once.").arg(DSD_TRUNK_SCAN_MAX_LISTS)},
@@ -1011,13 +1043,17 @@ ScanListStarter::bundleListRefusal(const QVariantMap& list, const SessionArgPref
     // targets, read from the entries or by a read-only pass over the imported CSV. Nothing is written.
     const SessionArgsError receiverError = session_args_scan_preflight_error(list, prefs);
     QString error;
-    (void)session_args_scan_build_lists(list, QStringLiteral("100"), QStringList{QStringLiteral("targets.csv")}, prefs,
-                                        &error, tetraTargets);
+    SessionArgsFault fault;
+    // Issue #1044: an absolute stand-in for the list file the start writes, as every list file the start names is.
+    (void)session_args_scan_build_lists(list, QStringLiteral("100"), QStringList{QDir::rootPath() + "targets.csv"},
+                                        prefs, &error, tetraTargets, &fault);
     if (!error.isEmpty()) {
-        const QString category = receiverError != SessionArgsError::None
-                                     ? session_args_error_owner(receiverError, list, prefs)
-                                     : buildFailureCategory(error, prefs);
-        return {{"message", quotedName(list) + QStringLiteral(": ") + error}, {"category", category}};
+        QVariantMap refused{{"message", quotedName(list) + QStringLiteral(": ") + error}};
+        if (receiverError != SessionArgsError::None) {
+            refused.insert("category", session_args_error_owner(receiverError, list, prefs));
+            return refused;
+        }
+        return withBuildFailure(refused, error, fault, prefs);
     }
     if (list.value("sourceType").toString() != QStringLiteral("airspy")) {
         return {};
@@ -1035,6 +1071,9 @@ ScanListStarter::validateSaved(const QVariantMap& list) const {
     // Gate r1 F7: the list as stored, on its own tuner; the app receiver is the next start's business.
     SessionArgPrefs prefs = session_args_prefs(m_prefs);
     prefs.appReceiver = AppReceiver();
+    // Issue #1044: a save judges the list as stored; the argv's structure (the app's extra options included) is the
+    // start's to judge (validate()).
+    prefs.checkStructure = false;
     return prepare(list, prefs, false, hasTetraTargets(list));
 }
 
@@ -1089,8 +1128,12 @@ ScanListStarter::startLists(const QVariantList& lists, DecoderHost* host, const 
     const QVariantMap refused = checkLists(session, snapshot, tetraTargets, &warnings);
     if (!refused.isEmpty()) {
         // Gate r3 H5: the list refused, which Edit opens.
-        return listsRefusal(refused.value("message").toString(), refused.value("category").toString(),
-                            refused.value("uid").toString());
+        QVariantMap result = listsRefusal(refused.value("message").toString(), refused.value("category").toString(),
+                                          refused.value("uid").toString());
+        if (refused.contains("field")) {
+            result.insert("field", refused.value("field"));
+        }
+        return result;
     }
     QStringList paths;
     int total = 0;
@@ -1279,12 +1322,11 @@ ScanListStarter::prepare(const QVariantMap& list, const SessionArgPrefs& prefs, 
     }
     const QString path = scan_list_csv_path(uid, list.value("name").toString(), listNumber);
     QString error;
-    const auto args = session_args_scan_build_lists(prepared, generated.firstFreqMhz,
-                                                    QStringList{path} + companionPaths, prefs, &error, tetraTargets);
+    SessionArgsFault fault;
+    const auto args = session_args_scan_build_lists(
+        prepared, generated.firstFreqMhz, QStringList{path} + companionPaths, prefs, &error, tetraTargets, &fault);
     if (args.isEmpty()) {
-        QVariantMap buildRefused = fail(error, generated.warnings);
-        buildRefused.insert("category", buildFailureCategory(error, prefs));
-        return buildRefused;
+        return withBuildFailure(fail(error, generated.warnings), error, fault, prefs);
     }
     int count = 0;
     if (!validateAndStoreCsv(generated.csv, path, materialize, &count, &error)) {
@@ -1340,12 +1382,12 @@ ScanListStarter::prepareCsv(const QVariantMap& list, const SessionArgPrefs& pref
     }
     const QString runPath = materialize ? listCopyOf(list, path, listNumber) : path;
     QString error;
-    const auto args = session_args_scan_build_lists(prepared, QString::number(first / 1e6, 'f', 6),
-                                                    QStringList{runPath} + companionPaths, prefs, &error, tetraTargets);
+    SessionArgsFault fault;
+    const auto args =
+        session_args_scan_build_lists(prepared, QString::number(first / 1e6, 'f', 6),
+                                      QStringList{runPath} + companionPaths, prefs, &error, tetraTargets, &fault);
     if (args.isEmpty()) {
-        QVariantMap refused = fail(error);
-        refused.insert("category", buildFailureCategory(error, prefs));
-        return refused;
+        return withBuildFailure(fail(error), error, fault, prefs);
     }
     return {{"ok", true},           {"args", materialize ? args : QStringList()},
             {"error", QString()},   {"warnings", csvAnalogRateWarnings(prepared, csv, prefs, tetraTargets)},

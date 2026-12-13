@@ -552,8 +552,10 @@ Rectangle {
             showValidation(result.error);
             return false;
         }
-        // No app receiver replaces this tuner: its next start is the check just made.
-        var next = sessionArgs.appReceiverApplies(candidate) ? scanListStarter.validate(candidate) : result;
+        // Its next start is checked apart, as it will run (issue #1044): on the
+        // app receiver while one is set, and with the decoder's own check of
+        // the arguments, which Save leaves to the start.
+        var next = scanListStarter.validate(candidate);
         var notes = next.ok ? next.warnings : [next.error];
         showValidation(qsTr("%1 targets ready.").arg(result.targetCount) + "\n" + notes.join("\n"));
         return true;

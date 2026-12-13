@@ -74,8 +74,11 @@ class ScanListStarter : public QObject {
      * targets (a read-only pass), and whether each joins the first (join settings, the bandwidth they share).
      * {message, category ("receiver", "appExtras" or "item"), uid (the list refused, which Edit opens)}. What only
      * materializing the lists finds (a target ID shared across lists) is refused by startLists(), after USB access.
+     * Issue #1044: the app's extra options as the decoder's structural check reads them (a refusal they make carries
+     * "field" "appExtras"), and @p holdTarget, when given, as a hold the start can carry.
      */
-    Q_INVOKABLE QVariantMap preflightBundle(const QString& primaryUid, const QStringList& companionUids) const;
+    Q_INVOKABLE QVariantMap preflightBundle(const QString& primaryUid, const QStringList& companionUids,
+                                            const QString& holdTarget = QString()) const;
 
     /** @brief Where preflightBundle() reads a scan list by its UID (ScanListsModel::getByUid()); {} for none. */
     void
