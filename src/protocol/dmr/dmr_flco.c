@@ -409,9 +409,17 @@ dmr_flco_is_protected(const dmr_flco_ctx* ctx) {
     return (ctx->pf == 1 && !pf_overloaded_by_xpt);
 }
 
+/* Whether the LC's check passed, a full LC accepted by RAS under -F included. The PF bit of an LC that failed it is
+   unread, so the terminal shows no "Protected LC" and no PF-derived FLCO/FID for it. It reads the caller's FEC verdict
+   as handed in: the Hytera Enhanced routing and its checksum handler change *IrrecoverableErrors along the way. */
+static int
+dmr_flco_check_passed(const dmr_flco_ctx* ctx) {
+    return ctx->CRCCorrect == 1U && !ctx->fec_failed;
+}
+
 static void
 dmr_flco_print_protected_lc(const dmr_flco_ctx* ctx) {
-    if (!ctx->protected_lc) {
+    if (!ctx->protected_lc || !dmr_flco_check_passed(ctx)) {
         return;
     }
     dmr_flco_print_type_color(ctx->type, KRED, KRED, KRED);
@@ -1958,10 +1966,13 @@ dmr_flco_print_branding(dmr_flco_ctx* ctx) {
     DSD_FPRINTF(stderr, "%s ", KNRM);
 }
 
+/* The label of the LC's target as the call history names it. Target 0 is unknown, never an ID, so it has none. */
 static void
 dmr_flco_print_tg_label(const dmr_flco_ctx* ctx) {
     char name[DSD_SOURCE_ALIAS_NAME_MAX];
-    if (dsd_call_target_label_lookup(ctx->state, dmr_flco_call_kind(ctx), ctx->target, NULL, 0, name, sizeof(name))) {
+    if (ctx->target != 0U
+        && dsd_call_target_label_lookup(ctx->state, dmr_flco_call_kind(ctx), ctx->target, NULL, 0, name,
+                                        sizeof(name))) {
         DSD_FPRINTF(stderr, "%s", KCYN);
         DSD_FPRINTF(stderr, "[%s] ", name);
         DSD_FPRINTF(stderr, "%s", KNRM);
@@ -2117,7 +2128,7 @@ dmr_flco_print_extended_keys(const dmr_flco_ctx* ctx) {
 
 static void
 dmr_flco_finalize(dmr_flco_ctx* ctx) {
-    if (ctx->unk == 1 || ctx->pf == 1) {
+    if (ctx->unk == 1 || (ctx->pf == 1 && dmr_flco_check_passed(ctx))) {
         DSD_FPRINTF(stderr, " FLCO=0x%02X FID=0x%02X ", ctx->flco, ctx->fid);
         DSD_FPRINTF(stderr, "%s", KNRM);
     }

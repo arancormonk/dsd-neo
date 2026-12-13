@@ -40,6 +40,7 @@
 #include <dsd-neo/platform/sockets.h>
 #include <dsd-neo/platform/threading.h>
 #include <dsd-neo/platform/timing.h>
+#include <dsd-neo/protocol/dmr/dmr.h>
 #include <dsd-neo/protocol/tetra/tetra_dmo.h>
 #include <dsd-neo/protocol/tetra/tetra_fec.h>
 #include <dsd-neo/protocol/tetra/tetra_voice.h>
@@ -54,6 +55,7 @@
 #include <dsd-neo/runtime/signal_search_hooks.h>
 #include <dsd-neo/runtime/trunk_scan_hooks.h>
 #include <dsd-neo/runtime/trunk_tuning_hooks.h>
+#include <mbelib-neo/mbelib.h>
 #include <sndfile.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -3747,6 +3749,741 @@ test_d7_stream_off_stays_local(void) {
     return rc;
 }
 
+/* --- Issue #1036: a source checked as the literal 0, and the #888 calls whose identity was never read. --- */
+
+enum { ZERO_FRAMES = 18 };
+
+/* Voice frames the real vocoder decodes and plays: AMBE+2 (DMR, NXDN) and IMBE (P25 Phase 1). */
+static char g_zero_ambe[ZERO_FRAMES][4][24];
+static char g_zero_imbe[ZERO_FRAMES][8][23];
+static int g_zero_frames_built;
+
+static int
+zero_frames_build(void) {
+    if (g_zero_frames_built) {
+        return 0;
+    }
+    int have = 0;
+    for (int seed = 1; seed < 4000 && have < ZERO_FRAMES; seed++) {
+        char fr[4][24];
+        char d[49];
+        DSD_MEMSET(fr, 0, sizeof(fr));
+        for (int k = 0; k < 6; k++) {
+            fr[(seed + k) % 4][(seed * (5 + (2 * k)) + (3 * k) + 1) % 24] = 1;
+        }
+        mbe_process_result result;
+        if (mbe_decodeAmbe3600x2450Frame((const char (*)[24])fr, d, &result) < 0 || result.c0_errors > 2) {
+            continue;
+        }
+        DSD_MEMCPY(g_zero_ambe[have], fr, sizeof(fr));
+        have++;
+    }
+    for (int f = 0; f < ZERO_FRAMES; f++) {
+        DSD_MEMSET(g_zero_imbe[f], 0, sizeof(g_zero_imbe[f]));
+        g_zero_imbe[f][0][(f * 3 + 1) % 23] = 1;
+        g_zero_imbe[f][2][(f * 5 + 7) % 23] = 1;
+        g_zero_imbe[f][5][(f * 7 + 2) % 23] = 1;
+        g_zero_imbe[f][7][f % 7] = 1;
+    }
+    g_zero_frames_built = have == ZERO_FRAMES;
+    return g_zero_frames_built ? 0 : 1;
+}
+
+/* What a run left: the frames the vocoder played (not muted) and a hash of the audio it output, the published
+   recording's sample count and hash, the call's history row, and its rdio-scanner sidecar's fields. */
+typedef struct {
+    int played;
+    unsigned long long audio_hash;
+    long long wav_frames;
+    unsigned long long wav_hash;
+    int published;
+    int publishes;           /* publish records the run's journal holds */
+    int same_recording;      /* the recording open before the mark is the one open after it */
+    int staged_zero_checked; /* the staged row's mark after the mark */
+    int row_found;
+    int row_zero_checked;
+    char row_s_name[64];
+    uint32_t row_source;
+    uint32_t row_target;
+    int64_t row_freq;
+    char talkgroup[32];
+    char src_list[64];
+    char sidecar_freq[32];
+} zero_run;
+
+static unsigned long long
+zero_hash_step(unsigned long long h, long long v) {
+    return (h ^ (unsigned long long)v) * 1099511628211ULL;
+}
+
+/* One voice frame through the real vocoder on slot 0: @p imbe for P25 Phase 1, else AMBE+2 of @p protocol. */
+static void
+zero_vocoder_frame(rig* r, dsd_voice_protocol protocol, int f, zero_run* out) {
+    if (protocol == DSD_VOICE_PROTOCOL_P25P1) {
+        processMbeFrame(r->opts, r->state, protocol, g_zero_imbe[f % ZERO_FRAMES], NULL, NULL);
+    } else {
+        processMbeFrame(r->opts, r->state, protocol, NULL, g_zero_ambe[f % ZERO_FRAMES], NULL);
+    }
+    /* What the output plays: the vocoder's own verdict on the frame, then the talkgroup gate on the call's target. */
+    dsd_call_snapshot call;
+    const unsigned long tg = dsd_call_state_get(r->state, 0U, &call) > 0 && call.phase == DSD_CALL_PHASE_ACTIVE
+                                 ? (unsigned long)call.ota_target_id
+                                 : 0UL;
+    int muted = r->state->mbe_slot_muted[0] != 0U;
+    (void)dsd_audio_group_gate_mono(r->opts, r->state, tg, muted, &muted);
+    if (!muted) {
+        out->played++;
+    }
+    for (int i = 0; i < 160; i++) {
+        out->audio_hash = zero_hash_step(out->audio_hash, (long long)(r->state->audio_out_temp_buf[i] * 16.0f));
+    }
+}
+
+/* The published recording @p pub names: its frames and a hash of its samples. */
+static void
+zero_read_recording(const rig* r, const char* pub, zero_run* out) {
+    char path[DSD_TEST_PATH_MAX * 2];
+    if (!pub || dsd_test_path_join(path, sizeof path, r->dir, field_s(pub, "file")) != 0) {
+        return;
+    }
+    SF_INFO info;
+    DSD_MEMSET(&info, 0, sizeof info);
+    SNDFILE* f = sf_open(path, SFM_READ, &info);
+    if (f == NULL) {
+        return;
+    }
+    short buf[160];
+    sf_count_t n = 0;
+    while ((n = sf_read_short(f, buf, 160)) > 0) {
+        for (sf_count_t i = 0; i < n; i++) {
+            out->wav_hash = zero_hash_step(out->wav_hash, buf[i]);
+        }
+    }
+    out->wav_frames = (long long)info.frames;
+    (void)sf_close(f);
+}
+
+/* The newest committed voice row. */
+static void
+zero_read_row(const rig* r, zero_run* out) {
+    const Event_History_I* ring = &r->state->event_history_s[0];
+    for (int i = 1; i < DSD_EVENT_HISTORY_LEN; i++) {
+        const Event_History* row = &ring->Event_History_Items[i];
+        if (row->category == DSD_EVENT_CATEGORY_VOICE) {
+            out->row_found = 1;
+            out->row_zero_checked = row->source_zero_checked;
+            DSD_SNPRINTF(out->row_s_name, sizeof out->row_s_name, "%s", row->s_name);
+            out->row_source = row->source_id;
+            out->row_target = row->target_id;
+            out->row_freq = row->freq_hz;
+            return;
+        }
+    }
+}
+
+static void
+zero_read_export(const rig* r, const char* id, zero_run* out) {
+    reload(r);
+    const char* pub = publish_of(id);
+    out->published = pub != NULL;
+    out->publishes = count_records(&g_j, "publish");
+    zero_read_recording(r, pub, out);
+    char body[4096];
+    read_published_sidecar(r, pub, body, sizeof body);
+    sidecar_value(body, "talkgroup", out->talkgroup, sizeof out->talkgroup);
+    sidecar_value(body, "srcList", out->src_list, sizeof out->src_list);
+    sidecar_value(body, "freq", out->sidecar_freq, sizeof out->sidecar_freq);
+    zero_read_row(r, out);
+}
+
+/* A conventional P25 Phase 1 group call on talkgroup 300, heard on 851.0125 MHz, whose source field is read as a checked
+   0 after @p before frames, in a run with radio list @p csv (NULL: none), through the real vocoder and record gate; the
+   call ends on its terminator after @p after more frames. */
+static int
+zero_p25_run(const char* csv, int checked, int before, int after, zero_run* out) {
+    DSD_MEMSET(out, 0, sizeof(*out));
+    rig r;
+    int rc = rig_open(&r, "dsdneo_journal_zero_p25");
+    rdio_fallback_on(&r, DSD_RDIO_MODE_DIRWATCH);
+    r.opts->audio_in_type = AUDIO_IN_RTL;
+    r.opts->rtlsdr_center_freq = 851012500U;
+    if (csv) {
+        rc |= expect_int("radio list", dsd_test_install_radio_csv(r.state, csv), 0);
+        rc |= expect_int("the radio list loaded", dsd_tg_policy_radio_blocked(r.state, 42U), 1);
+    }
+    submit(&r, DSD_APP_CMD_WAV_START);
+    r.state->synctype = DSD_SYNC_P25P1_POS;
+    r.state->lastsynctype = DSD_SYNC_P25P1_POS;
+    r.state->currentslot = 0;
+    r.state->payload_algid = 0x80;
+    r.state->p25_crypto_state[0] = DSD_P25_CRYPTO_CLEAR;
+    dsd_call_observation call = {.protocol = DSD_SYNC_P25P1_POS,
+                                 .kind = DSD_CALL_KIND_GROUP_VOICE,
+                                 .ota_target_id = 300U,
+                                 .policy_target_id = 300U};
+    (void)dsd_call_state_observe(r.state, &call, DSD_CALL_BOUNDARY_BEGIN);
+    dsd_event_sync_slot(r.opts, r.state, 0);
+    int f = 0;
+    for (; f < before; f++) {
+        zero_vocoder_frame(&r, DSD_VOICE_PROTOCOL_P25P1, f, out);
+    }
+    char before_id[64];
+    slot_id(&r, 0, before_id, sizeof before_id);
+    call.source_zero_checked = (uint8_t)checked;
+    (void)dsd_call_state_observe(r.state, &call, DSD_CALL_BOUNDARY_CONTINUE);
+    dsd_event_sync_slot(r.opts, r.state, 0);
+    out->staged_zero_checked = r.state->event_history_s[0].Event_History_Items[0].source_zero_checked;
+    for (; f < before + after; f++) {
+        zero_vocoder_frame(&r, DSD_VOICE_PROTOCOL_P25P1, f, out);
+    }
+    char id[64];
+    slot_id(&r, 0, id, sizeof id);
+    out->same_recording = strcmp(before_id, id) == 0;
+    end_call(&r, DSD_CALL_END_TERMINATOR);
+    zero_read_export(&r, id, out);
+    rdio_fallback_off(&r);
+    rig_close(&r);
+    return rc;
+}
+
+/* Issue #1036, D6: a radio list's exact `0` row acts on a conventional P25 call from the moment its source is checked
+   as 0, as a known radio's row acts when the radio is learned mid-call: the start plays and is recorded; after the
+   mark, B, DE and audio=off mute it and stop the recording, record=off stops the recording only, stream=off keeps the
+   call's recording, which holds both parts or the start alone, out of the rdio-scanner export. An unchecked 0 and a
+   catch-all row change nothing. The call keeps one recording, published once, whose samples are exactly those of a
+   run without a list (the whole call, or the start a run ending at the mark records), and its staged and committed
+   history rows carry the mark. */
+static int
+test_checked_zero_source_mid_call_recording(void) {
+    static const struct {
+        const char* csv;
+        int checked;
+        int plays, records, exports;
+    } cases[] = {
+        {"id,name,mode,audio,record,stream\n0,Zero,B,,,\n42,Control,B,,,\n", 1, 0, 0, 0},
+        {"id,name,mode,audio,record,stream\n0,Zero,DE,,,\n42,Control,B,,,\n", 1, 0, 0, 0},
+        {"id,name,mode,audio,record,stream\n0,Zero,A,off,,\n42,Control,B,,,\n", 1, 0, 0, 0},
+        {"id,name,mode,audio,record,stream\n0,Zero,A,on,off,on\n42,Control,B,,,\n", 1, 1, 0, 1},
+        {"id,name,mode,audio,record,stream\n0,Zero,A,on,on,off\n42,Control,B,,,\n", 1, 1, 1, 0},
+        {"id,name,mode,audio,record,stream\n0,Zero,B,,,\n42,Control,B,,,\n", 0, 1, 1, 1},
+        {"id,name,mode,audio,record,stream\n*,All,B,,,\n42,Control,B,,,\n", 1, 1, 1, 1},
+    };
+
+    enum { BEFORE = 6, AFTER = 9 };
+
+    int rc = expect_int("voice frames", zero_frames_build(), 0);
+    zero_run base;
+    rc |= zero_p25_run(NULL, 1, BEFORE, AFTER, &base);
+    rc |= expect_int("no list: every frame plays", base.played, BEFORE + AFTER);
+    rc |= expect_true("no list: the whole call is recorded", base.wav_frames >= (long long)(BEFORE + AFTER) * 160);
+    rc |= expect_str("no list: exported under its talkgroup", base.talkgroup, "300");
+    rc |= expect_int("no list: published once", base.publishes, 1);
+    /* The start alone: the same call ended at the mark. */
+    zero_run start;
+    rc |= zero_p25_run(NULL, 1, BEFORE, 0, &start);
+    rc |= expect_int("no list, start only: recording", start.wav_frames, base.wav_frames - (long long)AFTER * 160);
+    rc |= expect_true("no list, start only: a different recording", start.wav_hash != base.wav_hash);
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        zero_run run;
+        rc |= zero_p25_run(cases[i].csv, cases[i].checked, BEFORE, AFTER, &run);
+        char tag[200];
+        DSD_SNPRINTF(tag, sizeof tag, "zero case %zu: frames played", i);
+        rc |= expect_int(tag, run.played, BEFORE + (cases[i].plays ? AFTER : 0));
+        const zero_run* want = cases[i].records ? &base : &start;
+        DSD_SNPRINTF(tag, sizeof tag, "zero case %zu: recording", i);
+        rc |= expect_int(tag, run.wav_frames, want->wav_frames);
+        DSD_SNPRINTF(tag, sizeof tag, "zero case %zu: recording samples", i);
+        rc |= expect_true(tag, run.wav_hash == want->wav_hash);
+        DSD_SNPRINTF(tag, sizeof tag, "zero case %zu: export", i);
+        rc |= expect_str(tag, run.talkgroup, cases[i].exports ? "300" : "");
+        DSD_SNPRINTF(tag, sizeof tag, "zero case %zu: published", i);
+        rc |= expect_int(tag, run.published, 1);
+        DSD_SNPRINTF(tag, sizeof tag, "zero case %zu: one publication", i);
+        rc |= expect_int(tag, run.publishes, 1);
+        DSD_SNPRINTF(tag, sizeof tag, "zero case %zu: one recording across the mark", i);
+        rc |= expect_int(tag, run.same_recording, 1);
+        DSD_SNPRINTF(tag, sizeof tag, "zero case %zu: staged row's mark", i);
+        rc |= expect_int(tag, run.staged_zero_checked, cases[i].checked);
+        DSD_SNPRINTF(tag, sizeof tag, "zero case %zu: committed row's mark", i);
+        rc |= expect_true(tag, run.row_found && run.row_source == 0U && run.row_zero_checked == cases[i].checked
+                                   && run.row_s_name[0] == '\0');
+    }
+    return rc;
+}
+
+/* Issue #1036: a radio on a call whose source was checked as 0 is another talker, as a second radio is: the marked
+   call's recording (the start alone, under a `0,B` row) is closed and kept, unexported, and the radio's call records
+   in a recording of its own, exported under the talkgroup. */
+static int
+test_checked_zero_source_replaced_by_a_radio(void) {
+    enum { BEFORE = 4, MARKED = 5, RADIO = 6 };
+
+    int rc = expect_int("voice frames", zero_frames_build(), 0);
+    rig r;
+    rc |= rig_open(&r, "dsdneo_journal_zero_replace");
+    rdio_fallback_on(&r, DSD_RDIO_MODE_DIRWATCH);
+    r.opts->audio_in_type = AUDIO_IN_RTL;
+    r.opts->rtlsdr_center_freq = 851012500U;
+    rc |= expect_int("radio list", dsd_test_install_radio_csv(r.state, "id,name,mode\n0,Zero,B\n42,Control,B\n"), 0);
+    submit(&r, DSD_APP_CMD_WAV_START);
+    r.state->synctype = DSD_SYNC_P25P1_POS;
+    r.state->lastsynctype = DSD_SYNC_P25P1_POS;
+    r.state->payload_algid = 0x80;
+    r.state->p25_crypto_state[0] = DSD_P25_CRYPTO_CLEAR;
+    zero_run marked;
+    DSD_MEMSET(&marked, 0, sizeof marked);
+    dsd_call_observation call = {.protocol = DSD_SYNC_P25P1_POS,
+                                 .kind = DSD_CALL_KIND_GROUP_VOICE,
+                                 .ota_target_id = 300U,
+                                 .policy_target_id = 300U};
+    (void)dsd_call_state_observe(r.state, &call, DSD_CALL_BOUNDARY_BEGIN);
+    dsd_event_sync_slot(r.opts, r.state, 0);
+    int f = 0;
+    for (; f < BEFORE; f++) {
+        zero_vocoder_frame(&r, DSD_VOICE_PROTOCOL_P25P1, f, &marked);
+    }
+    call.source_zero_checked = 1U;
+    (void)dsd_call_state_observe(r.state, &call, DSD_CALL_BOUNDARY_CONTINUE);
+    dsd_event_sync_slot(r.opts, r.state, 0);
+    for (; f < BEFORE + MARKED; f++) {
+        zero_vocoder_frame(&r, DSD_VOICE_PROTOCOL_P25P1, f, &marked);
+    }
+    char first[64];
+    slot_id(&r, 0, first, sizeof first);
+    const uint64_t marked_epoch = call_epoch(&r);
+    call.source_zero_checked = 0U;
+    call.ota_source_id = 4321U;
+    rc |=
+        expect_int("the radio opens a new call", dsd_call_state_observe(r.state, &call, DSD_CALL_BOUNDARY_CONTINUE), 1);
+    rc |= expect_true("another epoch", call_epoch(&r) != marked_epoch);
+    dsd_event_sync_slot(r.opts, r.state, 0);
+    zero_run radio;
+    DSD_MEMSET(&radio, 0, sizeof radio);
+    for (; f < BEFORE + MARKED + RADIO; f++) {
+        zero_vocoder_frame(&r, DSD_VOICE_PROTOCOL_P25P1, f, &radio);
+    }
+    char second[64];
+    slot_id(&r, 0, second, sizeof second);
+    rc |= expect_true("the radio records in its own file", strcmp(first, second) != 0);
+    end_call(&r, DSD_CALL_END_TERMINATOR);
+    zero_read_export(&r, first, &marked);
+    zero_read_export(&r, second, &radio);
+    rc |= expect_int("the marked call played its start", marked.played, BEFORE);
+    rc |= expect_int("the marked call's recording holds its start", marked.wav_frames, (long long)BEFORE * 160);
+    rc |= expect_str("the marked call is not exported", marked.talkgroup, "");
+    rc |= expect_int("the radio's call plays", radio.played, RADIO);
+    rc |= expect_int("the radio's call is recorded", radio.wav_frames, (long long)RADIO * 160);
+    rc |= expect_str("the radio's call is exported", radio.talkgroup, "300");
+    rc |= expect_int("two recordings published", radio.publishes, 2);
+    rdio_fallback_off(&r);
+    rig_close(&r);
+    return rc;
+}
+
+/* One P25 Phase 1 group observation on talkgroup 300 with source @p src, checked as 0 when @p checked, then the sync. */
+static void
+zero_history_observe(rig* r, uint32_t src, int checked, dsd_call_boundary boundary) {
+    const dsd_call_observation call = {.protocol = DSD_SYNC_P25P1_POS,
+                                       .kind = DSD_CALL_KIND_GROUP_VOICE,
+                                       .ota_target_id = 300U,
+                                       .policy_target_id = 300U,
+                                       .ota_source_id = src,
+                                       .source_zero_checked = (uint8_t)checked};
+    (void)dsd_call_state_observe(r->state, &call, boundary);
+    dsd_event_sync_slot(r->opts, r->state, 0U);
+}
+
+/* Issue #1036: the checked-zero mark in history rows. A sync-loss-interrupted call whose reacquired segment first
+   checks its source as 0 stays one row, and the merge gives that row the mark. A radio that follows within the
+   reacquisition window is another talker: it opens a row of its own, and the marked row takes neither its source nor
+   its label. */
+static int
+test_checked_zero_source_history_rows(void) {
+    rig r;
+    int rc = rig_open(&r, "dsdneo_journal_zero_history");
+    rc |= expect_int("radio list", dsd_test_install_radio_csv(r.state, "id,name,mode\n0,Zero,B\n4321,Named,A\n"), 0);
+    const Event_History* staged = &r.state->event_history_s[0].Event_History_Items[0];
+    clock_at(k_t0 + 20);
+    zero_history_observe(&r, 0U, 0, DSD_CALL_BOUNDARY_BEGIN);
+    rc |= expect_int("unchecked segment: staged row unmarked", staged->source_zero_checked, 0);
+    clock_at(k_t0 + 21);
+    end_call(&r, DSD_CALL_END_SYNC_LOSS);
+    const uint64_t row = r.state->event_history_s[0].push_seq;
+    const Event_History* retained = &r.state->event_history_s[0].Event_History_Items[1];
+    rc |= expect_true("unchecked segment: committed unmarked",
+                      retained->category == DSD_EVENT_CATEGORY_VOICE && retained->source_zero_checked == 0U);
+
+    const uint64_t first_epoch = call_epoch(&r);
+    clock_at_ms(k_t0 + 21, 300);
+    zero_history_observe(&r, 0U, 0, DSD_CALL_BOUNDARY_CONTINUE);
+    rc |= expect_true("reacquired", call_epoch(&r) != first_epoch);
+    zero_history_observe(&r, 0U, 1, DSD_CALL_BOUNDARY_CONTINUE);
+    rc |= expect_int("the reacquired segment checks the zero: staged row marked", staged->source_zero_checked, 1);
+    clock_at(k_t0 + 22);
+    end_call(&r, DSD_CALL_END_SYNC_LOSS);
+    rc |= expect_int("merged: one row", (long long)r.state->event_history_s[0].push_seq, (long long)row);
+    rc |= expect_true("merged: the row takes the mark",
+                      retained->source_zero_checked == 1U && retained->source_id == 0U && retained->s_name[0] == '\0');
+
+    /* The radio within the window: another talker, another row; the marked row is untouched. */
+    const uint64_t marked_epoch = call_epoch(&r);
+    clock_at_ms(k_t0 + 22, 300);
+    zero_history_observe(&r, 4321U, 0, DSD_CALL_BOUNDARY_CONTINUE);
+    rc |= expect_true("the radio is another call", call_epoch(&r) != marked_epoch);
+    rc |= expect_true("its staged row is its own", staged->source_id == 4321U && staged->source_zero_checked == 0U
+                                                       && strcmp(staged->s_name, "Named") == 0);
+    clock_at(k_t0 + 23);
+    end_call(&r, DSD_CALL_END_TERMINATOR);
+    rc |= expect_int("the radio's row is pushed", (long long)r.state->event_history_s[0].push_seq, (long long)row + 1);
+    const Event_History* radio = &r.state->event_history_s[0].Event_History_Items[1];
+    const Event_History* marked = &r.state->event_history_s[0].Event_History_Items[2];
+    rc |= expect_true("the radio's row", radio->source_id == 4321U && radio->source_zero_checked == 0U
+                                             && strcmp(radio->s_name, "Named") == 0);
+    rc |=
+        expect_true("the marked row keeps its zero and no label",
+                    marked->category == DSD_EVENT_CATEGORY_VOICE && marked->source_id == 0U
+                        && marked->source_zero_checked == 1U && marked->s_name[0] == '\0' && marked->s_mode[0] == '\0');
+    rig_close(&r);
+    return rc;
+}
+
+/* Issue #1036: the history merge on its own. A row whose source was checked as 0 names that source, so a staged row
+   folded into it fills in no other: it keeps its 0 and takes no label or mode
+   (watchdog_event_merge_source_fields()). The call layer never lets a radio into a marked epoch (it opens another), so
+   the fixture marks the committed row in place: an unknown-source call is interrupted, its row is marked as one a
+   checked 0 reached, and the reacquired segment, unmarked like the call it reopens, learns a labelled radio before it
+   merges. */
+static int
+test_checked_zero_source_row_takes_no_merged_radio(void) {
+    rig r;
+    int rc = rig_open(&r, "dsdneo_journal_zero_merge");
+    rc |= expect_int("radio list", dsd_test_install_radio_csv(r.state, "id,name,mode\n0,Zero,B\n4321,Named,A\n"), 0);
+    const Event_History* staged = &r.state->event_history_s[0].Event_History_Items[0];
+    clock_at(k_t0 + 20);
+    zero_history_observe(&r, 0U, 0, DSD_CALL_BOUNDARY_BEGIN);
+    clock_at(k_t0 + 21);
+    end_call(&r, DSD_CALL_END_SYNC_LOSS);
+    const uint64_t row = r.state->event_history_s[0].push_seq;
+    Event_History* retained = &r.state->event_history_s[0].Event_History_Items[1];
+    rc |= expect_true("committed: an unknown-source voice row",
+                      retained->category == DSD_EVENT_CATEGORY_VOICE && retained->source_id == 0U);
+    retained->source_zero_checked = 1U;
+
+    const uint64_t first_epoch = call_epoch(&r);
+    clock_at_ms(k_t0 + 21, 300);
+    zero_history_observe(&r, 0U, 0, DSD_CALL_BOUNDARY_CONTINUE);
+    const uint64_t reacquired_epoch = call_epoch(&r);
+    rc |= expect_true("reacquired", reacquired_epoch != first_epoch);
+    zero_history_observe(&r, 4321U, 0, DSD_CALL_BOUNDARY_CONTINUE);
+    rc |= expect_true("the radio is learned in the reacquired epoch", call_epoch(&r) == reacquired_epoch);
+    rc |= expect_true("its staged row names it",
+                      staged->source_id == 4321U && strcmp(staged->s_name, "Named") == 0 && staged->s_mode[0] != '\0');
+    clock_at(k_t0 + 22);
+    end_call(&r, DSD_CALL_END_TERMINATOR);
+    rc |= expect_int("merged: one row", (long long)r.state->event_history_s[0].push_seq, (long long)row);
+    rc |= expect_true("merged: the row keeps its zero and no label",
+                      retained->source_zero_checked == 1U && retained->source_id == 0U && retained->s_name[0] == '\0'
+                          && retained->s_mode[0] == '\0');
+    rig_close(&r);
+    return rc;
+}
+
+static int
+zero_runs_equal(const char* what, const zero_run* a, const zero_run* b) {
+    char tag[200];
+    int rc = 0;
+    DSD_SNPRINTF(tag, sizeof tag, "%s: frames played", what);
+    rc |= expect_int(tag, b->played, a->played);
+    DSD_SNPRINTF(tag, sizeof tag, "%s: audio played", what);
+    rc |= expect_true(tag, a->audio_hash == b->audio_hash);
+    DSD_SNPRINTF(tag, sizeof tag, "%s: recording length", what);
+    rc |= expect_int(tag, b->wav_frames, a->wav_frames);
+    DSD_SNPRINTF(tag, sizeof tag, "%s: recording samples", what);
+    rc |= expect_true(tag, a->wav_hash == b->wav_hash);
+    DSD_SNPRINTF(tag, sizeof tag, "%s: published", what);
+    rc |= expect_int(tag, b->published, a->published);
+    DSD_SNPRINTF(tag, sizeof tag, "%s: publications", what);
+    rc |= expect_int(tag, b->publishes, a->publishes);
+    DSD_SNPRINTF(tag, sizeof tag, "%s: history row", what);
+    rc |= expect_true(tag, a->row_found == b->row_found && a->row_source == b->row_source
+                               && a->row_target == b->row_target && a->row_freq == b->row_freq);
+    DSD_SNPRINTF(tag, sizeof tag, "%s: history row's source mark", what);
+    rc |= expect_int(tag, b->row_zero_checked, a->row_zero_checked);
+    DSD_SNPRINTF(tag, sizeof tag, "%s: history row's source label", what);
+    rc |= expect_str(tag, b->row_s_name, a->row_s_name);
+    DSD_SNPRINTF(tag, sizeof tag, "%s: sidecar talkgroup", what);
+    rc |= expect_str(tag, b->talkgroup, a->talkgroup);
+    DSD_SNPRINTF(tag, sizeof tag, "%s: sidecar srcList", what);
+    rc |= expect_str(tag, b->src_list, a->src_list);
+    DSD_SNPRINTF(tag, sizeof tag, "%s: sidecar freq", what);
+    rc |= expect_str(tag, b->sidecar_freq, a->sidecar_freq);
+    return rc;
+}
+
+typedef enum {
+    ZERO_888_DMR_PF0 = 0, /* a DMR call whose every LC fails its check, PF 0 */
+    ZERO_888_DMR_PF1,     /* the same with PF 1 */
+    ZERO_888_NXDN,        /* an NXDN call whose VCALL was lost, ended by sync loss */
+    ZERO_888_DMR_PRIVACY, /* a DMR call whose every LC fails its check, PF 0, its service options naming privacy */
+} zero_888_call;
+
+/* A DMR full LC as its bits arrive, its check failed: a group voice user, FID 0, with PF 1 for ZERO_888_DMR_PF1, the
+   service options' privacy bit for ZERO_888_DMR_PRIVACY (the weak evidence an unchecked LC gives) and none otherwise
+   (no privacy shape), and made-up IDs that a failed check never publishes. */
+static void
+zero_888_dmr_lc(rig* r, uint8_t type, zero_888_call kind) {
+    uint8_t lc[96];
+    DSD_MEMSET(lc, 0, sizeof lc);
+    lc[0] = (uint8_t)(kind == ZERO_888_DMR_PF1);
+    lc[17] = (uint8_t)(kind == ZERO_888_DMR_PRIVACY); /* service options 0x40 */
+    for (int i = 0; i < 24; i++) {
+        lc[24 + i] = (uint8_t)((0x00A1B2U >> (23 - i)) & 1U);
+        lc[48 + i] = (uint8_t)((0x00C3D4U >> (23 - i)) & 1U);
+    }
+    uint32_t irrecoverable = 0U;
+    dmr_flco(r->opts, r->state, lc, 0U, &irrecoverable, type);
+}
+
+/* When a #888 run's radio list goes in, and how its call and recording end. */
+typedef enum {
+    ZERO_888_LIST_FIRST = 0, /* the list is loaded before the call; the call ends */
+    ZERO_888_LIST_LATE,      /* the list is loaded after the call's voice, just before it ends */
+    ZERO_888_WAV_STOP,       /* the list is loaded first; the user stops recording before the call ends */
+    ZERO_888_FADE,           /* the list is loaded first; the carrier goes and never comes back in the reacquisition
+                                window */
+    ZERO_888_FADE_LIST_LATE, /* the same, the list loaded while the faded call's row waits out the window */
+    ZERO_888_SHUTDOWN,       /* the list is loaded first; the decoder shuts down while the call is active */
+    ZERO_888_SCAN_STEP,      /* the list is loaded first; a 100 ms fragment that a scan step leaves */
+} zero_888_when;
+
+/* Voice frames of a #888 run's call: a scan step's fragment is five (100 ms). */
+static int
+zero_888_frames(zero_888_when when) {
+    return when == ZERO_888_SCAN_STEP ? 5 : ZERO_FRAMES;
+}
+
+/* Load radio list @p csv into a #888 run and prove it loaded: its control row blocks radio 42. */
+static int
+zero_888_load_list(rig* r, const char* csv) {
+    int rc = expect_int("888 radio list", dsd_test_install_radio_csv(r->state, csv), 0);
+    rc |= expect_int("888 radio list loaded", dsd_tg_policy_radio_blocked(r->state, 42U), 1);
+    return rc;
+}
+
+static void playback_end_run(rig* r);
+
+/* The end of a #888 run's call after its voice, as @p when says; a list (@p csv) a held row waits for goes in here. */
+static int
+zero_888_end(rig* r, zero_888_call kind, const char* csv, zero_888_when when) {
+    int rc = 0;
+    switch (when) {
+        case ZERO_888_WAV_STOP: submit(r, DSD_APP_CMD_WAV_STOP); break;
+        case ZERO_888_FADE:
+        case ZERO_888_FADE_LIST_LATE:
+            /* The carrier goes (the slot's call ends as sync loss) and nothing comes back before the window ends. */
+            noCarrier(r->opts, r->state);
+            dsd_event_sync_slot(r->opts, r->state, 0);
+            if (csv && when == ZERO_888_FADE_LIST_LATE) {
+                rc |= zero_888_load_list(r, csv);
+            }
+            clock_at(g_now_s + 2U);
+            dsd_event_sync_slot(r->opts, r->state, 0);
+            break;
+        case ZERO_888_SHUTDOWN: playback_end_run(r); break;
+        case ZERO_888_SCAN_STEP:
+            dsd_engine_carrier_boundary(r->opts, r->state, DSD_CARRIER_BOUNDARY_SCAN_STEP, 0);
+            dsd_event_sync_slot(r->opts, r->state, 0);
+            break;
+        default:
+            if (kind == ZERO_888_NXDN) {
+                end_call(r, DSD_CALL_END_SYNC_LOSS);
+                clock_at(g_now_s + 2U);
+                dsd_event_sync_slot(r->opts, r->state, 0);
+            } else {
+                zero_888_dmr_lc(r, 2U, kind); /* the terminator, and its repeat */
+                zero_888_dmr_lc(r, 2U, kind);
+            }
+            break;
+    }
+    return rc;
+}
+
+/* One #888 call with radio list @p csv (NULL: none), through the real protocol LC path where it has one, the real
+   vocoder and record gate, its row rendered while active; DirWatch export with the frequency fallback. */
+static int
+zero_888_run(zero_888_call kind, const char* csv, zero_888_when when, zero_run* out) {
+    DSD_MEMSET(out, 0, sizeof(*out));
+    rig r;
+    int rc = rig_open(&r, "dsdneo_journal_zero_888");
+    rdio_fallback_on(&r, DSD_RDIO_MODE_DIRWATCH);
+    r.opts->audio_in_type = AUDIO_IN_RTL;
+    r.opts->rtlsdr_center_freq = 452312500U;
+    const int late = when == ZERO_888_LIST_LATE || when == ZERO_888_FADE_LIST_LATE;
+    if (csv && !late) {
+        rc |= zero_888_load_list(&r, csv);
+    }
+    submit(&r, DSD_APP_CMD_WAV_START);
+    const int dmr = kind != ZERO_888_NXDN;
+    const dsd_voice_protocol voice = dmr ? DSD_VOICE_PROTOCOL_DMR : DSD_VOICE_PROTOCOL_NXDN;
+    r.state->synctype = dmr ? DSD_SYNC_DMR_BS_VOICE_POS : DSD_SYNC_NXDN_POS;
+    r.state->lastsynctype = r.state->synctype;
+    r.state->currentslot = 0;
+    if (dmr) {
+        zero_888_dmr_lc(&r, 1U, kind); /* the voice LC header */
+    }
+    char id[64] = {0};
+    const int frames = zero_888_frames(when);
+    for (int f = 0; f < frames; f++) {
+        zero_vocoder_frame(&r, voice, f, out);
+        if (dmr && f % 6 == 5 && f + 1 < frames) {
+            zero_888_dmr_lc(&r, 3U, kind); /* each superframe's embedded LC */
+        }
+        if (f == 0) {
+            slot_id(&r, 0, id, sizeof id);
+        }
+    }
+    dsd_event_sync_slot(r.opts, r.state, 0);
+    if (csv && when == ZERO_888_LIST_LATE) {
+        rc |= zero_888_load_list(&r, csv);
+    }
+    rc |= zero_888_end(&r, kind, csv, when);
+    zero_read_export(&r, id, out);
+    rdio_fallback_off(&r);
+    rig_close(&r);
+    return rc;
+}
+
+/* The radio lists each #888 run is compared under, each with a control row (radio 42) proving it loaded. */
+static const char* const k_zero_888_lists[] = {
+    "id,name,mode\n0,Zero,B\n42,Control,B\n",
+    "id,name,mode\n*,All,B\n42,Control,B\n",
+    "id,name,mode\n0-100,Low,B\n42,Control,B\n",
+};
+
+/* Run #888 call @p kind ended as @p when under each list of k_zero_888_lists, each compared with @p base (the run with
+   no list). */
+static int
+zero_888_lists_change_nothing(const char* name, zero_888_call kind, zero_888_when when, const zero_run* base) {
+    int rc = 0;
+    for (size_t l = 0; l < sizeof k_zero_888_lists / sizeof k_zero_888_lists[0]; l++) {
+        zero_run run;
+        rc |= zero_888_run(kind, k_zero_888_lists[l], when, &run);
+        char tag[200];
+        DSD_SNPRINTF(tag, sizeof tag, "%s, list %zu", name, l);
+        rc |= zero_runs_equal(tag, base, &run);
+    }
+    return rc;
+}
+
+/* Issue #1036 against #888: a call whose identity was never read (a DMR call whose every LC fails its check, PF 0 or
+   1, as Over the Air Encryption leaves it; an NXDN call whose VCALL was lost) keeps source 0 as unknown, so a source
+   list changes nothing for it: with `0,Zero,B`, `*,All,B` or `0-100,Low,B` (each with a positive control row proving
+   the list loaded), loaded before the call or just before it ends, or with the recording stopped by hand mid-call, it
+   plays, records, keeps its history row and is exported exactly as with no list. */
+static int
+test_888_calls_unchanged_by_zero_rows(void) {
+    static const char* const names[] = {"DMR, every LC failed, PF 0", "DMR, every LC failed, PF 1", "NXDN, VCALL lost"};
+    int rc = expect_int("voice frames", zero_frames_build(), 0);
+    static const char* const whens[] = {"list first", "list late", "WAV stop"};
+    for (int k = ZERO_888_DMR_PF0; k <= ZERO_888_NXDN; k++) {
+        for (int w = ZERO_888_LIST_FIRST; w <= ZERO_888_WAV_STOP; w++) {
+            zero_run base;
+            rc |= zero_888_run((zero_888_call)k, NULL, (zero_888_when)w, &base);
+            char tag[200];
+            DSD_SNPRINTF(tag, sizeof tag, "%s, %s, no list: audible", names[k], whens[w]);
+            rc |= expect_int(tag, base.played, ZERO_FRAMES);
+            DSD_SNPRINTF(tag, sizeof tag, "%s, %s, no list: recorded", names[k], whens[w]);
+            rc |= expect_true(tag, base.wav_frames >= (long long)ZERO_FRAMES * 160);
+            if (w != ZERO_888_WAV_STOP) {
+                DSD_SNPRINTF(tag, sizeof tag, "%s, %s, no list: a history row with no IDs", names[k], whens[w]);
+                rc |= expect_true(tag, base.row_found && base.row_source == 0U && base.row_target == 0U);
+                DSD_SNPRINTF(tag, sizeof tag, "%s, %s, no list: the row's source unmarked and unlabelled", names[k],
+                             whens[w]);
+                rc |= expect_true(tag, base.row_zero_checked == 0 && base.row_s_name[0] == '\0');
+                DSD_SNPRINTF(tag, sizeof tag, "%s, %s, no list: exported under the frequency in kHz", names[k],
+                             whens[w]);
+                rc |= expect_str(tag, base.talkgroup, "452312");
+                DSD_SNPRINTF(tag, sizeof tag, "%s, %s, no list: no source in the export", names[k], whens[w]);
+                rc |= expect_true(tag, base.src_list[0] == '\0' || strcmp(base.src_list, "[]") == 0);
+            }
+            DSD_SNPRINTF(tag, sizeof tag, "%s, %s", names[k], whens[w]);
+            rc |= zero_888_lists_change_nothing(tag, (zero_888_call)k, (zero_888_when)w, &base);
+        }
+    }
+    return rc;
+}
+
+/* A #888 control: a call and an end the decoder keeps, mutes or drops in its own way, and what the no-list run must
+   show for it to be that control. */
+typedef struct {
+    const char* name;
+    zero_888_call kind;
+    zero_888_when when;
+    int played;            /* frames the no-list run plays */
+    int published;         /* whether its recording is published, holding the call's audio */
+    int row;               /* whether it keeps a history row */
+    const char* talkgroup; /* its sidecar's talkgroup, "" for no sidecar */
+} zero_888_control;
+
+/* Issue #1036 against #888, the controls: the same calls where the decoder already mutes, drops or stops them, each run
+   with no list and with each list of k_zero_888_lists, the two runs equal. The no-list run must show the control's shape
+   first:
+   - a DMR call whose every LC fails its check with the privacy bit in its service options, muted by that weak evidence
+     (nothing played or recorded), ended by its terminator (its row kept; the list loaded first or late), by a WAV stop
+     or by a shutdown;
+   - a DMR call whose every LC fails its check ended by sync loss, its row dropped when the reacquisition window runs
+     out (the list loaded first or while the row waits): the recording is published with no row and no sidecar;
+   - the decoder shut down while the call is active (the engine's order: no carrier, the rows committed, the slot files
+     closed): the DMR calls drop their rows, the NXDN call keeps its row and its export;
+   - an orphan: a 100 ms NXDN or DMR fragment a scan step leaves, its identity-less row dropped, published with no row
+     and no sidecar, as the NXDN 0/0 fragments of a scanned capture are. */
+static int
+test_888_controls_unchanged_by_zero_rows(void) {
+    static const zero_888_control controls[] = {
+        {"DMR privacy, terminator", ZERO_888_DMR_PRIVACY, ZERO_888_LIST_FIRST, 0, 0, 1, ""},
+        {"DMR privacy, list late", ZERO_888_DMR_PRIVACY, ZERO_888_LIST_LATE, 0, 0, 1, ""},
+        {"DMR privacy, WAV stop", ZERO_888_DMR_PRIVACY, ZERO_888_WAV_STOP, 0, 0, 0, ""},
+        {"DMR privacy, shutdown", ZERO_888_DMR_PRIVACY, ZERO_888_SHUTDOWN, 0, 0, 0, ""},
+        {"DMR PF 0, fade", ZERO_888_DMR_PF0, ZERO_888_FADE, ZERO_FRAMES, 1, 0, ""},
+        {"DMR PF 1, fade", ZERO_888_DMR_PF1, ZERO_888_FADE, ZERO_FRAMES, 1, 0, ""},
+        {"DMR PF 0, fade, list late", ZERO_888_DMR_PF0, ZERO_888_FADE_LIST_LATE, ZERO_FRAMES, 1, 0, ""},
+        {"DMR PF 1, fade, list late", ZERO_888_DMR_PF1, ZERO_888_FADE_LIST_LATE, ZERO_FRAMES, 1, 0, ""},
+        {"DMR PF 0, shutdown", ZERO_888_DMR_PF0, ZERO_888_SHUTDOWN, ZERO_FRAMES, 1, 0, ""},
+        {"DMR PF 1, shutdown", ZERO_888_DMR_PF1, ZERO_888_SHUTDOWN, ZERO_FRAMES, 1, 0, ""},
+        {"NXDN, VCALL lost, shutdown", ZERO_888_NXDN, ZERO_888_SHUTDOWN, ZERO_FRAMES, 1, 1, "452312"},
+        {"NXDN, VCALL lost, scan step fragment", ZERO_888_NXDN, ZERO_888_SCAN_STEP, 5, 1, 0, ""},
+        {"DMR PF 0, scan step fragment", ZERO_888_DMR_PF0, ZERO_888_SCAN_STEP, 5, 1, 0, ""},
+    };
+    int rc = expect_int("voice frames", zero_frames_build(), 0);
+    for (size_t i = 0; i < sizeof controls / sizeof controls[0]; i++) {
+        const zero_888_control* c = &controls[i];
+        zero_run base;
+        rc |= zero_888_run(c->kind, NULL, c->when, &base);
+        char tag[200];
+        DSD_SNPRINTF(tag, sizeof tag, "%s, no list: frames played", c->name);
+        rc |= expect_int(tag, base.played, c->played);
+        DSD_SNPRINTF(tag, sizeof tag, "%s, no list: published", c->name);
+        rc |= expect_int(tag, base.published, c->published);
+        DSD_SNPRINTF(tag, sizeof tag, "%s, no list: the recording holds the call", c->name);
+        rc |= expect_true(tag, c->published ? base.wav_frames >= (long long)zero_888_frames(c->when) * 160
+                                            : base.wav_frames == 0);
+        DSD_SNPRINTF(tag, sizeof tag, "%s, no list: history row", c->name);
+        rc |= expect_int(tag, base.row_found, c->row);
+        if (c->row) {
+            DSD_SNPRINTF(tag, sizeof tag, "%s, no list: the row has no IDs", c->name);
+            rc |= expect_true(tag, base.row_source == 0U && base.row_target == 0U);
+            DSD_SNPRINTF(tag, sizeof tag, "%s, no list: the row's source unmarked and unlabelled", c->name);
+            rc |= expect_true(tag, base.row_zero_checked == 0 && base.row_s_name[0] == '\0');
+        }
+        DSD_SNPRINTF(tag, sizeof tag, "%s, no list: sidecar talkgroup", c->name);
+        rc |= expect_str(tag, base.talkgroup, c->talkgroup);
+        DSD_SNPRINTF(tag, sizeof tag, "%s, no list: no source in the export", c->name);
+        rc |= expect_true(tag, base.src_list[0] == '\0' || strcmp(base.src_list, "[]") == 0);
+        rc |= zero_888_lists_change_nothing(c->name, c->kind, c->when, &base);
+    }
+    return rc;
+}
+
 /* --- Issue #888 B18: an EDACS grant closes the slot file's audio before it observes the incoming call. --- */
 
 /* A grant on the frequency the receiver is on (the stand-in tuner flushes nothing, as a tune that moves nothing):
@@ -6358,6 +7095,12 @@ main(void) {
     rc |= test_d7_fallback_journal_rdio_flag();
     rc |= test_rdio_system_by_frequency_in_one_session();
     rc |= test_d7_stream_off_stays_local();
+    rc |= test_checked_zero_source_mid_call_recording();
+    rc |= test_checked_zero_source_replaced_by_a_radio();
+    rc |= test_checked_zero_source_history_rows();
+    rc |= test_checked_zero_source_row_takes_no_merged_radio();
+    rc |= test_888_calls_unchanged_by_zero_rows();
+    rc |= test_888_controls_unchanged_by_zero_rows();
     rc |= test_edacs_grant_closes_unowned_audio_first();
     rc |= test_edacs_grant_leaves_owned_audio_to_its_row();
     rc |= test_edacs_same_lid_group_after_all_call();

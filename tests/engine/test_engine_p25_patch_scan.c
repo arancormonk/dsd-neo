@@ -21,6 +21,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 
+#include "../test_support/radio_policy_test.h"
 #include "checked_media_test_support.h"
 #include "dsd-neo/core/opts_fwd.h"
 #include "dsd-neo/core/safe_api.h"
@@ -171,6 +172,46 @@ test_voice_check(void) {
     return rc;
 }
 
+/* Issue #1036: a patched call whose source was checked as the literal 0 is judged, on the member its audio follows, by
+ * the radio list's exact `0` row (a listened member carrying the patch, here): a blocking row stops it counting, a
+ * catch-all row does not, and an unchecked 0 stays unknown. */
+static int
+test_voice_check_checked_zero(void) {
+    static const struct {
+        const char* csv;
+        int checked, counts;
+        const char* tag;
+    } cases[] = {
+        {"id,name,mode\n0,Zero,B\n42,Control,B\n", 1, 0, "zero: a checked 0 under a 0,B row counts no more"},
+        {"id,name,mode\n0,Zero,B\n42,Control,B\n", 0, 1, "zero: an unchecked 0 stays unknown"},
+        {"id,name,mode\n*,All,B\n", 1, 1, "zero: a catch-all row is no exact 0 row"},
+        {"id,name,mode\n0,Zero,A\n", 1, 1, "zero: an A row restricts nothing"},
+    };
+
+    int rc = 0;
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        fixture f;
+        rc |= expect_true("zero: fixture", fixture_open(&f) == 0);
+        rc |= expect_true("zero: radio list", dsd_test_install_radio_csv(f.st, cases[i].csv) == 0);
+        const uint16_t both[] = {22, 24};
+        seed_patch(f.st, 500, both, 2);
+        dsd_call_observation obs;
+        DSD_MEMSET(&obs, 0, sizeof(obs));
+        obs.protocol = DSD_SYNC_P25P1_POS;
+        obs.kind = DSD_CALL_KIND_GROUP_VOICE;
+        obs.ota_target_id = 500U;
+        obs.policy_target_id = 22U;
+        obs.source_zero_checked = (uint8_t)cases[i].checked;
+        obs.observed_m = 100.0;
+        (void)dsd_call_state_observe(f.st, &obs, DSD_CALL_BOUNDARY_BEGIN);
+        (void)decoded_media(f.st, 0U, 1, 100.0);
+        (void)decoded_media(f.st, 0U, 1, 100.5);
+        rc |= expect_true(cases[i].tag, voice_counts(f.opts, f.st) == cases[i].counts);
+        fixture_close(&f);
+    }
+    return rc;
+}
+
 /* The voice check is judged on the call the audio follows (the patch's keep-or-resolve media target), with that call's
    own tune verdict: the -Y gate stays for traffic it plays and would follow, as for a plain call. A member that plays
    but may not be followed (here an encryption lockout of its own, with encrypted calls not tuned) does not hold the
@@ -299,6 +340,7 @@ int
 main(void) {
     int rc = 0;
     rc |= test_voice_check();
+    rc |= test_voice_check_checked_zero();
     rc |= test_hold_check();
     rc |= test_voice_tune_verdict();
     rc |= test_evaluation_counts();

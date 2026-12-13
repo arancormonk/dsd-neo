@@ -715,7 +715,7 @@ same_policy_key(const dsd_p25p2_policy_key* a, const dsd_p25p2_policy_key* b) {
            && a->radio_store == b->radio_store && a->second == b->second && a->tg_hold == b->tg_hold
            && a->allow_list == b->allow_list && a->record_unknown_only == b->record_unknown_only
            && a->ota_target == b->ota_target && a->policy_target == b->policy_target && a->source == b->source
-           && a->kind == b->kind;
+           && a->source_zero_checked == b->source_zero_checked && a->kind == b->kind;
 }
 
 // Take the slot's current talkgroup verdict, if its call is active, for the frames of that call's epoch. The epoch and
@@ -732,7 +732,7 @@ take_live_verdict(const dsd_opts* opts, dsd_state* state, int slot) {
 }
 
 // The one policy check the playout makes as it plays, a cheap one: a queued frame's call for which anything its verdict
-// reads moved since it was taken (signaling naming its source, a patch change, a policy row learned from an alias, the
+// reads moved since it was taken (signaling naming its source or checking it as the literal 0, a patch change, a policy row learned from an alias, the
 // hold, the allow list, the unknown-only record switch, or simply the next second of the decode clock) has its verdict
 // taken again.
 static void

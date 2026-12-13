@@ -592,8 +592,8 @@ static const NcMenuItem TRUNK_LISTS_ITEMS[] = {
     },
     {.id = "lists.src",
      .label = "Import source ID list CSV...",
-     .help =
-         "Load names for source radio IDs from an id,name CSV; labels only, a parse failure keeps the current list.",
+     .help = "Load names for source radio IDs, and block, mute, recording and export rules when the CSV has policy "
+             "columns; a file that fails to load keeps the current list.",
      .on_select = act_import_src},
     {.id = "lists.p25_bandplan",
      .label = "Import P25 band plan CSV...",

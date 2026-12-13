@@ -192,6 +192,34 @@ dsd_tg_policy_radio_blocked(const dsd_state* state, uint32_t radio_id) {
     return radio_id != 0U && radio_id == g_blocked_radio;
 }
 
+/* The stand-in radio list's exact `0` row (issue #1036): it blocks a checked 0 while set; every use is counted. */
+static int g_zero_row_blocks = 0;
+static int g_zero_row_uses = 0;
+
+int
+dsd_tg_policy_apply_checked_zero_source(const dsd_state* state, dsd_tg_policy_decision* decision) {
+    (void)state;
+    g_zero_row_uses++;
+    if (!decision || !g_zero_row_blocks) {
+        return 0;
+    }
+    decision->radio_match = 1;
+    decision->radio_blocked = 1;
+    decision->tune_allowed = 0;
+    decision->audio_allowed = 0;
+    decision->record_allowed = 0;
+    decision->stream_allowed = 0;
+    decision->block_reasons |= DSD_TG_POLICY_BLOCK_SOURCE;
+    return 1;
+}
+
+int
+dsd_tg_policy_checked_zero_source_blocked(const dsd_state* state) {
+    (void)state;
+    g_zero_row_uses++;
+    return g_zero_row_blocks;
+}
+
 /* The visit cap refuses to fire while a typed row transaction is outstanding. Only
  * scan_voice_gate.c is under test here, so the transaction is a flag the cases drive. */
 static int g_scan_waiting = 0;
@@ -2200,6 +2228,74 @@ policy_identity(uint8_t known, uint32_t target, uint32_t source, uint8_t is_priv
     return id;
 }
 
+/* Issue #1036: a P25 call whose source was checked as the literal 0 is judged by the radio list's exact `0` row, as a
+ * known radio by its row: under a blocking row its media holds nothing, active or ended, with its target known or not.
+ * A source of 0 that was not checked stays unknown and holds, and so does a dPMR or TETRA DMO report naming source 0
+ * (KNOWN_SOURCE with 0): the exact `0` row is never asked. */
+static void
+test_checked_zero_source_not_held(void) {
+    static const struct {
+        uint64_t target;
+        int checked, blocks, held;
+        const char* tag;
+    } cases[] = {
+        {100U, 1, 1, 0, "a checked 0 under a blocking 0 row is not held"},
+        {0U, 1, 1, 0, "a checked 0 with no target under a blocking 0 row is not held"},
+        {100U, 1, 0, 1, "a checked 0 without a blocking 0 row holds"},
+        {100U, 0, 1, 1, "an unchecked 0 stays unknown and holds"},
+    };
+
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        gate_fixture fix;
+        if (fixture_init(&fix) != 0) {
+            DSD_FPRINTF(stderr, "FAIL: %s: fixture\n", __func__);
+            g_failures++;
+            return;
+        }
+        g_zero_row_blocks = cases[i].blocks;
+        dsd_call_observation obs;
+        DSD_MEMSET(&obs, 0, sizeof(obs));
+        obs.protocol = DSD_SYNC_P25P1_POS;
+        obs.kind = DSD_CALL_KIND_GROUP_VOICE;
+        obs.ota_target_id = cases[i].target;
+        obs.policy_target_id = cases[i].target;
+        obs.source_zero_checked = (uint8_t)cases[i].checked;
+        obs.observed_m = 100.0;
+        (void)dsd_call_state_observe(fix.state, &obs, DSD_CALL_BOUNDARY_BEGIN);
+        (void)decoded_media(fix.state, 0U, 1, 100.0);
+        (void)decoded_media(fix.state, 0U, 1, 100.15);
+        CHECK(cases[i].tag, (probe_voice(&fix).retained_media_m > 0.0) == cases[i].held);
+        (void)dsd_call_state_end_ex(fix.state, 0U, 100.2, DSD_CALL_END_TERMINATOR);
+        CHECK(cases[i].tag, (probe_voice(&fix).retained_media_m > 0.0) == cases[i].held);
+        g_zero_row_blocks = 0;
+        fixture_free(&fix);
+    }
+
+    gate_fixture fix;
+    if (fixture_init(&fix) != 0) {
+        DSD_FPRINTF(stderr, "FAIL: %s: fixture\n", __func__);
+        g_failures++;
+        return;
+    }
+    g_zero_row_blocks = 1;
+    g_zero_row_uses = 0;
+    const uint8_t known = DSD_SCAN_ACTIVITY_KNOWN_DATA | DSD_SCAN_ACTIVITY_KNOWN_ENCRYPTED
+                          | DSD_SCAN_ACTIVITY_KNOWN_PARTY | DSD_SCAN_ACTIVITY_KNOWN_SOURCE;
+    const int numerics[] = {DSD_SYNC_DPMR_FS2_POS, DSD_SYNC_TETRA_SB_POS};
+    for (size_t i = 0; i < sizeof numerics / sizeof numerics[0]; i++) {
+        dsd_trunk_scan_activity_identity anonymous = policy_identity(known, 0U, 0U, 0U, 0U, 0U);
+        CHECK("a dPMR/TETRA DMO source 0 with no target holds",
+              dsd_scan_activity_policy_allows(fix.opts, fix.state, numerics[i], &anonymous) == 1);
+        dsd_trunk_scan_activity_identity targeted =
+            policy_identity(known | DSD_SCAN_ACTIVITY_KNOWN_TARGET, 5U, 0U, 0U, 0U, 0U);
+        CHECK("a dPMR/TETRA DMO source 0 with a target holds",
+              dsd_scan_activity_policy_allows(fix.opts, fix.state, numerics[i], &targeted) == 1);
+    }
+    CHECK("the exact 0 row is never asked for a dPMR/TETRA DMO source 0", g_zero_row_uses == 0);
+    g_zero_row_blocks = 0;
+    fixture_free(&fix);
+}
+
 /* The policy table, family row by family row (dsd_scan_activity_policy_allows()), on the stand-in evaluators: a callsign
    family (YSF, D-STAR, M17) takes no talkgroup policy, so neither the allow list nor a Hold stops it, while the known
    data, party and encryption restrictions do; a numeric family (dPMR, TETRA DMO) goes through the evaluators with a
@@ -2572,6 +2668,7 @@ main(void) {
     test_m17_voice_ignores_talkgroup_policy();
     test_wide_ids_read_as_unknown();
     test_source_only_blocked_radio_not_held();
+    test_checked_zero_source_not_held();
     test_dropped_tolerant_p25_frame_is_no_sync();
     test_operator_hold_and_visit_reset();
     test_hold_over_an_avoided_row_keeps_nothing();

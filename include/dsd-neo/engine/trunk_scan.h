@@ -529,10 +529,12 @@ void dsd_engine_trunk_scan_nxdn_conventional_activity(const dsd_opts* opts, cons
                                                       uint32_t source, int is_private, int encrypted, int data_call);
 /** @copydoc dsd_engine_trunk_scan_dmr_conventional_activity
  * @param protocol The call's DSD_SYNC_P25* protocol (Phase 1 or Phase 2), judged by the receive policy.
- * @param slot     The call's slot: 0 for Phase 1, 0/1 for Phase 2. */
+ * @param slot     The call's slot: 0 for Phase 1, 0/1 for Phase 2.
+ * @param source_zero_checked The call's source 0 was checked as the literal 0 (issue #1036): the decision is
+ *                 restricted by the radio list's exact `0` row (dsd_tg_policy_apply_checked_zero_source()). */
 void dsd_engine_trunk_scan_p25_conventional_activity(const dsd_opts* opts, const dsd_state* state, int protocol,
                                                      int slot, uint32_t target, uint32_t source, int is_private,
-                                                     int encrypted, int data_call);
+                                                     int encrypted, int data_call, int source_zero_checked);
 /**
  * Checked activity of a simplex digital family (issue #890, dsd_trunk_scan_hook_digital_conventional_activity()): YSF,
  * D-STAR, dPMR, M17 or TETRA DMO by @p protocol's family, held only by a parked target of that family's conventional
