@@ -10874,6 +10874,8 @@ if(DSD_HAS_RADIO AND NOT APPLE AND (CMAKE_C_COMPILER_ID MATCHES "GNU|Clang"))
             dsd-neo_io_iq
             "-Wl,--end-group"
             "-Wl,--wrap=dsd_iq_replay_read"
+            "-Wl,--wrap=dsd_thread_audio_enter"
+            "-Wl,--wrap=dsd_thread_audio_leave"
             ${LIBS}
             dsd-neo_test_support
     )

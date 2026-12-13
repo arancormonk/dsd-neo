@@ -74,6 +74,7 @@
 #include <dsd-neo/platform/input_backlog.h>
 #include <dsd-neo/platform/posix_compat.h>
 #include <dsd-neo/platform/sockets.h>
+#include <dsd-neo/platform/threading.h>
 #include <dsd-neo/platform/timing.h>
 #include <dsd-neo/protocol/dmr/dmr.h>
 #include <dsd-neo/protocol/dmr/dmr_t3_channels.h>
@@ -5992,7 +5993,13 @@ dsd_engine_run_with_lifecycle(dsd_opts* opts, dsd_state* state, const dsd_engine
        returns: a host that runs one session after another on this thread starts each from its own mode. */
     dsd_fp_mode_scope host_fp_mode;
     dsd_bootstrap_apply_fp_mode(&host_fp_mode);
+    /* The decoder thread opens and closes the session's audio devices (the output a device switch moves, a Pulse input),
+       so it is prepared for audio for the run (on Windows a COM apartment, which a blocking WASAPI stream needs on the
+       thread that opens it), whichever thread initialized the audio backend: the terminal's device chooser can list
+       the devices first, on its own thread. Left after the session closed its streams. */
+    const int audio_thread = dsd_thread_audio_enter();
     const int rc = engine_run_session(opts, state, hooks);
+    dsd_thread_audio_leave(audio_thread);
     dsd_runtime_fp_mode_scope_leave(&host_fp_mode);
     return rc;
 }
