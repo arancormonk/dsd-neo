@@ -13918,6 +13918,11 @@ dsd_app_command_test_last_failed(void) {
 }
 
 int
+dsd_app_command_test_last_completed(void) {
+    return g_test_last_result == UI_CMD_APPLY_COMPLETED;
+}
+
+int
 dsd_app_command_test_last_invalid_payload(void) {
     return g_test_last_result == UI_CMD_APPLY_INVALID_PAYLOAD;
 }

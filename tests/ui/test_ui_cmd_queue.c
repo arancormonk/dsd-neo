@@ -36104,7 +36104,7 @@ test_radio_row_and_restart_toasts_name_the_input(void) {
     rc |= expect_int("pcm restart queued", post_empty(DSD_APP_CMD_RTL_RESTART), DSD_APP_COMMAND_SUBMIT_QUEUED);
     rc |= expect_int("pcm restart drained", dsd_app_drain_cmds(opts, state), 1);
     rc |= expect_str("pcm restart: skipped", state->ui_msg, "Restart skipped: PCM input selected");
-    rc |= expect_int("pcm restart: completed", dsd_app_command_test_last_failed(), 0);
+    rc |= expect_int("pcm restart: completed", dsd_app_command_test_last_completed(), 1);
     rc |= expect_true("pcm restart: the stream behind it runs on", state->rtl_ctx == behind && opts->rtl_started == 1);
     rc |= expect_true("pcm restart: its capture runs on", opts->iq_capture_requested == 1);
     rc |= expect_true("pcm restart: nothing stopped or started",
