@@ -2025,11 +2025,35 @@ include_path_too_long_skipped(int parse_rc, const char** include_stack, int incl
 
 int
 user_config_resolve_include_path(const char* including_path, const char* inc_path, char* out, size_t out_size) {
-    if (out == nullptr || out_size < USER_CONFIG_INCLUDE_PATH_SIZE) {
+    if (out == nullptr || out_size < USER_CONFIG_INCLUDE_PATH_SIZE || inc_path == nullptr) {
+        errno = EINVAL;
+        return -1;
+    }
+    /* dsd_path_expand_user() says ENAMETOOLONG for an expansion that is empty or fails as well as for one too long
+       (issue #1027): tell them apart first, in the room it expands in, so only a path past the limit is said as one. */
+    char expanded[2048];
+    const int expand_rc = dsd_config_expand_path(inc_path, expanded, sizeof expanded);
+    const size_t expanded_len = strnlen(expanded, sizeof expanded);
+    DSD_SECURE_ZERO(expanded, sizeof expanded);
+    if (expand_rc == 0 && expanded_len == 0U) {
+        errno = ENOENT;
+        return -1;
+    }
+    if (expand_rc != 0 && expanded_len + 1U < sizeof expanded) {
         errno = EINVAL;
         return -1;
     }
     return dsd_path_resolve_relative_to_file(including_path, inc_path, out, USER_CONFIG_INCLUDE_PATH_SIZE);
+}
+
+const char*
+user_config_include_unresolved_reason(int err) {
+    switch (err) {
+        case ENAMETOOLONG: return "it resolves to a path longer than 1023 bytes";
+        case ENOENT: return "it expands to an empty path";
+        case EINVAL: return "it cannot be expanded";
+        default: return strerror(err);
+    }
 }
 
 /* An include whose path does not resolve (user_config_resolve_include_path()): skipped, said with the including file
@@ -2039,7 +2063,7 @@ include_unresolved_skipped(const char** include_stack, int include_stack_size, i
     const int err = errno;
     LOG_WARN("Config: %s line %d: an include path that cannot be resolved (%s) is skipped\n",
              include_stack_size > 0 ? include_stack[include_stack_size - 1] : "(config)", line_num,
-             err == ENAMETOOLONG ? "it resolves to a path longer than 1023 bytes" : strerror(err));
+             user_config_include_unresolved_reason(err));
 }
 
 static int

@@ -1454,7 +1454,7 @@ validate_include_directive(const char* source_path, const char* requested_path, 
         const int err = errno;
         char msg[256];
         DSD_SNPRINTF(msg, sizeof msg, "Cannot resolve include '%.128s': %s; the include is skipped", requested_path,
-                     err == ENAMETOOLONG ? "it resolves to a path longer than 1023 bytes" : strerror(err));
+                     user_config_include_unresolved_reason(err));
         dsdcfg_diags_add(diags, DSDCFG_DIAG_ERROR, directive_line, "", "include", msg);
         return;
     }

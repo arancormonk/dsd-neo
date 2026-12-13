@@ -1437,6 +1437,47 @@ test_invalid_line_diagnostic_names_the_refusing_keys(void) {
     return 0;
 }
 
+/*
+ * Issue #1027 review round 2: an include whose path expands to nothing (an unset variable) was reported as resolving to
+ * a path longer than 1023 bytes, by the loader and by --validate-config (dsd_path_expand_user() gives ENAMETOOLONG for
+ * an empty expansion too). It is skipped as before, said as an empty expansion.
+ */
+int
+test_include_expanding_to_nothing_is_not_overlong(void) {
+    (void)dsd_test_unsetenv("DSDNEO_RT_UNSET_INCLUDE_DIR");
+    char root[DSD_TEST_PATH_MAX];
+    if (rt_write_temp("include = \"$DSDNEO_RT_UNSET_INCLUDE_DIR\"\n[recording]\nper_call_wav = false\n", root,
+                      sizeof root)
+        != 0) {
+        return 1;
+    }
+    dsdneoUserConfig* cfg = rt_new_config();
+    config_user_test_log_clear();
+    const int load_rc = cfg != nullptr ? dsd_user_config_load(root, cfg) : -1;
+    const std::string log = config_user_test_log();
+    free(cfg);
+    dsdcfg_diagnostics_t diags;
+    DSD_MEMSET(&diags, 0, sizeof diags);
+    (void)dsd_user_config_validate(root, &diags);
+    bool said = false;
+    bool overlong = false;
+    for (int d = 0; d < diags.count; d++) {
+        if (strcmp(diags.items[d].key, "include") == 0 && diags.items[d].line_number == 1) {
+            said = said || strstr(diags.items[d].message, "empty path") != nullptr;
+            overlong = overlong || strstr(diags.items[d].message, "longer than") != nullptr;
+        }
+    }
+    dsdcfg_diags_free(&diags);
+    (void)remove(root);
+    if (load_rc != 0 || log.find("empty path") == std::string::npos || log.find("longer than") != std::string::npos
+        || !said || overlong) {
+        DSD_FPRINTF(stderr, "FAIL: an include expanding to nothing: load rc %d, said %s; log:\n%s\n", load_rc,
+                    said && !overlong ? "as empty" : "otherwise", log.c_str());
+        return 1;
+    }
+    return 0;
+}
+
 #if !DSD_PLATFORM_WIN_NATIVE
 /*
  * Issue #1027 follow-up: an include path longer than the loader's 1024-byte buffer was cut to its first 1023 bytes,
@@ -1513,10 +1554,11 @@ test_include_path_longer_than_its_buffer_is_skipped(void) {
     return rc;
 }
 
-/* Long directories under @p base (each made appended to @p made) and a file in the last, so the file's path is
-   @p want bytes; the file sets rdio_system_id = 77. Its path, "" on failure. */
+/* Long directories under @p base (each made appended to @p made), and the path of a file in the last that is @p want
+   bytes long, which is never made: a system whose paths hold at most 1023 bytes (macOS) could not make a longer one,
+   and an include of it is refused before it is opened. "" on failure. */
 std::string
-rt_long_included_file(const std::string& base, size_t want, std::vector<std::string>* made, std::string* dir_out) {
+rt_long_include_path(const std::string& base, size_t want, std::vector<std::string>* made, std::string* dir_out) {
     std::string dir = base;
     while (want - dir.size() - 1U > 255U) {
         dir += "/" + std::string(200U, 'd');
@@ -1526,23 +1568,12 @@ rt_long_included_file(const std::string& base, size_t want, std::vector<std::str
         }
         made->push_back(dir);
     }
-    std::string file = dir + "/" + std::string(want - dir.size() - 1U, 'f');
-    FILE* out = dsd_fopen_private(file.c_str(), "wb");
-    if (out == nullptr) {
-        return "";
-    }
-    static const char k_included[] = "[recording]\nrdio_system_id = 77\n";
-    const bool wrote = fwrite(k_included, 1U, sizeof k_included - 1U, out) == sizeof k_included - 1U;
-    if (fclose(out) != 0 || !wrote) {
-        (void)remove(file.c_str());
-        return "";
-    }
     *dir_out = dir;
-    return file;
+    return dir + "/" + std::string(want - dir.size() - 1U, 'f');
 }
 
-/* @p root loaded and validated: 0 when the include on its line 1 was skipped with a warning naming the include, never
-   opened, and --validate-config reported an error on that line. */
+/* @p root loaded and validated: 0 when the include on its line 1 was skipped with a warning naming the include and its
+   length, never opened, and --validate-config reported that error on that line. */
 int
 rt_expect_include_skipped(const char* label, const char* root) {
     dsdneoUserConfig* cfg = rt_new_config();
@@ -1559,10 +1590,12 @@ rt_expect_include_skipped(const char* label, const char* root) {
     for (int d = 0; d < diags.count; d++) {
         named = named
                 || (diags.items[d].level == DSDCFG_DIAG_ERROR && strcmp(diags.items[d].key, "include") == 0
-                    && diags.items[d].line_number == 1);
+                    && diags.items[d].line_number == 1
+                    && strstr(diags.items[d].message, "longer than 1023 bytes") != nullptr);
     }
     dsdcfg_diags_free(&diags);
-    const bool warned = log.find("line 1") != std::string::npos && log.find("include") != std::string::npos;
+    const bool warned = log.find("line 1") != std::string::npos && log.find("include") != std::string::npos
+                        && log.find("longer than 1023 bytes") != std::string::npos;
     int rc = 0;
     if (load_rc != 0 || cfg->rdio_system_id == 77 || !warned || validate_rc != -1 || !named) {
         DSD_FPRINTF(stderr, "FAIL: %s: load rc %d, the include %s, %s, --validate-config %d (error on its line %d)\n",
@@ -1589,7 +1622,8 @@ test_include_resolving_past_its_buffer_is_skipped(void) {
     }
     std::vector<std::string> made;
     std::string dir;
-    const std::string file = rt_long_included_file(base, 1034U, &made, &dir);
+    /* The include names a file it never opens: none is made (macOS could not make it). */
+    const std::string file = rt_long_include_path(base, 1034U, &made, &dir);
     int rc = file.empty() ? 1 : 0;
     const std::string name = file.empty() ? std::string() : file.substr(dir.size() + 1U);
     char root[DSD_TEST_PATH_MAX];
@@ -1614,9 +1648,6 @@ test_include_resolving_past_its_buffer_is_skipped(void) {
         } else {
             rc = 1;
         }
-    }
-    if (!file.empty()) {
-        (void)remove(file.c_str());
     }
     for (auto it = made.rbegin(); it != made.rend(); ++it) {
         (void)remove(it->c_str());
@@ -1646,6 +1677,7 @@ config_round_trip_tests(void) {
     rc |= test_corrected_airspy_serial_clears_its_refusal();
     rc |= test_loader_refuses_text_longer_than_its_field();
     rc |= test_invalid_line_diagnostic_names_the_refusing_keys();
+    rc |= test_include_expanding_to_nothing_is_not_overlong();
 #if !DSD_PLATFORM_WIN_NATIVE
     rc |= test_include_path_longer_than_its_buffer_is_skipped();
     rc |= test_include_resolving_past_its_buffer_is_skipped();

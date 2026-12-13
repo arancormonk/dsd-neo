@@ -34,6 +34,9 @@ int user_config_parse_include_directive_line(char* line, char* out_include_path,
    including file's directory when relative, into @p out (USER_CONFIG_INCLUDE_PATH_SIZE bytes). 0, or -1 (errno set:
    ENAMETOOLONG for a path longer than that) when it does not resolve: the include is skipped, never opened cut. */
 int user_config_resolve_include_path(const char* including_path, const char* inc_path, char* out, size_t out_size);
+/* Why an include did not resolve, from user_config_resolve_include_path()'s errno: ENAMETOOLONG a path past the limit,
+   ENOENT an empty expansion, EINVAL one that cannot be expanded. */
+const char* user_config_include_unresolved_reason(int err);
 /* The bytes a path key's value expands into (copy_path_expanded()), NUL included: a save checks a path's expansion in
    the same room the loader expands it in (issue #1027). */
 static constexpr size_t USER_CONFIG_PATH_EXPAND_SIZE = 1024U;
