@@ -20793,6 +20793,65 @@ test_pcm_config_refused_over_a_radio_keeps_the_scan_row(void) {
     return rc;
 }
 
+/*
+ * Issue #1037: a loaded file (Config > Load, dsd_app_command_load_config()) whose file input names "-P" (no input) or
+ * "-" (stdin, which only a start reads) is refused before anything changes, on a P25 scan row following a call: the
+ * row, its detected polarity, the followed call and its voice channel stay, the radio input stays, and the session
+ * keeps its own autosave (on, to session.ini), not the loaded file's.
+ */
+static int
+test_loaded_dash_file_path_refused_over_a_scan_row(void) {
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof *opts);
+    dsd_state* state = (dsd_state*)calloc(1, sizeof *state);
+    dsd_app_config_load_payload* load = (dsd_app_config_load_payload*)calloc(1, sizeof *load);
+    static void* fake_ctx[2];
+    if (!opts || !state || !load) {
+        free(opts);
+        free(state);
+        free(load);
+        return expect_true("loaded dash file_path fixture", 0);
+    }
+    static const char* const k_paths[] = {"-P", "-"};
+    int rc = 0;
+    for (size_t i = 0; i < sizeof k_paths / sizeof k_paths[0]; i++) {
+        const char* label = k_paths[i];
+        init_nfm_session(opts, state, (RtlSdrContext*)fake_ctx);
+        rc |= expect_int(label, dsd_scan_mode_enter(opts, state, DSD_SCAN_MODE_P25), 0);
+        rc |= expect_int(label, dsd_scan_mode_options(opts, state, NULL), 0);
+        opts->inverted_p2 = 1;
+        opts->trunk_is_tuned = 1;
+        state->trunk_vc_freq[0] = 851012500;
+        state->config_autosave_enabled = 1;
+        DSD_SNPRINTF(state->config_autosave_path, sizeof state->config_autosave_path, "%s", "session.ini");
+        DSD_MEMSET(load, 0, sizeof *load);
+        dsd_user_config_init(&load->config);
+        load->config.has_input = 1;
+        load->config.input_source = DSDCFG_INPUT_FILE;
+        DSD_SNPRINTF(load->config.file_path, sizeof load->config.file_path, "%s", k_paths[i]);
+        load->autosave.autosave_enabled = 0;
+        DSD_SNPRINTF(load->autosave.path, sizeof load->autosave.path, "%s", "loaded.ini");
+        rc |= expect_true(label, dsd_app_command_load_config(load) > 0);
+        rc |= expect_int(label, dsd_app_drain_cmds(opts, state), 1);
+        rc |= expect_int(label, dsd_app_command_test_last_failed(), 1);
+        rc |= expect_toast(label, state, "Config not applied: [input] file_path does not open as a file here");
+        rc |= expect_str(label, opts->audio_in_dev, "rtl:0:851.375M:0:0:24");
+        rc |= expect_int(label, opts->inverted_p2, 1);
+        rc |= expect_int(label, opts->trunk_is_tuned, 1);
+        rc |= expect_true(label, state->trunk_vc_freq[0] == 851012500);
+        rc |= expect_int(label, dsd_scan_mode_active(state), DSD_SCAN_MODE_P25);
+        rc |= expect_int(label, state->config_autosave_enabled, 1);
+        rc |= expect_str(label, state->config_autosave_path, "session.ini");
+        dsd_scan_mode_leave(opts, state);
+        opts->trunk_is_tuned = 0;
+        state->rtl_ctx = NULL;
+        freeState(state);
+    }
+    free(load);
+    free(state);
+    free(opts);
+    return rc;
+}
+
 /* A -Y channel map of a DMR row and an nfm row (row 1), the nfm row with its own width when @p row_width_hz > 0. */
 static void
 load_dmr_and_nfm_rows(dsd_state* state, int row_width_hz) {
@@ -36785,6 +36844,7 @@ cmd_queue_behaviour_cases(void) {
     rc |= test_nfm_bandwidth_set_under_scan_rows();
     rc |= test_nfm_width_edit_keeps_live_acquisition();
     rc |= test_pcm_config_refused_over_a_radio_keeps_the_scan_row();
+    rc |= test_loaded_dash_file_path_refused_over_a_scan_row();
     rc |= test_nfm_bandwidth_set_under_a_width_row();
     rc |= test_refused_width_under_a_scan_row_keeps_the_configured_width();
     rc |= test_refused_row_width_request_puts_the_edit_back();

@@ -2545,6 +2545,7 @@ test_host_set_output_name_keeps_its_control_byte(void) {
     int rc = expect_true("host output name with a tab: not refused as no output",
                          strstr(banner, "Invalid audio output (-o)") == NULL);
     rc |= expect_true("host output name with a tab: a Pulse output", opts->audio_out_type == 0);
+    rc |= expect_true("host output name with a tab: the sink kept whole", strcmp(opts->pa_output_idx, "name\tb") == 0);
     if (rc != 0) {
         DSD_FPRINTF(stderr, "run rc %d\n%s\n", run_rc, banner);
     }

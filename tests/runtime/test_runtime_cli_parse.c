@@ -16830,6 +16830,38 @@ test_output_scheme_kept_in_lower_case(void) {
     return rc;
 }
 
+/* Issue #1037: an --api-token-file that cannot be read is named as given on the command line, a UTF-8 name included
+   (the value check has refused a leading '-' and control characters there); DSD_NEO_API_TOKEN_FILE's value is named
+   only when it may be printed. Before, the command line's UTF-8 name was left out as unprintable. */
+static int
+test_api_token_file_read_error_names_the_path(void) {
+    api_env_clear();
+    static const char k_utf8_name[] = "./\xc3\xa9t\xc3\xa9"; /* ./été, a file that does not exist */
+    const char* const cli[] = {"--api", "9000", "--api-token-file", k_utf8_name, "--print-config", NULL};
+    static char out[8192];
+    static char err[8192];
+    int exit_rc = 0;
+    int prc = parse_value_case(cli, &exit_rc, out, sizeof out, err, sizeof err, NULL);
+    char want[128];
+    DSD_SNPRINTF(want, sizeof want, "Cannot read an API token from --api-token-file \"%s\"", k_utf8_name);
+    int rc = 0;
+    if (prc != DSD_PARSE_ERROR || strstr(err, want) == NULL) {
+        DSD_FPRINTF(stderr, "FAIL: --api-token-file UTF-8 name: rc=%d\n%s\n", prc, err);
+        rc = 1;
+    }
+    (void)dsd_test_setenv("DSD_NEO_API_TOKEN_FILE", "-HSENTINEL", 1);
+    const char* const env[] = {"--api", "9000", NULL};
+    prc = parse_value_case(env, &exit_rc, out, sizeof out, err, sizeof err, NULL);
+    if (prc != DSD_PARSE_ERROR
+        || strstr(err, "Cannot read an API token from DSD_NEO_API_TOKEN_FILE (expected one line of 1 to") == NULL
+        || strstr(err, "SENTINEL") != NULL || strstr(out, "SENTINEL") != NULL) {
+        DSD_FPRINTF(stderr, "FAIL: DSD_NEO_API_TOKEN_FILE dash value: rc=%d\n%s\n", prc, err);
+        rc = 1;
+    }
+    api_env_clear();
+    return rc;
+}
+
 int
 main(void) {
     int rc = 0;
@@ -17110,6 +17142,7 @@ main(void) {
     rc |= test_X_takes_eleven_hex_digits_only();
     rc |= test_refused_value_echo_is_printable_only();
     rc |= test_output_scheme_kept_in_lower_case();
+    rc |= test_api_token_file_read_error_names_the_path();
     return rc;
 }
 

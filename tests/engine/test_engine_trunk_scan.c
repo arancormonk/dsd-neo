@@ -26211,6 +26211,62 @@ test_hold_start_single_target_refused_stays_unheld(void) {
     return test_rc;
 }
 
+/* Issue #1037: the recheck that runs when the DSP rate changes names a target by its id only when that may be printed,
+   else by its list and row: two lists, each with a dash-leading NFM target on row 2 whose 20 kHz width the 16 kHz
+   rate cannot fit, give "list 1 row 2" and "list 2 row 2", two names. Before, the recheck named both by their id. */
+static int
+test_width_recheck_names_dash_ids_by_list_and_row(void) {
+    static const char* const names[] = {"county", "state"};
+    static const char* const bodies[] = {
+        "-HSENTINELA,nfm-conventional,154430000,,250,250,,--nfm-bandwidth-hz 20000\n"
+        "dmr,dmr-conventional,461000000,,250,250,,\n",
+        "-HSENTINELB,nfm-conventional,155430000,,250,250,,--nfm-bandwidth-hz 20000\n",
+    };
+    dsd_opts* opts = g_case_opts;
+    dsd_state* state = g_case_state;
+    scan_list_files files;
+    if (scan_list_files_write(&files, k_squelch_targets_header, names, bodies, 2) != 0) {
+        scan_list_files_remove(&files);
+        return 1;
+    }
+    reset_scan_opts_state(opts, state);
+    scan_list_files_to_opts(&files, NULL, opts);
+    dsd_test_capture_stderr cap;
+    static char buf[16384];
+    char err[256] = {0};
+    if (dsd_test_capture_stderr_begin(&cap, "trunkscanrecheck") != 0) {
+        scan_list_files_remove(&files);
+        return 1;
+    }
+    /* No rate at the start (its own check waits), then 16 kHz: the recheck names both. */
+    g_scan_dsp_rate_hz = 0;
+    trunk_scan_test_set_now(0.0);
+    const int rc = dsd_engine_trunk_scan_init(opts, state, err, sizeof err);
+    const int rates[] = {0, 16000, 16000};
+    for (size_t i = 0; i < sizeof rates / sizeof rates[0]; i++) {
+        g_scan_dsp_rate_hz = rates[i];
+        trunk_scan_test_set_now(0.26 * (double)(i + 1U));
+        dsd_engine_trunk_scan_tick(opts, state);
+    }
+    dsd_engine_trunk_scan_shutdown(opts, state);
+    (void)dsd_test_capture_stderr_end(&cap);
+    (void)dsd_test_capture_stderr_read(&cap, buf, sizeof buf);
+    g_scan_dsp_rate_hz = 0;
+    trunk_scan_test_clear_now();
+    scan_list_files_remove(&files);
+    const int one =
+        count_text(buf, "Trunk scan target 'list 1 row 2': NFM bandwidth 20 kHz does not fit the 16 kHz DSP "
+                        "rate");
+    const int two =
+        count_text(buf, "Trunk scan target 'list 2 row 2': NFM bandwidth 20 kHz does not fit the 16 kHz DSP "
+                        "rate");
+    if (rc != 0 || one < 1 || two < 1 || strstr(buf, "SENTINEL") != NULL || strstr(err, "SENTINEL") != NULL) {
+        DSD_FPRINTF(stderr, "dash id width recheck (rc=%d %s): list 1 %d, list 2 %d\n%s\n", rc, err, one, two, buf);
+        return 1;
+    }
+    return 0;
+}
+
 /* Issue #1037: a target id is shown in the log only when it may be printed. One starting with '-' (the very text a
    --trunk-scan-hold took, an attached key say) is named by its list and row; a printable one keeps its id. An id no
    target has is refused without repeating it. Before, the held start logged the id ('-HSENTINEL'), and the refusal
@@ -32313,6 +32369,7 @@ main(void) {
     rc |= test_scan_quiet_tetra_dmo_reason();
     rc |= run_with_default_tune_hook(test_symbol_timing_explicit_follows_the_scope);
     rc |= run_with_default_tune_hook(test_nfm_target_width_rechecked_when_the_dsp_rate_changes);
+    rc |= run_with_default_tune_hook(test_width_recheck_names_dash_ids_by_list_and_row);
     rc |= run_with_default_tune_hook(test_nfm_target_refused_width_skipped_quietly);
     rc |= run_with_default_tune_hook(test_entry_match_reads_the_targets_effective_width);
     rc |= run_with_default_tune_hook(test_entry_reasons_follow_the_rate_and_a_width_edit);
