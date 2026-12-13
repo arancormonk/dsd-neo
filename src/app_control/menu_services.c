@@ -2010,9 +2010,11 @@ svc_check_airspy_input_analog_width(const dsd_opts* opts, const dsd_state* state
         opts, state, dsd_app_analog_rtl_bw_rate_hz("airspy", AUDIO_IN_RTL, opts->rtl_dsp_bw_khz), why, why_size);
 }
 
-/* The input a start opens, as the stream classifies its device string (detect_radio_source()). */
-static const char*
+const char*
 svc_radio_input_label(const dsd_opts* opts) {
+    if (!opts) {
+        return "RTL-SDR";
+    }
     const char* dev = opts->audio_in_dev;
     if (dsd_opts_audio_in_dev_is_airspy_spec(dev)) {
         return "Airspy";
@@ -2025,6 +2027,10 @@ svc_radio_input_label(const dsd_opts* opts) {
     }
     if (dsd_opts_audio_in_dev_is_iqreplay_spec(dev)) {
         return "I/Q replay";
+    }
+    if (dsd_opts_audio_in_dev_is_if_audio_spec(dev)) {
+        /* Its words' name is "IF audio input", which "the %s input" would double (issue #1027 B2). */
+        return "IF audio";
     }
     if (dsd_opts_audio_in_dev_is_fixed_stream_spec(dev)) {
         return dsd_fixed_stream_words_of(dsd_opts_audio_in_dev_fixed_stream_kind(dev))->name;

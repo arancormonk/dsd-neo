@@ -1112,12 +1112,18 @@ int svc_check_airspy_input_analog_width(const dsd_opts* opts, const dsd_state* s
  * reason is the one a check before the change gives: DSD_NEO_CHANNEL_LPF=0 turning off the filter the width needs, or
  * the width, the DSP rate the device delivered, the widest width that rate filters and the DSP bandwidths that would
  * fit; a width the rate fits, refused for another reason, points at the log.
- * Otherwise it names the input that did not start (Airspy, SoapySDR, rtl_tcp, I/Q replay or RTL-SDR, as the stream
- * classifies the device string) and points at the log. The start already logged its own text, so this logs nothing.
+ * Otherwise it names the input that did not start (svc_radio_input_label()) and points at the log. The start already
+ * logged its own text, so this logs nothing.
  *
  * @return 1 when the start refused its analog width, 0 when it failed for another reason.
  */
 int svc_describe_start_failure(const dsd_opts* opts, char* why, size_t why_size);
+/**
+ * @brief The kind of radio input @p opts describes, as the stream classifies its device string, for a toast's "the %s
+ * input" (issue #1027): "Airspy", "SoapySDR", "rtl_tcp", "I/Q replay", "I/Q stream", "IF audio", else "RTL-SDR"
+ * (NULL options included). A static string.
+ */
+const char* svc_radio_input_label(const dsd_opts* opts);
 /**
  * @brief Whether the stream that just started, on the input @p opts describes, takes the analog monitor of @p kind at
  * @p width_hz (0 = the kind's default) at the rate it delivers (issue #578).

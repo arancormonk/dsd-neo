@@ -17012,13 +17012,31 @@ test_if_audio_switch_to_pulse(void) {
                           state->rtl_ctx == NULL && g_config_rtl_creates == 1 && opts->audio_in_type == AUDIO_IN_RTL
                               && strcmp(opts->audio_in_dev, k_if_audio) == 0);
         rc |= expect_int("if to radio row fails: one boundary", state->input_boundary, DSD_INPUT_BOUNDARY_REPLACED);
-        rc |= expect_true("if to radio row fails: the way back first",
-                          strncmp(state->ui_msg, "Failed: the IF audio input stopped, choose it again to reopen it;",
-                                  strlen("Failed: the IF audio input stopped, choose it again to reopen it;"))
-                              == 0);
+        /* The whole toast, the way back first, then the destination that did not start once (issue #1027). */
+        rc |=
+            expect_str("if to radio row fails: the way back first", state->ui_msg,
+                       airspy ? "Failed: the IF audio input stopped, choose it again to reopen it; the Airspy input "
+                                "did not start (see log)"
+                              : "Failed: the IF audio input stopped, choose it again to reopen it; the IF audio input "
+                                "did not start (see log)");
         rc |= expect_int("if to radio row fails: failed", dsd_app_command_test_last_failed(), 1);
         freeState(state);
     }
+    /* A destination that refused its analog width with a reason too long to follow the way back: the toast names the
+       destination, the log the reason. */
+    init_stream_replan_context(opts, state, fake_ctx, k_if_audio, 48, 48000);
+    opts->analog_only = 1;
+    opts->analog_nfm_bandwidth_hz = 25000;
+    g_config_rtl_fail_starts = 1;
+    g_config_rtl_refuse_rate_hz = 24000;
+    rc |= expect_int("if to airspy refused queued", post_empty(DSD_APP_CMD_AIRSPY_ENABLE_INPUT),
+                     DSD_APP_COMMAND_SUBMIT_QUEUED);
+    rc |= expect_int("if to airspy refused drained", dsd_app_drain_cmds(opts, state), 1);
+    rc |= expect_str("if to airspy refused: the toast fits", state->ui_msg,
+                     "Failed: the IF audio input stopped, choose it again to reopen it; the Airspy input did not start "
+                     "(see log)");
+    g_config_rtl_refuse_rate_hz = 0;
+    freeState(state);
 
     /* To a file that does not open: the IF input is stopped for it too, and not started again. */
     init_stream_replan_context(opts, state, fake_ctx, k_if_audio, 48, 48000);
@@ -23526,7 +23544,7 @@ test_scan_leave_record_goes_with_its_stream(void) {
         state.ui_msg[0] = '\0';
         rc |= expect_int(label, dsd_app_drain_cmds(&opts, &state), 1);
         rc |= expect_int(label, state.rtl_ctx == (RtlSdrContext*)g_config_rtl_ctx, 1);
-        rc |= expect_toast(label, &state, "Applied: RTL stream restarted");
+        rc |= expect_toast(label, &state, "Applied: RTL-SDR input restarted");
         /* The new stream opened on the AM default: the open settled what the old one left queued, and its monitor runs
            the 6 kHz the default's channel filter sets. */
         stream_reopens(0);
@@ -23539,7 +23557,7 @@ test_scan_leave_record_goes_with_its_stream(void) {
         rc |= expect_int(label, opts.analog_am_bandwidth_hz, 0);
         rc |= expect_int(label, opts.analog_only == 1 && opts.analog_demod == DSD_ANALOG_DEMOD_AM, 1);
         rc |= expect_last_monitor_request(label, 1, DSD_ANALOG_DEMOD_AM, 0);
-        rc |= expect_str(label, state.ui_msg, "Applied: RTL stream restarted");
+        rc |= expect_str(label, state.ui_msg, "Applied: RTL-SDR input restarted");
         finish_scan_row_on_analog(&opts, &state);
     }
     return rc;
@@ -23668,7 +23686,7 @@ drain_pending_taker(dsd_opts* opts, dsd_state* state, int taker, const char* lab
     }
     rc |= expect_int(label, dsd_app_drain_cmds(opts, state), 1);
     if (taker == PENDING_TAKEN_BY_REOPEN) {
-        rc |= expect_str(label, state->ui_msg, "Applied: RTL stream restarted");
+        rc |= expect_str(label, state->ui_msg, "Applied: RTL-SDR input restarted");
         rc |= expect_int(label, g_config_rtl_creates == 1 && state->rtl_ctx == (RtlSdrContext*)g_config_rtl_ctx, 1);
     }
     return rc;
@@ -23863,7 +23881,7 @@ test_pending_resume_lands_at_a_restart(int typed, int recovery) {
         state.ui_msg[0] = '\0';
         rc |= expect_int(label, post_empty(DSD_APP_CMD_RTL_RESTART), DSD_APP_COMMAND_SUBMIT_QUEUED);
         rc |= expect_int(label, dsd_app_drain_cmds(&opts, &state), 1);
-        rc |= expect_str(label, state.ui_msg, "Failed: RTL stream restart");
+        rc |= expect_str(label, state.ui_msg, "Failed: RTL-SDR input restart");
         g_config_rtl_open_ok = 1;
         p25_sm_tick_guard_enter();
         rc |= expect_int(label, svc_rtl_restart_recovery_locked(&opts, &state, 1, 0, NULL, NULL), 0);
@@ -24017,7 +24035,7 @@ test_restart_while_a_list_is_paused_opens_on_the_configured_profile(void) {
                      DSD_APP_COMMAND_SUBMIT_QUEUED);
     state.ui_msg[0] = '\0';
     rc |= expect_int("paused restart: drained", dsd_app_drain_cmds(&opts, &state), 1);
-    rc |= expect_str("paused restart: toast", state.ui_msg, "Applied: RTL stream restarted");
+    rc |= expect_str("paused restart: toast", state.ui_msg, "Applied: RTL-SDR input restarted");
     rc |= expect_int("paused restart: opened on the configured monitor",
                      g_config_rtl_create_analog_only == 1 && g_config_rtl_create_kind == DSD_ANALOG_DEMOD_FM
                          && g_config_rtl_create_width_hz == 16000 && g_config_rtl_create_freq == 852000000L,
@@ -24183,14 +24201,14 @@ test_trunk_scan_pause_returns_to_the_monitor(void) {
     rc |= expect_int("restart queued", dsd_app_command_action(DSD_APP_CMD_RTL_RESTART), DSD_APP_COMMAND_SUBMIT_QUEUED);
     state.ui_msg[0] = '\0';
     rc |= expect_int("restart drained", dsd_app_drain_cmds(&opts, &state), 1);
-    rc |= expect_str("restart toast", state.ui_msg, "Applied: RTL stream restarted");
+    rc |= expect_str("restart toast", state.ui_msg, "Applied: RTL-SDR input restarted");
     rc |= expect_int("restart opened on the configured monitor",
                      g_config_rtl_create_analog_only == 1 && g_config_rtl_create_kind == DSD_ANALOG_DEMOD_FM
                          && g_config_rtl_create_width_hz == 16000,
                      1);
     stream_reopens(0);
     (void)dsd_app_drain_cmds(&opts, &state);
-    rc |= expect_str("restart: nothing reconciled", state.ui_msg, "Applied: RTL stream restarted");
+    rc |= expect_str("restart: nothing reconciled", state.ui_msg, "Applied: RTL-SDR input restarted");
     rc |= expect_int("restart: the configured width stays", opts.analog_nfm_bandwidth_hz, 16000);
     rc |= expect_int("restart: the pause survives", state.trunk_scan_paused == 1 && opts.trunk_scan_enabled == 1, 1);
 
@@ -35068,7 +35086,7 @@ test_restart_stops_the_iq_capture(void) {
         int32_t value;
         const char* toast;
     } k_failed[] = {
-        {DSD_APP_CMD_RTL_RESTART, 0, "Failed: RTL stream restart; I/Q capture stopped"},
+        {DSD_APP_CMD_RTL_RESTART, 0, "Failed: RTL-SDR input restart; I/Q capture stopped"},
         {DSD_APP_CMD_RTL_SET_GAIN, 20, "Failed: RTL gain -> 20; I/Q capture stopped"},
     };
 
@@ -35269,6 +35287,93 @@ test_recovery_without_a_report_notes_the_capture(void) {
     dsd_app_note_capture_stopped_at_restart();
     rc |= expect_int("note already shown", dsd_app_drain_cmds(&opts, &state), 0);
     rc |= expect_str("note already shown", state.ui_msg, "Applied: RTL gain -> 20; I/Q capture stopped");
+    end_running_radio(&state);
+    return rc;
+}
+
+/*
+ * Issue #1027 (item 7, B13, B15): the RTL-SDR row's and the stream restart's toasts name the input by its kind (the
+ * label a start failure uses, svc_radio_input_label()), for every destination the row opens: an RTL-SDR, an rtl_tcp
+ * server, a SoapySDR device, an I/Q stream, an I/Q replay and an IF audio input, never "RTL" for all of them. A restart
+ * asked while a PCM input is selected does nothing at all: the radio stream running behind it and its I/Q capture run
+ * on, nothing is stopped or started, and the toast says it was skipped.
+ */
+static int
+test_radio_row_and_restart_toasts_name_the_input(void) {
+    static dsd_opts opts;
+    static dsd_state state;
+    int rc = 0;
+
+    static const struct {
+        const char* dev;
+        const char* label;
+    } k_inputs[] = {
+        {"rtl:0:851375000:22:0:48:0:2", "RTL-SDR"}, {"rtltcp:127.0.0.1:1234", "rtl_tcp"},
+        {"soapy:driver=rtlsdr", "SoapySDR"},        {"iqtcp:127.0.0.1:1234:240000:cs16", "I/Q stream"},
+        {"iqreplay:capture.json", "I/Q replay"},    {"ifaudio:851375000:Receiver", "IF audio"},
+    };
+
+    for (size_t i = 0; i < sizeof k_inputs / sizeof k_inputs[0]; ++i) {
+        const char* dev = k_inputs[i].dev;
+        char want[128];
+        /* The RTL-SDR row from Pulse, back to the input a switch to Pulse left. */
+        init_running_radio(&opts, &state, dev);
+        state.rtl_ctx = NULL;
+        opts.audio_in_type = AUDIO_IN_PULSE;
+        DSD_SNPRINTF(opts.audio_in_dev, sizeof opts.audio_in_dev, "%s", "pulse");
+        DSD_SNPRINTF(opts.radio_in_dev, sizeof opts.radio_in_dev, "%s", dev);
+        rc |= expect_int(dev, post_empty(DSD_APP_CMD_RTL_ENABLE_INPUT), DSD_APP_COMMAND_SUBMIT_QUEUED);
+        rc |= expect_int(dev, dsd_app_drain_cmds(&opts, &state), 1);
+        rc |= expect_str(dev, opts.audio_in_dev, dev);
+        DSD_SNPRINTF(want, sizeof want, "Applied: %s input enabled", k_inputs[i].label);
+        rc |= expect_str(dev, state.ui_msg, want);
+        end_running_radio(&state);
+
+        /* The restart of the running input, and one whose start fails. */
+        init_running_radio(&opts, &state, dev);
+        rc |= expect_int(dev, post_empty(DSD_APP_CMD_RTL_RESTART), DSD_APP_COMMAND_SUBMIT_QUEUED);
+        rc |= expect_int(dev, dsd_app_drain_cmds(&opts, &state), 1);
+        DSD_SNPRINTF(want, sizeof want, "Applied: %s input restarted", k_inputs[i].label);
+        rc |= expect_str(dev, state.ui_msg, want);
+        g_config_rtl_fail_starts = 1;
+        rc |= expect_int(dev, post_empty(DSD_APP_CMD_RTL_RESTART), DSD_APP_COMMAND_SUBMIT_QUEUED);
+        rc |= expect_int(dev, dsd_app_drain_cmds(&opts, &state), 1);
+        DSD_SNPRINTF(want, sizeof want, "Failed: %s input restart", k_inputs[i].label);
+        rc |= expect_str(dev, state.ui_msg, want);
+        end_running_radio(&state);
+    }
+
+    /* The Airspy row keeps its own name. */
+    init_running_radio(&opts, &state, "rtl:0:851375000:22:0:48:0:2");
+    state.rtl_ctx = NULL;
+    opts.audio_in_type = AUDIO_IN_PULSE;
+    DSD_SNPRINTF(opts.audio_in_dev, sizeof opts.audio_in_dev, "%s", "pulse");
+    dsd_airspy_config_defaults(&opts.airspy);
+    rc |= expect_int("airspy row", post_empty(DSD_APP_CMD_AIRSPY_ENABLE_INPUT), DSD_APP_COMMAND_SUBMIT_QUEUED);
+    rc |= expect_int("airspy row", dsd_app_drain_cmds(&opts, &state), 1);
+    rc |= expect_str("airspy row", state.ui_msg, "Applied: Airspy input enabled");
+    end_running_radio(&state);
+
+    /* A restart over a PCM input, with an RTL-SDR stream recording behind it: nothing stops or starts. */
+    init_running_radio(&opts, &state, "rtl:0:851375000:22:0:48:0:2");
+    RtlSdrContext* const behind = state.rtl_ctx;
+    opts.audio_in_type = AUDIO_IN_PULSE;
+    DSD_SNPRINTF(opts.audio_in_dev, sizeof opts.audio_in_dev, "%s", "pulse");
+    DSD_SNPRINTF(opts.radio_in_dev, sizeof opts.radio_in_dev, "%s", "rtl:0:851375000:22:0:48:0:2");
+    opts.iq_capture_requested = 1;
+    DSD_SNPRINTF(opts.iq_capture_path, sizeof opts.iq_capture_path, "%s", "cap.iq");
+    opts.rtl_started = 1;
+    const uint32_t stops = g_fake_session_generation;
+    const int starts = g_config_rtl_starts;
+    rc |= expect_int("pcm restart queued", post_empty(DSD_APP_CMD_RTL_RESTART), DSD_APP_COMMAND_SUBMIT_QUEUED);
+    rc |= expect_int("pcm restart drained", dsd_app_drain_cmds(&opts, &state), 1);
+    rc |= expect_str("pcm restart: skipped", state.ui_msg, "Restart skipped: PCM input selected");
+    rc |= expect_int("pcm restart: completed", dsd_app_command_test_last_failed(), 0);
+    rc |= expect_true("pcm restart: the stream behind it runs on", state.rtl_ctx == behind && opts.rtl_started == 1);
+    rc |= expect_true("pcm restart: its capture runs on", opts.iq_capture_requested == 1);
+    rc |= expect_true("pcm restart: nothing stopped or started",
+                      g_fake_session_generation == stops && g_config_rtl_starts == starts && g_config_rtl_creates == 0);
+    rc |= expect_true("pcm restart: still on Pulse", opts.audio_in_type == AUDIO_IN_PULSE);
     end_running_radio(&state);
     return rc;
 }
@@ -37384,6 +37489,7 @@ cmd_queue_behaviour_cases(void) {
     rc |= test_restart_stops_the_iq_capture();
     rc |= test_rtl_device_commands();
     rc |= test_recovery_without_a_report_notes_the_capture();
+    rc |= test_radio_row_and_restart_toasts_name_the_input();
     rc |= test_same_source_restart_takes_a_stream_gap();
 #endif
     rc |= test_stale_notice_post_stays_in_its_session();

@@ -2280,6 +2280,19 @@ ui_radio_row_input_switched(dsd_opts* opts, dsd_state* state, int from_radio) {
    back would undo while the trunking state follows the retune. A scan in force refuses the switch, as the PCM rows
    refuse it (ui_input_switch_refused(), issue #634): a running -Y scan, or a trunk scan's coordinator, paused or not.
    A paused -Y scan does not: a switch that runs stops it (ui_input_switch_ends_paused_scan()). */
+/* A radio row whose destination (@p label, svc_radio_input_label()) did not start after it stopped the IF audio input
+   (issue #947), for 5 s: the way back first, then why (@p why, which names the destination). A reason too long for
+   the toast after the way back (a width refusal's fix) gives way to the input's name; the log holds the rest. */
+static void
+ui_set_if_audio_lost_toast(dsd_state* state, const char* label, const char* why) {
+    static const char k_way_back[] = "Failed: the IF audio input stopped, choose it again to reopen it; ";
+    if (sizeof k_way_back - 1U + strlen(why) < sizeof state->ui_msg) {
+        ui_set_toast(state, 5, "%s%s", k_way_back, why);
+    } else {
+        ui_set_toast(state, 5, "%sthe %s input did not start (see log)", k_way_back, label);
+    }
+}
+
 /* What a radio row's start did (ui_radio_row_start_locked()), for its toast. */
 typedef struct {
     int rc;
@@ -2289,6 +2302,9 @@ typedef struct {
     int output_failed;
     int pulse_lost;
     int if_audio_lost;
+    /* The input the row tried, as its toast names it (svc_radio_input_label()), taken before a failed start puts the
+       input that ran back. */
+    const char* label;
     char why[128];
 } ui_radio_row_outcome;
 
@@ -2307,6 +2323,7 @@ ui_radio_row_start_locked(dsd_opts* opts, dsd_state* state, int cmd_id, ui_radio
     const int if_audio_ran = dsd_opts_input_is_if_audio(opts) && state->rtl_ctx != NULL;
     const int pcm_timing_rate_hz = ui_pcm_timing_rate_hz(opts);
     ui_radio_row_set_device(opts, cmd_id);
+    out->label = svc_radio_input_label(opts);
     const int pulse_released = ui_release_pulse_for_if_audio(opts, &before);
     out->rc = svc_rtl_enable_input_locked(opts, state);
     out->failed = out->rc != 0 && !ui_rc_is_not_supported(out->rc);
@@ -2357,16 +2374,16 @@ ui_cmd_handle_rtl_enable_input(dsd_opts* opts, dsd_state* state, const struct ds
     int result = ui_cmd_apply_status_from_service_rc(out.rc);
     if (out.rc == 0) {
         if (!out.output_failed) {
-            ui_set_toast(state, 3, "Applied: %s input enabled",
-                         c->id == DSD_APP_CMD_AIRSPY_ENABLE_INPUT ? "Airspy" : "RTL");
+            /* The input that opened, by its kind (issue #1027): an IF audio input, an I/Q stream or replay, a SoapySDR
+               device or an rtl_tcp server, not "RTL" for all of them. */
+            ui_set_toast(state, 3, "Applied: %s input enabled", out.label);
         } else {
             result = UI_CMD_APPLY_FAILED;
         }
     } else if (out.pulse_lost) {
         ui_set_toast(state, 5, "Failed: the IF audio input did not start, and the Pulse input did not open again");
     } else if (out.if_audio_lost) {
-        ui_set_toast(state, 5, "Failed: the IF audio input stopped, choose it again to reopen it; %s did not start: %s",
-                     c->id == DSD_APP_CMD_AIRSPY_ENABLE_INPUT ? "Airspy" : "the radio", out.why);
+        ui_set_if_audio_lost_toast(state, out.label, out.why);
     } else if (!out.failed) {
         ui_set_toast(state, 3, "Unsupported: active radio backend cannot enable RTL input");
     } else {
@@ -2375,20 +2392,30 @@ ui_cmd_handle_rtl_enable_input(dsd_opts* opts, dsd_state* state, const struct ds
     return result;
 }
 
+/* Restart the radio input's stream, the toast naming the input by its kind (issue #1027). A restart asked while a PCM
+   input is selected restarts nothing, so it is a no-op before anything is torn down: a radio stream running behind the
+   PCM input, and its I/Q capture, run on (B15). */
 static int
 ui_cmd_handle_rtl_restart(dsd_opts* opts, dsd_state* state, const struct dsd_app_command* c) {
     (void)c;
     int result = UI_CMD_APPLY_COMPLETED;
+    if (state && opts && opts->audio_in_type != AUDIO_IN_RTL) {
+        ui_set_toast(state, 3, "Restart skipped: PCM input selected");
+        return result;
+    }
     if (state) {
         const int capture_before = opts && opts->iq_capture_requested;
+        const char* label = svc_radio_input_label(opts);
         int rc = svc_rtl_restart(opts, state);
         result = ui_cmd_apply_status_from_service_rc(rc);
         if (rc == 0) {
-            ui_set_toast(state, 3, "Applied: RTL stream restarted");
+            ui_set_toast(state, 3, "Applied: %s input restarted", label);
         } else if (ui_rc_is_not_supported(rc)) {
             ui_set_toast(state, 3, "Unsupported: active radio backend cannot restart stream");
         } else {
-            ui_set_failed_restart_toast(state, opts, capture_before, "RTL stream restart");
+            char what[64];
+            DSD_SNPRINTF(what, sizeof what, "%s input restart", label);
+            ui_set_failed_restart_toast(state, opts, capture_before, what);
         }
     }
     return result;

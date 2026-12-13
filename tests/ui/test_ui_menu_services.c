@@ -2267,6 +2267,14 @@ test_describe_start_failure(void) {
     DSD_SNPRINTF(opts.audio_in_dev, sizeof(opts.audio_in_dev), "%s", "iqreplay:capture.json");
     rc |= expect_int("replay refusal", svc_describe_start_failure(&opts, why, sizeof why), 1);
     rc |= expect_str("replay refusal points at the log", why, "the I/Q replay input refused NFM 12.5 kHz (see log)");
+    /* Issue #1027 (B2): the fixed streams by their kind, never "input input". */
+    DSD_SNPRINTF(opts.audio_in_dev, sizeof(opts.audio_in_dev), "%s", "ifaudio:851375000:Receiver");
+    rc |= expect_int("if audio refusal", svc_describe_start_failure(&opts, why, sizeof why), 1);
+    rc |= expect_str("if audio refusal names the input once", why, "the IF audio input refused NFM 12.5 kHz (see log)");
+    DSD_SNPRINTF(opts.audio_in_dev, sizeof(opts.audio_in_dev), "%s", "iqtcp:127.0.0.1:1234:240000:cs16");
+    rc |= expect_int("i/q stream refusal", svc_describe_start_failure(&opts, why, sizeof why), 1);
+    rc |= expect_str("i/q stream refusal", why, "the I/Q stream input refused NFM 12.5 kHz (see log)");
+    DSD_SNPRINTF(opts.audio_in_dev, sizeof(opts.audio_in_dev), "%s", "iqreplay:capture.json");
     /* The unset AM default is refused as the 6 kHz it runs. */
     g_start_refused_kind = DSD_ANALOG_DEMOD_AM;
     g_start_refused_width_hz = 0;
@@ -2289,6 +2297,8 @@ test_describe_start_failure(void) {
         {"soapy:driver=rtlsdr", "the SoapySDR input did not start (see log)"},
         {"rtltcp:127.0.0.1:1234", "the rtl_tcp input did not start (see log)"},
         {"iqreplay:capture.json", "the I/Q replay input did not start (see log)"},
+        {"ifaudio:851375000:Receiver", "the IF audio input did not start (see log)"},
+        {"iqudp:127.0.0.1:1234:240000:cs16", "the I/Q stream input did not start (see log)"},
         {"rtl:0:851.375M", "the RTL-SDR input did not start (see log)"},
         {"pulse", "the RTL-SDR input did not start (see log)"},
     };
