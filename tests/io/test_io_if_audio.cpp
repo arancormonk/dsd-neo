@@ -148,6 +148,7 @@ struct fake_audio {
     std::vector<std::vector<int16_t>> inject_reads;
     /* The backend start and the reader thread's audio state (rtl_if_audio_ops::init, thread_enter, thread_leave). */
     bool init_fails = false;
+    bool init_exits = false; /* the process exit lands while the backend starts */
     int inits = 0;
     std::thread::id init_thread;
     int enters = 0;
@@ -318,6 +319,9 @@ fake_init(void) {
     std::lock_guard<std::mutex> guard(f->lock);
     f->inits++;
     f->init_thread = std::this_thread::get_id();
+    if (f->init_exits) {
+        dsd_exitflag_store(1);
+    }
     return f->init_fails ? -1 : 0;
 }
 
@@ -1653,6 +1657,30 @@ test_open_takes_back_an_open_failure(void) {
             expect(now.kind == held.kind && now.native_code == held.native_code && now.generation == held.generation,
                    "a cancelled create reports nothing and clears nothing");
         }
+    }
+    /* A backend that does not start, with the exit pending before the create or landing while the backend starts: a
+       cancelled create, which reports no device failure over the earlier open's. */
+    for (int exit_in_init = 0; exit_in_init < 2; ++exit_in_init) {
+        rig r;
+        dsd_input_failure_clear();
+        dsd_input_failure_report_open(DSD_INPUT_FAILURE_REFUSED, -111);
+        const dsd_input_failure_record held = latch();
+        r.fake.init_fails = true;
+        r.fake.init_exits = exit_in_init != 0;
+        if (exit_in_init == 0) {
+            dsd_exitflag_store(1);
+        }
+        expect(!r.create("Receiver", DSD_REAL_IF_SETTINGS_LANE_MIX), "a cancelled create whose backend fails fails");
+        dsd_exitflag_store(0);
+        const dsd_input_failure_record now = latch();
+        if (now.kind != held.kind || now.generation != held.generation) {
+            DSD_FPRINTF(stderr, "FAIL: exit %s, backend start fails: the latch reads kind %d (want the held %d)\n",
+                        exit_in_init != 0 ? "during the backend start" : "before the create", (int)now.kind,
+                        (int)held.kind);
+        }
+        expect(now.kind == held.kind && now.native_code == held.native_code && now.generation == held.generation,
+               "a cancelled create whose backend fails reports nothing over the earlier failure");
+        expect(r.fake.open_attempts == 0, "nothing is opened");
     }
     dsd_input_failure_clear();
 }

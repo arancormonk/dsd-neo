@@ -6743,7 +6743,11 @@ static dsd_socket_t
 tcp_connect_host(const char* host, int port, struct rtl_device* dev) {
     dsd_socket_t sockfd = dsd_socket_create(AF_INET, SOCK_STREAM, 0);
     if (sockfd == DSD_INVALID_SOCKET) {
-        dsd_input_failure_report_open(DSD_INPUT_FAILURE_NETWORK, dsd_socket_get_error());
+        /* The socket's own error, read before any other call; a stop or exit before it is not the host's failure. */
+        const int code = dsd_socket_get_error();
+        if (!rtl_tcp_cancelled(dev)) {
+            dsd_input_failure_report_open(DSD_INPUT_FAILURE_NETWORK, code);
+        }
         DSD_FPRINTF(stderr, "rtl_tcp: ERROR opening socket\n");
         return DSD_INVALID_SOCKET;
     }
@@ -6760,8 +6764,9 @@ tcp_connect_host(const char* host, int port, struct rtl_device* dev) {
     struct sockaddr_in serveraddr;
     if (dsd_socket_resolve(host, port, &serveraddr) != 0) {
         /* A stop or exit that came during the lookup is not the server's failure. */
+        const int code = dsd_socket_get_error();
         if (!rtl_tcp_cancelled(dev)) {
-            dsd_input_failure_report_open(DSD_INPUT_FAILURE_RESOLVE, dsd_socket_get_error());
+            dsd_input_failure_report_open(DSD_INPUT_FAILURE_RESOLVE, code);
         }
         DSD_FPRINTF(stderr, "rtl_tcp: ERROR, no such host as %s\n", host);
         dsd_socket_close(sockfd);

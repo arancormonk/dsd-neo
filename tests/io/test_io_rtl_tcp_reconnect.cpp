@@ -63,6 +63,7 @@
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <signal.h>
+#include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/types.h>
 #include <sys/wait.h>
@@ -3334,6 +3335,61 @@ test_commands_raise_no_sigpipe(void) {
     assert(WIFEXITED(status) && WEXITSTATUS(status) == 0);
 }
 
+/* socket_failure_after_cancel (issue #1027): a first connect whose socket cannot be created (every descriptor in use)
+ * after a stop or exit latched is a cancelled open: it reports nothing over an earlier failure. Not cancelled, the
+ * same failure is an open's NETWORK failure with the socket's own error code. */
+void
+test_socket_failure_after_cancel(void) {
+    const auto ring_owner = std::make_unique<input_ring_state>();
+    input_ring_state& ring = *ring_owner;
+    assert(input_ring_init(&ring, 4096U) == 0);
+    const int port = refused_port();
+    struct rlimit before{};
+    assert(getrlimit(RLIMIT_NOFILE, &before) == 0);
+    struct rlimit lowered = before;
+    if (lowered.rlim_cur == RLIM_INFINITY || lowered.rlim_cur > 256U) {
+        lowered.rlim_cur = 256U;
+    }
+    assert(setrlimit(RLIMIT_NOFILE, &lowered) == 0);
+    std::vector<int> held;
+    for (;;) {
+        const int fd = dup(STDERR_FILENO);
+        if (fd < 0) {
+            break;
+        }
+        held.push_back(fd);
+    }
+    for (int exiting = 1; exiting >= 0; --exiting) {
+        dsd_input_failure_clear();
+        dsd_input_failure_report_open(DSD_INPUT_FAILURE_REFUSED, 111);
+        const dsd_input_failure_record seeded = latch();
+        dsd_exitflag_store(exiting);
+        struct rtl_device* dev = rtl_device_create_tcp("127.0.0.1", port, &ring, 0);
+        dsd_exitflag_store(0);
+        const dsd_input_failure_record now = latch();
+        if (dev != nullptr) {
+            rtl_device_destroy(dev);
+        }
+        if (exiting != 0 && (now.kind != seeded.kind || now.generation != seeded.generation)) {
+            DSD_FPRINTF(stderr, "FAIL: a cancelled connect whose socket failed reported kind %d (want the held %d)\n",
+                        (int)now.kind, (int)seeded.kind);
+        }
+        assert(dev == nullptr);
+        if (exiting != 0) {
+            assert(now.kind == seeded.kind && now.native_code == seeded.native_code
+                   && now.generation == seeded.generation);
+        } else {
+            assert(now.kind == DSD_INPUT_FAILURE_NETWORK && now.open_failure == 1 && now.native_code == EMFILE);
+        }
+    }
+    for (const int fd : held) {
+        (void)close(fd);
+    }
+    assert(setrlimit(RLIMIT_NOFILE, &before) == 0);
+    dsd_input_failure_clear();
+    input_ring_destroy(&ring);
+}
+
 struct named_test {
     const char* name;
     void (*run)(void);
@@ -3346,6 +3402,7 @@ const named_test kTests[] = {
     {"header_has_no_gain_table", test_header_has_no_gain_table},
     {"header_fragmented_across_timeouts", test_header_fragmented_across_timeouts},
     {"open_failure_latch", test_open_failure_latch},
+    {"socket_failure_after_cancel", test_socket_failure_after_cancel},
     {
         "initial_open_succeeds_and_cancelled_initial_open_stops",
         test_initial_open_succeeds_and_cancelled_initial_open_stops,

@@ -649,10 +649,19 @@ if_audio_make_converter(rtl_if_audio* a, const rtl_if_audio_config* cfg) {
 /* Start the audio backend on this thread, then the reader thread, and wait for its first open. The backend starts
    here, on the thread that creates the reader, never lazily on the reader at its first open: the session's audio
    cleanup runs on that thread, and PortAudio's start and end belong to one thread. True when the device opened; false,
-   said, with the thread joined, otherwise (a failure reported unless a stop cancelled the open). */
+   said, with the thread joined, otherwise (a failure reported unless a stop cancelled the open: one before the backend
+   starts, while it starts, or during the first open). */
 static bool
 if_audio_launch(rtl_if_audio* a) {
+    if (if_audio_stopping(a)) {
+        LOG_INFO("IF audio: stopped before the input started.\n");
+        return false;
+    }
     if (a->ops.init != nullptr && a->ops.init() != 0) {
+        if (if_audio_stopping(a)) {
+            LOG_INFO("IF audio: stopped before the input started.\n");
+            return false;
+        }
         LOG_ERROR("IF audio: the audio backend did not start: %s.\n",
                   a->ops.get_error != nullptr && a->ops.get_error() != nullptr ? a->ops.get_error() : "unknown error");
         dsd_input_failure_report_open(DSD_INPUT_FAILURE_DEVICE, 0);

@@ -506,6 +506,11 @@ dsd_iq_net_reader_open(dsd_iq_net_reader* reader, dsd_iq_net_open_error* err) {
         atomic_store(&reader->runnable, 1);
         return 0;
     }
+    /* Any failed open a stop or exit came before or during is a cancelled one (issue #1027): a bind or a socket that
+       failed as well, a lookup that failed in its last wait. It is never reported over an earlier failure. */
+    if (iq_net_cancelled(reader)) {
+        f.cancelled = 1;
+    }
     iq_net_set_state(reader, DSD_IQ_NET_STATE_STOPPED);
     iq_net_open_error_fill(reader, &f, err);
     return -1;

@@ -2050,6 +2050,24 @@ test_open_failure_latch(void) {
     assert(start_seeded(udp_spec(udp_port, kRate, "cs16"), 1) == 0);
     now = latch();
     assert(now.kind == DSD_INPUT_FAILURE_DEVICE && now.generation == held.generation);
+    /* A cancelled open that fails as well (the UDP port held by another socket, so the bind fails): still cancelled,
+       neither reported nor cleared. */
+    const dsd_socket_t udp_held = bound_socket(SOCK_DGRAM, &udp_port);
+    assert(start_seeded(udp_spec(udp_port, kRate, "cs16"), 1) == 0);
+    now = latch();
+    if (now.kind != DSD_INPUT_FAILURE_DEVICE || now.generation != held.generation) {
+        DSD_FPRINTF(stderr, "FAIL: a cancelled UDP open whose bind failed reported kind %d (want the held %d)\n",
+                    (int)now.kind, (int)DSD_INPUT_FAILURE_DEVICE);
+    }
+    assert(now.kind == DSD_INPUT_FAILURE_DEVICE && now.generation == held.generation);
+    /* Not cancelled, the same held port is a real failure: reported as an open's. */
+    assert(start_seeded(udp_spec(udp_port, kRate, "cs16"), 0) == 0);
+    now = latch();
+    assert(now.kind == DSD_INPUT_FAILURE_NETWORK && now.open_failure == 1);
+    (void)dsd_socket_close(udp_held);
+    dsd_input_failure_clear();
+    dsd_input_failure_report_open(DSD_INPUT_FAILURE_DEVICE, -5);
+    held = latch();
     (void)dsd_socket_close(listener);
 
     /* A real refusal: reported as an open's failure, over the stale one. */
@@ -2124,7 +2142,7 @@ main(int argc, char** argv) {
         assert(log_count(kLogStall) >= 3 && log_count(kLogResume) >= 2);
         assert(log_count(kLogLost) >= 1 && log_count(kLogReconnected) >= 1);
         assert(log_count(kLogMalformed) == 1);
-        assert(log_count(kLogRefused) == 2 && log_count(kLogBindRefused) == 1 && log_count(kLogNoPlan) == 1);
+        assert(log_count(kLogRefused) == 2 && log_count(kLogBindRefused) == 2 && log_count(kLogNoPlan) == 1);
         assert(log_count(kLogAboveCeiling) == 1);
     }
     DSD_FPRINTF(stderr, "IO_NET_IQ_STREAM: OK\n");
