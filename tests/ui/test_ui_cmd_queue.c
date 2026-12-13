@@ -12581,16 +12581,19 @@ __wrap_rtl_stream_replay_replan_check_request(const dsd_opts* opts, const rtl_st
     return fake_replay_replan_check(req, out_dsp_rate_hz, out_resampled, why, why_size);
 }
 
-/* The next allocation of a dsdneoUserConfig fails (an out-of-memory case); others go through. */
+/* The next allocation of a dsdneoUserConfig fails (an out-of-memory case), or with g_fail_next_alloc the next one of
+   any size; others go through. */
 static int g_fail_next_config_alloc;
+static int g_fail_next_alloc;
 
 void* __real_malloc(size_t size);
 void* __wrap_malloc(size_t size);
 
 void*
 __wrap_malloc(size_t size) {
-    if (g_fail_next_config_alloc && size == sizeof(dsdneoUserConfig)) {
+    if ((g_fail_next_config_alloc && size == sizeof(dsdneoUserConfig)) || g_fail_next_alloc) {
         g_fail_next_config_alloc = 0;
+        g_fail_next_alloc = 0;
         return NULL;
     }
     return __real_malloc(size);
@@ -18962,9 +18965,10 @@ test_replay_saves_digital_resample_it_runs(void) {
 }
 
 /*
- * Issue #1027 B22, B27 (plan review r3): the RTL-SDR row that returns a session to a replay keeps the input it left for
+ * Issue #1027 B22, B27 (review round 2): the RTL-SDR row that returns a session to a replay keeps the input it left for
  * the replay's saves. A file input whose -i path is longer than file_path holds was kept cut to 1023 bytes, and the
- * save named another file. It is kept marked: the save is refused naming file_path, the file left as it was.
+ * save named another file. Such an input has no [input] the replay could save, so the return is refused naming
+ * file_path, before anything switches: the file input runs on.
  */
 static int
 test_replay_return_keeps_an_unholdable_input_refused(void) {
@@ -18975,8 +18979,6 @@ test_replay_return_keeps_an_unholdable_input_refused(void) {
     }
     static void* fake_ctx[2];
     static dsdneoUserConfig loaded;
-    static dsdneoUserConfig snap;
-    static const char k_before[] = "[input]\nsource = \"pulse\"\n";
     int rc = 0;
     init_replay_loaded_input(&loaded);
     init_replay_replan_context(opts, state, fake_ctx, 48000U, 48, 48, DSD_RTL_DSP_BW_SOURCE_DEFAULT);
@@ -18995,38 +18997,17 @@ test_replay_return_keeps_an_unholdable_input_refused(void) {
     opts->audio_in_type = AUDIO_IN_WAV;
     DSD_SNPRINTF(opts->radio_in_dev, sizeof opts->radio_in_dev, "%s", "iqreplay:capture.iq.json");
     state->rtl_ctx = NULL;
+    state->ui_msg[0] = '\0';
     g_config_rtl_open_ok = 1;
     rc |= expect_int("long path: back to the replay", post_empty(DSD_APP_CMD_RTL_ENABLE_INPUT),
                      DSD_APP_COMMAND_SUBMIT_QUEUED);
     rc |= expect_int("long path: back to the replay drained", dsd_app_drain_cmds(opts, state), 1);
     g_config_rtl_open_ok = 0;
-    rc |= expect_true("long path: the replay runs", dsd_opts_input_is_iq_replay(opts));
-    dsd_snapshot_opts_to_user_config(opts, state, &snap);
-    rc |= expect_true("long path: the replay saves the file input it left",
-                      snap.has_input && snap.input_source == DSDCFG_INPUT_FILE);
-    const char* marked = dsd_user_config_unholdable_key(&snap);
-    rc |= expect_true("long path: kept marked, not cut", marked != NULL && strcmp(marked, "file_path") == 0
-                                                             && strlen(snap.file_path) < sizeof snap.file_path - 1U);
-    char path[DSD_TEST_PATH_MAX];
-    const int fd = dsd_test_mkstemp(path, sizeof path, "dsd_replay_long_path");
-    if (fd < 0) {
-        rc |= 1;
-    } else {
-        rc |= expect_int("long path: prior file written", (int)dsd_write(fd, k_before, sizeof k_before - 1U),
-                         (int)(sizeof k_before - 1U));
-        dsd_close(fd);
-        rc |= expect_true("long path: the save is refused", dsd_user_config_save_atomic(path, &snap) != 0);
-        char text[256];
-        FILE* in = dsd_fopen_existing_regular_file(path, "rb");
-        size_t got = 0U;
-        if (in) {
-            got = fread(text, 1U, sizeof text - 1U, in);
-            fclose(in);
-        }
-        text[got] = '\0';
-        rc |= expect_str("long path: the file is left as it was", text, k_before);
-        (void)remove(path);
-    }
+    rc |= expect_int("long path: refused", dsd_app_command_test_last_failed(), 1);
+    rc |= expect_true("long path: the file input runs on", !dsd_opts_input_is_iq_replay(opts)
+                                                               && opts->audio_in_type == AUDIO_IN_WAV
+                                                               && strcmp(opts->audio_in_dev, long_path) == 0);
+    rc |= expect_toast("long path: the toast names the key", state, "file_path too long to save");
     state->rtl_ctx = NULL;
     freeState(state);
     reset_rx_family_wrap();
@@ -19092,6 +19073,63 @@ test_replay_return_refused_when_its_copy_cannot_be_made(void) {
     dsd_decode_clock_use_system();
     free(loaded);
     heap_fixture_free(opts, state);
+    return rc;
+}
+
+/*
+ * Issue #1027 review round 2: a UI snapshot whose copy of the retained [input] cannot be allocated saved without it
+ * (no [input], or an earlier one) and replaced the file. The snapshot is marked unsavable: Save is refused, the file left
+ * as it was, until a copy succeeds.
+ */
+static int
+test_snapshot_without_its_retained_input_is_not_saved(void) {
+    dsd_opts* opts = NULL;
+    dsd_state* src = NULL;
+    if (heap_fixture_new(&opts, &src) != 0) {
+        return 1;
+    }
+    dsd_state* dst = (dsd_state*)calloc(1, sizeof *dst);
+    dsdneoUserConfig* loaded = (dsdneoUserConfig*)calloc(1, sizeof *loaded);
+    int rc = dst == NULL || loaded == NULL ? 1 : 0;
+    char path[DSD_TEST_PATH_MAX];
+    static const char k_before[] = "[input]\nsource = \"pulse\"\n";
+    const int fd = rc == 0 ? dsd_test_mkstemp(path, sizeof path, "dsd_snapshot_retained") : -1;
+    if (fd >= 0) {
+        rc |= expect_int("snapshot copy: prior file", (int)dsd_write(fd, k_before, sizeof k_before - 1U),
+                         (int)(sizeof k_before - 1U));
+        dsd_close(fd);
+        init_replay_loaded_input(loaded);
+        initOpts(opts);
+        opts->audio_in_type = AUDIO_IN_RTL;
+        opts->iq_replay_requested = 1;
+        DSD_SNPRINTF(opts->audio_in_dev, sizeof opts->audio_in_dev, "%s", "iqreplay:capture.iq.json");
+        rc |= expect_int("snapshot copy: retained", dsd_user_config_retain_input(src, loaded), 0);
+        g_fail_next_alloc = 1;
+        rc |= expect_int("snapshot copy: fails", dsd_user_config_copy_retained_input(dst, src), -1);
+        g_fail_next_alloc = 0;
+        rc |= expect_true("snapshot copy: save refused", dsd_app_config_save(path, opts, dst, 0) != 0);
+        char text[256];
+        FILE* in = dsd_fopen_existing_regular_file(path, "rb");
+        size_t got = 0U;
+        if (in) {
+            got = fread(text, 1U, sizeof text - 1U, in);
+            fclose(in);
+        }
+        text[got] = '\0';
+        rc |= expect_str("snapshot copy: the file is left as it was", text, k_before);
+        rc |= expect_int("snapshot copy: copied again", dsd_user_config_copy_retained_input(dst, src), 0);
+        rc |= expect_int("snapshot copy: then saved", dsd_app_config_save(path, opts, dst, 0), 0);
+        (void)remove(path);
+    } else {
+        rc = 1;
+    }
+    if (dst != NULL) {
+        dsd_state_ext_free_all(dst);
+    }
+    dsd_state_ext_free_all(src);
+    free(dst);
+    free(loaded);
+    heap_fixture_free(opts, src);
     return rc;
 }
 
@@ -37647,6 +37685,7 @@ cmd_queue_behaviour_cases(void) {
     rc |= test_replay_saves_digital_resample_it_runs();
     rc |= test_replay_return_keeps_an_unholdable_input_refused();
     rc |= test_replay_return_refused_when_its_copy_cannot_be_made();
+    rc |= test_snapshot_without_its_retained_input_is_not_saved();
     rc |= test_replay_widths_held_to_the_planned_rate();
     rc |= test_if_audio_replan_refused();
 #ifdef DSD_NEO_TEST_IO_CONTROL_WRAP

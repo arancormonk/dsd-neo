@@ -2225,25 +2225,18 @@ ui_restore_released_pulse(dsd_opts* opts, dsd_state* state) {
     return -1;
 }
 
-/* The input a radio row leaves for an I/Q replay (ui_input_left_for_replay()): its copy, and whether the row reserved
-   the storage the replay retains it in (dsd_user_config_reserve_retained_input()). */
-typedef struct {
-    dsdneoUserConfig* left;
-    int reserved;
-} ui_replay_return;
-
 /*
  * The input a radio row leaves for an I/Q replay (issue #743): the RTL-SDR row reopens the replay a switch to PCM left
  * (svc_rtl_row_destination()), and the replay session saves the input it ran until then, the last one a save could
- * describe, so leaving the replay and coming back never drops the [input] from the save. Its copy, in @p out, and the
- * storage the replay retains it in are allocated before the row switches (issue #1027 B27): the input can hold a key
- * the config cannot hold whole, whose mark only the copy carries to the replay's saves. 0, @p out holding no copy when
- * the row opens no replay or the session already runs one; -1 when either allocation failed, and the row is refused.
+ * describe, so leaving the replay and coming back never drops the [input] from the save. Its copy, in *@p out, is made
+ * before the row switches, and checked (issue #1027 B27): an input whose value the config cannot hold whole (a -i path
+ * past file_path's 1023 bytes, say) has no [input] the replay could save, so the row is refused naming the key, the
+ * input running on, as it is when the copy cannot be allocated. 0, *@p out NULL when the row opens no replay or the
+ * session already runs one; -1 when the row is refused (its toast set).
  */
 static int
-ui_input_left_for_replay(const dsd_opts* opts, dsd_state* state, int cmd_id, ui_replay_return* out) {
-    out->left = NULL;
-    out->reserved = 0;
+ui_input_left_for_replay(const dsd_opts* opts, dsd_state* state, int cmd_id, dsdneoUserConfig** out) {
+    *out = NULL;
     if (cmd_id != DSD_APP_CMD_RTL_ENABLE_INPUT || dsd_opts_input_saves_loaded_input(opts)) {
         return 0;
     }
@@ -2252,40 +2245,36 @@ ui_input_left_for_replay(const dsd_opts* opts, dsd_state* state, int cmd_id, ui_
     if (!dsd_opts_audio_in_dev_saves_loaded_input(destination)) {
         return 0;
     }
-    out->left = (dsdneoUserConfig*)malloc(sizeof *out->left);
-    const int reserved = out->left ? dsd_user_config_reserve_retained_input(state) : -1;
-    if (reserved < 0) {
-        free(out->left);
-        out->left = NULL;
+    dsdneoUserConfig* left = (dsdneoUserConfig*)malloc(sizeof *left);
+    if (!left) {
         LOG_WARN("Input: out of memory keeping the input before the replay; the input is left as it is.\n");
+        ui_set_toast(state, 5, "Failed: RTL input -> out of memory; input unchanged");
         return -1;
     }
-    out->reserved = reserved;
-    dsd_snapshot_opts_to_user_config(opts, state, out->left);
+    dsd_snapshot_opts_to_user_config(opts, state, left);
+    const char* key = dsd_user_config_unholdable_key(left);
+    if (key != NULL) {
+        LOG_WARN(
+            "Input: the input before the replay has a %s longer than the config can hold whole, which a save of the "
+            "replay could not write; the input is left as it is.\n",
+            key);
+        ui_set_toast(state, 5, "Refused: RTL input -> %s too long to save; input unchanged", key);
+        DSD_SECURE_ZERO(left, sizeof *left);
+        free(left);
+        return -1;
+    }
+    *out = left;
     return 0;
 }
 
-/* The replay the row opened saves the input it left (ui_input_left_for_replay()); a start that failed put the input
-   back, and the storage the row reserved for it goes. */
+/* The replay the row opened saves @p left (ui_input_left_for_replay()); a start that failed put the input back. */
 static void
-ui_keep_input_left_for_replay(const dsd_opts* opts, dsd_state* state, const ui_replay_return* kept) {
-    dsdneoUserConfig* left = kept->left;
+ui_keep_input_left_for_replay(const dsd_opts* opts, dsd_state* state, dsdneoUserConfig* left) {
     if (!left) {
         return;
     }
-    if (!dsd_opts_input_saves_loaded_input(opts)) {
-        if (kept->reserved) {
-            dsd_user_config_forget_retained_input(state);
-        }
-    } else {
-        if (dsd_user_config_retain_input(state, left) != 0) {
-            LOG_WARN("Input: out of memory keeping the input before the replay; a save writes no [input].\n");
-        } else if (dsd_user_config_unholdable_key(left) != NULL) {
-            /* Kept marked (issue #1027 B27): every save of the replay refuses it, naming the key. */
-            LOG_WARN("Input: the input before the replay has a %s longer than the config can hold whole; a save is "
-                     "refused until a config names another.\n",
-                     dsd_user_config_unholdable_key(left));
-        }
+    if (dsd_opts_input_saves_loaded_input(opts) && dsd_user_config_retain_input(state, left) != 0) {
+        LOG_WARN("Input: out of memory keeping the input before the replay; a save writes no [input].\n");
     }
     DSD_SECURE_ZERO(left, sizeof *left);
     free(left);
@@ -2402,15 +2391,14 @@ ui_cmd_handle_rtl_enable_input(dsd_opts* opts, dsd_state* state, const struct ds
     }
     ui_radio_row_outcome out;
     DSD_MEMSET(&out, 0, sizeof out);
-    ui_replay_return left_for_replay;
+    dsdneoUserConfig* left_for_replay = NULL;
     if (ui_input_left_for_replay(opts, state, c->id, &left_for_replay) != 0) {
-        ui_set_toast(state, 5, "Failed: RTL input -> out of memory; input unchanged");
         return UI_CMD_APPLY_FAILED;
     }
     p25_sm_tick_guard_enter();
     ui_radio_row_start_locked(opts, state, c->id, &out);
     p25_sm_tick_guard_leave();
-    ui_keep_input_left_for_replay(opts, state, &left_for_replay);
+    ui_keep_input_left_for_replay(opts, state, left_for_replay);
     return ui_rtl_enable_input_result(state, c->id, &out);
 }
 

@@ -12,6 +12,7 @@
 #include <dsd-neo/core/airspy_config.h>
 #include <dsd-neo/core/real_if_settings.h>
 #include <dsd-neo/core/safe_api.h>
+#include <dsd-neo/core/state.h>
 #include <dsd-neo/core/state_ext.h>
 #include <dsd-neo/dsp/real_if.h>
 #include <dsd-neo/io/iq_net_spec.h>
@@ -50,8 +51,9 @@ retained_input_slot(dsd_state* state) {
     if (kept != NULL) {
         return kept;
     }
-    kept = (retained_input*)calloc(1, sizeof *kept);
+    kept = (retained_input*)malloc(sizeof *kept);
     if (kept != NULL) {
+        DSD_MEMSET(kept, 0, sizeof *kept);
         (void)dsd_state_ext_set(state, DSD_STATE_EXT_RUNTIME_CONFIG_INPUT, kept, free);
     }
     return kept;
@@ -158,6 +160,11 @@ input_is_unstartable(const dsdneoUserConfig* cfg) {
     if (!cfg->has_input) {
         return 0;
     }
+    /* Nor is an [input] holding a value a snapshot could not hold whole (issue #1027 B27): a save of the replay could not
+       write it, so it is never retained (the radio row that would return to the replay refuses it first). */
+    if (cfg->input_unholdable != 0U) {
+        return 1;
+    }
     if (dsd_user_config_if_settings_refused_key(cfg) != NULL || dsd_user_config_if_keys_refused_key(cfg) != NULL) {
         return 1;
     }
@@ -196,17 +203,6 @@ dsd_user_config_retain_input(dsd_state* state, const dsdneoUserConfig* cfg) {
     return 0;
 }
 
-int
-dsd_user_config_reserve_retained_input(dsd_state* state) {
-    if (state == NULL) {
-        return -1;
-    }
-    if (retained_input_of(state) != NULL) {
-        return 0;
-    }
-    return retained_input_slot(state) != NULL ? 1 : -1;
-}
-
 /* One [input] key of the merge: its field, and the field of its `_is_set` flag (0 for none: has_input, at offset 0, is
    no key's flag). A flagged key counts as set when its flag is; any other when it differs from the default. */
 typedef struct {
@@ -220,7 +216,7 @@ typedef struct {
     {offsetof(dsdneoUserConfig, field), sizeof(((dsdneoUserConfig*)0)->field), offsetof(dsdneoUserConfig, flag)}
 
 /* Every [input] field but has_input, the flags (merged with their keys), the RTL-SDR selector and airspy with its serial's
-   refusal (each merged whole, below) and input_unholdable (merged with the keys it marks, merged_unholdable_marks()). */
+   refusal (each merged whole, below) and input_unholdable (a patch's marks make the merge unstartable, below). */
 static const input_key k_input_keys[] = {
     INPUT_KEY(input_source),
     INPUT_KEY(pulse_input),
@@ -365,34 +361,12 @@ merge_key_table(dsdneoUserConfig* merged, const dsdneoUserConfig* patch, const d
     }
 }
 
-/* The marks of the keys a session's snapshot could not hold whole (issue #1027 B22, B27) go with their keys: a key the
-   patch names takes the patch's value, and its mark with it (none, unless the patch marks it too); a key the patch
-   leaves keeps the retained value and its mark. Checked before the keys are merged. */
-static unsigned
-merged_unholdable_marks(const dsdneoUserConfig* merged, const dsdneoUserConfig* patch,
-                        const dsdneoUserConfig* defaults) {
-    static const input_key k_marked[] = {
-        INPUT_KEY(file_path),  INPUT_KEY(rtl_freq), INPUT_KEY(rtltcp_host),
-        INPUT_KEY(soapy_args), INPUT_KEY(tcp_host), INPUT_KEY(udp_addr),
-    };
-    static const unsigned k_bits[] = {
-        DSD_USER_CONFIG_UNHOLDABLE_FILE_PATH,   DSD_USER_CONFIG_UNHOLDABLE_RTL_FREQ,
-        DSD_USER_CONFIG_UNHOLDABLE_RTLTCP_HOST, DSD_USER_CONFIG_UNHOLDABLE_SOAPY_ARGS,
-        DSD_USER_CONFIG_UNHOLDABLE_TCP_HOST,    DSD_USER_CONFIG_UNHOLDABLE_UDP_ADDR,
-    };
-    unsigned marks = merged->input_unholdable;
-    for (size_t i = 0; i < sizeof k_marked / sizeof k_marked[0]; i++) {
-        if (input_key_is_set(&k_marked[i], (const unsigned char*)patch, (const unsigned char*)defaults)) {
-            marks &= ~k_bits[i];
-        }
-    }
-    return marks | patch->input_unholdable;
-}
-
 /* @p merged (holding the retained [input]) takes every key @p patch sets, the IF keys only from an IF audio patch. */
 static void
 merge_input_keys(dsdneoUserConfig* merged, const dsdneoUserConfig* patch, const dsdneoUserConfig* defaults) {
-    merged->input_unholdable = merged_unholdable_marks(merged, patch, defaults);
+    /* A retained [input] never holds a value a snapshot could not hold whole (issue #1027): a patch carrying one makes
+       the merge an [input] no config can start (input_is_unstartable()), and the copy held stays. */
+    merged->input_unholdable |= patch->input_unholdable;
     merge_key_table(merged, patch, defaults, k_input_keys, sizeof k_input_keys / sizeof k_input_keys[0]);
     if (patch->input_source == DSDCFG_INPUT_IFAUDIO) {
         merge_key_table(merged, patch, defaults, k_if_input_keys, sizeof k_if_input_keys / sizeof k_if_input_keys[0]);
@@ -466,22 +440,29 @@ dsd_user_config_retained_input(const dsd_state* state, dsdneoUserConfig* cfg) {
     return 1;
 }
 
-void
+int
 dsd_user_config_copy_retained_input(dsd_state* dst, const dsd_state* src) {
     if (dst == NULL || dst == src) {
-        return;
+        return 0;
     }
     const retained_input* from = retained_input_of(src);
     if (from == NULL) {
         dsd_user_config_forget_retained_input(dst);
-        return;
+        dst->config_snapshot_unsavable = 0;
+        return 0;
     }
     const retained_input* held = retained_input_of(dst);
     if (held != NULL && held->revision == from->revision) {
-        return;
+        dst->config_snapshot_unsavable = 0;
+        return 0;
     }
     retained_input* to = retained_input_slot(dst);
-    if (to != NULL) {
-        DSD_MEMCPY(to, from, sizeof *to);
+    if (to == NULL) {
+        /* Without the copy a save of @p dst would write no [input], or an earlier one (issue #1027): refused. */
+        dst->config_snapshot_unsavable = 1;
+        return -1;
     }
+    DSD_MEMCPY(to, from, sizeof *to);
+    dst->config_snapshot_unsavable = 0;
+    return 0;
 }

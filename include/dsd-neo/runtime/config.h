@@ -1164,18 +1164,6 @@ void dsd_snapshot_opts_to_user_config_as_run(const dsd_opts* opts, const dsd_sta
 int dsd_user_config_retain_input(dsd_state* state, const dsdneoUserConfig* cfg);
 
 /**
- * @brief Allocate @p state's retained-[input] storage when it has none, so a later dsd_user_config_retain_input()
- *        cannot fail for memory (issue #1027): a change that must retain an input after it switches reserves the
- *        storage first, and is refused when it cannot.
- *
- * Storage this reserved holds no [input] (a snapshot of it saves none) until an input is retained into it; a caller
- * that retains nothing after all drops it (dsd_user_config_forget_retained_input()).
- *
- * @return 1 when it allocated the storage, 0 when @p state had it, -1 when @p state is NULL or the allocation failed.
- */
-int dsd_user_config_reserve_retained_input(dsd_state* state);
-
-/**
  * @brief Merge the [input] keys @p patch sets into the retained [input] (retained whole when none is held).
  *
  * A key counts as set when its value differs from dsd_user_config_init()'s, or, for a key with an `_is_set` flag
@@ -1245,10 +1233,14 @@ int dsd_user_config_retained_input(const dsd_state* state, dsdneoUserConfig* cfg
  *
  * Copies only when @p src retained another [input] since the last copy, so a snapshot publish pays a compare.
  *
+ * A copy that cannot be allocated sets @p dst's config_snapshot_unsavable (issue #1027): a save from that snapshot
+ * would write no [input], or an earlier one, so dsd_app_config_save() refuses it until a copy succeeds.
+ *
  * @param dst Snapshot state to update.
  * @param src Decoder state (or the snapshot it was published to).
+ * @return 0, or -1 when the copy could not be allocated.
  */
-void dsd_user_config_copy_retained_input(dsd_state* dst, const dsd_state* src);
+int dsd_user_config_copy_retained_input(dsd_state* dst, const dsd_state* src);
 
 /**
  * @brief The first [input] key @p cfg's [input] writes for its source whose value a session's snapshot could not hold

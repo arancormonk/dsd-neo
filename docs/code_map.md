@@ -6164,15 +6164,16 @@ suite runs under this compiler.
       stream whose keys build no spec, or whose RATE no plan takes, is refused before anything changes, as the next start
       would refuse the save. An `[input]` that is a file input of a non-file spec
       (`dsd_user_config_file_path_is_input_spec()`) is never retained. The RTL-SDR row that returns a PCM session to the
-      replay it left retains the snapshot of the input it leaves (`ui_input_left_for_replay()`), the copy and the
-      retained storage (`dsd_user_config_reserve_retained_input()`) allocated before it switches: one that cannot be
-      allocated refuses the row, the input unchanged;
-      `dsd_app_drain_cmds()` drops the copy after any command that left the replay. An input value the snapshot could
-      not hold whole (issue #1027 B22, B27: `snapshot_copy_whole()` leaves the field empty and sets its
-      `DSD_USER_CONFIG_UNHOLDABLE_*` bit in `input_unholdable`, inside the `[input]` block) is retained marked, so every
-      save of the replay refuses it by name (`dsd_user_config_unholdable_key()`); a patch naming the key clears its mark
-      (`merged_unholdable_marks()`), and the rest of the snapshot stays whole for the next-start checks. The UI snapshot copies it
-      (`dsd_user_config_copy_retained_input()`, only when it changed) so the terminal's Save writes it too.
+      replay it left retains the snapshot of the input it leaves (`ui_input_left_for_replay()`), copied before it
+      switches; `dsd_app_drain_cmds()` drops the copy after any command that left the replay. An input value the
+      snapshot could not hold whole (issue #1027 B22, B27: `snapshot_copy_whole()` leaves the field empty and sets its
+      `DSD_USER_CONFIG_UNHOLDABLE_*` bit in `input_unholdable`) makes the session's own save refuse it by name
+      (`dsd_user_config_unholdable_key()`), and is never retained (`input_is_unstartable()`): the row refuses the
+      return to the replay naming the key, as it does when the copy cannot be allocated, the input unchanged; the rest
+      of the snapshot stays whole for the next-start checks. The UI snapshot copies the retained `[input]`
+      (`dsd_user_config_copy_retained_input()`, only when it changed) so the terminal's Save writes it too; a copy that
+      cannot be allocated sets the snapshot's `config_snapshot_unsavable`, which `dsd_app_config_save()` refuses, and
+      the consumer copies again.
       `--validate-config` refuses a file input whose `file_path` is a spec kind no config can start
       (`k_file_path_spec_kinds` in `config_user_validation.cpp`: `iqreplay:`, and `iqtcp:` / `iqudp:` and `ifaudio`,
       which have a source of their own, and a name starting with `-` that is not `-`, issue #1037; a live apply refuses

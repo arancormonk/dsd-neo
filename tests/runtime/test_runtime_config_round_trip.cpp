@@ -1064,58 +1064,47 @@ test_replaced_key_drops_its_unholdable_mark(void) {
 }
 
 /*
- * Issue #1027 B22, B27 (plan review r3): a replay's retained [input] keeps a mark (a radio row that returns the session
- * to a replay retains the input it left, its snapshot), so every later save of the replay refuses it, naming the key;
- * a patch naming the key clears the mark, and one naming another key keeps it.
+ * Issue #1027 B22, B27 (review round 2): a value a snapshot could not hold whole is never retained: a replay's save could
+ * not write it. A marked snapshot is not retained (the copy held stays), and a merge with a patch carrying a mark keeps
+ * the copy held; it was retained marked, and every later save of the replay refused.
  */
 int
-test_retained_input_keeps_an_unholdable_mark(void) {
+test_retained_input_never_holds_an_unholdable_mark(void) {
     rt_session session;
     if (!session.ok()) {
         return 1;
     }
     dsd_opts& opts = *session.opts;
     dsd_state& state = *session.state;
-    dsdneoUserConfig* left = rt_new_config();
-    dsdneoUserConfig* patch = rt_new_config();
-    dsdneoUserConfig* snap = rt_new_config();
-    if (left == nullptr || patch == nullptr || snap == nullptr) {
-        free(left);
-        free(patch);
-        free(snap);
-        return 1;
-    }
-    int rc = 0;
-    for (int names_path = 0; names_path <= 1; names_path++) {
+    dsdneoUserConfig* earlier = rt_new_config();
+    dsdneoUserConfig* marked = rt_new_config();
+    dsdneoUserConfig* held = rt_new_config();
+    int rc = earlier == nullptr || marked == nullptr || held == nullptr ? 1 : 0;
+    for (int merge = 0; rc == 0 && merge <= 1; merge++) {
         DSD_MEMSET(&opts, 0, sizeof opts);
         DSD_MEMSET(&state, 0, sizeof state);
+        rt_set_dev(&opts, "/captures/earlier.wav");
+        dsd_snapshot_opts_to_user_config(&opts, &state, earlier);
         rt_set_dev(&opts, "/" + std::string(1500U, 'p'));
-        dsd_snapshot_opts_to_user_config(&opts, &state, left);
-        rc |= dsd_user_config_retain_input(&state, left) != 0 ? 1 : 0;
-        opts.audio_in_type = AUDIO_IN_RTL;
-        opts.iq_replay_requested = 1;
-        rt_set_dev(&opts, "iqreplay:/captures/a.iq.json");
-        dsd_user_config_init(patch);
-        (void)dsd_user_config_apply_section(patch, "input");
-        (void)dsd_user_config_apply_key(patch, "input", names_path ? "file_path" : "input_warn_db",
-                                        names_path ? "/captures/b.wav" : "-30");
-        rc |= dsd_user_config_merge_retained_input(&state, patch) != 0 ? 1 : 0;
-        dsd_snapshot_opts_to_user_config(&opts, &state, snap);
-        const char* marked = dsd_user_config_unholdable_key(snap);
-        if (snap->input_source != DSDCFG_INPUT_FILE || (names_path ? marked != nullptr : marked == nullptr)) {
-            DSD_FPRINTF(stderr, "FAIL: a retained unholdable file_path after a patch naming %s: marked %s\n",
-                        names_path ? "file_path" : "input_warn_db", marked ? marked : "(none)");
+        dsd_snapshot_opts_to_user_config(&opts, &state, marked);
+        const int retained = dsd_user_config_retain_input(&state, earlier);
+        const int second =
+            merge ? dsd_user_config_merge_retained_input(&state, marked) : dsd_user_config_retain_input(&state, marked);
+        DSD_MEMSET(held, 0, sizeof *held);
+        const int got = dsd_user_config_retained_input(&state, held);
+        if (dsd_user_config_unholdable_key(marked) == nullptr || retained != 0 || second != 0 || !got
+            || dsd_user_config_unholdable_key(held) != nullptr
+            || strcmp(held->file_path, "/captures/earlier.wav") != 0) {
+            DSD_FPRINTF(stderr, "FAIL: a marked snapshot %s: the copy held is \"%.32s\", marked %s\n",
+                        merge ? "merged" : "retained", held->file_path,
+                        dsd_user_config_unholdable_key(held) ? dsd_user_config_unholdable_key(held) : "(none)");
             rc |= 1;
-        }
-        if (!names_path) {
-            const rt_text_key k = {"input", "file_path", "file", 1};
-            rc |= rt_expect_refused(k, "pppppppp", snap, "retained");
         }
         dsd_state_ext_free_all(&state);
     }
-    free(left);
-    free(patch);
-    free(snap);
+    free(earlier);
+    free(marked);
+    free(held);
     return rc;
 }
 
@@ -1651,7 +1640,7 @@ config_round_trip_tests(void) {
     rc |= test_raw_rtl_serial_the_loader_refuses();
     rc |= test_path_keys_refuse_what_the_loader_expands();
     rc |= test_snapshot_values_held_whole();
-    rc |= test_retained_input_keeps_an_unholdable_mark();
+    rc |= test_retained_input_never_holds_an_unholdable_mark();
     rc |= test_replaced_key_drops_its_unholdable_mark();
     rc |= test_refused_airspy_selection_stays_refused();
     rc |= test_corrected_airspy_serial_clears_its_refusal();
