@@ -769,6 +769,10 @@ typedef struct dsdneoUserConfig {
     int rdio_system_id; /* 0..2147483647; the loader refuses a value outside it and keeps the one it had (issue #931) */
     char rdio_api_url[1024];
     char rdio_api_key[256];
+    /* The config names per_call_wav_dir or rdio_api_url, whose defaults are not empty: one named empty saves as
+       `key = ""` and reloads empty, not as the default. --print-config clears rdio_api_url_is_set with the URL. */
+    int per_call_wav_dir_is_set;
+    int rdio_api_url_is_set;
     int rdio_upload_timeout_ms;
     int rdio_upload_retries;
     int rdio_api_delete_after_upload; /* bool */

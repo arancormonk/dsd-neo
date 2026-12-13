@@ -1297,14 +1297,15 @@ apply_recording_rdio_mode(dsdneoUserConfig* cfg, const char* val) {
 /* Issue #931: the rdio-scanner API URL and key are refused when they do not fit, never cut short to another endpoint or
    credential; the warning names the key, never the value, which can carry a credential. --validate-config reports it
    as an error. */
-static void
+static int
 apply_recording_rdio_credential(const char* field, char* dst, size_t dst_size, const char* val) {
     if (strlen(val) >= dst_size) {
         LOG_WARN("Config: invalid %s; too long (at most %zu bytes), keeping previous/default value\n", field,
                  dst_size - 1U);
-        return;
+        return -1;
     }
     copy_text_value(dst, dst_size, val);
+    return 0;
 }
 
 static int
@@ -1315,7 +1316,9 @@ apply_recording_basic_keys(dsdneoUserConfig* cfg, const char* key_lc, const char
             cfg->per_call_wav = b;
         }
     } else if (strcmp(key_lc, "per_call_wav_dir") == 0) {
-        (void)copy_path_expanded(key_lc, cfg->per_call_wav_dir, sizeof cfg->per_call_wav_dir, val);
+        if (copy_path_expanded(key_lc, cfg->per_call_wav_dir, sizeof cfg->per_call_wav_dir, val) == 0) {
+            cfg->per_call_wav_dir_is_set = 1;
+        }
     } else if (strcmp(key_lc, "static_wav") == 0) {
         (void)copy_path_expanded(key_lc, cfg->static_wav_path, sizeof cfg->static_wav_path, val);
     } else if (strcmp(key_lc, "raw_wav") == 0) {
@@ -1343,9 +1346,11 @@ apply_recording_rdio_keys(dsdneoUserConfig* cfg, const char* key_lc, const char*
     } else if (strcmp(key_lc, "rdio_system_id") == 0) {
         apply_recording_refused_range("rdio_system_id", val, 0, 2147483647, &cfg->rdio_system_id);
     } else if (strcmp(key_lc, "rdio_api_url") == 0) {
-        apply_recording_rdio_credential(key_lc, cfg->rdio_api_url, sizeof cfg->rdio_api_url, val);
+        if (apply_recording_rdio_credential(key_lc, cfg->rdio_api_url, sizeof cfg->rdio_api_url, val) == 0) {
+            cfg->rdio_api_url_is_set = 1;
+        }
     } else if (strcmp(key_lc, "rdio_api_key") == 0) {
-        apply_recording_rdio_credential(key_lc, cfg->rdio_api_key, sizeof cfg->rdio_api_key, val);
+        (void)apply_recording_rdio_credential(key_lc, cfg->rdio_api_key, sizeof cfg->rdio_api_key, val);
     } else if (strcmp(key_lc, "rdio_upload_timeout_ms") == 0) {
         apply_recording_rdio_range_value(val, cfg->rdio_upload_timeout_ms, 100, 120000, &cfg->rdio_upload_timeout_ms);
     } else if (strcmp(key_lc, "rdio_upload_retries") == 0) {

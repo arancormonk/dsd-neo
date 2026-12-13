@@ -652,6 +652,52 @@ test_raw_rtl_serial_the_loader_refuses(void) {
 }
 
 /*
+ * Issue #1027 B5: a recording key whose default is not empty (per_call_wav_dir "./WAV", rdio_api_url the local
+ * rdio-scanner) named empty was left out of the save, so the reload held the default again. Named empty, it saves as
+ * `key = ""` and reloads empty; left unnamed, it saves nothing and reloads the default. Bootstrap's --print-config copy,
+ * which drops the URL as a credential, still writes no rdio_api_url line (test_runtime_cli_parse.c).
+ */
+int
+test_recording_keys_named_empty_read_back(void) {
+    dsdneoUserConfig* cfg = rt_new_config();
+    dsdneoUserConfig* back = rt_new_config();
+    if (cfg == nullptr || back == nullptr) {
+        free(cfg);
+        free(back);
+        return 1;
+    }
+    int rc = 0;
+    for (int named = 0; named <= 1; named++) {
+        dsd_user_config_init(cfg);
+        (void)dsd_user_config_apply_section(cfg, "recording");
+        (void)dsd_user_config_apply_key(cfg, "recording", "per_call_wav", "true");
+        if (named) {
+            (void)dsd_user_config_apply_key(cfg, "recording", "per_call_wav_dir", "");
+            (void)dsd_user_config_apply_key(cfg, "recording", "rdio_api_url", "");
+        }
+        const std::string text = rt_render(cfg);
+        int save_rc = -1;
+        const int harness = rt_save_and_reload(cfg, back, &save_rc);
+        const char* want_dir = named ? "" : "./WAV";
+        const char* want_url = named ? "" : "http://127.0.0.1:3000";
+        const size_t lines = named ? 1U : 0U;
+        if (harness != 0 || save_rc != 0 || strcmp(back->per_call_wav_dir, want_dir) != 0
+            || strcmp(back->rdio_api_url, want_url) != 0 || rt_count(text, "per_call_wav_dir = \"\"\n") != lines
+            || rt_count(text, "rdio_api_url = \"\"\n") != lines) {
+            DSD_FPRINTF(stderr,
+                        "FAIL: recording keys %s: save rc %d, reloaded per_call_wav_dir \"%s\" rdio_api_url \"%s\"; "
+                        "rendered:\n%s\n",
+                        named ? "named empty" : "unnamed", save_rc, back->per_call_wav_dir, back->rdio_api_url,
+                        text.c_str());
+            rc |= 1;
+        }
+    }
+    free(cfg);
+    free(back);
+    return rc;
+}
+
+/*
  * Issue #1027 B21: a path key is also expanded on load ($VAR, ${VAR}, a ~ that is a whole path component at its
  * start): a value holding one (a session's literal `-i '/tmp/$B.wav'`, a C caller's path) saved fine and reloaded as
  * another file. Its save is refused naming the key and the render leaves it out; a '$' no variable follows, and a '~'
@@ -1284,6 +1330,7 @@ config_round_trip_tests(void) {
     rc |= test_retained_digital_resample_follows_what_runs();
     rc |= test_quoted_text_keys_read_back();
     rc |= test_raw_rtl_serial_the_loader_refuses();
+    rc |= test_recording_keys_named_empty_read_back();
     rc |= test_path_keys_refuse_what_the_loader_expands();
     rc |= test_snapshot_values_held_whole();
     rc |= test_retained_input_keeps_an_unholdable_mark();
