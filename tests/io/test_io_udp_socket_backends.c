@@ -16,6 +16,7 @@
 #include <dsd-neo/runtime/log.h>
 #include <errno.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "dsd-neo/core/opts_fwd.h"
@@ -30,6 +31,16 @@
 #endif
 
 static dsd_socket_t g_create_result;
+/* udp_audio_retarget() (issue #1020 B3): distinct handles from g_create_next when it is set, a create or socket option
+   that fails at the Nth call, the closed handles, the address a lookup gives, and where each send went. */
+static dsd_socket_t g_create_next;
+static int g_create_fail_at;
+static int g_setsockopt_fail_at;
+static dsd_socket_t g_closed[8];
+static int g_closed_count;
+static uint32_t g_resolve_addr; /* host order; the tests use documentation addresses (192.0.2.0/24) */
+static uint32_t g_last_sendto_addr;
+static int g_last_sendto_port;
 static int g_setsockopt_result;
 static int g_resolve_result;
 static int g_create_count;
@@ -77,6 +88,13 @@ dsd_realtime_mono_ms(void) {
 static void
 reset_stubs(void) {
     g_create_result = 11;
+    g_create_next = DSD_INVALID_SOCKET;
+    g_create_fail_at = 0;
+    g_setsockopt_fail_at = 0;
+    g_closed_count = 0;
+    g_resolve_addr = 0U;
+    g_last_sendto_addr = 0U;
+    g_last_sendto_port = 0;
     g_setsockopt_result = 0;
     g_resolve_result = 0;
     g_bind_result = 0;
@@ -108,12 +126,20 @@ dsd_socket_create(int domain, int type, int protocol) {
     (void)type;
     (void)protocol;
     g_create_count++;
+    if (g_create_count == g_create_fail_at) {
+        return DSD_INVALID_SOCKET;
+    }
+    if (g_create_next != DSD_INVALID_SOCKET) {
+        return g_create_next++;
+    }
     return g_create_result;
 }
 
 int
 dsd_socket_close(dsd_socket_t sock) {
-    (void)sock;
+    if (g_closed_count < (int)(sizeof g_closed / sizeof g_closed[0])) {
+        g_closed[g_closed_count++] = sock;
+    }
     g_close_count++;
     return 0;
 }
@@ -147,6 +173,9 @@ dsd_socket_setsockopt(dsd_socket_t sock, int level, int optname, const void* opt
     (void)optval;
     (void)optlen;
     g_setsockopt_count++;
+    if (g_setsockopt_count == g_setsockopt_fail_at) {
+        return 7;
+    }
     return g_setsockopt_result;
 }
 
@@ -159,6 +188,7 @@ dsd_socket_resolve(const char* hostname, int port, struct sockaddr_in* addr) {
         DSD_MEMSET(addr, 0, sizeof(*addr));
         addr->sin_family = AF_INET;
         addr->sin_port = htons((uint16_t)port);
+        addr->sin_addr.s_addr = htonl(g_resolve_addr);
     }
     return g_resolve_result;
 }
@@ -167,8 +197,12 @@ int
 dsd_socket_sendto(dsd_socket_t sock, const void* buf, size_t len, int flags, const struct sockaddr* dest_addr,
                   int addrlen) {
     (void)flags;
-    (void)dest_addr;
     (void)addrlen;
+    if (dest_addr) {
+        const struct sockaddr_in* in = (const struct sockaddr_in*)(const void*)dest_addr;
+        g_last_sendto_addr = ntohl(in->sin_addr.s_addr);
+        g_last_sendto_port = ntohs(in->sin_port);
+    }
     g_last_sendto_sock = sock;
     g_last_sendto_len = len;
     size_t copy_len = len;
@@ -526,9 +560,124 @@ test_udp_bind_paths(void) {
     return 0;
 }
 
+/* Whether @p sock was closed since the stubs were reset. */
+static int
+was_closed(dsd_socket_t sock) {
+    for (int i = 0; i < g_closed_count; i++) {
+        if (g_closed[i] == sock) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* Where the digital and the analog blaster send now, as checked against @p addr, @p port and @p port + 2. The blasters
+   read no decoder state. */
+static void
+assert_sends_to(dsd_opts* opts, uint32_t addr, int port) {
+    const uint8_t payload[] = {1, 2, 3};
+    udp_socket_blaster(opts, NULL, sizeof(payload), payload);
+    assert(g_last_sendto_sock == opts->udp_sockfd);
+    assert(g_last_sendto_addr == addr);
+    assert(g_last_sendto_port == port);
+    udp_socket_blasterA(opts, NULL, sizeof(payload), payload);
+    assert(g_last_sendto_sock == opts->udp_sockfdA);
+    assert(g_last_sendto_addr == addr);
+    assert(g_last_sendto_port == port + 2);
+}
+
+/* One refused change: what fails, and the candidate sockets (from 30 on) it must have closed. */
+typedef struct {
+    int resolve_fails;
+    int create_fail_at;
+    int setsockopt_fail_at;
+    int port;
+    int long_host;
+    int closed; /* candidates closed, 30 first */
+} retarget_refusal;
+
+static void
+expect_refused(dsd_opts* opts, const retarget_refusal* r) {
+    static char long_host[sizeof(((dsd_opts*)0)->udp_hostname) + 1];
+    DSD_MEMSET(long_host, 'h', sizeof long_host - 1U);
+    reset_stubs();
+    g_create_next = (dsd_socket_t)30;
+    g_resolve_addr = 0xC0000202U;
+    g_resolve_result = r->resolve_fails ? -1 : 0;
+    g_create_fail_at = r->create_fail_at;
+    g_setsockopt_fail_at = r->setsockopt_fail_at;
+    assert(udp_audio_retarget(opts, r->long_host ? long_host : "second.example", r->port) != 0);
+    /* The old sockets, destinations and options stay; only the candidates made are closed. */
+    assert(opts->udp_sockfd == (dsd_socket_t)20 && opts->udp_sockfdA == (dsd_socket_t)21);
+    assert(g_closed_count == r->closed);
+    for (int i = 0; i < r->closed; i++) {
+        assert(was_closed((dsd_socket_t)(30 + i)));
+    }
+    assert(strcmp(opts->udp_hostname, "first.example") == 0 && opts->udp_portno == 23456);
+    assert_sends_to(opts, 0xC0000201U, 23456);
+}
+
+/* Issue #1020 B3/B4: a running UDP output's change of target makes both sockets for it, from one lookup, before the old
+   ones close. Every refusal (a lookup that fails, a socket or its option that cannot be made, a port with no port + 2
+   or none at all, a host name too long) leaves the old sockets, their destinations and the options as they were,
+   closing only what it made; a change that goes through closes each old socket once, descriptor 0 included. */
+static int
+test_udp_retarget(void) {
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(*opts));
+    assert(opts != NULL);
+    init_opts(opts);
+    opts->udp_sockfd = DSD_INVALID_SOCKET;
+    opts->udp_sockfdA = DSD_INVALID_SOCKET;
+    reset_stubs();
+    g_create_next = (dsd_socket_t)20;
+    g_resolve_addr = 0xC0000201U;
+    assert(udp_audio_retarget(opts, "first.example", 23456) == 0);
+    assert(strcmp(g_last_resolve_host, "first.example") == 0);
+    assert(opts->udp_sockfd == (dsd_socket_t)20 && opts->udp_sockfdA == (dsd_socket_t)21);
+    assert(g_resolve_count == 1 && g_close_count == 0);
+    assert(strcmp(opts->udp_hostname, "first.example") == 0 && opts->udp_portno == 23456);
+    assert_sends_to(opts, 0xC0000201U, 23456);
+
+    static const retarget_refusal refusals[] = {
+        {.resolve_fails = 1, .port = 30000, .closed = 0},
+        {.create_fail_at = 1, .port = 30000, .closed = 0},
+        {.create_fail_at = 2, .port = 30000, .closed = 1},
+        {.setsockopt_fail_at = 1, .port = 30000, .closed = 1},
+        {.setsockopt_fail_at = 2, .port = 30000, .closed = 2},
+        {.port = 65534, .closed = 0},
+        {.port = 0, .closed = 0},
+        {.port = -5, .closed = 0},
+        {.long_host = 1, .port = 30000, .closed = 0},
+    };
+    for (size_t i = 0; i < sizeof refusals / sizeof refusals[0]; i++) {
+        expect_refused(opts, &refusals[i]);
+    }
+
+    reset_stubs();
+    g_create_next = (dsd_socket_t)40;
+    g_resolve_addr = 0xC0000202U;
+    assert(udp_audio_retarget(opts, "second.example", 30000) == 0);
+    assert(g_resolve_count == 1 && strcmp(g_last_resolve_host, "second.example") == 0);
+    assert(g_closed_count == 2 && was_closed((dsd_socket_t)20) && was_closed((dsd_socket_t)21));
+    assert(opts->udp_sockfd == (dsd_socket_t)40 && opts->udp_sockfdA == (dsd_socket_t)41);
+    assert(strcmp(opts->udp_hostname, "second.example") == 0 && opts->udp_portno == 30000);
+    assert_sends_to(opts, 0xC0000202U, 30000);
+
+    /* Descriptor 0 is a socket: closed once; no analog socket open closes nothing for it. */
+    opts->udp_sockfd = (dsd_socket_t)0;
+    opts->udp_sockfdA = DSD_INVALID_SOCKET;
+    reset_stubs();
+    g_create_next = (dsd_socket_t)50;
+    assert(udp_audio_retarget(opts, "second.example", 65533) == 0);
+    assert(g_closed_count == 1 && was_closed((dsd_socket_t)0));
+    free(opts);
+    return 0;
+}
+
 int
 main(void) {
     int rc = 0;
+    rc |= test_udp_retarget();
     rc |= test_udp_connect_failures();
     rc |= test_udp_connect_success_and_send_paths();
     rc |= test_udp_send_failures_are_rate_limited();

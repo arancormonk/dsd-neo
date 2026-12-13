@@ -5429,14 +5429,19 @@ dsd_engine_cleanup_close_radio(dsd_opts* opts, dsd_state* state) {
 
 static void
 dsd_engine_cleanup_close_net(dsd_opts* opts) {
+    /* Each closed socket is marked closed: a host that runs another session on these options would otherwise close
+       a number the system has handed to a new socket (a UDP output change closes the sockets it replaces). */
     if (opts->udp_sockfd != DSD_INVALID_SOCKET) {
         dsd_socket_close(opts->udp_sockfd);
+        opts->udp_sockfd = DSD_INVALID_SOCKET;
     }
     if (opts->udp_sockfdA != DSD_INVALID_SOCKET) {
         dsd_socket_close(opts->udp_sockfdA);
+        opts->udp_sockfdA = DSD_INVALID_SOCKET;
     }
     if (opts->m17_udp_sock != DSD_INVALID_SOCKET) {
         dsd_socket_close(opts->m17_udp_sock);
+        opts->m17_udp_sock = DSD_INVALID_SOCKET;
     }
     if (opts->udp_in_ctx) {
         udp_input_stop(opts);

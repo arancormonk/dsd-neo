@@ -722,39 +722,31 @@ svc_set_pulse_input(dsd_opts* opts, dsd_state* state, const char* device) {
 }
 
 int
-svc_udp_output_config(dsd_opts* opts, dsd_state* state, const char* host, int port) {
-    if (!opts || !state || !host || port <= 0) {
+svc_m17_ip_receiver_runs(const dsd_opts* opts) {
+    return opts && opts->m17decoderip == 1 && opts->playfiles != 1 && opts->m17encoder != 1 && opts->m17encoderbrt != 1
+           && opts->m17encoderpkt != 1;
+}
+
+int
+svc_udp_output_config(dsd_opts* opts, const dsd_state* state, const char* host, int port) {
+    if (!opts || !state || !host) {
         return -1;
     }
-    DSD_STRNCPY(opts->udp_hostname, host, sizeof opts->udp_hostname - 1);
-    opts->udp_hostname[sizeof opts->udp_hostname - 1] = '\0';
-    opts->udp_portno = port;
-    int err = udp_socket_connect(opts, state);
-    if (err < 0) {
-        /* The new target is refused: an open analog socket keeps sending where it did. */
+    /* The receiver reads its frames from udp_sockfd: a new output socket would take it away. */
+    if (svc_m17_ip_receiver_runs(opts)) {
+        return SVC_UDP_OUTPUT_M17_RECEIVER;
+    }
+    /* Both sockets, digital and analog (port + 2), are made for the new target before the old ones close, whatever the
+       mode writes now (a scan row may have displaced the configured family): a target refused (a port out of range
+       included, which it logs) changes nothing, and the output sends where it did. */
+    if (udp_audio_retarget(opts, host, port) != 0) {
         return -1;
     }
     opts->audio_out_type = 8;
-    /* An open analog socket (port + 2) sends to the previous host and port. Close it and reopen it below for the new
-       target, whether or not the current mode writes to it, so a writer turned back on later finds it as it found the
-       old one. With no analog socket open, one is opened below only when the current mode writes to it (the -8 monitor
-       or an EDACS session; Auto merely enabling ProVoice writes none), and otherwise by the lazy open of a later
-       writer (dsd_audio_ensure_analog_output(): a switch to Analog or EDACS, Input Monitor turned on), which opens
-       only an invalid descriptor. */
-    const int analog_socket_was_open = (opts->udp_sockfdA != DSD_INVALID_SOCKET) ? 1 : 0;
-    if (analog_socket_was_open) {
-        (void)dsd_socket_close(opts->udp_sockfdA);
-        opts->udp_sockfdA = DSD_INVALID_SOCKET;
-    }
-    const int analog_writer = (opts->monitor_input_audio == 1 || dsd_edacs_session(opts, state)) ? 1 : 0;
-    if ((analog_writer || analog_socket_was_open) && udp_socket_connectA(opts, state) < 0) {
-        /* udp_socket_connectA() can fail after it created the socket: close that one, and leave the descriptor
-           invalid, not 0 (a valid descriptor), since the analog sink is reopened lazily only from invalid. */
-        if (opts->udp_sockfdA != DSD_INVALID_SOCKET) {
-            (void)dsd_socket_close(opts->udp_sockfdA);
-        }
-        opts->udp_sockfdA = DSD_INVALID_SOCKET;
-    }
+    /* As at startup (`-fh -T -8 -o udp`): a trunked EDACS session on UDP output turns the -8 monitor off. */
+    (void)dsd_edacs_session_trunked_monitor_off(opts, state);
+    /* The local device streams have no writer now; a switch back to Pulse opens them again. */
+    closeAudioOutput(opts);
     return 0;
 }
 

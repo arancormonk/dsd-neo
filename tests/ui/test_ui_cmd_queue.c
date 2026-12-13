@@ -1813,6 +1813,25 @@ test_file_network_and_import_commands(void) {
     rc |= expect_str("malformed udp input leaves device", opts.audio_in_dev, "unchanged");
     rc |= expect_int("malformed udp input leaves type", opts.audio_in_type, AUDIO_IN_STDIN);
 
+    /* A UDP output target with no analog port (port + 2) is refused before any socket or lookup (issue #1020): the
+       output stays, and the command says so. While the M17 UDP/IP receiver runs, whose frames arrive on the UDP output's
+       socket, any target is refused, saying why. */
+    const int udp_out_type_before = opts.audio_out_type;
+    post_host_port(DSD_APP_CMD_UDP_OUT_CFG, "127.0.0.1", 65534);
+    rc |= expect_int("udp output with no analog port applied", dsd_app_drain_cmds(&opts, &state), 1);
+    rc |= expect_int("it fails the command", dsd_app_command_test_last_failed(), 1);
+    rc |= expect_int("the output stays", opts.audio_out_type, udp_out_type_before);
+    rc |= expect_contains("it says so", state.ui_msg,
+                          "Failed, output unchanged (see log): UDP output -> 127.0.0.1:65534");
+    opts.m17decoderip = 1;
+    post_host_port(DSD_APP_CMD_UDP_OUT_CFG, "127.0.0.1", 23456);
+    rc |= expect_int("udp output under the M17 receiver applied", dsd_app_drain_cmds(&opts, &state), 1);
+    rc |= expect_int("it fails the command", dsd_app_command_test_last_failed(), 1);
+    rc |= expect_int("the output stays", opts.audio_out_type, udp_out_type_before);
+    rc |= expect_contains("it says why", state.ui_msg,
+                          "Failed: UDP output cannot change while decoding M17 UDP/IP frames");
+    opts.m17decoderip = 0;
+
     post_host_port(DSD_APP_CMD_UDP_OUT_CFG, "127.0.0.1", 0);
     post_host_port(DSD_APP_CMD_TCP_CONNECT_AUDIO_CFG, "127.0.0.1", -1);
     post_host_port(DSD_APP_CMD_RIGCTL_CONNECT_CFG, "127.0.0.1", -1);

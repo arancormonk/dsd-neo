@@ -1377,11 +1377,15 @@ ui_cmd_handle_udp_out_cfg(dsd_opts* opts, dsd_state* state, const struct dsd_app
     int result = UI_CMD_APPLY_COMPLETED;
     if (state && ui_cmd_parse_host_port_payload(c, host, sizeof host, &port)) {
         int rc = svc_udp_output_config(opts, state, host, port);
+        if (rc == SVC_UDP_OUTPUT_M17_RECEIVER) {
+            ui_set_toast(state, 4, "Failed: UDP output cannot change while decoding M17 UDP/IP frames");
+            return UI_CMD_APPLY_FAILED;
+        }
         result = ui_cmd_apply_status_from_service_rc(rc);
         if (rc == 0) {
             ui_set_toast(state, 3, "UDP output configured: %s:%d", host, (int)port);
         } else {
-            ui_set_toast(state, 4, "UDP output failed: %s:%d", host, (int)port);
+            ui_set_toast(state, 4, "Failed, output unchanged (see log): UDP output -> %s:%d", host, (int)port);
         }
     }
     return result;
