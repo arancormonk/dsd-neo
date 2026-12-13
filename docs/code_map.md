@@ -13393,10 +13393,7 @@ Key public headers:
     realtime pacing is rebased to the resume, the resampler starts fresh, and what was in the ring or the decoder's
     cache is dropped (a few ms). Test: `IO_RTL_REPLAY_RESUME`.
   - App-control re-plan (issue #701): `svc_rtl_replay_replan_locked()` (decoder thread, P25 SM tick guard held) asks
-    `rtl_stream_replay_replan_check()` whether the options plan another chain (or the same chain while the demodulator
-    runs a digital resample policy other than the options', `rtl_stream_get_digital_resample_mode()`, which a stream
-    copies only when it opens: issue #1027; `svc_fixed_stream_replan_locked()` restarts a raw I/Q stream for it the
-    same way), stops with the decode clock kept on the
+    `rtl_stream_replay_replan_check()` whether the options plan another chain, stops with the decode clock kept on the
     capture (`svc_rtl_stop_ex_locked()`), and starts at the checkpoint, taking no source carrier boundary (the replay
     stays on its carrier); a refused plan, or a failed start, puts the caller's receive profile back through its restore
     callback and resumes the previous chain from the same checkpoint, and a recovery that fails too takes the caller's
