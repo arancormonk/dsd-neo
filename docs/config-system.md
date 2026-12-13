@@ -466,8 +466,9 @@ the program runs (a patch, or Config > Load) whose `[input]` does not name `digi
 runs; one that names another policy while an I/Q replay, a raw I/Q stream or the IF audio input runs is refused whole,
 as those streams take the policy only when they open: it takes effect at a restart. A config without an `[input]`, or one that is not applied, keeps the saved one.
 Once the session leaves the replay, it saves the input it runs again; the RTL-SDR row that returns it to the replay
-keeps saving the input it left (an input value it ran that its key cannot hold whole, such as a `-i` path over 1023
-bytes, stays refused by every save of the replay, naming the key, until a config names that key). An `[input]` no config can start (a file input whose `file_path` is an `iqreplay:...`
+keeps saving the input it left. An input running a value its key cannot hold whole, such as a `-i` path over 1023
+bytes, has no `[input]` the replay could save: the row refuses to return to the replay from it, naming the key, and the
+input runs on. An `[input]` no config can start (a file input whose `file_path` is an `iqreplay:...`
 spec) is never kept for a save, and `--validate-config` reports such a `file_path` as an error. A bare `-i tcp` or
 `-i udp` is saved as the `tcp` or `udp` source it opens (the session's endpoint, `localhost:7355` or `127.0.0.1:7355` by
 default).
