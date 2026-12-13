@@ -47,6 +47,20 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS ON)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
+# 64-bit file offsets on every POSIX build. Without them a 32-bit glibc build
+# fails with EOVERFLOW: stat() and fstat() for a file over 2 GiB or a 64-bit inode
+# number (a FIFO on overlayfs, a file on XFS or NFS), readdir() for an entry with
+# such an inode, and seeks past 2 GiB; a 32-bit bionic build cannot seek past 2 GiB. Set at directory scope before the
+# first subdirectory, so every target takes it, vendored code included, and on the
+# command line, ahead of the forced safe_api.h include and every system header.
+# Where off_t is already 64-bit it changes no type's width. Windows is left out:
+# MSVC ignores it, mingw-w64 would remap off_t and lseek, and its dsd_stat_t is
+# struct _stat64. include/dsd-neo/platform/file_compat.h asserts the widths, so a
+# file that includes it and would get a narrow layout fails to compile.
+if(NOT WIN32)
+    add_compile_definitions(_FILE_OFFSET_BITS=64)
+endif()
+
 # MSVC: enable C11 atomics for <stdatomic.h>
 #
 # MSVC currently requires explicit opt-in for C11 atomics; otherwise it defines
