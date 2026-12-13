@@ -44,7 +44,10 @@
  * Module State
  *============================================================================*/
 
-static int s_initialized = 0;
+/* Whether Pa_Initialize() has run without its Pa_Terminate(). Set and cleared only under the lifecycle lock, so two
+   threads that open a stream or list the devices at once (the decoder thread's output switch, the terminal's device
+   chooser) initialize PortAudio once; read outside it only to skip the lock once it is set. */
+static atomic_int s_initialized = 0;
 
 /* PortAudio keeps its open streams on an unlocked global list, so no two threads may open, start, stop or close
    streams at once. With output device recovery (issue #659) the pumps do that too, so every such call takes this lock.
@@ -525,31 +528,37 @@ find_device_by_name(const char* name, int is_input, int exact, int* ambiguous) {
 
 int
 dsd_audio_init(void) {
-    if (s_initialized) {
+    if (atomic_load(&s_initialized)) {
         return 0;
     }
 
     portaudio_lifecycle_lock();
+    if (atomic_load(&s_initialized)) {
+        portaudio_lifecycle_unlock();
+        return 0;
+    }
     PaError err = Pa_Initialize();
+    if (err == paNoError) {
+        atomic_store(&s_initialized, 1);
+    }
     portaudio_lifecycle_unlock();
     if (err != paNoError) {
         set_error_pa(err);
         return -1;
     }
 
-    s_initialized = 1;
     set_error(NULL);
     return 0;
 }
 
 void
 dsd_audio_cleanup(void) {
-    if (s_initialized) {
-        portaudio_lifecycle_lock();
+    portaudio_lifecycle_lock();
+    if (atomic_load(&s_initialized)) {
         Pa_Terminate();
-        portaudio_lifecycle_unlock();
-        s_initialized = 0;
+        atomic_store(&s_initialized, 0);
     }
+    portaudio_lifecycle_unlock();
 }
 
 /* A device's index and name as PortAudio lists them (the name is its description too). A name longer than the longest
@@ -570,7 +579,7 @@ portaudio_enum_fill_device(dsd_audio_device* dev, int index, const char* name) {
 
 int
 dsd_audio_enumerate_devices(dsd_audio_device* inputs, dsd_audio_device* outputs, int max_count) {
-    if (!s_initialized) {
+    if (!atomic_load(&s_initialized)) {
         if (dsd_audio_init() != 0) {
             return -1;
         }
@@ -634,7 +643,7 @@ portaudio_listed_name(const char* name) {
 
 int
 dsd_audio_list_devices(void) {
-    if (!s_initialized) {
+    if (!atomic_load(&s_initialized)) {
         if (dsd_audio_init() != 0) {
             DSD_FPRINTF(stderr, "Error: Failed to initialize PortAudio: %s\n", dsd_audio_get_error());
             return -1;
@@ -706,7 +715,7 @@ dsd_audio_open_input(const dsd_audio_params* params) {
         return NULL;
     }
 
-    if (!s_initialized) {
+    if (!atomic_load(&s_initialized)) {
         if (dsd_audio_init() != 0) {
             return NULL;
         }
@@ -962,7 +971,7 @@ dsd_audio_open_output(const dsd_audio_params* params) {
         return NULL;
     }
 
-    if (!s_initialized && dsd_audio_init() != 0) {
+    if (!atomic_load(&s_initialized) && dsd_audio_init() != 0) {
         return NULL;
     }
 
