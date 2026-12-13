@@ -18909,8 +18909,11 @@ save_and_reload_config(const dsdneoUserConfig* snap, dsdneoUserConfig* back, cha
  */
 static int
 test_replay_saves_digital_resample_it_runs(void) {
-    static dsd_opts opts;
-    static dsd_state state;
+    dsd_opts* opts = NULL;
+    dsd_state* state = NULL;
+    if (heap_fixture_new(&opts, &state) != 0) {
+        return 1;
+    }
     static void* fake_ctx[2];
     static dsdneoUserConfig saved_stream;
     static dsdneoUserConfig cfg;
@@ -18919,16 +18922,16 @@ test_replay_saves_digital_resample_it_runs(void) {
     char text[8192];
     int rc = 0;
     stream_input_config(&saved_stream, "240k", "cs16");
-    init_replay_replan_context(&opts, &state, fake_ctx, 48000U, 48, 48, DSD_RTL_DSP_BW_SOURCE_DEFAULT);
-    rc |= expect_int("replay digital_resample: retained", dsd_user_config_retain_input(&state, &saved_stream), 0);
+    init_replay_replan_context(opts, state, fake_ctx, 48000U, 48, 48, DSD_RTL_DSP_BW_SOURCE_DEFAULT);
+    rc |= expect_int("replay digital_resample: retained", dsd_user_config_retain_input(state, &saved_stream), 0);
     dsd_user_config_init(&cfg);
     (void)dsd_user_config_apply_section(&cfg, "input");
     rc |= expect_int("replay digital_resample: patch key",
                      dsd_user_config_apply_key(&cfg, "input", "digital_resample", "off\"#"), 1);
-    rc |= submit_config(&opts, &state, &cfg, "replay digital_resample patch");
+    rc |= submit_config(opts, state, &cfg, "replay digital_resample patch");
     rc |= expect_int("replay digital_resample: not failed", dsd_app_command_test_last_failed(), 0);
-    rc |= expect_int("replay digital_resample: the replay runs auto", opts.digital_resample_mode, 0); /* auto */
-    dsd_snapshot_opts_to_user_config(&opts, &state, &snap);
+    rc |= expect_int("replay digital_resample: the replay runs auto", opts->digital_resample_mode, 0); /* auto */
+    dsd_snapshot_opts_to_user_config(opts, state, &snap);
     rc |= expect_int("replay digital_resample: saved and reloaded",
                      save_and_reload_config(&snap, &back, text, sizeof text), 0);
     rc |= expect_true("replay digital_resample: the save names the policy it ran",
@@ -18951,9 +18954,9 @@ test_replay_saves_digital_resample_it_runs(void) {
         static dsdneoUserConfig off_stream;
         stream_input_config(&off_stream, "240k", "cs16");
         DSD_SNPRINTF(off_stream.digital_resample, sizeof off_stream.digital_resample, "%s", "off");
-        rc |= expect_int("replay digital_resample follows: retained", dsd_user_config_retain_input(&state, &off_stream),
+        rc |= expect_int("replay digital_resample follows: retained", dsd_user_config_retain_input(state, &off_stream),
                          0);
-        opts.digital_resample_mode = 2;
+        opts->digital_resample_mode = 2;
         g_fake_replay.running_policy = 2;
         g_fake_replay.checkpoint_reads = 0;
         g_fake_replay.checkpoint.data_offset = 30720U;
@@ -18962,9 +18965,9 @@ test_replay_saves_digital_resample_it_runs(void) {
         dsd_user_config_init(&cfg);
         (void)dsd_user_config_apply_section(&cfg, "input");
         (void)dsd_user_config_apply_key(&cfg, "input", k_follow[i].key, k_follow[i].value);
-        rc |= submit_config(&opts, &state, &cfg, "replay digital_resample follows: patch");
+        rc |= submit_config(opts, state, &cfg, "replay digital_resample follows: patch");
         rc |= expect_int("replay digital_resample follows: not failed", dsd_app_command_test_last_failed(), 0);
-        rc |= expect_int("replay digital_resample follows: runs", opts.digital_resample_mode, k_follow[i].want);
+        rc |= expect_int("replay digital_resample follows: runs", opts->digital_resample_mode, k_follow[i].want);
         rc |= expect_int("replay digital_resample follows: the demodulator runs it", g_fake_replay.running_policy,
                          k_follow[i].want);
         const int reopens = k_follow[i].want != 2 ? 1 : 0;
@@ -18974,14 +18977,15 @@ test_replay_saves_digital_resample_it_runs(void) {
             rc |= expect_true("replay digital_resample follows: decode time stays on the capture",
                               dsd_decode_clock_source() == DSD_DECODE_CLOCK_REPLAY);
         }
-        dsd_snapshot_opts_to_user_config(&opts, &state, &snap);
+        dsd_snapshot_opts_to_user_config(opts, state, &snap);
         rc |= expect_int("replay digital_resample follows: saves", dsd_user_config_digital_resample_after(&snap, -1),
                          k_follow[i].want);
     }
-    state.rtl_ctx = NULL;
-    freeState(&state);
+    state->rtl_ctx = NULL;
+    freeState(state);
     reset_rx_family_wrap();
     dsd_decode_clock_use_system();
+    heap_fixture_free(opts, state);
     return rc;
 }
 
@@ -18992,37 +18996,40 @@ test_replay_saves_digital_resample_it_runs(void) {
  */
 static int
 test_replay_return_keeps_an_unholdable_input_refused(void) {
-    static dsd_opts opts;
-    static dsd_state state;
+    dsd_opts* opts = NULL;
+    dsd_state* state = NULL;
+    if (heap_fixture_new(&opts, &state) != 0) {
+        return 1;
+    }
     static void* fake_ctx[2];
     static dsdneoUserConfig loaded;
     static dsdneoUserConfig snap;
     static const char k_before[] = "[input]\nsource = \"pulse\"\n";
     int rc = 0;
     init_replay_loaded_input(&loaded);
-    init_replay_replan_context(&opts, &state, fake_ctx, 48000U, 48, 48, DSD_RTL_DSP_BW_SOURCE_DEFAULT);
-    rc |= expect_int("long path: retained", dsd_user_config_retain_input(&state, &loaded), 0);
+    init_replay_replan_context(opts, state, fake_ctx, 48000U, 48, 48, DSD_RTL_DSP_BW_SOURCE_DEFAULT);
+    rc |= expect_int("long path: retained", dsd_user_config_retain_input(state, &loaded), 0);
     arm_open_audio_input_stub(1, 0);
     rc |= expect_int("long path: leave for pulse", post_empty(DSD_APP_CMD_INPUT_SET_PULSE),
                      DSD_APP_COMMAND_SUBMIT_QUEUED);
-    rc |= expect_int("long path: drained", dsd_app_drain_cmds(&opts, &state), 1);
+    rc |= expect_int("long path: drained", dsd_app_drain_cmds(opts, state), 1);
     arm_open_audio_input_stub(0, 0);
     /* The session runs a file named by a path longer than file_path's 1023 bytes. */
     char long_path[1500];
     DSD_MEMSET(long_path, 'p', sizeof long_path - 1U);
     long_path[0] = '/';
     long_path[sizeof long_path - 1U] = '\0';
-    DSD_SNPRINTF(opts.audio_in_dev, sizeof opts.audio_in_dev, "%s", long_path);
-    opts.audio_in_type = AUDIO_IN_WAV;
-    DSD_SNPRINTF(opts.radio_in_dev, sizeof opts.radio_in_dev, "%s", "iqreplay:capture.iq.json");
-    state.rtl_ctx = NULL;
+    DSD_SNPRINTF(opts->audio_in_dev, sizeof opts->audio_in_dev, "%s", long_path);
+    opts->audio_in_type = AUDIO_IN_WAV;
+    DSD_SNPRINTF(opts->radio_in_dev, sizeof opts->radio_in_dev, "%s", "iqreplay:capture.iq.json");
+    state->rtl_ctx = NULL;
     g_config_rtl_open_ok = 1;
     rc |= expect_int("long path: back to the replay", post_empty(DSD_APP_CMD_RTL_ENABLE_INPUT),
                      DSD_APP_COMMAND_SUBMIT_QUEUED);
-    rc |= expect_int("long path: back to the replay drained", dsd_app_drain_cmds(&opts, &state), 1);
+    rc |= expect_int("long path: back to the replay drained", dsd_app_drain_cmds(opts, state), 1);
     g_config_rtl_open_ok = 0;
-    rc |= expect_true("long path: the replay runs", dsd_opts_input_is_iq_replay(&opts));
-    dsd_snapshot_opts_to_user_config(&opts, &state, &snap);
+    rc |= expect_true("long path: the replay runs", dsd_opts_input_is_iq_replay(opts));
+    dsd_snapshot_opts_to_user_config(opts, state, &snap);
     rc |= expect_true("long path: the replay saves the file input it left",
                       snap.has_input && snap.input_source == DSDCFG_INPUT_FILE);
     const char* marked = dsd_user_config_unholdable_key(&snap);
@@ -19048,10 +19055,11 @@ test_replay_return_keeps_an_unholdable_input_refused(void) {
         rc |= expect_str("long path: the file is left as it was", text, k_before);
         (void)remove(path);
     }
-    state.rtl_ctx = NULL;
-    freeState(&state);
+    state->rtl_ctx = NULL;
+    freeState(state);
     reset_rx_family_wrap();
     dsd_decode_clock_use_system();
+    heap_fixture_free(opts, state);
     return rc;
 }
 

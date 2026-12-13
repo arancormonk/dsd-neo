@@ -80,12 +80,22 @@ rt_file_text(const char* path) {
     return text;
 }
 
-/* What dsd_user_config_render_ini() writes for @p cfg. */
+/* What dsd_user_config_render_ini() writes for @p cfg, through a project temp file (tmpfile() can fail on Windows,
+   in the drive root); a temp file that cannot be made is said, and gives "". */
 std::string
 rt_render(const dsdneoUserConfig* cfg) {
     std::string text;
-    FILE* tmp = tmpfile();
+    char path[DSD_TEST_PATH_MAX];
+    const int fd = dsd_test_mkstemp(path, sizeof path, "dsdneo_config_render");
+    if (fd < 0) {
+        DSD_FPRINTF(stderr, "FAIL: dsd_test_mkstemp failed for a render: %s\n", strerror(errno));
+        return text;
+    }
+    FILE* tmp = dsd_test_fdopen(fd, "w+b");
     if (tmp == nullptr) {
+        DSD_FPRINTF(stderr, "FAIL: opening the render's temp file failed: %s\n", strerror(errno));
+        (void)dsd_close(fd);
+        (void)remove(path);
         return text;
     }
     dsd_user_config_render_ini(cfg, tmp);
@@ -97,6 +107,7 @@ rt_render(const dsdneoUserConfig* cfg) {
         }
     }
     fclose(tmp);
+    (void)remove(path);
     return text;
 }
 
@@ -135,6 +146,33 @@ rt_iq_stream_input(dsdneoUserConfig* cfg) {
     (void)dsd_user_config_apply_key(cfg, "input", "iq_rate", "240000");
     (void)dsd_user_config_apply_key(cfg, "input", "iq_format", "cs16");
 }
+
+/* A decoder fixture on the heap, never static (dsd_opts and dsd_state are large): zeroed, and freed with the state's
+   extensions when it goes. */
+struct rt_session {
+    dsd_opts* opts = static_cast<dsd_opts*>(calloc(1, sizeof(dsd_opts)));
+    dsd_state* state = static_cast<dsd_state*>(calloc(1, sizeof(dsd_state)));
+
+    rt_session() = default;
+
+    ~rt_session() {
+        if (state != nullptr) {
+            dsd_state_ext_free_all(state);
+        }
+        free(opts);
+        free(state);
+    }
+
+    rt_session(const rt_session&) = delete;
+    rt_session& operator=(const rt_session&) = delete;
+    rt_session(rt_session&&) = delete;
+    rt_session& operator=(rt_session&&) = delete;
+
+    bool
+    ok() const {
+        return opts != nullptr && state != nullptr;
+    }
+};
 
 dsdneoUserConfig*
 rt_new_config(void) {
@@ -298,8 +336,12 @@ test_digital_resample_saved_for_every_source(void) {
  */
 int
 test_pcm_snapshot_keeps_digital_resample(void) {
-    static dsd_opts opts;
-    static dsd_state state;
+    rt_session session;
+    if (!session.ok()) {
+        return 1;
+    }
+    dsd_opts& opts = *session.opts;
+    dsd_state& state = *session.state;
     dsdneoUserConfig* snap = rt_new_config();
     if (snap == nullptr) {
         return 1;
@@ -338,7 +380,11 @@ test_pcm_snapshot_keeps_digital_resample(void) {
  */
 int
 test_retained_digital_resample_follows_what_runs(void) {
-    static dsd_state state;
+    rt_session session;
+    if (!session.ok()) {
+        return 1;
+    }
+    dsd_state& state = *session.state;
     dsdneoUserConfig* retained = rt_new_config();
     dsdneoUserConfig* patch = rt_new_config();
     dsdneoUserConfig* held = rt_new_config();
@@ -369,6 +415,19 @@ test_retained_digital_resample_follows_what_runs(void) {
         dsd_user_config_init(patch);
         (void)dsd_user_config_apply_section(patch, "input");
         (void)dsd_user_config_apply_key(patch, "input", c.key, c.value);
+        /* The reset names auto, so the merge takes it; a patch that names another key names no policy. */
+        const std::string patch_text = rt_render(patch);
+        const bool reset = strcmp(c.key, "digital_resample") == 0 && c.value[0] == '\0';
+        const bool unnamed = strcmp(c.key, "digital_resample") != 0;
+        if ((reset
+             && (strcmp(patch->digital_resample, "auto") != 0
+                 || rt_count(patch_text, "digital_resample = \"auto\"\n") != 1U
+                 || rt_count(patch_text, "digital_resample") != 1U))
+            || (unnamed && (patch->digital_resample[0] != '\0' || rt_count(patch_text, "digital_resample") != 0U))) {
+            DSD_FPRINTF(stderr, "FAIL: retained digital_resample %s: the patch holds \"%.8s\"; rendered:\n%s\n",
+                        c.label, patch->digital_resample, patch_text.c_str());
+            rc |= 1;
+        }
         const int runs = dsd_user_config_digital_resample_after(patch, -1);
         rc |= dsd_user_config_merge_retained_input(&state, patch) != 0 ? 1 : 0;
         DSD_MEMSET(held, 0, sizeof *held);
@@ -486,6 +545,22 @@ rt_text_key_field(dsdneoUserConfig* cfg, const rt_text_key& k, size_t* size) {
     return nullptr;
 }
 
+const char k_rt_before[] = "[input]\nsource = \"pulse\"\n\n[profile.kept]\ninput.pulse_source = \"Kept\"\n";
+const char k_rt_poison[] = "x\"#y";
+
+/* The text of @p k's [input] endpoint field the inactive control could overwrite (file_path, udp_addr), else the
+   poison itself (a field the control leaves alone). */
+std::string
+rt_text_key_field_text(const dsdneoUserConfig* cfg, const rt_text_key& k) {
+    if (strcmp(k.key, "file_path") == 0) {
+        return cfg->file_path;
+    }
+    if (strcmp(k.key, "udp_addr") == 0) {
+        return cfg->udp_addr;
+    }
+    return k_rt_poison;
+}
+
 /* The list number of a targets_csv key (1 for targets_csv), 0 for another key. */
 int
 rt_list_number(const char* key) {
@@ -529,9 +604,6 @@ rt_has_key_line(const std::string& text, const char* key) {
     const std::string line = std::string(key) + " = ";
     return text.compare(0, line.size(), line) == 0 || text.find("\n" + line) != std::string::npos;
 }
-
-const char k_rt_before[] = "[input]\nsource = \"pulse\"\n\n[profile.kept]\ninput.pulse_source = \"Kept\"\n";
-const char k_rt_poison[] = "x\"#y";
 
 /* One quoted key at @p value: its save refused naming it, the file (with a profile) byte for byte as it was; the raw
    render leaving it out, saying so; no log line holding the value. 0 when all hold. */
@@ -615,9 +687,14 @@ test_quoted_text_keys_read_back(void) {
         /* The inactive control: the writer writes no such line, so the value refuses nothing. */
         rt_text_key_config(cfg, k, k_rt_poison);
         if (k.source != nullptr) {
-            cfg->input_source = strcmp(k.source, "file") == 0 ? DSDCFG_INPUT_UDP : DSDCFG_INPUT_FILE;
-            DSD_SNPRINTF(cfg->file_path, sizeof cfg->file_path, "%s", "kept.wav");
-            DSD_SNPRINTF(cfg->udp_addr, sizeof cfg->udp_addr, "%s", "127.0.0.1");
+            /* Another source, its own endpoint set; the poisoned field stays as it is. */
+            if (strcmp(k.source, "file") == 0) {
+                cfg->input_source = DSDCFG_INPUT_UDP;
+                DSD_SNPRINTF(cfg->udp_addr, sizeof cfg->udp_addr, "%s", "127.0.0.1");
+            } else {
+                cfg->input_source = DSDCFG_INPUT_FILE;
+                DSD_SNPRINTF(cfg->file_path, sizeof cfg->file_path, "%s", "kept.wav");
+            }
             dsd_user_config_drop_if_keys(cfg);
         } else if (strcmp(k.section, "output") == 0) {
             cfg->has_output = 0;
@@ -634,10 +711,12 @@ test_quoted_text_keys_read_back(void) {
         } else if (strcmp(k.section, "recording") == 0) {
             cfg->has_recording = 0;
         }
+        const bool poisoned = rt_text_key_field_text(cfg, k) == k_rt_poison;
         if (strcmp(k.key, "if_device") != 0 && strcmp(k.key, "if_freq") != 0
-            && (rt_save_and_reload(cfg, back, &save_rc) != 0 || save_rc != 0)) {
-            DSD_FPRINTF(stderr, "FAIL: quoted %s inactive (source %s): save rc %d\n", k.key, k.source ? k.source : "-",
-                        save_rc);
+            && (!poisoned || rt_has_key_line(rt_render(cfg), k.key) || rt_save_and_reload(cfg, back, &save_rc) != 0
+                || save_rc != 0)) {
+            DSD_FPRINTF(stderr, "FAIL: quoted %s inactive (source %s): save rc %d, poisoned value %s\n", k.key,
+                        k.source ? k.source : "-", save_rc, poisoned ? "kept" : "overwritten");
             rc |= 1;
         }
     }
@@ -911,8 +990,12 @@ constexpr rt_whole_case k_rt_whole_cases[] = {
  */
 int
 test_snapshot_values_held_whole(void) {
-    static dsd_opts opts;
-    static dsd_state state;
+    rt_session session;
+    if (!session.ok()) {
+        return 1;
+    }
+    dsd_opts& opts = *session.opts;
+    dsd_state& state = *session.state;
     dsdneoUserConfig* snap = rt_new_config();
     dsdneoUserConfig* back = rt_new_config();
     if (snap == nullptr || back == nullptr) {
@@ -939,7 +1022,8 @@ test_snapshot_values_held_whole(void) {
             const rt_text_key k = {"input", c.key, "-", 0};
             if (extra == 0U) {
                 int save_rc = -1;
-                const std::string line = std::string(c.key) + " = \"";
+                /* The whole value, every byte of it: a snapshot that dropped its last byte would still name the key. */
+                const std::string line = std::string(c.key) + " = \"" + value + "\"\n";
                 if (rt_save_and_reload(snap, back, &save_rc) != 0 || save_rc != 0
                     || rt_render(back).find(line) == std::string::npos) {
                     DSD_FPRINTF(stderr, "FAIL: %s, %zu bytes (fits): save rc %d, or no %s read back\n", c.label, n,
@@ -1033,8 +1117,12 @@ test_replaced_key_drops_its_unholdable_mark(void) {
  */
 int
 test_retained_input_keeps_an_unholdable_mark(void) {
-    static dsd_opts opts;
-    static dsd_state state;
+    rt_session session;
+    if (!session.ok()) {
+        return 1;
+    }
+    dsd_opts& opts = *session.opts;
+    dsd_state& state = *session.state;
     dsdneoUserConfig* left = rt_new_config();
     dsdneoUserConfig* patch = rt_new_config();
     dsdneoUserConfig* snap = rt_new_config();
@@ -1087,8 +1175,12 @@ test_retained_input_keeps_an_unholdable_mark(void) {
  */
 int
 test_refused_airspy_selection_stays_refused(void) {
-    static dsd_opts opts;
-    static dsd_state state;
+    rt_session session;
+    if (!session.ok()) {
+        return 1;
+    }
+    dsd_opts& opts = *session.opts;
+    dsd_state& state = *session.state;
     dsdneoUserConfig* cfg = rt_new_config();
     dsdneoUserConfig* snap = rt_new_config();
     dsdneoUserConfig* back = rt_new_config();
