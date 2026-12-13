@@ -654,6 +654,11 @@ call_state_seed_reacquired_snapshot(dsd_call_snapshot* snapshot, const dsd_call_
     snapshot->enc_received = previous->enc_received;
     snapshot->received_algid = previous->received_algid;
     snapshot->received_kid = previous->received_kid;
+    snapshot->kid_evidence = previous->kid_evidence;
+    snapshot->evidence_alg = previous->evidence_alg;
+    snapshot->evidence_kid = previous->evidence_kid;
+    snapshot->vendor_key = previous->vendor_key;
+    snapshot->vendor_key_epoch = previous->vendor_key_epoch;
     snapshot->service_options = previous->service_options;
     snapshot->has_service_metadata = previous->has_service_metadata;
     snapshot->identity_unread = previous->identity_unread;
@@ -948,13 +953,62 @@ call_state_crypto_withdraws(const dsd_call_snapshot* snapshot, const dsd_call_cr
 }
 
 // Whether @p update's algid, kid and mi are this epoch's to publish: not live values a replaced call left behind, and
-// not the cleared live values of a reacquired epoch that still holds the crypto it was restored with.
+// not the cleared live values of a reacquired epoch that still holds the crypto it was restored with. Checked signalling
+// that contradicts what was received replaces restored values: its cleared ones are what the call now says.
 static int
 call_state_crypto_update_owns_values(const dsd_call_snapshot* snapshot, const dsd_call_crypto_update* update) {
     if (update->carried) {
         return 0;
     }
+    if (update->contradicted != 0U) {
+        return 1;
+    }
     return !(snapshot->crypto_restored && update->received == 0U && update->algid == 0U && update->kid == 0U);
+}
+
+/* The key ID evidence @p update leaves the snapshot holding (issue #995), into @p kind / @p alg / @p kid. A carried
+   update names none; one naming none keeps the snapshot's unless it contradicts a received key ID. */
+static void
+call_state_kid_evidence_after(const dsd_call_snapshot* snapshot, const dsd_call_crypto_update* update, uint8_t* kind,
+                              uint8_t* alg, uint16_t* kid) {
+    *kind = snapshot->kid_evidence;
+    *alg = snapshot->evidence_alg;
+    *kid = snapshot->evidence_kid;
+    if (update->carried) {
+        return;
+    }
+    if (update->kid_evidence != (uint8_t)DSD_CALL_KID_EVIDENCE_NONE) {
+        *kind = update->kid_evidence;
+        *alg = update->evidence_alg;
+        *kid = update->evidence_kid;
+        return;
+    }
+    if ((update->received & DSD_CALL_CRYPTO_RX_KID) != 0U) {
+        *kind = (uint8_t)DSD_CALL_KID_EVIDENCE_RECEIVED;
+        *alg = update->algid;
+        *kid = update->kid;
+        return;
+    }
+    if ((update->contradicted & DSD_CALL_CRYPTO_RX_KID) != 0U) {
+        *kind = (uint8_t)DSD_CALL_KID_EVIDENCE_NONE;
+        *alg = 0U;
+        *kid = 0U;
+    }
+}
+
+static int
+call_state_kid_evidence_differs(const dsd_call_snapshot* snapshot, const dsd_call_crypto_update* update) {
+    uint8_t kind = 0U;
+    uint8_t alg = 0U;
+    uint16_t kid = 0U;
+    call_state_kid_evidence_after(snapshot, update, &kind, &alg, &kid);
+    return kind != snapshot->kid_evidence || alg != snapshot->evidence_alg || kid != snapshot->evidence_kid;
+}
+
+/* The key generation a vendor key verdict is recorded under: the current one while @p vendor_key names a vendor key. */
+static uint64_t
+call_state_vendor_key_epoch(const dsd_state* state, uint8_t vendor_key) {
+    return vendor_key != (uint8_t)DSD_CALL_VENDOR_KEY_NONE ? state->enc_lockout_key_epoch : 0U;
 }
 
 static int
@@ -964,7 +1018,8 @@ call_state_crypto_differs(const dsd_call_snapshot* snapshot, const dsd_call_cryp
            || (owns && (snapshot->algid != update->algid || snapshot->kid != update->kid || snapshot->mi != update->mi))
            || snapshot->audio_permitted != (update->audio_permitted ? 1U : 0U)
            || call_state_crypto_receives_new(snapshot, update) || call_state_crypto_withdraws(snapshot, update) != 0U
-           || call_state_enc_received_after(snapshot, update) != snapshot->enc_received;
+           || call_state_enc_received_after(snapshot, update) != snapshot->enc_received
+           || call_state_kid_evidence_differs(snapshot, update) || snapshot->vendor_key != update->vendor_key;
 }
 
 // Received values are sticky for the epoch: only an update that received a field replaces it, so a forced, inferred
@@ -1009,7 +1064,9 @@ call_state_update_crypto(dsd_state* state, uint8_t slot, int protocol, const dsd
     // Provenance bits accumulate: an update that adds none (a clean repeat, or RAS on a call already marked RAS)
     // changes nothing, but a failure arriving on a RAS-only call still has to land.
     const uint8_t crc_invalid = state->event_crc_invalid[slot];
-    if (!call_state_crypto_differs(snapshot, update) && (uint8_t)(crc_invalid & ~snapshot->crc_invalid) == 0U) {
+    const uint64_t vendor_key_epoch = call_state_vendor_key_epoch(state, update->vendor_key);
+    if (!call_state_crypto_differs(snapshot, update) && snapshot->vendor_key_epoch == vendor_key_epoch
+        && (uint8_t)(crc_invalid & ~snapshot->crc_invalid) == 0U) {
         // A retained ended call is re-described by every carrier repeat.
         // Bumping the revision for an identical snapshot makes consumers that
         // poll on revision churn once per repeat for no observable change.
@@ -1026,6 +1083,10 @@ call_state_update_crypto(dsd_state* state, uint8_t slot, int protocol, const dsd
     snapshot->audio_permitted = update->audio_permitted ? 1U : 0U;
     // The new call's own checked indication, whatever values it carries.
     snapshot->enc_received = call_state_enc_received_after(snapshot, update);
+    call_state_kid_evidence_after(snapshot, update, &snapshot->kid_evidence, &snapshot->evidence_alg,
+                                  &snapshot->evidence_kid);
+    snapshot->vendor_key = update->vendor_key;
+    snapshot->vendor_key_epoch = vendor_key_epoch;
     if (!update->carried) {
         call_state_apply_received_crypto(snapshot, update);
     }
@@ -1091,9 +1152,16 @@ dsd_call_state_note_key_selection(dsd_state* state, uint8_t slot, int protocol, 
 }
 
 /* Forget the crypto values a replaced transmission could have published into @p snapshot: ALG ID, key id, MI, received
-   fields, the restored mark and the received encryption indication. */
+   fields, the restored mark, the received encryption indication, the key ID evidence, the vendor key verdict and the
+   key selection (issue #995): none of them is the new call's. */
 static void
 call_state_clear_crypto_values(dsd_call_snapshot* snapshot) {
+    snapshot->kid_evidence = (uint8_t)DSD_CALL_KID_EVIDENCE_NONE;
+    snapshot->evidence_alg = 0U;
+    snapshot->evidence_kid = 0U;
+    snapshot->vendor_key = (uint8_t)DSD_CALL_VENDOR_KEY_NONE;
+    snapshot->vendor_key_epoch = 0U;
+    DSD_MEMSET(&snapshot->key_selection, 0, sizeof(snapshot->key_selection));
     snapshot->algid = 0U;
     snapshot->kid = 0U;
     snapshot->mi = 0U;
@@ -1109,7 +1177,10 @@ static int
 call_state_crypto_values_empty(const dsd_call_snapshot* snapshot) {
     return snapshot->algid == 0U && snapshot->kid == 0U && snapshot->mi == 0U && snapshot->crypto_received == 0U
            && snapshot->received_algid == 0U && snapshot->received_kid == 0U && snapshot->crypto_restored == 0U
-           && snapshot->enc_received == 0U;
+           && snapshot->enc_received == 0U && snapshot->kid_evidence == (uint8_t)DSD_CALL_KID_EVIDENCE_NONE
+           && snapshot->evidence_alg == 0U && snapshot->evidence_kid == 0U
+           && snapshot->vendor_key == (uint8_t)DSD_CALL_VENDOR_KEY_NONE && snapshot->vendor_key_epoch == 0U
+           && snapshot->key_selection.valid == 0U;
 }
 
 int
@@ -1174,6 +1245,58 @@ dsd_call_state_forget_call_description(dsd_state* state, uint8_t slot, int proto
     snapshot->revision = call_state_next_nonzero(snapshot->revision);
     ext->calls.revision = call_state_next_nonzero(ext->calls.revision);
     dsd_call_state_ext_unlock(ext);
+    return 1;
+}
+
+int
+dsd_call_state_note_kid_evidence(dsd_state* state, uint8_t slot, int protocol, uint64_t epoch,
+                                 dsd_call_kid_evidence kind, uint8_t alg, uint16_t kid) {
+    if (!state || slot >= DSD_CALL_STATE_SLOT_COUNT || protocol == DSD_SYNC_NONE || epoch == 0U
+        || kind == DSD_CALL_KID_EVIDENCE_NONE || (unsigned int)kind > (unsigned int)DSD_CALL_KID_EVIDENCE_METADATA) {
+        return -1;
+    }
+    dsd_call_state_ext* ext = dsd_call_state_ext_get(state, 0);
+    if (!ext) {
+        return 0;
+    }
+    dsd_call_state_ext_lock(ext);
+    dsd_call_snapshot* snapshot = &ext->calls.slots[slot];
+    if (snapshot->epoch != epoch || snapshot->phase != DSD_CALL_PHASE_ACTIVE
+        || !dsd_call_state_update_is_protocols(snapshot, protocol)) {
+        dsd_call_state_ext_unlock(ext);
+        return 0;
+    }
+    if (snapshot->kid_evidence != (uint8_t)kind || snapshot->evidence_alg != alg || snapshot->evidence_kid != kid) {
+        snapshot->kid_evidence = (uint8_t)kind;
+        snapshot->evidence_alg = alg;
+        snapshot->evidence_kid = kid;
+        snapshot->revision = call_state_next_nonzero(snapshot->revision);
+        ext->calls.revision = call_state_next_nonzero(ext->calls.revision);
+    }
+    dsd_call_state_ext_unlock(ext);
+    return 1;
+}
+
+int
+dsd_call_snapshot_key_id(const dsd_call_snapshot* call, uint16_t* kid) {
+    if (!call || call->kid_evidence == (uint8_t)DSD_CALL_KID_EVIDENCE_NONE
+        || (DSD_SYNC_IS_P25(call->protocol) && call->evidence_alg == 0x80U)) {
+        return 0;
+    }
+    if (kid) {
+        *kid = call->evidence_kid;
+    }
+    return 1;
+}
+
+int
+dsd_call_snapshot_algorithm(const dsd_call_snapshot* call, uint8_t* alg) {
+    if (!call || call->algid == 0U || (DSD_SYNC_IS_P25(call->protocol) && call->algid == 0x80U)) {
+        return 0;
+    }
+    if (alg) {
+        *alg = call->algid;
+    }
     return 1;
 }
 

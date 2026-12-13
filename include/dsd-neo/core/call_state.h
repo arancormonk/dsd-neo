@@ -247,6 +247,26 @@ enum {
     DSD_CALL_CRYPTO_RX_KID = 1U << 1,
 };
 
+/**
+ * What says a call's key ID (dsd_call_crypto_update::kid_evidence, dsd_call_snapshot::kid_evidence, issue #995): a
+ * message of the call itself that named the key, or derived it. The decoder's working key ID (the live kid) can be
+ * another call's, a packet's, a placeholder (--dmr-force-algid, key-inferred ALG: KID 0xFF) or nothing signalled (0);
+ * only evidence makes a key ID the call's (dsd_call_snapshot_key_id()).
+ */
+typedef enum {
+    DSD_CALL_KID_EVIDENCE_NONE = 0,  /**< no message of the call named a key ID */
+    DSD_CALL_KID_EVIDENCE_RECEIVED,  /**< checked over-the-air signalling (the DSD_CALL_CRYPTO_RX_KID rule) */
+    DSD_CALL_KID_EVIDENCE_UNCHECKED, /**< over the air, accepted under a weaker check (late entry, vendor checksum) */
+    DSD_CALL_KID_EVIDENCE_DERIVED,   /**< computed from received fields (a Kirisun PI's index) */
+    DSD_CALL_KID_EVIDENCE_METADATA,  /**< a recording's metadata (SDRTrunk encryption_key_id) */
+} dsd_call_kid_evidence;
+
+/** Who decrypts a call the record calls decryptable (dsd_call_crypto_update::vendor_key, dsd_call_snapshot). */
+enum {
+    DSD_CALL_VENDOR_KEY_NONE = 0,              /**< the keyring or a direct key, as the key selection says */
+    DSD_CALL_VENDOR_KEY_KENWOOD_SCRAMBLER = 1, /**< the -9 Kenwood scrambler key on a checked Kenwood scrambler LC */
+};
+
 /** dsd_call_crypto_update::enc_observed values. */
 enum {
     DSD_CALL_ENC_OBSERVED_NONE = 0,      /**< this update carries no checked encryption indication */
@@ -280,6 +300,18 @@ typedef struct {
      * mi (none, on a new epoch) and takes only the classification and audio permission. received must be 0.
      */
     uint8_t carried;
+    /**
+     * dsd_call_kid_evidence this update names for the call's key ID, with evidence_alg/evidence_kid (independent of
+     * algid/kid, which are the decoder's working values). NONE names none and leaves the call's evidence; an update
+     * with DSD_CALL_CRYPTO_RX_KID in @c received names RECEIVED with algid/kid itself when this is NONE. Ignored on a
+     * carried update. DSD_CALL_CRYPTO_RX_KID in @c contradicted withdraws the call's evidence unless this update names
+     * new evidence.
+     */
+    uint8_t kid_evidence;
+    uint8_t evidence_alg;
+    uint16_t evidence_kid;
+    /** DSD_CALL_VENDOR_KEY_*: applied on every update, carried included, as the classification is. */
+    uint8_t vendor_key;
 } dsd_call_crypto_update;
 
 typedef enum {
@@ -427,6 +459,22 @@ typedef struct {
      * classification can say encrypted while this says nothing was received.
      */
     uint8_t enc_received;
+    /**
+     * The call's key ID evidence (dsd_call_kid_evidence, issue #995) and the ALG ID and key ID it named. Sticky for the
+     * epoch: an update naming none leaves it, the next one naming evidence replaces it, checked contradicting signalling
+     * withdraws it. A new epoch starts with none; a reacquired epoch carries the ending one's. Displays read the call's
+     * key ID through dsd_call_snapshot_key_id(), never the live kid.
+     */
+    uint8_t kid_evidence;
+    uint8_t evidence_alg;
+    uint16_t evidence_kid;
+    /**
+     * DSD_CALL_VENDOR_KEY_* of the last crypto update, and the key generation (dsd_state::enc_lockout_key_epoch) it was
+     * published under: a vendor key decrypts the call, not the keyring (the Kenwood scrambler under -9). Copied on
+     * reacquire with the classification; cleared with it.
+     */
+    uint8_t vendor_key;
+    uint64_t vendor_key_epoch;
     char source_text[DSD_CALL_IDENTITY_TEXT_SIZE];
     char target_text[DSD_CALL_IDENTITY_TEXT_SIZE];
     char route_text[DSD_CALL_ROUTE_COUNT][DSD_CALL_IDENTITY_TEXT_SIZE];
@@ -521,6 +569,16 @@ dsd_call_snapshot_transmission(const dsd_call_snapshot* call) {
 
 /** Whether @p call's source is 0 checked as the literal 0 (dsd_call_snapshot::source_zero_checked, issue #1036), so the
  * radio list's exact `0` row judges it; 0 for NULL. */
+/**
+ * The call's key ID (issue #995): 1 with @p kid (may be NULL) set when a message of the call named or derived one
+ * (dsd_call_snapshot::kid_evidence), else 0. A P25 tuple naming ALG ID 0x80 is clear traffic, whose KID $0000 names no
+ * key (TIA-102.AAAD §4.4): never evidence. Display and key-matching code read this, never the live kid.
+ */
+int dsd_call_snapshot_key_id(const dsd_call_snapshot* call, uint16_t* kid);
+/** The algorithm the call uses: 1 with @p alg (may be NULL) when the live ALG ID names one (nonzero; a forced or inferred
+ * ALG ID is the one in use; P25 0x80, clear, is none), else 0. */
+int dsd_call_snapshot_algorithm(const dsd_call_snapshot* call, uint8_t* alg);
+
 static inline int
 dsd_call_snapshot_source_zero_checked(const dsd_call_snapshot* call) {
     return call != NULL && call->source_zero_checked != 0U && call->ota_source_id == 0U;
@@ -708,6 +766,13 @@ int dsd_call_state_forget_crypto_values(dsd_state* state, uint8_t slot, int prot
  * values dsd_call_state_forget_crypto_values() forgets, until the call's own messages describe it. Returns 1 when the
  * record changed, 0 when the slot holds no active epoch of @p protocol (or nothing to forget), -1 on bad arguments. */
 int dsd_call_state_forget_call_description(dsd_state* state, uint8_t slot, int protocol);
+/** A message of the slot's active call of @p protocol, epoch @p epoch, named its key ID (dsd_call_kid_evidence @p kind,
+ * not NONE) as @p alg / @p kid, without a crypto update of its own (a DMR late-entry identifier, a vendor LC or PI
+ * checksum): record it as the call's evidence and change nothing else (classification, values, audio, activity,
+ * received fields). Returns 1 when recorded (or already so), 0 when the slot holds no active call of @p protocol and
+ * @p epoch, -1 on bad arguments. */
+int dsd_call_state_note_kid_evidence(dsd_state* state, uint8_t slot, int protocol, uint64_t epoch,
+                                     dsd_call_kid_evidence kind, uint8_t alg, uint16_t kid);
 /** Update crypto metadata on an existing active or retained ended epoch, a call of @p protocol. */
 int dsd_call_state_update_retained_crypto(dsd_state* state, uint8_t slot, int protocol,
                                           const dsd_call_crypto_update* update);
