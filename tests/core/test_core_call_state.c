@@ -465,6 +465,67 @@ test_may_reacquire_follows_the_heal_windows(void) {
     }
 }
 
+// dsd_call_snapshot_anonymous_voice(): an ACTIVE DMR epoch no identity names, with decoded voice, is fresh up to and
+// including DSD_CALL_ANONYMOUS_VOICE_FRESH_S after its last voice frame (a negative age too) and stale strictly after
+// it; a named, non-DMR, ended or media-less epoch is none of that (0). Crypto with no new voice does not refresh it.
+static void
+test_anonymous_voice_freshness(void) {
+    const double tick = 1.0 / 512.0; // 2^-9 s: exact in binary, so the boundary is tested exactly
+    assert(dsd_call_snapshot_anonymous_voice(NULL, 1.0) == 0);
+    dsd_state* state = (dsd_state*)calloc(1U, sizeof(*state));
+    assert(state != NULL);
+    dsd_call_observation voice = identityless_voice(0U);
+    voice.protocol = DSD_SYNC_DMR_BS_VOICE_POS;
+    voice.observed_m = 10.0;
+    assert(dsd_call_state_observe(state, &voice, DSD_CALL_BOUNDARY_BEGIN) == 1);
+    dsd_call_snapshot snapshot;
+    assert(dsd_call_state_get(state, 0U, &snapshot) == 1);
+    assert(dsd_call_snapshot_anonymous_voice(&snapshot, 10.0) == 0); // no media yet
+
+    assert(dsd_call_state_update_media(state, 0U, 1, 10.0) == 1);
+    assert(dsd_call_state_get(state, 0U, &snapshot) == 1);
+    assert(dsd_call_snapshot_anonymous_voice(&snapshot, 10.0) == 1);
+    assert(dsd_call_snapshot_anonymous_voice(&snapshot, 10.0 + DSD_CALL_ANONYMOUS_VOICE_FRESH_S) == 1);
+    assert(dsd_call_snapshot_anonymous_voice(&snapshot, 10.0 + DSD_CALL_ANONYMOUS_VOICE_FRESH_S + tick) == -1);
+    assert(dsd_call_snapshot_anonymous_voice(&snapshot, 10.0 - 1.0) == 1); // negative age
+
+    // A crypto update with no new voice leaves a stale epoch stale.
+    const dsd_call_crypto_update crypto = {
+        .classification = DSD_CALL_CRYPTO_ENCRYPTED,
+        .algid = 0x21U,
+        .observed_m = 11.0,
+    };
+    (void)dsd_call_state_update_crypto(state, 0U, DSD_SYNC_DMR_BS_VOICE_POS, &crypto);
+    assert(dsd_call_state_get(state, 0U, &snapshot) == 1);
+    assert(dsd_call_snapshot_anonymous_voice(&snapshot, 11.0) == -1);
+
+    // Ended: none.
+    assert(dsd_call_state_end_ex(state, 0U, 11.0, DSD_CALL_END_TERMINATOR) == 1);
+    assert(dsd_call_state_get(state, 0U, &snapshot) == 1);
+    assert(dsd_call_snapshot_anonymous_voice(&snapshot, 11.0) == 0);
+
+    // Named: none.
+    dsd_call_observation named = group_call(1U, 500U, 600U, 12.0);
+    named.protocol = DSD_SYNC_DMR_BS_VOICE_POS;
+    assert(dsd_call_state_observe(state, &named, DSD_CALL_BOUNDARY_BEGIN) == 1);
+    assert(dsd_call_state_update_media(state, 1U, 1, 12.0) == 1);
+    assert(dsd_call_state_get(state, 1U, &snapshot) == 1);
+    assert(dsd_call_snapshot_anonymous_voice(&snapshot, 12.0) == 0);
+    dsd_state_ext_free_all(state);
+    free(state);
+
+    // Another protocol's identity-less voice: none.
+    dsd_state* nxdn = (dsd_state*)calloc(1U, sizeof(*nxdn));
+    assert(nxdn != NULL);
+    voice.protocol = DSD_SYNC_NXDN_POS;
+    assert(dsd_call_state_observe(nxdn, &voice, DSD_CALL_BOUNDARY_BEGIN) == 1);
+    assert(dsd_call_state_update_media(nxdn, 0U, 1, 10.0) == 1);
+    assert(dsd_call_state_get(nxdn, 0U, &snapshot) == 1);
+    assert(dsd_call_snapshot_anonymous_voice(&snapshot, 10.0) == 0);
+    dsd_state_ext_free_all(nxdn);
+    free(nxdn);
+}
+
 // Recent-activity rows publish and age on the decode clock when the caller passes no time, which
 // every protocol publisher and expiry sweep does.
 static void
@@ -1812,6 +1873,7 @@ main(void) {
     test_reacquire_runs_on_the_decode_clock();
     test_reacquired_dpmr_epoch_keeps_texts_not_numbers();
     test_may_reacquire_follows_the_heal_windows();
+    test_anonymous_voice_freshness();
     test_recent_activity(state);
     test_recent_activity_runs_on_the_decode_clock();
     test_snapshot_clone(state);

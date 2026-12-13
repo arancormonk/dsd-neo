@@ -99,7 +99,16 @@ typedef enum {
  * held before the transmission is declared over. Rationale, residual risks and the replay-timing
  * caveat are documented at the point of use in src/core/util/call_state.c.
  */
-#define DSD_CALL_REACQUIRE_GAP_S       0.5
+#define DSD_CALL_REACQUIRE_GAP_S         0.5
+
+/**
+ * Seconds after its last decoded voice frame that a DMR call no identity names still reads as on the air
+ * (dsd_call_snapshot_anonymous_voice()). A display window only: it reuses the duration of the sync-loss reacquire
+ * window (DSD_CALL_REACQUIRE_GAP_S) and changes no canonical call boundary -- the epoch itself stays ACTIVE however
+ * long its voice pauses. Read by the call view, the quality readout and the notification's expiry alike, so the three
+ * cannot disagree about when such a call stops being shown.
+ */
+#define DSD_CALL_ANONYMOUS_VOICE_FRESH_S DSD_CALL_REACQUIRE_GAP_S
 
 /**
  * Seconds after an unverified-terminator end within which an identity-less continuation may
@@ -109,7 +118,7 @@ typedef enum {
  * the slot well inside the sync-loss window -- and folding that into the terminated call would
  * hand it the previous call's identity and crypto.
  */
-#define DSD_CALL_TERMINATOR_HEAL_GAP_S 0.25
+#define DSD_CALL_TERMINATOR_HEAL_GAP_S   0.25
 
 typedef enum {
     DSD_CALL_BOUNDARY_CONTINUE = 0, /**< Merge compatible observations into the active call epoch. */
@@ -893,6 +902,19 @@ int dsd_call_state_end_reason_is_recoverable(uint8_t end_reason);
  * transmission (dsd_call_snapshot_transmission()) that holds while this is true holds for the call a heal reopens.
  */
 int dsd_call_snapshot_may_reacquire(const dsd_call_snapshot* call, double now_m);
+/**
+ * Whether @p call is a DMR call no identity names whose voice is still fresh at @p now_m (decode clock): a Hytera call
+ * with over-the-air encryption, a Motorola RAS call heard without the key, a call whose header was missed and whose
+ * embedded LC never decoded, or late entry before the embedded LC arrives. DMR voice reaches the vocoder only through
+ * the colour-code voice gate, and the vocoder marks the media, so such an epoch is a heard transmission, not a bare
+ * sync.
+ *
+ * @return 0 when @p call is not an ACTIVE DMR epoch that names no party (no target, source, texts or route texts) and
+ *         carried decoded voice (media_updated_m > 0); 1 when its last voice frame is at most
+ *         DSD_CALL_ANONYMOUS_VOICE_FRESH_S old (a negative age counts as fresh); -1 when it is older (stale).
+ *         Media carries no protocol: another decoder's media refresh on the slot refreshes it too.
+ */
+int dsd_call_snapshot_anonymous_voice(const dsd_call_snapshot* call, double now_m);
 /**
  * True when @p observation names another call than @p call: the rule by which an observation begins a new epoch on an
  * active call (another protocol family, target, source ID or contradicting kind, or identity text that differs where

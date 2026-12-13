@@ -2647,6 +2647,84 @@ test_process_mbe_frame_hard_dmr_left_stages_audio(void) {
     return rc;
 }
 
+/* A DMR voice frame no LC named (an over-the-air-encrypted call, a missed header): the vocoder opens the identity-less
+ * DMR epoch and stamps its media on the decode clock, so the call reads as fresh anonymous voice
+ * (dsd_call_snapshot_anonymous_voice()); a frame the held encryption class mutes still counts; a frame the receive
+ * policy refuses opens nothing. */
+static int
+run_anonymous_dmr_frame(const char* tag, int held, int blocked, dsd_call_snapshot* out) {
+    dsd_opts* opts = (dsd_opts*)calloc(1U, sizeof(*opts));
+    dsd_state* state = (dsd_state*)calloc(1U, sizeof(*state));
+    if (opts == NULL || state == NULL) {
+        free(opts);
+        free(state);
+        return 1;
+    }
+    static mbe_parms cur;
+    static mbe_parms prev;
+    static mbe_parms prev_enhanced;
+    static mbe_parms cur2;
+    static mbe_parms prev2;
+    static mbe_parms prev_enhanced2;
+    char imbe_fr[8][23] = {{0}};
+    char ambe_fr[4][24] = {{0}};
+    char imbe7100_fr[7][24] = {{0}};
+    ambe_fr[1][4] = 1;
+    ambe_fr[3][19] = 1;
+    int rc = 0;
+
+    pass_through_voice_chain(opts);
+    opts->floating_point = 1;
+    opts->audio_gain = 1.0f;
+    opts->audio_gainR = 1.0f;
+    opts->slot1_on = 1;
+    opts->slot2_on = 1;
+    opts->dmr_stereo = 1;
+    if (held) {
+        opts->dmr_mute_encL = 1; /* dual-slot decoder: the held class applies */
+    }
+    if (blocked) {
+        opts->receive.filters[DSD_RECEIVE_SLOT].enabled = 1;
+        opts->receive.filters[DSD_RECEIVE_SLOT].block.bits[0] = UINT64_C(1) << 1;
+    }
+    init_mbe_state(state, &cur, &prev, &prev_enhanced, &cur2, &prev2, &prev_enhanced2);
+    state->synctype = DSD_SYNC_DMR_BS_VOICE_POS;
+    state->lastsynctype = DSD_SYNC_DMR_BS_VOICE_POS;
+    state->currentslot = 0;
+    state->dmr_enc_class_held[0] = held ? 1U : 0U;
+
+    dsd_decode_clock_use_test(3000000000000ULL);
+    processMbeFrame(opts, state, owner_of(state->synctype), imbe_fr, ambe_fr, imbe7100_fr);
+    const double now_m = dsd_decode_now_mono_s();
+    DSD_MEMSET(out, 0, sizeof(*out));
+    const int found = dsd_call_state_get(state, 0U, out) > 0;
+    if (blocked) {
+        rc |= expect_eq_int(tag, found && out->phase == DSD_CALL_PHASE_ACTIVE, 0);
+    } else {
+        rc |= expect_eq_int(tag, found && out->phase == DSD_CALL_PHASE_ACTIVE && DSD_SYNC_IS_DMR(out->protocol), 1);
+        rc |= expect_eq_int(tag, out->media_updated_m > now_m - 1e-9 && out->media_updated_m < now_m + 1e-9, 1);
+        rc |= expect_eq_int(tag, dsd_call_snapshot_anonymous_voice(out, now_m), 1);
+        if (held) {
+            rc |= expect_eq_int(tag, state->mbe_slot_muted[0], 1);
+        }
+    }
+    dsd_decode_clock_use_system();
+    dsd_state_ext_free_all(state);
+    free(state);
+    free(opts);
+    return rc;
+}
+
+static int
+test_process_mbe_frame_dmr_anonymous_voice_is_fresh(void) {
+    int rc = 0;
+    dsd_call_snapshot call;
+    rc |= run_anonymous_dmr_frame("dmr-anonymous admitted", 0, 0, &call);
+    rc |= run_anonymous_dmr_frame("dmr-anonymous held class muted", 1, 0, &call);
+    rc |= run_anonymous_dmr_frame("dmr-anonymous receive denied", 0, 1, &call);
+    return rc;
+}
+
 static int
 test_process_mbe_frame_trunked_mono_bs_fallback_gates_to_granted_slot(void) {
     int rc = 0;
@@ -7705,6 +7783,7 @@ main(void) {
     rc |= test_process_mbe_frame_verdict_by_owning_protocol();
     rc |= test_process_mbe_frame_capture_files_follow_the_frame();
     rc |= test_process_mbe_frame_hard_dmr_left_stages_audio();
+    rc |= test_process_mbe_frame_dmr_anonymous_voice_is_fresh();
     rc |= test_process_mbe_frame_trunked_mono_bs_fallback_gates_to_granted_slot();
     rc |= test_process_mbe_frame_p25p2_mono_path_records_slot2_wav();
     rc |= test_process_mbe_frame_p25p2_short_staging_provenance();
