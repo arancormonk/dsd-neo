@@ -16936,6 +16936,7 @@ add_executable(
     dsd-neo_test_dmr_dburst_profile
     protocol/dmr/test_dmr_dburst_profile.c
     ${PROJECT_SOURCE_DIR}/src/protocol/dmr/dmr_dburst.c
+    ${PROJECT_SOURCE_DIR}/src/protocol/dmr/dmr_hytera.c
     ${PROJECT_SOURCE_DIR}/src/protocol/dmr/dmr_ras.c
     ${PROJECT_SOURCE_DIR}/src/core/util/received_identity.c
     ${PROJECT_SOURCE_DIR}/src/core/util/received_identity_site.c
@@ -17197,6 +17198,55 @@ target_link_libraries(
 add_test(
     NAME DMR_FLCO_MONO_CRC_SCOPE
     COMMAND dsd-neo_test_dmr_flco_mono_crc_scope
+)
+
+# Hytera OTA Encrypt on the burst path: decrypted voice LC headers and terminators, clear first, the exact RS(12,9) check
+add_executable(
+    dsd-neo_test_dmr_hytera_ota
+    protocol/dmr/test_dmr_hytera_ota.c
+    test_support/dmr_bptc_test_encoder.c
+    test_support/dmr_rs_test_encoder.c
+)
+target_include_directories(
+    dsd-neo_test_dmr_hytera_ota
+    PRIVATE ${PROJECT_SOURCE_DIR}/include
+)
+target_link_libraries(
+    dsd-neo_test_dmr_hytera_ota
+    PRIVATE dsd-neo_proto_dmr dsd-neo_crypto dsd-neo_test_support
+)
+add_test(NAME DMR_HYTERA_OTA COMMAND dsd-neo_test_dmr_hytera_ota)
+
+# Hytera OTA Encrypt, the missing-terminator control: the epoch voice opened after an unread encrypted header ends by
+# sync loss at the engine's real noCarrier(), without the key and with a wrong one.
+add_executable(
+    dsd-neo_test_engine_hytera_ota_sync_loss
+    engine/test_engine_hytera_ota_sync_loss.c
+    test_support/dmr_bptc_test_encoder.c
+)
+target_include_directories(
+    dsd-neo_test_engine_hytera_ota_sync_loss
+    PRIVATE ${PROJECT_SOURCE_DIR}/include
+)
+if(NOT APPLE AND (CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang"))
+    target_link_libraries(
+        dsd-neo_test_engine_hytera_ota_sync_loss
+        PRIVATE
+            "-Wl,--start-group"
+            dsd-neo_engine
+            "-Wl,--end-group"
+            ${LIBS}
+            dsd-neo_test_support
+    )
+else()
+    target_link_libraries(
+        dsd-neo_test_engine_hytera_ota_sync_loss
+        PRIVATE dsd-neo_engine ${LIBS} dsd-neo_test_support
+    )
+endif()
+add_test(
+    NAME ENGINE_HYTERA_OTA_SYNC_LOSS
+    COMMAND dsd-neo_test_engine_hytera_ota_sync_loss
 )
 
 # DMR embedded LC: a checksum-failed alias/GPS applies nothing and abandons the alias; a failed LC holds no scan (#602)
