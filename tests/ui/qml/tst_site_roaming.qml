@@ -18,6 +18,21 @@ Item {
         source: uiDir + "/Main.qml"
     }
 
+    // Issue #1044: each switch roaming ends, and how.
+    SignalSpy {
+        id: roamEnded
+        target: siteRoaming
+        signalName: "transactionEnded"
+    }
+    function refusedRoams() {
+        var n = 0;
+        for (var i = 0; i < roamEnded.count; ++i) {
+            if (roamEnded.signalArguments[i][1] === "refused")
+                ++n;
+        }
+        return n;
+    }
+
     TestCase {
         id: tc
         name: "SiteRoaming"
@@ -741,23 +756,28 @@ Item {
         function test_15a_a_destination_its_start_refuses_keeps_the_session() {
             verify(savedSystems.update(1, {ppm: "x"}));
             var stops = calls().switchStops;
+            roamEnded.clear();
             qualifyB();
             compare(calls().switchStops, stops, "Hill was never stopped");
             compare(decoderHost.sessionState, 2, "Hill runs on");
             compare(siteRoaming.statusText, "Could not switch to Lake");
             verify(!siteRoaming.transactionActive);
             verify(!app.showFailure, "no card: nothing failed to start");
+            compare(refusedRoams(), 1, "one switch, refused");
             tick(1000);
-            compare(calls().switchStops, stops, "the same fix does not try again");
+            tick(1000);
+            compare(refusedRoams(), 1, "the same fix does not try again");
             nearB(10000);
             nearB(10000);
             nearB(10000);
-            compare(calls().switchStops, stops, "fresh readings are checked again before any stop");
+            compare(refusedRoams(), 2, "fresh readings try once more, checked before any stop");
+            compare(calls().switchStops, stops);
             compare(decoderHost.sessionState, 2);
             verify(savedSystems.update(1, {ppm: ""}));
             nearB(10000);
             nearB(10000);
             nearB(10000);
+            compare(refusedRoams(), 2);
             compare(calls().switchStops, stops + 1, "mended, fresh readings switch");
         }
 

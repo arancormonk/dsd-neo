@@ -28553,7 +28553,8 @@ search checks its ranges against the receiver the running session opened, as the
 `signal_search_model.cpp`, which `qt_ui.cpp` and the test both build the model with; r5 L1), so a search an Advanced
 `-i` moved off the saved Airspy resumes what it started with. The scan-list editor's Save
 holds a list to its own tuner (`ScanListStarter::validateSaved()`, without the structural check, issue #1044); its
-next-start notes come from `validate()`, the start's own check. `ScanListStarter::preflightBundle(primaryUid,
+next-start notes come from `validate()` when the app receiver applies, else from that same preparation, with the
+decoder's check of the argv asked apart in memory (`startStructureRefusal()`), so a list is prepared once. `ScanListStarter::preflightBundle(primaryUid,
 companionUids, holdTarget)` (lists by UID through
 `setListLookup()`) runs only cheap checks in memory and writes nothing (R20): a missing or draft list, each list's
 settings and tuner as its start builds it on the receiver it runs on (app receiver refusals, app extra options,
@@ -28608,9 +28609,9 @@ more than one field is wrong the one the decoder reads first is named.
 `SessionArgsBuilder::build(map, kind)` is the in-memory check: for kind "saved" it adds the saved system's DMR channels
 file by name and, where the start records, a stand-in recording folder (`addStartPaths()`); it writes nothing. Main
 runs it in `startRefusal()` after the preflight, so nothing the build refuses asks for USB access or opens a device;
-`preflightBundle()` runs every list's own checks and the joins first, then the decoder's check of the whole session's
-argv in memory (every list, the recording folder, the receiver's options, the hold; `sessionStructureRefusal()`), so
-the first refusal named is the one the start would give; the scan editor asks `startStructureRefusal()` for its
+`preflightBundle()` and the start's `startLists()` run every list's own checks and the joins first, then the decoder's
+check of the whole session's argv in memory (every list, the recording folder, the receiver's options, the hold;
+`sessionStructureRefusal()`), so the preflight and the start name the same refusal first; the scan editor asks `startStructureRefusal()` for its
 next-start note. Before a running session stops, the start is checked:
 `savedSwitchRefusal()` (site chooser, Signal search), Explore here (`leaveSearchFor()`), Listen with its settings
 (`checkedListenActions()`, at the request and at the pick, B1) and GPS roaming (`SiteRoaming::setStartCheck()`, wired

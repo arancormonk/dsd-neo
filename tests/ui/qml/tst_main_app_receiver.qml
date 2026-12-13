@@ -424,6 +424,7 @@ Item {
             var companion = scanLists.get(scanLists.count - 1).uid;
             bundleStarter.real = scanListStarter;
             bundleStarter.asked = [];
+            bundleStarter.askedHolds = [];
             bundleStarter.answer = {message: "“Low band” cannot scan with “Night scan”: another gain.", category: "item",
                 uid: companion};
             testContext.useScanListStarter(bundleStarter);
@@ -442,6 +443,16 @@ Item {
                 app.startScanBundle(primary, [companion]);
                 verify(app.awaitingUsbAccess);
                 compare(testContext.lastDeviceAccess().source, "usb");
+                // Issue #1044: a start held on a target asks the preflight about that hold.
+                app.awaitingUsbAccess = false;
+                app.pendingStart = null;
+                bundleStarter.answer = {message: "This scan list cannot start held on that channel.", category: "item",
+                    uid: primaryUid};
+                var asked = testContext.lastDeviceAccess().count;
+                app.startScanBundle(primary, [], "desk-1");
+                compare(bundleStarter.askedHolds[bundleStarter.askedHolds.length - 1], "desk-1", "the hold is asked about");
+                compare(testContext.lastDeviceAccess().count, asked, "a refused hold asks for no device");
+                compare(app.startError, "This scan list cannot start held on that channel.");
             } finally {
                 testContext.useScanListStarter(null);
                 bundleStarter.real = null;

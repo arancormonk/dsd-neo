@@ -603,6 +603,26 @@ checkReceiverSaveBundleAndExtras(const QTemporaryDir& dir) {
                  == QStringLiteral("\u201cA\u201d: The Extra decoder arguments in Settings were refused: Unrecognized "
                                    "option (argument 1)."));
     check(starter.startStructureRefusal(first).value("category") == "appExtras");
+    // Save judges the list as stored: the app's refused arguments do not block it; its next start refuses.
+    check(starter.validateSaved(first).value("ok").toBool());
+    check(!starter.validate(first).value("ok").toBool() && starter.validate(first).value("category") == "appExtras");
+    // A hold the start could not carry (a control character) is refused before any request.
+    prefs.setExtraArgs(QString());
+    check(starter.preflightBundle("bundle-a", {"bundle-b"}, QStringLiteral("bad\nhold")).value("message").toString()
+          == QStringLiteral("This scan list cannot start held on that channel."));
+    // The start names what the preflight names first: with the app's arguments refused too, a join conflict still
+    // comes first (the decoder's check of the session's argv is after the joins on the start path as well).
+    prefs.setExtraArgs(QStringLiteral("--bogus"));
+    QVariantMap voiceOnly = second;
+    voiceOnly.insert("voiceOnly", true);
+    const QVariantMap joinFirst = starter.startLists({first, voiceOnly}, nullptr);
+    check(!joinFirst.value("ok").toBool() && joinFirst.value("uid") == "bundle-b"
+          && joinFirst.value("category") == "item"
+          && joinFirst.value("error").toString().contains("different voice-only setting"));
+    const QVariantMap structureLast = starter.startLists({first, second}, nullptr);
+    check(!structureLast.value("ok").toBool() && structureLast.value("category") == "appExtras"
+          && structureLast.value("code") == "extra-structure"
+          && structureLast.value("detail") == "Unrecognized option (argument 1)");
     prefs.setExtraArgs(QString());
     check(starter.preflightBundle("bundle-a", {"bundle-b"}, QStringLiteral("--print-config")).isEmpty());
     check(starter.startStructureRefusal(first).isEmpty());

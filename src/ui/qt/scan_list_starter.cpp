@@ -345,8 +345,11 @@ withBuildFailure(QVariantMap refused, const QString& error, const SessionArgsFau
     refused.insert("category", buildFailureCategory(error, fault, prefs));
     if (fault.field != SessionArgsField::None) {
         refused.insert("field", session_args_field_name(fault.field));
-        // Issue #1044: the sentence without the card's instruction, for a screen with no Retry.
+        // Issue #1044: the sentence without the card's instruction, for a screen with no Retry; the code and the
+        // decoder's value-free reason, for a caller that tells refusals apart without reading the sentence.
         refused.insert("shortText", session_args_structure_text(fault, QString(), false));
+        refused.insert("code", session_args_error_code(SessionArgsError::ExtraStructure));
+        refused.insert("detail", fault.detail);
     }
     return refused;
 }
@@ -918,9 +921,13 @@ ScanListStarter::checkLists(const QVariantList& lists, const SessionArgPrefs& pr
         return refusal(QStringLiteral("Scan at most %1 lists at once.").arg(DSD_TRUNK_SCAN_MAX_LISTS),
                        QStringLiteral("item"), primary);
     }
+    // Issue #1044: every list's own checks and the joins first; the decoder's check of the whole session's argv after
+    // them (startLists(), sessionStructureRefusal()), as the preflight makes them.
+    SessionArgPrefs unchecked = prefs;
+    unchecked.checkStructure = false;
     for (const auto& value : lists) {
         const QVariantMap list = value.toMap();
-        const auto checked = prepare(list, prefs, false, tetraTargets);
+        const auto checked = prepare(list, unchecked, false, tetraTargets);
         if (!checked.value("ok").toBool()) {
             QVariantMap refused = refusal(quotedName(list) + QStringLiteral(": ") + checked.value("error").toString(),
                                           checked.value("category", QStringLiteral("item")).toString(), list);
@@ -928,6 +935,8 @@ ScanListStarter::checkLists(const QVariantList& lists, const SessionArgPrefs& pr
                 refused.insert("field", checked.value("field"));
                 refused.insert("shortText",
                                quotedName(list) + QStringLiteral(": ") + checked.value("shortText").toString());
+                refused.insert("code", checked.value("code"));
+                refused.insert("detail", checked.value("detail"));
             }
             return refused;
         }
@@ -1034,6 +1043,8 @@ ScanListStarter::sessionStructureRefusal(const QVariantList& session, const Sess
          quotedName(primary) + QStringLiteral(": ") + session_args_structure_text(fault, QString(), false)},
         {"category", fault.field == SessionArgsField::AppExtras ? QStringLiteral("appExtras") : QStringLiteral("item")},
         {"field", session_args_field_name(fault.field)},
+        {"code", session_args_error_code(SessionArgsError::ExtraStructure)},
+        {"detail", fault.detail},
         {"uid", primary.value("uid").toString()}};
 }
 
@@ -1173,14 +1184,18 @@ ScanListStarter::startLists(const QVariantList& lists, DecoderHost* host, const 
     }
     QStringList warnings;
     const bool tetraTargets = sessionHasTetra(session);
-    const QVariantMap refused = checkLists(session, snapshot, tetraTargets, &warnings);
+    QVariantMap refused = checkLists(session, snapshot, tetraTargets, &warnings);
+    if (refused.isEmpty()) {
+        refused = sessionStructureRefusal(session, snapshot, tetraTargets, holdTargetId);
+    }
     if (!refused.isEmpty()) {
         // Gate r3 H5: the list refused, which Edit opens.
         QVariantMap result = listsRefusal(refused.value("message").toString(), refused.value("category").toString(),
                                           refused.value("uid").toString());
-        if (refused.contains("field")) {
-            result.insert("field", refused.value("field"));
-            result.insert("shortText", refused.value("shortText"));
+        for (const char* key : {"field", "shortText", "code", "detail"}) {
+            if (refused.contains(key)) {
+                result.insert(key, refused.value(key));
+            }
         }
         return result;
     }

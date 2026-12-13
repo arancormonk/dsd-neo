@@ -258,6 +258,22 @@ test_still_taken(void) {
            error == SessionArgsError::ExtraStructure && fault.field == SessionArgsField::AppExtras);
 }
 
+/* Review r2: an IF audio input the app's own arguments pick is the app's to mend, even when those arguments also leave
+   an option without its value (the app-only extras gate would name that first). */
+void
+test_fixed_stream_owner(void) {
+    SessionArgPrefs prefs;
+    prefs.extraArgs = QChar(0x00A0) + QStringLiteral("-i ifaudio -J");
+    QString message;
+    const SessionArgsError error = dsd_qt::session_args_preflight_error(usb_system(), prefs, &message);
+    expect("the IF input is refused", error == SessionArgsError::FixedStreamInput);
+    expect("by Settings", dsd_qt::session_args_error_owner(error, usb_system(), prefs) == QStringLiteral("appExtras"));
+    QVariantMap own = usb_system();
+    own.insert(QStringLiteral("extraArgs"), QStringLiteral("-i ifaudio"));
+    expect("the source's own pick is the item's",
+           dsd_qt::session_args_error_owner(SessionArgsError::FixedStreamInput, own, prefs) == QStringLiteral("item"));
+}
+
 /* A save judges a row as saved: the structure is the start's (with the app's extra options as they are then). */
 void
 test_saves_leave_it_to_the_start(void) {
@@ -429,6 +445,7 @@ session_args_structure_tests(void) {
     test_every_stored_path();
     test_still_taken();
     test_saves_leave_it_to_the_start();
+    test_fixed_stream_owner();
     test_scan_build();
     test_builder_verdict();
     test_candidate_names_what_the_start_writes();

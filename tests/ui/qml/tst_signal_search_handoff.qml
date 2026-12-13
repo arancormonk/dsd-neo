@@ -785,6 +785,11 @@ Item {
         // abandoned, asks for no device and starts nothing; the search screen
         // says why without Home's "tap Retry", which it has no button for.
         function test_refused_arguments_refuse_the_search_on_its_screen() {
+            // On a USB receiver that is not ready: a valid search waits on its
+            // access request; a refused one asks for none.
+            testContext.setSignalSearchModel(searchStub);
+            verify(prefs.setAppReceiver({kind: "airspy", airspy: {}}));
+            testContext.setDongleStatus(false, 3, "No receiver attached");
             try {
                 prefs.extraArgs = "--bogus";
                 var arms = searchStub.arms;
@@ -795,15 +800,26 @@ Item {
                 wait(0);
                 findChild(screen(), "searchStartPause").activate();
                 compare(decoderHost.sessionState, 0, "nothing starts");
+                verify(!app.awaitingUsbAccess, "no wait for the receiver");
                 compare(testContext.lastDeviceAccess().count, asked, "no device is asked for");
                 compare(searchStub.arms, arms + 1, "the search armed");
                 compare(searchStub.cancels, cancels + 1, "and was abandoned");
                 compare(findChild(screen(), "searchMessage").text, "The Extra decoder arguments in Settings were "
                         + "refused: Unrecognized option (argument 1).");
                 compare(app.failureRepair(), "appExtras", "Home's Edit opens Settings");
+                // The control: the same search with sound arguments asks for the receiver.
+                prefs.extraArgs = "";
+                app.startError = "";
+                findChild(screen(), "searchStartPause").activate();
+                verify(app.awaitingUsbAccess && app.pendingStart.signalSearch, "a sound search waits on its receiver");
+                compare(testContext.lastDeviceAccess().count, asked + 1, "and asks for it");
             } finally {
                 prefs.extraArgs = "";
                 app.startError = "";
+                app.awaitingUsbAccess = false;
+                app.pendingStart = null;
+                testContext.setSignalSearchModel(null);
+                testContext.clearAppReceiver();
             }
         }
         // Issue #1044: Explore here that the decoder's own check would refuse

@@ -679,12 +679,23 @@ Window {
      * start's arguments.
      */
     function checkedListenActions(actions) {
+        // A list is checked once for its rows: their holds are ids a start
+        // can carry (offered only then), and the pick checks the one picked,
+        // held, again (listenWith()).
+        var lists = {};
         return actions.map(function (action) {
             // An avoided site stays as offered; one refused by an earlier
             // check is checked again.
             if (action.enabled === false && !action.refused)
                 return action;
-            var refusal = mainRoot.listenRefusal(action);
+            var refusal;
+            if (action.key === "scan") {
+                if (!(action.listUid in lists))
+                    lists[action.listUid] = mainRoot.scanSwitchRefusal(action.listUid, "");
+                refusal = lists[action.listUid];
+            } else {
+                refusal = mainRoot.listenRefusal(action);
+            }
             return Object.assign({}, action, refusal.length ? {enabled: false, description: refusal, refused: true}
                                                             : {enabled: true, description: "", refused: false});
         });
@@ -821,8 +832,12 @@ Window {
      */
     function screenFailureText() {
         var attempt = mainRoot.attemptedSource;
-        return attempt && attempt.shortText && mainRoot.startError.length > 0 && mainRoot.failureText === mainRoot.startError
-            ? attempt.shortText : mainRoot.failureText;
+        // Only the search's own refusal, and only while it is the error on
+        // screen: another start's, or a later sentence over it, reads as is.
+        var own = attempt && attempt.shortText && attempt.system && attempt.system.signalSearch === true
+            && mainRoot.startError.length > 0 && attempt.shortFor === mainRoot.startError
+            && mainRoot.failureText === mainRoot.startError;
+        return own ? attempt.shortText : mainRoot.failureText;
     }
     /**
      * Issue #1044: the sentence for @p refused (startRefusal()'s answer for a
@@ -2460,10 +2475,12 @@ Window {
                 });
             if (sys.signalSearch)
                 mainRoot.abandonSignalSearchStart();
-            mainRoot.refuseStart(scan ? refusal.error : mainRoot.startErrorText(refusal, map.name), Object.assign({}, attemptedSource, {
+            var refusedText = scan ? refusal.error : mainRoot.startErrorText(refusal, map.name);
+            mainRoot.refuseStart(refusedText, Object.assign({}, attemptedSource, {
                 category: refusal.category,
                 repairUid: refusal.uid,
-                shortText: refusal.shortText || ""
+                shortText: refusal.shortText || "",
+                shortFor: refusedText
             }));
             return;
         }
@@ -2538,7 +2555,8 @@ Window {
             attemptedSource = Object.assign({}, attemptedSource, {
                 category: built.category || "item",
                 repairUid: scan && built.uid ? String(built.uid) : attemptedSource.repairUid,
-                shortText: built.shortText || ""
+                shortText: built.shortText || "",
+                shortFor: mainRoot.startError
             });
             return;
         }
