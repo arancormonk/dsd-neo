@@ -18197,6 +18197,180 @@ test_if_audio_restart_rule_answers_first(void) {
     return rc;
 }
 
+/* The receiver's IF audio input selected and stopped, at an IF of @p if_hz and a DSP bandwidth of @p bw_khz, on the
+   NFM monitor at @p nfm_hz (0: the default) when @p analog, else on DMR. */
+static void
+init_stopped_if_audio(dsd_opts* opts, dsd_state* state, void** fake_ctx, uint32_t if_hz, int bw_khz, int analog,
+                      int nfm_hz) {
+    init_stream_replan_context(opts, state, fake_ctx, k_if_audio, bw_khz, 48000);
+    dsd_real_if_settings_default(&opts->real_if);
+    opts->real_if.if_hz = if_hz;
+    state->rtl_ctx = NULL;
+    if (analog) {
+        (void)dsd_apply_decode_mode_preset(DSDCFG_MODE_ANALOG, DSD_DECODE_PRESET_PROFILE_CLI, opts, state);
+    } else {
+        (void)dsd_apply_decode_mode_preset(DSDCFG_MODE_DMR, DSD_DECODE_PRESET_PROFILE_CLI, opts, state);
+    }
+    opts->analog_demod = DSD_ANALOG_DEMOD_FM;
+    opts->analog_nfm_bandwidth_hz = nfm_hz;
+}
+
+/* The session's next save writes: the snapshot saved to a file in @p dir. */
+static int
+expect_next_save_ok(const char* tag, const dsd_opts* opts, const dsd_state* state, const char* dir) {
+    static dsdneoUserConfig snap;
+    char path[DSD_TEST_PATH_MAX];
+    if (dsd_test_path_join(path, sizeof path, dir, "next.ini") != 0) {
+        return expect_true(tag, 0);
+    }
+    dsd_snapshot_opts_to_user_config(opts, state, &snap);
+    const int saved = dsd_user_config_save_atomic(path, &snap);
+    (void)dsd_remove_file(path);
+    char sub[160];
+    DSD_SNPRINTF(sub, sizeof sub, "%s: the next save writes", tag);
+    return expect_int(sub, saved, 0);
+}
+
+/* One command over the stopped IF input: @p cmd with @p value, drained; @p refused says whether it must be. */
+static int
+stopped_if_command(dsd_opts* opts, dsd_state* state, int cmd, int32_t value, int refused, const char* tag) {
+    int rc = expect_int(tag, dsd_app_command_set_i32(cmd, value), DSD_APP_COMMAND_SUBMIT_QUEUED);
+    state->ui_msg[0] = '\0';
+    rc |= expect_int(tag, dsd_app_drain_cmds(opts, state), 1);
+    char sub[160];
+    DSD_SNPRINTF(sub, sizeof sub, "%s: %s", tag, refused ? "refused" : "applied");
+    /* A width or bandwidth says "Refused: ", a mode change "Failed: ". */
+    const int said_no = strncmp(state->ui_msg, "Refused: ", 9) == 0 || strncmp(state->ui_msg, "Failed: ", 8) == 0;
+    rc |= expect_true(sub, refused ? said_no : !said_no);
+    DSD_SNPRINTF(sub, sizeof sub, "%s: nothing opened, the input stopped", tag);
+    rc |= expect_true(sub, g_config_rtl_creates == 0 && state->rtl_ctx == NULL);
+    return rc;
+}
+
+/*
+ * Issue #1027 (comment item 1; B12): the IF audio input selected but stopped holds the analog monitor to the band its
+ * IF carries at the rate it is planned to, as the RTL-SDR row that reopens it does, before anything is stored. A 12 kHz
+ * IF (a 20 kHz band): NFM 25 kHz is refused, by command and by a config load, and 12.5 kHz applies. A 9 kHz IF (a
+ * 15 kHz band) at a 48 kHz DSP bandwidth: the width reset to the default (16 kHz, filtered) and Analog entered with no
+ * width are refused, and so is RTL_SET_BW from 12 to 48 kHz under its default, with nothing opened; AM 20 kHz is
+ * refused. At a 12 kHz DSP bandwidth the default runs the older filter and applies, and Analog entered from TETRA
+ * plans the ordinary rate, not TETRA's. With DSD_NEO_CHANNEL_LPF=0 the default is the whole 48 kHz DSP band, refused on
+ * a 12 kHz IF. Every refusal leaves a session whose next save writes.
+ */
+static int
+test_stopped_if_audio_holds_widths_to_its_band(void) {
+    dsd_opts* opts = NULL;
+    dsd_state* state = NULL;
+    static void* fake_ctx[2];
+    static dsdneoUserConfig cfg;
+    char dir[DSD_TEST_PATH_MAX];
+    if (heap_fixture_new(&opts, &state) != 0) {
+        return 1;
+    }
+    int rc = expect_true("stopped IF dir", dsd_test_mkdtemp(dir, sizeof dir, "dsdneo_stopped_if") != NULL);
+
+    init_stopped_if_audio(opts, state, fake_ctx, 12000U, 48, 1, 0);
+    rc |= stopped_if_command(opts, state, DSD_APP_CMD_NFM_BANDWIDTH_SET, 25000, 1, "stopped IF nfm 25k");
+    rc |= expect_int("stopped IF nfm 25k: width kept", opts->analog_nfm_bandwidth_hz, 0);
+    rc |= expect_next_save_ok("stopped IF nfm 25k", opts, state, dir);
+    rc |= stopped_if_command(opts, state, DSD_APP_CMD_NFM_BANDWIDTH_SET, 12500, 0, "stopped IF nfm 12.5k");
+    rc |= expect_int("stopped IF nfm 12.5k: width stored", opts->analog_nfm_bandwidth_hz, 12500);
+    rc |= expect_next_save_ok("stopped IF nfm 12.5k", opts, state, dir);
+    dsd_user_config_init(&cfg);
+    cfg.has_mode = 1;
+    cfg.decode_mode = DSDCFG_MODE_ANALOG;
+    cfg.has_analog = 1;
+    cfg.analog_nfm_bandwidth_hz = 25000;
+    rc |= submit_config(opts, state, &cfg, "stopped IF load nfm 25k");
+    rc |= expect_contains("stopped IF load nfm 25k", state->ui_msg,
+                          "Config not applied: the receiver's IF band cannot carry its analog width");
+    rc |= expect_true("stopped IF load nfm 25k: nothing staged, nothing opened",
+                      opts->analog_nfm_bandwidth_hz == 12500 && g_config_rtl_creates == 0);
+    rc |= expect_next_save_ok("stopped IF load nfm 25k", opts, state, dir);
+    freeState(state);
+
+    init_stopped_if_audio(opts, state, fake_ctx, 9000U, 48, 1, 12500);
+    rc |= stopped_if_command(opts, state, DSD_APP_CMD_NFM_BANDWIDTH_SET, 0, 1, "stopped 9k IF reset");
+    rc |= expect_int("stopped 9k IF reset: width kept", opts->analog_nfm_bandwidth_hz, 12500);
+    rc |= expect_next_save_ok("stopped 9k IF reset", opts, state, dir);
+    opts->analog_demod = DSD_ANALOG_DEMOD_AM;
+    rc |= stopped_if_command(opts, state, DSD_APP_CMD_AM_BANDWIDTH_SET, 20000, 1, "stopped 9k IF am 20k");
+    rc |= expect_true("stopped 9k IF am 20k: width kept", opts->analog_am_bandwidth_hz != 20000);
+    freeState(state);
+
+    init_stopped_if_audio(opts, state, fake_ctx, 9000U, 48, 0, 0);
+    rc |= stopped_if_command(opts, state, DSD_APP_CMD_DECODE_MODE_SET, (int32_t)DSDCFG_MODE_ANALOG, 1,
+                             "stopped 9k IF analog entry");
+    rc |= expect_true("stopped 9k IF analog entry: still digital", !dsd_opts_is_analog_family(opts));
+    rc |= expect_next_save_ok("stopped 9k IF analog entry", opts, state, dir);
+    freeState(state);
+
+    init_stopped_if_audio(opts, state, fake_ctx, 9000U, 12, 1, 0);
+    rc |= stopped_if_command(opts, state, DSD_APP_CMD_RTL_SET_BW, 48, 1, "stopped 9k IF bw 48");
+    rc |= expect_true("stopped 9k IF bw 48: the bandwidth kept",
+                      opts->rtl_dsp_bw_khz == 12 && opts->rtl_dsp_bw_source == DSD_RTL_DSP_BW_SOURCE_DEFAULT);
+    rc |= expect_next_save_ok("stopped 9k IF bw 48", opts, state, dir);
+    rc |= stopped_if_command(opts, state, DSD_APP_CMD_NFM_BANDWIDTH_SET, 0, 0, "stopped 9k IF default at 12k");
+    rc |= expect_next_save_ok("stopped 9k IF default at 12k", opts, state, dir);
+    freeState(state);
+
+    init_stopped_if_audio(opts, state, fake_ctx, 9000U, 12, 0, 0);
+    (void)dsd_apply_decode_mode_preset(DSDCFG_MODE_TETRA, DSD_DECODE_PRESET_PROFILE_CLI, opts, state);
+    rc |= stopped_if_command(opts, state, DSD_APP_CMD_DECODE_MODE_SET, (int32_t)DSDCFG_MODE_ANALOG, 0,
+                             "stopped 9k IF analog from tetra");
+    rc |= expect_true("stopped 9k IF analog from tetra: on the monitor", dsd_opts_is_analog_family(opts));
+    freeState(state);
+
+    (void)dsd_test_setenv("DSD_NEO_CHANNEL_LPF", "0", 1);
+    dsd_neo_config_init();
+    init_stopped_if_audio(opts, state, fake_ctx, 12000U, 48, 1, 12500);
+    rc |= stopped_if_command(opts, state, DSD_APP_CMD_NFM_BANDWIDTH_SET, 0, 1, "stopped IF default, no filter");
+    rc |= expect_int("stopped IF default, no filter: width kept", opts->analog_nfm_bandwidth_hz, 12500);
+    (void)dsd_test_unsetenv("DSD_NEO_CHANNEL_LPF");
+    dsd_neo_config_init();
+    freeState(state);
+
+    reset_rx_family_wrap();
+    (void)dsd_test_rmdir(dir);
+    heap_fixture_free(opts, state);
+    return rc;
+}
+
+/*
+ * Issue #1027 (B19): RTL_SET_BW over the stopped IF audio input, at a bandwidth its band takes, opens the input once;
+ * when that open fails, the bandwidth and its source go back, nothing else starts, and the next save writes.
+ */
+static int
+test_stopped_if_audio_bandwidth_rolls_back(void) {
+    dsd_opts* opts = NULL;
+    dsd_state* state = NULL;
+    static void* fake_ctx[2];
+    char dir[DSD_TEST_PATH_MAX];
+    if (heap_fixture_new(&opts, &state) != 0) {
+        return 1;
+    }
+    int rc = expect_true("stopped IF bw dir", dsd_test_mkdtemp(dir, sizeof dir, "dsdneo_stopped_if_bw") != NULL);
+    init_stopped_if_audio(opts, state, fake_ctx, 12000U, 48, 0, 0);
+    g_config_rtl_open_ok = 0;
+    rc |= expect_int("stopped IF bw 24", dsd_app_command_set_i32(DSD_APP_CMD_RTL_SET_BW, 24),
+                     DSD_APP_COMMAND_SUBMIT_QUEUED);
+    state->ui_msg[0] = '\0';
+    rc |= expect_int("stopped IF bw 24", dsd_app_drain_cmds(opts, state), 1);
+    rc |= expect_true("stopped IF bw 24: the bandwidth and its source back",
+                      opts->rtl_dsp_bw_khz == 48 && opts->rtl_dsp_bw_source == DSD_RTL_DSP_BW_SOURCE_DEFAULT);
+    rc |=
+        expect_true("stopped IF bw 24: one open, none after, the input stopped",
+                    g_config_rtl_creates == 1 && state->rtl_ctx == NULL && strcmp(opts->audio_in_dev, k_if_audio) == 0);
+    rc |= expect_contains("stopped IF bw 24: failed", state->ui_msg, "Failed: ");
+    rc |= expect_next_save_ok("stopped IF bw 24", opts, state, dir);
+    g_config_rtl_open_ok = 1;
+    freeState(state);
+    reset_rx_family_wrap();
+    (void)dsd_test_rmdir(dir);
+    heap_fixture_free(opts, state);
+    return rc;
+}
+
 /* A replay session holding @p held as the [input] it saves (issue #743). */
 static void
 init_replay_holding(dsd_opts* opts, dsd_state* state, void** fake_ctx, const dsdneoUserConfig* held) {
@@ -37886,6 +38060,8 @@ cmd_queue_behaviour_cases(void) {
     rc |= test_if_audio_retained_under_replay();
     rc |= test_replay_patch_leaving_an_unstartable_input();
     rc |= test_if_audio_restart_rule_answers_first();
+    rc |= test_stopped_if_audio_holds_widths_to_its_band();
+    rc |= test_stopped_if_audio_bandwidth_rolls_back();
     rc |= test_retained_if_input_needs_no_backend();
 #ifdef DSD_NEO_TEST_RTL_WRAP
     rc |= test_kept_fixed_input_config_pushes_squelch();

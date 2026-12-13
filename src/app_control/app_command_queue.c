@@ -2069,7 +2069,7 @@ ui_rtl_row_refused_for_next_start(const dsd_opts* opts, dsd_state* state, int cm
    is closed: a connected rigctl peer would stay on beside it and give it a frequency the stream's own source (the
    sending program, the receiver) never tuned to, so the row is refused while rigctl is on; and a receiver's IF audio
    input whose IF band cannot carry the analog monitor the session runs at the DSP rate it is planned to
-   (rtl_stream_analog_fits_band()), whose start would fail, is refused too. 1 when refused, with the toast set. */
+   (svc_if_audio_planned_band_refusal()), whose start would fail, is refused too. 1 when refused, with the toast set. */
 static int
 ui_rtl_row_fixed_stream_refused(const dsd_opts* opts, dsd_state* state, int cmd_id) {
     if (cmd_id != DSD_APP_CMD_RTL_ENABLE_INPUT) {
@@ -2087,22 +2087,16 @@ ui_rtl_row_fixed_stream_refused(const dsd_opts* opts, dsd_state* state, int cmd_
                      words->name, words->picker);
         return 1;
     }
-    uint32_t rate_hz = 0U;
-    if (!dsd_opts_audio_in_dev_is_if_audio_spec(destination) || !dsd_opts_is_analog_family(opts)
-        || dsd_input_dsp_stream_plan_check(destination, opts->rtl_dsp_bw_khz, opts->frame_tetra == 1, &rate_hz, NULL,
-                                           0U)
-               != 0) {
+    if (!dsd_opts_audio_in_dev_is_if_audio_spec(destination) || !dsd_opts_is_analog_family(opts)) {
         return 0;
     }
     const int kind = opts->analog_demod == DSD_ANALOG_DEMOD_AM ? DSD_ANALOG_DEMOD_AM : DSD_ANALOG_DEMOD_FM;
-    const int width_hz = dsd_scan_mode_configured_analog_width(opts, state, kind);
-    const int band_hz = (int)dsd_real_if_usable_hz(DSD_IF_AUDIO_RATE_HZ, opts->real_if.if_hz);
     char why[256];
-    if (rtl_stream_analog_fits_band(kind, width_hz, (int)rate_hz, band_hz, 1, why, sizeof why)) {
+    if (!svc_if_audio_planned_band_refusal(opts, destination, kind,
+                                           dsd_scan_mode_configured_analog_width(opts, state, kind),
+                                           opts->rtl_dsp_bw_khz, opts->frame_tetra == 1, why, sizeof why)) {
         return 0;
     }
-    LOG_WARN("%s.\n", why);
-    why[strcspn(why, ";")] = '\0';
     ui_set_toast(state, 5, "Refused: %s", why);
     return 1;
 }
@@ -2983,6 +2977,12 @@ ui_cmd_handle_rtl_set_bw(dsd_opts* opts, dsd_state* state, const struct dsd_app_
     const int start_failed = rc != 0 && !ui_rc_is_not_supported(rc) && why[0] == '\0';
     if (start_failed) {
         refused = ui_radio_start_failed_locked(opts, state, &before, why, sizeof why, &capture_stopped);
+        if (!before.running && dsd_opts_audio_in_dev_is_if_audio_spec(before.audio_in_dev)) {
+            /* No input ran to put back (the IF audio input selected but stopped, issue #1027 B19): the bandwidth goes
+               back still, so the session and its save keep the one its IF band was checked at. A stopped RTL-SDR keeps
+               the new bandwidth for its next start, as before. */
+            dsd_opts_set_rtl_dsp_bw(opts, before.rtl_dsp_bw_khz, before.rtl_dsp_bw_source);
+        }
     }
     p25_sm_tick_guard_leave();
 
@@ -7380,6 +7380,17 @@ decode_mode_republish(const dsd_opts* opts, dsd_state* state, dsdneoUserDecodeMo
  * end's log. @p nfm_hz and @p am_hz are the widths the mode keeps: the ones in force, or for a check made before a
  * scan leave (an RR import's preflight, issue #803) the configured ones the leave puts back.
  */
+/* The unset NFM default Analog entry runs, held to the band of the IF audio input selected but stopped (issue #1027,
+   svc_check_analog_bandwidth()); 0 for any other mode or input. */
+static int
+ui_check_mode_nfm_default(const dsd_opts* opts, const dsd_state* state, dsdneoUserDecodeMode mode, char* why,
+                          size_t why_size) {
+    if (mode != DSDCFG_MODE_ANALOG || opts->m17encoder == 1) {
+        return 0;
+    }
+    return svc_check_analog_bandwidth(opts, state, DSD_ANALOG_DEMOD_FM, 0, why, why_size);
+}
+
 static int
 ui_check_mode_receive_profile_widths(const dsd_opts* opts, const dsd_state* state, dsdneoUserDecodeMode mode,
                                      int nfm_hz, int am_hz, char* why, size_t why_size) {
@@ -7404,6 +7415,9 @@ ui_check_mode_receive_profile_widths(const dsd_opts* opts, const dsd_state* stat
     } else if (mode == DSDCFG_MODE_ANALOG && opts->m17encoder != 1 && nfm_hz > 0) {
         kind = DSD_ANALOG_DEMOD_FM;
         width_hz = nfm_hz;
+    }
+    if (kind < 0 && ui_check_mode_nfm_default(opts, state, mode, why, why_size) != 0) {
+        return -1;
     }
     if (kind < 0) {
         return svc_check_mode_receive_profile_widths(opts, state, mode, nfm_hz, am_hz);
@@ -11051,17 +11065,27 @@ cfg_if_audio_change(const dsd_opts* opts, const dsdneoUserConfig* cfg, char* wha
     return change;
 }
 
-/* The analog monitor a config leaves a running IF audio input on (issue #947): the kind and width staging leaves
+/* The analog monitor a config leaves an IF audio input on (issue #947): the kind and width staging leaves
    (cfg_analog_kind_after(), cfg_analog_width_after(): an [analog] section without the width resets it to the default),
    asked of the front end, which holds it to the IF band the running stream converts at the rate it runs
-   (rtl_stream_check_analog_profile()). Refused here, before any section applies, never after staging. 0 when it fits
-   or no analog monitor runs; -1 when the front end refuses it (its log says why). */
+   (rtl_stream_check_analog_profile()), or with the input stopped held to that band at the rate it is planned to
+   (svc_if_audio_planned_band_refusal(), issue #1027). Refused here, before any section applies, never after staging.
+   0 when it fits or no analog monitor runs; -1 when refused (the log says why). */
 #ifdef USE_RADIO
 static int
 cfg_if_audio_monitor_refused(const dsd_opts* opts, const dsd_state* state, const dsdneoUserConfig* cfg) {
     const int kind = cfg_analog_kind_after(opts, cfg);
-    if (kind < 0 || !state->rtl_ctx) {
+    if (kind < 0) {
         return 0;
+    }
+    if (!state->rtl_ctx) {
+        /* Selected but stopped (issue #1027): held to its band at the rate it is planned to, as the RTL-SDR row that
+           reopens it holds it; a config changes neither the rate nor the IF here (cfg_if_audio_change()). */
+        return svc_if_audio_planned_band_refusal(opts, opts->audio_in_dev, kind,
+                                                 cfg_analog_width_after(opts, cfg, kind), opts->rtl_dsp_bw_khz, 0, NULL,
+                                                 0U)
+                   ? -1
+                   : 0;
     }
     return rtl_stream_check_analog_profile(DSD_RX_FAMILY_ANALOG, kind, cfg_analog_width_after(opts, cfg, kind)) == 0
                ? 0
@@ -11082,7 +11106,7 @@ cfg_check_if_audio_live_load(const dsd_opts* opts, dsd_state* state, const dsdne
         const char* change = cfg_if_audio_change(opts, cfg, what, sizeof what);
 #ifdef USE_RADIO
         if (change == NULL && cfg_if_audio_monitor_refused(opts, state, cfg) != 0) {
-            LOG_WARN("Config not applied: the running IF audio input cannot carry its analog monitor (see above).\n");
+            LOG_WARN("Config not applied: the IF audio input cannot carry its analog monitor (see above).\n");
             ui_set_toast(state, 5,
                          "Config not applied: the receiver's IF band cannot carry its analog width (see log)");
             return UI_CMD_APPLY_FAILED;

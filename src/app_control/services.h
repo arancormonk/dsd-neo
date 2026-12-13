@@ -1172,6 +1172,20 @@ int svc_replay_planned_rate_hz(const dsd_opts* opts, const dsd_state* state, int
 int svc_if_audio_replan_refused(const dsd_opts* opts, const dsd_state* state, int bw_khz, int frame_tetra, char* why,
                                 size_t why_size);
 
+/**
+ * @brief Whether a receiver's IF audio input @p spec, opened with no stream running, refuses the analog monitor of
+ *        @p kind at the raw configured width @p width_hz (0: the kind's default, whichever filter the rate turns on for
+ *        it, DSD_NEO_CHANNEL_LPF included) at the DSP rate it is planned to for DSP bandwidth @p dsp_bw_khz with the
+ *        TETRA decoder on or off after the change (@p tetra_after), against the band the options' IF carries at the
+ *        sound card's 48 kHz (issue #1027): the check the stream's start makes (rtl_stream_analog_fits_band()), asked
+ *        before anything is stored. Decoder thread.
+ *
+ * @return 1 when refused, @p why (may be NULL) then saying why; 0 when it fits, or @p spec plans no rate (its own
+ *         refusal says why).
+ */
+int svc_if_audio_planned_band_refusal(const dsd_opts* opts, const char* spec, int kind, int width_hz, int dsp_bw_khz,
+                                      int tetra_after, char* why, size_t why_size);
+
 /** What svc_rtl_replay_replan_locked() did (issue #701). */
 typedef enum {
     SVC_REPLAY_REPLAN_FAILED = -1,  /**< the profile is back, and no stream runs: the caller's start-failure path */

@@ -1122,6 +1122,29 @@ rtl_stream_get_demod_rate_hz(void) {
     return g_demod_rate_hz;
 }
 
+/* The stopped IF audio input's band check (issue #1027): what it was asked, and its answer (0: refused). */
+static int g_fits_band_calls;
+static int g_fits_band_kind;
+static int g_fits_band_width_hz;
+static int g_fits_band_rate_hz;
+static int g_fits_band_band_hz;
+static int g_fits_band_live;
+static int g_fits_band_result = 1;
+
+int
+rtl_stream_analog_fits_band(int kind, int width_hz, int rate_hz, int band_hz, int live, char* err, size_t err_size) {
+    g_fits_band_calls++;
+    g_fits_band_kind = kind;
+    g_fits_band_width_hz = width_hz;
+    g_fits_band_rate_hz = rate_hz;
+    g_fits_band_band_hz = band_hz;
+    g_fits_band_live = live;
+    if (!g_fits_band_result && err && err_size > 0U) {
+        DSD_SNPRINTF(err, err_size, "%s", "NFM bandwidth 16 kHz is wider than the 15 kHz of channel; set it lower");
+    }
+    return g_fits_band_result;
+}
+
 /* The request rate when a case sets one apart from the metrics rate (a retune the metrics have not caught up with);
    -1 follows g_demod_rate_hz. */
 static int g_request_rate_hz = -1;
@@ -3439,6 +3462,51 @@ test_source_alias_services(void) {
  * Rate refusals name the width, the rate, the limit and the fix. RTL_SET_BW's service refuses a bandwidth that explicit
  * width cannot run at, naming both and the fix.
  */
+/*
+ * Issue #1027: with the IF audio input selected and stopped, a width is held to the band its IF carries at the rate it
+ * is planned to, the raw configured width passed as it is: the default (0) too, which no other check holds. A 9 kHz IF
+ * carries 15 kHz at the sound card's 48 kHz; a 48 kHz DSP bandwidth plans a 48 kHz rate. A running stream answers for
+ * itself, and another input is never asked.
+ */
+static int
+test_stopped_if_audio_band_check(void) {
+    static dsd_opts opts;
+    static dsd_state state;
+    static void* fake_ctx[2];
+    DSD_MEMSET(&opts, 0, sizeof opts);
+    DSD_MEMSET(&state, 0, sizeof state);
+    DSD_SNPRINTF(opts.audio_in_dev, sizeof opts.audio_in_dev, "%s", "ifaudio:851375000:Receiver");
+    opts.audio_in_type = AUDIO_IN_RTL;
+    opts.rtl_dsp_bw_khz = 48;
+    opts.real_if.if_hz = 9000U;
+    opts.analog_only = 1;
+    char why[128];
+    g_fits_band_calls = 0;
+    g_fits_band_result = 0;
+    int rc = expect_int("stopped IF default refused",
+                        svc_check_analog_bandwidth(&opts, &state, DSD_ANALOG_DEMOD_FM, 0, why, sizeof why), -1);
+    rc |= expect_int("stopped IF default: the band check's arguments",
+                     g_fits_band_calls == 1 && g_fits_band_kind == DSD_ANALOG_DEMOD_FM && g_fits_band_width_hz == 0
+                         && g_fits_band_rate_hz == 48000 && g_fits_band_band_hz == 15000 && g_fits_band_live == 1,
+                     1);
+    rc |= expect_int("stopped IF default: its reason, cut before the advice",
+                     strstr(why, "15 kHz of channel") != NULL && strchr(why, ';') == NULL, 1);
+    g_fits_band_result = 1;
+    rc |= expect_int("stopped IF am 12 kHz fits",
+                     svc_check_analog_bandwidth(&opts, &state, DSD_ANALOG_DEMOD_AM, 12000, why, sizeof why), 0);
+    rc |= expect_int("stopped IF am 12 kHz: asked as AM at its width",
+                     g_fits_band_calls == 2 && g_fits_band_kind == DSD_ANALOG_DEMOD_AM && g_fits_band_width_hz == 12000,
+                     1);
+    /* Running, the stream answers (rtl_stream_check_analog_profile()); an RTL-SDR is never asked. */
+    state.rtl_ctx = (RtlSdrContext*)fake_ctx;
+    (void)svc_check_analog_bandwidth(&opts, &state, DSD_ANALOG_DEMOD_FM, 0, why, sizeof why);
+    state.rtl_ctx = NULL;
+    DSD_SNPRINTF(opts.audio_in_dev, sizeof opts.audio_in_dev, "%s", "rtl:0:851.375M:0:0:48");
+    (void)svc_check_analog_bandwidth(&opts, &state, DSD_ANALOG_DEMOD_FM, 0, why, sizeof why);
+    rc |= expect_int("stopped IF: running stream and RTL-SDR not asked", g_fits_band_calls, 2);
+    return rc;
+}
+
 static int
 test_nfm_bandwidth_services(void) {
     static dsd_opts opts;
@@ -3831,6 +3899,7 @@ main(void) {
     rc |= test_rtl_service_option_contracts();
     rc |= test_rtl_set_device_selects_and_rolls_back();
     rc |= test_nfm_bandwidth_services();
+    rc |= test_stopped_if_audio_band_check();
     rc |= test_rtl_bandwidth_holds_the_analog_width_in_force();
     rc |= test_am_bandwidth_services();
 #endif

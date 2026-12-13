@@ -28,6 +28,7 @@
 #include <dsd-neo/core/state_ext.h>
 #include <dsd-neo/core/string_utils.h>
 #include <dsd-neo/core/talkgroup_policy.h>
+#include <dsd-neo/dsp/real_if.h>
 #include <dsd-neo/engine/analog_call.h>
 #include <dsd-neo/engine/channel_scan.h>
 #include <dsd-neo/engine/engine.h>
@@ -38,6 +39,7 @@
 #include <dsd-neo/engine/trunk_scan.h>
 #include <dsd-neo/engine/trunk_tuning.h>
 #include <dsd-neo/io/control.h>
+#include <dsd-neo/io/iq_net_spec.h>
 #include <dsd-neo/io/rtl_device.h>
 #include <dsd-neo/io/rtl_stream_c.h>
 #include <dsd-neo/io/udp_socket_connect.h>
@@ -1519,6 +1521,27 @@ svc_if_audio_replan_refused(const dsd_opts* opts, const dsd_state* state, int bw
 }
 
 int
+svc_if_audio_planned_band_refusal(const dsd_opts* opts, const char* spec, int kind, int width_hz, int dsp_bw_khz,
+                                  int tetra_after, char* why, size_t why_size) {
+    svc_why(why, why_size, "%s", "");
+    uint32_t rate_hz = 0U;
+    if (!opts || !spec || !dsd_opts_audio_in_dev_is_if_audio_spec(spec)
+        || dsd_input_dsp_stream_plan_check(spec, dsp_bw_khz, tetra_after ? 1 : 0, &rate_hz, NULL, 0U) != 0
+        || rate_hz > (uint32_t)INT_MAX) {
+        return 0;
+    }
+    const int band_hz = (int)dsd_real_if_usable_hz(DSD_IF_AUDIO_RATE_HZ, opts->real_if.if_hz);
+    char text[256];
+    if (rtl_stream_analog_fits_band(kind, width_hz, (int)rate_hz, band_hz, 1, text, sizeof text)) {
+        return 0;
+    }
+    LOG_WARN("%s.\n", text);
+    text[strcspn(text, ";")] = '\0';
+    svc_why(why, why_size, "%s", text);
+    return 1;
+}
+
+int
 svc_replay_planned_rate_hz(const dsd_opts* opts, const dsd_state* state, int bw_khz, int bw_source, int frame_tetra,
                            int analog_family) {
     if (opts && dsd_opts_input_is_fixed_stream(opts) && svc_rtl_stream_running(opts, state)) {
@@ -1745,6 +1768,15 @@ svc_check_analog_bandwidth(const dsd_opts* opts, const dsd_state* state, int kin
     if (!opts || !dsd_analog_demod_is_valid(kind) || !svc_analog_width_in_range(kind, width_hz, why, why_size)) {
         return -1;
     }
+#ifdef USE_RADIO
+    /* The IF audio input selected but stopped (issue #1027): no stream asks the front end, and its start would refuse a
+       monitor its IF band cannot carry at the rate it is planned to, the default (0) included. Analog runs TETRA off. */
+    if (dsd_opts_input_is_if_audio(opts) && !svc_rtl_stream_running(opts, state)
+        && svc_if_audio_planned_band_refusal(opts, opts->audio_in_dev, kind, width_hz, opts->rtl_dsp_bw_khz, 0, why,
+                                             why_size)) {
+        return -1;
+    }
+#endif
     const int held_hz = svc_analog_held_width_hz(kind, width_hz);
     if (held_hz == 0) {
         return 0; /* the unset NFM default keeps the historical filter rule and is never refused for its rate */
@@ -2964,6 +2996,21 @@ svc_rtl_bandwidth_replan_locked(dsd_opts* opts, dsd_state* state, int khz, const
     return -1;
 }
 
+/* RTL_SET_BW over the IF audio input selected but stopped (issue #1027): the analog monitor in use, held to the IF band
+   at the rate @p bw_khz plans, before the bandwidth is stored; the reopen that follows would refuse it. 1 when refused,
+   @p why saying why. */
+static int
+svc_stopped_if_audio_bandwidth_refused(const dsd_opts* opts, const dsd_state* state, int bw_khz, char* why,
+                                       size_t why_size) {
+    if (!dsd_opts_input_is_if_audio(opts) || svc_rtl_stream_running(opts, state) || !dsd_opts_is_analog_family(opts)) {
+        return 0;
+    }
+    const int kind = opts->analog_demod == DSD_ANALOG_DEMOD_AM ? DSD_ANALOG_DEMOD_AM : DSD_ANALOG_DEMOD_FM;
+    return svc_if_audio_planned_band_refusal(opts, opts->audio_in_dev, kind,
+                                             dsd_scan_mode_configured_analog_width(opts, state, kind), bw_khz,
+                                             opts->frame_tetra == 1, why, why_size);
+}
+
 int
 svc_rtl_set_bandwidth_locked(dsd_opts* opts, dsd_state* state, int khz, char* why, size_t why_size) {
     svc_why(why, why_size, "%s", "");
@@ -2971,7 +3018,8 @@ svc_rtl_set_bandwidth_locked(dsd_opts* opts, dsd_state* state, int khz, char* wh
         return -1;
     }
     khz = dsd_analog_rtl_dsp_bw_or_default(khz);
-    if (svc_if_audio_replan_refused(opts, state, khz, opts->frame_tetra == 1, why, why_size)) {
+    if (svc_if_audio_replan_refused(opts, state, khz, opts->frame_tetra == 1, why, why_size)
+        || svc_stopped_if_audio_bandwidth_refused(opts, state, khz, why, why_size)) {
         return -1;
     }
     if (!svc_rtl_bandwidth_fits_analog_width(opts, state, khz, why, why_size)) {
