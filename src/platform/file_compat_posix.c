@@ -286,9 +286,10 @@ dsd_close_failed_fd(int fd) {
 /*
  * Every POSIX file builds with 64-bit file offsets (the top-level CMakeLists.txt; file_compat.h asserts it), so open(),
  * stat(), fstat(), readdir() and the seeks here handle a file over 2 GiB and a 64-bit inode number on a 32-bit build
- * too (O_LARGEFILE below is what open() then adds by itself). Time is not 64-bit here: file_compat.h hands struct stat
- * across files (dsd_stat_t), and 64-bit time would change its layout on 32-bit glibc. A 32-bit glibc build's fstat()
- * still fails with EOVERFLOW for a file dated past 2038, so the regular-file openers below check the descriptor in
+ * too (O_LARGEFILE below is what open() then adds by itself). This file does not ask for 64-bit time (_TIME_BITS=64):
+ * file_compat.h hands struct stat across files (dsd_stat_t), and 64-bit time would change its layout on 32-bit glibc;
+ * its time_t is whatever the C library and build give. A 32-bit glibc build on the 32-bit time ABI still fails fstat()
+ * with EOVERFLOW for a file dated past 2038, so the regular-file openers below check the descriptor in
  * file_identity_posix.c, which is built with 64-bit time (dsd_fd_regular_file_internal()).
  */
 

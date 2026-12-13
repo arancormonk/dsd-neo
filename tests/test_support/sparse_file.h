@@ -20,7 +20,8 @@
 #include <windows.h>
 #include <winioctl.h>
 #else
-#include <sys/resource.h>
+#include <fcntl.h>
+#include <signal.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <unistd.h>
@@ -116,19 +117,28 @@ dsd_test_grow_sparse(int fd, int64_t size) {
     if (fstat(fd, &st) != 0) {
         return -1;
     }
-    if (!S_ISREG(st.st_mode)) {
+    /* Only a writable regular file can be grown: anything else is the fixture's own failure, never a skip (a read-only
+       descriptor would otherwise give EINVAL, which below means a size past the filesystem's limit). */
+    const int flags = fcntl(fd, F_GETFL);
+    if (flags < 0) {
+        return -1;
+    }
+    if (!S_ISREG(st.st_mode) || (flags & O_ACCMODE) == O_RDONLY) {
         errno = EINVAL;
         return -1;
     }
-    /* A process file-size limit below the size would end the test with SIGXFSZ before ftruncate() could fail: skip. */
-    struct rlimit limit;
-    if (getrlimit(RLIMIT_FSIZE, &limit) == 0 && limit.rlim_cur != RLIM_INFINITY
-        && (uint64_t)size > (uint64_t)limit.rlim_cur) {
-        errno = EFBIG;
-        return DSD_TEST_SPARSE_SKIP;
+    /* A process file-size limit below the size: with SIGXFSZ ignored, ftruncate() fails with EFBIG (POSIX) instead of
+       the signal ending the test, and the case skips. Ignoring it, rather than reading the limit, works where rlim_t
+       is narrower than off_t (32-bit bionic). */
+    void (*previous_xfsz)(int) = signal(SIGXFSZ, SIG_IGN);
+    const int truncated = ftruncate(fd, (off_t)size);
+    const int truncate_errno = errno;
+    if (previous_xfsz != SIG_ERR) {
+        (void)signal(SIGXFSZ, previous_xfsz);
     }
-    if (ftruncate(fd, (off_t)size) != 0) {
-        return dsd_test_sparse_errno_is_skip(errno) ? DSD_TEST_SPARSE_SKIP : -1;
+    if (truncated != 0) {
+        errno = truncate_errno;
+        return dsd_test_sparse_errno_is_skip(truncate_errno) ? DSD_TEST_SPARSE_SKIP : -1;
     }
     if (fstat(fd, &st) != 0) {
         return -1;

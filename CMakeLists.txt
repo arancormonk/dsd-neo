@@ -48,9 +48,9 @@ set(CMAKE_CXX_EXTENSIONS ON)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
 # 64-bit file offsets on every POSIX build. Without them a 32-bit glibc build
-# fails stat(), fstat(), readdir() and seeks with EOVERFLOW for a file over 2 GiB
-# or a 64-bit inode number (a FIFO on overlayfs, a file on XFS or NFS), and a
-# 32-bit bionic build cannot seek past 2 GiB. Set at directory scope before the
+# fails with EOVERFLOW: stat() and fstat() for a file over 2 GiB or a 64-bit inode
+# number (a FIFO on overlayfs, a file on XFS or NFS), readdir() for an entry with
+# such an inode, and seeks past 2 GiB; a 32-bit bionic build cannot seek past 2 GiB. Set at directory scope before the
 # first subdirectory, so every target takes it, vendored code included, and on the
 # command line, ahead of the forced safe_api.h include and every system header.
 # Where off_t is already 64-bit it changes no type's width. Windows is left out:

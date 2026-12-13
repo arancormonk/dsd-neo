@@ -2191,9 +2191,10 @@ Tests: `tests/engine/test_engine_trunk_scan.c` (`ENGINE_TRUNK_SCAN`) and
   - 64-bit file offsets (issue #1027): every POSIX build compiles every file with `_FILE_OFFSET_BITS=64`, set by
     `add_compile_definitions()` in the top-level `CMakeLists.txt` before the first subdirectory, so vendored code takes
     it too, and on the command line, ahead of the forced `safe_api.h` include and every system header. On a 32-bit
-    glibc build `stat()`, `fstat()`, `readdir()` and the seeks otherwise fail with EOVERFLOW for a file over 2 GiB or
-    a 64-bit inode number (overlayfs with `xino`, XFS, NFS): a FIFO given to `-i` was refused, an I/Q replay or
-    `--iq-info` over 2 GiB failed, and `dsd_dir_list()` stopped at the first such entry. 32-bit bionic already gives
+    glibc build the calls otherwise fail with EOVERFLOW: `stat()` and `fstat()` for a file over 2 GiB or one with a
+    64-bit inode number (overlayfs with `xino`, XFS, NFS), `readdir()` for an entry with such an inode, and the seeks
+    for an offset past 2 GiB. A FIFO given to `-i` was refused, an I/Q replay or `--iq-info` over 2 GiB failed, and
+    `dsd_dir_list()` stopped at the first such entry. 32-bit bionic already gives
     `st_size`, `st_ino` and `d_ino` 64 bits; there the definition widens `off_t`, so seeks and offsets past 2 GiB work.
     Where `off_t` is already 64-bit (every 64-bit platform) it changes no type's width (64-bit glibc maps the calls to
     their `*64` names, the same functions). Windows is left out (MSVC ignores it, mingw-w64 would remap `off_t` and
@@ -2202,11 +2203,12 @@ Tests: `tests/engine/test_engine_trunk_scan.c` (`ENGINE_TRUNK_SCAN`) and
     the check is on widths, so a file that includes it and would get a narrow layout (a 32-bit glibc build without the
     definition) does not compile rather than hand another file a `dsd_stat_t` of another layout, while on a platform
     whose types are already wide it passes with or without the definition; `st_ino` rather than `ino_t`, which 32-bit
-    bionic keeps at 32 bits while its `st_ino` holds 64. The APIs and types the project exchanges with external libraries (libsndfile, curl, PulseAudio,
-    PortAudio, libusb, Qt, mbelib-neo) pass no `off_t`, `ino_t` or `struct stat`, so the definition changes no external
+    bionic keeps at 32 bits while its `st_ino` holds 64. The APIs and types the project exchanges with external
+    libraries (libsndfile, curl, PulseAudio, PortAudio, libusb, Qt, mbelib-neo) pass no `off_t`, `ino_t` or `struct stat`, so the definition changes no external
     call. Time stays 32-bit on a 32-bit glibc build except in `file_identity_posix.c` (next items): a stat call
     elsewhere fails there with EOVERFLOW for a file dated past 2038. Tests: `PLATFORM_FILE_LARGE` (skips only where the
-    filesystem cannot hold its sparse file; EOVERFLOW, which a narrow build gives, fails), `PLATFORM_FILE_COMPAT` (a
+    filesystem or the process's file-size limit cannot hold its sparse file; EOVERFLOW, which a narrow build gives,
+    fails), `PLATFORM_FILE_COMPAT` (a
     FIFO through `dsd_stat_path()` and `dsd_open_stream_device_read()`)
   - Directory listing: `dsd_dir_list()` in `include/dsd-neo/platform/file_compat.h`, implemented once per
     platform in `file_compat_posix.c` and `file_compat_win32.c`
