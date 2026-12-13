@@ -503,7 +503,7 @@ test_save_keeps_profile_sections(void) {
     if (write_temp_bytes(original.data(), original.size(), path, sizeof path) != 0) {
         return 1;
     }
-    dsdneoUserConfig cfg;
+    dsdneoUserConfig cfg{};
     DSD_MEMSET(&cfg, 0, sizeof cfg);
     cfg.has_recording = 1;
     cfg.rdio_system_id = 5;
@@ -522,7 +522,7 @@ test_save_keeps_profile_sections(void) {
         }
         first = text;
     }
-    dsdneoUserConfig loaded;
+    dsdneoUserConfig loaded{};
     if (dsd_user_config_load_profile(path, "night", &loaded) != 0 || loaded.decode_mode != DSDCFG_MODE_DMR
         || loaded.rdio_system_id != 5 || loaded.rdio_analog_system_id != 41 || loaded.rdio_unknown_talkgroup != 42) {
         DSD_FPRINTF(stderr, "FAIL: the kept profile 'night' does not load over the saved settings\n");
@@ -545,7 +545,7 @@ test_save_refuses_a_rendered_profile_header(void) {
     if (write_temp_bytes(k_before, sizeof k_before - 1U, path, sizeof path) != 0) {
         return 1;
     }
-    dsdneoUserConfig cfg;
+    dsdneoUserConfig cfg{};
     DSD_MEMSET(&cfg, 0, sizeof cfg);
     cfg.has_recording = 1;
     int rc = 0;
@@ -589,7 +589,7 @@ test_save_refused_on_a_short_write(void) {
         if (setrlimit(RLIMIT_FSIZE, &lim) != 0) {
             _exit(2);
         }
-        dsdneoUserConfig cfg;
+        dsdneoUserConfig cfg{};
         DSD_MEMSET(&cfg, 0, sizeof cfg);
         cfg.has_recording = 1;
         _exit(dsd_user_config_save_atomic(path, &cfg) == 0 ? 1 : 0);
@@ -619,7 +619,7 @@ test_section_name_rule_edges(void) {
     if (write_temp_bytes(padded.data(), padded.size(), path, sizeof path) != 0) {
         return 1;
     }
-    dsdneoUserConfig loaded;
+    dsdneoUserConfig loaded{};
     if (dsd_user_config_load_profile(path, name.c_str(), &loaded) != 0 || loaded.rdio_system_id != 9
         || dsd_user_config_load_profile(path, (name + "x").c_str(), &loaded) == 0) {
         DSD_FPRINTF(stderr, "FAIL: a --profile name one byte too long selected the profile its first bytes name\n");
@@ -635,7 +635,7 @@ test_section_name_rule_edges(void) {
         return 1;
     }
     g_log_text[0] = '\0';
-    dsdneoUserConfig base;
+    dsdneoUserConfig base{};
     if (dsd_user_config_load(path, &base) != 0 || base.rdio_system_id != 77
         || strstr(g_log_text, "ignored a section whose name is longer than 63 bytes") == nullptr) {
         DSD_FPRINTF(stderr, "FAIL: a too-long header after [recording]: base %d (log: '%s')\n", base.rdio_system_id,
@@ -660,7 +660,7 @@ test_section_name_rule_edges(void) {
     dsdcfg_diags_free(&diags);
     /* The save keeps the too-long section, met right after a base section, byte for byte through to the next header. */
     const std::string kept = over + "rdio_system_id = 5\n[broken\nversion = 99\n";
-    dsdneoUserConfig save_cfg;
+    dsdneoUserConfig save_cfg{};
     DSD_MEMSET(&save_cfg, 0, sizeof save_cfg);
     save_cfg.has_recording = 1;
     if (dsd_user_config_save_atomic(path, &save_cfg) != 0 || read_whole_file(path).find(kept) == std::string::npos) {
@@ -711,10 +711,10 @@ test_save_profile_end_in_any_locale(void) {
             rc = 1;
             break;
         }
-        dsdneoUserConfig cfg;
+        dsdneoUserConfig cfg{};
         DSD_MEMSET(&cfg, 0, sizeof cfg);
         cfg.has_recording = 1;
-        dsdneoUserConfig loaded;
+        dsdneoUserConfig loaded{};
         if (dsd_user_config_save_atomic(path, &cfg) != 0 || read_whole_file(path).find(k_profile) == std::string::npos
             || dsd_user_config_load_profile(path, "n", &loaded) != 0 || loaded.decode_mode != DSDCFG_MODE_DMR) {
             DSD_FPRINTF(stderr, "FAIL: a profile holding \\xA0[recording] was cut by the save (%s locale)\n",
@@ -756,7 +756,7 @@ test_listed_profiles_load(void) {
         rc = 1;
     }
     for (int i = 0; rc == 0 && i < 3; i++) {
-        dsdneoUserConfig loaded;
+        dsdneoUserConfig loaded{};
         if (names[i] == nullptr || want[i] != names[i] || dsd_user_config_load_profile(path, names[i], &loaded) != 0
             || loaded.rdio_system_id != k_ids[i]) {
             DSD_FPRINTF(stderr, "FAIL: listed profile %d is '%s', want '%s' that loads\n", i, names[i] ? names[i] : "",
@@ -765,8 +765,8 @@ test_listed_profiles_load(void) {
         }
     }
     /* The over-long section's lines reach no section: the base keeps 77, and its name loads no profile. */
-    dsdneoUserConfig base;
-    dsdneoUserConfig none;
+    dsdneoUserConfig base{};
+    dsdneoUserConfig none{};
     if (rc == 0
         && (dsd_user_config_load(path, &base) != 0 || base.rdio_system_id != 77
             || dsd_user_config_load_profile(path, (std::string(54U, 'n') + "\xC3\xA9").c_str(), &none) == 0)) {
@@ -801,7 +801,7 @@ test_listed_profiles_load(void) {
         }
     }
     /* The save keeps the over-long section as it is, with the profiles. */
-    dsdneoUserConfig cfg;
+    dsdneoUserConfig cfg{};
     DSD_MEMSET(&cfg, 0, sizeof cfg);
     cfg.has_recording = 1;
     if (rc == 0
@@ -828,10 +828,10 @@ test_save_keeps_profiles_under_any_locale(void) {
     original += k_profile;
     char path[DSD_TEST_PATH_MAX];
     int rc = write_temp_bytes(original.data(), original.size(), path, sizeof path);
-    dsdneoUserConfig cfg;
+    dsdneoUserConfig cfg{};
     DSD_MEMSET(&cfg, 0, sizeof cfg);
     cfg.has_recording = 1;
-    dsdneoUserConfig loaded;
+    dsdneoUserConfig loaded{};
     if (rc == 0
         && (dsd_user_config_save_atomic(path, &cfg) != 0 || read_whole_file(path).find(k_profile) == std::string::npos
             || dsd_user_config_load_profile(path, "night", &loaded) != 0 || loaded.decode_mode != DSDCFG_MODE_DMR
@@ -894,7 +894,7 @@ test_save_to_a_fifo_does_not_hang(void) {
         return 1;
     }
     if (child == 0) {
-        dsdneoUserConfig cfg;
+        dsdneoUserConfig cfg{};
         DSD_MEMSET(&cfg, 0, sizeof cfg);
         cfg.has_recording = 1;
         _exit(dsd_user_config_save_atomic(path, &cfg) == 0 ? 1 : 0);
@@ -7574,7 +7574,7 @@ test_save_refused_when_profiles_unreadable(void) {
     if (write_temp_config(k_before, path, sizeof path) != 0) {
         return 1;
     }
-    dsdneoUserConfig cfg;
+    dsdneoUserConfig cfg{};
     DSD_MEMSET(&cfg, 0, sizeof cfg);
     cfg.has_recording = 1;
     cfg.rdio_system_id = 5;
