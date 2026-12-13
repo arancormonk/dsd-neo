@@ -364,9 +364,10 @@ set_underscores(char* buf, size_t count) {
 }
 
 /* The exit autosave (issue #1024): with @p run_processed 0 (a session that ended before it processed its input: a
-   start that failed, a Stop during the start) or while a config file load has not applied
-   (dsd_config_load_guard_held()), it writes nothing and says so, so the file the session loaded, or the file a load
-   refused, is left as it is. */
+   start that failed, a Stop during the start), while a config file load has not applied
+   (dsd_config_load_guard_held()), or while an I/Q replay's kept [input] cannot carry the session's analog monitor
+   (dsd_state::config_composition, issue #1027), it writes nothing and says so, so the file the session loaded, or the
+   file a load refused, is left as it is. Each hold is its own: one lifting leaves the others. */
 static void
 autosave_user_config(const dsd_opts* opts, const dsd_state* state, int run_processed) {
     if (!opts || !state) {
@@ -392,6 +393,12 @@ autosave_user_config(const dsd_opts* opts, const dsd_state* state, int run_proce
     }
     if (dsd_config_load_guard_held()) {
         LOG_INFO("NOTICE: Configuration not autosaved: a config load did not apply, so %s is left as it is.\n", path);
+        return;
+    }
+    if (state->config_composition == DSD_CONFIG_COMPOSITION_HELD) {
+        LOG_INFO("NOTICE: Configuration not autosaved: the [input] this replay saves cannot carry the session's analog "
+                 "monitor (see the warning above), so %s is left as it is.\n",
+                 path);
         return;
     }
     /* A path naming a DSD_NEO_ variable, however it was set (the start, a live load, Save As, the API, the default):

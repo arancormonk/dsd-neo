@@ -1061,6 +1061,17 @@ int dsd_if_audio_band_width_refusal(int am, int configured_hz, int rate_hz, uint
 int dsd_user_config_if_band_width_refused(const dsdneoUserConfig* cfg, char* why, size_t why_size);
 
 /**
+ * @brief The composed config's analog monitor against its IF audio [input] (issue #1027): the IF band
+ * (dsd_user_config_if_band_width_refused()) and the ordinary rule that the planned DSP rate realizes the width (an
+ * explicit NFM width under decode = analog, the AM width under decode = am), both as --validate-config judges them.
+ * Side-effect free. A save refuses a config it refuses (dsd_user_config_save_atomic()), and a replay's session asks it
+ * of the config it would save, holding the exit autosave while it refuses.
+ *
+ * @return 1 when refused, @p why (may be NULL) saying why; 0 otherwise, and for any other [input].
+ */
+int dsd_user_config_if_monitor_refused(const dsdneoUserConfig* cfg, char* why, size_t why_size);
+
+/**
  * @brief Whether @p cfg names a tuner gain: an `rtl_gain` key that was read (0 included, which is AGC), or a nonzero
  * gain set in code. An omitted gain leaves the gain the session runs.
  */

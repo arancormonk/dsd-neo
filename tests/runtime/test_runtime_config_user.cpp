@@ -3989,6 +3989,51 @@ test_retained_input_checked(void) {
     return rc;
 }
 
+/* Issue #1027 (D16): the composed IF validator a save and a replay's dry run share refuses an IF audio [input]'s analog
+   monitor for its band and for a width its planned rate cannot realize (NFM 12.5 kHz fits a 12 kHz IF's 20 kHz band
+   but not a 12 kHz rate); the save refuses the same, leaving no file; a fitting width passes both. */
+static int
+test_if_monitor_validator_and_save(void) {
+    static dsdneoUserConfig cfg;
+    dsd_user_config_init(&cfg);
+    cfg.has_input = 1;
+    cfg.input_source = DSDCFG_INPUT_IFAUDIO;
+    DSD_SNPRINTF(cfg.if_device, sizeof cfg.if_device, "%s", "Receiver");
+    DSD_SNPRINTF(cfg.if_freq, sizeof cfg.if_freq, "%s", "851.375M");
+    cfg.if_device_is_set = cfg.if_freq_is_set = 1;
+    cfg.rtl_bw_khz = 12;
+    cfg.has_mode = 1;
+    cfg.decode_mode = DSDCFG_MODE_ANALOG;
+    cfg.has_analog = 1;
+    cfg.analog_nfm_bandwidth_hz = 12500;
+    char dir[DSD_TEST_PATH_MAX];
+    char path[DSD_TEST_PATH_MAX];
+    if (!dsd_test_mkdtemp(dir, sizeof dir, "dsdneo_if_monitor")
+        || dsd_test_path_join(path, sizeof path, dir, "c.ini") != 0) {
+        return 1;
+    }
+    int rc = 0;
+    char why[256];
+    if (!dsd_user_config_if_monitor_refused(&cfg, why, sizeof why)
+        || dsd_user_config_if_band_width_refused(&cfg, NULL, 0U) || dsd_user_config_save_atomic(path, &cfg) == 0) {
+        DSD_FPRINTF(stderr, "FAIL: NFM 12.5 kHz at a 12 kHz planned rate was not refused by the IF monitor check\n");
+        rc |= 1;
+    }
+    dsd_stat_t st;
+    if (dsd_stat_path(path, &st) == 0) {
+        DSD_FPRINTF(stderr, "FAIL: a refused save left a file\n");
+        rc |= 1;
+    }
+    cfg.analog_nfm_bandwidth_hz = 8000;
+    if (dsd_user_config_if_monitor_refused(&cfg, why, sizeof why) || dsd_user_config_save_atomic(path, &cfg) != 0) {
+        DSD_FPRINTF(stderr, "FAIL: NFM 8 kHz at a 12 kHz rate was refused\n");
+        rc |= 1;
+    }
+    (void)dsd_remove_file(path);
+    (void)dsd_test_rmdir(dir);
+    return rc;
+}
+
 /* Issue #743: --validate-config judges a raw I/Q stream [input] by the spec its keys build, an error on the key whose
    field the parser refuses, and on iq_rate for a rate no plan takes to the DSP target the config runs (TETRA's under
    decode = tetra); the tuner keys of the inputs DSD-neo tunes are warnings; a file_path naming a stream is an error. */
@@ -9822,6 +9867,7 @@ main(void) {
     rc |= test_if_audio_retained_merge();
     rc |= test_input_unstartable_reasons();
     rc |= test_retained_input_checked();
+    rc |= test_if_monitor_validator_and_save();
     rc |= test_if_audio_values_held_at_the_boundaries();
     rc |= test_if_audio_save_refuses_a_monitor_wider_than_the_if();
     rc |= test_if_keys_need_their_source();

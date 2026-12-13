@@ -1182,6 +1182,43 @@ dsd_user_config_if_band_width_refused(const dsdneoUserConfig* cfg, char* why, si
                : 0;
 }
 
+int
+dsd_user_config_if_monitor_refused(const dsdneoUserConfig* cfg, char* why, size_t why_size) {
+    if (dsd_user_config_if_band_width_refused(cfg, why, why_size)) {
+        return 1;
+    }
+    if (cfg == nullptr || !cfg->has_input || cfg->input_source != DSDCFG_INPUT_IFAUDIO) {
+        return 0;
+    }
+    /* The ordinary rule (validate_composed_analog_width(), validate_composed_am_width()): a width the planned rate
+       cannot realize, which the start refuses too. */
+    int kind = DSD_ANALOG_DEMOD_FM;
+    int width_hz = 0;
+    if (validate_analog_width_rate_applies(cfg)) {
+        width_hz = cfg->analog_nfm_bandwidth_hz;
+    } else if (validate_am_width_rate_applies(cfg)) {
+        kind = DSD_ANALOG_DEMOD_AM;
+        const int configured_hz =
+            (cfg->has_analog && dsd_analog_width_in_range(DSD_ANALOG_DEMOD_AM, cfg->analog_am_bandwidth_hz))
+                ? cfg->analog_am_bandwidth_hz
+                : 0;
+        width_hz = dsd_analog_width_effective_hz(DSD_ANALOG_DEMOD_AM, configured_hz);
+    } else {
+        return 0;
+    }
+    const int rate_hz = validate_configured_width_rate_hz(cfg);
+    char err[DSD_ANALOG_ERROR_TEXT_MAX];
+    if (rate_hz <= 0
+        || dsd_analog_width_check_at(kind, width_hz, rate_hz, validate_config_live_radio_source(cfg), err, sizeof err)
+               == 0) {
+        return 0;
+    }
+    if (why != nullptr && why_size > 0U) {
+        DSD_SNPRINTF(why, why_size, "%s", err);
+    }
+    return 1;
+}
+
 static void
 validate_composed_if_band_width(const dsdneoUserConfig* cfg, const char* section, const char* prefix,
                                 dsdcfg_diagnostics_t* diags) {

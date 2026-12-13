@@ -3937,6 +3937,19 @@ struct dsd_state {
        does too). Decoder-owned, outside the snapshot's copy ranges; bootstrap clears it with
        config_autosave_off_session. */
     uint8_t config_file_loaded_session;
+    /* Whether the config an I/Q replay's session would save, its kept [input] beside the session's settings, can be
+       saved (issue #1027): DSD_CONFIG_COMPOSITION_HELD holds the exit autosave while that [input] (an IF audio input)
+       cannot carry the session's analog monitor, as a save would refuse it. Judged on the decoder thread at the first
+       command drain and after every command and setting put back (app_command_queue.c). Decoder-owned, outside the
+       snapshot's copy ranges; bootstrap clears it with config_autosave_off_session. */
+    uint8_t config_composition;
+};
+
+/* dsd_state::config_composition. */
+enum {
+    DSD_CONFIG_COMPOSITION_UNJUDGED = 0, /* not judged yet this session */
+    DSD_CONFIG_COMPOSITION_SAVES = 1,    /* the config the session would save can be saved */
+    DSD_CONFIG_COMPOSITION_HELD = 2,     /* it cannot: the exit autosave is held */
 };
 
 // cppcheck-suppress-end uninitMemberVarNoCtor

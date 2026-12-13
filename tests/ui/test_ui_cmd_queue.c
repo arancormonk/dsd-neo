@@ -18371,6 +18371,185 @@ test_stopped_if_audio_bandwidth_rolls_back(void) {
     return rc;
 }
 
+/* A 48 kHz I/Q replay on the NFM monitor at @p nfm_hz, whose session saves a receiver's IF audio [input] with an IF of
+   @p if_hz and an rtl_bw_khz of @p held_bw_khz (0: none), judged once as the first drain judges it. */
+static int
+init_replay_saving_if_input(dsd_opts* opts, dsd_state* state, void** fake_ctx, uint32_t if_hz, int held_bw_khz,
+                            int nfm_hz) {
+    init_replay_replan_context(opts, state, fake_ctx, 48000U, 0, 48, DSD_RTL_DSP_BW_SOURCE_DEFAULT);
+    (void)dsd_apply_decode_mode_preset(DSDCFG_MODE_ANALOG, DSD_DECODE_PRESET_PROFILE_CLI, opts, state);
+    opts->analog_demod = DSD_ANALOG_DEMOD_FM;
+    opts->analog_nfm_bandwidth_hz = nfm_hz;
+    static dsdneoUserConfig held;
+    if_audio_input_config(&held);
+    held.if_settings.if_hz = if_hz;
+    held.if_hz_is_set = 1;
+    held.rtl_bw_khz = held_bw_khz;
+    int rc = expect_int("replay saving IF: kept", dsd_user_config_retain_input(state, &held), 0);
+    state->config_composition = DSD_CONFIG_COMPOSITION_UNJUDGED;
+    state->config_autosave_enabled = 1;
+    state->ui_msg[0] = '\0';
+    (void)dsd_app_drain_cmds(opts, state);
+    return rc;
+}
+
+/* What the session's save does now: @p held 1 is a held exit autosave and a refused save, 0 neither. */
+static int
+expect_saved_composition(const char* tag, const dsd_opts* opts, const dsd_state* state, int held) {
+    static dsdneoUserConfig snap;
+    char dir[DSD_TEST_PATH_MAX];
+    char path[DSD_TEST_PATH_MAX];
+    char sub[160];
+    DSD_SNPRINTF(sub, sizeof sub, "%s: %s", tag, held ? "exit autosave held" : "exit autosave not held");
+    int rc =
+        expect_int(sub, state->config_composition, held ? DSD_CONFIG_COMPOSITION_HELD : DSD_CONFIG_COMPOSITION_SAVES);
+    if (!dsd_test_mkdtemp(dir, sizeof dir, "dsdneo_composition")
+        || dsd_test_path_join(path, sizeof path, dir, "saved.ini") != 0) {
+        return rc | expect_true(tag, 0);
+    }
+    dsd_snapshot_opts_to_user_config(opts, state, &snap);
+    DSD_SNPRINTF(sub, sizeof sub, "%s: %s", tag, held ? "a save is refused" : "a save writes");
+    rc |= expect_int(sub, dsd_user_config_save_atomic(path, &snap), held ? -1 : 0);
+    (void)dsd_remove_file(path);
+    (void)dsd_test_rmdir(dir);
+    return rc;
+}
+
+/* A config patch over the replay naming only its [input]'s rtl_bw_khz, which the session's saved [input] takes. */
+static int
+submit_saved_bandwidth_patch(dsd_opts* opts, dsd_state* state, int bw_khz, const char* tag) {
+    static dsdneoUserConfig cfg;
+    dsd_user_config_init(&cfg);
+    cfg.has_input = 1;
+    cfg.rtl_bw_khz = bw_khz;
+    int rc = submit_config(opts, state, &cfg, tag);
+    char sub[160];
+    DSD_SNPRINTF(sub, sizeof sub, "%s: applied", tag);
+    rc |= expect_int(sub, dsd_app_command_test_last_failed(), 0);
+    return rc;
+}
+
+/*
+ * Issue #1027 (D16, B20): during an I/Q replay that keeps a receiver's IF audio [input] for its saves, the config the
+ * session would save is dry-run through the save's own check after every change. Nothing is refused (the replay runs
+ * the width); while that config fails, one toast says the exit autosave is held, a save is refused, and a change that
+ * fixes it lifts the hold with one more. A 12 kHz IF carries 20 kHz: NFM 25 kHz holds it, 12.5 kHz lifts it, and 15 kHz
+ * after that says nothing. A 9 kHz IF (15 kHz) at a 12 kHz rtl_bw_khz runs the default under the older filter; a patch
+ * naming only rtl_bw_khz = 48, which the replay ignores and the saved [input] takes, plans the filtered 16 kHz default.
+ * A 12 kHz IF with NFM 12.5 kHz fits its band, but a patch cutting its rtl_bw_khz to 12 leaves a rate that cannot
+ * realize it. A start already in that state (a 25 kHz width the replay's Analog runs over a digital IF config) is held
+ * at the first drain. With autosave off the toast says a save is refused.
+ */
+static int
+test_replay_saved_if_input_holds_the_autosave(void) {
+    dsd_opts* opts = NULL;
+    dsd_state* state = NULL;
+    static void* fake_ctx[2];
+    if (heap_fixture_new(&opts, &state) != 0) {
+        return 1;
+    }
+    int rc = init_replay_saving_if_input(opts, state, fake_ctx, 12000U, 0, 12500);
+    rc |= expect_saved_composition("replay IF 12.5k start", opts, state, 0);
+    rc |= submit_nfm_width(opts, state, 25000, "replay IF nfm 25k");
+    rc |= expect_int("replay IF nfm 25k: the replay runs it", opts->analog_nfm_bandwidth_hz, 25000);
+    rc |= expect_contains("replay IF nfm 25k: one toast", state->ui_msg,
+                          "; exit autosave held: the saved IF input cannot carry it (see log)");
+    rc |= expect_saved_composition("replay IF nfm 25k", opts, state, 1);
+    rc |= submit_nfm_width(opts, state, 12500, "replay IF nfm back to 12.5k");
+    rc |= expect_contains("replay IF nfm back to 12.5k: the hold lifts", state->ui_msg, "; exit autosave resumes");
+    rc |= expect_saved_composition("replay IF nfm back to 12.5k", opts, state, 0);
+    rc |= submit_nfm_width(opts, state, 15000, "replay IF nfm 15k");
+    rc |= expect_true("replay IF nfm 15k: no autosave note", strstr(state->ui_msg, "autosave") == NULL);
+    rc |= expect_saved_composition("replay IF nfm 15k", opts, state, 0);
+    freeState(state);
+
+    rc |= init_replay_saving_if_input(opts, state, fake_ctx, 9000U, 12, 0);
+    rc |= expect_saved_composition("replay 9k IF at 12k", opts, state, 0);
+    rc |= submit_saved_bandwidth_patch(opts, state, 48, "replay 9k IF patch rtl_bw_khz 48");
+    rc |= expect_contains("replay 9k IF patch rtl_bw_khz 48: one toast", state->ui_msg, "exit autosave held");
+    rc |= expect_saved_composition("replay 9k IF patch rtl_bw_khz 48", opts, state, 1);
+    freeState(state);
+
+    rc |= init_replay_saving_if_input(opts, state, fake_ctx, 12000U, 48, 12500);
+    rc |= submit_saved_bandwidth_patch(opts, state, 12, "replay IF patch rtl_bw_khz 12");
+    rc |= expect_contains("replay IF patch rtl_bw_khz 12: one toast", state->ui_msg, "exit autosave held");
+    rc |= expect_saved_composition("replay IF patch rtl_bw_khz 12", opts, state, 1);
+    rc |= submit_saved_bandwidth_patch(opts, state, 48, "replay IF patch rtl_bw_khz 48 again");
+    rc |= expect_saved_composition("replay IF patch rtl_bw_khz 48 again", opts, state, 0);
+    freeState(state);
+
+    /* With autosave off, the toast says a save is refused instead. */
+    rc |= init_replay_saving_if_input(opts, state, fake_ctx, 12000U, 0, 12500);
+    state->config_autosave_enabled = 0;
+    rc |= submit_nfm_width(opts, state, 25000, "replay IF nfm 25k, autosave off");
+    rc |= expect_contains("replay IF nfm 25k, autosave off", state->ui_msg,
+                          "; a save is refused: the saved IF input cannot carry it (see log)");
+    freeState(state);
+
+    rc |= init_replay_saving_if_input(opts, state, fake_ctx, 12000U, 0, 25000);
+    rc |= expect_contains("replay IF start at 25k: one toast", state->ui_msg,
+                          "Exit autosave held: the replay's saved IF input cannot carry the analog width");
+    rc |= expect_saved_composition("replay IF start at 25k", opts, state, 1);
+    /* A session off the replay (as a switch leaves it) saves its own [input]: the next command lifts the hold,
+       silently. */
+    state->rtl_ctx = NULL;
+    opts->audio_in_type = AUDIO_IN_PULSE;
+    DSD_SNPRINTF(opts->audio_in_dev, sizeof opts->audio_in_dev, "%s", "pulse");
+    rc |= submit_nfm_width(opts, state, 20000, "replay IF left");
+    rc |= expect_true("replay IF left: no hold, no note", state->config_composition == DSD_CONFIG_COMPOSITION_SAVES
+                                                              && strstr(state->ui_msg, "autosave") == NULL);
+    freeState(state);
+
+    reset_rx_family_wrap();
+    dsd_decode_clock_use_system();
+    heap_fixture_free(opts, state);
+    return rc;
+}
+
+static int file_holds(const char* path, const char* want, size_t n);
+
+/*
+ * Issue #1027 (D16): Save and Save as refuse what the dry run holds, the same check (a width the saved [input]'s planned
+ * rate cannot realize, which the save let through before): the file keeps its bytes and Save as adopts nothing (no metadata command, the autosave path as it was). Once a change fixes the config both write, and
+ * Save as adopts its file.
+ */
+static int
+test_replay_saved_if_input_save_and_save_as(void) {
+    dsd_opts* opts = NULL;
+    dsd_state* state = NULL;
+    static void* fake_ctx[2];
+    static const char k_before[] = "# kept\n[mode]\ndecode = \"dmr\"\n";
+    char dir[DSD_TEST_PATH_MAX];
+    char path[DSD_TEST_PATH_MAX];
+    if (heap_fixture_new(&opts, &state) != 0) {
+        return 1;
+    }
+    int rc = expect_true("save as dir", dsd_test_mkdtemp(dir, sizeof dir, "dsdneo_composition_save") != NULL);
+    rc |= expect_int("save as path", dsd_test_path_join(path, sizeof path, dir, "cfg.ini"), 0);
+    rc |= expect_int("save as file", write_file_bytes(path, k_before, sizeof k_before - 1U), 0);
+    /* NFM 12.5 kHz fits a 12 kHz IF's band, but not the 12 kHz rate the saved rtl_bw_khz plans. */
+    rc |= init_replay_saving_if_input(opts, state, fake_ctx, 12000U, 12, 12500);
+    DSD_SNPRINTF(state->config_autosave_path, sizeof state->config_autosave_path, "%s", "/elsewhere/old.ini");
+    rc |= expect_int("held: Save refused", dsd_app_config_save(path, opts, state, 0), -1);
+    rc |= expect_int("held: Save as refused", dsd_app_config_save(path, opts, state, 1), -1);
+    rc |= expect_true("held: the file keeps its bytes", file_holds(path, k_before, sizeof k_before - 1U));
+    rc |= expect_int("held: Save as adopts nothing", dsd_app_drain_cmds(opts, state), 0);
+    rc |= expect_str("held: the autosave path as it was", state->config_autosave_path, "/elsewhere/old.ini");
+    rc |= submit_nfm_width(opts, state, 8000, "held: corrected");
+    rc |= expect_int("corrected: Save writes", dsd_app_config_save(path, opts, state, 0), 0);
+    rc |= expect_true("corrected: the file is the session's", !file_holds(path, k_before, sizeof k_before - 1U));
+    rc |= expect_int("corrected: Save as writes", dsd_app_config_save(path, opts, state, 1), 0);
+    (void)dsd_app_drain_cmds(opts, state);
+    rc |= expect_str("corrected: Save as adopts its file", state->config_autosave_path, path);
+    (void)dsd_remove_file(path);
+    (void)dsd_test_rmdir(dir);
+    freeState(state);
+    reset_rx_family_wrap();
+    dsd_decode_clock_use_system();
+    heap_fixture_free(opts, state);
+    return rc;
+}
+
 /* A replay session holding @p held as the [input] it saves (issue #743). */
 static void
 init_replay_holding(dsd_opts* opts, dsd_state* state, void** fake_ctx, const dsdneoUserConfig* held) {
@@ -38062,6 +38241,8 @@ cmd_queue_behaviour_cases(void) {
     rc |= test_if_audio_restart_rule_answers_first();
     rc |= test_stopped_if_audio_holds_widths_to_its_band();
     rc |= test_stopped_if_audio_bandwidth_rolls_back();
+    rc |= test_replay_saved_if_input_holds_the_autosave();
+    rc |= test_replay_saved_if_input_save_and_save_as();
     rc |= test_retained_if_input_needs_no_backend();
 #ifdef DSD_NEO_TEST_RTL_WRAP
     rc |= test_kept_fixed_input_config_pushes_squelch();

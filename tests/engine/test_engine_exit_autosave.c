@@ -22,6 +22,7 @@
 #include <dsd-neo/runtime/decode_mode.h>
 #include <dsd-neo/runtime/exitflag.h>
 #include <dsd-neo/runtime/input_failure.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -318,6 +319,7 @@ test_bootstrap_starts_a_new_session(void) {
     initState(state);
     state->config_autosave_off_session = 1;
     state->config_file_loaded_session = 1;
+    state->config_composition = DSD_CONFIG_COMPOSITION_HELD;
     (void)dsd_config_load_guard_begin();
     (void)dsd_test_unsetenv("DSD_NEO_CONFIG");
     char arg0[] = "dsd-neo";
@@ -332,9 +334,48 @@ test_bootstrap_starts_a_new_session(void) {
                       !state->config_autosave_off_session);
     rc |= expect_true("bootstrap: no load is held", !dsd_config_load_guard_held());
     rc |= expect_true("bootstrap: no config file loaded yet", !state->config_file_loaded_session);
+    rc |= expect_true("bootstrap: the last session's saved-config hold is gone",
+                      state->config_composition == DSD_CONFIG_COMPOSITION_UNJUDGED);
     freeState(state);
     free(state);
     free(opts);
+    return rc;
+}
+
+/* One run that processed its input with the saved-config hold at @p composition (issue #1027), the load guard held when
+   @p load_held, and autosave on when @p autosave: whether the config was autosaved. */
+static int
+run_with_holds(const char* tag, uint8_t composition, int load_held, int autosave, int want_saved) {
+    static autosave_run run;
+    int rc = expect_true(
+        tag, autosave_run_open(&run, "dsdneo_exit_autosave_hold", k_imb_one_frame, sizeof k_imb_one_frame) == 0);
+    if (rc == 0) {
+        run.state->config_composition = composition;
+        run.state->config_autosave_enabled = autosave;
+        if (load_held) {
+            (void)dsd_config_load_guard_begin();
+        }
+        (void)dsd_engine_run_with_lifecycle(run.opts, run.state, NULL);
+        char what[160];
+        DSD_SNPRINTF(what, sizeof what, "%s: %s", tag,
+                     want_saved ? "the config is autosaved" : "the config is left byte for byte");
+        rc |= expect_true(what, want_saved ? config_saved_p25p1(run.cfg) : config_untouched(run.cfg));
+    }
+    autosave_run_close(&run);
+    dsd_config_load_guard_reset();
+    return rc;
+}
+
+/* Issue #1027: while an I/Q replay's saved [input] cannot carry the session's analog monitor the exit autosave writes
+   nothing, a hold of its own beside the load guard: either one holds it, both do, and lifting one leaves the other.
+   With autosave off nothing is written either. A session whose saved config can be saved autosaves. */
+static int
+test_saved_config_hold(void) {
+    int rc = run_with_holds("saved config held", DSD_CONFIG_COMPOSITION_HELD, 0, 1, 0);
+    rc |= run_with_holds("saved config held beside a held load", DSD_CONFIG_COMPOSITION_HELD, 1, 1, 0);
+    rc |= run_with_holds("held load, saved config fine", DSD_CONFIG_COMPOSITION_SAVES, 1, 1, 0);
+    rc |= run_with_holds("saved config held, autosave off", DSD_CONFIG_COMPOSITION_HELD, 0, 0, 0);
+    rc |= run_with_holds("saved config fine", DSD_CONFIG_COMPOSITION_SAVES, 0, 1, 1);
     return rc;
 }
 
@@ -383,6 +424,7 @@ main(void) {
         autosave_run_close(&run);
         dsd_config_load_guard_reset();
     }
+    rc |= test_saved_config_hold();
     rc |= g_cleanup_failed;
     if (rc == 0) {
         printf("ENGINE_EXIT_AUTOSAVE: OK\n");
