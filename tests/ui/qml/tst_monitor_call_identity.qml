@@ -107,6 +107,17 @@ Item {
                     headline: "TETRA call", ids: "", privateTag: false, note: "identity not decoded"},
                 {tag: "tetra-anonymous-encrypted", call: {kind: kindVoice, protocol: "TETRA", enc: true},
                     headline: "TETRA call", ids: "", privateTag: false, note: "identity not decoded"},
+                // DMR names its parties in its link control; a call whose IDs could not be read (an over-the-air
+                // encrypted call, a missed header) says so, as TETRA does (issue #1036).
+                {tag: "dmr-anonymous", call: {kind: kindVoice, protocol: "DMR"},
+                    headline: "DMR call", ids: "", privateTag: false, note: "identity not decoded"},
+                {tag: "dmr-anonymous-encrypted", call: {kind: kindVoice, protocol: "DMR", enc: true},
+                    headline: "DMR call", ids: "", privateTag: false, note: "identity not decoded"},
+                {tag: "dmr-anonymous-on-channel", call: {kind: kindVoice, name: "Site 1", protocol: "DMR"}, channel: "Site 1",
+                    headline: "DMR call", ids: "", privateTag: false, note: "identity not decoded"},
+                // A private call that named neither party: PRIVATE, and the note beside it.
+                {tag: "dmr-private-anonymous", call: {kind: kindPrivate, protocol: "DMR"},
+                    headline: "Private call", ids: "", privateTag: true, note: "identity not decoded"},
                 {tag: "provoice-anonymous", call: {kind: kindVoice, protocol: "ProVoice"},
                     headline: "ProVoice call", ids: "", privateTag: false, note: ""},
                 {tag: "x2tdma-anonymous", call: {kind: kindVoice, protocol: "X2-TDMA"},
@@ -145,9 +156,11 @@ Item {
                 compare(channel.text, "· " + data.channel);
             }
             if (data.privateTag) {
-                // PRIVATE first, then the talker.
+                // PRIVATE first, then the talker, or the note when no party decoded.
                 waitForRendering(monitor);
-                verify(privateTag.x < ids.x, "the PRIVATE tag leads the subline");
+                var next = ids.visible ? ids : note;
+                verify(next.visible, "the subline has nothing after its PRIVATE tag");
+                verify(privateTag.x < next.x, "the PRIVATE tag leads the subline");
             }
         }
 
@@ -236,6 +249,30 @@ Item {
             compare(hold.text, "Hold TG");
             compare(hold.accessibleName, "Hold this talkgroup");
             verify(avoid.enabled);
+        }
+
+        // The hero reads the note with the headline; once the call's link control names it (late entry), the call is
+        // headlined by its talkgroup and the note goes (issue #1036).
+        function test_dmr_note_is_heard_and_goes_with_identity() {
+            setCall(1, {kind: kindVoice, protocol: "DMR"});
+            testContext.setMetric("leadSlot", 1);
+            var hero = item("monitorHero");
+            tryVerify(function () {
+                return hero.Accessible.name.indexOf("DMR call, identity not decoded") === 0;
+            }, 1000, "the hero's name: " + hero.Accessible.name);
+            setCall(1, {kind: kindGroup, name: "Dispatch", tg: "456", id: 456, src: "7001", protocol: "DMR"});
+            compare(monitor.heroHeadline, "Dispatch");
+            verify(!item("heroIdentityNote").visible);
+            tryVerify(function () { return hero.Accessible.name.indexOf("identity not decoded") < 0; }, 1000,
+                      "the note is still heard: " + hero.Accessible.name);
+        }
+
+        // The strip names such a call by its protocol, and reads it so (control: no strip wording changed).
+        function test_strip_reads_an_anonymous_dmr_call() {
+            setCall(1, {kind: kindGroup, name: "Dispatch", tg: "456", id: 456, src: "7001", protocol: "DMR"});
+            setCall(2, {kind: kindVoice, protocol: "DMR"});
+            testContext.setMetric("leadSlot", 1);
+            compare(item("otherSlotNode").Accessible.name, "SLOT 2, DMR call");
         }
 
         // Skip and Avoid TG / Lock out are offered only where the decoder's command acts (issue #1036 B1): a call with
@@ -555,7 +592,9 @@ Item {
                 {tag: "private-unknown-destination", call: {kind: kindPrivate, src: "7001", protocol: "DMR"},
                     identity: "Private call", privateTag: true},
                 {tag: "x2tdma-anonymous", call: {kind: kindVoice, protocol: "X2-TDMA"},
-                    identity: "X2-TDMA call", privateTag: false}
+                    identity: "X2-TDMA call", privateTag: false},
+                {tag: "dmr-anonymous", call: {kind: kindVoice, protocol: "DMR"},
+                    identity: "DMR call", privateTag: false}
             ];
         }
         function test_strip_words_the_call(data) {

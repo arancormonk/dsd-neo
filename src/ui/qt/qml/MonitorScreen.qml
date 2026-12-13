@@ -1782,10 +1782,11 @@ Item {
                             color: Theme.textSecondary
                         }
 
-                        // A TETRA call no party named (#773). TETRA names its parties
-                        // in the call setup, so saying the identity did not decode keeps
-                        // "TETRA call" from reading as all there is. X2-TDMA and ProVoice
-                        // never carry one and get no note. Prose, so the sans face.
+                        // A TETRA or DMR call no party named (#773, #1036). TETRA names
+                        // its parties in the call setup and DMR in its link control, so
+                        // saying the identity did not decode keeps "TETRA call" or "DMR
+                        // call" from reading as all there is. X2-TDMA and ProVoice never
+                        // carry one and get no note. Prose, so the sans face.
                         Text {
                             id: heroIdentityNote
                             fontSizeMode: Text.VerticalFit
@@ -1796,7 +1797,9 @@ Item {
                             // 74 px tall in a 34 px reservation).
                             height: screen.heroSublineHeight
                             verticalAlignment: Text.AlignVCenter
-                            readonly property bool shown: screen.heroAnonymous && screen.heroProtocol === "TETRA"
+                            // A private call no party named says so too, beside its PRIVATE tag.
+                            readonly property bool shown: screen.heroSlot !== 0 && Util.callIsAnonymous(screen.heroTg, screen.heroTgId, screen.heroSrc, screen.heroProtocol)
+                                && (screen.heroProtocol === "TETRA" || screen.heroProtocol === "DMR")
                             anchors.verticalCenter: parent.verticalCenter
                             visible: shown && heroSubline.plan.note > 0
                             width: heroSubline.plan.note

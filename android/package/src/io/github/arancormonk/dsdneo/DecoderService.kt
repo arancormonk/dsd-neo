@@ -693,15 +693,12 @@ class DecoderService : Service() {
         is CallHeadline.Protocol -> getString(R.string.notif_protocol_call, headline.label)
     }
 
-    /**
-     * What the call is beside its headline, as the Qt hero's subline tags it: a private call says so, and a TETRA call
-     * no party named says the identity did not decode.
-     */
-    private fun kindParts(call: SlotCall?): List<String> = when {
-        call == null -> emptyList()
-        call.isPrivate -> listOf(getString(R.string.notif_private))
-        call.identityNotDecoded -> listOf(getString(R.string.notif_identity_not_decoded))
-        else -> emptyList()
+    /** What the call is beside its headline ([SlotCall.kindTags]), worded. */
+    private fun kindParts(call: SlotCall?): List<String> = call?.kindTags.orEmpty().map {
+        when (it) {
+            CallKindTag.PRIVATE -> getString(R.string.notif_private)
+            CallKindTag.IDENTITY_NOT_DECODED -> getString(R.string.notif_identity_not_decoded)
+        }
     }
 
     /**
@@ -731,12 +728,18 @@ class DecoderService : Service() {
      * retune moves the centre out from under the call.
      */
     private fun frequencyPart(status: DecoderStatus, lead: SlotCall?): String? {
-        // hasContent, not LINE_ACTIVE: the lead slot stays ENDED for the hold that follows
-        // every transmission, and trunkTuned is still set for as much of it as the trunk
-        // state machine takes to hand the tuner back. Testing for ACTIVE alone made the
-        // body fall through to the branch below and label the control channel as where the
-        // receiver was, for three seconds after every call, while it was still parked on
-        // the voice channel.
+        // hasContent, not LINE_ACTIVE: a call eligible for the ENDED hold keeps the lead
+        // slot ENDED for the hold that follows its transmission, and trunkTuned is still set
+        // for as much of it as the trunk state machine takes to hand the tuner back. Testing
+        // for ACTIVE alone made the body fall through to the branch below and label the
+        // control channel as where the receiver was, for three seconds after every such
+        // call, while it was still parked on the voice channel. A DMR call no identity named
+        // has no hold: its lead goes with the publication that ends it or finds its voice
+        // stale, and this line reads Control at once. With the input stalled the record lets
+        // a lead go at its deadline whatever the receiver follows
+        // (dsd_app_notification_get_at()), and this line then reads Control though the
+        // receiver is still on the voice channel: a decided limit, as after a publish during
+        // DMR hangtime.
         if (lead != null && lead.hasContent && status.trunking && status.trunkTuned) {
             freqText(status.vcFreqHz)?.let { return it }
         }

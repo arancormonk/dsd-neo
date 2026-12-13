@@ -32,15 +32,30 @@ data class SlotCall(
         get() = kind == KIND_PRIVATE
 
     /**
-     * A call no party named (issue #773): no target text or number and no source. TETRA speech before a D-SETUP, and
-     * X2-TDMA and ProVoice voice, which never carry identity. The same rule as the Qt hero's `Util.callIsAnonymous()`.
+     * A call no party named (issue #773): no target text or number and no source. TETRA speech before a D-SETUP, a DMR
+     * call whose link control could not be read (issue #1036), and X2-TDMA and ProVoice voice, which never carry
+     * identity. The same rule as the Qt hero's `Util.callIsAnonymous()`.
      */
     val isAnonymous: Boolean
         get() = tgText.isEmpty() && tgId == 0uL && srcText.isEmpty() && protocolLabel.isNotEmpty()
 
-    /** TETRA names its parties in the call setup, so an anonymous TETRA call says the identity did not decode. */
+    /**
+     * TETRA names its parties in the call setup and DMR in its link control, so an anonymous TETRA or DMR call says the
+     * identity did not decode, as the Qt hero's note does.
+     */
     val identityNotDecoded: Boolean
-        get() = isAnonymous && protocolLabel == "TETRA"
+        get() = isAnonymous && (protocolLabel == "TETRA" || protocolLabel == "DMR")
+
+    /**
+     * What the call is beside its headline, in the order the Qt hero's subline tags it: a private call says so, and a
+     * TETRA or DMR call no party named says the identity did not decode -- both for a private call that named neither
+     * party.
+     */
+    val kindTags: List<CallKindTag>
+        get() = listOfNotNull(
+            CallKindTag.PRIVATE.takeIf { isPrivate },
+            CallKindTag.IDENTITY_NOT_DECODED.takeIf { identityNotDecoded },
+        )
 
     /**
      * What to headline the call with, the Qt hero's rules (`Util.callHeadline()`): a private call names its other party
@@ -62,6 +77,9 @@ data class SlotCall(
         const val KIND_PRIVATE = 3
     }
 }
+
+/** What the notification says beside a call's headline; see [SlotCall.kindTags]. */
+enum class CallKindTag { PRIVATE, IDENTITY_NOT_DECODED }
 
 /** How the notification headlines one call; see [SlotCall.headline]. */
 sealed class CallHeadline {

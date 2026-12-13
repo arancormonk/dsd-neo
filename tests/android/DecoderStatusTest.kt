@@ -248,6 +248,22 @@ private fun headlinesFollowTheCallKind() {
     val provoice = call(voice, protocolLabel = "ProVoice")
     check(provoice.headline == CallHeadline.Protocol("ProVoice") && !provoice.identityNotDecoded)
     check(call(voice, protocolLabel = "X2-TDMA").headline == CallHeadline.Protocol("X2-TDMA"))
+    check(!call(voice, protocolLabel = "X2-TDMA").identityNotDecoded)
+    // DMR names its parties in its link control: a call whose IDs could not be read says so too (issue #1036); a named
+    // DMR call -- a group call, a private call, one known by its source alone -- does not.
+    val dmr = call(voice, protocolLabel = "DMR")
+    check(dmr.headline == CallHeadline.Protocol("DMR") && dmr.isAnonymous && dmr.identityNotDecoded)
+    check(!call(group, name = "456", tgText = "456", tgId = 456uL, srcText = "7001", protocolLabel = "DMR")
+        .identityNotDecoded)
+    check(!call(private, tgText = "2001234", tgId = 2001234uL, srcText = "7001", protocolLabel = "DMR")
+        .identityNotDecoded)
+    check(!call(voice, srcText = "7001", protocolLabel = "DMR").identityNotDecoded)
+    // Beside the headline: a private call says so, and one that named neither party says the identity did not decode
+    // too.
+    check(dmr.kindTags == listOf(CallKindTag.IDENTITY_NOT_DECODED))
+    check(call(private, protocolLabel = "DMR").kindTags == listOf(CallKindTag.PRIVATE, CallKindTag.IDENTITY_NOT_DECODED))
+    check(call(private, srcText = "7001", protocolLabel = "DMR").kindTags == listOf(CallKindTag.PRIVATE))
+    check(call(group, name = "456", tgText = "456", tgId = 456uL, protocolLabel = "DMR").kindTags.isEmpty())
     // Analog has no protocol label: its channel names its call.
     check(call(voice, name = "NFM").headline == CallHeadline.Named("NFM"))
     // A source or a target alone is identity.
