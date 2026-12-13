@@ -134,7 +134,7 @@ p25p2_vpdu_publish_activityf(dsd_state* state, uint8_t index, dsd_call_kind kind
         .kind = kind,
         .ota_target_id = target,
         .policy_target_id = target,
-        .ota_source_id = p25_source_id_subscriber_or_zero(source), // a special address names no radio (issue #1041)
+        .ota_source_id = source,
         .channel = channel,
         .frequency_hz = frequency,
         .service_options = service_options,
@@ -303,6 +303,18 @@ p25p2_vpdu_note_voice_user(const dsd_opts* opts, dsd_state* state, int slot, dsd
                               crc_ok ? (uint8_t)P25_SM_IDENTITY_CHECKED_ALL : 0U, home_only);
 }
 
+/* p25p2_vpdu_note_voice_user() for a voice user that observed the slot's call; a telephone voice user, with no source
+ * field, also drops the followed assignment's radio now, before any later message of this PDU (a grant update) can
+ * republish it (issue #1041). */
+static void
+p25p2_vpdu_note_observed_voice_user(const p25p2_vpdu_ctx* ctx, int slot, dsd_call_kind kind, uint64_t target,
+                                    uint64_t source, const dsd_call_source_home* home) {
+    p25p2_vpdu_note_voice_user(ctx->opts, ctx->state, slot, kind, target, source, home, ctx->crc_ok);
+    if (ctx->voice_source_absent) {
+        p25_sm_note_telephone_call(ctx->state, slot, (uint32_t)target);
+    }
+}
+
 /* A CRC-passed group voice user that observed the slot's call (dsd_call_state_observe() returned @p began >= 0) waits
  * for that call's traffic to prove its group (issue #903); the regroup evidence is the message's own (@p regroup). One
  * that continued an epoch already noted (@p before, the slot's call before the observation: observe returns 0 only
@@ -333,7 +345,6 @@ p25p2_vpdu_observe_voice(const p25p2_vpdu_ctx* ctx, int slot, dsd_call_kind kind
                          const dsd_call_source_home* home, int service_options, int regroup) {
     dsd_opts* opts = ctx->opts;
     dsd_state* state = ctx->state;
-    const int crc_ok = ctx->crc_ok;
     if (!p25p2_vpdu_voice_observable(opts, state, slot, kind, target)) {
         return 0;
     }
@@ -371,7 +382,7 @@ p25p2_vpdu_observe_voice(const p25p2_vpdu_ctx* ctx, int slot, dsd_call_kind kind
     };
     const int began = dsd_call_state_observe(state, &observation, DSD_CALL_BOUNDARY_CONTINUE);
     if (began >= 0) {
-        p25p2_vpdu_note_voice_user(opts, state, slot, kind, target, source, home, crc_ok);
+        p25p2_vpdu_note_observed_voice_user(ctx, slot, kind, target, source, home);
     }
     p25p2_vpdu_heard_voice_user(ctx, slot, kind, target, regroup, began, had_before ? &before : NULL);
     const int encrypted_probe = p25p2_vpdu_is_encrypted_probe(opts, service_options);
@@ -1732,8 +1743,9 @@ p25p2_vpdu_handle_unit_to_unit_grant_abbreviated(p25p2_vpdu_ctx* ctx, int opcode
     char suffix[32];
     p25_format_chan_suffix(state, (uint16_t)channel, -1, suffix, sizeof suffix);
     char src_text[24];
-    p25p2_vpdu_publish_activityf(state, 0U, DSD_CALL_KIND_PRIVATE_VOICE, (uint64_t)target, (uint64_t)source,
-                                 (uint16_t)channel, freq, 0U, "Active Ch: %04X%s TGT: %d%s; ", channel, suffix, target,
+    p25p2_vpdu_publish_activityf(state, 0U, DSD_CALL_KIND_PRIVATE_VOICE, (uint64_t)target,
+                                 p25_source_id_subscriber_or_zero((uint32_t)source), (uint16_t)channel, freq, 0U,
+                                 "Active Ch: %04X%s TGT: %d%s; ", channel, suffix, target,
                                  p25p2_vpdu_source_fragment(src_text, sizeof src_text, source));
 
     if (opts->trunk_tune_private_calls == 0) {
@@ -1781,9 +1793,10 @@ p25p2_vpdu_handle_unit_to_unit_grant_extended(p25p2_vpdu_ctx* ctx, int opcode) {
     char suffix[32];
     p25_format_chan_suffix(state, (uint16_t)channelt, -1, suffix, sizeof suffix);
     char src_text[24];
-    p25p2_vpdu_publish_activityf(state, 0U, DSD_CALL_KIND_PRIVATE_VOICE, (uint64_t)target, (uint64_t)source,
-                                 (uint16_t)channelt, freq, 0U, "Active Ch: %04X%s TGT: %d%s; ", channelt, suffix,
-                                 target, p25p2_vpdu_source_fragment(src_text, sizeof src_text, source));
+    p25p2_vpdu_publish_activityf(state, 0U, DSD_CALL_KIND_PRIVATE_VOICE, (uint64_t)target,
+                                 p25_source_id_subscriber_or_zero((uint32_t)source), (uint16_t)channelt, freq, 0U,
+                                 "Active Ch: %04X%s TGT: %d%s; ", channelt, suffix, target,
+                                 p25p2_vpdu_source_fragment(src_text, sizeof src_text, source));
 
     if (opts->trunk_tune_private_calls == 0) {
         ctx->skip_rest = 1;
@@ -5955,8 +5968,9 @@ p25p2_vpdu_handle_multifrag_unit_to_unit_grant(p25p2_vpdu_ctx* ctx, int is_servi
     }
     p25_format_chan_suffix(state, (uint16_t)channelt, -1, suffix, sizeof suffix);
     char src_text[24];
-    p25p2_vpdu_publish_activityf(state, 0U, DSD_CALL_KIND_PRIVATE_VOICE, (uint64_t)target, (uint64_t)source,
-                                 (uint16_t)channelt, freq, (uint16_t)svc, "%s Active Ch: %04X%s TGT: %d%s; ",
+    p25p2_vpdu_publish_activityf(state, 0U, DSD_CALL_KIND_PRIVATE_VOICE, (uint64_t)target,
+                                 p25_source_id_subscriber_or_zero((uint32_t)source), (uint16_t)channelt, freq,
+                                 (uint16_t)svc, "%s Active Ch: %04X%s TGT: %d%s; ",
                                  is_service_grant ? "UU-SVC-L" : "UU-UP-L", channelt, suffix, target,
                                  p25p2_vpdu_source_fragment(src_text, sizeof src_text, source));
 

@@ -810,24 +810,30 @@ test_sdrtrunk_json_p25_special_source(void) {
 
     for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
         char json[256];
-        static dsd_opts opts;
-        static dsd_state state;
-        static Event_History_I history[2];
-        DSD_MEMSET(&opts, 0, sizeof opts);
-        DSD_MEMSET(&state, 0, sizeof state);
-        DSD_MEMSET(history, 0, sizeof history);
-        opts.playfiles = 1;
-        state.event_history_s = history;
+        dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(dsd_opts));
+        dsd_state* state = (dsd_state*)calloc(1, sizeof(dsd_state));
+        Event_History_I* history = (Event_History_I*)calloc(2, sizeof(Event_History_I));
+        if (!opts || !state || !history) {
+            free(opts);
+            free(state);
+            free(history);
+            return 1;
+        }
+        opts->playfiles = 1;
+        state->event_history_s = history;
         DSD_SNPRINTF(json, sizeof json,
                      "{\"version\":\"2\",\"protocol\":\"%s\",\"call_type\":\"GROUP\",\"encrypted\":\"false\","
                      "\"to\":\"1234\",\"from\":\"16777213\",\"frames\":[{\"time\":\"1700000000000\"}]}",
                      cases[i].protocol);
-        rc |= run_sdrtrunk_json(json, &opts, &state);
+        rc |= run_sdrtrunk_json(json, opts, state);
         dsd_call_snapshot call = {0};
-        rc |= expect_true("sdrtrunk special source call", dsd_call_state_get(&state, 0U, &call) > 0);
+        rc |= expect_true("sdrtrunk special source call", dsd_call_state_get(state, 0U, &call) > 0);
         rc |= expect_u64("sdrtrunk special source target", call.ota_target_id, 1234U);
         rc |= expect_u64("sdrtrunk special source", call.ota_source_id, cases[i].want_source);
-        dsd_state_ext_free_all(&state);
+        dsd_state_ext_free_all(state);
+        free(history);
+        free(state);
+        free(opts);
     }
     return rc;
 }

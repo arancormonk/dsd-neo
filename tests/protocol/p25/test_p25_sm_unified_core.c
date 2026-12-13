@@ -3911,7 +3911,7 @@ test_repeat_naming_another_call_drops_the_talker(void) {
         DSD_FPRINTF(stderr, "FAIL: The group update on the private call's carrier was not taken as a repeat\n");
         return 1;
     }
-    if (ctx->slots[0].src != 0 || ctx->slots[0].checked_src != 0U
+    if (ctx->slots[0].src != 0 || ctx->slots[0].checked_src != 0U || ctx->vc_src != 0
         || !canonical_call_is(0U, DSD_CALL_PHASE_ACTIVE, DSD_CALL_KIND_GROUP_VOICE, 500, 0)) {
         DSD_FPRINTF(stderr, "FAIL: The group call kept the private call's talker (slot src %d)\n", ctx->slots[0].src);
         return 1;
@@ -4018,7 +4018,8 @@ test_mac_active_named_talker_is_rechecked(void) {
         const int crypto_before = g_state.p25_crypto_state[0];
         send_mac_active_private_voice_user(facch, 500, 4242);
         if (ctx->state != P25_SM_TUNED || !ctx->slots[0].grant_active || g_return_requests != 0
-            || ctx->slots[0].src != 4242 || ctx->slots[0].judged_src != 4242U || ctx->vc_src != 4242) {
+            || ctx->slots[0].src != 4242 || ctx->slots[0].judged_src != 4242U || ctx->vc_src != 4242
+            || ctx->vc_tg != 500) {
             DSD_FPRINTF(stderr, "FAIL: A radio-row-only party released the call or was not judged (facch %d)\n", facch);
             return 1;
         }
@@ -4099,8 +4100,8 @@ test_p2_telephone_call_is_not_the_radios(void) {
         const uint64_t radio_epoch = call.epoch;
         send_mac_active_telephone_voice_user(facch, 500);
         if (dsd_call_state_get(&g_state, 0U, &call) <= 0 || call.phase != DSD_CALL_PHASE_ACTIVE
-            || call.epoch == radio_epoch || call.ota_source_id != 0U || call.source_absent != 1U
-            || p25_sm_get_ctx()->slots[0].src != 0) {
+            || call.epoch != radio_epoch + 1U || call.ota_source_id != 0U || call.source_absent != 1U
+            || p25_sm_get_ctx()->slots[0].src != 0 || p25_sm_get_ctx()->slots[0].checked_src != 0U) {
             DSD_FPRINTF(stderr, "FAIL: The telephone call kept the radio's call or source (facch %d, src %llu)\n",
                         facch, (unsigned long long)call.ota_source_id);
             return 1;
@@ -4115,6 +4116,162 @@ test_p2_telephone_call_is_not_the_radios(void) {
         if (dsd_call_state_get(&g_state, 0U, &call) <= 0 || call.epoch == telephone_epoch
             || call.ota_source_id != 4242U) {
             DSD_FPRINTF(stderr, "FAIL: The radio was merged into the telephone call (facch %d)\n", facch);
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* The number of lines of the P25 state machine log at @p path that carry "event=@p event". */
+static int
+sm_log_count(const char* path, const char* event) {
+    static char text[65536];
+    DSD_MEMSET(text, 0, sizeof text);
+    FILE* f = dsd_fopen_private(path, "rb");
+    if (f) {
+        const size_t n = fread(text, 1, sizeof text - 1, f);
+        text[n] = '\0';
+        fclose(f);
+    }
+    char needle[64];
+    DSD_SNPRINTF(needle, sizeof needle, "event=%s ", event);
+    int count = 0;
+    for (const char* at = strstr(text, needle); at != NULL; at = strstr(at + 1, needle)) {
+        count++;
+    }
+    return count;
+}
+
+/* Issue #1041: a talker named on the followed private call is judged once: two identical MAC_ACTIVE voice users give
+   one recheck, for a party policy admits and for one only a radio row blocks. */
+static int
+test_mac_active_named_talker_is_judged_once(void) {
+    for (int blocked = 0; blocked <= 1; blocked++) {
+        char path[DSD_TEST_PATH_MAX];
+        const int fd = dsd_test_mkstemp(path, sizeof path, "dsdneo_p25_recheck_log");
+        if (fd < 0 || !start_private_tdma_call_without_source()) {
+            DSD_FPRINTF(stderr, "FAIL: The judged-once fixture did not start (blocked %d)\n", blocked);
+            return 1;
+        }
+        (void)dsd_close(fd);
+        if (blocked && dsd_test_install_radio_policy(&g_state, 4242, "B", 0, 0, 0) != 0) {
+            return 1;
+        }
+        DSD_SNPRINTF(g_opts.p25_sm_log_file, sizeof g_opts.p25_sm_log_file, "%s", path);
+        send_mac_active_private_voice_user(1, 500, 4242);
+        send_mac_active_private_voice_user(1, 500, 4242);
+        send_mac_active_private_voice_user(0, 500, 4242);
+        dsd_p25_sm_log_close(&g_opts);
+        g_opts.p25_sm_log_file[0] = '\0';
+        const int rechecks = sm_log_count(path, blocked ? "voice_radio_blocked" : "voice_source_recheck");
+        (void)remove(path);
+        if (rechecks != 1 || p25_sm_get_ctx()->state != P25_SM_TUNED || !p25_sm_get_ctx()->slots[0].grant_active) {
+            DSD_FPRINTF(stderr, "FAIL: A named talker was judged %d times (blocked %d)\n", rechecks, blocked);
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* Issue #1041: the recheck leaves the call's crypto as it was: an encrypted group call followed under a regroup's
+   clear-key override, and one still classifying, keep their classification, ALG ID, key ID and voice when a MAC_ACTIVE
+   names the talker. */
+static int
+test_named_talker_recheck_keeps_crypto(void) {
+    for (int clear_override = 0; clear_override <= 1; clear_override++) {
+        reset_test_state();
+        g_opts.trunk_tune_enc_calls = clear_override ? 0 : 1;
+        g_state.trunk_chan_map[0x1234] = 851500000;
+        g_state.p25_chan_tdma_explicit[1] = 2;
+        g_state.synctype = g_state.lastsynctype = DSD_SYNC_P25P2_POS;
+        if (clear_override) {
+            p25_patch_update(&g_state, 9000, 1, 1);
+            p25_patch_add_wgid(&g_state, 9000, 1001);
+            p25_patch_set_kas(&g_state, 9000, 0, 0x84, 1);
+        }
+        p25_sm_ctx_t* ctx = p25_sm_get_ctx();
+        p25_sm_init_ctx(ctx, &g_opts, &g_state);
+        p25_sm_event_t ev = p25_sm_ev_group_grant(0x1234, 851500000, 9000, 0, 0x40);
+        ev.identity_checked = P25_SM_IDENTITY_CHECKED_ALL;
+        p25_sm_event(ctx, &g_opts, &g_state, &ev);
+        ev = p25_sm_ev_active(0);
+        p25_sm_event(ctx, &g_opts, &g_state, &ev);
+        if (ctx->state != P25_SM_TUNED || !ctx->slots[0].voice_active) {
+            DSD_FPRINTF(stderr, "FAIL: The encrypted group fixture was not followed (override %d)\n", clear_override);
+            return 1;
+        }
+        dsd_call_snapshot before;
+        (void)dsd_call_state_get(&g_state, 0U, &before);
+        const int crypto = g_state.p25_crypto_state[0];
+        const int override = ctx->slots[0].enc_override_clear;
+        const int algid = g_state.payload_algid;
+        const int keyid = g_state.payload_keyid;
+        if (clear_override ? override != 1 : crypto != DSD_P25_CRYPTO_ENCRYPTED_PENDING) {
+            DSD_FPRINTF(stderr, "FAIL: The crypto fixture did not reach its state (override %d, crypto %d)\n", override,
+                        crypto);
+            return 1;
+        }
+        const uint8_t mac[21] = {0x80, 0x01, 0x40, 0x23, 0x28, 0x00, 0x01, 0x2F};
+        send_mac_active(1, mac);
+        dsd_call_snapshot after;
+        (void)dsd_call_state_get(&g_state, 0U, &after);
+        if (ctx->slots[0].src != 303 || ctx->slots[0].judged_src != 303U || !ctx->slots[0].voice_active
+            || g_state.p25_crypto_state[0] != crypto || ctx->slots[0].enc_override_clear != override
+            || g_state.payload_algid != algid || g_state.payload_keyid != keyid
+            || dsd_call_snapshot_transmission(&after) != dsd_call_snapshot_transmission(&before)) {
+            DSD_FPRINTF(stderr, "FAIL: The source recheck changed the call's crypto or voice (override %d)\n",
+                        clear_override);
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* Issue #1041: a telephone voice user in a MAC_SIGNAL, with no voice start after it, still retires the radio from the
+   followed private call: a later source-less grant update republishes no radio. */
+static int
+test_p2_telephone_signal_retires_the_radio(void) {
+    if (!start_private_tdma_call_without_source()) {
+        DSD_FPRINTF(stderr, "FAIL: The telephone signal fixture was not followed\n");
+        return 1;
+    }
+    send_mac_active_private_voice_user(1, 500, 4242);
+    const uint8_t mac[21] = {0x00, 0x03, 0x00, 0x00, 0x7D, 0x00, 0x01, 0xF4};
+    send_mac_active(0, mac);
+    p25_sm_ctx_t* ctx = p25_sm_get_ctx();
+    dsd_call_snapshot call;
+    if (dsd_call_state_get(&g_state, 0U, &call) <= 0 || call.ota_source_id != 0U || call.source_absent != 1U
+        || ctx->slots[0].src != 0 || ctx->slots[0].source_absent != 1U) {
+        DSD_FPRINTF(stderr, "FAIL: A telephone MAC_SIGNAL left the radio on the followed call (slot src %d)\n",
+                    ctx->slots[0].src);
+        return 1;
+    }
+    const uint64_t epoch = call.epoch;
+    p25_sm_event_t ev = p25_sm_ev_indiv_grant_update(0x1234, 851500000, 500, 0, P25_SM_SVC_UNKNOWN);
+    ev.identity_checked = P25_SM_IDENTITY_CHECKED_ALL;
+    p25_sm_event(ctx, &g_opts, &g_state, &ev);
+    if (dsd_call_state_get(&g_state, 0U, &call) <= 0 || call.epoch != epoch || call.ota_source_id != 0U) {
+        DSD_FPRINTF(stderr, "FAIL: A grant update republished the radio after the telephone voice user\n");
+        return 1;
+    }
+    return 0;
+}
+
+/* Issue #1041: with trunking off, a Phase 2 MAC_PTT or MAC_ACTIVE naming a special address publishes a call with no
+   source. */
+static int
+test_p2_conventional_special_source_is_no_radio(void) {
+    for (int active = 0; active <= 1; active++) {
+        reset_test_state();
+        g_opts.trunk_enable = 0;
+        g_state.p25_cc_freq = 0;
+        g_state.synctype = g_state.lastsynctype = DSD_SYNC_P25P2_POS;
+        p25_sm_init_ctx(p25_sm_get_ctx(), &g_opts, &g_state);
+        const int accepted = active ? p25_sm_emit_active_call(&g_opts, &g_state, 0, 1000, 0, 0xFFFFFD, 1, 0)
+                                    : p25_sm_emit_ptt_call(&g_opts, &g_state, 0, 1000, 0, 0xFFFFFD, 1, 0);
+        if (!accepted || !canonical_call_is(0U, DSD_CALL_PHASE_ACTIVE, DSD_CALL_KIND_GROUP_VOICE, 1000, 0)) {
+            DSD_FPRINTF(stderr, "FAIL: A conventional Phase 2 %s named a special address as its source\n",
+                        active ? "MAC_ACTIVE" : "MAC_PTT");
             return 1;
         }
     }
@@ -4204,6 +4361,10 @@ main(void) {
     fail += test_mac_active_named_talker_is_rechecked();
     fail += test_unchecked_talker_is_not_rechecked();
     fail += test_p2_telephone_call_is_not_the_radios();
+    fail += test_mac_active_named_talker_is_judged_once();
+    fail += test_named_talker_recheck_keeps_crypto();
+    fail += test_p2_telephone_signal_retires_the_radio();
+    fail += test_p2_conventional_special_source_is_no_radio();
 
     if (fail) {
         printf("FAILED: %d test(s)\n", fail);

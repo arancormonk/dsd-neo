@@ -54,7 +54,7 @@ p25_lcw_publish_activity(dsd_state* state, uint8_t index, dsd_call_kind kind, ui
         .kind = kind,
         .ota_target_id = target,
         .policy_target_id = target,
-        .ota_source_id = p25_source_id_subscriber_or_zero(source), // a special address names no radio (issue #1041)
+        .ota_source_id = source,
         .channel = channel,
         .frequency_hz = dsd_state_trunk_chan_valid(channel) ? state->trunk_chan_map[channel] : 0,
     };

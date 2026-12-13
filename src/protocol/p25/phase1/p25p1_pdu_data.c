@@ -759,12 +759,17 @@ p25_update_pdu_header_state(dsd_opts* opts, dsd_state* state, const P25PduHeader
         DSD_SNPRINTF(state->dmr_lrrp_gps[0], sizeof(state->dmr_lrrp_gps[0]), "Data Call:%s SAP:%02X; LLID: %d; ",
                      sap_string, h->sap, h->address);
     } else {
-        DSD_SNPRINTF(state->dmr_lrrp_gps[0], sizeof(state->dmr_lrrp_gps[0]), "Data Call Response:%s LLID: %d; ",
-                     rsp_string, h->address);
-        /* An inbound response's LLID is its sender: a special address names no radio (issue #1041). */
-        const dsd_call_observation observation = dsd_call_observation_data(
-            state->lastsynctype, 0U, h->io ? 0U : p25_source_id_subscriber_or_zero((uint32_t)h->address),
-            h->io ? h->address : 0U);
+        /* An inbound response's LLID is its sender: a special address names no radio, in the row and in its text
+           (issue #1041). An outbound one names its destination as sent. */
+        const uint32_t sender = h->io ? 0U : p25_source_id_subscriber_or_zero((uint32_t)h->address);
+        if (h->io || sender != 0U) {
+            DSD_SNPRINTF(state->dmr_lrrp_gps[0], sizeof(state->dmr_lrrp_gps[0]), "Data Call Response:%s LLID: %d; ",
+                         rsp_string, h->address);
+        } else {
+            DSD_SNPRINTF(state->dmr_lrrp_gps[0], sizeof(state->dmr_lrrp_gps[0]), "Data Call Response:%s ", rsp_string);
+        }
+        const dsd_call_observation observation =
+            dsd_call_observation_data(state->lastsynctype, 0U, sender, h->io ? h->address : 0U);
         (void)dsd_event_emit_data_notice(opts, state, 0U, &observation, state->dmr_lrrp_gps[0]);
     }
 }

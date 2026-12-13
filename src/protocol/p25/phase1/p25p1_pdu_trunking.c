@@ -51,7 +51,7 @@ p25p1_pdu_publish_activity(dsd_state* state, dsd_call_kind kind, uint64_t target
         .kind = kind,
         .ota_target_id = target,
         .policy_target_id = target,
-        .ota_source_id = p25_source_id_subscriber_or_zero(source), // a special address names no radio (issue #1041)
+        .ota_source_id = source,
         .channel = channel,
         .frequency_hz = frequency,
         .service_options = service_options,
@@ -499,8 +499,9 @@ p25_handle_mbt_group_voice_grant(dsd_opts* opts, dsd_state* state, const uint8_t
     p25_format_chan_suffix(state, channelt, -1, suf1, sizeof(suf1));
     char notice[DSD_RECENT_ACTIVITY_TEXT_SIZE];
     DSD_SNPRINTF(notice, sizeof notice, "Active Ch: %04X%s TG: %d; ", channelt, suf1, group);
-    p25p1_pdu_publish_activity(state, DSD_CALL_KIND_GROUP_VOICE, (uint64_t)group, (uint64_t)src, (uint16_t)channelt,
-                               freq1, (uint16_t)svc_bits, notice);
+    p25p1_pdu_publish_activity(state, DSD_CALL_KIND_GROUP_VOICE, (uint64_t)group,
+                               p25_source_id_subscriber_or_zero((uint32_t)src), (uint16_t)channelt, freq1,
+                               (uint16_t)svc_bits, notice);
 
     p25p1_pdu_print_target_label(state, DSD_CALL_KIND_GROUP_VOICE, (uint32_t)group);
 
@@ -575,7 +576,8 @@ p25_handle_mbt_unit_to_unit_voice_grant(dsd_opts* opts, dsd_state* state, const 
     } else {
         DSD_SNPRINTF(notice, sizeof notice, "Active UU Ch: %04X%s TGT: %u; ", channelt, suf2, target);
     }
-    p25p1_pdu_publish_activity(state, DSD_CALL_KIND_PRIVATE_VOICE, target, source, channelt, freq1, svc, notice);
+    p25p1_pdu_publish_activity(state, DSD_CALL_KIND_PRIVATE_VOICE, target, p25_source_id_subscriber_or_zero(source),
+                               channelt, freq1, svc, notice);
 
     p25p1_pdu_print_target_label(state, DSD_CALL_KIND_PRIVATE_VOICE, (uint32_t)target);
 
@@ -889,8 +891,9 @@ p25_handle_mbt_mfid90_group_regroup(dsd_opts* opts, dsd_state* state, const uint
     p25_format_chan_suffix(state, channelt, -1, suf3, sizeof(suf3));
     char notice[DSD_RECENT_ACTIVITY_TEXT_SIZE];
     DSD_SNPRINTF(notice, sizeof notice, "MFID90 Ch: %04X%s SG: %d ", channelt, suf3, group);
-    p25p1_pdu_publish_activity(state, DSD_CALL_KIND_GROUP_VOICE, (uint64_t)group, (uint64_t)src, (uint16_t)channelt,
-                               freq1, (uint16_t)svc_bits, notice);
+    p25p1_pdu_publish_activity(state, DSD_CALL_KIND_GROUP_VOICE, (uint64_t)group,
+                               p25_source_id_subscriber_or_zero((uint32_t)src), (uint16_t)channelt, freq1,
+                               (uint16_t)svc_bits, notice);
 
     p25p1_pdu_print_target_label(state, DSD_CALL_KIND_GROUP_VOICE, (uint32_t)group);
 

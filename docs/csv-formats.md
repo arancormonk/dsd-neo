@@ -1262,7 +1262,8 @@ Notes:
       From then on it belongs to the call as a known radio does: it lasts until the call ends, and its row still
       decides the call's export when the recording closes. While the talkgroup or destination and the kind of call
       stay the same, a link control naming another radio is another talker and starts a new call, one naming no
-      source continues the call, and after a missed end of transmission (no terminator, no loss of sync) the next
+      source (a source not read, or a special address) continues the call, a telephone interconnect link control,
+      which has no source field, starts a new call, and after a missed end of transmission (no terminator, no loss of sync) the next
       transmission continues the call and keeps the restriction, as for a known radio. A link control naming another
       talkgroup or destination, or another kind of call, starts a new call whatever its source.
     - Nothing about the display changes: the call still shows source `0` with no `SName:`, and the history, the
@@ -1271,9 +1272,11 @@ Notes:
       for any call whose source was not read; its recording and export are still judged on its own.
     A grant that names a blocked radio is not tuned. A grant without a source is tuned on the talkgroup decision,
     and when the source decodes mid-call the audio and recording gates apply its row. A call already followed is
-    never released for a radio rule: it stays tuned, and a blocked radio's audio stays muted. On P25 a private call's
-    party named mid-call (Phase 1 link control, Phase 2 MAC_PTT or MAC_ACTIVE) is judged as a grant naming it would be:
-    a group-list block on that party, a Hold it does not match, an avoid or a skip releases the call.
+    never released for a radio rule: it stays tuned, and a blocked radio's audio stays muted. On P25 a followed call
+    whose party is named mid-call (Phase 1 link control, Phase 2 MAC_PTT or MAC_ACTIVE) is judged again as a whole
+    with that party, as the state machine judges a followed call (an allow list's unlisted private call is not
+    refused there, unlike at the grant): a refusal for anything but a radio row, such as a group-list block on that
+    party, a Hold neither party matches, an avoid or a skip, releases the call.
 - Names are not CSV-escaped; avoid commas and line breaks in fields.
 - Source labels prefer this list, then fall back to the active group list's **exact-row** label. A CSV alias
   therefore wins over an OTA talker alias learned for the same RID as the `SName:` label; the OTA alias text itself

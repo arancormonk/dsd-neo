@@ -1191,25 +1191,28 @@ main(void) {
     // and the state machine judge it without a source, so a radio row for that number refuses nothing, and its
     // activity row names no source.
     {
-        static dsd_opts opts;
-        static dsd_state state;
+        dsd_opts* const o = (dsd_opts*)calloc(1, sizeof(dsd_opts));
+        dsd_state* const st = (dsd_state*)calloc(1, sizeof(dsd_state));
+        if (!o || !st) {
+            free(o);
+            free(st);
+            return 1;
+        }
         unsigned long long int MAC[24] = {0};
-        DSD_MEMSET(&opts, 0, sizeof opts);
-        DSD_MEMSET(&state, 0, sizeof state);
-        p25_sm_release(p25_sm_get_ctx(), &opts, &state, "explicit-release");
+        p25_sm_release(p25_sm_get_ctx(), o, st, "explicit-release");
 
-        opts.trunk_enable = 1;
-        opts.trunk_tune_private_calls = 1;
-        opts.trunk_tune_enc_calls = 1;
-        state.p25_cc_freq = cc;
-        state.p25_iden_fdma[iden].base_freq = base;
-        state.p25_iden_fdma[iden].chan_type = type;
-        state.p25_iden_fdma[iden].chan_spac = spac;
-        state.p25_iden_fdma[iden].trust = 2;
-        state.p25_iden_fdma[iden].populated = 1;
-        state.p25_chan_tdma_explicit[iden] = 1;
-        rc |= expect_true("UU special source radio row",
-                          dsd_test_install_radio_policy(&state, 0xFFFFFDU, "B", 0, 0, 0) == 0);
+        o->trunk_enable = 1;
+        o->trunk_tune_private_calls = 1;
+        o->trunk_tune_enc_calls = 1;
+        st->p25_cc_freq = cc;
+        st->p25_iden_fdma[iden].base_freq = base;
+        st->p25_iden_fdma[iden].chan_type = type;
+        st->p25_iden_fdma[iden].chan_spac = spac;
+        st->p25_iden_fdma[iden].trust = 2;
+        st->p25_iden_fdma[iden].populated = 1;
+        st->p25_chan_tdma_explicit[iden] = 1;
+        rc |=
+            expect_true("UU special source radio row", dsd_test_install_radio_policy(st, 0xFFFFFDU, "B", 0, 0, 0) == 0);
 
         MAC[1] = 0x44;
         MAC[2] = 0x10;
@@ -1219,9 +1222,9 @@ main(void) {
         MAC[8] = 0xFF;
         MAC[9] = 0xFD; // source: System Default
 
-        process_MAC_VPDU(&opts, &state, 0, P25_MAC_PDU_ACTIVE, MAC);
-        rc |= expect_true("UU special source tunes", opts.trunk_is_tuned == 1);
-        const dsd_recent_activity_entry* entry = recent_activity(&state, 0U);
+        process_MAC_VPDU(o, st, 0, P25_MAC_PDU_ACTIVE, MAC);
+        rc |= expect_true("UU special source tunes", o->trunk_is_tuned == 1);
+        const dsd_recent_activity_entry* entry = recent_activity(st, 0U);
         rc |= expect_true("UU special source activity", entry != NULL);
         if (entry) {
             rc |= expect_eq_long("UU special source activity has no source", (long)entry->observation.ota_source_id, 0);
@@ -1229,7 +1232,9 @@ main(void) {
                               strstr(entry->notice, "SRC") == NULL && strstr(entry->notice, "16777213") == NULL);
         }
         rc |= expect_eq_long("UU special source slot keeps no source", p25_sm_get_ctx()->slots[0].src, 0);
-        dsd_state_ext_free_all(&state);
+        dsd_state_ext_free_all(st);
+        free(st);
+        free(o);
     }
 
     // Case C: Group Voice Channel Grant Update Multiple - Explicit (opcode 0x25)

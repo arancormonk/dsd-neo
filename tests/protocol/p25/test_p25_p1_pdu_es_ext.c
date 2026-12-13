@@ -493,6 +493,8 @@ test_p25_pdu_header_state_updates(void) {
     p25_decode_pdu_header(&opts, &st, header);
     rc |= expect_u32("special-address response datacall count", (uint32_t)g_datacall_count, 1);
     rc |= expect_u32("special-address response names no sender", g_datacall_src, 0);
+    rc |= expect_u32("special-address response text names no sender",
+                     (uint32_t)(strstr(g_datacall_text, "16777213") == NULL), 1);
 
     dsd_state_ext_free_all(&st);
     DSD_MEMSET(&st, 0, sizeof(st));

@@ -925,6 +925,19 @@ int p25_sm_call_source_withdrawn(const dsd_state* state, int slot, uint64_t epoc
  * @param source_nonlocal 1 when the message names its talker by no local working address (an extended voice user with
  *        Source Address 0 and a home SUID, p25_sm_event_t::source_nonlocal): the source the call keeps loses its flag.
  */
+/**
+ * @brief A telephone interconnect voice user observing the slot's call (issue #1041): a call with no source field by
+ * design. When it names the assignment's private call (the same destination), the assignment drops its talker, that
+ * talker's verdicts and its judgement, and is marked as a telephone call (p25_sm_slot_ctx_t::source_absent), so no
+ * later message republishes the radio before the voice start. Another call leaves the assignment as
+ * p25_sm_note_call_identity() left it.
+ *
+ * @param state Decoder state.
+ * @param slot Slot index (0 or 1).
+ * @param target The destination radio the voice user names.
+ */
+void p25_sm_note_telephone_call(const dsd_state* state, int slot, uint32_t target);
+
 void p25_sm_note_call_identity(dsd_state* state, int slot, uint32_t source, uint32_t target, int is_group,
                                uint8_t checked, uint8_t source_nonlocal);
 

@@ -4693,7 +4693,8 @@ suite runs under this compiler.
     whose voice-user pass (`process_MAC_VPDU()`) moves the talker onto the slot before the voice start. Decided limit
     (#1061): the SACCH of an ultraframe's fourth superframe names the inbound talker (TIA-102.BBAC-A §3.4), which may
     differ from the audio's source; it is read like the others. Tests: `P25_SM_UNIFIED_CORE`
-    (`test_mac_active_named_talker_is_rechecked`, `test_unchecked_talker_is_not_rechecked`).
+    (`test_mac_active_named_talker_is_rechecked`, `_is_judged_once`, `test_unchecked_talker_is_not_rechecked`,
+    `test_named_talker_recheck_keeps_crypto`).
   - A P25 special address in a source field (`$FFFFFC`-`$FFFFFF`, issue #1041) is source 0 to everything that
     judges, stores, shows or labels a call's source (`p25_source_id_subscriber_or_zero()`; core code:
     `dsd_position_source_names_radio()`): conventional publication (`p25_sm_conventional_source()`), grant admission,
@@ -4710,15 +4711,17 @@ suite runs under this compiler.
     `source_zero_checked`): LCO $06 and the Phase 2 telephone voice user (`p25_sm_event_t::source_absent`) never
     inherit a talker, and in the identity comparison the mark is a talker of its own, so a radio's call and a
     telephone call to the same address are separate calls, a sync-loss reopen included. Observers: the conventional
-    publish, the trunk state machine (`p25_sm_slot_ctx_t::source_absent`, kept for the slot's continuing call) and the
-    Phase 2 voice-user pass. The address is read as the call's target in every direction (TIA-102.AABF-D §7.4:
+    publish, the trunk state machine (`p25_sm_slot_ctx_t::source_absent`, kept for the slot's continuing call; a
+    repeat naming a talker on it is another call) and the Phase 2 voice-user pass, whose telephone voice user also
+    retires the radio from the followed assignment at once (`p25_sm_note_telephone_call()`), so no later message of the
+    same MAC PDU republishes it. A telephone LC on a call the canonical slot reopened without the mark (the ESS after a
+    long fade) puts it back as identity recovery (`p25_voice_canonical_lacks_telephone_mark()`). The address is read as the call's target in every direction (TIA-102.AABF-D §7.4:
     outbound names the target). Decided limits: a telephone grant repeated on the carrier of a radio's call to the same
     address keeps the radio until the telephone voice user arrives (one LDU1 or MAC); the post-END guards may hold back
     the first telephone update or voice user after a radio's call ended within their windows; a Phase 2 radio known
-    only by its home SUID is not told apart from a telephone call; a telephone call reopened by the ESS alone after a
-    long fade is unmarked until its next voice user. Tests: `CORE_CALL_STATE`
+    only by its home SUID is not told apart from a telephone call. Tests: `CORE_CALL_STATE`
     (`test_source_absent_is_another_call_than_a_radio`), `P25_P1_LCW_GATING` (`test_*_telephone_*`),
-    `P25_SM_UNIFIED_CORE` (`test_p2_telephone_call_is_not_the_radios`).
+    `P25_SM_UNIFIED_CORE` (`test_p2_telephone_call_is_not_the_radios`, `test_p2_telephone_signal_retires_the_radio`).
   - A call whose target is unknown but whose source is known (`dsd_tg_policy_radio_blocked()`): the `-Y` voice gate
     holds no blocked radio (M17 stays outside policy) and the Qt block label names it.
   - The P25 Phase 2 verdict key carries the radio list's store id (`dsd_p25p2_policy_key::radio_store`), read from the
@@ -4732,8 +4735,8 @@ suite runs under this compiler.
     (there 0 is the roaming form, and after a fresh grant to the same target and kind the grant's talker is inherited,
     `p25_voice_start_preserve_assignment_source()`), nor does Phase 2. In the call state it is sticky
     for the epoch (kept through the end, the WAV close, the export verdict and ENDED probes; carried by a reacquired
-    epoch with the identity), and in the identity comparison it counts as a source: against a nonzero source, either
-    way round, it opens a new epoch. Display, aliases, position attribution, unit activity and the source-verdict mirror
+    epoch with the identity), and in the identity comparison it counts as a source: against a nonzero source or a
+    telephone call's `source_absent`, either way round, it opens a new epoch. Display, aliases, position attribution, unit activity and the source-verdict mirror
     still read 0 as no radio, and a history row whose call carries it takes no other source from a merge
     (`Event_History::source_zero_checked`). The Qt/Android history does not carry the mark: there a checked 0 is a
     source of 0 like any other, so a row may fold with a radio's on the same talkgroup inside the merge window
@@ -17325,7 +17328,8 @@ Private per-protocol modules worth knowing about:
   (an omitted field, as the trunk state machine reads it). A voice user that checks the source as 0 (issue #1036) is
   only one the exact eligibility rule admits (Core, the radio policy bullet "A source checked as the literal 0":
   trunking off, LCO $00 with S=0 or $03, explicit MFID $00, P=0, a hard RS decode, a nonzero target). While the call's
-  target and kind agree, it opens a new call, whose reports are anonymous, only when the call's source is nonzero; on a
+  target and kind agree, it opens a new call, whose reports are anonymous, only when the call's source is nonzero (or
+  the call is a telephone call, `source_absent`); on a
   call whose source is unknown it marks that call without opening another. Any other voice user naming source 0 ($00
   with S=1, a soft decode, another MFID) neither marks nor splits such a call. A voice user naming another target or
   kind splits the call on its own, whatever its source (`call_state_observation_changes_identity()`). A voice user that
