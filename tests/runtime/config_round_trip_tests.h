@@ -11,7 +11,11 @@
 #ifndef DSD_NEO_TESTS_RUNTIME_CONFIG_ROUND_TRIP_TESTS_H
 #define DSD_NEO_TESTS_RUNTIME_CONFIG_ROUND_TRIP_TESTS_H
 
-/* Every round-trip case; 0 when all pass. Sets its own log tap: the caller sets its own again afterwards. */
+/* Every round-trip case; 0 when all pass. */
 int config_round_trip_tests(void);
+
+/* The log the test program's tap captured since the last config_user_test_log_clear() (a process has one tap). */
+const char* config_user_test_log(void);
+void config_user_test_log_clear(void);
 
 #endif /* DSD_NEO_TESTS_RUNTIME_CONFIG_ROUND_TRIP_TESTS_H */

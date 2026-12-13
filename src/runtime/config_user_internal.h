@@ -72,12 +72,13 @@ int user_config_set_section_warnings(int on);
 int user_config_line_section_kind(char* line);
 void user_config_lowercase_ascii(char* text);
 void user_config_strip_wrapping_quotes(char* val);
-/* pulse_source / pulse_sink (issue #947) hold a device name literally. Whether the line `<key> = "<name>"` the writer
-   writes reads back as @p name exactly: no line break in it (an LF ends the physical line), and the loader's comment
+/* Every quoted text key the writer writes (pulse_source and pulse_sink, issue #947, which hold a device name literally,
+   and the others of k_quoted_keys, issue #1027). Whether the line `<key> = "<name>"` the writer writes reads back as
+   @p name exactly: no line break in it (an LF ends the physical line), and the loader's comment
    strip, trim and quote strip give @p name back (a '#' or ';' outside quotes on that line is cut there). Bytes the
    loader keeps inside the quotes (a tab, a CR, another control byte, spaces at either end) survive. 1 for an empty
    name; 0 for one with no terminator within its @p name_size bytes, which is read no further. */
-int user_config_device_name_survives(const char* key, const char* name, size_t name_size);
+int user_config_quoted_value_survives(const char* key, const char* name, size_t name_size);
 size_t user_config_path_capacity(const char* section, const char* key);
 
 #endif /* DSD_NEO_RUNTIME_CONFIG_USER_INTERNAL_H */

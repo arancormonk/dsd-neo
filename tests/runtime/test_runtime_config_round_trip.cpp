@@ -10,32 +10,22 @@
 #include <dsd-neo/core/opts.h>
 #include <dsd-neo/core/state.h>
 #include <dsd-neo/runtime/config.h>
-#include <dsd-neo/runtime/log.h>
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <string>
+#include <sys/types.h>
 #include "config_round_trip_tests.h"
 #include "dsd-neo/core/opts_fwd.h"
 #include "dsd-neo/core/safe_api.h"
 #include "dsd-neo/core/state_ext.h"
 #include "dsd-neo/core/state_fwd.h"
 #include "dsd-neo/platform/file_compat.h"
+#include "test_env.h"
 #include "test_support.h"
 
 namespace {
-
-std::string g_rt_log;
-
-void
-rt_capture_log(dsd_neo_log_level_t level, const char* text, void* ctx) {
-    (void)level;
-    (void)ctx;
-    if (text != nullptr) {
-        g_rt_log += text;
-    }
-}
 
 /* A new empty temp file's path in @p path; 1 on failure. */
 int
@@ -47,6 +37,41 @@ rt_temp_path(char* path, size_t size) {
     }
     (void)dsd_close(fd);
     return 0;
+}
+
+/* @p text written to a new temp file, its path in @p path; 1 on failure, said. */
+int
+rt_write_temp(const std::string& text, char* path, size_t size) {
+    const int fd = dsd_test_mkstemp(path, size, "dsdneo_config_round_trip");
+    if (fd < 0) {
+        DSD_FPRINTF(stderr, "FAIL: dsd_test_mkstemp failed: %s\n", strerror(errno));
+        return 1;
+    }
+    const ssize_t wrote = dsd_write(fd, text.data(), text.size());
+    (void)dsd_close(fd);
+    if (wrote < 0 || (size_t)wrote != text.size()) {
+        DSD_FPRINTF(stderr, "FAIL: writing %s failed\n", path);
+        (void)remove(path);
+        return 1;
+    }
+    return 0;
+}
+
+/* The file at @p path, whole; "" when it cannot be read. */
+std::string
+rt_file_text(const char* path) {
+    std::string text;
+    FILE* in = dsd_fopen_existing_regular_file(path, "rb");
+    if (in == nullptr) {
+        return text;
+    }
+    char buf[4096];
+    size_t got = 0U;
+    while ((got = fread(buf, 1U, sizeof buf, in)) > 0U) {
+        text.append(buf, got);
+    }
+    fclose(in);
+    return text;
 }
 
 /* What dsd_user_config_render_ini() writes for @p cfg. */
@@ -302,16 +327,326 @@ test_retained_digital_resample_reset(void) {
     return rc;
 }
 
+/* A quoted text key of the writer, the source whose [input] writes it (nullptr: its own section's), and whether its
+   value goes in through the API (0: a C caller's field, set directly, as rtl_serial's raw serial). */
+struct rt_text_key {
+    const char* section;
+    const char* key;
+    const char* source;
+    int path;
+};
+
+const rt_text_key k_rt_text_keys[] = {
+    {"input", "pulse_source", "pulse", 0},
+    {"input", "rtl_serial", "rtl", 0},
+    {"input", "rtl_freq", "rtl", 0},
+    {"input", "rtl_freq", "rtltcp", 0},
+    {"input", "rtl_freq", "soapy", 0},
+    {"input", "rtl_freq", "airspy", 0},
+    {"input", "rtltcp_host", "rtltcp", 0},
+    {"input", "soapy_args", "soapy", 0},
+    {"input", "soapy_profile", "soapy", 0},
+    {"input", "soapy_stream_format", "soapy", 0},
+    {"input", "soapy_antenna", "soapy", 0},
+    {"input", "soapy_clock", "soapy", 0},
+    {"input", "soapy_settings", "soapy", 0},
+    {"input", "soapy_gains", "soapy", 0},
+    {"input", "file_path", "file", 1},
+    {"input", "tcp_host", "tcp", 0},
+    {"input", "udp_addr", "udp", 0},
+    {"input", "iq_host", "iqtcp", 0},
+    {"input", "iq_rate", "iqtcp", 0},
+    {"input", "iq_format", "iqtcp", 0},
+    {"input", "iq_freq", "iqtcp", 0},
+    {"input", "if_device", "ifaudio", 0},
+    {"input", "if_freq", "ifaudio", 0},
+    {"output", "pulse_sink", nullptr, 0},
+    {"mode", "dmr_lrrp_ports", nullptr, 0},
+    {"mode", "dmr_udp_comp_ports", nullptr, 0},
+    {"trunking", "chan_csv", nullptr, 1},
+    {"trunking", "group_csv", nullptr, 1},
+    {"trunking", "p25_bandplan_csv", nullptr, 1},
+    {"trunking", "src_csv", nullptr, 1},
+    {"radioreference", "username", nullptr, 0},
+    {"radioreference", "app_key", nullptr, 0},
+    {"trunk_scan", "targets_csv", nullptr, 1},
+    {"trunk_scan", "targets_csv_2", nullptr, 1},
+    {"trunk_scan", "targets_csv_3", nullptr, 1},
+    {"trunk_scan", "targets_csv_4", nullptr, 1},
+    {"trunk_scan", "targets_csv_5", nullptr, 1},
+    {"trunk_scan", "targets_csv_6", nullptr, 1},
+    {"trunk_scan", "targets_csv_7", nullptr, 1},
+    {"trunk_scan", "targets_csv_8", nullptr, 1},
+    {"logging", "event_log", nullptr, 1},
+    {"logging", "frame_log", nullptr, 1},
+    {"logging", "p25_sm_log", nullptr, 1},
+    {"recording", "per_call_wav_dir", nullptr, 1},
+    {"recording", "static_wav", nullptr, 1},
+    {"recording", "raw_wav", nullptr, 1},
+    {"recording", "rdio_api_url", nullptr, 0},
+    {"recording", "rdio_api_key", nullptr, 0},
+};
+
+/* The field the key fills, for a C caller's value (rtl_serial) and a path no load gives (one the loader would expand);
+   nullptr for a key with no such field. */
+char*
+rt_text_key_field(dsdneoUserConfig* cfg, const rt_text_key& k, size_t* size) {
+    struct field {
+        const char* key;
+        char* at;
+        size_t size;
+    };
+
+    const field fields[] = {
+        {"rtl_serial", cfg->rtl_serial, sizeof cfg->rtl_serial},
+        {"file_path", cfg->file_path, sizeof cfg->file_path},
+        {"chan_csv", cfg->trunk_chan_csv, sizeof cfg->trunk_chan_csv},
+        {"group_csv", cfg->trunk_group_csv, sizeof cfg->trunk_group_csv},
+        {"p25_bandplan_csv", cfg->trunk_p25_bandplan_csv, sizeof cfg->trunk_p25_bandplan_csv},
+        {"src_csv", cfg->trunk_src_csv, sizeof cfg->trunk_src_csv},
+        {"event_log", cfg->event_log, sizeof cfg->event_log},
+        {"frame_log", cfg->frame_log, sizeof cfg->frame_log},
+        {"p25_sm_log", cfg->p25_sm_log, sizeof cfg->p25_sm_log},
+        {"per_call_wav_dir", cfg->per_call_wav_dir, sizeof cfg->per_call_wav_dir},
+        {"static_wav", cfg->static_wav_path, sizeof cfg->static_wav_path},
+        {"raw_wav", cfg->raw_wav_path, sizeof cfg->raw_wav_path},
+    };
+    for (const field& f : fields) {
+        if (strcmp(f.key, k.key) == 0) {
+            *size = f.size;
+            return f.at;
+        }
+    }
+    if (strncmp(k.key, "targets_csv", 11) == 0) {
+        const int list = k.key[11] == '_' ? k.key[12] - '1' : 0;
+        *size = sizeof cfg->trunk_scan_lists[list].path;
+        return cfg->trunk_scan_lists[list].path;
+    }
+    return nullptr;
+}
+
+/* The list number of a targets_csv key (1 for targets_csv), 0 for another key. */
+int
+rt_list_number(const char* key) {
+    if (strncmp(key, "targets_csv", 11) != 0) {
+        return 0;
+    }
+    return key[11] == '_' ? key[12] - '0' : 1;
+}
+
+/* A config whose section of @p k is present and active, with @p k at @p value (the earlier lists of a numbered
+   targets_csv named, so it is in the span the writer writes). */
+void
+rt_text_key_config(dsdneoUserConfig* cfg, const rt_text_key& k, const char* value) {
+    dsd_user_config_init(cfg);
+    (void)dsd_user_config_apply_section(cfg, k.section);
+    if (k.source != nullptr) {
+        (void)dsd_user_config_apply_key(cfg, "input", "source", k.source);
+    }
+    const int list = rt_list_number(k.key);
+    for (int i = 1; i < list; i++) {
+        char key[32];
+        char path[32];
+        DSD_SNPRINTF(key, sizeof key, i == 1 ? "targets_csv" : "targets_csv_%d", i);
+        DSD_SNPRINTF(path, sizeof path, "/lists/list%d.csv", i);
+        (void)dsd_user_config_apply_key(cfg, "trunk_scan", key, path);
+    }
+    if (strcmp(k.key, "rtl_serial") == 0) {
+        DSD_SNPRINTF(cfg->rtl_serial, sizeof cfg->rtl_serial, "%s", value);
+        cfg->rtl_serial_is_set = 1;
+    } else {
+        (void)dsd_user_config_apply_key(cfg, k.section, k.key, value);
+    }
+    if (strcmp(k.key, "static_wav") == 0) {
+        (void)dsd_user_config_apply_key(cfg, "recording", "per_call_wav", "false");
+    }
+}
+
+/* Whether @p text holds a line `<key> = ` (whole key, at a line start). */
+bool
+rt_has_key_line(const std::string& text, const char* key) {
+    const std::string line = std::string(key) + " = ";
+    return text.compare(0, line.size(), line) == 0 || text.find("\n" + line) != std::string::npos;
+}
+
+const char k_rt_before[] = "[input]\nsource = \"pulse\"\n\n[profile.kept]\ninput.pulse_source = \"Kept\"\n";
+const char k_rt_poison[] = "x\"#y";
+
+/* One quoted key at @p value: its save refused naming it, the file (with a profile) byte for byte as it was; the raw
+   render leaving it out, saying so; no log line holding the value. 0 when all hold. */
+int
+rt_expect_refused(const rt_text_key& k, const char* value, dsdneoUserConfig* cfg, const char* label) {
+    char path[DSD_TEST_PATH_MAX];
+    if (rt_write_temp(k_rt_before, path, sizeof path) != 0) {
+        return 1;
+    }
+    config_user_test_log_clear();
+    const int save_rc = dsd_user_config_save_atomic(path, cfg);
+    const std::string saved_log = config_user_test_log();
+    const std::string after = rt_file_text(path);
+    (void)remove(path);
+    config_user_test_log_clear();
+    const std::string text = rt_render(cfg);
+    const std::string render_log = config_user_test_log();
+    const std::string named = std::string(" ") + k.key + " ";
+    int rc = 0;
+    if (save_rc == 0 || after != k_rt_before || saved_log.find(named) == std::string::npos) {
+        DSD_FPRINTF(stderr, "FAIL: %s %s (source %s): save rc %d, file %s, key %snamed\n", label, k.key,
+                    k.source ? k.source : "-", save_rc, after == k_rt_before ? "kept" : "changed",
+                    saved_log.find(named) == std::string::npos ? "not " : "");
+        rc = 1;
+    }
+    if (rt_has_key_line(text, k.key) || render_log.find(named) == std::string::npos) {
+        DSD_FPRINTF(stderr, "FAIL: %s %s (source %s): the render %s it, %s\n", label, k.key, k.source ? k.source : "-",
+                    rt_has_key_line(text, k.key) ? "wrote" : "left out",
+                    render_log.find(named) == std::string::npos ? "silently" : "saying so");
+        rc = 1;
+    }
+    /* "~" alone is in the reason the log gives. */
+    if (strcmp(value, "~") != 0
+        && (saved_log.find(value) != std::string::npos || render_log.find(value) != std::string::npos)) {
+        DSD_FPRINTF(stderr, "FAIL: %s %s: a log line holds the value\n", label, k.key);
+        rc = 1;
+    }
+    return rc;
+}
+
+/*
+ * Issue #1027 B5: every quoted text key the writer emits is written only when the loader reads its line back as the
+ * value: `x"#y` puts the '#' outside quotes on the written line, so it reloaded as `x`. Its save is refused naming the
+ * key, the file (and its profile sections, issue #1042) byte for byte as it was, and the raw render (--print-config,
+ * apart from bootstrap's credential redaction) leaves the key out, saying so; neither logs the value (an app key or an
+ * rdio-scanner key is a credential). Controls: `x#y` (a '#' the quotes keep) saves and reloads, and the same `x"#y`
+ * where the writer does not write it (another source, the section absent) saves.
+ */
+int
+test_quoted_text_keys_read_back(void) {
+    dsdneoUserConfig* cfg = rt_new_config();
+    dsdneoUserConfig* back = rt_new_config();
+    if (cfg == nullptr || back == nullptr) {
+        free(cfg);
+        free(back);
+        return 1;
+    }
+    int rc = 0;
+    for (const rt_text_key& k : k_rt_text_keys) {
+        rt_text_key_config(cfg, k, k_rt_poison);
+        rc |= rt_expect_refused(k, k_rt_poison, cfg, "quoted");
+
+        /* The valid control: a '#' inside the quotes reads back. A serial holds no '"' either way. */
+        const char* valid = strcmp(k.key, "if_freq") == 0 ? "851.375M" : "x#y";
+        rt_text_key_config(cfg, k, valid);
+        int save_rc = -1;
+        if (rt_save_and_reload(cfg, back, &save_rc) != 0 || save_rc != 0) {
+            DSD_FPRINTF(stderr, "FAIL: quoted %s = \"%s\" (source %s): save rc %d\n", k.key, valid,
+                        k.source ? k.source : "-", save_rc);
+            rc |= 1;
+        } else {
+            const std::string line = std::string(k.key) + " = \"" + valid + "\"\n";
+            const std::string reloaded = rt_render(back);
+            if (reloaded.find(line) == std::string::npos) {
+                DSD_FPRINTF(stderr, "FAIL: quoted %s = \"%s\" (source %s) did not read back\n", k.key, valid,
+                            k.source ? k.source : "-");
+                rc |= 1;
+            }
+        }
+
+        /* The inactive control: the writer writes no such line, so the value refuses nothing. */
+        rt_text_key_config(cfg, k, k_rt_poison);
+        if (k.source != nullptr) {
+            cfg->input_source = strcmp(k.source, "file") == 0 ? DSDCFG_INPUT_UDP : DSDCFG_INPUT_FILE;
+            DSD_SNPRINTF(cfg->file_path, sizeof cfg->file_path, "%s", "kept.wav");
+            DSD_SNPRINTF(cfg->udp_addr, sizeof cfg->udp_addr, "%s", "127.0.0.1");
+            dsd_user_config_drop_if_keys(cfg);
+        } else if (strcmp(k.section, "output") == 0) {
+            cfg->has_output = 0;
+        } else if (strcmp(k.section, "mode") == 0) {
+            cfg->has_mode = 0;
+        } else if (strcmp(k.section, "trunking") == 0) {
+            cfg->has_trunking = 0;
+        } else if (strcmp(k.section, "radioreference") == 0) {
+            cfg->has_radioreference = 0;
+        } else if (strcmp(k.section, "trunk_scan") == 0) {
+            cfg->has_trunk_scan = 0;
+        } else if (strcmp(k.section, "logging") == 0) {
+            cfg->has_logging = 0;
+        } else if (strcmp(k.section, "recording") == 0) {
+            cfg->has_recording = 0;
+        }
+        if (strcmp(k.key, "if_device") != 0 && strcmp(k.key, "if_freq") != 0
+            && (rt_save_and_reload(cfg, back, &save_rc) != 0 || save_rc != 0)) {
+            DSD_FPRINTF(stderr, "FAIL: quoted %s inactive (source %s): save rc %d\n", k.key, k.source ? k.source : "-",
+                        save_rc);
+            rc |= 1;
+        }
+    }
+    free(cfg);
+    free(back);
+    return rc;
+}
+
+/*
+ * Issue #1027 B21: a path key is also expanded on load ($VAR, ${VAR}, a ~ that is a whole path component at its
+ * start): a value holding one (a session's literal `-i '/tmp/$B.wav'`, a C caller's path) saved fine and reloaded as
+ * another file. Its save is refused naming the key and the render leaves it out; a '$' no variable follows, and a '~'
+ * inside a component, read as themselves and save.
+ */
+int
+test_path_keys_refuse_what_the_loader_expands(void) {
+    dsdneoUserConfig* cfg = rt_new_config();
+    dsdneoUserConfig* back = rt_new_config();
+    if (cfg == nullptr || back == nullptr) {
+        free(cfg);
+        free(back);
+        return 1;
+    }
+    (void)dsd_test_setenv("DSDNEO_RT_B", "other", 1);
+    static const char* expanded[] = {"/tmp/$DSDNEO_RT_B.wav", "/tmp/${DSDNEO_RT_B}.wav",    "~/rt.wav", "~",
+                                     "/tmp/~/rt.wav",         "/tmp/$DSDNEO_RT_UNSET_X.wav"};
+    static const char* literal[] = {"/tmp/a$-b.wav", "/tmp/a~b.wav", "/tmp/cost$.wav", "/tmp/~rt.wav"};
+    int rc = 0;
+    for (const rt_text_key& k : k_rt_text_keys) {
+        if (!k.path) {
+            continue;
+        }
+        for (const char* value : expanded) {
+            rt_text_key_config(cfg, k, "placeholder.csv");
+            size_t size = 0U;
+            char* field = rt_text_key_field(cfg, k, &size);
+            DSD_SNPRINTF(field, size, "%s", value);
+            rc |= rt_expect_refused(k, value, cfg, "path");
+        }
+        for (const char* value : literal) {
+            rt_text_key_config(cfg, k, "placeholder.csv");
+            size_t size = 0U;
+            char* field = rt_text_key_field(cfg, k, &size);
+            DSD_SNPRINTF(field, size, "%s", value);
+            int save_rc = -1;
+            const std::string line = std::string(k.key) + " = \"" + value + "\"\n";
+            if (rt_save_and_reload(cfg, back, &save_rc) != 0 || save_rc != 0
+                || rt_render(back).find(line) == std::string::npos) {
+                DSD_FPRINTF(stderr, "FAIL: path %s = \"%s\": save rc %d, or it did not read back\n", k.key, value,
+                            save_rc);
+                rc |= 1;
+            }
+        }
+    }
+    (void)dsd_test_unsetenv("DSDNEO_RT_B");
+    free(cfg);
+    free(back);
+    return rc;
+}
+
 } // namespace
 
 int
 config_round_trip_tests(void) {
-    dsd_neo_log_set_tap(rt_capture_log, nullptr);
     int rc = 0;
     rc |= test_digital_resample_saves_its_effective_name();
     rc |= test_digital_resample_saved_for_every_source();
     rc |= test_pcm_snapshot_keeps_digital_resample();
     rc |= test_retained_digital_resample_reset();
-    dsd_neo_log_set_tap(nullptr, nullptr);
+    rc |= test_quoted_text_keys_read_back();
+    rc |= test_path_keys_refuse_what_the_loader_expands();
     return rc;
 }

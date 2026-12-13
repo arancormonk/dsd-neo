@@ -122,6 +122,16 @@ capture_log(dsd_neo_log_level_t level, const char* text, void* ctx) {
     }
 }
 
+const char*
+config_user_test_log(void) {
+    return g_log_text;
+}
+
+void
+config_user_test_log_clear(void) {
+    g_log_text[0] = '\0';
+}
+
 static int
 render_config_to_buffer(const dsdneoUserConfig* cfg, char* out, size_t out_sz) {
     if (!cfg || !out || out_sz == 0) {
@@ -538,7 +548,8 @@ test_save_keeps_profile_sections(void) {
 }
 
 /* Issue #1042: a setting that would write a line reading as a [profile.NAME] header (a value with a line break) fails
-   the save, the file left as it was, rather than add a profile at every save. */
+   the save, the file left as it was, rather than add a profile at every save. Since issue #1027 a quoted text key with a
+   line break is refused first, by name, as a value that does not read back (the header check stays behind it). */
 static int
 test_save_refuses_a_rendered_profile_header(void) {
     static const char k_before[] = "[recording]\nrdio_system_id = 77\n";
@@ -558,7 +569,7 @@ test_save_refuses_a_rendered_profile_header(void) {
         g_log_text[0] = '\0';
         const int saved = dsd_user_config_save_atomic(path, &cfg);
         if (saved == 0 || read_whole_file(path) != k_before
-            || strstr(g_log_text, "would read as a [profile]") == nullptr) {
+            || strstr(g_log_text, "rdio_api_url cannot be written so that it reads back unchanged") == nullptr) {
             DSD_FPRINTF(stderr, "FAIL: a rendered header %.12s...: rc=%d (log: '%s')\n", header.c_str(), saved,
                         g_log_text);
             rc |= 1;
@@ -9741,6 +9752,5 @@ main(void) {
     rc |= test_edacs_variant_unanswered_is_not_persisted();
     rc |= test_scanner_and_trunking_are_mutually_exclusive();
     rc |= config_round_trip_tests();
-    dsd_neo_log_set_tap(capture_log, NULL);
     return rc;
 }

@@ -556,7 +556,7 @@ typedef struct dsdneoUserConfig {
     dsdneoUserInputSource input_source;
     /* [input] pulse_source: the input device by name, whole, read and saved literally. A config naming one longer than
        DSD_AUDIO_DEVICE_NAME_MAX does not load at all (DSD_USER_CONFIG_DEVICE_NAME_REFUSED); a save of a name the
-       loader would not read back unchanged fails (user_config_device_name_survives()). */
+       loader would not read back unchanged fails (user_config_quoted_value_survives()). */
     char pulse_input[DSD_AUDIO_DEVICE_NAME_MAX + 1];
     /* The RTL-SDR the input opens: rtl_serial, a USB serial (dsd_rtl_serial_is_valid(); DSD_RTL_SERIAL_MAX + 1 bytes),
        wins over rtl_device, the index, which names it only while rtl_serial is "". rtl_device_is_set and

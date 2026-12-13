@@ -46,6 +46,7 @@
 #include <dsd-neo/runtime/squelch.h>
 #include <errno.h>
 #include <limits.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -238,7 +239,7 @@ user_config_strip_wrapping_quotes(char* val) {
 }
 
 int
-user_config_device_name_survives(const char* key, const char* name, size_t name_size) {
+user_config_quoted_value_survives(const char* key, const char* name, size_t name_size) {
     if (!key || !name || name_size == 0U || memchr(name, '\0', name_size) == NULL) {
         return 0;
     }
@@ -254,18 +255,21 @@ user_config_device_name_survives(const char* key, const char* name, size_t name_
     char line[8192];
     const int n = DSD_SNPRINTF(line, sizeof line, "%s = \"%s\"", key, name);
     if (n < 0 || static_cast<size_t>(n) >= sizeof line) {
+        DSD_SECURE_ZERO(line, sizeof line);
         return 0;
     }
     user_config_strip_inline_comment(line);
     user_config_trim_ascii_whitespace(line);
     char* eq = strchr(line, '=');
-    if (!eq) {
-        return 0;
+    int same = 0;
+    if (eq) {
+        char* val = eq + 1;
+        user_config_trim_ascii_whitespace(val);
+        user_config_strip_wrapping_quotes(val);
+        same = strcmp(val, name) == 0;
     }
-    char* val = eq + 1;
-    user_config_trim_ascii_whitespace(val);
-    user_config_strip_wrapping_quotes(val);
-    return strcmp(val, name) == 0;
+    DSD_SECURE_ZERO(line, sizeof line); /* the value may be a credential (an app key, an rdio-scanner key) */
+    return same;
 }
 
 void
@@ -1111,9 +1115,6 @@ config_replace_temp_file(const char* tmp, const char* save_path) {
     return 0;
 }
 
-/* Whether every device name @p cfg would save reads back unchanged (user_config_device_name_survives()): one that
-   would not fails the save, the file at @p path left as it was, the log naming the key, so a later load never opens
-   another device, or none, in place of the one the session ran. */
 static int format_if_audio_input_spec(const dsdneoUserConfig* cfg, char* out, size_t out_size, char* why,
                                       size_t why_size);
 
@@ -1123,27 +1124,265 @@ config_renders_if_endpoint(const dsdneoUserConfig* cfg) {
     return cfg->has_input && cfg->input_source == DSDCFG_INPUT_IFAUDIO;
 }
 
+/* Quoted text keys (issue #1027 B5) -------------------------------------------
+
+   Every key the writer writes as free text, quoted (`key = "value"`), in one table that the save and the render share:
+   the value is written only when the loader reads its line back as the value, judged by
+   user_config_quoted_value_survives() (a line break, or a '#' or ';' a '"' in the value leaves outside quotes, which the
+   loader cuts at, does not), and for a path key also by the loader's expansion ($VAR, ${VAR}, a leading ~), which must
+   give the value back. A save of a config holding one that does not refuses, naming the key, and leaves the file as it
+   was (config_quoted_values_survive()); --print-config leaves the key out, saying so (render_quoted_key()). Keys written
+   by name (an enum, a policy) or formatted from numbers are not here: they always read back. */
+
+namespace {
+
+enum quoted_key_flags : unsigned {
+    QK_PATH = 1U << 0,          /* the loader expands it (copy_path_expanded()) */
+    QK_BOUNDED = 1U << 1,       /* a C caller's field may not end inside it: read bounded */
+    QK_SERIAL_MARKED = 1U << 2, /* rtl_serial: a refused serial is written as its marker instead */
+    QK_LIST = 1U << 3,          /* a trunk-scan list's path: written for a list inside the span */
+};
+
+enum quoted_key_id {
+    QK_PULSE_SOURCE,
+    QK_RTL_SERIAL,
+    QK_RTL_FREQ,
+    QK_RTLTCP_HOST,
+    QK_SOAPY_ARGS,
+    QK_SOAPY_PROFILE,
+    QK_SOAPY_STREAM_FORMAT,
+    QK_SOAPY_ANTENNA,
+    QK_SOAPY_CLOCK,
+    QK_SOAPY_SETTINGS,
+    QK_SOAPY_GAINS,
+    QK_FILE_PATH,
+    QK_TCP_HOST,
+    QK_UDP_ADDR,
+    QK_IQ_HOST,
+    QK_IQ_RATE,
+    QK_IQ_FORMAT,
+    QK_IQ_FREQ,
+    QK_IF_DEVICE,
+    QK_IF_FREQ,
+    QK_PULSE_SINK,
+    QK_DMR_LRRP_PORTS,
+    QK_DMR_UDP_COMP_PORTS,
+    QK_CHAN_CSV,
+    QK_GROUP_CSV,
+    QK_P25_BANDPLAN_CSV,
+    QK_SRC_CSV,
+    QK_RR_USERNAME,
+    QK_RR_APP_KEY,
+    QK_TARGETS_CSV, /* list 1; list N is QK_TARGETS_CSV + N - 1 */
+    QK_EVENT_LOG = QK_TARGETS_CSV + DSD_TRUNK_SCAN_MAX_LISTS,
+    QK_FRAME_LOG,
+    QK_P25_SM_LOG,
+    QK_PER_CALL_WAV_DIR,
+    QK_STATIC_WAV,
+    QK_RAW_WAV,
+    QK_RDIO_API_URL,
+    QK_RDIO_API_KEY,
+    QK_COUNT
+};
+
+/* One quoted key: its section and name, its field, and the writer branch that writes it: the section's has_* flag,
+   the flag of a key written even empty (0 for none), and for an [input] key the sources whose writer writes it (a bit
+   per dsdneoUserInputSource). */
+struct quoted_key {
+    const char* section;
+    const char* key;
+    size_t offset;
+    size_t size;
+    size_t has_offset;
+    size_t named_offset;
+    uint32_t sources;
+    unsigned flags;
+    int list;
+};
+
+constexpr uint32_t
+qk_source(dsdneoUserInputSource source) {
+    return 1U << static_cast<unsigned>(source);
+}
+
+constexpr uint32_t k_qk_rtl_common = qk_source(DSDCFG_INPUT_RTL) | qk_source(DSDCFG_INPUT_RTLTCP)
+                                     | qk_source(DSDCFG_INPUT_SOAPY) | qk_source(DSDCFG_INPUT_AIRSPY);
+constexpr uint32_t k_qk_iq = qk_source(DSDCFG_INPUT_IQTCP) | qk_source(DSDCFG_INPUT_IQUDP);
+
+#define QK_INPUT(name, field, sources, flags)                                                                          \
+    {"input",                                                                                                          \
+     name,                                                                                                             \
+     offsetof(dsdneoUserConfig, field),                                                                                \
+     sizeof(dsdneoUserConfig::field),                                                                                  \
+     offsetof(dsdneoUserConfig, has_input),                                                                            \
+     0U,                                                                                                               \
+     sources,                                                                                                          \
+     flags,                                                                                                            \
+     0}
+#define QK_INPUT_NAMED(name, field, sources, named, flags)                                                             \
+    {"input",                                                                                                          \
+     name,                                                                                                             \
+     offsetof(dsdneoUserConfig, field),                                                                                \
+     sizeof(dsdneoUserConfig::field),                                                                                  \
+     offsetof(dsdneoUserConfig, has_input),                                                                            \
+     offsetof(dsdneoUserConfig, named),                                                                                \
+     sources,                                                                                                          \
+     flags,                                                                                                            \
+     0}
+#define QK_KEY(section, name, field, has, flags)                                                                       \
+    {section,                                                                                                          \
+     name,                                                                                                             \
+     offsetof(dsdneoUserConfig, field),                                                                                \
+     sizeof(dsdneoUserConfig::field),                                                                                  \
+     offsetof(dsdneoUserConfig, has),                                                                                  \
+     0U,                                                                                                               \
+     0U,                                                                                                               \
+     flags,                                                                                                            \
+     0}
+#define QK_TARGETS(name, n)                                                                                            \
+    {"trunk_scan",                                                                                                     \
+     name,                                                                                                             \
+     offsetof(dsdneoUserConfig, trunk_scan_lists) + (n) * sizeof(dsd_trunk_scan_list_spec)                             \
+         + offsetof(dsd_trunk_scan_list_spec, path),                                                                   \
+     sizeof(dsd_trunk_scan_list_spec::path),                                                                           \
+     offsetof(dsdneoUserConfig, has_trunk_scan),                                                                       \
+     0U,                                                                                                               \
+     0U,                                                                                                               \
+     QK_PATH | QK_LIST,                                                                                                \
+     n}
+
+constexpr quoted_key k_quoted_keys[QK_COUNT] = {
+    QK_INPUT("pulse_source", pulse_input, qk_source(DSDCFG_INPUT_PULSE), 0U),
+    QK_INPUT("rtl_serial", rtl_serial, qk_source(DSDCFG_INPUT_RTL) | qk_source(DSDCFG_INPUT_AIRSPY), QK_SERIAL_MARKED),
+    QK_INPUT("rtl_freq", rtl_freq, k_qk_rtl_common, 0U),
+    QK_INPUT("rtltcp_host", rtltcp_host, qk_source(DSDCFG_INPUT_RTLTCP), 0U),
+    QK_INPUT("soapy_args", soapy_args, qk_source(DSDCFG_INPUT_SOAPY), 0U),
+    QK_INPUT("soapy_profile", soapy_profile, qk_source(DSDCFG_INPUT_SOAPY), 0U),
+    QK_INPUT("soapy_stream_format", soapy_stream_format, qk_source(DSDCFG_INPUT_SOAPY), 0U),
+    QK_INPUT("soapy_antenna", soapy_antenna, qk_source(DSDCFG_INPUT_SOAPY), 0U),
+    QK_INPUT("soapy_clock", soapy_clock, qk_source(DSDCFG_INPUT_SOAPY), 0U),
+    QK_INPUT("soapy_settings", soapy_settings, qk_source(DSDCFG_INPUT_SOAPY), 0U),
+    QK_INPUT("soapy_gains", soapy_gains, qk_source(DSDCFG_INPUT_SOAPY), 0U),
+    QK_INPUT("file_path", file_path, qk_source(DSDCFG_INPUT_FILE), QK_PATH),
+    QK_INPUT("tcp_host", tcp_host, qk_source(DSDCFG_INPUT_TCP), 0U),
+    QK_INPUT("udp_addr", udp_addr, qk_source(DSDCFG_INPUT_UDP), 0U),
+    QK_INPUT("iq_host", iq_host, k_qk_iq, 0U),
+    QK_INPUT("iq_rate", iq_rate, k_qk_iq, 0U),
+    QK_INPUT("iq_format", iq_format, k_qk_iq, 0U),
+    QK_INPUT("iq_freq", iq_freq, k_qk_iq, 0U),
+    QK_INPUT_NAMED("if_device", if_device, qk_source(DSDCFG_INPUT_IFAUDIO), if_device_is_set, 0U),
+    QK_INPUT_NAMED("if_freq", if_freq, qk_source(DSDCFG_INPUT_IFAUDIO), if_freq_is_set, QK_BOUNDED),
+    QK_KEY("output", "pulse_sink", pulse_output, has_output, 0U),
+    QK_KEY("mode", "dmr_lrrp_ports", dmr_lrrp_ports, has_mode, 0U),
+    QK_KEY("mode", "dmr_udp_comp_ports", dmr_udp_comp_ports, has_mode, 0U),
+    QK_KEY("trunking", "chan_csv", trunk_chan_csv, has_trunking, QK_PATH),
+    QK_KEY("trunking", "group_csv", trunk_group_csv, has_trunking, QK_PATH),
+    QK_KEY("trunking", "p25_bandplan_csv", trunk_p25_bandplan_csv, has_trunking, QK_PATH),
+    QK_KEY("trunking", "src_csv", trunk_src_csv, has_trunking, QK_PATH),
+    QK_KEY("radioreference", "username", rr_username, has_radioreference, 0U),
+    QK_KEY("radioreference", "app_key", rr_app_key, has_radioreference, 0U),
+    QK_TARGETS("targets_csv", 0),
+    QK_TARGETS("targets_csv_2", 1),
+    QK_TARGETS("targets_csv_3", 2),
+    QK_TARGETS("targets_csv_4", 3),
+    QK_TARGETS("targets_csv_5", 4),
+    QK_TARGETS("targets_csv_6", 5),
+    QK_TARGETS("targets_csv_7", 6),
+    QK_TARGETS("targets_csv_8", 7),
+    QK_KEY("logging", "event_log", event_log, has_logging, QK_PATH),
+    QK_KEY("logging", "frame_log", frame_log, has_logging, QK_PATH),
+    QK_KEY("logging", "p25_sm_log", p25_sm_log, has_logging, QK_PATH),
+    QK_KEY("recording", "per_call_wav_dir", per_call_wav_dir, has_recording, QK_PATH),
+    QK_KEY("recording", "static_wav", static_wav_path, has_recording, QK_PATH),
+    QK_KEY("recording", "raw_wav", raw_wav_path, has_recording, QK_PATH),
+    QK_KEY("recording", "rdio_api_url", rdio_api_url, has_recording, 0U),
+    QK_KEY("recording", "rdio_api_key", rdio_api_key, has_recording, 0U),
+};
+
+#undef QK_INPUT
+#undef QK_INPUT_NAMED
+#undef QK_KEY
+#undef QK_TARGETS
+
+static_assert(DSD_TRUNK_SCAN_MAX_LISTS == 8, "k_quoted_keys names targets_csv to targets_csv_8");
+static_assert(DSDCFG_INPUT_IFAUDIO < 32, "a quoted key's sources are a bit per input source");
+
+} // namespace
+
+static const char*
+quoted_key_field(const dsdneoUserConfig* cfg, const quoted_key* k) {
+    return reinterpret_cast<const char*>(cfg) + k->offset;
+}
+
 static int
-config_device_names_survive(const char* path, const dsdneoUserConfig* cfg) {
-    const char* field = NULL;
-    /* The names the writer writes: [input]'s with a Pulse source (render_input_section()), [output]'s always. */
-    if (cfg->has_input && cfg->input_source == DSDCFG_INPUT_PULSE
-        && !user_config_device_name_survives("pulse_source", cfg->pulse_input, sizeof cfg->pulse_input)) {
-        field = "pulse_source";
-    } else if (config_renders_if_endpoint(cfg)
-               && !user_config_device_name_survives("if_device", cfg->if_device, sizeof cfg->if_device)) {
-        field = "if_device";
-    } else if (cfg->has_output
-               && !user_config_device_name_survives("pulse_sink", cfg->pulse_output, sizeof cfg->pulse_output)) {
-        field = "pulse_sink";
+quoted_key_flag(const dsdneoUserConfig* cfg, size_t offset) {
+    int flag = 0;
+    DSD_MEMCPY(&flag, reinterpret_cast<const unsigned char*>(cfg) + offset, sizeof flag);
+    return flag;
+}
+
+/* Whether the writer writes @p k's line for @p cfg: its section and writer branch, and a value (or a key written even
+   empty, named so). */
+static bool
+quoted_key_rendered(const dsdneoUserConfig* cfg, const quoted_key* k) {
+    if (!quoted_key_flag(cfg, k->has_offset)) {
+        return false;
     }
-    if (!field) {
-        return 1;
+    if (k->sources != 0U
+        && ((unsigned)cfg->input_source >= 32U || (k->sources & (1U << (unsigned)cfg->input_source)) == 0U)) {
+        return false;
     }
-    LOG_WARN("WARNING: Config not saved to %s: its %s cannot be written so that it reads back unchanged (a line break, "
-             "or a quote and a comment character the loader would cut it at); the file is left as it was.\n",
-             path, field);
-    return 0;
+    if ((k->flags & QK_SERIAL_MARKED) != 0U && cfg->rtl_serial_invalid) {
+        return false;
+    }
+    if ((k->flags & QK_LIST) != 0U && (k->list >= cfg->trunk_scan_list_count || k->list >= DSD_TRUNK_SCAN_MAX_LISTS)) {
+        return false;
+    }
+    return quoted_key_field(cfg, k)[0] != '\0' || (k->named_offset != 0U && quoted_key_flag(cfg, k->named_offset));
+}
+
+/* Whether the loader reads @p k's line back as its value (user_config_quoted_value_survives()), a path key's expansion
+   included. A bounded field is judged on the bytes the writer writes; another with no end inside it fails. The
+   buffers that held the value are wiped: it may be a credential. */
+static bool
+quoted_key_survives(const dsdneoUserConfig* cfg, const quoted_key* k) {
+    const char* value = quoted_key_field(cfg, k);
+    char bounded[sizeof(dsdneoUserConfig::if_freq) + 1U];
+    if ((k->flags & QK_BOUNDED) != 0U && k->size < sizeof bounded) {
+        const size_t n = strnlen(value, k->size);
+        DSD_MEMCPY(bounded, value, n);
+        bounded[n] = '\0';
+        value = bounded;
+    }
+    const size_t size = value == bounded ? sizeof bounded : k->size;
+    bool survives = user_config_quoted_value_survives(k->key, value, size) != 0;
+    if (survives && (k->flags & QK_PATH) != 0U) {
+        char expanded[2048];
+        survives = dsd_config_expand_path(value, expanded, sizeof expanded) == 0 && strcmp(expanded, value) == 0;
+        DSD_SECURE_ZERO(expanded, sizeof expanded);
+    }
+    DSD_SECURE_ZERO(bounded, sizeof bounded);
+    return survives;
+}
+
+static void render_quoted_key(FILE* out, const dsdneoUserConfig* cfg, int id);
+
+/* Whether every quoted key @p cfg would save reads back unchanged: one that would not fails the save, the file at
+   @p path left as it was, the log naming the key (never the value), so a later load never opens another device, file
+   or account, or none, in place of the one the session ran. */
+static int
+config_quoted_values_survive(const char* path, const dsdneoUserConfig* cfg) {
+    for (const quoted_key& k : k_quoted_keys) {
+        if (!quoted_key_rendered(cfg, &k) || quoted_key_survives(cfg, &k)) {
+            continue;
+        }
+        LOG_WARN("WARNING: Config not saved to %s: its [%s] %s cannot be written so that it reads back unchanged (a "
+                 "line break, a quote and a comment character the loader would cut it at, or in a path a $ or ~ the "
+                 "loader would expand); the file is left as it was.\n",
+                 path, k.section, k.key);
+        return 0;
+    }
+    return 1;
 }
 
 int
@@ -1207,7 +1446,7 @@ dsd_user_config_save_atomic(const char* path, const dsdneoUserConfig* cfg) {
     if (!path || !*path || !cfg) {
         return -1;
     }
-    if (!config_device_names_survive(path, cfg) || !config_if_values_survive(path, cfg)
+    if (!config_quoted_values_survive(path, cfg) || !config_if_values_survive(path, cfg)
         || !config_digital_resample_survives(path, cfg)) {
         return -1;
     }
@@ -1375,9 +1614,7 @@ render_input_rtl_common(FILE* out, const dsdneoUserConfig* cfg, int include_auto
     if (!out || !cfg) {
         return;
     }
-    if (cfg->rtl_freq[0]) {
-        DSD_FPRINTF(out, "rtl_freq = \"%s\"\n", cfg->rtl_freq);
-    }
+    render_quoted_key(out, cfg, QK_RTL_FREQ);
     if (dsd_user_config_rtl_gain_is_set(cfg)) {
         DSD_FPRINTF(out, "rtl_gain = %d\n", cfg->rtl_gain);
     }
@@ -1396,26 +1633,29 @@ render_input_rtl_common(FILE* out, const dsdneoUserConfig* cfg, int include_auto
     }
 }
 
-/* pulse_source or pulse_sink (@p key): the name, literally, quoted. A save never gets here with a name the loader would
-   not read back unchanged (config_device_names_survive() refuses it first); --print-config leaves such a name out,
-   saying so, rather than print a line that reads as another name. */
+/* A quoted key's line (k_quoted_keys), the value literally, quoted, when the writer writes it. A save never gets here
+   with a value the loader would not read back unchanged (config_quoted_values_survive() refuses it first);
+   --print-config leaves such a key out, saying so (never the value), rather than print a line that reads as another
+   value. */
 static void
-render_device_name(FILE* out, const char* key, const char* name, size_t name_size) {
-    if (name[0] == '\0') {
+render_quoted_key(FILE* out, const dsdneoUserConfig* cfg, int id) {
+    const quoted_key* k = &k_quoted_keys[id];
+    if (!quoted_key_rendered(cfg, k)) {
         return;
     }
-    if (!user_config_device_name_survives(key, name, name_size)) {
-        LOG_WARN("WARNING: %s is left out: the config cannot hold its name as it is (a line break, or a quote and a "
-                 "comment character the loader would cut it at).\n",
-                 key);
+    if (!quoted_key_survives(cfg, k)) {
+        LOG_WARN("WARNING: %s is left out: the config cannot hold its value as it is (a line break, a quote and a "
+                 "comment character the loader would cut it at, or in a path a $ or ~ the loader would expand).\n",
+                 k->key);
         return;
     }
-    DSD_FPRINTF(out, "%s = \"%s\"\n", key, name);
+    const char* value = quoted_key_field(cfg, k);
+    DSD_FPRINTF(out, "%s = \"%.*s\"\n", k->key, (int)strnlen(value, k->size), value);
 }
 
 static void
 render_input_pulse(FILE* out, const dsdneoUserConfig* cfg) {
-    render_device_name(out, "pulse_source", cfg->pulse_input, sizeof cfg->pulse_input);
+    render_quoted_key(out, cfg, QK_PULSE_SOURCE);
 }
 
 /* An rtl_serial the loader refused, saved as a value it refuses again: the input it named stays refused on the next
@@ -1439,7 +1679,7 @@ render_input_rtl_selector(FILE* out, const dsdneoUserConfig* cfg) {
             kRtlSerialRefused);
         DSD_FPRINTF(out, "rtl_serial = \"%s\"\n", kRtlSerialRefused);
     } else if (cfg->rtl_serial[0]) {
-        DSD_FPRINTF(out, "rtl_serial = \"%s\"\n", cfg->rtl_serial);
+        render_quoted_key(out, cfg, QK_RTL_SERIAL);
     } else {
         DSD_FPRINTF(out, "rtl_device = %d\n", cfg->rtl_device);
     }
@@ -1453,9 +1693,7 @@ render_input_rtl(FILE* out, const dsdneoUserConfig* cfg) {
 
 static void
 render_input_rtltcp(FILE* out, const dsdneoUserConfig* cfg) {
-    if (cfg->rtltcp_host[0]) {
-        DSD_FPRINTF(out, "rtltcp_host = \"%s\"\n", cfg->rtltcp_host);
-    }
+    render_quoted_key(out, cfg, QK_RTLTCP_HOST);
     if (cfg->rtltcp_port) {
         DSD_FPRINTF(out, "rtltcp_port = %d\n", cfg->rtltcp_port);
     }
@@ -1464,27 +1702,13 @@ render_input_rtltcp(FILE* out, const dsdneoUserConfig* cfg) {
 
 static void
 render_input_soapy(FILE* out, const dsdneoUserConfig* cfg) {
-    if (cfg->soapy_args[0]) {
-        DSD_FPRINTF(out, "soapy_args = \"%s\"\n", cfg->soapy_args);
-    }
-    if (cfg->soapy_profile[0]) {
-        DSD_FPRINTF(out, "soapy_profile = \"%s\"\n", cfg->soapy_profile);
-    }
-    if (cfg->soapy_stream_format[0]) {
-        DSD_FPRINTF(out, "soapy_stream_format = \"%s\"\n", cfg->soapy_stream_format);
-    }
-    if (cfg->soapy_antenna[0]) {
-        DSD_FPRINTF(out, "soapy_antenna = \"%s\"\n", cfg->soapy_antenna);
-    }
-    if (cfg->soapy_clock[0]) {
-        DSD_FPRINTF(out, "soapy_clock = \"%s\"\n", cfg->soapy_clock);
-    }
-    if (cfg->soapy_settings[0]) {
-        DSD_FPRINTF(out, "soapy_settings = \"%s\"\n", cfg->soapy_settings);
-    }
-    if (cfg->soapy_gains[0]) {
-        DSD_FPRINTF(out, "soapy_gains = \"%s\"\n", cfg->soapy_gains);
-    }
+    render_quoted_key(out, cfg, QK_SOAPY_ARGS);
+    render_quoted_key(out, cfg, QK_SOAPY_PROFILE);
+    render_quoted_key(out, cfg, QK_SOAPY_STREAM_FORMAT);
+    render_quoted_key(out, cfg, QK_SOAPY_ANTENNA);
+    render_quoted_key(out, cfg, QK_SOAPY_CLOCK);
+    render_quoted_key(out, cfg, QK_SOAPY_SETTINGS);
+    render_quoted_key(out, cfg, QK_SOAPY_GAINS);
     if (cfg->soapy_bandwidth_hz_is_set) {
         DSD_FPRINTF(out, "soapy_bandwidth_hz = %d\n", cfg->soapy_bandwidth_hz);
     }
@@ -1493,9 +1717,7 @@ render_input_soapy(FILE* out, const dsdneoUserConfig* cfg) {
 
 static void
 render_input_file(FILE* out, const dsdneoUserConfig* cfg) {
-    if (cfg->file_path[0]) {
-        DSD_FPRINTF(out, "file_path = \"%s\"\n", cfg->file_path);
-    }
+    render_quoted_key(out, cfg, QK_FILE_PATH);
     if (cfg->file_sample_rate) {
         DSD_FPRINTF(out, "file_sample_rate = %d\n", cfg->file_sample_rate);
     }
@@ -1503,9 +1725,7 @@ render_input_file(FILE* out, const dsdneoUserConfig* cfg) {
 
 static void
 render_input_tcp(FILE* out, const dsdneoUserConfig* cfg) {
-    if (cfg->tcp_host[0]) {
-        DSD_FPRINTF(out, "tcp_host = \"%s\"\n", cfg->tcp_host);
-    }
+    render_quoted_key(out, cfg, QK_TCP_HOST);
     if (cfg->tcp_port) {
         DSD_FPRINTF(out, "tcp_port = %d\n", cfg->tcp_port);
     }
@@ -1513,9 +1733,7 @@ render_input_tcp(FILE* out, const dsdneoUserConfig* cfg) {
 
 static void
 render_input_udp(FILE* out, const dsdneoUserConfig* cfg) {
-    if (cfg->udp_addr[0]) {
-        DSD_FPRINTF(out, "udp_addr = \"%s\"\n", cfg->udp_addr);
-    }
+    render_quoted_key(out, cfg, QK_UDP_ADDR);
     if (cfg->udp_port) {
         DSD_FPRINTF(out, "udp_port = %d\n", cfg->udp_port);
     }
@@ -1525,21 +1743,13 @@ render_input_udp(FILE* out, const dsdneoUserConfig* cfg) {
    squelch, the monitor volume, the digital resample policy). No tuner key: the sending program tunes. */
 static void
 render_input_iq_stream(FILE* out, const dsdneoUserConfig* cfg) {
-    if (cfg->iq_host[0]) {
-        DSD_FPRINTF(out, "iq_host = \"%s\"\n", cfg->iq_host);
-    }
+    render_quoted_key(out, cfg, QK_IQ_HOST);
     if (cfg->iq_port) {
         DSD_FPRINTF(out, "iq_port = %d\n", cfg->iq_port);
     }
-    if (cfg->iq_rate[0]) {
-        DSD_FPRINTF(out, "iq_rate = \"%s\"\n", cfg->iq_rate);
-    }
-    if (cfg->iq_format[0]) {
-        DSD_FPRINTF(out, "iq_format = \"%s\"\n", cfg->iq_format);
-    }
-    if (cfg->iq_freq[0]) {
-        DSD_FPRINTF(out, "iq_freq = \"%s\"\n", cfg->iq_freq);
-    }
+    render_quoted_key(out, cfg, QK_IQ_RATE);
+    render_quoted_key(out, cfg, QK_IQ_FORMAT);
+    render_quoted_key(out, cfg, QK_IQ_FREQ);
     if (cfg->rtl_bw_khz) {
         DSD_FPRINTF(out, "rtl_bw_khz = %d\n", cfg->rtl_bw_khz);
     }
@@ -1568,15 +1778,9 @@ render_input_if_settings(FILE* out, const dsdneoUserConfig* cfg) {
    stream. No tuner key: the receiver tunes. */
 static void
 render_input_if_audio(FILE* out, const dsdneoUserConfig* cfg) {
-    if (cfg->if_device[0] == '\0' && cfg->if_device_is_set) {
-        DSD_FPRINTF(out, "if_device = \"\"\n");
-    } else {
-        render_device_name(out, "if_device", cfg->if_device, sizeof cfg->if_device);
-    }
-    if (cfg->if_freq[0] || cfg->if_freq_is_set) {
-        /* Read bounded: a C caller's field need not end inside it (a save refuses one, config_if_values_survive()). */
-        DSD_FPRINTF(out, "if_freq = \"%.*s\"\n", (int)strnlen(cfg->if_freq, sizeof cfg->if_freq), cfg->if_freq);
-    }
+    render_quoted_key(out, cfg, QK_IF_DEVICE);
+    /* Read bounded: a C caller's field need not end inside it (a save refuses one, config_if_values_survive()). */
+    render_quoted_key(out, cfg, QK_IF_FREQ);
     render_input_if_settings(out, cfg);
     if (cfg->rtl_bw_khz) {
         DSD_FPRINTF(out, "rtl_bw_khz = %d\n", cfg->rtl_bw_khz);
@@ -1636,7 +1840,7 @@ render_output_section(FILE* out, const dsdneoUserConfig* cfg) {
         case DSDCFG_OUTPUT_NULL: DSD_FPRINTF(out, "backend = \"null\"\n"); break;
         default: break;
     }
-    render_device_name(out, "pulse_sink", cfg->pulse_output, sizeof cfg->pulse_output);
+    render_quoted_key(out, cfg, QK_PULSE_SINK);
     if (cfg->frontend_kind_is_set) {
         DSD_FPRINTF(out, "frontend = \"%s\"\n", frontend_kind_to_ini_name(cfg->frontend_kind));
     }
@@ -1679,12 +1883,8 @@ render_mode_section(FILE* out, const dsdneoUserConfig* cfg) {
     if (cfg->has_dmr_mono) {
         DSD_FPRINTF(out, "dmr_mono = %s\n", ini_bool(cfg->dmr_mono));
     }
-    if (cfg->dmr_lrrp_ports[0]) {
-        DSD_FPRINTF(out, "dmr_lrrp_ports = \"%s\"\n", cfg->dmr_lrrp_ports);
-    }
-    if (cfg->dmr_udp_comp_ports[0]) {
-        DSD_FPRINTF(out, "dmr_udp_comp_ports = \"%s\"\n", cfg->dmr_udp_comp_ports);
-    }
+    render_quoted_key(out, cfg, QK_DMR_LRRP_PORTS);
+    render_quoted_key(out, cfg, QK_DMR_UDP_COMP_PORTS);
     /* Only the tri-state key is written, so a saved file holds one answer for the addressing mode; an edacs_ea read
        from an older file is written back as its edacs_addressing. */
     if (cfg->has_edacs_variant) {
@@ -1707,18 +1907,10 @@ static void
 render_trunking_section(FILE* out, const dsdneoUserConfig* cfg) {
     DSD_FPRINTF(out, "[trunking]\n");
     DSD_FPRINTF(out, "enabled = %s\n", ini_bool(cfg->trunk_enabled));
-    if (cfg->trunk_chan_csv[0]) {
-        DSD_FPRINTF(out, "chan_csv = \"%s\"\n", cfg->trunk_chan_csv);
-    }
-    if (cfg->trunk_group_csv[0]) {
-        DSD_FPRINTF(out, "group_csv = \"%s\"\n", cfg->trunk_group_csv);
-    }
-    if (cfg->trunk_p25_bandplan_csv[0]) {
-        DSD_FPRINTF(out, "p25_bandplan_csv = \"%s\"\n", cfg->trunk_p25_bandplan_csv);
-    }
-    if (cfg->trunk_src_csv[0]) {
-        DSD_FPRINTF(out, "src_csv = \"%s\"\n", cfg->trunk_src_csv);
-    }
+    render_quoted_key(out, cfg, QK_CHAN_CSV);
+    render_quoted_key(out, cfg, QK_GROUP_CSV);
+    render_quoted_key(out, cfg, QK_P25_BANDPLAN_CSV);
+    render_quoted_key(out, cfg, QK_SRC_CSV);
     DSD_FPRINTF(out, "allow_list = %s\n", ini_bool(cfg->trunk_use_allow_list));
     DSD_FPRINTF(out, "tune_group_calls = %s\n", ini_bool(cfg->trunk_tune_group_calls));
     DSD_FPRINTF(out, "tune_private_calls = %s\n", ini_bool(cfg->trunk_tune_private_calls));
@@ -1739,12 +1931,8 @@ render_trunking_section(FILE* out, const dsdneoUserConfig* cfg) {
 static void
 render_radioreference_section(FILE* out, const dsdneoUserConfig* cfg) {
     DSD_FPRINTF(out, "[radioreference]\n");
-    if (cfg->rr_username[0]) {
-        DSD_FPRINTF(out, "username = \"%s\"\n", cfg->rr_username);
-    }
-    if (cfg->rr_app_key[0]) {
-        DSD_FPRINTF(out, "app_key = \"%s\"\n", cfg->rr_app_key);
-    }
+    render_quoted_key(out, cfg, QK_RR_USERNAME);
+    render_quoted_key(out, cfg, QK_RR_APP_KEY);
     DSD_FPRINTF(out, "\n");
 }
 
@@ -1760,11 +1948,7 @@ render_trunk_scan_lists(FILE* out, const dsdneoUserConfig* cfg) {
         cfg->trunk_scan_list_count < DSD_TRUNK_SCAN_MAX_LISTS ? cfg->trunk_scan_list_count : DSD_TRUNK_SCAN_MAX_LISTS;
     for (int i = 0; i < count; i++) {
         const dsd_trunk_scan_list_spec* list = &cfg->trunk_scan_lists[i];
-        if (list->path[0] != '\0' && i == 0) {
-            DSD_FPRINTF(out, "targets_csv = \"%s\"\n", list->path);
-        } else if (list->path[0] != '\0') {
-            DSD_FPRINTF(out, "targets_csv_%d = \"%s\"\n", i + 1, list->path);
-        }
+        render_quoted_key(out, cfg, QK_TARGETS_CSV + i);
         if (list->start_off != 0U && used < sizeof off) {
             const int n = DSD_SNPRINTF(off + used, sizeof off - used, "%s%d", used ? ", " : "", i + 1);
             used += n > 0 ? (size_t)n : 0U;
@@ -1795,15 +1979,9 @@ render_trunk_scan_section(FILE* out, const dsdneoUserConfig* cfg) {
 static void
 render_logging_section(FILE* out, const dsdneoUserConfig* cfg) {
     DSD_FPRINTF(out, "[logging]\n");
-    if (cfg->event_log[0]) {
-        DSD_FPRINTF(out, "event_log = \"%s\"\n", cfg->event_log);
-    }
-    if (cfg->frame_log[0]) {
-        DSD_FPRINTF(out, "frame_log = \"%s\"\n", cfg->frame_log);
-    }
-    if (cfg->p25_sm_log[0]) {
-        DSD_FPRINTF(out, "p25_sm_log = \"%s\"\n", cfg->p25_sm_log);
-    }
+    render_quoted_key(out, cfg, QK_EVENT_LOG);
+    render_quoted_key(out, cfg, QK_FRAME_LOG);
+    render_quoted_key(out, cfg, QK_P25_SM_LOG);
     DSD_FPRINTF(out, "\n");
 }
 
@@ -1822,15 +2000,9 @@ static void
 render_recording_section(FILE* out, const dsdneoUserConfig* cfg) {
     DSD_FPRINTF(out, "[recording]\n");
     DSD_FPRINTF(out, "per_call_wav = %s\n", ini_bool(cfg->per_call_wav));
-    if (cfg->per_call_wav_dir[0]) {
-        DSD_FPRINTF(out, "per_call_wav_dir = \"%s\"\n", cfg->per_call_wav_dir);
-    }
-    if (cfg->static_wav_path[0]) {
-        DSD_FPRINTF(out, "static_wav = \"%s\"\n", cfg->static_wav_path);
-    }
-    if (cfg->raw_wav_path[0]) {
-        DSD_FPRINTF(out, "raw_wav = \"%s\"\n", cfg->raw_wav_path);
-    }
+    render_quoted_key(out, cfg, QK_PER_CALL_WAV_DIR);
+    render_quoted_key(out, cfg, QK_STATIC_WAV);
+    render_quoted_key(out, cfg, QK_RAW_WAV);
     DSD_FPRINTF(out, "unknown_talkgroups_only = %s\n", ini_bool(cfg->unknown_talkgroups_only));
     DSD_FPRINTF(out, "analog_max_gap_ms = %d\n", cfg->analog_max_gap_ms);
     DSD_FPRINTF(out, "analog_preroll_ms = %d\n", cfg->analog_preroll_ms);
@@ -1838,12 +2010,8 @@ render_recording_section(FILE* out, const dsdneoUserConfig* cfg) {
     if (cfg->rdio_system_id > 0) {
         DSD_FPRINTF(out, "rdio_system_id = %d\n", cfg->rdio_system_id);
     }
-    if (cfg->rdio_api_url[0]) {
-        DSD_FPRINTF(out, "rdio_api_url = \"%s\"\n", cfg->rdio_api_url);
-    }
-    if (cfg->rdio_api_key[0]) {
-        DSD_FPRINTF(out, "rdio_api_key = \"%s\"\n", cfg->rdio_api_key);
-    }
+    render_quoted_key(out, cfg, QK_RDIO_API_URL);
+    render_quoted_key(out, cfg, QK_RDIO_API_KEY);
     if (cfg->rdio_upload_timeout_ms > 0) {
         DSD_FPRINTF(out, "rdio_upload_timeout_ms = %d\n", cfg->rdio_upload_timeout_ms);
     }
