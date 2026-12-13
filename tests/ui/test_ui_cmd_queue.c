@@ -17062,7 +17062,7 @@ test_config_file_path_input_spec_refused(void) {
         cfg->decode_mode = DSDCFG_MODE_DMR;
         const int dmr_before = opts->frame_dmr;
         rc |= submit_config(opts, state, cfg, k_paths[i]);
-        rc |= expect_contains("file_path spec: refused", state->ui_msg, "file_path names an input, not a file");
+        rc |= expect_contains("file_path spec: refused", state->ui_msg, "file_path does not open as a file here");
         rc |= expect_int("file_path spec: failed", dsd_app_command_test_last_failed(), 1);
         rc |= expect_true("file_path spec: nothing staged",
                           strcmp(opts->audio_in_dev, "pulse") == 0 && opts->frame_dmr == dmr_before);
@@ -20758,7 +20758,7 @@ test_pcm_config_refused_over_a_radio_keeps_the_scan_row(void) {
     } k_refused[] = {
         {DSDCFG_INPUT_PULSE, "", "Refused: this config selects"},
         {DSDCFG_INPUT_IFAUDIO, "", "Config not applied: stop the scan first"},
-        {DSDCFG_INPUT_FILE, "IFAUDIO::Receiver", "file_path names an input, not a file"},
+        {DSDCFG_INPUT_FILE, "IFAUDIO::Receiver", "file_path does not open as a file here"},
     };
 
     int rc = 0;

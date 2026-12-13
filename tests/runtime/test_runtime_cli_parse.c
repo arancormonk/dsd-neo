@@ -16744,6 +16744,20 @@ test_refused_value_echo_is_printable_only(void) {
         {{"--rtl-udp-control-bind", "-HSENTINEL8", NULL}, "--rtl-udp-control-bind"},
         {{"--iq-capture-format", "-HSENTINEL9", NULL}, "Invalid --iq-capture-format value"},
         {{"--nfm-bandwidth-hz", "-HSENTINEL10", NULL}, "--nfm-bandwidth-hz requires a width in Hz"},
+        {{"--api-bind", "-HSENTINEL11", NULL}, "Invalid --api-bind value (expected numeric IPv4 address)"},
+        {{"--api-bind=-HSENTINEL12", NULL, NULL}, "Invalid --api-bind value (expected numeric IPv4 address)"},
+        {{"--rtl-udp-control", "-HSENTINEL13", NULL}, "Invalid --rtl-udp-control value (expected decimal port)"},
+        {{"--rtl-udp-control=-HSENTINEL14", NULL, NULL}, "Invalid --rtl-udp-control value (expected decimal port)"},
+        {{"--lrrp-extra-port", "-HSENTINEL15", NULL}, "Invalid --lrrp-extra-port value (expected decimal port)"},
+        {{"--lrrp-extra-port=-HSENTINEL16", NULL, NULL}, "Invalid --lrrp-extra-port value (expected decimal port)"},
+        {{"--iq-capture-max-mb", "-HSENTINEL17", NULL}, "Invalid --iq-capture-max-mb value (expected decimal MB)"},
+        {{"--iq-capture-max-mb=-HSENTINEL18", NULL, NULL}, "Invalid --iq-capture-max-mb value (expected decimal MB)"},
+        {{"--symbol-capture-format", "-HSENTINEL19", NULL},
+         "Invalid --symbol-capture-format value (expected soft or legacy)"},
+        {{"--symbol-capture-format=-HSENTINEL20", NULL, NULL},
+         "Invalid --symbol-capture-format value (expected soft or legacy)"},
+        {{"--iq-replay-rate", "-HSENTINEL21", NULL}, "Invalid --iq-replay-rate value (expected fast or realtime)"},
+        {{"--iq-replay-rate=-HSENTINEL22", NULL, NULL}, "Invalid --iq-replay-rate value (expected fast or realtime)"},
     };
 
     int rc = 0;

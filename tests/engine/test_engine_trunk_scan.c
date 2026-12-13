@@ -31252,31 +31252,56 @@ test_scan_quiet_trunk_native_airspy_users_case(void) {
 }
 
 /* Issue #1037: the silent channel skip's WARN line names an unlabeled target by its id only when that may be printed,
-   else by its row: an NFM target "-HSENTINEL" with no width logs its no-width line as "row 3". Before, it printed the
-   raw id. */
+   else by its list and row: NFM targets with no width, ids "-HSENTINELA" in list 1 and "-HSENTINELB" in list 2, both
+   on row 3, log their no-width lines as "list 1 row 3" and "list 2 row 3", two names; a printable id keeps its own.
+   Before, the line printed the raw id. */
 static int
 test_scan_quiet_trunk_warn_names_a_dash_id_by_its_row(void) {
     char dir[DSD_TEST_PATH_MAX];
     char path[DSD_TEST_PATH_MAX];
+    char second[DSD_TEST_PATH_MAX];
     dsd_opts* opts = g_case_opts;
     dsd_state* const state_p = qt_shared_state();
     static const char k_targets[] = "n15,nfm-conventional,452000000,,2000,1000,,--nfm-bandwidth-hz 15000\n"
-                                    "-HSENTINEL,nfm-conventional,453000000,,2000,1000,,\n";
-    if (qt_warn_rig_start(opts, state_p, dir, sizeof dir, path, sizeof path, k_targets) != 0) {
+                                    "-HSENTINELA,nfm-conventional,453000000,,2000,1000,,\n";
+    if (make_temp_dir(dir, sizeof dir) != 0
+        || write_targets_file_with_header(dir, k_squelch_targets_header, k_targets, path, sizeof path) != 0
+        || dsd_test_path_join(second, sizeof second, dir, "second.csv") != 0
+        || write_text_file(second, "id,type,frequency_hz,chan_csv,dwell_ms,activity_hold_ms,notes,options\n"
+                                   "plain2,nfm-conventional,454000000,,2000,1000,,\n"
+                                   "-HSENTINELB,nfm-conventional,455000000,,2000,1000,,\n")
+               != 0) {
+        return 1;
+    }
+    DSD_SNPRINTF(g_qt_second_list, sizeof g_qt_second_list, "%s", second);
+    const int failed = quiet_rig_init(opts, state_p, path);
+    g_qt_second_list[0] = '\0';
+    if (failed != 0) {
+        (void)remove(second);
         return 1;
     }
     qt_warns_watch();
-    qt_next_target(opts, state_p, k_qt_hz_b, 384000);
-    for (int pass = 0; pass < 3; pass++) {
-        qt_decode_at(20U + 10U * (uint64_t)pass);
-        qt_pass(opts, state_p);
-        dsd_engine_trunk_scan_tick(opts, state_p);
+
+    static const struct {
+        uint32_t hz;
+        const char* name;
+    } k_visits[] = {{453000000U, "list 1 row 3"}, {454000000U, "plain2"}, {455000000U, "list 2 row 3"}};
+
+    int rc = 0;
+    for (size_t v = 0; v < sizeof k_visits / sizeof k_visits[0]; v++) {
+        qt_next_target(opts, state_p, k_visits[v].hz, 384000);
+        for (int pass = 0; pass < 3; pass++) {
+            qt_decode_at(20U + 40U * (uint64_t)v + 10U * (uint64_t)pass);
+            qt_pass(opts, state_p);
+            dsd_engine_trunk_scan_tick(opts, state_p);
+        }
+        rc |=
+            qt_expect_quiet(state_p, k_visits[v].name, DSD_SCAN_QUIET_STATUS_NO_CHECK, DSD_SCAN_QUIET_REASON_NO_WIDTH);
+        rc |= qt_expect_warn(k_visits[v].name, (int)v + 1, DSD_SCAN_QUIET_REASON_NO_WIDTH, 0, 0U, k_visits[v].name,
+                             k_visits[v].hz, DSD_ANALOG_DEMOD_FM, 0U);
+        rc |= qt_expect("no id printed", strstr(g_qt_warn, "SENTINEL") == NULL);
     }
-    int rc = qt_expect_quiet(state_p, "dash id, no NFM width", DSD_SCAN_QUIET_STATUS_NO_CHECK,
-                             DSD_SCAN_QUIET_REASON_NO_WIDTH);
-    rc |= qt_expect_warn("dash id, no NFM width: named by its row", 1, DSD_SCAN_QUIET_REASON_NO_WIDTH, 0, 0U, "row 3",
-                         k_qt_hz_b, DSD_ANALOG_DEMOD_FM, 0U);
-    rc |= qt_expect("dash id, no NFM width: no id printed", strstr(g_qt_warn, "SENTINEL") == NULL);
+    (void)remove(second);
     quiet_rig_finish(opts, state_p, dir, path);
     return rc;
 }

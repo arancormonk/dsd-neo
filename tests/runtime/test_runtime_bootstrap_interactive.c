@@ -268,6 +268,41 @@ with_stdin_text(const char* text, bootstrap_interactive_fn fn, dsd_opts* opts, d
     return rc;
 }
 
+/* with_stdin_text(), with what the wizard wrote on stderr in @p err (empty when it could not be captured). */
+static int
+with_stdin_text_capturing_stderr(const char* text, bootstrap_interactive_fn fn, dsd_opts* opts, dsd_state* state,
+                                 char* err, size_t err_size) {
+    err[0] = '\0';
+    char path[] = "dsd_neo_bootstrap_stderr_XXXXXX";
+    const int fd = mkstemp(path);
+    if (fd < 0) {
+        return 1;
+    }
+    (void)fflush(stderr);
+    const int saved = dup(STDERR_FILENO);
+    if (saved < 0 || dup2(fd, STDERR_FILENO) < 0) {
+        close(fd);
+        if (saved >= 0) {
+            close(saved);
+        }
+        unlink(path);
+        return 1;
+    }
+    close(fd);
+    const int rc = with_stdin_text(text, fn, opts, state);
+    (void)fflush(stderr);
+    (void)dup2(saved, STDERR_FILENO);
+    close(saved);
+    FILE* f = fopen(path, "rb");
+    if (f != NULL) {
+        const size_t n = fread(err, 1U, err_size - 1U, f);
+        err[n] = '\0';
+        (void)fclose(f);
+    }
+    unlink(path);
+    return rc;
+}
+
 static int
 test_pulse_defaults_apply_decode_and_ncurses(void) {
     int rc = 0;
@@ -687,8 +722,14 @@ test_file_input_refuses_a_dash_name(void) {
         DSD_MEMSET(opts, 0, sizeof *opts);
         DSD_MEMSET(state, 0, sizeof *state);
         reset_harness();
-        rc |= with_stdin_text(cases[i].script, dsd_bootstrap_interactive, opts, state);
+        static char err[8192];
+        rc |=
+            with_stdin_text_capturing_stderr(cases[i].script, dsd_bootstrap_interactive, opts, state, err, sizeof err);
         rc |= expect_str("file-input-dash-name-asked-again", opts->audio_in_dev, cases[i].want);
+        if (strstr(err, "\"-P\" does not open as a file here; for a file of that name, enter ./-P") == NULL) {
+            DSD_FPRINTF(stderr, "file-input-dash-name: the reprompt says:\n%s\n", err);
+            rc |= 1;
+        }
     }
     free(opts);
     free(state);

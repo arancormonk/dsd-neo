@@ -9575,6 +9575,8 @@ test_snapshot_reads_output_spec(void) {
         {"NULL", DSDCFG_OUTPUT_NULL, ""},
         {"null", DSDCFG_OUTPUT_NULL, ""},
         {"pulsefoo", DSDCFG_OUTPUT_UNSET, ""},
+        /* a host's own sink name is taken as it is, a tab included (only a command-line -o refuses one) */
+        {"pulse:name\tb", DSDCFG_OUTPUT_PULSE, "name\tb"},
         {"udp:127.0.0.1:1", DSDCFG_OUTPUT_UNSET, ""},
     };
 

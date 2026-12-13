@@ -307,6 +307,8 @@ test_value_verdicts(void) {
         {{"--validate-config", "", NULL}, DSD_CLI_ARGV_EMPTY_VALUE, 1, "--validate-config"},
         /* a control character, and a value too long to keep: an earlier bad one is not hidden by a later good one */
         {{"-J", "log\nSENTINEL", NULL}, DSD_CLI_ARGV_CONTROL_BYTE, 1, "-J"},
+        /* a command-line -o is refused for a control character, though a host's or config's own name keeps one */
+        {{"-o", "pulse:name\tb", NULL}, DSD_CLI_ARGV_CONTROL_BYTE, 1, "-o"},
         {{"--frame-log", long_path, "--frame-log", "ok.log", NULL}, DSD_CLI_ARGV_TOO_LONG, 1, "--frame-log"},
         {{"-h", "-o", "bogus", NULL}, DSD_CLI_ARGV_BAD_OUTPUT, 2, "-o"},
         /* the first refusal in argument order */
@@ -932,6 +934,7 @@ test_refusal_comes_before_any_side_effect(void) {
          "-o: the value holds a control character",
          0},
         {{"--config", "{ini}", "-o", "bogus", "-o", "null", "--print-config", NULL}, "-o: no such output", 0},
+        {{"--config", "{ini}", "-i", "pulse:src\nSENTINEL", NULL}, "-i: the value holds a control character", 0},
         /* values the parser sizes itself, refused before -h prints its help (issue #1037) */
         {{"--config", "{ini}", "-h", "-M", "{m17long}", NULL}, "-M value is longer than 49 bytes", 0},
         {{"--config", "{ini}", "-M", "M17:7:A\nFORGED:B", "-h", NULL}, "-M: the value holds a control character", 0},
@@ -950,6 +953,7 @@ test_refusal_comes_before_any_side_effect(void) {
         if (!ok || run->boot != DSD_BOOTSTRAP_ERROR || run->exit_rc != 1 || system_id != 0
             || strstr(run->err, "Loaded user config") != NULL || strstr(run->err, "--no-config has no effect") != NULL
             || strstr(run->err, refused[i].says) == NULL || usage_shown != refused[i].usage
+            || strstr(run->err, "SENTINEL") != NULL || strstr(run->out, "SENTINEL") != NULL
             || strstr(run->out, "rdio_system_id") != NULL || dsd_stat_path(made, &st) == 0) {
             DSD_FPRINTF(stderr, "refused case %zu: boot %d exit %d system %d usage %d\n%s\n", i, run->boot,
                         run->exit_rc, system_id, usage_shown, run->err);

@@ -3464,6 +3464,7 @@ test_profile_paths_and_empty_file_input() {
     sys["keysHexCsvPath"] = "-keys.csv";
     sys["keysDecCsvPath"] = "-dec.csv";
     sys["dmrTgKeyCsvPath"] = "/data/-tg.csv";
+    sys["dmrChanOverridesPath"] = "-channels.csv";
     sys["decryptionVendorArgs"] = QStringList{QStringLiteral("--dmr-vertex-ks-csv"), QStringLiteral("-v.csv"),
                                               QStringLiteral("--dmr-vertex-ks-csv"), QStringLiteral("v2.csv")};
     SessionArgsError error = SessionArgsError::None;
@@ -3481,6 +3482,9 @@ test_profile_paths_and_empty_file_input() {
            vertex >= 0 && value_of(QStringLiteral("--dmr-vertex-ks-csv"), 0) == QStringLiteral("./-v.csv")
                && value_of(QStringLiteral("--dmr-vertex-ks-csv"), vertex + 1) == QStringLiteral("v2.csv")
                && !args.contains(QStringLiteral("-v.csv")));
+    expect("the saved DMR channels file is written ./-name",
+           value_of(QStringLiteral("--dmr-chan-overrides"), 0) == QStringLiteral("./-channels.csv")
+               && !args.contains(QStringLiteral("-channels.csv")));
 
     QVariantMap extra;
     extra["sourceType"] = "file";

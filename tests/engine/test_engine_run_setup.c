@@ -2529,6 +2529,67 @@ test_host_set_output_classified_before_input(void) {
     return rc;
 }
 
+/* Issue #1037: a control character in a host's own output name is the host's to give: engine setup takes it and
+   classifies the output by its scheme, never refusing it as no output (only a command-line -o is refused for one).
+   Opening that Pulse sink may then fail where no sound server runs; it is never the -o refusal. */
+static int
+test_host_set_output_name_keeps_its_control_byte(void) {
+    dsd_opts* opts = NULL;
+    dsd_state* state = NULL;
+    static char banner[8192];
+    int run_rc = 0;
+    if (run_specs_capturing_banner(NULL, "pulse:name\tb", &opts, &state, banner, sizeof banner, &run_rc) != 0) {
+        free_test_runtime(opts, state);
+        return 1;
+    }
+    int rc = expect_true("host output name with a tab: not refused as no output",
+                         strstr(banner, "Invalid audio output (-o)") == NULL);
+    rc |= expect_true("host output name with a tab: a Pulse output", opts->audio_out_type == 0);
+    if (rc != 0) {
+        DSD_FPRINTF(stderr, "run rc %d\n%s\n", run_rc, banner);
+    }
+    free_test_runtime(opts, state);
+    dsd_exitflag_store(0);
+    return rc;
+}
+
+/* Issue #1037: an output that is none refuses a requested I/Q replay's run before the replay is read: the -o refusal,
+   and nothing about the capture (here a sidecar that does not exist). Before, the replay's sidecar was read first and
+   its failure ended the run, the output never judged. */
+static int
+test_output_refused_before_iq_replay(void) {
+    dsd_opts* opts = NULL;
+    dsd_state* state = NULL;
+    if (init_test_runtime(&opts, &state) != 0) {
+        return 1;
+    }
+    char dir[DSD_TEST_PATH_MAX];
+    char missing[DSD_TEST_PATH_MAX];
+    if (!dsd_test_mkdtemp(dir, sizeof dir, "dsdneo_run_setup_out_replay")
+        || dsd_test_path_join(missing, sizeof missing, dir, "nocapture.iq.json") != 0) {
+        free_test_runtime(opts, state);
+        return 1;
+    }
+    DSD_SNPRINTF(opts->audio_in_dev, sizeof opts->audio_in_dev, "iqreplay:%s", missing);
+    opts->iq_replay_requested = 1;
+    DSD_SNPRINTF(opts->audio_out_dev, sizeof opts->audio_out_dev, "%s", "pulsefoo");
+    static char banner[8192];
+    int run_rc = 0;
+    int rc = run_lifecycle_capturing_banner(opts, state, banner, sizeof banner, &run_rc);
+    rc |= expect_true("-o pulsefoo before a replay: refused", run_rc != 0);
+    rc |= expect_contains("-o pulsefoo before a replay: refused", banner, "Invalid audio output (-o): no such output");
+    rc |= expect_true("-o pulsefoo before a replay: the capture is not read",
+                      strstr(banner, "nocapture") == NULL && opts->iq_replay_active == 0);
+    if (rc != 0) {
+        DSD_FPRINTF(stderr, "run rc %d\n%s\n", run_rc, banner);
+    }
+    free_test_runtime(opts, state);
+    dsd_exitflag_store(0);
+    rc |= expect_true("replay temp dir removed", dsd_test_rmdir(dir) == 0);
+    return rc;
+}
+
+/* The lifecycle start of a named-input run: the input it opened, and the run stops at once. */
 static int
 note_named_input_at_start(dsd_opts* opts, dsd_state* state, void* context) {
     (void)state;
@@ -2625,6 +2686,8 @@ main(void) {
     rc |= test_network_spec_ports_refused();
     rc |= test_network_spec_empty_fields();
     rc |= test_host_set_output_classified_before_input();
+    rc |= test_host_set_output_name_keeps_its_control_byte();
+    rc |= test_output_refused_before_iq_replay();
     rc |= test_host_set_dash_input_is_no_input();
 #ifndef USE_RADIO
     rc |= test_unavailable_radio_inputs_are_rejected();
