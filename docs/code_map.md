@@ -9531,8 +9531,8 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
   or P25 Phase 1, from `lastsynctype` at the arm): once `lastsynctype` names any other (the hunt accepted another
   protocol's sync, or noCarrier forgot the last), it ends for the rest of the recording, so no other protocol's frame
   is read on a held grid. The first frame after acquisition, and
-  any grid no word placed, stay the crossing loop's: held at the acquisition's phase, a YSF frame sync read inner
-  symbols at the wrong sign and was missed. The decoder names the word the hunt accepted at its frame's entry: NXDN
+  any grid no word placed, are not held: held at the acquisition's phase, a YSF frame sync read inner symbols at the
+  wrong sign and was missed (P25's and YSF's acquiring words are measured on the seam's raw history instead, below). The decoder names the word the hunt accepted at its frame's entry: NXDN
   the FSW from its second symbol and YSF the frame sync from its second (the recording starts on the word's first
   sample, and the measurement needs a sample of margin before the first centre), DMR MS the 24 dibits below
   `dmr_payload_p`. An M17 preamble's `dsd_symbol_hold_sync_anchor()` lets the crossing loop back on. `processYSF()`
@@ -9540,7 +9540,7 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
   frame, and a grid held over the new carrier's hunt would keep the crossing loop off it. Tests:
   `DSP_SYMBOL_ANCHOR` (the hold rules, words with inner symbols, YSF's two readings), `SYMBOL_MATCHED_FILTER_SEAM`
   (hunt-hold), `NXDN_FRAME_ROUTING`, `DMR_MS_DATA`, `DMR_SYNTH_MS_CLEAR_VOICE`, `YSF_DCH_DECODE` (a cut frame arms
-  nothing), `DECODE_IQ_YSF_SYNTH`, `DECODE_IQ_YSF_ACQUIRE`, `DECODE_IQ_YSF_ACQUIRE_SYMBOLS`,
+  nothing), `DECODE_IQ_YSF_SYNTH`, `DECODE_IQ_YSF_ACQUIRE`, `DECODE_IQ_YSF_ACQUIRE_SYMBOLS`, `DECODE_IQ_YSF_REACQUIRE_SYMBOLS`,
   `DECODE_IQ_NXDN96_SYNTH_SYMBOLS`, `DECODE_IQ_NXDN48_SYNTH_SYMBOLS`.
   P25 Phase 1 on C4FM (`rf_mod` 0) is the fourth hunt-read caller. The P25 word ends in alternating outer symbols whose
   crossings, acted on a symbol late, left every frame the hunt read about a sample past its symbols (a whole sample on
@@ -9568,7 +9568,44 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
   way, none when they disagree or either declines. Its recorded centres asked a clean word for two samples where one
   was due, and the next word, held on that grid, lost an inner symbol and its frame; the walk-free reading alone moved
   too far after a re-acquisition in noise (11 and 9 dB: 0.7 and 1.4 % of exact AMBE blocks lost against main). A word
-  read on a held grid has no slips inside it and the two readings are one. YSF has no unarmed raw-history fallback.
+  read on a held grid has no slips inside it and the two readings are one.
+  YSF's word read with no recording armed (issue #1034: the first after an acquisition, a lapse, a reset, a cut frame
+  or one whose FICH named no payload) is measured on the seam's raw history as P25's acquiring word is (below; the
+  same locator, boxcar, dead zone and `slip_from_raw`), so the frame behind it is read on a measured grid, not where
+  the crossing loop left it, about two samples early on YSF's word (first frames read with tens of symbol errors on
+  clean signals). The locator leaves the named word's last symbol out, so 18 of its 19 named symbols are measured
+  (P25's last holds no crossing; YSF's, a +3 after a -3, does, but the smoothing past it is not in the history yet).
+  Only at 10 samples a symbol (`ANCHOR_YSF_RAW_SPS`) and on C4FM (`rf_mod` 0, as P25's): the measurement puts the
+  grid's centre sample on the symbols, while YSF's C4FM symbol is the mean of samples centre - 1 to centre + 2, half a
+  sample later; at 10 that reads clean, at 5 (24 kHz) a frame the hunt's grid read clean lost its FICH, and AUTO's GFSK
+  slicing reads other samples and crossings. Other spans and GFSK keep the hunt's grid, as before.
+  Unlike P25's, the measurement marks the anchor (`raw_mark`, stamped with `carrier_seq`, `symbol_clock_epoch` and the
+  span), moved or inside the dead zone. The YSF hunt arm at that frame's end binds the mark to its recording
+  (`unwalk_bound`) when the stamp holds, the family is YSF and no move is queued; the recording then sums the shifts it
+  takes until the word is named (`sync_walk`), the crossing loop's walk away from the measured grid. Only the word that
+  follows the frame with no gap (ending one symbol past its named count since the arm) is measured against it
+  (`ANCHOR_MEASURE_UNWALKED`): the grid moves as far as the walk-free reading, but no further than the larger of the two
+  corroborating readings, the recorded centres and the walk undone, that point the same way, and not at all when
+  neither does. The loop walks a measured grid about two samples back inside the next YSF word, and the recorded
+  reading then rounded to 0 against the walk-free 1: the plain agreed rule moved nothing, the word after was held a
+  sample off and lost (32 of 240 generated cases, off-air `ysf` 45 -> 42 frames). Holding that word instead lost more
+  in noise; the walk-free reading alone overshot near half a sample; the walk undone alone missed the clock drift over
+  the frame and vetoed real moves. It misses that drift when it corroborates too: with the transmitter's clock 75 ppm
+  fast or more it lets moves a sample too far through, and generated signals lose more frames than on main there
+  (572 and 677 against 499 and 616 at +75 and +100 ppm, 360 transmissions each), while from -100 to +50 ppm they lose
+  fewer in total; a single transmission can lose a frame to it at lower drift. Following the drift is issue #1035. Every other path drops the mark: any arm but that one (a frame's own, an
+  M17 hold, another family's hunt arm), any named word, P25's marked word, a lapse, every reset, the hunt accepting
+  another protocol's sync during the recording (held or not), a stamp or steady-clock change at the word. The matched
+  filter's switch-on behind the word resets the anchor but keeps `raw_mark` when the seam covered every sample it owed
+  (`dsd_symbol_anchor_filter_switched()`); a truncated hand-back drops it, and so does any span change, a fractional
+  rate's under one filter included (`dsd_symbol_anchor_span_changed()`, which keeps the recording). A PCM input
+  change seen inside a symbol (a TCP or UDP reconnect, an input switch: `dsd_opts::pcm_input_generation`) resets the
+  anchor, its mark and walk included, and gives back a move the symbol took (`symbol_pcm_input_changed()` in
+  `dsd_symbol.c`), so a move measured on the old input, P25's raw one included, does not land on the new one; the
+  span, the seam and the filters read the samples as before. A hunt read cut by a queued command (`input_interrupted`,
+  then `input_interrupt_seq`) is in the stamp too. Tests:
+  `DSP_SYMBOL_ANCHOR_YSF_HUNT`, `SYMBOL_MATCHED_FILTER_SEAM` (raw-mark), `DECODE_IQ_YSF_ACQUIRE_SYMBOLS`,
+  `DECODE_IQ_YSF_REACQUIRE_SYMBOLS`.
   NXDN's, DMR's and M17's words (`dsd_symbol_note_sync_anchor()`) keep their recorded centres, whatever
   `lastsynctype` a P25 frame left: their words and timing differ (NXDN48's 2400 grid and nine-symbol suffix, a DMR BS
   word read inside its burst, DMR MS armed a dibit early, M17's preamble hold and filter switch), and no frame of
@@ -9603,8 +9640,8 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
   symbol since and a filter's delay would not fit in the ring's 2048 samples (behind the 33-symbol NID they fit at
   96 kHz with room to spare), when the count held did not grow with the write index (a seam forgotten at a stream
   flush), at another span, or with a recording armed. A dropped frame never measures it, so the rollback leaves the
-  grid and the anchor as the hunt left them. Only the P25 note reads the seam; the other callers' words named with no
-  recording armed still measure nothing. The first unit of a transmission is then read within half a sample of its
+  grid and the anchor as the hunt left them. Only the P25 and YSF notes read the seam (YSF's with the same locator,
+  above); NXDN's, DMR's and M17's words named with no recording armed still measure nothing. The first unit of a transmission is then read within half a sample of its
   symbols at 24, 48, 72 and 96 kHz when the acquiring word sat three quarters of a sample off or more, and on the
   hunt's grid otherwise and at a fractional rate; from the second
   unit the grid sits within half a sample at 24, 48, 50, 72 and 96 kHz. Tests: `DSP_SYMBOL_ANCHOR` (P25's own hold, the measurement at
