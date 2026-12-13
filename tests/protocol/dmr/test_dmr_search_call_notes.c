@@ -564,6 +564,8 @@ test_replacing_call_shows_the_decoders_choice(dsd_opts* opts) {
         dsd_app_slot_call view;
         dsd_app_slot_call_view(state, 0U, dsd_decode_now_mono_s(), &view);
         assert(view.enc != 0U && view.algid == want && view.kid == 0xFFU);
+        // The raw placeholder stays for the API; no display takes it as the call's key ID (issue #995).
+        assert(view.alg_known == 1U && view.kid_known == 0U);
         // Decryption keeps the same live values, as it always has.
         assert(state->payload_algid == (int)want && state->payload_keyid == 0xFF);
         state->M = 0;
