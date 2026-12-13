@@ -511,6 +511,33 @@ expect_step_event(const char* tag, const superframe_step* step, uint64_t transmi
     return 0;
 }
 
+/* Issue #995: an encrypted call whose superframe's signalling parsed names its key ID (unchecked: the sync fields carry
+   no check of their own), 0 included; one whose fields did not parse names none. */
+static int g_key_ids_named;
+
+static int
+expect_key_id(const char* tag, int slot) {
+    dsd_call_snapshot call;
+    if (dsd_call_state_get(g_rig.state, (uint8_t)slot, &call) <= 0) {
+        return 0;
+    }
+    uint16_t kid = 0xBEEFU;
+    const int named = dsd_call_snapshot_key_id(&call, &kid);
+    int ok = 1;
+    if (call.crypto == DSD_CALL_CRYPTO_ENCRYPTED) {
+        ok = named && kid == call.kid && call.kid_evidence == DSD_CALL_KID_EVIDENCE_UNCHECKED;
+        g_key_ids_named += ok;
+    } else if (call.crypto == DSD_CALL_CRYPTO_ENCRYPTED_PENDING) {
+        ok = !named;
+    }
+    if (!ok) {
+        DSD_FPRINTF(stderr, "%s: key ID named %d (%u), crypto %d, live kid %u\n", tag, named, (unsigned)kid,
+                    (int)call.crypto, (unsigned)call.kid);
+        return 1;
+    }
+    return 0;
+}
+
 static int
 run_superframe(const char* tag, const rig_config* cfg, const superframe_step* step, opening_verdict opening,
                const user_options* user) {
@@ -554,6 +581,7 @@ run_superframe(const char* tag, const rig_config* cfg, const superframe_step* st
         }
         rc |= expect_frame(tag, cfg, step->slot, f, f - read_past, audible, decodable);
     }
+    rc |= expect_key_id(tag, step->slot);
     return rc;
 }
 
@@ -621,8 +649,13 @@ test_encrypted_call_from_the_start(void) {
             {slot, SF_EEEI, STEP_CONTINUE},
             {slot, SF_AIEI, STEP_CONTINUE},
         };
+        g_key_ids_named = 0;
         rc |= run_sequence(slot ? "slot 2 encrypted call" : "slot 1 encrypted call", steps,
                            (int)(sizeof(steps) / sizeof(steps[0])), k_default_user);
+        if (g_key_ids_named == 0) {
+            DSD_FPRINTF(stderr, "encrypted call: no superframe named its key ID\n");
+            rc |= 1;
+        }
     }
     return rc;
 }

@@ -3314,9 +3314,12 @@ nxdn_live_call_key_id(const dsd_state* state) {
 // on, only such a publication reports a key selection, the loader's own choice and whether it loaded, never one rerun
 // against the call's snapshot; one that loaded none (an INFO1, a VCALL held back) reports no key selection, and the
 // call keeps the one its loading message reported.
+//
+// @p evidence: the dsd_call_kid_evidence the message names for the call's key ID (issue #995,
+// nxdn_named_key_evidence()), with the published cipher and key ID; NONE keeps the call's.
 static void
 nxdn_vcall_publish_crypto(dsd_opts* opts, dsd_state* state, int names_key, uint8_t received, uint8_t contradicted,
-                          uint8_t enc_observed, const nxdn_key_choice* loaded) {
+                          uint8_t enc_observed, const nxdn_key_choice* loaded, uint8_t evidence) {
     if (!nxdn_live_call_is_nxdn(state) || nxdn_live_call_is_dcr(state)) {
         return; // another protocol's call on slot 0 takes no NXDN cipher, nor a DCR call a numbered call's message
     }
@@ -3334,6 +3337,9 @@ nxdn_vcall_publish_crypto(dsd_opts* opts, dsd_state* state, int names_key, uint8
         .received = received,
         .contradicted = contradicted,
         .enc_observed = enc_observed,
+        .kid_evidence = evidence,
+        .evidence_alg = cipher_type,
+        .evidence_kid = key_id,
     };
     if (dsd_call_state_update_crypto(state, 0U, DSD_SYNC_NXDN_POS, &update) > 0) {
         dsd_call_snapshot call;
@@ -3349,6 +3355,24 @@ nxdn_vcall_publish_crypto(dsd_opts* opts, dsd_state* state, int names_key, uint8
         }
         dsd_event_sync_slot(opts, state, 0U);
     }
+}
+
+/* The key ID evidence (issue #995) a VCALL or INFO1 naming @p cipher and @p key_id gives the call, once the
+   classification hysteresis has applied its pair (the applied cipher is @p cipher; a held-back contradiction, which
+   may be another call's, or a forced scrambler the message did not name, gives none). With @p received (the corroborated
+   VCALL's RX bits) it is RECEIVED through them; otherwise UNCHECKED. A pair naming no key withdraws the call's: a clear
+   cipher, and a Type-D (@p type_d, NXDN TS 1-E §6.6.37 Table 6.6-32) key ID 0, "Non-Ciphered Mode Default or
+   Unspecified Key ID". A Type-C (TS 1-A) key ID 0 is user definable and names a key. */
+static uint8_t
+nxdn_named_key_evidence(const dsd_state* state, uint8_t cipher, uint8_t key_id, int type_d, uint8_t received) {
+    if (state->nxdn_cipher_type != (uint32_t)cipher) {
+        return (uint8_t)DSD_CALL_KID_EVIDENCE_NONE;
+    }
+    if (cipher == 0U || (type_d && key_id == 0U)) {
+        return (uint8_t)DSD_CALL_KID_EVIDENCE_WITHDRAWN;
+    }
+    return (received & DSD_CALL_CRYPTO_RX_KID) != 0U ? (uint8_t)DSD_CALL_KID_EVIDENCE_NONE
+                                                     : (uint8_t)DSD_CALL_KID_EVIDENCE_UNCHECKED;
 }
 
 /* The source a VCALL names: its source unit, unless its Voice Call Option says the field carries none (0). */
@@ -3542,9 +3566,10 @@ nxdn_vcall_publish(dsd_opts* opts, dsd_state* state, const struct nxdn_vcall_inf
     }
     // This checked VCALL's own cipher says whether the call is encrypted, whatever the applied (possibly forced or
     // held back) cipher is.
-    nxdn_vcall_publish_crypto(opts, state, 1, received, contradicted,
-                              info->cipher_type != 0U ? DSD_CALL_ENC_OBSERVED_ENCRYPTED : DSD_CALL_ENC_OBSERVED_CLEAR,
-                              loaded);
+    nxdn_vcall_publish_crypto(
+        opts, state, 1, received, contradicted,
+        info->cipher_type != 0U ? DSD_CALL_ENC_OBSERVED_ENCRYPTED : DSD_CALL_ENC_OBSERVED_CLEAR, loaded,
+        nxdn_named_key_evidence(state, info->cipher_type, info->key_id, info->idas != 0U, received));
     dsd_event_sync_slot(opts, state, 0U);
 }
 
@@ -3782,11 +3807,13 @@ NXDN_decode_VCALL_IV(dsd_opts* opts, dsd_state* state, const uint8_t* Message) {
     state->nxdn_payload_mi = iv;
     state->nxdn_iv_on_air = 1U;
     if (state->nxdn_cipher_type != 0x02 && state->nxdn_cipher_type != 0x03) {
-        nxdn_vcall_publish_crypto(opts, state, 0, 0U, 0U, DSD_CALL_ENC_OBSERVED_NONE, NULL);
+        nxdn_vcall_publish_crypto(opts, state, 0, 0U, 0U, DSD_CALL_ENC_OBSERVED_NONE, NULL,
+                                  (uint8_t)DSD_CALL_KID_EVIDENCE_NONE);
         return;
     }
     const nxdn_key_choice loaded = nxdn_vcall_iv_prepare_cipher(state);
-    nxdn_vcall_publish_crypto(opts, state, 0, 0U, 0U, DSD_CALL_ENC_OBSERVED_NONE, &loaded);
+    nxdn_vcall_publish_crypto(opts, state, 0, 0U, 0U, DSD_CALL_ENC_OBSERVED_NONE, &loaded,
+                              (uint8_t)DSD_CALL_KID_EVIDENCE_NONE);
 }
 
 struct nxdn_scch_info {
@@ -4208,12 +4235,16 @@ nxdn_scch_carry_call(dsd_call_observation* observation, const dsd_call_snapshot*
 static void
 nxdn_scch_carry_crypto_media(dsd_state* state, const dsd_call_snapshot* call, int new_call) {
     if (!new_call) {
+        // The call's key ID evidence goes with it (issue #995): the reopened epoch starts with none.
         const dsd_call_crypto_update crypto = {
             .classification = call->crypto,
             .algid = call->algid,
             .kid = call->kid,
             .mi = call->mi,
             .audio_permitted = call->audio_permitted,
+            .kid_evidence = call->kid_evidence,
+            .evidence_alg = call->evidence_alg,
+            .evidence_kid = call->evidence_kid,
         };
         (void)dsd_call_state_update_crypto(state, 0U, DSD_SYNC_NXDN_POS, &crypto);
     }
@@ -4497,7 +4528,9 @@ nxdn_scch_handle_info1(dsd_opts* opts, dsd_state* state, const struct nxdn_scch_
     /* The key ID goes with the cipher it came with: a held-back contradiction changes neither. An INFO1 loads no key:
        the working key is the one a VCALL or an assignment loaded (nxdn_vcall_load_key()). */
     state->nxdn_cipher_type = nxdn_cipher_observe_keyed(state, (uint8_t)info->cipher, (uint8_t)info->key_id, 0);
-    nxdn_vcall_publish_crypto(opts, state, 1, 0U, 0U, DSD_CALL_ENC_OBSERVED_NONE, NULL);
+    // An INFO1 is Type-D's (an SCCH): its applied pair names the call's key ID, unchecked, or names none.
+    nxdn_vcall_publish_crypto(opts, state, 1, 0U, 0U, DSD_CALL_ENC_OBSERVED_NONE, NULL,
+                              nxdn_named_key_evidence(state, (uint8_t)info->cipher, (uint8_t)info->key_id, 1, 0U));
 }
 
 /* One SCCH (NXDN TS 1-E §6.5): its structure names the message, INFO4 to INFO1, each decoded on its own. */

@@ -266,8 +266,13 @@ p25_crypto_enc_observed(uint8_t algid, uint8_t received) {
 //
 // @p own: the slot's stored tuple is now this call's (a resolution, or a new classification that cleared it). A
 // republish that is not keeps marking live values a replaced conventional call left behind as carried.
+//
+// @p evidence: the dsd_call_kid_evidence a resolution names for the call's key ID (issue #995) beyond what @p received
+// says: WITHDRAWN for a clear tuple (ALG ID 0x80: its KID $0000 names no key), UNCHECKED for an accepted tuple its own
+// check did not verify (a soft-erasure RS decode); NONE otherwise (a republish names none and keeps the call's).
 static void
-p25_crypto_publish_canonical(const dsd_opts* opts, dsd_state* state, int slot, uint8_t received, int own) {
+p25_crypto_publish_canonical(const dsd_opts* opts, dsd_state* state, int slot, uint8_t received, int own,
+                             uint8_t evidence) {
     if (!state || !p25_crypto_slot_valid(slot)) {
         return;
     }
@@ -284,7 +289,10 @@ p25_crypto_publish_canonical(const dsd_opts* opts, dsd_state* state, int slot, u
         .audio_permitted = (uint8_t)(p25_crypto_audio_permitted(opts, state, slot) ? 1 : 0),
         .received = carried ? 0U : received,
         .carried = (uint8_t)carried,
+        .kid_evidence = evidence,
     };
+    update.evidence_alg = update.algid;
+    update.evidence_kid = update.kid;
     update.enc_observed = p25_crypto_enc_observed(update.algid, update.received);
     // Only the open P25 call is described: a resolution that opened none (an ESS on the control channel) leaves the
     // slot holding an ended call, or another protocol's, and neither its crypto nor its key choice is this frame's. The
@@ -547,7 +555,8 @@ p25_crypto_emit_enc_or_note(dsd_opts* opts, dsd_state* state, dsd_p25_crypto_pha
 
 static void
 p25_crypto_apply_resolution(dsd_opts* opts, dsd_state* state, const p25_crypto_observation* obs,
-                            const p25_crypto_snapshot* previous, dsd_p25_crypto_state resolved, uint8_t received) {
+                            const p25_crypto_snapshot* previous, dsd_p25_crypto_state resolved, uint8_t received,
+                            uint8_t evidence) {
     const dsd_p25_crypto_phase phase = obs->phase;
     const int slot = obs->slot;
     const int algid = obs->algid;
@@ -569,7 +578,7 @@ p25_crypto_apply_resolution(dsd_opts* opts, dsd_state* state, const p25_crypto_o
     }
     const int began_phase1_call = phase == DSD_P25_CRYPTO_PHASE1 ? p25_crypto_ensure_phase1_call(opts, state) : 0;
     p25_crypto_set_state(state, slot, resolved);
-    p25_crypto_publish_canonical(opts, state, slot, received, 1);
+    p25_crypto_publish_canonical(opts, state, slot, received, 1, evidence);
     // A crypto-only update of the slot's call (an LDU2 or ESS, or the MAC_PTT that published its identity first).
     dsd_signal_search_note_call(state, (uint8_t)slot);
     if (began_phase1_call && opts) {
@@ -608,7 +617,7 @@ p25_crypto_begin_voice_call(dsd_state* state, dsd_p25_crypto_phase phase, int sl
     const int service_options_clear = svc_bits >= 0 && (svc_bits & 0x40) == 0;
     p25_crypto_set_state(
         state, slot, (force_clear || service_options_clear) ? DSD_P25_CRYPTO_CLEAR : DSD_P25_CRYPTO_ENCRYPTED_PENDING);
-    p25_crypto_publish_canonical(NULL, state, slot, 0U, 1);
+    p25_crypto_publish_canonical(NULL, state, slot, 0U, 1, (uint8_t)DSD_CALL_KID_EVIDENCE_NONE);
     state->p25_p2_audio_allowed[slot] = 0;
 }
 
@@ -628,7 +637,7 @@ p25_crypto_mark_encrypted_pending(dsd_state* state, int slot) {
     }
 
     p25_crypto_set_state(state, slot, DSD_P25_CRYPTO_ENCRYPTED_PENDING);
-    p25_crypto_publish_canonical(NULL, state, slot, 0U, 0);
+    p25_crypto_publish_canonical(NULL, state, slot, 0U, 0, (uint8_t)DSD_CALL_KID_EVIDENCE_NONE);
     dsd_mbe_purge_slot_audio(state, slot);
 }
 
@@ -640,7 +649,7 @@ p25_crypto_p1_defer_clear_conflict(dsd_state* state, int svc_bits) {
 
     p25_crypto_p1_arm_conflict(state, state->payload_algid, state->payload_keyid);
     p25_crypto_set_state(state, 0, DSD_P25_CRYPTO_ENCRYPTED_PENDING);
-    p25_crypto_publish_canonical(NULL, state, 0, 0U, 0);
+    p25_crypto_publish_canonical(NULL, state, 0, 0U, 0, (uint8_t)DSD_CALL_KID_EVIDENCE_NONE);
     dsd_mbe_purge_slot_audio(state, 0);
     return 1;
 }
@@ -730,7 +739,16 @@ p25_crypto_resolve_checked(dsd_opts* opts, dsd_state* state, dsd_p25_crypto_phas
     // A tuple is received only when its own check verified it (an HDU/LDU2 RS decode, a MAC_PTT CRC, an ESS RS decode
     // that needed no soft erasures) and no clear-conflict quarantine deferred it.
     const uint8_t received = (deferred || !checked) ? 0U : (uint8_t)(DSD_CALL_CRYPTO_RX_ALG | DSD_CALL_CRYPTO_RX_KID);
-    p25_crypto_apply_resolution(opts, state, &obs, &previous, resolved, received);
+    // The call's key ID evidence (issue #995): the received rule above names RECEIVED; an accepted tuple its own check
+    // did not verify names UNCHECKED; a clear tuple (ALG ID 0x80, TIA-102.AAAD §4.4: KID $0000 is then the clear-traffic
+    // default, no key) withdraws any; a quarantine-deferred tuple names none.
+    uint8_t evidence = (uint8_t)DSD_CALL_KID_EVIDENCE_NONE;
+    if (!deferred && algid == 0x80) {
+        evidence = (uint8_t)DSD_CALL_KID_EVIDENCE_WITHDRAWN;
+    } else if (!deferred && !checked) {
+        evidence = (uint8_t)DSD_CALL_KID_EVIDENCE_UNCHECKED;
+    }
+    p25_crypto_apply_resolution(opts, state, &obs, &previous, resolved, received, evidence);
     if (deferred) {
         p25_crypto_emit_deferred_pending(opts, state, slot, &previous);
     }
@@ -748,6 +766,6 @@ p25_crypto_expire_pending(dsd_state* state, int slot) {
     // downstream lockout paths with a classification nothing ever observed.
     p25_crypto_p2_clear_conflict(state, slot);
     p25_crypto_set_state(state, slot, DSD_P25_CRYPTO_UNKNOWN);
-    p25_crypto_publish_canonical(NULL, state, slot, 0U, 0);
+    p25_crypto_publish_canonical(NULL, state, slot, 0U, 0, (uint8_t)DSD_CALL_KID_EVIDENCE_NONE);
     dsd_mbe_purge_slot_audio(state, slot);
 }
