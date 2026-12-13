@@ -11899,6 +11899,12 @@ cfg_judge_saved_composition_once(const dsd_opts* opts, dsd_state* state) {
     }
 }
 
+/* The status line's count now (0 with no state), for a later message to be told from the ones before it. */
+static uint32_t
+ui_msg_seq_now(const dsd_state* state) {
+    return state ? state->ui_msg_seq : 0U;
+}
+
 /* The put-backs since @p seen (cfg_note_put_backs_since()); any may change the config a replay saves. A change of the
    hold follows the message the settle gave since @p msg_seq_before (the receiver's "Refused: ..."), never replaces it. */
 static void
@@ -13795,7 +13801,7 @@ dsd_app_drain_cmds(dsd_opts* opts, dsd_state* state) {
         /* Before each command, not only once per drain: the demod thread can take or refuse a receive request between
            two commands, and a switch between analog kinds or onto the monitor keeps the baseline of one still armed
            only while that one is unsettled (ui_arm_analog_entry()). */
-        const uint32_t settle_seq_before = state ? state->ui_msg_seq : 0U;
+        const uint32_t settle_seq_before = ui_msg_seq_now(state);
         ui_settle_receive_requests(opts, state);
         ui_settle_squelch(opts, state, 0);
         /* What the settle put back is no command's: counted before the command runs, so a load it adopts is not
