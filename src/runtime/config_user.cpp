@@ -561,9 +561,9 @@ digital_resample_mode_from_name(const char* name) {
 
 int
 dsd_user_config_digital_resample_after(const dsdneoUserConfig* cfg, int current) {
-    /* An [input] applies its digital_resample whatever its source, as apply_input_config() does: none named is
-       "auto". */
-    if (!cfg || !cfg->has_input) {
+    /* A live apply takes the digital_resample an [input] names, whatever its source, and keeps the running policy when
+       it names none (apply_input_config(), issue #1027). The loader holds a named empty value as "auto". */
+    if (!cfg || !cfg->has_input || cfg->digital_resample[0] == '\0') {
         return current;
     }
     return digital_resample_mode_of(
@@ -2701,7 +2701,7 @@ apply_input_source_config(const dsdneoUserConfig* cfg, dsd_opts* opts, int apply
 }
 
 static void
-apply_input_config(const dsdneoUserConfig* cfg, dsd_opts* opts, int apply_file_input_rate_now) {
+apply_input_config(const dsdneoUserConfig* cfg, dsd_opts* opts, int apply_file_input_rate_now, int live) {
     if (!cfg || !opts || !cfg->has_input) {
         return;
     }
@@ -2721,10 +2721,15 @@ apply_input_config(const dsdneoUserConfig* cfg, dsd_opts* opts, int apply_file_i
         }
         opts->input_warn_db = warn_db;
     }
-    /* The digital resample policy governs the whole rtl-family demod chain, including IQ
-       replay, which can run under any configured input source — apply it unconditionally. */
-    opts->digital_resample_mode = digital_resample_mode_from_name(
-        memchr(cfg->digital_resample, '\0', sizeof cfg->digital_resample) != nullptr ? cfg->digital_resample : "");
+    /* The digital resample policy governs the whole rtl-family demod chain, including IQ replay, which can run under
+       any configured input source: every [input] applies it. At the start one that names none runs auto; a live apply
+       (@p live) keeps the running policy then (issue #1027), as a running stream does, which copies it only when it
+       opens: a replay's retained [input] keeps it too (dsd_user_config_merge_retained_input()), so the save holds what
+       runs. */
+    if (!live || cfg->digital_resample[0] != '\0') {
+        opts->digital_resample_mode = digital_resample_mode_from_name(
+            memchr(cfg->digital_resample, '\0', sizeof cfg->digital_resample) != nullptr ? cfg->digital_resample : "");
+    }
     /* The IF settings an IF audio [input] names (issue #947): no other source holds one. */
     if (cfg->input_source != DSDCFG_INPUT_IFAUDIO) {
         return;
@@ -3127,7 +3132,7 @@ dsd_apply_user_config_to_opts_impl(const dsdneoUserConfig* cfg, dsd_opts* opts, 
         dsd_squelch_analog_default_end(opts);
     }
     const int old_effective_input_rate = dsd_opts_effective_input_rate(opts);
-    apply_input_config(cfg, opts, apply_file_input_rate_now);
+    apply_input_config(cfg, opts, apply_file_input_rate_now, stage_mode); /* stage_mode: the live apply's */
     apply_output_config(cfg, opts);
     apply_mode_config(cfg, opts, state, stage_mode);
     apply_demod_config(cfg, opts, state);

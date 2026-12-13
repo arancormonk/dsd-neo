@@ -16710,6 +16710,50 @@ init_stream_replan_context(dsd_opts* opts, dsd_state* state, void** fake_ctx, co
 static const char k_stream_240k[] = "iqtcp:127.0.0.1:1234:240000:cs16";
 
 /*
+ * Issue #1027 review round 2: a live config apply over a running raw I/Q stream whose [input] names no digital_resample
+ * keeps the running policy; one naming another policy is refused whole, the stream taking it only when it opens.
+ */
+static int
+test_stream_config_keeps_its_resample_policy(void) {
+    dsd_opts* opts = NULL;
+    dsd_state* state = NULL;
+    if (heap_fixture_new(&opts, &state) != 0) {
+        return 1;
+    }
+    static void* fake_ctx[2];
+    dsdneoUserConfig* cfg = (dsdneoUserConfig*)calloc(1, sizeof *cfg);
+    int rc = cfg == NULL ? 1 : 0;
+
+    static const struct {
+        const char* key;
+        const char* value;
+        int refused;
+    } k_cases[] = {{"input_warn_db", "-30", 0}, {"digital_resample", "off", 0}, {"digital_resample", "auto", 1}};
+
+    for (size_t i = 0; cfg != NULL && i < sizeof k_cases / sizeof k_cases[0]; i++) {
+        init_stream_replan_context(opts, state, fake_ctx, k_stream_240k, 48, 48000);
+        opts->digital_resample_mode = 2;
+        dsd_user_config_init(cfg);
+        (void)dsd_user_config_apply_section(cfg, "input");
+        (void)dsd_user_config_apply_key(cfg, "input", k_cases[i].key, k_cases[i].value);
+        state->ui_msg[0] = '\0';
+        rc |= submit_config(opts, state, cfg, "stream resample policy: patch");
+        rc |= expect_int("stream resample policy: refused", dsd_app_command_test_last_failed(), k_cases[i].refused);
+        rc |= expect_int("stream resample policy: the policy runs on", opts->digital_resample_mode, 2);
+        rc |= expect_int("stream resample policy: nothing restarts", g_config_rtl_creates, 0);
+        if (k_cases[i].refused) {
+            rc |= expect_toast("stream resample policy: toast", state, "changes only at a restart");
+        }
+        state->rtl_ctx = NULL;
+        freeState(state);
+    }
+    free(cfg);
+    reset_rx_family_wrap();
+    heap_fixture_free(opts, state);
+    return rc;
+}
+
+/*
  * RTL_SET_BW 48 -> 24 kHz on a 240 kS/s stream: one restart on the explicit request, no replay resume, a stream gap on
  * the same source. A request the stream's rate cannot be planned to (49.152 MS/s at 24 kHz) is refused before anything
  * stops, the request going back; a restart that fails starts the stream again on the request it ran. A request that
@@ -18876,13 +18920,16 @@ test_replay_saves_digital_resample_it_runs(void) {
     rc |= expect_int("replay digital_resample: the reload runs auto", dsd_user_config_digital_resample_after(&back, -1),
                      0); /* auto */
 
-    /* A patch whose [input] names no digital_resample runs auto (apply_input_config()), and the save holds what runs;
-       it kept the retained off. One naming off runs and saves off. */
+    /* Review round 2: a live patch whose [input] names no digital_resample keeps the policy the replay runs, and so
+       does its retained [input]; it reset both to auto, while the replay's demodulator kept off. One naming the
+       running policy applies. One naming another is refused whole: the replay takes the policy only when it opens. */
     static const struct {
         const char* key;
         const char* value;
         int want;
-    } k_follow[] = {{"input_warn_db", "-30", 0}, {"digital_resample", "off", 2}};
+        int refused;
+    } k_follow[] = {
+        {"input_warn_db", "-30", 2, 0}, {"digital_resample", "off", 2, 0}, {"digital_resample", "on", 2, 1}};
 
     for (size_t i = 0; i < sizeof k_follow / sizeof k_follow[0]; i++) {
         static dsdneoUserConfig off_stream;
@@ -18894,8 +18941,13 @@ test_replay_saves_digital_resample_it_runs(void) {
         dsd_user_config_init(&cfg);
         (void)dsd_user_config_apply_section(&cfg, "input");
         (void)dsd_user_config_apply_key(&cfg, "input", k_follow[i].key, k_follow[i].value);
+        state->ui_msg[0] = '\0';
         rc |= submit_config(opts, state, &cfg, "replay digital_resample follows: patch");
-        rc |= expect_int("replay digital_resample follows: not failed", dsd_app_command_test_last_failed(), 0);
+        rc |= expect_int("replay digital_resample follows: refused", dsd_app_command_test_last_failed(),
+                         k_follow[i].refused);
+        if (k_follow[i].refused) {
+            rc |= expect_toast("replay digital_resample follows: toast", state, "changes only at a restart");
+        }
         rc |= expect_int("replay digital_resample follows: runs", opts->digital_resample_mode, k_follow[i].want);
         dsd_snapshot_opts_to_user_config(opts, state, &snap);
         rc |= expect_int("replay digital_resample follows: saves", dsd_user_config_digital_resample_after(&snap, -1),
@@ -37572,6 +37624,7 @@ cmd_queue_behaviour_cases(void) {
     rc |= test_replay_refused_replan_restores_the_profile();
     rc |= test_replay_config_apply_replans();
     rc |= test_stream_bandwidth_change_replans();
+    rc |= test_stream_config_keeps_its_resample_policy();
     rc |= test_config_same_dongle_keeps_the_input_level();
     rc |= test_rtl_row_reselect_keeps_the_input_level();
     rc |= test_stream_mode_change_replans();

@@ -372,11 +372,10 @@ test_pcm_snapshot_keeps_digital_resample(void) {
 }
 
 /*
- * Issue #1027 B28 and its follow-up: every [input] a config apply takes runs its digital_resample, auto when it names
- * none (apply_input_config()), so a replay's retained [input] follows what runs. A patch naming it empty (reset to
- * auto) resets the retained policy: the merge could not tell the empty value from an omitted key, so the save kept
- * off. A patch whose [input] names only input_warn_db runs auto, and its save now holds auto too (it kept off). A
- * patch naming off keeps off. The retained-key rule holds for every other key: the source and endpoint stay.
+ * Issue #1027 B28 and review round 2: a replay's retained [input] holds the policy the replay runs. A patch naming it
+ * empty (reset to auto) resets it: the merge could not tell the empty value from an omitted key, so the save kept off.
+ * A live patch whose [input] names only input_warn_db keeps the running policy (apply_input_config()), and the retained
+ * [input] keeps it too. A patch naming off keeps off. The source and endpoint stay.
  */
 int
 test_retained_digital_resample_follows_what_runs(void) {
@@ -402,7 +401,7 @@ test_retained_digital_resample_follows_what_runs(void) {
         int runs;
     } cases[] = {
         {"reset to empty", "digital_resample", "", 0},
-        {"beside input_warn_db", "input_warn_db", "-30", 0},
+        {"beside input_warn_db", "input_warn_db", "-30", 2},
         {"named off", "digital_resample", "off", 2},
     };
 
@@ -428,7 +427,7 @@ test_retained_digital_resample_follows_what_runs(void) {
                         c.label, patch->digital_resample, patch_text.c_str());
             rc |= 1;
         }
-        const int runs = dsd_user_config_digital_resample_after(patch, -1);
+        const int runs = dsd_user_config_digital_resample_after(patch, 2); /* the replay runs off */
         rc |= dsd_user_config_merge_retained_input(&state, patch) != 0 ? 1 : 0;
         DSD_MEMSET(held, 0, sizeof *held);
         const int got = dsd_user_config_retained_input(&state, held);

@@ -11060,9 +11060,34 @@ cfg_check_if_audio_live_load(const dsd_opts* opts, dsd_state* state, const dsdne
     return UI_CMD_APPLY_FAILED;
 }
 
+/* A live apply that names a digital resample policy other than the one a running fixed-rate stream runs (an I/Q replay
+   or a raw I/Q stream it leaves running; the IF audio input's own rule refuses it first) is refused whole (issue
+   #1027): the stream copies the policy only when it opens, so the policy takes effect at a restart. One that names
+   none keeps the running policy (apply_input_config()). */
+static int
+cfg_check_fixed_rate_resample(const dsd_opts* opts, dsd_state* state, const dsdneoUserConfig* cfg) {
+#ifdef USE_RADIO
+    if (!state->rtl_ctx || opts->audio_in_type != AUDIO_IN_RTL || !dsd_opts_input_rate_is_fixed(opts)
+        || dsd_user_config_digital_resample_after(cfg, opts->digital_resample_mode) == opts->digital_resample_mode
+        || cfg_radio_reopen(opts, state, cfg) == CFG_REOPEN_AT_RTL_BW) {
+        return UI_CMD_APPLY_COMPLETED;
+    }
+    LOG_WARN("Config not applied: it changes digital_resample, which the running replay or I/Q stream takes only when "
+             "it opens; restart dsd-neo with this config.\n");
+    ui_set_toast(state, 5, "Refused: digital_resample changes only at a restart; restart dsd-neo with this config");
+    return UI_CMD_APPLY_FAILED;
+#else
+    (void)opts;
+    (void)state;
+    (void)cfg;
+    return UI_CMD_APPLY_COMPLETED;
+#endif
+}
+
 /* The [input] of @p cfg as the session would take it, checked before anything changes (issues #743, #947): its flagged
-   IF values (cfg_check_if_settings_values()), a fixed live stream it names (cfg_check_fixed_stream_input()), and the
-   IF audio input's live-load rule (cfg_check_if_audio_live_load()). */
+   IF values (cfg_check_if_settings_values()), a fixed live stream it names (cfg_check_fixed_stream_input()), the
+   IF audio input's live-load rule (cfg_check_if_audio_live_load()) and the fixed-rate stream's resample policy
+   (cfg_check_fixed_rate_resample()). */
 static int
 cfg_check_input_values(const dsd_opts* opts, dsd_state* state, const dsdneoUserConfig* cfg, int loaded_file) {
     if (cfg_check_if_settings_values(state, cfg) != UI_CMD_APPLY_COMPLETED) {
@@ -11072,7 +11097,11 @@ cfg_check_input_values(const dsd_opts* opts, dsd_state* state, const dsdneoUserC
     if (stream_rc != UI_CMD_APPLY_COMPLETED) {
         return stream_rc;
     }
-    return cfg_check_if_audio_live_load(opts, state, cfg);
+    const int if_rc = cfg_check_if_audio_live_load(opts, state, cfg);
+    if (if_rc != UI_CMD_APPLY_COMPLETED) {
+        return if_rc;
+    }
+    return cfg_check_fixed_rate_resample(opts, state, cfg);
 }
 
 /* Check that the config @p cfg applies, before anything changes. A group file it names in place of the session's is

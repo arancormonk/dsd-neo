@@ -6098,8 +6098,10 @@ suite runs under this compiler.
       provenance, below). A new quoted key needs a row there. `digital_resample` is written by name, once from the
       common `[input]` writer for every source (`render_digital_resample()`), from the bounded
       `dsd_user_config_digital_resample_after()`; the snapshot takes a non-auto policy for every input, and the loader
-      holds an empty value as "auto"; the retained merge takes auto from a patch whose `[input]` names no policy, as
-      the session runs it (`merge_input_keys()`), while every other key keeps the named-keys rule. A refused `airspy_serial` (`airspy_invalid`, or a
+      holds an empty value as "auto". A live apply (`dsd_stage_user_config_to_opts()`) whose `[input]` names no policy
+      keeps the running one (`apply_input_config()`, its `live` flag), and the retained merge keeps it too, as every key
+      the patch does not name; a live apply naming another policy while a fixed-rate stream runs is refused whole
+      (`cfg_check_fixed_rate_resample()`, the IF audio input by its own rule). A refused `airspy_serial` (`airspy_invalid`, or a
       session's `airspy_config_error`) renders as the marker `":"` (`dsd_airspy_config_render_refused()`); the refusal goes
       with the serial in a merge (`merge_airspy()`, `airspy_serial_is_set`), so a patch naming a valid serial clears it.
       The loader holds the text keys of `user_config_whole_text_capacity()` (`config_user_loader.cpp`: the device

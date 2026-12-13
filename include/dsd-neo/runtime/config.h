@@ -1062,9 +1062,10 @@ const char* dsd_user_config_if_keys_refused_key(const dsdneoUserConfig* cfg);
 void dsd_user_config_drop_if_keys(dsdneoUserConfig* cfg);
 
 /**
- * @brief The digital resample policy (DSD_DIGITAL_RESAMPLE_*) the options hold once @p cfg is applied: its [input]'s
- * digital_resample (none named is "auto"), or @p current when it has no [input]. The radio stream copies the policy
- * only when it is configured, so a change to it needs a reopen.
+ * @brief The digital resample policy (DSD_DIGITAL_RESAMPLE_*) the options hold once @p cfg is applied live
+ * (dsd_stage_user_config_to_opts()): its [input]'s digital_resample, or @p current when it names none or has no
+ * [input] (issue #1027). The radio stream copies the policy only when it opens, so a live apply that names another one
+ * while a fixed-rate stream runs is refused (it takes effect at a restart).
  */
 int dsd_user_config_digital_resample_after(const dsdneoUserConfig* cfg, int current);
 
@@ -1184,8 +1185,8 @@ int dsd_user_config_reserve_retained_input(dsd_state* state);
  * A key counts as set when its value differs from dsd_user_config_init()'s, or, for a key with an `_is_set` flag
  * (rtl_gain, rtl_ppm, the squelch keys, soapy_bandwidth_hz, input_warn_db), when its flag is set; a key written with
  * its default value is not told apart from an absent one. The source and the endpoint keys stay as held unless the
- * patch names them. digital_resample alone follows what the session runs: a patch that names none (or names it empty)
- * leaves the retained [input] at auto, as apply_input_config() applies it (issue #1027). A merge that would leave an [input] no config can start keeps the copy held.
+ * patch names them; so does digital_resample, which a live apply keeps running when the patch names none (issue
+ * #1027), so the save holds what runs. A merge that would leave an [input] no config can start keeps the copy held.
  *
  * @param state Decoder state that owns the copy.
  * @param patch Config whose [input] keys are merged (has_input set).

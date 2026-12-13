@@ -394,12 +394,6 @@ static void
 merge_input_keys(dsdneoUserConfig* merged, const dsdneoUserConfig* patch, const dsdneoUserConfig* defaults) {
     merged->input_unholdable = merged_unholdable_marks(merged, patch, defaults);
     merge_key_table(merged, patch, defaults, k_input_keys, sizeof k_input_keys / sizeof k_input_keys[0]);
-    /* digital_resample alone follows what runs (issue #1027): the session applies the policy of every [input] it
-       takes, auto when the [input] names none (apply_input_config()), so the retained [input] takes auto too, and the
-       save writes what the replay runs. The loader holds a named empty value as "auto", so empty is a key left out. */
-    if (patch->digital_resample[0] == '\0') {
-        DSD_MEMSET(merged->digital_resample, 0, sizeof merged->digital_resample);
-    }
     if (patch->input_source == DSDCFG_INPUT_IFAUDIO) {
         merge_key_table(merged, patch, defaults, k_if_input_keys, sizeof k_if_input_keys / sizeof k_if_input_keys[0]);
     }
