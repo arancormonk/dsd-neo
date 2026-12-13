@@ -1186,6 +1186,105 @@ test_scan_activity_only_from_accepted_control(void) {
     dsd_trunk_tuning_hooks_set((dsd_trunk_tuning_hooks){0});
 }
 
+/* A single CSBK through the burst handler on slot 0, what it printed to stderr in @p out: opcode @p csbko, feature set
+   @p fid, protect flag @p pf, last-block bit @p lb, channel 0, TG 1001 and source 2002; its CRC passes when @p crc_ok,
+   otherwise its low bit is flipped (the BPTC stays on the code); reserved bits R = @p r. */
+static void
+send_csbk_captured(uint8_t csbko, uint8_t fid, uint8_t pf, uint8_t lb, int crc_ok, uint8_t r, char* out, size_t cap) {
+    uint8_t bytes[12] = {0};
+    uint8_t bits[96];
+    uint8_t info[196];
+    const uint8_t reserved[3] = {(uint8_t)(r & 1U), (uint8_t)((r >> 1) & 1U), (uint8_t)((r >> 2) & 1U)};
+    bytes[0] = (uint8_t)((lb ? 0x80U : 0x00U) | (pf ? 0x40U : 0x00U) | (csbko & 0x3FU));
+    bytes[1] = fid;
+    bytes[5] = 0x03; /* target (bits 32..55): TG 1001 */
+    bytes[6] = 0xE9;
+    bytes[8] = 0x07; /* source (bits 56..79): 2002 */
+    bytes[9] = 0xD2;
+    unpack_bytes(bytes, bits, sizeof bytes);
+    const uint16_t crc = (uint16_t)(ComputeCrcCCITT(bits) ^ 0xA5A5U ^ (crc_ok ? 0U : 1U));
+    bytes[10] = (uint8_t)(crc >> 8);
+    bytes[11] = (uint8_t)crc;
+    unpack_bytes(bytes, bits, sizeof bytes);
+    advance_to_slot(0);
+    g_state.currentslot = 0;
+    dmr_test_encode_bptc_196x96(bits, reserved, info);
+    dsd_test_capture_stderr cap_err;
+    assert(dsd_test_capture_stderr_begin(&cap_err, "dmr_csbk_labels") == 0);
+    dmr_data_burst_handler_origin(&g_opts, &g_state, info, 0x03U, NULL, DMR_BURST_ORIGIN_BS);
+    assert(dsd_test_capture_stderr_end(&cap_err) == 0);
+    assert(dsd_test_capture_stderr_read(&cap_err, out, cap) == 0);
+}
+
+/* What a CSBK left since prepare_no_effect_check(): the control channel heartbeat, the anchor and scan activity. */
+typedef struct {
+    int heartbeat;
+    int anchor;
+    int evidence;
+} csbk_effects;
+
+static csbk_effects
+csbk_effects_since_prepare(void) {
+    const csbk_effects e = {g_state.last_cc_sync_time_m > 1.0, g_state.trunk_cc_freq != 0L,
+                            g_state.scan_y_content_seq != 0U};
+    return e;
+}
+
+/* Prepares a CSBK case: bursts reset, no effect yet, relaxed CRC @p relaxed. */
+static void
+prepare_csbk_case(int relaxed) {
+    reset_bursts();
+    prepare_no_effect_check();
+    dsd_opts_set_relaxed_crc(&g_opts, relaxed);
+}
+
+/* "Protected Control Signalling Block(s)" is a verdict on a CSBK's content: one whose check failed (and that -F did
+   not accept as RAS) prints no label, its relaxed heartbeat as before. A checked or RAS-accepted one is labelled as
+   before; the Hytera XPT opcodes that use the bit as a field are not. */
+static void
+test_csbk_protected_label_needs_checked_content(void) {
+    char out[8192];
+    csbk_effects e;
+
+    /* Passing C_ALOHA, PF 1: labelled; heartbeat, anchor and scan activity. */
+    prepare_csbk_case(0);
+    send_csbk_captured(25U, 0x00U, 1U, 1U, 1, 0U, out, sizeof out);
+    assert(strstr(out, "Protected Control Signalling Block") != NULL);
+    e = csbk_effects_since_prepare();
+    assert(e.heartbeat && e.anchor && e.evidence);
+
+    /* Failing, PF 1, strict CRC: no label and no effect. */
+    prepare_csbk_case(0);
+    send_csbk_captured(25U, 0x00U, 1U, 1U, 0, 0U, out, sizeof out);
+    assert(strstr(out, "(CRC ERR)") != NULL);
+    assert(strstr(out, "Protected Control Signalling Block") == NULL);
+    assert(no_effect_since_prepare());
+
+    /* Failing, PF 1, relaxed CRC: no label; only the relaxed heartbeat. */
+    prepare_csbk_case(1);
+    send_csbk_captured(25U, 0x00U, 1U, 1U, 0, 0U, out, sizeof out);
+    assert(strstr(out, "Protected Control Signalling Block") == NULL);
+    e = csbk_effects_since_prepare();
+    assert(e.heartbeat && !e.anchor && !e.evidence);
+
+    /* RAS-accepted (R = 4, check failed), PF 1, relaxed CRC: labelled, effects as a checked CSBK. */
+    prepare_csbk_case(1);
+    send_csbk_captured(25U, 0x00U, 1U, 1U, 0, 4U, out, sizeof out);
+    assert(strstr(out, "-RAS") != NULL);
+    assert(strstr(out, "Protected Control Signalling Block") != NULL);
+    e = csbk_effects_since_prepare();
+    assert(e.heartbeat && e.anchor && e.evidence);
+
+    /* Hytera XPT opcode 0x0A, PF 1, passing: PF is a field of the PDU there, no label, and the XPT handlers read the PDU
+       as unprotected (a checked one brands the site XPT). */
+    prepare_csbk_case(0);
+    send_csbk_captured(0x0AU, 0x68U, 1U, 1U, 1, 0U, out, sizeof out);
+    assert(strstr(out, "Protected Control Signalling Block") == NULL);
+    assert(strcmp(g_state.dmr_branding_sub, "XPT ") == 0);
+    e = csbk_effects_since_prepare();
+    assert(e.heartbeat && e.anchor && e.evidence);
+}
+
 /* C_BCAST announcements that name a channel by BC_AP or VN_AP (Ann_WD_TSCC's MBC form, Vote_Now and Adjacent_Site on
    0xFFF, Chan_Freq) are refused before any effect when the parameters are unusable; usable ones keep the control
    channel warm. A single-block Chan_Freq has no BC_AP at all. */
@@ -2587,6 +2686,7 @@ main(void) {
     test_malformed_mbc_no_cc_heartbeat();
     test_header_only_mbc_refreshes_nothing();
     test_scan_activity_only_from_accepted_control();
+    test_csbk_protected_label_needs_checked_content();
     test_c_bcast_bad_abs_params_no_effect();
     test_chan_freq_header_fff_uses_bcap_chan();
     test_unmapped_grant_recorded_once_per_channel();
