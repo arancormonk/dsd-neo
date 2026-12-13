@@ -1,0 +1,325 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+/*
+ * Copyright (C) 2026 by arancormonk <180709949+arancormonk@users.noreply.github.com>
+ */
+
+/* Unit tests (issue #1044): the session builder checks a start's argv as the decoder's structural check
+ * (dsd_cli_check_argv()) will, before any USB request or stop, and names the field that holds the fault: the source's or
+ * the app's extra arguments, the decode options, or another stored setting. Also the bugs found on the way: one
+ * tokenization for the field gates and the argv (B7), a lone surrogate that stopped the split (B9), the decode options'
+ * gate (B8), a stored path that starts with '-' (B10) and an argument holding U+0000 (B6). Called from
+ * test_ui_qt_session_args.cpp's main. */
+
+#include <QChar>
+#include <QLatin1String>
+#include <QString>
+#include <QStringList>
+#include <QVariant>
+#include <QVariantMap>
+#include <QtGlobal>
+#include <stdio.h>
+#include "app_prefs.h"
+#include "app_receiver.h"
+#include "decoder_host.h"
+#include "recording_sessions.h"
+#include "session_args.h"
+#include "test_ui_qt_session_args_structure.h"
+
+#include "dsd-neo/core/safe_api.h"
+
+using dsd_qt::SessionArgPrefs;
+using dsd_qt::SessionArgsError;
+using dsd_qt::SessionArgsFault;
+using dsd_qt::SessionArgsField;
+
+namespace {
+
+int g_failures = 0;
+
+void
+expect(const QString& what, bool ok) {
+    if (!ok) {
+        DSD_FPRINTF(stderr, "FAIL: %s\n", qPrintable(what));
+        g_failures++;
+    }
+}
+
+QVariantMap
+usb_system(void) {
+    return {{QStringLiteral("sourceType"), QStringLiteral("usb")},
+            {QStringLiteral("freqMhz"), QStringLiteral("851.375")},
+            {QStringLiteral("trunking"), false}};
+}
+
+const char k_operand_2[] = "argument 2 is an unexpected file name; use -r for MBE playback";
+
+/* Each typed field, each fault the decoder refuses there: the field named, the decoder's own sentence, its argument
+   number counted inside the field. Before the change every one of these built and went to the host. */
+void
+test_refused_fields(void) {
+    const struct {
+        const char* tag;
+        QString system;
+        QString app;
+        QString decode;
+        SessionArgsField field;
+        QString detail;
+    } cases[] = {
+        {"an unknown option in the source's arguments", "--bogus", "", "", SessionArgsField::SystemExtras,
+         "Unrecognized option (argument 1)"},
+        {"a stray word in the source's arguments", "-F stray", "", "", SessionArgsField::SystemExtras, k_operand_2},
+        {"an option where the app's long option wants its value", "", "--frame-log --print-config", "",
+         SessionArgsField::AppExtras, "--frame-log needs a value, but an option follows it"},
+        {"a long option written with '=' it does not take", "", "--frame-log=x", "", SessionArgsField::AppExtras,
+         "--frame-log takes its value as the next argument, not after '='"},
+        {"a long option in a short option's value", "", "-J --print-config -F", "", SessionArgsField::AppExtras,
+         "-J needs a value, but an option follows it"},
+        {"an unknown option after the source's valid one", "--strict-crc", "--bogus", "", SessionArgsField::AppExtras,
+         "Unrecognized option (argument 1)"},
+        {"decode options that end the options (B8)", "", "", "-fs --", SessionArgsField::DecodeFlag, ""},
+        {"decode options that take what follows them (B8)", "", "", "-J -- -J", SessionArgsField::DecodeFlag, ""},
+    };
+
+    for (const auto& c : cases) {
+        QVariantMap sys = usb_system();
+        sys.insert(QStringLiteral("extraArgs"), c.system);
+        sys.insert(QStringLiteral("decodeFlag"), c.decode);
+        SessionArgPrefs prefs;
+        prefs.extraArgs = c.app;
+        SessionArgsError error = SessionArgsError::None;
+        SessionArgsFault fault;
+        const QStringList args = dsd_qt::session_args_build(sys, prefs, &error, nullptr, &fault);
+        expect(QStringLiteral("%1: refused").arg(QLatin1String(c.tag)),
+               args.isEmpty() && error == SessionArgsError::ExtraStructure);
+        expect(QStringLiteral("%1: the field").arg(QLatin1String(c.tag)), fault.field == c.field);
+        expect(QStringLiteral("%1: the decoder's sentence (%2)").arg(QLatin1String(c.tag), fault.detail),
+               fault.detail == c.detail);
+    }
+}
+
+/* A key fragment after a key option is a word the decoder refuses, named by its place in the field, never by its text;
+   and a word holding U+0000, which the Android service refuses to convert (B6), likewise. */
+void
+test_no_argument_text(void) {
+    QVariantMap sys = usb_system();
+    sys.insert(QStringLiteral("extraArgs"), QStringLiteral("-H 1234 5678"));
+    SessionArgsError error = SessionArgsError::None;
+    SessionArgsFault fault;
+    (void)dsd_qt::session_args_build(sys, SessionArgPrefs(), &error, nullptr, &fault);
+    expect(QStringLiteral("the third word of the field (%1)").arg(fault.detail),
+           error == SessionArgsError::ExtraStructure && fault.field == SessionArgsField::SystemExtras
+               && fault.detail.startsWith(QLatin1String("argument 3 ")));
+    const QString text = dsd_qt::session_args_structure_text(fault, QStringLiteral("County"), true);
+    expect("no fragment of the key in any sentence",
+           !text.contains(QLatin1String("1234")) && !text.contains(QLatin1String("5678")));
+
+    SessionArgPrefs prefs;
+    prefs.extraArgs = QStringLiteral("--frame-log x") + QChar(0) + QStringLiteral("y");
+    error = SessionArgsError::None;
+    (void)dsd_qt::session_args_build(usb_system(), prefs, &error, nullptr, &fault);
+    expect(QStringLiteral("a word holding U+0000 is refused, in the app's field (%1)").arg(fault.detail),
+           error == SessionArgsError::ExtraStructure && fault.field == SessionArgsField::AppExtras
+               && fault.detail == QStringLiteral("argument 2 holds a character the decoder cannot read"));
+}
+
+/* B7: the field gates read the field as the argv carries it, trimmed at its own ends. A trailing no-break space after
+   "--" passed the gate (its raw split kept "-- ") and the argv then carried "--". B9: a lone surrogate stopped
+   the whitespace split, so both fields went to the decoder as one argument; it is U+FFFD now, as the service makes
+   it, and the words stay apart. */
+void
+test_one_tokenization(void) {
+    SessionArgPrefs prefs;
+    prefs.extraArgs = QStringLiteral("-J --") + QChar(0x00A0);
+    SessionArgsError error = SessionArgsError::None;
+    (void)dsd_qt::session_args_build(usb_system(), prefs, &error);
+    expect("a field ending in \"--\" and a no-break space is incomplete", error == SessionArgsError::ExtraIncomplete);
+    expect("and the app's own to mend",
+           dsd_qt::session_args_error_owner(error, usb_system(), prefs) == QStringLiteral("appExtras"));
+
+    QVariantMap sys = usb_system();
+    sys.insert(QStringLiteral("extraArgs"), QStringLiteral("--strict-crc"));
+    prefs.extraArgs = QStringLiteral("-F ") + QChar(0xD800);
+    SessionArgsFault fault;
+    error = SessionArgsError::None;
+    (void)dsd_qt::session_args_build(sys, prefs, &error, nullptr, &fault);
+    expect(QStringLiteral("a lone surrogate is its own word, in the app's field (%1)").arg(fault.detail),
+           error == SessionArgsError::ExtraStructure && fault.field == SessionArgsField::AppExtras
+               && fault.detail == QLatin1String(k_operand_2));
+}
+
+/* B10: a stored path that starts with '-' is passed as ./path, the same file, so it never reads as an option or as the
+   end of the options. */
+void
+test_stored_paths(void) {
+    for (const QString& name : {QStringLiteral("--print-config"), QStringLiteral("--")}) {
+        QVariantMap sys = usb_system();
+        sys.insert(QStringLiteral("groupCsvPath"), name);
+        sys.insert(QStringLiteral("decodeFlag"), QStringLiteral("--strict-crc"));
+        SessionArgsError error = SessionArgsError::None;
+        const QStringList args = dsd_qt::session_args_build(sys, SessionArgPrefs(), &error);
+        const qsizetype at = args.indexOf(QStringLiteral("-G"));
+        expect(QStringLiteral("a group file named %1 starts").arg(name), error == SessionArgsError::None);
+        expect(QStringLiteral("as ./%1").arg(name), at >= 0 && args.value(at + 1) == QStringLiteral("./") + name);
+    }
+    QVariantMap file;
+    file.insert(QStringLiteral("sourceType"), QStringLiteral("file"));
+    file.insert(QStringLiteral("filePath"), QStringLiteral("-capture.wav"));
+    SessionArgsError error = SessionArgsError::None;
+    const QStringList args = dsd_qt::session_args_build(file, SessionArgPrefs(), &error);
+    expect("a recording named like an option is passed as ./name",
+           error == SessionArgsError::None && args.value(args.indexOf(QStringLiteral("-i")) + 1) == "./-capture.wav");
+}
+
+/* What the decoder takes still builds: a negative saved squelch, a free value that reads like an option, files to play
+   after -r, a key's value; and a start the app receiver replaced is checked with its receiver last. */
+void
+test_still_taken(void) {
+    QVariantMap sys = usb_system();
+    sys.insert(QStringLiteral("radioSettings"), QVariantMap{{QStringLiteral("squelch"), QStringLiteral("-60")}});
+    sys.insert(QStringLiteral("extraArgs"), QStringLiteral("-r a.mbe b.mbe"));
+    SessionArgPrefs prefs;
+    prefs.extraArgs = QStringLiteral("--rdio-api-key --print-config");
+    SessionArgsError error = SessionArgsError::None;
+    const QStringList args = dsd_qt::session_args_build(sys, prefs, &error);
+    expect("valid fields build", error == SessionArgsError::None && !args.isEmpty());
+    expect("and the decoder takes their argv", dsd_qt::session_args_argv_sound(args));
+    expect("an unknown option is not sound", !dsd_qt::session_args_argv_sound({QStringLiteral("--bogus")}));
+
+    dsd_qt::AppReceiver usb;
+    usb.kind = QStringLiteral("usb");
+    prefs.appReceiver = usb;
+    prefs.extraArgs = QStringLiteral("--bogus");
+    SessionArgsFault fault;
+    (void)dsd_qt::session_args_build(usb_system(), prefs, &error, nullptr, &fault);
+    expect("a replaced start's unknown app option is refused as the app's",
+           error == SessionArgsError::ExtraStructure && fault.field == SessionArgsField::AppExtras);
+}
+
+/* A save judges a row as saved: the structure is the start's (with the app's extra options as they are then). */
+void
+test_saves_leave_it_to_the_start(void) {
+    SessionArgPrefs prefs;
+    prefs.extraArgs = QStringLiteral("--bogus");
+    expect("a sound row saves whatever the app's arguments",
+           dsd_qt::session_args_saved_row_error(usb_system(), prefs).isEmpty());
+    prefs.checkStructure = false;
+    SessionArgsError error = SessionArgsError::None;
+    expect("an unchecked build builds", !dsd_qt::session_args_build(usb_system(), prefs, &error).isEmpty());
+}
+
+/* A scan session's argv: the app's extra options are its typed field. */
+void
+test_scan_build(void) {
+    QVariantMap list = usb_system();
+    SessionArgPrefs prefs;
+    prefs.extraArgs = QStringLiteral("-J --print-config -F");
+    QString error;
+    SessionArgsFault fault;
+    const QStringList args = dsd_qt::session_args_scan_build_lists(
+        list, QStringLiteral("851.375"), QStringList{QStringLiteral("/lists/scan.csv")}, prefs, &error, false, &fault);
+    expect("a scan with the app's refused arguments builds nothing", args.isEmpty());
+    expect("their field", fault.field == SessionArgsField::AppExtras);
+    expect(QStringLiteral("and the sentence the card shows (%1)").arg(error),
+           error == dsd_qt::session_args_structure_text(fault, QString(), true)
+               && error.startsWith(QLatin1String("The Extra decoder arguments in Settings were refused: -J needs")));
+    prefs.extraArgs = QStringLiteral("-F");
+    const QStringList held = dsd_qt::session_args_with_scan_hold(
+        dsd_qt::session_args_scan_build_lists(list, QStringLiteral("851.375"),
+                                              QStringList{QStringLiteral("/lists/scan.csv")}, prefs, &error),
+        QStringLiteral("--print-config"));
+    expect("a held scan's argv, the hold an option-shaped id, is sound",
+           !held.isEmpty() && dsd_qt::session_args_argv_sound(held));
+}
+
+/* The QML-facing verdict: the code, who mends it, the field, the card's sentence and the one without its instruction;
+   a refused start asks no recording folder and never reaches the host. */
+void
+test_builder_verdict(void) {
+    class Sessions : public dsd_qt::RecordingSessions {
+      public:
+        int begun = 0;
+
+        QString
+        beginSession(const QString&, const QString&, const QString&) override {
+            ++begun;
+            return QStringLiteral("/recordings/folder");
+        }
+
+        void
+        endSession() override {}
+    } sessions;
+
+    class Host : public dsd_qt::DecoderHost {
+      public:
+        int started = 0;
+
+        bool
+        isRunning() const override {
+            return false;
+        }
+
+        QString
+        statusText() const override {
+            return {};
+        }
+
+        bool
+        start(const QStringList&) override {
+            ++started;
+            return true;
+        }
+
+        void
+        stop() override {}
+    } host;
+
+    dsd_qt::AppPrefs appPrefs;
+    dsd_qt::SessionArgsBuilder builder(&appPrefs);
+    builder.setRecordingSessions(&sessions);
+    QVariantMap sys = usb_system();
+    sys.insert(QStringLiteral("name"), QStringLiteral("County"));
+    sys.insert(QStringLiteral("extraArgs"), QStringLiteral("--bogus"));
+    QVariantMap verdict = builder.build(sys, QStringLiteral("saved"));
+    expect("the source's field: the item mends it", !verdict.value("ok").toBool()
+                                                        && verdict.value("error") == QStringLiteral("extra-structure")
+                                                        && verdict.value("category") == QStringLiteral("item")
+                                                        && verdict.value("field") == QStringLiteral("systemExtras"));
+    expect(QStringLiteral("the card's sentence (%1)").arg(verdict.value("errorText").toString()),
+           verdict.value("errorText").toString()
+               == QStringLiteral("“County” has Extra decoder arguments the decoder refuses: Unrecognized "
+                                 "option (argument 1). Edit the source to correct them."));
+    expect("the switch's sentence has no instruction",
+           verdict.value("shortText").toString()
+               == QStringLiteral("“County” has Extra decoder arguments the decoder refuses: Unrecognized "
+                                 "option (argument 1)."));
+    const QVariantMap started = builder.start(sys, &host, QStringLiteral("saved"));
+    expect("a refused start asks no folder and no host",
+           !started.value("started").toBool() && sessions.begun == 0 && host.started == 0);
+    expect("roaming's check says why", !builder.startRefusalText(sys, QStringLiteral("saved")).isEmpty());
+
+    sys.remove(QStringLiteral("extraArgs"));
+    appPrefs.setExtraArgs(QStringLiteral("--frame-log --print-config"));
+    verdict = builder.build(sys);
+    expect("the app's field: Settings mends it",
+           verdict.value("category") == QStringLiteral("appExtras")
+               && verdict.value("field") == QStringLiteral("appExtras")
+               && verdict.value("errorText").toString().endsWith(QLatin1String("Edit them, then tap Retry.")));
+    appPrefs.setExtraArgs(QString());
+    expect("a sound start builds", builder.build(sys, QStringLiteral("saved")).value("ok").toBool());
+    expect("and has no refusal", builder.startRefusalText(sys, QStringLiteral("saved")).isEmpty());
+}
+
+} // namespace
+
+int
+session_args_structure_tests(void) {
+    test_refused_fields();
+    test_no_argument_text();
+    test_one_tokenization();
+    test_stored_paths();
+    test_still_taken();
+    test_saves_leave_it_to_the_start();
+    test_scan_build();
+    test_builder_verdict();
+    return g_failures;
+}

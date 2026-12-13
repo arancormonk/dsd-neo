@@ -326,6 +326,42 @@ Item {
             }
         }
 
+        // Issue #1044: arguments the decoder's own check refuses are refused As
+        // saved before any USB request, naming the field; Edit goes where it
+        // is mended, and the card says so for the app's arguments.
+        function test_refused_arguments_ask_for_no_usb_access() {
+            useHost(true);
+            testContext.setDongleStatus(false, 3, "No receiver attached");
+            var home = findChild(app, "homeFailureCard");
+            try {
+                app.startSystem(addSaved({extraArgs: "--bogus"}));
+                compare(testContext.lastDeviceAccess().count, 0, "no USB request");
+                verify(!app.awaitingUsbAccess);
+                compare(app.startError, "“County” has Extra decoder arguments the decoder refuses: Unrecognized "
+                        + "option (argument 1). Edit the source to correct them.");
+                compare(app.attemptedSource.category, "item");
+                compare(app.failureRepair(), "item");
+                compare(home.editText, "Edit source");
+                app.startError = "";
+                prefs.extraArgs = "--frame-log --print-config";
+                app.startSystem(addSaved({}));
+                compare(testContext.lastDeviceAccess().count, 0, "no USB request");
+                compare(app.startError, "The Extra decoder arguments in Settings were refused: --frame-log needs a "
+                        + "value, but an option follows it. Edit them, then tap Retry.");
+                compare(app.failureRepair(), "appExtras");
+                tryCompare(home, "editText", "Edit arguments");
+                app.editFailedSource();
+                verify(!app.wizardOpen);
+                compare(app.currentTab, 2, "Settings");
+                var extras = findChild(findChild(app, "idleSettingsScreen"), "settingsExtraArgs");
+                tryVerify(function () { return extras.input.activeFocus; }, 5000, "Extra decoder arguments focused");
+            } finally {
+                prefs.extraArgs = "";
+                app.startError = "";
+                app.currentTab = 0;
+            }
+        }
+
         // A scan list's start waits on the app receiver's device too, and one
         // with a target the receiver cannot tune is refused before any USB
         // request, naming that target.
@@ -838,7 +874,8 @@ Item {
                 {tag: "serial not found on an app dongle", receiver: usb, run: 13, repair: "receiver"},
                 {tag: "serial not found As saved", saved: {rtlSerial: "C"}, run: 13, repair: "item"},
                 {tag: "the app's arguments", receiver: usb, extras: "-r capture.bin", repair: "appExtras"},
-                {tag: "the app's arguments As saved", extras: "--", repair: "item"},
+                // Issue #1044 (B3): the app's own arguments are mended in Settings As saved too.
+                {tag: "the app's arguments As saved", extras: "--", repair: "appExtras"},
                 {tag: "the system's bandwidth", receiver: {kind: "airspy", airspy: {}},
                     saved: {decodeFlag: "-fT", bandwidthKhz: 48}, repair: "item"}
             ];

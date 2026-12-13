@@ -735,17 +735,33 @@ Item {
             compare(receiver.port, 4321);
         }
 
-        function test_15_argv_error_host_refusal_and_failed_pause_roaming() {
-            // A start the build refuses.
+        // Issue #1044 (B5): a destination whose start the build would refuse is refused before the site it leaves
+        // stops: Hill keeps listening, roaming says it could not switch, and its readings go, so the same fix does not
+        // try again. Fresh readings are checked again, still before any stop; mended, they switch.
+        function test_15a_a_destination_its_start_refuses_keeps_the_session() {
             verify(savedSystems.update(1, {ppm: "x"}));
+            var stops = calls().switchStops;
             qualifyB();
-            testContext.setLifecyclePhase(0);
-            tryVerify(function () { return app.startError.length > 0; });
-            compare(decoderHost.sessionState, 0);
+            compare(calls().switchStops, stops, "Hill was never stopped");
+            compare(decoderHost.sessionState, 2, "Hill runs on");
             compare(siteRoaming.statusText, "Could not switch to Lake");
-            verify(app.showFailure, "the usual failure card");
-            app.startError = "";
-            savedSystems.update(1, {ppm: ""});
+            verify(!siteRoaming.transactionActive);
+            verify(!app.showFailure, "no card: nothing failed to start");
+            tick(1000);
+            compare(calls().switchStops, stops, "the same fix does not try again");
+            nearB(10000);
+            nearB(10000);
+            nearB(10000);
+            compare(calls().switchStops, stops, "fresh readings are checked again before any stop");
+            compare(decoderHost.sessionState, 2);
+            verify(savedSystems.update(1, {ppm: ""}));
+            nearB(10000);
+            nearB(10000);
+            nearB(10000);
+            compare(calls().switchStops, stops + 1, "mended, fresh readings switch");
+        }
+
+        function test_15_argv_error_host_refusal_and_failed_pause_roaming() {
             // A start the host refuses.
             qualifyB();
             testContext.setLifecycleAcceptStart(false);

@@ -1160,6 +1160,7 @@ Item {
                 source: screen.failure.source || ""
                 canRetry: screen.failure.canRetry === true
                 retryText: screen.failure.retryText || qsTr("Retry")
+                editText: screen.failure.editText || qsTr("Edit source")
                 onRetry: screen.retryFailure()
                 onEdit: screen.editFailure()
                 onDismiss: screen.dismissFailure()

@@ -1526,6 +1526,61 @@ Item {
             }
         }
 
+        // Issue #1044 (B1): a start the decoder's check of its arguments would refuse is found when Listen is asked
+        // for, before the session stops: a saved system's own arguments, and the app's arguments for a list held on
+        // its row. Each is shown disabled with the reason, the session kept; checked again when picked, after a
+        // Settings change made while the menu was open.
+        function test_listen_refuses_before_the_session_stops() {
+            savedSystems.add({name: "County", sourceType: "rtltcp", host: "127.0.0.1", port: 1234,
+                freqMhz: "852.0125", extraArgs: "--bogus"});
+            var county = savedSystems.get(savedSystems.count - 1).uid;
+            var hospital = addScanList("Hospital", "ER desk", "852.0125");
+            try {
+                exploreOn("852.012500");
+                var button = listenButton();
+                tryVerify(function () { return button.visible; });
+                var stops = decoderHost.stopCalls();
+                button.activate();
+                var menu = findChild(app, "listenMenu");
+                tryVerify(function () { return menu.visible; });
+                compare(decoderHost.stopCalls(), stops, "asking stops nothing");
+                var saved = findChild(menu, "actionMenuAction1");
+                verify(!saved.enabled, "the saved system's start is refused");
+                compare(saved.Accessible.name, "Start “County”. “County” has Extra decoder arguments the decoder "
+                        + "refuses: Unrecognized option (argument 1).");
+                var held = findChild(menu, "actionMenuAction0");
+                verify(held.enabled, "the list can start");
+                // The app's arguments change while the menu is open: the pick checks again and stops nothing.
+                prefs.extraArgs = "-J --print-config -F";
+                held.activate();
+                compare(decoderHost.stopCalls(), stops, "the pick stops nothing");
+                verify(!app.pendingRestart);
+                tryVerify(function () { return menu.visible; }, 5000, "the menu again, refreshed");
+                var refused = findChild(menu, "actionMenuAction0");
+                verify(!refused.enabled);
+                verify(refused.Accessible.name.indexOf("The Extra decoder arguments in Settings were refused: -J "
+                                                       + "needs a value, but an option follows it") > 0,
+                       refused.Accessible.name);
+                compare(decoderHost.sessionState, 2, "the Explore session runs on");
+                // Mended, the same pick starts the list held on its row.
+                prefs.extraArgs = "";
+                menu.visible = false;
+                button.activate();
+                tryVerify(function () { return menu.visible; });
+                findChild(menu, "actionMenuAction0").activate();
+                tryCompare(decoderHost, "sessionState", 1);
+                compare(heldTarget(testContext.lastStartArgs()), hospital.entries[0].uid);
+            } finally {
+                prefs.extraArgs = "";
+                endExplore();
+                testContext.setLifecyclePhase(2);
+                removeScanLists([hospital.uid]);
+                var at = savedSystems.rowForUid(county);
+                if (at >= 0)
+                    savedSystems.remove(at);
+            }
+        }
+
         // A scan list's entry for a saved system is a target of that list too: on the system's channel, Explore
         // offers to listen with the list held on that entry, beside starting the saved system itself.
         function test_listen_offers_a_list_held_on_its_saved_system_entry() {

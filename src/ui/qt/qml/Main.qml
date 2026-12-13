@@ -250,15 +250,23 @@ Window {
      * Where the failure card's Edit source mends the failed attempt (design
      * 7): "sites" for an avoided site, whose avoid only its site list clears
      * (A-B5); on a start the app receiver ran, "receiver" (Settings'
-     * Receiver sheet) for its refusals and its failures at run time and
+     * Receiver sheet) for its refusals and its failures at run time;
      * "appExtras" (Settings' Extra decoder arguments) for what the app's own
-     * options refused; "item" (what was started, in its own editor) for
-     * anything else, and for every start As saved.
+     * options refused, on any start (issue #1044); "item" (what was started,
+     * in its own editor) for anything else, and for a receiver failure As
+     * saved.
      */
     function failureRepair() {
         var attempt = attemptedSource;
+        if (!attempt)
+            return "item";
         if (attempt.category === "sites")
             return "sites";
+        // Issue #1044 (B3): the app's own extra options are mended in
+        // Settings on every start, As saved included: the source's editor
+        // cannot change them.
+        if (attempt.category === "appExtras")
+            return "appExtras";
         if (attempt.overridden !== true)
             return "item";
         if (attempt.category === "receiver" || mainRoot.receiverFailedAtRun(attempt))
@@ -609,6 +617,13 @@ Window {
             commands.tuneHz(action.hz);
             return;
         }
+        // Issue #1044 (B1): checked again as it is picked, before the
+        // session stops (Settings can change while the menu is open): one
+        // that cannot start is shown in the menu, disabled, saying why.
+        if (mainRoot.listenRefusal(action).length) {
+            mainRoot.showListenMenu(mainRoot.checkedListenActions(mainRoot.listenActions));
+            return;
+        }
         cancelPendingRestart("start");
         pendingStart = null;
         pendingStartRow = -1;
@@ -631,13 +646,43 @@ Window {
     // them, as they stand when it opens. One that cannot run (an avoided saved
     // system) opens the menu too, whose row shows it disabled and says why.
     function requestListen() {
-        var actions = mainRoot.listenActions;
+        var actions = mainRoot.checkedListenActions(mainRoot.listenActions);
         if (actions.length === 1 && actions[0].enabled !== false) {
             mainRoot.listenWith(actions[0]);
         } else if (actions.length > 0) {
-            listenMenu.actions = actions.slice();
-            listenMenu.visible = true;
+            mainRoot.showListenMenu(actions);
         }
+    }
+    function showListenMenu(actions) {
+        listenMenu.actions = actions.slice();
+        listenMenu.visible = true;
+    }
+    /**
+     * Issue #1044 (B1): why Listen @p action cannot replace the running
+     * session, or empty: a saved system's start checks (savedSwitchRefusal())
+     * or its scan list's, held on the row (scanSwitchRefusal()). The in-place
+     * tune of a scan-list session's own row always can.
+     */
+    function listenRefusal(action) {
+        if (action.key === "saved")
+            return mainRoot.savedSwitchRefusal(action.uid);
+        if (action.key === "scan")
+            return mainRoot.scanSwitchRefusal(action.listUid, action.targetId);
+        return "";
+    }
+    /**
+     * @p actions as Listen offers them now: each that cannot start, disabled,
+     * its reason as its description, as an avoided site is. Checked when
+     * Listen is asked for, not as the tuning moves: a check builds the
+     * start's arguments.
+     */
+    function checkedListenActions(actions) {
+        return actions.map(function (action) {
+            if (action.enabled === false)
+                return action;
+            var refusal = mainRoot.listenRefusal(action);
+            return refusal.length ? Object.assign({}, action, {enabled: false, description: refusal}) : action;
+        });
     }
     function finishPendingRestart() {
         if (!pendingRestart || decoderHost.sessionState !== 0)
@@ -748,24 +793,46 @@ Window {
     }
     /**
      * Why a running session should not be stopped to start saved system
-     * @p uid, or empty: the saved start's own refusal, then (issue #924) the
-     * receiver checks its start runs before any USB request, then the whole
-     * build of its arguments on the receiver it would run on (an incomplete
-     * extra option, a key or profile that cannot be used), which changes
-     * nothing. Signal search's handoff and the site chooser's switches ask
-     * before anything stops; the start checks again, for what changes while
-     * the session stops.
+     * @p uid, or empty: the saved start's own refusal, then the checks its
+     * start runs before any USB request (startRefusal(): the receiver's
+     * (issue #924), then the whole build of its arguments on the receiver it
+     * would run on, an incomplete extra option, a key or profile that cannot
+     * be used, an argument the decoder refuses (issue #1044)), which change
+     * nothing. Signal search's handoff, the site chooser's switches and
+     * Listen with its settings ask before anything stops; the start checks
+     * again, for what changes while the session stops.
      */
     function savedSwitchRefusal(uid) {
         var refusal = savedStartRefusal(uid);
         if (refusal.length)
             return refusal;
         var saved = savedSystems.get(savedSystems.rowForUid(uid));
-        var refused = mainRoot.startRefusal(saved, false, []);
-        if (refused)
-            return mainRoot.startErrorText(refused, saved.name);
-        var built = sessionArgs.build(saved);
-        return built.ok ? "" : mainRoot.startErrorText(built, saved.name);
+        return mainRoot.switchRefusalText(mainRoot.startRefusal(saved, false, [], "", "saved"), saved.name);
+    }
+    /**
+     * Issue #1044: the sentence for @p refused (startRefusal()'s answer for a
+     * start of @p name), or empty for none, where a switch was asked for
+     * while a session runs (the site chooser, Signal search, the Listen
+     * menu): a structural refusal without the failure card's instruction.
+     */
+    function switchRefusalText(refused, name) {
+        if (!refused)
+            return "";
+        return refused.shortText ? refused.shortText : mainRoot.startErrorText(refused, name);
+    }
+    /**
+     * Issue #1044 (B1): why scan list @p listUid cannot start held on
+     * @p targetId in place of the running session, or empty: a removed or
+     * draft list, then its start's checks with the hold.
+     */
+    function scanSwitchRefusal(listUid, targetId) {
+        var list = scanLists.getByUid(listUid);
+        if (!list || !list.uid)
+            return qsTr("This source was removed. Choose another source.");
+        if (list.isDraft)
+            return scanListStarter.draftRefusal;
+        var refused = mainRoot.startRefusal(list, true, [], targetId || "", "scan");
+        return refused ? refused.error : "";
     }
     /**
      * Leave Signal search for another session, as one operation.
@@ -791,9 +858,9 @@ Window {
             // receiver attached now, and the app receiver): refused on the
             // search screen before the search stops; its start checks again.
             var here = mainRoot.onAttachedReceiver(request.system);
-            var hereRefused = mainRoot.startRefusal(here, false, []);
+            var hereRefused = mainRoot.startRefusal(here, false, [], "", "");
             if (hereRefused) {
-                signalSearchScreen.localFailure = mainRoot.startErrorText(hereRefused, here.name);
+                signalSearchScreen.localFailure = mainRoot.switchRefusalText(hereRefused, here.name);
                 return;
             }
         }
@@ -2254,12 +2321,25 @@ Window {
      * TETRA). A scan: each of its lists' own checks, on the receiver it runs
      * on (an Airspy's tuning range over every target among them); uid names
      * the list refused, which Edit source opens.
+     *
+     * Issue #1044: then the whole build of its arguments, in memory, as the
+     * start of @p kind ("saved" adds the system's DMR channels file) will
+     * build them, with the decoder's own check of their structure: nothing
+     * the build refuses asks for a receiver or stops a session. A scan's
+     * @p holdTarget is checked as the hold its start carries. A structural
+     * refusal also gives field and shortText (its sentence without the
+     * card's instruction).
      */
-    function startRefusal(map, scan, companions) {
+    function startRefusal(map, scan, companions, holdTarget, kind) {
         if (!scan) {
             var refused = sessionArgs.preflightError(map);
-            return refused.code ? {error: refused.code, errorText: refused.message, bandwidthChoices: refused.bandwidthChoices,
-                                   category: refused.category || "item", uid: map.uid || ""} : null;
+            if (refused.code)
+                return {error: refused.code, errorText: refused.message, bandwidthChoices: refused.bandwidthChoices,
+                        category: refused.category || "item", uid: map.uid || ""};
+            var built = sessionArgs.build(map, kind || "");
+            return built.ok ? null : {error: built.error, errorText: built.errorText, bandwidthChoices: built.bandwidthChoices,
+                                      profileError: built.profileError, shortText: built.shortText || "",
+                                      field: built.field || "", category: built.category || "item", uid: map.uid || ""};
         }
         // Gate r1 F8: the lists as the one session they start, on its
         // receiver: what only the bundle shows (a companion that cannot join,
@@ -2267,7 +2347,7 @@ Window {
         if (typeof scanListStarter.preflightBundle === "function") {
             var bundle = scanListStarter.preflightBundle(map.uid || "", companions.map(function (list) {
                 return list.uid || "";
-            }));
+            }), holdTarget || "");
             return bundle && bundle.message ? {error: bundle.message, category: bundle.category || "item",
                                                uid: bundle.uid || map.uid || ""} : null;
         }
@@ -2305,7 +2385,7 @@ Window {
         if (built.error === "am-needs-radio")
             return qsTr("“%1” decodes AM, which needs a radio source: network and file audio arrives already demodulated. Edit the source to correct it.").arg(name);
         if (["call-recording-option", "call-recording-static-wav", "fixed-stream-input", "extra-incomplete", "rtl-serial",
-             "stop-generation"].indexOf(built.error) >= 0 || mainRoot.receiverErrors.indexOf(built.error) >= 0)
+             "stop-generation", "extra-structure"].indexOf(built.error) >= 0 || mainRoot.receiverErrors.indexOf(built.error) >= 0)
             return built.errorText;
         if (built.error === "recording-missing")
             return qsTr("The recording for “%1” is missing. Edit the system and choose its recording again.").arg(name);
@@ -2355,7 +2435,7 @@ Window {
             remember: remember
         });
         completionMessage = "";
-        var refusal = mainRoot.startRefusal(map, scan, companions);
+        var refusal = mainRoot.startRefusal(map, scan, companions, holdTarget, row >= 0 ? "saved" : "");
         if (refusal) {
             if (roam)
                 siteRoaming.noteStartResult(roam.roamId, {
@@ -2790,7 +2870,8 @@ Window {
                     message: mainRoot.showFailure ? mainRoot.failureMessage() : "",
                     source: mainRoot.sourceLabel(),
                     canRetry: !decoderHost.sessionActive && !decoderHost.transitioning,
-                    retryText: mainRoot.receiverNoticeShown ? qsTr("Reconnect") : qsTr("Retry")
+                    retryText: mainRoot.receiverNoticeShown ? qsTr("Reconnect") : qsTr("Retry"),
+                    editText: mainRoot.showFailure && mainRoot.failureRepair() === "appExtras" ? qsTr("Edit arguments") : qsTr("Edit source")
                 })
             // B1: an Airspy is as much a brokered receiver as an RTL-SDR.
             localDeviceRelevant: !mainRoot.showFailure || !mainRoot.attemptedSource || mainRoot.attemptedSource.system.sourceType === "usb" || mainRoot.attemptedSource.system.sourceType === "airspy"

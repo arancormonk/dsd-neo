@@ -681,12 +681,12 @@ extra_sets_long_option(const QString& tokens, QLatin1String name) {
 
 bool
 session_args_extra_sets_pause_hold(const QString& tokens) {
-    return extra_sets_long_option(tokens, QLatin1String("--analog-record-max-gap-ms"));
+    return extra_sets_long_option(typed_field(tokens), QLatin1String("--analog-record-max-gap-ms"));
 }
 
 bool
 session_args_extra_sets_preroll(const QString& tokens) {
-    return extra_sets_long_option(tokens, QLatin1String("--analog-record-preroll-ms"));
+    return extra_sets_long_option(typed_field(tokens), QLatin1String("--analog-record-preroll-ms"));
 }
 
 namespace {
@@ -1824,7 +1824,8 @@ app_receiver_refusal(const QVariantMap& system, const SessionArgPrefs& prefs) {
 } // namespace
 
 SessionArgsError
-session_args_scan_preflight_error(const QVariantMap& list, const SessionArgPrefs& prefs) {
+session_args_scan_preflight_error(const QVariantMap& list, const SessionArgPrefs& untyped) {
+    const SessionArgPrefs prefs = typed_prefs(untyped); // issue #1044 (B7): as the argv carries them
     QVariantMap system = session_args_apply_app_receiver(list, prefs.appReceiver);
     // A list's tuner has no decode flag or extra options of its own: only the app's reach its argv.
     system.remove(QStringLiteral("decodeFlag"));
@@ -2503,7 +2504,12 @@ session_args_saved_row_error(const QVariantMap& system, const SessionArgPrefs& p
 }
 
 QVariantMap
-session_args_receiver_option_conflict(const QVariantMap& system, const QString& kind, const SessionArgPrefs& prefs) {
+session_args_receiver_option_conflict(const QVariantMap& untypedSystem, const QString& kind,
+                                      const SessionArgPrefs& untyped) {
+    // Issue #1044 (B7): the fields as the argv carries them.
+    const QVariantMap system = typed_system(untypedSystem);
+    const SessionArgPrefs prefs = typed_prefs(untyped);
+
     const struct {
         const char* field = nullptr;
         QString tokens;
@@ -2613,8 +2619,10 @@ session_args_error_owner(SessionArgsError error, const QVariantMap& system, cons
         case SessionArgsError::ReceiverArgsAppExtras: return QStringLiteral("appExtras");
         default: break;
     }
-    /* An extra-option refusal the app's own extra options make, whatever the system's say. */
-    const SessionArgsError appOnly = session_args_extra_error(QVariantMap(), prefs.extraArgs, prefs);
+    /* An extra-option refusal the app's own extra options make, whatever the system's say, read as the argv carries
+       them (issue #1044, B7). */
+    const SessionArgPrefs typed = typed_prefs(prefs);
+    const SessionArgsError appOnly = session_args_extra_error(QVariantMap(), typed.extraArgs, typed);
     return appOnly == error ? QStringLiteral("appExtras") : QStringLiteral("item");
 }
 
@@ -2655,8 +2663,9 @@ SessionArgsBuilder::verdict(SessionArgsError error, const QVariantMap& system, c
     if (error == SessionArgsError::FixedStreamInput) {
         /* The input the refusal names (issue #947), in build_refusal()'s order: the extra options', else the file
            path's. */
-        const QString tokens = system.value(QStringLiteral("extraArgs")).toString() + QLatin1Char(' ') + prefs.extraArgs
-                               + QLatin1Char(' ') + system.value(QStringLiteral("decodeFlag")).toString();
+        const QString tokens = typed_field(system.value(QStringLiteral("extraArgs")).toString()) + QLatin1Char(' ')
+                               + typed_field(prefs.extraArgs) + QLatin1Char(' ')
+                               + system.value(QStringLiteral("decodeFlag")).toString();
         const dsd_fixed_stream_kind extra = extra_fixed_stream_kind(tokens);
         if (extra != DSD_FIXED_STREAM_NONE) {
             message = fixed_stream_extra_text(extra);
@@ -2684,6 +2693,16 @@ SessionArgsBuilder::build(const QVariantMap& system, const QString& kind) const 
     SessionArgsFault fault;
     (void)buildArgs(input, prefs, &error, &profileError, &fault);
     return verdict(error, input, prefs, profileError, &fault);
+}
+
+QString
+SessionArgsBuilder::startRefusalText(const QVariantMap& map, const QString& kind) const {
+    const QVariantMap preflight = preflightError(map);
+    if (!preflight.isEmpty()) {
+        return preflight.value(QStringLiteral("message")).toString();
+    }
+    const QVariantMap built = build(map, kind);
+    return built.value(QStringLiteral("ok")).toBool() ? QString() : built.value(QStringLiteral("errorText")).toString();
 }
 
 void

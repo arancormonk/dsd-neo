@@ -476,10 +476,16 @@ publish_location(QQmlContext* context, DecoderHost* host, RadioReferenceModel* r
    map (#800). Main.qml feeds it the session and carries out its switches. */
 static void
 publish_site_roaming(QQmlContext* context, DecoderHost* host, AppPrefs* prefs, SavedSystemsModel* systems,
-                     LocationFeed* feed, QObject* owner) {
+                     LocationFeed* feed, const SessionArgsBuilder* sessionArgs, QObject* owner) {
     auto* roaming = new SiteRoaming(prefs, systems, owner);
     roaming->setLocationFeed(feed);
     roaming->setHost(host);
+    // Issue #1044: a switch whose start would be refused keeps the session it would leave; no builder, no switch.
+    const QPointer<const SessionArgsBuilder> guarded(sessionArgs);
+    roaming->setStartCheck([guarded](const QVariantMap& site) {
+        return guarded.isNull() ? QStringLiteral("Its settings could not be checked.")
+                                : guarded->startRefusalText(site, QStringLiteral("saved"));
+    });
     context->setContextProperty(QStringLiteral("siteRoaming"), roaming);
 }
 
@@ -638,7 +644,7 @@ ui_load(QQmlApplicationEngine& engine, DecoderHost* host) {
     context->setContextProperty(QStringLiteral("knownFrequencies"), knownFrequencies);
     publish_listen(context, listenPins, systems, prefs, importedFiles, host, &engine);
     LocationFeed* locationFeed = publish_location(context, host, radioReference, &engine);
-    publish_site_roaming(context, host, prefs, systems, locationFeed, &engine);
+    publish_site_roaming(context, host, prefs, systems, locationFeed, sessionArgs, &engine);
     context->setContextProperty(QStringLiteral("signalSearch"), signalSearch);
     publish_app_context(context, host, radioReference, prefs, &engine);
 

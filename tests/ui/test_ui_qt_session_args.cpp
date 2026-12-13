@@ -59,6 +59,7 @@
 #include "test_ui_qt_session_args_add_sites.h"
 #include "test_ui_qt_session_args_receiver.h"
 #include "test_ui_qt_session_args_receiver_edit.h"
+#include "test_ui_qt_session_args_structure.h"
 
 using dsd_qt::session_args_build;
 using dsd_qt::session_args_freq_valid;
@@ -3506,6 +3507,7 @@ main(int argc, char** argv) {
     g_failures += session_args_receiver_tests();
     g_failures += session_args_add_sites_tests();
     g_failures += session_args_receiver_edit_tests();
+    g_failures += session_args_structure_tests();
     if (g_failures != 0) {
         DSD_FPRINTF(stderr, "%d failure(s)\n", g_failures);
         return 1;

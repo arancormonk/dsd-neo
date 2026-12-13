@@ -647,6 +647,9 @@ class SessionArgsBuilder : public QObject {
     /** @brief session_args_receiver_option_conflict() with the live prefs: what SavedSystemsModel::updateReceiver()
      *         holds a row to before it switches the row to receiver @p kind. */
     QVariantMap receiverOptionConflict(const QVariantMap& system, const QString& kind) const;
+    /** @brief Why a start of @p map as @p kind would be refused before it runs, or empty (issue #1044): the preflight's
+     *  refusal (preflightError()), then the build's (build()). For a caller outside QML, GPS roaming's switch. */
+    QString startRefusalText(const QVariantMap& map, const QString& kind) const;
     /** @brief The endpoint rule's reason, or empty; see session_args_endpoint_error(). */
     Q_INVOKABLE static QString endpointError(const QString& host, const QVariant& port);
     /** @brief Whether @p serial names an Airspy (empty, or 16 hexadecimal digits); app_receiver_airspy_serial_valid(). */
