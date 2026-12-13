@@ -334,6 +334,8 @@ all, and the status line gives the rule; a rule the session's own save already b
 keeps it or fixes it. The same rules refuse a channel-map or P25 band-plan import, the `-Y` scanner toggle and a
 RadioReference import while a trunk scan waits for the next start. A config whose new input does not start is rolled
 back to the input that ran, and like a refused one ("Config not applied") it leaves nothing waiting for the next start.
+The device error such a failed open reports does not end the session with exit status 1 once an input opens again (the
+input put back, or a later one); a receiver that ended or a stream that failed still does.
 A value waiting for the next start, an earlier config's or this config's own, that would then sit beside something the
 session keeps (the scanner, a paused `-Y` scan, a band plan) in a way the next start refuses is dropped, and the status
 line and log say so. Two startup refusals are not checked here, because the saved config alone cannot tell: a trunk

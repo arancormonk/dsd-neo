@@ -383,7 +383,9 @@ dsd-neo -fs -i ifaudio --if-spectrum inverted --if-channel left   # the system d
   also keep the default it read first, or offer it under an alias). When the stereo open fails, one mono open is tried; every `--if-channel` then reads the one channel,
   and the log says left and right cannot be told apart. The channels are those the host delivers: a sound server that
   upmixes a mono device delivers left = right.
-- A device that does not open at the start ends it with exit status 1. One that fails later, or whose backend reports
+- A device that does not open at the start ends it with exit status 1. A device that does not open after a switch
+  (the IF audio row while the card is unplugged, or an Airspy that is not attached) no longer counts once an input
+  opens: reopened with its row, the IF input clears it, and a normal quit exits 0. One that fails later, or whose backend reports
   lost audio (a PulseAudio hole, suspend or move; a PortAudio overflow), is closed and opened again, at once and then
   after 0.2 s more per failed try, up to 2 s, the read that saw the loss dropped with whatever the device still held.
   The decoder takes the gap as a stream gap on the same carrier: it ends the call it was decoding before the first sample

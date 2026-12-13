@@ -237,7 +237,7 @@ static const NcMenuItem INPUT_SOURCE_ITEMS[] = {
     {.id = "src.rtl",
      .label_fn = lbl_src_rtl,
      .help = "Decode from the radio input this session last used (an RTL-SDR, rtl_tcp server, SoapySDR device, I/Q "
-             "replay or I/Q stream), else the RTL-SDR.",
+             "replay, I/Q stream or IF audio input), else the RTL-SDR.",
      .on_select = switch_to_rtl},
 #endif
     {.id = "src.tcp",

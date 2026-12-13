@@ -10595,8 +10595,9 @@ cfg_overlay_next_start_fields(dsdneoUserConfig* next, const void* ctx) {
 /* A config that keeps a running fixed live stream (issues #743, #947, D5), naming no input that replaces it, and turns
    trunking, the -Y scanner or a trunk scan on is refused before anything changes, naming the key, as --validate-config
    and the next start refuse it: the stream cannot retune, and the owner settle (cfg_settle_scan_owner()) would leave
-   them off while the command said it applied. The next-start check cannot see it for an IF audio input, whose save is
-   the [input] the session loaded (dsd_opts_input_saves_loaded_input()), not the stream that runs. */
+   them off while the command said it applied. The next-start check cannot see it: it judges the session's save, a
+   snapshot that writes trunking and the scanners off beside a fixed stream's [input]
+   (dsd_user_config_turn_off_beside_fixed_stream()), not what the running stream would be asked to do. */
 static int
 cfg_check_fixed_stream_kept(const dsd_opts* opts, dsd_state* state, const dsdneoUserConfig* cfg) {
     if (!dsd_opts_input_is_fixed_stream(opts) || dsd_user_config_input_sets_device(cfg)) {

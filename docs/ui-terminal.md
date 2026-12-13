@@ -669,9 +669,10 @@ server (`| rtl_tcp: <host>:<port>;`), an I/Q replay (`| I/Q replay: <file>;`) an
 `mono` once the device opened with one channel, `inverted` after `IF` for an inverted IF, and its state last:
 `opening`, `receiving`, `no input` or `reopening`; a device name too long for the row is cut, marked `...`); the
 receiver row of a replay or stream has no gain or PPM. The Input menu's source line names it the same way
-(`Source: IF audio Receiver (12 kHz IF, 48 kHz, mix)`), and its radio submenu is titled `IF audio input`. Switch source
-offers no IF audio row: the input is started from the command line or a config's `[input]` at startup (a config loaded
-later never starts it). A SoapySDR device's source
+(`Source: IF audio Receiver (12 kHz IF, 48 kHz, mix)`), and its radio submenu is titled `IF audio input`. No Switch source
+row starts an IF audio input: it is started from the command line or a config's `[input]` at startup (a config loaded
+later never starts it). Once the session started one, the RTL-SDR row reopens it after a switch away
+(`IF audio Receiver (12 kHz IF, 48 kHz, mix)`). A SoapySDR device's source
 row starts `| Soapy;` and ends with its arguments (`Args: driver=...;`), so at 80 columns `FRQ:` still fits ahead of
 the cut. Auto PPM and `External RTL Tuning on UDP` are rows of their own. Rows whose text changes only with
 configuration or with a scan target wrap as before, so a key or a file path is never hidden: the trunking and EDACS

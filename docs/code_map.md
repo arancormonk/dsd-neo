@@ -7191,17 +7191,33 @@ suite runs under this compiler.
     at. Tests:
     `CORE_AUDIO_INPUT_RATE`, `CORE_AUDIO_INPUT_SWITCH`, `CORE_AUDIO_OPEN_INPUT`, `APP_COMMAND_QUEUE`.
   - Session input failure latch (`include/dsd-neo/runtime/input_failure.h`, `src/runtime/input_failure.c`): the last
-    failure of the session's input, kind and native code (`dsd_input_failure_report()`; `dsd_input_failure_clear()`
-    at the session's start and when an Airspy opens or an rtl_tcp server connects), which
-    `dsd_engine_run_with_lifecycle()` reads at the end to return 1 after a device failure. A mutex guards it, since
-    device threads report. `dsd_input_failure_generation()` counts its writes, a clear included, so a caller can tell
-    that something wrote the latch even when the write repeats the failure latched (the rollback restart,
-    `svc_rtl_restart_recovery_locked()`). Beside the latch, the committed receiver ending
-    (`dsd_input_failure_commit_receiver_end()`, `dsd_input_failure_receiver_ended()`; cleared only by
-    `dsd_input_failure_clear()`, and not counted by the generation): set only by the radio path that ends a session for
-    its USB receiver, when it raises the exit flag. The latch alone is not that fact, since a path that recovers may
-    write and restore it (an Airspy reconfigure that fails, rolls back and keeps streaming). Tests:
-    `RUNTIME_INPUT_FAILURE`, `IO_RTL_READER_EXIT`, `IO_USB_PROGRESS_MONITOR`.
+    failure of the session's input, kind, native code and provenance, which `dsd_engine_run_with_lifecycle()` reads at
+    the end to return 1 after a device failure, a replay's file failure or a CONFIGURATION failure that is not an
+    open's (a restored rate that cannot run the analog filter). A mutex guards it, since device threads report.
+    Provenance (issue #1027): a failed open reports with `dsd_input_failure_report_open()` (USB, rtl_tcp connect and
+    resolve, Airspy, IF audio and I/Q stream opens, the startup TCP audio connect, the file, pipe and symbol-input opens
+    in `dsd_audio.c`), and every successful device, server or stream open calls `dsd_input_failure_open_succeeded()`,
+    which clears only such an open failure (rtl_tcp once its header is read and the connection published or released
+    to the reader; a switch to a PCM input with no radio stream behind it, `svc_switch_input_request()`). Every other
+    write (`dsd_input_failure_report()`: a stream or reader that failed, a replay read failure, a restore after a
+    refused retune, a post-open wedge in an Airspy start or a stream start) holds until the session's reset
+    (`dsd_input_failure_clear()`, at the engine's and the bootstrap's start) against every later write, which is
+    refused and not counted. A cancelled open (a stop or exit during an I/Q stream's or rtl_tcp's resolve, connect,
+    header or release; `dsd_iq_net_open_error::cancelled`) reports and clears nothing. `dsd_input_failure_generation()`
+    counts the accepted writes, so a caller can tell that something wrote the latch even when the write repeats the
+    failure latched. The rollback restart (`svc_rtl_restart_recovery_locked()`) reads the record whole
+    (`dsd_input_failure_get_record()`) and puts the failure from before the change back with
+    `dsd_input_failure_restore_if_unchanged()`: only over the change's own write, read before its stop, and its
+    failed-restart fallback in the same locked step. The receiver ending (`dsd_input_failure_report_receiver_end()`,
+    `dsd_input_failure_receiver_ended()`; cleared only by `dsd_input_failure_clear()`) is published with its failure
+    in one write by the radio path that ends a session for its receiver, when it raises the exit flag; a non-open
+    failure latched before it keeps its kind and code. Limits: a create that opens and then a stream start that fails
+    without reporting (input ring sizing, the demod thread) leaves the latch clear, so the quit exits 0 while the
+    row's failure toast shows, as for an Airspy; a restart or switch queued while a replay that could not be read is
+    still draining stops that replay, and the exit status stays 1, since its read failure is not an open's. Soapy and
+    replay creates report nothing when they fail. Tests: `RUNTIME_INPUT_FAILURE`, `IO_RTL_READER_EXIT`,
+    `IO_USB_PROGRESS_MONITOR`, `IO_RTL_TCP_RECONNECT`, `IO_NET_IQ_STREAM`, `IO_IF_AUDIO`, `UI_MENU_SERVICES`,
+    `ENGINE_RUN_SETUP`.
 - Build files: `src/runtime/CMakeLists.txt`
 - Config docs: `docs/config-system.md`, `docs/radioreference-import.md`
 
@@ -13442,7 +13458,8 @@ Key public headers:
     timeout. Callbacks run on the reader thread with no reader lock held; a RECONNECT or RESUME event comes before the
     first sample after it, which is where the stream boundary belongs. TCP: the carry of a partial sample survives a
     stall and is discarded at a reconnect; a loss reconnects forever, resolving again at every attempt, the first at
-    once and then 0.2 s x attempt (cap 2 s) in 20 ms slices; a connection that ends before it delivers a sample does not
+    once and then 0.2 s x attempt (cap 2 s, `dsd_iq_net_backoff_wait_ms()`, the attempt count stopping at the cap) in
+    20 ms slices; a connection that ends before it delivers a sample does not
     reset the attempt count, so a server that accepts and closes is backed off. UDP: datagrams must hold whole samples
     (others dropped whole, one warning per run naming the packet size, and a KNOWN_LOSS event when from the locked
     sender); empty datagrams are ignored and are no sign of life; the first valid sender is locked and others dropped
@@ -13535,14 +13552,18 @@ Key public headers:
     name "the receiver's IF"), and the auto squelch's floor is keyed by the IF settings too. `rtl_if_audio_create()`
     builds the converter and starts the reader thread, which makes the first open (48 kHz 16-bit stereo, else one mono
     open; `dsd_audio_params::exact_device`; a backend with no loss count fails it) and hands its result back before
-    the create returns: a device that does not open fails the start (exit 1 at startup). The reader then holds the
-    device until `rtl_if_audio_start()` (the backend reader's start) lets it write.
+    the create returns: a device that does not open fails the start (exit 1 at startup), reported as an open's failure,
+    and one that opens takes back an earlier open's failure (`dsd_input_failure_open_succeeded()`, issue #1027); a
+    cancelled open does neither. The reader then holds the device until `rtl_if_audio_start()` (the backend reader's
+    start) lets it write.
   - Read loop, on the reader thread, which owns the device, the converter and the ingest: `dsd_audio_read_held()`
     with recover 0 (never a blocking read), a 5 ms wait between empty polls that a stop ends (a condition variable);
     the loss count (`dsd_audio_input_loss_count()`) after every poll, an empty one included. A read that fails, or a
     count that moved, drops that read's frames, closes the device (dropping what it still holds) and reopens it at
     once, then after `DSD_IQ_NET_BACKOFF_STEP_MS` more per attempt of the outage up to `DSD_IQ_NET_BACKOFF_MAX_MS` (an
-    open whose first read fails counts; the first audio accepted ends the outage), quietly. A handle's count starts at
+    open whose first read fails counts; the first audio accepted ends the outage), quietly: the wait and the count are
+    the I/Q stream's saturating ones (`dsd_iq_net_backoff_wait_ms()`, `dsd_iq_net_backoff_next_attempt()`), and a test
+    sees each wait asked for (`rtl_if_audio_test_set_backoff()`). A handle's count starts at
     0, so one already moved at the first poll is a loss too. One
     log line when it went down and one when audio came back; the outage (unavailable, `REOPENING`,
     `rtl_stream_input_level_reset()`, `No input`) is published before the handle's close, whose host call may block.
