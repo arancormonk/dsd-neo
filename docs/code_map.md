@@ -6179,7 +6179,7 @@ suite runs under this compiler.
       which have a source of their own, and a name starting with `-` that is not `-`, issue #1037; a live apply refuses
       `-` too, `cfg_live_file_path_refusal()` in `app_command_queue.c`, also for a sourceless patch merged into a
       retained file input). A receiver's IF audio source (issue #947, `DSDCFG_INPUT_IFAUDIO`):
-      `if_device` (held as `pulse_source`: a refused name fails the load, `is_device_key()`; a save of one the INI cannot
+      `if_device` (held as `pulse_source`: a refused name fails the load, `user_config_whole_text_capacity()`; a save of one the INI cannot
       hold fails), `if_freq`, and the IF settings `if_hz` / `if_spectrum` / `if_channel` (`dsdneoUserConfig::if_settings`,
       applied to `dsd_opts::real_if` and saved for this source only), each with an `_is_set` flag the retained-input
       merge reads from an `ifaudio` patch (`k_if_input_keys`), so a patch naming a default applies it. The five keys
@@ -14422,7 +14422,7 @@ Notes:
   `name_too_long` (empty name), which the terminal chooser and the startup picker list as not selectable. The config
   keys hold the name literally. A config naming a longer one, or whose device key sits on a line the reader drops whole
   (its first token read, `dropped_line_refuses_config()`), fails the whole load with
-  `DSD_USER_CONFIG_DEVICE_NAME_REFUSED` (`device_value_refuses_config()`; includes and profile overlays too, and
+  `DSD_USER_CONFIG_DEVICE_NAME_REFUSED` (`text_value_refuses_config()`; includes and profile overlays too, and
   `dsd_user_config_apply_key()` refuses the key): startup stops (`bootstrap_handle_failed_user_config_load()`; a
   `--validate-config` run validates instead), a live load submits nothing (`dsd_app_config_load_submit()`). A save of
   a name the loader would not read back unchanged (`user_config_quoted_value_survives()`: a line break, a `#` or `;`
