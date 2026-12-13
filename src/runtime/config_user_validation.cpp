@@ -1503,6 +1503,9 @@ parse_validation_include(config_validation_scan_t* scan, const char* line, char*
        has a limit of its own (issue #931). */
     std::string include_line(line);
     int rc = user_config_parse_include_directive_line(&include_line[0], include_path, include_path_size);
+    if (rc == USER_CONFIG_INCLUDE_PATH_TOO_LONG) {
+        return rc; /* reported by its line, and the includes after it are read on */
+    }
     if (rc < 0) {
         scan->scan_includes = 0;
         return 0;
@@ -1543,6 +1546,15 @@ validate_config_stream_line(char* line, int line_num, config_validation_scan_t* 
         validate_config_line(p, line_num, scan->current_section, scan->is_profile_section, diags);
     }
     set_scan_diagnostic_sources(scan, diags, first_diag);
+    if (include_parse_rc == USER_CONFIG_INCLUDE_PATH_TOO_LONG) {
+        first_diag = diags->count;
+        char msg[128];
+        DSD_SNPRINTF(msg, sizeof msg, "Include path is longer than %zu bytes; the include is skipped",
+                     sizeof include_path - 1U);
+        dsdcfg_diags_add(diags, DSDCFG_DIAG_ERROR, line_num, "", "include", msg);
+        set_scan_diagnostic_sources(scan, diags, first_diag);
+        return;
+    }
     if (include_parse_rc <= 0) {
         return;
     }

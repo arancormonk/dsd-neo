@@ -243,6 +243,9 @@ source = "rtl"  # overrides anything from includes
   an unsupported persisted version are skipped during normal startup so they
   cannot discard the root configuration. `--validate-config` still reports
   these problems as errors.
+- An include whose path is longer than 1023 bytes is invalid: it is skipped with a
+  warning naming the file and line, never opened cut to a path that names another
+  file, and `--validate-config` reports it as an error.
 - Circular includes are detected and silently skipped.
 - Included files are processed first; main file values override includes.
 - Profile sections in included files are ignored (profiles are only read

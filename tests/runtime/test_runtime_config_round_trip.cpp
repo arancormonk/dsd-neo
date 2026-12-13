@@ -19,12 +19,15 @@
 #include <string.h>
 #include <string>
 #include <sys/types.h>
+#include <vector>
 #include "config_round_trip_tests.h"
 #include "dsd-neo/core/opts_fwd.h"
 #include "dsd-neo/core/safe_api.h"
 #include "dsd-neo/core/state_ext.h"
 #include "dsd-neo/core/state_fwd.h"
 #include "dsd-neo/platform/file_compat.h"
+#include "dsd-neo/platform/platform.h"
+#include "dsd-neo/platform/posix_compat.h"
 #include "test_env.h"
 #include "test_support.h"
 
@@ -1075,6 +1078,83 @@ test_loader_refuses_text_longer_than_its_field(void) {
     return rc;
 }
 
+#if !DSD_PLATFORM_WIN_NATIVE
+/*
+ * Issue #1027 follow-up: an include path longer than the loader's 1024-byte buffer was cut to its first 1023 bytes,
+ * and the loader opened that path, another file (here one that exists, setting rdio_system_id). An include whose path
+ * does not fit is an invalid include: skipped with a warning naming its line, never opened cut; --validate-config
+ * reports an error on it. POSIX only: a 1023-byte path needs long directory names.
+ */
+int
+test_include_path_longer_than_its_buffer_is_skipped(void) {
+    char base[DSD_TEST_PATH_MAX];
+    if (dsd_test_mkdtemp(base, sizeof base, "dsdneo_long_include") == nullptr) {
+        DSD_FPRINTF(stderr, "FAIL: dsd_test_mkdtemp failed: %s\n", strerror(errno));
+        return 1;
+    }
+    /* Directories of 200 bytes, then a file name, so the file's path is exactly 1023 bytes. */
+    const size_t want = 1023U;
+    std::string dir = base;
+    std::vector<std::string> made;
+    int rc = 0;
+    while (want - dir.size() - 1U > 255U) {
+        dir += "/" + std::string(200U, 'd');
+        if (dsd_mkdir(dir.c_str(), 0700) != 0) {
+            DSD_FPRINTF(stderr, "FAIL: mkdir of a long directory failed: %s\n", strerror(errno));
+            rc = 1;
+            break;
+        }
+        made.push_back(dir);
+    }
+    const std::string file = dir + "/" + std::string(want - dir.size() - 1U, 'f');
+    FILE* out = rc == 0 ? dsd_fopen_private(file.c_str(), "wb") : nullptr;
+    if (out != nullptr) {
+        static const char k_included[] = "[recording]\nrdio_system_id = 77\n";
+        rc |= fwrite(k_included, 1U, sizeof k_included - 1U, out) != sizeof k_included - 1U ? 1 : 0;
+        rc |= fclose(out) != 0 ? 1 : 0;
+    } else {
+        rc = 1;
+    }
+    char root[DSD_TEST_PATH_MAX];
+    if (rc == 0 && file.size() == want
+        && rt_write_temp("include = \"" + file + "x\"\n[recording]\nper_call_wav = false\n", root, sizeof root) == 0) {
+        dsdneoUserConfig* cfg = rt_new_config();
+        config_user_test_log_clear();
+        const int load_rc = cfg != nullptr ? dsd_user_config_load(root, cfg) : -1;
+        const std::string log = config_user_test_log();
+        dsdcfg_diagnostics_t diags;
+        DSD_MEMSET(&diags, 0, sizeof diags);
+        const int validate_rc = dsd_user_config_validate(root, &diags);
+        bool named = false;
+        for (int d = 0; d < diags.count; d++) {
+            named = named
+                    || (diags.items[d].level == DSDCFG_DIAG_ERROR && strcmp(diags.items[d].key, "include") == 0
+                        && diags.items[d].line_number == 1);
+        }
+        dsdcfg_diags_free(&diags);
+        if (load_rc != 0 || cfg == nullptr || cfg->rdio_system_id == 77 || log.find("include") == std::string::npos
+            || validate_rc != -1 || !named) {
+            DSD_FPRINTF(stderr,
+                        "FAIL: an include path of 1024 bytes: load rc %d, the cut path %s, %s, --validate-config %d "
+                        "(error on its line %d)\n",
+                        load_rc, cfg != nullptr && cfg->rdio_system_id == 77 ? "opened" : "not opened",
+                        log.find("include") == std::string::npos ? "no warning" : "warned", validate_rc, named ? 1 : 0);
+            rc = 1;
+        }
+        free(cfg);
+        (void)remove(root);
+    } else {
+        rc = 1;
+    }
+    (void)remove(file.c_str());
+    for (auto it = made.rbegin(); it != made.rend(); ++it) {
+        (void)remove(it->c_str());
+    }
+    (void)remove(base);
+    return rc;
+}
+#endif
+
 } // namespace
 
 int
@@ -1090,5 +1170,8 @@ config_round_trip_tests(void) {
     rc |= test_retained_input_keeps_an_unholdable_mark();
     rc |= test_refused_airspy_selection_stays_refused();
     rc |= test_loader_refuses_text_longer_than_its_field();
+#if !DSD_PLATFORM_WIN_NATIVE
+    rc |= test_include_path_longer_than_its_buffer_is_skipped();
+#endif
     return rc;
 }

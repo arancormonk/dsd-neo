@@ -21,6 +21,10 @@ static constexpr int USER_CFG_READ_ERROR_SAID = -4;
 
 void user_cfg_reset(dsdneoUserConfig* cfg);
 void user_config_strip_inline_comment(char* line);
+/* user_config_parse_include_directive_line(): 1 an include whose path is in @p out_include_path, 0 no include line, -1 a
+   section header (includes end there), USER_CONFIG_INCLUDE_PATH_TOO_LONG an include whose path does not fit
+   @p out_include_path_size (issue #1027): an invalid include, skipped, never opened cut. */
+static constexpr int USER_CONFIG_INCLUDE_PATH_TOO_LONG = -2;
 int user_config_parse_include_directive_line(char* line, char* out_include_path, size_t out_include_path_size);
 int user_config_include_stack_contains_path(const char** include_stack, int include_stack_size, const char* path);
 int user_config_parse_decode_mode_value(const char* val, dsdneoUserDecodeMode* out_mode);

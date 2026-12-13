@@ -1809,18 +1809,22 @@ skip_ascii_spaces(char* p, char** out_next) {
     return 0;
 }
 
+/* The include path of @p p, its wrapping quotes removed, whole: -1 when it does not fit @p out_inc_path (issue #1027),
+   which is left empty, never a cut path naming another file. */
 static int
-copy_include_path_value(char* p, char* out_inc_path, size_t out_inc_path_size) {
+copy_include_path_value(const char* p, char* out_inc_path, size_t out_inc_path_size) {
     if (!p || !out_inc_path || out_inc_path_size == 0) {
         return -1;
     }
     size_t n = strlen(p);
-    if (n >= 2 && p[0] == '"' && p[n - 1] == '"') {
-        DSD_SNPRINTF(out_inc_path, out_inc_path_size, "%.*s", (int)(n - 2), p + 1);
-    } else {
-        DSD_SNPRINTF(out_inc_path, out_inc_path_size, "%s", p);
+    const int quoted = n >= 2 && p[0] == '"' && p[n - 1] == '"';
+    const size_t path_len = quoted ? n - 2U : n;
+    if (path_len >= out_inc_path_size) {
+        out_inc_path[0] = '\0';
+        return -1;
     }
-    out_inc_path[out_inc_path_size - 1] = '\0';
+    DSD_MEMCPY(out_inc_path, quoted ? p + 1 : p, path_len);
+    out_inc_path[path_len] = '\0';
     return 0;
 }
 
@@ -1852,7 +1856,7 @@ user_config_parse_include_directive_line(char* line, char* out_include_path, siz
     }
     (void)skip_ascii_spaces(p + 1, &p);
     if (copy_include_path_value(p, out_include_path, out_include_path_size) != 0) {
-        return 0;
+        return USER_CONFIG_INCLUDE_PATH_TOO_LONG;
     }
     return 1;
 }
@@ -1986,6 +1990,20 @@ process_nested_includes(const char* inc_path, dsdneoUserConfig* cfg, int depth, 
     return process_includes(inc_path, cfg, depth + 1, nested_stack, nested_stack_size);
 }
 
+/* An include whose path is longer than its @p path_size buffer (USER_CONFIG_INCLUDE_PATH_TOO_LONG): an invalid include,
+   skipped as a missing one is, never opened cut to another file (issue #1027). 1, said with the file and @p line_num,
+   when @p parse_rc is one. */
+static int
+include_path_too_long_skipped(int parse_rc, const char** include_stack, int include_stack_size, int line_num,
+                              size_t path_size) {
+    if (parse_rc != USER_CONFIG_INCLUDE_PATH_TOO_LONG) {
+        return 0;
+    }
+    LOG_WARN("Config: %s line %d: an include path longer than %zu bytes is skipped\n",
+             include_stack_size > 0 ? include_stack[include_stack_size - 1] : "(config)", line_num, path_size - 1U);
+    return 1;
+}
+
 static int
 process_includes_stream(FILE* fp, dsdneoUserConfig* cfg, int depth, const char** include_stack,
                         int include_stack_size) {
@@ -1998,9 +2016,14 @@ process_includes_stream(FILE* fp, dsdneoUserConfig* cfg, int depth, const char**
 
     char line[8192];
     int got = 0;
+    int line_num = 0;
     while ((got = user_config_read_line(fp, line, sizeof line, NULL)) > 0) {
+        line_num++;
         char inc_path[1024];
         int parse_rc = user_config_parse_include_directive_line(line, inc_path, sizeof inc_path);
+        if (include_path_too_long_skipped(parse_rc, include_stack, include_stack_size, line_num, sizeof inc_path)) {
+            continue;
+        }
         if (parse_rc < 0) {
             break;
         }
