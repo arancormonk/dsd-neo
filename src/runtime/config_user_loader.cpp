@@ -2066,6 +2066,24 @@ include_unresolved_skipped(const char** include_stack, int include_stack_size, i
              user_config_include_unresolved_reason(err));
 }
 
+namespace {
+/* An include's candidate config, wiped on every exit from its scope, a refusal's early return included: an included
+   file can hold a credential (a RadioReference app key, an rdio-scanner key or URL), and a refused or failed include's
+   candidate is discarded (review round 2). */
+struct include_candidate {
+    dsdneoUserConfig cfg;
+
+    explicit include_candidate(const dsdneoUserConfig& from) : cfg(from) {}
+
+    ~include_candidate() { DSD_SECURE_ZERO(&cfg, sizeof cfg); }
+
+    include_candidate(const include_candidate&) = delete;
+    include_candidate& operator=(const include_candidate&) = delete;
+    include_candidate(include_candidate&&) = delete;
+    include_candidate& operator=(include_candidate&&) = delete;
+};
+} // namespace
+
 static int
 process_includes_stream(FILE* fp, dsdneoUserConfig* cfg, int depth, const char** include_stack,
                         int include_stack_size) {
@@ -2112,7 +2130,8 @@ process_includes_stream(FILE* fp, dsdneoUserConfig* cfg, int depth, const char**
         /* Apply each optional include atomically. Missing or invalid includes are skipped without discarding values
          * already composed from earlier includes; a read error in one fails the whole load (issue #931). Nested
          * includes retain their normal precedence below the file that names them. */
-        dsdneoUserConfig candidate = *cfg;
+        include_candidate held(*cfg);
+        dsdneoUserConfig& candidate = held.cfg;
         const int nested_rc = process_nested_includes(inc_path, &candidate, depth, include_stack, include_stack_size);
         if (user_cfg_load_failed_whole(nested_rc)) {
             return nested_rc;
