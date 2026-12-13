@@ -5621,6 +5621,25 @@ test_rigctl_reconnect_key_uses_the_connect_service(void) {
     return rc;
 }
 
+/* Issue #1027 (D12): the fixed streams the refusal tests run against, each with its own reasons: an I/Q stream over TCP
+   and over UDP, and a receiver's IF audio input (issue #947). */
+typedef struct {
+    const char* dev;
+    const char* cannot_retune;
+    const char* no_tuner;
+} fixed_stream_case;
+
+static const char k_iq_stream_retune[] = "An I/Q stream cannot retune: change the channel in the sending program.";
+static const char k_iq_stream_tuner[] = "An I/Q stream has no tuner controls: adjust the radio in the sending program.";
+static const char k_if_audio_retune[] = "An IF audio input cannot retune: tune the channel on the receiver.";
+static const char k_if_audio_tuner[] = "An IF audio input has no tuner controls: adjust the receiver itself.";
+
+static const fixed_stream_case k_fixed_streams[] = {
+    {"iqtcp:127.0.0.1:5000:240000:cs16", k_iq_stream_retune, k_iq_stream_tuner},
+    {"iqudp:0.0.0.0:5000:48000:cu8", k_iq_stream_retune, k_iq_stream_tuner},
+    {"ifaudio:851375000:Receiver", k_if_audio_retune, k_if_audio_tuner},
+};
+
 /*
  * Issue #743 B12: a rigctl peer connected beside an I/Q replay or stream would take the trunking retunes the input
  * defers and move a radio the session does not hear, so the '9' reconnect and the menu's connect are refused there as
@@ -5636,6 +5655,7 @@ test_fixed_tuning_refuses_rigctl_connect(void) {
         {"iqreplay:capture.iq.json", "An I/Q replay cannot retune: it plays the tuning it recorded."},
         {"iqtcp:127.0.0.1:5000:240k:cs16", "An I/Q stream cannot retune: change the channel in the sending program."},
         {"iqudp:0.0.0.0:5000:240k:cu8", "An I/Q stream cannot retune: change the channel in the sending program."},
+        {"ifaudio:851375000:Receiver", "An IF audio input cannot retune: tune the channel on the receiver."},
     };
 
     int rc = 0;
@@ -5681,11 +5701,10 @@ test_fixed_tuning_refuses_rigctl_connect(void) {
 /*
  * Issue #743: the shared refusal turns away every tune a replay refuses on an I/Q stream too, each a failed command
  * with the stream's reason that reaches no tuner and leaves the voice channel tuned: the tap, the frequency entry, the
- * tuner release and the channel cycle both ways.
+ * tuner release and the channel cycle both ways. Issue #1027: the same on an IF audio input, in its own words.
  */
 static int
-test_iq_stream_refuses_tunes_and_release(void) {
-    static const char kReason[] = "An I/Q stream cannot retune: change the channel in the sending program.";
+test_fixed_stream_refuses_tunes_and_release(void) {
 
     static const struct {
         int cmd;
@@ -5703,9 +5722,11 @@ test_iq_stream_refuses_tunes_and_release(void) {
     int rc = 0;
     static dsd_opts opts;
     static dsd_state state;
-    char what[128];
-    for (size_t i = 0; i < sizeof cmds / sizeof cmds[0]; i++) {
-        init_radio_context(&opts, &state, "iqtcp:127.0.0.1:5000:240k:cs16");
+    char what[160];
+    for (size_t n = 0; n < (sizeof k_fixed_streams / sizeof k_fixed_streams[0]) * (sizeof cmds / sizeof cmds[0]); n++) {
+        const fixed_stream_case* stream = &k_fixed_streams[n / (sizeof cmds / sizeof cmds[0])];
+        const size_t i = n % (sizeof cmds / sizeof cmds[0]);
+        init_radio_context(&opts, &state, stream->dev);
         seed_active_p25_voice(&opts, &state, 851000000L, 852000000L, 1201);
         state.lcn_freq_count = 2;
         state.lcn_freq_roll = 0;
@@ -5713,14 +5734,14 @@ test_iq_stream_refuses_tunes_and_release(void) {
         state.trunk_lcn_freq[1] = 858000000L;
         reset_io_control_tune_stub(RTL_STREAM_TUNE_OK);
         reset_cc_tune_stub(DSD_TRUNK_TUNE_RESULT_OK);
-        DSD_SNPRINTF(what, sizeof what, "%s on an I/Q stream", cmds[i].tag);
+        DSD_SNPRINTF(what, sizeof what, "%s on %s", cmds[i].tag, stream->dev);
         rc |= expect_int(
             what, cmds[i].u32 ? dsd_app_command_set_u32(cmds[i].cmd, 853125000U) : dsd_app_command_action(cmds[i].cmd),
             DSD_APP_COMMAND_SUBMIT_QUEUED);
         rc |= expect_int(what, dsd_app_drain_cmds(&opts, &state), 1);
         rc |= expect_int(what, dsd_app_command_test_last_failed(), 1);
         rc |= expect_int(what, g_cc_tune_calls + g_io_control_tune_calls, 0);
-        rc |= expect_contains(what, state.ui_msg, kReason);
+        rc |= expect_contains(what, state.ui_msg, stream->cannot_retune);
         rc |= expect_int(what, opts.trunk_is_tuned, 1);
         rc |= expect_true(what, state.p25_vc_freq[0] == 852000000L);
         freeState(&state);
@@ -5751,21 +5772,21 @@ init_stream_with_rows(dsd_opts* opts, dsd_state* state, const char* dev, int sca
 }
 
 /*
- * Issue #743: an I/Q stream decodes the one channel its sending program streams, so trunking turned on, a -Y scan
+ * Issue #743: an I/Q stream decodes the one channel its sending program streams, and issue #1027: an IF audio input the
+ * one its receiver is tuned to, so trunking turned on, a -Y scan
  * started or resumed, a hold or avoid that would step a -Y scan and a scan list switch are failed commands with the
  * stream's reason, reaching no tuner. Turning trunking or the scanner off, and clearing the avoids, stay allowed. A
  * replay keeps trunking as its start allowed it: its retunes defer by design (issue #575).
  */
 static int
-test_iq_stream_refuses_trunking_and_scans(void) {
-    static const char kReason[] = "An I/Q stream cannot retune: change the channel in the sending program.";
-    static const char* const k_streams[] = {"iqtcp:127.0.0.1:5000:240k:cs16", "iqudp:0.0.0.0:5000:48k:cu8"};
+test_fixed_stream_refuses_trunking_and_scans(void) {
     int rc = 0;
     static dsd_opts opts;
     static dsd_state state;
     char what[128];
-    for (size_t i = 0; i < sizeof k_streams / sizeof k_streams[0]; i++) {
-        const char* dev = k_streams[i];
+    for (size_t i = 0; i < sizeof k_fixed_streams / sizeof k_fixed_streams[0]; i++) {
+        const char* dev = k_fixed_streams[i].dev;
+        const char* kReason = k_fixed_streams[i].cannot_retune;
 
         /* Trunking on is refused by the toggle and by TRUNK_SET; off is allowed by both. */
         init_stream_with_rows(&opts, &state, dev, 0);
@@ -5866,8 +5887,7 @@ test_iq_stream_refuses_trunking_and_scans(void) {
         rc |= drain_stream_command(&opts, &state, post_i32(DSD_APP_CMD_RIGCTL_SET_MOD_BW, 12500), what);
         rc |= expect_int(what, dsd_app_command_test_last_failed(), 1);
         rc |= expect_int(what, opts.setmod_bw, 0);
-        rc |= expect_contains(what, state.ui_msg,
-                              "An I/Q stream has no tuner controls: adjust the radio in the sending program.");
+        rc |= expect_contains(what, state.ui_msg, k_fixed_streams[i].no_tuner);
         freeState(&state);
     }
 
@@ -34888,13 +34908,13 @@ test_replay_refuses_tuner_controls(void) {
     return rc;
 }
 
-/* Issue #743: an I/Q stream's sending program runs the radio, so each tuner control (gain, device index, PPM set and
+/* Issue #743: an I/Q stream's sending program runs the radio (issue #1027: an IF audio input's receiver does), so each
+   tuner control (gain, device index, PPM set and
    step, bias tee, rtl_tcp autotune, auto-PPM, tuner autogain) is refused before anything changes with the stream's own
    reason, which says where the control is: no option moves, the stream is not restarted (a reconnect), no PPM request
    is recorded, and the autogain setting a later radio opens with stays as it was. */
 static int
-test_iq_stream_refuses_tuner_controls(void) {
-    static const char kReason[] = "An I/Q stream has no tuner controls: adjust the radio in the sending program.";
+test_fixed_stream_refuses_tuner_controls(void) {
     static dsd_opts opts;
     static dsd_state state;
 
@@ -34907,11 +34927,12 @@ test_iq_stream_refuses_tuner_controls(void) {
         {DSD_APP_CMD_RTL_SET_AUTO_PPM, 1},
     };
 
-    static const char* const k_streams[] = {"iqtcp:127.0.0.1:5000:240000:cs16", "iqudp:0.0.0.0:5000:48000:cu8"};
     int rc = 0;
-    for (size_t s = 0; s < sizeof k_streams / sizeof k_streams[0]; s++) {
+    for (size_t s = 0; s < sizeof k_fixed_streams / sizeof k_fixed_streams[0]; s++) {
+        const char* const stream_dev = k_fixed_streams[s].dev;
+        const char* const kReason = k_fixed_streams[s].no_tuner;
         for (size_t i = 0; i < sizeof k_cases / sizeof k_cases[0]; i++) {
-            init_running_radio(&opts, &state, k_streams[s]);
+            init_running_radio(&opts, &state, stream_dev);
             opts.rtl_gain_value = 0;
             opts.rtl_dev_index = 0;
             opts.rtlsdr_ppm_error = 0;
@@ -34921,7 +34942,7 @@ test_iq_stream_refuses_tuner_controls(void) {
             g_bias_tee_armed = 1;
             g_bias_tee_result = 0;
             char tag[96];
-            DSD_SNPRINTF(tag, sizeof tag, "stream tuner control %zu on %s", i, k_streams[s]);
+            DSD_SNPRINTF(tag, sizeof tag, "stream tuner control %zu on %s", i, stream_dev);
             rc |= expect_int(tag, post_i32(k_cases[i].cmd, k_cases[i].value), DSD_APP_COMMAND_SUBMIT_QUEUED);
             state.ui_msg[0] = '\0';
             rc |= expect_int(tag, dsd_app_drain_cmds(&opts, &state), 1);
@@ -34936,7 +34957,7 @@ test_iq_stream_refuses_tuner_controls(void) {
             end_running_radio(&state);
         }
 
-        init_running_radio(&opts, &state, k_streams[s]);
+        init_running_radio(&opts, &state, stream_dev);
         rtl_stream_set_tuner_autogain(0);
         const dsd_app_dsp_payload toggle = {.op = DSD_APP_DSP_OP_TUNER_AUTOGAIN_TOGGLE};
         rc |= expect_int("stream autogain toggle queued",
@@ -34952,9 +34973,10 @@ test_iq_stream_refuses_tuner_controls(void) {
 }
 
 /* Issue #743: Signal search on an I/Q stream is refused at its start with the stream's reason, published as the
-   search's error: the sending program picks the channel, so no visit could tune. */
+   search's error: the sending program picks the channel, so no visit could tune. Issue #1027: on an IF audio input
+   too, in its own words. */
 static int
-test_iq_stream_refuses_signal_search(void) {
+test_fixed_stream_refuses_signal_search(void) {
     static dsd_opts opts;
     static dsd_state state;
     int rc = 0;
@@ -34972,6 +34994,17 @@ test_iq_stream_refuses_signal_search(void) {
     rc |= expect_int("stream search: no coordinator", dsd_engine_signal_search_active(&state), 0);
     rc |= expect_str("stream search: its reason", status.message,
                      "Signal search needs a tunable SDR: an I/Q stream cannot retune");
+    end_running_radio(&state);
+    init_running_radio(&opts, &state, "ifaudio:851375000:Receiver");
+    config.session_id = 42U;
+    rc |= expect_int("if audio search queued", dsd_app_signal_search_start(&config), DSD_APP_COMMAND_SUBMIT_QUEUED);
+    rc |= expect_int("if audio search drained", dsd_app_drain_cmds(&opts, &state), 1);
+    DSD_MEMSET(&status, 0, sizeof status);
+    dsd_app_signal_search_status_get(&status, NULL, 0);
+    rc |= expect_int("if audio search: an error", status.phase, DSD_SEARCH_ERROR);
+    rc |= expect_int("if audio search: no coordinator", dsd_engine_signal_search_active(&state), 0);
+    rc |= expect_str("if audio search: its reason", status.message,
+                     "Signal search needs a tunable SDR: an IF audio input cannot retune");
     end_running_radio(&state);
     return rc;
 }
@@ -37484,8 +37517,8 @@ cmd_queue_behaviour_cases(void) {
 #if defined(USE_RADIO) && defined(DSD_NEO_TEST_RTL_WRAP)
     rc |= test_capture_seal_before_a_reopen_in_the_same_drain();
     rc |= test_replay_refuses_tuner_controls();
-    rc |= test_iq_stream_refuses_tuner_controls();
-    rc |= test_iq_stream_refuses_signal_search();
+    rc |= test_fixed_stream_refuses_tuner_controls();
+    rc |= test_fixed_stream_refuses_signal_search();
     rc |= test_restart_stops_the_iq_capture();
     rc |= test_rtl_device_commands();
     rc |= test_recovery_without_a_report_notes_the_capture();
@@ -37838,8 +37871,8 @@ cmd_queue_behaviour_cases(void) {
     rc |= test_tcp_connect_clears_received_tone();
     rc |= test_rigctl_reconnect_key_uses_the_connect_service();
     rc |= test_fixed_tuning_refuses_rigctl_connect();
-    rc |= test_iq_stream_refuses_tunes_and_release();
-    rc |= test_iq_stream_refuses_trunking_and_scans();
+    rc |= test_fixed_stream_refuses_tunes_and_release();
+    rc |= test_fixed_stream_refuses_trunking_and_scans();
     rc |= test_stop_playback_pulse_failure_keeps_the_playback();
     rc |= test_stop_playback_reopens_pulse_as_a_new_stream();
     rc |= test_output_reconfigure_failure_keeps_the_switch();
