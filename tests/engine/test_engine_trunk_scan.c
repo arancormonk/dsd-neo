@@ -26234,6 +26234,72 @@ test_hold_dash_id_never_logged(void) {
     return test_rc;
 }
 
+/* Issue #1037: the start's per-target warnings and the lists' load errors name a target by its id only when it may be
+   printed, else by its row ("row 2"): here a digital target whose --squelch-db a PCM input cannot gate, and an id two
+   lists hold with different settings. Before, both printed the raw id. A printable id keeps its name. */
+static int
+test_target_dash_id_in_start_warnings_and_load_errors(void) {
+    static const char* const one[] = {"county"};
+    static const char* const warn_bodies[] = {
+        "-HSENTINEL,p25-trunk,851000000,,250,,,--squelch-db -60\n"
+        "b,dmr-conventional,461000000,,250,,,--squelch-db 0\n",
+    };
+    static dsd_opts opts;
+    static dsd_state state;
+    int test_rc = 0;
+    scan_list_files files;
+    if (scan_list_files_write(&files, k_squelch_targets_header, one, warn_bodies, 1) != 0) {
+        scan_list_files_remove(&files);
+        return 1;
+    }
+    reset_scan_opts_state(&opts, &state);
+    scan_list_files_to_opts(&files, NULL, &opts);
+    opts.audio_in_type = AUDIO_IN_UDP;
+    opts.use_rigctl = 1;
+    state.rtl_ctx = NULL;
+    static char log[8192];
+    char err[2048] = {0};
+    dsd_test_capture_stderr cap;
+    if (dsd_test_capture_stderr_begin(&cap, "trunkscandashid") != 0) {
+        scan_list_files_remove(&files);
+        return 1;
+    }
+    trunk_scan_test_set_now(0.0);
+    const int rc = dsd_engine_trunk_scan_init(&opts, &state, err, sizeof err);
+    dsd_engine_trunk_scan_shutdown(&opts, &state);
+    (void)dsd_test_capture_stderr_end(&cap);
+    trunk_scan_test_clear_now();
+    (void)dsd_test_capture_stderr_read(&cap, log, sizeof log);
+    scan_list_files_remove(&files);
+    if (rc != 0 || strstr(log, "Trunk scan target 'row 2': --squelch-db -60 cannot gate digital acquisition") == NULL
+        || strstr(log, "Trunk scan target 'b': --squelch-db 0") == NULL || strstr(log, "SENTINEL") != NULL
+        || strstr(err, "SENTINEL") != NULL) {
+        DSD_FPRINTF(stderr, "dash id start warnings: rc=%d err=\"%s\"\n%s\n", rc, err, log);
+        test_rc = 1;
+    }
+
+    /* The same dash id in two lists, on two frequencies: refused, naming its row. */
+    static const char* const two[] = {"one", "two"};
+    static const char* const shared_bodies[] = {"-HSENTINEL,p25-trunk,851000000,,250,,\n",
+                                                "-HSENTINEL,p25-trunk,852000000,,250,,\n"};
+    if (scan_list_files_write(&files, k_squelch_targets_header, two, shared_bodies, 2) != 0) {
+        scan_list_files_remove(&files);
+        return 1;
+    }
+    reset_scan_opts_state(&opts, &state);
+    scan_list_files_to_opts(&files, NULL, &opts);
+    err[0] = '\0';
+    if (dsd_engine_trunk_scan_init(&opts, &state, err, sizeof err) == 0
+        || strstr(err, "row 2: target id 'row 2' is also ") == NULL || strstr(err, "with another frequency_hz") == NULL
+        || strstr(err, "SENTINEL") != NULL) {
+        DSD_FPRINTF(stderr, "dash id in two lists: \"%s\"\n", err);
+        test_rc = 1;
+    }
+    dsd_engine_trunk_scan_shutdown(&opts, &state);
+    scan_list_files_remove(&files);
+    return test_rc;
+}
+
 /* --- Issue #834: the scan quiet check (scan_quiet.c) over a fake signal tap and a fake realtime clock, separate from
  * the TEST decode clock. The tap's request, status, take and cancel answer as signal_measure.cpp's do for one ticket;
  * the realtime clock is a link wrap (the ENGINE_NO_CARRIER_RESET pattern), so the bounds run on it alone. --- */
@@ -32245,6 +32311,7 @@ main(void) {
     rc |= run_with_default_tune_hook(test_hold_start_refused_park_runs_on_unheld);
     rc |= run_with_default_tune_hook(test_hold_start_single_target_refused_stays_unheld);
     rc |= run_with_default_tune_hook(test_hold_dash_id_never_logged);
+    rc |= run_with_default_tune_hook(test_target_dash_id_in_start_warnings_and_load_errors);
     qt_shared_state_free();
     reset_scan_opts_state(g_case_opts, g_case_state);
     free(g_case_state);

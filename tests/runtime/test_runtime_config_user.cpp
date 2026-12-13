@@ -9497,11 +9497,48 @@ test_refused_device_name_fails_the_load(void) {
     return rc;
 }
 
+/* Issue #1037: a save reads the -o value the one way the command line and the engine read it. A scheme in another case
+   is that output (Pulse:Sink is the Pulse sink "Sink", NULL the null output); a word that only starts like one
+   (pulsefoo) is none, and outputs with no INI form (udp) stay unset. Before, the save matched the scheme's first
+   letters in lower case only: Pulse:Sink and NULL were saved as unset, and pulsefoo as Pulse. */
+static int
+test_snapshot_reads_output_spec(void) {
+    static const struct {
+        const char* dev;
+        dsdneoUserOutputBackend backend;
+        const char* sink;
+    } cases[] = {
+        {"Pulse:Sink", DSDCFG_OUTPUT_PULSE, "Sink"},
+        {"pulse", DSDCFG_OUTPUT_PULSE, ""},
+        {"NULL", DSDCFG_OUTPUT_NULL, ""},
+        {"null", DSDCFG_OUTPUT_NULL, ""},
+        {"pulsefoo", DSDCFG_OUTPUT_UNSET, ""},
+        {"udp:127.0.0.1:1", DSDCFG_OUTPUT_UNSET, ""},
+    };
+
+    static dsd_opts opts;
+    static dsd_state state;
+    static dsdneoUserConfig snap;
+    int rc = 0;
+    for (const auto& c : cases) {
+        reset_opts_and_state(opts, state);
+        DSD_SNPRINTF(opts.audio_out_dev, sizeof opts.audio_out_dev, "%s", c.dev);
+        dsd_snapshot_opts_to_user_config(&opts, &state, &snap);
+        if (!snap.has_output || snap.output_backend != c.backend || strcmp(snap.pulse_output, c.sink) != 0) {
+            DSD_FPRINTF(stderr, "FAIL: snapshot of -o \"%s\": backend %d sink \"%s\", want %d \"%s\"\n", c.dev,
+                        (int)snap.output_backend, snap.pulse_output, (int)c.backend, c.sink);
+            rc |= 1;
+        }
+    }
+    return rc;
+}
+
 int
 main(void) {
     int rc = 0;
     dsd_neo_log_set_tap(capture_log, NULL);
     rc |= test_imports_dir_follows_config_dir();
+    rc |= test_snapshot_reads_output_spec();
     rc |= test_rtl_freq_too_long_is_refused();
     rc |= test_refused_device_name_fails_the_load();
     rc |= test_rtl_volume_out_of_range_reads_as_default();

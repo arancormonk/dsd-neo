@@ -16760,6 +16760,53 @@ test_refused_value_echo_is_printable_only(void) {
     return rc;
 }
 
+/* Issue #1037: the parser keeps an -o value with its scheme in lower case (-o NULL is the null output "null",
+   -o Pulse:Sink the Pulse sink "Sink"), so every later reader of audio_out_dev reads one form. Before, both were kept as
+   typed, and readers that matched the lower-case scheme took neither. */
+static int
+test_output_scheme_kept_in_lower_case(void) {
+    static const struct {
+        const char* value;
+        const char* want;
+    } cases[] = {
+        {"NULL", "null"},
+        {"Pulse:Sink", "pulse:Sink"},
+        {"UDP:127.0.0.1:23456", "udp:127.0.0.1:23456"},
+        {"null", "null"},
+    };
+
+    int rc = 0;
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(dsd_opts));
+        dsd_state* state = (dsd_state*)calloc(1, sizeof(dsd_state));
+        if (!opts || !state) {
+            free(opts);
+            free(state);
+            return 1;
+        }
+        initOpts(opts);
+        initState(state);
+        char arg0[] = "dsd-neo";
+        char arg1[] = "-o";
+        char arg2[64];
+        DSD_SNPRINTF(arg2, sizeof arg2, "%s", cases[i].value);
+        char* argv[] = {arg0, arg1, arg2, NULL};
+        int argc_effective = 0;
+        int exit_rc = 0;
+        const int prc = dsd_parse_args(3, argv, opts, state, &argc_effective, &exit_rc);
+        if (prc != DSD_PARSE_CONTINUE || strcmp(opts->audio_out_dev, cases[i].want) != 0) {
+            DSD_FPRINTF(stderr, "FAIL: -o %s: rc=%d audio_out_dev \"%s\", want \"%s\"\n", cases[i].value, prc,
+                        opts->audio_out_dev, cases[i].want);
+            rc = 1;
+        }
+        close_parse_outputs(opts);
+        freeState(state);
+        free(opts);
+        free(state);
+    }
+    return rc;
+}
+
 int
 main(void) {
     int rc = 0;
@@ -17039,6 +17086,7 @@ main(void) {
     rc |= test_bootstrap_refuses_dash_config_file_path();
     rc |= test_X_takes_eleven_hex_digits_only();
     rc |= test_refused_value_echo_is_printable_only();
+    rc |= test_output_scheme_kept_in_lower_case();
     return rc;
 }
 

@@ -10040,6 +10040,11 @@ target_include_directories(
     dsd-neo_test_runtime_cli_argv_check
     PRIVATE ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/src/runtime/cli
 )
+target_compile_definitions(
+    dsd-neo_test_runtime_cli_argv_check
+    PRIVATE
+        "DSD_NEO_TEST_IQ_FIXTURE_DIR=\"${PROJECT_SOURCE_DIR}/tests/fixtures/iq\""
+)
 if(NOT APPLE AND (CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang"))
     target_link_libraries(
         dsd-neo_test_runtime_cli_argv_check
