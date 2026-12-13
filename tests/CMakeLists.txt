@@ -2181,6 +2181,22 @@ target_link_libraries(
 
 add_test(NAME CSI72 COMMAND dsd-neo_test_csi72)
 
+# Hytera OTA Encrypt on 96-bit signalling bursts: dsd-fme issue #373's and hytera_ota_unit_testing()'s vectors.
+add_executable(
+    dsd-neo_test_hytera_ota
+    crypto/test_hytera_ota.c
+    test_support/dmr_rs_test_encoder.c
+)
+target_include_directories(
+    dsd-neo_test_hytera_ota
+    PRIVATE ${PROJECT_SOURCE_DIR}/include
+)
+target_link_libraries(
+    dsd-neo_test_hytera_ota
+    PRIVATE dsd-neo_crypto dsd-neo_test_support
+)
+add_test(NAME HYTERA_OTA COMMAND dsd-neo_test_hytera_ota)
+
 add_executable(dsd-neo_test_kirisun crypto/test_kirisun.c)
 target_include_directories(
     dsd-neo_test_kirisun
