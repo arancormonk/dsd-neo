@@ -36,7 +36,15 @@ loading is opt-in, CLI arguments override loaded values, and documented
 
 We use a minimal INI-style format:
 
-- Sections: `[section-name]`
+- Sections: `[section-name]`. The name is the text inside the brackets, with
+  ASCII white space around it trimmed (spaces, tabs, and the other C white
+  space characters; `[ profile.night ]` is `profile.night`). A name longer
+  than 63 bytes after that trim is no section: it is ignored with a warning, and
+  so are its lines, which never join the section before it. `--validate-config`
+  reports it; a save keeps it as it is. Section and key names, and keyword
+  values (`true`, `rtl`, `dirwatch`), match without regard to the case of the
+  ASCII letters A-Z, whatever the system's locale; any other byte, in a profile
+  name too, must match exactly (`[profile.Café]` is not `--profile CAFÉ`).
 - Key-value pairs: `key = value`
 - Comments: lines starting with `#` or `;`, plus quote-aware inline comments
   introduced by either character.
@@ -396,7 +404,10 @@ leaves trunking on in any other session: only `[trunking] scanner = true` takes 
 refused beside a trunk scan.
 
 Autosave is disabled when an explicit `--profile NAME` is loaded successfully, because saving the effective config would
-flatten the profile overlay back into the base file and remove profile sections.
+write the profile overlay's values into the base sections. Any save (the exit autosave, or a save from the terminal menu
+or the app) writes the session's settings and keeps the file's `[profile.NAME]` sections as they are, byte for byte, as
+the loader reads where each section starts and ends. A save fails and leaves the file as it was when the file is there
+but cannot be read, when a write falls short, or when a setting holds a line break that would read as a profile header.
 
 An input switch in the terminal UI (Input > Switch source, Replay last, Stop replay, a TCP connect) names the input it
 opened the way `-i` and `[input]` spell it (`udp:127.0.0.1:7355`, `tcp:host:port`, `pulse:<device>`, a file path), so
@@ -1313,8 +1324,10 @@ strips the line is provided and required.
 Deprecated key and decode-value aliases listed above are likewise translated
 directly into current settings while loading existing files and profiles. They
 are not emitted by template or config writers; saving through a current writer
-therefore migrates the file to canonical spellings without retaining separate
-legacy state.
+therefore migrates the file's settings to canonical spellings without retaining
+separate legacy state. A save keeps `[profile.NAME]` sections as they were
+written, so a deprecated spelling inside a profile stays until the profile is
+edited.
 
 Older releases also wrote per-system P25 control-channel candidate files under
 `DSD_NEO_CACHE_DIR`. The current decoder can read those files, controlled by

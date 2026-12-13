@@ -3201,6 +3201,47 @@ test_block_label_radio_blocked() {
     dsd_state_ext_free_all(&state);
 }
 
+/* Issue #1036: a call whose source was checked as the literal 0 is labelled by the radio list's exact `0` row, read
+   from a copy of the decoder's calls as the frontends read them: for a call whose target is known and for one whose
+   target is not. An unchecked 0 stays unknown and has no label. */
+static void
+test_block_label_checked_zero_source() {
+    const auto state_storage = std::make_unique<dsd_state>();
+    const auto published_storage = std::make_unique<dsd_state>();
+    static dsd_opts opts;
+    dsd_state& state = *state_storage;
+    dsd_state& published = *published_storage;
+    DSD_MEMSET(&opts, 0, sizeof(opts));
+    opts.trunk_tune_group_calls = 1;
+    expect("zero row installed",
+           dsd_test_install_radio_csv(&state, "id,name,mode\n0,Zero,B\n42,Control,B\n") == 0
+               && dsd_test_install_radio_csv(&published, "id,name,mode\n0,Zero,B\n42,Control,B\n") == 0);
+    dsd_qt::MetricsModel model;
+    for (int checked = 1; checked >= 0; --checked) {
+        for (uint8_t slot = 0; slot < 2; ++slot) {
+            dsd_call_observation observation = {};
+            observation.protocol = DSD_SYNC_P25P1_POS;
+            observation.slot = slot;
+            observation.kind = DSD_CALL_KIND_GROUP_VOICE;
+            observation.ota_target_id = slot == 0 ? 123U : 0U;
+            observation.policy_target_id = observation.ota_target_id;
+            observation.source_zero_checked = static_cast<uint8_t>(checked);
+            observation.observed_m = 4.0 + checked;
+            dsd_call_state_observe(&state, &observation, DSD_CALL_BOUNDARY_BEGIN);
+        }
+        expect("calls copied", dsd_call_state_copy_to_state(&published, &state) == 1);
+        model.refresh(&opts, &published);
+        const auto slots = model.decryptionSlots();
+        const QString want = checked ? QStringLiteral("radio blocked") : QString();
+        expect(checked ? "a known target's checked 0 is labelled" : "a known target's unchecked 0 is not",
+               slots.size() == 2 && slots[0].toMap().value("blockReason").toString() == want);
+        expect(checked ? "a source-only call's checked 0 is labelled" : "a source-only call's unchecked 0 is not",
+               slots.size() == 2 && slots[1].toMap().value("blockReason").toString() == want);
+    }
+    dsd_state_ext_free_all(&published);
+    dsd_state_ext_free_all(&state);
+}
+
 /* A patched P25 call's block label judges the member its audio follows: with the member the call was stored on deleted
    from the patch, a listened member still carrying it leaves no label; once none does, the label names the allow-list
    miss. */
@@ -3862,6 +3903,7 @@ main(int argc, char** argv) {
     test_direct_key_presence();
     test_decryption_metadata();
     test_block_label_radio_blocked();
+    test_block_label_checked_zero_source();
     test_block_label_patched_call();
     test_site();
     test_quality();

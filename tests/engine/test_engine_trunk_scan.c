@@ -903,6 +903,34 @@ dsd_tg_policy_radio_blocked(const dsd_state* state, uint32_t radio_id) {
     return 0;
 }
 
+/* The stand-in radio list's exact `0` row (issue #1036): it blocks a checked 0 while set; every use is counted. */
+static int g_zero_row_blocks = 0;
+static int g_zero_row_uses = 0;
+
+int
+dsd_tg_policy_apply_checked_zero_source(const dsd_state* state, dsd_tg_policy_decision* decision) {
+    (void)state;
+    g_zero_row_uses++;
+    if (!decision || !g_zero_row_blocks) {
+        return 0;
+    }
+    decision->radio_match = 1;
+    decision->radio_blocked = 1;
+    decision->tune_allowed = 0;
+    decision->audio_allowed = 0;
+    decision->record_allowed = 0;
+    decision->stream_allowed = 0;
+    decision->block_reasons |= DSD_TG_POLICY_BLOCK_SOURCE;
+    return 1;
+}
+
+int
+dsd_tg_policy_checked_zero_source_blocked(const dsd_state* state) {
+    (void)state;
+    g_zero_row_uses++;
+    return g_zero_row_blocks;
+}
+
 static int
 write_text_file(const char* path, const char* content) {
     FILE* fp = dsd_fopen_private(path, "wb");
@@ -5044,7 +5072,7 @@ test_p25_conventional_activity_receive_policy(void) {
         state->p2_proven_nac = 0x293;
         trunk_scan_test_set_now(0.10);
         dsd_engine_trunk_scan_p25_conventional_activity(opts, state, cases[i].protocol, cases[i].slot, 1001, 2002, 0, 0,
-                                                        0);
+                                                        0, 0);
         trunk_scan_test_set_now(0.30);
         dsd_engine_trunk_scan_tick(opts, state);
         if (dsd_engine_trunk_scan_active_index(state) != (cases[i].holds ? 0U : 1U)) {
@@ -5201,7 +5229,7 @@ test_p25_conventional_activity_patch(void) {
         g_patch_src = 0U;
         trunk_scan_test_set_now(0.10);
         dsd_engine_trunk_scan_p25_conventional_activity(opts, state, DSD_SYNC_P25P1_POS, 0, 1001, 2002,
-                                                        cases[i].is_private, 0, 0);
+                                                        cases[i].is_private, 0, 0, 0);
         trunk_scan_test_set_now(0.30);
         dsd_engine_trunk_scan_tick(opts, state);
         if (dsd_engine_trunk_scan_active_index(state) != (cases[i].holds ? 0U : 1U)) {
@@ -5290,7 +5318,7 @@ test_p25_conventional_activity_hold(void) {
         }
         trunk_scan_test_set_now(0.10);
         dsd_engine_trunk_scan_p25_conventional_activity(opts, state, DSD_SYNC_P25P1_POS, 0, 1001, 2002,
-                                                        cases[i].is_private, cases[i].encrypted, 0);
+                                                        cases[i].is_private, cases[i].encrypted, 0, 0);
         trunk_scan_test_set_now(0.30);
         dsd_engine_trunk_scan_tick(opts, state);
         if (dsd_engine_trunk_scan_active_index(state) != (cases[i].holds ? 0U : 1U)) {
@@ -6033,6 +6061,169 @@ test_digital_activity_holds_its_family(void) {
     return rc;
 }
 
+/* Issue #1036: a P25 conventional report whose source was checked as the literal 0 is judged by the radio list's exact
+ * `0` row on the decision the hold reads. Under a blocking row it holds nothing, and after an allowed radio's report it
+ * stops refreshing the hold that report earned (the hold and dwell already earned stay); an unchecked 0 stays unknown
+ * and holds as before, and so does a checked 0 with no such row. The row restricts a private call's decision and a
+ * live supergroup's (admitted through its member) as it does a talkgroup's. A dPMR or TETRA DMO report naming source 0
+ * never asks the row and holds as before. */
+static int
+test_p25_conventional_checked_zero_not_held(void) {
+    char dir[DSD_TEST_PATH_MAX];
+    char target_path[DSD_TEST_PATH_MAX];
+    if (make_runtime_targets("a,p25-conventional,851500000,,250,250,\n"
+                             "b,dmr-conventional,461000000,,250,250,\n",
+                             target_path, sizeof target_path, dir, sizeof dir)
+        != 0) {
+        return 1;
+    }
+    dsd_opts* opts = calloc(1, sizeof(*opts));
+    dsd_state* state = calloc(1, sizeof(*state));
+    if (!opts || !state) {
+        free(opts);
+        free(state);
+        cleanup_paths(dir, target_path, NULL);
+        return 1;
+    }
+
+    enum { CALL_GROUP = 0, CALL_PRIVATE, CALL_PATCHED };
+
+    static const struct {
+        const char* label;
+        int call; /* the reports' kind: talkgroup 1001, a private call to unit 3003, or live supergroup 1001 */
+        uint32_t first_source; /* the report at 0.10 */
+        int first_zero;
+        int second; /* a checked 0's report at 0.30 */
+        int blocks;
+        size_t at_030, at_062; /* the active target then */
+    } cases[] = {
+        /* Not held: on to b at once, and back to a when b's dwell runs out. */
+        {"checked 0 under a blocking 0 row", CALL_GROUP, 0U, 1, 0, 1, 1U, 0U},
+        {"unchecked 0 under a blocking 0 row", CALL_GROUP, 0U, 0, 0, 1, 0U, 1U},
+        {"checked 0 without a blocking 0 row", CALL_GROUP, 0U, 1, 0, 0, 0U, 1U},
+        {"checked 0 after a radio: no refresh", CALL_GROUP, 2002U, 0, 1, 1, 0U, 1U},
+        {"checked 0 after a radio: refresh without the row", CALL_GROUP, 2002U, 0, 1, 0, 0U, 0U},
+        {"private checked 0 under a blocking 0 row", CALL_PRIVATE, 0U, 1, 0, 1, 1U, 0U},
+        {"private checked 0 without a blocking 0 row", CALL_PRIVATE, 0U, 1, 0, 0, 0U, 1U},
+        {"private checked 0 after a radio: no refresh", CALL_PRIVATE, 2002U, 0, 1, 1, 0U, 1U},
+        {"private checked 0 after a radio: refresh without the row", CALL_PRIVATE, 2002U, 0, 1, 0, 0U, 0U},
+        {"patched checked 0 under a blocking 0 row", CALL_PATCHED, 0U, 1, 0, 1, 1U, 0U},
+        {"patched checked 0 without a blocking 0 row", CALL_PATCHED, 0U, 1, 0, 0, 0U, 1U},
+        {"patched checked 0 after a radio: no refresh", CALL_PATCHED, 2002U, 0, 1, 1, 0U, 1U},
+        {"patched checked 0 after a radio: refresh without the row", CALL_PATCHED, 2002U, 0, 1, 0, 0U, 0U},
+    };
+
+    int test_rc = 0;
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        reset_scan_opts_state(opts, state);
+        opts->trunk_enable = 1;
+        opts->trunk_tune_group_calls = 1;
+        opts->trunk_tune_private_calls = 1;
+        g_zero_row_blocks = cases[i].blocks;
+        const int is_private = cases[i].call == CALL_PRIVATE;
+        const uint32_t target = is_private ? 3003U : 1001U;
+        /* A live supergroup 1001, admitted through its member 1002. */
+        g_patch_sg = cases[i].call == CALL_PATCHED ? 1001U : 0U;
+        g_patch_member = cases[i].call == CALL_PATCHED ? 1002U : 0U;
+        g_patch_admits = cases[i].call == CALL_PATCHED;
+        g_patch_resolutions = 0;
+        DSD_SNPRINTF(opts->trunk_scan_lists[0].path, sizeof opts->trunk_scan_lists[0].path, "%s", target_path);
+        opts->trunk_scan_list_count = 1;
+        char err[256] = {0};
+        trunk_scan_test_set_now(0.0);
+        if (dsd_engine_trunk_scan_init(opts, state, err, sizeof err) != 0) {
+            DSD_FPRINTF(stderr, "checked zero %s: init failed: %s\n", cases[i].label, err);
+            test_rc = 1;
+            break;
+        }
+        trunk_scan_test_set_now(0.10);
+        dsd_engine_trunk_scan_p25_conventional_activity(opts, state, DSD_SYNC_P25P1_POS, 0, target,
+                                                        cases[i].first_source, is_private, 0, 0, cases[i].first_zero);
+        trunk_scan_test_set_now(0.30);
+        if (cases[i].second) {
+            dsd_engine_trunk_scan_p25_conventional_activity(opts, state, DSD_SYNC_P25P1_POS, 0, target, 0U, is_private,
+                                                            0, 0, 1);
+        }
+        dsd_engine_trunk_scan_tick(opts, state);
+        const size_t at_030 = dsd_engine_trunk_scan_active_index(state);
+        trunk_scan_test_set_now(0.59);
+        dsd_engine_trunk_scan_tick(opts, state);
+        trunk_scan_test_set_now(0.62);
+        dsd_engine_trunk_scan_tick(opts, state);
+        const size_t at_062 = dsd_engine_trunk_scan_active_index(state);
+        if (at_030 != cases[i].at_030 || at_062 != cases[i].at_062) {
+            DSD_FPRINTF(stderr, "checked zero %s: active %zu then %zu, want %zu then %zu\n", cases[i].label, at_030,
+                        at_062, cases[i].at_030, cases[i].at_062);
+            test_rc = 1;
+        }
+        if (cases[i].call == CALL_PATCHED && g_patch_resolutions == 0) {
+            DSD_FPRINTF(stderr, "checked zero %s: the supergroup was never resolved\n", cases[i].label);
+            test_rc = 1;
+        }
+        dsd_engine_trunk_scan_shutdown(opts, state);
+    }
+    g_zero_row_blocks = 0;
+    g_patch_sg = 0U;
+    g_patch_member = 0U;
+    g_patch_admits = 0;
+    trunk_scan_test_clear_now();
+    dsd_state_trunk_lcn_free(state);
+    dsd_state_ext_free_all(state);
+    free(opts);
+    free(state);
+    cleanup_paths(dir, target_path, NULL);
+
+    /* dPMR and TETRA DMO: a source of 0 they report as known is still unknown to the radio list. */
+    static const struct {
+        const char* type;
+        int protocol;
+    } simplex[] = {
+        {"dpmr-conventional", DSD_SYNC_DPMR_FS1_POS},
+        {"tetra-dmo-conventional", DSD_SYNC_TETRA_SB_POS},
+    };
+
+    for (size_t i = 0; i < sizeof simplex / sizeof simplex[0]; i++) {
+        char body[256];
+        DSD_SNPRINTF(body, sizeof body, "a,%s,461000000,,250,250,\nb,%s,462000000,,250,250,\n", simplex[i].type,
+                     simplex[i].type);
+        if (make_runtime_targets(body, target_path, sizeof target_path, dir, sizeof dir) != 0) {
+            return 1;
+        }
+        dsd_opts* sopts = g_case_opts;
+        dsd_state* sstate = g_case_state;
+        reset_scan_opts_state(sopts, sstate);
+        g_scan_dsp_rate_hz = simplex_case_dsp_rate_hz(simplex[i].type);
+        DSD_SNPRINTF(sopts->trunk_scan_lists[0].path, sizeof sopts->trunk_scan_lists[0].path, "%s", target_path);
+        sopts->trunk_scan_list_count = 1;
+        char err[256] = {0};
+        trunk_scan_test_set_now(0.0);
+        if (dsd_engine_trunk_scan_init(sopts, sstate, err, sizeof err) != 0) {
+            DSD_FPRINTF(stderr, "%s: init failed: %s\n", simplex[i].type, err);
+            test_rc = 1;
+        } else {
+            g_zero_row_blocks = 1;
+            g_zero_row_uses = 0;
+            dsd_trunk_scan_activity_identity id = simplex_identity(1);
+            id.source = 0U;
+            trunk_scan_test_set_now(0.10);
+            dsd_trunk_scan_hook_digital_conventional_activity(sopts, sstate, simplex[i].protocol, -1, &id);
+            trunk_scan_test_set_now(0.30);
+            dsd_engine_trunk_scan_tick(sopts, sstate);
+            if (dsd_engine_trunk_scan_active_index(sstate) != 0U || g_zero_row_uses != 0) {
+                DSD_FPRINTF(stderr, "%s: a source 0 report: active %zu, zero row asked %d times\n", simplex[i].type,
+                            dsd_engine_trunk_scan_active_index(sstate), g_zero_row_uses);
+                test_rc = 1;
+            }
+            g_zero_row_blocks = 0;
+            dsd_engine_trunk_scan_shutdown(sopts, sstate);
+        }
+        g_scan_dsp_rate_hz = 0;
+        trunk_scan_test_clear_now();
+        cleanup_paths(dir, target_path, NULL);
+    }
+    return test_rc;
+}
+
 /* A report read on the visit before (the frame's dispatch origin, issue #890 A2) holds nothing for the target on air,
    for a simplex family as for DMR: two YSF targets. */
 static int
@@ -6751,7 +6942,7 @@ test_p25_conventional_voice_gate_media_hold(void) {
         }
         trunk_scan_test_set_now(0.10);
         if (!has_media) {
-            dsd_engine_trunk_scan_p25_conventional_activity(opts, state, DSD_SYNC_P25P1_POS, 0, 1001, 2002, 0, 0, 0);
+            dsd_engine_trunk_scan_p25_conventional_activity(opts, state, DSD_SYNC_P25P1_POS, 0, 1001, 2002, 0, 0, 0, 0);
         } else {
             // No activity report: the canonical P25 media alone must hold the park.
             dsd_call_observation obs = {0};
@@ -31752,6 +31943,7 @@ main(void) {
     rc |= run_with_default_tune_hook(test_target_classes_enable_missing_decoders);
     rc |= run_with_default_tune_hook(test_nxdn_conventional_activity_hold);
     rc |= run_with_default_tune_hook(test_p25_conventional_activity_hold);
+    rc |= run_with_default_tune_hook(test_p25_conventional_checked_zero_not_held);
     rc |= run_with_default_tune_hook(test_p25_conventional_activity_patch);
     rc |= run_with_default_tune_hook(test_p25_conventional_activity_receive_policy);
     rc |= run_with_default_tune_hook(test_receive_expiry_yields_conventional_target);

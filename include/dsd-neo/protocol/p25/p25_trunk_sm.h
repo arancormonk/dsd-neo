@@ -175,6 +175,12 @@ typedef struct {
     // needs a Source ID Extension. The value stays for display; as evidence it is a special address's: never checked,
     // and it takes the source's flag away (spec 2.19, issue #800).
     uint8_t source_nonlocal;
+    // 1 when a hard-decoded standard Phase 1 voice user (LCO $00 with S=0, or $03; explicit MFID $00) names a nonzero
+    // target and its source field as the literal 0 (issue #1036). Only the conventional Phase 1 publication reads it,
+    // putting it on the call observation (dsd_call_observation::source_zero_checked) before the call is observed; a
+    // trunked voice start never does, since there 0 is the roaming form and the grant's source is inherited. 0 unless
+    // the producer sets it; the builders below never do.
+    uint8_t source_zero_checked;
 } p25_sm_event_t;
 
 /* ============================================================================

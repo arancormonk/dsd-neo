@@ -11,7 +11,6 @@
 * 2025-05 DSD-FME Florida Man Edition
 *-----------------------------------------------------------------------------*/
 
-#include <ctype.h>
 #include <dsd-neo/core/access_code.h>
 #include <dsd-neo/core/analog_mode.h>
 #include <dsd-neo/core/audio.h>
@@ -36,6 +35,7 @@
 #include <dsd-neo/core/tetra_publication.h>
 #include <dsd-neo/core/time_format.h>
 #include <dsd-neo/platform/file_compat.h>
+#include <dsd-neo/platform/posix_compat.h>
 #include <dsd-neo/protocol/edacs/edacs_afs.h>
 #include <dsd-neo/runtime/analog_tones.h>
 #include <dsd-neo/runtime/decode_clock.h>
@@ -130,6 +130,7 @@ init_event_history(Event_History_I* event_struct, uint8_t start, uint8_t stop) {
         /* Never judged: exports as before (issue #773 D7). */
         event_struct->Event_History_Items[i].stream_blocked = 0U;
         event_struct->Event_History_Items[i].fallback_blocked = 0U;
+        event_struct->Event_History_Items[i].source_zero_checked = 0U;
         event_struct->Event_History_Items[i].operator_tuned = 0;
         event_struct->Event_History_Items[i].scan_member = 0;
         event_struct->Event_History_Items[i].tuning_moved = 0U;
@@ -228,6 +229,7 @@ event_history_copy_row(Event_History* dst, const Event_History* src) {
     dst->channel_label_resolved = src->channel_label_resolved;
     dst->stream_blocked = src->stream_blocked;
     dst->fallback_blocked = src->fallback_blocked;
+    dst->source_zero_checked = src->source_zero_checked;
     watchdog_event_copy_tuner_stamps(dst, src);
     watchdog_event_copy_proof(dst, src);
     dst->channel = src->channel;
@@ -1127,7 +1129,7 @@ dsd_event_row_names_source(const Event_History* item) {
         return 0;
     }
     for (size_t i = 0U; i < sizeof(item->src_str) && item->src_str[i] != '\0'; i++) {
-        if (!isspace((unsigned char)item->src_str[i])) {
+        if (!dsd_ascii_isspace((unsigned char)item->src_str[i])) {
             return 1;
         }
     }
@@ -1148,13 +1150,29 @@ dsd_event_pos_requalify_row(Event_History* item) {
     return 1;
 }
 
+// The source a later segment may fill in, as the identity below. A row whose call checked its source as 0 (issue #1036)
+// names that source: another is no fill but another talker, so it keeps 0 and takes no source name.
+static void
+watchdog_event_merge_source_fields(Event_History* retained, const Event_History* staged) {
+    if (retained->source_zero_checked != 0U) {
+        return;
+    }
+    if (retained->source_id == 0U && staged->source_id != 0U) {
+        retained->source_id = staged->source_id;
+    }
+    watchdog_event_merge_text(retained->src_str, staged->src_str, sizeof(retained->src_str));
+    watchdog_event_merge_text(retained->s_name, staged->s_name, sizeof(retained->s_name));
+    watchdog_event_merge_text(retained->s_mode, staged->s_mode, sizeof(retained->s_mode));
+    if (retained->source_id == 0U && staged->source_zero_checked != 0U) {
+        retained->source_zero_checked = 1U;
+    }
+}
+
 // Scalar identity a later segment may only fill in, never overwrite: the first segment that
 // decoded a value is as authoritative as any later one.
 static void
 watchdog_event_merge_identity_fields(Event_History* retained, const Event_History* staged) {
-    if (retained->source_id == 0U && staged->source_id != 0U) {
-        retained->source_id = staged->source_id;
-    }
+    watchdog_event_merge_source_fields(retained, staged);
     if (retained->target_id == 0U && staged->target_id != 0U) {
         retained->target_id = staged->target_id;
     }
@@ -1173,12 +1191,9 @@ watchdog_event_merge_identity_fields(Event_History* retained, const Event_Histor
         retained->svc = staged->svc;
     }
     watchdog_event_merge_stamps(retained, staged);
-    watchdog_event_merge_text(retained->src_str, staged->src_str, sizeof(retained->src_str));
     watchdog_event_merge_text(retained->tgt_str, staged->tgt_str, sizeof(retained->tgt_str));
     watchdog_event_merge_text(retained->t_name, staged->t_name, sizeof(retained->t_name));
-    watchdog_event_merge_text(retained->s_name, staged->s_name, sizeof(retained->s_name));
     watchdog_event_merge_text(retained->t_mode, staged->t_mode, sizeof(retained->t_mode));
-    watchdog_event_merge_text(retained->s_mode, staged->s_mode, sizeof(retained->s_mode));
     watchdog_event_merge_channel_label(retained, staged);
     (void)dsd_event_pos_requalify_row(retained);
 }
@@ -1802,6 +1817,8 @@ typedef struct {
     uint8_t stream_blocked;
     /* Whether the row may not take rdio's fallback talkgroup (Event_History::fallback_blocked). */
     uint8_t fallback_blocked;
+    /* Whether the call's source 0 is checked (Event_History::source_zero_checked). */
+    uint8_t source_zero_checked;
     /* Seconds the call has run on the canonical epoch's own timeline — through its
      * last observation while active, through its end once ended. Anchors the row's
      * stamps: the first render subtracts it from the wall clock to fix
@@ -1958,6 +1975,7 @@ watchdog_event_current_init_base(const dsd_state* state, uint8_t slot, const dsd
     }
     ctx->start_wall = call->start_wall;
     ctx->fallback_blocked = watchdog_event_call_blocks_fallback(call);
+    ctx->source_zero_checked = (uint8_t)dsd_call_snapshot_source_zero_checked(call);
     DSD_SNPRINTF(ctx->src_str, sizeof ctx->src_str, "%s", call->source_text);
     (void)dsd_call_state_format_home_source(call, ctx->src_home, sizeof ctx->src_home);
     ctx->src_home_key = call->source_home.valid != 0U ? (((uint64_t)call->source_home.wacn & 0xFFFFFU) << 36)
@@ -2581,6 +2599,7 @@ watchdog_event_current_update_item(const dsd_opts* opts, dsd_state* state, uint8
     item->policy_target_id = ctx->policy_target_id;
     item->stream_blocked = ctx->stream_blocked;
     item->fallback_blocked = ctx->fallback_blocked;
+    item->source_zero_checked = ctx->source_zero_checked;
     item->channel = ctx->channel;
     item->call_channel_kind = ctx->channel_kind;
     item->analog_mode = ctx->analog_mode;
@@ -3264,6 +3283,7 @@ watchdog_event_ctx_from_row(const dsd_call_event_render_env* env, const Event_Hi
     ctx->policy_target_id = item->policy_target_id;
     ctx->stream_blocked = item->stream_blocked;
     ctx->fallback_blocked = item->fallback_blocked;
+    ctx->source_zero_checked = item->source_zero_checked;
     ctx->svc_opts = item->svc;
     ctx->enc = item->enc;
     ctx->emergency = item->emergency;
@@ -4272,7 +4292,7 @@ dsd_event_pos_callsign_matches(const char* text, const char* callsign) {
     }
     /* Cut: all DSD_POSITION_SOURCE_TEXT_SIZE - 1 bytes used and the last one part of the callsign, not padding. */
     const size_t raw = strnlen(callsign, DSD_POSITION_SOURCE_TEXT_SIZE);
-    const int cut = raw == DSD_POSITION_SOURCE_TEXT_SIZE - 1U && !isspace((unsigned char)callsign[raw - 1U]);
+    const int cut = raw == DSD_POSITION_SOURCE_TEXT_SIZE - 1U && !dsd_ascii_isspace((unsigned char)callsign[raw - 1U]);
     return subject[n] == '\0' || cut;
 }
 

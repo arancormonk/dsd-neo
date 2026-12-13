@@ -3831,6 +3831,140 @@ test_no_radio_policy_no_change(void) {
     return rc;
 }
 
+/* Issue #1036: a source checked as the literal 0 is judged by the radio list's exact `0` row (`0`, `00`, `0-0`, read
+ * by the CSV loader), through the overlay on a finished decision, as a known radio by its row: each mode and media
+ * flag, a group call and a private call, a Hold, the talkgroup part kept. A bare source of 0 stays unknown. */
+static int
+test_checked_zero_source_row(void) {
+    int rc = 0;
+    dsd_state* st = (dsd_state*)calloc(1, sizeof(*st));
+    static dsd_opts opts;
+    if (!st) {
+        return 1;
+    }
+
+    static const struct {
+        const char* cells; /* mode,audio,record,stream */
+        radio_case expect;
+    } modes[] = {
+        {"B,,,", {"B", 0, 0, 0, 0, 0, 0, 0, DSD_TG_POLICY_BLOCK_SOURCE}},
+        {"DE,,,", {"DE", 0, 0, 0, 0, 0, 0, 0, DSD_TG_POLICY_BLOCK_SOURCE}},
+        {"A,off,,", {"A", 0, 0, 0, 1, 0, 0, 0, DSD_TG_POLICY_BLOCK_AUDIO}},
+        {"A,on,off,on", {"A", 1, 0, 1, 1, 1, 0, 1, DSD_TG_POLICY_BLOCK_RECORD}},
+        {"A,on,on,off", {"A", 1, 1, 0, 1, 1, 1, 0, DSD_TG_POLICY_BLOCK_STREAM}},
+        {"A,on,on,on", {"A", 1, 1, 1, 1, 1, 1, 1, 0U}},
+    };
+
+    static const char* const forms[] = {"0", "00", "0-0"};
+    rc |= expect_true("listed talkgroup", add_exact_row(st, 100, "A", "Fire") == 0);
+    rc |= expect_true("listed radio party", add_exact_row(st, 200, "A", "Unit") == 0);
+    for (size_t f = 0; f < sizeof forms / sizeof forms[0]; f++) {
+        for (size_t m = 0; m < sizeof modes / sizeof modes[0]; m++) {
+            char csv[160];
+            DSD_SNPRINTF(csv, sizeof csv, "id,name,mode,audio,record,stream\n%s,Zero,%s\n42,Control,B,,,\n", forms[f],
+                         modes[m].cells);
+            rc |= expect_true("zero row list", dsd_test_install_radio_csv(st, csv) == 0);
+            rc |= expect_true("the list loaded", dsd_tg_policy_radio_blocked(st, 42) == 1);
+            rc |= expect_true("a bare 0 stays unknown", dsd_tg_policy_radio_blocked(st, 0) == 0);
+            rc |= expect_true("checked 0 blocked as its row says",
+                              dsd_tg_policy_checked_zero_source_blocked(st) == !modes[m].expect.tune_ok);
+            for (int private_call = 0; private_call <= 1; private_call++) {
+                for (int hold = 0; hold <= 1; hold++) {
+                    DSD_MEMSET(&opts, 0, sizeof opts);
+                    opts.trunk_tune_group_calls = opts.trunk_tune_private_calls = 1;
+                    st->tg_hold = hold ? (private_call ? 200U : 100U) : 0U;
+                    dsd_tg_policy_decision d;
+                    if (private_call) {
+                        dsd_tg_policy_evaluate_private_call(&opts, st, 0, 200, 0, 0, &d);
+                    } else {
+                        dsd_tg_policy_evaluate_group_call(&opts, st, 100, 0, 0, 0, &d);
+                    }
+                    char tag[96];
+                    DSD_SNPRINTF(tag, sizeof tag, "zero row %s %s private=%d hold=%d: unknown before", forms[f],
+                                 modes[m].cells, private_call, hold);
+                    rc |= check_radio_decision(tag, &d, &modes[m].expect, 0);
+                    dsd_tg_policy_decision unknown = d;
+                    rc |= expect_true("overlay matched", dsd_tg_policy_apply_checked_zero_source(st, &d) == 1);
+                    DSD_SNPRINTF(tag, sizeof tag, "zero row %s %s private=%d hold=%d: checked", forms[f],
+                                 modes[m].cells, private_call, hold);
+                    rc |= check_radio_decision(tag, &d, &modes[m].expect, 1);
+                    if (modes[m].expect.reason == 0U) {
+                        /* A row that restricts nothing still matches: the radio is known, nothing else changes. */
+                        unknown.radio_match = 1;
+                        rc |= expect_true("unrestricted row changes only the match", decisions_equal(&unknown, &d));
+                    }
+                    rc |= expect_true("hold provenance kept", d.tg_hold_match == hold);
+                }
+            }
+        }
+    }
+    st->tg_hold = 0U;
+    DSD_MEMSET(&opts, 0, sizeof opts);
+    opts.trunk_tune_group_calls = opts.trunk_tune_private_calls = 1;
+
+    /* Catch-all rows cover 0 but are not its exact row: nothing matches, the decision stays as it was. */
+    static const char* const wide[] = {
+        "id,name,mode\n0-100,Low,B\n42,Control,B\n",
+        "id,name,mode\n*,All,B\n42,Control,B\n",
+        "id,name,mode\nx,One digit,B\n42,Control,B\n",
+    };
+    for (size_t i = 0; i < sizeof wide / sizeof wide[0]; i++) {
+        rc |= expect_true("wide row list", dsd_test_install_radio_csv(st, wide[i]) == 0);
+        rc |= expect_true("the wide list loaded", dsd_tg_policy_radio_blocked(st, 42) == 1);
+        rc |= expect_true("a wide row is no exact 0 row", dsd_tg_policy_checked_zero_source_blocked(st) == 0);
+        dsd_tg_policy_decision before;
+        dsd_tg_policy_evaluate_group_call(&opts, st, 100, 0, 0, 0, &before);
+        dsd_tg_policy_decision after = before;
+        rc |= expect_true("a wide row matches no checked 0", dsd_tg_policy_apply_checked_zero_source(st, &after) == 0);
+        rc |= expect_true("the decision is unchanged", decisions_equal(&before, &after));
+        rc |= expect_true("the wide row still blocks its radios", dsd_tg_policy_radio_blocked(st, 7) == 1);
+    }
+    /* An exact 0 row beside a catch-all wins ID 0, as an exact row wins any ID. */
+    rc |= expect_true("exact and wide", dsd_test_install_radio_csv(st, "id,name,mode\n0-100,Low,A\n0,Zero,B\n") == 0);
+    rc |= expect_true("the exact 0 row decides a checked 0", dsd_tg_policy_checked_zero_source_blocked(st) == 1);
+
+    /* D7: a private call keeps its destination's own restrictions and adds the checked 0's; the talkgroup part stays. */
+    rc |= expect_true("private rows", dsd_test_install_radio_csv(st, "id,name,mode,audio,record,stream\n"
+                                                                     "200,Called,A,on,off,on\n0,Zero,A,on,on,off\n")
+                                          == 0);
+    rc |= expect_true("talkgroup record off", add_exact_row(st, 300, "A", "Quiet") == 0);
+    dsd_tg_policy_decision d;
+    dsd_tg_policy_evaluate_private_call(&opts, st, 0, 200, 0, 0, &d);
+    rc |= expect_true("destination row only", d.radio_match && !d.record_allowed && d.stream_allowed);
+    rc |= expect_true("overlay on the private call", dsd_tg_policy_apply_checked_zero_source(st, &d) == 1);
+    rc |= expect_true("both parties restrict", d.tune_allowed && d.audio_allowed && !d.record_allowed
+                                                   && !d.stream_allowed && d.radio_match && !d.radio_blocked
+                                                   && d.tg_tune_allowed && d.tg_record_allowed && d.tg_stream_allowed
+                                                   && (d.block_reasons & DSD_TG_POLICY_BLOCK_STREAM) != 0u);
+
+    /* The talkgroup part (tg_*) is never re-derived: a talkgroup block stays a talkgroup block. */
+    rc |= expect_true("blocked talkgroup", add_exact_row(st, 400, "B", "Off") == 0);
+    rc |= expect_true("zero B", dsd_test_install_radio_csv(st, "id,name,mode\n0,Zero,B\n") == 0);
+    dsd_tg_policy_evaluate_group_call(&opts, st, 400, 0, 0, 0, &d);
+    (void)dsd_tg_policy_apply_checked_zero_source(st, &d);
+    rc |= expect_true("talkgroup and checked 0 both blocking is not radio-only",
+                      !d.tune_allowed && !d.tg_tune_allowed && !d.tg_audio_allowed && d.radio_blocked
+                          && !dsd_tg_policy_decision_only_radio_blocks(&d));
+    dsd_tg_policy_evaluate_group_call(&opts, st, 100, 0, 0, 0, &d);
+    (void)dsd_tg_policy_apply_checked_zero_source(st, &d);
+    rc |= expect_true("checked 0 alone blocking is radio-only",
+                      !d.tune_allowed && d.tg_tune_allowed && dsd_tg_policy_decision_only_radio_blocks(&d));
+
+    /* Without radio policy, or with a labels-only list, nothing applies; the group list's 0 row is never consulted. */
+    rc |= expect_true("group list 0 row", add_exact_row(st, 0, "B", "All call") == 0);
+    rc |= expect_true("labels-only list", dsd_test_install_radio_csv(st, "id,name\n0,Zero\n") == 0);
+    dsd_tg_policy_evaluate_group_call(&opts, st, 100, 0, 0, 0, &d);
+    rc |= expect_true("labels-only: no overlay", dsd_tg_policy_apply_checked_zero_source(st, &d) == 0
+                                                     && dsd_tg_policy_checked_zero_source_blocked(st) == 0
+                                                     && d.tune_allowed && !d.radio_match);
+    dsd_source_alias_install(st, NULL);
+    rc |= expect_true("no list: no overlay", dsd_tg_policy_apply_checked_zero_source(st, &d) == 0
+                                                 && dsd_tg_policy_checked_zero_source_blocked(st) == 0);
+    rc |= expect_true("NULL decision", dsd_tg_policy_apply_checked_zero_source(st, NULL) == 0);
+    free_test_state(st);
+    return rc;
+}
+
 /* A row token for an exact or range row carries no pattern text: stray text names no row. */
 static int
 test_row_token_refuses_stray_pattern_text(void) {
@@ -4433,6 +4567,7 @@ main(void) {
     rc |= test_learned_label_exact_scope();
     rc |= test_radio_policy_matrix();
     rc |= test_no_radio_policy_no_change();
+    rc |= test_checked_zero_source_row();
     rc |= test_row_token_refuses_stray_pattern_text();
     rc |= test_group_label_from_range_and_pattern();
     rc |= test_alias_never_labels_talkgroup();

@@ -1124,6 +1124,55 @@ test_source_learned_retakes_the_verdict(void) {
     return rc;
 }
 
+/* Issue #1036: a Phase 1 call (a phase change still being read by Phase 2 frames) whose source is checked as the
+   literal 0 after frames were queued for it, in the same decode second: the mark is part of what the verdict reads,
+   so under an exact `0,B` row the waiting frames are muted without another burst on that slot. Unmarked, the same
+   frames play. */
+static int
+test_checked_zero_source_retakes_the_verdict(void) {
+    int rc = 0;
+    for (int marked = 0; marked <= 1; marked++) {
+        setup(0, 2);
+        dsd_decode_clock_use_test(5000ULL * 1000000000ULL);
+        rc |= expect_int("zero row list",
+                         dsd_test_install_radio_csv(&g_state, "id,name,mode\n0,Zero,B\n42,Control,B\n"), 0);
+        dsd_call_observation observation = {
+            .protocol = DSD_SYNC_P25P1_POS,
+            .slot = 0U,
+            .kind = DSD_CALL_KIND_GROUP_VOICE,
+            .ota_target_id = 500U,
+            .policy_target_id = 500U,
+            .ota_source_id = 0U,
+        };
+        (void)dsd_call_state_observe(&g_state, &observation, DSD_CALL_BOUNDARY_BEGIN);
+        burst(0, 0, DSD_P25P2_BURST_4V, 1000);
+        burst(1, 0, DSD_P25P2_BURST_2V, 2000);
+        dsd_call_snapshot before;
+        rc |= expect_int("call active", dsd_call_state_get(&g_state, 0U, &before), 1);
+        const int played_before = g_block_count;
+        int waiting = 0;
+        for (int i = 0; i < played_before; i++) {
+            waiting += g_blocks[i].left >= 1000 && g_blocks[i].left < 1004;
+        }
+        waiting = 4 - waiting;
+        rc |= expect_int("frames wait for the pair", waiting > 0, 1);
+        observation.source_zero_checked = (uint8_t)marked;
+        (void)dsd_call_state_observe(&g_state, &observation, DSD_CALL_BOUNDARY_CONTINUE);
+        dsd_call_snapshot after;
+        rc |= expect_int("same call", dsd_call_state_get(&g_state, 0U, &after) == 1 && after.epoch == before.epoch, 1);
+        rc |= expect_int("mark as set", dsd_call_snapshot_source_zero_checked(&after), marked);
+        dsd_p25p2_playout_pair_done(&g_opts, &g_state);
+        int slot0_frames = 0;
+        for (int i = played_before; i < g_block_count; i++) {
+            slot0_frames += g_blocks[i].left >= 1000 && g_blocks[i].left < 1004;
+        }
+        rc |= expect_int(marked ? "a checked 0 under 0,B mutes the waiting frames" : "an unchecked 0 plays them",
+                         slot0_frames, marked ? 0 : waiting);
+        dsd_decode_clock_use_system();
+    }
+    return rc;
+}
+
 /* Entries still to play in @p s (removed ones aside). */
 static int
 q_live_entries(const dsd_p25p2_playout_slot* s) {
@@ -2287,6 +2336,7 @@ main(void) {
     rc |= test_patch_change_retakes_the_verdict();
     rc |= test_patch_media_frames_play();
     rc |= test_source_learned_retakes_the_verdict();
+    rc |= test_checked_zero_source_retakes_the_verdict();
     rc |= test_gate_decision_keeps_its_key();
     rc |= test_full_queue_reclaims_removed_entries();
     rc |= test_policy_write_retakes_the_verdict();

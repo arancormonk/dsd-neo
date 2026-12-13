@@ -1381,6 +1381,116 @@ test_updates_apply_only_to_their_protocols_call(void) {
 /* Forgetting a call's crypto values or description on a valid, freshly initialized state, where no slot has opened a
    call yet (no call-state store), finds no active epoch: 0, as for an empty slot once another slot has opened a call.
    Bad arguments are still -1. */
+static dsd_call_observation
+p25_conventional_call(uint32_t target, uint32_t source, int checked_zero, double observed_m) {
+    dsd_call_observation observation = group_call(0U, target, source, observed_m);
+    observation.protocol = DSD_SYNC_P25P1_POS;
+    observation.source_zero_checked = (uint8_t)(checked_zero != 0);
+    return observation;
+}
+
+static dsd_call_snapshot
+slot0(const dsd_state* state) {
+    dsd_call_snapshot snapshot;
+    assert(dsd_call_state_get(state, 0U, &snapshot) == 1);
+    return snapshot;
+}
+
+// Issue #1036: a source checked as the literal 0 belongs to the call, as a known radio does. It marks an epoch whose
+// source is 0, sticks for it (an observation naming no source keeps it, the end keeps it, snapshot copies carry it)
+// and rides a reacquisition with the identity. Against a nonzero source, either way round, it is another talker: a new
+// epoch. A source of 0 that was not checked stays no identity: a later radio fills it, as before.
+static void
+test_source_zero_checked_belongs_to_the_call(void) {
+    dsd_state* state = (dsd_state*)calloc(1U, sizeof(*state));
+    assert(state != NULL);
+
+    /* An unchecked 0 opens the call; the checked 0 marks it without a new epoch. */
+    dsd_call_observation obs = p25_conventional_call(100U, 0U, 0, 1.0);
+    assert(dsd_call_state_observe(state, &obs, DSD_CALL_BOUNDARY_BEGIN) == 1);
+    const uint64_t first = slot0(state).epoch;
+    assert(slot0(state).source_zero_checked == 0U);
+    obs = p25_conventional_call(100U, 0U, 1, 1.1);
+    assert(dsd_call_state_observe(state, &obs, DSD_CALL_BOUNDARY_CONTINUE) == 0);
+    dsd_call_snapshot snapshot = slot0(state);
+    assert(snapshot.epoch == first && snapshot.source_zero_checked == 1U && snapshot.ota_source_id == 0U);
+
+    /* An observation naming no source continues the call and keeps it; so do copies of the snapshot. */
+    obs = p25_conventional_call(100U, 0U, 0, 1.2);
+    assert(dsd_call_state_observe(state, &obs, DSD_CALL_BOUNDARY_CONTINUE) == 0);
+    assert(slot0(state).epoch == first && slot0(state).source_zero_checked == 1U);
+    dsd_call_state_snapshot all;
+    assert(dsd_call_state_copy_snapshot(state, &all) == 1);
+    assert(all.slots[0].source_zero_checked == 1U);
+
+    /* A radio on the marked call is another talker: a new epoch, with that radio and no mark. */
+    obs = p25_conventional_call(100U, 4321U, 0, 1.3);
+    assert(dsd_call_state_observe(state, &obs, DSD_CALL_BOUNDARY_CONTINUE) == 1);
+    snapshot = slot0(state);
+    assert(snapshot.epoch != first && snapshot.ota_source_id == 4321U && snapshot.source_zero_checked == 0U);
+    const uint64_t radio_epoch = snapshot.epoch;
+
+    /* A checked 0 on a call with a radio is another talker too, and the new epoch is marked. */
+    obs = p25_conventional_call(100U, 0U, 1, 1.4);
+    assert(dsd_call_state_observe(state, &obs, DSD_CALL_BOUNDARY_CONTINUE) == 1);
+    snapshot = slot0(state);
+    assert(snapshot.epoch != radio_epoch && snapshot.ota_source_id == 0U && snapshot.source_zero_checked == 1U);
+    const uint64_t zero_epoch = snapshot.epoch;
+
+    /* The end keeps it: the ENDED snapshot still says the call's source was checked as 0. */
+    assert(dsd_call_state_end_ex(state, 0U, 1.5, DSD_CALL_END_SYNC_LOSS) == 1);
+    snapshot = slot0(state);
+    assert(snapshot.phase == DSD_CALL_PHASE_ENDED && snapshot.epoch == zero_epoch
+           && snapshot.source_zero_checked == 1U);
+
+    /* A reacquisition naming no source carries it with the identity. */
+    obs = p25_conventional_call(100U, 0U, 0, 1.6);
+    assert(dsd_call_state_observe(state, &obs, DSD_CALL_BOUNDARY_CONTINUE) == 1);
+    snapshot = slot0(state);
+    assert(snapshot.epoch != zero_epoch && dsd_call_snapshot_transmission(&snapshot) == zero_epoch);
+    assert(snapshot.source_zero_checked == 1U && snapshot.ota_source_id == 0U);
+
+    /* A radio after the marked call's sync loss is no reacquisition: another talker, nothing carried. */
+    assert(dsd_call_state_end_ex(state, 0U, 1.7, DSD_CALL_END_SYNC_LOSS) == 1);
+    const uint64_t ended = slot0(state).epoch;
+    obs = p25_conventional_call(100U, 4321U, 0, 1.8);
+    assert(dsd_call_state_observe(state, &obs, DSD_CALL_BOUNDARY_CONTINUE) == 1);
+    snapshot = slot0(state);
+    assert(snapshot.epoch != ended && dsd_call_snapshot_transmission(&snapshot) == snapshot.epoch);
+    assert(snapshot.ota_source_id == 4321U && snapshot.source_zero_checked == 0U);
+
+    /* Nor is a checked 0 after a radio's sync loss. */
+    assert(dsd_call_state_end_ex(state, 0U, 1.9, DSD_CALL_END_SYNC_LOSS) == 1);
+    const uint64_t radio_ended = slot0(state).epoch;
+    obs = p25_conventional_call(100U, 0U, 1, 2.0);
+    assert(dsd_call_state_observe(state, &obs, DSD_CALL_BOUNDARY_CONTINUE) == 1);
+    snapshot = slot0(state);
+    assert(snapshot.epoch != radio_ended && dsd_call_snapshot_transmission(&snapshot) == snapshot.epoch);
+    assert(snapshot.ota_source_id == 0U && snapshot.source_zero_checked == 1U);
+
+    /* A source of 0 that was not checked stays no identity: a later radio fills it in the same epoch. */
+    obs = p25_conventional_call(200U, 0U, 0, 2.1);
+    assert(dsd_call_state_observe(state, &obs, DSD_CALL_BOUNDARY_BEGIN) == 1);
+    const uint64_t unknown = slot0(state).epoch;
+    obs = p25_conventional_call(200U, 4321U, 0, 2.2);
+    assert(dsd_call_state_observe(state, &obs, DSD_CALL_BOUNDARY_CONTINUE) == 0);
+    snapshot = slot0(state);
+    assert(snapshot.epoch == unknown && snapshot.ota_source_id == 4321U && snapshot.source_zero_checked == 0U);
+
+    /* A mark with a nonzero source (no producer sends one) marks nothing. */
+    obs = p25_conventional_call(200U, 4321U, 1, 2.3);
+    assert(dsd_call_state_observe(state, &obs, DSD_CALL_BOUNDARY_CONTINUE) == 0);
+    assert(slot0(state).source_zero_checked == 0U);
+
+    /* A new epoch starts without it. */
+    obs = p25_conventional_call(300U, 0U, 0, 2.4);
+    assert(dsd_call_state_observe(state, &obs, DSD_CALL_BOUNDARY_BEGIN) == 1);
+    assert(slot0(state).source_zero_checked == 0U);
+
+    dsd_state_ext_free_all(state);
+    free(state);
+}
+
 static void
 test_forget_on_a_state_with_no_call_yet(void) {
     dsd_state* state = (dsd_state*)calloc(1U, sizeof(*state));
@@ -1433,6 +1543,7 @@ main(void) {
     test_reacquire_two_fades_keep_the_heard_site();
     test_reacquire_identity_less_kept();
     test_reacquire_channel_only_t3_then_conplus_refused();
+    test_source_zero_checked_belongs_to_the_call();
     dsd_state_ext_free_all(state);
     free(state);
     return 0;

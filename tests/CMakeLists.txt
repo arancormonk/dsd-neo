@@ -11896,7 +11896,10 @@ target_link_libraries(
 add_test(NAME RUNTIME_RR_PROVENANCE COMMAND dsd-neo_test_runtime_rr_provenance)
 
 add_executable(dsd-neo_test_runtime_scan_mode runtime/test_runtime_scan_mode.c)
-target_link_libraries(dsd-neo_test_runtime_scan_mode PRIVATE dsd-neo_runtime)
+target_link_libraries(
+    dsd-neo_test_runtime_scan_mode
+    PRIVATE dsd-neo_runtime dsd-neo_test_support
+)
 add_test(NAME RUNTIME_SCAN_MODE COMMAND dsd-neo_test_runtime_scan_mode)
 
 add_executable(
@@ -11918,7 +11921,10 @@ add_test(NAME RUNTIME_SCAN_ROW_EDIT COMMAND dsd-neo_test_runtime_scan_row_edit)
 
 # Issue #518 follow-up: the squelch setting's grammar, text and resolution.
 add_executable(dsd-neo_test_runtime_squelch runtime/test_runtime_squelch.c)
-target_link_libraries(dsd-neo_test_runtime_squelch PRIVATE dsd-neo_runtime)
+target_link_libraries(
+    dsd-neo_test_runtime_squelch
+    PRIVATE dsd-neo_runtime dsd-neo_test_support
+)
 add_test(NAME RUNTIME_SQUELCH COMMAND dsd-neo_test_runtime_squelch)
 
 # Issue #899: the analog default squelch (--squelch-analog-default) in and out of
@@ -21072,6 +21078,21 @@ target_include_directories(
 )
 target_link_libraries(dsd-neo_test_platform_getopt PRIVATE dsd-neo_platform)
 add_test(NAME PLATFORM_GETOPT COMMAND dsd-neo_test_platform_getopt)
+
+# Case folding in ASCII whatever the locale (#1042): dsd_strcasecmp() matches "INPUT" to "input" under tr_TR.
+add_executable(
+    dsd-neo_test_platform_ascii_case
+    platform/test_platform_ascii_case.c
+)
+target_include_directories(
+    dsd-neo_test_platform_ascii_case
+    PRIVATE ${PROJECT_SOURCE_DIR}/include
+)
+target_link_libraries(
+    dsd-neo_test_platform_ascii_case
+    PRIVATE dsd-neo_platform dsd-neo_test_support
+)
+add_test(NAME PLATFORM_ASCII_CASE COMMAND dsd-neo_test_platform_ascii_case)
 
 # The environment override store (#782): every in-process reader goes through it and nothing writes the process
 # environment. The threads test races readers against a writer; run it under tsan-debug too.

@@ -177,6 +177,27 @@ dsd_tg_policy_hold_matches(uint32_t hold, int private_call, uint64_t source, uin
 int dsd_tg_policy_radio_blocked(const dsd_state* state, uint32_t radio_id);
 
 /**
+ * @brief Restrict a finished decision on a call whose source was checked as the literal 0 (issue #1036,
+ * dsd_call_snapshot::source_zero_checked) by the radio list's exact `0` row (dsd_source_policy_lookup_exact_zero()).
+ *
+ * The row restricts the radio part as a known radio's row does (B/DE blocks it and denies tuning; audio, record and
+ * stream off restrict those media; the block reasons follow), and adds to whatever the decision's radio part already
+ * holds (a private call's destination row). The talkgroup part (tg_*) is left as it was. A caller applies it to the
+ * decision it finally uses, only for such a call: an evaluator given source 0 treats the source as unknown.
+ *
+ * @return 1 when an exact `0` row matched and was applied to @p decision (radio_match set; a row that restricts
+ * nothing, such as mode A with every medium on, leaves the permissions as they were), 0 when nothing matched (no radio
+ * policy, no exact `0` row, NULL). Read the decision, not the return value, to tell whether the call is restricted.
+ */
+int dsd_tg_policy_apply_checked_zero_source(const dsd_state* state, dsd_tg_policy_decision* decision);
+
+/**
+ * @brief dsd_tg_policy_radio_blocked() for a source checked as the literal 0: whether the radio list's exact `0` row
+ * blocks it (mode B/DE). 0 without radio policy or such a row.
+ */
+int dsd_tg_policy_checked_zero_source_blocked(const dsd_state* state);
+
+/**
  * @brief Whether an encrypted call is denied tuning by the options alone (encrypted-call tuning off).
  *
  * The one rule the evaluators apply as DSD_TG_POLICY_BLOCK_ENCRYPTED_DISABLED; a caller judging a decision evaluated

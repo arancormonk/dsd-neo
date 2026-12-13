@@ -551,7 +551,9 @@ dsd_cli_usage_section_trunking_and_tools(void) {
     printf("                 a trunk scan.\n");
     printf("  -G <file>     Import Group List Allow/Block and Label from csv file.\n");
     printf("                 (See group.csv for example)\n");
-    printf("      --src-csv <file>   Source ID (radio ID) alias list CSV: id,name[,tags]; labels only, no policy.\n");
+    printf("      --src-csv <file>   Source ID (radio ID) list CSV: id,name[,tags] names radios; with policy\n");
+    printf("                 columns (mode,audio,record,stream) it can also block or mute them, or keep their\n");
+    printf("                 calls out of recordings or the export.\n");
     printf("      --p25-bandplan <file>   P25 band plan CSV (IDEN table) for sites that never send IDEN_UP.\n");
     printf("                 Cannot be combined with --trunk-scan; use per-target p25_bandplan_csv.\n");
     printf("      --p25-bandplan-export <file>  Write the learned P25 band plan CSV once at clean shutdown.\n");

@@ -22,6 +22,7 @@
 #include <dsd-neo/platform/env.h>
 #include <dsd-neo/platform/file_compat.h>
 #include <dsd-neo/platform/platform.h>
+#include <dsd-neo/platform/posix_compat.h>
 #include <dsd-neo/runtime/decode_clock.h>
 #include <errno.h>
 #include <inttypes.h>
@@ -1997,6 +1998,30 @@ tg_policy_init_decision(dsd_tg_policy_decision* out, uint32_t target_id, uint32_
     out->radio_stream_allowed = 1;
 }
 
+/* A radio row with policy restricts the radio part. */
+static void
+tg_policy_radio_restrict_by_row(const dsd_source_alias_entry* row, dsd_tg_policy_decision* out) {
+    out->radio_match = 1;
+    if (dsd_tg_policy_mode_blocks(row->mode)) {
+        out->radio_blocked = 1;
+        out->radio_audio_allowed = 0;
+        out->radio_record_allowed = 0;
+        out->radio_stream_allowed = 0;
+        return;
+    }
+    if (!row->audio) {
+        out->radio_audio_allowed = 0;
+        out->radio_record_allowed = 0;
+        out->radio_stream_allowed = 0;
+    }
+    if (!row->record) {
+        out->radio_record_allowed = 0;
+    }
+    if (!row->stream) {
+        out->radio_stream_allowed = 0;
+    }
+}
+
 /* One known radio's row with policy restricts the radio part (an ID of 0 is unknown, never looked up). */
 static void
 tg_policy_radio_restrict(const dsd_state* state, uint32_t radio, dsd_tg_policy_decision* out) {
@@ -2004,43 +2029,13 @@ tg_policy_radio_restrict(const dsd_state* state, uint32_t radio, dsd_tg_policy_d
     if (radio == 0U || !dsd_source_policy_lookup(state, radio, &m)) {
         return;
     }
-    out->radio_match = 1;
-    if (dsd_tg_policy_mode_blocks(m.entry.mode)) {
-        out->radio_blocked = 1;
-        out->radio_audio_allowed = 0;
-        out->radio_record_allowed = 0;
-        out->radio_stream_allowed = 0;
-        return;
-    }
-    if (!m.entry.audio) {
-        out->radio_audio_allowed = 0;
-        out->radio_record_allowed = 0;
-        out->radio_stream_allowed = 0;
-    }
-    if (!m.entry.record) {
-        out->radio_record_allowed = 0;
-    }
-    if (!m.entry.stream) {
-        out->radio_stream_allowed = 0;
-    }
+    tg_policy_radio_restrict_by_row(&m.entry, out);
 }
 
-/* The talkgroup evaluation in @p out is complete: keep it as the talkgroup part, then restrict the combined answer by
- * the radio list's rows for the known parties @p a and @p b (D5: radio rows only restrict). Without radio policy the
- * radio list is never consulted. */
+/* Fold the radio part into the combined answer: a radio block denies tuning, and each medium is the AND of both parts.
+ * Folding again after a further restriction only adds to it. */
 static void
-tg_policy_apply_radio_parts(const dsd_state* state, uint32_t a, uint32_t b, dsd_tg_policy_decision* out) {
-    out->tg_tune_allowed = out->tune_allowed;
-    out->tg_audio_allowed = out->audio_allowed;
-    out->tg_record_allowed = out->record_allowed;
-    out->tg_stream_allowed = out->stream_allowed;
-    if (!dsd_source_policy_loaded(state)) {
-        return;
-    }
-    tg_policy_radio_restrict(state, a, out);
-    if (b != a) {
-        tg_policy_radio_restrict(state, b, out);
-    }
+tg_policy_radio_combine(dsd_tg_policy_decision* out) {
     if (!out->radio_match) {
         return;
     }
@@ -2060,6 +2055,42 @@ tg_policy_apply_radio_parts(const dsd_state* state, uint32_t a, uint32_t b, dsd_
     out->audio_allowed = out->audio_allowed && out->radio_audio_allowed;
     out->record_allowed = out->record_allowed && out->radio_record_allowed;
     out->stream_allowed = out->stream_allowed && out->radio_stream_allowed;
+}
+
+/* The talkgroup evaluation in @p out is complete: keep it as the talkgroup part, then restrict the combined answer by
+ * the radio list's rows for the known parties @p a and @p b (D5: radio rows only restrict). Without radio policy the
+ * radio list is never consulted. */
+static void
+tg_policy_apply_radio_parts(const dsd_state* state, uint32_t a, uint32_t b, dsd_tg_policy_decision* out) {
+    out->tg_tune_allowed = out->tune_allowed;
+    out->tg_audio_allowed = out->audio_allowed;
+    out->tg_record_allowed = out->record_allowed;
+    out->tg_stream_allowed = out->stream_allowed;
+    if (!dsd_source_policy_loaded(state)) {
+        return;
+    }
+    tg_policy_radio_restrict(state, a, out);
+    if (b != a) {
+        tg_policy_radio_restrict(state, b, out);
+    }
+    tg_policy_radio_combine(out);
+}
+
+int
+dsd_tg_policy_apply_checked_zero_source(const dsd_state* state, dsd_tg_policy_decision* decision) {
+    dsd_source_policy_match m;
+    if (!decision || !dsd_source_policy_lookup_exact_zero(state, &m)) {
+        return 0;
+    }
+    tg_policy_radio_restrict_by_row(&m.entry, decision);
+    tg_policy_radio_combine(decision);
+    return 1;
+}
+
+int
+dsd_tg_policy_checked_zero_source_blocked(const dsd_state* state) {
+    dsd_source_policy_match m;
+    return dsd_source_policy_lookup_exact_zero(state, &m) && dsd_tg_policy_mode_blocks(m.entry.mode);
 }
 
 /* Reasons that deny tuning; the rest restrict media only. */
@@ -2568,8 +2599,8 @@ tg_policy_ascii_casecmp(const char* a, const char* b) {
         return (a == b) ? 0 : 1;
     }
     while (*a && *b) {
-        unsigned char ca = (unsigned char)tolower((unsigned char)*a);
-        unsigned char cb = (unsigned char)tolower((unsigned char)*b);
+        unsigned char ca = (unsigned char)dsd_ascii_tolower((unsigned char)*a);
+        unsigned char cb = (unsigned char)dsd_ascii_tolower((unsigned char)*b);
         if (ca != cb) {
             return (int)ca - (int)cb;
         }

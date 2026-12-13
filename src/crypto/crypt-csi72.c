@@ -10,6 +10,7 @@
 #include <dsd-neo/core/secret_redaction.h>
 #include <dsd-neo/core/state.h>
 #include <dsd-neo/crypto/dmr_keystream.h>
+#include <dsd-neo/platform/posix_compat.h>
 #include <stdint.h>
 #include <stdio.h>
 #include "dsd-neo/core/safe_api.h"
@@ -23,7 +24,7 @@ csi_collect_hex_digits(const char* input, char* out, size_t out_cap) {
 
     size_t w = 0;
     const char* p = input;
-    while (*p && isspace((unsigned char)*p)) {
+    while (*p && dsd_ascii_isspace((unsigned char)*p)) {
         ++p;
     }
     if (p[0] == '0' && (p[1] == 'x' || p[1] == 'X')) {
@@ -31,7 +32,7 @@ csi_collect_hex_digits(const char* input, char* out, size_t out_cap) {
     }
 
     for (; *p; ++p) {
-        if (isspace((unsigned char)*p)) {
+        if (dsd_ascii_isspace((unsigned char)*p)) {
             continue;
         }
         if (!isxdigit((unsigned char)*p)) {
@@ -40,7 +41,7 @@ csi_collect_hex_digits(const char* input, char* out, size_t out_cap) {
         if (w + 1 >= out_cap) {
             return 0;
         }
-        out[w++] = (char)toupper((unsigned char)*p);
+        out[w++] = (char)dsd_ascii_toupper((unsigned char)*p);
     }
     out[w] = '\0';
     return w;

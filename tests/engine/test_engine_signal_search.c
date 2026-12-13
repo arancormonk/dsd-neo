@@ -1979,7 +1979,7 @@ test_call_tuple_on_detection(dsd_opts* o, dsd_state* s, dsd_signal_search_config
     o->receive.filters[DSD_RECEIVE_SLOT].enabled = 1;
     o->receive.filters[DSD_RECEIVE_SLOT].block.bits[0] = UINT64_C(1) << 2;
     s->currentslot = 0;
-    dsd_trunk_scan_hook_p25_conventional_activity(o, s, DSD_SYNC_P25P2_POS, 1, 5005U, 5006U, 0, 0, 0);
+    dsd_trunk_scan_hook_p25_conventional_activity(o, s, DSD_SYNC_P25P2_POS, 1, 5005U, 5006U, 0, 0, 0, 0);
     assert(!status.hit.confirmed && tuple_is(&status.hit, 0, 0, 0, ""));
     DSD_MEMSET(&o->receive, 0, sizeof(o->receive));
     dsd_signal_search_note_evidence(s, "P25", 2001, 2002, NULL);

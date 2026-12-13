@@ -18,7 +18,6 @@
 #include <dsd-neo/platform/atomic_compat.h>
 #include <dsd-neo/platform/env.h>
 #include <dsd-neo/platform/platform.h>
-#include <dsd-neo/platform/posix_compat.h> // IWYU pragma: keep (dsd_strcasecmp on native Windows)
 #include <dsd-neo/platform/threading.h>
 #include <errno.h>
 #include <stddef.h>
@@ -94,7 +93,8 @@ env_free_text(char* text) {
 static int
 env_name_equal(const char* a, const char* b) {
 #if DSD_PLATFORM_WIN_NATIVE
-    return dsd_strcasecmp(a, b) == 0;
+    /* The CRT's own folding (a name, not a keyword): non-ASCII letters fold as the CRT environment folds them. */
+    return _stricmp(a, b) == 0;
 #else
     return strcmp(a, b) == 0;
 #endif

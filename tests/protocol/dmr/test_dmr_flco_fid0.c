@@ -15,6 +15,8 @@
  * - The same holds for an XPT CSBK: one accepted under relaxed RAS handling does not brand the site.
  * - A FID 0 LC that is no voice channel user carries no service options: it neither moves the slot's encryption
  *   classification nor ends a voice hold, and the terminal shows no encryption, emergency or service options from it.
+ * - The PF bit of an LC whose check failed is unread: the terminal shows no "Protected LC" and no FLCO/FID for it.
+ * - A voice LC's target 0 is unknown: the terminal shows no source-list or group-list label beside it.
  */
 
 #include <assert.h>
@@ -23,9 +25,11 @@
 #include <dsd-neo/core/enc_lockout.h>
 #include <dsd-neo/core/opts.h>
 #include <dsd-neo/core/safe_api.h>
+#include <dsd-neo/core/source_alias.h>
 #include <dsd-neo/core/state.h>
 #include <dsd-neo/core/state_ext.h>
 #include <dsd-neo/core/synctype_ids.h>
+#include <dsd-neo/core/talkgroup_policy.h>
 #include <dsd-neo/protocol/dmr/dmr.h>
 #include <dsd-neo/runtime/trunk_scan_hooks.h>
 #include <stdint.h>
@@ -469,6 +473,123 @@ xpt_alert_labels(void) {
     assert(strstr(out, "Emergency") == NULL);
 }
 
+/* The terminal line of a protected (PF set) LC of the given FLCO, FID and burst type on slot 0, under the given check
+   verdicts. */
+static void
+protected_lc_print(uint8_t flco, uint8_t fid, uint8_t type, uint32_t crc_correct, uint32_t irr, uint8_t crc_event,
+                   char* out, size_t out_size) {
+    dsd_opts* opts = (dsd_opts*)calloc(1U, sizeof(*opts));
+    assert(opts != NULL);
+    dsd_state* state = new_state();
+    uint8_t bits[80];
+    build_lc(bits, flco, fid, 0x00U, 0x123U, 0x456U);
+    bits[0] = 1U; // PF
+
+    dsd_test_capture_stderr cap;
+    assert(dsd_test_capture_stderr_begin(&cap, "dsdneo_dmr_fid0_protected") == 0);
+    state->event_crc_invalid[0] = crc_event;
+    dmr_flco(opts, state, bits, crc_correct, &irr, type);
+    state->event_crc_invalid[0] = 0U;
+    assert(dsd_test_capture_stderr_end(&cap) == 0);
+    assert(dsd_test_capture_stderr_read(&cap, out, out_size) == 0);
+    free_state(state);
+    free(opts);
+}
+
+/* The terminal line of a protected (PF set) FID 0 FLCO 0 voice LC header on slot 0, under the given check verdicts. */
+static void
+protected_header_print(uint32_t crc_correct, uint32_t irr, uint8_t crc_event, char* out, size_t out_size) {
+    protected_lc_print(0x00U, 0x00U, 1U, crc_correct, irr, crc_event, out, out_size);
+}
+
+/* The PF bit of an LC whose check failed is unread: no "Protected LC" label and no FLCO/FID shown because of it. */
+static void
+failed_check_lc_prints_no_protected_label(void) {
+    char out[2048];
+
+    // CRC failed.
+    protected_header_print(0U, 0U, 0U, out, sizeof out);
+    assert(strstr(out, "Protected LC") == NULL);
+    assert(strstr(out, "FLCO=0x00 FID=0x00") == NULL);
+
+    // FEC failed: the FEC diagnostic stays.
+    protected_header_print(1U, 1U, 0U, out, sizeof out);
+    assert(strstr(out, "Protected LC") == NULL);
+    assert(strstr(out, "FLCO=0x00 FID=0x00") == NULL);
+    assert(strstr(out, "FLCO FEC ERR") != NULL);
+
+    // Check passed: the label and the LC's FLCO and FID are shown.
+    protected_header_print(1U, 0U, 0U, out, sizeof out);
+    assert(strstr(out, "Protected LC") != NULL);
+    assert(strstr(out, "FLCO=0x00 FID=0x00") != NULL);
+
+    // Accepted by RAS under -F: shown as well.
+    protected_header_print(1U, 0U, DSD_CRC_RAS_UNVERIFIED, out, sizeof out);
+    assert(strstr(out, "Protected LC") != NULL);
+    assert(strstr(out, "FLCO=0x00 FID=0x00") != NULL);
+
+    // A terminator shaped like a Hytera Enhanced LC (FID 0x68, FLCO 0x02) passed its check: it is routed as
+    // irrecoverable only to reach the vendor handler, so the label and its FLCO and FID are still shown.
+    protected_lc_print(0x02U, 0x68U, 2U, 1U, 0U, 0U, out, sizeof out);
+    assert(strstr(out, "Protected LC") != NULL);
+    assert(strstr(out, "FLCO=0x02 FID=0x68") != NULL);
+}
+
+/* The terminal line of a checked FID 0 voice LC header on slot 0 whose state has a source list row covering radios
+   0-999 and group list rows for groups 0 and 291. */
+static void
+labelled_header_print(uint8_t flco, uint32_t target, char* out, size_t out_size) {
+    dsd_opts* opts = (dsd_opts*)calloc(1U, sizeof(*opts));
+    assert(opts != NULL);
+    dsd_state* state = new_state();
+
+    dsd_source_alias_store* store = dsd_source_alias_store_create();
+    assert(store != NULL);
+    dsd_source_alias_entry radios;
+    DSD_MEMSET(&radios, 0, sizeof radios);
+    radios.id_start = 0U;
+    radios.id_end = 999U;
+    radios.kind = DSD_TG_POLICY_ROW_RANGE;
+    DSD_SNPRINTF(radios.name, sizeof radios.name, "%s", "RadioRangeName");
+    assert(dsd_source_alias_store_append(store, &radios) == 0);
+    dsd_source_alias_install(state, store);
+
+    dsd_tg_policy_entry row;
+    assert(dsd_tg_policy_make_exact_entry(0U, "A", "GroupZeroName", DSD_TG_POLICY_SOURCE_IMPORTED, &row) == 0);
+    assert(dsd_tg_policy_upsert_exact(state, &row, DSD_TG_POLICY_UPSERT_REPLACE_FIRST) == 0);
+    assert(dsd_tg_policy_make_exact_entry(0x123U, "A", "GroupTestName", DSD_TG_POLICY_SOURCE_IMPORTED, &row) == 0);
+    assert(dsd_tg_policy_upsert_exact(state, &row, DSD_TG_POLICY_UPSERT_REPLACE_FIRST) == 0);
+
+    dsd_call_snapshot call;
+    dsd_test_capture_stderr cap;
+    assert(dsd_test_capture_stderr_begin(&cap, "dsdneo_dmr_fid0_label") == 0);
+    (void)run_header(opts, state, flco, 0x00U, 0x00U, target, 0x456U, &call);
+    assert(dsd_test_capture_stderr_end(&cap) == 0);
+    assert(dsd_test_capture_stderr_read(&cap, out, out_size) == 0);
+    free_state(state);
+    free(opts);
+}
+
+/* Target 0 names no party, so neither list labels it; a nonzero target keeps its label. */
+static void
+target_zero_prints_no_label(void) {
+    char out[2048];
+
+    // Private voice (FLCO 0x03): the source list row covering 0 does not name target 0.
+    labelled_header_print(0x03U, 0U, out, sizeof out);
+    assert(strstr(out, "TGT=0 ") != NULL);
+    assert(strstr(out, "RadioRangeName") == NULL);
+    labelled_header_print(0x03U, 0x123U, out, sizeof out);
+    assert(strstr(out, "[RadioRangeName]") != NULL);
+
+    // Group voice (FLCO 0x00): the group list's 0 row does not name target 0.
+    labelled_header_print(0x00U, 0U, out, sizeof out);
+    assert(strstr(out, "TGT=0 ") != NULL);
+    assert(strstr(out, "GroupZeroName") == NULL);
+    labelled_header_print(0x00U, 0x123U, out, sizeof out);
+    assert(strstr(out, "[GroupTestName]") != NULL);
+}
+
 int
 main(void) {
     fid0_flco_01_opens_no_call();
@@ -481,6 +602,8 @@ main(void) {
     ras_relaxed_csbk_does_not_brand_xpt();
     fid0_non_voice_lc_leaves_privacy_and_hold();
     fid0_non_voice_lc_prints_no_service_options();
+    failed_check_lc_prints_no_protected_label();
+    target_zero_prints_no_label();
     printf("DMR FLCO FID 0 gate tests passed.\n");
     return 0;
 }

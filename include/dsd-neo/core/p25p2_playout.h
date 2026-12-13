@@ -65,7 +65,7 @@ enum {
 
 /**
  * What a call's talkgroup verdict reads that can move within its epoch (dsd_p25p2_playout_policy_key()): the call's
- * identity and the talkgroup its policy is judged on (a group call's policy target, its patch's member while that is
+ * identity (its source checked as the literal 0 included) and the talkgroup its policy is judged on (a group call's policy target, its patch's member while that is
  * current; a private call's own target), the policy table's version, the radio list's store, the hold, the allow-list
  * switch, the unknown-talkgroups-only record switch, and the decode clock's second (a cheap bound for anything that runs
  * out with time).
@@ -82,6 +82,8 @@ typedef struct dsd_p25p2_policy_key {
     uint8_t kind; /**< dsd_call_kind. */
     uint8_t allow_list;
     uint8_t record_unknown_only; /**< opts->record_unknown_only: it moves the verdict's recordable (issue #708). */
+    uint8_t
+        source_zero_checked; /**< dsd_call_snapshot_source_zero_checked() (issue #1036): the exact `0` row applies. */
 } dsd_p25p2_policy_key;
 
 /** The decode gate's decision for a burst: its verdict, and what it judged the call on (the call's epoch and key). */

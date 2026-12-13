@@ -2418,6 +2418,16 @@ Tests: `tests/engine/test_engine_trunk_scan.c` (`ENGINE_TRUNK_SCAN`) and
     (`test_fd_discard_keeps_a_debt_not_ready()`). A mark made on another input or attachment, and a descriptor that is not a
     pipe, FIFO or socket (`dsd_fd_is_stream()`: a regular file, a console), drop nothing.
     `PLATFORM_PCM_STREAM` drives real pipes, sockets and files.
+  - Case and character classes in ASCII (issue #1042): `posix_compat.h`'s inline `dsd_strcasecmp()`,
+    `dsd_strncasecmp()`, `dsd_ascii_tolower()`/`toupper()` and `dsd_ascii_isspace()`/`isalpha()`/`isalnum()`/`iscntrl()`
+    fold and classify A-Z, 0-9 and the C locale's white space and controls only, whatever `LC_CTYPE` says (dsd-neo sets
+    it from the environment; under tr_TR `strcasecmp()` leaves 'I' and 'i' apart, and a single-byte locale's ctype
+    counts bytes above 0x7F). They replace the case-insensitive comparisons and the character classification of
+    keywords, keys, suffixes, host names and CLI and config values (a value compared case-sensitively, such as the
+    `--if-spectrum` modes, stays so); the locale-dependent ctype functions stay only where a name's identity is the C
+    runtime's (Windows environment names, include paths) or where the locale decides what a terminal can show (the
+    prompt's `isprint()`). `isdigit()` and `isxdigit()` stay: the C standard fixes their classes in every locale. `PLATFORM_ASCII_CASE`; locale cases
+    in `tests/test_support/locale_test_support.h`.
   - Command-line parsing: MSVC has no getopt(), so `posix_compat_win32.c` carries one. A new parse starts only through
     `dsd_getopt_reset()` (`include/dsd-neo/platform/posix_compat.h`), which asks each C library its own way (optind = 0,
     or optreset on the BSDs and macOS): optind = 1 is also where a parse stands while it reads the options clustered in
@@ -2961,7 +2971,8 @@ suite runs under this compiler.
   behave exactly as before at every fork (`FORK_DECRYPT_INPUTS`, which records the same values against the
   pre-feature decoder). When a new call's link control forks such a call, the protocol marks the slot's live ALG ID
   and key id as inherited (DMR `dmr_flco_publish_voice()`: `dsd_state::dmr_crypto_inherited*`; conventional P25
-  `p25_sm_publish_conventional_voice()`: `p25_crypto_note_inherited()`), and publishes them as
+  `p25_sm_publish_conventional_voice()`, and a Phase 1 full SUID naming another talker,
+  `p25_lcw_note_full_suid_source()`: `p25_crypto_note_inherited()`), and publishes them as
   `dsd_call_crypto_update::carried` while they are unchanged: the record keeps its own values (none on the new
   epoch) and takes only the classification (P25: from the new call's own service options,
   `p25_crypto_carried_classification()`; DMR: its LC's privacy bit). Any PI, P25 resolution or new classification
@@ -4645,8 +4656,11 @@ suite runs under this compiler.
   or target, so a `0` row neither blocks, admits (`-W`) nor prioritises a call that names one party. Private-call vs private-grant admission is
   unchanged: `dsd_tg_policy_evaluate_private_call()` still needs a listed known party under `-W`, the grant variant
   still tunes unlisted parties. Decided limit: a group call's target is not an endpoint, so a group target of 0 (the
-  EDACS all-call, which names no talkgroup) still matches a `0` row of the group list. Tests: `CORE_TALKGROUP_POLICY` (`test_unknown_private_endpoints`,
-  `test_priority_refresh_pattern_and_unknown`).
+  EDACS all-call, which names no talkgroup) still matches a `0` row of the group list. A source checked as the literal
+  0 (issue #1036, radio policy below) is judged by the radio list's exact `0` row only, through
+  `dsd_tg_policy_apply_checked_zero_source()` on a finished decision; a 0 passed to an evaluator stays unknown, and the
+  group list's `0` row still never matches a private endpoint. Tests: `CORE_TALKGROUP_POLICY`
+  (`test_unknown_private_endpoints`, `test_priority_refresh_pattern_and_unknown`, `test_checked_zero_source_row`).
 - Invariant (radio policy, `<dsd-neo/core/talkgroup_policy.h>`, issue #773 D5/D6/D8): the group and private evaluators
   apply the radio list's policy rows (`dsd_source_policy_lookup()`) for each known party (a group call's source,
   both parties of a private call) after the talkgroup evaluation, which they keep as the decision's talkgroup part
@@ -4671,7 +4685,48 @@ suite runs under this compiler.
   - A call whose target is unknown but whose source is known (`dsd_tg_policy_radio_blocked()`): the `-Y` voice gate
     holds no blocked radio (M17 stays outside policy) and the Qt block label names it.
   - The P25 Phase 2 verdict key carries the radio list's store id (`dsd_p25p2_policy_key::radio_store`), read from the
-    live decoder state, so a reload or clear retakes a waiting call's verdict.
+    live decoder state, so a reload or clear retakes a waiting call's verdict, and the call's checked-zero source mark
+    (`source_zero_checked`), so a call marked after its frames were queued retakes it too.
+  - A source checked as the literal 0 (issue #1036, `dsd_call_snapshot::source_zero_checked`). Only `p25_lcw.c`'s LCO
+    $00 (complete format $00, S=0) and $03 handlers mark it (`p25_sm_event_t::source_zero_checked`): explicit MFID $00,
+    P=0, a hard RS decode (`lc_hard`), a nonzero target, the source field 0. Only the conventional Phase 1 publication
+    (`p25_sm_publish_conventional_voice()`: trunking off, the state machine not TUNED) reads it, onto the observation
+    before the observe, the crypto update, the activity report and the event sync; the trunked voice start never does
+    (there 0 is the roaming form, and after a fresh grant to the same target and kind the grant's talker is inherited,
+    `p25_voice_start_preserve_assignment_source()`), nor does Phase 2. In the call state it is sticky
+    for the epoch (kept through the end, the WAV close, the export verdict and ENDED probes; carried by a reacquired
+    epoch with the identity), and in the identity comparison it counts as a source: against a nonzero source, either
+    way round, it opens a new epoch. Display, aliases, position attribution, unit activity and the source-verdict mirror
+    still read 0 as no radio, and a history row whose call carries it takes no other source from a merge
+    (`Event_History::source_zero_checked`). The Qt/Android history does not carry the mark: there a checked 0 is a
+    source of 0 like any other, so a row may fold with a radio's on the same talkgroup inside the merge window
+    (decided limit, as for every call whose source is unknown).
+    The radio list's exact `0` row (`dsd_source_policy_lookup_exact_zero()`: the row that wins ID 0 and covers it alone;
+    a wider range or a pattern matches nothing, though the epoch split above applies with or without that row, so a
+    checked 0 after a radio opens a call that a `*` or range row does not match; the store notes it as rows are
+    appended and its snapshot copies the note, so judging the checked source never scans the list; a private call's
+    nonzero destination is still looked up in the list as before) restricts the decision each
+    reader finally uses, as `tg_policy_radio_restrict()` restricts a known radio, without re-running the radio parts
+    (which would overwrite the saved `tg_*` talkgroup part): the audio gate and Phase 2 verdicts, the record decision
+    (per-call WAV, static WAV, MBE capture, export verdict), the `-Y` voice check on its numeric and patched paths
+    (`DSD_SCAN_ACTIVITY_CHECKED_ZERO_SOURCE`; a dPMR or TETRA DMO `KNOWN_SOURCE` of 0 stays unknown), the trunk-scan
+    conventional hold (the P25 activity hook's `source_zero_checked`) and the Qt block label. Every bare `uint32_t`
+    source of 0 keeps meaning unknown. Decided limits: the call plays and records as unknown until its first such
+    link control is dispatched (after the nine voice frames of the first eligible LDU1, about 180 ms, longer when that
+    LDU1's link control is missed); after a missed end of transmission the next one continues the call and
+    keeps the mark, as a known radio does; a Phase 2 frame still reading a marked Phase 1 call is judged with it;
+    Phase 2 frames already waiting to play when a marked call ends before the next playout keep the verdict they were
+    queued with and can still play, at most one burst.
+    Tests: `CORE_CALL_STATE` (`test_source_zero_checked_belongs_to_the_call`), `CORE_TALKGROUP_POLICY`,
+    `P25_P1_LCW_GATING` (`test_checked_zero_source_eligibility`, `_lifetime`, `_scan_report`,
+    `test_source_extension_fork_carries_crypto`), `P25_LCW_SRC_ZERO_GUARD`,
+    `P25_P1_HARRIS_GPS`, `CORE_AUDIO_GROUP_GATE` (`test_midcall_checked_zero_source`), `CORE_WAV_JOURNAL`
+    (`test_checked_zero_source_mid_call_recording`, `test_checked_zero_source_replaced_by_a_radio`,
+    `test_checked_zero_source_history_rows`, `test_checked_zero_source_row_takes_no_merged_radio`,
+    `test_888_calls_unchanged_by_zero_rows`), `CORE_SOURCE_ALIAS`
+    (`test_exact_zero_row`), `CORE_P25P2_PLAYOUT` (`test_checked_zero_source_retakes_the_verdict`),
+    `ENGINE_SCAN_VOICE_GATE`, `ENGINE_P25_PATCH_SCAN`, `ENGINE_TRUNK_SCAN`, `RUNTIME_TRUNK_SCAN_HOOKS`,
+    `UI_QT_METRICS_MODEL`.
   - Tests: `CORE_TALKGROUP_POLICY` (`test_radio_policy_matrix`, `test_no_radio_policy_no_change`),
     `CORE_AUDIO_GROUP_GATE` (`test_hold_keeps_radio_restrictions`, `test_midcall_source_mute`), `CORE_P25P2_PLAYOUT`,
     `P25_SM_UNIFIED_CORE`, `DMR_PREEMPT`, `DMR_GRANT_POLICY`, `NXDN_GRANT_POLICY`, `EDACS_GRANT_TUNE_MATRIX`,
@@ -4957,6 +5012,12 @@ suite runs under this compiler.
   (`dmr_flco_publish_kirisun_clear()`, `test_dmr_hold_kirisun_clear_lc_reaches_the_call()`). No
   other unread shape's privacy bit is read, so its LC drops only a forced fallback. From then on the hysteresis runs as before.
 
+  Decided limit (issue #1036): Hytera Over the Air Encryption ciphers the signalling a call's identity rides in, so its
+  voice LC header, embedded LC and terminator fail their check and the call is published with no identity. A
+  ciphertext header that reads as a voice user with the privacy bit set can still mute the call on a slot that is not
+  held, under the existing classifier and audio settings. The classifier is unchanged until a capture shows how those
+  calls' header bits read.
+
   A DMR frame on a held slot is unknown there (`mbe_dmr_slot_judge()`, `dsd_state::dmr_enc_class_held`), with X2-TDMA's
   rule below, whatever class its privacy bit or ALG ID reads: an embedded LC whose checksum failed still sets the live
   service options, and the key they select keys nothing until the hold ends. Only a key forced onto every frame keys it
@@ -5111,7 +5172,7 @@ suite runs under this compiler.
     gate judged the call on), or the one taken (`dsd_p25p2_playout_note_policy()`) by every path
     that changes a verdict or ends the calls before the playout drains, and each emission checks, cheaply
     (`dsd_p25p2_playout_policy_key()`), whether anything a waiting call's verdict reads moved since (its source named
-    by signaling, a patch change, a policy row learned from an alias, a radio-list reload, the hold, the allow list,
+    by signaling or checked as the literal 0, a patch change, a policy row learned from an alias, a radio-list reload, the hold, the allow list,
     or the decode clock's next second as a bound for anything that runs out with time), taking its verdict again if
     so. The paths that note: a user block
     (`apply_user_block_transition_locked()`), the SM release before its return tune (whose engine hook ends the calls),
@@ -7172,7 +7233,9 @@ the implementations from `dsd_engine_trunk_scan_init()` and clears them again on
   is of the matching conventional family. P25 reports voice starts only, not PDU data, and treats decryptable calls
   as clear for this policy.
   Phase 2 XCCH reports only after MAC_PTT crypto resolution; Phase 1 late joins use the decoded service encryption
-  bit while crypto classification is unknown. `p25_sm_note_conventional_activity()` rejects stale/unidentified calls.
+  bit while crypto classification is unknown. `p25_sm_note_conventional_activity()` rejects stale/unidentified calls,
+  and passes the call's checked-zero source mark (`source_zero_checked`, issue #1036), which the coordinator judges by
+  the radio list's exact `0` row.
 - `dsd_trunk_scan_hook_digital_conventional_activity()` (issue #890) — the simplex digital families' report: a
   protocol (DSD_SYNC_* of the family), a slot (-1: none the DMR/P25 slot filter reads) and a
   `dsd_trunk_scan_activity_identity` (target, source, is_private, encrypted, data_call and the
@@ -8883,7 +8946,11 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
   `dsd_app_config_load_profile_submit()` reads the base config with `[profile.NAME]` on top (autosave off), each taking
   a load ticket first and logging a load that went no further (issue #1024), `dsd_app_config_list_profiles()` lists the
   profiles (a file that does not read counts as a refused load), `dsd_app_config_save()` writes the config a snapshot
-  pair holds (`dsd_snapshot_opts_to_user_config()`, atomic save) and, when asked, makes the written file the autosave
+  pair holds (`dsd_snapshot_opts_to_user_config()`, atomic save, which keeps the file's `[profile.NAME]` sections
+  verbatim, found by the loader's own line and header rules (`user_config_line_section_kind()`; the header rule every
+  reader shares is `user_config_parse_section_header()`: trimmed, and a name over 63 bytes is no section, ignored with
+  its lines, reported by the validator and kept by the save), and replaces nothing
+  when it cannot read them or a write falls short, issue #1042) and, when asked, makes the written file the autosave
   (`DSD_APP_CMD_CONFIG_METADATA_SET`, carrying the last ticket taken when the save began; 1 when written but the queue
   did not take it), a path the autosave cannot hold whole refused, and `dsd_app_config_default_missing()` answers the menu-open hint (a default path
   with no file there). A load the queue refuses returns -1, so the menu says it failed. They run on the caller's (UI)
@@ -17218,12 +17285,20 @@ Private per-protocol modules worth knowing about:
   hard-decoded voice-user LC record (`p25_p1_lc_attribution`, `p25_lcw.c` `p25_lcw_note_checked_identity()`), which
   follows the same rule and fails closed: any later voice user of the call (LCO $00, $03, $4A, LCGRGR) that does not
   record a radio takes the record away, unless it only repeats the record's source by a soft decode or names source 0
-  (an omitted field). That is one naming a special address, a source that is not a complete local address (the Source
-  ID Extension Required flag, octet 3 bit 0, or LCO $4A, whose Source ID always needs the extension), another radio by
-  a soft decode, or a radio the call does not hold, whether or not a trunked assignment keeps the earlier talker for
-  display (test `P25_P1_HARRIS_GPS`). The LC record also counts only while the state machine's record of the same
-  call has not withdrawn that talker (`p25_sm_call_source_withdrawn()`: it names another source, or that one without
-  its checked flag as it counts now), so any checked message the state machine applies to the call, a repeated grant
+  (an omitted field, as the trunk state machine reads it). A voice user that checks the source as 0 (issue #1036) is
+  only one the exact eligibility rule admits (Core, the radio policy bullet "A source checked as the literal 0":
+  trunking off, LCO $00 with S=0 or $03, explicit MFID $00, P=0, a hard RS decode, a nonzero target). While the call's
+  target and kind agree, it opens a new call, whose reports are anonymous, only when the call's source is nonzero; on a
+  call whose source is unknown it marks that call without opening another. Any other voice user naming source 0 ($00
+  with S=1, a soft decode, another MFID) neither marks nor splits such a call. A voice user naming another target or
+  kind splits the call on its own, whatever its source (`call_state_observation_changes_identity()`). A voice user that
+  takes the record away is one naming a special address, a source that is not a complete local address (the Source ID
+  Extension Required flag, octet 3 bit 0, or LCO $4A, whose Source ID always needs the extension), another radio by a
+  soft decode, or a radio the call does not hold, whether or not a trunked assignment keeps the earlier talker for
+  display (test `P25_P1_HARRIS_GPS`).
+  The LC record also counts only while the state machine's record of the same call has not withdrawn that talker
+  (`p25_sm_call_source_withdrawn()`: it names another source, or that one without its checked flag as it counts now),
+  so any checked message the state machine applies to the call, a repeated grant
   naming a special address or a non-local source among them, revokes the LC evidence as well (test
   `P25_P1_HARRIS_GPS` `test_repeat_grant_withdraws_evidence()`). A link control
   counts as hard-decoded only when no soft-erasure retry recovered it and the caller's `irrecoverable_errors` verdict is

@@ -21,7 +21,6 @@
 
 #include <algorithm>
 #include <atomic>
-#include <cctype>
 #include <cmath>
 #include <complex>
 #include <dsd-neo/core/constants.h>
@@ -70,6 +69,7 @@
 #endif
 #include <dsd-neo/core/safe_api.h>
 #include <dsd-neo/platform/platform.h>
+#include <dsd-neo/platform/posix_compat.h>
 #include "airspy_source.h"
 struct airspy_source;
 #include "rtl_capture_phase.h"
@@ -5202,11 +5202,11 @@ rtl_device_copy_cstr(char* dst, size_t dst_size, const char* src) {
 static std::string
 soapy_trim_copy(const std::string& value) {
     size_t start = 0;
-    while (start < value.size() && std::isspace((unsigned char)value[start])) {
+    while (start < value.size() && dsd_ascii_isspace((unsigned char)value[start])) {
         start++;
     }
     size_t end = value.size();
-    while (end > start && std::isspace((unsigned char)value[end - 1])) {
+    while (end > start && dsd_ascii_isspace((unsigned char)value[end - 1])) {
         end--;
     }
     return value.substr(start, end - start);

@@ -525,11 +525,11 @@ scan_trim(char* s) {
     if (!s) {
         return s;
     }
-    while (*s && isspace((unsigned char)*s)) {
+    while (*s && dsd_ascii_isspace((unsigned char)*s)) {
         s++;
     }
     size_t n = strlen(s);
-    while (n > 0 && isspace((unsigned char)s[n - 1])) {
+    while (n > 0 && dsd_ascii_isspace((unsigned char)s[n - 1])) {
         s[--n] = '\0';
     }
     return s;
@@ -6450,23 +6450,46 @@ trunk_scan_type_in_conventional_family(dsd_trunk_scan_target_type type, trunk_sc
 
 /* Whether policy lets the reported call hold its target. A P25 group call on a live patch's supergroup is judged by the
  * patch resolver's admission (the supergroup, then each current member), so a listened member carrying the patch holds
- * it; every other call by its own target. */
+ * it; every other call by its own target. A source checked as the literal 0 (DSD_SCAN_ACTIVITY_CHECKED_ZERO_SOURCE,
+ * issue #1036) is judged by the radio list's exact `0` row on the decision finally used, as a known radio by its row. */
 static int
 trunk_scan_activity_tune_allowed(trunk_scan_conventional_family family, const dsd_opts* opts, const dsd_state* state,
-                                 uint32_t target, uint32_t source, int is_private, int encrypted, int data_call) {
+                                 const dsd_trunk_scan_activity_identity* call) {
     dsd_tg_policy_decision decision;
     int rc = 0;
-    if (is_private) {
-        rc = dsd_tg_policy_evaluate_private_call(opts, state, source, target, encrypted, data_call, &decision);
-    } else if (family == TRUNK_SCAN_CONVENTIONAL_FAMILY_P25 && dsd_p25_patch_sg_live(state, target)) {
+    if (call->is_private) {
+        rc = dsd_tg_policy_evaluate_private_call(opts, state, call->source, call->target, call->encrypted,
+                                                 call->data_call, &decision);
+    } else if (family == TRUNK_SCAN_CONVENTIONAL_FAMILY_P25 && dsd_p25_patch_sg_live(state, call->target)) {
         dsd_p25_patch_resolution patch;
-        rc = dsd_p25_patch_resolve(opts, state, target, source, encrypted, data_call, DSD_P25_PATCH_RESOLVE_ADMIT, NULL,
-                                   NULL, &patch);
+        rc = dsd_p25_patch_resolve(opts, state, call->target, call->source, call->encrypted, call->data_call,
+                                   DSD_P25_PATCH_RESOLVE_ADMIT, NULL, NULL, &patch);
         decision = patch.decision;
     } else {
-        rc = dsd_tg_policy_evaluate_group_call(opts, state, target, source, encrypted, data_call, &decision);
+        rc = dsd_tg_policy_evaluate_group_call(opts, state, call->target, call->source, call->encrypted,
+                                               call->data_call, &decision);
+    }
+    if (rc == 0 && (call->known & DSD_SCAN_ACTIVITY_CHECKED_ZERO_SOURCE) != 0U && call->source == 0U) {
+        (void)dsd_tg_policy_apply_checked_zero_source(state, &decision);
     }
     return rc == 0 && decision.tune_allowed;
+}
+
+/* A numeric conventional report as the hold decision reads it: its fields as given, and the checked-zero mark. */
+static dsd_trunk_scan_activity_identity
+trunk_scan_report_identity(uint32_t target, uint32_t source, int is_private, int encrypted, int data_call,
+                           int source_zero_checked) {
+    dsd_trunk_scan_activity_identity call;
+    DSD_MEMSET(&call, 0, sizeof call);
+    call.target = target;
+    call.source = source;
+    call.is_private = (uint8_t)(is_private != 0);
+    call.encrypted = (uint8_t)(encrypted != 0);
+    call.data_call = (uint8_t)(data_call != 0);
+    if (source_zero_checked && source == 0U) {
+        call.known = DSD_SCAN_ACTIVITY_CHECKED_ZERO_SOURCE;
+    }
+    return call;
 }
 
 /* The target a conventional @p family's report may hold, or NULL: the parked target, of that family, while the scan
@@ -6502,10 +6525,9 @@ trunk_scan_conventional_hold(dsd_trunk_scan_target_runtime* rt) {
 
 static void
 trunk_scan_conventional_activity(trunk_scan_conventional_family family, const dsd_opts* opts, const dsd_state* state,
-                                 int protocol, int slot, uint32_t target, uint32_t source, int is_private,
-                                 int encrypted, int data_call) {
+                                 int protocol, int slot, const dsd_trunk_scan_activity_identity* call) {
     dsd_trunk_scan_target_runtime* rt = trunk_scan_conventional_report_target(family, opts, state, protocol, slot);
-    if (rt && trunk_scan_activity_tune_allowed(family, opts, state, target, source, is_private, encrypted, data_call)) {
+    if (rt && trunk_scan_activity_tune_allowed(family, opts, state, call)) {
         trunk_scan_conventional_hold(rt);
     }
 }
@@ -6546,23 +6568,27 @@ void
 dsd_engine_trunk_scan_dmr_conventional_activity(const dsd_opts* opts, const dsd_state* state, uint32_t target,
                                                 uint32_t source, int is_private, int encrypted, int data_call) {
     /* A DMR report comes from the slot being decoded. */
+    const dsd_trunk_scan_activity_identity call =
+        trunk_scan_report_identity(target, source, is_private, encrypted, data_call, 0);
     trunk_scan_conventional_activity(TRUNK_SCAN_CONVENTIONAL_FAMILY_DMR, opts, state, DSD_SYNC_DMR_BS_VOICE_POS,
-                                     state ? state->currentslot : 0, target, source, is_private, encrypted, data_call);
+                                     state ? state->currentslot : 0, &call);
 }
 
 void
 dsd_engine_trunk_scan_nxdn_conventional_activity(const dsd_opts* opts, const dsd_state* state, uint32_t target,
                                                  uint32_t source, int is_private, int encrypted, int data_call) {
-    trunk_scan_conventional_activity(TRUNK_SCAN_CONVENTIONAL_FAMILY_NXDN, opts, state, DSD_SYNC_NXDN_POS, 0, target,
-                                     source, is_private, encrypted, data_call);
+    const dsd_trunk_scan_activity_identity call =
+        trunk_scan_report_identity(target, source, is_private, encrypted, data_call, 0);
+    trunk_scan_conventional_activity(TRUNK_SCAN_CONVENTIONAL_FAMILY_NXDN, opts, state, DSD_SYNC_NXDN_POS, 0, &call);
 }
 
 void
 dsd_engine_trunk_scan_p25_conventional_activity(const dsd_opts* opts, const dsd_state* state, int protocol, int slot,
                                                 uint32_t target, uint32_t source, int is_private, int encrypted,
-                                                int data_call) {
-    trunk_scan_conventional_activity(TRUNK_SCAN_CONVENTIONAL_FAMILY_P25, opts, state, protocol, slot, target, source,
-                                     is_private, encrypted, data_call);
+                                                int data_call, int source_zero_checked) {
+    const dsd_trunk_scan_activity_identity call =
+        trunk_scan_report_identity(target, source, is_private, encrypted, data_call, source_zero_checked);
+    trunk_scan_conventional_activity(TRUNK_SCAN_CONVENTIONAL_FAMILY_P25, opts, state, protocol, slot, &call);
 }
 
 static void
