@@ -2488,6 +2488,116 @@ test_tcp_connect_retry_is_m17_only(void) {
 }
 #endif
 
+/* Issue #1037: a host-set -o value that names no output (here "pulsefoo") refuses the start before any input opens;
+   before, it was read as a Pulse output by its first five letters, after the input had opened. "NULL" is the null
+   output, in any case, and is run as "null"; before, it named no output the engine knew. */
+static int
+test_host_set_output_classified_before_input(void) {
+    dsd_opts* opts = NULL;
+    dsd_state* state = NULL;
+    char banner[8192];
+    int run_rc = 0;
+#ifdef DSD_NEO_TEST_RIGCTL_WRAP
+    g_connect_calls = 0;
+    g_tcp_refused_connects = 0;
+    g_tcp_refusing_port = 45326;
+#endif
+    if (run_specs_capturing_banner("tcp:127.0.0.1:45326", "pulsefoo", &opts, &state, banner, sizeof banner, &run_rc)
+        != 0) {
+        free_test_runtime(opts, state);
+        return 1;
+    }
+    int rc = expect_true("-o pulsefoo refused", run_rc != 0);
+    rc |= expect_contains("-o pulsefoo refused", banner, "Invalid audio output (-o): no such output");
+    rc |= expect_true("-o pulsefoo: the value is not printed", strstr(banner, "pulsefoo") == NULL);
+#ifdef DSD_NEO_TEST_RIGCTL_WRAP
+    rc |= expect_true("-o pulsefoo: no input opened", g_connect_calls == 0);
+    g_tcp_refusing_port = 0;
+#endif
+    free_test_runtime(opts, state);
+    dsd_exitflag_store(0);
+
+    if (run_specs_capturing_banner(NULL, "NULL", &opts, &state, banner, sizeof banner, &run_rc) != 0) {
+        free_test_runtime(opts, state);
+        return 1;
+    }
+    rc |= expect_true("-o NULL runs", run_rc == 0);
+    rc |= expect_true("-o NULL is the null output",
+                      strcmp(opts->audio_out_dev, "null") == 0 && opts->audio_out_type == 9 && opts->audio_out == 0);
+    free_test_runtime(opts, state);
+    dsd_exitflag_store(0);
+    return rc;
+}
+
+/* The lifecycle start of a named-input run: the input it opened, and the run stops at once. */
+static int
+note_named_input_at_start(dsd_opts* opts, dsd_state* state, void* context) {
+    (void)state;
+    *(int*)context = opts->audio_in_type;
+    dsd_exitflag_store(1);
+    return 0;
+}
+
+/* A run whose host set the input @p in (no -r playback), stopped at its lifecycle start: the run's result, and the
+   input type it opened (-1 when the run never started). */
+static int
+run_named_input(const char* in, int* run_rc, int* opened_type, char* banner, size_t banner_size) {
+    dsd_opts* opts = NULL;
+    dsd_state* state = NULL;
+    if (init_test_runtime(&opts, &state) != 0) {
+        return 1;
+    }
+    opts->playfiles = 0;
+    DSD_SNPRINTF(opts->audio_in_dev, sizeof opts->audio_in_dev, "%s", in);
+    *opened_type = -1;
+    const dsd_engine_lifecycle_hooks hooks = {.start = note_named_input_at_start, .context = opened_type};
+    dsd_test_capture_stderr cap;
+    int rc = 1;
+    banner[0] = '\0';
+    if (dsd_test_capture_stderr_begin(&cap, "engine_named_input") == 0) {
+        *run_rc = dsd_engine_run_with_lifecycle(opts, state, &hooks);
+        rc = dsd_test_capture_stderr_end(&cap) != 0 || dsd_test_capture_stderr_read(&cap, banner, banner_size) != 0;
+    }
+    dsd_exitflag_store(0);
+    free_test_runtime(opts, state);
+    return rc;
+}
+
+/* Issue #1037: an input a host names "-P" is no input ('-' alone is stdin): the start fails, and a file of that name in
+   the working directory is not opened. Before, any name starting with '-' was read as stdin. ./-P opens that file. */
+static int
+test_host_set_dash_input_is_no_input(void) {
+    dsd_test_temp_cwd cwd;
+    if (dsd_test_temp_cwd_enter(&cwd, "dsdneo_engine_dash_input") != 0) {
+        return expect_true("dash input temp directory", 0);
+    }
+    static const unsigned char k_pcm[256] = {0};
+    FILE* fp = dsd_fopen_private("-P", "wb");
+    int rc = expect_true("dash input file written", fp != NULL);
+    if (fp != NULL) {
+        rc |= expect_true("dash input file written", fwrite(k_pcm, 1U, sizeof k_pcm, fp) == sizeof k_pcm);
+        rc |= expect_true("dash input file closed", fclose(fp) == 0);
+    }
+    static char banner[16384];
+    int run_rc = 0;
+    int opened = -1;
+    rc |= run_named_input("-P", &run_rc, &opened, banner, sizeof banner);
+    rc |= expect_true("-P: the start fails", run_rc != 0);
+    rc |= expect_true("-P: nothing opened", opened == -1);
+    rc |= expect_contains("-P: says why", banner, "an input name starting with '-' is no input");
+
+    rc |= run_named_input("./-P", &run_rc, &opened, banner, sizeof banner);
+    rc |= expect_true("./-P: the start runs", run_rc == 0);
+    rc |= expect_true("./-P: the file opened", opened == AUDIO_IN_WAV);
+    if (run_rc != 0 || opened != AUDIO_IN_WAV) {
+        DSD_FPRINTF(stderr, "./-P run: rc=%d type=%d\n%s\n", run_rc, opened, banner);
+    }
+
+    (void)remove("-P");
+    rc |= expect_true("dash input temp directory removed", dsd_test_temp_cwd_leave(&cwd) == 0);
+    return rc;
+}
+
 int
 main(void) {
     int rc = 0;
@@ -2515,6 +2625,8 @@ main(void) {
     rc |= test_network_notices_are_one_line();
     rc |= test_network_spec_ports_refused();
     rc |= test_network_spec_empty_fields();
+    rc |= test_host_set_output_classified_before_input();
+    rc |= test_host_set_dash_input_is_no_input();
 #ifndef USE_RADIO
     rc |= test_unavailable_radio_inputs_are_rejected();
 #endif

@@ -107,12 +107,29 @@ main() {
          0,
          "",
          "a lone surrogate in a value reads as U+FFFD"},
+        /* The value pass (issue #1037): a file name starting with '-' and an -o that names no output, refused by the
+           option alone; before, both started. ./-x and NULL (the null output) start. */
+        {{units_of("-J"), units_of("-x")}, {}, 1, "-J: a file or folder name starting with '-'", "a dash file name"},
+        {{units_of("-o"), units_of("pulsefoo")}, {}, 1, "-o: no such output", "an -o that names no output"},
+        {{units_of("-J"), units_of("./-x")}, {}, 0, "", "a dash file name written ./-x"},
+        {{units_of("-o"), units_of("NULL")}, {}, 0, "", "-o NULL"},
     };
     for (const Case& c : cases) {
         run(c);
     }
     char msg[8];
     expect(dsd_android::check_start_argv_utf16(nullptr, 2, msg, sizeof msg) == 1, "null arguments with a count");
+    /* The refused values are not in the messages. */
+    const std::vector<uint16_t> k_dash_args[] = {units_of("-J"), units_of("-xSENTINEL")};
+    const std::vector<uint16_t> k_out_args[] = {units_of("-o"), units_of("pulseSENTINEL")};
+    for (const std::vector<uint16_t>* args : {k_dash_args, k_out_args}) {
+        const dsd_android::Utf16Arg items[] = {{args[0].data(), args[0].size(), true},
+                                               {args[1].data(), args[1].size(), true}};
+        char text[256];
+        expect(dsd_android::check_start_argv_utf16(items, 2, text, sizeof text) == 1
+                   && std::strstr(text, "SENTINEL") == nullptr,
+               "a refused value is not in the message");
+    }
     if (g_failures == 0) {
         std::printf("ANDROID_START_ARGV: OK\n");
     }

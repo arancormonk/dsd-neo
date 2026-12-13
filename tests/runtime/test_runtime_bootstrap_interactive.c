@@ -663,6 +663,38 @@ test_file_input_refuses_an_input_spec(void) {
     return rc;
 }
 
+/* Issue #1037: a file path starting with '-' other than '-' names no input ('-' alone is stdin) and is asked for again;
+   ./-P is the file of that name, and '-' is stdin. Before, -P was taken as the file input. */
+static int
+test_file_input_refuses_a_dash_name(void) {
+    static const struct {
+        const char* script;
+        const char* want;
+    } cases[] = {
+        {"4\n-P\n--x\n./-P\n\n14\nn\nn\nn\n", "./-P"},
+        {"4\n-P\n-\n\n14\nn\nn\nn\n", "-"},
+    };
+
+    int rc = 0;
+    dsd_opts* opts = (dsd_opts*)calloc(1U, sizeof *opts);
+    dsd_state* state = (dsd_state*)calloc(1U, sizeof *state);
+    if (opts == NULL || state == NULL) {
+        free(opts);
+        free(state);
+        return 1;
+    }
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        DSD_MEMSET(opts, 0, sizeof *opts);
+        DSD_MEMSET(state, 0, sizeof *state);
+        reset_harness();
+        rc |= with_stdin_text(cases[i].script, dsd_bootstrap_interactive, opts, state);
+        rc |= expect_str("file-input-dash-name-asked-again", opts->audio_in_dev, cases[i].want);
+    }
+    free(opts);
+    free(state);
+    return rc;
+}
+
 static int
 test_file_input_applies_clamped_low_sample_rate(void) {
     int rc = 0;
@@ -877,6 +909,7 @@ main(void) {
     rc |= test_udp_eof_uses_socket_defaults_and_default_pulse_output();
     rc |= test_file_input_applies_clamped_low_sample_rate();
     rc |= test_file_input_refuses_an_input_spec();
+    rc |= test_file_input_refuses_a_dash_name();
     rc |= test_empty_file_path_falls_back_to_pulse_devices();
     rc |= test_rtl_input_formats_clamped_radio_options();
     rc |= test_invalid_prompt_values_use_documented_defaults();

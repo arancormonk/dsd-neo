@@ -2541,6 +2541,24 @@ test_retained_input_merges_a_patch(void) {
         DSD_FPRINTF(stderr, "FAIL: dsd_user_config_file_path_is_input_spec()\n");
         rc |= 1;
     }
+    /* issue #1037: a file_path starting with '-' other than '-' (stdin) names no input; the refusal is value-free.
+       './-P' is the file of that name. */
+    static const char* const k_dash_paths[] = {"-P", "--x", "-capture.wav"};
+    for (const char* path : k_dash_paths) {
+        const char* why = dsd_user_config_file_path_refusal(path);
+        if (dsd_user_config_file_path_is_input_spec(path) != 1 || why == NULL || strstr(why, path) != NULL) {
+            DSD_FPRINTF(stderr, "FAIL: dash file_path \"%s\" not refused value-free (refusal \"%s\")\n", path,
+                        why != NULL ? why : "(none)");
+            rc |= 1;
+        }
+    }
+    static const char* const k_kept_paths[] = {"-", "./-P"};
+    for (const char* path : k_kept_paths) {
+        if (dsd_user_config_file_path_is_input_spec(path) != 0 || dsd_user_config_file_path_refusal(path) != NULL) {
+            DSD_FPRINTF(stderr, "FAIL: file_path \"%s\" refused\n", path);
+            rc |= 1;
+        }
+    }
     dsd_state_ext_free_all(&state);
     dsd_state_ext_free_all(&empty_state);
     return rc;

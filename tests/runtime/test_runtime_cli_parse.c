@@ -16564,6 +16564,202 @@ test_default_decoder_set_is_auto(void) {
     return rc;
 }
 
+/* One bootstrap of @p ini with @p args (bootstrap_with_ini()) on fresh opts and state: its result, exit code and
+   stderr, and the input it leaves in @p in_dev (empty when it did not continue). */
+static int
+bootstrap_ini_case(const char* ini, const char* const* args, int nargs, int* exit_rc, char* err, size_t err_size,
+                   char* in_dev, size_t in_dev_size) {
+    in_dev[0] = '\0';
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(dsd_opts));
+    dsd_state* state = (dsd_state*)calloc(1, sizeof(dsd_state));
+    if (!opts || !state) {
+        free(opts);
+        free(state);
+        return -100;
+    }
+    initOpts(opts);
+    initState(state);
+    *exit_rc = -1;
+    const int boot = bootstrap_with_ini(ini, args, nargs, exit_rc, err, err_size, opts, state);
+    if (boot == DSD_BOOTSTRAP_CONTINUE) {
+        DSD_SNPRINTF(in_dev, in_dev_size, "%s", opts->audio_in_dev);
+    }
+    close_parse_outputs(opts);
+    freeState(state);
+    free(opts);
+    free(state);
+    return boot;
+}
+
+/* Issue #1037: a config's [input] file_path that starts with '-' and is not '-' names no input. A start refuses it
+   with exit 1 and a message that does not repeat it, and --validate-config reports it; a -i on the command line runs
+   instead (-i - too). file_path = "-" is stdin at a start. Before, "-P" was opened as the file input -P. */
+static int
+test_bootstrap_refuses_dash_config_file_path(void) {
+    static const char k_dash_ini[] = "[input]\nsource = \"file\"\nfile_path = \"-P\"\n";
+    static const char* const k_alone[] = {"--config", "{ini}"};
+    static const char* const k_stdin_cli[] = {"--config", "{ini}", "-i", "-"};
+    static const char* const k_validate[] = {"--validate-config", "{ini}"};
+    int rc = 0;
+    static char err[8192];
+    char in_dev[2048];
+    int exit_rc = -1;
+
+    int boot = bootstrap_ini_case(k_dash_ini, k_alone, 2, &exit_rc, err, sizeof err, in_dev, sizeof in_dev);
+    if (boot != DSD_BOOTSTRAP_ERROR || exit_rc != 1 || strstr(err, "Invalid file input: [input] file_path") == NULL
+        || strstr(err, "-P") != NULL) {
+        DSD_FPRINTF(stderr, "FAIL: file_path \"-P\" at a start: boot=%d exit=%d input \"%s\"\n%s\n", boot, exit_rc,
+                    in_dev, err);
+        rc = 1;
+    }
+    boot = bootstrap_ini_case(k_dash_ini, k_stdin_cli, 4, &exit_rc, err, sizeof err, in_dev, sizeof in_dev);
+    if (boot != DSD_BOOTSTRAP_CONTINUE || exit_rc != 0 || strcmp(in_dev, "-") != 0) {
+        DSD_FPRINTF(stderr, "FAIL: -i - over file_path \"-P\": boot=%d exit=%d input \"%s\"\n%s\n", boot, exit_rc,
+                    in_dev, err);
+        rc = 1;
+    }
+    boot = bootstrap_ini_case(k_dash_ini, k_validate, 2, &exit_rc, err, sizeof err, in_dev, sizeof in_dev);
+    if (boot != DSD_BOOTSTRAP_EXIT || exit_rc == 0 || strstr(err, "file_path starts with '-'") == NULL) {
+        DSD_FPRINTF(stderr, "FAIL: --validate-config of file_path \"-P\": boot=%d exit=%d\n%s\n", boot, exit_rc, err);
+        rc = 1;
+    }
+    boot = bootstrap_ini_case("[input]\nsource = \"file\"\nfile_path = \"-\"\n", k_alone, 2, &exit_rc, err, sizeof err,
+                              in_dev, sizeof in_dev);
+    if (boot != DSD_BOOTSTRAP_CONTINUE || exit_rc != 0 || strcmp(in_dev, "-") != 0) {
+        DSD_FPRINTF(stderr, "FAIL: file_path \"-\" at a start: boot=%d exit=%d input \"%s\"\n%s\n", boot, exit_rc,
+                    in_dev, err);
+        rc = 1;
+    }
+    boot = bootstrap_ini_case("[input]\nsource = \"file\"\nfile_path = \"./-P\"\n", k_alone, 2, &exit_rc, err,
+                              sizeof err, in_dev, sizeof in_dev);
+    if (boot != DSD_BOOTSTRAP_CONTINUE || exit_rc != 0 || strcmp(in_dev, "./-P") != 0) {
+        DSD_FPRINTF(stderr, "FAIL: file_path \"./-P\" at a start: boot=%d exit=%d input \"%s\"\n%s\n", boot, exit_rc,
+                    in_dev, err);
+        rc = 1;
+    }
+    return rc;
+}
+
+/* dsd_parse_args() of "dsd-neo" and the NULL-terminated @p args on fresh opts and state: its result, exit code, and
+   what it printed on stdout (@p out) and stderr (@p err). */
+static int
+parse_value_case(const char* const* args, int* exit_rc, char* out, size_t out_size, char* err, size_t err_size,
+                 unsigned long long* wacn) {
+    char storage[8][128];
+    char* argv[9] = {NULL};
+    int argc = 0;
+    DSD_SNPRINTF(storage[argc], sizeof storage[argc], "%s", "dsd-neo");
+    argv[argc] = storage[argc];
+    argc++;
+    for (int i = 0; args[i] != NULL && argc < 8; i++) {
+        DSD_SNPRINTF(storage[argc], sizeof storage[argc], "%s", args[i]);
+        argv[argc] = storage[argc];
+        argc++;
+    }
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(dsd_opts));
+    dsd_state* state = (dsd_state*)calloc(1, sizeof(dsd_state));
+    if (!opts || !state) {
+        free(opts);
+        free(state);
+        return -100;
+    }
+    initOpts(opts);
+    initState(state);
+    *exit_rc = 0;
+    const int rc = parse_args_capture_both(argc, argv, opts, state, exit_rc, out, out_size, err, err_size);
+    if (wacn != NULL) {
+        *wacn = state->p2_wacn;
+    }
+    close_parse_outputs(opts);
+    freeState(state);
+    free(opts);
+    free(state);
+    return rc;
+}
+
+/* Issue #1037: -X takes exactly eleven hex digits. Before, any eleven characters were split into fields: a sign was
+   read by strtoul (-1ABC as WACN FE544, printed in the notice) and a field that failed was quoted ("1 2"). */
+static int
+test_X_takes_eleven_hex_digits_only(void) {
+    static const struct {
+        const char* value;
+        int ok;
+        unsigned long long wacn;
+    } cases[] = {
+        {"-1ABC1 2345", 0, 0ULL},
+        {"-1ABC123DEF", 0, 0ULL},
+        {"BEE00ABC123", 1, 0xBEE00ULL},
+        {"bee00abc123", 1, 0xBEE00ULL},
+    };
+
+    int rc = 0;
+    static char out[8192];
+    static char err[8192];
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        const char* const args[] = {"-X", cases[i].value, NULL};
+        int exit_rc = 0;
+        unsigned long long wacn = 0ULL;
+        const int prc = parse_value_case(args, &exit_rc, out, sizeof out, err, sizeof err, &wacn);
+        int fail = 0;
+        if (cases[i].ok) {
+            fail = prc != DSD_PARSE_CONTINUE || wacn != cases[i].wacn;
+        } else {
+            fail = prc != DSD_PARSE_ERROR || exit_rc != 1
+                   || strstr(err, "-X expects exactly 11 hex chars (WACN[5]+SYSID[3]+NAC[3])") == NULL;
+            static const char* const k_leaks[] = {"1 2", "FE544", "1ABC"};
+            for (size_t k = 0; k < sizeof k_leaks / sizeof k_leaks[0]; k++) {
+                fail |= strstr(err, k_leaks[k]) != NULL || strstr(out, k_leaks[k]) != NULL;
+            }
+        }
+        if (fail) {
+            DSD_FPRINTF(stderr, "FAIL: -X \"%s\": rc=%d exit=%d WACN %05llX\nstdout:\n%s\nstderr:\n%s\n",
+                        cases[i].value, prc, exit_rc, wacn, out, err);
+            rc = 1;
+        }
+    }
+    return rc;
+}
+
+/* Issue #1037: a refused option value is quoted only when it may be printed: one starting with '-' (a swallowed
+   option, an attached key) or holding a control character is refused by the option's name alone. Before, each of these
+   messages quoted the value. A printable refused value keeps its quote. */
+static int
+test_refused_value_echo_is_printable_only(void) {
+    static const struct {
+        const char* args[5];
+        const char* want;
+    } cases[] = {
+        {{"-U", "-HSENTINEL1", NULL}, "Invalid -U value\n"},
+        {{"--api", "-HSENTINEL2", NULL}, "Invalid --api value (expected port 0..65535)"},
+        {{"-s", "-HSENTINEL3", NULL}, "Invalid -s value\n"},
+        {{"-v", "-HSENTINEL4", NULL}, "Invalid -v value"},
+        {{"--iq-info", "x.wav", "--iq-replay-if", "--if-spectrum=up\nSENTINEL5", NULL},
+         "--if-spectrum: is not upright or inverted"},
+    };
+
+    int rc = 0;
+    static char out[8192];
+    static char err[8192];
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        int exit_rc = 0;
+        const int prc = parse_value_case(cases[i].args, &exit_rc, out, sizeof out, err, sizeof err, NULL);
+        if (prc != DSD_PARSE_ERROR || exit_rc != 1 || strstr(err, cases[i].want) == NULL
+            || strstr(err, "SENTINEL") != NULL || strstr(out, "SENTINEL") != NULL) {
+            DSD_FPRINTF(stderr, "FAIL: echo case %zu: rc=%d exit=%d\nstdout:\n%s\nstderr:\n%s\n", i, prc, exit_rc, out,
+                        err);
+            rc = 1;
+        }
+    }
+    const char* const printable[] = {"-U", "70000", NULL};
+    int exit_rc = 0;
+    const int prc = parse_value_case(printable, &exit_rc, out, sizeof out, err, sizeof err, NULL);
+    if (prc != DSD_PARSE_ERROR || exit_rc != 1 || strstr(err, "Invalid -U value \"70000\"") == NULL) {
+        DSD_FPRINTF(stderr, "FAIL: -U 70000 not quoted: rc=%d exit=%d\n%s\n", prc, exit_rc, err);
+        rc = 1;
+    }
+    return rc;
+}
+
 int
 main(void) {
     int rc = 0;
@@ -16840,6 +17036,9 @@ main(void) {
     rc |= test_X_seed_is_hand_set();
     rc |= test_tg_lockout_persistence_flags();
     rc |= test_rtl_list_flag();
+    rc |= test_bootstrap_refuses_dash_config_file_path();
+    rc |= test_X_takes_eleven_hex_digits_only();
+    rc |= test_refused_value_echo_is_printable_only();
     return rc;
 }
 

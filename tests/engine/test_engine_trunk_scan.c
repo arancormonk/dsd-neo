@@ -26173,6 +26173,67 @@ test_hold_start_single_target_refused_stays_unheld(void) {
     return test_rc;
 }
 
+/* Issue #1037: a target id is shown in the log only when it may be printed. One starting with '-' (the very text a
+   --trunk-scan-hold took, an attached key say) is named by its list and row; a printable one keeps its id. An id no
+   target has is refused without repeating it. Before, the held start logged the id ('-HSENTINEL'), and the refusal
+   quoted it. */
+static int
+test_hold_dash_id_never_logged(void) {
+    static const char* const names[] = {"county"};
+    static const char* const bodies[] = {
+        "-HSENTINEL,dmr-trunk,451000000,,250,,\n"
+        "b,dmr-conventional,452000000,,250,,\n",
+    };
+    static dsd_opts opts;
+    static dsd_state state;
+    int test_rc = 0;
+
+    /* Held and parked at once, then the same park refused (the warning names the target too). */
+    for (int refused = 0; refused < 2; refused++) {
+        const char* what = refused ? "dash id, refused park" : "dash id, held";
+        scan_list_files files;
+        char err[256];
+        g_counting_tune_to_cc_failures_remaining = refused ? 1 : 0;
+        const int rc = hold_scan_start_lists(&files, names, bodies, 1, 0, "-HSENTINEL", &opts, &state, err, sizeof err);
+        g_counting_tune_to_cc_failures_remaining = 0;
+        test_rc |= expect_goto(what, rc == 0);
+        test_rc |= expect_goto_entry(&state, what, refused ? 1U : 0U, refused ? 0U : 1U, refused ? 0U : 1U);
+        test_rc |= expect_hold_log(what, refused ? "WARNING: --trunk-scan-hold: the tune to target 'list 1 row "
+                                                 : "NOTICE: Trunk scan starts held on target 'list 1 row ");
+        if (strstr(g_hold_log, "SENTINEL") != NULL || strstr(err, "SENTINEL") != NULL) {
+            DSD_FPRINTF(stderr, "%s: the id was printed\n%s\n%s\n", what, err, g_hold_log);
+            test_rc = 1;
+        }
+        (void)dsd_engine_scan_entry_take_failure(&state, NULL);
+        scan_lists_finish(&files, &opts, &state);
+    }
+
+    /* A printable id beside it keeps its name. */
+    {
+        scan_list_files files;
+        char err[256];
+        const int rc = hold_scan_start_lists(&files, names, bodies, 1, 0, "b", &opts, &state, err, sizeof err);
+        test_rc |= expect_goto("printable id, held", rc == 0);
+        test_rc |= expect_hold_log("printable id, held", "NOTICE: Trunk scan starts held on target 'b' "
+                                                         "(--trunk-scan-hold)\n");
+        scan_lists_finish(&files, &opts, &state);
+    }
+
+    /* An id no target has. */
+    {
+        scan_list_files files;
+        char err[256];
+        const int rc = hold_scan_start(&files, 0, "-HSENTINEL", &opts, &state, err, sizeof err);
+        if (rc != -1 || strcmp(err, "--trunk-scan-hold: no target in the trunk-scan lists has that id") != 0
+            || strstr(g_hold_log, "SENTINEL") != NULL) {
+            DSD_FPRINTF(stderr, "unmatched dash id: rc=%d err=\"%s\"\n%s\n", rc, err, g_hold_log);
+            test_rc = 1;
+        }
+        scan_lists_finish(&files, &opts, &state);
+    }
+    return test_rc;
+}
+
 /* --- Issue #834: the scan quiet check (scan_quiet.c) over a fake signal tap and a fake realtime clock, separate from
  * the TEST decode clock. The tap's request, status, take and cancel answer as signal_measure.cpp's do for one ticket;
  * the realtime clock is a link wrap (the ENGINE_NO_CARRIER_RESET pattern), so the bounds run on it alone. --- */
@@ -32183,6 +32244,7 @@ main(void) {
     rc |= run_with_default_tune_hook(test_hold_start_pending_outcomes);
     rc |= run_with_default_tune_hook(test_hold_start_refused_park_runs_on_unheld);
     rc |= run_with_default_tune_hook(test_hold_start_single_target_refused_stays_unheld);
+    rc |= run_with_default_tune_hook(test_hold_dash_id_never_logged);
     qt_shared_state_free();
     reset_scan_opts_state(g_case_opts, g_case_state);
     free(g_case_state);

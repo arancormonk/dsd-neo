@@ -2281,6 +2281,26 @@ test_if_audio_input_refused() {
         expect(path, error == SessionArgsError::None && at >= 0 && at + 1 < args.size()
                          && args.at(at + 1) == QString::fromLatin1(path));
     }
+    /* A stored relative path starting with '-' reaches the decoder as ./-name, which it takes as that file (issue
+       #1037: a path value starting with '-' is refused, as a swallowed option could be one); others stay as stored. */
+    {
+        QVariantMap dashed;
+        dashed["sourceType"] = "file";
+        dashed["filePath"] = "-capture.wav";
+        dashed["decodeFlag"] = "-fa";
+        dashed["chanCsvPath"] = "-chan.csv";
+        dashed["srcCsvPath"] = "/data/-src.csv";
+        SessionArgsError error = SessionArgsError::None;
+        const QStringList args = session_args_build(dashed, SessionArgPrefs(), &error);
+        const qsizetype in = args.indexOf(QStringLiteral("-i"));
+        const qsizetype chan = args.indexOf(QStringLiteral("-C"));
+        const qsizetype src = args.indexOf(QStringLiteral("--src-csv"));
+        expect("a dash-leading stored file path is written ./-name",
+               error == SessionArgsError::None && in >= 0 && in + 1 < args.size()
+                   && args.at(in + 1) == QStringLiteral("./-capture.wav") && chan >= 0 && chan + 1 < args.size()
+                   && args.at(chan + 1) == QStringLiteral("./-chan.csv") && src >= 0 && src + 1 < args.size()
+                   && args.at(src + 1) == QStringLiteral("/data/-src.csv"));
+    }
     dsd_qt::AppPrefs appPrefs;
     const dsd_qt::SessionArgsBuilder builder(&appPrefs);
     QVariantMap file;
