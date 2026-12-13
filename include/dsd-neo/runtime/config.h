@@ -1043,8 +1043,9 @@ int dsd_user_config_digital_resample_after(const dsdneoUserConfig* cfg, int curr
  * @brief Whether a receiver's IF audio input refuses an analog monitor that is certain from the config alone (issue
  * #947): @p am (AM, else NFM) at @p configured_hz (0: the kind's default) and DSP rate @p rate_hz, against the channel
  * an IF of @p if_hz carries at the sound card's 48 kHz. Judged: an explicit width, the AM default, and the filtered
- * 16 kHz NFM default at a rate of 20 kHz and up, where the channel filter runs by default. Not judged (0): the NFM
- * default below 20 kHz, where an older filter runs, and DSD_NEO_CHANNEL_LPF, which is not read; the open judges those.
+ * 16 kHz NFM default at a rate of 20 kHz and up, where the channel filter runs by default, and below 20 kHz an NFM
+ * default that neither the older filter nor none can fit (issue #1027). DSD_NEO_CHANNEL_LPF is not read: a low-rate
+ * default one of the two fits is left to the open.
  * --validate-config and the start ask it.
  *
  * @return 1 when refused, @p why (may be NULL) saying why; 0 otherwise.

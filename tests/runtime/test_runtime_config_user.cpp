@@ -4127,6 +4127,25 @@ test_if_monitor_validator_and_save(void) {
         rc |= 1;
     }
     (void)dsd_remove_file(path);
+    /* Below a 20 kHz rate the unset NFM default runs the older filter or none, as the environment says; neither fits a
+       6 kHz IF's 10 kHz band at a 16 kHz rate (13.2 kHz filtered, 16 kHz unfiltered), so the config is refused either
+       way. A 12 kHz IF's 20 kHz band takes both. */
+    cfg.has_analog = 0;
+    cfg.analog_nfm_bandwidth_hz = 0;
+    cfg.rtl_bw_khz = 16;
+    cfg.if_settings.if_hz = 6000U;
+    cfg.if_hz_is_set = 1;
+    if (!dsd_user_config_if_monitor_refused(&cfg, why, sizeof why) || dsd_user_config_save_atomic(path, &cfg) == 0) {
+        DSD_FPRINTF(stderr, "FAIL: the low-rate NFM default over a 6 kHz IF at 16 kHz was not refused\n");
+        rc |= 1;
+    }
+    (void)dsd_remove_file(path);
+    cfg.if_settings.if_hz = 12000U;
+    if (dsd_user_config_if_monitor_refused(&cfg, why, sizeof why) || dsd_user_config_save_atomic(path, &cfg) != 0) {
+        DSD_FPRINTF(stderr, "FAIL: the low-rate NFM default over a 12 kHz IF at 16 kHz was refused: %s\n", why);
+        rc |= 1;
+    }
+    (void)dsd_remove_file(path);
     (void)dsd_test_rmdir(dir);
     return rc;
 }

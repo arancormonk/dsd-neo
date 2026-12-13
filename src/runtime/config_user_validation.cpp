@@ -1138,23 +1138,40 @@ validate_composed_iq_stream(const dsdneoUserConfig* cfg, const char* section, co
     return true;
 }
 
+/* The narrowest channel the unset NFM default takes below a 20 kHz DSP rate @p rate_hz, whatever DSD_NEO_CHANNEL_LPF
+   says (it is not read): without the filter the whole DSP band; with it the 16 kHz default where the rate realizes it,
+   else the older WIDE filter, whose protected band is the widest the rate realizes (dsd_analog_width_max_for_rate(),
+   which rounds down, so this bound never exceeds the width the stream runs). 0 when no bound is known. */
+static int
+if_audio_low_rate_nfm_default_floor_hz(int rate_hz) {
+    const int filtered_hz =
+        std::min(dsd_analog_width_default_hz(DSD_ANALOG_DEMOD_FM), dsd_analog_width_max_for_rate(rate_hz));
+    return filtered_hz > 0 ? std::min(filtered_hz, rate_hz) : 0;
+}
+
 int
 dsd_if_audio_band_width_refusal(int am, int configured_hz, int rate_hz, uint32_t if_hz, char* why, size_t why_size) {
     const int kind = am ? DSD_ANALOG_DEMOD_AM : DSD_ANALOG_DEMOD_FM;
     int need_hz = 0;
+    int at_least = 0;
     if (configured_hz > 0 || am) {
         need_hz = configured_hz > 0 ? configured_hz : dsd_analog_width_default_hz(kind); /* the filter runs it */
     } else if (rate_hz >= 20000) {
         need_hz = dsd_analog_width_default_hz(kind); /* the filtered 16 kHz default the rate turns the filter on for */
     } else {
-        return 0; /* the older filter, or none, below 20 kHz: the open judges it */
+        /* The older filter, or none, below 20 kHz: refused when even the narrower of the two cannot fit. */
+        need_hz = rate_hz > 0 ? if_audio_low_rate_nfm_default_floor_hz(rate_hz) : 0;
+        at_least = 1;
     }
     const int band_hz = (int)dsd_real_if_usable_hz(48000U, if_hz);
     if (need_hz <= band_hz) {
         return 0;
     }
     if (why != nullptr && why_size > 0U) {
-        const char* which = configured_hz > 0 ? "" : (am ? "the AM default " : "the NFM monitor's default ");
+        const char* which = configured_hz > 0 ? ""
+                            : am              ? "the AM default "
+                            : at_least        ? "the NFM monitor's default below a 20 kHz DSP bandwidth, at least "
+                                              : "the NFM monitor's default ";
         DSD_SNPRINTF(why, why_size,
                      "%s%d Hz is wider than the %d Hz of channel an IF of %u Hz carries at the sound card's 48 kHz "
                      "([input] source = \"ifaudio\")%s",
@@ -1164,9 +1181,10 @@ dsd_if_audio_band_width_refusal(int am, int configured_hz, int rate_hz, uint32_t
 }
 
 /* The analog monitor a receiver's IF audio [input] runs (issue #947): under decode = analog or am, a width certain from
-   the config alone (dsd_if_audio_band_width_refusal(): an explicit width, the AM default, and the filtered NFM default
-   at a planned DSP rate of 20 kHz and up) wider than the channel its IF carries at 48 kHz is an error on the width.
-   Below a 20 kHz rate, and whatever DSD_NEO_CHANNEL_LPF says (the environment is not read), the open judges it. */
+   the config alone (dsd_if_audio_band_width_refusal(): an explicit width, the AM default, the filtered NFM default at a
+   planned DSP rate of 20 kHz and up, and below that the narrower of the older filter and none, issue #1027) wider than
+   the channel its IF carries at 48 kHz is an error on the width. Whatever DSD_NEO_CHANNEL_LPF says (the environment is
+   not read), a low-rate default that one of the two fits is left to the open. */
 int
 dsd_user_config_if_band_width_refused(const dsdneoUserConfig* cfg, char* why, size_t why_size) {
     if (cfg == nullptr || !cfg->has_input || cfg->input_source != DSDCFG_INPUT_IFAUDIO) {

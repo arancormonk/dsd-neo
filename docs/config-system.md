@@ -958,9 +958,11 @@ Output format:
   the same way. An NFM or AM monitor
   wider than the channel the IF carries at 48 kHz (a 6 kHz IF carries 10 kHz) is an error for `--validate-config` and
   stops the start the same way where the width is certain from the config alone: an explicit width, the AM default,
-  and the filtered 16 kHz NFM default at a planned DSP rate of 20 kHz and up. Limits: `--validate-config` does not read
-  the environment, so it judges as if `DSD_NEO_CHANNEL_LPF` were unset; and below a 20 kHz rate an older filter (or
-  none) runs the NFM default. In both cases the open checks the width and refuses the start. `rtl_bw_khz`, the
+  the filtered 16 kHz NFM default at a planned DSP rate of 20 kHz and up, and below that rate an NFM default that
+  neither the older filter nor none can fit (a 6 kHz IF at a 16 kHz DSP bandwidth: 13.2 kHz filtered, 16 kHz
+  unfiltered). Limits: `--validate-config` does not read the environment, so it judges as if `DSD_NEO_CHANNEL_LPF` were
+  unset; and below a 20 kHz rate a default one of the two fits is left to the open, as `DSD_NEO_CHANNEL_LPF` decides
+  which runs. In both cases the open checks the width and refuses the start. `rtl_bw_khz`, the
   squelch keys and `rtl_volume` apply as on any radio input; `rtl_gain`, `rtl_ppm`, `auto_ppm` and `rtl_freq` are not
   used (the receiver runs the radio), and `--validate-config` warns about each. Like an I/Q stream it cannot run
   beside `[trunking] enabled`, `[trunking] scanner` or `[trunk_scan] enabled`, and a `file_path` that holds an
