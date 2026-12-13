@@ -210,6 +210,18 @@ test_gates_read_what_the_argv_carries(void) {
                       == QStringLiteral("scanfile") + QChar(0x00A0));
 }
 
+/* Review r4: Settings' note that its extra options set the analog pause hold or pre-roll reads them as it always has,
+   untrimmed: a word that starts with a no-break space is no option. */
+void
+test_recording_option_notes(void) {
+    expect("the option itself",
+           dsd_qt::session_args_extra_sets_pause_hold(QStringLiteral("--analog-record-max-gap-ms=750")));
+    expect("a word that starts with a no-break space is none",
+           !dsd_qt::session_args_extra_sets_pause_hold(QChar(0x00A0) + QStringLiteral("--analog-record-max-gap-ms=750"))
+               && !dsd_qt::session_args_extra_sets_preroll(QChar(0x00A0)
+                                                           + QStringLiteral("--analog-record-preroll-ms=300")));
+}
+
 /* Review r1 (B10 completed): a scan's target file and a Vertex keystream file named like an option are passed as
    ./name too; a vendor key's own value is passed as it is. */
 void
@@ -361,10 +373,12 @@ test_builder_verdict(void) {
     sys.insert(QStringLiteral("name"), QStringLiteral("County"));
     sys.insert(QStringLiteral("extraArgs"), QStringLiteral("--bogus"));
     QVariantMap verdict = builder.build(sys, QStringLiteral("saved"));
-    expect("the source's field: the item mends it", !verdict.value("ok").toBool()
-                                                        && verdict.value("error") == QStringLiteral("extra-structure")
-                                                        && verdict.value("category") == QStringLiteral("item")
-                                                        && verdict.value("field") == QStringLiteral("systemExtras"));
+    expect("the source's field: the item mends it",
+           !verdict.value("ok").toBool() && verdict.value("error") == QStringLiteral("extra-structure")
+               && verdict.value("category") == QStringLiteral("item")
+               && verdict.value("field") == QStringLiteral("systemExtras")
+               && verdict.value("code") == QStringLiteral("extra-structure")
+               && verdict.value("detail") == QStringLiteral("Unrecognized option (argument 1)"));
     expect(QStringLiteral("the card's sentence (%1)").arg(verdict.value("errorText").toString()),
            verdict.value("errorText").toString()
                == QStringLiteral("“County” has Extra decoder arguments the decoder refuses: Unrecognized "
@@ -445,6 +459,7 @@ session_args_structure_tests(void) {
     test_stored_paths();
     test_gates_read_what_the_argv_carries();
     test_every_stored_path();
+    test_recording_option_notes();
     test_still_taken();
     test_saves_leave_it_to_the_start();
     test_fixed_stream_owner();

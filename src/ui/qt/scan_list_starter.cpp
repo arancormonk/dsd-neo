@@ -984,7 +984,9 @@ ScanListStarter::preflightBundle(const QString& primaryUid, const QStringList& c
             return {
                 {"message", quotedName(list) + QStringLiteral(": ") + selection}, {"category", "item"}, {"uid", uid}};
         }
-        given << list;
+        // Issue #1044: its side files as the start resolves them (prepare()), so the checks below judge the paths the
+        // start will pass, a relative name in a folder whose path the start refuses included.
+        given << absolutePaths(list);
     }
     const SessionArgPrefs snapshot = session_args_prefs(m_prefs);
     const QVariantList session = resolvedLists(given, snapshot);

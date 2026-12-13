@@ -740,12 +740,16 @@ extra_sets_long_option(const QString& tokens, QLatin1String name) {
 
 bool
 session_args_extra_sets_pause_hold(const QString& tokens) {
-    return extra_sets_long_option(typed_field(tokens), QLatin1String("--analog-record-max-gap-ms"));
+    // As the app's field is read on its own today: split, not trimmed (a word that starts with a no-break space is no
+    // option, whatever field precedes it).
+    return extra_sets_long_option(scan_extra_tokens(tokens).join(QLatin1Char(' ')),
+                                  QLatin1String("--analog-record-max-gap-ms"));
 }
 
 bool
 session_args_extra_sets_preroll(const QString& tokens) {
-    return extra_sets_long_option(typed_field(tokens), QLatin1String("--analog-record-preroll-ms"));
+    return extra_sets_long_option(scan_extra_tokens(tokens).join(QLatin1Char(' ')),
+                                  QLatin1String("--analog-record-preroll-ms"));
 }
 
 namespace {
@@ -2748,6 +2752,8 @@ SessionArgsBuilder::verdict(SessionArgsError error, const QVariantMap& system, c
                                                                                          : QStringLiteral("item"));
         result.insert(QStringLiteral("field"), session_args_field_name(found.field));
         result.insert(QStringLiteral("shortText"), session_args_structure_text(found, name, false));
+        result.insert(QStringLiteral("code"), session_args_error_code(error));
+        result.insert(QStringLiteral("detail"), found.detail);
         return result;
     }
     // A preflight refusal's own sentence (AirspyFrequency names the frequency and the item).

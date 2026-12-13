@@ -656,6 +656,20 @@ checkReceiverSaveBundleAndExtras(const QTemporaryDir& dir) {
     }
     check(starter.preflightBundle("bundle-a", {"bundle-b"}, QStringLiteral("--print-config")).isEmpty());
     check(starter.startStructureRefusal(first).isEmpty());
+    {
+        // Issue #1044 (review r4): a relative side file is judged as the start resolves it: in a folder whose path the
+        // start refuses (a comma), the preflight refuses the list as its start does, before any request or stop.
+        const QString was = QDir::currentPath();
+        const QString odd = dir.filePath(QStringLiteral("odd,folder"));
+        check(QDir().mkpath(odd) && QDir::setCurrent(odd));
+        QVariantMap relative = first;
+        relative.insert("groupCsvPath", "groups.csv");
+        lists.insert("bundle-a", relative);
+        check(!starter.validate(relative).value("ok").toBool());
+        check(!starter.preflightBundle("bundle-a", {}).isEmpty());
+        lists.insert("bundle-a", first);
+        check(QDir::setCurrent(was));
+    }
     lists.insert("bundle-b", lowCompanion);
     QVariantMap lowPrimary = first;
     lowPrimary.insert("entries", QVariantList{freqEntry("a2", "10")});

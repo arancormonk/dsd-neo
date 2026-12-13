@@ -1584,6 +1584,37 @@ Item {
             }
         }
 
+        // Issue #1044 (B1): one action alone, enabled as offered, whose start the decoder's check refuses: Listen checks
+        // it once, stops nothing, and shows the menu with it disabled and why.
+        function test_listen_refuses_a_lone_action_before_the_session_stops() {
+            savedSystems.add({name: "Depot", sourceType: "rtltcp", host: "127.0.0.1", port: 1234,
+                freqMhz: "853.0125", extraArgs: "--bogus"});
+            var depot = savedSystems.get(savedSystems.count - 1).uid;
+            try {
+                exploreOn("853.012500");
+                var button = listenButton();
+                tryVerify(function () { return button.visible; });
+                compare(button.text, "Start “Depot”");
+                var stops = decoderHost.stopCalls();
+                button.activate();
+                var menu = findChild(app, "listenMenu");
+                tryVerify(function () { return menu.visible; });
+                var row = findChild(menu, "actionMenuAction0");
+                verify(!row.enabled);
+                compare(row.Accessible.name, "Start “Depot”. “Depot” has Extra decoder arguments the decoder refuses: "
+                        + "Unrecognized option (argument 1).");
+                compare(decoderHost.stopCalls(), stops, "nothing stops");
+                verify(!app.pendingRestart);
+                compare(decoderHost.sessionState, 2);
+            } finally {
+                endExplore();
+                testContext.setLifecyclePhase(2);
+                var at = savedSystems.rowForUid(depot);
+                if (at >= 0)
+                    savedSystems.remove(at);
+            }
+        }
+
         // A scan list's entry for a saved system is a target of that list too: on the system's channel, Explore
         // offers to listen with the list held on that entry, beside starting the saved system itself.
         function test_listen_offers_a_list_held_on_its_saved_system_entry() {

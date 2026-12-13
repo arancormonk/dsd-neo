@@ -2375,7 +2375,8 @@ Window {
             var built = sessionArgs.build(map, kind || "");
             return built.ok ? null : {error: built.error, errorText: built.errorText, bandwidthChoices: built.bandwidthChoices,
                                       profileError: built.profileError, shortText: built.shortText || "",
-                                      field: built.field || "", category: built.category || "item", uid: map.uid || ""};
+                                      field: built.field || "", code: built.code || "", detail: built.detail || "",
+                                      category: built.category || "item", uid: map.uid || ""};
         }
         // Gate r1 F8: the lists as the one session they start, on its
         // receiver: what only the bundle shows (a companion that cannot join,
