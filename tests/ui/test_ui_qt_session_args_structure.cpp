@@ -210,6 +210,22 @@ test_gates_read_what_the_argv_carries(void) {
                       == QStringLiteral("scanfile") + QChar(0x00A0));
 }
 
+/* Review r6: the editor's bandwidth checks read a restored decode flag as the start does (a leading no-break space
+   trimmed): TETRA at App default runs at 72 kHz, and 48 kHz chosen is refused by both. */
+void
+test_decode_preset_read_as_the_start_reads_it(void) {
+    const QString tetra = QChar(0x00A0) + QStringLiteral("-fT");
+    dsd_qt::SessionArgsBuilder builder(nullptr);
+    expect("App default runs TETRA at 72 kHz", builder.effectiveBandwidthKhz(tetra, QStringLiteral("usb"), -1) == 72);
+    expect("the editor refuses 48 kHz", !builder.tetraRateError(tetra, QStringLiteral("usb"), 48).isEmpty());
+    QVariantMap sys = usb_system();
+    sys.insert(QStringLiteral("decodeFlag"), tetra);
+    sys.insert(QStringLiteral("bandwidthKhz"), 48);
+    SessionArgsError error = SessionArgsError::None;
+    (void)dsd_qt::session_args_build(sys, SessionArgPrefs(), &error);
+    expect("and so does the start", error == SessionArgsError::TetraRate);
+}
+
 /* Review r4: Settings' note that its extra options set the analog pause hold or pre-roll reads them as it always has,
    untrimmed: a word that starts with a no-break space is no option. */
 void
@@ -460,6 +476,7 @@ session_args_structure_tests(void) {
     test_gates_read_what_the_argv_carries();
     test_every_stored_path();
     test_recording_option_notes();
+    test_decode_preset_read_as_the_start_reads_it();
     test_still_taken();
     test_saves_leave_it_to_the_start();
     test_fixed_stream_owner();

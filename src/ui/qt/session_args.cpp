@@ -1472,14 +1472,13 @@ append_profile_args(QStringList& args, const QVariantMap& system) {
 
 /* Whether a saved decode flag selects the preset @p flag names (-fM for AM, issue #524; -fT for TETRA), alone or among
    other tokens: the last -f the decoder reads there, by the short-option rules (gate r4 K5: "-f T" is "-fT"), selects
-   by its value's first letter, as the CLI reads optarg[0]. */
+   by its value's first letter, as the CLI reads optarg[0]. The flag is read as the argv carries it (typed_tokens(),
+   issue #1044), so the editor's bandwidth checks and the start name the same preset. */
 static bool
 decode_flag_names(const QString& decodeFlag, const QString& flag) {
-    static const QRegularExpression whitespace(QStringLiteral("\\s+"));
     QStringList options;
     QStringList modes;
-    short_option_tokens(long_option_tokens(decodeFlag.split(whitespace, Qt::SkipEmptyParts), &options), &options,
-                        QLatin1Char('f'), &modes);
+    short_option_tokens(long_option_tokens(typed_tokens(decodeFlag), &options), &options, QLatin1Char('f'), &modes);
     return !modes.isEmpty() && !modes.constLast().isEmpty() && flag.size() == 3
            && modes.constLast().at(0) == flag.at(2);
 }
