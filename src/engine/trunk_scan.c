@@ -323,6 +323,19 @@ trunk_scan_target_shown(const dsd_trunk_scan_target_runtime* rt, char* buf, size
 /* trunk_scan_target_shown() with a buffer that lasts for the enclosing block. */
 #define TRUNK_SCAN_SHOWN(rt) trunk_scan_target_shown((rt), (char[32]){0}, 32U)
 
+/* A parsed target row, named in a diagnostic before its runtime target exists: its id when printable, else its row in
+   its list's file ("row 3"). */
+static const char*
+trunk_scan_row_shown(const dsd_trunk_scan_target* target, char* buf, size_t buf_size) {
+    if (dsd_cli_value_is_printable(target->id)) {
+        return target->id;
+    }
+    DSD_SNPRINTF(buf, buf_size, "row %u", target->csv_row);
+    return buf;
+}
+
+#define TRUNK_SCAN_TARGET_SHOWN(t) trunk_scan_row_shown((t), (char[24]){0}, 24U)
+
 /*
  * Enforced while parsing, not only where the array is allocated: an unbounded row count would ask
  * for one calloc large enough that Linux overcommit grants it and the process is OOM-killed while
@@ -2011,13 +2024,13 @@ scan_set_shared_row_error(char* err, size_t err_sz, const scan_list_merge* m, si
         scan_set_error(err, err_sz,
                        "%s row %u: target id '%s' is also %s row %u, but the key columns differ; a target in two lists "
                        "must have the same settings in both",
-                       m->names[l], row->csv_row, row->id, m->names[first->list], first_row);
+                       m->names[l], row->csv_row, TRUNK_SCAN_TARGET_SHOWN(row), m->names[first->list], first_row);
         return;
     }
     scan_set_error(err, err_sz,
                    "%s row %u: target id '%s' is also %s row %u, with another %s; a target in two lists must have the "
                    "same settings in both",
-                   m->names[l], row->csv_row, row->id, m->names[first->list], first_row, column);
+                   m->names[l], row->csv_row, TRUNK_SCAN_TARGET_SHOWN(row), m->names[first->list], first_row, column);
 }
 
 /* Where list @p l's rows land: a row whose id no earlier list holds is a new target; one whose id an earlier list holds
@@ -3379,7 +3392,8 @@ trunk_scan_import_target_chan_csv(const dsd_opts* opts, dsd_state* state, const 
     }
     dsd_opts* tmp_opts = (dsd_opts*)calloc(1, sizeof(*tmp_opts));
     if (!tmp_opts) {
-        scan_set_error(err, err_sz, "failed to allocate channel import options for trunk scan target '%s'", target->id);
+        scan_set_error(err, err_sz, "failed to allocate channel import options for trunk scan target '%s'",
+                       TRUNK_SCAN_TARGET_SHOWN(target));
         return -1;
     }
     *tmp_opts = *opts;
@@ -3397,7 +3411,7 @@ trunk_scan_import_target_chan_csv(const dsd_opts* opts, dsd_state* state, const 
     free(tmp_opts);
     if (import_rc != 0) {
         scan_set_error(err, err_sz, "failed to import chan_csv '%s' for trunk scan target '%s'", target->chan_csv,
-                       target->id);
+                       TRUNK_SCAN_TARGET_SHOWN(target));
         return -1;
     }
     /* A DMR target's map makes its DMR record here, as the -C map does at start, before the build saves the target's
@@ -3418,7 +3432,7 @@ trunk_scan_import_target_p25_bandplan(dsd_state* state, const dsd_trunk_scan_tar
     }
     if (csvP25BandplanImportPath(target->p25_bandplan_csv, state) != 0) {
         scan_set_error(err, err_sz, "failed to import p25_bandplan_csv '%s' for trunk scan target '%s'",
-                       target->p25_bandplan_csv, target->id);
+                       target->p25_bandplan_csv, TRUNK_SCAN_TARGET_SHOWN(target));
         return -1;
     }
     return 0;
@@ -3827,7 +3841,7 @@ trunk_scan_analog_check_rate(const dsd_opts* opts, const dsd_state* state) {
 
 static void
 trunk_scan_analog_target_label(const dsd_trunk_scan_target* target, char* label, size_t label_size) {
-    DSD_SNPRINTF(label, label_size, "Trunk scan target '%s'", target->id);
+    DSD_SNPRINTF(label, label_size, "Trunk scan target '%s'", TRUNK_SCAN_TARGET_SHOWN(target));
 }
 
 /* Hold an analog target's width to @p dsp_rate_hz, counting it in @p skipped (for the status line) when that skips it
@@ -3876,8 +3890,8 @@ trunk_scan_warn_tetra_target(const dsd_opts* opts, const dsd_state* state, const
     char text[DSD_ENGINE_TETRA_ROW_TEXT_MAX];
     if (!warned || !*warned) {
         dsd_engine_scan_tetra_row_text(opts, why, rate_hz, 0, text, sizeof text);
-        LOG_WARN("WARNING: Trunk scan target '%s': %s; it is skipped at every visit%s.\n", target->id, text,
-                 why == DSD_ENGINE_TETRA_ROW_INPUT ? "" : " until then");
+        LOG_WARN("WARNING: Trunk scan target '%s': %s; it is skipped at every visit%s.\n",
+                 TRUNK_SCAN_TARGET_SHOWN(target), text, why == DSD_ENGINE_TETRA_ROW_INPUT ? "" : " until then");
     }
     if (warned) {
         *warned = 1;
@@ -4815,14 +4829,14 @@ trunk_scan_warn_targets(const dsd_opts* opts, dsd_state* state, const dsd_trunk_
         if (dsd_scan_option_unreachable_names(&target->row_options, &configured, names, sizeof names) > 0) {
             LOG_WARN("WARNING: Trunk scan target '%s': service names that never show, because the receive filters "
                      "reject their traffic: %s\n",
-                     target->id, names);
+                     TRUNK_SCAN_TARGET_SHOWN(target), names);
         }
         if (!trunk_scan_type_is_analog(target->type)) {
             if (opts->audio_in_type != AUDIO_IN_RTL && (target->row_options.present & DSD_SCAN_OPT_SQUELCH)) {
                 LOG_WARN("WARNING: Trunk scan target '%s': --squelch-db %d cannot gate digital acquisition without a "
                          "radio input; here it gates only the analog input monitor (-8) and the carrier activity it "
                          "stamps.\n",
-                         target->id, target->row_options.squelch_db);
+                         TRUNK_SCAN_TARGET_SHOWN(target), target->row_options.squelch_db);
             }
             if (trunk_scan_type_is_tetra(target->type)) {
                 trunk_scan_warn_tetra_target(opts, state, target, check_rate_hz, NULL, &skipped);
@@ -5717,7 +5731,8 @@ trunk_scan_quiet_skip(const dsd_opts* opts, dsd_state* state, const dsd_trunk_sc
         return 0;
     }
     const dsd_trunk_scan_target* target = &coord->targets[coord->active].target;
-    scan_quiet_log_skip(state, target->label[0] != '\0' ? target->label : target->id, (int)coord->active);
+    scan_quiet_log_skip(state, target->label[0] != '\0' ? target->label : TRUNK_SCAN_TARGET_SHOWN(target),
+                        (int)coord->active);
     return 1;
 }
 

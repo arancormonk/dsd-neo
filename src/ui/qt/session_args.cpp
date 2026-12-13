@@ -61,6 +61,15 @@ file_arg(const QString& path) {
     return path.startsWith(QLatin1Char('-')) ? QStringLiteral("./") + path : path;
 }
 
+/* A compiled decryption profile's vendor options, the Vertex CSV path among them as file_arg() writes it. */
+void
+append_vendor_args(QStringList& args, const QStringList& vendor) {
+    for (qsizetype i = 0; i < vendor.size(); ++i) {
+        const bool is_path = i > 0 && vendor.at(i - 1) == QLatin1String("--dmr-vertex-ks-csv");
+        args << (is_path ? file_arg(vendor.at(i)) : vendor.at(i));
+    }
+}
+
 /* Whether the short option @p letter takes a value, by the parser's own option string. */
 bool
 short_takes_value(QChar letter) {
@@ -370,7 +379,9 @@ append_input_args(QStringList& args, const QVariantMap& system, const QString& s
              << QStringLiteral("tcp:%1:%2")
                     .arg(system.value(QStringLiteral("host")).toString().trimmed(),
                          QString::number(stored_int_or(system.value(QStringLiteral("port")), 0)));
-    } else {
+    } else if (!system.value(QStringLiteral("filePath")).toString().isEmpty()) {
+        /* No file named: the extra options choose the input (session_args_source_error() refuses one that does not),
+           so no empty -i is passed ahead of theirs (issue #1037 refuses an empty value). */
         args << QStringLiteral("-i") << file_arg(system.value(QStringLiteral("filePath")).toString());
     }
 }
@@ -1238,7 +1249,7 @@ append_profile_args(QStringList& args, const QVariantMap& system) {
                              qMakePair(QStringLiteral("keysDecCsvPath"), QStringLiteral("-k")),
                              qMakePair(QStringLiteral("dmrTgKeyCsvPath"), QStringLiteral("--dmr-tg-key-csv"))}) {
         if (!system.value(file.first).toString().isEmpty()) {
-            args << file.second << system.value(file.first).toString();
+            args << file.second << file_arg(system.value(file.first).toString());
         }
     }
     if (system.value("dmrTgKeyClear").toBool()) {
@@ -2012,7 +2023,7 @@ build_session_args(const QVariantMap& input, const SessionArgPrefs& prefs, Sessi
     append_csv_args(args, system);
     append_profile_args(args, system);
     append_key_args(args, keyIndex, keyType, keyValue, force);
-    args << system.value("decryptionVendorArgs").toStringList();
+    append_vendor_args(args, system.value("decryptionVendorArgs").toStringList());
     if (!system.value("decryptionProfileRef").toString().isEmpty()) {
         args << "--key-profile-ref" << system.value("decryptionProfileRef").toString();
     }

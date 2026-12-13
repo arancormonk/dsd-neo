@@ -437,8 +437,8 @@ exit status 1, before any input opens and saving nothing; `./ifaudio` is a file.
 that starts with `-` (issue #1037): `-` alone is stdin, as `-i -` is, and anything else starting with `-` names no input
 (write the file as `./-name`); a config applied while dsd-neo runs (the terminal's load, the API's `config_apply`)
 refuses `-` too, since only a start can read stdin. The other path keys (`event_log`, `static_wav`, the CSV paths and
-the rest) are taken as written, a leading `-` included: the command line refuses such a value, so a save holds one only
-when the file was edited to. A refused start can still create or
+the rest) are taken as written, a leading `-` included: the command line refuses such a value, but a live setting (the
+terminal's event log, recording or per-call folder fields) can still set one, and a save keeps it. A refused start can still create or
 truncate the output files its command line names (`-6` and `-c`; see "Recording & Files" in `docs/cli.md`, issue
 #1023).
 

@@ -1064,6 +1064,16 @@ output_endpoint_fields_check(const char* fields) {
     return DSD_OUTPUT_SPEC_OK;
 }
 
+static int
+output_spec_has_control_byte(const char* spec) {
+    for (const unsigned char* p = (const unsigned char*)spec; *p != '\0'; p++) {
+        if (*p < 0x20U || *p == 0x7FU) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
 /* What the fields after an output's scheme hold, judged for its kind: a Pulse sink name (everything after the one ':',
    whole, since a sink name may itself hold ':'), or a udp/m17udp host and port. */
 static dsd_output_spec_status
@@ -1102,6 +1112,9 @@ dsd_output_spec_classify(const char* spec, dsd_output_backend* backend) {
     if (strlen(spec) >= DSD_OUTPUT_SPEC_MAX) {
         return DSD_OUTPUT_SPEC_TOO_LONG;
     }
+    if (output_spec_has_control_byte(spec)) {
+        return DSD_OUTPUT_SPEC_CONTROL_BYTE;
+    }
     if (kind == DSD_OUTPUT_BACKEND_NONE) {
         return DSD_OUTPUT_SPEC_UNKNOWN;
     }
@@ -1133,6 +1146,7 @@ dsd_output_spec_refusal(dsd_output_spec_status status) {
         case DSD_OUTPUT_SPEC_SINK_TOO_LONG: return "the device name after pulse: is longer than 511 bytes";
         case DSD_OUTPUT_SPEC_BAD_PORT: return "the port must be a whole number from 1 to 65535";
         case DSD_OUTPUT_SPEC_EXTRA_FIELD: return "udp and m17udp take at most a host and a port";
+        case DSD_OUTPUT_SPEC_CONTROL_BYTE: return "the value holds a control character";
         case DSD_OUTPUT_SPEC_UNKNOWN:
             return "no such output; use pulse[:sink], null, udp[:host[:port]], m17udp[:host[:port]] or - (stdout)";
         case DSD_OUTPUT_SPEC_OK:

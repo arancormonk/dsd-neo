@@ -5985,7 +5985,9 @@ suite runs under this compiler.
       (`dsd_user_config_copy_retained_input()`, only when it changed) so the terminal's Save writes it too.
       `--validate-config` refuses a file input whose `file_path` is a spec kind no config can start
       (`k_file_path_spec_kinds` in `config_user_validation.cpp`: `iqreplay:`, and `iqtcp:` / `iqudp:` and `ifaudio`,
-      which have a source of their own). A receiver's IF audio source (issue #947, `DSDCFG_INPUT_IFAUDIO`):
+      which have a source of their own, and a name starting with `-` that is not `-`, issue #1037; a live apply refuses
+      `-` too, `cfg_live_file_path_refusal()` in `app_command_queue.c`, also for a sourceless patch merged into a
+      retained file input). A receiver's IF audio source (issue #947, `DSDCFG_INPUT_IFAUDIO`):
       `if_device` (held as `pulse_source`: a refused name fails the load, `is_device_key()`; a save of one the INI cannot
       hold fails), `if_freq`, and the IF settings `if_hz` / `if_spectrum` / `if_channel` (`dsdneoUserConfig::if_settings`,
       applied to `dsd_opts::real_if` and saved for this source only), each with an `_is_set` flag the retained-input

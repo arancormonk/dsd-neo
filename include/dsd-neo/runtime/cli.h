@@ -136,6 +136,7 @@ typedef enum {
     DSD_CLI_ARGV_CONTROL_BYTE, /**< a file or folder value holding a control character */
     DSD_CLI_ARGV_TOO_LONG,     /**< a value longer than the option holds; detail says which wording */
     DSD_CLI_ARGV_BAD_OUTPUT,   /**< an -o value that is no output; detail is the dsd_output_spec_status */
+    DSD_CLI_ARGV_BAD_IDENTITY, /**< an -X value that is not eleven hex digits */
 } dsd_cli_argv_status;
 
 /** @brief dsd_cli_check_argv()'s verdict: never a raw argument's text, only its index and a name from the tables. */

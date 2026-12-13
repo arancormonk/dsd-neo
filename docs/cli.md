@@ -96,8 +96,11 @@ it refuses ends with exit code 1 and a message that names the option or the argu
   (an attached key such as `-HDEADBEEF`, an `--api-token=` token) is never taken as a file name, printed or saved.
   `-i` and `-o` take `-` alone (stdin, stdout) and refuse any other value starting with `-`. An empty value, a value
   holding a control character and one longer than its option holds are refused too (`--frame-log ""`, `-C ""`,
-  `--config ""`; a bare `--config` reads the default path). These checks run before anything else as well, in argument
-  order, so a later good value never hides an earlier bad one.
+  `--config ""`; a bare `--config` reads the default path). A short option's value must be non-empty (a long
+  option's empty value is refused by the option itself, before any file opens); `-X` takes exactly 11 hex digits; a single
+  `.ini` argument is checked as `--config`'s value. These checks run before anything else as well, after the structure
+  above, each in argument order, so a later good value never hides an earlier bad one; a structural refusal is reported
+  before a value refusal wherever each stands (`-o bogus -J --print-config` names `-J`).
 - These options take any next argument, an option's name included, since their value is a name, a secret or a path
   you pick: `--api-token`, `--api-token-file`, `--rdio-api-key`, `--profile`, `--key-profile-ref`,
   `--trunk-scan-hold`, `--dmr-chan-overrides`, `--dmr-tg-key-csv`, `--p25-bandplan`, `--src-csv`. An empty
@@ -317,18 +320,21 @@ Tip: If paths or names contain spaces, wrap them in single quotes.
   `-i`, everything after `pulse:` is the sink's name, `:` included, up to 511 bytes; a longer one is refused, here, in
   a config's `pulse_sink`, in the Pulse output command and in the API's `pulse_out_set`, never cut to another sink's.
 - Null (no audio): `-o null`
-- UDP audio out (raw PCM): `-o udp[:host:port]` (default 127.0.0.1:23456). See `docs/network-audio.md`.
-- M17 UDP/IP frame out: `-o m17udp[:host:port]` (default 127.0.0.1:17000)
+- UDP audio out (raw PCM): `-o udp[:host[:port]]` (default 127.0.0.1:23456; an omitted or empty host or port keeps the
+  default). See `docs/network-audio.md`.
+- M17 UDP/IP frame out: `-o m17udp[:host[:port]]` (default 127.0.0.1:17000; an omitted field keeps the one set before,
+  so `-i m17udp::17005 -o m17udp::` sends to port 17005)
 - stdout (raw decoded audio): `-o -` (see `docs/network-audio.md`). In the analog monitor modes (`-fA`, `-fM`) it
   carries the monitor's 48 kHz mono audio. A reader that goes away (`-o - | head`) or a write that fails costs stdout
   audio one logged error: decoding, recording (`-w`, `-P`) and trunk following carry on.
 - A local sound device that fails mid-session (a PulseAudio or PipeWire restart, a device error) is reopened behind the
   scenes, with one line in the log when it fails and one when it plays again.
 - These are the only outputs (issue #1037). The kind is read in any case (`-o NULL` is `-o null`), the sink, host and
-  port as written. Anything else is refused at once with the list above, before a config loads or decoding starts:
-  an unknown name (`-o foo.raw`, `-o pulsefoo`), a value starting with `-` other than `-` itself (`-o -fs`), `pulse:`
-  with no sink name, `null:` with anything after it, a port that is no whole number from 1 to 65535, or a field after
-  the port (`-o udp:host:port:extra`). An empty `-o ""` is refused as well; no output falls back to PulseAudio.
+  port as written. Anything else is refused at once, before a config loads or decoding starts: an unknown name (`-o
+  foo.raw`, `-o pulsefoo`, `null:` with anything after it) or a value starting with `-` other than `-` itself (`-o -fs`)
+  with the list above, and a bad field with its own reason: `pulse:` with no sink name, a port that is no whole number
+  from 1 to 65535, a field after the port (`-o udp:host:port:extra`), a control character. An empty `-o ""` is refused
+  as well; no output falls back to PulseAudio.
 
 ## Display & UI
 

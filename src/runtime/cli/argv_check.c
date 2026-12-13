@@ -404,9 +404,25 @@ argv_format_missing_long(const char* option, char* out, size_t out_size) {
     DSD_SNPRINTF(out, out_size, "%s requires a value", option);
 }
 
+/* What an empty value of these options has always been refused with, in the parser's own words. */
+static const struct {
+    const char* option;
+    const char* says;
+} k_empty_value_words[] = {
+    {"-m", "-m takes one of a, c, g, q, 2, 3 or 4; see dsd-neo -h"},
+    {"-x", "-x takes one of x, r, d or z; see dsd-neo -h"},
+    {"-M", "-M takes M17:CAN:SRC:DST[:INPUT_RATE[:VOX]]"},
+};
+
 /* An empty value: an -r file by its position, a long option in the words it is missing its value with. */
 static void
 argv_format_empty_value(const dsd_cli_argv_check* chk, char* out, size_t out_size) {
+    for (size_t k = 0; k < sizeof k_empty_value_words / sizeof k_empty_value_words[0]; k++) {
+        if (strcmp(chk->option, k_empty_value_words[k].option) == 0) {
+            DSD_SNPRINTF(out, out_size, "%s", k_empty_value_words[k].says);
+            return;
+        }
+    }
     if (chk->option[0] == '\0') {
         DSD_SNPRINTF(out, out_size, "argument %d is an empty file name", chk->index);
     } else if (strcmp(chk->option, "--config") == 0 || strcmp(chk->option, "--validate-config") == 0) {
@@ -457,6 +473,10 @@ argv_format_value_refusal(const dsd_cli_argv_check* chk, char* out, size_t out_s
             return 1;
         case DSD_CLI_ARGV_TOO_LONG: dsd_cli_format_too_long(chk, out, out_size); return 1;
         case DSD_CLI_ARGV_BAD_OUTPUT: argv_format_bad_output(chk, out, out_size); return 1;
+        case DSD_CLI_ARGV_BAD_IDENTITY:
+            DSD_SNPRINTF(out, out_size, "%s",
+                         "-X expects exactly 11 hex chars (WACN[5]+SYSID[3]+NAC[3]), e.g., BEE00ABC123");
+            return 1;
         default: return 0;
     }
 }

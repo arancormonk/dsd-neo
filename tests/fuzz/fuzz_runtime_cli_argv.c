@@ -17,14 +17,18 @@
 
 #define FUZZ_ARGV_MAX 24
 
-/* The message holds printable ASCII only, and none of the arguments a value could be (one of 32 bytes or more with no
-   space or '-' first, which no fixed wording holds). */
+/* The message holds printable ASCII only, and none of the arguments a value could be: one of 32 bytes or more with no
+   space or '-' first (no fixed wording holds one), and none holding "SENTINEL" (the seeds put it in swallowed options
+   such as `--api-token=SENTINEL...` and `-HSENTINEL...`, and no option name holds it). */
 static void
 fuzz_check_message(const char* msg, char** argv, int argc) {
     for (const unsigned char* p = (const unsigned char*)msg; *p != '\0'; p++) {
         if (*p < 0x20U || *p > 0x7EU) {
             abort();
         }
+    }
+    if (strstr(msg, "SENTINEL") != NULL) {
+        abort();
     }
     for (int i = 1; i < argc; i++) {
         const char* a = argv[i];

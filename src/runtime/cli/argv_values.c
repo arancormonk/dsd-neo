@@ -10,6 +10,8 @@
 
 #include <dsd-neo/core/opts.h>
 #include <dsd-neo/core/safe_api.h>
+#include <dsd-neo/core/state.h>
+#include <dsd-neo/io/iq_capture.h>
 #include <dsd-neo/platform/audio.h>
 #include <dsd-neo/platform/posix_compat.h>
 #include <dsd-neo/runtime/cli.h>
@@ -25,13 +27,16 @@
 
 /* How an over-long value of an option is said: in the words the parser has always used for it. */
 enum {
-    VALUE_LONG_NONE = 0,  /* no raw limit here: the option resolves or derives its path where it is applied */
-    VALUE_LONG_PATH,      /* "<opt> path is too long" */
-    VALUE_LONG_VALUE,     /* "<opt> value is too long" */
-    VALUE_LONG_FOLDER,    /* "<opt>: the folder path is longer than N bytes" */
-    VALUE_LONG_INVALID,   /* "Invalid <opt> value" */
-    VALUE_LONG_DEVICE,    /* "<opt>: the device name after pulse: is longer than N bytes" */
-    VALUE_LONG_IQ_REPLAY, /* "--iq-replay path is too long" (its iqreplay: spec must fit -i's value) */
+    VALUE_LONG_NONE = 0,   /* no raw limit here: the option resolves or derives its path where it is applied */
+    VALUE_LONG_PATH,       /* "<opt> path is too long" */
+    VALUE_LONG_VALUE,      /* "<opt> value is too long" */
+    VALUE_LONG_FOLDER,     /* "<opt>: the folder path is longer than N bytes" */
+    VALUE_LONG_INVALID,    /* "Invalid <opt> value" */
+    VALUE_LONG_DEVICE,     /* "<opt>: the device name after pulse: is longer than N bytes" */
+    VALUE_LONG_IQ_REPLAY,  /* "--iq-replay path is too long" (its iqreplay: spec must fit -i's value) */
+    VALUE_LONG_CONFIG,     /* "Config path is too long (at most N bytes)" (the autosave keeps the path as given) */
+    VALUE_LONG_IQ_CAPTURE, /* "Invalid --iq-capture path: <why>" (its data and sidecar names must fit) */
+    VALUE_LONG_OPERAND,    /* "argument N: the file name is longer than N bytes" (a file -r plays) */
 };
 
 /* Every option whose value names a file or folder (issue #1037: such a value never starts with '-', so a swallowed
@@ -67,12 +72,12 @@ static const struct {
     {"--src-csv", 0U, VALUE_LONG_NONE},
     {"--api-token-file", 0U, VALUE_LONG_NONE},
     {"--calc-lcn", 0U, VALUE_LONG_NONE},
-    {"--iq-capture", 0U, VALUE_LONG_NONE},
-    {"--iq-info", 0U, VALUE_LONG_NONE},
+    {"--iq-capture", 0U, VALUE_LONG_IQ_CAPTURE},
+    {"--iq-info", 2048U, VALUE_LONG_PATH}, /* a .json metadata path is read whole into 2048 bytes */
     {"--iq-replay", 0U, VALUE_LONG_IQ_REPLAY},
     /* Their value is a config file; one starting with '-' is never their value (the structural check), and an empty
        one is refused here (a bare --config reads the default path). */
-    {"--config", 0U, VALUE_LONG_NONE},
+    {"--config", sizeof(((dsd_state*)0)->config_autosave_path), VALUE_LONG_CONFIG}, /* the autosave keeps it */
     {"--validate-config", 0U, VALUE_LONG_NONE},
 };
 
@@ -114,6 +119,15 @@ values_path_too_long(const char* value, size_t capacity, int too_long) {
     const size_t len = strlen(value);
     if (too_long == VALUE_LONG_IQ_REPLAY) {
         return !dsd_opts_iqreplay_path_fits(len);
+    }
+    if (too_long == VALUE_LONG_IQ_CAPTURE) {
+        /* The capture's data file and its .json sidecar, derived from the path as the capture names them. */
+        char data_path[OPTS_FIELD_SIZE(iq_capture_path)];
+        char meta_path[OPTS_FIELD_SIZE(iq_capture_path)];
+        char err[8];
+        return dsd_iq_capture_derive_paths(value, data_path, sizeof data_path, meta_path, sizeof meta_path, err,
+                                           sizeof err)
+               != DSD_IQ_OK;
     }
     return capacity != 0U && len >= capacity;
 }
@@ -175,6 +189,21 @@ values_check_output(const dsd_cli_argv_occurrence* occ, dsd_cli_argv_check* out)
     return values_refuse(occ, out, DSD_CLI_ARGV_BAD_OUTPUT, (int)st);
 }
 
+/* Every other value: a short option's may not be empty (the parser refuses one only once getopt reaches it, after an
+   earlier option may have opened its file; a long option's is refused in the long-option pass, before getopt runs), and
+   -X is eleven hex digits. */
+static int
+values_check_other(const dsd_cli_argv_occurrence* occ, dsd_cli_argv_check* out) {
+    if (occ->value[0] == '\0' && occ->option[1] != '-') {
+        return values_refuse(occ, out, DSD_CLI_ARGV_EMPTY_VALUE, 0);
+    }
+    if (strcmp(occ->option, "-X") == 0
+        && (strlen(occ->value) != 11U || strspn(occ->value, "0123456789abcdefABCDEF") != 11U)) {
+        return values_refuse(occ, out, DSD_CLI_ARGV_BAD_IDENTITY, 0);
+    }
+    return 0;
+}
+
 static int
 values_visit(void* ctx, const dsd_cli_argv_occurrence* occ, dsd_cli_argv_check* out) {
     (void)ctx;
@@ -182,7 +211,7 @@ values_visit(void* ctx, const dsd_cli_argv_occurrence* occ, dsd_cli_argv_check* 
         return 0;
     }
     if (occ->operand) {
-        return values_check_path(occ, 0U, VALUE_LONG_NONE, out); /* a file -r plays; its length is checked later */
+        return values_check_path(occ, OPTS_FIELD_SIZE(mbe_in_file), VALUE_LONG_OPERAND, out); /* a file -r plays */
     }
     if (strcmp(occ->option, "-i") == 0) {
         return values_check_input(occ, out);
@@ -195,7 +224,7 @@ values_visit(void* ctx, const dsd_cli_argv_occurrence* occ, dsd_cli_argv_check* 
             return values_check_path(occ, k_path_options[k].capacity, k_path_options[k].too_long, out);
         }
     }
-    return 0;
+    return values_check_other(occ, out);
 }
 
 dsd_cli_argv_status
@@ -227,6 +256,16 @@ dsd_cli_format_too_long(const dsd_cli_argv_check* chk, char* out, size_t out_siz
         case VALUE_LONG_DEVICE:
             DSD_SNPRINTF(out, out_size, "%s: the device name after pulse: is longer than %d bytes", opt,
                          DSD_AUDIO_DEVICE_NAME_MAX);
+            return;
+        case VALUE_LONG_CONFIG:
+            DSD_SNPRINTF(out, out_size, "Config path is too long (at most %d bytes)", (int)values_capacity_of(opt) - 1);
+            return;
+        case VALUE_LONG_IQ_CAPTURE:
+            DSD_SNPRINTF(out, out_size, "Invalid %s path: its data or sidecar file name is too long", opt);
+            return;
+        case VALUE_LONG_OPERAND:
+            DSD_SNPRINTF(out, out_size, "argument %d: the file name is longer than %d bytes", chk->index,
+                         (int)OPTS_FIELD_SIZE(mbe_in_file) - 1);
             return;
         case VALUE_LONG_PATH:
         case VALUE_LONG_IQ_REPLAY:
