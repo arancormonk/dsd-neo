@@ -6089,6 +6089,17 @@ suite runs under this compiler.
       every file from (not all zero: several keys default to on), `dsd_user_config_apply_section()` marks a section
       present as a `[section]` header does (an empty `[analog]` acts), and `dsd_user_config_apply_key()` applies one
       `[section] key = value` through the loader's own mapper (the control API's `config_apply`)
+    - INI round trip (issue #1027 D7, `config_user.cpp`): every key the writer writes as quoted free text is one row
+      of `k_quoted_keys` (its section, field, the sources whose `[input]` writer writes it, a path or bounded flag);
+      `config_quoted_values_survive()` (save) and `render_quoted_key()` (render, `--print-config`) share it, so a save
+      refuses by name, file untouched, and the render leaves out, a value the loader would not read back
+      (`user_config_quoted_value_survives()`, which wipes its line buffer: a value may be a credential) or a path the
+      loader's expansion (`dsd_config_expand_path()`) would change, and a marked unholdable input value (replay
+      provenance, below). A new quoted key needs a row there. `digital_resample` is written by name, once from the
+      common `[input]` writer for every source (`render_digital_resample()`), from the bounded
+      `dsd_user_config_digital_resample_after()`; the snapshot takes a non-auto policy for every input, and the loader
+      holds an empty value as "auto" so a patch's reset merges. A refused `airspy_serial` (`airspy_invalid`, or a
+      session's `airspy_config_error`) renders as the marker `":"` (`dsd_airspy_config_render_refused()`).
     - RTL-SDR selector: `[input] rtl_serial` (the USB serial, `dsd_rtl_serial_is_valid()`) wins over `rtl_device` in
       the spec the apply builds (`format_rtl_device_field()`: `rtl:serial=<sn>:...` through
       `dsd_rtl_device_field_format()`, else `rtl:<index>:...`). A serial the rule refuses is never cut or trimmed: the
@@ -6145,7 +6156,11 @@ suite runs under this compiler.
       would refuse the save. An `[input]` that is a file input of a non-file spec
       (`dsd_user_config_file_path_is_input_spec()`) is never retained. The RTL-SDR row that returns a PCM session to the
       replay it left retains the snapshot of the input it leaves (`ui_input_left_for_replay()`);
-      `dsd_app_drain_cmds()` drops the copy after any command that left the replay. The UI snapshot copies it
+      `dsd_app_drain_cmds()` drops the copy after any command that left the replay. An input value the snapshot could
+      not hold whole (issue #1027 B22, B27: `snapshot_copy_whole()` leaves the field empty and sets its
+      `DSD_USER_CONFIG_UNHOLDABLE_*` bit in `input_unholdable`, inside the `[input]` block) is retained marked, so every
+      save of the replay refuses it by name (`dsd_user_config_unholdable_key()`); a patch naming the key clears its mark
+      (`merged_unholdable_marks()`), and the rest of the snapshot stays whole for the next-start checks. The UI snapshot copies it
       (`dsd_user_config_copy_retained_input()`, only when it changed) so the terminal's Save writes it too.
       `--validate-config` refuses a file input whose `file_path` is a spec kind no config can start
       (`k_file_path_spec_kinds` in `config_user_validation.cpp`: `iqreplay:`, and `iqtcp:` / `iqudp:` and `ifaudio`,
@@ -14398,7 +14413,7 @@ Notes:
   `DSD_USER_CONFIG_DEVICE_NAME_REFUSED` (`device_value_refuses_config()`; includes and profile overlays too, and
   `dsd_user_config_apply_key()` refuses the key): startup stops (`bootstrap_handle_failed_user_config_load()`; a
   `--validate-config` run validates instead), a live load submits nothing (`dsd_app_config_load_submit()`). A save of
-  a name the loader would not read back unchanged (`user_config_device_name_survives()`: a line break, a `#` or `;`
+  a name the loader would not read back unchanged (`user_config_quoted_value_survives()`: a line break, a `#` or `;`
   outside quotes on the written line, or no terminator within the field) fails before the file is touched
   (`dsd_user_config_save_atomic()`). An empty `PULSE_OUT_SET` name is the default device, as for the input.
 - Network audio/input backends live in `src/io/audio_backends/` (`udp_input.c`, `tcp_input.c`, `udp_audio.c`,

@@ -409,6 +409,19 @@ or the app) writes the session's settings and keeps the file's `[profile.NAME]` 
 the loader reads where each section starts and ends. A save fails and leaves the file as it was when the file is there
 but cannot be read, when a write falls short, or when a setting holds a line break that would read as a profile header.
 
+A save writes every text value quoted (`key = "value"`), and only a value the loader reads back as it is (issue #1027):
+a value holding a line break, or a `"` that leaves a `#` or `;` outside the quotes on the written line (`x"#y`, which
+would read back as `x`), cannot be written, and neither can a path key's value (`file_path`, the `[trunking]` and
+`[trunk_scan]` CSV paths, the log paths, `per_call_wav_dir`, `static_wav`, `raw_wav`) holding a `$VAR`, `${VAR}` or a
+`~` path component, which the loader would expand into another path. Nor can an input value longer than its key holds,
+which the session runs whole: a `-i` file path over 1023 bytes, a SoapySDR argument string over 255, an rtl_tcp or TCP
+host over 127, a UDP address over 63, an RTL-SDR frequency field over 63. The save fails, the log naming the key (never
+its value, which may be a credential), and leaves the file as it was (the exit autosave too, with a warning);
+`--print-config` leaves the key out, saying so. Values written by name (`decode`, `digital_resample`, the squelch mode)
+or built from numbers always read back. An Airspy `[input]` whose `airspy_serial` was refused at load saves
+`airspy_serial = ":"`, a serial the loader refuses again, so the Airspy input stays refused until the config names its
+serial, as `rtl_serial` does.
+
 An input switch in the terminal UI (Input > Switch source, Replay last, Stop replay, a TCP connect) names the input it
 opened the way `-i` and `[input]` spell it (`udp:127.0.0.1:7355`, `tcp:host:port`, `pulse:<device>`, a file path), so
 autosave records the input that runs. A switch to an audio input keeps the radio spec it replaced only for the session's
@@ -424,7 +437,9 @@ the saved file runs the stream, which cannot run beside them. A config file load
 config patch (the API's `config_apply`) changes only the `[input]` keys it names: one that sets `input_warn_db` alone
 keeps the saved source and its endpoint. A config without an `[input]`, or one that is not applied, keeps the saved one.
 Once the session leaves the replay, it saves the input it runs again; the RTL-SDR row that returns it to the replay
-keeps saving the input it left. An `[input]` no config can start (a file input whose `file_path` is an `iqreplay:...`
+keeps saving the input it left (an input value it ran that its key cannot hold whole, such as a `-i` path over 1023
+bytes, stays refused by every save of the replay, naming the key, until a config names that key). A patch naming
+`digital_resample = ""` resets the saved policy to `auto`, as the replay runs it. An `[input]` no config can start (a file input whose `file_path` is an `iqreplay:...`
 spec) is never kept for a save, and `--validate-config` reports such a `file_path` as an error. A bare `-i tcp` or
 `-i udp` is saved as the `tcp` or `udp` source it opens (the session's endpoint, `localhost:7355` or `127.0.0.1:7355` by
 default).
@@ -492,7 +507,7 @@ the session; they never write the process environment.
 | `soapy_settings` | STRING | SoapySDR driver settings (`key=value`, `rx:key=value`) | (empty) |
 | `soapy_gains` | STRING | Named SoapySDR gain stages (`NAME:dB`) | (empty) |
 | `soapy_bandwidth_hz` | INT (-1-20000000) | SoapySDR hardware bandwidth (`-1` profile/default, `0` driver auto) | `-1` |
-| `digital_resample` | ENUM | Resample the digital FSK stream to the resampler target (`auto|on|off`) | `auto` |
+| `digital_resample` | ENUM | Resample the digital FSK stream to the resampler target (`auto|on|off`; empty, or any other value, is `auto`). Every source applies it, so a save writes it for every source, by the name of the policy it runs (`off"#` runs and saves as `auto`) | `auto` |
 | `file_path` | PATH | Input file path (WAV/BIN/RAW/SYM; `-` is stdin, and an `m17udp:` spec from `-i m17udp` is saved here as the input it is) | (empty) |
 | `file_sample_rate` | INT (8000-192000) | File sample rate (WAV/RAW) | `48000` |
 | `tcp_host` | STRING | TCP PCM input host | `127.0.0.1` |
