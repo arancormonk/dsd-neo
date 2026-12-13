@@ -67,6 +67,33 @@ Item {
             loader.item.visible = false;
             testContext.resetCommands();
         }
+        // Issue #995: the last observation reads one complete sentence per case: no "algorithm: 0", a key ID alone
+        // reads alone, and a call whose encryption is not known yet says nothing.
+        function test_observed_crypto_line_data() {
+            return [{tag: "unknown", crypto: 0, algorithm: "", keyId: "", text: ""},
+                {tag: "clear", crypto: 1, algorithm: "", keyId: "", text: "Last observed: unencrypted"},
+                {tag: "both", crypto: 3, algorithm: "84", keyId: "7", text: "Last observed algorithm: 84 · key ID 7"},
+                {tag: "algorithm alone", crypto: 3, algorithm: "21", keyId: "", text: "Last observed algorithm: 21"},
+                {tag: "key ID alone", crypto: 3, algorithm: "", keyId: "0", text: "Last observed key ID: 0"},
+                {tag: "nothing named", crypto: 2, algorithm: "", keyId: "", text: "Last observed: encrypted"}];
+        }
+        function test_observed_crypto_line(data) {
+            var sheet = loader.item;
+            sheet.observedCrypto = {crypto: data.crypto, algorithm: data.algorithm, keyId: data.keyId, keyed: true, protocol: "p25"};
+            compare(sheet.observedText, data.text);
+            compare(sheet.canMatchKey, data.keyId.length > 0);
+        }
+        // A talkgroup last heard on another protocol never opens DMR talkgroup key assignment, and only a keyed
+        // protocol's key ID offers a matching key.
+        function test_observed_protocol_guards_the_actions() {
+            var sheet = loader.item;
+            sheet.observedCrypto = {crypto: 3, algorithm: "1", keyId: "2A", keyed: true, protocol: "nxdn", dmr: false};
+            verify(sheet.observedOtherProtocol);
+            verify(!sheet.canAssignDmrKey);
+            verify(sheet.canMatchKey);
+            sheet.observedCrypto = {crypto: 3, algorithm: "", keyId: "", keyed: false, protocol: "unknown", dmr: false};
+            verify(!sheet.canMatchKey);
+        }
         // Issue #718: the last word of a name still composing on the keyboard
         // is part of the name Apply saves, whether tapped or activated.
         function test_apply_keeps_the_composing_word_data() {

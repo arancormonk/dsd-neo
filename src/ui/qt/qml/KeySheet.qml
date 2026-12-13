@@ -13,6 +13,15 @@ ModalSheet {
     property string protocol: "mixed"
     property string targetName: ""
     property string selectedProfileUid: ""
+    // Talkgroup key overrides are edited in an automatic DMR profile whose mappings are not an imported file (issue
+    // #995): the action shows only for one. Read again on every profile save (count is signalled then).
+    readonly property bool selectedMapsTalkgroups: {
+        if (typeof decryptionProfiles === "undefined" || selectedProfileUid.length === 0)
+            return false;
+        var count = decryptionProfiles.count;
+        var profile = decryptionProfiles.get(selectedProfileUid);
+        return profile.protocol === "dmr" && profile.mode === "automatic" && !profile.mappingCsvPath;
+    }
     property int profileScope: 0
     property bool advancedOpen: false
     property var context: ({})
@@ -278,7 +287,7 @@ ModalSheet {
             }
             OutlineButton {
                 width: parent.width
-                visible: !!slotData && slotData.dmr && slotData.group && sheet.selectedProfileUid.length > 0
+                visible: !!slotData && slotData.dmr && slotData.group && sheet.selectedMapsTalkgroups
                 text: qsTr("Talkgroup key selection")
                 enabled: !applyFlow.pending
                 onClicked: {

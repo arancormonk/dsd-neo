@@ -1463,6 +1463,66 @@ test_crypto_lookup_scoped_to_owner() {
     expect("903 crypto: A's is still A's", model.observedDecryption(55).value("lastObserved").toBool());
 }
 
+/* Issue #995: the edit sheet's last observation names the key ID the call's own messages named, with the algorithm it
+   went with, the protocol and the key material a matching entry needs; a call that named none names no key ID (no
+   "algorithm: 0 · key ID 0"); an older call on the other slot never takes back the newer call's observation. */
+void
+test_observed_crypto_names_the_calls_key() {
+    Fixture fixture;
+    CallHistoryModel history;
+    TalkgroupListModel model(&history);
+    history.beginSession();
+    model.setHistorySession(history.session());
+    dsd_call_observation call = {};
+    call.protocol = DSD_SYNC_P25P2_POS;
+    call.slot = 1U;
+    call.kind = DSD_CALL_KIND_GROUP_VOICE;
+    call.ota_target_id = 60;
+    call.policy_target_id = 60;
+    call.ota_source_id = 1;
+    call.observed_m = 10.0;
+    expect("995 crypto: older call", dsd_call_state_observe(fixture.state, &call, DSD_CALL_BOUNDARY_BEGIN) == 1);
+    dsd_call_crypto_update crypto = {};
+    crypto.classification = DSD_CALL_CRYPTO_ENCRYPTED;
+    crypto.algid = 0x84;
+    crypto.kid = 0x0007;
+    crypto.received = DSD_CALL_CRYPTO_RX_ALG | DSD_CALL_CRYPTO_RX_KID;
+    dsd_call_state_update_crypto(fixture.state, 1U, DSD_SYNC_P25P2_POS, &crypto);
+    model.refresh(fixture.opts, fixture.state);
+    QVariantMap seen = model.observedDecryption(60);
+    expect("995 crypto: received key ID", seen.value("keyId") == "7" && seen.value("algorithm") == "84");
+    expect("995 crypto: protocol and material",
+           seen.value("protocol") == "p25" && seen.value("materialKind") == "aes256" && seen.value("keyed").toBool());
+    // The profile is the applicable key choice's; once that choice is stale (a profile change), the session's.
+    DSD_SNPRINTF(fixture.state->key_profile_ref, sizeof(fixture.state->key_profile_ref), "%s", "profile-a");
+    dsd_call_snapshot older = {};
+    dsd_call_state_get(fixture.state, 1U, &older);
+    dsd_call_state_note_key_selection(fixture.state, 1U, DSD_SYNC_P25P2_POS, older.epoch, DSD_CALL_KEY_SIGNALED, 7, 7,
+                                      1, 0);
+    model.refresh(fixture.opts, fixture.state);
+    expect("995 crypto: the choice's profile", model.observedDecryption(60).value("profileRef") == "profile-a");
+    DSD_SNPRINTF(fixture.state->key_profile_ref, sizeof(fixture.state->key_profile_ref), "%s", "profile-b");
+    fixture.state->enc_lockout_key_epoch++;
+    model.refresh(fixture.opts, fixture.state);
+    expect("995 crypto: a stale choice's profile is not used",
+           model.observedDecryption(60).value("profileRef") == "profile-b");
+    // A newer call on slot 0, encrypted with nothing named: no key ID, and the older call's does not come back.
+    call.slot = 0U;
+    call.observed_m = 11.0;
+    expect("995 crypto: newer call", dsd_call_state_observe(fixture.state, &call, DSD_CALL_BOUNDARY_BEGIN) == 1);
+    crypto = {};
+    crypto.classification = DSD_CALL_CRYPTO_ENCRYPTED_PENDING;
+    dsd_call_state_update_crypto(fixture.state, 0U, DSD_SYNC_P25P2_POS, &crypto);
+    model.refresh(fixture.opts, fixture.state);
+    seen = model.observedDecryption(60);
+    expect("995 crypto: nothing named", seen.value("keyId").toString().isEmpty()
+                                            && seen.value("algorithm").toString().isEmpty()
+                                            && seen.value("crypto").toInt() == DSD_CALL_CRYPTO_ENCRYPTED_PENDING);
+    dsd_call_state_end(fixture.state, 1U, 12.0);
+    model.refresh(fixture.opts, fixture.state);
+    expect("995 crypto: the older call stays older", model.observedDecryption(60).value("keyId").toString().isEmpty());
+}
+
 /* Issue #903 (PR2 review r2, P2): an ended call's encryption stays with the owner it was on the air under. Releasing a
  * saved system to manual tuning ends its calls but keeps their snapshots: the Explore context the release views learns
  * nothing of them, and the system keeps what it saw. An ended call never seen on the air is no one's. */
@@ -1553,6 +1613,7 @@ main(int argc, char** argv) {
     test_incremental_updates();
     test_two_thousand_remembered();
     test_crypto_lookup_scoped_to_owner();
+    test_observed_crypto_names_the_calls_key();
     test_ended_call_crypto_keeps_its_owner();
     QDir(dataDir).removeRecursively();
     if (failures != 0) {

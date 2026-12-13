@@ -1772,6 +1772,7 @@ test_decryption_metadata() {
         crypto.algid = 0x84;
         crypto.kid = 2 + slot;
         crypto.observed_m = 4.0;
+        crypto.received = DSD_CALL_CRYPTO_RX_ALG | DSD_CALL_CRYPTO_RX_KID; // its own checked tuple (issue #995)
         dsd_call_state_update_crypto(&state, slot, DSD_SYNC_P25P2_POS, &crypto);
         dsd_call_snapshot before = {}, after = {};
         dsd_call_state_get(&state, slot, &before);
@@ -1798,6 +1799,299 @@ test_decryption_metadata() {
            model.decryptionSlots()[0].toMap().value("availability") == "Waiting for key reevaluation");
     model.clear();
     expect("stopped session has no live key metadata", model.decryptionSlots().isEmpty());
+    dsd_state_ext_free_all(&state);
+}
+
+/* Issue #995: the key sheet shows the key ID the call's own messages named, never the decoder's working value, and
+   describes a key choice only for that key ID; the Kenwood scrambler verdict says the -9 key, not the keyring, decrypts
+   the call. The call card's tag shows the algorithm and the key ID independently. */
+static void
+test_decryption_key_id_provenance() {
+    static dsd_opts opts;
+    static dsd_state state;
+    DSD_MEMSET(&state, 0, sizeof(state));
+    DSD_MEMSET(&opts, 0, sizeof(opts));
+    state.enc_lockout_key_epoch = 7;
+    state.keyloader = 1;
+    dsd_qt::MetricsModel model;
+    dsd_call_observation observation = {};
+    observation.protocol = DSD_SYNC_DMR_BS_VOICE_POS;
+    observation.slot = 0;
+    observation.kind = DSD_CALL_KIND_GROUP_VOICE;
+    observation.ota_target_id = 100;
+    observation.observed_m = 4.0;
+    dsd_call_state_observe(&state, &observation, DSD_CALL_BOUNDARY_BEGIN);
+    // An encrypted call with no PI, the forced ALG's 0xFF placeholder live, and the keyloader's choice for it.
+    dsd_call_crypto_update crypto = {};
+    crypto.classification = DSD_CALL_CRYPTO_ENCRYPTED;
+    crypto.algid = 0x21;
+    crypto.kid = 0xFF;
+    crypto.observed_m = 4.0;
+    dsd_call_state_update_crypto(&state, 0, DSD_SYNC_DMR_BS_VOICE_POS, &crypto);
+    dsd_call_snapshot call = {};
+    dsd_call_state_get(&state, 0, &call);
+    dsd_call_state_note_key_selection(&state, 0, DSD_SYNC_DMR_BS_VOICE_POS, call.epoch, DSD_CALL_KEY_SIGNALED, 0xFF,
+                                      0xFF, 0, DSD_CALL_KEY_FALLBACK_MAPPED_MISSING);
+    model.refresh(&opts, &state);
+    QVariantMap slot = model.decryptionSlots()[0].toMap();
+    expect("placeholder is no key ID", slot.value("keyId").toString().isEmpty());
+    expect("algorithm in use still shown", slot.value("algorithm") == "21");
+    expect("placeholder choice labelled", slot.value("source") == "No key ID received");
+    expect("placeholder number not the effective ID", slot.value("effectiveId").toString().isEmpty());
+    // The choice for a placeholder is ignored: no fallback, availability from the classification.
+    expect("placeholder choice no fallback", slot.value("fallback").toString().isEmpty());
+    expect("placeholder choice no availability", slot.value("availability") == "Key availability not yet known");
+    expect("hero shows the algorithm alone", model.slot1EncText() == "ALG 21");
+
+    // A Kirisun PI's derived index 0 is the call's key ID, labelled as derived.
+    crypto.algid = 0x36;
+    crypto.kid = 0;
+    crypto.kid_evidence = DSD_CALL_KID_EVIDENCE_DERIVED;
+    crypto.evidence_alg = 0x36;
+    crypto.evidence_kid = 0;
+    dsd_call_state_update_crypto(&state, 0, DSD_SYNC_DMR_BS_VOICE_POS, &crypto);
+    dsd_call_state_note_key_selection(&state, 0, DSD_SYNC_DMR_BS_VOICE_POS, call.epoch, DSD_CALL_KEY_SIGNALED, 0, 0, 1,
+                                      0);
+    model.refresh(&opts, &state);
+    slot = model.decryptionSlots()[0].toMap();
+    expect("derived index 0 shown", slot.value("keyId") == "0");
+    expect("derived index labelled", slot.value("source") == "Derived key index");
+    expect("derived index effective", slot.value("effectiveId") == "0");
+    expect("hero shows both", model.slot1EncText() == "ALG 36 · KID 0000");
+
+    // A choice recorded for another key ID than the call named is one to reevaluate, not the call's.
+    dsd_call_state_note_kid_evidence(&state, 0, DSD_SYNC_DMR_BS_VOICE_POS, call.epoch, DSD_CALL_KID_EVIDENCE_UNCHECKED,
+                                     0x36, 0x12);
+    model.refresh(&opts, &state);
+    slot = model.decryptionSlots()[0].toMap();
+    expect("unchecked key ID shown", slot.value("keyId") == "12");
+    expect("disagreeing choice waits", slot.value("availability") == "Waiting for key reevaluation");
+
+    // The Kenwood scrambler verdict: the call's -9 key, whatever the keyring chose for inherited live values.
+    crypto = {};
+    crypto.classification = DSD_CALL_CRYPTO_DECRYPTABLE;
+    crypto.audio_permitted = 1;
+    crypto.carried = 1;
+    crypto.vendor_key = DSD_CALL_VENDOR_KEY_KENWOOD_SCRAMBLER;
+    observation.ota_target_id = 200;
+    observation.observed_m = 5.0;
+    dsd_call_state_observe(&state, &observation, DSD_CALL_BOUNDARY_BEGIN);
+    dsd_call_state_update_crypto(&state, 0, DSD_SYNC_DMR_BS_VOICE_POS, &crypto);
+    dsd_call_state_get(&state, 0, &call);
+    dsd_call_state_note_key_selection(&state, 0, DSD_SYNC_DMR_BS_VOICE_POS, call.epoch, DSD_CALL_KEY_SIGNALED, 0, 0, 0,
+                                      0);
+    model.refresh(&opts, &state);
+    slot = model.decryptionSlots()[0].toMap();
+    expect("kenwood source", slot.value("source") == "Kenwood scrambler key (-9)");
+    expect("kenwood available", slot.value("availability") == "Key material available");
+    expect("kenwood no key ID", slot.value("keyId").toString().isEmpty());
+    expect("kenwood no effective ID", slot.value("effectiveId").toString().isEmpty());
+    state.enc_lockout_key_epoch++;
+    model.refresh(&opts, &state);
+    expect("kenwood after a key change waits",
+           model.decryptionSlots()[0].toMap().value("availability") == "Waiting for key reevaluation");
+    // A Hytera Enhanced LC naming another cipher retires the verdict; the decryptable classification it left waits for
+    // the call's next evaluation.
+    dsd_call_state_note_kid_evidence(&state, 0, DSD_SYNC_DMR_BS_VOICE_POS, call.epoch, DSD_CALL_KID_EVIDENCE_UNCHECKED,
+                                     0x02, 0x34);
+    model.refresh(&opts, &state);
+    slot = model.decryptionSlots()[0].toMap();
+    expect("retired kenwood not the source", slot.value("source") != "Kenwood scrambler key (-9)");
+    expect("retired kenwood waits", slot.value("availability") == "Waiting for key reevaluation");
+    expect("retired kenwood names the new key ID", slot.value("keyId") == "34");
+
+    // A talkgroup override chosen for RC4 while a late-entry identifier now names an AES key: one to reevaluate.
+    observation.ota_target_id = 300;
+    observation.observed_m = 6.0;
+    dsd_call_state_observe(&state, &observation, DSD_CALL_BOUNDARY_BEGIN);
+    crypto = {};
+    crypto.classification = DSD_CALL_CRYPTO_DECRYPTABLE;
+    crypto.algid = 0x21;
+    crypto.kid = 0x07;
+    dsd_call_state_update_crypto(&state, 0, DSD_SYNC_DMR_BS_VOICE_POS, &crypto);
+    dsd_call_state_get(&state, 0, &call);
+    dsd_call_state_note_key_selection(&state, 0, DSD_SYNC_DMR_BS_VOICE_POS, call.epoch, DSD_CALL_KEY_TALKGROUP, 0x07,
+                                      0x07, 1, 0);
+    dsd_call_state_note_kid_evidence(&state, 0, DSD_SYNC_DMR_BS_VOICE_POS, call.epoch, DSD_CALL_KID_EVIDENCE_UNCHECKED,
+                                     0x25, 0x44);
+    model.refresh(&opts, &state);
+    slot = model.decryptionSlots()[0].toMap();
+    expect("superseded cipher's override waits", slot.value("availability") == "Waiting for key reevaluation");
+    expect("superseded cipher's override no effective ID", slot.value("effectiveId").toString().isEmpty());
+    expect("material follows the key ID's cipher", slot.value("materialKind") == "aes256");
+
+    // A recording's key ID, with no key choice recorded (SDRTrunk playback), is labelled as such.
+    observation.ota_target_id = 400;
+    observation.observed_m = 7.0;
+    dsd_call_state_observe(&state, &observation, DSD_CALL_BOUNDARY_BEGIN);
+    crypto = {};
+    crypto.classification = DSD_CALL_CRYPTO_ENCRYPTED_PENDING;
+    crypto.algid = 0x21;
+    crypto.kid = 0x09;
+    crypto.kid_evidence = DSD_CALL_KID_EVIDENCE_METADATA;
+    crypto.evidence_alg = 0x21;
+    crypto.evidence_kid = 0x09;
+    dsd_call_state_update_crypto(&state, 0, DSD_SYNC_DMR_BS_VOICE_POS, &crypto);
+    model.refresh(&opts, &state);
+    slot = model.decryptionSlots()[0].toMap();
+    expect("recording key ID labelled", slot.value("source") == "Key ID from the recording");
+    expect("recording key ID shown", slot.value("keyId") == "9");
+    // An algorithm the decoder does not decrypt asserts no key format.
+    crypto.algid = 0x30;
+    crypto.evidence_alg = 0x30;
+    dsd_call_state_update_crypto(&state, 0, DSD_SYNC_DMR_BS_VOICE_POS, &crypto);
+    model.refresh(&opts, &state);
+    expect("unknown algorithm, unknown material",
+           model.decryptionSlots()[0].toMap().value("materialKind").toString().isEmpty());
+    model.clear();
+    dsd_state_ext_free_all(&state);
+}
+
+/* Issue #995: when the key sheet's availability waits, and the key material it asks for, per protocol. */
+static void
+test_decryption_reevaluation() {
+    static dsd_opts opts;
+    static dsd_state state;
+    DSD_MEMSET(&state, 0, sizeof(state));
+    DSD_MEMSET(&opts, 0, sizeof(opts));
+    state.enc_lockout_key_epoch = 3;
+    dsd_qt::MetricsModel model;
+    dsd_call_observation observation = {};
+    observation.protocol = DSD_SYNC_DMR_BS_VOICE_POS;
+    observation.slot = 0;
+    observation.kind = DSD_CALL_KIND_GROUP_VOICE;
+    observation.ota_target_id = 100;
+    observation.observed_m = 4.0;
+    dsd_call_state_observe(&state, &observation, DSD_CALL_BOUNDARY_BEGIN);
+    dsd_call_snapshot call = {};
+    dsd_call_state_get(&state, 0, &call);
+    // A checksum-valid vendor LC names the key ID before any crypto update: shown, the classification not yet known.
+    dsd_call_state_note_kid_evidence(&state, 0, DSD_SYNC_DMR_BS_VOICE_POS, call.epoch, DSD_CALL_KID_EVIDENCE_UNCHECKED,
+                                     0x02, 0x34);
+    model.refresh(&opts, &state);
+    expect("key ID shown before the classification", model.decryptionSlots()[0].toMap().value("keyId") == "34");
+
+    // A Kenwood verdict with no key choice recorded, retired by such an LC under the same key generation: availability
+    // waits, and the call's next crypto update settles it.
+    observation.ota_target_id = 200;
+    observation.observed_m = 5.0;
+    dsd_call_state_observe(&state, &observation, DSD_CALL_BOUNDARY_BEGIN);
+    dsd_call_crypto_update crypto = {};
+    crypto.classification = DSD_CALL_CRYPTO_DECRYPTABLE;
+    crypto.audio_permitted = 1;
+    crypto.vendor_key = DSD_CALL_VENDOR_KEY_KENWOOD_SCRAMBLER;
+    dsd_call_state_update_crypto(&state, 0, DSD_SYNC_DMR_BS_VOICE_POS, &crypto);
+    dsd_call_state_get(&state, 0, &call);
+    dsd_call_state_note_kid_evidence(&state, 0, DSD_SYNC_DMR_BS_VOICE_POS, call.epoch, DSD_CALL_KID_EVIDENCE_UNCHECKED,
+                                     0x02, 0x34);
+    model.refresh(&opts, &state);
+    expect("retired verdict waits",
+           model.decryptionSlots()[0].toMap().value("availability") == "Waiting for key reevaluation");
+    crypto = {};
+    crypto.classification = DSD_CALL_CRYPTO_ENCRYPTED;
+    crypto.algid = 0x02;
+    crypto.kid = 0x34;
+    dsd_call_state_update_crypto(&state, 0, DSD_SYNC_DMR_BS_VOICE_POS, &crypto);
+    model.refresh(&opts, &state);
+    expect("next update settles it",
+           model.decryptionSlots()[0].toMap().value("availability") == "Key availability not yet known");
+
+    // A direct key decrypting a call with no ALG ID, then a late-entry identifier naming AES-256: no choice recorded,
+    // yet the decryptable classification was judged for another cipher.
+    observation.ota_target_id = 300;
+    observation.observed_m = 6.0;
+    dsd_call_state_observe(&state, &observation, DSD_CALL_BOUNDARY_BEGIN);
+    crypto = {};
+    crypto.classification = DSD_CALL_CRYPTO_DECRYPTABLE;
+    crypto.audio_permitted = 1;
+    dsd_call_state_update_crypto(&state, 0, DSD_SYNC_DMR_BS_VOICE_POS, &crypto);
+    dsd_call_state_get(&state, 0, &call);
+    dsd_call_state_note_kid_evidence(&state, 0, DSD_SYNC_DMR_BS_VOICE_POS, call.epoch, DSD_CALL_KID_EVIDENCE_UNCHECKED,
+                                     0x25, 0x44);
+    model.refresh(&opts, &state);
+    QVariantMap slot = model.decryptionSlots()[0].toMap();
+    expect("superseded cipher waits without a choice", slot.value("availability") == "Waiting for key reevaluation");
+    expect("DMR 0x25 asks AES-256", slot.value("materialKind") == "aes256");
+
+    // A placeholder's choice under an earlier key generation: no longer the classification's to answer.
+    observation.ota_target_id = 400;
+    observation.observed_m = 7.0;
+    dsd_call_state_observe(&state, &observation, DSD_CALL_BOUNDARY_BEGIN);
+    crypto = {};
+    crypto.classification = DSD_CALL_CRYPTO_DECRYPTABLE;
+    crypto.algid = 0x21;
+    crypto.kid = 0xFF;
+    crypto.audio_permitted = 1;
+    dsd_call_state_update_crypto(&state, 0, DSD_SYNC_DMR_BS_VOICE_POS, &crypto);
+    dsd_call_state_get(&state, 0, &call);
+    dsd_call_state_note_key_selection(&state, 0, DSD_SYNC_DMR_BS_VOICE_POS, call.epoch, DSD_CALL_KEY_SIGNALED, 0xFF,
+                                      0xFF, 1, 0);
+    model.refresh(&opts, &state);
+    expect("placeholder choice: the classification answers",
+           model.decryptionSlots()[0].toMap().value("availability") == "Key material available");
+    state.enc_lockout_key_epoch++;
+    model.refresh(&opts, &state);
+    expect("placeholder choice after a key change waits",
+           model.decryptionSlots()[0].toMap().value("availability") == "Waiting for key reevaluation");
+
+    // P25 numbers its algorithms apart from DMR: 0x25 is no P25 cipher, and TDEA is Phase 1's only.
+    dsd_call_observation p25 = observation;
+    p25.protocol = DSD_SYNC_P25P2_POS;
+    p25.slot = 1;
+    p25.observed_m = 8.0;
+    dsd_call_state_observe(&state, &p25, DSD_CALL_BOUNDARY_BEGIN);
+    crypto = {};
+    crypto.classification = DSD_CALL_CRYPTO_ENCRYPTED;
+    crypto.algid = 0x25;
+    crypto.kid = 7;
+    crypto.received = DSD_CALL_CRYPTO_RX_ALG | DSD_CALL_CRYPTO_RX_KID;
+    dsd_call_state_update_crypto(&state, 1, DSD_SYNC_P25P2_POS, &crypto);
+    model.refresh(&opts, &state);
+    slot = model.decryptionSlots()[1].toMap();
+    expect("P25 0x25 asks no format", slot.value("keyId") == "7" && slot.value("materialKind").toString().isEmpty());
+    crypto.algid = 0x83;
+    dsd_call_state_update_crypto(&state, 1, DSD_SYNC_P25P2_POS, &crypto);
+    model.refresh(&opts, &state);
+    expect("P25 Phase 2 TDEA asks no format",
+           model.decryptionSlots()[1].toMap().value("materialKind").toString().isEmpty());
+    crypto.algid = 0x84;
+    dsd_call_state_update_crypto(&state, 1, DSD_SYNC_P25P2_POS, &crypto);
+    model.refresh(&opts, &state);
+    expect("P25 AES-256", model.decryptionSlots()[1].toMap().value("materialKind") == "aes256");
+
+    // A Kenwood verdict beside a keyring choice recorded for the same working pair: a vendor LC naming that pair retires
+    // the verdict, and availability waits though the old choice still matches.
+    observation.ota_target_id = 500;
+    observation.observed_m = 9.0;
+    dsd_call_state_observe(&state, &observation, DSD_CALL_BOUNDARY_BEGIN);
+    crypto = {};
+    crypto.classification = DSD_CALL_CRYPTO_DECRYPTABLE;
+    crypto.algid = 0x02;
+    crypto.kid = 0x34;
+    crypto.audio_permitted = 1;
+    crypto.vendor_key = DSD_CALL_VENDOR_KEY_KENWOOD_SCRAMBLER;
+    dsd_call_state_update_crypto(&state, 0, DSD_SYNC_DMR_BS_VOICE_POS, &crypto);
+    dsd_call_state_get(&state, 0, &call);
+    dsd_call_state_note_key_selection(&state, 0, DSD_SYNC_DMR_BS_VOICE_POS, call.epoch, DSD_CALL_KEY_SIGNALED, 0x34,
+                                      0x34, 0, 0);
+    dsd_call_state_note_kid_evidence(&state, 0, DSD_SYNC_DMR_BS_VOICE_POS, call.epoch, DSD_CALL_KID_EVIDENCE_UNCHECKED,
+                                     0x02, 0x34);
+    model.refresh(&opts, &state);
+    expect("retired verdict waits over a matching old choice",
+           model.decryptionSlots()[0].toMap().value("availability") == "Waiting for key reevaluation");
+
+    // A DMR recording replayed names SDRTrunk's AES numbers, whose keystreams replay builds.
+    crypto = {};
+    crypto.classification = DSD_CALL_CRYPTO_ENCRYPTED;
+    crypto.algid = 0x84;
+    crypto.kid = 0x05;
+    crypto.kid_evidence = DSD_CALL_KID_EVIDENCE_METADATA;
+    crypto.evidence_alg = 0x84;
+    crypto.evidence_kid = 0x05;
+    dsd_call_state_update_crypto(&state, 0, DSD_SYNC_DMR_BS_VOICE_POS, &crypto);
+    model.refresh(&opts, &state);
+    expect("recorded DMR 0x84 asks AES-256", model.decryptionSlots()[0].toMap().value("materialKind") == "aes256");
+    model.clear();
     dsd_state_ext_free_all(&state);
 }
 
@@ -3902,6 +4196,8 @@ main(int argc, char** argv) {
     test_squelch_answer_from_the_state_publication();
     test_direct_key_presence();
     test_decryption_metadata();
+    test_decryption_key_id_provenance();
+    test_decryption_reevaluation();
     test_block_label_radio_blocked();
     test_block_label_checked_zero_source();
     test_block_label_patched_call();

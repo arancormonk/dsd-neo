@@ -333,6 +333,24 @@ Item {
             tryCompare(dialog, "visible", false);
             verify(!shownDiscard(sheet), "the prefill is not an edit");
         }
+        // Issue #995: an existing entry at the call's key ID holding other material opens as it is, and the key dialog
+        // itself says the call's format until that format is chosen.
+        function test_matching_entry_of_other_material_says_so_in_the_dialog() {
+            var uid = profile({label: "Mixed material", protocol: "p25", mode: "automatic", keySource: "managed",
+                keys: [{uid: "key-995", label: "Old", keyId: 0x12, kind: "scalar", lookup: "id", material: "1122334455"}]});
+            sheet.openMatching(uid, "p25", 0x12, "aes256");
+            var dialog = named(sheet, "Key details");
+            tryCompare(dialog, "visible", true);
+            waitForRendering(dialog);
+            compare(dialog.kindId, "scalar", "the entry opens as it is");
+            var notice = findChild(dialog, "profileKeyNeededKind");
+            verify(notice.visible);
+            compare(notice.text, "This call needs AES-256 · 64 hex digits material. Choose that format, or use another key ID for this call.");
+            verify(!findChild(sheet, "profileError").visible, "nothing is said behind the dialog");
+            chooseFormat(dialog, "AES-256 · 64 hex digits");
+            verify(!notice.visible, "gone once the call's format is chosen");
+            expectAsk(dialog, "cancel");
+        }
         // Key material still composing on the keyboard is taken by "Use this key".
         function test_use_this_key_takes_composing_material() {
             var dialog = newKeyDialog("p25");
