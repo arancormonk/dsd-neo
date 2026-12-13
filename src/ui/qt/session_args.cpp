@@ -2686,20 +2686,17 @@ session_args_error_code(SessionArgsError error) {
     return row != end ? QString::fromLatin1(row->category) : QStringLiteral("encryption");
 }
 
-/* Who mends a fixed live stream refusal (issue #947), read as fixed_stream_refusal() reads it (issue #1044 review): the
-   app's extra options when they pick the stream and the source's own fields (its extra options, decode flag, file
-   path) do not; the item otherwise. Not by comparing the app-only extras gate, whose earlier refusals (an option left
-   without its value) would hide the stream. */
+/* Who mends a fixed live stream refusal (issue #947): the field that holds the stream the refusal names. The refusal
+   reads the source's extra options, then the app's, then the decode flag (fixed_stream_refusal()), and names the first
+   stream it meets; a file path that names one is the source's. Read as the argv carries the fields (issue #1044). */
 static QString
 fixed_stream_owner(const QVariantMap& system, const SessionArgPrefs& prefs) {
     const TypedInputs typed = typed_inputs(system, prefs);
-    const bool app = extra_fixed_stream_kind(typed.prefs.extraArgs) != DSD_FIXED_STREAM_NONE;
-    const bool own =
-        extra_fixed_stream_kind(typed.system.value(QStringLiteral("extraArgs")).toString() + QLatin1Char(' ')
-                                + typed.system.value(QStringLiteral("decodeFlag")).toString())
-            != DSD_FIXED_STREAM_NONE
-        || fixed_stream_file_error(typed.system, nullptr) != SessionArgsError::None;
-    return app && !own ? QStringLiteral("appExtras") : QStringLiteral("item");
+    if (extra_fixed_stream_kind(typed.system.value(QStringLiteral("extraArgs")).toString()) != DSD_FIXED_STREAM_NONE) {
+        return QStringLiteral("item");
+    }
+    return extra_fixed_stream_kind(typed.prefs.extraArgs) != DSD_FIXED_STREAM_NONE ? QStringLiteral("appExtras")
+                                                                                   : QStringLiteral("item");
 }
 
 QString
@@ -2715,6 +2712,13 @@ session_args_error_owner(SessionArgsError error, const QVariantMap& system, cons
         case SessionArgsError::ReceiverOptionAppExtras:
         case SessionArgsError::ReceiverArgsAppExtras: return QStringLiteral("appExtras");
         case SessionArgsError::FixedStreamInput: return fixed_stream_owner(system, prefs);
+        case SessionArgsError::ExtraStructure: {
+            // Issue #1044: the field the decoder's check found the fault in.
+            SessionArgsError built = SessionArgsError::None;
+            SessionArgsFault fault;
+            (void)session_args_build(system, prefs, &built, nullptr, &fault);
+            return fault.field == SessionArgsField::AppExtras ? QStringLiteral("appExtras") : QStringLiteral("item");
+        }
         default: break;
     }
     /* An extra-option refusal the app's own extra options make, whatever the system's say, read as the argv carries

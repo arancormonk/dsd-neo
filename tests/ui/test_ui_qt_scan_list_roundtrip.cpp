@@ -641,6 +641,11 @@ checkReceiverSaveBundleAndExtras(const QTemporaryDir& dir) {
             endSession() override {}
         } sessions;
 
+        // The list files the start would write, in the test's own storage: none is written by the check.
+        const QString fileA = dsd_qt::scan_list_csv_path("bundle-a", "A", 1);
+        const QString fileB = dsd_qt::scan_list_csv_path("bundle-b", "B", 2);
+        QFile::remove(fileA);
+        QFile::remove(fileB);
         starter.setRecordingSessions(&sessions);
         const QStringList candidate =
             starter.sessionCandidate({first, second}, dsd_qt::session_args_prefs(&prefs), false, "desk-1");
@@ -650,8 +655,7 @@ checkReceiverSaveBundleAndExtras(const QTemporaryDir& dir) {
               && candidate.value(lastList + 3) == "desk-1");
         check(candidate.contains(QStringLiteral("-7")) && candidate.contains(QStringLiteral("--wav-journal")));
         check(candidate.lastIndexOf(QStringLiteral("-i")) > lastList);
-        check(sessions.begun == 0
-              && !QFileInfo::exists(candidate.value(candidate.indexOf(QStringLiteral("--trunk-scan")) + 1)));
+        check(sessions.begun == 0 && !QFileInfo::exists(fileA) && !QFileInfo::exists(fileB));
         starter.setRecordingSessions(nullptr);
     }
     check(starter.preflightBundle("bundle-a", {"bundle-b"}, QStringLiteral("--print-config")).isEmpty());

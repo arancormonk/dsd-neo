@@ -302,6 +302,27 @@ test_fixed_stream_owner(void) {
     own.insert(QStringLiteral("extraArgs"), QStringLiteral("-i ifaudio"));
     expect("the source's own pick is the item's",
            dsd_qt::session_args_error_owner(SessionArgsError::FixedStreamInput, own, prefs) == QStringLiteral("item"));
+    // Review r7: the field that holds the stream the refusal names: the app's, though imported decode options pick
+    // another; the source's own extra options come first.
+    QVariantMap decode = usb_system();
+    decode.insert(QStringLiteral("decodeFlag"), QStringLiteral("-fs -i iqtcp:127.0.0.1:1234:240k:cs16"));
+    prefs.extraArgs = QStringLiteral("-i ifaudio");
+    expect("the app's stream, named first, is Settings'",
+           dsd_qt::session_args_error_owner(SessionArgsError::FixedStreamInput, decode, prefs)
+               == QStringLiteral("appExtras"));
+    expect("the source's, read first, is the item's",
+           dsd_qt::session_args_error_owner(SessionArgsError::FixedStreamInput, own, prefs) == QStringLiteral("item"));
+    // A structural refusal is owned by the field its fault lies in.
+    prefs.extraArgs = QStringLiteral("--bogus");
+    expect("a structural refusal in Settings' arguments is Settings'",
+           dsd_qt::session_args_error_owner(SessionArgsError::ExtraStructure, usb_system(), prefs)
+               == QStringLiteral("appExtras"));
+    QVariantMap sysBogus = usb_system();
+    sysBogus.insert(QStringLiteral("extraArgs"), QStringLiteral("--bogus"));
+    prefs.extraArgs.clear();
+    expect("one in the source's is the item's",
+           dsd_qt::session_args_error_owner(SessionArgsError::ExtraStructure, sysBogus, prefs)
+               == QStringLiteral("item"));
 }
 
 /* A save judges a row as saved: the structure is the start's (with the app's extra options as they are then). */
