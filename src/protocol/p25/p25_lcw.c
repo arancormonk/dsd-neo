@@ -625,20 +625,30 @@ p25_lcw_handle_format_47(p25_lcw_ctx* ctx) {
  * call that carries the live crypto instead of claiming it. A home of another system, or one not known yet, is no
  * local radio: the trunk state machine's record withdraws the source's verdict, even when the number is the one a local
  * voice user checked, so no alias is learned for it (dsd_call_state_source_learnable()). */
+/* A special address as a full SUID's unit ($FFFFFC-$FFFFFF) names no radio (issue #1041): the call it rides on, open
+ * (an LDU1) or the one its TDULC ended, keeps its source for display and loses its checked verdict, as for a voice user
+ * naming one (p25_sm_note_call_identity() reads the raw value as a placeholder; on an ended call it takes the mirrored
+ * verdict away). */
+static void
+p25_lcw_withdraw_for_special_suid(const p25_lcw_ctx* ctx, uint32_t src) {
+    dsd_call_snapshot call;
+    const int open = p25p1_current_call(ctx->state, &call);
+    const int ended = !open && ctx->ended_epoch != 0U && dsd_call_state_get(ctx->state, 0U, &call) > 0
+                      && call.epoch == ctx->ended_epoch;
+    if ((open || ended) && call.ota_target_id <= UINT32_MAX) {
+        p25_sm_note_call_identity(ctx->state, 0, src, (uint32_t)call.ota_target_id,
+                                  call.kind == DSD_CALL_KIND_GROUP_VOICE, 0U, 0U);
+    }
+}
+
 static void
 p25_lcw_note_full_suid_source(const p25_lcw_ctx* ctx, uint32_t wacn, uint16_t sysid, uint32_t src) {
-    dsd_call_snapshot call;
-    if (src == 0U || !p25p1_current_call(ctx->state, &call)) {
+    if (src != 0U && !p25_source_id_is_subscriber(src)) {
+        p25_lcw_withdraw_for_special_suid(ctx, src);
         return;
     }
-    if (!p25_source_id_is_subscriber(src)) {
-        /* A special address as the unit ($FFFFFC-$FFFFFF) names no radio (issue #1041): the call keeps its source for
-           display, and loses its checked verdict, as for a voice user naming one (p25_sm_note_call_identity() reads the
-           raw value as a placeholder). */
-        if (call.ota_target_id <= UINT32_MAX) {
-            p25_sm_note_call_identity(ctx->state, 0, src, (uint32_t)call.ota_target_id,
-                                      call.kind == DSD_CALL_KIND_GROUP_VOICE, 0U, 0U);
-        }
+    dsd_call_snapshot call;
+    if (src == 0U || !p25p1_current_call(ctx->state, &call)) {
         return;
     }
     /* No service options, emergency flag or priority: the $49 carries none. The same call keeps its own; a new talker's

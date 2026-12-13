@@ -2066,7 +2066,6 @@ p25_slot_apply_identity_claim(p25_sm_slot_ctx_t* slot_ctx, const dsd_state* stat
         (uint8_t)((p25_slot_verdicts_now(slot_ctx, state) | (claim->checked & named)) & P25_SM_IDENTITY_CHECKED_ALL);
     if (claim->source != 0U && (named & P25_SM_IDENTITY_CHECKED_SOURCE) == 0U) {
         slot_ctx->src = (int)claim->source;
-        slot_ctx->source_absent = 0U; // a talker: no longer a telephone call (issue #1041)
         checked = (uint8_t)((checked & (P25_SM_IDENTITY_CHECKED_TARGET | P25_SM_IDENTITY_CHECKED_KIND))
                             | (claim->checked & P25_SM_IDENTITY_CHECKED_SOURCE));
     }
@@ -3414,9 +3413,12 @@ p25_grant_duplicate_apply_identity(p25_sm_ctx_t* ctx, dsd_state* state, int call
         && ctx->slots[call_slot].src != talker_before) {
         ctx->vc_src = ctx->slots[call_slot].src;
     }
-    /* The repeat passed admission naming this subscriber: the assignment was judged with it (issue #1041). */
+    /* The repeat passed admission naming this subscriber: the assignment was judged with it, and is a radio's call, no
+       longer a telephone call (issue #1041). A voice user's note leaves the telephone mark for its voice start, which
+       starts the radio's call in full (p25_voice_start_crosses_telephone_call()). */
     if (p25_grant_policy_source(ev) != 0U) {
         ctx->slots[call_slot].judged_src = p25_grant_policy_source(ev);
+        ctx->slots[call_slot].source_absent = 0U;
     }
     if (!data_call) {
         p25_sm_merge_published_identity(&ctx->slots[call_slot].published, state, call_slot, &claim);
@@ -5158,11 +5160,15 @@ p25_voice_start_note_checked_talker(p25_sm_slot_ctx_t* slot_ctx, const p25_sm_ev
 /* The telephone-call mark belongs to the continuing call (issue #1041): kept by a start that names neither a talker nor
  * another call, set by one that carries no source field, dropped otherwise. */
 static uint8_t
-p25_voice_start_next_source_absent(const p25_sm_slot_ctx_t* slot_ctx, const p25_sm_event_t* call_ev) {
+p25_voice_start_next_source_absent(const p25_sm_slot_ctx_t* slot_ctx, const p25_sm_event_t* call_ev,
+                                   const p25_voice_start_changes_t* changes) {
     if (call_ev->source_absent) {
         return 1U;
     }
-    if (p25_source_id_known(call_ev->src) || p25_voice_start_target_changed(slot_ctx, call_ev)) {
+    /* A new transmission a PTT begins (not folded into the epoch on the air) is not the telephone call either. */
+    const int new_ptt_transmission = changes->new_epoch && changes->ptt_evidence && !changes->coalesce_canonical_epoch;
+    if (p25_source_id_known(call_ev->src) || p25_voice_start_target_changed(slot_ctx, call_ev)
+        || new_ptt_transmission) {
         return 0U;
     }
     return slot_ctx->source_absent;
@@ -5186,7 +5192,8 @@ p25_voice_start_commit_identity(p25_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* st
     p25_sm_slot_ctx_t* slot_ctx = &ctx->slots[slot];
     const int logical_slot = ctx->vc_is_tdma ? slot : 0;
     const uint8_t verdicts = p25_voice_start_committed_verdicts(slot_ctx, state, call_ev, changes);
-    const uint8_t source_absent = p25_voice_start_next_source_absent(slot_ctx, call_ev); // read before the slot changes
+    const uint8_t source_absent =
+        p25_voice_start_next_source_absent(slot_ctx, call_ev, changes); // read before the slot changes
 
     if (changes->new_epoch) {
         p25_ptt_marker_invalidate(ctx, slot);

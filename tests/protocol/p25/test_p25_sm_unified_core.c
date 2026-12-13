@@ -4118,6 +4118,13 @@ test_p2_telephone_call_is_not_the_radios(void) {
             DSD_FPRINTF(stderr, "FAIL: The radio was merged into the telephone call (facch %d)\n", facch);
             return 1;
         }
+        /* The voice start began the radio's call in full: the call has its channel, and the slot is no telephone
+           call. */
+        if (call.frequency_hz == 0 || call.channel == 0U || p25_sm_get_ctx()->slots[0].source_absent != 0U
+            || p25_sm_get_ctx()->slots[0].judged_src != 4242U) {
+            DSD_FPRINTF(stderr, "FAIL: The radio after the telephone call was not started in full (facch %d)\n", facch);
+            return 1;
+        }
     }
     return 0;
 }
@@ -4277,6 +4284,40 @@ test_repeat_keeps_the_carrier_pair(void) {
     return 0;
 }
 
+/* Issue #1041: a PTT beginning another transmission on the slot after a telephone call (no END decoded) is not the
+   telephone call: the radio a voice user names next enriches that transmission instead of starting a third. */
+static int
+test_new_ptt_after_telephone_call_is_not_one(void) {
+    if (!start_private_tdma_call_without_source()) {
+        DSD_FPRINTF(stderr, "FAIL: The PTT-after-telephone fixture was not followed\n");
+        return 1;
+    }
+    uint8_t ptt[21] = {0x20, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0x80, 0x00, 0x00, 0, 0, 0, 0, 0};
+    send_mac_active(1, ptt);
+    send_mac_active_telephone_voice_user(1, 500);
+    dsd_call_snapshot call;
+    if (dsd_call_state_get(&g_state, 0U, &call) <= 0 || call.source_absent != 1U) {
+        DSD_FPRINTF(stderr, "FAIL: The telephone call was not marked\n");
+        return 1;
+    }
+    const uint64_t telephone = call.epoch;
+    ptt[13] = 0xFF; // another transmission: its source field names the network ($FFFFFF, no radio)
+    ptt[14] = 0xFF;
+    ptt[15] = 0xFF;
+    send_mac_active(1, ptt);
+    if (dsd_call_state_get(&g_state, 0U, &call) <= 0 || call.epoch == telephone || call.source_absent != 0U) {
+        DSD_FPRINTF(stderr, "FAIL: A new PTT after the telephone call kept its mark\n");
+        return 1;
+    }
+    const uint64_t next = call.epoch;
+    send_mac_active_private_voice_user(1, 500, 4242);
+    if (dsd_call_state_get(&g_state, 0U, &call) <= 0 || call.epoch != next || call.ota_source_id != 4242U) {
+        DSD_FPRINTF(stderr, "FAIL: The radio after the new PTT did not enrich its transmission\n");
+        return 1;
+    }
+    return 0;
+}
+
 int
 main(void) {
     int fail = 0;
@@ -4364,6 +4405,7 @@ main(void) {
     fail += test_named_talker_recheck_keeps_crypto();
     fail += test_p2_conventional_special_source_is_no_radio();
     fail += test_repeat_keeps_the_carrier_pair();
+    fail += test_new_ptt_after_telephone_call_is_not_one();
 
     if (fail) {
         printf("FAILED: %d test(s)\n", fail);

@@ -1455,6 +1455,19 @@ test_fq_suid_special_unit_withdraws(void) {
     rc |= expect_eq_int("special FQ-SUID keeps the talker", (int)after.ota_source_id, ZERO_RADIO);
     rc |= expect_eq_int("special FQ-SUID withdraws the verdict", dsd_call_state_source_learnable(f.st, &after), 0);
     zero_fixture_close(&f);
+
+    /* The same Tait FQ-SUID carried by the TDULC that ended the call withdraws the verdict the ended call keeps. */
+    f = zero_fixture_open(0);
+    send_zero_lc(&f, 0x00, 0x00, ZERO_TG, ZERO_RADIO, 0, 0, 0);
+    rc |= expect_eq_int("radio call ends", dsd_call_state_end(f.st, 0U, dsd_decode_now_mono_s()) > 0, 1);
+    dsd_call_snapshot ended = zero_call(&f);
+    rc |= expect_eq_int("ended radio call learnable", dsd_call_state_source_learnable(f.st, &ended), 1);
+    p25_lcw_from_tdulc(f.opts, f.st, lcw, 0, NULL, ended.epoch);
+    ended = zero_call(&f);
+    rc |= expect_eq_int("TDULC special FQ-SUID keeps the talker", (int)ended.ota_source_id, ZERO_RADIO);
+    rc |=
+        expect_eq_int("TDULC special FQ-SUID withdraws the verdict", dsd_call_state_source_learnable(f.st, &ended), 0);
+    zero_fixture_close(&f);
     return rc;
 }
 

@@ -4701,7 +4701,8 @@ suite runs under this compiler.
     preemption, the private-grant prefilters, slot storage, the route and carrier source, recent-activity rows, their
     labels and notices, Phase 1 inbound data responses and SDRTrunk JSON playback; the affiliation, registration and
     patch-member tables refuse it. The identity claims keep the raw value, which withdraws a talker's verdict
-    (`p25_sm_identity_claim::source_placeholder`, also for a Tait FQ-SUID or `$49` naming one). On conventional and
+    (`p25_sm_identity_claim::source_placeholder`, also for a Tait FQ-SUID or `$49` naming one, on the open call or on
+    the call the TDULC carrying it ended). On conventional and
     trunked voice alike it never splits a call: a radio's call keeps the radio. Decided limits: a dispatcher keying as
     `$FFFFFC` right after a radio whose terminator was missed is shown under that radio; a checked private voice user
     with a special source and an unknown target 0 publishes no call and withdraws nothing. Tests:
@@ -4712,8 +4713,10 @@ suite runs under this compiler.
     inherit a talker, and in the identity comparison the mark is a talker of its own, so a radio's call and a
     telephone call to the same address are separate calls, a sync-loss reopen included. Observers: the conventional
     publish, the trunk state machine (`p25_sm_slot_ctx_t::source_absent`, kept for the slot's continuing call; a
-    repeat naming a talker on it is another call) and the Phase 2 voice-user pass, whose observation opens the
-    telephone call first; the voice start that follows retires the radio from the assignment and judges the new call.
+    repeat naming a talker on it is another call; a PTT that begins another transmission drops it) and the Phase 2
+    voice-user pass, whose observation opens the new call first; the voice start that follows changes the assignment
+    between the radio's call and the telephone call, either way round, and judges the new call (the voice-user note
+    leaves the mark for it).
     A telephone LC on a call the canonical slot reopened without the mark (the ESS after a long fade, or an
     identity-less voice epoch) puts it back as identity recovery (`p25_voice_canonical_lacks_telephone_mark()`). The
     state machine's coalescing reads the store's own identity rule (`dsd_call_snapshot_contradicted_by()`). The address
