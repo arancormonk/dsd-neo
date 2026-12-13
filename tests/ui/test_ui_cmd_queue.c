@@ -18094,6 +18094,147 @@ test_if_audio_retained_under_replay(void) {
     return rc;
 }
 
+/* A replay session holding @p held as the [input] it saves (issue #743). */
+static void
+init_replay_holding(dsd_opts* opts, dsd_state* state, void** fake_ctx, const dsdneoUserConfig* held) {
+    init_replay_replan_context(opts, state, fake_ctx, 48000U, 0, 48, DSD_RTL_DSP_BW_SOURCE_DEFAULT);
+    (void)dsd_user_config_retain_input(state, held);
+}
+
+/* The replay patch refused whole: the failure toast, its mode not applied, and the saved [input] as it was. */
+static int
+expect_replay_patch_refused(const char* tag, const dsd_opts* opts, const dsd_state* state, const char* toast,
+                            dsdneoUserInputSource held_source) {
+    static dsdneoUserConfig saved;
+    DSD_MEMSET(&saved, 0, sizeof saved);
+    (void)dsd_user_config_retained_input(state, &saved);
+    char sub[160];
+    DSD_SNPRINTF(sub, sizeof sub, "%s: refused", tag);
+    int rc = expect_int(sub, dsd_app_command_test_last_failed(), 1);
+    DSD_SNPRINTF(sub, sizeof sub, "%s: toast", tag);
+    rc |= expect_contains(sub, state->ui_msg, toast);
+    DSD_SNPRINTF(sub, sizeof sub, "%s: the mode and the saved [input] as they were", tag);
+    /* The YSF preset the patch names turns DMR off. */
+    rc |= expect_true(sub, opts->frame_dmr == 1 && saved.input_source == held_source);
+    return rc;
+}
+
+/*
+ * Issue #1027 (item 3): during an I/Q replay a config patch merges into the [input] the session saves. One that leaves
+ * that [input] one no config can start is refused whole, before its other sections apply: a sourceless file_path that
+ * names the IF audio input over a saved file input, and the two-step way there (kept beside a Pulse source, then
+ * source = "file"). So is one that makes an invalid device selector the saved [input]'s (B26): source = "rtl" over a
+ * saved file input that held a refused rtl_serial, and a sourceless refused airspy_serial over a saved Airspy. A patch
+ * that names its own RTL-SDR and frequency replaces the replay, so the serial the saved [input] held is not its.
+ */
+static int
+test_replay_patch_leaving_an_unstartable_input(void) {
+    dsd_opts* opts = NULL;
+    dsd_state* state = NULL;
+    static void* fake_ctx[2];
+    static dsdneoUserConfig held;
+    static dsdneoUserConfig cfg;
+    if (heap_fixture_new(&opts, &state) != 0) {
+        return 1;
+    }
+    int rc = 0;
+
+    /* The issue's patch: a sourceless file_path = IFAUDIO with a YSF [mode], over a saved a.wav. */
+    dsd_user_config_init(&held);
+    held.has_input = 1;
+    held.input_source = DSDCFG_INPUT_FILE;
+    DSD_SNPRINTF(held.file_path, sizeof held.file_path, "%s", "a.wav");
+    init_replay_holding(opts, state, fake_ctx, &held);
+    dsd_user_config_init(&cfg);
+    cfg.has_input = 1;
+    DSD_SNPRINTF(cfg.file_path, sizeof cfg.file_path, "%s", "IFAUDIO");
+    cfg.has_mode = 1;
+    cfg.decode_mode = DSDCFG_MODE_YSF;
+    rc |= submit_config(opts, state, &cfg, "replay file_path IFAUDIO");
+    rc |= expect_replay_patch_refused("replay file_path IFAUDIO", opts, state,
+                                      "Config not applied: [input] file_path is an IF audio input", DSDCFG_INPUT_FILE);
+    static dsdneoUserConfig saved;
+    DSD_MEMSET(&saved, 0, sizeof saved);
+    (void)dsd_user_config_retained_input(state, &saved);
+    rc |= expect_str("replay file_path IFAUDIO: the saved path", saved.file_path, "a.wav");
+    freeState(state);
+
+    /* Two steps: the file_path kept beside a saved Pulse source (it opens no file), then source = "file". */
+    dsd_user_config_init(&held);
+    held.has_input = 1;
+    held.input_source = DSDCFG_INPUT_PULSE;
+    init_replay_holding(opts, state, fake_ctx, &held);
+    dsd_user_config_init(&cfg);
+    cfg.has_input = 1;
+    DSD_SNPRINTF(cfg.file_path, sizeof cfg.file_path, "%s", "IFAUDIO");
+    rc |= submit_config(opts, state, &cfg, "replay pulse file_path");
+    rc |= expect_int("replay pulse file_path: kept beside Pulse", dsd_app_command_test_last_failed(), 0);
+    dsd_user_config_init(&cfg);
+    cfg.has_input = 1;
+    cfg.input_source = DSDCFG_INPUT_FILE;
+    cfg.has_mode = 1;
+    cfg.decode_mode = DSDCFG_MODE_YSF;
+    rc |= submit_config(opts, state, &cfg, "replay source file");
+    rc |= expect_replay_patch_refused("replay source file", opts, state,
+                                      "Config not applied: [input] file_path is an IF audio input", DSDCFG_INPUT_PULSE);
+    freeState(state);
+
+    /* B26: a saved file input holding a refused rtl_serial beside an RTL-SDR frequency; source = "rtl" alone. */
+    dsd_user_config_init(&held);
+    held.has_input = 1;
+    held.input_source = DSDCFG_INPUT_FILE;
+    DSD_SNPRINTF(held.file_path, sizeof held.file_path, "%s", "a.wav");
+    DSD_SNPRINTF(held.rtl_freq, sizeof held.rtl_freq, "%s", "851.375M");
+    DSD_SNPRINTF(held.rtl_serial, sizeof held.rtl_serial, "%s", "x");
+    held.rtl_serial_is_set = 1;
+    held.rtl_serial_invalid = 1;
+    init_replay_holding(opts, state, fake_ctx, &held);
+    dsd_user_config_init(&cfg);
+    cfg.has_input = 1;
+    cfg.input_source = DSDCFG_INPUT_RTL;
+    cfg.has_mode = 1;
+    cfg.decode_mode = DSDCFG_MODE_YSF;
+    rc |= submit_config(opts, state, &cfg, "replay source rtl");
+    rc |= expect_replay_patch_refused("replay source rtl", opts, state, "Config not applied: [input] rtl_serial",
+                                      DSDCFG_INPUT_FILE);
+    rc |= expect_int("replay source rtl: nothing opened", g_config_rtl_creates, 0);
+    freeState(state);
+
+    /* The same saved input; a patch naming its own RTL-SDR and frequency replaces the replay: not refused for it. */
+    init_replay_holding(opts, state, fake_ctx, &held);
+    dsd_user_config_init(&cfg);
+    cfg.has_input = 1;
+    cfg.input_source = DSDCFG_INPUT_RTL;
+    DSD_SNPRINTF(cfg.rtl_freq, sizeof cfg.rtl_freq, "%s", "851.0125M");
+    rc |= submit_config(opts, state, &cfg, "replay own rtl");
+    rc |= expect_true("replay own rtl: not refused for the saved serial",
+                      strstr(state->ui_msg, "rtl_serial") == NULL && g_config_rtl_creates == 1);
+    freeState(state);
+
+    /* A sourceless refused airspy_serial over a saved valid Airspy. */
+    dsd_user_config_init(&held);
+    held.has_input = 1;
+    held.input_source = DSDCFG_INPUT_AIRSPY;
+    init_replay_holding(opts, state, fake_ctx, &held);
+    dsd_user_config_init(&cfg);
+    cfg.has_input = 1;
+    cfg.airspy_invalid = 1;
+    cfg.has_mode = 1;
+    cfg.decode_mode = DSDCFG_MODE_YSF;
+    rc |= submit_config(opts, state, &cfg, "replay airspy serial");
+    rc |= expect_replay_patch_refused("replay airspy serial", opts, state, "Config not applied: [input] airspy_serial",
+                                      DSDCFG_INPUT_AIRSPY);
+    DSD_MEMSET(&saved, 0, sizeof saved);
+    (void)dsd_user_config_retained_input(state, &saved);
+    rc |= expect_int("replay airspy serial: the saved Airspy stays valid", saved.airspy_invalid, 0);
+    freeState(state);
+
+    reset_rx_family_wrap();
+    dsd_decode_clock_use_system();
+    heap_fixture_free(opts, state);
+    return rc;
+}
+
 /*
  * A config applied to a running stream: a [mode] decode = tetra, and an [input] naming the same stream with a new
  * rtl_bw_khz, each restart it once at the new plan; one naming it with a gain alone restarts nothing and applies no
@@ -37633,6 +37774,7 @@ cmd_queue_behaviour_cases(void) {
     rc |= test_stream_config_apply_replans();
     rc |= test_if_audio_config_apply();
     rc |= test_if_audio_retained_under_replay();
+    rc |= test_replay_patch_leaving_an_unstartable_input();
     rc |= test_retained_if_input_needs_no_backend();
 #ifdef DSD_NEO_TEST_RTL_WRAP
     rc |= test_kept_fixed_input_config_pushes_squelch();

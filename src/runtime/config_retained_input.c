@@ -16,7 +16,9 @@
 #include <dsd-neo/dsp/real_if.h>
 #include <dsd-neo/io/iq_net_spec.h>
 #include <dsd-neo/platform/atomic_compat.h>
+#include <dsd-neo/runtime/airspy_config.h>
 #include <dsd-neo/runtime/config.h>
+#include <dsd-neo/runtime/input_spec.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -139,40 +141,127 @@ dsd_user_config_if_settings_refused_key(const dsdneoUserConfig* cfg) {
 
 /* A raw I/Q stream [input] whose keys build no spec, or whose rate is past the stream ceiling (DSD_IQ_NET_MAX_RATE_HZ),
    which --validate-config and the start refuse: the replay's command line overrode it at the start, but a save would
-   write it. */
+   write it. 1 with the reason in @p why (@p why_size bytes), 0 when it starts. */
 static int
-iq_stream_input_unstartable(const dsdneoUserConfig* cfg, char* spec, size_t spec_size) {
+iq_stream_input_unstartable(const dsdneoUserConfig* cfg, char* why, size_t why_size) {
+    char spec[DSD_IQ_NET_SPEC_TEXT_MAX];
     dsd_iq_net_spec parsed;
-    return dsd_user_config_iq_stream_input_spec(cfg, spec, spec_size, NULL, 0U) != 0
-           || dsd_iq_net_spec_parse(spec, &parsed, NULL, 0U) != 0 || parsed.rate_hz > DSD_IQ_NET_MAX_RATE_HZ;
+    if (dsd_user_config_iq_stream_input_spec(cfg, spec, sizeof spec, why, why_size) != 0
+        || dsd_iq_net_spec_parse(spec, &parsed, why, why_size) != 0) {
+        return 1;
+    }
+    if (parsed.rate_hz <= DSD_IQ_NET_MAX_RATE_HZ) {
+        return 0;
+    }
+    DSD_SNPRINTF(why, why_size, "the stream's rate (%u Hz) is above %u Hz", (unsigned)parsed.rate_hz,
+                 (unsigned)DSD_IQ_NET_MAX_RATE_HZ);
+    return 1;
 }
 
-/* An [input] no config can start: a file input whose file_path is an input spec (an I/Q replay). A config saved by
-   the bug this copy fixes has one; retaining it would write it back. So is a raw I/Q stream or an IF audio input whose
-   keys build no spec (issues #743, #947), which a replay's command line overrode at the start: a save would write the
-   config its next start refuses; an IF audio input whose if_hz the sound card's 48 kHz cannot convert (the start
-   refuses it, dsd_real_if_check()); and any [input] whose flagged IF lane or orientation no INI text gives
-   (dsd_user_config_if_settings_refused_key()), which a save would write as another. */
+/* An IF audio [input] whose keys build no spec, or whose if_hz the sound card's 48 kHz cannot convert (the start
+   refuses it, dsd_real_if_check()). 1 with the reason in @p why, 0 when it starts. */
 static int
-input_is_unstartable(const dsdneoUserConfig* cfg) {
+if_audio_input_unstartable(const dsdneoUserConfig* cfg, char* why, size_t why_size) {
+    char spec[DSD_IF_AUDIO_SPEC_TEXT_MAX];
+    if (dsd_user_config_if_audio_input_spec(cfg, spec, sizeof spec, why, why_size) != 0) {
+        return 1;
+    }
+    const uint32_t if_hz = cfg->if_hz_is_set ? cfg->if_settings.if_hz : DSD_REAL_IF_SETTINGS_DEFAULT_HZ;
+    const dsd_real_if_status status = dsd_real_if_check(DSD_IF_AUDIO_RATE_HZ, if_hz);
+    if (status == DSD_REAL_IF_OK) {
+        return 0;
+    }
+    DSD_SNPRINTF(why, why_size, "an IF of %u Hz at 48 kHz cannot be converted: %s", (unsigned)if_hz,
+                 dsd_real_if_status_text(status));
+    return 1;
+}
+
+/* An [input] no config can start, its reason in @p why: a file input whose file_path is an input spec (an I/Q replay).
+   A config saved by the bug this copy fixes has one; retaining it would write it back. So is a raw I/Q stream or an IF
+   audio input whose keys build no spec (issues #743, #947), which a replay's command line overrode at the start: a save
+   would write the config its next start refuses; an IF audio input whose if_hz the sound card's 48 kHz cannot convert;
+   and any [input] whose flagged IF lane or orientation no INI text gives (dsd_user_config_if_settings_refused_key()),
+   which a save would write as another, or that names an IF key without source = "ifaudio". */
+static int
+input_unstartable(const dsdneoUserConfig* cfg, char* why, size_t why_size) {
     if (!cfg->has_input) {
         return 0;
     }
-    if (dsd_user_config_if_settings_refused_key(cfg) != NULL || dsd_user_config_if_keys_refused_key(cfg) != NULL) {
+    const char* key = dsd_user_config_if_settings_refused_key(cfg);
+    if (key != NULL) {
+        DSD_SNPRINTF(why, why_size, "%s is not a value a config can hold", key);
         return 1;
     }
-    char spec[DSD_IF_AUDIO_SPEC_TEXT_MAX + DSD_IQ_NET_SPEC_TEXT_MAX];
+    key = dsd_user_config_if_keys_refused_key(cfg);
+    if (key != NULL) {
+        DSD_SNPRINTF(why, why_size, "%s needs source = \"ifaudio\"", key);
+        return 1;
+    }
     switch (cfg->input_source) {
-        case DSDCFG_INPUT_FILE: return dsd_user_config_file_path_is_input_spec(cfg->file_path);
+        case DSDCFG_INPUT_FILE: {
+            const char* refusal = dsd_user_config_file_path_refusal(cfg->file_path);
+            if (refusal == NULL) {
+                return 0;
+            }
+            DSD_SNPRINTF(why, why_size, "%s", refusal);
+            return 1;
+        }
         case DSDCFG_INPUT_IQTCP:
-        case DSDCFG_INPUT_IQUDP: return iq_stream_input_unstartable(cfg, spec, sizeof spec);
-        case DSDCFG_INPUT_IFAUDIO:
-            return dsd_user_config_if_audio_input_spec(cfg, spec, sizeof spec, NULL, 0U) != 0
-                   || dsd_real_if_check(DSD_IF_AUDIO_RATE_HZ,
-                                        cfg->if_hz_is_set ? cfg->if_settings.if_hz : DSD_REAL_IF_SETTINGS_DEFAULT_HZ)
-                          != DSD_REAL_IF_OK;
+        case DSDCFG_INPUT_IQUDP: return iq_stream_input_unstartable(cfg, why, why_size);
+        case DSDCFG_INPUT_IFAUDIO: return if_audio_input_unstartable(cfg, why, why_size);
         default: return 0;
     }
+}
+
+static int
+input_is_unstartable(const dsdneoUserConfig* cfg) {
+    char why[DSD_USER_CONFIG_INPUT_REASON_MAX];
+    return input_unstartable(cfg, why, sizeof why);
+}
+
+const char*
+dsd_user_config_input_unstartable_reason(const dsdneoUserConfig* cfg, char* why, size_t why_size) {
+    char text[DSD_USER_CONFIG_INPUT_REASON_MAX];
+    if (cfg == NULL || !input_unstartable(cfg, text, sizeof text)) {
+        return NULL;
+    }
+    if (why == NULL || why_size == 0U) {
+        return "[input] cannot start";
+    }
+    DSD_SNPRINTF(why, why_size, "%s", text);
+    return why;
+}
+
+/* Whether @p cfg's [input] opens a device its selector refuses: an RTL-SDR source with a refused or malformed
+   rtl_serial, or an Airspy source whose serial or gains were refused at the load (airspy_invalid) or do not validate.
+   The key named, else NULL. */
+static const char*
+input_refused_selector(const dsdneoUserConfig* cfg) {
+    if (!cfg->has_input) {
+        return NULL;
+    }
+    if (cfg->input_source == DSDCFG_INPUT_RTL
+        && (cfg->rtl_serial_invalid || memchr(cfg->rtl_serial, '\0', sizeof cfg->rtl_serial) == NULL
+            || (cfg->rtl_serial[0] != '\0' && !dsd_rtl_serial_is_valid(cfg->rtl_serial)))) {
+        return "rtl_serial";
+    }
+    if (cfg->input_source == DSDCFG_INPUT_AIRSPY && (cfg->airspy_invalid || !dsd_airspy_config_valid(&cfg->airspy))) {
+        return "airspy_serial";
+    }
+    return NULL;
+}
+
+const char*
+dsd_user_config_merged_selector_refused(const dsdneoUserConfig* before, const dsdneoUserConfig* merged) {
+    if (merged == NULL) {
+        return NULL;
+    }
+    const char* key = input_refused_selector(merged);
+    const char* held = before != NULL ? input_refused_selector(before) : NULL;
+    if (key == NULL || (held != NULL && strcmp(held, key) == 0)) {
+        return NULL;
+    }
+    return key;
 }
 
 int
@@ -194,6 +283,17 @@ dsd_user_config_retain_input(dsd_state* state, const dsdneoUserConfig* cfg) {
     DSD_MEMCPY(kept->input, (const unsigned char*)cfg + RETAINED_INPUT_BEGIN, sizeof kept->input);
     kept->revision = dsd_atomic_u64_fetch_add_relaxed(&g_retained_input_revision, 1U) + 1U;
     return 0;
+}
+
+int
+dsd_user_config_retain_input_checked(dsd_state* state, const dsdneoUserConfig* cfg, char* why, size_t why_size) {
+    if (why != NULL && why_size > 0U) {
+        why[0] = '\0';
+    }
+    if (cfg != NULL && dsd_user_config_input_unstartable_reason(cfg, why, why_size) != NULL) {
+        return DSD_RETAIN_INPUT_NOT_STARTABLE;
+    }
+    return dsd_user_config_retain_input(state, cfg) == 0 ? DSD_RETAIN_INPUT_KEPT : DSD_RETAIN_INPUT_NOMEM;
 }
 
 /* One [input] key of the merge: its field, and the field of its `_is_set` flag (0 for none: has_input, at offset 0, is
@@ -394,6 +494,47 @@ dsd_user_config_merge_retained_input(dsd_state* state, const dsdneoUserConfig* p
     }
     DSD_SECURE_ZERO(merged, sizeof *merged);
     free(merged);
+    return rc;
+}
+
+int
+dsd_user_config_merge_retained_input_checked(dsd_state* state, const dsdneoUserConfig* patch, char* why,
+                                             size_t why_size) {
+    if (why != NULL && why_size > 0U) {
+        why[0] = '\0';
+    }
+    if (state == NULL) {
+        return DSD_RETAIN_INPUT_NOMEM;
+    }
+    if (patch == NULL || !patch->has_input) {
+        return DSD_RETAIN_INPUT_KEPT;
+    }
+    if (retained_input_of(state) == NULL) {
+        return dsd_user_config_retain_input_checked(state, patch, why, why_size);
+    }
+    dsdneoUserConfig* pair = (dsdneoUserConfig*)calloc(2, sizeof *pair);
+    if (pair == NULL) {
+        return DSD_RETAIN_INPUT_NOMEM;
+    }
+    dsdneoUserConfig* before = &pair[0];
+    dsdneoUserConfig* merged = &pair[1];
+    int rc = DSD_RETAIN_INPUT_NOMEM;
+    (void)dsd_user_config_retained_input(state, before);
+    before->has_input = 1;
+    if (dsd_user_config_retained_input_patched(state, patch, merged) == 1) {
+        const char* key = dsd_user_config_merged_selector_refused(before, merged);
+        if (key != NULL) {
+            if (why != NULL && why_size > 0U) {
+                DSD_SNPRINTF(why, why_size, "%s was refused, and the merge would make it the device the [input] opens",
+                             key);
+            }
+            rc = DSD_RETAIN_INPUT_NOT_STARTABLE;
+        } else {
+            rc = dsd_user_config_retain_input_checked(state, merged, why, why_size);
+        }
+    }
+    DSD_SECURE_ZERO(pair, 2U * sizeof *pair);
+    free(pair);
     return rc;
 }
 

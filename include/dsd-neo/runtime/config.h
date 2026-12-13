@@ -1165,6 +1165,58 @@ int dsd_user_config_merge_retained_input(dsd_state* state, const dsdneoUserConfi
 int dsd_user_config_retained_input_patched(const dsd_state* state, const dsdneoUserConfig* patch,
                                            dsdneoUserConfig* out);
 
+/** The longest reason dsd_user_config_input_unstartable_reason() gives, in bytes with its terminator. */
+#define DSD_USER_CONFIG_INPUT_REASON_MAX 384
+
+/**
+ * @brief Why @p cfg's [input] is one no config can start (issue #1027), the rule dsd_user_config_retain_input()
+ * declines by: a file input whose file_path names an input (dsd_user_config_file_path_refusal()); a raw I/Q stream
+ * whose keys build no spec or whose rate is above DSD_IQ_NET_MAX_RATE_HZ; an IF audio input whose keys build no spec or
+ * whose if_hz the sound card's 48 kHz cannot convert (the next start's defaults for an IF setting it does not name);
+ * a flagged IF lane or orientation no INI text gives; or an IF key without source = "ifaudio".
+ *
+ * @param cfg Config whose [input] is judged (none: startable).
+ * @param why [out] Receives the reason (may be NULL); DSD_USER_CONFIG_INPUT_REASON_MAX bytes hold it whole.
+ * @param why_size Size of @p why.
+ * @return NULL when it can start; else @p why, or a fixed text when @p why is NULL.
+ */
+const char* dsd_user_config_input_unstartable_reason(const dsdneoUserConfig* cfg, char* why, size_t why_size);
+
+/**
+ * @brief The device selector a merge newly makes the one a saved [input] opens though it was refused (issue #1027 B26):
+ * an RTL-SDR source with a refused or malformed rtl_serial, or an Airspy source whose airspy_serial or gains were
+ * refused (airspy_invalid) or do not validate, in @p merged where @p before (the [input] held before the merge, may
+ * be NULL) opened no such refused selector of that key. A selector refused already stays through a patch.
+ *
+ * @return "rtl_serial" or "airspy_serial", else NULL.
+ */
+const char* dsd_user_config_merged_selector_refused(const dsdneoUserConfig* before, const dsdneoUserConfig* merged);
+
+/** What dsd_user_config_retain_input_checked() and dsd_user_config_merge_retained_input_checked() did. */
+enum {
+    DSD_RETAIN_INPUT_NOMEM = -1,        /* an allocation failed (or no state): the copy held stays */
+    DSD_RETAIN_INPUT_KEPT = 0,          /* retained, or nothing to retain */
+    DSD_RETAIN_INPUT_NOT_STARTABLE = 1, /* the [input] it would leave cannot start: the copy held stays */
+};
+
+/**
+ * @brief dsd_user_config_retain_input() that says when it declined: an [input] no config can start
+ * (dsd_user_config_input_unstartable_reason()) is not retained, and the reason is in @p why.
+ *
+ * @return DSD_RETAIN_INPUT_KEPT, DSD_RETAIN_INPUT_NOT_STARTABLE or DSD_RETAIN_INPUT_NOMEM.
+ */
+int dsd_user_config_retain_input_checked(dsd_state* state, const dsdneoUserConfig* cfg, char* why, size_t why_size);
+
+/**
+ * @brief dsd_user_config_merge_retained_input() that judges the [input] the merge leaves and says when it declined: one
+ * no config can start, or one whose merge newly makes a refused device selector the one it opens
+ * (dsd_user_config_merged_selector_refused()), is not retained, the reason in @p why.
+ *
+ * @return DSD_RETAIN_INPUT_KEPT, DSD_RETAIN_INPUT_NOT_STARTABLE or DSD_RETAIN_INPUT_NOMEM.
+ */
+int dsd_user_config_merge_retained_input_checked(dsd_state* state, const dsdneoUserConfig* patch, char* why,
+                                                 size_t why_size);
+
 /**
  * @brief Return 1 when @p path, as a file input's file_path, names an input spec no file input can start (an I/Q
  * replay, an I/Q stream or the IF audio input: `iqreplay:`, `iqtcp:`, `iqudp:`, `ifaudio`), its scheme in any case as

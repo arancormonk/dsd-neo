@@ -10723,11 +10723,32 @@ cfg_live_file_path_refusal(const char* path) {
     return dsd_user_config_file_path_refusal(path);
 }
 
-/* During an I/Q replay a patch's [input] (the control API's config_apply; @p loaded_file 0) that keeps the replay
-   merges into the [input] the session saves (cfg_settle_retained_input()), so one that leaves that [input] a raw I/Q
-   stream is judged on the stream it leaves, as the next start judges it. Before, a sourceless patch with a FORMAT no
-   stream takes merged into a saved stream, and the save stopped the next start. A loaded file's [input] is a whole
-   section, judged as it is. */
+/* The [input] a replay patch leaves the session saving (@p merged, from @p before), past the stream and IF checks with
+   their own reasons (issue #1027): one no config can start (dsd_user_config_input_unstartable_reason(), a sourceless
+   file_path naming an input over a saved file input among them), or one whose merge newly makes a refused device
+   selector the one it opens (dsd_user_config_merged_selector_refused(), B26), is refused whole, as a loaded section's
+   would be. */
+static int
+cfg_check_merged_input(dsd_state* state, const dsdneoUserConfig* before, const dsdneoUserConfig* merged) {
+    char why[DSD_USER_CONFIG_INPUT_REASON_MAX];
+    const char* key = dsd_user_config_merged_selector_refused(before, merged);
+    if (key != NULL) {
+        LOG_WARN("Config not applied: its [input] merges into the [input] the replay saves, whose %s was refused; "
+                 "that selector would become the device it opens. Name a valid %s.\n",
+                 key, key);
+        ui_set_toast(state, 5, "Config not applied: [input] %s was refused (see log)", key);
+        return UI_CMD_APPLY_FAILED;
+    }
+    if (dsd_user_config_input_unstartable_reason(merged, why, sizeof why) == NULL) {
+        return UI_CMD_APPLY_COMPLETED;
+    }
+    LOG_WARN("Config not applied: the [input] the replay saves, with this patch merged in, could not start: %s.\n",
+             why);
+    why[strcspn(why, ";")] = '\0';
+    ui_set_toast(state, 5, "Config not applied: [input] %s (see log)", why);
+    return UI_CMD_APPLY_FAILED;
+}
+
 /* A patch's [input] merged into a saved input that is (or becomes) a file input (issue #1037): judged as a file input,
    as a loaded one is (cfg_live_file_path_refusal()), when the patch names a file_path or selects the file source. A
    patch that does neither (a threshold) is not judged on the file_path held. */
@@ -10746,16 +10767,25 @@ cfg_check_retained_file_patch(dsd_state* state, const dsdneoUserConfig* cfg, con
     return UI_CMD_APPLY_FAILED;
 }
 
+/* During an I/Q replay a patch's [input] (the control API's config_apply; @p loaded_file 0) that keeps the replay
+   merges into the [input] the session saves (cfg_settle_retained_input()), so one that leaves that [input] a raw I/Q
+   stream is judged on the stream it leaves, as the next start judges it. Before, a sourceless patch with a FORMAT no
+   stream takes merged into a saved stream, and the save stopped the next start. One that leaves any [input] no config
+   can start, or a refused device selector active, is refused too (cfg_check_merged_input()). A patch that names its
+   own device replaces the replay, and with it the saved [input]. A loaded file's [input] is a whole section, judged as
+   it is. */
 static int
 cfg_check_retained_stream_patch(const dsd_opts* opts, dsd_state* state, const dsdneoUserConfig* cfg, int loaded_file) {
     if (loaded_file || !cfg->has_input || !dsd_opts_input_saves_loaded_input(opts)) {
         return UI_CMD_APPLY_COMPLETED;
     }
-    dsdneoUserConfig* merged = (dsdneoUserConfig*)malloc(sizeof *merged);
-    if (!merged) {
+    dsdneoUserConfig* pair = (dsdneoUserConfig*)calloc(2, sizeof *pair);
+    if (!pair) {
         ui_set_toast(state, 5, "Config not applied: out of memory");
         return UI_CMD_APPLY_FAILED;
     }
+    dsdneoUserConfig* merged = &pair[0];
+    dsdneoUserConfig* before = &pair[1];
     const int held = dsd_user_config_retained_input_patched(state, cfg, merged);
     int rc = held < 0 ? UI_CMD_APPLY_FAILED : UI_CMD_APPLY_COMPLETED;
     if (held < 0) {
@@ -10771,8 +10801,12 @@ cfg_check_retained_stream_patch(const dsd_opts* opts, dsd_state* state, const ds
     } else if (held == 1) {
         rc = cfg_check_retained_file_patch(state, cfg, merged);
     }
-    DSD_SECURE_ZERO(merged, sizeof *merged);
-    free(merged);
+    if (held == 1 && rc == UI_CMD_APPLY_COMPLETED && !dsd_user_config_input_sets_device(cfg)) {
+        (void)dsd_user_config_retained_input(state, before);
+        rc = cfg_check_merged_input(state, before, merged);
+    }
+    DSD_SECURE_ZERO(pair, 2U * sizeof *pair);
+    free(pair);
     return rc;
 }
 
@@ -12130,9 +12164,11 @@ cfg_finish_config_command(dsd_state* state, const struct dsd_app_command* c, uin
  * API's config_apply, a payload built from dsd_user_config_init() and the keys given) merges only the keys it sets,
  * so one that names no source (an input_warn_db alone) keeps the source and endpoint the session saves. An apply
  * without an [input] leaves the retained one alone, a refused or rolled-back one never touched it, and an [input] no
- * config can start (a file input of an iqreplay: spec) is never retained. One that left the replay drops it with every
- * other departure (dsd_app_drain_cmds()). Returns -1 when the applied [input] could not be retained (out of memory): a
- * save would write the one before, so the caller treats the apply as one in part (issue #1024); 0 otherwise.
+ * config can start (a file input of an iqreplay: spec), or one a merge would leave with a refused device selector
+ * active, is never retained (dsd_user_config_merge_retained_input_checked(); the checks before the change refuse it
+ * first, issue #1027). One that left the replay drops it with every other departure (dsd_app_drain_cmds()). Returns -1
+ * when the applied [input] was not retained (out of memory, or one of those): a save would write the one before, so
+ * the caller treats the apply as one in part (issue #1024); 0 otherwise.
  */
 static int
 cfg_settle_retained_input(const dsd_opts* opts, dsd_state* state, const struct dsd_app_command* c, int kept) {
@@ -12150,14 +12186,20 @@ cfg_settle_retained_input(const dsd_opts* opts, dsd_state* state, const struct d
     DSD_MEMCPY(applied, c->data, sizeof *applied);
     /* Only a load's payload has the fields after the config (cfg_adopt_loaded_autosave()). */
     const int loaded_file = c->n >= sizeof(dsd_app_config_load_payload);
-    const int retain_rc = loaded_file ? dsd_user_config_retain_input(state, applied)
-                                      : dsd_user_config_merge_retained_input(state, applied);
-    if (retain_rc != 0) {
+    char why[DSD_USER_CONFIG_INPUT_REASON_MAX];
+    const int retain_rc = loaded_file ? dsd_user_config_retain_input_checked(state, applied, why, sizeof why)
+                                      : dsd_user_config_merge_retained_input_checked(state, applied, why, sizeof why);
+    if (retain_rc == DSD_RETAIN_INPUT_NOMEM) {
         LOG_WARN("Config: out of memory keeping the applied [input]; a save keeps the one before.\n");
+    } else if (retain_rc == DSD_RETAIN_INPUT_NOT_STARTABLE) {
+        /* The checks before the change refuse every such [input] (cfg_check_retained_stream_patch()); one they missed
+           fails the apply here rather than leaving the save on the [input] from before unsaid. */
+        LOG_WARN("Config: the applied [input] is not kept for the replay's save, which keeps the one before: %s.\n",
+                 why);
     }
     DSD_SECURE_ZERO(applied, sizeof *applied);
     free(applied);
-    return retain_rc != 0 ? -1 : 0;
+    return retain_rc != DSD_RETAIN_INPUT_KEPT ? -1 : 0;
 }
 
 static int
