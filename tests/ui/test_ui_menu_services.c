@@ -3470,21 +3470,25 @@ test_source_alias_services(void) {
  */
 static int
 test_stopped_if_audio_band_check(void) {
-    static dsd_opts opts;
-    static dsd_state state;
     static void* fake_ctx[2];
-    DSD_MEMSET(&opts, 0, sizeof opts);
-    DSD_MEMSET(&state, 0, sizeof state);
-    DSD_SNPRINTF(opts.audio_in_dev, sizeof opts.audio_in_dev, "%s", "ifaudio:851375000:Receiver");
-    opts.audio_in_type = AUDIO_IN_RTL;
-    opts.rtl_dsp_bw_khz = 48;
-    opts.real_if.if_hz = 9000U;
-    opts.analog_only = 1;
+    /* Heap fixtures for this case alone (dsd_opts and dsd_state live on the heap), zeroed. */
+    dsd_opts* opts = (dsd_opts*)calloc(1U, sizeof *opts);
+    dsd_state* state = (dsd_state*)calloc(1U, sizeof *state);
+    if (!opts || !state) {
+        free(state);
+        free(opts);
+        return 1;
+    }
+    DSD_SNPRINTF(opts->audio_in_dev, sizeof opts->audio_in_dev, "%s", "ifaudio:851375000:Receiver");
+    opts->audio_in_type = AUDIO_IN_RTL;
+    opts->rtl_dsp_bw_khz = 48;
+    opts->real_if.if_hz = 9000U;
+    opts->analog_only = 1;
     char why[128];
     g_fits_band_calls = 0;
     g_fits_band_result = 0;
     int rc = expect_int("stopped IF default refused",
-                        svc_check_analog_bandwidth(&opts, &state, DSD_ANALOG_DEMOD_FM, 0, why, sizeof why), -1);
+                        svc_check_analog_bandwidth(opts, state, DSD_ANALOG_DEMOD_FM, 0, why, sizeof why), -1);
     rc |= expect_int("stopped IF default: the band check's arguments",
                      g_fits_band_calls == 1 && g_fits_band_kind == DSD_ANALOG_DEMOD_FM && g_fits_band_width_hz == 0
                          && g_fits_band_rate_hz == 48000 && g_fits_band_band_hz == 15000 && g_fits_band_live == 1,
@@ -3493,17 +3497,19 @@ test_stopped_if_audio_band_check(void) {
                      strstr(why, "15 kHz of channel") != NULL && strchr(why, ';') == NULL, 1);
     g_fits_band_result = 1;
     rc |= expect_int("stopped IF am 12 kHz fits",
-                     svc_check_analog_bandwidth(&opts, &state, DSD_ANALOG_DEMOD_AM, 12000, why, sizeof why), 0);
+                     svc_check_analog_bandwidth(opts, state, DSD_ANALOG_DEMOD_AM, 12000, why, sizeof why), 0);
     rc |= expect_int("stopped IF am 12 kHz: asked as AM at its width",
                      g_fits_band_calls == 2 && g_fits_band_kind == DSD_ANALOG_DEMOD_AM && g_fits_band_width_hz == 12000,
                      1);
     /* Running, the stream answers (rtl_stream_check_analog_profile()); an RTL-SDR is never asked. */
-    state.rtl_ctx = (RtlSdrContext*)fake_ctx;
-    (void)svc_check_analog_bandwidth(&opts, &state, DSD_ANALOG_DEMOD_FM, 0, why, sizeof why);
-    state.rtl_ctx = NULL;
-    DSD_SNPRINTF(opts.audio_in_dev, sizeof opts.audio_in_dev, "%s", "rtl:0:851.375M:0:0:48");
-    (void)svc_check_analog_bandwidth(&opts, &state, DSD_ANALOG_DEMOD_FM, 0, why, sizeof why);
+    state->rtl_ctx = (RtlSdrContext*)fake_ctx;
+    (void)svc_check_analog_bandwidth(opts, state, DSD_ANALOG_DEMOD_FM, 0, why, sizeof why);
+    state->rtl_ctx = NULL;
+    DSD_SNPRINTF(opts->audio_in_dev, sizeof opts->audio_in_dev, "%s", "rtl:0:851.375M:0:0:48");
+    (void)svc_check_analog_bandwidth(opts, state, DSD_ANALOG_DEMOD_FM, 0, why, sizeof why);
     rc |= expect_int("stopped IF: running stream and RTL-SDR not asked", g_fits_band_calls, 2);
+    free(state);
+    free(opts);
     return rc;
 }
 

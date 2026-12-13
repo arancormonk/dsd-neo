@@ -1232,8 +1232,9 @@ free_loopback_udp_port(void) {
 }
 
 /* A decoder fixture for one case, on the heap, never static: *@p opts and *@p state zeroed, or both NULL. Its cases run
-   in a radio-off build, and in a radio build with the analog and audio-ensure wraps. */
-#if !defined(USE_RADIO) || (defined(DSD_NEO_TEST_ANALOG_WRAP) && defined(DSD_NEO_TEST_AUDIO_ENSURE_WRAP))
+   in a radio-off build, and in a radio build with the analog and audio-ensure wraps or the RTL-SDR wraps. */
+#if !defined(USE_RADIO) || (defined(DSD_NEO_TEST_ANALOG_WRAP) && defined(DSD_NEO_TEST_AUDIO_ENSURE_WRAP))              \
+    || defined(DSD_NEO_TEST_RTL_WRAP)
 static inline int
 heap_fixture_new(dsd_opts** opts, dsd_state** state) {
     *opts = (dsd_opts*)calloc(1, sizeof(dsd_opts));
@@ -36002,8 +36003,11 @@ test_recovery_without_a_report_notes_the_capture(void) {
  */
 static int
 test_radio_row_and_restart_toasts_name_the_input(void) {
-    static dsd_opts opts;
-    static dsd_state state;
+    dsd_opts* opts = NULL;
+    dsd_state* state = NULL;
+    if (heap_fixture_new(&opts, &state) != 0) {
+        return 1;
+    }
     int rc = 0;
 
     static const struct {
@@ -36019,64 +36023,65 @@ test_radio_row_and_restart_toasts_name_the_input(void) {
         const char* dev = k_inputs[i].dev;
         char want[128];
         /* The RTL-SDR row from Pulse, back to the input a switch to Pulse left. */
-        init_running_radio(&opts, &state, dev);
-        state.rtl_ctx = NULL;
-        opts.audio_in_type = AUDIO_IN_PULSE;
-        DSD_SNPRINTF(opts.audio_in_dev, sizeof opts.audio_in_dev, "%s", "pulse");
-        DSD_SNPRINTF(opts.radio_in_dev, sizeof opts.radio_in_dev, "%s", dev);
+        init_running_radio(opts, state, dev);
+        state->rtl_ctx = NULL;
+        opts->audio_in_type = AUDIO_IN_PULSE;
+        DSD_SNPRINTF(opts->audio_in_dev, sizeof opts->audio_in_dev, "%s", "pulse");
+        DSD_SNPRINTF(opts->radio_in_dev, sizeof opts->radio_in_dev, "%s", dev);
         rc |= expect_int(dev, post_empty(DSD_APP_CMD_RTL_ENABLE_INPUT), DSD_APP_COMMAND_SUBMIT_QUEUED);
-        rc |= expect_int(dev, dsd_app_drain_cmds(&opts, &state), 1);
-        rc |= expect_str(dev, opts.audio_in_dev, dev);
+        rc |= expect_int(dev, dsd_app_drain_cmds(opts, state), 1);
+        rc |= expect_str(dev, opts->audio_in_dev, dev);
         DSD_SNPRINTF(want, sizeof want, "Applied: %s input enabled", k_inputs[i].label);
-        rc |= expect_str(dev, state.ui_msg, want);
-        end_running_radio(&state);
+        rc |= expect_str(dev, state->ui_msg, want);
+        end_running_radio(state);
 
         /* The restart of the running input, and one whose start fails. */
-        init_running_radio(&opts, &state, dev);
+        init_running_radio(opts, state, dev);
         rc |= expect_int(dev, post_empty(DSD_APP_CMD_RTL_RESTART), DSD_APP_COMMAND_SUBMIT_QUEUED);
-        rc |= expect_int(dev, dsd_app_drain_cmds(&opts, &state), 1);
+        rc |= expect_int(dev, dsd_app_drain_cmds(opts, state), 1);
         DSD_SNPRINTF(want, sizeof want, "Applied: %s input restarted", k_inputs[i].label);
-        rc |= expect_str(dev, state.ui_msg, want);
+        rc |= expect_str(dev, state->ui_msg, want);
         g_config_rtl_fail_starts = 1;
         rc |= expect_int(dev, post_empty(DSD_APP_CMD_RTL_RESTART), DSD_APP_COMMAND_SUBMIT_QUEUED);
-        rc |= expect_int(dev, dsd_app_drain_cmds(&opts, &state), 1);
+        rc |= expect_int(dev, dsd_app_drain_cmds(opts, state), 1);
         DSD_SNPRINTF(want, sizeof want, "Failed: %s input restart", k_inputs[i].label);
-        rc |= expect_str(dev, state.ui_msg, want);
-        end_running_radio(&state);
+        rc |= expect_str(dev, state->ui_msg, want);
+        end_running_radio(state);
     }
 
     /* The Airspy row keeps its own name. */
-    init_running_radio(&opts, &state, "rtl:0:851375000:22:0:48:0:2");
-    state.rtl_ctx = NULL;
-    opts.audio_in_type = AUDIO_IN_PULSE;
-    DSD_SNPRINTF(opts.audio_in_dev, sizeof opts.audio_in_dev, "%s", "pulse");
-    dsd_airspy_config_defaults(&opts.airspy);
+    init_running_radio(opts, state, "rtl:0:851375000:22:0:48:0:2");
+    state->rtl_ctx = NULL;
+    opts->audio_in_type = AUDIO_IN_PULSE;
+    DSD_SNPRINTF(opts->audio_in_dev, sizeof opts->audio_in_dev, "%s", "pulse");
+    dsd_airspy_config_defaults(&opts->airspy);
     rc |= expect_int("airspy row", post_empty(DSD_APP_CMD_AIRSPY_ENABLE_INPUT), DSD_APP_COMMAND_SUBMIT_QUEUED);
-    rc |= expect_int("airspy row", dsd_app_drain_cmds(&opts, &state), 1);
-    rc |= expect_str("airspy row", state.ui_msg, "Applied: Airspy input enabled");
-    end_running_radio(&state);
+    rc |= expect_int("airspy row", dsd_app_drain_cmds(opts, state), 1);
+    rc |= expect_str("airspy row", state->ui_msg, "Applied: Airspy input enabled");
+    end_running_radio(state);
 
     /* A restart over a PCM input, with an RTL-SDR stream recording behind it: nothing stops or starts. */
-    init_running_radio(&opts, &state, "rtl:0:851375000:22:0:48:0:2");
-    RtlSdrContext* const behind = state.rtl_ctx;
-    opts.audio_in_type = AUDIO_IN_PULSE;
-    DSD_SNPRINTF(opts.audio_in_dev, sizeof opts.audio_in_dev, "%s", "pulse");
-    DSD_SNPRINTF(opts.radio_in_dev, sizeof opts.radio_in_dev, "%s", "rtl:0:851375000:22:0:48:0:2");
-    opts.iq_capture_requested = 1;
-    DSD_SNPRINTF(opts.iq_capture_path, sizeof opts.iq_capture_path, "%s", "cap.iq");
-    opts.rtl_started = 1;
+    init_running_radio(opts, state, "rtl:0:851375000:22:0:48:0:2");
+    RtlSdrContext* const behind = state->rtl_ctx;
+    opts->audio_in_type = AUDIO_IN_PULSE;
+    DSD_SNPRINTF(opts->audio_in_dev, sizeof opts->audio_in_dev, "%s", "pulse");
+    DSD_SNPRINTF(opts->radio_in_dev, sizeof opts->radio_in_dev, "%s", "rtl:0:851375000:22:0:48:0:2");
+    opts->iq_capture_requested = 1;
+    DSD_SNPRINTF(opts->iq_capture_path, sizeof opts->iq_capture_path, "%s", "cap.iq");
+    opts->rtl_started = 1;
     const uint32_t stops = g_fake_session_generation;
     const int starts = g_config_rtl_starts;
     rc |= expect_int("pcm restart queued", post_empty(DSD_APP_CMD_RTL_RESTART), DSD_APP_COMMAND_SUBMIT_QUEUED);
-    rc |= expect_int("pcm restart drained", dsd_app_drain_cmds(&opts, &state), 1);
-    rc |= expect_str("pcm restart: skipped", state.ui_msg, "Restart skipped: PCM input selected");
+    rc |= expect_int("pcm restart drained", dsd_app_drain_cmds(opts, state), 1);
+    rc |= expect_str("pcm restart: skipped", state->ui_msg, "Restart skipped: PCM input selected");
     rc |= expect_int("pcm restart: completed", dsd_app_command_test_last_failed(), 0);
-    rc |= expect_true("pcm restart: the stream behind it runs on", state.rtl_ctx == behind && opts.rtl_started == 1);
-    rc |= expect_true("pcm restart: its capture runs on", opts.iq_capture_requested == 1);
+    rc |= expect_true("pcm restart: the stream behind it runs on", state->rtl_ctx == behind && opts->rtl_started == 1);
+    rc |= expect_true("pcm restart: its capture runs on", opts->iq_capture_requested == 1);
     rc |= expect_true("pcm restart: nothing stopped or started",
                       g_fake_session_generation == stops && g_config_rtl_starts == starts && g_config_rtl_creates == 0);
-    rc |= expect_true("pcm restart: still on Pulse", opts.audio_in_type == AUDIO_IN_PULSE);
-    end_running_radio(&state);
+    rc |= expect_true("pcm restart: still on Pulse", opts->audio_in_type == AUDIO_IN_PULSE);
+    end_running_radio(state);
+    heap_fixture_free(opts, state);
     return rc;
 }
 
