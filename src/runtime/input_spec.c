@@ -1115,9 +1115,6 @@ dsd_output_spec_classify(const char* spec, dsd_output_backend* backend) {
     if (strlen(spec) >= DSD_OUTPUT_SPEC_MAX) {
         return DSD_OUTPUT_SPEC_TOO_LONG;
     }
-    if (dsd_text_has_control_byte(spec)) {
-        return DSD_OUTPUT_SPEC_CONTROL_BYTE;
-    }
     if (kind == DSD_OUTPUT_BACKEND_NONE) {
         return DSD_OUTPUT_SPEC_UNKNOWN;
     }
@@ -1149,7 +1146,6 @@ dsd_output_spec_refusal(dsd_output_spec_status status) {
         case DSD_OUTPUT_SPEC_SINK_TOO_LONG: return "the device name after pulse: is longer than 511 bytes";
         case DSD_OUTPUT_SPEC_BAD_PORT: return "the port must be a whole number from 1 to 65535";
         case DSD_OUTPUT_SPEC_EXTRA_FIELD: return "udp and m17udp take at most a host and a port";
-        case DSD_OUTPUT_SPEC_CONTROL_BYTE: return "the value holds a control character";
         case DSD_OUTPUT_SPEC_UNKNOWN:
             return "no such output; use pulse[:sink], null, udp[:host[:port]], m17udp[:host[:port]] or - (stdout)";
         case DSD_OUTPUT_SPEC_OK:

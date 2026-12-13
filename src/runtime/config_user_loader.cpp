@@ -386,21 +386,12 @@ is_device_key(const char* section, const char* key_lc) {
    logged (never the value), when @p key_lc in @p section is such a key and @p val too long. */
 static int
 device_value_refuses_config(const char* section, const char* key_lc, const char* val) {
-    if (!is_device_key(section, key_lc)) {
+    if (!is_device_key(section, key_lc) || strlen(val) <= (size_t)DSD_AUDIO_DEVICE_NAME_MAX) {
         return 0;
     }
     const char* field = key_lc; /* the key's name, never its value */
-    if (strlen(val) > (size_t)DSD_AUDIO_DEVICE_NAME_MAX) {
-        LOG_WARN("Config: %s is longer than %d bytes; the config is refused whole\n", field, DSD_AUDIO_DEVICE_NAME_MAX);
-        return 1;
-    }
-    /* A control character in a device name (issue #1037): the output a start would refuse
-       (dsd_output_spec_classify()), and a name printed in the log. */
-    if (dsd_text_has_control_byte(val)) {
-        LOG_WARN("Config: %s holds a control character; the config is refused whole\n", field);
-        return 1;
-    }
-    return 0;
+    LOG_WARN("Config: %s is longer than %d bytes; the config is refused whole\n", field, DSD_AUDIO_DEVICE_NAME_MAX);
+    return 1;
 }
 
 /* @p dotted (`input.pulse_source`), a profile overlay key, split at its first '.' into lowercase @p section and

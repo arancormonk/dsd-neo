@@ -133,7 +133,7 @@ typedef enum {
     /* Values (dsd_cli_check_values(), issue #1037 part 2): */
     DSD_CLI_ARGV_EMPTY_VALUE,  /**< the option at index was given "" for a value it needs (or an empty -r file) */
     DSD_CLI_ARGV_DASH_PATH,    /**< a file or folder value starting with '-' (write ./-name); -i/-o take '-' alone */
-    DSD_CLI_ARGV_CONTROL_BYTE, /**< a file or folder value holding a control character */
+    DSD_CLI_ARGV_CONTROL_BYTE, /**< a file, folder, -o or -M value holding a control character */
     DSD_CLI_ARGV_TOO_LONG,     /**< a value longer than the option holds; detail says which wording */
     DSD_CLI_ARGV_BAD_OUTPUT,   /**< an -o value that is no output; detail is the dsd_output_spec_status */
     DSD_CLI_ARGV_BAD_IDENTITY, /**< an -X value that is not eleven hex digits */

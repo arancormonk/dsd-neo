@@ -2529,36 +2529,6 @@ test_host_set_output_classified_before_input(void) {
     return rc;
 }
 
-/* Issue #1037: a host-set output holding a control character is refused before anything opens, and its text is not
-   printed. Before, a UDP host or Pulse sink holding one was opened, and the start's notice printed it (a terminal
-   escape, a forged log line). */
-static int
-test_host_set_output_control_byte_refused(void) {
-    static const char* const k_outputs[] = {"udp:h\x1b[2JSENTINEL:23456", "pulse:SINK\nSENTINEL"};
-    int rc = 0;
-    for (size_t i = 0; i < sizeof k_outputs / sizeof k_outputs[0]; i++) {
-        dsd_opts* opts = NULL;
-        dsd_state* state = NULL;
-        static char banner[8192];
-        int run_rc = 0;
-        if (run_specs_capturing_banner(NULL, k_outputs[i], &opts, &state, banner, sizeof banner, &run_rc) != 0) {
-            free_test_runtime(opts, state);
-            return 1;
-        }
-        rc |= expect_true("-o with a control character refused", run_rc != 0);
-        rc |= expect_contains("-o with a control character refused", banner,
-                              "Invalid audio output (-o): the value holds a control character");
-        rc |= expect_true("-o with a control character: not printed",
-                          strstr(banner, "SENTINEL") == NULL && strchr(banner, '\x1b') == NULL);
-        rc |= expect_true("-o with a control character: nothing opened",
-                          opts->udp_sockfd == DSD_INVALID_SOCKET && opts->audio_out_type == 9);
-        free_test_runtime(opts, state);
-        dsd_exitflag_store(0);
-    }
-    return rc;
-}
-
-/* The lifecycle start of a named-input run: the input it opened, and the run stops at once. */
 static int
 note_named_input_at_start(dsd_opts* opts, dsd_state* state, void* context) {
     (void)state;
@@ -2655,7 +2625,6 @@ main(void) {
     rc |= test_network_spec_ports_refused();
     rc |= test_network_spec_empty_fields();
     rc |= test_host_set_output_classified_before_input();
-    rc |= test_host_set_output_control_byte_refused();
     rc |= test_host_set_dash_input_is_no_input();
 #ifndef USE_RADIO
     rc |= test_unavailable_radio_inputs_are_rejected();

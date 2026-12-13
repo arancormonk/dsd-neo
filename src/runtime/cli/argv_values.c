@@ -96,7 +96,7 @@ static const struct {
     /* Their value is a config file; one starting with '-' is never their value (the structural check), and an empty
        one is refused here (a bare --config reads the default path). */
     {"--config", sizeof(((dsd_state*)0)->config_autosave_path), VALUE_LONG_CONFIG}, /* the autosave keeps it */
-    {"--validate-config", 2048U, VALUE_LONG_PATH}, /* bootstrap resolves it into 2048 bytes */
+    {"--validate-config", 0U, VALUE_LONG_NONE}, /* its length counts once expanded, where bootstrap resolves it */
 };
 
 int
@@ -137,7 +137,7 @@ values_path_too_long(const char* value, size_t capacity, int too_long) {
         return dsd_iq_capture_derive_paths(value, data_path, sizeof data_path, meta_path, sizeof meta_path, err,
                                            sizeof err)
                    != DSD_IQ_OK
-               && strcmp(value, ".json") != 0;
+               && dsd_strcasecmp(value, ".json") != 0;
     }
     return capacity != 0U && len >= capacity;
 }
@@ -189,6 +189,11 @@ values_check_input(const dsd_cli_argv_occurrence* occ, dsd_cli_argv_check* out) 
 
 static int
 values_check_output(const dsd_cli_argv_occurrence* occ, dsd_cli_argv_check* out) {
+    /* A sink or host holding a control character is refused here, from the command line, where a forged or swallowed
+       value comes from; a config's or a host's own name is taken as it is. */
+    if (dsd_text_has_control_byte(occ->value)) {
+        return values_refuse(occ, out, DSD_CLI_ARGV_CONTROL_BYTE, 0);
+    }
     const dsd_output_spec_status st = dsd_output_spec_classify(occ->value, NULL);
     if (st == DSD_OUTPUT_SPEC_OK) {
         return 0;

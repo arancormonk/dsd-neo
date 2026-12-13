@@ -212,7 +212,6 @@ typedef enum {
     DSD_OUTPUT_SPEC_SINK_TOO_LONG, /**< a sink name longer than DSD_AUDIO_DEVICE_NAME_MAX bytes */
     DSD_OUTPUT_SPEC_BAD_PORT,      /**< a port field that is no whole number from 1 to 65535 */
     DSD_OUTPUT_SPEC_EXTRA_FIELD,   /**< `udp:host:port:more` */
-    DSD_OUTPUT_SPEC_CONTROL_BYTE,  /**< a control character anywhere (a sink or host name the log prints) */
 } dsd_output_spec_status;
 
 /** The size of the option value an `-o` spec is held in (dsd_opts::audio_out_dev). */

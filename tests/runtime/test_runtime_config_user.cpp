@@ -9497,9 +9497,9 @@ test_refused_device_name_fails_the_load(void) {
     return rc;
 }
 
-/* Issue #1037: a pulse_source or pulse_sink holding a control character (a tab here) is refused whole by the loader,
-   which logs the key and never the value, and --validate-config reports it as an error: a start would refuse that
-   output, and the log prints the name. Before, both took it. A name with ':' still loads. */
+/* Issue #1037: a pulse_source or pulse_sink holding a tab is the config's own name, taken as it is (only a command
+   line's -o refuses a control character, where a forged or swallowed value comes from): it loads and validates clean,
+   as docs/config-system.md promises for tabs. */
 static int
 test_device_name_control_byte_refused(void) {
     static const struct {
@@ -9513,15 +9513,12 @@ test_device_name_control_byte_refused(void) {
     const std::string kept = "[recording]\nrdio_system_id = 154\n";
     int rc = 0;
     for (const auto& k : k_keys) {
-        const std::string ini = kept + k.section + k.key + " = \"SECRETMARK\tb\"\n";
+        const std::string ini = kept + k.section + k.key + " = \"name\tb\"\n";
         dsdneoUserConfig cfg{};
-        g_log_text[0] = '\0';
         const int load_rc = load_device_config_bytes(ini, nullptr, &cfg);
-        if (load_rc != DSD_USER_CONFIG_DEVICE_NAME_REFUSED || cfg.rdio_system_id != 0
-            || strstr(g_log_text, "holds a control character; the config is refused whole") == nullptr
-            || strstr(g_log_text, "SECRETMARK") != nullptr) {
-            DSD_FPRINTF(stderr, "FAIL: %s with a tab: rc %d, kept %d (log: '%.200s')\n", k.key, load_rc,
-                        cfg.rdio_system_id, g_log_text);
+        const char* got = strcmp(k.key, "pulse_source") == 0 ? cfg.pulse_input : cfg.pulse_output;
+        if (load_rc != 0 || cfg.rdio_system_id != 154 || strcmp(got, "name\tb") != 0) {
+            DSD_FPRINTF(stderr, "FAIL: %s with a tab: rc %d, kept %d\n", k.key, load_rc, cfg.rdio_system_id);
             rc = 1;
         }
         char path[DSD_TEST_PATH_MAX];
@@ -9531,15 +9528,8 @@ test_device_name_control_byte_refused(void) {
         dsdcfg_diagnostics_t diags;
         DSD_MEMSET(&diags, 0, sizeof diags);
         (void)dsd_user_config_validate(path, &diags);
-        bool reported = false;
-        for (int j = 0; j < diags.count; j++) {
-            reported = reported
-                       || (diags.items[j].level == DSDCFG_DIAG_ERROR && strcmp(diags.items[j].key, k.key) == 0
-                           && strstr(diags.items[j].message, "Device name holds a control character") != nullptr
-                           && strstr(diags.items[j].message, "SECRETMARK") == nullptr);
-        }
-        if (!reported) {
-            DSD_FPRINTF(stderr, "FAIL: --validate-config did not report %s with a tab (%d errors)\n", k.key,
+        if (diags.error_count != 0) {
+            DSD_FPRINTF(stderr, "FAIL: --validate-config refused %s with a tab (%d errors)\n", k.key,
                         diags.error_count);
             rc = 1;
         }

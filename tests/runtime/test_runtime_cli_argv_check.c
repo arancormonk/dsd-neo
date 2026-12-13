@@ -1173,9 +1173,18 @@ src_csv_refusal_imports_nothing(void) {
 
 /* --iq-capture .json names an empty data file: the value pass leaves it to the capture's own refusal, which says
    why. Before, the pass called it too long. */
+static int test_iq_capture_suffix_left_to_the_capture(const char* name);
+
 static int
 test_iq_capture_json_left_to_the_capture(void) {
-    static const char* const args[] = {"--iq-capture", ".json", "--print-config", NULL};
+    int rc = test_iq_capture_suffix_left_to_the_capture(".json");
+    rc |= test_iq_capture_suffix_left_to_the_capture(".JSON"); /* the capture reads the suffix in any case */
+    return rc;
+}
+
+static int
+test_iq_capture_suffix_left_to_the_capture(const char* name) {
+    const char* const args[] = {"--iq-capture", name, "--print-config", NULL};
     static char storage[ARGS_MAX + 1][ARG_BYTES];
     char* argv[ARGS_MAX + 2];
     const int argc = build_argv(args, storage, argv);
@@ -1192,7 +1201,7 @@ test_iq_capture_json_left_to_the_capture(void) {
     if (rc != 0 || prc != DSD_PARSE_ERROR || exit_rc != 1
         || strstr(err, "Invalid --iq-capture path: derived data path is empty") == NULL
         || strstr(err, "too long") != NULL) {
-        DSD_FPRINTF(stderr, "--iq-capture .json: value pass %d, rc %d exit %d\n%s\n", (int)chk.status, prc, exit_rc,
+        DSD_FPRINTF(stderr, "--iq-capture %s: value pass %d, rc %d exit %d\n%s\n", name, (int)chk.status, prc, exit_rc,
                     err);
         rc = 1;
     }
@@ -1316,7 +1325,6 @@ test_value_refusal_leaves_files_alone(void) {
         {{"-c", "{ini}", "-X", "-1ABC123DEF", NULL}, "-X expects exactly 11 hex chars (WACN[5]+SYSID[3]+NAC[3])"},
         {{"-c", "{ini}", "-X", "", NULL}, "Option -X requires a non-empty argument"},
         {{"-c", "{ini}", "-M", "{m17long}", NULL}, "-M value is longer than 49 bytes"},
-        {{"-c", "{ini}", "--validate-config", "{vc2048}", NULL}, "--validate-config path is too long"},
     };
 
     long_values_init();

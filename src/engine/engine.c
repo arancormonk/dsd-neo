@@ -5956,7 +5956,12 @@ engine_run_session(dsd_opts* opts, dsd_state* state, const dsd_engine_lifecycle_
 
     /* An I/Q replay decodes on its capture's clock (issue #572). Selected first, before common setup writes its first
        record (the P25 SM log's event=init) and before the stream, the watchdog or a frontend reads the clock. Only on
-       a state no run has used yet; this run uses it. */
+       a state no run has used yet; this run uses it. An output that is none refuses the run first (issue #1037), before
+       a replay is read or the clock moves. */
+    if (dsd_engine_setup_check_output(opts) != 0) {
+        rc = 1;
+        goto ENGINE_OUT;
+    }
     const int enter_rc = dsd_engine_decode_clock_enter_replay(opts, state);
     state->engine_fresh = 0U;
     /* A state an earlier run used may still say its carrier was two-slot TDMA: this run proves its own. */
