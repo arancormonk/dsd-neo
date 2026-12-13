@@ -6100,6 +6100,7 @@ if(DSD_ENABLE_QT_UI)
         ui/test_ui_qt_session_args_receiver.cpp
         ui/test_ui_qt_session_args_add_sites.cpp
         ui/test_ui_qt_session_args_receiver_edit.cpp
+        ui/test_ui_qt_session_args_structure.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/site_groups.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/saved_systems_model.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/local_day_watch.cpp
@@ -30213,9 +30214,15 @@ endif()
 # Issue #708: each start path's call recording argv through the real CLI parser, and Settings' live recording
 # switches through the real command bridge and queue.
 if(DSD_ENABLE_QT_UI)
+    # Issue #1044: with the Android service's check of a start's arguments (JNI-free), which the app's own must match.
     add_executable(
         dsd-neo_test_ui_qt_session_args_parse
         ui/test_ui_qt_session_args_parse.cpp
+        ${PROJECT_SOURCE_DIR}/android/start_argv.cpp
+    )
+    target_include_directories(
+        dsd-neo_test_ui_qt_session_args_parse
+        PRIVATE ${PROJECT_SOURCE_DIR}/android
     )
     if(NOT APPLE AND (CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang"))
         # GNU ld --wrap stands in for a session that closes between the bridge's two submissions.

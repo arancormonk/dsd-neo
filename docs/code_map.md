@@ -22744,7 +22744,11 @@ Qt Quick frontend (`src/ui/qt`):
     "Start “Name”" for a saved system alone, else "Listen with its settings". `requestListen()` runs the one action, or
     opens `listenMenu` (an `ActionMenu`, whose rows take an `accessibleName`) over a snapshot of several, or of a lone
     action that cannot run (an avoided saved system), whose row shows it disabled with its reason; the buttons'
-    `listenAccessibleName()` says that reason too. `listenWith()` stops the session as a site restart does and leaves
+    `listenAccessibleName()` says that reason too. Issue #1044 (B1): `requestListen()` checks each action's start first
+    (`checkedListenActions()`: `savedSwitchRefusal()` for a saved system, `scanSwitchRefusal()` for a list held on its
+    row), never in the `listenActions` binding, and shows one that cannot start disabled with the reason, as an avoided
+    site; `listenWith()` checks the picked one again before anything stops (Settings can change while the menu is
+    open) and reopens the menu refreshed when it is refused. `listenWith()` stops the session as a site restart does and leaves
     `pendingRestart` `{kind: "scan", uid, holdTarget}` (or `{uid}` for a saved system) for `finishPendingRestart()`, so
     the hold rides only that request: a Back or another start drops it, a USB permission wait carries it to the grant
     (`pendingStartHold`), and a refused or failed start's Retry starts the list unheld. The decoder parks the target
@@ -22859,8 +22863,9 @@ Qt Quick frontend (`src/ui/qt`):
   `session_args_extra_incomplete()`, walked as the decoder walks its argv): one that ends on an option still waiting
   for its value (`--profile`, `-C`) or holds a bare `--` that is no long option's value refuses the start with
   `SessionArgsError::ExtraIncomplete`, so no such field takes `--dmr-chan-overrides` as a value or ends the options
-  before it. The decode flag's tokens are not checked that way; they come first, and the options the app always
-  appends after them (`-T` or `--tg-lockout-*`) stand between them and `--dmr-chan-overrides`. A file that cannot be
+  before it. The decode flag's tokens get the same check since issue #1044 (as part of the start's structural check,
+  "Qt start check" below); they come first, and the options the app always appends after them (`-T` or
+  `--tg-lockout-*`) stand between them and `--dmr-chan-overrides`. A file that cannot be
   written, or whose path does not fit
   the CLI's 1023 bytes, never stops the start: it starts without the option, logs a warning and posts a
   `json_store_post_notice()` for `dmr_channels/<uid>.csv`, which `StoreNotices` lists as `unwritten` (store
@@ -28526,8 +28531,9 @@ receiver. `UI_QT_SESSION_ARGS` (`test_ui_qt_session_args_receiver.cpp`), `UI_QT_
 and the backup suites cover it.
 
 `Main.qml startSession()` resolves each start's map once (`sessionArgs.withAppReceiver()`) and refuses it before any
-USB request when the preflight does (`startRefusal()`: `preflightError()` for a system, Explore or a search,
-`scanListStarter.preflightBundle()` for a scan), through `refuseStart()` with the refusal's category. The USB gate
+USB request when the preflight does (`startRefusal()`: `preflightError()` then the in-memory `sessionArgs.build(map,
+kind)` for a system, Explore or a search, `scanListStarter.preflightBundle(uid, companions, holdTarget)` for a scan;
+issue #1044, below), through `refuseStart()` with the refusal's category. The USB gate
 (the resolved map's kind and serial, R22: the receiver the app builds, never one an As saved start's Advanced arguments
 choose), the failure card's label and the host's start read the resolved map; the attempt (`attemptedSource.input`), a
 USB wait (`pendingStart`) and a restart keep the map as given, so Retry and a grant resolve again and a marked map is
@@ -28540,7 +28546,8 @@ is edited to, and Save as system
 from the Spectrum and an operator's hold keep its serial (`heldExploreSystem()`, `foundSessionSystem()`).
 `sessionTuning` is the stored tuning, so a talkgroup list attaches. Edit source routes by `failureRepair()`: Settings'
 Receiver sheet (`SettingsScreen.revealReceiver()`) for an overridden start's receiver refusals and run-time receiver
-failures, the app's Extra decoder arguments for its own, an avoided site's site list, else the item's editor. While a
+failures, the app's Extra decoder arguments for its own on any start, As saved included (issue #1044, B3; the card's
+Edit then reads "Edit arguments", `FailureCard.editText`), an avoided site's site list, else the item's editor. While a
 receiver is set Explore and Signal search do not follow the attached kind and do not overwrite their remembered
 source; Home's Explore card, its pin (`ListenPins`, `AppPrefs::appReceiverSet()`) and the start share one readiness
 rule (`exploreKind`/`exploreReady`); the receiver line of a shared-title card, or of a card whose sites use several
@@ -28610,7 +28617,8 @@ back after a session over rows that changed meanwhile (`tst_main_app_receiver.qm
 `test_listen_overlays_close_with_listen`). The chooser's
 Remove site… (a `ConfirmDialog` owned by `SiteChooserSheet`, by uid) is offered and confirmed only while the decoder
 is Idle and not transitioning; a manual switch preflights the destination with `savedSwitchRefusal()` (`startRefusal()` on
-the resolved start, then the side-effect-free `sessionArgs.build()` verdict on it, shared with `leaveSearchFor()`;
+the resolved start, the side-effect-free `sessionArgs.build(map, "saved")` verdict included, shared with `leaveSearchFor()`
+and Listen; a structural refusal reads its `shortText`, the sentence without the card's instruction;
 Airspy settings the engine's configuration refuses outright are `AirspySettings`, "airspy-settings", also when the
 extra options choose the input, since the `--airspy-*` options still carry them) before it stops anything, and
 `revealSwitchRefusal()` scrolls the refusal into view (every row laid out first, the one refused before included); a
@@ -28658,8 +28666,10 @@ search checks its ranges against the receiver the running session opened, as the
 (`MetricsModel::radioSource()` and `session_args_search_resume_error()`, wired by `make_signal_search()` in
 `signal_search_model.cpp`, which `qt_ui.cpp` and the test both build the model with; r5 L1), so a search an Advanced
 `-i` moved off the saved Airspy resumes what it started with. The scan-list editor's Save
-holds a list to its own tuner (`ScanListStarter::validateSaved()`); its next-start notes come from `validate()` only
-when the app receiver applies. `ScanListStarter::preflightBundle(primaryUid, companionUids)` (lists by UID through
+holds a list to its own tuner (`ScanListStarter::validateSaved()`, without the structural check, issue #1044); its
+next-start notes come from `validate()` when the app receiver applies, else from that same preparation, with the
+decoder's check of the argv asked apart in memory (`startStructureRefusal()`), so a list is prepared once. `ScanListStarter::preflightBundle(primaryUid,
+companionUids, holdTarget)` (lists by UID through
 `setListLookup()`) runs only cheap checks in memory and writes nothing (R20): a missing or draft list, each list's
 settings and tuner as its start builds it on the receiver it runs on (app receiver refusals, app extra options,
 endpoint, serials, TETRA rate), an Airspy's range over manual targets and imported-CSV targets (a read-only pass, only
@@ -28678,6 +28688,55 @@ receiver the session's site was saved on, and rows outside RadioReference on dif
 PPM, bias tee and default gain for RTL-SDR and RTL-TCP are the shared Radio defaults, not per-device values; an
 rtl_tcp start with the bias tee off sends
 no tee-off command (as As saved); auto-start with an attached serial it cannot read keeps the kind decision (D9).
+
+#### Qt start check (issue #1044)
+
+The builder checks every argv it builds as the decoder's structural check (`dsd_cli_check_argv()`, #1037) will, on the
+argv the Android service would hand the bootstrap (`Utf8Argv` in `session_args.cpp`: the program name first, each
+element by `dsd_utf16_to_utf8()`, an unpaired surrogate U+FFFD, U+0000 refused as unreadable, every copy erased). Every
+Qt argv starts `--frontend none`, so the bootstrap's lone-`.ini` shortcut never applies. It runs at the end of
+`session_args_build()` (the app receiver's tail, a recording folder and the DMR channels path included) and of
+`session_args_scan_build_lists()`, after every existing refusal, whose codes and sentences are unchanged; a held scan's
+argv is checked again (`session_args_argv_sound()`). A refusal is `SessionArgsError::ExtraStructure`
+("extra-structure") with a `SessionArgsFault`: the field (`SessionArgsField`: the source's extra arguments, the app's,
+the decode options, or the item for a stored value) and the decoder's own value-free sentence
+(`dsd_cli_format_argv_refusal()`), an operand's or unknown option's argument number counted inside its field
+(`TypedRuns` records where each typed field's tokens went). `session_args_structure_text()` gives the card's sentence
+and, as `shortText`, the one without its instruction for the site chooser, Signal search and the Listen menu; the
+category is "appExtras" for the app's field (Edit opens Settings' Extra decoder arguments on any start, the button
+reading "Edit arguments"), "item" otherwise. No argument text is ever shown.
+
+The argv's own split of each typed field is kept as it always was, and the gates read exactly its tokens (B7, B9): a
+start's two extra-options fields are joined by a space, the whole trimmed and split on ASCII whitespace, each token
+the field's it starts in (`joined_extra_tokens()`); a scan splits the app's without trimming (`scan_extra_tokens()`,
+`session_args_scan_extras()`); the decode flag is trimmed and split (`typed_tokens()`); a lone surrogate is U+FFFD
+first. `typed_inputs()` and `typed_scan_prefs()` rewrite the fields to those tokens at every entry point, the decode
+flag and its radio settings' copy included, so no gate and the argv ever read a field differently. The decode options
+get the extra options' completeness gate (B8): a `--` or a value option left at their end would change how the app's
+own options after them read. A stored relative path that starts with `-` (a CSV, a scan's target file, the file
+source, the Vertex keystream file) is passed as `./path` (`stored_path_arg()`, B10), so no stored value reads as an
+option. With those, a typed field can no
+longer end the options or take what follows it; a refusal outside any field is the item's. Limits: an optional value
+(`--config` then a file in the next field) and `-r` playback can still span fields, judged on the whole argv, and when
+more than one field is wrong the one the decoder reads first is named.
+
+`SessionArgsBuilder::build(map, kind)` is the in-memory check: for kind "saved" it adds the saved system's DMR channels
+file by name and, where the start records, a stand-in recording folder (`addStartPaths()`); it writes nothing. Main
+runs it in `startRefusal()` after the preflight, so nothing the build refuses asks for USB access or opens a device;
+`preflightBundle()` and the start's `startLists()` run every list's own checks and the joins first, then the decoder's
+check of the whole session's argv in memory (every list, the recording folder, the receiver's options, the hold;
+`sessionStructureRefusal()`), so the preflight and the start name the same refusal first; the scan editor asks `startStructureRefusal()` for its
+next-start note. Before a running session stops, the start is checked:
+`savedSwitchRefusal()` (site chooser, Signal search), Explore here (`leaveSearchFor()`), Listen with its settings
+(`checkedListenActions()`, at the request and at the pick, B1) and GPS roaming (`SiteRoaming::setStartCheck()`, wired
+to `SessionArgsBuilder::startRefusalText()`; `attemptStop()` ends a refused destination's switch as a refusal and drops
+the readings, as a site that does not stop does, B5). The save checks (`session_args_saved_row_error()`,
+`ScanListStarter::validateSaved()`) leave the structure to the start (`SessionArgPrefs::checkStructure`). Still found
+after the USB request, as before: scan target generation and entry profiles, recording storage, the host's own
+refusals, and what changes while a USB grant is pending (the grant's start checks again). The Android service's own
+check (`nativeCheckArgv`, kind 15) stays as the backstop. Tests: `UI_QT_SESSION_ARGS`
+(`test_ui_qt_session_args_structure.cpp`), `tst_main_app_receiver.qml`, `tst_site_restart.qml`,
+`tst_main_session_tools.qml` (`test_listen_refuses_before_the_session_stops`), `tst_site_roaming.qml` (`test_15a`).
 
 #### Qt scan-list start path
 
