@@ -5570,18 +5570,48 @@ suite runs under this compiler.
   socket on port + 2 (`udp_sockfdA`), opened through the `connect_analog` member of the runtime UDP audio hook table
   (`<dsd-neo/runtime/udp_audio_hooks.h>`, installed by the engine), muted or not: the mute toggle reopens local
   devices only, so a socket skipped while muted would stay closed. `udp_socket_blasterA()` skips an invalid socket.
-  A new UDP target (`svc_udp_output_config()`) closes an open analog socket, which still sends to the old host and
-  port, and reopens it for the new target at once; with none open it opens one only when the current mode writes to
-  it. Idempotent, decoder thread only; a failure is logged once and leaves that family silent.
+  A new UDP target (`svc_udp_output_config()`, issue #1020) goes through `udp_audio_retarget()`
+  (`<dsd-neo/io/udp_socket_connect.h>`): one lookup of the host, then both sockets, digital and analog (port + 2,
+  so a port above 65533 is refused), are made before the old ones close, and a refusal changes nothing; on success the
+  local device streams close and a trunked EDACS session turns `-8` off as at startup. It is refused while the M17
+  UDP/IP frame receiver runs (`svc_m17_ip_receiver_runs()`), which reads its frames from `udp_sockfd`. The ensure
+  helpers are idempotent, decoder thread only; a failure is logged once and leaves that family silent.
   `DSD_APP_CMD_DECODE_MODE_SET` and the RadioReference import (both through `decode_mode_apply_value()`) call them,
   and so does `DSD_APP_CMD_CONFIG_APPLY` when its `[mode]` moves the session between the analog and digital families
   or lands on a digital mode that writes raw audio (an EDACS session, `-8`). Input Monitor turned on
   (`DSD_APP_CMD_INPUT_MONITOR_TOGGLE`) ensures the analog sink itself and stays off, with a toast, when it cannot
   open. Which streams open: `openAudioOutput()` and `dsd_audio_ensure_digital_output()` open the raw stream when it
   has a writer (`dsd_audio_raw_writer()`: `-8` or an EDACS session), while
-  `dsd_audio_reconfigure_output_for_input_policy()`, which closes and reopens for a new async policy, reopens the raw
-  stream when it was open (or `-8` is on), so it keeps an EDACS session's without reading the state. Tests:
-  `CORE_AUDIO_ENSURE_OUTPUT`, `APP_COMMAND_QUEUE`, `APP_CONTROL_ACTIONS`, `APP_CONTROL_RR_APPLY`, `UI_MENU_SERVICES`.
+  `dsd_audio_reconfigure_output_for_input_policy()`, which closes and reopens for a new async policy, and
+  `dsd_audio_reopen_output()` (an unmute) reopen each stream that was open plus the ones the mode writes, so an EDACS
+  session's raw stream stays without reading the state, and a digital stream an analog scan row left open is still
+  there for the configured mode when the scan ends. Tests: `CORE_AUDIO_ENSURE_OUTPUT`, `CORE_AUDIO_SWITCH_OUTPUT`,
+  `APP_COMMAND_QUEUE`, `APP_CONTROL_ACTIONS`, `APP_CONTROL_RR_APPLY`, `UI_MENU_SERVICES`.
+- Output device switch (issue #1020, `dsd_audio_switch_output_device()`, `<dsd-neo/core/audio.h>`): the output device
+  command (`svc_set_pulse_output()`: the terminal chooser, the Audio menu's Pulse output entry, the API's
+  `pulse_out_set`) and a live config's `[output]` move the running output. Both local streams, digital and raw, open on
+  the new device whatever the mode writes now (a scan row may have displaced the configured family; the M17 receiver
+  and encoder monitor write digital under an analog preset), before the old ones close; a device that does not open
+  changes nothing and the command fails. On success the options name the device as a saved config reopens it
+  (`audio_out_dev = "pulse:NAME"` or `"pulse"`, `pa_output_idx`, `audio_out_type = 0`; issue #1028), and every call
+  reopens, the device already set included. Muted or not it opens; the mute flag stays. A config apply
+  (`apply_cfg_pulse_out_hot_restart()`, `backend = "pulse"` over a Pulse output) whose device is the one that plays
+  only opens the streams the staged mode writes that are missing (`dsd_audio_open_missing_output()`, in the policy
+  of the ones that play, both opened before either is installed), so it never opens a second copy of a stream that
+  plays (which would take a third stream at once); another device goes through the switch. On failure it puts the
+  spec back and fails the apply (autosave off). Every open and reopen (`openAudioOutput()`, the unmute's
+  `dsd_audio_reopen_output()`, the input-policy reopen) opens the streams the mode writes first, needed (the raw one for
+  `-8` or an EDACS session, the digital one for any but the analog-only modes, as `openAudioOutput()` always did), then
+  each other stream that was open, kept: one that does not reopen is logged and the needed ones play on. The
+  input-policy reopen reads no decoder state, so there an open raw stream (an EDACS session's) stays needed. Limits: a
+  backend that refuses a second output stream, or the idle stream's format (PortAudio's JACK host API and an 8 kHz
+  digital stream), fails the switch and the old output plays on; a sink name no device has opens on the default sink
+  under PipeWire (issue #1058); an M17 UDP/IP receiver or stream encoder run under an analog preset finds a digital
+  stream for its voice only when one is open (as before); a same-device config stream that fails and then opens on the
+  family switch's ensure plays while the load reports the failure (autosave off); the command waits out a held DMR BS
+  carrier or an EDACS analog call, as every audio command does (`k_deferred_commands`); a PulseAudio server that stops
+  answering can hold the decoder in an output open or close (issue #1068). Tests: `CORE_AUDIO_SWITCH_OUTPUT`,
+  `APP_COMMAND_QUEUE`, `UI_MENU_SERVICES`, `RUNTIME_CONFIG_APPLY`.
 - Runtime input switch (issue #634, `<dsd-neo/core/audio_input_switch.h>`, `src/core/audio/dsd_audio_input_switch.c`):
   `dsd_audio_switch_input()` replaces the running PCM or symbol input with the one a request names (a WAV or headerless
   PCM file, a float symbol stream, a symbol capture, UDP, a connected TCP socket, a Pulse device), on the decoder
@@ -5947,6 +5977,11 @@ suite runs under this compiler.
       neighbour site's) with the rest, and a DMR network change does not take them out. Decided limit (discussion
       #900): control channels a site announces are hunt candidates until the next carrier loss, as before.
   - Config system (schema, expansion, user config), logging, memory helpers, rings, RT scheduling
+    - Decoder thread audio state: `dsd_engine_run_with_lifecycle()` enters the decoder thread's audio state for the
+      run (`dsd_thread_audio_enter()`, a single-threaded COM apartment on Windows) and leaves it after the session
+      closed its streams. The decoder thread opens the session's devices (a moved output, a Pulse input), and the
+      terminal's device chooser can initialize the backend first on its own thread, so a blocking WASAPI stream
+      would otherwise open on a thread without an apartment. Test: `ENGINE_REPLAY_READ_ERROR`.
     - Floating-point mode (`include/dsd-neo/runtime/fp_mode.h`, `src/runtime/fp_mode.c`, issue #672 B12):
       `DSD_NEO_FTZ_DAZ` is a start-time setting. `dsd_bootstrap_apply_fp_mode()` (`bootstrap/system.c`, called from
       `dsd_engine_run_with_lifecycle()` before any stream or watchdog thread) resolves it once per run (unset: each

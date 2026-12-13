@@ -45,6 +45,30 @@ int openAudioInput(dsd_opts* opts);
  * EDACS addressing selected). Returns 0 on success.
  */
 int openAudioOutput(dsd_opts* opts, const dsd_state* state);
+/**
+ * @brief Close the local output streams and open them again (an unmute): every stream that was open, plus the ones
+ * openAudioOutput() opens for the current mode, so a stream a scan row, a family switch or a device switch opened is
+ * not lost. A digital stream kept only because it was open (under an analog preset) that does not reopen is logged and
+ * left closed. Decoder thread only. Returns 0 on success, -1 when a stream the mode writes did not open (none is open
+ * then).
+ */
+int dsd_audio_reopen_output(dsd_opts* opts, const dsd_state* state);
+/**
+ * @brief Open the local streams openAudioOutput() would open for the current mode that are not open, on the device set,
+ * leaving the open ones alone (a config naming the device that plays, issue #1020). A new stream takes the policy of
+ * the ones that play. Decoder thread only. Returns 0 when every such stream is open, -1 when one did not open.
+ */
+int dsd_audio_open_missing_output(dsd_opts* opts, const dsd_state* state);
+/**
+ * @brief Move the local output to the device @p name (issue #1020): the device name as the output takes it, "" for
+ * the default device. Opens both local streams, digital and raw, on the new device before the old ones close, so a
+ * device that does not open changes nothing: the old streams play on and -1 is returned (a name longer than
+ * DSD_AUDIO_DEVICE_NAME_MAX is refused the same way). On success the old streams are closed, and the options name the
+ * device as a saved config reopens it (issue #1028): pa_output_idx = NAME (empty for the default), audio_out_dev =
+ * "pulse:NAME" (or "pulse"), audio_out_type = 0. Every call reopens, the device already set included. The mute flag
+ * (audio_out) is left alone. @p name may point into @p opts. Decoder thread only.
+ */
+int dsd_audio_switch_output_device(dsd_opts* opts, const char* name);
 /** @brief Close audio input stream if open. */
 void closeAudioInput(dsd_opts* opts);
 /** @brief Close audio output stream if open. */

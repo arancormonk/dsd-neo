@@ -11,6 +11,8 @@
 #include <dsd-neo/engine/channel_scan.h>
 #include <dsd-neo/engine/engine.h>
 #include <dsd-neo/platform/audio.h>
+#include <dsd-neo/platform/platform.h>
+#include <dsd-neo/platform/sockets.h>
 #include <dsd-neo/protocol/nxdn/nxdn_trunk_diag.h>
 #include <dsd-neo/runtime/config.h>
 #include <math.h>
@@ -19,6 +21,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#if !DSD_PLATFORM_WIN_NATIVE
+#include <sys/socket.h>
+#endif
 #include "../../src/platform/audio_stream_internal.h"
 #include "dsd-neo/core/opts_fwd.h"
 #include "dsd-neo/core/safe_api.h"
@@ -414,9 +419,33 @@ test_session_boundary_clears_the_m17_lost_end_fallback(void) {
     return rc;
 }
 
+/* The UDP output sockets and the M17 frame socket a session closes are marked closed: a host running another session
+   on the same options would otherwise have the next UDP output change close a number the system gave a new socket. */
+static int
+test_cleanup_marks_its_sockets_closed(void) {
+    dsd_opts* opts = NULL;
+    dsd_state* state = NULL;
+    if (init_test_runtime(&opts, &state) != 0) {
+        return 1;
+    }
+    int rc = expect_true("socket-init", dsd_socket_init() == 0);
+    opts->udp_sockfd = dsd_socket_create(AF_INET, SOCK_DGRAM, 0);
+    opts->udp_sockfdA = dsd_socket_create(AF_INET, SOCK_DGRAM, 0);
+    opts->m17_udp_sock = dsd_socket_create(AF_INET, SOCK_DGRAM, 0);
+    rc |= expect_true("sockets-open", opts->udp_sockfd != DSD_INVALID_SOCKET && opts->udp_sockfdA != DSD_INVALID_SOCKET
+                                          && opts->m17_udp_sock != DSD_INVALID_SOCKET);
+    dsd_engine_cleanup(opts, state);
+    rc |= expect_true("udp-sockfd-closed", opts->udp_sockfd == DSD_INVALID_SOCKET);
+    rc |= expect_true("udp-sockfdA-closed", opts->udp_sockfdA == DSD_INVALID_SOCKET);
+    rc |= expect_true("m17-udp-sock-closed", opts->m17_udp_sock == DSD_INVALID_SOCKET);
+    free_runtime_quietly(opts, state);
+    return rc;
+}
+
 int
 main(void) {
     int rc = 0;
+    rc |= test_cleanup_marks_its_sockets_closed();
     dsd_opts* opts = NULL;
     dsd_state* state = NULL;
 

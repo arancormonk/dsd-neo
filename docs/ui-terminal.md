@@ -341,6 +341,18 @@ Main Menu
 └── Quit DSD-neo                                 q
 ```
 
+### Switching the output
+
+Audio > Switch output moves the running output. The new output opens before the old one closes, so one that cannot
+open changes nothing: the old output keeps playing, and the message reads `Failed, output unchanged (see log): ...`.
+
+- `Pulse output device...` lists the sound devices and moves the output to the one chosen, `Pulse digital output`
+  to the device last chosen (from UDP output, back to it). A muted output stays muted, and the message says so
+  (`Applied, output muted: ...`). The device chosen is the one a save and the exit autosave keep.
+- `UDP output...` sends the audio to the host and port given, the analog and source audio to port + 2, and closes the
+  sound device. A host that does not resolve, or a port above 65533 (no port + 2), keeps the output as it was. While
+  M17 UDP/IP frames are being decoded (`-fU`) the UDP output cannot change: those frames arrive on its socket.
+
 ### Switching the input
 
 Every row under Input > Switch source closes the input in use and opens the new one, and so do `Replay last capture`

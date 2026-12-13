@@ -487,6 +487,10 @@ test_basic_pulse_config_apply(void) {
     DSD_SNPRINTF(opts->audio_out_dev, sizeof opts->audio_out_dev, "%s", "pulse");
     opts->audio_out_type = 0;
     opts->frontend_kind = DSD_FRONTEND_NONE;
+    /* The config's sink is opened (issue #1020): a layout with no channels, which every backend refuses, keeps the
+       test off the host's sound devices. */
+    opts->pulse_raw_out_channels = 0;
+    opts->pulse_digi_out_channels = 0;
 
     dsdneoUserConfig cfg = {0};
     cfg.has_input = 1;
@@ -3717,13 +3721,27 @@ test_ui_output_lrrp_and_p25_parameter_commands_dispatch_through_queue(void) {
     DSD_SNPRINTF(in_dev_before, sizeof in_dev_before, "%s", opts->audio_in_dev);
     const int in_type_before = opts->audio_in_type;
 
+    /* The output command opens the device (issue #1020). A layout with no channels, which every backend refuses, makes
+       it fail on any host without touching a sound device: the output stays as it was, and the command says so. */
+    char out_dev_before[sizeof opts->audio_out_dev];
+    DSD_SNPRINTF(out_dev_before, sizeof out_dev_before, "%s", opts->audio_out_dev);
+    const int out_type_before = opts->audio_out_type;
+    const int raw_channels = opts->pulse_raw_out_channels;
+    const int digital_channels = opts->pulse_digi_out_channels;
+    opts->pulse_raw_out_channels = 0;
+    opts->pulse_digi_out_channels = 0;
     dsd_app_command_submit(DSD_APP_CMD_PULSE_OUT_SET, "speaker", sizeof "speaker");
+    rc |= expect_int_eq("Pulse output command drain count", dsd_app_drain_cmds(opts, state), 1);
+    rc |= expect_true("a sink that does not open keeps the output", strcmp(opts->audio_out_dev, out_dev_before) == 0);
+    rc |= expect_int_eq("and its type", opts->audio_out_type, out_type_before);
+    rc |= expect_true("a sink that does not open says so",
+                      strstr(state->ui_msg, "Failed, output unchanged (see log): Pulse output -> speaker") != NULL);
+    opts->pulse_raw_out_channels = raw_channels;
+    opts->pulse_digi_out_channels = digital_channels;
     dsd_app_command_submit(DSD_APP_CMD_PULSE_IN_SET, "microphone", sizeof "microphone");
     int applied = dsd_app_drain_cmds(opts, state);
 
-    rc |= expect_int_eq("Pulse I/O command drain count", applied, 2);
-    rc |= expect_true("Pulse output selects pulse device", strcmp(opts->audio_out_dev, "pulse") == 0);
-    rc |= expect_int_eq("Pulse output selects pulse backend", opts->audio_out_type, 0);
+    rc |= expect_int_eq("Pulse input command drain count", applied, 1);
     /* The switch opens the device (issue #634), which the host may not have; the null audio backend opens any. Either
        the input runs under the name a saved config reopens, or the one before it runs on. */
     if (opts->audio_in_stream != NULL) {

@@ -61,6 +61,35 @@ static char g_data_path[DSD_TEST_PATH_MAX];
 static int g_truncate_mode;
 static atomic_int g_cut_ok;
 
+/* The decoder thread's audio preparation (dsd_thread_audio_enter()): once before the run reads its input, left once
+   after it, with what the enter returned. */
+static atomic_int g_audio_enters;
+static atomic_int g_audio_leaves;
+static int g_reads_at_enter = -1;
+static int g_reads_at_leave = -1;
+static int g_leave_arg;
+
+// GNU ld --wrap requires these exact external symbol names.
+// NOLINTBEGIN(bugprone-reserved-identifier,cert-dcl37-c,cert-dcl51-cpp,misc-use-internal-linkage)
+int __wrap_dsd_thread_audio_enter(void);
+void __wrap_dsd_thread_audio_leave(int entered);
+
+int
+__wrap_dsd_thread_audio_enter(void) {
+    atomic_fetch_add(&g_audio_enters, 1);
+    g_reads_at_enter = atomic_load(&g_reads);
+    return 7;
+}
+
+void
+__wrap_dsd_thread_audio_leave(int entered) {
+    atomic_fetch_add(&g_audio_leaves, 1);
+    g_reads_at_leave = atomic_load(&g_reads);
+    g_leave_arg = entered;
+}
+
+// NOLINTEND(bugprone-reserved-identifier,cert-dcl37-c,cert-dcl51-cpp,misc-use-internal-linkage)
+
 /* Write the data file again with only the chunks already read. */
 static int
 cut_data_file(void) {
@@ -244,6 +273,11 @@ main(int test_argc, char** test_argv) {
                     g_truncate_mode ? "whose data file was cut short" : "read error");
         rc = 1;
     }
+    rc |= expect_true("the decoder thread is prepared for audio once, before the run reads",
+                      atomic_load(&g_audio_enters) == 1 && g_reads_at_enter == 0);
+    rc |=
+        expect_true("and left once after it, with what the enter returned",
+                    atomic_load(&g_audio_leaves) == 1 && g_reads_at_leave == atomic_load(&g_reads) && g_leave_arg == 7);
     rc |= expect_true("the read error was reported as a file input failure",
                       failure.kind == DSD_INPUT_FAILURE_FILE && failure.native_code == DSD_IQ_ERR_IO);
     if (rc == 0) {
