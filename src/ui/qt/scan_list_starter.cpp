@@ -1013,26 +1013,12 @@ ScanListStarter::preflightBundle(const QString& primaryUid, const QStringList& c
 QVariantMap
 ScanListStarter::sessionStructureRefusal(const QVariantList& session, const SessionArgPrefs& snapshot,
                                          bool tetraTargets, const QString& holdTarget) const {
-    // The argv the start will build: one list file per list (stand-ins, absolute, as every file the start names is), the
-    // recording folder where the start records, the receiver's options last, then the hold.
-    SessionArgPrefs prefs = snapshot;
-    if (m_recordingSessions != nullptr) {
-        prefs.recordingFolder = QDir::rootPath() + QStringLiteral("dsd-neo-recordings");
-    }
-    QStringList paths;
-    for (qsizetype i = 0; i < session.size(); ++i) {
-        paths << QDir::rootPath() + QStringLiteral("targets-%1.csv").arg(i + 1);
-    }
     const QVariantMap primary = session.value(0).toMap();
     QString error;
     SessionArgsFault fault;
-    QStringList args =
-        session_args_scan_build_lists(primary, QStringLiteral("100"), paths, prefs, &error, tetraTargets, &fault);
-    if (!args.isEmpty() && !holdTarget.isEmpty()) {
-        args = session_args_with_scan_hold(args, holdTarget);
-        if (args.isEmpty() || !session_args_argv_sound(args)) {
-            return {{"message", heldStartRefusal()}, {"category", "item"}, {"uid", primary.value("uid").toString()}};
-        }
+    const QStringList args = sessionCandidate(session, snapshot, tetraTargets, holdTarget, &error, &fault);
+    if (args.isEmpty() && fault.field == SessionArgsField::None && error.isEmpty()) {
+        return {{"message", heldStartRefusal()}, {"category", "item"}, {"uid", primary.value("uid").toString()}};
     }
     if (fault.field == SessionArgsField::None) {
         return {};
@@ -1046,6 +1032,30 @@ ScanListStarter::sessionStructureRefusal(const QVariantList& session, const Sess
         {"code", session_args_error_code(SessionArgsError::ExtraStructure)},
         {"detail", fault.detail},
         {"uid", primary.value("uid").toString()}};
+}
+
+QStringList
+ScanListStarter::sessionCandidate(const QVariantList& session, const SessionArgPrefs& snapshot, bool tetraTargets,
+                                  const QString& holdTarget, QString* error, SessionArgsFault* fault) const {
+    // The argv the start will build: one list file per list (stand-ins, absolute, as every file the start names is), the
+    // recording folder where the start records, the receiver's options last, then the hold.
+    SessionArgPrefs prefs = snapshot;
+    if (m_recordingSessions != nullptr) {
+        prefs.recordingFolder = QDir::rootPath() + QStringLiteral("dsd-neo-recordings");
+    }
+    QStringList paths;
+    for (qsizetype i = 0; i < session.size(); ++i) {
+        paths << QDir::rootPath() + QStringLiteral("targets-%1.csv").arg(i + 1);
+    }
+    QStringList args = session_args_scan_build_lists(session.value(0).toMap(), QStringLiteral("100"), paths, prefs,
+                                                     error, tetraTargets, fault);
+    if (!args.isEmpty() && !holdTarget.isEmpty()) {
+        args = session_args_with_scan_hold(args, holdTarget);
+        if (!args.isEmpty() && !session_args_argv_sound(args)) {
+            args.clear();
+        }
+    }
+    return args;
 }
 
 QList<quint32>

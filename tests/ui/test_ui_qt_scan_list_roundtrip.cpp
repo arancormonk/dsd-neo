@@ -53,6 +53,7 @@
 #include "saved_systems_model.h"
 #include "scan_list_starter.h"
 #include "scan_lists_model.h"
+#include "session_args.h"
 using namespace dsd_qt;
 static int failures;
 
@@ -624,6 +625,35 @@ checkReceiverSaveBundleAndExtras(const QTemporaryDir& dir) {
           && structureLast.value("code") == "extra-structure"
           && structureLast.value("detail") == "Unrecognized option (argument 1)");
     prefs.setExtraArgs(QString());
+    {
+        // The candidate the preflight judges is the session the start builds: a list file for each list, the recording
+        // folder where the start records, the hold after the last list, the receiver's options last; nothing written.
+        struct Sessions : RecordingSessions {
+            int begun = 0;
+
+            QString
+            beginSession(const QString&, const QString&, const QString&) override {
+                ++begun;
+                return QStringLiteral("/recordings");
+            }
+
+            void
+            endSession() override {}
+        } sessions;
+
+        starter.setRecordingSessions(&sessions);
+        const QStringList candidate =
+            starter.sessionCandidate({first, second}, dsd_qt::session_args_prefs(&prefs), false, "desk-1");
+        const qsizetype lastList = candidate.lastIndexOf(QStringLiteral("--trunk-scan"));
+        check(candidate.count(QStringLiteral("--trunk-scan")) == 2);
+        check(candidate.value(lastList + 2) == QStringLiteral("--trunk-scan-hold")
+              && candidate.value(lastList + 3) == "desk-1");
+        check(candidate.contains(QStringLiteral("-7")) && candidate.contains(QStringLiteral("--wav-journal")));
+        check(candidate.lastIndexOf(QStringLiteral("-i")) > lastList);
+        check(sessions.begun == 0
+              && !QFileInfo::exists(candidate.value(candidate.indexOf(QStringLiteral("--trunk-scan")) + 1)));
+        starter.setRecordingSessions(nullptr);
+    }
     check(starter.preflightBundle("bundle-a", {"bundle-b"}, QStringLiteral("--print-config")).isEmpty());
     check(starter.startStructureRefusal(first).isEmpty());
     lists.insert("bundle-b", lowCompanion);

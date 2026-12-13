@@ -82,6 +82,8 @@ test_refused_fields(void) {
          "-J needs a value, but an option follows it"},
         {"an unknown option after the source's valid one", "--strict-crc", "--bogus", "", SessionArgsField::AppExtras,
          "Unrecognized option (argument 1)"},
+        {"an unknown option among the decode options", "", "", "-fs --bogus", SessionArgsField::DecodeFlag,
+         "Unrecognized option (argument 2)"},
         {"decode options that end the options (B8)", "", "", "-fs --", SessionArgsField::DecodeFlag, ""},
         {"decode options that take what follows them (B8)", "", "", "-J -- -J", SessionArgsField::DecodeFlag, ""},
     };

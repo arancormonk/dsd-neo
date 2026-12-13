@@ -21,6 +21,7 @@ class DecryptionProfileProvider;
 class DecoderHost;
 class RecordingSessions;
 struct SessionArgPrefs;
+struct SessionArgsFault;
 
 /**
  * @brief The file name, without ".csv", a manual scan list's generated targets are written under (issue #697): the
@@ -196,6 +197,16 @@ class ScanListStarter : public QObject {
        category, field, uid} or {}. */
     QVariantMap sessionStructureRefusal(const QVariantList& session, const SessionArgPrefs& snapshot, bool tetraTargets,
                                         const QString& holdTarget) const;
+
+  public:
+    /* Issue #1044: the argv sessionStructureRefusal() checks for @p session (resolved lists) and @p holdTarget, in
+       memory: stand-ins for each list's file and the recording folder, the receiver's options, the hold. Empty when the
+       build or the hold refuses (@p error, @p fault). */
+    QStringList sessionCandidate(const QVariantList& session, const SessionArgPrefs& snapshot, bool tetraTargets,
+                                 const QString& holdTarget, QString* error = nullptr,
+                                 SessionArgsFault* fault = nullptr) const;
+
+  private:
     /* Why an imported-CSV list @p prepared (absolute paths) has no target CSV to run, or empty: none chosen, or one the
        library no longer has or that is no regular file. prepareCsv() and preflightBundle() both ask (PR follow-up). */
     QString csvSelectionError(const QVariantMap& prepared) const;

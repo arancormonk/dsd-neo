@@ -610,7 +610,7 @@ Window {
      * lists is the entry's tune instead (RTL_SET_FREQ at the row's frequency):
      * the scan resumes there and holds it, and the session stays.
      */
-    function listenWith(action, offered) {
+    function listenWith(action, offered, checked) {
         if (!action || action.enabled === false)
             return;
         if (action.key === "tune") {
@@ -621,8 +621,8 @@ Window {
         // session stops (Settings can change while the menu is open): one
         // that cannot start is shown, disabled and saying why, among the
         // actions it was picked from (@p offered), checked again, whatever
-        // the tuning is now.
-        if (mainRoot.listenRefusal(action).length) {
+        // the tuning is now. @p checked: requestListen() has just checked it.
+        if (!checked && mainRoot.listenRefusal(action).length) {
             mainRoot.showListenMenu(mainRoot.checkedListenActions(offered || [action]));
             return;
         }
@@ -648,11 +648,17 @@ Window {
     // them, as they stand when it opens. One that cannot run (an avoided saved
     // system) opens the menu too, whose row shows it disabled and says why.
     function requestListen() {
-        var actions = mainRoot.checkedListenActions(mainRoot.listenActions);
-        if (actions.length === 1 && actions[0].enabled !== false) {
-            mainRoot.listenWith(actions[0], actions);
-        } else if (actions.length > 0) {
-            mainRoot.showListenMenu(actions);
+        var offered = mainRoot.listenActions;
+        if (offered.length === 1 && offered[0].enabled !== false) {
+            // One action at once: checked once, held as it starts, and run
+            // on that verdict; refused, the menu shows why.
+            var refusal = mainRoot.listenRefusal(offered[0]);
+            if (refusal.length)
+                mainRoot.showListenMenu([Object.assign({}, offered[0], {enabled: false, description: refusal, refused: true})]);
+            else
+                mainRoot.listenWith(offered[0], offered, true);
+        } else if (offered.length > 0) {
+            mainRoot.showListenMenu(mainRoot.checkedListenActions(offered));
         }
     }
     function showListenMenu(actions) {
@@ -682,7 +688,7 @@ Window {
         // A list is checked once for its rows: their holds are ids a start
         // can carry (offered only then), and the pick checks the one picked,
         // held, again (listenWith()).
-        var lists = {};
+        var lists = Object.create(null); // keyed by list uid, which may be any text ("constructor")
         return actions.map(function (action) {
             // An avoided site stays as offered; one refused by an earlier
             // check is checked again.
@@ -2379,12 +2385,15 @@ Window {
                 return list.uid || "";
             }), holdTarget || "");
             return bundle && bundle.message ? {error: bundle.message, category: bundle.category || "item",
-                                               shortText: bundle.shortText || "", uid: bundle.uid || map.uid || ""} : null;
+                                               shortText: bundle.shortText || "", code: bundle.code || "",
+                                               field: bundle.field || "", detail: bundle.detail || "",
+                                               uid: bundle.uid || map.uid || ""} : null;
         }
         for (var list of [map].concat(companions)) {
             var verdict = scanListStarter.validate(list);
             if (!verdict.ok)
                 return {error: verdict.error, category: verdict.category || "item", shortText: verdict.shortText || "",
+                        code: verdict.code || "", field: verdict.field || "", detail: verdict.detail || "",
                         uid: list.uid || ""};
         }
         return null;
