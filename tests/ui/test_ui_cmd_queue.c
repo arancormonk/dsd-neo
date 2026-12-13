@@ -11860,6 +11860,7 @@ test_lockout_and_skip_pass_only_an_edacs_call(void) {
         rc |= expect_true("edacs lockout is a no-op", !dsd_tg_policy_session_avoid_contains(&state, 654U));
         rc |= expect_true("edacs skip is a no-op", dsd_tg_policy_call_skip_count(&state, now) == 0);
         rc |= expect_call_phase("edacs call stays active", &state, 0U, DSD_CALL_PHASE_ACTIVE);
+        rc |= expect_str("edacs lockout and skip say nothing", state.ui_msg, "");
         freeState(&state);
     }
     return rc;
@@ -11895,6 +11896,72 @@ test_lockout_refuses_a_private_call(void) {
         rc |= expect_str("the refusal says why", state.ui_msg, "A private call has no talkgroup to lock out");
         rc |= expect_call_phase("the private call stays active", &state, 0U, DSD_CALL_PHASE_ACTIVE);
         freeState(&state);
+    }
+    return rc;
+}
+
+/* Skip and Lock out of a call with no talkgroup number to act on (a DMR call no LC named) act on nothing and say why,
+   as the frontends' disabled buttons do, temporary and persistent alike: no session avoid, no policy row, no call
+   skip, and the call plays on. */
+typedef struct {
+    const char* tag;
+    dsd_call_observation call;
+    uint32_t number; /* a number the call's address could be mistaken for: no row or avoid may name it */
+    const char* skip_toast;
+    const char* lockout_toast;
+} unactionable_call_case;
+
+static int
+run_unactionable_call_case(const unactionable_call_case* c) {
+    dsd_opts* opts = (dsd_opts*)calloc(1U, sizeof(*opts));
+    dsd_state* state = (dsd_state*)calloc(1U, sizeof(*state));
+    if (opts == NULL || state == NULL) {
+        free(opts);
+        free(state);
+        return 1;
+    }
+    int rc = 0;
+    for (int persist = 0; persist <= 1; persist++) {
+        for (int lockout = 0; lockout <= 1; lockout++) {
+            init_test_context(opts, state);
+            opts->persist_tg_lockouts = persist;
+            dsd_call_observation observation = c->call;
+            observation.observed_m = dsd_decode_now_mono_s();
+            rc |= expect_int(c->tag, dsd_call_state_observe(state, &observation, DSD_CALL_BOUNDARY_BEGIN), 1);
+            dsd_event_sync_slot(opts, state, 0U);
+            const size_t entries = dsd_tg_policy_entry_count(state);
+            const double now = dsd_decode_now_mono_s();
+            rc |= expect_true(
+                c->tag, dsd_app_command_set_u8(lockout ? DSD_APP_CMD_LOCKOUT_SLOT : DSD_APP_CMD_SKIP_SLOT, 0U) > 0);
+            rc |= expect_int(c->tag, dsd_app_drain_cmds(opts, state), 1);
+            rc |= expect_str(c->tag, state->ui_msg, lockout ? c->lockout_toast : c->skip_toast);
+            rc |= expect_true(c->tag, dsd_tg_policy_session_avoid_count(state, 0U, UINT32_MAX) == 0U);
+            rc |= expect_true(c->tag, dsd_tg_policy_entry_count(state) == entries);
+            dsd_tg_policy_lookup lookup;
+            rc |= expect_true(c->tag, c->number == 0U || dsd_tg_policy_lookup_id(state, c->number, &lookup) != 0
+                                          || lookup.match == DSD_TG_POLICY_MATCH_NONE);
+            rc |= expect_true(c->tag, dsd_tg_policy_call_skip_count(state, now) == 0U);
+            rc |= expect_call_phase(c->tag, state, 0U, DSD_CALL_PHASE_ACTIVE);
+            freeState(state);
+        }
+    }
+    free(state);
+    free(opts);
+    return rc;
+}
+
+static int
+test_skip_and_lockout_refuse_a_call_with_no_talkgroup(void) {
+    static const unactionable_call_case cases[] = {
+        {"anonymous dmr",
+         {.protocol = DSD_SYNC_DMR_BS_VOICE_POS, .slot = 0U, .kind = DSD_CALL_KIND_VOICE},
+         0U,
+         "Cannot skip: the call has no talkgroup number",
+         "Cannot lock out: the call has no talkgroup number"},
+    };
+    int rc = 0;
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        rc |= run_unactionable_call_case(&cases[i]);
     }
     return rc;
 }
@@ -37514,6 +37581,7 @@ cmd_queue_behaviour_cases(void) {
 #endif
     rc |= test_lockout_and_skip_pass_only_an_edacs_call();
     rc |= test_lockout_refuses_a_private_call();
+    rc |= test_skip_and_lockout_refuse_a_call_with_no_talkgroup();
     rc |= test_skip_commands(0);
     rc |= test_skip_commands(1);
     rc |= test_temporary_lockout_commands(0);

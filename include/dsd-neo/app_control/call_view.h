@@ -141,6 +141,12 @@ typedef struct {
     double started_m;    /**< Exact monotonic epoch start for ACTIVE and ENDED lines; 0 on other lines. */
     uint32_t elapsed_ms; /**< Since the epoch started; frozen at the end for ENDED. */
     uint32_t hold_id; /**< What a Hold of this call sends (dsd_tg_hold_id_of_snapshot(), not of @c tg_id); 0: none. */
+    uint32_t skip_target; /**< The talkgroup a Skip of this call skips (dsd_app_call_skip_target()); 0: none. */
+    uint32_t
+        lockout_target; /**< The talkgroup a Lock out of this call locks out (dsd_app_call_lockout_target()); 0: none. */
+    uint8_t skip_refusal; /**< Why @c skip_target is 0: a dsd_app_call_action_refusal; 0 on a line with no call. */
+    uint8_t
+        lockout_refusal; /**< Why @c lockout_target is 0: a dsd_app_call_action_refusal; 0 on a line with no call. */
     /** The call's working ALG ID and key id as the record holds them (raw: an API reports them as they are). A display
         shows @c shown_kid and @c algid only where @c kid_known / @c alg_known say they name one (issue #995). */
     uint16_t kid;
@@ -156,6 +162,36 @@ typedef struct {
     uint8_t has_service_metadata; /**< Distinguishes an observed zero from unknown service metadata. */
     uint8_t enc;                  /**< Non-zero when the call reads as encrypted over the air. */
 } dsd_app_slot_call;
+
+/**
+ * @brief Why a call offers no Skip or Lock out (dsd_app_call_skip_target(), dsd_app_call_lockout_target()).
+ *
+ * The values are what the Qt frontend's slotNSkipRefusal and slotNLockoutRefusal carry to QML: keep them stable.
+ */
+typedef enum {
+    DSD_APP_CALL_ACTION_OK = 0,           /**< The action can act on the call. */
+    DSD_APP_CALL_ACTION_ENDED = 1,        /**< No call is active: an ended call or none. */
+    DSD_APP_CALL_ACTION_PROTOCOL = 2,     /**< EDACS and ProVoice have no skip and no lockout. */
+    DSD_APP_CALL_ACTION_NO_TALKGROUP = 3, /**< The call has no talkgroup number (or none within 32 bits). */
+    DSD_APP_CALL_ACTION_PRIVATE = 4,      /**< Lock out only: a private call's target is a radio, not a talkgroup. */
+} dsd_app_call_action_refusal;
+
+/**
+ * @brief The talkgroup a Skip of @p call acts on, or 0 with the reason in @p why (may be NULL).
+ *
+ * The decoder's Skip handler and every frontend's Skip button decide by this, so a button is offered exactly when the
+ * command can act. The ACTIVE call's target, over the air when one decoded, else the policy's, 1..UINT32_MAX, with a
+ * source within 32 bits. A NULL @p call reads as no call (DSD_APP_CALL_ACTION_ENDED).
+ */
+uint32_t dsd_app_call_skip_target(const dsd_call_snapshot* call, int* why);
+
+/**
+ * @brief The talkgroup a Lock out (Avoid TG) of @p call acts on, or 0 with the reason in @p why (may be NULL).
+ *
+ * As dsd_app_call_skip_target(), without the source condition, and refusing a private call, whose target is a radio
+ * (DSD_APP_CALL_ACTION_PRIVATE).
+ */
+uint32_t dsd_app_call_lockout_target(const dsd_call_snapshot* call, int* why);
 
 /**
  * @brief Fold a call-state lookup into what the line should show.

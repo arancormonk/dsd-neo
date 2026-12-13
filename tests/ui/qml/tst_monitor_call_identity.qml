@@ -30,10 +30,25 @@ Item {
             verify(found !== null, name + " is missing");
             return found;
         }
-        // One call on slot @p slot, with every field the hero and the strip read.
+        // What Skip and Lock out are refused for (dsd_app_call_action_refusal, MetricsModel::slot1SkipRefusal()).
+        readonly property int refusedEnded: 1
+        readonly property int refusedProtocol: 2
+        readonly property int refusedNoTalkgroup: 3
+        readonly property int refusedPrivate: 4
+
+        // One call on slot @p slot, with every field the hero and the strip read. The line is active unless
+        // call.state says otherwise; Skip and Lock out act on the call's ID (Lock out on none for a private call),
+        // unless call.skipTarget, lockoutTarget, skipRefusal or lockoutRefusal say what the decoder would.
         function setCall(slot, call) {
             var p = "slot" + slot;
-            testContext.setMetric(p + "CallState", 2);
+            var id = call.id || 0;
+            var lockout = call.kind === kindPrivate ? 0 : id;
+            testContext.setMetric(p + "CallState", call.state !== undefined ? call.state : 2);
+            testContext.setMetric(p + "SkipTarget", call.skipTarget !== undefined ? call.skipTarget : id);
+            testContext.setMetric(p + "LockoutTarget", call.lockoutTarget !== undefined ? call.lockoutTarget : lockout);
+            testContext.setMetric(p + "SkipRefusal", call.skipRefusal !== undefined ? call.skipRefusal : id > 0 ? 0 : refusedNoTalkgroup);
+            testContext.setMetric(p + "LockoutRefusal", call.lockoutRefusal !== undefined ? call.lockoutRefusal
+                : call.kind === kindPrivate ? refusedPrivate : id > 0 ? 0 : refusedNoTalkgroup);
             testContext.setMetric(p + "CallKind", call.kind);
             testContext.setMetric(p + "CallName", call.name || "");
             testContext.setMetric(p + "TgText", call.tg || "");
@@ -55,7 +70,11 @@ Item {
                 testContext.setMetric(p + "TgId", 0);
                 testContext.setMetric(p + "HoldId", 0);
                 testContext.setMetric(p + "CallEnc", false);
+                for (var number of ["SkipTarget", "LockoutTarget", "SkipRefusal", "LockoutRefusal"])
+                    testContext.setMetric(p + number, 0);
             }
+            item("otherSlotMenu").visible = false;
+            testContext.setMetric("persistTgLockouts", true);
             testContext.setMetric("leadSlot", 0);
             testContext.setHostRunning(false);
             testContext.resetCommands();
@@ -216,6 +235,85 @@ Item {
             compare(hold.text, "Hold TG");
             compare(hold.accessibleName, "Hold this talkgroup");
             verify(avoid.enabled);
+        }
+
+        // Skip and Avoid TG / Lock out are offered only where the decoder's command acts (issue #1036 B1): a call with
+        // no talkgroup number, an EDACS or ProVoice call and an ended call disable both, each naming its own action and
+        // why, and neither a tap nor an accessible press sends anything.
+        function test_hero_actions_refused_data() {
+            return [
+                {tag: "no-talkgroup", call: {kind: kindVoice, protocol: "DMR"},
+                    skip: "Cannot skip: the call has no talkgroup number", lockout: "the call has no talkgroup number"},
+                {tag: "protocol", call: {kind: kindGroup, name: "654", tg: "654", id: 654, protocol: "EDACS", skipTarget: 0, lockoutTarget: 0,
+                    skipRefusal: refusedProtocol, lockoutRefusal: refusedProtocol},
+                    skip: "Cannot skip: EDACS and ProVoice calls have no skip", lockout: "EDACS and ProVoice calls have no lockout"},
+                {tag: "ended", call: {kind: kindGroup, name: "Dispatch", tg: "456", id: 456, protocol: "DMR", state: 3, skipTarget: 0,
+                    lockoutTarget: 0, skipRefusal: refusedEnded, lockoutRefusal: refusedEnded},
+                    skip: "Cannot skip: the call has ended", lockout: "the call has ended"}
+            ];
+        }
+        function test_hero_actions_refused(data) {
+            testContext.setHostRunning(true);
+            setCall(1, data.call);
+            testContext.setMetric("leadSlot", 1);
+            var skip = item("skipButton");
+            var avoid = item("avoidButton");
+            for (var persist of [true, false]) {
+                testContext.setMetric("persistTgLockouts", persist);
+                verify(!skip.enabled, "Skip is offered");
+                verify(!avoid.enabled, "Avoid is offered");
+                compare(skip.accessibleName, data.skip);
+                compare(avoid.accessibleName, (persist ? "Cannot lock out: " : "Cannot avoid: ") + data.lockout);
+                verify(skip.accessibleName !== avoid.accessibleName, "the two disabled buttons read the same");
+                waitForRendering(monitor);
+                mouseClick(skip);
+                mouseClick(avoid);
+                skip.activate();
+                avoid.activate();
+            }
+            compare(testContext.skipSlotCalls(), 0);
+            compare(testContext.lockoutSlotCalls(), 0);
+            // A call they act on offers both again.
+            setCall(1, {kind: kindGroup, name: "Dispatch", tg: "456", id: 456, protocol: "DMR"});
+            verify(skip.enabled && avoid.enabled);
+            compare(skip.accessibleName, "Skip this call");
+            compare(avoid.accessibleName, "Avoid talkgroup for this session");
+        }
+
+        // The strip's Skip and its menu's Avoid follow the same rule on an active companion call; when that call ends
+        // the strip goes idle, its Skip hidden and out of the accessibility tree, and an open menu closes.
+        function test_strip_actions_refused() {
+            testContext.setHostRunning(true);
+            setCall(1, {kind: kindGroup, name: "Dispatch", tg: "456", id: 456, protocol: "DMR"});
+            setCall(2, {kind: kindVoice, protocol: "DMR"});
+            testContext.setMetric("leadSlot", 1);
+            var skip = item("otherSlotSkip");
+            verify(skip.visible);
+            verify(!skip.enabled, "the strip offers Skip");
+            compare(skip.accessibleName, "Cannot skip: the call has no talkgroup number");
+            waitForRendering(monitor);
+            mouseClick(skip);
+            skip.activate();
+            compare(testContext.skipSlotCalls(), 0);
+
+            var more = item("otherSlotMore");
+            verify(more.enabled);
+            mouseClick(more);
+            var menu = item("otherSlotMenu");
+            tryCompare(menu, "visible", true);
+            waitForRendering(monitor);
+            verify(!item("otherSlotAvoid").enabled, "the strip's menu offers Avoid");
+            compare(item("actionMenuDescription1").text, "Cannot lock out: the call has no talkgroup number");
+            menu.activate(1);
+            compare(testContext.lockoutSlotCalls(), 0);
+
+            testContext.setMetric("slot2CallState", 3);
+            tryCompare(menu, "visible", false);
+            compare(item("otherSlotLabel").text, "SLOT 2 · idle");
+            verify(!skip.visible);
+            verify(skip.Accessible.ignored);
+            compare(testContext.skipSlotCalls(), 0);
+            compare(testContext.lockoutSlotCalls(), 0);
         }
 
         // The tag follows the incumbent ENC tag's metrics: same height, so the subline keeps its reserved height.

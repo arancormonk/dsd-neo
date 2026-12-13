@@ -487,8 +487,14 @@ grant updates, or the call on the voice channel it is parked on for the other sl
 It expires 15 s after the receiver last saw it and after 10 minutes at most. Quick
 replies and new calls within that 15 s window are skipped together. Following a
 call on another carrier for longer than 15 s lets the skipped call be followed
-again when next seen; tap **Skip** again. DMR, NXDN, EDACS and P25 private-call skips
-last 15 s from the tap in this version; ProVoice has no skip.
+again when next seen; tap **Skip** again. DMR, NXDN and P25 private-call skips
+last 15 s from the tap in this version. EDACS and ProVoice calls have no skip and no
+lockout, so **Skip** and **Avoid TG** / **Lock out** are off for them. **Skip** needs a
+number to act on, the talkgroup or, on a private call, the destination radio, so it
+stays on for a private call whose destination is known and is off for a call with no
+such number (a DMR call whose IDs could not be read, an X2-TDMA call). **Avoid TG** /
+**Lock out** blocks talkgroups only, so it is off for those calls and for every private
+call too. Both are off for a call that has ended; the button's spoken name says why.
 
 **Avoid TG** blocks the talkgroup for the session, until stop or a list reload or
 replacement that works (a refused one keeps the block).

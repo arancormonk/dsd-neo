@@ -279,6 +279,55 @@ dsd_app_call_line_state(int lookup, const dsd_call_snapshot* call, double now_m,
     return ((now_m - call->ended_m) < hold_s) ? DSD_APP_CALL_LINE_ENDED : DSD_APP_CALL_LINE_IDLE;
 }
 
+static uint32_t
+call_action_refuse(int* why, int reason) {
+    if (why != NULL) {
+        *why = reason;
+    }
+    return 0U;
+}
+
+/* What Skip and Lock out share: an active call of a protocol with talkgroup actions, with a talkgroup number. */
+static uint32_t
+call_action_target(const dsd_call_snapshot* call, int* why) {
+    if (call == NULL || call->phase != DSD_CALL_PHASE_ACTIVE) {
+        return call_action_refuse(why, DSD_APP_CALL_ACTION_ENDED);
+    }
+    if (DSD_SYNC_IS_EDACS(call->protocol)) {
+        return call_action_refuse(why, DSD_APP_CALL_ACTION_PROTOCOL);
+    }
+    /* The over-the-air target: the talkgroup every frontend shows. On a patched P25 call the policy target is only
+       the member WG the grant matched, and acting on that member leaves the supergroup free to tune. */
+    const uint64_t target = call->ota_target_id != 0U ? call->ota_target_id : call->policy_target_id;
+    if (target == 0U || target > UINT32_MAX) {
+        return call_action_refuse(why, DSD_APP_CALL_ACTION_NO_TALKGROUP);
+    }
+    if (why != NULL) {
+        *why = DSD_APP_CALL_ACTION_OK;
+    }
+    return (uint32_t)target;
+}
+
+uint32_t
+dsd_app_call_skip_target(const dsd_call_snapshot* call, int* why) {
+    const uint32_t target = call_action_target(call, why);
+    if (target != 0U && call->ota_source_id > UINT32_MAX) {
+        return call_action_refuse(why, DSD_APP_CALL_ACTION_NO_TALKGROUP);
+    }
+    return target;
+}
+
+uint32_t
+dsd_app_call_lockout_target(const dsd_call_snapshot* call, int* why) {
+    /* A private call's target is a radio. A lockout writes a talkgroup row, which would block the talkgroup with that
+       number; a radio is blocked from the radio ID list instead (issue #773). */
+    if (call != NULL && call->phase == DSD_CALL_PHASE_ACTIVE && !DSD_SYNC_IS_EDACS(call->protocol)
+        && call->kind == DSD_CALL_KIND_PRIVATE_VOICE) {
+        return call_action_refuse(why, DSD_APP_CALL_ACTION_PRIVATE);
+    }
+    return call_action_target(call, why);
+}
+
 void
 dsd_app_slot_call_view(const dsd_state* state, uint8_t slot, double now_m, dsd_app_slot_call* out) {
     if (out == NULL) {
@@ -321,6 +370,12 @@ dsd_app_slot_call_view(const dsd_state* state, uint8_t slot, double now_m, dsd_a
        (a P25 patch call's member, not its shown supergroup), the caller of a private call whose callee is not known;
        never a callsign family's address or a number past 24 bits. */
     out->hold_id = dsd_tg_hold_id_of_snapshot(&call, state->ea_mode);
+    /* What Skip and Lock out act on, by the rule their handlers apply, so a frontend offers them only where they act. */
+    int refusal = DSD_APP_CALL_ACTION_OK;
+    out->skip_target = dsd_app_call_skip_target(&call, &refusal);
+    out->skip_refusal = (uint8_t)refusal;
+    out->lockout_target = dsd_app_call_lockout_target(&call, &refusal);
+    out->lockout_refusal = (uint8_t)refusal;
 
     /* The staged row is the event layer's (the P25 watchdog commits it from its own thread): read it under the
        history transaction. dsd_call_state_get() above takes the same lock itself, so not around that. */

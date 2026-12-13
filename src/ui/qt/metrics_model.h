@@ -194,6 +194,15 @@ class MetricsModel : public QObject {
     Q_PROPERTY(qulonglong slot2TgId READ slot2TgId NOTIFY slot2Changed)
     Q_PROPERTY(qulonglong slot1HoldId READ slot1HoldId NOTIFY slot1Changed)
     Q_PROPERTY(qulonglong slot2HoldId READ slot2HoldId NOTIFY slot2Changed)
+    /* What Skip and Lock out act on, and why they cannot (dsd_app_call_action_refusal) when the target is 0. */
+    Q_PROPERTY(qulonglong slot1SkipTarget READ slot1SkipTarget NOTIFY slot1Changed)
+    Q_PROPERTY(qulonglong slot2SkipTarget READ slot2SkipTarget NOTIFY slot2Changed)
+    Q_PROPERTY(qulonglong slot1LockoutTarget READ slot1LockoutTarget NOTIFY slot1Changed)
+    Q_PROPERTY(qulonglong slot2LockoutTarget READ slot2LockoutTarget NOTIFY slot2Changed)
+    Q_PROPERTY(int slot1SkipRefusal READ slot1SkipRefusal NOTIFY slot1Changed)
+    Q_PROPERTY(int slot2SkipRefusal READ slot2SkipRefusal NOTIFY slot2Changed)
+    Q_PROPERTY(int slot1LockoutRefusal READ slot1LockoutRefusal NOTIFY slot1Changed)
+    Q_PROPERTY(int slot2LockoutRefusal READ slot2LockoutRefusal NOTIFY slot2Changed)
     Q_PROPERTY(QString slot1SrcText READ slot1SrcText NOTIFY slot1Changed)
     Q_PROPERTY(QString slot2SrcText READ slot2SrcText NOTIFY slot2Changed)
     /* Issue #773 (D10): what the hero and the strip word a private call and a call no party named with. */
@@ -1618,6 +1627,53 @@ class MetricsModel : public QObject {
         return m_view.slot_call[1].hold_id;
     }
 
+    /**
+     * The talkgroup a Skip of the slot's call skips (dsd_app_slot_call::skip_target), or 0 where the decoder's Skip
+     * would act on nothing: QML offers Skip only on a positive value, and says why from slotNSkipRefusal otherwise.
+     */
+    qulonglong
+    slot1SkipTarget() const {
+        return m_view.slot_call[0].skip_target;
+    }
+
+    qulonglong
+    slot2SkipTarget() const {
+        return m_view.slot_call[1].skip_target;
+    }
+
+    /** As slotNSkipTarget, for Lock out / Avoid TG (dsd_app_slot_call::lockout_target). */
+    qulonglong
+    slot1LockoutTarget() const {
+        return m_view.slot_call[0].lockout_target;
+    }
+
+    qulonglong
+    slot2LockoutTarget() const {
+        return m_view.slot_call[1].lockout_target;
+    }
+
+    /** Why slotNSkipTarget is 0: a dsd_app_call_action_refusal value (0 on a line with no call). */
+    int
+    slot1SkipRefusal() const {
+        return m_view.slot_call[0].skip_refusal;
+    }
+
+    int
+    slot2SkipRefusal() const {
+        return m_view.slot_call[1].skip_refusal;
+    }
+
+    /** Why slotNLockoutTarget is 0: a dsd_app_call_action_refusal value (0 on a line with no call). */
+    int
+    slot1LockoutRefusal() const {
+        return m_view.slot_call[0].lockout_refusal;
+    }
+
+    int
+    slot2LockoutRefusal() const {
+        return m_view.slot_call[1].lockout_refusal;
+    }
+
     bool
     slot1CallEmergency() const {
         return m_view.slot_call[0].emergency;
@@ -2526,14 +2582,18 @@ class MetricsModel : public QObject {
         QString name;
         QString tg_text;
         QString src_text;
-        QString tg_label;       // the target's own label, whatever headlines the call
-        QString src_label;      // the source radio's label alone
-        QString protocol_label; // the protocol's display name; empty for analog
-        QString channel;        // scan channel the call was heard on, empty when not scanning
-        QString enc_text;       // "ALG 84 · KID 0001", empty when clear or unlearned
-        qulonglong tg_id = 0;   // numeric talkgroup, 0 when the call has none
-        qulonglong hold_id = 0; // the ID a Hold sends, 0 when the call cannot be held
-        int kind = 0;           // dsd_call_kind
+        QString tg_label;              // the target's own label, whatever headlines the call
+        QString src_label;             // the source radio's label alone
+        QString protocol_label;        // the protocol's display name; empty for analog
+        QString channel;               // scan channel the call was heard on, empty when not scanning
+        QString enc_text;              // "ALG 84 · KID 0001", empty when clear or unlearned
+        qulonglong tg_id = 0;          // numeric talkgroup, 0 when the call has none
+        qulonglong hold_id = 0;        // the ID a Hold sends, 0 when the call cannot be held
+        qulonglong skip_target = 0;    // the talkgroup a Skip acts on, 0 when it acts on nothing
+        qulonglong lockout_target = 0; // the talkgroup a Lock out acts on, 0 when it acts on nothing
+        int skip_refusal = 0;          // dsd_app_call_action_refusal: why skip_target is 0
+        int lockout_refusal = 0;       // dsd_app_call_action_refusal: why lockout_target is 0
+        int kind = 0;                  // dsd_call_kind
         bool enc = false;
         bool emergency = false;
         int priority = 0;
@@ -2543,10 +2603,12 @@ class MetricsModel : public QObject {
         // Every shown field, compared as one tuple.
         bool
         operator==(const SlotCall& other) const {
-            return std::tie(state, name, tg_text, src_text, channel, enc_text, tg_id, hold_id, enc, seconds, emergency,
-                            priority, kind, tg_label, src_label, protocol_label)
+            return std::tie(state, name, tg_text, src_text, channel, enc_text, tg_id, hold_id, skip_target,
+                            lockout_target, skip_refusal, lockout_refusal, enc, seconds, emergency, priority, kind,
+                            tg_label, src_label, protocol_label)
                    == std::tie(other.state, other.name, other.tg_text, other.src_text, other.channel, other.enc_text,
-                               other.tg_id, other.hold_id, other.enc, other.seconds, other.emergency, other.priority,
+                               other.tg_id, other.hold_id, other.skip_target, other.lockout_target, other.skip_refusal,
+                               other.lockout_refusal, other.enc, other.seconds, other.emergency, other.priority,
                                other.kind, other.tg_label, other.src_label, other.protocol_label);
         }
     };

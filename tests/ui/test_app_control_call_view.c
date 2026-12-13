@@ -215,6 +215,9 @@ test_tg_id_falls_back_to_policy_target_id(void) {
     /* tg_text stays the OTA display text: policy resolution feeds tg_id/name lookups, and with no OTA target decoded
        the text is empty, never "0" (issue #773). */
     assert(view.tg_text[0] == '\0');
+    /* Skip and Lock out act on the same policy-resolved talkgroup when no OTA target decoded (issue #1036 D5). */
+    assert(view.skip_target == 654321U && view.skip_refusal == DSD_APP_CALL_ACTION_OK);
+    assert(view.lockout_target == 654321U && view.lockout_refusal == DSD_APP_CALL_ACTION_OK);
     destroy_state(state);
 }
 
@@ -910,6 +913,94 @@ test_lead_slot_prefers_earliest_active_then_lowest_ended(void) {
     assert(dsd_app_lead_slot(both_active, second_earlier, 0U) == -1);
 }
 
+/* Skip and Lock out offer themselves exactly where their handlers act (dsd_app_call_skip_target(),
+   dsd_app_call_lockout_target()): the active call's talkgroup, within 32 bits; nothing, with the reason, for an ended
+   call, an EDACS or ProVoice call, a call with no talkgroup number, and (Lock out) a private call. The view carries
+   both, so a frontend disables the button and says why. */
+typedef struct {
+    const char* tag;
+    int protocol;
+    dsd_call_kind kind;
+    uint64_t target;
+    uint64_t source;
+    int ended;
+    uint32_t skip_target;
+    int skip_refusal;
+    uint32_t lockout_target;
+    int lockout_refusal;
+} action_target_case;
+
+static void
+check_action_target_case(const action_target_case* c) {
+    dsd_state* state = make_state();
+    dsd_call_observation observation = dsd_call_observation_data(c->protocol, 0U, c->source, c->target);
+    observation.kind = c->kind;
+    observation.observed_m = 10.0;
+    assert(dsd_call_state_observe(state, &observation, DSD_CALL_BOUNDARY_BEGIN) > 0);
+    if (c->ended) {
+        assert(dsd_call_state_end_ex(state, 0U, 10.2, DSD_CALL_END_TERMINATOR) > 0);
+    }
+    dsd_call_snapshot call;
+    assert(dsd_call_state_get(state, 0U, &call) == 1);
+    int why = -1;
+    if (dsd_app_call_skip_target(&call, &why) != c->skip_target || why != c->skip_refusal) {
+        DSD_FPRINTF(stderr, "%s: skip %d\n", c->tag, why);
+        assert(0);
+    }
+    why = -1;
+    if (dsd_app_call_lockout_target(&call, &why) != c->lockout_target || why != c->lockout_refusal) {
+        DSD_FPRINTF(stderr, "%s: lockout %d\n", c->tag, why);
+        assert(0);
+    }
+    assert(dsd_app_call_skip_target(&call, NULL) == c->skip_target);
+
+    dsd_app_slot_call view;
+    dsd_app_slot_call_view(state, 0U, 10.5, &view);
+    assert(view.state == (c->ended ? DSD_APP_CALL_LINE_ENDED : DSD_APP_CALL_LINE_ACTIVE));
+    assert(view.skip_target == c->skip_target && view.skip_refusal == c->skip_refusal);
+    assert(view.lockout_target == c->lockout_target && view.lockout_refusal == c->lockout_refusal);
+    destroy_state(state);
+}
+
+static void
+test_action_targets_name_what_skip_and_lockout_act_on(void) {
+    enum {
+        OK = DSD_APP_CALL_ACTION_OK,
+        ENDED = DSD_APP_CALL_ACTION_ENDED,
+        PROTOCOL = DSD_APP_CALL_ACTION_PROTOCOL,
+        NO_TG = DSD_APP_CALL_ACTION_NO_TALKGROUP,
+        PRIVATE = DSD_APP_CALL_ACTION_PRIVATE,
+    };
+
+    static const action_target_case cases[] = {
+        {"group", DSD_SYNC_DMR_BS_VOICE_POS, DSD_CALL_KIND_GROUP_VOICE, 4001U, 77U, 0, 4001U, OK, 4001U, OK},
+        {"private", DSD_SYNC_DMR_BS_VOICE_POS, DSD_CALL_KIND_PRIVATE_VOICE, 4002U, 77U, 0, 4002U, OK, 0U, PRIVATE},
+        {"ended", DSD_SYNC_DMR_BS_VOICE_POS, DSD_CALL_KIND_GROUP_VOICE, 4003U, 77U, 1, 0U, ENDED, 0U, ENDED},
+        {"edacs", DSD_SYNC_EDACS_POS, DSD_CALL_KIND_GROUP_VOICE, 654U, 77U, 0, 0U, PROTOCOL, 0U, PROTOCOL},
+        {"provoice", DSD_SYNC_PROVOICE_POS, DSD_CALL_KIND_VOICE, 0U, 0U, 0, 0U, PROTOCOL, 0U, PROTOCOL},
+        {"no talkgroup", DSD_SYNC_X2TDMA_VOICE_POS, DSD_CALL_KIND_VOICE, 0U, 0U, 0, 0U, NO_TG, 0U, NO_TG},
+        {"over 32 bits", DSD_SYNC_P25P1_POS, DSD_CALL_KIND_GROUP_VOICE, UINT64_C(0x100000000), 77U, 0, 0U, NO_TG, 0U,
+         NO_TG},
+        {"source over 32 bits", DSD_SYNC_P25P1_POS, DSD_CALL_KIND_GROUP_VOICE, 4004U, UINT64_C(0x100000000), 0, 0U,
+         NO_TG, 4004U, OK},
+    };
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        check_action_target_case(&cases[i]);
+    }
+    int why = -1;
+    assert(dsd_app_call_skip_target(NULL, &why) == 0U && why == DSD_APP_CALL_ACTION_ENDED);
+    why = -1;
+    assert(dsd_app_call_lockout_target(NULL, &why) == 0U && why == DSD_APP_CALL_ACTION_ENDED);
+
+    /* A line with no call carries no targets and no reason. */
+    dsd_state* state = make_state();
+    dsd_app_slot_call view;
+    dsd_app_slot_call_view(state, 0U, 10.0, &view);
+    assert(view.skip_target == 0U && view.skip_refusal == OK && view.lockout_target == 0U
+           && view.lockout_refusal == OK);
+    destroy_state(state);
+}
+
 static void
 test_lead_slot_submillisecond_starts_stay_ordered_across_samples(void) {
     dsd_state* state = make_state();
@@ -1489,6 +1580,7 @@ main(void) {
     test_lead_slot_prefers_earliest_active_then_lowest_ended();
     test_lead_slot_submillisecond_starts_stay_ordered_across_samples();
     test_lead_slot_late_identity_uses_original_start();
+    test_action_targets_name_what_skip_and_lockout_act_on();
     printf("APP_CONTROL_CALL_VIEW ok\n");
     return 0;
 }

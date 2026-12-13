@@ -8597,6 +8597,12 @@ class Setup : public QObject {
             metrics[p + QStringLiteral("ProtocolLabel")] = QString();
             metrics[p + QStringLiteral("EncText")] = QString();
             metrics[p + QStringLiteral("TgId")] = 0;
+            // What Skip and Lock out act on (MetricsModel::slot1SkipTarget()) and why not (a
+            // dsd_app_call_action_refusal): 0 and 0, no call to act on.
+            metrics[p + QStringLiteral("SkipTarget")] = 0;
+            metrics[p + QStringLiteral("LockoutTarget")] = 0;
+            metrics[p + QStringLiteral("SkipRefusal")] = 0;
+            metrics[p + QStringLiteral("LockoutRefusal")] = 0;
         }
         // Which slot the hero headlines, one-based, 0 for neither. Derived natively by
         // dsd_app_lead_slot() in the real model; here it is a plain reading a case sets

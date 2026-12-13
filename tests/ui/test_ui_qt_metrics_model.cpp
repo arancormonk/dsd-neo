@@ -1166,6 +1166,14 @@ test_slot_hold_id_is_the_holdable_id() {
     model.refresh(opts.get(), state.get());
     expect("a DMR talkgroup is held by its number", model.slot1TgId() == 4242U && model.slot1HoldId() == 4242U);
     expect("an M17 address is shown, never held", model.slot2TgId() == 0x9ABCDEF01234ULL && model.slot2HoldId() == 0U);
+    /* What Skip and Lock out act on, by the decoder's rule (dsd_app_call_skip_target()), and why not. */
+    expect("a DMR talkgroup is skipped and locked out by its number",
+           model.slot1SkipTarget() == 4242U && model.slot1LockoutTarget() == 4242U && model.slot1SkipRefusal() == 0
+               && model.slot1LockoutRefusal() == 0);
+    expect("an M17 address is neither skipped nor locked out",
+           model.slot2SkipTarget() == 0U && model.slot2LockoutTarget() == 0U
+               && model.slot2SkipRefusal() == DSD_APP_CALL_ACTION_NO_TALKGROUP
+               && model.slot2LockoutRefusal() == DSD_APP_CALL_ACTION_NO_TALKGROUP);
 
     // A change of the admitted ID alone (the shown target kept) is a change of the slot: it notifies.
     int slot1Signals = 0;
