@@ -374,6 +374,16 @@ call_state_target_contradicts(const dsd_call_snapshot* current, const dsd_call_o
            || call_state_dcr_meets_numbered_party(current, observation, old_target, new_target);
 }
 
+// A source checked as the literal 0 (issue #1036) is an identity in this one comparison: against a nonzero source,
+// either way round, it names another talker, as two different nonzero sources do. A source of 0 that was not checked
+// names nobody and changes nothing.
+static int
+call_state_checked_zero_meets_radio(const dsd_call_snapshot* current, const dsd_call_observation* observation) {
+    const int current_zero = current->source_zero_checked != 0U && current->ota_source_id == 0U;
+    const int observed_zero = observation->source_zero_checked != 0U && observation->ota_source_id == 0U;
+    return (current_zero && observation->ota_source_id != 0U) || (observed_zero && current->ota_source_id != 0U);
+}
+
 // True when the observation names a different call than the one the slot holds.
 // An absent field on either side is not a change: protocols fill identity in
 // over several bursts, and a partial re-description must not fork the epoch.
@@ -391,6 +401,9 @@ call_state_observation_changes_identity(const dsd_call_snapshot* current, const 
     }
     if (current->ota_source_id != 0U && observation->ota_source_id != 0U
         && current->ota_source_id != observation->ota_source_id) {
+        return 1;
+    }
+    if (call_state_checked_zero_meets_radio(current, observation)) {
         return 1;
     }
     // Route text is compared here rather than only where reacquisition consults it: both
@@ -616,6 +629,7 @@ static void
 call_state_seed_reacquired_snapshot(dsd_call_snapshot* snapshot, const dsd_call_snapshot* previous) {
     if (!call_state_numbers_need_own_header(previous->protocol)) {
         snapshot->ota_source_id = previous->ota_source_id;
+        snapshot->source_zero_checked = previous->source_zero_checked;
         snapshot->ota_target_id = previous->ota_target_id;
         snapshot->policy_target_id = previous->policy_target_id;
     }
@@ -749,6 +763,11 @@ call_state_apply_observation(dsd_call_snapshot* snapshot, const dsd_call_observa
     }
     if (observation->identity_unread != 0U) {
         snapshot->identity_unread = 1U;
+    }
+    // Only on a call with no source: one with a nonzero source would have begun a new epoch for it
+    // (call_state_checked_zero_meets_radio()).
+    if (observation->source_zero_checked != 0U && observation->ota_source_id == 0U && snapshot->ota_source_id == 0U) {
+        snapshot->source_zero_checked = 1U;
     }
 }
 

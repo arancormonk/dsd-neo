@@ -55,6 +55,16 @@ dsd_audio_judged_init(dsd_audio_judged_call* judged, uint32_t target) {
     judged->decided = 0;
 }
 
+// A call whose source was checked as the literal 0 (issue #1036) is judged by the radio list's exact `0` row on the
+// decision its gate finally uses, as a call of a known radio is by that radio's row. A flag test for every other call.
+static void
+dsd_audio_apply_checked_zero_source(const dsd_state* state, const dsd_call_snapshot* call,
+                                    dsd_tg_policy_decision* decision) {
+    if (dsd_call_snapshot_source_zero_checked(call)) {
+        (void)dsd_tg_policy_apply_checked_zero_source(state, decision);
+    }
+}
+
 // How an active P25 group call on @p ota_target is judged, from one snapshot of the call: its stored policy target while
 // that may play (the supergroup on its own decision, or a current patch member), else the patch resolver's answer for
 // media (dsd_p25_patch_media_resolve()). @p ota_target, undecided, when it is no current patch's supergroup.
@@ -396,6 +406,7 @@ dsd_p25p2_call_policy_key(const dsd_opts* opts, const dsd_state* state, const ds
     key->radio_store = dsd_source_alias_store_id(state);
     key->ota_target = (call->ota_target_id <= UINT32_MAX) ? (uint32_t)call->ota_target_id : 0U;
     key->source = (call->ota_source_id <= UINT32_MAX) ? (uint32_t)call->ota_source_id : 0U;
+    key->source_zero_checked = dsd_call_snapshot_source_zero_checked(call) ? 1U : 0U;
     key->kind = (uint8_t)call->kind;
     dsd_audio_judged_init(judged, key->ota_target);
     if (call->kind != DSD_CALL_KIND_PRIVATE_VOICE && call->ota_target_id <= UINT32_MAX) {
@@ -418,17 +429,20 @@ dsd_p25p2_call_policy_decision(const dsd_opts* opts, const dsd_state* state, con
     const uint32_t target = (uint32_t)call->ota_target_id;
     const uint32_t source = (uint32_t)call->ota_source_id;
     if (call->kind == DSD_CALL_KIND_PRIVATE_VOICE) {
-        return dsd_tg_policy_evaluate_private_call(opts, state, source, target, 0, 0, decision) == 0 ? 0 : -1;
-    }
-    if (judged->decided) {
+        if (dsd_tg_policy_evaluate_private_call(opts, state, source, target, 0, 0, decision) != 0) {
+            return -1;
+        }
+    } else if (judged->decided) {
         *decision = judged->decision;
-        return 0;
+    } else {
+        const uint32_t policy_target = key->policy_target;
+        if (dsd_tg_policy_evaluate_group_call(opts, state, policy_target, source, 0, 0, decision) != 0) {
+            return -1;
+        }
+        (void)dsd_tg_policy_apply_ota_final_blocks(opts, state, target, policy_target, source, decision);
     }
-    const uint32_t policy_target = key->policy_target;
-    if (dsd_tg_policy_evaluate_group_call(opts, state, policy_target, source, 0, 0, decision) != 0) {
-        return -1;
-    }
-    (void)dsd_tg_policy_apply_ota_final_blocks(opts, state, target, policy_target, source, decision);
+    /* Phase 2 never marks a call; a Phase 1 call a Phase 2 frame still reads is judged with its mark, as with a radio. */
+    dsd_audio_apply_checked_zero_source(state, call, decision);
     return 0;
 }
 
@@ -542,9 +556,9 @@ dsd_p25p2_playout_policy_key(const dsd_opts* opts, const dsd_state* state, int s
 // plus the over-the-air supergroup's final blocks. @p judged (may be NULL) is how the gate chose the policy target: its
 // decision stands when it was made for this call's over-the-air target and source.
 static int
-dsd_audio_group_gate_decision(const dsd_opts* opts, const dsd_state* state, const dsd_call_snapshot* call,
-                              uint32_t ota_tg, uint32_t policy_tg, const dsd_audio_judged_call* judged,
-                              dsd_tg_policy_decision* decision) {
+dsd_audio_group_gate_decide(const dsd_opts* opts, const dsd_state* state, const dsd_call_snapshot* call,
+                            uint32_t ota_tg, uint32_t policy_tg, const dsd_audio_judged_call* judged,
+                            dsd_tg_policy_decision* decision) {
     const uint32_t source_id = call ? (uint32_t)call->ota_source_id : 0;
     if (call && call->kind == DSD_CALL_KIND_PRIVATE_VOICE) {
         return dsd_tg_policy_evaluate_private_call(opts, state, source_id, (uint32_t)call->ota_target_id, 0, 0,
@@ -559,6 +573,17 @@ dsd_audio_group_gate_decision(const dsd_opts* opts, const dsd_state* state, cons
     if (rc == 0) {
         (void)dsd_tg_policy_apply_ota_final_blocks(opts, state, call ? (uint32_t)call->ota_target_id : ota_tg,
                                                    policy_tg, source_id, decision);
+    }
+    return rc;
+}
+
+static int
+dsd_audio_group_gate_decision(const dsd_opts* opts, const dsd_state* state, const dsd_call_snapshot* call,
+                              uint32_t ota_tg, uint32_t policy_tg, const dsd_audio_judged_call* judged,
+                              dsd_tg_policy_decision* decision) {
+    const int rc = dsd_audio_group_gate_decide(opts, state, call, ota_tg, policy_tg, judged, decision);
+    if (rc == 0) {
+        dsd_audio_apply_checked_zero_source(state, call, decision);
     }
     return rc;
 }
@@ -651,9 +676,9 @@ dsd_audio_record_slot_allows_audio(const dsd_opts* opts, const dsd_state* state,
 
 // @p judged (may be NULL): how the policy target was chosen; a decision the patch resolver made stands.
 static int
-dsd_audio_record_policy_evaluate(const dsd_opts* opts, const dsd_state* state, const dsd_call_snapshot* call,
-                                 uint32_t ota_target, uint32_t policy_target, uint32_t source_id,
-                                 const dsd_audio_judged_call* judged, dsd_tg_policy_decision* decision) {
+dsd_audio_record_policy_decide(const dsd_opts* opts, const dsd_state* state, const dsd_call_snapshot* call,
+                               uint32_t ota_target, uint32_t policy_target, uint32_t source_id,
+                               const dsd_audio_judged_call* judged, dsd_tg_policy_decision* decision) {
     if (call->kind == DSD_CALL_KIND_PRIVATE_VOICE) {
         return dsd_tg_policy_evaluate_private_call(opts, state, source_id, ota_target, 0, 0, decision);
     }
@@ -664,6 +689,20 @@ dsd_audio_record_policy_evaluate(const dsd_opts* opts, const dsd_state* state, c
     const int rc = dsd_tg_policy_evaluate_group_call(opts, state, policy_target, source_id, 0, 0, decision);
     if (rc == 0) {
         (void)dsd_tg_policy_apply_ota_final_blocks(opts, state, ota_target, policy_target, source_id, decision);
+    }
+    return rc;
+}
+
+// The record gate's and the export verdict's decision: the record gate, the static WAV, the MBE capture and the export
+// verdict at close all read it, so a checked 0's row restricts them alike (an ended call keeps its mark).
+static int
+dsd_audio_record_policy_evaluate(const dsd_opts* opts, const dsd_state* state, const dsd_call_snapshot* call,
+                                 uint32_t ota_target, uint32_t policy_target, uint32_t source_id,
+                                 const dsd_audio_judged_call* judged, dsd_tg_policy_decision* decision) {
+    const int rc =
+        dsd_audio_record_policy_decide(opts, state, call, ota_target, policy_target, source_id, judged, decision);
+    if (rc == 0) {
+        dsd_audio_apply_checked_zero_source(state, call, decision);
     }
     return rc;
 }

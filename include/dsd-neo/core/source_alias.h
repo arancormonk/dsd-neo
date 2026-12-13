@@ -67,6 +67,11 @@ int dsd_source_alias_lookup(const dsd_state* state, uint32_t id, char* name, siz
 /* Policy of the winning row among all rows, named or not. out->matched is 0 (and the function returns 0) when the
  * store has no policy rows, no row matches, or the winning row has no policy. out may be NULL. */
 int dsd_source_policy_lookup(const dsd_state* state, uint32_t id, dsd_source_policy_match* out);
+/* Policy of the exact `0` row, for a source checked as the literal 0 (issue #1036): the row that wins ID 0 as
+ * dsd_source_policy_lookup() picks it, only when it covers 0 alone (`0`, `00`, `0-0`). A wider range (`0-100`) or a
+ * pattern (`*`, `x`) that wins ID 0 matches nothing, so a catch-all row never restricts such a call. Returns 1 on a
+ * match with policy; out may be NULL. */
+int dsd_source_policy_lookup_exact_zero(const dsd_state* state, dsd_source_policy_match* out);
 /* Name: the radio list's name, else the group list's exact label. Mode: the winning radio row's mode when that row
  * has policy and a non-empty mode, else the group list's exact mode. Returns 1 only with a non-empty name; with no
  * name it returns 0 and leaves both outputs empty, so an unnamed row's mode is never shown as a label. */

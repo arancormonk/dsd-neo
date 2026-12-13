@@ -256,53 +256,66 @@ main(void) {
     }
 
     /*
-     * Test case 1 — Format 0x00 (Group Voice Channel User)
-     * Pre-condition: the canonical call has source 1234567.
-     * Input:         LCW with format=0x00, group=100, source=0
-     * Expected:      the canonical source remains 1234567.
+     * Test cases 1 and 2 — Format 0x00 (Group Voice Channel User) and 0x03 (Unit-to-Unit Voice Channel User)
+     * Pre-condition: the canonical call has a radio as its source.
+     * Input:         a voice user of the same target with source 0, soft-decoded (an unchecked 0) or hard-decoded
+     *                (a checked literal 0 on a conventional call, issue #1036).
+     * Expected:      the unchecked 0 names nobody: the canonical source remains the radio. The checked 0 is another
+     *                talker, as another radio would be: it never overwrites the radio's call but opens a new one,
+     *                with source 0 and the mark.
      */
     {
-        DSD_MEMSET(&opts, 0, sizeof opts);
-        reset_lcw_state(&st);
-        rc |= expect_true("Fmt0x00_seed_call", seed_call(&st, DSD_CALL_KIND_GROUP_VOICE, 100, 1234567));
+        static const struct {
+            const char* tag;
+            uint8_t format;
+            dsd_call_kind kind;
+            uint32_t target, source;
+        } voice_users[] = {
+            {"Fmt0x00", 0x00, DSD_CALL_KIND_GROUP_VOICE, 100, 1234567},
+            {"Fmt0x03", 0x03, DSD_CALL_KIND_PRIVATE_VOICE, 200, 102},
+        };
 
-        uint8_t lcw[96];
-        DSD_MEMSET(lcw, 0, sizeof lcw);
-        set_bits_msb(lcw, 0, 8, 0x00);  /* lc_format = 0x00 (Group Voice) */
-        set_bits_msb(lcw, 8, 8, 0x00);  /* lc_mfid   = 0x00 (standard)   */
-        set_bits_msb(lcw, 16, 8, 0x00); /* lc_svcopt = 0x00              */
-        set_bits_msb(lcw, 32, 16, 100); /* group     = 100               */
-        set_bits_msb(lcw, 48, 24, 0);   /* source    = 0  (bug trigger)  */
+        for (size_t i = 0; i < sizeof voice_users / sizeof voice_users[0]; i++) {
+            for (int soft = 1; soft >= 0; soft--) {
+                char tag[96];
+                DSD_MEMSET(&opts, 0, sizeof opts);
+                reset_lcw_state(&st);
+                DSD_SNPRINTF(tag, sizeof tag, "%s_seed_call", voice_users[i].tag);
+                rc |=
+                    expect_true(tag, seed_call(&st, voice_users[i].kind, voice_users[i].target, voice_users[i].source));
+                dsd_call_snapshot seeded;
+                (void)get_active_call(&st, &seeded);
 
-        p25_lcw(&opts, &st, lcw, /*irrecoverable_errors*/ 0);
+                uint8_t lcw[96];
+                DSD_MEMSET(lcw, 0, sizeof lcw);
+                set_bits_msb(lcw, 0, 8, voice_users[i].format); /* lc_format */
+                set_bits_msb(lcw, 8, 8, 0x00);                  /* lc_mfid   = 0x00 (standard) */
+                set_bits_msb(lcw, 16, 8, 0x00);                 /* lc_svcopt = 0x00 */
+                if (voice_users[i].format == 0x00) {
+                    set_bits_msb(lcw, 32, 16, voice_users[i].target); /* group */
+                } else {
+                    set_bits_msb(lcw, 24, 24, voice_users[i].target); /* target */
+                }
+                set_bits_msb(lcw, 48, 24, 0); /* source = 0 */
 
-        rc |= expect_true("Fmt0x00_src0_preserves_canonical_source",
-                          active_call_is(&st, DSD_CALL_KIND_GROUP_VOICE, 100, 1234567));
-    }
+                st.p25_p1_lcw_soft = (uint8_t)soft;
+                p25_lcw(&opts, &st, lcw, /*irrecoverable_errors*/ 0);
+                st.p25_p1_lcw_soft = 0U;
 
-    /*
-     * Test case 2 — Format 0x03 (Unit-to-Unit Voice Channel User)
-     * Pre-condition: the canonical call has source 102.
-     * Input:         LCW with format=0x03, target=200, source=0
-     * Expected:      the canonical source remains 102.
-     */
-    {
-        DSD_MEMSET(&opts, 0, sizeof opts);
-        reset_lcw_state(&st);
-        rc |= expect_true("Fmt0x03_seed_call", seed_call(&st, DSD_CALL_KIND_PRIVATE_VOICE, 200, 102));
-
-        uint8_t lcw[96];
-        DSD_MEMSET(lcw, 0, sizeof lcw);
-        set_bits_msb(lcw, 0, 8, 0x03);  /* lc_format = 0x03 (Unit-to-Unit) */
-        set_bits_msb(lcw, 8, 8, 0x00);  /* lc_mfid   = 0x00               */
-        set_bits_msb(lcw, 16, 8, 0x00); /* lc_svcopt = 0x00               */
-        set_bits_msb(lcw, 24, 24, 200); /* target    = 200                */
-        set_bits_msb(lcw, 48, 24, 0);   /* source    = 0  (bug trigger)   */
-
-        p25_lcw(&opts, &st, lcw, /*irrecoverable_errors*/ 0);
-
-        rc |= expect_true("Fmt0x03_src0_preserves_canonical_source",
-                          active_call_is(&st, DSD_CALL_KIND_PRIVATE_VOICE, 200, 102));
+                dsd_call_snapshot call;
+                const int active = get_active_call(&st, &call);
+                if (soft) {
+                    DSD_SNPRINTF(tag, sizeof tag, "%s_soft_src0_preserves_canonical_source", voice_users[i].tag);
+                    rc |= expect_true(
+                        tag, active_call_is(&st, voice_users[i].kind, voice_users[i].target, voice_users[i].source)
+                                 && active && call.epoch == seeded.epoch && !call.source_zero_checked);
+                } else {
+                    DSD_SNPRINTF(tag, sizeof tag, "%s_checked_src0_opens_its_own_call", voice_users[i].tag);
+                    rc |= expect_true(tag, active_call_is(&st, voice_users[i].kind, voice_users[i].target, 0U) && active
+                                               && call.epoch != seeded.epoch && call.source_zero_checked);
+                }
+            }
+        }
     }
 
     /*

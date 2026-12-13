@@ -128,12 +128,13 @@ static int g_activity_calls;
 
 static void
 fake_p25_activity(const dsd_opts* opts, const dsd_state* state, int protocol, int slot, uint32_t target,
-                  uint32_t source, int is_private, int encrypted, int data_call) {
+                  uint32_t source, int is_private, int encrypted, int data_call, int source_zero_checked) {
     assert(opts == g_last_opts);
     assert(state == g_last_state);
     assert(protocol == DSD_SYNC_P25P1_POS && slot == 0);
     assert(target == 1001U && source == 2002U);
     assert(is_private == 1 && encrypted == 1 && data_call == 0);
+    assert(source_zero_checked == 1);
     g_activity_calls++;
 }
 
@@ -193,7 +194,7 @@ test_digital_activity_slot(dsd_opts* opts, dsd_state* state) {
     assert(g_digital_calls == 1);
     assert(g_search_notes == 0);
     /* The P25 report, for contrast, notes the search. */
-    dsd_trunk_scan_hook_p25_conventional_activity(opts, state, DSD_SYNC_P25P1_POS, 0, 1U, 2U, 0, 0, 0);
+    dsd_trunk_scan_hook_p25_conventional_activity(opts, state, DSD_SYNC_P25P1_POS, 0, 1U, 2U, 0, 0, 0, 0);
     assert(g_search_notes == 1);
     dsd_signal_search_evidence_set(NULL);
     dsd_trunk_scan_hooks_set(NULL);
@@ -363,7 +364,7 @@ main(void) {
     assert(g_control_calls == 0);
     assert(dsd_trunk_scan_hook_unavoid(&opts, &state, 7U, "a", NULL) == DSD_TRUNK_SCAN_CONTROL_UNAVAILABLE);
     assert(g_unavoid_calls == 0);
-    dsd_trunk_scan_hook_p25_conventional_activity(&opts, &state, DSD_SYNC_P25P1_POS, 0, 1001U, 2002U, 1, 1, 0);
+    dsd_trunk_scan_hook_p25_conventional_activity(&opts, &state, DSD_SYNC_P25P1_POS, 0, 1001U, 2002U, 1, 1, 0, 1);
     assert(g_activity_calls == 0);
     assert(dsd_trunk_scan_hook_list_set(&opts, &state, 9U, 2, 0, 11U) == DSD_TRUNK_SCAN_LIST_SET_UNAVAILABLE);
     assert(g_list_set_calls == 0);
@@ -390,7 +391,7 @@ main(void) {
     assert(g_last_op == DSD_TRUNK_SCAN_CONTROL_HOLD_TOGGLE);
     assert(g_last_opts == &opts);
     assert(g_last_state == &state);
-    dsd_trunk_scan_hook_p25_conventional_activity(&opts, &state, DSD_SYNC_P25P1_POS, 0, 1001U, 2002U, 1, 1, 0);
+    dsd_trunk_scan_hook_p25_conventional_activity(&opts, &state, DSD_SYNC_P25P1_POS, 0, 1001U, 2002U, 1, 1, 0, 1);
     assert(g_activity_calls == 1);
 
     g_control_result = DSD_TRUNK_SCAN_CONTROL_REFUSED;
@@ -445,7 +446,7 @@ main(void) {
     DSD_MEMSET(&name, 0x5A, sizeof name);
     assert(dsd_trunk_scan_hook_unavoid(&opts, &state, 7U, k_target, &name) == DSD_TRUNK_SCAN_CONTROL_UNAVAILABLE);
     assert(g_unavoid_calls == 2 && name.ordinal == 0U && name.label[0] == '\0');
-    dsd_trunk_scan_hook_p25_conventional_activity(&opts, &state, DSD_SYNC_P25P1_POS, 0, 1001U, 2002U, 1, 1, 0);
+    dsd_trunk_scan_hook_p25_conventional_activity(&opts, &state, DSD_SYNC_P25P1_POS, 0, 1001U, 2002U, 1, 1, 0, 1);
     assert(g_activity_calls == 1);
     assert(dsd_trunk_scan_hook_list_set(&opts, &state, 9U, 2, 1, 13U) == DSD_TRUNK_SCAN_LIST_SET_UNAVAILABLE);
     assert(g_list_set_calls == 3);

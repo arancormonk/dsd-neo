@@ -2665,7 +2665,12 @@ edacs_handle_standard_mt_b_interconnect_assignment(dsd_opts* opts, dsd_state* st
     if (is_digital == 1) {
         call_flags |= EDACS_IS_DIGITAL;
     }
-    edacs_try_tune_voice_call(opts, state, lcn, is_digital, 0, target, call_flags, 0);
+    if (is_individual_id == 0) {
+        // A group assignment names the group as its target and no source.
+        edacs_try_tune_voice_call(opts, state, lcn, is_digital, group, 0, call_flags | EDACS_IS_GROUP, 0);
+    } else {
+        edacs_try_tune_voice_call(opts, state, lcn, is_digital, 0, lid, call_flags, 0);
+    }
 }
 
 static uint16_t

@@ -1031,29 +1031,32 @@ follow_fdma_grant(fixture* f, int private_call) {
  * away, whether or not the call keeps SRC_A for display (a trunked assignment does): the next L3Harris or APX report
  * is anonymous until a checked voice user names a radio again; the trunk state machine's assignment holds that source
  * unchecked too. A soft-decoded repeat of SRC_A, or a source of 0 (an
- * omitted field, as the trunk state machine reads it), changes nothing. The private cases open the call with a Unit to
- * Unit Voice Channel User. */
+ * omitted field, as the trunk state machine reads it), changes nothing. With trunking off, a hard-decoded standard
+ * voice user whose source field is 0 is a checked 0 (issue #1036): another talker, so a new call whose reports are
+ * anonymous (@p conventional_keeps 0); a soft-decoded one still changes nothing. The private cases open the call with
+ * a Unit to Unit Voice Channel User. */
 static void
 test_voice_user_withdraws_evidence(void) {
     static const struct {
         const char* tag;
         uint8_t format, mfid;
         uint32_t src;
-        int ext, soft, keeps;
+        int ext, soft, keeps, conventional_keeps;
     } cases[] = {
-        {"special FFFFFC", 0x00, 0x00, 0xFFFFFCU, 0, 0, 0},
-        {"special FFFFFD", 0x00, 0x00, 0xFFFFFDU, 0, 0, 0},
-        {"special FFFFFF", 0x00, 0x00, 0xFFFFFFU, 0, 0, 0},
-        {"special FFFFFD soft", 0x00, 0x00, 0xFFFFFDU, 0, 1, 0},
-        {"regroup special FFFFFD", 0x00, 0x90, 0xFFFFFDU, 0, 0, 0},
-        {"private special FFFFFD", 0x03, 0x00, 0xFFFFFDU, 0, 0, 0},
-        {"source id extension required", 0x00, 0x00, SRC_A, 1, 0, 0},
-        {"regroup source id extension required", 0x00, 0x90, SRC_A, 1, 0, 0},
-        {"private extended", 0x4A, 0x00, SRC_A, 0, 0, 0},
-        {"other radio, soft", 0x00, 0x00, SRC_B, 0, 1, 0},
-        {"no source", 0x00, 0x00, 0U, 0, 0, 1},
-        {"same radio, soft", 0x00, 0x00, SRC_A, 0, 1, 1},
-        {"same radio, hard", 0x00, 0x00, SRC_A, 0, 0, 1},
+        {"special FFFFFC", 0x00, 0x00, 0xFFFFFCU, 0, 0, 0, 0},
+        {"special FFFFFD", 0x00, 0x00, 0xFFFFFDU, 0, 0, 0, 0},
+        {"special FFFFFF", 0x00, 0x00, 0xFFFFFFU, 0, 0, 0, 0},
+        {"special FFFFFD soft", 0x00, 0x00, 0xFFFFFDU, 0, 1, 0, 0},
+        {"regroup special FFFFFD", 0x00, 0x90, 0xFFFFFDU, 0, 0, 0, 0},
+        {"private special FFFFFD", 0x03, 0x00, 0xFFFFFDU, 0, 0, 0, 0},
+        {"source id extension required", 0x00, 0x00, SRC_A, 1, 0, 0, 0},
+        {"regroup source id extension required", 0x00, 0x90, SRC_A, 1, 0, 0, 0},
+        {"private extended", 0x4A, 0x00, SRC_A, 0, 0, 0, 0},
+        {"other radio, soft", 0x00, 0x00, SRC_B, 0, 1, 0, 0},
+        {"no source", 0x00, 0x00, 0U, 0, 0, 1, 0},
+        {"no source, soft", 0x00, 0x00, 0U, 0, 1, 1, 1},
+        {"same radio, soft", 0x00, 0x00, SRC_A, 0, 1, 1, 1},
+        {"same radio, hard", 0x00, 0x00, SRC_A, 0, 0, 1, 1},
     };
 
     for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
@@ -1078,7 +1081,8 @@ test_voice_user_withdraws_evidence(void) {
                 expect_true(sm_tag,
                             (p25_sm_get_ctx()->slots[0].identity_checked & P25_SM_IDENTITY_CHECKED_SOURCE) == 0U);
             }
-            expect_gps_names(&f, apx, cases[i].keeps ? SRC_A : 0U, tag);
+            const int keeps = trunked ? cases[i].keeps : cases[i].conventional_keeps;
+            expect_gps_names(&f, apx, keeps ? SRC_A : 0U, tag);
             send_voice_user(&f, opener, 0x00, SRC_A, 0, 0);
             expect_gps_names(&f, apx, SRC_A, "withdraw: named again");
             p25_sm_init_ctx(p25_sm_get_ctx(), f.opts, f.st);

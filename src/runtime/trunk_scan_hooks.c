@@ -166,11 +166,11 @@ dsd_trunk_scan_hook_nxdn_conventional_activity(const dsd_opts* opts, const dsd_s
 void
 dsd_trunk_scan_hook_p25_conventional_activity(const dsd_opts* opts, const dsd_state* state, int protocol, int slot,
                                               uint32_t target, uint32_t source, int is_private, int encrypted,
-                                              int data_call) {
+                                              int data_call, int source_zero_checked) {
     note_search_evidence_at(state, "P25", protocol, slot, target, source);
     if (g_trunk_scan_hooks.p25_conventional_activity) {
         g_trunk_scan_hooks.p25_conventional_activity(opts, state, protocol, slot, target, source, is_private, encrypted,
-                                                     data_call);
+                                                     data_call, source_zero_checked);
     }
 }
 

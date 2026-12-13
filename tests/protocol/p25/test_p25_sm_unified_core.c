@@ -767,13 +767,16 @@ static int g_conventional_holds;
 
 static void
 observe_conventional_activity(const dsd_opts* opts, const dsd_state* state, int protocol, int slot, uint32_t target,
-                              uint32_t source, int is_private, int encrypted, int data_call) {
+                              uint32_t source, int is_private, int encrypted, int data_call, int source_zero_checked) {
     (void)protocol;
     (void)slot;
     dsd_tg_policy_decision decision;
     const int rc =
         is_private ? dsd_tg_policy_evaluate_private_call(opts, state, source, target, encrypted, data_call, &decision)
                    : dsd_tg_policy_evaluate_group_call(opts, state, target, source, encrypted, data_call, &decision);
+    if (rc == 0 && source_zero_checked && source == 0U) {
+        (void)dsd_tg_policy_apply_checked_zero_source(state, &decision);
+    }
     if (rc == 0 && decision.tune_allowed) {
         g_conventional_holds++;
     }

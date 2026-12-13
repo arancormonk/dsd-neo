@@ -906,9 +906,10 @@ Important behavior:
   `03-0005` in this column is the range 3 to 5, as anywhere else. History, the call display and the frontends show the
   prefix as `pp-iiii` (`03-0005`), so two prefixes are still two calls there.
 - A private (radio-to-radio) call is judged by the exact rows of its two radio IDs; ranges and patterns are
-  talkgroup rows and never decide or name a private call. A radio ID of `0` is unknown and matches no row. The
+  talkgroup rows and never decide or name a private call. A radio ID of `0` is unknown and matches no row of this
+  list, even when its source is checked as `0` on a conventional P25 call. The
   [Source ID List CSV](#source-id-list-csv---src-csv-file--trunking-src_csv) can add restrictions by radio for
-  group and private calls alike.
+  group and private calls alike, and its exact `0` row is the one that can restrict such a call.
 - A talkgroup Hold overrides this list's restrictions for the held talkgroup, not the source ID list's.
 - Android: **Talkgroups** in the live monitor's session menu (⋯) lists configured talkgroups/ranges/patterns plus voice
   talkgroups heard this session that no listed row covers. A pattern row shows its pattern as its ID, after the
@@ -1224,6 +1225,43 @@ Notes:
   - Radio rules act once the radio is known; a source or destination ID of `0` is unknown and never matches a row
     (of this list, or of the group list for a private call). A group call's target of `0` (an EDACS all-call) still
     matches a group-list `0` row.
+  - One exception: on a conventional P25 Phase 1 call (trunking off), a source whose link control names it as `0` and
+    passed its check is judged by this list's exact `0` row (`0`, `00` or `0-0`), as a known radio is by its row.
+    The exception covers the source of a group or private call only; a destination of `0` stays unknown. The link
+    control must come from an LDU1 and be one of two forms: a Group Voice Channel User (LCO `$00`) with the Source ID
+    Extension flag clear (S=0), or a Unit to Unit Voice Channel User (LCO `$03`); in both the standard format (SF=0)
+    with the explicit manufacturer ID `$00`, not protected, decoded cleanly (not by an error-and-erasure retry), and
+    naming a nonzero talkgroup or destination. Other link controls (other manufacturer IDs, a Source ID Extension, a
+    telephone interconnect, a terminator's link control) never set it. Ranges and patterns that cover `0` (`0-100`,
+    `*`, `x`) still never match a source of `0`, checked or not. A checked `0` is a talker of its own whether or not
+    the list has an exact `0` row, though: after another radio on the same call it starts a new call, which a `*` or
+    range row does not match. With only `*,All,B` loaded, that new call plays and is recorded. Limits:
+    - The setting that counts is trunking off, not the system type: parked on a trunked system's voice channel with
+      trunking off, the same rule applies. With trunking on, and on P25 Phase 2, a source of `0` stays unknown: there
+      it is the form a roaming radio is sent with, and after a fresh grant to the same talkgroup or radio, for the
+      same kind of call, the call keeps that grant's talker. Phase 2 never sets the restriction, but Phase 2 frames
+      that are still read as part of a Phase 1 call already restricted this way are judged with it: under an exact
+      `0,Zero,B` row they are muted, frames already waiting to play included. Phase 2 frames already waiting to play
+      when a marked call ends before the next playout keep the verdict they were queued with and can still play, at
+      most one burst.
+    - DMR, NXDN, dPMR, TETRA, M17 and EDACS never match: a source of `0` is a null or reserved value there, or the
+      decoder's own "not read". A DMR call for which no accepted signalling gave an identity shows `0`/`0` because
+      nothing was read, and stays unknown: for example one whose voice link control fails its check (Hytera Over the
+      Air Encryption ciphers it) with no voice grant followed to it. A followed voice grant can name both IDs even
+      when every later voice link control fails its check; the call keeps them, and its source's row still applies.
+    - It applies from the first such link control on, as for a radio learned mid-call: the start of the call plays and
+      is recorded as unknown, and that part of the recording is kept. That start is the nine voice frames of the first
+      eligible LDU1 (about 180 ms), longer when that LDU1's link control is missed.
+      From then on it belongs to the call as a known radio does: it lasts until the call ends, and its row still
+      decides the call's export when the recording closes. While the talkgroup or destination and the kind of call
+      stay the same, a link control naming another radio is another talker and starts a new call, one naming no
+      source continues the call, and after a missed end of transmission (no terminator, no loss of sync) the next
+      transmission continues the call and keeps the restriction, as for a known radio. A link control naming another
+      talkgroup or destination, or another kind of call, starts a new call whatever its source.
+    - Nothing about the display changes: the call still shows source `0` with no `SName:`, and the history, the
+      rdio-scanner `srcList`, unit activity, aliases and positions still treat it as no radio. The Qt/Android history
+      may show such a call merged with another radio's call on the same talkgroup a few seconds apart, as it does
+      for any call whose source was not read; its recording and export are still judged on its own.
     A grant that names a blocked radio is not tuned. A grant without a source is tuned on the talkgroup decision,
     and when the source decodes mid-call the audio and recording gates apply its row. A call already followed is
     never released for a radio rule: it stays tuned, and a blocked radio's audio stays muted.
