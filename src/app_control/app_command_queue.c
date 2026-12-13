@@ -11867,35 +11867,54 @@ cfg_note_saved_composition(dsd_state* state, int held, int said) {
  * command (a config apply's kept [input] settled, a width, mode or bandwidth change, a departure from the replay) and
  * after a setting the receiver put back. A session off the replay saves its own [input]: no hold, silently.
  */
-static void
+static int
 cfg_judge_saved_composition(const dsd_opts* opts, dsd_state* state, int follows, uint32_t msg_seq_before) {
     if (!opts || !state) {
-        return;
+        return 0;
     }
     const int change = dsd_config_composition_judge(opts, state, NULL, 0U);
     if (change == DSD_CONFIG_COMPOSITION_CHANGE_HELD || change == DSD_CONFIG_COMPOSITION_CHANGE_LIFTED) {
         state->config_composition_unshown = 0;
         cfg_note_saved_composition(state, change == DSD_CONFIG_COMPOSITION_CHANGE_HELD,
                                    follows && state->ui_msg_seq != msg_seq_before);
-    } else if (change == DSD_CONFIG_COMPOSITION_CHANGE_LEFT) {
+        return 1;
+    }
+    if (change == DSD_CONFIG_COMPOSITION_CHANGE_LEFT) {
         state->config_composition_unshown = 0;
     }
+    return 0;
+}
+
+static void ui_request_redraw_if_published(void);
+
+/* A notice given outside a command (the first drain's, a put-back's): no command's publication follows it, so the
+   frontends get it here, before a later message can replace it. */
+static void
+cfg_publish_composition_notice(dsd_state* state) {
+    dsd_telemetry_publish_snapshot(state);
+    ui_request_redraw_if_published();
 }
 
 /* The first drain of a session: a start the engine judged held, which no notice has said yet, gets the frontend's one
-   notice (the log said it at the start); a session no start judged (an embedder's) is judged here, once. */
+   notice (the log said it at the start); a session no start judged (an embedder's) is judged here, once. Either notice
+   is published at once. */
 static void
 cfg_judge_saved_composition_once(const dsd_opts* opts, dsd_state* state) {
     if (!state) {
         return;
     }
+    int noted = 0;
     if (state->config_composition == DSD_CONFIG_COMPOSITION_UNJUDGED) {
-        cfg_judge_saved_composition(opts, state, 0, 0U);
+        noted = cfg_judge_saved_composition(opts, state, 0, 0U);
     } else if (state->config_composition_unshown) {
         state->config_composition_unshown = 0;
         if (state->config_composition == DSD_CONFIG_COMPOSITION_HELD) {
             cfg_note_saved_composition(state, 1, 0);
+            noted = 1;
         }
+    }
+    if (noted) {
+        cfg_publish_composition_notice(state);
     }
 }
 
@@ -11909,8 +11928,9 @@ ui_msg_seq_now(const dsd_state* state) {
    hold follows the message the settle gave since @p msg_seq_before (the receiver's "Refused: ..."), never replaces it. */
 static void
 cfg_settle_put_backs(const dsd_opts* opts, dsd_state* state, unsigned int* seen, uint32_t msg_seq_before) {
-    if (cfg_note_put_backs_since(state, seen)) {
-        cfg_judge_saved_composition(opts, state, 1, msg_seq_before);
+    if (cfg_note_put_backs_since(state, seen) && cfg_judge_saved_composition(opts, state, 1, msg_seq_before)) {
+        /* The receiver's refusal went out with the put-back; the note after it goes out now. */
+        cfg_publish_composition_notice(state);
     }
 }
 
@@ -13851,7 +13871,7 @@ dsd_app_drain_cmds(dsd_opts* opts, dsd_state* state) {
         (void)cfg_note_put_backs_since(state, &put_backs_seen);
         ui_sync_analog_default_squelch(opts, state);
         ui_forget_saved_input_off_replay(opts, state);
-        cfg_judge_saved_composition(opts, state, 1, msg_seq_before);
+        (void)cfg_judge_saved_composition(opts, state, 1, msg_seq_before); /* published with the command */
 #ifdef DSD_NEO_TEST_HOOKS
         g_test_last_result = result;
 #endif

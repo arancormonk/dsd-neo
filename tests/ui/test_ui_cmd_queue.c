@@ -18397,6 +18397,18 @@ init_replay_saving_if_input(dsd_opts* opts, dsd_state* state, void** fake_ctx, u
     return rc;
 }
 
+/* What a frontend renders: the status line of the snapshot last published, not the live state's. */
+static int
+expect_published_toast(const char* tag, const char* want) {
+    const dsd_state* snap = dsd_app_get_latest_snapshot();
+    char sub[200];
+    DSD_SNPRINTF(sub, sizeof sub, "%s: published", tag);
+    if (snap == NULL) {
+        return expect_true(sub, 0);
+    }
+    return expect_contains(sub, snap->ui_msg, want);
+}
+
 /* What the session's save does now: @p held 1 is a held exit autosave and a refused save, 0 neither. */
 static int
 expect_saved_composition(const char* tag, const dsd_opts* opts, const dsd_state* state, int held) {
@@ -18518,6 +18530,8 @@ test_replay_saved_if_input_holds_the_autosave(void) {
     rc |= expect_true("put back to 25k: the refusal stays", strncmp(state->ui_msg, "Refused: ", 9) == 0);
     rc |= expect_contains("put back to 25k: the hold follows it", state->ui_msg,
                           "; exit autosave held: the saved IF input cannot carry it (see log)");
+    rc |= expect_published_toast("put back to 25k: the hold follows it",
+                                 "; exit autosave held: the saved IF input cannot carry it (see log)");
     rc |= expect_saved_composition("put back to 25k", opts, state, 1);
     freeState(state);
     rc |= init_replay_saving_if_input(opts, state, fake_ctx, 12000U, 0, 12500);
@@ -18527,6 +18541,7 @@ test_replay_saved_if_input_holds_the_autosave(void) {
     (void)dsd_app_drain_cmds(opts, state);
     rc |= expect_true("put back to 12.5k: the refusal stays", strncmp(state->ui_msg, "Refused: ", 9) == 0);
     rc |= expect_contains("put back to 12.5k: the lift follows it", state->ui_msg, "; exit autosave resumes");
+    rc |= expect_published_toast("put back to 12.5k: the lift follows it", "; exit autosave resumes");
     rc |= expect_saved_composition("put back to 12.5k", opts, state, 0);
     freeState(state);
 
@@ -18552,6 +18567,8 @@ test_replay_saved_if_input_holds_the_autosave(void) {
     (void)dsd_app_drain_cmds(opts, state);
     rc |= expect_contains("start judged 25k: the first drain's notice", state->ui_msg,
                           "Exit autosave held: the replay's saved IF input cannot carry the analog width");
+    rc |= expect_published_toast("start judged 25k: the first drain's notice",
+                                 "Exit autosave held: the replay's saved IF input cannot carry the analog width");
     rc |= expect_true("start judged 25k: shown", state->config_composition_unshown == 0);
     state->ui_msg[0] = '\0';
     (void)dsd_app_drain_cmds(opts, state);
