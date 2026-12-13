@@ -1461,21 +1461,30 @@ dsd_engine_setup_parse_radio_specs(dsd_opts* opts) {
     return dsd_normalize_airspy_input_spec(opts) != 0 ? -1 : 0;
 }
 
+/* What setup refuses before any input opens: an output that is none (dsd_engine_setup_check_output()) and an
+   iqreplay: input no --iq-replay asked for. -1 when refused. */
+static int
+dsd_engine_setup_check_specs(dsd_opts* opts) {
+    if (dsd_engine_setup_check_output(opts) != 0) {
+        return -1;
+    }
+    if (dsd_opts_audio_in_dev_is_iqreplay_spec(opts->audio_in_dev) && !opts->iq_replay_requested) {
+        LOG_ERROR("Direct -i iqreplay:... is not supported. Use --iq-replay <path>.\n");
+        return -1;
+    }
+    opts->iq_replay_active = dsd_opts_audio_in_dev_is_iqreplay_spec(opts->audio_in_dev) ? 1 : 0;
+    return 0;
+}
+
 static int
 dsd_engine_setup_io(dsd_opts* opts, dsd_state* state) {
     if (!opts || !state) {
         return -1;
     }
     s_tuning_notice_owed = ENGINE_TUNING_NOTICE_NONE;
-    if (dsd_engine_setup_check_output(opts) != 0) {
+    if (dsd_engine_setup_check_specs(opts) != 0) {
         return -1;
     }
-
-    if (dsd_opts_audio_in_dev_is_iqreplay_spec(opts->audio_in_dev) && !opts->iq_replay_requested) {
-        LOG_ERROR("Direct -i iqreplay:... is not supported. Use --iq-replay <path>.\n");
-        return -1;
-    }
-    opts->iq_replay_active = dsd_opts_audio_in_dev_is_iqreplay_spec(opts->audio_in_dev) ? 1 : 0;
     if (dsd_engine_setup_parse_udp_specs(opts) != 0) {
         return -1;
     }

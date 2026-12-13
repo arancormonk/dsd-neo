@@ -19,6 +19,7 @@
 #include <string.h>
 
 #include "argv_internal.h"
+#include "dsd-neo/core/opts_fwd.h"
 
 #define OPTS_FIELD_SIZE(field) sizeof(((dsd_opts*)0)->field)
 

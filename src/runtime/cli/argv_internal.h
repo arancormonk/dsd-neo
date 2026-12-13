@@ -10,6 +10,7 @@
 #define DSD_NEO_SRC_RUNTIME_CLI_ARGV_INTERNAL_H
 
 #include <dsd-neo/runtime/cli.h>
+#include <stddef.h>
 
 #ifdef __cplusplus
 extern "C" {

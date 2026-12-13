@@ -10706,6 +10706,22 @@ cfg_live_file_path_refusal(const char* path) {
    stream is judged on the stream it leaves, as the next start judges it. Before, a sourceless patch with a FORMAT no
    stream takes merged into a saved stream, and the save stopped the next start. A loaded file's [input] is a whole
    section, judged as it is. */
+/* A sourceless patch's file_path merged into a saved file input (issue #1037): judged as a file input, as a loaded
+   one is (cfg_live_file_path_refusal()). A patch that names no file_path is not judged on the one held. */
+static int
+cfg_check_retained_file_patch(dsd_state* state, const dsdneoUserConfig* cfg, const dsdneoUserConfig* merged) {
+    if (cfg->file_path[0] == '\0' || !merged->has_input || merged->input_source != DSDCFG_INPUT_FILE) {
+        return UI_CMD_APPLY_COMPLETED;
+    }
+    const char* why = cfg_live_file_path_refusal(merged->file_path);
+    if (why == NULL) {
+        return UI_CMD_APPLY_COMPLETED;
+    }
+    LOG_WARN("Config not applied: [input] %s.\n", why);
+    ui_set_toast(state, 5, "Config not applied: [input] file_path is no file a running session opens (see log)");
+    return UI_CMD_APPLY_FAILED;
+}
+
 static int
 cfg_check_retained_stream_patch(const dsd_opts* opts, dsd_state* state, const dsdneoUserConfig* cfg, int loaded_file) {
     if (loaded_file || !cfg->has_input || !dsd_opts_input_saves_loaded_input(opts)) {
@@ -10728,16 +10744,8 @@ cfg_check_retained_stream_patch(const dsd_opts* opts, dsd_state* state, const ds
         dsd_real_if_settings next_start;
         dsd_real_if_settings_default(&next_start);
         rc = cfg_check_if_audio_spec(opts, state, merged, &next_start, 0);
-    } else if (held == 1 && cfg->file_path[0] != '\0' && merged->has_input
-               && merged->input_source == DSDCFG_INPUT_FILE) {
-        /* A sourceless patch's file_path merged into a saved file input (issue #1037): judged as a file input. */
-        const char* why = cfg_live_file_path_refusal(merged->file_path);
-        if (why != NULL) {
-            LOG_WARN("Config not applied: [input] %s.\n", why);
-            ui_set_toast(state, 5,
-                         "Config not applied: [input] file_path is no file a running session opens (see log)");
-            rc = UI_CMD_APPLY_FAILED;
-        }
+    } else if (held == 1) {
+        rc = cfg_check_retained_file_patch(state, cfg, merged);
     }
     DSD_SECURE_ZERO(merged, sizeof *merged);
     free(merged);

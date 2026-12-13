@@ -325,6 +325,7 @@ test_value_verdicts(void) {
         char* argv[ARGS_MAX + 2];
         const int argc = build_argv(cases[i].args, storage, argv);
         dsd_cli_argv_check chk;
+        DSD_MEMSET(&chk, 0, sizeof chk);
         if (argc < 0 || dsd_cli_check_argv(argc, argv, &chk) != DSD_CLI_ARGV_OK) {
             DSD_FPRINTF(stderr, "value case %zu: the structure is not sound (status %d)\n", i, (int)chk.status);
             rc = 1;
@@ -493,6 +494,7 @@ test_every_path_option(void) {
                 char* argv[ARGS_MAX + 2];
                 const int argc = build_argv(args, storage, argv);
                 dsd_cli_argv_check chk;
+                DSD_MEMSET(&chk, 0, sizeof chk);
                 if (argc < 0 || dsd_cli_check_argv(argc, argv, &chk) != DSD_CLI_ARGV_OK) {
                     DSD_FPRINTF(stderr, "path %s form %d value %zu: structure refused (%d)\n", opt, form, v,
                                 (int)chk.status);
@@ -564,6 +566,7 @@ test_value_walk_trace(void) {
         trace_log log;
         DSD_MEMSET(&log, 0, sizeof log);
         dsd_cli_argv_check chk;
+        DSD_MEMSET(&chk, 0, sizeof chk);
         if (argc < 0 || dsd_cli_argv_walk(argc, argv, &chk, trace_visit, &log) != DSD_CLI_ARGV_OK) {
             DSD_FPRINTF(stderr, "trace %zu: the walk refused (%d)\n", i, (int)chk.status);
             rc = 1;

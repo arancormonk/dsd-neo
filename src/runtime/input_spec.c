@@ -1064,6 +1064,25 @@ output_endpoint_fields_check(const char* fields) {
     return DSD_OUTPUT_SPEC_OK;
 }
 
+/* What the fields after an output's scheme hold, judged for its kind: a Pulse sink name (everything after the one ':',
+   whole, since a sink name may itself hold ':'), or a udp/m17udp host and port. */
+static dsd_output_spec_status
+output_fields_check(dsd_output_backend kind, const char* colon) {
+    if (colon == NULL) {
+        return DSD_OUTPUT_SPEC_OK;
+    }
+    if (kind == DSD_OUTPUT_BACKEND_NULL) {
+        return DSD_OUTPUT_SPEC_UNKNOWN; /* null takes nothing after it */
+    }
+    if (kind == DSD_OUTPUT_BACKEND_PULSE) {
+        return colon[1] == '\0' ? DSD_OUTPUT_SPEC_EMPTY_SINK : DSD_OUTPUT_SPEC_OK;
+    }
+    if (kind == DSD_OUTPUT_BACKEND_UDP || kind == DSD_OUTPUT_BACKEND_M17UDP) {
+        return output_endpoint_fields_check(colon + 1);
+    }
+    return DSD_OUTPUT_SPEC_OK;
+}
+
 dsd_output_spec_status
 dsd_output_spec_classify(const char* spec, dsd_output_backend* backend) {
     if (backend != NULL) {
@@ -1083,23 +1102,14 @@ dsd_output_spec_classify(const char* spec, dsd_output_backend* backend) {
     if (strlen(spec) >= DSD_OUTPUT_SPEC_MAX) {
         return DSD_OUTPUT_SPEC_TOO_LONG;
     }
-    if (kind == DSD_OUTPUT_BACKEND_NONE || (kind == DSD_OUTPUT_BACKEND_NULL && colon != NULL)) {
+    if (kind == DSD_OUTPUT_BACKEND_NONE) {
         return DSD_OUTPUT_SPEC_UNKNOWN;
     }
-    /* Everything after the one ':' of a pulse: spec is the sink's name, whole: a Pulse sink name may itself hold ':'. */
-    if (kind == DSD_OUTPUT_BACKEND_PULSE && colon != NULL && colon[1] == '\0') {
-        return DSD_OUTPUT_SPEC_EMPTY_SINK;
-    }
-    if ((kind == DSD_OUTPUT_BACKEND_UDP || kind == DSD_OUTPUT_BACKEND_M17UDP) && colon != NULL) {
-        const dsd_output_spec_status fields = output_endpoint_fields_check(colon + 1);
-        if (fields != DSD_OUTPUT_SPEC_OK) {
-            return fields;
-        }
-    }
-    if (backend != NULL) {
+    const dsd_output_spec_status fields = output_fields_check(kind, colon);
+    if (fields == DSD_OUTPUT_SPEC_OK && backend != NULL) {
         *backend = kind;
     }
-    return DSD_OUTPUT_SPEC_OK;
+    return fields;
 }
 
 void
