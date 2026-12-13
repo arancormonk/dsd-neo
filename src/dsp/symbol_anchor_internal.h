@@ -26,6 +26,18 @@ dsd_symbol_anchor* dsd_symbol_anchor_get(dsd_state* state);
 void dsd_symbol_anchor_reset(dsd_state* state);
 
 /**
+ * The matched filter changed at the grid: everything the anchor recorded through the old filter is forgotten, as
+ * dsd_symbol_anchor_reset() does. With @p content_kept (the seam took or handed back every sample the switch owed, so
+ * the grid is where it was in the content) a YSF word's raw-history measurement still describes the grid, and its mark
+ * stays for the frame's hunt arm (issue #1034).
+ */
+void dsd_symbol_anchor_filter_switched(dsd_state* state, int content_kept);
+
+/** The grid's span changed (a fractional rate alternating it, or a new rate): a YSF word's raw-history mark and the
+    walk bound to it are dropped; the recording itself goes on (issue #1034). */
+void dsd_symbol_anchor_span_changed(const dsd_state* state);
+
+/**
  * The move a named sync word asks for, measured now, at the matched filter's switch-on right behind it: the switch
  * discards the recording, and the seam takes the move as part of the samples it owes (dsd_symbol.c). Whole samples,
  * at most two either way; 0 when no sync word is pending or the recording cannot place it. Clears the pending word.
@@ -53,8 +65,8 @@ void dsd_symbol_anchor_end_symbol(dsd_symbol_anchor* anchor, int samples_per_sym
 /** The slip a measurement queued for the next symbol (+1 one sample more, -1 one fewer, 0 none), consumed. */
 int dsd_symbol_anchor_take_slip(dsd_symbol_anchor* anchor);
 
-/** Whether the slip queued now was measured on the matched-filter seam's raw history (a P25 Phase 1 word the hunt read
-    with no recording armed, dsd_symbol_note_p25p1_sync_anchor()): a filter switch keeps it, as the seam keeps the
+/** Whether the slip queued now was measured on the matched-filter seam's raw history (a P25 Phase 1 or YSF word the
+    hunt read with no recording armed): a filter switch keeps it, as the seam keeps the
     content position, where it discards a slip measured on the anchor's own samples. */
 int dsd_symbol_anchor_slip_from_raw(const dsd_symbol_anchor* anchor);
 
@@ -65,6 +77,12 @@ void dsd_symbol_anchor_test_queue_slip(dsd_state* state, int slip);
 void dsd_symbol_anchor_test_place_grid(dsd_state* state);
 /** Tests: whether the last named word was measured (the grid is where a sync word put it). */
 int dsd_symbol_anchor_test_placed(const dsd_state* state);
+/** Tests: mark a YSF word as measured on the raw history, on the stream as it is now (issue #1034). */
+void dsd_symbol_anchor_test_mark_raw(dsd_state* state);
+/** Tests: whether a YSF word's raw-history measurement is marked, not yet bound to a recording. */
+int dsd_symbol_anchor_test_raw_mark(const dsd_state* state);
+/** Tests: whether the recording is bound to a raw-measured YSF frame (its next YSF word is measured against the walk). */
+int dsd_symbol_anchor_test_unwalk_bound(const dsd_state* state);
 #endif
 
 #ifdef __cplusplus

@@ -353,6 +353,11 @@ typedef struct {
     int recording;
     /* The anchor records a word the hunt reads (dsd_symbol_arm_hunt_sync_anchor()): no crossing slip this symbol. */
     int anchor_holds_grid;
+    /* The PCM input generation the sync anchor's state was gathered on (dsd_opts::pcm_input_generation): the one the
+       symbol clock last saw, until a sample of this symbol shows another (symbol_pcm_input_changed()). */
+    uint32_t pcm_generation;
+    /* The anchor move taken at this symbol's start, raw-history ones included: the samples it was measured for. */
+    int anchor_taken;
 } symbol_work_ctx;
 
 #ifdef USE_RADIO
@@ -3755,11 +3760,13 @@ symbol_sync_matched_filter_seam(dsd_opts* opts, dsd_state* state, int have_sync,
 
     const int previous_delay = seam->delay;
     const int previous_kind = seam->kind;
+    const int previous_sps = seam->sps;
     const int delay = dsd_sps_filter_group_delay(kind, sps);
     /* A new span changes how many samples a symbol takes from `raw`; a new filter alone does not, since the seam keeps
        the content position (a hand-back, which does, stamps where it ends: symbol_take_sample()). */
     if (sps != seam->sps) {
         seam->steady_clock = state->symbol_clock;
+        dsd_symbol_anchor_span_changed(state);
     }
     seam->kind = (int)kind;
     seam->sps = sps;
@@ -3770,8 +3777,10 @@ symbol_sync_matched_filter_seam(dsd_opts* opts, dsd_state* state, int have_sync,
     const int newer_than_in_hand = seam->replay;
     /* Whether the samples an anchor recorded still line up with those to come (symbol_anchor.c): a new filter shapes
        them differently, and a rewind the history cannot cover skips content. A fractional rate alternating
-       samplesPerSymbol, and the group delay with it, moves nothing, and keeps the anchor's history. */
+       samplesPerSymbol, and the group delay with it, moves nothing, and keeps the anchor's history. Whether the grid
+       still sits where it did in the content: a rewind the history cannot cover, or a new span, moves it. */
     int anchor_stale = (int)kind != previous_kind;
+    int content_kept = sps == previous_sps;
     /* Positive: samples to consume; negative: samples to hand back. */
     const int owed = delay - previous_delay + seam_switch_on_move(state, kind);
     if (owed < 0) {
@@ -3780,6 +3789,7 @@ symbol_sync_matched_filter_seam(dsd_opts* opts, dsd_state* state, int have_sync,
         if (rewind > held_before_in_hand) {
             rewind = held_before_in_hand > 0 ? held_before_in_hand : 0;
             anchor_stale = 1;
+            content_kept = 0;
         }
         seam->replay = newer_than_in_hand + 1 + rewind;
         seam_prime(seam, kind, sps, seam->replay, delay);
@@ -3804,7 +3814,7 @@ symbol_sync_matched_filter_seam(dsd_opts* opts, dsd_state* state, int have_sync,
     state->jitter = -1;
     dsd_symbol_timing_trace_reset(state);
     if (anchor_stale) {
-        dsd_symbol_anchor_reset(state);
+        dsd_symbol_anchor_filter_switched(state, content_kept);
         work->anchor = NULL;
         return 2;
     }
@@ -3818,6 +3828,7 @@ static int
 symbol_anchor_begin(dsd_state* state, symbol_work_ctx* work) {
     int i = 0;
     work->anchor_applied = 0;
+    work->anchor_taken = 0;
     dsd_symbol_anchor* anchor = (state->symbol_anchor_hot != 0U)
                                     ? DSD_STATE_EXT_GET_AS(dsd_symbol_anchor, state, DSD_STATE_EXT_DSP_SYMBOL_ANCHOR)
                                     : NULL;
@@ -3831,6 +3842,7 @@ symbol_anchor_begin(dsd_state* state, symbol_work_ctx* work) {
         if (slip != 0 && work->symbol_span > 1) {
             i = -slip;
             work->anchor_applied = from_raw ? 0 : slip;
+            work->anchor_taken = slip;
             state->jitter = -1;
         }
         work->anchor = dsd_symbol_anchor_recording(anchor) ? anchor : NULL;
@@ -3870,18 +3882,42 @@ symbol_rtl_span_restart(dsd_state* state, symbol_work_ctx* work) {
 }
 #endif
 
+/* A sample of this symbol came off another PCM input generation than the symbol clock last saw: a TCP or UDP
+   reconnect, an input switch, a reopened file. The sync anchor's recording, its raw-history mark and the walk bound to
+   it describe the old input, and a move measured on them says nothing of the new one (issue #1034): the anchor starts
+   over, and a move this symbol took is given back, so the samples are read as they would have been without it. Nothing
+   else about the samples changes: the span, the seam and the filters go on as before. */
+static void
+symbol_pcm_input_changed(const dsd_opts* opts, dsd_state* state, symbol_work_ctx* work, int* i) {
+    work->pcm_generation = opts->pcm_input_generation;
+    *i += work->anchor_taken;
+    work->anchor_taken = 0;
+    dsd_symbol_anchor_reset(state);
+    work->anchor = NULL;
+    work->anchor_applied = 0;
+}
+
+static inline void
+symbol_note_pcm_input(const dsd_opts* opts, dsd_state* state, symbol_work_ctx* work, int* i) {
+    if (opts->pcm_input_generation != work->pcm_generation) {
+        symbol_pcm_input_changed(opts, state, work, i);
+    }
+}
+
 /* A while loop rather than a for: the span index is not a plain counter. The
    timing nudge moves it before the first sample is taken, and a stream flush
    restarts the span from it, so every step it takes belongs in the body where
    it reads as one. */
 static int
 symbol_process_live_samples(dsd_opts* opts, dsd_state* state, int have_sync, symbol_work_ctx* work) {
+    work->pcm_generation = state->symbol_clock_input;
     int i = symbol_anchor_begin(state, work);
     while (i < work->symbol_span) {
         symbol_adjust_timing_index(state, have_sync || work->anchor_holds_grid, work->symbol_span, &i);
         if (!symbol_take_sample_into_history(opts, state, work)) {
             return 0;
         }
+        symbol_note_pcm_input(opts, state, work, &i);
         /* Before the span-restart check below, so a flush the catch-up runs into
            is handled by it rather than being swallowed here. */
         const int seam = symbol_sync_matched_filter_seam(opts, state, have_sync, work);

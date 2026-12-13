@@ -31,12 +31,24 @@
 #define ANCHOR_CENTRE_HALF  1
 
 /* How a named word is measured: on the centres it was read on, on the grid without the walk the crossing loop took
-   while reading it (P25 Phase 1), or both ways, moving only as far as both agree (YSF). */
+   while reading it (P25 Phase 1), or both ways, moving only as far as both agree (YSF). A YSF word read after a frame
+   whose own word was measured on the seam's raw history is measured without the walk and against the walk undone,
+   moving only as far as those agree (ANCHOR_MEASURE_UNWALKED, anchor_unwalk_bind()). */
 typedef enum {
     ANCHOR_MEASURE_RECORDED = 0,
     ANCHOR_MEASURE_NOMINAL = 1,
     ANCHOR_MEASURE_AGREED = 2,
+    ANCHOR_MEASURE_UNWALKED = 3,
 } anchor_measure_kind;
+
+/* What a raw-history measurement was taken under: the reception, the stream's timeline, the input interruptions the
+   engine took up and the span. */
+typedef struct {
+    uint32_t carrier_seq;
+    uint32_t epoch;
+    uint32_t interrupt_seq;
+    int sps;
+} anchor_stream_stamp;
 
 struct dsd_symbol_anchor {
     float samples[ANCHOR_RING_SAMPLES];
@@ -65,6 +77,19 @@ struct dsd_symbol_anchor {
     /* The radio stream's symbol rate when the word was named, 0 off the radio: the move's cap is timed for it
        (anchor_slip_cap()). */
     int sync_symbol_rate_hz;
+    /* Issue #1034. The YSF word just named had no recording and was measured on the seam's raw history
+       (anchor_note_ysf_hunt_word()): the frame behind it is read on a grid that measurement placed. Set until the
+       frame's own hunt arm binds it (unwalk_bound), and cleared by anything else. */
+    int raw_mark;
+    anchor_stream_stamp raw_stamp;
+    /* This recording was armed at the end of such a frame: the samples the crossing loop moved the grid by since the
+       arm (the shifts the recording took, unwalk_walk) are its walk away from that measured grid, summed until the
+       word is named (sync_walk), and the word is measured against that walk undone. */
+    int unwalk_bound;
+    int unwalk_walk;
+    anchor_stream_stamp unwalk_stamp;
+    uint64_t unwalk_steady_clock; /* dsd_matched_filter_seam::steady_clock at the bind */
+    int sync_walk;
 };
 
 /* Symbols an armed anchor records before giving up on a sync word that was not named: a DMR burst's sync field ends
@@ -224,6 +249,34 @@ dsd_symbol_anchor_reset(dsd_state* state) {
     anchor->holds_grid = 0;
     anchor->placed = 0;
     anchor->hold_family = 0;
+    anchor->raw_mark = 0;
+    anchor->unwalk_bound = 0;
+}
+
+void
+dsd_symbol_anchor_filter_switched(dsd_state* state, int content_kept) {
+    dsd_symbol_anchor* anchor =
+        state ? DSD_STATE_EXT_GET_AS(dsd_symbol_anchor, state, DSD_STATE_EXT_DSP_SYMBOL_ANCHOR) : NULL;
+    const int raw_mark = anchor != NULL && content_kept && anchor->raw_mark;
+    dsd_symbol_anchor_reset(state);
+    if (raw_mark) {
+        /* The raw measurement was taken on the content position, which a covered switch keeps, as it keeps a move
+           measured there (dsd_symbol_anchor_slip_from_raw()). Nothing recorded on the old filter survives. */
+        anchor->raw_mark = 1;
+    }
+}
+
+void
+dsd_symbol_anchor_span_changed(const dsd_state* state) {
+    dsd_symbol_anchor* anchor =
+        state ? DSD_STATE_EXT_GET_AS(dsd_symbol_anchor, state, DSD_STATE_EXT_DSP_SYMBOL_ANCHOR) : NULL;
+    if (anchor != NULL) {
+        /* A fractional rate's spans alternate under one filter and keep the recording, but a raw measurement and the
+           walk since describe the grid at the span they were taken at: a stream that comes back to it is not the same
+           grid. */
+        anchor->raw_mark = 0;
+        anchor->unwalk_bound = 0;
+    }
 }
 
 int
@@ -265,16 +318,18 @@ anchor_sync_family(int synctype) {
 
 int
 dsd_symbol_anchor_holds_grid(dsd_symbol_anchor* anchor, int lastsynctype) {
-    if (!dsd_symbol_anchor_recording(anchor) || anchor->holds_grid == 0) {
+    if (!dsd_symbol_anchor_recording(anchor)) {
         return 0;
     }
     /* The hunt accepted another protocol's sync (or noCarrier forgot the last one): the grid is that frame's to time,
-       and the hold ends there for the rest of the recording. */
+       and the hold ends there for the rest of the recording. The walk the recording sums is no longer the crossing
+       loop's alone, so it is not undone either, held or not. */
     if (anchor_sync_family(lastsynctype) != anchor->hold_family) {
         anchor->holds_grid = 0;
+        anchor->unwalk_bound = 0;
         return 0;
     }
-    return 1;
+    return anchor->holds_grid != 0;
 }
 
 void
@@ -424,6 +479,40 @@ anchor_agreed_slip(int recorded, int nominal) {
     return abs(recorded) < abs(nominal) ? recorded : nominal;
 }
 
+/* The larger of two moves that point the way @p nominal does, 0 when neither does. */
+static int
+anchor_larger_same_way(int a, int b, int nominal) {
+    const int a_way = a != 0 && (a < 0) == (nominal < 0);
+    const int b_way = b != 0 && (b < 0) == (nominal < 0);
+    if (a_way && b_way) {
+        return abs(a) > abs(b) ? a : b;
+    }
+    return a_way ? a : (b_way ? b : 0);
+}
+
+/* A YSF word read right after a frame the seam's raw history placed (issue #1034). Inside the word the crossing loop
+   walks that grid back towards where its own crossings put it, about two samples on a clean signal, and the recorded
+   reading of such a word can ask for a sample less than the walk-free one: the agreed rule then moved nothing, held the
+   next word a sample off, and lost it. The walk is known exactly (the shifts the recording took since its arm at the
+   frame's end, sync_walk), and undoing it is a second reading of where the grid is, short only by the clock drift over
+   the frame and the raw measurement's own error. The grid moves as far as the walk-free reading, but no further than
+   the larger of the two corroborating readings, the recorded centres and the walk undone, that point the same way;
+   nothing when neither does. Without the walk this is the agreed rule; the walk can only let a corroborated move
+   through, so drift it does not see (a transmitter's clock tens of ppm off) falls back to the recorded centres. */
+static int
+anchor_measure_unwalked(const dsd_symbol_anchor* anchor, uint64_t margin_before, uint64_t margin_after, int* out_slip) {
+    int recorded = 0;
+    int nominal = 0;
+    if (!anchor_measure_word(anchor, margin_before, margin_after, 0, &recorded)
+        || !anchor_measure_word(anchor, margin_before, margin_after, 1, &nominal)) {
+        return 0;
+    }
+    const int cap = anchor_slip_cap(anchor->samples_per_symbol, anchor->sync_symbol_rate_hz);
+    const int undo = anchor->sync_walk > cap ? -cap : (anchor->sync_walk < -cap ? cap : -anchor->sync_walk);
+    *out_slip = anchor_agreed_slip(anchor_larger_same_way(recorded, undo, nominal), nominal);
+    return 1;
+}
+
 /* Measures the named sync word as anchor_measure_word() does, the way its caller named it. A YSF word
    (ANCHOR_MEASURE_AGREED) is measured both ways and moves the grid only as far as both readings agree: the first
    word after an acquisition is read on the grid the crossing loop walks, its recorded centres are not one grid and
@@ -432,6 +521,9 @@ anchor_agreed_slip(int recorded, int nominal) {
 static int
 anchor_measure_slip(dsd_symbol_anchor* anchor, uint64_t margin_before, uint64_t margin_after, int* out_slip) {
     anchor->sync_pending = 0;
+    if (anchor->sync_measure == ANCHOR_MEASURE_UNWALKED) {
+        return anchor_measure_unwalked(anchor, margin_before, margin_after, out_slip);
+    }
     if (anchor->sync_measure != ANCHOR_MEASURE_AGREED) {
         return anchor_measure_word(anchor, margin_before, margin_after, anchor->sync_measure == ANCHOR_MEASURE_NOMINAL,
                                    out_slip);
@@ -483,6 +575,11 @@ dsd_symbol_anchor_end_symbol(dsd_symbol_anchor* anchor, int samples_per_symbol) 
     anchor->centres[slot] = anchor->pending_centre_set ? anchor->pending_centre : UINT64_MAX;
     const int64_t shift = (int64_t)(anchor->sample_total - anchor->symbol_start) - (int64_t)samples_per_symbol;
     anchor->shifts[slot] = (int8_t)((shift > INT8_MAX) ? INT8_MAX : ((shift < INT8_MIN) ? INT8_MIN : shift));
+    if (anchor->unwalk_bound && !anchor->sync_pending) {
+        /* Up to and with the word's last symbol, not the look-ahead after it; bounded far past any cap. */
+        const int64_t walk = (int64_t)anchor->unwalk_walk + shift;
+        anchor->unwalk_walk = (int)(walk > 64 ? 64 : (walk < -64 ? -64 : walk));
+    }
     anchor->symbol_start = anchor->sample_total;
     anchor->pending_centre_set = 0;
     anchor->symbol_total++;
@@ -495,6 +592,8 @@ dsd_symbol_anchor_end_symbol(dsd_symbol_anchor* anchor, int samples_per_symbol) 
         /* No word came: the grid is the hunt's again. */
         anchor->armed = 0;
         anchor->placed = 0;
+        anchor->raw_mark = 0;
+        anchor->unwalk_bound = 0;
     }
 }
 
@@ -508,19 +607,21 @@ dsd_symbol_hold_sync_anchor(dsd_state* state) {
         dsd_symbol_arm_sync_anchor(state);
         return;
     }
+    anchor->raw_mark = 0;
+    anchor->unwalk_bound = 0;
     /* The run is the hunt's to time: a recording a frame armed for its next word does not hold the grid across it. */
     anchor->armed_symbols = 0;
     anchor->holds_grid = 0;
     state->symbol_anchor_hot = 1U;
 }
 
-void
-dsd_symbol_arm_sync_anchor(dsd_state* state) {
+/* A fresh recording: what an earlier one left is not contiguous with it. A move already queued still applies. */
+static dsd_symbol_anchor*
+anchor_arm(dsd_state* state) {
     dsd_symbol_anchor* anchor = dsd_symbol_anchor_get(state);
     if (anchor == NULL) {
-        return;
+        return NULL;
     }
-    /* A fresh recording: what an earlier one left is not contiguous with it. A move already queued still applies. */
     anchor->sample_total = 0;
     anchor->symbol_total = 0;
     anchor->symbol_start = 0;
@@ -529,20 +630,69 @@ dsd_symbol_arm_sync_anchor(dsd_state* state) {
     anchor->armed = 1;
     anchor->armed_symbols = 0;
     anchor->holds_grid = 0;
+    anchor->unwalk_bound = 0;
+    anchor->unwalk_walk = 0;
     state->symbol_anchor_hot = 1U;
+    return anchor;
+}
+
+void
+dsd_symbol_arm_sync_anchor(dsd_state* state) {
+    dsd_symbol_anchor* anchor = anchor_arm(state);
+    if (anchor != NULL) {
+        /* Not the hunt arm of the frame a raw measurement placed: that measurement says nothing of this recording. */
+        anchor->raw_mark = 0;
+    }
+}
+
+/* What @p state's stream is now, for a raw-history measurement's stamp. */
+static anchor_stream_stamp
+anchor_stream_stamp_now(const dsd_state* state) {
+    anchor_stream_stamp stamp;
+    stamp.carrier_seq = state->carrier_seq;
+    stamp.epoch = state->symbol_clock_epoch;
+    stamp.interrupt_seq = state->input_interrupt_seq;
+    stamp.sps = state->samplesPerSymbol;
+    return stamp;
+}
+
+static int
+anchor_stream_stamp_holds(const dsd_state* state, const anchor_stream_stamp* stamp) {
+    /* A hunt read that gave way to a queued command (input_interrupted, then input_interrupt_seq moved on) cut the
+       read the walk was summed over. */
+    return stamp->carrier_seq == state->carrier_seq && stamp->epoch == state->symbol_clock_epoch
+           && stamp->interrupt_seq == state->input_interrupt_seq && !state->input_interrupted
+           && stamp->sps == state->samplesPerSymbol;
+}
+
+/* The YSF hunt arm at the end of a frame whose word the raw history measured binds that measurement to this recording
+   (unwalk_bound): from here the shifts it takes are the crossing loop's walk away from the measured grid. Only on the
+   stream, the reception and the span the measurement was taken on, with no move queued that the shifts would count. */
+static void
+anchor_unwalk_bind(const dsd_state* state, dsd_symbol_anchor* anchor, int raw_mark) {
+    if (!raw_mark || anchor->hold_family != ANCHOR_FAMILY_YSF || anchor->slip != 0
+        || !anchor_stream_stamp_holds(state, &anchor->raw_stamp)) {
+        return;
+    }
+    anchor->unwalk_bound = 1;
+    anchor->unwalk_stamp = anchor->raw_stamp;
+    anchor->unwalk_steady_clock = state->matched_filter.steady_clock;
 }
 
 void
 dsd_symbol_arm_hunt_sync_anchor(dsd_state* state) {
-    dsd_symbol_arm_sync_anchor(state);
-    dsd_symbol_anchor* anchor =
+    const dsd_symbol_anchor* existing =
         state ? DSD_STATE_EXT_GET_AS(dsd_symbol_anchor, state, DSD_STATE_EXT_DSP_SYMBOL_ANCHOR) : NULL;
+    const int raw_mark = existing != NULL && existing->raw_mark;
+    dsd_symbol_anchor* anchor = anchor_arm(state);
     if (anchor != NULL) {
+        anchor->raw_mark = 0;
         /* Only a grid a measured word placed is worth holding: the hunt's acquisition left the first frame wherever
            the crossings put it, which can be far enough off to miss the next word's signs, and the crossing loop is
            what brings that one in. */
         anchor->hold_family = anchor_sync_family(state->lastsynctype);
         anchor->holds_grid = anchor->placed && anchor->hold_family != 0;
+        anchor_unwalk_bind(state, anchor, raw_mark);
     }
 }
 
@@ -560,6 +710,29 @@ dsd_symbol_anchor_test_placed(const dsd_state* state) {
     const dsd_symbol_anchor* anchor =
         state ? DSD_STATE_EXT_GET_AS(dsd_symbol_anchor, state, DSD_STATE_EXT_DSP_SYMBOL_ANCHOR) : NULL;
     return anchor != NULL && anchor->placed != 0;
+}
+
+void
+dsd_symbol_anchor_test_mark_raw(dsd_state* state) {
+    dsd_symbol_anchor* anchor = dsd_symbol_anchor_get(state);
+    if (anchor != NULL) {
+        anchor->raw_mark = 1;
+        anchor->raw_stamp = anchor_stream_stamp_now(state);
+    }
+}
+
+int
+dsd_symbol_anchor_test_raw_mark(const dsd_state* state) {
+    const dsd_symbol_anchor* anchor =
+        state ? DSD_STATE_EXT_GET_AS(dsd_symbol_anchor, state, DSD_STATE_EXT_DSP_SYMBOL_ANCHOR) : NULL;
+    return anchor != NULL && anchor->raw_mark != 0;
+}
+
+int
+dsd_symbol_anchor_test_unwalk_bound(const dsd_state* state) {
+    const dsd_symbol_anchor* anchor =
+        state ? DSD_STATE_EXT_GET_AS(dsd_symbol_anchor, state, DSD_STATE_EXT_DSP_SYMBOL_ANCHOR) : NULL;
+    return anchor != NULL && anchor->unwalk_bound != 0;
 }
 
 void
@@ -723,6 +896,16 @@ anchor_note_sync(const dsd_state* state, const char* sync_dibits, int count, int
     if (anchor == NULL) {
         return;
     }
+    /* A word named consumes the raw measurement's mark, whoever names it: only the YSF word on the recording the mark
+       was bound to, on the same stream and span, is measured against the walk, and only the word that follows the
+       frame with no gap (named from its second symbol, so ending one symbol past the named count since the arm). A
+       later word is another transmission's, or the frame's after a symbol of nothing, and the walk says nothing of it. */
+    const int unwalked = measure == ANCHOR_MEASURE_AGREED && anchor->armed && anchor->unwalk_bound
+                         && anchor->symbol_total == (uint64_t)count + 1U
+                         && anchor_stream_stamp_holds(state, &anchor->unwalk_stamp)
+                         && state->matched_filter.steady_clock == anchor->unwalk_steady_clock;
+    anchor->raw_mark = 0;
+    anchor->unwalk_bound = 0;
     if (!anchor->armed || anchor->symbol_total < (uint64_t)count) {
         /* The word was read on a grid the hunt timed, not on one a measured word placed. */
         anchor->placed = 0;
@@ -730,7 +913,8 @@ anchor_note_sync(const dsd_state* state, const char* sync_dibits, int count, int
     }
     DSD_MEMCPY(anchor->sync, sync_dibits, (size_t)count);
     anchor->sync_count = count;
-    anchor->sync_measure = measure;
+    anchor->sync_measure = unwalked ? ANCHOR_MEASURE_UNWALKED : measure;
+    anchor->sync_walk = anchor->unwalk_walk;
     anchor->sync_symbol_rate_hz = anchor_stream_symbol_rate_hz(state);
     anchor->sync_end_symbol = anchor->symbol_total;
     anchor->sync_pending = 1;
@@ -741,9 +925,45 @@ dsd_symbol_note_sync_anchor(const dsd_state* state, const char* sync_dibits, int
     anchor_note_sync(state, sync_dibits, count, ANCHOR_MEASURE_RECORDED);
 }
 
+/* A YSF word the hunt read with no recording armed (issue #1034): the first after an acquisition, a lapse, a cut frame
+   or a frame whose FICH named no payload. It is measured on the seam's raw history as a P25 Phase 1 word is
+   (anchor_hunt_word_locate(), anchor_note_hunt_word()), so the frame behind it is read on a measured grid rather than
+   where the hunt's crossing loop left it, about two samples early on YSF's word. The locator leaves the word's last
+   symbol out (P25's holds no crossing; YSF's, a +3 after a -3, does), as the smoothing past it is not in the history
+   yet: 18 of the 19 named symbols are measured. The measurement marks the anchor even when the word sits inside the
+   dead zone and nothing moves (raw_mark, anchor_unwalk_bind()).
+   Only at ANCHOR_YSF_RAW_SPS samples a symbol. The measurement places the grid's centre sample on the symbols, as the
+   recorded one does, while YSF's C4FM symbol is the mean of samples centre - 1 to centre + 2, half a sample later: at 10
+   samples a symbol the frames read clean there (measured on generated and off-air YSF), at 5 (24 kHz) that half sample
+   is a tenth of a symbol, and a frame the hunt's grid read clean lost its FICH. Other spans keep the hunt's grid. */
+#define ANCHOR_YSF_RAW_SPS 10
+
+static void
+anchor_note_ysf_hunt_word(dsd_state* state, const char* sync_dibits, int count) {
+    anchor_hunt_word word;
+    if (state->rf_mod != 0 || state->samplesPerSymbol != ANCHOR_YSF_RAW_SPS
+        || !anchor_hunt_word_locate(state, count, &word)) {
+        return;
+    }
+    dsd_symbol_anchor* anchor = dsd_symbol_anchor_get(state);
+    if (anchor == NULL || !anchor_note_hunt_word(state, &word, sync_dibits)) {
+        return;
+    }
+    anchor->raw_mark = 1;
+    anchor->raw_stamp = anchor_stream_stamp_now(state);
+}
+
 void
-dsd_symbol_note_walked_sync_anchor(const dsd_state* state, const char* sync_dibits, int count) {
+dsd_symbol_note_walked_sync_anchor(dsd_state* state, const char* sync_dibits, int count) {
+    if (state == NULL || sync_dibits == NULL || count <= 0 || count > DSD_SYMBOL_ANCHOR_MAX_SYMS) {
+        return;
+    }
+    const dsd_symbol_anchor* anchor = DSD_STATE_EXT_GET_AS(dsd_symbol_anchor, state, DSD_STATE_EXT_DSP_SYMBOL_ANCHOR);
+    const int armed = anchor != NULL && anchor->armed;
     anchor_note_sync(state, sync_dibits, count, ANCHOR_MEASURE_AGREED);
+    if (!armed) {
+        anchor_note_ysf_hunt_word(state, sync_dibits, count);
+    }
 }
 
 void
@@ -825,10 +1045,12 @@ dsd_symbol_note_p25p1_marked_sync_anchor(dsd_state* state, const dsd_matched_fil
     const int measured =
         anchor_hunt_word_find_marked(state, mark, count, &word) && anchor_note_hunt_word(state, &word, sync_dibits);
     /* As for an exact word read with no recording armed (anchor_note_sync()): the grid is the hunt's, placed by no
-       recorded word. */
+       recorded word, and a YSF raw measurement's mark is gone with the frame it placed. */
     anchor = DSD_STATE_EXT_GET_AS(dsd_symbol_anchor, state, DSD_STATE_EXT_DSP_SYMBOL_ANCHOR);
     if (anchor != NULL) {
         anchor->placed = 0;
+        anchor->raw_mark = 0;
+        anchor->unwalk_bound = 0;
     }
     return measured;
 }
