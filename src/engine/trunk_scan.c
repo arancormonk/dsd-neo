@@ -525,11 +525,11 @@ scan_trim(char* s) {
     if (!s) {
         return s;
     }
-    while (*s && isspace((unsigned char)*s)) {
+    while (*s && dsd_ascii_isspace((unsigned char)*s)) {
         s++;
     }
     size_t n = strlen(s);
-    while (n > 0 && isspace((unsigned char)s[n - 1])) {
+    while (n > 0 && dsd_ascii_isspace((unsigned char)s[n - 1])) {
         s[--n] = '\0';
     }
     return s;

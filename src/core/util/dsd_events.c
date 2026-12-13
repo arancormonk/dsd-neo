@@ -11,7 +11,6 @@
 * 2025-05 DSD-FME Florida Man Edition
 *-----------------------------------------------------------------------------*/
 
-#include <ctype.h>
 #include <dsd-neo/core/access_code.h>
 #include <dsd-neo/core/analog_mode.h>
 #include <dsd-neo/core/audio.h>
@@ -36,6 +35,7 @@
 #include <dsd-neo/core/tetra_publication.h>
 #include <dsd-neo/core/time_format.h>
 #include <dsd-neo/platform/file_compat.h>
+#include <dsd-neo/platform/posix_compat.h>
 #include <dsd-neo/protocol/edacs/edacs_afs.h>
 #include <dsd-neo/runtime/analog_tones.h>
 #include <dsd-neo/runtime/decode_clock.h>
@@ -1129,7 +1129,7 @@ dsd_event_row_names_source(const Event_History* item) {
         return 0;
     }
     for (size_t i = 0U; i < sizeof(item->src_str) && item->src_str[i] != '\0'; i++) {
-        if (!isspace((unsigned char)item->src_str[i])) {
+        if (!dsd_ascii_isspace((unsigned char)item->src_str[i])) {
             return 1;
         }
     }
@@ -4292,7 +4292,7 @@ dsd_event_pos_callsign_matches(const char* text, const char* callsign) {
     }
     /* Cut: all DSD_POSITION_SOURCE_TEXT_SIZE - 1 bytes used and the last one part of the callsign, not padding. */
     const size_t raw = strnlen(callsign, DSD_POSITION_SOURCE_TEXT_SIZE);
-    const int cut = raw == DSD_POSITION_SOURCE_TEXT_SIZE - 1U && !isspace((unsigned char)callsign[raw - 1U]);
+    const int cut = raw == DSD_POSITION_SOURCE_TEXT_SIZE - 1U && !dsd_ascii_isspace((unsigned char)callsign[raw - 1U]);
     return subject[n] == '\0' || cut;
 }
 

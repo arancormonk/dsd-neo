@@ -12,7 +12,6 @@
  */
 
 #include <cmath>
-#include <ctype.h>
 #include <dsd-neo/core/airspy_config.h>
 #include <dsd-neo/core/analog_tone.h>
 #include <dsd-neo/core/frontend_types.h>
@@ -199,14 +198,14 @@ user_config_trim_ascii_whitespace(char* text) {
         return text;
     }
     const char* first = text;
-    while (*first && isspace((unsigned char)*first)) {
+    while (*first && dsd_ascii_isspace((unsigned char)*first)) {
         first++;
     }
     if (first != text) {
         DSD_MEMMOVE(text, first, strlen(first) + 1U);
     }
     size_t text_len = strlen(text);
-    while (text_len > 0U && isspace((unsigned char)text[text_len - 1U])) {
+    while (text_len > 0U && dsd_ascii_isspace((unsigned char)text[text_len - 1U])) {
         text[--text_len] = '\0';
     }
     return text;
@@ -217,8 +216,12 @@ user_config_lowercase_ascii(char* text) {
     if (!text) {
         return;
     }
+    /* ASCII only, whatever the locale: under tr_TR tolower() leaves 'I' as it is, so a [PROFILE.x] header read before
+       logging sets the locale and one read after would differ (issue #1042). */
     for (char* p = text; *p; ++p) {
-        *p = (char)tolower((unsigned char)*p);
+        if (*p >= 'A' && *p <= 'Z') {
+            *p = (char)(*p - 'A' + 'a');
+        }
     }
 }
 
@@ -885,16 +888,193 @@ config_parent_dir(const char* save_path, char* dir, size_t dir_size) {
     return 1;
 }
 
+/* One physical line, its bytes as they are in the file (LF or CRLF included) up to @p raw_size of them. */
+namespace {
+struct config_raw_line {
+    char raw[USER_CONFIG_LINE_BYTES + 2]; /* the longest valid line's content, a CR and its LF */
+    size_t len;
+    int overflow; /* longer than raw: more bytes follow on the stream, up to the LF */
+};
+} // namespace
+
+/* The next physical line of @p in into @p l: 1 while there is one, 0 at the end, -1 on a read error. */
 static int
-config_write_temp_file(FILE* fp, const dsdneoUserConfig* cfg) {
+config_read_raw_line(FILE* in, config_raw_line* l) {
+    l->len = 0U;
+    l->overflow = 0;
+    int c = getc(in);
+    if (c == EOF) {
+        return ferror(in) ? -1 : 0;
+    }
+    for (; c != EOF; c = getc(in)) {
+        if (l->len == sizeof l->raw) {
+            (void)ungetc(c, in);
+            l->overflow = 1;
+            return 1;
+        }
+        l->raw[l->len++] = (char)c;
+        if (c == '\n') {
+            break;
+        }
+    }
+    return ferror(in) ? -1 : 1;
+}
+
+/* What the loader makes of @p l (user_config_line_section_kind()), read by its rules (user_config_read_line(): LF or
+   CRLF ends the line, and a NUL or more than USER_CONFIG_LINE_BYTES - 1 content bytes make the whole line one it
+   ignores, which keeps the section as it was: -1). */
+static int
+config_raw_line_section_kind(const config_raw_line* l) {
+    if (l->overflow) {
+        return -1;
+    }
+    size_t content = l->len;
+    if (content > 0U && l->raw[content - 1U] == '\n') {
+        content--;
+        if (content > 0U && l->raw[content - 1U] == '\r') {
+            content--;
+        }
+    }
+    if (content >= USER_CONFIG_LINE_BYTES || memchr(l->raw, '\0', content) != nullptr) {
+        return -1;
+    }
+    char line[USER_CONFIG_LINE_BYTES];
+    DSD_MEMCPY(line, l->raw, content);
+    line[content] = '\0';
+    const int kind = user_config_line_section_kind(line);
+    DSD_SECURE_ZERO(line, sizeof line); /* a line can hold a key */
+    return kind;
+}
+
+/* The rest of an overflowing line from @p in, to @p out when @p keep: 0, or -1 on a read or write error. */
+static int
+config_copy_line_rest(FILE* in, FILE* out, int keep) {
+    for (int c = getc(in); c != EOF; c = getc(in)) {
+        if (keep && putc(c, out) == EOF) {
+            return -1;
+        }
+        if (c == '\n') {
+            break;
+        }
+    }
+    return ferror(in) ? -1 : 0;
+}
+
+/* The `[profile.NAME]` sections of @p in (the file a save replaces), byte for byte, appended to @p out (issue #1042):
+   the settings a save writes hold no profile. A line is kept from a profile header the loader reads up to the next
+   header it reads; the lines it ignores (too long, a NUL, a `[` without `]`) stay in the section they are in. Read in
+   bounded lines. 0, or -1 on a read or write error. */
+static int
+config_copy_profile_sections(FILE* in, FILE* out) {
+    config_raw_line* l = static_cast<config_raw_line*>(calloc(1, sizeof *l));
+    if (l == nullptr) {
+        return -1;
+    }
+    int in_profile = 0;
+    int rc = 0;
+    int got = 0;
+    while (rc == 0 && (got = config_read_raw_line(in, l)) > 0) {
+        const int kind = config_raw_line_section_kind(l);
+        if (kind >= 0) {
+            in_profile = kind;
+        }
+        if (in_profile && fwrite(l->raw, 1U, l->len, out) != l->len) {
+            rc = -1;
+        } else if (l->overflow) {
+            rc = config_copy_line_rest(in, out, in_profile);
+        }
+    }
+    DSD_SECURE_ZERO(l, sizeof *l);
+    free(l);
+    return (rc != 0 || got < 0) ? -1 : 0;
+}
+
+/* Whether the settings @p tmp holds (a save's, rendered) would read as a `[profile.NAME]` header anywhere: a value with a
+   line break could start one, and the save would then keep it as a profile of the file it replaces. 1 yes, 0 no, -1 on
+   a read error. */
+static int
+config_rendered_holds_profile_header(FILE* tmp) {
+    if (fflush(tmp) != 0 || fseek(tmp, 0L, SEEK_SET) != 0) {
+        return -1;
+    }
+    config_raw_line* l = static_cast<config_raw_line*>(calloc(1, sizeof *l));
+    if (l == nullptr) {
+        return -1;
+    }
+    int found = 0;
+    int got = 0;
+    while (!found && (got = config_read_raw_line(tmp, l)) > 0) {
+        found = config_raw_line_section_kind(l) == 1;
+        if (l->overflow && config_copy_line_rest(tmp, nullptr, 0) != 0) {
+            got = -1;
+            break;
+        }
+    }
+    DSD_SECURE_ZERO(l, sizeof *l);
+    free(l);
+    if (got < 0) {
+        return -1;
+    }
+    return (fseek(tmp, 0L, SEEK_END) != 0) ? -1 : found;
+}
+
+/* The settings of @p cfg, then the profile sections of the file at @p save_path (none when it is not there), into
+   @p tmp. 0, or -1 with the reason logged when the file is there but cannot be read, a setting would write a profile
+   header, or a write fails: the save then replaces nothing. */
+static int
+config_render_with_profiles(FILE* tmp, const dsdneoUserConfig* cfg, const char* save_path, const char* shown_path) {
+    dsd_user_config_render_ini(cfg, tmp);
+    const int holds = config_rendered_holds_profile_header(tmp);
+    if (holds > 0) {
+        LOG_WARN("WARNING: Config not saved to %s: a setting holds a line break that would read as a [profile] "
+                 "section or a section header the save keeps; the file is left as it was.\n",
+                 shown_path);
+        return -1;
+    }
+    if (holds < 0) {
+        LOG_WARN("WARNING: Config not saved to %s: writing the settings to its temporary file failed (%s); the file is "
+                 "left as it was.\n",
+                 shown_path, strerror(errno));
+        return -1;
+    }
+    char opened[2048];
+    FILE* in = dsd_path_fopen_resolved_read_file(save_path, opened, sizeof opened);
+    if (in == nullptr) {
+        if (errno == ENOENT || errno == ENOTDIR) {
+            return ferror(tmp) ? -1 : 0;
+        }
+        LOG_WARN("WARNING: Config not saved to %s: the file could not be read to keep its profile sections; it is left "
+                 "as it was.\n",
+                 shown_path);
+        return -1;
+    }
+    const int copied = (putc('\n', tmp) == EOF) ? -1 : config_copy_profile_sections(in, tmp);
+    fclose(in);
+    if (copied != 0 || ferror(tmp)) {
+        LOG_WARN("WARNING: Config not saved to %s: its profile sections could not be kept; the file is left as it "
+                 "was.\n",
+                 shown_path);
+        return -1;
+    }
+    return 0;
+}
+
+static int
+config_write_temp_file(FILE* fp, const dsdneoUserConfig* cfg, const char* save_path, const char* shown_path) {
     if (!fp) {
         return -1;
     }
 
-    dsd_user_config_render_ini(cfg, fp);
+    if (config_render_with_profiles(fp, cfg, save_path, shown_path) != 0) {
+        fclose(fp);
+        return -1;
+    }
 
-    if (fflush(fp) != 0) {
+    if (fflush(fp) != 0 || ferror(fp)) {
         int saved_errno = errno;
+        LOG_WARN("WARNING: Config not saved to %s: writing its temporary file failed (%s); the file is left as it "
+                 "was.\n",
+                 shown_path, strerror(saved_errno));
         fclose(fp);
         errno = saved_errno;
         return -1;
@@ -1042,12 +1222,14 @@ dsd_user_config_save_atomic(const char* path, const dsdneoUserConfig* cfg) {
     }
 
     char tmp[2048];
-    FILE* tmp_fp = dsd_fopen_private_temp_for_replace(save_path, tmp, sizeof tmp, "w");
+    /* Binary: the profile sections a save keeps are written back byte for byte (on Windows text mode would add a CR
+       to every line, again at every save). */
+    FILE* tmp_fp = dsd_fopen_private_temp_for_replace(save_path, tmp, sizeof tmp, "w+b");
     if (!tmp_fp) {
         return -1;
     }
 
-    if (config_write_temp_file(tmp_fp, cfg) != 0) {
+    if (config_write_temp_file(tmp_fp, cfg, save_path, path) != 0) {
         (void)dsd_remove_file(tmp);
         return -1;
     }

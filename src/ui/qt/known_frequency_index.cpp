@@ -157,7 +157,7 @@ rowName(const QStringList& fields, const CsvColumns& columns) {
     return (labelled.isEmpty() ? fields.value(columns.name) : labelled).trimmed();
 }
 
-/* Cell @p cell as the engine's scan_unquote() reads it: trimmed of blanks (C isspace()), then one pair of surrounding
+/* Cell @p cell as the engine's scan_unquote() reads it: trimmed of blanks (ASCII white space, dsd_ascii_isspace()), then one pair of surrounding
    quotes taken off, so the blanks inside them stay. */
 QString
 engineUnquote(QString cell) {
@@ -246,7 +246,7 @@ engineCells(const QString& line) {
     return cells;
 }
 
-/* C isspace() over @p text's ends, as scan_trim() and trim_ws() trim. */
+/* ASCII white space (dsd_ascii_isspace()) over @p text's ends, as scan_trim() and trim_ws() trim. */
 QString
 engineTrim(QString text) {
     const auto blank = [](QChar ch) {

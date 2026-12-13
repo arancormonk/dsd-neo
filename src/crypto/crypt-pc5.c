@@ -8,6 +8,7 @@
 #include <dsd-neo/core/secret_redaction.h>
 #include <dsd-neo/core/state.h>
 #include <dsd-neo/crypto/dmr_keystream.h>
+#include <dsd-neo/platform/posix_compat.h>
 #include <stdint.h>
 #include <stdio.h>
 #include "dsd-neo/core/safe_api.h"
@@ -407,7 +408,7 @@ pc5_collect_hex_digits(const char* input, char* out, size_t out_cap) {
     }
     size_t w = 0;
     for (const char* p = input; *p; ++p) {
-        if (isspace((unsigned char)*p)) {
+        if (dsd_ascii_isspace((unsigned char)*p)) {
             continue;
         }
         if (!isxdigit((unsigned char)*p)) {

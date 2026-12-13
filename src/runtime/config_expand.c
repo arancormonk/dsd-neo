@@ -14,7 +14,6 @@
  * Missing variables expand to empty string (no error).
  */
 
-#include <ctype.h>
 #include <dsd-neo/platform/env.h>
 #include <dsd-neo/platform/posix_compat.h>
 #include <dsd-neo/runtime/config.h>
@@ -127,7 +126,7 @@ get_home_dir(char* out, size_t cap) {
  */
 static int
 is_var_char(char c) {
-    return isalnum((unsigned char)c) || c == '_';
+    return dsd_ascii_isalnum((unsigned char)c) || c == '_';
 }
 
 static int

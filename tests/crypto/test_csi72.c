@@ -5,11 +5,14 @@
 
 #include <dsd-neo/core/state.h>
 #include <dsd-neo/crypto/dmr_keystream.h>
+#include <locale.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include "dsd-neo/core/safe_api.h"
 #include "dsd-neo/core/state_fwd.h"
+#include "locale_test_support.h"
 #include "test_support.h"
 
 static int
@@ -212,9 +215,40 @@ test_ee72_key_log_respects_show_keys(void) {
     return rc;
 }
 
+/* Issue #1042: a key's separators are ASCII white space only, whatever the locale; a no-break space (0xA0, which some
+   C libraries' ISO 8859-1 locales count as space) is an invalid character in a single-byte locale too. */
+static int
+test_ee72_separators_are_ascii_in_any_locale(void) {
+    dsd_state* state = (dsd_state*)calloc(1, sizeof *state);
+    if (state == NULL) {
+        return 1;
+    }
+    int rc = 0;
+    rc |= expect_int("ee72 no-break space, C locale",
+                     connect_systems_ee72_key_creation(state,
+                                                       "11\xA0"
+                                                       "2233445566778899",
+                                                       0),
+                     -1);
+    if (dsd_test_use_latin1_locale()) {
+        rc |= expect_int("ee72 no-break space, ISO 8859-1",
+                         connect_systems_ee72_key_creation(state,
+                                                           "11\xA0"
+                                                           "2233445566778899",
+                                                           0),
+                         -1);
+        rc |=
+            expect_int("ee72 tab, ISO 8859-1", connect_systems_ee72_key_creation(state, "11\t2233445566778899", 0), 0);
+        (void)setlocale(LC_CTYPE, "C");
+    }
+    free(state);
+    return rc;
+}
+
 int
 main(void) {
     int rc = 0;
+    rc |= test_ee72_separators_are_ascii_in_any_locale();
     rc |= test_ee72_key_parse();
     rc |= test_ee72_rejects_invalid_length();
     rc |= test_ee72_rejects_null_and_malformed_inputs();

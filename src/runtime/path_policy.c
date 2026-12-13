@@ -161,7 +161,9 @@ path_open_read_fd(const char* resolved) {
 #if DSD_PLATFORM_WIN_NATIVE
     return path_open_read_fd_windows(resolved);
 #else
-    int flags = O_RDONLY;
+    /* Non-blocking until the file is known to be regular (path_require_regular_file()): a FIFO with no writer would
+       otherwise hang the open, a config load or a save, for good (issue #1042). */
+    int flags = O_RDONLY | O_NONBLOCK;
 #ifdef O_NOFOLLOW
     flags |= O_NOFOLLOW;
 #endif
@@ -183,6 +185,13 @@ path_require_regular_file(int fd) {
         errno = EINVAL;
         return -1;
     }
+#if !DSD_PLATFORM_WIN_NATIVE
+    /* A regular file: back to blocking reads (path_open_read_fd() opened it non-blocking). */
+    const int fl = fcntl(fd, F_GETFL);
+    if (fl < 0 || fcntl(fd, F_SETFL, fl & ~O_NONBLOCK) != 0) {
+        return -1;
+    }
+#endif
     return 0;
 }
 

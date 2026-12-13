@@ -9,12 +9,14 @@
 
 #include <dsd-neo/platform/platform.h>
 #include <dsd-neo/runtime/config.h>
+#include <locale.h>
 #include <stdio.h>
 #include <string.h>
 #include <string>
 #include <thread>
 #include <vector>
 #include "dsd-neo/core/safe_api.h"
+#include "locale_test_support.h"
 #include "test_env.h"
 #include "test_support.h"
 
@@ -275,9 +277,32 @@ test_home_follows_environment_and_threads(void) {
     return failed;
 }
 
+/* Issue #1042: a variable name is ASCII letters, digits and '_' whatever the locale. In ISO 8859-1, isalnum() counts
+   0xE9, so "$DSD_TEST_VAR\xE9" read the name DSD_TEST_VAR\xE9 (unset) instead of DSD_TEST_VAR followed by a byte. */
+static int
+test_var_name_is_ascii_in_any_locale(void) {
+    setenv("DSD_TEST_VAR", "v", 1);
+    int rc = 0;
+    for (int latin1 = 0; latin1 < 2 && rc == 0; latin1++) {
+        if (latin1 && !dsd_test_use_latin1_locale()) {
+            break; /* no ISO 8859-1 locale installed here */
+        }
+        char buf[256];
+        if (dsd_config_expand_path("/p/$DSD_TEST_VAR\xE9/f", buf, sizeof buf) != 0 || strcmp(buf, "/p/v\xE9/f") != 0) {
+            DSD_FPRINTF(stderr, "FAIL: $DSD_TEST_VAR before a non-ASCII byte expanded to '%s' (%s locale)\n", buf,
+                        latin1 ? "ISO 8859-1" : "C");
+            rc = 1;
+        }
+    }
+    (void)setlocale(LC_CTYPE, "C");
+    unsetenv("DSD_TEST_VAR");
+    return rc;
+}
+
 int
 main(void) {
     int rc = 0;
+    rc |= test_var_name_is_ascii_in_any_locale();
 
     rc |= test_tilde_expansion();
     rc |= test_env_var_expansion();

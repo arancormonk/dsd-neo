@@ -2418,6 +2418,16 @@ Tests: `tests/engine/test_engine_trunk_scan.c` (`ENGINE_TRUNK_SCAN`) and
     (`test_fd_discard_keeps_a_debt_not_ready()`). A mark made on another input or attachment, and a descriptor that is not a
     pipe, FIFO or socket (`dsd_fd_is_stream()`: a regular file, a console), drop nothing.
     `PLATFORM_PCM_STREAM` drives real pipes, sockets and files.
+  - Case and character classes in ASCII (issue #1042): `posix_compat.h`'s inline `dsd_strcasecmp()`,
+    `dsd_strncasecmp()`, `dsd_ascii_tolower()`/`toupper()` and `dsd_ascii_isspace()`/`isalpha()`/`isalnum()`/`iscntrl()`
+    fold and classify A-Z, 0-9 and the C locale's white space and controls only, whatever `LC_CTYPE` says (dsd-neo sets
+    it from the environment; under tr_TR `strcasecmp()` leaves 'I' and 'i' apart, and a single-byte locale's ctype
+    counts bytes above 0x7F). They replace the case-insensitive comparisons and the character classification of
+    keywords, keys, suffixes, host names and CLI and config values (a value compared case-sensitively, such as the
+    `--if-spectrum` modes, stays so); the locale-dependent ctype functions stay only where a name's identity is the C
+    runtime's (Windows environment names, include paths) or where the locale decides what a terminal can show (the
+    prompt's `isprint()`). `isdigit()` and `isxdigit()` stay: the C standard fixes their classes in every locale. `PLATFORM_ASCII_CASE`; locale cases
+    in `tests/test_support/locale_test_support.h`.
   - Command-line parsing: MSVC has no getopt(), so `posix_compat_win32.c` carries one. A new parse starts only through
     `dsd_getopt_reset()` (`include/dsd-neo/platform/posix_compat.h`), which asks each C library its own way (optind = 0,
     or optreset on the BSDs and macOS): optind = 1 is also where a parse stands while it reads the options clustered in
@@ -8919,7 +8929,11 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
   `dsd_app_config_load_profile_submit()` reads the base config with `[profile.NAME]` on top (autosave off), each taking
   a load ticket first and logging a load that went no further (issue #1024), `dsd_app_config_list_profiles()` lists the
   profiles (a file that does not read counts as a refused load), `dsd_app_config_save()` writes the config a snapshot
-  pair holds (`dsd_snapshot_opts_to_user_config()`, atomic save) and, when asked, makes the written file the autosave
+  pair holds (`dsd_snapshot_opts_to_user_config()`, atomic save, which keeps the file's `[profile.NAME]` sections
+  verbatim, found by the loader's own line and header rules (`user_config_line_section_kind()`; the header rule every
+  reader shares is `user_config_parse_section_header()`: trimmed, and a name over 63 bytes is no section, ignored with
+  its lines, reported by the validator and kept by the save), and replaces nothing
+  when it cannot read them or a write falls short, issue #1042) and, when asked, makes the written file the autosave
   (`DSD_APP_CMD_CONFIG_METADATA_SET`, carrying the last ticket taken when the save began; 1 when written but the queue
   did not take it), a path the autosave cannot hold whole refused, and `dsd_app_config_default_missing()` answers the menu-open hint (a default path
   with no file there). A load the queue refuses returns -1, so the menu says it failed. They run on the caller's (UI)

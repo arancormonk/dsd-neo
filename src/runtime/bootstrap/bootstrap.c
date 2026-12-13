@@ -3,7 +3,6 @@
  * Copyright (C) 2026 by arancormonk <180709949+arancormonk@users.noreply.github.com>
  */
 
-#include <ctype.h>
 #include <dsd-neo/core/csv_import.h>
 #include <dsd-neo/core/opts.h>
 #include <dsd-neo/core/opts_fwd.h>
@@ -79,8 +78,7 @@ bootstrap_is_ini_path(const char* path) {
         return 0;
     }
     const char* ext = path + (n - 4);
-    return ext[0] == '.' && tolower((unsigned char)ext[1]) == 'i' && tolower((unsigned char)ext[2]) == 'n'
-           && tolower((unsigned char)ext[3]) == 'i';
+    return ext[0] == '.' && dsd_strcasecmp(ext + 1, "ini") == 0;
 }
 
 typedef struct {
@@ -281,7 +279,10 @@ bootstrap_handle_loaded_user_config(dsd_opts* opts, dsd_state* state, const boot
     }
     if (explicit_profile_selected) {
         state->config_autosave_enabled = 0;
-        LOG_INFO("NOTICE: Autosave disabled for profiled config %s to avoid overwriting profile sections.\n", cfg_path);
+        LOG_INFO(
+            "NOTICE: Autosave disabled for profiled config %s so the profile's settings are not saved into its base "
+            "sections.\n",
+            cfg_path);
         LOG_INFO("NOTICE: Loaded user config from %s (profile: %s)\n", cfg_path, args->profile_cli);
         return;
     }

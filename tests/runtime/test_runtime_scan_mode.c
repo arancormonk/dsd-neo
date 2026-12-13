@@ -23,11 +23,13 @@
 #include <dsd-neo/runtime/scan_mode.h>
 #include <dsd-neo/runtime/scan_options.h>
 #include <dsd-neo/runtime/squelch.h>
+#include <locale.h>
 #include <math.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include "locale_test_support.h"
 
 static void
 test_p25_modulation_helpers(dsd_opts* opts, dsd_state* state) {
@@ -1933,8 +1935,21 @@ test_baseline_is_configured_under_a_row(void) {
     free(o);
 }
 
+/* Issue #1042: a class is trimmed of ASCII white space only, whatever the locale. */
+static void
+test_trim_is_ascii_in_any_locale(void) {
+    dsd_scan_mode parsed = DSD_SCAN_MODE_INHERIT;
+    assert(dsd_scan_mode_parse("\xA0nfm", &parsed) == -1 && dsd_scan_mode_parse("nfm\xA0", &parsed) == -1);
+    if (dsd_test_use_latin1_locale()) {
+        assert(dsd_scan_mode_parse("\xA0nfm", &parsed) == -1 && dsd_scan_mode_parse("nfm\xA0", &parsed) == -1);
+        assert(dsd_scan_mode_parse(" NfM ", &parsed) == 0 && parsed == DSD_SCAN_MODE_NFM);
+        (void)setlocale(LC_CTYPE, "C");
+    }
+}
+
 int
 main(void) {
+    test_trim_is_ascii_in_any_locale();
     test_tetra_dmo_class_names();
     test_tetra_dmo_class_enters_tetra();
     test_auto_modulation_is_the_class_own();
