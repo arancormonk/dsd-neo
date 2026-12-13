@@ -7,7 +7,11 @@ frame the transmission sent after the first --skip-frames (acquisition) and befo
 end of the clip cuts out of the filters) is checked outside its sync word, which the hunt records by sign only: a frame
 is clean when every one of those symbols matches. The check passes when at
 least --min-clean of those frames are clean (and, with --expect-frames, exactly that many frames were checked), and
-prints the count either way."""
+prints the count either way.
+
+A .dibits file of several lines holds several transmissions, one a line: each is aligned on its own, after the one
+before it (the decoder's symbol count across the gap between them is the hunt's), and its frames are checked as a
+single transmission's are, from --skip-frames on and, with --check-frames, at most that many of them."""
 
 import argparse
 import os
@@ -20,6 +24,8 @@ HEADER_SIZE = 16
 RECORD_SIZE = 10
 ALIGN_SYMBOLS = 2000
 MAX_LAG = 400
+MAX_GAP = 2000  # symbols the hunt may decide between one transmission's end and the next one's start
+REFINE_LAG = 16  # symbols either side of a transmission's placement its checked frames may settle it
 
 
 def read_capture(path):
@@ -31,14 +37,17 @@ def read_capture(path):
     return [body[i] & 3 for i in range(0, len(body) - RECORD_SIZE + 1, RECORD_SIZE)]
 
 
-def best_lag(got, sent):
-    """The offset of the sent stream's first symbol in the capture."""
+def best_lag(got, sent, first=0, last=MAX_LAG, start=0, limit=None):
+    """The offset of the sent stream's first symbol in the capture, searched from @p first to @p last, matched on the
+    sent symbols from @p start on, at most @p limit of them."""
+    part = sent[start:] if limit is None else sent[start : start + limit]
+    align = min(ALIGN_SYMBOLS, len(part))
     best = None
-    for lag in range(MAX_LAG + 1):
-        window = got[lag : lag + ALIGN_SYMBOLS]
-        if len(window) < ALIGN_SYMBOLS:
+    for lag in range(first, last + 1):
+        window = got[lag + start : lag + start + align]
+        if len(window) < align:
             break
-        agree = sum(1 for a, b in zip(window, sent) if a == b)
+        agree = sum(1 for a, b in zip(window, part) if a == b)
         if best is None or agree > best[0]:
             best = (agree, lag)
     if best is None:
@@ -56,6 +65,11 @@ def main():
     parser.add_argument("--skip-frames", type=int, default=2, help="frames left to acquisition")
     parser.add_argument("--min-clean", type=float, required=True, help="fraction of checked frames that must be clean")
     parser.add_argument(
+        "--check-frames",
+        type=int,
+        help="check at most this many frames of each transmission after the skipped ones",
+    )
+    parser.add_argument(
         "--expect-frames",
         type=int,
         help="the number of frames that must be checked, so a capture cut short cannot pass on the frames it holds",
@@ -64,7 +78,7 @@ def main():
 
     dibits_path = args.fixture[: -len(".iq.json")] + ".dibits"
     with open(dibits_path, encoding="ascii") as handle:
-        sent = [int(c) for c in handle.read().strip()]
+        segments = [[int(c) for c in line.strip()] for line in handle if line.strip()]
     with tempfile.TemporaryDirectory(prefix="dsd-symbol-check-") as work:
         capture = os.path.join(work, "symbols.bin")
         cmd = [args.binary, "--frontend", "none", *args.mode.split(), "--iq-replay", args.fixture, "-o", "null"]
@@ -77,23 +91,43 @@ def main():
             raise SystemExit("sanitizer report")
         got = read_capture(capture)
 
-    lag = best_lag(got, sent)
-    frames = len(sent) // args.frame
     checked = 0
     clean = 0
     dirty = []
-    for frame in range(args.skip_frames, frames - 1):
-        start = frame * args.frame
-        body = range(start + args.sync, start + args.frame)
-        if lag + body[-1] >= len(got):
-            break
-        checked += 1
-        errors = sum(1 for k in body if got[lag + k] != sent[k])
-        if errors == 0:
-            clean += 1
-        else:
-            dirty.append(f"{frame}:{errors}")
-    print(f"aligned at symbol {lag}; {clean} of {checked} frames clean outside the sync word")
+    lags = []
+    frame_base = 0
+    search_from, search_to = 0, MAX_LAG
+    for sent in segments:
+        frames = len(sent) // args.frame
+        last = frames - 1
+        if args.check_frames is not None:
+            last = min(last, args.skip_frames + args.check_frames)
+        # The transmission is placed on all of it, so a frame that repeats elsewhere cannot place it. With
+        # --check-frames the frames checked then settle the lag within REFINE_LAG symbols, so a symbol the grid slipped
+        # in a frame skipped or after them does not move them.
+        lag = best_lag(got, sent, search_from, search_to)
+        if args.check_frames is not None and last > args.skip_frames:
+            start = args.skip_frames * args.frame
+            lag = best_lag(
+                got, sent, max(0, lag - REFINE_LAG), lag + REFINE_LAG, start, (last - args.skip_frames) * args.frame
+            )
+        lags.append(lag)
+        for frame in range(args.skip_frames, last):
+            start = frame * args.frame
+            body = range(start + args.sync, start + args.frame)
+            if lag + body[-1] >= len(got):
+                break
+            checked += 1
+            errors = sum(1 for k in body if got[lag + k] != sent[k])
+            if errors == 0:
+                clean += 1
+            else:
+                dirty.append(f"{frame_base + frame}:{errors}")
+        frame_base += frames
+        search_from = lag + len(sent)
+        search_to = search_from + MAX_GAP
+    where = ", ".join(str(lag) for lag in lags)
+    print(f"aligned at symbol {where}; {clean} of {checked} frames clean outside the sync word")
     if dirty:
         print("frames with symbol errors (frame:errors): " + " ".join(dirty))
     if args.expect_frames is not None and checked != args.expect_frames:

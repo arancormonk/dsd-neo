@@ -40,6 +40,7 @@ class DecoderHost;
 class SavedSystemsModel;
 class DecryptionProfileProvider;
 class RecordingSessions;
+struct SessionArgsFault;
 
 /** @brief The app-wide defaults a saved system's overrides fall back to. */
 struct SessionArgPrefs {
@@ -77,6 +78,10 @@ struct SessionArgPrefs {
     /* Issue #924: the app receiver (AppPrefs::appReceiver()) every radio start runs on while one is set;
        session_args_apply_app_receiver(). */
     AppReceiver appReceiver;
+    /* Issue #1044: whether the build checks the argv's structure as the decoder will (SessionArgsError::ExtraStructure).
+       Off for the save checks (session_args_saved_row_error(), a scan list's Save): they judge a row as saved, and the
+       structure is the start's to judge, with whatever the app's own extra options are then. */
+    bool checkStructure = true;
 };
 
 /** @brief The app-wide defaults @p prefs holds, as a session starts with them; the struct's defaults for nullptr. The
@@ -97,7 +102,7 @@ QStringList session_args_scan_build(const QVariantMap& list, const QString& firs
  */
 QStringList session_args_scan_build_lists(const QVariantMap& list, const QString& firstFreqMhz,
                                           const QStringList& csvPaths, const SessionArgPrefs& prefs, QString* error,
-                                          bool tetraTargets = false);
+                                          bool tetraTargets = false, SessionArgsFault* fault = nullptr);
 /**
  * @brief The DSP bandwidth, in kHz, a scan session started from @p list runs its radio at (issue #890, D3), as the
  * radio runs it (session_args_dsp_bandwidth_khz()): the list's own bandwidth, else, when @p tetraTargets (a TETRA DMO
@@ -122,6 +127,20 @@ QString session_args_scan_list_rate_error(const QVariantMap& list, bool tetraTar
  * and the hold is for one start.
  */
 QStringList session_args_with_scan_hold(const QStringList& args, const QString& targetId);
+
+/**
+ * @brief Whether the decoder's structural check (dsd_cli_check_argv(), as the Android service runs it) takes @p args,
+ * a built argv without its program name (issue #1044). For an argv the build already checked and then changed, such as
+ * the hold session_args_with_scan_hold() adds.
+ */
+bool session_args_argv_sound(const QStringList& args);
+
+/**
+ * @brief The app's extra options @p extraArgs as a scan session's argv carries them, one space between the words
+ * (issue #1044): a lone surrogate U+FFFD, split on ASCII whitespace, nothing trimmed. What every scan-side reading of
+ * them reads.
+ */
+QString session_args_scan_extras(const QString& extraArgs);
 
 /**
  * @brief Whether a held start can name target @p targetId (issue #644): not empty, no control character, and fewer
@@ -227,12 +246,45 @@ enum class SessionArgsError {
     AirspyFrequency,
     /* A decryption profile that resolves but is made for another protocol than the system's decode mode
        (session_args_profile_compatible()). */
-    ProfileProtocol
+    ProfileProtocol,
+    /* Issue #1044: the argv the start builds is one the decoder's structural check (dsd_cli_check_argv()) refuses: an
+       option where a value belongs, an unknown option, a word that is no option, or a decode flag that would end the
+       options or take what the app appends after it. SessionArgsFault says which field and why. */
+    ExtraStructure
 };
 
 /* The last SessionArgsError value. A value added after it takes its place here, and session_args_error_text() then
  * needs its text: a static_assert there holds the text table to this value. */
-constexpr SessionArgsError SessionArgsErrorLast = SessionArgsError::ProfileProtocol;
+constexpr SessionArgsError SessionArgsErrorLast = SessionArgsError::ExtraStructure;
+
+/** @brief The field a refused argv's fault lies in (issue #1044): what the user typed, or the source's other settings. */
+enum class SessionArgsField {
+    None,
+    SystemExtras, /**< the source's own Extra decoder arguments ("extraArgs") */
+    AppExtras,    /**< the app's Extra decoder arguments in Settings */
+    DecodeFlag,   /**< the source's decode options ("decodeFlag") */
+    Item,         /**< another of the source's settings (a stored value the app passes on) */
+};
+
+/**
+ * @brief Why the decoder refuses a built argv (SessionArgsError::ExtraStructure, issue #1044): the field it lies in and
+ * the decoder's own value-free sentence (dsd_cli_format_argv_refusal()), its argument number counted inside that
+ * field; empty when the fault has no sentence of its own there.
+ */
+struct SessionArgsFault {
+    SessionArgsField field = SessionArgsField::None;
+    QString detail;
+};
+
+/** @brief QML's name for @p field: "systemExtras", "appExtras", "decodeFlag", "item", or "" for None. */
+QString session_args_field_name(SessionArgsField field);
+
+/**
+ * @brief The sentence a structural refusal @p fault of a start of @p name shows (issue #1044): which field the decoder
+ * refuses and its reason, then, with @p instruction, what to do on the failure card ("Edit the source to correct
+ * them."). Never an argument's text.
+ */
+QString session_args_structure_text(const SessionArgsFault& fault, const QString& name, bool instruction);
 
 /**
  * @brief Whether @p serial can name an RTL-SDR in an `rtl:serial=` spec: dsd_rtl_serial_is_valid() (1 to 127 printable
@@ -415,7 +467,7 @@ QString session_args_tetra_rate_error(const QString& sourceType, int bandwidthKh
  * refusal's own sentence where it names more than its error text (AirspyFrequency).
  */
 QStringList session_args_build(const QVariantMap& system, const SessionArgPrefs& prefs, SessionArgsError* error,
-                               QString* message = nullptr);
+                               QString* message = nullptr, SessionArgsFault* fault = nullptr);
 
 /**
  * @brief @p map with the app receiver @p receiver in place of its own (issue #924): for a radio source (usb, airspy,
@@ -542,8 +594,15 @@ class SessionArgsBuilder : public QObject {
      *         "encryption") also carries "profileError": the profile's own sentence (DecryptionProfileProvider::
      *         configuration(): a missing key file, a missing profile, one to save again) or the protocol mismatch's;
      *         left out when the profile gave none.
+     *
+     * Issue #1044: the argv is checked as the decoder will check it (SessionArgsError::ExtraStructure, "error"
+     * "extra-structure"), as the start would build it: @p kind "saved" adds the saved system's DMR Tier III channels
+     * file and, where the start records, a recording folder, both by name only (nothing is written). A structural
+     * refusal also carries "field" (session_args_field_name()) and "shortText" (the sentence without the card's
+     * instruction, for the site chooser, Signal search and the Listen menu); its "category" is "appExtras" when the
+     * app's extra options hold the fault.
      */
-    Q_INVOKABLE QVariantMap build(const QVariantMap& system) const;
+    Q_INVOKABLE QVariantMap build(const QVariantMap& system, const QString& kind = QString()) const;
     /**
      * Resolve retained keys and start entirely in C++; adds a non-secret "started" boolean. A refusal carries
      * build()'s fields, "profileError" among them.
@@ -595,6 +654,17 @@ class SessionArgsBuilder : public QObject {
     /** @brief session_args_receiver_option_conflict() with the live prefs: what SavedSystemsModel::updateReceiver()
      *         holds a row to before it switches the row to receiver @p kind. */
     QVariantMap receiverOptionConflict(const QVariantMap& system, const QString& kind) const;
+    /** @brief Why a start of @p map as @p kind would be refused before it runs, or empty (issue #1044): the preflight's
+     *  refusal (preflightError()), then the build's (build()). For a caller outside QML, GPS roaming's switch. */
+    QString startRefusalText(const QVariantMap& map, const QString& kind) const;
+    /**
+     * @brief The argv build() checks for a start of @p system as @p kind (issue #1044): what the start will hand the
+     * host, a saved system's DMR channels file and the recording folder named but nothing written; empty when the build
+     * refuses (the refusal in the optional outputs). @p input and @p prefs get what the build ran on.
+     */
+    QStringList startCandidate(const QVariantMap& system, const QString& kind, SessionArgsError* error = nullptr,
+                               QString* profileError = nullptr, SessionArgsFault* fault = nullptr,
+                               QVariantMap* input = nullptr, SessionArgPrefs* prefs = nullptr) const;
     /** @brief The endpoint rule's reason, or empty; see session_args_endpoint_error(). */
     Q_INVOKABLE static QString endpointError(const QString& host, const QVariant& port);
     /** @brief Whether @p serial names an Airspy (empty, or 16 hexadecimal digits); app_receiver_airspy_serial_valid(). */
@@ -657,7 +727,7 @@ class SessionArgsBuilder : public QObject {
     /* @p prefs: the operation's one snapshot, its recording folder set by the caller. @p profileError, when given: the
        sentence of a decryption profile that cannot be used (resolveEncryption()), else cleared. */
     QStringList buildArgs(const QVariantMap& system, const SessionArgPrefs& prefs, SessionArgsError* error,
-                          QString* profileError = nullptr) const;
+                          QString* profileError = nullptr, SessionArgsFault* fault = nullptr) const;
     /* @p input with its private key (when it carries no "encKeyValue": saved system @p keySourceUid's, else its own
        uid's) and its decryption profile's configuration; false, with @p error set, when the profile cannot be read.
        @p profileError, when given, is cleared, then set to the profile's own sentence for why it cannot be used
@@ -670,14 +740,18 @@ class SessionArgsBuilder : public QObject {
        refusal, its own sentence. "profileError": @p profileError (resolveEncryption()'s sentence), or for
        ProfileProtocol its text; left out when empty. */
     static QVariantMap verdict(SessionArgsError error, const QVariantMap& system, const SessionArgPrefs& prefs,
-                               const QString& profileError = QString());
+                               const QString& profileError = QString(), const SessionArgsFault* fault = nullptr);
+    /* Issue #1044: build()'s stand-ins for what a start of @p kind writes before its final build: the saved system's
+       DMR Tier III channels file (its path, when it has channels) and the recording folder, so the check judges the
+       argv the start will hand the host. */
+    void addStartPaths(QVariantMap* input, SessionArgPrefs* prefs, const QString& kind) const;
     /* start()'s build: with the session's call recording folder when @p host can record it (@p recording set, the
        folder's session begun). @p channelsUid: prepareDmrChannels()' answer for a saved system's start, else empty. */
     /* @p prefs: the start's snapshot, given the recording folder its final build ran with. @p profileError: the last
        build's (buildArgs()). */
     QStringList buildForStart(const QVariantMap& system, SessionArgPrefs* prefs, const DecoderHost* host,
                               const QString& kind, SessionArgsError* error, bool* recording, QString* channelsUid,
-                              QString* profileError) const;
+                              QString* profileError, SessionArgsFault* fault) const;
     /* A saved system's start: @p input with its DMR Tier III channels' file written and named. Writes nothing, and
        drops a file an earlier start left, when it has none. A file that cannot be written names none: the start goes
        on without the channels, and a notice (json_store_post_notice()) says so.

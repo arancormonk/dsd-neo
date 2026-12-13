@@ -9079,6 +9079,10 @@ class Setup : public QObject {
          * runs over the lifecycle host while a case uses one, and over none otherwise. */
         m_site_roaming = new dsd_qt::SiteRoaming(app_prefs, saved_systems, engine);
         m_site_roaming->setClock([this] { return m_roaming_now; });
+        // Issue #1044: as qt_ui.cpp does, a switch asks the builder whether its destination would start.
+        m_site_roaming->setStartCheck([session_args](const QVariantMap& site) {
+            return session_args->startRefusalText(site, QStringLiteral("saved"));
+        });
         ctx->setContextProperty(QStringLiteral("siteRoaming"), m_site_roaming);
         /* #800: the production location feed roaming shares, over the host roaming runs on (useLifecycleHost()), and
          * the production one-shot broker, which asks whichever host `decoderHost` names through a relay. */

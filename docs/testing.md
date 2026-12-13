@@ -1154,16 +1154,28 @@ receiver noise 30 dB below the carrier, and carries its `.dibits` too. The lead 
 hunt acquires on a later frame and the failure does not occur. So is its noise: on a noiseless carrier the
 discriminator reads float rounding around 0, the hunt's crossing loop walks the grid on that rounding's sign, and a
 clang `-ffast-math` build met the frames on another grid, acquired a frame later and never reached the failure. With
-the noise, GCC and clang builds at `-O0` and at `-O2 -ffast-math` read the fixture symbol for symbol alike. The second
-frame's word is the first the symbol anchor measures after the acquisition, read while the hunt's crossing loop walked
-the grid: measured on the centres it was read on, it moved the grid two samples where one was due, and the third
-frame's word, held on that grid, read the +1 between a +3 and a -3 at its 18th symbol as negative, so the frame was
-lost. YSF's word is now measured both on those centres and on the grid without the walk, and moves the grid only as
-far as both agree (`dsd_symbol_note_walked_sync_anchor()`). `DECODE_IQ_YSF_ACQUIRE_SYMBOLS` needs all three frames
-checked (`--expect-frames 3`: after the first, before the last) clean outside the sync word, and `DECODE_IQ_YSF_ACQUIRE`
-the third frame's FICH (`FN: 3/8`). Before the fix 1 of the 3 read clean and FN 3/8 was missing. `--expect-frames`
-fails a capture that let the checker score fewer frames than the fixture sends, which would otherwise pass on the
-frames it held.
+the noise, GCC and clang builds at `-O0` and at `-O2 -ffast-math` read the fixture symbol for symbol alike. Before
+issue #1034 the second frame's word was the first the symbol anchor measured after the acquisition, read while the
+hunt's crossing loop walked the grid: measured on the centres it was read on, it moved the grid two samples where one
+was due, and the third frame's word, held on that grid, read the +1 between a +3 and a -3 at its 18th symbol as
+negative, so the frame was lost (issue #938, fixed by measuring the word on those centres and on the grid without the
+walk, and moving only as far as both agree). The first frame, the one the hunt acquires on, was read where the
+crossing loop left the grid, with 45 symbol errors. Now its word is measured on the matched filter's raw history, and
+the second frame's word is measured against the crossing loop's walk since that frame as well
+(`ANCHOR_MEASURE_UNWALKED`, `docs/code_map.md`). `DECODE_IQ_YSF_ACQUIRE_SYMBOLS` needs all four frames checked (`--skip-frames 0
+--expect-frames 4`: every frame before the last) clean outside the sync word, and `DECODE_IQ_YSF_ACQUIRE` the third
+frame's FICH (`FN: 3/8`). Before the #938 fix 1 of the 3 frames after the first read clean and FN 3/8 was missing.
+`--expect-frames` fails a capture that let the checker score fewer frames than the fixture sends, which would
+otherwise pass on the frames it held.
+
+`ysf_reacquire_synth` (85 kB, `YSF_REACQUIRE_NAME`, issue #1034) is two transmissions of three frames of the same
+generator (payload seeds 1034 and 1035; FN 1-3/8, then 5-7/8) with 0.15 s of carrier between them and 50 ms either
+side, all under seeded receiver noise 30 dB below the carrier. The hunt acquires the second transmission with the YSF
+filter still on, so its first word is measured on the raw stream a group delay ahead of the grid. Its `.dibits` holds
+one line per transmission, which `tests/symbol_capture_check.py` aligns one after the other.
+`DECODE_IQ_YSF_REACQUIRE_SYMBOLS` checks the first frame of each (`--skip-frames 0 --check-frames 1
+--expect-frames 2`): 48 and 35 symbol errors before the fix, none after it; a build that measured only unfiltered
+words still read the second with 35. GCC and clang at `-O0` and at `-O2 -ffast-math` read both fixtures alike.
 
 `DECODE_IQ_DSTAR_AUTO_HUNT` and `DECODE_IQ_P25P2_CC_AUTO_HUNT` assert on an `SPS hunt:` rotation line rather than a
 decoded payload. The `dstar` (4 s) and `p25p2_cc` (2 s) fixtures are shorter than one full hunt rotation (~6 s at

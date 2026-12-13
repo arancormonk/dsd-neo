@@ -153,7 +153,14 @@ before the app receiver: an Advanced `-i airspy:145M` on a system saved at
 10 MHz starts. The first USB prompt still asks for the saved receiver; when
 the start then takes its dongle, the service follows the final arguments, so an
 Advanced `-i rtl:serial=B` switches to B or asks for B's permission (see the
-USB broker, below). For a
+USB broker, below). Before the prompt, the app also builds the start's decoder
+arguments and checks them as the decoder will: an option where a value belongs,
+an option the decoder does not know or a stray word in the Extra decoder
+arguments (the system's or Settings'), or decode options that would end the
+options, are refused on the failure card, which names the field and the
+decoder's reason, and no USB device is asked for or opened. A switch from a
+running session (the site chooser, Signal search, Listen with its settings, a
+GPS roam) is checked the same way before the session stops. For a
 scan, only quick checks run before the prompt; a target ID shared by two lists
 is still found after USB access, when the lists are prepared.
 
@@ -162,7 +169,9 @@ failure card goes to the fix: the Receiver sheet for the receiver's own problems
 (a serial, host or port, a receiver not found, opened or reached), Settings'
 Extra decoder arguments for a problem there, and the system's or scan list's
 editor for its own (frequency, bandwidth, keys, files, its Advanced arguments).
-As saved, Edit opens the system or list as before. Whatever the receiver, Edit
+As saved, Edit opens the system or list as before, except for a problem in
+Settings' Extra decoder arguments, which Edit opens there on every start (the
+button then reads **Edit arguments**). Whatever the receiver, Edit
 on a site refused as avoided opens its site list, where the avoid can be
 cleared. A stored choice that cannot be read (from a damaged backup, say) shows
 "Damaged settings · choose again"; radio starts are refused until you choose a

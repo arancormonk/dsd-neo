@@ -780,6 +780,92 @@ Item {
                 testContext.clearAppReceiver();
             }
         }
+        // Issue #1044: a search the decoder's own check of its arguments refuses
+        // (an unknown option in Settings' Extra decoder arguments) arms, is
+        // abandoned, asks for no device and starts nothing; the search screen
+        // says why without Home's "tap Retry", which it has no button for.
+        function test_refused_arguments_refuse_the_search_on_its_screen() {
+            // On a USB receiver that is not ready: a valid search waits on its
+            // access request; a refused one asks for none.
+            testContext.setSignalSearchModel(searchStub);
+            verify(prefs.setAppReceiver({kind: "airspy", airspy: {}}));
+            testContext.setDongleStatus(false, 3, "No receiver attached");
+            try {
+                prefs.extraArgs = "--bogus";
+                var arms = searchStub.arms;
+                var cancels = searchStub.cancels;
+                var asked = testContext.lastDeviceAccess().count;
+                findChild(app, "homeScreen").signalSearch();
+                verify(app.signalSearchOpen);
+                wait(0);
+                findChild(screen(), "searchStartPause").activate();
+                compare(decoderHost.sessionState, 0, "nothing starts");
+                verify(!app.awaitingUsbAccess, "no wait for the receiver");
+                compare(testContext.lastDeviceAccess().count, asked, "no device is asked for");
+                compare(searchStub.arms, arms + 1, "the search armed");
+                compare(searchStub.cancels, cancels + 1, "and was abandoned");
+                compare(findChild(screen(), "searchMessage").text, "The Extra decoder arguments in Settings were "
+                        + "refused: Unrecognized option (argument 1).");
+                compare(app.failureRepair(), "appExtras", "Home's Edit opens Settings");
+                // The control: the same search with sound arguments asks for the receiver.
+                prefs.extraArgs = "";
+                app.startError = "";
+                findChild(screen(), "searchStartPause").activate();
+                verify(app.awaitingUsbAccess && app.pendingStart.signalSearch, "a sound search waits on its receiver");
+                compare(testContext.lastDeviceAccess().count, asked + 1, "and asks for it");
+            } finally {
+                prefs.extraArgs = "";
+                app.startError = "";
+                app.awaitingUsbAccess = false;
+                app.pendingStart = null;
+                testContext.setSignalSearchModel(null);
+                testContext.clearAppReceiver();
+            }
+        }
+        // Issue #1044 (review r5): another start's structural refusal reads on
+        // the search screen without Home's instruction, and once dismissed
+        // not at all.
+        function test_search_screen_shows_no_dismissed_refusal() {
+            try {
+                prefs.extraArgs = "--bogus";
+                app.startExploring();
+                compare(decoderHost.sessionState, 0, "Explore is refused");
+                verify(app.startError.indexOf("Edit them, then tap Retry.") > 0, app.startError);
+                findChild(app, "homeScreen").signalSearch();
+                verify(app.signalSearchOpen);
+                compare(findChild(screen(), "searchMessage").text, "The Extra decoder arguments in Settings were "
+                        + "refused: Unrecognized option (argument 1).");
+                app.signalSearchOpen = false;
+                app.dismissFailureCard();
+                prefs.extraArgs = "";
+                findChild(app, "homeScreen").signalSearch();
+                verify(app.signalSearchOpen);
+                compare(findChild(screen(), "searchMessage").text, "", "the dismissed refusal is down");
+            } finally {
+                prefs.extraArgs = "";
+                app.startError = "";
+                app.dismissedFailure = "";
+            }
+        }
+        // Issue #1044: Explore here that the decoder's own check would refuse
+        // is refused on the search screen before anything stops.
+        function test_refused_arguments_keep_the_search_on_explore_here() {
+            try {
+                enterState(2);
+                prefs.extraArgs = "--bogus";
+                var cancels = searchStub.cancels;
+                var stops = decoderHost.stopCalls();
+                screen().exploreDetection(detection);
+                compare(decoderHost.stopCalls(), stops, "nothing stops for a refused start");
+                compare(searchStub.cancels, cancels, "nor is the search's arm cancelled");
+                compare(decoderHost.sessionState, 2, "the search keeps running");
+                compare(findChild(screen(), "searchMessage").text, "The Extra decoder arguments in Settings were "
+                        + "refused: Unrecognized option (argument 1).");
+            } finally {
+                prefs.extraArgs = "";
+                screen().localFailure = "";
+            }
+        }
         // An avoided system is refused visibly: before anything stops, on the
         // search screen; and if it became avoided while the search stopped, on
         // Home, where Retry asks again and Edit opens that system.

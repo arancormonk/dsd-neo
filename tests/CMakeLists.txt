@@ -6100,6 +6100,7 @@ if(DSD_ENABLE_QT_UI)
         ui/test_ui_qt_session_args_receiver.cpp
         ui/test_ui_qt_session_args_add_sites.cpp
         ui/test_ui_qt_session_args_receiver_edit.cpp
+        ui/test_ui_qt_session_args_structure.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/site_groups.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/saved_systems_model.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/local_day_watch.cpp
@@ -9824,6 +9825,29 @@ target_link_libraries(
     PRIVATE dsd-neo_dsp_private_test_support ${DSD_NEO_TEST_MATH_LIB}
 )
 add_test(NAME DSP_SYMBOL_ANCHOR COMMAND dsd-neo_test_dsp_symbol_anchor)
+
+# Issue #1034: the YSF word the hunt reads with no recording armed is measured on the matched-filter seam's raw
+# history, and the next word moves only as far as its walk-free reading and the crossing loop's walk undone agree.
+add_executable(
+    dsd-neo_test_dsp_symbol_anchor_ysf_hunt
+    dsp/test_symbol_anchor_ysf_hunt.c
+)
+target_include_directories(
+    dsd-neo_test_dsp_symbol_anchor_ysf_hunt
+    PRIVATE ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/src/dsp
+)
+target_compile_definitions(
+    dsd-neo_test_dsp_symbol_anchor_ysf_hunt
+    PRIVATE DSD_NEO_TEST_HOOKS
+)
+target_link_libraries(
+    dsd-neo_test_dsp_symbol_anchor_ysf_hunt
+    PRIVATE dsd-neo_dsp_private_test_support ${DSD_NEO_TEST_MATH_LIB}
+)
+add_test(
+    NAME DSP_SYMBOL_ANCHOR_YSF_HUNT
+    COMMAND dsd-neo_test_dsp_symbol_anchor_ysf_hunt
+)
 
 add_executable(
     dsd-neo_test_dsp_tetra_uplink_timing
@@ -26164,6 +26188,12 @@ if(DSD_HAS_RADIO)
     # frame's word, held there, lost an inner symbol and the frame (FN 3/8). Before the fix 1 of the 3 frames checked
     # after acquisition read clean and FN 3/8 was missing; after it all three, and every FICH.
     dsd_neo_add_iq_decode_test(DECODE_IQ_YSF_ACQUIRE ysf_acquire_synth -fy "FN: 3/8 ")
+    # Issue #1034: the frame the hunt acquires on is checked too. Its word had no recording behind it, so the frame was
+    # read where the hunt's crossing loop left the grid, about two samples early: 45 symbol errors before the fix,
+    # none after it, with the word measured on the matched filter's raw history.
+    # ysf_reacquire_synth (YSF_REACQUIRE_NAME in tools/build_iq_fixtures.py) checks the first frame of each of two
+    # transmissions, the second acquired with the YSF filter still on: 48 and 35 symbol errors before the fix, none
+    # after it.
     if(Python3_Interpreter_FOUND)
         add_test(
             NAME DECODE_IQ_YSF_ACQUIRE_SYMBOLS
@@ -26172,11 +26202,25 @@ if(DSD_HAS_RADIO)
                 ${CMAKE_CURRENT_SOURCE_DIR}/symbol_capture_check.py
                 $<TARGET_FILE:dsd-neo>
                 ${_DSD_NEO_IQ_FIXTURE_DIR}/ysf_acquire_synth.iq.json --mode=-fy
-                --frame 480 --sync 20 --skip-frames 1 --min-clean 1.0
-                --expect-frames 3
+                --frame 480 --sync 20 --skip-frames 0 --min-clean 1.0
+                --expect-frames 4
         )
         set_tests_properties(
             DECODE_IQ_YSF_ACQUIRE_SYMBOLS
+            PROPERTIES LABELS "iq-decode" TIMEOUT 120
+        )
+        add_test(
+            NAME DECODE_IQ_YSF_REACQUIRE_SYMBOLS
+            COMMAND
+                ${Python3_EXECUTABLE}
+                ${CMAKE_CURRENT_SOURCE_DIR}/symbol_capture_check.py
+                $<TARGET_FILE:dsd-neo>
+                ${_DSD_NEO_IQ_FIXTURE_DIR}/ysf_reacquire_synth.iq.json
+                --mode=-fy --frame 480 --sync 20 --skip-frames 0 --check-frames
+                1 --min-clean 1.0 --expect-frames 2
+        )
+        set_tests_properties(
+            DECODE_IQ_YSF_REACQUIRE_SYMBOLS
             PROPERTIES LABELS "iq-decode" TIMEOUT 120
         )
     endif()
@@ -30204,9 +30248,15 @@ endif()
 # Issue #708: each start path's call recording argv through the real CLI parser, and Settings' live recording
 # switches through the real command bridge and queue.
 if(DSD_ENABLE_QT_UI)
+    # Issue #1044: with the Android service's check of a start's arguments (JNI-free), which the app's own must match.
     add_executable(
         dsd-neo_test_ui_qt_session_args_parse
         ui/test_ui_qt_session_args_parse.cpp
+        ${PROJECT_SOURCE_DIR}/android/start_argv.cpp
+    )
+    target_include_directories(
+        dsd-neo_test_ui_qt_session_args_parse
+        PRIVATE ${PROJECT_SOURCE_DIR}/android
     )
     if(NOT APPLE AND (CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang"))
         # GNU ld --wrap stands in for a session that closes between the bridge's two submissions.
