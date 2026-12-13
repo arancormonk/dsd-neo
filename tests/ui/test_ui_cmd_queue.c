@@ -633,6 +633,102 @@ __wrap_dmr_data_burst_handler_origin(dsd_opts* opts, dsd_state* state, uint8_t i
     g_dmr_burst_handler_calls++;
 }
 
+#ifdef DSD_NEO_TEST_AUDIO_OUTPUT_WRAP
+/*
+ * Output device opens (issue #1020): the real backend unless a case arms the stand-in, which hands out distinct fake
+ * streams, records the device each open asked for, and fails the open a case names. A fake is known by its address
+ * whether or not the stand-in is armed, so one a case leaves installed is closed without the backend; a real stream
+ * passes through.
+ */
+enum { OUTPUT_FAKE_MAX = 8 };
+
+static int g_output_fake_armed;
+static int g_output_fake_fail_at;   /* the open (1-based, counted since arming) that fails; 0: none */
+static int g_output_fake_fail_rate; /* every open at this sample rate fails (48000: the raw stream); 0: none */
+static int g_output_fake_opens;
+static int g_output_fake_closes;
+static unsigned char g_output_fake_streams[OUTPUT_FAKE_MAX];
+static int g_output_fake_open[OUTPUT_FAKE_MAX];
+static char g_output_fake_device[OUTPUT_FAKE_MAX][DSD_AUDIO_DEVICE_NAME_MAX + 1];
+static int g_output_fake_device_null[OUTPUT_FAKE_MAX];
+static int g_output_fake_rate[OUTPUT_FAKE_MAX];
+
+dsd_audio_stream* __real_dsd_audio_open_output(const dsd_audio_params* params);
+dsd_audio_stream* __wrap_dsd_audio_open_output(const dsd_audio_params* params);
+void __real_dsd_audio_close(dsd_audio_stream* stream);
+void __wrap_dsd_audio_close(dsd_audio_stream* stream);
+int __real_dsd_audio_drain(dsd_audio_stream* stream);
+int __wrap_dsd_audio_drain(dsd_audio_stream* stream);
+
+static int
+output_fake_index(const dsd_audio_stream* stream) {
+    for (int i = 0; i < OUTPUT_FAKE_MAX; i++) {
+        if ((const void*)stream == (const void*)&g_output_fake_streams[i]) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+static void
+arm_output_fake(int fail_at) {
+    g_output_fake_armed = 1;
+    g_output_fake_fail_at = fail_at;
+    g_output_fake_fail_rate = 0;
+    g_output_fake_opens = 0;
+    g_output_fake_closes = 0;
+}
+
+/* The fakes still open: a case closes its output before it disarms. */
+static int
+output_fakes_open(void) {
+    int n = 0;
+    for (int i = 0; i < OUTPUT_FAKE_MAX; i++) {
+        n += g_output_fake_open[i];
+    }
+    return n;
+}
+
+dsd_audio_stream*
+__wrap_dsd_audio_open_output(const dsd_audio_params* params) {
+    if (!g_output_fake_armed) {
+        return __real_dsd_audio_open_output(params);
+    }
+    g_output_fake_opens++;
+    if (g_output_fake_opens == g_output_fake_fail_at
+        || (g_output_fake_fail_rate != 0 && params->sample_rate == g_output_fake_fail_rate)) {
+        return NULL;
+    }
+    for (int i = 0; i < OUTPUT_FAKE_MAX; i++) {
+        if (!g_output_fake_open[i]) {
+            g_output_fake_open[i] = 1;
+            g_output_fake_device_null[i] = params->device == NULL;
+            DSD_SNPRINTF(g_output_fake_device[i], sizeof g_output_fake_device[i], "%s",
+                         params->device ? params->device : "");
+            g_output_fake_rate[i] = params->sample_rate;
+            return (dsd_audio_stream*)(void*)&g_output_fake_streams[i];
+        }
+    }
+    return NULL;
+}
+
+void
+__wrap_dsd_audio_close(dsd_audio_stream* stream) {
+    const int i = output_fake_index(stream);
+    if (i < 0) {
+        __real_dsd_audio_close(stream);
+        return;
+    }
+    g_output_fake_open[i] = 0;
+    g_output_fake_closes++;
+}
+
+int
+__wrap_dsd_audio_drain(dsd_audio_stream* stream) {
+    return output_fake_index(stream) < 0 ? __real_dsd_audio_drain(stream) : 0;
+}
+#endif
+
 /* Digital audio the mixer let through (issue #575): counted, and written for real unless a test armed the count. */
 int
 __wrap_dsd_audio_write(dsd_audio_stream* stream, const int16_t* buffer, size_t frames) {
@@ -1669,14 +1765,30 @@ test_file_network_and_import_commands(void) {
         opts.symbolfile = NULL;
     }
 
+    /* The output command opens the device (issue #1020). A layout with no channels, which every backend refuses, makes
+       the open fail on any host without touching a sound device: the output stays as it was, and the command says
+       so. CORE_AUDIO_SWITCH_OUTPUT and the stand-in cases below cover a device that opens. */
+    const int raw_channels = opts.pulse_raw_out_channels;
+    const int digital_channels = opts.pulse_digi_out_channels;
+    opts.pulse_raw_out_channels = 0;
+    opts.pulse_digi_out_channels = 0;
+    char out_dev_before[sizeof opts.audio_out_dev];
+    DSD_SNPRINTF(out_dev_before, sizeof out_dev_before, "%s", opts.audio_out_dev);
+    const int out_type_before = opts.audio_out_type;
     post_string(DSD_APP_CMD_PULSE_OUT_SET, "sink0");
+    rc |= expect_int("pulse output command applied", dsd_app_drain_cmds(&opts, &state), 1);
+    rc |= expect_int("a sink that does not open fails the command", dsd_app_command_test_last_failed(), 1);
+    rc |= expect_str("a sink that does not open keeps the output", opts.audio_out_dev, out_dev_before);
+    rc |= expect_int("and its type", opts.audio_out_type, out_type_before);
+    rc |= expect_contains("a sink that does not open says so", state.ui_msg,
+                          "Failed, output unchanged (see log): Pulse output -> sink0");
+    opts.pulse_raw_out_channels = raw_channels;
+    opts.pulse_digi_out_channels = digital_channels;
 #ifdef DSD_NEO_TEST_IO_CONTROL_WRAP
     arm_open_audio_input_stub(1, 0);
 #endif
     post_string(DSD_APP_CMD_PULSE_IN_SET, "source0");
-    rc |= expect_int("pulse command group applied", dsd_app_drain_cmds(&opts, &state), 2);
-    rc |= expect_str("pulse output selected", opts.audio_out_dev, "pulse");
-    rc |= expect_int("pulse output type selected", opts.audio_out_type, 0);
+    rc |= expect_int("pulse input command applied", dsd_app_drain_cmds(&opts, &state), 1);
 #ifdef DSD_NEO_TEST_IO_CONTROL_WRAP
     /* The device opens, under the name a saved config reopens (issue #634). */
     rc |= expect_int("pulse input opened", g_open_audio_input_calls, 1);
@@ -4903,6 +5015,66 @@ test_config_apply_pulse_device_is_a_new_stream(void) {
 #endif
 
 #ifdef DSD_NEO_TEST_IO_CONTROL_WRAP
+/* The output half of test_pulse_device_names_whole(): the output device command and a config apply set the sink by
+   its whole name. @p name holds a 511-byte name with room for one byte more. */
+static int
+pulse_output_device_names_whole(dsd_opts* opts_p, dsd_state* state_p, char* name) {
+    int rc = 0;
+    dsdneoUserConfig cfg;
+    /* The output: the command and a config apply set the sink by its whole name, ':' and all (the command cut it at
+       255 bytes, the parser at 99 and at its first ':', a config apply at 127); 512 bytes are refused. The device
+       opens (issue #1020) through the stand-in, which records the name the backend was given. */
+    arm_output_fake(0);
+    opts_p->audio_out = 1;
+    post_string(DSD_APP_CMD_PULSE_OUT_SET, name);
+    rc |= expect_int("511-byte pulse output command drained", dsd_app_drain_cmds(opts_p, state_p), 1);
+    rc |= expect_str("511-byte pulse output command device", opts_p->pa_output_idx, name);
+    rc |= expect_str("511-byte pulse output opened whole", g_output_fake_device[0], name);
+    rc |= expect_contains("511-byte pulse output command applied", state_p->ui_msg, "Applied: Pulse output");
+    name[DSD_AUDIO_DEVICE_NAME_MAX] = 'z';
+    name[DSD_AUDIO_DEVICE_NAME_MAX + 1] = '\0';
+    post_string(DSD_APP_CMD_PULSE_OUT_SET, name);
+    rc |= expect_int("512-byte pulse output command drained", dsd_app_drain_cmds(opts_p, state_p), 1);
+    rc |= expect_contains("512-byte pulse output command refused", state_p->ui_msg, "longer than 511 bytes");
+    name[DSD_AUDIO_DEVICE_NAME_MAX] = '\0';
+    rc |= expect_str("512-byte pulse output command keeps the device", opts_p->pa_output_idx, name);
+    /* An empty name is the default device, as for the input: it kept the sink picked before. */
+    post_string(DSD_APP_CMD_PULSE_OUT_SET, "");
+    rc |= expect_int("empty pulse output command drained", dsd_app_drain_cmds(opts_p, state_p), 1);
+    rc |= expect_str("the empty name is the default device", opts_p->pa_output_idx, "");
+    rc |= expect_contains("the default device applied", state_p->ui_msg, "Applied: Pulse output -> default device");
+
+    /* A bare name from the command (the chooser's, pulse_out_set's) is the name, a leading ':' included: only a
+       `pulse:` spec has a ':' before the name. The input switch stores its bare name the same way. */
+    post_string(DSD_APP_CMD_PULSE_OUT_SET, ":USB");
+    rc |= expect_int("':'-led pulse output command drained", dsd_app_drain_cmds(opts_p, state_p), 1);
+    rc |= expect_str("':'-led pulse output name kept whole", opts_p->pa_output_idx, ":USB");
+    arm_open_audio_input_stub(1, 0);
+    post_string(DSD_APP_CMD_PULSE_IN_SET, ":USB");
+    rc |= expect_int("':'-led pulse input command drained", dsd_app_drain_cmds(opts_p, state_p), 1);
+    rc |= expect_str("':'-led pulse input name kept whole", opts_p->pa_input_idx, ":USB");
+    arm_open_audio_input_stub(0, 0);
+
+    opts_p->audio_out_type = 0;
+    DSD_SNPRINTF(opts_p->audio_out_dev, sizeof opts_p->audio_out_dev, "%s", "pulse");
+    DSD_MEMSET(&cfg, 0, sizeof cfg);
+    cfg.has_output = 1;
+    cfg.output_backend = DSDCFG_OUTPUT_PULSE;
+    DSD_SNPRINTF(cfg.pulse_output, sizeof cfg.pulse_output, "%s", "Speaker:USB Audio");
+    rc |= expect_true("':' sink config queued", dsd_app_command_apply_config(&cfg) > 0);
+    rc |= expect_int("':' sink config drained", dsd_app_drain_cmds(opts_p, state_p), 1);
+    rc |= expect_str("':' sink config device", opts_p->pa_output_idx, "Speaker:USB Audio");
+    name[0] = 'Q';
+    DSD_SNPRINTF(cfg.pulse_output, sizeof cfg.pulse_output, "%s", name);
+    rc |= expect_true("511-byte sink config queued", dsd_app_command_apply_config(&cfg) > 0);
+    rc |= expect_int("511-byte sink config drained", dsd_app_drain_cmds(opts_p, state_p), 1);
+    rc |= expect_str("511-byte sink config device", opts_p->pa_output_idx, name);
+    closeAudioOutput(opts_p);
+    rc |= expect_int("every output stand-in closed", output_fakes_open(), 0);
+    g_output_fake_armed = 0;
+    return rc;
+}
+
 /* Issue #947 B1: a Pulse device name of up to DSD_AUDIO_DEVICE_NAME_MAX bytes, ':' and all, reaches the open whole,
    from the input switch command and from a config apply; the command cut it at 255 bytes, and a config apply at 127
    and at its first ':'. One byte more is refused and opens nothing. */
@@ -4957,51 +5129,7 @@ test_pulse_device_names_whole(void) {
     rc |= expect_int("both config devices opened", g_open_audio_input_calls, 3);
     arm_open_audio_input_stub(0, 0);
 
-    /* The output: the command and a config apply set the sink by its whole name, ':' and all (the command cut it at
-       255 bytes, the parser at 99 and at its first ':', a config apply at 127); 512 bytes are refused. */
-    post_string(DSD_APP_CMD_PULSE_OUT_SET, name);
-    rc |= expect_int("511-byte pulse output command drained", dsd_app_drain_cmds(opts_p, state_p), 1);
-    rc |= expect_str("511-byte pulse output command device", opts_p->pa_output_idx, name);
-    rc |= expect_contains("511-byte pulse output command applied", state_p->ui_msg, "Applied: Pulse output");
-    name[DSD_AUDIO_DEVICE_NAME_MAX] = 'z';
-    name[DSD_AUDIO_DEVICE_NAME_MAX + 1] = '\0';
-    post_string(DSD_APP_CMD_PULSE_OUT_SET, name);
-    rc |= expect_int("512-byte pulse output command drained", dsd_app_drain_cmds(opts_p, state_p), 1);
-    rc |= expect_contains("512-byte pulse output command refused", state_p->ui_msg, "longer than 511 bytes");
-    name[DSD_AUDIO_DEVICE_NAME_MAX] = '\0';
-    rc |= expect_str("512-byte pulse output command keeps the device", opts_p->pa_output_idx, name);
-    /* An empty name is the default device, as for the input: it kept the sink picked before. */
-    post_string(DSD_APP_CMD_PULSE_OUT_SET, "");
-    rc |= expect_int("empty pulse output command drained", dsd_app_drain_cmds(opts_p, state_p), 1);
-    rc |= expect_str("the empty name is the default device", opts_p->pa_output_idx, "");
-    rc |= expect_contains("the default device applied", state_p->ui_msg, "Applied: Pulse output -> default device");
-
-    /* A bare name from the command (the chooser's, pulse_out_set's) is the name, a leading ':' included: only a
-       `pulse:` spec has a ':' before the name. The input switch stores its bare name the same way. */
-    post_string(DSD_APP_CMD_PULSE_OUT_SET, ":USB");
-    rc |= expect_int("':'-led pulse output command drained", dsd_app_drain_cmds(opts_p, state_p), 1);
-    rc |= expect_str("':'-led pulse output name kept whole", opts_p->pa_output_idx, ":USB");
-    arm_open_audio_input_stub(1, 0);
-    post_string(DSD_APP_CMD_PULSE_IN_SET, ":USB");
-    rc |= expect_int("':'-led pulse input command drained", dsd_app_drain_cmds(opts_p, state_p), 1);
-    rc |= expect_str("':'-led pulse input name kept whole", opts_p->pa_input_idx, ":USB");
-    arm_open_audio_input_stub(0, 0);
-
-    opts_p->audio_out_type = 0;
-    DSD_SNPRINTF(opts_p->audio_out_dev, sizeof opts_p->audio_out_dev, "%s", "pulse");
-    DSD_MEMSET(&cfg, 0, sizeof cfg);
-    cfg.has_output = 1;
-    cfg.output_backend = DSDCFG_OUTPUT_PULSE;
-    DSD_SNPRINTF(cfg.pulse_output, sizeof cfg.pulse_output, "%s", "Speaker:USB Audio");
-    rc |= expect_true("':' sink config queued", dsd_app_command_apply_config(&cfg) > 0);
-    rc |= expect_int("':' sink config drained", dsd_app_drain_cmds(opts_p, state_p), 1);
-    rc |= expect_str("':' sink config device", opts_p->pa_output_idx, "Speaker:USB Audio");
-    name[0] = 'Q';
-    DSD_SNPRINTF(cfg.pulse_output, sizeof cfg.pulse_output, "%s", name);
-    rc |= expect_true("511-byte sink config queued", dsd_app_command_apply_config(&cfg) > 0);
-    rc |= expect_int("511-byte sink config drained", dsd_app_drain_cmds(opts_p, state_p), 1);
-    rc |= expect_str("511-byte sink config device", opts_p->pa_output_idx, name);
-    closeAudioOutput(opts_p);
+    rc |= pulse_output_device_names_whole(opts_p, state_p, name);
     freeState(state_p);
     free(opts_heap);
     free(state_heap);
@@ -13686,9 +13814,17 @@ note_ensure_output(const dsd_opts* opts, const dsd_state* state, const char* hel
 // NOLINTBEGIN(bugprone-reserved-identifier,cert-dcl37-c,cert-dcl51-cpp,misc-use-internal-linkage)
 int __wrap_dsd_audio_ensure_analog_output(dsd_opts* opts);
 int __wrap_dsd_audio_ensure_digital_output(dsd_opts* opts, const dsd_state* state);
+int __real_dsd_audio_ensure_analog_output(dsd_opts* opts);
+int __real_dsd_audio_ensure_digital_output(dsd_opts* opts, const dsd_state* state);
 
 int
 __wrap_dsd_audio_ensure_analog_output(dsd_opts* opts) {
+#ifdef DSD_NEO_TEST_AUDIO_OUTPUT_WRAP
+    /* Under the output stand-in the real helper runs: its opens reach the stand-in, never a host device. */
+    if (g_output_fake_armed) {
+        return __real_dsd_audio_ensure_analog_output(opts);
+    }
+#endif
     note_ensure_output(opts, NULL, "dsd_audio_ensure_analog_output()", 0);
     g_ensure_analog_calls++;
     return 0;
@@ -13696,6 +13832,11 @@ __wrap_dsd_audio_ensure_analog_output(dsd_opts* opts) {
 
 int
 __wrap_dsd_audio_ensure_digital_output(dsd_opts* opts, const dsd_state* state) {
+#ifdef DSD_NEO_TEST_AUDIO_OUTPUT_WRAP
+    if (g_output_fake_armed) {
+        return __real_dsd_audio_ensure_digital_output(opts, state);
+    }
+#endif
     note_ensure_output(opts, state, "dsd_audio_ensure_digital_output()", 1);
     g_ensure_digital_calls++;
     g_ensure_digital_channels = opts->pulse_digi_out_channels;
@@ -32202,8 +32343,9 @@ test_a_load_without_its_input_turns_autosave_off(void) {
 /*
  * Issue #947: a load whose Pulse output does not open runs without the output it names, a mix no file holds, as one
  * whose input did not open does: the command fails, saying so, and autosave is off for the session, its target kept.
+ * The output that ran before stays (issue #1020; here none ran).
  * The failed open was only logged, and the load took its own autosave target, which exit then wrote that mix into. The
- * open fails on every backend: the session's output layout has no channels, which each refuses. The same output named
+ * open fails on every backend: the session's output layouts have no channels, which each refuses. The same output named
  * again is opened again, not taken as running: the second load said it applied with no output open.
  */
 static int
@@ -32219,6 +32361,7 @@ test_a_load_whose_output_fails_turns_autosave_off(void) {
     init_test_context(opts, state);
     opts->audio_out_type = 0;
     opts->pulse_digi_out_channels = 0;
+    opts->pulse_raw_out_channels = 0; /* the switch opens the raw stream too (issue #1020) */
     DSD_SNPRINTF(opts->audio_out_dev, sizeof opts->audio_out_dev, "%s", "pulse");
     state->config_autosave_enabled = 1;
     DSD_SNPRINTF(state->config_autosave_path, sizeof state->config_autosave_path, "%s", "session.ini");
@@ -32229,8 +32372,8 @@ test_a_load_whose_output_fails_turns_autosave_off(void) {
     int rc = drain_config_load(opts, state, &cfg, 1, "sink.ini", "output failure load");
     rc |= expect_int("the output failure load fails", dsd_app_command_test_last_failed(), 1);
     rc |= expect_str("the status line says so", state->ui_msg,
-                     "Config applied, no audio output: the Pulse output did not open (see log); autosave off for this "
-                     "session");
+                     "Config applied, audio output unchanged: the Pulse output did not open (see log); autosave off "
+                     "for this session");
     rc |= expect_int("autosave off", state->config_autosave_enabled, 0);
     rc |= expect_int("for the session", state->config_autosave_off_session, 1);
     rc |= expect_str("and keeps its target", state->config_autosave_path, "session.ini");
@@ -32244,6 +32387,313 @@ test_a_load_whose_output_fails_turns_autosave_off(void) {
     free(state);
     return rc;
 }
+
+#ifdef DSD_NEO_TEST_AUDIO_OUTPUT_WRAP
+/* The device the stand-in opened @p stream on, "(null)" for the default device, "" for a stream it did not open. */
+static const char*
+output_fake_device_of(const dsd_audio_stream* stream) {
+    const int i = output_fake_index(stream);
+    if (i < 0) {
+        return "";
+    }
+    return g_output_fake_device_null[i] ? "(null)" : g_output_fake_device[i];
+}
+
+/* A digital session playing to Pulse device "Speaker A" through the stand-in: its digital stream open. */
+static int
+init_output_session(dsd_opts* opts, dsd_state* state) {
+    init_test_context(opts, state);
+    opts->audio_out = 1;
+    opts->audio_out_type = 0;
+    DSD_SNPRINTF(opts->audio_out_dev, sizeof opts->audio_out_dev, "%s", "pulse:Speaker A");
+    DSD_SNPRINTF(opts->pa_output_idx, sizeof opts->pa_output_idx, "%s", "Speaker A");
+    arm_output_fake(0);
+    int rc = expect_int("the session's output opens", openAudioOutput(opts, state), 0);
+    rc |= expect_str("on Speaker A", output_fake_device_of(opts->audio_out_stream), "Speaker A");
+    return rc;
+}
+
+static int
+finish_output_session(dsd_opts* opts, dsd_state* state) {
+    closeAudioOutput(opts);
+    const int rc = expect_int("every output stand-in closed", output_fakes_open(), 0);
+    g_output_fake_armed = 0;
+    freeState(state);
+    free(opts);
+    free(state);
+    return rc;
+}
+
+/*
+ * Issue #1020: the output device command (the chooser, the menu's Pulse output entry, the API's pulse_out_set) moves
+ * the running output to the device, and says so; it changed the setting and left the sound where it was. A device that
+ * does not open leaves the output playing where it did, and the command fails, saying so.
+ */
+static int
+test_pulse_output_command_moves_the_output(void) {
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(dsd_opts));
+    dsd_state* state = (dsd_state*)calloc(1, sizeof(dsd_state));
+    if (!opts || !state) {
+        free(opts);
+        free(state);
+        return expect_true("output command fixture allocated", 0);
+    }
+    int rc = init_output_session(opts, state);
+    dsd_audio_stream* const old_digital = opts->audio_out_stream;
+
+    arm_output_fake(0);
+    post_string(DSD_APP_CMD_PULSE_OUT_SET, "Speaker B");
+    rc |= expect_int("output command drained", dsd_app_drain_cmds(opts, state), 1);
+    rc |= expect_int("the output command applies", dsd_app_command_test_last_failed(), 0);
+    rc |= expect_int("both streams opened", g_output_fake_opens, 2);
+    rc |= expect_int("the old stream closed", g_output_fake_closes, 1);
+    rc |= expect_true("new streams play", opts->audio_out_stream != NULL && opts->audio_out_stream != old_digital
+                                              && opts->audio_raw_out != NULL);
+    rc |= expect_str("the digital stream is on Speaker B", output_fake_device_of(opts->audio_out_stream), "Speaker B");
+    rc |= expect_str("the raw stream is on Speaker B", output_fake_device_of(opts->audio_raw_out), "Speaker B");
+    rc |= expect_str("the output names Speaker B", opts->pa_output_idx, "Speaker B");
+    rc |= expect_str("as a saved config reopens it", opts->audio_out_dev, "pulse:Speaker B");
+    rc |= expect_str("the status line says so", state->ui_msg, "Applied: Pulse output -> Speaker B");
+
+    /* A device that does not open, at the first open or the second: the output plays on. */
+    dsd_audio_stream* const playing = opts->audio_out_stream;
+    dsd_audio_stream* const playing_raw = opts->audio_raw_out;
+    for (int fail_at = 1; fail_at <= 2; fail_at++) {
+        arm_output_fake(fail_at);
+        post_string(DSD_APP_CMD_PULSE_OUT_SET, "Speaker C");
+        rc |= expect_int("failed output command drained", dsd_app_drain_cmds(opts, state), 1);
+        rc |= expect_int("a device that does not open fails the command", dsd_app_command_test_last_failed(), 1);
+        rc |=
+            expect_true("the output plays on", opts->audio_out_stream == playing && opts->audio_raw_out == playing_raw);
+        rc |= expect_int("only the streams that play are open", output_fakes_open(), 2);
+        rc |= expect_str("the device is kept", opts->pa_output_idx, "Speaker B");
+        rc |= expect_str("the spec is kept", opts->audio_out_dev, "pulse:Speaker B");
+        rc |= expect_str("the status line says so", state->ui_msg,
+                         "Failed, output unchanged (see log): Pulse output -> Speaker C");
+    }
+
+    /* The default device: no name to the backend. */
+    arm_output_fake(0);
+    post_string(DSD_APP_CMD_PULSE_OUT_SET, "");
+    rc |= expect_int("default output command drained", dsd_app_drain_cmds(opts, state), 1);
+    rc |= expect_str("the default device opens by no name", output_fake_device_of(opts->audio_out_stream), "(null)");
+    rc |= expect_str("the default device's spec", opts->audio_out_dev, "pulse");
+    rc |= expect_str("the default device applied", state->ui_msg, "Applied: Pulse output -> default device");
+
+    /* Muted: the device opens, the mute stays, and the status line says it is muted. */
+    opts->audio_out = 0;
+    arm_output_fake(0);
+    post_string(DSD_APP_CMD_PULSE_OUT_SET, "Speaker A");
+    rc |= expect_int("muted output command drained", dsd_app_drain_cmds(opts, state), 1);
+    rc |= expect_int("a muted switch opens the device", g_output_fake_opens, 2);
+    rc |= expect_int("and stays muted", opts->audio_out, 0);
+    rc |= expect_str("the status line says muted", state->ui_msg, "Applied, output muted: Pulse output -> Speaker A");
+    opts->audio_out = 1;
+
+    /* From UDP output with no local stream (the menu's Pulse output entry): the streams open and the output is Pulse;
+       it set the type and opened nothing, so nothing played. */
+    closeAudioOutput(opts);
+    opts->audio_out_type = 8;
+    arm_output_fake(0);
+    post_string(DSD_APP_CMD_PULSE_OUT_SET, "Speaker A");
+    rc |= expect_int("output command from UDP drained", dsd_app_drain_cmds(opts, state), 1);
+    rc |= expect_int("the output is Pulse", opts->audio_out_type, 0);
+    rc |= expect_true("its streams open", opts->audio_out_stream != NULL && opts->audio_raw_out != NULL);
+    return rc | finish_output_session(opts, state);
+}
+
+/*
+ * Issue #1028: a device chosen in the session is saved: the save, or the exit autosave, wrote `backend = "pulse"` with
+ * no device, so the next start played on the default. The command, then a save of the published session (the
+ * terminal's Save current), a load of the file into
+ * fresh options and the output's own read of the spec give the same device: a plain name, a ':'-led one, a 511-byte
+ * one. The default device saves no device.
+ */
+static int
+test_chosen_output_device_is_saved(void) {
+    dsd_test_temp_cwd cwd;
+    if (dsd_test_temp_cwd_enter(&cwd, "dsdneo_ui_output_device_save") != 0) {
+        return expect_true("output save temp directory entered", 0);
+    }
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(dsd_opts));
+    dsd_state* state = (dsd_state*)calloc(1, sizeof(dsd_state));
+    dsd_opts* fresh = (dsd_opts*)calloc(1, sizeof(dsd_opts));
+    dsd_state* fresh_state = (dsd_state*)calloc(1, sizeof(dsd_state));
+    dsdneoUserConfig* cfg = (dsdneoUserConfig*)calloc(1, sizeof(dsdneoUserConfig));
+    static char long_name[DSD_AUDIO_DEVICE_NAME_MAX + 1];
+    if (!opts || !state || !fresh || !fresh_state || !cfg) {
+        free(opts);
+        free(state);
+        free(fresh);
+        free(fresh_state);
+        free(cfg);
+        (void)dsd_test_temp_cwd_leave(&cwd);
+        return expect_true("output save fixture allocated", 0);
+    }
+    DSD_MEMSET(long_name, 'n', DSD_AUDIO_DEVICE_NAME_MAX);
+    long_name[7] = ':';
+    long_name[DSD_AUDIO_DEVICE_NAME_MAX] = '\0';
+    const char* const names[] = {"Speaker B", ":USB", long_name, ""};
+    int rc = init_output_session(opts, state);
+    for (size_t n = 0; n < sizeof names / sizeof names[0]; n++) {
+        post_string(DSD_APP_CMD_PULSE_OUT_SET, names[n]);
+        rc |= expect_int("chosen device drained", dsd_app_drain_cmds(opts, state), 1);
+        /* Save current saves what the frontends were published, as the terminal's does. */
+        const dsd_opts* published_opts = dsd_app_get_latest_opts_snapshot();
+        const dsd_state* published_state = dsd_app_get_latest_snapshot();
+        rc |= expect_true("the session is published", published_opts != NULL && published_state != NULL);
+        if (!published_opts || !published_state) {
+            break;
+        }
+        rc |= expect_int("the session saves", dsd_app_config_save("output.ini", published_opts, published_state, 0), 0);
+        DSD_MEMSET(cfg, 0, sizeof *cfg);
+        rc |= expect_int("the file loads", dsd_user_config_load("output.ini", cfg), 0);
+        rc |= expect_int("its output is Pulse", (int)cfg->output_backend, (int)DSDCFG_OUTPUT_PULSE);
+        rc |= expect_str("it names the device", cfg->pulse_output, names[n]);
+        init_test_context(fresh, fresh_state);
+        dsd_apply_user_config_to_opts(cfg, fresh, fresh_state);
+        rc |=
+            expect_int("the next start reads the spec", parse_audio_output_string(fresh, fresh->audio_out_dev + 5), 0);
+        rc |= expect_str("and opens the same device", fresh->pa_output_idx, names[n]);
+        freeState(fresh_state);
+    }
+    (void)remove("output.ini");
+    free(fresh);
+    free(fresh_state);
+    free(cfg);
+    rc |= finish_output_session(opts, state);
+    rc |= expect_int("output save temp directory left", dsd_test_temp_cwd_leave(&cwd), 0);
+    return rc;
+}
+
+/*
+ * A config applied live moves the output through the same switch (issue #1020): a config whose sink does not open
+ * leaves the output that plays, where the apply closed it first and left none. The device the output plays on is what
+ * a config is compared with: after the chooser moved a session started on a named device, a config naming the default
+ * was taken as running, the spec reading `pulse` both times. A config naming the device that plays reopens nothing,
+ * unless a stream its mode writes is missing.
+ */
+static int
+test_config_output_moves_the_output(void) {
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(dsd_opts));
+    dsd_state* state = (dsd_state*)calloc(1, sizeof(dsd_state));
+    dsdneoUserConfig* cfg = (dsdneoUserConfig*)calloc(1, sizeof(dsdneoUserConfig));
+    if (!opts || !state || !cfg) {
+        free(opts);
+        free(state);
+        free(cfg);
+        return expect_true("config output fixture allocated", 0);
+    }
+    int rc = init_output_session(opts, state);
+    post_string(DSD_APP_CMD_PULSE_OUT_SET, "Speaker B");
+    rc |= expect_int("chooser drained", dsd_app_drain_cmds(opts, state), 1);
+    /* The spec as the chooser left it before: `pulse`, while the output plays on Speaker B. The config is compared with
+       the device that plays, not with the spec. */
+    DSD_SNPRINTF(opts->audio_out_dev, sizeof opts->audio_out_dev, "%s", "pulse");
+
+    cfg->has_output = 1;
+    cfg->output_backend = DSDCFG_OUTPUT_PULSE;
+    arm_output_fake(0);
+    rc |= expect_true("default-device config queued", dsd_app_command_apply_config(cfg) > 0);
+    rc |= expect_int("default-device config drained", dsd_app_drain_cmds(opts, state), 1);
+    rc |= expect_str("the output moves to the default device", output_fake_device_of(opts->audio_out_stream), "(null)");
+    rc |= expect_str("no device named", opts->pa_output_idx, "");
+
+    arm_output_fake(0);
+    rc |= expect_true("same config queued", dsd_app_command_apply_config(cfg) > 0);
+    rc |= expect_int("same config drained", dsd_app_drain_cmds(opts, state), 1);
+    rc |= expect_int("the device that plays reopens nothing", g_output_fake_opens, 0);
+
+    /* The -8 monitor writes the raw stream: one that is missing opens beside the stream that plays, which a full switch
+       would have to open a second time beside itself. */
+    dsd_audio_stream* const digital = opts->audio_out_stream;
+    dsd_audio_close(opts->audio_raw_out);
+    opts->audio_raw_out = NULL;
+    opts->monitor_input_audio = 1;
+    arm_output_fake(0);
+    rc |= expect_true("monitor config queued", dsd_app_command_apply_config(cfg) > 0);
+    rc |= expect_int("monitor config drained", dsd_app_drain_cmds(opts, state), 1);
+    rc |= expect_int("the monitor config applies", dsd_app_command_test_last_failed(), 0);
+    rc |= expect_int("only the missing stream opens", g_output_fake_opens, 1);
+    rc |= expect_true("with its raw stream", opts->audio_raw_out != NULL);
+    rc |= expect_true("beside the digital stream that plays", opts->audio_out_stream == digital);
+    opts->monitor_input_audio = 0;
+
+    /* A sink that does not open: the output plays on, the spec is put back, the load fails and autosave goes off. */
+    dsd_audio_stream* const playing = opts->audio_out_stream;
+    state->config_autosave_enabled = 1;
+    DSD_SNPRINTF(state->config_autosave_path, sizeof state->config_autosave_path, "%s", "session.ini");
+    DSD_SNPRINTF(cfg->pulse_output, sizeof cfg->pulse_output, "%s", "Speaker C");
+    arm_output_fake(1);
+    rc |= drain_config_load(opts, state, cfg, 1, "sink.ini", "failing sink load");
+    rc |= expect_int("the load fails", dsd_app_command_test_last_failed(), 1);
+    rc |= expect_true("the output plays on", opts->audio_out_stream == playing);
+    rc |= expect_str("its spec is put back", opts->audio_out_dev, "pulse");
+    rc |= expect_str("its device is kept", opts->pa_output_idx, "");
+    rc |= expect_contains("the status line says so", state->ui_msg,
+                          "Config applied, audio output unchanged: the Pulse output did not open (see log)");
+    rc |= expect_int("autosave off", state->config_autosave_enabled, 0);
+    rc |= expect_str("its target kept", state->config_autosave_path, "session.ini");
+    free(cfg);
+    return rc | finish_output_session(opts, state);
+}
+
+/*
+ * A config that turns an Auto session on the device that plays into an EDACS session (EDACS addressing, no -8) makes
+ * the raw stream needed: it opens beside the digital one. One that does not open (here on every try, the family
+ * switch's own ensure included) fails the load, with autosave off, rather than leaving the EDACS calls silent behind an
+ * applied config. (A stream that fails here and opens on the family switch's retry plays, while the load still reports
+ * the failure: a decided limit.)
+ */
+static int
+test_config_edacs_opens_its_raw_stream(void) {
+    int rc = 0;
+    for (int refused = 0; refused <= 1; refused++) {
+        dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(dsd_opts));
+        dsd_state* state = (dsd_state*)calloc(1, sizeof(dsd_state));
+        dsdneoUserConfig* cfg = (dsdneoUserConfig*)calloc(1, sizeof(dsdneoUserConfig));
+        if (!opts || !state || !cfg) {
+            free(opts);
+            free(state);
+            free(cfg);
+            return expect_true("EDACS config fixture allocated", 0);
+        }
+        rc |= init_output_session(opts, state);
+        rc |= expect_true("an Auto session is no EDACS session", !dsd_edacs_session(opts, state));
+        dsd_audio_stream* const digital = opts->audio_out_stream;
+        state->config_autosave_enabled = 1;
+        DSD_SNPRINTF(state->config_autosave_path, sizeof state->config_autosave_path, "%s", "session.ini");
+        cfg->has_output = 1;
+        cfg->output_backend = DSDCFG_OUTPUT_PULSE;
+        DSD_SNPRINTF(cfg->pulse_output, sizeof cfg->pulse_output, "%s", "Speaker A");
+        cfg->has_mode = 1;
+        cfg->decode_mode = DSDCFG_MODE_AUTO;
+        cfg->has_edacs_variant = 1;
+        cfg->edacs_addressing = DSDCFG_EDACS_ADDRESSING_STANDARD;
+        arm_output_fake(0);
+        if (refused) {
+            g_output_fake_fail_rate = 48000; /* the raw stream, on every try: the family switch's ensure tries again */
+        }
+        rc |= drain_config_load(opts, state, cfg, 1, "edacs.ini", "EDACS config load");
+        rc |= expect_true("the config makes an EDACS session", dsd_edacs_session(opts, state));
+        rc |= expect_true("the digital stream plays on", opts->audio_out_stream == digital);
+        if (refused) {
+            rc |= expect_int("a raw stream that does not open fails the load", dsd_app_command_test_last_failed(), 1);
+            rc |= expect_true("and installs none", opts->audio_raw_out == NULL);
+            rc |= expect_contains("the status line says so", state->ui_msg,
+                                  "Config applied, audio output unchanged: the Pulse output did not open (see log)");
+            rc |= expect_int("autosave off", state->config_autosave_enabled, 0);
+        } else {
+            rc |= expect_int("the load applies", dsd_app_command_test_last_failed(), 0);
+            rc |= expect_int("the raw stream opens beside it, once", g_output_fake_opens, 1);
+            rc |= expect_true("and is installed", opts->audio_raw_out != NULL);
+        }
+        free(cfg);
+        rc |= finish_output_session(opts, state);
+    }
+    return rc;
+}
+#endif
 
 /*
  * Issue #671 (N1): terminal Config > Load points the autosave at the file it loads, then applies it. A map in that file
@@ -36441,6 +36891,12 @@ cmd_queue_behaviour_cases(void) {
     rc |= test_refused_load_keeps_the_autosave();
     rc |= test_a_load_without_its_input_turns_autosave_off();
     rc |= test_a_load_whose_output_fails_turns_autosave_off();
+#ifdef DSD_NEO_TEST_AUDIO_OUTPUT_WRAP
+    rc |= test_pulse_output_command_moves_the_output();
+    rc |= test_chosen_output_device_is_saved();
+    rc |= test_config_output_moves_the_output();
+    rc |= test_config_edacs_opens_its_raw_stream();
+#endif
     rc |= test_config_load_keeps_a_repeated_apply_toast();
 #ifdef DSD_NEO_TEST_IO_CONTROL_WRAP
     rc |= test_config_resumes_a_paused_list();

@@ -8,6 +8,7 @@
 #include <dsd-neo/app_control/rtl_device_view.h>
 #include <dsd-neo/app_control/rtl_gain_view.h>
 #include <dsd-neo/core/airspy_config.h>
+#include <dsd-neo/core/audio.h>
 #include <dsd-neo/core/audio_input_switch.h>
 #include <dsd-neo/core/channel_mode.h>
 #include <dsd-neo/core/constants.h>
@@ -705,12 +706,11 @@ svc_set_pulse_output(dsd_opts* opts, const char* index) {
     if (!opts || !index || strlen(index) > DSD_AUDIO_DEVICE_NAME_MAX) {
         return -1;
     }
-    DSD_SNPRINTF(opts->audio_out_dev, sizeof opts->audio_out_dev, "%s", "pulse");
-    opts->audio_out_type = 0;
-    /* A bare device name (the chooser's, pulse_out_set's), stored whole: it is no `pulse:` spec, so a leading ':' is
-       part of the name. "" names the default device, as the input command takes it. */
-    DSD_SNPRINTF(opts->pa_output_idx, sizeof opts->pa_output_idx, "%s", index);
-    return 0;
+    /* A bare device name (the chooser's, pulse_out_set's), whole: it is no `pulse:` spec, so a leading ':' is part of
+       the name. "" names the default device, as the input command takes it. The running output moves to it (issue
+       #1020), or stays where it plays when the device does not open; on success the options name it as a saved config
+       reopens it (issue #1028). */
+    return dsd_audio_switch_output_device(opts, index);
 }
 
 int

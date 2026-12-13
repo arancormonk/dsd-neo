@@ -9496,6 +9496,34 @@ if(NOT APPLE AND NOT WIN32 AND (CMAKE_C_COMPILER_ID MATCHES "GNU|Clang"))
     )
 endif()
 
+# The output device switch (issue #1020) over a recording device layer (GNU ld --wrap), so the test exists only where
+# that links.
+if(NOT APPLE AND NOT WIN32 AND (CMAKE_C_COMPILER_ID MATCHES "GNU|Clang"))
+    add_executable(
+        dsd-neo_test_core_audio_switch_output
+        core/test_core_audio_switch_output.c
+    )
+    target_include_directories(
+        dsd-neo_test_core_audio_switch_output
+        PRIVATE ${PROJECT_SOURCE_DIR}/include
+    )
+    target_link_libraries(
+        dsd-neo_test_core_audio_switch_output
+        PRIVATE dsd-neo_core
+    )
+    target_link_options(
+        dsd-neo_test_core_audio_switch_output
+        PRIVATE
+            "LINKER:--wrap=dsd_audio_open_output"
+            "LINKER:--wrap=dsd_audio_close"
+            "LINKER:--wrap=dsd_audio_drain"
+    )
+    add_test(
+        NAME CORE_AUDIO_SWITCH_OUTPUT
+        COMMAND dsd-neo_test_core_audio_switch_output
+    )
+endif()
+
 # openAudioInput() over a recording device layer (GNU ld --wrap), so the test exists only where that links.
 if(NOT APPLE AND NOT WIN32 AND (CMAKE_C_COMPILER_ID MATCHES "GNU|Clang"))
     add_executable(
@@ -12447,11 +12475,15 @@ if(NOT APPLE AND NOT WIN32 AND (CMAKE_C_COMPILER_ID MATCHES "GNU|Clang"))
         PRIVATE
             DSD_NEO_TEST_IO_CONTROL_WRAP
             DSD_NEO_TEST_AUDIO_ENSURE_WRAP
+            DSD_NEO_TEST_AUDIO_OUTPUT_WRAP
             DSD_NEO_TEST_TG_POLICY_WRAP
     )
     target_link_options(
         dsd-neo_test_app_command_queue
         PRIVATE
+            "LINKER:--wrap=dsd_audio_open_output"
+            "LINKER:--wrap=dsd_audio_close"
+            "LINKER:--wrap=dsd_audio_drain"
             "LINKER:--wrap=dsd_trunk_tuning_hook_tune_to_cc"
             "LINKER:--wrap=io_control_set_freq_tagged"
             "LINKER:--wrap=io_control_set_rtl_freq_tagged"

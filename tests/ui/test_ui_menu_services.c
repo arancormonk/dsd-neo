@@ -105,6 +105,20 @@ dsd_audio_switch_input(dsd_opts* opts, dsd_state* state, const dsd_audio_input_r
     return g_switch_result;
 }
 
+/* The output device switch the Pulse output service asks for (issue #1020), recorded rather than run:
+   CORE_AUDIO_SWITCH_OUTPUT tests it. */
+static int g_output_switch_calls;
+static int g_output_switch_result;
+static char g_output_switch_name[DSD_AUDIO_DEVICE_NAME_MAX + 1];
+
+int
+dsd_audio_switch_output_device(dsd_opts* opts, const char* name) {
+    (void)opts;
+    g_output_switch_calls++;
+    DSD_SNPRINTF(g_output_switch_name, sizeof g_output_switch_name, "%s", name ? name : "");
+    return g_output_switch_result;
+}
+
 int
 dsd_audio_switch_input_check(const dsd_opts* opts, const dsd_audio_input_request* req) {
     (void)opts;
@@ -1374,10 +1388,30 @@ test_payload_symbol_and_pulse_state(void) {
     DSD_MEMSET(&opts, 0, sizeof(opts));
     DSD_MEMSET(&state, 0, sizeof(state));
 
+    /* The Pulse output moves through the output switch (issue #1020), which writes the options itself; the service
+       writes nothing of its own, so a device that does not open leaves them as they were. */
+    g_output_switch_calls = 0;
     rc |= expect_int("pulse output null opts", svc_set_pulse_output(NULL, "1"), -1);
+    rc |= expect_int("pulse output null opts asks nothing", g_output_switch_calls, 0);
+    static char long_name[DSD_AUDIO_DEVICE_NAME_MAX + 2];
+    DSD_MEMSET(long_name, 'n', DSD_AUDIO_DEVICE_NAME_MAX + 1);
+    rc |= expect_int("pulse output name too long", svc_set_pulse_output(&opts, long_name), -1);
+    rc |= expect_int("pulse output name too long asks nothing", g_output_switch_calls, 0);
+    DSD_SNPRINTF(opts.audio_out_dev, sizeof opts.audio_out_dev, "%s", "udp:127.0.0.1:23456");
+    opts.audio_out_type = 8;
+    g_output_switch_result = 0;
     rc |= expect_int("pulse output valid index", svc_set_pulse_output(&opts, "2"), 0);
-    rc |= expect_str("pulse output device set", opts.audio_out_dev, "pulse");
-    rc |= expect_int("pulse output type set", opts.audio_out_type, 0);
+    rc |= expect_int("pulse output switches", g_output_switch_calls, 1);
+    rc |= expect_str("pulse output device asked for", g_output_switch_name, "2");
+    g_output_switch_result = -1;
+    rc |= expect_int("pulse output that does not open", svc_set_pulse_output(&opts, ":USB"), -1);
+    rc |= expect_str("a ':'-led name goes whole", g_output_switch_name, ":USB");
+    rc |= expect_str("a failed switch leaves the spec", opts.audio_out_dev, "udp:127.0.0.1:23456");
+    rc |= expect_int("a failed switch leaves the output type", opts.audio_out_type, 8);
+    g_output_switch_result = 0;
+    rc |= expect_int("pulse output default device", svc_set_pulse_output(&opts, ""), 0);
+    rc |= expect_str("the default device is asked for as \"\"", g_output_switch_name, "");
+    opts.audio_out_type = 0;
 
     /* Pulse input is an input switch (issue #634): the device asked for, "" for the default. */
     reset_switch_stub(DSD_AUDIO_INPUT_SWITCHED);
