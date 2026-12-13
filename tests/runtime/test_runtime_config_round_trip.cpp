@@ -1366,6 +1366,43 @@ test_loader_refuses_text_longer_than_its_field(void) {
     return rc;
 }
 
+/*
+ * Issue #1027 follow-up: a line too long to read, or holding a NUL byte, whose key the loader holds whole (a host, a
+ * SoapySDR key, the DMR port lists, the RadioReference account, as well as an audio device) refuses the whole config.
+ * --validate-config said the loader ignores such a line unless it names a Pulse or IF device; it now says which lines
+ * fail the whole load.
+ */
+int
+test_invalid_line_diagnostic_names_the_refusing_keys(void) {
+    static const char k_ini[] = "[input]\nsource = \"tcp\"\ntcp_host = \"a\0b\"\n";
+    const std::string ini(k_ini, sizeof k_ini - 1U);
+    char path[DSD_TEST_PATH_MAX];
+    if (rt_write_temp(ini, path, sizeof path) != 0) {
+        return 1;
+    }
+    dsdneoUserConfig* cfg = rt_new_config();
+    const int load_rc = cfg != nullptr ? dsd_user_config_load(path, cfg) : -1;
+    free(cfg);
+    dsdcfg_diagnostics_t diags;
+    DSD_MEMSET(&diags, 0, sizeof diags);
+    const int validate_rc = dsd_user_config_validate(path, &diags);
+    bool said = false;
+    for (int d = 0; d < diags.count; d++) {
+        said = said
+               || (diags.items[d].level == DSDCFG_DIAG_ERROR && diags.items[d].line_number == 3
+                   && strstr(diags.items[d].message, "a host") != nullptr
+                   && strstr(diags.items[d].message, "fails the whole load") != nullptr);
+    }
+    dsdcfg_diags_free(&diags);
+    (void)remove(path);
+    if (load_rc != DSD_USER_CONFIG_DEVICE_NAME_REFUSED || validate_rc != -1 || !said) {
+        DSD_FPRINTF(stderr, "FAIL: a tcp_host line holding a NUL: load rc %d, --validate-config %d, %s\n", load_rc,
+                    validate_rc, said ? "said" : "its line's error does not say it fails the whole load");
+        return 1;
+    }
+    return 0;
+}
+
 #if !DSD_PLATFORM_WIN_NATIVE
 /*
  * Issue #1027 follow-up: an include path longer than the loader's 1024-byte buffer was cut to its first 1023 bytes,
@@ -1575,6 +1612,7 @@ config_round_trip_tests(void) {
     rc |= test_refused_airspy_selection_stays_refused();
     rc |= test_corrected_airspy_serial_clears_its_refusal();
     rc |= test_loader_refuses_text_longer_than_its_field();
+    rc |= test_invalid_line_diagnostic_names_the_refusing_keys();
 #if !DSD_PLATFORM_WIN_NATIVE
     rc |= test_include_path_longer_than_its_buffer_is_skipped();
     rc |= test_include_resolving_past_its_buffer_is_skipped();

@@ -1612,10 +1612,11 @@ validate_config_stream_syntax_append(FILE* stream, const char* source_path, int 
         if (invalid) {
             /* Never quoted, nor any part of it read as a key: it can be a credential (issue #931). Reported against
                the file it is in, an included one too. */
-            char msg[192];
+            char msg[256];
             DSD_SNPRINTF(msg, sizeof msg,
-                         "Line is longer than %zu bytes or holds a NUL byte; the loader ignores it whole (a "
-                         "pulse_source, pulse_sink or if_device line fails the whole load)",
+                         "Line is longer than %zu bytes or holds a NUL byte; the loader ignores it whole, but one of a "
+                         "key it holds whole (an audio device, a host or address, a SoapySDR key, the DMR port lists, "
+                         "the RadioReference account) fails the whole load",
                          sizeof line_buffer.text - 1U);
             const int first_diag = diags->count;
             dsdcfg_diags_add(diags, DSDCFG_DIAG_ERROR, line_num, "", "", msg);

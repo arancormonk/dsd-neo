@@ -50,8 +50,11 @@ We use a minimal INI-style format:
   introduced by either character.
 - Lines: at most 8191 bytes each, not counting the line ending (LF or CRLF, read
   alike). A longer line, or one holding a NUL byte, is ignored whole, with a
-  warning that quotes none of it (a `pulse_source` or `pulse_sink` line
-  instead fails the whole load, its key alone read, wherever its `=` is);
+  warning that quotes none of it. A line of a key the loader holds whole
+  instead fails the whole load, its key alone read, wherever its `=` is: an
+  audio device (`pulse_source`, `pulse_sink`, `if_device`), `rtltcp_host`,
+  `tcp_host`, `udp_addr`, the `soapy_*` text keys, `dmr_lrrp_ports`,
+  `dmr_udp_comp_ports` and the `[radioreference]` `username` and `app_key`;
   `--validate-config` reports it as an error against the file it is in,
   an included one too. A read error part way through
   any file of a load (the config, an include, a profile) fails the whole load:
@@ -67,9 +70,12 @@ We use a minimal INI-style format:
     in the config, an include or a profile, or a line too long to read that names one. The
     log names the key, never its value; a start stops with exit status 1, a live load
     applies nothing, the API's `config_apply` refuses the key, and `--validate-config`
-    reports an error. A few keys keep their previous value instead, with a warning:
-    `rtl_freq`, `rtl_serial`, the I/Q stream and IF fields, the rdio-scanner URL and key,
-    and the paths.
+    reports an error; `if_device` refuses the config the same way. Other keys refuse a
+    value too long in their own way, with a warning: `rtl_freq`, the I/Q stream fields
+    (`iq_host`, `iq_rate`, `iq_format`, `iq_freq`), the rdio-scanner URL and key, and the
+    paths keep their previous value; `rtl_serial` drops the serial and refuses the RTL-SDR
+    input until it is fixed; `if_freq` holds a value the IF audio input refuses to start
+    with.
   - Integers (parsed with `strtol`).
   - Booleans (`true` / `false`, `yes` / `no`, `on` / `off`, `1` / `0`).
   - Paths (support `~` and `$VAR` expansion).
@@ -430,15 +436,17 @@ A save writes every text value quoted (`key = "value"`), and only a value the lo
 a value holding a line break, or a `"` that leaves a `#` or `;` outside the quotes on the written line (`x"#y`, which
 would read back as `x`), cannot be written, and neither can a path key's value (`file_path`, the `[trunking]` and
 `[trunk_scan]` CSV paths, the log paths, `per_call_wav_dir`, `static_wav`, `raw_wav`) holding a `$VAR`, `${VAR}` or a
-`~` path component, which the loader would expand into another path, or an `rtl_serial` the serial rule refuses (one
-set by a program through the API; a serial refused at load saves as its marker, below). Nor can an input value longer than its key holds,
-which the session runs whole: a `-i` file path over 1023 bytes, a SoapySDR argument string over 255, an rtl_tcp or TCP
-host over 127, a UDP address over 63, an RTL-SDR frequency field over 63. The save fails, the log naming the key (never
-its value, which may be a credential), and leaves the file as it was (the exit autosave too, with a warning);
-`--print-config` leaves the key out, saying so. Values written by name (`decode`, `digital_resample`, the squelch mode)
-or built from numbers always read back. An Airspy `[input]` whose `airspy_serial` was refused at load saves
-`airspy_serial = ":"`, a serial the loader refuses again, so the Airspy input stays refused until the config names its
-serial, as `rtl_serial` does.
+`~` path component, which the loader would expand into another path, or an `rtl_serial` the serial rule refuses (one set
+by a program through the API; a serial refused at load saves as its marker, below). Nor can an input value longer than
+its key holds, which the session runs whole: a `-i` file path over 1023 bytes, a SoapySDR argument string over 255, an
+rtl_tcp or TCP host over 127, a UDP address over 63, an RTL-SDR frequency field over 63 (unless the session tuned to a
+frequency it holds as a number, which the save writes instead). The save fails, the log naming the key (never its value,
+which may be a credential), and leaves the file as it was (the exit autosave too, with a warning); `--print-config`
+leaves the key out, saying so. Values written by name (`decode`, `digital_resample`, the squelch mode) read back as the
+policy they name. Numbers are written at the precision their key's writer uses (`input_warn_db` to one decimal place,
+for example), which is not always the precision they were set with. An Airspy `[input]` whose `airspy_serial` was
+refused at load saves `airspy_serial = ":"`, a serial the loader refuses again, so the Airspy input stays refused until
+the config names its serial, as `rtl_serial` does.
 
 An input switch in the terminal UI (Input > Switch source, Replay last, Stop replay, a TCP connect) names the input it
 opened the way `-i` and `[input]` spell it (`udp:127.0.0.1:7355`, `tcp:host:port`, `pulse:<device>`, a file path), so

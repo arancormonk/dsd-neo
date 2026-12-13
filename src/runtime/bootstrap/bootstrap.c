@@ -317,7 +317,9 @@ bootstrap_handle_failed_user_config_load(dsd_state* state, const bootstrap_cli_a
             return DSD_BOOTSTRAP_CONTINUE;
         }
         LOG_ERROR("Config %s not loaded: it names an audio device (pulse_source, pulse_sink or if_device) or holds a "
-                  "text value longer than its key holds, which the loader refuses (see above); not starting.\n",
+                  "text value longer than its key holds, or a line of such a key (a device, a host or address, a "
+                  "SoapySDR key, the DMR port lists, the RadioReference account) too long to read or holding a NUL "
+                  "byte, which the loader refuses (see above); not starting.\n",
                   cfg_path);
         bootstrap_set_exit_rc(out_exit_rc, 1);
         return DSD_BOOTSTRAP_ERROR;
