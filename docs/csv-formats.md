@@ -1225,6 +1225,13 @@ Notes:
   - Radio rules act once the radio is known; a source or destination ID of `0` is unknown and never matches a row
     (of this list, or of the group list for a private call). A group call's target of `0` (an EDACS all-call) still
     matches a group-list `0` row.
+  - On P25 a special address in a source field (`16777212` to `16777215`: FNE use, System Default, Registration
+    Default, all units; TIA-102.AABC-D Table 2.3.30-1) names no radio. The call's source is unknown (`0`), for grants,
+    conventional and trunked voice, activity rows and SDRTrunk JSON playback alike, so no row matches it, a row
+    covering those numbers and the exact `0` row included: such a call is judged on its talkgroup (and a private call
+    on its destination) only. Within a radio's call a frame naming one does not split the call: the call keeps that
+    radio and its row. A telephone interconnect call has no source either: it is never given the talker of a radio's
+    private call to the same address, and the two are separate calls.
   - One exception: on a conventional P25 Phase 1 call (trunking off), a source whose link control names it as `0` and
     passed its check is judged by this list's exact `0` row (`0`, `00` or `0-0`), as a known radio is by its row.
     The exception covers the source of a group or private call only; a destination of `0` stays unknown. The link
@@ -1264,7 +1271,9 @@ Notes:
       for any call whose source was not read; its recording and export are still judged on its own.
     A grant that names a blocked radio is not tuned. A grant without a source is tuned on the talkgroup decision,
     and when the source decodes mid-call the audio and recording gates apply its row. A call already followed is
-    never released for a radio rule: it stays tuned, and a blocked radio's audio stays muted.
+    never released for a radio rule: it stays tuned, and a blocked radio's audio stays muted. On P25 a private call's
+    party named mid-call (Phase 1 link control, Phase 2 MAC_PTT or MAC_ACTIVE) is judged as a grant naming it would be:
+    a group-list block on that party, a Hold it does not match, an avoid or a skip releases the call.
 - Names are not CSV-escaped; avoid commas and line breaks in fields.
 - Source labels prefer this list, then fall back to the active group list's **exact-row** label. A CSV alias
   therefore wins over an OTA talker alias learned for the same RID as the `SName:` label; the OTA alias text itself

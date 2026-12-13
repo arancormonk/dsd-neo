@@ -4682,6 +4682,43 @@ suite runs under this compiler.
     App-control's row-edit release (`tg_listen_blocked_slots()`) stays talkgroup-only on purpose (mode and allow-list
     blocks), judging each call as its protocol admits it: an NXDN Type-C call by the source fallback with the call's
     source (`nxdn_held_call_policy_source()`, 0 for a Type-D call), every other call by its target.
+  - P25 judges a talker named mid-call once (issue #1041): `p25_sm_slot_ctx_t::judged_src` is the subscriber the slot's
+    continuing assignment was last judged with by a committed decision (`p25_grant_store_slot_context()`, an admitted
+    repeat naming one in `p25_grant_duplicate_apply_identity()`, `p25_voice_start_commit_identity()`), never by
+    `grant_allowed()` alone; an accepted END, a release and a repeat naming another call without a source clear it. A
+    voice start with nothing else to update whose own message names another subscriber with its source check passed
+    (`p25_voice_start_names_unjudged_talker()`: not soft, special, non-local, inherited or anonymous) runs a
+    policy-only recheck (`p25_voice_start_recheck_named_talker()`): released as above, or the followed-call ledger takes
+    the talker; crypto, grant timing, media and the epoch are untouched. It covers Phase 2 SACCH and FACCH MAC_ACTIVE,
+    whose voice-user pass (`process_MAC_VPDU()`) moves the talker onto the slot before the voice start. Decided limit
+    (#1061): the SACCH of an ultraframe's fourth superframe names the inbound talker (TIA-102.BBAC-A §3.4), which may
+    differ from the audio's source; it is read like the others. Tests: `P25_SM_UNIFIED_CORE`
+    (`test_mac_active_named_talker_is_rechecked`, `test_unchecked_talker_is_not_rechecked`).
+  - A P25 special address in a source field (`$FFFFFC`-`$FFFFFF`, issue #1041) is source 0 to everything that
+    judges, stores, shows or labels a call's source (`p25_source_id_subscriber_or_zero()`; core code:
+    `dsd_position_source_names_radio()`): conventional publication (`p25_sm_conventional_source()`), grant admission,
+    preemption, the private-grant prefilters, slot storage, the route and carrier source, recent-activity rows, their
+    labels and notices, Phase 1 inbound data responses and SDRTrunk JSON playback; the affiliation, registration and
+    patch-member tables refuse it. The identity claims keep the raw value, which withdraws a talker's verdict
+    (`p25_sm_identity_claim::source_placeholder`, also for a Tait FQ-SUID or `$49` naming one). On conventional and
+    trunked voice alike it never splits a call: a radio's call keeps the radio. Decided limits: a dispatcher keying as
+    `$FFFFFC` right after a radio whose terminator was missed is shown under that radio; a checked private voice user
+    with a special source and an unknown target 0 publishes no call and withdraws nothing. Tests:
+    `P25_SM_UNIFIED_CORE`, `P25_P1_LCW_GATING` (`test_conventional_special_source_*`), `P25_P2_VPDU_GRANTS`,
+    `P25_P1_PDU_PRIVATE_ALLOWLIST`, `P25_P1_PDU_ES_EXT`, `P25_PATCH_TRACKING`, `CORE_MBE_FILE_IO`.
+  - A P25 telephone interconnect call carries no source field (issue #1041, `dsd_call_snapshot::source_absent`, beside
+    `source_zero_checked`): LCO $06 and the Phase 2 telephone voice user (`p25_sm_event_t::source_absent`) never
+    inherit a talker, and in the identity comparison the mark is a talker of its own, so a radio's call and a
+    telephone call to the same address are separate calls, a sync-loss reopen included. Observers: the conventional
+    publish, the trunk state machine (`p25_sm_slot_ctx_t::source_absent`, kept for the slot's continuing call) and the
+    Phase 2 voice-user pass. The address is read as the call's target in every direction (TIA-102.AABF-D §7.4:
+    outbound names the target). Decided limits: a telephone grant repeated on the carrier of a radio's call to the same
+    address keeps the radio until the telephone voice user arrives (one LDU1 or MAC); the post-END guards may hold back
+    the first telephone update or voice user after a radio's call ended within their windows; a Phase 2 radio known
+    only by its home SUID is not told apart from a telephone call; a telephone call reopened by the ESS alone after a
+    long fade is unmarked until its next voice user. Tests: `CORE_CALL_STATE`
+    (`test_source_absent_is_another_call_than_a_radio`), `P25_P1_LCW_GATING` (`test_*_telephone_*`),
+    `P25_SM_UNIFIED_CORE` (`test_p2_telephone_call_is_not_the_radios`).
   - A call whose target is unknown but whose source is known (`dsd_tg_policy_radio_blocked()`): the `-Y` voice gate
     holds no blocked radio (M17 stays outside policy) and the Qt block label names it.
   - The P25 Phase 2 verdict key carries the radio list's store id (`dsd_p25p2_policy_key::radio_store`), read from the
