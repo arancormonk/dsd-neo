@@ -11,6 +11,9 @@ extern "C" {
 int dsd_airspy_config_set(dsd_airspy_config* cfg, const char* key, const char* value);
 int dsd_airspy_config_valid(const dsd_airspy_config* c);
 void dsd_airspy_config_render(FILE* out, const dsd_airspy_config* c);
+/* As dsd_airspy_config_render(), but airspy_serial written as @p serial_marker, a value the loader refuses again, for a
+   selection that was refused (issue #1027 B25); only that key when @p c holds no valid settings. */
+void dsd_airspy_config_render_refused(FILE* out, const dsd_airspy_config* c, const char* serial_marker);
 int dsd_normalize_airspy_input_spec(dsd_opts* opts);
 #ifdef __cplusplus
 }

@@ -7,8 +7,10 @@
  * Issue #1027 D7: what a save writes, a load reads back. Part of RUNTIME_CONFIG_USER (config_round_trip_tests()).
  */
 
+#include <dsd-neo/core/airspy_config.h>
 #include <dsd-neo/core/opts.h>
 #include <dsd-neo/core/state.h>
+#include <dsd-neo/runtime/airspy_config.h>
 #include <dsd-neo/runtime/config.h>
 #include <errno.h>
 #include <stdio.h>
@@ -842,6 +844,97 @@ test_retained_input_keeps_an_unholdable_mark(void) {
     return rc;
 }
 
+/*
+ * Issue #1027 B25: an Airspy [input] whose airspy_serial the loader refused (airspy_invalid) keeps the serial it had (the
+ * default, or a valid one an earlier line named), and the start refuses the Airspy input. A replay over that config
+ * retains the section, and its save wrote the serial it had: an empty one, which opens the first Airspy found, or the
+ * earlier valid one. The save writes the refusal marker the RTL-SDR serial uses (`airspy_serial = ":"`), so the reload
+ * is refused again; a valid serial saves as itself. A session whose Airspy selection was refused saves it refused too.
+ */
+int
+test_refused_airspy_selection_stays_refused(void) {
+    static dsd_opts opts;
+    static dsd_state state;
+    dsdneoUserConfig* cfg = rt_new_config();
+    dsdneoUserConfig* snap = rt_new_config();
+    dsdneoUserConfig* back = rt_new_config();
+    if (cfg == nullptr || snap == nullptr || back == nullptr) {
+        free(cfg);
+        free(snap);
+        free(back);
+        return 1;
+    }
+
+    static const struct {
+        const char* serials;
+        int refused;
+    } cases[] = {
+        {"airspy_serial = \"bad\"\n", 1},
+        {"airspy_serial = \"0123456789ABCDEF\"\nairspy_serial = \"bad\"\n", 1},
+        {"airspy_serial = \"0123456789ABCDEF\"\n", 0},
+    };
+
+    int rc = 0;
+    for (const auto& c : cases) {
+        const std::string ini = std::string("[input]\nsource = \"airspy\"\nrtl_freq = \"851375000\"\n") + c.serials;
+        char path[DSD_TEST_PATH_MAX];
+        if (rt_write_temp(ini, path, sizeof path) != 0) {
+            rc |= 1;
+            continue;
+        }
+        dsd_user_config_init(cfg);
+        const int load_rc = dsd_user_config_load(path, cfg);
+        (void)remove(path);
+        DSD_MEMSET(&opts, 0, sizeof opts);
+        DSD_MEMSET(&state, 0, sizeof state);
+        dsd_apply_user_config_to_opts(cfg, &opts, &state);
+        /* --iq-replay over the config: the replay runs, and its saves write the retained [input]. */
+        opts.audio_in_type = AUDIO_IN_RTL;
+        opts.iq_replay_requested = 1;
+        rt_set_dev(&opts, "iqreplay:/captures/a.iq.json");
+        rc |= dsd_user_config_retain_input(&state, cfg) != 0 ? 1 : 0;
+        dsd_snapshot_opts_to_user_config(&opts, &state, snap);
+        const std::string text = rt_render(snap);
+        int save_rc = -1;
+        const int reload = rt_save_and_reload(snap, back, &save_rc);
+        dsd_state_ext_free_all(&state);
+        /* The next start of the save. */
+        DSD_MEMSET(&opts, 0, sizeof opts);
+        DSD_MEMSET(&state, 0, sizeof state);
+        dsd_apply_user_config_to_opts(back, &opts, &state);
+        const int start_rc = dsd_normalize_airspy_input_spec(&opts);
+        const bool marker = text.find("airspy_serial = \":\"\n") != std::string::npos;
+        if (load_rc != 0 || cfg->airspy_invalid != c.refused || reload != 0 || save_rc != 0
+            || back->airspy_invalid != c.refused || (start_rc != 0) != (c.refused != 0) || marker != (c.refused != 0)
+            || rt_count(text, "airspy_serial") != 1U) {
+            DSD_FPRINTF(stderr,
+                        "FAIL: Airspy serials %s: loaded invalid %d, save rc %d, reloaded invalid %d, next start %d; "
+                        "rendered:\n%s\n",
+                        c.serials, cfg->airspy_invalid, save_rc, back->airspy_invalid, start_rc, text.c_str());
+            rc |= 1;
+        }
+        dsd_state_ext_free_all(&state);
+    }
+
+    /* A session on the Airspy whose configured serial was refused (--print-config of such a config) saves it refused. */
+    DSD_MEMSET(&opts, 0, sizeof opts);
+    DSD_MEMSET(&state, 0, sizeof state);
+    dsd_airspy_config_defaults(&opts.airspy);
+    rt_set_dev(&opts, "airspy");
+    opts.airspy_config_error = 1;
+    dsd_snapshot_opts_to_user_config(&opts, &state, snap);
+    const std::string text = rt_render(snap);
+    if (!snap->airspy_invalid || text.find("airspy_serial = \":\"\n") == std::string::npos) {
+        DSD_FPRINTF(stderr, "FAIL: a session's refused Airspy serial saved as:\n%s\n", text.c_str());
+        rc |= 1;
+    }
+    dsd_state_ext_free_all(&state);
+    free(cfg);
+    free(snap);
+    free(back);
+    return rc;
+}
+
 } // namespace
 
 int
@@ -855,5 +948,6 @@ config_round_trip_tests(void) {
     rc |= test_path_keys_refuse_what_the_loader_expands();
     rc |= test_snapshot_values_held_whole();
     rc |= test_retained_input_keeps_an_unholdable_mark();
+    rc |= test_refused_airspy_selection_stays_refused();
     return rc;
 }

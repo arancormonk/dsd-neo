@@ -1769,6 +1769,23 @@ render_input_rtl(FILE* out, const dsdneoUserConfig* cfg) {
     render_input_rtl_common(out, cfg, 1);
 }
 
+/* An Airspy [input]'s keys. A selection the loader refused (airspy_invalid: the serial named was refused, and the one
+   left in place is the default or an earlier valid one) saves as the refusal marker rtl_serial uses, which the loader
+   refuses again, so the next start refuses the Airspy input as this one did instead of opening the first Airspy found
+   or another (issue #1027 B25). */
+static void
+render_input_airspy(FILE* out, const dsdneoUserConfig* cfg) {
+    render_input_rtl(out, cfg);
+    if (!cfg->airspy_invalid) {
+        dsd_airspy_config_render(out, &cfg->airspy);
+        return;
+    }
+    LOG_WARN("WARNING: airspy_serial was refused when the config was loaded; it is saved as airspy_serial = \"%s\", "
+             "which keeps the Airspy input refused until it names the Airspy's serial.\n",
+             kRtlSerialRefused);
+    dsd_airspy_config_render_refused(out, &cfg->airspy, kRtlSerialRefused);
+}
+
 static void
 render_input_rtltcp(FILE* out, const dsdneoUserConfig* cfg) {
     render_quoted_key(out, cfg, QK_RTLTCP_HOST);
@@ -1880,10 +1897,7 @@ render_input_section(FILE* out, const dsdneoUserConfig* cfg) {
             break;
         case DSDCFG_INPUT_RTL: render_input_rtl(out, cfg); break;
         case DSDCFG_INPUT_RTLTCP: render_input_rtltcp(out, cfg); break;
-        case DSDCFG_INPUT_AIRSPY:
-            render_input_rtl(out, cfg);
-            dsd_airspy_config_render(out, &cfg->airspy);
-            break;
+        case DSDCFG_INPUT_AIRSPY: render_input_airspy(out, cfg); break;
         case DSDCFG_INPUT_SOAPY: render_input_soapy(out, cfg); break;
         case DSDCFG_INPUT_FILE:
             render_input_file(out, cfg);
@@ -3320,6 +3334,8 @@ snapshot_input_config(const dsd_opts* opts, const dsd_state* state, dsdneoUserCo
         cfg->has_input = 1;
         cfg->input_source = DSDCFG_INPUT_AIRSPY;
         cfg->airspy = opts->airspy;
+        /* A configured serial the loader refused refuses the session's Airspy input too: it saves refused. */
+        cfg->airspy_invalid = opts->airspy_config_error ? 1 : 0;
         snapshot_apply_live_rtl_values(opts, state, cfg);
     } else {
         snapshot_other_input_config(opts, state, cfg);
