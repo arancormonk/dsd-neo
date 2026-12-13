@@ -204,7 +204,8 @@ p25_patch_add_wgid(dsd_state* state, int sgid, int wgid) {
 
 void
 p25_patch_add_wuid(dsd_state* state, int sgid, uint32_t wuid) {
-    if (!state || sgid <= 0 || sgid > 0xFFFF || wuid == 0) {
+    /* A member is a radio: a special address names none (TIA-102.AABC-D Table 2.3.30-1, issue #1041). */
+    if (!state || sgid <= 0 || sgid > 0xFFFF || !p25_source_id_is_subscriber(wuid)) {
         return;
     }
     int idx = p25_patch_entry_for_change(state, sgid);

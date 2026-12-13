@@ -296,8 +296,9 @@ tsbk_handle_mfid90_grant(dsd_opts* opts, dsd_state* state, const uint8_t tsbk_by
     p25_format_chan_suffix(state, (uint16_t)channel, -1, suf, sizeof suf);
     char notice[DSD_RECENT_ACTIVITY_TEXT_SIZE];
     DSD_SNPRINTF(notice, sizeof notice, "MFID90 GRG Grant: %04X%s SG: %d; ", channel, suf, sg);
-    tsbk_publish_activity(state, DSD_CALL_KIND_GROUP_VOICE, (uint64_t)sg, (uint64_t)source_address, (uint16_t)channel,
-                          freq, notice);
+    /* A call's source: a special address names no radio (issue #1041). */
+    tsbk_publish_activity(state, DSD_CALL_KIND_GROUP_VOICE, (uint64_t)sg,
+                          p25_source_id_subscriber_or_zero((uint32_t)source_address), (uint16_t)channel, freq, notice);
     DSD_FPRINTF(stderr, "\n");
     if (opts->trunk_enable == 1 && freq != 0) {
         p25_sm_seed_cc_from_current_tuner_if_unknown(opts, state);
@@ -386,7 +387,9 @@ tsbk_handle_individual_data_channel_grant(dsd_opts* opts, dsd_state* state,
     }
     if (opts && state && opts->trunk_enable == 1 && tsbk_channel_is_present(channel) && freq != 0) {
         dsd_tg_policy_decision decision;
-        if (dsd_tg_policy_evaluate_private_call(opts, state, (uint32_t)source, (uint32_t)target, 0, 1, &decision) != 0
+        if (dsd_tg_policy_evaluate_private_call(opts, state, p25_source_id_subscriber_or_zero((uint32_t)source),
+                                                (uint32_t)target, 0, 1, &decision)
+                != 0
             || !decision.tune_allowed) {
             return 1;
         }

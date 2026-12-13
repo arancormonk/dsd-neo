@@ -120,6 +120,8 @@ typedef struct p25_lcw_ctx {
     uint8_t lc_hard; /* the link control passed a hard RS decode (not a soft-erasure retry; spec 2.20) */
     /* The voice user names its source field as a checked literal 0 (p25_lcw_voice_user_source_zero(), issue #1036). */
     uint8_t source_zero_checked;
+    /* 1 for a voice user that carries no source field by design (LCO $06, issue #1041): p25_sm_event_t::source_absent. */
+    uint8_t source_absent;
     int is_standard_mfid;
     const dsd_event_closing_call* closing; /* the call the TDULC carrying this LC ended; NULL otherwise */
     uint64_t ended_epoch;                  /* TDULC: the call it ended, or whose end it repeats (0: none) */
@@ -255,6 +257,7 @@ p25_lcw_emit_voice_user(p25_lcw_ctx* ctx, int tg, int dst, uint32_t source, int 
     ev.identity_checked = ctx->lc_hard ? P25_SM_IDENTITY_CHECKED_ALL : 0U;
     ev.source_nonlocal = (uint8_t)(source_local ? 0U : 1U);
     ev.source_zero_checked = ctx->source_zero_checked;
+    ev.source_absent = ctx->source_absent;
     return p25_sm_emit_voice_start(ctx->opts, ctx->state, &ev);
 }
 
@@ -598,7 +601,11 @@ p25_lcw_handle_format_46(p25_lcw_ctx* ctx) {
     DSD_FPRINTF(stderr, " Telephone Interconnect Voice Channel User - Target %d Timer %.1fs", target,
                 (double)timer / 10.0);
 
+    /* One Source/Target Address (TIA-102.AABF-D §7.3.6, §7.4): read as the target, the radio on the call; the other
+       party is the telephone network, which has no address. The call has no source, and never inherits one. */
+    ctx->source_absent = 1U;
     int identity_accepted = p25_lcw_accept_private_voice_user(ctx, target, 0, 1);
+    ctx->source_absent = 0U;
     if (ctx->allow_voice_start && !identity_accepted) {
         return;
     }
@@ -618,8 +625,28 @@ p25_lcw_handle_format_47(p25_lcw_ctx* ctx) {
  * call that carries the live crypto instead of claiming it. A home of another system, or one not known yet, is no
  * local radio: the trunk state machine's record withdraws the source's verdict, even when the number is the one a local
  * voice user checked, so no alias is learned for it (dsd_call_state_source_learnable()). */
+/* A special address as a full SUID's unit ($FFFFFC-$FFFFFF) names no radio (issue #1041): the call it rides on, open
+ * (an LDU1) or the one its TDULC ended, keeps its source for display and loses its checked verdict, as for a voice user
+ * naming one (p25_sm_note_call_identity() reads the raw value as a placeholder; on an ended call it takes the mirrored
+ * verdict away). */
+static void
+p25_lcw_withdraw_for_special_suid(const p25_lcw_ctx* ctx, uint32_t src) {
+    dsd_call_snapshot call;
+    const int open = p25p1_current_call(ctx->state, &call);
+    const int ended = !open && ctx->ended_epoch != 0U && dsd_call_state_get(ctx->state, 0U, &call) > 0
+                      && call.epoch == ctx->ended_epoch;
+    if ((open || ended) && call.ota_target_id <= UINT32_MAX) {
+        p25_sm_note_call_identity(ctx->state, 0, src, (uint32_t)call.ota_target_id,
+                                  call.kind == DSD_CALL_KIND_GROUP_VOICE, 0U, 0U);
+    }
+}
+
 static void
 p25_lcw_note_full_suid_source(const p25_lcw_ctx* ctx, uint32_t wacn, uint16_t sysid, uint32_t src) {
+    if (src != 0U && !p25_source_id_is_subscriber(src)) {
+        p25_lcw_withdraw_for_special_suid(ctx, src);
+        return;
+    }
     dsd_call_snapshot call;
     if (src == 0U || !p25p1_current_call(ctx->state, &call)) {
         return;
