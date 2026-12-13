@@ -62,7 +62,7 @@ tsbk_publish_activity(dsd_state* state, dsd_call_kind kind, uint64_t target, uin
         .kind = kind,
         .ota_target_id = target,
         .policy_target_id = target,
-        .ota_source_id = source,
+        .ota_source_id = p25_source_id_subscriber_or_zero(source), // a special address names no radio (issue #1041)
         .channel = channel,
         .frequency_hz = frequency,
     };
@@ -386,7 +386,9 @@ tsbk_handle_individual_data_channel_grant(dsd_opts* opts, dsd_state* state,
     }
     if (opts && state && opts->trunk_enable == 1 && tsbk_channel_is_present(channel) && freq != 0) {
         dsd_tg_policy_decision decision;
-        if (dsd_tg_policy_evaluate_private_call(opts, state, (uint32_t)source, (uint32_t)target, 0, 1, &decision) != 0
+        if (dsd_tg_policy_evaluate_private_call(opts, state, p25_source_id_subscriber_or_zero((uint32_t)source),
+                                                (uint32_t)target, 0, 1, &decision)
+                != 0
             || !decision.tune_allowed) {
             return 1;
         }

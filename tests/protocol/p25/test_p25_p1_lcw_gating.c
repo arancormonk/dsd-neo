@@ -9,6 +9,7 @@
  * disabled.
  */
 
+#include <dsd-neo/core/audio.h>
 #include <dsd-neo/core/call_state.h>
 #include <dsd-neo/core/enc_lockout.h>
 #include <dsd-neo/core/events.h>
@@ -1353,6 +1354,110 @@ test_checked_zero_source_scan_report(void) {
     return rc;
 }
 
+/* Issue #1041: on a conventional call (trunking off) a special address in a voice user's source field ($FFFFFC FNE,
+ * $FFFFFD System Default, $FFFFFE Registration Default, $FFFFFF all units) names no radio. A call it opens has no
+ * source, is not a checked 0, and no radio row covering those numbers names it. Inside a radio's call it neither
+ * splits the call nor replaces the radio, and it takes the radio's checked verdict away (no alias learned after). */
+static int
+test_conventional_special_source_is_no_radio(void) {
+    int rc = 0;
+    for (uint32_t special = 0xFFFFFCU; special <= 0xFFFFFFU; special++) {
+        zero_fixture f = zero_fixture_open(0);
+        send_zero_lc(&f, 0x00, 0x00, ZERO_TG, special, 0, 0, 0);
+        dsd_call_snapshot call = zero_call(&f);
+        rc |= expect_eq_int("special source opens a call", call.phase == DSD_CALL_PHASE_ACTIVE, 1);
+        rc |= expect_eq_int("special source is no source", (int)call.ota_source_id, 0);
+        rc |= expect_eq_int("special source is no checked 0", call.source_zero_checked, 0);
+        send_zero_lc(&f, 0x03, 0x00, ZERO_UNIT, special, 0, 0, 0);
+        call = zero_call(&f);
+        rc |= expect_eq_int("private special source is no source", (int)call.ota_source_id, 0);
+        zero_fixture_close(&f);
+    }
+
+    /* A radio's call, then a frame naming $FFFFFF: one call, the radio kept, its verdict gone. */
+    zero_fixture f = zero_fixture_open(0);
+    send_zero_lc(&f, 0x00, 0x00, ZERO_TG, ZERO_RADIO, 0, 0, 0);
+    dsd_call_snapshot before = zero_call(&f);
+    rc |= expect_eq_int("radio call learnable", dsd_call_state_source_learnable(f.st, &before), 1);
+    send_zero_lc(&f, 0x00, 0x00, ZERO_TG, 0xFFFFFFU, 0, 0, 0);
+    dsd_call_snapshot after = zero_call(&f);
+    rc |= expect_eq_int("special frame keeps the radio's call", after.epoch == before.epoch, 1);
+    rc |= expect_eq_int("special frame keeps the radio", (int)after.ota_source_id, ZERO_RADIO);
+    rc |= expect_eq_int("special frame withdraws the verdict", dsd_call_state_source_learnable(f.st, &after), 0);
+    send_zero_lc(&f, 0x00, 0x00, ZERO_TG, 0xFFFFFFU, 0, 0, 0);
+    rc |= expect_eq_int("repeated special frames keep one call", zero_call(&f).epoch == before.epoch, 1);
+    zero_fixture_close(&f);
+
+    /* A call opened by a special address, then a radio: the radio enriches it in place. */
+    f = zero_fixture_open(0);
+    send_zero_lc(&f, 0x00, 0x00, ZERO_TG, 0xFFFFFCU, 0, 0, 0);
+    before = zero_call(&f);
+    send_zero_lc(&f, 0x00, 0x00, ZERO_TG, 0xFFFFFDU, 0, 0, 0);
+    rc |= expect_eq_int("two special addresses are one call", zero_call(&f).epoch == before.epoch, 1);
+    send_zero_lc(&f, 0x00, 0x00, ZERO_TG, ZERO_RADIO, 0, 0, 0);
+    after = zero_call(&f);
+    rc |= expect_eq_int("radio enriches a special-address call", after.epoch == before.epoch, 1);
+    rc |= expect_eq_int("radio named after a special address", (int)after.ota_source_id, ZERO_RADIO);
+    zero_fixture_close(&f);
+
+    /* A checked 0 (issue #1036), then a special address: the call stays the checked 0's. */
+    f = zero_fixture_open(0);
+    send_zero_lc(&f, 0x00, 0x00, ZERO_TG, 0U, 0, 0, 0);
+    before = zero_call(&f);
+    send_zero_lc(&f, 0x00, 0x00, ZERO_TG, 0xFFFFFDU, 0, 0, 0);
+    after = zero_call(&f);
+    rc |= expect_eq_int("special after checked 0 keeps the call", after.epoch == before.epoch, 1);
+    rc |= expect_eq_int("special after checked 0 keeps the mark", after.source_zero_checked, 1);
+    zero_fixture_close(&f);
+
+    /* $FFFFFB is the last assignable unit: a radio. */
+    f = zero_fixture_open(0);
+    send_zero_lc(&f, 0x00, 0x00, ZERO_TG, 0xFFFFFBU, 0, 0, 0);
+    rc |= expect_eq_int("last assignable unit is a source", (int)zero_call(&f).ota_source_id, 0xFFFFFB);
+    zero_fixture_close(&f);
+    return rc;
+}
+
+/* Issue #1041: a radio list row covering the special addresses judges nothing: the call they open plays. */
+static int
+test_conventional_special_source_escapes_radio_rows(void) {
+    int rc = 0;
+    zero_fixture f = zero_fixture_open(0);
+    rc |= expect_eq_int("radio list installed",
+                        dsd_test_install_radio_csv(f.st, "id,name,mode\n0,Zero,B\n16777212-16777215,Network,B\n"), 0);
+    send_zero_lc(&f, 0x00, 0x00, ZERO_TG, 0xFFFFFDU, 0, 0, 0);
+    int muted = -1;
+    rc |= expect_eq_int("group gate evaluated", dsd_audio_group_gate_mono(f.opts, f.st, ZERO_TG, 0, &muted), 0);
+    rc |= expect_eq_int("special-address call not muted by radio rows", muted, 0);
+    zero_fixture_close(&f);
+    return rc;
+}
+
+/* Issue #1041: a Tait Subscriber FQ-SUID naming a special address as its unit names no radio: the call keeps its
+ * talker for display, and loses that talker's checked verdict, as a voice user naming one does. */
+static int
+test_fq_suid_special_unit_withdraws(void) {
+    int rc = 0;
+    zero_fixture f = zero_fixture_open(0);
+    send_zero_lc(&f, 0x00, 0x00, ZERO_TG, ZERO_RADIO, 0, 0, 0);
+    dsd_call_snapshot before = zero_call(&f);
+    rc |= expect_eq_int("radio call learnable", dsd_call_state_source_learnable(f.st, &before), 1);
+    uint8_t lcw[72];
+    DSD_MEMSET(lcw, 0, sizeof lcw);
+    set_bits_msb(lcw, 0, 8, 0x01);
+    set_bits_msb(lcw, 8, 8, 0xD8);
+    set_bits_msb(lcw, 16, 20, 0xBEE00U);
+    set_bits_msb(lcw, 36, 12, 0x123U);
+    set_bits_msb(lcw, 48, 24, 0xFFFFFDU);
+    p25_lcw(f.opts, f.st, lcw, 0);
+    dsd_call_snapshot after = zero_call(&f);
+    rc |= expect_eq_int("special FQ-SUID keeps the call", after.epoch == before.epoch, 1);
+    rc |= expect_eq_int("special FQ-SUID keeps the talker", (int)after.ota_source_id, ZERO_RADIO);
+    rc |= expect_eq_int("special FQ-SUID withdraws the verdict", dsd_call_state_source_learnable(f.st, &after), 0);
+    zero_fixture_close(&f);
+    return rc;
+}
+
 int
 main(void) {
     int rc = 0;
@@ -1545,6 +1650,9 @@ main(void) {
     rc |= test_explicit_update_follows_held_patch_member();
     rc |= test_checked_zero_source_eligibility();
     rc |= test_checked_zero_source_lifetime();
+    rc |= test_conventional_special_source_is_no_radio();
+    rc |= test_conventional_special_source_escapes_radio_rows();
+    rc |= test_fq_suid_special_unit_withdraws();
     rc |= test_source_extension_fork_carries_crypto();
     rc |= test_checked_zero_source_scan_report();
 

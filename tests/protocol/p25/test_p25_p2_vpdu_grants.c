@@ -24,6 +24,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "../../test_support/radio_policy_test.h"
 #include "dsd-neo/core/enc_lockout.h"
 #include "dsd-neo/core/opts_fwd.h"
 #include "dsd-neo/core/safe_api.h"
@@ -1184,6 +1185,51 @@ main(void) {
         rc |= expect_eq_long("UU unknown-service probe vc", state.p25_vc_freq[0], 851125000);
         rc |= expect_eq_long("UU unknown-service probe pending", state.p25_crypto_state[0],
                              DSD_P25_CRYPTO_ENCRYPTED_PENDING);
+    }
+
+    // Case B3 (issue #1041): a private grant whose source field holds a special address names no radio. The prefilter
+    // and the state machine judge it without a source, so a radio row for that number refuses nothing, and its
+    // activity row names no source.
+    {
+        static dsd_opts opts;
+        static dsd_state state;
+        unsigned long long int MAC[24] = {0};
+        DSD_MEMSET(&opts, 0, sizeof opts);
+        DSD_MEMSET(&state, 0, sizeof state);
+        p25_sm_release(p25_sm_get_ctx(), &opts, &state, "explicit-release");
+
+        opts.trunk_enable = 1;
+        opts.trunk_tune_private_calls = 1;
+        opts.trunk_tune_enc_calls = 1;
+        state.p25_cc_freq = cc;
+        state.p25_iden_fdma[iden].base_freq = base;
+        state.p25_iden_fdma[iden].chan_type = type;
+        state.p25_iden_fdma[iden].chan_spac = spac;
+        state.p25_iden_fdma[iden].trust = 2;
+        state.p25_iden_fdma[iden].populated = 1;
+        state.p25_chan_tdma_explicit[iden] = 1;
+        rc |= expect_true("UU special source radio row",
+                          dsd_test_install_radio_policy(&state, 0xFFFFFDU, "B", 0, 0, 0) == 0);
+
+        MAC[1] = 0x44;
+        MAC[2] = 0x10;
+        MAC[3] = 0x0A;
+        MAC[6] = 0x01;
+        MAC[7] = 0xFF;
+        MAC[8] = 0xFF;
+        MAC[9] = 0xFD; // source: System Default
+
+        process_MAC_VPDU(&opts, &state, 0, P25_MAC_PDU_ACTIVE, MAC);
+        rc |= expect_true("UU special source tunes", opts.trunk_is_tuned == 1);
+        const dsd_recent_activity_entry* entry = recent_activity(&state, 0U);
+        rc |= expect_true("UU special source activity", entry != NULL);
+        if (entry) {
+            rc |= expect_eq_long("UU special source activity has no source", (long)entry->observation.ota_source_id, 0);
+            rc |= expect_true("UU special source activity text names no source",
+                              strstr(entry->notice, "SRC") == NULL && strstr(entry->notice, "16777213") == NULL);
+        }
+        rc |= expect_eq_long("UU special source slot keeps no source", p25_sm_get_ctx()->slots[0].src, 0);
+        dsd_state_ext_free_all(&state);
     }
 
     // Case C: Group Voice Channel Grant Update Multiple - Explicit (opcode 0x25)

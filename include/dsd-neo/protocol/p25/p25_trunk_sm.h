@@ -77,6 +77,14 @@ p25_source_id_is_subscriber(uint64_t source) {
     return source != 0U && !(source >= 0xFFFFFCU && source <= 0xFFFFFFU);
 }
 
+/** @p source as a call's source: itself when it is a subscriber (p25_source_id_is_subscriber()), otherwise 0, the
+ * unknown source (issue #1041). Every path that judges, stores, shows or labels a P25 call's source reads it through
+ * this; the identity claims keep the raw value, which is how a special address withdraws a talker's verdict. */
+static inline uint32_t
+p25_source_id_subscriber_or_zero(uint64_t source) {
+    return p25_source_id_is_subscriber(source) ? (uint32_t)source : 0U;
+}
+
 typedef enum {
     // Callers constructing grant events directly should identify whether the
     // decoded message starts an assignment or only updates one. UNKNOWN keeps

@@ -793,6 +793,45 @@ test_sdrtrunk_json_metadata_protocols_and_time(void) {
     return rc;
 }
 
+/* Issue #1041: a played P25 recording whose "from" is a P25 special address ($FFFFFC-$FFFFFF) has no source, as a live
+   call's; DMR keeps the same number (it is not a P25 address). */
+static int
+test_sdrtrunk_json_p25_special_source(void) {
+    int rc = 0;
+
+    struct {
+        const char* protocol;
+        uint64_t want_source;
+    } cases[] = {
+        {"APCO25-PHASE1", 0U},
+        {"APCO25-PHASE2", 0U},
+        {"DMR", 16777213U},
+    };
+
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        char json[256];
+        static dsd_opts opts;
+        static dsd_state state;
+        static Event_History_I history[2];
+        DSD_MEMSET(&opts, 0, sizeof opts);
+        DSD_MEMSET(&state, 0, sizeof state);
+        DSD_MEMSET(history, 0, sizeof history);
+        opts.playfiles = 1;
+        state.event_history_s = history;
+        DSD_SNPRINTF(json, sizeof json,
+                     "{\"version\":\"2\",\"protocol\":\"%s\",\"call_type\":\"GROUP\",\"encrypted\":\"false\","
+                     "\"to\":\"1234\",\"from\":\"16777213\",\"frames\":[{\"time\":\"1700000000000\"}]}",
+                     cases[i].protocol);
+        rc |= run_sdrtrunk_json(json, &opts, &state);
+        dsd_call_snapshot call = {0};
+        rc |= expect_true("sdrtrunk special source call", dsd_call_state_get(&state, 0U, &call) > 0);
+        rc |= expect_u64("sdrtrunk special source target", call.ota_target_id, 1234U);
+        rc |= expect_u64("sdrtrunk special source", call.ota_source_id, cases[i].want_source);
+        dsd_state_ext_free_all(&state);
+    }
+    return rc;
+}
+
 /* Issue #888 B21: a played recording's row is stamped from its first frame "time" that is a whole Unix-millisecond
    integer, and later frames leave it. A value with trailing text, one too long for 64 bits (whose first ten digits
    once passed for seconds) and one under a second name no start and are skipped. */
@@ -5420,6 +5459,7 @@ main(void) {
     rc |= test_ambe_pack_unpack_49_bits_roundtrip();
     rc |= test_parse_raw_user_string_guards_and_bounds();
     rc |= test_sdrtrunk_json_metadata_protocols_and_time();
+    rc |= test_sdrtrunk_json_p25_special_source();
     rc |= test_sdrtrunk_json_dmr_has_no_colour_code();
     rc |= test_sdrtrunk_json_encryption_metadata_updates_payload_state();
     rc |= test_sdrtrunk_json_dmr_tg_key_map_overrides_signaled_kid();

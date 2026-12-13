@@ -1712,6 +1712,14 @@ p25_grant_adjust_candidate(uint32_t target, dsd_tg_policy_decision* decision, co
     p25_grant_apply_planned_release((const p25_grant_eval_ctx_t*)ctx, target, decision);
 }
 
+/* The source a grant is judged, stored and described with: a subscriber, or 0 for none. A special address in the source
+   field ($FFFFFC-$FFFFFF) names no radio (issue #1041), so no radio row judges it; the identity claims still read the
+   raw ev->src. */
+static uint32_t
+p25_grant_policy_source(const p25_sm_event_t* ev) {
+    return (ev != NULL && ev->src > 0) ? p25_source_id_subscriber_or_zero((uint32_t)ev->src) : 0U;
+}
+
 /* A group grant is judged by the patch resolver (ADMIT): the supergroup, then its current members, with the planned
    lockout release applied to each candidate first. The candidates share the grant's source, so a radio block applies to
    whichever wins. */
@@ -1719,9 +1727,9 @@ static int
 p25_grant_eval_group_policy(const dsd_opts* opts, const dsd_state* state, const p25_sm_event_t* ev,
                             const p25_grant_eval_ctx_t* eval_ctx, dsd_tg_policy_decision* out_decision) {
     dsd_p25_patch_resolution resolution;
-    if (dsd_p25_patch_resolve(opts, state, (uint32_t)eval_ctx->tg, (uint32_t)ev->src, eval_ctx->encrypted_call,
-                              eval_ctx->data_call, DSD_P25_PATCH_RESOLVE_ADMIT, p25_grant_adjust_candidate, eval_ctx,
-                              &resolution)
+    if (dsd_p25_patch_resolve(opts, state, (uint32_t)eval_ctx->tg, p25_grant_policy_source(ev),
+                              eval_ctx->encrypted_call, eval_ctx->data_call, DSD_P25_PATCH_RESOLVE_ADMIT,
+                              p25_grant_adjust_candidate, eval_ctx, &resolution)
         != 0) {
         return -1;
     }
@@ -1740,7 +1748,7 @@ p25_grant_eval_policy(const dsd_opts* opts, const dsd_state* state, const p25_sm
         policy_ctx.encrypted_call = 0;
     }
     if (policy_ctx.is_indiv) {
-        if (dsd_tg_policy_evaluate_private_grant(opts, state, (uint32_t)ev->src, (uint32_t)ev->dst,
+        if (dsd_tg_policy_evaluate_private_grant(opts, state, p25_grant_policy_source(ev), (uint32_t)ev->dst,
                                                  policy_ctx.encrypted_call, policy_ctx.data_call, out_decision)
             != 0) {
             return -1;
@@ -1790,9 +1798,11 @@ p25_grant_track_src_tg(dsd_state* state, const p25_sm_event_t* ev, const p25_gra
     if (!state || !ev || !eval_ctx) {
         return;
     }
-    // Track RID<->TG mapping for accepted group grants only.
-    if (ev->src > 0 && eval_ctx->tg > 0) {
-        p25_ga_add(state, (uint32_t)ev->src, (uint16_t)eval_ctx->tg);
+    // Track RID<->TG mapping for accepted group grants only: a private grant's eval_ctx->tg is its destination, a radio,
+    // never a talkgroup (issue #1041).
+    const uint32_t source = p25_grant_policy_source(ev);
+    if (!eval_ctx->is_indiv && source != 0U && eval_ctx->tg > 0) {
+        p25_ga_add(state, source, (uint16_t)eval_ctx->tg);
     }
 }
 
@@ -2347,7 +2357,7 @@ p25_grant_fill_route(dsd_tg_policy_call_route* route, const p25_sm_event_t* ev, 
     }
     DSD_MEMSET(route, 0, sizeof(*route));
     route->target_id = (uint32_t)ota_target;
-    route->source_id = (uint32_t)((ev->src > 0) ? ev->src : 0);
+    route->source_id = p25_grant_policy_source(ev);
     route->freq_hz = freq;
     route->channel = ev->channel;
     route->slot = slot;
@@ -2825,7 +2835,7 @@ p25_grant_store_slot_context(p25_sm_ctx_t* ctx, const dsd_state* state, const p2
     slot_ctx->channel = ev->channel;
     slot_ctx->target_id = target_id;
     slot_ctx->ota_tg = ev->is_group ? ev->tg : 0;
-    slot_ctx->src = ev->src;
+    slot_ctx->src = (int)p25_grant_policy_source(ev);
     slot_ctx->dst = ev->dst;
     slot_ctx->is_group = ev->is_group ? 1 : 0;
     slot_ctx->identity_checked = p25_sm_event_verdicts(ev);
@@ -2993,7 +3003,7 @@ p25_grant_store_vc_context(p25_sm_ctx_t* ctx, dsd_state* state, const p25_sm_eve
     ctx->vc_freq_hz = freq;
     ctx->vc_channel = ev->channel;
     ctx->vc_tg = target_id;
-    ctx->vc_src = ev->src;
+    ctx->vc_src = (int)p25_grant_policy_source(ev);
     ctx->vc_is_tdma = is_tdma_channel(state, ev->channel);
     if (state) {
         state->p25_p1_identity_pending = 0;
@@ -8392,10 +8402,13 @@ p25_sm_conventional_target(const dsd_state* state, const p25_sm_event_t* ev, int
     return (uint32_t)call.ota_target_id;
 }
 
+/* The source a conventional call is published with: the message's own when it named one, read as a subscriber or 0
+ * (p25_source_id_subscriber_or_zero(): a special address names no radio, issue #1041; inside a radio's call it leaves
+ * that radio, whose checked verdict the claim, which keeps the raw value, takes away); otherwise the call's own. */
 static int
 p25_sm_conventional_source(const dsd_state* state, const p25_sm_event_t* ev, int slot) {
     if (ev->identity_valid) {
-        return ev->src;
+        return ev->src > 0 ? (int)p25_source_id_subscriber_or_zero((uint32_t)ev->src) : 0;
     }
     dsd_call_snapshot call;
     if (dsd_call_state_get(state, (uint8_t)slot, &call) <= 0 || call.phase != DSD_CALL_PHASE_ACTIVE
@@ -9205,9 +9218,10 @@ p25_aff_touch(dsd_state* state, uint32_t rid) {
     return idx;
 }
 
+/* The registration and affiliation tables hold radios: a special address ($FFFFFC-$FFFFFF) names none (issue #1041). */
 void
 p25_aff_register(dsd_state* state, uint32_t rid) {
-    if (!state || rid == 0) {
+    if (!state || !p25_source_id_is_subscriber(rid)) {
         return;
     }
     (void)p25_aff_touch(state, rid);
@@ -9231,7 +9245,13 @@ p25_aff_serving_known(uint32_t serving_wacn, uint16_t serving_sys) {
 
 static int
 p25_aff_home_usable(const p25_home_id* home) {
-    return home != NULL && home->valid != 0U && home->id != 0U;
+    return home != NULL && home->valid != 0U && p25_source_id_is_subscriber(home->id);
+}
+
+/* A home that names a unit ID no radio can hold (a special address): malformed ownership evidence (issue #1041). */
+static int
+p25_aff_home_malformed(const p25_home_id* home) {
+    return home != NULL && home->valid != 0U && home->id != 0U && !p25_source_id_is_subscriber(home->id);
 }
 
 /* Whether entry @p idx is owned by @p home, learned on the serving system @p serving_wacn / @p serving_sys. */
@@ -9247,7 +9267,9 @@ p25_aff_owned_by(const dsd_state* state, int idx, const p25_home_id* home, uint3
 void
 p25_aff_register_assigned(dsd_state* state, uint32_t assigned, const p25_home_id* home, uint32_t serving_wacn,
                           uint16_t serving_sys) {
-    if (!state || assigned == 0U) {
+    /* A special address as the assigned address or the home unit is malformed: the table is left as it was, so it can
+       neither take an entry (evicting a radio's) nor clear an existing owner (issue #1041). */
+    if (!state || !p25_source_id_is_subscriber(assigned) || p25_aff_home_malformed(home)) {
         return;
     }
     const int owned = p25_aff_home_usable(home) && p25_aff_serving_known(serving_wacn, serving_sys);
@@ -9377,7 +9399,7 @@ p25_ga_find_free(const dsd_state* state) {
 
 void
 p25_ga_add(dsd_state* state, uint32_t rid, uint16_t tg) {
-    if (!state || rid == 0 || tg == 0) {
+    if (!state || !p25_source_id_is_subscriber(rid) || tg == 0) {
         return;
     }
     int idx = p25_ga_find_idx(state, rid, tg);

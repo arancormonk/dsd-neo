@@ -761,8 +761,10 @@ p25_update_pdu_header_state(dsd_opts* opts, dsd_state* state, const P25PduHeader
     } else {
         DSD_SNPRINTF(state->dmr_lrrp_gps[0], sizeof(state->dmr_lrrp_gps[0]), "Data Call Response:%s LLID: %d; ",
                      rsp_string, h->address);
-        const dsd_call_observation observation =
-            dsd_call_observation_data(state->lastsynctype, 0U, h->io ? 0U : h->address, h->io ? h->address : 0U);
+        /* An inbound response's LLID is its sender: a special address names no radio (issue #1041). */
+        const dsd_call_observation observation = dsd_call_observation_data(
+            state->lastsynctype, 0U, h->io ? 0U : p25_source_id_subscriber_or_zero((uint32_t)h->address),
+            h->io ? h->address : 0U);
         (void)dsd_event_emit_data_notice(opts, state, 0U, &observation, state->dmr_lrrp_gps[0]);
     }
 }

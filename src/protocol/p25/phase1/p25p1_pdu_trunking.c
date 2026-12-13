@@ -51,7 +51,7 @@ p25p1_pdu_publish_activity(dsd_state* state, dsd_call_kind kind, uint64_t target
         .kind = kind,
         .ota_target_id = target,
         .policy_target_id = target,
-        .ota_source_id = source,
+        .ota_source_id = p25_source_id_subscriber_or_zero(source), // a special address names no radio (issue #1041)
         .channel = channel,
         .frequency_hz = frequency,
         .service_options = service_options,
@@ -569,13 +569,18 @@ p25_handle_mbt_unit_to_unit_voice_grant(dsd_opts* opts, dsd_state* state, const 
     char suf2[32];
     p25_format_chan_suffix(state, channelt, -1, suf2, sizeof(suf2));
     char notice[DSD_RECENT_ACTIVITY_TEXT_SIZE];
-    DSD_SNPRINTF(notice, sizeof notice, "Active UU Ch: %04X%s SRC: %u TGT: %u; ", channelt, suf2, source, target);
+    /* The notice names a radio source only: a special address names none (issue #1041). */
+    if (p25_source_id_is_subscriber(source)) {
+        DSD_SNPRINTF(notice, sizeof notice, "Active UU Ch: %04X%s SRC: %u TGT: %u; ", channelt, suf2, source, target);
+    } else {
+        DSD_SNPRINTF(notice, sizeof notice, "Active UU Ch: %04X%s TGT: %u; ", channelt, suf2, target);
+    }
     p25p1_pdu_publish_activity(state, DSD_CALL_KIND_PRIVATE_VOICE, target, source, channelt, freq1, svc, notice);
 
     p25p1_pdu_print_target_label(state, DSD_CALL_KIND_PRIVATE_VOICE, (uint32_t)target);
 
     dsd_tg_policy_decision decision;
-    if (dsd_tg_policy_evaluate_private_call(opts, state, (uint32_t)source, (uint32_t)target,
+    if (dsd_tg_policy_evaluate_private_call(opts, state, p25_source_id_subscriber_or_zero(source), (uint32_t)target,
                                             p25p1_pdu_private_prefilter_encrypted(opts, svc), (svc & 0x10) ? 1 : 0,
                                             &decision)
             != 0
@@ -730,7 +735,9 @@ p25_handle_mbt_individual_data_channel_grant(dsd_opts* opts, dsd_state* state, c
     }
 
     dsd_tg_policy_decision decision;
-    if (dsd_tg_policy_evaluate_private_call(opts, state, source, target, (svc & 0x40) ? 1 : 0, 1, &decision) != 0
+    if (dsd_tg_policy_evaluate_private_call(opts, state, p25_source_id_subscriber_or_zero(source), target,
+                                            (svc & 0x40) ? 1 : 0, 1, &decision)
+            != 0
         || !decision.tune_allowed) {
         return;
     }

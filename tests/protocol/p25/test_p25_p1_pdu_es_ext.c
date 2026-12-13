@@ -483,6 +483,17 @@ test_p25_pdu_header_state_updates(void) {
     rc |= expect_u32("response datacall dst", g_datacall_dst, 0);
     rc |= expect_contains("response datacall text", g_datacall_text, "Undeliverable");
 
+    /* Issue #1041: an inbound response's LLID is its sender; a special address ($FFFFFD) names no radio. */
+    dsd_state_ext_free_all(&st);
+    DSD_MEMSET(&st, 0, sizeof(st));
+    header[3] = 0xFF;
+    header[4] = 0xFF;
+    header[5] = 0xFD;
+    reset_watchdog_counters();
+    p25_decode_pdu_header(&opts, &st, header);
+    rc |= expect_u32("special-address response datacall count", (uint32_t)g_datacall_count, 1);
+    rc |= expect_u32("special-address response names no sender", g_datacall_src, 0);
+
     dsd_state_ext_free_all(&st);
     DSD_MEMSET(&st, 0, sizeof(st));
     st.lastsynctype = DSD_SYNC_P25P1_POS;

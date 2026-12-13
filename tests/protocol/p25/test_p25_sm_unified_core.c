@@ -3760,6 +3760,130 @@ test_planned_release_keeps_supergroup_under_radio_block(void) {
     return 0;
 }
 
+/* Issue #1041: a grant whose source field holds a special address ($FFFFFC-$FFFFFF) names no radio. A radio row
+   covering those numbers judges nothing: the grant is tuned on the talkgroup decision (group, private and data), the
+   slot and the carrier keep no source, and no affiliation is learned. $FFFFFB, the last assignable unit, stays a radio. */
+static int
+test_grant_special_source_is_no_radio(void) {
+    static const char* const csv = "id,name,mode\n16777211-16777215,Network,B\n";
+    for (uint32_t special = 0xFFFFFCU; special <= 0xFFFFFFU; special++) {
+        for (int kind = 0; kind < 3; kind++) {
+            reset_test_state();
+            g_opts.trunk_tune_private_calls = 1;
+            g_opts.trunk_tune_data_calls = 1;
+            g_state.trunk_chan_map[0x1234] = 851500000;
+            if (dsd_test_install_radio_csv(&g_state, csv) != 0) {
+                DSD_FPRINTF(stderr, "FAIL: Could not install the radio list\n");
+                return 1;
+            }
+            p25_sm_ctx_t ctx;
+            p25_sm_init_ctx(&ctx, &g_opts, &g_state);
+            p25_sm_event_t ev = kind == 0   ? p25_sm_ev_group_grant(0x1234, 851500000, 1000, (int)special, 0)
+                                : kind == 1 ? p25_sm_ev_indiv_grant(0x1234, 851500000, 500, (int)special, 0)
+                                            : p25_sm_ev_indiv_data_grant(0x1234, 851500000, 500, (int)special, 0x10);
+            p25_sm_event(&ctx, &g_opts, &g_state, &ev);
+            if (ctx.state != P25_SM_TUNED || ctx.tune_count != 1) {
+                DSD_FPRINTF(stderr, "FAIL: A grant from special address %06X was judged as a radio (kind %d)\n",
+                            special, kind);
+                return 1;
+            }
+            if (ctx.slots[0].src != 0 || ctx.vc_src != 0 || g_state.p25_ga_count != 0) {
+                DSD_FPRINTF(stderr, "FAIL: A grant from special address %06X kept it as a source (kind %d)\n", special,
+                            kind);
+                return 1;
+            }
+        }
+    }
+    reset_test_state();
+    g_state.trunk_chan_map[0x1234] = 851500000;
+    if (dsd_test_install_radio_csv(&g_state, csv) != 0) {
+        return 1;
+    }
+    p25_sm_ctx_t ctx;
+    p25_sm_init_ctx(&ctx, &g_opts, &g_state);
+    p25_sm_event_t ev = p25_sm_ev_group_grant(0x1234, 851500000, 1000, 0xFFFFFB, 0);
+    p25_sm_event(&ctx, &g_opts, &g_state, &ev);
+    if (ctx.state == P25_SM_TUNED || ctx.tune_count != 0) {
+        DSD_FPRINTF(stderr, "FAIL: A grant from the last assignable unit escaped its radio row\n");
+        return 1;
+    }
+    return 0;
+}
+
+/* Issue #1041: only a group grant teaches the RID/talkgroup table. A private grant's destination is a radio, and was
+   recorded truncated to 16 bits as the caller's talkgroup. */
+static int
+test_private_grant_learns_no_affiliation(void) {
+    reset_test_state();
+    g_opts.trunk_tune_private_calls = 1;
+    g_state.trunk_chan_map[0x1234] = 851500000;
+    p25_sm_ctx_t ctx;
+    p25_sm_init_ctx(&ctx, &g_opts, &g_state);
+    p25_sm_event_t ev = p25_sm_ev_indiv_grant(0x1234, 851500000, 0x012345, 303, 0);
+    p25_sm_event(&ctx, &g_opts, &g_state, &ev);
+    if (ctx.state != P25_SM_TUNED || g_state.p25_ga_count != 0) {
+        DSD_FPRINTF(stderr, "FAIL: A private grant was learned as an affiliation (count %d)\n", g_state.p25_ga_count);
+        return 1;
+    }
+    reset_test_state();
+    g_state.trunk_chan_map[0x1234] = 851500000;
+    p25_sm_init_ctx(&ctx, &g_opts, &g_state);
+    ev = p25_sm_ev_group_grant(0x1234, 851500000, 1000, 303, 0);
+    p25_sm_event(&ctx, &g_opts, &g_state, &ev);
+    if (g_state.p25_ga_count != 1 || g_state.p25_ga_rid[0] != 303U || g_state.p25_ga_tg[0] != 1000U) {
+        DSD_FPRINTF(stderr, "FAIL: A group grant no longer teaches its affiliation\n");
+        return 1;
+    }
+    return 0;
+}
+
+/* Issue #1041: the affiliation and registration tables hold radios. A special address never takes an entry, never
+   evicts one from a full table, and as a home unit is malformed evidence that leaves an existing owner alone. */
+static int
+test_tables_refuse_special_addresses(void) {
+    reset_test_state();
+    for (uint32_t special = 0xFFFFFCU; special <= 0xFFFFFFU; special++) {
+        p25_ga_add(&g_state, special, 1000);
+        p25_aff_register(&g_state, special);
+        p25_aff_register_assigned(&g_state, special, NULL, 0U, 0U);
+    }
+    if (g_state.p25_ga_count != 0 || g_state.p25_aff_count != 0) {
+        DSD_FPRINTF(stderr, "FAIL: A special address entered the affiliation or registration table\n");
+        return 1;
+    }
+
+    const p25_home_id home = {.wacn = 0xBEE00U, .sys = 0x1A2U, .id = 5000U, .valid = 1U};
+    p25_aff_register_assigned(&g_state, 1234U, &home, 0xBEE00U, 0x1A2U);
+    uint32_t assigned = 0U;
+    if (p25_aff_assigned_for_home(&g_state, &home, 0xBEE00U, 0x1A2U, &assigned) != 1 || assigned != 1234U) {
+        DSD_FPRINTF(stderr, "FAIL: The registration fixture did not record its owner\n");
+        return 1;
+    }
+    const p25_home_id special_home = {.wacn = 0xBEE00U, .sys = 0x1A2U, .id = 0xFFFFFDU, .valid = 1U};
+    p25_aff_register_assigned(&g_state, 1234U, &special_home, 0xBEE00U, 0x1A2U);
+    assigned = 0U;
+    if (p25_aff_assigned_for_home(&g_state, &home, 0xBEE00U, 0x1A2U, &assigned) != 1 || assigned != 1234U
+        || p25_aff_assigned_for_home(&g_state, &special_home, 0xBEE00U, 0x1A2U, NULL) != 0) {
+        DSD_FPRINTF(stderr, "FAIL: A special home unit changed the owner of a registered address\n");
+        return 1;
+    }
+
+    reset_test_state();
+    for (uint32_t i = 0U; i < P25_AFF_MAX; i++) {
+        p25_aff_register(&g_state, 100U + i);
+    }
+    p25_aff_register(&g_state, 0xFFFFFDU);
+    p25_aff_register_assigned(&g_state, 0xFFFFFEU, NULL, 0U, 0U);
+    for (uint32_t i = 0U; i < P25_AFF_MAX; i++) {
+        if (g_state.p25_aff_rid[i] == 0xFFFFFDU || g_state.p25_aff_rid[i] == 0xFFFFFEU
+            || g_state.p25_aff_rid[i] == 0U) {
+            DSD_FPRINTF(stderr, "FAIL: A special address evicted a radio from the full registration table\n");
+            return 1;
+        }
+    }
+    return 0;
+}
+
 int
 main(void) {
     int fail = 0;
@@ -3836,6 +3960,9 @@ main(void) {
     fail += test_grant_naming_blocked_radio_not_tuned();
     fail += test_patched_call_radio_block();
     fail += test_planned_release_keeps_supergroup_under_radio_block();
+    fail += test_grant_special_source_is_no_radio();
+    fail += test_private_grant_learns_no_affiliation();
+    fail += test_tables_refuse_special_addresses();
 
     if (fail) {
         printf("FAILED: %d test(s)\n", fail);
