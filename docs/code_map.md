@@ -6100,7 +6100,8 @@ suite runs under this compiler.
       `dsd_user_config_digital_resample_after()`; the snapshot takes a non-auto policy for every input, and the loader
       holds an empty value as "auto"; the retained merge takes auto from a patch whose `[input]` names no policy, as
       the session runs it (`merge_input_keys()`), while every other key keeps the named-keys rule. A refused `airspy_serial` (`airspy_invalid`, or a
-      session's `airspy_config_error`) renders as the marker `":"` (`dsd_airspy_config_render_refused()`).
+      session's `airspy_config_error`) renders as the marker `":"` (`dsd_airspy_config_render_refused()`); the refusal goes
+      with the serial in a merge (`merge_airspy()`, `airspy_serial_is_set`), so a patch naming a valid serial clears it.
       The loader holds the text keys of `user_config_whole_text_capacity()` (`config_user_loader.cpp`: the device
       names, `rtltcp_host`, the `soapy_*` text keys, `tcp_host`, `udp_addr`, the DMR port lists, the RadioReference
       account) whole: a longer value, or a too-long line naming one, refuses the config

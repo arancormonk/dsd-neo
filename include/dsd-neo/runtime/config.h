@@ -607,6 +607,9 @@ typedef struct dsdneoUserConfig {
     int rtltcp_port;
     dsd_airspy_config airspy;
     int airspy_invalid; /* Invalid airspy_serial; other invalid Airspy keys warn and keep prior values. */
+    /* The config names airspy_serial, valid or refused: a patch's serial and its refusal (airspy_invalid) replace a
+       retained [input]'s together (dsd_user_config_retained_input_patched()), so a valid one clears a refusal. */
+    int airspy_serial_is_set;
     char soapy_args[256];
     char soapy_profile[32];
     char soapy_stream_format[16];

@@ -919,9 +919,13 @@ test_refused_airspy_selection_stays_refused(void) {
         dsd_apply_user_config_to_opts(back, &opts, &state);
         const int start_rc = dsd_normalize_airspy_input_spec(&opts);
         const bool marker = text.find("airspy_serial = \":\"\n") != std::string::npos;
+        /* A valid serial saves, reloads and opens as itself, never as another Airspy or the first found. */
+        const bool kept = c.refused != 0
+                          || (strcmp(back->airspy.serial, "0123456789ABCDEF") == 0
+                              && strcmp(opts.airspy.serial, "0123456789ABCDEF") == 0);
         if (load_rc != 0 || cfg->airspy_invalid != c.refused || reload != 0 || save_rc != 0
             || back->airspy_invalid != c.refused || (start_rc != 0) != (c.refused != 0) || marker != (c.refused != 0)
-            || rt_count(text, "airspy_serial") != 1U) {
+            || rt_count(text, "airspy_serial") != 1U || !kept) {
             DSD_FPRINTF(stderr,
                         "FAIL: Airspy serials %s: loaded invalid %d, save rc %d, reloaded invalid %d, next start %d; "
                         "rendered:\n%s\n",
@@ -931,7 +935,8 @@ test_refused_airspy_selection_stays_refused(void) {
         dsd_state_ext_free_all(&state);
     }
 
-    /* A session on the Airspy whose configured serial was refused (--print-config of such a config) saves it refused. */
+    /* Options naming the Airspy whose configured serial was refused (airspy_config_error) snapshot it refused. (The CLI
+       refuses such an Airspy input before --print-config exports it: the export exits 1.) */
     DSD_MEMSET(&opts, 0, sizeof opts);
     DSD_MEMSET(&state, 0, sizeof state);
     dsd_airspy_config_defaults(&opts.airspy);
@@ -947,6 +952,70 @@ test_refused_airspy_selection_stays_refused(void) {
     free(cfg);
     free(snap);
     free(back);
+    return rc;
+}
+
+/*
+ * Issue #1027 B25: a replay's retained Airspy [input] whose serial was refused takes a patch: one naming a valid serial
+ * (or an empty one, the first Airspy) corrects the selection, and the save writes that serial; the retained refusal
+ * stayed set (the merge took the patch's 0 as no key) and the save wrote the refusal marker over the correction. A patch
+ * naming another Airspy key, or another [input] key, keeps the refusal.
+ */
+int
+test_corrected_airspy_serial_clears_its_refusal(void) {
+    static const char k_ini[] = "[input]\nsource = \"airspy\"\nrtl_freq = \"851375000\"\nairspy_serial = \"bad\"\n";
+
+    static const struct {
+        const char* key;
+        const char* value;
+        int refused;
+        const char* line;
+    } cases[] = {
+        {"airspy_serial", "0123456789ABCDEF", 0, "airspy_serial = \"0123456789ABCDEF\"\n"},
+        {"airspy_serial", "", 0, "airspy_serial = \"\"\n"},
+        {"airspy_lna_gain", "7", 1, "airspy_serial = \":\"\n"},
+        {"input_warn_db", "-30", 1, "airspy_serial = \":\"\n"},
+    };
+
+    dsdneoUserConfig* cfg = rt_new_config();
+    dsdneoUserConfig* patch = rt_new_config();
+    dsdneoUserConfig* held = rt_new_config();
+    dsd_state* state = static_cast<dsd_state*>(calloc(1, sizeof(dsd_state)));
+    char path[DSD_TEST_PATH_MAX];
+    const bool ready = cfg != nullptr && patch != nullptr && held != nullptr && state != nullptr
+                       && rt_write_temp(k_ini, path, sizeof path) == 0;
+    int rc = ready ? 0 : 1;
+    for (size_t i = 0; ready && i < sizeof cases / sizeof cases[0]; i++) {
+        const auto& c = cases[i];
+        dsd_user_config_init(cfg);
+        const int load_rc = dsd_user_config_load(path, cfg);
+        DSD_MEMSET(state, 0, sizeof *state);
+        const int retain_rc = dsd_user_config_retain_input(state, cfg);
+        dsd_user_config_init(patch);
+        (void)dsd_user_config_apply_section(patch, "input");
+        (void)dsd_user_config_apply_key(patch, "input", c.key, c.value);
+        const int merge_rc = dsd_user_config_merge_retained_input(state, patch);
+        DSD_MEMSET(held, 0, sizeof *held);
+        const int got = dsd_user_config_retained_input(state, held);
+        const std::string text = rt_render(held);
+        if (load_rc != 0 || !cfg->airspy_invalid || retain_rc != 0 || merge_rc != 0 || !got
+            || held->airspy_invalid != c.refused || rt_count(text, c.line) != 1U
+            || rt_count(text, "airspy_serial") != 1U) {
+            DSD_FPRINTF(stderr,
+                        "FAIL: a refused Airspy serial, then a patch naming %s = \"%s\": refused %d, want %d; "
+                        "rendered:\n%s\n",
+                        c.key, c.value, held->airspy_invalid, c.refused, text.c_str());
+            rc |= 1;
+        }
+        dsd_state_ext_free_all(state);
+    }
+    if (ready) {
+        (void)remove(path);
+    }
+    free(cfg);
+    free(patch);
+    free(held);
+    free(state);
     return rc;
 }
 
@@ -1169,6 +1238,7 @@ config_round_trip_tests(void) {
     rc |= test_snapshot_values_held_whole();
     rc |= test_retained_input_keeps_an_unholdable_mark();
     rc |= test_refused_airspy_selection_stays_refused();
+    rc |= test_corrected_airspy_serial_clears_its_refusal();
     rc |= test_loader_refuses_text_longer_than_its_field();
 #if !DSD_PLATFORM_WIN_NATIVE
     rc |= test_include_path_longer_than_its_buffer_is_skipped();

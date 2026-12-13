@@ -858,6 +858,9 @@ apply_input_section_key(dsdneoUserConfig* cfg, const char* key_lc, const char* v
         return;
     }
     if (strncmp(key_lc, "airspy_", 7) == 0) {
+        if (strcmp(key_lc, "airspy_serial") == 0) {
+            cfg->airspy_serial_is_set = 1;
+        }
         if (dsd_airspy_config_set(&cfg->airspy, key_lc, val) != 0) {
             LOG_WARN("Config: invalid %s = '%s'; %s\n", key_lc, val,
                      strcmp(key_lc, "airspy_serial") == 0 ? "Airspy selection requires an explicit serial override"

@@ -175,10 +175,14 @@ Invalid non-serial `airspy_*` INI values warn with the key and value and keep th
 previous/default setting. An invalid `airspy_serial` prevents Airspy startup until
 corrected or overridden with `--airspy-serial` or `-i airspy:serial=...`;
 overriding a different setting does not clear a serial error. `--validate-config`
-continues to report invalid values. A save of such a config (an `--iq-replay` started
-with it, or `--print-config`) writes `airspy_serial = ":"`, which the loader refuses
-again, never the serial the refused one left in place, so the next start still refuses
-the Airspy input instead of opening the first one found.
+continues to report invalid values. A session that keeps such a config's `[input]`
+without opening the Airspy (an `--iq-replay` started with it) saves it with
+`airspy_serial = ":"`, which the loader refuses again, never the serial the refused one
+left in place, so the next start still refuses the Airspy input instead of opening the
+first one found. A config change during that session that names a valid `airspy_serial`
+(or an empty one, the first Airspy) corrects the selection, and the save writes it; one
+that names other keys keeps the refusal. `--print-config` of a config whose Airspy
+input runs refuses it as the start does: it exits 1 and prints nothing.
 
 - **Sample rate:** `0` or `auto` selects the highest supported rate up to
   10 MS/s on desktop and the lowest usable rate on Android. An explicit rate in

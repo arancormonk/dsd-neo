@@ -208,8 +208,8 @@ typedef struct {
 #define INPUT_FLAGGED_KEY(field, flag)                                                                                 \
     {offsetof(dsdneoUserConfig, field), sizeof(((dsdneoUserConfig*)0)->field), offsetof(dsdneoUserConfig, flag)}
 
-/* Every [input] field but has_input, the flags (merged with their keys), the RTL-SDR selector and airspy (each merged
-   whole, below) and input_unholdable (merged with the keys it marks, merged_unholdable_marks()). */
+/* Every [input] field but has_input, the flags (merged with their keys), the RTL-SDR selector and airspy with its serial's
+   refusal (each merged whole, below) and input_unholdable (merged with the keys it marks, merged_unholdable_marks()). */
 static const input_key k_input_keys[] = {
     INPUT_KEY(input_source),
     INPUT_KEY(pulse_input),
@@ -229,7 +229,6 @@ static const input_key k_input_keys[] = {
     INPUT_KEY(rtl_auto_ppm),
     INPUT_KEY(rtltcp_host),
     INPUT_KEY(rtltcp_port),
-    INPUT_KEY(airspy_invalid),
     INPUT_KEY(soapy_args),
     INPUT_KEY(soapy_profile),
     INPUT_KEY(soapy_stream_format),
@@ -319,6 +318,24 @@ merge_rtl_selector(dsdneoUserConfig* merged, const dsdneoUserConfig* patch, cons
     merged->rtl_serial_is_set = 1;
 }
 
+/* The Airspy keys travel as one struct (airspy_keys_are_set()). The serial's refusal (airspy_invalid) goes with the
+   serial (issue #1027 B25): a patch that names the serial (airspy_serial_is_set, a refusal, or a C caller's serial other
+   than the default) takes its serial and its refusal, so a valid serial clears the retained refusal and an empty one
+   selects the first Airspy; a patch naming other Airspy keys alone keeps the retained refusal. */
+static void
+merge_airspy(dsdneoUserConfig* merged, const dsdneoUserConfig* patch, const dsdneoUserConfig* defaults) {
+    const int names_serial = patch->airspy_serial_is_set || patch->airspy_invalid
+                             || memcmp(patch->airspy.serial, defaults->airspy.serial, sizeof patch->airspy.serial) != 0;
+    if (airspy_keys_are_set(patch, defaults)) {
+        merged->airspy = patch->airspy;
+    }
+    if (names_serial) {
+        DSD_MEMCPY(merged->airspy.serial, patch->airspy.serial, sizeof merged->airspy.serial);
+        merged->airspy_invalid = patch->airspy_invalid;
+        merged->airspy_serial_is_set = 1;
+    }
+}
+
 /* @p merged takes each of the @p count @p keys @p patch sets. */
 static void
 merge_key_table(dsdneoUserConfig* merged, const dsdneoUserConfig* patch, const dsdneoUserConfig* defaults,
@@ -376,9 +393,7 @@ merge_input_keys(dsdneoUserConfig* merged, const dsdneoUserConfig* patch, const 
         merge_key_table(merged, patch, defaults, k_if_input_keys, sizeof k_if_input_keys / sizeof k_if_input_keys[0]);
     }
     merge_rtl_selector(merged, patch, defaults);
-    if (airspy_keys_are_set(patch, defaults)) {
-        merged->airspy = patch->airspy;
-    }
+    merge_airspy(merged, patch, defaults);
     merged->has_input = 1;
     if (merged->input_source != DSDCFG_INPUT_IFAUDIO) {
         /* The IF keys belong to an IF audio [input] (issue #947): a patch to another source drops them. */
