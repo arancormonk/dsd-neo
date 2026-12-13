@@ -17,11 +17,10 @@
 
 #define FUZZ_ARGV_MAX 24
 
-/* The message holds printable ASCII only, and none of the arguments a value could be: one of 32 bytes or more with no
-   space or '-' first (no fixed wording holds one), and none holding "SENTINEL" (the seeds put it in swallowed options
-   such as `--api-token=SENTINEL...` and `-HSENTINEL...`, and no option name holds it). */
+/* The message holds printable ASCII only, and no argument holding "SENTINEL": the seeds put it in values, swallowed
+   options among them (`--api-token=SENTINEL...`, `-HSENTINEL...`), and no option name or fixed wording holds it. */
 static void
-fuzz_check_message(const char* msg, char** argv, int argc) {
+fuzz_check_message(const char* msg) {
     for (const unsigned char* p = (const unsigned char*)msg; *p != '\0'; p++) {
         if (*p < 0x20U || *p > 0x7EU) {
             abort();
@@ -29,12 +28,6 @@ fuzz_check_message(const char* msg, char** argv, int argc) {
     }
     if (strstr(msg, "SENTINEL") != NULL) {
         abort();
-    }
-    for (int i = 1; i < argc; i++) {
-        const char* a = argv[i];
-        if (strlen(a) >= 32U && a[0] != '-' && strchr(a, ' ') == NULL && strstr(msg, a) != NULL) {
-            abort();
-        }
     }
 }
 
@@ -74,6 +67,6 @@ LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
     if ((st == DSD_CLI_ARGV_OK) != (msg[0] == '\0')) {
         abort();
     }
-    fuzz_check_message(msg, argv, argc);
+    fuzz_check_message(msg);
     return 0;
 }

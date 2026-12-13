@@ -22,6 +22,8 @@
 
 #include "argv_internal.h"
 #include "dsd-neo/core/opts_fwd.h"
+#include "dsd-neo/core/state_fwd.h"
+#include "dsd-neo/io/iq_types.h"
 
 #define OPTS_FIELD_SIZE(field) sizeof(((dsd_opts*)0)->field)
 
@@ -37,6 +39,22 @@ enum {
     VALUE_LONG_CONFIG,     /* "Config path is too long (at most N bytes)" (the autosave keeps the path as given) */
     VALUE_LONG_IQ_CAPTURE, /* "Invalid --iq-capture path: <why>" (its data and sidecar names must fit) */
     VALUE_LONG_OPERAND,    /* "argument N: the file name is longer than N bytes" (a file -r plays) */
+    VALUE_LONG_M17,        /* "-M value is longer than N bytes" */
+    VALUE_LONG_TARGET_ID,  /* "<opt> target id is too long" */
+    VALUE_LONG_TOKEN,      /* "<opt> must be 1 to N bytes" */
+};
+
+/* Values other than paths whose size the parser checks against what holds them, each in its own words: checked here
+   so no option the parser reads before them (an output it opens, -h) runs first. */
+static const struct {
+    const char* option;
+    size_t capacity;
+    int too_long;
+} k_sized_options[] = {
+    {"-M", sizeof(((dsd_state*)0)->m17dat), VALUE_LONG_M17},
+    {"--trunk-scan-hold", OPTS_FIELD_SIZE(trunk_scan_hold_id), VALUE_LONG_TARGET_ID},
+    {"--rdio-api-url", OPTS_FIELD_SIZE(rdio_api_url), VALUE_LONG_VALUE},
+    {"--api-token", OPTS_FIELD_SIZE(api_token), VALUE_LONG_TOKEN},
 };
 
 /* Every option whose value names a file or folder (issue #1037: such a value never starts with '-', so a swallowed
@@ -78,7 +96,7 @@ static const struct {
     /* Their value is a config file; one starting with '-' is never their value (the structural check), and an empty
        one is refused here (a bare --config reads the default path). */
     {"--config", sizeof(((dsd_state*)0)->config_autosave_path), VALUE_LONG_CONFIG}, /* the autosave keeps it */
-    {"--validate-config", 0U, VALUE_LONG_NONE},
+    {"--validate-config", 2048U, VALUE_LONG_PATH}, /* bootstrap resolves it into 2048 bytes */
 };
 
 int
@@ -92,16 +110,6 @@ dsd_cli_value_is_printable(const char* value) {
         }
     }
     return 1;
-}
-
-static int
-values_has_control_byte(const char* value) {
-    for (const unsigned char* p = (const unsigned char*)value; *p != '\0'; p++) {
-        if (*p < 0x20U || *p == 0x7FU) {
-            return 1;
-        }
-    }
-    return 0;
 }
 
 /* Refuse the occurrence @p occ with @p status: by its option's name, or by its position for an operand. -1. */
@@ -125,9 +133,11 @@ values_path_too_long(const char* value, size_t capacity, int too_long) {
         char data_path[OPTS_FIELD_SIZE(iq_capture_path)];
         char meta_path[OPTS_FIELD_SIZE(iq_capture_path)];
         char err[8];
+        /* An empty derived name (`--iq-capture .json`) is the capture's own refusal, said where it is applied. */
         return dsd_iq_capture_derive_paths(value, data_path, sizeof data_path, meta_path, sizeof meta_path, err,
                                            sizeof err)
-               != DSD_IQ_OK;
+                   != DSD_IQ_OK
+               && strcmp(value, ".json") != 0;
     }
     return capacity != 0U && len >= capacity;
 }
@@ -139,7 +149,7 @@ values_check_path(const dsd_cli_argv_occurrence* occ, size_t capacity, int too_l
     if (v[0] == '\0') {
         return values_refuse(occ, out, DSD_CLI_ARGV_EMPTY_VALUE, 0);
     }
-    if (values_has_control_byte(v)) {
+    if (dsd_text_has_control_byte(v)) {
         return values_refuse(occ, out, DSD_CLI_ARGV_CONTROL_BYTE, 0);
     }
     if (v[0] == '-') {
@@ -162,7 +172,7 @@ values_check_input(const dsd_cli_argv_occurrence* occ, dsd_cli_argv_check* out) 
     if (v[0] == '\0') {
         return values_refuse(occ, out, DSD_CLI_ARGV_EMPTY_VALUE, 0);
     }
-    if (values_has_control_byte(v)) {
+    if (dsd_text_has_control_byte(v)) {
         return values_refuse(occ, out, DSD_CLI_ARGV_CONTROL_BYTE, 0);
     }
     if (v[0] == '-') {
@@ -200,6 +210,15 @@ values_check_other(const dsd_cli_argv_occurrence* occ, dsd_cli_argv_check* out) 
     if (strcmp(occ->option, "-X") == 0
         && (strlen(occ->value) != 11U || strspn(occ->value, "0123456789abcdefABCDEF") != 11U)) {
         return values_refuse(occ, out, DSD_CLI_ARGV_BAD_IDENTITY, 0);
+    }
+    /* -M's fields are printed when the encoder starts: no control character in them. */
+    if (strcmp(occ->option, "-M") == 0 && dsd_text_has_control_byte(occ->value)) {
+        return values_refuse(occ, out, DSD_CLI_ARGV_CONTROL_BYTE, 0);
+    }
+    for (size_t k = 0; k < sizeof k_sized_options / sizeof k_sized_options[0]; k++) {
+        if (strcmp(occ->option, k_sized_options[k].option) == 0 && strlen(occ->value) >= k_sized_options[k].capacity) {
+            return values_refuse(occ, out, DSD_CLI_ARGV_TOO_LONG, k_sized_options[k].too_long);
+        }
     }
     return 0;
 }
@@ -240,6 +259,11 @@ values_capacity_of(const char* option) {
             return k_path_options[k].capacity;
         }
     }
+    for (size_t k = 0; k < sizeof k_sized_options / sizeof k_sized_options[0]; k++) {
+        if (strcmp(option, k_sized_options[k].option) == 0) {
+            return k_sized_options[k].capacity;
+        }
+    }
     return 0U;
 }
 
@@ -266,6 +290,13 @@ dsd_cli_format_too_long(const dsd_cli_argv_check* chk, char* out, size_t out_siz
         case VALUE_LONG_OPERAND:
             DSD_SNPRINTF(out, out_size, "argument %d: the file name is longer than %d bytes", chk->index,
                          (int)OPTS_FIELD_SIZE(mbe_in_file) - 1);
+            return;
+        case VALUE_LONG_M17:
+            DSD_SNPRINTF(out, out_size, "%s value is longer than %d bytes", opt, (int)values_capacity_of(opt) - 1);
+            return;
+        case VALUE_LONG_TARGET_ID: DSD_SNPRINTF(out, out_size, "%s target id is too long", opt); return;
+        case VALUE_LONG_TOKEN:
+            DSD_SNPRINTF(out, out_size, "%s must be 1 to %d bytes", opt, (int)values_capacity_of(opt) - 1);
             return;
         case VALUE_LONG_PATH:
         case VALUE_LONG_IQ_REPLAY:

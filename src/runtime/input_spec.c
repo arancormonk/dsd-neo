@@ -1064,9 +1064,12 @@ output_endpoint_fields_check(const char* fields) {
     return DSD_OUTPUT_SPEC_OK;
 }
 
-static int
-output_spec_has_control_byte(const char* spec) {
-    for (const unsigned char* p = (const unsigned char*)spec; *p != '\0'; p++) {
+int
+dsd_text_has_control_byte(const char* text) {
+    if (text == NULL) {
+        return 0;
+    }
+    for (const unsigned char* p = (const unsigned char*)text; *p != '\0'; p++) {
         if (*p < 0x20U || *p == 0x7FU) {
             return 1;
         }
@@ -1112,7 +1115,7 @@ dsd_output_spec_classify(const char* spec, dsd_output_backend* backend) {
     if (strlen(spec) >= DSD_OUTPUT_SPEC_MAX) {
         return DSD_OUTPUT_SPEC_TOO_LONG;
     }
-    if (output_spec_has_control_byte(spec)) {
+    if (dsd_text_has_control_byte(spec)) {
         return DSD_OUTPUT_SPEC_CONTROL_BYTE;
     }
     if (kind == DSD_OUTPUT_BACKEND_NONE) {

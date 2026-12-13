@@ -104,8 +104,9 @@ it refuses ends with exit code 1 and a message that names the option or the argu
 - These options take any next argument, an option's name included, since their value is a name, a secret or a path
   you pick: `--api-token`, `--api-token-file`, `--rdio-api-key`, `--profile`, `--key-profile-ref`,
   `--trunk-scan-hold`, `--dmr-chan-overrides`, `--dmr-tg-key-csv`, `--p25-bandplan`, `--src-csv`. An empty
-  `--profile ""` is refused: a profile needs a name. The paths among them follow the file rule above; the names and
-  secrets are never printed in a message.
+  `--profile ""` is refused: a profile needs a name. The paths among them follow the file rule above. A token or key
+  is never printed in a message; a `--profile` name only when it is printable ASCII and does not start with `-`; a
+  `--trunk-scan-hold` id never as given, only as the matching target's CSV id when that is printable.
 - A value goes after `=` only for the options that take that form, among them `--squelch=-60`, `--api-token=...`,
   `--frontend=none`, `--api=0` and the `--airspy-` options. `--config=PATH`, `--frame-log=x` and the like are refused (write `--config PATH`), and so is
   `=value` on a switch (`--no-slot-filter=`).

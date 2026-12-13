@@ -363,6 +363,9 @@ validate_pulse_device_entry(const dsdcfg_schema_entry_t* entry, const char* val,
         DSD_SNPRINTF(msg, sizeof msg, "Device name is longer than %zu bytes; the config is not loaded",
                      sizeof(dsdneoUserConfig::pulse_input) - 1U);
         dsdcfg_diags_add(diags, DSDCFG_DIAG_ERROR, line_num, diag_section, diag_key, msg);
+    } else if (dsd_text_has_control_byte(val)) {
+        dsdcfg_diags_add(diags, DSDCFG_DIAG_ERROR, line_num, diag_section, diag_key,
+                         "Device name holds a control character; the config is not loaded");
     }
     return 1;
 }

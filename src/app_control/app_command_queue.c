@@ -10706,11 +10706,13 @@ cfg_live_file_path_refusal(const char* path) {
    stream is judged on the stream it leaves, as the next start judges it. Before, a sourceless patch with a FORMAT no
    stream takes merged into a saved stream, and the save stopped the next start. A loaded file's [input] is a whole
    section, judged as it is. */
-/* A sourceless patch's file_path merged into a saved file input (issue #1037): judged as a file input, as a loaded
-   one is (cfg_live_file_path_refusal()). A patch that names no file_path is not judged on the one held. */
+/* A patch's [input] merged into a saved input that is (or becomes) a file input (issue #1037): judged as a file input,
+   as a loaded one is (cfg_live_file_path_refusal()), when the patch names a file_path or selects the file source. A
+   patch that does neither (a threshold) is not judged on the file_path held. */
 static int
 cfg_check_retained_file_patch(dsd_state* state, const dsdneoUserConfig* cfg, const dsdneoUserConfig* merged) {
-    if (cfg->file_path[0] == '\0' || !merged->has_input || merged->input_source != DSDCFG_INPUT_FILE) {
+    const int names_file = cfg->file_path[0] != '\0' || cfg->input_source == DSDCFG_INPUT_FILE;
+    if (!names_file || !merged->has_input || merged->input_source != DSDCFG_INPUT_FILE) {
         return UI_CMD_APPLY_COMPLETED;
     }
     const char* why = cfg_live_file_path_refusal(merged->file_path);

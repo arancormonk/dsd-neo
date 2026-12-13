@@ -188,6 +188,10 @@ int dsd_endpoint_spec_read(const char* spec, int min_port, char* host, size_t ho
  */
 int dsd_input_file_path_is_dash_name(const char* path);
 
+/** @brief 1 when @p text (NULL reads as "") holds a control character (0x01-0x1F, 0x7F): a value that would break a log
+ * line or drive a terminal when printed (issue #1037). */
+int dsd_text_has_control_byte(const char* text);
+
 /** @brief The output an `-o` spec names (dsd_output_spec_classify()). */
 typedef enum {
     DSD_OUTPUT_BACKEND_NONE = 0,

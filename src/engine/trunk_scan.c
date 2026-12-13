@@ -5227,7 +5227,7 @@ trunk_scan_timing_fill_quiet(const dsd_opts* opts, dsd_state* state, const dsd_t
     ref.list_id = coord->session;
     /* An edit of a target in place, or a list switched on or off, is a revision of the lists: a line logs again. */
     ref.list_rev = ((uint64_t)coord->edit_seq << 32) | (uint64_t)coord->lists_seq;
-    ref.name = target->label[0] != '\0' ? target->label : target->id;
+    ref.name = target->label[0] != '\0' ? target->label : TRUNK_SCAN_TARGET_SHOWN(target);
     ref.shows_status = report->reason == (uint8_t)DSD_SCAN_STAY_IDLE_DWELL;
     ref.conventional = !trunk_scan_target_is_trunked(target->type);
     scan_quiet_timing_fill(opts, state, &ref, report);
@@ -7096,11 +7096,11 @@ trunk_scan_start_refusal(const dsd_opts* opts, const dsd_state* state, const dsd
     if (skipped > 1U) {
         scan_set_error(err, err_sz,
                        "--trunk-scan: no target can be visited on this input; target \"%s\" (and %zu more): %s",
-                       first->target.id, skipped - 1U, why);
+                       TRUNK_SCAN_SHOWN(first), skipped - 1U, why);
         return;
     }
     scan_set_error(err, err_sz, "--trunk-scan: no target can be visited on this input; target \"%s\": %s",
-                   first->target.id, why);
+                   TRUNK_SCAN_SHOWN(first), why);
 }
 
 /* What list @p l shares with the lists before it, for its start log line (issue #697): " (3 also in list 1)", or
