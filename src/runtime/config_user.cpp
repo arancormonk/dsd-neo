@@ -1055,9 +1055,23 @@ config_rendered_holds_profile_header(FILE* tmp) {
 /* The settings of @p cfg, then the profile sections of the file at @p save_path (none when it is not there), into
    @p tmp. 0, or -1 with the reason logged when the file is there but cannot be read, a setting would write a profile
    header, or a write fails: the save then replaces nothing. */
+/* The quoted keys the render in progress on this thread left out (render_quoted_key()). --print-config says so and
+   prints the rest; a save fails instead (config_render_with_profiles()): its check ran before the render, and a value
+   that read back then but not now (an expansion that failed the second time) would leave a file without its key. */
+static thread_local int t_render_left_out = 0;
+
 static int
 config_render_with_profiles(FILE* tmp, const dsdneoUserConfig* cfg, const char* save_path, const char* shown_path) {
+    t_render_left_out = 0;
     dsd_user_config_render_ini(cfg, tmp);
+    if (t_render_left_out != 0) {
+        t_render_left_out = 0;
+        LOG_WARN(
+            "WARNING: Config not saved to %s: a setting the save checked could not be written as checked; the file "
+            "is left as it was.\n",
+            shown_path);
+        return -1;
+    }
     const int holds = config_rendered_holds_profile_header(tmp);
     if (holds > 0) {
         LOG_WARN("WARNING: Config not saved to %s: a setting holds a line break that would read as a [profile] "
@@ -1736,6 +1750,7 @@ static void
 render_quoted_key(FILE* out, const dsdneoUserConfig* cfg, int id) {
     const quoted_key* k = &k_quoted_keys[id];
     if (quoted_key_unholdable(cfg, k)) {
+        t_render_left_out++;
         LOG_WARN("WARNING: %s is left out: the value the session ran is longer than the config can hold whole.\n",
                  k->key);
         return;
@@ -1744,6 +1759,7 @@ render_quoted_key(FILE* out, const dsdneoUserConfig* cfg, int id) {
         return;
     }
     if (!quoted_key_survives(cfg, k)) {
+        t_render_left_out++;
         LOG_WARN("WARNING: %s is left out: the config cannot hold its value as it is (a line break, a quote and a "
                  "comment character the loader would cut it at, in a path a $ or ~ the loader would expand, or an "
                  "RTL-SDR serial the loader refuses).\n",

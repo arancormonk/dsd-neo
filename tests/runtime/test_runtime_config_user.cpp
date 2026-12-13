@@ -7423,6 +7423,28 @@ extern "C" FILE* __real_dsd_path_fopen_user_read_file(const char* requested, cha
 extern "C" FILE* __wrap_dsd_path_fopen_user_read_file(const char* requested, char* out, size_t out_size);
 extern "C" FILE* __real_dsd_path_fopen_resolved_read_file(const char* resolved, char* out, size_t out_size);
 extern "C" FILE* __wrap_dsd_path_fopen_resolved_read_file(const char* resolved, char* out, size_t out_size);
+extern "C" int __real_dsd_config_expand_path(const char* input, char* output, size_t output_size);
+extern "C" int __wrap_dsd_config_expand_path(const char* input, char* output, size_t output_size);
+
+/* The path expansion call (counted from 1 once armed) that fails, as one that cannot expand (0: none). */
+static int g_fail_expand_at;
+static bool g_fail_expand_armed;
+
+extern "C" int
+__wrap_dsd_config_expand_path(const char* input, char* output, size_t output_size) {
+    if (g_fail_expand_at > 0) {
+        g_fail_expand_at--;
+    }
+    const bool fails = g_fail_expand_at == 0 && g_fail_expand_armed;
+    if (fails) {
+        g_fail_expand_armed = false;
+        if (output && output_size > 0U) {
+            output[0] = '\0';
+        }
+        return -1;
+    }
+    return __real_dsd_config_expand_path(input, output, output_size);
+}
 
 static FILE* fault_open(const char* requested, char* out, size_t out_size);
 
@@ -7598,6 +7620,46 @@ test_config_read_error_mid_line(void) {
 /* Issue #1042: a save that cannot read the file it replaces, to keep its profile sections, replaces nothing: a read
    error mid-file, or an open that fails for any reason but the file not being there (EACCES); a file that is not
    there keeps nothing and is written. */
+/* Issue #1027 review round 2: the save checks a path key before it renders it, and the render expands it again. A
+   render that left the key out (its expansion failing the second time) still replaced the file, without the key. The
+   save fails instead, the file left as it was. */
+static int
+test_save_refused_when_a_checked_key_is_not_rendered(void) {
+    dsdneoUserConfig* cfg = static_cast<dsdneoUserConfig*>(calloc(1, sizeof(dsdneoUserConfig)));
+    if (cfg == nullptr) {
+        return 1;
+    }
+    dsd_user_config_init(cfg);
+    (void)dsd_user_config_apply_section(cfg, "input");
+    (void)dsd_user_config_apply_key(cfg, "input", "source", "file");
+    (void)dsd_user_config_apply_key(cfg, "input", "file_path", "/captures/a.wav");
+    char path[DSD_TEST_PATH_MAX];
+    static const char k_before[] = "[input]\nsource = \"pulse\"\n";
+    int rc = 0;
+    const int fd = dsd_test_mkstemp(path, sizeof path, "dsdneo_cfg_render_refused");
+    if (fd < 0) {
+        free(cfg);
+        return 1;
+    }
+    rc |= dsd_write(fd, k_before, sizeof k_before - 1U) == (ssize_t)(sizeof k_before - 1U) ? 0 : 1;
+    (void)dsd_close(fd);
+    g_fail_expand_at = 3; /* the check of file_path and the save path expand; the render of file_path fails */
+    g_fail_expand_armed = true;
+    const int save_rc = dsd_user_config_save_atomic(path, cfg);
+    const int unspent = g_fail_expand_armed ? 1 : 0;
+    g_fail_expand_at = 0;
+    g_fail_expand_armed = false;
+    const std::string after = read_whole_file(path);
+    (void)remove(path);
+    if (save_rc == 0 || after != k_before || unspent != 0) {
+        DSD_FPRINTF(stderr, "FAIL: a key the render left out: save rc %d, file %s, expansions left %d\n", save_rc,
+                    after == k_before ? "kept" : "changed", unspent);
+        rc = 1;
+    }
+    free(cfg);
+    return rc;
+}
+
 static int
 test_save_refused_when_profiles_unreadable(void) {
     static const char k_before[] = "[recording]\nrdio_system_id = 77\n\n[profile.p]\nrecording.rdio_system_id = 9123\n";
@@ -9636,6 +9698,7 @@ main(void) {
 #if defined(DSD_TEST_FAULT_READS)
     rc |= test_config_read_error_mid_line();
     rc |= test_save_refused_when_profiles_unreadable();
+    rc |= test_save_refused_when_a_checked_key_is_not_rendered();
 #endif
     rc |= test_save_keeps_profile_sections();
     rc |= test_save_refuses_a_rendered_profile_header();
