@@ -449,16 +449,14 @@ static void svc_rtl_stop_locked(dsd_opts* opts, dsd_state* state);
 
 /* Run an input switch (issue #634) for an app-control service. A switch away from a receiver's IF audio input (issue
    #947) stops the IF input and joins its reader first, whatever the new input is: a Pulse input may be the same sound
-   card, which some hosts open once, and an IF reader left running behind a file, UDP or TCP input would still hold the
-   card when a later switch opens it. A request refused by a check that needs no device (dsd_audio_switch_input_check())
+   card, which some hosts open once, and an IF reader left running behind a file or UDP input would still hold the card
+   when a later switch opens it. TCP audio connects first (svc_tcp_connect_audio()): a connection that fails never gets
+   here, and the IF input runs on. A request refused by a check that needs no device (dsd_audio_switch_input_check())
    is refused before the IF input stops, so it keeps running. A new input that does not open then leaves no input,
    reported as lost (DSD_AUDIO_INPUT_LOST); choosing the IF input again reopens it. Callers leaving the IF input hold the
    P25 SM tick guard, as a stop needs (every command handler of an input switch does). */
-int
-svc_switch_input_request(dsd_opts* opts, dsd_state* state, const dsd_audio_input_request* request) {
-    if (!opts || !state || !request) {
-        return DSD_AUDIO_INPUT_KEPT;
-    }
+static int
+svc_switch_input_request_impl(dsd_opts* opts, dsd_state* state, const dsd_audio_input_request* request) {
 #ifdef USE_RADIO
     if (!dsd_opts_input_is_if_audio(opts) || !state->rtl_ctx) {
         return dsd_audio_switch_input(opts, state, request);
@@ -477,6 +475,21 @@ svc_switch_input_request(dsd_opts* opts, dsd_state* state, const dsd_audio_input
 #else
     return dsd_audio_switch_input(opts, state, request);
 #endif
+}
+
+int
+svc_switch_input_request(dsd_opts* opts, dsd_state* state, const dsd_audio_input_request* request) {
+    if (!opts || !state || !request) {
+        return DSD_AUDIO_INPUT_KEPT;
+    }
+    const int rc = svc_switch_input_request_impl(opts, state, request);
+    /* The PCM input opened (issue #1027 B1): a failure an earlier open reported (a switch to a receiver that did not
+       open) is no longer the session's, as a radio open takes it back. Only with no radio stream running behind the
+       PCM input, whose receiver can still report and end the run; a failure that is not an open's always stays. */
+    if (rc == DSD_AUDIO_INPUT_SWITCHED && state->rtl_ctx == NULL) {
+        dsd_input_failure_open_succeeded();
+    }
+    return rc;
 }
 
 static int

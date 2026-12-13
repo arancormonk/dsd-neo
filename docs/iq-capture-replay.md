@@ -394,7 +394,8 @@ dsd-neo -fs -i ifaudio --if-spectrum inverted --if-channel left   # the system d
   new input then does not open, no input runs, and the status line says so, the way back first: the IF input stays
   selected, and its row, Input > Switch source > `IF audio DEVICE (IF, rate, channel)` (`IF audio default input` for
   the default device), reopens it. That row closes a Pulse input first and opens it again when the IF input does not
-  start.
+  start. TCP audio connects first: a connection that is refused or times out keeps the IF input running, and one that
+  connects stops the IF input before the TCP input takes over.
 - The DSP rate the start planned holds until a restart: a DSP bandwidth, a decode mode (TETRA) or a config that needs
   another rate is refused (`the IF audio input's DSP rate changes only at a restart`; a live config load is refused
   in its own words, below). A mode at the same rate switches as usual. A RadioReference import is refused while the

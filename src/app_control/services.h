@@ -133,8 +133,11 @@ int svc_tcp_connect_audio(dsd_opts* opts, dsd_state* state, const char* host, in
  * @brief Run the input switch @p request asks for (dsd_audio_switch_input()), for every app-control switch. One away
  * from a receiver's IF audio input (issue #947) stops the IF input and joins its reader first, whatever the new input
  * is, once the request passes every check that needs no device (dsd_audio_switch_input_check()): a request refused
- * there keeps the IF input running (DSD_AUDIO_INPUT_KEPT). A new input that does not open then leaves no input
- * (DSD_AUDIO_INPUT_LOST); choosing the IF input again reopens it. Callers hold the P25 SM tick guard.
+ * there keeps the IF input running (DSD_AUDIO_INPUT_KEPT). TCP audio connects before it gets here
+ * (svc_tcp_connect_audio()), so a connection that fails keeps the IF input running too. A new input that does not open
+ * then leaves no input (DSD_AUDIO_INPUT_LOST); choosing the IF input again reopens it. A switch that succeeds with no
+ * radio stream left running behind the new input takes back a failure an earlier open reported
+ * (dsd_input_failure_open_succeeded(), issue #1027). Callers hold the P25 SM tick guard.
  */
 int svc_switch_input_request(dsd_opts* opts, dsd_state* state, const dsd_audio_input_request* request);
 /**

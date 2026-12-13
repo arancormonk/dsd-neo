@@ -13571,11 +13571,13 @@ Key public headers:
     no input after 2 s without audio, reopening, stopped) with the open device's channels, one value for both.
   - Carrier identity: `carrier_source_key_fixed_stream()` keys it by its canonical spec (the device and FREQ);
     `dsd_engine_setup_parse_if_audio_input()` makes it a radio input on FREQ before the startup's squelch checks, and
-    `note_iq_stream_started()` puts the receiver on FREQ, or 0. A switch away from it to any input (Pulse, a file, UDP,
-    TCP audio: every app-control switch goes through `svc_switch_input_request()`, `svc_tcp_connect_audio()` too)
-    stops and joins it first (an IF reader left behind a file or TCP input would still hold the card), once the
-    request passes the checks that need no device (`dsd_audio_switch_input_check()`); a new input that does not open
-    then leaves none (`DSD_AUDIO_INPUT_LOST`, one boundary), which the RTL-SDR row reopens; so does a radio row
+    `note_iq_stream_started()` puts the receiver on FREQ, or 0. A switch away from it to any input (Pulse, a file, UDP:
+    every app-control switch goes through `svc_switch_input_request()`) stops and joins it first (an IF reader left
+    behind a file or TCP input would still hold the card), once the request passes the checks that need no device
+    (`dsd_audio_switch_input_check()`). TCP audio connects first, within its bound (`svc_tcp_connect_audio()`): a
+    connection that fails changes nothing and the IF input runs on, and one that connects goes through the same switch,
+    which stops and joins the IF input before the input switches. A new input that does not open then leaves none
+    (`DSD_AUDIO_INPUT_LOST`, one boundary), which the RTL-SDR row reopens; so does a radio row
     (Airspy, RTL-SDR) whose destination does not start once it stopped the IF input (`ui_radio_row_start_locked()`,
     no rollback). The reader starts the audio backend on the creating thread (`rtl_if_audio_ops::init`) and holds the
     thread's audio state, a COM apartment on Windows, for its life (`dsd_thread_audio_enter()`). That row's way back from a

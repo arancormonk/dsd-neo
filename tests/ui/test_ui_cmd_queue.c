@@ -16951,10 +16951,10 @@ listen_loopback_tcp(int* out_port) {
 /*
  * Issue #947 (D5): a switch away from the IF audio input stops the IF input and joins it before the new input opens
  * (a Pulse input may be the same sound card, and an IF reader left behind a file or TCP input would still hold it): to
- * Pulse, to a file, and to TCP audio, from which a later switch to Pulse finds no IF reader left. A new input that does
- * not open leaves no input, and the switch says so; a request refused without a device never stops it. The RTL-SDR
- * row's way
- * back from a Pulse input closes the Pulse input before the IF input opens, and opens it again when the IF input does
+ * Pulse, to a file, and to TCP audio once it connected (a refused connect keeps the IF input running:
+ * test_if_audio_tcp_audio_connects_first()), from which a later switch to Pulse finds no IF reader left. A new input
+ * that does not open leaves no input, and the switch says so; a request refused without a device never stops it. The
+ * RTL-SDR row's way back from a Pulse input closes the Pulse input before the IF input opens, and opens it again when the IF input does
  * not start: the audio it missed is a gap, so its staged samples go and the reception ends at a restored boundary.
  */
 static int
@@ -17104,6 +17104,147 @@ test_if_audio_switch_to_pulse(void) {
         freeState(state);
     }
     arm_open_audio_input_stub(0, 0);
+    reset_rx_family_wrap();
+    heap_fixture_free(opts, state);
+    return rc;
+}
+
+/* The session's input failure: its kind, code and provenance, read together. */
+static dsd_input_failure_record
+input_failure_record(void) {
+    dsd_input_failure_record record;
+    dsd_input_failure_get_record(&record);
+    return record;
+}
+
+/*
+ * Issue #1027 (B1): a switch to a PCM input that succeeds with no radio stream left running behind it takes back a
+ * failure an earlier open reported (a switch to an Airspy that was not attached, which stopped the IF input), so a
+ * normal quit exits 0; a radio stream still running behind the PCM input, or a failure that is not an open's (a
+ * receiver's committed ending), keeps it.
+ */
+static int
+test_pcm_switch_takes_back_a_stale_open_failure(void) {
+    dsd_opts* opts = NULL;
+    dsd_state* state = NULL;
+    if (heap_fixture_new(&opts, &state) != 0) {
+        return 1;
+    }
+    static void* fake_ctx[2];
+    int rc = 0;
+
+    /* The IF input stops for the switch: no stream runs behind Pulse. */
+    init_stream_replan_context(opts, state, fake_ctx, k_if_audio, 48, 48000);
+    arm_open_audio_input_stub(1, 0);
+    dsd_input_failure_clear();
+    dsd_input_failure_report_open(DSD_INPUT_FAILURE_DEVICE, -5);
+    rc |= expect_int("stale failure, if to pulse queued", post_empty(DSD_APP_CMD_INPUT_SET_PULSE),
+                     DSD_APP_COMMAND_SUBMIT_QUEUED);
+    rc |= expect_int("stale failure, if to pulse drained", dsd_app_drain_cmds(opts, state), 1);
+    rc |= expect_true("stale failure, if to pulse: on Pulse, no stream",
+                      opts->audio_in_type == AUDIO_IN_PULSE && state->rtl_ctx == NULL);
+    rc |= expect_int("stale failure, if to pulse: taken back", input_failure_record().kind, DSD_INPUT_FAILURE_NONE);
+    freeState(state);
+
+    /* A committed receiver ending is not an open's: the switch keeps it. */
+    init_stream_replan_context(opts, state, fake_ctx, k_if_audio, 48, 48000);
+    arm_open_audio_input_stub(1, 0);
+    dsd_input_failure_clear();
+    dsd_input_failure_report_receiver_end(DSD_INPUT_FAILURE_DEVICE, -19);
+    rc |= expect_int("ending, if to pulse queued", post_empty(DSD_APP_CMD_INPUT_SET_PULSE),
+                     DSD_APP_COMMAND_SUBMIT_QUEUED);
+    rc |= expect_int("ending, if to pulse drained", dsd_app_drain_cmds(opts, state), 1);
+    rc |= expect_true("ending, if to pulse: on Pulse", opts->audio_in_type == AUDIO_IN_PULSE);
+    rc |= expect_true("ending, if to pulse: the ending stays", input_failure_record().kind == DSD_INPUT_FAILURE_DEVICE
+                                                                   && input_failure_record().native_code == -19
+                                                                   && dsd_input_failure_receiver_ended() == 1);
+    freeState(state);
+
+    /* An RTL-SDR stream runs on behind Pulse: what it may still report is its own, so nothing is taken back. */
+    init_stream_replan_context(opts, state, fake_ctx, "rtl:0:851375000:22:0:48:0:2", 48, 48000);
+    arm_open_audio_input_stub(1, 0);
+    dsd_input_failure_clear();
+    dsd_input_failure_report_open(DSD_INPUT_FAILURE_DEVICE, -5);
+    rc |= expect_int("stale failure, rtl to pulse queued", post_empty(DSD_APP_CMD_INPUT_SET_PULSE),
+                     DSD_APP_COMMAND_SUBMIT_QUEUED);
+    rc |= expect_int("stale failure, rtl to pulse drained", dsd_app_drain_cmds(opts, state), 1);
+    rc |= expect_true("stale failure, rtl to pulse: on Pulse, the stream behind it",
+                      opts->audio_in_type == AUDIO_IN_PULSE && state->rtl_ctx != NULL);
+    rc |= expect_int("stale failure, rtl to pulse: kept", input_failure_record().kind, DSD_INPUT_FAILURE_DEVICE);
+    freeState(state);
+
+    arm_open_audio_input_stub(0, 0);
+    reset_rx_family_wrap();
+    dsd_input_failure_clear();
+    heap_fixture_free(opts, state);
+    return rc;
+}
+
+/*
+ * Issue #1027 (D3): TCP audio connects before it stops the IF input (svc_tcp_connect_audio()). A connection that is
+ * refused changes nothing: the IF input runs on, with no boundary, and the toast names the endpoint. One that connects
+ * stops and joins the IF input before the input switches (test_if_audio_switch_to_pulse()); when the TCP audio input
+ * then does not open, no input runs (issue #947), and the switch says so.
+ */
+static int
+test_if_audio_tcp_audio_connects_first(void) {
+    dsd_opts* opts = NULL;
+    dsd_state* state = NULL;
+    if (heap_fixture_new(&opts, &state) != 0) {
+        return 1;
+    }
+    static void* fake_ctx[2];
+    int rc = 0;
+
+    /* A loopback port bound and not listening: the connect is refused. */
+    int port = -1;
+    const dsd_socket_t listener = listen_loopback_tcp(&port);
+    rc |= expect_true("if to refused tcp: a loopback port", listener != DSD_INVALID_SOCKET);
+    if (listener != DSD_INVALID_SOCKET) {
+        dsd_socket_close(listener);
+        init_stream_replan_context(opts, state, fake_ctx, k_if_audio, 48, 48000);
+        arm_tcp_connect_stub(0, 0);
+        const uint32_t stops = g_fake_session_generation;
+        rc |=
+            expect_int("if to refused tcp queued", post_host_port(DSD_APP_CMD_TCP_CONNECT_AUDIO_CFG, "127.0.0.1", port),
+                       DSD_APP_COMMAND_SUBMIT_QUEUED);
+        rc |= expect_int("if to refused tcp drained", dsd_app_drain_cmds(opts, state), 1);
+        rc |= expect_true("if to refused tcp: the IF input runs on",
+                          opts->audio_in_type == AUDIO_IN_RTL && state->rtl_ctx != NULL
+                              && g_fake_session_generation == stops && g_config_rtl_creates == 0);
+        rc |= expect_int("if to refused tcp: no boundary", state->input_boundary, 0);
+        rc |= expect_int("if to refused tcp: failed", dsd_app_command_test_last_failed(), 1);
+        char want[96];
+        DSD_SNPRINTF(want, sizeof want, "Failed: TCP audio -> 127.0.0.1:%d (see log)", port);
+        rc |= expect_str("if to refused tcp: toast", state->ui_msg, want);
+        freeState(state);
+    }
+
+    /* A connect that succeeds, then a TCP audio input that does not open: the IF input stopped for it, none runs. */
+    int open_port = -1;
+    const dsd_socket_t open_listener = listen_loopback_tcp(&open_port);
+    rc |= expect_true("if to tcp that does not open: a loopback listener", open_listener != DSD_INVALID_SOCKET);
+    if (open_listener != DSD_INVALID_SOCKET) {
+        init_stream_replan_context(opts, state, fake_ctx, k_if_audio, 48, 48000);
+        arm_tcp_connect_stub(0, 0);
+        clear_net_audio_input_hooks();
+        const uint32_t stops = g_fake_session_generation;
+        rc |= expect_int("if to tcp that does not open queued",
+                         post_host_port(DSD_APP_CMD_TCP_CONNECT_AUDIO_CFG, "127.0.0.1", open_port),
+                         DSD_APP_COMMAND_SUBMIT_QUEUED);
+        rc |= expect_int("if to tcp that does not open drained", dsd_app_drain_cmds(opts, state), 1);
+        rc |= expect_true("if to tcp that does not open: the IF input stopped, no input",
+                          opts->audio_in_type == AUDIO_IN_RTL && state->rtl_ctx == NULL
+                              && g_fake_session_generation == stops + 1U && g_config_rtl_creates == 0);
+        rc |= expect_int("if to tcp that does not open: one boundary", state->input_boundary,
+                         DSD_INPUT_BOUNDARY_REPLACED);
+        rc |= expect_true("if to tcp that does not open: the way back first",
+                          strncmp(state->ui_msg, "Failed: the IF audio input stopped, choose it again to reopen it;",
+                                  strlen("Failed: the IF audio input stopped, choose it again to reopen it;"))
+                              == 0);
+        freeState(state);
+        dsd_socket_close(open_listener);
+    }
     reset_rx_family_wrap();
     heap_fixture_free(opts, state);
     return rc;
@@ -37369,6 +37510,8 @@ cmd_queue_behaviour_cases(void) {
     rc |= test_if_audio_replan_refused();
 #ifdef DSD_NEO_TEST_IO_CONTROL_WRAP
     rc |= test_if_audio_switch_to_pulse();
+    rc |= test_pcm_switch_takes_back_a_stale_open_failure();
+    rc |= test_if_audio_tcp_audio_connects_first();
     rc |= test_if_audio_row_destination();
     rc |= test_if_audio_config_keeps_tuning_off();
     rc |= test_config_file_path_input_spec_refused();
