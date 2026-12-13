@@ -77,6 +77,14 @@ p25_source_id_is_subscriber(uint64_t source) {
     return source != 0U && !(source >= 0xFFFFFCU && source <= 0xFFFFFFU);
 }
 
+/** @p source as a call's source: itself when it is a subscriber (p25_source_id_is_subscriber()), otherwise 0, the
+ * unknown source (issue #1041). Every path that judges, stores, shows or labels a P25 call's source reads it through
+ * this; the identity claims keep the raw value, which is how a special address withdraws a talker's verdict. */
+static inline uint32_t
+p25_source_id_subscriber_or_zero(uint64_t source) {
+    return p25_source_id_is_subscriber(source) ? (uint32_t)source : 0U;
+}
+
 typedef enum {
     // Callers constructing grant events directly should identify whether the
     // decoded message starts an assignment or only updates one. UNKNOWN keeps
@@ -273,6 +281,18 @@ typedef struct {
        repeat naming another talker than this one starts the slot's next call and spends regroup_sg (issue #903). Kept
        apart from src, which a failed-CRC message (-F) also sets for the follow. */
     uint32_t checked_src;
+    /* The subscriber the slot's continuing assignment was last judged with by a committed policy decision, 0 none
+       (issue #1041): a stored new assignment, an admitted repeat naming a subscriber, a committed voice-start recheck
+       (a radio-only rejection that keeps the call included). Never set by an evaluation alone (grant_allowed() also
+       serves rejected candidates, deferrals and probes). A voice start whose own checked message names another
+       subscriber rechecks policy (p25_voice_start_recheck_named_talker()). Cleared with the assignment, at an accepted
+       END that discards the talker, and when a repeat names another call without a source. */
+    uint32_t judged_src;
+    /* 1 while the slot's continuing call is a telephone interconnect call, which carries no source field by design
+       (issue #1041, p25_sm_event_t::source_absent): set by a committed voice start whose message carries none, cleared
+       by one naming a talker or another kind or target, by an accepted END and by a new assignment. Published as
+       dsd_call_observation::source_absent, so the call state keeps a radio's call and a telephone call apart. */
+    uint8_t source_absent;
     p25_sm_published_identity published; // Identity last published for this slot's canonical call
 } p25_sm_slot_ctx_t;
 

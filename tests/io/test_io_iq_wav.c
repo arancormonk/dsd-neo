@@ -1197,9 +1197,15 @@ check_large_unfinalized(const char* path, int fd, int* skipped) {
         fclose(fp);
         return 1;
     }
-    if (dsd_test_grow_sparse(fd, size) != 0) {
-        DSD_FPRINTF(stderr, "SKIP: large unfinalized WAV: cannot make a sparse file here: %s\n", strerror(errno));
+    const int grown = dsd_test_grow_sparse(fd, size);
+    if (grown != 0) {
+        /* A file system that cannot hold the sparse file skips; any other failure to make it fails. */
+        DSD_FPRINTF(stderr, "%s: large unfinalized WAV: cannot make a sparse file here: %s\n",
+                    grown == DSD_TEST_SPARSE_SKIP ? "SKIP" : "FAIL", strerror(errno));
         fclose(fp);
+        if (grown != DSD_TEST_SPARSE_SKIP) {
+            return 1;
+        }
         *skipped = 1;
         return 0;
     }

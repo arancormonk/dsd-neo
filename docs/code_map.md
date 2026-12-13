@@ -2188,6 +2188,29 @@ Tests: `tests/engine/test_engine_trunk_scan.c` (`ENGINE_TRUNK_SCAN`) and
 - Target: `dsd-neo_platform`
 - Responsibilities: cross-platform primitives (audio backend, sockets, threading, timing, filesystem/curses
   compatibility, run-time library loading)
+  - 64-bit file offsets (issue #1027): every POSIX build compiles every file with `_FILE_OFFSET_BITS=64`, set by
+    `add_compile_definitions()` in the top-level `CMakeLists.txt` before the first subdirectory, so vendored code takes
+    it too, and on the command line, ahead of the forced `safe_api.h` include and every system header. On a 32-bit
+    glibc build the calls otherwise fail with EOVERFLOW: `stat()` and `fstat()` for a file over 2 GiB or one with a
+    64-bit inode number (overlayfs with `xino`, XFS, NFS), `readdir()` for an entry with such an inode, and the seeks
+    for an offset past 2 GiB. A FIFO given to `-i` was refused, an I/Q replay or `--iq-info` over 2 GiB failed, and
+    `dsd_dir_list()` stopped at the first such entry. 32-bit bionic already gives
+    `st_size`, `st_ino` and `d_ino` 64 bits; there the definition widens `off_t`, so seeks and offsets past 2 GiB work.
+    Where `off_t` is already 64-bit (every 64-bit platform) it changes no type's width (64-bit glibc maps the calls to
+    their `*64` names, the same functions). Windows is left out (MSVC ignores it, mingw-w64 would remap `off_t` and
+    `lseek`); its `dsd_stat_t` is `struct _stat64`. `file_compat.h` asserts, after the POSIX `dsd_stat_t` typedef,
+    that `off_t` and `dsd_stat_t`'s `st_size` and `st_ino` are 64-bit (C11 `_Static_assert`, C++ `static_assert`):
+    the check is on widths, so a file that includes it and would get a narrow layout (a 32-bit glibc build without the
+    definition) does not compile rather than hand another file a `dsd_stat_t` of another layout, while on a platform
+    whose types are already wide it passes with or without the definition; `st_ino` rather than `ino_t`, which 32-bit
+    bionic keeps at 32 bits while its `st_ino` holds 64. The APIs and types the project exchanges with external
+    libraries (libsndfile, curl, PulseAudio, PortAudio, libusb, Qt, mbelib-neo) pass no `off_t`, `ino_t` or `struct stat`, so the definition changes no external
+    call. On a 32-bit glibc build using the 32-bit time ABI, time stays 32-bit except in `file_identity_posix.c` (next
+    items): a stat call elsewhere fails there with EOVERFLOW for a file dated past 2038 (a toolchain that sets
+    `_TIME_BITS=64` itself, or a 64-bit-time ABI, does not have this limit). Tests: `PLATFORM_FILE_LARGE` (skips only where the
+    filesystem or the process's file-size limit cannot hold its sparse file; EOVERFLOW, which a narrow build gives,
+    fails), `PLATFORM_FILE_COMPAT` (a
+    FIFO through `dsd_stat_path()` and `dsd_open_stream_device_read()`)
   - Directory listing: `dsd_dir_list()` in `include/dsd-neo/platform/file_compat.h`, implemented once per
     platform in `file_compat_posix.c` and `file_compat_win32.c`
   - Environment overrides (#782): `include/dsd-neo/platform/env.h` (`src/platform/env.c`) is the program's only
@@ -2225,14 +2248,16 @@ Tests: `tests/engine/test_engine_trunk_scan.c` (`ENGINE_TRUNK_SCAN`) and
     missing file)
   - One file's identity (issue #902): `dsd_path_file_identity()` reads a regular file's `dsd_file_identity_t` without
     following a link: its size and modification time, whole seconds and nanoseconds apart so no date the file system
-    keeps overflows (`expect_path_file_identity` sets one in 2300); POSIX `lstat()` with 64-bit file offsets in a file of
-    its own (the project does not build with them; `src/platform/CMakeLists.txt` gives `file_identity_posix.c` alone
-    `_FILE_OFFSET_BITS=64` as a compile definition, ahead of the forced `safe_api.h` include, and the file asserts
-    `off_t` is 64-bit, so a 32-bit glibc or armv7 bionic build reads a file over 2 GiB; with `_TIME_BITS=64` too, so
-    32-bit glibc 2.34 and later read a file dated past 2038, asserted where the C library offers 64-bit time; no
-    `struct stat`, `off_t` or `time_t` leaves it). `file_compat_posix.c` cannot take the definitions, since
-    `file_compat.h` hands `struct stat` across files (`dsd_stat_t`): its regular-file openers open with `O_LARGEFILE`
-    and check the descriptor through the identity file (`dsd_fd_regular_file_internal()`). Decided limit: bionic on
+    keeps overflows (`expect_path_file_identity` sets one in 2300); POSIX `lstat()` in a file of its own,
+    `file_identity_posix.c`, built with 64-bit time as well as the 64-bit file offsets every POSIX file has:
+    `src/platform/CMakeLists.txt` gives it alone `_TIME_BITS=64` as a compile definition, ahead of the forced
+    `safe_api.h` include, so 32-bit glibc 2.34 and later read a file dated past 2038, asserted where the C library
+    offers 64-bit time. Invariant: 64-bit time changes the layout of `struct stat`, and so of `dsd_stat_t`, on 32-bit
+    glibc (its size differs with and without it, by an amount that depends on the C library and feature macros), and
+    the width asserts in `file_compat.h` pass for both, so no
+    `struct stat`, `dsd_stat_t` or `time_t` crosses that file's functions. Time is the only reason it stands apart:
+    the regular-file openers in `file_compat_posix.c` check their descriptor through it
+    (`dsd_fd_regular_file_internal()`), so a file dated past 2038 opens there too. Decided limit: bionic on
     armv7 has no 64-bit `time_t`; there a file dated past 2038 reads with its time wrapped (checked under qemu-arm: no
     error, the same value each read, so a change still shows), and a lookup that does fail leaves the recording kept by
     the unread rule below, holding nothing else. Windows reads the name itself, opened with
@@ -4682,6 +4707,56 @@ suite runs under this compiler.
     App-control's row-edit release (`tg_listen_blocked_slots()`) stays talkgroup-only on purpose (mode and allow-list
     blocks), judging each call as its protocol admits it: an NXDN Type-C call by the source fallback with the call's
     source (`nxdn_held_call_policy_source()`, 0 for a Type-D call), every other call by its target.
+  - P25 judges a talker named mid-call once (issue #1041): `p25_sm_slot_ctx_t::judged_src` is the subscriber the slot's
+    continuing assignment was last judged with by a committed decision (`p25_grant_store_slot_context()`, an admitted
+    repeat naming one in `p25_grant_duplicate_apply_identity()`, `p25_voice_start_commit_identity()`), never by
+    `grant_allowed()` alone; an accepted END, a release and a repeat naming another call without a source clear it. A
+    voice start with nothing else to update whose own message names another subscriber with its source check passed
+    (`p25_voice_start_names_unjudged_talker()`: not soft, special, non-local, inherited or anonymous) runs a
+    policy-only recheck (`p25_voice_start_recheck_named_talker()`): released as above, or the followed-call ledger takes
+    the talker; crypto, grant timing, media and the epoch are untouched. It covers Phase 2 SACCH and FACCH MAC_ACTIVE,
+    whose voice-user pass (`process_MAC_VPDU()`) moves the talker onto the slot before the voice start. Decided limit
+    (#1061): the SACCH of an ultraframe's fourth superframe names the inbound talker (TIA-102.BBAC-A §3.4), which may
+    differ from the audio's source; it is read like the others. Tests: `P25_SM_UNIFIED_CORE`
+    (`test_mac_active_named_talker_is_rechecked`, `_is_judged_once`, `test_unchecked_talker_is_not_rechecked`,
+    `test_named_talker_recheck_keeps_crypto`).
+  - A P25 special address in a source field (`$FFFFFC`-`$FFFFFF`, issue #1041) is source 0 to everything that
+    judges, stores, shows or labels a call's source (`p25_source_id_subscriber_or_zero()`; core code:
+    `dsd_position_source_names_radio()`): conventional publication (`p25_sm_conventional_source()`), grant admission,
+    preemption, the private-grant prefilters, slot storage, the route and carrier source, recent-activity rows, their
+    labels and notices, Phase 1 inbound data responses and SDRTrunk JSON playback; the affiliation, registration and
+    patch-member tables refuse it. The identity claims keep the raw value, which withdraws a talker's verdict
+    (`p25_sm_identity_claim::source_placeholder`, also for a Tait FQ-SUID or `$49` naming one, on the open call or on
+    the call the TDULC carrying it ended). On conventional and
+    trunked voice alike it never splits a call: a radio's call keeps the radio. Decided limits: a dispatcher keying as
+    `$FFFFFC` right after a radio whose terminator was missed is shown under that radio; a checked private voice user
+    with a special source and an unknown target 0 publishes no call and withdraws nothing. Tests:
+    `P25_SM_UNIFIED_CORE`, `P25_P1_LCW_GATING` (`test_conventional_special_source_*`), `P25_P2_VPDU_GRANTS`,
+    `P25_P1_PDU_PRIVATE_ALLOWLIST`, `P25_P1_PDU_ES_EXT`, `P25_PATCH_TRACKING`, `CORE_MBE_FILE_IO`.
+  - A P25 telephone interconnect call carries no source field (issue #1041, `dsd_call_snapshot::source_absent`, beside
+    `source_zero_checked`): LCO $06 and the Phase 2 telephone voice user (`p25_sm_event_t::source_absent`) never
+    inherit a talker, and in the identity comparison the mark is a talker of its own, so a radio's call and a
+    telephone call to the same address are separate calls, a sync-loss reopen included. Observers: the conventional
+    publish, the trunk state machine (`p25_sm_slot_ctx_t::source_absent`, kept for the slot's continuing call; a
+    repeat naming a talker on it is another call; a PTT that begins another transmission drops it) and the Phase 2
+    voice-user pass, whose observation opens the new call first; the voice start that follows changes the assignment
+    between the radio's call and the telephone call, either way round, and judges the new call (the voice-user note
+    leaves the mark for it).
+    A telephone LC on a call the canonical slot reopened without the mark (the ESS after a long fade, or an
+    identity-less voice epoch) puts it back as identity recovery (`p25_voice_canonical_lacks_telephone_mark()`). The
+    state machine's coalescing reads the store's own identity rule (`dsd_call_snapshot_contradicted_by()`). The address
+    is read as the call's target in every direction (TIA-102.AABF-D §7.4: outbound names the target). Decided limits:
+    a telephone grant repeated on the carrier of a radio's call to the same address keeps the radio until the telephone
+    voice user's voice start (one LDU1 or MAC_ACTIVE); a Phase 2 telephone voice user in a MAC_SIGNAL, which has no
+    voice start, and a grant update in the same MAC PDU as a telephone voice user, leave the radio on the assignment
+    until then, so such an update can republish it; a local `$49` or Tait full SUID naming a radio on a telephone call
+    does not clear the assignment's mark (#1062 ties the extension to its voice user); after a repeat naming a radio
+    replaces a telephone call, the radio's first voice user restarts the crypto classification, as after any repeat
+    naming another call; the post-END guards may hold back the first telephone update or voice user after a radio's
+    call ended within their windows; a Phase 2 radio known only by its home SUID is not told apart from a telephone
+    call. Tests: `CORE_CALL_STATE` (`test_source_absent_is_another_call_than_a_radio`), `P25_P1_LCW_GATING`
+    (`test_*_telephone_*`), `P25_SM_UNIFIED_CORE` (`test_p2_telephone_call_is_not_the_radios`,
+    `test_repeat_keeps_the_carrier_pair`).
   - A call whose target is unknown but whose source is known (`dsd_tg_policy_radio_blocked()`): the `-Y` voice gate
     holds no blocked radio (M17 stays outside policy) and the Qt block label names it.
   - The P25 Phase 2 verdict key carries the radio list's store id (`dsd_p25p2_policy_key::radio_store`), read from the
@@ -4695,8 +4770,8 @@ suite runs under this compiler.
     (there 0 is the roaming form, and after a fresh grant to the same target and kind the grant's talker is inherited,
     `p25_voice_start_preserve_assignment_source()`), nor does Phase 2. In the call state it is sticky
     for the epoch (kept through the end, the WAV close, the export verdict and ENDED probes; carried by a reacquired
-    epoch with the identity), and in the identity comparison it counts as a source: against a nonzero source, either
-    way round, it opens a new epoch. Display, aliases, position attribution, unit activity and the source-verdict mirror
+    epoch with the identity), and in the identity comparison it counts as a source: against a nonzero source or a
+    telephone call's `source_absent`, either way round, it opens a new epoch. Display, aliases, position attribution, unit activity and the source-verdict mirror
     still read 0 as no radio, and a history row whose call carries it takes no other source from a merge
     (`Event_History::source_zero_checked`). The Qt/Android history does not carry the mark: there a checked 0 is a
     source of 0 like any other, so a row may fold with a radio's on the same talkgroup inside the merge window
@@ -6994,8 +7069,9 @@ suite runs under this compiler.
     `dsd_audio_log_file_refusal()` logs the reason and each line as records of their own, at startup, by the input
     switch and by a live config load, which then fails, the rest of the config applied and autosave off for the
     session (`cfg_turn_autosave_off()`). Startup probes a regular file with no extension the same way, looking at the
-    name without following a link (`dsd_path_type_nofollow()`, built with 64-bit file offsets on every POSIX build, so
-    a capture over 2 GiB is a file on a 32-bit one too): only a pipe or character device named directly opens headless,
+    name without following a link (`dsd_path_type_nofollow()`; every POSIX build has 64-bit file offsets, so on a
+    32-bit one too a capture over 2 GiB is a file, and a FIFO with a 64-bit inode number passes the stream-device
+    check and its descriptor's): only a pipe or character device named directly opens headless,
     opened once without following a link and checked on its own descriptor, which libsndfile reads
     (`dsd_open_stream_device_read()`, POSIX), a link is refused and a failed lookup is an error. A failure before libsndfile reads a file (the seek, the
     duplicate descriptor, a missing argument, memory) is said as that error, never as a refusal of the file's format. A
@@ -9531,8 +9607,8 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
   or P25 Phase 1, from `lastsynctype` at the arm): once `lastsynctype` names any other (the hunt accepted another
   protocol's sync, or noCarrier forgot the last), it ends for the rest of the recording, so no other protocol's frame
   is read on a held grid. The first frame after acquisition, and
-  any grid no word placed, stay the crossing loop's: held at the acquisition's phase, a YSF frame sync read inner
-  symbols at the wrong sign and was missed. The decoder names the word the hunt accepted at its frame's entry: NXDN
+  any grid no word placed, are not held: held at the acquisition's phase, a YSF frame sync read inner symbols at the
+  wrong sign and was missed (P25's and YSF's acquiring words are measured on the seam's raw history instead, below). The decoder names the word the hunt accepted at its frame's entry: NXDN
   the FSW from its second symbol and YSF the frame sync from its second (the recording starts on the word's first
   sample, and the measurement needs a sample of margin before the first centre), DMR MS the 24 dibits below
   `dmr_payload_p`. An M17 preamble's `dsd_symbol_hold_sync_anchor()` lets the crossing loop back on. `processYSF()`
@@ -9540,7 +9616,7 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
   frame, and a grid held over the new carrier's hunt would keep the crossing loop off it. Tests:
   `DSP_SYMBOL_ANCHOR` (the hold rules, words with inner symbols, YSF's two readings), `SYMBOL_MATCHED_FILTER_SEAM`
   (hunt-hold), `NXDN_FRAME_ROUTING`, `DMR_MS_DATA`, `DMR_SYNTH_MS_CLEAR_VOICE`, `YSF_DCH_DECODE` (a cut frame arms
-  nothing), `DECODE_IQ_YSF_SYNTH`, `DECODE_IQ_YSF_ACQUIRE`, `DECODE_IQ_YSF_ACQUIRE_SYMBOLS`,
+  nothing), `DECODE_IQ_YSF_SYNTH`, `DECODE_IQ_YSF_ACQUIRE`, `DECODE_IQ_YSF_ACQUIRE_SYMBOLS`, `DECODE_IQ_YSF_REACQUIRE_SYMBOLS`,
   `DECODE_IQ_NXDN96_SYNTH_SYMBOLS`, `DECODE_IQ_NXDN48_SYNTH_SYMBOLS`.
   P25 Phase 1 on C4FM (`rf_mod` 0) is the fourth hunt-read caller. The P25 word ends in alternating outer symbols whose
   crossings, acted on a symbol late, left every frame the hunt read about a sample past its symbols (a whole sample on
@@ -9568,7 +9644,44 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
   way, none when they disagree or either declines. Its recorded centres asked a clean word for two samples where one
   was due, and the next word, held on that grid, lost an inner symbol and its frame; the walk-free reading alone moved
   too far after a re-acquisition in noise (11 and 9 dB: 0.7 and 1.4 % of exact AMBE blocks lost against main). A word
-  read on a held grid has no slips inside it and the two readings are one. YSF has no unarmed raw-history fallback.
+  read on a held grid has no slips inside it and the two readings are one.
+  YSF's word read with no recording armed (issue #1034: the first after an acquisition, a lapse, a reset, a cut frame
+  or one whose FICH named no payload) is measured on the seam's raw history as P25's acquiring word is (below; the
+  same locator, boxcar, dead zone and `slip_from_raw`), so the frame behind it is read on a measured grid, not where
+  the crossing loop left it, about two samples early on YSF's word (first frames read with tens of symbol errors on
+  clean signals). The locator leaves the named word's last symbol out, so 18 of its 19 named symbols are measured
+  (P25's last holds no crossing; YSF's, a +3 after a -3, does, but the smoothing past it is not in the history yet).
+  Only at 10 samples a symbol (`ANCHOR_YSF_RAW_SPS`) and on C4FM (`rf_mod` 0, as P25's): the measurement puts the
+  grid's centre sample on the symbols, while YSF's C4FM symbol is the mean of samples centre - 1 to centre + 2, half a
+  sample later; at 10 that reads clean, at 5 (24 kHz) a frame the hunt's grid read clean lost its FICH, and AUTO's GFSK
+  slicing reads other samples and crossings. Other spans and GFSK keep the hunt's grid, as before.
+  Unlike P25's, the measurement marks the anchor (`raw_mark`, stamped with `carrier_seq`, `symbol_clock_epoch` and the
+  span), moved or inside the dead zone. The YSF hunt arm at that frame's end binds the mark to its recording
+  (`unwalk_bound`) when the stamp holds, the family is YSF and no move is queued; the recording then sums the shifts it
+  takes until the word is named (`sync_walk`), the crossing loop's walk away from the measured grid. Only the word that
+  follows the frame with no gap (ending one symbol past its named count since the arm) is measured against it
+  (`ANCHOR_MEASURE_UNWALKED`): the grid moves as far as the walk-free reading, but no further than the larger of the two
+  corroborating readings, the recorded centres and the walk undone, that point the same way, and not at all when
+  neither does. The loop walks a measured grid about two samples back inside the next YSF word, and the recorded
+  reading then rounded to 0 against the walk-free 1: the plain agreed rule moved nothing, the word after was held a
+  sample off and lost (32 of 240 generated cases, off-air `ysf` 45 -> 42 frames). Holding that word instead lost more
+  in noise; the walk-free reading alone overshot near half a sample; the walk undone alone missed the clock drift over
+  the frame and vetoed real moves. It misses that drift when it corroborates too: with the transmitter's clock 75 ppm
+  fast or more it lets moves a sample too far through, and generated signals lose more frames than on main there
+  (572 and 677 against 499 and 616 at +75 and +100 ppm, 360 transmissions each), while from -100 to +50 ppm they lose
+  fewer in total; a single transmission can lose a frame to it at lower drift. Following the drift is issue #1035. Every other path drops the mark: any arm but that one (a frame's own, an
+  M17 hold, another family's hunt arm), any named word, P25's marked word, a lapse, every reset, the hunt accepting
+  another protocol's sync during the recording (held or not), a stamp or steady-clock change at the word. The matched
+  filter's switch-on behind the word resets the anchor but keeps `raw_mark` when the seam covered every sample it owed
+  (`dsd_symbol_anchor_filter_switched()`); a truncated hand-back drops it, and so does any span change, a fractional
+  rate's under one filter included (`dsd_symbol_anchor_span_changed()`, which keeps the recording). A PCM input
+  change seen inside a symbol (a TCP or UDP reconnect, an input switch: `dsd_opts::pcm_input_generation`) resets the
+  anchor, its mark and walk included, and gives back a move the symbol took (`symbol_pcm_input_changed()` in
+  `dsd_symbol.c`), so a move measured on the old input, P25's raw one included, does not land on the new one; the
+  span, the seam and the filters read the samples as before. A hunt read cut by a queued command (`input_interrupted`,
+  then `input_interrupt_seq`) is in the stamp too. Tests:
+  `DSP_SYMBOL_ANCHOR_YSF_HUNT`, `SYMBOL_MATCHED_FILTER_SEAM` (raw-mark), `DECODE_IQ_YSF_ACQUIRE_SYMBOLS`,
+  `DECODE_IQ_YSF_REACQUIRE_SYMBOLS`.
   NXDN's, DMR's and M17's words (`dsd_symbol_note_sync_anchor()`) keep their recorded centres, whatever
   `lastsynctype` a P25 frame left: their words and timing differ (NXDN48's 2400 grid and nine-symbol suffix, a DMR BS
   word read inside its burst, DMR MS armed a dibit early, M17's preamble hold and filter switch), and no frame of
@@ -9603,8 +9716,8 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
   symbol since and a filter's delay would not fit in the ring's 2048 samples (behind the 33-symbol NID they fit at
   96 kHz with room to spare), when the count held did not grow with the write index (a seam forgotten at a stream
   flush), at another span, or with a recording armed. A dropped frame never measures it, so the rollback leaves the
-  grid and the anchor as the hunt left them. Only the P25 note reads the seam; the other callers' words named with no
-  recording armed still measure nothing. The first unit of a transmission is then read within half a sample of its
+  grid and the anchor as the hunt left them. Only the P25 and YSF notes read the seam (YSF's with the same locator,
+  above); NXDN's, DMR's and M17's words named with no recording armed still measure nothing. The first unit of a transmission is then read within half a sample of its
   symbols at 24, 48, 72 and 96 kHz when the acquiring word sat three quarters of a sample off or more, and on the
   hunt's grid otherwise and at a fractional rate; from the second
   unit the grid sits within half a sample at 24, 48, 50, 72 and 96 kHz. Tests: `DSP_SYMBOL_ANCHOR` (P25's own hold, the measurement at
@@ -17288,7 +17401,8 @@ Private per-protocol modules worth knowing about:
   (an omitted field, as the trunk state machine reads it). A voice user that checks the source as 0 (issue #1036) is
   only one the exact eligibility rule admits (Core, the radio policy bullet "A source checked as the literal 0":
   trunking off, LCO $00 with S=0 or $03, explicit MFID $00, P=0, a hard RS decode, a nonzero target). While the call's
-  target and kind agree, it opens a new call, whose reports are anonymous, only when the call's source is nonzero; on a
+  target and kind agree, it opens a new call, whose reports are anonymous, only when the call's source is nonzero (or
+  the call is a telephone call, `source_absent`); on a
   call whose source is unknown it marks that call without opening another. Any other voice user naming source 0 ($00
   with S=1, a soft decode, another MFID) neither marks nor splits such a call. A voice user naming another target or
   kind splits the call on its own, whatever its source (`call_state_observation_changes_identity()`). A voice user that

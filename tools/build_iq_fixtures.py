@@ -739,11 +739,12 @@ P25_NO_HDU_SYNTH_SEED = 3801
 # of unmodulated carrier either side (the first and last I/Q sample repeated, so 0 Hz deviation) under seeded receiver
 # noise 30 dB below the carrier. Without that noise the discriminator reads the carrier as float rounding around 0, the
 # hunt's crossing loop walks on the rounding's sign, and the grid the frames meet differs between compilers' math (a
-# clang fast-math build acquired a frame later). The first frame's sync acquires; the second's
-# word is the first the symbol anchor measures, read while the hunt's crossing loop walked the grid, and measured on
+# clang fast-math build acquired a frame later). The first frame's sync acquires; until issue #1034 the second's
+# word was the first the symbol anchor measured, read while the hunt's crossing loop walked the grid, and measured on
 # the centres it was read on it moved the grid two samples where one was due: the third frame's word, held on that
-# grid, read the +1 between a +3 and a -3 at its 18th symbol as negative, and the frame (FN 3/8) was lost. It carries
-# <name>.dibits as the NXDN fixtures do.
+# grid, read the +1 between a +3 and a -3 at its 18th symbol as negative, and the frame (FN 3/8) was lost. The first
+# frame itself was read where the crossing loop left the grid (45 symbol errors) until its word was measured on the
+# matched filter's raw history (issue #1034). It carries <name>.dibits as the NXDN fixtures do.
 #
 # name, generator, symbol rate, frames, outer deviation Hz
 SLICER_SYNTH_AMPLITUDE = 0.5  # the carrier's magnitude at full scale 1.0: clear of the RF Level HOT advisory
@@ -757,6 +758,19 @@ YSF_ACQUIRE_SEED = 901
 YSF_ACQUIRE_HOLD_S = 0.05
 YSF_ACQUIRE_HOLD_CNR_DB = 30.0
 YSF_ACQUIRE_HOLD_NOISE_SEED = 7901
+#
+# ysf_reacquire_synth (issue #1034) is two transmissions of YSF_REACQUIRE_FRAMES V/D mode 2 frames of the same generator
+# (payload seeds YSF_REACQUIRE_SEED and YSF_REACQUIRE_SEED + 1; the first FN 1-3/8, the second FN 5-7/8) with
+# YSF_REACQUIRE_GAP_S of unmodulated carrier between them and YSF_ACQUIRE_HOLD_S either side, all under seeded receiver
+# noise 30 dB below the carrier, as ysf_acquire_synth's. The hunt acquires each transmission on its first frame's word,
+# the second with the YSF filter still on (the seam reads the raw stream a group delay ahead of the grid). Each frame
+# after an acquisition was read where the hunt's crossing loop left the grid, about two samples early, until its word
+# was measured on the matched filter's raw history. <name>.dibits holds one line per transmission.
+YSF_REACQUIRE_NAME = "ysf_reacquire_synth"
+YSF_REACQUIRE_FRAMES = 3
+YSF_REACQUIRE_SEED = 1034
+YSF_REACQUIRE_GAP_S = 0.15
+YSF_REACQUIRE_NOISE_SEED = 71034
 M17_SYNTH_DST = "N0CALL"
 M17_SYNTH_SRC = "LSF-FIRST"
 M17_SYNTH_TYPE = 0x0005  # stream, voice, no encryption, CAN 0
@@ -1953,15 +1967,16 @@ def ysf_fich_bits(fn):
     return sent
 
 
-def ysf_levels(frames, outer_sync=False, seed=YSF_SEED):
-    """The symbol levels of the generator's first frames (also the I/Q fixtures ysf_synth and ysf_acquire_synth)."""
+def ysf_levels(frames, outer_sync=False, seed=YSF_SEED, first_frame=0):
+    """The symbol levels of the generator's first frames (also the I/Q fixtures ysf_synth, ysf_acquire_synth and
+    ysf_reacquire_synth); the FICH numbers them from first_frame."""
     rng = np.random.default_rng(seed)
     levels = []
     for frame in range(frames):
         sync = bits_to_levels(msb_bits(YSF_FS, 40))
         if outer_sync:
             sync = 3.0 * np.sign(sync)
-        rest = ysf_fich_bits(frame % 8) + rng.integers(0, 2, YSF_PAYLOAD_BITS).tolist()
+        rest = ysf_fich_bits((first_frame + frame) % 8) + rng.integers(0, 2, YSF_PAYLOAD_BITS).tolist()
         levels += [sync, bits_to_levels(rest)]
     return np.concatenate(levels)
 
@@ -2268,6 +2283,45 @@ def ysf_acquire_hold(samples):
     head = np.full(hold, samples[0]) + sigma * (rng.standard_normal(hold) + 1j * rng.standard_normal(hold))
     tail = np.full(hold, samples[-1]) + sigma * (rng.standard_normal(hold) + 1j * rng.standard_normal(hold))
     return np.concatenate([head, samples, tail])
+
+
+def ysf_reacquire_samples():
+    """ysf_reacquire_synth's two transmissions and their levels (see YSF_REACQUIRE_NAME)."""
+    rng = np.random.default_rng(YSF_REACQUIRE_NOISE_SEED)
+
+    def hold(value, seconds):
+        count = int(seconds * SAMPLE_RATE_HZ)
+        sigma = abs(value) * 10 ** (-YSF_ACQUIRE_HOLD_CNR_DB / 20.0) / math.sqrt(2.0)
+        return np.full(count, value) + sigma * (rng.standard_normal(count) + 1j * rng.standard_normal(count))
+
+    parts = []
+    transmissions = []
+    for t in range(2):
+        levels = ysf_levels(YSF_REACQUIRE_FRAMES, seed=YSF_REACQUIRE_SEED + t, first_frame=4 * t)
+        samples = SLICER_SYNTH_AMPLITUDE * fm_from_levels(levels, 4800, rrc_response(0.2, 4800), 2700.0)
+        if parts:
+            samples = samples * (parts[-1][-1] / samples[0])  # the carrier's phase runs on across the gap
+            parts.append(hold(parts[-1][-1], YSF_REACQUIRE_GAP_S))
+        else:
+            parts.append(hold(samples[0], YSF_ACQUIRE_HOLD_S))
+        parts.append(samples)
+        transmissions.append(levels)
+    parts.append(hold(parts[-1][-1], YSF_ACQUIRE_HOLD_S))
+    return np.concatenate(parts), transmissions
+
+
+def build_ysf_reacquire_synth(out_dir):
+    """Write ysf_reacquire_synth and its dibits, one line per transmission (see YSF_REACQUIRE_NAME)."""
+    level_to_dibit = {level: dibit for dibit, level in DPMR_DIBIT_TO_LEVEL.items()}
+    samples, transmissions = ysf_reacquire_samples()
+    written = write_fixture(out_dir, YSF_REACQUIRE_NAME, samples, normalize=False)
+    lines = ["".join(str(level_to_dibit[float(level)]) for level in levels) for levels in transmissions]
+    text = "\n".join(lines) + "\n"
+    with open(os.path.join(out_dir, YSF_REACQUIRE_NAME + ".dibits"), "w", encoding="ascii", newline="\n") as handle:
+        handle.write(text)
+    written += len(text)
+    print(f"{YSF_REACQUIRE_NAME:28s} synth   {written // 1024:6d} KiB")
+    return written
 
 
 def build_slicer_synth(out_dir):
@@ -3754,6 +3808,7 @@ def derived_fixture_names():
         + [DPMR_SYNTH_NAME]
         + [entry[0] for entry in M17_SYNTH]
         + [entry[0] for entry in SLICER_SYNTH]
+        + [YSF_REACQUIRE_NAME]
         + [P25_NO_HDU_SYNTH_NAME]
         + [entry[0] for entry in NFM_SYNTH]
         + [entry[0] for entry in AM_SYNTH]
@@ -3814,6 +3869,7 @@ def build_all_derived(out_dir, dmr_synth_gen, speech_synth_gen, cache):
     total += build_dpmr_synth(out_dir)
     total += build_m17_synth(out_dir)
     total += build_slicer_synth(out_dir)
+    total += build_ysf_reacquire_synth(out_dir)
     total += build_p25_no_hdu_synth(out_dir)
     total += build_tetra_synth(out_dir)
     total += build_tetra_gap(out_dir)

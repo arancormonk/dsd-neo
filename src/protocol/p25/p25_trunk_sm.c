@@ -1712,6 +1712,14 @@ p25_grant_adjust_candidate(uint32_t target, dsd_tg_policy_decision* decision, co
     p25_grant_apply_planned_release((const p25_grant_eval_ctx_t*)ctx, target, decision);
 }
 
+/* The source a grant is judged, stored and described with: a subscriber, or 0 for none. A special address in the source
+   field ($FFFFFC-$FFFFFF) names no radio (issue #1041), so no radio row judges it; the identity claims still read the
+   raw ev->src. */
+static uint32_t
+p25_grant_policy_source(const p25_sm_event_t* ev) {
+    return (ev != NULL && ev->src > 0) ? p25_source_id_subscriber_or_zero((uint32_t)ev->src) : 0U;
+}
+
 /* A group grant is judged by the patch resolver (ADMIT): the supergroup, then its current members, with the planned
    lockout release applied to each candidate first. The candidates share the grant's source, so a radio block applies to
    whichever wins. */
@@ -1719,9 +1727,9 @@ static int
 p25_grant_eval_group_policy(const dsd_opts* opts, const dsd_state* state, const p25_sm_event_t* ev,
                             const p25_grant_eval_ctx_t* eval_ctx, dsd_tg_policy_decision* out_decision) {
     dsd_p25_patch_resolution resolution;
-    if (dsd_p25_patch_resolve(opts, state, (uint32_t)eval_ctx->tg, (uint32_t)ev->src, eval_ctx->encrypted_call,
-                              eval_ctx->data_call, DSD_P25_PATCH_RESOLVE_ADMIT, p25_grant_adjust_candidate, eval_ctx,
-                              &resolution)
+    if (dsd_p25_patch_resolve(opts, state, (uint32_t)eval_ctx->tg, p25_grant_policy_source(ev),
+                              eval_ctx->encrypted_call, eval_ctx->data_call, DSD_P25_PATCH_RESOLVE_ADMIT,
+                              p25_grant_adjust_candidate, eval_ctx, &resolution)
         != 0) {
         return -1;
     }
@@ -1740,7 +1748,7 @@ p25_grant_eval_policy(const dsd_opts* opts, const dsd_state* state, const p25_sm
         policy_ctx.encrypted_call = 0;
     }
     if (policy_ctx.is_indiv) {
-        if (dsd_tg_policy_evaluate_private_grant(opts, state, (uint32_t)ev->src, (uint32_t)ev->dst,
+        if (dsd_tg_policy_evaluate_private_grant(opts, state, p25_grant_policy_source(ev), (uint32_t)ev->dst,
                                                  policy_ctx.encrypted_call, policy_ctx.data_call, out_decision)
             != 0) {
             return -1;
@@ -1790,9 +1798,11 @@ p25_grant_track_src_tg(dsd_state* state, const p25_sm_event_t* ev, const p25_gra
     if (!state || !ev || !eval_ctx) {
         return;
     }
-    // Track RID<->TG mapping for accepted group grants only.
-    if (ev->src > 0 && eval_ctx->tg > 0) {
-        p25_ga_add(state, (uint32_t)ev->src, (uint16_t)eval_ctx->tg);
+    // Track RID<->TG mapping for accepted group grants only: a private grant's eval_ctx->tg is its destination, a radio,
+    // never a talkgroup (issue #1041).
+    const uint32_t source = p25_grant_policy_source(ev);
+    if (!eval_ctx->is_indiv && source != 0U && eval_ctx->tg > 0) {
+        p25_ga_add(state, source, (uint16_t)eval_ctx->tg);
     }
 }
 
@@ -2073,6 +2083,14 @@ p25_slot_apply_identity_claim(p25_sm_slot_ctx_t* slot_ctx, const dsd_state* stat
         if (claim->target != 0U) {
             checked |= (uint8_t)(claim->checked & P25_SM_IDENTITY_CHECKED_TARGET);
         }
+        /* Another call: a source the message left out is unknown, never the earlier call's talker (issue #1041). */
+        slot_ctx->source_absent = 0U; // another call: no longer the telephone call
+        if (claim->source == 0U) {
+            slot_ctx->src = 0;
+            slot_ctx->checked_src = 0U;
+            slot_ctx->judged_src = 0U;
+            checked &= (uint8_t)(P25_SM_IDENTITY_CHECKED_TARGET | P25_SM_IDENTITY_CHECKED_KIND);
+        }
     }
     slot_ctx->identity_checked = p25_sm_claim_withdraws(claim, checked);
     p25_slot_note_checked_talker(slot_ctx, claim);
@@ -2347,7 +2365,7 @@ p25_grant_fill_route(dsd_tg_policy_call_route* route, const p25_sm_event_t* ev, 
     }
     DSD_MEMSET(route, 0, sizeof(*route));
     route->target_id = (uint32_t)ota_target;
-    route->source_id = (uint32_t)((ev->src > 0) ? ev->src : 0);
+    route->source_id = p25_grant_policy_source(ev);
     route->freq_hz = freq;
     route->channel = ev->channel;
     route->slot = slot;
@@ -2686,6 +2704,8 @@ p25_grant_clear_one_slot_state(p25_sm_ctx_t* ctx, int slot) {
     ctx->slots[slot].target_id = 0;
     ctx->slots[slot].ota_tg = 0;
     ctx->slots[slot].src = 0;
+    ctx->slots[slot].judged_src = 0U;
+    ctx->slots[slot].source_absent = 0U;
     ctx->slots[slot].dst = 0;
     ctx->slots[slot].is_group = 0;
     ctx->slots[slot].identity_checked = 0;
@@ -2825,7 +2845,9 @@ p25_grant_store_slot_context(p25_sm_ctx_t* ctx, const dsd_state* state, const p2
     slot_ctx->channel = ev->channel;
     slot_ctx->target_id = target_id;
     slot_ctx->ota_tg = ev->is_group ? ev->tg : 0;
-    slot_ctx->src = ev->src;
+    slot_ctx->src = (int)p25_grant_policy_source(ev);
+    slot_ctx->judged_src = p25_grant_policy_source(ev);
+    slot_ctx->source_absent = 0U;
     slot_ctx->dst = ev->dst;
     slot_ctx->is_group = ev->is_group ? 1 : 0;
     slot_ctx->identity_checked = p25_sm_event_verdicts(ev);
@@ -2993,7 +3015,7 @@ p25_grant_store_vc_context(p25_sm_ctx_t* ctx, dsd_state* state, const p25_sm_eve
     ctx->vc_freq_hz = freq;
     ctx->vc_channel = ev->channel;
     ctx->vc_tg = target_id;
-    ctx->vc_src = ev->src;
+    ctx->vc_src = (int)p25_grant_policy_source(ev);
     ctx->vc_is_tdma = is_tdma_channel(state, ev->channel);
     if (state) {
         state->p25_p1_identity_pending = 0;
@@ -3260,7 +3282,9 @@ p25_grant_duplicate_names_another_call_than(const p25_sm_identity_claim held, co
 static int
 p25_grant_duplicate_names_another_call(const p25_sm_slot_ctx_t* slot_ctx, const dsd_state* state,
                                        const p25_sm_event_t* ev) {
-    return p25_grant_duplicate_names_another_call_than(p25_sm_slot_claim(slot_ctx, state), ev);
+    /* A repeat naming a talker on a telephone call's assignment (issue #1041) names a radio's call: another call. */
+    return p25_grant_duplicate_names_another_call_than(p25_sm_slot_claim(slot_ctx, state), ev)
+           || (slot_ctx->source_absent != 0U && p25_grant_policy_source(ev) != 0U);
 }
 
 /* A checked repeat @p ev naming another call than the assignment's as its checked messages named it (its talker the
@@ -3382,7 +3406,20 @@ p25_grant_duplicate_apply_identity(p25_sm_ctx_t* ctx, dsd_state* state, int call
         return;
     }
     const p25_sm_identity_claim claim = p25_sm_event_claim(ev);
+    const int talker_before = ctx->slots[call_slot].src;
     p25_slot_apply_identity_claim(&ctx->slots[call_slot], state, &claim);
+    /* The carrier's source follows the call the repeat now describes (issue #1041). */
+    if (ctx->vc_src == talker_before && ctx->vc_tg == ctx->slots[call_slot].target_id
+        && ctx->slots[call_slot].src != talker_before) {
+        ctx->vc_src = ctx->slots[call_slot].src;
+    }
+    /* The repeat passed admission naming this subscriber: the assignment was judged with it, and is a radio's call, no
+       longer a telephone call (issue #1041). A voice user's note leaves the telephone mark for its voice start, which
+       starts the radio's call in full (p25_voice_start_crosses_telephone_call()). */
+    if (p25_grant_policy_source(ev) != 0U) {
+        ctx->slots[call_slot].judged_src = p25_grant_policy_source(ev);
+        ctx->slots[call_slot].source_absent = 0U;
+    }
     if (!data_call) {
         p25_sm_merge_published_identity(&ctx->slots[call_slot].published, state, call_slot, &claim);
     }
@@ -4137,8 +4174,8 @@ p25_call_begin_coalesces_into_active_epoch(const dsd_state* state, int slot, con
         && dsd_call_state_protocol_family(current.protocol) != dsd_call_state_protocol_family(observation->protocol)) {
         return 0;
     }
-    if (current.ota_source_id != 0U && observation->ota_source_id != 0U
-        && current.ota_source_id != observation->ota_source_id) {
+    // The store's own identity rule, a telephone call against a radio's included (issue #1041).
+    if (dsd_call_snapshot_contradicted_by(&current, observation)) {
         return 0;
     }
     const double now_m = observed_m > 0.0 ? observed_m : dsd_decode_now_mono_s();
@@ -4233,6 +4270,7 @@ p25_call_publish_observation(p25_sm_ctx_t* ctx, const dsd_opts* opts, dsd_state*
         .ota_target_id = ota_target,
         .policy_target_id = p25_call_positive_id(slot_ctx->target_id),
         .ota_source_id = p25_call_positive_id(slot_ctx->src),
+        .source_absent = (uint8_t)(slot_ctx->source_absent != 0U && !p25_source_id_known(slot_ctx->src)),
         .channel = p25_call_positive_id(slot_ctx->channel),
         .frequency_hz = slot_ctx->freq_hz,
         .service_options = (uint16_t)service_options,
@@ -4373,6 +4411,8 @@ p25_voice_close_slot_media(p25_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* state, 
     ctx->slots[slot].algid = 0;
     ctx->slots[slot].keyid = 0;
     ctx->slots[slot].src = 0;
+    ctx->slots[slot].judged_src = 0U; // the next transmission is judged afresh
+    ctx->slots[slot].source_absent = 0U;
     ctx->slots[slot].identity_checked &= 0xFEU /* ~P25_SM_IDENTITY_CHECKED_SOURCE */;
     ctx->slots[slot].crypto_attempt_m = 0.0;
 }
@@ -4404,6 +4444,8 @@ p25_voice_close_slot_media_preserve_crypto(p25_sm_ctx_t* ctx, dsd_opts* opts, ds
     ctx->slots[slot].voice_active = 0;
     ctx->slots[slot].last_active_m = 0.0;
     ctx->slots[slot].src = 0;
+    ctx->slots[slot].judged_src = 0U; // the next transmission is judged afresh
+    ctx->slots[slot].source_absent = 0U;
     ctx->slots[slot].identity_checked &= 0xFEU /* ~P25_SM_IDENTITY_CHECKED_SOURCE */;
 }
 
@@ -4626,11 +4668,31 @@ p25_voice_start_is_p2_ptt(const p25_sm_ctx_t* ctx, const p25_sm_event_t* ev) {
     return ctx && ev && ctx->vc_is_tdma && ev->type == P25_SM_EV_PTT;
 }
 
+/* A telephone interconnect call carries no source field (issue #1041): a voice start that enters one on a slot whose call
+ * names a talker, or names a talker on a slot whose call is one, starts another call. */
+static int
+p25_voice_start_crosses_telephone_call(const p25_sm_slot_ctx_t* slot_ctx, const p25_sm_event_t* input) {
+    if (!input->identity_valid) {
+        return 0;
+    }
+    if (input->source_absent) {
+        return p25_source_id_known(slot_ctx->src);
+    }
+    return slot_ctx->source_absent != 0U && p25_source_id_known(input->src);
+}
+
+/* A telephone voice user on a slot not yet known to carry one publishes that its call has no source (issue #1041). */
+static int
+p25_voice_start_learns_telephone_call(const p25_sm_slot_ctx_t* slot_ctx, const p25_sm_event_t* input) {
+    return input->identity_valid && input->source_absent && slot_ctx->source_absent == 0U;
+}
+
 static int
 p25_voice_start_begins_new_epoch(const p25_sm_ctx_t* ctx, const p25_sm_slot_ctx_t* slot_ctx,
                                  const p25_sm_event_t* input, const p25_sm_event_t* call_ev, int ptt_retransmit) {
     return (p25_voice_start_is_p2_ptt(ctx, input) && !ptt_retransmit) || !p25_voice_slot_epoch_active(slot_ctx)
-           || p25_voice_start_target_changed(slot_ctx, call_ev) || p25_voice_start_source_changed(slot_ctx, call_ev);
+           || p25_voice_start_target_changed(slot_ctx, call_ev) || p25_voice_start_source_changed(slot_ctx, call_ev)
+           || p25_voice_start_crosses_telephone_call(slot_ctx, input);
 }
 
 static int
@@ -4879,18 +4941,51 @@ p25_voice_canonical_lacks_identity(const dsd_state* state, int slot, const p25_s
     return current.ota_target_id == target && current.ota_source_id == 0U;
 }
 
+/* A telephone voice user (issue #1041) on a call the canonical slot lost or reopened without its telephone mark (a
+ * sync-loss end, or the ESS reopening it from the assignment's target alone after a long fade): put the mark back
+ * as identity recovery does, without reclassifying the call. */
+static int
+p25_voice_canonical_lacks_telephone_mark(const dsd_state* state, int slot, const p25_sm_event_t* input,
+                                         const p25_sm_event_t* call_ev) {
+    if (!input->identity_valid || !input->source_absent) {
+        return 0;
+    }
+    dsd_call_snapshot current;
+    if (dsd_call_state_get(state, (uint8_t)slot, &current) <= 0) {
+        return 0;
+    }
+    if (current.phase == DSD_CALL_PHASE_ENDED) {
+        return current.end_reason == (uint8_t)DSD_CALL_END_SYNC_LOSS;
+    }
+    if (current.phase != DSD_CALL_PHASE_ACTIVE || !DSD_SYNC_IS_P25(current.protocol) || current.ota_source_id != 0U
+        || current.source_absent != 0U) {
+        return 0;
+    }
+    // An identity-less epoch the vocoder opened after a fade, or the assignment's own target reopened by the ESS.
+    return (current.ota_target_id == 0U && current.policy_target_id == 0U)
+           || current.ota_target_id == (uint64_t)(uint32_t)p25_grant_ota_target_id(call_ev);
+}
+
+static int
+p25_voice_canonical_needs_identity(const dsd_state* state, int slot, const p25_sm_event_t* input,
+                                   const p25_sm_event_t* call_ev) {
+    return p25_voice_canonical_lacks_identity(state, slot, input, call_ev)
+           || p25_voice_canonical_lacks_telephone_mark(state, slot, input, call_ev);
+}
+
 static p25_voice_start_changes_t
 p25_voice_start_classify_changes(const p25_sm_ctx_t* ctx, const dsd_state* state, int slot,
                                  const p25_sm_slot_ctx_t* slot_ctx, const p25_sm_event_t* input,
                                  const p25_sm_event_t* call_ev, int ptt_retransmit) {
     p25_voice_start_changes_t changes = {0};
     const int learned_source = !p25_source_id_known(slot_ctx->src) && p25_source_id_known(call_ev->src);
+    const int learned_telephone = p25_voice_start_learns_telephone_call(slot_ctx, input);
 
     changes.service_changed = p25_voice_start_service_changed(slot_ctx, call_ev);
     changes.new_epoch = p25_voice_start_begins_new_epoch(ctx, slot_ctx, input, call_ev, ptt_retransmit);
-    changes.requires_update = changes.new_epoch || changes.service_changed || learned_source;
+    changes.requires_update = changes.new_epoch || changes.service_changed || learned_source || learned_telephone;
     if (!changes.requires_update && p25_voice_slot_epoch_active(slot_ctx)
-        && p25_voice_canonical_lacks_identity(state, slot, input, call_ev)) {
+        && p25_voice_canonical_needs_identity(state, slot, input, call_ev)) {
         // new_epoch stays 0: the publish is a CONTINUE, which fills the ACTIVE epoch in place or, after a sync-loss
         // end, opens the resumed segment with the identity this event decoded.
         changes.requires_update = 1;
@@ -5062,6 +5157,33 @@ p25_voice_start_note_checked_talker(p25_sm_slot_ctx_t* slot_ctx, const p25_sm_ev
     }
 }
 
+/* The telephone-call mark belongs to the continuing call (issue #1041): kept by a start that names neither a talker nor
+ * another call, set by one that carries no source field, dropped otherwise. */
+static uint8_t
+p25_voice_start_next_source_absent(const p25_sm_slot_ctx_t* slot_ctx, const p25_sm_event_t* call_ev,
+                                   const p25_voice_start_changes_t* changes) {
+    if (call_ev->source_absent) {
+        return 1U;
+    }
+    /* A new transmission a PTT begins (not folded into the epoch on the air) is not the telephone call either. */
+    const int new_ptt_transmission = changes->new_epoch && changes->ptt_evidence && !changes->coalesce_canonical_epoch;
+    if (p25_source_id_known(call_ev->src) || p25_voice_start_target_changed(slot_ctx, call_ev)
+        || new_ptt_transmission) {
+        return 0U;
+    }
+    return slot_ctx->source_absent;
+}
+
+/* The slot's telephone-call mark (issue #1041); entering a telephone call forgets the radio's checked talker: the radio's
+ * call was another. */
+static void
+p25_slot_set_source_absent(p25_sm_slot_ctx_t* slot_ctx, uint8_t source_absent, const p25_sm_event_t* call_ev) {
+    slot_ctx->source_absent = source_absent;
+    if (call_ev->source_absent) {
+        slot_ctx->checked_src = 0U;
+    }
+}
+
 static void
 p25_voice_start_commit_identity(p25_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* state, int slot,
                                 const p25_sm_event_t* call_ev, const dsd_tg_policy_decision* decision,
@@ -5070,6 +5192,8 @@ p25_voice_start_commit_identity(p25_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* st
     p25_sm_slot_ctx_t* slot_ctx = &ctx->slots[slot];
     const int logical_slot = ctx->vc_is_tdma ? slot : 0;
     const uint8_t verdicts = p25_voice_start_committed_verdicts(slot_ctx, state, call_ev, changes);
+    const uint8_t source_absent =
+        p25_voice_start_next_source_absent(slot_ctx, call_ev, changes); // read before the slot changes
 
     if (changes->new_epoch) {
         p25_ptt_marker_invalidate(ctx, slot);
@@ -5094,6 +5218,8 @@ p25_voice_start_commit_identity(p25_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* st
     slot_ctx->ota_tg = call_ev->is_group ? call_ev->tg : 0;
     slot_ctx->dst = call_ev->is_group ? 0 : call_ev->dst;
     slot_ctx->src = call_ev->src;
+    slot_ctx->judged_src = p25_call_positive_id(call_ev->src); // the recheck's subscriber (build_identity: 0 or one)
+    p25_slot_set_source_absent(slot_ctx, source_absent, call_ev);
     slot_ctx->is_group = call_ev->is_group ? 1 : 0;
     slot_ctx->identity_checked = verdicts;
     slot_ctx->identity_rx_gen = dsd_state_reception_generation(state); // the verdicts were all read as they count now
@@ -5122,6 +5248,73 @@ p25_voice_start_commit_identity(p25_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* st
             slot_ctx->ptt_canonical_epoch = current.epoch;
         }
     }
+}
+
+/* A recheck rejected the call for more than a radio reason: the slot is released as before; the companion slot is
+ * untouched (p25_voice_release_or_preserve_companion()). */
+static void
+p25_voice_start_release_rejected(p25_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* state, int slot, double now_m) {
+    p25_call_end_slot(opts, state, slot, now_m);
+    p25_voice_close_slot_media(ctx, opts, state, slot);
+    p25_voice_clear_slot_grant(ctx, state, slot);
+    p25_voice_clear_slot_burst(state, slot);
+    p25_voice_release_or_preserve_companion(ctx, opts, state, slot, "policy-reject", "policy_reject_slot_only",
+                                            "policy-reject-slot-only");
+}
+
+/* Whether the voice start's own message names, with its source check passed (p25_sm_event_verdicts(): not soft, not
+ * a special address, not a home of another system), a subscriber the slot's assignment was not judged with
+ * (p25_sm_slot_ctx_t::judged_src). An inherited or anonymous source never counts. */
+static int
+p25_voice_start_names_unjudged_talker(const p25_sm_slot_ctx_t* slot_ctx, const p25_sm_event_t* input) {
+    return input->identity_valid && p25_source_id_known(input->src)
+           && (p25_sm_event_verdicts(input) & P25_SM_IDENTITY_CHECKED_SOURCE) != 0U
+           && (uint32_t)input->src != slot_ctx->judged_src;
+}
+
+/* A voice start that changes nothing else about the call but names a talker no committed decision judged (issue
+ * #1041: a Phase 2 MAC_ACTIVE whose voice user the VPDU pass already moved onto the slot): judge it as the voice start
+ * does, and nothing more. A rejection that is not only a radio's releases the slot; otherwise the followed-call ledger
+ * takes the call with that talker. No crypto, grant timing, media or epoch change. 0 when released. */
+static int
+p25_voice_start_recheck_named_talker(p25_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* state, int slot,
+                                     const p25_sm_event_t* call_ev, double now_m) {
+    dsd_tg_policy_decision decision;
+    DSD_MEMSET(&decision, 0, sizeof(decision));
+    p25_grant_eval_ctx_t eval_ctx;
+    const int admitted = grant_allowed(ctx, opts, state, call_ev, &decision, &eval_ctx, P25_GRANT_EVAL_RECHECK);
+    if (!admitted && !dsd_tg_policy_decision_only_radio_blocks(&decision)) {
+        p25_voice_start_release_rejected(ctx, opts, state, slot, now_m);
+        return 0;
+    }
+    p25_sm_slot_ctx_t* slot_ctx = &ctx->slots[slot];
+    p25_sm_diagf(opts, state, ctx, admitted ? "voice_source_recheck" : "voice_radio_blocked",
+                 "slot=%d target=%d src=%d", slot, p25_grant_ota_target_id(call_ev), call_ev->src);
+    dsd_tg_policy_call_route route;
+    p25_grant_fill_route(&route, call_ev, slot_ctx->freq_hz, ctx->vc_is_tdma ? slot : -1, 0,
+                         p25_grant_ota_target_id(call_ev));
+    (void)dsd_tg_policy_describe_followed_call(state, &route, &decision, p25_slot_followed_since(slot_ctx, now_m),
+                                               now_m);
+    ctx->vc_tg = p25_grant_target_id(call_ev, &decision); // the carrier's pair, as a committed voice start sets it
+    ctx->vc_src = call_ev->src;
+    slot_ctx->judged_src = (uint32_t)call_ev->src;
+    return 1;
+}
+
+/* A voice start that changes nothing about the call: a talker its own checked message names for the first time is
+ * judged (p25_voice_start_recheck_named_talker(), 0 when that released the slot); otherwise the fields it names are
+ * promoted, and a patched call is re-resolved on it. */
+static int
+p25_voice_start_apply_unchanged(p25_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* state, int slot,
+                                const p25_sm_event_t* input, const p25_sm_event_t* call_ev, double now_m) {
+    if (p25_voice_start_names_unjudged_talker(&ctx->slots[slot], input)
+        && !p25_voice_start_recheck_named_talker(ctx, opts, state, slot, call_ev, now_m)) {
+        return 0;
+    }
+    p25_voice_start_promote_identity(ctx, state, slot, input);
+    p25_p1_hdu_crypto_consume_identity(ctx, state, input);
+    p25_slot_refresh_patch(ctx, opts, state, slot, now_m);
+    return 1;
 }
 
 static int
@@ -5162,11 +5355,7 @@ p25_voice_start_apply_identity(p25_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* sta
     }
 
     if (!changes.requires_update) {
-        p25_voice_start_promote_identity(ctx, state, slot, input);
-        p25_p1_hdu_crypto_consume_identity(ctx, state, input);
-        // An unchanged identity skips the recheck; a patched call is still re-resolved on it.
-        p25_slot_refresh_patch(ctx, opts, state, slot, now_m);
-        return 1;
+        return p25_voice_start_apply_unchanged(ctx, opts, state, slot, input, &call_ev, now_m);
     }
 
     dsd_tg_policy_decision decision;
@@ -5177,12 +5366,7 @@ p25_voice_start_apply_identity(p25_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* sta
     // it. Any other rejection releases the slot as before; the companion slot is untouched either way.
     const int admitted = grant_allowed(ctx, opts, state, &call_ev, &decision, &eval_ctx, P25_GRANT_EVAL_RECHECK);
     if (!admitted && !dsd_tg_policy_decision_only_radio_blocks(&decision)) {
-        p25_call_end_slot(opts, state, slot, now_m);
-        p25_voice_close_slot_media(ctx, opts, state, slot);
-        p25_voice_clear_slot_grant(ctx, state, slot);
-        p25_voice_clear_slot_burst(state, slot);
-        p25_voice_release_or_preserve_companion(ctx, opts, state, slot, "policy-reject", "policy_reject_slot_only",
-                                                "policy-reject-slot-only");
+        p25_voice_start_release_rejected(ctx, opts, state, slot, now_m);
         return 0;
     }
     if (!admitted) {
@@ -5933,6 +6117,7 @@ p25_voice_clear_slot_grant(p25_sm_ctx_t* ctx, dsd_state* state, int slot) {
     }
     p25_ptt_marker_invalidate(ctx, slot);
     ctx->slots[slot].grant_active = 0;
+    ctx->slots[slot].judged_src = 0U;
     ctx->slots[slot].crypto_attempt_m = 0.0;
     // The slot's assignment is abandoned: a later call there, even of the same talkgroup, is followed anew.
     ctx->slots[slot].followed_since_m = 0.0;
@@ -8392,10 +8577,13 @@ p25_sm_conventional_target(const dsd_state* state, const p25_sm_event_t* ev, int
     return (uint32_t)call.ota_target_id;
 }
 
+/* The source a conventional call is published with: the message's own when it named one, read as a subscriber or 0
+ * (p25_source_id_subscriber_or_zero(): a special address names no radio, issue #1041; inside a radio's call it leaves
+ * that radio, whose checked verdict the claim, which keeps the raw value, takes away); otherwise the call's own. */
 static int
 p25_sm_conventional_source(const dsd_state* state, const p25_sm_event_t* ev, int slot) {
     if (ev->identity_valid) {
-        return ev->src;
+        return ev->src > 0 ? (int)p25_source_id_subscriber_or_zero((uint32_t)ev->src) : 0;
     }
     dsd_call_snapshot call;
     if (dsd_call_state_get(state, (uint8_t)slot, &call) <= 0 || call.phase != DSD_CALL_PHASE_ACTIVE
@@ -8599,6 +8787,12 @@ p25_sm_conventional_source_zero_checked(const dsd_opts* opts, const p25_sm_event
     return (uint8_t)(call->source == 0U && DSD_SYNC_IS_P25P1(call->protocol));
 }
 
+/* A telephone interconnect voice user carries no source field (issue #1041): its call is not a radio's. */
+static uint8_t
+p25_sm_conventional_source_absent(const p25_sm_event_t* ev, const p25_sm_conventional_call_t* call) {
+    return (uint8_t)(ev->identity_valid && ev->source_absent && call->source == 0U);
+}
+
 static int
 p25_sm_publish_conventional_voice(dsd_opts* opts, dsd_state* state, const p25_sm_event_t* ev, int ptt_retransmit) {
     if (!state || !ev) {
@@ -8624,6 +8818,7 @@ p25_sm_publish_conventional_voice(dsd_opts* opts, dsd_state* state, const p25_sm
         .priority = (uint8_t)(service_options & 0x07),
         .has_service_metadata = (uint8_t)has_service_metadata,
         .source_zero_checked = p25_sm_conventional_source_zero_checked(opts, ev, &call),
+        .source_absent = p25_sm_conventional_source_absent(ev, &call),
     };
     dsd_call_boundary boundary = DSD_CALL_BOUNDARY_CONTINUE;
     if (ev->identity_valid && ev->type == P25_SM_EV_PTT && !ptt_retransmit) {
@@ -9205,9 +9400,10 @@ p25_aff_touch(dsd_state* state, uint32_t rid) {
     return idx;
 }
 
+/* The registration and affiliation tables hold radios: a special address ($FFFFFC-$FFFFFF) names none (issue #1041). */
 void
 p25_aff_register(dsd_state* state, uint32_t rid) {
-    if (!state || rid == 0) {
+    if (!state || !p25_source_id_is_subscriber(rid)) {
         return;
     }
     (void)p25_aff_touch(state, rid);
@@ -9231,7 +9427,13 @@ p25_aff_serving_known(uint32_t serving_wacn, uint16_t serving_sys) {
 
 static int
 p25_aff_home_usable(const p25_home_id* home) {
-    return home != NULL && home->valid != 0U && home->id != 0U;
+    return home != NULL && home->valid != 0U && p25_source_id_is_subscriber(home->id);
+}
+
+/* A home that names a unit ID no radio can hold (a special address): malformed ownership evidence (issue #1041). */
+static int
+p25_aff_home_malformed(const p25_home_id* home) {
+    return home != NULL && home->valid != 0U && home->id != 0U && !p25_source_id_is_subscriber(home->id);
 }
 
 /* Whether entry @p idx is owned by @p home, learned on the serving system @p serving_wacn / @p serving_sys. */
@@ -9247,7 +9449,9 @@ p25_aff_owned_by(const dsd_state* state, int idx, const p25_home_id* home, uint3
 void
 p25_aff_register_assigned(dsd_state* state, uint32_t assigned, const p25_home_id* home, uint32_t serving_wacn,
                           uint16_t serving_sys) {
-    if (!state || assigned == 0U) {
+    /* A special address as the assigned address or the home unit is malformed: the table is left as it was, so it can
+       neither take an entry (evicting a radio's) nor clear an existing owner (issue #1041). */
+    if (!state || !p25_source_id_is_subscriber(assigned) || p25_aff_home_malformed(home)) {
         return;
     }
     const int owned = p25_aff_home_usable(home) && p25_aff_serving_known(serving_wacn, serving_sys);
@@ -9377,7 +9581,7 @@ p25_ga_find_free(const dsd_state* state) {
 
 void
 p25_ga_add(dsd_state* state, uint32_t rid, uint16_t tg) {
-    if (!state || rid == 0 || tg == 0) {
+    if (!state || !p25_source_id_is_subscriber(rid) || tg == 0) {
         return;
     }
     int idx = p25_ga_find_idx(state, rid, tg);

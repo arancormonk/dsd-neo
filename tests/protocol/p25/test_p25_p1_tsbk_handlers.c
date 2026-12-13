@@ -32,6 +32,7 @@
 #include <dsd-neo/runtime/decode_clock.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "dsd-neo/core/opts_fwd.h"
@@ -51,6 +52,7 @@ static int g_seed_count;
 static int g_grant_count;
 static int g_group_data_grant_count;
 static int g_indiv_data_grant_count;
+static uint32_t g_last_private_policy_src; /* the source the last private-call evaluation judged */
 static int g_mac_count;
 static unsigned long long g_mac_form[24];
 static int g_last_sg;
@@ -449,6 +451,7 @@ int
 dsd_tg_policy_evaluate_private_call(const dsd_opts* opts, const dsd_state* state, uint32_t src, uint32_t dst,
                                     int encrypted, int data_call, dsd_tg_policy_decision* out) {
     (void)state;
+    g_last_private_policy_src = src;
     if (!out) {
         return -1;
     }
@@ -1320,6 +1323,48 @@ test_standard_osp_data_grants_allow_channel_zero(void) {
     return rc;
 }
 
+/* Issue #1041: an individual data grant whose source field holds a special address names no radio: its prefilter judges
+   it without a source, and the grant reaches the state machine. */
+static int
+test_standard_osp_individual_data_special_source(void) {
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(dsd_opts));
+    dsd_state* state = (dsd_state*)calloc(1, sizeof(dsd_state));
+    uint8_t tsbk[TSBK_BYTES_PER_BLOCK] = {0};
+    char out[2048];
+    int rc = 0;
+    if (!opts || !state) {
+        free(opts);
+        free(state);
+        return 1;
+    }
+    reset_calls();
+    g_channel_freq = 851012500;
+    opts->trunk_enable = 1;
+    opts->trunk_tune_private_calls = 1;
+    opts->trunk_tune_data_calls = 1;
+    opts->trunk_tune_enc_calls = 1;
+    state->p25_cc_freq = 851000000;
+    g_last_private_policy_src = 0xFFFFFFFFU;
+    tsbk[0] = 0x10;
+    tsbk[2] = 0x10;
+    tsbk[3] = 0x01;
+    tsbk[4] = 0x01;
+    tsbk[5] = 0x02;
+    tsbk[6] = 0x03;
+    tsbk[7] = 0xFF;
+    tsbk[8] = 0xFF;
+    tsbk[9] = 0xFD;
+    if (capture_standard_osp_data_output(opts, state, tsbk, out, sizeof(out)) != 0) {
+        rc = 1;
+    }
+    rc |= expect_int("osp individual data special source judged without a source", (int)g_last_private_policy_src, 0);
+    rc |= expect_int("osp individual data special source callback", g_indiv_data_grant_count, 1);
+    dsd_state_ext_free_all(state);
+    free(state);
+    free(opts);
+    return rc;
+}
+
 static int
 test_standard_osp_individual_data_allowlist_blocks_unknown(void) {
     static dsd_opts opts;
@@ -2004,6 +2049,7 @@ main(void) {
     rc |= test_standard_osp_data_grants_require_control_channel();
     rc |= test_standard_osp_data_grants_allow_channel_zero();
     rc |= test_standard_osp_individual_data_allowlist_blocks_unknown();
+    rc |= test_standard_osp_individual_data_special_source();
     rc |= test_mfid90_regroup_add_delete();
     rc |= test_mfid_a4_patch_and_simulselect_paths();
     rc |= test_mfid90_extended_function_supergroup_state();

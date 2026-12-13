@@ -18,9 +18,11 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include "../../test_support/radio_policy_test.h"
 #include "dsd-neo/core/enc_lockout.h"
 #include "dsd-neo/core/opts_fwd.h"
 #include "dsd-neo/core/safe_api.h"
+#include "dsd-neo/core/source_alias.h"
 #include "dsd-neo/core/state_fwd.h"
 #include "dsd-neo/protocol/p25/p25_cc_candidates.h"
 
@@ -404,6 +406,45 @@ main(void) {
     rc |= expect_true("p1 pdu encrypted private grant reaches probe policy", st.p25_sm_tune_count == before + 1);
     mpdu[8] = 0x00;
     opts.trunk_tune_enc_calls = 1;
+
+    /* Issue #1041: a source field holding a special address names no radio. The prefilter judges the grant without a
+       source, so a radio row for that number refuses nothing, and the activity row names no source. */
+    rc |=
+        expect_true("radio row on a special address", dsd_test_install_radio_policy(&st, 0xFFFFFDU, "B", 0, 0, 0) == 0);
+    mpdu[3] = 0xFF;
+    mpdu[4] = 0xFF;
+    mpdu[5] = 0xFD; // source: System Default
+    before = st.p25_sm_tune_count;
+    opts.trunk_is_tuned = 0;
+    (void)p25_decode_pdu_trunking(&opts, &st, mpdu, sizeof mpdu);
+    rc |= expect_true("p1 pdu private grant from a special address tunes", st.p25_sm_tune_count == before + 1);
+    dsd_recent_activity_entry special_entry;
+    rc |= expect_true("special-source private grant activity", recent_activity(&st, &special_entry));
+    rc |= expect_true("special-source activity has no source", special_entry.observation.ota_source_id == 0U);
+    rc |= expect_true("special-source activity text names no source",
+                      strstr(special_entry.notice, "SRC") == NULL && strstr(special_entry.notice, "16777213") == NULL);
+    /* The individual data grant's prefilter (opcode 0x10) judges the same way. */
+    uint8_t data_grant[64];
+    DSD_MEMSET(data_grant, 0, sizeof data_grant);
+    data_grant[0] = 0x37;
+    data_grant[3] = 0xFF;
+    data_grant[4] = 0xFF;
+    data_grant[5] = 0xFD; // source: System Default
+    data_grant[6] = 0x02;
+    data_grant[7] = 0x10;  // Individual Data Channel Grant MBT
+    data_grant[21] = 0x01; // target 1
+    data_grant[22] = 0x10;
+    data_grant[23] = 0x0A; // channel
+    data_grant[24] = 0x10;
+    data_grant[25] = 0x0A;
+    before = st.p25_sm_tune_count;
+    opts.trunk_is_tuned = 0;
+    (void)p25_decode_pdu_trunking(&opts, &st, data_grant, sizeof data_grant);
+    rc |= expect_true("p1 pdu data grant from a special address tunes", st.p25_sm_tune_count == before + 1);
+    dsd_source_alias_install(&st, NULL);
+    mpdu[3] = 0x00;
+    mpdu[4] = 0x00;
+    mpdu[5] = 0x02;
 
     rc |= expect_true("policy seed group grant", seed_policy_group(&st, 0x1234u, "A", "TG-ALLOW") == 0);
     DSD_MEMSET(mpdu, 0, sizeof mpdu);
