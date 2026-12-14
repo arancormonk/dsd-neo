@@ -713,9 +713,39 @@ dsd_engine_setup_parse_udp_input(dsd_opts* opts) {
     return 0;
 }
 
+/* The output -o (or a host, or a config) named, read the one way the CLI's value check reads it (issue #1037). */
+static dsd_output_backend
+dsd_engine_output_backend(const dsd_opts* opts) {
+    dsd_output_backend backend = DSD_OUTPUT_BACKEND_NONE;
+    (void)dsd_output_spec_classify(opts->audio_out_dev, &backend);
+    return backend;
+}
+
+/* An output that is none refuses the start before any input opens (an unknown name never falls back to Pulse); one
+   in another case is read as its lower-case scheme. -1 when refused. */
+static int
+dsd_engine_setup_check_output(dsd_opts* opts) {
+    const dsd_output_spec_status st = dsd_output_spec_classify(opts->audio_out_dev, NULL);
+    if (st == DSD_OUTPUT_SPEC_BAD_PORT) {
+        /* Said as the endpoint reader always said it, naming the port and the spec (a host's own value: the command
+           line's is refused before any start). */
+        char host[sizeof opts->udp_hostname];
+        int port = 0;
+        host[0] = '\0';
+        (void)dsd_endpoint_spec_read(opts->audio_out_dev, 1, host, sizeof host, &port);
+        return -1;
+    }
+    if (st != DSD_OUTPUT_SPEC_OK) {
+        LOG_ERROR("Invalid audio output (-o): %s\n", dsd_output_spec_refusal(st));
+        return -1;
+    }
+    dsd_output_spec_normalize_scheme(opts->audio_out_dev);
+    return 0;
+}
+
 static int
 dsd_engine_setup_parse_m17_udp_output(dsd_opts* opts) {
-    if (strncmp(opts->audio_out_dev, "m17udp", 6) != 0) {
+    if (dsd_engine_output_backend(opts) != DSD_OUTPUT_BACKEND_M17UDP) {
         return 0;
     }
     if (dsd_endpoint_spec_read(opts->audio_out_dev, 1, opts->m17_hostname, sizeof opts->m17_hostname, &opts->m17_portno)
@@ -1234,7 +1264,7 @@ dsd_engine_setup_parse_pulse_input(dsd_opts* opts) {
 
 static int
 dsd_engine_setup_parse_udp_output(dsd_opts* opts, dsd_state* state) {
-    if (strncmp(opts->audio_out_dev, "udp", 3) != 0) {
+    if (dsd_engine_output_backend(opts) != DSD_OUTPUT_BACKEND_UDP) {
         return 0;
     }
     if (dsd_endpoint_spec_read(opts->audio_out_dev, 1, opts->udp_hostname, sizeof opts->udp_hostname, &opts->udp_portno)
@@ -1270,17 +1300,18 @@ dsd_engine_setup_parse_udp_output(dsd_opts* opts, dsd_state* state) {
 
 static int
 dsd_engine_setup_parse_simple_outputs(dsd_opts* opts) {
-    if (strncmp(opts->audio_out_dev, "pulse", 5) == 0) {
+    const dsd_output_backend backend = dsd_engine_output_backend(opts);
+    if (backend == DSD_OUTPUT_BACKEND_PULSE) {
         opts->audio_out_type = 0;
         if (parse_audio_output_string(opts, opts->audio_out_dev + 5) != 0) {
             return -1;
         }
     }
-    if (strncmp(opts->audio_out_dev, "null", 4) == 0) {
+    if (backend == DSD_OUTPUT_BACKEND_NULL) {
         opts->audio_out_type = 9;
         opts->audio_out = 0;
     }
-    if (strncmp(opts->audio_out_dev, "-", 1) == 0) {
+    if (backend == DSD_OUTPUT_BACKEND_STDOUT) {
         const int fd = dsd_fileno(stdout);
         if (fflush(stdout) != 0 || dsd_set_binary_mode(fd) != 0) {
             LOG_ERROR("Unable to configure stdout for binary audio output\n");
@@ -1431,18 +1462,30 @@ dsd_engine_setup_parse_radio_specs(dsd_opts* opts) {
     return dsd_normalize_airspy_input_spec(opts) != 0 ? -1 : 0;
 }
 
+/* What setup refuses before any input opens: an output that is none (dsd_engine_setup_check_output()) and an
+   iqreplay: input no --iq-replay asked for. -1 when refused. */
+static int
+dsd_engine_setup_check_specs(dsd_opts* opts) {
+    if (dsd_engine_setup_check_output(opts) != 0) {
+        return -1;
+    }
+    if (dsd_opts_audio_in_dev_is_iqreplay_spec(opts->audio_in_dev) && !opts->iq_replay_requested) {
+        LOG_ERROR("Direct -i iqreplay:... is not supported. Use --iq-replay <path>.\n");
+        return -1;
+    }
+    opts->iq_replay_active = dsd_opts_audio_in_dev_is_iqreplay_spec(opts->audio_in_dev) ? 1 : 0;
+    return 0;
+}
+
 static int
 dsd_engine_setup_io(dsd_opts* opts, dsd_state* state) {
     if (!opts || !state) {
         return -1;
     }
     s_tuning_notice_owed = ENGINE_TUNING_NOTICE_NONE;
-
-    if (dsd_opts_audio_in_dev_is_iqreplay_spec(opts->audio_in_dev) && !opts->iq_replay_requested) {
-        LOG_ERROR("Direct -i iqreplay:... is not supported. Use --iq-replay <path>.\n");
+    if (dsd_engine_setup_check_specs(opts) != 0) {
         return -1;
     }
-    opts->iq_replay_active = dsd_opts_audio_in_dev_is_iqreplay_spec(opts->audio_in_dev) ? 1 : 0;
     if (dsd_engine_setup_parse_udp_specs(opts) != 0) {
         return -1;
     }
@@ -5883,8 +5926,10 @@ dsd_engine_decode_clock_leave_replay(dsd_opts* opts, dsd_state* state) {
     dsd_state_rebase_decode_timestamps(opts, state);
 }
 
-static int
-engine_run_session(dsd_opts* opts, dsd_state* state, const dsd_engine_lifecycle_hooks* hooks) {
+/* What a run starts from, before anything of it runs: no input failure, nothing processed, no Signal search visit, no
+   earlier session's manual tune, fresh filters and FEC tables. */
+static void
+engine_run_session_reset(dsd_state* state) {
     dsd_input_failure_clear();
     /* Nothing of this run's input is processed yet: a run that ends so autosaves nothing (issue #1024). */
     dsd_input_processing_reset();
@@ -5898,6 +5943,11 @@ engine_run_session(dsd_opts* opts, dsd_state* state, const dsd_engine_lifecycle_
     dsd_symbol_matched_filter_reset(state);
     InitAllFecFunction();
     CNXDNConvolution_init();
+}
+
+static int
+engine_run_session(dsd_opts* opts, dsd_state* state, const dsd_engine_lifecycle_hooks* hooks) {
+    engine_run_session_reset(state);
 
     if (dsd_socket_init() != 0) {
         DSD_FPRINTF(stderr, "Failed to initialize socket subsystem\n");
@@ -5919,7 +5969,12 @@ engine_run_session(dsd_opts* opts, dsd_state* state, const dsd_engine_lifecycle_
 
     /* An I/Q replay decodes on its capture's clock (issue #572). Selected first, before common setup writes its first
        record (the P25 SM log's event=init) and before the stream, the watchdog or a frontend reads the clock. Only on
-       a state no run has used yet; this run uses it. */
+       a state no run has used yet; this run uses it. An output that is none refuses the run first (issue #1037), before
+       a replay is read or the clock moves. */
+    if (dsd_engine_setup_check_output(opts) != 0) {
+        rc = 1;
+        goto ENGINE_OUT;
+    }
     const int enter_rc = dsd_engine_decode_clock_enter_replay(opts, state);
     state->engine_fresh = 0U;
     /* A state an earlier run used may still say its carrier was two-slot TDMA: this run proves its own. */

@@ -6149,7 +6149,9 @@ suite runs under this compiler.
       (`dsd_user_config_copy_retained_input()`, only when it changed) so the terminal's Save writes it too.
       `--validate-config` refuses a file input whose `file_path` is a spec kind no config can start
       (`k_file_path_spec_kinds` in `config_user_validation.cpp`: `iqreplay:`, and `iqtcp:` / `iqudp:` and `ifaudio`,
-      which have a source of their own). A receiver's IF audio source (issue #947, `DSDCFG_INPUT_IFAUDIO`):
+      which have a source of their own, and a name starting with `-` that is not `-`, issue #1037; a live apply refuses
+      `-` too, `cfg_live_file_path_refusal()` in `app_command_queue.c`, also for a sourceless patch merged into a
+      retained file input). A receiver's IF audio source (issue #947, `DSDCFG_INPUT_IFAUDIO`):
       `if_device` (held as `pulse_source`: a refused name fails the load, `is_device_key()`; a save of one the INI cannot
       hold fails), `if_freq`, and the IF settings `if_hz` / `if_spectrum` / `if_channel` (`dsdneoUserConfig::if_settings`,
       applied to `dsd_opts::real_if` and saved for this source only), each with an `_is_set` flag the retained-input
@@ -6206,7 +6208,7 @@ suite runs under this compiler.
     is (`--rdio-api-url` then refuses a value that is empty or starts with `-`, rather than sending uploads there) (the eight that validate a port, an address or a TETRA value
     included, so `--api -T --api 0` turns no trunking on). Bootstrap reads its own options in place, `--config`'s
     optional path, `--validate-config`'s and `--profile`'s name with them, and leaves `-s` to getopt itself: the parse
-    sets `opts->input_rate_cli_seen` where it reads `-s`, so `-o -s` sets no rate. So `--rdio-api-key --print-config`
+    sets `opts->input_rate_cli_seen` where it reads `-s`, so a `-s` taken as another option's value sets no rate. So `--rdio-api-key --print-config`
     is a key and a profile named `--` ends no options.
     The structural check runs first (issue #1037): `dsd_cli_check_argv()` (`src/runtime/cli/argv_check.c`, pure) reads the
     argv as the two passes do, in one walk (the long pre-scan while it lasts, then getopt's clusters, a short value letter
@@ -6225,6 +6227,23 @@ suite runs under this compiler.
     host deciding before it opens a receiver (the Android service, through `nativeCheckArgv()`). Compaction then puts
     every short option, with its separate value, ahead of the operands (`compact_partition_operands()`, a stable in-place
     partition after the long options are taken out), so every getopt reads all options and `-r`'s files are the suffix.
+    The value pass follows a sound structure (issue #1037 part 2): `dsd_cli_check_values()` (`argv_values.c`, pure)
+    walks the same walk (`dsd_cli_argv_walk()` in the private `argv_internal.h`, which hands it each value as the
+    parser applies it: a separate value, the rest of a short cluster, what follows `=` in a supported form, each `-r`
+    file) and refuses the first of: a file or folder value that is empty, starts with `-`, holds a control character or
+    is longer than its option holds (`k_path_options`, every path option, in the option's own words); an `-i`/`-o`
+    value starting with `-` other than `-` or holding a control character, and an `-o` that is no output
+    (`dsd_output_spec_classify()` in `input_spec.c`, which the engine and the config snapshot read outputs through too;
+    a config's or host's device name is not judged for control characters); a short option's empty value; `-X` other
+    than 11 hex digits; `-M` with a control character; `-M`, `--trunk-scan-hold`, `--rdio-api-url` and `--api-token`
+    longer than what holds them (`k_sized_options`); a lone `.ini` argument checked as `--config`'s value.
+    `dsd_cli_refuse_malformed_argv()` and `dsd_runtime_check_start_argv()` run both checks. Nothing else is checked
+    there (numbers, choices, keys, long options' empty values are their options' own, in parse order), and what a
+    config, the environment or the filesystem decides stays where it is applied. Diagnostics quote a command-line value only through `dsd_cli_value_is_printable()` (decided
+    on the whole original value; `CLI_Q`/`CLI_QA` in `args.c`), and trunk-scan logs name a target whose id is not
+    printable by list and row (`TRUNK_SCAN_SHOWN()`) once the runtime targets exist, and by its row in its file
+    before that (`TRUNK_SCAN_TARGET_SHOWN()`: the start-up warnings over the merged lists, which can name two targets
+    alike when two files hold such ids on one row; a decided limit), so no swallowed option reaches the log.
     `dsd_cli_option_takes_free_value()` names the options whose value is any text whatever it starts with, an option's
     name included (`--api-token`, `--api-token-file`, `--rdio-api-key`, `--profile`, `--key-profile-ref`,
     `--trunk-scan-hold` and the CSV paths), which compaction steps over even when it starts with `-` and the structural
@@ -26926,7 +26945,7 @@ from; `connection`, a process-wide generation); while a session's `reopen()` run
 reopen (`reopening`), so the poll never reads the gap between the old connection's close and the new one's publish as
 not ready, and a failed reopen then publishes its own. Every session gets a connection of its own:
 `DecoderService.startDecoding()`, after IDLE→STARTING and before `nativeConfigure()`, first checks the arguments'
-structure as the bootstrap checks it first (`DsdNative.nativeCheckArgv()` → `dsd_runtime_check_start_argv()`, issue
+structure and values as the bootstrap checks them first (`DsdNative.nativeCheckArgv()` → `dsd_runtime_check_start_argv()`, issue
 #1037; it fails closed; `android/start_argv.cpp` converts the UTF-16 arguments, without JNI, `ANDROID_START_ARGV`), before
 the checkpoint that ends a retired attempt: a refused start ends before any take or configure as the attempt's `configuration` failure
 (`kAttemptConfiguration`, 15), its text "The decoder arguments were refused: <reason>." naming an option or an argument's
@@ -28785,12 +28804,16 @@ no tee-off command (as As saved); auto-start with an attached serial it cannot r
 
 #### Qt start check (issue #1044)
 
-The builder checks every argv it builds as the decoder's structural check (`dsd_cli_check_argv()`, #1037) will, on the
+The builder checks every argv it builds as the decoder's structural check (`dsd_cli_check_argv()`, #1037) and its
+value check (`dsd_cli_check_values()`: file names starting with `-`, `-o` outputs and the other values it covers) will,
+on the
 argv the Android service would hand the bootstrap (`Utf8Argv` in `session_args.cpp`: the program name first, each
 element by `dsd_utf16_to_utf8()`, an unpaired surrogate U+FFFD, U+0000 refused as unreadable, every copy erased). Every
 Qt argv starts `--frontend none`, so the bootstrap's lone-`.ini` shortcut never applies. It runs at the end of
 `session_args_build()` (the app receiver's tail, a recording folder and the DMR channels path included) and of
-`session_args_scan_build_lists()`, after every existing refusal, whose codes and sentences are unchanged; a held scan's
+`session_args_scan_build_lists()`, after every existing refusal, whose codes and sentences are unchanged (stored paths
+starting with `-` are written `./-name` by `stored_path_arg()`, and a saved system's channels file too long for the
+decoder is left out of the check as the start leaves it out); a held scan's
 argv is checked again (`session_args_argv_sound()`). A refusal is `SessionArgsError::ExtraStructure`
 ("extra-structure") with a `SessionArgsFault`: the field (`SessionArgsField`: the source's extra arguments, the app's,
 the decode options, or the item for a stored value) and the decoder's own value-free sentence

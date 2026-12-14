@@ -312,6 +312,19 @@ test_recording_args(void) {
            error == SessionArgsError::None && at > args.indexOf(QStringLiteral("-t"))
                && args.mid(at, want.size()) == want && args.count(QStringLiteral("-7")) == 1);
 
+    /* A relative folder starting with '-' (issue #1037) reaches the decoder as ./-name, its journal under it too, and
+       the checked build takes it. */
+    const QString dashed_folder = prefs.recordingFolder;
+    prefs.recordingFolder = QStringLiteral("-calls");
+    args = session_args_build(sys, prefs, &error);
+    const qsizetype dash_at = args.indexOf(QStringLiteral("-7"));
+    expect("a dash-leading recording folder is written ./-name",
+           error == SessionArgsError::None && dash_at >= 0 && dash_at + 3 < args.size()
+               && args.at(dash_at + 1) == QStringLiteral("./-calls")
+               && args.at(dash_at + 2) == QStringLiteral("--wav-journal")
+               && args.at(dash_at + 3) == QStringLiteral("./-calls/recordings.jsonl"));
+    prefs.recordingFolder = dashed_folder;
+
     prefs.recordCalls = false;
     prefs.recordUnknownOnly = false;
     args = session_args_build(sys, prefs, &error);
@@ -2286,6 +2299,26 @@ test_if_audio_input_refused() {
         expect(path, error == SessionArgsError::None && at >= 0 && at + 1 < args.size()
                          && args.at(at + 1) == QString::fromLatin1(path));
     }
+    /* A stored relative path starting with '-' reaches the decoder as ./-name, which it takes as that file (issue
+       #1037: a path value starting with '-' is refused, as a swallowed option could be one); others stay as stored. */
+    {
+        QVariantMap dashed;
+        dashed["sourceType"] = "file";
+        dashed["filePath"] = "-capture.wav";
+        dashed["decodeFlag"] = "-fa";
+        dashed["chanCsvPath"] = "-chan.csv";
+        dashed["srcCsvPath"] = "/data/-src.csv";
+        SessionArgsError error = SessionArgsError::None;
+        const QStringList args = session_args_build(dashed, SessionArgPrefs(), &error);
+        const qsizetype in = args.indexOf(QStringLiteral("-i"));
+        const qsizetype chan = args.indexOf(QStringLiteral("-C"));
+        const qsizetype src = args.indexOf(QStringLiteral("--src-csv"));
+        expect("a dash-leading stored file path is written ./-name",
+               error == SessionArgsError::None && in >= 0 && in + 1 < args.size()
+                   && args.at(in + 1) == QStringLiteral("./-capture.wav") && chan >= 0 && chan + 1 < args.size()
+                   && args.at(chan + 1) == QStringLiteral("./-chan.csv") && src >= 0 && src + 1 < args.size()
+                   && args.at(src + 1) == QStringLiteral("/data/-src.csv"));
+    }
     dsd_qt::AppPrefs appPrefs;
     const dsd_qt::SessionArgsBuilder builder(&appPrefs);
     QVariantMap file;
@@ -3132,11 +3165,17 @@ test_dmr_channels_last(void) {
                && profiled.last() == QStringLiteral("/data/dmr_channels/a.csv")
                && profiled.indexOf(QStringLiteral("/data/system.csv")) >= 0
                && profiled.indexOf(QStringLiteral("/data/system.csv")) < profiled.size() - 2);
-    sys["extraArgs"] = QStringLiteral("--dmr-chan-overrides --");
+    /* A "--" taken as a value ends nothing: an API token "--" leaves the saved channels last. As a file name it is
+       refused (issue #1037: a path value starting with '-' is written ./-name). */
+    sys["extraArgs"] = QStringLiteral("--api-token --");
     const QStringList value = session_args_build(sys, prefs, &error);
     expect("a '--' that is an option's value ends nothing",
-           value.size() >= 2 && value.at(value.size() - 2) == QStringLiteral("--dmr-chan-overrides")
+           error == SessionArgsError::None && value.size() >= 2
+               && value.at(value.size() - 2) == QStringLiteral("--dmr-chan-overrides")
                && value.last() == QStringLiteral("/data/dmr_channels/a.csv"));
+    sys["extraArgs"] = QStringLiteral("--dmr-chan-overrides --");
+    (void)session_args_build(sys, prefs, &error);
+    expect("a '--' file name is refused", error == SessionArgsError::ExtraStructure);
 }
 
 static void
@@ -3421,6 +3460,9 @@ test_dmr_channels_path_too_long(void) {
     qputenv("XDG_DATA_HOME", deep.toUtf8());
     const QString path = dsd_qt::SavedSystemsModel::dmrChannelsFilePath(uid);
     expect("long: the path is past the field", path.toUtf8().size() >= 1024);
+    /* The app's check before the start leaves the file out as the start does, so the decoder's value check (issue
+       #1037) does not refuse the start over it. */
+    expect("long: the check before the start passes", builder.build(sys, QStringLiteral("saved")).value("ok").toBool());
     const auto result = builder.start(sys, &host, QStringLiteral("saved"));
     expect("long: the start goes on without the channels",
            result.value("started").toBool() && !host.received.contains(QStringLiteral("--dmr-chan-overrides")));
@@ -3433,6 +3475,59 @@ test_dmr_channels_path_too_long(void) {
     qputenv("XDG_DATA_HOME", home);
     while (systems.count() > 0 && systems.remove(0)) {}
 #endif
+}
+
+/* Issue #1037: the paths a compiled decryption profile carries (the key CSVs, the DMR TG key CSV, the Vertex keystream
+   CSV among its vendor options) reach the decoder as ./-name when they start with '-', which it would otherwise refuse
+   as a swallowed option; other vendor options and absolute paths stay as stored. A file system with no file named
+   (its extra options choose the input) passes no empty -i, which the decoder refuses. Before, each dash path was
+   passed as stored and an empty -i came ahead of the extras. */
+static void
+test_profile_paths_and_empty_file_input() {
+    QVariantMap sys;
+    sys["sourceType"] = "file";
+    sys["filePath"] = "capture.wav";
+    sys["decodeFlag"] = "-fs";
+    sys["keysHexCsvPath"] = "-keys.csv";
+    sys["keysDecCsvPath"] = "-dec.csv";
+    sys["dmrTgKeyCsvPath"] = "/data/-tg.csv";
+    sys["dmrChanOverridesPath"] = "-channels.csv";
+    sys["decryptionVendorArgs"] = QStringList{QStringLiteral("--dmr-vertex-ks-csv"), QStringLiteral("-v.csv"),
+                                              QStringLiteral("--dmr-vertex-ks-csv"), QStringLiteral("v2.csv")};
+    SessionArgsError error = SessionArgsError::None;
+    QStringList args = session_args_build(sys, SessionArgPrefs(), &error);
+    const auto value_of = [&args](const QString& option, qsizetype from) {
+        const qsizetype at = args.indexOf(option, from);
+        return at >= 0 && at + 1 < args.size() ? args.at(at + 1) : QString();
+    };
+    const qsizetype vertex = args.indexOf(QStringLiteral("--dmr-vertex-ks-csv"));
+    expect("profile key CSV paths are written ./-name",
+           error == SessionArgsError::None && value_of(QStringLiteral("-K"), 0) == QStringLiteral("./-keys.csv")
+               && value_of(QStringLiteral("-k"), 0) == QStringLiteral("./-dec.csv")
+               && value_of(QStringLiteral("--dmr-tg-key-csv"), 0) == QStringLiteral("/data/-tg.csv"));
+    expect("a Vertex keystream CSV path is written ./-name, other vendor options as stored",
+           vertex >= 0 && value_of(QStringLiteral("--dmr-vertex-ks-csv"), 0) == QStringLiteral("./-v.csv")
+               && value_of(QStringLiteral("--dmr-vertex-ks-csv"), vertex + 1) == QStringLiteral("v2.csv")
+               && !args.contains(QStringLiteral("-v.csv")));
+    expect("the saved DMR channels file is written ./-name",
+           value_of(QStringLiteral("--dmr-chan-overrides"), 0) == QStringLiteral("./-channels.csv")
+               && !args.contains(QStringLiteral("-channels.csv")));
+
+    QVariantMap extra;
+    extra["sourceType"] = "file";
+    extra["filePath"] = "";
+    extra["decodeFlag"] = "-fs";
+    extra["extraArgs"] = QStringLiteral("-i /data/x.wav");
+    error = SessionArgsError::None;
+    args = session_args_build(extra, SessionArgPrefs(), &error);
+    bool empty_after_i = false;
+    for (qsizetype i = 0; i + 1 < args.size(); ++i) {
+        empty_after_i = empty_after_i || (args.at(i) == QStringLiteral("-i") && args.at(i + 1).isEmpty());
+    }
+    expect("no empty -i when the extras name the input",
+           error == SessionArgsError::None && !empty_after_i && args.count(QStringLiteral("-i")) == 1
+               && value_of(QStringLiteral("-i"), 0) == QStringLiteral("/data/x.wav"));
+    expect("no empty element anywhere", !args.contains(QString()));
 }
 
 int
@@ -3492,6 +3587,7 @@ main(int argc, char** argv) {
     test_radio_settings_args();
     test_iq_stream_extra_refused();
     test_if_audio_input_refused();
+    test_profile_paths_and_empty_file_input();
     test_grouped_hex_keys();
     test_scan_lists_argv();
     test_scan_join_conflict();

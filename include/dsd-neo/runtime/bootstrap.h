@@ -46,7 +46,8 @@ int dsd_runtime_bootstrap(int argc, char** argv, dsd_opts* opts, dsd_state* stat
 
 /**
  * @brief The start's argv checked as dsd_runtime_bootstrap() checks it first (issue #1037): a lone `.ini` argument is
- * the config's path, and the rest must pass dsd_cli_check_argv(). Pure: no config is read, nothing is printed.
+ * the config's path, and the rest must pass dsd_cli_check_argv() and then dsd_cli_check_values(). Pure: no config is
+ * read, nothing is printed.
  *
  * A host that must decide before it opens a receiver (the Android service) calls it with the argv it will hand the
  * bootstrap.
@@ -55,7 +56,7 @@ int dsd_runtime_bootstrap(int argc, char** argv, dsd_opts* opts, dsd_state* stat
  * @param argv Argument vector.
  * @param msg [out] The refusal's value-free message, or "" (may be NULL).
  * @param msg_size Size of @p msg.
- * @return 0 when the argv's structure is sound, 1 when it is refused (also for argc < 1 or a NULL @p argv).
+ * @return 0 when the argv's structure and values are sound, 1 when it is refused (also for argc < 1 or a NULL @p argv).
  */
 int dsd_runtime_check_start_argv(int argc, char** argv, char* msg, size_t msg_size);
 

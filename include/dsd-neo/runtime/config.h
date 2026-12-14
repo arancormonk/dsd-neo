@@ -1168,8 +1168,10 @@ int dsd_user_config_retained_input_patched(const dsd_state* state, const dsdneoU
 /**
  * @brief Return 1 when @p path, as a file input's file_path, names an input spec no file input can start (an I/Q
  * replay, an I/Q stream or the IF audio input: `iqreplay:`, `iqtcp:`, `iqudp:`, `ifaudio`), its scheme in any case as
- * -i reads it; 0 otherwise and for NULL. `./ifaudio` is a file. --validate-config reports such a file_path as an error,
- * and a start whose input is the config's refuses it (exit 1) before anything opens.
+ * -i reads it, or a name starting with '-' that is not '-' itself (issue #1037: no input; '-' is stdin); 0 otherwise
+ * and for NULL. `./ifaudio` and `./-P` are files. --validate-config reports such a file_path as an error, and a start
+ * whose input is the config's refuses it (exit 1) before anything opens. A config applied to a running session also
+ * refuses '-' (only a start reads stdin), which this does not report.
  *
  * @param path A file_path value.
  */

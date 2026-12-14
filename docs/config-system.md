@@ -433,7 +433,12 @@ An I/Q stream (`-i iqtcp:` or `-i iqudp:`) is saved as its own `iqtcp` or `iqudp
 (`iq_rate` and `iq_freq` in Hz), with `rtl_bw_khz`, the squelch keys and `rtl_volume`, but no gain, PPM or frequency
 key. A `file_path` that holds an `iqtcp:`, `iqudp:`, `iqreplay:` or `ifaudio` spec, its scheme in any case, is an
 error for `--validate-config`: a file input cannot start one. A start whose input is the config's refuses it too, with
-exit status 1, before any input opens and saving nothing; `./ifaudio` is a file. A refused start can still create or
+exit status 1, before any input opens and saving nothing; `./ifaudio` is a file. The same holds for a `file_path`
+that starts with `-` (issue #1037): `-` alone is stdin, as `-i -` is, and anything else starting with `-` names no input
+(write the file as `./-name`); a config applied while dsd-neo runs (the terminal's load, the API's `config_apply`)
+refuses `-` too, since only a start can read stdin. The other path keys (`event_log`, `static_wav`, the CSV paths and
+the rest) are taken as written, a leading `-` included: the command line refuses such a value, but a live setting (the
+terminal's event log, recording or per-call folder fields) can still set one, and a save keeps it. A refused start can still create or
 truncate the output files its command line names (`-6` and `-c`; see "Recording & Files" in `docs/cli.md`, issue
 #1023).
 
@@ -488,7 +493,7 @@ the session; they never write the process environment.
 | `soapy_gains` | STRING | Named SoapySDR gain stages (`NAME:dB`) | (empty) |
 | `soapy_bandwidth_hz` | INT (-1-20000000) | SoapySDR hardware bandwidth (`-1` profile/default, `0` driver auto) | `-1` |
 | `digital_resample` | ENUM | Resample the digital FSK stream to the resampler target (`auto|on|off`) | `auto` |
-| `file_path` | PATH | Input file path (WAV/BIN/RAW/SYM) | (empty) |
+| `file_path` | PATH | Input file path (WAV/BIN/RAW/SYM; `-` is stdin, and an `m17udp:` spec from `-i m17udp` is saved here as the input it is) | (empty) |
 | `file_sample_rate` | INT (8000-192000) | File sample rate (WAV/RAW) | `48000` |
 | `tcp_host` | STRING | TCP PCM input host | `127.0.0.1` |
 | `tcp_port` | INT (1-65535) | TCP PCM input port | `7355` |

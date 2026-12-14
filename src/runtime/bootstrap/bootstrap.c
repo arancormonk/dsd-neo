@@ -259,6 +259,18 @@ bootstrap_explicit_config_path_fits(const dsd_state* state, const char* cfg_path
     return 0;
 }
 
+/* The --profile name as a message shows it (issue #1037): quoted when it may be printed (dsd_cli_value_is_printable():
+   no leading '-', printable ASCII, so never an option the command line swallowed), else "named by --profile". */
+static const char*
+bootstrap_profile_shown(const bootstrap_cli_args* args, char* buf, size_t buf_size) {
+    const char* name = args->profile_cli;
+    if (name != NULL && name[0] != '\0' && dsd_cli_value_is_printable(name) && strlen(name) + 3U <= buf_size) {
+        DSD_SNPRINTF(buf, buf_size, "'%s'", name);
+        return buf;
+    }
+    return "named by --profile";
+}
+
 static int
 bootstrap_load_user_config_from_path(const bootstrap_cli_args* args, const char* cfg_path, dsdneoUserConfig* user_cfg) {
     if (args->profile_cli && *args->profile_cli) {
@@ -283,7 +295,9 @@ bootstrap_handle_loaded_user_config(dsd_opts* opts, dsd_state* state, const boot
             "NOTICE: Autosave disabled for profiled config %s so the profile's settings are not saved into its base "
             "sections.\n",
             cfg_path);
-        LOG_INFO("NOTICE: Loaded user config from %s (profile: %s)\n", cfg_path, args->profile_cli);
+        char shown[96];
+        LOG_INFO("NOTICE: Loaded user config from %s (profile: %s)\n", cfg_path,
+                 bootstrap_profile_shown(args, shown, sizeof shown));
         return;
     }
     LOG_INFO("NOTICE: Loaded user config from %s\n", cfg_path);
@@ -310,12 +324,16 @@ bootstrap_handle_failed_user_config_load(dsd_state* state, const bootstrap_cli_a
     /* A read error is said by the loader, once, with the file it is in (issue #931): no missing profile. */
     const int read_error = load_rc == DSD_USER_CONFIG_READ_ERROR;
     if (explicit_profile_selected && read_error) {
-        LOG_ERROR("Profile '%s' not loaded: the config could not be read (see above)\n", args->profile_cli);
+        char shown[96];
+        LOG_ERROR("Profile %s not loaded: the config could not be read (see above)\n",
+                  bootstrap_profile_shown(args, shown, sizeof shown));
         bootstrap_set_exit_rc(out_exit_rc, 1);
         return DSD_BOOTSTRAP_ERROR;
     }
     if (explicit_profile_selected) {
-        LOG_ERROR("Profile '%s' not found in config file %s\n", args->profile_cli, cfg_path);
+        char shown[96];
+        LOG_ERROR("Profile %s not found in config file %s\n", bootstrap_profile_shown(args, shown, sizeof shown),
+                  cfg_path);
         bootstrap_set_exit_rc(out_exit_rc, 1);
         return DSD_BOOTSTRAP_ERROR;
     }
@@ -358,9 +376,10 @@ bootstrap_refuse_if_keys_without_source(const bootstrap_cli_args* args, const ds
 static int
 bootstrap_no_default_config_path(const bootstrap_cli_args* args, int explicit_profile_selected, int* out_exit_rc) {
     if (explicit_profile_selected) {
-        LOG_ERROR("Error: profile '%s' needs a config file, and there is no default config path (its directory is "
+        char shown[96];
+        LOG_ERROR("Error: profile %s needs a config file, and there is no default config path (its directory is "
                   "unset or too long).\n",
-                  args->profile_cli);
+                  bootstrap_profile_shown(args, shown, sizeof shown));
         bootstrap_set_exit_rc(out_exit_rc, 1);
         return DSD_BOOTSTRAP_ERROR;
     }
@@ -1144,6 +1163,17 @@ bootstrap_reset_session(dsd_state* state) {
     dsd_user_config_forget_retained_input(state);
 }
 
+/* A lone .ini argument (bootstrap_apply_positional_ini_shortcut()) as the `--config PATH` it stands for, into
+   @p out (4 elements, NULL-terminated): it is checked as that option's value is, never as an operand. */
+static void
+bootstrap_positional_ini_as_config(char** argv, char** out) {
+    static char k_config[] = "--config";
+    out[0] = argv[0];
+    out[1] = k_config;
+    out[2] = argv[1];
+    out[3] = NULL;
+}
+
 int
 dsd_runtime_check_start_argv(int argc, char** argv, char* msg, size_t msg_size) {
     if (msg != NULL && msg_size > 0U) {
@@ -1163,18 +1193,32 @@ dsd_runtime_check_start_argv(int argc, char** argv, char* msg, size_t msg_size) 
     bootstrap_parse_cli_args(argc, argv, &args);
     bootstrap_apply_positional_ini_shortcut(argc, argv, &args);
     dsd_cli_argv_check chk;
-    if (dsd_cli_check_argv(args.cfg_path_positional_ini ? 1 : argc, argv, &chk) == DSD_CLI_ARGV_OK) {
+    char* config_argv[4];
+    int checked_argc = argc;
+    char** checked_argv = argv;
+    if (args.cfg_path_positional_ini) {
+        bootstrap_positional_ini_as_config(argv, config_argv);
+        checked_argc = 3;
+        checked_argv = config_argv;
+    }
+    if (dsd_cli_check_argv(checked_argc, checked_argv, &chk) == DSD_CLI_ARGV_OK
+        && dsd_cli_check_values(checked_argc, checked_argv, &chk) == DSD_CLI_ARGV_OK) {
         return 0;
     }
     (void)dsd_cli_format_argv_refusal(&chk, msg, msg_size);
     return 1;
 }
 
-/* The argv's structure first (issue #1037): a refused command line loads no config, prints no notice, opens no file and
-   runs no one-shot. A lone .ini argument is the config's path, not an operand. 1 when refused (said, exit code 1). */
+/* The argv's structure and then its values first (issue #1037): a refused command line loads no config, prints no notice,
+   opens no file and runs no one-shot. A lone .ini argument is the config's path, not an operand. 1 when refused (said, exit code 1). */
 static int
 bootstrap_refuse_malformed_argv(int argc, char** argv, const bootstrap_cli_args* args, int* out_exit_rc) {
-    return dsd_cli_refuse_malformed_argv(args->cfg_path_positional_ini ? 1 : argc, argv, out_exit_rc);
+    if (args->cfg_path_positional_ini) {
+        char* config_argv[4];
+        bootstrap_positional_ini_as_config(argv, config_argv);
+        return dsd_cli_refuse_malformed_argv(3, config_argv, out_exit_rc);
+    }
+    return dsd_cli_refuse_malformed_argv(argc, argv, out_exit_rc);
 }
 
 /* Config loading has been opt-in since --no-config stopped doing anything; it is still accepted, so a command line that

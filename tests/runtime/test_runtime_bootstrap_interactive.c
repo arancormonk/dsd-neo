@@ -268,6 +268,48 @@ with_stdin_text(const char* text, bootstrap_interactive_fn fn, dsd_opts* opts, d
     return rc;
 }
 
+/* with_stdin_text(), with what the wizard wrote on stderr in @p err (empty when it could not be captured). */
+/* with_stdin_text() with what it wrote on stderr in @p err, through a pipe (no file: this test stubs the platform's
+   file layer, so the shared capture helper cannot link here). The wizard's few prompt lines fit the pipe's buffer. */
+static int
+with_stdin_text_capturing_stderr(const char* text, bootstrap_interactive_fn fn, dsd_opts* opts, dsd_state* state,
+                                 char* err, size_t err_size) {
+    err[0] = '\0';
+    int fds[2];
+    if (pipe(fds) != 0) {
+        return 1;
+    }
+    (void)fflush(stderr);
+    const int saved = dup(STDERR_FILENO);
+    if (saved < 0 || dup2(fds[1], STDERR_FILENO) < 0) {
+        close(fds[0]);
+        close(fds[1]);
+        if (saved >= 0) {
+            close(saved);
+        }
+        return 1;
+    }
+    close(fds[1]);
+    const int rc = with_stdin_text(text, fn, opts, state);
+    (void)fflush(stderr);
+    (void)dup2(saved, STDERR_FILENO); /* closes the pipe's last write end: the read below ends */
+    close(saved);
+    size_t used = 0U;
+    for (;;) {
+        const ssize_t n = read(fds[0], err + used, err_size - 1U - used);
+        if (n <= 0) {
+            break;
+        }
+        used += (size_t)n;
+        if (used + 1U >= err_size) {
+            break;
+        }
+    }
+    err[used] = '\0';
+    close(fds[0]);
+    return rc;
+}
+
 static int
 test_pulse_defaults_apply_decode_and_ncurses(void) {
     int rc = 0;
@@ -663,6 +705,44 @@ test_file_input_refuses_an_input_spec(void) {
     return rc;
 }
 
+/* Issue #1037: a file path starting with '-' other than '-' names no input ('-' alone is stdin) and is asked for again;
+   ./-P is the file of that name, and '-' is stdin. Before, -P was taken as the file input. */
+static int
+test_file_input_refuses_a_dash_name(void) {
+    static const struct {
+        const char* script;
+        const char* want;
+    } cases[] = {
+        {"4\n-P\n--x\n./-P\n\n14\nn\nn\nn\n", "./-P"},
+        {"4\n-P\n-\n\n14\nn\nn\nn\n", "-"},
+    };
+
+    int rc = 0;
+    dsd_opts* opts = (dsd_opts*)calloc(1U, sizeof *opts);
+    dsd_state* state = (dsd_state*)calloc(1U, sizeof *state);
+    if (opts == NULL || state == NULL) {
+        free(opts);
+        free(state);
+        return 1;
+    }
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        DSD_MEMSET(opts, 0, sizeof *opts);
+        DSD_MEMSET(state, 0, sizeof *state);
+        reset_harness();
+        static char err[8192];
+        rc |=
+            with_stdin_text_capturing_stderr(cases[i].script, dsd_bootstrap_interactive, opts, state, err, sizeof err);
+        rc |= expect_str("file-input-dash-name-asked-again", opts->audio_in_dev, cases[i].want);
+        if (strstr(err, "\"-P\" does not open as a file here; for a file of that name, enter ./-P") == NULL) {
+            DSD_FPRINTF(stderr, "file-input-dash-name: the reprompt says:\n%s\n", err);
+            rc |= 1;
+        }
+    }
+    free(opts);
+    free(state);
+    return rc;
+}
+
 static int
 test_file_input_applies_clamped_low_sample_rate(void) {
     int rc = 0;
@@ -877,6 +957,7 @@ main(void) {
     rc |= test_udp_eof_uses_socket_defaults_and_default_pulse_output();
     rc |= test_file_input_applies_clamped_low_sample_rate();
     rc |= test_file_input_refuses_an_input_spec();
+    rc |= test_file_input_refuses_a_dash_name();
     rc |= test_empty_file_path_falls_back_to_pulse_devices();
     rc |= test_rtl_input_formats_clamped_radio_options();
     rc |= test_invalid_prompt_values_use_documented_defaults();

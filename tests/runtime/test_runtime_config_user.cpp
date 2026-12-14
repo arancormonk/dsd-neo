@@ -2541,6 +2541,24 @@ test_retained_input_merges_a_patch(void) {
         DSD_FPRINTF(stderr, "FAIL: dsd_user_config_file_path_is_input_spec()\n");
         rc |= 1;
     }
+    /* issue #1037: a file_path starting with '-' other than '-' (stdin) names no input; the refusal is value-free.
+       './-P' is the file of that name. */
+    static const char* const k_dash_paths[] = {"-P", "--x", "-capture.wav"};
+    for (const char* path : k_dash_paths) {
+        const char* why = dsd_user_config_file_path_refusal(path);
+        if (dsd_user_config_file_path_is_input_spec(path) != 1 || why == NULL || strstr(why, path) != NULL) {
+            DSD_FPRINTF(stderr, "FAIL: dash file_path \"%s\" not refused value-free (refusal \"%s\")\n", path,
+                        why != NULL ? why : "(none)");
+            rc |= 1;
+        }
+    }
+    static const char* const k_kept_paths[] = {"-", "./-P"};
+    for (const char* path : k_kept_paths) {
+        if (dsd_user_config_file_path_is_input_spec(path) != 0 || dsd_user_config_file_path_refusal(path) != NULL) {
+            DSD_FPRINTF(stderr, "FAIL: file_path \"%s\" refused\n", path);
+            rc |= 1;
+        }
+    }
     dsd_state_ext_free_all(&state);
     dsd_state_ext_free_all(&empty_state);
     return rc;
@@ -9479,13 +9497,115 @@ test_refused_device_name_fails_the_load(void) {
     return rc;
 }
 
+/* Issue #1037: a pulse_source or pulse_sink holding a tab is the config's own name, taken as it is (only a command
+   line's -o refuses a control character, where a forged or swallowed value comes from): it loads and validates clean,
+   as docs/config-system.md promises for tabs. */
+static int
+test_device_name_control_byte_refused(void) {
+    static const struct {
+        const char* section;
+        const char* key;
+    } k_keys[] = {
+        {"[input]\nsource = \"pulse\"\n", "pulse_source"},
+        {"[output]\nbackend = \"pulse\"\n", "pulse_sink"},
+    };
+
+    const std::string kept = "[recording]\nrdio_system_id = 154\n";
+    int rc = 0;
+    for (const auto& k : k_keys) {
+        const std::string ini = kept + k.section + k.key + " = \"name\tb\"\n";
+        dsdneoUserConfig cfg{};
+        const int load_rc = load_device_config_bytes(ini, nullptr, &cfg);
+        const char* got = strcmp(k.key, "pulse_source") == 0 ? cfg.pulse_input : cfg.pulse_output;
+        if (load_rc != 0 || cfg.rdio_system_id != 154 || strcmp(got, "name\tb") != 0) {
+            DSD_FPRINTF(stderr, "FAIL: %s with a tab: rc %d, kept %d\n", k.key, load_rc, cfg.rdio_system_id);
+            rc = 1;
+        }
+        char path[DSD_TEST_PATH_MAX];
+        if (write_temp_config(ini.c_str(), path, sizeof path) != 0) {
+            return 1;
+        }
+        dsdcfg_diagnostics_t diags;
+        DSD_MEMSET(&diags, 0, sizeof diags);
+        (void)dsd_user_config_validate(path, &diags);
+        if (diags.error_count != 0) {
+            DSD_FPRINTF(stderr, "FAIL: --validate-config refused %s with a tab (%d errors)\n", k.key,
+                        diags.error_count);
+            rc = 1;
+        }
+        dsdcfg_diags_free(&diags);
+        (void)remove(path);
+    }
+    /* A device name with ':' (a Pulse sink's own form) loads and validates clean. */
+    const std::string fine = kept + "[output]\nbackend = \"pulse\"\npulse_sink = \"alsa_output.usb:analog-stereo\"\n";
+    dsdneoUserConfig cfg{};
+    if (load_device_config_bytes(fine, nullptr, &cfg) != 0 || cfg.rdio_system_id != 154
+        || strcmp(cfg.pulse_output, "alsa_output.usb:analog-stereo") != 0) {
+        DSD_FPRINTF(stderr, "FAIL: a device name with ':' did not load\n");
+        rc = 1;
+    }
+    char path[DSD_TEST_PATH_MAX];
+    if (write_temp_config(fine.c_str(), path, sizeof path) != 0) {
+        return 1;
+    }
+    dsdcfg_diagnostics_t diags;
+    DSD_MEMSET(&diags, 0, sizeof diags);
+    if (dsd_user_config_validate(path, &diags) != 0 || diags.error_count != 0) {
+        DSD_FPRINTF(stderr, "FAIL: a device name with ':' did not validate (%d errors)\n", diags.error_count);
+        rc = 1;
+    }
+    dsdcfg_diags_free(&diags);
+    (void)remove(path);
+    return rc;
+}
+
+/* Issue #1037: a save reads the -o value the one way the command line and the engine read it. A scheme in another case
+   is that output (Pulse:Sink is the Pulse sink "Sink", NULL the null output); a word that only starts like one
+   (pulsefoo) is none, and outputs with no INI form (udp) stay unset. Before, the save matched the scheme's first
+   letters in lower case only: Pulse:Sink and NULL were saved as unset, and pulsefoo as Pulse. */
+static int
+test_snapshot_reads_output_spec(void) {
+    static const struct {
+        const char* dev;
+        dsdneoUserOutputBackend backend;
+        const char* sink;
+    } cases[] = {
+        {"Pulse:Sink", DSDCFG_OUTPUT_PULSE, "Sink"},
+        {"pulse", DSDCFG_OUTPUT_PULSE, ""},
+        {"NULL", DSDCFG_OUTPUT_NULL, ""},
+        {"null", DSDCFG_OUTPUT_NULL, ""},
+        {"pulsefoo", DSDCFG_OUTPUT_UNSET, ""},
+        /* a host's own sink name is taken as it is, a tab included (only a command-line -o refuses one) */
+        {"pulse:name\tb", DSDCFG_OUTPUT_PULSE, "name\tb"},
+        {"udp:127.0.0.1:1", DSDCFG_OUTPUT_UNSET, ""},
+    };
+
+    std::unique_ptr<dsd_opts> opts(new dsd_opts());
+    std::unique_ptr<dsd_state> state(new dsd_state());
+    static dsdneoUserConfig snap;
+    int rc = 0;
+    for (const auto& c : cases) {
+        reset_opts_and_state(*opts, *state);
+        DSD_SNPRINTF(opts->audio_out_dev, sizeof opts->audio_out_dev, "%s", c.dev);
+        dsd_snapshot_opts_to_user_config(opts.get(), state.get(), &snap);
+        if (!snap.has_output || snap.output_backend != c.backend || strcmp(snap.pulse_output, c.sink) != 0) {
+            DSD_FPRINTF(stderr, "FAIL: snapshot of -o \"%s\": backend %d sink \"%s\", want %d \"%s\"\n", c.dev,
+                        (int)snap.output_backend, snap.pulse_output, (int)c.backend, c.sink);
+            rc |= 1;
+        }
+    }
+    return rc;
+}
+
 int
 main(void) {
     int rc = 0;
     dsd_neo_log_set_tap(capture_log, NULL);
     rc |= test_imports_dir_follows_config_dir();
+    rc |= test_snapshot_reads_output_spec();
     rc |= test_rtl_freq_too_long_is_refused();
     rc |= test_refused_device_name_fails_the_load();
+    rc |= test_device_name_control_byte_refused();
     rc |= test_rtl_volume_out_of_range_reads_as_default();
     rc |= test_receive_defaults_and_row_inheritance();
     rc |= test_receive_boundary_waits_for_resume();

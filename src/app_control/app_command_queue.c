@@ -5319,6 +5319,13 @@ apply_cfg_file_hot_restart(dsd_opts* opts, dsd_state* state, const dsdneoUserCon
 
     /* A pipe or device would block the decoder thread in its open until a writer turns up: startup (-i) only, as for
        a menu switch (issue #634). */
+    /* A name starting with '-' is stdin or no input, never a file opened here (issue #1037); the apply refuses it
+       before anything changes (cfg_live_file_path_refusal()), so this only guards that. */
+    if (opts->audio_in_dev[0] == '-') {
+        rollback_cfg_file_hot_restart(opts, state, old_audio_in_dev, old_audio_in_type, old_wav_sample_rate,
+                                      old_effective_input_rate, configured_effective_input_rate);
+        return DSD_AUDIO_INPUT_KEPT;
+    }
     dsd_stat_t st;
     if (dsd_stat_path(opts->audio_in_dev, &st) != 0 || !dsd_stat_is_regular(&st)) {
         LOG_ERROR("Config: file input %s is not a regular file (a pipe or device can be given at startup with -i)\n",
@@ -10678,11 +10685,39 @@ cfg_check_if_audio_spec(const dsd_opts* opts, dsd_state* state, const dsdneoUser
     return UI_CMD_APPLY_FAILED;
 }
 
+/* Why a file input's @p path cannot be applied to a running session, or NULL: what a start refuses
+   (dsd_user_config_file_path_refusal()), and stdin ('-'), which only a start reads (issue #1037). Value-free. */
+static const char*
+cfg_live_file_path_refusal(const char* path) {
+    if (path != NULL && strcmp(path, "-") == 0) {
+        return "file_path is '-' (stdin), which only a start can read";
+    }
+    return dsd_user_config_file_path_refusal(path);
+}
+
 /* During an I/Q replay a patch's [input] (the control API's config_apply; @p loaded_file 0) that keeps the replay
    merges into the [input] the session saves (cfg_settle_retained_input()), so one that leaves that [input] a raw I/Q
    stream is judged on the stream it leaves, as the next start judges it. Before, a sourceless patch with a FORMAT no
    stream takes merged into a saved stream, and the save stopped the next start. A loaded file's [input] is a whole
    section, judged as it is. */
+/* A patch's [input] merged into a saved input that is (or becomes) a file input (issue #1037): judged as a file input,
+   as a loaded one is (cfg_live_file_path_refusal()), when the patch names a file_path or selects the file source. A
+   patch that does neither (a threshold) is not judged on the file_path held. */
+static int
+cfg_check_retained_file_patch(dsd_state* state, const dsdneoUserConfig* cfg, const dsdneoUserConfig* merged) {
+    const int names_file = cfg->file_path[0] != '\0' || cfg->input_source == DSDCFG_INPUT_FILE;
+    if (!names_file || !merged->has_input || merged->input_source != DSDCFG_INPUT_FILE) {
+        return UI_CMD_APPLY_COMPLETED;
+    }
+    const char* why = cfg_live_file_path_refusal(merged->file_path);
+    if (why == NULL) {
+        return UI_CMD_APPLY_COMPLETED;
+    }
+    LOG_WARN("Config not applied: [input] %s.\n", why);
+    ui_set_toast(state, 5, "Config not applied: [input] file_path is no file a running session opens (see log)");
+    return UI_CMD_APPLY_FAILED;
+}
+
 static int
 cfg_check_retained_stream_patch(const dsd_opts* opts, dsd_state* state, const dsdneoUserConfig* cfg, int loaded_file) {
     if (loaded_file || !cfg->has_input || !dsd_opts_input_saves_loaded_input(opts)) {
@@ -10705,6 +10740,8 @@ cfg_check_retained_stream_patch(const dsd_opts* opts, dsd_state* state, const ds
         dsd_real_if_settings next_start;
         dsd_real_if_settings_default(&next_start);
         rc = cfg_check_if_audio_spec(opts, state, merged, &next_start, 0);
+    } else if (held == 1) {
+        rc = cfg_check_retained_file_patch(state, cfg, merged);
     }
     DSD_SECURE_ZERO(merged, sizeof *merged);
     free(merged);
@@ -10783,12 +10820,11 @@ cfg_check_device_selectors(dsd_state* state, const dsdneoUserConfig* cfg) {
     /* A file input whose file_path is an input spec (issue #947: an I/Q replay, an I/Q stream or the IF audio input,
        its scheme in any case) is refused whole, as the start and --validate-config refuse it, before anything is
        staged: the session would otherwise save a file input no start opens. */
-    const char* file_refusal = cfg->has_input && cfg->input_source == DSDCFG_INPUT_FILE
-                                   ? dsd_user_config_file_path_refusal(cfg->file_path)
-                                   : NULL;
+    const char* file_refusal =
+        cfg->has_input && cfg->input_source == DSDCFG_INPUT_FILE ? cfg_live_file_path_refusal(cfg->file_path) : NULL;
     if (file_refusal != NULL) {
         LOG_WARN("Config not applied: [input] %s.\n", file_refusal);
-        ui_set_toast(state, 5, "Config not applied: [input] file_path names an input, not a file (see log)");
+        ui_set_toast(state, 5, "Config not applied: [input] file_path does not open as a file here (see log)");
         return UI_CMD_APPLY_FAILED;
     }
     if (!cfg_rtl_selector_valid(cfg)) {

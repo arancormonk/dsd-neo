@@ -74,6 +74,7 @@ target_sources(
         unicode.cpp
         cli/args.c
         cli/argv_check.c
+        cli/argv_values.c
         cli/compact.c
         cli/usage.c
         cli/oneshot_dmr_t3.c

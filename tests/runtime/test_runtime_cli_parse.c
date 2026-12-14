@@ -4003,7 +4003,7 @@ test_bootstrap_inherited_trunk_scan_disables_after_terminator(void) {
         const char* want;
     } cases[] = {
         {{"--config", "{ini}", "--print-config"}, 3, "[trunk_scan]\nenabled = true\n"},
-        {{"--config", "{ini}", "-r", "--print-config", "--", "--iq-replay"}, 6, "[trunk_scan]\nenabled = false\n"},
+        {{"--config", "{ini}", "-r", "--print-config", "--", "./--iq-replay"}, 6, "[trunk_scan]\nenabled = false\n"},
         {{"--config", "{ini}", "-r", "--print-config", "--", "input.amb"}, 6, "[trunk_scan]\nenabled = false\n"},
         {{"--config", "{ini}", "--api-token", "-r", "--print-config"}, 5, "[trunk_scan]\nenabled = true\n"},
     };
@@ -5478,7 +5478,9 @@ test_show_keys_after_option_terminator_remains_positional(void) {
     initOpts(opts);
     initState(state);
 
-    /* After "--" a word is -r's file whatever it reads like (issue #1037: operands are -r's files). */
+    /* After "--" a word is -r's file, never an option; one that starts with '-' is refused, written ./-name (issue
+       #1037 part 2), so "--show-keys" there turns nothing on and plays nothing. (Compaction keeping such a word is
+       test_runtime_cli_compact's.) */
     char arg0[] = "dsd-neo";
     char arg_r[] = "-r";
     char arg1[] = "--";
@@ -5488,25 +5490,13 @@ test_show_keys_after_option_terminator_remains_positional(void) {
     int argc_effective = 0;
     int exit_rc = -1;
     int rc = dsd_parse_args(4, argv, opts, state, &argc_effective, &exit_rc);
-    if (rc != DSD_PARSE_CONTINUE) {
-        DSD_FPRINTF(stderr, "expected rc=%d, got %d (exit_rc=%d)\n", DSD_PARSE_CONTINUE, rc, exit_rc);
-        freeState(state);
-        free(opts);
-        free(state);
-        return 1;
-    }
-
     int test_rc = 0;
+    if (rc != DSD_PARSE_ERROR || exit_rc != 1) {
+        DSD_FPRINTF(stderr, "expected rc=%d exit 1, got %d (exit_rc=%d)\n", DSD_PARSE_ERROR, rc, exit_rc);
+        test_rc = 1;
+    }
     if (opts->show_keys != 0U) {
         DSD_FPRINTF(stderr, "expected show_keys to remain redacted, got %u\n", (unsigned int)opts->show_keys);
-        test_rc = 1;
-    }
-    if (argc_effective != 4) {
-        DSD_FPRINTF(stderr, "expected compacted argc=4, got %d\n", argc_effective);
-        test_rc = 1;
-    }
-    if (argv[2] == NULL || strcmp(argv[2], "--") != 0 || argv[3] == NULL || strcmp(argv[3], "--show-keys") != 0) {
-        DSD_FPRINTF(stderr, "expected terminator and positional --show-keys to remain in argv\n");
         test_rc = 1;
     }
 
@@ -8680,7 +8670,9 @@ test_rigctl_port_range(void) {
         if (am_cli_parse(args, 0, &run) != 0) {
             return 1;
         }
-        if (run.rc != DSD_PARSE_ERROR || run.exit_rc != 1 || !strstr(run.err, "-U") || !strstr(run.err, refused[i])
+        /* the value is quoted only when it does not start with '-' (issue #1037: it could be a swallowed option) */
+        const int quoted = strstr(run.err, refused[i]) != NULL;
+        if (run.rc != DSD_PARSE_ERROR || run.exit_rc != 1 || !strstr(run.err, "-U") || quoted != (refused[i][0] != '-')
             || !strstr(run.err, "65535")) {
             DSD_FPRINTF(stderr, "-U %s: rc=%d exit_rc=%d\n%s\n", refused[i], run.rc, run.exit_rc, run.err);
             test_rc = 1;
@@ -9129,7 +9121,7 @@ test_analog_record_max_gap_option(void) {
         {"--analog-record-max-gap-ms", "300", "--analog-record-max-gap-ms=900", DSD_PARSE_CONTINUE, 900, NULL},
         {"--analog-record-max-gap-ms=900", "--analog-record-max-gap-ms", "300", DSD_PARSE_CONTINUE, 300, NULL},
         {"--analog-record-max-gap-ms", "-1", NULL, DSD_PARSE_ERROR, 200,
-         "Invalid --analog-record-max-gap-ms value \"-1\" (expected 0..10000)"},
+         "Invalid --analog-record-max-gap-ms value (expected 0..10000)"},
         {"--analog-record-max-gap-ms=10001", NULL, NULL, DSD_PARSE_ERROR, 200,
          "Invalid --analog-record-max-gap-ms value \"10001\" (expected 0..10000)"},
         {"--analog-record-max-gap-ms", "2s", NULL, DSD_PARSE_ERROR, 200,
@@ -9184,7 +9176,7 @@ test_analog_record_preroll_option(void) {
             NULL,
             DSD_PARSE_ERROR,
             D,
-            "Invalid --analog-record-preroll-ms value \"-1\" (expected 0..1000)",
+            "Invalid --analog-record-preroll-ms value (expected 0..1000)",
         },
         {
             "--analog-record-preroll-ms=1001",
@@ -9297,7 +9289,7 @@ test_rdio_analog_options(void) {
             0,
             "Invalid --rdio-analog-talkgroup value \"4294971538\"",
         },
-        {"--rdio-analog-talkgroup", "-1", DSD_PARSE_ERROR, 0, 0, "Invalid --rdio-analog-talkgroup value \"-1\""},
+        {"--rdio-analog-talkgroup", "-1", DSD_PARSE_ERROR, 0, 0, "Invalid --rdio-analog-talkgroup value (expected"},
         {"--rdio-analog-talkgroup", "", DSD_PARSE_ERROR, 0, 0, "Invalid --rdio-analog-talkgroup value \"\""},
     };
 
@@ -9338,7 +9330,7 @@ test_rdio_unknown_talkgroup_option(void) {
         {"2147483647", DSD_PARSE_CONTINUE, 2147483647, NULL},
         {"2147483648", DSD_PARSE_ERROR, 0, "Invalid --rdio-unknown-talkgroup value \"2147483648\""},
         {"4294971538", DSD_PARSE_ERROR, 0, "Invalid --rdio-unknown-talkgroup value \"4294971538\""},
-        {"-1", DSD_PARSE_ERROR, 0, "Invalid --rdio-unknown-talkgroup value \"-1\""},
+        {"-1", DSD_PARSE_ERROR, 0, "Invalid --rdio-unknown-talkgroup value (expected"},
         {"9x", DSD_PARSE_ERROR, 0, "Invalid --rdio-unknown-talkgroup value \"9x\""},
         {"", DSD_PARSE_ERROR, 0, "Invalid --rdio-unknown-talkgroup value \"\""},
     };
@@ -11754,8 +11746,10 @@ test_dmr_chan_overrides_refusals(void) {
 }
 
 /* The bootstrap pre-scan steps over the channels file's separate value, as the parser does: a file
-   named like a one-shot option ("--print-config", in the working directory) is the file, never the option. Read as the
-   option, the bootstrap would print the config and exit 0 instead of starting with the file. */
+   named like a one-shot option ("--print-config", in the working directory) is never the option. Read as the
+   option, the bootstrap would print the config and exit 0 instead of starting with the file. Written as it is, the name
+   is refused as a path starting with '-' (issue #1037 part 2: it could be a swallowed option); as ./--print-config it is
+   the file. */
 static int
 test_dmr_chan_overrides_value_is_not_an_option(void) {
     if (!dsd_cli_option_takes_free_value("--dmr-chan-overrides")
@@ -11789,13 +11783,26 @@ test_dmr_chan_overrides_value_is_not_an_option(void) {
         char* argv[] = {arg0, arg1, arg2, NULL};
         int argc_effective = 0;
         int exit_rc = -1;
-        const int brc = dsd_runtime_bootstrap(3, argv, opts, state, &argc_effective, &exit_rc);
+        int brc = dsd_runtime_bootstrap(3, argv, opts, state, &argc_effective, &exit_rc);
+        test_rc = 0;
+        if (brc != DSD_BOOTSTRAP_ERROR || exit_rc != 1 || opts->dmr_chan_overrides_file[0] != '\0') {
+            DSD_FPRINTF(stderr, "bootstrap with --dmr-chan-overrides --print-config: rc=%d exit_rc=%d, want refused\n",
+                        brc, exit_rc);
+            test_rc = 1;
+        }
+        close_parse_outputs(opts);
+        freeState(state);
+        initOpts(opts);
+        initState(state);
+        char arg2_dot[] = "./--print-config";
+        char* argv_dot[] = {arg0, arg1, arg2_dot, NULL};
+        exit_rc = -1;
+        brc = dsd_runtime_bootstrap(3, argv_dot, opts, state, &argc_effective, &exit_rc);
         const size_t len = strlen(opts->dmr_chan_overrides_file);
         const int named = len >= sizeof k_name - 1U
                           && strcmp(opts->dmr_chan_overrides_file + len - (sizeof k_name - 1U), k_name) == 0;
-        test_rc = 0;
         if (brc != DSD_BOOTSTRAP_CONTINUE || !named) {
-            DSD_FPRINTF(stderr, "bootstrap with --dmr-chan-overrides --print-config: rc=%d exit_rc=%d file=\"%s\"\n",
+            DSD_FPRINTF(stderr, "bootstrap with --dmr-chan-overrides ./--print-config: rc=%d exit_rc=%d file=\"%s\"\n",
                         brc, exit_rc, opts->dmr_chan_overrides_file);
             test_rc = 1;
         }
@@ -11829,7 +11836,8 @@ file_option_was_read(const char* option, const dsd_opts* opts, const dsd_state* 
 
 /* The other options naming a CSV to read take a separate value whatever it starts with, as --dmr-chan-overrides does:
    the bootstrap pre-scan steps over a file named like a one-shot option (--dump-config-template) rather than running
-   that option. */
+   that option. The name as written is refused (a path starting with '-', issue #1037 part 2); ./--dump-config-template
+   is the file. */
 static int
 test_file_option_values_are_not_options(void) {
     static const struct {
@@ -11873,16 +11881,28 @@ test_file_option_values_are_not_options(void) {
             (void)dsd_test_setenv("DSD_NEO_NO_BOOTSTRAP", "1", 1);
             char arg0[] = "dsd-neo";
             char arg1[64];
-            char arg2[sizeof k_name];
+            char arg2[sizeof k_name + 2U];
             DSD_SNPRINTF(arg1, sizeof arg1, "%s", option);
             DSD_SNPRINTF(arg2, sizeof arg2, "%s", k_name);
             char* argv[] = {arg0, arg1, arg2, NULL};
             int argc_effective = 0;
             int exit_rc = -1;
-            const int brc = dsd_runtime_bootstrap(3, argv, opts, state, &argc_effective, &exit_rc);
+            int brc = dsd_runtime_bootstrap(3, argv, opts, state, &argc_effective, &exit_rc);
+            if (brc != DSD_BOOTSTRAP_ERROR || exit_rc != 1 || file_option_was_read(option, opts, state, k_name)) {
+                DSD_FPRINTF(stderr, "bootstrap with %s %s: rc=%d exit_rc=%d, want refused\n", option, k_name, brc,
+                            exit_rc);
+                test_rc = 1;
+            }
+            close_parse_outputs(opts);
+            freeState(state);
+            initOpts(opts);
+            initState(state);
+            DSD_SNPRINTF(arg2, sizeof arg2, "./%s", k_name);
+            exit_rc = -1;
+            brc = dsd_runtime_bootstrap(3, argv, opts, state, &argc_effective, &exit_rc);
             const int read = file_option_was_read(option, opts, state, k_name);
             if (brc != DSD_BOOTSTRAP_CONTINUE || !read) {
-                DSD_FPRINTF(stderr, "bootstrap with %s %s: rc=%d exit_rc=%d read=%d\n", option, k_name, brc, exit_rc,
+                DSD_FPRINTF(stderr, "bootstrap with %s ./%s: rc=%d exit_rc=%d read=%d\n", option, k_name, brc, exit_rc,
                             read);
                 test_rc = 1;
             }
@@ -13475,7 +13495,8 @@ test_nfm_bandwidth_rejects_invalid_values(void) {
         {"--nfm-bandwidth-hz=25001", NULL, "25001 Hz"},
         {"--nfm-bandwidth-hz", "12.5k", "\"12.5k\""},
         {"--nfm-bandwidth-hz=12500Hz", NULL, "\"12500Hz\""},
-        {"--nfm-bandwidth-hz", "-12500", "\"-12500\""},
+        {"--nfm-bandwidth-hz", "-12500",
+         "requires a width in Hz"}, /* a value starting with '-' is not quoted (issue #1037) */
         {"--nfm-bandwidth-hz=", NULL, "\"\""},
         {"--nfm-bandwidth-hz", "0", "0 Hz"},
         {"--nfm-bandwidth-hz", " 12500", "\" 12500\""},
@@ -13512,8 +13533,11 @@ test_nfm_bandwidth_rejects_invalid_values(void) {
                         cases[i].argv2 ? cases[i].argv2 : "", rc, exit_rc, opts->analog_nfm_bandwidth_hz);
             test_rc = 1;
         }
+        /* A value starting with '-' is never printed (issue #1037). */
+        const int dash_shown =
+            cases[i].argv2 != NULL && cases[i].argv2[0] == '-' && strstr(output, cases[i].argv2) != NULL;
         if (!strstr(output, "--nfm-bandwidth-hz") || !strstr(output, "8000") || !strstr(output, "25000")
-            || !strstr(output, cases[i].shown)) {
+            || !strstr(output, cases[i].shown) || dash_shown) {
             DSD_FPRINTF(stderr, "%s %s: error does not name the flag, range and value (%s): \"%s\"\n", cases[i].argv1,
                         cases[i].argv2 ? cases[i].argv2 : "", cases[i].shown, output);
             test_rc = 1;
@@ -14631,7 +14655,7 @@ boot_values(const char* ini, const char* const* args, int nargs, boot_values_run
    parser's arity, not only a free-value option's, so a key spelled like a bootstrap option is the key: "--print-config"
    runs the decoder, "--config" loads no config, and "--" ends no options. The options end at a "--" that is no value,
    so "--print-config" after it is an operand. --config still takes its path, and -s counts only where getopt reads it
-   as an option ("-o -s" is an output device). */
+   as an option ("--rdio-api-key -s" is a key). */
 static int
 test_bootstrap_steps_over_option_values(void) {
     static const char ini[] = "[recording]\nrdio_system_id = 77\n";
@@ -14797,7 +14821,6 @@ test_bootstrap_steps_over_option_values(void) {
         {"config rate", {"--config", "{ini}"}, 2, 96000},
         {"-s 48000", {"--config", "{ini}", "-s", "48000"}, 4, 48000},
         {"key -s", {"--config", "{ini}", "--rdio-api-key", "-s"}, 4, 96000},
-        {"-o -s", {"--config", "{ini}", "-o", "-s"}, 4, 96000},
     };
 
     for (size_t i = 0; i < sizeof rates / sizeof rates[0]; i++) {
@@ -14809,6 +14832,18 @@ test_bootstrap_steps_over_option_values(void) {
                         rates[i].want_rate, run.err);
             rc = 1;
         }
+    }
+
+    /* Issue #1037 part 2: `-o -s` is no output any more (an -o value starting with '-' is '-' alone): refused before
+       the config loads, where it was once an output device named "-s" that set no rate. */
+    const char* const o_dash_s[] = {"--config", "{ini}", "-o", "-s"};
+    if (boot_values(file_ini, o_dash_s, 4, &run) != 0) {
+        return 1;
+    }
+    if (run.boot != DSD_BOOTSTRAP_ERROR || strstr(run.err, "-o: no such output") == NULL
+        || strstr(run.err, "Loaded user config") != NULL) {
+        DSD_FPRINTF(stderr, "-o -s: bootstrap rc=%d, want a refusal before the config loads\n%s\n", run.boot, run.err);
+        rc = 1;
     }
 
     /* Issue #1037: compaction puts every option before -r's files, so each getopt reads the -s after a file, a
@@ -16532,6 +16567,308 @@ test_default_decoder_set_is_auto(void) {
     return rc;
 }
 
+/* One bootstrap of @p ini with @p args (bootstrap_with_ini()) on fresh opts and state: its result, exit code and
+   stderr, and the input it leaves in @p in_dev (empty when it did not continue). */
+static int
+bootstrap_ini_case(const char* ini, const char* const* args, int nargs, int* exit_rc, char* err, size_t err_size,
+                   char* in_dev, size_t in_dev_size) {
+    in_dev[0] = '\0';
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(dsd_opts));
+    dsd_state* state = (dsd_state*)calloc(1, sizeof(dsd_state));
+    if (!opts || !state) {
+        free(opts);
+        free(state);
+        return -100;
+    }
+    initOpts(opts);
+    initState(state);
+    *exit_rc = -1;
+    const int boot = bootstrap_with_ini(ini, args, nargs, exit_rc, err, err_size, opts, state);
+    if (boot == DSD_BOOTSTRAP_CONTINUE) {
+        DSD_SNPRINTF(in_dev, in_dev_size, "%s", opts->audio_in_dev);
+    }
+    close_parse_outputs(opts);
+    freeState(state);
+    free(opts);
+    free(state);
+    return boot;
+}
+
+/* Issue #1037: a config's [input] file_path that starts with '-' and is not '-' names no input. A start refuses it
+   with exit 1 and a message that does not repeat it, and --validate-config reports it; a -i on the command line runs
+   instead (-i - too). file_path = "-" is stdin at a start. Before, "-P" was opened as the file input -P. */
+static int
+test_bootstrap_refuses_dash_config_file_path(void) {
+    static const char k_dash_ini[] = "[input]\nsource = \"file\"\nfile_path = \"-P\"\n";
+    static const char* const k_alone[] = {"--config", "{ini}"};
+    static const char* const k_stdin_cli[] = {"--config", "{ini}", "-i", "-"};
+    static const char* const k_validate[] = {"--validate-config", "{ini}"};
+    int rc = 0;
+    static char err[8192];
+    char in_dev[2048];
+    int exit_rc = -1;
+
+    int boot = bootstrap_ini_case(k_dash_ini, k_alone, 2, &exit_rc, err, sizeof err, in_dev, sizeof in_dev);
+    if (boot != DSD_BOOTSTRAP_ERROR || exit_rc != 1 || strstr(err, "Invalid file input: [input] file_path") == NULL
+        || strstr(err, "-P") != NULL) {
+        DSD_FPRINTF(stderr, "FAIL: file_path \"-P\" at a start: boot=%d exit=%d input \"%s\"\n%s\n", boot, exit_rc,
+                    in_dev, err);
+        rc = 1;
+    }
+    boot = bootstrap_ini_case(k_dash_ini, k_stdin_cli, 4, &exit_rc, err, sizeof err, in_dev, sizeof in_dev);
+    if (boot != DSD_BOOTSTRAP_CONTINUE || exit_rc != 0 || strcmp(in_dev, "-") != 0) {
+        DSD_FPRINTF(stderr, "FAIL: -i - over file_path \"-P\": boot=%d exit=%d input \"%s\"\n%s\n", boot, exit_rc,
+                    in_dev, err);
+        rc = 1;
+    }
+    boot = bootstrap_ini_case(k_dash_ini, k_validate, 2, &exit_rc, err, sizeof err, in_dev, sizeof in_dev);
+    if (boot != DSD_BOOTSTRAP_EXIT || exit_rc == 0 || strstr(err, "file_path starts with '-'") == NULL) {
+        DSD_FPRINTF(stderr, "FAIL: --validate-config of file_path \"-P\": boot=%d exit=%d\n%s\n", boot, exit_rc, err);
+        rc = 1;
+    }
+    boot = bootstrap_ini_case("[input]\nsource = \"file\"\nfile_path = \"-\"\n", k_alone, 2, &exit_rc, err, sizeof err,
+                              in_dev, sizeof in_dev);
+    if (boot != DSD_BOOTSTRAP_CONTINUE || exit_rc != 0 || strcmp(in_dev, "-") != 0) {
+        DSD_FPRINTF(stderr, "FAIL: file_path \"-\" at a start: boot=%d exit=%d input \"%s\"\n%s\n", boot, exit_rc,
+                    in_dev, err);
+        rc = 1;
+    }
+    boot = bootstrap_ini_case("[input]\nsource = \"file\"\nfile_path = \"./-P\"\n", k_alone, 2, &exit_rc, err,
+                              sizeof err, in_dev, sizeof in_dev);
+    if (boot != DSD_BOOTSTRAP_CONTINUE || exit_rc != 0 || strcmp(in_dev, "./-P") != 0) {
+        DSD_FPRINTF(stderr, "FAIL: file_path \"./-P\" at a start: boot=%d exit=%d input \"%s\"\n%s\n", boot, exit_rc,
+                    in_dev, err);
+        rc = 1;
+    }
+    return rc;
+}
+
+/* dsd_parse_args() of "dsd-neo" and the NULL-terminated @p args on fresh opts and state: its result, exit code, and
+   what it printed on stdout (@p out) and stderr (@p err). */
+static int
+parse_value_case(const char* const* args, int* exit_rc, char* out, size_t out_size, char* err, size_t err_size,
+                 unsigned long long* wacn) {
+    char storage[8][128];
+    char* argv[9] = {NULL};
+    int argc = 0;
+    DSD_SNPRINTF(storage[argc], sizeof storage[argc], "%s", "dsd-neo");
+    argv[argc] = storage[argc];
+    argc++;
+    for (int i = 0; args[i] != NULL && argc < 8; i++) {
+        DSD_SNPRINTF(storage[argc], sizeof storage[argc], "%s", args[i]);
+        argv[argc] = storage[argc];
+        argc++;
+    }
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(dsd_opts));
+    dsd_state* state = (dsd_state*)calloc(1, sizeof(dsd_state));
+    if (!opts || !state) {
+        free(opts);
+        free(state);
+        return -100;
+    }
+    initOpts(opts);
+    initState(state);
+    *exit_rc = 0;
+    const int rc = parse_args_capture_both(argc, argv, opts, state, exit_rc, out, out_size, err, err_size);
+    if (wacn != NULL) {
+        *wacn = state->p2_wacn;
+    }
+    close_parse_outputs(opts);
+    freeState(state);
+    free(opts);
+    free(state);
+    return rc;
+}
+
+/* Issue #1037: -X takes exactly eleven hex digits. Before, any eleven characters were split into fields: a sign was
+   read by strtoul (-1ABC as WACN FE544, printed in the notice) and a field that failed was quoted ("1 2"). */
+static int
+test_X_takes_eleven_hex_digits_only(void) {
+    static const struct {
+        const char* value;
+        int ok;
+        unsigned long long wacn;
+    } cases[] = {
+        {"-1ABC1 2345", 0, 0ULL},
+        {"-1ABC123DEF", 0, 0ULL},
+        {"BEE00ABC123", 1, 0xBEE00ULL},
+        {"bee00abc123", 1, 0xBEE00ULL},
+    };
+
+    int rc = 0;
+    static char out[8192];
+    static char err[8192];
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        const char* const args[] = {"-X", cases[i].value, NULL};
+        int exit_rc = 0;
+        unsigned long long wacn = 0ULL;
+        const int prc = parse_value_case(args, &exit_rc, out, sizeof out, err, sizeof err, &wacn);
+        int fail = 0;
+        if (cases[i].ok) {
+            fail = prc != DSD_PARSE_CONTINUE || wacn != cases[i].wacn;
+        } else {
+            fail = prc != DSD_PARSE_ERROR || exit_rc != 1
+                   || strstr(err, "-X expects exactly 11 hex chars (WACN[5]+SYSID[3]+NAC[3])") == NULL;
+            static const char* const k_leaks[] = {"1 2", "FE544", "1ABC"};
+            for (size_t k = 0; k < sizeof k_leaks / sizeof k_leaks[0]; k++) {
+                fail |= strstr(err, k_leaks[k]) != NULL || strstr(out, k_leaks[k]) != NULL;
+            }
+        }
+        if (fail) {
+            DSD_FPRINTF(stderr, "FAIL: -X \"%s\": rc=%d exit=%d WACN %05llX\nstdout:\n%s\nstderr:\n%s\n",
+                        cases[i].value, prc, exit_rc, wacn, out, err);
+            rc = 1;
+        }
+    }
+    return rc;
+}
+
+/* Issue #1037: a refused option value is quoted only when it may be printed: one starting with '-' (a swallowed
+   option, an attached key) or holding a control character is refused by the option's name alone. Before, each of these
+   messages quoted the value. A printable refused value keeps its quote. */
+static int
+test_refused_value_echo_is_printable_only(void) {
+    static const struct {
+        const char* args[5];
+        const char* want;
+    } cases[] = {
+        {{"-U", "-HSENTINEL1", NULL}, "Invalid -U value\n"},
+        {{"--api", "-HSENTINEL2", NULL}, "Invalid --api value (expected port 0..65535)"},
+        {{"-s", "-HSENTINEL3", NULL}, "Invalid -s value\n"},
+        {{"-v", "-HSENTINEL4", NULL}, "Invalid -v value"},
+        {{"--iq-info", "x.wav", "--iq-replay-if", "--if-spectrum=up\nSENTINEL5", NULL},
+         "--if-spectrum: is not upright or inverted"},
+        /* swallowed-key shapes at the other sites that quoted a value */
+        {{"-f-HSENTINEL6", NULL, NULL}, "-f: that is not a decode mode"},
+        {{"--dmr-udp-comp-port", "-HSENTINEL7", NULL}, "Invalid --dmr-udp-comp-port value"},
+        {{"--rtl-udp-control-bind", "-HSENTINEL8", NULL}, "--rtl-udp-control-bind"},
+        {{"--iq-capture-format", "-HSENTINEL9", NULL}, "Invalid --iq-capture-format value"},
+        {{"--nfm-bandwidth-hz", "-HSENTINEL10", NULL}, "--nfm-bandwidth-hz requires a width in Hz"},
+        {{"--api-bind", "-HSENTINEL11", NULL}, "Invalid --api-bind value (expected numeric IPv4 address)"},
+        {{"--api-bind=-HSENTINEL12", NULL, NULL}, "Invalid --api-bind value (expected numeric IPv4 address)"},
+        {{"--rtl-udp-control", "-HSENTINEL13", NULL}, "Invalid --rtl-udp-control value (expected decimal port)"},
+        {{"--rtl-udp-control=-HSENTINEL14", NULL, NULL}, "Invalid --rtl-udp-control value (expected decimal port)"},
+        {{"--lrrp-extra-port", "-HSENTINEL15", NULL}, "Invalid --lrrp-extra-port value (expected decimal port)"},
+        {{"--lrrp-extra-port=-HSENTINEL16", NULL, NULL}, "Invalid --lrrp-extra-port value (expected decimal port)"},
+        {{"--iq-capture-max-mb", "-HSENTINEL17", NULL}, "Invalid --iq-capture-max-mb value (expected decimal MB)"},
+        {{"--iq-capture-max-mb=-HSENTINEL18", NULL, NULL}, "Invalid --iq-capture-max-mb value (expected decimal MB)"},
+        {{"--symbol-capture-format", "-HSENTINEL19", NULL},
+         "Invalid --symbol-capture-format value (expected soft or legacy)"},
+        {{"--symbol-capture-format=-HSENTINEL20", NULL, NULL},
+         "Invalid --symbol-capture-format value (expected soft or legacy)"},
+        {{"--iq-replay-rate", "-HSENTINEL21", NULL}, "Invalid --iq-replay-rate value (expected fast or realtime)"},
+        {{"--iq-replay-rate=-HSENTINEL22", NULL, NULL}, "Invalid --iq-replay-rate value (expected fast or realtime)"},
+        {{"-g", "-HSENTINEL23", NULL}, "Invalid -g value (expected 0 for auto"},
+        {{"-n", "-HSENTINEL24", NULL}, "Invalid -n value (expected under"},
+        {{"-t", "-HSENTINEL25", NULL}, "Invalid -t value\n"},
+        {{"--iq-info", "x.wav", "--iq-replay-if", "--if-channel=x\nSENTINEL26", NULL},
+         "--if-channel: is not mix, left or right"},
+        {{"--iq-info", "x.wav", "--iq-replay-if", "--iq-replay-freq=x\nSENTINEL28", NULL}, "--iq-replay-freq:"},
+        {{"--iq-info", "x.wav", "--iq-replay-if", "--if-hz=k\nSENTINEL27", NULL}, "--if-hz: is not a frequency"},
+    };
+
+    int rc = 0;
+    static char out[8192];
+    static char err[8192];
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        int exit_rc = 0;
+        const int prc = parse_value_case(cases[i].args, &exit_rc, out, sizeof out, err, sizeof err, NULL);
+        if (prc != DSD_PARSE_ERROR || exit_rc != 1 || strstr(err, cases[i].want) == NULL
+            || strstr(err, "SENTINEL") != NULL || strstr(out, "SENTINEL") != NULL) {
+            DSD_FPRINTF(stderr, "FAIL: echo case %zu: rc=%d exit=%d\nstdout:\n%s\nstderr:\n%s\n", i, prc, exit_rc, out,
+                        err);
+            rc = 1;
+        }
+    }
+    const char* const printable[] = {"-U", "70000", NULL};
+    int exit_rc = 0;
+    const int prc = parse_value_case(printable, &exit_rc, out, sizeof out, err, sizeof err, NULL);
+    if (prc != DSD_PARSE_ERROR || exit_rc != 1 || strstr(err, "Invalid -U value \"70000\"") == NULL) {
+        DSD_FPRINTF(stderr, "FAIL: -U 70000 not quoted: rc=%d exit=%d\n%s\n", prc, exit_rc, err);
+        rc = 1;
+    }
+    return rc;
+}
+
+/* Issue #1037: the parser keeps an -o value with its scheme in lower case (-o NULL is the null output "null",
+   -o Pulse:Sink the Pulse sink "Sink"), so every later reader of audio_out_dev reads one form. Before, both were kept as
+   typed, and readers that matched the lower-case scheme took neither. */
+static int
+test_output_scheme_kept_in_lower_case(void) {
+    static const struct {
+        const char* value;
+        const char* want;
+    } cases[] = {
+        {"NULL", "null"},
+        {"Pulse:Sink", "pulse:Sink"},
+        {"UDP:127.0.0.1:23456", "udp:127.0.0.1:23456"},
+        {"null", "null"},
+    };
+
+    int rc = 0;
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(dsd_opts));
+        dsd_state* state = (dsd_state*)calloc(1, sizeof(dsd_state));
+        if (!opts || !state) {
+            free(opts);
+            free(state);
+            return 1;
+        }
+        initOpts(opts);
+        initState(state);
+        char arg0[] = "dsd-neo";
+        char arg1[] = "-o";
+        char arg2[64];
+        DSD_SNPRINTF(arg2, sizeof arg2, "%s", cases[i].value);
+        char* argv[] = {arg0, arg1, arg2, NULL};
+        int argc_effective = 0;
+        int exit_rc = 0;
+        const int prc = dsd_parse_args(3, argv, opts, state, &argc_effective, &exit_rc);
+        if (prc != DSD_PARSE_CONTINUE || strcmp(opts->audio_out_dev, cases[i].want) != 0) {
+            DSD_FPRINTF(stderr, "FAIL: -o %s: rc=%d audio_out_dev \"%s\", want \"%s\"\n", cases[i].value, prc,
+                        opts->audio_out_dev, cases[i].want);
+            rc = 1;
+        }
+        close_parse_outputs(opts);
+        freeState(state);
+        free(opts);
+        free(state);
+    }
+    return rc;
+}
+
+/* Issue #1037: an --api-token-file that cannot be read is named as given on the command line, a UTF-8 name included
+   (the value check has refused a leading '-' and control characters there); DSD_NEO_API_TOKEN_FILE's value is named
+   only when it may be printed. Before, the command line's UTF-8 name was left out as unprintable. */
+static int
+test_api_token_file_read_error_names_the_path(void) {
+    api_env_clear();
+    static const char k_utf8_name[] = "./\xc3\xa9t\xc3\xa9"; /* ./été, a file that does not exist */
+    const char* const cli[] = {"--api", "9000", "--api-token-file", k_utf8_name, "--print-config", NULL};
+    static char out[8192];
+    static char err[8192];
+    int exit_rc = 0;
+    int prc = parse_value_case(cli, &exit_rc, out, sizeof out, err, sizeof err, NULL);
+    char want[128];
+    DSD_SNPRINTF(want, sizeof want, "Cannot read an API token from --api-token-file \"%s\"", k_utf8_name);
+    int rc = 0;
+    if (prc != DSD_PARSE_ERROR || strstr(err, want) == NULL) {
+        DSD_FPRINTF(stderr, "FAIL: --api-token-file UTF-8 name: rc=%d\n%s\n", prc, err);
+        rc = 1;
+    }
+    (void)dsd_test_setenv("DSD_NEO_API_TOKEN_FILE", "-HSENTINEL", 1);
+    const char* const env[] = {"--api", "9000", NULL};
+    prc = parse_value_case(env, &exit_rc, out, sizeof out, err, sizeof err, NULL);
+    if (prc != DSD_PARSE_ERROR
+        || strstr(err, "Cannot read an API token from DSD_NEO_API_TOKEN_FILE (expected one line of 1 to") == NULL
+        || strstr(err, "SENTINEL") != NULL || strstr(out, "SENTINEL") != NULL) {
+        DSD_FPRINTF(stderr, "FAIL: DSD_NEO_API_TOKEN_FILE dash value: rc=%d\n%s\n", prc, err);
+        rc = 1;
+    }
+    api_env_clear();
+    return rc;
+}
+
 int
 main(void) {
     int rc = 0;
@@ -16808,6 +17145,11 @@ main(void) {
     rc |= test_X_seed_is_hand_set();
     rc |= test_tg_lockout_persistence_flags();
     rc |= test_rtl_list_flag();
+    rc |= test_bootstrap_refuses_dash_config_file_path();
+    rc |= test_X_takes_eleven_hex_digits_only();
+    rc |= test_refused_value_echo_is_printable_only();
+    rc |= test_output_scheme_kept_in_lower_case();
+    rc |= test_api_token_file_read_error_names_the_path();
     return rc;
 }
 

@@ -10,13 +10,18 @@
 
 #include <dsd-neo/core/init.h>
 #include <dsd-neo/core/opts.h>
+#include <dsd-neo/core/source_alias.h>
 #include <dsd-neo/core/state.h>
+#include <dsd-neo/platform/env.h>
 #include <dsd-neo/platform/file_compat.h>
+#include <dsd-neo/platform/platform.h>
+#include <dsd-neo/platform/posix_compat.h>
 #include <dsd-neo/runtime/bootstrap.h>
 #include <dsd-neo/runtime/cli.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "argv_internal.h"
 #include "dsd-neo/core/opts_fwd.h"
 #include "dsd-neo/core/safe_api.h"
 #include "dsd-neo/core/state_fwd.h"
@@ -40,7 +45,8 @@ noCarrier(dsd_opts* opts, dsd_state* state) { // NOLINT(misc-use-internal-linkag
 #endif
 
 #define ARGS_MAX  16
-#define ARG_BYTES (DSD_TEST_PATH_MAX + 64)
+/* Room for the over-long values the limit cases pass (a 2048-byte --iq-capture or --iq-info path). */
+#define ARG_BYTES (3 * DSD_TEST_PATH_MAX + 64)
 
 /* @p args (NULL-terminated, no program name) as an argv with "dsd-neo" first, in @p storage. Returns argc, or -1 when
    an argument does not fit (a test path), never a cut one. */
@@ -254,6 +260,341 @@ test_missing_value_wording(void) {
 
 /* Compaction keeps taking the long options out and moves every short option, with its separate value, ahead of the
    files, in order, so every getopt reads them all and -r's files are the suffix. */
+
+/* The value pass (issue #1037 part 2): what each value refused is, in argument order, after a sound structure. */
+static int
+test_value_verdicts(void) {
+    static char long_path[1100];
+    DSD_MEMSET(long_path, 'a', 1024U);
+    long_path[1024] = '\0';
+
+    static const struct {
+        const char* args[ARGS_MAX];
+        dsd_cli_argv_status status;
+        int index;
+        const char* option;
+    } cases[] = {
+        /* a file value starting with '-' (the reported `-o -fs`, a swallowed key), every spelling */
+        {{"-J", "-fs", NULL}, DSD_CLI_ARGV_DASH_PATH, 1, "-J"},
+        {{"-J", "-HDEADBEEF", "--print-config", NULL}, DSD_CLI_ARGV_DASH_PATH, 1, "-J"},
+        {{"-NJ-x", NULL}, DSD_CLI_ARGV_DASH_PATH, 1, "-J"},
+        {{"-L", "--", "-J", "--print-config", "-h", NULL}, DSD_CLI_ARGV_DASH_PATH, 1, "-L"},
+        {{"--frame-log", "--my.log", NULL}, DSD_CLI_ARGV_DASH_PATH, 1, "--frame-log"},
+        {{"--src-csv", "--api-token=SENTINEL", NULL}, DSD_CLI_ARGV_DASH_PATH, 1, "--src-csv"},
+        {{"--api-token", "--", "--dmr-chan-overrides=-x", NULL}, DSD_CLI_ARGV_DASH_PATH, 3, "--dmr-chan-overrides"},
+        {{"--trunk-scan-off=-x", NULL}, DSD_CLI_ARGV_DASH_PATH, 1, "--trunk-scan-off"},
+        {{"--dmr-vertex-ks-csv", "-x.csv", NULL}, DSD_CLI_ARGV_DASH_PATH, 1, "--dmr-vertex-ks-csv"},
+        {{"-r", "--", "-x.amb", NULL}, DSD_CLI_ARGV_DASH_PATH, 3, ""},
+        {{"-", "-r", "-h", NULL}, DSD_CLI_ARGV_DASH_PATH, 1, ""},
+        /* -i and -o: '-' alone is stdin and stdout */
+        {{"-i", "-P", NULL}, DSD_CLI_ARGV_DASH_PATH, 1, "-i"},
+        {{"-i", "-capture.wav", NULL}, DSD_CLI_ARGV_DASH_PATH, 1, "-i"},
+        {{"-o", "-fs", NULL}, DSD_CLI_ARGV_BAD_OUTPUT, 1, "-o"},
+        {{"-o", "pulsefoo", NULL}, DSD_CLI_ARGV_BAD_OUTPUT, 1, "-o"},
+        {{"-o", "null:x", NULL}, DSD_CLI_ARGV_BAD_OUTPUT, 1, "-o"},
+        {{"-o", "udp:127.0.0.1:70000", NULL}, DSD_CLI_ARGV_BAD_OUTPUT, 1, "-o"},
+        {{"-o", "udp:h:1:extra", NULL}, DSD_CLI_ARGV_BAD_OUTPUT, 1, "-o"},
+        {{"-o", "pulse:", NULL}, DSD_CLI_ARGV_BAD_OUTPUT, 1, "-o"},
+        /* empty values, the -r file and the config paths included */
+        {{"-o", "", NULL}, DSD_CLI_ARGV_EMPTY_VALUE, 1, "-o"},
+        {{"-i", "", NULL}, DSD_CLI_ARGV_EMPTY_VALUE, 1, "-i"},
+        {{"-C", "", NULL}, DSD_CLI_ARGV_EMPTY_VALUE, 1, "-C"},
+        {{"--wav-journal", "", NULL}, DSD_CLI_ARGV_EMPTY_VALUE, 1, "--wav-journal"},
+        {{"--p25-sm-log", "", NULL}, DSD_CLI_ARGV_EMPTY_VALUE, 1, "--p25-sm-log"},
+        {{"-r", "", NULL}, DSD_CLI_ARGV_EMPTY_VALUE, 2, ""},
+        {{"", "-r", NULL}, DSD_CLI_ARGV_EMPTY_VALUE, 1, ""},
+        {{"--config", "", NULL}, DSD_CLI_ARGV_EMPTY_VALUE, 1, "--config"},
+        {{"--validate-config", "", NULL}, DSD_CLI_ARGV_EMPTY_VALUE, 1, "--validate-config"},
+        /* a control character, and a value too long to keep: an earlier bad one is not hidden by a later good one */
+        {{"-J", "log\nSENTINEL", NULL}, DSD_CLI_ARGV_CONTROL_BYTE, 1, "-J"},
+        /* a command-line -o is refused for a control character, though a host's or config's own name keeps one */
+        {{"-o", "pulse:name\tb", NULL}, DSD_CLI_ARGV_CONTROL_BYTE, 1, "-o"},
+        {{"--frame-log", long_path, "--frame-log", "ok.log", NULL}, DSD_CLI_ARGV_TOO_LONG, 1, "--frame-log"},
+        {{"-h", "-o", "bogus", NULL}, DSD_CLI_ARGV_BAD_OUTPUT, 2, "-o"},
+        /* the first refusal in argument order */
+        {{"-o", "bogus", "-J", "-x", NULL}, DSD_CLI_ARGV_BAD_OUTPUT, 1, "-o"},
+        /* values that stay valid */
+        {{"-i", "-", "-o", "-", NULL}, DSD_CLI_ARGV_OK, 0, ""},
+        {{"-J", "./-h", "-i", "./-P", NULL}, DSD_CLI_ARGV_OK, 0, ""},
+        {{"-o", "NULL", NULL}, DSD_CLI_ARGV_OK, 0, ""},
+        {{"-o", "Pulse:Sink:With:Colons", NULL}, DSD_CLI_ARGV_OK, 0, ""},
+        {{"-o", "m17udp::", "-i", "m17udp::17005", NULL}, DSD_CLI_ARGV_OK, 0, ""},
+        {{"-o", "udp:127.0.0.1", NULL}, DSD_CLI_ARGV_OK, 0, ""},
+        {{"-r", "a.amb", "--", "./-x.amb", NULL}, DSD_CLI_ARGV_OK, 0, ""},
+        {{"--config", "--print-config", NULL}, DSD_CLI_ARGV_OK, 0, ""},
+        {{"--squelch", "-60", "--api-token", "-x", NULL}, DSD_CLI_ARGV_OK, 0, ""},
+        {{"--airspy-serial=", NULL}, DSD_CLI_ARGV_OK, 0, ""},
+    };
+
+    int rc = 0;
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        static char storage[ARGS_MAX + 1][ARG_BYTES];
+        char* argv[ARGS_MAX + 2];
+        const int argc = build_argv(cases[i].args, storage, argv);
+        dsd_cli_argv_check chk;
+        DSD_MEMSET(&chk, 0, sizeof chk);
+        if (argc < 0 || dsd_cli_check_argv(argc, argv, &chk) != DSD_CLI_ARGV_OK) {
+            DSD_FPRINTF(stderr, "value case %zu: the structure is not sound (status %d)\n", i, (int)chk.status);
+            rc = 1;
+            continue;
+        }
+        const dsd_cli_argv_status got = dsd_cli_check_values(argc, argv, &chk);
+        char msg[256];
+        (void)dsd_cli_format_argv_refusal(&chk, msg, sizeof msg);
+        if (got != cases[i].status || chk.index != cases[i].index || strcmp(chk.option, cases[i].option) != 0
+            || (got != DSD_CLI_ARGV_OK && msg[0] == '\0') || strstr(msg, "SENTINEL") != NULL
+            || strstr(msg, "DEADBEEF") != NULL || strstr(msg, "-fs") != NULL || strstr(msg, "bogus") != NULL) {
+            DSD_FPRINTF(stderr, "value case %zu: status %d index %d option '%s' \"%s\"\n", i, (int)got, chk.index,
+                        chk.option, msg);
+            rc = 1;
+        }
+    }
+    return rc;
+}
+
+/* The words each value refusal is said in (option named, never the value), the parser's own where it had some. */
+static int
+test_value_wording(void) {
+    static const struct {
+        const char* args[ARGS_MAX];
+        const char* says;
+    } cases[] = {
+        {{"-J", "-x", NULL}, "-J: a file or folder name starting with '-' is written as ./<name>"},
+        {{"-i", "-P", NULL}, "-i: a value starting with '-' is no input; '-' alone is stdin"},
+        {{"-r", "--", "-x.amb", NULL}, "argument 3: a file name starting with '-' is written as ./<name> for -r"},
+        {{"-o", "bogus", NULL}, "-o: no such output; use pulse[:sink], null, udp[:host[:port]]"},
+        {{"-o", "udp:h:0", NULL}, "-o: the port must be a whole number from 1 to 65535"},
+        {{"-o", "udp:h:1:2", NULL}, "-o: udp and m17udp take at most a host and a port"},
+        {{"-o", "pulse:", NULL}, "-o: pulse: needs a sink name after the colon"},
+        {{"-o", "", NULL}, "Option -o requires a non-empty argument"},
+        {{"--trunk-scan-off", "", NULL}, "--trunk-scan-off requires a target CSV path"},
+        {{"--config", "", NULL}, "--config was given an empty path; give it alone for the default config"},
+        {{"-J", "a\tb", NULL}, "-J: the value holds a control character"},
+    };
+
+    int rc = 0;
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        static char storage[ARGS_MAX + 1][ARG_BYTES];
+        char* argv[ARGS_MAX + 2];
+        const int argc = build_argv(cases[i].args, storage, argv);
+        dsd_cli_argv_check chk;
+        char msg[256];
+        msg[0] = '\0';
+        if (argc >= 0 && dsd_cli_check_argv(argc, argv, &chk) == DSD_CLI_ARGV_OK
+            && dsd_cli_check_values(argc, argv, &chk) != DSD_CLI_ARGV_OK) {
+            (void)dsd_cli_format_argv_refusal(&chk, msg, sizeof msg);
+        }
+        if (strstr(msg, cases[i].says) == NULL) {
+            DSD_FPRINTF(stderr, "value wording %zu: \"%s\"\n", i, msg);
+            rc = 1;
+        }
+    }
+    /* the limits the parser has always named: a folder, a pulse: device, an over-long -o */
+    static char folder[1100];
+    DSD_MEMSET(folder, 'd', 1024U);
+    folder[1024] = '\0';
+    static char device[600];
+    DSD_MEMCPY(device, "pulse:", 6U);
+    DSD_MEMSET(device + 6, 'n', 512U);
+    device[518] = '\0';
+
+    const struct {
+        const char* option;
+        const char* value;
+        const char* says;
+    } limits[] = {
+        {"-d", folder, "-d: the folder path is longer than 1023 bytes"},
+        {"-i", device, "-i: the device name after pulse: is longer than 511 bytes"},
+        {"-o", device, "-o: the device name after pulse: is longer than 511 bytes"},
+        {"-o", folder, "-o value is too long"},
+        {"--p25-bandplan-export", folder, "Invalid --p25-bandplan-export value"},
+        {"-J", folder, "-J path is too long"},
+    };
+
+    for (size_t i = 0; i < sizeof limits / sizeof limits[0]; i++) {
+        const char* args[] = {limits[i].option, limits[i].value, NULL};
+        static char storage[ARGS_MAX + 1][ARG_BYTES];
+        char* argv[ARGS_MAX + 2];
+        const int argc = build_argv(args, storage, argv);
+        dsd_cli_argv_check chk;
+        char msg[256];
+        msg[0] = '\0';
+        if (argc >= 0 && dsd_cli_check_values(argc, argv, &chk) != DSD_CLI_ARGV_OK) {
+            (void)dsd_cli_format_argv_refusal(&chk, msg, sizeof msg);
+        }
+        if (strcmp(msg, limits[i].says) != 0) {
+            DSD_FPRINTF(stderr, "limit %zu (%s): \"%s\"\n", i, limits[i].option, msg);
+            rc = 1;
+        }
+    }
+    return rc;
+}
+
+/* Every option whose value names a file or folder, in each spelling the parser takes: '-x', "" and a control
+   character refused, './-x' kept. A `--name=value` form is tried only where the parser has one. */
+static int
+test_every_path_option(void) {
+    static const struct {
+        const char* option;
+        int has_equals_form;
+    } k_paths[] = {
+        {"-J", 0},
+        {"-L", 0},
+        {"-c", 0},
+        {"-w", 0},
+        {"-6", 0},
+        {"-7", 0},
+        {"-d", 0},
+        {"-Q", 0},
+        {"-C", 0},
+        {"-G", 0},
+        {"-K", 0},
+        {"-k", 0},
+        {"--frame-log", 0},
+        {"--p25-sm-log", 0},
+        {"--wav-journal", 0},
+        {"--p25-bandplan-export", 1},
+        {"--trunk-scan", 1},
+        {"--trunk-scan-off", 1},
+        {"--dmr-chan-overrides", 1},
+        {"--dmr-vertex-ks-csv", 1},
+        {"--dmr-tg-key-csv", 1},
+        {"--p25-bandplan", 1},
+        {"--src-csv", 1},
+        {"--api-token-file", 1},
+        {"--calc-lcn", 0},
+        {"--iq-capture", 1},
+        {"--iq-info", 1},
+        {"--iq-replay", 1},
+    };
+
+    static const struct {
+        const char* value;
+        dsd_cli_argv_status want;
+    } k_values[] = {
+        {"-x", DSD_CLI_ARGV_DASH_PATH},
+        {"", DSD_CLI_ARGV_EMPTY_VALUE},
+        {"a\x1b[2Jb", DSD_CLI_ARGV_CONTROL_BYTE},
+        {"./-x", DSD_CLI_ARGV_OK},
+    };
+
+    int rc = 0;
+    for (size_t p = 0; p < sizeof k_paths / sizeof k_paths[0]; p++) {
+        const char* opt = k_paths[p].option;
+        for (int form = 0; form < 3; form++) {
+            for (size_t v = 0; v < sizeof k_values / sizeof k_values[0]; v++) {
+                char joined[64];
+                const char* args[3] = {NULL, NULL, NULL};
+                if (form == 0) {
+                    args[0] = opt;
+                    args[1] = k_values[v].value;
+                } else if (form == 1 && k_paths[p].has_equals_form) {
+                    DSD_SNPRINTF(joined, sizeof joined, "%s=%s", opt, k_values[v].value);
+                    args[0] = joined;
+                } else if (form == 2 && opt[1] != '-' && k_values[v].value[0] != '\0') {
+                    DSD_SNPRINTF(joined, sizeof joined, "%s%s", opt, k_values[v].value); /* -Jvalue */
+                    args[0] = joined;
+                } else {
+                    continue;
+                }
+                static char storage[ARGS_MAX + 1][ARG_BYTES];
+                char* argv[ARGS_MAX + 2];
+                const int argc = build_argv(args, storage, argv);
+                dsd_cli_argv_check chk;
+                DSD_MEMSET(&chk, 0, sizeof chk);
+                if (argc < 0 || dsd_cli_check_argv(argc, argv, &chk) != DSD_CLI_ARGV_OK) {
+                    DSD_FPRINTF(stderr, "path %s form %d value %zu: structure refused (%d)\n", opt, form, v,
+                                (int)chk.status);
+                    rc = 1;
+                    continue;
+                }
+                const dsd_cli_argv_status got = dsd_cli_check_values(argc, argv, &chk);
+                if (got != k_values[v].want || (got != DSD_CLI_ARGV_OK && strcmp(chk.option, opt) != 0)) {
+                    DSD_FPRINTF(stderr, "path %s form %d value %zu: status %d option '%s'\n", opt, form, v, (int)got,
+                                chk.option);
+                    rc = 1;
+                }
+            }
+        }
+        /* the option is in the arity tables as the forms above say */
+        char eq[64];
+        DSD_SNPRINTF(eq, sizeof eq, "%s=x", opt);
+        if (opt[1] == '-'
+            && ((dsd_cli_long_option_arity(eq) == DSD_CLI_LONG_ALONE) != (k_paths[p].has_equals_form != 0))) {
+            DSD_FPRINTF(stderr, "path %s: the =form table disagrees\n", opt);
+            rc = 1;
+        }
+    }
+    return rc;
+}
+
+/* The walk hands the value pass every value as the parser applies it: owner, value element, attachment, the value. */
+typedef struct {
+    char seen[16][96];
+    int count;
+} trace_log;
+
+static int
+trace_visit(void* ctx, const dsd_cli_argv_occurrence* occ, dsd_cli_argv_check* out) {
+    (void)out;
+    trace_log* log = (trace_log*)ctx;
+    if (log->count < 16) {
+        DSD_SNPRINTF(log->seen[log->count], sizeof log->seen[0], "%s@%d/%d%s=%s", occ->operand ? "op" : occ->option,
+                     occ->owner_index, occ->value_index, occ->attached ? "a" : "", occ->value ? occ->value : "");
+    }
+    log->count++;
+    return 0;
+}
+
+static int
+test_value_walk_trace(void) {
+    static const struct {
+        const char* args[ARGS_MAX];
+        const char* want[8];
+    } cases[] = {
+        {{"-NJ-x", NULL}, {"-J@1/1a=-x", NULL}},
+        {{"-J=", NULL}, {"-J@1/1a==", NULL}},
+        {{"--iq-info=a=b", NULL}, {"--iq-info@1/1a=a=b", NULL}},
+        {{"--api-token", "--", "--dmr-chan-overrides=-x", NULL},
+         {"--api-token@1/2=--", "--dmr-chan-overrides@3/3a=-x", NULL}},
+        {{"-L", "--", "-J", "--print-config", "-h", NULL}, {"-L@1/2=--", "-J@3/4=--print-config", NULL}},
+        {{"-L--", "--iq-info=x", NULL}, {"-L@1/1a=--", "--iq-info@2/2a=x", NULL}},
+        {{"one.amb", "-r", "--", "two.amb", "-x.amb", NULL},
+         {"op@1/1=one.amb", "op@4/4=two.amb", "op@5/5=-x.amb", NULL}},
+        {{"--config", "c.ini", "--frame-log", "f.log", "-o", "null", NULL},
+         {"--config@1/2=c.ini", "--frame-log@3/4=f.log", "-o@5/6=null", NULL}},
+    };
+
+    int rc = 0;
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        static char storage[ARGS_MAX + 1][ARG_BYTES];
+        char* argv[ARGS_MAX + 2];
+        const int argc = build_argv(cases[i].args, storage, argv);
+        trace_log log;
+        DSD_MEMSET(&log, 0, sizeof log);
+        dsd_cli_argv_check chk;
+        DSD_MEMSET(&chk, 0, sizeof chk);
+        if (argc < 0 || dsd_cli_argv_walk(argc, argv, &chk, trace_visit, &log) != DSD_CLI_ARGV_OK) {
+            DSD_FPRINTF(stderr, "trace %zu: the walk refused (%d)\n", i, (int)chk.status);
+            rc = 1;
+            continue;
+        }
+        int n = 0;
+        for (; cases[i].want[n] != NULL; n++) {
+            if (n >= log.count || strcmp(log.seen[n], cases[i].want[n]) != 0) {
+                DSD_FPRINTF(stderr, "trace %zu: value %d is '%s', want '%s'\n", i, n, n < log.count ? log.seen[n] : "",
+                            cases[i].want[n]);
+                rc = 1;
+            }
+        }
+        if (log.count != n) {
+            DSD_FPRINTF(stderr, "trace %zu: %d values, want %d\n", i, log.count, n);
+            rc = 1;
+        }
+    }
+    return rc;
+}
+
 static int
 test_compaction_puts_options_before_files(void) {
     static const struct {
@@ -308,6 +649,13 @@ read_file_to_buffer(const char* path, char* out, size_t out_size) {
     fclose(fp);
     out[n] = '\0';
     return failed ? -1 : 0;
+}
+
+/* Whether the file at @p path still holds exactly @p want. */
+static int
+file_holds(const char* path, const char* want) {
+    char got[256];
+    return read_file_to_buffer(path, got, sizeof got) == 0 && strcmp(got, want) == 0;
 }
 
 /* A session the bootstrap runs in, reused across runs as the app reuses its decoder. */
@@ -397,16 +745,70 @@ bootstrap_args(const char* const* args, boot_run* run, int* system_id) {
     return rc;
 }
 
-/* @p refused with "{ini}" and "{dir}" replaced, into @p args. */
+/* Values longer than what holds them (issue #1037), none of them a file: a 1024-byte config path (the autosave keeps
+   1023), a 2048-byte --iq-capture path, an extensionless one of 2040 whose .iq.json sidecar name does not fit its 2048,
+   a 2048-byte --iq-info metadata name, and a 1024-byte file for -r (its name is kept in 1023). */
+static struct {
+    char cfg1024[1025];
+    char cap2048[2049];
+    char cap2040[2041];
+    char info2048[2049];
+    char op1024[1025];
+    char m17long[64];
+    char hold64[65];
+    char url1024[1025];
+    char tok256[257];
+    char vc2048[2049];
+} g_long;
+
+static void
+long_values_init(void) {
+    DSD_MEMSET(&g_long, 0, sizeof g_long);
+    DSD_MEMSET(g_long.cfg1024, 'c', 1020U);
+    DSD_MEMCPY(g_long.cfg1024 + 1020, ".ini", 4U);
+    DSD_MEMSET(g_long.cap2048, 'q', 2048U);
+    DSD_MEMSET(g_long.cap2040, 'q', 2040U);
+    DSD_MEMSET(g_long.info2048, 'i', 2043U);
+    DSD_MEMCPY(g_long.info2048 + 2043, ".json", 5U);
+    DSD_MEMSET(g_long.op1024, 'r', 1024U);
+    /* -M holds 49 bytes, a --trunk-scan-hold id 63, --rdio-api-url 1023, --api-token 255; --validate-config's path
+       is resolved into 2047. */
+    DSD_MEMCPY(g_long.m17long, "M17:", 4U);
+    DSD_MEMSET(g_long.m17long + 4, '1', 46U);
+    DSD_MEMSET(g_long.hold64, 'h', 64U);
+    DSD_MEMSET(g_long.url1024, 'u', 1024U);
+    DSD_MEMSET(g_long.tok256, 't', 256U);
+    DSD_MEMSET(g_long.vc2048, '7', 2048U);
+}
+
+/* @p refused with "{ini}", "{dir}" and the g_long placeholders replaced, into @p args. */
 static void
 fill_args(const char* const* refused, const char* ini, const char* dir, const char** args) {
+    const struct {
+        const char* name;
+        const char* value;
+    } k_fill[] = {
+        {"{ini}", ini},
+        {"{dir}", dir},
+        {"{cfg1024}", g_long.cfg1024},
+        {"{cap2048}", g_long.cap2048},
+        {"{cap2040}", g_long.cap2040},
+        {"{info2048}", g_long.info2048},
+        {"{op1024}", g_long.op1024},
+        {"{m17long}", g_long.m17long},
+        {"{hold64}", g_long.hold64},
+        {"{url1024}", g_long.url1024},
+        {"{tok256}", g_long.tok256},
+        {"{vc2048}", g_long.vc2048},
+    };
+
     size_t n = 0;
     for (; refused[n] != NULL; n++) {
         args[n] = refused[n];
-        if (strcmp(refused[n], "{ini}") == 0) {
-            args[n] = ini;
-        } else if (strcmp(refused[n], "{dir}") == 0) {
-            args[n] = dir;
+        for (size_t k = 0; k < sizeof k_fill / sizeof k_fill[0]; k++) {
+            if (strcmp(refused[n], k_fill[k].name) == 0) {
+                args[n] = k_fill[k].value;
+            }
         }
     }
     args[n] = NULL;
@@ -434,6 +836,7 @@ test_refusal_comes_before_any_side_effect(void) {
     }
     (void)dsd_test_unsetenv("DSD_NEO_CONFIG");
     (void)dsd_test_setenv("DSD_NEO_NO_BOOTSTRAP", "1", 1);
+    long_values_init();
     int rc = wrote ? 0 : 1;
     boot_run* run = (boot_run*)calloc(1, sizeof *run);
     if (run == NULL) {
@@ -501,6 +904,49 @@ test_refusal_comes_before_any_side_effect(void) {
         {{"--config", "{ini}", "--if-hz", "-1", NULL}, "--if-hz requires a value", 0},
         /* a refusal comes before the --no-config notice too */
         {{"--no-config", "-J", NULL}, "Option -J requires an argument", 1},
+        /* values (issue #1037 part 2): refused before the config loads, -h runs or -d makes its folder */
+        {{"--config", "{ini}", "-J", "-x", "-h", NULL}, "-J: a file or folder name starting with '-'", 0},
+        {{"-h", "--config", "{ini}", "-o", "-fs", NULL}, "-o: no such output", 0},
+        {{"--config", "{ini}", "-d", "{dir}", "-i", "-P", NULL}, "-i: a value starting with '-' is no input", 0},
+        {{"--config", "{ini}", "--print-config", "-o", "udp:127.0.0.1:70000", NULL}, "-o: the port must be", 0},
+        {{"--config", "{ini}", "--frame-log", "", "--print-config", NULL}, "--frame-log requires a value", 0},
+        {{"--config", "{ini}", "-C", "", "-h", NULL}, "Option -C requires a non-empty argument", 0},
+        {{"--config", "{ini}", "-r", "--", "-x.amb", NULL}, "argument 5: a file name starting with '-'", 0},
+        {{"--no-config", "-o", "pulsefoo", NULL}, "-o: no such output", 0},
+        /* the structure first, wherever each fault stands: the later -J collision, not the earlier bad -o */
+        {{"--config", "{ini}", "-o", "bogus", "-J", "--print-config", NULL},
+         "-J needs a value, but an option follows it",
+         0},
+        /* limits (issue #1037): each value is checked against what holds it, an earlier over-long one not hidden by a
+           later good one; before, the config loaded (and --no-config's notice printed) first */
+        {{"--no-config", "--config", "{cfg1024}", "--config", "{ini}", "-h", NULL},
+         "Config path is too long (at most 1023 bytes)",
+         0},
+        {{"--config", "{ini}", "--iq-capture", "{cap2048}", "--iq-capture", "ok", "--print-config", NULL},
+         "Invalid --iq-capture path",
+         0},
+        {{"--config", "{ini}", "--iq-capture", "{cap2040}", "--print-config", NULL},
+         "Invalid --iq-capture path: its data or sidecar file name is too long",
+         0},
+        {{"--config", "{ini}", "--iq-info", "{info2048}", NULL}, "--iq-info path is too long", 0},
+        {{"--config", "{ini}", "-r", "{op1024}", NULL}, "argument 4: the file name is longer than 1023 bytes", 0},
+        /* an empty short-option value and a bad -X, refused before the config loads */
+        {{"--config", "{ini}", "-s", "", "--print-config", NULL}, "Option -s requires a non-empty argument", 0},
+        {{"--config", "{ini}", "-X", "-1ABC123DEF", "--print-config", NULL}, "-X expects exactly 11 hex chars", 0},
+        /* a control character in -o; a bad -o is not hidden by a good one after it */
+        {{"--config", "{ini}", "-o", "pulse:SINK\nSENTINEL", "--print-config", NULL},
+         "-o: the value holds a control character",
+         0},
+        {{"--config", "{ini}", "-o", "bogus", "-o", "null", "--print-config", NULL}, "-o: no such output", 0},
+        {{"--config", "{ini}", "-i", "pulse:src\nSENTINEL", NULL}, "-i: the value holds a control character", 0},
+        /* values the parser sizes itself, refused before -h prints its help (issue #1037) */
+        {{"--config", "{ini}", "-h", "-M", "{m17long}", NULL}, "-M value is longer than 49 bytes", 0},
+        {{"--config", "{ini}", "-M", "M17:7:A\nFORGED:B", "-h", NULL}, "-M: the value holds a control character", 0},
+        {{"--config", "{ini}", "--trunk-scan-hold", "{hold64}", "-h", NULL},
+         "--trunk-scan-hold target id is too long",
+         0},
+        {{"--config", "{ini}", "--rdio-api-url", "{url1024}", "-h", NULL}, "--rdio-api-url value is too long", 0},
+        {{"--config", "{ini}", "--api-token", "{tok256}", "-h", NULL}, "--api-token must be 1 to 255 bytes", 0},
     };
 
     for (size_t i = 0; i < sizeof refused / sizeof refused[0]; i++) {
@@ -511,6 +957,7 @@ test_refusal_comes_before_any_side_effect(void) {
         if (!ok || run->boot != DSD_BOOTSTRAP_ERROR || run->exit_rc != 1 || system_id != 0
             || strstr(run->err, "Loaded user config") != NULL || strstr(run->err, "--no-config has no effect") != NULL
             || strstr(run->err, refused[i].says) == NULL || usage_shown != refused[i].usage
+            || strstr(run->err, "SENTINEL") != NULL || strstr(run->out, "SENTINEL") != NULL
             || strstr(run->out, "rdio_system_id") != NULL || dsd_stat_path(made, &st) == 0) {
             DSD_FPRINTF(stderr, "refused case %zu: boot %d exit %d system %d usage %d\n%s\n", i, run->boot,
                         run->exit_rc, system_id, usage_shown, run->err);
@@ -590,9 +1037,9 @@ test_refusal_output_holds_no_secret(void) {
    suffix the parse keeps (state->cli_argv), in order, every option before them blanked. */
 static int
 test_bootstrap_keeps_the_playback_files(void) {
-    static const char* const args[] = {"one.amb", "--frontend", "none", "-Nr",   "--api-token", "-r",     "-L",
-                                       "--",      "two.amb",    "-s",   "48000", "--",          "-x.amb", NULL};
-    static const char* const files[] = {"one.amb", "two.amb", "-x.amb"};
+    static const char* const args[] = {"one.amb",  "--frontend", "none", "-Nr",   "--api-token", "-r",       "-L",
+                                       "./x.lrrp", "two.amb",    "-s",   "48000", "--",          "./-x.amb", NULL};
+    static const char* const files[] = {"one.amb", "two.amb", "./-x.amb"};
     boot_session session;
     boot_run* run = (boot_run*)calloc(1, sizeof *run);
     if (run == NULL || boot_session_open(&session) != 0) {
@@ -621,35 +1068,32 @@ test_bootstrap_keeps_the_playback_files(void) {
     return rc;
 }
 
-/* dsd_parse_args() of @p args (program name added) with what it printed on stdout in @p out and on stderr in @p err.
-   -100 when it could not run or a capture filled its buffer (something may have been cut off). */
+/* dsd_parse_args() of @p args (program name added) on @p opts and @p state, initialized here, with what it printed on
+   stdout in @p out and on stderr in @p err. -100 when it could not run or a capture filled its buffer (something may
+   have been cut off). The caller frees what the parse left in @p state. */
 static int
-parse_capturing(const char* const* args, int* exit_rc, char* out, size_t out_size, char* err, size_t err_size) {
+parse_capturing_in(const char* const* args, dsd_opts* opts, dsd_state* state, int* exit_rc, char* out, size_t out_size,
+                   char* err, size_t err_size) {
     static char storage[ARGS_MAX + 1][ARG_BYTES];
     char* argv[ARGS_MAX + 2];
     const int argc = build_argv(args, storage, argv);
     if (argc < 0) {
         return -100;
     }
-    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(dsd_opts));
-    dsd_state* state = (dsd_state*)calloc(1, sizeof(dsd_state));
     char path[DSD_TEST_PATH_MAX];
     const int fd = dsd_test_mkstemp(path, sizeof path, "runtime_cli_argv_check_out");
     dsd_test_capture_stderr cap;
     const int capturing = fd >= 0 && dsd_test_capture_stderr_begin(&cap, "runtime_cli_argv_check_err") == 0;
-    if (!opts || !state || !capturing) {
-        free(opts);
-        free(state);
+    if (!capturing) {
         if (fd >= 0) {
             dsd_close(fd);
             (void)dsd_remove_file(path);
         }
-        if (capturing) {
-            (void)dsd_test_capture_stderr_end(&cap);
-            (void)dsd_test_capture_stderr_read(&cap, err, err_size);
-        }
         return -100;
     }
+    /* A session of its own, as the bootstrap starts one: no option an earlier parse set for its session (--calc-lcn's
+       CSV) carries over. */
+    dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
     initOpts(opts);
     initState(state);
     (void)fflush(stdout);
@@ -668,11 +1112,108 @@ parse_capturing(const char* const* args, int* exit_rc, char* out, size_t out_siz
     const int err_rc = dsd_test_capture_stderr_read(&cap, err, err_size);
     const int read_rc = read_file_to_buffer(path, out, out_size);
     (void)dsd_remove_file(path);
+    const int full = strlen(out) + 1U >= out_size || strlen(err) + 1U >= err_size;
+    return (read_rc == 0 && end_rc == 0 && err_rc == 0 && !full) ? rc : -100;
+}
+
+/* parse_capturing_in() on a session of its own, freed after. */
+static int
+parse_capturing(const char* const* args, int* exit_rc, char* out, size_t out_size, char* err, size_t err_size) {
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(dsd_opts));
+    dsd_state* state = (dsd_state*)calloc(1, sizeof(dsd_state));
+    if (!opts || !state) {
+        free(opts);
+        free(state);
+        return -100;
+    }
+    const int rc = parse_capturing_in(args, opts, state, exit_rc, out, out_size, err, err_size);
     freeState(state);
     free(opts);
     free(state);
-    const int full = strlen(out) + 1U >= out_size || strlen(err) + 1U >= err_size;
-    return (read_rc == 0 && end_rc == 0 && err_rc == 0 && !full) ? rc : -100;
+    return rc;
+}
+
+/* --src-csv imports its list as it is parsed: the control imports one alias and says so; the same argv with a refused
+   -o after it imports nothing. */
+static int
+src_csv_refusal_imports_nothing(void) {
+    dsd_test_temp_cwd cwd;
+    if (dsd_test_temp_cwd_enter(&cwd, "runtime_cli_argv_check_src") != 0) {
+        return 1;
+    }
+    FILE* fp = dsd_fopen_private("src.csv", "wb");
+    int rc = fp != NULL && fputs("id,name,tags\n1201,Unit 1201,Ops\n", fp) >= 0 ? 0 : 1;
+    if (fp != NULL && fclose(fp) != 0) {
+        rc = 1;
+    }
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(dsd_opts));
+    dsd_state* state = (dsd_state*)calloc(1, sizeof(dsd_state));
+    static char out[65536];
+    static char err[8192];
+    if (opts != NULL && state != NULL) {
+        int exit_rc = -1;
+        const char* const good[] = {"--src-csv", "./src.csv", NULL};
+        const int good_rc = parse_capturing_in(good, opts, state, &exit_rc, out, sizeof out, err, sizeof err);
+        if (good_rc != DSD_PARSE_CONTINUE || dsd_source_alias_count(state) != 1U
+            || strstr(err, "Imported source ID list") == NULL) {
+            DSD_FPRINTF(stderr, "control: --src-csv imported nothing (rc %d)\n%s\n", good_rc, err);
+            rc = 1;
+        }
+        freeState(state);
+        const char* const bad[] = {"--src-csv", "./src.csv", "-o", "bogus", NULL};
+        const int bad_rc = parse_capturing_in(bad, opts, state, &exit_rc, out, sizeof out, err, sizeof err);
+        if (bad_rc != DSD_PARSE_ERROR || exit_rc != 1 || opts->src_in_file[0] != '\0'
+            || dsd_source_alias_loaded(state) != 0 || dsd_source_alias_count(state) != 0U
+            || strstr(err, "Imported source ID list") != NULL || strstr(err, "-o: no such output") == NULL) {
+            DSD_FPRINTF(stderr, "--src-csv FILE -o bogus: rc %d exit %d\n%s\n", bad_rc, exit_rc, err);
+            rc = 1;
+        }
+        freeState(state);
+    } else {
+        rc = 1;
+    }
+    free(opts);
+    free(state);
+    (void)dsd_remove_file("src.csv");
+    rc |= dsd_test_temp_cwd_leave(&cwd) == 0 ? 0 : 1;
+    return rc;
+}
+
+/* --iq-capture .json names an empty data file: the value pass leaves it to the capture's own refusal, which says
+   why. Before, the pass called it too long. */
+static int test_iq_capture_suffix_left_to_the_capture(const char* name);
+
+static int
+test_iq_capture_json_left_to_the_capture(void) {
+    int rc = test_iq_capture_suffix_left_to_the_capture(".json");
+    rc |= test_iq_capture_suffix_left_to_the_capture(".JSON"); /* the capture reads the suffix in any case */
+    return rc;
+}
+
+static int
+test_iq_capture_suffix_left_to_the_capture(const char* name) {
+    const char* const args[] = {"--iq-capture", name, "--print-config", NULL};
+    static char storage[ARGS_MAX + 1][ARG_BYTES];
+    char* argv[ARGS_MAX + 2];
+    const int argc = build_argv(args, storage, argv);
+    dsd_cli_argv_check chk;
+    DSD_MEMSET(&chk, 0, sizeof chk);
+    int rc = argc > 0 && dsd_cli_check_argv(argc, argv, &chk) == DSD_CLI_ARGV_OK
+                     && dsd_cli_check_values(argc, argv, &chk) == DSD_CLI_ARGV_OK
+                 ? 0
+                 : 1;
+    static char out[65536];
+    static char err[8192];
+    int exit_rc = -1;
+    const int prc = parse_capturing(args, &exit_rc, out, sizeof out, err, sizeof err);
+    if (rc != 0 || prc != DSD_PARSE_ERROR || exit_rc != 1
+        || strstr(err, "Invalid --iq-capture path: derived data path is empty") == NULL
+        || strstr(err, "too long") != NULL) {
+        DSD_FPRINTF(stderr, "--iq-capture %s: value pass %d, rc %d exit %d\n%s\n", name, (int)chk.status, prc, exit_rc,
+                    err);
+        rc = 1;
+    }
+    return rc;
 }
 
 /* A refused argv runs no one-shot: the DMR channel calculator, which runs before getopt, prints its map for
@@ -705,7 +1246,267 @@ test_refusal_runs_no_one_shot(void) {
         DSD_FPRINTF(stderr, "--calc-lcn CSV -J: rc %d exit %d, the calculator ran\n%s\n", refused_rc, exit_rc, out);
         rc = 1;
     }
+    /* A refused value (issue #1037) runs it no more than a refused structure: nothing of the value printed. */
+    const char* const bad_value[] = {"--calc-lcn", csv, "-J", "-HSENTINEL8", NULL};
+    const int value_rc = parse_capturing(bad_value, &exit_rc, out, sizeof out, err, sizeof err);
+    if (value_rc != DSD_PARSE_ERROR || exit_rc != 1 || strstr(out, "450000000") != NULL
+        || strstr(err, "-J: a file or folder name starting with '-'") == NULL || strstr(out, "SENTINEL") != NULL
+        || strstr(err, "SENTINEL") != NULL) {
+        DSD_FPRINTF(stderr, "--calc-lcn CSV -J -HSENTINEL8: rc %d exit %d\n%s\n%s\n", value_rc, exit_rc, out, err);
+        rc = 1;
+    }
     (void)dsd_remove_file(csv);
+
+    /* --iq-info prints a recording's metadata (the control), and nothing when a value is refused. */
+    static const char k_fixture[] = DSD_NEO_TEST_IQ_FIXTURE_DIR "/am_tone_synth.iq.json";
+    const char* const info[] = {"--iq-info", k_fixture, NULL};
+    const int info_rc = parse_capturing(info, &exit_rc, out, sizeof out, err, sizeof err);
+    char printed[sizeof out];
+    DSD_SNPRINTF(printed, sizeof printed, "%s", out);
+    if (info_rc != DSD_PARSE_ONE_SHOT || exit_rc != 0 || printed[0] == '\0') {
+        DSD_FPRINTF(stderr, "control: --iq-info printed nothing (rc %d exit %d)\n%s\n", info_rc, exit_rc, err);
+        rc = 1;
+    }
+    const char* const info_bad[] = {"--iq-info", k_fixture, "-o", "bogus", NULL};
+    const int info_bad_rc = parse_capturing(info_bad, &exit_rc, out, sizeof out, err, sizeof err);
+    if (info_bad_rc != DSD_PARSE_ERROR || exit_rc != 1 || out[0] != '\0' || strstr(err, "-o: no such output") == NULL) {
+        DSD_FPRINTF(stderr, "--iq-info FILE -o bogus: rc %d exit %d\n%s\n%s\n", info_bad_rc, exit_rc, out, err);
+        rc = 1;
+    }
+
+    /* -w opens its WAV as it is parsed: a refused value after it leaves an existing file as it was and makes none. */
+    char wav[DSD_TEST_PATH_MAX];
+    const int wav_fd = dsd_test_mkstemp(wav, sizeof wav, "runtime_cli_argv_check_wav");
+    if (wav_fd < 0) {
+        return 1;
+    }
+    static const char k_kept[] = "NOT-A-WAV\n";
+    rc |= (size_t)dsd_write(wav_fd, k_kept, sizeof k_kept - 1U) == sizeof k_kept - 1U ? 0 : 1;
+    dsd_close(wav_fd);
+    char absent[DSD_TEST_PATH_MAX + 8];
+    DSD_SNPRINTF(absent, sizeof absent, "%s.new", wav);
+    /* The control: parsed with a good -o, -w tries the file (not a WAV, so the open fails and says so) and notes it. */
+    const char* const w_good[] = {"-w", wav, "-o", "null", NULL};
+    const int good_rc = parse_capturing(w_good, &exit_rc, out, sizeof out, err, sizeof err);
+    if (good_rc != DSD_PARSE_CONTINUE || strstr(err, "could not open") == NULL
+        || strstr(err, "Static WAV output") == NULL) {
+        DSD_FPRINTF(stderr, "control: -w FILE -o null made no open attempt (rc %d)\n%s\n", good_rc, err);
+        rc = 1;
+    }
+    const char* const wavs[2] = {wav, absent};
+    for (int k = 0; k < 2; k++) {
+        const char* const w_bad[] = {"-w", wavs[k], "-o", "bogus", NULL};
+        const int w_rc = parse_capturing(w_bad, &exit_rc, out, sizeof out, err, sizeof err);
+        dsd_stat_t st;
+        const int intact = k == 0 ? file_holds(wav, k_kept) : dsd_stat_path(absent, &st) != 0;
+        if (w_rc != DSD_PARSE_ERROR || exit_rc != 1 || !intact || strstr(err, "could not open") != NULL
+            || strstr(err, "Static WAV output") != NULL) {
+            DSD_FPRINTF(stderr, "-w %s -o bogus: rc %d exit %d, file left as it was %d\n%s\n",
+                        k == 0 ? "existing" : "absent", w_rc, exit_rc, intact, err);
+            rc = 1;
+        }
+    }
+    (void)dsd_remove_file(absent);
+    (void)dsd_remove_file(wav);
+    return rc | src_csv_refusal_imports_nothing();
+}
+
+/* A refused value runs nothing before it (issue #1037): an empty short-option value and a bad -X are refused before
+   getopt reaches -6 or -c, which open (and truncate) their file as they are parsed; the file keeps its bytes. Before,
+   the parser refused them only once -6 or -c had opened the file. The refusal holds no part of the -X value. */
+static int
+test_value_refusal_leaves_files_alone(void) {
+    static const char k_bytes[] = "ORIGINAL-BYTES\n";
+    char path[DSD_TEST_PATH_MAX];
+    const int fd = dsd_test_mkstemp(path, sizeof path, "runtime_cli_argv_check_kept");
+    if (fd < 0) {
+        return 1;
+    }
+    const int wrote = (size_t)dsd_write(fd, k_bytes, sizeof k_bytes - 1U) == sizeof k_bytes - 1U;
+    dsd_close(fd);
+
+    static const struct {
+        const char* args[ARGS_MAX];
+        const char* says;
+    } cases[] = {
+        {{"-6", "{ini}", "-s", "", NULL}, "Option -s requires a non-empty argument"},
+        {{"-c", "{ini}", "-X", "-1ABC123DEF", NULL}, "-X expects exactly 11 hex chars (WACN[5]+SYSID[3]+NAC[3])"},
+        {{"-c", "{ini}", "-X", "", NULL}, "Option -X requires a non-empty argument"},
+        {{"-c", "{ini}", "-M", "{m17long}", NULL}, "-M value is longer than 49 bytes"},
+    };
+
+    long_values_init();
+    int rc = wrote ? 0 : 1;
+    static char out[65536];
+    static char err[8192];
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        const char* args[ARGS_MAX];
+        fill_args(cases[i].args, path, path, args);
+        int exit_rc = -1;
+        const int prc = parse_capturing(args, &exit_rc, out, sizeof out, err, sizeof err);
+        if (prc != DSD_PARSE_ERROR || exit_rc != 1 || strstr(err, cases[i].says) == NULL || strstr(err, "1ABC") != NULL
+            || !file_holds(path, k_bytes)) {
+            DSD_FPRINTF(stderr, "file case %zu: rc %d exit %d, file kept %d\n%s\n", i, prc, exit_rc,
+                        file_holds(path, k_bytes), err);
+            rc = 1;
+        }
+    }
+    (void)dsd_remove_file(path);
+    return rc;
+}
+
+/* A file -r plays is named in 1023 bytes (issue #1037): a longer name is refused, naming the argument. Before, it was
+   cut to 1023 bytes when played, and a file of the cut name played instead; one is made here where the platform's
+   paths allow it. */
+static int
+test_long_playback_name_refused(void) {
+    dsd_test_temp_cwd cwd;
+    if (dsd_test_temp_cwd_enter(&cwd, "runtime_cli_argv_check_long") != 0) {
+        return 1;
+    }
+    /* Four folders of 200 bytes and a file of 219: 1023 bytes, which the 1024-byte argument starts with. */
+    char name[1025];
+    char dirs[4][1024];
+    size_t len = 0;
+    for (int d = 0; d < 4; d++) {
+        DSD_MEMSET(name + len, 'd', 200U);
+        len += 200U;
+        name[len] = '\0';
+        DSD_SNPRINTF(dirs[d], sizeof dirs[d], "%s", name);
+        name[len++] = '/';
+    }
+    DSD_MEMSET(name + len, 'f', 1023U - len);
+    name[1023] = '\0';
+    int rc = 0;
+    int made = 0;
+#if !DSD_PLATFORM_WIN_NATIVE
+    made = 1;
+    for (int d = 0; d < 4 && made; d++) {
+        made = dsd_mkdir(dirs[d], 0700) == 0;
+    }
+    FILE* fp = made ? dsd_fopen_private(name, "wb") : NULL;
+    made = fp != NULL && fputs("AMBE", fp) >= 0;
+    if (fp != NULL && fclose(fp) != 0) {
+        made = 0;
+    }
+    rc |= made ? 0 : 1;
+#endif
+    name[1023] = 'x';
+    name[1024] = '\0';
+    const char* const args[] = {"-r", name, NULL};
+    static char out[65536];
+    static char err[8192];
+    int exit_rc = -1;
+    const int prc = parse_capturing(args, &exit_rc, out, sizeof out, err, sizeof err);
+    if (prc != DSD_PARSE_ERROR || exit_rc != 1
+        || strstr(err, "argument 2: the file name is longer than 1023 bytes") == NULL) {
+        DSD_FPRINTF(stderr, "long -r file: rc %d exit %d\n%s\n", prc, exit_rc, err);
+        rc = 1;
+    }
+    if (made) {
+        name[1023] = '\0';
+        (void)dsd_remove_file(name);
+    }
+    for (int d = 3; d >= 0; d--) {
+        (void)dsd_test_rmdir(dirs[d]);
+    }
+    rc |= dsd_test_temp_cwd_leave(&cwd) == 0 ? 0 : 1;
+    return rc;
+}
+
+/* A control character in -o is refused (issue #1037), and its text reaches neither stream: before, a Pulse sink or
+   UDP host holding one was accepted, and the start's notices printed it (a forged log line, a terminal escape). */
+static int
+test_output_control_byte_never_printed(void) {
+    static const struct {
+        const char* args[ARGS_MAX];
+    } cases[] = {
+        {{"-o", "pulse:SINK\nSENTINEL", "--print-config", NULL}},
+        {{"-o", "udp:h\x1b[2JSENTINEL:1", "--print-config", NULL}},
+        {{"--frontend", "none", "-o", "null\x01SENTINEL", NULL}},
+    };
+
+    boot_run* run = (boot_run*)calloc(1, sizeof *run);
+    if (run == NULL) {
+        return 1;
+    }
+    (void)dsd_test_unsetenv("DSD_NEO_CONFIG");
+    (void)dsd_test_setenv("DSD_NEO_NO_BOOTSTRAP", "1", 1);
+    int rc = 0;
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        int system_id = 0;
+        if (bootstrap_args(cases[i].args, run, &system_id) != 0 || run->boot != DSD_BOOTSTRAP_ERROR || run->exit_rc != 1
+            || strstr(run->err, "-o: the value holds a control character") == NULL
+            || strstr(run->err, "SENTINEL") != NULL || strstr(run->out, "SENTINEL") != NULL
+            || strchr(run->err, '\x1b') != NULL || strchr(run->out, '\x1b') != NULL) {
+            DSD_FPRINTF(stderr, "-o control case %zu: boot %d exit %d\n%s\n", i, run->boot, run->exit_rc, run->err);
+            rc = 1;
+        }
+    }
+    free(run);
+    return rc;
+}
+
+/* A lone .ini argument is --config's value (issue #1037), checked as that value is: one holding a control character is
+   refused, by the option, with nothing of it printed. Before, it was checked as nothing, and the load's warning printed
+   it whole. */
+static int
+test_lone_ini_is_checked_as_config(void) {
+    static const char* const args[] = {"a\nSENTINEL9.ini", NULL};
+    boot_run* run = (boot_run*)calloc(1, sizeof *run);
+    if (run == NULL) {
+        return 1;
+    }
+    (void)dsd_test_unsetenv("DSD_NEO_CONFIG");
+    (void)dsd_test_setenv("DSD_NEO_NO_BOOTSTRAP", "1", 1);
+    int rc = 0;
+    int system_id = 0;
+    if (bootstrap_args(args, run, &system_id) != 0 || run->boot != DSD_BOOTSTRAP_ERROR || run->exit_rc != 1
+        || strstr(run->err, "--config: the value holds a control character") == NULL
+        || strstr(run->err, "SENTINEL") != NULL || strstr(run->out, "SENTINEL") != NULL) {
+        DSD_FPRINTF(stderr, "lone .ini with a newline: boot %d exit %d\n%s\n", run->boot, run->exit_rc, run->err);
+        rc = 1;
+    }
+    free(run);
+    return rc;
+}
+
+/* A --profile name is printed only when it may be (issue #1037): one starting with '-' (here a swallowed token) is
+   "named by --profile". Before, the missing-profile error quoted it. A printable name keeps its quote. */
+static int
+test_profile_name_shown_only_printable(void) {
+    char ini[DSD_TEST_PATH_MAX];
+    const int fd = dsd_test_mkstemp(ini, sizeof ini, "runtime_cli_argv_check_profile");
+    if (fd < 0) {
+        return 1;
+    }
+    static const char k_ini[] = "[recording]\nrdio_system_id = 77\n";
+    const int wrote = (size_t)dsd_write(fd, k_ini, sizeof k_ini - 1U) == sizeof k_ini - 1U;
+    dsd_close(fd);
+    boot_run* run = (boot_run*)calloc(1, sizeof *run);
+    if (run == NULL) {
+        (void)dsd_remove_file(ini);
+        return 1;
+    }
+    (void)dsd_test_unsetenv("DSD_NEO_CONFIG");
+    (void)dsd_test_setenv("DSD_NEO_NO_BOOTSTRAP", "1", 1);
+    int rc = wrote ? 0 : 1;
+    int system_id = 0;
+    const char* const swallowed[] = {"--config", ini, "--profile", "--api-token=SENTINEL7", NULL};
+    if (bootstrap_args(swallowed, run, &system_id) != 0 || run->boot != DSD_BOOTSTRAP_ERROR || run->exit_rc != 1
+        || strstr(run->err, "Profile named by --profile not found") == NULL || strstr(run->err, "SENTINEL") != NULL
+        || strstr(run->out, "SENTINEL") != NULL) {
+        DSD_FPRINTF(stderr, "--profile token: boot %d exit %d\n%s\n", run->boot, run->exit_rc, run->err);
+        rc = 1;
+    }
+    const char* const missing[] = {"--config", ini, "--profile", "missing", NULL};
+    if (bootstrap_args(missing, run, &system_id) != 0 || run->boot != DSD_BOOTSTRAP_ERROR
+        || strstr(run->err, "Profile 'missing' not found") == NULL) {
+        DSD_FPRINTF(stderr, "--profile missing: boot %d\n%s\n", run->boot, run->err);
+        rc = 1;
+    }
+    free(run);
+    (void)dsd_remove_file(ini);
     return rc;
 }
 
@@ -726,6 +1527,9 @@ test_start_argv_check(void) {
         {{"-i", "rtl", "--frame-log", "--print-config", NULL},
          1,
          "--frame-log needs a value, but an option follows it"},
+        /* a lone .ini is --config's value, checked as one (issue #1037) */
+        {{"a\nb.ini", NULL}, 1, "--config: the value holds a control character"},
+        {{"x.ini", NULL}, 0, ""},
     };
 
     int rc = 0;
@@ -767,12 +1571,22 @@ main(void) {
     rc |= test_check_verdicts();
     rc |= test_messages_carry_no_argument_text();
     rc |= test_missing_value_wording();
+    rc |= test_value_verdicts();
+    rc |= test_value_wording();
+    rc |= test_every_path_option();
+    rc |= test_value_walk_trace();
     rc |= test_compaction_puts_options_before_files();
     rc |= test_refusal_comes_before_any_side_effect();
     rc |= test_refusal_output_holds_no_secret();
     rc |= test_bootstrap_keeps_the_playback_files();
     rc |= test_refusal_runs_no_one_shot();
     rc |= test_start_argv_check();
+    rc |= test_value_refusal_leaves_files_alone();
+    rc |= test_long_playback_name_refused();
+    rc |= test_output_control_byte_never_printed();
+    rc |= test_lone_ini_is_checked_as_config();
+    rc |= test_profile_name_shown_only_printable();
+    rc |= test_iq_capture_json_left_to_the_capture();
     if (rc == 0) {
         printf("RUNTIME_CLI_ARGV_CHECK: OK\n");
     }

@@ -74,6 +74,18 @@ static int dsd_parse_short_opts(int argc, char** argv, dsd_opts* opts, dsd_state
 extern int optind;
 extern char* optarg;
 
+/* A command-line value a diagnostic quotes (issue #1037): ` "value"` when dsd_cli_value_is_printable() says the whole
+   original value may be shown, nothing otherwise, so a swallowed option (an attached key, an `--api-token=` token) or a
+   control sequence is never printed. Use as `"Invalid %s value" CLI_Q " (expected ...)\n", opt, CLI_QA(v)`. */
+#define CLI_Q "%s%s%s"
+#define CLI_QA(v)                                                                                                      \
+    (dsd_cli_value_is_printable(v) ? " \"" : ""), (dsd_cli_value_is_printable(v) ? (v) : ""),                          \
+        (dsd_cli_value_is_printable(v) ? "\"" : "")
+/* The same, in single quotes (` 'value'`), where the message has always quoted that way. */
+#define CLI_QA1(v)                                                                                                     \
+    (dsd_cli_value_is_printable(v) ? " '" : ""), (dsd_cli_value_is_printable(v) ? (v) : ""),                           \
+        (dsd_cli_value_is_printable(v) ? "'" : "")
+
 static void
 cli_set_exit_rc(int* out_exit_rc, int rc) {
     if (out_exit_rc) {
@@ -284,7 +296,7 @@ cli_resolve_api_port(dsd_opts* opts, const char* cli) {
         return 0;
     }
     if (!cli_parse_decimal_u32(port, &parsed) || parsed > 65535UL) {
-        LOG_ERROR("Invalid %s value \"%s\" (expected port 0..65535)\n", src, port);
+        LOG_ERROR("Invalid %s value" CLI_Q " (expected port 0..65535)\n", src, CLI_QA(port));
         return -1;
     }
     opts->api_port = (int)parsed;
@@ -303,7 +315,7 @@ cli_resolve_api_bind(dsd_opts* opts, const char* cli, int enabled) {
         return 0;
     }
     if (!cli_is_numeric_ipv4_address(bind) || strlen(bind) >= sizeof opts->api_bindaddr) {
-        LOG_ERROR("Invalid %s value \"%s\" (expected numeric IPv4 address)\n", src, bind);
+        LOG_ERROR("Invalid %s value" CLI_Q " (expected numeric IPv4 address)\n", src, CLI_QA(bind));
         return -1;
     }
     DSD_SNPRINTF(opts->api_bindaddr, sizeof opts->api_bindaddr, "%s", bind);
@@ -339,7 +351,16 @@ cli_resolve_api_token(dsd_opts* opts, const cli_net_args* net, int enabled) {
         return -1;
     }
     if (file && cli_read_api_token_file(file, opts->api_token, sizeof opts->api_token) != 0) {
-        LOG_ERROR("Cannot read an API token from %s \"%s\" (expected one line of 1 to %u bytes)\n", src, file, max_len);
+        /* A command-line path passed the value check (no leading '-', no control character), so it is named as given,
+           UTF-8 included; the environment's only when it may be printed (issue #1037). */
+        const int named =
+            strcmp(src, "--api-token-file") == 0 ? !dsd_text_has_control_byte(file) : dsd_cli_value_is_printable(file);
+        if (named) {
+            LOG_ERROR("Cannot read an API token from %s \"%s\" (expected one line of 1 to %u bytes)\n", src, file,
+                      max_len);
+        } else {
+            LOG_ERROR("Cannot read an API token from %s (expected one line of 1 to %u bytes)\n", src, max_len);
+        }
         return -1;
     }
     return 0;
@@ -396,7 +417,7 @@ static int
 cli_add_lrrp_extra_port(dsd_opts* opts, const char* value, int* seen_on_cli, int* out_exit_rc) {
     unsigned long parsed_port = 0;
     if (!cli_parse_decimal_u32(value, &parsed_port)) {
-        LOG_ERROR("Invalid --lrrp-extra-port value \"%s\" (expected decimal port)\n", value);
+        LOG_ERROR("Invalid --lrrp-extra-port value" CLI_Q " (expected decimal port)\n", CLI_QA(value));
         cli_set_exit_rc(out_exit_rc, 1);
         return 0;
     }
@@ -407,7 +428,7 @@ cli_add_lrrp_extra_port(dsd_opts* opts, const char* value, int* seen_on_cli, int
     switch (dsd_lrrp_port_list_add(opts->lrrp_extra_ports, &opts->lrrp_extra_port_count, DSD_LRRP_EXTRA_PORT_MAX,
                                    parsed_port)) {
         case DSD_LRRP_PORT_RANGE:
-            LOG_ERROR("Invalid --lrrp-extra-port value \"%s\" (expected port 1..65535)\n", value);
+            LOG_ERROR("Invalid --lrrp-extra-port value" CLI_Q " (expected port 1..65535)\n", CLI_QA(value));
             cli_set_exit_rc(out_exit_rc, 1);
             return 0;
         case DSD_LRRP_PORT_FULL:
@@ -438,20 +459,21 @@ cli_add_dmr_udp_comp_port(dsd_opts* opts, const char* value, int* seen_on_cli, i
     switch (dsd_udp_comp_port_map_add_text(entry, value)) {
         case DSD_UDP_COMP_PORT_ADDED: break;
         case DSD_UDP_COMP_PORT_BAD_INDEX:
-            LOG_ERROR("Invalid --dmr-udp-comp-port value \"%s\" (index must be %u..%u: 0-2 are ETSI-defined and "
+            LOG_ERROR("Invalid --dmr-udp-comp-port value" CLI_Q " (index must be %u..%u: 0-2 are ETSI-defined and "
                       "3-94 reserved)\n",
-                      value, DSD_UDP_COMP_PORT_IDX_FIRST, DSD_UDP_COMP_PORT_IDX_LAST);
+                      CLI_QA(value), DSD_UDP_COMP_PORT_IDX_FIRST, DSD_UDP_COMP_PORT_IDX_LAST);
             cli_set_exit_rc(out_exit_rc, 1);
             return 0;
         case DSD_UDP_COMP_PORT_BAD_PORT:
-            LOG_ERROR("Invalid --dmr-udp-comp-port value \"%s\" (expected port 1..65535)\n", value);
+            LOG_ERROR("Invalid --dmr-udp-comp-port value" CLI_Q " (expected port 1..65535)\n", CLI_QA(value));
             cli_set_exit_rc(out_exit_rc, 1);
             return 0;
         case DSD_UDP_COMP_PORT_SAME:
         case DSD_UDP_COMP_PORT_CONFLICT:
         case DSD_UDP_COMP_PORT_SYNTAX:
         default:
-            LOG_ERROR("Invalid --dmr-udp-comp-port value \"%s\" (expected <index>=<port>, e.g. 97=4005)\n", value);
+            LOG_ERROR("Invalid --dmr-udp-comp-port value" CLI_Q " (expected <index>=<port>, e.g. 97=4005)\n",
+                      CLI_QA(value));
             cli_set_exit_rc(out_exit_rc, 1);
             return 0;
     }
@@ -469,8 +491,8 @@ cli_add_dmr_udp_comp_port(dsd_opts* opts, const char* value, int* seen_on_cli, i
         *seen_on_cli = 1;
     }
     if (dsd_udp_comp_port_map_add(opts->dmr_udp_comp_ports, idx, port) == DSD_UDP_COMP_PORT_CONFLICT) {
-        LOG_ERROR("Conflicting --dmr-udp-comp-port value \"%s\" (index %u is already linked to port %u)\n", value, idx,
-                  (unsigned)dsd_udp_comp_port_lookup(opts->dmr_udp_comp_ports, idx));
+        LOG_ERROR("Conflicting --dmr-udp-comp-port value" CLI_Q " (index %u is already linked to port %u)\n",
+                  CLI_QA(value), idx, (unsigned)dsd_udp_comp_port_lookup(opts->dmr_udp_comp_ports, idx));
         cli_set_exit_rc(out_exit_rc, 1);
         return 0;
     }
@@ -679,7 +701,7 @@ cli_parse_long_option(const char* option_name, const char* in, int base, long* o
     } else if (strcmp(option_name, "-R") == 0) {
         LOG_ERROR("Invalid -R value (expected 15-bit decimal key)\n");
     } else {
-        LOG_ERROR("Invalid %s value \"%s\"\n", option_name, in ? in : "");
+        LOG_ERROR("Invalid %s value" CLI_Q "\n", option_name, CLI_QA(in ? in : ""));
     }
     cli_set_exit_rc(out_exit_rc, 1);
     return 0;
@@ -694,7 +716,7 @@ cli_parse_rigctl_port(const char* value, dsd_opts* opts, int* out_exit_rc) {
         return 0;
     }
     if (port < 0 || port > 65535) {
-        LOG_ERROR("Invalid -U value \"%s\" (expected port 1..65535, or 0 for the default 4532)\n", value);
+        LOG_ERROR("Invalid -U value" CLI_Q " (expected port 1..65535, or 0 for the default 4532)\n", CLI_QA(value));
         cli_set_exit_rc(out_exit_rc, 1);
         return 0;
     }
@@ -711,8 +733,8 @@ cli_parse_tg_hold(const char* value, dsd_state* state, int* out_exit_rc) {
         return 0;
     }
     if (tg < 0 || (unsigned long)tg > DSD_TG_HOLD_ID_MAX) {
-        LOG_ERROR("Invalid -I value \"%s\" (expected a talkgroup or radio ID 1..%u, or 0 for no hold)\n", value,
-                  (unsigned)DSD_TG_HOLD_ID_MAX);
+        LOG_ERROR("Invalid -I value" CLI_Q " (expected a talkgroup or radio ID 1..%u, or 0 for no hold)\n",
+                  CLI_QA(value), (unsigned)DSD_TG_HOLD_ID_MAX);
         cli_set_exit_rc(out_exit_rc, 1);
         return 0;
     }
@@ -803,7 +825,7 @@ cli_parse_ulong_option(const char* option_name, const char* in, int base, unsign
     if (strcmp(option_name, "-_") == 0) {
         LOG_ERROR("Invalid -_ value (expected 9-bit decimal seed)\n");
     } else {
-        LOG_ERROR("Invalid %s value \"%s\"\n", option_name, in ? in : "");
+        LOG_ERROR("Invalid %s value" CLI_Q "\n", option_name, CLI_QA(in ? in : ""));
     }
     cli_set_exit_rc(out_exit_rc, 1);
     return 0;
@@ -817,7 +839,7 @@ cli_parse_u64_option(const char* option_name, const char* in, int base, unsigned
     if (strcmp(option_name, "-2") == 0) {
         LOG_ERROR("Invalid -2 value (expected 64-bit hex key)\n");
     } else {
-        LOG_ERROR("Invalid %s value \"%s\"\n", option_name, in ? in : "");
+        LOG_ERROR("Invalid %s value" CLI_Q "\n", option_name, CLI_QA(in ? in : ""));
     }
     cli_set_exit_rc(out_exit_rc, 1);
     return 0;
@@ -828,7 +850,7 @@ cli_parse_double_option(const char* option_name, const char* in, double* out, in
     if (cli_parse_double_strict(in, out)) {
         return 1;
     }
-    LOG_ERROR("Invalid %s value \"%s\"\n", option_name, in ? in : "");
+    LOG_ERROR("Invalid %s value" CLI_Q "\n", option_name, CLI_QA(in ? in : ""));
     cli_set_exit_rc(out_exit_rc, 1);
     return 0;
 }
@@ -840,8 +862,8 @@ static int
 cli_apply_digital_gain(const char* in, dsd_opts* opts, int* out_exit_rc) {
     double g = 0.0;
     if (!cli_parse_double_strict(in, &g) || !dsd_digital_gain_setting(g, &g)) {
-        LOG_ERROR("Invalid -g value \"%s\" (expected 0 for auto, or %g..%g)\n", in ? in : "", DSD_DIGITAL_GAIN_MIN,
-                  DSD_DIGITAL_GAIN_MAX);
+        LOG_ERROR("Invalid -g value" CLI_Q " (expected 0 for auto, or %g..%g)\n", CLI_QA(in ? in : ""),
+                  DSD_DIGITAL_GAIN_MIN, DSD_DIGITAL_GAIN_MAX);
         cli_set_exit_rc(out_exit_rc, 1);
         return 0;
     }
@@ -861,7 +883,7 @@ static int
 cli_apply_analog_gain(const char* in, dsd_opts* opts, int* out_exit_rc) {
     double g = 0.0;
     if (!cli_parse_double_strict(in, &g) || !dsd_analog_gain_setting(g, &g)) {
-        LOG_ERROR("Invalid -n value \"%s\" (expected under %g (0) for auto, %g..%g, or m)\n", in ? in : "",
+        LOG_ERROR("Invalid -n value" CLI_Q " (expected under %g (0) for auto, %g..%g, or m)\n", CLI_QA(in ? in : ""),
                   DSD_ANALOG_GAIN_MIN, DSD_ANALOG_GAIN_MIN, DSD_ANALOG_GAIN_MAX);
         cli_set_exit_rc(out_exit_rc, 1);
         return 0;
@@ -884,7 +906,8 @@ cli_parse_int_range_option(const char* option_name, const char* in, int min_valu
         return 0;
     }
     if (parsed < min_value || parsed > max_value) {
-        LOG_ERROR("Invalid %s value \"%s\" (expected %d..%d)\n", option_name, in ? in : "", min_value, max_value);
+        LOG_ERROR("Invalid %s value" CLI_Q " (expected %d..%d)\n", option_name, CLI_QA(in ? in : ""), min_value,
+                  max_value);
         cli_set_exit_rc(out_exit_rc, 1);
         return 0;
     }
@@ -949,7 +972,8 @@ cli_parse_ms_range_or_off_option(const char* option_name, const char* in, int mi
         return 0;
     }
     if (parsed != 0 && (parsed < min_ms || parsed > max_ms)) {
-        LOG_ERROR("Invalid %s value \"%s\" (expected 0 or %d..%d)\n", option_name, in ? in : "", min_ms, max_ms);
+        LOG_ERROR("Invalid %s value" CLI_Q " (expected 0 or %d..%d)\n", option_name, CLI_QA(in ? in : ""), min_ms,
+                  max_ms);
         cli_set_exit_rc(out_exit_rc, 1);
         return 0;
     }
@@ -969,6 +993,13 @@ cli_parse_analog_width_option(const char* option_name, int kind, const char* in,
     }
     char err[DSD_ANALOG_ERROR_TEXT_MAX];
     if (dsd_analog_width_parse(kind, in, out, err, sizeof err) != 0) {
+        if (!dsd_cli_value_is_printable(in)) {
+            /* The parser's text quotes the value: one that may not be shown gets the option's words alone. */
+            LOG_ERROR("%s requires a width in Hz (%d to %d)\n", option_name, dsd_analog_width_min_hz(kind),
+                      dsd_analog_width_max_hz(kind));
+            cli_set_exit_rc(out_exit_rc, 1);
+            return 0;
+        }
         LOG_ERROR("%s: %s\n", option_name, err);
         cli_set_exit_rc(out_exit_rc, 1);
         return 0;
@@ -1362,7 +1393,7 @@ cli_apply_real_if_words(const cli_real_if_args* a, dsd_real_if_settings* out) {
         if (strcmp(a->if_spectrum, "upright") == 0 || strcmp(a->if_spectrum, "inverted") == 0) {
             out->inverted = a->if_spectrum[0] == 'i' ? 1U : 0U;
         } else {
-            LOG_ERROR("--if-spectrum: '%s' is not upright or inverted\n", a->if_spectrum);
+            LOG_ERROR("--if-spectrum:" CLI_Q " is not upright or inverted\n", CLI_QA1(a->if_spectrum));
             return -1;
         }
     }
@@ -1374,7 +1405,7 @@ cli_apply_real_if_words(const cli_real_if_args* a, dsd_real_if_settings* out) {
         } else if (strcmp(a->if_channel, "right") == 0) {
             out->lane = (uint8_t)DSD_REAL_IF_SETTINGS_LANE_RIGHT;
         } else {
-            LOG_ERROR("--if-channel: '%s' is not mix, left or right\n", a->if_channel);
+            LOG_ERROR("--if-channel:" CLI_Q " is not mix, left or right\n", CLI_QA1(a->if_channel));
             return -1;
         }
     }
@@ -1392,7 +1423,7 @@ cli_apply_replay_freq(dsd_opts* opts, const char* text) {
         const int rc = dsd_parse_freq_entry_hz(text, &hz);
         if (rc != DSD_FREQ_ENTRY_OK) {
             const char* why = dsd_freq_entry_result_text(rc);
-            LOG_ERROR("--iq-replay-freq: '%s' %s\n", text, why[0] ? why : "is not a frequency");
+            LOG_ERROR("--iq-replay-freq:" CLI_Q " %s\n", CLI_QA1(text), why[0] ? why : "is not a frequency");
             return -1;
         }
     }
@@ -1533,7 +1564,7 @@ cli_apply_real_if_args(dsd_opts* opts, const cli_real_if_args* a, int have_repla
         }
         const uint32_t hz = dsd_parse_freq_hz(a->if_hz);
         if (hz == 0U) {
-            LOG_ERROR("--if-hz: '%s' is not a frequency (Hz, or a number with k)\n", a->if_hz);
+            LOG_ERROR("--if-hz:" CLI_Q " is not a frequency (Hz, or a number with k)\n", CLI_QA1(a->if_hz));
             return -1;
         }
         settings.if_hz = hz;
@@ -1924,12 +1955,12 @@ cli_parse_tetra_net(const char* spec, dsd_opts* opts) {
             const char* port_arg = DSD_PARSE_ARGS_NEXT_ARG();                                                          \
             unsigned long parsed_port = 0;                                                                             \
             if (!cli_parse_decimal_u32(port_arg, &parsed_port)) {                                                      \
-                LOG_ERROR("Invalid --rtl-udp-control value \"%s\" (expected decimal port)\n", port_arg);               \
+                LOG_ERROR("Invalid --rtl-udp-control value" CLI_Q " (expected decimal port)\n", CLI_QA(port_arg));     \
                 cli_set_exit_rc(out_exit_rc, 1);                                                                       \
                 return DSD_PARSE_ERROR;                                                                                \
             }                                                                                                          \
             if (parsed_port > 65535UL) {                                                                               \
-                LOG_ERROR("Invalid --rtl-udp-control value \"%s\" (expected port 0..65535)\n", port_arg);              \
+                LOG_ERROR("Invalid --rtl-udp-control value" CLI_Q " (expected port 0..65535)\n", CLI_QA(port_arg));    \
                 cli_set_exit_rc(out_exit_rc, 1);                                                                       \
                 return DSD_PARSE_ERROR;                                                                                \
             }                                                                                                          \
@@ -1943,12 +1974,12 @@ cli_parse_tetra_net(const char* spec, dsd_opts* opts) {
             const char* port_arg = argv[i] + 18;                                                                       \
             unsigned long parsed_port = 0;                                                                             \
             if (!cli_parse_decimal_u32(port_arg, &parsed_port)) {                                                      \
-                LOG_ERROR("Invalid --rtl-udp-control value \"%s\" (expected decimal port)\n", port_arg);               \
+                LOG_ERROR("Invalid --rtl-udp-control value" CLI_Q " (expected decimal port)\n", CLI_QA(port_arg));     \
                 cli_set_exit_rc(out_exit_rc, 1);                                                                       \
                 return DSD_PARSE_ERROR;                                                                                \
             }                                                                                                          \
             if (parsed_port > 65535UL) {                                                                               \
-                LOG_ERROR("Invalid --rtl-udp-control value \"%s\" (expected port 0..65535)\n", port_arg);              \
+                LOG_ERROR("Invalid --rtl-udp-control value" CLI_Q " (expected port 0..65535)\n", CLI_QA(port_arg));    \
                 cli_set_exit_rc(out_exit_rc, 1);                                                                       \
                 return DSD_PARSE_ERROR;                                                                                \
             }                                                                                                          \
@@ -1965,7 +1996,8 @@ cli_parse_tetra_net(const char* spec, dsd_opts* opts) {
             }                                                                                                          \
             const char* bind_arg = DSD_PARSE_ARGS_NEXT_ARG();                                                          \
             if (!cli_is_numeric_ipv4_address(bind_arg)) {                                                              \
-                LOG_ERROR("Invalid --rtl-udp-control-bind value \"%s\" (expected numeric IPv4 address)\n", bind_arg);  \
+                LOG_ERROR("Invalid --rtl-udp-control-bind value" CLI_Q " (expected numeric IPv4 address)\n",           \
+                          CLI_QA(bind_arg));                                                                           \
                 cli_set_exit_rc(out_exit_rc, 1);                                                                       \
                 return DSD_PARSE_ERROR;                                                                                \
             }                                                                                                          \
@@ -1976,7 +2008,8 @@ cli_parse_tetra_net(const char* spec, dsd_opts* opts) {
         if (strncmp(argv[i], "--rtl-udp-control-bind=", 23) == 0) {                                                    \
             const char* bind_arg = argv[i] + 23;                                                                       \
             if (!cli_is_numeric_ipv4_address(bind_arg)) {                                                              \
-                LOG_ERROR("Invalid --rtl-udp-control-bind value \"%s\" (expected numeric IPv4 address)\n", bind_arg);  \
+                LOG_ERROR("Invalid --rtl-udp-control-bind value" CLI_Q " (expected numeric IPv4 address)\n",           \
+                          CLI_QA(bind_arg));                                                                           \
                 cli_set_exit_rc(out_exit_rc, 1);                                                                       \
                 return DSD_PARSE_ERROR;                                                                                \
             }                                                                                                          \
@@ -2005,7 +2038,7 @@ cli_parse_tetra_net(const char* spec, dsd_opts* opts) {
             }                                                                                                          \
             const char* bind_arg = DSD_PARSE_ARGS_NEXT_ARG();                                                          \
             if (!cli_is_numeric_ipv4_address(bind_arg)) {                                                              \
-                LOG_ERROR("Invalid --api-bind value \"%s\" (expected numeric IPv4 address)\n", bind_arg);              \
+                LOG_ERROR("Invalid --api-bind value" CLI_Q " (expected numeric IPv4 address)\n", CLI_QA(bind_arg));    \
                 cli_set_exit_rc(out_exit_rc, 1);                                                                       \
                 return DSD_PARSE_ERROR;                                                                                \
             }                                                                                                          \
@@ -2016,7 +2049,7 @@ cli_parse_tetra_net(const char* spec, dsd_opts* opts) {
         if (strncmp(argv[i], "--api-bind=", 11) == 0) {                                                                \
             const char* bind_arg = argv[i] + 11;                                                                       \
             if (!cli_is_numeric_ipv4_address(bind_arg)) {                                                              \
-                LOG_ERROR("Invalid --api-bind value \"%s\" (expected numeric IPv4 address)\n", bind_arg);              \
+                LOG_ERROR("Invalid --api-bind value" CLI_Q " (expected numeric IPv4 address)\n", CLI_QA(bind_arg));    \
                 cli_set_exit_rc(out_exit_rc, 1);                                                                       \
                 return DSD_PARSE_ERROR;                                                                                \
             }                                                                                                          \
@@ -3102,7 +3135,8 @@ cli_parse_tetra_net(const char* spec, dsd_opts* opts) {
         } else if (strcmp(iq_capture_format_cli, "cf32") == 0) {                                                       \
             opts->iq_capture_format = DSD_IQ_FORMAT_CF32;                                                              \
         } else {                                                                                                       \
-            LOG_ERROR("Invalid --iq-capture-format value \"%s\" (expected cu8 or cf32)\n", iq_capture_format_cli);     \
+            LOG_ERROR("Invalid --iq-capture-format value" CLI_Q " (expected cu8 or cf32)\n",                           \
+                      CLI_QA(iq_capture_format_cli));                                                                  \
             cli_set_exit_rc(out_exit_rc, 1);                                                                           \
             return DSD_PARSE_ERROR;                                                                                    \
         }                                                                                                              \
@@ -3111,7 +3145,8 @@ cli_parse_tetra_net(const char* spec, dsd_opts* opts) {
     if (iq_capture_max_mb_cli) {                                                                                       \
         uint64_t mb = 0;                                                                                               \
         if (!cli_parse_decimal_u64(iq_capture_max_mb_cli, &mb)) {                                                      \
-            LOG_ERROR("Invalid --iq-capture-max-mb value \"%s\" (expected decimal MB)\n", iq_capture_max_mb_cli);      \
+            LOG_ERROR("Invalid --iq-capture-max-mb value" CLI_Q " (expected decimal MB)\n",                            \
+                      CLI_QA(iq_capture_max_mb_cli));                                                                  \
             cli_set_exit_rc(out_exit_rc, 1);                                                                           \
             return DSD_PARSE_ERROR;                                                                                    \
         }                                                                                                              \
@@ -3125,8 +3160,8 @@ cli_parse_tetra_net(const char* spec, dsd_opts* opts) {
                                                                                                                        \
     if (symbol_capture_format_cli) {                                                                                   \
         if (strcmp(symbol_capture_format_cli, "soft") != 0 && strcmp(symbol_capture_format_cli, "legacy") != 0) {      \
-            LOG_ERROR("Invalid --symbol-capture-format value \"%s\" (expected soft or legacy)\n",                      \
-                      symbol_capture_format_cli);                                                                      \
+            LOG_ERROR("Invalid --symbol-capture-format value" CLI_Q " (expected soft or legacy)\n",                    \
+                      CLI_QA(symbol_capture_format_cli));                                                              \
             cli_set_exit_rc(out_exit_rc, 1);                                                                           \
             return DSD_PARSE_ERROR;                                                                                    \
         }                                                                                                              \
@@ -3154,7 +3189,8 @@ cli_parse_tetra_net(const char* spec, dsd_opts* opts) {
         } else if (strcmp(iq_replay_rate_cli, "realtime") == 0) {                                                      \
             opts->iq_replay_rate_mode = DSD_IQ_REPLAY_RATE_REALTIME;                                                   \
         } else {                                                                                                       \
-            LOG_ERROR("Invalid --iq-replay-rate value \"%s\" (expected fast or realtime)\n", iq_replay_rate_cli);      \
+            LOG_ERROR("Invalid --iq-replay-rate value" CLI_Q " (expected fast or realtime)\n",                         \
+                      CLI_QA(iq_replay_rate_cli));                                                                     \
             cli_set_exit_rc(out_exit_rc, 1);                                                                           \
             return DSD_PARSE_ERROR;                                                                                    \
         }                                                                                                              \
@@ -4133,6 +4169,7 @@ cli_report_short_opt_error(int c, int argc, char** argv) {
             }                                                                                                          \
             DSD_STRNCPY(opts->audio_out_dev, optarg, 1023);                                                            \
             opts->audio_out_dev[1023] = '\0';                                                                          \
+            dsd_output_spec_normalize_scheme(opts->audio_out_dev); /* checked first: dsd_cli_check_values() */         \
             break;                                                                                                     \
         case 'd':                                                                                                      \
             /* A folder that does not fit is refused, never silently cut to another folder (issue #661). */            \
@@ -4262,7 +4299,7 @@ cli_report_short_opt_error(int c, int argc, char** argv) {
                0..0xF */                                                                                               \
             uint32_t bm = 0;                                                                                           \
             if (dsd_parse_uint_dec_or_hex_strict(optarg, 0xF, &bm) != 0) {                                             \
-                LOG_ERROR("Invalid -v value \"%s\" (expected decimal or 0x hex, 0..0xF)\n", optarg);                   \
+                LOG_ERROR("Invalid -v value" CLI_Q " (expected decimal or 0x hex, 0..0xF)\n", CLI_QA(optarg));                   \
                 cli_set_exit_rc(out_exit_rc, 1);                                                                       \
                 return DSD_PARSE_ERROR;                                                                                \
             }                                                                                                          \
@@ -4573,7 +4610,11 @@ cli_report_short_opt_error(int c, int argc, char** argv) {
                 cli_decode_timing_source = CLI_TIMING_SOURCE_NONE;                                                     \
             } else {                                                                                                   \
                 /* Refused, not ignored (issue #794): `-f3` used to leave the session in Auto silently. */             \
-                LOG_ERROR("-f%s is not a decode mode; see dsd-neo -h for the -f letters\n", optarg);                  \
+                if (dsd_cli_value_is_printable(optarg)) {                                                              \
+                    LOG_ERROR("-f%s is not a decode mode; see dsd-neo -h for the -f letters\n", optarg);              \
+                } else {                                                                                               \
+                    LOG_ERROR("-f: that is not a decode mode; see dsd-neo -h for the -f letters\n");                   \
+                }                                                                                                      \
                 cli_set_exit_rc(out_exit_rc, 1);                                                                       \
                 return DSD_PARSE_ERROR;                                                                                \
             }                                                                                                          \
@@ -4739,7 +4780,9 @@ cli_report_short_opt_error(int c, int argc, char** argv) {
             /* Manually set P25p2 WACN/SYSID/NAC via hex string, e.g., BEE00ABC123 */                                  \
             const char* s = optarg;                                                                                    \
             size_t len = strlen(s);                                                                                    \
-            if (len == 11) {                                                                                           \
+            /* Eleven hex digits and nothing else: a sign or a space is no WACN/SYSID/NAC digit, and an argument such  \
+               as an attached key is never split into fields that are printed (issue #1037). */                       \
+            if (len == 11 && strspn(s, "0123456789abcdefABCDEF") == 11U) {                                             \
                 char wb[6] = {0}, sb[4] = {0}, nb[4] = {0};                                                            \
                 DSD_MEMCPY(wb, s, 5);                                                                                  \
                 DSD_MEMCPY(sb, s + 5, 3);                                                                              \

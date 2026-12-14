@@ -248,8 +248,10 @@ interactive_file_names_an_input(const char* path) {
     char scheme[32];
     DSD_SNPRINTF(scheme, sizeof scheme, "%s", path);
     dsd_input_spec_normalize_scheme(scheme);
+    /* A name starting with '-' (other than '-', stdin) is no input either (issue #1037). */
     return dsd_opts_audio_in_dev_is_iqreplay_spec(scheme) || dsd_opts_audio_in_dev_is_iqtcp_spec(scheme)
-           || dsd_opts_audio_in_dev_is_iqudp_spec(scheme) || dsd_opts_audio_in_dev_is_if_audio_spec(scheme);
+           || dsd_opts_audio_in_dev_is_iqudp_spec(scheme) || dsd_opts_audio_in_dev_is_if_audio_spec(scheme)
+           || dsd_input_file_path_is_dash_name(path);
 }
 
 static void
@@ -260,7 +262,7 @@ interactive_configure_file_input(dsd_opts* opts, dsd_state* state, int* src) {
         if (path[0] == '\0' || !interactive_file_names_an_input(path)) {
             break;
         }
-        DSD_FPRINTF(stderr, "\"%s\" names an input, not a file; for a file of that name, enter ./%s\n", path, path);
+        DSD_FPRINTF(stderr, "\"%s\" does not open as a file here; for a file of that name, enter ./%s\n", path, path);
     }
     if (path[0] == '\0') {
         LOG_WARN("WARNING: No file provided; falling back to PulseAudio input.\n");

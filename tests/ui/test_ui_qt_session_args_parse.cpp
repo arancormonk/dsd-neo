@@ -1654,8 +1654,9 @@ test_extras_judged_as_the_parser_reads_them() {
         {"-o --strict-crc -7 %1", Refused, SessionArgsError::None, false, false, Applied::Folder},
         {"-o --strict-crc -w %1/out.wav", Refused, SessionArgsError::None, true, false, Applied::StaticWav},
         {"-o --strict-crc -P", Refused, SessionArgsError::None, false, true, Applied::PerCall},
-        // A "--" that is a value ends nothing: getopt reads on after it, as the long-option pass does.
-        {"-o -- -7 %1 -o null", Honoured, SessionArgsError::CallRecordingOption, false, false, Applied::Folder},
+        // A "--" that is a value ends nothing: getopt reads on after it, as the long-option pass does. As -o's value it
+        // is no output, so the decoder refuses that line (issue #1037); the app's judgment of the extras stands.
+        {"-o -- -7 %1 -o null", Refused, SessionArgsError::CallRecordingOption, false, false, Applied::Folder},
         {"--key-profile-ref -- -7 %1", Honoured, SessionArgsError::CallRecordingOption, false, false, Applied::Folder},
         // One that is no value ends the options: what follows is an operand, which without -r is refused.
         {"-o null -- -7 %1", Refused, SessionArgsError::None, false, false, Applied::Folder},

@@ -4790,6 +4790,105 @@ test_failed_config_reopen_stages_no_file_rate(void) {
     return rc;
 }
 
+/*
+ * Issue #1037: a live config whose file input's file_path starts with '-' is refused whole before anything is staged:
+ * "-P" names no input (a start refuses it too), and "-" is stdin, which only a start reads. The log says why without
+ * repeating the name. Regular files named -P and - sit in the working directory: before, the apply opened them and
+ * the session played them. ./-P is that file, and applies.
+ */
+static int
+test_config_dash_file_path_refused_on(dsd_opts* opts, dsd_state* state) {
+    int rc = 0;
+    static dsdneoUserConfig cfg;
+    dsd_test_temp_cwd cwd;
+    if (dsd_test_temp_cwd_enter(&cwd, "dsdneo_ui_config_dash_path") != 0) {
+        return expect_true("dash path temp directory", 0);
+    }
+    rc |= write_pcm16_wav("voice.wav", 48000U, 8U);
+    rc |= write_pcm16_wav("-P", 48000U, 8U);
+    rc |= write_pcm16_wav("-", 48000U, 8U);
+
+    static const struct {
+        const char* path;
+        const char* why;
+    } k_refused[] = {
+        {"-P", "Config not applied: [input] file_path starts with '-', which names no input"},
+        {"-", "Config not applied: [input] file_path is '-' (stdin), which only a start can read"},
+    };
+
+    char* log = (char*)calloc(1, 16384U);
+    if (log == NULL) {
+        rc |= expect_true("dash path log buffer", 0);
+    }
+    for (size_t i = 0; log != NULL && i < sizeof k_refused / sizeof k_refused[0]; i++) {
+        const char* label = k_refused[i].path;
+        init_test_context(opts, state);
+        (void)post_string(DSD_APP_CMD_INPUT_WAV_SET, "voice.wav");
+        rc |= expect_int(label, dsd_app_drain_cmds(opts, state), 1);
+        SNDFILE* const playing = opts->audio_in_file;
+        dsd_user_config_init(&cfg);
+        cfg.has_input = 1;
+        cfg.input_source = DSDCFG_INPUT_FILE;
+        DSD_SNPRINTF(cfg.file_path, sizeof cfg.file_path, "%s", k_refused[i].path);
+        cfg.has_mode = 1;
+        cfg.decode_mode = DSDCFG_MODE_DMR;
+        /* The staged [mode] would change both: DMR turns frame_dmr on and frame_p25p1 off (Auto has both on). */
+        const int dmr_before = opts->frame_dmr;
+        const int p25_before = opts->frame_p25p1;
+        rc |= expect_int(label, p25_before, 1);
+        dsd_test_capture_stderr cap;
+        rc |= expect_int(label, dsd_test_capture_stderr_begin(&cap, "dash-path-log"), 0);
+        rc |= expect_true(label, dsd_app_command_apply_config(&cfg) > 0);
+        rc |= expect_int(label, dsd_app_drain_cmds(opts, state), 1);
+        (void)dsd_test_capture_stderr_end(&cap);
+        (void)dsd_test_capture_stderr_read(&cap, log, 16384U);
+        rc |= expect_int(label, dsd_app_command_test_last_failed(), 1);
+        rc |= expect_contains(label, state->ui_msg, "Config not applied: [input] file_path");
+        rc |= expect_contains(label, log, k_refused[i].why);
+        rc |= expect_true(label, strstr(log, "-P") == NULL);
+        rc |= expect_str(label, opts->audio_in_dev, "voice.wav");
+        rc |= expect_true(label, opts->audio_in_type == AUDIO_IN_WAV && opts->audio_in_file == playing
+                                     && opts->frame_dmr == dmr_before && opts->frame_p25p1 == p25_before);
+        closeAudioInDevice(opts);
+        freeState(state);
+    }
+    free(log);
+
+    /* ./-P names the file -P, and the apply plays it. */
+    init_test_context(opts, state);
+    (void)post_string(DSD_APP_CMD_INPUT_WAV_SET, "voice.wav");
+    rc |= expect_int("./-P: wav drained", dsd_app_drain_cmds(opts, state), 1);
+    dsd_user_config_init(&cfg);
+    cfg.has_input = 1;
+    cfg.input_source = DSDCFG_INPUT_FILE;
+    DSD_SNPRINTF(cfg.file_path, sizeof cfg.file_path, "%s", "./-P");
+    rc |= expect_true("./-P: queued", dsd_app_command_apply_config(&cfg) > 0);
+    rc |= expect_int("./-P: drained", dsd_app_drain_cmds(opts, state), 1);
+    rc |= expect_int("./-P: not failed", dsd_app_command_test_last_failed(), 0);
+    rc |= expect_str("./-P: the file plays", opts->audio_in_dev, "./-P");
+    rc |= expect_int("./-P: as a file", opts->audio_in_type, AUDIO_IN_WAV);
+    closeAudioInDevice(opts);
+    freeState(state);
+
+    (void)remove("voice.wav");
+    (void)remove("-P");
+    (void)remove("-");
+    rc |= expect_int("dash path temp directory removed", dsd_test_temp_cwd_leave(&cwd), 0);
+    return rc;
+}
+
+/* The case above on a decoder fixture of its own, on the heap. */
+static int
+test_config_dash_file_path_refused(void) {
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof *opts);
+    dsd_state* state = (dsd_state*)calloc(1, sizeof *state);
+    const int rc = opts != NULL && state != NULL ? test_config_dash_file_path_refused_on(opts, state)
+                                                 : expect_true("dash path fixture", 0);
+    free(opts);
+    free(state);
+    return rc;
+}
+
 /* A runtime config with a [mode] but no decode key (DSDCFG_MODE_UNSET) runs no preset, so applying it to a file session
    keeps the session's own symbol timing (here 8 samples a symbol) rather than a preset's, through the configured rate
    (48 kHz) and back to the 44.1 kHz the file's header plays it at. */
@@ -17123,7 +17222,7 @@ test_config_file_path_input_spec_refused(void) {
         cfg->decode_mode = DSDCFG_MODE_DMR;
         const int dmr_before = opts->frame_dmr;
         rc |= submit_config(opts, state, cfg, k_paths[i]);
-        rc |= expect_contains("file_path spec: refused", state->ui_msg, "file_path names an input, not a file");
+        rc |= expect_contains("file_path spec: refused", state->ui_msg, "file_path does not open as a file here");
         rc |= expect_int("file_path spec: failed", dsd_app_command_test_last_failed(), 1);
         rc |= expect_true("file_path spec: nothing staged",
                           strcmp(opts->audio_in_dev, "pulse") == 0 && opts->frame_dmr == dmr_before);
@@ -18458,6 +18557,137 @@ test_replay_config_apply_keeps_the_saved_input(void) {
 
     reset_rx_family_wrap();
     dsd_decode_clock_use_system();
+    return rc;
+}
+
+/* A file [input] a replay session loaded and saves (the retained [input]), with file_path @p path. */
+static void
+init_replay_loaded_file_input(dsdneoUserConfig* loaded, const char* path) {
+    dsd_user_config_init(loaded);
+    loaded->has_input = 1;
+    loaded->input_source = DSDCFG_INPUT_FILE;
+    DSD_SNPRINTF(loaded->file_path, sizeof loaded->file_path, "%s", path);
+}
+
+/*
+ * Issue #1037: a sourceless patch applied during a replay merges its file_path into the file [input] the session
+ * saves, so it is judged as that file input: a file_path starting with '-' other than '-' names no input, and '-'
+ * (stdin) is one only a start reads. Either is refused, and the saved [input] keeps its file. Before, both merged, and
+ * the save named a file input no start (or a start reading stdin) would open. A patch of a threshold alone, under a
+ * saved [input] whose file_path is '-' (a start that read stdin), is not judged on that file_path and applies; so does
+ * ./-P, the file of that name.
+ */
+static int
+test_replay_patch_dash_file_path_refused_on(dsd_opts* opts, dsd_state* state) {
+    static void* fake_ctx[2];
+    static dsdneoUserConfig loaded;
+    static dsdneoUserConfig cfg;
+    static dsdneoUserConfig snap;
+    int rc = 0;
+
+    static const char* const k_refused[] = {"-", "-P"};
+    for (size_t i = 0; i < sizeof k_refused / sizeof k_refused[0]; i++) {
+        const char* label = i == 0 ? "replay patch file_path \"-\"" : "replay patch file_path \"-P\"";
+        init_replay_loaded_file_input(&loaded, "capture.wav");
+        init_replay_replan_context(opts, state, fake_ctx, 48000U, 48, 48, DSD_RTL_DSP_BW_SOURCE_DEFAULT);
+        rc |= expect_int(label, dsd_user_config_retain_input(state, &loaded), 0);
+        dsd_user_config_init(&cfg);
+        cfg.has_input = 1;
+        DSD_SNPRINTF(cfg.file_path, sizeof cfg.file_path, "%s", k_refused[i]);
+        rc |= submit_config(opts, state, &cfg, label);
+        rc |= expect_int(label, dsd_app_command_test_last_failed(), 1);
+        rc |= expect_toast(label, state, "Config not applied: [input] file_path");
+        rc |= expect_str(label, opts->audio_in_dev, "iqreplay:capture.iq.json");
+        rc |= expect_int(label, dsd_user_config_retained_input(state, &snap), 1);
+        rc |= expect_true(label, snap.input_source == DSDCFG_INPUT_FILE && strcmp(snap.file_path, "capture.wav") == 0);
+        dsd_snapshot_opts_to_user_config(opts, state, &snap);
+        rc |= expect_true(label, snap.has_input && snap.input_source == DSDCFG_INPUT_FILE
+                                     && strcmp(snap.file_path, "capture.wav") == 0);
+        freeState(state);
+    }
+
+    /* The file named -P, written as ./-P: merged into the saved [input]. */
+    init_replay_loaded_file_input(&loaded, "capture.wav");
+    init_replay_replan_context(opts, state, fake_ctx, 48000U, 48, 48, DSD_RTL_DSP_BW_SOURCE_DEFAULT);
+    rc |= expect_int("replay patch ./-P: retained", dsd_user_config_retain_input(state, &loaded), 0);
+    dsd_user_config_init(&cfg);
+    cfg.has_input = 1;
+    DSD_SNPRINTF(cfg.file_path, sizeof cfg.file_path, "%s", "./-P");
+    rc |= submit_config(opts, state, &cfg, "replay patch ./-P");
+    rc |= expect_int("replay patch ./-P: not failed", dsd_app_command_test_last_failed(), 0);
+    dsd_snapshot_opts_to_user_config(opts, state, &snap);
+    rc |= expect_true("replay patch ./-P: saved",
+                      snap.has_input && snap.input_source == DSDCFG_INPUT_FILE && strcmp(snap.file_path, "./-P") == 0);
+    freeState(state);
+
+    /* A threshold alone under a saved stdin [input]: applies, and the saved [input] keeps '-' with the threshold. */
+    init_replay_loaded_file_input(&loaded, "-");
+    init_replay_replan_context(opts, state, fake_ctx, 48000U, 48, 48, DSD_RTL_DSP_BW_SOURCE_DEFAULT);
+    rc |= expect_int("replay threshold patch: retained", dsd_user_config_retain_input(state, &loaded), 0);
+    dsd_user_config_init(&cfg);
+    cfg.has_input = 1;
+    cfg.input_warn_db = -20.0;
+    cfg.input_warn_db_is_set = 1;
+    rc |= submit_config(opts, state, &cfg, "replay threshold patch");
+    rc |= expect_int("replay threshold patch: not failed", dsd_app_command_test_last_failed(), 0);
+    rc |= expect_str("replay threshold patch: the replay runs", opts->audio_in_dev, "iqreplay:capture.iq.json");
+    dsd_snapshot_opts_to_user_config(opts, state, &snap);
+    rc |= expect_true("replay threshold patch: saved",
+                      snap.has_input && snap.input_source == DSDCFG_INPUT_FILE && strcmp(snap.file_path, "-") == 0
+                          && snap.input_warn_db_is_set && fabs(snap.input_warn_db - (-20.0)) < 1e-9);
+    freeState(state);
+
+    /* A saved Pulse [input] that holds a dormant file_path ('-' or '-P', unused while Pulse is the source): a patch
+       that selects source = file alone makes that file_path the input the session saves, and is refused; the saved
+       [input] stays Pulse with its file_path. A threshold alone over it still applies. */
+    static const char* const k_dormant[] = {"-", "-P"};
+    for (size_t i = 0; i < sizeof k_dormant / sizeof k_dormant[0]; i++) {
+        const char* label = i == 0 ? "source = file over a dormant \"-\"" : "source = file over a dormant \"-P\"";
+        dsd_user_config_init(&loaded);
+        loaded.has_input = 1;
+        loaded.input_source = DSDCFG_INPUT_PULSE;
+        DSD_SNPRINTF(loaded.file_path, sizeof loaded.file_path, "%s", k_dormant[i]);
+        init_replay_replan_context(opts, state, fake_ctx, 48000U, 48, 48, DSD_RTL_DSP_BW_SOURCE_DEFAULT);
+        rc |= expect_int(label, dsd_user_config_retain_input(state, &loaded), 0);
+        dsd_user_config_init(&cfg);
+        cfg.has_input = 1;
+        cfg.input_source = DSDCFG_INPUT_FILE;
+        rc |= submit_config(opts, state, &cfg, label);
+        rc |= expect_int(label, dsd_app_command_test_last_failed(), 1);
+        rc |= expect_toast(label, state, "Config not applied: [input] file_path is no file a running session opens");
+        rc |= expect_str(label, opts->audio_in_dev, "iqreplay:capture.iq.json");
+        rc |= expect_int(label, dsd_user_config_retained_input(state, &snap), 1);
+        rc |= expect_true(label, snap.input_source == DSDCFG_INPUT_PULSE && strcmp(snap.file_path, k_dormant[i]) == 0);
+        freeState(state);
+
+        init_replay_replan_context(opts, state, fake_ctx, 48000U, 48, 48, DSD_RTL_DSP_BW_SOURCE_DEFAULT);
+        rc |= expect_int(label, dsd_user_config_retain_input(state, &loaded), 0);
+        dsd_user_config_init(&cfg);
+        cfg.has_input = 1;
+        cfg.input_warn_db = -20.0;
+        cfg.input_warn_db_is_set = 1;
+        rc |= submit_config(opts, state, &cfg, label);
+        rc |= expect_int(label, dsd_app_command_test_last_failed(), 0);
+        rc |= expect_int(label, dsd_user_config_retained_input(state, &snap), 1);
+        rc |= expect_true(label, snap.input_source == DSDCFG_INPUT_PULSE && strcmp(snap.file_path, k_dormant[i]) == 0
+                                     && snap.input_warn_db_is_set && fabs(snap.input_warn_db - (-20.0)) < 1e-9);
+        freeState(state);
+    }
+
+    reset_rx_family_wrap();
+    dsd_decode_clock_use_system();
+    return rc;
+}
+
+/* The case above on a decoder fixture of its own, on the heap. */
+static int
+test_replay_patch_dash_file_path_refused(void) {
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof *opts);
+    dsd_state* state = (dsd_state*)calloc(1, sizeof *state);
+    const int rc = opts != NULL && state != NULL ? test_replay_patch_dash_file_path_refused_on(opts, state)
+                                                 : expect_true("replay patch fixture", 0);
+    free(opts);
+    free(state);
     return rc;
 }
 
@@ -20688,7 +20918,7 @@ test_pcm_config_refused_over_a_radio_keeps_the_scan_row(void) {
     } k_refused[] = {
         {DSDCFG_INPUT_PULSE, "", "Refused: this config selects"},
         {DSDCFG_INPUT_IFAUDIO, "", "Config not applied: stop the scan first"},
-        {DSDCFG_INPUT_FILE, "IFAUDIO::Receiver", "file_path names an input, not a file"},
+        {DSDCFG_INPUT_FILE, "IFAUDIO::Receiver", "file_path does not open as a file here"},
     };
 
     int rc = 0;
@@ -20718,6 +20948,65 @@ test_pcm_config_refused_over_a_radio_keeps_the_scan_row(void) {
         freeState(state);
     }
     free(cfg);
+    free(state);
+    free(opts);
+    return rc;
+}
+
+/*
+ * Issue #1037: a loaded file (Config > Load, dsd_app_command_load_config()) whose file input names "-P" (no input) or
+ * "-" (stdin, which only a start reads) is refused before anything changes, on a P25 scan row following a call: the
+ * row, its detected polarity, the followed call and its voice channel stay, the radio input stays, and the session
+ * keeps its own autosave (on, to session.ini), not the loaded file's.
+ */
+static int
+test_loaded_dash_file_path_refused_over_a_scan_row(void) {
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof *opts);
+    dsd_state* state = (dsd_state*)calloc(1, sizeof *state);
+    dsd_app_config_load_payload* load = (dsd_app_config_load_payload*)calloc(1, sizeof *load);
+    static void* fake_ctx[2];
+    if (!opts || !state || !load) {
+        free(opts);
+        free(state);
+        free(load);
+        return expect_true("loaded dash file_path fixture", 0);
+    }
+    static const char* const k_paths[] = {"-P", "-"};
+    int rc = 0;
+    for (size_t i = 0; i < sizeof k_paths / sizeof k_paths[0]; i++) {
+        const char* label = k_paths[i];
+        init_nfm_session(opts, state, (RtlSdrContext*)fake_ctx);
+        rc |= expect_int(label, dsd_scan_mode_enter(opts, state, DSD_SCAN_MODE_P25), 0);
+        rc |= expect_int(label, dsd_scan_mode_options(opts, state, NULL), 0);
+        opts->inverted_p2 = 1;
+        opts->trunk_is_tuned = 1;
+        state->trunk_vc_freq[0] = 851012500;
+        state->config_autosave_enabled = 1;
+        DSD_SNPRINTF(state->config_autosave_path, sizeof state->config_autosave_path, "%s", "session.ini");
+        DSD_MEMSET(load, 0, sizeof *load);
+        dsd_user_config_init(&load->config);
+        load->config.has_input = 1;
+        load->config.input_source = DSDCFG_INPUT_FILE;
+        DSD_SNPRINTF(load->config.file_path, sizeof load->config.file_path, "%s", k_paths[i]);
+        load->autosave.autosave_enabled = 0;
+        DSD_SNPRINTF(load->autosave.path, sizeof load->autosave.path, "%s", "loaded.ini");
+        rc |= expect_true(label, dsd_app_command_load_config(load) > 0);
+        rc |= expect_int(label, dsd_app_drain_cmds(opts, state), 1);
+        rc |= expect_int(label, dsd_app_command_test_last_failed(), 1);
+        rc |= expect_toast(label, state, "Config not applied: [input] file_path does not open as a file here");
+        rc |= expect_str(label, opts->audio_in_dev, "rtl:0:851.375M:0:0:24");
+        rc |= expect_int(label, opts->inverted_p2, 1);
+        rc |= expect_int(label, opts->trunk_is_tuned, 1);
+        rc |= expect_true(label, state->trunk_vc_freq[0] == 851012500);
+        rc |= expect_int(label, dsd_scan_mode_active(state), DSD_SCAN_MODE_P25);
+        rc |= expect_int(label, state->config_autosave_enabled, 1);
+        rc |= expect_str(label, state->config_autosave_path, "session.ini");
+        dsd_scan_mode_leave(opts, state);
+        opts->trunk_is_tuned = 0;
+        state->rtl_ctx = NULL;
+        freeState(state);
+    }
+    free(load);
     free(state);
     free(opts);
     return rc;
@@ -37030,6 +37319,7 @@ cmd_queue_behaviour_cases(void) {
     rc |= test_nfm_bandwidth_set_under_scan_rows();
     rc |= test_nfm_width_edit_keeps_live_acquisition();
     rc |= test_pcm_config_refused_over_a_radio_keeps_the_scan_row();
+    rc |= test_loaded_dash_file_path_refused_over_a_scan_row();
     rc |= test_nfm_bandwidth_set_under_a_width_row();
     rc |= test_refused_width_under_a_scan_row_keeps_the_configured_width();
     rc |= test_refused_row_width_request_puts_the_edit_back();
@@ -37055,6 +37345,7 @@ cmd_queue_behaviour_cases(void) {
     rc |= test_stream_config_apply_under_a_scan();
     rc |= test_fixed_stream_logs_keep_the_iq_stream_wording();
     rc |= test_replay_config_apply_keeps_the_saved_input();
+    rc |= test_replay_patch_dash_file_path_refused();
     rc |= test_replay_with_a_saved_stream_runs_trunking_and_scans();
     rc |= test_replay_input_switches_keep_a_saved_input();
     rc |= test_replay_widths_held_to_the_planned_rate();
@@ -37271,6 +37562,7 @@ cmd_queue_behaviour_cases(void) {
     rc |= test_decode_mode_switch_withdraws_p25_proof();
     rc |= test_modulation_change_withdraws_p25_proof();
     rc |= test_failed_config_reopen_stages_no_file_rate();
+    rc |= test_config_dash_file_path_refused();
     rc |= test_config_stereo_wav_says_why();
     rc |= test_config_without_decode_keeps_file_timing();
 #ifdef DSD_NEO_TEST_IO_CONTROL_WRAP
