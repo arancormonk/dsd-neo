@@ -127,9 +127,9 @@ Main Menu
 │       ├── Restart stream
 │       ├── Auto-PPM & rtl_tcp                       (not on an Airspy)
 │       │   ├── Auto-PPM [On]
-│       │   ├── Auto-PPM SNR threshold... [6.0 dB]
-│       │   ├── Auto-PPM minimum power... [-80.0 dB]
-│       │   ├── Auto-PPM zero-lock PPM... [0.60]
+│       │   ├── Auto-PPM SNR threshold... [6 dB]
+│       │   ├── Auto-PPM minimum power... [-80 dB]
+│       │   ├── Auto-PPM zero-lock PPM... [0.6]
 │       │   ├── Auto-PPM zero-lock Hz... [60]
 │       │   ├── Auto-PPM freeze [Off]
 │       │   ├── ─────
@@ -223,9 +223,9 @@ Main Menu
 │       ├── LCW explicit retune [Off]
 │       ├── Phase 2 parameters...
 │       └── Timing
-│           ├── VC grace... [0.000 s]
-│           ├── Phase 1 error hold... [0.0%]
-│           └── Phase 1 error hold time... [0.000 s]
+│           ├── VC grace... [0.75 s]
+│           ├── Phase 1 error hold... [0%]
+│           └── Phase 1 error hold time... [0 s]
 ├── Encryption
 │   ├── Mute encrypted audio [On]
 │   ├── Lock out encrypted calls [Off]           e   (edits configured value; adds (target: On/Off) when a parked row differs)
@@ -335,6 +335,23 @@ Main Menu
 ├── ─────
 └── Quit DSD-neo                                 q
 ```
+
+### Numeric settings
+
+The P25 **Timing** rows and the auto-PPM rows under **Auto-PPM & rtl_tcp** show the setting the decoder uses: a
+variable that is unset, or holds a value the decoder refuses, shows the default in use (`VC grace... [0.75 s]`, the
+Phase 1 error hold off at `[0%]`). Values print in full, with a `.` whatever the locale: `[12.345678901234567 dB]`, not
+a rounded `[12.3 dB]`, and a prompt opens on the same text, so accepting it unchanged keeps the setting exactly.
+
+An entry outside the range the decoder reads is refused, and the setting stays as it was: VC grace 0..10 s, Phase 1
+error hold 0..100% and 0..120 s, SNR threshold 0..60 dB, minimum power 0 dB or less, zero-lock 0..2 PPM and
+10..500 Hz (`VC grace must be 0..10 s; not changed`). An accepted value applies at once: VC grace and the error hold
+at their next use, the auto-PPM settings at the controller's next eligible update.
+When the value cannot be stored or the new settings cannot be published, the status line says so.
+
+The control-channel hunt grace and the grant timeout have no row: the P25 state machine reads them only when it starts,
+which a running session does not do on request. Set them with `--p25-cc-grace` and `--p25-grant-voice-timeout` or their
+variables. `--p25-min-follow-dwell` and the two safety-net options have no effect and no row.
 
 ### Switching the output
 

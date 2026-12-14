@@ -767,32 +767,35 @@ lbl_rr_account(const void* v, char* b, size_t n) {
     return b;
 }
 
-static double
-lbl_p25_num(const void* v, const char* env_name, double defv) {
-    (void)v;
-    return env_get_double(env_name, defv);
-}
-
+/* The P25 timing rows show the settings in force, as the decoder reads them from the published runtime config, in text
+   that reads back as the same value (issue #1037): VC grace is 0.75 s and the Phase 1 error hold off unless set. */
 const char*
 lbl_p25_vc_grace(const void* v, char* b, size_t n) {
+    (void)v;
+    const dsdneoRuntimeConfig* cfg = dsd_neo_get_config();
     char num[32];
-    DSD_SNPRINTF(b, n, "VC grace... [%s s]", lbl_num(num, sizeof num, lbl_p25_num(v, "DSD_NEO_P25_VC_GRACE", 0.0), 3));
+    env_number_text(num, sizeof num, cfg ? cfg->p25_vc_grace_s : 0.75);
+    DSD_SNPRINTF(b, n, "VC grace... [%s s]", num);
     return b;
 }
 
 const char*
 lbl_p25_p1_err_pct(const void* v, char* b, size_t n) {
+    (void)v;
+    const dsdneoRuntimeConfig* cfg = dsd_neo_get_config();
     char num[32];
-    DSD_SNPRINTF(b, n, "Phase 1 error hold... [%s%%]",
-                 lbl_num(num, sizeof num, lbl_p25_num(v, "DSD_NEO_P25P1_ERR_HOLD_PCT", 0.0), 1));
+    env_number_text(num, sizeof num, (cfg && cfg->p25p1_err_hold_pct_is_set) ? cfg->p25p1_err_hold_pct : 0.0);
+    DSD_SNPRINTF(b, n, "Phase 1 error hold... [%s%%]", num);
     return b;
 }
 
 const char*
 lbl_p25_p1_err_sec(const void* v, char* b, size_t n) {
+    (void)v;
+    const dsdneoRuntimeConfig* cfg = dsd_neo_get_config();
     char num[32];
-    DSD_SNPRINTF(b, n, "Phase 1 error hold time... [%s s]",
-                 lbl_num(num, sizeof num, lbl_p25_num(v, "DSD_NEO_P25P1_ERR_HOLD_S", 0.0), 3));
+    env_number_text(num, sizeof num, (cfg && cfg->p25p1_err_hold_s_is_set) ? cfg->p25p1_err_hold_s : 0.0);
+    DSD_SNPRINTF(b, n, "Phase 1 error hold time... [%s s]", num);
     return b;
 }
 
@@ -1587,41 +1590,43 @@ lbl_rt_sched(const void* v, char* b, size_t n) {
     return b;
 }
 
+/* The auto-PPM rows show the settings the controller uses (the published runtime config, issue #1037), not the raw
+   variable: a value the runtime refused shows as the default in use. */
 const char*
 lbl_auto_ppm_snr(const void* v, char* b, size_t n) {
     (void)v;
-    /* The published threshold the controller runs on (issue #1037): an override the runtime refused ("nan") reads 6 dB,
-       never the 0 env_get_double() gives malformed text. */
     const dsdneoRuntimeConfig* cfg = dsd_neo_get_config();
-    double d = (cfg && cfg->auto_ppm_snr_db_is_set) ? cfg->auto_ppm_snr_db : 6.0;
     char num[32];
-    DSD_SNPRINTF(b, n, "Auto-PPM SNR threshold... [%s dB]", lbl_num(num, sizeof num, d, 1));
+    env_number_text(num, sizeof num, cfg ? cfg->auto_ppm_snr_db : 6.0);
+    DSD_SNPRINTF(b, n, "Auto-PPM SNR threshold... [%s dB]", num);
     return b;
 }
 
 const char*
 lbl_auto_ppm_pwr(const void* v, char* b, size_t n) {
     (void)v;
-    double d = env_get_double("DSD_NEO_AUTO_PPM_PWR_DB", -80.0);
+    const dsdneoRuntimeConfig* cfg = dsd_neo_get_config();
     char num[32];
-    DSD_SNPRINTF(b, n, "Auto-PPM minimum power... [%s dB]", lbl_num(num, sizeof num, d, 1));
+    env_number_text(num, sizeof num, cfg ? cfg->auto_ppm_pwr_db : -80.0);
+    DSD_SNPRINTF(b, n, "Auto-PPM minimum power... [%s dB]", num);
     return b;
 }
 
 const char*
 lbl_auto_ppm_zeroppm(const void* v, char* b, size_t n) {
     (void)v;
-    double p = env_get_double("DSD_NEO_AUTO_PPM_ZEROLOCK_PPM", 0.6);
+    const dsdneoRuntimeConfig* cfg = dsd_neo_get_config();
     char num[32];
-    DSD_SNPRINTF(b, n, "Auto-PPM zero-lock PPM... [%s]", lbl_num(num, sizeof num, p, 2));
+    env_number_text(num, sizeof num, cfg ? cfg->auto_ppm_zerolock_ppm : 0.6);
+    DSD_SNPRINTF(b, n, "Auto-PPM zero-lock PPM... [%s]", num);
     return b;
 }
 
 const char*
 lbl_auto_ppm_zerohz(const void* v, char* b, size_t n) {
     (void)v;
-    int h = env_get_int("DSD_NEO_AUTO_PPM_ZEROLOCK_HZ", 60);
-    DSD_SNPRINTF(b, n, "Auto-PPM zero-lock Hz... [%d]", h);
+    const dsdneoRuntimeConfig* cfg = dsd_neo_get_config();
+    DSD_SNPRINTF(b, n, "Auto-PPM zero-lock Hz... [%d]", cfg ? cfg->auto_ppm_zerolock_hz : 60);
     return b;
 }
 

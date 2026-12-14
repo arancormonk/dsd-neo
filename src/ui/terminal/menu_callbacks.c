@@ -90,6 +90,15 @@ owned_context(void* user) {
 
 // ---- Simple path callbacks ----
 
+/* The runtime config re-parsed after an edit; a refresh that cannot publish is said, since the config in force is still
+   the earlier one (issue #1037). */
+static void
+reparse_or_report(void) {
+    if (env_reparse_runtime_cfg() != 0) {
+        ui_statusf("Not applied: the runtime config could not be published");
+    }
+}
+
 /* A session override (#782). A refused one is reported: the row would otherwise flip back with no word. */
 static void
 ui_env_override(const char* name, const char* value) {
@@ -1195,6 +1204,16 @@ cb_input_warn(void* v, int ok, double thr) {
     }
 }
 
+/* A numeric row's edit (issue #1037): checked against the variable's range before anything is written, published at
+   once; a refusal, a write the store refuses or a publication that fails is said on the status line. */
+static void
+apply_env_edit_double(const char* name, double v) {
+    char why[160];
+    if (env_edit_double(name, v, why, sizeof why) != ENV_EDIT_APPLIED) {
+        ui_statusf("%s", why);
+    }
+}
+
 void
 cb_set_p25_num(void* u, int ok, double val) {
     P25NumCtx* pc = (P25NumCtx*)u;
@@ -1202,7 +1221,7 @@ cb_set_p25_num(void* u, int ok, double val) {
         return;
     }
     if (ok) {
-        env_set_double(pc->name, val);
+        apply_env_edit_double(pc->name, val);
     }
     free(pc);
 }
@@ -1218,30 +1237,22 @@ cb_audio_lpf(void* v, int ok, int hz) {
     } else {
         env_set_int("DSD_NEO_AUDIO_LPF", hz);
     }
-    env_reparse_runtime_cfg();
+    reparse_or_report();
 }
 
 void
 cb_auto_ppm_snr(void* v, int ok, double d) {
     (void)v;
-    if (!ok) {
-        return;
+    if (ok) {
+        apply_env_edit_double("DSD_NEO_AUTO_PPM_SNR_DB", d);
     }
-    /* 0..60 dB, as --auto-ppm-snr takes it (issue #1037): anything else (NaN included) keeps the setting, which the
-       runtime would otherwise replace with its 6 dB default. */
-    if (!(d >= 0.0 && d <= 60.0)) {
-        ui_statusf("Auto-PPM SNR must be 0 to 60 dB; kept the current setting");
-        return;
-    }
-    env_set_double("DSD_NEO_AUTO_PPM_SNR_DB", d);
-    env_reparse_runtime_cfg(); /* the controller reads the published config */
 }
 
 void
 cb_auto_ppm_pwr(void* v, int ok, double d) {
     (void)v;
     if (ok) {
-        env_set_double("DSD_NEO_AUTO_PPM_PWR_DB", d);
+        apply_env_edit_double("DSD_NEO_AUTO_PPM_PWR_DB", d);
     }
 }
 
@@ -1249,7 +1260,7 @@ void
 cb_auto_ppm_zeroppm(void* v, int ok, double p) {
     (void)v;
     if (ok) {
-        env_set_double("DSD_NEO_AUTO_PPM_ZEROLOCK_PPM", p);
+        apply_env_edit_double("DSD_NEO_AUTO_PPM_ZEROLOCK_PPM", p);
     }
 }
 
@@ -1257,7 +1268,10 @@ void
 cb_auto_ppm_zerohz(void* v, int ok, int h) {
     (void)v;
     if (ok) {
-        env_set_int("DSD_NEO_AUTO_PPM_ZEROLOCK_HZ", h);
+        char why[160];
+        if (env_edit_int("DSD_NEO_AUTO_PPM_ZEROLOCK_HZ", h, why, sizeof why) != ENV_EDIT_APPLIED) {
+            ui_statusf("%s", why);
+        }
     }
 }
 
@@ -1343,7 +1357,7 @@ cb_env_edit_value(void* u, const char* val) {
         ui_statusf("Cleared %s", ec->name);
     }
     // Apply to runtime config as appropriate
-    env_reparse_runtime_cfg();
+    reparse_or_report();
 }
 
 void

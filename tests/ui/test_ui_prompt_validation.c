@@ -6,9 +6,12 @@
 #include <assert.h>
 #include <ctype.h>
 #include <curses.h>
+#include <dsd-neo/app_control/commands.h>
 #include <dsd-neo/core/safe_api.h>
 #include <dsd-neo/platform/c_numeric.h>
+#include <dsd-neo/platform/env.h>
 #include <dsd-neo/platform/platform.h>
+#include <dsd-neo/runtime/config.h>
 #include <dsd-neo/ui/keymap.h>
 #include <locale.h>
 #include <stdarg.h>
@@ -18,6 +21,7 @@
 #include "locale_test_support.h"
 
 #include <time.h>
+#include "menu_env.h"
 #include "menu_prompts.h"
 #include "ui_keys.h"
 #include "ui_text.h"
@@ -1287,6 +1291,52 @@ test_double_prefill_in_a_comma_locale(void) {
     assert(g_double_value > 1.249 && g_double_value < 1.251);
 }
 
+/* The decoder side of the terminal's re-parse (menu_env.c asks it to apply the config it published); UI_MENU_ENV pins
+   what it is asked. */
+int
+dsd_app_command_action(int cmd_id) {
+    (void)cmd_id;
+    return DSD_APP_COMMAND_SUBMIT_QUEUED;
+}
+
+/* Issue #1037 (S5): more values whose prefill must read back bit for bit: 17 significant digits, a value just off a
+   round one, a tiny normal, a whole number. */
+static void
+test_double_prompt_unchanged_keeps_its_value(void) {
+    static const double values[] = {12.345678901234567, -0.04, -80.000000000000014, 1e-300, 7.0};
+    for (size_t i = 0; i < sizeof values / sizeof values[0]; i++) {
+        expect_prefill_accepted_unchanged(values[i]);
+        assert(g_status_called == 0);
+    }
+}
+
+static env_edit_result g_snr_edit = ENV_EDIT_OUT_OF_RANGE;
+
+static void
+edit_snr(void* user, int ok, double value) {
+    (void)user;
+    char why[160];
+    g_snr_edit = ok ? env_edit_double("DSD_NEO_AUTO_PPM_SNR_DB", value, why, sizeof why) : ENV_EDIT_OUT_OF_RANGE;
+}
+
+/* Issue #1037 (S5): the auto-PPM SNR prompt accepted unchanged, through the real writer and re-parse: the threshold in
+   force afterwards is the one it opened on (the writer's six digits used to make it 12.3457). */
+static void
+test_unchanged_prompt_keeps_the_setting_in_force(void) {
+    dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
+    assert(dsd_env_set(DSD_ENV_LAYER_SESSION, "DSD_NEO_AUTO_PPM_SNR_DB", "12.345678901234567") == 0);
+    assert(dsd_neo_config_init_checked() == 0);
+    const double before = dsd_neo_get_config()->auto_ppm_snr_db;
+    assert(before > 12.3456789 && before < 12.3456790);
+    g_snr_edit = ENV_EDIT_OUT_OF_RANGE;
+    ui_prompt_open_double_async("Auto-PPM SNR threshold (dB)", before, edit_snr, NULL);
+    assert(ui_prompt_handle_key('\r') == 1);
+    assert(g_snr_edit == ENV_EDIT_APPLIED);
+    assert(dsd_double_same_bits(dsd_neo_get_config()->auto_ppm_snr_db, before));
+    dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
+    dsd_neo_config_init();
+}
+
 int
 main(void) {
     /* A UTF-8 locale where one exists, whatever the environment says: the multibyte rule is the input the prompt
@@ -1303,6 +1353,8 @@ main(void) {
     test_typed_prompt_validation();
     test_double_prefill_in_a_comma_locale();
     test_double_prefill_keeps_the_value();
+    test_double_prompt_unchanged_keeps_its_value();
+    test_unchanged_prompt_keeps_the_setting_in_force();
     test_int_prompt_rejects_out_of_range();
     test_prompt_ignores_non_character_keys();
     test_prompt_marks_unholdable_characters();

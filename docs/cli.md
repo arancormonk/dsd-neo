@@ -449,6 +449,10 @@ anything runs (several used to fall back to their default without a word: `--p25
   `--p25-force-release-margin <s>` (0–120 each). Each occurrence prints
   `NOTICE: --<name> has no effect and will be removed`.
 
+The terminal's Trunking > P25 > Timing rows set VC grace and the Phase 1 error hold during a session, with the same
+ranges ([docs/ui-terminal.md](ui-terminal.md#numeric-settings)). The CC hunt grace and the grant timeout are read only
+when the P25 state machine starts, so only these options and their variables set them.
+
 ## DMR Burst Debugging
 
 `--dmr-debug-burst` emits one console line to stderr for each synced DMR burst. Use it when
@@ -4223,8 +4227,10 @@ Auto‑PPM (RTL‑SDR)
 - `DSD_NEO_AUTO_PPM_SNR_DB=<dB>` — SNR gate, 0–60 (default 6); `--auto-ppm-snr` sets it for the session, and the
   controller reads it alone
 - `DSD_NEO_AUTO_PPM_PWR_DB=<dB>` — absolute peak gate, a finite value of 0 or less (default −80)
-- `DSD_NEO_AUTO_PPM_ZEROLOCK_PPM=<ppm>` — zero‑step lock guard (default 0.6)
-- `DSD_NEO_AUTO_PPM_ZEROLOCK_HZ=<Hz>` — frequency lock guard (default 60)
+- `DSD_NEO_AUTO_PPM_ZEROLOCK_PPM=<ppm>` — zero‑step lock guard, 0–2 (default 0.6)
+- `DSD_NEO_AUTO_PPM_ZEROLOCK_HZ=<Hz>` — frequency lock guard, 10–500 (default 60)
+- The terminal's auto-PPM rows set these four for the session, refusing a value outside the range, and apply it at
+  once ([docs/ui-terminal.md](ui-terminal.md#numeric-settings))
 - `DSD_NEO_AUTO_PPM_FREEZE=0/1` — freeze retunes during training (default 1)
 - `DSD_NEO_P25_AFC_STATUS_GATE=1` — opt in to suppress P25 Phase 1 auto-PPM updates when status symbols classify a frame as subscriber-originated or unknown. Default is advisory only because this direction hint is not reliable on every system.
 - `DSD_NEO_P25_SOFT_ERASURE_THRESHOLD=<0..255>` — shared P25 soft-decision erasure threshold override; defaults to 64. Lower values are more conservative; higher values expand ranked erasure retries.

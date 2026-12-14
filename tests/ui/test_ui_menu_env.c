@@ -4,8 +4,10 @@
  */
 
 #include <assert.h>
+#include <float.h>
 #include <locale.h>
 #include <math.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -142,7 +144,7 @@ test_reparse_hands_the_config_to_the_decoder(void) {
     assert(dsd_env_set(DSD_ENV_LAYER_SESSION, "DSD_NEO_DMR_T3_HEUR", "1") == 0);
     g_action_count = 0;
     g_action_saw_new_config = 0;
-    env_reparse_runtime_cfg();
+    assert(env_reparse_runtime_cfg() == 0);
     assert(g_action_count == 1);
     assert(g_actions[0] == DSD_APP_CMD_RUNTIME_CONFIG_APPLY);
     assert(g_action_saw_new_config == 1);
@@ -151,12 +153,247 @@ test_reparse_hands_the_config_to_the_decoder(void) {
     dsd_neo_config_init();
 }
 
+static int
+same_bits(double a, double b) {
+    uint64_t abits = 0;
+    uint64_t bbits = 0;
+    DSD_MEMCPY(&abits, &a, sizeof abits);
+    DSD_MEMCPY(&bbits, &b, sizeof bbits);
+    return abits == bbits;
+}
+
+static double
+from_bits(uint64_t bits) {
+    double v = 0.0;
+    DSD_MEMCPY(&v, &bits, sizeof v);
+    return v;
+}
+
+/* The setting a row's variable gives the decoder: the published runtime config's field (UI_MENU_LABELS pins that the
+   rows show it). */
+static double
+effective(const char* name) {
+    const dsdneoRuntimeConfig* c = dsd_neo_get_config();
+    assert(c != NULL);
+    if (strcmp(name, "DSD_NEO_P25_VC_GRACE") == 0) {
+        return c->p25_vc_grace_s;
+    }
+    if (strcmp(name, "DSD_NEO_P25P1_ERR_HOLD_PCT") == 0) {
+        return c->p25p1_err_hold_pct_is_set ? c->p25p1_err_hold_pct : 0.0;
+    }
+    if (strcmp(name, "DSD_NEO_P25P1_ERR_HOLD_S") == 0) {
+        return c->p25p1_err_hold_s_is_set ? c->p25p1_err_hold_s : 0.0;
+    }
+    if (strcmp(name, "DSD_NEO_AUTO_PPM_SNR_DB") == 0) {
+        return c->auto_ppm_snr_db;
+    }
+    if (strcmp(name, "DSD_NEO_AUTO_PPM_PWR_DB") == 0) {
+        return c->auto_ppm_pwr_db;
+    }
+    if (strcmp(name, "DSD_NEO_AUTO_PPM_ZEROLOCK_PPM") == 0) {
+        return c->auto_ppm_zerolock_ppm;
+    }
+    assert(strcmp(name, "DSD_NEO_AUTO_PPM_ZEROLOCK_HZ") == 0);
+    return (double)c->auto_ppm_zerolock_hz;
+}
+
+static env_edit_result
+edit(const char* name, double v, char* why, size_t why_size) {
+    if (strcmp(name, "DSD_NEO_AUTO_PPM_ZEROLOCK_HZ") == 0) {
+        return env_edit_int(name, (int)v, why, why_size);
+    }
+    return env_edit_double(name, v, why, why_size);
+}
+
+/* Issue #1037 (S5): the writer leaves text that reads back as the same double, not six digits. */
+static void
+test_double_writer_round_trips(void) {
+    dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
+    static const double values[] = {12.345678901234567, 0.1, -80.000000000000014, 1e-300};
+    for (size_t i = 0; i < sizeof values / sizeof values[0]; i++) {
+        env_set_double("DSD_NEO_TEST_MENU_DOUBLE", values[i]);
+        char text[64];
+        assert(dsd_env_read("DSD_NEO_TEST_MENU_DOUBLE", text, sizeof text) != NULL);
+        assert(same_bits(dsd_strtod_c(text, NULL), values[i]));
+    }
+    dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
+}
+
+/* Issue #1037 (D11): each numeric row's range is the one the runtime config reads its variable with. Both ends are
+   taken and in force when the call returns (with the decoder asked to apply it); a value just outside is refused
+   before anything is written, with the reason, and the setting in force stays. */
+static void
+test_row_ranges_match_the_runtime(void) {
+    static const struct {
+        const char* name;
+        double lo;
+        double hi;
+        double below;
+        double above;
+        const char* refusal;
+    } rows[] = {
+        {"DSD_NEO_P25_VC_GRACE", 0.0, 10.0, -0.001, 10.001, "VC grace must be 0..10 s; not changed"},
+        {"DSD_NEO_P25P1_ERR_HOLD_PCT", 0.0, 100.0, -0.1, 100.1, "Phase 1 error hold must be 0..100%; not changed"},
+        {"DSD_NEO_P25P1_ERR_HOLD_S", 0.0, 120.0, -1.0, 120.25, "Phase 1 error hold time must be 0..120 s; not changed"},
+        {"DSD_NEO_AUTO_PPM_SNR_DB", 0.0, 60.0, -5.0, 61.0, "Auto-PPM SNR threshold must be 0..60 dB; not changed"},
+        {"DSD_NEO_AUTO_PPM_PWR_DB", -1e300, 0.0, -DBL_MAX, 0.5,
+         "Auto-PPM minimum power must be 0 dB or less; not changed"},
+        {"DSD_NEO_AUTO_PPM_ZEROLOCK_PPM", 0.0, 2.0, -0.01, 2.01, "Auto-PPM zero-lock PPM must be 0..2; not changed"},
+        {"DSD_NEO_AUTO_PPM_ZEROLOCK_HZ", 10.0, 500.0, 9.0, 501.0,
+         "Auto-PPM zero-lock Hz must be 10..500 Hz; not changed"},
+    };
+
+    dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
+    dsd_neo_config_init();
+    for (size_t i = 0; i < sizeof rows / sizeof rows[0]; i++) {
+        char why[160];
+        const double ends[] = {rows[i].lo, rows[i].hi};
+        for (size_t e = 0; e < 2; e++) {
+            g_action_count = 0;
+            why[0] = '\0';
+            assert(edit(rows[i].name, ends[e], why, sizeof why) == ENV_EDIT_APPLIED);
+            assert(why[0] == '\0');
+            assert(same_bits(effective(rows[i].name), ends[e]));
+            assert(g_action_count == 1 && g_actions[0] == DSD_APP_CMD_RUNTIME_CONFIG_APPLY);
+        }
+        /* The minimum power's lower end is a finite value: -DBL_MAX is taken, as the runtime takes it. */
+        const double outside[] = {rows[i].below, rows[i].above};
+        for (size_t e = 0; e < 2; e++) {
+            if (strcmp(rows[i].name, "DSD_NEO_AUTO_PPM_PWR_DB") == 0 && e == 0) {
+                assert(edit(rows[i].name, outside[e], why, sizeof why) == ENV_EDIT_APPLIED);
+                assert(same_bits(effective(rows[i].name), -DBL_MAX));
+                continue;
+            }
+            const double before = effective(rows[i].name);
+            char text_before[64];
+            const char* had = dsd_env_read(rows[i].name, text_before, sizeof text_before);
+            assert(had != NULL);
+            g_action_count = 0;
+            assert(edit(rows[i].name, outside[e], why, sizeof why) == ENV_EDIT_OUT_OF_RANGE);
+            assert(strcmp(why, rows[i].refusal) == 0);
+            assert(same_bits(effective(rows[i].name), before));
+            char text_after[64];
+            assert(dsd_env_read(rows[i].name, text_after, sizeof text_after) != NULL);
+            assert(strcmp(text_before, text_after) == 0);
+            assert(g_action_count == 0);
+        }
+    }
+    dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
+    dsd_neo_config_init();
+}
+
+/* NaN, the infinities and subnormals (which the runtime's strtod() refuses with ERANGE) are refused by their bits, so
+   no build's float model lets one through; so is a variable that has no row. */
+static void
+test_values_the_runtime_cannot_read_are_refused(void) {
+    static const uint64_t bad[] = {0x7FF8000000000000ULL, 0x7FF0000000000000ULL, 0xFFF0000000000000ULL,
+                                   0x0000000000000001ULL, 0x000FFFFFFFFFFFFFULL};
+    dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
+    dsd_neo_config_init();
+    char why[160];
+    for (size_t i = 0; i < sizeof bad / sizeof bad[0]; i++) {
+        g_action_count = 0;
+        assert(env_edit_double("DSD_NEO_AUTO_PPM_SNR_DB", from_bits(bad[i]), why, sizeof why) == ENV_EDIT_OUT_OF_RANGE);
+        assert(env_edit_double("DSD_NEO_AUTO_PPM_PWR_DB", from_bits(bad[i] | 0x8000000000000000ULL), why, sizeof why)
+               == ENV_EDIT_OUT_OF_RANGE);
+        assert(g_action_count == 0);
+        char text[64];
+        assert(dsd_env_read("DSD_NEO_AUTO_PPM_SNR_DB", text, sizeof text) == NULL);
+        assert(dsd_env_read("DSD_NEO_AUTO_PPM_PWR_DB", text, sizeof text) == NULL);
+    }
+    assert(env_edit_double("DSD_NEO_P25_CC_GRACE", 5.0, why, sizeof why) == ENV_EDIT_OUT_OF_RANGE);
+    assert(strcmp(why, "DSD_NEO_P25_CC_GRACE has no terminal range; not changed") == 0);
+    assert(env_edit_int("DSD_NEO_TCP_PREBUF_MS", 30, why, sizeof why) == ENV_EDIT_OUT_OF_RANGE);
+    char text[64];
+    assert(dsd_env_read("DSD_NEO_P25_CC_GRACE", text, sizeof text) == NULL);
+    dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
+}
+
+/* Issue #1037 (S5): a prompt accepted unchanged hands back the value in force; written and re-parsed, that value is
+   still the one in force, at full precision (it used to become 12.3457). UI_PROMPT_VALIDATION runs the same through
+   the real prompt. */
+static void
+test_unchanged_high_precision_value_keeps_its_setting(void) {
+    dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
+    assert(dsd_env_set(DSD_ENV_LAYER_SESSION, "DSD_NEO_AUTO_PPM_SNR_DB", "12.345678901234567") == 0);
+    assert(dsd_env_set(DSD_ENV_LAYER_SESSION, "DSD_NEO_P25_VC_GRACE", "0.123456789012345678") == 0);
+    dsd_neo_config_init();
+    const double snr = effective("DSD_NEO_AUTO_PPM_SNR_DB");
+    const double grace = effective("DSD_NEO_P25_VC_GRACE");
+    char why[160];
+    assert(env_edit_double("DSD_NEO_AUTO_PPM_SNR_DB", snr, why, sizeof why) == ENV_EDIT_APPLIED);
+    assert(env_edit_double("DSD_NEO_P25_VC_GRACE", grace, why, sizeof why) == ENV_EDIT_APPLIED);
+    assert(same_bits(effective("DSD_NEO_AUTO_PPM_SNR_DB"), snr));
+    assert(same_bits(effective("DSD_NEO_P25_VC_GRACE"), grace));
+    dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
+    dsd_neo_config_init();
+}
+
+/* A write that the store takes but no config can be published for is said: the decoder is asked for nothing, and the
+   config in force is still the earlier one. */
+static void
+test_unpublished_edit_is_reported(void) {
+    dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
+    dsd_neo_config_init();
+    const double before = effective("DSD_NEO_AUTO_PPM_ZEROLOCK_PPM");
+    char why[160];
+    g_action_count = 0;
+    dsd_neo_config_test_fail_allocs(1);
+    /* A value no earlier snapshot held, so the publication needs a new one. */
+    assert(env_edit_double("DSD_NEO_AUTO_PPM_ZEROLOCK_PPM", 1.0625, why, sizeof why) == ENV_EDIT_NOT_PUBLISHED);
+    dsd_neo_config_test_fail_allocs(0);
+    assert(strcmp(why, "Auto-PPM zero-lock PPM set but not applied: the runtime config could not be published") == 0);
+    assert(g_action_count == 0);
+    assert(same_bits(effective("DSD_NEO_AUTO_PPM_ZEROLOCK_PPM"), before));
+    g_action_count = 0;
+    assert(env_reparse_runtime_cfg() == 0);
+    assert(g_action_count == 1);
+    dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
+    dsd_neo_config_init();
+}
+
+/* A write the session store refuses (its table full) changes nothing and is said. Runs last: the table stays full. */
+static void
+test_refused_write_is_reported(void) {
+    dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
+    dsd_neo_config_init();
+    const double before = effective("DSD_NEO_P25P1_ERR_HOLD_S");
+    for (int i = 0; i < DSD_ENV_MAX_NAMES; i++) {
+        char name[48];
+        DSD_SNPRINTF(name, sizeof name, "DSD_NEO_TEST_MENU_FILL_%d", i);
+        (void)dsd_env_set(DSD_ENV_LAYER_SESSION, name, "1");
+    }
+    char why[160];
+    g_action_count = 0;
+    assert(env_edit_double("DSD_NEO_P25P1_ERR_HOLD_S", 7.5, why, sizeof why) == ENV_EDIT_NOT_WRITTEN);
+    assert(strcmp(why, "Could not set DSD_NEO_P25P1_ERR_HOLD_S: too many variables changed") == 0);
+    assert(g_action_count == 0);
+    assert(same_bits(effective("DSD_NEO_P25P1_ERR_HOLD_S"), before));
+    char text[64];
+    assert(dsd_env_read("DSD_NEO_P25P1_ERR_HOLD_S", text, sizeof text) == NULL);
+    dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
+}
+
 int
 main(void) {
+    /* None of the rows' variables comes from the host's environment. */
+    static const char* const names[] = {
+        "DSD_NEO_P25_VC_GRACE",         "DSD_NEO_P25P1_ERR_HOLD_PCT", "DSD_NEO_P25P1_ERR_HOLD_S",
+        "DSD_NEO_AUTO_PPM_SNR_DB",      "DSD_NEO_AUTO_PPM_PWR_DB",    "DSD_NEO_AUTO_PPM_ZEROLOCK_PPM",
+        "DSD_NEO_AUTO_PPM_ZEROLOCK_HZ", "DSD_NEO_P25_CC_GRACE",       "DSD_NEO_DMR_T3_HEUR"};
+    for (size_t i = 0; i < sizeof names / sizeof names[0]; i++) {
+        (void)dsd_test_unsetenv(names[i]);
+    }
     test_int_env_defaults_and_validation();
     test_double_env_defaults_and_validation();
     test_double_env_in_a_comma_locale();
     test_reparse_hands_the_config_to_the_decoder();
+    test_double_writer_round_trips();
+    test_row_ranges_match_the_runtime();
+    test_values_the_runtime_cannot_read_are_refused();
+    test_unchanged_high_precision_value_keeps_its_setting();
+    test_unpublished_edit_is_reported();
+    test_refused_write_is_reported();
     printf("UI_MENU_ENV: OK\n");
     return 0;
 }

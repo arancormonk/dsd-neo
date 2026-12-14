@@ -75,6 +75,12 @@ static int g_env_int_value;
 static char g_env_double_name[128];
 static double g_env_double_value;
 static int g_reparse_calls;
+static int g_reparse_rc; /* what the re-parse returns: -1 when no config could be published */
+/* The checked edits the numeric rows hand their value to (menu_env.c; UI_MENU_ENV runs the real ones). */
+static char g_edit_name[128];
+static double g_edit_value;
+static int g_edit_calls;
+static env_edit_result g_edit_result;
 static const char* g_env_get_value;
 static int g_config_load_rc;
 static int g_profile_load_rc;
@@ -335,9 +341,29 @@ env_get_double(const char* name, double defv) {
     return defv;
 }
 
-void
+int
 env_reparse_runtime_cfg(void) {
     g_reparse_calls++;
+    return g_reparse_rc;
+}
+
+static env_edit_result
+record_edit(const char* name, double v, char* why, size_t why_size) {
+    DSD_SNPRINTF(g_edit_name, sizeof g_edit_name, "%s", name ? name : "");
+    g_edit_value = v;
+    g_edit_calls++;
+    DSD_SNPRINTF(why, why_size, "why %d", (int)g_edit_result);
+    return g_edit_result;
+}
+
+env_edit_result
+env_edit_double(const char* name, double v, char* why, size_t why_size) {
+    return record_edit(name, v, why, why_size);
+}
+
+env_edit_result
+env_edit_int(const char* name, int v, char* why, size_t why_size) {
+    return record_edit(name, (double)v, why, why_size);
 }
 
 /* The callbacks override a variable for the session only (#782): never the host layer, never the environment. */
@@ -413,6 +439,11 @@ reset_capture(void) {
     DSD_MEMSET(g_env_double_name, 0, sizeof g_env_double_name);
     g_env_double_value = 0.0;
     g_reparse_calls = 0;
+    g_reparse_rc = 0;
+    DSD_MEMSET(g_edit_name, 0, sizeof g_edit_name);
+    g_edit_value = 0.0;
+    g_edit_calls = 0;
+    g_edit_result = ENV_EDIT_APPLIED;
     g_env_get_value = NULL;
     g_config_load_rc = 0;
     g_profile_load_rc = 0;
@@ -1316,44 +1347,77 @@ test_gain_rtl_and_env_callbacks(void) {
     rc |= expect_int("audio lpf cancel reparses nothing", g_reparse_calls, 0);
 
     reset_capture();
-    cb_auto_ppm_snr(&ctx, 1, 27.5);
-    rc |= expect_str("auto ppm snr env name", g_env_double_name, "DSD_NEO_AUTO_PPM_SNR_DB");
-    rc |= expect_int("auto ppm snr env value", g_env_double_value == 27.5, 1);
-    /* Issue #1037: published, so the controller (which reads only the published config) takes it now. */
-    rc |= expect_int("auto ppm snr reparse", g_reparse_calls, 1);
-    /* Outside 0..60 dB (NaN included): refused with a status, nothing written or published. */
+    g_reparse_rc = -1;
+    cb_audio_lpf(&ctx, 1, 3000);
+    rc |= expect_int("audio lpf unpublished reparse", g_reparse_calls, 1);
+    rc |=
+        expect_str("audio lpf unpublished status", g_status, "Not applied: the runtime config could not be published");
+
+    /* Issue #1037 (A2a's rows, migrated): an SNR outside 0..60 dB, NaN or an infinity goes to the checked edit, which
+       refuses it (UI_MENU_ENV runs the real refusal for these values); the callback writes and publishes nothing itself
+       and says why. */
     static const double refused_snr[] = {60.5, -0.5, NAN, INFINITY};
     for (size_t i = 0; i < sizeof refused_snr / sizeof refused_snr[0]; i++) {
         reset_capture();
-        g_env_double_name[0] = '\0';
+        g_edit_result = ENV_EDIT_OUT_OF_RANGE;
         cb_auto_ppm_snr(&ctx, 1, refused_snr[i]);
+        rc |= expect_int("auto ppm snr refused: handed to the checked edit", g_edit_calls, 1);
         rc |= expect_str("auto ppm snr refused: nothing written", g_env_double_name, "");
         rc |= expect_int("auto ppm snr refused: nothing published", g_reparse_calls, 0);
         rc |= expect_int("auto ppm snr refused: a status", g_status_calls, 1);
     }
 
-    reset_capture();
-    cb_auto_ppm_pwr(&ctx, 1, -31.25);
-    rc |= expect_str("auto ppm pwr env name", g_env_double_name, "DSD_NEO_AUTO_PPM_PWR_DB");
-    rc |= expect_int("auto ppm pwr env value", g_env_double_value == -31.25, 1);
+    /* Issue #1037: each numeric row hands its value to the checked edit of its own variable (range, round-trip write
+       and publication: UI_MENU_ENV), says nothing when it applied, says why when it did not, and does nothing on a
+       cancel. */
+    static const struct {
+        const char* name;
+        double value;
+    } edits[] = {
+        {"DSD_NEO_AUTO_PPM_SNR_DB", 27.5},       {"DSD_NEO_AUTO_PPM_PWR_DB", -31.25},
+        {"DSD_NEO_AUTO_PPM_ZEROLOCK_PPM", 0.75}, {"DSD_NEO_AUTO_PPM_ZEROLOCK_HZ", 125.0},
+        {"DSD_NEO_P25_VC_GRACE", 1.5},           {"DSD_NEO_P25P1_ERR_HOLD_PCT", 40.0},
+        {"DSD_NEO_P25P1_ERR_HOLD_S", 3.25},
+    };
 
-    reset_capture();
-    cb_auto_ppm_zeroppm(&ctx, 1, 0.75);
-    rc |= expect_str("auto ppm zero ppm env name", g_env_double_name, "DSD_NEO_AUTO_PPM_ZEROLOCK_PPM");
-    rc |= expect_int("auto ppm zero ppm env value", g_env_double_value == 0.75, 1);
-
-    reset_capture();
-    cb_auto_ppm_zerohz(&ctx, 1, 125);
-    rc |= expect_str("auto ppm zero hz env name", g_env_int_name, "DSD_NEO_AUTO_PPM_ZEROLOCK_HZ");
-    rc |= expect_int("auto ppm zero hz env value", g_env_int_value, 125);
-
-    reset_capture();
-    P25NumCtx* pc = (P25NumCtx*)calloc(1, sizeof *pc);
-    assert(pc != NULL);
-    pc->name = "DSD_NEO_P25_TEST_NUM";
-    cb_set_p25_num(pc, 1, 42.25);
-    rc |= expect_str("p25 num env name", g_env_double_name, "DSD_NEO_P25_TEST_NUM");
-    rc |= expect_int("p25 num env value", g_env_double_value == 42.25, 1);
+    static const env_edit_result results[] = {ENV_EDIT_APPLIED, ENV_EDIT_OUT_OF_RANGE, ENV_EDIT_NOT_WRITTEN,
+                                              ENV_EDIT_NOT_PUBLISHED};
+    for (size_t i = 0; i < sizeof edits / sizeof edits[0]; i++) {
+        for (size_t r = 0; r < sizeof results / sizeof results[0]; r++) {
+            for (int ok = 0; ok <= 1; ok++) {
+                char what[96];
+                DSD_SNPRINTF(what, sizeof what, "%s result %d ok %d", edits[i].name, (int)results[r], ok);
+                reset_capture();
+                g_edit_result = results[r];
+                switch (i) {
+                    case 0: cb_auto_ppm_snr(&ctx, ok, edits[i].value); break;
+                    case 1: cb_auto_ppm_pwr(&ctx, ok, edits[i].value); break;
+                    case 2: cb_auto_ppm_zeroppm(&ctx, ok, edits[i].value); break;
+                    case 3: cb_auto_ppm_zerohz(&ctx, ok, (int)edits[i].value); break;
+                    default: {
+                        P25NumCtx* pc = (P25NumCtx*)calloc(1, sizeof *pc);
+                        assert(pc != NULL);
+                        pc->c = &ctx;
+                        pc->name = edits[i].name;
+                        cb_set_p25_num(pc, ok, edits[i].value);
+                        break;
+                    }
+                }
+                rc |= expect_int(what, g_edit_calls, ok);
+                rc |= expect_int(what, g_env_set_calls, 0);
+                rc |= expect_int(what, g_env_double_name[0] == '\0' && g_env_int_name[0] == '\0', 1);
+                if (ok) {
+                    rc |= expect_str(what, g_edit_name, edits[i].name);
+                    rc |= expect_int(what, fabs(g_edit_value - edits[i].value) < 1e-12, 1);
+                }
+                char want[32] = "";
+                if (ok && results[r] != ENV_EDIT_APPLIED) {
+                    DSD_SNPRINTF(want, sizeof want, "why %d", (int)results[r]);
+                }
+                rc |= expect_str(what, g_status, want);
+            }
+        }
+    }
 
     reset_capture();
     opts.audio_in_type = AUDIO_IN_RTL;
