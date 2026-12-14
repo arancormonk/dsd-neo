@@ -53,6 +53,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <string>
 #include "config_user_internal.h"
 #include "dsd-neo/core/opts_fwd.h"
 #include "dsd-neo/core/safe_api.h"
@@ -1057,17 +1058,16 @@ config_rendered_holds_profile_header(FILE* tmp) {
 /* The settings of @p cfg, then the profile sections of the file at @p save_path (none when it is not there), into
    @p tmp. 0, or -1 with the reason logged when the file is there but cannot be read, a setting would write a profile
    header, or a write fails: the save then replaces nothing. */
-/* The quoted keys the render in progress on this thread left out (render_quoted_key()). --print-config says so and
-   prints the rest; a save fails instead (config_render_with_profiles()): its check ran before the render, and a value
-   that read back then but not now (an expansion that failed the second time) would leave a file without its key. */
-static thread_local int t_render_left_out = 0;
+static int config_rendered_holds_every_quoted_key(FILE* tmp, const dsdneoUserConfig* cfg);
 
 static int
 config_render_with_profiles(FILE* tmp, const dsdneoUserConfig* cfg, const char* save_path, const char* shown_path) {
-    t_render_left_out = 0;
     dsd_user_config_render_ini(cfg, tmp);
-    if (t_render_left_out != 0) {
-        t_render_left_out = 0;
+    /* The render checks each quoted key again and leaves out one it cannot write, as --print-config must; a save checked
+       them before it began, so a key missing now (an expansion that failed the second time) fails it, the file as it
+       was. Judged from this render's own output (review round 3). */
+    const int whole = config_rendered_holds_every_quoted_key(tmp, cfg);
+    if (whole <= 0) {
         LOG_WARN(
             "WARNING: Config not saved to %s: a setting the save checked could not be written as checked; the file "
             "is left as it was.\n",
@@ -1457,6 +1457,33 @@ quoted_key_survives(const dsdneoUserConfig* cfg, const quoted_key* k) {
 
 static void render_quoted_key(FILE* out, const dsdneoUserConfig* cfg, int id);
 
+/* Whether the render in @p tmp (a save's) wrote a line for every quoted key @p cfg writes: 1, 0 when one is missing, -1
+   when @p tmp cannot be read. The render's text is wiped once read: it can hold a credential. */
+static int
+config_rendered_holds_every_quoted_key(FILE* tmp, const dsdneoUserConfig* cfg) {
+    if (fflush(tmp) != 0 || fseek(tmp, 0L, SEEK_SET) != 0) {
+        return -1;
+    }
+    std::string text("\n");
+    char buf[4096];
+    size_t got = 0U;
+    while ((got = fread(buf, 1U, sizeof buf, tmp)) > 0U) {
+        text.append(buf, got);
+    }
+    DSD_SECURE_ZERO(buf, sizeof buf);
+    const int read_ok = !ferror(tmp) && fseek(tmp, 0L, SEEK_END) == 0;
+    int whole = 1;
+    for (const quoted_key& k : k_quoted_keys) {
+        if (quoted_key_rendered(cfg, &k) && text.find(std::string("\n") + k.key + " = \"") == std::string::npos) {
+            whole = 0;
+        }
+    }
+    if (!text.empty()) {
+        DSD_SECURE_ZERO(&text[0], text.size());
+    }
+    return read_ok ? whole : -1;
+}
+
 /* Whether every quoted key @p cfg would save reads back unchanged: one that would not fails the save, the file at
    @p path left as it was, the log naming the key (never the value), so a later load never opens another device, file
    or account, or none, in place of the one the session ran. */
@@ -1753,7 +1780,6 @@ static void
 render_quoted_key(FILE* out, const dsdneoUserConfig* cfg, int id) {
     const quoted_key* k = &k_quoted_keys[id];
     if (quoted_key_unholdable(cfg, k)) {
-        t_render_left_out++;
         LOG_WARN("WARNING: %s is left out: the value the session ran is longer than the config can hold whole.\n",
                  k->key);
         return;
@@ -1762,7 +1788,6 @@ render_quoted_key(FILE* out, const dsdneoUserConfig* cfg, int id) {
         return;
     }
     if (!quoted_key_survives(cfg, k)) {
-        t_render_left_out++;
         LOG_WARN("WARNING: %s is left out: the config cannot hold its value as it is (a line break, a quote and a "
                  "comment character the loader would cut it at, in a path a $ or ~ the loader would expand, or an "
                  "RTL-SDR serial the loader refuses).\n",
