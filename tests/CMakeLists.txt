@@ -12102,8 +12102,9 @@ target_link_libraries(
     dsd-neo_test_runtime_config_env
     PRIVATE dsd-neo_runtime dsd-neo_test_support
 )
-# Keep the NaN assertions effective in fast-math builds too: config.cpp already
-# keeps IEEE semantics, and the test's own std::isnan() checks need them as well.
+# Keep the non-finite assertions effective in fast-math builds too: config.cpp
+# already keeps IEEE semantics, and the test's tolerance helper refuses a NaN with
+# an unordered comparison that fast-math would fold away.
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     target_compile_options(
         dsd-neo_test_runtime_config_env
@@ -12227,6 +12228,15 @@ else()
         dsd-neo_test_runtime_env_overrides
         PRIVATE ${_DSD_RUNTIME_CONFIG_APPLY_LIBS} ${LIBS} dsd-neo_test_support
     )
+endif()
+# Its expect_near() refuses a NaN with an unordered comparison, which fast-math folds away (issue #1037).
+if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(
+        dsd-neo_test_runtime_env_overrides
+        PRIVATE -fno-fast-math
+    )
+elseif(MSVC)
+    target_compile_options(dsd-neo_test_runtime_env_overrides PRIVATE /fp:precise)
 endif()
 add_test(
     NAME RUNTIME_ENV_NO_PROCESS_WRITES

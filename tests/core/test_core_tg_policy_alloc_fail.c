@@ -9,6 +9,7 @@
 #include <dsd-neo/core/talkgroup_policy.h>
 #include <dsd-neo/platform/file_compat.h>
 #include <dsd-neo/platform/posix_compat.h>
+#include <dsd-neo/runtime/config.h>
 #include <limits.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -113,10 +114,12 @@ test_snapshot_reuses_unchanged_policy_table(void) {
     init_decision(&candidate_decision, 200, 2, 20, 1);
     (void)dsd_test_setenv("DSD_NEO_TG_PREEMPT_MIN_DWELL_MS", "500", 1);
     (void)dsd_test_setenv("DSD_NEO_TG_PREEMPT_COOLDOWN_MS", "1000", 1);
+    dsd_neo_config_init(); /* the policy reads both from the runtime config */
     rc |= expect_true("snapshot active state refreshed without policy clone",
                       dsd_tg_policy_should_preempt(NULL, dst, &candidate_route, &candidate_decision, 1.0) == 1);
     (void)dsd_test_unsetenv("DSD_NEO_TG_PREEMPT_MIN_DWELL_MS");
     (void)dsd_test_unsetenv("DSD_NEO_TG_PREEMPT_COOLDOWN_MS");
+    dsd_neo_config_init(); /* the policy reads both from the runtime config */
 
     dsd_tg_policy_test_alloc_reset();
     free_test_state(dst);

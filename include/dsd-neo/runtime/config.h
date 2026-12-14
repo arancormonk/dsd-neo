@@ -180,6 +180,13 @@ typedef struct dsdneoRuntimeConfig {
     /* Input processing knobs */
     double input_warn_db;
 
+    /* Talkgroup preemption (DSD_NEO_TG_PREEMPT_MIN_DWELL_MS, DSD_NEO_TG_PREEMPT_COOLDOWN_MS): a finite value of 0 ms or
+       more, strtod's syntax; a refused one leaves the default (750 ms, 1000 ms) and _is_set 0 (issue #1037). */
+    double tg_preempt_min_dwell_ms;
+    double tg_preempt_cooldown_ms;
+    int tg_preempt_min_dwell_ms_is_set;
+    int tg_preempt_cooldown_ms_is_set;
+
     /* Supervisory tuner autogain knobs */
     double tuner_autogain_seed_db;
     double tuner_autogain_spec_snr_db;

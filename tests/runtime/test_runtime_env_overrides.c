@@ -66,9 +66,11 @@ expect_true(const char* tag, int cond) {
     return 0;
 }
 
+/* A NaN on either side is never near (issue #1037 B22: `fabs(got - want) > 1e-6` was false for a NaN). This file is
+   built with IEEE semantics (tests/CMakeLists.txt), so the comparison holds in fast-math builds too. */
 static int
 expect_near(const char* tag, double got, double want) {
-    if (fabs(got - want) > 1e-6) {
+    if (!(fabs(got - want) <= 1e-6)) {
         DSD_FPRINTF(stderr, "FAIL: %s: got %f, want %f\n", tag, got, want);
         return 1;
     }
@@ -505,11 +507,27 @@ run_session_reset(void) {
     return rc;
 }
 
+/* The helper the assertions rest on: a NaN is never near anything. */
+static int
+expect_near_refuses_nan(void) {
+    const double nan_value = nan("");
+    DSD_FPRINTF(stderr, "(two expected FAIL lines follow)\n");
+    if (expect_near("nan got (expected to fail)", nan_value, 1.0) == 0
+        || expect_near("nan want (expected to fail)", 1.0, nan_value) == 0) {
+        DSD_FPRINTF(stderr, "FAIL: expect_near passed a NaN\n");
+        return 1;
+    }
+    return expect_near("finite", 1.0, 1.0 + 1e-9);
+}
+
 int
 main(int argc, char** argv) {
     if (argc != 2) {
         DSD_FPRINTF(stderr, "usage: %s no-process-writes|session-reset\n", argv[0]);
         return 2;
+    }
+    if (expect_near_refuses_nan() != 0) {
+        return 1;
     }
     int rc = 2;
     if (strcmp(argv[1], "no-process-writes") == 0) {

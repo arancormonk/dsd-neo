@@ -12,6 +12,7 @@
  */
 
 #include <atomic>
+#include <cfloat>
 #include <cmath>
 #include <dsd-neo/core/opts.h>
 #include <dsd-neo/core/parse.h>
@@ -100,6 +101,10 @@ config_snapshot_equals_block_a(const dsdneoRuntimeConfig& lhs, const dsdneoRunti
     CONFIG_EQ_FIELD(p25_afc_status_gate_is_set);
     CONFIG_EQ_FIELD(p25_afc_status_gate_enable);
     CONFIG_EQ_FIELD(input_warn_db);
+    CONFIG_EQ_FIELD(tg_preempt_min_dwell_ms);
+    CONFIG_EQ_FIELD(tg_preempt_cooldown_ms);
+    CONFIG_EQ_FIELD(tg_preempt_min_dwell_ms_is_set);
+    CONFIG_EQ_FIELD(tg_preempt_cooldown_ms_is_set);
     CONFIG_EQ_FIELD(tuner_autogain_seed_db);
     CONFIG_EQ_FIELD(tuner_autogain_spec_snr_db);
     CONFIG_EQ_FIELD(tuner_autogain_inband_ratio);
@@ -471,15 +476,12 @@ env_parse_double_strict(const char* v, double* out) {
     return 1;
 }
 
+/* A finite double inside [min_val, max_val]. NaN fails no ordered comparison, so it is refused by name (issue #1037
+   D8): it used to pass the range test and reach the config with _is_set 1. This file keeps IEEE semantics. */
 static int
 env_parse_double_range(const char* v, double min_val, double max_val, double* out) {
-    if (!env_is_set(v) || !out) {
-        return 0;
-    }
-    errno = 0;
-    char* end = NULL;
-    double x = strtod(v, &end);
-    if (end == v || (end && *end != '\0') || errno == ERANGE) {
+    double x = 0.0;
+    if (!env_parse_double_strict(v, &x) || !std::isfinite(x)) {
         return 0;
     }
     if (x < min_val || x > max_val) {
@@ -546,6 +548,8 @@ config_init_defaults(dsdneoRuntimeConfig& c) {
 
     c.input_volume_multiplier = 1;
     c.input_warn_db = -40.0;
+    c.tg_preempt_min_dwell_ms = 750.0;
+    c.tg_preempt_cooldown_ms = 1000.0;
 
     c.dmr_t3_step_hz = 0;
     c.dmr_t3_cc_freq_hz = 0;
@@ -831,6 +835,15 @@ config_init_input_and_dmr_t3(dsdneoRuntimeConfig& c) {
     const char* iw = iw_value.c_str();
     c.input_warn_db_is_set = env_parse_double_range(iw, -200.0, 0.0, &c.input_warn_db);
 
+    /* Talkgroup preemption: milliseconds, strtod's syntax (2.5e3, 1.5), 0 or more, no ceiling. Parsed here, where IEEE
+       semantics hold, rather than in the fast-math policy code, where a finite check of a strtod result folds away. */
+    const dsd_env_value tgd_value("DSD_NEO_TG_PREEMPT_MIN_DWELL_MS");
+    c.tg_preempt_min_dwell_ms_is_set =
+        env_parse_double_range(tgd_value.c_str(), 0.0, DBL_MAX, &c.tg_preempt_min_dwell_ms);
+    const dsd_env_value tgc_value("DSD_NEO_TG_PREEMPT_COOLDOWN_MS");
+    c.tg_preempt_cooldown_ms_is_set =
+        env_parse_double_range(tgc_value.c_str(), 0.0, DBL_MAX, &c.tg_preempt_cooldown_ms);
+
     /* DMR TIII tools (one-shot LCN calculator) */
     const dsd_env_value t3csv_value("DSD_NEO_DMR_T3_CALC_CSV");
     const char* t3csv = t3csv_value.c_str();
@@ -1095,7 +1108,7 @@ config_init_auto_ppm(dsdneoRuntimeConfig& c) {
     c.auto_ppm_pwr_db_is_set = 0;
     if (env_is_set(apwr)) {
         double v = 0.0;
-        if (env_parse_double_strict(apwr, &v) && v <= 0.0) {
+        if (env_parse_double_strict(apwr, &v) && std::isfinite(v) && v <= 0.0) {
             c.auto_ppm_pwr_db = v;
             c.auto_ppm_pwr_db_is_set = 1;
         }
