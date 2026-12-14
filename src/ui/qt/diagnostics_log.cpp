@@ -406,15 +406,14 @@ const MeasurementTemplate kMeasurementTemplates[] = {
     {"[decoder] [info] ", "PPM correction applied: %d.", kPpmField},
     {"[decoder] [info] ", "AUTO-PPM: src=%d pwr=%.1f dB snr=%.1f dB df=%.1f Hz ppm %d->%d", kPpmField},
     // args.c: the low input warning threshold, and the P25 timing options echoed as applied, each as the shortest text
-    // that reads back as its value (at most 17 significant digits; "%.17g" when none does, issue #1037).
+    // that reads back as its value (at most 17 significant digits; "%.17g" when none does, issue #1037). The three
+    // deprecated ones (min follow dwell, force-release extra and margin) print no number: their notice says they have
+    // no effect.
     {"[decoder] [info] ", "NOTICE: Low input warning threshold: %.17g dBFS", nullptr},
     {"[decoder] [info] ", "NOTICE: Low input warning threshold (env): %.17g dBFS", nullptr},
     {"[decoder] [info] ", "NOTICE: P25: VC grace set to %.17gs (CLI).", nullptr},
-    {"[decoder] [info] ", "NOTICE: P25: Min follow dwell set to %.17gs (CLI).", nullptr},
     {"[decoder] [info] ", "NOTICE: P25: Grant->Voice timeout set to %.17gs (CLI).", nullptr},
     {"[decoder] [info] ", "NOTICE: P25: MAC hold set to %.17gs (CLI).", nullptr},
-    {"[decoder] [info] ", "NOTICE: P25: Force-release extra set to %.17gs (CLI).", nullptr},
-    {"[decoder] [info] ", "NOTICE: P25: Force-release margin set to %.17gs (CLI).", nullptr},
     {"[decoder] [info] ", "NOTICE: P25p1: Error-hold threshold set to %.17g%% (CLI).", nullptr},
     {"[decoder] [info] ", "NOTICE: P25p1: Error-hold seconds set to %.17gs (CLI).", nullptr},
     // Slicer and sync statistics (dsd_dibit.c, dsd_frame_sync.c) and the I/Q debug dump (demod_pipeline.cpp).

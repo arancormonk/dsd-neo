@@ -1259,7 +1259,9 @@ act_env_editor(void* v) {
 
 void
 act_auto_ppm_snr_prompt(void* v) {
-    double d = env_get_double("DSD_NEO_AUTO_PPM_SNR_DB", 6.0);
+    /* Prefilled with the published threshold (issue #1037), so accepting it unchanged keeps the setting in effect. */
+    const dsdneoRuntimeConfig* cfg = dsd_neo_get_config();
+    double d = (cfg && cfg->auto_ppm_snr_db_is_set) ? cfg->auto_ppm_snr_db : 6.0;
     ui_prompt_open_double_async("Auto-PPM SNR threshold (dB)", d, cb_auto_ppm_snr, v);
 }
 

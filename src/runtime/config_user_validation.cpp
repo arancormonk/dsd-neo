@@ -414,6 +414,31 @@ validate_rdio_credential_entry(const dsdcfg_schema_entry_t* entry, const char* v
     return 1;
 }
 
+/* soapy_gains and soapy_settings: their numbers are read whole later, so the loader refuses a value longer than the key
+   holds (the previous value is kept) rather than cut it (issue #1037); the validator says so, at the same capacity. */
+static int
+validate_soapy_text_entry(const dsdcfg_schema_entry_t* entry, const char* val, dsdcfg_diagnostics_t* diags,
+                          int line_num, const char* diag_section, const char* diag_key) {
+    if (strcmp(entry->section, "input") != 0) {
+        return 0;
+    }
+    size_t capacity = 0U;
+    if (strcmp(entry->key, "soapy_gains") == 0) {
+        capacity = sizeof(dsdneoUserConfig::soapy_gains);
+    } else if (strcmp(entry->key, "soapy_settings") == 0) {
+        capacity = sizeof(dsdneoUserConfig::soapy_settings);
+    } else {
+        return 0;
+    }
+    if (strlen(val) >= capacity) {
+        char msg[128];
+        DSD_SNPRINTF(msg, sizeof msg, "Value is too long (at most %zu bytes); the previous value is kept",
+                     capacity - 1U);
+        dsdcfg_diags_add(diags, DSDCFG_DIAG_ERROR, line_num, diag_section, diag_key, msg);
+    }
+    return 1;
+}
+
 /* The keys with a check of their own instead of the schema walk's: nonzero once one of them took @p entry. Factored out
    of validate_entry_value() so it stays under the CCN 15 gate tools/lizard.sh --strict enforces. */
 static int
@@ -427,6 +452,7 @@ validate_keyed_entry(const dsdcfg_schema_entry_t* entry, const char* val, dsdcfg
            || validate_trunk_scan_lists_off_entry(entry, val, diags, line_num, diag_section, diag_key)
            || validate_rtl_serial_entry(entry, val, diags, line_num, diag_section, diag_key)
            || validate_rdio_credential_entry(entry, val, diags, line_num, diag_section, diag_key)
+           || validate_soapy_text_entry(entry, val, diags, line_num, diag_section, diag_key)
            || validate_pulse_device_entry(entry, val, diags, line_num, diag_section, diag_key)
            || validate_if_hz_entry(entry, val, diags, line_num, diag_section, diag_key)
            || validate_path_entry(entry, val, diags, line_num, diag_section, diag_key);

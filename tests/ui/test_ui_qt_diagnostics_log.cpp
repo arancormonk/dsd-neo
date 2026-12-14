@@ -1842,17 +1842,19 @@ measurementCorpusSurvives() {
          "Rate chain: capture=2048000 Hz resampled to 1536000 Hz (L/M=3/4, -5.25 ppm), base_decim=2, post=4 -> "
          "demod=48000 Hz; resampler bypassed -> output=48000 Hz."},
         // args.c: the low input threshold and the P25 timing options echoed as applied, each as the shortest text
-        // that reads back as its value (issue #1037).
+        // that reads back as its value (issue #1037; the P25 options take 0 or more), and the three deprecated
+        // options' notices, which print no number.
         {LOG_LEVEL_INFO, "info", "NOTICE: Low input warning threshold: -50.05 dBFS"},
         {LOG_LEVEL_INFO, "info", "NOTICE: Low input warning threshold (env): -25.5 dBFS"},
-        {LOG_LEVEL_INFO, "info", "NOTICE: P25: VC grace set to -1.5s (CLI)."},
-        {LOG_LEVEL_INFO, "info", "NOTICE: P25: Min follow dwell set to -2s (CLI)."},
-        {LOG_LEVEL_INFO, "info", "NOTICE: P25: Grant->Voice timeout set to -5.25s (CLI)."},
-        {LOG_LEVEL_INFO, "info", "NOTICE: P25: MAC hold set to -9s (CLI)."},
-        {LOG_LEVEL_INFO, "info", "NOTICE: P25: Force-release extra set to -1.25s (CLI)."},
-        {LOG_LEVEL_INFO, "info", "NOTICE: P25: Force-release margin set to -0.125s (CLI)."},
-        {LOG_LEVEL_INFO, "info", "NOTICE: P25p1: Error-hold threshold set to -12.5% (CLI)."},
-        {LOG_LEVEL_INFO, "info", "NOTICE: P25p1: Error-hold seconds set to -2.5s (CLI)."},
+        {LOG_LEVEL_INFO, "info", "NOTICE: P25: VC grace set to 1.5s (CLI)."},
+        {LOG_LEVEL_INFO, "info", "NOTICE: P25: Grant->Voice timeout set to 5.25s (CLI)."},
+        {LOG_LEVEL_INFO, "info", "NOTICE: P25: MAC hold set to 9s (CLI)."},
+        {LOG_LEVEL_INFO, "info", "NOTICE: P25: CC grace set to 0.125s (CLI)."},
+        {LOG_LEVEL_INFO, "info", "NOTICE: P25p1: Error-hold threshold set to 12.5% (CLI)."},
+        {LOG_LEVEL_INFO, "info", "NOTICE: P25p1: Error-hold seconds set to 2.5s (CLI)."},
+        {LOG_LEVEL_INFO, "info", "NOTICE: --p25-min-follow-dwell has no effect and will be removed"},
+        {LOG_LEVEL_INFO, "info", "NOTICE: --p25-force-release-extra has no effect and will be removed"},
+        {LOG_LEVEL_INFO, "info", "NOTICE: --p25-force-release-margin has no effect and will be removed"},
         // channel_scan.c and trunk_scan.c: a row's squelch.
         {LOG_LEVEL_WARN, "warn",
          "WARNING: Scan channel 3 (851.012500 MHz): --squelch-db -100 cannot gate digital acquisition without a radio "
@@ -1872,7 +1874,7 @@ measurementCorpusSurvives() {
         checkLabelled(DiagnosticsLog::redact(expected) == expected, "stored decoder corpus line dropped: " + line.text);
     }
     const auto counts = DiagnosticsLog::measurementTemplateCountsForTest();
-    check(counts.first == 44 && counts.second == counts.first,
+    check(counts.first == 41 && counts.second == counts.first,
           "a measurement template was refused or the list changed");
 }
 

@@ -2015,10 +2015,21 @@ test_additional_prompt_and_toggle_actions(void) {
     rc |= expect_str("auto ppm freeze env", g_env_name, "DSD_NEO_AUTO_PPM_FREEZE");
     rc |= expect_str("auto ppm freeze value", g_env_value, "0");
 
+    /* Issue #1037 (gate r12): the prompt opens on the published threshold the controller runs on. With the override
+       refused ("nan": the environment reads it as 0, the runtime publishes none), that is the 6 dB default, so
+       accepting it unchanged keeps 6; it used to offer 0. */
     reset_capture();
+    g_cfg.auto_ppm_snr_db_is_set = 0;
+    g_env_double_value = 0.0;
     act_auto_ppm_snr_prompt(&ctx);
     rc |= expect_str("auto ppm snr title", g_prompt.title, "Auto-PPM SNR threshold (dB)");
-    rc |= expect_int("auto ppm snr initial", g_prompt.initial_double == 12.5, 1);
+    rc |= expect_int("auto ppm snr initial is the effective default", fabs(g_prompt.initial_double - 6.0) <= 1e-12, 1);
+    reset_capture();
+    g_cfg.auto_ppm_snr_db_is_set = 1;
+    g_cfg.auto_ppm_snr_db = 33.5;
+    act_auto_ppm_snr_prompt(&ctx);
+    rc |= expect_int("auto ppm snr initial is the published value", fabs(g_prompt.initial_double - 33.5) <= 1e-12, 1);
+    g_cfg.auto_ppm_snr_db_is_set = 0;
 
     reset_capture();
     act_auto_ppm_pwr_prompt(&ctx);

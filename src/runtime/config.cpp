@@ -391,6 +391,20 @@ dsd_neo_config_test_after_read(void (*fn)(void*), void* ctx) {
     g_config_test_after_read = fn;
     g_config_test_after_read_ctx = ctx;
 }
+
+/* Refreshes that found the refresh lock taken (and waited for it), and refreshes that entered the read it guards. */
+static std::atomic<int> g_config_test_refresh_contended{0};
+static std::atomic<int> g_config_test_reads_entered{0};
+
+extern "C" int
+dsd_neo_config_test_refresh_contended(void) {
+    return g_config_test_refresh_contended.load();
+}
+
+extern "C" int
+dsd_neo_config_test_reads_entered(void) {
+    return g_config_test_reads_entered.load();
+}
 #endif
 
 static struct config_snapshot_node*
@@ -1501,7 +1515,17 @@ dsd_neo_config_init_checked(void) {
     if (dsd_c_numeric_init() != 0) {
         return -1;
     }
+#ifdef DSD_NEO_TEST_HOOKS
+    /* As the lock_guard below, counting a refresh that had to wait for an earlier one (a test's proof that it did). */
+    std::unique_lock<std::mutex> refresh(g_config_refresh_mu, std::try_to_lock);
+    if (!refresh.owns_lock()) {
+        g_config_test_refresh_contended.fetch_add(1);
+        refresh.lock();
+    }
+    g_config_test_reads_entered.fetch_add(1);
+#else
     std::lock_guard<std::mutex> refresh(g_config_refresh_mu);
+#endif
     dsdneoRuntimeConfig c{};
     /* A read that runs out of memory is a refresh that could not publish: the active snapshot stays, and a C caller
        is told rather than reached by an exception. */

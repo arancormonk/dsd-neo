@@ -3021,6 +3021,49 @@ test_dmr_udp_comp_ports_validation(void) {
     return result;
 }
 
+/* Issue #1037 (gate r12): soapy_gains and soapy_settings longer than the key holds are refused by the loader (the
+   previous value is kept), so the validator reports them at the same capacity: one byte under passes, the capacity is an
+   ERROR. Before, --validate-config --strict-config certified a value startup dropped. */
+static int
+test_soapy_text_capacity(void) {
+    int rc = 0;
+
+    static const struct {
+        const char* key;
+        size_t capacity;
+    } keys[] = {{"soapy_gains", sizeof(dsdneoUserConfig::soapy_gains)},
+                {"soapy_settings", sizeof(dsdneoUserConfig::soapy_settings)}};
+
+    for (const auto& k : keys) {
+        for (size_t len = k.capacity - 1U; len <= k.capacity; len++) {
+            std::string ini =
+                std::string("[input]\nsource = \"soapy\"\n") + k.key + " = \"" + std::string(len, 'A') + "\"\n";
+            char path[DSD_TEST_PATH_MAX];
+            if (write_temp_config(ini.c_str(), path, sizeof path) != 0) {
+                return 1;
+            }
+            dsdcfg_diagnostics_t diags;
+            DSD_MEMSET(&diags, 0, sizeof(diags));
+            (void)dsd_user_config_validate(path, &diags);
+            int errors = 0;
+            for (int i = 0; i < diags.count; i++) {
+                if (strcmp(diags.items[i].key, k.key) == 0 && diags.items[i].level == DSDCFG_DIAG_ERROR
+                    && strstr(diags.items[i].message, "too long") != nullptr) {
+                    errors++;
+                }
+            }
+            const int want = len >= k.capacity ? 1 : 0;
+            if (errors != want) {
+                DSD_FPRINTF(stderr, "FAIL: %s of %zu bytes: %d too-long errors, want %d\n", k.key, len, errors, want);
+                rc = 1;
+            }
+            dsdcfg_diags_free(&diags);
+            (void)remove(path);
+        }
+    }
+    return rc;
+}
+
 /* Issue #1037: an out-of-range number is quoted with the '.' the config reads, whatever LC_NUMERIC a host set. */
 static int
 test_out_of_range_message_in_a_comma_locale(void) {
@@ -3062,6 +3105,7 @@ main(void) {
     rc |= test_diagnostics_direct_api_and_print_formats();
     rc |= test_valid_config();
     rc |= test_out_of_range_message_in_a_comma_locale();
+    rc |= test_soapy_text_capacity();
     rc |= test_receive_unreachable_names_validation();
     rc |= test_persisted_v1_validation_boundary();
     rc |= test_included_persisted_version_validation_boundary();

@@ -1630,7 +1630,10 @@ lbl_rt_sched(const void* v, char* b, size_t n) {
 const char*
 lbl_auto_ppm_snr(const void* v, char* b, size_t n) {
     (void)v;
-    double d = env_get_double("DSD_NEO_AUTO_PPM_SNR_DB", 6.0);
+    /* The published threshold the controller runs on (issue #1037): an override the runtime refused ("nan") reads 6 dB,
+       never the 0 env_get_double() gives malformed text. */
+    const dsdneoRuntimeConfig* cfg = dsd_neo_get_config();
+    double d = (cfg && cfg->auto_ppm_snr_db_is_set) ? cfg->auto_ppm_snr_db : 6.0;
     char num[32];
     DSD_SNPRINTF(b, n, "Auto-PPM SNR threshold... [%s dB]", lbl_num(num, sizeof num, d, 1));
     return b;

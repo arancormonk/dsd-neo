@@ -1039,9 +1039,24 @@ test_refreshes_publish_in_order(void) {
         }
         (void)dsd_mutex_unlock(&gate.mu);
         rc |= dsd_env_set(DSD_ENV_LAYER_SESSION, "DSD_NEO_AUTO_PPM_SNR_DB", "27.5") == 0 ? 0 : 1;
+        const int contended_before = dsd_neo_config_test_refresh_contended();
+        const int reads_while_held = dsd_neo_config_test_reads_entered();
         second_started = dsd_thread_create(&second, refresh_thread, NULL) == 0;
         rc |= second_started ? 0 : 1;
-        dsd_sleep_ms(100); /* the second refresh runs now, if nothing holds it */
+        /* Ordered by the refresh itself, not by time: wait until the second refresh found the lock held (it then
+           blocks on it). The bound only ends a run in which it never does, the failure this test is for. */
+        int waited_ms = 0;
+        while (second_started && dsd_neo_config_test_refresh_contended() == contended_before && waited_ms < 30000) {
+            dsd_sleep_ms(1);
+            waited_ms++;
+        }
+        if (dsd_neo_config_test_refresh_contended() == contended_before
+            || dsd_neo_config_test_reads_entered() != reads_while_held) {
+            DSD_FPRINTF(stderr, "the second refresh did not wait for the first: contended %d -> %d, reads %d -> %d\n",
+                        contended_before, dsd_neo_config_test_refresh_contended(), reads_while_held,
+                        dsd_neo_config_test_reads_entered());
+            rc = 1;
+        }
     }
     (void)dsd_mutex_lock(&gate.mu);
     gate.release = 1;

@@ -491,6 +491,9 @@ void dsd_neo_config_test_build_throws(int count);
 void dsd_neo_config_test_build_throws_after(int skip, int count);
 /* Run @p fn(@p ctx) once, inside the next refresh, after it read the environment and before it publishes. */
 void dsd_neo_config_test_after_read(void (*fn)(void*), void* ctx);
+/* How many refreshes found the refresh lock held and waited for it, and how many entered the read it guards. */
+int dsd_neo_config_test_refresh_contended(void);
+int dsd_neo_config_test_reads_entered(void);
 #endif
 
 /* Get immutable pointer to current runtime config. */
