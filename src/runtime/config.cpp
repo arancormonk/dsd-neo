@@ -18,6 +18,7 @@
 #include <dsd-neo/core/parse.h>
 #include <dsd-neo/core/state.h>
 #include <dsd-neo/dsp/costas.h>
+#include <dsd-neo/platform/c_numeric.h>
 #include <dsd-neo/platform/env.h>
 #include <dsd-neo/platform/posix_compat.h>
 #include <dsd-neo/runtime/config.h>
@@ -506,7 +507,7 @@ env_parse_double_strict(const char* v, double* out) {
     }
     errno = 0;
     char* end = NULL;
-    double x = strtod(v, &end);
+    double x = dsd_strtod_c(v, &end); /* the "C" locale's '.', as the CLI writes its overrides */
     if (end == v || (end && *end != '\0') || errno == ERANGE) {
         return 0;
     }

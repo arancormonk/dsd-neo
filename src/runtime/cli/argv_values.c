@@ -13,6 +13,7 @@
 #include <dsd-neo/core/state.h>
 #include <dsd-neo/io/iq_capture.h>
 #include <dsd-neo/platform/audio.h>
+#include <dsd-neo/platform/c_numeric.h>
 #include <dsd-neo/platform/posix_compat.h>
 #include <dsd-neo/runtime/cli.h>
 #include <dsd-neo/runtime/input_spec.h>
@@ -179,7 +180,7 @@ static int
 number_parse_real(const char* text, double* out) {
     errno = 0;
     char* end = NULL;
-    const double v = strtod(text, &end);
+    const double v = dsd_strtod_c(text, &end); /* the "C" locale's '.', whatever LC_NUMERIC the host set */
     if (errno != 0 || end == text || *end != '\0' || !isfinite(v)) {
         return 0;
     }

@@ -12,6 +12,7 @@
 #include <dsd-neo/core/init.h>
 #include <dsd-neo/core/opts.h>
 #include <dsd-neo/core/state.h>
+#include <dsd-neo/platform/c_numeric.h>
 #include <dsd-neo/platform/env.h>
 #include <dsd-neo/platform/file_compat.h>
 #include <dsd-neo/platform/threading.h>
@@ -19,6 +20,7 @@
 #include <dsd-neo/runtime/bootstrap.h>
 #include <dsd-neo/runtime/cli.h>
 #include <dsd-neo/runtime/config.h>
+#include <locale.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -1006,6 +1008,62 @@ test_refreshes_publish_in_order(void) {
     return rc;
 }
 
+/* Issue #1037 (gate r1): the numbers on a command line are read, and written to the session, in the C locale whatever
+   LC_NUMERIC the process runs under: Qt sets it from the system, and the app writes `-t 2.0` with a point. Under a
+   comma-decimal locale `-t 2.0` was refused, and an override written with a comma would not have read back. Skipped,
+   with a note, when no comma-decimal locale is installed. */
+static int
+test_numbers_ignore_the_numeric_locale(void) {
+    static const char* const comma_locales[] = {"de_DE.UTF-8", "de_DE.utf8",  "fr_FR.UTF-8", "fr_FR.utf8",
+                                                "nl_NL.UTF-8", "ru_RU.UTF-8", "de_DE",       "fr_FR"};
+    const char* chosen = NULL;
+    for (size_t i = 0; i < sizeof comma_locales / sizeof comma_locales[0] && chosen == NULL; i++) {
+        if (setlocale(LC_NUMERIC, comma_locales[i]) != NULL) {
+            char probe[16];
+            DSD_SNPRINTF(probe, sizeof probe, "%.1f", 1.5);
+            chosen = strcmp(probe, "1,5") == 0 ? comma_locales[i] : NULL;
+        }
+    }
+    if (chosen == NULL) {
+        (void)setlocale(LC_NUMERIC, "C");
+        printf("RUNTIME_CLI_VALUES: no comma-decimal locale installed; the C-locale number check is skipped\n");
+        return 0;
+    }
+    const char* const args[] = {"dsd-neo", "-t", "2.0", "--p25-vc-grace", "1.5", "--input-level-warn-db",
+                                "-40.05",  NULL};
+    dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
+    cli_run run;
+    const int parsed = cli_parse(args, NULL, &run);
+    char vc[64];
+    const char* vc_text = dsd_env_read("DSD_NEO_P25_VC_GRACE", vc, sizeof vc);
+    const dsdneoRuntimeConfig* c = dsd_neo_get_config();
+    char* end = NULL;
+    const double direct = dsd_strtod_c("2.5", &end);
+    const int direct_ok = end != NULL && *end == '\0' && !num_off(direct, 2.5, 0.0);
+    char text[32];
+    (void)dsd_format_double_c(text, sizeof text, 17, 0.5);
+    (void)setlocale(LC_NUMERIC, "C");
+    if (parsed != 0) {
+        return 1;
+    }
+    int rc = num_check("numbers parse under a comma-decimal locale",
+                       run.rc == DSD_PARSE_CONTINUE && !num_off(run.opts->trunk_hangtime, 2.0, 1e-6)
+                           && !num_off(run.opts->input_warn_db, -40.05, 1e-12),
+                       &run);
+    rc |= num_check("the override is written with a point", vc_text != NULL && strcmp(vc_text, "1.5") == 0, &run);
+    rc |= num_check("and read back by the runtime config",
+                    c != NULL && c->p25_vc_grace_is_set && !num_off(c->p25_vc_grace_s, 1.5, 1e-12)
+                        && c->input_warn_db_is_set && !num_off(c->input_warn_db, -40.05, 1e-12),
+                    &run);
+    rc |= num_check("the C-locale helpers", direct_ok && strcmp(text, "0.5") == 0, &run);
+    if (rc != 0) {
+        DSD_FPRINTF(stderr, "(under %s)\n", chosen);
+    }
+    cli_free(&run);
+    dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
+    return rc;
+}
+
 /* The help: --rdio-api-url says it needs its URL, -m lists every letter it takes, and no example fails to parse (the
    -fP example passed -S 'Hello World', which is no keystream). */
 static int
@@ -1073,6 +1131,7 @@ main(void) {
     rc |= test_parse_publishes_its_config();
     rc |= test_failed_publication_is_refused();
     rc |= test_refreshes_publish_in_order();
+    rc |= test_numbers_ignore_the_numeric_locale();
     if (rc == 0) {
         printf("RUNTIME_CLI_VALUES: OK\n");
     }

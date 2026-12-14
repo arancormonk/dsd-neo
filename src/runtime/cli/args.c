@@ -36,6 +36,7 @@
 #include <dsd-neo/io/iq_types.h>
 #include <dsd-neo/io/iq_wav.h>
 #include <dsd-neo/platform/audio.h>
+#include <dsd-neo/platform/c_numeric.h>
 #include <dsd-neo/platform/env.h>
 #include <dsd-neo/platform/file_compat.h>
 #include <dsd-neo/platform/platform.h>
@@ -261,12 +262,13 @@ cli_env_override(const char* name, const char* value) {
     return 0;
 }
 
-/* A numeric option's parsed value as its session override: "%.17g", which reads back as the same double (the value
-   pass refuses a subnormal, whose text strtod refuses). 0, or -1 (logged, exit 1) when it cannot be set. */
+/* A numeric option's parsed value as its session override: "%.17g" in the "C" locale, which reads back as the same
+   double (the value pass refuses a subnormal, whose text strtod refuses). 0, or -1 (logged, exit 1) when it cannot be
+   set. */
 static int
 cli_env_override_number(const char* name, double value, int* out_exit_rc) {
     char buf[40];
-    DSD_SNPRINTF(buf, sizeof buf, "%.17g", value);
+    (void)dsd_format_double_c(buf, sizeof buf, 17, value);
     if (cli_env_override(name, buf) != 0) {
         cli_set_exit_rc(out_exit_rc, 1);
         return -1;
@@ -375,7 +377,9 @@ cli_apply_p25_timing(dsd_opts* opts, const char* option, int index, const char* 
     if (k_p25_timing_options[row].notice == NULL) {
         LOG_INFO("NOTICE: %s has no effect and will be removed\n", option);
     } else {
-        LOG_INFO("NOTICE: %s set to %g%s (CLI).\n", k_p25_timing_options[row].notice, v,
+        char shown[32];
+        (void)dsd_format_double_c(shown, sizeof shown, 6, v);
+        LOG_INFO("NOTICE: %s set to %s%s (CLI).\n", k_p25_timing_options[row].notice, shown,
                  k_p25_timing_options[row].unit);
     }
     return 1;
@@ -776,7 +780,7 @@ cli_parse_double_strict(const char* in, double* out) {
     }
     errno = 0;
     char* end = NULL;
-    double value = strtod(in, &end);
+    double value = dsd_strtod_c(in, &end); /* the "C" locale's '.', whatever LC_NUMERIC the host set */
     if (errno != 0 || end == in || (end && *end != '\0')) {
         return 0;
     }
@@ -3475,10 +3479,14 @@ cli_parse_tetra_net(const char* spec, dsd_opts* opts) {
             return DSD_PARSE_ERROR;                                                                                     \
         }                                                                                                               \
         opts->input_warn_db = thr;                                                                                      \
-        LOG_INFO("NOTICE: Low input warning threshold: %g dBFS\n", thr);                                                \
+        char thr_shown[32];                                                                                             \
+        (void)dsd_format_double_c(thr_shown, sizeof thr_shown, 6, thr);                                                 \
+        LOG_INFO("NOTICE: Low input warning threshold: %s dBFS\n", thr_shown);                                          \
     } else if (cfg && cfg->input_warn_db_is_set) {                                                                      \
         opts->input_warn_db = cfg->input_warn_db;                                                                       \
-        LOG_INFO("NOTICE: Low input warning threshold (env): %g dBFS\n", opts->input_warn_db);                          \
+        char thr_env_shown[32];                                                                                         \
+        (void)dsd_format_double_c(thr_env_shown, sizeof thr_env_shown, 6, opts->input_warn_db);                         \
+        LOG_INFO("NOTICE: Low input warning threshold (env): %s dBFS\n", thr_env_shown);                                \
     }                                                                                                                   \
                                                                                                                         \
     if (frame_log_cli) {                                                                                                \

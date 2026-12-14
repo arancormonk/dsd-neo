@@ -47,6 +47,7 @@ target_sources(
     dsd-neo_platform
     PRIVATE
         audio_concealment.c
+        c_numeric.cpp
         env.c
         input_backlog.c
         nonce.c
