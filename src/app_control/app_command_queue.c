@@ -11050,14 +11050,15 @@ cfg_check_if_audio_live_load(const dsd_opts* opts, dsd_state* state, const dsdne
 
 /* A live apply that names a digital resample policy other than the one a running fixed-rate stream runs (an I/Q replay
    or a raw I/Q stream it leaves running; the IF audio input's own rule refuses it first) is refused whole (issue
-   #1027): the stream copies the policy only when it opens, so the policy takes effect at a restart. One that names
-   none keeps the running policy (apply_input_config()). */
+   #1027): the stream copies the policy only when it opens, so the policy takes effect at a restart. That holds when the
+   config also moves the stream to another endpoint (review round 3); only a config that replaces the stream with a
+   live radio takes it. One that names none keeps the running policy (apply_input_config()). */
 static int
 cfg_check_fixed_rate_resample(const dsd_opts* opts, dsd_state* state, const dsdneoUserConfig* cfg) {
 #ifdef USE_RADIO
     if (!state->rtl_ctx || opts->audio_in_type != AUDIO_IN_RTL || !dsd_opts_input_rate_is_fixed(opts)
         || dsd_user_config_digital_resample_after(cfg, opts->digital_resample_mode) == opts->digital_resample_mode
-        || cfg_radio_reopen(opts, state, cfg) == CFG_REOPEN_AT_RTL_BW) {
+        || (cfg_radio_reopen(opts, state, cfg) == CFG_REOPEN_AT_RTL_BW && !cfg_is_fixed_stream_source(cfg))) {
         return UI_CMD_APPLY_COMPLETED;
     }
     LOG_WARN("Config not applied: it changes digital_resample, which the running replay or I/Q stream takes only when "

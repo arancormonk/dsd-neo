@@ -16724,6 +16724,7 @@ init_stream_replan_context(dsd_opts* opts, dsd_state* state, void** fake_ctx, co
 }
 
 static const char k_stream_240k[] = "iqtcp:127.0.0.1:1234:240000:cs16";
+static void stream_input_config(dsdneoUserConfig* cfg, const char* rate, const char* format);
 
 /*
  * Issue #1027 review round 2: a live config apply over a running raw I/Q stream whose [input] names no digital_resample
@@ -16760,6 +16761,24 @@ test_stream_config_keeps_its_resample_policy(void) {
         if (k_cases[i].refused) {
             rc |= expect_toast("stream resample policy: toast", state, "changes only at a restart");
         }
+        state->rtl_ctx = NULL;
+        freeState(state);
+    }
+    /* Review round 3: a config that also moves the stream's endpoint (it reopens the stream) names another policy: it
+       is refused whole too, the stream running on its endpoint and policy. */
+    if (cfg != NULL) {
+        init_stream_replan_context(opts, state, fake_ctx, k_stream_240k, 48, 48000);
+        opts->digital_resample_mode = 2;
+        stream_input_config(cfg, "240000", "cs16");
+        cfg->iq_port = 1235;
+        DSD_SNPRINTF(cfg->digital_resample, sizeof cfg->digital_resample, "%s", "auto");
+        state->ui_msg[0] = '\0';
+        rc |= submit_config(opts, state, cfg, "stream resample policy and endpoint: patch");
+        rc |= expect_int("stream resample policy and endpoint: refused", dsd_app_command_test_last_failed(), 1);
+        rc |= expect_int("stream resample policy and endpoint: the policy runs on", opts->digital_resample_mode, 2);
+        rc |=
+            expect_str("stream resample policy and endpoint: the endpoint runs on", opts->audio_in_dev, k_stream_240k);
+        rc |= expect_int("stream resample policy and endpoint: nothing restarts", g_config_rtl_creates, 0);
         state->rtl_ctx = NULL;
         freeState(state);
     }
