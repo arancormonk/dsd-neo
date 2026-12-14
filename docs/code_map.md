@@ -28802,12 +28802,16 @@ no tee-off command (as As saved); auto-start with an attached serial it cannot r
 
 #### Qt start check (issue #1044)
 
-The builder checks every argv it builds as the decoder's structural check (`dsd_cli_check_argv()`, #1037) will, on the
+The builder checks every argv it builds as the decoder's structural check (`dsd_cli_check_argv()`, #1037) and its
+value check (`dsd_cli_check_values()`: file names starting with `-`, `-o` outputs and the other values it covers) will,
+on the
 argv the Android service would hand the bootstrap (`Utf8Argv` in `session_args.cpp`: the program name first, each
 element by `dsd_utf16_to_utf8()`, an unpaired surrogate U+FFFD, U+0000 refused as unreadable, every copy erased). Every
 Qt argv starts `--frontend none`, so the bootstrap's lone-`.ini` shortcut never applies. It runs at the end of
 `session_args_build()` (the app receiver's tail, a recording folder and the DMR channels path included) and of
-`session_args_scan_build_lists()`, after every existing refusal, whose codes and sentences are unchanged; a held scan's
+`session_args_scan_build_lists()`, after every existing refusal, whose codes and sentences are unchanged (stored paths
+starting with `-` are written `./-name` by `stored_path_arg()`, and a saved system's channels file too long for the
+decoder is left out of the check as the start leaves it out); a held scan's
 argv is checked again (`session_args_argv_sound()`). A refusal is `SessionArgsError::ExtraStructure`
 ("extra-structure") with a `SessionArgsFault`: the field (`SessionArgsField`: the source's extra arguments, the app's,
 the decode options, or the item for a stored value) and the decoder's own value-free sentence

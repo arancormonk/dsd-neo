@@ -181,7 +181,9 @@ int dsd_cli_format_argv_refusal(const dsd_cli_argv_check* chk, char* out, size_t
  * accepts); a short option's empty value; -X (exactly 11 hex digits); -M (a control character, its size); the sizes
  * of --trunk-scan-hold, --rdio-api-url and --api-token; a lone .ini argument as --config's value. Nothing else: a
  * number, a choice, a key or a long option's empty value is the parser's to refuse, so DSD_CLI_ARGV_OK does not mean
- * the parser will accept the line.
+ * the parser will accept the line. A lone `.ini` argument (bootstrap's config shortcut) is checked as --config's value
+ * only by dsd_runtime_check_start_argv() and the bootstrap, which hand it here as `--config PATH`; given here as it is,
+ * it is a stray word for dsd_cli_check_argv().
  *
  * @return @p out->status (DSD_CLI_ARGV_OK when every value passes); @p out may be NULL.
  */

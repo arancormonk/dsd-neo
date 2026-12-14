@@ -2841,8 +2841,12 @@ SessionArgsBuilder::addStartPaths(QVariantMap* input, SessionArgPrefs* prefs, co
         if (!uid.isEmpty() && m_systems->rowForUid(uid) >= 0) {
             QVariantMap channels = *input;
             channels.insert(QStringLiteral("dmrChannels"), m_systems->dmrChannels(uid));
-            if (!session_args_dmr_channels_csv(channels).isEmpty()) {
-                input->insert(QStringLiteral("dmrChanOverridesPath"), SavedSystemsModel::dmrChannelsFilePath(uid));
+            const QString path = SavedSystemsModel::dmrChannelsFilePath(uid);
+            /* One too long for the decoder is left out, as the start leaves it out (prepareDmrChannels()), rather than
+               refused by the decoder's value check (issue #1037). */
+            if (!session_args_dmr_channels_csv(channels).isEmpty()
+                && static_cast<size_t>(path.toUtf8().size()) < sizeof(dsd_opts::dmr_chan_overrides_file)) {
+                input->insert(QStringLiteral("dmrChanOverridesPath"), path);
             }
         }
     }

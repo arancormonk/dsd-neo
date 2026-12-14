@@ -129,7 +129,8 @@ QString session_args_scan_list_rate_error(const QVariantMap& list, bool tetraTar
 QStringList session_args_with_scan_hold(const QStringList& args, const QString& targetId);
 
 /**
- * @brief Whether the decoder's structural check (dsd_cli_check_argv(), as the Android service runs it) takes @p args,
+ * @brief Whether the decoder's structural and value checks (dsd_cli_check_argv(), then dsd_cli_check_values(), as the
+ * Android service runs them) take @p args,
  * a built argv without its program name (issue #1044). For an argv the build already checked and then changed, such as
  * the hold session_args_with_scan_hold() adds.
  */
@@ -247,9 +248,11 @@ enum class SessionArgsError {
     /* A decryption profile that resolves but is made for another protocol than the system's decode mode
        (session_args_profile_compatible()). */
     ProfileProtocol,
-    /* Issue #1044: the argv the start builds is one the decoder's structural check (dsd_cli_check_argv()) refuses: an
-       option where a value belongs, an unknown option, a word that is no option, or a decode flag that would end the
-       options or take what the app appends after it. SessionArgsFault says which field and why. */
+    /* Issue #1044: the argv the start builds is one the decoder's structural check (dsd_cli_check_argv()) or its value
+       check (dsd_cli_check_values(), issue #1037) refuses: an option where a value belongs, an unknown option, a word
+       that is no option, a value the value check refuses (a file name starting with '-', an -o that is no output), or a
+       decode flag that would end the options or take what the app appends after it. SessionArgsFault says which field
+       and why. */
     ExtraStructure
 };
 
