@@ -135,12 +135,12 @@ rt_save_and_reload(const dsdneoUserConfig* cfg, dsdneoUserConfig* back, int* sav
     return load_rc != 0 ? 1 : 0;
 }
 
-/* A raw I/Q stream [input], as the API's config_apply builds one key by key. */
+/* A raw I/Q stream [input] of @p source (iqtcp, iqudp), as the API's config_apply builds one key by key. */
 void
-rt_iq_stream_input(dsdneoUserConfig* cfg) {
+rt_iq_stream_input(dsdneoUserConfig* cfg, const char* source = "iqtcp") {
     dsd_user_config_init(cfg);
     (void)dsd_user_config_apply_section(cfg, "input");
-    (void)dsd_user_config_apply_key(cfg, "input", "source", "iqtcp");
+    (void)dsd_user_config_apply_key(cfg, "input", "source", source);
     (void)dsd_user_config_apply_key(cfg, "input", "iq_host", "127.0.0.1");
     (void)dsd_user_config_apply_key(cfg, "input", "iq_port", "1234");
     (void)dsd_user_config_apply_key(cfg, "input", "iq_rate", "240000");
@@ -321,7 +321,7 @@ test_digital_resample_saved_for_every_source(void) {
         {"udp", "udp_addr", "127.0.0.1"},       {"rtl", "rtl_freq", "851375000"},
         {"rtltcp", "rtltcp_host", "127.0.0.1"}, {"soapy", "soapy_args", "driver=rtlsdr"},
         {"airspy", "rtl_freq", "851375000"},    {"iqtcp", "iq_host", "127.0.0.1"},
-        {"ifaudio", "if_freq", "851375000"},
+        {"iqudp", "iq_host", "127.0.0.1"},      {"ifaudio", "if_freq", "851375000"},
     };
 
     int rc = 0;
@@ -332,8 +332,8 @@ test_digital_resample_saved_for_every_source(void) {
             (void)dsd_user_config_apply_key(cfg, "input", "source", c.source);
         }
         (void)dsd_user_config_apply_key(cfg, "input", c.key, c.value);
-        if (c.source != nullptr && strcmp(c.source, "iqtcp") == 0) {
-            rt_iq_stream_input(cfg);
+        if (c.source != nullptr && strncmp(c.source, "iq", 2) == 0) {
+            rt_iq_stream_input(cfg, c.source);
         }
         (void)dsd_user_config_apply_key(cfg, "input", "digital_resample", "off");
         const std::string text = rt_render(cfg);
@@ -483,6 +483,7 @@ struct rt_text_key {
 const rt_text_key k_rt_text_keys[] = {
     {"input", "pulse_source", "pulse", 0},
     {"input", "rtl_serial", "rtl", 0},
+    {"input", "rtl_serial", "airspy", 0},
     {"input", "rtl_freq", "rtl", 0},
     {"input", "rtl_freq", "rtltcp", 0},
     {"input", "rtl_freq", "soapy", 0},
@@ -1153,13 +1154,16 @@ test_retained_input_never_holds_an_unholdable_mark(void) {
         rt_set_dev(&opts, "/" + std::string(1500U, 'p'));
         dsd_snapshot_opts_to_user_config(&opts, &state, marked);
         const int retained = dsd_user_config_retain_input(&state, earlier);
+        /* A key of its own, which a merge would take: the whole patch is refused, so it does not. */
+        marked->input_warn_db = -44.0;
+        marked->input_warn_db_is_set = 1;
         const int second =
             merge ? dsd_user_config_merge_retained_input(&state, marked) : dsd_user_config_retain_input(&state, marked);
         DSD_MEMSET(held, 0, sizeof *held);
         const int got = dsd_user_config_retained_input(&state, held);
         if (dsd_user_config_unholdable_key(marked) == nullptr || retained != 0 || second != 0 || !got
-            || dsd_user_config_unholdable_key(held) != nullptr
-            || strcmp(held->file_path, "/captures/earlier.wav") != 0) {
+            || dsd_user_config_unholdable_key(held) != nullptr || strcmp(held->file_path, "/captures/earlier.wav") != 0
+            || (held->input_warn_db_is_set && held->input_warn_db < -43.5)) {
             DSD_FPRINTF(stderr, "FAIL: a marked snapshot %s: the copy held is \"%.32s\", marked %s\n",
                         merge ? "merged" : "retained", held->file_path,
                         dsd_user_config_unholdable_key(held) ? dsd_user_config_unholdable_key(held) : "(none)");
