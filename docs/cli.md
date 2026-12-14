@@ -4366,7 +4366,7 @@ in 1..4094 and be unique, a file may hold at most 4096 frequency rows, and no ro
 line ending (1022 characters and a newline; a last row with no line ending may hold 1023). Set the anchor frequency
 and anchor LCN together or not at all; one alone is an error. On any problem it prints the reason to stderr, writes
 nothing to stdout and exits nonzero: 1 when the file cannot be opened or read (a read error part-way is no end of the
-file), 2 when it holds no frequency, 3 for an unusable setting, a half anchor, or a map off the grid or outside
+file) or the settings cannot be published to the runtime config, 2 when it holds no frequency, 3 for an unusable setting, a half anchor, or a map off the grid or outside
 1..4094; a refused command line exits 1 before it runs. A single frequency needs the step to be placed against an
 anchor it does not equal.
 

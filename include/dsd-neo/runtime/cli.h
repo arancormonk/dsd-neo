@@ -235,7 +235,8 @@ void dsd_cli_usage(void);
  *   - DSD_NEO_DMR_T3_START_LCN: Starting LCN when no anchor
  *
  * @param path Path to CSV file containing frequencies, as the user wrote it (`~` and `$NAME` expanded once).
- * @return 0 when the map was printed; 1 when the file cannot be opened or read; 2 when it holds no frequency; 3 for
+ * @return 0 when the map was printed; 1 when the file cannot be opened or read, or no runtime config can be
+ *         published to read the settings from; 2 when it holds no frequency; 3 for
  *         an unusable setting (checked before the file is opened), a half anchor, or a map off the grid or outside
  *         1..4094. Nothing is printed on stdout unless it returns 0.
  */

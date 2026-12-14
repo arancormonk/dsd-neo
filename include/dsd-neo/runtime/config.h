@@ -483,6 +483,8 @@ int dsd_neo_config_init_checked(void);
 #ifdef DSD_NEO_TEST_HOOKS
 /* Fail the next @p count snapshot allocations (0 disarms). */
 void dsd_neo_config_test_fail_allocs(int count);
+/* Make the next @p count refreshes throw std::bad_alloc part-way through reading the environment (0 disarms). */
+void dsd_neo_config_test_build_throws(int count);
 /* Run @p fn(@p ctx) once, inside the next refresh, after it read the environment and before it publishes. */
 void dsd_neo_config_test_after_read(void (*fn)(void*), void* ctx);
 #endif

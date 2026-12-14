@@ -1064,6 +1064,131 @@ test_numbers_ignore_the_numeric_locale(void) {
     return rc;
 }
 
+/* A CSV of three frequencies in a folder of its own: @p dir and @p csv set, 0; the caller removes both. */
+static int
+calc_csv_make(char* dir, size_t dir_size, char* csv, size_t csv_size, const char* name, const char* rows) {
+    if (!dsd_test_mkdtemp(dir, dir_size, "runtime_cli_values_calc") || dsd_test_path_join(csv, csv_size, dir, name)) {
+        return -1;
+    }
+    FILE* fp = dsd_fopen_private(csv, "wb");
+    if (fp == NULL) {
+        return -1;
+    }
+    const int ok = fputs(rows, fp) >= 0;
+    return fclose(fp) == 0 && ok ? 0 : -1;
+}
+
+/* Gate r1: the calculator called with no runtime config published yet, when one cannot be, refuses: nothing opened,
+   nothing printed, exit 1. It used to take the missing config for "no settings" and print a map from LCN 1 that its
+   DSD_NEO_DMR_T3_START_LCN (42 here) did not ask for. Runs first, before anything publishes a config. */
+static int
+test_calculator_needs_a_published_config(void) {
+    if (dsd_neo_get_config() != NULL) {
+        DSD_FPRINTF(stderr, "a runtime config was published before the test\n");
+        return 1;
+    }
+    char dir[DSD_TEST_PATH_MAX];
+    char csv[DSD_TEST_PATH_MAX];
+    if (calc_csv_make(dir, sizeof dir, csv, sizeof csv, "F.csv", "freq\n451000000\n451012500\n") != 0) {
+        return 1;
+    }
+    int rc = dsd_env_set(DSD_ENV_LAYER_SESSION, "DSD_NEO_DMR_T3_START_LCN", "42") == 0 ? 0 : 1;
+    cli_capture cap;
+    if (cli_capture_begin(&cap) != 0) {
+        return 1;
+    }
+    dsd_neo_config_test_fail_allocs(1);
+    const int calc_rc = dsd_cli_calc_dmr_t3_lcn_from_resolved(csv);
+    dsd_neo_config_test_fail_allocs(0);
+    rc |= cli_capture_end(&cap) == 0 ? 0 : 1;
+    if (calc_rc != 1 || strstr(cap.out, "lcn,freq") != NULL) {
+        DSD_FPRINTF(stderr, "the calculator ran without a published config: rc %d\n%s\n", calc_rc, cap.out);
+        rc = 1;
+    }
+    static const char* const files[] = {"F.csv", NULL};
+    rc |= dsd_test_remove_temp_dir(dir, files) == 0 ? 0 : 1;
+    dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
+    return rc;
+}
+
+/* Gate r1: the environment's calculator runs on a config published after the pre-scan's overrides. When that config
+   cannot be published, the parse is refused with no map: neither the earlier CSV's map (the selector moved from A to
+   B) nor a map printed before a later publication fails (the pre-scan wrote an SNR the active config lacks). */
+static int
+test_env_calculator_needs_a_published_config(void) {
+    char dir_a[DSD_TEST_PATH_MAX];
+    char csv_a[DSD_TEST_PATH_MAX];
+    char dir_b[DSD_TEST_PATH_MAX];
+    char csv_b[DSD_TEST_PATH_MAX];
+    if (calc_csv_make(dir_a, sizeof dir_a, csv_a, sizeof csv_a, "A.csv", "freq\n451000000\n451012500\n") != 0
+        || calc_csv_make(dir_b, sizeof dir_b, csv_b, sizeof csv_b, "B.csv", "freq\n452000000\n452012500\n") != 0) {
+        return 1;
+    }
+    int rc = 0;
+    for (int k = 0; k < 2; k++) {
+        dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
+        (void)dsd_test_setenv("DSD_NEO_DMR_T3_CALC_CSV", csv_a, 1);
+        dsd_neo_config_init(); /* A is published */
+        if (k == 0) {
+            (void)dsd_test_setenv("DSD_NEO_DMR_T3_CALC_CSV", csv_b, 1);
+        }
+        const char* const moved[] = {"dsd-neo", "-o", "null", NULL};
+        const char* const snr[] = {"dsd-neo", "--auto-ppm-snr", "33.3125", NULL};
+        dsd_neo_config_test_fail_allocs(1);
+        cli_run run;
+        const int parsed = cli_parse(k == 0 ? moved : snr, NULL, &run);
+        dsd_neo_config_test_fail_allocs(0);
+        if (parsed != 0) {
+            rc = 1;
+            break;
+        }
+        rc |= cli_refused(k == 0 ? "the environment CSV moved" : "an SNR override before the environment calculator",
+                          &run, "Could not publish the runtime config");
+        rc |= num_check("no map", strstr(run.cap.out, "lcn,freq") == NULL, &run);
+        cli_free(&run);
+    }
+    (void)dsd_test_unsetenv("DSD_NEO_DMR_T3_CALC_CSV");
+    dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
+    dsd_neo_config_init();
+    static const char* const files_a[] = {"A.csv", NULL};
+    static const char* const files_b[] = {"B.csv", NULL};
+    rc |= dsd_test_remove_temp_dir(dir_a, files_a) == 0 ? 0 : 1;
+    rc |= dsd_test_remove_temp_dir(dir_b, files_b) == 0 ? 0 : 1;
+    return rc;
+}
+
+/* Gate r1: an allocation that fails while a refresh reads the environment (a dsd_env_value's string) is a refresh
+   that could not publish: the active snapshot stays and the caller is told, never an exception through a C caller. */
+static int
+test_failed_read_is_refused(void) {
+    dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
+    dsd_neo_config_init();
+    const dsdneoRuntimeConfig* before = dsd_neo_get_config();
+    int rc = dsd_env_set(DSD_ENV_LAYER_SESSION, "DSD_NEO_AUTO_PPM_SNR_DB", "17.0625") == 0 ? 0 : 1;
+    dsd_neo_config_test_build_throws(1);
+    const int checked = dsd_neo_config_init_checked();
+    dsd_neo_config_test_build_throws(0);
+    if (checked != -1 || dsd_neo_get_config() != before) {
+        DSD_FPRINTF(stderr, "a refresh that threw was not reported (rc %d), or replaced the active config\n", checked);
+        rc = 1;
+    }
+    dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
+    dsd_neo_config_init();
+    const char* const args[] = {"dsd-neo", "--auto-ppm-snr", "0.1", NULL};
+    dsd_neo_config_test_build_throws(2);
+    cli_run run;
+    if (cli_parse(args, NULL, &run) != 0) {
+        dsd_neo_config_test_build_throws(0);
+        return 1;
+    }
+    dsd_neo_config_test_build_throws(0);
+    rc |= cli_refused("a parse whose config read throws", &run, "Could not publish the runtime config");
+    cli_free(&run);
+    dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
+    dsd_neo_config_init();
+    return rc;
+}
+
 /* The help: --rdio-api-url says it needs its URL, -m lists every letter it takes, and no example fails to parse (the
    -fP example passed -S 'Hello World', which is no keystream). */
 static int
@@ -1116,7 +1241,7 @@ main(void) {
     for (size_t i = 0; i < sizeof env / sizeof env[0]; i++) {
         (void)dsd_test_unsetenv(env[i]);
     }
-    int rc = 0;
+    int rc = test_calculator_needs_a_published_config(); /* first: no config is published yet */
     rc |= test_rdio_api_url_refuses_a_missing_url();
     rc |= test_rdio_api_url_every_occurrence_is_checked();
     rc |= test_rdio_api_url_left_out_keeps_the_config();
@@ -1131,6 +1256,8 @@ main(void) {
     rc |= test_parse_publishes_its_config();
     rc |= test_failed_publication_is_refused();
     rc |= test_refreshes_publish_in_order();
+    rc |= test_env_calculator_needs_a_published_config();
+    rc |= test_failed_read_is_refused();
     rc |= test_numbers_ignore_the_numeric_locale();
     if (rc == 0) {
         printf("RUNTIME_CLI_VALUES: OK\n");

@@ -203,14 +203,18 @@ compute_lcns(const long* freqs, int count, long long ref_freq, long long ref_lcn
     return 0;
 }
 
+/* The active runtime config, published now when there is none yet; NULL when none can be. A missing config is no
+   "no settings": the run is refused (issue #1037). */
 static const dsdneoRuntimeConfig*
 resolve_runtime_config(void) {
     const dsdneoRuntimeConfig* cfg = dsd_neo_get_config();
-    if (cfg) {
-        return cfg;
+    if (cfg == NULL && dsd_neo_config_init_checked() == 0) {
+        cfg = dsd_neo_get_config();
     }
-    dsd_neo_config_init();
-    return dsd_neo_get_config();
+    if (cfg == NULL) {
+        LOG_ERROR("LCN calc: the runtime config could not be published.\n");
+    }
+    return cfg;
 }
 
 static long
@@ -336,6 +340,9 @@ calc_from_stream(const dsdneoRuntimeConfig* cfg, FILE* fp, const char* name) {
 int
 dsd_cli_calc_dmr_t3_lcn_from_stream(FILE* fp, const char* name) {
     const dsdneoRuntimeConfig* cfg = resolve_runtime_config();
+    if (cfg == NULL) {
+        return 1;
+    }
     if (refuse_invalid_settings(cfg) != 0) {
         return 3;
     }
@@ -345,6 +352,9 @@ dsd_cli_calc_dmr_t3_lcn_from_stream(FILE* fp, const char* name) {
 int
 dsd_cli_calc_dmr_t3_lcn_from_resolved(const char* resolved) {
     const dsdneoRuntimeConfig* cfg = resolve_runtime_config();
+    if (cfg == NULL) {
+        return 1;
+    }
     if (refuse_invalid_settings(cfg) != 0) {
         return 3;
     }
@@ -361,7 +371,11 @@ dsd_cli_calc_dmr_t3_lcn_from_resolved(const char* resolved) {
 
 int
 dsd_cli_calc_dmr_t3_lcn_from_csv(const char* path) {
-    if (refuse_invalid_settings(resolve_runtime_config()) != 0) {
+    const dsdneoRuntimeConfig* cfg = resolve_runtime_config();
+    if (cfg == NULL) {
+        return 1;
+    }
+    if (refuse_invalid_settings(cfg) != 0) {
         return 3;
     }
     char resolved[2048];

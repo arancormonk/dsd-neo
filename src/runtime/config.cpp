@@ -26,6 +26,7 @@
 #include <limits.h>
 #include <limits>
 #include <mutex>
+#include <new>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -338,12 +339,28 @@ find_matching_snapshot_locked(const dsdneoRuntimeConfig& cfg) {
 #ifdef DSD_NEO_TEST_HOOKS
 static int g_config_test_failed_allocs;                /* allocations still to fail; guarded by g_config_mu */
 static void (*g_config_test_after_read)(void*) = NULL; /* guarded by g_config_refresh_mu */
+static int g_config_test_build_throws;                 /* refreshes whose read throws; guarded by g_config_refresh_mu */
 static void* g_config_test_after_read_ctx = NULL;
 
 extern "C" void
 dsd_neo_config_test_fail_allocs(int count) {
     std::lock_guard<std::mutex> lk(g_config_mu);
     g_config_test_failed_allocs = count;
+}
+
+extern "C" void
+dsd_neo_config_test_build_throws(int count) {
+    std::lock_guard<std::mutex> lk(g_config_refresh_mu);
+    g_config_test_build_throws = count;
+}
+
+/* Inside a refresh's read of the environment: throw as a dsd_env_value's string would when memory runs out. */
+static void
+config_test_maybe_throw(void) {
+    if (g_config_test_build_throws > 0) {
+        g_config_test_build_throws--;
+        throw std::bad_alloc();
+    }
 }
 
 extern "C" void
@@ -1414,15 +1431,10 @@ config_init_iq_and_channel_lpf(dsdneoRuntimeConfig& c) {
     }
 }
 
-/**
- * @brief Parse environment variables and publish the runtime configuration, saying whether it was published.
- *
- * @note Safe to call multiple times from any thread; refreshes run one at a time, so the last to start wins.
- */
-int
-dsd_neo_config_init_checked(void) {
-    std::lock_guard<std::mutex> refresh(g_config_refresh_mu);
-    dsdneoRuntimeConfig c{};
+/* Read every setting the environment holds into @p c. It throws what a dsd_env_value's string throws when memory
+   runs out. */
+static void
+config_read_environment(dsdneoRuntimeConfig& c) {
     config_init_defaults(c);
     config_init_paths_and_cache(c);
     config_init_realtime_and_cpu(c);
@@ -1431,6 +1443,9 @@ dsd_neo_config_init_checked(void) {
     config_init_dmr_and_p25(c);
     config_init_p25_follower_and_soft(c);
     config_init_input_and_dmr_t3(c);
+#ifdef DSD_NEO_TEST_HOOKS
+    config_test_maybe_throw();
+#endif
     config_init_tcp_and_rigctl(c);
     config_init_rtl_and_tuner(c);
     config_init_tuner_autogain(c);
@@ -1441,6 +1456,24 @@ dsd_neo_config_init_checked(void) {
     config_init_frontend_and_retune(c);
     config_init_tcpin_window_pdu_snr(c);
     config_init_iq_and_channel_lpf(c);
+}
+
+/**
+ * @brief Parse environment variables and publish the runtime configuration, saying whether it was published.
+ *
+ * @note Safe to call multiple times from any thread; refreshes run one at a time, so the last to start wins.
+ */
+int
+dsd_neo_config_init_checked(void) {
+    std::lock_guard<std::mutex> refresh(g_config_refresh_mu);
+    dsdneoRuntimeConfig c{};
+    /* A read that runs out of memory is a refresh that could not publish: the active snapshot stays, and a C caller
+       is told rather than reached by an exception. */
+    try {
+        config_read_environment(c);
+    } catch (const std::bad_alloc&) {
+        return -1;
+    }
 #ifdef DSD_NEO_TEST_HOOKS
     if (g_config_test_after_read != NULL) {
         void (*after_read)(void*) = g_config_test_after_read;
