@@ -141,12 +141,12 @@ copy_text_value(char* dst, size_t dst_size, const char* src) {
    and a value cut to fit would read as another (a Soapy gain "IFGR:.5000...oops" cut to ".5"; issue #1037). The key
    keeps its previous or default value. */
 static void
-copy_whole_text_value(const char* key, char* dst, size_t dst_size, const char* src) {
+copy_whole_text_value(const char* field, char* dst, size_t dst_size, const char* src) {
     if (!dst || dst_size == 0) {
         return;
     }
     if (src && strlen(src) >= dst_size) {
-        LOG_WARN("Config: %s is longer than %zu bytes; keeping previous/default value\n", key, dst_size - 1U);
+        LOG_WARN("Config: %s is longer than %zu bytes; keeping previous/default value\n", field, dst_size - 1U);
         return;
     }
     copy_text_value(dst, dst_size, src);

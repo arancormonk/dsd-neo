@@ -10,6 +10,7 @@
 
 #include <assert.h>
 #include <dsd-neo/core/parse.h>
+#include <dsd-neo/platform/c_numeric.h>
 #include <float.h>
 #include <locale.h>
 #include <math.h>
