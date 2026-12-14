@@ -976,8 +976,10 @@ Output format:
   the config the session would save is one a save refuses, the status line says `Exit autosave held: the replay's
   saved IF input cannot carry the analog width (see log)` (or adds `; exit autosave held: ...` to the change's own
   message, a receiver's `Refused: ...` included), the exit autosave writes nothing and Save and Save as refuse it. A
-  change that fits again says `; exit autosave resumes`, or, while a config load that did not apply still holds the
-  exit autosave, `; the config saves again (exit autosave still held, see log)`. A start already in that state (a
+  change that makes it whole again (a width that fits, a mode with no analog monitor, an `[input]` that replaces the IF
+  one) says `Exit autosave resumes: the saved config can be written again` (or adds `; exit autosave resumes`), or,
+  while a config load that did not apply still holds the exit autosave, `; the config saves again (exit autosave still
+  held, see log)`. A start already in that state (a
   digital IF config with an unused 25 kHz width replayed with `-fA`) is held from the start and logs it, also with
   `--frontend none`; a frontend says so at once. A save of such a config is refused outside a replay too (issue #1027). A build
   whose audio backend is AAudio or none, or without the radio pipeline, refuses the source at startup with exit status

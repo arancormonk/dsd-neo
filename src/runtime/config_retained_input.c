@@ -610,12 +610,12 @@ composition_log_change(const dsd_state* state, int change, const char* why) {
     } else if (change == DSD_CONFIG_COMPOSITION_CHANGE_LEFT) {
         LOG_INFO("Config: the session left the replay; the exit autosave is no longer held for its saved [input].\n");
     } else if (state->config_autosave_enabled && dsd_config_load_guard_held()) {
-        LOG_INFO(
-            "Config: the [input] this replay saves carries the session's analog monitor again; a save works again, "
-            "but the exit autosave stays held: a config load did not apply.\n");
+        /* Lifted by whatever made the saved config whole again (a width that fits, a mode with no analog monitor, an
+           [input] that replaced the IF one): the words claim none of them. */
+        LOG_INFO("Config: the config this replay saves can be written again; a save works again, but the exit autosave "
+                 "stays held: a config load did not apply.\n");
     } else {
-        LOG_INFO("Config: the [input] this replay saves carries the session's analog monitor again; the exit autosave "
-                 "is no longer held.\n");
+        LOG_INFO("Config: the config this replay saves can be written again; the exit autosave is no longer held.\n");
     }
 }
 

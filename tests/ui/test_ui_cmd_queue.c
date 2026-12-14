@@ -18610,6 +18610,16 @@ test_replay_saved_if_input_holds_the_autosave(void) {
     rc |= expect_saved_composition("put back to 12.5k", opts, state, 0);
     freeState(state);
 
+    /* A hold lifted by a mode change (the width still past the band, but no analog monitor runs): the notice says the
+       saved config can be written again, never that the IF carries the width. */
+    rc |= init_replay_saving_if_input(opts, state, fake_ctx, 12000U, 0, 25000);
+    rc |= expect_saved_composition("mode lift: held at 25k", opts, state, 1);
+    rc |= submit_config_mode(opts, state, DSDCFG_MODE_DMR, "mode lift: to DMR");
+    rc |= expect_saved_composition("mode lift: on DMR", opts, state, 0);
+    rc |= expect_true("mode lift: no claim the IF carries the width", strstr(state->ui_msg, "carries") == NULL);
+    rc |= expect_contains("mode lift: neutral", state->ui_msg, "the saved config can be written again");
+    freeState(state);
+
     /* With autosave off, the toast says a save is refused instead. */
     rc |= init_replay_saving_if_input(opts, state, fake_ctx, 12000U, 0, 12500);
     state->config_autosave_enabled = 0;

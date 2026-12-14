@@ -11860,10 +11860,10 @@ cfg_note_saved_composition(dsd_state* state, int held, int said) {
                                                 : "; the config saves again");
     } else if (load_held) {
         ui_set_toast(state, 3,
-                     "Config saves again: the replay's saved IF input carries the analog width; exit autosave "
-                     "still held (see log)");
+                     "Config saves again: the saved config can be written again; exit autosave still held "
+                     "(see log)");
     } else {
-        ui_set_toast(state, 3, "%s: the replay's saved IF input carries the analog width",
+        ui_set_toast(state, 3, "%s: the saved config can be written again",
                      autosave ? "Exit autosave resumes" : "Config saves again");
     }
 }
