@@ -110,8 +110,10 @@ judge_out_of_memory_at_start(dsd_opts* opts, dsd_state* state, void* context) {
     g_failed_judgement_left_unjudged = change == -1 && state->config_composition == DSD_CONFIG_COMPOSITION_UNJUDGED;
     return 0;
 }
-#endif
+
+/* Set while a run's start judgement is made to fail (the calloc wrap above). */
 static int g_judge_fails_at_start;
+#endif
 
 static void
 run_case(const char* tag, const char* cfg, const char* text, int want_held, int rerun_nfm_hz) {
