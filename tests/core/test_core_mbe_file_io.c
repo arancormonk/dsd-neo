@@ -6,6 +6,9 @@
  * Copyright (C) 2026 by arancormonk <180709949+arancormonk@users.noreply.github.com>
  */
 
+#if defined(DSD_TEST_STREAM_FAULTS)
+#define _GNU_SOURCE 1
+#endif
 #include <dsd-neo/core/ambe_interleave.h>
 #include <dsd-neo/core/analog_mode.h>
 #include <dsd-neo/core/bit_packing.h>
@@ -29,6 +32,8 @@
 #include <dsd-neo/fec/dmr_late_entry.h>
 #include <dsd-neo/runtime/decode_clock.h>
 #include <dsd-neo/runtime/exitflag.h>
+#include <dsd-neo/runtime/input_failure.h>
+#include <dsd-neo/runtime/log.h>
 #include <dsd-neo/runtime/rdio_export.h>
 #include <dsd-neo/runtime/receive_policy.h>
 #include <errno.h>
@@ -48,6 +53,7 @@
 #include "core/audio/voice_chain_internal.h"
 #include "core/file/mbe_file_internal.h"
 #include "core/file/sdrtrunk_test_support.h"
+#include "core/util/call_state_internal.h"
 #include "dsd-neo/core/opts_fwd.h"
 #include "dsd-neo/core/safe_api.h"
 #include "dsd-neo/core/state_fwd.h"
@@ -2774,10 +2780,11 @@ build_lost_frame_json(char* out, size_t cap, const char* head, size_t digits, in
     }
 }
 
-/* One case of test_sdrtrunk_json_lost_frame_keeps_the_keystream_place(): the call played whole, then with frame
-   LOST_FRAME_AT given @p bad as its "hex" (build_lost_frame_json()). Each pass has a state of its own. */
+/* One case of test_sdrtrunk_json_lost_frame_keeps_the_keystream_place(): the call played whole, then with frame @p at
+   given @p bad as its "hex" (build_lost_frame_json()). Each pass has a state of its own. */
 static int
-lost_frame_case(const char* label, const char* head, size_t digits, size_t rec, int dmr_keys, const char* bad) {
+lost_frame_case_at(const char* label, const char* head, size_t digits, size_t rec, int dmr_keys, const char* bad,
+                   int at) {
     unsigned char whole[LOST_FRAME_COUNT * 12];
     unsigned char lost[LOST_FRAME_COUNT * 12];
     size_t whole_len = 0;
@@ -2797,7 +2804,7 @@ lost_frame_case(const char* label, const char* head, size_t digits, size_t rec, 
         } else {
             state->R = 0x0102030405ULL;
         }
-        build_lost_frame_json(json, sizeof json, head, digits, pass ? LOST_FRAME_AT : -1, bad);
+        build_lost_frame_json(json, sizeof json, head, digits, pass ? at : -1, bad);
         DSD_SNPRINTF(tag, sizeof tag, "lost frame: %s%s", name, pass ? ", one lost" : ", whole");
         rc |= capture_sdrtrunk_replay_records(tag, json, state, pass ? lost : whole, sizeof whole,
                                               pass ? &lost_len : &whole_len);
@@ -2810,14 +2817,20 @@ lost_frame_case(const char* label, const char* head, size_t digits, size_t rec, 
         DSD_FPRINTF(stderr, "  %s: %zu and %zu bytes\n", name, whole_len, lost_len);
         return rc;
     }
+    const size_t lost_at = (size_t)at;
     DSD_SNPRINTF(tag, sizeof tag, "lost frame: %s: the frames' keystreams differ", name);
-    rc |= expect_true(tag, memcmp(whole + LOST_FRAME_AT * rec, whole + (LOST_FRAME_AT + 1) * rec, rec) != 0);
+    rc |= expect_true(tag, memcmp(whole + lost_at * rec, whole + (lost_at + 1U) * rec, rec) != 0);
     DSD_SNPRINTF(tag, sizeof tag, "lost frame: %s: the frame before it", name);
-    rc |= expect_u8_bits(tag, lost, whole, LOST_FRAME_AT * rec);
+    rc |= expect_u8_bits(tag, lost, whole, lost_at * rec);
     DSD_SNPRINTF(tag, sizeof tag, "lost frame: %s: the frames after it, with their own bits", name);
-    rc |= expect_u8_bits(tag, lost + LOST_FRAME_AT * rec, whole + (LOST_FRAME_AT + 1) * rec,
-                         (LOST_FRAME_COUNT - 1 - LOST_FRAME_AT) * rec);
+    rc |= expect_u8_bits(tag, lost + lost_at * rec, whole + (lost_at + 1U) * rec,
+                         (LOST_FRAME_COUNT - 1U - lost_at) * rec);
     return rc;
+}
+
+static int
+lost_frame_case(const char* label, const char* head, size_t digits, size_t rec, int dmr_keys, const char* bad) {
+    return lost_frame_case_at(label, head, digits, rec, dmr_keys, bad, LOST_FRAME_AT);
 }
 
 /* Issue #888: a malformed voice frame of a decryptable call is a lost frame. It plays and records nothing, but it
@@ -2898,9 +2911,42 @@ test_sdrtrunk_json_lost_frame_keeps_the_keystream_place(void) {
     return rc;
 }
 
+/* The shape check's looks at the exit flag (dsd_sdrtrunk_test_set_shape_poll_hook()): how many, the widest gap
+   between two (and from the file's start to the first), the last one's offset; and the offset past which a look
+   raises Stop (0: never). */
+static struct {
+    int polls;
+    size_t last;
+    size_t widest;
+    size_t stop_after;
+} g_shape_polls;
+
+static void
+shape_poll_hook(size_t offset) {
+    const size_t gap = offset - g_shape_polls.last;
+    g_shape_polls.widest = gap > g_shape_polls.widest ? gap : g_shape_polls.widest;
+    g_shape_polls.last = offset;
+    g_shape_polls.polls++;
+    if (g_shape_polls.stop_after != 0U && offset > g_shape_polls.stop_after) {
+        dsd_exitflag_store(1);
+    }
+}
+
+/* The read hook's calls (dsd_sdrtrunk_test_set_read_hook()): it raises Stop, after the bytes read so far. */
+static size_t g_read_hook_at;
+static int g_read_hook_calls;
+
+static void
+read_stop_hook(size_t offset) {
+    g_read_hook_calls++;
+    g_read_hook_at = offset;
+    dsd_exitflag_store(1);
+}
+
 /* Issue #888: Stop while an export is being read ends the read between two chunks of at most 1 MiB, and the part read
    is dropped: nothing of the file plays. Before, the reader read the whole file (up to 64 MiB) before it looked at the
-   exit flag. */
+   exit flag. The Stop is raised from the read hook after the first MiB, before the reader looks at the flag (issue
+   #1037 part 2): the read ends there, and the processed-input marker stays clear. */
 static int
 test_sdrtrunk_json_stop_during_the_read(void) {
     char path[DSD_TEST_PATH_MAX];
@@ -2932,13 +2978,20 @@ test_sdrtrunk_json_stop_during_the_read(void) {
     }
     run.state->synctype = DSD_SYNC_NONE;
     run.opts->mbe_in_f = in;
-    dsd_exitflag_store(1);
+    g_read_hook_calls = 0;
+    g_read_hook_at = 0U;
+    dsd_input_processing_reset();
+    dsd_sdrtrunk_test_set_read_hook(read_stop_hook);
     read_sdrtrunk_json_format(run.opts, run.state);
+    dsd_sdrtrunk_test_set_read_hook(NULL);
     dsd_exitflag_store(0);
     const long at = ftell(in);
-    rc |= expect_true("stop during the read: no more than the first MiB read", at >= 0 && at <= 0x100000L);
+    rc |= expect_true("stop during the read: the hook ran once, after the first MiB",
+                      g_read_hook_calls == 1 && g_read_hook_at == 0x100000U);
+    rc |= expect_true("stop during the read: the first MiB read, no more", at == 0x100000L);
     rc |= expect_int("stop during the read: nothing played", run.state->synctype, DSD_SYNC_NONE);
-    if (at < 0 || at > 0x100000L) {
+    rc |= expect_true("stop during the read: the marker stays clear", !dsd_input_processing_started());
+    if (at != 0x100000L) {
         DSD_FPRINTF(stderr, "  stop during the read: read to %ld\n", at);
     }
     run.opts->mbe_in_f = NULL;
@@ -2970,11 +3023,17 @@ test_sdrtrunk_json_stop_during_the_shape_check(void) {
     DSD_MEMSET(&before, 0, sizeof before);
     (void)dsd_call_state_get(run.state, 0U, &before);
     run.state->synctype = DSD_SYNC_NONE;
-    dsd_exitflag_store(1);
+    /* Raised from the shape check's own look past its start (its last, at the end of the text). */
+    DSD_MEMSET(&g_shape_polls, 0, sizeof g_shape_polls);
+    g_shape_polls.stop_after = 1U;
+    dsd_sdrtrunk_test_set_shape_poll_hook(shape_poll_hook);
     rc |= run_sdrtrunk_json("{\"protocol\":\"DMR\",\"version\":2,\"call_type\":\"GROUP\",\"to\":\"1234\","
                             "\"frames\":[{\"hex\":\"3ABF032D9ADEE4CB50\"}]}",
                             run.opts, run.state);
+    dsd_sdrtrunk_test_set_shape_poll_hook(NULL);
     dsd_exitflag_store(0);
+    rc |= expect_true("stop during the shape check: raised past the start",
+                      g_shape_polls.polls >= 2 && g_shape_polls.last > 1U);
     dsd_call_snapshot after;
     DSD_MEMSET(&after, 0, sizeof after);
     (void)dsd_call_state_get(run.state, 0U, &after);
@@ -3041,6 +3100,7 @@ test_sdrtrunk_json_refused_file_leaves_the_earlier_call(void) {
     rc |= expect_true("refused file: the earlier call's row not committed",
                       sdrtrunk_committed_row(run.state, 77U) == NULL);
     rc |= expect_int("refused file: nothing played", run.state->synctype, DSD_SYNC_NONE);
+    rc |= expect_true("refused file: the borrowed stream is still open", ftell(in) >= 0L);
     if (rc != 0) {
         DSD_FPRINTF(stderr, "  refused file: phase %u, epoch %llu (was %llu)\n", (unsigned)after.phase,
                     (unsigned long long)after.epoch, (unsigned long long)before.epoch);
@@ -3050,27 +3110,6 @@ test_sdrtrunk_json_refused_file_leaves_the_earlier_call(void) {
     rc |= fclose(in) != 0;
     rc |= expect_int("refused file: its input removed", dsd_remove_file(path), 0);
     return rc;
-}
-
-/* The shape check's looks at the exit flag (dsd_sdrtrunk_test_set_shape_poll_hook()): how many, the widest gap
-   between two (and from the file's start to the first), the last one's offset; and the offset past which a look
-   raises Stop (0: never). */
-static struct {
-    int polls;
-    size_t last;
-    size_t widest;
-    size_t stop_after;
-} g_shape_polls;
-
-static void
-shape_poll_hook(size_t offset) {
-    const size_t gap = offset - g_shape_polls.last;
-    g_shape_polls.widest = gap > g_shape_polls.widest ? gap : g_shape_polls.widest;
-    g_shape_polls.last = offset;
-    g_shape_polls.polls++;
-    if (g_shape_polls.stop_after != 0U && offset > g_shape_polls.stop_after) {
-        dsd_exitflag_store(1);
-    }
 }
 
 /* One call with a 2 MiB "system" name of six-byte \\u escapes and 2 MiB of white space after it, at the heap buffer it
@@ -5525,9 +5564,1114 @@ test_sdrtrunk_json_tells_the_chain_each_frame(void) {
     return rc;
 }
 
+/* ---------------------------------------------------------------------------------------------------------------
+ * The outcome of a played file (issue #1037 part 2): a file is opened, staged and only then committed; one that does
+ * not commit changes nothing.
+ * ------------------------------------------------------------------------------------------------------------- */
+
+/* The log tap main() installs: Stop raised when a logged line holds g_tap_stop_on (NULL: never). */
+static const char* g_tap_stop_on;
+static int g_tap_stops;
+
+static void
+playback_log_tap(dsd_neo_log_level_t level, const char* text, void* ctx) {
+    (void)level;
+    (void)ctx;
+    if (g_tap_stop_on != NULL && text != NULL && strstr(text, g_tap_stop_on) != NULL) {
+        g_tap_stops++;
+        dsd_exitflag_store(1);
+    }
+}
+
+#if defined(DSD_TEST_STREAM_FAULTS)
+#include <sys/types.h>
+
+/* A stream of @c bytes that fails with EIO once a read reaches @c fault_at; a read returns at most the bytes before it,
+   whatever size stdio asks for. */
+typedef struct {
+    const unsigned char* bytes;
+    size_t fault_at;
+    size_t offset;
+} record_fault_stream;
+
+static ssize_t
+record_fault_read(void* cookie, char* buf, size_t size) {
+    record_fault_stream* s = (record_fault_stream*)cookie;
+    if (s->offset >= s->fault_at) {
+        errno = EIO;
+        return -1;
+    }
+    size_t n = s->fault_at - s->offset;
+    if (n > size) {
+        n = size;
+    }
+    DSD_MEMCPY(buf, s->bytes + s->offset, n);
+    s->offset += n;
+    return (ssize_t)n;
+}
+#endif
+
+/* dsd_mbe_file_read_record() tells a whole record, the end, a record cut short and a read error apart (C3), and writes
+   nothing but the record; a public reader given less than a record writes nothing. The error rows read streams that
+   fail at a chosen offset, where glibc's fopencookie() is there. */
+static int
+test_mbe_file_read_record_tells_the_ends_apart(void) {
+    static const unsigned char bytes[17] = {0x35, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 0x12, 13, 14, 15, 16};
+    int rc = 0;
+    dsd_mbe_file_record rec;
+    FILE* f = tmpfile();
+    if (f == NULL) {
+        return expect_true("read record: tmpfile", 0);
+    }
+    rc |= expect_true("read record: written",
+                      fwrite(bytes, 1, sizeof bytes, f) == sizeof bytes && fseek(f, 0, SEEK_SET) == 0);
+    rc |= expect_int("read record: a whole IMBE record", dsd_mbe_file_read_record(f, DSD_MBE_RECORD_IMBE_4400, &rec),
+                     DSD_MBE_READ_OK);
+    rc |= expect_true("read record: its bytes", rec.len == 12U && memcmp(rec.bytes, bytes, 12U) == 0);
+    rc |= expect_int("read record: part of one", dsd_mbe_file_read_record(f, DSD_MBE_RECORD_IMBE_4400, &rec),
+                     DSD_MBE_READ_SHORT);
+    rc |= expect_true("read record: the part's length", rec.len == 5U);
+    rc |= expect_int("read record: then the end", dsd_mbe_file_read_record(f, DSD_MBE_RECORD_IMBE_4400, &rec),
+                     DSD_MBE_READ_END);
+    rc |= expect_true("read record: no byte at the end", rec.len == 0U);
+    rc |= expect_true("read record: AMBE from the start", fseek(f, 0, SEEK_SET) == 0);
+    rc |= expect_int("read record: a whole AMBE record", dsd_mbe_file_read_record(f, DSD_MBE_RECORD_AMBE_2450, &rec),
+                     DSD_MBE_READ_OK);
+    rc |= expect_true("read record: eight bytes", rec.len == 8U);
+    /* A public reader given part of a record writes nothing. */
+    static dsd_opts opts;
+    static dsd_state state;
+    DSD_MEMSET(&opts, 0, sizeof opts);
+    DSD_MEMSET(&state, 0, sizeof state);
+    char imbe_d[88];
+    DSD_MEMSET(imbe_d, 0x55, sizeof imbe_d);
+    state.errs2 = 0x77;
+    rc |= expect_true("read record: part of a record", fseek(f, 12, SEEK_SET) == 0);
+    opts.mbe_in_f = f;
+    rc |= expect_int("read record: the public reader refuses it", readImbe4400Data(&opts, &state, imbe_d), 1);
+    rc |=
+        expect_true("read record: and writes nothing", state.errs2 == 0x77 && imbe_d[0] == 0x55 && imbe_d[87] == 0x55);
+    opts.mbe_in_f = NULL;
+    (void)fclose(f);
+#if defined(DSD_TEST_STREAM_FAULTS)
+    static const struct {
+        const char* tag;
+        size_t fault_at;
+        int whole_first; /* one whole record read before the failing one */
+        size_t failing_len;
+    } k_rows[] = {
+        {"read record: a read error at once", 0U, 0, 0U},
+        {"read record: a whole record, then a read error", 12U, 1, 0U},
+        {"read record: a whole record, part of one, then a read error (no short record)", 17U, 1, 5U},
+    };
+
+    int ran = 0;
+    for (size_t i = 0; i < sizeof k_rows / sizeof k_rows[0]; i++) {
+        record_fault_stream s = {bytes, k_rows[i].fault_at, 0U};
+        cookie_io_functions_t io = {record_fault_read, NULL, NULL, NULL};
+        FILE* fs = fopencookie(&s, "rb", io);
+        if (fs == NULL) {
+            rc |= expect_true(k_rows[i].tag, 0);
+            continue;
+        }
+        if (k_rows[i].whole_first) {
+            rc |= expect_int(k_rows[i].tag, dsd_mbe_file_read_record(fs, DSD_MBE_RECORD_IMBE_4400, &rec),
+                             DSD_MBE_READ_OK);
+        }
+        rc |=
+            expect_int(k_rows[i].tag, dsd_mbe_file_read_record(fs, DSD_MBE_RECORD_IMBE_4400, &rec), DSD_MBE_READ_ERROR);
+        rc |= expect_true(k_rows[i].tag, rec.len == k_rows[i].failing_len && rec.err == EIO);
+        (void)fclose(fs);
+        ran++;
+    }
+    printf("CORE_MBE_FILE_IO: direct read-error rows ran (%d)\n", ran);
+#else
+    printf("CORE_MBE_FILE_IO: direct read-error rows not built in this configuration\n");
+#endif
+    return rc;
+}
+
+/* How many times @p needle occurs in the file at @p path (0 when it cannot be read). */
+static int
+count_in_file(const char* path, const char* needle) {
+    FILE* f = dsd_fopen_existing_regular_file(path, "rb");
+    if (f == NULL) {
+        return 0;
+    }
+    static char text[65536];
+    const size_t n = fread(text, 1, sizeof text - 1U, f);
+    (void)fclose(f);
+    text[n] = '\0';
+    int count = 0;
+    for (const char* p = strstr(text, needle); p != NULL; p = strstr(p + 1, needle)) {
+        count++;
+    }
+    return count;
+}
+
+/* Writes the @p len bytes at @p bytes to @p leaf in @p dir, its path at @p path; 0 when written. */
+static int
+write_named_bytes(const char* dir, const char* leaf, const void* bytes, size_t len, char* path, size_t cap) {
+    if (dsd_test_path_join(path, cap, dir, leaf) != 0) {
+        return 1;
+    }
+    FILE* f = dsd_fopen_private(path, "wb");
+    if (f == NULL) {
+        return 1;
+    }
+    int rc = len != 0U && fwrite(bytes, 1, len, f) != len;
+    rc |= fclose(f) != 0;
+    return rc;
+}
+
+/* The files the outcome tests play, in one folder. */
+enum {
+    PB_GOOD_AMB = 0,
+    PB_TRUNC_AMB,
+    PB_PART_AMB,
+    PB_COOKIE_IMB,
+    PB_SHORT_AMB,
+    PB_BAD_AMB,
+    PB_MISSING_AMB,
+    PB_GOOD_MBE,
+    PB_META_MBE,
+    PB_MAL_MBE,
+    PB_UNSUP_MBE,
+    PB_SHORTC_MBE,
+    PB_FILES
+};
+
+typedef struct {
+    char dir[DSD_TEST_PATH_MAX];
+    char path[PB_FILES][DSD_TEST_PATH_MAX * 2];
+} pb_files;
+
+static const unsigned char k_pb_good_amb[20] = {'.', 'a', 'm', 'b', 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+static const unsigned char k_pb_trunc_amb[15] = {'.', 'a', 'm', 'b', 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+static const unsigned char k_pb_part_amb[9] = {'.', 'a', 'm', 'b', 0, 0, 0, 0, 0};
+
+static int
+pb_files_open(pb_files* f) {
+    static const struct {
+        const char* leaf;
+        const void* bytes;
+        size_t len;
+    } k_files[PB_FILES] = {
+        {"good.amb", k_pb_good_amb, sizeof k_pb_good_amb},
+        {"trunc.amb", k_pb_trunc_amb, sizeof k_pb_trunc_amb},
+        {"part.amb", k_pb_part_amb, sizeof k_pb_part_amb},
+        {"cookie.imb", ".imb", 4U},
+        {"short.amb", ".am", 3U},
+        {"bad.amb", "junkjunk", 8U},
+        {"missing.amb", NULL, 0U},
+        {"good.mbe",
+         "{\"protocol\":\"DMR\",\"version\":2,\"call_type\":\"GROUP\",\"from\":\"9\",\"to\":\"88\","
+         "\"frames\":[{\"hex\":\"" K_AMBE_FRAME "\"}]}",
+         0U},
+        {"meta.mbe",
+         "{\"protocol\":\"DMR\",\"version\":2,\"call_type\":\"GROUP\",\"from\":\"9\",\"to\":\"88\","
+         "\"frames\":[]}",
+         0U},
+        {"mal.mbe",
+         "{\"protocol\":\"DMR\",\"version\":2,\"call_type\":\"GROUP\",\"from\":\"9\",\"to\":\"88\","
+         "\"frames\":[{\"hex\":\"00zz\"}]}",
+         0U},
+        {"unsup.mbe", "{\"protocol\":\"LTR\",\"frames\":[{\"hex\":\"" K_AMBE_FRAME "\"}]}", 0U},
+        {"shortc.mbe", "{}", 0U},
+    };
+
+    DSD_MEMSET(f, 0, sizeof *f);
+    if (!dsd_test_mkdtemp(f->dir, sizeof f->dir, "dsdneo_playback_outcome")) {
+        return 1;
+    }
+    int rc = 0;
+    for (int i = 0; i < PB_FILES; i++) {
+        if (k_files[i].bytes == NULL) {
+            rc |= dsd_test_path_join(f->path[i], sizeof f->path[i], f->dir, k_files[i].leaf) != 0;
+            continue;
+        }
+        const size_t len = k_files[i].len != 0U ? k_files[i].len : strlen((const char*)k_files[i].bytes);
+        rc |= write_named_bytes(f->dir, k_files[i].leaf, k_files[i].bytes, len, f->path[i], sizeof f->path[i]);
+    }
+    return rc;
+}
+
+/* Plays the @p n files @p idx of @p f with dsd_mbe_play_files() on @p run: the failures it counted. */
+static int
+pb_play(sdrtrunk_run* run, pb_files* f, const int* idx, int n) {
+    char* argv[8];
+    argv[0] = "dsd-neo";
+    for (int i = 0; i < n && i < 7; i++) {
+        argv[i + 1] = f->path[idx[i]];
+    }
+    run->state->optind = 1;
+    prepare_gain_stage(run->state);
+    InitAllFecFunction();
+    return dsd_mbe_play_files(run->opts, run->state, n + 1, argv);
+}
+
+/* Each kind of file through the checked opener and the playlist (C1-C6): its status, its outcome as a failure count,
+   and the run's file left as the last committed one after every file that does not commit (its name, stream and type),
+   with the processed-input marker clear; the opener's Stop policy; openMbeInFile() with the exit flag left set; the
+   borrowed stream of the public SDRTrunk reader left open on each of its paths; and a playlist of a missing, a good and
+   a bad file failing twice with the good one played. */
+static int
+test_playback_file_outcomes(void) {
+    pb_files f;
+    int rc = expect_int("outcomes: files written", pb_files_open(&f), 0);
+    if (rc != 0) {
+        remove_dir_tree(f.dir);
+        return rc;
+    }
+
+    static const struct {
+        int file;
+        dsd_mbe_open_status status;
+        int type;
+    } k_opens[] = {
+        {PB_GOOD_AMB, DSD_MBE_OPEN_OK, 1},           {PB_COOKIE_IMB, DSD_MBE_OPEN_OK, 0},
+        {PB_SHORT_AMB, DSD_MBE_OPEN_NO_CONTENT, -1}, {PB_BAD_AMB, DSD_MBE_OPEN_NO_CONTENT, -1},
+        {PB_MISSING_AMB, DSD_MBE_OPEN_UNOPENED, -1}, {PB_GOOD_MBE, DSD_MBE_OPEN_OK, 3},
+        {PB_SHORTC_MBE, DSD_MBE_OPEN_OK, 3},
+    };
+
+    for (size_t i = 0; i < sizeof k_opens / sizeof k_opens[0]; i++) {
+        char tag[160];
+        DSD_SNPRINTF(tag, sizeof tag, "outcomes: open of file %d", k_opens[i].file);
+        dsd_mbe_open o = dsd_mbe_file_open_checked(f.path[k_opens[i].file], DSD_MBE_STOP_HONOURED);
+        rc |= expect_int(tag, (int)o.status, (int)k_opens[i].status);
+        rc |= expect_int(tag, o.type, k_opens[i].type);
+        rc |= expect_true(tag, (o.f != NULL) == (k_opens[i].status == DSD_MBE_OPEN_OK));
+        if (o.f != NULL) {
+            (void)fclose(o.f);
+        }
+    }
+    /* Stop: the playlist's opener sees it, openMbeInFile()'s never does. */
+    dsd_exitflag_store(1);
+    dsd_mbe_open stopped = dsd_mbe_file_open_checked(f.path[PB_GOOD_AMB], DSD_MBE_STOP_HONOURED);
+    rc |= expect_true("outcomes: a Stop ends the playlist's open",
+                      stopped.status == DSD_MBE_OPEN_STOPPED && stopped.f == NULL);
+    static dsd_opts o_opts;
+    static dsd_state o_state;
+
+    static const struct {
+        int file;
+        int type;
+    } k_public[] = {{PB_GOOD_AMB, 1}, {PB_SHORT_AMB, -1}, {PB_BAD_AMB, -1}, {PB_SHORTC_MBE, 3}};
+
+    for (size_t i = 0; i < sizeof k_public / sizeof k_public[0]; i++) {
+        DSD_MEMSET(&o_opts, 0, sizeof o_opts);
+        DSD_MEMSET(&o_state, 0, sizeof o_state);
+        DSD_SNPRINTF(o_opts.mbe_in_file, sizeof o_opts.mbe_in_file, "%s", f.path[k_public[i].file]);
+        openMbeInFile(&o_opts, &o_state);
+        rc |= expect_int("outcomes: openMbeInFile() with the exit flag set classifies as with it clear",
+                         o_state.mbe_file_type, k_public[i].type);
+        rc |= expect_true("outcomes: openMbeInFile() hands over a stream only for a known file",
+                          (o_opts.mbe_in_f != NULL) == (k_public[i].type >= 0));
+        if (o_opts.mbe_in_f != NULL) {
+            (void)fclose(o_opts.mbe_in_f);
+        }
+    }
+    dsd_exitflag_store(0);
+
+    /* The playlist, one file at a time, the run's file seeded as an earlier one's. */
+    static const struct {
+        int file;
+        int failed;
+        int frames;
+        int type; /* the run's type after it: the earlier file's (1) when it did not commit */
+    } k_plays[] = {
+        {PB_PART_AMB, 1, 0, 1},    {PB_COOKIE_IMB, 1, 0, 1}, {PB_SHORT_AMB, 1, 0, 1}, {PB_BAD_AMB, 1, 0, 1},
+        {PB_MISSING_AMB, 1, 0, 1}, {PB_META_MBE, 1, 0, 1},   {PB_MAL_MBE, 1, 0, 1},   {PB_UNSUP_MBE, 1, 0, 1},
+        {PB_SHORTC_MBE, 1, 0, 1},  {PB_GOOD_AMB, 0, 2, 1},   {PB_TRUNC_AMB, 0, 1, 1}, {PB_GOOD_MBE, 0, 1, 3},
+    };
+
+    for (size_t i = 0; i < sizeof k_plays / sizeof k_plays[0]; i++) {
+        sdrtrunk_run run;
+        if (sdrtrunk_run_open(&run) != 0) {
+            rc |= expect_true("outcomes: run allocated", 0);
+            break;
+        }
+        char tag[160];
+        DSD_SNPRINTF(tag, sizeof tag, "outcomes: play of file %d", k_plays[i].file);
+        char log[DSD_TEST_PATH_MAX * 2];
+        DSD_SNPRINTF(log, sizeof log, "%s%cframes%zu.log", f.dir, dsd_test_path_sep(), i);
+        DSD_SNPRINTF(run.opts->frame_log_file, sizeof run.opts->frame_log_file, "%s", log);
+        FILE* sentinel = tmpfile();
+        DSD_SNPRINTF(run.opts->mbe_in_file, sizeof run.opts->mbe_in_file, "%s", "earlier.amb");
+        run.opts->mbe_in_f = sentinel;
+        run.state->mbe_file_type = 1;
+        dsd_input_processing_reset();
+        const int idx[1] = {k_plays[i].file};
+        rc |= expect_int(tag, pb_play(&run, &f, idx, 1), k_plays[i].failed);
+        dsd_frame_log_close(run.opts);
+        rc |= expect_int(tag, count_in_file(log, "FRAME "), k_plays[i].frames);
+        rc |= expect_int(tag, dsd_input_processing_started(), k_plays[i].frames > 0);
+        rc |= expect_int(tag, run.state->mbe_file_type, k_plays[i].type);
+        if (k_plays[i].failed) {
+            rc |= expect_true(tag, strcmp(run.opts->mbe_in_file, "earlier.amb") == 0 && run.opts->mbe_in_f == sentinel);
+        } else {
+            rc |= expect_true(tag, strcmp(run.opts->mbe_in_file, f.path[k_plays[i].file]) == 0
+                                       && run.opts->mbe_in_f == NULL);
+        }
+        if (sentinel != NULL) {
+            (void)fclose(sentinel);
+        }
+        run.opts->mbe_in_f = NULL;
+        (void)dsd_remove_file(log);
+        sdrtrunk_run_close(&run);
+    }
+
+    /* missing, good, bad: two failures, the good file played. */
+    sdrtrunk_run run;
+    if (sdrtrunk_run_open(&run) == 0) {
+        char log[DSD_TEST_PATH_MAX * 2];
+        DSD_SNPRINTF(log, sizeof log, "%s%cframes.log", f.dir, dsd_test_path_sep());
+        DSD_SNPRINTF(run.opts->frame_log_file, sizeof run.opts->frame_log_file, "%s", log);
+        const int idx[3] = {PB_MISSING_AMB, PB_GOOD_AMB, PB_BAD_AMB};
+        rc |= expect_int("outcomes: missing, good, bad fail twice", pb_play(&run, &f, idx, 3), 2);
+        dsd_frame_log_close(run.opts);
+        rc |= expect_int("outcomes: the good file plays", count_in_file(log, "FRAME "), 2);
+        (void)dsd_remove_file(log);
+        sdrtrunk_run_close(&run);
+    }
+
+    /* The public SDRTrunk reader borrows the stream and leaves it open: on a good file, a stopped one and one with no
+       frame (the refused one: test_sdrtrunk_json_refused_file_leaves_the_earlier_call()). */
+    static const struct {
+        int file;
+        int stop;
+    } k_borrow[] = {{PB_GOOD_MBE, 0}, {PB_GOOD_MBE, 1}, {PB_META_MBE, 0}};
+
+    for (size_t i = 0; i < sizeof k_borrow / sizeof k_borrow[0]; i++) {
+        if (sdrtrunk_run_open(&run) != 0) {
+            break;
+        }
+        FILE* in = dsd_fopen_existing_regular_file(f.path[k_borrow[i].file], "rb");
+        rc |= expect_true("outcomes: borrowed stream opened", in != NULL);
+        if (in != NULL) {
+            run.opts->mbe_in_f = in;
+            prepare_gain_stage(run.state);
+            InitAllFecFunction();
+            dsd_exitflag_store(k_borrow[i].stop);
+            read_sdrtrunk_json_format(run.opts, run.state);
+            dsd_exitflag_store(0);
+            rc |= expect_true("outcomes: the borrowed stream is still open", ftell(in) >= 0L);
+            rc |= expect_int("outcomes: the caller closes it", fclose(in), 0);
+            run.opts->mbe_in_f = NULL;
+        }
+        sdrtrunk_run_close(&run);
+    }
+    remove_dir_tree(f.dir);
+    return rc;
+}
+
+/* The offset of the @p n-th (1-based) occurrence of "hex" (with its quotes) in @p json, plus one: its key's first
+   character; -1 for none. */
+static int64_t
+nth_hex_key(const char* json, size_t len, int n) {
+    int seen = 0;
+    for (size_t i = 0; i + 5U <= len; i++) {
+        if (memcmp(json + i, "\"hex\"", 5U) == 0 && ++seen == n) {
+            return (int64_t)i + 1;
+        }
+    }
+    return -1;
+}
+
+/* An export of @p len bytes (embedded NULs kept) through the direct player; the file's result in *@p out. */
+static int
+play_sdrtrunk_json_len(const char* json, size_t len, dsd_opts* opts, dsd_state* state, dsd_mbe_file_result* out) {
+    out->outcome = DSD_MBE_FILE_UNREADABLE;
+    out->frames_played = 0U;
+    out->first_offset = -1;
+    out->first_protocol = -1;
+    InitAllFecFunction();
+    prepare_gain_stage(state);
+    FILE* in = tmpfile();
+    if (in == NULL) {
+        return 1;
+    }
+    if (fwrite(json, 1, len, in) != len || fseek(in, 4L, SEEK_SET) != 0) {
+        (void)fclose(in);
+        return 1;
+    }
+    opts->mbe_in_f = in;
+    *out = dsd_sdrtrunk_json_play(opts, state, in, "", DSD_SDRTRUNK_CALLER_DIRECT);
+    opts->mbe_in_f = NULL;
+    return fclose(in) != 0;
+}
+
+#define GOLDEN_DMR(body) "{\"protocol\":\"DMR\"," body "}"
+#define F18              "\"" K_AMBE_FRAME "\""
+#define F36              "\"" K_P25P1_FRAME "\""
+
+/* One golden row: the export, its length (0: strlen), the walk's outcome, which "hex" occurrence is the first frame
+   played (0: none), the protocol it is read under, the frames played. Each is given apart from the code: a defect in the
+   shared member reader would make the check and the walk agree on a wrong answer. */
+typedef struct {
+    const char* label;
+    const char* json;
+    size_t len;
+    dsd_mbe_file_outcome outcome;
+    int hex_at;
+    dsd_sdrtrunk_proto_id protocol;
+    uint64_t frames;
+} golden_row;
+
+static const char k_golden_nul[] = "{\"protocol\":\"DMR\",\"x\":\"a\0b\",\"frames\":[{\"hex\":" F18 "}]}";
+
+static const golden_row k_golden[] = {
+    /* Each member kind takes the value "hex" (no frame): its guard holds. */
+    {"version takes its value", GOLDEN_DMR("\"version\":\"hex\":" F18), 0, DSD_MBE_FILE_NO_CONTENT, 0, 0, 0},
+    {"a record's protocol takes its value", GOLDEN_DMR("\"protocol\":\"hex\":" F18), 0, DSD_MBE_FILE_NO_CONTENT, 0, 0,
+     0},
+    {"a record's call_type takes its value", GOLDEN_DMR("\"call_type\":\"hex\":" F18), 0, DSD_MBE_FILE_NO_CONTENT, 0, 0,
+     0},
+    {"encrypted takes its value", GOLDEN_DMR("\"encrypted\":\"hex\":" F18), 0, DSD_MBE_FILE_NO_CONTENT, 0, 0, 0},
+    {"a record's to takes its value", GOLDEN_DMR("\"to\":\"hex\":" F18), 0, DSD_MBE_FILE_NO_CONTENT, 0, 0, 0},
+    {"a record's from takes its value", GOLDEN_DMR("\"from\":\"hex\":" F18), 0, DSD_MBE_FILE_NO_CONTENT, 0, 0, 0},
+    {"encryption_algorithm takes its value", GOLDEN_DMR("\"frames\":[{\"encryption_algorithm\":\"hex\":" F18 "}]"), 0,
+     DSD_MBE_FILE_NO_CONTENT, 0, 0, 0},
+    {"encryption_key_id takes its value", GOLDEN_DMR("\"frames\":[{\"encryption_key_id\":\"hex\":" F18 "}]"), 0,
+     DSD_MBE_FILE_NO_CONTENT, 0, 0, 0},
+    {"encryption_mi takes its value", GOLDEN_DMR("\"frames\":[{\"encryption_mi\":\"hex\":" F18 "}]"), 0,
+     DSD_MBE_FILE_NO_CONTENT, 0, 0, 0},
+    {"an NXDN tag takes its value", "{\"protocol\":\"NXDN\",\"frames\":[{\"tag\":\"hex\":" F18 "}]}", 0,
+     DSD_MBE_FILE_NO_CONTENT, 0, 0, 0},
+    {"hex takes its value", GOLDEN_DMR("\"hex\":\"hex\":" F18), 0, DSD_MBE_FILE_NO_CONTENT, 0, 0, 0},
+    {"a frame's time takes its value", GOLDEN_DMR("\"frames\":[{\"time\":\"hex\":" F18 "}]"), 0,
+     DSD_MBE_FILE_NO_CONTENT, 0, 0, 0},
+    /* ... and where its guard does not hold, the "hex" after it is a key: a frame. */
+    {"protocol below the record", GOLDEN_DMR("\"x\":{\"protocol\":\"hex\":" F18 "}"), 0,
+     DSD_MBE_FILE_PLAYED_NONSTANDARD, 1, DSD_SDRTRUNK_PROTO_DMR, 1},
+    {"call_type below the record", GOLDEN_DMR("\"x\":{\"call_type\":\"hex\":" F18 "}"), 0,
+     DSD_MBE_FILE_PLAYED_NONSTANDARD, 1, DSD_SDRTRUNK_PROTO_DMR, 1},
+    {"to below the record", GOLDEN_DMR("\"x\":{\"to\":\"hex\":" F18 "}"), 0, DSD_MBE_FILE_PLAYED_NONSTANDARD, 1,
+     DSD_SDRTRUNK_PROTO_DMR, 1},
+    {"from below the record", GOLDEN_DMR("\"x\":{\"from\":\"hex\":" F18 "}"), 0, DSD_MBE_FILE_PLAYED_NONSTANDARD, 1,
+     DSD_SDRTRUNK_PROTO_DMR, 1},
+    {"a tag outside NXDN", GOLDEN_DMR("\"frames\":[{\"tag\":\"hex\":" F18 "}]"), 0, DSD_MBE_FILE_PLAYED_NONSTANDARD, 1,
+     DSD_SDRTRUNK_PROTO_DMR, 1},
+    {"a time outside a voice frame", GOLDEN_DMR("\"time\":\"hex\":" F18), 0, DSD_MBE_FILE_PLAYED_NONSTANDARD, 1,
+     DSD_SDRTRUNK_PROTO_DMR, 1},
+    {"frames takes no value", GOLDEN_DMR("\"frames\":\"hex\":" F18), 0, DSD_MBE_FILE_PLAYED_NONSTANDARD, 1,
+     DSD_SDRTRUNK_PROTO_DMR, 1},
+    /* A time's value, then an object holding a frame. */
+    {"a frame's time, then an object's hex", GOLDEN_DMR("\"frames\":[{\"time\":\"hex\":{\"hex\":" F18 "}}]"), 0,
+     DSD_MBE_FILE_PLAYED_NONSTANDARD, 2, DSD_SDRTRUNK_PROTO_DMR, 1},
+    /* A "hex" holding an object takes it whole: its own "hex" is no frame. */
+    {"a hex holding an object", GOLDEN_DMR("\"frames\":[{\"hex\":{\"hex\":" F18 "}}]"), 0, DSD_MBE_FILE_NO_CONTENT, 0,
+     0, 0},
+    /* Protocols: unknown text inherits the protocol read before it; each record's own frames are read under its. */
+    {"DMR with no frames, then LTR with one",
+     "{\"protocol\":\"DMR\",\"frames\":[]}\n{\"protocol\":\"LTR\",\"hex\":" F18 "}", 0, DSD_MBE_FILE_PLAYED_NONSTANDARD,
+     1, DSD_SDRTRUNK_PROTO_DMR, 1},
+    {"LTR with a frame, then DMR with one",
+     "{\"protocol\":\"LTR\",\"hex\":" F18 "}\n{\"protocol\":\"DMR\",\"hex\":" F18 "}", 0,
+     DSD_MBE_FILE_PLAYED_NONSTANDARD, 2, DSD_SDRTRUNK_PROTO_DMR, 1},
+    {"DMR with no frames, then P25 Phase 2 with one",
+     "{\"protocol\":\"DMR\",\"frames\":[]}\n{\"protocol\":\"APCO25-PHASE2\",\"hex\":" F18 "}", 0,
+     DSD_MBE_FILE_PLAYED_NONSTANDARD, 1, DSD_SDRTRUNK_PROTO_P25P2, 1},
+    {"P25 Phase 2 with no frames, then DMR with one",
+     "{\"protocol\":\"APCO25-PHASE2\",\"frames\":[]}\n{\"protocol\":\"DMR\",\"hex\":" F18 "}", 0,
+     DSD_MBE_FILE_PLAYED_NONSTANDARD, 1, DSD_SDRTRUNK_PROTO_DMR, 1},
+    {"DMRX is DMR", "{\"protocol\":\"DMRX\",\"hex\":" F18 "}", 0, DSD_MBE_FILE_PLAYED_NONSTANDARD, 1,
+     DSD_SDRTRUNK_PROTO_DMR, 1},
+    {"APCO25-PHASE1X is P25 Phase 1", "{\"protocol\":\"APCO25-PHASE1X\",\"hex\":" F36 "}", 0,
+     DSD_MBE_FILE_PLAYED_NONSTANDARD, 1, DSD_SDRTRUNK_PROTO_P25P1, 1},
+    {"APCO25-PHASE2X is P25 Phase 2", "{\"protocol\":\"APCO25-PHASE2X\",\"hex\":" F18 "}", 0,
+     DSD_MBE_FILE_PLAYED_NONSTANDARD, 1, DSD_SDRTRUNK_PROTO_P25P2, 1},
+    {"NXDN48 is no protocol", "{\"protocol\":\"NXDN48\",\"hex\":" F18 "}", 0, DSD_MBE_FILE_NO_CONTENT, 0, 0, 0},
+    {"nxdn is no protocol", "{\"protocol\":\"nxdn\",\"hex\":" F18 "}", 0, DSD_MBE_FILE_NO_CONTENT, 0, 0, 0},
+    {"NXDN after DMR", "{\"protocol\":\"DMR\",\"frames\":[]}\n{\"protocol\":\"NXDN\",\"hex\":" F18 "}", 0,
+     DSD_MBE_FILE_PLAYED_NONSTANDARD, 1, DSD_SDRTRUNK_PROTO_NXDN, 1},
+    {"a 36-digit frame is no AMBE frame", "{\"protocol\":\"DMR\",\"hex\":" F36 "}", 0, DSD_MBE_FILE_NO_CONTENT, 0, 0,
+     0},
+    {"an 18-digit frame is no P25 Phase 1 frame", "{\"protocol\":\"APCO25-PHASE1\",\"hex\":" F18 "}", 0,
+     DSD_MBE_FILE_NO_CONTENT, 0, 0, 0},
+    /* Which "hex" is the first played. */
+    {"record-level frames: the first valid", GOLDEN_DMR("\"hex\":\"00zz\",\"hex\":" F18 ",\"hex\":" F18), 0,
+     DSD_MBE_FILE_PLAYED_NONSTANDARD, 2, DSD_SDRTRUNK_PROTO_DMR, 2},
+    {"two frames in one frame object: the first", GOLDEN_DMR("\"frames\":[{\"hex\":" F18 ",\"hex\":" F18 "}]"), 0,
+     DSD_MBE_FILE_PLAYED_NONSTANDARD, 1, DSD_SDRTRUNK_PROTO_DMR, 2},
+    {"a nested hex", GOLDEN_DMR("\"frames\":[{\"x\":{\"hex\":" F18 "}}]"), 0, DSD_MBE_FILE_PLAYED_NONSTANDARD, 1,
+     DSD_SDRTRUNK_PROTO_DMR, 1},
+    {"a record-level hex", GOLDEN_DMR("\"hex\":" F18), 0, DSD_MBE_FILE_PLAYED_NONSTANDARD, 1, DSD_SDRTRUNK_PROTO_DMR,
+     1},
+    {"a malformed frame before a good one", GOLDEN_DMR("\"frames\":[{\"hex\":\"00zz\"},{\"hex\":" F18 "}]"), 0,
+     DSD_MBE_FILE_PLAYED_NONSTANDARD, 2, DSD_SDRTRUNK_PROTO_DMR, 1},
+    {"a metadata object's frames and time first",
+     GOLDEN_DMR("\"metadata\":{\"frames\":[{\"time\":1700000000000}]},\"frames\":[{\"time\":1700000123456,\"hex\":" F18
+                "}]"),
+     0, DSD_MBE_FILE_PLAYED_NONSTANDARD, 1, DSD_SDRTRUNK_PROTO_DMR, 1},
+    {"a top-level array of records",
+     "[{\"protocol\":\"DMR\",\"frames\":[{\"hex\":" F18 "}]},{\"protocol\":\"DMR\",\"frames\":[{\"hex\":" F18 "}]}]", 0,
+     DSD_MBE_FILE_PLAYED_NONSTANDARD, 1, DSD_SDRTRUNK_PROTO_DMR, 2},
+    {"frames written with an escape", GOLDEN_DMR("\"fr\\u0061mes\":[{\"hex\":" F18 "}]"), 0,
+     DSD_MBE_FILE_PLAYED_NONSTANDARD, 1, DSD_SDRTRUNK_PROTO_DMR, 1},
+    {"an embedded NUL before the first frame", k_golden_nul, sizeof k_golden_nul - 1U, DSD_MBE_FILE_NO_CONTENT, 0, 0,
+     0},
+    {"no frames", GOLDEN_DMR("\"frames\":[]"), 0, DSD_MBE_FILE_NO_CONTENT, 0, 0, 0},
+    {"a standard export", GOLDEN_DMR("\"frames\":[{\"hex\":" F18 "}]"), 0, DSD_MBE_FILE_PLAYED, 1,
+     DSD_SDRTRUNK_PROTO_DMR, 1},
+};
+
+/* The member reader both passes use (C7, T4, T5, U3, U4): for each golden row, the check pass's verdict (and that it
+   writes nothing) and the walk's (its outcome, first frame's offset and protocol, frames played); a file with no frame
+   leaves the earlier call, its row, and the processed-input marker as they were. */
+static int
+test_sdrtrunk_json_member_golden(void) {
+    int rc = 0;
+    for (size_t i = 0; i < sizeof k_golden / sizeof k_golden[0]; i++) {
+        const golden_row* row = &k_golden[i];
+        const size_t len = row->len != 0U ? row->len : strlen(row->json);
+        const int64_t want_offset = row->hex_at != 0 ? nth_hex_key(row->json, len, row->hex_at) : -1;
+        char tag[200];
+        char* text = (char*)malloc(len + 1U);
+        if (text == NULL) {
+            return expect_true("golden: allocated", 0);
+        }
+        DSD_MEMCPY(text, row->json, len);
+        text[len] = '\0';
+        const dsd_sdrtrunk_check_result check = dsd_sdrtrunk_json_check_text(text, len);
+        DSD_SNPRINTF(tag, sizeof tag, "golden '%s': the check pass", row->label);
+        rc |= expect_int(tag, (int)check.status,
+                         row->hex_at != 0 ? DSD_SDRTRUNK_CHECK_ELIGIBLE : DSD_SDRTRUNK_CHECK_NO_CONTENT);
+        rc |= expect_true(tag, check.offset == want_offset && (int)check.protocol == (int)row->protocol);
+        rc |= expect_true(tag, memcmp(text, row->json, len) == 0);
+        if (check.offset != want_offset || (int)check.protocol != (int)row->protocol) {
+            DSD_FPRINTF(stderr, "  %s: offset %lld protocol %d, want %lld %d\n", tag, (long long)check.offset,
+                        (int)check.protocol, (long long)want_offset, (int)row->protocol);
+        }
+        free(text);
+
+        sdrtrunk_run run;
+        if (sdrtrunk_run_open(&run) != 0) {
+            return expect_true("golden: run allocated", 0);
+        }
+        const dsd_call_observation earlier = {
+            .protocol = DSD_SYNC_DMR_BS_DATA_POS,
+            .slot = 0U,
+            .kind = DSD_CALL_KIND_GROUP_VOICE,
+            .ota_target_id = 77U,
+            .policy_target_id = 77U,
+        };
+        (void)dsd_call_state_observe(run.state, &earlier, DSD_CALL_BOUNDARY_BEGIN);
+        dsd_call_snapshot before;
+        DSD_MEMSET(&before, 0, sizeof before);
+        (void)dsd_call_state_get(run.state, 0U, &before);
+        dsd_input_processing_reset();
+        dsd_mbe_file_result result;
+        rc |= play_sdrtrunk_json_len(row->json, len, run.opts, run.state, &result);
+        DSD_SNPRINTF(tag, sizeof tag, "golden '%s': the walk", row->label);
+        rc |= expect_int(tag, (int)result.outcome, (int)row->outcome);
+        rc |= expect_true(tag, result.frames_played == row->frames && result.first_offset == want_offset
+                                   && result.first_protocol == (int)row->protocol);
+        if (result.frames_played != row->frames || result.first_offset != want_offset
+            || result.first_protocol != (int)row->protocol) {
+            DSD_FPRINTF(stderr, "  %s: %llu frames, offset %lld protocol %d\n", tag,
+                        (unsigned long long)result.frames_played, (long long)result.first_offset,
+                        result.first_protocol);
+        }
+        if (row->outcome == DSD_MBE_FILE_NO_CONTENT) {
+            dsd_call_snapshot after;
+            DSD_MEMSET(&after, 0, sizeof after);
+            (void)dsd_call_state_get(run.state, 0U, &after);
+            DSD_SNPRINTF(tag, sizeof tag, "golden '%s': nothing changed", row->label);
+            rc |= expect_true(tag, after.epoch == before.epoch && after.phase == DSD_CALL_PHASE_ACTIVE
+                                       && after.ota_target_id == 77U && sdrtrunk_committed_row(run.state, 77U) == NULL
+                                       && !dsd_input_processing_started());
+        }
+        if (strcmp(row->label, "a metadata object's frames and time first") == 0) {
+            rc |= expect_u64("golden: the row is stamped from the real frame's time",
+                             (uint64_t)run.state->event_history_s[0].Event_History_Items[0].event_time, 1700000123ULL);
+        }
+        sdrtrunk_run_close(&run);
+    }
+    return rc;
+}
+
+/* What a run leaves that a file which does not commit must not change. */
+typedef struct {
+    int failed;
+    int frames_logged;
+    int captures;
+    uint64_t capture_sum;
+    long capture_bytes;
+    uint64_t epoch;
+    int phase;
+    uint64_t pending;
+    int speech_l;
+    int speech_k;
+    float speech_w0;
+    int file_type;
+    int synctype;
+    int payload_algid;
+    int payload_keyid;
+    unsigned long long payload_mi;
+    unsigned long long key_r;
+    int chain_frames;
+    double chain_sum;
+    char log[4096];
+} pb_snapshot;
+
+static double g_chain_sum;
+static int g_chain_frames;
+
+static void
+pb_chain_observe(void* ctx, int slot, const float* frame, const dsd_voice_frame_info* info) {
+    (void)ctx;
+    (void)info;
+    g_chain_frames++;
+    for (int i = 0; frame != NULL && i < 160; i++) {
+        g_chain_sum += (double)frame[i] * (double)(slot + 1) * (double)(i + 1);
+    }
+}
+
+typedef struct {
+    uint64_t sum;
+    long bytes;
+    int count;
+    const char* dir;
+} pb_capture_ctx;
+
+static int
+pb_capture_entry(const char* name, void* user) {
+    pb_capture_ctx* c = (pb_capture_ctx*)user;
+    if (!has_suffix(name, ".amb") && !has_suffix(name, ".imb") && !has_suffix(name, ".dmb")) {
+        return 0;
+    }
+    char path[DSD_TEST_PATH_MAX * 2];
+    DSD_SNPRINTF(path, sizeof path, "%s%c%s", c->dir, dsd_test_path_sep(), name);
+    FILE* f = dsd_fopen_existing_regular_file(path, "rb");
+    if (f == NULL) {
+        return 0;
+    }
+    int ch;
+    uint64_t at = 1U;
+    while ((ch = fgetc(f)) != EOF) {
+        c->sum += (uint64_t)(unsigned char)ch * at++;
+        c->bytes++;
+    }
+    (void)fclose(f);
+    c->count++;
+    return 0;
+}
+
+/* Plays first.mbe, then @p next (-1: none) of @p f, with the frame log and the MBE capture on in @p work, and takes
+   what the run left. */
+static int
+pb_snapshot_run(pb_files* f, int first, int next, const char* work, pb_snapshot* out) {
+    DSD_MEMSET(out, 0, sizeof *out);
+    sdrtrunk_run run;
+    if (sdrtrunk_run_open(&run) != 0) {
+        return 1;
+    }
+    char log[DSD_TEST_PATH_MAX * 2];
+    char cap[DSD_TEST_PATH_MAX * 2];
+    DSD_SNPRINTF(log, sizeof log, "%s%cframes.log", work, dsd_test_path_sep());
+    DSD_SNPRINTF(cap, sizeof cap, "%s%ccap", work, dsd_test_path_sep());
+    (void)dsd_mkdir(cap, 0700);
+    DSD_SNPRINTF(run.opts->frame_log_file, sizeof run.opts->frame_log_file, "%s", log);
+    DSD_SNPRINTF(run.opts->mbe_out_dir, sizeof run.opts->mbe_out_dir, "%s%c", cap, dsd_test_path_sep());
+    g_chain_sum = 0.0;
+    g_chain_frames = 0;
+    dsd_voice_chain_set_observer_for_test(pb_chain_observe, NULL);
+    const int idx[2] = {first, next};
+    out->failed = pb_play(&run, f, idx, next >= 0 ? 2 : 1);
+    dsd_voice_chain_set_observer_for_test(NULL, NULL);
+    out->chain_frames = g_chain_frames;
+    out->chain_sum = g_chain_sum;
+    if (run.opts->mbe_out_f != NULL) {
+        closeMbeOutFile(run.opts, run.state);
+    }
+    dsd_frame_log_close(run.opts);
+    FILE* lf = dsd_fopen_existing_regular_file(log, "rb");
+    if (lf != NULL) {
+        const size_t n = fread(out->log, 1, sizeof out->log - 1U, lf);
+        out->log[n] = '\0';
+        (void)fclose(lf);
+    }
+    out->frames_logged = count_in_file(log, "FRAME ");
+    pb_capture_ctx c = {0U, 0L, 0, cap};
+    (void)dsd_dir_list(cap, pb_capture_entry, &c);
+    out->captures = c.count;
+    out->capture_sum = c.sum;
+    out->capture_bytes = c.bytes;
+    dsd_call_snapshot call;
+    DSD_MEMSET(&call, 0, sizeof call);
+    (void)dsd_call_state_get(run.state, 0U, &call);
+    out->epoch = call.epoch;
+    out->phase = (int)call.phase;
+    out->pending = dsd_call_state_pending_row_epoch(run.state, 0U);
+    out->speech_l = run.state->prev_mp->L;
+    out->speech_k = run.state->prev_mp->K;
+    out->speech_w0 = run.state->prev_mp->w0;
+    out->file_type = run.state->mbe_file_type;
+    out->synctype = run.state->synctype;
+    out->payload_algid = run.state->payload_algid;
+    out->payload_keyid = run.state->payload_keyid;
+    out->payload_mi = run.state->payload_mi;
+    out->key_r = run.state->R;
+    sdrtrunk_run_close(&run);
+    (void)dsd_remove_file(log);
+    remove_dir_tree(cap);
+    return 0;
+}
+
+static int
+pb_snapshot_same(const char* tag, const pb_snapshot* a, const pb_snapshot* b) {
+    const int same = a->frames_logged == b->frames_logged && strcmp(a->log, b->log) == 0 && a->captures == b->captures
+                     && a->capture_sum == b->capture_sum && a->capture_bytes == b->capture_bytes && a->epoch == b->epoch
+                     && a->phase == b->phase && a->pending == b->pending && a->speech_l == b->speech_l
+                     && a->speech_k == b->speech_k && fabsf(a->speech_w0 - b->speech_w0) < 1e-6f
+                     && a->file_type == b->file_type && a->synctype == b->synctype
+                     && a->payload_algid == b->payload_algid && a->payload_keyid == b->payload_keyid
+                     && a->payload_mi == b->payload_mi && a->key_r == b->key_r && a->chain_frames == b->chain_frames
+                     && fabs(a->chain_sum - b->chain_sum) < 1e-6;
+    if (!same) {
+        DSD_FPRINTF(stderr,
+                    "%s: frames %d/%d captures %d/%d (%ld/%ld bytes) epoch %llu/%llu phase %d/%d pending %llu/%llu "
+                    "speech L %d/%d type %d/%d sync %d/%d chain %d/%d\n",
+                    tag, a->frames_logged, b->frames_logged, a->captures, b->captures, a->capture_bytes,
+                    b->capture_bytes, (unsigned long long)a->epoch, (unsigned long long)b->epoch, a->phase, b->phase,
+                    (unsigned long long)a->pending, (unsigned long long)b->pending, a->speech_l, b->speech_l,
+                    a->file_type, b->file_type, a->synctype, b->synctype, a->chain_frames, b->chain_frames);
+    }
+    return expect_true(tag, same);
+}
+
+/* The check hook's looks (dsd_sdrtrunk_test_set_check_hook()): how many, and the offset at or past which one raises
+   Stop (SIZE_MAX: never). */
+static struct {
+    int calls;
+    size_t last;
+    size_t stop_at;
+} g_check_polls;
+
+static void
+check_poll_hook(size_t offset) {
+    g_check_polls.calls++;
+    g_check_polls.last = offset;
+    if (offset >= g_check_polls.stop_at) {
+        dsd_exitflag_store(1);
+    }
+}
+
+/* A file that holds nothing the reader plays changes nothing (T11, U7): first.mbe then the file leaves what first.mbe
+   alone leaves -- the frame log, the capture files, slot 0's call and pending row, the speech decoder, the file type,
+   the protocol, the payload and key fields, and what the voice chain was given -- and fails once. Played alone, with
+   the marker reset first, each leaves the marker clear, and so does each Stop before an export commits. */
+static int
+test_playback_unplayable_file_changes_nothing(void) {
+    pb_files f;
+    int rc = expect_int("changes nothing: files written", pb_files_open(&f), 0);
+    char work[DSD_TEST_PATH_MAX];
+    if (rc != 0 || dsd_test_path_join(work, sizeof work, f.dir, "") != 0) {
+        remove_dir_tree(f.dir);
+        return 1;
+    }
+    pb_snapshot alone;
+    rc |= pb_snapshot_run(&f, PB_GOOD_MBE, -1, f.dir, &alone);
+    rc |= expect_int("changes nothing: first.mbe alone plays", alone.failed, 0);
+    rc |= expect_true("changes nothing: first.mbe alone logs and captures its frame",
+                      alone.frames_logged == 1 && alone.captures == 1 && alone.chain_frames == 1);
+    static const int k_unplayable[] = {PB_COOKIE_IMB, PB_PART_AMB, PB_META_MBE, PB_MAL_MBE, PB_UNSUP_MBE};
+    for (size_t i = 0; i < sizeof k_unplayable / sizeof k_unplayable[0]; i++) {
+        char tag[160];
+        DSD_SNPRINTF(tag, sizeof tag, "changes nothing: first.mbe then file %d", k_unplayable[i]);
+        pb_snapshot then;
+        rc |= pb_snapshot_run(&f, PB_GOOD_MBE, k_unplayable[i], f.dir, &then);
+        rc |= expect_int(tag, then.failed, 1);
+        rc |= pb_snapshot_same(tag, &alone, &then);
+        /* Alone, with the marker reset: still clear. */
+        sdrtrunk_run run;
+        if (sdrtrunk_run_open(&run) == 0) {
+            dsd_input_processing_reset();
+            const int idx[1] = {k_unplayable[i]};
+            rc |= expect_int(tag, pb_play(&run, &f, idx, 1), 1);
+            rc |= expect_true(tag, !dsd_input_processing_started());
+            sdrtrunk_run_close(&run);
+        }
+    }
+    /* Each Stop before an export commits: in its shape check (its last look) and in its check pass (its first); a Stop
+       in its read: test_sdrtrunk_json_stop_during_the_read(). */
+    for (int phase = 0; phase < 2; phase++) {
+        sdrtrunk_run run;
+        if (sdrtrunk_run_open(&run) != 0) {
+            break;
+        }
+        dsd_input_processing_reset();
+        DSD_MEMSET(&g_shape_polls, 0, sizeof g_shape_polls);
+        DSD_MEMSET(&g_check_polls, 0, sizeof g_check_polls);
+        g_shape_polls.stop_after = phase == 0 ? 1U : 0U;
+        g_check_polls.stop_at = phase == 1 ? 0U : SIZE_MAX;
+        dsd_sdrtrunk_test_set_shape_poll_hook(shape_poll_hook);
+        dsd_sdrtrunk_test_set_check_hook(check_poll_hook);
+        const int idx[1] = {PB_GOOD_MBE};
+        const char* tag =
+            phase == 0 ? "changes nothing: Stop in the shape check" : "changes nothing: Stop in the check";
+        rc |= expect_int(tag, pb_play(&run, &f, idx, 1), 0);
+        dsd_sdrtrunk_test_set_shape_poll_hook(NULL);
+        dsd_sdrtrunk_test_set_check_hook(NULL);
+        dsd_exitflag_store(0);
+        rc |= expect_true(tag, !dsd_input_processing_started() && run.opts->mbe_in_file[0] == '\0'
+                                   && (phase == 0 ? g_check_polls.calls == 0 : g_check_polls.calls > 0));
+        sdrtrunk_run_close(&run);
+    }
+    remove_dir_tree(f.dir);
+    return rc;
+}
+
+/* The check pass looks at Stop after each member it reads, the eligible member and the end of the text included: a
+   Stop raised from its hook there ends the file before anything of it changes (the earlier call goes on, the marker
+   stays clear), with no Stop from the shape check; and a file stopped there fails nothing, so a playlist of a missing
+   file and it fails once. */
+static int
+test_sdrtrunk_json_check_pass_stops(void) {
+    static const char k_eligible[] = GOLDEN_DMR("\"version\":2,\"frames\":[{\"hex\":" F18 "}]");
+    static const char k_none[] = GOLDEN_DMR("\"version\":2,\"frames\":[]");
+    int rc = 0;
+    for (int row = 0; row < 2; row++) {
+        const char* json = row == 0 ? k_eligible : k_none;
+        const size_t len = strlen(json);
+        sdrtrunk_run run;
+        if (sdrtrunk_run_open(&run) != 0) {
+            return expect_true("check pass stops: allocated", 0);
+        }
+        const dsd_call_observation earlier = {
+            .protocol = DSD_SYNC_DMR_BS_DATA_POS,
+            .slot = 0U,
+            .kind = DSD_CALL_KIND_GROUP_VOICE,
+            .ota_target_id = 77U,
+            .policy_target_id = 77U,
+        };
+        (void)dsd_call_state_observe(run.state, &earlier, DSD_CALL_BOUNDARY_BEGIN);
+        dsd_call_snapshot before;
+        DSD_MEMSET(&before, 0, sizeof before);
+        (void)dsd_call_state_get(run.state, 0U, &before);
+        DSD_MEMSET(&g_check_polls, 0, sizeof g_check_polls);
+        DSD_MEMSET(&g_shape_polls, 0, sizeof g_shape_polls);
+        /* At the eligible frame: the look after its member (its value's closing quote passed); at the end: the
+           text's size. */
+        g_check_polls.stop_at = row == 0 ? (size_t)(strstr(json, K_AMBE_FRAME) - json) + 18U + 1U : len;
+        dsd_sdrtrunk_test_set_check_hook(check_poll_hook);
+        dsd_sdrtrunk_test_set_shape_poll_hook(shape_poll_hook);
+        dsd_input_processing_reset();
+        dsd_mbe_file_result result;
+        rc |= play_sdrtrunk_json(json, run.opts, run.state, &result);
+        dsd_sdrtrunk_test_set_check_hook(NULL);
+        dsd_sdrtrunk_test_set_shape_poll_hook(NULL);
+        dsd_exitflag_store(0);
+        const char* tag = row == 0 ? "check pass stops at the eligible frame" : "check pass stops at the end of text";
+        rc |= expect_int(tag, (int)result.outcome, DSD_MBE_FILE_STOPPED);
+        rc |= expect_true(tag, g_check_polls.calls > 0 && g_check_polls.last == g_check_polls.stop_at
+                                   && g_shape_polls.polls > 0 && result.frames_played == 0U
+                                   && !dsd_input_processing_started());
+        dsd_call_snapshot after;
+        DSD_MEMSET(&after, 0, sizeof after);
+        (void)dsd_call_state_get(run.state, 0U, &after);
+        rc |= expect_true(tag, after.epoch == before.epoch && after.phase == DSD_CALL_PHASE_ACTIVE
+                                   && after.ota_target_id == 77U);
+        sdrtrunk_run_close(&run);
+    }
+    /* missing.amb, then a file stopped in its check pass: one failure. */
+    pb_files f;
+    rc |= expect_int("check pass stops: files written", pb_files_open(&f), 0);
+    sdrtrunk_run run;
+    if (sdrtrunk_run_open(&run) == 0) {
+        DSD_MEMSET(&g_check_polls, 0, sizeof g_check_polls);
+        g_check_polls.stop_at = 0U;
+        dsd_sdrtrunk_test_set_check_hook(check_poll_hook);
+        const int idx[2] = {PB_MISSING_AMB, PB_GOOD_MBE};
+        rc |= expect_int("check pass stops: missing, then stopped: one failure", pb_play(&run, &f, idx, 2), 1);
+        dsd_sdrtrunk_test_set_check_hook(NULL);
+        dsd_exitflag_store(0);
+        sdrtrunk_run_close(&run);
+    }
+    remove_dir_tree(f.dir);
+    return rc;
+}
+
+/* The documented limit (C7): a Stop that comes after an export commits and before its first frame plays -- here
+   raised by the malformed-frame warning in front of its good frame -- ends the file as the walk always has: STOPPED,
+   no failure, no frame played, and the earlier call ended. */
+static int
+test_sdrtrunk_json_stop_after_the_commit(void) {
+    static const char json[] = GOLDEN_DMR("\"version\":2,\"frames\":[{\"hex\":\"00zz\"},{\"hex\":" F18 "}]");
+    sdrtrunk_run run;
+    if (sdrtrunk_run_open(&run) != 0) {
+        return expect_true("stop after the commit: allocated", 0);
+    }
+    const dsd_call_observation earlier = {
+        .protocol = DSD_SYNC_DMR_BS_DATA_POS,
+        .slot = 0U,
+        .kind = DSD_CALL_KIND_GROUP_VOICE,
+        .ota_target_id = 77U,
+        .policy_target_id = 77U,
+    };
+    (void)dsd_call_state_observe(run.state, &earlier, DSD_CALL_BOUNDARY_BEGIN);
+    dsd_call_snapshot before;
+    DSD_MEMSET(&before, 0, sizeof before);
+    (void)dsd_call_state_get(run.state, 0U, &before);
+    g_tap_stops = 0;
+    g_tap_stop_on = "Skipping malformed SDRTrunk MBE voice frame";
+    dsd_mbe_file_result result;
+    int rc = play_sdrtrunk_json(json, run.opts, run.state, &result);
+    g_tap_stop_on = NULL;
+    dsd_exitflag_store(0);
+    rc |= expect_int("stop after the commit: the warning raised it", g_tap_stops, 1);
+    rc |= expect_int("stop after the commit: stopped", (int)result.outcome, DSD_MBE_FILE_STOPPED);
+    rc |= expect_true("stop after the commit: not a failure", !dsd_mbe_file_outcome_failed(result.outcome));
+    rc |= expect_true("stop after the commit: no frame played", result.frames_played == 0U);
+    dsd_call_snapshot after;
+    DSD_MEMSET(&after, 0, sizeof after);
+    (void)dsd_call_state_get(run.state, 0U, &after);
+    rc |=
+        expect_true("stop after the commit: the earlier call ended",
+                    after.epoch != before.epoch || after.phase != DSD_CALL_PHASE_ACTIVE || after.ota_target_id != 77U);
+    sdrtrunk_run_close(&run);
+    return rc;
+}
+
+/* The lost-frame comparison with the lost frame first (T17): the frames after it decrypt with their own bits, as in the
+   call played whole. P25 Phase 1 v1 and v2 RC4, DMR RC4, NXDN DES-OFB, and DMR AES-128 from its late-entry MI. */
+static int
+test_sdrtrunk_json_lost_frame_at_zero(void) {
+    InitAllFecFunction();
+
+    static const struct {
+        const char* label;
+        const char* head;
+        size_t digits;
+        size_t record;
+        int dmr_keys;
+    } k_cases[] = {
+        {"P25 Phase 1 v2 RC4",
+         "{\"version\":\"2\",\"protocol\":\"APCO25-PHASE1\",\"call_type\":\"GROUP\",\"to\":\"1\",\"from\":\"2\","
+         "\"encrypted\":\"true\",\"encryption_algorithm\":\"170\",\"encryption_key_id\":\"7\","
+         "\"encryption_mi\":\"0011223344556677\",\"frames\":[",
+         36, 12, 0},
+        {"P25 Phase 1 v1 RC4",
+         "{\"version\":\"1\",\"protocol\":\"APCO25-PHASE1\",\"call_type\":\"GROUP\",\"to\":\"1\",\"from\":\"2\","
+         "\"encrypted\":\"true\",\"encryption_algorithm\":\"170\",\"encryption_key_id\":\"7\","
+         "\"encryption_mi\":\"0011223344556677\",\"frames\":[",
+         36, 12, 0},
+        {"DMR RC4",
+         "{\"version\":\"2\",\"protocol\":\"DMR\",\"call_type\":\"GROUP\",\"to\":\"1\",\"from\":\"2\","
+         "\"encrypted\":\"true\",\"encryption_algorithm\":\"33\",\"encryption_key_id\":\"123\","
+         "\"encryption_mi\":\"001122334455667788\",\"frames\":[",
+         18, 8, 1},
+    };
+
+    int rc = 0;
+    for (size_t c = 0; c < sizeof k_cases / sizeof k_cases[0]; c++) {
+        rc |= lost_frame_case_at(k_cases[c].label, k_cases[c].head, k_cases[c].digits, k_cases[c].record,
+                                 k_cases[c].dmr_keys, NULL, 0);
+    }
+
+    dsd_state* nxdn = nxdn_replay_test_state(2);
+    if (!nxdn) {
+        return 1;
+    }
+    char json[8000];
+    size_t off = (size_t)DSD_SNPRINTF(json, sizeof json,
+                                      "{\"protocol\":\"NXDN\",\"version\":2,\"encrypted\":true,"
+                                      "\"encryption_algorithm\":2,\"encryption_key_id\":1,"
+                                      "\"encryption_mi\":\"ABCDEF1234567890\",\"frames\":[");
+    for (size_t i = 0; i < 32U && off < sizeof json; i++) {
+        off += (size_t)DSD_SNPRINTF(json + off, sizeof json - off, "%s{", i ? "," : "");
+        if (i % 4U == 0U) {
+            off += (size_t)DSD_SNPRINTF(json + off, sizeof json - off, "\"tag\":\"SACCH %u\",",
+                                        (unsigned)((i / 4U) % 4U + 1U));
+        }
+        off += (size_t)DSD_SNPRINTF(json + off, sizeof json - off, "\"hex\":\"%s\"}",
+                                    i == 0U ? "ZZZZZZZZZZZZZZZZZZ" : nxdn_des_ofb_frames[i]);
+    }
+    if (off < sizeof json) {
+        (void)DSD_SNPRINTF(json + off, sizeof json - off, "]}");
+    }
+    unsigned char records[32U * 8U];
+    size_t size = 0;
+    rc |=
+        capture_sdrtrunk_replay_records("lost frame at zero: NXDN DES-OFB", json, nxdn, records, sizeof records, &size);
+    rc |= expect_nxdn_tone_records(records, size, 31U);
+    dsd_state_ext_free_all(nxdn);
+    free(nxdn);
+
+    /* DMR AES-128, its MI and algorithm named: the superframe's first frame lost, the next three decrypt to theirs. */
+    static const unsigned char k_plain[3][7] = {{0xE8, 0x10, 0xDF, 0x89, 0xE7, 0x77, 0x01},
+                                                {0xF8, 0x28, 0xF0, 0x51, 0x8C, 0xCA, 0x00},
+                                                {0xF8, 0x2B, 0x06, 0x5E, 0x04, 0x7D, 0x00}};
+    dsd_state* aes = (dsd_state*)calloc(1, sizeof *aes);
+    if (aes == NULL) {
+        return 1;
+    }
+    static const unsigned k_offsets[4] = {0, 0x101, 0x201, 0x301};
+    static const unsigned long long k_key[4] = {0ULL, 0xBCDEFA1234567890ULL, 0ULL, 0ULL};
+    aes->keyloader = 1;
+    aes->K1 = k_key[0];
+    aes->K2 = k_key[1];
+    aes->K3 = k_key[2];
+    aes->K4 = k_key[3];
+    for (unsigned k = 0; k < 4U; k++) {
+        aes->rkey_array[2U + k_offsets[k]] = k_key[k];
+        aes->rkey_array_loaded[2U + k_offsets[k]] = 1;
+    }
+    off = (size_t)DSD_SNPRINTF(
+        json, sizeof json,
+        "{\"protocol\":\"DMR\",\"version\":2,\"encrypted\":true,\"encryption_mi\":\"AA6A4E7F\","
+        "\"encryption_algorithm\":36,\"encryption_key_id\":2,\"frames\":[{\"hex\":\"ZZZZZZZZZZZZZZZZZZ\"}");
+    for (size_t i = 37; i < 40U; i++) {
+        off += (size_t)DSD_SNPRINTF(json + off, sizeof json - off, ",{\"hex\":\"%s\"}", dmr_aes128_capture[i]);
+    }
+    (void)DSD_SNPRINTF(json + off, sizeof json - off, "]}");
+    unsigned char aes_records[3U * 8U];
+    rc |= capture_sdrtrunk_replay_records("lost frame at zero: DMR AES-128", json, aes, aes_records, sizeof aes_records,
+                                          &size);
+    rc |= expect_true("lost frame at zero: DMR AES-128 plays the three after it", size == sizeof aes_records);
+    for (size_t i = 0; i < 3U && size == sizeof aes_records; i++) {
+        rc |= expect_true("lost frame at zero: DMR AES-128 frames with their own bits",
+                          memcmp(aes_records + i * 8U + 1U, k_plain[i], 7U) == 0);
+    }
+    dsd_state_ext_free_all(aes);
+    free(aes);
+    return rc;
+}
+
+/* A playable export whose first record's protocol has no frame captures only the later protocol's frame (control):
+   the capture is created by the first frame recorded under a protocol. */
+static int
+test_sdrtrunk_json_capture_waits_for_a_later_protocols_frame(void) {
+    char dir[DSD_TEST_PATH_MAX];
+    if (!dsd_test_mkdtemp(dir, sizeof dir, "dsdneo_sdrtrunk_later_capture")) {
+        return expect_true("later capture: temp folder", 0);
+    }
+    sdrtrunk_run run;
+    if (sdrtrunk_run_open(&run) != 0) {
+        remove_dir_tree(dir);
+        return expect_true("later capture: allocated", 0);
+    }
+    DSD_SNPRINTF(run.opts->mbe_out_dir, sizeof run.opts->mbe_out_dir, "%s%c", dir, dsd_test_path_sep());
+    int rc = play_sdrtrunk_json_frames(
+        "later capture: the DMR frame plays",
+        "{\"protocol\":\"APCO25-PHASE1\",\"frames\":[]}\n{\"protocol\":\"DMR\",\"frames\":[{\"hex\":" F18 "}]}",
+        run.opts, run.state, 1U);
+    if (run.opts->mbe_out_f != NULL) {
+        closeMbeOutFile(run.opts, run.state);
+    }
+    rc |= expect_int("later capture: one AMBE capture", count_capture_files(dir, ".amb", NULL), 1);
+    rc |= expect_int("later capture: no IMBE capture", count_capture_files(dir, ".imb", NULL), 0);
+    sdrtrunk_run_close(&run);
+    remove_dir_tree(dir);
+    return rc;
+}
+
 int
 main(void) {
     int rc = 0;
+    dsd_neo_log_set_tap(playback_log_tap, NULL);
 
     rc |= test_imbe_save_read_roundtrip();
     rc |= test_ambe_save_read_roundtrip_and_slot2();
@@ -5602,6 +6746,15 @@ main(void) {
     rc |= test_close_and_rename_wav_names_each_endpoint();
     rc |= test_close_and_rename_wav_stream_off_skips_export();
     rc |= test_close_and_rename_wav_names_an_nfm_recording();
+    /* Issue #1037 part 2: the outcome of a played file. */
+    rc |= test_mbe_file_read_record_tells_the_ends_apart();
+    rc |= test_playback_file_outcomes();
+    rc |= test_sdrtrunk_json_member_golden();
+    rc |= test_playback_unplayable_file_changes_nothing();
+    rc |= test_sdrtrunk_json_check_pass_stops();
+    rc |= test_sdrtrunk_json_stop_after_the_commit();
+    rc |= test_sdrtrunk_json_lost_frame_at_zero();
+    rc |= test_sdrtrunk_json_capture_waits_for_a_later_protocols_frame();
 
     if (rc == 0) {
         printf("CORE_MBE_FILE_IO: OK\n");
