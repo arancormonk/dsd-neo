@@ -11,10 +11,12 @@
 #include <dsd-neo/platform/c_numeric.h>
 #include <dsd-neo/platform/platform.h>
 
-#include <atomic>
 #include <cerrno>
 #include <cstdlib>
 #include <locale.h>
+#ifdef DSD_NEO_TEST_HOOKS
+#include <atomic>
+#endif
 #if DSD_PLATFORM_MACOS
 #include <xlocale.h>
 #endif
