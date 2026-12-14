@@ -16969,6 +16969,8 @@ listen_loopback_tcp(int* out_port) {
     return sock;
 }
 
+static dsd_input_failure_record input_failure_record(void);
+
 /*
  * Issue #947 (D5): a switch away from the IF audio input stops the IF input and joins it before the new input opens
  * (a Pulse input may be the same sound card, and an IF reader left behind a file or TCP input would still hold it): to
@@ -17142,6 +17144,31 @@ test_if_audio_switch_to_pulse(void) {
         opts->audio_in_stream = NULL;
         freeState(state);
     }
+    /* The IF device does not open, and the Pulse input it closed does not open again either, reporting nothing: no
+       input runs, and the IF open's failure stays latched, so the session exits 1. */
+    init_stream_replan_context(opts, state, fake_ctx, k_if_audio, 48, 48000);
+    state->rtl_ctx = NULL;
+    opts->audio_in_type = AUDIO_IN_PULSE;
+    DSD_SNPRINTF(opts->audio_in_dev, sizeof opts->audio_in_dev, "%s", "pulse");
+    DSD_SNPRINTF(opts->radio_in_dev, sizeof opts->radio_in_dev, "%s", k_if_audio);
+    opts->audio_in_stream = (dsd_audio_stream*)&g_fake_pulse_stream;
+    arm_open_audio_input_stub(1, -1);
+    reset_config_rtl_wrap();
+    g_config_rtl_open_ok = 1;
+    g_config_rtl_fail_starts = 1; /* the IF device does not open: a device failure, an open's */
+    dsd_input_failure_clear();
+    rc |= expect_int("pulse to if, both fail queued", post_empty(DSD_APP_CMD_RTL_ENABLE_INPUT),
+                     DSD_APP_COMMAND_SUBMIT_QUEUED);
+    rc |= expect_int("pulse to if, both fail drained", dsd_app_drain_cmds(opts, state), 1);
+    rc |= expect_contains("pulse to if, both fail: no input runs", state->ui_msg, "did not open again");
+    const dsd_input_failure_record both_failed = input_failure_record();
+    rc |= expect_true("pulse to if, both fail: the IF open's failure stays",
+                      both_failed.kind == DSD_INPUT_FAILURE_DEVICE && both_failed.native_code == -5
+                          && both_failed.open_failure == 1);
+    g_config_rtl_fail_starts = 0;
+    opts->audio_in_stream = NULL;
+    dsd_input_failure_clear();
+    freeState(state);
     arm_open_audio_input_stub(0, 0);
     reset_rx_family_wrap();
     heap_fixture_free(opts, state);

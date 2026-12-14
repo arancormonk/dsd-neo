@@ -2321,6 +2321,9 @@ ui_radio_row_start_locked(dsd_opts* opts, dsd_state* state, int cmd_id, ui_radio
     const int pulse_released = ui_release_pulse_for_if_audio(opts, &before);
     out->rc = svc_rtl_enable_input_locked(opts, state);
     out->failed = out->rc != 0 && !ui_rc_is_not_supported(out->rc);
+    /* The failure the attempted open latched, for a Pulse input that then does not open again (below). */
+    dsd_input_failure_record attempted;
+    dsd_input_failure_get_record(&attempted);
     if (out->failed && if_audio_ran) {
         out->refused = svc_describe_start_failure(opts, out->why, sizeof out->why);
         ui_restore_radio_input(opts, &before); /* selected, stopped: the row names it, and choosing it reopens it */
@@ -2336,7 +2339,15 @@ ui_radio_row_start_locked(dsd_opts* opts, dsd_state* state, int cmd_id, ui_radio
         ui_restore_radio_input(opts, &before);
     }
     if (out->rc != 0 && pulse_released) {
+        /* The recovery put back the latch from before (the Pulse input ran, so nothing failed), which holds only if
+           Pulse opens again. One that does not, and reports nothing of its own, leaves no input: the attempted open's
+           failure goes back, unless anything wrote the latch since (issue #1027). */
+        dsd_input_failure_record recovered;
+        dsd_input_failure_get_record(&recovered);
         out->pulse_lost = ui_restore_released_pulse(opts, state) != 0;
+        if (out->pulse_lost && out->failed) {
+            (void)dsd_input_failure_restore_if_unchanged(recovered.generation, &attempted, 0, NULL);
+        }
     } else if (out->rc == 0) {
         ui_radio_row_took_over(opts, state, pcm_timing_rate_hz);
         ui_input_switch_ends_paused_scan(opts, state);
