@@ -7,52 +7,75 @@
  * @file
  * @brief The stderr line state behind DSD_FPRINTF(), DSD_DIAG_FPRINTF() and the logger (console_line.h).
  *
- * A leaf: it uses only the C library and the lock below, so dsd-neo_safe_api can link it into every target.
+ * A leaf: it uses only the C library (its lock is stderr's own stdio lock), so dsd-neo_safe_api can link it into
+ * every target.
  */
 
 #include <dsd-neo/core/safe_api.h>
 #include <dsd-neo/platform/console_line.h>
 #include <limits.h>
 #include <stdarg.h>
-#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include "console_line_test_support.h"
 
+/* The console lock is stderr's own stdio lock: the state check, the separator, the message and the state update run
+   under it, so a print through these functions and a plain stdio write to stderr never interleave, and the writes
+   inside take the stream's lock again only recursively (cheaply) or not at all. */
 #if defined(_WIN32)
-#include <windows.h>
-
-static SRWLOCK g_console_lock = SRWLOCK_INIT;
-
 static void
 console_lock(void) {
-    AcquireSRWLockExclusive(&g_console_lock);
+    _lock_file(stderr);
 }
 
 static void
 console_unlock(void) {
-    ReleaseSRWLockExclusive(&g_console_lock);
+    _unlock_file(stderr);
+}
+
+static size_t
+console_fwrite_locked(const char* bytes, size_t len) {
+    return _fwrite_nolock(bytes, 1U, len, stderr);
 }
 #else
-#include <pthread.h>
-
-static pthread_mutex_t g_console_lock = PTHREAD_MUTEX_INITIALIZER;
+/* ThreadSanitizer does not see the C library's stream lock (libc is not instrumented), so a TSan build tells it that
+   flockfile() acquires and funlockfile() releases: the accesses under the lock are ordered, as they are at run time.
+   CMake defines DSD_CONSOLE_TSAN in a ThreadSanitizer build. */
+#if defined(DSD_CONSOLE_TSAN)
+#include <sanitizer/tsan_interface.h>
+#endif
 
 static void
 console_lock(void) {
-    (void)pthread_mutex_lock(&g_console_lock);
+    flockfile(stderr);
+#if defined(DSD_CONSOLE_TSAN)
+    __tsan_acquire(stderr);
+#endif
 }
 
 static void
 console_unlock(void) {
-    (void)pthread_mutex_unlock(&g_console_lock);
+#if defined(DSD_CONSOLE_TSAN)
+    __tsan_release(stderr);
+#endif
+    funlockfile(stderr);
+}
+
+static size_t
+console_fwrite_locked(const char* bytes, size_t len) {
+#if defined(__GLIBC__)
+    return fwrite_unlocked(bytes, 1U, len, stderr);
+#else
+    /* No portable unlocked fwrite: the stream's lock is taken again, recursively. */
+    return fwrite(bytes, 1U, len, stderr);
+#endif
 }
 #endif
 
 /* Prints shorter than this are formatted on the stack; longer ones take one allocation of their exact size. */
 #define CONSOLE_STACK_BYTES 1024
 
-/* Guarded by g_console_lock. */
+/* Guarded by the console lock (console_lock()). */
 static dsd_console_line_state g_line_state = DSD_CONSOLE_LINE_CLOSED;
 static dsd_console_test_writer_fn g_test_writer = NULL;
 static void* g_test_writer_ctx = NULL;
@@ -135,7 +158,7 @@ console_put_locked(const char* bytes, size_t len) {
     if (g_test_writer != NULL) {
         accepted = g_test_writer(bytes, len, g_test_writer_ctx);
     } else {
-        accepted = fwrite(bytes, 1U, len, stderr);
+        accepted = console_fwrite_locked(bytes, len);
     }
     return accepted > len ? len : accepted;
 }

@@ -588,16 +588,16 @@ target_link_libraries(
 )
 
 # stderr's line state (include/dsd-neo/platform/console_line.h): DSD_FPRINTF() and the logger write stderr through
-# it, so every target that takes the safe API links it. A leaf: C library and the platform lock only.
+# it, so every target that takes the safe API links it. A leaf: the C library only (its lock is stderr's own).
 add_library(dsd-neo_console_line STATIC src/platform/console_line.c)
 target_include_directories(
     dsd-neo_console_line
     PUBLIC ${PROJECT_SOURCE_DIR}/include
 )
 target_link_libraries(dsd-neo_console_line PRIVATE dsd-neo_warning_options)
-if(NOT WIN32)
-    find_package(Threads REQUIRED)
-    target_link_libraries(dsd-neo_console_line PUBLIC Threads::Threads)
+if(DSD_ENABLE_TSAN AND CMAKE_BUILD_TYPE MATCHES "Debug")
+    # ThreadSanitizer does not see the C library's stream lock the leaf takes; console_line.c marks it for TSan.
+    target_compile_definitions(dsd-neo_console_line PRIVATE DSD_CONSOLE_TSAN=1)
 endif()
 target_link_libraries(dsd-neo_safe_api INTERFACE dsd-neo_console_line)
 

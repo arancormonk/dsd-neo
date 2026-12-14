@@ -8,9 +8,9 @@
  * @brief Line state of the process's stderr, so a diagnostic starts a line of its own.
  *
  * Every write the project makes to `stderr` through DSD_FPRINTF(), DSD_DIAG_FPRINTF(), the LOG_* macros and
- * dsd_unicode_fput_scalar() comes here. One process-wide state, under one lock, remembers whether the bytes accepted
- * so far end a line (CLOSED), leave it open (OPEN), or leave a lead-in that the next output continues on purpose
- * (PREFIX). Three kinds of output use it:
+ * dsd_unicode_fput_scalar() comes here. One process-wide state, under stderr's own stdio lock, remembers whether the
+ * bytes accepted so far end a line (CLOSED), leave it open (OPEN), or leave a lead-in that the next output continues on
+ * purpose (PREFIX). Three kinds of output use it:
  *
  * - a **diagnostic** (every LOG_* call, DSD_DIAG_FPRINTF()) on an OPEN line whose first byte, after any leading
  *   colour sequences, is not a newline gets one `\n` written before it;

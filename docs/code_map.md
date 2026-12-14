@@ -2218,8 +2218,12 @@ Tests: `tests/engine/test_engine_trunk_scan.c` (`ENGINE_TRUNK_SCAN`) and
     FIFO through `dsd_stat_path()` and `dsd_open_stream_device_read()`)
   - Console line starts (issue #1037): `include/dsd-neo/platform/console_line.h` (`src/platform/console_line.c`, its own
     leaf target `dsd-neo_console_line`, linked into every target through `dsd-neo_safe_api`; test seams in
-    `src/platform/console_line_test_support.h`). One process-wide stderr line state (CLOSED, OPEN, PREFIX) under one
-    statically initialised lock (`pthread_mutex_t` / `SRWLOCK`), set from the bytes the stream accepted: a last byte
+    `src/platform/console_line_test_support.h`). One process-wide stderr line state (CLOSED, OPEN, PREFIX) under stderr's
+    own stdio lock (`flockfile()`/`funlockfile()`; `_lock_file()`/`_unlock_file()` on Windows), so a plain stdio write
+    to stderr never lands inside a print either; the writes under it use `fwrite_unlocked()` on glibc and
+    `_fwrite_nolock()` on Windows, elsewhere `fwrite()`, which takes the same lock again recursively. A ThreadSanitizer
+    build marks the lock with `__tsan_acquire()`/`__tsan_release()`, since TSan does not see the C library's lock. The
+    state is set from the bytes the stream accepted: a last byte
     `\n` closes the line, anything else opens it, and complete ANSI colour sequences (`ESC [ digits/semicolons m`) do
     not count (a write made only of them keeps the state; a trailing run is skipped). Three kinds of output:
     - a **diagnostic** (every `LOG_*`, `DSD_DIAG_FPRINTF()`) on an OPEN line gets one `\n` first, unless its first
