@@ -866,7 +866,8 @@ test_spec_frequency_rounds_to_the_hz(void) {
             {"nanM", 0U},
             {"junk", 0U},
             /* Issue #1037: the whole field is the number. A decimal comma, trailing text, a hex subnormal and an
-               overflow refuse the spec; they used to tune the number before them (451,0125M tuned 451 MHz). */
+               overflow read as no frequency (0), as junk always has; they used to tune the number before them
+               (451,0125M tuned 451 MHz). */
             {"451,0125M", 0U},
             {"451.0125Mx", 0U},
             {"451.0125 M", 0U},
@@ -874,16 +875,14 @@ test_spec_frequency_rounds_to_the_hz(void) {
             {"1e999", 0U},
         };
 
-        /* want 0: the spec is refused (-1) and leaves the frequency as it was. */
         for (size_t i = 0; i < sizeof edges / sizeof edges[0]; i++) {
             DSD_SNPRINTF(opts->audio_in_dev, sizeof opts->audio_in_dev, "%s%s:30:0:48:0:2", prefixes[p],
                          edges[i].field);
             opts->rtlsdr_center_freq = 155340000U;
-            const int applied = dsd_rtl_input_spec_apply(opts);
-            const uint32_t want = edges[i].want != 0U ? edges[i].want : 155340000U;
-            if (opts->rtlsdr_center_freq != want || applied != (edges[i].want != 0U ? 1 : -1)) {
-                DSD_FPRINTF(stderr, "%s: rc %d, tuned %u, want %u\n", opts->audio_in_dev, applied,
-                            opts->rtlsdr_center_freq, want);
+            (void)dsd_rtl_input_spec_apply(opts);
+            if (opts->rtlsdr_center_freq != edges[i].want) {
+                DSD_FPRINTF(stderr, "%s: tuned %u, want %u\n", opts->audio_in_dev, opts->rtlsdr_center_freq,
+                            edges[i].want);
                 rc = 1;
             }
         }

@@ -15,6 +15,7 @@
 #include <iterator>
 #include <limits.h>
 #include <limits>
+#include <locale>
 #include <sstream>
 #include <utility>
 

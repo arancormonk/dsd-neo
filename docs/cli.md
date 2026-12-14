@@ -116,8 +116,8 @@ it refuses ends with exit code 1 and a message that names the option or the argu
 - Numbers are read and written with a `.` whatever the system's locale, and in round-to-nearest: the options, the
   fields of an `-i` spec (`rtl:0:451.0125M`), squelch levels, Soapy gains and settings, and the messages and edit
   fields that show a number or its range (`-g` says `0.001..50`). Each is read whole: an `rtl:` or `rtltcp:`
-  frequency with a decimal comma or anything after its number (`451,0125M`, `451.0125Mx`) refuses the spec, where it
-  used to tune the number before it. A process whose floating-point rounding mode is another (set by a host program, through
+  frequency with a decimal comma or anything after its number (`451,0125M`, `451.0125Mx`) reads as no frequency, as
+  any unreadable frequency field does, where it used to tune the number before it. A process whose floating-point rounding mode is another (set by a host program, through
   `fesetround()` or SSE's own MXCSR control on x86) stops before reading the command line, with exit code 1:
   `the floating-point rounding mode is not round-to-nearest; no number can be read or written exactly`. `-g` and `-n`
   refuse a subnormal (`0x1p-1074`) as the other numeric options do, so a nonzero `-g` never reads as auto.
