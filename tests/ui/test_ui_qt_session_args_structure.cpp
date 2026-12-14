@@ -91,6 +91,18 @@ test_refused_fields(void) {
          "argument 2: a file name starting with '-' is written as ./<name> for -r"},
         {"an -o that is no output in the app's arguments", "", "-o bogus", "", SessionArgsField::AppExtras,
          "-o: no such output; use pulse[:sink], null, udp[:host[:port]], m17udp[:host[:port]] or - (stdout)"},
+        /* issue #1037 part 2: a number, and a calculator setting without --calc-lcn, named by their place in the
+           field, as the decoder's own sentence counts the whole argv */
+        {"a number out of range in the app's arguments", "", "--p25-cc-grace 31", "", SessionArgsField::AppExtras,
+         "--p25-cc-grace (argument 1): must be a number from 0 to 30 seconds"},
+        {"a number in the source's arguments", "-F -t nan", "", "", SessionArgsField::SystemExtras,
+         "-t (argument 2): must be a number of seconds, 0 or more"},
+        {"a number attached to its short option", "", "-F -t-1", "", SessionArgsField::AppExtras,
+         "-t (argument 2): must be a number of seconds, 0 or more"},
+        {"a number among the decode options", "", "", "-fs -t inf", SessionArgsField::DecodeFlag,
+         "-t (argument 2): must be a number of seconds, 0 or more"},
+        {"a calculator setting without --calc-lcn", "", "-F --calc-step 12500", "", SessionArgsField::AppExtras,
+         "--calc-step (argument 2): needs --calc-lcn on the same command line"},
     };
 
     for (const auto& c : cases) {
