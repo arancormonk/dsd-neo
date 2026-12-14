@@ -6078,6 +6078,16 @@ suite runs under this compiler.
       process environment and the host's overrides and never inherits the last session's `--auto-ppm` or
       extra-argument knobs. Tests: `RUNTIME_ENV_NO_PROCESS_WRITES` (with the `--interactive-setup` hide),
       `RUNTIME_SESSION_OVERRIDES_RESET` (with a host override that survives), `UI_MENU_ENV`
+      A refresh (`dsd_neo_config_init_checked()`, `config.cpp`; `dsd_neo_config_init()` is its void wrapper) reads the
+      whole environment and publishes it under one writer lock (`g_config_refresh_mu`, outside the snapshot list's
+      `g_config_mu`; no caller holds the environment store's lock), so an earlier refresh never publishes after a later
+      one (issue #1037). It returns -1 when a new snapshot cannot be allocated, the earlier one staying active; a caller
+      whose next step depends on what it set (the calculator, a direct parse) fails then. Every range-checked double
+      refuses a non-finite value (unset, default kept), the talkgroup preemption dwell and cooldown included
+      (`tg_preempt_*_ms`, read by the fast-math policy code from the config); the auto-PPM SNR is the controller's only
+      source (`auto_ppm_make_config()`, 0..60), and `DSD_NEO_DMR_T3_CALC_CSV` of 1024 bytes or more sets
+      `dmr_t3_calc_csv_too_long` instead of a cut path. Snapshots compare doubles within `DBL_EPSILON`, so two values
+      closer than that (`0` and `1e-50`) are one setting (a decided limit).
       A terminal edit re-parses on the UI thread (`env_reparse_runtime_cfg()`, `menu_env.c`: `dsd_neo_config_init()`
       publishes an immutable copy) and submits the internal `DSD_APP_CMD_RUNTIME_CONFIG_APPLY` (no payload, not in the
       control API catalog, admitted during Signal search), whose handler applies `dsd_apply_runtime_config_to_opts()`
@@ -6236,10 +6246,23 @@ suite runs under this compiler.
     (`dsd_output_spec_classify()` in `input_spec.c`, which the engine and the config snapshot read outputs through too;
     a config's or host's device name is not judged for control characters); a short option's empty value; `-X` other
     than 11 hex digits; `-M` with a control character; `-M`, `--trunk-scan-hold`, `--rdio-api-url` and `--api-token`
-    longer than what holds them (`k_sized_options`); a lone `.ini` argument checked as `--config`'s value.
-    `dsd_cli_refuse_malformed_argv()` and `dsd_runtime_check_start_argv()` run both checks. Nothing else is checked
-    there (numbers, choices, keys, long options' empty values are their options' own, in parse order), and what a
-    config, the environment or the filesystem decides stays where it is applied. Diagnostics quote a command-line value only through `dsd_cli_value_is_printable()` (decided
+    longer than what holds them (`k_sized_options`); a lone `.ini` argument checked as `--config`'s value; a number
+    of `-t`, `-s`, `-B`, the P25 timing options, `--input-level-warn-db`, `--auto-ppm-snr` or the `--calc-*` settings
+    that its option does not take (`k_number_options`, `DSD_CLI_ARGV_BAD_NUMBER`: finite, inside the row's range,
+    representable in what holds it, never empty or subnormal). `dsd_cli_parse_number_value()` is that rule, and
+    `args.c` reads those options through it (`cli_number_value()`) where it always applied them (the P25 options and
+    the SNR at each pre-scan occurrence, `--input-level-warn-db` and the calculator settings at their last, `-s`/`-B`/
+    `-t` as getopt reaches each), so the two cannot disagree; `argv_values.c` keeps IEEE semantics for it. A session
+    override a numeric option writes is `%.17g` of the parsed value (the calculator's keep their text, so a frequency
+    keeps its MHz reading), and one the store refuses is a parse error. A calculator setting with no `--calc-lcn` value
+    on the line is `DSD_CLI_ARGV_CALC_UNPAIRED` (issue #1037 D3: only that calculator reads them; the environment's
+    reads its `DSD_NEO_DMR_T3_*` variables alone). The walk goes on past a value refusal (`values_walk`), so whichever
+    of the first refused value and the first unpaired setting comes first is reported; a structural refusal comes
+    before both. `dsd_cli_refuse_malformed_argv()` and `dsd_runtime_check_start_argv()` run both checks. Nothing else
+    is checked there (other numbers, choices, keys, long options' empty values are their options' own, in parse
+    order), and what a config, the environment or the filesystem decides stays where it is applied. A direct
+    `dsd_parse_args()` continues its session (only the bootstrap clears it) and, on every successful return, publishes
+    the runtime config its options set (`dsd_neo_config_init_checked()`; a failed publication is a parse error). Diagnostics quote a command-line value only through `dsd_cli_value_is_printable()` (decided
     on the whole original value; `CLI_Q`/`CLI_QA` in `args.c`), and trunk-scan logs name a target whose id is not
     printable by list and row (`TRUNK_SCAN_SHOWN()`) once the runtime targets exist, and by its row in its file
     before that (`TRUNK_SCAN_TARGET_SHOWN()`: the start-up warnings over the merged lists, which can name two targets
@@ -6258,7 +6281,8 @@ suite runs under this compiler.
     globals behind. A pre-scan long option that takes the next argument, given last without it, is refused (exit code
     1), never dropped: the options that used to drop it say `<option> requires a value` (issue #756,
     `cli_has_value()`), and the newer ones their own message. The options that clamp a number (`--input-volume`,
-    `--rdio-upload-timeout-ms`, `--rdio-upload-retries`, `-z`, `-V`, `-s`) clamp while it is still the parsed `long`
+    `--rdio-upload-timeout-ms`, `--rdio-upload-retries`, `-z`, `-V`; `-s` is refused outside 8000..192000 by the value
+    pass instead) clamp while it is still the parsed `long`
     and only then narrow (`cli_clamp_long_to_int()`), so a value past `int`'s range clamps to the nearer bound instead
     of wrapping. The rdio-scanner system IDs (`--rdio-system-id`, `--rdio-analog-system-id`) are refused outside
     0..2147483647 instead, each occurrence as it is read (`cli_parse_rdio_system_id_option()`, issue #931).

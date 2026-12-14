@@ -509,7 +509,7 @@ the session; they never write the process environment.
 | `if_hz` | INT | IF audio input: the centre of the receiver's IF output in Hz (a `k` suffix reads too); it must leave 8 kHz of channel at the sound card's 48 kHz | `12000` |
 | `if_spectrum` | ENUM | IF audio input: the IF's orientation against RF (`upright|inverted`) | `upright` |
 | `if_channel` | ENUM | IF audio input: the channel the IF is read from (`mix|left|right`; `mix` averages both) | `mix` |
-| `input_warn_db` | DOUBLE (-200-0) | Low input-level advisory threshold in dBFS | `-40.0` |
+| `input_warn_db` | DOUBLE (-200-0) | Low input-level advisory threshold in dBFS. An ordinary load moves a value outside the range into it without a word and ignores one that is no number (`nan`: the default stays); `--validate-config` warns about the first and fails on the second. Saved with full precision (`-40.05`), an integral value as `-55.0`. The command line's `--input-level-warn-db` refuses both instead | `-40.0` |
 
 **[output] section:**
 | Key | Type | Description | Default |

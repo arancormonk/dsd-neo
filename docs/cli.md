@@ -101,8 +101,18 @@ it refuses ends with exit code 1 and a message that names the option or the argu
   single `.ini` argument is checked as `--config`'s value. These checks run before anything else as well, after the
   structure above, each in argument order, so a later good value never hides an earlier bad one of these kinds; a
   structural refusal is reported before a value refusal wherever each stands (`-o bogus -J --print-config` names
-  `-J`). Every other value (a number, a choice, a key, a long option's empty value) is refused by its own option, in
-  the order the parser reads it, and some are judged only on their last occurrence.
+  `-J`).
+- The numbers of `-t`, `-s`, `-B`, the P25 timing options, `--input-level-warn-db`, `--auto-ppm-snr` and the
+  `--calc-*` settings are checked the same way, every occurrence before anything runs, against what each option
+  takes (the ranges below): a finite number of the option's kind (a whole number for `-s`, `-B` and the calculator's
+  step and LCNs), inside its range, never empty, never a subnormal such as `0x1p-1074`. The refusal names the option
+  and its position, never the value (`--p25-cc-grace (argument 3): must be a number from 0 to 30 seconds`). A
+  calculator setting (`--calc-step`, `--calc-cc-freq`, `--calc-cc-lcn`, `--calc-start-lcn`) needs `--calc-lcn` on the
+  same command line (`--calc-step (argument 1): needs --calc-lcn on the same command line`); with only
+  `DSD_NEO_DMR_T3_CALC_CSV`, the calculator reads its `DSD_NEO_DMR_T3_*` variables alone. Whichever of a refused
+  number and an unpaired calculator setting comes first in the line is reported. Every other value (another number, a
+  choice, a key, another long option's empty value) is refused by its own option, in the order the parser reads it,
+  and some are judged only on their last occurrence.
 - These options take any next argument, an option's name included, since their value is a name, a secret or a path
   you pick: `--api-token`, `--api-token-file`, `--rdio-api-key`, `--profile`, `--key-profile-ref`,
   `--trunk-scan-hold`, `--dmr-chan-overrides`, `--dmr-tg-key-csv`, `--p25-bandplan`, `--src-csv`. An empty
@@ -290,7 +300,9 @@ it refuses ends with exit code 1 and a message that names the option or the argu
   as it is; a console or other character device as stdin is refused at startup, since its read would block with no
   bound.
 
-- Set sample rate: `-s <rate>` (WAV/TCP/UDP; 48k or 96k typical). A WAV file's header rate holds for that file only:
+- Set sample rate: `-s <rate>` (WAV/TCP/UDP; 48k or 96k typical), a whole number from 8000 to 192000 Hz; a rate
+  outside is refused (it used to be moved to the nearer bound without a word). A WAV file's header rate holds for that
+  file only:
   an input switch away from it (Input > Switch source in the terminal UI) opens the next file, UDP or TCP input at the
   `-s` rate again (Pulse opens at its own capture rate, as at startup).
 - The analog outputs always run at 48 kHz: the analog and source monitor (local audio, the UDP analog stream, and
@@ -312,11 +324,14 @@ TCP/UDP PCM input format notes
 Other input options
 
 - `--input-volume <1..16>` scale non‑RTL input samples (file/UDP/TCP) by an integer factor.
-- `--input-level-warn-db <dB>` low input-level advisory threshold in dBFS (default −40). This only affects LOW
+- `--input-level-warn-db <dB>` low input-level advisory threshold in dBFS (default −40), from −200 to 0; a value
+  outside, or one that is not a finite number, is refused (it used to be moved into the range). This only affects LOW
   advisories; DSD-neo never changes gain automatically. TCP PCM input keeps LOW/HOT/CLIP visible in the persistent
   input status, but suppresses repeated console level warnings while the decoder is idle/searching. Also persistable
-  as `[input] input_warn_db` in the user config (autosaved on exit when config loading is enabled) and adjustable at
-  runtime from the terminal menu.
+  as `[input] input_warn_db` in the user config (autosaved on exit when config loading is enabled, with the value's
+  full precision) and adjustable at runtime from the terminal menu. In a config file the key keeps its own rule: an
+  ordinary load moves a value outside −200..0 into the range without a word and ignores one that is not a number
+  (`nan`; the default stays), while `--validate-config` warns about the first and fails on the second.
 
 Tip: If paths or names contain spaces, wrap them in single quotes.
 
@@ -411,16 +426,20 @@ Tip: If paths or names contain spaces, wrap them in single quotes.
 
 ### P25 Follower (Advanced)
 
-- `--p25-vc-grace <s>` seconds after VC tune before eligible to return to CC
-- `--p25-min-follow-dwell <s>` minimum follow dwell after first voice
-- `--p25-grant-voice-timeout <s>` max seconds from grant to voice before returning
-- `--p25-mac-hold <s>` keep MAC activity eligible for audio for this many seconds after the last MAC
-- `--p25-cc-grace <s>` CC hunt grace window; delay hunting for a new control channel by this many seconds after loss,
-  and at session start (see [Startup control-channel hunt](#startup-control-channel-hunt))
-- `--p25-force-release-extra <s>` safety‑net extra seconds beyond hangtime
-- `--p25-force-release-margin <s>` safety‑net hard margin seconds beyond extra
-- `--p25-p1-err-hold-pct <pct>` P25p1 IMBE error percentage threshold to extend hang
-- `--p25-p1-err-hold-sec <s>` additional seconds to hold when threshold exceeded
+Each takes a number in the range shown; a value outside it, or one that is not a finite number, is refused before
+anything runs (several used to fall back to their default without a word: `--p25-cc-grace 60` ran with 5).
+
+- `--p25-vc-grace <s>` seconds (0–10) after VC tune before eligible to return to CC
+- `--p25-grant-voice-timeout <s>` max seconds (0–120) from grant to voice before returning; `0` is the 3 s default.
+  It wins over `DSD_NEO_P25_GRANT_TIMEOUT`; it sets no environment variable.
+- `--p25-mac-hold <s>` keep MAC activity eligible for audio for this many seconds (0–10) after the last MAC
+- `--p25-cc-grace <s>` CC hunt grace window (0–30 s); delay hunting for a new control channel by this many seconds
+  after loss, and at session start (see [Startup control-channel hunt](#startup-control-channel-hunt))
+- `--p25-p1-err-hold-pct <pct>` P25p1 IMBE error percentage threshold (0–100) to extend hang
+- `--p25-p1-err-hold-sec <s>` additional seconds (0–120) to hold when threshold exceeded
+- Deprecated, with no effect, and to be removed: `--p25-min-follow-dwell <s>`, `--p25-force-release-extra <s>`,
+  `--p25-force-release-margin <s>` (0–120 each). Each occurrence prints
+  `NOTICE: --<name> has no effect and will be removed`.
 
 ## DMR Burst Debugging
 
@@ -3488,7 +3507,8 @@ channel is delayed.
     the new channel's encryption wait early (see `-d`). How long this lasts depends on how much audio the radio
     software and the audio path between it and DSD-neo hold back. A low-latency audio path shortens it: keep the radio
     software's audio buffering small, and prefer a direct network audio stream (UDP or TCP) over a virtual sound card.
-- Set rigctl bandwidth (Hz): `-B <hertz>` (e.g., 7000–48000 by mode), the FM passband the peer is asked for wherever it
+- Set rigctl bandwidth (Hz): `-B <hertz>` (e.g., 7000–48000 by mode; a whole number that fits an `int`, a negative one
+  meaning 0, a larger one refused instead of wrapping), the FM passband the peer is asked for wherever it
   does not demodulate the analog monitor: on digital modes, and on an RTL-family input, where the peer only follows the
   frequency and is asked for `-B` alone. On audio input, where the peer demodulates, the analog monitor asks for its own
   passband instead (issue #621): the AM monitor (an `am` row or `am-conventional` target) sends `M AM <width>` with its
@@ -3515,7 +3535,9 @@ channel is delayed.
   Passband sheet, a loaded config) is asked of the peer at once while it is the passband in force, and
   goes back if the peer refuses it; leaving the monitor for a digital mode puts the peer back on `-B`, or its own
   passband, at once, best-effort ([When changes apply](#when-changes-apply)).
-- Hang time after voice/sync loss (seconds): `-t <secs>`
+- Hang time after voice/sync loss (seconds): `-t <secs>`, a finite number of 0 or more (a negative one used to become
+  2, and one past a float's range infinite; both are refused now). A value that rounds to 0 as a float is 0. The
+  terminal and the control API set it live and take a negative one as 0.
   - This is not the idle dwell between `--trunk-scan` targets. DMR control/rest-channel acquisition has its own
     two-second window; use target `dwell_ms` to budget each visit. See [trunk-scan timing](trunk-scan.md).
   - Hangtime and dwell decide when a quiet channel is done; `--scan-max-visit-ms` ends a visit that is not done, so
@@ -3554,6 +3576,8 @@ channel is delayed.
     - `DSD_NEO_TG_PREEMPT_MIN_DWELL_MS=<ms>` — minimum time a followed call is held before a preempt talkgroup may
       displace it, measured from when it was first followed (default `750`)
     - `DSD_NEO_TG_PREEMPT_COOLDOWN_MS=<ms>` — minimum time between two preemptions (default `1000`)
+    - Each takes a number of 0 or more milliseconds, fractions and exponents included (`1.5`, `2.5e3`); a negative or
+      non-finite value, or one with trailing text, uses the default. They are read when the runtime config is.
     - Rules and per-protocol support: [Priority and preemption](csv-formats.md#priority-and-preemption)
 
 During single-system P25 trunking, **Input > Frequency...** (or `=`) selects a new control channel and keeps trunk
@@ -4128,13 +4152,15 @@ Out-of-range decimal keys are rejected without changing the installed key.
 
 - DMR Tier III LCN calculator:
   - `--calc-lcn <file>` (CSV of freqs)
-  - `--calc-cc-freq <freq>` and `--calc-cc-lcn <num>` (anchor)
-  - `--calc-step <hz>` (override channel step)
-  - `--calc-start-lcn <num>` (start when no anchor)
+  - `--calc-cc-freq <freq>` and `--calc-cc-lcn <num>` (anchor; a frequency below 100000 is MHz, up to 2147483647 Hz;
+    an LCN 1–4094)
+  - `--calc-step <hz>` (override channel step, 1–1000000000)
+  - `--calc-start-lcn <num>` (start when no anchor, 1–4094; checked even when an anchor leaves it unused)
+  - The settings need `--calc-lcn` on the same command line; each occurrence is checked before anything runs.
 - RTL auto‑PPM drift correction:
 
   - `--auto-ppm` enable
-  - `--auto-ppm-snr <dB>` set SNR gate (default 6)
+  - `--auto-ppm-snr <dB>` set SNR gate, 0–60 dB (default 6)
 
 - RTL‑TCP networking:
   - `--rtltcp-autotune` enable adaptive tuning of buffering/recv size for RTL‑TCP links.
@@ -4149,6 +4175,8 @@ environment editor override the variable inside the process only, for the rest o
 the process environment, so a child process or `/proc/self/environ` still shows what was exported. An option wins over
 an exported variable; an exported variable wins over the config keys. A host that runs one session after another in
 one process (the Android app) starts each session from the exported values, without the last session's overrides.
+A numeric variable reads as unset, and its default applies, when its value is not a number inside its range; `nan`
+and `inf` are never inside one.
 
 Control/telemetry API (fallbacks for the `--api*` options, read only when the option is absent and the API is enabled)
 
@@ -4161,8 +4189,9 @@ Control/telemetry API (fallbacks for the `--api*` options, read only when the op
 Auto‑PPM (RTL‑SDR)
 
 - `DSD_NEO_AUTO_PPM=1` — enable carrier/error-based drift correction with spectrum fallback
-- `DSD_NEO_AUTO_PPM_SNR_DB=<dB>` — SNR gate (default 6)
-- `DSD_NEO_AUTO_PPM_PWR_DB=<dB>` — absolute peak gate (default −80)
+- `DSD_NEO_AUTO_PPM_SNR_DB=<dB>` — SNR gate, 0–60 (default 6); `--auto-ppm-snr` sets it for the session, and the
+  controller reads it alone
+- `DSD_NEO_AUTO_PPM_PWR_DB=<dB>` — absolute peak gate, a finite value of 0 or less (default −80)
 - `DSD_NEO_AUTO_PPM_ZEROLOCK_PPM=<ppm>` — zero‑step lock guard (default 0.6)
 - `DSD_NEO_AUTO_PPM_ZEROLOCK_HZ=<Hz>` — frequency lock guard (default 60)
 - `DSD_NEO_AUTO_PPM_FREEZE=0/1` — freeze retunes during training (default 1)
@@ -4303,15 +4332,16 @@ Misc
 P25 trunking timing
 
 - `DSD_NEO_P25_HANGTIME=<seconds>` — post‑voice hangtime before returning to CC
-- `DSD_NEO_P25_GRANT_TIMEOUT=<seconds>` — max seconds waiting for voice after grant
+- `DSD_NEO_P25_GRANT_TIMEOUT=<seconds>` — max seconds waiting for voice after grant (0–30); `--p25-grant-voice-timeout`
+  wins over it
 - `DSD_NEO_P25_VC_GRACE=<seconds>` — grace after VC tune before eligible to return (also via `--p25-vc-grace`)
-- `DSD_NEO_P25_MIN_FOLLOW_DWELL=<seconds>` — minimum follow dwell after first voice
-- `DSD_NEO_P25_GRANT_VOICE_TO=<seconds>` — grant‑to‑voice timeout
+- `DSD_NEO_P25_MIN_FOLLOW_DWELL=<seconds>` — no effect (deprecated with `--p25-min-follow-dwell`)
+- `DSD_NEO_P25_GRANT_VOICE_TO=<seconds>` — no effect: nothing reads it; use `DSD_NEO_P25_GRANT_TIMEOUT`
 - `DSD_NEO_P25_MAC_HOLD=<seconds>` — keep MAC activity eligible for audio (also via `--p25-mac-hold`)
 - `DSD_NEO_P25_VOICE_HOLD=<seconds>` — voice activity hold window
 - `DSD_NEO_P25_CC_GRACE=<seconds>` — CC hunt grace window (also via `--p25-cc-grace`)
-- `DSD_NEO_P25_FORCE_RELEASE_EXTRA=<seconds>` — safety‑net extra beyond hangtime
-- `DSD_NEO_P25_FORCE_RELEASE_MARGIN=<seconds>` — safety‑net hard margin
+- `DSD_NEO_P25_FORCE_RELEASE_EXTRA=<seconds>` — no effect (deprecated with `--p25-force-release-extra`)
+- `DSD_NEO_P25_FORCE_RELEASE_MARGIN=<seconds>` — no effect (deprecated with `--p25-force-release-margin`)
 - `DSD_NEO_P25_WD_MS=<ms>` — P25 state machine watchdog interval (20–2000)
 - `DSD_NEO_P25P1_ERR_HOLD_PCT=<percent>` — extend hangtime when P25p1 IMBE error % exceeds threshold (default 0 = off)
 - `DSD_NEO_P25P1_ERR_HOLD_S=<seconds>` — additional hold seconds when threshold exceeded (default 0 = off)
@@ -4321,11 +4351,12 @@ P25 trunking timing
 
 DMR Tier III (env helpers for `--calc-lcn`)
 
-- `DSD_NEO_DMR_T3_CALC_CSV=<file>` — CSV file of frequencies
+- `DSD_NEO_DMR_T3_CALC_CSV=<file>` — CSV file of frequencies (at most 1023 bytes; a longer one is refused when it
+  selects the calculator). A `--calc-lcn` on the command line wins over it and leaves it as it was
 - `DSD_NEO_DMR_T3_STEP_HZ=<Hz>` — channel step (e.g., 12500)
 - `DSD_NEO_DMR_T3_CC_FREQ=<Hz>` — control channel anchor frequency
-- `DSD_NEO_DMR_T3_CC_LCN=<n>` — control channel anchor LCN
-- `DSD_NEO_DMR_T3_START_LCN=<n>` — start LCN when no anchor
+- `DSD_NEO_DMR_T3_CC_LCN=<n>` — control channel anchor LCN (1–4094)
+- `DSD_NEO_DMR_T3_START_LCN=<n>` — start LCN when no anchor (1–4094, checked even with an anchor)
 - `DSD_NEO_DMR_T3_HEUR=1` — enable heuristic LCN fill
 
 `--calc-lcn` is for a known, fixed channel plan: it lays your frequencies on one channel grid (the given step, or
@@ -4334,8 +4365,10 @@ discover a site's plan from a frequency list. Every input and the anchor must si
 in 1..4094 and be unique, a file may hold at most 4096 frequency rows, and no row may exceed 1023 bytes counting its
 line ending (1022 characters and a newline; a last row with no line ending may hold 1023). Set the anchor frequency
 and anchor LCN together or not at all; one alone is an error. On any problem it prints the reason to stderr, writes
-nothing to stdout and exits nonzero. A single frequency needs the step to be placed against an anchor it does not
-equal.
+nothing to stdout and exits nonzero: 1 when the file cannot be opened or read (a read error part-way is no end of the
+file), 2 when it holds no frequency, 3 for an unusable setting, a half anchor, or a map off the grid or outside
+1..4094; a refused command line exits 1 before it runs. A single frequency needs the step to be placed against an
+anchor it does not equal.
 
 Debug (verbose/developer)
 

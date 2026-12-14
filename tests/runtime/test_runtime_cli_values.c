@@ -994,6 +994,12 @@ test_help_text(void) {
         "or https://. Leave the option out to keep the config's rdio_api_url or the default,",
         "  -m3           C4FM demod with P25p2 sync, 10 samples per symbol at 48 kHz (locks demod)",
         "  -m4           P25p2 6000 sps timing",
+        /* issue #1037 part 2: the ranges the value pass checks, the three options that do nothing, the calculator's
+           pairing */
+        "      --p25-min-follow-dwell <s>  P25: Deprecated, no effect (0-120; will be removed)",
+        "      --p25-cc-grace <s>     P25: CC hunt grace window (0-30 s) before treating CC as lost",
+        "      --auto-ppm-snr <dB>    Set SNR gate for auto PPM, 0-60 dB (default 6)",
+        "      --calc-step <hz>       Override inferred channel step (Hz, e.g., 12500). Needs --calc-lcn.",
     };
     for (size_t i = 0; i < sizeof want / sizeof want[0]; i++) {
         if (strstr(cap->out, want[i]) == NULL) {
