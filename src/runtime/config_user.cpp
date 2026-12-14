@@ -1590,9 +1590,17 @@ render_input_if_audio(FILE* out, const dsdneoUserConfig* cfg) {
 /* @p value as the shortest text that reads back as the same double, bit for bit (dsd_format_double_round_trip_c(): the
    "C" locale's '.', any rounding mode), with ".0" after an integral one so a saved threshold keeps the spelling it
    always had ("-55.0"). Issue #1037 (B20): "%.1f" saved -40.05 as -40.0. 0, or -1 with @p out "" when the value cannot
-   be written so (no "C" locale for a caller that never set one up, or no text reads back in this rounding mode). */
+   be written so (not finite, which the loader refuses; no "C" locale for a caller that never set one up; or no text
+   reads back in this rounding mode). */
 static int
 render_round_trip_double(char* out, size_t out_size, double value) {
+    const dsd_double_kind kind = dsd_double_kind_of(value, nullptr);
+    if (kind == DSD_DOUBLE_INFINITE || kind == DSD_DOUBLE_NAN) {
+        if (out_size > 0U) {
+            out[0] = '\0';
+        }
+        return -1; /* "inf" and "nan" read back, but the loader refuses them: the file would load the default */
+    }
     const int len = dsd_format_double_round_trip_c(out, out_size, value);
     if (len < 0 || (size_t)len >= out_size) {
         if (out_size > 0U) {

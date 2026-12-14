@@ -4,6 +4,7 @@
  */
 
 #include <assert.h>
+#include <locale.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -75,6 +76,48 @@ test_double_env_defaults_and_validation(void) {
     (void)dsd_test_unsetenv("DSD_NEO_TEST_MENU_DOUBLE");
 }
 
+/* Issue #1037: the menu writes and reads its numbers in the "C" locale, as the runtime does. Under a comma locale it
+   wrote "17,5", which the runtime refused (the 6 dB default instead), and read a "17.5" override as 0. */
+static void
+test_double_env_in_a_comma_locale(void) {
+    static const char* const comma_locales[] = {"de_DE.UTF-8", "de_DE.utf8", "fr_FR.UTF-8", "fr_FR.utf8", "de_DE"};
+    const char* chosen = NULL;
+    for (size_t i = 0; i < sizeof comma_locales / sizeof comma_locales[0] && chosen == NULL; i++) {
+        if (setlocale(LC_NUMERIC, comma_locales[i]) != NULL) {
+            char probe[16];
+            (void)snprintf(probe, sizeof probe, "%.1f", 1.5);
+            chosen = strcmp(probe, "1,5") == 0 ? comma_locales[i] : NULL;
+        }
+    }
+    if (chosen == NULL) {
+        (void)setlocale(LC_NUMERIC, "C");
+        printf("UI_MENU_ENV: no comma-decimal locale installed; the comma-locale check is skipped\n");
+        return;
+    }
+    dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
+    (void)dsd_test_unsetenv("DSD_NEO_AUTO_PPM_SNR_DB");
+    env_set_double("DSD_NEO_AUTO_PPM_SNR_DB", 17.5);
+    char text[64];
+    const char* written = dsd_env_read("DSD_NEO_AUTO_PPM_SNR_DB", text, sizeof text);
+    dsd_neo_config_init();
+    const dsdneoRuntimeConfig* cfg = dsd_neo_get_config();
+    if (written == NULL || strcmp(written, "17.5") != 0 || cfg == NULL || !cfg->auto_ppm_snr_db_is_set
+        || fabs(cfg->auto_ppm_snr_db - 17.5) > 1e-12) {
+        fprintf(stderr, "under %s the menu wrote \"%s\", the runtime took %g (set %d)\n", chosen,
+                written ? written : "-", cfg ? cfg->auto_ppm_snr_db : 0.0, cfg ? cfg->auto_ppm_snr_db_is_set : 0);
+        assert(0);
+    }
+    assert(dsd_env_set(DSD_ENV_LAYER_SESSION, "DSD_NEO_AUTO_PPM_SNR_DB", "17.25") == 0);
+    const double read = env_get_double("DSD_NEO_AUTO_PPM_SNR_DB", 6.0);
+    if (fabs(read - 17.25) > 1e-12) {
+        fprintf(stderr, "under %s the menu read \"17.25\" as %g\n", chosen, read);
+        assert(0);
+    }
+    (void)setlocale(LC_NUMERIC, "C");
+    dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
+    dsd_neo_config_init();
+}
+
 /* Issue #672 (B10): a re-parse publishes the runtime config on the menu's thread and then asks the decoder to apply it
    to the options it owns. It takes no options to write (the decoder's are never touched from the UI thread). */
 static void
@@ -96,6 +139,7 @@ int
 main(void) {
     test_int_env_defaults_and_validation();
     test_double_env_defaults_and_validation();
+    test_double_env_in_a_comma_locale();
     test_reparse_hands_the_config_to_the_decoder();
     printf("UI_MENU_ENV: OK\n");
     return 0;

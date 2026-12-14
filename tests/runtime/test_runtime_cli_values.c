@@ -1320,6 +1320,7 @@ test_start_stops_without_a_c_locale(void) {
     dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(dsd_opts));
     dsd_state* state = (dsd_state*)calloc(1, sizeof(dsd_state));
     cli_capture cap;
+    DSD_MEMSET(&cap, 0, sizeof cap); /* printed below even when the bootstrap never ran */
     int boot = -1;
     int boot_exit = -1;
     if (opts != NULL && state != NULL && cli_capture_begin(&cap) == 0) {
@@ -1464,8 +1465,10 @@ test_calculator_map_is_the_last_word(void) {
    rounding. */
 static int
 test_overrides_exact_under_any_rounding(void) {
-#if defined(FE_DOWNWARD) && defined(FE_UPWARD)
-    static const char* const values[] = {"2.2250738585072014e-308", "0.1", "40.05", "1e-300", "59.999999999999993"};
+#if defined(FE_DOWNWARD) && defined(FE_UPWARD) && defined(FE_TOWARDZERO)
+    /* "1.5" is exact in every mode: it must be taken, never refused, so a parse that refuses everything fails here. */
+    static const char* const values[] = {"1.5",    "2.2250738585072014e-308", "0.1", "40.05",
+                                         "1e-300", "59.999999999999993"};
     static const int modes[] = {FE_DOWNWARD, FE_UPWARD, FE_TOWARDZERO};
     int rc = 0;
     for (size_t m = 0; m < sizeof modes / sizeof modes[0]; m++) {
@@ -1477,20 +1480,24 @@ test_overrides_exact_under_any_rounding(void) {
             cli_run run;
             const int parsed = cli_parse(args, NULL, &run);
             /* what the parse read, and what its override reads back as, both in the same mode */
-            char* end = NULL;
-            const double want = dsd_strtod_c(values[i], &end);
+            char* want_end = NULL;
+            const double want = dsd_strtod_c(values[i], &want_end);
             char text[64];
             const char* written = dsd_env_read("DSD_NEO_AUTO_PPM_SNR_DB", text, sizeof text);
-            const double back = written != NULL ? dsd_strtod_c(written, &end) : 0.0;
+            char* back_end = NULL;
+            const double back = written != NULL ? dsd_strtod_c(written, &back_end) : 0.0;
             (void)fesetround(saved_round);
             if (parsed != 0) {
                 return 1;
             }
+            const int read_whole = want_end != values[i] && *want_end == '\0'
+                                   && (written == NULL || (back_end != written && *back_end == '\0'));
             const dsdneoRuntimeConfig* c = dsd_neo_get_config();
             const int exact = run.rc == DSD_PARSE_CONTINUE && written != NULL && dsd_double_same_bits(back, want)
                               && c != NULL && c->auto_ppm_snr_db_is_set;
-            const int refused = run.rc == DSD_PARSE_ERROR && run.exit_rc == 1;
-            if (!exact && !refused) {
+            const int refused = run.rc == DSD_PARSE_ERROR && run.exit_rc == 1 && i != 0U;
+            const int control_published = i != 0U || (c != NULL && dsd_double_same_bits(c->auto_ppm_snr_db, 1.5));
+            if (!read_whole || (!exact && !refused) || (exact && !control_published)) {
                 DSD_FPRINTF(stderr, "rounding mode %zu, --auto-ppm-snr %s: rc %d, written %s, published set %d\n", m,
                             values[i], run.rc, written ? written : "-", c ? c->auto_ppm_snr_db_is_set : 0);
                 rc = 1;
@@ -1551,6 +1558,70 @@ test_notices_say_the_exact_value(void) {
                        &run);
     cli_free(&run);
     dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
+    return rc;
+}
+
+/* Gate r6: a threshold that is not finite has text that reads back ("inf", "nan"), but the loader refuses it: a save
+   or an export fails rather than write a file that loads back with the default. */
+static int
+test_config_save_refuses_non_finite(void) {
+    static const double values[] = {INFINITY, -INFINITY, NAN};
+    int rc = 0;
+    for (size_t i = 0; i < sizeof values / sizeof values[0]; i++) {
+        char path[DSD_TEST_PATH_MAX];
+        const int fd = dsd_test_mkstemp(path, sizeof path, "runtime_cli_values_nonfinite");
+        if (fd < 0) {
+            return 1;
+        }
+        static const char k_kept[] = "[input]\ninput_warn_db = -30.0\n";
+        rc |= (size_t)dsd_write(fd, k_kept, sizeof k_kept - 1U) == sizeof k_kept - 1U ? 0 : 1;
+        dsd_close(fd);
+        dsdneoUserConfig* cfg = (dsdneoUserConfig*)calloc(1, sizeof *cfg);
+        if (cfg == NULL) {
+            (void)dsd_remove_file(path);
+            return 1;
+        }
+        dsd_user_config_init(cfg);
+        cfg->has_input = 1;
+        cfg->input_source = DSDCFG_INPUT_RTL;
+        cfg->input_warn_db = values[i];
+        cfg->input_warn_db_is_set = 1;
+        const int saved = dsd_user_config_save_atomic(path, cfg);
+        char back[256];
+        FILE* fp = dsd_fopen_existing_regular_file(path, "rb");
+        size_t got = 0;
+        if (fp != NULL) {
+            got = fread(back, 1U, sizeof back - 1U, fp);
+            (void)fclose(fp);
+        }
+        back[got] = '\0';
+        char shown[256];
+        shown[0] = '\0';
+        char out_path[DSD_TEST_PATH_MAX];
+        const int out_fd = dsd_test_mkstemp(out_path, sizeof out_path, "runtime_cli_values_render");
+        FILE* out = NULL;
+        if (out_fd >= 0) {
+            dsd_close(out_fd);
+            out = dsd_fopen_private(out_path, "w+b");
+        }
+        const int rendered = out != NULL ? dsd_user_config_render_ini(cfg, out) : 0;
+        if (out != NULL) {
+            rewind(out);
+            const size_t n = fread(shown, 1U, sizeof shown - 1U, out);
+            shown[n] = '\0';
+            (void)fclose(out);
+        }
+        if (out_fd >= 0) {
+            (void)dsd_remove_file(out_path);
+        }
+        if (saved == 0 || strcmp(back, k_kept) != 0 || rendered == 0 || shown[0] != '\0') {
+            DSD_FPRINTF(stderr, "a %g threshold: save %d, file:\n%s\nrender %d:\n%s\n", values[i], saved, back,
+                        rendered, shown);
+            rc = 1;
+        }
+        free(cfg);
+        (void)dsd_remove_file(path);
+    }
     return rc;
 }
 
@@ -1684,6 +1755,7 @@ main(void) {
     rc |= test_notices_say_the_exact_value();
     rc |= test_env_notice_without_exact_text();
     rc |= test_config_save_fails_without_a_number();
+    rc |= test_config_save_refuses_non_finite();
     rc |= test_bootstrap_needs_a_published_config();
     rc |= test_calculator_map_is_the_last_word();
     if (rc == 0) {

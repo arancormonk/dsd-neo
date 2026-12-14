@@ -2206,10 +2206,11 @@ test_start_argv_check(void) {
 
 int
 main(void) {
-    /* The calculator's variables, which an exported one would add to every calculator run here (issue #1037). */
-    static const char* const exported[] = {"DSD_NEO_DMR_T3_CALC_CSV", "DSD_NEO_DMR_T3_STEP_HZ",
-                                           "DSD_NEO_DMR_T3_CC_FREQ", "DSD_NEO_DMR_T3_CC_LCN",
-                                           "DSD_NEO_DMR_T3_START_LCN"};
+    /* The calculator's variables, which an exported one would add to every calculator run here, and the warning
+       threshold, which would win over the INI's in the --print-config checks (issue #1037). */
+    static const char* const exported[] = {"DSD_NEO_DMR_T3_CALC_CSV",  "DSD_NEO_DMR_T3_STEP_HZ",
+                                           "DSD_NEO_DMR_T3_CC_FREQ",   "DSD_NEO_DMR_T3_CC_LCN",
+                                           "DSD_NEO_DMR_T3_START_LCN", "DSD_NEO_INPUT_WARN_DB"};
     for (size_t i = 0; i < sizeof exported / sizeof exported[0]; i++) {
         (void)dsd_test_unsetenv(exported[i]);
     }
