@@ -12,6 +12,7 @@
 #include "rtl_auto_ppm.h"
 #include "rtl_ppm_request.h"
 #include "rtl_stream_test_support.h"
+#include "test_env.h"
 
 using dsd::io::radio::rtl_auto_ppm_fsk_dc_est_to_cfo_hz;
 using dsd::io::radio::rtl_auto_ppm_select_estimate;
@@ -46,9 +47,11 @@ expect_int_eq(const char* label, int got, int want) {
     return 0;
 }
 
+/* A NaN on either side is never close (issue #1037: `fabs(got - want) > tol` was false for one). This file keeps IEEE
+   semantics (tests/CMakeLists.txt). */
 static int
 expect_double_close(const char* label, double got, double want, double tol) {
-    if (std::fabs(got - want) > tol) {
+    if (!(std::fabs(got - want) <= tol)) {
         DSD_FPRINTF(stderr, "FAIL: %s got=%.6f want=%.6f tol=%.6f\n", label, got, want, tol);
         return 1;
     }
@@ -794,6 +797,14 @@ test_disabled_update_needs_only_applied_setting(void) {
 static int
 test_controller_snr_comes_from_the_runtime_config(void) {
     int rc = 0;
+    /* The other auto-PPM settings at known values: an exported power floor above the inputs' -40 dB would hold the
+       step this test expects to apply, whatever the SNR. */
+    static const char* const exported[] = {"DSD_NEO_AUTO_PPM_SNR_DB", "DSD_NEO_AUTO_PPM_PWR_DB",
+                                           "DSD_NEO_AUTO_PPM_ZEROLOCK_PPM", "DSD_NEO_AUTO_PPM_ZEROLOCK_HZ",
+                                           "DSD_NEO_AUTO_PPM_FREEZE"};
+    for (const char* name : exported) {
+        (void)dsd_test_unsetenv(name);
+    }
 
     static const struct {
         const char* text;
@@ -817,6 +828,8 @@ test_controller_snr_comes_from_the_runtime_config(void) {
 
     dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
     rc |= expect_true("set SNR 50", dsd_env_set(DSD_ENV_LAYER_SESSION, "DSD_NEO_AUTO_PPM_SNR_DB", "50") == 0);
+    rc |= expect_true("a permissive power floor",
+                      dsd_env_set(DSD_ENV_LAYER_SESSION, "DSD_NEO_AUTO_PPM_PWR_DB", "-120") == 0);
     dsd_neo_config_init();
     RtlAutoPpmConfig config = {};
     rtl_stream_test_auto_ppm_config(&config.min_snr_db, &config.min_power_db, &config.zero_lock_ppm,
@@ -839,9 +852,23 @@ test_controller_snr_comes_from_the_runtime_config(void) {
     return rc;
 }
 
+/* The helper the assertions rest on: a NaN is never close. */
+static int
+test_expect_double_close_refuses_nan(void) {
+    const double nan_value = std::nan("");
+    DSD_FPRINTF(stderr, "(two expected FAIL lines follow)\n");
+    if (expect_double_close("nan got (expected to fail)", nan_value, 1.0, 1e9) == 0
+        || expect_double_close("nan want (expected to fail)", 1.0, nan_value, 1e9) == 0) {
+        DSD_FPRINTF(stderr, "FAIL: expect_double_close passed a NaN\n");
+        return 1;
+    }
+    return expect_double_close("finite", 1.0, 1.0, 0.0);
+}
+
 int
 main(void) {
     int rc = 0;
+    rc |= test_expect_double_close_refuses_nan();
     rc |= test_controller_snr_comes_from_the_runtime_config();
     rc |= test_disabled_update_needs_only_applied_setting();
     rc |= test_select_estimate_accepts_large_finite_cqpsk_nco();

@@ -462,6 +462,12 @@ run_no_process_writes(void) {
 
 static int
 run_session_reset(void) {
+    /* An exported calculator CSV would make every bootstrap here the calculator's one-shot. */
+    static const char* const calc[] = {"DSD_NEO_DMR_T3_CALC_CSV", "DSD_NEO_DMR_T3_STEP_HZ", "DSD_NEO_DMR_T3_CC_FREQ",
+                                       "DSD_NEO_DMR_T3_CC_LCN", "DSD_NEO_DMR_T3_START_LCN"};
+    for (size_t i = 0; i < sizeof calc / sizeof calc[0]; i++) {
+        (void)dsd_test_unsetenv(calc[i]);
+    }
     (void)dsd_test_unsetenv("DSD_NEO_AUTO_PPM");
     (void)dsd_test_unsetenv("DSD_NEO_P25_VC_GRACE");
     (void)dsd_test_unsetenv("DSD_NEO_CONFIG");

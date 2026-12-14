@@ -137,10 +137,12 @@ if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
         dsp/test_dsp_symbol_replay.c
         io/test_io_input_level_metrics.c
         io/test_io_iq_wav.c
+        io/test_io_rtl_auto_ppm.cpp
         io/test_io_rtl_replay_eof_and_cf32.cpp
         io/test_io_signal_measure.cpp
         protocol/m17/test_m17_state_dispatch.c
         runtime/test_runtime_cli_parse.c
+        runtime/test_runtime_cli_values.c
         runtime/test_runtime_decode_clock.c
         runtime/test_runtime_freq_parse.c
         runtime/test_runtime_number_text.c
@@ -189,10 +191,12 @@ elseif(MSVC)
         dsp/test_dsp_symbol_replay.c
         io/test_io_input_level_metrics.c
         io/test_io_iq_wav.c
+        io/test_io_rtl_auto_ppm.cpp
         io/test_io_rtl_replay_eof_and_cf32.cpp
         io/test_io_signal_measure.cpp
         protocol/m17/test_m17_state_dispatch.c
         runtime/test_runtime_cli_parse.c
+        runtime/test_runtime_cli_values.c
         runtime/test_runtime_decode_clock.c
         runtime/test_runtime_freq_parse.c
         runtime/test_runtime_number_text.c

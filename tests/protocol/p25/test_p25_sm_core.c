@@ -30,6 +30,7 @@
 #include <math.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <time.h>
 #include "dsd-neo/core/enc_lockout.h"
@@ -404,14 +405,15 @@ test_grant_timeout_cli_wins_over_env(void) {
         {0.0, NULL, 3.0}, {20.0, NULL, 20.0}, {0.0, "7", 7.0}, {20.0, "7", 20.0}, {3.0, "7", 3.0}, {0.0, "0", 0.0},
     };
 
+    (void)dsd_test_unsetenv("DSD_NEO_P25_HANGTIME"); /* an exported one stands in for -t below */
+    dsd_opts* o = (dsd_opts*)calloc(1, sizeof *o);
+    dsd_state* s = (dsd_state*)calloc(1, sizeof *s);
+    assert(o != NULL && s != NULL);
     for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
-        static dsd_opts o;
-        static dsd_state s;
-        dsd_state_ext_free_all(&s);
-        DSD_MEMSET(&o, 0, sizeof o);
-        DSD_MEMSET(&s, 0, sizeof s);
-        o.trunk_hangtime = 2.0f;
-        o.p25_grant_voice_to_s = cases[i].cli;
+        DSD_MEMSET(o, 0, sizeof *o);
+        DSD_MEMSET(s, 0, sizeof *s);
+        o->trunk_hangtime = 2.0f;
+        o->p25_grant_voice_to_s = cases[i].cli;
         if (cases[i].env != NULL) {
             (void)dsd_test_setenv("DSD_NEO_P25_GRANT_TIMEOUT", cases[i].env, 1);
         } else {
@@ -419,36 +421,43 @@ test_grant_timeout_cli_wins_over_env(void) {
         }
         dsd_neo_config_init();
         p25_sm_ctx_t ctx;
-        p25_sm_init_ctx(&ctx, &o, &s);
+        p25_sm_init_ctx(&ctx, o, s);
         if (fabs(ctx.config.grant_timeout_s - cases[i].want) > 1e-9) {
             DSD_FPRINTF(stderr, "grant timeout case %zu: %g, want %g\n", i, ctx.config.grant_timeout_s, cases[i].want);
         }
         assert(fabs(ctx.config.grant_timeout_s - cases[i].want) <= 1e-9);
-        dsd_state_ext_free_all(&s);
+        dsd_state_ext_free_all(s);
     }
     (void)dsd_test_unsetenv("DSD_NEO_P25_GRANT_TIMEOUT");
 
     /* the hangtime keeps its order: the variable over -t */
-    static dsd_opts o;
-    static dsd_state s;
-    DSD_MEMSET(&o, 0, sizeof o);
-    DSD_MEMSET(&s, 0, sizeof s);
-    o.trunk_hangtime = 1.0f;
+    DSD_MEMSET(o, 0, sizeof *o);
+    DSD_MEMSET(s, 0, sizeof *s);
+    o->trunk_hangtime = 1.0f;
     (void)dsd_test_setenv("DSD_NEO_P25_HANGTIME", "4", 1);
     dsd_neo_config_init();
     p25_sm_ctx_t ctx;
-    p25_sm_init_ctx(&ctx, &o, &s);
+    p25_sm_init_ctx(&ctx, o, s);
     assert(fabs(ctx.config.hangtime_s - 4.0) <= 1e-9);
     (void)dsd_test_unsetenv("DSD_NEO_P25_HANGTIME");
     dsd_neo_config_init();
-    dsd_state_ext_free_all(&s);
+    dsd_state_ext_free_all(s);
+    free(o);
+    free(s);
 }
 
 int
 main(void) {
     static dsd_opts opts;
     static dsd_state st;
-    test_grant_timeout_cli_wins_over_env();
+    /* The state machine's timers from their defaults: an exported variable reaches the tests that publish a config. */
+    static const char* const exported[] = {
+        "DSD_NEO_P25_HANGTIME", "DSD_NEO_P25_GRANT_TIMEOUT", "DSD_NEO_P25_CC_GRACE",       "DSD_NEO_P25_VC_GRACE",
+        "DSD_NEO_P25_MAC_HOLD", "DSD_NEO_P25_VOICE_HOLD",    "DSD_NEO_P25P1_ERR_HOLD_PCT", "DSD_NEO_P25P1_ERR_HOLD_S",
+        "DSD_NEO_P25_WD_MS",    "DSD_NEO_P25_GRANT_VOICE_TO"};
+    for (size_t i = 0; i < sizeof exported / sizeof exported[0]; i++) {
+        (void)dsd_test_unsetenv(exported[i]);
+    }
     test_tdma_grant_on_the_tuned_carrier_withdraws_p25_proof();
     install_trunk_tuning_hooks();
     init_basic(&opts, &st);
@@ -2907,6 +2916,10 @@ main(void) {
     dsd_state_ext_free_all(&s24);
 
     install_trunk_tuning_hooks();
+
+    /* Last: it publishes a runtime config, which the tests above run without (an exported P25 variable would reach
+       them through it). */
+    test_grant_timeout_cli_wins_over_env();
 
     DSD_FPRINTF(stderr, "P25 SM core tests passed\n");
     return 0;

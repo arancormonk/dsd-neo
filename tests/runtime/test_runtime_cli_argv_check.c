@@ -2117,6 +2117,13 @@ test_start_argv_check(void) {
 
 int
 main(void) {
+    /* The calculator's variables, which an exported one would add to every calculator run here (issue #1037). */
+    static const char* const exported[] = {"DSD_NEO_DMR_T3_CALC_CSV", "DSD_NEO_DMR_T3_STEP_HZ",
+                                           "DSD_NEO_DMR_T3_CC_FREQ", "DSD_NEO_DMR_T3_CC_LCN",
+                                           "DSD_NEO_DMR_T3_START_LCN"};
+    for (size_t i = 0; i < sizeof exported / sizeof exported[0]; i++) {
+        (void)dsd_test_unsetenv(exported[i]);
+    }
     int rc = 0;
     rc |= test_check_verdicts();
     rc |= test_messages_carry_no_argument_text();

@@ -21,6 +21,7 @@
 #include <dsd-neo/runtime/cli.h>
 #include <dsd-neo/runtime/config.h>
 #include <dsd-neo/runtime/fp_mode.h>
+#include <errno.h>
 #include <locale.h>
 #include <math.h>
 #include <stdio.h>
@@ -500,6 +501,17 @@ num_check(const char* what, int ok, const cli_run* run) {
     return 1;
 }
 
+/* The helper the number assertions rest on: a NaN is never within any tolerance. */
+static int
+test_num_off_refuses_nan(void) {
+    const double nan_value = nan("");
+    if (!num_off(nan_value, 1.0, 1e9) || !num_off(1.0, nan_value, 1e9) || num_off(1.0, 1.0, 0.0)) {
+        DSD_FPRINTF(stderr, "num_off() passed a NaN or failed an exact value\n");
+        return 1;
+    }
+    return 0;
+}
+
 /* What a refused occurrence is said with (named by its option and position, never by its value), and what it must
    not leave behind: no earlier option's notice, no one-shot, no value echoed. */
 static int
@@ -649,8 +661,10 @@ test_numbers_reach_the_runtime_config(void) {
         for (size_t k = 0; k < 3 && ok; k++) {
             char text[64];
             const char* v = dsd_env_read(names[k], text, sizeof text);
-            const double back = v != NULL ? strtod(v, NULL) : 1.0;
-            ok = v != NULL && !num_off(back, want[k], 0.0);
+            char* end = NULL;
+            errno = 0;
+            const double back = v != NULL ? dsd_strtod_c(v, &end) : 1.0;
+            ok = v != NULL && end != v && *end == '\0' && errno == 0 && !num_off(back, want[k], 0.0);
         }
         rc |= num_check("the smallest normal values read back", ok, &run);
         cli_free(&run);
@@ -989,23 +1003,33 @@ test_refreshes_publish_in_order(void) {
     dsd_neo_config_test_after_read(refresh_gate_hold, &gate);
     dsd_thread_t first;
     dsd_thread_t second;
-    int rc = dsd_thread_create(&first, refresh_thread, NULL) == 0 ? 0 : 1;
-    (void)dsd_mutex_lock(&gate.mu);
-    while (rc == 0 && !gate.held) {
-        (void)dsd_cond_wait(&gate.cv, &gate.mu);
+    const int first_started = dsd_thread_create(&first, refresh_thread, NULL) == 0;
+    int second_started = 0;
+    int rc = first_started ? 0 : 1;
+    if (first_started) {
+        (void)dsd_mutex_lock(&gate.mu);
+        while (!gate.held) {
+            (void)dsd_cond_wait(&gate.cv, &gate.mu);
+        }
+        (void)dsd_mutex_unlock(&gate.mu);
+        rc |= dsd_env_set(DSD_ENV_LAYER_SESSION, "DSD_NEO_AUTO_PPM_SNR_DB", "27.5") == 0 ? 0 : 1;
+        second_started = dsd_thread_create(&second, refresh_thread, NULL) == 0;
+        rc |= second_started ? 0 : 1;
+        dsd_sleep_ms(100); /* the second refresh runs now, if nothing holds it */
     }
-    (void)dsd_mutex_unlock(&gate.mu);
-    rc |= dsd_env_set(DSD_ENV_LAYER_SESSION, "DSD_NEO_AUTO_PPM_SNR_DB", "27.5") == 0 ? 0 : 1;
-    rc |= dsd_thread_create(&second, refresh_thread, NULL) == 0 ? 0 : 1;
-    dsd_sleep_ms(100); /* the second refresh runs now, if nothing holds it */
     (void)dsd_mutex_lock(&gate.mu);
     gate.release = 1;
     (void)dsd_cond_broadcast(&gate.cv);
     (void)dsd_mutex_unlock(&gate.mu);
-    (void)dsd_thread_join(first);
-    (void)dsd_thread_join(second);
+    if (first_started) {
+        (void)dsd_thread_join(first);
+    }
+    if (second_started) {
+        (void)dsd_thread_join(second);
+    }
+    dsd_neo_config_test_after_read(NULL, NULL); /* a hook no refresh took must not outlive the gate */
     const dsdneoRuntimeConfig* c = dsd_neo_get_config();
-    if (c == NULL || num_off(c->auto_ppm_snr_db, 27.5, 1e-12)) {
+    if (rc == 0 && (c == NULL || num_off(c->auto_ppm_snr_db, 27.5, 1e-12))) {
         DSD_FPRINTF(stderr, "the earlier refresh published last: SNR %g, want 27.5\n", c ? c->auto_ppm_snr_db : -1.0);
         rc = 1;
     }
@@ -1277,12 +1301,22 @@ int
 main(void) {
     /* The environment can stop a parse before it reads these options: a calculator CSV makes it a one-shot, and a
        control API setting the parse refuses ends it. */
-    static const char* const env[] = {"DSD_NEO_DMR_T3_CALC_CSV", "DSD_NEO_API_PORT", "DSD_NEO_API_BIND",
-                                      "DSD_NEO_API_TOKEN", "DSD_NEO_API_TOKEN_FILE"};
+    static const char* const env[] = {
+        "DSD_NEO_DMR_T3_CALC_CSV", "DSD_NEO_API_PORT", "DSD_NEO_API_BIND", "DSD_NEO_API_TOKEN",
+        "DSD_NEO_API_TOKEN_FILE",
+        /* the numbers these tests set and read back (issue #1037): an exported one would
+                                         stand in for an option the test leaves out, or make a "new" config old */
+        "DSD_NEO_DMR_T3_STEP_HZ", "DSD_NEO_DMR_T3_CC_FREQ", "DSD_NEO_DMR_T3_CC_LCN", "DSD_NEO_DMR_T3_START_LCN",
+        "DSD_NEO_P25_GRANT_VOICE_TO", "DSD_NEO_P25_GRANT_TIMEOUT", "DSD_NEO_P25_VC_GRACE", "DSD_NEO_P25_MAC_HOLD",
+        "DSD_NEO_P25_CC_GRACE", "DSD_NEO_P25P1_ERR_HOLD_PCT", "DSD_NEO_P25P1_ERR_HOLD_S",
+        "DSD_NEO_P25_MIN_FOLLOW_DWELL", "DSD_NEO_P25_FORCE_RELEASE_EXTRA", "DSD_NEO_P25_FORCE_RELEASE_MARGIN",
+        "DSD_NEO_AUTO_PPM_SNR_DB", "DSD_NEO_AUTO_PPM_PWR_DB", "DSD_NEO_AUTO_PPM", "DSD_NEO_TCP_AUTOTUNE",
+        "DSD_NEO_INPUT_WARN_DB", "DSD_NEO_INPUT_VOLUME", "DSD_NEO_CONFIG"};
     for (size_t i = 0; i < sizeof env / sizeof env[0]; i++) {
         (void)dsd_test_unsetenv(env[i]);
     }
     int rc = test_calculator_needs_a_published_config(); /* first: no config is published yet */
+    rc |= test_num_off_refuses_nan();
     rc |= test_rdio_api_url_refuses_a_missing_url();
     rc |= test_rdio_api_url_every_occurrence_is_checked();
     rc |= test_rdio_api_url_left_out_keeps_the_config();
