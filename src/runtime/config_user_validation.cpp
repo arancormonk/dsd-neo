@@ -124,6 +124,46 @@ validate_double_entry_value(const dsdcfg_schema_entry_t* entry, const char* val,
     }
 }
 
+/* Whether @p val reads whole as a frequency's text: one finite C-locale number with at most one K/M/G suffix after it.
+   Its range is checked elsewhere (an out-of-range one has its own message); this only refuses text that is no number. */
+static int
+freq_text_reads_whole(const char* val) {
+    char* end = NULL;
+    const double v = dsd_strtod_c(val, &end);
+    if (end == val) {
+        return 0;
+    }
+    if (*end == 'K' || *end == 'k' || *end == 'M' || *end == 'm' || *end == 'G' || *end == 'g') {
+        end++;
+    }
+    const dsd_double_kind kind = dsd_double_kind_of(v, NULL);
+    return *end == '\0' && (kind == DSD_DOUBLE_ZERO || kind == DSD_DOUBLE_NORMAL);
+}
+
+static void
+validate_int_entry_value(const dsdcfg_schema_entry_t* entry, const char* val, dsdcfg_diagnostics_t* diags, int line_num,
+                         const char* diag_section, const char* diag_key) {
+    int int_val = 0;
+    if (user_config_parse_int_value(val, &int_val) != 0) {
+        dsdcfg_diags_add(diags, DSDCFG_DIAG_ERROR, line_num, diag_section, diag_key, "Invalid integer value");
+    } else if ((entry->min_val != 0 || entry->max_val != 0) && (int_val < entry->min_val || int_val > entry->max_val)) {
+        char msg[128];
+        DSD_SNPRINTF(msg, sizeof msg, "Value %d is out of range [%d, %d]", int_val, entry->min_val, entry->max_val);
+        dsdcfg_diags_add(diags, DSDCFG_DIAG_WARNING, line_num, diag_section, diag_key, msg);
+    }
+}
+
+/* rtl_freq: startup reads text that is no frequency as 0 Hz (no frequency), so it is refused here (issue #1037). iq_freq
+   and if_freq have checks of their own with their source (validate_composed_*()). */
+static void
+validate_freq_entry_value(const dsdcfg_schema_entry_t* entry, const char* val, dsdcfg_diagnostics_t* diags,
+                          int line_num, const char* diag_section, const char* diag_key) {
+    if (strcmp(entry->key, "rtl_freq") == 0 && val[0] != '\0' && !freq_text_reads_whole(val)) {
+        dsdcfg_diags_add(diags, DSDCFG_DIAG_ERROR, line_num, diag_section, diag_key,
+                         "Invalid frequency (use a number with an optional K, M or G suffix)");
+    }
+}
+
 static void
 validate_standard_entry_value(const dsdcfg_schema_entry_t* entry, const char* val, dsdcfg_diagnostics_t* diags,
                               int line_num, const char* diag_section, const char* diag_key) {
@@ -139,23 +179,13 @@ validate_standard_entry_value(const dsdcfg_schema_entry_t* entry, const char* va
             }
             break;
 
-        case DSDCFG_TYPE_INT: {
-            int int_val = 0;
-            if (user_config_parse_int_value(val, &int_val) != 0) {
-                dsdcfg_diags_add(diags, DSDCFG_DIAG_ERROR, line_num, diag_section, diag_key, "Invalid integer value");
-            } else if ((entry->min_val != 0 || entry->max_val != 0)
-                       && (int_val < entry->min_val || int_val > entry->max_val)) {
-                char msg[128];
-                DSD_SNPRINTF(msg, sizeof msg, "Value %d is out of range [%d, %d]", int_val, entry->min_val,
-                             entry->max_val);
-                dsdcfg_diags_add(diags, DSDCFG_DIAG_WARNING, line_num, diag_section, diag_key, msg);
-            }
-            break;
-        }
+        case DSDCFG_TYPE_INT: validate_int_entry_value(entry, val, diags, line_num, diag_section, diag_key); break;
 
         case DSDCFG_TYPE_DOUBLE:
             validate_double_entry_value(entry, val, diags, line_num, diag_section, diag_key);
             break;
+
+        case DSDCFG_TYPE_FREQ: validate_freq_entry_value(entry, val, diags, line_num, diag_section, diag_key); break;
 
         case DSDCFG_TYPE_ENUM:
             if (!is_compatible_enum_value(entry, val)) {

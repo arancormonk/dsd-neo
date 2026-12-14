@@ -3064,6 +3064,48 @@ test_soapy_text_capacity(void) {
     return rc;
 }
 
+/* Issue #1037: an rtl_freq whose text is no number (with an optional K/M/G suffix) is an ERROR: startup reads it as 0 Hz
+   (no frequency), so --validate-config --strict-config must not certify it. A valid frequency, an empty value and an
+   explicit zero pass. (iq_freq and if_freq are checked with their source elsewhere.) */
+static int
+test_frequency_keys_read_whole(void) {
+    static const struct {
+        const char* key;
+        const char* value;
+        int want_errors;
+    } cases[] = {
+        {"rtl_freq", "451abcM", 1},   {"rtl_freq", "451,0125M", 1}, {"rtl_freq", "M", 1}, {"rtl_freq", "nan", 1},
+        {"rtl_freq", "451.0125M", 0}, {"rtl_freq", "451012500", 0}, {"rtl_freq", "", 0},  {"rtl_freq", "0", 0},
+    };
+
+    int rc = 0;
+    for (const auto& c : cases) {
+        std::string ini = std::string("[input]\n") + c.key + " = \"" + c.value + "\"\n";
+        char path[DSD_TEST_PATH_MAX];
+        if (write_temp_config(ini.c_str(), path, sizeof path) != 0) {
+            return 1;
+        }
+        dsdcfg_diagnostics_t diags;
+        DSD_MEMSET(&diags, 0, sizeof(diags));
+        (void)dsd_user_config_validate(path, &diags);
+        int errors = 0;
+        for (int i = 0; i < diags.count; i++) {
+            if (strcmp(diags.items[i].key, c.key) == 0 && diags.items[i].level == DSDCFG_DIAG_ERROR
+                && strstr(diags.items[i].message, "frequency") != nullptr) {
+                errors++;
+            }
+        }
+        if (errors != c.want_errors) {
+            DSD_FPRINTF(stderr, "FAIL: %s = \"%s\": %d frequency errors, want %d\n", c.key, c.value, errors,
+                        c.want_errors);
+            rc = 1;
+        }
+        dsdcfg_diags_free(&diags);
+        (void)remove(path);
+    }
+    return rc;
+}
+
 /* Issue #1037: an out-of-range number is quoted with the '.' the config reads, whatever LC_NUMERIC a host set. */
 static int
 test_out_of_range_message_in_a_comma_locale(void) {
@@ -3106,6 +3148,7 @@ main(void) {
     rc |= test_valid_config();
     rc |= test_out_of_range_message_in_a_comma_locale();
     rc |= test_soapy_text_capacity();
+    rc |= test_frequency_keys_read_whole();
     rc |= test_receive_unreachable_names_validation();
     rc |= test_persisted_v1_validation_boundary();
     rc |= test_included_persisted_version_validation_boundary();
