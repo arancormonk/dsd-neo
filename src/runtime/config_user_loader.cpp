@@ -2033,14 +2033,23 @@ user_config_resolve_include_path(const char* including_path, const char* inc_pat
        (issue #1027): tell them apart first, in the room it expands in, so only a path past the limit is said as one. */
     char expanded[2048];
     const int expand_rc = dsd_config_expand_path(inc_path, expanded, sizeof expanded);
-    const size_t expanded_len = strnlen(expanded, sizeof expanded);
+    const int empty = expand_rc == 0 && expanded[0] == '\0';
     DSD_SECURE_ZERO(expanded, sizeof expanded);
-    if (expand_rc == 0 && expanded_len == 0U) {
+    if (empty) {
         errno = ENOENT;
         return -1;
     }
-    if (expand_rc != 0 && expanded_len + 1U < sizeof expanded) {
-        errno = EINVAL;
+    if (expand_rc != 0) {
+        /* Too long for that room, or an expansion that fails whatever the room: told apart by the return of one in a
+           room far past any path (review round 3), never by reading the failed output. */
+        const size_t big_size = 65536U;
+        char* big = static_cast<char*>(malloc(big_size));
+        const int big_rc = big != nullptr ? dsd_config_expand_path(inc_path, big, big_size) : -1;
+        if (big != nullptr) {
+            DSD_SECURE_ZERO(big, big_size);
+            free(big);
+        }
+        errno = big == nullptr ? ENOMEM : (big_rc == 0 ? ENAMETOOLONG : EINVAL);
         return -1;
     }
     return dsd_path_resolve_relative_to_file(including_path, inc_path, out, USER_CONFIG_INCLUDE_PATH_SIZE);
