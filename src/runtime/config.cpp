@@ -545,12 +545,21 @@ env_parse_double_strict(const char* v, double* out) {
     return 1;
 }
 
-/* A finite double inside [min_val, max_val]. NaN fails no ordered comparison, so it is refused by name (issue #1037
-   D8): it used to pass the range test and reach the config with _is_set 1. This file keeps IEEE semantics. */
+/* Whether @p x is zero or a normal double, read from its bits (dsd_double_kind_of()): NaN, an infinity and a subnormal
+   are refused, whatever floating-point mode the refresh runs in. A subnormal compares as zero under x86's
+   denormals-are-zero, so "-0x1p-1074" passed a "0 or more" range (issue #1037); a normal value compares exactly. */
+static bool
+env_double_is_zero_or_normal(double x) {
+    const dsd_double_kind kind = dsd_double_kind_of(x, NULL);
+    return kind == DSD_DOUBLE_ZERO || kind == DSD_DOUBLE_NORMAL;
+}
+
+/* A zero or normal double inside [min_val, max_val] (issue #1037 D8: NaN, which fails no ordered comparison, used to
+   pass the range test and reach the config with _is_set 1). */
 static int
 env_parse_double_range(const char* v, double min_val, double max_val, double* out) {
     double x = 0.0;
-    if (!env_parse_double_strict(v, &x) || !std::isfinite(x)) {
+    if (!env_parse_double_strict(v, &x) || !env_double_is_zero_or_normal(x)) {
         return 0;
     }
     if (x < min_val || x > max_val) {
@@ -1178,7 +1187,7 @@ config_init_auto_ppm(dsdneoRuntimeConfig& c) {
     c.auto_ppm_pwr_db_is_set = 0;
     if (env_is_set(apwr)) {
         double v = 0.0;
-        if (env_parse_double_strict(apwr, &v) && std::isfinite(v) && v <= 0.0) {
+        if (env_parse_double_strict(apwr, &v) && env_double_is_zero_or_normal(v) && v <= 0.0) {
             c.auto_ppm_pwr_db = v;
             c.auto_ppm_pwr_db_is_set = 1;
         }

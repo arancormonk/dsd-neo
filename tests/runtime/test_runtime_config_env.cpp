@@ -15,12 +15,17 @@
 #include <dsd-neo/platform/platform.h>
 #include <dsd-neo/platform/threading.h>
 #include <dsd-neo/runtime/config.h>
+#include <dsd-neo/runtime/fp_mode.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include "dsd-neo/core/opts_fwd.h"
 #include "dsd-neo/core/safe_api.h"
 #include "test_env.h"
+
+#if DSD_RUNTIME_FP_MODE_HAVE_MXCSR
+#include <xmmintrin.h>
+#endif
 
 #define setenv   dsd_test_setenv
 #define unsetenv dsd_test_unsetenv
@@ -2614,6 +2619,48 @@ test_tg_preempt_env(void) {
     return rc;
 }
 
+/* Gate r3: a subnormal environment value is refused like the command line's, by its bits, so x86's
+   denormals-are-zero during the refresh cannot change the verdict: with it, -0x1p-1074 compared as zero and passed
+   the preemption readers' "0 or more", and a positive subnormal passed every range that starts at 0. */
+static int
+test_env_subnormals_refused_under_daz(void) {
+    static const char* const names[] = {"DSD_NEO_TG_PREEMPT_MIN_DWELL_MS", "DSD_NEO_TG_PREEMPT_COOLDOWN_MS",
+                                        "DSD_NEO_P25_VC_GRACE", "DSD_NEO_AUTO_PPM_PWR_DB"};
+    static const char* const values[] = {"-0x1p-1074", "-0x1p-1074", "0x1p-1074", "-0x1p-1074"};
+    int rc = 0;
+    for (int daz = 0; daz < 2; daz++) {
+#if !DSD_RUNTIME_FP_MODE_HAVE_MXCSR
+        if (daz) {
+            printf("RUNTIME_CONFIG_ENV: no MXCSR on this target; the denormals-are-zero rows are skipped\n");
+            break;
+        }
+#endif
+        unset_all_runtime_env();
+        for (size_t i = 0; i < sizeof names / sizeof names[0]; i++) {
+            setenv(names[i], values[i], 1);
+        }
+#if DSD_RUNTIME_FP_MODE_HAVE_MXCSR
+        const unsigned int saved = _mm_getcsr();
+        if (daz) {
+            _mm_setcsr(saved | DSD_RUNTIME_FP_MODE_FTZ_DAZ_BITS);
+        }
+#endif
+        dsd_neo_config_init();
+#if DSD_RUNTIME_FP_MODE_HAVE_MXCSR
+        _mm_setcsr(saved);
+#endif
+        const dsdneoRuntimeConfig* c = dsd_neo_get_config();
+        const char* what = daz ? "subnormal refused (DAZ)" : "subnormal refused";
+        rc |= expect_int_eq(c->tg_preempt_min_dwell_ms_is_set, 0, 1700, what);
+        rc |= expect_int_eq(c->tg_preempt_cooldown_ms_is_set, 0, 1701, what);
+        rc |= expect_int_eq(c->p25_vc_grace_is_set, 0, 1702, what);
+        rc |= expect_int_eq(c->auto_ppm_pwr_db_is_set, 0, 1703, what);
+    }
+    unset_all_runtime_env();
+    dsd_neo_config_init();
+    return rc;
+}
+
 int
 main(void) {
     unset_all_runtime_env();
@@ -2800,6 +2847,7 @@ main(void) {
     rc = test_tolerance_helper_refuses_nan();
     rc |= test_env_doubles_refuse_non_finite();
     rc |= test_tg_preempt_env();
+    rc |= test_env_subnormals_refused_under_daz();
     if (rc != 0) {
         return rc;
     }

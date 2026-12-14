@@ -28,6 +28,7 @@
 #include <dsd-neo/runtime/config.h>
 #include <dsd-neo/runtime/decode_clock.h>
 #include <dsd-neo/runtime/decode_mode.h>
+#include <dsd-neo/runtime/fp_mode.h>
 #include <dsd-neo/runtime/frame_sync_hooks.h>
 #include <dsd-neo/runtime/input_spec.h>
 #include <dsd-neo/runtime/log.h>
@@ -55,6 +56,10 @@
 #include "locale_test_support.h"
 #include "test_env.h"
 #include "test_support.h"
+
+#if DSD_RUNTIME_FP_MODE_HAVE_MXCSR
+#include <xmmintrin.h>
+#endif
 
 #if DSD_PLATFORM_WIN_NATIVE
 #include <direct.h>
@@ -1090,6 +1095,22 @@ test_input_warn_db_load_snapshot_render(void) {
         }
         (void)remove(path);
     }
+
+    /* Gate r3: the round trip that picks the shortest text compares bits, so flush-to-zero during the save (two
+       different doubles whose difference is subnormal then subtract to 0) cannot pick a text that reads back as
+       another value. */
+#if DSD_RUNTIME_FP_MODE_HAVE_MXCSR
+    {
+        const double tiny = -1.2345678901234568e-300;
+        render_cfg.input_warn_db = tiny;
+        const unsigned int saved = _mm_getcsr();
+        _mm_setcsr(saved | DSD_RUNTIME_FP_MODE_FTZ_DAZ_BITS);
+        const int rendered_ok = render_config_to_buffer(&render_cfg, rendered, sizeof rendered) == 0;
+        _mm_setcsr(saved);
+        rc |= rendered_ok ? 0 : 1;
+        rc |= expect_contains("round trip under flush-to-zero", rendered, "input_warn_db = -1.2345678901234568e-300\n");
+    }
+#endif
 
     /* Gate r2: under a comma-decimal locale the threshold is still saved with a '.' and read back (it was written
        "-40,05.0", which the loader refused). Skipped, with a note, when no such locale is installed. */

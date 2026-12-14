@@ -21,9 +21,7 @@
 #include <errno.h>
 #include <float.h>
 #include <limits.h>
-#include <math.h>
 #include <stddef.h>
-#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -182,15 +180,14 @@ number_parse_real(const char* text, double* out) {
     errno = 0;
     char* end = NULL;
     const double v = dsd_strtod_c(text, &end); /* the "C" locale's '.', whatever LC_NUMERIC the host set */
-    if (errno != 0 || end == text || *end != '\0' || !isfinite(v)) {
+    if (errno != 0 || end == text || *end != '\0') {
         return 0;
     }
-    /* A subnormal (0x1p-1074) would be written to the session as text strtod refuses with ERANGE. Told by its bits
-       (exponent 0, significand not 0), never by a comparison: a caller running with denormals-are-zero sees it as
-       zero. */
-    uint64_t bits = 0;
-    DSD_MEMCPY(&bits, &v, sizeof bits);
-    if ((bits & 0x7FF0000000000000ULL) == 0U && (bits & 0x000FFFFFFFFFFFFFULL) != 0U) {
+    /* Finite, and zero or normal: a subnormal (0x1p-1074) would be written to the session as text strtod refuses with
+       ERANGE. Told by the bits, never by a comparison, which denormals-are-zero changes. Once it is normal, the range
+       comparisons below are exact in any mode. */
+    const dsd_double_kind kind = dsd_double_kind_of(v, NULL);
+    if (kind != DSD_DOUBLE_ZERO && kind != DSD_DOUBLE_NORMAL) {
         return 0;
     }
     *out = v;
