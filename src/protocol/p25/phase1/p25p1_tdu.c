@@ -48,8 +48,8 @@ processTDU(dsd_opts* opts, dsd_state* state) {
 
     // Next we should find an status dibit
     if (status_count != 35) {
-        DSD_FPRINTF(stderr, "%s", KRED);
-        DSD_FPRINTF(stderr, "*** SYNC ERROR\n");
+        /* One diagnostic with its colour, so a line left open gets its newline before the colour. */
+        DSD_DIAG_FPRINTF(stderr, "%s*** SYNC ERROR\n", KRED);
         DSD_FPRINTF(stderr, "%s", KNRM);
     }
 

@@ -2684,7 +2684,7 @@ m17_open_udp_if_enabled(dsd_opts* opts, dsd_state* state) {
     }
     const int sock_err = dsd_m17_udp_hook_connect(opts, state);
     if (sock_err != 0) {
-        DSD_FPRINTF(stderr, "Error Configuring UDP Socket for M17 IP Frame :( \n");
+        DSD_DIAG_FPRINTF(stderr, "Error Configuring UDP Socket for M17 IP Frame :( \n");
         return -1;
     }
     return 1;
@@ -2885,8 +2885,8 @@ m17_str_stdin_ended(dsd_opts* opts) {
     if (read_error) {
         return M17_STR_READ_ERROR;
     }
-    DSD_FPRINTF(stderr, "Connection to STDIN Disconnected.\n");
-    DSD_FPRINTF(stderr, "Closing DSD-neo.\n");
+    DSD_DIAG_FPRINTF(stderr, "Connection to STDIN Disconnected.\n");
+    DSD_DIAG_FPRINTF(stderr, "Closing DSD-neo.\n");
     return M17_STR_READ_STOP;
 }
 
@@ -2930,8 +2930,8 @@ m17_str_read_block_tcp(dsd_opts* opts, m17_encoder_input* in, short* out, size_t
             if (got == 0) {
                 dsd_net_audio_input_hook_tcp_close(opts->tcp_in_ctx);
                 opts->tcp_in_ctx = NULL;
-                DSD_FPRINTF(stderr, "Connection to TCP Server Disconnected.\n");
-                DSD_FPRINTF(stderr, "Closing DSD-neo.\n");
+                DSD_DIAG_FPRINTF(stderr, "Connection to TCP Server Disconnected.\n");
+                DSD_DIAG_FPRINTF(stderr, "Closing DSD-neo.\n");
                 dsd_exitflag_store(1);
                 return M17_STR_READ_STOP;
             }
@@ -2952,7 +2952,7 @@ m17_str_read_block_udp(dsd_opts* opts, m17_encoder_input* in, short* out, size_t
                 return m17_str_wait_gave_up(got);
             }
             if (got == 0) {
-                DSD_FPRINTF(stderr, "UDP input stopped.\n");
+                DSD_DIAG_FPRINTF(stderr, "UDP input stopped.\n");
                 dsd_exitflag_store(1);
                 return M17_STR_READ_STOP;
             }
@@ -3600,7 +3600,7 @@ m17_str_prepare_audio_buffers(m17_str_ctx* ctx) {
     ctx->voice1 = malloc(sizeof(short) * ctx->nsam);
     ctx->voice2 = malloc(sizeof(short) * ctx->nsam);
     if (!ctx->samp1 || !ctx->samp2 || !ctx->voice1 || !ctx->voice2) {
-        DSD_FPRINTF(stderr, "encodeM17STR: out of memory allocating %zu-sample buffers\n", ctx->nsam);
+        DSD_DIAG_FPRINTF(stderr, "encodeM17STR: out of memory allocating %zu-sample buffers\n", ctx->nsam);
         free(ctx->samp1);
         free(ctx->samp2);
         free(ctx->voice1);

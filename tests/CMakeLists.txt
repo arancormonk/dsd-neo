@@ -14604,6 +14604,10 @@ target_include_directories(
     dsd-neo_test_p25_p1_tdu
     PRIVATE ${PROJECT_SOURCE_DIR}/include
 )
+target_link_libraries(
+    dsd-neo_test_p25_p1_tdu
+    PRIVATE dsd-neo_test_support dsd-neo_feature_colors_logs
+)
 add_test(NAME P25_P1_TDU COMMAND dsd-neo_test_p25_p1_tdu)
 
 # P25 P1 TDULC parse → LCW retune (format 0x44)
