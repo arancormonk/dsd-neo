@@ -340,6 +340,7 @@ find_matching_snapshot_locked(const dsdneoRuntimeConfig& cfg) {
 static int g_config_test_failed_allocs;                /* allocations still to fail; guarded by g_config_mu */
 static void (*g_config_test_after_read)(void*) = NULL; /* guarded by g_config_refresh_mu */
 static int g_config_test_build_throws;                 /* refreshes whose read throws; guarded by g_config_refresh_mu */
+static int g_config_test_build_throws_skip;            /* refreshes that read before those; same guard */
 static void* g_config_test_after_read_ctx = NULL;
 
 extern "C" void
@@ -352,11 +353,23 @@ extern "C" void
 dsd_neo_config_test_build_throws(int count) {
     std::lock_guard<std::mutex> lk(g_config_refresh_mu);
     g_config_test_build_throws = count;
+    g_config_test_build_throws_skip = 0;
+}
+
+extern "C" void
+dsd_neo_config_test_build_throws_after(int skip, int count) {
+    std::lock_guard<std::mutex> lk(g_config_refresh_mu);
+    g_config_test_build_throws = count;
+    g_config_test_build_throws_skip = skip;
 }
 
 /* Inside a refresh's read of the environment: throw as a dsd_env_value's string would when memory runs out. */
 static void
 config_test_maybe_throw(void) {
+    if (g_config_test_build_throws_skip > 0) {
+        g_config_test_build_throws_skip--;
+        return;
+    }
     if (g_config_test_build_throws > 0) {
         g_config_test_build_throws--;
         throw std::bad_alloc();

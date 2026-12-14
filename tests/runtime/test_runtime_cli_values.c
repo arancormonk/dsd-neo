@@ -1378,6 +1378,38 @@ test_bootstrap_needs_a_published_config(void) {
     return rc;
 }
 
+/* Gate r2: once the calculator has printed its map, nothing that can fail runs: its settings were published before it
+   ran, so a refresh of the environment after it that fails does not turn a printed map into exit 1. The third
+   refresh of the parse (its start, the calculator's, the end) fails here. Other one-shots still publish at the end. */
+static int
+test_calculator_map_is_the_last_word(void) {
+    char dir[DSD_TEST_PATH_MAX];
+    char csv[DSD_TEST_PATH_MAX];
+    if (calc_csv_make(dir, sizeof dir, csv, sizeof csv, "F.csv", "freq\n451000000\n451012500\n") != 0) {
+        return 1;
+    }
+    dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
+    dsd_neo_config_init();
+    const char* const args[] = {"dsd-neo", "--calc-lcn", csv, "--calc-step", "12500", NULL};
+    dsd_neo_config_test_build_throws_after(2, 1);
+    cli_run run;
+    const int parsed = cli_parse(args, NULL, &run);
+    dsd_neo_config_test_build_throws(0);
+    int rc = parsed == 0 ? 0 : 1;
+    if (parsed == 0) {
+        rc |= num_check("the map stands",
+                        run.rc == DSD_PARSE_ONE_SHOT && run.exit_rc == 0
+                            && strstr(run.cap.out, "lcn,freq\n1,451000000\n2,451012500\n") != NULL,
+                        &run);
+        cli_free(&run);
+    }
+    dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
+    dsd_neo_config_init();
+    static const char* const files[] = {"F.csv", NULL};
+    rc |= dsd_test_remove_temp_dir(dir, files) == 0 ? 0 : 1;
+    return rc;
+}
+
 /* The help: --rdio-api-url says it needs its URL, -m lists every letter it takes, and no example fails to parse (the
    -fP example passed -S 'Hello World', which is no keystream). */
 static int
@@ -1461,6 +1493,7 @@ main(void) {
     rc |= test_numbers_ignore_the_numeric_locale();
     rc |= test_c_numeric_contract();
     rc |= test_bootstrap_needs_a_published_config();
+    rc |= test_calculator_map_is_the_last_word();
     if (rc == 0) {
         printf("RUNTIME_CLI_VALUES: OK\n");
     }

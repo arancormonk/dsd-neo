@@ -3415,6 +3415,7 @@ cli_parse_tetra_net(const char* spec, dsd_opts* opts) {
         if (cli_publish_config(out_exit_rc) != 0) {                                                                      \
             return DSD_PARSE_ERROR;                                                                                      \
         }                                                                                                                \
+        *out_config_published = 1; /* published, checked, just above: the map is the last word */                        \
         int rc = dsd_cli_calc_dmr_t3_lcn_from_resolved(calc_csv_path);                                                   \
         cli_set_exit_rc(out_exit_rc, rc);                                                                                \
         return DSD_PARSE_ONE_SHOT;                                                                                       \
@@ -3438,6 +3439,7 @@ cli_parse_tetra_net(const char* spec, dsd_opts* opts) {
                                                     calc_csv_env_path, sizeof calc_csv_env_path, out_exit_rc)) {         \
             return DSD_PARSE_ERROR;                                                                                      \
         }                                                                                                                \
+        *out_config_published = 1; /* published, checked, just above: the map is the last word */                        \
         int rc = dsd_cli_calc_dmr_t3_lcn_from_resolved(calc_csv_env_path);                                               \
         cli_set_exit_rc(out_exit_rc, rc);                                                                                \
         return DSD_PARSE_ONE_SHOT;                                                                                       \
@@ -3812,7 +3814,8 @@ cli_finish_parse(dsd_opts* opts, const dsd_state* state, int parse_rc, int analo
 // CLI long options: the pre-scan collects them into the *_cli locals cli_parse_sound_args() starts with.
 /* dsd_parse_args() over an argv whose structure dsd_cli_check_argv() found sound. */
 static int
-cli_parse_sound_args(int argc, char** argv, dsd_opts* opts, dsd_state* state, int* out_argc, int* out_exit_rc) {
+cli_parse_sound_args(int argc, char** argv, dsd_opts* opts, dsd_state* state, int* out_argc, int* out_exit_rc,
+                     int* out_config_published) {
     const dsdneoRuntimeConfig* cfg = NULL; /* published, checked, once the pre-scan set its overrides */
     const char* calc_csv_cli = NULL;
     const char* calc_step_cli = NULL;
@@ -3922,10 +3925,12 @@ dsd_parse_args(int argc, char** argv, dsd_opts* opts, dsd_state* state, int* out
     if (cli_publish_config(out_exit_rc) != 0) {
         return DSD_PARSE_ERROR;
     }
-    const int rc = cli_parse_sound_args(argc, argv, opts, state, out_argc, out_exit_rc);
+    int config_published = 0;
+    const int rc = cli_parse_sound_args(argc, argv, opts, state, out_argc, out_exit_rc, &config_published);
     /* A successful parse publishes the runtime config its options set (issue #1037 D9): a direct caller reads what it
-       parsed (--auto-ppm-snr lives there alone), after a one-shot too. A config that cannot be published fails it. */
-    if (rc != DSD_PARSE_ERROR && cli_publish_config(out_exit_rc) != 0) {
+       parsed (--auto-ppm-snr lives there alone), after a one-shot too. A config that cannot be published fails it.
+       The calculator published its settings before it printed its map, and nothing that can fail follows a map. */
+    if (rc != DSD_PARSE_ERROR && !config_published && cli_publish_config(out_exit_rc) != 0) {
         return DSD_PARSE_ERROR;
     }
     return rc;

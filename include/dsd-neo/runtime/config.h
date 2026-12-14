@@ -485,6 +485,8 @@ int dsd_neo_config_init_checked(void);
 void dsd_neo_config_test_fail_allocs(int count);
 /* Make the next @p count refreshes throw std::bad_alloc part-way through reading the environment (0 disarms). */
 void dsd_neo_config_test_build_throws(int count);
+/* The same, after @p skip refreshes that read without throwing. */
+void dsd_neo_config_test_build_throws_after(int skip, int count);
 /* Run @p fn(@p ctx) once, inside the next refresh, after it read the environment and before it publishes. */
 void dsd_neo_config_test_after_read(void (*fn)(void*), void* ctx);
 #endif
