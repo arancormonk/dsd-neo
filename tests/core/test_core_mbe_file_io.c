@@ -46,6 +46,7 @@
 #include <unistd.h>
 #endif
 #include "core/audio/voice_chain_internal.h"
+#include "core/file/mbe_file_internal.h"
 #include "core/file/sdrtrunk_test_support.h"
 #include "dsd-neo/core/opts_fwd.h"
 #include "dsd-neo/core/safe_api.h"
@@ -532,6 +533,91 @@ run_sdrtrunk_json(const char* json, dsd_opts* opts, dsd_state* state) {
     return 0;
 }
 
+/* A run's opts and state, as the engine sets them up, for --playfiles; NULL both on failure. */
+typedef struct {
+    dsd_opts* opts;
+    dsd_state* state;
+    short* own_buf;
+    short* own_buf_p;
+} sdrtrunk_run;
+
+static int
+sdrtrunk_run_open(sdrtrunk_run* run) {
+    run->opts = (dsd_opts*)calloc(1, sizeof(*run->opts));
+    run->state = (dsd_state*)calloc(1, sizeof(*run->state));
+    if (run->opts == NULL || run->state == NULL) {
+        free(run->opts);
+        free(run->state);
+        run->opts = NULL;
+        run->state = NULL;
+        return 1;
+    }
+    dsd_decode_clock_use_test(1800000000ULL * 1000000000ULL);
+    initOpts(run->opts);
+    initState(run->state);
+    run->opts->playfiles = 1;
+    run->opts->audio_out = 0;
+    /* run_sdrtrunk_json() points the output buffers at its own; the state's go back before it is freed. */
+    run->own_buf = run->state->audio_out_buf;
+    run->own_buf_p = run->state->audio_out_buf_p;
+    return 0;
+}
+
+static void
+sdrtrunk_run_close(sdrtrunk_run* run) {
+    if (run->state != NULL) {
+        run->state->audio_out_buf = run->own_buf;
+        run->state->audio_out_buf_p = run->own_buf_p;
+        freeState(run->state);
+    }
+    free(run->state);
+    free(run->opts);
+    dsd_decode_clock_use_system();
+}
+
+/* A valid voice frame of each length the reader plays: 36 hex digits for P25 Phase 1 (IMBE), 18 for AMBE. */
+#define K_P25P1_FRAME "000000000000000000000000000000000000"
+#define K_AMBE_FRAME  "3ABF032D9ADEE4CB50"
+
+/* @p json played through the private player (dsd_sdrtrunk_json_play(), as read_sdrtrunk_json_format() plays it), the
+   FEC tables set up first as playback needs (file_io.h): the file's result in *@p out. Nonzero when it could not run. */
+static int
+play_sdrtrunk_json(const char* json, dsd_opts* opts, dsd_state* state, dsd_mbe_file_result* out) {
+    out->outcome = DSD_MBE_FILE_UNREADABLE;
+    out->frames_played = 0U;
+    out->first_offset = -1;
+    out->first_protocol = -1;
+    InitAllFecFunction();
+    prepare_gain_stage(state);
+    FILE* in = NULL;
+    if (write_sdrtrunk_json_input(&in, json) != 0) {
+        return 1;
+    }
+    // Match the cookie probe, as run_sdrtrunk_json() does.
+    if (fseek(in, 4L, SEEK_SET) != 0) {
+        fclose(in);
+        return 1;
+    }
+    opts->mbe_in_f = in;
+    *out = dsd_sdrtrunk_json_play(opts, state, in, "", DSD_SDRTRUNK_CALLER_DIRECT);
+    fclose(in);
+    opts->mbe_in_f = NULL;
+    return 0;
+}
+
+/* play_sdrtrunk_json(), and that it played @p want frames. */
+static int
+play_sdrtrunk_json_frames(const char* tag, const char* json, dsd_opts* opts, dsd_state* state, uint64_t want) {
+    dsd_mbe_file_result result;
+    int rc = play_sdrtrunk_json(json, opts, state, &result);
+    if (result.frames_played != want) {
+        DSD_FPRINTF(stderr, "%s: played %llu frames, want %llu\n", tag, (unsigned long long)result.frames_played,
+                    (unsigned long long)want);
+        rc = 1;
+    }
+    return rc;
+}
+
 static int
 test_imbe_save_read_roundtrip(void) {
     int rc = 0;
@@ -747,47 +833,46 @@ test_parse_raw_user_string_guards_and_bounds(void) {
 }
 
 /* The header's protocol, call type and IDs, and the row stamped from its frame's "time" (a voice frame's member, as
-   SDRTrunk writes it: the record itself carries none). */
+   SDRTrunk writes it: the record itself carries none). The frame plays (issue #1037 part 2: a file with none is not
+   played at all). */
 static int
 test_sdrtrunk_json_metadata_protocols_and_time(void) {
     int rc = 0;
 
     struct {
         const char* protocol;
+        const char* frame;
         int want_synctype;
     } cases[] = {
-        {"APCO25-PHASE1", DSD_SYNC_P25P1_POS},
-        {"APCO25-PHASE2", DSD_SYNC_P25P2_POS},
-        {"DMR", DSD_SYNC_DMR_BS_DATA_POS},
+        {"APCO25-PHASE1", K_P25P1_FRAME, DSD_SYNC_P25P1_POS},
+        {"APCO25-PHASE2", K_AMBE_FRAME, DSD_SYNC_P25P2_POS},
+        {"DMR", K_AMBE_FRAME, DSD_SYNC_DMR_BS_DATA_POS},
     };
 
     for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
-        char json[256];
-        static dsd_opts opts;
-        static dsd_state state;
-        static Event_History_I history[2];
-
-        DSD_MEMSET(&opts, 0, sizeof opts);
-        DSD_MEMSET(&state, 0, sizeof state);
-        DSD_MEMSET(history, 0, sizeof history);
-        opts.playfiles = 1;
-        state.event_history_s = history;
+        char json[320];
+        sdrtrunk_run run;
+        if (sdrtrunk_run_open(&run) != 0) {
+            return expect_true("sdrtrunk protocol: allocated", 0);
+        }
+        dsd_state* const state = run.state;
         DSD_SNPRINTF(json, sizeof json,
                      "{\"version\":\"2\",\"protocol\":\"%s\",\"call_type\":\"GROUP\",\"encrypted\":\"false\","
-                     "\"to\":\"1234\",\"from\":\"5678\",\"frames\":[{\"time\":\"1700000000000\"}]}",
-                     cases[i].protocol);
+                     "\"to\":\"1234\",\"from\":\"5678\",\"frames\":[{\"time\":\"1700000000000\",\"hex\":\"%s\"}]}",
+                     cases[i].protocol, cases[i].frame);
 
-        rc |= run_sdrtrunk_json(json, &opts, &state);
-        rc |= expect_int("sdrtrunk protocol synctype", state.synctype, cases[i].want_synctype);
-        rc |= expect_int("sdrtrunk protocol lastsynctype", state.lastsynctype, cases[i].want_synctype);
+        rc |= play_sdrtrunk_json_frames("sdrtrunk protocol: the frame plays", json, run.opts, state, 1U);
+        rc |= expect_int("sdrtrunk protocol synctype", state->synctype, cases[i].want_synctype);
+        rc |= expect_int("sdrtrunk protocol lastsynctype", state->lastsynctype, cases[i].want_synctype);
         dsd_call_snapshot call = {0};
-        rc |= expect_true("sdrtrunk canonical call available", dsd_call_state_get(&state, 0U, &call) > 0);
+        rc |= expect_true("sdrtrunk canonical call available", dsd_call_state_get(state, 0U, &call) > 0);
         rc |= expect_int("sdrtrunk group call", (int)call.kind, DSD_CALL_KIND_GROUP_VOICE);
         rc |= expect_u64("sdrtrunk target id", call.ota_target_id, 1234U);
         rc |= expect_u64("sdrtrunk policy target id", call.policy_target_id, 1234U);
         rc |= expect_u64("sdrtrunk source id", call.ota_source_id, 5678U);
-        rc |= expect_u64("sdrtrunk event time", (uint64_t)history[0].Event_History_Items[0].event_time, 1700000000ULL);
-        dsd_state_ext_free_all(&state);
+        rc |= expect_u64("sdrtrunk event time", (uint64_t)state->event_history_s[0].Event_History_Items[0].event_time,
+                         1700000000ULL);
+        sdrtrunk_run_close(&run);
     }
 
     return rc;
@@ -801,39 +886,30 @@ test_sdrtrunk_json_p25_special_source(void) {
 
     struct {
         const char* protocol;
+        const char* frame;
         uint64_t want_source;
     } cases[] = {
-        {"APCO25-PHASE1", 0U},
-        {"APCO25-PHASE2", 0U},
-        {"DMR", 16777213U},
+        {"APCO25-PHASE1", K_P25P1_FRAME, 0U},
+        {"APCO25-PHASE2", K_AMBE_FRAME, 0U},
+        {"DMR", K_AMBE_FRAME, 16777213U},
     };
 
     for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
-        char json[256];
-        dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(dsd_opts));
-        dsd_state* state = (dsd_state*)calloc(1, sizeof(dsd_state));
-        Event_History_I* history = (Event_History_I*)calloc(2, sizeof(Event_History_I));
-        if (!opts || !state || !history) {
-            free(opts);
-            free(state);
-            free(history);
-            return 1;
+        char json[320];
+        sdrtrunk_run run;
+        if (sdrtrunk_run_open(&run) != 0) {
+            return expect_true("sdrtrunk special source: allocated", 0);
         }
-        opts->playfiles = 1;
-        state->event_history_s = history;
         DSD_SNPRINTF(json, sizeof json,
                      "{\"version\":\"2\",\"protocol\":\"%s\",\"call_type\":\"GROUP\",\"encrypted\":\"false\","
-                     "\"to\":\"1234\",\"from\":\"16777213\",\"frames\":[{\"time\":\"1700000000000\"}]}",
-                     cases[i].protocol);
-        rc |= run_sdrtrunk_json(json, opts, state);
+                     "\"to\":\"1234\",\"from\":\"16777213\",\"frames\":[{\"time\":\"1700000000000\",\"hex\":\"%s\"}]}",
+                     cases[i].protocol, cases[i].frame);
+        rc |= play_sdrtrunk_json_frames("sdrtrunk special source: the frame plays", json, run.opts, run.state, 1U);
         dsd_call_snapshot call = {0};
-        rc |= expect_true("sdrtrunk special source call", dsd_call_state_get(state, 0U, &call) > 0);
+        rc |= expect_true("sdrtrunk special source call", dsd_call_state_get(run.state, 0U, &call) > 0);
         rc |= expect_u64("sdrtrunk special source target", call.ota_target_id, 1234U);
         rc |= expect_u64("sdrtrunk special source", call.ota_source_id, cases[i].want_source);
-        dsd_state_ext_free_all(state);
-        free(history);
-        free(state);
-        free(opts);
+        sdrtrunk_run_close(&run);
     }
     return rc;
 }
@@ -843,71 +919,52 @@ test_sdrtrunk_json_p25_special_source(void) {
    once passed for seconds) and one under a second name no start and are skipped. */
 static int
 test_sdrtrunk_json_time_is_the_first_valid_frame(void) {
+    /* Each export plays one frame (issue #1037 part 2: a file with none is not played), in a fresh run. */
+    static const struct {
+        const char* tag;
+        const char* json;
+        time_t seeded; /* the staged row's stamp before the run */
+        uint64_t want;
+    } k_cases[] = {
+        {"sdrtrunk start is the first valid frame's second",
+         "{\"protocol\":\"DMR\",\"version\":2,\"call_type\":\"GROUP\",\"from\":\"5678\",\"to\":\"1234\","
+         "\"encrypted\":false,\"frames\":[{\"time\":1700000000000x},{\"time\":170000000000000000000000},"
+         "{\"time\":999},{\"time\":1700000123456},{\"time\":1700000125456},{\"time\":1700000127456,"
+         "\"hex\":\"" K_AMBE_FRAME "\"}]}",
+         0, 1700000123ULL},
+        /* A file whose stamps all fail keeps none, not the row's earlier one. */
+        {"sdrtrunk stamps that all fail leave no start",
+         "{\"protocol\":\"DMR\",\"version\":2,\"call_type\":\"GROUP\",\"from\":\"5678\","
+         "\"to\":\"1234\",\"encrypted\":false,\"frames\":[{\"time\":12x},{\"time\":999,\"hex\":\"" K_AMBE_FRAME "\"}]}",
+         (time_t)1700000123, 0ULL},
+        /* The key is "time" exactly, and its value the whole scalar: a "timestamp" key, and a quoted value with text
+           after its digits, name no start; a quoted whole number does. */
+        {"sdrtrunk start is the first whole \"time\" value",
+         "{\"protocol\":\"DMR\",\"version\":2,\"call_type\":\"GROUP\",\"from\":\"5678\",\"to\":\"1234\","
+         "\"encrypted\":false,\"frames\":[{\"timestamp\":1700000000000},{\"time\":\"1700000050000 junk\"},"
+         "{\"time\":\"1700000123456\"},{\"time\":1700000125456,\"hex\":\"" K_AMBE_FRAME "\"}]}",
+         0, 1700000123ULL},
+        /* A time is decimal digits only: a quoted value with a sign or a leading space (which strtoull() would skip,
+           and wrap " -1" to UINT64_MAX) names no start, and the next valid frame's does. */
+        {"sdrtrunk start skips signed and spaced times",
+         "{\"protocol\":\"DMR\",\"version\":2,\"call_type\":\"GROUP\",\"from\":\"5678\",\"to\":\"1234\","
+         "\"encrypted\":false,\"frames\":[{\"time\":\" -1\"},{\"time\":\"+1700000050000\"},"
+         "{\"time\":\" 1700000060000\"},{\"time\":1700000123456,\"hex\":\"" K_AMBE_FRAME "\"}]}",
+         0, 1700000123ULL},
+    };
+
     int rc = 0;
-    /* The run's options, state and two rings on the heap, freed at the end. */
-    dsd_opts* const opts = (dsd_opts*)calloc(1, sizeof(*opts));
-    dsd_state* const state = (dsd_state*)calloc(1, sizeof(*state));
-    Event_History_I* const history = (Event_History_I*)calloc(2, sizeof(*history));
-    if (opts == NULL || state == NULL || history == NULL) {
-        free(history);
-        free(state);
-        free(opts);
-        return expect_true("sdrtrunk start: allocated", 0);
+    for (size_t i = 0; i < sizeof k_cases / sizeof k_cases[0]; i++) {
+        sdrtrunk_run run;
+        if (sdrtrunk_run_open(&run) != 0) {
+            return expect_true("sdrtrunk start: allocated", 0);
+        }
+        Event_History* staged = &run.state->event_history_s[0].Event_History_Items[0];
+        staged->event_time = k_cases[i].seeded;
+        rc |= play_sdrtrunk_json_frames(k_cases[i].tag, k_cases[i].json, run.opts, run.state, 1U);
+        rc |= expect_u64(k_cases[i].tag, (uint64_t)staged->event_time, k_cases[i].want);
+        sdrtrunk_run_close(&run);
     }
-    static const char json[] =
-        "{\"protocol\":\"DMR\",\"version\":2,\"call_type\":\"GROUP\",\"from\":\"5678\",\"to\":\"1234\","
-        "\"encrypted\":false,\"frames\":[{\"time\":1700000000000x},{\"time\":170000000000000000000000},"
-        "{\"time\":999},{\"time\":1700000123456},{\"time\":1700000125456},{\"time\":1700000127456}]}";
-
-    opts->playfiles = 1;
-    state->event_history_s = history;
-    rc |= run_sdrtrunk_json(json, opts, state);
-    rc |= expect_u64("sdrtrunk start is the first valid frame's second",
-                     (uint64_t)history[0].Event_History_Items[0].event_time, 1700000123ULL);
-    dsd_state_ext_free_all(state);
-
-    /* A file whose stamps all fail keeps none, not the row's earlier one. */
-    static const char json_bad[] = "{\"protocol\":\"DMR\",\"version\":2,\"call_type\":\"GROUP\",\"from\":\"5678\","
-                                   "\"to\":\"1234\",\"encrypted\":false,\"frames\":[{\"time\":12x},{\"time\":999}]}";
-    DSD_MEMSET(state, 0, sizeof(*state));
-    DSD_MEMSET(history, 0, 2 * sizeof(*history));
-    state->event_history_s = history;
-    history[0].Event_History_Items[0].event_time = (time_t)1700000123;
-    rc |= run_sdrtrunk_json(json_bad, opts, state);
-    rc |= expect_u64("sdrtrunk stamps that all fail leave no start",
-                     (uint64_t)history[0].Event_History_Items[0].event_time, 0ULL);
-    dsd_state_ext_free_all(state);
-
-    /* The key is "time" exactly, and its value the whole scalar: a "timestamp" key, and a quoted value with text after
-       its digits, name no start; a quoted whole number does. */
-    static const char json_scalar[] =
-        "{\"protocol\":\"DMR\",\"version\":2,\"call_type\":\"GROUP\",\"from\":\"5678\",\"to\":\"1234\","
-        "\"encrypted\":false,\"frames\":[{\"timestamp\":1700000000000},{\"time\":\"1700000050000 junk\"},"
-        "{\"time\":\"1700000123456\"},{\"time\":1700000125456}]}";
-    DSD_MEMSET(state, 0, sizeof(*state));
-    DSD_MEMSET(history, 0, 2 * sizeof(*history));
-    state->event_history_s = history;
-    rc |= run_sdrtrunk_json(json_scalar, opts, state);
-    rc |= expect_u64("sdrtrunk start is the first whole \"time\" value",
-                     (uint64_t)history[0].Event_History_Items[0].event_time, 1700000123ULL);
-    dsd_state_ext_free_all(state);
-
-    /* A time is decimal digits only: a quoted value with a sign or a leading space (which strtoull() would skip, and
-       wrap " -1" to UINT64_MAX) names no start, and the next valid frame's does. */
-    static const char json_signed[] =
-        "{\"protocol\":\"DMR\",\"version\":2,\"call_type\":\"GROUP\",\"from\":\"5678\",\"to\":\"1234\","
-        "\"encrypted\":false,\"frames\":[{\"time\":\" -1\"},{\"time\":\"+1700000050000\"},"
-        "{\"time\":\" 1700000060000\"},{\"time\":1700000123456}]}";
-    DSD_MEMSET(state, 0, sizeof(*state));
-    DSD_MEMSET(history, 0, 2 * sizeof(*history));
-    state->event_history_s = history;
-    rc |= run_sdrtrunk_json(json_signed, opts, state);
-    rc |= expect_u64("sdrtrunk start skips signed and spaced times",
-                     (uint64_t)history[0].Event_History_Items[0].event_time, 1700000123ULL);
-    dsd_state_ext_free_all(state);
-    free(history);
-    free(state);
-    free(opts);
     return rc;
 }
 
@@ -928,84 +985,32 @@ test_sdrtrunk_json_words_in_values_are_not_keys(void) {
     };
 
     int rc = 0;
-    dsd_opts* const opts = (dsd_opts*)calloc(1, sizeof(*opts));
-    dsd_state* const state = (dsd_state*)calloc(1, sizeof(*state));
-    Event_History_I* const history = (Event_History_I*)calloc(2, sizeof(*history));
-    if (opts == NULL || state == NULL || history == NULL) {
-        free(history);
-        free(state);
-        free(opts);
-        return expect_true("sdrtrunk values: allocated", 0);
-    }
     for (size_t c = 0; c < sizeof k_cases / sizeof k_cases[0]; c++) {
         char json[512];
         DSD_SNPRINTF(json, sizeof json,
                      "{\"protocol\":\"DMR\",\"version\":2,\"call_type\":\"GROUP\",\"from\":\"5678\",\"to\":\"1234\",%s"
-                     "\"encrypted\":false,\"frames\":[{\"time\":1700000123456},{\"time\":1700000125456}]}",
+                     "\"encrypted\":false,\"frames\":[{\"time\":1700000123456,\"hex\":\"" K_AMBE_FRAME
+                     "\"},{\"time\":1700000125456}]}",
                      k_cases[c].field);
-        DSD_MEMSET(opts, 0, sizeof(*opts));
-        DSD_MEMSET(state, 0, sizeof(*state));
-        DSD_MEMSET(history, 0, 2 * sizeof(*history));
-        opts->playfiles = 1;
-        state->event_history_s = history;
+        sdrtrunk_run run;
+        if (sdrtrunk_run_open(&run) != 0) {
+            return expect_true("sdrtrunk values: allocated", 0);
+        }
+        dsd_state* const state = run.state;
         char tag[160];
-        rc |= run_sdrtrunk_json(json, opts, state);
+        DSD_SNPRINTF(tag, sizeof tag, "sdrtrunk values, %s: the frame plays", k_cases[c].label);
+        rc |= play_sdrtrunk_json_frames(tag, json, run.opts, state, 1U);
         DSD_SNPRINTF(tag, sizeof tag, "sdrtrunk values, %s: the frame's time stamps the row", k_cases[c].label);
-        rc |= expect_u64(tag, (uint64_t)history[0].Event_History_Items[0].event_time, 1700000123ULL);
+        rc |= expect_u64(tag, (uint64_t)state->event_history_s[0].Event_History_Items[0].event_time, 1700000123ULL);
         DSD_SNPRINTF(tag, sizeof tag, "sdrtrunk values, %s: the protocol stays DMR", k_cases[c].label);
         rc |= expect_int(tag, state->synctype, DSD_SYNC_DMR_BS_DATA_POS);
         dsd_call_snapshot call = {0};
         DSD_SNPRINTF(tag, sizeof tag, "sdrtrunk values, %s: the call's target", k_cases[c].label);
         rc |= expect_true(tag, dsd_call_state_get(state, 0U, &call) > 0 && call.ota_target_id == 1234U
                                    && call.ota_source_id == 5678U);
-        dsd_state_ext_free_all(state);
+        sdrtrunk_run_close(&run);
     }
-    free(history);
-    free(state);
-    free(opts);
     return rc;
-}
-
-/* A run's opts and state, as the engine sets them up, for --playfiles; NULL both on failure. */
-typedef struct {
-    dsd_opts* opts;
-    dsd_state* state;
-    short* own_buf;
-    short* own_buf_p;
-} sdrtrunk_run;
-
-static int
-sdrtrunk_run_open(sdrtrunk_run* run) {
-    run->opts = (dsd_opts*)calloc(1, sizeof(*run->opts));
-    run->state = (dsd_state*)calloc(1, sizeof(*run->state));
-    if (run->opts == NULL || run->state == NULL) {
-        free(run->opts);
-        free(run->state);
-        run->opts = NULL;
-        run->state = NULL;
-        return 1;
-    }
-    dsd_decode_clock_use_test(1800000000ULL * 1000000000ULL);
-    initOpts(run->opts);
-    initState(run->state);
-    run->opts->playfiles = 1;
-    run->opts->audio_out = 0;
-    /* run_sdrtrunk_json() points the output buffers at its own; the state's go back before it is freed. */
-    run->own_buf = run->state->audio_out_buf;
-    run->own_buf_p = run->state->audio_out_buf_p;
-    return 0;
-}
-
-static void
-sdrtrunk_run_close(sdrtrunk_run* run) {
-    if (run->state != NULL) {
-        run->state->audio_out_buf = run->own_buf;
-        run->state->audio_out_buf_p = run->own_buf_p;
-        freeState(run->state);
-    }
-    free(run->state);
-    free(run->opts);
-    dsd_decode_clock_use_system();
 }
 
 /* The committed history row whose target is @p tg, or NULL. */
@@ -1086,53 +1091,56 @@ test_sdrtrunk_json_key_id_is_what_the_recording_names(void) {
     static const char* const jsons[8] = {
         "{\"protocol\":\"APCO25-PHASE1\",\"version\":2,\"call_type\":\"GROUP\",\"from\":\"66\",\"to\":\"55\","
         "\"encrypted\":true,\"frames\":[{\"encryption_algorithm\":132,\"encryption_key_id\":0,"
-        "\"time\":1700000100250,\"hex\":\"3ABF032D9ADEE4CB50\"}]}",
+        "\"time\":1700000100250,\"hex\":\"" K_P25P1_FRAME "\"}]}",
         "{\"protocol\":\"APCO25-PHASE1\",\"version\":2,\"call_type\":\"GROUP\",\"from\":\"66\",\"to\":\"55\","
         "\"encrypted\":true,\"frames\":[{\"encryption_algorithm\":132,"
-        "\"time\":1700000100250,\"hex\":\"3ABF032D9ADEE4CB50\"}]}",
+        "\"time\":1700000100250,\"hex\":\"" K_P25P1_FRAME "\"}]}",
         "{\"protocol\":\"APCO25-PHASE1\",\"version\":2,\"call_type\":\"GROUP\",\"from\":\"66\",\"to\":\"55\","
         "\"encrypted\":true,\"frames\":[{\"encryption_algorithm\":128,\"encryption_key_id\":0,"
-        "\"time\":1700000100250,\"hex\":\"3ABF032D9ADEE4CB50\"},{\"encryption_algorithm\":132,"
-        "\"time\":1700000100270,\"hex\":\"3ABF032D9ADEE4CB50\"}]}",
+        "\"time\":1700000100250,\"hex\":\"" K_P25P1_FRAME "\"},{\"encryption_algorithm\":132,"
+        "\"time\":1700000100270,\"hex\":\"" K_P25P1_FRAME "\"}]}",
         /* A frame naming its key ID before its algorithm, after a clear frame: the key goes with the frame's own
            algorithm, whatever order its members come in. */
         "{\"protocol\":\"APCO25-PHASE1\",\"version\":2,\"call_type\":\"GROUP\",\"from\":\"66\",\"to\":\"55\","
         "\"encrypted\":true,\"frames\":[{\"encryption_algorithm\":128,\"encryption_key_id\":0,"
-        "\"time\":1700000100250,\"hex\":\"3ABF032D9ADEE4CB50\"},{\"encryption_key_id\":7,\"encryption_algorithm\":132,"
-        "\"time\":1700000100270,\"hex\":\"3ABF032D9ADEE4CB50\"}]}",
+        "\"time\":1700000100250,\"hex\":\"" K_P25P1_FRAME "\"},{\"encryption_key_id\":7,\"encryption_algorithm\":132,"
+        "\"time\":1700000100270,\"hex\":\"" K_P25P1_FRAME "\"}]}",
         /* The key ID as a frame's last member: the value read passes the frame's closing brace, the member is still
            the frame's. */
         "{\"protocol\":\"APCO25-PHASE1\",\"version\":2,\"call_type\":\"GROUP\",\"from\":\"66\",\"to\":\"55\","
-        "\"encrypted\":true,\"frames\":[{\"time\":1700000100250,\"hex\":\"3ABF032D9ADEE4CB50\","
+        "\"encrypted\":true,\"frames\":[{\"time\":1700000100250,\"hex\":\"" K_P25P1_FRAME "\","
         "\"encryption_algorithm\":132,\"encryption_key_id\":7}]}",
         /* A clear algorithm as a frame's last member withdraws the earlier frame's key ID. */
         "{\"protocol\":\"APCO25-PHASE1\",\"version\":2,\"call_type\":\"GROUP\",\"from\":\"66\",\"to\":\"55\","
         "\"encrypted\":true,\"frames\":[{\"encryption_algorithm\":132,\"encryption_key_id\":7,"
-        "\"time\":1700000100250,\"hex\":\"3ABF032D9ADEE4CB50\"},{\"time\":1700000100270,"
-        "\"hex\":\"3ABF032D9ADEE4CB50\",\"encryption_algorithm\":128}]}",
+        "\"time\":1700000100250,\"hex\":\"" K_P25P1_FRAME "\"},{\"time\":1700000100270,"
+        "\"hex\":\"" K_P25P1_FRAME "\",\"encryption_algorithm\":128}]}",
         /* The next record's call, whose frames name no key ID, takes none of the previous record's. */
         "{\"protocol\":\"APCO25-PHASE1\",\"version\":2,\"call_type\":\"GROUP\",\"from\":\"66\",\"to\":\"55\","
         "\"encrypted\":true,\"frames\":[{\"encryption_algorithm\":132,\"encryption_key_id\":7,"
-        "\"time\":1700000100250,\"hex\":\"3ABF032D9ADEE4CB50\"}]}\n"
+        "\"time\":1700000100250,\"hex\":\"" K_P25P1_FRAME "\"}]}\n"
         "{\"protocol\":\"APCO25-PHASE1\",\"version\":2,\"call_type\":\"GROUP\",\"from\":\"67\",\"to\":\"56\","
         "\"encrypted\":true,\"frames\":[{\"encryption_algorithm\":132,"
-        "\"time\":1700000200250,\"hex\":\"3ABF032D9ADEE4CB50\"}]}",
+        "\"time\":1700000200250,\"hex\":\"" K_P25P1_FRAME "\"}]}",
         /* A frame naming only its key ID after a clear frame: the key ID is the frame's own, with no algorithm of the
            earlier frame's. */
         "{\"protocol\":\"APCO25-PHASE1\",\"version\":2,\"call_type\":\"GROUP\",\"from\":\"66\",\"to\":\"55\","
         "\"encrypted\":true,\"frames\":[{\"encryption_algorithm\":128,\"time\":1700000100250,"
-        "\"hex\":\"3ABF032D9ADEE4CB50\"},{\"encryption_key_id\":7,\"time\":1700000100270,"
-        "\"hex\":\"3ABF032D9ADEE4CB50\"}]}",
+        "\"hex\":\"" K_P25P1_FRAME "\"},{\"encryption_key_id\":7,\"time\":1700000100270,"
+        "\"hex\":\"" K_P25P1_FRAME "\"}]}",
     };
     static const int want_shown[8] = {1, 0, 0, 1, 1, 0, 0, 1};
     static const uint16_t want_kid[8] = {0U, 0U, 0U, 7U, 7U, 0U, 0U, 7U};
+    /* Every frame is a P25 Phase 1 frame of 36 digits, which plays (an 18-digit one would be a lost frame). */
+    static const uint64_t want_frames[8] = {1U, 1U, 2U, 2U, 1U, 2U, 2U, 2U};
     int rc = 0;
     for (int i = 0; i < 8; i++) {
         sdrtrunk_run run;
         if (sdrtrunk_run_open(&run) != 0) {
             return expect_true("sdrtrunk key id: allocated", 0);
         }
-        rc |= run_sdrtrunk_json(jsons[i], run.opts, run.state);
+        rc |= play_sdrtrunk_json_frames("sdrtrunk key id: its frames play", jsons[i], run.opts, run.state,
+                                        want_frames[i]);
         dsd_call_snapshot call = {0};
         uint16_t kid = 0xBEEFU;
         rc |= expect_true("sdrtrunk key id: call", dsd_call_state_get(run.state, 0U, &call) > 0);
@@ -1151,64 +1159,64 @@ test_sdrtrunk_json_key_id_is_what_the_recording_names(void) {
 static int
 test_sdrtrunk_json_dmr_has_no_colour_code(void) {
     int rc = 0;
-    static dsd_opts opts;
-    static dsd_state state;
-    static Event_History_I history[2];
     static const char json[] =
         "{\"version\":\"2\",\"protocol\":\"DMR\",\"call_type\":\"GROUP\",\"encrypted\":\"false\","
-        "\"to\":\"1234\",\"from\":\"5678\",\"time\":\"1700000000000\"}";
+        "\"to\":\"1234\",\"from\":\"5678\",\"time\":\"1700000000000\",\"frames\":[{\"hex\":\"" K_AMBE_FRAME "\"}]}";
 
-    DSD_MEMSET(&opts, 0, sizeof opts);
-    DSD_MEMSET(&state, 0, sizeof state);
-    DSD_MEMSET(history, 0, sizeof history);
-    opts.playfiles = 1;
-    state.event_history_s = history;
+    sdrtrunk_run run;
+    if (sdrtrunk_run_open(&run) != 0) {
+        return expect_true("sdrtrunk dmr colour code: allocated", 0);
+    }
+    dsd_opts* const opts = run.opts;
+    dsd_state* const state = run.state;
+    /* initState() starts from 16 already: seed a received colour code, which the reader must take back to none. */
+    state->dmr_color_code = 0U;
+    rc |= expect_int("sdrtrunk dmr colour code seeded", (int)state->dmr_color_code, 0);
     rc |= expect_true("dcc allow parsed",
-                      dsd_receive_edit_parse(&opts.receive, DSD_RECEIVE_DCC, 1, "0", "", "", NULL, 0) == 0);
+                      dsd_receive_edit_parse(&opts->receive, DSD_RECEIVE_DCC, 1, "0", "", "", NULL, 0) == 0);
     rc |= expect_true("dcc name parsed",
-                      dsd_receive_names_parse("--dcc-name '0=Placeholder'", &opts.receive.names, NULL, 0) == 0);
-    rc |= run_sdrtrunk_json(json, &opts, &state);
-    rc |= expect_int("sdrtrunk dmr colour code is none", (int)state.dmr_color_code, 16);
-    dsd_call_state_refresh_receive(&opts, &state, 0U);
+                      dsd_receive_names_parse("--dcc-name '0=Placeholder'", &opts->receive.names, NULL, 0) == 0);
+    rc |= play_sdrtrunk_json_frames("sdrtrunk dmr colour code: the frame plays", json, opts, state, 1U);
+    rc |= expect_int("sdrtrunk dmr colour code is none", (int)state->dmr_color_code, 16);
+    dsd_call_state_refresh_receive(opts, state, 0U);
     dsd_call_snapshot call = {0};
-    rc |= expect_true("sdrtrunk dmr call available", dsd_call_state_get(&state, 0U, &call) > 0);
+    rc |= expect_true("sdrtrunk dmr call available", dsd_call_state_get(state, 0U, &call) > 0);
     rc |= expect_int("sdrtrunk dmr call is checking", (int)call.receive_verdict, DSD_RECEIVE_CHECKING);
     rc |= expect_true("sdrtrunk dmr call takes no dcc name", call.service_label[0] == '\0');
-    dsd_state_ext_free_all(&state);
+    sdrtrunk_run_close(&run);
     return rc;
 }
 
 static int
 test_sdrtrunk_json_encryption_metadata_updates_payload_state(void) {
     int rc = 0;
-    static dsd_opts opts;
-    static dsd_state state;
-    static Event_History_I history[2];
     static const char json[] =
         "{\"version\":\"2\",\"protocol\":\"APCO25-PHASE1\",\"call_type\":\"GROUP\",\"encrypted\":\"true\","
         "\"encryption_algorithm\":\"129\",\"encryption_key_id\":\"4660\","
-        "\"encryption_mi\":\"001122334455667788\",\"to\":\"55\",\"from\":\"66\",\"time\":\"1700000000000\"}";
+        "\"encryption_mi\":\"001122334455667788\",\"to\":\"55\",\"from\":\"66\",\"time\":\"1700000000000\","
+        "\"hex\":\"" K_P25P1_FRAME "\"}";
 
-    DSD_MEMSET(&opts, 0, sizeof opts);
-    DSD_MEMSET(&state, 0, sizeof state);
-    DSD_MEMSET(history, 0, sizeof history);
-    opts.playfiles = 1;
-    state.event_history_s = history;
+    sdrtrunk_run run;
+    if (sdrtrunk_run_open(&run) != 0) {
+        return expect_true("sdrtrunk encrypted: allocated", 0);
+    }
+    dsd_opts* const opts = run.opts;
+    dsd_state* const state = run.state;
 
-    rc |= run_sdrtrunk_json(json, &opts, &state);
-    rc |= expect_int("sdrtrunk encrypted synctype", state.synctype, DSD_SYNC_P25P1_POS);
-    rc |= expect_int("sdrtrunk encrypted current slot", state.currentslot, 0);
-    rc |= expect_int("sdrtrunk encrypted algid", state.payload_algid, 0x81);
-    rc |= expect_u16("sdrtrunk encrypted key id", state.payload_keyid, 4660);
-    rc |= expect_u64("sdrtrunk encrypted mi truncates 18-char value", state.payload_mi, 0x0011223344556677ULL);
+    rc |= play_sdrtrunk_json_frames("sdrtrunk encrypted: the frame plays", json, opts, state, 1U);
+    rc |= expect_int("sdrtrunk encrypted synctype", state->synctype, DSD_SYNC_P25P1_POS);
+    rc |= expect_int("sdrtrunk encrypted current slot", state->currentslot, 0);
+    rc |= expect_int("sdrtrunk encrypted algid", state->payload_algid, 0x81);
+    rc |= expect_u16("sdrtrunk encrypted key id", state->payload_keyid, 4660);
+    rc |= expect_u64("sdrtrunk encrypted mi truncates 18-char value", state->payload_mi, 0x0011223344556677ULL);
     dsd_call_snapshot call = {0};
-    rc |= expect_true("sdrtrunk encrypted canonical call available", dsd_call_state_get(&state, 0U, &call) > 0);
+    rc |= expect_true("sdrtrunk encrypted canonical call available", dsd_call_state_get(state, 0U, &call) > 0);
     rc |= expect_u64("sdrtrunk encrypted target id", call.ota_target_id, 55U);
     rc |= expect_u64("sdrtrunk encrypted source id", call.ota_source_id, 66U);
     rc |= expect_int("sdrtrunk encrypted canonical algid", call.algid, 0x81);
     rc |= expect_u16("sdrtrunk encrypted canonical key id", call.kid, 4660U);
     rc |= expect_u64("sdrtrunk encrypted canonical mi", call.mi, 0x0011223344556677ULL);
-    dsd_state_ext_free_all(&state);
+    sdrtrunk_run_close(&run);
 
     return rc;
 }
@@ -1672,30 +1680,29 @@ test_sdrtrunk_forced_rc4_reports_no_keystream_without_an_iv(void) {
 static int
 test_sdrtrunk_json_without_map_row_keeps_target_keyed_lookup(void) {
     int rc = 0;
-    static dsd_opts opts;
-    static dsd_state state;
-    static Event_History_I history[2];
     static const char json[] = "{\"version\":\"2\",\"protocol\":\"DMR\",\"call_type\":\"GROUP\",\"encrypted\":\"true\","
                                "\"encryption_algorithm\":\"33\",\"encryption_key_id\":\"3\","
-                               "\"to\":\"123\",\"from\":\"456\",\"time\":\"1700000000000\"}";
+                               "\"to\":\"123\",\"from\":\"456\",\"time\":\"1700000000000\","
+                               "\"hex\":\"" K_AMBE_FRAME "\"}";
 
-    DSD_MEMSET(&opts, 0, sizeof opts);
-    DSD_MEMSET(&state, 0, sizeof state);
-    DSD_MEMSET(history, 0, sizeof history);
-    opts.playfiles = 1;
-    state.event_history_s = history;
-    state.M = 0x21;
+    sdrtrunk_run run;
+    if (sdrtrunk_run_open(&run) != 0) {
+        return expect_true("sdrtrunk implicit lookup: allocated", 0);
+    }
+    dsd_opts* const opts = run.opts;
+    dsd_state* const state = run.state;
+    state->M = 0x21;
 
-    state.keyloader = 1;
-    state.rkey_array[0x03] = 0xAAAAAULL;
-    state.rkey_array_loaded[0x03] = 1U;
+    state->keyloader = 1;
+    state->rkey_array[0x03] = 0xAAAAAULL;
+    state->rkey_array_loaded[0x03] = 1U;
     // No map row for 123; the implicit lookup keys R off the target id itself.
-    state.rkey_array[123] = 0xCCCCCULL;
-    state.rkey_array_loaded[123] = 1U;
+    state->rkey_array[123] = 0xCCCCCULL;
+    state->rkey_array_loaded[123] = 1U;
 
-    rc |= run_sdrtrunk_json(json, &opts, &state);
-    rc |= expect_u64("sdrtrunk implicit lookup preserved", state.R, 0xCCCCCULL);
-    dsd_state_ext_free_all(&state);
+    rc |= play_sdrtrunk_json_frames("sdrtrunk implicit lookup: the frame plays", json, opts, state, 1U);
+    rc |= expect_u64("sdrtrunk implicit lookup preserved", state->R, 0xCCCCCULL);
+    sdrtrunk_run_close(&run);
     return rc;
 }
 
@@ -1705,13 +1712,11 @@ test_sdrtrunk_json_without_map_row_keeps_target_keyed_lookup(void) {
 static int
 test_sdrtrunk_json_imported_zero_key_is_a_key(void) {
     int rc = 0;
-    static dsd_opts opts;
     static dsd_state state;
-    static Event_History_I history[2];
     static const char json_target[] =
         "{\"version\":\"2\",\"protocol\":\"DMR\",\"call_type\":\"GROUP\",\"encrypted\":\"true\","
         "\"encryption_algorithm\":\"33\",\"encryption_key_id\":\"3\","
-        "\"to\":\"123\",\"from\":\"456\",\"time\":\"1700000000000\"}";
+        "\"to\":\"123\",\"from\":\"456\",\"time\":\"1700000000000\",\"hex\":\"" K_AMBE_FRAME "\"}";
     static const char json_rc4[] =
         "{\"version\":\"2\",\"protocol\":\"DMR\",\"call_type\":\"GROUP\",\"encrypted\":\"true\","
         "\"encryption_algorithm\":\"33\",\"encryption_key_id\":\"3\","
@@ -1722,19 +1727,18 @@ test_sdrtrunk_json_imported_zero_key_is_a_key(void) {
     size_t keyed_len = 0;
     size_t unkeyed_len = 0;
 
-    DSD_MEMSET(&opts, 0, sizeof opts);
-    DSD_MEMSET(&state, 0, sizeof state);
-    DSD_MEMSET(history, 0, sizeof history);
-    opts.playfiles = 1;
-    state.event_history_s = history;
-    state.M = 0x21;
-    state.keyloader = 1;
-    state.R = 0x5555ULL;
-    state.rkey_array_loaded[123] = 1U;
-    rc |= run_sdrtrunk_json(json_target, &opts, &state);
-    rc |= expect_u64("sdrtrunk implicit lookup loads an imported zero key", state.R, 0ULL);
-    rc |= expect_int("sdrtrunk implicit lookup marks the zero key present", state.scalar_key_present[0], 1);
-    dsd_state_ext_free_all(&state);
+    sdrtrunk_run run;
+    if (sdrtrunk_run_open(&run) != 0) {
+        return expect_true("sdrtrunk implicit lookup: allocated", 0);
+    }
+    run.state->M = 0x21;
+    run.state->keyloader = 1;
+    run.state->R = 0x5555ULL;
+    run.state->rkey_array_loaded[123] = 1U;
+    rc |= play_sdrtrunk_json_frames("sdrtrunk implicit lookup: the frame plays", json_target, run.opts, run.state, 1U);
+    rc |= expect_u64("sdrtrunk implicit lookup loads an imported zero key", run.state->R, 0ULL);
+    rc |= expect_int("sdrtrunk implicit lookup marks the zero key present", run.state->scalar_key_present[0], 1);
+    sdrtrunk_run_close(&run);
 
     DSD_MEMSET(&state, 0, sizeof state);
     state.keyloader = 1;
@@ -1792,30 +1796,29 @@ test_sdrtrunk_json_incomplete_aes_key_refused(void) {
 static int
 test_sdrtrunk_json_p25_replay_keyloader_uses_full_width_key_id(void) {
     int rc = 0;
-    static dsd_opts opts;
-    static dsd_state state;
-    static Event_History_I history[2];
     static const char json[] =
         "{\"version\":\"2\",\"protocol\":\"APCO25-PHASE1\",\"call_type\":\"GROUP\",\"encrypted\":\"true\","
         "\"encryption_algorithm\":\"129\",\"encryption_key_id\":\"4660\","
-        "\"encryption_mi\":\"001122334455667788\",\"to\":\"55\",\"from\":\"66\",\"time\":\"1700000000000\"}";
+        "\"encryption_mi\":\"001122334455667788\",\"to\":\"55\",\"from\":\"66\",\"time\":\"1700000000000\","
+        "\"hex\":\"" K_P25P1_FRAME "\"}";
 
-    DSD_MEMSET(&opts, 0, sizeof opts);
-    DSD_MEMSET(&state, 0, sizeof state);
-    DSD_MEMSET(history, 0, sizeof history);
-    opts.playfiles = 1;
-    state.event_history_s = history;
+    sdrtrunk_run run;
+    if (sdrtrunk_run_open(&run) != 0) {
+        return expect_true("sdrtrunk p25 keyloader: allocated", 0);
+    }
+    dsd_opts* const opts = run.opts;
+    dsd_state* const state = run.state;
 
-    state.keyloader = 1;
-    state.rkey_array[4660] = 0xDDDDDULL;
-    state.rkey_array_loaded[4660] = 1U;
+    state->keyloader = 1;
+    state->rkey_array[4660] = 0xDDDDDULL;
+    state->rkey_array_loaded[4660] = 1U;
     // Decoy at the 8-bit-truncated index: a reintroduced (uint8_t) cast would land here instead.
-    state.rkey_array[0x34] = 0xEEEEEULL;
-    state.rkey_array_loaded[0x34] = 1U;
+    state->rkey_array[0x34] = 0xEEEEEULL;
+    state->rkey_array_loaded[0x34] = 1U;
 
-    rc |= run_sdrtrunk_json(json, &opts, &state);
-    rc |= expect_u64("sdrtrunk p25 keyloader full-width key id", state.R, 0xDDDDDULL);
-    dsd_state_ext_free_all(&state);
+    rc |= play_sdrtrunk_json_frames("sdrtrunk p25 keyloader: the frame plays", json, opts, state, 1U);
+    rc |= expect_u64("sdrtrunk p25 keyloader full-width key id", state->R, 0xDDDDDULL);
+    sdrtrunk_run_close(&run);
     return rc;
 }
 
@@ -1919,46 +1922,44 @@ test_sdrtrunk_json_dmr_replay_oversized_key_id_ignores_a_matching_map_row(void) 
 static int
 test_sdrtrunk_json_p25p2_encryption_metadata_updates_event(void) {
     int rc = 0;
-    static dsd_opts opts;
-    static dsd_state state;
-    static Event_History_I history[2];
     static const char json[] =
         "{\"version\":\"2\",\"protocol\":\"APCO25-PHASE2\",\"call_type\":\"GROUP\",\"encrypted\":\"true\","
         "\"encryption_algorithm\":\"132\",\"encryption_key_id\":\"8738\","
-        "\"encryption_mi\":\"0011223344556677\",\"to\":\"55\",\"from\":\"66\",\"time\":\"1700000000000\"}";
+        "\"encryption_mi\":\"0011223344556677\",\"to\":\"55\",\"from\":\"66\",\"time\":\"1700000000000\","
+        "\"hex\":\"" K_AMBE_FRAME "\"}";
 
-    DSD_MEMSET(&opts, 0, sizeof opts);
-    DSD_MEMSET(&state, 0, sizeof state);
-    DSD_MEMSET(history, 0, sizeof history);
-    opts.playfiles = 1;
-    state.event_history_s = history;
+    sdrtrunk_run run;
+    if (sdrtrunk_run_open(&run) != 0) {
+        return expect_true("sdrtrunk p25p2: allocated", 0);
+    }
+    dsd_opts* const opts = run.opts;
+    dsd_state* const state = run.state;
 
-    rc |= run_sdrtrunk_json(json, &opts, &state);
-    const Event_History* item = &history[0].Event_History_Items[0];
-    rc |= expect_int("sdrtrunk p25p2 crypto state", state.p25_crypto_state[0], DSD_P25_CRYPTO_BLOCKED);
+    rc |= play_sdrtrunk_json_frames("sdrtrunk p25p2: the frame plays", json, opts, state, 1U);
+    const Event_History* item = &state->event_history_s[0].Event_History_Items[0];
+    rc |= expect_int("sdrtrunk p25p2 crypto state", state->p25_crypto_state[0], DSD_P25_CRYPTO_BLOCKED);
     rc |= expect_int("sdrtrunk p25p2 event encrypted", item->enc, 1);
     rc |= expect_int("sdrtrunk p25p2 event algid", item->enc_alg, 0x84);
     rc |= expect_u16("sdrtrunk p25p2 event key id", item->enc_key, 0x2222);
     rc |= expect_u64("sdrtrunk p25p2 event mi", item->mi, 0x0011223344556677ULL);
 
+    sdrtrunk_run_close(&run);
     return rc;
 }
 
 static int
 test_sdrtrunk_json_invalid_numeric_fields_reset_to_zero(void) {
     int rc = 0;
-    static dsd_opts opts;
-    static dsd_state state;
-    static Event_History_I history[2];
     static const char json[] =
         "{\"protocol\":\"DMR\",\"call_type\":\"PRIVATE\",\"encrypted\":\"false\",\"to\":\"notnum\","
-        "\"from\":\"bad\",\"time\":\"bad0000000\"}";
+        "\"from\":\"bad\",\"frames\":[{\"time\":\"bad0000000\",\"hex\":\"" K_AMBE_FRAME "\"}]}";
 
-    DSD_MEMSET(&opts, 0, sizeof opts);
-    DSD_MEMSET(&state, 0, sizeof state);
-    DSD_MEMSET(history, 0, sizeof history);
-    opts.playfiles = 1;
-    state.event_history_s = history;
+    sdrtrunk_run run;
+    if (sdrtrunk_run_open(&run) != 0) {
+        return expect_true("sdrtrunk invalid fields: allocated", 0);
+    }
+    dsd_opts* const opts = run.opts;
+    dsd_state* const state = run.state;
 
     const dsd_call_observation seeded = {
         .protocol = DSD_SYNC_DMR_BS_DATA_POS,
@@ -1969,19 +1970,20 @@ test_sdrtrunk_json_invalid_numeric_fields_reset_to_zero(void) {
         .ota_source_id = 222U,
     };
     rc |= expect_true("sdrtrunk seed prior canonical call",
-                      dsd_call_state_observe(&state, &seeded, DSD_CALL_BOUNDARY_BEGIN) > 0);
+                      dsd_call_state_observe(state, &seeded, DSD_CALL_BOUNDARY_BEGIN) > 0);
     dsd_call_snapshot prior = {0};
-    rc |= expect_true("sdrtrunk prior canonical call available", dsd_call_state_get(&state, 0U, &prior) > 0);
+    rc |= expect_true("sdrtrunk prior canonical call available", dsd_call_state_get(state, 0U, &prior) > 0);
 
-    rc |= run_sdrtrunk_json(json, &opts, &state);
+    rc |= play_sdrtrunk_json_frames("sdrtrunk invalid fields: the frame plays", json, opts, state, 1U);
     dsd_call_snapshot call = {0};
-    rc |= expect_true("sdrtrunk invalid canonical call available", dsd_call_state_get(&state, 0U, &call) > 0);
+    rc |= expect_true("sdrtrunk invalid canonical call available", dsd_call_state_get(state, 0U, &call) > 0);
     rc |= expect_true("sdrtrunk invalid fields begin fresh epoch", call.epoch != prior.epoch);
     rc |= expect_u64("sdrtrunk invalid target zero", call.ota_target_id, 0U);
     rc |= expect_u64("sdrtrunk invalid source zero", call.ota_source_id, 0U);
     rc |= expect_int("sdrtrunk private call", (int)call.kind, DSD_CALL_KIND_PRIVATE_VOICE);
-    rc |= expect_u64("sdrtrunk invalid time zero", (uint64_t)history[0].Event_History_Items[0].event_time, 0ULL);
-    dsd_state_ext_free_all(&state);
+    rc |= expect_u64("sdrtrunk invalid time zero",
+                     (uint64_t)state->event_history_s[0].Event_History_Items[0].event_time, 0ULL);
+    sdrtrunk_run_close(&run);
 
     return rc;
 }

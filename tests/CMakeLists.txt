@@ -7859,6 +7859,23 @@ function(dsd_neo_test_wrap_condition target out_var)
     set(${out_var} "${_wrap}" PARENT_SCOPE)
 endfunction()
 
+# Issue #1037 part 2: the playback read-error rows. CORE_MBE_FILE_IO reads records from streams that fail at a chosen
+# offset (its direct rows); ENGINE_EXIT_AUTOSAVE serves its playback file from such a stream through a wrapped opener
+# (its wrapped rows, which also need dsd_neo_test_wrap_condition()). Both need glibc's fopencookie() with its cookie
+# types, checked with _GNU_SOURCE as CORE_CSV_VALIDATE does; musl, Apple and MSVC go without, and each binary prints
+# which rows it ran.
+include(CheckSymbolExists)
+check_symbol_exists(__GLIBC__ "stdio.h" DSD_TEST_HAVE_GLIBC)
+set(_dsd_playback_faults_defs_save "${CMAKE_REQUIRED_DEFINITIONS}")
+set(CMAKE_REQUIRED_DEFINITIONS -D_GNU_SOURCE)
+check_symbol_exists(fopencookie "stdio.h" DSD_HAVE_FOPENCOOKIE)
+set(CMAKE_REQUIRED_DEFINITIONS "${_dsd_playback_faults_defs_save}")
+unset(_dsd_playback_faults_defs_save)
+set(DSD_TEST_PLAYBACK_FAULTS OFF)
+if(DSD_TEST_HAVE_GLIBC AND DSD_HAVE_FOPENCOOKIE)
+    set(DSD_TEST_PLAYBACK_FAULTS ON)
+endif()
+
 dsd_neo_test_wrap_condition(dsd-neo_test_runtime_rdio_export _dsd_rdio_wrap)
 if(_dsd_rdio_wrap)
     target_compile_definitions(
@@ -10272,6 +10289,12 @@ else()
             dsd-neo_test_speech_level
     )
 endif()
+if(DSD_TEST_PLAYBACK_FAULTS)
+    target_compile_definitions(
+        dsd-neo_test_core_mbe_file_io
+        PRIVATE DSD_TEST_STREAM_FAULTS=1
+    )
+endif()
 add_test(NAME CORE_MBE_FILE_IO COMMAND dsd-neo_test_core_mbe_file_io)
 
 # Issue #888: the per-call WAV size probe measures a recording past 2 GiB (a sparse file) as its real 64-bit size. It
@@ -10777,7 +10800,29 @@ else()
         PRIVATE dsd-neo_engine ${LIBS} dsd-neo_test_support
     )
 endif()
+dsd_neo_test_wrap_condition(dsd-neo_test_engine_exit_autosave _dsd_exit_autosave_wrap)
+if(_dsd_exit_autosave_wrap AND DSD_TEST_PLAYBACK_FAULTS)
+    target_link_options(
+        dsd-neo_test_engine_exit_autosave
+        PRIVATE
+            "$<${_dsd_exit_autosave_wrap}:LINKER:--wrap=dsd_fopen_existing_regular_file>"
+    )
+    target_compile_definitions(
+        dsd-neo_test_engine_exit_autosave
+        PRIVATE "$<${_dsd_exit_autosave_wrap}:DSD_TEST_WRAP_PLAYBACK_OPEN=1>"
+    )
+endif()
+unset(_dsd_exit_autosave_wrap)
 add_test(NAME ENGINE_EXIT_AUTOSAVE COMMAND dsd-neo_test_engine_exit_autosave)
+
+# Issue #1037 part 2: the outcome of -r playback through the CLI (exit codes, files that play nothing, -r with no file).
+add_test(
+    NAME PLAYBACK_OUTCOME
+    COMMAND
+        ${CMAKE_COMMAND} "-DDSD_BIN=$<TARGET_FILE:dsd-neo>"
+        "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/playback_outcome" -P
+        "${CMAKE_CURRENT_SOURCE_DIR}/playback_outcome_check.cmake"
+)
 
 # The cleanup's order around the receiver (issue #979): the journal and the session's output files are final when
 # the radio stream's stop begins, and the rdio upload queue is drained only after the stream is destroyed. The

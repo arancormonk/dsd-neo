@@ -1,0 +1,168 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+/*
+ * Copyright (C) 2026 by arancormonk <180709949+arancormonk@users.noreply.github.com>
+ */
+
+/* The outcome of one played MBE file (issue #1037 part 2), shared by the readers (dsd_file.c) and the playlist
+   (dsd_mbe_play_files(), dsd_mbe.c); not part of any public header. A file is opened and its cookie read with nothing
+   of the run changed, then staged (a raw file's first record read; an SDRTrunk export read, its shape checked and
+   checked for a frame it plays) and only then committed: its name, stream and type become the run's
+   (opts->mbe_in_file, opts->mbe_in_f, state->mbe_file_type), the earlier file's call ends and the file plays. A file
+   that never commits changes nothing. */
+
+#ifndef DSD_NEO_SRC_CORE_FILE_MBE_FILE_INTERNAL_H_
+#define DSD_NEO_SRC_CORE_FILE_MBE_FILE_INTERNAL_H_
+
+#include <dsd-neo/core/opts_fwd.h>
+#include <dsd-neo/core/state_fwd.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/** A raw file's record layout. */
+typedef enum {
+    DSD_MBE_RECORD_IMBE_4400 = 0, /**< 12 bytes: the error byte and 11 of the frame (.imb) */
+    DSD_MBE_RECORD_AMBE_2450 = 1, /**< 8 bytes: the error byte, 6 of the frame and its last bit (.amb, .dmb) */
+} dsd_mbe_record_format;
+
+/** The most bytes a raw record holds. */
+#define DSD_MBE_RECORD_MAX_BYTES 12U
+
+/** What one record read found (dsd_mbe_file_read_record()). */
+typedef enum {
+    DSD_MBE_READ_OK = 0, /**< a whole record */
+    DSD_MBE_READ_END,    /**< no byte: the end of the file */
+    DSD_MBE_READ_SHORT,  /**< part of a record, then the end of the file */
+    DSD_MBE_READ_ERROR,  /**< the stream failed (ferror()), whatever was read before */
+} dsd_mbe_read_status;
+
+/** One raw record as read: its bytes (the part read on DSD_MBE_READ_SHORT), how many, and errno after a failed read. */
+typedef struct {
+    unsigned char bytes[DSD_MBE_RECORD_MAX_BYTES];
+    size_t len;
+    int err;
+} dsd_mbe_file_record;
+
+/** The record size of @p format: 12 or 8 bytes. */
+size_t dsd_mbe_record_size(dsd_mbe_record_format format);
+
+/**
+ * One fread() of a whole record of @p format from @p f into @p rec, nothing else read or written: DSD_MBE_READ_OK for
+ * a whole one; else, the stream's error first (DSD_MBE_READ_ERROR, errno saved in rec->err right after the read), no
+ * byte (DSD_MBE_READ_END) or part of one (DSD_MBE_READ_SHORT). Never looks at the exit flag.
+ */
+dsd_mbe_read_status dsd_mbe_file_read_record(FILE* f, dsd_mbe_record_format format, dsd_mbe_file_record* rec);
+
+/** A whole IMBE record's frame into @p imbe_d (88 bits) and its error counts into state, printed under -Z and written to
+ *  the frame log as readImbe4400Data() always has. */
+void dsd_mbe_file_take_imbe(dsd_opts* opts, dsd_state* state, const dsd_mbe_file_record* rec, char* imbe_d);
+/** A whole AMBE record's frame into @p ambe_d (49 bits), its error counts (and C0, DSD_MBE_AMB_ERR_FLAG) into state,
+ *  printed under -Z and written to the frame log as readAmbe2450Data() always has. */
+void dsd_mbe_file_take_ambe(dsd_opts* opts, dsd_state* state, const dsd_mbe_file_record* rec, char* ambe_d);
+
+/** What opening a file and reading its cookie found. */
+typedef enum {
+    DSD_MBE_OPEN_OK = 0,     /**< open, its type known: the stream is handed over */
+    DSD_MBE_OPEN_UNOPENED,   /**< it could not be opened */
+    DSD_MBE_OPEN_UNREADABLE, /**< its cookie could not be read */
+    DSD_MBE_OPEN_NO_CONTENT, /**< an incomplete cookie (not .mbe) or one no reader knows */
+    DSD_MBE_OPEN_STOPPED,    /**< Stop came first (DSD_MBE_STOP_HONOURED only) */
+} dsd_mbe_open_status;
+
+/** Whether an operation reads the exit flag. */
+typedef enum {
+    DSD_MBE_STOP_IGNORED = 0,  /**< never (openMbeInFile(), which an embedder may call with the flag left set) */
+    DSD_MBE_STOP_HONOURED = 1, /**< the playlist's: a failing call samples it at once, and it is looked at after one
+                                    that succeeds */
+} dsd_mbe_stop_policy;
+
+/** A file opened and its cookie read. @c f is non-NULL only with DSD_MBE_OPEN_OK: a refused or failed candidate is
+ *  closed inside. @c type: 0 .imb, 1 .amb, 2 .dmb, 3 SDRTrunk (-1 when not OK). @c err: errno saved right after the
+ *  failing call. */
+typedef struct {
+    FILE* f;
+    int type;
+    dsd_mbe_open_status status;
+    int err;
+} dsd_mbe_open;
+
+/**
+ * Opens @p path and reads its four-byte cookie, writing nothing to opts or state: the opener and cookie read of
+ * openMbeInFile(), its failure logged with the file's name (an empty name as "the MBE input"). A cookie cut short
+ * hands an .mbe file on as SDRTrunk (type 3); any other file with one is refused (DSD_MBE_OPEN_NO_CONTENT). With
+ * DSD_MBE_STOP_HONOURED the exit flag is sampled right after a failing open or cookie read (set: DSD_MBE_OPEN_STOPPED,
+ * nothing logged) and looked at after the cookie is read.
+ */
+dsd_mbe_open dsd_mbe_file_open_checked(const char* path, dsd_mbe_stop_policy stop);
+
+/** The protocol an SDRTrunk record names, as the reader recognises it (not the reader's protocol number, which DMR and
+ *  P25 Phase 2 share). */
+typedef enum {
+    DSD_SDRTRUNK_PROTO_NONE = 0,
+    DSD_SDRTRUNK_PROTO_P25P1,
+    DSD_SDRTRUNK_PROTO_P25P2,
+    DSD_SDRTRUNK_PROTO_DMR,
+    DSD_SDRTRUNK_PROTO_NXDN,
+} dsd_sdrtrunk_proto_id;
+
+/** How one file of a playlist ended. */
+typedef enum {
+    DSD_MBE_FILE_PLAYED = 0,         /**< it committed and played to its end */
+    DSD_MBE_FILE_PLAYED_NONSTANDARD, /**< an SDRTrunk export not in SDRTrunk's shape that played */
+    DSD_MBE_FILE_UNOPENED,           /**< a failure: it could not be opened */
+    DSD_MBE_FILE_UNREADABLE,         /**< a failure: a read failed (before or after frames played) */
+    DSD_MBE_FILE_NO_CONTENT,         /**< a failure: nothing in it this reader plays */
+    DSD_MBE_FILE_STOPPED,            /**< Stop ended it (frames kept, or none): never a failure */
+} dsd_mbe_file_outcome;
+
+/** Whether @p outcome is one dsd_mbe_play_files() counts as a failed file. */
+int dsd_mbe_file_outcome_failed(dsd_mbe_file_outcome outcome);
+
+typedef struct {
+    dsd_mbe_file_outcome outcome;
+    uint64_t frames_played; /* raw inputs have no size cap: 32 bits would wrap at 32 GiB of AMBE records */
+    int64_t first_offset;   /* byte offset of the first played frame (raw: its record; SDRTrunk: its "hex" key); -1 */
+    int first_protocol;     /* SDRTrunk: the dsd_sdrtrunk_proto_id the first played frame was read under; raw: type */
+} dsd_mbe_file_result;
+
+/** The SDRTrunk check pass's own result (sdrtrunk_json_check()), kept apart from the walk's. */
+typedef enum {
+    DSD_SDRTRUNK_CHECK_ELIGIBLE = 0, /**< a frame the walk plays: @c offset and @c protocol name it */
+    DSD_SDRTRUNK_CHECK_NO_CONTENT,   /**< none */
+    DSD_SDRTRUNK_CHECK_STOPPED,      /**< Stop came during the check */
+} dsd_sdrtrunk_check_status;
+
+typedef struct {
+    dsd_sdrtrunk_check_status status;
+    int64_t offset; /* the byte offset of the eligible frame's "hex" key; -1 */
+    dsd_sdrtrunk_proto_id protocol;
+} dsd_sdrtrunk_check_result;
+
+/** Who plays an SDRTrunk export. */
+typedef enum {
+    DSD_SDRTRUNK_CALLER_DIRECT =
+        0,                        /**< read_sdrtrunk_json_format(): the caller's stream and identity, no announcement */
+    DSD_SDRTRUNK_CALLER_PLAYLIST, /**< dsd_mbe_play_files(): the commit makes the file the run's and announces it */
+} dsd_sdrtrunk_caller;
+
+/**
+ * Plays the SDRTrunk export open at @p f, named @p name, from its start: read whole, its shape checked, then checked
+ * for a frame the reader plays (each Stop-aware); then the commit (the identity, for the playlist; the "playing" line;
+ * the earlier file's call ended) and the walk, Stop honoured at each member. Borrows @p f: never closes it. A file that
+ * does not commit changes nothing and logs why (named; "the MBE input" for an empty name), except Stop.
+ */
+dsd_mbe_file_result dsd_sdrtrunk_json_play(dsd_opts* opts, dsd_state* state, FILE* f, const char* name,
+                                           dsd_sdrtrunk_caller caller);
+
+/** The check pass alone, on @p size bytes of NUL-terminated @p text, which it reads and never writes (tests). */
+dsd_sdrtrunk_check_result dsd_sdrtrunk_json_check_text(char* text, size_t size);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* DSD_NEO_SRC_CORE_FILE_MBE_FILE_INTERNAL_H_ */

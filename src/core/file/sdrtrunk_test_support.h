@@ -17,6 +17,13 @@ extern "C" {
    from it. NULL (the default) for none. */
 typedef void (*dsd_sdrtrunk_test_poll_fn)(size_t offset);
 void dsd_sdrtrunk_test_set_shape_poll_hook(dsd_sdrtrunk_test_poll_fn hook);
+/* Called after each whole chunk (a MiB) the reader takes of a file, with how many bytes it has read, before it looks at
+   the exit flag (issue #1037 part 2). */
+void dsd_sdrtrunk_test_set_read_hook(dsd_sdrtrunk_test_poll_fn hook);
+/* Called by the check pass (whether a file holds a frame the reader plays, issue #1037 part 2) after each member it
+   reads, with the offset it reached, and at the end of the text with the text's size, before it looks at the exit
+   flag. */
+void dsd_sdrtrunk_test_set_check_hook(dsd_sdrtrunk_test_poll_fn hook);
 
 #ifdef __cplusplus
 }

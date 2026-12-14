@@ -101,6 +101,13 @@ void dsd_mbe_log_ambe_soft_frame(dsd_opts* opts, dsd_state* state, dsd_vocoder_s
 void dsd_mbe_log_held_ambe_frame(const dsd_opts* opts, char ambe_fr[4][24]);
 
 void playMbeFiles(dsd_opts* opts, dsd_state* state, int argc, char** argv);
+/**
+ * Plays argv[state->optind..argc-1] in order (-r, issue #1037 part 2): a file that cannot be opened or read, or holds
+ * nothing this reader plays, is logged by name, changes nothing and counts as failed, and the next one plays; a Stop
+ * ends the list and fails no file. Returns the number of failed files (0 for an empty list). playMbeFiles() is this,
+ * its count dropped.
+ */
+int dsd_mbe_play_files(dsd_opts* opts, dsd_state* state, int argc, char** argv);
 
 /**
  * mbelib-neo's float PCM is int16 / 7: mbe_floattoshort() multiplies by 7. The synthesized-voice buffers hold

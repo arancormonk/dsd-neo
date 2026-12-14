@@ -53,7 +53,10 @@ void PrintAMBEData(dsd_opts* opts, const dsd_state* state, const char* ambe_d);
  *  PrintAMBEData()'s -Z layout with @p errs and @p errs2 as its error fields, on a line of its own. */
 void dsd_print_held_ambe_data(const dsd_opts* opts, const char* ambe_d, int errs, int errs2);
 void PrintIMBEData(dsd_opts* opts, const dsd_state* state, const char* imbe_d);
+/** One whole IMBE 4400 record from opts->mbe_in_f, taken as playback takes it (error counts, -Z, the frame log): 0, or
+ *  1 when no whole record could be read (the end, a record cut short, a read error), with nothing written. */
 int readImbe4400Data(dsd_opts* opts, dsd_state* state, char* imbe_d);
+/** One whole AMBE 2450 record from opts->mbe_in_f, as readImbe4400Data(). */
 int readAmbe2450Data(dsd_opts* opts, dsd_state* state, char* ambe_d);
 /** Replay an SDRTrunk JSON MBE file from the start of opts->mbe_in_f.
  * Supports P25, DMR, and NXDN enhanced-half-rate voice. Uses supplied keys;
@@ -61,22 +64,29 @@ int readAmbe2450Data(dsd_opts* opts, dsd_state* state, char* ambe_d);
  * explicit or verified late-entry context remain muted. Caller initializes
  * FEC tables and allocates the vocoder state as for ordinary MBE playback.
  * The file is read whole before any of it plays; one larger than
- * DSD_SDRTRUNK_JSON_MAX_BYTES, or one that cannot be read, is refused with one
- * log line and plays nothing. The call an earlier file left ends, and the
- * vocoder state is reset (dsd_mbe_file_end_replayed_call()), once the file is
- * read and its shape checked; a refused file, or a Stop before then, leaves
- * that call, its recording and the vocoder state as they were.
+ * DSD_SDRTRUNK_JSON_MAX_BYTES, one that cannot be read, and one with no voice
+ * frame this reader plays are refused with one log line naming the file
+ * (opts->mbe_in_file; "the MBE input" when empty) and play nothing. The call
+ * an earlier file left ends, and the vocoder state is reset
+ * (dsd_mbe_file_end_replayed_call()), once the file is read, its shape checked
+ * and a frame it plays found (issue #1037 part 2); a refused file, or a Stop
+ * before then, leaves that call, its recording and the vocoder state as they
+ * were. The stream is borrowed: it stays open on every path.
  */
 void read_sdrtrunk_json_format(dsd_opts* opts, dsd_state* state);
 /**
- * The boundary between two played files (playMbeFiles()): ends the call the earlier file left on slot 0, closes the
- * audio no call owns in the slot files, unexported, and starts the next file with no protocol, a fresh speech decoder
- * (mbe_initMbeParms()) and fresh voice-chain state. read_sdrtrunk_json_format() calls it itself once its file is read
- * and checked, unless it refused the file or Stop came before then.
+ * The boundary between two played files (dsd_mbe_play_files()): ends the call the earlier file left on slot 0, closes
+ * the audio no call owns in the slot files, unexported, and starts the next file with no protocol, a fresh speech
+ * decoder (mbe_initMbeParms()) and fresh voice-chain state. It runs when a file commits: a raw file's first whole
+ * record read, an SDRTrunk export read, checked and found to hold a frame the reader plays, with no Stop before then
+ * (issue #1037 part 2). A file that does not commit leaves the earlier call as it was.
  */
 void dsd_mbe_file_end_replayed_call(dsd_opts* opts, dsd_state* state);
 /** The largest SDRTrunk JSON MBE file read_sdrtrunk_json_format() plays: 64 MiB, hours of one call's frames. */
 #define DSD_SDRTRUNK_JSON_MAX_BYTES (64UL * 1024UL * 1024UL)
+/** Opens opts->mbe_in_file and reads its cookie: opts->mbe_in_f the stream (NULL when refused) and state->mbe_file_type
+ *  its type (-1 first; a cookie cut short keeps an .mbe file open as SDRTrunk, type 3); a refusal is logged with the
+ *  file's name. Never reads the exit flag. */
 void openMbeInFile(dsd_opts* opts, dsd_state* state);
 
 /** Record format of an MBE capture (-d) file; its 4-byte header and its extension name it. */
