@@ -11,6 +11,7 @@
 #include <assert.h>
 #include <dsd-neo/core/parse.h>
 #include <float.h>
+#include <locale.h>
 #include <math.h>
 #include <stdio.h>
 #include "locale_test_support.h"

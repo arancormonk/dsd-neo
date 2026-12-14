@@ -16,6 +16,7 @@
 #include <dsd-neo/runtime/config_schema.h>
 #include <dsd-neo/runtime/log.h>
 #include <errno.h>
+#include <locale.h>
 #include <stdio.h>
 #include <string.h>
 #include <string>
@@ -3021,7 +3022,7 @@ test_dmr_udp_comp_ports_validation(void) {
 }
 
 /* Issue #1037: an out-of-range number is quoted with the '.' the config reads, whatever LC_NUMERIC a host set. */
-int
+static int
 test_out_of_range_message_in_a_comma_locale(void) {
     if (dsd_test_use_comma_numeric_locale() == nullptr) {
         printf("CONFIG_VALIDATION: no comma-decimal locale installed; the comma-locale check is skipped\n");

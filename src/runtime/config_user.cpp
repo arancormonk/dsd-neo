@@ -1340,7 +1340,7 @@ render_input_squelch(FILE* out, const dsdneoUserConfig* cfg) {
     if (cfg->rtl_sql_rounded) {
         char level[400];
         (void)dsd_format_fixed_c(level, sizeof level, 2, cfg->rtl_sql_unrounded_db); /* the '.' the config reads */
-        LOG_WARN("WARNING: The squelch level %s dB is saved as rtl_sql = %d: the key holds whole dB, so it is rounded "
+        LOG_WARN("WARNING: The squelch level %s dB is saved as rtl_sql = %d: rtl_sql holds whole dB, so it is rounded "
                  "to the nearest one from -120 to -1.\n",
                  level, cfg->rtl_sql);
     }

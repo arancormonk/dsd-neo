@@ -5,7 +5,7 @@
 
 #include <dsd-neo/platform/c_numeric.h>
 #include <dsd-neo/runtime/freq_parse.h>
-#include <stdlib.h>
+#include <stdint.h>
 #include <string.h>
 #include "dsd-neo/core/safe_api.h"
 #include "freq_parse_internal.h"
