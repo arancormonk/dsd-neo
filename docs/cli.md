@@ -439,7 +439,7 @@ anything runs (several used to fall back to their default without a word: `--p25
 
 - `--p25-vc-grace <s>` seconds (0–10) after VC tune before eligible to return to CC
 - `--p25-grant-voice-timeout <s>` max seconds (0–120) from grant to voice before returning; `0` is the 3 s default.
-  It wins over `DSD_NEO_P25_GRANT_TIMEOUT`.
+  It wins over `DSD_NEO_P25_GRANT_TIMEOUT`; it sets no environment variable.
 - `--p25-mac-hold <s>` keep MAC activity eligible for audio for this many seconds (0–10) after the last MAC
 - `--p25-cc-grace <s>` CC hunt grace window (0–30 s); delay hunting for a new control channel by this many seconds
   after loss, and at session start (see [Startup control-channel hunt](#startup-control-channel-hunt))
@@ -4367,9 +4367,7 @@ P25 trunking timing
   wins over it
 - `DSD_NEO_P25_VC_GRACE=<seconds>` — grace after VC tune before eligible to return (also via `--p25-vc-grace`)
 - `DSD_NEO_P25_MIN_FOLLOW_DWELL=<seconds>` — no effect (deprecated with `--p25-min-follow-dwell`)
-- `DSD_NEO_P25_GRANT_VOICE_TO=<seconds>` — the value the terminal's Timing row shows and sets (also via
-  `--p25-grant-voice-timeout`); the P25 state machine does not read it, so it changes no timeout: use
-  `DSD_NEO_P25_GRANT_TIMEOUT` or the option
+- `DSD_NEO_P25_GRANT_VOICE_TO=<seconds>` — no effect: nothing reads it; use `DSD_NEO_P25_GRANT_TIMEOUT`
 - `DSD_NEO_P25_MAC_HOLD=<seconds>` — keep MAC activity eligible for audio (also via `--p25-mac-hold`)
 - `DSD_NEO_P25_VOICE_HOLD=<seconds>` — voice activity hold window
 - `DSD_NEO_P25_CC_GRACE=<seconds>` — CC hunt grace window (also via `--p25-cc-grace`)

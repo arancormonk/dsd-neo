@@ -748,6 +748,36 @@ audit_source_list_help(const NcMenuItem* root, size_t n) {
     }
 }
 
+/* Issue #1037 D12: P25 > Timing offers only the rows whose edits take effect in a running session: VC grace and the
+   Phase 1 error hold, which the decoder reads at each use. The CC hunt grace and grant timeout are copied only when the
+   P25 state machine initialises, and the minimum follow dwell and the two safety-net settings are read by nothing, so
+   those five rows are gone (here and anywhere else in the tree). */
+static void
+audit_p25_timing_rows(const NcMenuItem* root, size_t n) {
+    static const char* const removed[] = {"p25t.min_follow", "p25t.grant_voice", "p25t.cc_grace", "p25t.force_extra",
+                                          "p25t.force_margin"};
+    for (size_t i = 0; i < sizeof removed / sizeof removed[0]; i++) {
+        if (find_row(root, n, removed[i]) != NULL) {
+            fail("root/trunk/p25", removed[i], "a timing row whose edit cannot take effect is still offered");
+        }
+    }
+    static const char* const kept[] = {"p25t.vc_grace", "p25t.p1_err_pct", "p25t.p1_err_s"};
+    const NcMenuItem* timing = find_row(root, n, "p25.timing");
+    if (!timing || !timing->submenu) {
+        fail("root/trunk/p25", "p25.timing", "no Timing submenu");
+        return;
+    }
+    if (timing->submenu_len != sizeof kept / sizeof kept[0]) {
+        fail("root/trunk/p25", "p25.timing", "Timing holds rows other than VC grace and the Phase 1 error hold");
+        return;
+    }
+    for (size_t i = 0; i < sizeof kept / sizeof kept[0]; i++) {
+        if (!timing->submenu[i].id || strcmp(timing->submenu[i].id, kept[i]) != 0) {
+            fail("root/trunk/p25/p25.timing", kept[i], "missing or out of place");
+        }
+    }
+}
+
 int
 main(void) {
     const NcMenuItem* root = NULL;
@@ -768,6 +798,7 @@ main(void) {
     audit_group_reload_row();
     audit_skip_silent_help(root, n);
     audit_source_list_help(root, n);
+    audit_p25_timing_rows(root, n);
     if (g_rc == 0) {
         printf(AUDIT_NAME ": OK (%d handlers, %d submenus, %d hotkey rows)\n", g_action_count, g_submenu_count,
                g_hotkey_count);

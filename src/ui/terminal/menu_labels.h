@@ -102,11 +102,6 @@ const char* lbl_rigctl(const void* vctx, char* b, size_t n);
 const char* lbl_group_list_reload(const void* v, char* b, size_t n);
 const char* lbl_rr_account(const void* v, char* b, size_t n);
 const char* lbl_p25_vc_grace(const void* v, char* b, size_t n);
-const char* lbl_p25_min_follow(const void* v, char* b, size_t n);
-const char* lbl_p25_grant_voice(const void* v, char* b, size_t n);
-const char* lbl_p25_cc_grace(const void* v, char* b, size_t n);
-const char* lbl_p25_force_extra(const void* v, char* b, size_t n);
-const char* lbl_p25_force_margin(const void* v, char* b, size_t n);
 const char* lbl_p25_p1_err_pct(const void* v, char* b, size_t n);
 const char* lbl_p25_p1_err_sec(const void* v, char* b, size_t n);
 

@@ -295,7 +295,8 @@ bootstrap_writes_nothing(const env_snapshot* before, const char* ini) {
     rc |= expect_true("tcp autotune", c->tcp_autotune_is_set && c->tcp_autotune_enable == 1);
     rc |= expect_near("p25 vc grace", c->p25_vc_grace_s, 1.5);
     rc |= expect_near("p25 min follow dwell", c->p25_min_follow_dwell_s, 2.0);
-    rc |= expect_near("p25 grant voice timeout", c->p25_grant_voice_to_s, 3.0);
+    /* --p25-grant-voice-timeout sets no variable: the P25 state machine reads it from opts (issue #1037 D5) */
+    rc |= expect_true("p25 grant voice timeout sets no variable", c->p25_grant_voice_to_is_set == 0);
     rc |= expect_near("p25 mac hold", c->p25_mac_hold_s, 1.0);
     rc |= expect_near("p25 cc grace", c->p25_cc_grace_s, 4.0);
     rc |= expect_near("p25 force release extra", c->p25_force_release_extra_s, 0.5);

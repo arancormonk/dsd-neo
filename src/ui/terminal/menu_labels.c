@@ -781,46 +781,6 @@ lbl_p25_vc_grace(const void* v, char* b, size_t n) {
 }
 
 const char*
-lbl_p25_min_follow(const void* v, char* b, size_t n) {
-    char num[32];
-    DSD_SNPRINTF(b, n, "Minimum follow dwell... [%s s]",
-                 lbl_num(num, sizeof num, lbl_p25_num(v, "DSD_NEO_P25_MIN_FOLLOW_DWELL", 0.0), 3));
-    return b;
-}
-
-const char*
-lbl_p25_grant_voice(const void* v, char* b, size_t n) {
-    char num[32];
-    DSD_SNPRINTF(b, n, "Grant-to-voice timeout... [%s s]",
-                 lbl_num(num, sizeof num, lbl_p25_num(v, "DSD_NEO_P25_GRANT_VOICE_TO", 0.0), 3));
-    return b;
-}
-
-const char*
-lbl_p25_cc_grace(const void* v, char* b, size_t n) {
-    char num[32];
-    DSD_SNPRINTF(b, n, "CC hunt grace... [%s s]",
-                 lbl_num(num, sizeof num, lbl_p25_num(v, "DSD_NEO_P25_CC_GRACE", 0.0), 3));
-    return b;
-}
-
-const char*
-lbl_p25_force_extra(const void* v, char* b, size_t n) {
-    char num[32];
-    DSD_SNPRINTF(b, n, "Safety-net extra... [%s s]",
-                 lbl_num(num, sizeof num, lbl_p25_num(v, "DSD_NEO_P25_FORCE_RELEASE_EXTRA", 0.0), 3));
-    return b;
-}
-
-const char*
-lbl_p25_force_margin(const void* v, char* b, size_t n) {
-    char num[32];
-    DSD_SNPRINTF(b, n, "Safety-net margin... [%s s]",
-                 lbl_num(num, sizeof num, lbl_p25_num(v, "DSD_NEO_P25_FORCE_RELEASE_MARGIN", 0.0), 3));
-    return b;
-}
-
-const char*
 lbl_p25_p1_err_pct(const void* v, char* b, size_t n) {
     char num[32];
     DSD_SNPRINTF(b, n, "Phase 1 error hold... [%s%%]",

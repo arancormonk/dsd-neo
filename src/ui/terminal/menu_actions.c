@@ -1321,35 +1321,6 @@ act_set_p25_vc_grace(void* v) {
 }
 
 void
-act_set_p25_min_follow(void* v) {
-    act_prompt_p25_num(v, "DSD_NEO_P25_MIN_FOLLOW_DWELL", "P25: Min follow dwell (s)",
-                       env_get_double("DSD_NEO_P25_MIN_FOLLOW_DWELL", 0));
-}
-
-void
-act_set_p25_grant_voice(void* v) {
-    act_prompt_p25_num(v, "DSD_NEO_P25_GRANT_VOICE_TO", "P25: Grant->Voice timeout (s)",
-                       env_get_double("DSD_NEO_P25_GRANT_VOICE_TO", 0));
-}
-
-void
-act_set_p25_cc_grace(void* v) {
-    act_prompt_p25_num(v, "DSD_NEO_P25_CC_GRACE", "P25: CC hunt grace (s)", env_get_double("DSD_NEO_P25_CC_GRACE", 0));
-}
-
-void
-act_set_p25_force_extra(void* v) {
-    act_prompt_p25_num(v, "DSD_NEO_P25_FORCE_RELEASE_EXTRA", "P25: Safety-net extra (s)",
-                       env_get_double("DSD_NEO_P25_FORCE_RELEASE_EXTRA", 0));
-}
-
-void
-act_set_p25_force_margin(void* v) {
-    act_prompt_p25_num(v, "DSD_NEO_P25_FORCE_RELEASE_MARGIN", "P25: Safety-net margin (s)",
-                       env_get_double("DSD_NEO_P25_FORCE_RELEASE_MARGIN", 0));
-}
-
-void
 act_set_p25_p1_err_pct(void* v) {
     act_prompt_p25_num(v, "DSD_NEO_P25P1_ERR_HOLD_PCT", "P25p1: Error-hold percent",
                        env_get_double("DSD_NEO_P25P1_ERR_HOLD_PCT", 0));

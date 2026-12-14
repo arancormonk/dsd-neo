@@ -224,11 +224,6 @@ Main Menu
 │       ├── Phase 2 parameters...
 │       └── Timing
 │           ├── VC grace... [0.000 s]
-│           ├── Minimum follow dwell... [0.000 s]
-│           ├── Grant-to-voice timeout... [0.000 s]
-│           ├── CC hunt grace... [0.000 s]
-│           ├── Safety-net extra... [0.000 s]
-│           ├── Safety-net margin... [0.000 s]
 │           ├── Phase 1 error hold... [0.0%]
 │           └── Phase 1 error hold time... [0.000 s]
 ├── Encryption

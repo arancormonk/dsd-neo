@@ -621,11 +621,6 @@ test_trunking_labels(void) {
     g_env_double_has_value = 1;
     g_env_double_value = 1.5;
     rc |= expect_str("p25 vc grace", lbl_p25_vc_grace(NULL, b, sizeof(b)), "VC grace... [1.500 s]");
-    rc |= expect_str("p25 min follow", lbl_p25_min_follow(NULL, b, sizeof(b)), "Minimum follow dwell... [1.500 s]");
-    rc |= expect_str("p25 grant voice", lbl_p25_grant_voice(NULL, b, sizeof(b)), "Grant-to-voice timeout... [1.500 s]");
-    rc |= expect_str("p25 cc grace", lbl_p25_cc_grace(NULL, b, sizeof(b)), "CC hunt grace... [1.500 s]");
-    rc |= expect_str("p25 force extra", lbl_p25_force_extra(NULL, b, sizeof(b)), "Safety-net extra... [1.500 s]");
-    rc |= expect_str("p25 force margin", lbl_p25_force_margin(NULL, b, sizeof(b)), "Safety-net margin... [1.500 s]");
     rc |= expect_str("p25p1 err pct", lbl_p25_p1_err_pct(NULL, b, sizeof(b)), "Phase 1 error hold... [1.5%]");
     rc |= expect_str("p25p1 err sec", lbl_p25_p1_err_sec(NULL, b, sizeof(b)), "Phase 1 error hold time... [1.500 s]");
 
@@ -1289,12 +1284,6 @@ test_display_and_advanced_labels(void) {
     rc |= expect_str("p1 error hold -0", lbl_p25_p1_err_pct(NULL, b, sizeof(b)), "Phase 1 error hold... [0.0%]");
     g_env_double_value = -0.0001;
     rc |= expect_str("vc grace -0", lbl_p25_vc_grace(NULL, b, sizeof(b)), "VC grace... [0.000 s]");
-    rc |= expect_str("min dwell -0", lbl_p25_min_follow(NULL, b, sizeof(b)), "Minimum follow dwell... [0.000 s]");
-    rc |=
-        expect_str("grant timeout -0", lbl_p25_grant_voice(NULL, b, sizeof(b)), "Grant-to-voice timeout... [0.000 s]");
-    rc |= expect_str("cc grace -0", lbl_p25_cc_grace(NULL, b, sizeof(b)), "CC hunt grace... [0.000 s]");
-    rc |= expect_str("force extra -0", lbl_p25_force_extra(NULL, b, sizeof(b)), "Safety-net extra... [0.000 s]");
-    rc |= expect_str("force margin -0", lbl_p25_force_margin(NULL, b, sizeof(b)), "Safety-net margin... [0.000 s]");
     rc |= expect_str("p1 error hold time -0", lbl_p25_p1_err_sec(NULL, b, sizeof(b)),
                      "Phase 1 error hold time... [0.000 s]");
     g_env_double_value = 0.75;

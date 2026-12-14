@@ -1367,12 +1367,6 @@ test_config_profile_and_env_actions(void) {
     rc |= expect_int("auto ppm hz initial", g_prompt.initial_int, 77);
     rc |= expect_str("auto ppm hz title", g_prompt.title, "Auto-PPM zero-lock Hz");
 
-    reset_capture();
-    act_set_p25_min_follow(&ctx);
-    rc |= expect_str("p25 prompt title", g_prompt.title, "P25: Min follow dwell (s)");
-    rc |= expect_int("p25 prompt initial", g_prompt.initial_double == 12.5, 1);
-    free(g_prompt.user);
-
     return rc;
 }
 
@@ -2045,30 +2039,6 @@ test_additional_prompt_and_toggle_actions(void) {
     act_set_p25_vc_grace(&ctx);
     rc |= expect_str("p25 vc grace prompt", g_prompt.title, "P25: VC grace seconds");
     rc |= expect_str("p25 vc grace env", ((P25NumCtx*)g_prompt.user)->name, "DSD_NEO_P25_VC_GRACE");
-    release_prompt_user();
-
-    reset_capture();
-    act_set_p25_grant_voice(&ctx);
-    rc |= expect_str("p25 grant voice prompt", g_prompt.title, "P25: Grant->Voice timeout (s)");
-    rc |= expect_str("p25 grant voice env", ((P25NumCtx*)g_prompt.user)->name, "DSD_NEO_P25_GRANT_VOICE_TO");
-    release_prompt_user();
-
-    reset_capture();
-    act_set_p25_cc_grace(&ctx);
-    rc |= expect_str("p25 cc grace prompt", g_prompt.title, "P25: CC hunt grace (s)");
-    rc |= expect_str("p25 cc grace env", ((P25NumCtx*)g_prompt.user)->name, "DSD_NEO_P25_CC_GRACE");
-    release_prompt_user();
-
-    reset_capture();
-    act_set_p25_force_extra(&ctx);
-    rc |= expect_str("p25 force extra prompt", g_prompt.title, "P25: Safety-net extra (s)");
-    rc |= expect_str("p25 force extra env", ((P25NumCtx*)g_prompt.user)->name, "DSD_NEO_P25_FORCE_RELEASE_EXTRA");
-    release_prompt_user();
-
-    reset_capture();
-    act_set_p25_force_margin(&ctx);
-    rc |= expect_str("p25 force margin prompt", g_prompt.title, "P25: Safety-net margin (s)");
-    rc |= expect_str("p25 force margin env", ((P25NumCtx*)g_prompt.user)->name, "DSD_NEO_P25_FORCE_RELEASE_MARGIN");
     release_prompt_user();
 
     reset_capture();
