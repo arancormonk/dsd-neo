@@ -37,12 +37,12 @@ parse_double_with_default(const char* text, double defv) {
     if (!text || *text == '\0') {
         return defv;
     }
-    /* The "C" locale's '.', as the runtime reads its overrides (issue #1037); a finite number, the whole text. */
+    /* The "C" locale's '.', as the runtime reads its overrides (issue #1037); the whole text, zero or normal. */
     char* end = NULL;
     errno = 0;
     const double value = dsd_strtod_c(text, &end);
     const dsd_double_kind kind = dsd_double_kind_of(value, NULL);
-    if (errno != 0 || end == text || *end != '\0' || kind == DSD_DOUBLE_INFINITE || kind == DSD_DOUBLE_NAN) {
+    if (errno != 0 || end == text || *end != '\0' || (kind != DSD_DOUBLE_ZERO && kind != DSD_DOUBLE_NORMAL)) {
         return 0.0;
     }
     return value;

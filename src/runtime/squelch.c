@@ -217,8 +217,9 @@ squelch_parse_level(const char* start, size_t len, dsd_squelch_setting* out, cha
         errno = 0;
         value = dsd_strtod_c(number, &end); /* the "C" locale's '.', whatever the host's (issue #1037) */
     }
-    if (len >= sizeof number || errno != 0 || !end || end == number || *end != '\0'
-        || !isfinite(dsd_fp_opaque_d(value))) {
+    /* A subnormal is refused by its bits before any comparison with 0, which denormals-are-zero changes (issue #1037). */
+    if (len >= sizeof number || errno != 0 || !end || end == number || *end != '\0' || !isfinite(dsd_fp_opaque_d(value))
+        || dsd_double_kind_of(value, NULL) == DSD_DOUBLE_SUBNORMAL) {
         return squelch_reason(err, err_size,
                               "expected off, a level in dB (negative), a linear power, auto[+N] or noise[+N]");
     }

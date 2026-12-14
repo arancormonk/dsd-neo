@@ -811,9 +811,10 @@ cli_parse_double_strict(const char* in, double* out) {
     if (errno != 0 || end == in || (end && *end != '\0')) {
         return 0;
     }
-    /* A subnormal is refused by its bits, as the value pass refuses one: under denormals-are-zero it compares as 0,
-       and a nonzero -g would turn into auto (issue #1037). */
-    if (dsd_double_kind_of(value, NULL) == DSD_DOUBLE_SUBNORMAL) {
+    /* Finite, and no subnormal, by its bits, as the value pass reads numbers: under denormals-are-zero a subnormal
+       compares as 0, and a nonzero -g would turn into auto (issue #1037). */
+    const dsd_double_kind kind = dsd_double_kind_of(value, NULL);
+    if (kind != DSD_DOUBLE_ZERO && kind != DSD_DOUBLE_NORMAL) {
         return 0;
     }
     *out = value;

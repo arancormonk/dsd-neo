@@ -16,6 +16,7 @@
 #include <curses.h>
 #include <dsd-neo/core/parse.h>
 #include <dsd-neo/core/string_utils.h>
+#include <dsd-neo/platform/c_numeric.h>
 #include <dsd-neo/platform/curses_compat.h>
 #include <dsd-neo/runtime/decode_clock.h>
 #include <dsd-neo/ui/keymap.h>
@@ -627,7 +628,10 @@ ui_prompt_open_int_async(const char* title, int initial, ui_prompt_int_done_fn c
 void
 ui_prompt_open_double_async(const char* title, double initial, ui_prompt_double_done_fn cb, void* user_ctx) {
     char pre[64];
-    DSD_SNPRINTF(pre, sizeof pre, "%.6f", initial);
+    /* The text the prompt reads back: the "C" locale's '.', as dsd_parse_double_strict() reads it (issue #1037). */
+    if (dsd_format_fixed_c(pre, sizeof pre, 6, initial) < 0) {
+        pre[0] = '\0';
+    }
     PromptDblCtx* pdc = (PromptDblCtx*)calloc(1, sizeof(PromptDblCtx));
     if (!pdc) {
         // Allocation failed: immediately signal cancel so caller can clean up.

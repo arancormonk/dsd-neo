@@ -25124,7 +25124,8 @@ Qt Quick frontend (`src/ui/qt`):
   TETRA and socket result codes, the rate chain's replay ppm, configuration range warnings, a negative analog width).
   A fragment that ends in a field must end the record. Integer fields are bounded by `kSignedField` or the producer's
   range (a ppm is at most 200, a P25 transmit offset 13 bits, a socket result one digit), real ones by their exact
-  precision. In a match only the numeric fields leave the key scan: the label, `%s` text and everything else on the
+  precision; `%.Ng` (the low-input threshold and P25 timing notices, which print the shortest text that reads back
+  as the value, issue #1037) by at most N integer digits and N + 4 decimals. In a match only the numeric fields leave the key scan: the label, `%s` text and everything else on the
   record are still judged. A record on the command-line echo path (`isArgumentEcho()`: `args`, `argv`, `argc`, `cmd`,
   `command line`, `exec`, or a quoted option as JSON, list or shell quoting) gets no exemption of any kind:
   `holdsKeyLabel()` judges it before the producer lines, the sync labels and the templates (#782 gate r4 K1; a libusb

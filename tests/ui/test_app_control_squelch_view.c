@@ -21,10 +21,12 @@
 #include <dsd-neo/runtime/scan_mode.h>
 #include <dsd-neo/runtime/scan_options.h>
 #include <dsd-neo/runtime/squelch.h>
+#include <locale.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "locale_test_support.h"
 
 static int
 level_is(double level, double db) {
@@ -187,6 +189,26 @@ test_configured_text_round_trip(void) {
     assert(dsd_app_squelch_view_configured_text(&view, text, sizeof text) == 0 && strcmp(text, "-80.0") == 0);
     view.configured_level = 1e-30;
     assert(dsd_app_squelch_view_configured_text(&view, text, sizeof text) == 0 && strcmp(text, "1e-30") == 0);
+}
+
+/* Issue #1037: the editor text is written in the "C" locale the parser reads, whatever LC_NUMERIC a host set ("-80,0"
+   and "0,99" under a comma locale did not read back). */
+static void
+test_configured_text_round_trip_in_a_comma_locale(void) {
+    if (dsd_test_use_comma_numeric_locale() == NULL) {
+        printf("UI_APP_CONTROL_SQUELCH_VIEW: no comma-decimal locale installed; the locale check is skipped\n");
+        return;
+    }
+    expect_round_trip(dsd_squelch_level_from_sql(-80.0));
+    expect_round_trip(0.99);
+    expect_round_trip(4.5);
+    dsd_app_squelch_view view;
+    DSD_MEMSET(&view, 0, sizeof view);
+    view.configured_level = dsd_squelch_level_from_sql(-80.0);
+    char text[32];
+    const int rc = dsd_app_squelch_view_configured_text(&view, text, sizeof text);
+    (void)setlocale(LC_NUMERIC, "C");
+    assert(rc == 0 && strcmp(text, "-80.0") == 0);
 }
 
 int
@@ -508,6 +530,7 @@ main(void) {
 
     test_negative_zero_and_fixed_width();
     test_configured_text_round_trip();
+    test_configured_text_round_trip_in_a_comma_locale();
 
     char out[8];
     assert(dsd_app_squelch_view_get(NULL, state, &view) == -1 && !view.row_override);

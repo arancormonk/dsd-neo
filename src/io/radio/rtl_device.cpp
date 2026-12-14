@@ -5740,9 +5740,8 @@ soapy_apply_named_gain_item_locked(struct rtl_device* dev, const std::vector<std
         return DSD_ERR_NOT_SUPPORTED;
     }
 
-    char* end = NULL;
-    double requested_db = dsd_strtod_c(value.c_str(), &end); /* the "C" locale's '.' (issue #1037) */
-    if (end == value.c_str()) {
+    double requested_db = 0.0;
+    if (!dsdneo::soapy_parse_gain_db(value, &requested_db)) { /* whole, finite, '.' (issue #1037) */
         DSD_FPRINTF(stderr, "SoapySDR: invalid gain value '%s' for stage '%s'.\n", value.c_str(), name.c_str());
         return -1;
     }

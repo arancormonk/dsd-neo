@@ -14,6 +14,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "locale_test_support.h"
 
 #include <time.h>
 #include "menu_prompts.h"
@@ -1242,6 +1243,23 @@ test_prompt_layout_and_view_contracts(void) {
     assert(view.cursor_x == 2);
 }
 
+/* Issue #1037: a number prompt's prefill is written in the "C" locale its parser reads: under a comma locale "1,250000"
+   was refused when the prompt was accepted unchanged. */
+static void
+test_double_prefill_in_a_comma_locale(void) {
+    if (dsd_test_use_comma_numeric_locale() == NULL) {
+        printf("UI_PROMPT_VALIDATION: no comma-decimal locale installed; the prefill check is skipped\n");
+        return;
+    }
+    reset_double_capture();
+    ui_prompt_open_double_async("Number", 1.25, capture_double_done, NULL);
+    assert(ui_prompt_handle_key('\r') == 1);
+    (void)setlocale(LC_NUMERIC, "C");
+    assert(g_double_done_called == 1);
+    assert(g_double_ok == 1);
+    assert(g_double_value > 1.249 && g_double_value < 1.251);
+}
+
 int
 main(void) {
     /* A UTF-8 locale where one exists, whatever the environment says: the multibyte rule is the input the prompt
@@ -1256,6 +1274,7 @@ main(void) {
     test_string_prompt_key_edges();
     test_string_prompt_cursor_editing();
     test_typed_prompt_validation();
+    test_double_prefill_in_a_comma_locale();
     test_int_prompt_rejects_out_of_range();
     test_prompt_ignores_non_character_keys();
     test_prompt_marks_unholdable_characters();

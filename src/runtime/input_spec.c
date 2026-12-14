@@ -569,7 +569,9 @@ rtl_spec_parse_int(const char* token, int* out) {
     return 0;
 }
 
-/* A number at the start of token, as strtod() reads it; *consumed is the length of its text. */
+/* The whole of token as one number, as strtod() reads it in the "C" locale; *consumed is the length of its text. A
+   decimal comma or anything else after the number is a refusal, never a prefix (issue #1037: "451,0125M" tuned
+   451 MHz), and so are a non-finite value and a subnormal (by its bits). */
 static int
 rtl_spec_parse_double(const char* token, double* out, size_t* consumed) {
     if (!token || !out || !consumed || token[0] == '\0') {
@@ -578,7 +580,8 @@ rtl_spec_parse_double(const char* token, double* out, size_t* consumed) {
     errno = 0;
     char* end = NULL;
     const double value = dsd_strtod_c(token, &end); /* the "C" locale's '.', whatever the host's (issue #1037) */
-    if (errno != 0 || end == token) {
+    const dsd_double_kind kind = dsd_double_kind_of(value, NULL);
+    if (errno != 0 || end == token || *end != '\0' || (kind != DSD_DOUBLE_ZERO && kind != DSD_DOUBLE_NORMAL)) {
         return -1;
     }
     *out = value;
@@ -744,6 +747,20 @@ rtl_spec_check_squelch(const char* input, char* const* fields, int count, int fi
     return field && dsd_spec_squelch_field_parse(input, field, &setting) != 0 ? -1 : 0;
 }
 
+/* The frequency field, read before anything is set: one it cannot read whole (a decimal comma, trailing text, a
+   frequency that does not fit) refuses the spec, so it never tunes a partial number (issue #1037). */
+static int
+rtl_spec_check_freq(const char* kind, char* const* fields, int count, int index) {
+    const char* field = rtl_spec_field(fields, count, index);
+    if (field == NULL || rtl_spec_parse_freq(field) != 0U) {
+        return 0;
+    }
+    LOG_ERROR("Invalid frequency \"%s\" in the %s spec: give Hz or a number with k, M or G, written with a '.' "
+              "(451.0125M)\n",
+              field, kind);
+    return -1;
+}
+
 /* The endpoint of an rtltcp spec. The port is read before anything is set, so a spec it refuses changes nothing. */
 static int
 rtl_spec_apply_endpoint(dsd_opts* opts, char* const* fields, int count) {
@@ -780,7 +797,8 @@ dsd_rtl_input_spec_apply(dsd_opts* opts) {
         count = RTL_SPEC_FIELDS_MAX;
     }
     const int first = rtltcp ? 3 : 2;
-    if (rtl_spec_check_squelch(rtltcp ? "rtltcp:" : "rtl:", fields, count, first) != 0) {
+    if (rtl_spec_check_squelch(rtltcp ? "rtltcp:" : "rtl:", fields, count, first) != 0
+        || rtl_spec_check_freq(rtltcp ? "rtltcp:" : "rtl:", fields, count, first) != 0) {
         return -1;
     }
     if (rtltcp) {

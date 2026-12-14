@@ -77,7 +77,7 @@ test_double_env_defaults_and_validation(void) {
 
     /* Not a finite number: read as 0 (issue #1037), checked by the value's bits, so a build that assumes no NaN or
        infinity cannot pass a NaN through. */
-    static const char* const non_finite[] = {"nan", "NAN", "inf", "-inf", "infinity", "1e999"};
+    static const char* const non_finite[] = {"nan", "NAN", "inf", "-inf", "infinity", "1e999", "0x1p-1074"};
     for (size_t i = 0; i < sizeof non_finite / sizeof non_finite[0]; i++) {
         assert(dsd_env_set(DSD_ENV_LAYER_SESSION, "DSD_NEO_TEST_MENU_DOUBLE", non_finite[i]) == 0);
         const double got = env_get_double("DSD_NEO_TEST_MENU_DOUBLE", 1.25);

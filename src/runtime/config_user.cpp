@@ -124,7 +124,9 @@ user_config_parse_double_value(const char* val, double* out_value) {
     errno = 0;
     char* end = NULL;
     const double parsed = dsd_strtod_c(val, &end); /* a config is written with '.', whatever the host's locale */
-    if (errno == ERANGE || end == val || (end && *end != '\0') || !std::isfinite(parsed)) {
+    const dsd_double_kind kind = dsd_double_kind_of(parsed, nullptr); /* by the bits: no subnormal (issue #1037) */
+    if (errno == ERANGE || end == val || (end && *end != '\0')
+        || (kind != DSD_DOUBLE_ZERO && kind != DSD_DOUBLE_NORMAL)) {
         return -1;
     }
     /* strtod() also accepts hex-float spellings ("0x10" == 16.0); the config grammar is

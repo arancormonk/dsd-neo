@@ -2665,6 +2665,20 @@ test_env_subnormals_refused_under_daz(void) {
 /* Gate r4: zero and a nonzero value are different settings, however small the value: a snapshot that set the P25
    error hold to 1e-20 (which enables it) was reused for a later session's 0 (which disables it), since the two are
    closer than DBL_EPSILON. Two sessions, 1e-20 then 0. */
+/* Gate r10: an environment number is zero or normal by its bits: a subnormal DSD_NEO_TED_GAIN passed the finite check and
+   was taken (clamped to 0.01); it is no setting, so the default stands. */
+static int
+test_env_subnormal_is_no_setting(void) {
+    unset_all_runtime_env();
+    setenv("DSD_NEO_TED_GAIN", "0x1p-1074", 1);
+    dsd_neo_config_init();
+    const dsdneoRuntimeConfig* c = dsd_neo_get_config();
+    int rc = expect(c != nullptr && !c->ted_gain_is_set, 1706, "a subnormal TED gain is no setting");
+    unset_all_runtime_env();
+    dsd_neo_config_init();
+    return rc;
+}
+
 static int
 test_snapshot_tells_zero_from_tiny(void) {
     unset_all_runtime_env();
@@ -2873,6 +2887,7 @@ main(void) {
     rc |= test_tg_preempt_env();
     rc |= test_env_subnormals_refused_under_daz();
     rc |= test_snapshot_tells_zero_from_tiny();
+    rc |= test_env_subnormal_is_no_setting();
     if (rc != 0) {
         return rc;
     }

@@ -20,6 +20,7 @@
 #include <dsd-neo/core/state_fwd.h>
 #include <dsd-neo/runtime/analog_channel.h>
 #include <dsd-neo/runtime/analog_tones.h>
+#include <dsd-neo/runtime/fp_mode.h>
 #include <dsd-neo/runtime/rtl_stream_io_hooks.h>
 #include <dsd-neo/runtime/squelch.h>
 #include <locale.h>
@@ -27,6 +28,9 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#if DSD_RUNTIME_FP_MODE_HAVE_MXCSR
+#include <xmmintrin.h>
+#endif
 #include "locale_test_support.h"
 
 static void
@@ -675,6 +679,38 @@ test_trim_is_ascii_in_any_locale(void) {
     }
 }
 
+/* Issue #1037: a subnormal level is refused by its bits, with denormals-are-zero off and on: it read as -1 dB, and as
+   0 (off) under DAZ. */
+static void
+test_subnormal_level_refused(void) {
+    static const char* const texts[] = {"-0x1.0p-1023", "0x1p-1074"};
+    for (int daz = 0; daz < 2; daz++) {
+#if DSD_RUNTIME_FP_MODE_HAVE_MXCSR
+        const unsigned int saved_csr = _mm_getcsr();
+        if (daz) {
+            _mm_setcsr(saved_csr | DSD_RUNTIME_FP_MODE_FTZ_DAZ_BITS);
+        }
+#else
+        if (daz) {
+            break;
+        }
+#endif
+        int refused = 1;
+        for (size_t i = 0; i < sizeof texts / sizeof texts[0]; i++) {
+            dsd_squelch_setting s;
+            char err[128] = {0};
+            refused &= dsd_squelch_setting_parse(texts[i], &s, err, sizeof err) == -1;
+        }
+#if DSD_RUNTIME_FP_MODE_HAVE_MXCSR
+        _mm_setcsr(saved_csr);
+#endif
+        if (!refused) {
+            DSD_FPRINTF(stderr, "a subnormal squelch level was taken (DAZ %d)\n", daz);
+        }
+        assert(refused);
+    }
+}
+
 /* Issue #1037: a level reads the "C" locale's '.', whatever LC_NUMERIC a host set ("-65.5" was refused). */
 static void
 test_level_in_a_comma_locale(void) {
@@ -696,6 +732,7 @@ int
 main(void) {
     test_trim_is_ascii_in_any_locale();
     test_level_in_a_comma_locale();
+    test_subnormal_level_refused();
     test_grammar();
     test_noise_has_no_fm();
     test_level_finite();

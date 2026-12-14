@@ -549,6 +549,11 @@ env_parse_double_strict(const char* v, double* out) {
     if (end == v || (end && *end != '\0') || errno == ERANGE) {
         return 0;
     }
+    /* Zero or normal, by the bits (issue #1037): every reader then compares a finite, normal value. */
+    const dsd_double_kind kind = dsd_double_kind_of(x, NULL);
+    if (kind != DSD_DOUBLE_ZERO && kind != DSD_DOUBLE_NORMAL) {
+        return 0;
+    }
     *out = x;
     return 1;
 }

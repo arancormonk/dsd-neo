@@ -196,6 +196,10 @@ dsd_parse_double_strict(const char* text, double min_value, double max_value, do
     if (errno != 0 || end == text || !end || *end != '\0' || !(value >= min_value && value <= max_value)) {
         return -1;
     }
+    /* A subnormal is refused by its bits: under denormals-are-zero it compares as 0 (issue #1037). */
+    if (dsd_double_kind_of(value, NULL) == DSD_DOUBLE_SUBNORMAL) {
+        return -1;
+    }
 
     *out = value;
     return 0;
