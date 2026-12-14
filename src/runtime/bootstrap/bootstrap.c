@@ -1322,14 +1322,14 @@ bootstrap_refuse_without_c_numeric(int* out_exit_rc) {
     return 1;
 }
 
-/* 1 (exit 1) when the start cannot begin: no options, state or argv to work on, or no "C" numeric locale. */
+/* 1 (exit 1) when the start cannot begin: no options, state or argv to work on. */
 static int
 bootstrap_refuse_start(int argc, char** argv, const dsd_opts* opts, const dsd_state* state, int* out_exit_rc) {
     if (!opts || !state || argc < 0 || !argv) {
         bootstrap_set_exit_rc(out_exit_rc, 1);
         return 1;
     }
-    return bootstrap_refuse_without_c_numeric(out_exit_rc);
+    return 0;
 }
 
 int
@@ -1342,13 +1342,17 @@ dsd_runtime_bootstrap(int argc, char** argv, dsd_opts* opts, dsd_state* state, i
     if (bootstrap_refuse_start(argc, argv, opts, state, out_exit_rc)) {
         return DSD_BOOTSTRAP_ERROR;
     }
-
+    /* A new session, refused or not, starts with none of the last one's autosave, retained input or ending. */
     dsd_input_failure_clear();
+    bootstrap_reset_session(state);
+    if (bootstrap_refuse_without_c_numeric(out_exit_rc)) { /* before anything reads a number (issue #1037) */
+        return DSD_BOOTSTRAP_ERROR;
+    }
+
     int argc_effective = argc;
     bootstrap_cli_args args;
     bootstrap_parse_cli_args(argc, argv, &args);
     bootstrap_apply_positional_ini_shortcut(argc, argv, &args);
-    bootstrap_reset_session(state);
     if (bootstrap_refuse_malformed_argv(argc, argv, &args, out_exit_rc)) {
         return DSD_BOOTSTRAP_ERROR;
     }

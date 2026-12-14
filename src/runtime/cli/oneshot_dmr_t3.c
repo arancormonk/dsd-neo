@@ -211,10 +211,17 @@ compute_lcns(const long* freqs, int count, long long ref_freq, long long ref_lcn
     return 0;
 }
 
-/* The active runtime config, published now when there is none yet; NULL when none can be. A missing config is no
-   "no settings": the run is refused (issue #1037). */
+/* The active runtime config, published now when there is none yet; NULL (logged) when none can be, or when this
+   thread lacks the C numeric setup. A missing config is no "no settings": the run is refused, exit 1 (issue #1037). */
 static const dsdneoRuntimeConfig*
 resolve_runtime_config(void) {
+    /* This thread's C numeric setup, whatever another thread published: rows read rounding downward give another
+       map (issue #1037). */
+    const int numeric_rc = dsd_c_numeric_init();
+    if (numeric_rc != 0) {
+        LOG_ERROR("LCN calc: %s.\n", dsd_c_numeric_init_error(numeric_rc));
+        return NULL;
+    }
     const dsdneoRuntimeConfig* cfg = dsd_neo_get_config();
     if (cfg == NULL && dsd_neo_config_init_checked() == 0) {
         cfg = dsd_neo_get_config();

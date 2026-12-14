@@ -1384,6 +1384,11 @@ start_refused_everywhere(const char* why, int round_mode, const char* want) {
     const int init_rc = dsd_c_numeric_init();
     cli_run run;
     const int parsed = cli_parse(args, NULL, &run);
+    /* What the refused parse left, read now: the bootstrap below clears the session layer. */
+    char text[64];
+    const char* read_back = dsd_env_read("DSD_NEO_AUTO_PPM_SNR_DB", text, sizeof text);
+    char written[64];
+    DSD_SNPRINTF(written, sizeof written, "%s", read_back != NULL ? read_back : "");
     const int start_refused = dsd_runtime_check_start_argv(3, start_argv, msg, sizeof msg);
     if (opts != NULL && state != NULL && cli_capture_begin(&cap) == 0) {
         initOpts(opts);
@@ -1405,10 +1410,8 @@ start_refused_everywhere(const char* why, int round_mode, const char* want) {
     if (parsed != 0) {
         return 1;
     }
-    char text[64];
-    const char* written = dsd_env_read("DSD_NEO_AUTO_PPM_SNR_DB", text, sizeof text);
-    if (init_rc == 0 || written != NULL) {
-        DSD_FPRINTF(stderr, "%s: init %d, the parse wrote \"%s\"\n", why, init_rc, written ? written : "");
+    if (init_rc == 0 || read_back != NULL) {
+        DSD_FPRINTF(stderr, "%s: init %d, the parse wrote \"%s\"\n", why, init_rc, written);
         rc = 1;
     }
     rc |= cli_refused(why, &run, want);

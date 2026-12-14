@@ -19,6 +19,7 @@
 #include <dsd-neo/runtime/bootstrap.h>
 #include <dsd-neo/runtime/cli.h>
 #include <dsd-neo/runtime/config.h>
+#include <dsd-neo/runtime/input_failure.h>
 #include <fenv.h>
 #include <locale.h>
 #include <math.h>
@@ -1036,6 +1037,24 @@ test_refusal_comes_before_any_side_effect(void) {
                         session.state->config_autosave_enabled);
             rc = 1;
         }
+#if defined(FE_TONEAREST) && defined(FE_DOWNWARD)
+        /* Gate r8: a start refused for its rounding mode resets the session too, the receiver's ending included. */
+        fill_args(loads, ini, made, args);
+        const int loaded = bootstrap_args_in(&session, args, run) == 0 && session.state->config_autosave_enabled;
+        dsd_input_failure_commit_receiver_end();
+        const int saved_round = fegetround();
+        (void)fesetround(FE_DOWNWARD);
+        const int ran = bootstrap_args_in(&session, args, run);
+        (void)fesetround(saved_round);
+        if (!loaded || ran != 0 || run->boot != DSD_BOOTSTRAP_ERROR || session.state->config_autosave_enabled != 0
+            || session.state->config_autosave_path[0] != '\0' || dsd_input_failure_receiver_ended()) {
+            DSD_FPRINTF(stderr,
+                        "a start refused for its rounding mode kept the last run (%d %d autosave %d ended %d)\n",
+                        loaded, run->boot, session.state->config_autosave_enabled, dsd_input_failure_receiver_ended());
+            rc = 1;
+        }
+        dsd_input_failure_clear();
+#endif
         boot_session_close(&session);
     } else {
         rc = 1;

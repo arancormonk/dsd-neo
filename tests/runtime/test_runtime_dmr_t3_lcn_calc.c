@@ -5,6 +5,7 @@
 
 #include <assert.h>
 #include <errno.h>
+#include <fenv.h>
 #include <locale.h>
 #include <stdio.h>
 #include <string.h>
@@ -12,6 +13,7 @@
 #include <dsd-neo/core/safe_api.h>
 #include <dsd-neo/platform/file_compat.h>
 #include <dsd-neo/platform/platform.h>
+#include <dsd-neo/platform/threading.h>
 #include <dsd-neo/runtime/cli.h>
 #include <dsd-neo/runtime/config.h>
 #include "test_env.h"
@@ -550,6 +552,65 @@ test_read_error_after_a_full_table(void) {
 }
 #endif
 
+/* Gate r8: the calculator checks the C numeric setup of the thread it runs on, whatever config is already published:
+   a worker rounding downward read "451.0125005" as 451012500 Hz where the publishing thread reads 451012501 Hz, and
+   printed that map. It is refused, exit 1, with no map. */
+typedef struct {
+    const char* path;
+    int rc;
+    char out[256];
+} calc_worker_args;
+
+static DSD_THREAD_RETURN_TYPE
+#if DSD_PLATFORM_WIN_NATIVE
+    __stdcall
+#endif
+    calc_worker_downward(void* arg) {
+    calc_worker_args* a = (calc_worker_args*)arg;
+#if defined(FE_DOWNWARD)
+    (void)fesetround(FE_DOWNWARD);
+#endif
+    char out_path[DSD_TEST_PATH_MAX];
+    const int fd = dsd_test_mkstemp(out_path, sizeof out_path, "dsdneo_t3_out");
+    assert(fd >= 0);
+    (void)fflush(stdout);
+    const int saved = dsd_dup(DSD_STDOUT_FILENO);
+    assert(saved >= 0 && dsd_dup2(fd, DSD_STDOUT_FILENO) >= 0);
+    dsd_close(fd);
+    a->rc = dsd_cli_calc_dmr_t3_lcn_from_resolved(a->path);
+    (void)fflush(stdout);
+    assert(dsd_dup2(saved, DSD_STDOUT_FILENO) >= 0);
+    dsd_close(saved);
+    FILE* f = dsd_fopen_existing_regular_file(out_path, "rb");
+    assert(f != NULL);
+    const size_t got = fread(a->out, 1U, sizeof a->out - 1U, f);
+    a->out[got] = '\0';
+    (void)fclose(f);
+    (void)dsd_remove_file(out_path);
+    DSD_THREAD_RETURN;
+}
+
+static void
+test_worker_rounding_checked_with_a_snapshot(void) {
+#if defined(FE_TONEAREST) && defined(FE_DOWNWARD)
+    clear_dmr_t3_env();
+    dsd_neo_config_init();
+    assert(dsd_neo_get_config() != NULL); /* a snapshot exists */
+    char csv_path[DSD_TEST_PATH_MAX];
+    write_temp_csv(csv_path, "freq\n451.0125005\n451.0250000\n");
+    calc_worker_args a = {csv_path, -1, {0}};
+    dsd_thread_t worker;
+    assert(dsd_thread_create(&worker, calc_worker_downward, &a) == 0);
+    assert(dsd_thread_join(worker) == 0);
+    (void)dsd_remove_file(csv_path);
+    if (a.rc != 1 || a.out[0] != '\0') {
+        DSD_FPRINTF(stderr, "a worker rounding downward: rc %d, printed \"%s\"\n", a.rc, a.out);
+    }
+    assert(a.rc == 1);
+    assert(a.out[0] == '\0');
+#endif
+}
+
 int
 main(void) {
 #if !DSD_PLATFORM_WIN_NATIVE
@@ -561,6 +622,7 @@ main(void) {
     printf("RUNTIME_DMR_T3_LCN_CALC: no fopencookie(); the read error after a full table is not checked\n");
 #endif
     test_missing_file_fails();
+    test_worker_rounding_checked_with_a_snapshot();
     test_empty_csv_fails();
     test_invalid_signed_numeric_prefixes_are_skipped();
     test_rows_outside_the_trunk_range_are_skipped();
