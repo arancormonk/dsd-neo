@@ -22,8 +22,10 @@
 #include <dsd-neo/engine/engine.h>
 #include <dsd-neo/platform/file_compat.h>
 #include <dsd-neo/runtime/bootstrap.h>
+#include <dsd-neo/runtime/config.h>
 #include <dsd-neo/runtime/config_load_guard.h>
 #include <dsd-neo/runtime/exitflag.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -78,6 +80,40 @@ file_is(const char* path, const char* text) {
    judges again, unheld, and its exit autosave writes. */
 static int g_embedded_input_type; /* leave audio_in_type at initOpts()'s, as an embedder may: the setup resolves it */
 
+#ifdef DSD_TEST_WRAP_CALLOC
+/* The next calloc on this thread fails, once: a judgement out of memory (issue #1027). */
+static _Thread_local int t_fail_next_calloc;
+// NOLINTNEXTLINE(bugprone-reserved-identifier, cert-dcl37-c, cert-dcl51-cpp, misc-use-internal-linkage)
+void* __real_calloc(size_t n, size_t size);
+// NOLINTNEXTLINE(bugprone-reserved-identifier, cert-dcl37-c, cert-dcl51-cpp, misc-use-internal-linkage)
+void* __wrap_calloc(size_t n, size_t size);
+
+void*
+// NOLINTNEXTLINE(bugprone-reserved-identifier, cert-dcl37-c, cert-dcl51-cpp, misc-use-internal-linkage)
+__wrap_calloc(size_t n, size_t size) {
+    if (t_fail_next_calloc) {
+        t_fail_next_calloc = 0;
+        return NULL;
+    }
+    return __real_calloc(n, size);
+}
+
+/* Once the run started (its start judged it held), a judgement that runs out of memory: it leaves the verdict
+   unjudged, never the one before it. */
+static int g_failed_judgement_left_unjudged;
+
+static int
+judge_out_of_memory_at_start(dsd_opts* opts, dsd_state* state, void* context) {
+    (void)context;
+    t_fail_next_calloc = 1;
+    const int change = dsd_config_composition_judge(opts, state, NULL, 0U);
+    t_fail_next_calloc = 0;
+    g_failed_judgement_left_unjudged = change == -1 && state->config_composition == DSD_CONFIG_COMPOSITION_UNJUDGED;
+    return 0;
+}
+#endif
+static int g_judge_fails_at_start;
+
 static void
 run_case(const char* tag, const char* cfg, const char* text, int want_held, int rerun_nfm_hz) {
     char what[192];
@@ -121,7 +157,19 @@ run_case(const char* tag, const char* cfg, const char* text, int want_held, int 
             initOpts(&fresh);
             opts->audio_in_type = fresh.audio_in_type;
         }
-        const int rc = dsd_engine_run_with_lifecycle(opts, state, NULL);
+#ifdef DSD_TEST_WRAP_CALLOC
+        const dsd_engine_lifecycle_hooks oom = {.start = judge_out_of_memory_at_start};
+        const dsd_engine_lifecycle_hooks* hooks = g_judge_fails_at_start ? &oom : NULL;
+#else
+        const dsd_engine_lifecycle_hooks* hooks = NULL;
+#endif
+        const int rc = dsd_engine_run_with_lifecycle(opts, state, hooks);
+#ifdef DSD_TEST_WRAP_CALLOC
+        if (g_judge_fails_at_start) {
+            DSD_SNPRINTF(what, sizeof what, "%s: the failed judgement left the verdict unjudged", tag);
+            check(what, g_failed_judgement_left_unjudged);
+        }
+#endif
         DSD_SNPRINTF(what, sizeof what, "%s: the replay ran to its end", tag);
         check(what, rc == 0);
         DSD_SNPRINTF(what, sizeof what, "%s: %s", tag,
@@ -172,6 +220,13 @@ main(void) {
     g_embedded_input_type = 1;
     run_case("embedded replay, input type left as initialized", cfg, held, 1, 0);
     g_embedded_input_type = 0;
+#ifdef DSD_TEST_WRAP_CALLOC
+    /* A judgement during the run that ran out of memory leaves it unjudged; the exit autosave judges it again before it
+       writes, and holds. */
+    g_judge_fails_at_start = 1;
+    run_case("a judgement out of memory, judged again at exit", cfg, held, 1, 0);
+    g_judge_fails_at_start = 0;
+#endif
     (void)dsd_remove_file(cfg);
     if (dsd_test_rmdir(dir) != 0) {
         DSD_FPRINTF(stderr, "FAIL: the temp dir %s was left behind\n", dir);

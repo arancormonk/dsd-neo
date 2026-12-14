@@ -628,7 +628,9 @@ dsd_config_composition_judge(const dsd_opts* opts, dsd_state* state, char* why, 
     if (dsd_opts_input_saves_loaded_input(opts)) {
         dsdneoUserConfig* saves = (dsdneoUserConfig*)calloc(1, sizeof *saves);
         if (saves == NULL) {
-            return -1; /* judged again at the next chance */
+            /* Unjudged, never the verdict before it: the next drain judges again, and so does the exit autosave. */
+            state->config_composition = DSD_CONFIG_COMPOSITION_UNJUDGED;
+            return -1;
         }
         dsd_snapshot_opts_to_user_config(opts, state, saves);
         refused = dsd_user_config_if_monitor_refused(saves, text, sizeof text) ? 1 : 0;

@@ -10998,6 +10998,10 @@ if(DSD_HAS_RADIO)
             "DSD_NEO_TEST_IQ_FIXTURE_DIR=\"${PROJECT_SOURCE_DIR}/tests/fixtures/iq\""
     )
     if(NOT APPLE AND (CMAKE_C_COMPILER_ID MATCHES "GNU|Clang"))
+        target_compile_definitions(
+            dsd-neo_test_engine_replay_saved_config_hold
+            PRIVATE DSD_TEST_WRAP_CALLOC=1
+        )
         target_link_libraries(
             dsd-neo_test_engine_replay_saved_config_hold
             PRIVATE
@@ -11006,6 +11010,7 @@ if(DSD_HAS_RADIO)
                 dsd-neo_io_radio
                 dsd-neo_io_iq
                 "-Wl,--end-group"
+                "-Wl,--wrap=calloc"
                 ${LIBS}
                 dsd-neo_test_support
         )

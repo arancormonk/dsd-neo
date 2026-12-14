@@ -1089,7 +1089,8 @@ enum {
  * shows its own notice. Runs on the decoder thread.
  *
  * @param why [out] The refusal whenever it holds, changed or not; empty otherwise (may be NULL).
- * @return DSD_CONFIG_COMPOSITION_CHANGE_*; -1 out of memory (nothing changed).
+ * @return DSD_CONFIG_COMPOSITION_CHANGE_*; -1 out of memory, which leaves the verdict unjudged (judged again by the
+ *         next command drain and by the exit autosave).
  */
 int dsd_config_composition_judge(const dsd_opts* opts, dsd_state* state, char* why, size_t why_size);
 

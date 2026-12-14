@@ -369,7 +369,7 @@ set_underscores(char* buf, size_t count) {
    (dsd_state::config_composition, issue #1027), it writes nothing and says so, so the file the session loaded, or the
    file a load refused, is left as it is. Each hold is its own: one lifting leaves the others. */
 static void
-autosave_user_config(const dsd_opts* opts, const dsd_state* state, int run_processed) {
+autosave_user_config(const dsd_opts* opts, dsd_state* state, int run_processed) {
     if (!opts || !state) {
         return;
     }
@@ -393,6 +393,16 @@ autosave_user_config(const dsd_opts* opts, const dsd_state* state, int run_proce
     }
     if (dsd_config_load_guard_held()) {
         LOG_INFO("NOTICE: Configuration not autosaved: a config load did not apply, so %s is left as it is.\n", path);
+        return;
+    }
+    if (state->config_composition == DSD_CONFIG_COMPOSITION_UNJUDGED) {
+        /* A judgement that ran out of memory left it unjudged (issue #1027): judged now, before anything is written. */
+        (void)dsd_config_composition_judge(opts, state, NULL, 0U);
+    }
+    if (state->config_composition == DSD_CONFIG_COMPOSITION_UNJUDGED) {
+        LOG_WARN("WARNING: Configuration not autosaved: whether the config this session would save can be saved could "
+                 "not be judged (out of memory), so %s is left as it is.\n",
+                 path);
         return;
     }
     if (state->config_composition == DSD_CONFIG_COMPOSITION_HELD) {
