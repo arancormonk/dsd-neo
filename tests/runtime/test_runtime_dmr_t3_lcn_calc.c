@@ -19,6 +19,11 @@
 
 #include "oneshot_dmr_t3.h"
 
+#if defined(DSD_TEST_HAVE_FOPENCOOKIE) && defined(__GLIBC__)
+#define DSD_T3_FAILING_STREAM 1
+#include <bits/types/cookie_io_functions_t.h> /* glibc's fopencookie() types */
+#endif
+
 #if DSD_PLATFORM_WIN_NATIVE
 #include <io.h>
 #define dsd_fdopen _fdopen
@@ -482,7 +487,7 @@ test_read_error_prints_no_map(void) {
 }
 #endif
 
-#if defined(DSD_TEST_HAVE_FOPENCOOKIE)
+#if defined(DSD_T3_FAILING_STREAM)
 /* A stream that serves its bytes, then fails every read (glibc sets the stream's error flag), whatever the pipe sizes
    of the host. */
 typedef struct {
@@ -551,7 +556,7 @@ main(void) {
 #if !DSD_PLATFORM_WIN_NATIVE
     test_read_error_prints_no_map();
 #endif
-#if defined(DSD_TEST_HAVE_FOPENCOOKIE)
+#if defined(DSD_T3_FAILING_STREAM)
     test_read_error_after_a_full_table();
 #else
     printf("RUNTIME_DMR_T3_LCN_CALC: no fopencookie(); the read error after a full table is not checked\n");

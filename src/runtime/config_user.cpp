@@ -1956,11 +1956,8 @@ render_receive_section(FILE* out, const dsdneoUserConfig* cfg) {
     DSD_FPRINTF(out, "\n");
 }
 
-int
-dsd_user_config_render_ini(const dsdneoUserConfig* cfg, FILE* stream) {
-    if (!cfg || !stream || !config_numbers_survive(cfg)) {
-        return -1;
-    }
+static void
+render_ini_sections(const dsdneoUserConfig* cfg, FILE* stream) {
 
     if (cfg->has_input) {
         render_input_section(stream, cfg);
@@ -1998,6 +1995,14 @@ dsd_user_config_render_ini(const dsdneoUserConfig* cfg, FILE* stream) {
     if (cfg->has_analog) {
         render_analog_section(stream, cfg);
     }
+}
+
+int
+dsd_user_config_render_ini(const dsdneoUserConfig* cfg, FILE* stream) {
+    if (!cfg || !stream || !config_numbers_survive(cfg)) {
+        return -1;
+    }
+    render_ini_sections(cfg, stream);
     return 0;
 }
 
