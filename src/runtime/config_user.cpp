@@ -1215,7 +1215,14 @@ enum quoted_key_id {
     QK_RR_USERNAME,
     QK_RR_APP_KEY,
     QK_TARGETS_CSV, /* list 1; list N is QK_TARGETS_CSV + N - 1 */
-    QK_EVENT_LOG = QK_TARGETS_CSV + DSD_TRUNK_SCAN_MAX_LISTS,
+    QK_TARGETS_CSV_2,
+    QK_TARGETS_CSV_3,
+    QK_TARGETS_CSV_4,
+    QK_TARGETS_CSV_5,
+    QK_TARGETS_CSV_6,
+    QK_TARGETS_CSV_7,
+    QK_TARGETS_CSV_8,
+    QK_EVENT_LOG,
     QK_FRAME_LOG,
     QK_P25_SM_LOG,
     QK_PER_CALL_WAV_DIR,
@@ -1364,6 +1371,7 @@ constexpr quoted_key k_quoted_keys[QK_COUNT] = {
 #undef QK_TARGETS
 
 static_assert(DSD_TRUNK_SCAN_MAX_LISTS == 8, "k_quoted_keys names targets_csv to targets_csv_8");
+static_assert(QK_EVENT_LOG == QK_TARGETS_CSV + DSD_TRUNK_SCAN_MAX_LISTS, "a quoted key for every trunk-scan list");
 static_assert(DSDCFG_INPUT_IFAUDIO < 32, "a quoted key's sources are a bit per input source");
 
 } // namespace
