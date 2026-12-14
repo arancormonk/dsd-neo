@@ -1308,6 +1308,76 @@ test_c_numeric_contract(void) {
     return rc;
 }
 
+/* Gate r2: the bootstrap picks its config file from a config it published, checked. With a host's DSD_NEO_CONFIG moved
+   from A to B and the refresh that would read B failing, it used to load A (still the active snapshot's) and keep it
+   as the autosave path; it now refuses to start, exit 1, with no config loaded. */
+static int
+test_bootstrap_needs_a_published_config(void) {
+    char dir[DSD_TEST_PATH_MAX];
+    char ini_a[DSD_TEST_PATH_MAX];
+    char ini_b[DSD_TEST_PATH_MAX];
+    if (!dsd_test_mkdtemp(dir, sizeof dir, "runtime_cli_values_boot")
+        || dsd_test_path_join(ini_a, sizeof ini_a, dir, "A.ini")
+        || dsd_test_path_join(ini_b, sizeof ini_b, dir, "B.ini")) {
+        return 1;
+    }
+
+    static const struct {
+        const char* path_tag;
+        const char* text;
+    } files[] = {{"A", "[recording]\nrdio_api_url = \"http://a.invalid:8080\"\n"},
+                 {"B", "[recording]\nrdio_api_url = \"http://b.invalid:8080\"\n"}};
+
+    for (size_t i = 0; i < 2; i++) {
+        FILE* fp = dsd_fopen_private(i == 0 ? ini_a : ini_b, "wb");
+        if (fp == NULL) {
+            return 1;
+        }
+        (void)fputs(files[i].text, fp);
+        (void)fclose(fp);
+    }
+    (void)dsd_test_unsetenv("DSD_NEO_CONFIG");
+    (void)dsd_test_setenv("DSD_NEO_NO_BOOTSTRAP", "1", 1);
+    int rc = dsd_env_set(DSD_ENV_LAYER_HOST, "DSD_NEO_CONFIG", ini_a) == 0 ? 0 : 1;
+    dsd_neo_config_init(); /* A is published */
+    rc |= dsd_env_set(DSD_ENV_LAYER_HOST, "DSD_NEO_CONFIG", ini_b) == 0 ? 0 : 1;
+
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(dsd_opts));
+    dsd_state* state = (dsd_state*)calloc(1, sizeof(dsd_state));
+    cli_capture cap;
+    if (!opts || !state || cli_capture_begin(&cap) != 0) {
+        free(opts);
+        free(state);
+        return 1;
+    }
+    initOpts(opts);
+    initState(state);
+    char arg0[] = "dsd-neo";
+    char* argv[] = {arg0, NULL};
+    int argc_effective = 0;
+    int exit_rc = -1;
+    dsd_neo_config_test_build_throws(1);
+    const int boot = dsd_runtime_bootstrap(1, argv, opts, state, &argc_effective, &exit_rc);
+    dsd_neo_config_test_build_throws(0);
+    rc |= cli_capture_end(&cap) == 0 ? 0 : 1;
+    if (boot != DSD_BOOTSTRAP_ERROR || exit_rc != 1 || strstr(opts->rdio_api_url, "a.invalid") != NULL
+        || strstr(cap.err, "Could not publish the runtime config") == NULL) {
+        DSD_FPRINTF(stderr, "a bootstrap without a published config: boot %d exit %d url \"%s\"\n%s\n", boot, exit_rc,
+                    opts->rdio_api_url, cap.err);
+        rc = 1;
+    }
+    freeState(state);
+    free(opts);
+    free(state);
+    dsd_env_clear_layer(DSD_ENV_LAYER_HOST);
+    dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
+    (void)dsd_test_unsetenv("DSD_NEO_NO_BOOTSTRAP");
+    dsd_neo_config_init();
+    static const char* const names[] = {"A.ini", "B.ini", NULL};
+    rc |= dsd_test_remove_temp_dir(dir, names) == 0 ? 0 : 1;
+    return rc;
+}
+
 /* The help: --rdio-api-url says it needs its URL, -m lists every letter it takes, and no example fails to parse (the
    -fP example passed -S 'Hello World', which is no keystream). */
 static int
@@ -1390,6 +1460,7 @@ main(void) {
     rc |= test_subnormal_refused_under_daz();
     rc |= test_numbers_ignore_the_numeric_locale();
     rc |= test_c_numeric_contract();
+    rc |= test_bootstrap_needs_a_published_config();
     if (rc == 0) {
         printf("RUNTIME_CLI_VALUES: OK\n");
     }

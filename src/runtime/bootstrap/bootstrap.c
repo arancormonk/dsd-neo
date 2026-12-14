@@ -779,14 +779,32 @@ bootstrap_handle_list_profiles(const bootstrap_cli_args* args, const char* confi
     return DSD_BOOTSTRAP_EXIT;
 }
 
-static const char*
-bootstrap_get_config_env_path(void) {
-    dsd_neo_config_init();
+/* The runtime config as the environment says now, published: 0, or -1 logged with exit 1 when it cannot be. Every
+   step of a start that reads it checks this first: the snapshot left active by a refresh that failed is an earlier
+   session's (issue #1037). */
+static int
+bootstrap_publish_config(int* out_exit_rc) {
+    if (dsd_neo_config_init_checked() == 0) {
+        return 0;
+    }
+    LOG_ERROR("Could not publish the runtime config\n");
+    bootstrap_set_exit_rc(out_exit_rc, 1);
+    return -1;
+}
+
+/* DSD_NEO_CONFIG's path in *@p out (NULL when unset), from a config published now: 0, or -1 (exit 1) when none can
+   be, so no earlier session's config file is picked. */
+static int
+bootstrap_get_config_env_path(const char** out, int* out_exit_rc) {
+    *out = NULL;
+    if (bootstrap_publish_config(out_exit_rc) != 0) {
+        return -1;
+    }
     const dsdneoRuntimeConfig* rcfg = dsd_neo_get_config();
     if (rcfg && rcfg->config_path_is_set) {
-        return rcfg->config_path;
+        *out = rcfg->config_path;
     }
-    return NULL;
+    return 0;
 }
 
 static void
@@ -833,11 +851,14 @@ bootstrap_record_effective_cli_args(dsd_state* state, char** argv, int argc_effe
     return DSD_BOOTSTRAP_CONTINUE;
 }
 
-static void
-bootstrap_apply_runtime_config_after_cli(dsd_opts* opts, dsd_state* state) {
+static int
+bootstrap_apply_runtime_config_after_cli(dsd_opts* opts, dsd_state* state, int* out_exit_rc) {
     /* Re-parse env-derived config after CLI mapping (options set DSD_NEO_* session overrides). */
-    dsd_neo_config_init();
+    if (bootstrap_publish_config(out_exit_rc) != 0) {
+        return -1;
+    }
     dsd_apply_runtime_config_to_opts(dsd_neo_get_config(), opts, state);
+    return 0;
 }
 
 static int
@@ -1137,19 +1158,22 @@ bootstrap_warn_unreachable_names(const dsd_opts* opts, const dsd_state* state) {
     csvChanWarnUnreachableNames(state, &configured);
 }
 
-static void
+static int
 bootstrap_maybe_run_interactive(const bootstrap_cli_args* args, int argc, int user_cfg_loaded, dsd_opts* opts,
-                                dsd_state* state) {
+                                dsd_state* state, int* out_exit_rc) {
     if (args->force_bootstrap_cli || (argc <= 1 && !user_cfg_loaded)) {
         if (args->force_bootstrap_cli) {
             /* Hide an exported DSD_NEO_NO_BOOTSTRAP for this session; the process environment stays as it is. */
             if (dsd_env_set(DSD_ENV_LAYER_SESSION, "DSD_NEO_NO_BOOTSTRAP", NULL) != 0) {
                 LOG_WARN("Could not hide DSD_NEO_NO_BOOTSTRAP for this session; the setup may be skipped\n");
             }
-            dsd_neo_config_init();
+            if (bootstrap_publish_config(out_exit_rc) != 0) {
+                return -1;
+            }
         }
         dsd_bootstrap_interactive(opts, state);
     }
+    return 0;
 }
 
 /* A new session (issue #1024): an earlier session's config applied in part, or its loads that did not apply, hold
@@ -1232,6 +1256,46 @@ bootstrap_note_no_config(const bootstrap_cli_args* args) {
     }
 }
 
+/* The start's last steps: the banner, the warnings, the setup wizard when it runs. */
+static int
+bootstrap_finish_start(const bootstrap_cli_args* args, int argc, int user_cfg_loaded, dsd_opts* opts, dsd_state* state,
+                       int* out_exit_rc) {
+    bootstrap_log_startup_banner();
+    bootstrap_warn_unreachable_names(opts, state);
+    if (bootstrap_maybe_run_interactive(args, argc, user_cfg_loaded, opts, state, out_exit_rc) != 0) {
+        return DSD_BOOTSTRAP_ERROR;
+    }
+    bootstrap_set_exit_rc(out_exit_rc, 0);
+    return DSD_BOOTSTRAP_CONTINUE;
+}
+
+/* bootstrap_load_user_config_if_requested() with DSD_NEO_CONFIG's path (*@p config_env) read from a config published
+   now, checked (issue #1037). */
+static int
+bootstrap_load_config(dsd_opts* opts, dsd_state* state, const bootstrap_cli_args* args, const char** config_env,
+                      int explicit_profile_selected, dsdneoUserConfig* user_cfg, int* user_cfg_loaded,
+                      int* out_exit_rc) {
+    if (bootstrap_get_config_env_path(config_env, out_exit_rc) != 0) {
+        return DSD_BOOTSTRAP_ERROR;
+    }
+    return bootstrap_load_user_config_if_requested(opts, state, args, *config_env, explicit_profile_selected, user_cfg,
+                                                   user_cfg_loaded, out_exit_rc);
+}
+
+/* bootstrap_parse_runtime_args(), then the runtime config its options set, published, checked, and applied. */
+static int
+bootstrap_parse_and_apply(dsd_opts* opts, dsd_state* state, int argc, char** argv, int cfg_path_positional_ini,
+                          const dsdneoUserConfig* user_cfg, int user_cfg_loaded, int* argc_effective,
+                          int* out_exit_rc) {
+    const int boot_rc = bootstrap_parse_runtime_args(opts, state, argc, argv, cfg_path_positional_ini, user_cfg,
+                                                     user_cfg_loaded, argc_effective, out_exit_rc);
+    if (boot_rc != DSD_BOOTSTRAP_CONTINUE) {
+        return boot_rc;
+    }
+    return bootstrap_apply_runtime_config_after_cli(opts, state, out_exit_rc) == 0 ? DSD_BOOTSTRAP_CONTINUE
+                                                                                   : DSD_BOOTSTRAP_ERROR;
+}
+
 int
 dsd_runtime_bootstrap(int argc, char** argv, dsd_opts* opts, dsd_state* state, int* out_argc_effective,
                       int* out_exit_rc) {
@@ -1255,28 +1319,25 @@ dsd_runtime_bootstrap(int argc, char** argv, dsd_opts* opts, dsd_state* state, i
     }
     bootstrap_note_no_config(&args);
 
-    const char* config_env = bootstrap_get_config_env_path();
-
+    const char* config_env = NULL;
     const int explicit_profile_selected = (args.profile_cli && *args.profile_cli) ? 1 : 0;
     int user_cfg_loaded = 0;
     dsdneoUserConfig user_cfg;
     DSD_MEMSET(&user_cfg, 0, sizeof user_cfg);
 
-    int boot_rc = bootstrap_load_user_config_if_requested(opts, state, &args, config_env, explicit_profile_selected,
-                                                          &user_cfg, &user_cfg_loaded, out_exit_rc);
+    int boot_rc = bootstrap_load_config(opts, state, &args, &config_env, explicit_profile_selected, &user_cfg,
+                                        &user_cfg_loaded, out_exit_rc);
     if (boot_rc != DSD_BOOTSTRAP_CONTINUE) {
         return boot_rc;
     }
 
     bootstrap_apply_trunk_scan_pre_cli_gating(opts, argc, argv, args.cfg_path_positional_ini, user_cfg_loaded,
                                               explicit_profile_selected);
-    boot_rc = bootstrap_parse_runtime_args(opts, state, argc, argv, args.cfg_path_positional_ini, &user_cfg,
-                                           user_cfg_loaded, &argc_effective, out_exit_rc);
+    boot_rc = bootstrap_parse_and_apply(opts, state, argc, argv, args.cfg_path_positional_ini, &user_cfg,
+                                        user_cfg_loaded, &argc_effective, out_exit_rc);
     if (boot_rc != DSD_BOOTSTRAP_CONTINUE) {
         return boot_rc;
     }
-
-    bootstrap_apply_runtime_config_after_cli(opts, state);
     bootstrap_apply_trunk_cli_gating(opts, argc_effective, argv, user_cfg_loaded, explicit_profile_selected);
     boot_rc = bootstrap_record_effective_cli_args(state, argv, argc_effective,
                                                   opts->playfiles ? state->optind : argc_effective, out_argc_effective);
@@ -1294,10 +1355,5 @@ dsd_runtime_bootstrap(int argc, char** argv, dsd_opts* opts, dsd_state* state, i
         return boot_rc;
     }
 
-    bootstrap_log_startup_banner();
-    bootstrap_warn_unreachable_names(opts, state);
-    bootstrap_maybe_run_interactive(&args, argc, user_cfg_loaded, opts, state);
-
-    bootstrap_set_exit_rc(out_exit_rc, 0);
-    return DSD_BOOTSTRAP_CONTINUE;
+    return bootstrap_finish_start(&args, argc, user_cfg_loaded, opts, state, out_exit_rc);
 }
