@@ -19149,9 +19149,9 @@ test_snapshot_without_its_retained_input_is_not_saved(void) {
     if (heap_fixture_new(&opts, &src) != 0) {
         return 1;
     }
-    dsd_state* dst = (dsd_state*)calloc(1, sizeof *dst);
+    dsd_state* published = (dsd_state*)calloc(1, sizeof *published);
     dsdneoUserConfig* loaded = (dsdneoUserConfig*)calloc(1, sizeof *loaded);
-    int rc = dst == NULL || loaded == NULL ? 1 : 0;
+    int rc = published == NULL || loaded == NULL ? 1 : 0;
     char path[DSD_TEST_PATH_MAX];
     static const char k_before[] = "[input]\nsource = \"pulse\"\n";
     const int fd = rc == 0 ? dsd_test_mkstemp(path, sizeof path, "dsd_snapshot_retained") : -1;
@@ -19166,9 +19166,9 @@ test_snapshot_without_its_retained_input_is_not_saved(void) {
         DSD_SNPRINTF(opts->audio_in_dev, sizeof opts->audio_in_dev, "%s", "iqreplay:capture.iq.json");
         rc |= expect_int("snapshot copy: retained", dsd_user_config_retain_input(src, loaded), 0);
         g_fail_next_alloc = 1;
-        rc |= expect_int("snapshot copy: fails", dsd_user_config_copy_retained_input(dst, src), -1);
+        rc |= expect_int("snapshot copy: fails", dsd_user_config_copy_retained_input(published, src), -1);
         g_fail_next_alloc = 0;
-        rc |= expect_true("snapshot copy: save refused", dsd_app_config_save(path, opts, dst, 0) != 0);
+        rc |= expect_true("snapshot copy: save refused", dsd_app_config_save(path, opts, published, 0) != 0);
         char text[256];
         FILE* in = dsd_fopen_existing_regular_file(path, "rb");
         size_t got = 0U;
@@ -19182,17 +19182,18 @@ test_snapshot_without_its_retained_input_is_not_saved(void) {
            unsavable snapshot is unsavable too, however it copies. */
         dsd_state* consumer = (dsd_state*)calloc(1, sizeof *consumer);
         if (consumer != NULL) {
-            rc |= expect_int("snapshot copy: second hop", dsd_user_config_copy_retained_input(consumer, dst), 0);
+            rc |= expect_int("snapshot copy: second hop", dsd_user_config_copy_retained_input(consumer, published), 0);
             rc |= expect_int("snapshot copy: second hop unsavable", consumer->config_snapshot_unsavable, 1);
             rc |= expect_true("snapshot copy: second hop save refused",
                               dsd_app_config_save(path, opts, consumer, 0) != 0);
         } else {
             rc = 1;
         }
-        rc |= expect_int("snapshot copy: copied again", dsd_user_config_copy_retained_input(dst, src), 0);
-        rc |= expect_int("snapshot copy: then saved", dsd_app_config_save(path, opts, dst, 0), 0);
+        rc |= expect_int("snapshot copy: copied again", dsd_user_config_copy_retained_input(published, src), 0);
+        rc |= expect_int("snapshot copy: then saved", dsd_app_config_save(path, opts, published, 0), 0);
         if (consumer != NULL) {
-            rc |= expect_int("snapshot copy: second hop again", dsd_user_config_copy_retained_input(consumer, dst), 0);
+            rc |= expect_int("snapshot copy: second hop again",
+                             dsd_user_config_copy_retained_input(consumer, published), 0);
             rc |= expect_int("snapshot copy: second hop savable", consumer->config_snapshot_unsavable, 0);
             dsd_state_ext_free_all(consumer);
             free(consumer);
@@ -19201,11 +19202,11 @@ test_snapshot_without_its_retained_input_is_not_saved(void) {
     } else {
         rc = 1;
     }
-    if (dst != NULL) {
-        dsd_state_ext_free_all(dst);
+    if (published != NULL) {
+        dsd_state_ext_free_all(published);
     }
     dsd_state_ext_free_all(src);
-    free(dst);
+    free(published);
     free(loaded);
     heap_fixture_free(opts, src);
     return rc;
