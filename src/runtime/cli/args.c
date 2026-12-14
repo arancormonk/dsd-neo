@@ -276,6 +276,18 @@ cli_env_override_number(const char* name, double value, int* out_exit_rc) {
     return 0;
 }
 
+/* The runtime config as the environment and the session's overrides now say, published (dsd_neo_config_init_checked()):
+   0, or -1 logged with exit 1 when it cannot be (issue #1037). */
+static int
+cli_publish_config(int* out_exit_rc) {
+    if (dsd_neo_config_init_checked() == 0) {
+        return 0;
+    }
+    LOG_ERROR("Could not publish the runtime config\n");
+    cli_set_exit_rc(out_exit_rc, 1);
+    return -1;
+}
+
 /* @p text as the numeric option @p option takes it, by the value pass's own rule (dsd_cli_parse_number_value()): 1
    with *@p out set, or 0 with the pass's value-free refusal logged and exit 1. @p index is the option's argv index
    for the message, 0 when it is not known (getopt's options). */
@@ -3395,9 +3407,7 @@ cli_parse_tetra_net(const char* spec, dsd_opts* opts) {
         }                                                                                                                \
         /* The calculator reads the settings just set: a config that could not be published would run it with the  \
            settings it had. */     \
-        if (dsd_neo_config_init_checked() != 0) {                                                                        \
-            LOG_ERROR("Could not publish the runtime config\n");                                                         \
-            cli_set_exit_rc(out_exit_rc, 1);                                                                             \
+        if (cli_publish_config(out_exit_rc) != 0) {                                                                      \
             return DSD_PARSE_ERROR;                                                                                      \
         }                                                                                                                \
         int rc = dsd_cli_calc_dmr_t3_lcn_from_resolved(calc_csv_path);                                                   \
@@ -3408,9 +3418,7 @@ cli_parse_tetra_net(const char* spec, dsd_opts* opts) {
     /* Environment fallback: its own settings only (a --calc-* setting needs --calc-lcn, the value pass), decided on   \
        a config published after the pre-scan's overrides: a stale one could run another CSV, or print a map a          \
        later publication then fails (issue #1037). */ \
-    if (dsd_neo_config_init_checked() != 0) {                                                                            \
-        LOG_ERROR("Could not publish the runtime config\n");                                                             \
-        cli_set_exit_rc(out_exit_rc, 1);                                                                                 \
+    if (cli_publish_config(out_exit_rc) != 0) {                                                                          \
         return DSD_PARSE_ERROR;                                                                                          \
     }                                                                                                                    \
     cfg = dsd_neo_get_config();                                                                                          \
@@ -3800,12 +3808,7 @@ cli_finish_parse(dsd_opts* opts, const dsd_state* state, int parse_rc, int analo
 /* dsd_parse_args() over an argv whose structure dsd_cli_check_argv() found sound. */
 static int
 cli_parse_sound_args(int argc, char** argv, dsd_opts* opts, dsd_state* state, int* out_argc, int* out_exit_rc) {
-    if (dsd_neo_config_init_checked() != 0) {
-        LOG_ERROR("Could not publish the runtime config\n");
-        cli_set_exit_rc(out_exit_rc, 1);
-        return DSD_PARSE_ERROR;
-    }
-    const dsdneoRuntimeConfig* cfg = dsd_neo_get_config();
+    const dsdneoRuntimeConfig* cfg = NULL; /* published, checked, once the pre-scan set its overrides */
     const char* calc_csv_cli = NULL;
     const char* calc_step_cli = NULL;
     const char* calc_ccf_cli = NULL;
@@ -3910,12 +3913,14 @@ dsd_parse_args(int argc, char** argv, dsd_opts* opts, dsd_state* state, int* out
     if (dsd_cli_refuse_malformed_argv(argc, argv, out_exit_rc)) {
         return DSD_PARSE_ERROR;
     }
+    /* The environment the parse starts from, published; a parse never runs on a config it could not publish. */
+    if (cli_publish_config(out_exit_rc) != 0) {
+        return DSD_PARSE_ERROR;
+    }
     const int rc = cli_parse_sound_args(argc, argv, opts, state, out_argc, out_exit_rc);
     /* A successful parse publishes the runtime config its options set (issue #1037 D9): a direct caller reads what it
        parsed (--auto-ppm-snr lives there alone), after a one-shot too. A config that cannot be published fails it. */
-    if (rc != DSD_PARSE_ERROR && dsd_neo_config_init_checked() != 0) {
-        LOG_ERROR("Could not publish the runtime config\n");
-        cli_set_exit_rc(out_exit_rc, 1);
+    if (rc != DSD_PARSE_ERROR && cli_publish_config(out_exit_rc) != 0) {
         return DSD_PARSE_ERROR;
     }
     return rc;
