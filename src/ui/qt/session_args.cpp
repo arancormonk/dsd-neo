@@ -2162,11 +2162,11 @@ typed_field_at(const TypedRuns& runs, qsizetype at, int* position) {
     return holder->field;
 }
 
-/* Whether the check names the refused argument only by its position (no option name of its own to give). */
+/* Whether the check names the refused argument only by its position (no option name of its own to give): a stray
+   word, an unknown option, and a refused value of a file -r plays (issue #1037). */
 bool
 refusal_by_position(const dsd_cli_argv_check& chk) {
-    return chk.status == DSD_CLI_ARGV_OPERAND || chk.status == DSD_CLI_ARGV_UNKNOWN_LONG
-           || (chk.status == DSD_CLI_ARGV_UNKNOWN_SHORT && chk.option[0] == '\0');
+    return chk.status == DSD_CLI_ARGV_OPERAND || chk.status == DSD_CLI_ARGV_UNKNOWN_LONG || chk.option[0] == '\0';
 }
 
 /* The UTF-8 argv the decoder gets for a list, as the Android service converts it (android/start_argv.cpp): the
@@ -2237,7 +2237,8 @@ decode_flag_hides_what_follows(const QVariantMap& system) {
 
 /* Issue #1044: why the decoder would refuse the built list @p args (SessionArgsError::ExtraStructure, with the field in
    @p fault), or None. The decode flag that hides what follows first (B8), then the decoder's own structural check
-   (dsd_cli_check_argv()) on the argv the Android service would hand it, which every Qt argv reaches as itself: it
+   (dsd_cli_check_argv(), then its value check dsd_cli_check_values(), issue #1037) on the argv the Android service
+   would hand it, which every Qt argv reaches as itself: it
    starts "--frontend none", so the bootstrap's lone-.ini shortcut never applies. */
 SessionArgsError
 argv_structure_error(const QStringList& args, const QVariantMap& system, const TypedRuns& runs,
@@ -2255,7 +2256,8 @@ argv_structure_error(const QStringList& args, const QVariantMap& system, const T
             }
         } else {
             dsd_cli_argv_check chk;
-            if (dsd_cli_check_argv(argv.argc(), argv.argv(), &chk) == DSD_CLI_ARGV_OK) {
+            if (dsd_cli_check_argv(argv.argc(), argv.argv(), &chk) == DSD_CLI_ARGV_OK
+                && dsd_cli_check_values(argv.argc(), argv.argv(), &chk) == DSD_CLI_ARGV_OK) {
                 return SessionArgsError::None;
             }
             found.field = typed_field_at(runs, static_cast<qsizetype>(chk.index) - 1, &position);

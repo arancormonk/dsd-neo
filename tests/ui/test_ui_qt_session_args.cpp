@@ -3152,11 +3152,17 @@ test_dmr_channels_last(void) {
                && profiled.last() == QStringLiteral("/data/dmr_channels/a.csv")
                && profiled.indexOf(QStringLiteral("/data/system.csv")) >= 0
                && profiled.indexOf(QStringLiteral("/data/system.csv")) < profiled.size() - 2);
-    sys["extraArgs"] = QStringLiteral("--dmr-chan-overrides --");
+    /* A "--" taken as a value ends nothing: an API token "--" leaves the saved channels last. As a file name it is
+       refused (issue #1037: a path value starting with '-' is written ./-name). */
+    sys["extraArgs"] = QStringLiteral("--api-token --");
     const QStringList value = session_args_build(sys, prefs, &error);
     expect("a '--' that is an option's value ends nothing",
-           value.size() >= 2 && value.at(value.size() - 2) == QStringLiteral("--dmr-chan-overrides")
+           error == SessionArgsError::None && value.size() >= 2
+               && value.at(value.size() - 2) == QStringLiteral("--dmr-chan-overrides")
                && value.last() == QStringLiteral("/data/dmr_channels/a.csv"));
+    sys["extraArgs"] = QStringLiteral("--dmr-chan-overrides --");
+    (void)session_args_build(sys, prefs, &error);
+    expect("a '--' file name is refused", error == SessionArgsError::ExtraStructure);
 }
 
 static void
