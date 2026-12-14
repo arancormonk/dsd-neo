@@ -1461,10 +1461,17 @@ static void render_quoted_key(FILE* out, const dsdneoUserConfig* cfg, int id);
    when @p tmp cannot be read. The render's text is wiped once read: it can hold a credential. */
 static int
 config_rendered_holds_every_quoted_key(FILE* tmp, const dsdneoUserConfig* cfg) {
-    if (fflush(tmp) != 0 || fseek(tmp, 0L, SEEK_SET) != 0) {
+    if (fflush(tmp) != 0 || fseek(tmp, 0L, SEEK_END) != 0) {
         return -1;
     }
-    std::string text("\n");
+    const long size = ftell(tmp);
+    if (size < 0L || fseek(tmp, 0L, SEEK_SET) != 0) {
+        return -1;
+    }
+    /* Room for the whole render up front, so the text is never moved and left behind unwiped by a reallocation. */
+    std::string text;
+    text.reserve((size_t)size + 2U);
+    text.push_back('\n');
     char buf[4096];
     size_t got = 0U;
     while ((got = fread(buf, 1U, sizeof buf, tmp)) > 0U) {
