@@ -3921,6 +3921,11 @@ test_retained_input_checked(void) {
     held.has_input = 1;
     held.input_source = DSDCFG_INPUT_FILE;
     DSD_SNPRINTF(held.file_path, sizeof held.file_path, "%s", "a.wav");
+    /* The third result: no state to keep it in reads as out of memory, never as an [input] that cannot start. */
+    expect("no state: the checked retain says out of memory",
+           dsd_user_config_retain_input_checked(nullptr, &held, why, sizeof why) == DSD_RETAIN_INPUT_NOMEM);
+    expect("no state: the checked merge says out of memory",
+           dsd_user_config_merge_retained_input_checked(nullptr, &held, why, sizeof why) == DSD_RETAIN_INPUT_NOMEM);
     expect("a file input is kept",
            dsd_user_config_retain_input_checked(&state, &held, why, sizeof why) == DSD_RETAIN_INPUT_KEPT);
     patch = held;
