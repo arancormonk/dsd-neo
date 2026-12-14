@@ -60,8 +60,13 @@ Generated (do not edit/commit):
     bind), by the M17 stream encoder once it reads a block (a Pulse block once a sample arrives,
     `m17_encoder_input::sample_read`), by the M17 packet encoder past its UDP setup (BERT at its start), and by
     the first MBE frame played (`-r`: a raw frame, or an SDRTrunk voice frame that is well formed), never by a frontend
-    start hook. A start that fails, or a Stop honoured before the first pass (playback now
-    plays nothing once the exit flag is set), leaves the config file as it was and logs why. The public
+    start hook. A start that fails, or a Stop honoured before the first pass, leaves the config file as it was and logs
+    why. Playback looks at the exit flag before each file, after its cookie, before its commit (a raw file's first
+    record read; an export read, checked and found to hold a frame), at each member of an export's walk and after each
+    raw frame; a frame already started completes. Its exit code is separate from the autosave (issue #1037 part 2):
+    `dsd_mbe_play_files()` returns the number of files that failed (could not be opened or read, or held nothing the
+    reader plays), and the engine's dispatch returns 1 when any did, so a playback that played a frame and then met a
+    failed file exits 1 and still autosaves; a Stop fails no file. The public
     `dsd_engine_cleanup()` always autosaves (a host that runs its own session). `autosave_user_config()` also writes
     nothing while a config load is held (`dsd_config_load_guard_held()`). Tests: `ENGINE_EXIT_AUTOSAVE`,
     `RUNTIME_CLI_FAILED_START_KEEPS_CONFIG`, `RUNTIME_CLI_FAILED_START_MISSING_CONFIG`, `CONFIG_LOAD_GUARD`.
@@ -2708,10 +2713,14 @@ suite runs under this compiler.
   position/session tracking and DMR AES late-entry context; playback does not call protocol-layer state-mutating IV
   expansion. Voice bits are FEC-decoded before decryption and then passed to the normal vocoder/output path. The file
   is read whole (`sdrtrunk_json_read_whole()`, a buffer grown to at most `DSD_SDRTRUNK_JSON_MAX_BYTES`, 64 MiB, in
-  `file_io.h`) and parsed with one state, once: `playMbeFiles()` calls the reader once a file, so a long call is not cut
+  `file_io.h`) and parsed with one state, once: `dsd_mbe_play_files()` calls the reader once a file, so a long call is not cut
   at a buffer's end and replayed from the start, and a larger file is refused with one log line before anything of it
   plays or is published. The read takes at most 1 MiB at a time (`sdrtrunk_json_read_chunks()`) and looks at the exit
-  flag between chunks: on Stop the part read is dropped and nothing plays. A frame's `hex` must be the frame as SDRTrunk
+  flag after each whole chunk (the read hook `dsd_sdrtrunk_test_set_read_hook()` first): on Stop the part read is
+  dropped and nothing plays. `sdrtrunk_json_read_whole()` says why a read ended (`sdrtrunk_read_status`: OK, STOPPED,
+  TOO_LARGE, ERROR, REWIND_FAILED, NO_MEMORY), and a call that fails (the rewind, an allocation, a chunk's `fread()`
+  with `ferror()`, the over-cap `fgetc()`) samples the exit flag at once (`sdrtrunk_json_read_failed()`): set, the
+  file is STOPPED; clear, it is a failure that stays one, logged with the file's name (issue #1037 part 2). A frame's `hex` must be the frame as SDRTrunk
   writes it (`sdrtrunk_json_frame_is_valid()`: 36 hex digits for P25 Phase 1, 18 for the AMBE protocols), since the
   decoders read that many; any other value is a lost frame, with a warning: `imbe_str_to_decode()` /
   `ambe2_str_to_decode()` take a NULL frame, decode, play and record nothing, and return the keystream position past
@@ -2738,8 +2747,18 @@ suite runs under this compiler.
   that call's first valid frame; from the file's second such call on (`sdrtrunk_json_call_opened()`), the staged row's
   `event_time` is cleared with the latch, so a call with no valid frame `time` falls back to the decode clock instead
   of the last call's date (`CORE_WAV_JOURNAL` `test_playback_records_play_as_one_call`,
-  `test_playback_new_call_without_time_takes_the_decode_clock`, `CORE_MBE_FILE_IO`). The JSON is read token by token
-  (`sdrtrunk_json_token()`): a
+  `test_playback_new_call_without_time_takes_the_decode_clock`, `CORE_MBE_FILE_IO`). The JSON is read member by member
+  through one member reader, `sdrtrunk_json_next_member()` (issue #1037 part 2), which the check pass and the walk both
+  use: the next token (`sdrtrunk_json_token()`, a span core whose NUL is written only when asked, always behind the
+  cursor), and for a key its kind (`k_sdrtrunk_member_specs`, matched by length and bytes), the voice frame it belongs
+  to (taken at the key) and its value, taken exactly where the reader takes it: `version`, `encrypted` and the
+  `encryption_*` members always, a record's `protocol`, `call_type`, `to` and `from` at record depth, `tag` in an NXDN
+  record, `time` in a voice frame, `hex` always (an object or array passed whole), `frames` never (it marks the voice
+  frames when an array follows); any other key takes no value and still runs the per-key steps (the forced algorithm,
+  the key map, the publication). The handlers keep their bodies and their order (`sdrtrunk_json_process_member()`).
+  `sdrtrunk_json_protocol_of()` is the one place a record's protocol text is recognised (APCO25-PHASE1 and -PHASE2 by
+  their first 13 characters, DMR by 3, NXDN exactly; other text changes nothing) as a `dsd_sdrtrunk_proto_id`, since
+  the reader's protocol number does not tell DMR from P25 Phase 2. Tokens: a
   quoted string is one token, spaces and escapes (`\"`, `\\`) included, and only a string a `:` follows is a key, so a
   word inside a value (`"system":"Local time 2000"`, `"site":"protocol NXDN"`) is never matched as one; handlers read
   their member's value with `sdrtrunk_json_next_value()`, which refuses an object or an array, whose members are read
@@ -2757,8 +2776,32 @@ suite runs under this compiler.
   talkgroup, so its talkgroup rows apply. An NXDN frame's `"tag":"SACCH <n>"` is that one value. A frame's
   `time` is matched by its exact key (not `timestamp`) and its value read whole; only decimal digits are a time (a sign
   or a space, which `strtoull()` would take, is not), then strict-parsed. The reader clears the staged row's
-  `event_time` after its start sync, so a stamp an earlier file staged with no call to commit it (an export of a
-  protocol the reader does not play) never files this file's call (`test_playback_next_file_takes_no_earlier_stamp`).
+  `event_time` after its start sync, so a stamp an earlier file staged with no call to commit it never files this
+  file's call (`test_playback_seeded_stamp_is_not_the_calls`; an export of a protocol the reader does not play no
+  longer stages one, `test_playback_next_file_takes_no_earlier_stamp`).
+  The check pass and the commit (issue #1037 part 2): after the read and the shape check, `sdrtrunk_json_check()` runs
+  the member reader from the text's start with a protocol of its own, writing nothing (not the text, a context, opts or
+  state), running no handler and printing nothing, until the first `hex` whose value is a frame the walk plays
+  (`sdrtrunk_json_frame_plays()`: a protocol of 1..3 and `sdrtrunk_json_frame_is_valid()`), or the end of the text. It
+  looks at the exit flag after each member read, the eligible one and the last included (the check hook
+  `dsd_sdrtrunk_test_set_check_hook()` first); one read can pass a whole skipped container, a long separator run or a
+  long string, so its Stop bound is one member (a decided limit). An export with no such frame is refused with one log
+  line (`SDRTrunk MBE file <name> holds no voice frame this reader plays: not played`) and changes nothing: no call, no
+  history row, no `playing` line. Only then does it commit (`dsd_sdrtrunk_json_play()`): for the playlist, the file
+  becomes the run's (`opts->mbe_in_file`, `opts->mbe_in_f`, `state->mbe_file_type`) and is announced; then the earlier
+  file's call ends and the walk runs, Stop honoured at each member as before. Both passes read the same members with the
+  same functions, and the NUL writes land behind the cursor, so the walk's first played frame is the one the check found
+  (same offset, same protocol); `CORE_MBE_FILE_IO` `test_sdrtrunk_json_member_golden` gives each pass independent
+  expectations. A Stop after the commit and before the first frame plays (while the metadata and lost frames ahead of it
+  are walked) ends the file as the walk always has: the earlier call has ended, nothing of the file played, and the file
+  is STOPPED, not a failure (a documented limit, `test_sdrtrunk_json_stop_after_the_commit`). The private header
+  `src/core/file/mbe_file_internal.h` holds the outcome types: the checked opener `dsd_mbe_file_open_checked()` (the
+  opener and cookie read of `openMbeInFile()`, writing nothing to opts or state, a refused candidate closed inside;
+  with `DSD_MBE_STOP_HONOURED` a failing open or cookie read samples the exit flag at once), the one-`fread()` record
+  read `dsd_mbe_file_read_record()` (OK, END, SHORT, ERROR by count and `ferror()`, errno saved) with
+  `dsd_mbe_file_take_imbe/ambe()`, and `dsd_mbe_file_result` (outcome, frames played, the first played frame's offset
+  and protocol). Only `dsd_mbe_play_files()` closes a stream it opened, once, clearing `opts->mbe_in_f` and keeping the
+  name and type; the public `read_sdrtrunk_json_format()` borrows its stream and leaves it open on every path.
   Recording and export are fail closed (issue #888). Before the file plays, `sdrtrunk_json_shape()` checks the buffered
   text once against an allowlist of SDRTrunk's writer, changing nothing: `MBECallSequenceRecorder`'s
   `writeCallSequence()` writes one `MBECallSequence` with Jackson's default pretty printer and no root name. The check
@@ -2795,7 +2838,7 @@ suite runs under this compiler.
   before a step that would end past the deadline, so a six-byte `\u` escape never puts two looks more than a MiB
   apart); a Stop during it (`SDRTRUNK_JSON_STOPPED`), like a file the read refuses (over the cap, unreadable, or cut by
   Stop), makes the reader return before it ends the earlier file's call and resets the speech decoder
-  (`dsd_mbe_file_end_replayed_call()`, which `playMbeFiles()` leaves to the reader for an export), resets the call or
+  (`dsd_mbe_file_end_replayed_call()`, which the playlist leaves to the reader for an export), resets the call or
   syncs the slot, so the earlier call, its vocoder state and the recordings stay as they were (`CORE_MBE_FILE_IO`
   `test_sdrtrunk_json_refused_file_leaves_the_earlier_call`,
   `test_sdrtrunk_json_stop_during_the_shape_check`, `test_sdrtrunk_json_stop_in_a_long_span` (a `system` of `\u`
@@ -3565,9 +3608,10 @@ suite runs under this compiler.
     call's audio, and so does slot 0's digital high-pass state (`dsd_voice_hpf_reset()`, `-v 0x9`), which the voice
     chain keeps across a call learned partway through a reception; a call already active (a republication, a
     reallocation) runs nothing. Each `-r` playback file
-    (`dsd_mbe_file_end_replayed_call()` in `dsd_file.c`, once per file opened, after it ends and commits the previous
-    file's call, and resets the speech decoder; for an SDRTrunk export, `read_sdrtrunk_json_format()` runs it once the
-    file is read and its shape checked, so a refused file or a Stop before then leaves the previous call as it was)
+    (`dsd_mbe_file_end_replayed_call()` in `dsd_file.c`, once per file that commits, after it ends and commits the
+    previous file's call, and resets the speech decoder: a raw file at its first whole record read, an SDRTrunk export
+    once it is read, its shape checked and a frame it plays found (issue #1037 part 2), so a file that plays nothing, or
+    a Stop before then, leaves the previous call as it was)
     runs the flush too (issue #888): a raw
     `.imb`/`.amb`/`.dmb` file plays with no call, so its audio would otherwise join the next file's, and an SDRTrunk
     export's named call would commit and export it as its own; each file is a recording of its own (the last file's
@@ -5513,7 +5557,8 @@ suite runs under this compiler.
   over where the receiver leaves the carrier: `dsd_engine_carrier_boundary()` for every kind but STREAM_GAP (after that
   kind's early return, not inside `dsd_engine_forget_carrier_decoding()`, which a stream gap runs too), the trunk-scan
   target switch (`trunk_scan_leave_carrier()`), a manual P25 control-channel selection
-  (`p25_sm_select_control_channel()`), and each MBE playback file (`dsd_mbe_file_end_replayed_call()`). It is kept
+  (`p25_sm_select_control_channel()`), and each MBE playback file that commits (`dsd_mbe_file_end_replayed_call()`).
+  It is kept
   across a stream gap, the no-carrier pass, fade and terminator heals, late-entry identity, crypto purges and
   `init_audio_filters()`; fixed and auto keep its estimate (back to auto it starts from the fixed gain within its
   range, but only within the reception that fixed gain was set in: after a reset auto opens at the opening gain). All

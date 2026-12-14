@@ -2799,8 +2799,20 @@ where that does not stop a removal; then a read-only folder and a recording made
 `dsd_wav_test_set_discard_hook()`, after the close read its size; the leg fails when the hook never ran or could not
 set the modes, and is skipped only when it set them and a mode-0000 file can still be read) is left with one warning
 and an `error` of kind `discard` naming it, no `discard`;
-`test_playback_next_file_takes_no_earlier_stamp`: an export of a protocol the reader does not play stages its frame's
-`time` with no call, and the next file's unstamped call is filed on the decode clock, in the journal and the file name;
+`test_playback_next_file_takes_no_earlier_stamp`: an export of a protocol the reader does not play fails and stages
+nothing, not even its frame's `time`, and the next file's unstamped call is filed on the decode clock, in the journal and
+the file name; `test_playback_seeded_stamp_is_not_the_calls`: a stamp seeded on the staged row before an unstamped
+export is not its call's (the reader's staged-stamp clear, which the unplayable export no longer reaches);
+`test_playback_silent_files_leave_the_next_recording`: a nonstandard export and one from an unread source, each of
+frames withheld (encrypted, no key: they play and record no audio), then a normal export, whose recording is whole and
+exported; `test_playback_file_with_no_voice_files_no_call` (issue #1037 part 2): a good export, then a file with no
+frame the reader plays (no frames, of the same or another talkgroup; malformed frames only; a protocol the reader does
+not play; a raw cookie or part frame) or a good one stopped in its check pass, played one at a time through
+`dsd_mbe_play_files()`: the second leaves the recording handle, its frames (`wav_segment_info()`), the call's epoch and
+its pending row as they were, and the run ends with one row and one recording, the first file's;
+`test_playback_record_order_and_stamps`: a metadata-only record before or after a stamped one files the row at the
+right record's time; `test_playback_unrecorded_warning_waits_for_a_played_file`: the once-a-run shape warning names a
+file that played, not an unplayable one before it;
 `test_playback_long_export_plays_once`: an export with more than 1 MiB of text before its last frames is one recording
 of all its frames, exported once, and an export over `DSD_SDRTRUNK_JSON_MAX_BYTES` (written sparse) is refused with one
 log line and records nothing). `CORE_MBE_FILE_IO` `test_sdrtrunk_json_words_in_values_are_not_keys` reads keys only in
@@ -2813,11 +2825,15 @@ bits), and NXDN's published DES-OFB vectors with one frame lost still decrypt to
 `test_sdrtrunk_json_dmr_aes_incomplete_late_entry_mi` builds a superframe whose frames carry a chosen MI's
 late-entry fragments (an MI whose first Golay word is all zero), played as AES and with a forced RC4 algorithm, and
 checks the MI is taken from the whole superframe and not when that word's six frames are lost;
-`test_sdrtrunk_json_stop_during_the_read` sets the exit flag and plays a 3 MiB export, written with `dsd_test_mkstemp()`
-in the test temp folder and removed after with `dsd_remove_file()`, on `sdrtrunk_run_open()`'s heap fixtures: the
-reader reads no more than its first MiB. `test_sdrtrunk_json_stop_during_the_shape_check` sets it before a small
-export, which the read takes whole: the shape check sees the Stop and the reader returns before it touches the call, so
-an earlier call on the slot is still active with its epoch. `test_sdrtrunk_json_stop_in_a_long_span` plays a call with
+`test_sdrtrunk_json_stop_during_the_read` plays a 3 MiB export, written with `dsd_test_mkstemp()` in the test temp
+folder and removed after with `dsd_remove_file()`, on `sdrtrunk_run_open()`'s heap fixtures, and raises Stop from the
+read hook (`dsd_sdrtrunk_test_set_read_hook()`) after the first MiB, before the reader looks at the flag: the reader
+reads exactly that MiB and the processed-input marker stays clear. `test_sdrtrunk_json_stop_during_the_shape_check`
+raises it from the shape poll hook past the check's start, on a small export the read takes whole: the reader returns
+before it touches the call, so an earlier call on the slot is still active with its epoch.
+`test_sdrtrunk_json_check_pass_stops` raises it from the check hook (`dsd_sdrtrunk_test_set_check_hook()`) at the
+eligible frame and at the end of a text with none: STOPPED, nothing changed, and a playlist of a missing file and such
+a file fails once. `test_sdrtrunk_json_stop_in_a_long_span` plays a call with
 a 2 MiB `system` of six-byte `\u00e9` escapes and 2 MiB of white space after it through the shape check's poll seam
 (`dsd_sdrtrunk_test_set_shape_poll_hook()`, `src/core/file/sdrtrunk_test_support.h`): no two looks at the exit flag are
 more than a MiB apart, and a Stop the seam raises in the white space after the record leaves the earlier call active.
@@ -2826,7 +2842,35 @@ same long call as `next.mbe`): a Stop raised in `next.mbe`'s check leaves `first
 row, and the speech decoder as `first.mbe` alone leaves it; with no Stop, `next.mbe` ends it and its row commits.
 `test_sdrtrunk_json_refused_file_leaves_the_earlier_call` reads a sparse export one byte over
 `DSD_SDRTRUNK_JSON_MAX_BYTES`: the reader refuses it and the earlier call on the slot is still active, its row not
-committed.
+committed, and the borrowed stream is still open.
+The outcome of a played file (issue #1037 part 2): `CORE_MBE_FILE_IO` `test_mbe_file_read_record_tells_the_ends_apart`
+reads records whole, at the end and cut short on `tmpfile()`, and, where glibc's `fopencookie()` is there
+(`DSD_TEST_STREAM_FAULTS`), from streams that fail at a chosen offset (a read error at once, after a whole record, after
+a whole record and part of one: an error, never a short record), and prints `CORE_MBE_FILE_IO: direct read-error rows
+ran (3)` (or `... not built in this configuration`); `test_playback_file_outcomes` plays each kind of file through
+the checked opener and `dsd_mbe_play_files()` (its status, its failure count, frames in the frame log, the run's file
+left as the earlier one's after each file that does not commit) and `openMbeInFile()` with the exit flag left set;
+`test_sdrtrunk_json_member_golden` gives the check pass and the walk independent expectations (outcome, the first
+played frame's `hex` offset and protocol, frames) over each member kind where its guard holds and where it does not,
+protocol recognition and inheritance across records, which `hex` plays first, nested, escaped and NUL-cut text;
+`test_playback_unplayable_file_changes_nothing` plays `first.mbe` alone and then followed by each file with nothing to
+play (frame log and MBE capture on, the voice chain observed): the frame log, captures, call, pending row, speech
+decoder, file type, protocol, payload and key fields and the chain's frames are the same, and each such file and each
+Stop before a commit leaves the processed-input marker clear; `test_sdrtrunk_json_stop_after_the_commit` pins the
+documented limit (a Stop raised by the malformed-frame warning ahead of the first good frame: STOPPED, no frame, the
+earlier call ended); `test_sdrtrunk_json_lost_frame_at_zero` repeats the lost-frame comparison with the lost frame
+first (P25 Phase 1 v1 and v2, DMR RC4, NXDN DES-OFB, DMR AES-128); `test_sdrtrunk_json_capture_waits_for_a_later_protocols_frame`
+plays a two-record export whose first protocol has no frame: one capture, the later protocol's. `ENGINE_EXIT_AUTOSAVE`
+plays playlists through the engine (exit code, autosave, frames in a frame log, the log tap's named diagnostic); where
+the opener can be wrapped (`dsd_neo_test_wrap_condition()` and glibc's `fopencookie()`), `--wrap
+dsd_fopen_existing_regular_file` serves the playback file from a stream that fails at a chosen offset (the cookie, the
+first record, after one record, after one and a part, the JSON rewind, a chunk read, the over-cap read after exactly
+64 MiB) or fails the open, each with the exit flag clear (a failure) and set as it fails (a Stop), alone and before a
+good file, and a failure whose own log line raises Stop; it prints `ENGINE_EXIT_AUTOSAVE: wrapped read-error rows ran
+(32)`, and linux-ci's dev-debug job fails unless both markers are there with their counts. `PLAYBACK_OUTCOME`
+(`tests/playback_outcome_check.cmake`) runs the CLI in a fresh folder per case, no config, no sound server: exit codes,
+frame-log lines, event-log rows and the named diagnostics of each kind of file and playlist, and `-r` with no file
+refused before help, the config and any output.
 `test_sdrtrunk_json_wav_honors_talkgroup_policy` also
 plays a file in no shape of SDRTrunk's (a record-level `hex`, string `version` and `encrypted`): its static WAV is
 written as the policy allows, its per-call WAV gets nothing.

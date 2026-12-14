@@ -321,8 +321,11 @@ setup, or the BERT generator's start (issue #1024).
 A start that fails before that (an input file that is not there, a device that does not open, a replay whose metadata
 does not read, an import that fails, a frontend that does not start) exits with status 1 and leaves the config file
 byte for byte as it was, its comments included; a missing config stays missing. So does a start stopped before the
-decoder's first pass, and a `-r` playback that plays no frame (files that are not there, are empty or hold no voice
-frame), which exits with status 0 as before. The log says `NOTICE: Configuration not autosaved: the session processed no input, so <path> is
+decoder's first pass, and a `-r` playback that plays no frame. A `-r` playback with a file that is not there, cannot be
+read, is empty or holds no voice frame the reader plays exits with status 1 (the other files still play); a Stop exits
+with status 0, or 1 after a file that failed. The autosave rule is the same either way: it follows whether a frame
+played, not the exit status, so a playback whose files all failed leaves the config as it was, and one that played a
+frame and then met a failed file still autosaves. The log says `NOTICE: Configuration not autosaved: the session processed no input, so <path> is
 left as it is.` A run that processed its input and then failed (a receiver lost mid-run) still autosaves: settings
 changed during the session are kept.
 
