@@ -20,6 +20,7 @@
 #include <dsd-neo/runtime/bootstrap.h>
 #include <dsd-neo/runtime/cli.h>
 #include <dsd-neo/runtime/config.h>
+#include <dsd-neo/runtime/fp_mode.h>
 #include <locale.h>
 #include <math.h>
 #include <stdio.h>
@@ -30,6 +31,10 @@
 #include "dsd-neo/core/state_fwd.h"
 #include "test_env.h"
 #include "test_support.h"
+
+#if DSD_RUNTIME_FP_MODE_HAVE_MXCSR
+#include <xmmintrin.h>
+#endif
 
 #define CLI_VALUES_ARGS_MAX 14
 
@@ -1189,6 +1194,39 @@ test_failed_read_is_refused(void) {
     return rc;
 }
 
+/* Gate r1: a subnormal is refused under any floating-point mode. A caller (a decoder thread) may run with x86's
+   denormals-are-zero and flush-to-zero set, where a comparison sees a subnormal as zero: the value pass used to take
+   `--auto-ppm-snr 0x1p-1074` then, and the runtime fell back to 6 dB. The mode is put back after the parse. */
+static int
+test_subnormal_refused_under_daz(void) {
+#if DSD_RUNTIME_FP_MODE_HAVE_MXCSR
+    static const char* const args[][4] = {
+        {"dsd-neo", "--auto-ppm-snr", "0x1p-1074", NULL},
+        {"dsd-neo", "--p25-vc-grace", "0x1p-1070", NULL},
+        {"dsd-neo", "--input-level-warn-db", "-0x1p-1074", NULL},
+    };
+    int rc = 0;
+    for (size_t i = 0; i < sizeof args / sizeof args[0]; i++) {
+        dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
+        const unsigned int saved = _mm_getcsr();
+        _mm_setcsr(saved | DSD_RUNTIME_FP_MODE_FTZ_DAZ_BITS);
+        cli_run run;
+        const int parsed = cli_parse(args[i], NULL, &run);
+        _mm_setcsr(saved);
+        if (parsed != 0) {
+            return 1;
+        }
+        rc |= cli_refused(args[i][1], &run, "must be a number");
+        cli_free(&run);
+    }
+    dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
+    return rc;
+#else
+    printf("RUNTIME_CLI_VALUES: no MXCSR on this target; the denormals-are-zero check is skipped\n");
+    return 0;
+#endif
+}
+
 /* The help: --rdio-api-url says it needs its URL, -m lists every letter it takes, and no example fails to parse (the
    -fP example passed -S 'Hello World', which is no keystream). */
 static int
@@ -1258,6 +1296,7 @@ main(void) {
     rc |= test_refreshes_publish_in_order();
     rc |= test_env_calculator_needs_a_published_config();
     rc |= test_failed_read_is_refused();
+    rc |= test_subnormal_refused_under_daz();
     rc |= test_numbers_ignore_the_numeric_locale();
     if (rc == 0) {
         printf("RUNTIME_CLI_VALUES: OK\n");

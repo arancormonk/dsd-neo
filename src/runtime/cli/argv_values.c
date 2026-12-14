@@ -23,6 +23,7 @@
 #include <limits.h>
 #include <math.h>
 #include <stddef.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -184,8 +185,12 @@ number_parse_real(const char* text, double* out) {
     if (errno != 0 || end == text || *end != '\0' || !isfinite(v)) {
         return 0;
     }
-    /* A subnormal (0x1p-1074) would be written to the session as text strtod refuses with ERANGE. */
-    if (fpclassify(v) == FP_SUBNORMAL) {
+    /* A subnormal (0x1p-1074) would be written to the session as text strtod refuses with ERANGE. Told by its bits
+       (exponent 0, significand not 0), never by a comparison: a caller running with denormals-are-zero sees it as
+       zero. */
+    uint64_t bits = 0;
+    DSD_MEMCPY(&bits, &v, sizeof bits);
+    if ((bits & 0x7FF0000000000000ULL) == 0U && (bits & 0x000FFFFFFFFFFFFFULL) != 0U) {
         return 0;
     }
     *out = v;
