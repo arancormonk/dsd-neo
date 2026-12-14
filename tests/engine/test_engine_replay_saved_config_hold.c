@@ -25,7 +25,6 @@
 #include <dsd-neo/runtime/config.h>
 #include <dsd-neo/runtime/config_load_guard.h>
 #include <dsd-neo/runtime/exitflag.h>
-#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
