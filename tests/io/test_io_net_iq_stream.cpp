@@ -228,6 +228,17 @@ bound_socket(int type, int* out_port) {
     return sock;
 }
 
+/* An ephemeral loopback TCP port nothing listens on: bound, then released, so a connect to it is refused on every
+ * platform (a port bound but not listening drops the connect on macOS, where it then times out). Another process can
+ * take the port in between, which only turns the refusal into a connect that succeeds: the callers retry then. */
+int
+released_tcp_port(void) {
+    int port = 0;
+    const dsd_socket_t sock = bound_socket(SOCK_STREAM, &port);
+    (void)dsd_socket_close(sock);
+    return port;
+}
+
 /* A TCP listener on an ephemeral loopback port. */
 dsd_socket_t
 open_listener(int backlog, int* out_port) {
@@ -1940,22 +1951,27 @@ test_fp_mode_applied_on_the_reader(void) {
 /* open_failures_fail_the_start: nothing listens (TCP), or the port is taken (UDP): the start fails, reported. */
 void
 test_open_failures_fail_the_start(void) {
-    /* Bound and not listening, and kept so through the connect: the port refuses it, and no other test can take it. */
+    /* A port nothing listens on (released_tcp_port()): the start is refused. One another process took in between
+       starts instead, and the case runs again on a new port. */
     int port = 0;
-    const dsd_socket_t refusing = bound_socket(SOCK_STREAM, &port);
     auto opts = std::make_unique<dsd_opts>();
     DSD_MEMSET(opts.get(), 0, sizeof(dsd_opts));
     opts->audio_in_type = AUDIO_IN_RTL;
     opts->rtl_dsp_bw_khz = 48;
     opts->frame_dmr = 1;
-    DSD_SNPRINTF(opts->audio_in_dev, sizeof opts->audio_in_dev, "%s", tcp_spec(port, kRate, "cs16", 0U).c_str());
     RtlSdrContext* ctx = nullptr;
-    dsd_input_failure_clear();
-    assert(rtl_stream_create(opts.get(), &ctx) == 0);
-    assert(rtl_stream_start(ctx) != 0);
+    int refused = 0;
+    for (int attempt = 0; attempt < 5 && !refused; ++attempt) {
+        port = released_tcp_port();
+        DSD_SNPRINTF(opts->audio_in_dev, sizeof opts->audio_in_dev, "%s", tcp_spec(port, kRate, "cs16", 0U).c_str());
+        ctx = nullptr;
+        dsd_input_failure_clear();
+        assert(rtl_stream_create(opts.get(), &ctx) == 0);
+        refused = rtl_stream_start(ctx) != 0;
+        (void)rtl_stream_destroy(ctx);
+    }
+    assert(refused);
     assert(failure_kind() == DSD_INPUT_FAILURE_REFUSED);
-    (void)rtl_stream_destroy(ctx);
-    (void)dsd_socket_close(refusing);
     int held_port = 0;
     const dsd_socket_t held = bound_socket(SOCK_DGRAM, &held_port);
     DSD_SNPRINTF(opts->audio_in_dev, sizeof opts->audio_in_dev, "%s", udp_spec(held_port, kRate, "cs16").c_str());
@@ -2067,17 +2083,18 @@ test_open_failure_latch(void) {
     now = latch();
     assert(now.kind == DSD_INPUT_FAILURE_NETWORK && now.open_failure == 1);
     (void)dsd_socket_close(udp_held);
-    dsd_input_failure_clear();
-    dsd_input_failure_report_open(DSD_INPUT_FAILURE_DEVICE, -5);
-    held = latch();
     (void)dsd_socket_close(listener);
 
-    /* A real refusal: reported as an open's failure, over the stale one. The port is bound, not listening, and kept so
-       through the connect. */
-    int refusing_port = 0;
-    const dsd_socket_t refusing = bound_socket(SOCK_STREAM, &refusing_port);
-    assert(start_seeded(tcp_spec(refusing_port, kRate, "cs16", 0U), 0) == 0);
-    (void)dsd_socket_close(refusing);
+    /* A real refusal: reported as an open's failure, over the stale one, on a port nothing listens on
+       (released_tcp_port()). One another process took in between opens instead, and the case runs again. */
+    int refused = 0;
+    for (int attempt = 0; attempt < 5 && !refused; ++attempt) {
+        dsd_input_failure_clear();
+        dsd_input_failure_report_open(DSD_INPUT_FAILURE_DEVICE, -5);
+        held = latch();
+        refused = start_seeded(tcp_spec(released_tcp_port(), kRate, "cs16", 0U), 0) == 0;
+    }
+    assert(refused);
     now = latch();
     assert(now.kind == DSD_INPUT_FAILURE_REFUSED && now.open_failure == 1 && now.generation == held.generation + 1U);
     dsd_input_failure_clear();

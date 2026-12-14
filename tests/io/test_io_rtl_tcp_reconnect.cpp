@@ -1005,8 +1005,8 @@ test_initial_open_succeeds_and_cancelled_initial_open_stops(void) {
     input_ring_destroy(&ring);
 }
 
-/* A loopback port nothing listens on: bound and not listening, so a connect to it is refused. The caller keeps the
-   socket open through the connect, so no other test can take the port, and closes it after. */
+/* A loopback port bound and not listening, kept open by the caller: a port the caller's case needs only as an address
+   (the socket-failure case, whose connect never starts). */
 dsd_socket_t
 refusing_socket(int* out_port) {
     const dsd_socket_t s = dsd_socket_create(AF_INET, SOCK_STREAM, 0);
@@ -1019,6 +1019,17 @@ refusing_socket(int* out_port) {
     assert(getsockname(s, reinterpret_cast<struct sockaddr*>(&bound), &len) == 0);
     *out_port = (int)ntohs(bound.sin_port);
     return s;
+}
+
+/* A loopback port nothing listens on: bound, then released, so a connect to it is refused on every platform (a port
+   bound but not listening drops the connect on macOS, where it then times out). Another process can take the port in
+   between, which only turns the refusal into a connect that succeeds: the caller retries then. */
+int
+released_port(void) {
+    int port = 0;
+    const dsd_socket_t s = refusing_socket(&port);
+    dsd_socket_close(s);
+    return port;
 }
 
 dsd_input_failure_record
@@ -1052,11 +1063,18 @@ test_open_failure_latch(void) {
     dsd_input_failure_clear();
     dsd_exitflag_store(0);
 
-    /* Refused: an open failure. */
-    int refused_port = 0;
-    const dsd_socket_t refusing = refusing_socket(&refused_port);
-    assert(rtl_device_create_tcp("127.0.0.1", refused_port, &ring, 0) == nullptr);
-    dsd_socket_close(refusing);
+    /* Refused: an open failure, on a port nothing listens on (released_port()). One another process took in between
+       opens instead, and the case runs again on a new port. */
+    int was_refused = 0;
+    for (int attempt = 0; attempt < 5 && !was_refused; ++attempt) {
+        dsd_input_failure_clear();
+        struct rtl_device* opened = rtl_device_create_tcp("127.0.0.1", released_port(), &ring, 0);
+        was_refused = opened == nullptr;
+        if (opened != nullptr) {
+            rtl_device_destroy(opened);
+        }
+    }
+    assert(was_refused);
     dsd_input_failure_record refused = latch();
     assert(refused.kind == DSD_INPUT_FAILURE_REFUSED && refused.open_failure == 1);
 
