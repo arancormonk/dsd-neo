@@ -1091,6 +1091,40 @@ test_input_warn_db_load_snapshot_render(void) {
         (void)remove(path);
     }
 
+    /* Gate r2: under a comma-decimal locale the threshold is still saved with a '.' and read back (it was written
+       "-40,05.0", which the loader refused). Skipped, with a note, when no such locale is installed. */
+    static const char* const comma_locales[] = {"de_DE.UTF-8", "de_DE.utf8", "fr_FR.UTF-8", "fr_FR.utf8", "de_DE"};
+    const char* chosen = nullptr;
+    for (const char* name : comma_locales) {
+        if (chosen == nullptr && setlocale(LC_NUMERIC, name) != nullptr) {
+            char probe[16];
+            DSD_SNPRINTF(probe, sizeof probe, "%.1f", 1.5);
+            chosen = strcmp(probe, "1,5") == 0 ? name : nullptr;
+        }
+    }
+    if (chosen == nullptr) {
+        (void)setlocale(LC_NUMERIC, "C");
+        printf("RUNTIME_CONFIG_USER: no comma-decimal locale installed; the locale save is skipped\n");
+        return rc;
+    }
+    for (const double value : {-40.05, -55.0}) {
+        render_cfg.input_warn_db = value;
+        const int rendered_ok = render_config_to_buffer(&render_cfg, rendered, sizeof rendered) == 0;
+        const int written = write_temp_config(rendered, path, sizeof path) == 0;
+        dsdneoUserConfig back;
+        const int loaded = written && dsd_user_config_load(path, &back) == 0;
+        if (written) {
+            (void)remove(path);
+        }
+        if (!rendered_ok || !loaded || !back.input_warn_db_is_set || !(std::fabs(back.input_warn_db - value) <= 0.0)
+            || strstr(rendered, value < -50.0 ? "input_warn_db = -55.0\n" : "input_warn_db = -40.05\n") == nullptr) {
+            DSD_FPRINTF(stderr, "FAIL: under %s input_warn_db %.17g saved and read back as %.17g (is_set=%d)\n%s\n",
+                        chosen, value, loaded ? back.input_warn_db : 0.0, loaded ? back.input_warn_db_is_set : 0,
+                        rendered);
+            rc |= 1;
+        }
+    }
+    (void)setlocale(LC_NUMERIC, "C");
     return rc;
 }
 

@@ -26,6 +26,7 @@
 #include <dsd-neo/core/udp_comp_ports.h>
 #include <dsd-neo/dsp/real_if.h>
 #include <dsd-neo/io/iq_net_spec.h>
+#include <dsd-neo/platform/c_numeric.h>
 #include <dsd-neo/platform/env.h>
 #include <dsd-neo/platform/file_compat.h>
 #include <dsd-neo/platform/posix_compat.h>
@@ -122,7 +123,7 @@ user_config_parse_double_value(const char* val, double* out_value) {
     }
     errno = 0;
     char* end = NULL;
-    const double parsed = strtod(val, &end);
+    const double parsed = dsd_strtod_c(val, &end); /* a config is written with '.', whatever the host's locale */
     if (errno == ERANGE || end == val || (end && *end != '\0') || !std::isfinite(parsed)) {
         return -1;
     }
@@ -1588,10 +1589,10 @@ render_input_if_audio(FILE* out, const dsdneoUserConfig* cfg) {
 static void
 render_round_trip_double(char* out, size_t out_size, double value) {
     for (int digits = 15; digits <= 17; digits++) {
-        DSD_SNPRINTF(out, out_size, "%.*g", digits, value);
+        (void)dsd_format_double_c(out, out_size, digits, value); /* '.', whatever the host's locale (issue #1037) */
         char* end = NULL;
         errno = 0;
-        const double back = strtod(out, &end);
+        const double back = dsd_strtod_c(out, &end);
         if (end != out && *end == '\0' && errno == 0 && std::fabs(back - value) <= 0.0) {
             break;
         }

@@ -18,6 +18,9 @@
 #include <dsd-neo/platform/posix_compat.h>
 #include <dsd-neo/runtime/bootstrap.h>
 #include <dsd-neo/runtime/cli.h>
+#include <dsd-neo/runtime/config.h>
+#include <locale.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -1367,6 +1370,52 @@ test_refusal_runs_no_one_shot(void) {
     return rc | src_csv_refusal_imports_nothing();
 }
 
+/* Gate r2: --print-config under a comma-decimal locale writes the input threshold with a '.', and that text loads
+   back as the same value (it printed "-40,05.0", which the loader refused). Skipped, with a note, when no
+   comma-decimal locale is installed. */
+static int
+test_print_config_under_a_comma_locale(void) {
+    static const char* const comma_locales[] = {"de_DE.UTF-8", "de_DE.utf8", "fr_FR.UTF-8", "fr_FR.utf8", "de_DE"};
+    const char* chosen = NULL;
+    for (size_t i = 0; i < sizeof comma_locales / sizeof comma_locales[0] && chosen == NULL; i++) {
+        if (setlocale(LC_NUMERIC, comma_locales[i]) != NULL) {
+            char probe[16];
+            DSD_SNPRINTF(probe, sizeof probe, "%.1f", 1.5);
+            chosen = strcmp(probe, "1,5") == 0 ? comma_locales[i] : NULL;
+        }
+    }
+    if (chosen == NULL) {
+        (void)setlocale(LC_NUMERIC, "C");
+        printf("RUNTIME_CLI_ARGV_CHECK: no comma-decimal locale installed; the --print-config check is skipped\n");
+        return 0;
+    }
+    boot_run* run = (boot_run*)calloc(1, sizeof *run);
+    const char* const args[] = {"--input-level-warn-db", "-40.05", "--print-config", NULL};
+    int system_id = 0;
+    int rc = 0;
+    if (!run || bootstrap_args(args, run, &system_id) != 0 || strstr(run->out, "input_warn_db = -40.05\n") == NULL) {
+        DSD_FPRINTF(stderr, "--print-config under %s:\n%s\n", chosen, run ? run->out : "");
+        rc = 1;
+    }
+    char path[DSD_TEST_PATH_MAX];
+    const int fd = run != NULL && rc == 0 ? dsd_test_mkstemp(path, sizeof path, "runtime_cli_argv_check_ini") : -1;
+    if (fd >= 0) {
+        const size_t len = strlen(run->out);
+        rc |= (size_t)dsd_write(fd, run->out, len) == len ? 0 : 1;
+        dsd_close(fd);
+        dsdneoUserConfig back;
+        if (dsd_user_config_load(path, &back) != 0 || !back.input_warn_db_is_set
+            || !(fabs(back.input_warn_db - -40.05) <= 1e-12)) {
+            DSD_FPRINTF(stderr, "the printed config did not load back under %s\n", chosen);
+            rc = 1;
+        }
+        (void)dsd_remove_file(path);
+    }
+    free(run);
+    (void)setlocale(LC_NUMERIC, "C");
+    return rc;
+}
+
 /* ---- The DMR Tier III calculator's outcomes (issue #1037 part 2, D3) ---- */
 
 typedef struct {
@@ -2143,6 +2192,7 @@ main(void) {
 #endif
     rc |= test_calculator_refused_when_a_setting_cannot_be_set();
     rc |= test_calculator_leaves_no_selector_in_the_session();
+    rc |= test_print_config_under_a_comma_locale();
     rc |= test_start_argv_check();
     rc |= test_value_refusal_leaves_files_alone();
     rc |= test_long_playback_name_refused();
