@@ -12305,10 +12305,17 @@ cfg_finish_config_command(dsd_state* state, const struct dsd_app_command* c, uin
     }
     if (g_cfg_apply_applied) {
         /* Put back after it applied (svc_note_setting_put_back()): a refusal that kept the config (a rigctl peer that
-           refused a passband the config did not change) puts nothing back and leaves autosave as it is. */
-        if (svc_setting_put_back_count() != g_cfg_put_backs_before) {
+           refused a passband the config did not change) puts nothing back and leaves autosave as it is. A note goes
+           with this command's own message, or with "Config applied" when it gave none: never with an earlier
+           command's (issue #1027). */
+        const int put_back = svc_setting_put_back_count() != g_cfg_put_backs_before;
+        const int load_held = !put_back && state->config_autosave_enabled && dsd_config_load_guard_held();
+        if ((put_back || load_held) && state->ui_msg_seq == msg_seq_before) {
+            ui_set_toast(state, 3, "Config applied");
+        }
+        if (put_back) {
             cfg_turn_autosave_off(state, "a part of it was put back after it applied (see above)", 1);
-        } else if (state->config_autosave_enabled && dsd_config_load_guard_held()) {
+        } else if (load_held) {
             /* A later load refused already still holds the exit autosave: the final message says so first, before the
                path it may name. */
             cfg_toast_prepend_note(state, "Exit autosave held (see log): ");

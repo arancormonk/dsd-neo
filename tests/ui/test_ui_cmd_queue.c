@@ -18555,6 +18555,36 @@ test_replay_saved_if_input_holds_the_autosave(void) {
     dsd_config_load_guard_reset();
     freeState(state);
 
+    /* The same holds combined with the status line never cleared between commands, as a frontend leaves it: a patch
+       that says nothing itself gets no word of the message before it. */
+    rc |= init_replay_saving_if_input(opts, state, fake_ctx, 12000U, 48, 12500);
+    static dsdneoUserConfig bw_patch;
+    const int bws[] = {12, 48};
+    for (size_t i = 0; i < sizeof bws / sizeof bws[0]; ++i) {
+        dsd_user_config_init(&bw_patch);
+        bw_patch.has_input = 1;
+        bw_patch.rtl_bw_khz = bws[i];
+        rc |= expect_int("uncleared: patch queued",
+                         dsd_app_command_submit(DSD_APP_CMD_CONFIG_APPLY, &bw_patch, sizeof bw_patch),
+                         DSD_APP_COMMAND_SUBMIT_QUEUED);
+        rc |= expect_int("uncleared: patch drained", dsd_app_drain_cmds(opts, state), 1);
+    }
+    rc |= expect_contains("uncleared: the lift said", state->ui_msg, "Exit autosave resumes");
+    (void)dsd_config_load_guard_begin();
+    dsd_user_config_init(&bw_patch);
+    bw_patch.has_input = 1;
+    bw_patch.rtl_bw_khz = 12;
+    rc |= expect_int("uncleared: patch 12 again queued",
+                     dsd_app_command_submit(DSD_APP_CMD_CONFIG_APPLY, &bw_patch, sizeof bw_patch),
+                     DSD_APP_COMMAND_SUBMIT_QUEUED);
+    rc |= expect_int("uncleared: patch 12 again drained", dsd_app_drain_cmds(opts, state), 1);
+    rc |= expect_true("uncleared: no word of the message before", strstr(state->ui_msg, "resumes") == NULL);
+    rc |= expect_contains("uncleared: both holds said", state->ui_msg, "Exit autosave held (see log): ");
+    rc |= expect_contains("uncleared: both holds said", state->ui_msg,
+                          "; exit autosave held: the saved IF input cannot carry it (see log)");
+    dsd_config_load_guard_reset();
+    freeState(state);
+
     /* The receiver refuses a width where it lands and the decoder puts the one it kept back (an empty drain settles
        it): the refusal's toast stays, and the hold's note follows it, the hold starting or lifting. */
     rc |= init_replay_saving_if_input(opts, state, fake_ctx, 12000U, 0, 25000);
