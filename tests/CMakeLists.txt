@@ -12608,6 +12608,7 @@ if(
             "LINKER:--wrap=rtl_stream_replay_replan_check_request"
             "LINKER:--wrap=rtl_stream_replay_checkpoint"
             "LINKER:--wrap=malloc"
+            "LINKER:--wrap=calloc"
             "LINKER:--wrap=p25_sm_tick_guard_enter"
             "LINKER:--wrap=p25_sm_tick_guard_try_enter"
             "LINKER:--wrap=p25_sm_tick_guard_leave"

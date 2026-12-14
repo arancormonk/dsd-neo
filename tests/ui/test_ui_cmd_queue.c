@@ -12588,6 +12588,19 @@ static int g_fail_next_alloc;
 
 void* __real_malloc(size_t size);
 void* __wrap_malloc(size_t size);
+void* __real_calloc(size_t count, size_t size);
+void* __wrap_calloc(size_t count, size_t size);
+
+/* An optimizing compiler may turn malloc() and a memset() of it into calloc(): both are wrapped alike. */
+void*
+__wrap_calloc(size_t count, size_t size) {
+    if ((g_fail_next_config_alloc && count == 1U && size == sizeof(dsdneoUserConfig)) || g_fail_next_alloc) {
+        g_fail_next_config_alloc = 0;
+        g_fail_next_alloc = 0;
+        return NULL;
+    }
+    return __real_calloc(count, size);
+}
 
 void*
 __wrap_malloc(size_t size) {
