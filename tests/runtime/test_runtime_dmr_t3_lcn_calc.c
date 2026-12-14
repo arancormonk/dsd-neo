@@ -21,7 +21,6 @@
 
 #if defined(DSD_TEST_HAVE_FOPENCOOKIE) && defined(__GLIBC__)
 #define DSD_T3_FAILING_STREAM 1
-#include <bits/types/cookie_io_functions_t.h> /* glibc's fopencookie() types */
 #endif
 
 #if DSD_PLATFORM_WIN_NATIVE
