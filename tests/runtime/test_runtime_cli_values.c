@@ -539,6 +539,7 @@ test_numbers_out_of_range_are_refused(void) {
         {{"--auto-ppm-snr", "nan", NULL}, "--auto-ppm-snr (argument 1): must be a number from 0 to 60 dB"},
         {{"--auto-ppm-snr", "", NULL}, "--auto-ppm-snr (argument 1): must be a number from 0 to 60 dB"},
         {{"--auto-ppm-snr", "0x1p-1074", NULL}, "--auto-ppm-snr (argument 1): must be a number from 0 to 60 dB"},
+        {{"--p25-vc-grace", "0x1p-1070", NULL}, "--p25-vc-grace (argument 1): must be a number from 0 to 10 seconds"},
         {{"--input-level-warn-db", "-0x1p-1074", NULL},
          "--input-level-warn-db (argument 1): must be a number from -200 to 0"},
         /* -s clamped to 8000..192000 without a word */
@@ -619,6 +620,32 @@ test_numbers_reach_the_runtime_config(void) {
         }
         rc |= num_check("the P1 notice says 0.04%", strstr(run.cap.err, "0.04%") != NULL, &run);
         rc |= num_check("the warning notice says -40.05", strstr(run.cap.err, "-40.05 dBFS") != NULL, &run);
+        cli_free(&run);
+    }
+
+    /* S2: the smallest normal values are taken, and their session text reads back as the same double, so the runtime
+       sets them (a subnormal, refused above, would have been written as text strtod refuses). */
+    {
+        const char* const args[] = {"dsd-neo", "--auto-ppm-snr",        "2.2250738585072014e-308",  "--p25-vc-grace",
+                                    "1e-300",  "--input-level-warn-db", "-2.2250738585072014e-308", NULL};
+        dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
+        cli_run run;
+        if (cli_parse(args, NULL, &run) != 0) {
+            return 1;
+        }
+        dsd_neo_config_init();
+        const dsdneoRuntimeConfig* c = dsd_neo_get_config();
+        static const char* const names[] = {"DSD_NEO_AUTO_PPM_SNR_DB", "DSD_NEO_P25_VC_GRACE", "DSD_NEO_INPUT_WARN_DB"};
+        static const double want[] = {2.2250738585072014e-308, 1e-300, -2.2250738585072014e-308};
+        int ok = run.rc == DSD_PARSE_CONTINUE && c != NULL && c->auto_ppm_snr_db_is_set && c->p25_vc_grace_is_set
+                 && c->input_warn_db_is_set;
+        for (size_t k = 0; k < 3 && ok; k++) {
+            char text[64];
+            const char* v = dsd_env_read(names[k], text, sizeof text);
+            const double back = v != NULL ? strtod(v, NULL) : 1.0;
+            ok = v != NULL && memcmp(&back, &want[k], sizeof back) == 0;
+        }
+        rc |= num_check("the smallest normal values read back", ok, &run);
         cli_free(&run);
     }
 

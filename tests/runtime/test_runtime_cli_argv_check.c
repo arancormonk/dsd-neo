@@ -1604,6 +1604,41 @@ test_calculator_outcomes(void) {
         }
     }
 
+    /* Through the bootstrap: the calculator runs before --print-config and --validate-config (controls), and an
+       unpaired setting is refused before the validation runs. */
+    static const struct {
+        const char* args[6];
+        int want_map;
+    } boots[] = {
+        {{"--calc-lcn", "{csv}", "--print-config", NULL}, 1},
+        {{"--calc-lcn", "{csv}", "--validate-config", "{missing}", NULL}, 1},
+        {{"--calc-step", "1", "--validate-config", "{missing}", NULL}, 0},
+    };
+
+    for (size_t i = 0; i < sizeof boots / sizeof boots[0]; i++) {
+        calc_env_clear();
+        static char storage[12][DSD_TEST_PATH_MAX + 16];
+        const char* args[12];
+        calc_args(&f, boots[i].args, storage, args);
+        boot_run* run = (boot_run*)calloc(1, sizeof *run);
+        int system_id = 0;
+        if (!run || bootstrap_args(args, run, &system_id) != 0) {
+            free(run);
+            rc = 1;
+            continue;
+        }
+        const int mapped = strstr(run->out, "lcn,freq\n1,451000000\n") != NULL;
+        const int ok = boots[i].want_map ? (run->boot == DSD_BOOTSTRAP_EXIT && run->exit_rc == 0 && mapped)
+                                         : (run->boot == DSD_BOOTSTRAP_ERROR && run->exit_rc == 1 && !mapped
+                                            && strstr(run->err, "--calc-step (argument 1): needs --calc-lcn") != NULL);
+        if (!ok) {
+            DSD_FPRINTF(stderr, "bootstrap calculator case %zu: boot %d exit %d map %d\n%s\n", i, run->boot,
+                        run->exit_rc, mapped, run->err);
+            rc = 1;
+        }
+        free(run);
+    }
+
     /* S6: the file the calculator reads is the one resolved, never a second expansion of its name: "$A" names
        "<dir>/$DSD_NEO_TEST_CALC_B.csv", which a second expansion turned into "<dir>/other.csv". Both selectors. */
     for (int env_branch = 0; env_branch < 2; env_branch++) {
