@@ -6097,7 +6097,8 @@ suite runs under this compiler.
       loader's expansion (`dsd_config_expand_path()`) would change, and a marked unholdable input value (replay
       provenance, below). A new quoted key needs a row there. `digital_resample` is written by name, once from the
       common `[input]` writer for every source (`render_digital_resample()`), from the bounded
-      `dsd_user_config_digital_resample_after()`; the snapshot takes a non-auto policy for every input, and the loader
+      `dsd_user_config_digital_resample_after()`, always, auto included; the snapshot names the policy for every input
+      (`dsd_user_config_set_digital_resample()`, as a Config > Load's retained `[input]` that names none), and the loader
       holds an empty value as "auto". A live apply (`dsd_stage_user_config_to_opts()`) whose `[input]` names no policy
       keeps the running one (`apply_input_config()`, its `live` flag), and the retained merge keeps it too, as every key
       the patch does not name; a live apply naming another policy while a fixed-rate stream runs is refused whole

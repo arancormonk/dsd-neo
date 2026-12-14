@@ -674,11 +674,13 @@ snapshot_apply_live_rtl_values(const dsd_opts* opts, const dsd_state* state, dsd
    explicit value, so a policy returned to auto is not frozen at its previous setting by autosave. */
 static void
 snapshot_digital_resample(const dsd_opts* opts, dsdneoUserConfig* cfg) {
-    if (opts->digital_resample_mode != 0) {
-        copy_token_string(cfg->digital_resample, sizeof cfg->digital_resample,
-                          digital_resample_mode_name(opts->digital_resample_mode));
-    } else {
-        cfg->digital_resample[0] = '\0';
+    dsd_user_config_set_digital_resample(cfg, opts->digital_resample_mode);
+}
+
+void
+dsd_user_config_set_digital_resample(dsdneoUserConfig* cfg, int mode) {
+    if (cfg != nullptr) {
+        copy_token_string(cfg->digital_resample, sizeof cfg->digital_resample, digital_resample_mode_name(mode));
     }
 }
 
@@ -1712,10 +1714,10 @@ render_input_pcm_squelch(FILE* out, const dsdneoUserConfig* cfg) {
    it (apply_input_config()), so the [input] writer writes it once for every source, a source-less one included. */
 static void
 render_digital_resample(FILE* out, const dsdneoUserConfig* cfg) {
-    if (cfg->digital_resample[0]) {
-        DSD_FPRINTF(out, "digital_resample = \"%s\"\n",
-                    digital_resample_mode_name(dsd_user_config_digital_resample_after(cfg, 0)));
-    }
+    /* Always by name, auto included (review round 3): an omitted key carries no meaning in a saved [input]. A field
+       that names none reads as auto, as it does at the start. */
+    DSD_FPRINTF(out, "digital_resample = \"%s\"\n",
+                digital_resample_mode_name(dsd_user_config_digital_resample_after(cfg, 0)));
 }
 
 static void

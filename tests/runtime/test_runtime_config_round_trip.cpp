@@ -275,6 +275,28 @@ test_validate_accepts_an_empty_digital_resample(void) {
 }
 
 /*
+ * Issue #1027 review round 3: every [input] a save writes names its digital_resample, auto included, so an omitted key
+ * never carries a meaning: a C caller's [input] naming none writes `"auto"`, as it runs at the start.
+ */
+int
+test_digital_resample_always_named(void) {
+    dsdneoUserConfig* cfg = rt_new_config();
+    if (cfg == nullptr) {
+        return 1;
+    }
+    dsd_user_config_init(cfg);
+    (void)dsd_user_config_apply_section(cfg, "input");
+    (void)dsd_user_config_apply_key(cfg, "input", "input_warn_db", "-30");
+    const std::string text = rt_render(cfg);
+    free(cfg);
+    if (rt_count(text, "digital_resample = \"auto\"\n") != 1U || rt_count(text, "digital_resample") != 1U) {
+        DSD_FPRINTF(stderr, "FAIL: an [input] naming no digital_resample renders:\n%s\n", text.c_str());
+        return 1;
+    }
+    return 0;
+}
+
+/*
  * Issue #1027 B4: every [input] applies its digital_resample, whatever its source (apply_input_config()), so every
  * [input] saves it, once: a sourceless one (a replay's retained [input]) and a PCM one dropped it, and the next start
  * of the save ran auto.
@@ -357,9 +379,10 @@ test_pcm_snapshot_keeps_digital_resample(void) {
             opts.digital_resample_mode = mode;
             dsd_snapshot_opts_to_user_config(&opts, &state, snap);
             const std::string text = rt_render(snap);
-            const char* want = mode == 1 ? "digital_resample = \"on\"\n" : "digital_resample = \"off\"\n";
+            static const char* const k_want[] = {"digital_resample = \"auto\"\n", "digital_resample = \"on\"\n",
+                                                 "digital_resample = \"off\"\n"};
             const size_t lines = rt_count(text, "digital_resample");
-            if (!snap->has_input || (mode == 0 ? lines != 0U : (lines != 1U || rt_count(text, want) != 1U))) {
+            if (!snap->has_input || lines != 1U || rt_count(text, k_want[mode]) != 1U) {
                 DSD_FPRINTF(stderr, "FAIL: %s snapshot at digital_resample mode %d; rendered:\n%s\n", input, mode,
                             text.c_str());
                 rc |= 1;
@@ -422,7 +445,9 @@ test_retained_digital_resample_follows_what_runs(void) {
              && (strcmp(patch->digital_resample, "auto") != 0
                  || rt_count(patch_text, "digital_resample = \"auto\"\n") != 1U
                  || rt_count(patch_text, "digital_resample") != 1U))
-            || (unnamed && (patch->digital_resample[0] != '\0' || rt_count(patch_text, "digital_resample") != 0U))) {
+            || (unnamed
+                && (patch->digital_resample[0] != '\0'
+                    || rt_count(patch_text, "digital_resample = \"auto\"\n") != 1U))) {
             DSD_FPRINTF(stderr, "FAIL: retained digital_resample %s: the patch holds \"%.8s\"; rendered:\n%s\n",
                         c.label, patch->digital_resample, patch_text.c_str());
             rc |= 1;
@@ -1763,6 +1788,7 @@ config_round_trip_tests(void) {
     int rc = 0;
     rc |= test_digital_resample_saves_its_effective_name();
     rc |= test_digital_resample_saved_for_every_source();
+    rc |= test_digital_resample_always_named();
     rc |= test_validate_accepts_an_empty_digital_resample();
     rc |= test_pcm_snapshot_keeps_digital_resample();
     rc |= test_retained_digital_resample_follows_what_runs();

@@ -1066,6 +1066,12 @@ void dsd_user_config_drop_if_keys(dsdneoUserConfig* cfg);
 int dsd_user_config_digital_resample_after(const dsdneoUserConfig* cfg, int current);
 
 /**
+ * @brief Name the digital resample policy @p mode (DSD_DIGITAL_RESAMPLE_*) in @p cfg's [input], by its INI name ("auto",
+ * "on", "off"; another value is "auto").
+ */
+void dsd_user_config_set_digital_resample(dsdneoUserConfig* cfg, int mode);
+
+/**
  * @brief Whether a receiver's IF audio input refuses an analog monitor that is certain from the config alone (issue
  * #947): @p am (AM, else NFM) at @p configured_hz (0: the kind's default) and DSP rate @p rate_hz, against the channel
  * an IF of @p if_hz carries at the sound card's 48 kHz. Judged: an explicit width, the AM default, and the filtered

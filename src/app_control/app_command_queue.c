@@ -12178,6 +12178,11 @@ cfg_settle_retained_input(const dsd_opts* opts, dsd_state* state, const struct d
     DSD_MEMCPY(applied, c->data, sizeof *applied);
     /* Only a load's payload has the fields after the config (cfg_adopt_loaded_autosave()). */
     const int loaded_file = c->n >= sizeof(dsd_app_config_load_payload);
+    if (loaded_file && applied->has_input && applied->digital_resample[0] == '\0') {
+        /* A loaded [input] that names no policy left the running one in force (a live apply keeps it): the section
+           that replaces the retained one names it, so the save holds what runs (review round 3). */
+        dsd_user_config_set_digital_resample(applied, opts->digital_resample_mode);
+    }
     const int retain_rc = loaded_file ? dsd_user_config_retain_input(state, applied)
                                       : dsd_user_config_merge_retained_input(state, applied);
     if (retain_rc != 0) {

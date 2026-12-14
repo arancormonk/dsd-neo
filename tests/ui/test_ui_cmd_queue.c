@@ -18969,6 +18969,35 @@ test_replay_saves_digital_resample_it_runs(void) {
         rc |= expect_int("replay digital_resample follows: saves", dsd_user_config_digital_resample_after(&snap, -1),
                          k_follow[i].want);
     }
+
+    /* Review round 3: a loaded file (Config > Load) replaces the retained section whole. One whose [input] names no
+       policy leaves the running one in force, and the section the replay saves names it: it saved as auto. */
+    {
+        static dsdneoUserConfig off_stream;
+        static dsd_app_config_load_payload load;
+        stream_input_config(&off_stream, "240k", "cs16");
+        DSD_SNPRINTF(off_stream.digital_resample, sizeof off_stream.digital_resample, "%s", "off");
+        rc |= expect_int("replay digital_resample load: retained", dsd_user_config_retain_input(state, &off_stream), 0);
+        opts->digital_resample_mode = 2;
+        DSD_MEMSET(&load, 0, sizeof load);
+        dsd_user_config_init(&load.config);
+        load.config.has_input = 1;
+        load.config.input_source = DSDCFG_INPUT_RTL; /* no spec of its own: the replay stays the input */
+        load.config.input_warn_db = -31.0;
+        load.config.input_warn_db_is_set = 1;
+        rc |= expect_true("replay digital_resample load: queued", dsd_app_command_load_config(&load) > 0);
+        rc |= expect_int("replay digital_resample load: drained", dsd_app_drain_cmds(opts, state), 1);
+        rc |= expect_str("replay digital_resample load: the replay stays the input", opts->audio_in_dev,
+                         "iqreplay:capture.iq.json");
+        rc |= expect_int("replay digital_resample load: runs", opts->digital_resample_mode, 2);
+        static dsdneoUserConfig held;
+        DSD_MEMSET(&held, 0, sizeof held);
+        rc |= expect_int("replay digital_resample load: a section retained",
+                         dsd_user_config_retained_input(state, &held), 1);
+        rc |= expect_true("replay digital_resample load: the loaded section is retained",
+                          held.input_warn_db_is_set && held.input_warn_db < -30.5);
+        rc |= expect_str("replay digital_resample load: it names the policy that runs", held.digital_resample, "off");
+    }
     state->rtl_ctx = NULL;
     freeState(state);
     reset_rx_family_wrap();

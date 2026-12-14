@@ -4435,12 +4435,12 @@ test_snapshot_digital_resample_mode(void) {
         rc |= 1;
     }
 
-    /* A mode returned to auto must clear any previously snapshotted value so autosave
-       does not freeze the old explicit setting. */
+    /* A mode returned to auto replaces any previously snapshotted value so autosave does not freeze the old explicit
+       setting; it is named, as every snapshot names its policy (issue #1027 review round 3). */
     opts.digital_resample_mode = 0;
     DSD_SNPRINTF(snap.digital_resample, sizeof snap.digital_resample, "%s", "off");
     dsd_snapshot_opts_to_user_config(&opts, &state, &snap);
-    if (snap.digital_resample[0] != '\0') {
+    if (strcmp(snap.digital_resample, "auto") != 0) {
         DSD_FPRINTF(stderr, "auto mode left stale digital_resample: \"%s\"\n", snap.digital_resample);
         rc |= 1;
     }
