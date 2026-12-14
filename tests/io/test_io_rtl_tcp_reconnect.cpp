@@ -1005,9 +1005,10 @@ test_initial_open_succeeds_and_cancelled_initial_open_stops(void) {
     input_ring_destroy(&ring);
 }
 
-/* A loopback port nothing listens on: bound, then closed, so a connect to it is refused. */
-int
-refused_port(void) {
+/* A loopback port nothing listens on: bound and not listening, so a connect to it is refused. The caller keeps the
+   socket open through the connect, so no other test can take the port, and closes it after. */
+dsd_socket_t
+refusing_socket(int* out_port) {
     const dsd_socket_t s = dsd_socket_create(AF_INET, SOCK_STREAM, 0);
     assert(s != DSD_INVALID_SOCKET);
     struct sockaddr_in addr;
@@ -1016,8 +1017,8 @@ refused_port(void) {
     struct sockaddr_in bound;
     socklen_t len = sizeof bound;
     assert(getsockname(s, reinterpret_cast<struct sockaddr*>(&bound), &len) == 0);
-    dsd_socket_close(s);
-    return (int)ntohs(bound.sin_port);
+    *out_port = (int)ntohs(bound.sin_port);
+    return s;
 }
 
 dsd_input_failure_record
@@ -1052,7 +1053,10 @@ test_open_failure_latch(void) {
     dsd_exitflag_store(0);
 
     /* Refused: an open failure. */
-    assert(rtl_device_create_tcp("127.0.0.1", refused_port(), &ring, 0) == nullptr);
+    int refused_port = 0;
+    const dsd_socket_t refusing = refusing_socket(&refused_port);
+    assert(rtl_device_create_tcp("127.0.0.1", refused_port, &ring, 0) == nullptr);
+    dsd_socket_close(refusing);
     dsd_input_failure_record refused = latch();
     assert(refused.kind == DSD_INPUT_FAILURE_REFUSED && refused.open_failure == 1);
 
@@ -3343,7 +3347,8 @@ test_socket_failure_after_cancel(void) {
     const auto ring_owner = std::make_unique<input_ring_state>();
     input_ring_state& ring = *ring_owner;
     assert(input_ring_init(&ring, 4096U) == 0);
-    const int port = refused_port();
+    int port = 0;
+    const dsd_socket_t refusing = refusing_socket(&port);
     struct rlimit before{};
     assert(getrlimit(RLIMIT_NOFILE, &before) == 0);
     struct rlimit lowered = before;
@@ -3386,8 +3391,40 @@ test_socket_failure_after_cancel(void) {
         (void)close(fd);
     }
     assert(setrlimit(RLIMIT_NOFILE, &before) == 0);
+    dsd_socket_close(refusing);
     dsd_input_failure_clear();
     input_ring_destroy(&ring);
+}
+
+/* socket_failure_after_cancel runs in a child process main() forks before any thread starts, alone: no server thread
+ * or earlier case's connection can free a descriptor while every one is taken, which would let the socket open. This
+ * case checks how the child ended. */
+int g_descriptor_child_ran = 0;
+int g_descriptor_child_status = 0;
+
+/* Fork the descriptor child. Returns 1 in the child, 0 in this process once it ended, its status kept. */
+int
+fork_descriptor_child(void) {
+    const pid_t child = fork();
+    assert(child >= 0);
+    if (child == 0) {
+        return 1;
+    }
+    int status = 0;
+    assert(waitpid(child, &status, 0) == child);
+    g_descriptor_child_status = status;
+    g_descriptor_child_ran = 1;
+    return 0;
+}
+
+void
+test_socket_failure_after_cancel_in_its_child(void) {
+    assert(g_descriptor_child_ran != 0);
+    const int status = g_descriptor_child_status;
+    if (WIFSIGNALED(status)) {
+        DSD_FPRINTF(stderr, "the descriptor child died of signal %d\n", WTERMSIG(status));
+    }
+    assert(WIFEXITED(status) && WEXITSTATUS(status) == 0);
 }
 
 struct named_test {
@@ -3402,7 +3439,7 @@ const named_test kTests[] = {
     {"header_has_no_gain_table", test_header_has_no_gain_table},
     {"header_fragmented_across_timeouts", test_header_fragmented_across_timeouts},
     {"open_failure_latch", test_open_failure_latch},
-    {"socket_failure_after_cancel", test_socket_failure_after_cancel},
+    {"socket_failure_after_cancel", test_socket_failure_after_cancel_in_its_child},
     {
         "initial_open_succeeds_and_cancelled_initial_open_stops",
         test_initial_open_succeeds_and_cancelled_initial_open_stops,
@@ -3461,6 +3498,14 @@ const named_test kTests[] = {
 int
 main(int argc, char** argv) {
     const char* only = (argc > 1) ? argv[1] : nullptr;
+    if ((only == nullptr || strcmp(only, "socket_failure_after_cancel") == 0) && fork_descriptor_child() != 0) {
+        /* The descriptor child: that case alone, before any thread, then out. */
+        assert(dsd_socket_init() == 0);
+        dsd_neo_config_init();
+        test_socket_failure_after_cancel();
+        dsd_socket_cleanup();
+        return 0;
+    }
     int sigpipe_child = 0;
     if (only == nullptr || strcmp(only, "commands_raise_no_sigpipe") == 0) {
         sigpipe_child = fork_sigpipe_child();

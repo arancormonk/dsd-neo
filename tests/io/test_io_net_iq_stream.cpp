@@ -1940,8 +1940,9 @@ test_fp_mode_applied_on_the_reader(void) {
 /* open_failures_fail_the_start: nothing listens (TCP), or the port is taken (UDP): the start fails, reported. */
 void
 test_open_failures_fail_the_start(void) {
+    /* Bound and not listening, and kept so through the connect: the port refuses it, and no other test can take it. */
     int port = 0;
-    (void)dsd_socket_close(open_listener(1, &port));
+    const dsd_socket_t refusing = bound_socket(SOCK_STREAM, &port);
     auto opts = std::make_unique<dsd_opts>();
     DSD_MEMSET(opts.get(), 0, sizeof(dsd_opts));
     opts->audio_in_type = AUDIO_IN_RTL;
@@ -1954,6 +1955,7 @@ test_open_failures_fail_the_start(void) {
     assert(rtl_stream_start(ctx) != 0);
     assert(failure_kind() == DSD_INPUT_FAILURE_REFUSED);
     (void)rtl_stream_destroy(ctx);
+    (void)dsd_socket_close(refusing);
     int held_port = 0;
     const dsd_socket_t held = bound_socket(SOCK_DGRAM, &held_port);
     DSD_SNPRINTF(opts->audio_in_dev, sizeof opts->audio_in_dev, "%s", udp_spec(held_port, kRate, "cs16").c_str());
@@ -2070,8 +2072,12 @@ test_open_failure_latch(void) {
     held = latch();
     (void)dsd_socket_close(listener);
 
-    /* A real refusal: reported as an open's failure, over the stale one. */
-    assert(start_seeded(tcp_spec(port, kRate, "cs16", 0U), 0) == 0);
+    /* A real refusal: reported as an open's failure, over the stale one. The port is bound, not listening, and kept so
+       through the connect. */
+    int refusing_port = 0;
+    const dsd_socket_t refusing = bound_socket(SOCK_STREAM, &refusing_port);
+    assert(start_seeded(tcp_spec(refusing_port, kRate, "cs16", 0U), 0) == 0);
+    (void)dsd_socket_close(refusing);
     now = latch();
     assert(now.kind == DSD_INPUT_FAILURE_REFUSED && now.open_failure == 1 && now.generation == held.generation + 1U);
     dsd_input_failure_clear();
