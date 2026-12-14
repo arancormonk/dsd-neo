@@ -12,9 +12,12 @@
 #include <netinet/in.h>
 #include <sys/socket.h>
 #endif
+#include <errno.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <string.h>
 #include "dsd-neo/core/safe_api.h"
+#include "test_support.h"
 
 static int
 expect_bind_address(char* host, uint32_t expected_addr) {
@@ -45,6 +48,53 @@ expect_bind_address(char* host, uint32_t expected_addr) {
     return 0;
 }
 
+#if !DSD_PLATFORM_WIN_NATIVE
+/* #1037: a port already taken is refused with the reason, as perror() printed it, and the message starts a line of
+   its own even when the line before it was left open. */
+static int
+expect_bind_refusal_on_its_own_line(void) {
+    char loopback[] = "127.0.0.1";
+    dsd_socket_t taken = UDPBind(loopback, 0);
+    if (taken == DSD_INVALID_SOCKET) {
+        DSD_FPRINTF(stderr, "UDPBind failed for the first socket\n");
+        return 1;
+    }
+    struct sockaddr_in sa;
+    DSD_MEMSET(&sa, 0, sizeof(sa));
+    socklen_t slen = (socklen_t)sizeof(sa);
+    if (getsockname(taken, (struct sockaddr*)&sa, &slen) != 0) {
+        dsd_socket_close(taken);
+        return 1;
+    }
+    const int port = (int)ntohs(sa.sin_port);
+    dsd_test_capture_stderr cap;
+    char out[256];
+    char want[256];
+    if (dsd_test_capture_stderr_begin(&cap, "udp_bind_refusal") != 0) {
+        dsd_socket_close(taken);
+        return 1;
+    }
+    DSD_FPRINTF(stderr, "open");
+    const dsd_socket_t second = UDPBind(loopback, port);
+    (void)dsd_test_capture_stderr_end(&cap);
+    dsd_socket_close(taken);
+    if (second != DSD_INVALID_SOCKET) {
+        dsd_socket_close(second);
+        DSD_FPRINTF(stderr, "a second bind to port %d succeeded\n", port);
+        return 1;
+    }
+    if (dsd_test_capture_stderr_read(&cap, out, sizeof out) != 0) {
+        return 1;
+    }
+    DSD_SNPRINTF(want, sizeof want, "open\nERROR on binding UDP Port: %s\n", strerror(EADDRINUSE));
+    if (strcmp(out, want) != 0) {
+        DSD_FPRINTF(stderr, "bind refusal: got \"%s\" want \"%s\"\n", out, want);
+        return 1;
+    }
+    return 0;
+}
+#endif
+
 int
 main(void) {
     if (dsd_socket_init() != 0) {
@@ -59,6 +109,9 @@ main(void) {
     rc |= expect_bind_address(empty, INADDR_LOOPBACK);
     rc |= expect_bind_address(loopback, INADDR_LOOPBACK);
     rc |= expect_bind_address(any, INADDR_ANY);
+#if !DSD_PLATFORM_WIN_NATIVE
+    rc |= expect_bind_refusal_on_its_own_line();
+#endif
     dsd_socket_cleanup();
     return rc;
 }

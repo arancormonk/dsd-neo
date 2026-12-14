@@ -20988,7 +20988,10 @@ target_include_directories(
     dsd-neo_test_io_udp_bind
     PRIVATE ${PROJECT_SOURCE_DIR}/include
 )
-target_link_libraries(dsd-neo_test_io_udp_bind PRIVATE dsd-neo_io_audio)
+target_link_libraries(
+    dsd-neo_test_io_udp_bind
+    PRIVATE dsd-neo_io_audio dsd-neo_test_support
+)
 add_test(NAME IO_UDP_BIND COMMAND dsd-neo_test_io_udp_bind)
 
 add_executable(dsd-neo_test_io_udp_control io/test_io_udp_control.c)
