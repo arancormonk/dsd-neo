@@ -52,7 +52,17 @@ serial_valid(const char serial[17]) {
 
 int
 dsd_airspy_config_valid(const dsd_airspy_config* c) {
-    if (!c || !serial_valid(c->serial) || c->gain_mode < 0 || c->gain_mode > 2) {
+    return dsd_airspy_config_serial_valid(c) && dsd_airspy_config_settings_valid(c);
+}
+
+int
+dsd_airspy_config_serial_valid(const dsd_airspy_config* c) {
+    return c != NULL && serial_valid(c->serial);
+}
+
+int
+dsd_airspy_config_settings_valid(const dsd_airspy_config* c) {
+    if (!c || c->gain_mode < 0 || c->gain_mode > 2) {
         return 0;
     }
     if (c->sample_rate && (c->sample_rate < 225000 || c->sample_rate > DSD_AIRSPY_MAX_RATE)) {

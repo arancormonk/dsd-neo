@@ -1371,6 +1371,54 @@ test_raw_invalid_airspy_serial_keeps_the_refusal(void) {
                         held->airspy_invalid, text.c_str());
             rc |= 1;
         }
+        /* Review round 3: a raw gain the rules refuse is not a serial refusal. Over a valid retained Airspy the patch
+           is refused whole: the copy held keeps its serial and gain, and stays unrefused. */
+        static const char k_valid[] = "[input]\nsource = \"airspy\"\nrtl_freq = \"851375000\"\n"
+                                      "airspy_serial = \"0123456789ABCDEF\"\nairspy_lna_gain = \"5\"\n";
+        char valid_path[DSD_TEST_PATH_MAX];
+        if (rt_write_temp(k_valid, valid_path, sizeof valid_path) == 0) {
+            dsd_user_config_init(cfg);
+            const int valid_rc = dsd_user_config_load(valid_path, cfg);
+            (void)remove(valid_path);
+            dsd_state_ext_free_all(session.state);
+            rc |= valid_rc != 0 || dsd_user_config_retain_input(session.state, cfg) != 0 ? 1 : 0;
+            dsd_user_config_init(patch);
+            patch->has_input = 1;
+            patch->airspy = cfg->airspy;
+            patch->airspy.lna_gain = 99;
+            (void)dsd_user_config_merge_retained_input(session.state, patch);
+            DSD_MEMSET(held, 0, sizeof *held);
+            (void)dsd_user_config_retained_input(session.state, held);
+            if (held->airspy_invalid || held->airspy.lna_gain != 5
+                || strcmp(held->airspy.serial, "0123456789ABCDEF") != 0) {
+                DSD_FPRINTF(stderr, "FAIL: a raw invalid Airspy gain over a valid selection: refused %d, gain %d\n",
+                            held->airspy_invalid, held->airspy.lna_gain);
+                rc |= 1;
+            }
+        } else {
+            rc |= 1;
+        }
+        /* An Airspy [input] whose raw settings the writer cannot write is not saved, refused serial or not. */
+        for (int refused = 0; refused <= 1; refused++) {
+            dsd_user_config_init(cfg);
+            (void)dsd_user_config_apply_section(cfg, "input");
+            (void)dsd_user_config_apply_key(cfg, "input", "source", "airspy");
+            cfg->airspy.lna_gain = 99;
+            cfg->airspy_invalid = refused;
+            char gain_path[DSD_TEST_PATH_MAX];
+            if (rt_write_temp(k_rt_before, gain_path, sizeof gain_path) == 0) {
+                const int save_rc = dsd_user_config_save_atomic(gain_path, cfg);
+                const std::string after = rt_file_text(gain_path);
+                (void)remove(gain_path);
+                if (save_rc == 0 || after != k_rt_before) {
+                    DSD_FPRINTF(stderr, "FAIL: an Airspy [input] with a raw invalid gain (refused %d): save rc %d\n",
+                                refused, save_rc);
+                    rc |= 1;
+                }
+            } else {
+                rc |= 1;
+            }
+        }
         /* An Airspy [input] whose raw settings the writer cannot write is not saved. */
         dsd_user_config_init(cfg);
         (void)dsd_user_config_apply_section(cfg, "input");

@@ -166,6 +166,11 @@ input_is_unstartable(const dsdneoUserConfig* cfg) {
     if (cfg->input_unholdable != 0U) {
         return 1;
     }
+    /* Nor is an Airspy [input] whose settings other than the serial the rules refuse (a C caller's raw gain or rate,
+       review round 3): a refused serial alone is a refusal the save writes; these it cannot write. */
+    if (cfg->input_source == DSDCFG_INPUT_AIRSPY && !dsd_airspy_config_settings_valid(&cfg->airspy)) {
+        return 1;
+    }
     if (dsd_user_config_if_settings_refused_key(cfg) != NULL || dsd_user_config_if_keys_refused_key(cfg) != NULL) {
         return 1;
     }
@@ -341,7 +346,7 @@ merge_airspy(dsdneoUserConfig* merged, const dsdneoUserConfig* patch, const dsdn
         DSD_MEMCPY(merged->airspy.serial, patch->airspy.serial, sizeof merged->airspy.serial);
         /* A C caller's serial the rules refuse, without its refusal flag, refuses the selection too: it never clears a
            refusal held (review round 2). */
-        merged->airspy_invalid = patch->airspy_invalid || !dsd_airspy_config_valid(&merged->airspy);
+        merged->airspy_invalid = patch->airspy_invalid || !dsd_airspy_config_serial_valid(&merged->airspy);
         merged->airspy_serial_is_set = 1;
     }
 }

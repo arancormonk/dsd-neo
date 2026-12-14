@@ -10,6 +10,10 @@ extern "C" {
 /* Keys use airspy_ prefixes. Return 0 on success, -1 on invalid/unknown input. */
 int dsd_airspy_config_set(dsd_airspy_config* cfg, const char* key, const char* value);
 int dsd_airspy_config_valid(const dsd_airspy_config* c);
+/* dsd_airspy_config_valid()'s two halves: the serial alone (empty, or 16 hexadecimal digits), and every other setting
+   (gain mode, gains, sample rate). 1 when valid. */
+int dsd_airspy_config_serial_valid(const dsd_airspy_config* c);
+int dsd_airspy_config_settings_valid(const dsd_airspy_config* c);
 void dsd_airspy_config_render(FILE* out, const dsd_airspy_config* c);
 /* As dsd_airspy_config_render(), but airspy_serial written as @p serial_marker, a value the loader refuses again, for a
    selection that was refused (issue #1027 B25); only that key when @p c holds no valid settings. */
