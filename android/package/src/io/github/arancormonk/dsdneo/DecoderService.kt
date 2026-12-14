@@ -755,27 +755,31 @@ class DecoderService : Service() {
     }
 
     /**
-     * `Encrypted`, plus `ALG xx` / `KID xxxx` once a crypto header has decoded.
+     * `Encrypted`, plus `ALG xx` and `KID xxxx`, each on its own condition.
      *
      * One helper for both renderers: written out twice, the expanded view had only the
      * bare `Encrypted` while the collapsed line carried the algorithm — so pulling the
      * notification open *removed* the one thing that tells AES from RC4 at a glance,
      * which is the whole reason the Qt panel formats it.
      *
-     * algid 0 is "encrypted, but no crypto header decoded yet"; the ENC word alone is the
-     * whole of what is known. Same rule the Qt panel applies.
+     * The two conditions are independent. `ALG xx` shows the algorithm in use where it is
+     * known ([SlotCall.shownAlg]), which needs no crypto header of the call's own (a forced
+     * algorithm shows too). `KID xxxx` shows a key ID only where the call's own messages
+     * named one ([SlotCall.shownKid], issue #995), with or without a known algorithm: an
+     * encrypted line with algid 0 and a named key reads `Encrypted · KID xxxx`. With
+     * neither, the ENC word alone is the whole of what is known. Same rule the Qt panel
+     * applies.
      */
     private fun cryptoParts(call: SlotCall?): List<String> {
         if (call == null || !call.enc) {
             return emptyList()
         }
-        if (call.algid == 0) {
-            return listOf(getString(R.string.notif_encrypted))
-        }
-        return listOf(
+        // The algorithm in use, and the key ID only where the call's own messages named one (issue #995), each on
+        // its own, as the Qt hero shows them.
+        return listOfNotNull(
             getString(R.string.notif_encrypted),
-            getString(R.string.notif_alg, "%02X".format(call.algid)),
-            getString(R.string.notif_kid, "%04X".format(call.kid))
+            call.shownAlg?.let { getString(R.string.notif_alg, "%02X".format(it)) },
+            call.shownKid?.let { getString(R.string.notif_kid, "%04X".format(it)) },
         )
     }
 

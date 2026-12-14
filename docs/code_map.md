@@ -9453,7 +9453,12 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
   center_freq_hz, lead_slot, audible_stamp in unsigned decimal, audible_age_ms in signed decimal with -1 for none), then
   14 fields per slot (state, name, tg_text, src_text, tg_id, enc, algid, kid, elapsed_ms, emergency, priority, kind,
   tg_label, protocol_label; issue #773 added the last three so the notification headlines a private call and a call no
-  party named as the Qt hero does, `SlotCall.headline` in `DecoderStatus.kt`). Text
+  party named as the Qt hero does, `SlotCall.headline` in `DecoderStatus.kt`). On an encrypted line the record's
+  `algid` and `kid` are what a display may show (issue #995): `algid` the algorithm in use (`alg_known`: a received,
+  forced or inferred ALG ID; 0 where none is), `kid` the key ID the call's own messages named (`shown_kid`, a named 0
+  included) or -1 where none did, each independent of the other; every other line carries `algid` 0 and `kid` 0, and
+  the struct keeps the raw working values for the API. `SlotCall.shownAlg` /
+  `shownKid` render them independently (`DecoderService.cryptoParts()`). Text
   fields have control characters replaced with spaces, and a record that does not fit is dropped (0), never truncated.
   Expiry (issue #1036 B3): the record is published only while the decoder runs, so a stalled input would keep a line
   the view no longer shows. The view also reports each shown line's deadline (`src/app_control/call_view_internal.h`,

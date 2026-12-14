@@ -13,7 +13,15 @@ data class SlotCall(
     val srcText: String,
     val tgId: ULong,
     val enc: Boolean,
+    /**
+     * On an encrypted line, the algorithm in use (issue #995: a received, forced or inferred ALG ID), 0 where none is;
+     * on any other line 0.
+     */
     val algid: Int,
+    /**
+     * On an encrypted line, the key ID the call's own messages named (issue #995), a named 0 included, -1 where none
+     * did, whatever the algorithm; on any other line 0.
+     */
     val kid: Int,
     val elapsedMs: Long,
     val emergency: Boolean,
@@ -30,6 +38,17 @@ data class SlotCall(
 
     val isPrivate: Boolean
         get() = kind == KIND_PRIVATE
+
+    /** The algorithm in use to show beside an encrypted call, or null where none is. */
+    val shownAlg: Int?
+        get() = algid.takeIf { enc && it != 0 }
+
+    /**
+     * The key ID to show beside an encrypted call, or null where no message of the call named one (issue #995),
+     * independent of [shownAlg].
+     */
+    val shownKid: Int?
+        get() = kid.takeIf { enc && it >= 0 }
 
     /**
      * A call no party named (issue #773): no target text or number and no source. TETRA speech before a D-SETUP, a DMR

@@ -788,6 +788,8 @@ test_encode_matches_expected_record_field_order(void) {
     crypto.classification = DSD_CALL_CRYPTO_ENCRYPTED;
     crypto.algid = 0xAAU;
     crypto.kid = 0x1234U;
+    /* Received over the air: the call names its algorithm and key ID, which the record then carries for display. */
+    crypto.received = DSD_CALL_CRYPTO_RX_ALG | DSD_CALL_CRYPTO_RX_KID;
     crypto.observed_m = dsd_decode_now_mono_s();
     assert(dsd_call_state_update_crypto(state, 0U, DSD_SYNC_P25P2_POS, &crypto) > 0);
 
@@ -889,6 +891,103 @@ test_encode_carries_private_and_unidentified_calls(void) {
     assert(record_field_is(record, SLOT0 + 11, "1")); /* DSD_CALL_KIND_VOICE */
     assert(record_field_is(record, SLOT0 + 13, "TETRA"));
     destroy_state(state);
+}
+
+/* The record's algorithm and key ID are what a display may show (issue #995): a call whose messages named no key ID
+   (a DMR privacy LC with zero IDs keyed by a forced algorithm: its working key id is a placeholder) encodes kid -1, and
+   one naming no algorithm algid 0, while a key ID the call did name is encoded even when it is 0. The struct keeps the
+   raw working values for the API. */
+static void
+test_encode_carries_only_the_call_named_key_id(void) {
+    publish_any_opts();
+
+    enum { SLOT0 = NOTIFICATION_HEADER_FIELDS };
+
+    static const struct {
+        uint8_t received;
+        uint16_t kid;
+        const char* alg_field;
+        const char* kid_field;
+    } cases[] = {
+        {0U, 0x00FFU, "36", "-1"},                                        /* placeholder: not named */
+        {DSD_CALL_CRYPTO_RX_ALG | DSD_CALL_CRYPTO_RX_KID, 0U, "36", "0"}, /* a named zero */
+        {DSD_CALL_CRYPTO_RX_ALG | DSD_CALL_CRYPTO_RX_KID, 0x0102U, "36", "258"},
+    };
+
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        dsd_state* state = make_state();
+        dsd_call_observation observation = dsd_call_observation_data(DSD_SYNC_DMR_BS_VOICE_POS, 0U, 7001U, 4101U);
+        observation.kind = DSD_CALL_KIND_GROUP_VOICE;
+        observation.observed_m = dsd_decode_now_mono_s();
+        assert(dsd_call_state_observe(state, &observation, DSD_CALL_BOUNDARY_BEGIN) > 0);
+        dsd_call_crypto_update crypto;
+        DSD_MEMSET(&crypto, 0, sizeof(crypto));
+        crypto.classification = DSD_CALL_CRYPTO_ENCRYPTED;
+        crypto.algid = 0x24U;
+        crypto.kid = cases[i].kid;
+        crypto.received = cases[i].received;
+        crypto.observed_m = dsd_decode_now_mono_s();
+        assert(dsd_call_state_update_crypto(state, 0U, DSD_SYNC_DMR_BS_VOICE_POS, &crypto) > 0);
+        dsd_app_notification_publish_state(state);
+        dsd_app_notification_status status;
+        assert(dsd_app_notification_get(&status) == 1);
+        assert(status.slots[0].enc == 1U && status.slots[0].kid == cases[i].kid && status.slots[0].algid == 0x24U);
+        char record[DSD_APP_NOTIFICATION_RECORD_SIZE];
+        assert(dsd_app_notification_encode(record, sizeof(record)) > 0);
+        assert(record_field_is(record, SLOT0 + 5, "1"));
+        assert(record_field_is(record, SLOT0 + 6, cases[i].alg_field));
+        assert(record_field_is(record, SLOT0 + 7, cases[i].kid_field));
+        destroy_state(state);
+    }
+}
+
+/* The evidenced key ID, not the working one: a late-entry identifier names key 0x0301 while the decoder's working key
+   id is still 0x00FF; the struct keeps the working value for the API, the wire carries the evidenced one. An algorithm
+   no display names (P25's ALG ID 0x80, clear, on a call classed encrypted) is 0 on the wire, the key ID still shown on
+   its own. */
+static void
+test_encode_carries_the_evidenced_key_id(void) {
+    publish_any_opts();
+
+    enum { SLOT0 = NOTIFICATION_HEADER_FIELDS };
+
+    static const struct {
+        int protocol;
+        uint8_t algid;
+        const char* alg_field;
+    } cases[] = {
+        {DSD_SYNC_DMR_BS_VOICE_POS, 0x24U, "36"},
+        {DSD_SYNC_P25P1_POS, 0x80U, "0"},
+    };
+
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        dsd_state* state = make_state();
+        dsd_call_observation observation = dsd_call_observation_data(cases[i].protocol, 0U, 7001U, 4101U);
+        observation.kind = DSD_CALL_KIND_GROUP_VOICE;
+        observation.observed_m = dsd_decode_now_mono_s();
+        assert(dsd_call_state_observe(state, &observation, DSD_CALL_BOUNDARY_BEGIN) > 0);
+        dsd_call_crypto_update crypto;
+        DSD_MEMSET(&crypto, 0, sizeof(crypto));
+        crypto.classification = DSD_CALL_CRYPTO_ENCRYPTED;
+        crypto.algid = cases[i].algid;
+        crypto.kid = 0x00FFU;
+        crypto.observed_m = dsd_decode_now_mono_s();
+        assert(dsd_call_state_update_crypto(state, 0U, cases[i].protocol, &crypto) > 0);
+        dsd_call_snapshot call;
+        assert(dsd_call_state_get(state, 0U, &call) == 1);
+        assert(dsd_call_state_note_kid_evidence(state, 0U, cases[i].protocol, call.epoch,
+                                                DSD_CALL_KID_EVIDENCE_UNCHECKED, 0x24U, 0x0301U)
+               == 1);
+        dsd_app_notification_publish_state(state);
+        dsd_app_notification_status status;
+        assert(dsd_app_notification_get(&status) == 1);
+        assert(status.slots[0].enc == 1U && status.slots[0].kid == 0x00FFU && status.slots[0].algid == cases[i].algid);
+        char record[DSD_APP_NOTIFICATION_RECORD_SIZE];
+        assert(dsd_app_notification_encode(record, sizeof(record)) > 0);
+        assert(record_field_is(record, SLOT0 + 6, cases[i].alg_field));
+        assert(record_field_is(record, SLOT0 + 7, "769"));
+        destroy_state(state);
+    }
 }
 
 /* The stamp is unsigned on the wire: the largest one must print as itself, not as the -1 a signed conversion makes of
@@ -1451,6 +1550,38 @@ test_anonymous_dmr_call_reaches_the_record(void) {
     expiry_end(state, NULL);
 }
 
+/* A fresh encrypted DMR call no identity names (TG 0, source 0, voice heard; an over-the-air encrypted call keyed by
+   a forced algorithm) reaches the record encrypted, with the algorithm in use and no key ID (-1): its working key id
+   is a placeholder no message named (issue #995). The struct keeps the raw working key id for the API. */
+static void
+test_encrypted_anonymous_call_shows_its_algorithm_only(void) {
+    expiry_begin();
+    dsd_state* state = make_state();
+    expiry_anonymous_call(state, 0U, EXPIRY_T0_S, EXPIRY_T0_S + 0.25);
+    dsd_call_crypto_update crypto;
+    DSD_MEMSET(&crypto, 0, sizeof(crypto));
+    crypto.classification = DSD_CALL_CRYPTO_ENCRYPTED;
+    crypto.algid = 0x24U;
+    crypto.kid = 0x00FFU;
+    crypto.observed_m = EXPIRY_T0_S + 0.25;
+    assert(dsd_call_state_update_crypto(state, 0U, DSD_SYNC_DMR_BS_VOICE_POS, &crypto) > 0);
+    expiry_clock_at(EXPIRY_T0_S + 0.25);
+    dsd_app_notification_publish_state(state);
+    dsd_app_notification_status status;
+    assert(dsd_app_notification_get(&status) == 1);
+    assert(status.slots[0].state == DSD_APP_CALL_LINE_ACTIVE && status.slots[0].identityless == 1U);
+    assert(status.slots[0].tg_id == 0U && status.slots[0].src_text[0] == '\0');
+    assert(status.slots[0].enc == 1U && status.slots[0].algid == 0x24U && status.slots[0].kid == 0x00FFU);
+    char record[DSD_APP_NOTIFICATION_RECORD_SIZE];
+    assert(dsd_app_notification_encode(record, sizeof(record)) > 0);
+    assert(record_field_is(record, NOTIFICATION_HEADER_FIELDS, "2"));
+    assert(record_field_is(record, NOTIFICATION_HEADER_FIELDS + 5, "1"));
+    assert(record_field_is(record, NOTIFICATION_HEADER_FIELDS + 6, "36"));
+    assert(record_field_is(record, NOTIFICATION_HEADER_FIELDS + 7, "-1"));
+    assert(record_field_is(record, NOTIFICATION_HEADER_FIELDS + 13, "DMR"));
+    expiry_end(state, NULL);
+}
+
 /* The encoder as the first read past an anonymous line's deadline applies it, and later reads keep it. */
 static void
 test_encode_first_past_an_anonymous_deadline(void) {
@@ -1674,6 +1805,8 @@ main(void) {
     test_encode_matches_expected_record_field_order();
     test_encode_carries_private_and_unidentified_calls();
     test_encode_writes_the_audible_stamp_unsigned();
+    test_encode_carries_only_the_call_named_key_id();
+    test_encode_carries_the_evidenced_key_id();
     test_concurrent_publish_and_get_never_tears();
     test_ended_line_expires_without_a_publish();
     test_staggered_ended_lines_expire_in_turn();
@@ -1690,6 +1823,7 @@ main(void) {
     test_named_republish_clears_the_anonymous_deadline();
     test_encode_first_past_an_anonymous_deadline();
     test_followed_channel_keeps_only_its_lead();
+    test_encrypted_anonymous_call_shows_its_algorithm_only();
     test_reset_forgets_the_published_status();
     printf("APP_CONTROL_NOTIFICATION_STATUS ok\n");
     return 0;

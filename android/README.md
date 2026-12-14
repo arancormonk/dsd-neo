@@ -3506,10 +3506,15 @@ each time the screen or the notification refreshes, with no ended hold. The SLOT
 strip headlines such a call the same way and tags a private call **PRIVATE**, with no
 note; the hero and the notification add **PRIVATE** / **Private** for a private call
 and "identity not decoded" / **Identity not decoded** for a TETRA or DMR call no party
-was named on, both for a private call that named neither. If the input stalls while
-the receiver follows a call to a voice channel, the notification still drops the call
-when its time is up, and its frequency line then reads the control channel though the
-receiver is still on the voice channel.
+was named on, both for a private call that named neither. The notification shows the
+algorithm an encrypted call uses, and its key ID only where the call's own messages named
+one. If the input stalls while the receiver follows a call to a voice channel, the
+notification still drops the call when its time is up, and its frequency line then reads
+the control channel though the receiver is still on the voice channel. The other way round,
+parked on a Hytera XPT rest channel shortly after a grant the receiver did not follow
+(one decoded with trunking off, or a call still in recent activity), the frequency line
+beside a call can name that voice channel though the receiver never went there. A named
+call could always do this; a DMR call with no IDs can now do it too.
 
 ### Scan lists
 

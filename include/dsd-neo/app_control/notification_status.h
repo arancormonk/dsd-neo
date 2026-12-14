@@ -181,7 +181,11 @@ enum {
  * trunk_tuned, cc_freq_hz, vc_freq_hz, center_freq_hz, lead_slot, audible_stamp (unsigned
  * decimal), audible_age_ms (signed decimal, -1 for none) -- then 14 fields per slot:
  * state, name, tg_text, src_text, tg_id, enc, algid, kid, elapsed_ms, emergency, priority,
- * kind (dsd_call_kind), tg_label, protocol_label.
+ * kind (dsd_call_kind), tg_label, protocol_label. On an encrypted line algid and kid are what
+ * a display may show (issue #995): algid the algorithm in use (dsd_app_slot_call::alg_known),
+ * 0 where none is; kid the key ID the call's own messages named (@c shown_kid), a named 0
+ * included, or -1 where none did. Every other line carries algid 0 and kid 0. The record's raw
+ * @c algid / @c kid stay for the API.
  * android/.../DecoderStatus.kt reads it; change both together, version included.
  *
  * One record per call so a reader cannot tear its view across fields. Text fields have

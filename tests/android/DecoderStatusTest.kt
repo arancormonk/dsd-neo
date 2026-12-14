@@ -200,6 +200,32 @@ private fun sameDisplayIgnoresOnlyTheAudiblePair() {
     }
 }
 
+/**
+ * Issue #995: the record carries the algorithm and key ID a display may show. A key ID no message of the call named is
+ * -1 and is not shown (a placeholder working value such as 0x00FF never reaches the wire); a named 0 is shown; an
+ * algorithm the call names none of is 0. A clear call shows neither.
+ */
+private fun onlyTheNamedKeyIdIsShown() {
+    val unnamed = distinctFields().apply {
+        this[HEADER_FIELDS + 5] = "1"
+        this[HEADER_FIELDS + 6] = "36"
+        this[HEADER_FIELDS + 7] = "-1"
+    }
+    val first = parseOrFail(record(unnamed)).slots[0]
+    check(first.shownAlg == 0x24 && first.shownKid == null)
+    val namedZero = unnamed.apply { this[HEADER_FIELDS + 7] = "0" }
+    check(parseOrFail(record(namedZero)).slots[0].shownKid == 0)
+    val noAlg = unnamed.apply {
+        this[HEADER_FIELDS + 6] = "0"
+        this[HEADER_FIELDS + 7] = "258"
+    }
+    val second = parseOrFail(record(noAlg)).slots[0]
+    check(second.shownAlg == null && second.shownKid == 258)
+    val clear = noAlg.apply { this[HEADER_FIELDS + 5] = "0" }
+    val third = parseOrFail(record(clear)).slots[0]
+    check(third.shownAlg == null && third.shownKid == null)
+}
+
 /** A slot with the fields the headline reads, every other field at rest. */
 private fun call(
     kind: Int,
@@ -283,6 +309,7 @@ fun main() {
     headerAndSlotOffsets()
     wrongShapesAreRejected()
     malformedNumbersAreRejected()
+    onlyTheNamedKeyIdIsShown()
     sameDisplayIgnoresOnlyTheAudiblePair()
     headlinesFollowTheCallKind()
     println(
