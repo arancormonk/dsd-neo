@@ -131,7 +131,9 @@ it refuses ends with exit code 1 and a message that names the option or the argu
   `--frontend=none`, `--api=0` and the `--airspy-` options. `--config=PATH`, `--frame-log=x` and the like are refused (write `--config PATH`), and so is
   `=value` on a switch (`--no-slot-filter=`).
 - A word that is no option or value is refused unless `-r` plays files. With `-r`, the files may come before or after
-  the other options, on every platform (`dsd-neo -r a.amb -w out.wav`, `dsd-neo a.amb -r`). A `--` that is no
+  the other options, on every platform (`dsd-neo -r a.amb -w out.wav`, `dsd-neo a.amb -r`). `-r` with no file to play
+  (`-r`, `-r --`) is refused as the structure is checked (`-r needs at least one MBE file to play`, exit 1), before
+  any value, notice, config, output or one-shot: `-r -h` and `-r --print-config` print no help and no config. A `--` that is no
   option's value ends the options, and every word after it is a file (`-r -- ./-x.amb`). A `--` given as a long
   option's value is that value (`--api-token -- --print-config`), and every option still reads after it; a short
   option's file value cannot be `--` (the file rule above). A single `.ini` argument is a config file, as above.

@@ -34,7 +34,7 @@ typedef struct {
     int ended;         /* getopt reached its `--`: the rest are operands */
     int pending_short; /* argv index of a short cluster waiting for its value, 0 for none */
     char pending_letter;
-    int playback;      /* -r read as an option */
+    int playback;      /* argv index of the first -r read as an option (its cluster's), 0 for none */
     int first_operand; /* argv index of the first operand, 0 for none */
     dsd_cli_argv_check* out;
     dsd_cli_argv_visit_fn visit; /* the value pass (argv_values.c); NULL for the structural check alone */
@@ -247,8 +247,8 @@ argv_short_cluster(argv_walk* w, int index) {
             }
             return -1;
         }
-        if (c == 'r') {
-            w->playback = 1;
+        if (c == 'r' && !w->playback) {
+            w->playback = index;
         }
         if (dsd_cli_short_option_takes_value(c)) {
             if (p[1] == '\0') {
@@ -323,6 +323,8 @@ dsd_cli_argv_walk(int argc, char** argv, dsd_cli_argv_check* out, dsd_cli_argv_v
         argv_set_short(&w, DSD_CLI_ARGV_MISSING_VALUE, w.pending_short, w.pending_letter);
     } else if (w.first_operand && !w.playback) {
         argv_set(&w, DSD_CLI_ARGV_OPERAND, w.first_operand, NULL, 0U);
+    } else if (w.playback && !w.first_operand) {
+        argv_set(&w, DSD_CLI_ARGV_NO_PLAYBACK_FILE, w.playback, "-r", 2U);
     }
     return w.out->status;
 }
@@ -491,6 +493,19 @@ argv_format_value_refusal(const dsd_cli_argv_check* chk, char* out, size_t out_s
     }
 }
 
+/* A refusal dsd_cli_format_argv_refusal() does not word itself: a word where the structure wants none (by its
+   position, never its text), -r with nothing to play, or a value refusal. */
+static void
+argv_format_other_refusal(const dsd_cli_argv_check* chk, char* out, size_t out_size) {
+    if (chk->status == DSD_CLI_ARGV_NO_PLAYBACK_FILE) {
+        DSD_SNPRINTF(out, out_size, "%s", "-r needs at least one MBE file to play");
+    } else if (chk->status == DSD_CLI_ARGV_OPERAND) {
+        DSD_SNPRINTF(out, out_size, "argument %d is an unexpected file name; use -r for MBE playback", chk->index);
+    } else {
+        (void)argv_format_value_refusal(chk, out, out_size);
+    }
+}
+
 /* An unknown short option: by its letter, or by its position when it is no printable ASCII letter. */
 static void
 argv_format_unknown_short(const dsd_cli_argv_check* chk, char* out, size_t out_size) {
@@ -533,11 +548,8 @@ dsd_cli_format_argv_refusal(const dsd_cli_argv_check* chk, char* out, size_t out
             DSD_SNPRINTF(out, out_size, "Unrecognized option (argument %d)", chk->index);
             return 1;
         case DSD_CLI_ARGV_UNKNOWN_SHORT: argv_format_unknown_short(chk, out, out_size); return 1;
-        case DSD_CLI_ARGV_OPERAND:
-            DSD_SNPRINTF(out, out_size, "argument %d is an unexpected file name; use -r for MBE playback", chk->index);
-            return 0;
         case DSD_CLI_ARGV_OK: return 0;
-        default: (void)argv_format_value_refusal(chk, out, out_size); return 0;
+        default: argv_format_other_refusal(chk, out, out_size); return 0;
     }
 }
 

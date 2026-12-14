@@ -6345,7 +6345,10 @@ suite runs under this compiler.
     not take (`--name=` without a prefix entry, `=value` on a switch, a non-canonical `--airspy-` spelling) or an unknown
     option (a short one that is no printable ASCII letter by position, never copied); the walk stops at the first of
     those. An operand is refused only when nothing else is, and no `-r` is read anywhere (a decided rule: which reason
-    a malformed line names after its first refusal would need getopt's reading of the rest replayed). Its verdict carries an index and a canonical name from the tables,
+    a malformed line names after its first refusal would need getopt's reading of the rest replayed); likewise a `-r`
+    with no operand (`-r`, `-r --`) only then, as `DSD_CLI_ARGV_NO_PLAYBACK_FILE` at the first `-r`'s index (issue #1037
+    part 2), so it comes before every value refusal, notice, config, output and one-shot (`-r -h`, `-r --print-config`
+    exit 1 and print nothing on stdout). Qt and Android show it through the same check. Its verdict carries an index and a canonical name from the tables,
     never an argument's text; `dsd_cli_format_argv_refusal()` words it (the missing-value wording the parser used stays,
     `k_missing_value_words`), `dsd_cli_refuse_malformed_argv()` logs it. `dsd_runtime_bootstrap()` runs it right after
     the positional-`.ini` shortcut, the session reset moved above it, before any notice, config load or one-shot;
