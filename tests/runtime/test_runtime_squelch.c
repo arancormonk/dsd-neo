@@ -675,9 +675,27 @@ test_trim_is_ascii_in_any_locale(void) {
     }
 }
 
+/* Issue #1037: a level reads the "C" locale's '.', whatever LC_NUMERIC a host set ("-65.5" was refused). */
+static void
+test_level_in_a_comma_locale(void) {
+    if (dsd_test_use_comma_numeric_locale() == 0) {
+        printf("RUNTIME_SQUELCH: no comma-decimal locale installed; the comma-locale check is skipped\n");
+        return;
+    }
+    dsd_squelch_setting s;
+    char err[128] = {0};
+    const int rc = dsd_squelch_setting_parse("-65.5", &s, err, sizeof err);
+    (void)setlocale(LC_NUMERIC, "C");
+    if (rc != 0) {
+        DSD_FPRINTF(stderr, "'-65.5' refused under a comma locale: %s\n", err);
+    }
+    assert(rc == 0 && s.mode == DSD_SQUELCH_MODE_LEVEL);
+}
+
 int
 main(void) {
     test_trim_is_ascii_in_any_locale();
+    test_level_in_a_comma_locale();
     test_grammar();
     test_noise_has_no_fm();
     test_level_finite();

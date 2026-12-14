@@ -1338,10 +1338,11 @@ render_input_squelch(FILE* out, const dsdneoUserConfig* cfg) {
         return;
     }
     if (cfg->rtl_sql_rounded) {
-        LOG_WARN(
-            "WARNING: The squelch level %.2f dB is saved as rtl_sql = %d: the key holds whole dB, so it is rounded "
-            "to the nearest one from -120 to -1.\n",
-            cfg->rtl_sql_unrounded_db, cfg->rtl_sql);
+        char level[400];
+        (void)dsd_format_fixed_c(level, sizeof level, 2, cfg->rtl_sql_unrounded_db); /* the '.' the config reads */
+        LOG_WARN("WARNING: The squelch level %s dB is saved as rtl_sql = %d: the key holds whole dB, so it is rounded "
+                 "to the nearest one from -120 to -1.\n",
+                 level, cfg->rtl_sql);
     }
     DSD_FPRINTF(out, "rtl_sql = %d\n", cfg->rtl_sql);
     if (dsd_squelch_mode_is_dynamic(cfg->rtl_sql_mode)) {
@@ -1621,9 +1622,11 @@ render_round_trip_double(char* out, size_t out_size, double value) {
 static bool
 config_numbers_survive(const dsdneoUserConfig* cfg, char* warn_db, size_t warn_db_size) {
     if (cfg->has_input && render_round_trip_double(warn_db, warn_db_size, cfg->input_warn_db) != 0) {
-        LOG_ERROR("Config: input_warn_db (%.17g) has no text here that reads back as the same number; the config "
-                  "was not written\n",
-                  cfg->input_warn_db);
+        char shown[40];
+        (void)dsd_format_double_c(shown, sizeof shown, 17, cfg->input_warn_db);
+        LOG_ERROR("Config: input_warn_db (%s) has no text here that reads back as the same number; the config was "
+                  "not written\n",
+                  shown);
         return false;
     }
     return true;

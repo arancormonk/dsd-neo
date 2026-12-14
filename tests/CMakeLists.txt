@@ -8949,7 +8949,7 @@ target_include_directories(
 )
 target_link_libraries(
     dsd-neo_test_core_parse_double_strict
-    PRIVATE ${DSD_NEO_TEST_MATH_LIB}
+    PRIVATE dsd-neo_platform dsd-neo_test_support ${DSD_NEO_TEST_MATH_LIB}
 )
 if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
     target_compile_options(
@@ -20982,6 +20982,8 @@ target_include_directories(
     dsd-neo_test_io_soapy_profile
     PRIVATE ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/src/io/radio
 )
+# Its numbers are read in the "C" locale (dsd_strtod_c(), issue #1037).
+target_link_libraries(dsd-neo_test_io_soapy_profile PRIVATE dsd-neo_platform)
 # soapy_profile.cpp is compiled here directly, so it does not inherit the
 # src/io property that keeps its NaN rejection effective in fast-math builds.
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")

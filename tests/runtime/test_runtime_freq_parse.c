@@ -10,6 +10,7 @@
 
 #include <dsd-neo/core/safe_api.h>
 #include <dsd-neo/runtime/freq_parse.h>
+#include "locale_test_support.h"
 
 #define ENTRY_SENTINEL 0xDEADBEEFu
 
@@ -236,8 +237,24 @@ test_mhz_text(void) {
     assert(small[0] == 'x');
 }
 
+/* Issue #1037: the strtod() path (signs, exponents) reads the "C" locale's '.' whatever LC_NUMERIC a host set; under a
+   comma locale "4.510125e8" read as 4 and was refused for its rest. */
+static void
+test_exponent_in_a_comma_locale(void) {
+    if (dsd_test_use_comma_numeric_locale() == 0) {
+        printf("RUNTIME_FREQ_PARSE: no comma-decimal locale installed; the locale check is skipped\n");
+        return;
+    }
+    const uint32_t hz = dsd_parse_freq_hz("4.510125e8");
+    const uint32_t mhz = dsd_parse_freq_hz("+451.0125M");
+    (void)setlocale(LC_NUMERIC, "C");
+    assert(hz == 451012500U);
+    assert(mhz == 451012500U);
+}
+
 int
 main(void) {
+    test_exponent_in_a_comma_locale();
     test_entry_table();
     test_entry_null();
     test_entry_lengths();

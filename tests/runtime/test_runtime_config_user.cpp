@@ -7774,6 +7774,32 @@ test_export_writes_the_checked_threshold(void) {
 }
 #endif
 
+/* Issue #1037 (gate r9): the squelch rounding warning quotes the level with the '.' the config reads, whatever
+   LC_NUMERIC a host set ("-65,50 dB" under a comma locale). */
+static int
+test_squelch_rounding_warning_in_a_comma_locale(void) {
+    if (dsd_test_use_comma_numeric_locale() == nullptr) {
+        printf("RUNTIME_CONFIG_USER: no comma-decimal locale installed; the squelch warning check is skipped\n");
+        return 0;
+    }
+    dsdneoUserConfig cfg;
+    dsd_user_config_init(&cfg);
+    cfg.has_input = 1;
+    cfg.input_source = DSDCFG_INPUT_RTL;
+    cfg.rtl_sql = -66;
+    cfg.rtl_sql_rounded = 1;
+    cfg.rtl_sql_unrounded_db = -65.5;
+    g_log_text[0] = '\0';
+    char out[8192];
+    const int rendered = render_config_to_buffer(&cfg, out, sizeof out);
+    (void)setlocale(LC_NUMERIC, "C");
+    if (rendered != 0 || strstr(g_log_text, "The squelch level -65.50 dB is saved as rtl_sql = -66") == nullptr) {
+        DSD_FPRINTF(stderr, "FAIL: the squelch rounding warning under a comma locale: '%s'\n", g_log_text);
+        return 1;
+    }
+    return 0;
+}
+
 /* Issue #931 (gate r3): a refused [recording] number is never quoted. A credential put in rdio_system_id by mistake
    (a generated config) is warned about by key, range and the value kept, and is printed nowhere. */
 static int
@@ -9761,6 +9787,7 @@ main(void) {
     rc |= test_save_keeps_profile_sections();
     rc |= test_save_refuses_a_rendered_profile_header();
     rc |= test_save_keeps_profiles_under_any_locale();
+    rc |= test_squelch_rounding_warning_in_a_comma_locale();
     rc |= test_listed_profiles_load();
     rc |= test_section_name_rule_edges();
     rc |= test_save_profile_end_in_any_locale();

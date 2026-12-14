@@ -7,6 +7,7 @@
 #include <dsd-neo/core/parse.h>
 #include <dsd-neo/core/power.h>
 #include <dsd-neo/platform/audio.h>
+#include <dsd-neo/platform/c_numeric.h>
 #include <dsd-neo/runtime/analog_channel.h>
 #include <dsd-neo/runtime/freq_parse.h>
 #include <dsd-neo/runtime/input_spec.h>
@@ -89,7 +90,7 @@ is_suffixed_freq_token(const char* tok) {
     /* No number continues into a K, M or G (none is a hex digit or an exponent), so strtod() stopping at the suffix
        letter is strtod() consuming all of the text before it. */
     char* end = NULL;
-    (void)strtod(tok, &end);
+    (void)dsd_strtod_c(tok, &end); /* the "C" locale's '.', as dsd_parse_freq_hz() reads it (issue #1037) */
     return end == tok + len - 1;
 }
 
@@ -576,7 +577,7 @@ rtl_spec_parse_double(const char* token, double* out, size_t* consumed) {
     }
     errno = 0;
     char* end = NULL;
-    const double value = strtod(token, &end);
+    const double value = dsd_strtod_c(token, &end); /* the "C" locale's '.', whatever the host's (issue #1037) */
     if (errno != 0 || end == token) {
         return -1;
     }

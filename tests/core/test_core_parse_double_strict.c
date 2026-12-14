@@ -12,6 +12,8 @@
 #include <dsd-neo/core/parse.h>
 #include <float.h>
 #include <math.h>
+#include <stdio.h>
+#include "locale_test_support.h"
 
 static int
 parses(const char* text, double lo, double hi, double* out) {
@@ -36,5 +38,14 @@ main(void) {
     assert(!parses("inf", -DBL_MAX, DBL_MAX, &v));
     assert(!parses("-infinity", -DBL_MAX, DBL_MAX, &v));
     assert(!parses("1e999", -DBL_MAX, DBL_MAX, &v));
+
+    /* Issue #1037: the "C" locale's '.' whatever LC_NUMERIC a host set; under a comma locale "1.5" was refused. */
+    if (dsd_test_use_comma_numeric_locale() != 0) {
+        assert(parses("1.5", -10.0, 10.0, &v) && fabs(v - 1.5) < 1e-12);
+        assert(!parses("1,5", -10.0, 10.0, &v));
+        (void)setlocale(LC_NUMERIC, "C");
+    } else {
+        printf("CORE_PARSE_DOUBLE_STRICT: no comma-decimal locale installed; the locale check is skipped\n");
+    }
     return 0;
 }

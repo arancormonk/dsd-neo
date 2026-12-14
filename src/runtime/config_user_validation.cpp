@@ -18,6 +18,7 @@
 #include <dsd-neo/core/udp_comp_ports.h>
 #include <dsd-neo/dsp/real_if.h>
 #include <dsd-neo/io/iq_net_spec.h>
+#include <dsd-neo/platform/c_numeric.h>
 #include <dsd-neo/platform/posix_compat.h>
 #include <dsd-neo/runtime/airspy_config.h>
 #include <dsd-neo/runtime/analog_channel.h>
@@ -116,7 +117,9 @@ validate_double_entry_value(const dsdcfg_schema_entry_t* entry, const char* val,
     } else if ((entry->min_val != 0 || entry->max_val != 0)
                && (dbl_val < (double)entry->min_val || dbl_val > (double)entry->max_val)) {
         char msg[128];
-        DSD_SNPRINTF(msg, sizeof msg, "Value %g is out of range [%d, %d]", dbl_val, entry->min_val, entry->max_val);
+        char shown[32];
+        (void)dsd_format_double_c(shown, sizeof shown, 6, dbl_val); /* the '.' the config reads */
+        DSD_SNPRINTF(msg, sizeof msg, "Value %s is out of range [%d, %d]", shown, entry->min_val, entry->max_val);
         dsdcfg_diags_add(diags, DSDCFG_DIAG_WARNING, line_num, diag_section, diag_key, msg);
     }
 }

@@ -2214,13 +2214,17 @@ Tests: `tests/engine/test_engine_trunk_scan.c` (`ENGINE_TRUNK_SCAN`) and
   - Directory listing: `dsd_dir_list()` in `include/dsd-neo/platform/file_compat.h`, implemented once per
     platform in `file_compat_posix.c` and `file_compat_win32.c`
   - Numbers in the "C" locale (issue #1037): `include/dsd-neo/platform/c_numeric.h` (`src/platform/c_numeric.cpp`).
-    `dsd_strtod_c()` and `dsd_format_double_c()` (`"%.*g"`, 1..40 digits, snprintf's return on every platform) read
-    and write with a `.` whatever LC_NUMERIC a host set (Qt sets it from the system): the CLI value pass and parser,
-    the session overrides they write, the runtime config's environment readers, the config file's number parser and
-    renderer, and the DMR Tier III calculator's rows. The locale is made once: `dsd_c_numeric_init()` runs first in
+    `dsd_strtod_c()`, `dsd_format_double_c()` (`"%.*g"`, 1..40 digits) and `dsd_format_fixed_c()` (`"%.*f"`, 0..17
+    decimals), with snprintf's return on every platform, read and write with a `.` whatever LC_NUMERIC a host set (Qt
+    sets it from the system): the CLI value pass and parser, the session overrides they write, the runtime config's
+    environment readers, the config file's number parser, renderer and validator, `dsd_parse_double_strict()`,
+    `dsd_parse_freq_hz()`, the input-spec and squelch parsers, Soapy's named gains, the DMR Tier III calculator's
+    rows, and the messages that quote such a number or its range. Decoder-internal formatting of measured values
+    for display is not part of it. The locale is made once: `dsd_c_numeric_init()` runs first in
     `dsd_runtime_bootstrap()`, `dsd_runtime_check_start_argv()` and `dsd_parse_args()`, and a start whose locale
     cannot be made, or whose thread does not round to nearest (`fegetround() != FE_TONEAREST` where `<fenv.h>` can
-    tell), stops with exit 1 ("fail startup once", `dsd_c_numeric_init_error()` says which);
+    tell, or MXCSR's rounding-control bits on SSE builds, which glibc's `fegetround()` does not read on x86-64),
+    stops with exit 1 ("fail startup once", `dsd_c_numeric_init_error()` says which);
     `dsd_neo_config_init_checked()` refuses to publish then too. After it no conversion fails for want of the locale,
     and the value pass adds no rounding checks of its own. A
     direct library caller should call it first; without it the first conversion makes the locale, and if that fails

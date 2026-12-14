@@ -14,6 +14,7 @@
 #include <dsd-neo/core/safe_api.h>
 #include <dsd-neo/core/state.h>
 #include <dsd-neo/core/state_fwd.h>
+#include <dsd-neo/platform/c_numeric.h>
 #include <dsd-neo/platform/fp_opaque.h>
 #include <dsd-neo/platform/posix_compat.h>
 #include <dsd-neo/runtime/analog_channel.h>
@@ -214,7 +215,7 @@ squelch_parse_level(const char* start, size_t len, dsd_squelch_setting* out, cha
         DSD_MEMCPY(number, start, len);
         number[len] = '\0';
         errno = 0;
-        value = strtod(number, &end);
+        value = dsd_strtod_c(number, &end); /* the "C" locale's '.', whatever the host's (issue #1037) */
     }
     if (len >= sizeof number || errno != 0 || !end || end == number || *end != '\0'
         || !isfinite(dsd_fp_opaque_d(value))) {

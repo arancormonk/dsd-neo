@@ -33,6 +33,7 @@
 #include "dsd-neo/core/opts_fwd.h"
 #include "dsd-neo/core/safe_api.h"
 #include "dsd-neo/core/state_fwd.h"
+#include "locale_test_support.h"
 #include "test_env.h"
 #include "test_support.h"
 
@@ -1350,8 +1351,8 @@ test_c_numeric_contract(void) {
 }
 
 /* The bootstrap, the Android start check, a direct parse and dsd_c_numeric_init() itself, each run with the C numeric
-   setup failing (@p round_mode < 0: no "C" locale; otherwise that rounding mode on this thread, restored before any
-   check): each refuses, exit 1, saying @p want, and the parse writes no override. */
+   setup failing (@p round_mode -1: no "C" locale; -2: SSE's MXCSR rounding down alone; otherwise that rounding mode
+   on this thread, restored before any check): each refuses, exit 1, saying @p want, and the parse writes no override. */
 static int
 start_refused_everywhere(const char* why, int round_mode, const char* want) {
     int rc = 0;
@@ -1374,8 +1375,15 @@ start_refused_everywhere(const char* why, int round_mode, const char* want) {
 #if defined(FE_TONEAREST)
     const int saved_round = fegetround();
 #endif
-    if (round_mode < 0) {
+#if DSD_RUNTIME_FP_MODE_HAVE_MXCSR
+    const unsigned int saved_csr = _mm_getcsr();
+#endif
+    if (round_mode == -1) {
         dsd_c_numeric_test_fail_init(1);
+    } else if (round_mode == -2) {
+#if DSD_RUNTIME_FP_MODE_HAVE_MXCSR
+        _MM_SET_ROUNDING_MODE(_MM_ROUND_DOWN); /* SSE's rounding control only; x87's (fegetround()) stays */
+#endif
     } else {
 #if defined(FE_TONEAREST)
         (void)fesetround(round_mode);
@@ -1404,6 +1412,9 @@ start_refused_everywhere(const char* why, int round_mode, const char* want) {
     dsd_c_numeric_test_fail_init(0);
 #if defined(FE_TONEAREST)
     (void)fesetround(saved_round);
+#endif
+#if DSD_RUNTIME_FP_MODE_HAVE_MXCSR
+    _mm_setcsr(saved_csr);
 #endif
     free(opts);
     free(state);
@@ -1456,6 +1467,73 @@ test_start_stops_without_round_to_nearest(void) {
     printf("RUNTIME_CLI_VALUES: no directed rounding in <fenv.h>; the rounding-mode check is skipped\n");
     return 0;
 #endif
+}
+
+/* Gate r9: SSE arithmetic rounds by MXCSR's own control, which fegetround() need not report (glibc reads x87's on
+   x86-64): a host that set only _MM_SET_ROUNDING_MODE(_MM_ROUND_DOWN) got its calculator rows read low. */
+static int
+test_start_stops_with_sse_rounding_down(void) {
+#if DSD_RUNTIME_FP_MODE_HAVE_MXCSR
+    return start_refused_everywhere("SSE rounding down", -2, "rounding mode is not round-to-nearest");
+#else
+    return 0;
+#endif
+}
+
+/* Gate r9: -g and -n read the "C" locale's '.' and say their bounds and values with it, whatever LC_NUMERIC a host
+   set (the refusal of "0,001" asked for "0,001..50"); and the shared strict parser refuses a subnormal by its bits
+   for both, so DAZ cannot turn a nonzero -g into auto. -n keeps its rule: under 1 is auto. */
+static int
+gain_case(const char* what, const char* option, const char* value, int want_ok, const char* want_text, int daz) {
+    const char* const args[] = {"dsd-neo", option, value, NULL};
+    dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
+    cli_run run;
+#if DSD_RUNTIME_FP_MODE_HAVE_MXCSR
+    const unsigned int saved_csr = _mm_getcsr();
+    if (daz) {
+        _mm_setcsr(saved_csr | DSD_RUNTIME_FP_MODE_FTZ_DAZ_BITS);
+    }
+#else
+    (void)daz;
+#endif
+    const int parsed = cli_parse(args, NULL, &run);
+#if DSD_RUNTIME_FP_MODE_HAVE_MXCSR
+    _mm_setcsr(saved_csr);
+#endif
+    if (parsed != 0) {
+        return 1;
+    }
+    const int ok = run.rc == DSD_PARSE_CONTINUE;
+    const int rc = ok == want_ok && (want_ok || run.exit_rc == 1) && strstr(run.cap.err, want_text) != NULL ? 0 : 1;
+    if (rc != 0) {
+        DSD_FPRINTF(stderr, "%s: rc %d exit %d (want %s with \"%s\")\n%s\n", what, run.rc, run.exit_rc,
+                    want_ok ? "taken" : "refused", want_text, run.cap.err);
+    }
+    cli_free(&run);
+    return rc;
+}
+
+static int
+test_gains_read_and_said_in_the_c_locale(void) {
+    int rc = 0;
+    rc |= gain_case("-g subnormal", "-g", "0x1.0p-1023", 0, "Invalid -g value", 0);
+    rc |= gain_case("-g subnormal under DAZ", "-g", "0x1.0p-1023", 0, "Invalid -g value", 1);
+    rc |= gain_case("-n subnormal", "-n", "0x1p-1074", 0, "Invalid -n value", 0);
+    rc |= gain_case("-n under 1 is auto", "-n", "0.5", 1, "Analog Audio Out Gain set to auto", 0);
+    rc |= gain_case("-n 0 is auto", "-n", "0", 1, "Analog Audio Out Gain set to auto", 0);
+    rc |= gain_case("-g 0 is auto", "-g", "0", 1, "Enabling audio out auto-gain", 0);
+    const char* chosen = dsd_test_use_comma_numeric_locale();
+    if (chosen == NULL) {
+        printf("RUNTIME_CLI_VALUES: no comma-decimal locale installed; the gain message check is skipped\n");
+        return rc;
+    }
+    rc |= gain_case("-g 0,001", "-g", "0,001", 0, "(expected 0 for auto, or 0.001..50)", 0);
+    rc |= gain_case("-g 0.001", "-g", "0.001", 1, "Setting audio out gain to 0.001\n", 0);
+    rc |= gain_case("-n 1,5", "-n", "1,5", 0, "(expected under 1 (0) for auto, 1..100, or m)", 0);
+    rc |= gain_case("-n 1.5", "-n", "1.5", 1, "Analog Audio Out Gain set to 1.5;", 0);
+    (void)setlocale(LC_NUMERIC, "C");
+    dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
+    return rc;
 }
 
 /* Gate r7: a checked refresh needs the C numeric setup too. Without it a valid "17.5" read as malformed and the
@@ -1847,6 +1925,8 @@ main(void) {
     rc |= test_start_stops_without_a_c_locale();
     rc |= test_start_stops_without_round_to_nearest();
     rc |= test_checked_refresh_needs_c_numeric();
+    rc |= test_start_stops_with_sse_rounding_down();
+    rc |= test_gains_read_and_said_in_the_c_locale();
     rc |= test_calculator_opens_its_csv_once();
     rc |= test_overrides_exact_in_round_to_nearest();
     rc |= test_notices_say_the_exact_value();

@@ -21,7 +21,7 @@
  *
  * The thread's rounding mode is part of the same contract: numbers are written as the shortest text that reads back
  * as the same double, which holds only in round-to-nearest. dsd_c_numeric_init() fails as well when the calling
- * thread runs another rounding mode (a host that set FE_DOWNWARD, say), and the start stops with exit 1, once, rather
+ * thread runs another rounding mode (a host that set FE_DOWNWARD, say, or only SSE's MXCSR rounding control on x86), and the start stops with exit 1, once, rather
  * than refuse or change each number. A caller that changes the mode after the start is not supported.
  *
  * The implementation keeps IEEE semantics (-fno-fast-math, /fp:precise): built with fast-math, an LTO build carries
@@ -62,6 +62,12 @@ double dsd_strtod_c(const char* text, char** end);
  * @return that length, or -1 (@p out "" when it has room) for a digit count outside 1..40 or no "C" locale.
  */
 int dsd_format_double_c(char* out, size_t out_size, int significant_digits, double value);
+
+/** @brief @p value as "%.*f" with @p decimals (0..17) in the "C" locale, as dsd_format_double_c() returns: for
+ * messages that keep a fixed number of decimals ("-12.00 dB").
+ * @return the length of the whole text, or -1 (@p out "" when it has room) for decimals outside 0..17 or no "C" locale.
+ */
+int dsd_format_fixed_c(char* out, size_t out_size, int decimals, double value);
 
 /**
  * @brief @p value as the shortest "%.15g".."%.17g" text that dsd_strtod_c() reads back as the same double, bit for

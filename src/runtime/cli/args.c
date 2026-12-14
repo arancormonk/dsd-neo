@@ -811,6 +811,11 @@ cli_parse_double_strict(const char* in, double* out) {
     if (errno != 0 || end == in || (end && *end != '\0')) {
         return 0;
     }
+    /* A subnormal is refused by its bits, as the value pass refuses one: under denormals-are-zero it compares as 0,
+       and a nonzero -g would turn into auto (issue #1037). */
+    if (dsd_double_kind_of(value, NULL) == DSD_DOUBLE_SUBNORMAL) {
+        return 0;
+    }
     *out = value;
     return 1;
 }
@@ -1007,15 +1012,20 @@ static int
 cli_apply_digital_gain(const char* in, dsd_opts* opts, int* out_exit_rc) {
     double g = 0.0;
     if (!cli_parse_double_strict(in, &g) || !dsd_digital_gain_setting(g, &g)) {
-        LOG_ERROR("Invalid -g value" CLI_Q " (expected 0 for auto, or %g..%g)\n", CLI_QA(in ? in : ""),
-                  DSD_DIGITAL_GAIN_MIN, DSD_DIGITAL_GAIN_MAX);
+        char lo[32];
+        char hi[32];
+        (void)dsd_format_double_c(lo, sizeof lo, 6, DSD_DIGITAL_GAIN_MIN); /* written as the parser reads them */
+        (void)dsd_format_double_c(hi, sizeof hi, 6, DSD_DIGITAL_GAIN_MAX);
+        LOG_ERROR("Invalid -g value" CLI_Q " (expected 0 for auto, or %s..%s)\n", CLI_QA(in ? in : ""), lo, hi);
         cli_set_exit_rc(out_exit_rc, 1);
         return 0;
     }
     opts->audio_gain = (float)g;
     opts->audio_gainR = (float)g;
     if (g > 0.0) {
-        LOG_INFO("NOTICE: Setting audio out gain to %g\n", g);
+        char shown[32];
+        (void)dsd_format_double_c(shown, sizeof shown, 6, g);
+        LOG_INFO("NOTICE: Setting audio out gain to %s\n", shown);
     } else {
         LOG_INFO("NOTICE: Enabling audio out auto-gain\n");
     }
@@ -1028,14 +1038,20 @@ static int
 cli_apply_analog_gain(const char* in, dsd_opts* opts, int* out_exit_rc) {
     double g = 0.0;
     if (!cli_parse_double_strict(in, &g) || !dsd_analog_gain_setting(g, &g)) {
-        LOG_ERROR("Invalid -n value" CLI_Q " (expected under %g (0) for auto, %g..%g, or m)\n", CLI_QA(in ? in : ""),
-                  DSD_ANALOG_GAIN_MIN, DSD_ANALOG_GAIN_MIN, DSD_ANALOG_GAIN_MAX);
+        char lo[32];
+        char hi[32];
+        (void)dsd_format_double_c(lo, sizeof lo, 6, DSD_ANALOG_GAIN_MIN); /* written as the parser reads them */
+        (void)dsd_format_double_c(hi, sizeof hi, 6, DSD_ANALOG_GAIN_MAX);
+        LOG_ERROR("Invalid -n value" CLI_Q " (expected under %s (0) for auto, %s..%s, or m)\n", CLI_QA(in ? in : ""),
+                  lo, lo, hi);
         cli_set_exit_rc(out_exit_rc, 1);
         return 0;
     }
     opts->audio_gainA = (float)g;
     if (g > 0.0) {
-        LOG_INFO("NOTICE: Analog Audio Out Gain set to %g;\n", g);
+        char shown[32];
+        (void)dsd_format_double_c(shown, sizeof shown, 6, g);
+        LOG_INFO("NOTICE: Analog Audio Out Gain set to %s;\n", shown);
     } else {
         LOG_INFO("NOTICE: Analog Audio Out Gain set to auto;\n");
     }

@@ -1431,8 +1431,43 @@ test_print_config_under_a_comma_locale(void) {
         }
         (void)dsd_remove_file(path);
     }
+    /* Gate r9: an input spec's frequency reads the "C" locale's '.' too: it printed 451000000 for 451.0125M. */
+    const char* const rtl[] = {"-i", "rtl:0:451.0125M", "--print-config", NULL};
+    if (run != NULL && (bootstrap_args(rtl, run, &system_id) != 0 || strstr(run->out, "451012500") == NULL)) {
+        DSD_FPRINTF(stderr, "-i rtl:0:451.0125M --print-config under %s:\n%s\n%s\n", chosen, run->out, run->err);
+        rc = 1;
+    }
     free(run);
     (void)setlocale(LC_NUMERIC, "C");
+    return rc;
+}
+
+/* Gate r9: --print-config whose effective config holds a number with no text that reads back (an initialised
+   session's NaN threshold), in round-to-nearest: exit 1, no INI, the export's own diagnostic. Its startup-refusal
+   control (FE_DOWNWARD) is test_print_config_fails_without_a_number(). */
+static int
+test_print_config_fails_on_a_nan_threshold(void) {
+    boot_session session;
+    if (boot_session_open(&session) != 0) {
+        return 1;
+    }
+    boot_run* run = (boot_run*)calloc(1, sizeof *run);
+    int rc = 0;
+    if (run == NULL) {
+        boot_session_close(&session);
+        return 1;
+    }
+    session.opts->input_warn_db = NAN;
+    static const char* const args[] = {"--print-config", NULL};
+    if (bootstrap_args_in(&session, args, run) != 0 || run->boot != DSD_BOOTSTRAP_ERROR || run->exit_rc != 1
+        || strchr(run->out, '[') != NULL || strstr(run->err, "the effective config was not printed") == NULL
+        || strstr(run->err, "input_warn_db") == NULL) {
+        DSD_FPRINTF(stderr, "--print-config with a NaN threshold: boot %d exit %d\nstdout:\n%s\nstderr:\n%s\n",
+                    run->boot, run->exit_rc, run->out, run->err);
+        rc = 1;
+    }
+    free(run);
+    boot_session_close(&session);
     return rc;
 }
 
@@ -2254,6 +2289,7 @@ main(void) {
     rc |= test_calculator_leaves_no_selector_in_the_session();
     rc |= test_print_config_under_a_comma_locale();
     rc |= test_print_config_fails_without_a_number();
+    rc |= test_print_config_fails_on_a_nan_threshold();
     rc |= test_start_argv_check();
     rc |= test_value_refusal_leaves_files_alone();
     rc |= test_long_playback_name_refused();

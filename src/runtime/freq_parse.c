@@ -3,6 +3,7 @@
  * Copyright (C) 2026 by arancormonk <180709949+arancormonk@users.noreply.github.com>
  */
 
+#include <dsd-neo/platform/c_numeric.h>
 #include <dsd-neo/runtime/freq_parse.h>
 #include <stdlib.h>
 #include <string.h>
@@ -48,7 +49,7 @@ freq_places_factor(int places) {
 static int
 parse_positive_double(const char* text, double* value) {
     char* end = NULL;
-    double parsed = strtod(text, &end);
+    double parsed = dsd_strtod_c(text, &end); /* the "C" locale's '.', whatever the host's (issue #1037) */
     if (end == text || (end && *end != '\0') || parsed <= 0.0) {
         return 0;
     }

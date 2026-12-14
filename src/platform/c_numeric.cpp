@@ -13,6 +13,12 @@
 
 #include <cerrno>
 #include <cfenv>
+#if defined(__SSE__) || defined(__SSE2__) || defined(_M_X64) || (defined(_M_IX86_FP) && _M_IX86_FP >= 1)
+#include <xmmintrin.h>
+#define DSD_C_NUMERIC_HAVE_MXCSR 1
+#else
+#define DSD_C_NUMERIC_HAVE_MXCSR 0
+#endif
 #include <cstdint>
 #include <cstdlib>
 #include <locale.h>
@@ -100,6 +106,13 @@ dsd_c_numeric_init(void) {
         return DSD_C_NUMERIC_ROUNDING; /* a number would not read back as itself (issue #1037) */
     }
 #endif
+#if DSD_C_NUMERIC_HAVE_MXCSR
+    /* SSE arithmetic rounds by MXCSR's own rounding control, which fegetround() need not report (glibc reads x87's
+       on x86-64): a host can set it alone (_MM_SET_ROUNDING_MODE). */
+    if ((_mm_getcsr() & 0x6000U) != 0U) {
+        return DSD_C_NUMERIC_ROUNDING;
+    }
+#endif
     return 0;
 }
 
@@ -128,8 +141,13 @@ dsd_strtod_c(const char* text, char** end) {
 #endif
 }
 
-extern "C" int
-dsd_format_double_c(char* out, size_t out_size, int significant_digits, double value) {
+namespace {
+
+/* @p value as "%.*g" (@p fixed 0) or "%.*f" (@p fixed 1) with @p precision in the "C" locale, with snprintf()'s
+   return: formatted whole first (a fixed 1e308 with 17 decimals fits), then copied as snprintf() would, a sizing call
+   (NULL, 0) and a short buffer included (Windows' _snprintf_s_l returns -1 when it truncates). */
+int
+format_c(char* out, size_t out_size, int fixed, int precision, double value) {
     if (out == nullptr && out_size != 0U) {
         return -1;
     }
@@ -137,20 +155,19 @@ dsd_format_double_c(char* out, size_t out_size, int significant_digits, double v
         out[0] = '\0'; /* what a refusal leaves */
     }
     const c_locale_t loc = c_numeric_locale();
-    if (significant_digits < 1 || significant_digits > 40 || !c_numeric_locale_exists(loc)) {
+    if (!c_numeric_locale_exists(loc)) {
         return -1;
     }
-    /* Formatted whole first (40 digits, a sign, a point and an exponent fit), then copied as snprintf() would: the
-       same return on every platform, a sizing call (NULL, 0) and a short buffer included (Windows' _snprintf_s_l
-       returns -1 when it truncates). */
-    char text[64];
+    char text[352];
 #if DSD_PLATFORM_WIN_NATIVE
-    const int len = _snprintf_s_l(text, sizeof text, _TRUNCATE, "%.*g", loc, significant_digits, value);
+    const int len = fixed ? _snprintf_s_l(text, sizeof text, _TRUNCATE, "%.*f", loc, precision, value)
+                          : _snprintf_s_l(text, sizeof text, _TRUNCATE, "%.*g", loc, precision, value);
 #else
     int len = -1;
     {
         const c_numeric_scope scope(loc);
-        len = DSD_SNPRINTF(text, sizeof text, "%.*g", significant_digits, value);
+        len = fixed ? DSD_SNPRINTF(text, sizeof text, "%.*f", precision, value)
+                    : DSD_SNPRINTF(text, sizeof text, "%.*g", precision, value);
     }
 #endif
     if (len < 0 || static_cast<size_t>(len) >= sizeof text) {
@@ -162,6 +179,30 @@ dsd_format_double_c(char* out, size_t out_size, int significant_digits, double v
         out[copied] = '\0';
     }
     return len;
+}
+
+} // namespace
+
+extern "C" int
+dsd_format_double_c(char* out, size_t out_size, int significant_digits, double value) {
+    if (significant_digits < 1 || significant_digits > 40) {
+        if (out != nullptr && out_size > 0U) {
+            out[0] = '\0';
+        }
+        return -1;
+    }
+    return format_c(out, out_size, 0, significant_digits, value);
+}
+
+extern "C" int
+dsd_format_fixed_c(char* out, size_t out_size, int decimals, double value) {
+    if (decimals < 0 || decimals > 17) {
+        if (out != nullptr && out_size > 0U) {
+            out[0] = '\0';
+        }
+        return -1;
+    }
+    return format_c(out, out_size, 1, decimals, value);
 }
 
 extern "C" int
