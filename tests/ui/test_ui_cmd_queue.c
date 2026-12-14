@@ -18759,7 +18759,9 @@ test_replay_patch_leaving_an_unstartable_input(void) {
     }
     int rc = 0;
 
-    /* The issue's patch: a sourceless file_path = IFAUDIO with a YSF [mode], over a saved a.wav. */
+    /* The issue's patch: a sourceless file_path = IFAUDIO with a YSF [mode], over a saved a.wav. The merged file input's
+       own check (cfg_check_retained_file_patch(), issue #1037) answers before the merged-input check; either refuses the
+       whole patch. */
     dsd_user_config_init(&held);
     held.has_input = 1;
     held.input_source = DSDCFG_INPUT_FILE;
@@ -18772,7 +18774,8 @@ test_replay_patch_leaving_an_unstartable_input(void) {
     cfg.decode_mode = DSDCFG_MODE_YSF;
     rc |= submit_config(opts, state, &cfg, "replay file_path IFAUDIO");
     rc |= expect_replay_patch_refused("replay file_path IFAUDIO", opts, state,
-                                      "Config not applied: [input] file_path is an IF audio input", DSDCFG_INPUT_FILE);
+                                      "Config not applied: [input] file_path is no file a running session opens",
+                                      DSDCFG_INPUT_FILE);
     static dsdneoUserConfig saved;
     DSD_MEMSET(&saved, 0, sizeof saved);
     (void)dsd_user_config_retained_input(state, &saved);
@@ -18796,7 +18799,8 @@ test_replay_patch_leaving_an_unstartable_input(void) {
     cfg.decode_mode = DSDCFG_MODE_YSF;
     rc |= submit_config(opts, state, &cfg, "replay source file");
     rc |= expect_replay_patch_refused("replay source file", opts, state,
-                                      "Config not applied: [input] file_path is an IF audio input", DSDCFG_INPUT_PULSE);
+                                      "Config not applied: [input] file_path is no file a running session opens",
+                                      DSDCFG_INPUT_PULSE);
     freeState(state);
 
     /* B26: a saved file input holding a refused rtl_serial beside an RTL-SDR frequency; source = "rtl" alone. */
