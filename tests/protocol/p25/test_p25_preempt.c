@@ -1020,6 +1020,15 @@ main(void) {
     int rc = 0;
     static dsd_opts opts;
     static dsd_state st;
+    /* The fixture publishes the runtime config for its preemption timing: the state machine's own timers from their
+       defaults, whatever is exported (issue #1037). */
+    static const char* const exported[] = {
+        "DSD_NEO_P25_HANGTIME",       "DSD_NEO_P25_GRANT_TIMEOUT", "DSD_NEO_P25_CC_GRACE",
+        "DSD_NEO_P25_VC_GRACE",       "DSD_NEO_P25_MAC_HOLD",      "DSD_NEO_P25_VOICE_HOLD",
+        "DSD_NEO_P25P1_ERR_HOLD_PCT", "DSD_NEO_P25P1_ERR_HOLD_S",  "DSD_NEO_P25_WD_MS"};
+    for (size_t i = 0; i < sizeof exported / sizeof exported[0]; i++) {
+        (void)dsd_test_unsetenv(exported[i]);
+    }
     dsd_decode_clock_use_test(1000000000ULL);
     dsd_trunk_tuning_hooks_set((dsd_trunk_tuning_hooks){
         .tune_to_freq_request = test_tune_request,

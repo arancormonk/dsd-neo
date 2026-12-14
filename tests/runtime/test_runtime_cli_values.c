@@ -627,7 +627,7 @@ test_numbers_reach_the_runtime_config(void) {
         if (cli_parse(args, NULL, &run) != 0) {
             return 1;
         }
-        dsd_neo_config_init();
+        /* the snapshot as the parse left it (D9: it publishes what it set; no refresh here) */
         const dsdneoRuntimeConfig* c = dsd_neo_get_config();
         rc |= num_check("accepted values parse", run.rc == DSD_PARSE_CONTINUE && c != NULL, &run);
         if (c) {
@@ -656,8 +656,7 @@ test_numbers_reach_the_runtime_config(void) {
         if (cli_parse(args, NULL, &run) != 0) {
             return 1;
         }
-        dsd_neo_config_init();
-        const dsdneoRuntimeConfig* c = dsd_neo_get_config();
+        const dsdneoRuntimeConfig* c = dsd_neo_get_config(); /* as the parse published it */
         static const char* const names[] = {"DSD_NEO_AUTO_PPM_SNR_DB", "DSD_NEO_P25_VC_GRACE", "DSD_NEO_INPUT_WARN_DB"};
         static const double want[] = {2.2250738585072014e-308, 1e-300, -2.2250738585072014e-308};
         int ok = run.rc == DSD_PARSE_CONTINUE && c != NULL && c->auto_ppm_snr_db_is_set && c->p25_vc_grace_is_set
@@ -986,7 +985,10 @@ refresh_gate_hold(void* ctx) {
 }
 
 static DSD_THREAD_RETURN_TYPE
-refresh_thread(void* arg) {
+#if DSD_PLATFORM_WIN_NATIVE
+    __stdcall
+#endif
+    refresh_thread(void* arg) {
     (void)arg;
     dsd_neo_config_init();
     DSD_THREAD_RETURN;
