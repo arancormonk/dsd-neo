@@ -137,6 +137,21 @@ copy_text_value(char* dst, size_t dst_size, const char* src) {
     dst[dst_size - 1] = '\0';
 }
 
+/* @p src whole into @p dst, or nothing, logged, when it is longer than @p dst holds: the numbers in it are read whole,
+   and a value cut to fit would read as another (a Soapy gain "IFGR:.5000...oops" cut to ".5"; issue #1037). The key
+   keeps its previous or default value. */
+static void
+copy_whole_text_value(const char* key, char* dst, size_t dst_size, const char* src) {
+    if (!dst || dst_size == 0) {
+        return;
+    }
+    if (src && strlen(src) >= dst_size) {
+        LOG_WARN("Config: %s is longer than %zu bytes; keeping previous/default value\n", key, dst_size - 1U);
+        return;
+    }
+    copy_text_value(dst, dst_size, src);
+}
+
 static int
 apply_integer_setting(const char* value, int base_default, user_cfg_parse_mode_t mode, int* setting) {
     int parsed = 0;
@@ -590,9 +605,9 @@ apply_input_rtltcp_soapy_keys(dsdneoUserConfig* cfg, const char* key_lc, const c
     } else if (strcmp(key_lc, "soapy_clock") == 0) {
         copy_text_value(cfg->soapy_clock, sizeof cfg->soapy_clock, val);
     } else if (strcmp(key_lc, "soapy_settings") == 0) {
-        copy_text_value(cfg->soapy_settings, sizeof cfg->soapy_settings, val);
+        copy_whole_text_value(key_lc, cfg->soapy_settings, sizeof cfg->soapy_settings, val);
     } else if (strcmp(key_lc, "soapy_gains") == 0) {
-        copy_text_value(cfg->soapy_gains, sizeof cfg->soapy_gains, val);
+        copy_whole_text_value(key_lc, cfg->soapy_gains, sizeof cfg->soapy_gains, val);
     } else if (strcmp(key_lc, "soapy_bandwidth_hz") == 0) {
         if (apply_integer_setting(val, -1, mode, &cfg->soapy_bandwidth_hz)) {
             cfg->soapy_bandwidth_hz_is_set = 1;

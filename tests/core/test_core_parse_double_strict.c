@@ -42,7 +42,7 @@ main(void) {
     /* Issue #1037: a subnormal is refused by its bits (denormals-are-zero would compare it as 0). */
     assert(!parses("0x1p-1074", -10.0, 10.0, &v));
     assert(!parses("-0x1.0p-1023", -10.0, 10.0, &v));
-    assert(parses("0", -10.0, 10.0, &v) && v == 0.0);
+    assert(parses("0", -10.0, 10.0, &v) && dsd_double_kind_of(v, NULL) == DSD_DOUBLE_ZERO);
 
     /* Issue #1037: the "C" locale's '.' whatever LC_NUMERIC a host set; under a comma locale "1.5" was refused. */
     if (dsd_test_use_comma_numeric_locale() != 0) {

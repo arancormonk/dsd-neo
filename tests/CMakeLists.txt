@@ -2535,7 +2535,8 @@ target_include_directories(
     dsd-neo_test_ysf_frame
     PRIVATE ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/src/protocol/ysf
 )
-target_link_libraries(dsd-neo_test_ysf_frame PRIVATE ${LIBS})
+# dsd_misc.c's squelch text is written in the "C" locale (dsd_format_fixed_c(), issue #1037).
+target_link_libraries(dsd-neo_test_ysf_frame PRIVATE dsd-neo_platform ${LIBS})
 add_test(NAME YSF_FRAME COMMAND dsd-neo_test_ysf_frame)
 
 # The DCH path is driven through GNU ld --wrap seams, like the other wrap tests.

@@ -102,6 +102,20 @@ test_if_gain_text(void) {
             ++g_failures;
         }
     }
+    /* Issue #1037 (gate r11): a gain longer than the parser's copy is refused, never cut: "9.5", 60 zeroes, then "e-1"
+       (1 dB) or "oops", read as 95 tenths once cut to 63 bytes. */
+    for (const char* tail : {"e-1", "oops"}) {
+        std::string text = "9.5";
+        text.append(60U, '0');
+        text += tail;
+        int tenths = 12345;
+        const int rc = rtl_stream_test_parse_if_gain_tenth_db(text.c_str(), &tenths);
+        if (rc == 0) {
+            DSD_FPRINTF(stderr, "FAIL: a %zu-byte IF gain ending '%s' read as %d tenths, want refused\n", text.size(),
+                        tail, tenths);
+            ++g_failures;
+        }
+    }
 }
 
 int

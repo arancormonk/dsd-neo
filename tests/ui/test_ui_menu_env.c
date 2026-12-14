@@ -111,10 +111,11 @@ test_double_env_in_a_comma_locale(void) {
     }
     dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
     (void)dsd_test_unsetenv("DSD_NEO_AUTO_PPM_SNR_DB");
+    /* As the SNR callback does: write, then publish through the menu's re-parse (no refresh of the test's own). */
     env_set_double("DSD_NEO_AUTO_PPM_SNR_DB", 17.5);
     char text[64];
     const char* written = dsd_env_read("DSD_NEO_AUTO_PPM_SNR_DB", text, sizeof text);
-    dsd_neo_config_init();
+    env_reparse_runtime_cfg();
     const dsdneoRuntimeConfig* cfg = dsd_neo_get_config();
     if (written == NULL || strcmp(written, "17.5") != 0 || cfg == NULL || !cfg->auto_ppm_snr_db_is_set
         || !(fabs(cfg->auto_ppm_snr_db - 17.5) <= 1e-12)) {

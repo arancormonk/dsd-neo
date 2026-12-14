@@ -16,6 +16,7 @@
 #include <dsd-neo/core/voice_chain.h>
 #include <dsd-neo/fec/trellis.h>
 #include <dsd-neo/fec/viterbi.h>
+#include <dsd-neo/platform/c_numeric.h>
 #include <dsd-neo/runtime/number_text.h>
 #include <math.h>
 #include <stdint.h>
@@ -669,8 +670,12 @@ dsd_squelch_format(double mean_power, const char* unit, char* out, size_t out_si
         DSD_SNPRINTF(out, out_size, "off");
         return 0;
     }
-    char db[32];
-    (void)dsd_number_text(db, sizeof db, pwr_to_dB(mean_power), 0, 1, 0);
+    /* The "C" locale's '.', as the squelch parser reads a threshold back (issue #1037), without a negative zero. */
+    char db[400];
+    if (dsd_format_fixed_c(db, sizeof db, 1, pwr_to_dB(mean_power)) < 0) {
+        db[0] = '\0';
+    }
+    (void)dsd_number_text_drop_negative_zero(db, 0);
     DSD_SNPRINTF(out, out_size, "%s%s", db, unit ? unit : "");
     return 0;
 }

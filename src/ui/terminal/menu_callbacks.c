@@ -1227,7 +1227,14 @@ cb_auto_ppm_snr(void* v, int ok, double d) {
     if (!ok) {
         return;
     }
+    /* 0..60 dB, as --auto-ppm-snr takes it (issue #1037): anything else (NaN included) keeps the setting, which the
+       runtime would otherwise replace with its 6 dB default. */
+    if (!(d >= 0.0 && d <= 60.0)) {
+        ui_statusf("Auto-PPM SNR must be 0 to 60 dB; kept the current setting");
+        return;
+    }
     env_set_double("DSD_NEO_AUTO_PPM_SNR_DB", d);
+    env_reparse_runtime_cfg(); /* the controller reads the published config */
 }
 
 void

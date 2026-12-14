@@ -9,12 +9,15 @@
 #include <dsd-neo/core/state.h>
 #include <dsd-neo/fec/trellis.h>
 #include <dsd-neo/fec/viterbi.h>
+#include <locale.h>
 #include <math.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <string.h>
 
 #include "dsd-neo/core/safe_api.h"
 #include "dsd-neo/core/state_fwd.h"
+#include "locale_test_support.h"
 
 static void
 test_trellis_and_viterbi_helpers(void) {
@@ -183,11 +186,31 @@ test_audio_filter_helpers(void) {
     assert(empty[0] == 1234);
 }
 
+/* Issue #1037 (gate r11): a configured threshold is written with the '.' the squelch parser reads, whatever LC_NUMERIC a
+   host set (the startup notice said "-65,5dB" under a comma locale). */
+static void
+test_squelch_format_in_a_comma_locale(void) {
+    if (dsd_test_use_comma_numeric_locale() == NULL) {
+        printf("CORE_MISC_POWER_FILTERS: no comma-decimal locale installed; the locale check is skipped\n");
+        return;
+    }
+    char out[32];
+    const int rc = dsd_squelch_format(dB_to_pwr(-65.5), "dB", out, sizeof out);
+    char zero[32];
+    const int zrc = dsd_squelch_format(0.995, " dB", zero, sizeof zero);
+    (void)setlocale(LC_NUMERIC, "C");
+    if (rc != 0 || strcmp(out, "-65.5dB") != 0 || zrc != 0 || strcmp(zero, "0.0 dB") != 0) {
+        DSD_FPRINTF(stderr, "squelch format under a comma locale: '%s', '%s'\n", out, zero);
+        assert(0);
+    }
+}
+
 int
 main(void) {
     test_trellis_and_viterbi_helpers();
     test_power_helpers();
     test_squelch_contract_helpers();
+    test_squelch_format_in_a_comma_locale();
     test_audio_filter_helpers();
     return 0;
 }

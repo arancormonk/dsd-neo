@@ -628,8 +628,9 @@ ui_prompt_open_int_async(const char* title, int initial, ui_prompt_int_done_fn c
 void
 ui_prompt_open_double_async(const char* title, double initial, ui_prompt_double_done_fn cb, void* user_ctx) {
     char pre[64];
-    /* The text the prompt reads back: the "C" locale's '.', as dsd_parse_double_strict() reads it (issue #1037). */
-    if (dsd_format_fixed_c(pre, sizeof pre, 6, initial) < 0) {
+    /* The text the prompt reads back as the same value: the "C" locale's '.', as dsd_parse_double_strict() reads it,
+       and every digit it needs (issue #1037: "%.6f" turned 1e-20 into 0 when the prompt was accepted unchanged). */
+    if (dsd_format_double_round_trip_c(pre, sizeof pre, initial) < 0) {
         pre[0] = '\0';
     }
     PromptDblCtx* pdc = (PromptDblCtx*)calloc(1, sizeof(PromptDblCtx));

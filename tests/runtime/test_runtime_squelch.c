@@ -721,11 +721,15 @@ test_level_in_a_comma_locale(void) {
     dsd_squelch_setting s;
     char err[128] = {0};
     const int rc = dsd_squelch_setting_parse("-65.5", &s, err, sizeof err);
+    /* Gate r11: and the setting is written back with the same '.'. */
+    char text[64] = {0};
+    const int frc = rc == 0 ? dsd_squelch_setting_format(&s, text, sizeof text) : -1;
     (void)setlocale(LC_NUMERIC, "C");
-    if (rc != 0) {
-        DSD_FPRINTF(stderr, "'-65.5' refused under a comma locale: %s\n", err);
+    if (rc != 0 || frc != 0 || strcmp(text, "-65.5 dB") != 0) {
+        DSD_FPRINTF(stderr, "'-65.5' under a comma locale: %s, written '%s'\n", err, text);
     }
     assert(rc == 0 && s.mode == DSD_SQUELCH_MODE_LEVEL);
+    assert(frc == 0 && strcmp(text, "-65.5 dB") == 0);
 }
 
 int

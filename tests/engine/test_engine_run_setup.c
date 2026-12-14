@@ -35,6 +35,7 @@
 #include <dsd-neo/runtime/input_failure.h>
 #include <dsd-neo/runtime/log.h>
 #include <dsd-neo/runtime/squelch.h>
+#include <locale.h>
 #include <math.h>
 #include <signal.h>
 #include <stdbool.h>
@@ -47,6 +48,7 @@
 #include "dsd-neo/core/safe_api.h"
 #include "dsd-neo/core/state_fwd.h"
 #include "dsd-neo/io/rtl_stream_fwd.h"
+#include "locale_test_support.h"
 #include "test_env.h"
 #include "test_support.h"
 
@@ -1394,6 +1396,31 @@ test_soapy_banner_names_the_analog_default(void) {
     return test_rc;
 }
 
+/* Issue #1037 (gate r11): the tuning notice quotes a configured squelch with the '.' the parser reads, whatever
+   LC_NUMERIC a host set (SQ=-65,5dB under a comma locale). */
+static int
+test_banner_squelch_in_a_comma_locale(void) {
+    if (dsd_test_use_comma_numeric_locale() == NULL) {
+        printf("ENGINE_RUN_SETUP: no comma-decimal locale installed; the banner locale check is skipped\n");
+        return 0;
+    }
+    dsd_opts* opts = NULL;
+    dsd_state* state = NULL;
+    if (init_test_runtime(&opts, &state) != 0) {
+        (void)setlocale(LC_NUMERIC, "C");
+        return 1;
+    }
+    DSD_SNPRINTF(opts->audio_in_dev, sizeof opts->audio_in_dev, "%s", "soapy:driver=airspy:162.475M:30:0:48:-65.5:2");
+    char banner[8192] = {0};
+    int rc = 0;
+    const int ran = run_lifecycle_capturing_banner(opts, state, banner, sizeof banner, &rc);
+    (void)setlocale(LC_NUMERIC, "C");
+    int test_rc = ran != 0 ? 1 : 0;
+    test_rc |= expect_contains("the banner's squelch in the C locale", banner, "SQ=-65.5dB");
+    free_test_runtime(opts, state);
+    return test_rc;
+}
+
 /* A small cu8 capture with its sidecar in @p dir; @p out_metadata_path receives the sidecar's path. */
 static int
 write_replay_capture(const char* dir, char* out_metadata_path, size_t out_metadata_path_size) {
@@ -2721,6 +2748,7 @@ main(void) {
     rc |= test_rtltcp_invalid_and_partial_tuning_tokens();
     rc |= test_soapy_setup_normalizes_args_and_tuning();
     rc |= test_soapy_banner_names_the_analog_default();
+    rc |= test_banner_squelch_in_a_comma_locale();
     rc |= test_iq_replay_guard_and_requested_setup();
     rc |= test_lifecycle_hooks_start_after_setup_and_stop_before_cleanup();
 #ifdef SIGHUP

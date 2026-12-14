@@ -10708,6 +10708,9 @@ stream_open_parse_if_gain_tenth_db(const char* gain_text, int* gain_tenth_out) {
         return -1;
     }
     char gbuf[64];
+    if (strlen(gain_text) >= sizeof gbuf) {
+        return -1; /* refused, never cut: a cut "9.5000...e-1" reads as 9.5 dB (issue #1037) */
+    }
     DSD_SNPRINTF(gbuf, sizeof gbuf, "%s", gain_text);
     size_t gl = strlen(gbuf);
     if (gl >= 2 && (gbuf[gl - 1] == 'B' || gbuf[gl - 1] == 'b')) {
@@ -10848,6 +10851,10 @@ stream_open_apply_runtime_controls(const dsd_opts* opts, RadioSourceKind source_
     /* Offset tuning waits for the sample rate (controller_apply_initial_offset_tuning()). */
     stream_open_apply_xtal_control(cfg);
     stream_open_apply_testmode(cfg);
+    if (cfg->rtl_if_gains_too_long) {
+        LOG_WARN("WARNING: DSD_NEO_RTL_IF_GAINS is longer than %d bytes; no IF gain is set from it\n",
+                 (int)sizeof cfg->rtl_if_gains - 1);
+    }
     if (cfg->rtl_if_gains_is_set && cfg->rtl_if_gains[0] != '\0') {
         stream_open_apply_if_gains_config(rtl_device_handle, cfg->rtl_if_gains);
     }

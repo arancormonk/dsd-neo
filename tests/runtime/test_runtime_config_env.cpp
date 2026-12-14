@@ -12,6 +12,7 @@
 
 #include <cmath>
 #include <dsd-neo/core/opts.h>
+#include <dsd-neo/dsp/costas.h>
 #include <dsd-neo/platform/c_numeric.h>
 #include <dsd-neo/platform/platform.h>
 #include <dsd-neo/platform/threading.h>
@@ -20,6 +21,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <string>
 #include "dsd-neo/core/opts_fwd.h"
 #include "dsd-neo/core/safe_api.h"
 #include "test_env.h"
@@ -2667,6 +2669,30 @@ test_env_subnormals_refused_under_daz(void) {
    closer than DBL_EPSILON. Two sessions, 1e-20 then 0. */
 /* Gate r10: an environment number is zero or normal by its bits: a subnormal DSD_NEO_TED_GAIN passed the finite check and
    was taken (clamped to 0.01); it is no setting, so the default stands. */
+/* Gate r11: a Costas number the reader refuses (nan, inf) is no setting: the default stands, never an explicit 0. And a
+   DSD_NEO_RTL_IF_GAINS longer than the config holds is refused, never cut (a cut stage could read as another gain). */
+static int
+test_env_refusals_keep_defaults(void) {
+    unset_all_runtime_env();
+    setenv("DSD_NEO_COSTAS_BW", "nan", 1);
+    setenv("DSD_NEO_COSTAS_DAMPING", "inf", 1);
+    std::string gains = "0:9.5";
+    gains.append(1100U, '0');
+    setenv("DSD_NEO_RTL_IF_GAINS", gains.c_str(), 1);
+    dsd_neo_config_init();
+    const dsdneoRuntimeConfig* c = dsd_neo_get_config();
+    int rc = expect(c != nullptr && !c->costas_bw_is_set && !c->costas_damping_is_set, 1707,
+                    "refused Costas numbers are no setting");
+    rc |= expect(c != nullptr && std::fabs(c->costas_loop_bw - dsd_neo_costas_default_loop_bw()) <= 1e-12
+                     && std::fabs(c->costas_damping - dsd_neo_costas_default_damping()) <= 1e-12,
+                 1708, "refused Costas numbers keep the defaults");
+    rc |= expect(c != nullptr && !c->rtl_if_gains_is_set && c->rtl_if_gains_too_long && c->rtl_if_gains[0] == '\0',
+                 1709, "an overlong DSD_NEO_RTL_IF_GAINS is refused, not cut");
+    unset_all_runtime_env();
+    dsd_neo_config_init();
+    return rc;
+}
+
 static int
 test_env_subnormal_is_no_setting(void) {
     unset_all_runtime_env();
@@ -2888,6 +2914,7 @@ main(void) {
     rc |= test_env_subnormals_refused_under_daz();
     rc |= test_snapshot_tells_zero_from_tiny();
     rc |= test_env_subnormal_is_no_setting();
+    rc |= test_env_refusals_keep_defaults();
     if (rc != 0) {
         return rc;
     }

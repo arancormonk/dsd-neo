@@ -252,6 +252,7 @@ config_snapshot_equals_block_c(const dsdneoRuntimeConfig& lhs, const dsdneoRunti
     CONFIG_EQ_FIELD(rtl_testmode_is_set);
     CONFIG_EQ_FIELD(rtl_testmode_enable);
     CONFIG_EQ_FIELD(rtl_if_gains_is_set);
+    CONFIG_EQ_FIELD(rtl_if_gains_too_long);
     CONFIG_EQ_FIELD(rtl_verify_is_set);
     CONFIG_EQ_FIELD(rtl_verify_enable);
     CONFIG_EQ_FIELD(rtl_verify_attempts_is_set);
@@ -1111,8 +1112,10 @@ static void
 config_init_rtl_if_gains_and_tuner_bw(dsdneoRuntimeConfig& c) {
     const dsd_env_value rig_value("DSD_NEO_RTL_IF_GAINS");
     const char* rig = rig_value.c_str();
-    c.rtl_if_gains_is_set = env_is_set(rig);
-    env_copy_str(c.rtl_if_gains, sizeof c.rtl_if_gains, rig);
+    /* A value longer than the copy holds is refused, never cut: a cut stage could read as another gain (issue #1037). */
+    c.rtl_if_gains_too_long = env_is_set(rig) && strlen(rig) >= sizeof c.rtl_if_gains ? 1 : 0;
+    c.rtl_if_gains_is_set = env_is_set(rig) && !c.rtl_if_gains_too_long ? 1 : 0;
+    env_copy_str(c.rtl_if_gains, sizeof c.rtl_if_gains, c.rtl_if_gains_too_long ? NULL : rig);
 
     const dsd_env_value rv_value("DSD_NEO_RTL_VERIFY");
     const char* rv = rv_value.c_str();
@@ -1249,20 +1252,13 @@ config_init_costas(dsdneoRuntimeConfig& c) {
     const char* cbw = cbw_value.c_str();
     const dsd_env_value cdp_value("DSD_NEO_COSTAS_DAMPING");
     const char* cdp = cdp_value.c_str();
-    c.costas_bw_is_set = env_is_set(cbw);
-    c.costas_damping_is_set = env_is_set(cdp);
-    if (c.costas_bw_is_set) {
-        double v = 0.0;
-        c.costas_loop_bw = env_parse_double_strict(cbw, &v) ? v : 0.0;
-    } else {
-        c.costas_loop_bw = dsd_neo_costas_default_loop_bw();
-    }
-    if (c.costas_damping_is_set) {
-        double v = 0.0;
-        c.costas_damping = env_parse_double_strict(cdp, &v) ? v : 0.0;
-    } else {
-        c.costas_damping = dsd_neo_costas_default_damping();
-    }
+    /* Set only by a number the reader takes: a refused one (nan, inf, junk) keeps the default, as every other numeric
+       environment reader does (issue #1037), never an explicit 0. */
+    double v = 0.0;
+    c.costas_bw_is_set = env_parse_double_strict(cbw, &v) ? 1 : 0;
+    c.costas_loop_bw = c.costas_bw_is_set ? v : dsd_neo_costas_default_loop_bw();
+    c.costas_damping_is_set = env_parse_double_strict(cdp, &v) ? 1 : 0;
+    c.costas_damping = c.costas_damping_is_set ? v : dsd_neo_costas_default_damping();
 }
 
 static void

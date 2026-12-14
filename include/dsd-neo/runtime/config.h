@@ -356,6 +356,7 @@ typedef struct dsdneoRuntimeConfig {
     int rtl_testmode_is_set;
     int rtl_testmode_enable;
     int rtl_if_gains_is_set;
+    int rtl_if_gains_too_long; /* DSD_NEO_RTL_IF_GAINS was longer than rtl_if_gains holds: refused, not set */
     int rtl_verify_is_set;
     int rtl_verify_enable;
     int rtl_verify_attempts_is_set;

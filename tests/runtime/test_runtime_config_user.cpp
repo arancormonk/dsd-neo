@@ -7394,6 +7394,44 @@ load_config_bytes(const std::string& ini, dsdneoUserConfig* cfg) {
     return load_rc;
 }
 
+/* Issue #1037 (gate r11): soapy_gains and soapy_settings hold numbers read whole later; a value longer than the key holds
+   is refused with a warning (the key keeps its default), never cut: "IFGR:.5", 504 zeroes and "oops" was kept as its
+   first 511 bytes, which read as a 0.5 dB gain. Through the loader and on into the session's options. */
+static int
+test_soapy_values_too_long_refused(void) {
+    int rc = 0;
+    for (const char* key : {"soapy_gains", "soapy_settings"}) {
+        std::string value = std::string(key[6] == 'g' ? "IFGR:.5" : "rfgain=.5");
+        value.append(key[6] == 'g' ? 504U : 1020U, '0');
+        value += "oops";
+        const std::string ini = std::string("[input]\nsource = \"soapy\"\n") + key + " = \"" + value + "\"\n";
+        dsdneoUserConfig cfg;
+        g_log_text[0] = '\0';
+        const int loaded = load_config_bytes(ini, &cfg);
+        const char* kept = key[6] == 'g' ? cfg.soapy_gains : cfg.soapy_settings;
+        if (loaded != 0 || kept[0] != '\0' || strstr(g_log_text, key) == nullptr
+            || strstr(g_log_text, "is longer than") == nullptr) {
+            DSD_FPRINTF(stderr, "FAIL: an overlong %s: load %d, kept %zu bytes, log '%.200s'\n", key, loaded,
+                        strlen(kept), g_log_text);
+            rc |= 1;
+            continue;
+        }
+        auto* opts = static_cast<dsd_opts*>(calloc(1, sizeof(dsd_opts)));
+        auto* state = static_cast<dsd_state*>(calloc(1, sizeof(dsd_state)));
+        if (opts != nullptr && state != nullptr) {
+            dsd_apply_user_config_to_opts(&cfg, opts, state);
+            const char* applied = key[6] == 'g' ? opts->soapy_gains : opts->soapy_settings;
+            if (applied[0] != '\0') {
+                DSD_FPRINTF(stderr, "FAIL: an overlong %s reached the options (%zu bytes)\n", key, strlen(applied));
+                rc |= 1;
+            }
+        }
+        free(opts);
+        free(state);
+    }
+    return rc;
+}
+
 /* Issue #931 (gate r2): the reader counts the bytes it reads. A line holding a NUL is one invalid line, consumed whole:
    neither the part before the NUL nor, in an oversized line, the bytes past the buffer are read as a setting, and the
    warning quotes none of it. A line of exactly 8191 bytes loads the same with LF and with CRLF after it. */
@@ -9778,6 +9816,7 @@ main(void) {
     rc |= test_recording_rdio_credentials_too_long();
     rc |= test_config_line_too_long_dropped_whole();
     rc |= test_config_line_nul_and_crlf();
+    rc |= test_soapy_values_too_long_refused();
     rc |= test_recording_refused_number_not_quoted();
 #if defined(DSD_TEST_FAULT_READS)
     rc |= test_config_read_error_mid_line();

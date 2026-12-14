@@ -289,8 +289,12 @@ dsd_squelch_setting_format(const dsd_squelch_setting* s, char* out, size_t out_s
     if (db < -120.0) {
         db = -120.0;
     }
-    char num[32];
-    (void)dsd_number_text(num, sizeof num, db, 0, 1, 0);
+    /* The "C" locale's '.', as the squelch parser reads it back (issue #1037), without a negative zero. */
+    char num[400];
+    if (dsd_format_fixed_c(num, sizeof num, 1, db) < 0) {
+        num[0] = '\0';
+    }
+    (void)dsd_number_text_drop_negative_zero(num, 0);
     DSD_SNPRINTF(out, out_size, "%s dB", num);
     return 0;
 }
