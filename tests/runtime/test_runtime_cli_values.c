@@ -743,16 +743,23 @@ test_dead_p25_options_say_so(void) {
     return rc;
 }
 
-/* D7 (B21): a numeric option whose session override cannot be set is refused, never only logged: the runtime would
+/* D7 (B21): a numeric option (or a switch the runtime config reads) whose session override cannot be set is refused, never only logged: the runtime would
    otherwise run with the value it had. The host layer is filled so no new name fits. */
 static int
 test_numbers_refused_when_the_override_fails(void) {
     static const char* const cases[][4] = {
-        {"--p25-vc-grace", "1", NULL, NULL},          {"--p25-cc-grace", "4", NULL, NULL},
-        {"--p25-mac-hold", "1", NULL, NULL},          {"--p25-p1-err-hold-pct", "20", NULL, NULL},
-        {"--p25-p1-err-hold-sec", "6", NULL, NULL},   {"--auto-ppm-snr", "8", NULL, NULL},
-        {"--input-level-warn-db", "-30", NULL, NULL}, {"--input-volume", "3", NULL, NULL},
+        {"--p25-vc-grace", "1", NULL, NULL},
+        {"--p25-cc-grace", "4", NULL, NULL},
+        {"--p25-mac-hold", "1", NULL, NULL},
+        {"--p25-p1-err-hold-pct", "20", NULL, NULL},
+        {"--p25-p1-err-hold-sec", "6", NULL, NULL},
+        {"--auto-ppm-snr", "8", NULL, NULL},
+        {"--input-level-warn-db", "-30", NULL, NULL},
+        {"--input-volume", "3", NULL, NULL},
         {"--p25-min-follow-dwell", "2", NULL, NULL},
+        /* the two switches whose variable the runtime config reads: a host-set 0 would otherwise win */
+        {"--auto-ppm", NULL, NULL, NULL},
+        {"--rtltcp-autotune", NULL, NULL, NULL},
     };
     static char names[DSD_ENV_MAX_NAMES][32];
     int filled = 0;

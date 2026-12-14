@@ -2048,7 +2048,10 @@ cli_parse_tetra_net(const char* spec, dsd_opts* opts) {
         if (strcmp(argv[i], "--rtltcp-autotune") == 0) {                                                               \
             opts->rtltcp_autotune = 1;                                                                                 \
             analog_cli_seen |= CLI_RTLTCP_AUTOTUNE_SEEN;                                                               \
-            (void)cli_env_override("DSD_NEO_TCP_AUTOTUNE", "1");                                                       \
+            if (cli_env_override("DSD_NEO_TCP_AUTOTUNE", "1") != 0) {                                                  \
+                cli_set_exit_rc(out_exit_rc, 1);                                                                       \
+                return DSD_PARSE_ERROR;                                                                                \
+            }                                                                                                          \
             continue;                                                                                                  \
         }                                                                                                              \
         if (strcmp(argv[i], "--rtl-udp-control") == 0) {                                                               \
@@ -2750,7 +2753,10 @@ cli_parse_tetra_net(const char* spec, dsd_opts* opts) {
         if (strcmp(argv[i], "--auto-ppm") == 0) {                                                                      \
             opts->rtl_auto_ppm = 1;                                                                                    \
             analog_cli_seen |= CLI_AUTO_PPM_SEEN;                                                                      \
-            (void)cli_env_override("DSD_NEO_AUTO_PPM", "1");                                                           \
+            if (cli_env_override("DSD_NEO_AUTO_PPM", "1") != 0) {                                                      \
+                cli_set_exit_rc(out_exit_rc, 1);                                                                       \
+                return DSD_PARSE_ERROR;                                                                                \
+            }                                                                                                          \
             continue;                                                                                                  \
         }                                                                                                              \
         if (strcmp(argv[i], "--frontend") == 0) {                                                                      \
