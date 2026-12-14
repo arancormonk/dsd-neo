@@ -288,8 +288,7 @@ foreach(_ARCH_RULES_REL IN LISTS _ARCH_RULES_FILES)
                     "ARCH_RULES: ${_ARCH_RULES_REL}: audio_error_internal.h defines a static store and may only be included by a mutually exclusive audio backend under src/platform/"
                 )
                 math(
-                    EXPR
-                    _ARCH_RULES_VIOLATIONS
+                    EXPR _ARCH_RULES_VIOLATIONS
                     "${_ARCH_RULES_VIOLATIONS} + 1"
                 )
             endif()
@@ -317,8 +316,7 @@ foreach(_ARCH_RULES_REL IN LISTS _ARCH_RULES_FILES)
                     "ARCH_RULES: ${_ARCH_RULES_REL}: public frontend headers must use app-control boundary, not '${_ARCH_RULES_HEADER}'"
                 )
                 math(
-                    EXPR
-                    _ARCH_RULES_VIOLATIONS
+                    EXPR _ARCH_RULES_VIOLATIONS
                     "${_ARCH_RULES_VIOLATIONS} + 1"
                 )
                 continue()
@@ -443,8 +441,7 @@ foreach(_ARCH_RULES_REL IN LISTS _ARCH_RULES_FILES)
                     "ARCH_RULES: ${_ARCH_RULES_REL}: forbidden curses wrapper include '${_ARCH_RULES_HEADER}'"
                 )
                 math(
-                    EXPR
-                    _ARCH_RULES_VIOLATIONS
+                    EXPR _ARCH_RULES_VIOLATIONS
                     "${_ARCH_RULES_VIOLATIONS} + 1"
                 )
             endif()
@@ -460,8 +457,7 @@ foreach(_ARCH_RULES_REL IN LISTS _ARCH_RULES_FILES)
                     "ARCH_RULES: ${_ARCH_RULES_REL}: forbidden libusb include '${_ARCH_RULES_HEADER}' (libusb is confined to src/io/radio/rtl_usb_identity.cpp)"
                 )
                 math(
-                    EXPR
-                    _ARCH_RULES_VIOLATIONS
+                    EXPR _ARCH_RULES_VIOLATIONS
                     "${_ARCH_RULES_VIOLATIONS} + 1"
                 )
             endif()
@@ -485,8 +481,7 @@ foreach(_ARCH_RULES_REL IN LISTS _ARCH_RULES_FILES)
                     "ARCH_RULES: ${_ARCH_RULES_REL}: forbidden curses include '${_ARCH_RULES_HEADER}'"
                 )
                 math(
-                    EXPR
-                    _ARCH_RULES_VIOLATIONS
+                    EXPR _ARCH_RULES_VIOLATIONS
                     "${_ARCH_RULES_VIOLATIONS} + 1"
                 )
             endif()
@@ -503,8 +498,7 @@ foreach(_ARCH_RULES_REL IN LISTS _ARCH_RULES_FILES)
                     "ARCH_RULES: ${_ARCH_RULES_REL}: forbidden Qt include '${_ARCH_RULES_HEADER}' (Qt is confined to src/ui/qt/)"
                 )
                 math(
-                    EXPR
-                    _ARCH_RULES_VIOLATIONS
+                    EXPR _ARCH_RULES_VIOLATIONS
                     "${_ARCH_RULES_VIOLATIONS} + 1"
                 )
             endif()

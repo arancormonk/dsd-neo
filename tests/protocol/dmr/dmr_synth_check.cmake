@@ -255,8 +255,7 @@ macro(_dmr_synth_place)
         endif()
     endif()
     math(
-        EXPR
-        _pos
+        EXPR _pos
         "${_min_pos} + ((((${_cur_vc} - 1 - ${_min_pos}) % 6) + 6) % 6)"
     )
     math(EXPR _est "${_pos} / 6")

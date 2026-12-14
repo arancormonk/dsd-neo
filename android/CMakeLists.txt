@@ -259,8 +259,7 @@ if(dsd_neo_android_commit_distance GREATER 999)
 endif()
 
 math(
-    EXPR
-    dsd_neo_android_version_code
+    EXPR dsd_neo_android_version_code
     "(${PROJECT_VERSION_MAJOR} * 10000 + ${PROJECT_VERSION_MINOR} * 100 + ${PROJECT_VERSION_PATCH}) * 1000 + ${dsd_neo_android_commit_distance}"
 )
 set_property(
