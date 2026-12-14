@@ -65,6 +65,7 @@
 #include <string.h>
 
 #include "argv_internal.h"
+#include "oneshot_dmr_t3.h"
 
 #if !DSD_PLATFORM_WIN_NATIVE
 #include <unistd.h>
@@ -1873,6 +1874,27 @@ cli_set_trunk_scan_hold(dsd_opts* opts, const char* id, int* out_exit_rc) {
     return 1;
 }
 
+/* @p requested opened as cli_resolve_existing_local_file_option() checks it, the stream kept: NULL (logged, exit 1)
+   when it names no regular file. */
+static FILE*
+cli_open_existing_local_file_option(const char* option_name, const char* requested, char* opened, size_t opened_size,
+                                    int* out_exit_rc) {
+    FILE* fp = dsd_path_fopen_user_read_file(requested, opened, opened_size);
+    if (fp == NULL) {
+        LOG_ERROR("%s must name an existing regular file\n", option_name);
+        cli_set_exit_rc(out_exit_rc, 1);
+    }
+    return fp;
+}
+
+/* The DMR Tier III calculator on @p fp, which it closes: the calculator's exit code. */
+static int
+cli_calc_on_stream(FILE* fp, const char* name) {
+    const int rc = dsd_cli_calc_dmr_t3_lcn_from_stream(fp, name);
+    (void)fclose(fp);
+    return rc;
+}
+
 static int
 cli_resolve_existing_local_file_option(const char* option_name, const char* requested, char* resolved,
                                        size_t resolved_size, int* out_exit_rc) {
@@ -3393,9 +3415,11 @@ cli_parse_tetra_net(const char* spec, dsd_opts* opts) {
     /* --calc-lcn: its settings become the session's overrides the calculator reads, and it runs on the file resolved \
        here. The CSV itself is no override: a later direct parse in this session must not run it again. */  \
     if (calc_csv_cli) {                                                                                                  \
-        char calc_csv_path[DSD_CLI_LOCAL_PATH_MAX];                                                                      \
-        if (!cli_resolve_existing_local_file_option("--calc-lcn", calc_csv_cli, calc_csv_path, sizeof calc_csv_path,     \
-                                                    out_exit_rc)) {                                                      \
+        /* Opened once, here, and read from this open: no second open can find another file (issue #1037). */            \
+        char calc_opened[DSD_CLI_LOCAL_PATH_MAX];                                                                        \
+        FILE* calc_fp = cli_open_existing_local_file_option("--calc-lcn", calc_csv_cli, calc_opened,                     \
+                                                            sizeof calc_opened, out_exit_rc);                            \
+        if (calc_fp == NULL) {                                                                                           \
             return DSD_PARSE_ERROR;                                                                                      \
         }                                                                                                                \
         const struct {                                                                                                   \
@@ -3416,6 +3440,7 @@ cli_parse_tetra_net(const char* spec, dsd_opts* opts) {
             /* The text as given: a frequency keeps its MHz reading. */                                                  \
             if (!cli_number_value(calc_settings[k].option, 0, calc_settings[k].text, &calc_checked, out_exit_rc)         \
                 || cli_env_override(calc_settings[k].env, calc_settings[k].text) != 0) {                                 \
+                (void)fclose(calc_fp);                                                                                   \
                 cli_set_exit_rc(out_exit_rc, 1);                                                                         \
                 return DSD_PARSE_ERROR;                                                                                  \
             }                                                                                                            \
@@ -3423,10 +3448,11 @@ cli_parse_tetra_net(const char* spec, dsd_opts* opts) {
         /* The calculator reads the settings just set: a config that could not be published would run it with the  \
            settings it had. */     \
         if (cli_publish_config(out_exit_rc) != 0) {                                                                      \
+            (void)fclose(calc_fp);                                                                                       \
             return DSD_PARSE_ERROR;                                                                                      \
         }                                                                                                                \
         *out_config_published = 1; /* published, checked, just above: the map is the last word */                        \
-        int rc = dsd_cli_calc_dmr_t3_lcn_from_resolved(calc_csv_path);                                                   \
+        int rc = cli_calc_on_stream(calc_fp, calc_opened);                                                               \
         cli_set_exit_rc(out_exit_rc, rc);                                                                                \
         return DSD_PARSE_ONE_SHOT;                                                                                       \
     }                                                                                                                    \
@@ -3444,13 +3470,14 @@ cli_parse_tetra_net(const char* spec, dsd_opts* opts) {
         return DSD_PARSE_ERROR;                                                                                          \
     }                                                                                                                    \
     if (cfg && cfg->dmr_t3_calc_csv_is_set && cfg->dmr_t3_calc_csv[0] != '\0') {                                         \
-        char calc_csv_env_path[DSD_CLI_LOCAL_PATH_MAX];                                                                  \
-        if (!cli_resolve_existing_local_file_option("DSD_NEO_DMR_T3_CALC_CSV", cfg->dmr_t3_calc_csv,                     \
-                                                    calc_csv_env_path, sizeof calc_csv_env_path, out_exit_rc)) {         \
+        char calc_env_opened[DSD_CLI_LOCAL_PATH_MAX];                                                                    \
+        FILE* calc_env_fp = cli_open_existing_local_file_option("DSD_NEO_DMR_T3_CALC_CSV", cfg->dmr_t3_calc_csv,         \
+                                                                calc_env_opened, sizeof calc_env_opened, out_exit_rc);   \
+        if (calc_env_fp == NULL) {                                                                                       \
             return DSD_PARSE_ERROR;                                                                                      \
         }                                                                                                                \
         *out_config_published = 1; /* published, checked, just above: the map is the last word */                        \
-        int rc = dsd_cli_calc_dmr_t3_lcn_from_resolved(calc_csv_env_path);                                               \
+        int rc = cli_calc_on_stream(calc_env_fp, calc_env_opened);                                                       \
         cli_set_exit_rc(out_exit_rc, rc);                                                                                \
         return DSD_PARSE_ONE_SHOT;                                                                                       \
     }                                                                                                                    \
@@ -3927,9 +3954,11 @@ cli_parse_sound_args(int argc, char** argv, dsd_opts* opts, dsd_state* state, in
 
 int
 dsd_parse_args(int argc, char** argv, dsd_opts* opts, dsd_state* state, int* out_argc, int* out_exit_rc) {
-    /* The "C" numeric locale every number here is read and written in, before anything parses (issue #1037). */
-    if (dsd_c_numeric_init() != 0) {
-        LOG_ERROR("the C numeric locale could not be set up; no number can be read\n");
+    /* The "C" numeric locale every number here is read and written in, and round-to-nearest, before anything parses
+       (issue #1037). */
+    const int numeric_rc = dsd_c_numeric_init();
+    if (numeric_rc != 0) {
+        LOG_ERROR("%s\n", dsd_c_numeric_init_error(numeric_rc));
         cli_set_exit_rc(out_exit_rc, 1);
         return DSD_PARSE_ERROR;
     }

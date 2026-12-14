@@ -87,6 +87,12 @@ FILE* dsd_path_fopen_user_read_file(const char* requested, char* out, size_t out
  */
 FILE* dsd_path_fopen_resolved_read_file(const char* resolved, char* out, size_t out_size);
 
+#ifdef DSD_NEO_TEST_HOOKS
+/* How many opens dsd_path_fopen_resolved_read_file() (and so dsd_path_fopen_user_read_file() and
+   dsd_path_resolve_user_read_file()) has tried. */
+int dsd_path_test_read_opens(void);
+#endif
+
 #ifdef __cplusplus
 }
 #endif

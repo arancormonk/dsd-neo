@@ -113,6 +113,9 @@ it refuses ends with exit code 1 and a message that names the option or the argu
   number and an unpaired calculator setting comes first in the line is reported. Every other value (another number, a
   choice, a key, another long option's empty value) is refused by its own option, in the order the parser reads it,
   and some are judged only on their last occurrence.
+- Numbers are read and written with a `.` whatever the system's locale, and in round-to-nearest. A process whose
+  floating-point rounding mode is another (set by a host program) stops before reading the command line, with exit
+  code 1: `the floating-point rounding mode is not round-to-nearest; no number can be read or written exactly`.
 - These options take any next argument, an option's name included, since their value is a name, a secret or a path
   you pick: `--api-token`, `--api-token-file`, `--rdio-api-key`, `--profile`, `--key-profile-ref`,
   `--trunk-scan-hold`, `--dmr-chan-overrides`, `--dmr-tg-key-csv`, `--p25-bandplan`, `--src-csv`. An empty

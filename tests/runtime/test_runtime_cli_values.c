@@ -22,6 +22,7 @@
 #include <dsd-neo/runtime/cli.h>
 #include <dsd-neo/runtime/config.h>
 #include <dsd-neo/runtime/fp_mode.h>
+#include <dsd-neo/runtime/path_policy.h>
 #include <errno.h>
 #include <fenv.h>
 #include <locale.h>
@@ -1213,6 +1214,55 @@ test_env_calculator_needs_a_published_config(void) {
     return rc;
 }
 
+/* Gate r7: the calculator reads its CSV from the one open that checked it. The direct entry and --calc-lcn used to
+   check the file (an open, closed) and then open it again to read it, so a file swapped in between was the one read;
+   each now opens it once. */
+static int
+test_calculator_opens_its_csv_once(void) {
+    char dir[DSD_TEST_PATH_MAX];
+    char csv[DSD_TEST_PATH_MAX];
+    if (calc_csv_make(dir, sizeof dir, csv, sizeof csv, "F.csv", "freq\n451000000\n451012500\n") != 0) {
+        return 1;
+    }
+    dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
+    dsd_neo_config_init();
+    int rc = 0;
+    cli_capture cap;
+    DSD_MEMSET(&cap, 0, sizeof cap);
+    int direct = -1;
+    int direct_opens = -1;
+    if (cli_capture_begin(&cap) == 0) {
+        const int before = dsd_path_test_read_opens();
+        direct = dsd_cli_calc_dmr_t3_lcn_from_csv(csv);
+        direct_opens = dsd_path_test_read_opens() - before;
+        rc |= cli_capture_end(&cap) == 0 ? 0 : 1;
+    } else {
+        rc = 1;
+    }
+    if (direct != 0 || direct_opens != 1 || strstr(cap.out, "451000000") == NULL) {
+        DSD_FPRINTF(stderr, "the direct calculator: rc %d, %d opens\n%s\n", direct, direct_opens, cap.out);
+        rc = 1;
+    }
+    const char* const args[] = {"dsd-neo", "--calc-lcn", csv, NULL};
+    const int before = dsd_path_test_read_opens();
+    cli_run run;
+    if (cli_parse(args, NULL, &run) != 0) {
+        return 1;
+    }
+    const int cli_opens = dsd_path_test_read_opens() - before;
+    if (run.rc != DSD_PARSE_ONE_SHOT || run.exit_rc != 0 || cli_opens != 1
+        || strstr(run.cap.out, "451000000") == NULL) {
+        DSD_FPRINTF(stderr, "--calc-lcn: rc %d exit %d, %d opens\n%s\n", run.rc, run.exit_rc, cli_opens, run.cap.out);
+        rc = 1;
+    }
+    cli_free(&run);
+    static const char* const files[] = {"F.csv", NULL};
+    rc |= dsd_test_remove_temp_dir(dir, files) == 0 ? 0 : 1;
+    dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
+    dsd_neo_config_init();
+    return rc;
+}
+
 /* Gate r1: an allocation that fails while a refresh reads the environment (a dsd_env_value's string) is a refresh
    that could not publish: the active snapshot stays and the caller is told, never an exception through a C caller. */
 static int
@@ -1299,30 +1349,42 @@ test_c_numeric_contract(void) {
     return rc;
 }
 
-/* Gate r3 (the maintainer's "fail startup once"): the "C" numeric locale is made before anything parses, and a start
-   whose locale cannot be made stops, exit 1, with a message: the bootstrap, the Android start check and a direct
-   parse. After that no conversion can fail for want of it. */
+/* The bootstrap, the Android start check, a direct parse and dsd_c_numeric_init() itself, each run with the C numeric
+   setup failing (@p round_mode < 0: no "C" locale; otherwise that rounding mode on this thread, restored before any
+   check): each refuses, exit 1, saying @p want, and the parse writes no override. */
 static int
-test_start_stops_without_a_c_locale(void) {
+start_refused_everywhere(const char* why, int round_mode, const char* want) {
     int rc = 0;
-    dsd_c_numeric_test_fail_init(1);
-    const char* const args[] = {"dsd-neo", "-t", "1.5", NULL};
-    cli_run run;
-    const int parsed = cli_parse(args, NULL, &run);
-    char msg[256];
-    msg[0] = '\0';
+    const char* const args[] = {"dsd-neo", "--auto-ppm-snr", "1.5", NULL};
     char a0[] = "dsd-neo";
     char a1[] = "-t";
     char a2[] = "1.5";
     char* start_argv[] = {a0, a1, a2, NULL};
-    const int start_refused = dsd_runtime_check_start_argv(3, start_argv, msg, sizeof msg);
-
+    char msg[256];
+    msg[0] = '\0';
     dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(dsd_opts));
     dsd_state* state = (dsd_state*)calloc(1, sizeof(dsd_state));
     cli_capture cap;
     DSD_MEMSET(&cap, 0, sizeof cap); /* printed below even when the bootstrap never ran */
     int boot = -1;
     int boot_exit = -1;
+    dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
+    /* No interactive setup, should the bootstrap go on: it would wait for a terminal. */
+    rc |= dsd_env_set(DSD_ENV_LAYER_SESSION, "DSD_NEO_NO_BOOTSTRAP", "1") == 0 ? 0 : 1;
+#if defined(FE_TONEAREST)
+    const int saved_round = fegetround();
+#endif
+    if (round_mode < 0) {
+        dsd_c_numeric_test_fail_init(1);
+    } else {
+#if defined(FE_TONEAREST)
+        (void)fesetround(round_mode);
+#endif
+    }
+    const int init_rc = dsd_c_numeric_init();
+    cli_run run;
+    const int parsed = cli_parse(args, NULL, &run);
+    const int start_refused = dsd_runtime_check_start_argv(3, start_argv, msg, sizeof msg);
     if (opts != NULL && state != NULL && cli_capture_begin(&cap) == 0) {
         initOpts(opts);
         initState(state);
@@ -1334,24 +1396,96 @@ test_start_stops_without_a_c_locale(void) {
     } else {
         rc = 1;
     }
+    dsd_c_numeric_test_fail_init(0);
+#if defined(FE_TONEAREST)
+    (void)fesetround(saved_round);
+#endif
     free(opts);
     free(state);
-    dsd_c_numeric_test_fail_init(0);
     if (parsed != 0) {
         return 1;
     }
-    rc |= cli_refused("a direct parse without a C locale", &run, "the C numeric locale could not be set up");
+    char text[64];
+    const char* written = dsd_env_read("DSD_NEO_AUTO_PPM_SNR_DB", text, sizeof text);
+    if (init_rc == 0 || written != NULL) {
+        DSD_FPRINTF(stderr, "%s: init %d, the parse wrote \"%s\"\n", why, init_rc, written ? written : "");
+        rc = 1;
+    }
+    rc |= cli_refused(why, &run, want);
     cli_free(&run);
-    if (!start_refused || strstr(msg, "the C numeric locale could not be set up") == NULL) {
-        DSD_FPRINTF(stderr, "the start check went on without a C locale: \"%s\"\n", msg);
+    if (!start_refused || strstr(msg, want) == NULL) {
+        DSD_FPRINTF(stderr, "%s: the start check went on: \"%s\"\n", why, msg);
         rc = 1;
     }
-    if (boot != DSD_BOOTSTRAP_ERROR || boot_exit != 1
-        || strstr(cap.err, "the C numeric locale could not be set up") == NULL) {
-        DSD_FPRINTF(stderr, "the bootstrap went on without a C locale: boot %d exit %d\n%s\n", boot, boot_exit,
-                    cap.err);
+    if (boot != DSD_BOOTSTRAP_ERROR || boot_exit != 1 || strstr(cap.err, want) == NULL) {
+        DSD_FPRINTF(stderr, "%s: the bootstrap went on: boot %d exit %d\n%s\n", why, boot, boot_exit, cap.err);
         rc = 1;
     }
+    dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
+    dsd_neo_config_init();
+    return rc;
+}
+
+/* Gate r3 (the maintainer's "fail startup once"): the "C" numeric locale is made before anything parses, and a start
+   whose locale cannot be made stops, exit 1, with a message. After that no conversion can fail for want of it. */
+static int
+test_start_stops_without_a_c_locale(void) {
+    return start_refused_everywhere("without a C locale", -1, "the C numeric locale could not be set up");
+}
+
+/* Gate r7, by the same rule: a thread that does not round to nearest stops the start, exit 1, before any number is
+   read. Numbers are written as the shortest text that reads back as themselves, which only holds rounding to nearest
+   (under FE_DOWNWARD 40.05 has no such text), so no option is taken or refused one by one. */
+static int
+test_start_stops_without_round_to_nearest(void) {
+#if defined(FE_TONEAREST) && defined(FE_DOWNWARD) && defined(FE_UPWARD) && defined(FE_TOWARDZERO)
+    static const int modes[] = {FE_DOWNWARD, FE_UPWARD, FE_TOWARDZERO};
+    int rc = 0;
+    for (size_t m = 0; m < sizeof modes / sizeof modes[0]; m++) {
+        rc |= start_refused_everywhere("not rounding to nearest", modes[m], "rounding mode is not round-to-nearest");
+    }
+    if (dsd_c_numeric_init() != 0) { /* the mode back to nearest, the start goes on */
+        DSD_FPRINTF(stderr, "dsd_c_numeric_init() fails after the rounding mode was restored\n");
+        rc = 1;
+    }
+    return rc;
+#else
+    printf("RUNTIME_CLI_VALUES: no directed rounding in <fenv.h>; the rounding-mode check is skipped\n");
+    return 0;
+#endif
+}
+
+/* Gate r7: a checked refresh needs the C numeric setup too. Without it a valid "17.5" read as malformed and the
+   refresh published its 6 dB default and said it had; it now publishes nothing and says so. */
+static int
+test_checked_refresh_needs_c_numeric(void) {
+    dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
+    int rc = dsd_env_set(DSD_ENV_LAYER_SESSION, "DSD_NEO_AUTO_PPM_SNR_DB", "33.5") == 0 ? 0 : 1;
+    dsd_neo_config_init();
+    const dsdneoRuntimeConfig* before = dsd_neo_get_config();
+    rc |= dsd_env_set(DSD_ENV_LAYER_SESSION, "DSD_NEO_AUTO_PPM_SNR_DB", "17.5") == 0 ? 0 : 1;
+    dsd_c_numeric_test_fail_init(1);
+    const int no_locale = dsd_neo_config_init_checked();
+    dsd_c_numeric_test_fail_init(0);
+    const dsdneoRuntimeConfig* after_locale = dsd_neo_get_config();
+    int no_round = -1;
+#if defined(FE_TONEAREST) && defined(FE_DOWNWARD)
+    const int saved_round = fegetround();
+    (void)fesetround(FE_DOWNWARD);
+    no_round = dsd_neo_config_init_checked();
+    (void)fesetround(saved_round);
+#endif
+    const dsdneoRuntimeConfig* after_round = dsd_neo_get_config();
+    if (no_locale != -1 || no_round != -1 || after_locale != before || after_round != before) {
+        DSD_FPRINTF(stderr, "a checked refresh without the C numeric setup: rc %d / %d, snapshot %s, SNR %g (set %d)\n",
+                    no_locale, no_round, after_round == before ? "kept" : "replaced",
+                    after_round ? after_round->auto_ppm_snr_db : 0.0,
+                    after_round ? after_round->auto_ppm_snr_db_is_set : 0);
+        rc = 1;
+    }
+    rc |= dsd_neo_config_init_checked() == 0 && dsd_neo_get_config()->auto_ppm_snr_db_is_set ? 0 : 1;
+    dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
+    dsd_neo_config_init();
     return rc;
 }
 
@@ -1458,87 +1592,41 @@ test_calculator_map_is_the_last_word(void) {
 }
 
 /* Gate r4: an override is written with the shortest text that reads back as the same double, checked by reading it
-   back, so a host rounding mode cannot hand the runtime another value: under FE_DOWNWARD the smallest normal double
-   was written as text the runtime refused, and the SNR fell back to 6 dB while the parse said it took it. Each line is
-   either refused, or its override reads back as the very value the parse read, and the runtime takes it (snapshots
-   still treat values closer than DBL_EPSILON as one, a decided limit). Skipped where <fenv.h> has no directed
-   rounding. */
+   back; each of these is taken, its override reading back as the very value the parse read, and the runtime takes it
+   (the exact control 1.5 published bit for bit). Other rounding modes stop the start (gate r7). */
 static int
-test_overrides_exact_under_any_rounding(void) {
-#if defined(FE_DOWNWARD) && defined(FE_UPWARD) && defined(FE_TOWARDZERO)
-    /* "1.5" is exact in every mode: it must be taken, never refused, so a parse that refuses everything fails here. */
+test_overrides_exact_in_round_to_nearest(void) {
     static const char* const values[] = {"1.5",    "2.2250738585072014e-308", "0.1", "40.05",
                                          "1e-300", "59.999999999999993"};
-    static const int modes[] = {FE_DOWNWARD, FE_UPWARD, FE_TOWARDZERO};
     int rc = 0;
-    for (size_t m = 0; m < sizeof modes / sizeof modes[0]; m++) {
-        for (size_t i = 0; i < sizeof values / sizeof values[0]; i++) {
-            const char* const args[] = {"dsd-neo", "--auto-ppm-snr", values[i], NULL};
-            dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
-            const int saved_round = fegetround();
-            (void)fesetround(modes[m]);
-            cli_run run;
-            const int parsed = cli_parse(args, NULL, &run);
-            /* what the parse read, and what its override reads back as, both in the same mode */
-            char* want_end = NULL;
-            const double want = dsd_strtod_c(values[i], &want_end);
-            char text[64];
-            const char* written = dsd_env_read("DSD_NEO_AUTO_PPM_SNR_DB", text, sizeof text);
-            char* back_end = NULL;
-            const double back = written != NULL ? dsd_strtod_c(written, &back_end) : 0.0;
-            (void)fesetround(saved_round);
-            if (parsed != 0) {
-                return 1;
-            }
-            const int read_whole = want_end != values[i] && *want_end == '\0'
-                                   && (written == NULL || (back_end != written && *back_end == '\0'));
-            const dsdneoRuntimeConfig* c = dsd_neo_get_config();
-            const int exact = run.rc == DSD_PARSE_CONTINUE && written != NULL && dsd_double_same_bits(back, want)
-                              && c != NULL && c->auto_ppm_snr_db_is_set;
-            const int refused = run.rc == DSD_PARSE_ERROR && run.exit_rc == 1 && i != 0U;
-            const int control_published = i != 0U || (c != NULL && dsd_double_same_bits(c->auto_ppm_snr_db, 1.5));
-            if (!read_whole || (!exact && !refused) || (exact && !control_published)) {
-                DSD_FPRINTF(stderr, "rounding mode %zu, --auto-ppm-snr %s: rc %d, written %s, published set %d\n", m,
-                            values[i], run.rc, written ? written : "-", c ? c->auto_ppm_snr_db_is_set : 0);
-                rc = 1;
-            }
-            cli_free(&run);
+    for (size_t i = 0; i < sizeof values / sizeof values[0]; i++) {
+        const char* const args[] = {"dsd-neo", "--auto-ppm-snr", values[i], NULL};
+        dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
+        cli_run run;
+        if (cli_parse(args, NULL, &run) != 0) {
+            return 1;
         }
+        char* want_end = NULL;
+        const double want = dsd_strtod_c(values[i], &want_end);
+        char text[64];
+        const char* written = dsd_env_read("DSD_NEO_AUTO_PPM_SNR_DB", text, sizeof text);
+        char* back_end = NULL;
+        const double back = written != NULL ? dsd_strtod_c(written, &back_end) : 0.0;
+        const dsdneoRuntimeConfig* c = dsd_neo_get_config();
+        const int ok = want_end != values[i] && *want_end == '\0' && written != NULL && back_end != written
+                       && *back_end == '\0' && run.rc == DSD_PARSE_CONTINUE && dsd_double_same_bits(back, want)
+                       && c != NULL && c->auto_ppm_snr_db_is_set
+                       && (i != 0U || dsd_double_same_bits(c->auto_ppm_snr_db, 1.5));
+        if (!ok) {
+            DSD_FPRINTF(stderr, "--auto-ppm-snr %s: rc %d, written %s, published set %d\n", values[i], run.rc,
+                        written ? written : "-", c ? c->auto_ppm_snr_db_is_set : 0);
+            rc = 1;
+        }
+        cli_free(&run);
     }
     dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
     dsd_neo_config_init();
     return rc;
-#else
-    printf("RUNTIME_CLI_VALUES: no directed rounding in <fenv.h>; the rounding-mode check is skipped\n");
-    return 0;
-#endif
-}
-
-/* Gate r5: a threshold from the environment never came through the CLI's exact writing; when no text reads back as it
-   (-40.05 under FE_DOWNWARD), its notice still shows the number ("%.17g"), not an empty "(env):  dBFS". */
-static int
-test_env_notice_without_exact_text(void) {
-#if defined(FE_DOWNWARD)
-    const char* const args[] = {"dsd-neo", NULL};
-    dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
-    (void)dsd_test_setenv("DSD_NEO_INPUT_WARN_DB", "-40.05", 1);
-    const int saved_round = fegetround();
-    (void)fesetround(FE_DOWNWARD);
-    cli_run run;
-    const int parsed = cli_parse(args, NULL, &run);
-    (void)fesetround(saved_round);
-    (void)dsd_test_unsetenv("DSD_NEO_INPUT_WARN_DB");
-    dsd_neo_config_init();
-    if (parsed != 0) {
-        return 1;
-    }
-    int rc = num_check("an env threshold notice shows its number",
-                       strstr(run.cap.err, "Low input warning threshold (env): -40.0") != NULL, &run);
-    cli_free(&run);
-    return rc;
-#else
-    return 0;
-#endif
 }
 
 /* Gate r4: a success notice says the value applied as it reads back exactly ("%g" said 10% for 10.00001 %, which
@@ -1754,9 +1842,11 @@ main(void) {
     rc |= test_numbers_ignore_the_numeric_locale();
     rc |= test_c_numeric_contract();
     rc |= test_start_stops_without_a_c_locale();
-    rc |= test_overrides_exact_under_any_rounding();
+    rc |= test_start_stops_without_round_to_nearest();
+    rc |= test_checked_refresh_needs_c_numeric();
+    rc |= test_calculator_opens_its_csv_once();
+    rc |= test_overrides_exact_in_round_to_nearest();
     rc |= test_notices_say_the_exact_value();
-    rc |= test_env_notice_without_exact_text();
     rc |= test_config_save_fails_without_a_number();
     rc |= test_config_save_refuses_non_finite();
     rc |= test_bootstrap_needs_a_published_config();

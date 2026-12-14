@@ -12,6 +12,7 @@
 #include <dsd-neo/platform/platform.h>
 
 #include <cerrno>
+#include <cfenv>
 #include <cstdint>
 #include <cstdlib>
 #include <locale.h>
@@ -91,7 +92,23 @@ dsd_c_numeric_test_fail_init(int fail) {
 
 extern "C" int
 dsd_c_numeric_init(void) {
-    return c_numeric_locale_exists(c_numeric_locale()) ? 0 : -1;
+    if (!c_numeric_locale_exists(c_numeric_locale())) {
+        return DSD_C_NUMERIC_NO_LOCALE;
+    }
+#if defined(FE_TONEAREST)
+    if (fegetround() != FE_TONEAREST) {
+        return DSD_C_NUMERIC_ROUNDING; /* a number would not read back as itself (issue #1037) */
+    }
+#endif
+    return 0;
+}
+
+extern "C" const char*
+dsd_c_numeric_init_error(int rc) {
+    if (rc == DSD_C_NUMERIC_ROUNDING) {
+        return "the floating-point rounding mode is not round-to-nearest; no number can be read or written exactly";
+    }
+    return "the C numeric locale could not be set up; no number can be read";
 }
 
 extern "C" double

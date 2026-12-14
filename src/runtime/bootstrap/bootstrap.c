@@ -1208,9 +1208,10 @@ dsd_runtime_check_start_argv(int argc, char** argv, char* msg, size_t msg_size) 
     if (msg != NULL && msg_size > 0U) {
         msg[0] = '\0';
     }
-    if (dsd_c_numeric_init() != 0) { /* before anything reads a number (issue #1037) */
+    const int numeric_rc = dsd_c_numeric_init(); /* before anything reads a number (issue #1037) */
+    if (numeric_rc != 0) {
         if (msg != NULL && msg_size > 0U) {
-            DSD_SNPRINTF(msg, msg_size, "%s", "the C numeric locale could not be set up; no number can be read");
+            DSD_SNPRINTF(msg, msg_size, "%s", dsd_c_numeric_init_error(numeric_rc));
         }
         return 1;
     }
@@ -1307,14 +1308,16 @@ bootstrap_parse_and_apply(dsd_opts* opts, dsd_state* state, int argc, char** arg
                                                                                    : DSD_BOOTSTRAP_ERROR;
 }
 
-/* The "C" numeric locale every number of the start is read and written in, made before anything parses (issue
-   #1037): 1, logged, when it cannot be made, and the start stops. */
+/* The "C" numeric locale every number of the start is read and written in, made before anything parses, and the
+   round-to-nearest mode they read back exactly in (issue #1037): 1, logged, when either is missing, and the start
+   stops. */
 static int
 bootstrap_refuse_without_c_numeric(int* out_exit_rc) {
-    if (dsd_c_numeric_init() == 0) {
+    const int numeric_rc = dsd_c_numeric_init();
+    if (numeric_rc == 0) {
         return 0;
     }
-    LOG_ERROR("the C numeric locale could not be set up; no number can be read\n");
+    LOG_ERROR("%s\n", dsd_c_numeric_init_error(numeric_rc));
     bootstrap_set_exit_rc(out_exit_rc, 1);
     return 1;
 }

@@ -1200,15 +1200,16 @@ config_digital_resample_survives(const char* path, const dsdneoUserConfig* cfg) 
     return 0;
 }
 
-static bool config_numbers_survive(const dsdneoUserConfig* cfg);
+static bool config_numbers_survive(const dsdneoUserConfig* cfg, char* warn_db, size_t warn_db_size);
 
 int
 dsd_user_config_save_atomic(const char* path, const dsdneoUserConfig* cfg) {
     if (!path || !*path || !cfg) {
         return -1;
     }
+    char warn_db[40]; /* checked before the temp file; the render formats and checks it again, writing that text */
     if (!config_device_names_survive(path, cfg) || !config_if_values_survive(path, cfg)
-        || !config_digital_resample_survives(path, cfg) || !config_numbers_survive(cfg)) {
+        || !config_digital_resample_survives(path, cfg) || !config_numbers_survive(cfg, warn_db, sizeof warn_db)) {
         return -1;
     }
 
@@ -1614,12 +1615,12 @@ render_round_trip_double(char* out, size_t out_size, double value) {
     return 0;
 }
 
-/* Whether the config's numbers can be written so they read back: a save or an export checks it first and fails (the
-   existing file left as it was, nothing printed) rather than leave a number out (issue #1037). */
+/* The config's numbers as the text that reads back as each: a save or an export formats them here, once, and writes
+   that text, or fails (the existing file left as it was, nothing printed) rather than leave a number out (issue
+   #1037). */
 static bool
-config_numbers_survive(const dsdneoUserConfig* cfg) {
-    char text[40];
-    if (cfg->has_input && render_round_trip_double(text, sizeof text, cfg->input_warn_db) != 0) {
+config_numbers_survive(const dsdneoUserConfig* cfg, char* warn_db, size_t warn_db_size) {
+    if (cfg->has_input && render_round_trip_double(warn_db, warn_db_size, cfg->input_warn_db) != 0) {
         LOG_ERROR("Config: input_warn_db (%.17g) has no text here that reads back as the same number; the config "
                   "was not written\n",
                   cfg->input_warn_db);
@@ -1629,7 +1630,7 @@ config_numbers_survive(const dsdneoUserConfig* cfg) {
 }
 
 static void
-render_input_section(FILE* out, const dsdneoUserConfig* cfg) {
+render_input_section(FILE* out, const dsdneoUserConfig* cfg, const char* warn_db) {
     DSD_FPRINTF(out, "[input]\n");
     render_input_source(out, cfg->input_source);
     switch (cfg->input_source) {
@@ -1664,10 +1665,7 @@ render_input_section(FILE* out, const dsdneoUserConfig* cfg) {
         case DSDCFG_INPUT_UNSET: render_input_pcm_squelch(out, cfg); break;
         default: break;
     }
-    char warn_db[40];
-    if (render_round_trip_double(warn_db, sizeof warn_db, cfg->input_warn_db) == 0) {
-        DSD_FPRINTF(out, "input_warn_db = %s\n", warn_db); /* a save checked it first (config_numbers_survive()) */
-    }
+    DSD_FPRINTF(out, "input_warn_db = %s\n", warn_db); /* formatted once, checked (config_numbers_survive()) */
     DSD_FPRINTF(out, "\n");
 }
 
@@ -1965,10 +1963,10 @@ render_receive_section(FILE* out, const dsdneoUserConfig* cfg) {
 }
 
 static void
-render_ini_sections(const dsdneoUserConfig* cfg, FILE* stream) {
+render_ini_sections(const dsdneoUserConfig* cfg, FILE* stream, const char* warn_db) {
 
     if (cfg->has_input) {
-        render_input_section(stream, cfg);
+        render_input_section(stream, cfg, warn_db);
     }
     if (cfg->has_output) {
         render_output_section(stream, cfg);
@@ -2007,10 +2005,11 @@ render_ini_sections(const dsdneoUserConfig* cfg, FILE* stream) {
 
 int
 dsd_user_config_render_ini(const dsdneoUserConfig* cfg, FILE* stream) {
-    if (!cfg || !stream || !config_numbers_survive(cfg)) {
+    char warn_db[40];
+    if (!cfg || !stream || !config_numbers_survive(cfg, warn_db, sizeof warn_db)) {
         return -1;
     }
-    render_ini_sections(cfg, stream);
+    render_ini_sections(cfg, stream, warn_db);
     return 0;
 }
 

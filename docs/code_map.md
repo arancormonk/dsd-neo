@@ -2219,7 +2219,10 @@ Tests: `tests/engine/test_engine_trunk_scan.c` (`ENGINE_TRUNK_SCAN`) and
     the session overrides they write, the runtime config's environment readers, the config file's number parser and
     renderer, and the DMR Tier III calculator's rows. The locale is made once: `dsd_c_numeric_init()` runs first in
     `dsd_runtime_bootstrap()`, `dsd_runtime_check_start_argv()` and `dsd_parse_args()`, and a start whose locale
-    cannot be made stops with exit 1 ("fail startup once"); after it no conversion fails for want of the locale. A
+    cannot be made, or whose thread does not round to nearest (`fegetround() != FE_TONEAREST` where `<fenv.h>` can
+    tell), stops with exit 1 ("fail startup once", `dsd_c_numeric_init_error()` says which);
+    `dsd_neo_config_init_checked()` refuses to publish then too. After it no conversion fails for want of the locale,
+    and the value pass adds no rounding checks of its own. A
     direct library caller should call it first; without it the first conversion makes the locale, and if that fails
     every conversion fails closed (no conversion, so the value is refused; the formatter returns -1 and an empty
     buffer), never a host-locale reading. `dsd_format_double_round_trip_c()` writes the shortest of 15..17 digits that

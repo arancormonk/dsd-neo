@@ -19,6 +19,11 @@
  * dsd_strtod_c() converts nothing (*end == text, so the value is refused as no number) and dsd_format_double_c()
  * returns -1 with an empty buffer. The host locale is never used instead.
  *
+ * The thread's rounding mode is part of the same contract: numbers are written as the shortest text that reads back
+ * as the same double, which holds only in round-to-nearest. dsd_c_numeric_init() fails as well when the calling
+ * thread runs another rounding mode (a host that set FE_DOWNWARD, say), and the start stops with exit 1, once, rather
+ * than refuse or change each number. A caller that changes the mode after the start is not supported.
+ *
  * The implementation keeps IEEE semantics (-fno-fast-math, /fp:precise): built with fast-math, an LTO build carries
  * its "never NaN or infinite" result into the readers that refuse those values and folds their checks away.
  */
@@ -32,9 +37,19 @@
 extern "C" {
 #endif
 
-/** @brief Make the "C" numeric locale, once; idempotent and cheap after the first call.
- * @return 0, or -1 when it cannot be made (startup stops then). */
+/** dsd_c_numeric_init()'s refusals. */
+enum {
+    DSD_C_NUMERIC_NO_LOCALE = -1, /**< the "C" locale cannot be made */
+    DSD_C_NUMERIC_ROUNDING = -2,  /**< the calling thread does not round to nearest */
+};
+
+/** @brief Make the "C" numeric locale, once (idempotent and cheap after the first call), and check that the calling
+ * thread rounds to nearest (where <fenv.h> can tell).
+ * @return 0, or DSD_C_NUMERIC_NO_LOCALE or DSD_C_NUMERIC_ROUNDING (startup stops then). */
 int dsd_c_numeric_init(void);
+
+/** @brief The message for a refusal @p rc of dsd_c_numeric_init(), for the log or a start check's reply. */
+const char* dsd_c_numeric_init_error(int rc);
 
 /** @brief strtod() in the "C" locale: errno and @p end as strtod() sets them (see the file note for a caller that did
  * not run dsd_c_numeric_init()). */

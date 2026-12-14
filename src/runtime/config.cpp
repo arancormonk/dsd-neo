@@ -1495,6 +1495,11 @@ config_read_environment(dsdneoRuntimeConfig& c) {
  */
 int
 dsd_neo_config_init_checked(void) {
+    /* Every number is read in the "C" locale and round-to-nearest: without them a valid setting would read as
+       malformed and its default be published in its place (issue #1037). */
+    if (dsd_c_numeric_init() != 0) {
+        return -1;
+    }
     std::lock_guard<std::mutex> refresh(g_config_refresh_mu);
     dsdneoRuntimeConfig c{};
     /* A read that runs out of memory is a refresh that could not publish: the active snapshot stays, and a C caller

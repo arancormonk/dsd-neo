@@ -12,6 +12,7 @@
 
 #include <dsd-neo/app_control/commands.h>
 #include <dsd-neo/core/safe_api.h>
+#include <dsd-neo/platform/c_numeric.h>
 #include <dsd-neo/platform/env.h>
 #include <dsd-neo/runtime/config.h>
 
@@ -74,6 +75,19 @@ test_double_env_defaults_and_validation(void) {
     (void)dsd_test_setenv("DSD_NEO_TEST_MENU_DOUBLE", "3.25x", 1);
     assert(fabs(env_get_double("DSD_NEO_TEST_MENU_DOUBLE", 1.25)) < 0.000001);
 
+    /* Not a finite number: read as 0 (issue #1037), checked by the value's bits, so a build that assumes no NaN or
+       infinity cannot pass a NaN through. */
+    static const char* const non_finite[] = {"nan", "NAN", "inf", "-inf", "infinity", "1e999"};
+    for (size_t i = 0; i < sizeof non_finite / sizeof non_finite[0]; i++) {
+        assert(dsd_env_set(DSD_ENV_LAYER_SESSION, "DSD_NEO_TEST_MENU_DOUBLE", non_finite[i]) == 0);
+        const double got = env_get_double("DSD_NEO_TEST_MENU_DOUBLE", 1.25);
+        if (dsd_double_kind_of(got, NULL) != DSD_DOUBLE_ZERO) {
+            DSD_FPRINTF(stderr, "the menu read \"%s\" as %g\n", non_finite[i], got);
+            assert(0);
+        }
+    }
+    dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
+
     (void)dsd_test_unsetenv("DSD_NEO_TEST_MENU_DOUBLE");
 }
 
@@ -103,14 +117,14 @@ test_double_env_in_a_comma_locale(void) {
     dsd_neo_config_init();
     const dsdneoRuntimeConfig* cfg = dsd_neo_get_config();
     if (written == NULL || strcmp(written, "17.5") != 0 || cfg == NULL || !cfg->auto_ppm_snr_db_is_set
-        || fabs(cfg->auto_ppm_snr_db - 17.5) > 1e-12) {
+        || !(fabs(cfg->auto_ppm_snr_db - 17.5) <= 1e-12)) {
         DSD_FPRINTF(stderr, "under %s the menu wrote \"%s\", the runtime took %g (set %d)\n", chosen,
                     written ? written : "-", cfg ? cfg->auto_ppm_snr_db : 0.0, cfg ? cfg->auto_ppm_snr_db_is_set : 0);
         assert(0);
     }
     assert(dsd_env_set(DSD_ENV_LAYER_SESSION, "DSD_NEO_AUTO_PPM_SNR_DB", "17.25") == 0);
     const double read = env_get_double("DSD_NEO_AUTO_PPM_SNR_DB", 6.0);
-    if (fabs(read - 17.25) > 1e-12) {
+    if (!(fabs(read - 17.25) <= 1e-12)) {
         DSD_FPRINTF(stderr, "under %s the menu read \"17.25\" as %g\n", chosen, read);
         assert(0);
     }

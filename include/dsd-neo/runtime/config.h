@@ -476,7 +476,8 @@ void dsd_neo_config_init(void);
  * refresh that started earlier never replaces a later one's snapshot (issue #1037).
  *
  * @return 0 when the active snapshot holds what the environment says (the one already active, an earlier equal one,
- *         or a new one); -1 when a new snapshot could not be allocated: the earlier snapshot stays active.
+ *         or a new one); -1 when a new snapshot could not be allocated, or dsd_c_numeric_init() fails (no "C" locale,
+ *         or the calling thread does not round to nearest): the earlier snapshot stays active.
  */
 int dsd_neo_config_init_checked(void);
 

@@ -151,6 +151,7 @@ if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
         test_support/speech_synth.c
         ui/test_ui_cmd_actions.c
         ui/test_ui_menu_callbacks.c
+        ui/test_ui_menu_env.c
         ui/test_ui_menu_labels.c
         ${PROJECT_SOURCE_DIR}/src/app_control/actions/actions_audio.c
         ${PROJECT_SOURCE_DIR}/src/platform/c_numeric.cpp
@@ -160,6 +161,7 @@ if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
         ${PROJECT_SOURCE_DIR}/src/runtime/input_level.c
         ${PROJECT_SOURCE_DIR}/src/runtime/squelch.c
         ${PROJECT_SOURCE_DIR}/src/ui/terminal/menu_callbacks.c
+        ${PROJECT_SOURCE_DIR}/src/ui/terminal/menu_env.c
         ${PROJECT_SOURCE_DIR}/src/ui/terminal/menu_labels.c
         ${PROJECT_SOURCE_DIR}/android/presentation_scale.cpp
         PROPERTIES COMPILE_OPTIONS "-fno-fast-math"
@@ -206,6 +208,7 @@ elseif(MSVC)
         test_support/speech_synth.c
         ui/test_ui_cmd_actions.c
         ui/test_ui_menu_callbacks.c
+        ui/test_ui_menu_env.c
         ui/test_ui_menu_labels.c
         ${PROJECT_SOURCE_DIR}/src/app_control/actions/actions_audio.c
         ${PROJECT_SOURCE_DIR}/src/platform/c_numeric.cpp
@@ -215,6 +218,7 @@ elseif(MSVC)
         ${PROJECT_SOURCE_DIR}/src/runtime/input_level.c
         ${PROJECT_SOURCE_DIR}/src/runtime/squelch.c
         ${PROJECT_SOURCE_DIR}/src/ui/terminal/menu_callbacks.c
+        ${PROJECT_SOURCE_DIR}/src/ui/terminal/menu_env.c
         ${PROJECT_SOURCE_DIR}/src/ui/terminal/menu_labels.c
         ${PROJECT_SOURCE_DIR}/android/presentation_scale.cpp
         PROPERTIES COMPILE_OPTIONS "/fp:precise"
@@ -10085,6 +10089,7 @@ add_executable(
     dsd-neo_test_runtime_cli_values
     runtime/test_runtime_cli_values.c
     ${PROJECT_SOURCE_DIR}/src/runtime/config.cpp
+    ${PROJECT_SOURCE_DIR}/src/runtime/path_policy.c
     ${PROJECT_SOURCE_DIR}/src/platform/c_numeric.cpp
 )
 target_include_directories(

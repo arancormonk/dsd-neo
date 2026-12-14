@@ -1419,9 +1419,9 @@ test_print_config_under_a_comma_locale(void) {
 
 /* ---- The DMR Tier III calculator's outcomes (issue #1037 part 2, D3) ---- */
 
-/* Gate r5: --print-config whose number cannot be written so it reads back (-40.05 under FE_DOWNWARD) fails with exit
-   1 and prints nothing, as a config save does: it printed the config without input_warn_db and exited 0, and loading
-   that export brought back the default threshold. */
+/* Gate r5, r7: --print-config under FE_DOWNWARD, where -40.05 has no text that reads back as itself, prints nothing
+   and exits 1 (it printed the config without input_warn_db and exited 0, and loading that export brought back the
+   default threshold): the start stops before reading a number, as the rounding mode is not round-to-nearest. */
 static int
 test_print_config_fails_without_a_number(void) {
 #if defined(FE_DOWNWARD)
@@ -1445,7 +1445,7 @@ test_print_config_fails_without_a_number(void) {
     const int ran = bootstrap_args(args, run, &system_id);
     (void)fesetround(saved_round);
     if (ran != 0 || run->boot == DSD_BOOTSTRAP_CONTINUE || run->exit_rc != 1 || strchr(run->out, '[') != NULL
-        || strstr(run->err, "input_warn_db") == NULL) {
+        || strstr(run->err, "rounding mode is not round-to-nearest") == NULL) {
         DSD_FPRINTF(stderr, "--print-config without a number: boot %d exit %d\nstdout:\n%s\nstderr:\n%s\n", run->boot,
                     run->exit_rc, run->out, run->err);
         rc = 1;

@@ -386,10 +386,14 @@ dsd_cli_calc_dmr_t3_lcn_from_csv(const char* path) {
     if (refuse_invalid_settings(cfg) != 0) {
         return 3;
     }
-    char resolved[2048];
-    if (dsd_path_resolve_user_read_file(path, resolved, sizeof resolved) != 0) {
+    /* Opened once and read from that open, with the settings validated above (issue #1037). */
+    char opened_path[2048];
+    FILE* fp = dsd_path_fopen_user_read_file(path, opened_path, sizeof opened_path);
+    if (!fp) {
         LOG_ERROR("LCN calc: unable to open '%s'\n", path);
         return 1;
     }
-    return dsd_cli_calc_dmr_t3_lcn_from_resolved(resolved);
+    const int rc = calc_from_stream(cfg, fp, path);
+    (void)fclose(fp);
+    return rc;
 }

@@ -10,6 +10,7 @@
  * without touching CLI or environment precedence.
  */
 
+#include <cfenv>
 #include <clocale>
 #include <cmath>
 #include <dsd-neo/core/analog_tone.h>
@@ -7725,6 +7726,52 @@ test_save_refused_when_profiles_unreadable(void) {
     (void)remove(path);
     return rc;
 }
+
+/* Issue #1037 (gate r7): an export writes the threshold text its check formatted, once. A stream whose first write
+   switches the thread to FE_DOWNWARD (where -40.05 has no text that reads back) made the second formatting fail
+   after the check had passed: the export returned 0 without the key. */
+struct rounding_switch_sink {
+    std::string text;
+    int writes;
+};
+
+static ssize_t
+rounding_switch_write(void* cookie, const char* buf, size_t size) {
+    auto* sink = static_cast<rounding_switch_sink*>(cookie);
+    if (sink->writes++ == 0) {
+        (void)fesetround(FE_DOWNWARD);
+    }
+    sink->text.append(buf, size);
+    return static_cast<ssize_t>(size);
+}
+
+static int
+test_export_writes_the_checked_threshold(void) {
+    dsdneoUserConfig cfg;
+    dsd_user_config_init(&cfg);
+    cfg.has_input = 1;
+    cfg.input_source = DSDCFG_INPUT_RTL;
+    cfg.input_warn_db = -40.05;
+    cfg.input_warn_db_is_set = 1;
+    rounding_switch_sink sink{};
+    cookie_io_functions_t io{};
+    io.write = rounding_switch_write;
+    const int saved_round = fegetround();
+    FILE* fp = fopencookie(&sink, "w", io);
+    int rendered = -2;
+    if (fp != nullptr) {
+        (void)setvbuf(fp, nullptr, _IONBF, 0);
+        rendered = dsd_user_config_render_ini(&cfg, fp);
+        (void)fclose(fp);
+    }
+    (void)fesetround(saved_round);
+    if (rendered != 0 || sink.text.find("input_warn_db = -40.05\n") == std::string::npos) {
+        DSD_FPRINTF(stderr, "FAIL: an export whose stream changes the rounding mode: rc=%d\n%s\n", rendered,
+                    sink.text.c_str());
+        return 1;
+    }
+    return 0;
+}
 #endif
 
 /* Issue #931 (gate r3): a refused [recording] number is never quoted. A credential put in rdio_system_id by mistake
@@ -9709,6 +9756,7 @@ main(void) {
 #if defined(DSD_TEST_FAULT_READS)
     rc |= test_config_read_error_mid_line();
     rc |= test_save_refused_when_profiles_unreadable();
+    rc |= test_export_writes_the_checked_threshold();
 #endif
     rc |= test_save_keeps_profile_sections();
     rc |= test_save_refuses_a_rendered_profile_header();
