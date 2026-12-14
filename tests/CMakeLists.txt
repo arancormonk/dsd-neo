@@ -3330,6 +3330,14 @@ target_include_directories(
 target_link_libraries(dsd-neo_test_runtime_log PRIVATE dsd-neo_runtime)
 add_test(NAME RUNTIME_LOG COMMAND dsd-neo_test_runtime_log)
 
+# Opt-in micro-benchmark of a print to stderr, before and after the line state (issue #1037); not a test.
+add_executable(
+    dsd-neo_bench_console_line
+    EXCLUDE_FROM_ALL
+    runtime/bench_console_line.c
+)
+target_link_libraries(dsd-neo_bench_console_line PRIVATE dsd-neo_runtime)
+
 add_executable(
     dsd-neo_test_runtime_cli_frontend
     runtime/test_runtime_cli_frontend.c
