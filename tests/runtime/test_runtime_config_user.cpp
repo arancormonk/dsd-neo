@@ -4016,6 +4016,19 @@ test_retained_input_checked(void) {
                    == DSD_RETAIN_INPUT_NOT_STARTABLE
                && strstr(why, "airspy_lna_gain") != nullptr
                && retained_of(&state)->airspy.lna_gain == held.airspy.lna_gain);
+    /* ... and so are serial bytes no Airspy takes, which the writer could not write either. */
+    patch.airspy = held.airspy;
+    DSD_SNPRINTF(patch.airspy.serial, sizeof patch.airspy.serial, "%s", "bad");
+    expect("malformed serial bytes over a refused serial are not merged",
+           dsd_user_config_merge_retained_input_checked(&state, &patch, why, sizeof why)
+                   == DSD_RETAIN_INPUT_NOT_STARTABLE
+               && strstr(why, "airspy_serial") != nullptr && retained_of(&state)->airspy.serial[0] == '\0');
+    /* A valid gain over the refused serial merges, and the refusal stays. */
+    patch.airspy = held.airspy;
+    patch.airspy.lna_gain = 3;
+    expect("a valid gain over a refused serial merges and keeps the refusal",
+           dsd_user_config_merge_retained_input_checked(&state, &patch, why, sizeof why) == DSD_RETAIN_INPUT_KEPT
+               && retained_of(&state)->airspy.lna_gain == 3 && retained_of(&state)->airspy_invalid == 1);
     held.airspy_invalid = 0;
 
     /* With no [input] retained yet, the checked merge keeps none whose refused selector it would make active. */
