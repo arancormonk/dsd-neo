@@ -20,6 +20,7 @@
 #include <dsd-neo/protocol/p25/p25_lcw.h>
 #include <dsd-neo/protocol/p25/p25_trunk_sm.h>
 #include <dsd-neo/protocol/p25/p25_vpdu.h>
+#include <dsd-neo/runtime/config.h>
 #include <dsd-neo/runtime/decode_clock.h>
 #include <dsd-neo/runtime/trunk_tuning_hooks.h>
 #include <math.h>
@@ -86,6 +87,7 @@ static void
 set_dwell_cooldown_ms(const char* dwell, const char* cooldown) {
     (void)dsd_test_setenv("DSD_NEO_TG_PREEMPT_MIN_DWELL_MS", dwell, 1);
     (void)dsd_test_setenv("DSD_NEO_TG_PREEMPT_COOLDOWN_MS", cooldown, 1);
+    dsd_neo_config_init(); /* the policy reads both from the runtime config */
 }
 
 static int

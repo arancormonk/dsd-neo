@@ -17,6 +17,7 @@
 #include <dsd-neo/core/talkgroup_policy.h>
 #include <dsd-neo/protocol/p25/p25_crypto.h>
 #include <dsd-neo/protocol/p25/p25_trunk_sm.h>
+#include <dsd-neo/runtime/config.h>
 #include <dsd-neo/runtime/decode_clock.h>
 #include <dsd-neo/runtime/trunk_tuning_hooks.h>
 #include <stdint.h>
@@ -424,6 +425,7 @@ main(void) {
     int ch = (id << 12) | 0x000A;
     (void)dsd_test_setenv("DSD_NEO_TG_PREEMPT_MIN_DWELL_MS", "0", 1);
     (void)dsd_test_setenv("DSD_NEO_TG_PREEMPT_COOLDOWN_MS", "0", 1);
+    dsd_neo_config_init(); /* the policy reads both from the runtime config */
 
     // Unknown group is blocked in allow-list mode.
     unsigned before = st.p25_sm_tune_count;
@@ -1233,6 +1235,7 @@ main(void) {
     dsd_tg_policy_clear(&st);
     (void)dsd_test_setenv("DSD_NEO_TG_PREEMPT_MIN_DWELL_MS", "750", 1);
     (void)dsd_test_setenv("DSD_NEO_TG_PREEMPT_COOLDOWN_MS", "1000", 1);
+    dsd_neo_config_init(); /* the policy reads both from the runtime config */
     seed_fdma_iden(&st, 7);
     const int d1_channel = 0x7010;
     rc |= expect_true("seed D1 active", seed_exact(&st, 1600, "A", "D1 active", 25, 0) == 0);
@@ -1284,6 +1287,7 @@ main(void) {
 
     (void)dsd_test_setenv("DSD_NEO_TG_PREEMPT_MIN_DWELL_MS", "0", 1);
     (void)dsd_test_setenv("DSD_NEO_TG_PREEMPT_COOLDOWN_MS", "0", 1);
+    dsd_neo_config_init(); /* the policy reads both from the runtime config */
 
     // Patch-member priority/preempt displaces using the matched member policy, not the OTA SG's default priority.
     p25_sm_release(p25_sm_get_ctx(), &opts, &st, "explicit-release");
@@ -1464,6 +1468,7 @@ main(void) {
 
     (void)dsd_test_unsetenv("DSD_NEO_TG_PREEMPT_MIN_DWELL_MS");
     (void)dsd_test_unsetenv("DSD_NEO_TG_PREEMPT_COOLDOWN_MS");
+    dsd_neo_config_init(); /* the policy reads both from the runtime config */
 
     // The core regression for the grant path: a 60 s voice-channel dwell does not age the members.
     rc |= patch_member_hold_after(60U, 10, 1, "patch member hold survives a 60 s voice-channel dwell");
