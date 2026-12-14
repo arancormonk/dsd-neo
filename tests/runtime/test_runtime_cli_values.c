@@ -758,6 +758,41 @@ test_numbers_refused_when_the_override_fails(void) {
     return rc;
 }
 
+/* D5 (B14): --p25-grant-voice-timeout keeps its value in the options, where the P25 state machine reads it ahead of
+   DSD_NEO_P25_GRANT_TIMEOUT; an explicit 0 is the 3 s default it has always meant, so a 0 is told from no option.
+   It sets no variable: DSD_NEO_P25_GRANT_VOICE_TO, which it used to write, is read by nothing. */
+static int
+test_grant_timeout_option(void) {
+    static const struct {
+        const char* args[6];
+        double want;
+    } cases[] = {
+        {{"dsd-neo", "--p25-grant-voice-timeout", "20", NULL}, 20.0},
+        {{"dsd-neo", "--p25-grant-voice-timeout", "0", NULL}, 3.0},
+        {{"dsd-neo", "--p25-grant-voice-timeout", "20", "--p25-grant-voice-timeout", "0", NULL}, 3.0},
+        {{"dsd-neo", "--p25-grant-voice-timeout", "0", "--p25-grant-voice-timeout", "120", NULL}, 120.0},
+    };
+
+    int rc = 0;
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
+        cli_run run;
+        if (cli_parse(cases[i].args, NULL, &run) != 0) {
+            return 1;
+        }
+        char buf[32];
+        char what[64];
+        DSD_SNPRINTF(what, sizeof what, "grant timeout case %zu", i);
+        rc |= num_check(what,
+                        run.rc == DSD_PARSE_CONTINUE && !num_off(run.opts->p25_grant_voice_to_s, cases[i].want, 1e-12)
+                            && dsd_env_read("DSD_NEO_P25_GRANT_VOICE_TO", buf, sizeof buf) == NULL,
+                        &run);
+        cli_free(&run);
+    }
+    dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
+    return rc;
+}
+
 /* ---- Publication of the runtime config (issue #1037 D4, D9, S3, S4) ---- */
 
 /* D9 (B19): a direct parse publishes the runtime config its options set, after a one-shot too, so a caller reads what
@@ -994,6 +1029,7 @@ main(void) {
     rc |= test_numbers_reach_the_runtime_config();
     rc |= test_dead_p25_options_say_so();
     rc |= test_numbers_refused_when_the_override_fails();
+    rc |= test_grant_timeout_option();
     rc |= test_parse_publishes_its_config();
     rc |= test_failed_publication_is_refused();
     rc |= test_refreshes_publish_in_order();

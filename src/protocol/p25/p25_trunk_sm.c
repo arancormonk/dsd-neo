@@ -7215,13 +7215,8 @@ p25_sm_init_ctx(p25_sm_ctx_t* ctx, const dsd_opts* opts, dsd_state* state) {
     ctx->config.cc_grace_s = 5.0;      // op25: CC_HUNT_TIME = 5.0s
 
     // Override from opts if available (including zero for immediate release)
-    if (opts) {
-        if (opts->trunk_hangtime >= 0.0) {
-            ctx->config.hangtime_s = opts->trunk_hangtime;
-        }
-        if (opts->p25_grant_voice_to_s > 0.0) {
-            ctx->config.grant_timeout_s = opts->p25_grant_voice_to_s;
-        }
+    if (opts && opts->trunk_hangtime >= 0.0) {
+        ctx->config.hangtime_s = opts->trunk_hangtime;
     }
 
     // Override from runtime config (env/config)
@@ -7230,6 +7225,11 @@ p25_sm_init_ctx(p25_sm_ctx_t* ctx, const dsd_opts* opts, dsd_state* state) {
     }
     if (cfg && cfg->p25_grant_timeout_is_set) {
         ctx->config.grant_timeout_s = cfg->p25_grant_timeout_s;
+    }
+    /* --p25-grant-voice-timeout wins over DSD_NEO_P25_GRANT_TIMEOUT (issue #1037 D5). The parser stores an explicit 0
+       as the 3 s it means, so a positive value is one the command line gave. */
+    if (opts && opts->p25_grant_voice_to_s > 0.0) {
+        ctx->config.grant_timeout_s = opts->p25_grant_voice_to_s;
     }
     if (cfg && cfg->p25_cc_grace_is_set) {
         ctx->config.cc_grace_s = cfg->p25_cc_grace_s;

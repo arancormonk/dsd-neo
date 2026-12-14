@@ -391,10 +391,64 @@ test_tdma_grant_on_the_tuned_carrier_withdraws_p25_proof(void) {
     assert(tdma_reuse_grant_proof_calls(1) == 0);
 }
 
+/* Issue #1037 D5 (B14): --p25-grant-voice-timeout (opts, explicit 0 stored as the 3 s default it means) wins over
+   DSD_NEO_P25_GRANT_TIMEOUT, which used to override it; the variable alone keeps every value, 0 included. -t against
+   DSD_NEO_P25_HANGTIME keeps its order (the variable wins). */
+static void
+test_grant_timeout_cli_wins_over_env(void) {
+    static const struct {
+        double cli;      /* opts->p25_grant_voice_to_s: 0 when the option was not given */
+        const char* env; /* DSD_NEO_P25_GRANT_TIMEOUT, NULL unset */
+        double want;
+    } cases[] = {
+        {0.0, NULL, 3.0}, {20.0, NULL, 20.0}, {0.0, "7", 7.0}, {20.0, "7", 20.0}, {3.0, "7", 3.0}, {0.0, "0", 0.0},
+    };
+
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        static dsd_opts o;
+        static dsd_state s;
+        dsd_state_ext_free_all(&s);
+        DSD_MEMSET(&o, 0, sizeof o);
+        DSD_MEMSET(&s, 0, sizeof s);
+        o.trunk_hangtime = 2.0f;
+        o.p25_grant_voice_to_s = cases[i].cli;
+        if (cases[i].env != NULL) {
+            (void)dsd_test_setenv("DSD_NEO_P25_GRANT_TIMEOUT", cases[i].env, 1);
+        } else {
+            (void)dsd_test_unsetenv("DSD_NEO_P25_GRANT_TIMEOUT");
+        }
+        dsd_neo_config_init();
+        p25_sm_ctx_t ctx;
+        p25_sm_init_ctx(&ctx, &o, &s);
+        if (fabs(ctx.config.grant_timeout_s - cases[i].want) > 1e-9) {
+            DSD_FPRINTF(stderr, "grant timeout case %zu: %g, want %g\n", i, ctx.config.grant_timeout_s, cases[i].want);
+        }
+        assert(fabs(ctx.config.grant_timeout_s - cases[i].want) <= 1e-9);
+        dsd_state_ext_free_all(&s);
+    }
+    (void)dsd_test_unsetenv("DSD_NEO_P25_GRANT_TIMEOUT");
+
+    /* the hangtime keeps its order: the variable over -t */
+    static dsd_opts o;
+    static dsd_state s;
+    DSD_MEMSET(&o, 0, sizeof o);
+    DSD_MEMSET(&s, 0, sizeof s);
+    o.trunk_hangtime = 1.0f;
+    (void)dsd_test_setenv("DSD_NEO_P25_HANGTIME", "4", 1);
+    dsd_neo_config_init();
+    p25_sm_ctx_t ctx;
+    p25_sm_init_ctx(&ctx, &o, &s);
+    assert(fabs(ctx.config.hangtime_s - 4.0) <= 1e-9);
+    (void)dsd_test_unsetenv("DSD_NEO_P25_HANGTIME");
+    dsd_neo_config_init();
+    dsd_state_ext_free_all(&s);
+}
+
 int
 main(void) {
     static dsd_opts opts;
     static dsd_state st;
+    test_grant_timeout_cli_wins_over_env();
     test_tdma_grant_on_the_tuned_carrier_withdraws_p25_proof();
     install_trunk_tuning_hooks();
     init_basic(&opts, &st);

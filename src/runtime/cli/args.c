@@ -294,8 +294,9 @@ cli_number_value(const char* option, int index, const char* text, double* out, i
     return 0;
 }
 
-/* The P25 timing options the pre-scan applies at each occurrence: the variable the runtime reads, and the notice (NULL
-   for the three nothing reads, issue #1037 O3). */
+/* The P25 timing options the pre-scan applies at each occurrence: the variable the runtime reads (NULL for the grant
+   timeout, which the P25 state machine reads from opts), and the notice (NULL for the three nothing reads, issue #1037
+   O3). */
 static const struct {
     const char* option;
     const char* env;
@@ -304,7 +305,7 @@ static const struct {
 } k_p25_timing_options[] = {
     {"--p25-vc-grace", "DSD_NEO_P25_VC_GRACE", "P25: VC grace", "s"},
     {"--p25-min-follow-dwell", "DSD_NEO_P25_MIN_FOLLOW_DWELL", NULL, ""},
-    {"--p25-grant-voice-timeout", "DSD_NEO_P25_GRANT_VOICE_TO", "P25: Grant->Voice timeout", "s"},
+    {"--p25-grant-voice-timeout", NULL, "P25: Grant->Voice timeout", "s"},
     {"--p25-mac-hold", "DSD_NEO_P25_MAC_HOLD", "P25: MAC hold", "s"},
     {"--p25-cc-grace", "DSD_NEO_P25_CC_GRACE", "P25: CC grace", "s"},
     {"--p25-force-release-extra", "DSD_NEO_P25_FORCE_RELEASE_EXTRA", NULL, ""},
@@ -363,6 +364,9 @@ cli_apply_p25_timing(dsd_opts* opts, const char* option, int index, const char* 
     if (!cli_number_value(option, index, text, &v, out_exit_rc)
         || (env != NULL && cli_env_override_number(env, v, out_exit_rc) != 0)) {
         return 0;
+    }
+    if (env == NULL && !(v > 0.0)) {
+        v = 3.0; /* --p25-grant-voice-timeout 0: the default it has always meant, told from no option (D5) */
     }
     double* field = cli_p25_timing_field(opts, option);
     if (field != NULL) {
