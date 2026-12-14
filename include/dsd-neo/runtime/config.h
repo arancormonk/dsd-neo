@@ -463,10 +463,29 @@ dsdneoRuntimeConfig;
 /**
  * @brief Parse environment variables and initialize the runtime configuration.
  *
- * Safe to call multiple times; the most recent call wins.
+ * Safe to call multiple times; the most recent call wins. A caller whose next step depends on what it just set uses
+ * dsd_neo_config_init_checked().
  *
  */
 void dsd_neo_config_init(void);
+
+/**
+ * @brief dsd_neo_config_init(), saying whether the configuration it read is the one now published.
+ *
+ * Refreshes run one at a time (each reads the whole environment and publishes it before the next starts), so a
+ * refresh that started earlier never replaces a later one's snapshot (issue #1037).
+ *
+ * @return 0 when the active snapshot holds what the environment says (the one already active, an earlier equal one,
+ *         or a new one); -1 when a new snapshot could not be allocated: the earlier snapshot stays active.
+ */
+int dsd_neo_config_init_checked(void);
+
+#ifdef DSD_NEO_TEST_HOOKS
+/* Fail the next @p count snapshot allocations (0 disarms). */
+void dsd_neo_config_test_fail_allocs(int count);
+/* Run @p fn(@p ctx) once, inside the next refresh, after it read the environment and before it publishes. */
+void dsd_neo_config_test_after_read(void (*fn)(void*), void* ctx);
+#endif
 
 /* Get immutable pointer to current runtime config. */
 /**

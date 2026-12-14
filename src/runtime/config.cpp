@@ -47,6 +47,10 @@ struct config_snapshot_node {
  * To avoid growth on repeated republishes of identical values, publishing
  * reuses any matching existing snapshot. */
 static std::mutex g_config_mu;
+/* One refresh at a time (issue #1037): a refresh reads the whole environment and then publishes what it read, so two
+   unserialised refreshes could publish in the other order, the later environment's snapshot replaced by the earlier
+   one. Taken outside g_config_mu; no caller holds the environment store's lock when it refreshes. */
+static std::mutex g_config_refresh_mu;
 static struct config_snapshot_node* g_config_head = NULL;
 static struct config_snapshot_node* g_config_tail = NULL;
 static std::atomic<const dsdneoRuntimeConfig*> g_config_active{NULL};
@@ -330,22 +334,54 @@ find_matching_snapshot_locked(const dsdneoRuntimeConfig& cfg) {
     return NULL;
 }
 
-static inline void
+#ifdef DSD_NEO_TEST_HOOKS
+static int g_config_test_failed_allocs;                /* allocations still to fail; guarded by g_config_mu */
+static void (*g_config_test_after_read)(void*) = NULL; /* guarded by g_config_refresh_mu */
+static void* g_config_test_after_read_ctx = NULL;
+
+extern "C" void
+dsd_neo_config_test_fail_allocs(int count) {
+    std::lock_guard<std::mutex> lk(g_config_mu);
+    g_config_test_failed_allocs = count;
+}
+
+extern "C" void
+dsd_neo_config_test_after_read(void (*fn)(void*), void* ctx) {
+    std::lock_guard<std::mutex> lk(g_config_refresh_mu);
+    g_config_test_after_read = fn;
+    g_config_test_after_read_ctx = ctx;
+}
+#endif
+
+static struct config_snapshot_node*
+config_snapshot_node_alloc_locked(void) {
+#ifdef DSD_NEO_TEST_HOOKS
+    if (g_config_test_failed_allocs > 0) {
+        g_config_test_failed_allocs--;
+        return NULL;
+    }
+#endif
+    return static_cast<struct config_snapshot_node*>(malloc(sizeof(struct config_snapshot_node)));
+}
+
+/* Make @p cfg the active snapshot: the active one when it is equal, an earlier one that is, or a new one. False when
+   a new one cannot be allocated: the earlier snapshot stays active. */
+static inline bool
 publish_config_locked(const dsdneoRuntimeConfig& cfg) {
     const dsdneoRuntimeConfig* active = g_config_active.load(std::memory_order_acquire);
     if (active && config_snapshot_equals(*active, cfg)) {
-        return;
+        return true;
     }
 
     struct config_snapshot_node* matched = find_matching_snapshot_locked(cfg);
     if (matched) {
         g_config_active.store(&matched->cfg, std::memory_order_release);
-        return;
+        return true;
     }
 
-    struct config_snapshot_node* node = static_cast<struct config_snapshot_node*>(malloc(sizeof(*node)));
+    struct config_snapshot_node* node = config_snapshot_node_alloc_locked();
     if (!node) {
-        return;
+        return false;
     }
     node->cfg = cfg;
     node->next = NULL;
@@ -357,6 +393,7 @@ publish_config_locked(const dsdneoRuntimeConfig& cfg) {
     }
     g_config_tail = node;
     g_config_active.store(&node->cfg, std::memory_order_release);
+    return true;
 }
 
 /**
@@ -1103,7 +1140,7 @@ config_init_auto_ppm(dsdneoRuntimeConfig& c) {
 
     const dsd_env_value apsnr_value("DSD_NEO_AUTO_PPM_SNR_DB");
     const char* apsnr = apsnr_value.c_str();
-    c.auto_ppm_snr_db_is_set = env_parse_double_range(apsnr, 0.0, 40.0, &c.auto_ppm_snr_db);
+    c.auto_ppm_snr_db_is_set = env_parse_double_range(apsnr, 0.0, 60.0, &c.auto_ppm_snr_db);
 
     const dsd_env_value apwr_value("DSD_NEO_AUTO_PPM_PWR_DB");
     const char* apwr = apwr_value.c_str();
@@ -1377,12 +1414,13 @@ config_init_iq_and_channel_lpf(dsdneoRuntimeConfig& c) {
 }
 
 /**
- * @brief Parse environment variables and initialize the runtime configuration.
+ * @brief Parse environment variables and publish the runtime configuration, saying whether it was published.
  *
- * @note Safe to call multiple times; the most recent call wins.
+ * @note Safe to call multiple times from any thread; refreshes run one at a time, so the last to start wins.
  */
-void
-dsd_neo_config_init(void) {
+int
+dsd_neo_config_init_checked(void) {
+    std::lock_guard<std::mutex> refresh(g_config_refresh_mu);
     dsdneoRuntimeConfig c{};
     config_init_defaults(c);
     config_init_paths_and_cache(c);
@@ -1402,11 +1440,26 @@ dsd_neo_config_init(void) {
     config_init_frontend_and_retune(c);
     config_init_tcpin_window_pdu_snr(c);
     config_init_iq_and_channel_lpf(c);
-
-    {
-        std::lock_guard<std::mutex> lk(g_config_mu);
-        publish_config_locked(c);
+#ifdef DSD_NEO_TEST_HOOKS
+    if (g_config_test_after_read != NULL) {
+        void (*after_read)(void*) = g_config_test_after_read;
+        g_config_test_after_read = NULL;
+        after_read(g_config_test_after_read_ctx);
     }
+#endif
+
+    std::lock_guard<std::mutex> lk(g_config_mu);
+    return publish_config_locked(c) ? 0 : -1;
+}
+
+/**
+ * @brief Parse environment variables and initialize the runtime configuration.
+ *
+ * @note Safe to call multiple times; the most recent call wins.
+ */
+void
+dsd_neo_config_init(void) {
+    (void)dsd_neo_config_init_checked();
 }
 
 /**

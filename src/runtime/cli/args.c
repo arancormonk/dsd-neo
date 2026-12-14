@@ -350,14 +350,18 @@ cli_p25_timing_row(const char* option) {
     return -1;
 }
 
-/* One occurrence of the P25 timing option in row @p row at argv index @p index, its value @p text: checked, kept in
-   opts where the option keeps it, set for the session, and said. 1, or 0 refused (logged, exit 1). */
+/* One occurrence of the P25 timing option @p option at argv index @p index, its value @p text: checked, kept in opts
+   where the option keeps it, set for the session, and said. 1, or 0 refused (logged, exit 1). */
 static int
-cli_apply_p25_timing(dsd_opts* opts, int row, int index, const char* text, int* out_exit_rc) {
-    const char* option = k_p25_timing_options[row].option;
+cli_apply_p25_timing(dsd_opts* opts, const char* option, int index, const char* text, int* out_exit_rc) {
+    const int row = cli_p25_timing_row(option);
+    if (row < 0) {
+        return 0;
+    }
+    const char* env = k_p25_timing_options[row].env;
     double v = 0.0;
     if (!cli_number_value(option, index, text, &v, out_exit_rc)
-        || cli_env_override_number(k_p25_timing_options[row].env, v, out_exit_rc) != 0) {
+        || (env != NULL && cli_env_override_number(env, v, out_exit_rc) != 0)) {
         return 0;
     }
     double* field = cli_p25_timing_field(opts, option);
@@ -2374,10 +2378,65 @@ cli_parse_tetra_net(const char* spec, dsd_opts* opts) {
             iq_info_cli = argv[i] + 10;                                                                                \
             continue;                                                                                                  \
         }                                                                                                              \
-        if (cli_p25_timing_row(argv[i]) >= 0) {                                                                        \
+        if (strcmp(argv[i], "--p25-vc-grace") == 0) {                                                                  \
             if (!cli_has_value(argv[i], i, argc, out_exit_rc)                                                          \
-                || !cli_apply_p25_timing(opts, cli_p25_timing_row(argv[i]), i, DSD_PARSE_ARGS_NEXT_ARG(),              \
-                                         out_exit_rc)) {                                                               \
+                || !cli_apply_p25_timing(opts, argv[i], i, DSD_PARSE_ARGS_NEXT_ARG(), out_exit_rc)) {                  \
+                return DSD_PARSE_ERROR;                                                                                \
+            }                                                                                                          \
+            continue;                                                                                                  \
+        }                                                                                                              \
+        if (strcmp(argv[i], "--p25-min-follow-dwell") == 0) {                                                          \
+            if (!cli_has_value(argv[i], i, argc, out_exit_rc)                                                          \
+                || !cli_apply_p25_timing(opts, argv[i], i, DSD_PARSE_ARGS_NEXT_ARG(), out_exit_rc)) {                  \
+                return DSD_PARSE_ERROR;                                                                                \
+            }                                                                                                          \
+            continue;                                                                                                  \
+        }                                                                                                              \
+        if (strcmp(argv[i], "--p25-grant-voice-timeout") == 0) {                                                       \
+            if (!cli_has_value(argv[i], i, argc, out_exit_rc)                                                          \
+                || !cli_apply_p25_timing(opts, argv[i], i, DSD_PARSE_ARGS_NEXT_ARG(), out_exit_rc)) {                  \
+                return DSD_PARSE_ERROR;                                                                                \
+            }                                                                                                          \
+            continue;                                                                                                  \
+        }                                                                                                              \
+        if (strcmp(argv[i], "--p25-mac-hold") == 0) {                                                                  \
+            if (!cli_has_value(argv[i], i, argc, out_exit_rc)                                                          \
+                || !cli_apply_p25_timing(opts, argv[i], i, DSD_PARSE_ARGS_NEXT_ARG(), out_exit_rc)) {                  \
+                return DSD_PARSE_ERROR;                                                                                \
+            }                                                                                                          \
+            continue;                                                                                                  \
+        }                                                                                                              \
+        if (strcmp(argv[i], "--p25-cc-grace") == 0) {                                                                  \
+            if (!cli_has_value(argv[i], i, argc, out_exit_rc)                                                          \
+                || !cli_apply_p25_timing(opts, argv[i], i, DSD_PARSE_ARGS_NEXT_ARG(), out_exit_rc)) {                  \
+                return DSD_PARSE_ERROR;                                                                                \
+            }                                                                                                          \
+            continue;                                                                                                  \
+        }                                                                                                              \
+        if (strcmp(argv[i], "--p25-force-release-extra") == 0) {                                                       \
+            if (!cli_has_value(argv[i], i, argc, out_exit_rc)                                                          \
+                || !cli_apply_p25_timing(opts, argv[i], i, DSD_PARSE_ARGS_NEXT_ARG(), out_exit_rc)) {                  \
+                return DSD_PARSE_ERROR;                                                                                \
+            }                                                                                                          \
+            continue;                                                                                                  \
+        }                                                                                                              \
+        if (strcmp(argv[i], "--p25-force-release-margin") == 0) {                                                      \
+            if (!cli_has_value(argv[i], i, argc, out_exit_rc)                                                          \
+                || !cli_apply_p25_timing(opts, argv[i], i, DSD_PARSE_ARGS_NEXT_ARG(), out_exit_rc)) {                  \
+                return DSD_PARSE_ERROR;                                                                                \
+            }                                                                                                          \
+            continue;                                                                                                  \
+        }                                                                                                              \
+        if (strcmp(argv[i], "--p25-p1-err-hold-pct") == 0) {                                                           \
+            if (!cli_has_value(argv[i], i, argc, out_exit_rc)                                                          \
+                || !cli_apply_p25_timing(opts, argv[i], i, DSD_PARSE_ARGS_NEXT_ARG(), out_exit_rc)) {                  \
+                return DSD_PARSE_ERROR;                                                                                \
+            }                                                                                                          \
+            continue;                                                                                                  \
+        }                                                                                                              \
+        if (strcmp(argv[i], "--p25-p1-err-hold-sec") == 0) {                                                           \
+            if (!cli_has_value(argv[i], i, argc, out_exit_rc)                                                          \
+                || !cli_apply_p25_timing(opts, argv[i], i, DSD_PARSE_ARGS_NEXT_ARG(), out_exit_rc)) {                  \
                 return DSD_PARSE_ERROR;                                                                                \
             }                                                                                                          \
             continue;                                                                                                  \
@@ -3085,7 +3144,6 @@ cli_parse_tetra_net(const char* spec, dsd_opts* opts) {
                 || cli_env_override_number("DSD_NEO_AUTO_PPM_SNR_DB", snr_db, out_exit_rc) != 0) {                     \
                 return DSD_PARSE_ERROR;                                                                                \
             }                                                                                                          \
-            opts->rtl_auto_ppm_snr_db = (float)snr_db;                                                                 \
             continue;                                                                                                  \
         }                                                                                                              \
         if (strcmp(argv[i], "--tg-lockout-session") == 0 || strcmp(argv[i], "--tg-lockout-persist") == 0) {            \
@@ -3322,8 +3380,13 @@ cli_parse_tetra_net(const char* spec, dsd_opts* opts) {
                 return DSD_PARSE_ERROR;                                                                                 \
             }                                                                                                           \
         }                                                                                                               \
-        /* Refresh typed env config after CLI writes. */                                                                \
-        dsd_neo_config_init();                                                                                          \
+        /* The calculator reads the settings just set: a config that could not be published would run it with the  \
+           settings it had. */    \
+        if (dsd_neo_config_init_checked() != 0) {                                                                       \
+            LOG_ERROR("Could not publish the runtime config\n");                                                        \
+            cli_set_exit_rc(out_exit_rc, 1);                                                                            \
+            return DSD_PARSE_ERROR;                                                                                     \
+        }                                                                                                               \
         int rc = dsd_cli_calc_dmr_t3_lcn_from_resolved(calc_csv_path);                                                  \
         cli_set_exit_rc(out_exit_rc, rc);                                                                               \
         return DSD_PARSE_ONE_SHOT;                                                                                      \
@@ -3818,7 +3881,15 @@ dsd_parse_args(int argc, char** argv, dsd_opts* opts, dsd_state* state, int* out
     if (dsd_cli_refuse_malformed_argv(argc, argv, out_exit_rc)) {
         return DSD_PARSE_ERROR;
     }
-    return cli_parse_sound_args(argc, argv, opts, state, out_argc, out_exit_rc);
+    const int rc = cli_parse_sound_args(argc, argv, opts, state, out_argc, out_exit_rc);
+    /* A successful parse publishes the runtime config its options set (issue #1037 D9): a direct caller reads what it
+       parsed (--auto-ppm-snr lives there alone), after a one-shot too. A config that cannot be published fails it. */
+    if (rc != DSD_PARSE_ERROR && dsd_neo_config_init_checked() != 0) {
+        LOG_ERROR("Could not publish the runtime config\n");
+        cli_set_exit_rc(out_exit_rc, 1);
+        return DSD_PARSE_ERROR;
+    }
+    return rc;
 }
 
 /*

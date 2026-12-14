@@ -11990,8 +11990,10 @@ auto_ppm_effective_enabled(const dsd_opts* opts) {
     return enabled;
 }
 
+/* The controller's settings, from the published runtime config alone (issue #1037 D4): --auto-ppm-snr and every other
+   writer set DSD_NEO_AUTO_PPM_SNR_DB, so they cannot disagree with what the controller uses. */
 static dsd::io::radio::RtlAutoPpmConfig
-auto_ppm_make_config(const dsd_opts* opts) {
+auto_ppm_make_config(void) {
     dsd::io::radio::RtlAutoPpmConfig config = {};
     const dsdneoRuntimeConfig* cfg = dsd_neo_get_config();
     if (cfg) {
@@ -12000,11 +12002,20 @@ auto_ppm_make_config(const dsd_opts* opts) {
         config.zero_lock_ppm = cfg->auto_ppm_zerolock_ppm;
         config.zero_lock_hz = static_cast<double>(cfg->auto_ppm_zerolock_hz);
     }
-    if (opts && opts->rtl_auto_ppm_snr_db > 0.0f && opts->rtl_auto_ppm_snr_db <= 60.0f) {
-        config.min_snr_db = static_cast<double>(opts->rtl_auto_ppm_snr_db);
-    }
     return config;
 }
+
+#if defined(DSD_NEO_ENABLE_INTERNAL_TEST_HOOKS)
+extern "C" void
+rtl_stream_test_auto_ppm_config(double* out_min_snr_db, double* out_min_power_db, double* out_zero_lock_ppm,
+                                double* out_zero_lock_hz) {
+    const dsd::io::radio::RtlAutoPpmConfig config = auto_ppm_make_config();
+    *out_min_snr_db = config.min_snr_db;
+    *out_min_power_db = config.min_power_db;
+    *out_zero_lock_ppm = config.zero_lock_ppm;
+    *out_zero_lock_hz = config.zero_lock_hz;
+}
+#endif
 
 static int
 auto_ppm_fsk_phase_cfo_hz(double* out_cfo_hz) {
@@ -12063,7 +12074,7 @@ auto_ppm_maybe_adjust(dsd_opts* opts, const dsd_state* state) {
        disable after training preserves the same status and re-enable behavior. */
     if (enabled) {
         const uint64_t now_ms = auto_ppm_now_ms();
-        config = auto_ppm_make_config(opts);
+        config = auto_ppm_make_config();
         dsd::io::radio::RtlAutoPpmSignalMetrics metrics = {};
         /* Decode-thread path (rtl_stream_read_live): use the published mirror. */
         metrics.cqpsk_enable = g_pub_cqpsk_enable.load(std::memory_order_relaxed);

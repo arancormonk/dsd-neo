@@ -343,8 +343,6 @@ struct dsd_opts {
     int rtl_needs_restart;
     /* Carrier/tracking-based RTL auto-PPM enable (0=off, 1=on). Mirrors DSD_NEO_AUTO_PPM. */
     int rtl_auto_ppm;
-    /* Carrier/tracking-based RTL auto-PPM SNR threshold in dB; <=0 means default. */
-    float rtl_auto_ppm_snr_db;
     int monitor_input_audio;
     /* Minimum seconds between repeated low-level warnings. */
     int input_warn_cooldown_sec;

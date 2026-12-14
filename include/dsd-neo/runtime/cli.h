@@ -38,6 +38,16 @@ struct dsd_fp_mode_scope;
  * returning ONE_SHOT or ERROR, out_exit_rc (when non-NULL) receives the desired
  * process exit code.
  *
+ * A direct call continues the current session: it clears none of the session's
+ * environment overrides (dsd_runtime_bootstrap() starts a fresh session), so an
+ * earlier direct parse's settings stay unless this one sets them again; a
+ * --calc-lcn run leaves its --calc-* settings there but never a calculator CSV.
+ * On every successful return (CONTINUE or ONE_SHOT) it publishes the runtime
+ * config its options set (dsd_neo_config_init_checked()), so the caller reads
+ * what it parsed; a config that cannot be published is DSD_PARSE_ERROR, exit 1.
+ * It loads no config file and runs none of the bootstrap's print or validate
+ * actions (issue #1037).
+ *
  * @param argc Argument count.
  * @param argv Argument vector.
  * @param opts Decoder options to populate.

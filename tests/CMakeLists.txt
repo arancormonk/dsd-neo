@@ -151,6 +151,7 @@ if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
         ui/test_ui_menu_callbacks.c
         ui/test_ui_menu_labels.c
         ${PROJECT_SOURCE_DIR}/src/app_control/actions/actions_audio.c
+        ${PROJECT_SOURCE_DIR}/src/runtime/config.cpp
         ${PROJECT_SOURCE_DIR}/src/runtime/decode_clock.c
         ${PROJECT_SOURCE_DIR}/src/runtime/freq_parse.c
         ${PROJECT_SOURCE_DIR}/src/runtime/input_level.c
@@ -202,6 +203,7 @@ elseif(MSVC)
         ui/test_ui_menu_callbacks.c
         ui/test_ui_menu_labels.c
         ${PROJECT_SOURCE_DIR}/src/app_control/actions/actions_audio.c
+        ${PROJECT_SOURCE_DIR}/src/runtime/config.cpp
         ${PROJECT_SOURCE_DIR}/src/runtime/decode_clock.c
         ${PROJECT_SOURCE_DIR}/src/runtime/freq_parse.c
         ${PROJECT_SOURCE_DIR}/src/runtime/input_level.c
@@ -10056,13 +10058,22 @@ add_test(NAME RUNTIME_CLI_PARSE COMMAND dsd-neo_test_runtime_cli_parse)
 
 # Issue #931: option values the parser refuses (--rdio-api-url without its URL, -m/-x letters, -M) and the help text
 # for them.
+# Issue #1037: compiles config.cpp itself, with the test hooks, for its publication seams (a failed snapshot allocation,
+# a refresh held after it read the environment).
 add_executable(
     dsd-neo_test_runtime_cli_values
     runtime/test_runtime_cli_values.c
+    ${PROJECT_SOURCE_DIR}/src/runtime/config.cpp
 )
 target_include_directories(
     dsd-neo_test_runtime_cli_values
     PRIVATE ${PROJECT_SOURCE_DIR}/include
+)
+target_compile_definitions(
+    dsd-neo_test_runtime_cli_values
+    PRIVATE
+        DSD_NEO_TEST_HOOKS
+        "DSD_NEO_TEST_IQ_FIXTURE_DIR=\"${PROJECT_SOURCE_DIR}/tests/fixtures/iq\""
 )
 if(NOT APPLE AND (CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang"))
     target_link_libraries(
@@ -21500,7 +21511,17 @@ if(DSD_HAS_RADIO)
         dsd-neo_test_io_rtl_auto_ppm
         PRIVATE ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/src/io/radio
     )
-    target_link_libraries(dsd-neo_test_io_rtl_auto_ppm PRIVATE dsd-neo_io_radio)
+    # Its seam into auto_ppm_make_config() lives in the hook-enabled mirror of the radio archive (issue #1037).
+    target_link_libraries(
+        dsd-neo_test_io_rtl_auto_ppm
+        PRIVATE dsd-neo_io_radio_private_test_support dsd-neo_core
+    )
+    if(DSD_HAS_RTLSDR)
+        target_link_libraries(
+            dsd-neo_test_io_rtl_auto_ppm
+            PRIVATE ${RTLSDR_LIBRARIES} ${CMAKE_THREAD_LIBS_INIT}
+        )
+    endif()
     add_test(NAME IO_RTL_AUTO_PPM COMMAND dsd-neo_test_io_rtl_auto_ppm)
 
     add_executable(

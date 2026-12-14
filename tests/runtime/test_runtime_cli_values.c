@@ -14,6 +14,8 @@
 #include <dsd-neo/core/state.h>
 #include <dsd-neo/platform/env.h>
 #include <dsd-neo/platform/file_compat.h>
+#include <dsd-neo/platform/threading.h>
+#include <dsd-neo/platform/timing.h>
 #include <dsd-neo/runtime/bootstrap.h>
 #include <dsd-neo/runtime/cli.h>
 #include <dsd-neo/runtime/config.h>
@@ -151,7 +153,7 @@ cli_parse(const char* const* args, cli_seed_fn seed, cli_run* run) {
         seed(run->opts);
     }
     DSD_MEMCPY(run->before, run->opts, sizeof(dsd_opts));
-    static char storage[CLI_VALUES_ARGS_MAX][128];
+    static char storage[CLI_VALUES_ARGS_MAX][DSD_TEST_PATH_MAX];
     char* argv[CLI_VALUES_ARGS_MAX + 1] = {NULL};
     int argc = 0;
     for (; argc < CLI_VALUES_ARGS_MAX && args[argc] != NULL; argc++) {
@@ -756,6 +758,185 @@ test_numbers_refused_when_the_override_fails(void) {
     return rc;
 }
 
+/* ---- Publication of the runtime config (issue #1037 D4, D9, S3, S4) ---- */
+
+/* D9 (B19): a direct parse publishes the runtime config its options set, after a one-shot too, so a caller reads what
+   it parsed: --auto-ppm-snr lives in the runtime config alone, and takes 0..60. */
+static int
+test_parse_publishes_its_config(void) {
+    static const char k_iq[] = DSD_NEO_TEST_IQ_FIXTURE_DIR "/dmr_t3_cc.iq.json";
+
+    static const struct {
+        const char* args[6];
+        int want_rc;
+        double snr;
+    } cases[] = {
+        {{"dsd-neo", "--auto-ppm-snr", "50", NULL}, DSD_PARSE_CONTINUE, 50.0},
+        {{"dsd-neo", "--auto-ppm-snr", "60", NULL}, DSD_PARSE_CONTINUE, 60.0},
+        {{"dsd-neo", "--auto-ppm-snr", "45.5", "--iq-info", k_iq, NULL}, DSD_PARSE_ONE_SHOT, 45.5},
+    };
+
+    int rc = 0;
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
+        dsd_neo_config_init(); /* the default SNR, 6, is what is published before the parse */
+        cli_run run;
+        if (cli_parse(cases[i].args, NULL, &run) != 0) {
+            return 1;
+        }
+        const dsdneoRuntimeConfig* c = dsd_neo_get_config();
+        char what[64];
+        DSD_SNPRINTF(what, sizeof what, "published SNR case %zu", i);
+        rc |= num_check(what,
+                        run.rc == cases[i].want_rc && c != NULL && c->auto_ppm_snr_db_is_set
+                            && !num_off(c->auto_ppm_snr_db, cases[i].snr, 1e-12),
+                        &run);
+        cli_free(&run);
+    }
+    dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
+    dsd_neo_config_init();
+    return rc;
+}
+
+/* S3: a config that cannot be published (its snapshot not allocated) fails what depends on it, and the snapshot that
+   was active stays: the checked refresh says so, a direct parse is refused, and the calculator does not run with the
+   settings it had. Each value is new, so publishing it needs a new snapshot. */
+static int
+test_failed_publication_is_refused(void) {
+    int rc = 0;
+    dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
+    dsd_neo_config_init();
+    const dsdneoRuntimeConfig* before = dsd_neo_get_config();
+
+    rc |= dsd_env_set(DSD_ENV_LAYER_SESSION, "DSD_NEO_AUTO_PPM_SNR_DB", "33.375") == 0 ? 0 : 1;
+    dsd_neo_config_test_fail_allocs(1);
+    if (dsd_neo_config_init_checked() != -1 || dsd_neo_get_config() != before) {
+        DSD_FPRINTF(stderr, "a failed allocation was not reported, or replaced the active config\n");
+        rc = 1;
+    }
+    dsd_neo_config_test_fail_allocs(0);
+    if (dsd_neo_config_init_checked() != 0 || dsd_neo_get_config() == before
+        || num_off(dsd_neo_get_config()->auto_ppm_snr_db, 33.375, 1e-12)) {
+        DSD_FPRINTF(stderr, "the retried publication did not take\n");
+        rc = 1;
+    }
+
+    dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
+    dsd_neo_config_init();
+    before = dsd_neo_get_config();
+    const char* const args[] = {"dsd-neo", "--auto-ppm-snr", "41.625", NULL};
+    dsd_neo_config_test_fail_allocs(1);
+    cli_run run;
+    if (cli_parse(args, NULL, &run) != 0) {
+        dsd_neo_config_test_fail_allocs(0);
+        return 1;
+    }
+    dsd_neo_config_test_fail_allocs(0);
+    rc |= cli_refused("a direct parse whose config cannot be published", &run, "Could not publish the runtime config");
+    rc |= num_check("the earlier config stays", dsd_neo_get_config() == before, &run);
+    cli_free(&run);
+
+    char dir[DSD_TEST_PATH_MAX];
+    char csv[DSD_TEST_PATH_MAX];
+    if (!dsd_test_mkdtemp(dir, sizeof dir, "runtime_cli_values_calc")
+        || dsd_test_path_join(csv, sizeof csv, dir, "F.csv")) {
+        return 1;
+    }
+    FILE* fp = dsd_fopen_private(csv, "wb");
+    if (fp == NULL) {
+        return 1;
+    }
+    (void)fputs("freq\n451000000\n451012500\n", fp);
+    (void)fclose(fp);
+    dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
+    dsd_neo_config_init();
+    const char* const calc[] = {"dsd-neo", "--calc-lcn", csv, "--calc-step", "12375", NULL};
+    dsd_neo_config_test_fail_allocs(1);
+    if (cli_parse(calc, NULL, &run) != 0) {
+        dsd_neo_config_test_fail_allocs(0);
+        return 1;
+    }
+    dsd_neo_config_test_fail_allocs(0);
+    rc |= cli_refused("a calculator whose settings cannot be published", &run, "Could not publish the runtime config");
+    rc |= num_check("the calculator printed nothing", strstr(run.cap.out, "lcn,freq") == NULL, &run);
+    cli_free(&run);
+    static const char* const files[] = {"F.csv", NULL};
+    rc |= dsd_test_remove_temp_dir(dir, files) == 0 ? 0 : 1;
+    dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
+    dsd_neo_config_init();
+    return rc;
+}
+
+/* S4: two refreshes at once. The first reads the environment (SNR 6) and is held before it publishes; the second,
+   started once the SNR is 27.5, must not finish first and then be undone by the first's older snapshot. */
+typedef struct {
+    dsd_mutex_t mu;
+    dsd_cond_t cv;
+    int held;
+    int release;
+} refresh_gate;
+
+static void
+refresh_gate_hold(void* ctx) {
+    refresh_gate* g = (refresh_gate*)ctx;
+    (void)dsd_mutex_lock(&g->mu);
+    g->held = 1;
+    (void)dsd_cond_broadcast(&g->cv);
+    while (!g->release) {
+        (void)dsd_cond_wait(&g->cv, &g->mu);
+    }
+    (void)dsd_mutex_unlock(&g->mu);
+}
+
+static DSD_THREAD_RETURN_TYPE
+refresh_thread(void* arg) {
+    (void)arg;
+    dsd_neo_config_init();
+    DSD_THREAD_RETURN;
+}
+
+static int
+test_refreshes_publish_in_order(void) {
+    dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
+    if (dsd_env_set(DSD_ENV_LAYER_SESSION, "DSD_NEO_AUTO_PPM_SNR_DB", "6") != 0) {
+        return 1;
+    }
+    dsd_neo_config_init();
+    refresh_gate gate;
+    DSD_MEMSET(&gate, 0, sizeof gate);
+    if (dsd_mutex_init(&gate.mu) != 0 || dsd_cond_init(&gate.cv) != 0) {
+        return 1;
+    }
+    dsd_neo_config_test_after_read(refresh_gate_hold, &gate);
+    dsd_thread_t first;
+    dsd_thread_t second;
+    int rc = dsd_thread_create(&first, refresh_thread, NULL) == 0 ? 0 : 1;
+    (void)dsd_mutex_lock(&gate.mu);
+    while (rc == 0 && !gate.held) {
+        (void)dsd_cond_wait(&gate.cv, &gate.mu);
+    }
+    (void)dsd_mutex_unlock(&gate.mu);
+    rc |= dsd_env_set(DSD_ENV_LAYER_SESSION, "DSD_NEO_AUTO_PPM_SNR_DB", "27.5") == 0 ? 0 : 1;
+    rc |= dsd_thread_create(&second, refresh_thread, NULL) == 0 ? 0 : 1;
+    dsd_sleep_ms(100); /* the second refresh runs now, if nothing holds it */
+    (void)dsd_mutex_lock(&gate.mu);
+    gate.release = 1;
+    (void)dsd_cond_broadcast(&gate.cv);
+    (void)dsd_mutex_unlock(&gate.mu);
+    (void)dsd_thread_join(first);
+    (void)dsd_thread_join(second);
+    const dsdneoRuntimeConfig* c = dsd_neo_get_config();
+    if (c == NULL || num_off(c->auto_ppm_snr_db, 27.5, 1e-12)) {
+        DSD_FPRINTF(stderr, "the earlier refresh published last: SNR %g, want 27.5\n", c ? c->auto_ppm_snr_db : -1.0);
+        rc = 1;
+    }
+    (void)dsd_cond_destroy(&gate.cv);
+    (void)dsd_mutex_destroy(&gate.mu);
+    dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
+    dsd_neo_config_init();
+    return rc;
+}
+
 /* The help: --rdio-api-url says it needs its URL, -m lists every letter it takes, and no example fails to parse (the
    -fP example passed -S 'Hello World', which is no keystream). */
 static int
@@ -813,6 +994,9 @@ main(void) {
     rc |= test_numbers_reach_the_runtime_config();
     rc |= test_dead_p25_options_say_so();
     rc |= test_numbers_refused_when_the_override_fails();
+    rc |= test_parse_publishes_its_config();
+    rc |= test_failed_publication_is_refused();
+    rc |= test_refreshes_publish_in_order();
     if (rc == 0) {
         printf("RUNTIME_CLI_VALUES: OK\n");
     }
