@@ -225,8 +225,10 @@ else()
     )
 endif()
 
-add_library(dsd-neo_sanitizers INTERFACE)
-target_link_libraries(dsd-neo_sanitizers INTERFACE dsd-neo_safe_api)
+# The sanitizer, hardening and warning options sit in three option-only targets that link nothing else, so
+# dsd-neo_console_line (below), which dsd-neo_safe_api links into every target, can build with them without a cycle.
+# dsd-neo_sanitizers, dsd-neo_hardening and dsd-neo_warnings, defined after them, add the safe API as before.
+add_library(dsd-neo_sanitizer_options INTERFACE)
 
 if(DSD_ENABLE_TSAN AND (DSD_ENABLE_ASAN OR DSD_ENABLE_UBSAN))
     message(
@@ -307,14 +309,20 @@ if(CMAKE_BUILD_TYPE MATCHES "Debug")
     endif()
 
     if(_dsd_san_cflags)
-        target_compile_options(dsd-neo_sanitizers INTERFACE ${_dsd_san_cflags})
+        target_compile_options(
+            dsd-neo_sanitizer_options
+            INTERFACE ${_dsd_san_cflags}
+        )
     endif()
     if(_dsd_san_ldflags)
-        target_link_options(dsd-neo_sanitizers INTERFACE ${_dsd_san_ldflags})
+        target_link_options(
+            dsd-neo_sanitizer_options
+            INTERFACE ${_dsd_san_ldflags}
+        )
     endif()
     if(DSD_ENABLE_FUZZING)
         target_compile_options(
-            dsd-neo_sanitizers
+            dsd-neo_sanitizer_options
             INTERFACE
                 $<$<COMPILE_LANGUAGE:C>:-fsanitize=fuzzer-no-link>
                 $<$<COMPILE_LANGUAGE:CXX>:-fsanitize=fuzzer-no-link>
@@ -332,8 +340,11 @@ elseif(
     )
 endif()
 
-add_library(dsd-neo_hardening INTERFACE)
-target_link_libraries(dsd-neo_hardening INTERFACE dsd-neo_sanitizers)
+add_library(dsd-neo_hardening_options INTERFACE)
+target_link_libraries(
+    dsd-neo_hardening_options
+    INTERFACE dsd-neo_sanitizer_options
+)
 
 function(_dsd_flags_define_fortify out_var lang)
     set(_dsd_fortify_defined OFF)
@@ -378,7 +389,7 @@ if(DSD_ENABLE_HARDENING)
         _dsd_flags_define_fortify(_dsd_c_flags_define_fortify C)
         if(NOT _dsd_c_flags_define_fortify)
             target_compile_definitions(
-                dsd-neo_hardening
+                dsd-neo_hardening_options
                 INTERFACE
                     "$<$<AND:${_dsd_release_like_config},$<COMPILE_LANGUAGE:C>>:_FORTIFY_SOURCE=2>"
             )
@@ -386,7 +397,7 @@ if(DSD_ENABLE_HARDENING)
         _dsd_flags_define_fortify(_dsd_cxx_flags_define_fortify CXX)
         if(NOT _dsd_cxx_flags_define_fortify)
             target_compile_definitions(
-                dsd-neo_hardening
+                dsd-neo_hardening_options
                 INTERFACE
                     "$<$<AND:${_dsd_release_like_config},$<COMPILE_LANGUAGE:CXX>>:_FORTIFY_SOURCE=2>"
             )
@@ -404,14 +415,14 @@ if(DSD_ENABLE_HARDENING)
         )
         if(DSD_C_HAS_STACK_PROTECTOR_STRONG)
             target_compile_options(
-                dsd-neo_hardening
+                dsd-neo_hardening_options
                 INTERFACE
                     "$<$<AND:${_dsd_release_like_config},$<COMPILE_LANGUAGE:C>>:-fstack-protector-strong>"
             )
         endif()
         if(DSD_CXX_HAS_STACK_PROTECTOR_STRONG)
             target_compile_options(
-                dsd-neo_hardening
+                dsd-neo_hardening_options
                 INTERFACE
                     "$<$<AND:${_dsd_release_like_config},$<COMPILE_LANGUAGE:CXX>>:-fstack-protector-strong>"
             )
@@ -428,14 +439,14 @@ if(DSD_ENABLE_HARDENING)
             )
             if(DSD_C_HAS_STACK_CLASH_PROTECTION)
                 target_compile_options(
-                    dsd-neo_hardening
+                    dsd-neo_hardening_options
                     INTERFACE
                         "$<$<AND:${_dsd_release_like_config},$<COMPILE_LANGUAGE:C>>:-fstack-clash-protection>"
                 )
             endif()
             if(DSD_CXX_HAS_STACK_CLASH_PROTECTION)
                 target_compile_options(
-                    dsd-neo_hardening
+                    dsd-neo_hardening_options
                     INTERFACE
                         "$<$<AND:${_dsd_release_like_config},$<COMPILE_LANGUAGE:CXX>>:-fstack-clash-protection>"
                 )
@@ -449,19 +460,19 @@ if(DSD_ENABLE_HARDENING)
             check_linker_flag(C "-pie" DSD_LD_HAS_PIE)
             if(DSD_LD_HAS_RELRO)
                 target_link_options(
-                    dsd-neo_hardening
+                    dsd-neo_hardening_options
                     INTERFACE "$<${_dsd_release_like_config}:-Wl,-z,relro>"
                 )
             endif()
             if(DSD_LD_HAS_NOW)
                 target_link_options(
-                    dsd-neo_hardening
+                    dsd-neo_hardening_options
                     INTERFACE "$<${_dsd_release_like_config}:-Wl,-z,now>"
                 )
             endif()
             if(DSD_LD_HAS_PIE)
                 target_link_options(
-                    dsd-neo_hardening
+                    dsd-neo_hardening_options
                     INTERFACE
                         "$<$<AND:${_dsd_release_like_config},$<STREQUAL:$<TARGET_PROPERTY:TYPE>,EXECUTABLE>>:-pie>"
                 )
@@ -469,14 +480,14 @@ if(DSD_ENABLE_HARDENING)
         endif()
     elseif(MSVC)
         target_link_options(
-            dsd-neo_hardening
+            dsd-neo_hardening_options
             INTERFACE
                 "$<$<AND:${_dsd_release_like_config},${_dsd_linkable_target}>:/DYNAMICBASE>"
                 "$<$<AND:${_dsd_release_like_config},${_dsd_linkable_target}>:/NXCOMPAT>"
         )
         if(CMAKE_SIZEOF_VOID_P EQUAL 8)
             target_link_options(
-                dsd-neo_hardening
+                dsd-neo_hardening_options
                 INTERFACE
                     "$<$<AND:${_dsd_release_like_config},${_dsd_linkable_target}>:/HIGHENTROPYVA>"
             )
@@ -484,17 +495,20 @@ if(DSD_ENABLE_HARDENING)
     endif()
 endif()
 
-add_library(dsd-neo_warnings INTERFACE)
-target_link_libraries(dsd-neo_warnings INTERFACE dsd-neo_hardening)
+add_library(dsd-neo_warning_options INTERFACE)
+target_link_libraries(
+    dsd-neo_warning_options
+    INTERFACE dsd-neo_hardening_options
+)
 
 if(DSD_ENABLE_WARNINGS)
     if(CMAKE_C_COMPILER_ID MATCHES "Clang|GNU")
         target_compile_options(
-            dsd-neo_warnings
+            dsd-neo_warning_options
             INTERFACE -Wall -Wextra -Wpedantic
         )
         target_compile_options(
-            dsd-neo_warnings
+            dsd-neo_warning_options
             INTERFACE
                 -Wunused-but-set-variable
                 -Wunused-variable
@@ -515,7 +529,7 @@ if(DSD_ENABLE_WARNINGS)
         )
     elseif(MSVC)
         target_compile_options(
-            dsd-neo_warnings
+            dsd-neo_warning_options
             INTERFACE
                 /W4
                 # Match the GCC/Clang warning set (these are off unless explicitly enabled).
@@ -537,25 +551,55 @@ if(DSD_ENABLE_WARNINGS)
             AND CMAKE_C_COMPILER_VERSION VERSION_GREATER_EQUAL 19.44
             AND CMAKE_C_COMPILER_VERSION VERSION_LESS 19.50
         )
-            target_compile_options(dsd-neo_warnings INTERFACE /wd5287)
+            target_compile_options(dsd-neo_warning_options INTERFACE /wd5287)
         endif()
     endif()
     if(DSD_WARNINGS_AS_ERRORS)
         if(CMAKE_C_COMPILER_ID MATCHES "Clang|GNU")
-            target_compile_options(dsd-neo_warnings INTERFACE -Werror)
+            target_compile_options(dsd-neo_warning_options INTERFACE -Werror)
             target_link_options(
-                dsd-neo_warnings
+                dsd-neo_warning_options
                 INTERFACE "$<${_dsd_linkable_target}:-Werror>"
             )
         elseif(MSVC)
-            target_compile_options(dsd-neo_warnings INTERFACE /WX)
+            target_compile_options(dsd-neo_warning_options INTERFACE /WX)
             target_link_options(
-                dsd-neo_warnings
+                dsd-neo_warning_options
                 INTERFACE "$<${_dsd_linkable_target}:/WX>"
             )
         endif()
     endif()
 endif()
+
+add_library(dsd-neo_sanitizers INTERFACE)
+target_link_libraries(
+    dsd-neo_sanitizers
+    INTERFACE dsd-neo_safe_api dsd-neo_sanitizer_options
+)
+add_library(dsd-neo_hardening INTERFACE)
+target_link_libraries(
+    dsd-neo_hardening
+    INTERFACE dsd-neo_sanitizers dsd-neo_hardening_options
+)
+add_library(dsd-neo_warnings INTERFACE)
+target_link_libraries(
+    dsd-neo_warnings
+    INTERFACE dsd-neo_hardening dsd-neo_warning_options
+)
+
+# stderr's line state (include/dsd-neo/platform/console_line.h): DSD_FPRINTF() and the logger write stderr through
+# it, so every target that takes the safe API links it. A leaf: C library and the platform lock only.
+add_library(dsd-neo_console_line STATIC src/platform/console_line.c)
+target_include_directories(
+    dsd-neo_console_line
+    PUBLIC ${PROJECT_SOURCE_DIR}/include
+)
+target_link_libraries(dsd-neo_console_line PRIVATE dsd-neo_warning_options)
+if(NOT WIN32)
+    find_package(Threads REQUIRED)
+    target_link_libraries(dsd-neo_console_line PUBLIC Threads::Threads)
+endif()
+target_link_libraries(dsd-neo_safe_api INTERFACE dsd-neo_console_line)
 
 #
 # Global optimization knobs for Release-like builds

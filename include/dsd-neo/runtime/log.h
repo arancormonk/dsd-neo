@@ -6,6 +6,7 @@
 #ifndef DSD_NEO_LOG_H
 #define DSD_NEO_LOG_H
 
+#include <dsd-neo/platform/console_line.h>
 #include <dsd-neo/platform/platform.h>
 #include <stddef.h>
 
@@ -76,6 +77,17 @@ void dsd_neo_log_capture_error(char* buf, size_t size);
 void dsd_neo_log_write(dsd_neo_log_level_t level, const char* format, ...) DSD_ATTR_FORMAT(printf, 2, 3);
 
 /**
+ * @brief dsd_neo_log_write() with the stderr line kind of the message (console_line.h).
+ *
+ * dsd_neo_log_write() writes a diagnostic, which starts a line of its own on stderr. The LOG_*_CONT macros pass
+ * ::DSD_CONSOLE_CONTINUATION for a fragment that continues the line on purpose (the rest of a decoded field list), and
+ * the LOG_*_PREFIX macros pass ::DSD_CONSOLE_PREFIX for a lead-in the next message continues. The tap, the error
+ * capture and the platform sink see the message the same way whatever its kind.
+ */
+void dsd_neo_log_write_as(dsd_console_kind kind, dsd_neo_log_level_t level, const char* format, ...)
+    DSD_ATTR_FORMAT(printf, 3, 4);
+
+/**
  * @brief Select the destination for subsequent log writes.
  *
  * Thread-safe and callable at any time. When never called, the sink resolves
@@ -130,5 +142,17 @@ dsd_neo_log_sink_t dsd_neo_log_get_sink(void);
         /* Debug logging disabled */                                                                                   \
     } while (0)
 #endif
+
+/* Fragments that continue the stderr line on purpose: written as they are, never moved to a line of their own. */
+#define LOG_INFO_CONT(...)                                                                                             \
+    do {                                                                                                               \
+        dsd_neo_log_write_as(DSD_CONSOLE_CONTINUATION, LOG_LEVEL_INFO, __VA_ARGS__);                                   \
+    } while (0)
+
+/* A lead-in the next output continues: written as it is, and the message after it starts no new line. */
+#define LOG_INFO_PREFIX(...)                                                                                           \
+    do {                                                                                                               \
+        dsd_neo_log_write_as(DSD_CONSOLE_PREFIX, LOG_LEVEL_INFO, __VA_ARGS__);                                         \
+    } while (0)
 
 #endif /* DSD_NEO_LOG_H */

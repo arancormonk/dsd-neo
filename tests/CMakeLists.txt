@@ -3311,7 +3311,7 @@ add_executable(
 )
 target_include_directories(
     dsd-neo_test_runtime_unicode_put_scalar
-    PRIVATE ${PROJECT_SOURCE_DIR}/include
+    PRIVATE ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/src/platform
 )
 target_link_libraries(
     dsd-neo_test_runtime_unicode_put_scalar
@@ -3325,7 +3325,7 @@ add_test(
 add_executable(dsd-neo_test_runtime_log runtime/test_runtime_log.cpp)
 target_include_directories(
     dsd-neo_test_runtime_log
-    PRIVATE ${PROJECT_SOURCE_DIR}/include
+    PRIVATE ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/src/platform
 )
 target_link_libraries(dsd-neo_test_runtime_log PRIVATE dsd-neo_runtime)
 add_test(NAME RUNTIME_LOG COMMAND dsd-neo_test_runtime_log)
@@ -4756,6 +4756,11 @@ if(DSD_ENABLE_TERMINAL_UI)
             ${PROJECT_SOURCE_DIR}/tests/ui
             ${PROJECT_SOURCE_DIR}/include
             ${PROJECT_SOURCE_DIR}/src/ui/terminal
+            ${PROJECT_SOURCE_DIR}/src/platform
+    )
+    target_link_libraries(
+        dsd-neo_test_ui_ncurses_init
+        PRIVATE dsd-neo_console_line
     )
     add_test(NAME UI_NCURSES_INIT COMMAND dsd-neo_test_ui_ncurses_init)
 
@@ -7666,7 +7671,10 @@ add_executable(
 )
 target_include_directories(
     dsd-neo_test_runtime_bootstrap_audio
-    PRIVATE ${PROJECT_SOURCE_DIR}/include ${_PUBLIC_INCLUDES}
+    PRIVATE
+        ${PROJECT_SOURCE_DIR}/include
+        ${_PUBLIC_INCLUDES}
+        ${PROJECT_SOURCE_DIR}/src/platform
 )
 target_link_libraries(
     dsd-neo_test_runtime_bootstrap_audio
@@ -7710,7 +7718,10 @@ add_executable(
 )
 target_include_directories(
     dsd-neo_test_runtime_bootstrap_interactive
-    PRIVATE ${PROJECT_SOURCE_DIR}/include
+    PRIVATE
+        ${PROJECT_SOURCE_DIR}/include
+        ${PROJECT_SOURCE_DIR}/src/platform
+        ${PROJECT_SOURCE_DIR}/src/runtime/bootstrap
 )
 target_link_libraries(
     dsd-neo_test_runtime_bootstrap_interactive
@@ -22070,6 +22081,7 @@ if(DSD_HAS_RADIO)
             dsd-neo_core
             dsd-neo_runtime
             dsd-neo_platform
+            dsd-neo_test_support
     )
     if(DSD_HAS_RTLSDR)
         target_link_libraries(

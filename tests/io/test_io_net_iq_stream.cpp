@@ -34,6 +34,7 @@
 #include <dsd-neo/io/rate_plan.h>
 #include <dsd-neo/io/rtl_device.h>
 #include <dsd-neo/io/rtl_stream_c.h>
+#include <dsd-neo/platform/console_line.h>
 #include <dsd-neo/platform/sockets.h>
 #include <dsd-neo/platform/threading.h>
 #include <dsd-neo/platform/timing.h>
@@ -157,14 +158,13 @@ log_count(LogKind kind) {
 
 } // namespace
 
+namespace {
+void log_count_text(const char* format, va_list ap) DSD_ATTR_FORMAT(printf, 1, 0);
+
 void
-dsd_neo_log_write(dsd_neo_log_level_t level, const char* format, ...) {
-    (void)level;
+log_count_text(const char* format, va_list ap) {
     char text[1024];
-    va_list ap;
-    va_start(ap, format);
     (void)DSD_VSNPRINTF(text, sizeof text, format, ap);
-    va_end(ap);
     for (int k = 0; k < kLogKinds; k++) {
         /* The fixed live stream's lines (issue #947) count only as the whole line. */
         const bool whole = k >= kLogCaptureRefused;
@@ -172,6 +172,27 @@ dsd_neo_log_write(dsd_neo_log_level_t level, const char* format, ...) {
             g_log_counts[k].fetch_add(1);
         }
     }
+}
+} // namespace
+
+void
+dsd_neo_log_write(dsd_neo_log_level_t level, const char* format, ...) {
+    (void)level;
+    va_list ap;
+    va_start(ap, format);
+    log_count_text(format, ap);
+    va_end(ap);
+}
+
+/* The tune path's continuation (rtl_stream_tune_impl()) reaches the logger through this entry. */
+void
+dsd_neo_log_write_as(dsd_console_kind kind, dsd_neo_log_level_t level, const char* format, ...) {
+    (void)kind;
+    (void)level;
+    va_list ap;
+    va_start(ap, format);
+    log_count_text(format, ap);
+    va_end(ap);
 }
 
 namespace {

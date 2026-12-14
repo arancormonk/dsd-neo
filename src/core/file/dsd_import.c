@@ -845,7 +845,7 @@ csv_key_import_dec_normalize_keynumber(const char* field, int* id_ok) {
         return keynumber;
     }
 
-    LOG_INFO("Hashed ");
+    LOG_INFO_PREFIX("Hashed ");
     return keyring_destination_index((uint32_t)(keynumber & 0xFFFFFFULL));
 }
 
@@ -1559,15 +1559,15 @@ csv_key_import_hex_log_offsets(const dsd_state* state, unsigned long long keynum
 
     if (show_keys == 0) {
         char seg[17];
-        LOG_INFO(" [additional key segments loaded: %s]",
-                 dsd_secret_format_hex(seg, sizeof seg, show_keys, 0ULL, 16U, 0));
+        LOG_INFO_CONT(" [additional key segments loaded: %s]",
+                      dsd_secret_format_hex(seg, sizeof seg, show_keys, 0ULL, 16U, 0));
         return;
     }
 
     for (size_t i = 0U; i < sizeof(values) / sizeof(values[0]); i++) {
         if (loaded[i] != 0U) {
             char seg[17];
-            LOG_INFO(" [%s]", dsd_secret_format_hex(seg, sizeof seg, show_keys, values[i], 16U, 0));
+            LOG_INFO_CONT(" [%s]", dsd_secret_format_hex(seg, sizeof seg, show_keys, values[i], 16U, 0));
         }
     }
 }

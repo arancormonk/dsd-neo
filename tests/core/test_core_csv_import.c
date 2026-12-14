@@ -20,6 +20,7 @@
 #include <dsd-neo/platform/file_compat.h>
 #include <dsd-neo/platform/posix_compat.h>
 #include <dsd-neo/protocol/nxdn/nxdn_lfsr.h>
+#include <dsd-neo/runtime/log.h>
 #include <dsd-neo/runtime/receive_policy.h>
 #include <dsd-neo/runtime/scan_options.h>
 #include <errno.h>
@@ -263,6 +264,105 @@ test_decimal_key_import_and_group_hash(void) {
     (void)remove(tmpl);
     free(opts);
     free_test_state(state);
+    return failed;
+}
+
+/* The log records of the hashed key ID test below, one string each. */
+static char g_key_log_records[8][96];
+static int g_key_log_record_count;
+static int g_key_log_recording;
+
+static void
+record_key_log(dsd_neo_log_level_t level, const char* text, void* ctx) {
+    (void)level;
+    (void)ctx;
+    if (g_key_log_recording && g_key_log_record_count < 8) {
+        DSD_SNPRINTF(g_key_log_records[g_key_log_record_count], sizeof g_key_log_records[0], "%s", text);
+        g_key_log_record_count++;
+    }
+}
+
+/* #1037 control: a decimal key ID above 65535 is hashed, and "Hashed " leads the key line of an ordinary import (one
+   stderr line, separate log records). A validation run (the key-set loader's statistics path) prints no key line, and
+   the next output continues "Hashed " as before. With and without --show-keys. */
+static int
+test_hashed_key_id_lead_in_keeps_its_bytes(void) {
+    static const char* const kKeyLine[2] = {"Key [51407] loaded: [redacted]", "Key [51407] [00254]"};
+    int failed = 0;
+    char tmpl[] = "dsd-neo-test-key-hash-XXXXXX";
+    int fd = dsd_mkstemp(tmpl);
+    if (fd < 0) {
+        return 1;
+    }
+    (void)dsd_close(fd);
+    FILE* fp = dsd_fopen_private(tmpl, "w");
+    if (!fp) {
+        (void)remove(tmpl);
+        return 1;
+    }
+    DSD_FPRINTF(fp, "key id or tg id (dec),key number or value (dec)\n");
+    DSD_FPRINTF(fp, "65536,254\n");
+    fclose(fp);
+    dsd_neo_log_set_tap(record_key_log, NULL);
+
+    for (int show_keys = 0; show_keys < 2; show_keys++) {
+        dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(*opts));
+        dsd_state* state = (dsd_state*)calloc(1, sizeof(*state));
+        if (!opts || !state) {
+            free(opts);
+            free_test_state(state);
+            (void)remove(tmpl);
+            return 1;
+        }
+        opts->show_keys = show_keys;
+        DSD_SNPRINTF(opts->key_in_file, sizeof opts->key_in_file, "%s", tmpl);
+
+        char want[128];
+        char err[256];
+        dsd_test_capture_stderr cap;
+        g_key_log_record_count = 0;
+        g_key_log_recording = 1;
+        failed |= dsd_test_capture_stderr_begin(&cap, "keyhash") != 0;
+        failed |= csvKeyImportDec(opts, state) != 0;
+        (void)dsd_test_capture_stderr_end(&cap);
+        g_key_log_recording = 0;
+        failed |= dsd_test_capture_stderr_read(&cap, err, sizeof err) != 0;
+        DSD_SNPRINTF(want, sizeof want, "Hashed %s\n", kKeyLine[show_keys]);
+        if (strcmp(err, want) != 0) {
+            DSD_FPRINTF(stderr, "hashed key import (show_keys %d): got \"%s\" want \"%s\"\n", show_keys, err, want);
+            failed = 1;
+        }
+        if (g_key_log_record_count != 3 || strcmp(g_key_log_records[0], "Hashed ") != 0
+            || strcmp(g_key_log_records[1], kKeyLine[show_keys]) != 0 || strcmp(g_key_log_records[2], "\n") != 0) {
+            DSD_FPRINTF(stderr, "hashed key import (show_keys %d): %d log records\n", show_keys,
+                        g_key_log_record_count);
+            failed = 1;
+        }
+
+        dsd_csv_validation stats;
+        DSD_MEMSET(&stats, 0, sizeof stats);
+        g_key_log_record_count = 0;
+        g_key_log_recording = 1;
+        failed |= dsd_test_capture_stderr_begin(&cap, "keyhashstats") != 0;
+        failed |= csvKeyImportDecPath(tmpl, show_keys, state, &stats) != 0;
+        LOG_INFO("next\n");
+        (void)dsd_test_capture_stderr_end(&cap);
+        g_key_log_recording = 0;
+        failed |= dsd_test_capture_stderr_read(&cap, err, sizeof err) != 0;
+        if (strcmp(err, "Hashed next\n") != 0) {
+            DSD_FPRINTF(stderr, "hashed key validation (show_keys %d): got \"%s\"\n", show_keys, err);
+            failed = 1;
+        }
+        if (g_key_log_record_count != 2 || strcmp(g_key_log_records[0], "Hashed ") != 0
+            || strcmp(g_key_log_records[1], "next\n") != 0 || stats.accepted != 1) {
+            DSD_FPRINTF(stderr, "hashed key validation (show_keys %d): %d log records, %d accepted\n", show_keys,
+                        g_key_log_record_count, (int)stats.accepted);
+            failed = 1;
+        }
+        free(opts);
+        free_test_state(state);
+    }
+    (void)remove(tmpl);
     return failed;
 }
 
@@ -3364,6 +3464,9 @@ main(void) {
         return 1;
     }
     if (test_dmr_tg_key_import_missing_file() != 0) {
+        return 1;
+    }
+    if (test_hashed_key_id_lead_in_keeps_its_bytes() != 0) {
         return 1;
     }
     return 0;

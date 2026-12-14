@@ -236,10 +236,10 @@ m17_compose_frame_info(uint16_t ps, uint16_t dt, uint16_t et, uint16_t es, uint1
 static void
 M17logDataType(uint8_t dt) {
     switch (dt) {
-        case 0: LOG_INFO(" Reserved"); break;
-        case 1: LOG_INFO(" Data"); break;
-        case 2: LOG_INFO(" Voice (3200bps)"); break;
-        case 3: LOG_INFO(" Voice (1600bps)"); break;
+        case 0: LOG_INFO_CONT(" Reserved"); break;
+        case 1: LOG_INFO_CONT(" Data"); break;
+        case 2: LOG_INFO_CONT(" Voice (3200bps)"); break;
+        case 3: LOG_INFO_CONT(" Voice (1600bps)"); break;
         default: break;
     }
 }
@@ -250,10 +250,10 @@ M17logEncryption(uint8_t et, uint8_t es) {
         return;
     }
 
-    LOG_INFO(" ENC:");
+    LOG_INFO_CONT(" ENC:");
     switch (et) {
-        case 1: LOG_INFO(" Scrambler - %d", es); break;
-        case 2: LOG_INFO(" AES-CTR"); break;
+        case 1: LOG_INFO_CONT(" Scrambler - %d", es); break;
+        case 2: LOG_INFO_CONT(" AES-CTR"); break;
         default: break;
     }
 }
@@ -761,15 +761,15 @@ M17logLSFSummary(const struct m17_lsf_result* res) {
     /* Preserve the established log format while routing through LOG_* macros. */
     LOG_INFO("\n");
 
-    LOG_INFO(" CAN: %d", res->cn);
+    LOG_INFO_CONT(" CAN: %d", res->cn);
     M17decodeCSD(res->dst, res->src);
 
     M17logDataType(res->dt);
 
     if (res->signature != 0U) {
-        LOG_INFO(" Signed (secp256r1);");
+        LOG_INFO_CONT(" Signed (secp256r1);");
     } else if (res->rs != 0U) {
-        LOG_INFO(" RS: %02X", res->rs);
+        LOG_INFO_CONT(" RS: %02X", res->rs);
     }
     LOG_INFO("\n");
     M17logEncryption(res->et, res->es);
@@ -1185,12 +1185,12 @@ M17decodeLSFMeta(const dsd_opts* opts, dsd_state* state, const struct m17_lsf_re
         return;
     }
     if (!m17_can_matches_state(state)) {
-        LOG_INFO(" META CAN Filtered;");
+        LOG_INFO_CONT(" META CAN Filtered;");
         return;
     }
     const uint8_t identifier = m17_null_meta_protocol_for_subtype(res->es);
     if (identifier == 0U) {
-        LOG_INFO(" Reserved META subtype;");
+        LOG_INFO_CONT(" Reserved META subtype;");
         return;
     }
     LOG_INFO("\n ");
@@ -1209,9 +1209,9 @@ M17logLSFTrailer(const struct m17_lsf_result* res) {
     /* The nonce this LSF carries, as received: one -F only shows (m17_lsf_checked) leaves the bound IV in m17_meta, which
        is the checked LSF's, not this one's. */
     if (res->et == 2) {
-        LOG_INFO(" IV: ");
+        LOG_INFO_CONT(" IV: ");
         for (size_t i = 0; i < sizeof(res->meta); i++) {
-            LOG_INFO("%02X", res->meta[i]);
+            LOG_INFO_CONT("%02X", res->meta[i]);
         }
     }
 
@@ -1838,19 +1838,19 @@ m17_dispatch_stream_payload(const dsd_opts* opts, dsd_state* state, const uint8_
 static int
 m17_lsf_result_usable(const struct m17_lsf_result* res) {
     if (res->rs != 0U) {
-        LOG_INFO(" Unknown LSF TYPE;");
+        LOG_INFO_CONT(" Unknown LSF TYPE;");
         return 0;
     }
     if (res->type_reserved_valid == 0U) {
-        LOG_INFO(" Reserved LSF TYPE fields;");
+        LOG_INFO_CONT(" Reserved LSF TYPE fields;");
         return 0;
     }
     if (res->dst_is_valid == 0U) {
-        LOG_INFO(" Invalid DST address;");
+        LOG_INFO_CONT(" Invalid DST address;");
         return 0;
     }
     if (res->src_is_valid == 0U) {
-        LOG_INFO(" Invalid SRC address for transmitting station;");
+        LOG_INFO_CONT(" Invalid SRC address for transmitting station;");
         return 0;
     }
     return 1;

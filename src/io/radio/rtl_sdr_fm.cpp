@@ -16407,7 +16407,7 @@ rtl_stream_tune_impl(dsd_opts* opts, uint32_t frequency, uint64_t caller_token) 
     opts->rtlsdr_center_freq = frequency;
 
     if (opts->payload == 1) {
-        LOG_INFO(" (Center Frequency: %u Hz.) \n", requested_freq);
+        LOG_INFO_CONT(" (Center Frequency: %u Hz.) \n", requested_freq);
     }
 
     int rc = rtl_stream_tune_wait_for_completion(my_request_id, requested_freq);

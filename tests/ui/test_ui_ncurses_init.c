@@ -9,6 +9,7 @@
 #include <assert.h>
 #include <dsd-neo/core/opts.h>
 #include <dsd-neo/core/safe_api.h>
+#include <dsd-neo/platform/console_line.h>
 #include <dsd-neo/platform/file_compat.h>
 #include <dsd-neo/runtime/log.h>
 #include <dsd-neo/runtime/unicode.h>
@@ -17,6 +18,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "console_line_test_support.h"
 #include "curses.h"
 #include "dsd-neo/core/opts_fwd.h"
 
@@ -46,6 +48,9 @@ static int g_dup_calls;
 static int g_dup2_calls;
 static int g_dup2_old[4];
 static int g_dup2_new[4];
+/* The dsd_dup2() call (0-based) that fails, or -1. It runs under the console lock (dsd_console_redirect()), so it
+   must not read the line state. */
+static int g_dup2_fail_call = -1;
 static int g_close_calls;
 static int g_closed_fd[4];
 static int g_fopen_private_calls;
@@ -199,8 +204,9 @@ dsd_dup2(int oldfd, int newfd) {
     assert(g_dup2_calls < 4);
     g_dup2_old[g_dup2_calls] = oldfd;
     g_dup2_new[g_dup2_calls] = newfd;
+    const int fail = g_dup2_calls == g_dup2_fail_call;
     g_dup2_calls++;
-    return newfd;
+    return fail ? -1 : newfd;
 }
 
 int
@@ -244,6 +250,7 @@ reset_stubs(void) {
     g_isatty_calls = 0;
     g_dup_calls = 0;
     g_dup2_calls = 0;
+    g_dup2_fail_call = -1;
     DSD_MEMSET(g_dup2_old, 0, sizeof(g_dup2_old));
     DSD_MEMSET(g_dup2_new, 0, sizeof(g_dup2_new));
     g_close_calls = 0;
@@ -326,6 +333,72 @@ test_devnull_open_failure_closes_backup(void) {
     assert(g_endwin_calls == 1);
 }
 
+/* The suppression and the restore change stderr's line state with the descriptor: the null device starts CLOSED, and
+   the terminal gets back the state it had (an open line stays open for the next diagnostic). */
+static void
+test_suppression_carries_the_line_state(void) {
+    reset_stubs();
+    g_isatty_result = 1;
+    g_dup_result = 42;
+    dsd_console_test_set_state(DSD_CONSOLE_LINE_OPEN);
+
+    dsd_terminal_open(NULL, NULL);
+    assert(g_dup2_calls == 1);
+    assert(dsd_console_test_state() == DSD_CONSOLE_LINE_CLOSED);
+
+    dsd_terminal_close();
+    assert(g_dup2_calls == 2);
+    assert(dsd_console_test_state() == DSD_CONSOLE_LINE_OPEN);
+    dsd_console_test_set_state(DSD_CONSOLE_LINE_CLOSED);
+}
+
+/* A dup2() that fails while suppressing leaves stderr and its line state as they were and drops the backup. */
+static void
+test_failed_suppression_keeps_stderr(void) {
+    reset_stubs();
+    g_isatty_result = 1;
+    g_dup_result = 43;
+    g_dup2_fail_call = 0;
+    dsd_console_test_set_state(DSD_CONSOLE_LINE_OPEN);
+
+    dsd_terminal_open(NULL, NULL);
+    assert(g_dup2_calls == 1);
+    assert(g_close_calls == 1);
+    assert(g_closed_fd[0] == 43);
+    assert(dsd_console_test_state() == DSD_CONSOLE_LINE_OPEN);
+
+    dsd_terminal_close();
+    assert(g_dup2_calls == 1); /* nothing to restore */
+    assert(g_close_calls == 1);
+    assert(g_endwin_calls == 1);
+    dsd_console_test_set_state(DSD_CONSOLE_LINE_CLOSED);
+}
+
+/* A restore that fails keeps the backup and the suppression, so a later close tries again. */
+static void
+test_failed_restore_is_retried(void) {
+    reset_stubs();
+    g_isatty_result = 1;
+    g_dup_result = 44;
+    g_dup2_fail_call = 1;
+    dsd_console_test_set_state(DSD_CONSOLE_LINE_OPEN);
+
+    dsd_terminal_open(NULL, NULL);
+    dsd_terminal_close();
+    assert(g_dup2_calls == 2);
+    assert(g_close_calls == 0);
+    assert(dsd_console_test_state() == DSD_CONSOLE_LINE_CLOSED);
+
+    dsd_terminal_close();
+    assert(g_dup2_calls == 3);
+    assert(g_dup2_old[2] == 44);
+    assert(g_dup2_new[2] == g_fileno_stderr);
+    assert(g_close_calls == 1);
+    assert(g_closed_fd[0] == 44);
+    assert(dsd_console_test_state() == DSD_CONSOLE_LINE_OPEN);
+    dsd_console_test_set_state(DSD_CONSOLE_LINE_CLOSED);
+}
+
 static void
 test_payload_warning_only_when_stderr_will_be_suppressed(void) {
     static dsd_opts opts;
@@ -356,6 +429,9 @@ main(void) {
     test_non_tty_stderr_is_not_suppressed();
     test_tty_stderr_suppressed_once_and_restored();
     test_devnull_open_failure_closes_backup();
+    test_suppression_carries_the_line_state();
+    test_failed_suppression_keeps_stderr();
+    test_failed_restore_is_retried();
     test_payload_warning_only_when_stderr_will_be_suppressed();
     return 0;
 }

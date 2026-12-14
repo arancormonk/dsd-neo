@@ -12,6 +12,7 @@
 #define DSD_NEO_UNICODE_H
 
 #include <dsd-neo/core/utf16.h>
+#include <dsd-neo/platform/console_line.h>
 #include <stdint.h>
 #include <stdio.h>
 
@@ -41,12 +42,22 @@ dsd_unicode_fput_scalar(uint32_t scalar, FILE* stream) {
         // would silently drop while the ASCII fallback below still prints something.
         const size_t n = dsd_utf8_encode_scalar(scalar, utf8, sizeof utf8);
         if (n > 0U) {
-            (void)fwrite(utf8, 1U, n, stream);
+            // stderr's line state follows the bytes (console_line.h): U+000A closes the line.
+            if (stream == stderr) {
+                (void)dsd_console_write(DSD_CONSOLE_CONTINUATION, utf8, n);
+            } else {
+                (void)fwrite(utf8, 1U, n, stream);
+            }
         }
         return;
     }
     const unsigned char lo = (unsigned char)(scalar & 0xFFU);
-    (void)fputc((lo >= 0x20U && lo < 0x7FU) ? (int)lo : '?', stream);
+    const char c = (char)((lo >= 0x20U && lo < 0x7FU) ? lo : (unsigned char)'?');
+    if (stream == stderr) {
+        (void)dsd_console_write(DSD_CONSOLE_CONTINUATION, &c, 1U);
+    } else {
+        (void)fputc((unsigned char)c, stream);
+    }
 }
 
 /**

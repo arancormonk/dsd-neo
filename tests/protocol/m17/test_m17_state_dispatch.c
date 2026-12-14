@@ -6388,6 +6388,14 @@ test_relaxed_lsf_logs_its_own_iv(void) {
     (void)dsd_test_capture_stderr_read(&cap, out, sizeof(out));
     err |= expect_int("the relaxed LSF is shown, not applied", state->m17_enc, 0);
     err |= expect_int("its trailer prints its own nonce", strstr(out, " IV: 000102030405060708090A0B0C0D") != NULL, 1);
+    /* #1037: the LSF's fields continue their lines (LOG_INFO_CONT), each line one piece. */
+    char lsf_line[96];
+    DSD_SNPRINTF(lsf_line, sizeof lsf_line, " CAN: 3 DST: %s SRC: %s Voice (3200bps)\n ENC: AES-CTR",
+                 M17_REF_LSF_DST_CSD, M17_REF_LSF_SRC_CSD);
+    if (strstr(out, lsf_line) == NULL) {
+        DSD_FPRINTF(stderr, "relaxed LSF lines:\n%s\n", out);
+        err |= 1;
+    }
     dsd_state_ext_free_all(state);
     return err;
 }

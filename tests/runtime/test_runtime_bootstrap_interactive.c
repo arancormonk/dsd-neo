@@ -10,6 +10,7 @@
 #include <dsd-neo/core/frontend_types.h>
 #include <dsd-neo/core/opts.h>
 #include <dsd-neo/core/state.h>
+#include <dsd-neo/platform/console_line.h>
 #include <dsd-neo/platform/file_compat.h>
 #include <dsd-neo/runtime/cli.h>
 #include <dsd-neo/runtime/config.h>
@@ -23,8 +24,12 @@
 #include <sys/stat.h>
 #include <sys/types.h>
 #if !defined(_WIN32)
+#include <fcntl.h>
+#include <termios.h>
 #include <unistd.h>
 #endif
+#include "answer_line.h"
+#include "console_line_test_support.h"
 #include "dsd-neo/core/opts_fwd.h"
 #include "dsd-neo/core/safe_api.h"
 #include "dsd-neo/core/state_fwd.h"
@@ -938,6 +943,82 @@ test_missing_config_initializes_runtime_config(void) {
     return rc;
 }
 
+#if !defined(_WIN32)
+/* A pseudo-terminal: the side the program sees (terminal) and the side a person types into (master). */
+typedef struct {
+    int master;
+    int terminal;
+} test_pty;
+
+static int
+test_pty_open(test_pty* p, int echo) {
+    p->terminal = -1;
+    p->master = posix_openpt(O_RDWR | O_NOCTTY);
+    if (p->master < 0) {
+        return -1;
+    }
+    const char* name = grantpt(p->master) == 0 && unlockpt(p->master) == 0 ? ptsname(p->master) : NULL;
+    p->terminal = name != NULL ? open(name, O_RDWR | O_NOCTTY) : -1;
+    struct termios mode;
+    if (p->terminal < 0 || tcgetattr(p->terminal, &mode) != 0) {
+        return -1;
+    }
+    if (echo) {
+        mode.c_lflag |= ECHO;
+    } else {
+        mode.c_lflag &= ~(tcflag_t)ECHO;
+    }
+    return tcsetattr(p->terminal, TCSANOW, &mode);
+}
+
+static void
+test_pty_close(test_pty* p) {
+    if (p->terminal >= 0) {
+        (void)close(p->terminal);
+    }
+    if (p->master >= 0) {
+        (void)close(p->master);
+    }
+}
+
+/* #1037: an answer read at a prompt closes the prompt's stderr line only when stdin and stderr are the same terminal
+   and it echoes, and the read took the newline; otherwise the line stays open and the next diagnostic starts one
+   (RUNTIME_BOOTSTRAP_AUDIO runs a whole prompt on a terminal). */
+static int
+test_answer_closes_the_line_only_on_an_echoing_terminal(void) {
+    test_pty echoing = {-1, -1};
+    test_pty silent = {-1, -1};
+    test_pty other = {-1, -1};
+    int rc = 0;
+    const int opened =
+        test_pty_open(&echoing, 1) == 0 && test_pty_open(&silent, 0) == 0 && test_pty_open(&other, 1) == 0;
+    FILE* file = tmpfile();
+    if (!opened || file == NULL) {
+        DSD_FPRINTF(stderr, "no pseudo-terminal here: the answer line rows are skipped\n");
+    } else {
+        const int file_fd = fileno(file);
+        rc |=
+            expect_int("same echoing terminal", dsd_bootstrap_answer_echoed_on(echoing.terminal, echoing.terminal), 1);
+        rc |= expect_int("echo off", dsd_bootstrap_answer_echoed_on(silent.terminal, silent.terminal), 0);
+        rc |= expect_int("stderr in a file", dsd_bootstrap_answer_echoed_on(echoing.terminal, file_fd), 0);
+        rc |= expect_int("stdin from a file", dsd_bootstrap_answer_echoed_on(file_fd, echoing.terminal), 0);
+        rc |= expect_int("two terminals", dsd_bootstrap_answer_echoed_on(echoing.terminal, other.terminal), 0);
+        /* Read at end of input (no newline taken): an open line stays open whatever the terminals. */
+        dsd_console_test_set_state(DSD_CONSOLE_LINE_OPEN);
+        dsd_bootstrap_answer_done(0);
+        rc |= expect_int("end of input", (int)dsd_console_test_state(), (int)DSD_CONSOLE_LINE_OPEN);
+        dsd_console_test_set_state(DSD_CONSOLE_LINE_CLOSED);
+    }
+    if (file != NULL) {
+        (void)fclose(file);
+    }
+    test_pty_close(&echoing);
+    test_pty_close(&silent);
+    test_pty_close(&other);
+    return rc;
+}
+#endif
+
 int
 main(void) {
     int rc = 0;
@@ -962,6 +1043,7 @@ main(void) {
     rc |= test_rtl_input_formats_clamped_radio_options();
     rc |= test_invalid_prompt_values_use_documented_defaults();
     rc |= test_rtl_empty_frequency_falls_back_to_pulse_devices();
+    rc |= test_answer_closes_the_line_only_on_an_echoing_terminal();
 #else
     DSD_FPRINTF(stderr, "stdin redirection coverage skipped on Windows\n");
 #endif

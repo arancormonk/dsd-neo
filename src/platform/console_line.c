@@ -1,0 +1,265 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+/*
+ * Copyright (C) 2026 by arancormonk <180709949+arancormonk@users.noreply.github.com>
+ */
+
+/**
+ * @file
+ * @brief The stderr line state behind DSD_FPRINTF(), DSD_DIAG_FPRINTF() and the logger (console_line.h).
+ *
+ * A leaf: it uses only the C library and the lock below, so dsd-neo_safe_api can link it into every target.
+ */
+
+#include <dsd-neo/core/safe_api.h>
+#include <dsd-neo/platform/console_line.h>
+#include <limits.h>
+#include <stdarg.h>
+#include <stddef.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include "console_line_test_support.h"
+
+#if defined(_WIN32)
+#include <windows.h>
+
+static SRWLOCK g_console_lock = SRWLOCK_INIT;
+
+static void
+console_lock(void) {
+    AcquireSRWLockExclusive(&g_console_lock);
+}
+
+static void
+console_unlock(void) {
+    ReleaseSRWLockExclusive(&g_console_lock);
+}
+#else
+#include <pthread.h>
+
+static pthread_mutex_t g_console_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static void
+console_lock(void) {
+    (void)pthread_mutex_lock(&g_console_lock);
+}
+
+static void
+console_unlock(void) {
+    (void)pthread_mutex_unlock(&g_console_lock);
+}
+#endif
+
+/* Prints shorter than this are formatted on the stack; longer ones take one allocation of their exact size. */
+#define CONSOLE_STACK_BYTES 1024
+
+/* Guarded by g_console_lock. */
+static dsd_console_line_state g_line_state = DSD_CONSOLE_LINE_CLOSED;
+static dsd_console_test_writer_fn g_test_writer = NULL;
+static void* g_test_writer_ctx = NULL;
+
+/* Set by a test before the prints it affects; read outside the lock, where the print is formatted. */
+static int g_test_fail_allocation = 0;
+
+static int
+console_sgr_param(char c) {
+    return (c >= '0' && c <= '9') || c == ';';
+}
+
+/* Length of the complete colour sequence (ESC [ digits/semicolons m) that ends right before bytes[end], else 0. */
+static size_t
+console_sgr_ending_at(const char* bytes, size_t end) {
+    if (end < 3U || bytes[end - 1U] != 'm') {
+        return 0U;
+    }
+    size_t i = end - 1U;
+    while (i > 0U && console_sgr_param(bytes[i - 1U])) {
+        i--;
+    }
+    if (i < 2U || bytes[i - 1U] != '[' || bytes[i - 2U] != '\x1b') {
+        return 0U;
+    }
+    return end - (i - 2U);
+}
+
+/* Length of the complete colour sequence that starts at bytes[start], else 0. */
+static size_t
+console_sgr_starting_at(const char* bytes, size_t start, size_t len) {
+    if (len - start < 3U || bytes[start] != '\x1b' || bytes[start + 1U] != '[') {
+        return 0U;
+    }
+    size_t i = start + 2U;
+    while (i < len && console_sgr_param(bytes[i])) {
+        i++;
+    }
+    if (i < len && bytes[i] == 'm') {
+        return i + 1U - start;
+    }
+    return 0U;
+}
+
+/* The state @p len accepted bytes leave, read from their last byte that is not part of a trailing colour run. */
+static dsd_console_line_state
+console_state_after(const char* bytes, size_t len, dsd_console_line_state before) {
+    size_t end = len;
+    for (;;) {
+        const size_t sgr = console_sgr_ending_at(bytes, end);
+        if (sgr == 0U) {
+            break;
+        }
+        end -= sgr;
+    }
+    if (end == 0U) {
+        return before;
+    }
+    return bytes[end - 1U] == '\n' ? DSD_CONSOLE_LINE_CLOSED : DSD_CONSOLE_LINE_OPEN;
+}
+
+/* Whether the message's first byte after any leading colour sequences is a newline: it starts its own line. */
+static int
+console_starts_with_newline(const char* bytes, size_t len) {
+    size_t i = 0U;
+    for (;;) {
+        const size_t sgr = console_sgr_starting_at(bytes, i, len);
+        if (sgr == 0U) {
+            break;
+        }
+        i += sgr;
+    }
+    return i < len && bytes[i] == '\n';
+}
+
+/* One write to the stream; returns the count of leading bytes accepted. Caller holds the lock. */
+static size_t
+console_put_locked(const char* bytes, size_t len) {
+    size_t accepted;
+    if (g_test_writer != NULL) {
+        accepted = g_test_writer(bytes, len, g_test_writer_ctx);
+    } else {
+        accepted = fwrite(bytes, 1U, len, stderr);
+    }
+    return accepted > len ? len : accepted;
+}
+
+/* The separator a diagnostic needs, the message, and the state they leave. 0 < len <= INT_MAX. Caller holds the
+   lock. */
+static int
+console_write_locked(dsd_console_kind kind, const char* bytes, size_t len) {
+    dsd_console_line_state state = g_line_state;
+    if (kind == DSD_CONSOLE_DIAGNOSTIC && state == DSD_CONSOLE_LINE_OPEN && !console_starts_with_newline(bytes, len)) {
+        if (console_put_locked("\n", 1U) != 1U) {
+            return -1; /* the line is still open; the message is not attempted */
+        }
+        state = DSD_CONSOLE_LINE_CLOSED;
+        g_line_state = state;
+    }
+    const size_t accepted = console_put_locked(bytes, len);
+    dsd_console_line_state next = console_state_after(bytes, accepted, state);
+    if (kind == DSD_CONSOLE_PREFIX && accepted == len && next == DSD_CONSOLE_LINE_OPEN) {
+        next = DSD_CONSOLE_LINE_PREFIX;
+    }
+    g_line_state = next;
+    return accepted == len ? (int)len : -1;
+}
+
+int
+dsd_console_write(dsd_console_kind kind, const char* bytes, size_t len) {
+    if (len == 0U) {
+        return 0;
+    }
+    if (bytes == NULL || len > (size_t)INT_MAX) {
+        return -1;
+    }
+    console_lock();
+    const int rc = console_write_locked(kind, bytes, len);
+    console_unlock();
+    return rc;
+}
+
+int
+dsd_console_vfprintf(dsd_console_kind kind, const char* fmt, va_list ap) {
+    if (fmt == NULL) {
+        return -1;
+    }
+    char stack_buf[CONSOLE_STACK_BYTES];
+    va_list first;
+    va_copy(first, ap);
+    const int n = DSD_VSNPRINTF(stack_buf, sizeof stack_buf, fmt, first);
+    va_end(first);
+    if (n < 0) {
+        return -1;
+    }
+    if ((size_t)n < sizeof stack_buf) {
+        return dsd_console_write(kind, stack_buf, (size_t)n);
+    }
+
+    /* n <= INT_MAX, so n + 1 fits a size_t wherever size_t is at least as wide as int. */
+    if ((size_t)n > (size_t)-1 - 1U) {
+        return -1;
+    }
+    const size_t capacity = (size_t)n + 1U;
+    char* heap_buf = g_test_fail_allocation != 0 ? NULL : (char*)malloc(capacity);
+    if (heap_buf == NULL) {
+        return -1; /* dropped whole: nothing written, the state kept */
+    }
+    va_list second;
+    va_copy(second, ap);
+    const int again = DSD_VSNPRINTF(heap_buf, capacity, fmt, second);
+    va_end(second);
+    const int rc = again == n ? dsd_console_write(kind, heap_buf, (size_t)n) : -1;
+    free(heap_buf);
+    return rc;
+}
+
+int
+dsd_console_redirect(int (*change)(const void* ctx), const void* ctx, dsd_console_line_state new_state,
+                     dsd_console_line_state* saved_state) {
+    if (change == NULL) {
+        return -1;
+    }
+    console_lock();
+    (void)fflush(stderr);
+    const int rc = change(ctx);
+    if (rc == 0) {
+        if (saved_state != NULL) {
+            *saved_state = g_line_state;
+        }
+        g_line_state = new_state;
+    }
+    console_unlock();
+    return rc;
+}
+
+void
+dsd_console_note_line_closed(void) {
+    console_lock();
+    g_line_state = DSD_CONSOLE_LINE_CLOSED;
+    console_unlock();
+}
+
+void
+dsd_console_test_set_writer(dsd_console_test_writer_fn fn, void* ctx) {
+    console_lock();
+    g_test_writer = fn;
+    g_test_writer_ctx = fn != NULL ? ctx : NULL;
+    console_unlock();
+}
+
+void
+dsd_console_test_fail_allocation(int fail) {
+    g_test_fail_allocation = fail != 0;
+}
+
+void
+dsd_console_test_set_state(dsd_console_line_state state) {
+    console_lock();
+    g_line_state = state;
+    console_unlock();
+}
+
+dsd_console_line_state
+dsd_console_test_state(void) {
+    console_lock();
+    const dsd_console_line_state state = g_line_state;
+    console_unlock();
+    return state;
+}
