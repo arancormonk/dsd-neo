@@ -19,6 +19,7 @@
 #include <dsd-neo/runtime/bootstrap.h>
 #include <dsd-neo/runtime/cli.h>
 #include <dsd-neo/runtime/config.h>
+#include <fenv.h>
 #include <locale.h>
 #include <math.h>
 #include <stdio.h>
@@ -1418,6 +1419,45 @@ test_print_config_under_a_comma_locale(void) {
 
 /* ---- The DMR Tier III calculator's outcomes (issue #1037 part 2, D3) ---- */
 
+/* Gate r5: --print-config whose number cannot be written so it reads back (-40.05 under FE_DOWNWARD) fails with exit
+   1 and prints nothing, as a config save does: it printed the config without input_warn_db and exited 0, and loading
+   that export brought back the default threshold. */
+static int
+test_print_config_fails_without_a_number(void) {
+#if defined(FE_DOWNWARD)
+    char path[DSD_TEST_PATH_MAX];
+    const int fd = dsd_test_mkstemp(path, sizeof path, "runtime_cli_argv_check_warn_ini");
+    if (fd < 0) {
+        return 1;
+    }
+    static const char k_ini[] = "[input]\nsource = \"pulse\"\ninput_warn_db = -40.05\n";
+    int rc = (size_t)dsd_write(fd, k_ini, sizeof k_ini - 1U) == sizeof k_ini - 1U ? 0 : 1;
+    dsd_close(fd);
+    boot_run* run = (boot_run*)calloc(1, sizeof *run);
+    if (run == NULL) {
+        (void)dsd_remove_file(path);
+        return 1;
+    }
+    const char* const args[] = {"--config", path, "--print-config", NULL};
+    int system_id = 0;
+    const int saved_round = fegetround();
+    (void)fesetround(FE_DOWNWARD);
+    const int ran = bootstrap_args(args, run, &system_id);
+    (void)fesetround(saved_round);
+    if (ran != 0 || run->boot == DSD_BOOTSTRAP_CONTINUE || run->exit_rc != 1 || strchr(run->out, '[') != NULL
+        || strstr(run->err, "input_warn_db") == NULL) {
+        DSD_FPRINTF(stderr, "--print-config without a number: boot %d exit %d\nstdout:\n%s\nstderr:\n%s\n", run->boot,
+                    run->exit_rc, run->out, run->err);
+        rc = 1;
+    }
+    free(run);
+    (void)dsd_remove_file(path);
+    return rc;
+#else
+    return 0;
+#endif
+}
+
 typedef struct {
     char dir[DSD_TEST_PATH_MAX];
     char csv[DSD_TEST_PATH_MAX];     /* 451000000, 451012500, 451037500: a map from LCN 1 */
@@ -2193,6 +2233,7 @@ main(void) {
     rc |= test_calculator_refused_when_a_setting_cannot_be_set();
     rc |= test_calculator_leaves_no_selector_in_the_session();
     rc |= test_print_config_under_a_comma_locale();
+    rc |= test_print_config_fails_without_a_number();
     rc |= test_start_argv_check();
     rc |= test_value_refusal_leaves_files_alone();
     rc |= test_long_playback_name_refused();

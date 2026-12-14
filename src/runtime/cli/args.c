@@ -262,6 +262,15 @@ cli_env_override(const char* name, const char* value) {
     return 0;
 }
 
+/* @p value for a notice: the text that reads back as it exactly, or, when there is none in the thread's rounding mode
+   (a value from the environment, which never came through cli_env_override_number()), "%.17g" in the "C" locale. */
+static void
+cli_notice_number(char* out, size_t out_size, double value) {
+    if (dsd_format_double_round_trip_c(out, out_size, value) < 0) {
+        (void)dsd_format_double_c(out, out_size, 17, value);
+    }
+}
+
 /* A numeric option's parsed value as its session override: the shortest text in the "C" locale that reads back as the
    same double, checked by reading it back (dsd_format_double_round_trip_c(); a host rounding mode other than
    to-nearest can make even 17 digits read back as another value). 0, or -1 (logged, exit 1) when it cannot be
@@ -395,7 +404,7 @@ cli_apply_p25_timing(dsd_opts* opts, const char* option, int index, const char* 
         LOG_INFO("NOTICE: %s has no effect and will be removed\n", option);
     } else {
         char shown[40];
-        (void)dsd_format_double_round_trip_c(shown, sizeof shown, v); /* the value applied, exactly */
+        cli_notice_number(shown, sizeof shown, v); /* the value applied */
         LOG_INFO("NOTICE: %s set to %s%s (CLI).\n", k_p25_timing_options[row].notice, shown,
                  k_p25_timing_options[row].unit);
     }
@@ -3503,12 +3512,12 @@ cli_parse_tetra_net(const char* spec, dsd_opts* opts) {
         }                                                                                                                \
         opts->input_warn_db = thr;                                                                                       \
         char thr_shown[40];                                                                                              \
-        (void)dsd_format_double_round_trip_c(thr_shown, sizeof thr_shown, thr);                                          \
+        cli_notice_number(thr_shown, sizeof thr_shown, thr);                                                             \
         LOG_INFO("NOTICE: Low input warning threshold: %s dBFS\n", thr_shown);                                           \
     } else if (cfg && cfg->input_warn_db_is_set) {                                                                       \
         opts->input_warn_db = cfg->input_warn_db;                                                                        \
         char thr_env_shown[40];                                                                                          \
-        (void)dsd_format_double_round_trip_c(thr_env_shown, sizeof thr_env_shown, opts->input_warn_db);                  \
+        cli_notice_number(thr_env_shown, sizeof thr_env_shown, opts->input_warn_db);                                     \
         LOG_INFO("NOTICE: Low input warning threshold (env): %s dBFS\n", thr_env_shown);                                 \
     }                                                                                                                    \
                                                                                                                          \

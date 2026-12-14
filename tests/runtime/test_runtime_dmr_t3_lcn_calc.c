@@ -4,6 +4,7 @@
  */
 
 #include <assert.h>
+#include <errno.h>
 #include <locale.h>
 #include <stdio.h>
 #include <string.h>
@@ -478,9 +479,38 @@ test_read_error_prints_no_map(void) {
         assert(rc == 1);
         assert(got == 0U);
     }
-    /* Gate r4: a lookahead that fails is checked before the row counts. 4096 rows fill the table, then a 1023-byte
-       row that starts with a frequency and has no line ending, then the read error: it was taken for a 4097th row
-       and reported as too many rows (exit 3), not as the read error it is (exit 1). */
+}
+#endif
+
+#if defined(DSD_TEST_HAVE_FOPENCOOKIE)
+/* A stream that serves its bytes, then fails every read (glibc sets the stream's error flag), whatever the pipe sizes
+   of the host. */
+typedef struct {
+    const char* data;
+    size_t len;
+    size_t pos;
+} failing_stream;
+
+static ssize_t
+failing_read(void* cookie, char* buf, size_t size) {
+    failing_stream* fs = (failing_stream*)cookie;
+    if (fs->pos >= fs->len) {
+        errno = EIO;
+        return -1;
+    }
+    const size_t n = size < fs->len - fs->pos ? size : fs->len - fs->pos;
+    DSD_MEMCPY(buf, fs->data + fs->pos, n);
+    fs->pos += n;
+    return (ssize_t)n;
+}
+
+/* Gate r4: a lookahead that fails is checked before the row counts. 4096 rows fill the table, then a 1023-byte row
+   that starts with a frequency and has no line ending, then the read error: it was taken for a 4097th row and reported
+   as too many rows (exit 3), not as the read error it is (exit 1). */
+static void
+test_read_error_after_a_full_table(void) {
+    clear_dmr_t3_env();
+    dsd_neo_config_init();
     static char big[4096 * 10 + 1024];
     size_t n = 0;
     for (int r = 0; r < 4096; r++) {
@@ -492,12 +522,9 @@ test_read_error_prints_no_map(void) {
         big[n++] = 'x';
     }
     big[n] = '\0';
-    int fds[2];
-    assert(pipe(fds) == 0);
-    assert(write(fds[1], big, n) == (ssize_t)n);
-    const int flags = fcntl(fds[0], F_GETFL);
-    assert(flags >= 0 && fcntl(fds[0], F_SETFL, flags | O_NONBLOCK) == 0);
-    FILE* fp = dsd_fdopen(fds[0], "r");
+    failing_stream fs = {big, n, 0U};
+    cookie_io_functions_t io = {failing_read, NULL, NULL, NULL};
+    FILE* fp = fopencookie(&fs, "r", io);
     assert(fp != NULL);
     char out_path[DSD_TEST_PATH_MAX];
     int fd = dsd_test_mkstemp(out_path, sizeof out_path, "dsdneo_t3_out");
@@ -506,12 +533,11 @@ test_read_error_prints_no_map(void) {
     int saved = dsd_dup(DSD_STDOUT_FILENO);
     assert(saved >= 0 && dsd_dup2(fd, DSD_STDOUT_FILENO) >= 0);
     dsd_close(fd);
-    const int rc = dsd_cli_calc_dmr_t3_lcn_from_stream(fp, "pipe");
+    const int rc = dsd_cli_calc_dmr_t3_lcn_from_stream(fp, "stream");
     (void)fflush(stdout);
     assert(dsd_dup2(saved, DSD_STDOUT_FILENO) >= 0);
     dsd_close(saved);
     (void)fclose(fp);
-    (void)close(fds[1]);
     (void)dsd_remove_file(out_path);
     if (rc != 1) {
         DSD_FPRINTF(stderr, "read error after a full table: rc %d, want 1\n", rc);
@@ -524,6 +550,11 @@ int
 main(void) {
 #if !DSD_PLATFORM_WIN_NATIVE
     test_read_error_prints_no_map();
+#endif
+#if defined(DSD_TEST_HAVE_FOPENCOOKIE)
+    test_read_error_after_a_full_table();
+#else
+    printf("RUNTIME_DMR_T3_LCN_CALC: no fopencookie(); the read error after a full table is not checked\n");
 #endif
     test_missing_file_fails();
     test_empty_csv_fails();

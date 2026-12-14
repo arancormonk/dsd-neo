@@ -2224,8 +2224,9 @@ Tests: `tests/engine/test_engine_trunk_scan.c` (`ENGINE_TRUNK_SCAN`) and
     every conversion fails closed (no conversion, so the value is refused; the formatter returns -1 and an empty
     buffer), never a host-locale reading. `dsd_format_double_round_trip_c()` writes the shortest of 15..17 digits that
     reads back as the same bits, checked by reading it back, so the thread's rounding mode cannot change the value: the
-    CLI's session overrides, its notices and the config save use it, and a value with no such text is refused (the
-    option exit 1, the save failed with the file left as it was). `dsd_double_kind_of()` (zero, subnormal, normal, infinite, NaN, and the sign)
+    CLI's session overrides, its notices, the config save and `--print-config` use it, and a value with no such text is
+    refused (the option exit 1, the save failed with the file left as it was, `--print-config` exit 1 with nothing
+    printed); a notice then shows `%.17g`. `dsd_double_kind_of()` (zero, subnormal, normal, infinite, NaN, and the sign)
     and `dsd_double_same_bits()` read a double's bits, so x86's denormals-are-zero, which makes a comparison see a
     subnormal as zero, cannot change a verdict: the value pass and the environment readers refuse a non-finite or
     subnormal value through it, and the config renderer's round trip compares bits. The file keeps IEEE semantics

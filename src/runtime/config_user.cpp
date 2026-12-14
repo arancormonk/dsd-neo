@@ -1024,7 +1024,9 @@ config_rendered_holds_profile_header(FILE* tmp) {
    header, or a write fails: the save then replaces nothing. */
 static int
 config_render_with_profiles(FILE* tmp, const dsdneoUserConfig* cfg, const char* save_path, const char* shown_path) {
-    dsd_user_config_render_ini(cfg, tmp);
+    if (dsd_user_config_render_ini(cfg, tmp) != 0) {
+        return -1; /* the save checked its numbers first (config_numbers_survive()); kept for a direct path */
+    }
     const int holds = config_rendered_holds_profile_header(tmp);
     if (holds > 0) {
         LOG_WARN("WARNING: Config not saved to %s: a setting holds a line break that would read as a [profile] "
@@ -1604,13 +1606,15 @@ render_round_trip_double(char* out, size_t out_size, double value) {
     return 0;
 }
 
-/* Whether the config's numbers can be written so they read back: a save checks it first and fails, the existing file
-   left as it was, rather than write a number it cannot (issue #1037). */
+/* Whether the config's numbers can be written so they read back: a save or an export checks it first and fails (the
+   existing file left as it was, nothing printed) rather than leave a number out (issue #1037). */
 static bool
 config_numbers_survive(const dsdneoUserConfig* cfg) {
     char text[40];
     if (cfg->has_input && render_round_trip_double(text, sizeof text, cfg->input_warn_db) != 0) {
-        LOG_ERROR("Config: input_warn_db cannot be written as a number here; the config was not saved\n");
+        LOG_ERROR("Config: input_warn_db (%.17g) has no text here that reads back as the same number; the config "
+                  "was not written\n",
+                  cfg->input_warn_db);
         return false;
     }
     return true;
@@ -1952,10 +1956,10 @@ render_receive_section(FILE* out, const dsdneoUserConfig* cfg) {
     DSD_FPRINTF(out, "\n");
 }
 
-void
+int
 dsd_user_config_render_ini(const dsdneoUserConfig* cfg, FILE* stream) {
-    if (!cfg || !stream) {
-        return;
+    if (!cfg || !stream || !config_numbers_survive(cfg)) {
+        return -1;
     }
 
     if (cfg->has_input) {
@@ -1994,6 +1998,7 @@ dsd_user_config_render_ini(const dsdneoUserConfig* cfg, FILE* stream) {
     if (cfg->has_analog) {
         render_analog_section(stream, cfg);
     }
+    return 0;
 }
 
 // Mapping helpers -------------------------------------------------------------

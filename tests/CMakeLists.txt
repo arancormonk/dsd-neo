@@ -7701,6 +7701,21 @@ target_link_libraries(
     dsd-neo_test_runtime_dmr_t3_lcn_calc
     PRIVATE dsd-neo_runtime dsd-neo_test_support
 )
+# The read error after a full table comes from a stream that fails its reads, made with glibc's fopencookie().
+if(NOT APPLE AND NOT WIN32)
+    include(CheckSymbolExists)
+    set(_DSD_T3_DEFS_SAVE "${CMAKE_REQUIRED_DEFINITIONS}")
+    set(CMAKE_REQUIRED_DEFINITIONS -D_GNU_SOURCE)
+    check_symbol_exists(fopencookie "stdio.h" DSD_HAVE_FOPENCOOKIE)
+    set(CMAKE_REQUIRED_DEFINITIONS "${_DSD_T3_DEFS_SAVE}")
+    unset(_DSD_T3_DEFS_SAVE)
+    if(DSD_HAVE_FOPENCOOKIE)
+        target_compile_definitions(
+            dsd-neo_test_runtime_dmr_t3_lcn_calc
+            PRIVATE DSD_TEST_HAVE_FOPENCOOKIE
+        )
+    endif()
+endif()
 add_test(
     NAME RUNTIME_DMR_T3_LCN_CALC
     COMMAND dsd-neo_test_runtime_dmr_t3_lcn_calc

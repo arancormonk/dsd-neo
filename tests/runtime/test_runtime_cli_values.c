@@ -1507,6 +1507,33 @@ test_overrides_exact_under_any_rounding(void) {
 #endif
 }
 
+/* Gate r5: a threshold from the environment never came through the CLI's exact writing; when no text reads back as it
+   (-40.05 under FE_DOWNWARD), its notice still shows the number ("%.17g"), not an empty "(env):  dBFS". */
+static int
+test_env_notice_without_exact_text(void) {
+#if defined(FE_DOWNWARD)
+    const char* const args[] = {"dsd-neo", NULL};
+    dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
+    (void)dsd_test_setenv("DSD_NEO_INPUT_WARN_DB", "-40.05", 1);
+    const int saved_round = fegetround();
+    (void)fesetround(FE_DOWNWARD);
+    cli_run run;
+    const int parsed = cli_parse(args, NULL, &run);
+    (void)fesetround(saved_round);
+    (void)dsd_test_unsetenv("DSD_NEO_INPUT_WARN_DB");
+    dsd_neo_config_init();
+    if (parsed != 0) {
+        return 1;
+    }
+    int rc = num_check("an env threshold notice shows its number",
+                       strstr(run.cap.err, "Low input warning threshold (env): -40.0") != NULL, &run);
+    cli_free(&run);
+    return rc;
+#else
+    return 0;
+#endif
+}
+
 /* Gate r4: a success notice says the value applied as it reads back exactly ("%g" said 10% for 10.00001 %, which
    does not extend a call averaging 10 %). */
 static int
@@ -1655,6 +1682,7 @@ main(void) {
     rc |= test_start_stops_without_a_c_locale();
     rc |= test_overrides_exact_under_any_rounding();
     rc |= test_notices_say_the_exact_value();
+    rc |= test_env_notice_without_exact_text();
     rc |= test_config_save_fails_without_a_number();
     rc |= test_bootstrap_needs_a_published_config();
     rc |= test_calculator_map_is_the_last_word();

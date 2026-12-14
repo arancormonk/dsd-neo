@@ -1248,10 +1248,14 @@ void dsd_user_config_copy_retained_input(dsd_state* dst, const dsd_state* src);
 /**
  * @brief Render a user config as INI to the given stream (stdout/stderr/file).
  *
+ * Nothing is written when a number in @p cfg has no text that reads back as the same double in the thread's rounding
+ * mode (or there is no "C" locale): an export without it would load back with the default (issue #1037).
+ *
  * @param cfg User config to render.
  * @param stream Output stream (stdout/stderr/file).
+ * @return 0, or -1 (logged) when nothing was written for that reason or an argument is NULL.
  */
-void dsd_user_config_render_ini(const dsdneoUserConfig* cfg, FILE* stream);
+int dsd_user_config_render_ini(const dsdneoUserConfig* cfg, FILE* stream);
 
 /**
  * @brief Render a commented config template with all options and defaults.

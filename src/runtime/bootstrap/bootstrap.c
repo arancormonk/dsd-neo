@@ -665,7 +665,11 @@ bootstrap_handle_print_config(const bootstrap_cli_args* args, dsd_opts* opts, co
     dsdneoUserConfig eff;
     dsd_snapshot_opts_to_user_config(opts, state, &eff);
     bootstrap_print_config_drop_secrets(&eff);
-    dsd_user_config_render_ini(&eff, stdout);
+    if (dsd_user_config_render_ini(&eff, stdout) != 0) {
+        LOG_ERROR("--print-config: the effective config was not printed\n");
+        bootstrap_set_exit_rc(out_exit_rc, 1);
+        return DSD_BOOTSTRAP_ERROR;
+    }
     bootstrap_set_exit_rc(out_exit_rc, 0);
     return DSD_BOOTSTRAP_EXIT;
 }
