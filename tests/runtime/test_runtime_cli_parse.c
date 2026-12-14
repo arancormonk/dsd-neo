@@ -16761,7 +16761,9 @@ test_refused_value_echo_is_printable_only(void) {
         {{"-g", "-HSENTINEL23", NULL}, "Invalid -g value (expected 0 for auto"},
         {{"-n", "-HSENTINEL24", NULL}, "Invalid -n value (expected under"},
         {{"-t", "-HSENTINEL25", NULL}, "Invalid -t value\n"},
-        {{"--iq-info", "x.wav", "--iq-replay-if", "--if-channel=-HSENTINEL26", NULL}, "--if-channel requires a value"},
+        {{"--iq-info", "x.wav", "--iq-replay-if", "--if-channel=x\nSENTINEL26", NULL},
+         "--if-channel: is not mix, left or right"},
+        {{"--iq-info", "x.wav", "--iq-replay-if", "--iq-replay-freq=x\nSENTINEL28", NULL}, "--iq-replay-freq:"},
         {{"--iq-info", "x.wav", "--iq-replay-if", "--if-hz=k\nSENTINEL27", NULL}, "--if-hz: is not a frequency"},
     };
 

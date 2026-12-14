@@ -312,6 +312,19 @@ test_recording_args(void) {
            error == SessionArgsError::None && at > args.indexOf(QStringLiteral("-t"))
                && args.mid(at, want.size()) == want && args.count(QStringLiteral("-7")) == 1);
 
+    /* A relative folder starting with '-' (issue #1037) reaches the decoder as ./-name, its journal under it too, and
+       the checked build takes it. */
+    const QString dashed_folder = prefs.recordingFolder;
+    prefs.recordingFolder = QStringLiteral("-calls");
+    args = session_args_build(sys, prefs, &error);
+    const qsizetype dash_at = args.indexOf(QStringLiteral("-7"));
+    expect("a dash-leading recording folder is written ./-name",
+           error == SessionArgsError::None && dash_at >= 0 && dash_at + 3 < args.size()
+               && args.at(dash_at + 1) == QStringLiteral("./-calls")
+               && args.at(dash_at + 2) == QStringLiteral("--wav-journal")
+               && args.at(dash_at + 3) == QStringLiteral("./-calls/recordings.jsonl"));
+    prefs.recordingFolder = dashed_folder;
+
     prefs.recordCalls = false;
     prefs.recordUnknownOnly = false;
     args = session_args_build(sys, prefs, &error);
@@ -3447,6 +3460,9 @@ test_dmr_channels_path_too_long(void) {
     qputenv("XDG_DATA_HOME", deep.toUtf8());
     const QString path = dsd_qt::SavedSystemsModel::dmrChannelsFilePath(uid);
     expect("long: the path is past the field", path.toUtf8().size() >= 1024);
+    /* The app's check before the start leaves the file out as the start does, so the decoder's value check (issue
+       #1037) does not refuse the start over it. */
+    expect("long: the check before the start passes", builder.build(sys, QStringLiteral("saved")).value("ok").toBool());
     const auto result = builder.start(sys, &host, QStringLiteral("saved"));
     expect("long: the start goes on without the channels",
            result.value("started").toBool() && !host.received.contains(QStringLiteral("--dmr-chan-overrides")));

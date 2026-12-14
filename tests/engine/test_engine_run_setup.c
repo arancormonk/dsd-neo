@@ -2538,7 +2538,29 @@ test_host_set_output_name_keeps_its_control_byte(void) {
     dsd_state* state = NULL;
     static char banner[8192];
     int run_rc = 0;
-    if (run_specs_capturing_banner(NULL, "pulse:name\tb", &opts, &state, banner, sizeof banner, &run_rc) != 0) {
+    /* The run opens the Pulse sink: libpulse makes its runtime folder (in TMPDIR wherever XDG_RUNTIME_DIR is unset, the
+       CI runners) and leaves it. It gets a folder of this test's own, removed after, and a server that does not exist,
+       so it neither reaches a desktop's real sound server nor starts one (as DSD_APP_CMD_QUEUE does). */
+    char pulse_runtime[DSD_TEST_PATH_MAX];
+    char pulse_server[DSD_TEST_PATH_MAX + 16];
+    if (!dsd_test_mkdtemp(pulse_runtime, sizeof pulse_runtime, "pulse_runtime")) {
+        return 1;
+    }
+    DSD_SNPRINTF(pulse_server, sizeof pulse_server, "unix:%s/no-server", pulse_runtime);
+    if (dsd_test_setenv("PULSE_RUNTIME_PATH", pulse_runtime, 1) != 0
+        || dsd_test_setenv("PULSE_SERVER", pulse_server, 1) != 0) {
+        (void)dsd_test_rmdir(pulse_runtime);
+        return 1;
+    }
+    const int ran = run_specs_capturing_banner(NULL, "pulse:name\tb", &opts, &state, banner, sizeof banner, &run_rc);
+    (void)dsd_test_unsetenv("PULSE_RUNTIME_PATH");
+    (void)dsd_test_unsetenv("PULSE_SERVER");
+    if (dsd_test_rmdir(pulse_runtime) != 0) {
+        DSD_FPRINTF(stderr, "host output name with a tab: the pulse runtime folder could not be removed\n");
+        free_test_runtime(opts, state);
+        return 1;
+    }
+    if (ran != 0) {
         free_test_runtime(opts, state);
         return 1;
     }
