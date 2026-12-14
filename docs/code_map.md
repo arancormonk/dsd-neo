@@ -2251,15 +2251,21 @@ Tests: `tests/engine/test_engine_trunk_scan.c` (`ENGINE_TRUNK_SCAN`) and
     ` (Center Frequency ...)` half in `rtl_sdr_fm.cpp`) and 3 prefixes (`-F`'s `NOTICE: ` + `KYEL` / `KNRM` in
     `args.c`; `Hashed ` in `dsd_import.c`, a separate log record continued by the key line, or on the statistics path
     by whatever comes next). Limits: the guarantee covers bytes written to the `stderr` FILE* through these writers.
-    Direct `DSD_FPRINTF(stderr, ...)` messages are continuations until converted to `DSD_DIAG_FPRINTF()`, and
-    unconverted ones (decoder trace and protocol lines, unaudited backend messages such as SoapySDR's), third-party
-    writers (librtlsdr, SoapySDR, PortAudio, Pulse), Qt's default `qWarning()` handler, `perror()`, writes to
-    descriptor 2 through another FILE* or directly, stdout merged by the shell, bytes lost at a later flush, and a
-    terminal that does not echo the way its mode says are outside it. Tests: `RUNTIME_LOG` (kinds, lengths 1023-2048,
+    The audited direct messages print through `DSD_DIAG_FPRINTF()`: the RTL-SDR, rtl_tcp and SoapySDR device
+    messages (`rtl_device.cpp`, `rtl_perf.cpp`), the DMR key loaders' parse and forced-key lines (`crypt-*.c`), the
+    UDP and serial backends (the former `perror()` calls print `<message>: <strerror(errno)>` the same way), the
+    engine's socket and rigctl failures and its fixed-tuning refusals (`Retune ignored during IQ replay.` / `on the
+    ...`), protocol disconnects (EDACS, M17), the P25 sync error (one diagnostic with its `KRED`, so the newline goes
+    before the colour), the audio backends' enumeration errors, and the input, history, symbol-file and config-file
+    errors. Plain `DSD_FPRINTF(stderr, ...)` stays a continuation. Outside the guarantee: decoder trace and protocol
+    lines and other unaudited direct prints (for example SoapySDR's `readStream` exception and RX overflow), third-party
+    writers (librtlsdr, SoapySDR, PortAudio, Pulse), Qt's default `qWarning()` handler, writes to descriptor 2 through
+    another FILE* or directly, stdout merged by the shell, bytes lost at a later flush, and a terminal that does not
+    echo the way its mode says. Tests: `RUNTIME_LOG` (kinds, lengths 1023-2048,
     each counted-write row through the writer seam, colour sequences, truncation, embedded NUL, captures in a row,
     redirect failure, two threads; also under `tsan-debug`), `RUNTIME_LOG_TAP`, `RUNTIME_UNICODE_PUT_SCALAR`,
     `UI_NCURSES_INIT`, `RUNTIME_BOOTSTRAP_INTERACTIVE`, `RUNTIME_BOOTSTRAP_AUDIO`, `CORE_CSV_IMPORT`,
-    `ENGINE_MANUAL_TUNE_PENDING`, `CONSOLE_LINE_CHECK`, `PLAYBACK_OUTCOME`.
+    `ENGINE_MANUAL_TUNE_PENDING`, `CONSOLE_LINE_CHECK`, `PLAYBACK_OUTCOME`, `P25_P1_TDU`, `IO_UDP_BIND`.
   - Directory listing: `dsd_dir_list()` in `include/dsd-neo/platform/file_compat.h`, implemented once per
     platform in `file_compat_posix.c` and `file_compat_win32.c`
   - Numbers in the "C" locale (issue #1037): `include/dsd-neo/platform/c_numeric.h` (`src/platform/c_numeric.cpp`).
