@@ -17,6 +17,7 @@
 #include <dsd-neo/runtime/log.h>
 #include <errno.h>
 #include <limits.h>
+#include <stddef.h>
 #include "dsd-neo/core/safe_api.h"
 
 static int

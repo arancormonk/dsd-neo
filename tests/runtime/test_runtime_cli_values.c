@@ -1606,10 +1606,13 @@ test_config_save_refuses_non_finite(void) {
         }
         const int rendered = out != NULL ? dsd_user_config_render_ini(cfg, out) : 0;
         if (out != NULL) {
-            rewind(out);
-            const size_t n = fread(shown, 1U, sizeof shown - 1U, out);
-            shown[n] = '\0';
             (void)fclose(out);
+            FILE* in = dsd_fopen_existing_regular_file(out_path, "rb");
+            if (in != NULL) {
+                const size_t n = fread(shown, 1U, sizeof shown - 1U, in);
+                shown[n] = '\0';
+                (void)fclose(in);
+            }
         }
         if (out_fd >= 0) {
             (void)dsd_remove_file(out_path);

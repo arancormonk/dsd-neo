@@ -11,6 +11,7 @@
 #include <string.h>
 
 #include <dsd-neo/app_control/commands.h>
+#include <dsd-neo/core/safe_api.h>
 #include <dsd-neo/platform/env.h>
 #include <dsd-neo/runtime/config.h>
 
@@ -85,7 +86,7 @@ test_double_env_in_a_comma_locale(void) {
     for (size_t i = 0; i < sizeof comma_locales / sizeof comma_locales[0] && chosen == NULL; i++) {
         if (setlocale(LC_NUMERIC, comma_locales[i]) != NULL) {
             char probe[16];
-            (void)snprintf(probe, sizeof probe, "%.1f", 1.5);
+            DSD_SNPRINTF(probe, sizeof probe, "%.1f", 1.5);
             chosen = strcmp(probe, "1,5") == 0 ? comma_locales[i] : NULL;
         }
     }
@@ -103,14 +104,14 @@ test_double_env_in_a_comma_locale(void) {
     const dsdneoRuntimeConfig* cfg = dsd_neo_get_config();
     if (written == NULL || strcmp(written, "17.5") != 0 || cfg == NULL || !cfg->auto_ppm_snr_db_is_set
         || fabs(cfg->auto_ppm_snr_db - 17.5) > 1e-12) {
-        fprintf(stderr, "under %s the menu wrote \"%s\", the runtime took %g (set %d)\n", chosen,
-                written ? written : "-", cfg ? cfg->auto_ppm_snr_db : 0.0, cfg ? cfg->auto_ppm_snr_db_is_set : 0);
+        DSD_FPRINTF(stderr, "under %s the menu wrote \"%s\", the runtime took %g (set %d)\n", chosen,
+                    written ? written : "-", cfg ? cfg->auto_ppm_snr_db : 0.0, cfg ? cfg->auto_ppm_snr_db_is_set : 0);
         assert(0);
     }
     assert(dsd_env_set(DSD_ENV_LAYER_SESSION, "DSD_NEO_AUTO_PPM_SNR_DB", "17.25") == 0);
     const double read = env_get_double("DSD_NEO_AUTO_PPM_SNR_DB", 6.0);
     if (fabs(read - 17.25) > 1e-12) {
-        fprintf(stderr, "under %s the menu read \"17.25\" as %g\n", chosen, read);
+        DSD_FPRINTF(stderr, "under %s the menu read \"17.25\" as %g\n", chosen, read);
         assert(0);
     }
     (void)setlocale(LC_NUMERIC, "C");
