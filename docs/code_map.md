@@ -6241,7 +6241,9 @@ suite runs under this compiler.
     there (numbers, choices, keys, long options' empty values are their options' own, in parse order), and what a
     config, the environment or the filesystem decides stays where it is applied. Diagnostics quote a command-line value only through `dsd_cli_value_is_printable()` (decided
     on the whole original value; `CLI_Q`/`CLI_QA` in `args.c`), and trunk-scan logs name a target whose id is not
-    printable by list and row (`TRUNK_SCAN_SHOWN()`), so no swallowed option reaches the log.
+    printable by list and row (`TRUNK_SCAN_SHOWN()`) once the runtime targets exist, and by its row in its file
+    before that (`TRUNK_SCAN_TARGET_SHOWN()`: the start-up warnings over the merged lists, which can name two targets
+    alike when two files hold such ids on one row; a decided limit), so no swallowed option reaches the log.
     `dsd_cli_option_takes_free_value()` names the options whose value is any text whatever it starts with, an option's
     name included (`--api-token`, `--api-token-file`, `--rdio-api-key`, `--profile`, `--key-profile-ref`,
     `--trunk-scan-hold` and the CSV paths), which compaction steps over even when it starts with `-` and the structural

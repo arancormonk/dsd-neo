@@ -86,6 +86,11 @@ test_refused_fields(void) {
          "Unrecognized option (argument 2)"},
         {"decode options that end the options (B8)", "", "", "-fs --", SessionArgsField::DecodeFlag, ""},
         {"decode options that take what follows them (B8)", "", "", "-J -- -J", SessionArgsField::DecodeFlag, ""},
+        /* issue #1037: the value check refuses a file -r plays that starts with '-', named by its place in the field */
+        {"a dash-leading file -r plays in the app's arguments", "", "-r -", "", SessionArgsField::AppExtras,
+         "argument 2: a file name starting with '-' is written as ./<name> for -r"},
+        {"an -o that is no output in the app's arguments", "", "-o bogus", "", SessionArgsField::AppExtras,
+         "-o: no such output; use pulse[:sink], null, udp[:host[:port]], m17udp[:host[:port]] or - (stdout)"},
     };
 
     for (const auto& c : cases) {
