@@ -758,6 +758,9 @@ static int g_rtl_start_clears_latch = 0;
 /* Issue #1027: a receiver ending (this native code; 0: none) the next stop publishes, as a USB receiver's verdict that
    races the stop does (rtl_device_end_for_receiver()). One-shot. */
 static int g_rtl_stop_ends_code = 0;
+/* A newer open's failure (TIMEOUT with this code) the stop writes, and the latch's write count after it. */
+static int g_rtl_stop_opens_code = 0;
+static unsigned int g_rtl_stop_opens_generation = 0U;
 /* Issue #578: whether the last create was handed an I/Q capture request, and how many creates were. */
 static int g_rtl_create_capture = -1;
 static int g_rtl_create_captures = 0;
@@ -865,6 +868,13 @@ rtl_stream_stop(RtlSdrContext* ctx) {
     if (g_rtl_stop_ends_code != 0) {
         dsd_input_failure_report_receiver_end(DSD_INPUT_FAILURE_DEVICE, g_rtl_stop_ends_code);
         g_rtl_stop_ends_code = 0;
+    }
+    if (g_rtl_stop_opens_code != 0) {
+        dsd_input_failure_report_open(DSD_INPUT_FAILURE_TIMEOUT, g_rtl_stop_opens_code);
+        g_rtl_stop_opens_code = 0;
+        dsd_input_failure_record now;
+        dsd_input_failure_get_record(&now);
+        g_rtl_stop_opens_generation = now.generation;
     }
     return 0;
 }
@@ -2195,6 +2205,25 @@ test_locked_restarts(void) {
         rc |= expect_input_failure(label, DSD_INPUT_FAILURE_DEVICE, -19);
         rc |= expect_int(label, dsd_input_failure_receiver_ended(), 1);
     }
+    /* A newer open's failure written while the recovery stops the stream (an open failure, which a put-back could
+       replace, unlike a receiver ending): the recovery back to a PCM input, which opens nothing, leaves it with its
+       write count. Only the record read before the stop tells it from the change's own failure. */
+    dsd_input_failure_clear();
+    g_rtl_start_result = 0;
+    g_rtl_stop_opens_code = 110;
+    state.rtl_ctx = (RtlSdrContext*)&state;
+    opts.audio_in_type = AUDIO_IN_PULSE;
+    dsd_input_failure_report_open(DSD_INPUT_FAILURE_DEVICE, -5);
+    rc |= expect_int("a newer open failure during the stop: recovered",
+                     svc_rtl_restart_recovery_locked(&opts, &state, 1, 0, &failure_before, NULL), 0);
+    rc |= expect_input_failure("a newer open failure during the stop stays", DSD_INPUT_FAILURE_TIMEOUT, 110);
+    {
+        dsd_input_failure_record now;
+        dsd_input_failure_get_record(&now);
+        rc |= expect_int("a newer open failure during the stop: its write count stays", (int)now.generation,
+                         (int)g_rtl_stop_opens_generation);
+    }
+    opts.audio_in_type = AUDIO_IN_RTL;
     g_rtl_start_result = 0;
     dsd_input_failure_clear();
     state.rtl_ctx = NULL;
