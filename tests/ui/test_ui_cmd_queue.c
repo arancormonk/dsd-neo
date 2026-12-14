@@ -19130,8 +19130,25 @@ test_snapshot_without_its_retained_input_is_not_saved(void) {
         }
         text[got] = '\0';
         rc |= expect_str("snapshot copy: the file is left as it was", text, k_before);
+        /* The second hop (the published snapshot to the consumer's) keeps the flag: the consumer's copy of an
+           unsavable snapshot is unsavable too, however it copies. */
+        dsd_state* consumer = (dsd_state*)calloc(1, sizeof *consumer);
+        if (consumer != NULL) {
+            rc |= expect_int("snapshot copy: second hop", dsd_user_config_copy_retained_input(consumer, dst), 0);
+            rc |= expect_int("snapshot copy: second hop unsavable", consumer->config_snapshot_unsavable, 1);
+            rc |= expect_true("snapshot copy: second hop save refused",
+                              dsd_app_config_save(path, opts, consumer, 0) != 0);
+        } else {
+            rc = 1;
+        }
         rc |= expect_int("snapshot copy: copied again", dsd_user_config_copy_retained_input(dst, src), 0);
         rc |= expect_int("snapshot copy: then saved", dsd_app_config_save(path, opts, dst, 0), 0);
+        if (consumer != NULL) {
+            rc |= expect_int("snapshot copy: second hop again", dsd_user_config_copy_retained_input(consumer, dst), 0);
+            rc |= expect_int("snapshot copy: second hop savable", consumer->config_snapshot_unsavable, 0);
+            dsd_state_ext_free_all(consumer);
+            free(consumer);
+        }
         (void)remove(path);
     } else {
         rc = 1;

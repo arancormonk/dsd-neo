@@ -448,15 +448,22 @@ dsd_user_config_copy_retained_input(dsd_state* dst, const dsd_state* src) {
     if (dst == NULL || dst == src) {
         return 0;
     }
-    const retained_input* from = retained_input_of(src);
-    if (from == NULL) {
+    if (src == NULL) {
         dsd_user_config_forget_retained_input(dst);
         dst->config_snapshot_unsavable = 0;
         return 0;
     }
+    const retained_input* from = retained_input_of(src);
+    /* A snapshot copied from one that lost its copy is as unsavable as its source (review round 3): the flag goes
+       with every copy, the decoder's state never holding it. */
+    if (from == NULL) {
+        dsd_user_config_forget_retained_input(dst);
+        dst->config_snapshot_unsavable = src->config_snapshot_unsavable;
+        return 0;
+    }
     const retained_input* held = retained_input_of(dst);
     if (held != NULL && held->revision == from->revision) {
-        dst->config_snapshot_unsavable = 0;
+        dst->config_snapshot_unsavable = src->config_snapshot_unsavable;
         return 0;
     }
     retained_input* to = retained_input_slot(dst);
@@ -466,6 +473,6 @@ dsd_user_config_copy_retained_input(dsd_state* dst, const dsd_state* src) {
         return -1;
     }
     DSD_MEMCPY(to, from, sizeof *to);
-    dst->config_snapshot_unsavable = 0;
+    dst->config_snapshot_unsavable = src->config_snapshot_unsavable;
     return 0;
 }
