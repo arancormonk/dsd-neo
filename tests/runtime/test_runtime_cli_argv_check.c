@@ -313,6 +313,23 @@ test_value_verdicts(void) {
         {{"-h", "-o", "bogus", NULL}, DSD_CLI_ARGV_BAD_OUTPUT, 2, "-o"},
         /* the first refusal in argument order */
         {{"-o", "bogus", "-J", "-x", NULL}, DSD_CLI_ARGV_BAD_OUTPUT, 1, "-o"},
+        /* numbers (issue #1037 part 2): every occurrence, separate, attached and clustered, named by its owner */
+        {{"-t", "nan", NULL}, DSD_CLI_ARGV_BAD_NUMBER, 1, "-t"},
+        {{"-Nt-HSENTINEL", NULL}, DSD_CLI_ARGV_BAD_NUMBER, 1, "-t"},
+        {{"-s48000x", NULL}, DSD_CLI_ARGV_BAD_NUMBER, 1, "-s"},
+        {{"-t2", "-NB", "4294977296", NULL}, DSD_CLI_ARGV_BAD_NUMBER, 2, "-B"},
+        {{"--p25-cc-grace", "31", "--p25-cc-grace", "5", NULL}, DSD_CLI_ARGV_BAD_NUMBER, 1, "--p25-cc-grace"},
+        {{"--p25-vc-grace", "1", "--p25-mac-hold", "inf", NULL}, DSD_CLI_ARGV_BAD_NUMBER, 3, "--p25-mac-hold"},
+        {{"--auto-ppm-snr", "", NULL}, DSD_CLI_ARGV_BAD_NUMBER, 1, "--auto-ppm-snr"},
+        {{"--auto-ppm-snr", "0x1p-1074", NULL}, DSD_CLI_ARGV_BAD_NUMBER, 1, "--auto-ppm-snr"},
+        {{"--input-level-warn-db", "-200.5", NULL}, DSD_CLI_ARGV_BAD_NUMBER, 1, "--input-level-warn-db"},
+        {{"--calc-step", "0", NULL}, DSD_CLI_ARGV_BAD_NUMBER, 1, "--calc-step"},
+        {{"--calc-cc-lcn", "4095", NULL}, DSD_CLI_ARGV_BAD_NUMBER, 1, "--calc-cc-lcn"},
+        {{"--calc-cc-freq", "nan", NULL}, DSD_CLI_ARGV_BAD_NUMBER, 1, "--calc-cc-freq"},
+        {{"--calc-cc-freq", "99999.99999", NULL}, DSD_CLI_ARGV_BAD_NUMBER, 1, "--calc-cc-freq"},
+        {{"-h", "-t", "-1", NULL}, DSD_CLI_ARGV_BAD_NUMBER, 2, "-t"},
+        /* an empty short value keeps its own status and words */
+        {{"-s", "", NULL}, DSD_CLI_ARGV_EMPTY_VALUE, 1, "-s"},
         /* values that stay valid */
         {{"-i", "-", "-o", "-", NULL}, DSD_CLI_ARGV_OK, 0, ""},
         {{"-J", "./-h", "-i", "./-P", NULL}, DSD_CLI_ARGV_OK, 0, ""},
@@ -324,6 +341,15 @@ test_value_verdicts(void) {
         {{"--config", "--print-config", NULL}, DSD_CLI_ARGV_OK, 0, ""},
         {{"--squelch", "-60", "--api-token", "-x", NULL}, DSD_CLI_ARGV_OK, 0, ""},
         {{"--airspy-serial=", NULL}, DSD_CLI_ARGV_OK, 0, ""},
+        {{"-t", "0", "-s8000", "-B", "-5", "-t", " 1", NULL}, DSD_CLI_ARGV_OK, 0, ""},
+        {{"--p25-cc-grace", "0x10", "--p25-vc-grace", "10", "--input-level-warn-db", "-200", NULL},
+         DSD_CLI_ARGV_OK,
+         0,
+         ""},
+        {{"--auto-ppm-snr", "60", "-B", "48000", "--calc-cc-freq", "0.05", "--calc-cc-lcn", "4094", NULL},
+         DSD_CLI_ARGV_OK,
+         0,
+         ""},
     };
 
     int rc = 0;
@@ -370,6 +396,13 @@ test_value_wording(void) {
         {{"--trunk-scan-off", "", NULL}, "--trunk-scan-off requires a target CSV path"},
         {{"--config", "", NULL}, "--config was given an empty path; give it alone for the default config"},
         {{"-J", "a\tb", NULL}, "-J: the value holds a control character"},
+        {{"-o", "null", "--p25-cc-grace", "31", NULL},
+         "--p25-cc-grace (argument 3): must be a number from 0 to 30 seconds"},
+        {{"-Nt-HSENTINEL", NULL}, "-t (argument 1): must be a number of seconds, 0 or more"},
+        {{"-B", "4294977296", NULL}, "-B (argument 1): must be a whole number of Hz"},
+        {{"--calc-start-lcn", "0", NULL}, "--calc-start-lcn (argument 1): must be a whole number from 1 to 4094"},
+        {{"--calc-cc-freq", "1e400", NULL},
+         "--calc-cc-freq (argument 1): must be a frequency in Hz, or in MHz below 100000, up to 2147483647 Hz"},
     };
 
     int rc = 0;

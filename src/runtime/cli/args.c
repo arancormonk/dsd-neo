@@ -63,6 +63,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "argv_internal.h"
+
 #if !DSD_PLATFORM_WIN_NATIVE
 #include <unistd.h>
 #include "dsd-neo/core/real_if_settings.h"
@@ -247,14 +249,128 @@ cli_read_api_token_file(const char* path, char* out, size_t cap) {
     return ok ? 0 : -1;
 }
 
-/* An option's session override (#782). A refused one is logged: the option would otherwise not reach the config that
-   reads the variable. */
-static void
+/* An option's session override (#782): 0, or -1 logged when the store refuses it. A numeric option that cannot set its
+   variable is refused (issue #1037 D7): the config that reads the variable would run with the value it had. */
+static int
 cli_env_override(const char* name, const char* value) {
     if (dsd_env_set(DSD_ENV_LAYER_SESSION, name, value) != 0) {
-        LOG_ERROR("Could not set %s for this session (%s); the option may not take effect\n", name,
+        LOG_ERROR("Could not set %s for this session (%s)\n", name,
                   errno == EINVAL ? "invalid name" : "too many variables changed");
+        return -1;
     }
+    return 0;
+}
+
+/* A numeric option's parsed value as its session override: "%.17g", which reads back as the same double (the value
+   pass refuses a subnormal, whose text strtod refuses). 0, or -1 (logged, exit 1) when it cannot be set. */
+static int
+cli_env_override_number(const char* name, double value, int* out_exit_rc) {
+    char buf[40];
+    DSD_SNPRINTF(buf, sizeof buf, "%.17g", value);
+    if (cli_env_override(name, buf) != 0) {
+        cli_set_exit_rc(out_exit_rc, 1);
+        return -1;
+    }
+    return 0;
+}
+
+/* @p text as the numeric option @p option takes it, by the value pass's own rule (dsd_cli_parse_number_value()): 1
+   with *@p out set, or 0 with the pass's value-free refusal logged and exit 1. @p index is the option's argv index
+   for the message, 0 when it is not known (getopt's options). */
+static int
+cli_number_value(const char* option, int index, const char* text, double* out, int* out_exit_rc) {
+    if (dsd_cli_parse_number_value(option, text, out)) {
+        return 1;
+    }
+    dsd_cli_argv_check chk;
+    DSD_MEMSET(&chk, 0, sizeof chk);
+    chk.status = DSD_CLI_ARGV_BAD_NUMBER;
+    chk.index = index;
+    DSD_SNPRINTF(chk.option, sizeof chk.option, "%s", option);
+    char msg[192];
+    dsd_cli_format_bad_number(&chk, msg, sizeof msg);
+    LOG_ERROR("%s\n", msg);
+    cli_set_exit_rc(out_exit_rc, 1);
+    return 0;
+}
+
+/* The P25 timing options the pre-scan applies at each occurrence: the variable the runtime reads, and the notice (NULL
+   for the three nothing reads, issue #1037 O3). */
+static const struct {
+    const char* option;
+    const char* env;
+    const char* notice;
+    const char* unit;
+} k_p25_timing_options[] = {
+    {"--p25-vc-grace", "DSD_NEO_P25_VC_GRACE", "P25: VC grace", "s"},
+    {"--p25-min-follow-dwell", "DSD_NEO_P25_MIN_FOLLOW_DWELL", NULL, ""},
+    {"--p25-grant-voice-timeout", "DSD_NEO_P25_GRANT_VOICE_TO", "P25: Grant->Voice timeout", "s"},
+    {"--p25-mac-hold", "DSD_NEO_P25_MAC_HOLD", "P25: MAC hold", "s"},
+    {"--p25-cc-grace", "DSD_NEO_P25_CC_GRACE", "P25: CC grace", "s"},
+    {"--p25-force-release-extra", "DSD_NEO_P25_FORCE_RELEASE_EXTRA", NULL, ""},
+    {"--p25-force-release-margin", "DSD_NEO_P25_FORCE_RELEASE_MARGIN", NULL, ""},
+    {"--p25-p1-err-hold-pct", "DSD_NEO_P25P1_ERR_HOLD_PCT", "P25p1: Error-hold threshold", "%"},
+    {"--p25-p1-err-hold-sec", "DSD_NEO_P25P1_ERR_HOLD_S", "P25p1: Error-hold seconds", "s"},
+};
+
+/* The opts field a P25 timing option also keeps, or NULL (MAC hold and CC grace live in the runtime config only). */
+static double*
+cli_p25_timing_field(dsd_opts* opts, const char* option) {
+    if (strcmp(option, "--p25-vc-grace") == 0) {
+        return &opts->p25_vc_grace_s;
+    }
+    if (strcmp(option, "--p25-min-follow-dwell") == 0) {
+        return &opts->p25_min_follow_dwell_s;
+    }
+    if (strcmp(option, "--p25-grant-voice-timeout") == 0) {
+        return &opts->p25_grant_voice_to_s;
+    }
+    if (strcmp(option, "--p25-force-release-extra") == 0) {
+        return &opts->p25_force_release_extra_s;
+    }
+    if (strcmp(option, "--p25-force-release-margin") == 0) {
+        return &opts->p25_force_release_margin_s;
+    }
+    if (strcmp(option, "--p25-p1-err-hold-pct") == 0) {
+        return &opts->p25_p1_err_hold_pct;
+    }
+    if (strcmp(option, "--p25-p1-err-hold-sec") == 0) {
+        return &opts->p25_p1_err_hold_s;
+    }
+    return NULL;
+}
+
+static int
+cli_p25_timing_row(const char* option) {
+    for (size_t k = 0; k < sizeof k_p25_timing_options / sizeof k_p25_timing_options[0]; k++) {
+        if (strcmp(option, k_p25_timing_options[k].option) == 0) {
+            return (int)k;
+        }
+    }
+    return -1;
+}
+
+/* One occurrence of the P25 timing option in row @p row at argv index @p index, its value @p text: checked, kept in
+   opts where the option keeps it, set for the session, and said. 1, or 0 refused (logged, exit 1). */
+static int
+cli_apply_p25_timing(dsd_opts* opts, int row, int index, const char* text, int* out_exit_rc) {
+    const char* option = k_p25_timing_options[row].option;
+    double v = 0.0;
+    if (!cli_number_value(option, index, text, &v, out_exit_rc)
+        || cli_env_override_number(k_p25_timing_options[row].env, v, out_exit_rc) != 0) {
+        return 0;
+    }
+    double* field = cli_p25_timing_field(opts, option);
+    if (field != NULL) {
+        *field = v;
+    }
+    if (k_p25_timing_options[row].notice == NULL) {
+        LOG_INFO("NOTICE: %s has no effect and will be removed\n", option);
+    } else {
+        LOG_INFO("NOTICE: %s set to %g%s (CLI).\n", k_p25_timing_options[row].notice, v,
+                 k_p25_timing_options[row].unit);
+    }
+    return 1;
 }
 
 /* Room for an API option's environment fallback, terminator included. A longer value is refused, never cut: a cut
@@ -841,16 +957,6 @@ cli_parse_u64_option(const char* option_name, const char* in, int base, unsigned
     } else {
         LOG_ERROR("Invalid %s value" CLI_Q "\n", option_name, CLI_QA(in ? in : ""));
     }
-    cli_set_exit_rc(out_exit_rc, 1);
-    return 0;
-}
-
-static int
-cli_parse_double_option(const char* option_name, const char* in, double* out, int* out_exit_rc) {
-    if (cli_parse_double_strict(in, out)) {
-        return 1;
-    }
-    LOG_ERROR("Invalid %s value" CLI_Q "\n", option_name, CLI_QA(in ? in : ""));
     cli_set_exit_rc(out_exit_rc, 1);
     return 0;
 }
@@ -1771,15 +1877,6 @@ cli_next_arg(char** argv, int i, int* arg_advance) {
 
 #define DSD_PARSE_ARGS_NEXT_ARG() cli_next_arg(argv, i, &arg_advance)
 
-#define DSD_CLI_PARSE_DOUBLE_OR_RETURN(option_name, value, target)                                                     \
-    do {                                                                                                               \
-        double dsd_cli_parsed_value = 0.0;                                                                             \
-        if (!cli_parse_double_option((option_name), (value), &dsd_cli_parsed_value, out_exit_rc)) {                    \
-            return DSD_PARSE_ERROR;                                                                                    \
-        }                                                                                                              \
-        (target) = dsd_cli_parsed_value;                                                                               \
-    } while (0)
-
 #define DSD_CLI_PARSE_LONG_OR_RETURN(option_name, value, base, target)                                                 \
     do {                                                                                                               \
         long dsd_cli_parsed_value = 0;                                                                                 \
@@ -1943,7 +2040,7 @@ cli_parse_tetra_net(const char* spec, dsd_opts* opts) {
         if (strcmp(argv[i], "--rtltcp-autotune") == 0) {                                                               \
             opts->rtltcp_autotune = 1;                                                                                 \
             analog_cli_seen |= CLI_RTLTCP_AUTOTUNE_SEEN;                                                               \
-            cli_env_override("DSD_NEO_TCP_AUTOTUNE", "1");                                                             \
+            (void)cli_env_override("DSD_NEO_TCP_AUTOTUNE", "1");                                                       \
             continue;                                                                                                  \
         }                                                                                                              \
         if (strcmp(argv[i], "--rtl-udp-control") == 0) {                                                               \
@@ -2277,117 +2374,12 @@ cli_parse_tetra_net(const char* spec, dsd_opts* opts) {
             iq_info_cli = argv[i] + 10;                                                                                \
             continue;                                                                                                  \
         }                                                                                                              \
-        if (strcmp(argv[i], "--p25-vc-grace") == 0) {                                                                  \
-            if (!cli_has_value("--p25-vc-grace", i, argc, out_exit_rc)) {                                              \
+        if (cli_p25_timing_row(argv[i]) >= 0) {                                                                        \
+            if (!cli_has_value(argv[i], i, argc, out_exit_rc)                                                          \
+                || !cli_apply_p25_timing(opts, cli_p25_timing_row(argv[i]), i, DSD_PARSE_ARGS_NEXT_ARG(),              \
+                                         out_exit_rc)) {                                                               \
                 return DSD_PARSE_ERROR;                                                                                \
             }                                                                                                          \
-            DSD_CLI_PARSE_DOUBLE_OR_RETURN("--p25-vc-grace", DSD_PARSE_ARGS_NEXT_ARG(), opts->p25_vc_grace_s);         \
-            char buf[32];                                                                                              \
-            DSD_SNPRINTF(buf, sizeof buf, "%.3f", opts->p25_vc_grace_s);                                               \
-            cli_env_override("DSD_NEO_P25_VC_GRACE", buf);                                                             \
-            LOG_INFO("NOTICE: P25: VC grace set to %.2fs (CLI).\n", opts->p25_vc_grace_s);                             \
-            continue;                                                                                                  \
-        }                                                                                                              \
-        if (strcmp(argv[i], "--p25-min-follow-dwell") == 0) {                                                          \
-            if (!cli_has_value("--p25-min-follow-dwell", i, argc, out_exit_rc)) {                                      \
-                return DSD_PARSE_ERROR;                                                                                \
-            }                                                                                                          \
-            DSD_CLI_PARSE_DOUBLE_OR_RETURN("--p25-min-follow-dwell", DSD_PARSE_ARGS_NEXT_ARG(),                        \
-                                           opts->p25_min_follow_dwell_s);                                              \
-            char buf[32];                                                                                              \
-            DSD_SNPRINTF(buf, sizeof buf, "%.3f", opts->p25_min_follow_dwell_s);                                       \
-            cli_env_override("DSD_NEO_P25_MIN_FOLLOW_DWELL", buf);                                                     \
-            LOG_INFO("NOTICE: P25: Min follow dwell set to %.2fs (CLI).\n", opts->p25_min_follow_dwell_s);             \
-            continue;                                                                                                  \
-        }                                                                                                              \
-        if (strcmp(argv[i], "--p25-grant-voice-timeout") == 0) {                                                       \
-            if (!cli_has_value("--p25-grant-voice-timeout", i, argc, out_exit_rc)) {                                   \
-                return DSD_PARSE_ERROR;                                                                                \
-            }                                                                                                          \
-            DSD_CLI_PARSE_DOUBLE_OR_RETURN("--p25-grant-voice-timeout", DSD_PARSE_ARGS_NEXT_ARG(),                     \
-                                           opts->p25_grant_voice_to_s);                                                \
-            char buf[32];                                                                                              \
-            DSD_SNPRINTF(buf, sizeof buf, "%.3f", opts->p25_grant_voice_to_s);                                         \
-            cli_env_override("DSD_NEO_P25_GRANT_VOICE_TO", buf);                                                       \
-            LOG_INFO("NOTICE: P25: Grant->Voice timeout set to %.2fs (CLI).\n", opts->p25_grant_voice_to_s);           \
-            continue;                                                                                                  \
-        }                                                                                                              \
-        if (strcmp(argv[i], "--p25-mac-hold") == 0) {                                                                  \
-            if (!cli_has_value("--p25-mac-hold", i, argc, out_exit_rc)) {                                              \
-                return DSD_PARSE_ERROR;                                                                                \
-            }                                                                                                          \
-            double v = 0.0;                                                                                            \
-            DSD_CLI_PARSE_DOUBLE_OR_RETURN("--p25-mac-hold", DSD_PARSE_ARGS_NEXT_ARG(), v);                            \
-            char buf[32];                                                                                              \
-            DSD_SNPRINTF(buf, sizeof buf, "%.3f", v);                                                                  \
-            cli_env_override("DSD_NEO_P25_MAC_HOLD", buf);                                                             \
-            LOG_INFO("NOTICE: P25: MAC hold set to %.2fs (CLI).\n", v);                                                \
-            continue;                                                                                                  \
-        }                                                                                                              \
-        if (strcmp(argv[i], "--p25-cc-grace") == 0) {                                                                  \
-            if (!cli_has_value("--p25-cc-grace", i, argc, out_exit_rc)) {                                              \
-                return DSD_PARSE_ERROR;                                                                                \
-            }                                                                                                          \
-            double v = 0.0;                                                                                            \
-            DSD_CLI_PARSE_DOUBLE_OR_RETURN("--p25-cc-grace", DSD_PARSE_ARGS_NEXT_ARG(), v);                            \
-            if (v < 0) {                                                                                               \
-                v = 0;                                                                                                 \
-            }                                                                                                          \
-            if (v > 120) {                                                                                             \
-                v = 120;                                                                                               \
-            }                                                                                                          \
-            char buf[32];                                                                                              \
-            DSD_SNPRINTF(buf, sizeof buf, "%.3f", v);                                                                  \
-            cli_env_override("DSD_NEO_P25_CC_GRACE", buf);                                                             \
-            LOG_INFO("NOTICE: P25: CC grace set to %.2fs (CLI).\n", v);                                                \
-            continue;                                                                                                  \
-        }                                                                                                              \
-        if (strcmp(argv[i], "--p25-force-release-extra") == 0) {                                                       \
-            if (!cli_has_value("--p25-force-release-extra", i, argc, out_exit_rc)) {                                   \
-                return DSD_PARSE_ERROR;                                                                                \
-            }                                                                                                          \
-            DSD_CLI_PARSE_DOUBLE_OR_RETURN("--p25-force-release-extra", DSD_PARSE_ARGS_NEXT_ARG(),                     \
-                                           opts->p25_force_release_extra_s);                                           \
-            char buf[32];                                                                                              \
-            DSD_SNPRINTF(buf, sizeof buf, "%.3f", opts->p25_force_release_extra_s);                                    \
-            cli_env_override("DSD_NEO_P25_FORCE_RELEASE_EXTRA", buf);                                                  \
-            LOG_INFO("NOTICE: P25: Force-release extra set to %.2fs (CLI).\n", opts->p25_force_release_extra_s);       \
-            continue;                                                                                                  \
-        }                                                                                                              \
-        if (strcmp(argv[i], "--p25-force-release-margin") == 0) {                                                      \
-            if (!cli_has_value("--p25-force-release-margin", i, argc, out_exit_rc)) {                                  \
-                return DSD_PARSE_ERROR;                                                                                \
-            }                                                                                                          \
-            DSD_CLI_PARSE_DOUBLE_OR_RETURN("--p25-force-release-margin", DSD_PARSE_ARGS_NEXT_ARG(),                    \
-                                           opts->p25_force_release_margin_s);                                          \
-            char buf[32];                                                                                              \
-            DSD_SNPRINTF(buf, sizeof buf, "%.3f", opts->p25_force_release_margin_s);                                   \
-            cli_env_override("DSD_NEO_P25_FORCE_RELEASE_MARGIN", buf);                                                 \
-            LOG_INFO("NOTICE: P25: Force-release margin set to %.2fs (CLI).\n", opts->p25_force_release_margin_s);     \
-            continue;                                                                                                  \
-        }                                                                                                              \
-        if (strcmp(argv[i], "--p25-p1-err-hold-pct") == 0) {                                                           \
-            if (!cli_has_value("--p25-p1-err-hold-pct", i, argc, out_exit_rc)) {                                       \
-                return DSD_PARSE_ERROR;                                                                                \
-            }                                                                                                          \
-            DSD_CLI_PARSE_DOUBLE_OR_RETURN("--p25-p1-err-hold-pct", DSD_PARSE_ARGS_NEXT_ARG(),                         \
-                                           opts->p25_p1_err_hold_pct);                                                 \
-            char buf[32];                                                                                              \
-            DSD_SNPRINTF(buf, sizeof buf, "%.1f", opts->p25_p1_err_hold_pct);                                          \
-            cli_env_override("DSD_NEO_P25P1_ERR_HOLD_PCT", buf);                                                       \
-            LOG_INFO("NOTICE: P25p1: Error-hold threshold set to %.1f%% (CLI).\n", opts->p25_p1_err_hold_pct);         \
-            continue;                                                                                                  \
-        }                                                                                                              \
-        if (strcmp(argv[i], "--p25-p1-err-hold-sec") == 0) {                                                           \
-            if (!cli_has_value("--p25-p1-err-hold-sec", i, argc, out_exit_rc)) {                                       \
-                return DSD_PARSE_ERROR;                                                                                \
-            }                                                                                                          \
-            DSD_CLI_PARSE_DOUBLE_OR_RETURN("--p25-p1-err-hold-sec", DSD_PARSE_ARGS_NEXT_ARG(),                         \
-                                           opts->p25_p1_err_hold_s);                                                   \
-            char buf[32];                                                                                              \
-            DSD_SNPRINTF(buf, sizeof buf, "%.3f", opts->p25_p1_err_hold_s);                                            \
-            cli_env_override("DSD_NEO_P25P1_ERR_HOLD_S", buf);                                                         \
-            LOG_INFO("NOTICE: P25p1: Error-hold seconds set to %.2fs (CLI).\n", opts->p25_p1_err_hold_s);              \
             continue;                                                                                                  \
         }                                                                                                              \
         if (strcmp(argv[i], "--calc-lcn") == 0) {                                                                      \
@@ -2695,7 +2687,7 @@ cli_parse_tetra_net(const char* spec, dsd_opts* opts) {
         if (strcmp(argv[i], "--auto-ppm") == 0) {                                                                      \
             opts->rtl_auto_ppm = 1;                                                                                    \
             analog_cli_seen |= CLI_AUTO_PPM_SEEN;                                                                      \
-            cli_env_override("DSD_NEO_AUTO_PPM", "1");                                                                 \
+            (void)cli_env_override("DSD_NEO_AUTO_PPM", "1");                                                           \
             continue;                                                                                                  \
         }                                                                                                              \
         if (strcmp(argv[i], "--frontend") == 0) {                                                                      \
@@ -3088,13 +3080,12 @@ cli_parse_tetra_net(const char* spec, dsd_opts* opts) {
             if (!cli_has_value("--auto-ppm-snr", i, argc, out_exit_rc)) {                                              \
                 return DSD_PARSE_ERROR;                                                                                \
             }                                                                                                          \
-            const char* sv = DSD_PARSE_ARGS_NEXT_ARG();                                                                \
-            if (sv && *sv) {                                                                                           \
-                DSD_CLI_PARSE_DOUBLE_OR_RETURN("--auto-ppm-snr", sv, opts->rtl_auto_ppm_snr_db);                       \
-                char buf[32];                                                                                          \
-                DSD_SNPRINTF(buf, sizeof buf, "%.2f", opts->rtl_auto_ppm_snr_db);                                      \
-                cli_env_override("DSD_NEO_AUTO_PPM_SNR_DB", buf);                                                      \
+            double snr_db = 0.0;                                                                                       \
+            if (!cli_number_value("--auto-ppm-snr", i, DSD_PARSE_ARGS_NEXT_ARG(), &snr_db, out_exit_rc)                \
+                || cli_env_override_number("DSD_NEO_AUTO_PPM_SNR_DB", snr_db, out_exit_rc) != 0) {                     \
+                return DSD_PARSE_ERROR;                                                                                \
             }                                                                                                          \
+            opts->rtl_auto_ppm_snr_db = (float)snr_db;                                                                 \
             continue;                                                                                                  \
         }                                                                                                              \
         if (strcmp(argv[i], "--tg-lockout-session") == 0 || strcmp(argv[i], "--tg-lockout-persist") == 0) {            \
@@ -3308,36 +3299,31 @@ cli_parse_tetra_net(const char* spec, dsd_opts* opts) {
                                                     out_exit_rc)) {                                                    \
             return DSD_PARSE_ERROR;                                                                                    \
         }                                                                                                              \
-        long calc_long_check = 0;                                                                                      \
-        double calc_double_check = 0.0;                                                                                \
-        if (calc_step_cli                                                                                              \
-            && !cli_parse_long_option("--calc-step", calc_step_cli, 10, &calc_long_check, out_exit_rc)) {              \
+        const struct {                                                                                                 \
+            const char* option;                                                                                        \
+            const char* env;                                                                                           \
+            const char* text;                                                                                          \
+        } calc_settings[] = {                                                                                          \
+            {"--calc-step", "DSD_NEO_DMR_T3_STEP_HZ", calc_step_cli},                                                  \
+            {"--calc-cc-freq", "DSD_NEO_DMR_T3_CC_FREQ", calc_ccf_cli},                                                \
+            {"--calc-cc-lcn", "DSD_NEO_DMR_T3_CC_LCN", calc_ccl_cli},                                                  \
+            {"--calc-start-lcn", "DSD_NEO_DMR_T3_START_LCN", calc_start_cli},                                          \
+        };                                                                                                             \
+        if (cli_env_override("DSD_NEO_DMR_T3_CALC_CSV", calc_csv_path) != 0) {                                         \
+            cli_set_exit_rc(out_exit_rc, 1);                                                                           \
             return DSD_PARSE_ERROR;                                                                                    \
         }                                                                                                              \
-        if (calc_ccf_cli                                                                                               \
-            && !cli_parse_double_option("--calc-cc-freq", calc_ccf_cli, &calc_double_check, out_exit_rc)) {            \
-            return DSD_PARSE_ERROR;                                                                                    \
-        }                                                                                                              \
-        if (calc_ccl_cli                                                                                               \
-            && !cli_parse_long_option("--calc-cc-lcn", calc_ccl_cli, 10, &calc_long_check, out_exit_rc)) {             \
-            return DSD_PARSE_ERROR;                                                                                    \
-        }                                                                                                              \
-        if (calc_start_cli                                                                                             \
-            && !cli_parse_long_option("--calc-start-lcn", calc_start_cli, 10, &calc_long_check, out_exit_rc)) {        \
-            return DSD_PARSE_ERROR;                                                                                    \
-        }                                                                                                              \
-        cli_env_override("DSD_NEO_DMR_T3_CALC_CSV", calc_csv_path);                                                    \
-        if (calc_step_cli) {                                                                                           \
-            cli_env_override("DSD_NEO_DMR_T3_STEP_HZ", calc_step_cli);                                                 \
-        }                                                                                                              \
-        if (calc_ccf_cli) {                                                                                            \
-            cli_env_override("DSD_NEO_DMR_T3_CC_FREQ", calc_ccf_cli);                                                  \
-        }                                                                                                              \
-        if (calc_ccl_cli) {                                                                                            \
-            cli_env_override("DSD_NEO_DMR_T3_CC_LCN", calc_ccl_cli);                                                   \
-        }                                                                                                              \
-        if (calc_start_cli) {                                                                                          \
-            cli_env_override("DSD_NEO_DMR_T3_START_LCN", calc_start_cli);                                              \
+        for (size_t k = 0; k < sizeof calc_settings / sizeof calc_settings[0]; k++) {                                  \
+            double calc_checked = 0.0;                                                                                 \
+            if (calc_settings[k].text == NULL) {                                                                       \
+                continue;                                                                                              \
+            }                                                                                                          \
+            /* The text as given: a frequency keeps its MHz reading. */                                                \
+            if (!cli_number_value(calc_settings[k].option, 0, calc_settings[k].text, &calc_checked, out_exit_rc)       \
+                || cli_env_override(calc_settings[k].env, calc_settings[k].text) != 0) {                               \
+                cli_set_exit_rc(out_exit_rc, 1);                                                                       \
+                return DSD_PARSE_ERROR;                                                                                \
+            }                                                                                                          \
         }                                                                                                              \
         /* Refresh typed env config after CLI writes. */                                                               \
         dsd_neo_config_init();                                                                                         \
@@ -3398,7 +3384,10 @@ cli_parse_tetra_net(const char* spec, dsd_opts* opts) {
         opts->input_volume_multiplier = mv;                                                                            \
         char b[16];                                                                                                    \
         DSD_SNPRINTF(b, sizeof b, "%d", mv);                                                                           \
-        cli_env_override("DSD_NEO_INPUT_VOLUME", b);                                                                   \
+        if (cli_env_override("DSD_NEO_INPUT_VOLUME", b) != 0) {                                                        \
+            cli_set_exit_rc(out_exit_rc, 1);                                                                           \
+            return DSD_PARSE_ERROR;                                                                                    \
+        }                                                                                                              \
         LOG_INFO("NOTICE: Input volume multiplier: %dx\n", mv);                                                        \
     } else if (cfg && cfg->input_volume_is_set) {                                                                      \
         opts->input_volume_multiplier = cfg->input_volume_multiplier;                                                  \
@@ -3406,23 +3395,15 @@ cli_parse_tetra_net(const char* spec, dsd_opts* opts) {
     }                                                                                                                  \
     if (input_warn_db_cli) {                                                                                           \
         double thr = 0.0;                                                                                              \
-        if (!cli_parse_double_option("--input-level-warn-db", input_warn_db_cli, &thr, out_exit_rc)) {                 \
+        if (!cli_number_value("--input-level-warn-db", 0, input_warn_db_cli, &thr, out_exit_rc)                        \
+            || cli_env_override_number("DSD_NEO_INPUT_WARN_DB", thr, out_exit_rc) != 0) {                              \
             return DSD_PARSE_ERROR;                                                                                    \
         }                                                                                                              \
-        if (thr < -200.0) {                                                                                            \
-            thr = -200.0;                                                                                              \
-        }                                                                                                              \
-        if (thr > 0.0) {                                                                                               \
-            thr = 0.0;                                                                                                 \
-        }                                                                                                              \
         opts->input_warn_db = thr;                                                                                     \
-        char b[32];                                                                                                    \
-        DSD_SNPRINTF(b, sizeof b, "%.1f", thr);                                                                        \
-        cli_env_override("DSD_NEO_INPUT_WARN_DB", b);                                                                  \
-        LOG_INFO("NOTICE: Low input warning threshold: %.1f dBFS\n", thr);                                             \
+        LOG_INFO("NOTICE: Low input warning threshold: %g dBFS\n", thr);                                               \
     } else if (cfg && cfg->input_warn_db_is_set) {                                                                     \
         opts->input_warn_db = cfg->input_warn_db;                                                                      \
-        LOG_INFO("NOTICE: Low input warning threshold (env): %.1f dBFS\n", opts->input_warn_db);                       \
+        LOG_INFO("NOTICE: Low input warning threshold (env): %g dBFS\n", opts->input_warn_db);                         \
     }                                                                                                                  \
                                                                                                                        \
     if (frame_log_cli) {                                                                                               \
@@ -4156,12 +4137,15 @@ cli_report_short_opt_error(int c, int argc, char** argv) {
             }                                                                                                          \
             break;                                                                                                     \
         case 'B':                                                                                                      \
-            /* Set rigctl setmod bandwidth (Hz) */                                                                     \
-            DSD_CLI_PARSE_LONG_OR_RETURN("-B", optarg, 10, opts->setmod_bw);                                           \
-            if (opts->setmod_bw < 0) {                                                                                 \
-                opts->setmod_bw = 0;                                                                                   \
+        {                                                                                                              \
+            /* Set rigctl setmod bandwidth (Hz): any int, a negative one meaning 0 (#756) */                           \
+            double bw = 0.0;                                                                                           \
+            if (!cli_number_value("-B", 0, optarg, &bw, out_exit_rc)) {                                                \
+                return DSD_PARSE_ERROR;                                                                                \
             }                                                                                                          \
+            opts->setmod_bw = bw < 0.0 ? 0 : (int)bw;                                                                  \
             break;                                                                                                     \
+        }                                                                                                              \
         case 'o':                                                                                                      \
             if (!cli_device_spec_fits("-o", optarg, out_exit_rc)                                                       \
                 || !cli_value_fits("-o", "value", optarg, sizeof opts->audio_out_dev, out_exit_rc)) {                  \
@@ -4702,11 +4686,11 @@ cli_report_short_opt_error(int c, int argc, char** argv) {
             break;                                                                                                     \
         case 's': {                                                                                                    \
             /* Sample rate for WAV/RAW input files */                                                                  \
-            long parsed_sr = 0;                                                                                        \
-            if (!cli_parse_long_option("-s", optarg, 10, &parsed_sr, out_exit_rc)) {                                   \
+            double parsed_sr = 0.0;                                                                                    \
+            if (!cli_number_value("-s", 0, optarg, &parsed_sr, out_exit_rc)) {                                         \
                 return DSD_PARSE_ERROR;                                                                                \
             }                                                                                                          \
-            const int sr = cli_clamp_long_to_int(parsed_sr, 8000, 192000);                                             \
+            const int sr = (int)parsed_sr;                                                                             \
             opts->input_rate_cli_seen = 1; /* bootstrap keeps this rate over a config's file rate (issue #931) */      \
             int old_effective_rate = dsd_opts_effective_input_rate(opts);                                              \
             dsd_opts_clear_staged_file_sample_rate(opts);                                                              \
@@ -4765,12 +4749,15 @@ cli_report_short_opt_error(int c, int argc, char** argv) {
             break;                                                                                                     \
         case 'l': opts->use_cosine_filter = 0; break;                                                                  \
         case 't':                                                                                                      \
-            /* Trunking/scan hangtime seconds (0 = immediate release) */                                               \
-            DSD_CLI_PARSE_DOUBLE_OR_RETURN("-t", optarg, opts->trunk_hangtime);                                        \
-            if (opts->trunk_hangtime < 0.0f) {                                                                         \
-                opts->trunk_hangtime = 2.0f;                                                                           \
+        {                                                                                                              \
+            /* Trunking/scan hangtime seconds (0 = immediate release); one that rounds to 0 as a float is 0 */         \
+            double hangtime = 0.0;                                                                                     \
+            if (!cli_number_value("-t", 0, optarg, &hangtime, out_exit_rc)) {                                          \
+                return DSD_PARSE_ERROR;                                                                                \
             }                                                                                                          \
+            opts->trunk_hangtime = (float)hangtime;                                                                    \
             break;                                                                                                     \
+        }                                                                                                              \
         case 'q':                                                                                                      \
             /* Reverse mute: mute clear and unmute encrypted */                                                        \
             opts->reverse_mute = 1;                                                                                    \

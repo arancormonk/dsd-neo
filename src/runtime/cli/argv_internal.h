@@ -38,6 +38,24 @@ dsd_cli_argv_status dsd_cli_argv_walk(int argc, char** argv, dsd_cli_argv_check*
 /** The message for a DSD_CLI_ARGV_TOO_LONG refusal, in the option's own words (argv_values.c). */
 void dsd_cli_format_too_long(const dsd_cli_argv_check* chk, char* out, size_t out_size);
 
+/** Nonzero when @p option is a numeric option the value pass checks (dsd_cli_parse_number_value()). */
+int dsd_cli_is_number_option(const char* option);
+
+/**
+ * @p text as the numeric option @p option takes it, the one rule the value pass and the parser share (issue #1037
+ * part 2): the parser's grammar for its kind (strtod for a real number, so leading blanks and hex floats still read;
+ * strtol base 10 for a whole one), no trailing text, no range error, and then finite, nonzero only when normal (a
+ * subnormal would serialise to text the runtime refuses), inside the option's range and representable in what holds
+ * it. A --calc-cc-freq below 100000 is MHz, checked in Hz before rounding; *@p out keeps the value as written.
+ *
+ * @return 1 with *@p out set when it is taken; 0 when refused or @p option is no numeric option.
+ */
+int dsd_cli_parse_number_value(const char* option, const char* text, double* out);
+
+/** The message for a DSD_CLI_ARGV_BAD_NUMBER refusal: "<opt> (argument N): must be <what it takes>", the position
+ * left out when @p chk->index is 0 (argv_values.c). */
+void dsd_cli_format_bad_number(const dsd_cli_argv_check* chk, char* out, size_t out_size);
+
 #ifdef __cplusplus
 }
 #endif

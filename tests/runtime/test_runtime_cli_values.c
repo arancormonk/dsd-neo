@@ -5,14 +5,19 @@
 /*
  * Option values the parser refuses rather than takes or ignores (issue #931): --rdio-api-url without its URL, a -m or
  * -x letter it does not know, and a -M string that is not M17 user data. Also the help text those options print.
+ * Numbers (issue #1037 part 2): each numeric option's every occurrence is checked against its range before anything
+ * runs, and an accepted value reaches the runtime config as given.
  */
 
 #include <dsd-neo/core/init.h>
 #include <dsd-neo/core/opts.h>
 #include <dsd-neo/core/state.h>
+#include <dsd-neo/platform/env.h>
 #include <dsd-neo/platform/file_compat.h>
 #include <dsd-neo/runtime/bootstrap.h>
 #include <dsd-neo/runtime/cli.h>
+#include <dsd-neo/runtime/config.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -22,7 +27,7 @@
 #include "test_env.h"
 #include "test_support.h"
 
-#define CLI_VALUES_ARGS_MAX 8
+#define CLI_VALUES_ARGS_MAX 14
 
 /* The decoder libraries call noCarrier(); this test runs no decoder. */
 #if defined(__GNUC__) && !defined(__cplusplus)
@@ -469,6 +474,288 @@ test_m17_user_data_is_checked(void) {
     return rc;
 }
 
+/* ---- Numbers (issue #1037 part 2) ---- */
+
+/* Nonzero when @p got is not within @p tol of @p want; a NaN is never within. */
+static int
+num_off(double got, double want, double tol) {
+    return !(fabs(got - want) <= tol);
+}
+
+static int
+num_check(const char* what, int ok, const cli_run* run) {
+    if (ok) {
+        return 0;
+    }
+    DSD_FPRINTF(stderr, "%s: rc=%d exit_rc=%d\n%s\n", what, run->rc, run->exit_rc, run->cap.err);
+    return 1;
+}
+
+/* What a refused occurrence is said with (named by its option and position, never by its value), and what it must
+   not leave behind: no earlier option's notice, no one-shot, no value echoed. */
+static int
+test_numbers_out_of_range_are_refused(void) {
+    static const struct {
+        const char* args[8];
+        const char* says;
+    } cases[] = {
+        /* B1: CC grace past 30 seconds became 5 without a word; any value outside 0..30 is refused */
+        {{"--p25-cc-grace", "31", NULL}, "--p25-cc-grace (argument 1): must be a number from 0 to 30 seconds"},
+        {{"--p25-cc-grace", "120", NULL}, "--p25-cc-grace (argument 1): must be a number from 0 to 30 seconds"},
+        {{"--p25-cc-grace", "inf", NULL}, "--p25-cc-grace (argument 1): must be a number from 0 to 30 seconds"},
+        {{"--p25-cc-grace", "-1", NULL}, "--p25-cc-grace (argument 1): must be a number from 0 to 30 seconds"},
+        /* B2: NaN reached the runtime config */
+        {{"--p25-cc-grace", "nan", NULL}, "--p25-cc-grace (argument 1): must be a number from 0 to 30 seconds"},
+        {{"--p25-vc-grace", "nan", NULL}, "--p25-vc-grace (argument 1): must be a number from 0 to 10 seconds"},
+        {{"--p25-vc-grace", "11", NULL}, "--p25-vc-grace (argument 1): must be a number from 0 to 10 seconds"},
+        {{"--p25-mac-hold", "10.5", NULL}, "--p25-mac-hold (argument 1): must be a number from 0 to 10 seconds"},
+        {{"--p25-grant-voice-timeout", "nan", NULL},
+         "--p25-grant-voice-timeout (argument 1): must be a number from 0 to 120 seconds"},
+        {{"--p25-grant-voice-timeout", "120.25", NULL},
+         "--p25-grant-voice-timeout (argument 1): must be a number from 0 to 120 seconds"},
+        {{"--p25-p1-err-hold-pct", "100.1", NULL},
+         "--p25-p1-err-hold-pct (argument 1): must be a number from 0 to 100 percent"},
+        {{"--p25-p1-err-hold-sec", "-10", NULL},
+         "--p25-p1-err-hold-sec (argument 1): must be a number from 0 to 120 seconds"},
+        {{"--p25-min-follow-dwell", "-1", NULL},
+         "--p25-min-follow-dwell (argument 1): must be a number from 0 to 120 seconds"},
+        {{"--p25-force-release-extra", "nan", NULL},
+         "--p25-force-release-extra (argument 1): must be a number from 0 to 120 seconds"},
+        {{"--p25-force-release-margin", "121", NULL},
+         "--p25-force-release-margin (argument 1): must be a number from 0 to 120 seconds"},
+        /* B3: a negative -t became 2.0, and 1e39 became infinite as a float */
+        {{"-t", "-1", NULL}, "-t (argument 1): must be a number of seconds, 0 or more"},
+        {{"-t", "1e39", NULL}, "-t (argument 1): must be a number of seconds, 0 or more"},
+        {{"-t", "nan", NULL}, "-t (argument 1): must be a number of seconds, 0 or more"},
+        {{"-t", "inf", NULL}, "-t (argument 1): must be a number of seconds, 0 or more"},
+        {{"-Nt-HSENTINEL", NULL}, "-t (argument 1): must be a number of seconds, 0 or more"},
+        /* B12: --input-level-warn-db nan was stored; 5 was clamped to 0 without a word */
+        {{"--input-level-warn-db", "nan", NULL}, "--input-level-warn-db (argument 1): must be a number from -200 to 0"},
+        {{"--input-level-warn-db", "5", NULL}, "--input-level-warn-db (argument 1): must be a number from -200 to 0"},
+        /* the SNR: out of range, NaN, an empty value (skipped without a word), a subnormal (S2) */
+        {{"--auto-ppm-snr", "61", NULL}, "--auto-ppm-snr (argument 1): must be a number from 0 to 60 dB"},
+        {{"--auto-ppm-snr", "nan", NULL}, "--auto-ppm-snr (argument 1): must be a number from 0 to 60 dB"},
+        {{"--auto-ppm-snr", "", NULL}, "--auto-ppm-snr (argument 1): must be a number from 0 to 60 dB"},
+        {{"--auto-ppm-snr", "0x1p-1074", NULL}, "--auto-ppm-snr (argument 1): must be a number from 0 to 60 dB"},
+        {{"--input-level-warn-db", "-0x1p-1074", NULL},
+         "--input-level-warn-db (argument 1): must be a number from -200 to 0"},
+        /* -s clamped to 8000..192000 without a word */
+        {{"-s", "7999", NULL}, "-s (argument 1): must be a whole number from 8000 to 192000 Hz"},
+        {{"-s", "192001", NULL}, "-s (argument 1): must be a whole number from 8000 to 192000 Hz"},
+        {{"-s", "-HSENTINEL3", NULL}, "-s (argument 1): must be a whole number from 8000 to 192000 Hz"},
+        {{"-s", "4294975296", NULL}, "-s (argument 1): must be a whole number from 8000 to 192000 Hz"},
+        {{"-s", "-4294919296", NULL}, "-s (argument 1): must be a whole number from 8000 to 192000 Hz"},
+        /* B17: -B past int wrapped (4294977296 became 10000) */
+        {{"-B", "4294977296", NULL}, "-B (argument 1): must be a whole number of Hz"},
+        {{"-B", "-4294957296", NULL}, "-B (argument 1): must be a whole number of Hz"},
+        {{"-B", "2147483648", NULL}, "-B (argument 1): must be a whole number of Hz"},
+        {{"-B", "-2147483649", NULL}, "-B (argument 1): must be a whole number of Hz"},
+        /* an earlier bad occurrence is not hidden by a later good one, and names its own position */
+        {{"--p25-cc-grace", "31", "--p25-cc-grace", "5", NULL},
+         "--p25-cc-grace (argument 1): must be a number from 0 to 30 seconds"},
+        {{"-t", "nan", "-t", "2", NULL}, "-t (argument 1): must be a number of seconds, 0 or more"},
+        {{"-s", "7999", "-s", "48000", NULL}, "-s (argument 1): must be a whole number from 8000 to 192000 Hz"},
+        /* refused before an earlier option's notice and before a one-shot */
+        {{"--p25-vc-grace", "1", "--p25-cc-grace", "31", NULL},
+         "--p25-cc-grace (argument 3): must be a number from 0 to 30 seconds"},
+        {{"--p25-cc-grace", "31", "-h", NULL}, "--p25-cc-grace (argument 1): must be a number from 0 to 30 seconds"},
+        {{"-h", "-t", "-1", NULL}, "-t (argument 2): must be a number of seconds, 0 or more"},
+    };
+
+    int rc = 0;
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        const char* args[CLI_VALUES_ARGS_MAX] = {"dsd-neo"};
+        for (int a = 0; cases[i].args[a] != NULL; a++) {
+            args[a + 1] = cases[i].args[a];
+        }
+        dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
+        cli_run run;
+        if (cli_parse(args, NULL, &run) != 0) {
+            return 1;
+        }
+        char what[96];
+        DSD_SNPRINTF(what, sizeof what, "number case %zu (%s)", i, cases[i].says);
+        rc |= cli_refused(what, &run, cases[i].says);
+        if (strstr(run.cap.err, "NOTICE") != NULL || strstr(run.cap.out, "Usage") != NULL
+            || strstr(run.cap.err, "SENTINEL") != NULL || strstr(run.cap.err, "Invalid") != NULL) {
+            DSD_FPRINTF(stderr, "%s: a notice, the usage, the value or the old wording came out\n%s\n", what,
+                        run.cap.err);
+            rc = 1;
+        }
+        cli_free(&run);
+    }
+    return rc;
+}
+
+/* What an accepted value becomes: its exact value in the runtime config (B20: -40.05 read back as -40.0; the P1
+   error hold at 0.04 % was written as "0.0"), the boundaries, and the notice that says the value applied. */
+static int
+test_numbers_reach_the_runtime_config(void) {
+    int rc = 0;
+    {
+        const char* const args[] = {"dsd-neo", "--input-level-warn-db", "-40.05", "--p25-p1-err-hold-pct",
+                                    "0.04",    "--auto-ppm-snr",        "40",     "--p25-cc-grace",
+                                    "30",      "--p25-vc-grace",        "0x1p-3", NULL};
+        dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
+        cli_run run;
+        if (cli_parse(args, NULL, &run) != 0) {
+            return 1;
+        }
+        dsd_neo_config_init();
+        const dsdneoRuntimeConfig* c = dsd_neo_get_config();
+        rc |= num_check("accepted values parse", run.rc == DSD_PARSE_CONTINUE && c != NULL, &run);
+        if (c) {
+            rc |= num_check("input warn -40.05 kept (opts)", !num_off(run.opts->input_warn_db, -40.05, 1e-12), &run);
+            rc |= num_check("input warn -40.05 kept (config)",
+                            c->input_warn_db_is_set && !num_off(c->input_warn_db, -40.05, 1e-12), &run);
+            rc |= num_check("P1 error hold 0.04 % kept",
+                            c->p25p1_err_hold_pct_is_set && !num_off(c->p25p1_err_hold_pct, 0.04, 1e-12), &run);
+            rc |=
+                num_check("CC grace 30 kept", c->p25_cc_grace_is_set && !num_off(c->p25_cc_grace_s, 30.0, 1e-12), &run);
+            rc |= num_check("a hex float still reads",
+                            c->p25_vc_grace_is_set && !num_off(c->p25_vc_grace_s, 0.125, 0.0), &run);
+        }
+        rc |= num_check("the P1 notice says 0.04%", strstr(run.cap.err, "0.04%") != NULL, &run);
+        rc |= num_check("the warning notice says -40.05", strstr(run.cap.err, "-40.05 dBFS") != NULL, &run);
+        cli_free(&run);
+    }
+
+    /* Boundaries and values that stay valid (controls): -t 0 and a -t that rounds to 0 as a float, -B 48000, a
+       negative -B that still means 0, int's own ends. */
+    static const struct {
+        const char* args[6];
+        double hangtime;
+        int setmod_bw;
+        int sample_rate;
+    } kept[] = {
+        {{"-t", "0", NULL}, 0.0, -1, 0},
+        {{"-t", "1e-50", NULL}, 0.0, -1, 0},
+        {{"-t", "0.1", NULL}, 0.1, -1, 0},
+        {{"-B", "48000", NULL}, -1.0, 48000, 0},
+        {{"-B", "-5", NULL}, -1.0, 0, 0},
+        {{"-B", "2147483647", NULL}, -1.0, 2147483647, 0},
+        {{"-B", "-2147483648", NULL}, -1.0, 0, 0},
+        {{"-s", "8000", NULL}, -1.0, -1, 8000},
+        {{"-s", "192000", NULL}, -1.0, -1, 192000},
+    };
+
+    for (size_t i = 0; i < sizeof kept / sizeof kept[0]; i++) {
+        const char* args[CLI_VALUES_ARGS_MAX] = {"dsd-neo"};
+        for (int a = 0; kept[i].args[a] != NULL; a++) {
+            args[a + 1] = kept[i].args[a];
+        }
+        cli_run run;
+        if (cli_parse(args, NULL, &run) != 0) {
+            return 1;
+        }
+        char what[64];
+        DSD_SNPRINTF(what, sizeof what, "kept case %zu (%s %s)", i, kept[i].args[0], kept[i].args[1]);
+        int ok = run.rc == DSD_PARSE_CONTINUE;
+        if (kept[i].hangtime >= 0.0) {
+            ok = ok && !num_off(run.opts->trunk_hangtime, kept[i].hangtime, 1e-6);
+        }
+        if (kept[i].setmod_bw >= 0) {
+            ok = ok && run.opts->setmod_bw == kept[i].setmod_bw;
+        }
+        if (kept[i].sample_rate > 0) {
+            ok = ok && run.opts->wav_sample_rate == kept[i].sample_rate;
+        }
+        rc |= num_check(what, ok, &run);
+        cli_free(&run);
+    }
+    /* Each -s applies where getopt reaches it (control): 10 samples per symbol at 48 kHz, 2 at 11025, then 9. */
+    {
+        const char* const args[] = {"dsd-neo", "-s", "11025", "-s", "48000", NULL};
+        cli_run run;
+        if (cli_parse(args, NULL, &run) != 0) {
+            return 1;
+        }
+        rc |= num_check("each -s rescales the timing",
+                        run.rc == DSD_PARSE_CONTINUE && run.state->samplesPerSymbol == 9
+                            && run.opts->wav_sample_rate == 48000,
+                        &run);
+        cli_free(&run);
+    }
+    return rc;
+}
+
+/* O3: three P25 options that nothing reads are still accepted (and range-checked), and each occurrence says it has
+   no effect instead of claiming it was set. */
+static int
+test_dead_p25_options_say_so(void) {
+    const char* const args[] = {"dsd-neo", "--p25-min-follow-dwell",
+                                "2",       "--p25-force-release-extra",
+                                "1",       "--p25-min-follow-dwell",
+                                "3",       "--p25-force-release-margin",
+                                "0.5",     NULL};
+    dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
+    cli_run run;
+    if (cli_parse(args, NULL, &run) != 0) {
+        return 1;
+    }
+    int rc = num_check("the dead options parse", run.rc == DSD_PARSE_CONTINUE, &run);
+    int dwell = 0;
+    for (const char* p = run.cap.err; (p = strstr(p, "NOTICE: --p25-min-follow-dwell has no effect and will be "
+                                                     "removed"))
+                                      != NULL;
+         p++) {
+        dwell++;
+    }
+    rc |= num_check("one notice per --p25-min-follow-dwell", dwell == 2, &run);
+    rc |= num_check("--p25-force-release-extra says so",
+                    strstr(run.cap.err, "NOTICE: --p25-force-release-extra has no effect and will be removed") != NULL,
+                    &run);
+    rc |= num_check("--p25-force-release-margin says so",
+                    strstr(run.cap.err, "NOTICE: --p25-force-release-margin has no effect and will be removed") != NULL,
+                    &run);
+    rc |= num_check("no old success notice",
+                    strstr(run.cap.err, "set to") == NULL && strstr(run.cap.err, "Min follow dwell") == NULL, &run);
+    cli_free(&run);
+    return rc;
+}
+
+/* D7 (B21): a numeric option whose session override cannot be set is refused, never only logged: the runtime would
+   otherwise run with the value it had. The host layer is filled so no new name fits. */
+static int
+test_numbers_refused_when_the_override_fails(void) {
+    static const char* const cases[][4] = {
+        {"--p25-vc-grace", "1", NULL, NULL},          {"--p25-cc-grace", "4", NULL, NULL},
+        {"--p25-mac-hold", "1", NULL, NULL},          {"--p25-p1-err-hold-pct", "20", NULL, NULL},
+        {"--p25-p1-err-hold-sec", "6", NULL, NULL},   {"--auto-ppm-snr", "8", NULL, NULL},
+        {"--input-level-warn-db", "-30", NULL, NULL}, {"--input-volume", "3", NULL, NULL},
+        {"--p25-min-follow-dwell", "2", NULL, NULL},
+    };
+    static char names[DSD_ENV_MAX_NAMES][32];
+    int filled = 0;
+    dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
+    for (int n = 0; n < DSD_ENV_MAX_NAMES; n++) {
+        DSD_SNPRINTF(names[n], sizeof names[n], "DSD_NEO_TEST_FILL_%03d", n);
+        if (dsd_env_set(DSD_ENV_LAYER_HOST, names[n], "1") == 0) {
+            filled++;
+        }
+    }
+    int rc = 0;
+    if (dsd_env_set(DSD_ENV_LAYER_SESSION, "DSD_NEO_TEST_FILL_ONE_MORE", "1") == 0) {
+        DSD_FPRINTF(stderr, "the store still takes a name (%d filled)\n", filled);
+        rc = 1;
+    }
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        const char* const args[] = {"dsd-neo", cases[i][0], cases[i][1], NULL};
+        cli_run run;
+        if (cli_parse(args, NULL, &run) != 0) {
+            rc = 1;
+            break;
+        }
+        char what[96];
+        DSD_SNPRINTF(what, sizeof what, "%s with a full store", cases[i][0]);
+        rc |= cli_refused(what, &run, "for this session");
+        cli_free(&run);
+    }
+    dsd_env_clear_layer(DSD_ENV_LAYER_HOST);
+    dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
+    return rc;
+}
+
 /* The help: --rdio-api-url says it needs its URL, -m lists every letter it takes, and no example fails to parse (the
    -fP example passed -S 'Hello World', which is no keystream). */
 static int
@@ -522,6 +809,10 @@ main(void) {
     rc |= test_letter_choices_refuse_unknown_letters();
     rc |= test_m17_user_data_is_checked();
     rc |= test_help_text();
+    rc |= test_numbers_out_of_range_are_refused();
+    rc |= test_numbers_reach_the_runtime_config();
+    rc |= test_dead_p25_options_say_so();
+    rc |= test_numbers_refused_when_the_override_fails();
     if (rc == 0) {
         printf("RUNTIME_CLI_VALUES: OK\n");
     }

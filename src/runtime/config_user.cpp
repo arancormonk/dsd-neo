@@ -1582,6 +1582,27 @@ render_input_if_audio(FILE* out, const dsdneoUserConfig* cfg) {
     render_digital_resample(out, cfg);
 }
 
+/* @p value as the shortest "%.*g" text that reads back as the same double (15 to 17 digits), with ".0" after an
+   integral one so a saved threshold keeps the spelling it always had ("-55.0"). Issue #1037 (B20): "%.1f" saved
+   -40.05 as -40.0. The bits are compared, not the values: this file keeps IEEE semantics, but a comparison of two
+   doubles is still the wrong tool for "the same double". */
+static void
+render_round_trip_double(char* out, size_t out_size, double value) {
+    for (int digits = 15; digits <= 17; digits++) {
+        DSD_SNPRINTF(out, out_size, "%.*g", digits, value);
+        const double back = strtod(out, NULL);
+        if (memcmp(&back, &value, sizeof value) == 0) {
+            break;
+        }
+    }
+    if (strpbrk(out, ".eEnN") == NULL) {
+        const size_t len = strlen(out);
+        if (len + 2U < out_size) {
+            DSD_MEMCPY(out + len, ".0", 3U);
+        }
+    }
+}
+
 static void
 render_input_section(FILE* out, const dsdneoUserConfig* cfg) {
     DSD_FPRINTF(out, "[input]\n");
@@ -1618,7 +1639,9 @@ render_input_section(FILE* out, const dsdneoUserConfig* cfg) {
         case DSDCFG_INPUT_UNSET: render_input_pcm_squelch(out, cfg); break;
         default: break;
     }
-    DSD_FPRINTF(out, "input_warn_db = %.1f\n", cfg->input_warn_db);
+    char warn_db[40];
+    render_round_trip_double(warn_db, sizeof warn_db, cfg->input_warn_db);
+    DSD_FPRINTF(out, "input_warn_db = %s\n", warn_db);
     DSD_FPRINTF(out, "\n");
 }
 

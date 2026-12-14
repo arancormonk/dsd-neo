@@ -9506,15 +9506,11 @@ wide_voice_slots(const dsd_opts* opts) {
     return (opts->slot1_on ? 1 : 0) | (opts->slot2_on ? 2 : 0);
 }
 
-static int
-wide_sample_rate(const dsd_opts* opts) {
-    return opts->wav_sample_rate;
-}
-
 /* Issue #756 (B5): these options clamp to their range in the parsed width before the value becomes an int, so a value
  * past int's range clamps to the nearer bound instead of wrapping to an unrelated accepted value (each case wraps to
  * one on a 64-bit long). Where long is 32 bits (Windows), the values are past long's range too and refused as invalid,
- * as before. */
+ * as before. -s left this list: outside 8000..192000 it is refused on both widths (issue #1037 part 2,
+ * test_runtime_cli_values.c). */
 static int
 test_wide_values_clamp_before_narrowing(void) {
     static const struct {
@@ -9533,8 +9529,6 @@ test_wide_values_clamp_before_narrowing(void) {
         {"-z", "-4294967295", wide_slot_preference, 0},
         {"-V", "4294967297", wide_voice_slots, 3},
         {"-V", "-4294967295", wide_voice_slots, 0},
-        {"-s", "4294975296", wide_sample_rate, 192000},
-        {"-s", "-4294919296", wide_sample_rate, 8000},
     };
 
     const int long_is_wide = LONG_MAX > INT_MAX;
@@ -16734,7 +16728,8 @@ test_refused_value_echo_is_printable_only(void) {
     } cases[] = {
         {{"-U", "-HSENTINEL1", NULL}, "Invalid -U value\n"},
         {{"--api", "-HSENTINEL2", NULL}, "Invalid --api value (expected port 0..65535)"},
-        {{"-s", "-HSENTINEL3", NULL}, "Invalid -s value\n"},
+        /* a numeric option is refused by its name and position (issue #1037 part 2) */
+        {{"-s", "-HSENTINEL3", NULL}, "-s (argument 1): must be a whole number from 8000 to 192000 Hz\n"},
         {{"-v", "-HSENTINEL4", NULL}, "Invalid -v value"},
         {{"--iq-info", "x.wav", "--iq-replay-if", "--if-spectrum=up\nSENTINEL5", NULL},
          "--if-spectrum: is not upright or inverted"},
@@ -16760,7 +16755,7 @@ test_refused_value_echo_is_printable_only(void) {
         {{"--iq-replay-rate=-HSENTINEL22", NULL, NULL}, "Invalid --iq-replay-rate value (expected fast or realtime)"},
         {{"-g", "-HSENTINEL23", NULL}, "Invalid -g value (expected 0 for auto"},
         {{"-n", "-HSENTINEL24", NULL}, "Invalid -n value (expected under"},
-        {{"-t", "-HSENTINEL25", NULL}, "Invalid -t value\n"},
+        {{"-t", "-HSENTINEL25", NULL}, "-t (argument 1): must be a number of seconds, 0 or more\n"},
         {{"--iq-info", "x.wav", "--iq-replay-if", "--if-channel=x\nSENTINEL26", NULL},
          "--if-channel: is not mix, left or right"},
         {{"--iq-info", "x.wav", "--iq-replay-if", "--iq-replay-freq=x\nSENTINEL28", NULL}, "--iq-replay-freq:"},

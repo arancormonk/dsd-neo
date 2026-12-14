@@ -137,6 +137,7 @@ typedef enum {
     DSD_CLI_ARGV_TOO_LONG,     /**< a value longer than the option holds; detail says which wording */
     DSD_CLI_ARGV_BAD_OUTPUT,   /**< an -o value that is no output; detail is the dsd_output_spec_status */
     DSD_CLI_ARGV_BAD_IDENTITY, /**< an -X value that is not eleven hex digits */
+    DSD_CLI_ARGV_BAD_NUMBER,   /**< a numeric option's value outside what it takes (its range, finite, its type) */
 } dsd_cli_argv_status;
 
 /** @brief dsd_cli_check_argv()'s verdict: never a raw argument's text, only its index and a name from the tables. */
@@ -179,9 +180,12 @@ int dsd_cli_format_argv_refusal(const dsd_cli_argv_check* chk, char* out, size_t
  * holding a control character, longer than its option holds); -i and -o ('-' alone is stdin and stdout, any other
  * value starting with '-' refused, a control character refused; -o only the outputs dsd_output_spec_classify()
  * accepts); a short option's empty value; -X (exactly 11 hex digits); -M (a control character, its size); the sizes
- * of --trunk-scan-hold, --rdio-api-url and --api-token; a lone .ini argument as --config's value. Nothing else: a
- * number, a choice, a key or a long option's empty value is the parser's to refuse, so DSD_CLI_ARGV_OK does not mean
- * the parser will accept the line. A lone `.ini` argument (bootstrap's config shortcut) is checked as --config's value
+ * of --trunk-scan-hold, --rdio-api-url and --api-token; a lone .ini argument as --config's value; and every
+ * occurrence of the numeric options -t, -s, -B, the P25 timing options, --input-level-warn-db, --auto-ppm-snr and
+ * the --calc-* settings (DSD_CLI_ARGV_BAD_NUMBER: a finite number of the option's type inside its range, an empty or
+ * subnormal one refused; the parser applies the same rule). Nothing else: any other number, a choice, a key or
+ * another long option's empty value is the parser's to refuse, so DSD_CLI_ARGV_OK does not mean the parser will
+ * accept the line. A lone `.ini` argument (bootstrap's config shortcut) is checked as --config's value
  * only by dsd_runtime_check_start_argv() and the bootstrap, which hand it here as `--config PATH`; given here as it is,
  * it is a stray word for dsd_cli_check_argv().
  *

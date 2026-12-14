@@ -1060,6 +1060,37 @@ test_input_warn_db_load_snapshot_render(void) {
     }
     rc |= expect_contains("render input warn db", rendered, "input_warn_db = -57.5\n");
 
+    /* Issue #1037 (B20): a threshold with more than one decimal (--input-level-warn-db -40.05) is saved so it reads
+       back as itself (it was written "%.1f", -40.0); an integral one keeps its ".0". */
+    static const struct {
+        double value;
+        const char* line;
+    } kept[] = {
+        {-40.05, "input_warn_db = -40.05\n"},
+        {-55.0, "input_warn_db = -55.0\n"},
+        {-0.125, "input_warn_db = -0.125\n"},
+        {-123.456789012345, "input_warn_db = -123.456789012345\n"},
+    };
+
+    for (size_t i = 0; i < sizeof kept / sizeof kept[0]; i++) {
+        render_cfg.input_warn_db = kept[i].value;
+        if (render_config_to_buffer(&render_cfg, rendered, sizeof rendered) != 0) {
+            return 1;
+        }
+        rc |= expect_contains("render input warn db, round trip", rendered, kept[i].line);
+        if (write_temp_config(rendered, path, sizeof path) != 0) {
+            return 1;
+        }
+        dsdneoUserConfig back;
+        if (dsd_user_config_load(path, &back) != 0 || !back.input_warn_db_is_set
+            || !(std::fabs(back.input_warn_db - kept[i].value) <= 0.0)) {
+            DSD_FPRINTF(stderr, "FAIL: input_warn_db %.17g did not read back (got %.17g, is_set=%d)\n", kept[i].value,
+                        back.input_warn_db, back.input_warn_db_is_set);
+            rc |= 1;
+        }
+        (void)remove(path);
+    }
+
     return rc;
 }
 

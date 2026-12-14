@@ -112,15 +112,20 @@ endif()
 # must reject "+nan" and "+inf" before rounding them; it runs once per command.
 # The argument parser refuses a NaN, infinite or out-of-range -g/-n gain before
 # it narrows to the float setting (<dsd-neo/core/gain_setting.h>); it runs once.
+# The value pass (cli/argv_values.c) refuses a NaN, infinite, subnormal or
+# out-of-range number for every numeric option before anything runs (issue
+# #1037); it runs once per command line.
 if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
     set_source_files_properties(
         cli/args.c
+        cli/argv_values.c
         cli/oneshot_dmr_t3.c
         PROPERTIES COMPILE_OPTIONS "-fno-fast-math"
     )
 elseif(MSVC)
     set_source_files_properties(
         cli/args.c
+        cli/argv_values.c
         cli/oneshot_dmr_t3.c
         PROPERTIES COMPILE_OPTIONS "/fp:precise"
     )

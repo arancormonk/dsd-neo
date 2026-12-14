@@ -477,6 +477,7 @@ argv_format_value_refusal(const dsd_cli_argv_check* chk, char* out, size_t out_s
             DSD_SNPRINTF(out, out_size, "%s",
                          "-X expects exactly 11 hex chars (WACN[5]+SYSID[3]+NAC[3]), e.g., BEE00ABC123");
             return 1;
+        case DSD_CLI_ARGV_BAD_NUMBER: dsd_cli_format_bad_number(chk, out, out_size); return 1;
         default: return 0;
     }
 }
