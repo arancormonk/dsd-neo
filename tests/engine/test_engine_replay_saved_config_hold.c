@@ -76,6 +76,8 @@ file_is(const char* path, const char* text) {
    the run's start judged, and whether the file kept its bytes. With @p rerun_nfm_hz set, the host then runs the engine
    again on the same state, with no bootstrap between (an embedder's reuse), at that NFM width: the second run's start
    judges again, unheld, and its exit autosave writes. */
+static int g_embedded_input_type; /* leave audio_in_type at initOpts()'s, as an embedder may: the setup resolves it */
+
 static void
 run_case(const char* tag, const char* cfg, const char* text, int want_held, int rerun_nfm_hz) {
     char what[192];
@@ -114,6 +116,11 @@ run_case(const char* tag, const char* cfg, const char* text, int want_held, int 
     if (boot == DSD_BOOTSTRAP_CONTINUE) {
         DSD_SNPRINTF(what, sizeof what, "%s: autosave armed on the config", tag);
         check(what, state->config_autosave_enabled == 1);
+        if (g_embedded_input_type) {
+            static dsd_opts fresh;
+            initOpts(&fresh);
+            opts->audio_in_type = fresh.audio_in_type;
+        }
         const int rc = dsd_engine_run_with_lifecycle(opts, state, NULL);
         DSD_SNPRINTF(what, sizeof what, "%s: the replay ran to its end", tag);
         check(what, rc == 0);
@@ -160,6 +167,11 @@ main(void) {
     run_case("unused 25 kHz width over a 12 kHz IF", cfg, held, 1, 0);
     run_case("12.5 kHz width over a 12 kHz IF", cfg, fits, 0, 0);
     run_case("held run, then a 12.5 kHz run on the same state", cfg, held, 1, 12500);
+    /* An embedder that names the replay (iq_replay_requested, an iqreplay: device) but leaves the input type as
+       initOpts() set it: the run's setup selects the radio input, and the start is judged after it. */
+    g_embedded_input_type = 1;
+    run_case("embedded replay, input type left as initialized", cfg, held, 1, 0);
+    g_embedded_input_type = 0;
     (void)dsd_remove_file(cfg);
     if (dsd_test_rmdir(dir) != 0) {
         DSD_FPRINTF(stderr, "FAIL: the temp dir %s was left behind\n", dir);
