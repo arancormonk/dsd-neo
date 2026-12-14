@@ -9,6 +9,7 @@
  */
 
 #include <dsd-neo/core/state.h>
+#include <dsd-neo/platform/c_numeric.h>
 #include <dsd-neo/runtime/cli.h>
 #include <dsd-neo/runtime/config.h>
 #include <dsd-neo/runtime/log.h>
@@ -77,44 +78,53 @@ line_has_ascii_digit(const char* line) {
     return 0;
 }
 
-static char*
-line_find_numeric_start(char* line) {
-    if (!line) {
-        return NULL;
-    }
-    while (*line && !((*line >= '0' && *line <= '9') || *line == '+' || *line == '-')) {
-        line++;
-    }
-    return *line ? line : NULL;
+/* Whether @p c ends a field of a row: a ',' or ';' between fields, a space or tab, the line ending, the end. */
+static int
+line_is_field_end(char c) {
+    return c == '\0' || c == ',' || c == ';' || c == ' ' || c == '\t' || c == '\r' || c == '\n';
 }
 
+/* The first character of the field after the one @p p is in, or NULL when it is the last. */
+static char*
+line_next_field(char* p) {
+    while (!line_is_field_end(*p)) {
+        p++;
+    }
+    while (*p != '\0' && line_is_field_end(*p)) {
+        p++;
+    }
+    return *p != '\0' ? p : NULL;
+}
+
+/* A row's frequency: its first numeric field (a field that is one number whole, in the "C" locale's '.', whatever
+   LC_NUMERIC the host set; "451abc" is no number), in Hz, or MHz below 1e5. 0 when the row has none, or its first is
+   no usable trunk frequency. */
 static int
 line_parse_frequency_hz(char* line, long* hz_out) {
     if (!hz_out || !line_has_ascii_digit(line)) {
         return 0;
     }
-
-    char* start = line_find_numeric_start(line);
-    if (!start) {
-        return 0;
+    for (char* field = line_is_field_end(*line) ? line_next_field(line) : line; field != NULL;
+         field = line_next_field(field)) {
+        char* end = field;
+        errno = 0;
+        const double val = dsd_strtod_c(field, &end);
+        if (end == field || !line_is_field_end(*end)) {
+            continue; /* no number, or one that does not fill its field */
+        }
+        if (errno != 0) {
+            return 0;
+        }
+        /* Values under 1e5 are MHz. Bounded before rounding: llround() of a value past long long's range is
+           unspecified, and the result becomes a trunk frequency, so it must also fit DSD_TRUNK_FREQ_MAX_HZ. */
+        const double hz = (val < 1e5) ? val * 1000000.0 : val;
+        if (!(hz >= 0.5 && hz <= (double)DSD_TRUNK_FREQ_MAX_HZ)) {
+            return 0;
+        }
+        *hz_out = (long)llround(hz);
+        return 1;
     }
-
-    char* end = start;
-    errno = 0;
-    double val = strtod(start, &end);
-    if (end == start || errno != 0) {
-        return 0;
-    }
-
-    /* Values under 1e5 are MHz. Bounded before rounding: llround() of a value past long long's range is unspecified,
-       and the result becomes a trunk frequency, so it must also fit DSD_TRUNK_FREQ_MAX_HZ. */
-    const double hz = (val < 1e5) ? val * 1000000.0 : val;
-    if (!(hz >= 0.5 && hz <= (double)DSD_TRUNK_FREQ_MAX_HZ)) {
-        return 0;
-    }
-
-    *hz_out = (long)llround(hz);
-    return 1;
+    return 0;
 }
 
 /* Returns the row count, -1 when the file holds more usable rows than @p capacity (a silent cut would shift the
