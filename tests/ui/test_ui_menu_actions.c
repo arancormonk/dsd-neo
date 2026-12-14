@@ -114,7 +114,6 @@ static int g_list_profiles_rc;
 static char g_list_profiles_path[1024];
 static char g_env_name[128];
 static char g_env_value[128];
-static int g_env_int_value = 77;
 static double g_env_double_value = 12.5;
 static int g_reparse_calls;
 static int g_reparse_rc; /* what the re-parse returns: -1 when no config could be published */
@@ -147,7 +146,6 @@ reset_capture(void) {
     DSD_MEMSET(g_list_profiles_path, 0, sizeof g_list_profiles_path);
     DSD_MEMSET(g_env_name, 0, sizeof g_env_name);
     DSD_MEMSET(g_env_value, 0, sizeof g_env_value);
-    g_env_int_value = 77;
     g_env_double_value = 12.5;
     g_reparse_calls = 0;
     g_reparse_rc = 0;
@@ -639,13 +637,6 @@ dsd_env_set(dsd_env_layer layer, const char* name, const char* value) {
     DSD_SNPRINTF(g_env_name, sizeof g_env_name, "%s", name ? name : "");
     DSD_SNPRINTF(g_env_value, sizeof g_env_value, "%s", value ? value : "");
     return 0;
-}
-
-int
-env_get_int(const char* name, int defv) {
-    (void)name;
-    (void)defv;
-    return g_env_int_value;
 }
 
 double
@@ -2104,20 +2095,29 @@ test_additional_prompt_and_toggle_actions(void) {
     release_prompt_user();
     g_cfg_valid = 1;
 
+    /* Issue #1037: the rtl_tcp prompts open on the settings a stream opens with (the published runtime config), and on
+       the defaults (1000 ms, 4 MiB, 2000 ms) when there is no config yet. */
     reset_capture();
+    g_cfg.tcp_prebuf_ms = 250;
+    g_cfg.tcp_rcvbuf_bytes = 65536;
+    g_cfg.tcp_rcvtimeo_ms = 1500;
     act_tcp_prebuf_prompt(&ctx);
     rc |= expect_str("tcp prebuf prompt", g_prompt.title, "RTL-TCP prebuffer (ms)");
-    rc |= expect_int("tcp prebuf initial", g_prompt.initial_int, 77);
-
-    reset_capture();
+    rc |= expect_int("tcp prebuf initial", g_prompt.initial_int, 250);
     act_tcp_rcvbuf_prompt(&ctx);
-    rc |= expect_str("tcp rcvbuf prompt", g_prompt.title, "RTL-TCP SO_RCVBUF (0=default)");
-    rc |= expect_int("tcp rcvbuf initial", g_prompt.initial_int, 77);
-
-    reset_capture();
+    rc |= expect_str("tcp rcvbuf prompt", g_prompt.title, "RTL-TCP SO_RCVBUF (bytes; 0=default)");
+    rc |= expect_int("tcp rcvbuf initial", g_prompt.initial_int, 65536);
     act_tcp_rcvtimeo_prompt(&ctx);
-    rc |= expect_str("tcp rcvtimeo prompt", g_prompt.title, "RTL-TCP SO_RCVTIMEO (ms; 0=off)");
-    rc |= expect_int("tcp rcvtimeo initial", g_prompt.initial_int, 77);
+    rc |= expect_str("tcp rcvtimeo prompt", g_prompt.title, "RTL-TCP SO_RCVTIMEO (ms; 0=default)");
+    rc |= expect_int("tcp rcvtimeo initial", g_prompt.initial_int, 1500);
+    g_cfg_valid = 0;
+    act_tcp_prebuf_prompt(&ctx);
+    rc |= expect_int("tcp prebuf default", g_prompt.initial_int, 1000);
+    act_tcp_rcvbuf_prompt(&ctx);
+    rc |= expect_int("tcp rcvbuf default", g_prompt.initial_int, 4 * 1024 * 1024);
+    act_tcp_rcvtimeo_prompt(&ctx);
+    rc |= expect_int("tcp rcvtimeo default", g_prompt.initial_int, 2000);
+    g_cfg_valid = 1;
 
     reset_capture();
     act_rt_sched(&ctx);

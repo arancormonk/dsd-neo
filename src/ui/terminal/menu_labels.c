@@ -1639,35 +1639,29 @@ lbl_auto_ppm_freeze(const void* v, char* b, size_t n) {
     return b;
 }
 
+/* The rtl_tcp rows show the settings a stream opens with (the published runtime config, issue #1037), never the raw
+   variable: unset or refused, that is 1000 ms of prebuffer, a 4 MiB receive buffer and a 2000 ms receive timeout. */
 const char*
 lbl_tcp_prebuf(const void* v, char* b, size_t n) {
     (void)v;
-    int ms = env_get_int("DSD_NEO_TCP_PREBUF_MS", 30);
-    DSD_SNPRINTF(b, n, "rtl_tcp prebuffer... [%d ms]", ms);
+    const dsdneoRuntimeConfig* cfg = dsd_neo_get_config();
+    DSD_SNPRINTF(b, n, "rtl_tcp prebuffer... [%d ms]", cfg ? cfg->tcp_prebuf_ms : 1000);
     return b;
 }
 
 const char*
 lbl_tcp_rcvbuf(const void* v, char* b, size_t n) {
     (void)v;
-    int sz = env_get_int("DSD_NEO_TCP_RCVBUF", 0);
-    if (sz > 0) {
-        DSD_SNPRINTF(b, n, "rtl_tcp SO_RCVBUF... [%d bytes]", sz);
-    } else {
-        DSD_SNPRINTF(b, n, "rtl_tcp SO_RCVBUF... [system default]");
-    }
+    const dsdneoRuntimeConfig* cfg = dsd_neo_get_config();
+    DSD_SNPRINTF(b, n, "rtl_tcp SO_RCVBUF... [%d bytes]", cfg ? cfg->tcp_rcvbuf_bytes : 4 * 1024 * 1024);
     return b;
 }
 
 const char*
 lbl_tcp_rcvtimeo(const void* v, char* b, size_t n) {
     (void)v;
-    int ms = env_get_int("DSD_NEO_TCP_RCVTIMEO", 0);
-    if (ms > 0) {
-        DSD_SNPRINTF(b, n, "rtl_tcp SO_RCVTIMEO... [%d ms]", ms);
-    } else {
-        DSD_SNPRINTF(b, n, "rtl_tcp SO_RCVTIMEO... [Off]");
-    }
+    const dsdneoRuntimeConfig* cfg = dsd_neo_get_config();
+    DSD_SNPRINTF(b, n, "rtl_tcp SO_RCVTIMEO... [%d ms]", cfg ? cfg->tcp_rcvtimeo_ms : 2000);
     return b;
 }
 

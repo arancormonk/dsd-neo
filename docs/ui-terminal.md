@@ -134,9 +134,9 @@ Main Menu
 │       │   ├── Auto-PPM freeze [Off]
 │       │   ├── ─────
 │       │   ├── rtl_tcp adaptive buffering [On]
-│       │   ├── rtl_tcp prebuffer... [30 ms]
-│       │   ├── rtl_tcp SO_RCVBUF... [system default]
-│       │   ├── rtl_tcp SO_RCVTIMEO... [Off]
+│       │   ├── rtl_tcp prebuffer... [1000 ms]
+│       │   ├── rtl_tcp SO_RCVBUF... [4194304 bytes]
+│       │   ├── rtl_tcp SO_RCVTIMEO... [2000 ms]
 │       │   └── rtl_tcp MSG_WAITALL [Off]
 │       └── IQ & CQPSK timing
 │           ├── IQ balance [Off]                     (not on the CQPSK path)
@@ -348,6 +348,11 @@ error hold 0..100% and 0..120 s, SNR threshold 0..60 dB, minimum power 0 dB or l
 10..500 Hz (`VC grace must be 0..10 s; not changed`). An accepted value applies at once: VC grace and the error hold
 at their next use, the auto-PPM settings at the controller's next eligible update.
 When the value cannot be stored or the new settings cannot be published, the status line says so.
+
+The rtl_tcp prebuffer, SO_RCVBUF and SO_RCVTIMEO rows work the same way and show what the next rtl_tcp stream opens
+with: 1000 ms, 4194304 bytes and 2000 ms unless set. They take 5..1000 ms, a positive byte count and 100..60000 ms;
+for SO_RCVBUF and SO_RCVTIMEO, 0 drops the session's value so the default applies again (it is neither the system's
+buffer size nor "no timeout"). A running rtl_tcp stream restarts to take an accepted value.
 
 The control-channel hunt grace and the grant timeout have no row: the P25 state machine reads them only when it starts,
 which a running session does not do on request. Set them with `--p25-cc-grace` and `--p25-grant-voice-timeout` or their

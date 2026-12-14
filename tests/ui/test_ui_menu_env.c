@@ -5,6 +5,7 @@
 
 #include <assert.h>
 #include <float.h>
+#include <limits.h>
 #include <locale.h>
 #include <math.h>
 #include <stdint.h>
@@ -41,22 +42,18 @@ dsd_app_command_action(int cmd_id) {
 /* The terminal's environment edits are session overrides (#782): they read back through the store, win over an
    exported value and never write the process environment, which the decoder thread reads concurrently. */
 static void
-test_int_env_defaults_and_validation(void) {
+test_int_env_writer(void) {
     (void)dsd_test_unsetenv("DSD_NEO_TEST_MENU_INT");
-    assert(env_get_int("DSD_NEO_TEST_MENU_INT", 17) == 17);
-
+    char text[32];
     env_set_int("DSD_NEO_TEST_MENU_INT", -42);
-    assert(env_get_int("DSD_NEO_TEST_MENU_INT", 17) == -42);
+    assert(dsd_env_read("DSD_NEO_TEST_MENU_INT", text, sizeof text) != NULL && strcmp(text, "-42") == 0);
     assert(getenv("DSD_NEO_TEST_MENU_INT") == NULL);
 
-    /* An exported value is read once no override covers it, and validated like any other. */
+    /* An edit wins over an exported value and leaves the exported text alone. */
     dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
     (void)dsd_test_setenv("DSD_NEO_TEST_MENU_INT", "12junk", 1);
-    assert(env_get_int("DSD_NEO_TEST_MENU_INT", 17) == 0);
-
-    /* An edit wins over it and leaves the exported text alone. */
     env_set_int("DSD_NEO_TEST_MENU_INT", 5);
-    assert(env_get_int("DSD_NEO_TEST_MENU_INT", 17) == 5);
+    assert(dsd_env_read("DSD_NEO_TEST_MENU_INT", text, sizeof text) != NULL && strcmp(text, "5") == 0);
     const char* exported = getenv("DSD_NEO_TEST_MENU_INT");
     assert(exported != NULL && strcmp(exported, "12junk") == 0);
 
@@ -303,7 +300,7 @@ test_values_the_runtime_cannot_read_are_refused(void) {
     }
     assert(env_edit_double("DSD_NEO_P25_CC_GRACE", 5.0, why, sizeof why) == ENV_EDIT_OUT_OF_RANGE);
     assert(strcmp(why, "DSD_NEO_P25_CC_GRACE has no terminal range; not changed") == 0);
-    assert(env_edit_int("DSD_NEO_TCP_PREBUF_MS", 30, why, sizeof why) == ENV_EDIT_OUT_OF_RANGE);
+    assert(env_edit_int("DSD_NEO_TCP_BUFSZ", 16384, why, sizeof why) == ENV_EDIT_OUT_OF_RANGE);
     char text[64];
     assert(dsd_env_read("DSD_NEO_P25_CC_GRACE", text, sizeof text) == NULL);
     dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
@@ -325,6 +322,78 @@ test_unchanged_high_precision_value_keeps_its_setting(void) {
     assert(env_edit_double("DSD_NEO_P25_VC_GRACE", grace, why, sizeof why) == ENV_EDIT_APPLIED);
     assert(same_bits(effective("DSD_NEO_AUTO_PPM_SNR_DB"), snr));
     assert(same_bits(effective("DSD_NEO_P25_VC_GRACE"), grace));
+    dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
+    dsd_neo_config_init();
+}
+
+/* Issue #1037: the rtl_tcp rows take the ranges the runtime reads (prebuffer 5..1000 ms, SO_RCVBUF a positive byte
+   count, SO_RCVTIMEO 100..60000 ms), apply them at once, and refuse anything else with the setting kept. For SO_RCVBUF
+   and SO_RCVTIMEO, 0 drops the session's value, so the stream opens with the default again (4 MiB, 2000 ms): it never
+   meant "system default" or "off". */
+static int
+tcp_setting(const char* name) {
+    const dsdneoRuntimeConfig* c = dsd_neo_get_config();
+    assert(c != NULL);
+    if (strcmp(name, "DSD_NEO_TCP_PREBUF_MS") == 0) {
+        return c->tcp_prebuf_ms;
+    }
+    if (strcmp(name, "DSD_NEO_TCP_RCVBUF") == 0) {
+        return c->tcp_rcvbuf_bytes;
+    }
+    return c->tcp_rcvtimeo_ms;
+}
+
+static void
+test_rtl_tcp_rows(void) {
+    dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
+    dsd_neo_config_init();
+    char why[160];
+
+    static const struct {
+        const char* name;
+        int value;
+        env_edit_result want;
+    } edits[] = {
+        {"DSD_NEO_TCP_PREBUF_MS", 5, ENV_EDIT_APPLIED},      {"DSD_NEO_TCP_PREBUF_MS", 1000, ENV_EDIT_APPLIED},
+        {"DSD_NEO_TCP_PREBUF_MS", 4, ENV_EDIT_OUT_OF_RANGE}, {"DSD_NEO_TCP_PREBUF_MS", 1001, ENV_EDIT_OUT_OF_RANGE},
+        {"DSD_NEO_TCP_PREBUF_MS", 0, ENV_EDIT_OUT_OF_RANGE}, {"DSD_NEO_TCP_RCVBUF", 1, ENV_EDIT_APPLIED},
+        {"DSD_NEO_TCP_RCVBUF", INT_MAX, ENV_EDIT_APPLIED},   {"DSD_NEO_TCP_RCVBUF", -1, ENV_EDIT_OUT_OF_RANGE},
+        {"DSD_NEO_TCP_RCVTIMEO", 100, ENV_EDIT_APPLIED},     {"DSD_NEO_TCP_RCVTIMEO", 60000, ENV_EDIT_APPLIED},
+        {"DSD_NEO_TCP_RCVTIMEO", 99, ENV_EDIT_OUT_OF_RANGE}, {"DSD_NEO_TCP_RCVTIMEO", 60001, ENV_EDIT_OUT_OF_RANGE},
+        {"DSD_NEO_TCP_RCVTIMEO", -5, ENV_EDIT_OUT_OF_RANGE},
+    };
+
+    for (size_t i = 0; i < sizeof edits / sizeof edits[0]; i++) {
+        const int was = tcp_setting(edits[i].name);
+        g_action_count = 0;
+        why[0] = '\0';
+        assert(env_edit_int(edits[i].name, edits[i].value, why, sizeof why) == edits[i].want);
+        if (edits[i].want == ENV_EDIT_APPLIED) {
+            assert(tcp_setting(edits[i].name) == edits[i].value);
+            assert(g_action_count == 1 && why[0] == '\0');
+        } else {
+            assert(tcp_setting(edits[i].name) == was);
+            assert(g_action_count == 0);
+        }
+    }
+    assert(env_edit_int("DSD_NEO_TCP_PREBUF_MS", 2000, why, sizeof why) == ENV_EDIT_OUT_OF_RANGE);
+    assert(strcmp(why, "rtl_tcp prebuffer must be 5..1000 ms; not changed") == 0);
+    assert(env_edit_int("DSD_NEO_TCP_RCVBUF", -1, why, sizeof why) == ENV_EDIT_OUT_OF_RANGE);
+    assert(strcmp(why, "rtl_tcp SO_RCVBUF must be 0 (default) or a positive byte count; not changed") == 0);
+    assert(env_edit_int("DSD_NEO_TCP_RCVTIMEO", 50, why, sizeof why) == ENV_EDIT_OUT_OF_RANGE);
+    assert(strcmp(why, "rtl_tcp SO_RCVTIMEO must be 0 (default) or 100..60000 ms; not changed") == 0);
+
+    /* 0 clears: the defaults are in force again at once. */
+    assert(env_edit_int("DSD_NEO_TCP_RCVBUF", 65536, why, sizeof why) == ENV_EDIT_APPLIED);
+    assert(env_edit_int("DSD_NEO_TCP_RCVTIMEO", 1500, why, sizeof why) == ENV_EDIT_APPLIED);
+    assert(tcp_setting("DSD_NEO_TCP_RCVBUF") == 65536 && tcp_setting("DSD_NEO_TCP_RCVTIMEO") == 1500);
+    g_action_count = 0;
+    assert(env_edit_int("DSD_NEO_TCP_RCVBUF", 0, why, sizeof why) == ENV_EDIT_APPLIED);
+    assert(env_edit_int("DSD_NEO_TCP_RCVTIMEO", 0, why, sizeof why) == ENV_EDIT_APPLIED);
+    assert(g_action_count == 2);
+    const dsdneoRuntimeConfig* c = dsd_neo_get_config();
+    assert(!c->tcp_rcvbuf_is_set && c->tcp_rcvbuf_bytes == 4 * 1024 * 1024);
+    assert(!c->tcp_rcvtimeo_is_set && c->tcp_rcvtimeo_ms == 2000);
     dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
     dsd_neo_config_init();
 }
@@ -380,11 +449,12 @@ main(void) {
     static const char* const names[] = {
         "DSD_NEO_P25_VC_GRACE",         "DSD_NEO_P25P1_ERR_HOLD_PCT", "DSD_NEO_P25P1_ERR_HOLD_S",
         "DSD_NEO_AUTO_PPM_SNR_DB",      "DSD_NEO_AUTO_PPM_PWR_DB",    "DSD_NEO_AUTO_PPM_ZEROLOCK_PPM",
-        "DSD_NEO_AUTO_PPM_ZEROLOCK_HZ", "DSD_NEO_P25_CC_GRACE",       "DSD_NEO_DMR_T3_HEUR"};
+        "DSD_NEO_AUTO_PPM_ZEROLOCK_HZ", "DSD_NEO_P25_CC_GRACE",       "DSD_NEO_DMR_T3_HEUR",
+        "DSD_NEO_TCP_PREBUF_MS",        "DSD_NEO_TCP_RCVBUF",         "DSD_NEO_TCP_RCVTIMEO"};
     for (size_t i = 0; i < sizeof names / sizeof names[0]; i++) {
         (void)dsd_test_unsetenv(names[i]);
     }
-    test_int_env_defaults_and_validation();
+    test_int_env_writer();
     test_double_env_defaults_and_validation();
     test_double_env_in_a_comma_locale();
     test_reparse_hands_the_config_to_the_decoder();
@@ -392,6 +462,7 @@ main(void) {
     test_row_ranges_match_the_runtime();
     test_values_the_runtime_cannot_read_are_refused();
     test_unchanged_high_precision_value_keeps_its_setting();
+    test_rtl_tcp_rows();
     test_unpublished_edit_is_reported();
     test_refused_write_is_reported();
     printf("UI_MENU_ENV: OK\n");

@@ -10,7 +10,6 @@
 
 #include "menu_env.h"
 #include <dsd-neo/app_control/commands.h>
-#include <dsd-neo/core/parse.h>
 #include <dsd-neo/platform/c_numeric.h>
 #include <dsd-neo/platform/env.h>
 #include <dsd-neo/runtime/config.h>
@@ -21,18 +20,6 @@
 #include <stddef.h>
 #include <string.h>
 #include "dsd-neo/core/safe_api.h"
-
-static int
-parse_int_with_default(const char* text, int defv) {
-    if (!text || *text == '\0') {
-        return defv;
-    }
-    int value = 0;
-    if (dsd_parse_int_strict(text, 10, INT_MIN, INT_MAX, &value) != 0) {
-        return 0;
-    }
-    return value;
-}
 
 static double
 parse_double_with_default(const char* text, double defv) {
@@ -48,13 +35,6 @@ parse_double_with_default(const char* text, double defv) {
         return 0.0;
     }
     return value;
-}
-
-int
-env_get_int(const char* name, int defv) {
-    char text[64];
-    const char* v = dsd_env_read(name, text, sizeof text);
-    return parse_int_with_default(v, defv);
 }
 
 double
@@ -107,14 +87,18 @@ static const struct {
     const char* range; /* the range, as the status line states it */
     double lo;
     double hi;
+    int zero_clears; /* 0 drops the session's value, so the variable reads unset and the default applies */
 } k_env_edit_rows[] = {
-    {"DSD_NEO_P25_VC_GRACE", "VC grace", "0..10 s", 0.0, 10.0},
-    {"DSD_NEO_P25P1_ERR_HOLD_PCT", "Phase 1 error hold", "0..100%", 0.0, 100.0},
-    {"DSD_NEO_P25P1_ERR_HOLD_S", "Phase 1 error hold time", "0..120 s", 0.0, 120.0},
-    {"DSD_NEO_AUTO_PPM_SNR_DB", "Auto-PPM SNR threshold", "0..60 dB", 0.0, 60.0},
-    {"DSD_NEO_AUTO_PPM_PWR_DB", "Auto-PPM minimum power", "0 dB or less", -DBL_MAX, 0.0},
-    {"DSD_NEO_AUTO_PPM_ZEROLOCK_PPM", "Auto-PPM zero-lock PPM", "0..2", 0.0, 2.0},
-    {"DSD_NEO_AUTO_PPM_ZEROLOCK_HZ", "Auto-PPM zero-lock Hz", "10..500 Hz", 10.0, 500.0},
+    {"DSD_NEO_P25_VC_GRACE", "VC grace", "0..10 s", 0.0, 10.0, 0},
+    {"DSD_NEO_P25P1_ERR_HOLD_PCT", "Phase 1 error hold", "0..100%", 0.0, 100.0, 0},
+    {"DSD_NEO_P25P1_ERR_HOLD_S", "Phase 1 error hold time", "0..120 s", 0.0, 120.0, 0},
+    {"DSD_NEO_AUTO_PPM_SNR_DB", "Auto-PPM SNR threshold", "0..60 dB", 0.0, 60.0, 0},
+    {"DSD_NEO_AUTO_PPM_PWR_DB", "Auto-PPM minimum power", "0 dB or less", -DBL_MAX, 0.0, 0},
+    {"DSD_NEO_AUTO_PPM_ZEROLOCK_PPM", "Auto-PPM zero-lock PPM", "0..2", 0.0, 2.0, 0},
+    {"DSD_NEO_AUTO_PPM_ZEROLOCK_HZ", "Auto-PPM zero-lock Hz", "10..500 Hz", 10.0, 500.0, 0},
+    {"DSD_NEO_TCP_PREBUF_MS", "rtl_tcp prebuffer", "5..1000 ms", 5.0, 1000.0, 0},
+    {"DSD_NEO_TCP_RCVBUF", "rtl_tcp SO_RCVBUF", "0 (default) or a positive byte count", 1.0, (double)INT_MAX, 1},
+    {"DSD_NEO_TCP_RCVTIMEO", "rtl_tcp SO_RCVTIMEO", "0 (default) or 100..60000 ms", 100.0, 60000.0, 1},
 };
 
 static int
@@ -186,6 +170,9 @@ env_edit_double(const char* name, double v, char* why, size_t why_size) {
 env_edit_result
 env_edit_int(const char* name, int v, char* why, size_t why_size) {
     const int row = env_edit_row(name);
+    if (row >= 0 && v == 0 && k_env_edit_rows[row].zero_clears) {
+        return env_edit_text(row, "", why, why_size); /* an empty value reads as unset */
+    }
     if (row < 0 || !env_edit_in_range(row, (double)v)) {
         return env_edit_refuse(row, name, why, why_size);
     }

@@ -50,8 +50,6 @@ static int g_cfg_valid = 1;
 static int g_stat_path_rc = -1;
 static int g_rr_available = 1;
 static char g_rr_builtin_key[64];
-static int g_env_int_value;
-static int g_env_int_has_value;
 static double g_env_double_value;
 static int g_env_double_has_value;
 static dsdneoUserDecodeMode g_infer_mode = DSDCFG_MODE_AUTO;
@@ -77,12 +75,6 @@ int
 dsd_channel_lpf_legacy_wide_width_hz(int rate_hz) {
     (void)rate_hz;
     return 0;
-}
-
-int
-env_get_int(const char* name, int defv) {
-    (void)name;
-    return g_env_int_has_value ? g_env_int_value : defv;
 }
 
 double
@@ -196,8 +188,6 @@ reset_fixture(dsd_opts* opts, dsd_state* state, UiCtx* ctx) {
     g_stat_path_rc = -1;
     g_rr_available = 1;
     g_rr_builtin_key[0] = '\0';
-    g_env_int_value = 0;
-    g_env_int_has_value = 0;
     g_env_double_value = 0.0;
     g_env_double_has_value = 0;
     g_infer_mode = DSDCFG_MODE_AUTO;
@@ -1290,8 +1280,6 @@ test_display_and_advanced_labels(void) {
                      "Auto-PPM SNR threshold... [22.25 dB]");
     g_cfg.auto_ppm_snr_db_is_set = 0;
     g_env_double_value = 50.0; /* the raw variable: not what the rows show */
-    g_env_int_has_value = 1;
-    g_env_int_value = 75;
     g_cfg.auto_ppm_snr_db = 6.0;
     g_cfg.auto_ppm_pwr_db = -80.0;
     g_cfg.auto_ppm_zerolock_ppm = 0.6;
@@ -1330,12 +1318,26 @@ test_display_and_advanced_labels(void) {
     g_cfg.auto_ppm_snr_db = -0.0;
     rc |= expect_str("auto ppm snr -0", lbl_auto_ppm_snr(NULL, b, sizeof(b)), "Auto-PPM SNR threshold... [0 dB]");
     rc |= expect_str("input warn -0", lbl_input_warn(NULL, b, sizeof(b)), "Low-input warning... [0.0 dBFS]");
-    rc |= expect_str("tcp prebuffer env", lbl_tcp_prebuf(NULL, b, sizeof(b)), "rtl_tcp prebuffer... [75 ms]");
-    rc |= expect_str("tcp rcvbuf env", lbl_tcp_rcvbuf(NULL, b, sizeof(b)), "rtl_tcp SO_RCVBUF... [75 bytes]");
-    rc |= expect_str("tcp rcvtimeo env", lbl_tcp_rcvtimeo(NULL, b, sizeof(b)), "rtl_tcp SO_RCVTIMEO... [75 ms]");
-    g_env_int_value = 0;
-    rc |= expect_str("tcp rcvbuf default", lbl_tcp_rcvbuf(NULL, b, sizeof(b)), "rtl_tcp SO_RCVBUF... [system default]");
-    rc |= expect_str("tcp rcvtimeo off", lbl_tcp_rcvtimeo(NULL, b, sizeof(b)), "rtl_tcp SO_RCVTIMEO... [Off]");
+    /* Issue #1037: the rtl_tcp rows show the settings a stream opens with, never the raw variable. */
+    g_cfg.tcp_prebuf_ms = 1000;
+    g_cfg.tcp_rcvbuf_bytes = 4 * 1024 * 1024;
+    g_cfg.tcp_rcvtimeo_ms = 2000;
+    rc |= expect_str("tcp prebuffer default", lbl_tcp_prebuf(NULL, b, sizeof(b)), "rtl_tcp prebuffer... [1000 ms]");
+    rc |= expect_str("tcp rcvbuf default", lbl_tcp_rcvbuf(NULL, b, sizeof(b)), "rtl_tcp SO_RCVBUF... [4194304 bytes]");
+    rc |= expect_str("tcp rcvtimeo default", lbl_tcp_rcvtimeo(NULL, b, sizeof(b)), "rtl_tcp SO_RCVTIMEO... [2000 ms]");
+    g_cfg.tcp_prebuf_ms = 75;
+    g_cfg.tcp_rcvbuf_bytes = 65536;
+    g_cfg.tcp_rcvtimeo_ms = 1500;
+    rc |= expect_str("tcp prebuffer", lbl_tcp_prebuf(NULL, b, sizeof(b)), "rtl_tcp prebuffer... [75 ms]");
+    rc |= expect_str("tcp rcvbuf", lbl_tcp_rcvbuf(NULL, b, sizeof(b)), "rtl_tcp SO_RCVBUF... [65536 bytes]");
+    rc |= expect_str("tcp rcvtimeo", lbl_tcp_rcvtimeo(NULL, b, sizeof(b)), "rtl_tcp SO_RCVTIMEO... [1500 ms]");
+    g_cfg_valid = 0;
+    rc |= expect_str("tcp prebuffer no config", lbl_tcp_prebuf(NULL, b, sizeof(b)), "rtl_tcp prebuffer... [1000 ms]");
+    rc |=
+        expect_str("tcp rcvbuf no config", lbl_tcp_rcvbuf(NULL, b, sizeof(b)), "rtl_tcp SO_RCVBUF... [4194304 bytes]");
+    rc |=
+        expect_str("tcp rcvtimeo no config", lbl_tcp_rcvtimeo(NULL, b, sizeof(b)), "rtl_tcp SO_RCVTIMEO... [2000 ms]");
+    g_cfg_valid = 1;
 
     g_cfg.window_freeze_is_set = 1;
     g_cfg.window_freeze = 1;

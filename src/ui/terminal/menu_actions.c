@@ -1293,22 +1293,26 @@ act_auto_ppm_zerohz_prompt(void* v) {
     ui_prompt_open_int_async("Auto-PPM zero-lock Hz", cfg ? cfg->auto_ppm_zerolock_hz : 60, cb_auto_ppm_zerohz, v);
 }
 
+/* The rtl_tcp prompts open on the settings a stream opens with (the published runtime config, issue #1037): 1000 ms of
+   prebuffer, a 4 MiB receive buffer and a 2000 ms receive timeout unless set. */
 void
 act_tcp_prebuf_prompt(void* v) {
-    int ms = env_get_int("DSD_NEO_TCP_PREBUF_MS", 30);
-    ui_prompt_open_int_async("RTL-TCP prebuffer (ms)", ms, cb_tcp_prebuf, v);
+    const dsdneoRuntimeConfig* cfg = dsd_neo_get_config();
+    ui_prompt_open_int_async("RTL-TCP prebuffer (ms)", cfg ? cfg->tcp_prebuf_ms : 1000, cb_tcp_prebuf, v);
 }
 
 void
 act_tcp_rcvbuf_prompt(void* v) {
-    int sz = env_get_int("DSD_NEO_TCP_RCVBUF", 0);
-    ui_prompt_open_int_async("RTL-TCP SO_RCVBUF (0=default)", sz, cb_tcp_rcvbuf, v);
+    const dsdneoRuntimeConfig* cfg = dsd_neo_get_config();
+    ui_prompt_open_int_async("RTL-TCP SO_RCVBUF (bytes; 0=default)", cfg ? cfg->tcp_rcvbuf_bytes : 4 * 1024 * 1024,
+                             cb_tcp_rcvbuf, v);
 }
 
 void
 act_tcp_rcvtimeo_prompt(void* v) {
-    int ms = env_get_int("DSD_NEO_TCP_RCVTIMEO", 0);
-    ui_prompt_open_int_async("RTL-TCP SO_RCVTIMEO (ms; 0=off)", ms, cb_tcp_rcvtimeo, v);
+    const dsdneoRuntimeConfig* cfg = dsd_neo_get_config();
+    ui_prompt_open_int_async("RTL-TCP SO_RCVTIMEO (ms; 0=default)", cfg ? cfg->tcp_rcvtimeo_ms : 2000, cb_tcp_rcvtimeo,
+                             v);
 }
 
 // ---- P25 follower numeric settings ----

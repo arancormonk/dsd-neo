@@ -4289,9 +4289,12 @@ Capture/retune behavior
 RTL‑TCP networking
 
 - `DSD_NEO_TCP_PREBUF_MS=<ms>` — prebuffer duration (default 1000, range 5–1000)
-- `DSD_NEO_TCP_RCVBUF=<bytes>` — OS socket receive buffer (default ~4 MiB)
+- `DSD_NEO_TCP_RCVBUF=<bytes>` — OS socket receive buffer, a positive byte count (default 4 MiB)
 - `DSD_NEO_TCP_BUFSZ=<bytes>` — user‑space read size (default ~16 KiB)
-- `DSD_NEO_TCP_RCVTIMEO=<ms>` — socket receive timeout in milliseconds (default 2000)
+- `DSD_NEO_TCP_RCVTIMEO=<ms>` — socket receive timeout in milliseconds, 100–60000 (default 2000)
+- The terminal's rtl_tcp rows set the prebuffer, receive buffer and receive timeout for the session with these ranges
+  (0 restores the default buffer or timeout) and restart a running rtl_tcp stream
+  ([docs/ui-terminal.md](ui-terminal.md#numeric-settings))
 - `DSD_NEO_TCP_WAITALL=0/1` — require full reads (default off)
 - `DSD_NEO_TCP_STATS=1` — print throughput/queue stats
 - `DSD_NEO_TCP_AUTOTUNE=1` — enable adaptive buffering/recv size for TCP links

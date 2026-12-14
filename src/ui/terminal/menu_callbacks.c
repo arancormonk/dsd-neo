@@ -1275,47 +1275,38 @@ cb_auto_ppm_zerohz(void* v, int ok, int h) {
     }
 }
 
-void
-cb_tcp_prebuf(void* v, int ok, int ms) {
-    const UiCtx* c = mutable_ui_ctx_from_callback(v);
-    if (!ok) {
+/* An rtl_tcp row's edit (issue #1037): checked and published as the numeric rows are, then a running rtl_tcp stream is
+   restarted so its socket and prebuffer take the setting; a refused edit restarts nothing. */
+static void
+apply_tcp_edit(const UiCtx* c, const char* name, int v) {
+    char why[160];
+    if (env_edit_int(name, v, why, sizeof why) != ENV_EDIT_APPLIED) {
+        ui_statusf("%s", why);
         return;
     }
-    env_set_int("DSD_NEO_TCP_PREBUF_MS", ms);
     if (c && c->opts && c->opts->audio_in_type == AUDIO_IN_RTL) {
         (void)dsd_app_command_action(DSD_APP_CMD_RTL_RESTART);
+    }
+}
+
+void
+cb_tcp_prebuf(void* v, int ok, int ms) {
+    if (ok) {
+        apply_tcp_edit(mutable_ui_ctx_from_callback(v), "DSD_NEO_TCP_PREBUF_MS", ms);
     }
 }
 
 void
 cb_tcp_rcvbuf(void* v, int ok, int sz) {
-    const UiCtx* c = mutable_ui_ctx_from_callback(v);
-    if (!ok) {
-        return;
-    }
-    if (sz <= 0) {
-        ui_env_override("DSD_NEO_TCP_RCVBUF", "");
-    } else {
-        env_set_int("DSD_NEO_TCP_RCVBUF", sz);
-    }
-    if (c && c->opts && c->opts->audio_in_type == AUDIO_IN_RTL) {
-        (void)dsd_app_command_action(DSD_APP_CMD_RTL_RESTART);
+    if (ok) {
+        apply_tcp_edit(mutable_ui_ctx_from_callback(v), "DSD_NEO_TCP_RCVBUF", sz);
     }
 }
 
 void
 cb_tcp_rcvtimeo(void* v, int ok, int ms) {
-    const UiCtx* c = mutable_ui_ctx_from_callback(v);
-    if (!ok) {
-        return;
-    }
-    if (ms <= 0) {
-        ui_env_override("DSD_NEO_TCP_RCVTIMEO", "");
-    } else {
-        env_set_int("DSD_NEO_TCP_RCVTIMEO", ms);
-    }
-    if (c && c->opts && c->opts->audio_in_type == AUDIO_IN_RTL) {
-        (void)dsd_app_command_action(DSD_APP_CMD_RTL_RESTART);
+    if (ok) {
+        apply_tcp_edit(mutable_ui_ctx_from_callback(v), "DSD_NEO_TCP_RCVTIMEO", ms);
     }
 }
 

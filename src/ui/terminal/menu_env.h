@@ -16,7 +16,6 @@
 #include <stddef.h>
 
 // Common helpers to get/set numeric env values with defaults.
-int env_get_int(const char* name, int defv);
 double env_get_double(const char* name, double defv);
 void env_set_int(const char* name, int v);
 /* Writes the shortest text that reads back as the same double, in the "C" locale. */
@@ -42,7 +41,8 @@ typedef enum {
  * sentence for the status line in @p why.
  */
 env_edit_result env_edit_double(const char* name, double v, char* why, size_t why_size);
-/* As env_edit_double(), for DSD_NEO_AUTO_PPM_ZEROLOCK_HZ. */
+/* As env_edit_double(), for DSD_NEO_AUTO_PPM_ZEROLOCK_HZ, DSD_NEO_TCP_PREBUF_MS, DSD_NEO_TCP_RCVBUF and
+   DSD_NEO_TCP_RCVTIMEO; for the last two, 0 drops the session's value, so the default applies. */
 env_edit_result env_edit_int(const char* name, int v, char* why, size_t why_size);
 
 /*

@@ -71,7 +71,6 @@ static int g_env_set_calls;
 static int g_env_unset_calls;
 static int g_env_set_fails;
 static char g_env_int_name[128];
-static int g_env_int_value;
 static char g_env_double_name[128];
 static double g_env_double_value;
 static int g_reparse_calls;
@@ -319,20 +318,14 @@ ui_prompt_open_double_async(const char* title, double initial, ui_prompt_double_
 
 void
 env_set_int(const char* name, int v) {
+    (void)v; /* the rows that write an integer go through env_edit_int() now; only the name is checked */
     DSD_SNPRINTF(g_env_int_name, sizeof g_env_int_name, "%s", name ? name : "");
-    g_env_int_value = v;
 }
 
 void
 env_set_double(const char* name, double v) {
     DSD_SNPRINTF(g_env_double_name, sizeof g_env_double_name, "%s", name ? name : "");
     g_env_double_value = v;
-}
-
-int
-env_get_int(const char* name, int defv) {
-    (void)name;
-    return defv;
 }
 
 double
@@ -435,7 +428,6 @@ reset_capture(void) {
     g_env_unset_calls = 0;
     g_env_set_fails = 0;
     DSD_MEMSET(g_env_int_name, 0, sizeof g_env_int_name);
-    g_env_int_value = 0;
     DSD_MEMSET(g_env_double_name, 0, sizeof g_env_double_name);
     g_env_double_value = 0.0;
     g_reparse_calls = 0;
@@ -1419,26 +1411,46 @@ test_gain_rtl_and_env_callbacks(void) {
         }
     }
 
-    reset_capture();
-    opts.audio_in_type = AUDIO_IN_RTL;
-    cb_tcp_prebuf(&ctx, 1, 250);
-    rc |= expect_str("tcp prebuf env name", g_env_int_name, "DSD_NEO_TCP_PREBUF_MS");
-    rc |= expect_int("tcp prebuf env value", g_env_int_value, 250);
-    rc |= expect_int("tcp prebuf restarts rtl", g_cmd.id, DSD_APP_CMD_RTL_RESTART);
-
-    reset_capture();
-    opts.audio_in_type = AUDIO_IN_RTL;
-    cb_tcp_rcvbuf(&ctx, 1, 0);
-    rc |= expect_str("tcp rcvbuf clear env name", g_env_name, "DSD_NEO_TCP_RCVBUF");
-    rc |= expect_str("tcp rcvbuf clear env value", g_env_value, "");
-    rc |= expect_int("tcp rcvbuf clear restarts rtl", g_cmd.id, DSD_APP_CMD_RTL_RESTART);
-
-    reset_capture();
+    /* Issue #1037: each rtl_tcp row hands its value to the checked edit of its own variable (range, the 0 that clears
+       SO_RCVBUF and SO_RCVTIMEO, publication: UI_MENU_ENV), restarts a running rtl_tcp stream only once it applied,
+       and says why when it did not. */
+    static const char* const tcp_names[] = {"DSD_NEO_TCP_PREBUF_MS", "DSD_NEO_TCP_RCVBUF", "DSD_NEO_TCP_RCVTIMEO"};
+    for (size_t i = 0; i < sizeof tcp_names / sizeof tcp_names[0]; i++) {
+        for (size_t r = 0; r < sizeof results / sizeof results[0]; r++) {
+            for (int input = 0; input <= 1; input++) {
+                for (int ok = 0; ok <= 1; ok++) {
+                    char what[96];
+                    DSD_SNPRINTF(what, sizeof what, "%s result %d rtl %d ok %d", tcp_names[i], (int)results[r], input,
+                                 ok);
+                    reset_capture();
+                    g_edit_result = results[r];
+                    opts.audio_in_type = input ? AUDIO_IN_RTL : AUDIO_IN_PULSE;
+                    switch (i) {
+                        case 0: cb_tcp_prebuf(&ctx, ok, 250); break;
+                        case 1: cb_tcp_rcvbuf(&ctx, ok, 0); break;
+                        default: cb_tcp_rcvtimeo(&ctx, ok, 1500); break;
+                    }
+                    rc |= expect_int(what, g_edit_calls, ok);
+                    rc |= expect_int(what, g_env_set_calls, 0);
+                    if (ok) {
+                        rc |= expect_str(what, g_edit_name, tcp_names[i]);
+                        rc |= expect_int(what, (int)g_edit_value, i == 0 ? 250 : (i == 1 ? 0 : 1500));
+                    }
+                    const int applied = ok && results[r] == ENV_EDIT_APPLIED;
+                    rc |= expect_int(what, g_cmd.calls, (applied && input) ? 1 : 0);
+                    if (applied && input) {
+                        rc |= expect_int(what, g_cmd.id, DSD_APP_CMD_RTL_RESTART);
+                    }
+                    char want[32] = "";
+                    if (ok && results[r] != ENV_EDIT_APPLIED) {
+                        DSD_SNPRINTF(want, sizeof want, "why %d", (int)results[r]);
+                    }
+                    rc |= expect_str(what, g_status, want);
+                }
+            }
+        }
+    }
     opts.audio_in_type = AUDIO_IN_PULSE;
-    cb_tcp_rcvtimeo(&ctx, 1, 1500);
-    rc |= expect_str("tcp rcvtimeo env name", g_env_int_name, "DSD_NEO_TCP_RCVTIMEO");
-    rc |= expect_int("tcp rcvtimeo env value", g_env_int_value, 1500);
-    rc |= expect_int("tcp rcvtimeo pulse no restart", g_cmd.calls, 0);
 
     return rc;
 }
