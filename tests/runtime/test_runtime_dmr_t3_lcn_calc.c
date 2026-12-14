@@ -478,6 +478,45 @@ test_read_error_prints_no_map(void) {
         assert(rc == 1);
         assert(got == 0U);
     }
+    /* Gate r4: a lookahead that fails is checked before the row counts. 4096 rows fill the table, then a 1023-byte
+       row that starts with a frequency and has no line ending, then the read error: it was taken for a 4097th row
+       and reported as too many rows (exit 3), not as the read error it is (exit 1). */
+    static char big[4096 * 10 + 1024];
+    size_t n = 0;
+    for (int r = 0; r < 4096; r++) {
+        n += (size_t)DSD_SNPRINTF(big + n, sizeof big - n, "%d\n", 451000000 + r * 12500);
+    }
+    const size_t row_start = n;
+    n += (size_t)DSD_SNPRINTF(big + n, sizeof big - n, "%s", "452000000,");
+    while (n - row_start < 1023U) {
+        big[n++] = 'x';
+    }
+    big[n] = '\0';
+    int fds[2];
+    assert(pipe(fds) == 0);
+    assert(write(fds[1], big, n) == (ssize_t)n);
+    const int flags = fcntl(fds[0], F_GETFL);
+    assert(flags >= 0 && fcntl(fds[0], F_SETFL, flags | O_NONBLOCK) == 0);
+    FILE* fp = dsd_fdopen(fds[0], "r");
+    assert(fp != NULL);
+    char out_path[DSD_TEST_PATH_MAX];
+    int fd = dsd_test_mkstemp(out_path, sizeof out_path, "dsdneo_t3_out");
+    assert(fd >= 0);
+    (void)fflush(stdout);
+    int saved = dsd_dup(DSD_STDOUT_FILENO);
+    assert(saved >= 0 && dsd_dup2(fd, DSD_STDOUT_FILENO) >= 0);
+    dsd_close(fd);
+    const int rc = dsd_cli_calc_dmr_t3_lcn_from_stream(fp, "pipe");
+    (void)fflush(stdout);
+    assert(dsd_dup2(saved, DSD_STDOUT_FILENO) >= 0);
+    dsd_close(saved);
+    (void)fclose(fp);
+    (void)close(fds[1]);
+    (void)dsd_remove_file(out_path);
+    if (rc != 1) {
+        DSD_FPRINTF(stderr, "read error after a full table: rc %d, want 1\n", rc);
+    }
+    assert(rc == 1);
 }
 #endif
 

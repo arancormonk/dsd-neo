@@ -135,9 +135,14 @@ read_frequency_rows(FILE* fp, long* freqs, int capacity, int* bad_line) {
     int line_no = 0;
     while (fgets(line, sizeof(line), fp)) {
         line_no++;
-        if (!strchr(line, '\n') && getc(fp) != EOF) {
-            *bad_line = line_no;
-            return -2;
+        if (!strchr(line, '\n')) {
+            if (getc(fp) != EOF) {
+                *bad_line = line_no;
+                return -2;
+            }
+            if (ferror(fp)) {
+                return -3; /* the lookahead failed: no last row, a read error, before the row can count */
+            }
         }
         long hz = 0;
         if (!line_parse_frequency_hz(line, &hz)) {

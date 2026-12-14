@@ -2222,7 +2222,10 @@ Tests: `tests/engine/test_engine_trunk_scan.c` (`ENGINE_TRUNK_SCAN`) and
     cannot be made stops with exit 1 ("fail startup once"); after it no conversion fails for want of the locale. A
     direct library caller should call it first; without it the first conversion makes the locale, and if that fails
     every conversion fails closed (no conversion, so the value is refused; the formatter returns -1 and an empty
-    buffer), never a host-locale reading. `dsd_double_kind_of()` (zero, subnormal, normal, infinite, NaN, and the sign)
+    buffer), never a host-locale reading. `dsd_format_double_round_trip_c()` writes the shortest of 15..17 digits that
+    reads back as the same bits, checked by reading it back, so the thread's rounding mode cannot change the value: the
+    CLI's session overrides, its notices and the config save use it, and a value with no such text is refused (the
+    option exit 1, the save failed with the file left as it was). `dsd_double_kind_of()` (zero, subnormal, normal, infinite, NaN, and the sign)
     and `dsd_double_same_bits()` read a double's bits, so x86's denormals-are-zero, which makes a comparison see a
     subnormal as zero, cannot change a verdict: the value pass and the environment readers refuse a non-finite or
     subnormal value through it, and the config renderer's round trip compares bits. The file keeps IEEE semantics
@@ -6104,8 +6107,9 @@ suite runs under this compiler.
       refuses a non-finite value (unset, default kept), the talkgroup preemption dwell and cooldown included
       (`tg_preempt_*_ms`, read by the fast-math policy code from the config); the auto-PPM SNR is the controller's only
       source (`auto_ppm_make_config()`, 0..60), and `DSD_NEO_DMR_T3_CALC_CSV` of 1024 bytes or more sets
-      `dmr_t3_calc_csv_too_long` instead of a cut path. Snapshots compare doubles within `DBL_EPSILON`, so two values
-      closer than that (`0` and `1e-50`) are one setting (a decided limit).
+      `dmr_t3_calc_csv_too_long` instead of a cut path. Snapshots compare doubles within `DBL_EPSILON`, so two nonzero values closer than
+      that are one setting (a decided limit); zero and any nonzero value are always two (a P25 error hold of `1e-20`
+      enables it, `0` disables it).
       A terminal edit re-parses on the UI thread (`env_reparse_runtime_cfg()`, `menu_env.c`: `dsd_neo_config_init()`
       publishes an immutable copy) and submits the internal `DSD_APP_CMD_RUNTIME_CONFIG_APPLY` (no payload, not in the
       control API catalog, admitted during Signal search), whose handler applies `dsd_apply_runtime_config_to_opts()`

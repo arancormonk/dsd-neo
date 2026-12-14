@@ -262,15 +262,16 @@ cli_env_override(const char* name, const char* value) {
     return 0;
 }
 
-/* A numeric option's parsed value as its session override: "%.17g" in the "C" locale, which reads back as the same
-   double (the value pass refuses a subnormal, whose text strtod refuses). 0, or -1 (logged, exit 1) when it cannot be
-   set. */
+/* A numeric option's parsed value as its session override: the shortest text in the "C" locale that reads back as the
+   same double, checked by reading it back (dsd_format_double_round_trip_c(); a host rounding mode other than
+   to-nearest can make even 17 digits read back as another value). 0, or -1 (logged, exit 1) when it cannot be
+   written exactly or set. */
 static int
 cli_env_override_number(const char* name, double value, int* out_exit_rc) {
     char buf[40];
-    const int len = dsd_format_double_c(buf, sizeof buf, 17, value);
+    const int len = dsd_format_double_round_trip_c(buf, sizeof buf, value);
     if (len < 0 || (size_t)len >= sizeof buf) {
-        LOG_ERROR("Could not write %s for this session (the number could not be formatted)\n", name);
+        LOG_ERROR("Could not write %s for this session (the number does not read back as itself)\n", name);
         cli_set_exit_rc(out_exit_rc, 1);
         return -1;
     }
@@ -393,8 +394,8 @@ cli_apply_p25_timing(dsd_opts* opts, const char* option, int index, const char* 
     if (k_p25_timing_options[row].notice == NULL) {
         LOG_INFO("NOTICE: %s has no effect and will be removed\n", option);
     } else {
-        char shown[32];
-        (void)dsd_format_double_c(shown, sizeof shown, 6, v);
+        char shown[40];
+        (void)dsd_format_double_round_trip_c(shown, sizeof shown, v); /* the value applied, exactly */
         LOG_INFO("NOTICE: %s set to %s%s (CLI).\n", k_p25_timing_options[row].notice, shown,
                  k_p25_timing_options[row].unit);
     }
@@ -3501,13 +3502,13 @@ cli_parse_tetra_net(const char* spec, dsd_opts* opts) {
             return DSD_PARSE_ERROR;                                                                                      \
         }                                                                                                                \
         opts->input_warn_db = thr;                                                                                       \
-        char thr_shown[32];                                                                                              \
-        (void)dsd_format_double_c(thr_shown, sizeof thr_shown, 6, thr);                                                  \
+        char thr_shown[40];                                                                                              \
+        (void)dsd_format_double_round_trip_c(thr_shown, sizeof thr_shown, thr);                                          \
         LOG_INFO("NOTICE: Low input warning threshold: %s dBFS\n", thr_shown);                                           \
     } else if (cfg && cfg->input_warn_db_is_set) {                                                                       \
         opts->input_warn_db = cfg->input_warn_db;                                                                        \
-        char thr_env_shown[32];                                                                                          \
-        (void)dsd_format_double_c(thr_env_shown, sizeof thr_env_shown, 6, opts->input_warn_db);                          \
+        char thr_env_shown[40];                                                                                          \
+        (void)dsd_format_double_round_trip_c(thr_env_shown, sizeof thr_env_shown, opts->input_warn_db);                  \
         LOG_INFO("NOTICE: Low input warning threshold (env): %s dBFS\n", thr_env_shown);                                 \
     }                                                                                                                    \
                                                                                                                          \

@@ -1198,13 +1198,15 @@ config_digital_resample_survives(const char* path, const dsdneoUserConfig* cfg) 
     return 0;
 }
 
+static bool config_numbers_survive(const dsdneoUserConfig* cfg);
+
 int
 dsd_user_config_save_atomic(const char* path, const dsdneoUserConfig* cfg) {
     if (!path || !*path || !cfg) {
         return -1;
     }
     if (!config_device_names_survive(path, cfg) || !config_if_values_survive(path, cfg)
-        || !config_digital_resample_survives(path, cfg)) {
+        || !config_digital_resample_survives(path, cfg) || !config_numbers_survive(cfg)) {
         return -1;
     }
 
@@ -1583,26 +1585,35 @@ render_input_if_audio(FILE* out, const dsdneoUserConfig* cfg) {
     render_digital_resample(out, cfg);
 }
 
-/* @p value as the shortest "%.*g" text that reads back as the same double (15 to 17 digits; the same bits, which
-   flush-to-zero cannot blur as it can a difference), with ".0" after an integral one so a saved threshold keeps the
-   spelling it always had ("-55.0"). Issue #1037 (B20): "%.1f" saved -40.05 as -40.0. */
-static void
+/* @p value as the shortest text that reads back as the same double, bit for bit (dsd_format_double_round_trip_c(): the
+   "C" locale's '.', any rounding mode), with ".0" after an integral one so a saved threshold keeps the spelling it
+   always had ("-55.0"). Issue #1037 (B20): "%.1f" saved -40.05 as -40.0. 0, or -1 with @p out "" when the value cannot
+   be written so (no "C" locale for a caller that never set one up, or no text reads back in this rounding mode). */
+static int
 render_round_trip_double(char* out, size_t out_size, double value) {
-    for (int digits = 15; digits <= 17; digits++) {
-        (void)dsd_format_double_c(out, out_size, digits, value); /* '.', whatever the host's locale (issue #1037) */
-        char* end = NULL;
-        errno = 0;
-        const double back = dsd_strtod_c(out, &end);
-        if (end != out && *end == '\0' && errno == 0 && dsd_double_same_bits(back, value)) {
-            break;
+    const int len = dsd_format_double_round_trip_c(out, out_size, value);
+    if (len < 0 || (size_t)len >= out_size) {
+        if (out_size > 0U) {
+            out[0] = '\0';
         }
+        return -1;
     }
-    if (strpbrk(out, ".eEnN") == NULL) {
-        const size_t len = strlen(out);
-        if (len + 2U < out_size) {
-            DSD_MEMCPY(out + len, ".0", 3U);
-        }
+    if (strpbrk(out, ".eEnN") == NULL && (size_t)len + 2U < out_size) {
+        DSD_MEMCPY(out + len, ".0", 3U);
     }
+    return 0;
+}
+
+/* Whether the config's numbers can be written so they read back: a save checks it first and fails, the existing file
+   left as it was, rather than write a number it cannot (issue #1037). */
+static bool
+config_numbers_survive(const dsdneoUserConfig* cfg) {
+    char text[40];
+    if (cfg->has_input && render_round_trip_double(text, sizeof text, cfg->input_warn_db) != 0) {
+        LOG_ERROR("Config: input_warn_db cannot be written as a number here; the config was not saved\n");
+        return false;
+    }
+    return true;
 }
 
 static void
@@ -1642,8 +1653,9 @@ render_input_section(FILE* out, const dsdneoUserConfig* cfg) {
         default: break;
     }
     char warn_db[40];
-    render_round_trip_double(warn_db, sizeof warn_db, cfg->input_warn_db);
-    DSD_FPRINTF(out, "input_warn_db = %s\n", warn_db);
+    if (render_round_trip_double(warn_db, sizeof warn_db, cfg->input_warn_db) == 0) {
+        DSD_FPRINTF(out, "input_warn_db = %s\n", warn_db); /* a save checked it first (config_numbers_survive()) */
+    }
     DSD_FPRINTF(out, "\n");
 }
 

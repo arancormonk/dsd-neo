@@ -65,11 +65,19 @@ config_scalar_equals(const T& lhs, const T& rhs) {
 
 static inline bool
 config_scalar_equals(float lhs, float rhs) {
+    if ((dsd_double_kind_of(lhs, NULL) == DSD_DOUBLE_ZERO) != (dsd_double_kind_of(rhs, NULL) == DSD_DOUBLE_ZERO)) {
+        return false; /* zero and nonzero are different settings, as for doubles below */
+    }
     return std::fabs(lhs - rhs) <= std::numeric_limits<float>::epsilon() || (std::isnan(lhs) && std::isnan(rhs));
 }
 
 static inline bool
 config_scalar_equals(double lhs, double rhs) {
+    /* Zero and a nonzero value are different settings however small the value (issue #1037: a P25 error hold of
+       1e-20 enables it, 0 disables it); otherwise values closer than DBL_EPSILON are one setting. */
+    if ((dsd_double_kind_of(lhs, NULL) == DSD_DOUBLE_ZERO) != (dsd_double_kind_of(rhs, NULL) == DSD_DOUBLE_ZERO)) {
+        return false;
+    }
     return std::fabs(lhs - rhs) <= std::numeric_limits<double>::epsilon() || (std::isnan(lhs) && std::isnan(rhs));
 }
 

@@ -34,6 +34,11 @@ using c_locale_t = _locale_t;
 c_locale_t
 c_numeric_locale() {
     static const c_locale_t loc = _create_locale(LC_NUMERIC, "C");
+#ifdef DSD_NEO_TEST_HOOKS
+    if (g_test_fail_init.load(std::memory_order_relaxed) != 0) {
+        return static_cast<c_locale_t>(0);
+    }
+#endif
     return loc;
 }
 #else
@@ -42,6 +47,11 @@ using c_locale_t = locale_t;
 c_locale_t
 c_numeric_locale() {
     static const c_locale_t loc = newlocale(LC_NUMERIC_MASK, "C", static_cast<locale_t>(0));
+#ifdef DSD_NEO_TEST_HOOKS
+    if (g_test_fail_init.load(std::memory_order_relaxed) != 0) {
+        return static_cast<c_locale_t>(0); /* as if it could not be made: the init and every conversion fail */
+    }
+#endif
     return loc;
 }
 
@@ -81,11 +91,6 @@ dsd_c_numeric_test_fail_init(int fail) {
 
 extern "C" int
 dsd_c_numeric_init(void) {
-#ifdef DSD_NEO_TEST_HOOKS
-    if (g_test_fail_init.load(std::memory_order_relaxed) != 0) {
-        return -1;
-    }
-#endif
     return c_numeric_locale_exists(c_numeric_locale()) ? 0 : -1;
 }
 
@@ -140,6 +145,30 @@ dsd_format_double_c(char* out, size_t out_size, int significant_digits, double v
         out[copied] = '\0';
     }
     return len;
+}
+
+extern "C" int
+dsd_format_double_round_trip_c(char* out, size_t out_size, double value) {
+    if (out == nullptr && out_size != 0U) {
+        return -1;
+    }
+    if (out_size > 0U) {
+        out[0] = '\0';
+    }
+    for (int digits = 15; digits <= 17; digits++) {
+        char text[64];
+        const int len = dsd_format_double_c(text, sizeof text, digits, value);
+        if (len < 0) {
+            return -1;
+        }
+        char* end = nullptr;
+        errno = 0;
+        const double back = dsd_strtod_c(text, &end);
+        if (end != text && *end == '\0' && errno == 0 && dsd_double_same_bits(back, value)) {
+            return dsd_format_double_c(out, out_size, digits, value);
+        }
+    }
+    return -1;
 }
 
 extern "C" dsd_double_kind

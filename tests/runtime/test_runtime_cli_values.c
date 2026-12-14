@@ -23,6 +23,7 @@
 #include <dsd-neo/runtime/config.h>
 #include <dsd-neo/runtime/fp_mode.h>
 #include <errno.h>
+#include <fenv.h>
 #include <locale.h>
 #include <math.h>
 #include <stdio.h>
@@ -649,12 +650,28 @@ test_numbers_reach_the_runtime_config(void) {
 
     /* S2: the smallest normal values are taken, and their session text reads back as the same double, so the runtime
        sets them (a subnormal, refused above, would have been written as text strtod refuses). */
-    {
+    /* Gate r4: compared by bits, and once more with FTZ/DAZ on, where a subtraction of two tiny values can be 0. */
+    for (int ftz = 0; ftz < 2; ftz++) {
+#if !DSD_RUNTIME_FP_MODE_HAVE_MXCSR
+        if (ftz) {
+            break;
+        }
+#endif
         const char* const args[] = {"dsd-neo", "--auto-ppm-snr",        "2.2250738585072014e-308",  "--p25-vc-grace",
                                     "1e-300",  "--input-level-warn-db", "-2.2250738585072014e-308", NULL};
         dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
         cli_run run;
-        if (cli_parse(args, NULL, &run) != 0) {
+#if DSD_RUNTIME_FP_MODE_HAVE_MXCSR
+        const unsigned int saved_csr = _mm_getcsr();
+        if (ftz) {
+            _mm_setcsr(saved_csr | DSD_RUNTIME_FP_MODE_FTZ_DAZ_BITS);
+        }
+#endif
+        const int parsed = cli_parse(args, NULL, &run);
+#if DSD_RUNTIME_FP_MODE_HAVE_MXCSR
+        _mm_setcsr(saved_csr);
+#endif
+        if (parsed != 0) {
             return 1;
         }
         const dsdneoRuntimeConfig* c = dsd_neo_get_config(); /* as the parse published it */
@@ -668,7 +685,7 @@ test_numbers_reach_the_runtime_config(void) {
             char* end = NULL;
             errno = 0;
             const double back = v != NULL ? dsd_strtod_c(v, &end) : 1.0;
-            ok = v != NULL && end != v && *end == '\0' && errno == 0 && !num_off(back, want[k], 0.0);
+            ok = v != NULL && end != v && *end == '\0' && errno == 0 && dsd_double_same_bits(back, want[k]);
         }
         rc |= num_check("the smallest normal values read back", ok, &run);
         cli_free(&run);
@@ -1439,6 +1456,120 @@ test_calculator_map_is_the_last_word(void) {
     return rc;
 }
 
+/* Gate r4: an override is written with the shortest text that reads back as the same double, checked by reading it
+   back, so a host rounding mode cannot hand the runtime another value: under FE_DOWNWARD the smallest normal double
+   was written as text the runtime refused, and the SNR fell back to 6 dB while the parse said it took it. Each line is
+   either refused, or its override reads back as the very value the parse read, and the runtime takes it (snapshots
+   still treat values closer than DBL_EPSILON as one, a decided limit). Skipped where <fenv.h> has no directed
+   rounding. */
+static int
+test_overrides_exact_under_any_rounding(void) {
+#if defined(FE_DOWNWARD) && defined(FE_UPWARD)
+    static const char* const values[] = {"2.2250738585072014e-308", "0.1", "40.05", "1e-300", "59.999999999999993"};
+    static const int modes[] = {FE_DOWNWARD, FE_UPWARD, FE_TOWARDZERO};
+    int rc = 0;
+    for (size_t m = 0; m < sizeof modes / sizeof modes[0]; m++) {
+        for (size_t i = 0; i < sizeof values / sizeof values[0]; i++) {
+            const char* const args[] = {"dsd-neo", "--auto-ppm-snr", values[i], NULL};
+            dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
+            const int saved_round = fegetround();
+            (void)fesetround(modes[m]);
+            cli_run run;
+            const int parsed = cli_parse(args, NULL, &run);
+            /* what the parse read, and what its override reads back as, both in the same mode */
+            char* end = NULL;
+            const double want = dsd_strtod_c(values[i], &end);
+            char text[64];
+            const char* written = dsd_env_read("DSD_NEO_AUTO_PPM_SNR_DB", text, sizeof text);
+            const double back = written != NULL ? dsd_strtod_c(written, &end) : 0.0;
+            (void)fesetround(saved_round);
+            if (parsed != 0) {
+                return 1;
+            }
+            const dsdneoRuntimeConfig* c = dsd_neo_get_config();
+            const int exact = run.rc == DSD_PARSE_CONTINUE && written != NULL && dsd_double_same_bits(back, want)
+                              && c != NULL && c->auto_ppm_snr_db_is_set;
+            const int refused = run.rc == DSD_PARSE_ERROR && run.exit_rc == 1;
+            if (!exact && !refused) {
+                DSD_FPRINTF(stderr, "rounding mode %zu, --auto-ppm-snr %s: rc %d, written %s, published set %d\n", m,
+                            values[i], run.rc, written ? written : "-", c ? c->auto_ppm_snr_db_is_set : 0);
+                rc = 1;
+            }
+            cli_free(&run);
+        }
+    }
+    dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
+    dsd_neo_config_init();
+    return rc;
+#else
+    printf("RUNTIME_CLI_VALUES: no directed rounding in <fenv.h>; the rounding-mode check is skipped\n");
+    return 0;
+#endif
+}
+
+/* Gate r4: a success notice says the value applied as it reads back exactly ("%g" said 10% for 10.00001 %, which
+   does not extend a call averaging 10 %). */
+static int
+test_notices_say_the_exact_value(void) {
+    const char* const args[] = {"dsd-neo", "--p25-p1-err-hold-pct", "10.00001", "--input-level-warn-db", "-40.00001",
+                                NULL};
+    dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
+    cli_run run;
+    if (cli_parse(args, NULL, &run) != 0) {
+        return 1;
+    }
+    int rc = num_check("the exact threshold in the notices",
+                       strstr(run.cap.err, "Error-hold threshold set to 10.00001%") != NULL
+                           && strstr(run.cap.err, "Low input warning threshold: -40.00001 dBFS") != NULL,
+                       &run);
+    cli_free(&run);
+    dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
+    return rc;
+}
+
+/* Gate r4: a config save whose number cannot be written fails and leaves the file as it was. A direct library caller
+   that never ran dsd_c_numeric_init() reaches it when the "C" locale cannot be made: the save used to succeed with
+   "input_warn_db = .0". */
+static int
+test_config_save_fails_without_a_number(void) {
+    char path[DSD_TEST_PATH_MAX];
+    const int fd = dsd_test_mkstemp(path, sizeof path, "runtime_cli_values_save");
+    if (fd < 0) {
+        return 1;
+    }
+    static const char k_kept[] = "[input]\ninput_warn_db = -30.0\n";
+    int rc = (size_t)dsd_write(fd, k_kept, sizeof k_kept - 1U) == sizeof k_kept - 1U ? 0 : 1;
+    dsd_close(fd);
+    dsdneoUserConfig* cfg = (dsdneoUserConfig*)calloc(1, sizeof *cfg);
+    if (cfg == NULL) {
+        (void)dsd_remove_file(path);
+        return 1;
+    }
+    dsd_user_config_init(cfg);
+    cfg->has_input = 1;
+    cfg->input_source = DSDCFG_INPUT_RTL;
+    cfg->input_warn_db = -40.05;
+    cfg->input_warn_db_is_set = 1;
+    dsd_c_numeric_test_fail_init(1);
+    const int saved = dsd_user_config_save_atomic(path, cfg);
+    dsd_c_numeric_test_fail_init(0);
+    char back[256];
+    FILE* fp = dsd_fopen_existing_regular_file(path, "rb");
+    size_t got = 0;
+    if (fp != NULL) {
+        got = fread(back, 1U, sizeof back - 1U, fp);
+        (void)fclose(fp);
+    }
+    back[got] = '\0';
+    if (saved == 0 || strcmp(back, k_kept) != 0) {
+        DSD_FPRINTF(stderr, "a save without a number: rc %d, file now:\n%s\n", saved, back);
+        rc = 1;
+    }
+    free(cfg);
+    (void)dsd_remove_file(path);
+    return rc;
+}
+
 /* The help: --rdio-api-url says it needs its URL, -m lists every letter it takes, and no example fails to parse (the
    -fP example passed -S 'Hello World', which is no keystream). */
 static int
@@ -1522,6 +1653,9 @@ main(void) {
     rc |= test_numbers_ignore_the_numeric_locale();
     rc |= test_c_numeric_contract();
     rc |= test_start_stops_without_a_c_locale();
+    rc |= test_overrides_exact_under_any_rounding();
+    rc |= test_notices_say_the_exact_value();
+    rc |= test_config_save_fails_without_a_number();
     rc |= test_bootstrap_needs_a_published_config();
     rc |= test_calculator_map_is_the_last_word();
     if (rc == 0) {

@@ -12,6 +12,7 @@
 
 #include <cmath>
 #include <dsd-neo/core/opts.h>
+#include <dsd-neo/platform/c_numeric.h>
 #include <dsd-neo/platform/platform.h>
 #include <dsd-neo/platform/threading.h>
 #include <dsd-neo/runtime/config.h>
@@ -2661,6 +2662,29 @@ test_env_subnormals_refused_under_daz(void) {
     return rc;
 }
 
+/* Gate r4: zero and a nonzero value are different settings, however small the value: a snapshot that set the P25
+   error hold to 1e-20 (which enables it) was reused for a later session's 0 (which disables it), since the two are
+   closer than DBL_EPSILON. Two sessions, 1e-20 then 0. */
+static int
+test_snapshot_tells_zero_from_tiny(void) {
+    unset_all_runtime_env();
+    setenv("DSD_NEO_P25P1_ERR_HOLD_PCT", "1e-20", 1);
+    dsd_neo_config_init();
+    const dsdneoRuntimeConfig* tiny = dsd_neo_get_config();
+    setenv("DSD_NEO_P25P1_ERR_HOLD_PCT", "0", 1);
+    dsd_neo_config_init();
+    const dsdneoRuntimeConfig* zero = dsd_neo_get_config();
+    int rc = expect(tiny != zero && zero->p25p1_err_hold_pct_is_set
+                        && dsd_double_kind_of(zero->p25p1_err_hold_pct, nullptr) == DSD_DOUBLE_ZERO,
+                    1704, "a 0 after 1e-20 is a snapshot of its own, holding 0");
+    setenv("DSD_NEO_P25P1_ERR_HOLD_PCT", "1e-20", 1);
+    dsd_neo_config_init();
+    rc |= expect(dsd_neo_get_config() == tiny, 1705, "1e-20 again reuses its own snapshot");
+    unset_all_runtime_env();
+    dsd_neo_config_init();
+    return rc;
+}
+
 int
 main(void) {
     unset_all_runtime_env();
@@ -2848,6 +2872,7 @@ main(void) {
     rc |= test_env_doubles_refuse_non_finite();
     rc |= test_tg_preempt_env();
     rc |= test_env_subnormals_refused_under_daz();
+    rc |= test_snapshot_tells_zero_from_tiny();
     if (rc != 0) {
         return rc;
     }

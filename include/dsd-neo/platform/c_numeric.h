@@ -48,6 +48,14 @@ double dsd_strtod_c(const char* text, char** end);
  */
 int dsd_format_double_c(char* out, size_t out_size, int significant_digits, double value);
 
+/**
+ * @brief @p value as the shortest "%.15g".."%.17g" text that dsd_strtod_c() reads back as the same double, bit for
+ * bit, checked by reading it back: in a host rounding mode other than to-nearest even 17 digits may not read back.
+ * @return its length (@p out holds it, as dsd_format_double_c() fills a buffer), or -1 with @p out "" when no such
+ * text exists in the thread's rounding mode, or there is no "C" locale.
+ */
+int dsd_format_double_round_trip_c(char* out, size_t out_size, double value);
+
 /** @brief What a double is, read from its bits: a floating-point mode that treats subnormals as zero (x86's
  * denormals-are-zero) cannot change the answer, as it changes comparisons. */
 typedef enum {
@@ -66,7 +74,8 @@ dsd_double_kind dsd_double_kind_of(double value, int* negative);
 int dsd_double_same_bits(double a, double b);
 
 #ifdef DSD_NEO_TEST_HOOKS
-/* While @p fail is nonzero, dsd_c_numeric_init() reports that the "C" locale cannot be made. */
+/* While @p fail is nonzero the "C" locale reads as one that could not be made: dsd_c_numeric_init() fails, and so does
+   every conversion. */
 void dsd_c_numeric_test_fail_init(int fail);
 #endif
 
