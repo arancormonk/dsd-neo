@@ -153,6 +153,7 @@ if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
         ui/test_ui_menu_callbacks.c
         ui/test_ui_menu_labels.c
         ${PROJECT_SOURCE_DIR}/src/app_control/actions/actions_audio.c
+        ${PROJECT_SOURCE_DIR}/src/platform/c_numeric.cpp
         ${PROJECT_SOURCE_DIR}/src/runtime/config.cpp
         ${PROJECT_SOURCE_DIR}/src/runtime/decode_clock.c
         ${PROJECT_SOURCE_DIR}/src/runtime/freq_parse.c
@@ -207,6 +208,7 @@ elseif(MSVC)
         ui/test_ui_menu_callbacks.c
         ui/test_ui_menu_labels.c
         ${PROJECT_SOURCE_DIR}/src/app_control/actions/actions_audio.c
+        ${PROJECT_SOURCE_DIR}/src/platform/c_numeric.cpp
         ${PROJECT_SOURCE_DIR}/src/runtime/config.cpp
         ${PROJECT_SOURCE_DIR}/src/runtime/decode_clock.c
         ${PROJECT_SOURCE_DIR}/src/runtime/freq_parse.c
@@ -10062,12 +10064,13 @@ add_test(NAME RUNTIME_CLI_PARSE COMMAND dsd-neo_test_runtime_cli_parse)
 
 # Issue #931: option values the parser refuses (--rdio-api-url without its URL, -m/-x letters, -M) and the help text
 # for them.
-# Issue #1037: compiles config.cpp itself, with the test hooks, for its publication seams (a failed snapshot allocation,
-# a refresh held after it read the environment).
+# Issue #1037: compiles config.cpp and c_numeric.cpp itself, with the test hooks, for their seams (a failed snapshot
+# allocation, a refresh held after it read the environment, a "C" locale that cannot be entered).
 add_executable(
     dsd-neo_test_runtime_cli_values
     runtime/test_runtime_cli_values.c
     ${PROJECT_SOURCE_DIR}/src/runtime/config.cpp
+    ${PROJECT_SOURCE_DIR}/src/platform/c_numeric.cpp
 )
 target_include_directories(
     dsd-neo_test_runtime_cli_values

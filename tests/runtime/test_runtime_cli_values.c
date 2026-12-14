@@ -497,7 +497,11 @@ num_check(const char* what, int ok, const cli_run* run) {
     if (ok) {
         return 0;
     }
-    DSD_FPRINTF(stderr, "%s: rc=%d exit_rc=%d\n%s\n", what, run->rc, run->exit_rc, run->cap.err);
+    if (run == NULL) {
+        DSD_FPRINTF(stderr, "%s: failed\n", what);
+    } else {
+        DSD_FPRINTF(stderr, "%s: rc=%d exit_rc=%d\n%s\n", what, run->rc, run->exit_rc, run->cap.err);
+    }
     return 1;
 }
 
@@ -1254,6 +1258,56 @@ test_subnormal_refused_under_daz(void) {
 #endif
 }
 
+/* Gate r2: the "C"-locale number bridge answers as snprintf() and strtod() do, on every platform: a sizing call and
+   a short buffer get the whole length (the sizing call got -1), and a "C" locale that cannot be made or entered is a
+   failed conversion, never the host locale's reading; the parser refuses then, and an override whose number cannot
+   be written is refused rather than set empty. */
+static int
+test_c_numeric_contract(void) {
+    int rc = 0;
+    char buf[8];
+    rc |= num_check("a sizing call", dsd_format_double_c(NULL, 0U, 17, 1.5) == 3, NULL);
+    rc |= num_check("a short buffer", dsd_format_double_c(buf, 2U, 17, 1.5) == 3 && strcmp(buf, "1") == 0, NULL);
+    rc |= num_check("one byte short", dsd_format_double_c(buf, 3U, 17, 1.5) == 3 && strcmp(buf, "1.") == 0, NULL);
+    rc |= num_check("room enough", dsd_format_double_c(buf, sizeof buf, 17, 1.5) == 3 && strcmp(buf, "1.5") == 0, NULL);
+    rc |= num_check("a digit count outside 1..40", dsd_format_double_c(buf, sizeof buf, 0, 1.5) == -1, NULL);
+    rc |= num_check("no buffer with a size", dsd_format_double_c(NULL, 4U, 17, 1.5) == -1, NULL);
+
+    dsd_c_numeric_test_fail_setup(DSD_C_NUMERIC_SETUP_READ);
+    static const char k_text[] = "1.5";
+    char* end = NULL;
+    errno = 0;
+    const double v = dsd_strtod_c(k_text, &end);
+    rc |= num_check("no locale to read in: nothing converted", end == k_text && errno != 0 && !num_off(v, 0.0, 0.0),
+                    NULL);
+    const char* const read_args[] = {"dsd-neo", "-t", "1.5", NULL};
+    cli_run run;
+    if (cli_parse(read_args, NULL, &run) != 0) {
+        dsd_c_numeric_test_fail_setup(0);
+        return 1;
+    }
+    rc |= cli_refused("-t with no locale to read in", &run, "-t (argument 1): must be");
+    cli_free(&run);
+
+    dsd_c_numeric_test_fail_setup(DSD_C_NUMERIC_SETUP_WRITE);
+    buf[0] = 'x';
+    rc |=
+        num_check("no locale to write in", dsd_format_double_c(buf, sizeof buf, 17, 1.5) == -1 && buf[0] == '\0', NULL);
+    dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
+    const char* const write_args[] = {"dsd-neo", "--p25-vc-grace", "1.5", NULL};
+    if (cli_parse(write_args, NULL, &run) != 0) {
+        dsd_c_numeric_test_fail_setup(0);
+        return 1;
+    }
+    dsd_c_numeric_test_fail_setup(0);
+    char written[32];
+    rc |= cli_refused("an override whose number cannot be written", &run, "could not be formatted");
+    rc |= num_check("nothing written", dsd_env_read("DSD_NEO_P25_VC_GRACE", written, sizeof written) == NULL, &run);
+    cli_free(&run);
+    dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
+    return rc;
+}
+
 /* The help: --rdio-api-url says it needs its URL, -m lists every letter it takes, and no example fails to parse (the
    -fP example passed -S 'Hello World', which is no keystream). */
 static int
@@ -1335,6 +1389,7 @@ main(void) {
     rc |= test_failed_read_is_refused();
     rc |= test_subnormal_refused_under_daz();
     rc |= test_numbers_ignore_the_numeric_locale();
+    rc |= test_c_numeric_contract();
     if (rc == 0) {
         printf("RUNTIME_CLI_VALUES: OK\n");
     }

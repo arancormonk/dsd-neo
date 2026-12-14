@@ -268,7 +268,12 @@ cli_env_override(const char* name, const char* value) {
 static int
 cli_env_override_number(const char* name, double value, int* out_exit_rc) {
     char buf[40];
-    (void)dsd_format_double_c(buf, sizeof buf, 17, value);
+    const int len = dsd_format_double_c(buf, sizeof buf, 17, value);
+    if (len < 0 || (size_t)len >= sizeof buf) {
+        LOG_ERROR("Could not write %s for this session (the number could not be formatted)\n", name);
+        cli_set_exit_rc(out_exit_rc, 1);
+        return -1;
+    }
     if (cli_env_override(name, buf) != 0) {
         cli_set_exit_rc(out_exit_rc, 1);
         return -1;
