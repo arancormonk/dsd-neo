@@ -397,15 +397,19 @@ test_configured_step_and_anchor_are_accepted(void) {
     clear_dmr_t3_env();
 }
 
-/* Gate r2: a row's frequency is its first numeric field, read in the "C" locale. A field that only starts with a
-   number ("451abc") is no frequency, and under a comma-decimal locale a MHz row (451.0125) is still read whole: it was
-   cut to 451 MHz there, so two rows became one map entry, against an anchor the command line reads with a point. The
-   locale part is skipped, with a note, when no comma-decimal locale is installed. */
+/* Gate r2/r3: a row's frequency is read as it always was (from the row's first digit or sign, as strtod() reads on
+   from there: a quoted field, and a UTF-8 byte-order mark ahead of the first row, read as on main), only in the "C"
+   locale: under a comma-decimal locale 451.0125 and 451.0250 were cut to 451 MHz and made one map entry, against an
+   anchor the command line reads with a '.'. The locale rows are skipped, with a note, when no comma-decimal locale is
+   installed. */
 static void
-test_rows_read_whole_fields_in_the_c_locale(void) {
+test_rows_read_in_the_c_locale(void) {
     set_anchor("451.0125", "10", "12500");
-    expect_ok("f\n451.0125\nA,451.0250 MHz\n451abc\nB;451.0375;x\n",
-              "lcn,freq\n10,451012500\n11,451025000\n12,451037500\n");
+    expect_ok("A,\"451.0125\",10\nB,\"451.0250\",11\n", "lcn,freq\n10,451012500\n11,451025000\n");
+    expect_ok("\xEF\xBB\xBF"
+              "451.0000\n451.0125\n451.0250\n",
+              "lcn,freq\n9,451000000\n10,451012500\n11,451025000\n");
+    expect_ok("f\n451.0125 MHz\n451.0250;x\n", "lcn,freq\n10,451012500\n11,451025000\n");
 
     static const char* const comma_locales[] = {"de_DE.UTF-8", "de_DE.utf8", "fr_FR.UTF-8", "fr_FR.utf8", "de_DE"};
     const char* chosen = NULL;
@@ -420,6 +424,7 @@ test_rows_read_whole_fields_in_the_c_locale(void) {
         printf("RUNTIME_DMR_T3_LCN_CALC: no comma-decimal locale installed; the locale rows are skipped\n");
     } else {
         expect_ok("f\n451.0125\n451.0250\n", "lcn,freq\n10,451012500\n11,451025000\n");
+        expect_ok("A,\"451.0125\",10\nB,\"451.0250\",11\n", "lcn,freq\n10,451012500\n11,451025000\n");
     }
     (void)setlocale(LC_NUMERIC, "C");
     clear_dmr_t3_env();
@@ -496,7 +501,7 @@ main(void) {
     test_row_limit_counts_the_line_ending();
     test_invalid_supplied_settings_are_errors();
     test_lcn_settings_are_checked_when_read();
-    test_rows_read_whole_fields_in_the_c_locale();
+    test_rows_read_in_the_c_locale();
     printf("RUNTIME_DMR_T3_LCN_CALC: OK\n");
     return 0;
 }
