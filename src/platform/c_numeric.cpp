@@ -5,13 +5,14 @@
 
 /* Numbers in the "C" locale (<dsd-neo/platform/c_numeric.h>): POSIX switches the calling thread to a "C" LC_NUMERIC
    locale for the call (uselocale(), which glibc, bionic, musl and macOS all have); Windows passes one to the _l
-   functions. The locale is made once, on first use. */
+   functions. The locale is made once (dsd_c_numeric_init(), or the first conversion). */
 
 #include <dsd-neo/core/safe_api.h>
 #include <dsd-neo/platform/c_numeric.h>
 #include <dsd-neo/platform/platform.h>
 
 #include <cerrno>
+#include <cstdint>
 #include <cstdlib>
 #include <locale.h>
 #ifdef DSD_NEO_TEST_HOOKS
@@ -24,57 +25,36 @@
 namespace {
 
 #ifdef DSD_NEO_TEST_HOOKS
-/* DSD_C_NUMERIC_TEST_FAIL_*: the setups that fail, as if the "C" locale could not be made or entered. */
-std::atomic<int> g_test_fail_setup{0};
+std::atomic<int> g_test_fail_init{0};
 #endif
-
-bool
-c_numeric_setup_fails(int which) {
-#ifdef DSD_NEO_TEST_HOOKS
-    return (g_test_fail_setup.load(std::memory_order_relaxed) & which) != 0;
-#else
-    (void)which;
-    return false;
-#endif
-}
 
 #if DSD_PLATFORM_WIN_NATIVE
-/* The "C" numeric locale, made once; NULL when it could not be. */
-_locale_t
+using c_locale_t = _locale_t;
+
+c_locale_t
 c_numeric_locale() {
-    static const _locale_t loc = _create_locale(LC_NUMERIC, "C");
+    static const c_locale_t loc = _create_locale(LC_NUMERIC, "C");
     return loc;
 }
 #else
-/* The "C" numeric locale, made once; (locale_t)0 when it could not be. */
-locale_t
+using c_locale_t = locale_t;
+
+c_locale_t
 c_numeric_locale() {
-    static const locale_t loc = newlocale(LC_NUMERIC_MASK, "C", static_cast<locale_t>(0));
+    static const c_locale_t loc = newlocale(LC_NUMERIC_MASK, "C", static_cast<locale_t>(0));
     return loc;
 }
 
-/* The calling thread in the "C" numeric locale for its lifetime, when entered() says so; errno is kept across the
-   switch back. */
+/* The calling thread in the "C" numeric locale @p loc (one that exists) for its lifetime; errno is kept across the
+   switch back. uselocale() fails only for a locale that does not exist. */
 class c_numeric_scope {
   public:
-    explicit c_numeric_scope(int which) : m_previous(static_cast<locale_t>(0)) {
-        const locale_t loc = c_numeric_locale();
-        if (loc != static_cast<locale_t>(0) && !c_numeric_setup_fails(which)) {
-            m_previous = uselocale(loc);
-        }
-    }
+    explicit c_numeric_scope(locale_t loc) : m_previous(uselocale(loc)) {}
 
     ~c_numeric_scope() {
-        if (entered()) {
-            const int saved_errno = errno;
-            (void)uselocale(m_previous);
-            errno = saved_errno;
-        }
-    }
-
-    bool
-    entered() const {
-        return m_previous != static_cast<locale_t>(0);
+        const int saved_errno = errno;
+        (void)uselocale(m_previous);
+        errno = saved_errno;
     }
 
     c_numeric_scope(const c_numeric_scope&) = delete;
@@ -85,74 +65,73 @@ class c_numeric_scope {
 };
 #endif
 
+bool
+c_numeric_locale_exists(c_locale_t loc) {
+    return loc != static_cast<c_locale_t>(0);
+}
+
 } // namespace
 
 #ifdef DSD_NEO_TEST_HOOKS
 extern "C" void
-dsd_c_numeric_test_fail_setup(int which) {
-    g_test_fail_setup.store(which, std::memory_order_relaxed);
+dsd_c_numeric_test_fail_init(int fail) {
+    g_test_fail_init.store(fail, std::memory_order_relaxed);
 }
 #endif
 
-/* No "C" locale to read in: nothing is converted (as strtod() reports it, *end == text), never the host locale's
-   reading of the text. */
-static double
-c_numeric_no_conversion(const char* text, char** end) {
-    if (end != nullptr) {
-        *end = const_cast<char*>(text);
+extern "C" int
+dsd_c_numeric_init(void) {
+#ifdef DSD_NEO_TEST_HOOKS
+    if (g_test_fail_init.load(std::memory_order_relaxed) != 0) {
+        return -1;
     }
-    errno = ENOMEM;
-    return 0.0;
+#endif
+    return c_numeric_locale_exists(c_numeric_locale()) ? 0 : -1;
 }
 
 extern "C" double
 dsd_strtod_c(const char* text, char** end) {
-#if DSD_PLATFORM_WIN_NATIVE
-    const _locale_t loc = c_numeric_locale();
-    if (loc == nullptr || c_numeric_setup_fails(DSD_C_NUMERIC_SETUP_READ)) {
-        return c_numeric_no_conversion(text, end);
+    const c_locale_t loc = c_numeric_locale();
+    if (!c_numeric_locale_exists(loc)) {
+        if (end != nullptr) {
+            *end = const_cast<char*>(text); /* nothing converted: the value is refused as no number */
+        }
+        return 0.0;
     }
+#if DSD_PLATFORM_WIN_NATIVE
     return _strtod_l(text, end, loc);
 #else
-    const c_numeric_scope scope(DSD_C_NUMERIC_SETUP_READ);
-    if (!scope.entered()) {
-        return c_numeric_no_conversion(text, end);
-    }
+    const c_numeric_scope scope(loc);
     return std::strtod(text, end);
-#endif
-}
-
-/* @p value as "%.*g" in the "C" locale into @p buf: its length, or -1 when the locale cannot be entered. */
-static int
-c_numeric_format(char* buf, size_t buf_size, int significant_digits, double value) {
-#if DSD_PLATFORM_WIN_NATIVE
-    const _locale_t loc = c_numeric_locale();
-    if (loc == nullptr || c_numeric_setup_fails(DSD_C_NUMERIC_SETUP_WRITE)) {
-        return -1;
-    }
-    return _snprintf_s_l(buf, buf_size, _TRUNCATE, "%.*g", loc, significant_digits, value);
-#else
-    const c_numeric_scope scope(DSD_C_NUMERIC_SETUP_WRITE);
-    if (!scope.entered()) {
-        return -1;
-    }
-    return DSD_SNPRINTF(buf, buf_size, "%.*g", significant_digits, value);
 #endif
 }
 
 extern "C" int
 dsd_format_double_c(char* out, size_t out_size, int significant_digits, double value) {
-    if ((out == nullptr && out_size != 0U) || significant_digits < 1 || significant_digits > 40) {
+    if (out == nullptr && out_size != 0U) {
+        return -1;
+    }
+    if (out_size > 0U) {
+        out[0] = '\0'; /* what a refusal leaves */
+    }
+    const c_locale_t loc = c_numeric_locale();
+    if (significant_digits < 1 || significant_digits > 40 || !c_numeric_locale_exists(loc)) {
         return -1;
     }
     /* Formatted whole first (40 digits, a sign, a point and an exponent fit), then copied as snprintf() would: the
-       same return on every platform, a sizing call (NULL, 0) and a short buffer included. */
+       same return on every platform, a sizing call (NULL, 0) and a short buffer included (Windows' _snprintf_s_l
+       returns -1 when it truncates). */
     char text[64];
-    const int len = c_numeric_format(text, sizeof text, significant_digits, value);
+#if DSD_PLATFORM_WIN_NATIVE
+    const int len = _snprintf_s_l(text, sizeof text, _TRUNCATE, "%.*g", loc, significant_digits, value);
+#else
+    int len = -1;
+    {
+        const c_numeric_scope scope(loc);
+        len = DSD_SNPRINTF(text, sizeof text, "%.*g", significant_digits, value);
+    }
+#endif
     if (len < 0 || static_cast<size_t>(len) >= sizeof text) {
-        if (out_size > 0U) {
-            out[0] = '\0';
-        }
         return -1;
     }
     if (out_size > 0U) {
@@ -161,4 +140,31 @@ dsd_format_double_c(char* out, size_t out_size, int significant_digits, double v
         out[copied] = '\0';
     }
     return len;
+}
+
+extern "C" dsd_double_kind
+dsd_double_kind_of(double value, int* negative) {
+    uint64_t bits = 0;
+    DSD_MEMCPY(&bits, &value, sizeof bits);
+    if (negative != nullptr) {
+        *negative = (bits >> 63U) != 0U ? 1 : 0;
+    }
+    const uint64_t exponent = (bits >> 52U) & 0x7FFU;
+    const uint64_t significand = bits & 0x000FFFFFFFFFFFFFULL;
+    if (exponent == 0x7FFU) {
+        return significand != 0U ? DSD_DOUBLE_NAN : DSD_DOUBLE_INFINITE;
+    }
+    if (exponent == 0U) {
+        return significand != 0U ? DSD_DOUBLE_SUBNORMAL : DSD_DOUBLE_ZERO;
+    }
+    return DSD_DOUBLE_NORMAL;
+}
+
+extern "C" int
+dsd_double_same_bits(double a, double b) {
+    uint64_t abits = 0;
+    uint64_t bbits = 0;
+    DSD_MEMCPY(&abits, &a, sizeof abits);
+    DSD_MEMCPY(&bbits, &b, sizeof bbits);
+    return abits == bbits ? 1 : 0;
 }

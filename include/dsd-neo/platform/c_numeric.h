@@ -5,11 +5,22 @@
 
 /**
  * @file
- * @brief Numbers read and written in the "C" locale, whatever LC_NUMERIC the process runs under.
+ * @brief Numbers read and written in the "C" locale, whatever LC_NUMERIC the process runs under, and the class of a
+ * double read from its bits, whatever floating-point mode the thread runs in.
  *
  * The decoder runs inside hosts that set LC_NUMERIC from the system (Qt does), where strtod() stops at a '.' and
- * printf() writes a ','. Command-line numbers, the session overrides written from them and the environment readers
- * that read those back always use a '.' (issue #1037).
+ * printf() writes a ','. Command-line numbers, the session overrides written from them, the environment readers that
+ * read those back and the config file's numbers always use a '.' (issue #1037).
+ *
+ * The "C" locale is made once. dsd_runtime_bootstrap(), dsd_runtime_check_start_argv() and dsd_parse_args() make it
+ * first (dsd_c_numeric_init()) and refuse to go on, exit 1, when it cannot be made: after that the conversions below
+ * cannot fail for want of it. A direct library caller that converts without them should call dsd_c_numeric_init()
+ * first; otherwise the first conversion makes the locale, and if that fails every conversion fails closed:
+ * dsd_strtod_c() converts nothing (*end == text, so the value is refused as no number) and dsd_format_double_c()
+ * returns -1 with an empty buffer. The host locale is never used instead.
+ *
+ * The implementation keeps IEEE semantics (-fno-fast-math, /fp:precise): built with fast-math, an LTO build carries
+ * its "never NaN or infinite" result into the readers that refuse those values and folds their checks away.
  */
 
 #ifndef DSD_NEO_INCLUDE_DSD_NEO_PLATFORM_C_NUMERIC_H_
@@ -21,26 +32,42 @@
 extern "C" {
 #endif
 
-/** @brief strtod() in the "C" locale: errno and @p end as strtod() sets them. When the "C" locale cannot be made or
- * entered, nothing is converted (*@p end == @p text, errno ENOMEM): never the host locale's reading. */
+/** @brief Make the "C" numeric locale, once; idempotent and cheap after the first call.
+ * @return 0, or -1 when it cannot be made (startup stops then). */
+int dsd_c_numeric_init(void);
+
+/** @brief strtod() in the "C" locale: errno and @p end as strtod() sets them (see the file note for a caller that did
+ * not run dsd_c_numeric_init()). */
 double dsd_strtod_c(const char* text, char** end);
 
 /**
  * @brief @p value as "%.*g" with @p significant_digits (1..40; 17 reads back as the same double, 6 is "%g") in the "C"
  * locale, with snprintf()'s return on every platform: the length of the whole text, also for a sizing call (@p out
  * NULL, @p out_size 0) and a buffer too short for it (which gets as much as fits, NUL-terminated).
- * @return that length, or -1 (@p out "" when it has room) for a digit count outside 1..40 or when the "C" locale
- * cannot be made or entered.
+ * @return that length, or -1 (@p out "" when it has room) for a digit count outside 1..40 or no "C" locale.
  */
 int dsd_format_double_c(char* out, size_t out_size, int significant_digits, double value);
 
-/** The "C" locale setups a test can fail (dsd_c_numeric_test_fail_setup()): reading, writing. */
-#define DSD_C_NUMERIC_SETUP_READ  1
-#define DSD_C_NUMERIC_SETUP_WRITE 2
+/** @brief What a double is, read from its bits: a floating-point mode that treats subnormals as zero (x86's
+ * denormals-are-zero) cannot change the answer, as it changes comparisons. */
+typedef enum {
+    DSD_DOUBLE_ZERO = 0,  /**< +0 or -0 */
+    DSD_DOUBLE_SUBNORMAL, /**< exponent 0, significand not 0 */
+    DSD_DOUBLE_NORMAL,
+    DSD_DOUBLE_INFINITE,
+    DSD_DOUBLE_NAN,
+} dsd_double_kind;
+
+/** @brief @p value's kind, and its sign bit in *@p negative (may be NULL; -0 and -NaN count as negative). */
+dsd_double_kind dsd_double_kind_of(double value, int* negative);
+
+/** @brief Nonzero when @p a and @p b are the same double, bit for bit (no subtraction, which flush-to-zero can make 0
+ * for two different values). */
+int dsd_double_same_bits(double a, double b);
 
 #ifdef DSD_NEO_TEST_HOOKS
-/* The "C" locale setups that fail from now on, DSD_C_NUMERIC_SETUP_* or'd (0 none). */
-void dsd_c_numeric_test_fail_setup(int which);
+/* While @p fail is nonzero, dsd_c_numeric_init() reports that the "C" locale cannot be made. */
+void dsd_c_numeric_test_fail_init(int fail);
 #endif
 
 #ifdef __cplusplus

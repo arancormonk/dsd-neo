@@ -12,6 +12,7 @@
 #include <dsd-neo/dsp/real_if.h>
 #include <dsd-neo/io/iq_net_spec.h>
 #include <dsd-neo/platform/audio.h>
+#include <dsd-neo/platform/c_numeric.h>
 #include <dsd-neo/platform/env.h>
 #include <dsd-neo/platform/posix_compat.h>
 #include <dsd-neo/runtime/analog_channel.h>
@@ -1203,6 +1204,12 @@ dsd_runtime_check_start_argv(int argc, char** argv, char* msg, size_t msg_size) 
     if (msg != NULL && msg_size > 0U) {
         msg[0] = '\0';
     }
+    if (dsd_c_numeric_init() != 0) { /* before anything reads a number (issue #1037) */
+        if (msg != NULL && msg_size > 0U) {
+            DSD_SNPRINTF(msg, msg_size, "%s", "the C numeric locale could not be set up; no number can be read");
+        }
+        return 1;
+    }
     int readable = argc >= 1 && argv != NULL;
     for (int i = 0; readable && i < argc; i++) {
         readable = argv[i] != NULL; /* the pre-scan reads every counted element */
@@ -1296,6 +1303,28 @@ bootstrap_parse_and_apply(dsd_opts* opts, dsd_state* state, int argc, char** arg
                                                                                    : DSD_BOOTSTRAP_ERROR;
 }
 
+/* The "C" numeric locale every number of the start is read and written in, made before anything parses (issue
+   #1037): 1, logged, when it cannot be made, and the start stops. */
+static int
+bootstrap_refuse_without_c_numeric(int* out_exit_rc) {
+    if (dsd_c_numeric_init() == 0) {
+        return 0;
+    }
+    LOG_ERROR("the C numeric locale could not be set up; no number can be read\n");
+    bootstrap_set_exit_rc(out_exit_rc, 1);
+    return 1;
+}
+
+/* 1 (exit 1) when the start cannot begin: no options, state or argv to work on, or no "C" numeric locale. */
+static int
+bootstrap_refuse_start(int argc, char** argv, const dsd_opts* opts, const dsd_state* state, int* out_exit_rc) {
+    if (!opts || !state || argc < 0 || !argv) {
+        bootstrap_set_exit_rc(out_exit_rc, 1);
+        return 1;
+    }
+    return bootstrap_refuse_without_c_numeric(out_exit_rc);
+}
+
 int
 dsd_runtime_bootstrap(int argc, char** argv, dsd_opts* opts, dsd_state* state, int* out_argc_effective,
                       int* out_exit_rc) {
@@ -1303,8 +1332,7 @@ dsd_runtime_bootstrap(int argc, char** argv, dsd_opts* opts, dsd_state* state, i
        session after another in one process, and none may inherit the options, INI keys or toggles of the last
        (#782). */
     dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
-    if (!opts || !state || argc < 0 || !argv) {
-        bootstrap_set_exit_rc(out_exit_rc, 1);
+    if (bootstrap_refuse_start(argc, argv, opts, state, out_exit_rc)) {
         return DSD_BOOTSTRAP_ERROR;
     }
 

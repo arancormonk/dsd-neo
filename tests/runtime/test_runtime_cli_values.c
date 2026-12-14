@@ -1258,10 +1258,9 @@ test_subnormal_refused_under_daz(void) {
 #endif
 }
 
-/* Gate r2: the "C"-locale number bridge answers as snprintf() and strtod() do, on every platform: a sizing call and
-   a short buffer get the whole length (the sizing call got -1), and a "C" locale that cannot be made or entered is a
-   failed conversion, never the host locale's reading; the parser refuses then, and an override whose number cannot
-   be written is refused rather than set empty. */
+/* Gate r2/r3: the "C"-locale number bridge answers as snprintf() does, on every platform: a sizing call and a short
+   buffer get the whole length (the sizing call got -1), and a refusal (a digit count outside 1..40) leaves the
+   buffer empty. */
 static int
 test_c_numeric_contract(void) {
     int rc = 0;
@@ -1270,41 +1269,68 @@ test_c_numeric_contract(void) {
     rc |= num_check("a short buffer", dsd_format_double_c(buf, 2U, 17, 1.5) == 3 && strcmp(buf, "1") == 0, NULL);
     rc |= num_check("one byte short", dsd_format_double_c(buf, 3U, 17, 1.5) == 3 && strcmp(buf, "1.") == 0, NULL);
     rc |= num_check("room enough", dsd_format_double_c(buf, sizeof buf, 17, 1.5) == 3 && strcmp(buf, "1.5") == 0, NULL);
-    rc |= num_check("a digit count outside 1..40", dsd_format_double_c(buf, sizeof buf, 0, 1.5) == -1, NULL);
-    rc |= num_check("no buffer with a size", dsd_format_double_c(NULL, 4U, 17, 1.5) == -1, NULL);
-
-    dsd_c_numeric_test_fail_setup(DSD_C_NUMERIC_SETUP_READ);
-    static const char k_text[] = "1.5";
-    char* end = NULL;
-    errno = 0;
-    const double v = dsd_strtod_c(k_text, &end);
-    rc |= num_check("no locale to read in: nothing converted", end == k_text && errno != 0 && !num_off(v, 0.0, 0.0),
+    DSD_SNPRINTF(buf, sizeof buf, "%s", "value");
+    rc |= num_check("a digit count outside 1..40, buffer emptied",
+                    dsd_format_double_c(buf, sizeof buf, 0, 1.5) == -1 && buf[0] == '\0', NULL);
+    DSD_SNPRINTF(buf, sizeof buf, "%s", "value");
+    rc |= num_check("41 digits, buffer emptied", dsd_format_double_c(buf, sizeof buf, 41, 1.5) == -1 && buf[0] == '\0',
                     NULL);
-    const char* const read_args[] = {"dsd-neo", "-t", "1.5", NULL};
-    cli_run run;
-    if (cli_parse(read_args, NULL, &run) != 0) {
-        dsd_c_numeric_test_fail_setup(0);
-        return 1;
-    }
-    rc |= cli_refused("-t with no locale to read in", &run, "-t (argument 1): must be");
-    cli_free(&run);
+    rc |= num_check("no buffer with a size", dsd_format_double_c(NULL, 4U, 17, 1.5) == -1, NULL);
+    return rc;
+}
 
-    dsd_c_numeric_test_fail_setup(DSD_C_NUMERIC_SETUP_WRITE);
-    buf[0] = 'x';
-    rc |=
-        num_check("no locale to write in", dsd_format_double_c(buf, sizeof buf, 17, 1.5) == -1 && buf[0] == '\0', NULL);
-    dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
-    const char* const write_args[] = {"dsd-neo", "--p25-vc-grace", "1.5", NULL};
-    if (cli_parse(write_args, NULL, &run) != 0) {
-        dsd_c_numeric_test_fail_setup(0);
+/* Gate r3 (the maintainer's "fail startup once"): the "C" numeric locale is made before anything parses, and a start
+   whose locale cannot be made stops, exit 1, with a message: the bootstrap, the Android start check and a direct
+   parse. After that no conversion can fail for want of it. */
+static int
+test_start_stops_without_a_c_locale(void) {
+    int rc = 0;
+    dsd_c_numeric_test_fail_init(1);
+    const char* const args[] = {"dsd-neo", "-t", "1.5", NULL};
+    cli_run run;
+    const int parsed = cli_parse(args, NULL, &run);
+    char msg[256];
+    msg[0] = '\0';
+    char a0[] = "dsd-neo";
+    char a1[] = "-t";
+    char a2[] = "1.5";
+    char* start_argv[] = {a0, a1, a2, NULL};
+    const int start_refused = dsd_runtime_check_start_argv(3, start_argv, msg, sizeof msg);
+
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(dsd_opts));
+    dsd_state* state = (dsd_state*)calloc(1, sizeof(dsd_state));
+    cli_capture cap;
+    int boot = -1;
+    int boot_exit = -1;
+    if (opts != NULL && state != NULL && cli_capture_begin(&cap) == 0) {
+        initOpts(opts);
+        initState(state);
+        char* boot_argv[] = {a0, a1, a2, NULL};
+        int argc_effective = 0;
+        boot = dsd_runtime_bootstrap(3, boot_argv, opts, state, &argc_effective, &boot_exit);
+        rc |= cli_capture_end(&cap) == 0 ? 0 : 1;
+        freeState(state);
+    } else {
+        rc = 1;
+    }
+    free(opts);
+    free(state);
+    dsd_c_numeric_test_fail_init(0);
+    if (parsed != 0) {
         return 1;
     }
-    dsd_c_numeric_test_fail_setup(0);
-    char written[32];
-    rc |= cli_refused("an override whose number cannot be written", &run, "could not be formatted");
-    rc |= num_check("nothing written", dsd_env_read("DSD_NEO_P25_VC_GRACE", written, sizeof written) == NULL, &run);
+    rc |= cli_refused("a direct parse without a C locale", &run, "the C numeric locale could not be set up");
     cli_free(&run);
-    dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
+    if (!start_refused || strstr(msg, "the C numeric locale could not be set up") == NULL) {
+        DSD_FPRINTF(stderr, "the start check went on without a C locale: \"%s\"\n", msg);
+        rc = 1;
+    }
+    if (boot != DSD_BOOTSTRAP_ERROR || boot_exit != 1
+        || strstr(cap.err, "the C numeric locale could not be set up") == NULL) {
+        DSD_FPRINTF(stderr, "the bootstrap went on without a C locale: boot %d exit %d\n%s\n", boot, boot_exit,
+                    cap.err);
+        rc = 1;
+    }
     return rc;
 }
 
@@ -1492,6 +1518,7 @@ main(void) {
     rc |= test_subnormal_refused_under_daz();
     rc |= test_numbers_ignore_the_numeric_locale();
     rc |= test_c_numeric_contract();
+    rc |= test_start_stops_without_a_c_locale();
     rc |= test_bootstrap_needs_a_published_config();
     rc |= test_calculator_map_is_the_last_word();
     if (rc == 0) {

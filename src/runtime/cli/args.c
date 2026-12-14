@@ -3917,6 +3917,12 @@ cli_parse_sound_args(int argc, char** argv, dsd_opts* opts, dsd_state* state, in
 
 int
 dsd_parse_args(int argc, char** argv, dsd_opts* opts, dsd_state* state, int* out_argc, int* out_exit_rc) {
+    /* The "C" numeric locale every number here is read and written in, before anything parses (issue #1037). */
+    if (dsd_c_numeric_init() != 0) {
+        LOG_ERROR("the C numeric locale could not be set up; no number can be read\n");
+        cli_set_exit_rc(out_exit_rc, 1);
+        return DSD_PARSE_ERROR;
+    }
     /* The argv's structure first (issue #1037): nothing is applied, opened or run for a refused one. */
     if (dsd_cli_refuse_malformed_argv(argc, argv, out_exit_rc)) {
         return DSD_PARSE_ERROR;

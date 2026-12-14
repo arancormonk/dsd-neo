@@ -2213,6 +2213,21 @@ Tests: `tests/engine/test_engine_trunk_scan.c` (`ENGINE_TRUNK_SCAN`) and
     FIFO through `dsd_stat_path()` and `dsd_open_stream_device_read()`)
   - Directory listing: `dsd_dir_list()` in `include/dsd-neo/platform/file_compat.h`, implemented once per
     platform in `file_compat_posix.c` and `file_compat_win32.c`
+  - Numbers in the "C" locale (issue #1037): `include/dsd-neo/platform/c_numeric.h` (`src/platform/c_numeric.cpp`).
+    `dsd_strtod_c()` and `dsd_format_double_c()` (`"%.*g"`, 1..40 digits, snprintf's return on every platform) read
+    and write with a `.` whatever LC_NUMERIC a host set (Qt sets it from the system): the CLI value pass and parser,
+    the session overrides they write, the runtime config's environment readers, the config file's number parser and
+    renderer, and the DMR Tier III calculator's rows. The locale is made once: `dsd_c_numeric_init()` runs first in
+    `dsd_runtime_bootstrap()`, `dsd_runtime_check_start_argv()` and `dsd_parse_args()`, and a start whose locale
+    cannot be made stops with exit 1 ("fail startup once"); after it no conversion fails for want of the locale. A
+    direct library caller should call it first; without it the first conversion makes the locale, and if that fails
+    every conversion fails closed (no conversion, so the value is refused; the formatter returns -1 and an empty
+    buffer), never a host-locale reading. `dsd_double_kind_of()` (zero, subnormal, normal, infinite, NaN, and the sign)
+    and `dsd_double_same_bits()` read a double's bits, so x86's denormals-are-zero, which makes a comparison see a
+    subnormal as zero, cannot change a verdict: the value pass and the environment readers refuse a non-finite or
+    subnormal value through it, and the config renderer's round trip compares bits. The file keeps IEEE semantics
+    (`-fno-fast-math`, `/fp:precise`): with fast-math, an LTO build carried its "never NaN or infinite" result into
+    `config.cpp` and folded that file's finite checks away.
   - Environment overrides (#782): `include/dsd-neo/platform/env.h` (`src/platform/env.c`) is the program's only
     reader of the process environment, and nothing in the program writes it. On Android's bionic, adding a variable
     can free the `environ` array another thread's `getenv()` is walking, and every `localtime_r()` reads `TZ`.
@@ -2477,6 +2492,9 @@ constants, and Clang also folds an integer bit test on a float it computed or re
   On MSVC, `cmake/MsvcFastMath.cmake` applies `/fp:fast` after all targets are declared, only to sources without an
   explicit source or target `/fp` mode. This preserves the IEEE exceptions without conflicting options and D9025
   warnings; configuration-specific target modes, including PFFFT's Debug `/fp:strict`, take precedence too.
+- A function an IEEE reader calls across translation units keeps IEEE semantics as well when it can return NaN or
+  infinity: with LTO, a fast-math callee's "never NaN or infinite" result reaches its caller's checks
+  (`src/platform/c_numeric.cpp`, whose `dsd_strtod_c()` feeds `config.cpp`).
 - A hot file keeps fast-math and moves its check into a small IEEE translation unit called off the per-sample path
   (`frames/dsd_dibit_reliability.c`, `io/radio/rtl_finite.cpp`); a by-value argument goes through `dsd_fp_opaque_*()`
   first.
