@@ -56,14 +56,14 @@ connect_systems_ee72_key_creation(dsd_state* state, const char* input, int show_
     char hex[32];
     const size_t nhex = csi_collect_hex_digits(input, hex, sizeof(hex));
     if (nhex != 18U) {
-        DSD_FPRINTF(stderr, "DMR EE72 key parse failed: expected 18 hex characters, got %zu\n", nhex);
+        DSD_DIAG_FPRINTF(stderr, "DMR EE72 key parse failed: expected 18 hex characters, got %zu\n", nhex);
         return -1;
     }
 
     uint8_t key[9];
     DSD_MEMSET(key, 0, sizeof(key));
     if (dsd_parse_hex_bytes_exact(hex, nhex, key, sizeof(key)) != 0) {
-        DSD_FPRINTF(stderr, "DMR EE72 key parse failed: invalid hex string\n");
+        DSD_DIAG_FPRINTF(stderr, "DMR EE72 key parse failed: invalid hex string\n");
         return -1;
     }
 

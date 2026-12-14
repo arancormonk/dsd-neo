@@ -346,15 +346,15 @@ ken_dmr_scrambler_keystream_creation(dsd_state* state, char* input, int show_key
         uint32_t parsed = 0U;
         if (!parse_decimal_u32_strict(trim_ascii_ws(input), &parsed)) {
             /* As the other stream-key loaders do: a key that does not parse is refused, never taken as 0. */
-            DSD_FPRINTF(stderr, "DMR Kenwood scrambler key parse failed: expected a decimal key\n");
+            DSD_DIAG_FPRINTF(stderr, "DMR Kenwood scrambler key parse failed: expected a decimal key\n");
             state->ken_sc = 0;
             return;
         }
         lfsr = (int)parsed;
     }
     char key_text[16];
-    DSD_FPRINTF(stderr, "DMR Kenwood 15-bit scrambler key loaded with forced application: %s\n",
-                dsd_secret_format_decimal(key_text, sizeof key_text, show_keys, (unsigned long long)lfsr, 5U));
+    DSD_DIAG_FPRINTF(stderr, "DMR Kenwood 15-bit scrambler key loaded with forced application: %s\n",
+                     dsd_secret_format_decimal(key_text, sizeof key_text, show_keys, (unsigned long long)lfsr, 5U));
 
     for (int i = 0; i < 882; i++) {
         state->static_ks_bits[0][i] = lfsr & 0x1;
@@ -373,7 +373,7 @@ anytone_bp_keystream_creation(dsd_state* state, char* input, int show_keys) {
 
     if (!parse_hex_u16_truncating_strict(trim_ascii_ws(input), &key)) {
         /* As the other stream-key loaders do: a key that does not parse is refused, never taken as 0. */
-        DSD_FPRINTF(stderr, "DMR Anytone BP key parse failed: expected a hexadecimal key\n");
+        DSD_DIAG_FPRINTF(stderr, "DMR Anytone BP key parse failed: expected a hexadecimal key\n");
         state->any_bp = 0;
         return;
     }
@@ -408,8 +408,8 @@ anytone_bp_keystream_creation(dsd_state* state, char* input, int show_keys) {
     }
 
     char key_text[16];
-    DSD_FPRINTF(stderr, "DMR Anytone Basic 16-bit key loaded with forced application: %s\n",
-                dsd_secret_format_hex(key_text, sizeof key_text, show_keys, key, 4U, 1));
+    DSD_DIAG_FPRINTF(stderr, "DMR Anytone Basic 16-bit key loaded with forced application: %s\n",
+                     dsd_secret_format_hex(key_text, sizeof key_text, show_keys, key, 4U, 1));
     state->any_bp = 1;
 }
 
@@ -437,9 +437,9 @@ straight_mod_xor_keystream_creation(dsd_state* state, const char* input, int sho
                                         &parsed_frame_step, err, sizeof err)
         != 1) {
         if (err[0] != '\0') {
-            DSD_FPRINTF(stderr, "Straight KS parse failure (%s)\n", err);
+            DSD_DIAG_FPRINTF(stderr, "Straight KS parse failure (%s)\n", err);
         }
-        DSD_FPRINTF(stderr, "Straight KS String Malformed! No KS Created!\n");
+        DSD_DIAG_FPRINTF(stderr, "Straight KS String Malformed! No KS Created!\n");
         return;
     }
 

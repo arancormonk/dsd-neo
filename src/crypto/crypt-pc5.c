@@ -453,7 +453,7 @@ baofeng_ap_pc5_keystream_creation(dsd_state* state, const char* input, int show_
     char hex[65];
     size_t nhex = pc5_collect_hex_digits(input, hex, sizeof(hex));
     if (nhex == 0) {
-        DSD_FPRINTF(stderr, "DMR PC5 key parse failed: expected hex input\n");
+        DSD_DIAG_FPRINTF(stderr, "DMR PC5 key parse failed: expected hex input\n");
         return -1;
     }
 
@@ -463,7 +463,7 @@ baofeng_ap_pc5_keystream_creation(dsd_state* state, const char* input, int show_
         DSD_MEMSET(raw, 0, sizeof(raw));
         DSD_MEMSET(reversed, 0, sizeof(reversed));
         if (dsd_parse_hex_bytes_exact(hex, nhex, raw, sizeof(raw)) != 0) {
-            DSD_FPRINTF(stderr, "DMR PC5 key parse failed: invalid 128-bit key\n");
+            DSD_DIAG_FPRINTF(stderr, "DMR PC5 key parse failed: invalid 128-bit key\n");
             return -1;
         }
         for (int i = 0; i < 16; i++) {
@@ -490,6 +490,6 @@ baofeng_ap_pc5_keystream_creation(dsd_state* state, const char* input, int show_
         return 0;
     }
 
-    DSD_FPRINTF(stderr, "DMR PC5 key parse failed: expected 32 or 64 hex characters, got %zu\n", nhex);
+    DSD_DIAG_FPRINTF(stderr, "DMR PC5 key parse failed: expected 32 or 64 hex characters, got %zu\n", nhex);
     return -1;
 }
