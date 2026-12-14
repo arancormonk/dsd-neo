@@ -10837,6 +10837,20 @@ add_test(
         "${CMAKE_CURRENT_SOURCE_DIR}/playback_outcome_check.cmake"
 )
 
+# Issue #1037: a diagnostic printed while a decoded line is open on stderr starts a line of its own (DMR capture close),
+# and the deliberate continuations keep their bytes (M17's LSF line, -F's colour lead-ins).
+if(DSD_HAS_RADIO)
+    add_test(
+        NAME CONSOLE_LINE_CHECK
+        COMMAND
+            ${CMAKE_COMMAND} "-DDSD_BIN=$<TARGET_FILE:dsd-neo>"
+            "-DFIXTURE_DIR=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/iq"
+            "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/console_line_check"
+            "-DCOLORS=${COLORSLOGS}" -P
+            "${CMAKE_CURRENT_SOURCE_DIR}/console_line_check.cmake"
+    )
+endif()
+
 # The cleanup's order around the receiver (issue #979): the journal and the session's output files are final when
 # the radio stream's stop begins, and the rdio upload queue is drained only after the stream is destroyed. The
 # stream's stop and destroy and the upload shutdown are stood in for by --wrap, so GNU ld and a radio build.

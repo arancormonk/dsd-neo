@@ -73,6 +73,12 @@ file(
     WRITE "${_fixtures}/unsup.mbe"
     [=[{"protocol":"UNKNOWNPROTO","frames":[{"hex":"3ABF032D9ADEE4CB50"}]}]=]
 )
+file(
+    WRITE "${_fixtures}/dmrgood.mbe"
+    [=[{"protocol":"DMR","version":2,"call_type":"GROUP","from":"5678","to":"77","frames":[{"hex":"3ABF032D9ADEE4CB50"}]}]=]
+)
+# A regular file where a folder is needed: a frame log under it fails to open on every platform.
+file(WRITE "${_fixtures}/blocker" "")
 file(WRITE "${_fixtures}/bad.mbe" "not json at all")
 file(WRITE "${_fixtures}/empty.mbe" "")
 file(WRITE "${_fixtures}/stdin.txt" "")
@@ -241,6 +247,58 @@ _po_expect_count("-Z one.amb missing.amb" "Error: could not open missing.amb" 1)
 _po_run(--frontend none -o null -Z -r trunc.amb)
 _po_expect("-Z trunc.amb" 0 0 0)
 _po_expect_count("-Z trunc.amb" "Warning: the last frame of trunc.amb is cut short (3 of 8 bytes) and is not played" 1)
+
+# Line starts (#1037): a diagnostic printed while a payload or metadata line is still open on stderr starts a line of
+# its own, right after that line: the line, one newline, the message, once.
+function(_po_expect_line_start what line message)
+    _po_expect_count("${what}" "${message}" 1)
+    _po_expect_count("${what}" "${line}\n${message}" 1)
+    _po_expect_count("${what}" "${line}\n\n${message}" 0)
+endfunction()
+_po_run(--frontend none -o null -Z -r one.amb missing.amb)
+_po_expect_line_start("-Z one.amb missing.amb" " AMBE 414141414141 err = [41] [41] " "Error: could not open missing.amb")
+_po_run(--frontend none -o null -Z -r trunc.amb)
+_po_expect_line_start(
+    "-Z trunc.amb"
+    " AMBE 414141414141 err = [41] [41] "
+    "Warning: the last frame of trunc.amb is cut short"
+)
+_po_play(malgood.mbe)
+_po_expect_line_start("malgood.mbe" " Encryption: false" "Skipping malformed SDRTrunk MBE voice frame")
+foreach(
+    _row
+    "good.mbe|| Encryption: false"
+    "one.amb|-Z| AMBE 414141414141 err = [41] [41] "
+    "good.mbe|-Z| IMBE 000D2C8B6A433D0B7B3400 err = [0] [8] "
+    "dmrgood.mbe|-Z| AMBE 71F572C96B4300 err = [0] [0] "
+)
+    string(REPLACE "|" ";" _row "${_row}")
+    list(GET _row 0 _file)
+    list(GET _row 1 _payload_flag)
+    list(GET _row 2 _line)
+    _po_run(--frontend none -o null ${_payload_flag} --frame-log blocker/fl.txt -r ${_file})
+    if(NOT "${_rc}" STREQUAL "0")
+        _po_fail("frame log under a file, ${_payload_flag} ${_file}: exit '${_rc}', expected 0\n${_err}")
+    endif()
+    _po_expect_line_start(
+        "frame log under a file, ${_payload_flag} ${_file}"
+        "${_line}"
+        "Unable to open frame log file: blocker/fl.txt\n"
+    )
+endforeach()
+if(EXISTS "/dev/full")
+    _po_run(--frontend none -o null -Z --frame-log /dev/full -r good.amb)
+    _po_expect_line_start(
+        "-Z frame log /dev/full"
+        " AMBE 414141414141 err = [41] [41] "
+        "Failed writing frame log file: /dev/full\n"
+    )
+else()
+    message(
+        STATUS
+        "playback_outcome_check: no /dev/full here, the frame-log write error row is skipped"
+    )
+endif()
 
 # -r with no file to play is refused before anything runs: no help, no config, no output file.
 foreach(
