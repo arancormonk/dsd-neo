@@ -2929,6 +2929,52 @@ unused name, so `ENOENT` does not compete with a taken name. Every fixture and p
 `dsd_test_path_join()`, so under a long `DSD_NEO_TEST_TMPDIR` a name that does not fit fails the case before any file is
 touched, and none is cut short to another folder's name.
 
+### Console line starts (issue #1037)
+
+A diagnostic never starts on the end of a half-printed stderr line, and every other byte stays as it was
+(`docs/code_map.md`, Platform, console line starts). The checks:
+
+- `RUNTIME_LOG` drives the line state through its test seams (`src/platform/console_line_test_support.h`): a writer
+  stand-in that records each write (the separator and the message apart) and can accept fewer bytes, a seeded state,
+  and a failing allocation. It covers the three kinds, prints of 1023, 1024, 1025 and 2048 bytes (the 1 KiB stack
+  buffer) ending in a newline through `%s`, through `%c`, in another byte and with an empty last conversion, each row
+  of the counted write (empty output, failed separator, failed message, a message cut short, all accepted, a dropped
+  long print), colour sequences, the logger's 4096-byte truncation and an embedded NUL, captures in a row, a failed
+  redirect, and two threads (one held inside an accepted write while the other's diagnostic waits and then starts a
+  line). Run that last row under `tsan-debug` too. `RUNTIME_LOG_TAP` checks that the tap gets each message as formatted,
+  without the separator, whatever its kind. `RUNTIME_UNICODE_PUT_SCALAR`, `UI_NCURSES_INIT` (the terminal UI's null
+  device and a restore that fails), `RUNTIME_BOOTSTRAP_INTERACTIVE` and `RUNTIME_BOOTSTRAP_AUDIO` (an answer typed on a
+  pseudo-terminal, echo on and off, stderr in a file; skipped where no pseudo-terminal opens), `CORE_CSV_IMPORT` (the
+  `Hashed ` lead-in, ordinary and validation imports, `--show-keys` on and off), `ENGINE_MANUAL_TUNE_PENDING` (the
+  `-Z` retune line) and `M17_STATE_DISPATCH` (the LSF line) hold the rest at unit level.
+- `CONSOLE_LINE_CHECK` (`tests/console_line_check.cmake`, radio builds) replays I/Q fixtures through the CLI in a fresh
+  folder with no config and looks for exact bytes on the real stderr: the DMR capture close starts its own line after
+  `Sync: +DMR  ` as often as the capture closes; M17's ` CAN: 7 DST: BROADCAST SRC: N0CALL Voice (3200bps)` stays one
+  line; `-F`'s colour lead-ins stay `NOTICE: ` + colour + `NOTICE: ...`, with the colour sequences built from the
+  `COLORSLOGS` option, so a `-DCOLORSLOGS=OFF` configure checks the plain form. `PLAYBACK_OUTCOME` adds the playback
+  rows: each diagnostic after an open payload or metadata line (a missing file, the cut-short warning, a malformed
+  frame, a frame log that cannot open under four inputs, a frame log write to `/dev/full` where it exists) follows that
+  line after exactly one newline. `ENGINE_EXIT_AUTOSAVE` runs its read-error rows that play a frame before the fault
+  under `-Z` with stderr in a file and prints `ENGINE_EXIT_AUTOSAVE: wrapped line-start rows ran (6)`.
+- The byte-identity gate (a local check before a change to the line state or its users is pushed): the CLI of the
+  change and of the commit before it, built alike, each run twice per row in a freshly prepared copy of one folder
+  (fixtures at the same relative paths, an empty `cap/`), stdin from the null device, no config, no sound server.
+  The rows: `-fs -Z -d cap/` on `dmr_voice_synth` (every `Sync: +DMR  NOTICE: \nClosing MBE out file 1.` gains a newline
+  after `Sync: +DMR  `, at least once), `-Z -r` of one raw AMBE file, one raw IMBE file (the cleanup `NOTICE:` after the
+  payload, once), one AMBE file then a missing one (before `Error: could not open`, once), a cut-short file (before
+  the warning, once), `-r malgood.mbe` (`Encryption: false` then the malformed-frame warning, once), and with no change
+  at all `-Z -r` of an SDRTrunk export, `-fs -F -Z` on `dmr_t3_ras_cc`, `-fz -Z` on `m17`, `-o - -r` of a raw file
+  (stdout audio non-empty and identical) and the `iq_determinism` fixtures `nxdn48_after_retune -fa`, `ysf_gap -fy`,
+  `rf_clip -f1 -mq`, `tetra_dmo_call_synth_72k -fT` and `p25p2_cc -f2`, each with and without `-Z`. The expected
+  stream is the earlier build's bytes with exactly those insertions; stdout and stderr must then match byte for byte,
+  and a row whose two runs of one build differ fails as inconclusive. On Windows the separator is a `\n` the C runtime
+  writes as CRLF in text mode.
+- `tests/runtime/bench_console_line.c` (`dsd-neo_bench_console_line`, opt-in, built as `docs/dsp-benchmarking.md`
+  describes) times `DSD_FPRINTF(stderr, ...)` and `LOG_INFO()` into the null device or a file (`--sink`): `-Z`
+  fragments, short lines, logger lines, 1023-, 1024- and 2048-byte prints and four threads printing fragments, as CPU
+  and elapsed time per print and throughput, with the file's byte count checked against what the prints returned. It
+  builds on trees with and without the line state, so one run of each compares them.
+
 ### Digital voice chain checks (issue #653)
 
 Every decoded voice frame runs once through its slot's voice chain (high-pass, then gain) before anything consumes it,
