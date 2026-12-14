@@ -1582,16 +1582,17 @@ render_input_if_audio(FILE* out, const dsdneoUserConfig* cfg) {
     render_digital_resample(out, cfg);
 }
 
-/* @p value as the shortest "%.*g" text that reads back as the same double (15 to 17 digits), with ".0" after an
-   integral one so a saved threshold keeps the spelling it always had ("-55.0"). Issue #1037 (B20): "%.1f" saved
-   -40.05 as -40.0. The bits are compared, not the values: this file keeps IEEE semantics, but a comparison of two
-   doubles is still the wrong tool for "the same double". */
+/* @p value as the shortest "%.*g" text that reads back as the same double (15 to 17 digits; this file keeps IEEE
+   semantics, so the zero tolerance is exact), with ".0" after an integral one so a saved threshold keeps the spelling
+   it always had ("-55.0"). Issue #1037 (B20): "%.1f" saved -40.05 as -40.0. */
 static void
 render_round_trip_double(char* out, size_t out_size, double value) {
     for (int digits = 15; digits <= 17; digits++) {
         DSD_SNPRINTF(out, out_size, "%.*g", digits, value);
-        const double back = strtod(out, NULL);
-        if (memcmp(&back, &value, sizeof value) == 0) {
+        char* end = NULL;
+        errno = 0;
+        const double back = strtod(out, &end);
+        if (end != out && *end == '\0' && errno == 0 && std::fabs(back - value) <= 0.0) {
             break;
         }
     }

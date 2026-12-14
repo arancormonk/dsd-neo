@@ -12247,7 +12247,10 @@ if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
         PRIVATE -fno-fast-math
     )
 elseif(MSVC)
-    target_compile_options(dsd-neo_test_runtime_env_overrides PRIVATE /fp:precise)
+    target_compile_options(
+        dsd-neo_test_runtime_env_overrides
+        PRIVATE /fp:precise
+    )
 endif()
 add_test(
     NAME RUNTIME_ENV_NO_PROCESS_WRITES

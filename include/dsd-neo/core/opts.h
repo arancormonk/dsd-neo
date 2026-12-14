@@ -208,6 +208,8 @@ struct dsd_opts {
     int squelch_default_base_mode;
     int squelch_default_base_margin_db;
     int squelch_am_auto_noted;
+    /* Minimum seconds between repeated low-level warnings. */
+    int input_warn_cooldown_sec;
     double input_warn_db;
     time_t last_input_warn_time; // decode time of the last input-level warning
     // P25 SM unified follower configuration (CLI values override environment defaults)
@@ -344,8 +346,6 @@ struct dsd_opts {
     /* Carrier/tracking-based RTL auto-PPM enable (0=off, 1=on). Mirrors DSD_NEO_AUTO_PPM. */
     int rtl_auto_ppm;
     int monitor_input_audio;
-    /* Minimum seconds between repeated low-level warnings. */
-    int input_warn_cooldown_sec;
     int analog_only;
     /* Analog demodulator kind (dsd_analog_demod): set by the decode presets (and restored with the scan-settings
        snapshot when a typed row is left); no width, CLI or menu code writes it directly. */

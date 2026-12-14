@@ -7196,6 +7196,34 @@ p25_sm_state_name(p25_sm_state_e state) {
     }
 }
 
+/* The state machine's timers: the op25 defaults, then -t, then the runtime config (env/config), whose hangtime wins
+   over -t; --p25-grant-voice-timeout wins over DSD_NEO_P25_GRANT_TIMEOUT (issue #1037 D5). The parser stores an
+   explicit 0 as the 3 s it means, so a positive value is one the command line gave. */
+static void
+p25_sm_init_timers(p25_sm_ctx_t* ctx, const dsd_opts* opts) {
+    const dsdneoRuntimeConfig* cfg = dsd_neo_get_config();
+
+    ctx->config.hangtime_s = 2.0;      // op25: TGID_HOLD_TIME = 2.0s
+    ctx->config.grant_timeout_s = 3.0; // op25: TSYS_HOLD_TIME = 3.0s
+    ctx->config.cc_grace_s = 5.0;      // op25: CC_HUNT_TIME = 5.0s
+
+    if (opts && opts->trunk_hangtime >= 0.0) { // including zero for immediate release
+        ctx->config.hangtime_s = opts->trunk_hangtime;
+    }
+    if (cfg && cfg->p25_hangtime_is_set) {
+        ctx->config.hangtime_s = cfg->p25_hangtime_s;
+    }
+    if (cfg && cfg->p25_grant_timeout_is_set) {
+        ctx->config.grant_timeout_s = cfg->p25_grant_timeout_s;
+    }
+    if (opts && opts->p25_grant_voice_to_s > 0.0) {
+        ctx->config.grant_timeout_s = opts->p25_grant_voice_to_s;
+    }
+    if (cfg && cfg->p25_cc_grace_is_set) {
+        ctx->config.cc_grace_s = cfg->p25_cc_grace_s;
+    }
+}
+
 void
 p25_sm_init_ctx(p25_sm_ctx_t* ctx, const dsd_opts* opts, dsd_state* state) {
     if (!ctx) {
@@ -7206,34 +7234,7 @@ p25_sm_init_ctx(p25_sm_ctx_t* ctx, const dsd_opts* opts, dsd_state* state) {
     ctx->vc_stale_regrant_probe_slot = -1;
     p25_p1_identity_clear(state);
     p25_crypto_clear_phase1_lockout_epoch(state);
-
-    const dsdneoRuntimeConfig* cfg = dsd_neo_get_config();
-
-    // Set defaults (aligned with op25 timing parameters)
-    ctx->config.hangtime_s = 2.0;      // op25: TGID_HOLD_TIME = 2.0s
-    ctx->config.grant_timeout_s = 3.0; // op25: TSYS_HOLD_TIME = 3.0s
-    ctx->config.cc_grace_s = 5.0;      // op25: CC_HUNT_TIME = 5.0s
-
-    // Override from opts if available (including zero for immediate release)
-    if (opts && opts->trunk_hangtime >= 0.0) {
-        ctx->config.hangtime_s = opts->trunk_hangtime;
-    }
-
-    // Override from runtime config (env/config)
-    if (cfg && cfg->p25_hangtime_is_set) {
-        ctx->config.hangtime_s = cfg->p25_hangtime_s;
-    }
-    if (cfg && cfg->p25_grant_timeout_is_set) {
-        ctx->config.grant_timeout_s = cfg->p25_grant_timeout_s;
-    }
-    /* --p25-grant-voice-timeout wins over DSD_NEO_P25_GRANT_TIMEOUT (issue #1037 D5). The parser stores an explicit 0
-       as the 3 s it means, so a positive value is one the command line gave. */
-    if (opts && opts->p25_grant_voice_to_s > 0.0) {
-        ctx->config.grant_timeout_s = opts->p25_grant_voice_to_s;
-    }
-    if (cfg && cfg->p25_cc_grace_is_set) {
-        ctx->config.cc_grace_s = cfg->p25_cc_grace_s;
-    }
+    p25_sm_init_timers(ctx, opts);
 
     // Set initial state based on CC presence
     if (state && state->p25_cc_freq != 0) {

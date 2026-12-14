@@ -365,8 +365,8 @@ cli_apply_p25_timing(dsd_opts* opts, const char* option, int index, const char* 
         || (env != NULL && cli_env_override_number(env, v, out_exit_rc) != 0)) {
         return 0;
     }
-    if (env == NULL && !(v > 0.0)) {
-        v = 3.0; /* --p25-grant-voice-timeout 0: the default it has always meant, told from no option (D5) */
+    if (strcmp(option, "--p25-grant-voice-timeout") == 0 && !(v > 0.0)) {
+        v = 3.0; /* an explicit 0 is the default it has always meant, told from no option (issue #1037 D5) */
     }
     double* field = cli_p25_timing_field(opts, option);
     if (field != NULL) {

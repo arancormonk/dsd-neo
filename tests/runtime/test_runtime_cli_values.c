@@ -643,7 +643,7 @@ test_numbers_reach_the_runtime_config(void) {
             char text[64];
             const char* v = dsd_env_read(names[k], text, sizeof text);
             const double back = v != NULL ? strtod(v, NULL) : 1.0;
-            ok = v != NULL && memcmp(&back, &want[k], sizeof back) == 0;
+            ok = v != NULL && !num_off(back, want[k], 0.0);
         }
         rc |= num_check("the smallest normal values read back", ok, &run);
         cli_free(&run);

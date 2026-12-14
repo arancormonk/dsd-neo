@@ -22,6 +22,7 @@
 #define dsd_fdopen _fdopen
 #else
 #include <fcntl.h>
+#include <sys/types.h>
 #include <unistd.h>
 #define dsd_fdopen fdopen
 #endif
