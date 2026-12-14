@@ -19,6 +19,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "oneshot_dmr_t3.h"
+
 // --- Local helpers -----------------------------------------------------------
 
 static int
@@ -116,8 +118,9 @@ line_parse_frequency_hz(char* line, long* hz_out) {
 }
 
 /* Returns the row count, -1 when the file holds more usable rows than @p capacity (a silent cut would shift the
-   sorted map), or -2 when a line, its line ending included, is longer than the read buffer's 1023 bytes (its
-   fragments would parse as extra rows); the 1-based line number is stored in @p bad_line. */
+   sorted map), -2 when a line, its line ending included, is longer than the read buffer's 1023 bytes (its
+   fragments would parse as extra rows; the 1-based line number is stored in @p bad_line), or -3 when the stream
+   failed: a read error is no end of file, and the rows read before it are not the whole list (issue #1037 B23). */
 static int
 read_frequency_rows(FILE* fp, long* freqs, int capacity, int* bad_line) {
     if (!fp || !freqs || capacity <= 0) {
@@ -142,7 +145,7 @@ read_frequency_rows(FILE* fp, long* freqs, int capacity, int* bad_line) {
         }
         freqs[count++] = hz;
     }
-    return count;
+    return ferror(fp) ? -3 : count;
 }
 
 static int
@@ -278,38 +281,28 @@ apply_anchor(const dsdneoRuntimeConfig* cfg, long long* ref_freq, long long* ref
     return 0;
 }
 
-// --- Public API --------------------------------------------------------------
-
-int
-dsd_cli_calc_dmr_t3_lcn_from_csv(const char* path) {
-    const dsdneoRuntimeConfig* cfg = resolve_runtime_config();
-    if (refuse_invalid_settings(cfg) != 0) {
-        return 3;
-    }
-
-    char opened_path[2048];
-    FILE* fp = dsd_path_fopen_user_read_file(path, opened_path, sizeof opened_path);
-    if (!fp) {
-        LOG_ERROR("LCN calc: unable to open '%s'\n", path);
-        return 1;
-    }
+/* The map of the rows @p fp holds (@p name says which file), with the settings in @p cfg already checked. */
+static int
+calc_from_stream(const dsdneoRuntimeConfig* cfg, FILE* fp, const char* name) {
     long freqs[4096];
     long long lcns[4096];
     int bad_line = 0;
     int nf = read_frequency_rows(fp, freqs, (int)(sizeof(freqs) / sizeof(freqs[0])), &bad_line);
-    fclose(fp);
 
+    if (nf == -3) {
+        LOG_ERROR("LCN calc: could not read '%s'.\n", name);
+        return 1;
+    }
     if (nf == -2) {
-        LOG_ERROR("LCN calc: row %d of '%s' is longer than 1023 bytes with its line ending.\n", bad_line, path);
+        LOG_ERROR("LCN calc: row %d of '%s' is longer than 1023 bytes with its line ending.\n", bad_line, name);
         return 3;
     }
-
     if (nf < 0) {
-        LOG_ERROR("LCN calc: '%s' has more than %d frequency rows.\n", path, (int)(sizeof(freqs) / sizeof(freqs[0])));
+        LOG_ERROR("LCN calc: '%s' has more than %d frequency rows.\n", name, (int)(sizeof(freqs) / sizeof(freqs[0])));
         return 3;
     }
     if (nf < 1) {
-        LOG_ERROR("LCN calc: no frequencies parsed from '%s'\n", path);
+        LOG_ERROR("LCN calc: no frequencies parsed from '%s'\n", name);
         return 2;
     }
 
@@ -336,4 +329,45 @@ dsd_cli_calc_dmr_t3_lcn_from_csv(const char* path) {
         printf("%lld,%ld\n", lcns[i], freqs[i]);
     }
     return 0;
+}
+
+// --- Public API --------------------------------------------------------------
+
+int
+dsd_cli_calc_dmr_t3_lcn_from_stream(FILE* fp, const char* name) {
+    const dsdneoRuntimeConfig* cfg = resolve_runtime_config();
+    if (refuse_invalid_settings(cfg) != 0) {
+        return 3;
+    }
+    return calc_from_stream(cfg, fp, name);
+}
+
+int
+dsd_cli_calc_dmr_t3_lcn_from_resolved(const char* resolved) {
+    const dsdneoRuntimeConfig* cfg = resolve_runtime_config();
+    if (refuse_invalid_settings(cfg) != 0) {
+        return 3;
+    }
+    char opened_path[2048];
+    FILE* fp = dsd_path_fopen_resolved_read_file(resolved, opened_path, sizeof opened_path);
+    if (!fp) {
+        LOG_ERROR("LCN calc: unable to open '%s'\n", resolved);
+        return 1;
+    }
+    const int rc = calc_from_stream(cfg, fp, resolved);
+    (void)fclose(fp);
+    return rc;
+}
+
+int
+dsd_cli_calc_dmr_t3_lcn_from_csv(const char* path) {
+    if (refuse_invalid_settings(resolve_runtime_config()) != 0) {
+        return 3;
+    }
+    char resolved[2048];
+    if (dsd_path_resolve_user_read_file(path, resolved, sizeof resolved) != 0) {
+        LOG_ERROR("LCN calc: unable to open '%s'\n", path);
+        return 1;
+    }
+    return dsd_cli_calc_dmr_t3_lcn_from_resolved(resolved);
 }

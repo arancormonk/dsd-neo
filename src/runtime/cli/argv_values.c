@@ -358,12 +358,9 @@ values_check_other(const dsd_cli_argv_occurrence* occ, dsd_cli_argv_check* out) 
     return 0;
 }
 
+/* One value's checks: 0, or nonzero with the refusal in @p out. */
 static int
-values_visit(void* ctx, const dsd_cli_argv_occurrence* occ, dsd_cli_argv_check* out) {
-    (void)ctx;
-    if (occ->value == NULL) {
-        return 0;
-    }
+values_check(const dsd_cli_argv_occurrence* occ, dsd_cli_argv_check* out) {
     if (occ->operand) {
         return values_check_path(occ, OPTS_FIELD_SIZE(mbe_in_file), VALUE_LONG_OPERAND, out); /* a file -r plays */
     }
@@ -381,9 +378,60 @@ values_visit(void* ctx, const dsd_cli_argv_occurrence* occ, dsd_cli_argv_check* 
     return values_check_other(occ, out);
 }
 
+/* The calculator's settings (issue #1037 D3): only a --calc-lcn on the same line reads them. */
+static int
+values_is_calc_setting(const char* option) {
+    return strcmp(option, "--calc-step") == 0 || strcmp(option, "--calc-cc-freq") == 0
+           || strcmp(option, "--calc-cc-lcn") == 0 || strcmp(option, "--calc-start-lcn") == 0;
+}
+
+/* What the walk found: the first value refused, the first calculator setting, and whether a --calc-lcn value was
+   seen. The walk goes to the end even past a refusal: a --calc-lcn after them decides which one is reported. */
+typedef struct {
+    dsd_cli_argv_check refused; /* DSD_CLI_ARGV_OK until a value is refused */
+    dsd_cli_argv_check setting; /* DSD_CLI_ARGV_OK until a calculator setting is seen */
+    int calc_selected;
+} values_walk;
+
+static int
+values_visit(void* ctx, const dsd_cli_argv_occurrence* occ, dsd_cli_argv_check* out) {
+    (void)out;
+    values_walk* vw = (values_walk*)ctx;
+    if (occ->value == NULL) {
+        return 0;
+    }
+    if (!occ->operand && strcmp(occ->option, "--calc-lcn") == 0) {
+        vw->calc_selected = 1; /* before its path is checked: a refused path is still a selector */
+    }
+    if (!occ->operand && vw->setting.status == DSD_CLI_ARGV_OK && values_is_calc_setting(occ->option)) {
+        (void)values_refuse(occ, &vw->setting, DSD_CLI_ARGV_CALC_UNPAIRED, 0);
+    }
+    if (vw->refused.status == DSD_CLI_ARGV_OK) {
+        (void)values_check(occ, &vw->refused);
+    }
+    return 0;
+}
+
 dsd_cli_argv_status
 dsd_cli_check_values(int argc, char** argv, dsd_cli_argv_check* out) {
-    return dsd_cli_argv_walk(argc, argv, out, values_visit, NULL);
+    dsd_cli_argv_check scratch;
+    dsd_cli_argv_check* const result = out != NULL ? out : &scratch;
+    values_walk vw;
+    DSD_MEMSET(&vw, 0, sizeof vw);
+    vw.refused.status = DSD_CLI_ARGV_OK;
+    vw.setting.status = DSD_CLI_ARGV_OK;
+    if (dsd_cli_argv_walk(argc, argv, result, values_visit, &vw) != DSD_CLI_ARGV_OK) {
+        return result->status; /* a structural refusal comes first */
+    }
+    const dsd_cli_argv_check* chosen = vw.refused.status != DSD_CLI_ARGV_OK ? &vw.refused : NULL;
+    if (!vw.calc_selected && vw.setting.status != DSD_CLI_ARGV_OK
+        && (chosen == NULL || vw.setting.index < chosen->index)) {
+        chosen = &vw.setting;
+    }
+    if (chosen != NULL) {
+        *result = *chosen;
+    }
+    return result->status;
 }
 
 /* The bytes a too-long @p option's value holds, NUL included (0 when the table has no limit for it). */

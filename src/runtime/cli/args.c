@@ -3291,323 +3291,325 @@ cli_parse_tetra_net(const char* spec, dsd_opts* opts) {
     }                                                                                                                  \
     dsd_iq_replay_config_clear(&replay_cfg);
 
-#define DSD_PARSE_ARGS_TRAILING_BLOCK()                                                                                \
-    /* If CLI present, set the session overrides the calculator reads and run it */                                    \
-    if (calc_csv_cli) {                                                                                                \
-        char calc_csv_path[DSD_CLI_LOCAL_PATH_MAX];                                                                    \
-        if (!cli_resolve_existing_local_file_option("--calc-lcn", calc_csv_cli, calc_csv_path, sizeof calc_csv_path,   \
-                                                    out_exit_rc)) {                                                    \
-            return DSD_PARSE_ERROR;                                                                                    \
-        }                                                                                                              \
-        const struct {                                                                                                 \
-            const char* option;                                                                                        \
-            const char* env;                                                                                           \
-            const char* text;                                                                                          \
-        } calc_settings[] = {                                                                                          \
-            {"--calc-step", "DSD_NEO_DMR_T3_STEP_HZ", calc_step_cli},                                                  \
-            {"--calc-cc-freq", "DSD_NEO_DMR_T3_CC_FREQ", calc_ccf_cli},                                                \
-            {"--calc-cc-lcn", "DSD_NEO_DMR_T3_CC_LCN", calc_ccl_cli},                                                  \
-            {"--calc-start-lcn", "DSD_NEO_DMR_T3_START_LCN", calc_start_cli},                                          \
-        };                                                                                                             \
-        if (cli_env_override("DSD_NEO_DMR_T3_CALC_CSV", calc_csv_path) != 0) {                                         \
-            cli_set_exit_rc(out_exit_rc, 1);                                                                           \
-            return DSD_PARSE_ERROR;                                                                                    \
-        }                                                                                                              \
-        for (size_t k = 0; k < sizeof calc_settings / sizeof calc_settings[0]; k++) {                                  \
-            double calc_checked = 0.0;                                                                                 \
-            if (calc_settings[k].text == NULL) {                                                                       \
-                continue;                                                                                              \
-            }                                                                                                          \
-            /* The text as given: a frequency keeps its MHz reading. */                                                \
-            if (!cli_number_value(calc_settings[k].option, 0, calc_settings[k].text, &calc_checked, out_exit_rc)       \
-                || cli_env_override(calc_settings[k].env, calc_settings[k].text) != 0) {                               \
-                cli_set_exit_rc(out_exit_rc, 1);                                                                       \
-                return DSD_PARSE_ERROR;                                                                                \
-            }                                                                                                          \
-        }                                                                                                              \
-        /* Refresh typed env config after CLI writes. */                                                               \
-        dsd_neo_config_init();                                                                                         \
-        int rc = dsd_cli_calc_dmr_t3_lcn_from_csv(calc_csv_path);                                                      \
-        cli_set_exit_rc(out_exit_rc, rc);                                                                              \
-        return DSD_PARSE_ONE_SHOT;                                                                                     \
-    }                                                                                                                  \
-                                                                                                                       \
-    /* Environment fallback */                                                                                         \
-    if (cfg && cfg->dmr_t3_calc_csv_is_set && cfg->dmr_t3_calc_csv[0] != '\0') {                                       \
-        char calc_csv_env_path[DSD_CLI_LOCAL_PATH_MAX];                                                                \
-        if (!cli_resolve_existing_local_file_option("DSD_NEO_DMR_T3_CALC_CSV", cfg->dmr_t3_calc_csv,                   \
-                                                    calc_csv_env_path, sizeof calc_csv_env_path, out_exit_rc)) {       \
-            return DSD_PARSE_ERROR;                                                                                    \
-        }                                                                                                              \
-        int rc = dsd_cli_calc_dmr_t3_lcn_from_csv(calc_csv_env_path);                                                  \
-        cli_set_exit_rc(out_exit_rc, rc);                                                                              \
-        return DSD_PARSE_ONE_SHOT;                                                                                     \
-    }                                                                                                                  \
-                                                                                                                       \
-    if (net_cli.rtl_udp_seen) {                                                                                        \
-        int p = (int)net_cli.rtl_udp_port;                                                                             \
-        opts->rtl_udp_port = p;                                                                                        \
-        if (net_cli.rtl_udp_bindaddr) {                                                                                \
-            DSD_SNPRINTF(opts->rtl_udp_bindaddr, sizeof opts->rtl_udp_bindaddr, "%s", net_cli.rtl_udp_bindaddr);       \
-            opts->rtl_udp_bindaddr[sizeof opts->rtl_udp_bindaddr - 1] = '\0';                                          \
-        }                                                                                                              \
-        if (p > 0) {                                                                                                   \
-            LOG_INFO("NOTICE: RTL: external UDP retune control enabled on %s:%d\n", opts->rtl_udp_bindaddr, p);        \
-        } else {                                                                                                       \
-            LOG_INFO("NOTICE: RTL: external UDP retune control disabled\n");                                           \
-        }                                                                                                              \
-    } else if (net_cli.rtl_udp_bindaddr) {                                                                             \
-        DSD_SNPRINTF(opts->rtl_udp_bindaddr, sizeof opts->rtl_udp_bindaddr, "%s", net_cli.rtl_udp_bindaddr);           \
-        opts->rtl_udp_bindaddr[sizeof opts->rtl_udp_bindaddr - 1] = '\0';                                              \
-    }                                                                                                                  \
-                                                                                                                       \
-    if (cli_resolve_api_options(opts, &net_cli) != 0) {                                                                \
-        cli_set_exit_rc(out_exit_rc, 1);                                                                               \
-        return DSD_PARSE_ERROR;                                                                                        \
-    }                                                                                                                  \
-                                                                                                                       \
-    if (frontend_cli) { /* each occurrence was read and checked where it stands (cli_parse_frontend_option()) */       \
-        if (dsd_strcasecmp(frontend_cli, "native") == 0) {                                                             \
-            LOG_INFO("NOTICE: Frontend: native compatibility alias uses headless mode\n");                             \
-        } else {                                                                                                       \
-            LOG_INFO("NOTICE: Frontend: %s\n", cli_frontend_kind_name(opts->frontend_kind));                           \
-        }                                                                                                              \
-    }                                                                                                                  \
-                                                                                                                       \
-    /* Apply input volume and warn threshold */                                                                        \
-    if (input_vol_cli) {                                                                                               \
-        long parsed_mv = 0;                                                                                            \
-        if (!cli_parse_long_option("--input-volume", input_vol_cli, 10, &parsed_mv, out_exit_rc)) {                    \
-            return DSD_PARSE_ERROR;                                                                                    \
-        }                                                                                                              \
-        const int mv = cli_clamp_long_to_int(parsed_mv, 1, 16);                                                        \
-        opts->input_volume_multiplier = mv;                                                                            \
-        char b[16];                                                                                                    \
-        DSD_SNPRINTF(b, sizeof b, "%d", mv);                                                                           \
-        if (cli_env_override("DSD_NEO_INPUT_VOLUME", b) != 0) {                                                        \
-            cli_set_exit_rc(out_exit_rc, 1);                                                                           \
-            return DSD_PARSE_ERROR;                                                                                    \
-        }                                                                                                              \
-        LOG_INFO("NOTICE: Input volume multiplier: %dx\n", mv);                                                        \
-    } else if (cfg && cfg->input_volume_is_set) {                                                                      \
-        opts->input_volume_multiplier = cfg->input_volume_multiplier;                                                  \
-        LOG_INFO("NOTICE: Input volume multiplier (env): %dx\n", opts->input_volume_multiplier);                       \
-    }                                                                                                                  \
-    if (input_warn_db_cli) {                                                                                           \
-        double thr = 0.0;                                                                                              \
-        if (!cli_number_value("--input-level-warn-db", 0, input_warn_db_cli, &thr, out_exit_rc)                        \
-            || cli_env_override_number("DSD_NEO_INPUT_WARN_DB", thr, out_exit_rc) != 0) {                              \
-            return DSD_PARSE_ERROR;                                                                                    \
-        }                                                                                                              \
-        opts->input_warn_db = thr;                                                                                     \
-        LOG_INFO("NOTICE: Low input warning threshold: %g dBFS\n", thr);                                               \
-    } else if (cfg && cfg->input_warn_db_is_set) {                                                                     \
-        opts->input_warn_db = cfg->input_warn_db;                                                                      \
-        LOG_INFO("NOTICE: Low input warning threshold (env): %g dBFS\n", opts->input_warn_db);                         \
-    }                                                                                                                  \
-                                                                                                                       \
-    if (frame_log_cli) {                                                                                               \
-        if (!cli_path_fits("--frame-log", frame_log_cli, sizeof opts->frame_log_file, out_exit_rc)) {                  \
-            return DSD_PARSE_ERROR;                                                                                    \
-        }                                                                                                              \
-        DSD_SNPRINTF(opts->frame_log_file, sizeof opts->frame_log_file, "%s", frame_log_cli);                          \
-        opts->frame_log_file[sizeof opts->frame_log_file - 1] = '\0';                                                  \
-        opts->frame_log_open_error_reported = 0;                                                                       \
-        opts->frame_log_write_error_reported = 0;                                                                      \
-        dsd_frame_log_close(opts);                                                                                     \
-        LOG_INFO("NOTICE: Frame log file: %s\n", opts->frame_log_file);                                                \
-    }                                                                                                                  \
-    if (recording_cli.wav_journal) {                                                                                   \
-        if (!cli_path_fits("--wav-journal", recording_cli.wav_journal, sizeof opts->wav_journal_file, out_exit_rc)) {  \
-            return DSD_PARSE_ERROR;                                                                                    \
-        }                                                                                                              \
-        DSD_SNPRINTF(opts->wav_journal_file, sizeof opts->wav_journal_file, "%s", recording_cli.wav_journal);          \
-        LOG_INFO("NOTICE: Call recording journal: %s\n", opts->wav_journal_file);                                      \
-    }                                                                                                                  \
-    if (p25_sm_log_cli) {                                                                                              \
-        if (!cli_path_fits("--p25-sm-log", p25_sm_log_cli, sizeof opts->p25_sm_log_file, out_exit_rc)) {               \
-            return DSD_PARSE_ERROR;                                                                                    \
-        }                                                                                                              \
-        DSD_SNPRINTF(opts->p25_sm_log_file, sizeof opts->p25_sm_log_file, "%s", p25_sm_log_cli);                       \
-        opts->p25_sm_log_file[sizeof opts->p25_sm_log_file - 1] = '\0';                                                \
-        opts->p25_sm_log_open_error_reported = 0;                                                                      \
-        opts->p25_sm_log_write_error_reported = 0;                                                                     \
-        dsd_p25_sm_log_close(opts);                                                                                    \
-        LOG_INFO("NOTICE: P25 SM log file: %s\n", opts->p25_sm_log_file);                                              \
-    }                                                                                                                  \
-                                                                                                                       \
-    if (rdio_mode_cli) { /* each occurrence was read and checked where it stands (cli_parse_rdio_mode_option()) */     \
-        LOG_INFO("NOTICE: Rdio export mode: %s\n", dsd_rdio_mode_to_string(opts->rdio_mode));                          \
-    }                                                                                                                  \
-    if (rdio_system_id_cli) { /* read and checked where each occurrence stands */                                      \
-        LOG_INFO("NOTICE: Rdio system ID: %d\n", opts->rdio_system_id);                                                \
-    }                                                                                                                  \
-    if (rdio_api_url_cli) {                                                                                            \
-        DSD_SNPRINTF(opts->rdio_api_url, sizeof opts->rdio_api_url, "%s", rdio_api_url_cli);                           \
-        opts->rdio_api_url[sizeof opts->rdio_api_url - 1] = '\0';                                                      \
-        LOG_INFO("NOTICE: Rdio API URL configured\n"); /* a URL can carry credentials: never printed (issue #931) */   \
-    }                                                                                                                  \
-    if (rdio_api_key_cli) {                                                                                            \
-        DSD_SNPRINTF(opts->rdio_api_key, sizeof opts->rdio_api_key, "%s", rdio_api_key_cli);                           \
-        opts->rdio_api_key[sizeof opts->rdio_api_key - 1] = '\0';                                                      \
-        LOG_INFO("NOTICE: Rdio API key configured\n");                                                                 \
-    }                                                                                                                  \
-    if (rdio_upload_timeout_cli) {                                                                                     \
-        long parsed_timeout_ms = 0;                                                                                    \
-        if (!cli_parse_long_option("--rdio-upload-timeout-ms", rdio_upload_timeout_cli, 10, &parsed_timeout_ms,        \
-                                   out_exit_rc)) {                                                                     \
-            return DSD_PARSE_ERROR;                                                                                    \
-        }                                                                                                              \
-        const int timeout_ms = cli_clamp_long_to_int(parsed_timeout_ms, 100, 120000);                                  \
-        opts->rdio_upload_timeout_ms = timeout_ms;                                                                     \
-        LOG_INFO("NOTICE: Rdio upload timeout: %d ms\n", opts->rdio_upload_timeout_ms);                                \
-    }                                                                                                                  \
-    if (rdio_upload_retries_cli) {                                                                                     \
-        long parsed_retries = 0;                                                                                       \
-        if (!cli_parse_long_option("--rdio-upload-retries", rdio_upload_retries_cli, 10, &parsed_retries,              \
-                                   out_exit_rc)) {                                                                     \
-            return DSD_PARSE_ERROR;                                                                                    \
-        }                                                                                                              \
-        const int retries = cli_clamp_long_to_int(parsed_retries, 0, 10);                                              \
-        opts->rdio_upload_retries = retries;                                                                           \
-        LOG_INFO("NOTICE: Rdio upload retries: %d\n", opts->rdio_upload_retries);                                      \
-    }                                                                                                                  \
-    if (rdio_api_delete_after_upload_cli) {                                                                            \
-        opts->rdio_api_delete_after_upload = 1;                                                                        \
-        LOG_INFO("NOTICE: Rdio API delete-after-upload enabled\n");                                                    \
-    }                                                                                                                  \
-    if (recording_cli.record_unknown_only) {                                                                           \
-        opts->record_unknown_only = 1;                                                                                 \
-        LOG_INFO("NOTICE: Recording only talkgroups not in the talkgroup list\n");                                     \
-    }                                                                                                                  \
-                                                                                                                       \
-    if (dmr_baofeng_pc5_cli) {                                                                                         \
-        if (baofeng_ap_pc5_keystream_creation(state, dmr_baofeng_pc5_cli, opts->show_keys) != 0) {                     \
-            LOG_ERROR("Invalid --dmr-baofeng-pc5 value\n");                                                            \
-            cli_set_exit_rc(out_exit_rc, 1);                                                                           \
-            return DSD_PARSE_ERROR;                                                                                    \
-        }                                                                                                              \
-    }                                                                                                                  \
-    if (dmr_csi_ee72_cli) {                                                                                            \
-        if (connect_systems_ee72_key_creation(state, dmr_csi_ee72_cli, opts->show_keys) != 0) {                        \
-            LOG_ERROR("Invalid --dmr-csi-ee72 value\n");                                                               \
-            cli_set_exit_rc(out_exit_rc, 1);                                                                           \
-            return DSD_PARSE_ERROR;                                                                                    \
-        }                                                                                                              \
-    }                                                                                                                  \
-    if (dmr_vertex_ks_csv_cli) {                                                                                       \
-        char vertex_ks_path[DSD_CLI_LOCAL_PATH_MAX];                                                                   \
-        if (!cli_resolve_existing_local_file_option("--dmr-vertex-ks-csv", dmr_vertex_ks_csv_cli, vertex_ks_path,      \
-                                                    sizeof vertex_ks_path, out_exit_rc)) {                             \
-            return DSD_PARSE_ERROR;                                                                                    \
-        }                                                                                                              \
-        if (csvVertexKsImport(state, vertex_ks_path) != 0) {                                                           \
-            LOG_ERROR("Invalid --dmr-vertex-ks-csv value\n");                                                          \
-            cli_set_exit_rc(out_exit_rc, 1);                                                                           \
-            return DSD_PARSE_ERROR;                                                                                    \
-        }                                                                                                              \
-    }                                                                                                                  \
-    if (dmr_tg_key_csv_cli) {                                                                                          \
-        char tg_key_path[DSD_CLI_LOCAL_PATH_MAX];                                                                      \
-        if (!cli_resolve_existing_local_file_option("--dmr-tg-key-csv", dmr_tg_key_csv_cli, tg_key_path,               \
-                                                    sizeof tg_key_path, out_exit_rc)) {                                \
-            return DSD_PARSE_ERROR;                                                                                    \
-        }                                                                                                              \
-        if (csvDmrTgKeyImport(state, tg_key_path) != 0) {                                                              \
-            LOG_ERROR("Invalid --dmr-tg-key-csv value\n");                                                             \
-            cli_set_exit_rc(out_exit_rc, 1);                                                                           \
-            return DSD_PARSE_ERROR;                                                                                    \
-        }                                                                                                              \
-    }                                                                                                                  \
-    if (p25_bandplan_cli) {                                                                                            \
-        p25_bandplan_cli_seen = 1;                                                                                     \
+#define DSD_PARSE_ARGS_TRAILING_BLOCK()                                                                                 \
+    /* --calc-lcn: its settings become the session's overrides the calculator reads, and it runs on the file resolved \
+       here. The CSV itself is no override: a later direct parse in this session must not run it again. */ \
+    if (calc_csv_cli) {                                                                                                 \
+        char calc_csv_path[DSD_CLI_LOCAL_PATH_MAX];                                                                     \
+        if (!cli_resolve_existing_local_file_option("--calc-lcn", calc_csv_cli, calc_csv_path, sizeof calc_csv_path,    \
+                                                    out_exit_rc)) {                                                     \
+            return DSD_PARSE_ERROR;                                                                                     \
+        }                                                                                                               \
+        const struct {                                                                                                  \
+            const char* option;                                                                                         \
+            const char* env;                                                                                            \
+            const char* text;                                                                                           \
+        } calc_settings[] = {                                                                                           \
+            {"--calc-step", "DSD_NEO_DMR_T3_STEP_HZ", calc_step_cli},                                                   \
+            {"--calc-cc-freq", "DSD_NEO_DMR_T3_CC_FREQ", calc_ccf_cli},                                                 \
+            {"--calc-cc-lcn", "DSD_NEO_DMR_T3_CC_LCN", calc_ccl_cli},                                                   \
+            {"--calc-start-lcn", "DSD_NEO_DMR_T3_START_LCN", calc_start_cli},                                           \
+        };                                                                                                              \
+        for (size_t k = 0; k < sizeof calc_settings / sizeof calc_settings[0]; k++) {                                   \
+            double calc_checked = 0.0;                                                                                  \
+            if (calc_settings[k].text == NULL) {                                                                        \
+                continue;                                                                                               \
+            }                                                                                                           \
+            /* The text as given: a frequency keeps its MHz reading. */                                                 \
+            if (!cli_number_value(calc_settings[k].option, 0, calc_settings[k].text, &calc_checked, out_exit_rc)        \
+                || cli_env_override(calc_settings[k].env, calc_settings[k].text) != 0) {                                \
+                cli_set_exit_rc(out_exit_rc, 1);                                                                        \
+                return DSD_PARSE_ERROR;                                                                                 \
+            }                                                                                                           \
+        }                                                                                                               \
+        /* Refresh typed env config after CLI writes. */                                                                \
+        dsd_neo_config_init();                                                                                          \
+        int rc = dsd_cli_calc_dmr_t3_lcn_from_resolved(calc_csv_path);                                                  \
+        cli_set_exit_rc(out_exit_rc, rc);                                                                               \
+        return DSD_PARSE_ONE_SHOT;                                                                                      \
+    }                                                                                                                   \
+                                                                                                                        \
+    /* Environment fallback: its own settings only (a --calc-* setting needs --calc-lcn, the value pass) */             \
+    if (cfg && cfg->dmr_t3_calc_csv_too_long) {                                                                         \
+        LOG_ERROR("DSD_NEO_DMR_T3_CALC_CSV is longer than %d bytes\n", (int)sizeof cfg->dmr_t3_calc_csv - 1);           \
+        cli_set_exit_rc(out_exit_rc, 1);                                                                                \
+        return DSD_PARSE_ERROR;                                                                                         \
+    }                                                                                                                   \
+    if (cfg && cfg->dmr_t3_calc_csv_is_set && cfg->dmr_t3_calc_csv[0] != '\0') {                                        \
+        char calc_csv_env_path[DSD_CLI_LOCAL_PATH_MAX];                                                                 \
+        if (!cli_resolve_existing_local_file_option("DSD_NEO_DMR_T3_CALC_CSV", cfg->dmr_t3_calc_csv,                    \
+                                                    calc_csv_env_path, sizeof calc_csv_env_path, out_exit_rc)) {        \
+            return DSD_PARSE_ERROR;                                                                                     \
+        }                                                                                                               \
+        int rc = dsd_cli_calc_dmr_t3_lcn_from_resolved(calc_csv_env_path);                                              \
+        cli_set_exit_rc(out_exit_rc, rc);                                                                               \
+        return DSD_PARSE_ONE_SHOT;                                                                                      \
+    }                                                                                                                   \
+                                                                                                                        \
+    if (net_cli.rtl_udp_seen) {                                                                                         \
+        int p = (int)net_cli.rtl_udp_port;                                                                              \
+        opts->rtl_udp_port = p;                                                                                         \
+        if (net_cli.rtl_udp_bindaddr) {                                                                                 \
+            DSD_SNPRINTF(opts->rtl_udp_bindaddr, sizeof opts->rtl_udp_bindaddr, "%s", net_cli.rtl_udp_bindaddr);        \
+            opts->rtl_udp_bindaddr[sizeof opts->rtl_udp_bindaddr - 1] = '\0';                                           \
+        }                                                                                                               \
+        if (p > 0) {                                                                                                    \
+            LOG_INFO("NOTICE: RTL: external UDP retune control enabled on %s:%d\n", opts->rtl_udp_bindaddr, p);         \
+        } else {                                                                                                        \
+            LOG_INFO("NOTICE: RTL: external UDP retune control disabled\n");                                            \
+        }                                                                                                               \
+    } else if (net_cli.rtl_udp_bindaddr) {                                                                              \
+        DSD_SNPRINTF(opts->rtl_udp_bindaddr, sizeof opts->rtl_udp_bindaddr, "%s", net_cli.rtl_udp_bindaddr);            \
+        opts->rtl_udp_bindaddr[sizeof opts->rtl_udp_bindaddr - 1] = '\0';                                               \
+    }                                                                                                                   \
+                                                                                                                        \
+    if (cli_resolve_api_options(opts, &net_cli) != 0) {                                                                 \
+        cli_set_exit_rc(out_exit_rc, 1);                                                                                \
+        return DSD_PARSE_ERROR;                                                                                         \
+    }                                                                                                                   \
+                                                                                                                        \
+    if (frontend_cli) { /* each occurrence was read and checked where it stands (cli_parse_frontend_option()) */        \
+        if (dsd_strcasecmp(frontend_cli, "native") == 0) {                                                              \
+            LOG_INFO("NOTICE: Frontend: native compatibility alias uses headless mode\n");                              \
+        } else {                                                                                                        \
+            LOG_INFO("NOTICE: Frontend: %s\n", cli_frontend_kind_name(opts->frontend_kind));                            \
+        }                                                                                                               \
+    }                                                                                                                   \
+                                                                                                                        \
+    /* Apply input volume and warn threshold */                                                                         \
+    if (input_vol_cli) {                                                                                                \
+        long parsed_mv = 0;                                                                                             \
+        if (!cli_parse_long_option("--input-volume", input_vol_cli, 10, &parsed_mv, out_exit_rc)) {                     \
+            return DSD_PARSE_ERROR;                                                                                     \
+        }                                                                                                               \
+        const int mv = cli_clamp_long_to_int(parsed_mv, 1, 16);                                                         \
+        opts->input_volume_multiplier = mv;                                                                             \
+        char b[16];                                                                                                     \
+        DSD_SNPRINTF(b, sizeof b, "%d", mv);                                                                            \
+        if (cli_env_override("DSD_NEO_INPUT_VOLUME", b) != 0) {                                                         \
+            cli_set_exit_rc(out_exit_rc, 1);                                                                            \
+            return DSD_PARSE_ERROR;                                                                                     \
+        }                                                                                                               \
+        LOG_INFO("NOTICE: Input volume multiplier: %dx\n", mv);                                                         \
+    } else if (cfg && cfg->input_volume_is_set) {                                                                       \
+        opts->input_volume_multiplier = cfg->input_volume_multiplier;                                                   \
+        LOG_INFO("NOTICE: Input volume multiplier (env): %dx\n", opts->input_volume_multiplier);                        \
+    }                                                                                                                   \
+    if (input_warn_db_cli) {                                                                                            \
+        double thr = 0.0;                                                                                               \
+        if (!cli_number_value("--input-level-warn-db", 0, input_warn_db_cli, &thr, out_exit_rc)                         \
+            || cli_env_override_number("DSD_NEO_INPUT_WARN_DB", thr, out_exit_rc) != 0) {                               \
+            return DSD_PARSE_ERROR;                                                                                     \
+        }                                                                                                               \
+        opts->input_warn_db = thr;                                                                                      \
+        LOG_INFO("NOTICE: Low input warning threshold: %g dBFS\n", thr);                                                \
+    } else if (cfg && cfg->input_warn_db_is_set) {                                                                      \
+        opts->input_warn_db = cfg->input_warn_db;                                                                       \
+        LOG_INFO("NOTICE: Low input warning threshold (env): %g dBFS\n", opts->input_warn_db);                          \
+    }                                                                                                                   \
+                                                                                                                        \
+    if (frame_log_cli) {                                                                                                \
+        if (!cli_path_fits("--frame-log", frame_log_cli, sizeof opts->frame_log_file, out_exit_rc)) {                   \
+            return DSD_PARSE_ERROR;                                                                                     \
+        }                                                                                                               \
+        DSD_SNPRINTF(opts->frame_log_file, sizeof opts->frame_log_file, "%s", frame_log_cli);                           \
+        opts->frame_log_file[sizeof opts->frame_log_file - 1] = '\0';                                                   \
+        opts->frame_log_open_error_reported = 0;                                                                        \
+        opts->frame_log_write_error_reported = 0;                                                                       \
+        dsd_frame_log_close(opts);                                                                                      \
+        LOG_INFO("NOTICE: Frame log file: %s\n", opts->frame_log_file);                                                 \
+    }                                                                                                                   \
+    if (recording_cli.wav_journal) {                                                                                    \
+        if (!cli_path_fits("--wav-journal", recording_cli.wav_journal, sizeof opts->wav_journal_file, out_exit_rc)) {   \
+            return DSD_PARSE_ERROR;                                                                                     \
+        }                                                                                                               \
+        DSD_SNPRINTF(opts->wav_journal_file, sizeof opts->wav_journal_file, "%s", recording_cli.wav_journal);           \
+        LOG_INFO("NOTICE: Call recording journal: %s\n", opts->wav_journal_file);                                       \
+    }                                                                                                                   \
+    if (p25_sm_log_cli) {                                                                                               \
+        if (!cli_path_fits("--p25-sm-log", p25_sm_log_cli, sizeof opts->p25_sm_log_file, out_exit_rc)) {                \
+            return DSD_PARSE_ERROR;                                                                                     \
+        }                                                                                                               \
+        DSD_SNPRINTF(opts->p25_sm_log_file, sizeof opts->p25_sm_log_file, "%s", p25_sm_log_cli);                        \
+        opts->p25_sm_log_file[sizeof opts->p25_sm_log_file - 1] = '\0';                                                 \
+        opts->p25_sm_log_open_error_reported = 0;                                                                       \
+        opts->p25_sm_log_write_error_reported = 0;                                                                      \
+        dsd_p25_sm_log_close(opts);                                                                                     \
+        LOG_INFO("NOTICE: P25 SM log file: %s\n", opts->p25_sm_log_file);                                               \
+    }                                                                                                                   \
+                                                                                                                        \
+    if (rdio_mode_cli) { /* each occurrence was read and checked where it stands (cli_parse_rdio_mode_option()) */      \
+        LOG_INFO("NOTICE: Rdio export mode: %s\n", dsd_rdio_mode_to_string(opts->rdio_mode));                           \
+    }                                                                                                                   \
+    if (rdio_system_id_cli) { /* read and checked where each occurrence stands */                                       \
+        LOG_INFO("NOTICE: Rdio system ID: %d\n", opts->rdio_system_id);                                                 \
+    }                                                                                                                   \
+    if (rdio_api_url_cli) {                                                                                             \
+        DSD_SNPRINTF(opts->rdio_api_url, sizeof opts->rdio_api_url, "%s", rdio_api_url_cli);                            \
+        opts->rdio_api_url[sizeof opts->rdio_api_url - 1] = '\0';                                                       \
+        LOG_INFO("NOTICE: Rdio API URL configured\n"); /* a URL can carry credentials: never printed (issue #931) */    \
+    }                                                                                                                   \
+    if (rdio_api_key_cli) {                                                                                             \
+        DSD_SNPRINTF(opts->rdio_api_key, sizeof opts->rdio_api_key, "%s", rdio_api_key_cli);                            \
+        opts->rdio_api_key[sizeof opts->rdio_api_key - 1] = '\0';                                                       \
+        LOG_INFO("NOTICE: Rdio API key configured\n");                                                                  \
+    }                                                                                                                   \
+    if (rdio_upload_timeout_cli) {                                                                                      \
+        long parsed_timeout_ms = 0;                                                                                     \
+        if (!cli_parse_long_option("--rdio-upload-timeout-ms", rdio_upload_timeout_cli, 10, &parsed_timeout_ms,         \
+                                   out_exit_rc)) {                                                                      \
+            return DSD_PARSE_ERROR;                                                                                     \
+        }                                                                                                               \
+        const int timeout_ms = cli_clamp_long_to_int(parsed_timeout_ms, 100, 120000);                                   \
+        opts->rdio_upload_timeout_ms = timeout_ms;                                                                      \
+        LOG_INFO("NOTICE: Rdio upload timeout: %d ms\n", opts->rdio_upload_timeout_ms);                                 \
+    }                                                                                                                   \
+    if (rdio_upload_retries_cli) {                                                                                      \
+        long parsed_retries = 0;                                                                                        \
+        if (!cli_parse_long_option("--rdio-upload-retries", rdio_upload_retries_cli, 10, &parsed_retries,               \
+                                   out_exit_rc)) {                                                                      \
+            return DSD_PARSE_ERROR;                                                                                     \
+        }                                                                                                               \
+        const int retries = cli_clamp_long_to_int(parsed_retries, 0, 10);                                               \
+        opts->rdio_upload_retries = retries;                                                                            \
+        LOG_INFO("NOTICE: Rdio upload retries: %d\n", opts->rdio_upload_retries);                                       \
+    }                                                                                                                   \
+    if (rdio_api_delete_after_upload_cli) {                                                                             \
+        opts->rdio_api_delete_after_upload = 1;                                                                         \
+        LOG_INFO("NOTICE: Rdio API delete-after-upload enabled\n");                                                     \
+    }                                                                                                                   \
+    if (recording_cli.record_unknown_only) {                                                                            \
+        opts->record_unknown_only = 1;                                                                                  \
+        LOG_INFO("NOTICE: Recording only talkgroups not in the talkgroup list\n");                                      \
+    }                                                                                                                   \
+                                                                                                                        \
+    if (dmr_baofeng_pc5_cli) {                                                                                          \
+        if (baofeng_ap_pc5_keystream_creation(state, dmr_baofeng_pc5_cli, opts->show_keys) != 0) {                      \
+            LOG_ERROR("Invalid --dmr-baofeng-pc5 value\n");                                                             \
+            cli_set_exit_rc(out_exit_rc, 1);                                                                            \
+            return DSD_PARSE_ERROR;                                                                                     \
+        }                                                                                                               \
+    }                                                                                                                   \
+    if (dmr_csi_ee72_cli) {                                                                                             \
+        if (connect_systems_ee72_key_creation(state, dmr_csi_ee72_cli, opts->show_keys) != 0) {                         \
+            LOG_ERROR("Invalid --dmr-csi-ee72 value\n");                                                                \
+            cli_set_exit_rc(out_exit_rc, 1);                                                                            \
+            return DSD_PARSE_ERROR;                                                                                     \
+        }                                                                                                               \
+    }                                                                                                                   \
+    if (dmr_vertex_ks_csv_cli) {                                                                                        \
+        char vertex_ks_path[DSD_CLI_LOCAL_PATH_MAX];                                                                    \
+        if (!cli_resolve_existing_local_file_option("--dmr-vertex-ks-csv", dmr_vertex_ks_csv_cli, vertex_ks_path,       \
+                                                    sizeof vertex_ks_path, out_exit_rc)) {                              \
+            return DSD_PARSE_ERROR;                                                                                     \
+        }                                                                                                               \
+        if (csvVertexKsImport(state, vertex_ks_path) != 0) {                                                            \
+            LOG_ERROR("Invalid --dmr-vertex-ks-csv value\n");                                                           \
+            cli_set_exit_rc(out_exit_rc, 1);                                                                            \
+            return DSD_PARSE_ERROR;                                                                                     \
+        }                                                                                                               \
+    }                                                                                                                   \
+    if (dmr_tg_key_csv_cli) {                                                                                           \
+        char tg_key_path[DSD_CLI_LOCAL_PATH_MAX];                                                                       \
+        if (!cli_resolve_existing_local_file_option("--dmr-tg-key-csv", dmr_tg_key_csv_cli, tg_key_path,                \
+                                                    sizeof tg_key_path, out_exit_rc)) {                                 \
+            return DSD_PARSE_ERROR;                                                                                     \
+        }                                                                                                               \
+        if (csvDmrTgKeyImport(state, tg_key_path) != 0) {                                                               \
+            LOG_ERROR("Invalid --dmr-tg-key-csv value\n");                                                              \
+            cli_set_exit_rc(out_exit_rc, 1);                                                                            \
+            return DSD_PARSE_ERROR;                                                                                     \
+        }                                                                                                               \
+    }                                                                                                                   \
+    if (p25_bandplan_cli) {                                                                                             \
+        p25_bandplan_cli_seen = 1;                                                                                      \
         /* Trunk-scan targets carry their own p25_bandplan_csv; a global plan would shadow them. Decided    \
-           here, before the import, so a rejected command line leaves the IDEN tables untouched. */          \
-        if (opts->trunk_scan_enabled) {                                                                                \
-            LOG_ERROR("--p25-bandplan cannot be combined with --trunk-scan; use per-target p25_bandplan_csv\n");       \
-            cli_set_exit_rc(out_exit_rc, 1);                                                                           \
-            return DSD_PARSE_ERROR;                                                                                    \
-        }                                                                                                              \
-        char bandplan_path[DSD_CLI_LOCAL_PATH_MAX];                                                                    \
-        if (!cli_resolve_existing_local_file_option("--p25-bandplan", p25_bandplan_cli, bandplan_path,                 \
-                                                    sizeof bandplan_path, out_exit_rc)) {                              \
-            return DSD_PARSE_ERROR;                                                                                    \
-        }                                                                                                              \
-        if (strlen(bandplan_path) >= sizeof opts->p25_bandplan_in_file) {                                              \
-            LOG_ERROR("--p25-bandplan path is too long\n");                                                            \
-            cli_set_exit_rc(out_exit_rc, 1);                                                                           \
-            return DSD_PARSE_ERROR;                                                                                    \
-        }                                                                                                              \
-        DSD_SNPRINTF(opts->p25_bandplan_in_file, sizeof opts->p25_bandplan_in_file, "%s", bandplan_path);              \
-        opts->p25_bandplan_in_file[sizeof opts->p25_bandplan_in_file - 1] = '\0';                                      \
-        if (csvP25BandplanImport(opts, state) != 0) {                                                                  \
-            opts->p25_bandplan_in_file[0] = '\0';                                                                      \
-            LOG_ERROR("Invalid --p25-bandplan value\n");                                                               \
-            cli_set_exit_rc(out_exit_rc, 1);                                                                           \
-            return DSD_PARSE_ERROR;                                                                                    \
-        }                                                                                                              \
-        LOG_INFO("NOTICE: Imported P25 band plan from %s\n", opts->p25_bandplan_in_file);                              \
-    }                                                                                                                  \
-    if (p25_bandplan_export_cli) {                                                                                     \
-        /* Output path, written once at clean shutdown by the engine: only the shape is checked here. */               \
-        if (p25_bandplan_export_cli[0] == '\0'                                                                         \
-            || strlen(p25_bandplan_export_cli) >= sizeof opts->p25_bandplan_export_file) {                             \
-            LOG_ERROR("Invalid --p25-bandplan-export value\n");                                                        \
-            cli_set_exit_rc(out_exit_rc, 1);                                                                           \
-            return DSD_PARSE_ERROR;                                                                                    \
-        }                                                                                                              \
-        DSD_SNPRINTF(opts->p25_bandplan_export_file, sizeof opts->p25_bandplan_export_file, "%s",                      \
-                     p25_bandplan_export_cli);                                                                         \
-        opts->p25_bandplan_export_file[sizeof opts->p25_bandplan_export_file - 1] = '\0';                              \
-        LOG_INFO("NOTICE: P25 band plan export file: %s\n", opts->p25_bandplan_export_file);                           \
-    }                                                                                                                  \
-    if (src_csv_cli) {                                                                                                 \
-        opts->src_in_file[0] = '\0';                                                                                   \
-        char src_path[DSD_CLI_LOCAL_PATH_MAX];                                                                         \
-        if (!cli_resolve_existing_local_file_option("--src-csv", src_csv_cli, src_path, sizeof src_path,               \
-                                                    out_exit_rc)) {                                                    \
-            return DSD_PARSE_ERROR;                                                                                    \
-        }                                                                                                              \
-        if (strlen(src_path) >= sizeof opts->src_in_file) {                                                            \
-            LOG_ERROR("--src-csv path is too long\n");                                                                 \
-            cli_set_exit_rc(out_exit_rc, 1);                                                                           \
-            return DSD_PARSE_ERROR;                                                                                    \
-        }                                                                                                              \
-        DSD_SNPRINTF(opts->src_in_file, sizeof opts->src_in_file, "%s", src_path);                                     \
-        opts->src_in_file[sizeof opts->src_in_file - 1] = '\0';                                                        \
-        if (csvSrcImport(opts, state) != 0) {                                                                          \
-            opts->src_in_file[0] = '\0';                                                                               \
-            LOG_ERROR("Invalid --src-csv value\n");                                                                    \
-            cli_set_exit_rc(out_exit_rc, 1);                                                                           \
-            return DSD_PARSE_ERROR;                                                                                    \
-        }                                                                                                              \
-        LOG_INFO("NOTICE: Imported source ID list from %s\n", opts->src_in_file);                                      \
-    }                                                                                                                  \
-    if (dmr_force_algid_cli) {                                                                                         \
-        uint64_t alg = 0U;                                                                                             \
-        if (!cli_parse_force_algid(dmr_force_algid_cli, &alg)) {                                                       \
-            LOG_ERROR("Invalid --dmr-force-algid value\n");                                                            \
-            cli_set_exit_rc(out_exit_rc, 1);                                                                           \
-            return DSD_PARSE_ERROR;                                                                                    \
-        }                                                                                                              \
-        state->M = (int)(alg & 0xFFU);                                                                                 \
-        LOG_INFO("NOTICE: Force DMR ALG ID 0x%02X over Missing PI header/LE Encryption Identifiers (DMR)\n",           \
-                 state->M);                                                                                            \
-    }                                                                                                                  \
-    if (m17_signature_public_key_cli) {                                                                                \
-        char hex[(DSD_ECDSA_P256_PUBLIC_KEY_BYTES * 2U) + 1U];                                                         \
-        size_t nhex = 0U;                                                                                              \
-        if (!cli_collect_hex_digits(m17_signature_public_key_cli, hex, sizeof hex, &nhex)                              \
-            || dsd_parse_hex_bytes_exact(hex, nhex, state->m17_signature_public_key,                                   \
-                                         sizeof(state->m17_signature_public_key))                                      \
-                   != 0) {                                                                                             \
-            LOG_ERROR("Invalid --m17-signature-public-key value\n");                                                   \
-            cli_set_exit_rc(out_exit_rc, 1);                                                                           \
-            return DSD_PARSE_ERROR;                                                                                    \
-        }                                                                                                              \
-        state->m17_signature_public_key_loaded = 1U;                                                                   \
-        state->m17_signature_verification_status = 0U;                                                                 \
-        LOG_INFO("NOTICE: M17 signature public key loaded for secp256r1 verification\n");                              \
+           here, before the import, so a rejected command line leaves the IDEN tables untouched. */           \
+        if (opts->trunk_scan_enabled) {                                                                                 \
+            LOG_ERROR("--p25-bandplan cannot be combined with --trunk-scan; use per-target p25_bandplan_csv\n");        \
+            cli_set_exit_rc(out_exit_rc, 1);                                                                            \
+            return DSD_PARSE_ERROR;                                                                                     \
+        }                                                                                                               \
+        char bandplan_path[DSD_CLI_LOCAL_PATH_MAX];                                                                     \
+        if (!cli_resolve_existing_local_file_option("--p25-bandplan", p25_bandplan_cli, bandplan_path,                  \
+                                                    sizeof bandplan_path, out_exit_rc)) {                               \
+            return DSD_PARSE_ERROR;                                                                                     \
+        }                                                                                                               \
+        if (strlen(bandplan_path) >= sizeof opts->p25_bandplan_in_file) {                                               \
+            LOG_ERROR("--p25-bandplan path is too long\n");                                                             \
+            cli_set_exit_rc(out_exit_rc, 1);                                                                            \
+            return DSD_PARSE_ERROR;                                                                                     \
+        }                                                                                                               \
+        DSD_SNPRINTF(opts->p25_bandplan_in_file, sizeof opts->p25_bandplan_in_file, "%s", bandplan_path);               \
+        opts->p25_bandplan_in_file[sizeof opts->p25_bandplan_in_file - 1] = '\0';                                       \
+        if (csvP25BandplanImport(opts, state) != 0) {                                                                   \
+            opts->p25_bandplan_in_file[0] = '\0';                                                                       \
+            LOG_ERROR("Invalid --p25-bandplan value\n");                                                                \
+            cli_set_exit_rc(out_exit_rc, 1);                                                                            \
+            return DSD_PARSE_ERROR;                                                                                     \
+        }                                                                                                               \
+        LOG_INFO("NOTICE: Imported P25 band plan from %s\n", opts->p25_bandplan_in_file);                               \
+    }                                                                                                                   \
+    if (p25_bandplan_export_cli) {                                                                                      \
+        /* Output path, written once at clean shutdown by the engine: only the shape is checked here. */                \
+        if (p25_bandplan_export_cli[0] == '\0'                                                                          \
+            || strlen(p25_bandplan_export_cli) >= sizeof opts->p25_bandplan_export_file) {                              \
+            LOG_ERROR("Invalid --p25-bandplan-export value\n");                                                         \
+            cli_set_exit_rc(out_exit_rc, 1);                                                                            \
+            return DSD_PARSE_ERROR;                                                                                     \
+        }                                                                                                               \
+        DSD_SNPRINTF(opts->p25_bandplan_export_file, sizeof opts->p25_bandplan_export_file, "%s",                       \
+                     p25_bandplan_export_cli);                                                                          \
+        opts->p25_bandplan_export_file[sizeof opts->p25_bandplan_export_file - 1] = '\0';                               \
+        LOG_INFO("NOTICE: P25 band plan export file: %s\n", opts->p25_bandplan_export_file);                            \
+    }                                                                                                                   \
+    if (src_csv_cli) {                                                                                                  \
+        opts->src_in_file[0] = '\0';                                                                                    \
+        char src_path[DSD_CLI_LOCAL_PATH_MAX];                                                                          \
+        if (!cli_resolve_existing_local_file_option("--src-csv", src_csv_cli, src_path, sizeof src_path,                \
+                                                    out_exit_rc)) {                                                     \
+            return DSD_PARSE_ERROR;                                                                                     \
+        }                                                                                                               \
+        if (strlen(src_path) >= sizeof opts->src_in_file) {                                                             \
+            LOG_ERROR("--src-csv path is too long\n");                                                                  \
+            cli_set_exit_rc(out_exit_rc, 1);                                                                            \
+            return DSD_PARSE_ERROR;                                                                                     \
+        }                                                                                                               \
+        DSD_SNPRINTF(opts->src_in_file, sizeof opts->src_in_file, "%s", src_path);                                      \
+        opts->src_in_file[sizeof opts->src_in_file - 1] = '\0';                                                         \
+        if (csvSrcImport(opts, state) != 0) {                                                                           \
+            opts->src_in_file[0] = '\0';                                                                                \
+            LOG_ERROR("Invalid --src-csv value\n");                                                                     \
+            cli_set_exit_rc(out_exit_rc, 1);                                                                            \
+            return DSD_PARSE_ERROR;                                                                                     \
+        }                                                                                                               \
+        LOG_INFO("NOTICE: Imported source ID list from %s\n", opts->src_in_file);                                       \
+    }                                                                                                                   \
+    if (dmr_force_algid_cli) {                                                                                          \
+        uint64_t alg = 0U;                                                                                              \
+        if (!cli_parse_force_algid(dmr_force_algid_cli, &alg)) {                                                        \
+            LOG_ERROR("Invalid --dmr-force-algid value\n");                                                             \
+            cli_set_exit_rc(out_exit_rc, 1);                                                                            \
+            return DSD_PARSE_ERROR;                                                                                     \
+        }                                                                                                               \
+        state->M = (int)(alg & 0xFFU);                                                                                  \
+        LOG_INFO("NOTICE: Force DMR ALG ID 0x%02X over Missing PI header/LE Encryption Identifiers (DMR)\n",            \
+                 state->M);                                                                                             \
+    }                                                                                                                   \
+    if (m17_signature_public_key_cli) {                                                                                 \
+        char hex[(DSD_ECDSA_P256_PUBLIC_KEY_BYTES * 2U) + 1U];                                                          \
+        size_t nhex = 0U;                                                                                               \
+        if (!cli_collect_hex_digits(m17_signature_public_key_cli, hex, sizeof hex, &nhex)                               \
+            || dsd_parse_hex_bytes_exact(hex, nhex, state->m17_signature_public_key,                                    \
+                                         sizeof(state->m17_signature_public_key))                                       \
+                   != 0) {                                                                                              \
+            LOG_ERROR("Invalid --m17-signature-public-key value\n");                                                    \
+            cli_set_exit_rc(out_exit_rc, 1);                                                                            \
+            return DSD_PARSE_ERROR;                                                                                     \
+        }                                                                                                               \
+        state->m17_signature_public_key_loaded = 1U;                                                                    \
+        state->m17_signature_verification_status = 0U;                                                                  \
+        LOG_INFO("NOTICE: M17 signature public key loaded for secp256r1 verification\n");                               \
     }
 
 static void

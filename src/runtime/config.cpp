@@ -187,6 +187,7 @@ config_snapshot_equals_block_b(const dsdneoRuntimeConfig& lhs, const dsdneoRunti
     CONFIG_EQ_FIELD(input_volume_multiplier);
     CONFIG_EQ_FIELD(input_warn_db_is_set);
     CONFIG_EQ_FIELD(dmr_t3_calc_csv_is_set);
+    CONFIG_EQ_FIELD(dmr_t3_calc_csv_too_long);
     CONFIG_EQ_FIELD(dmr_t3_step_hz_is_set);
     CONFIG_EQ_FIELD(dmr_t3_cc_freq_is_set);
     CONFIG_EQ_FIELD(dmr_t3_cc_lcn_is_set);
@@ -848,7 +849,8 @@ config_init_input_and_dmr_t3(dsdneoRuntimeConfig& c) {
     const dsd_env_value t3csv_value("DSD_NEO_DMR_T3_CALC_CSV");
     const char* t3csv = t3csv_value.c_str();
     c.dmr_t3_calc_csv_is_set = env_is_set(t3csv);
-    env_copy_str(c.dmr_t3_calc_csv, sizeof c.dmr_t3_calc_csv, t3csv);
+    c.dmr_t3_calc_csv_too_long = c.dmr_t3_calc_csv_is_set && strlen(t3csv) >= sizeof c.dmr_t3_calc_csv;
+    env_copy_str(c.dmr_t3_calc_csv, sizeof c.dmr_t3_calc_csv, c.dmr_t3_calc_csv_too_long ? NULL : t3csv);
 
     const dsd_env_value t3step_value("DSD_NEO_DMR_T3_STEP_HZ");
     const char* t3step = t3step_value.c_str();
@@ -857,12 +859,12 @@ config_init_input_and_dmr_t3(dsdneoRuntimeConfig& c) {
 
     const dsd_env_value t3ccl_value("DSD_NEO_DMR_T3_CC_LCN");
     const char* t3ccl = t3ccl_value.c_str();
-    c.dmr_t3_cc_lcn_is_set = env_parse_long_range(t3ccl, 1, 1000000000L, &c.dmr_t3_cc_lcn);
+    c.dmr_t3_cc_lcn_is_set = env_parse_long_range(t3ccl, 1, 4094, &c.dmr_t3_cc_lcn);
     c.dmr_t3_cc_lcn_invalid = env_is_set(t3ccl) && !c.dmr_t3_cc_lcn_is_set;
 
     const dsd_env_value t3start_value("DSD_NEO_DMR_T3_START_LCN");
     const char* t3start = t3start_value.c_str();
-    c.dmr_t3_start_lcn_is_set = env_parse_long_range(t3start, 1, 1000000000L, &c.dmr_t3_start_lcn);
+    c.dmr_t3_start_lcn_is_set = env_parse_long_range(t3start, 1, 4094, &c.dmr_t3_start_lcn);
     c.dmr_t3_start_lcn_invalid = env_is_set(t3start) && !c.dmr_t3_start_lcn_is_set;
 
     const dsd_env_value t3ccf_value("DSD_NEO_DMR_T3_CC_FREQ");

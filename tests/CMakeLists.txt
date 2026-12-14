@@ -7687,7 +7687,7 @@ add_executable(
 )
 target_include_directories(
     dsd-neo_test_runtime_dmr_t3_lcn_calc
-    PRIVATE ${PROJECT_SOURCE_DIR}/include
+    PRIVATE ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/src/runtime/cli
 )
 target_link_libraries(
     dsd-neo_test_runtime_dmr_t3_lcn_calc

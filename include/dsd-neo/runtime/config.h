@@ -295,12 +295,16 @@ typedef struct dsdneoRuntimeConfig {
 
     /* DMR TIII tools (one-shot LCN calculator) */
     int dmr_t3_calc_csv_is_set;
+    /* DSD_NEO_DMR_T3_CALC_CSV of 1024 bytes or more: dmr_t3_calc_csv is left empty and the calculator it selects is
+       refused, never run on the path cut short (issue #1037). */
+    int dmr_t3_calc_csv_too_long;
     int dmr_t3_step_hz_is_set;
     int dmr_t3_cc_freq_is_set;
     int dmr_t3_cc_lcn_is_set;
     int dmr_t3_start_lcn_is_set;
     /* Supplied (env or the --calc-* flag) but unusable: the matching *_is_set stays 0, and the calculator refuses
-       the run rather than print a map without that setting. */
+       the run rather than print a map without that setting. An LCN is 1..4094; a start LCN is checked even when an
+       anchor leaves it unused. */
     int dmr_t3_step_hz_invalid;
     int dmr_t3_cc_freq_invalid;
     int dmr_t3_cc_lcn_invalid;

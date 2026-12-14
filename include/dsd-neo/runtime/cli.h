@@ -131,13 +131,14 @@ typedef enum {
     DSD_CLI_ARGV_UNKNOWN_SHORT,  /**< the short option letter in the cluster at index is none the parser knows */
     DSD_CLI_ARGV_OPERAND,        /**< the argument at index is no option or value, and no -r plays files */
     /* Values (dsd_cli_check_values(), issue #1037 part 2): */
-    DSD_CLI_ARGV_EMPTY_VALUE,  /**< the option at index was given "" for a value it needs (or an empty -r file) */
-    DSD_CLI_ARGV_DASH_PATH,    /**< a file or folder value starting with '-' (write ./-name); -i/-o take '-' alone */
-    DSD_CLI_ARGV_CONTROL_BYTE, /**< a file, folder, -o or -M value holding a control character */
-    DSD_CLI_ARGV_TOO_LONG,     /**< a value longer than the option holds; detail says which wording */
-    DSD_CLI_ARGV_BAD_OUTPUT,   /**< an -o value that is no output; detail is the dsd_output_spec_status */
-    DSD_CLI_ARGV_BAD_IDENTITY, /**< an -X value that is not eleven hex digits */
-    DSD_CLI_ARGV_BAD_NUMBER,   /**< a numeric option's value outside what it takes (its range, finite, its type) */
+    DSD_CLI_ARGV_EMPTY_VALUE,   /**< the option at index was given "" for a value it needs (or an empty -r file) */
+    DSD_CLI_ARGV_DASH_PATH,     /**< a file or folder value starting with '-' (write ./-name); -i/-o take '-' alone */
+    DSD_CLI_ARGV_CONTROL_BYTE,  /**< a file, folder, -o or -M value holding a control character */
+    DSD_CLI_ARGV_TOO_LONG,      /**< a value longer than the option holds; detail says which wording */
+    DSD_CLI_ARGV_BAD_OUTPUT,    /**< an -o value that is no output; detail is the dsd_output_spec_status */
+    DSD_CLI_ARGV_BAD_IDENTITY,  /**< an -X value that is not eleven hex digits */
+    DSD_CLI_ARGV_BAD_NUMBER,    /**< a numeric option's value outside what it takes (its range, finite, its type) */
+    DSD_CLI_ARGV_CALC_UNPAIRED, /**< a --calc-* setting on a command line with no --calc-lcn value */
 } dsd_cli_argv_status;
 
 /** @brief dsd_cli_check_argv()'s verdict: never a raw argument's text, only its index and a name from the tables. */
@@ -183,9 +184,12 @@ int dsd_cli_format_argv_refusal(const dsd_cli_argv_check* chk, char* out, size_t
  * of --trunk-scan-hold, --rdio-api-url and --api-token; a lone .ini argument as --config's value; and every
  * occurrence of the numeric options -t, -s, -B, the P25 timing options, --input-level-warn-db, --auto-ppm-snr and
  * the --calc-* settings (DSD_CLI_ARGV_BAD_NUMBER: a finite number of the option's type inside its range, an empty or
- * subnormal one refused; the parser applies the same rule). Nothing else: any other number, a choice, a key or
- * another long option's empty value is the parser's to refuse, so DSD_CLI_ARGV_OK does not mean the parser will
- * accept the line. A lone `.ini` argument (bootstrap's config shortcut) is checked as --config's value
+ * subnormal one refused; the parser applies the same rule); and a --calc-step, --calc-cc-freq, --calc-cc-lcn or
+ * --calc-start-lcn with no --calc-lcn value on the same line (DSD_CLI_ARGV_CALC_UNPAIRED: only that calculator reads
+ * them). The walk goes on past a refused value, so whichever of the first refused value and the first unpaired
+ * setting comes first in the line is reported; a structural refusal comes before both. Nothing else: any other
+ * number, a choice, a key or another long option's empty value is the parser's to refuse, so DSD_CLI_ARGV_OK does
+ * not mean the parser will accept the line. A lone `.ini` argument (bootstrap's config shortcut) is checked as --config's value
  * only by dsd_runtime_check_start_argv() and the bootstrap, which hand it here as `--config PATH`; given here as it is,
  * it is a stray word for dsd_cli_check_argv().
  *
@@ -220,10 +224,18 @@ void dsd_cli_usage(void);
  *   - DSD_NEO_DMR_T3_CC_LCN: Anchor CC LCN
  *   - DSD_NEO_DMR_T3_START_LCN: Starting LCN when no anchor
  *
- * @param path Path to CSV file containing frequencies.
- * @return 0 on success, non-zero on error.
+ * @param path Path to CSV file containing frequencies, as the user wrote it (`~` and `$NAME` expanded once).
+ * @return 0 when the map was printed; 1 when the file cannot be opened or read; 2 when it holds no frequency; 3 for
+ *         an unusable setting (checked before the file is opened), a half anchor, or a map off the grid or outside
+ *         1..4094. Nothing is printed on stdout unless it returns 0.
  */
 int dsd_cli_calc_dmr_t3_lcn_from_csv(const char* path);
+
+/**
+ * @brief dsd_cli_calc_dmr_t3_lcn_from_csv() of a path already expanded (dsd_path_resolve_user_read_file()), opened as
+ * it is: `~` and `$NAME` in @p resolved are part of the name (issue #1037), so the file read is the one resolved.
+ */
+int dsd_cli_calc_dmr_t3_lcn_from_resolved(const char* resolved);
 
 /** @brief Resolve DSD_NEO_FTZ_DAZ into the run's floating-point mode and apply it to the calling (decoder) thread;
  * see <dsd-neo/runtime/fp_mode.h>. Called once at the start of each run, before any stream or watchdog thread.
