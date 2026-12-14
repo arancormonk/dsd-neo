@@ -106,6 +106,21 @@ _cl_expect_count("dmr_voice_synth" "Sync: +DMR  \nNOTICE: \nClosing MBE out file
 _cl_expect_count("dmr_voice_synth" "+DMR  NOTICE:" 0)
 _cl_expect_count("dmr_voice_synth" "\n\nNOTICE: \nClosing" 0)
 
+# P25 trunking on an I/Q replay (new): the engine refuses each retune with a notice, which used to run into the open
+# "P25 FREQ: map ... MHz" line. Every notice starts a line. (What precedes it depends on when the trunking watchdog's
+# real-time beat lands, which -T replay does not pin down: the check holds for any order.)
+_cl_replay(p25p1_cqpsk_cc -f1 -mq -T)
+_cl_count("${_err}" "Retune ignored during IQ replay." _notices)
+if(_notices LESS 1)
+    _cl_fail("p25p1_cqpsk_cc: no retune notice\n${_err}")
+endif()
+_cl_expect_count(
+    "p25p1_cqpsk_cc"
+    "\nNOTICE: Retune ignored during IQ replay.\n"
+    ${_notices}
+)
+_cl_expect_count("p25p1_cqpsk_cc" "MHzNOTICE:" 0)
+
 # M17 (control): the decoded fields after CAN/DST/SRC continue their line.
 _cl_replay(m17 -fz -Z)
 _cl_count("${_err}" " CAN: 7 DST: BROADCAST SRC: N0CALL Voice (3200bps)" _m17)
