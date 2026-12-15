@@ -228,6 +228,35 @@ p25_lcw_gps_call_get(const p25_lcw_ctx* ctx, p25_lcw_gps_call* out) {
     }
 }
 
+/* The P25 Phase 1 call a link control naming a full SUID speaks for: slot 0's open call (an LDU1), or the call the
+ * TDULC carrying it ended (ctx->ended_epoch). */
+static int
+p25_lcw_suid_call(const p25_lcw_ctx* ctx, dsd_call_snapshot* call) {
+    if (p25p1_current_call(ctx->state, call)) {
+        return 1;
+    }
+    return ctx->ended_epoch != 0U && dsd_call_state_get(ctx->state, 0U, call) > 0 && call->epoch == ctx->ended_epoch
+           && DSD_SYNC_IS_P25P1(call->protocol);
+}
+
+/* Whether the transmission this link control speaks for (p25_lcw_suid_call()) has its talker in doubt
+ * (dsd_state::p25_p1_doubt_transmission): nothing is assembled from parts on it. */
+static int
+p25_lcw_talker_in_doubt(const p25_lcw_ctx* ctx) {
+    dsd_call_snapshot call;
+    return ctx->state->p25_p1_doubt_transmission != 0U && p25_lcw_suid_call(ctx, &call)
+           && dsd_call_snapshot_transmission(&call) == ctx->state->p25_p1_doubt_transmission;
+}
+
+/* Whether slot 0's P25 Phase 1 call, open or the ended one it retains, has its talker in doubt: the Motorola alias
+ * assembler binds a header or block to that retained call even from a TDULC that ended none. */
+static int
+p25_lcw_retained_call_in_doubt(const p25_lcw_ctx* ctx) {
+    dsd_call_snapshot call;
+    return ctx->state->p25_p1_doubt_transmission != 0U && p25p1_open_or_ended_call(ctx->state, &call)
+           && dsd_call_snapshot_transmission(&call) == ctx->state->p25_p1_doubt_transmission;
+}
+
 /* The voice-user evidence (issue #800, spec 2.2): p25_p1_lc_attribution, the record of who a later GPS link control
  * of the call names. A hard-decoded voice user naming a radio by a complete local address records it once the call
  * (the one p25_lcw_gps_call_get() names: from a TDULC the call it ended, from an LDU1 slot 0's ACTIVE Phase 1 call) carries exactly
@@ -240,6 +269,11 @@ p25_lcw_gps_call_get(const p25_lcw_ctx* ctx, p25_lcw_gps_call* out) {
 static void
 p25_lcw_note_checked_identity(p25_lcw_ctx* ctx, uint32_t target, uint32_t source, uint8_t group, int source_local) {
     dsd_position_attribution* evidence = &ctx->state->p25_p1_lc_attribution;
+    /* A transmission whose talker is in doubt names no sender for a position (issue #1062). */
+    if (p25_lcw_talker_in_doubt(ctx)) {
+        dsd_position_attribution_clear(evidence);
+        return;
+    }
     if (source == 0U && source_local) {
         return;
     }
@@ -266,6 +300,10 @@ static int
 p25_lcw_emit_voice_user(p25_lcw_ctx* ctx, int tg, int dst, uint32_t source, int is_group, int source_local) {
     p25_sm_event_t ev = p25_sm_ev_active_call(0, tg, dst, (int)source, is_group, ctx->lc_svcopt);
     ev.identity_checked = ctx->lc_hard ? P25_SM_IDENTITY_CHECKED_ALL : 0U;
+    /* On a transmission whose talker is in doubt no voice user checks the source again (issue #1062). */
+    if (p25_lcw_talker_in_doubt(ctx)) {
+        ev.identity_checked &= (uint8_t)(P25_SM_IDENTITY_CHECKED_TARGET | P25_SM_IDENTITY_CHECKED_KIND);
+    }
     ev.source_nonlocal = (uint8_t)(source_local ? 0U : 1U);
     ev.source_zero_checked = ctx->source_zero_checked;
     ev.source_absent = ctx->source_absent;
@@ -337,11 +375,19 @@ p25_lcw_note_locality(dsd_state* state, const dsd_call_snapshot* call, uint32_t 
  * #1062): what is being assembled from parts goes (an L3Harris GPS Part A waiting for its Part B, L3Harris alias
  * fragments, Motorola alias blocks), and for the rest of the transmission nothing more is. */
 static void
-p25_lcw_doubt_talker(dsd_state* state, uint64_t transmission) {
+p25_lcw_doubt_talker(dsd_state* state, const dsd_call_snapshot* call) {
+    const uint64_t transmission = dsd_call_snapshot_transmission(call);
     if (transmission == 0U) {
         return;
     }
     state->p25_p1_doubt_transmission = transmission;
+    /* Fail closed for attribution: the talker loses its checked verdict (no alias learned for it, no position
+       attributed to it), and its voice-user evidence goes; no later voice user of the transmission checks it again. */
+    dsd_position_attribution_clear(&state->p25_p1_lc_attribution);
+    if ((call->kind == DSD_CALL_KIND_GROUP_VOICE || call->kind == DSD_CALL_KIND_PRIVATE_VOICE)
+        && call->ota_target_id != 0U && call->ota_target_id <= UINT32_MAX) {
+        p25_sm_withdraw_call_source(state, 0, (uint32_t)call->ota_target_id, call->kind == DSD_CALL_KIND_GROUP_VOICE);
+    }
     DSD_MEMSET(&state->p25_p1_harris_part_a, 0, sizeof(state->p25_p1_harris_part_a));
     DSD_MEMSET(&state->p25_l3h_alias_phase1[0], 0, sizeof(state->p25_l3h_alias_phase1[0]));
     DSD_MEMSET(&state->p25_apx_alias_rx[0], 0, sizeof(state->p25_apx_alias_rx[0]));
@@ -352,7 +398,7 @@ p25_lcw_doubt_talker(dsd_state* state, uint64_t transmission) {
  * staged on the call's history row goes, as the live alias does. */
 static void
 p25_lcw_forget_other_radio(const p25_lcw_ctx* ctx, const dsd_call_snapshot* call) {
-    p25_lcw_doubt_talker(ctx->state, dsd_call_snapshot_transmission(call));
+    p25_lcw_doubt_talker(ctx->state, call);
     (void)dsd_event_enrich_alias_ex(ctx->opts, ctx->state, 0U, DSD_SYNC_P25P1_POS, call->epoch, "");
 }
 
@@ -760,17 +806,6 @@ p25_lcw_handle_format_47(p25_lcw_ctx* ctx) {
     DSD_FPRINTF(stderr, " Telephone Interconnect Answer Request");
 }
 
-/* The P25 Phase 1 call a link control naming a full SUID speaks for: slot 0's open call (an LDU1), or the call the
- * TDULC carrying it ended (ctx->ended_epoch). */
-static int
-p25_lcw_suid_call(const p25_lcw_ctx* ctx, dsd_call_snapshot* call) {
-    if (p25p1_current_call(ctx->state, call)) {
-        return 1;
-    }
-    return ctx->ended_epoch != 0U && dsd_call_state_get(ctx->state, 0U, call) > 0 && call->epoch == ctx->ended_epoch
-           && DSD_SYNC_IS_P25P1(call->protocol);
-}
-
 /* Whether the Source ID Extension $49 now decoding answers the request this link control took (issue #1062): the next
  * link control after the voice user that required it, so the LDU1 one superframe after that voice user's, read hard on
  * the same stream with the LDU2 between them, still on the voice user's call (@p call), which still has no source. The
@@ -831,22 +866,23 @@ p25_lcw_note_extension_suid(const p25_lcw_ctx* ctx, uint32_t wacn, uint16_t sysi
         return;
     }
     const uint64_t transmission = dsd_call_snapshot_transmission(&call);
-    if (state->p25_p1_suid_transmission == transmission) {
-        if (state->p25_p1_suid_wacn != wacn || state->p25_p1_suid_sysid != sysid || state->p25_p1_suid_unit != unit) {
-            p25_lcw_doubt_talker(state, transmission);
-        }
-        return;
+    /* A talker checked as a local radio (by its voice users or its grant): only its own full SUID, this system's home
+       and its number, corroborates it. */
+    const int local_talker = call.ota_source_id != 0U && dsd_call_state_source_learnable(state, &call);
+    const int contradicts_local =
+        local_talker && !((uint64_t)unit == call.ota_source_id && p25_sm_suid_home_is_local(state, wacn, sysid));
+    const int contradicts_first =
+        state->p25_p1_suid_transmission == transmission
+        && (state->p25_p1_suid_wacn != wacn || state->p25_p1_suid_sysid != sysid || state->p25_p1_suid_unit != unit);
+    if (contradicts_local || contradicts_first) {
+        p25_lcw_doubt_talker(state, &call);
     }
-    const int local_talker = call.ota_source_id != 0U && state->p25_p1_voice_user_transmission == transmission
-                             && state->p25_p1_voice_user_local != 0U
-                             && (uint64_t)state->p25_p1_voice_user_source == call.ota_source_id;
-    if (local_talker && !((uint64_t)unit == call.ota_source_id && p25_sm_suid_home_is_local(state, wacn, sysid))) {
-        p25_lcw_doubt_talker(state, transmission);
+    if (state->p25_p1_suid_transmission != transmission) {
+        state->p25_p1_suid_transmission = transmission;
+        state->p25_p1_suid_wacn = wacn;
+        state->p25_p1_suid_sysid = sysid;
+        state->p25_p1_suid_unit = unit;
     }
-    state->p25_p1_suid_transmission = transmission;
-    state->p25_p1_suid_wacn = wacn;
-    state->p25_p1_suid_sysid = sysid;
-    state->p25_p1_suid_unit = unit;
 }
 
 /* Source ID Extension (TIA-102.AABF-D §7.3.32). It names the talker of the voice user that required it, and nothing else:
@@ -887,17 +923,7 @@ p25_lcw_note_tait_fq_suid(const p25_lcw_ctx* ctx, uint32_t wacn, uint16_t sysid,
         && p25_sm_suid_home_is_local(ctx->state, wacn, sysid)) {
         return;
     }
-    p25_sm_withdraw_call_source(ctx->state, 0, (uint32_t)call.ota_target_id, call.kind == DSD_CALL_KIND_GROUP_VOICE);
-    p25_lcw_doubt_talker(ctx->state, dsd_call_snapshot_transmission(&call));
-}
-
-/* Whether the transmission this link control speaks for (p25_lcw_suid_call()) has its talker in doubt
- * (dsd_state::p25_p1_doubt_transmission): nothing is assembled from parts on it. */
-static int
-p25_lcw_talker_in_doubt(const p25_lcw_ctx* ctx) {
-    dsd_call_snapshot call;
-    return ctx->state->p25_p1_doubt_transmission != 0U && p25_lcw_suid_call(ctx, &call)
-           && dsd_call_snapshot_transmission(&call) == ctx->state->p25_p1_doubt_transmission;
+    p25_lcw_doubt_talker(ctx->state, &call);
 }
 
 static void
@@ -1484,7 +1510,7 @@ p25_lcw_handle_mfid90_opcode_0a(p25_lcw_ctx* ctx) {
 static void
 p25_lcw_handle_mfid90_opcode_15(p25_lcw_ctx* ctx) {
     DSD_FPRINTF(stderr, " MFID90 (Moto) Talker Alias Header");
-    if (p25_lcw_talker_in_doubt(ctx)) {
+    if (p25_lcw_retained_call_in_doubt(ctx)) {
         DSD_MEMSET(&ctx->state->p25_apx_alias_rx[0], 0, sizeof(ctx->state->p25_apx_alias_rx[0]));
         DSD_FPRINTF(stderr, " (talker in doubt; not assembled)");
         return;
@@ -1495,7 +1521,7 @@ p25_lcw_handle_mfid90_opcode_15(p25_lcw_ctx* ctx) {
 static void
 p25_lcw_handle_mfid90_opcode_17(p25_lcw_ctx* ctx) {
     DSD_FPRINTF(stderr, " MFID90 (Moto) Talker Alias Blocks");
-    if (p25_lcw_talker_in_doubt(ctx)) {
+    if (p25_lcw_retained_call_in_doubt(ctx)) {
         DSD_MEMSET(&ctx->state->p25_apx_alias_rx[0], 0, sizeof(ctx->state->p25_apx_alias_rx[0]));
         DSD_FPRINTF(stderr, " (talker in doubt; not assembled)");
         return;

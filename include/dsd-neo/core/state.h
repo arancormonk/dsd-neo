@@ -4053,6 +4053,21 @@ dsd_state_p25p1_unit_place_now(const dsd_state* state) {
     return place;
 }
 
+/** Forgets what the P25 Phase 1 link controls of the last transmission showed of its talker (issue #1062): the locality
+ * record (p25_p1_voice_user_*), the first full SUID (p25_p1_suid_*) and the doubt (p25_p1_doubt_transmission). A header
+ * begins another transmission, even one the canonical call continues. Decoder thread. */
+static inline void
+dsd_state_p25p1_forget_talker_marks(dsd_state* state) {
+    state->p25_p1_voice_user_source = 0U;
+    state->p25_p1_voice_user_transmission = 0U;
+    state->p25_p1_voice_user_local = 0U;
+    state->p25_p1_doubt_transmission = 0U;
+    state->p25_p1_suid_transmission = 0U;
+    state->p25_p1_suid_wacn = 0U;
+    state->p25_p1_suid_unit = 0U;
+    state->p25_p1_suid_sysid = 0U;
+}
+
 /** Drops the P25 Phase 1 Source ID Extension request (dsd_state::p25_p1_sidext). Decoder thread. */
 static inline void
 dsd_state_p25p1_sidext_clear(dsd_state* state) {

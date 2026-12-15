@@ -618,10 +618,10 @@ test_voice_user_keeps_its_calls_alias(void) {
     return rc;
 }
 
-/* Tait's Subscriber FQ-SUID naming another system's home for the number a local voice user checked withdraws the
-   verdict: no alias is learned for it (dsd_call_state_source_learnable()). A Source ID Extension ($49) no voice user
-   asked for names nobody on the call and leaves it learnable (issue #1062). Between two hard-decoded voice users of one
-   radio, it stays learnable. In hangtime, a claim naming another source takes the verdict mirrored on the retained call away; a
+/* A full SUID naming another system's home for the number a local voice user checked (a Source ID Extension no voice
+   user asked for, or Tait's Subscriber FQ-SUID) withdraws the verdict: no alias is learned for it
+   (dsd_call_state_source_learnable()). The transmission's talker is then in doubt, and stays unchecked until a header
+   begins another transmission (issue #1062). In hangtime, a claim naming another source takes the verdict mirrored on the retained call away; a
    claim naming the call's own source leaves it. */
 static int
 test_foreign_suid_withdraws_learning(void) {
@@ -647,17 +647,24 @@ test_foreign_suid_withdraws_learning(void) {
     set_bits_msb(ext, 36, 12, 0x2A7U);
     set_bits_msb(ext, 48, 24, (unsigned)LCGRGR_SRC);
     p25_lcw(opts, state, ext, 0);
-    rc |= expect_eq_int("unrequested extension leaves learning",
-                        dsd_call_state_get(state, 0U, &call) > 0 && dsd_call_state_source_learnable(state, &call), 1);
+    rc |= expect_eq_int("foreign extension for the same number withdraws learning",
+                        dsd_call_state_get(state, 0U, &call) > 0 && dsd_call_state_source_learnable(state, &call), 0);
+    rc |= expect_eq_int("foreign extension keeps the talker", (int)call.ota_source_id, LCGRGR_SRC);
     set_bits_msb(ext, 0, 8, 0x01);
     set_bits_msb(ext, 8, 8, 0xD8);
     p25_lcw(opts, state, ext, 0);
-    rc |= expect_eq_int("foreign Tait FQ-SUID for the same number withdraws learning",
+    rc |= expect_eq_int("foreign Tait FQ-SUID for the same number keeps learning withdrawn",
                         dsd_call_state_get(state, 0U, &call) > 0 && dsd_call_state_source_learnable(state, &call), 0);
     rc |= expect_eq_int("foreign Tait FQ-SUID keeps the talker", (int)call.ota_source_id, LCGRGR_SRC);
 
+    /* The transmission's talker is in doubt (issue #1062): its local voice users check nothing again. A header begins
+       another transmission, whose local voice user is checked. */
     p25_lcw(opts, state, lcw, 0);
-    rc |= expect_eq_int("relearnable after a local voice user",
+    rc |= expect_eq_int("doubted transmission: a local voice user checks nothing",
+                        dsd_call_state_get(state, 0U, &call) > 0 && dsd_call_state_source_learnable(state, &call), 0);
+    dsd_state_p25p1_forget_talker_marks(state);
+    p25_lcw(opts, state, lcw, 0);
+    rc |= expect_eq_int("relearnable after a header and a local voice user",
                         dsd_call_state_get(state, 0U, &call) > 0 && dsd_call_state_source_learnable(state, &call), 1);
     rc |= expect_eq_int(
         "call ends", p25_sm_emit_end_call_at(opts, state, 0, LCGRGR_SG, LCGRGR_SRC, dsd_decode_now_mono_s()) != 0, 1);

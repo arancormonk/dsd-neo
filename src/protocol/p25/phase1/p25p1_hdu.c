@@ -434,6 +434,8 @@ processHDU(dsd_opts* opts, dsd_state* state) {
        of the new transmission names it again (p25_lcw.c). */
     dsd_position_attribution_clear(&state->p25_p1_lc_attribution);
     DSD_MEMSET(&state->p25_p1_harris_part_a, 0, sizeof(state->p25_p1_harris_part_a));
+    /* Nor do the last transmission's locality record, first full SUID or doubt (issue #1062). */
+    dsd_state_p25p1_forget_talker_marks(state);
 
     // Now put the corrected data on the DSD structures
 

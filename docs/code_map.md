@@ -17953,17 +17953,22 @@ Private per-protocol modules worth knowing about:
   function command is not attached to that message's row.
   Because no full SUID splits a call any more, a transmission can show two radios under one call. It then has its
   talker in doubt (`dsd_state::p25_p1_doubt_transmission`, `p25_lcw_doubt_talker()`, keyed by call transmission so a
-  sync-loss reacquire keeps it and a new transmission ends it): the same number switching between a local address and
+  sync-loss reacquire keeps it, and a new transmission or an HDU, which begins one, ends it:
+  `dsd_state_p25p1_forget_talker_marks()`): the same number switching between a local address and
   one needing the extension (the radio compared is the one the voice user names, or, for a voice user needing the
   extension with working address 0, the radio the call kept; a radio a `$49` filled counts as named the extended way;
   MFID `$01`, whose S bit is undefined, names neither way, and a `$00` or `$03` voice user under it never checks its
-  source); a `$49` naming another full SUID than the first one the transmission showed, or, as the first, one that
-  does not corroborate a checked local talker (this system's home and the talker's own number); a Tait FQ-SUID that
-  withdraws the verdict. For the rest of that transmission the link control decoder pairs no two-part L3Harris GPS
-  update and hands no L3Harris or Motorola alias part to the alias assemblers (`p25_lcw_talker_in_doubt()`), and what
-  was pending goes; a locality switch also drops the live alias and the alias staged on the call's row
-  (`p25_lcw_forget_other_radio()`). Decided limits: such a transmission loses its two-part GPS updates and multi-block
-  aliases for its remainder (single-message Motorola GPS is kept), a `$49` naming another radio after a status or
+  source); a `$49` naming another full SUID than the first one the transmission showed, or one that does not
+  corroborate a talker the call checked (by its voice users or its grant: this system's home and the talker's own
+  number); a Tait FQ-SUID that does not corroborate the talker. Doubt is fail closed for attribution: the talker loses
+  its checked verdict and its voice-user GPS evidence (`p25_sm_withdraw_call_source()`), and no later voice user of the
+  transmission checks it again, so no alias is learned and no position attributed for it. For the rest of that
+  transmission the link control decoder also pairs no two-part L3Harris GPS update and hands no L3Harris or Motorola
+  alias part to the alias assemblers (`p25_lcw_talker_in_doubt()`; the Motorola gate also covers the ended call the
+  slot retains, which a TDULC's alias parts bind to), and what was pending goes; a locality switch also drops the live alias and the alias staged on the call's row
+  (`p25_lcw_forget_other_radio()`). Decided limits: such a transmission loses its talker's verdict, its two-part GPS
+  updates and multi-block aliases for its remainder (single-message Motorola GPS is kept, anonymous), the low-speed
+  data Soft ID alias is not gated (it can show two radios' characters, and is never learned on the withdrawn verdict), a `$49` naming another radio after a status or
   message update on a local talker's call counts as a second radio, and, as on main whenever no `$49` naming another
   unit came between, the call stays one call: a position the earlier radio already completed stays on the call's row,
   its encryption classification stays until the next encryption sync (an LDU2's) is decoded, and merging a row

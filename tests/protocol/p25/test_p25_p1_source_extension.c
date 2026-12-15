@@ -111,13 +111,18 @@ tait_iso7_embedded_alias_decode(const dsd_opts* opts, dsd_state* state, uint8_t 
     (void)input;
 }
 
+/* The Motorola single-message GPS reports the link control decoder made, and whether the last named a checked sender. */
+static int g_apx_reports;
+static int g_apx_source_verified;
+
 int
 // NOLINTNEXTLINE(misc-use-internal-linkage)
 apx_embedded_gps(const dsd_opts* opts, dsd_state* state, const uint8_t lc_bits[], const dsd_gps_report_ctx* ctx) {
     (void)opts;
     (void)state;
     (void)lc_bits;
-    (void)ctx;
+    g_apx_reports++;
+    g_apx_source_verified = ctx != NULL ? (int)ctx->source_verified : -1;
     return 0;
 }
 
@@ -302,6 +307,8 @@ slot0(const fixture* f) {
 }
 
 static int harris_gps_source_verified(dsd_opts* opts, dsd_state* state);
+static fixture trunked_fixture_open(int is_private, uint32_t target, uint32_t grant_src);
+static void trunked_fixture_close(fixture* f);
 
 /* A requesting voice user @p requester at 0, its LDU2 at +1 LDU (unless @p no_ldu2), and the home $49 at @p ext_offset.
  * Returns the call epoch the requester left. */
@@ -820,11 +827,10 @@ test_orphan_extension_leaves_a_checked_call(void) {
                         dsd_call_state_source_learnable(f.st, &special), 1);
     rc |= expect_eq_int("special and corroborating extensions: GPS still names its talker",
                         harris_gps_source_verified(f.opts, f.st), 1);
-    const dsd_position_attribution evidence = f.st->p25_p1_lc_attribution;
 
     /* One naming another radio (after a message update, a status update or an extended function command, with S set
-       or not, it names that message's sender) keeps the call, its talker and the verdict, but shows a second radio on
-       the transmission: no two-part GPS update is assembled on it any more. */
+       or not, it names that message's sender) keeps the call and its talker, but shows a second radio on the
+       transmission: its talker is in doubt, unchecked, and no two-part GPS update is assembled on it any more. */
     static const uint8_t requesters[] = {0x5BU, 0x5CU, 0x53U, 0x56U, 0x5AU};
     for (size_t i = 0; i < sizeof requesters / sizeof requesters[0]; i++) {
         char tag[96];
@@ -838,13 +844,19 @@ test_orphan_extension_leaves_a_checked_call(void) {
         const dsd_call_snapshot now = slot0(&f);
         DSD_SNPRINTF(tag, sizeof tag, "extension after %02X: call and talker kept", requesters[i]);
         rc |= expect_eq_int(tag, now.epoch == before.epoch && now.ota_source_id == RADIO_A, 1);
-        DSD_SNPRINTF(tag, sizeof tag, "extension after %02X: learnable", requesters[i]);
-        rc |= expect_eq_int(tag, dsd_call_state_source_learnable(f.st, &now), 1);
+        DSD_SNPRINTF(tag, sizeof tag, "extension after %02X: verdict withdrawn", requesters[i]);
+        rc |= expect_eq_int(tag, dsd_call_state_source_learnable(f.st, &now), 0);
         DSD_SNPRINTF(tag, sizeof tag, "extension after %02X: no two-part GPS", requesters[i]);
         rc |= expect_eq_int(tag, harris_gps_source_verified(f.opts, f.st), -1);
     }
 
-    /* A special address in the TDULC that ended the call leaves its verdict and evidence too. */
+    fixture_close(&f);
+
+    /* A special address in the TDULC that ended a checked call leaves its verdict and evidence too. */
+    f = fixture_open();
+    lc_group(lc, 0, 0U, TG, RADIO_A);
+    ldu1_lc(&f, lc, 0, 0);
+    const dsd_position_attribution evidence = f.st->p25_p1_lc_attribution;
     lc_extension(lc, HOME_WACN, HOME_SYS, 0xFFFFFDU);
     rc |= expect_eq_int("call ends", dsd_call_state_end(f.st, 0U, dsd_decode_now_mono_s()) > 0, 1);
     const dsd_call_snapshot ended = slot0(&f);
@@ -1310,6 +1322,154 @@ test_conflicting_identity_puts_the_talker_in_doubt(void) {
     harris_part_a(&f);
     rc |= expect_eq_int("next transmission: GPS pairs", harris_part_b_reports(&f), 1);
     rc |= expect_eq_int("next transmission: alias assembled", alias_parts_assembled(&f), 3);
+    fixture_close(&f);
+    return rc;
+}
+
+/* A Motorola single-message GPS report (MFID $90 LCO $06) on the open call; returns whether it named a checked sender
+ * (-1 when none was made). */
+static int
+apx_gps_source_verified(fixture* f) {
+    uint8_t lc[72];
+    DSD_MEMSET(lc, 0, sizeof lc);
+    set_bits_msb(lc, 0, 8, 0x06U);
+    set_bits_msb(lc, 8, 8, 0x90U);
+    const int before = g_apx_reports;
+    p25_lcw(f->opts, f->st, lc, 0);
+    return g_apx_reports == before + 1 ? g_apx_source_verified : -1;
+}
+
+/* Doubt is fail closed for attribution and fires on every conflict: a cached first full SUID that a talker checked
+ * later contradicts, a talker checked by its grant alone, an extension differing only in its home (WACN or System ID);
+ * it outlives a sync-loss reacquire, and a roaming radio repeating its own extension keeps what it is assembling. */
+static int
+test_doubt_details(void) {
+    int rc = 0;
+    uint8_t lc[72];
+    uint8_t ext[72];
+
+    /* Doubt withdraws the verdict: a later local voice user checks nothing, and a single-message GPS names no sender. */
+    fixture f = fixture_open();
+    lc_group(lc, 0, 0U, TG, RADIO_A);
+    ldu1_lc(&f, lc, 0, 0);
+    rc |= expect_eq_int("checked: single-message GPS names the talker", apx_gps_source_verified(&f), 1);
+    lc_extension(ext, HOME_WACN, HOME_SYS, RADIO_B);
+    ldu1_lc(&f, ext, 2 * LDU, 0);
+    ldu1_lc(&f, lc, 4 * LDU, 0);
+    const dsd_call_snapshot doubted = slot0(&f);
+    rc |= expect_eq_int("doubt: local voice user checks nothing", dsd_call_state_source_learnable(f.st, &doubted), 0);
+    rc |=
+        expect_eq_int("doubt: local voice user leaves no GPS evidence", (int)f.st->p25_p1_lc_attribution.call_epoch, 0);
+    rc |= expect_eq_int("doubt: single-message GPS names no sender", apx_gps_source_verified(&f), 0);
+    fixture_close(&f);
+
+    /* A first extension cached while the call had no checked talker, then a checked local talker, then the same
+       extension again: it contradicts the talker. */
+    f = fixture_open();
+    lc_lcgrgr(lc, 0, TG, 0U);
+    ldu1_lc(&f, lc, 0, 0);
+    lc_extension(ext, HOME_WACN, HOME_SYS, RADIO_B);
+    ldu1_lc(&f, ext, 2 * LDU, 0);
+    lc_group(lc, 0, 0U, TG, RADIO_A);
+    ldu1_lc(&f, lc, 4 * LDU, 0);
+    const dsd_call_snapshot cached = slot0(&f);
+    rc |= expect_eq_int("cached SUID: talker checked",
+                        cached.ota_source_id == RADIO_A && dsd_call_state_source_learnable(f.st, &cached), 1);
+    harris_part_a(&f);
+    ldu1_lc(&f, ext, 6 * LDU, 0);
+    rc |= expect_eq_int("cached SUID: no GPS", harris_part_b_reports(&f), 0);
+    fixture_close(&f);
+
+    /* A talker checked by its grant alone (an anonymous voice start), then an extension naming another radio. */
+    f = trunked_fixture_open(0, TG, RADIO_A);
+    rc |= expect_eq_int("grant talker: anonymous voice start", p25_sm_emit_active(f.opts, f.st, 0) != 0, 1);
+    const dsd_call_snapshot granted = slot0(&f);
+    rc |= expect_eq_int("grant talker: checked",
+                        granted.ota_source_id == RADIO_A && dsd_call_state_source_learnable(f.st, &granted), 1);
+    harris_part_a(&f);
+    lc_extension(ext, HOME_WACN, HOME_SYS, RADIO_B);
+    ldu1_lc(&f, ext, 2 * LDU, 0);
+    const dsd_call_snapshot grant_doubted = slot0(&f);
+    rc |= expect_eq_int("grant talker: verdict withdrawn", dsd_call_state_source_learnable(f.st, &grant_doubted), 0);
+    rc |= expect_eq_int("grant talker: no GPS", harris_part_b_reports(&f), 0);
+    trunked_fixture_close(&f);
+
+    /* Successive extensions with the same unit, differing only in WACN or only in System ID. */
+    for (int field = 0; field < 2; field++) {
+        f = fixture_open();
+        lc_group(lc, 1, 0U, TG, RADIO_A);
+        ldu1_lc(&f, lc, 0, 0);
+        lc_extension(ext, HOME_WACN, HOME_SYS, HOME_UNIT);
+        ldu1_lc(&f, ext, 2 * LDU, 0);
+        harris_part_a(&f);
+        lc_extension(ext, field == 0 ? HOME_WACN + 1U : HOME_WACN, field == 1 ? HOME_SYS + 1U : HOME_SYS, HOME_UNIT);
+        ldu1_lc(&f, ext, 4 * LDU, 0);
+        rc |= expect_eq_int(field == 0 ? "WACN differs: pending GPS half dropped"
+                                       : "System ID differs: pending GPS half dropped",
+                            f.st->p25_p1_harris_part_a.valid, 0);
+        rc |= expect_eq_int(field == 0 ? "WACN differs: no alias" : "System ID differs: no alias",
+                            alias_parts_assembled(&f), 0);
+        fixture_close(&f);
+    }
+
+    /* A roaming radio's repeated extension keeps what it is assembling. */
+    f = fixture_open();
+    lc_group(lc, 1, 0U, TG, RADIO_A);
+    lc_extension(ext, HOME_WACN, HOME_SYS, HOME_UNIT);
+    ldu1_lc(&f, lc, 0, 0);
+    ldu1_lc(&f, ext, 2 * LDU, 0);
+    harris_part_a(&f);
+    f.st->p25_l3h_alias_phase1[0].mask = 1U;
+    f.st->p25_apx_alias_rx[0].valid = 1U;
+    ldu1_lc(&f, lc, 4 * LDU, 0);
+    ldu1_lc(&f, ext, 6 * LDU, 0);
+    rc |= expect_eq_int("repeated extension: alias assemblies kept",
+                        f.st->p25_l3h_alias_phase1[0].mask == 1U && f.st->p25_apx_alias_rx[0].valid == 1U, 1);
+    rc |= expect_eq_int("repeated extension: GPS halves pair", harris_part_b_reports(&f), 1);
+    fixture_close(&f);
+
+    /* Doubt raised before a sync loss outlives the reacquire of the same transmission; an explicit end does not. */
+    for (int healed = 1; healed >= 0; healed--) {
+        f = fixture_open();
+        lc_group(lc, 0, 0U, TG, RADIO_A);
+        ldu1_lc(&f, lc, 0, 0);
+        lc_extension(ext, HOME_WACN, HOME_SYS, RADIO_B);
+        ldu1_lc(&f, ext, 2 * LDU, 0);
+        const double now = dsd_decode_now_mono_s();
+        (void)(healed ? dsd_call_state_end_ex(f.st, 0U, now, DSD_CALL_END_SYNC_LOSS)
+                      : dsd_call_state_end(f.st, 0U, now));
+        const dsd_call_observation reopened = {
+            .protocol = DSD_SYNC_P25P1_POS,
+            .slot = 0U,
+            .kind = DSD_CALL_KIND_GROUP_VOICE,
+            .ota_target_id = TG,
+            .policy_target_id = TG,
+            .ota_source_id = RADIO_A,
+            .observed_m = now + 0.2,
+        };
+        (void)dsd_call_state_observe(f.st, &reopened, DSD_CALL_BOUNDARY_BEGIN);
+        ldu1_lc(&f, lc, 4 * LDU, 0);
+        harris_part_a(&f);
+        rc |= expect_eq_int(healed ? "reacquired: still no GPS" : "new transmission: GPS pairs",
+                            harris_part_b_reports(&f), !healed);
+        rc |= expect_eq_int(healed ? "reacquired: still no alias" : "new transmission: alias assembled",
+                            alias_parts_assembled(&f), healed ? 0 : 3);
+        fixture_close(&f);
+    }
+
+    /* Motorola alias parts a TDULC carries after the doubted call ended (no call of its own) are not assembled. */
+    f = fixture_open();
+    lc_group(lc, 0, 0U, TG, RADIO_A);
+    ldu1_lc(&f, lc, 0, 0);
+    lc_extension(ext, HOME_WACN, HOME_SYS, RADIO_B);
+    ldu1_lc(&f, ext, 2 * LDU, 0);
+    rc |= expect_eq_int("hangtime: call ends", dsd_call_state_end(f.st, 0U, dsd_decode_now_mono_s()) > 0, 1);
+    DSD_MEMSET(lc, 0, sizeof lc);
+    set_bits_msb(lc, 0, 8, 0x15U);
+    set_bits_msb(lc, 8, 8, 0x90U);
+    const int parts = g_alias_parts;
+    p25_lcw_from_tdulc(f.opts, f.st, lc, 0, NULL, 0U);
+    rc |= expect_eq_int("hangtime: Motorola alias header not assembled", g_alias_parts, parts);
     fixture_close(&f);
     return rc;
 }
@@ -1837,6 +1997,7 @@ main(void) {
     rc |= test_locality_change_forgets_the_other_radio();
     rc |= test_trunked_requests();
     rc |= test_conflicting_identity_puts_the_talker_in_doubt();
+    rc |= test_doubt_details();
     rc |= test_private_trunk_assignments();
     rc |= test_tuned_encrypted_voice_user_marks_pending();
     rc |= test_unpublished_voice_user_leaves_the_open_call();

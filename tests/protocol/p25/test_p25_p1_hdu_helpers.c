@@ -1004,10 +1004,19 @@ test_hdu_forgets_the_checked_identity(void) {
         state.p25_p1_harris_part_a.valid = 1U;
         state.p25_p1_harris_part_a.epoch = 5U;
         state.p25_p1_harris_part_a.source = 1001U;
+        state.p25_p1_doubt_transmission = 5U; /* issue #1062: the last transmission's talker in doubt */
+        state.p25_p1_suid_transmission = 5U;
+        state.p25_p1_suid_unit = 1002U;
+        state.p25_p1_voice_user_transmission = 5U;
+        state.p25_p1_voice_user_source = 1001U;
         processHDU(&opts, &state);
         rc |= expect_int("HDU forgets the checked identity",
                          state.p25_p1_lc_attribution.call_epoch == 0U && state.p25_p1_lc_attribution.source == 0U, 1);
         rc |= expect_int("HDU forgets the Part A", state.p25_p1_harris_part_a.valid, 0);
+        rc |= expect_int("HDU forgets the talker doubt and marks",
+                         state.p25_p1_doubt_transmission == 0U && state.p25_p1_suid_transmission == 0U
+                             && state.p25_p1_voice_user_transmission == 0U,
+                         1);
     }
     return rc;
 }

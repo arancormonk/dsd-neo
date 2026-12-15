@@ -1105,6 +1105,11 @@ test_voice_user_withdraws_evidence(void) {
                 expect_harris_gps_none(&f, tag);
                 send_voice_user(&f, opener, 0x00, SRC_A, 0, 0);
                 expect_harris_gps_none(&f, "withdraw: named again on the doubted transmission");
+            } else if (cases[i].doubts) {
+                /* A single-message report still comes, naming no sender for the rest of the transmission. */
+                expect_gps_names(&f, apx, 0U, tag);
+                send_voice_user(&f, opener, 0x00, SRC_A, 0, 0);
+                expect_gps_names(&f, apx, 0U, "withdraw: named again on the doubted transmission");
             } else {
                 expect_gps_names(&f, apx, keeps ? SRC_A : 0U, tag);
                 send_voice_user(&f, opener, 0x00, SRC_A, 0, 0);
