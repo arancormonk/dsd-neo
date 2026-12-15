@@ -469,8 +469,8 @@ straight_mod_xor_keystream_creation(dsd_state* state, const char* input, int sho
     char ks_text[223];
     char mod_text[16];
     (void)DSD_SNPRINTF(mod_text, sizeof mod_text, "%d", parsed_mod);
-    DSD_FPRINTF(stderr, "AMBE Straight XOR %s-bit keystream loaded: %s", mod_text,
-                dsd_secret_format_byte_hex(ks_text, sizeof ks_text, show_keys, packed_ks, (size_t)unpack_len));
+    DSD_DIAG_FPRINTF(stderr, "AMBE Straight XOR %s-bit keystream loaded: %s", mod_text,
+                     dsd_secret_format_byte_hex(ks_text, sizeof ks_text, show_keys, packed_ks, (size_t)unpack_len));
     if (parsed_frame_mode == 1) {
         DSD_FPRINTF(stderr, " with Frame Align (offset=%d, step=%d)", parsed_frame_off, parsed_frame_step);
     }

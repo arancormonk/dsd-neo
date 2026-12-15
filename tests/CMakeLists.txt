@@ -10066,7 +10066,7 @@ target_include_directories(
 )
 target_link_libraries(
     dsd-neo_test_core_straight_keystream_validation
-    PRIVATE dsd-neo_crypto
+    PRIVATE dsd-neo_crypto dsd-neo_test_support
 )
 add_test(
     NAME CORE_STRAIGHT_KEYSTREAM_VALIDATION

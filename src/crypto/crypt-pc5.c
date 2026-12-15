@@ -472,8 +472,8 @@ baofeng_ap_pc5_keystream_creation(dsd_state* state, const char* input, int show_
         create_keys_pc5(&g_pc5_context, reversed, sizeof(reversed));
         g_pc5_context.rounds = PC5_NBROUND;
         char key_text[33];
-        DSD_FPRINTF(stderr, "DMR Baofeng AP (PC5) 128-bit key with forced application: %s\n",
-                    dsd_secret_format_byte_hex(key_text, sizeof key_text, show_keys, raw, sizeof(raw)));
+        DSD_DIAG_FPRINTF(stderr, "DMR Baofeng AP (PC5) 128-bit key with forced application: %s\n",
+                         dsd_secret_format_byte_hex(key_text, sizeof key_text, show_keys, raw, sizeof(raw)));
         state->baofeng_ap = 1;
         return 0;
     }
@@ -484,8 +484,8 @@ baofeng_ap_pc5_keystream_creation(dsd_state* state, const char* input, int show_
         create_keys_pc5(&g_pc5_context, (const unsigned char*)hex, nhex);
         g_pc5_context.rounds = PC5_NBROUND;
         char key_text[65];
-        DSD_FPRINTF(stderr, "DMR Baofeng AP (PC5) 256-bit key with forced application: %s\n",
-                    dsd_secret_format_string(key_text, sizeof key_text, show_keys, hex));
+        DSD_DIAG_FPRINTF(stderr, "DMR Baofeng AP (PC5) 256-bit key with forced application: %s\n",
+                         dsd_secret_format_string(key_text, sizeof key_text, show_keys, hex));
         state->baofeng_ap = 1;
         return 0;
     }

@@ -70,8 +70,8 @@ connect_systems_ee72_key_creation(dsd_state* state, const char* input, int show_
     DSD_MEMCPY(state->csi_ee_key, key, sizeof(key));
     state->csi_ee = 1;
     char key_text[19];
-    DSD_FPRINTF(stderr, "DMR Connect Systems EE72 72-bit key with forced application: %s\n",
-                dsd_secret_format_byte_hex(key_text, sizeof key_text, show_keys, key, sizeof(key)));
+    DSD_DIAG_FPRINTF(stderr, "DMR Connect Systems EE72 72-bit key with forced application: %s\n",
+                     dsd_secret_format_byte_hex(key_text, sizeof key_text, show_keys, key, sizeof(key)));
     return 0;
 }
 
