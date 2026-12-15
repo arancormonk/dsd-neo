@@ -698,6 +698,7 @@ test_subnormal_level_refused(void) {
         int refused = 1;
         for (size_t i = 0; i < sizeof texts / sizeof texts[0]; i++) {
             dsd_squelch_setting s;
+            DSD_MEMSET(&s, 0, sizeof s);
             char err[128] = {0};
             refused &= dsd_squelch_setting_parse(texts[i], &s, err, sizeof err) == -1;
         }
@@ -719,6 +720,7 @@ test_level_in_a_comma_locale(void) {
         return;
     }
     dsd_squelch_setting s;
+    DSD_MEMSET(&s, 0, sizeof s);
     char err[128] = {0};
     const int rc = dsd_squelch_setting_parse("-65.5", &s, err, sizeof err);
     /* Gate r11: and the setting is written back with the same '.'. */

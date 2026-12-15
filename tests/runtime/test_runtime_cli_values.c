@@ -1029,6 +1029,8 @@ test_refreshes_publish_in_order(void) {
     dsd_neo_config_test_after_read(refresh_gate_hold, &gate);
     dsd_thread_t first;
     dsd_thread_t second;
+    DSD_MEMSET(&first, 0, sizeof first);
+    DSD_MEMSET(&second, 0, sizeof second);
     const int first_started = dsd_thread_create(&first, refresh_thread, NULL) == 0;
     int second_started = 0;
     int rc = first_started ? 0 : 1;

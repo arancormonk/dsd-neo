@@ -1133,7 +1133,7 @@ test_input_warn_db_load_snapshot_render(void) {
         render_cfg.input_warn_db = value;
         const int rendered_ok = render_config_to_buffer(&render_cfg, rendered, sizeof rendered) == 0;
         const int written = write_temp_config(rendered, path, sizeof path) == 0;
-        dsdneoUserConfig back;
+        dsdneoUserConfig back{};
         const int loaded = written && dsd_user_config_load(path, &back) == 0;
         if (written) {
             (void)remove(path);
