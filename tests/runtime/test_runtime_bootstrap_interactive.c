@@ -10,6 +10,7 @@
 #include <dsd-neo/core/frontend_types.h>
 #include <dsd-neo/core/opts.h>
 #include <dsd-neo/core/state.h>
+#include <dsd-neo/platform/atomic_compat.h>
 #include <dsd-neo/platform/console_line.h>
 #include <dsd-neo/platform/file_compat.h>
 #include <dsd-neo/runtime/cli.h>
@@ -25,6 +26,11 @@
 #include <sys/types.h>
 #if !defined(_WIN32)
 #include <fcntl.h>
+#include <poll.h>
+#include <pthread.h>
+
+#include <sys/ioctl.h>
+#include <sys/wait.h>
 #include <termios.h>
 #include <unistd.h>
 #endif
@@ -53,6 +59,8 @@ static dsdneoUserDecodeMode g_last_decode_mode = DSDCFG_MODE_UNSET;
 static dsdDecodePresetProfile g_last_decode_profile = DSD_DECODE_PRESET_PROFILE_CONFIG;
 static int g_audio_input_calls;
 static int g_audio_output_calls;
+/* The stderr line state when the wizard called the output chooser, right after its question was answered. */
+static int g_state_at_output_chooser = -1;
 static int g_chan_import_calls;
 static int g_group_import_calls;
 static int g_chan_import_rc;
@@ -126,6 +134,7 @@ dsd_bootstrap_choose_audio_input(dsd_opts* opts) {
 void
 dsd_bootstrap_choose_audio_output(dsd_opts* opts) {
     ++g_audio_output_calls;
+    g_state_at_output_chooser = (int)dsd_console_test_state();
     DSD_SNPRINTF(opts->audio_out_dev, sizeof opts->audio_out_dev, "%s", "pulse:stub-output");
 }
 
@@ -196,6 +205,7 @@ reset_harness(void) {
     g_last_decode_profile = DSD_DECODE_PRESET_PROFILE_CONFIG;
     g_audio_input_calls = 0;
     g_audio_output_calls = 0;
+    g_state_at_output_chooser = -1;
     g_chan_import_calls = 0;
     g_group_import_calls = 0;
     g_chan_import_rc = 0;
@@ -960,6 +970,7 @@ test_pty_open(test_pty* p, int echo) {
     const char* name = grantpt(p->master) == 0 && unlockpt(p->master) == 0 ? ptsname(p->master) : NULL;
     p->terminal = name != NULL ? open(name, O_RDWR | O_NOCTTY) : -1;
     struct termios mode;
+    DSD_MEMSET(&mode, 0, sizeof mode);
     if (p->terminal < 0 || tcgetattr(p->terminal, &mode) != 0) {
         return -1;
     }
@@ -1017,6 +1028,258 @@ test_answer_closes_the_line_only_on_an_echoing_terminal(void) {
     test_pty_close(&other);
     return rc;
 }
+
+/* The terminal modes a test PTY is opened in. */
+enum { PTY_ECHO_OFF = 0, PTY_ECHO_ON = 1, PTY_ECHONL = 2, PTY_ECHONL_RAW = 3 };
+
+/* Set @p p's terminal to one of the modes above. 0 on success. */
+static int
+test_pty_set_mode(const test_pty* p, int mode_kind) {
+    struct termios mode;
+    if (tcgetattr(p->terminal, &mode) != 0) {
+        return -1;
+    }
+    mode.c_lflag &= ~(tcflag_t)(ECHO | ECHONL);
+    mode.c_lflag |= ICANON;
+    if (mode_kind == PTY_ECHO_ON) {
+        mode.c_lflag |= ECHO;
+    } else if (mode_kind == PTY_ECHONL) {
+        mode.c_lflag |= ECHONL;
+    } else if (mode_kind == PTY_ECHONL_RAW) {
+        mode.c_lflag |= ECHONL;
+        mode.c_lflag &= ~(tcflag_t)ICANON;
+    }
+    return tcsetattr(p->terminal, TCSANOW, &mode);
+}
+
+/* #1037 review: a canonical terminal with ECHO off but ECHONL on still echoes the newline; without ICANON it does
+   not. */
+static int
+test_answer_closes_the_line_on_a_newline_echo(void) {
+    test_pty pty = {-1, -1};
+    int rc = 0;
+    if (test_pty_open(&pty, 0) != 0) {
+        DSD_FPRINTF(stderr, "no pseudo-terminal here: the ECHONL rows are skipped\n");
+    } else {
+        rc |= expect_int("ECHONL mode set", test_pty_set_mode(&pty, PTY_ECHONL), 0);
+        rc |= expect_int("canonical ECHONL", dsd_bootstrap_answer_echoed_on(pty.terminal, pty.terminal), 1);
+        rc |= expect_int("raw mode set", test_pty_set_mode(&pty, PTY_ECHONL_RAW), 0);
+        rc |= expect_int("ECHONL without ICANON", dsd_bootstrap_answer_echoed_on(pty.terminal, pty.terminal), 0);
+    }
+    test_pty_close(&pty);
+    return rc;
+}
+
+#if defined(TIOCGDEV) && defined(TIOCSCTTY)
+/* #1037 review: stderr on /dev/tty (`2>/dev/tty`) and stdin on the terminal's own name are one terminal. The child
+   makes the PTY its controlling terminal so /dev/tty names it, and reports through its exit status. */
+static int
+test_answer_sees_the_controlling_terminal_alias(void) {
+    test_pty pty = {-1, -1};
+    if (test_pty_open(&pty, 1) != 0) {
+        test_pty_close(&pty);
+        DSD_FPRINTF(stderr, "no pseudo-terminal here: the /dev/tty row is skipped\n");
+        return 0;
+    }
+    (void)fflush(stdout);
+    (void)fflush(stderr);
+    const pid_t child = fork();
+    if (child == 0) {
+        int status = 3;
+        if (setsid() >= 0 && ioctl(pty.terminal, TIOCSCTTY, 0) == 0) {
+            const int alias = open("/dev/tty", O_RDWR | O_NOCTTY);
+            if (alias >= 0) {
+                status = dsd_bootstrap_answer_echoed_on(pty.terminal, alias) == 1 ? 0 : 1;
+                (void)close(alias);
+            }
+        }
+        _exit(status);
+    }
+    int status = -1;
+    const int waited = child > 0 && waitpid(child, &status, 0) == child;
+    test_pty_close(&pty);
+    if (!waited || !WIFEXITED(status)) {
+        DSD_FPRINTF(stderr, "/dev/tty alias: the child did not finish\n");
+        return 1;
+    }
+    if (WEXITSTATUS(status) == 3) {
+        DSD_FPRINTF(stderr, "no controlling terminal could be set here: the /dev/tty row is skipped\n");
+        return 0;
+    }
+    return expect_int("stdin on the PTY, stderr on /dev/tty", WEXITSTATUS(status), 0);
+}
+#endif
+
+/* The person at the wizard's terminal: answers each question once it shows, "6" (UDP input) to the first, an
+   overlong yes to "Use PulseAudio for output?" (the reader drains its tail and the newline), Enter to the rest. */
+typedef struct {
+    int master;
+    char shown[16384];
+    size_t used;
+    size_t answered_to;
+    int prompts;
+    int failed;
+    atomic_int done;
+} wizard_typist;
+
+static int
+wizard_typist_write(const wizard_typist* t, const char* text) {
+    const size_t len = strlen(text);
+    return write(t->master, text, len) == (ssize_t)len ? 0 : -1;
+}
+
+static void*
+wizard_typist_run(void* arg) {
+    wizard_typist* t = (wizard_typist*)arg;
+    int idle_ms = 0;
+    while (atomic_load(&t->done) == 0) {
+        struct pollfd pfd = {t->master, POLLIN, 0};
+        const int ready = poll(&pfd, 1, 50);
+        if (ready < 0) {
+            t->failed = 1;
+            break;
+        }
+        if (ready == 0) {
+            idle_ms += 50;
+            if (idle_ms >= 5000) {
+                t->failed = 1;
+                break;
+            }
+            continue;
+        }
+        idle_ms = 0;
+        if (t->used + 1U >= sizeof t->shown) {
+            t->failed = 1;
+            break;
+        }
+        const ssize_t n = read(t->master, t->shown + t->used, sizeof t->shown - 1U - t->used);
+        if (n <= 0) {
+            t->failed = 1;
+            break;
+        }
+        t->used += (size_t)n;
+        t->shown[t->used] = '\0';
+        for (;;) {
+            const char* prompt_end = strstr(t->shown + t->answered_to, "]: ");
+            if (prompt_end == NULL) {
+                break;
+            }
+            t->answered_to = (size_t)(prompt_end - t->shown) + 3U;
+            const char* line = t->shown + t->answered_to;
+            while (line > t->shown && line[-1] != '\n') {
+                line--;
+            }
+            char question[160];
+            const size_t qlen =
+                (size_t)(prompt_end - line) < sizeof question - 1U ? (size_t)(prompt_end - line) : sizeof question - 1U;
+            DSD_MEMCPY(question, line, qlen);
+            question[qlen] = '\0';
+            const char* answer = "\n";
+            if (t->prompts == 0) {
+                answer = "6\n";
+            } else if (strstr(question, "Use PulseAudio for output?") != NULL) {
+                answer = "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy\n";
+            }
+            t->prompts++;
+            if (wizard_typist_write(t, answer) != 0) {
+                t->failed = 1;
+                break;
+            }
+        }
+        if (t->failed) {
+            break;
+        }
+    }
+    if (t->failed) {
+        /* Wake the wizard whatever it waits on: end of input reads as the defaults. */
+        (void)wizard_typist_write(t, "\n\n\n\n\n\n\n\n");
+        (void)close(t->master);
+        t->master = -1;
+    }
+    return NULL;
+}
+
+/* dsd_console_redirect() callback: points stderr's descriptor at *(const int*)ctx. */
+static int
+wizard_stderr_to_fd(const void* ctx) {
+    return dup2(*(const int*)ctx, STDERR_FILENO) < 0 ? -1 : 0;
+}
+
+/* The wizard on a PTY in @p mode_kind: returns 0 and the stderr line state seen when the output chooser was called
+   (-1: never called), 1 when the run failed, 2 when no PTY is available. */
+static int
+run_wizard_on_pty(int mode_kind, int* state_at_chooser) {
+    static dsd_opts opts;
+    static dsd_state state;
+    static wizard_typist t;
+    test_pty pty = {-1, -1};
+    *state_at_chooser = -1;
+    if (test_pty_open(&pty, 1) != 0 || test_pty_set_mode(&pty, mode_kind) != 0) {
+        test_pty_close(&pty);
+        return 2;
+    }
+    const char* name = ptsname(pty.master);
+    int failed = name == NULL;
+    const int saved_err = dup(STDERR_FILENO);
+    dsd_console_line_state saved_state = DSD_CONSOLE_LINE_CLOSED;
+    pthread_t person;
+    int person_started = 0;
+    DSD_MEMSET(&t, 0, sizeof t);
+    t.master = pty.master;
+    pty.master = -1;
+    if (!failed && saved_err >= 0 && freopen(name, "r", stdin) != NULL
+        && dsd_console_redirect(wizard_stderr_to_fd, &pty.terminal, DSD_CONSOLE_LINE_CLOSED, &saved_state) == 0) {
+        person_started = pthread_create(&person, NULL, wizard_typist_run, &t) == 0;
+        if (person_started) {
+            reset_harness();
+            DSD_MEMSET(&opts, 0, sizeof opts);
+            DSD_MEMSET(&state, 0, sizeof state);
+            dsd_bootstrap_interactive(&opts, &state);
+            *state_at_chooser = g_state_at_output_chooser;
+        }
+        atomic_store(&t.done, 1);
+        if (person_started) {
+            (void)pthread_join(person, NULL);
+        }
+        (void)dsd_console_redirect(wizard_stderr_to_fd, &saved_err, saved_state, NULL);
+    }
+    if (!person_started || t.failed || g_audio_output_calls != 1) {
+        DSD_FPRINTF(stderr, "wizard on a PTY (mode %d): typist %s, output chooser calls %d, shown:\n%s\n", mode_kind,
+                    t.failed ? "failed" : "ok", g_audio_output_calls, t.shown);
+        failed = 1;
+    }
+    if (freopen("/dev/null", "r", stdin) == NULL) {
+        failed = 1;
+    }
+    if (saved_err >= 0) {
+        (void)close(saved_err);
+    }
+    if (t.master >= 0) {
+        (void)close(t.master);
+    }
+    test_pty_close(&pty);
+    return failed ? 1 : 0;
+}
+
+/* #1037 review: the wizard's own reader marks the prompt line closed when the terminal echoed the answer's newline,
+   also when that newline came out of the drain of an overlong answer; with echo off the line stays open. */
+static int
+test_wizard_reader_closes_the_echoed_line(void) {
+    int rc = 0;
+    int state_at_chooser = -1;
+    int run = run_wizard_on_pty(PTY_ECHO_ON, &state_at_chooser);
+    if (run == 2) {
+        DSD_FPRINTF(stderr, "no pseudo-terminal here: the wizard reader rows are skipped\n");
+        return 0;
+    }
+    rc |= expect_int("wizard on an echoing PTY: ran", run, 0);
+    rc |= expect_int("wizard on an echoing PTY: line closed", state_at_chooser, (int)DSD_CONSOLE_LINE_CLOSED);
+    rc |= expect_int("wizard on a canonical ECHONL PTY: ran", run_wizard_on_pty(PTY_ECHONL, &state_at_chooser), 0);
+    rc |= expect_int("wizard on a canonical ECHONL PTY: line closed", state_at_chooser, (int)DSD_CONSOLE_LINE_CLOSED);
+    rc |= expect_int("wizard on a silent PTY: ran", run_wizard_on_pty(PTY_ECHO_OFF, &state_at_chooser), 0);
+    rc |= expect_int("wizard on a silent PTY: line open", state_at_chooser, (int)DSD_CONSOLE_LINE_OPEN);
+    return rc;
+}
 #endif
 
 int
@@ -1044,6 +1307,11 @@ main(void) {
     rc |= test_invalid_prompt_values_use_documented_defaults();
     rc |= test_rtl_empty_frequency_falls_back_to_pulse_devices();
     rc |= test_answer_closes_the_line_only_on_an_echoing_terminal();
+    rc |= test_answer_closes_the_line_on_a_newline_echo();
+#if defined(TIOCGDEV) && defined(TIOCSCTTY)
+    rc |= test_answer_sees_the_controlling_terminal_alias();
+#endif
+    rc |= test_wizard_reader_closes_the_echoed_line();
 #else
     DSD_FPRINTF(stderr, "stdin redirection coverage skipped on Windows\n");
 #endif

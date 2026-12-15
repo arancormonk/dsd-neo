@@ -290,17 +290,21 @@ stderr_to_fd(const void* ctx) {
 /* What the picker leaves when its answer is typed on a pseudo-terminal: stderr's line state after the answer, and what
    the terminal (or the stderr file) shows once a diagnostic follows. */
 typedef struct {
+    int available; /* a pseudo-terminal opened and took the picker's stdin and stderr */
+    int typist_failed;
     int ran;
     dsd_console_line_state state;
     char shown[512];
 } picker_on_terminal;
 
 /* The person at the terminal: reads what the terminal shows until the question appears, then types the answer.
-   Gives up after five seconds without output. */
+   Gives up after five seconds without output, and then still types Enter, so the picker's read returns and the test
+   reports the failure instead of hanging. */
 typedef struct {
     int master;
     char shown[512];
     size_t used;
+    int failed;
 } typist;
 
 static int
@@ -323,17 +327,29 @@ typist_answer(void* arg) {
     typist* t = (typist*)arg;
     while (strstr(t->shown, "Select output sink [0]: ") == NULL) {
         if (!typist_read(t, 5000)) {
-            return NULL;
+            t->failed = 1;
+            break;
         }
     }
-    if (write(t->master, "1\n", 2U) != 2) {
+    if (t->failed) {
+        if (write(t->master, "\n", 1U) != 1) {
+            /* The newline could not go through: closing the master ends the picker's read instead. */
+            (void)close(t->master);
+            t->master = -1;
+        }
         return NULL;
+    }
+    if (write(t->master, "1\n", 2U) != 2) {
+        t->failed = 1;
     }
     return NULL;
 }
 
-/* The picker reads "1\n" from a pseudo-terminal with echo on or off, typed once the question shows; stderr is the
-   same terminal, or a file. */
+/* How the test terminal echoes: nothing, everything (ECHO), or only the newline (canonical ECHONL). */
+enum { TERM_SILENT = 0, TERM_ECHO = 1, TERM_ECHONL = 2 };
+
+/* The picker reads "1\n" from a pseudo-terminal in @p echo mode, typed once the question shows; stderr is the same
+   terminal, or a file. */
 static void
 pick_on_terminal(int echo, int stderr_on_terminal, picker_on_terminal* out) {
     static dsd_opts opts;
@@ -350,12 +366,15 @@ pick_on_terminal(int echo, int stderr_on_terminal, picker_on_terminal* out) {
     int saved_in = dsd_dup(DSD_STDIN_FILENO);
     int saved_err = dsd_dup(DSD_STDERR_FILENO);
     struct termios mode;
+    DSD_MEMSET(&mode, 0, sizeof mode);
     if (terminal >= 0 && (stderr_on_terminal || err_file != NULL) && saved_in >= 0 && saved_err >= 0
         && tcgetattr(terminal, &mode) == 0) {
-        if (echo) {
+        mode.c_lflag &= ~(tcflag_t)(ECHO | ECHONL);
+        mode.c_lflag |= ICANON;
+        if (echo == TERM_ECHO) {
             mode.c_lflag |= ECHO;
-        } else {
-            mode.c_lflag &= ~(tcflag_t)ECHO;
+        } else if (echo == TERM_ECHONL) {
+            mode.c_lflag |= ECHONL;
         }
         int err_fd = stderr_on_terminal ? terminal : fileno(err_file);
         dsd_console_line_state saved_state = DSD_CONSOLE_LINE_CLOSED;
@@ -364,6 +383,7 @@ pick_on_terminal(int echo, int stderr_on_terminal, picker_on_terminal* out) {
         if (tcsetattr(terminal, TCSANOW, &mode) == 0 && dsd_dup2(terminal, DSD_STDIN_FILENO) >= 0
             && dsd_console_redirect(stderr_to_fd, &err_fd, DSD_CONSOLE_LINE_CLOSED, &saved_state) == 0) {
             clearerr(stdin);
+            out->available = 1;
             if (stderr_on_terminal) {
                 person_started = pthread_create(&person, NULL, typist_answer, &t) == 0 ? 1 : 0;
             } else {
@@ -381,13 +401,16 @@ pick_on_terminal(int echo, int stderr_on_terminal, picker_on_terminal* out) {
         }
         if (person_started == 1) {
             (void)pthread_join(person, NULL);
+            out->typist_failed = t.failed;
         }
         (void)dsd_dup2(saved_in, DSD_STDIN_FILENO);
         clearerr(stdin);
         if (stderr_on_terminal) {
-            while (typist_read(&t, 100)) {}
+            if (t.master >= 0) {
+                while (typist_read(&t, 100)) {}
+            }
             DSD_SNPRINTF(out->shown, sizeof out->shown, "%s", t.shown);
-        } else if (fseek(err_file, 0L, SEEK_SET) == 0) {
+        } else if (err_file != NULL && fseek(err_file, 0L, SEEK_SET) == 0) {
             const size_t n = fread(out->shown, 1U, sizeof out->shown - 1U, err_file);
             out->shown[n] = '\0';
         }
@@ -404,7 +427,19 @@ pick_on_terminal(int echo, int stderr_on_terminal, picker_on_terminal* out) {
     if (terminal >= 0) {
         (void)close(terminal);
     }
-    (void)close(t.master);
+    if (t.master >= 0) {
+        (void)close(t.master);
+    }
+}
+
+/* One picker row: 0 when it ran, 1 when its typist failed or the picker did not pick (each a test failure). */
+static int
+picker_row(const char* tag, const picker_on_terminal* run) {
+    if (run->typist_failed) {
+        DSD_FPRINTF(stderr, "%s: the question never showed on the terminal; shown: '%s'\n", tag, run->shown);
+        return 1;
+    }
+    return expect_int(tag, run->ran, 1);
 }
 
 static int
@@ -417,27 +452,35 @@ expect_contains(const char* tag, const char* text, const char* needle) {
 }
 
 /* #1037: the terminal echoes an answer typed on it, newline included, so the prompt's line is closed and the next
-   diagnostic needs no separator. With echo off, or stderr in a file, nothing closed the line: the diagnostic gets one. */
+   diagnostic needs no separator; a canonical terminal with only ECHONL echoes the newline alone, which closes it too.
+   With echo off, or stderr in a file, nothing closed the line: the diagnostic gets one. A typist that never sees the
+   question is a failure, not a missing pseudo-terminal. */
 static int
 test_typed_answer_closes_the_prompt_line_only_when_echoed(void) {
     int rc = 0;
     picker_on_terminal run;
 
-    pick_on_terminal(1, 1, &run);
-    if (!run.ran) {
+    pick_on_terminal(TERM_ECHO, 1, &run);
+    if (!run.available) {
         DSD_FPRINTF(stderr, "no pseudo-terminal here: the answer line rows are skipped\n");
         return 0;
     }
+    rc |= picker_row("echo: ran", &run);
     rc |= expect_int("echo: line state", (int)run.state, (int)DSD_CONSOLE_LINE_CLOSED);
     rc |= expect_contains("echo: shown", run.shown, "Select output sink [0]: 1\r\nNOTICE: next\r\n");
 
-    pick_on_terminal(0, 1, &run);
-    rc |= expect_int("no echo: ran", run.ran, 1);
+    pick_on_terminal(TERM_ECHONL, 1, &run);
+    rc |= picker_row("newline echo: ran", &run);
+    rc |= expect_int("newline echo: line state", (int)run.state, (int)DSD_CONSOLE_LINE_CLOSED);
+    rc |= expect_contains("newline echo: shown", run.shown, "Select output sink [0]: \r\nNOTICE: next\r\n");
+
+    pick_on_terminal(TERM_SILENT, 1, &run);
+    rc |= picker_row("no echo: ran", &run);
     rc |= expect_int("no echo: line state", (int)run.state, (int)DSD_CONSOLE_LINE_OPEN);
     rc |= expect_contains("no echo: shown", run.shown, "Select output sink [0]: \r\nNOTICE: next\r\n");
 
-    pick_on_terminal(1, 0, &run);
-    rc |= expect_int("stderr in a file: ran", run.ran, 1);
+    pick_on_terminal(TERM_ECHO, 0, &run);
+    rc |= picker_row("stderr in a file: ran", &run);
     rc |= expect_int("stderr in a file: line state", (int)run.state, (int)DSD_CONSOLE_LINE_OPEN);
     rc |= expect_contains("stderr in a file: shown", run.shown, "Select output sink [0]: \nNOTICE: next\n");
     return rc;
