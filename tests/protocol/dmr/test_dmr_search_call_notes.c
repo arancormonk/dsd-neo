@@ -1131,7 +1131,8 @@ test_notification_late_entry_key_id_beside_its_algorithm(dsd_opts* opts) {
 }
 
 /* A checksum-valid embedded Hytera Enhanced LC names ALG 0x02 / key 0x34 on a call the forced ALG keyed (21/FF): its key
-   ID shows beside 0x02, never beside the working 0x21 the record holds until a checked LC republishes (issue #1063). */
+   ID shows beside 0x02, never beside the working 0x21 the record holds until a checked LC republishes (issue #1063).
+   The pair is also what a heal of the call restores. */
 static void
 test_notification_hytera_lc_key_id_beside_its_algorithm(dsd_opts* opts) {
     dsd_state* state = fresh_state();
@@ -1154,7 +1155,48 @@ test_notification_hytera_lc_key_id_beside_its_algorithm(dsd_opts* opts) {
     const dsd_call_snapshot call = call_on(state, 0U);
     assert(call.algid == 0x21U && call.evidence_alg == 0x02U && call.evidence_kid == 0x34U);
     assert(notification_slot0_crypto_is(state, "2", "52"));
+    assert(state->dmr_live_pub_epoch[0] == call.epoch && state->dmr_live_pub_algid[0] == 0x02
+           && state->dmr_live_pub_keyid[0] == 0x34);
     dsd_app_notification_reset();
+    free_state(state);
+}
+
+/* A replacing call's own late-entry identifier rekeys the slot after the replaced call's pair was left live (its
+   terminator missed); a heal of the replacing call after an unverified terminator puts back the pair its voice was being
+   decrypted with, not the replaced call's its last LC published as carried (issue #1063). */
+static void
+test_heal_restores_the_late_entry_pair(dsd_opts* opts) {
+    dsd_state* state = fresh_state();
+    opts->dmr_le = 1;
+    dsd_decode_clock_use_test(43000000000ULL);
+    run_lc(opts, state, 0U, 1U, 0x40U, 1001U, 2002U);
+    // The replaced call's own late-entry identifier (single burst 0x009: ALG 0x21, key 0x01), then its LC.
+    load_sbrc_value(state, 0U, 0x009U, 0);
+    state->currentslot = 0;
+    dmr_sbrc(opts, state, 0);
+    assert(state->payload_algid == 0x21 && state->payload_keyid == 0x01);
+    run_lc(opts, state, 0U, 3U, 0x40U, 1001U, 2002U);
+    assert(dsd_call_state_update_media(state, 0U, 1, 0.0) > 0);
+    dsd_decode_clock_test_set_ns(43500000000ULL);
+    run_lc(opts, state, 0U, 1U, 0x40U, 3333U, 4444U);
+    dsd_call_snapshot call = call_on(state, 0U);
+    assert(call.ota_target_id == 3333U && call.algid == 0U && call.kid == 0U);
+    load_single_burst(state, 0U);
+    state->currentslot = 0;
+    dmr_sbrc(opts, state, 0);
+    assert(state->payload_algid == 0x25 && state->payload_keyid == 0x44);
+    assert(dsd_call_state_update_media(state, 0U, 1, 0.0) > 0);
+    dsd_decode_clock_test_set_ns(43600000000ULL);
+    run_unverified_terminator(opts, state, 0U, 3333U, 4444U);
+    assert(state->payload_algid == 0 && state->payload_keyid == 0);
+    dsd_decode_clock_test_set_ns(43650000000ULL);
+    run_media_mark(state, 0U);
+    assert(state->payload_algid == 0x25 && state->payload_keyid == 0x44);
+    run_lc(opts, state, 0U, 3U, 0x40U, 3333U, 4444U);
+    call = call_on(state, 0U);
+    assert(call.ota_target_id == 3333U && call.algid == 0x25U && call.kid == 0x44U && call.crypto_received == 0U);
+    opts->dmr_le = 0;
+    dsd_decode_clock_use_system();
     free_state(state);
 }
 
@@ -1193,6 +1235,7 @@ main(void) {
     test_notification_forced_algid_names_no_key_id(opts);
     test_notification_late_entry_key_id_beside_its_algorithm(opts);
     test_notification_hytera_lc_key_id_beside_its_algorithm(opts);
+    test_heal_restores_the_late_entry_pair(opts);
     dsd_signal_search_call_set(NULL);
     free(opts);
     return 0;
