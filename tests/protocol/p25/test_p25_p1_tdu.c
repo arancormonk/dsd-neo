@@ -19,6 +19,7 @@
 #include <dsd-neo/runtime/colors.h>
 #include <dsd-neo/runtime/decode_clock.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "dsd-neo/core/opts_fwd.h"
@@ -218,21 +219,22 @@ test_tdu_preserves_gain_when_integer_output_and_reports_sync_mismatch(void) {
    next diagnostic needs no separator. */
 static void
 test_tdu_sync_error_starts_its_own_line(void) {
-    static dsd_opts opts;
-    static dsd_state state;
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(*opts));
+    dsd_state* state = (dsd_state*)calloc(1, sizeof(*state));
+    assert(opts != NULL && state != NULL);
     for (int open_line = 0; open_line < 2; open_line++) {
         char out[256];
         char want[256];
         dsd_test_capture_stderr cap;
         reset_harness();
-        seed_active_call_state(&opts, &state);
+        seed_active_call_state(opts, state);
         g_status_count_after_read = 12;
         g_status_symbol = 1;
         assert(dsd_test_capture_stderr_begin(&cap, "p25_tdu_sync") == 0);
         if (open_line) {
             DSD_FPRINTF(stderr, " IMBE 000000 err = [0] [0] ");
         }
-        processTDU(&opts, &state);
+        processTDU(opts, state);
         DSD_DIAG_FPRINTF(stderr, "next\n");
         assert(dsd_test_capture_stderr_end(&cap) == 0);
         assert(dsd_test_capture_stderr_read(&cap, out, sizeof out) == 0);
@@ -243,6 +245,8 @@ test_tdu_sync_error_starts_its_own_line(void) {
             assert(0);
         }
     }
+    free(state);
+    free(opts);
 }
 
 int

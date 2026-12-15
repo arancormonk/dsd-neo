@@ -78,12 +78,14 @@ expect_bind_refusal_on_its_own_line(void) {
     const dsd_socket_t second = UDPBind(loopback, port);
     (void)dsd_test_capture_stderr_end(&cap);
     dsd_socket_close(taken);
+    /* Read (and so delete) the capture before any outcome is judged, so no path leaves its file behind. */
+    const int read_rc = dsd_test_capture_stderr_read(&cap, out, sizeof out);
     if (second != DSD_INVALID_SOCKET) {
         dsd_socket_close(second);
         DSD_FPRINTF(stderr, "a second bind to port %d succeeded\n", port);
         return 1;
     }
-    if (dsd_test_capture_stderr_read(&cap, out, sizeof out) != 0) {
+    if (read_rc != 0) {
         return 1;
     }
     DSD_SNPRINTF(want, sizeof want, "open\nERROR on binding UDP Port: %s\n", strerror(EADDRINUSE));
