@@ -366,6 +366,57 @@ test_hashed_key_id_lead_in_keeps_its_bytes(void) {
     return failed;
 }
 
+/* #1037: the hex import's extra key segments continue the key's own line, with --show-keys off (one redacted note)
+   and on (each segment): the whole import prints exactly these bytes. */
+static int
+test_hex_key_segments_continue_the_key_line(void) {
+    static const char* const kWant[2] = {
+        "Key [C197] loaded: [redacted] [additional key segments loaded: [redacted]]\n",
+        "Key [C197] [A753BC945DE5E0F1] [0000000000000000] [D9DF2FAC6278FA93] [0000000000000000]\n"};
+    int failed = 0;
+    char tmpl[] = "dsd-neo-test-key-hexseg-XXXXXX";
+    int fd = dsd_mkstemp(tmpl);
+    if (fd < 0) {
+        return 1;
+    }
+    (void)dsd_close(fd);
+    FILE* fp = dsd_fopen_private(tmpl, "w");
+    if (!fp) {
+        (void)remove(tmpl);
+        return 1;
+    }
+    DSD_FPRINTF(fp, "key id(hex),key value (hex)\n");
+    DSD_FPRINTF(fp, "C197,A753BC945DE5E0F1,0,D9DF2FAC6278FA93,0\n");
+    fclose(fp);
+    for (int show_keys = 0; show_keys < 2; show_keys++) {
+        dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(*opts));
+        dsd_state* state = (dsd_state*)calloc(1, sizeof(*state));
+        if (!opts || !state) {
+            free(opts);
+            free_test_state(state);
+            (void)remove(tmpl);
+            return 1;
+        }
+        opts->show_keys = show_keys;
+        DSD_SNPRINTF(opts->key_in_file, sizeof opts->key_in_file, "%s", tmpl);
+        char err[512];
+        dsd_test_capture_stderr cap;
+        failed |= dsd_test_capture_stderr_begin(&cap, "keyhexseg") != 0;
+        failed |= csvKeyImportHex(opts, state) != 0;
+        (void)dsd_test_capture_stderr_end(&cap);
+        failed |= dsd_test_capture_stderr_read(&cap, err, sizeof err) != 0;
+        if (strcmp(err, kWant[show_keys]) != 0) {
+            DSD_FPRINTF(stderr, "hex key segments (show_keys %d): got \"%s\" want \"%s\"\n", show_keys, err,
+                        kWant[show_keys]);
+            failed = 1;
+        }
+        free(opts);
+        free_test_state(state);
+    }
+    (void)remove(tmpl);
+    return failed;
+}
+
 static int
 test_hex_key_import_preserves_zero_segments_for_keyring(void) {
     dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(*opts));
@@ -3467,6 +3518,9 @@ main(void) {
         return 1;
     }
     if (test_hashed_key_id_lead_in_keeps_its_bytes() != 0) {
+        return 1;
+    }
+    if (test_hex_key_segments_continue_the_key_line() != 0) {
         return 1;
     }
     return 0;
