@@ -1287,6 +1287,17 @@ test_wedge_in_the_start_reports_the_device(void) {
         dsd_input_failure_get(&failure);
         assert(failure.kind == DSD_INPUT_FAILURE_DEVICE && failure.native_code == -ETIMEDOUT);
         assert(rtl_device_preopened_fd_retired() == kFd);
+        /* Issue #1027: a wedge after the open is the run's failure, not an open's: what a later open that succeeds
+           does (dsd_input_failure_open_succeeded(), as every device open calls; this retired dongle opens no more)
+           leaves it, with its write count. */
+        dsd_input_failure_record wedged{};
+        dsd_input_failure_get_record(&wedged);
+        assert(wedged.open_failure == 0);
+        dsd_input_failure_open_succeeded();
+        dsd_input_failure_record after{};
+        dsd_input_failure_get_record(&after);
+        assert(after.kind == DSD_INPUT_FAILURE_DEVICE && after.native_code == -ETIMEDOUT && after.open_failure == 0
+               && after.generation == wedged.generation);
         dsd_input_failure_clear();
         rtl_device_test_usb_dongle_wedge(0);
         rig_close(r);

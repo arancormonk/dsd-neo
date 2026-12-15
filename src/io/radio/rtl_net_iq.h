@@ -93,7 +93,9 @@ struct rtl_net_iq_config {
 };
 
 /* Create the ingest and open the input on the calling thread (TCP connects, UDP binds). Logs why it failed and reports
- * it (dsd_input_failure_report()); NULL then. Allocates every buffer it uses. */
+ * it as an open's failure (dsd_input_failure_report_open()), unless a stop or exit cancelled the open, which reports
+ * nothing; NULL then. An open that succeeds takes an earlier open's failure back (dsd_input_failure_open_succeeded()).
+ * Allocates every buffer it uses. */
 struct rtl_net_iq* rtl_net_iq_create(const struct rtl_net_iq_config* cfg, struct input_ring_state* ring);
 
 /* Start the reader thread; 0, or -1 when it cannot start (or already ran). */

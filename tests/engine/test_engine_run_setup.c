@@ -502,6 +502,49 @@ test_receiver_failure_is_not_successful_completion(void) {
     return rc;
 }
 
+/* Issue #1027 B24: the failure the hook reports (the kind in the context, open or not), with the exit flag, as the
+   stream does when a restored rate cannot run the analog filter (a CONFIGURATION failure that is not an open's). */
+typedef struct {
+    int calls;
+    dsd_input_failure_kind kind;
+    int open_failure;
+} injected_failure;
+
+static int
+inject_failure(dsd_opts* opts, dsd_state* state, void* context) {
+    (void)opts;
+    (void)state;
+    injected_failure* injected = (injected_failure*)context;
+    ++injected->calls;
+    if (injected->open_failure) {
+        dsd_input_failure_report_open(injected->kind, 0);
+    } else {
+        dsd_input_failure_report(injected->kind, 0);
+    }
+    dsd_exitflag_store(1);
+    return 0;
+}
+
+/* A CONFIGURATION failure that is not an open's ends the run as a failure (exit status 1); one an open reported keeps
+   the rule before it (a normal end). */
+static int
+test_configuration_failure_that_ends_the_stream_fails_the_run(void) {
+    dsd_opts* opts = NULL;
+    dsd_state* state = NULL;
+    if (init_test_runtime(&opts, &state) != 0) {
+        return 1;
+    }
+    injected_failure injected = {0, DSD_INPUT_FAILURE_CONFIGURATION, 0};
+    const dsd_engine_lifecycle_hooks hooks = {.start = inject_failure, .context = &injected};
+    int result = dsd_engine_run_with_lifecycle(opts, state, &hooks);
+    int rc = expect_true("a stream's CONFIGURATION failure fails the run", injected.calls == 1 && result != 0);
+    injected.open_failure = 1;
+    result = dsd_engine_run_with_lifecycle(opts, state, &hooks);
+    rc |= expect_true("an open's CONFIGURATION failure keeps a normal end", injected.calls == 2 && result == 0);
+    free_test_runtime(opts, state);
+    return rc;
+}
+
 /* Each DMR slot's voice hold as the run's start hook found it (dmr_enc_class_hold()), and whether the run had landed
    (dsd_state::run_landed). */
 static int
@@ -2732,6 +2775,7 @@ main(void) {
     rc |= test_startup_asks_the_session_passband();
 #endif
     rc |= test_receiver_failure_is_not_successful_completion();
+    rc |= test_configuration_failure_that_ends_the_stream_fails_the_run();
     rc |= test_reused_state_starts_with_no_dmr_hold();
     rc |= test_config_channel_map_weighs_the_tone_filter();
     rc |= test_noise_squelch_needs_fm();

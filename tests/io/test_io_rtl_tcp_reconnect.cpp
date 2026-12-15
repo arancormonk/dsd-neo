@@ -63,6 +63,7 @@
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <signal.h>
+#include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/types.h>
 #include <sys/wait.h>
@@ -1002,6 +1003,141 @@ test_initial_open_succeeds_and_cancelled_initial_open_stops(void) {
     assert(took < 1500U);
     dsd_exitflag_store(0);
     input_ring_destroy(&ring);
+}
+
+/* A loopback port bound and not listening, kept open by the caller: a port the caller's case needs only as an address
+   (the socket-failure case, whose connect never starts). */
+dsd_socket_t
+refusing_socket(int* out_port) {
+    const dsd_socket_t s = dsd_socket_create(AF_INET, SOCK_STREAM, 0);
+    assert(s != DSD_INVALID_SOCKET);
+    struct sockaddr_in addr;
+    assert(dsd_socket_resolve("127.0.0.1", 0, &addr) == 0);
+    assert(dsd_socket_bind(s, reinterpret_cast<const struct sockaddr*>(&addr), (int)sizeof addr) == 0);
+    struct sockaddr_in bound;
+    socklen_t len = sizeof bound;
+    assert(getsockname(s, reinterpret_cast<struct sockaddr*>(&bound), &len) == 0);
+    *out_port = (int)ntohs(bound.sin_port);
+    return s;
+}
+
+/* A loopback port nothing listens on: bound, then released, so a connect to it is refused on every platform (a port
+   bound but not listening drops the connect on macOS, where it then times out). Another process can take the port in
+   between, which only turns the refusal into a connect that succeeds: the caller retries then. */
+int
+released_port(void) {
+    int port = 0;
+    const dsd_socket_t s = refusing_socket(&port);
+    dsd_socket_close(s);
+    return port;
+}
+
+dsd_input_failure_record
+latch(void) {
+    dsd_input_failure_record record{};
+    dsd_input_failure_get_record(&record);
+    return record;
+}
+
+/* Raise the exit flag once a reconnected connection was released to the reader, before it takes an open failure
+ * back (and before it acknowledges the release, which the controller waits for). */
+std::atomic<int> g_released_exits{0};
+
+void
+exit_on_release(void* ctx) {
+    (void)ctx;
+    g_released_exits.fetch_add(1);
+    dsd_exitflag_store(1);
+}
+
+/* open_failure_latch (issue #1027): a failed open reports its failure as an open's, which only a connection that
+ * opened takes back: its header read and published (the session's first), or handed over and released to the reader
+ * (a reconnect), never the TCP connect alone. A server that sends no header leaves an earlier failure as it was, a
+ * cancelled open neither reports nor clears (a stop after the release included), and a failure that is not an open's
+ * stays through a reconnect. */
+void
+test_open_failure_latch(void) {
+    const auto ring_owner = std::make_unique<input_ring_state>();
+    input_ring_state& ring = *ring_owner;
+    assert(input_ring_init(&ring, 4096U) == 0);
+    dsd_input_failure_clear();
+    dsd_exitflag_store(0);
+
+    /* Refused: an open failure, on a port nothing listens on (released_port()). One another process took in between
+       opens instead, and the case runs again on a new port. */
+    int was_refused = 0;
+    for (int attempt = 0; attempt < 5 && !was_refused; ++attempt) {
+        dsd_input_failure_clear();
+        struct rtl_device* opened = rtl_device_create_tcp("127.0.0.1", released_port(), &ring, 0);
+        was_refused = opened == nullptr;
+        if (opened != nullptr) {
+            rtl_device_destroy(opened);
+        }
+    }
+    assert(was_refused);
+    dsd_input_failure_record refused = latch();
+    assert(refused.kind == DSD_INPUT_FAILURE_REFUSED && refused.open_failure == 1);
+
+    /* Connected, but no rtl_tcp header: nothing opened, so the refusal stays, unwritten. */
+    conn_script bad;
+    bad.magic_ok = 0;
+    server_reset(bad);
+    assert(rtl_device_create_tcp("127.0.0.1", g_srv.port, &ring, 0) == nullptr);
+    dsd_input_failure_record now = latch();
+    assert(now.kind == DSD_INPUT_FAILURE_REFUSED && now.generation == refused.generation);
+
+    /* Cancelled while it waits for the header: neither a report nor a clear. */
+    conn_script silent;
+    silent.send_header = 0;
+    silent.stream = 0;
+    server_reset(silent);
+    dsd_thread_t quitter{};
+    start_thread(&quitter, exit_when_served, nullptr);
+    assert(rtl_device_create_tcp("127.0.0.1", g_srv.port, &ring, 0) == nullptr);
+    dsd_thread_join(quitter);
+    dsd_exitflag_store(0);
+    now = latch();
+    assert(now.kind == DSD_INPUT_FAILURE_REFUSED && now.generation == refused.generation);
+    input_ring_destroy(&ring);
+
+    /* An open that succeeds takes the refusal back. */
+    server_reset(default_script());
+    const auto r_owner = std::make_unique<dev_rig>();
+    dev_rig& r = *r_owner;
+    rig_open(r, 0, 0);
+    now = latch();
+    assert(now.kind == DSD_INPUT_FAILURE_NONE && now.generation == refused.generation + 1U);
+    rig_start(r);
+
+    /* A reconnect released to the reader takes an open failure back. */
+    dsd_input_failure_report_open(DSD_INPUT_FAILURE_TIMEOUT, 110);
+    const int released = r.released.load();
+    lose_connection(r);
+    assert(wait_until([&] { return r.released.load() > released && latch().kind == DSD_INPUT_FAILURE_NONE; }, kWaitMs));
+
+    /* A failure that is not an open's stays through one. */
+    dsd_input_failure_report(DSD_INPUT_FAILURE_DEVICE, -19);
+    const dsd_input_failure_record held = latch();
+    const int released_again = r.released.load();
+    lose_connection(r);
+    assert(wait_until([&] { return r.released.load() > released_again; }, kWaitMs));
+    now = latch();
+    assert(now.kind == DSD_INPUT_FAILURE_DEVICE && now.native_code == -19 && now.generation == held.generation);
+    rtl_device_test_tcp_set_released_hook(exit_on_release, nullptr);
+
+    /* A stop that lands after the release: the open failure reported before it stays, unwritten. */
+    dsd_input_failure_clear();
+    dsd_input_failure_report_open(DSD_INPUT_FAILURE_TIMEOUT, 110);
+    const dsd_input_failure_record before_release = latch();
+    lose_connection(r);
+    assert(wait_until([] { return g_released_exits.load() > 0; }, kWaitMs));
+    rig_close(r);
+    rtl_device_test_tcp_set_released_hook(nullptr, nullptr);
+    now = latch();
+    assert(now.kind == DSD_INPUT_FAILURE_TIMEOUT && now.native_code == 110 && now.open_failure == 1);
+    assert(now.generation == before_release.generation);
+    dsd_exitflag_store(0);
+    dsd_input_failure_clear();
 }
 
 /* stop_before_successful_connect: the server is gone and the reader keeps reconnecting (refused, backing off longer
@@ -3221,6 +3357,94 @@ test_commands_raise_no_sigpipe(void) {
     assert(WIFEXITED(status) && WEXITSTATUS(status) == 0);
 }
 
+/* socket_failure_after_cancel (issue #1027): a first connect whose socket cannot be created (every descriptor in use)
+ * after a stop or exit latched is a cancelled open: it reports nothing over an earlier failure. Not cancelled, the
+ * same failure is an open's NETWORK failure with the socket's own error code. */
+void
+test_socket_failure_after_cancel(void) {
+    const auto ring_owner = std::make_unique<input_ring_state>();
+    input_ring_state& ring = *ring_owner;
+    assert(input_ring_init(&ring, 4096U) == 0);
+    int port = 0;
+    const dsd_socket_t refusing = refusing_socket(&port);
+    struct rlimit before{};
+    assert(getrlimit(RLIMIT_NOFILE, &before) == 0);
+    struct rlimit lowered = before;
+    if (lowered.rlim_cur == RLIM_INFINITY || lowered.rlim_cur > 256U) {
+        lowered.rlim_cur = 256U;
+    }
+    assert(setrlimit(RLIMIT_NOFILE, &lowered) == 0);
+    std::vector<int> held;
+    for (;;) {
+        const int fd = dup(STDERR_FILENO);
+        if (fd < 0) {
+            break;
+        }
+        held.push_back(fd);
+    }
+    for (int exiting = 1; exiting >= 0; --exiting) {
+        dsd_input_failure_clear();
+        dsd_input_failure_report_open(DSD_INPUT_FAILURE_REFUSED, 111);
+        const dsd_input_failure_record seeded = latch();
+        dsd_exitflag_store(exiting);
+        struct rtl_device* dev = rtl_device_create_tcp("127.0.0.1", port, &ring, 0);
+        dsd_exitflag_store(0);
+        const dsd_input_failure_record now = latch();
+        if (dev != nullptr) {
+            rtl_device_destroy(dev);
+        }
+        if (exiting != 0 && (now.kind != seeded.kind || now.generation != seeded.generation)) {
+            DSD_FPRINTF(stderr, "FAIL: a cancelled connect whose socket failed reported kind %d (want the held %d)\n",
+                        (int)now.kind, (int)seeded.kind);
+        }
+        assert(dev == nullptr);
+        if (exiting != 0) {
+            assert(now.kind == seeded.kind && now.native_code == seeded.native_code
+                   && now.generation == seeded.generation);
+        } else {
+            assert(now.kind == DSD_INPUT_FAILURE_NETWORK && now.open_failure == 1 && now.native_code == EMFILE);
+        }
+    }
+    for (const int fd : held) {
+        (void)close(fd);
+    }
+    assert(setrlimit(RLIMIT_NOFILE, &before) == 0);
+    dsd_socket_close(refusing);
+    dsd_input_failure_clear();
+    input_ring_destroy(&ring);
+}
+
+/* socket_failure_after_cancel runs in a child process main() forks before any thread starts, alone: no server thread
+ * or earlier case's connection can free a descriptor while every one is taken, which would let the socket open. This
+ * case checks how the child ended. */
+int g_descriptor_child_ran = 0;
+int g_descriptor_child_status = 0;
+
+/* Fork the descriptor child. Returns 1 in the child, 0 in this process once it ended, its status kept. */
+int
+fork_descriptor_child(void) {
+    const pid_t child = fork();
+    assert(child >= 0);
+    if (child == 0) {
+        return 1;
+    }
+    int status = 0;
+    assert(waitpid(child, &status, 0) == child);
+    g_descriptor_child_status = status;
+    g_descriptor_child_ran = 1;
+    return 0;
+}
+
+void
+test_socket_failure_after_cancel_in_its_child(void) {
+    assert(g_descriptor_child_ran != 0);
+    const int status = g_descriptor_child_status;
+    if (WIFSIGNALED(status)) {
+        DSD_FPRINTF(stderr, "the descriptor child died of signal %d\n", WTERMSIG(status));
+    }
+    assert(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+}
+
 struct named_test {
     const char* name;
     void (*run)(void);
@@ -3232,6 +3456,8 @@ const named_test kTests[] = {
     {"concurrent_hook_replacement", test_concurrent_hook_replacement},
     {"header_has_no_gain_table", test_header_has_no_gain_table},
     {"header_fragmented_across_timeouts", test_header_fragmented_across_timeouts},
+    {"open_failure_latch", test_open_failure_latch},
+    {"socket_failure_after_cancel", test_socket_failure_after_cancel_in_its_child},
     {
         "initial_open_succeeds_and_cancelled_initial_open_stops",
         test_initial_open_succeeds_and_cancelled_initial_open_stops,
@@ -3290,6 +3516,14 @@ const named_test kTests[] = {
 int
 main(int argc, char** argv) {
     const char* only = (argc > 1) ? argv[1] : nullptr;
+    if ((only == nullptr || strcmp(only, "socket_failure_after_cancel") == 0) && fork_descriptor_child() != 0) {
+        /* The descriptor child: that case alone, before any thread, then out. */
+        assert(dsd_socket_init() == 0);
+        dsd_neo_config_init();
+        test_socket_failure_after_cancel();
+        dsd_socket_cleanup();
+        return 0;
+    }
     int sigpipe_child = 0;
     if (only == nullptr || strcmp(only, "commands_raise_no_sigpipe") == 0) {
         sigpipe_child = fork_sigpipe_child();

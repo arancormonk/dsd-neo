@@ -1232,8 +1232,9 @@ free_loopback_udp_port(void) {
 }
 
 /* A decoder fixture for one case, on the heap, never static: *@p opts and *@p state zeroed, or both NULL. Its cases run
-   in a radio-off build, and in a radio build with the analog and audio-ensure wraps. */
-#if !defined(USE_RADIO) || (defined(DSD_NEO_TEST_ANALOG_WRAP) && defined(DSD_NEO_TEST_AUDIO_ENSURE_WRAP))
+   in a radio-off build, and in a radio build with the analog and audio-ensure wraps or the RTL-SDR wraps. */
+#if !defined(USE_RADIO) || (defined(DSD_NEO_TEST_ANALOG_WRAP) && defined(DSD_NEO_TEST_AUDIO_ENSURE_WRAP))              \
+    || defined(DSD_NEO_TEST_RTL_WRAP)
 static inline int
 heap_fixture_new(dsd_opts** opts, dsd_state** state) {
     *opts = (dsd_opts*)calloc(1, sizeof(dsd_opts));
@@ -5621,6 +5622,25 @@ test_rigctl_reconnect_key_uses_the_connect_service(void) {
     return rc;
 }
 
+/* Issue #1027 (D12): the fixed streams the refusal tests run against, each with its own reasons: an I/Q stream over TCP
+   and over UDP, and a receiver's IF audio input (issue #947). */
+typedef struct {
+    const char* dev;
+    const char* cannot_retune;
+    const char* no_tuner;
+} fixed_stream_case;
+
+static const char k_iq_stream_retune[] = "An I/Q stream cannot retune: change the channel in the sending program.";
+static const char k_iq_stream_tuner[] = "An I/Q stream has no tuner controls: adjust the radio in the sending program.";
+static const char k_if_audio_retune[] = "An IF audio input cannot retune: tune the channel on the receiver.";
+static const char k_if_audio_tuner[] = "An IF audio input has no tuner controls: adjust the receiver itself.";
+
+static const fixed_stream_case k_fixed_streams[] = {
+    {"iqtcp:127.0.0.1:5000:240000:cs16", k_iq_stream_retune, k_iq_stream_tuner},
+    {"iqudp:0.0.0.0:5000:48000:cu8", k_iq_stream_retune, k_iq_stream_tuner},
+    {"ifaudio:851375000:Receiver", k_if_audio_retune, k_if_audio_tuner},
+};
+
 /*
  * Issue #743 B12: a rigctl peer connected beside an I/Q replay or stream would take the trunking retunes the input
  * defers and move a radio the session does not hear, so the '9' reconnect and the menu's connect are refused there as
@@ -5636,6 +5656,7 @@ test_fixed_tuning_refuses_rigctl_connect(void) {
         {"iqreplay:capture.iq.json", "An I/Q replay cannot retune: it plays the tuning it recorded."},
         {"iqtcp:127.0.0.1:5000:240k:cs16", "An I/Q stream cannot retune: change the channel in the sending program."},
         {"iqudp:0.0.0.0:5000:240k:cu8", "An I/Q stream cannot retune: change the channel in the sending program."},
+        {"ifaudio:851375000:Receiver", "An IF audio input cannot retune: tune the channel on the receiver."},
     };
 
     int rc = 0;
@@ -5681,11 +5702,10 @@ test_fixed_tuning_refuses_rigctl_connect(void) {
 /*
  * Issue #743: the shared refusal turns away every tune a replay refuses on an I/Q stream too, each a failed command
  * with the stream's reason that reaches no tuner and leaves the voice channel tuned: the tap, the frequency entry, the
- * tuner release and the channel cycle both ways.
+ * tuner release and the channel cycle both ways. Issue #1027: the same on an IF audio input, in its own words.
  */
 static int
-test_iq_stream_refuses_tunes_and_release(void) {
-    static const char kReason[] = "An I/Q stream cannot retune: change the channel in the sending program.";
+test_fixed_stream_refuses_tunes_and_release(void) {
 
     static const struct {
         int cmd;
@@ -5703,9 +5723,11 @@ test_iq_stream_refuses_tunes_and_release(void) {
     int rc = 0;
     static dsd_opts opts;
     static dsd_state state;
-    char what[128];
-    for (size_t i = 0; i < sizeof cmds / sizeof cmds[0]; i++) {
-        init_radio_context(&opts, &state, "iqtcp:127.0.0.1:5000:240k:cs16");
+    char what[160];
+    for (size_t n = 0; n < (sizeof k_fixed_streams / sizeof k_fixed_streams[0]) * (sizeof cmds / sizeof cmds[0]); n++) {
+        const fixed_stream_case* stream = &k_fixed_streams[n / (sizeof cmds / sizeof cmds[0])];
+        const size_t i = n % (sizeof cmds / sizeof cmds[0]);
+        init_radio_context(&opts, &state, stream->dev);
         seed_active_p25_voice(&opts, &state, 851000000L, 852000000L, 1201);
         state.lcn_freq_count = 2;
         state.lcn_freq_roll = 0;
@@ -5713,14 +5735,14 @@ test_iq_stream_refuses_tunes_and_release(void) {
         state.trunk_lcn_freq[1] = 858000000L;
         reset_io_control_tune_stub(RTL_STREAM_TUNE_OK);
         reset_cc_tune_stub(DSD_TRUNK_TUNE_RESULT_OK);
-        DSD_SNPRINTF(what, sizeof what, "%s on an I/Q stream", cmds[i].tag);
+        DSD_SNPRINTF(what, sizeof what, "%s on %s", cmds[i].tag, stream->dev);
         rc |= expect_int(
             what, cmds[i].u32 ? dsd_app_command_set_u32(cmds[i].cmd, 853125000U) : dsd_app_command_action(cmds[i].cmd),
             DSD_APP_COMMAND_SUBMIT_QUEUED);
         rc |= expect_int(what, dsd_app_drain_cmds(&opts, &state), 1);
         rc |= expect_int(what, dsd_app_command_test_last_failed(), 1);
         rc |= expect_int(what, g_cc_tune_calls + g_io_control_tune_calls, 0);
-        rc |= expect_contains(what, state.ui_msg, kReason);
+        rc |= expect_contains(what, state.ui_msg, stream->cannot_retune);
         rc |= expect_int(what, opts.trunk_is_tuned, 1);
         rc |= expect_true(what, state.p25_vc_freq[0] == 852000000L);
         freeState(&state);
@@ -5751,21 +5773,21 @@ init_stream_with_rows(dsd_opts* opts, dsd_state* state, const char* dev, int sca
 }
 
 /*
- * Issue #743: an I/Q stream decodes the one channel its sending program streams, so trunking turned on, a -Y scan
+ * Issue #743: an I/Q stream decodes the one channel its sending program streams, and issue #1027: an IF audio input the
+ * one its receiver is tuned to, so trunking turned on, a -Y scan
  * started or resumed, a hold or avoid that would step a -Y scan and a scan list switch are failed commands with the
  * stream's reason, reaching no tuner. Turning trunking or the scanner off, and clearing the avoids, stay allowed. A
  * replay keeps trunking as its start allowed it: its retunes defer by design (issue #575).
  */
 static int
-test_iq_stream_refuses_trunking_and_scans(void) {
-    static const char kReason[] = "An I/Q stream cannot retune: change the channel in the sending program.";
-    static const char* const k_streams[] = {"iqtcp:127.0.0.1:5000:240k:cs16", "iqudp:0.0.0.0:5000:48k:cu8"};
+test_fixed_stream_refuses_trunking_and_scans(void) {
     int rc = 0;
     static dsd_opts opts;
     static dsd_state state;
     char what[128];
-    for (size_t i = 0; i < sizeof k_streams / sizeof k_streams[0]; i++) {
-        const char* dev = k_streams[i];
+    for (size_t i = 0; i < sizeof k_fixed_streams / sizeof k_fixed_streams[0]; i++) {
+        const char* dev = k_fixed_streams[i].dev;
+        const char* kReason = k_fixed_streams[i].cannot_retune;
 
         /* Trunking on is refused by the toggle and by TRUNK_SET; off is allowed by both. */
         init_stream_with_rows(&opts, &state, dev, 0);
@@ -5866,8 +5888,7 @@ test_iq_stream_refuses_trunking_and_scans(void) {
         rc |= drain_stream_command(&opts, &state, post_i32(DSD_APP_CMD_RIGCTL_SET_MOD_BW, 12500), what);
         rc |= expect_int(what, dsd_app_command_test_last_failed(), 1);
         rc |= expect_int(what, opts.setmod_bw, 0);
-        rc |= expect_contains(what, state.ui_msg,
-                              "An I/Q stream has no tuner controls: adjust the radio in the sending program.");
+        rc |= expect_contains(what, state.ui_msg, k_fixed_streams[i].no_tuner);
         freeState(&state);
     }
 
@@ -12383,25 +12404,37 @@ static int g_config_rtl_airspy_stops_after_open;
    the capture opened (an Airspy then clears the latch), without opening the capture. One-shot. */
 static int g_config_rtl_next_fail_opens;
 
-/* Issue #578: the input failure a start latches for the session (dsd_input_failure_report()), as the io does: an Airspy
-   that does not open latches a device failure, which ends the session with a failure exit
-   (dsd_engine_run_with_lifecycle()), and one that opens clears the latch (airspy_source_open()). A width refused before
-   the device opens latches nothing, and the other inputs here latch nothing and clear nothing. @p opened says whether
-   the start opened its device. */
+/* Issue #578: the input failure a start latches for the session, as the io does (issue #1027). Every device or stream
+   that opens takes back a failure an earlier open reported (dsd_input_failure_open_succeeded(): an RTL-SDR's USB open,
+   rtl_tcp once its header is read, an Airspy's, a SoapySDR's, an I/Q stream's or replay's, an IF audio input's), and
+   never one that is not an open's. One that does not open reports an open failure where the io does: an Airspy, a USB
+   RTL-SDR or an IF audio input a device failure, which ends the session with a failure exit
+   (dsd_engine_run_with_lifecycle()), an rtl_tcp server or I/Q stream that refuses the connect a refusal; a SoapySDR
+   or replay create reports none. A width refused before the device opens latches nothing. @p opened says whether the
+   start opened its device. */
 static void
 config_rtl_start_latch(int opened) {
-    if (strncmp(g_config_rtl_create_dev, "airspy", 6) != 0) {
+    const char* dev = g_config_rtl_create_dev;
+    const int airspy = dsd_opts_audio_in_dev_is_airspy_spec(dev);
+    if (opened) {
+        dsd_input_failure_open_succeeded();
+        if (airspy && g_config_rtl_airspy_stops_after_open) {
+            /* The Airspy's monitor thread, after the open: not an open's failure. */
+            g_config_rtl_airspy_stops_after_open = 0;
+            dsd_input_failure_report(DSD_INPUT_FAILURE_DEVICE, -1);
+        }
         return;
     }
-    if (!opened) {
-        dsd_input_failure_report(DSD_INPUT_FAILURE_DEVICE, -5);
+    if (dsd_opts_audio_in_dev_is_soapy_spec(dev) || dsd_opts_audio_in_dev_is_iqreplay_spec(dev)) {
         return;
     }
-    dsd_input_failure_clear();
-    if (g_config_rtl_airspy_stops_after_open) {
-        g_config_rtl_airspy_stops_after_open = 0;
-        dsd_input_failure_report(DSD_INPUT_FAILURE_DEVICE, -1);
+    if (dsd_opts_audio_in_dev_is_rtltcp_spec(dev)
+        || (dsd_opts_audio_in_dev_is_fixed_stream_spec(dev)
+            && dsd_opts_audio_in_dev_fixed_stream_kind(dev) != DSD_FIXED_STREAM_IF_AUDIO)) {
+        dsd_input_failure_report_open(DSD_INPUT_FAILURE_REFUSED, 111);
+        return;
     }
+    dsd_input_failure_report_open(DSD_INPUT_FAILURE_DEVICE, -5);
 }
 
 /* Issue #701: a fake I/Q replay stream, for a run-time re-plan of its rate chain. While g_fake_replay.active, the re-plan
@@ -17023,13 +17056,15 @@ listen_loopback_tcp(int* out_port) {
     return sock;
 }
 
+static dsd_input_failure_record input_failure_record(void);
+
 /*
  * Issue #947 (D5): a switch away from the IF audio input stops the IF input and joins it before the new input opens
  * (a Pulse input may be the same sound card, and an IF reader left behind a file or TCP input would still hold it): to
- * Pulse, to a file, and to TCP audio, from which a later switch to Pulse finds no IF reader left. A new input that does
- * not open leaves no input, and the switch says so; a request refused without a device never stops it. The RTL-SDR
- * row's way
- * back from a Pulse input closes the Pulse input before the IF input opens, and opens it again when the IF input does
+ * Pulse, to a file, and to TCP audio once it connected (a refused connect keeps the IF input running:
+ * test_if_audio_tcp_audio_connects_first()), from which a later switch to Pulse finds no IF reader left. A new input
+ * that does not open leaves no input, and the switch says so; a request refused without a device never stops it. The
+ * RTL-SDR row's way back from a Pulse input closes the Pulse input before the IF input opens, and opens it again when the IF input does
  * not start: the audio it missed is a gap, so its staged samples go and the reception ends at a restored boundary.
  */
 static int
@@ -17087,13 +17122,31 @@ test_if_audio_switch_to_pulse(void) {
                           state->rtl_ctx == NULL && g_config_rtl_creates == 1 && opts->audio_in_type == AUDIO_IN_RTL
                               && strcmp(opts->audio_in_dev, k_if_audio) == 0);
         rc |= expect_int("if to radio row fails: one boundary", state->input_boundary, DSD_INPUT_BOUNDARY_REPLACED);
-        rc |= expect_true("if to radio row fails: the way back first",
-                          strncmp(state->ui_msg, "Failed: the IF audio input stopped, choose it again to reopen it;",
-                                  strlen("Failed: the IF audio input stopped, choose it again to reopen it;"))
-                              == 0);
+        /* The whole toast, the way back first, then the destination that did not start once (issue #1027). */
+        rc |=
+            expect_str("if to radio row fails: the way back first", state->ui_msg,
+                       airspy ? "Failed: the IF audio input stopped, choose it again to reopen it; the Airspy input "
+                                "did not start (see log)"
+                              : "Failed: the IF audio input stopped, choose it again to reopen it; the IF audio input "
+                                "did not start (see log)");
         rc |= expect_int("if to radio row fails: failed", dsd_app_command_test_last_failed(), 1);
         freeState(state);
     }
+    /* A destination that refused its analog width with a reason too long to follow the way back: the toast names the
+       destination, the log the reason. */
+    init_stream_replan_context(opts, state, fake_ctx, k_if_audio, 48, 48000);
+    opts->analog_only = 1;
+    opts->analog_nfm_bandwidth_hz = 25000;
+    g_config_rtl_fail_starts = 1;
+    g_config_rtl_refuse_rate_hz = 24000;
+    rc |= expect_int("if to airspy refused queued", post_empty(DSD_APP_CMD_AIRSPY_ENABLE_INPUT),
+                     DSD_APP_COMMAND_SUBMIT_QUEUED);
+    rc |= expect_int("if to airspy refused drained", dsd_app_drain_cmds(opts, state), 1);
+    rc |= expect_str("if to airspy refused: the toast fits", state->ui_msg,
+                     "Failed: the IF audio input stopped, choose it again to reopen it; the Airspy input did not start "
+                     "(see log)");
+    g_config_rtl_refuse_rate_hz = 0;
+    freeState(state);
 
     /* To a file that does not open: the IF input is stopped for it too, and not started again. */
     init_stream_replan_context(opts, state, fake_ctx, k_if_audio, 48, 48000);
@@ -17178,7 +17231,173 @@ test_if_audio_switch_to_pulse(void) {
         opts->audio_in_stream = NULL;
         freeState(state);
     }
+    /* The IF device does not open, and the Pulse input it closed does not open again either, reporting nothing: no
+       input runs, and the IF open's failure stays latched, so the session exits 1. */
+    init_stream_replan_context(opts, state, fake_ctx, k_if_audio, 48, 48000);
+    state->rtl_ctx = NULL;
+    opts->audio_in_type = AUDIO_IN_PULSE;
+    DSD_SNPRINTF(opts->audio_in_dev, sizeof opts->audio_in_dev, "%s", "pulse");
+    DSD_SNPRINTF(opts->radio_in_dev, sizeof opts->radio_in_dev, "%s", k_if_audio);
+    opts->audio_in_stream = (dsd_audio_stream*)&g_fake_pulse_stream;
+    arm_open_audio_input_stub(1, -1);
+    reset_config_rtl_wrap();
+    g_config_rtl_open_ok = 1;
+    g_config_rtl_fail_starts = 1; /* the IF device does not open: a device failure, an open's */
+    dsd_input_failure_clear();
+    rc |= expect_int("pulse to if, both fail queued", post_empty(DSD_APP_CMD_RTL_ENABLE_INPUT),
+                     DSD_APP_COMMAND_SUBMIT_QUEUED);
+    rc |= expect_int("pulse to if, both fail drained", dsd_app_drain_cmds(opts, state), 1);
+    rc |= expect_contains("pulse to if, both fail: no input runs", state->ui_msg, "did not open again");
+    const dsd_input_failure_record both_failed = input_failure_record();
+    rc |= expect_true("pulse to if, both fail: the IF open's failure stays",
+                      both_failed.kind == DSD_INPUT_FAILURE_DEVICE && both_failed.native_code == -5
+                          && both_failed.open_failure == 1);
+    g_config_rtl_fail_starts = 0;
+    opts->audio_in_stream = NULL;
+    dsd_input_failure_clear();
+    freeState(state);
     arm_open_audio_input_stub(0, 0);
+    reset_rx_family_wrap();
+    heap_fixture_free(opts, state);
+    return rc;
+}
+
+/* The session's input failure: its kind, code and provenance, read together. */
+static dsd_input_failure_record
+input_failure_record(void) {
+    dsd_input_failure_record record;
+    dsd_input_failure_get_record(&record);
+    return record;
+}
+
+/*
+ * Issue #1027 (B1): a switch to a PCM input that succeeds with no radio stream left running behind it takes back a
+ * failure an earlier open reported (a switch to an Airspy that was not attached, which stopped the IF input), so a
+ * normal quit exits 0; a radio stream still running behind the PCM input, or a failure that is not an open's (a
+ * receiver's committed ending), keeps it.
+ */
+static int
+test_pcm_switch_takes_back_a_stale_open_failure(void) {
+    dsd_opts* opts = NULL;
+    dsd_state* state = NULL;
+    if (heap_fixture_new(&opts, &state) != 0) {
+        return 1;
+    }
+    static void* fake_ctx[2];
+    int rc = 0;
+
+    /* The IF input stops for the switch: no stream runs behind Pulse. */
+    init_stream_replan_context(opts, state, fake_ctx, k_if_audio, 48, 48000);
+    arm_open_audio_input_stub(1, 0);
+    dsd_input_failure_clear();
+    dsd_input_failure_report_open(DSD_INPUT_FAILURE_DEVICE, -5);
+    rc |= expect_int("stale failure, if to pulse queued", post_empty(DSD_APP_CMD_INPUT_SET_PULSE),
+                     DSD_APP_COMMAND_SUBMIT_QUEUED);
+    rc |= expect_int("stale failure, if to pulse drained", dsd_app_drain_cmds(opts, state), 1);
+    rc |= expect_true("stale failure, if to pulse: on Pulse, no stream",
+                      opts->audio_in_type == AUDIO_IN_PULSE && state->rtl_ctx == NULL);
+    rc |= expect_int("stale failure, if to pulse: taken back", input_failure_record().kind, DSD_INPUT_FAILURE_NONE);
+    freeState(state);
+
+    /* A committed receiver ending is not an open's: the switch keeps it. */
+    init_stream_replan_context(opts, state, fake_ctx, k_if_audio, 48, 48000);
+    arm_open_audio_input_stub(1, 0);
+    dsd_input_failure_clear();
+    dsd_input_failure_report_receiver_end(DSD_INPUT_FAILURE_DEVICE, -19);
+    rc |= expect_int("ending, if to pulse queued", post_empty(DSD_APP_CMD_INPUT_SET_PULSE),
+                     DSD_APP_COMMAND_SUBMIT_QUEUED);
+    rc |= expect_int("ending, if to pulse drained", dsd_app_drain_cmds(opts, state), 1);
+    rc |= expect_true("ending, if to pulse: on Pulse", opts->audio_in_type == AUDIO_IN_PULSE);
+    rc |= expect_true("ending, if to pulse: the ending stays", input_failure_record().kind == DSD_INPUT_FAILURE_DEVICE
+                                                                   && input_failure_record().native_code == -19
+                                                                   && dsd_input_failure_receiver_ended() == 1);
+    freeState(state);
+
+    /* An RTL-SDR stream runs on behind Pulse: what it may still report is its own, so nothing is taken back. */
+    init_stream_replan_context(opts, state, fake_ctx, "rtl:0:851375000:22:0:48:0:2", 48, 48000);
+    arm_open_audio_input_stub(1, 0);
+    dsd_input_failure_clear();
+    dsd_input_failure_report_open(DSD_INPUT_FAILURE_DEVICE, -5);
+    rc |= expect_int("stale failure, rtl to pulse queued", post_empty(DSD_APP_CMD_INPUT_SET_PULSE),
+                     DSD_APP_COMMAND_SUBMIT_QUEUED);
+    rc |= expect_int("stale failure, rtl to pulse drained", dsd_app_drain_cmds(opts, state), 1);
+    rc |= expect_true("stale failure, rtl to pulse: on Pulse, the stream behind it",
+                      opts->audio_in_type == AUDIO_IN_PULSE && state->rtl_ctx != NULL);
+    rc |= expect_int("stale failure, rtl to pulse: kept", input_failure_record().kind, DSD_INPUT_FAILURE_DEVICE);
+    freeState(state);
+
+    arm_open_audio_input_stub(0, 0);
+    reset_rx_family_wrap();
+    dsd_input_failure_clear();
+    heap_fixture_free(opts, state);
+    return rc;
+}
+
+/*
+ * Issue #1027 (D3): TCP audio connects before it stops the IF input (svc_tcp_connect_audio()). A connection that is
+ * refused changes nothing: the IF input runs on, with no boundary, and the toast names the endpoint. One that connects
+ * stops and joins the IF input before the input switches (test_if_audio_switch_to_pulse()); when the TCP audio input
+ * then does not open, no input runs (issue #947), and the switch says so.
+ */
+static int
+test_if_audio_tcp_audio_connects_first(void) {
+    dsd_opts* opts = NULL;
+    dsd_state* state = NULL;
+    if (heap_fixture_new(&opts, &state) != 0) {
+        return 1;
+    }
+    static void* fake_ctx[2];
+    int rc = 0;
+
+    /* A loopback port bound and not listening: the connect is refused. */
+    int port = -1;
+    const dsd_socket_t listener = listen_loopback_tcp(&port);
+    rc |= expect_true("if to refused tcp: a loopback port", listener != DSD_INVALID_SOCKET);
+    if (listener != DSD_INVALID_SOCKET) {
+        dsd_socket_close(listener);
+        init_stream_replan_context(opts, state, fake_ctx, k_if_audio, 48, 48000);
+        arm_tcp_connect_stub(0, 0);
+        const uint32_t stops = g_fake_session_generation;
+        rc |=
+            expect_int("if to refused tcp queued", post_host_port(DSD_APP_CMD_TCP_CONNECT_AUDIO_CFG, "127.0.0.1", port),
+                       DSD_APP_COMMAND_SUBMIT_QUEUED);
+        rc |= expect_int("if to refused tcp drained", dsd_app_drain_cmds(opts, state), 1);
+        rc |= expect_true("if to refused tcp: the IF input runs on",
+                          opts->audio_in_type == AUDIO_IN_RTL && state->rtl_ctx != NULL
+                              && g_fake_session_generation == stops && g_config_rtl_creates == 0);
+        rc |= expect_int("if to refused tcp: no boundary", state->input_boundary, 0);
+        rc |= expect_int("if to refused tcp: failed", dsd_app_command_test_last_failed(), 1);
+        char want[96];
+        DSD_SNPRINTF(want, sizeof want, "Failed: TCP audio -> 127.0.0.1:%d (see log)", port);
+        rc |= expect_str("if to refused tcp: toast", state->ui_msg, want);
+        freeState(state);
+    }
+
+    /* A connect that succeeds, then a TCP audio input that does not open: the IF input stopped for it, none runs. */
+    int open_port = -1;
+    const dsd_socket_t open_listener = listen_loopback_tcp(&open_port);
+    rc |= expect_true("if to tcp that does not open: a loopback listener", open_listener != DSD_INVALID_SOCKET);
+    if (open_listener != DSD_INVALID_SOCKET) {
+        init_stream_replan_context(opts, state, fake_ctx, k_if_audio, 48, 48000);
+        arm_tcp_connect_stub(0, 0);
+        clear_net_audio_input_hooks();
+        const uint32_t stops = g_fake_session_generation;
+        rc |= expect_int("if to tcp that does not open queued",
+                         post_host_port(DSD_APP_CMD_TCP_CONNECT_AUDIO_CFG, "127.0.0.1", open_port),
+                         DSD_APP_COMMAND_SUBMIT_QUEUED);
+        rc |= expect_int("if to tcp that does not open drained", dsd_app_drain_cmds(opts, state), 1);
+        rc |= expect_true("if to tcp that does not open: the IF input stopped, no input",
+                          opts->audio_in_type == AUDIO_IN_RTL && state->rtl_ctx == NULL
+                              && g_fake_session_generation == stops + 1U && g_config_rtl_creates == 0);
+        rc |= expect_int("if to tcp that does not open: one boundary", state->input_boundary,
+                         DSD_INPUT_BOUNDARY_REPLACED);
+        rc |= expect_true("if to tcp that does not open: the way back first",
+                          strncmp(state->ui_msg, "Failed: the IF audio input stopped, choose it again to reopen it;",
+                                  strlen("Failed: the IF audio input stopped, choose it again to reopen it;"))
+                              == 0);
+        freeState(state);
+        dsd_socket_close(open_listener);
+    }
     reset_rx_family_wrap();
     heap_fixture_free(opts, state);
     return rc;
@@ -17978,12 +18197,749 @@ test_if_audio_retained_under_replay(void) {
     cfg.if_channel_is_set = 1;
     rc |= submit_config(opts, state, &cfg, "replay ifaudio patch");
     rc |= expect_int("replay ifaudio patch: refused", dsd_app_command_test_last_failed(), 1);
+    /* Refused by the restart rule, judged on its own IF settings or the defaults, not the replay's 30 kHz IF. */
+    rc |= expect_contains("replay ifaudio patch: the restart rule", state->ui_msg,
+                          "Refused: the IF audio input opens only at a restart");
     DSD_MEMSET(&saved, 0, sizeof saved);
     (void)dsd_user_config_retained_input(state, &saved);
     rc |= expect_true("replay ifaudio patch: the replay and the save as they were",
                       opts->real_if.lane == DSD_REAL_IF_SETTINGS_LANE_MIX && saved.input_source == DSDCFG_INPUT_IFAUDIO
                           && !saved.if_channel_is_set);
     freeState(state);
+    reset_rx_family_wrap();
+    dsd_decode_clock_use_system();
+    heap_fixture_free(opts, state);
+    return rc;
+}
+
+/* The toast an IF audio [input] that selects the input gets in this build: its restart rule (@p restart_toast), or,
+   where the audio backend cannot open a sound card input exactly, that refusal, which a restart would hit too. */
+static void
+if_selecting_toast(char* want, size_t want_size, const char* restart_toast) {
+    const char* backend = dsd_if_audio_backend_refusal(dsd_audio_backend_name());
+    if (backend != NULL) {
+        DSD_SNPRINTF(want, want_size, "Config not applied: %.40s", backend);
+    } else {
+        DSD_SNPRINTF(want, want_size, "%s", restart_toast);
+    }
+}
+
+/*
+ * Issue #1027 (items 5 and 6): while the IF audio input is selected, running or stopped, its restart rule answers a
+ * config that names another input, never the running radio's remedy ("stop the receiver first"), which would only
+ * lead to the restart refusal. During a replay of a receiver's IF (a 30 kHz IF at 96 kHz), a config selecting the IF
+ * audio input with no if_hz is judged on the next start's defaults, so it gets the restart rule, never "cannot be
+ * converted" at the replay's IF; one naming an if_hz the sound card cannot convert says so first, as a restart would.
+ * A 65 MHz I/Q stream over the IF input still names its rate.
+ */
+static int
+test_if_audio_restart_rule_answers_first(void) {
+    dsd_opts* opts = NULL;
+    dsd_state* state = NULL;
+    static void* fake_ctx[2];
+    static dsdneoUserConfig cfg;
+    static dsd_app_config_load_payload payload;
+    if (heap_fixture_new(&opts, &state) != 0) {
+        return 1;
+    }
+    int rc = 0;
+
+    /* A Pulse [input] over the IF input, running, then stopped. */
+    for (int stopped = 0; stopped <= 1; stopped++) {
+        init_stream_replan_context(opts, state, fake_ctx, k_if_audio, 48, 48000);
+        dsd_real_if_settings_default(&opts->real_if);
+        if (stopped) {
+            state->rtl_ctx = NULL;
+        }
+        dsd_user_config_init(&cfg);
+        cfg.has_input = 1;
+        cfg.input_source = DSDCFG_INPUT_PULSE;
+        const char* tag = stopped ? "pulse over the stopped IF input" : "pulse over the running IF input";
+        rc |= submit_config(opts, state, &cfg, tag);
+        rc |= expect_contains(tag, state->ui_msg, "Refused: IF audio settings change only at a restart");
+        rc |= expect_true(tag, dsd_app_command_test_last_failed() == 1 && strcmp(opts->audio_in_dev, k_if_audio) == 0
+                                   && g_config_rtl_creates == 0);
+        freeState(state);
+    }
+
+    /* A 65 MHz I/Q stream over the running IF input: its rate, which a restart would refuse too. */
+    init_stream_replan_context(opts, state, fake_ctx, k_if_audio, 48, 48000);
+    dsd_real_if_settings_default(&opts->real_if);
+    stream_input_config(&cfg, "65M", "cs16");
+    rc |= submit_config(opts, state, &cfg, "65 MHz stream over the IF input");
+    rc |= expect_contains("65 MHz stream over the IF input", state->ui_msg,
+                          "Config not applied: the stream's rate (65000000 Hz) is above");
+    freeState(state);
+
+    /* During a replay of a receiver's 30 kHz IF: a loaded file and a patch selecting the IF audio input. */
+    char want[128];
+    for (int loaded = 0; loaded <= 1; loaded++) {
+        for (int bad_if = 0; bad_if <= 1; bad_if++) {
+            init_replay_replan_context(opts, state, fake_ctx, 96000U, 0, 48, DSD_RTL_DSP_BW_SOURCE_DEFAULT);
+            dsd_real_if_settings_default(&opts->real_if);
+            opts->real_if.if_hz = 30000U;
+            opts->iq_replay_real_if = 1;
+            if_audio_input_config(&cfg);
+            if (bad_if) {
+                cfg.if_settings.if_hz = 23000U;
+                cfg.if_hz_is_set = 1;
+                if_selecting_toast(want, sizeof want,
+                                   "Config not applied: an IF of 23000 Hz at 48 kHz cannot be converted");
+            } else {
+                if_selecting_toast(want, sizeof want, "Refused: the IF audio input opens only at a restart");
+            }
+            const char* tag = loaded ? (bad_if ? "replay load if_hz 23000" : "replay load no if_hz")
+                                     : (bad_if ? "replay patch if_hz 23000" : "replay patch no if_hz");
+            if (loaded) {
+                DSD_MEMSET(&payload, 0, sizeof payload);
+                payload.config = cfg;
+                rc |= expect_int(tag, dsd_app_command_submit(DSD_APP_CMD_CONFIG_APPLY, &payload, sizeof payload),
+                                 DSD_APP_COMMAND_SUBMIT_QUEUED);
+                state->ui_msg[0] = '\0';
+                (void)dsd_app_drain_cmds(opts, state);
+            } else {
+                rc |= submit_config(opts, state, &cfg, tag);
+            }
+            rc |= expect_contains(tag, state->ui_msg, want);
+            rc |= expect_true(tag, dsd_app_command_test_last_failed() == 1 && opts->real_if.if_hz == 30000U
+                                       && g_config_rtl_creates == 0);
+            freeState(state);
+        }
+    }
+    reset_rx_family_wrap();
+    dsd_decode_clock_use_system();
+    heap_fixture_free(opts, state);
+    return rc;
+}
+
+/* The receiver's IF audio input selected and stopped, at an IF of @p if_hz and a DSP bandwidth of @p bw_khz, on the
+   NFM monitor at @p nfm_hz (0: the default) when @p analog, else on DMR. */
+static void
+init_stopped_if_audio(dsd_opts* opts, dsd_state* state, void** fake_ctx, uint32_t if_hz, int bw_khz, int analog,
+                      int nfm_hz) {
+    init_stream_replan_context(opts, state, fake_ctx, k_if_audio, bw_khz, 48000);
+    dsd_real_if_settings_default(&opts->real_if);
+    opts->real_if.if_hz = if_hz;
+    state->rtl_ctx = NULL;
+    if (analog) {
+        (void)dsd_apply_decode_mode_preset(DSDCFG_MODE_ANALOG, DSD_DECODE_PRESET_PROFILE_CLI, opts, state);
+    } else {
+        (void)dsd_apply_decode_mode_preset(DSDCFG_MODE_DMR, DSD_DECODE_PRESET_PROFILE_CLI, opts, state);
+    }
+    opts->analog_demod = DSD_ANALOG_DEMOD_FM;
+    opts->analog_nfm_bandwidth_hz = nfm_hz;
+}
+
+/* The session's next save writes: the snapshot saved to a file in @p dir. */
+static int
+expect_next_save_ok(const char* tag, const dsd_opts* opts, const dsd_state* state, const char* dir) {
+    static dsdneoUserConfig snap;
+    char path[DSD_TEST_PATH_MAX];
+    if (dsd_test_path_join(path, sizeof path, dir, "next.ini") != 0) {
+        return expect_true(tag, 0);
+    }
+    dsd_snapshot_opts_to_user_config(opts, state, &snap);
+    const int saved = dsd_user_config_save_atomic(path, &snap);
+    (void)dsd_remove_file(path);
+    char sub[160];
+    DSD_SNPRINTF(sub, sizeof sub, "%s: the next save writes", tag);
+    return expect_int(sub, saved, 0);
+}
+
+/* One command over the stopped IF input: @p cmd with @p value, drained; @p refused says whether it must be. */
+static int
+stopped_if_command(dsd_opts* opts, dsd_state* state, int cmd, int32_t value, int refused, const char* tag) {
+    int rc = expect_int(tag, dsd_app_command_set_i32(cmd, value), DSD_APP_COMMAND_SUBMIT_QUEUED);
+    state->ui_msg[0] = '\0';
+    rc |= expect_int(tag, dsd_app_drain_cmds(opts, state), 1);
+    char sub[160];
+    DSD_SNPRINTF(sub, sizeof sub, "%s: %s", tag, refused ? "refused" : "applied");
+    /* A width or bandwidth says "Refused: ", a mode change "Failed: ". */
+    const int said_no = strncmp(state->ui_msg, "Refused: ", 9) == 0 || strncmp(state->ui_msg, "Failed: ", 8) == 0;
+    rc |= expect_true(sub, refused ? said_no : !said_no);
+    DSD_SNPRINTF(sub, sizeof sub, "%s: nothing opened, the input stopped", tag);
+    rc |= expect_true(sub, g_config_rtl_creates == 0 && state->rtl_ctx == NULL);
+    return rc;
+}
+
+/*
+ * Issue #1027 (comment item 1; B12): the IF audio input selected but stopped holds the analog monitor to the band its
+ * IF carries at the rate it is planned to, as the RTL-SDR row that reopens it does, before anything is stored. A 12 kHz
+ * IF (a 20 kHz band): NFM 25 kHz is refused, by command and by a config load, and 12.5 kHz applies. A 9 kHz IF (a
+ * 15 kHz band) at a 48 kHz DSP bandwidth: the width reset to the default (16 kHz, filtered) and Analog entered with no
+ * width are refused, and so is RTL_SET_BW from 12 to 48 kHz under its default, with nothing opened; AM 20 kHz is
+ * refused. At a 12 kHz DSP bandwidth the default runs the older filter and applies, and Analog entered from TETRA
+ * plans the ordinary rate, not TETRA's. With DSD_NEO_CHANNEL_LPF=0 the default is the whole 48 kHz DSP band, refused on
+ * a 12 kHz IF. Every refusal leaves a session whose next save writes.
+ */
+static int
+test_stopped_if_audio_holds_widths_to_its_band(void) {
+    dsd_opts* opts = NULL;
+    dsd_state* state = NULL;
+    static void* fake_ctx[2];
+    static dsdneoUserConfig cfg;
+    char dir[DSD_TEST_PATH_MAX];
+    if (heap_fixture_new(&opts, &state) != 0) {
+        return 1;
+    }
+    int rc = expect_true("stopped IF dir", dsd_test_mkdtemp(dir, sizeof dir, "dsdneo_stopped_if") != NULL);
+
+    init_stopped_if_audio(opts, state, fake_ctx, 12000U, 48, 1, 0);
+    rc |= stopped_if_command(opts, state, DSD_APP_CMD_NFM_BANDWIDTH_SET, 25000, 1, "stopped IF nfm 25k");
+    rc |= expect_int("stopped IF nfm 25k: width kept", opts->analog_nfm_bandwidth_hz, 0);
+    rc |= expect_next_save_ok("stopped IF nfm 25k", opts, state, dir);
+    rc |= stopped_if_command(opts, state, DSD_APP_CMD_NFM_BANDWIDTH_SET, 12500, 0, "stopped IF nfm 12.5k");
+    rc |= expect_int("stopped IF nfm 12.5k: width stored", opts->analog_nfm_bandwidth_hz, 12500);
+    rc |= expect_next_save_ok("stopped IF nfm 12.5k", opts, state, dir);
+    dsd_user_config_init(&cfg);
+    cfg.has_mode = 1;
+    cfg.decode_mode = DSDCFG_MODE_ANALOG;
+    cfg.has_analog = 1;
+    cfg.analog_nfm_bandwidth_hz = 25000;
+    rc |= submit_config(opts, state, &cfg, "stopped IF load nfm 25k");
+    rc |= expect_contains("stopped IF load nfm 25k", state->ui_msg,
+                          "Config not applied: the receiver's IF band cannot carry its analog width");
+    rc |= expect_true("stopped IF load nfm 25k: nothing staged, nothing opened",
+                      opts->analog_nfm_bandwidth_hz == 12500 && g_config_rtl_creates == 0);
+    rc |= expect_next_save_ok("stopped IF load nfm 25k", opts, state, dir);
+    /* A decode value no preset implements leaves the session on the monitor, as staging refuses it: the width is held
+       to the band all the same. */
+    /* The bytes a C caller can hand over, past the enum's last value, written as bytes rather than cast. */
+    DSD_MEMSET(&cfg.decode_mode, DSDCFG_MODE_TETRA + 1, sizeof cfg.decode_mode);
+    rc |= submit_config(opts, state, &cfg, "stopped IF load nfm 25k, unknown mode");
+    rc |= expect_true("stopped IF load nfm 25k, unknown mode: the width not taken",
+                      opts->analog_nfm_bandwidth_hz == 12500 && dsd_opts_is_analog_family(opts));
+    rc |= expect_next_save_ok("stopped IF load nfm 25k, unknown mode", opts, state, dir);
+    freeState(state);
+
+    init_stopped_if_audio(opts, state, fake_ctx, 9000U, 48, 1, 12500);
+    rc |= stopped_if_command(opts, state, DSD_APP_CMD_NFM_BANDWIDTH_SET, 0, 1, "stopped 9k IF reset");
+    rc |= expect_int("stopped 9k IF reset: width kept", opts->analog_nfm_bandwidth_hz, 12500);
+    rc |= expect_next_save_ok("stopped 9k IF reset", opts, state, dir);
+    opts->analog_demod = DSD_ANALOG_DEMOD_AM;
+    rc |= stopped_if_command(opts, state, DSD_APP_CMD_AM_BANDWIDTH_SET, 20000, 1, "stopped 9k IF am 20k");
+    rc |= expect_true("stopped 9k IF am 20k: width kept", opts->analog_am_bandwidth_hz != 20000);
+    freeState(state);
+
+    init_stopped_if_audio(opts, state, fake_ctx, 9000U, 48, 0, 0);
+    rc |= stopped_if_command(opts, state, DSD_APP_CMD_DECODE_MODE_SET, (int32_t)DSDCFG_MODE_ANALOG, 1,
+                             "stopped 9k IF analog entry");
+    rc |= expect_true("stopped 9k IF analog entry: still digital", !dsd_opts_is_analog_family(opts));
+    rc |= expect_next_save_ok("stopped 9k IF analog entry", opts, state, dir);
+    freeState(state);
+
+    init_stopped_if_audio(opts, state, fake_ctx, 9000U, 12, 1, 0);
+    rc |= stopped_if_command(opts, state, DSD_APP_CMD_RTL_SET_BW, 48, 1, "stopped 9k IF bw 48");
+    rc |= expect_true("stopped 9k IF bw 48: the bandwidth kept",
+                      opts->rtl_dsp_bw_khz == 12 && opts->rtl_dsp_bw_source == DSD_RTL_DSP_BW_SOURCE_DEFAULT);
+    rc |= expect_next_save_ok("stopped 9k IF bw 48", opts, state, dir);
+    rc |= stopped_if_command(opts, state, DSD_APP_CMD_NFM_BANDWIDTH_SET, 0, 0, "stopped 9k IF default at 12k");
+    rc |= expect_next_save_ok("stopped 9k IF default at 12k", opts, state, dir);
+    freeState(state);
+
+    init_stopped_if_audio(opts, state, fake_ctx, 9000U, 12, 0, 0);
+    (void)dsd_apply_decode_mode_preset(DSDCFG_MODE_TETRA, DSD_DECODE_PRESET_PROFILE_CLI, opts, state);
+    rc |= stopped_if_command(opts, state, DSD_APP_CMD_DECODE_MODE_SET, (int32_t)DSDCFG_MODE_ANALOG, 0,
+                             "stopped 9k IF analog from tetra");
+    rc |= expect_true("stopped 9k IF analog from tetra: on the monitor", dsd_opts_is_analog_family(opts));
+    freeState(state);
+
+    (void)dsd_test_setenv("DSD_NEO_CHANNEL_LPF", "0", 1);
+    dsd_neo_config_init();
+    init_stopped_if_audio(opts, state, fake_ctx, 12000U, 48, 1, 12500);
+    rc |= stopped_if_command(opts, state, DSD_APP_CMD_NFM_BANDWIDTH_SET, 0, 1, "stopped IF default, no filter");
+    rc |= expect_int("stopped IF default, no filter: width kept", opts->analog_nfm_bandwidth_hz, 12500);
+    (void)dsd_test_unsetenv("DSD_NEO_CHANNEL_LPF");
+    dsd_neo_config_init();
+    freeState(state);
+
+    reset_rx_family_wrap();
+    (void)dsd_test_rmdir(dir);
+    heap_fixture_free(opts, state);
+    return rc;
+}
+
+/*
+ * Issue #1027 (B19): RTL_SET_BW over the stopped IF audio input, at a bandwidth its band takes, opens the input once;
+ * when that open fails, the bandwidth and its source go back, nothing else starts, and the next save writes.
+ */
+static int
+test_stopped_if_audio_bandwidth_rolls_back(void) {
+    dsd_opts* opts = NULL;
+    dsd_state* state = NULL;
+    static void* fake_ctx[2];
+    char dir[DSD_TEST_PATH_MAX];
+    if (heap_fixture_new(&opts, &state) != 0) {
+        return 1;
+    }
+    int rc = expect_true("stopped IF bw dir", dsd_test_mkdtemp(dir, sizeof dir, "dsdneo_stopped_if_bw") != NULL);
+    init_stopped_if_audio(opts, state, fake_ctx, 12000U, 48, 0, 0);
+    g_config_rtl_open_ok = 0;
+    rc |= expect_int("stopped IF bw 24", dsd_app_command_set_i32(DSD_APP_CMD_RTL_SET_BW, 24),
+                     DSD_APP_COMMAND_SUBMIT_QUEUED);
+    state->ui_msg[0] = '\0';
+    rc |= expect_int("stopped IF bw 24", dsd_app_drain_cmds(opts, state), 1);
+    rc |= expect_true("stopped IF bw 24: the bandwidth and its source back",
+                      opts->rtl_dsp_bw_khz == 48 && opts->rtl_dsp_bw_source == DSD_RTL_DSP_BW_SOURCE_DEFAULT);
+    rc |=
+        expect_true("stopped IF bw 24: one open, none after, the input stopped",
+                    g_config_rtl_creates == 1 && state->rtl_ctx == NULL && strcmp(opts->audio_in_dev, k_if_audio) == 0);
+    rc |= expect_contains("stopped IF bw 24: failed", state->ui_msg, "Failed: ");
+    rc |= expect_next_save_ok("stopped IF bw 24", opts, state, dir);
+    g_config_rtl_open_ok = 1;
+    freeState(state);
+    reset_rx_family_wrap();
+    (void)dsd_test_rmdir(dir);
+    heap_fixture_free(opts, state);
+    return rc;
+}
+
+/* A 48 kHz I/Q replay on the NFM monitor at @p nfm_hz, whose session saves a receiver's IF audio [input] with an IF of
+   @p if_hz and an rtl_bw_khz of @p held_bw_khz (0: none), with no config load held, judged once as the first drain
+   judges it. */
+static int
+init_replay_saving_if_input(dsd_opts* opts, dsd_state* state, void** fake_ctx, uint32_t if_hz, int held_bw_khz,
+                            int nfm_hz) {
+    init_replay_replan_context(opts, state, fake_ctx, 48000U, 0, 48, DSD_RTL_DSP_BW_SOURCE_DEFAULT);
+    (void)dsd_apply_decode_mode_preset(DSDCFG_MODE_ANALOG, DSD_DECODE_PRESET_PROFILE_CLI, opts, state);
+    opts->analog_demod = DSD_ANALOG_DEMOD_FM;
+    opts->analog_nfm_bandwidth_hz = nfm_hz;
+    static dsdneoUserConfig held;
+    if_audio_input_config(&held);
+    held.if_settings.if_hz = if_hz;
+    held.if_hz_is_set = 1;
+    held.rtl_bw_khz = held_bw_khz;
+    int rc = expect_int("replay saving IF: kept", dsd_user_config_retain_input(state, &held), 0);
+    /* No config load an earlier case left unsettled holds the exit autosave here. */
+    dsd_config_load_guard_reset();
+    state->config_composition = DSD_CONFIG_COMPOSITION_UNJUDGED;
+    state->config_autosave_enabled = 1;
+    state->ui_msg[0] = '\0';
+    (void)dsd_app_drain_cmds(opts, state);
+    return rc;
+}
+
+/* What a frontend renders: the status line of the snapshot last published, not the live state's. */
+static int
+expect_published_toast(const char* tag, const char* want) {
+    const dsd_state* snap = dsd_app_get_latest_snapshot();
+    char sub[200];
+    DSD_SNPRINTF(sub, sizeof sub, "%s: published", tag);
+    if (snap == NULL) {
+        return expect_true(sub, 0);
+    }
+    return expect_contains(sub, snap->ui_msg, want);
+}
+
+/* What the session's save does now: @p held 1 is a held exit autosave and a refused save, 0 neither. */
+static int
+expect_saved_composition(const char* tag, const dsd_opts* opts, const dsd_state* state, int held) {
+    static dsdneoUserConfig snap;
+    char dir[DSD_TEST_PATH_MAX];
+    char path[DSD_TEST_PATH_MAX];
+    char sub[160];
+    DSD_SNPRINTF(sub, sizeof sub, "%s: %s", tag, held ? "exit autosave held" : "exit autosave not held");
+    int rc =
+        expect_int(sub, state->config_composition, held ? DSD_CONFIG_COMPOSITION_HELD : DSD_CONFIG_COMPOSITION_SAVES);
+    if (!dsd_test_mkdtemp(dir, sizeof dir, "dsdneo_composition")
+        || dsd_test_path_join(path, sizeof path, dir, "saved.ini") != 0) {
+        return rc | expect_true(tag, 0);
+    }
+    dsd_snapshot_opts_to_user_config(opts, state, &snap);
+    DSD_SNPRINTF(sub, sizeof sub, "%s: %s", tag, held ? "a save is refused" : "a save writes");
+    rc |= expect_int(sub, dsd_user_config_save_atomic(path, &snap), held ? -1 : 0);
+    (void)dsd_remove_file(path);
+    (void)dsd_test_rmdir(dir);
+    return rc;
+}
+
+/* A config patch over the replay naming only its [input]'s rtl_bw_khz, which the session's saved [input] takes. */
+static int
+submit_saved_bandwidth_patch(dsd_opts* opts, dsd_state* state, int bw_khz, const char* tag) {
+    static dsdneoUserConfig cfg;
+    dsd_user_config_init(&cfg);
+    cfg.has_input = 1;
+    cfg.rtl_bw_khz = bw_khz;
+    int rc = submit_config(opts, state, &cfg, tag);
+    char sub[160];
+    DSD_SNPRINTF(sub, sizeof sub, "%s: applied", tag);
+    rc |= expect_int(sub, dsd_app_command_test_last_failed(), 0);
+    return rc;
+}
+
+/*
+ * Issue #1027 (D16, B20): during an I/Q replay that keeps a receiver's IF audio [input] for its saves, the config the
+ * session would save is dry-run through the save's own check after every change. Nothing is refused (the replay runs
+ * the width); while that config fails, one toast says the exit autosave is held, a save is refused, and a change that
+ * fixes it lifts the hold with one more. A 12 kHz IF carries 20 kHz: NFM 25 kHz holds it, 12.5 kHz lifts it, and 15 kHz
+ * after that says nothing. A 9 kHz IF (15 kHz) at a 12 kHz rtl_bw_khz runs the default under the older filter; a patch
+ * naming only rtl_bw_khz = 48, which the replay ignores and the saved [input] takes, plans the filtered 16 kHz default.
+ * A 12 kHz IF with NFM 12.5 kHz fits its band, but a patch cutting its rtl_bw_khz to 12 leaves a rate that cannot
+ * realize it. A start already in that state (a 25 kHz width the replay's Analog runs over a digital IF config) is held
+ * at the first drain. With autosave off the toast says a save is refused.
+ */
+static int
+test_replay_saved_if_input_holds_the_autosave(void) {
+    dsd_opts* opts = NULL;
+    dsd_state* state = NULL;
+    static void* fake_ctx[2];
+    if (heap_fixture_new(&opts, &state) != 0) {
+        return 1;
+    }
+    int rc = init_replay_saving_if_input(opts, state, fake_ctx, 12000U, 0, 12500);
+    rc |= expect_saved_composition("replay IF 12.5k start", opts, state, 0);
+    rc |= submit_nfm_width(opts, state, 25000, "replay IF nfm 25k");
+    rc |= expect_int("replay IF nfm 25k: the replay runs it", opts->analog_nfm_bandwidth_hz, 25000);
+    rc |= expect_contains("replay IF nfm 25k: one toast", state->ui_msg,
+                          "; exit autosave held: the saved IF input cannot carry it (see log)");
+    rc |= expect_saved_composition("replay IF nfm 25k", opts, state, 1);
+    rc |= submit_nfm_width(opts, state, 12500, "replay IF nfm back to 12.5k");
+    rc |= expect_contains("replay IF nfm back to 12.5k: the hold lifts", state->ui_msg, "; exit autosave resumes");
+    rc |= expect_saved_composition("replay IF nfm back to 12.5k", opts, state, 0);
+    rc |= submit_nfm_width(opts, state, 15000, "replay IF nfm 15k");
+    rc |= expect_true("replay IF nfm 15k: no autosave note", strstr(state->ui_msg, "autosave") == NULL);
+    rc |= expect_saved_composition("replay IF nfm 15k", opts, state, 0);
+    freeState(state);
+
+    rc |= init_replay_saving_if_input(opts, state, fake_ctx, 9000U, 12, 0);
+    rc |= expect_saved_composition("replay 9k IF at 12k", opts, state, 0);
+    rc |= submit_saved_bandwidth_patch(opts, state, 48, "replay 9k IF patch rtl_bw_khz 48");
+    rc |= expect_contains("replay 9k IF patch rtl_bw_khz 48: one toast", state->ui_msg,
+                          "Exit autosave held: the replay's saved IF input cannot carry the analog width");
+    rc |= expect_saved_composition("replay 9k IF patch rtl_bw_khz 48", opts, state, 1);
+    freeState(state);
+
+    rc |= init_replay_saving_if_input(opts, state, fake_ctx, 12000U, 48, 12500);
+    rc |= submit_saved_bandwidth_patch(opts, state, 12, "replay IF patch rtl_bw_khz 12");
+    rc |= expect_contains("replay IF patch rtl_bw_khz 12: one toast", state->ui_msg,
+                          "Exit autosave held: the replay's saved IF input cannot carry the analog width");
+    rc |= expect_saved_composition("replay IF patch rtl_bw_khz 12", opts, state, 1);
+    rc |= submit_saved_bandwidth_patch(opts, state, 48, "replay IF patch rtl_bw_khz 48 again");
+    rc |= expect_saved_composition("replay IF patch rtl_bw_khz 48 again", opts, state, 0);
+    freeState(state);
+
+    /* A config load that did not apply holds the exit autosave beside this hold: a change that lifts this one says a
+       save works again, never that the exit autosave resumes, by a width command and by a corrective config patch
+       (whose message already says the load's hold). */
+    rc |= init_replay_saving_if_input(opts, state, fake_ctx, 12000U, 0, 12500);
+    rc |= submit_nfm_width(opts, state, 25000, "load held: nfm 25k");
+    (void)dsd_config_load_guard_begin();
+    rc |= submit_nfm_width(opts, state, 12500, "load held: nfm back to 12.5k");
+    rc |= expect_true("load held: nfm back to 12.5k: no resume claimed", strstr(state->ui_msg, "resumes") == NULL);
+    rc |= expect_contains("load held: nfm back to 12.5k: a save works again", state->ui_msg,
+                          "; the config saves again (exit autosave still held, see log)");
+    rc |= expect_saved_composition("load held: nfm back to 12.5k", opts, state, 0);
+    dsd_config_load_guard_reset();
+    freeState(state);
+    rc |= init_replay_saving_if_input(opts, state, fake_ctx, 12000U, 48, 12500);
+    rc |= submit_saved_bandwidth_patch(opts, state, 12, "load held: patch rtl_bw_khz 12");
+    (void)dsd_config_load_guard_begin();
+    rc |= submit_saved_bandwidth_patch(opts, state, 48, "load held: patch rtl_bw_khz 48");
+    rc |= expect_true("load held: patch rtl_bw_khz 48: no resume claimed", strstr(state->ui_msg, "resumes") == NULL);
+    rc |= expect_contains("load held: patch rtl_bw_khz 48: the load's hold first", state->ui_msg,
+                          "Exit autosave held (see log): ");
+    rc |= expect_saved_composition("load held: patch rtl_bw_khz 48", opts, state, 0);
+    dsd_config_load_guard_reset();
+    freeState(state);
+
+    /* The same holds combined with the status line never cleared between commands, as a frontend leaves it: a patch
+       that says nothing itself gets no word of the message before it. */
+    rc |= init_replay_saving_if_input(opts, state, fake_ctx, 12000U, 48, 12500);
+    static dsdneoUserConfig bw_patch;
+    const int bws[] = {12, 48};
+    for (size_t i = 0; i < sizeof bws / sizeof bws[0]; ++i) {
+        dsd_user_config_init(&bw_patch);
+        bw_patch.has_input = 1;
+        bw_patch.rtl_bw_khz = bws[i];
+        rc |= expect_int("uncleared: patch queued",
+                         dsd_app_command_submit(DSD_APP_CMD_CONFIG_APPLY, &bw_patch, sizeof bw_patch),
+                         DSD_APP_COMMAND_SUBMIT_QUEUED);
+        rc |= expect_int("uncleared: patch drained", dsd_app_drain_cmds(opts, state), 1);
+    }
+    rc |= expect_contains("uncleared: the lift said", state->ui_msg, "Exit autosave resumes");
+    (void)dsd_config_load_guard_begin();
+    dsd_user_config_init(&bw_patch);
+    bw_patch.has_input = 1;
+    bw_patch.rtl_bw_khz = 12;
+    rc |= expect_int("uncleared: patch 12 again queued",
+                     dsd_app_command_submit(DSD_APP_CMD_CONFIG_APPLY, &bw_patch, sizeof bw_patch),
+                     DSD_APP_COMMAND_SUBMIT_QUEUED);
+    rc |= expect_int("uncleared: patch 12 again drained", dsd_app_drain_cmds(opts, state), 1);
+    rc |= expect_true("uncleared: no word of the message before", strstr(state->ui_msg, "resumes") == NULL);
+    rc |= expect_contains("uncleared: both holds said", state->ui_msg, "Exit autosave held (see log): ");
+    rc |= expect_contains("uncleared: both holds said", state->ui_msg,
+                          "; exit autosave held: the saved IF input cannot carry it (see log)");
+    dsd_config_load_guard_reset();
+    freeState(state);
+
+    /* The receiver refuses a width where it lands and the decoder puts the one it kept back (an empty drain settles
+       it): the refusal's toast stays, and the hold's note follows it, the hold starting or lifting. */
+    rc |= init_replay_saving_if_input(opts, state, fake_ctx, 12000U, 0, 25000);
+    rc |= submit_nfm_width(opts, state, 12500, "put back: nfm 12.5k over a held 25k");
+    demod_thread_refuses_analog_keeping(1, 25000);
+    state->ui_msg[0] = '\0';
+    (void)dsd_app_drain_cmds(opts, state);
+    rc |= expect_true("put back to 25k: the refusal stays", strncmp(state->ui_msg, "Refused: ", 9) == 0);
+    rc |= expect_contains("put back to 25k: the hold follows it", state->ui_msg,
+                          "; exit autosave held: the saved IF input cannot carry it (see log)");
+    rc |= expect_published_toast("put back to 25k: the hold follows it",
+                                 "; exit autosave held: the saved IF input cannot carry it (see log)");
+    rc |= expect_saved_composition("put back to 25k", opts, state, 1);
+    freeState(state);
+    rc |= init_replay_saving_if_input(opts, state, fake_ctx, 12000U, 0, 12500);
+    rc |= submit_nfm_width(opts, state, 25000, "put back: nfm 25k over 12.5k");
+    demod_thread_refuses_analog_keeping(1, 12500);
+    state->ui_msg[0] = '\0';
+    (void)dsd_app_drain_cmds(opts, state);
+    rc |= expect_true("put back to 12.5k: the refusal stays", strncmp(state->ui_msg, "Refused: ", 9) == 0);
+    rc |= expect_contains("put back to 12.5k: the lift follows it", state->ui_msg, "; exit autosave resumes");
+    rc |= expect_published_toast("put back to 12.5k: the lift follows it", "; exit autosave resumes");
+    rc |= expect_saved_composition("put back to 12.5k", opts, state, 0);
+    freeState(state);
+
+    /* A hold lifted by a mode change (the width still past the band, but no analog monitor runs): the notice says the
+       saved config can be written again, never that the IF carries the width. */
+    rc |= init_replay_saving_if_input(opts, state, fake_ctx, 12000U, 0, 25000);
+    rc |= expect_saved_composition("mode lift: held at 25k", opts, state, 1);
+    rc |= submit_config_mode(opts, state, DSDCFG_MODE_DMR, "mode lift: to DMR");
+    rc |= expect_saved_composition("mode lift: on DMR", opts, state, 0);
+    rc |= expect_true("mode lift: no claim the IF carries the width", strstr(state->ui_msg, "carries") == NULL);
+    rc |= expect_contains("mode lift: neutral", state->ui_msg, "the saved config can be written again");
+    freeState(state);
+
+    /* With autosave off, the toast says a save is refused instead. */
+    rc |= init_replay_saving_if_input(opts, state, fake_ctx, 12000U, 0, 12500);
+    state->config_autosave_enabled = 0;
+    rc |= submit_nfm_width(opts, state, 25000, "replay IF nfm 25k, autosave off");
+    rc |= expect_contains("replay IF nfm 25k, autosave off", state->ui_msg,
+                          "; a save is refused: the saved IF input cannot carry it (see log)");
+    freeState(state);
+
+    rc |= init_replay_saving_if_input(opts, state, fake_ctx, 12000U, 0, 25000);
+    rc |= expect_contains("replay IF start at 25k: one toast", state->ui_msg,
+                          "Exit autosave held: the replay's saved IF input cannot carry the analog width");
+    rc |= expect_saved_composition("replay IF start at 25k", opts, state, 1);
+    /* The run's start judged it already (the engine does, with or without a frontend, and logs it there): the first
+       drain shows the one notice, and no drain after it repeats it. */
+    state->config_composition = DSD_CONFIG_COMPOSITION_UNJUDGED;
+    dsd_config_composition_judge_start(opts, state);
+    rc |= expect_true("start judged 25k: held, not shown yet", state->config_composition == DSD_CONFIG_COMPOSITION_HELD
+                                                                   && state->config_composition_unshown == 1);
+    state->ui_msg[0] = '\0';
+    (void)dsd_app_drain_cmds(opts, state);
+    rc |= expect_contains("start judged 25k: the first drain's notice", state->ui_msg,
+                          "Exit autosave held: the replay's saved IF input cannot carry the analog width");
+    rc |= expect_published_toast("start judged 25k: the first drain's notice",
+                                 "Exit autosave held: the replay's saved IF input cannot carry the analog width");
+    rc |= expect_true("start judged 25k: shown", state->config_composition_unshown == 0);
+    state->ui_msg[0] = '\0';
+    (void)dsd_app_drain_cmds(opts, state);
+    rc |= expect_true("start judged 25k: said once", state->ui_msg[0] == '\0');
+    /* A judgement that finds the hold as it was still says why it holds. */
+    char held_why[256];
+    rc |=
+        expect_int("judged again 25k: unchanged", dsd_config_composition_judge(opts, state, held_why, sizeof held_why),
+                   DSD_CONFIG_COMPOSITION_CHANGE_NONE);
+    rc |= expect_contains("judged again 25k: why it holds", held_why, "25000");
+    /* A session off the replay (as a switch leaves it) saves its own [input]: the next command lifts the hold,
+       silently. */
+    state->rtl_ctx = NULL;
+    opts->audio_in_type = AUDIO_IN_PULSE;
+    DSD_SNPRINTF(opts->audio_in_dev, sizeof opts->audio_in_dev, "%s", "pulse");
+    rc |= submit_nfm_width(opts, state, 20000, "replay IF left");
+    rc |= expect_true("replay IF left: no hold, no note", state->config_composition == DSD_CONFIG_COMPOSITION_SAVES
+                                                              && strstr(state->ui_msg, "autosave") == NULL);
+    freeState(state);
+
+    reset_rx_family_wrap();
+    dsd_decode_clock_use_system();
+    heap_fixture_free(opts, state);
+    return rc;
+}
+
+static int file_holds(const char* path, const char* want, size_t n);
+
+/*
+ * Issue #1027 (D16): Save and Save as refuse what the dry run holds, the same check (a width the saved [input]'s planned
+ * rate cannot realize, which the save let through before): the file keeps its bytes and Save as adopts nothing (no metadata command, the autosave path as it was). Once a change fixes the config both write, and
+ * Save as adopts its file.
+ */
+static int
+test_replay_saved_if_input_save_and_save_as(void) {
+    dsd_opts* opts = NULL;
+    dsd_state* state = NULL;
+    static void* fake_ctx[2];
+    static const char k_before[] = "# kept\n[mode]\ndecode = \"dmr\"\n";
+    char dir[DSD_TEST_PATH_MAX];
+    char path[DSD_TEST_PATH_MAX];
+    if (heap_fixture_new(&opts, &state) != 0) {
+        return 1;
+    }
+    int rc = expect_true("save as dir", dsd_test_mkdtemp(dir, sizeof dir, "dsdneo_composition_save") != NULL);
+    rc |= expect_int("save as path", dsd_test_path_join(path, sizeof path, dir, "cfg.ini"), 0);
+    rc |= expect_int("save as file", write_file_bytes(path, k_before, sizeof k_before - 1U), 0);
+    /* NFM 12.5 kHz fits a 12 kHz IF's band, but not the 12 kHz rate the saved rtl_bw_khz plans. */
+    rc |= init_replay_saving_if_input(opts, state, fake_ctx, 12000U, 12, 12500);
+    DSD_SNPRINTF(state->config_autosave_path, sizeof state->config_autosave_path, "%s", "/elsewhere/old.ini");
+    rc |= expect_int("held: Save refused", dsd_app_config_save(path, opts, state, 0), -1);
+    rc |= expect_int("held: Save as refused", dsd_app_config_save(path, opts, state, 1), -1);
+    rc |= expect_true("held: the file keeps its bytes", file_holds(path, k_before, sizeof k_before - 1U));
+    rc |= expect_int("held: Save as adopts nothing", dsd_app_drain_cmds(opts, state), 0);
+    rc |= expect_str("held: the autosave path as it was", state->config_autosave_path, "/elsewhere/old.ini");
+    rc |= submit_nfm_width(opts, state, 8000, "held: corrected");
+    rc |= expect_int("corrected: Save writes", dsd_app_config_save(path, opts, state, 0), 0);
+    rc |= expect_true("corrected: the file is the session's", !file_holds(path, k_before, sizeof k_before - 1U));
+    rc |= expect_int("corrected: Save as writes", dsd_app_config_save(path, opts, state, 1), 0);
+    (void)dsd_app_drain_cmds(opts, state);
+    rc |= expect_str("corrected: Save as adopts its file", state->config_autosave_path, path);
+    (void)dsd_remove_file(path);
+    (void)dsd_test_rmdir(dir);
+    freeState(state);
+    reset_rx_family_wrap();
+    dsd_decode_clock_use_system();
+    heap_fixture_free(opts, state);
+    return rc;
+}
+
+/* A replay session holding @p held as the [input] it saves (issue #743). */
+static void
+init_replay_holding(dsd_opts* opts, dsd_state* state, void** fake_ctx, const dsdneoUserConfig* held) {
+    init_replay_replan_context(opts, state, fake_ctx, 48000U, 0, 48, DSD_RTL_DSP_BW_SOURCE_DEFAULT);
+    (void)dsd_user_config_retain_input(state, held);
+}
+
+/* The replay patch refused whole: the failure toast, its mode not applied, and the saved [input] as it was. */
+static int
+expect_replay_patch_refused(const char* tag, const dsd_opts* opts, const dsd_state* state, const char* toast,
+                            dsdneoUserInputSource held_source) {
+    static dsdneoUserConfig saved;
+    DSD_MEMSET(&saved, 0, sizeof saved);
+    (void)dsd_user_config_retained_input(state, &saved);
+    char sub[160];
+    DSD_SNPRINTF(sub, sizeof sub, "%s: refused", tag);
+    int rc = expect_int(sub, dsd_app_command_test_last_failed(), 1);
+    DSD_SNPRINTF(sub, sizeof sub, "%s: toast", tag);
+    rc |= expect_contains(sub, state->ui_msg, toast);
+    DSD_SNPRINTF(sub, sizeof sub, "%s: the mode and the saved [input] as they were", tag);
+    /* The YSF preset the patch names turns DMR off. */
+    rc |= expect_true(sub, opts->frame_dmr == 1 && saved.input_source == held_source);
+    return rc;
+}
+
+/*
+ * Issue #1027 (item 3): during an I/Q replay a config patch merges into the [input] the session saves. One that leaves
+ * that [input] one no config can start is refused whole, before its other sections apply: a sourceless file_path that
+ * names the IF audio input over a saved file input, and the two-step way there (kept beside a Pulse source, then
+ * source = "file"). So is one that makes an invalid device selector the saved [input]'s (B26): source = "rtl" over a
+ * saved file input that held a refused rtl_serial, and a sourceless refused airspy_serial over a saved Airspy. A patch
+ * that names its own RTL-SDR and frequency replaces the replay, so the serial the saved [input] held is not its.
+ */
+static int
+test_replay_patch_leaving_an_unstartable_input(void) {
+    dsd_opts* opts = NULL;
+    dsd_state* state = NULL;
+    static void* fake_ctx[2];
+    static dsdneoUserConfig held;
+    static dsdneoUserConfig cfg;
+    if (heap_fixture_new(&opts, &state) != 0) {
+        return 1;
+    }
+    int rc = 0;
+
+    /* The issue's patch: a sourceless file_path = IFAUDIO with a YSF [mode], over a saved a.wav. The merged file input's
+       own check (cfg_check_retained_file_patch(), issue #1037) answers before the merged-input check; either refuses the
+       whole patch. */
+    dsd_user_config_init(&held);
+    held.has_input = 1;
+    held.input_source = DSDCFG_INPUT_FILE;
+    DSD_SNPRINTF(held.file_path, sizeof held.file_path, "%s", "a.wav");
+    init_replay_holding(opts, state, fake_ctx, &held);
+    dsd_user_config_init(&cfg);
+    cfg.has_input = 1;
+    DSD_SNPRINTF(cfg.file_path, sizeof cfg.file_path, "%s", "IFAUDIO");
+    cfg.has_mode = 1;
+    cfg.decode_mode = DSDCFG_MODE_YSF;
+    rc |= submit_config(opts, state, &cfg, "replay file_path IFAUDIO");
+    rc |= expect_replay_patch_refused("replay file_path IFAUDIO", opts, state,
+                                      "Config not applied: [input] file_path is no file a running session opens",
+                                      DSDCFG_INPUT_FILE);
+    static dsdneoUserConfig saved;
+    DSD_MEMSET(&saved, 0, sizeof saved);
+    (void)dsd_user_config_retained_input(state, &saved);
+    rc |= expect_str("replay file_path IFAUDIO: the saved path", saved.file_path, "a.wav");
+    freeState(state);
+
+    /* Two steps: the file_path kept beside a saved Pulse source (it opens no file), then source = "file". */
+    dsd_user_config_init(&held);
+    held.has_input = 1;
+    held.input_source = DSDCFG_INPUT_PULSE;
+    init_replay_holding(opts, state, fake_ctx, &held);
+    dsd_user_config_init(&cfg);
+    cfg.has_input = 1;
+    DSD_SNPRINTF(cfg.file_path, sizeof cfg.file_path, "%s", "IFAUDIO");
+    rc |= submit_config(opts, state, &cfg, "replay pulse file_path");
+    rc |= expect_int("replay pulse file_path: kept beside Pulse", dsd_app_command_test_last_failed(), 0);
+    dsd_user_config_init(&cfg);
+    cfg.has_input = 1;
+    cfg.input_source = DSDCFG_INPUT_FILE;
+    cfg.has_mode = 1;
+    cfg.decode_mode = DSDCFG_MODE_YSF;
+    rc |= submit_config(opts, state, &cfg, "replay source file");
+    rc |= expect_replay_patch_refused("replay source file", opts, state,
+                                      "Config not applied: [input] file_path is no file a running session opens",
+                                      DSDCFG_INPUT_PULSE);
+    freeState(state);
+
+    /* B26: a saved file input holding a refused rtl_serial beside an RTL-SDR frequency; source = "rtl" alone. */
+    dsd_user_config_init(&held);
+    held.has_input = 1;
+    held.input_source = DSDCFG_INPUT_FILE;
+    DSD_SNPRINTF(held.file_path, sizeof held.file_path, "%s", "a.wav");
+    DSD_SNPRINTF(held.rtl_freq, sizeof held.rtl_freq, "%s", "851.375M");
+    DSD_SNPRINTF(held.rtl_serial, sizeof held.rtl_serial, "%s", "x");
+    held.rtl_serial_is_set = 1;
+    held.rtl_serial_invalid = 1;
+    init_replay_holding(opts, state, fake_ctx, &held);
+    dsd_user_config_init(&cfg);
+    cfg.has_input = 1;
+    cfg.input_source = DSDCFG_INPUT_RTL;
+    cfg.has_mode = 1;
+    cfg.decode_mode = DSDCFG_MODE_YSF;
+    rc |= submit_config(opts, state, &cfg, "replay source rtl");
+    rc |= expect_replay_patch_refused("replay source rtl", opts, state, "Config not applied: [input] rtl_serial",
+                                      DSDCFG_INPUT_FILE);
+    rc |= expect_int("replay source rtl: nothing opened", g_config_rtl_creates, 0);
+    freeState(state);
+
+    /* The same saved input; a patch naming its own RTL-SDR and frequency replaces the replay: not refused for it. */
+    init_replay_holding(opts, state, fake_ctx, &held);
+    dsd_user_config_init(&cfg);
+    cfg.has_input = 1;
+    cfg.input_source = DSDCFG_INPUT_RTL;
+    DSD_SNPRINTF(cfg.rtl_freq, sizeof cfg.rtl_freq, "%s", "851.0125M");
+    rc |= submit_config(opts, state, &cfg, "replay own rtl");
+    rc |= expect_true("replay own rtl: not refused for the saved serial",
+                      strstr(state->ui_msg, "rtl_serial") == NULL && g_config_rtl_creates == 1);
+    freeState(state);
+
+    /* A sourceless refused airspy_serial over a saved valid Airspy. */
+    dsd_user_config_init(&held);
+    held.has_input = 1;
+    held.input_source = DSDCFG_INPUT_AIRSPY;
+    init_replay_holding(opts, state, fake_ctx, &held);
+    dsd_user_config_init(&cfg);
+    cfg.has_input = 1;
+    cfg.airspy_invalid = 1;
+    cfg.has_mode = 1;
+    cfg.decode_mode = DSDCFG_MODE_YSF;
+    rc |= submit_config(opts, state, &cfg, "replay airspy serial");
+    rc |= expect_replay_patch_refused("replay airspy serial", opts, state, "Config not applied: [input] airspy_serial",
+                                      DSDCFG_INPUT_AIRSPY);
+    DSD_MEMSET(&saved, 0, sizeof saved);
+    (void)dsd_user_config_retained_input(state, &saved);
+    rc |= expect_int("replay airspy serial: the saved Airspy stays valid", saved.airspy_invalid, 0);
+    freeState(state);
+
     reset_rx_family_wrap();
     dsd_decode_clock_use_system();
     heap_fixture_free(opts, state);
@@ -20996,15 +21952,16 @@ test_pcm_config_refused_over_a_radio_keeps_the_scan_row(void) {
         return expect_true("refused config fixture", 0);
     }
 
-    /* A Pulse [input]; an IF audio one (issue #947), refused under the running scan as a fixed live stream, and which a
-       live load never opens anyway; and a file input whose file_path names the IF audio input. */
+    /* A Pulse [input]; an IF audio one (issue #947), which a live load never opens, so its restart rule answers
+       before the scan's remedy (issue #1027), or this build's backend refusal; and a file input whose file_path names
+       the IF audio input. */
     static const struct {
         int source;
         const char* file_path;
         const char* why;
     } k_refused[] = {
         {DSDCFG_INPUT_PULSE, "", "Refused: this config selects"},
-        {DSDCFG_INPUT_IFAUDIO, "", "Config not applied: stop the scan first"},
+        {DSDCFG_INPUT_IFAUDIO, "", NULL},
         {DSDCFG_INPUT_FILE, "IFAUDIO::Receiver", "file_path does not open as a file here"},
     };
 
@@ -21022,7 +21979,13 @@ test_pcm_config_refused_over_a_radio_keeps_the_scan_row(void) {
         DSD_SNPRINTF(cfg->file_path, sizeof cfg->file_path, "%s", k_refused[i].file_path);
         rc |= expect_true("refused config: queued", dsd_app_command_apply_config(cfg) > 0);
         rc |= expect_int("refused config: drained", dsd_app_drain_cmds(opts, state), 1);
-        rc |= expect_contains("refused config: says why", state->ui_msg, k_refused[i].why);
+        char why[128];
+        if (k_refused[i].why == NULL) {
+            if_selecting_toast(why, sizeof why, "Refused: the IF audio input opens only at a restart");
+        } else {
+            DSD_SNPRINTF(why, sizeof why, "%s", k_refused[i].why);
+        }
+        rc |= expect_contains("refused config: says why", state->ui_msg, why);
         rc |=
             expect_true("refused config: the input is kept", strcmp(opts->audio_in_dev, "rtl:0:851.375M:0:0:24") == 0);
         rc |= expect_int("refused config: keeps the detected polarity", opts->inverted_p2, 1);
@@ -23460,7 +24423,7 @@ test_scan_leave_record_goes_with_its_stream(void) {
         state.ui_msg[0] = '\0';
         rc |= expect_int(label, dsd_app_drain_cmds(&opts, &state), 1);
         rc |= expect_int(label, state.rtl_ctx == (RtlSdrContext*)g_config_rtl_ctx, 1);
-        rc |= expect_toast(label, &state, "Applied: RTL stream restarted");
+        rc |= expect_toast(label, &state, "Applied: RTL-SDR input restarted");
         /* The new stream opened on the AM default: the open settled what the old one left queued, and its monitor runs
            the 6 kHz the default's channel filter sets. */
         stream_reopens(0);
@@ -23473,7 +24436,7 @@ test_scan_leave_record_goes_with_its_stream(void) {
         rc |= expect_int(label, opts.analog_am_bandwidth_hz, 0);
         rc |= expect_int(label, opts.analog_only == 1 && opts.analog_demod == DSD_ANALOG_DEMOD_AM, 1);
         rc |= expect_last_monitor_request(label, 1, DSD_ANALOG_DEMOD_AM, 0);
-        rc |= expect_str(label, state.ui_msg, "Applied: RTL stream restarted");
+        rc |= expect_str(label, state.ui_msg, "Applied: RTL-SDR input restarted");
         finish_scan_row_on_analog(&opts, &state);
     }
     return rc;
@@ -23602,7 +24565,7 @@ drain_pending_taker(dsd_opts* opts, dsd_state* state, int taker, const char* lab
     }
     rc |= expect_int(label, dsd_app_drain_cmds(opts, state), 1);
     if (taker == PENDING_TAKEN_BY_REOPEN) {
-        rc |= expect_str(label, state->ui_msg, "Applied: RTL stream restarted");
+        rc |= expect_str(label, state->ui_msg, "Applied: RTL-SDR input restarted");
         rc |= expect_int(label, g_config_rtl_creates == 1 && state->rtl_ctx == (RtlSdrContext*)g_config_rtl_ctx, 1);
     }
     return rc;
@@ -23797,7 +24760,7 @@ test_pending_resume_lands_at_a_restart(int typed, int recovery) {
         state.ui_msg[0] = '\0';
         rc |= expect_int(label, post_empty(DSD_APP_CMD_RTL_RESTART), DSD_APP_COMMAND_SUBMIT_QUEUED);
         rc |= expect_int(label, dsd_app_drain_cmds(&opts, &state), 1);
-        rc |= expect_str(label, state.ui_msg, "Failed: RTL stream restart");
+        rc |= expect_str(label, state.ui_msg, "Failed: RTL-SDR input restart");
         g_config_rtl_open_ok = 1;
         p25_sm_tick_guard_enter();
         rc |= expect_int(label, svc_rtl_restart_recovery_locked(&opts, &state, 1, 0, NULL, NULL), 0);
@@ -23951,7 +24914,7 @@ test_restart_while_a_list_is_paused_opens_on_the_configured_profile(void) {
                      DSD_APP_COMMAND_SUBMIT_QUEUED);
     state.ui_msg[0] = '\0';
     rc |= expect_int("paused restart: drained", dsd_app_drain_cmds(&opts, &state), 1);
-    rc |= expect_str("paused restart: toast", state.ui_msg, "Applied: RTL stream restarted");
+    rc |= expect_str("paused restart: toast", state.ui_msg, "Applied: RTL-SDR input restarted");
     rc |= expect_int("paused restart: opened on the configured monitor",
                      g_config_rtl_create_analog_only == 1 && g_config_rtl_create_kind == DSD_ANALOG_DEMOD_FM
                          && g_config_rtl_create_width_hz == 16000 && g_config_rtl_create_freq == 852000000L,
@@ -24117,14 +25080,14 @@ test_trunk_scan_pause_returns_to_the_monitor(void) {
     rc |= expect_int("restart queued", dsd_app_command_action(DSD_APP_CMD_RTL_RESTART), DSD_APP_COMMAND_SUBMIT_QUEUED);
     state.ui_msg[0] = '\0';
     rc |= expect_int("restart drained", dsd_app_drain_cmds(&opts, &state), 1);
-    rc |= expect_str("restart toast", state.ui_msg, "Applied: RTL stream restarted");
+    rc |= expect_str("restart toast", state.ui_msg, "Applied: RTL-SDR input restarted");
     rc |= expect_int("restart opened on the configured monitor",
                      g_config_rtl_create_analog_only == 1 && g_config_rtl_create_kind == DSD_ANALOG_DEMOD_FM
                          && g_config_rtl_create_width_hz == 16000,
                      1);
     stream_reopens(0);
     (void)dsd_app_drain_cmds(&opts, &state);
-    rc |= expect_str("restart: nothing reconciled", state.ui_msg, "Applied: RTL stream restarted");
+    rc |= expect_str("restart: nothing reconciled", state.ui_msg, "Applied: RTL-SDR input restarted");
     rc |= expect_int("restart: the configured width stays", opts.analog_nfm_bandwidth_hz, 16000);
     rc |= expect_int("restart: the pause survives", state.trunk_scan_paused == 1 && opts.trunk_scan_enabled == 1, 1);
 
@@ -29194,13 +30157,14 @@ expect_input_failure(const char* label, int kind) {
  * Issue #578: a start that fails on the input that replaced the one that ran can latch a failure of that input for the
  * session: an Airspy that does not open latches a device failure, which turns the session's normal end into a failure
  * exit (dsd_engine_run_with_lifecycle()). A rollback that has the input that ran running again puts back the failure
- * the session had latched before the change, whatever that input is: a PCM input only put back, or an RTL-SDR or
- * SoapySDR input started again, whose start neither latches nor clears one. Input > Switch source and a config apply's
- * reopen both do, and so do a DSP bandwidth change and an Airspy setting, whose Airspy opens again; a failure latched
- * before the change (an rtl_tcp server that refused an earlier connect) stands as it was. A failure the restarted input
- * latches itself stands too: an Airspy whose device stops at once, which its monitor thread latches before the start
- * returns. A rollback whose restart fails as well leaves the session with no input, and the failure latched stands,
- * even one the restart latched that reads as the failure put back.
+ * the session had latched before the change, whatever that input is: a PCM input only put back, or an RTL-SDR, SoapySDR
+ * or Airspy input started again, whose open then takes back an open failure put back (issue #1027: it is stale once
+ * the input that ran opened again). Input > Switch source and a config apply's reopen both do, and so do a DSP
+ * bandwidth change and an Airspy setting, whose Airspy opens again; a failure latched before a switch from PCM (an
+ * rtl_tcp server that refused an earlier connect) stands as it was. A failure the restarted input latches itself
+ * stands too: an Airspy whose device stops at once, which its monitor thread latches before the start returns. A
+ * rollback whose restart fails as well leaves the session with no input, and the failure latched stands, even one the
+ * restart latched that reads as the failure put back.
  */
 static int
 test_rollback_puts_back_the_input_failure(void) {
@@ -29228,7 +30192,7 @@ test_rollback_puts_back_the_input_failure(void) {
     reset_config_rtl_wrap();
     g_config_rtl_open_ok = 1;
     g_config_rtl_fail_starts = 1;
-    dsd_input_failure_report(DSD_INPUT_FAILURE_REFUSED, 111);
+    dsd_input_failure_report_open(DSD_INPUT_FAILURE_REFUSED, 111);
     rc |= switch_input_from(&opts, &state, DSD_APP_CMD_AIRSPY_ENABLE_INPUT, "latch pcm to airspy, earlier drained");
     rc |= expect_input_failure("latch pcm to airspy, earlier: the earlier one", DSD_INPUT_FAILURE_REFUSED);
 
@@ -29292,6 +30256,8 @@ test_rollback_puts_back_the_input_failure(void) {
         g_config_rtl_open_ok = 1;
         g_config_rtl_fail_starts = 1;
         g_config_rtl_airspy_stops_after_open = 1;
+        /* Each case on its own: the ending a case latches is not an open's, and holds until the session's reset. */
+        dsd_input_failure_clear();
         if (caller == 0) {
             rc |= submit_dsp_bandwidth(&opts, &state, 24, label);
         } else if (caller == 1) {
@@ -29308,6 +30274,7 @@ test_rollback_puts_back_the_input_failure(void) {
 
     /* The Airspy switched to an RTL-SDR that does not open, and its own restart does not open either: no input runs,
        and the failure the Airspy latched stands. */
+    dsd_input_failure_clear();
     reset_config_rtl_wrap();
     g_config_rtl_open_ok = 1;
     g_config_rtl_fail_starts = 2;
@@ -29328,7 +30295,8 @@ test_rollback_puts_back_the_input_failure(void) {
         g_config_rtl_open_ok = 1;
         g_config_rtl_fail_starts = 2;
         g_config_rtl_next_fail_opens = 1;
-        dsd_input_failure_report(DSD_INPUT_FAILURE_DEVICE, -5);
+        dsd_input_failure_clear();
+        dsd_input_failure_report_open(DSD_INPUT_FAILURE_DEVICE, -5);
         if (caller == 0) {
             rc |= submit_dsp_bandwidth(&opts, &state, 24, label);
         } else {
@@ -34799,13 +35767,13 @@ test_replay_refuses_tuner_controls(void) {
     return rc;
 }
 
-/* Issue #743: an I/Q stream's sending program runs the radio, so each tuner control (gain, device index, PPM set and
+/* Issue #743: an I/Q stream's sending program runs the radio (issue #1027: an IF audio input's receiver does), so each
+   tuner control (gain, device index, PPM set and
    step, bias tee, rtl_tcp autotune, auto-PPM, tuner autogain) is refused before anything changes with the stream's own
    reason, which says where the control is: no option moves, the stream is not restarted (a reconnect), no PPM request
    is recorded, and the autogain setting a later radio opens with stays as it was. */
 static int
-test_iq_stream_refuses_tuner_controls(void) {
-    static const char kReason[] = "An I/Q stream has no tuner controls: adjust the radio in the sending program.";
+test_fixed_stream_refuses_tuner_controls(void) {
     static dsd_opts opts;
     static dsd_state state;
 
@@ -34818,11 +35786,12 @@ test_iq_stream_refuses_tuner_controls(void) {
         {DSD_APP_CMD_RTL_SET_AUTO_PPM, 1},
     };
 
-    static const char* const k_streams[] = {"iqtcp:127.0.0.1:5000:240000:cs16", "iqudp:0.0.0.0:5000:48000:cu8"};
     int rc = 0;
-    for (size_t s = 0; s < sizeof k_streams / sizeof k_streams[0]; s++) {
+    for (size_t s = 0; s < sizeof k_fixed_streams / sizeof k_fixed_streams[0]; s++) {
+        const char* const stream_dev = k_fixed_streams[s].dev;
+        const char* const kReason = k_fixed_streams[s].no_tuner;
         for (size_t i = 0; i < sizeof k_cases / sizeof k_cases[0]; i++) {
-            init_running_radio(&opts, &state, k_streams[s]);
+            init_running_radio(&opts, &state, stream_dev);
             opts.rtl_gain_value = 0;
             opts.rtl_dev_index = 0;
             opts.rtlsdr_ppm_error = 0;
@@ -34832,7 +35801,7 @@ test_iq_stream_refuses_tuner_controls(void) {
             g_bias_tee_armed = 1;
             g_bias_tee_result = 0;
             char tag[96];
-            DSD_SNPRINTF(tag, sizeof tag, "stream tuner control %zu on %s", i, k_streams[s]);
+            DSD_SNPRINTF(tag, sizeof tag, "stream tuner control %zu on %s", i, stream_dev);
             rc |= expect_int(tag, post_i32(k_cases[i].cmd, k_cases[i].value), DSD_APP_COMMAND_SUBMIT_QUEUED);
             state.ui_msg[0] = '\0';
             rc |= expect_int(tag, dsd_app_drain_cmds(&opts, &state), 1);
@@ -34847,7 +35816,7 @@ test_iq_stream_refuses_tuner_controls(void) {
             end_running_radio(&state);
         }
 
-        init_running_radio(&opts, &state, k_streams[s]);
+        init_running_radio(&opts, &state, stream_dev);
         rtl_stream_set_tuner_autogain(0);
         const dsd_app_dsp_payload toggle = {.op = DSD_APP_DSP_OP_TUNER_AUTOGAIN_TOGGLE};
         rc |= expect_int("stream autogain toggle queued",
@@ -34863,9 +35832,10 @@ test_iq_stream_refuses_tuner_controls(void) {
 }
 
 /* Issue #743: Signal search on an I/Q stream is refused at its start with the stream's reason, published as the
-   search's error: the sending program picks the channel, so no visit could tune. */
+   search's error: the sending program picks the channel, so no visit could tune. Issue #1027: on an IF audio input
+   too, in its own words. */
 static int
-test_iq_stream_refuses_signal_search(void) {
+test_fixed_stream_refuses_signal_search(void) {
     static dsd_opts opts;
     static dsd_state state;
     int rc = 0;
@@ -34883,6 +35853,17 @@ test_iq_stream_refuses_signal_search(void) {
     rc |= expect_int("stream search: no coordinator", dsd_engine_signal_search_active(&state), 0);
     rc |= expect_str("stream search: its reason", status.message,
                      "Signal search needs a tunable SDR: an I/Q stream cannot retune");
+    end_running_radio(&state);
+    init_running_radio(&opts, &state, "ifaudio:851375000:Receiver");
+    config.session_id = 42U;
+    rc |= expect_int("if audio search queued", dsd_app_signal_search_start(&config), DSD_APP_COMMAND_SUBMIT_QUEUED);
+    rc |= expect_int("if audio search drained", dsd_app_drain_cmds(&opts, &state), 1);
+    DSD_MEMSET(&status, 0, sizeof status);
+    dsd_app_signal_search_status_get(&status, NULL, 0);
+    rc |= expect_int("if audio search: an error", status.phase, DSD_SEARCH_ERROR);
+    rc |= expect_int("if audio search: no coordinator", dsd_engine_signal_search_active(&state), 0);
+    rc |= expect_str("if audio search: its reason", status.message,
+                     "Signal search needs a tunable SDR: an IF audio input cannot retune");
     end_running_radio(&state);
     return rc;
 }
@@ -34997,7 +35978,7 @@ test_restart_stops_the_iq_capture(void) {
         int32_t value;
         const char* toast;
     } k_failed[] = {
-        {DSD_APP_CMD_RTL_RESTART, 0, "Failed: RTL stream restart; I/Q capture stopped"},
+        {DSD_APP_CMD_RTL_RESTART, 0, "Failed: RTL-SDR input restart; I/Q capture stopped"},
         {DSD_APP_CMD_RTL_SET_GAIN, 20, "Failed: RTL gain -> 20; I/Q capture stopped"},
     };
 
@@ -35178,8 +36159,8 @@ test_recovery_without_a_report_notes_the_capture(void) {
         init_running_radio(&opts, &state, "rtl:0:851375000:22:0:48:0:2");
         opts.iq_capture_requested = 1;
         DSD_SNPRINTF(opts.iq_capture_path, sizeof opts.iq_capture_path, "%s", "cap.iq");
-        dsd_input_failure failure;
-        dsd_input_failure_get(&failure);
+        dsd_input_failure_record failure;
+        dsd_input_failure_get_record(&failure);
         int stopped = 0;
         rc |= expect_int(tag,
                          svc_rtl_restart_recovery_locked(&opts, &state, 1, 1, &failure, reported ? &stopped : NULL), 0);
@@ -35199,6 +36180,97 @@ test_recovery_without_a_report_notes_the_capture(void) {
     rc |= expect_int("note already shown", dsd_app_drain_cmds(&opts, &state), 0);
     rc |= expect_str("note already shown", state.ui_msg, "Applied: RTL gain -> 20; I/Q capture stopped");
     end_running_radio(&state);
+    return rc;
+}
+
+/*
+ * Issue #1027 (item 7, B13, B15): the RTL-SDR row's and the stream restart's toasts name the input by its kind (the
+ * label a start failure uses, svc_radio_input_label()), for every destination the row opens: an RTL-SDR, an rtl_tcp
+ * server, a SoapySDR device, an I/Q stream, an I/Q replay and an IF audio input, never "RTL" for all of them. A restart
+ * asked while a PCM input is selected does nothing at all: the radio stream running behind it and its I/Q capture run
+ * on, nothing is stopped or started, and the toast says it was skipped.
+ */
+static int
+test_radio_row_and_restart_toasts_name_the_input(void) {
+    dsd_opts* opts = NULL;
+    dsd_state* state = NULL;
+    if (heap_fixture_new(&opts, &state) != 0) {
+        return 1;
+    }
+    int rc = 0;
+
+    static const struct {
+        const char* dev;
+        const char* label;
+    } k_inputs[] = {
+        {"rtl:0:851375000:22:0:48:0:2", "RTL-SDR"}, {"rtltcp:127.0.0.1:1234", "rtl_tcp"},
+        {"soapy:driver=rtlsdr", "SoapySDR"},        {"iqtcp:127.0.0.1:1234:240000:cs16", "I/Q stream"},
+        {"iqreplay:capture.json", "I/Q replay"},    {"ifaudio:851375000:Receiver", "IF audio"},
+    };
+
+    for (size_t i = 0; i < sizeof k_inputs / sizeof k_inputs[0]; ++i) {
+        const char* dev = k_inputs[i].dev;
+        char want[128];
+        /* The RTL-SDR row from Pulse, back to the input a switch to Pulse left. */
+        init_running_radio(opts, state, dev);
+        state->rtl_ctx = NULL;
+        opts->audio_in_type = AUDIO_IN_PULSE;
+        DSD_SNPRINTF(opts->audio_in_dev, sizeof opts->audio_in_dev, "%s", "pulse");
+        DSD_SNPRINTF(opts->radio_in_dev, sizeof opts->radio_in_dev, "%s", dev);
+        rc |= expect_int(dev, post_empty(DSD_APP_CMD_RTL_ENABLE_INPUT), DSD_APP_COMMAND_SUBMIT_QUEUED);
+        rc |= expect_int(dev, dsd_app_drain_cmds(opts, state), 1);
+        rc |= expect_str(dev, opts->audio_in_dev, dev);
+        DSD_SNPRINTF(want, sizeof want, "Applied: %s input enabled", k_inputs[i].label);
+        rc |= expect_str(dev, state->ui_msg, want);
+        end_running_radio(state);
+
+        /* The restart of the running input, and one whose start fails. */
+        init_running_radio(opts, state, dev);
+        rc |= expect_int(dev, post_empty(DSD_APP_CMD_RTL_RESTART), DSD_APP_COMMAND_SUBMIT_QUEUED);
+        rc |= expect_int(dev, dsd_app_drain_cmds(opts, state), 1);
+        DSD_SNPRINTF(want, sizeof want, "Applied: %s input restarted", k_inputs[i].label);
+        rc |= expect_str(dev, state->ui_msg, want);
+        g_config_rtl_fail_starts = 1;
+        rc |= expect_int(dev, post_empty(DSD_APP_CMD_RTL_RESTART), DSD_APP_COMMAND_SUBMIT_QUEUED);
+        rc |= expect_int(dev, dsd_app_drain_cmds(opts, state), 1);
+        DSD_SNPRINTF(want, sizeof want, "Failed: %s input restart", k_inputs[i].label);
+        rc |= expect_str(dev, state->ui_msg, want);
+        end_running_radio(state);
+    }
+
+    /* The Airspy row keeps its own name. */
+    init_running_radio(opts, state, "rtl:0:851375000:22:0:48:0:2");
+    state->rtl_ctx = NULL;
+    opts->audio_in_type = AUDIO_IN_PULSE;
+    DSD_SNPRINTF(opts->audio_in_dev, sizeof opts->audio_in_dev, "%s", "pulse");
+    dsd_airspy_config_defaults(&opts->airspy);
+    rc |= expect_int("airspy row", post_empty(DSD_APP_CMD_AIRSPY_ENABLE_INPUT), DSD_APP_COMMAND_SUBMIT_QUEUED);
+    rc |= expect_int("airspy row", dsd_app_drain_cmds(opts, state), 1);
+    rc |= expect_str("airspy row", state->ui_msg, "Applied: Airspy input enabled");
+    end_running_radio(state);
+
+    /* A restart over a PCM input, with an RTL-SDR stream recording behind it: nothing stops or starts. */
+    init_running_radio(opts, state, "rtl:0:851375000:22:0:48:0:2");
+    RtlSdrContext* const behind = state->rtl_ctx;
+    opts->audio_in_type = AUDIO_IN_PULSE;
+    DSD_SNPRINTF(opts->audio_in_dev, sizeof opts->audio_in_dev, "%s", "pulse");
+    DSD_SNPRINTF(opts->radio_in_dev, sizeof opts->radio_in_dev, "%s", "rtl:0:851375000:22:0:48:0:2");
+    opts->iq_capture_requested = 1;
+    DSD_SNPRINTF(opts->iq_capture_path, sizeof opts->iq_capture_path, "%s", "cap.iq");
+    opts->rtl_started = 1;
+    const uint32_t stops = g_fake_session_generation;
+    const int starts = g_config_rtl_starts;
+    rc |= expect_int("pcm restart queued", post_empty(DSD_APP_CMD_RTL_RESTART), DSD_APP_COMMAND_SUBMIT_QUEUED);
+    rc |= expect_int("pcm restart drained", dsd_app_drain_cmds(opts, state), 1);
+    rc |= expect_str("pcm restart: skipped", state->ui_msg, "Restart skipped: PCM input selected");
+    rc |= expect_int("pcm restart: completed", dsd_app_command_test_last_completed(), 1);
+    rc |= expect_true("pcm restart: the stream behind it runs on", state->rtl_ctx == behind && opts->rtl_started == 1);
+    rc |= expect_true("pcm restart: its capture runs on", opts->iq_capture_requested == 1);
+    rc |= expect_true("pcm restart: nothing stopped or started",
+                      g_fake_session_generation == stops && g_config_rtl_starts == starts && g_config_rtl_creates == 0);
+    rc |= expect_true("pcm restart: still on Pulse", opts->audio_in_type == AUDIO_IN_PULSE);
+    end_running_radio(state);
+    heap_fixture_free(opts, state);
     return rc;
 }
 
@@ -37308,11 +38380,12 @@ cmd_queue_behaviour_cases(void) {
 #if defined(USE_RADIO) && defined(DSD_NEO_TEST_RTL_WRAP)
     rc |= test_capture_seal_before_a_reopen_in_the_same_drain();
     rc |= test_replay_refuses_tuner_controls();
-    rc |= test_iq_stream_refuses_tuner_controls();
-    rc |= test_iq_stream_refuses_signal_search();
+    rc |= test_fixed_stream_refuses_tuner_controls();
+    rc |= test_fixed_stream_refuses_signal_search();
     rc |= test_restart_stops_the_iq_capture();
     rc |= test_rtl_device_commands();
     rc |= test_recovery_without_a_report_notes_the_capture();
+    rc |= test_radio_row_and_restart_toasts_name_the_input();
     rc |= test_same_source_restart_takes_a_stream_gap();
 #endif
     rc |= test_stale_notice_post_stays_in_its_session();
@@ -37423,6 +38496,12 @@ cmd_queue_behaviour_cases(void) {
     rc |= test_stream_config_apply_replans();
     rc |= test_if_audio_config_apply();
     rc |= test_if_audio_retained_under_replay();
+    rc |= test_replay_patch_leaving_an_unstartable_input();
+    rc |= test_if_audio_restart_rule_answers_first();
+    rc |= test_stopped_if_audio_holds_widths_to_its_band();
+    rc |= test_stopped_if_audio_bandwidth_rolls_back();
+    rc |= test_replay_saved_if_input_holds_the_autosave();
+    rc |= test_replay_saved_if_input_save_and_save_as();
     rc |= test_retained_if_input_needs_no_backend();
 #ifdef DSD_NEO_TEST_RTL_WRAP
     rc |= test_kept_fixed_input_config_pushes_squelch();
@@ -37439,6 +38518,8 @@ cmd_queue_behaviour_cases(void) {
     rc |= test_if_audio_replan_refused();
 #ifdef DSD_NEO_TEST_IO_CONTROL_WRAP
     rc |= test_if_audio_switch_to_pulse();
+    rc |= test_pcm_switch_takes_back_a_stale_open_failure();
+    rc |= test_if_audio_tcp_audio_connects_first();
     rc |= test_if_audio_row_destination();
     rc |= test_if_audio_config_keeps_tuning_off();
     rc |= test_config_file_path_input_spec_refused();
@@ -37660,8 +38741,8 @@ cmd_queue_behaviour_cases(void) {
     rc |= test_tcp_connect_clears_received_tone();
     rc |= test_rigctl_reconnect_key_uses_the_connect_service();
     rc |= test_fixed_tuning_refuses_rigctl_connect();
-    rc |= test_iq_stream_refuses_tunes_and_release();
-    rc |= test_iq_stream_refuses_trunking_and_scans();
+    rc |= test_fixed_stream_refuses_tunes_and_release();
+    rc |= test_fixed_stream_refuses_trunking_and_scans();
     rc |= test_stop_playback_pulse_failure_keeps_the_playback();
     rc |= test_stop_playback_reopens_pulse_as_a_new_stream();
     rc |= test_output_reconfigure_failure_keeps_the_switch();

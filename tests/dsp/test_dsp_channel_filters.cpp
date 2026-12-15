@@ -454,6 +454,20 @@ test_legacy_wide_width(demod_state* s) {
         DSD_FPRINTF(stderr, "legacy WIDE width reported for a rate of 0 or less\n");
         return 1;
     }
+    /* Issue #1027: below a 20 kHz rate the config check bounds this width from below with the runtime's
+       min(16 kHz default, dsd_analog_width_max_for_rate()), never past it, and within a hertz. */
+    for (int rate_hz = 4000; rate_hz < 20000; rate_hz += 25) {
+        const int legacy_hz = dsd_channel_lpf_legacy_wide_width_hz(rate_hz);
+        const int max_hz = dsd_analog_width_max_for_rate(rate_hz);
+        const int bound_hz = max_hz < dsd_analog_width_default_hz(DSD_ANALOG_DEMOD_FM)
+                                 ? max_hz
+                                 : dsd_analog_width_default_hz(DSD_ANALOG_DEMOD_FM);
+        if (bound_hz > legacy_hz || legacy_hz - bound_hz > 1) {
+            DSD_FPRINTF(stderr, "legacy WIDE at %d Hz: width %d, the runtime's bound %d\n", rate_hz, legacy_hz,
+                        bound_hz);
+            return 1;
+        }
+    }
     return 0;
 }
 

@@ -236,8 +236,9 @@ static const NcMenuItem INPUT_SOURCE_ITEMS[] = {
      .on_select = switch_to_airspy},
     {.id = "src.rtl",
      .label_fn = lbl_src_rtl,
-     .help = "Decode from the radio input this session last used (an RTL-SDR, rtl_tcp server, SoapySDR device, I/Q "
-             "replay or I/Q stream), else the RTL-SDR.",
+     .help = "Decode from the current radio input (not an Airspy), or else the one in use before the last switch to a "
+             "PCM source: an RTL-SDR, rtl_tcp server, SoapySDR device, I/Q replay, I/Q stream or IF audio input. "
+             "Otherwise the RTL-SDR.",
      .on_select = switch_to_rtl},
 #endif
     {.id = "src.tcp",

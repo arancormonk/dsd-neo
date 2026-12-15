@@ -55,6 +55,8 @@ const rtl_if_audio_ops kPlatformOps = {dsd_audio_open_input,   dsd_audio_read_he
 
 #ifdef DSD_NEO_ENABLE_INTERNAL_TEST_HOOKS
 std::atomic<const rtl_if_audio_ops*> g_test_ops{nullptr};
+std::atomic<rtl_if_audio_backoff_fn> g_test_backoff{nullptr};
+std::atomic<void*> g_test_backoff_ctx{nullptr};
 #endif
 
 /* The running input's state for frontends (rtl_stream_if_audio_state()): one input runs at a time, and a restart
@@ -78,6 +80,11 @@ struct rtl_if_audio {
     uint64_t blocks_when_down = 0U;
     uint64_t spec_key = 0U; /* if_audio_spec_key() of the input, set before the reader starts */
     unsigned outage_attempts = 0U;
+#ifdef DSD_NEO_ENABLE_INTERNAL_TEST_HOOKS
+    /* rtl_if_audio_test_set_backoff()'s, as the reader was created. */
+    rtl_if_audio_backoff_fn backoff = nullptr;
+    void* backoff_ctx = nullptr;
+#endif
     /* Audio taken since the last boundary (or the open): a stall after it is a gap, one before it is not. */
     bool audio_since_boundary = false;
     /* The channels the one-channel notice was last said for (0: none since the outage began, or since the start). */
@@ -179,6 +186,12 @@ rtl_stream_if_audio_state_of(const char* spec, const dsd_real_if_settings* setti
 void
 rtl_if_audio_test_set_ops(const rtl_if_audio_ops* ops) {
     g_test_ops.store(ops, std::memory_order_release);
+}
+
+void
+rtl_if_audio_test_set_backoff(rtl_if_audio_backoff_fn fn, void* ctx) {
+    g_test_backoff_ctx.store(ctx, std::memory_order_relaxed);
+    g_test_backoff.store(fn, std::memory_order_release);
 }
 #endif
 
@@ -382,16 +395,32 @@ if_audio_take(rtl_if_audio* a, size_t frames) {
     }
 }
 
+/* The wait before reopen attempt @p attempt (> 0) of the outage: the I/Q stream's backoff
+   (dsd_iq_net_backoff_wait_ms()), or what a test's hook takes instead. */
+static unsigned
+if_audio_backoff_ms(const rtl_if_audio* a, unsigned attempt) {
+    const unsigned wait_ms = dsd_iq_net_backoff_wait_ms(attempt);
+#ifdef DSD_NEO_ENABLE_INTERNAL_TEST_HOOKS
+    if (a->backoff != nullptr) {
+        return a->backoff(wait_ms, a->backoff_ctx);
+    }
+#else
+    (void)a;
+#endif
+    return wait_ms;
+}
+
 /* Reopen after a failure or a loss: at once, then after the I/Q stream's backoff per attempt of the outage, an open
    whose device failed before it delivered audio counted too (a device that opens and fails its first read is not
-   reopened at once each time). Returns true when the reader is to end (the device is then closed). */
+   reopened at once each time). The count stops at the backoff's cap (dsd_iq_net_backoff_next_attempt()), so however
+   long the outage runs it never wraps back to a reopen at once. Returns true when the reader is to end (the device is
+   then closed). */
 static bool
 if_audio_reopen(rtl_if_audio* a) {
     for (;;) {
         const unsigned attempt = a->outage_attempts;
         if (attempt > 0U) {
-            const unsigned step = DSD_IQ_NET_BACKOFF_STEP_MS * attempt;
-            if (if_audio_wait(a, step < DSD_IQ_NET_BACKOFF_MAX_MS ? step : DSD_IQ_NET_BACKOFF_MAX_MS)) {
+            if (if_audio_wait(a, if_audio_backoff_ms(a, attempt))) {
                 return true;
             }
         } else if (if_audio_stopping(a)) {
@@ -399,7 +428,7 @@ if_audio_reopen(rtl_if_audio* a) {
         }
         /* Quiet: the reader logged the loss once, and logs again when audio comes back. */
         const int rc = if_audio_open(a, 1);
-        a->outage_attempts++;
+        a->outage_attempts = dsd_iq_net_backoff_next_attempt(a->outage_attempts);
         if (if_audio_stopping(a)) {
             /* A stop that landed during the open: what opened is closed before the thread ends. */
             if_audio_close(a);
@@ -611,7 +640,10 @@ if_audio_make_converter(rtl_if_audio* a, const rtl_if_audio_config* cfg) {
     if (!a->conv) {
         LOG_ERROR("IF audio: an IF of %u Hz at 48 kHz cannot be converted: %s.\n", (unsigned)params.if_hz,
                   dsd_real_if_status_text(status));
-        dsd_input_failure_report(DSD_INPUT_FAILURE_CONFIGURATION, 0);
+        /* A stop or exit by now cancels the create: its failure is not reported over an earlier one. */
+        if (!if_audio_stopping(a)) {
+            dsd_input_failure_report_open(DSD_INPUT_FAILURE_CONFIGURATION, 0);
+        }
         return false;
     }
     return true;
@@ -620,13 +652,22 @@ if_audio_make_converter(rtl_if_audio* a, const rtl_if_audio_config* cfg) {
 /* Start the audio backend on this thread, then the reader thread, and wait for its first open. The backend starts
    here, on the thread that creates the reader, never lazily on the reader at its first open: the session's audio
    cleanup runs on that thread, and PortAudio's start and end belong to one thread. True when the device opened; false,
-   said, with the thread joined, otherwise (a failure reported unless a stop cancelled the open). */
+   said, with the thread joined, otherwise (a failure reported unless a stop cancelled the open: one before the backend
+   starts, while it starts, or during the first open). */
 static bool
 if_audio_launch(rtl_if_audio* a) {
+    if (if_audio_stopping(a)) {
+        LOG_INFO("IF audio: stopped before the input started.\n");
+        return false;
+    }
     if (a->ops.init != nullptr && a->ops.init() != 0) {
+        if (if_audio_stopping(a)) {
+            LOG_INFO("IF audio: stopped before the input started.\n");
+            return false;
+        }
         LOG_ERROR("IF audio: the audio backend did not start: %s.\n",
                   a->ops.get_error != nullptr && a->ops.get_error() != nullptr ? a->ops.get_error() : "unknown error");
-        dsd_input_failure_report(DSD_INPUT_FAILURE_DEVICE, 0);
+        dsd_input_failure_report_open(DSD_INPUT_FAILURE_DEVICE, 0);
         return false;
     }
     if_audio_publish(a->spec_key, RTL_IF_AUDIO_STATE_OPENING, 0);
@@ -654,7 +695,7 @@ if_audio_launch(rtl_if_audio* a) {
     if (cancelled) {
         LOG_INFO("IF audio: stopped before the input started.\n");
     } else {
-        dsd_input_failure_report(DSD_INPUT_FAILURE_DEVICE, 0);
+        dsd_input_failure_report_open(DSD_INPUT_FAILURE_DEVICE, 0);
     }
     return false;
 }
@@ -673,12 +714,20 @@ rtl_if_audio_create(const rtl_if_audio_config* cfg, input_ring_state* ring) {
     if (const rtl_if_audio_ops* ops = g_test_ops.load(std::memory_order_acquire)) {
         a->ops = *ops;
     }
+    a->backoff = g_test_backoff.load(std::memory_order_acquire);
+    a->backoff_ctx = g_test_backoff_ctx.load(std::memory_order_relaxed);
 #endif
     a->spec = cfg->spec;
     a->spec_key = if_audio_spec_key(&cfg->spec, &cfg->if_settings);
     a->if_settings = cfg->if_settings;
     a->on_boundary = cfg->on_boundary;
     a->boundary_ctx = cfg->boundary_ctx;
+    /* A stop or exit before anything is set up cancels the create (issue #1027): nothing opens, nothing is reported. */
+    if (if_audio_stopping(a)) {
+        LOG_INFO("IF audio: stopped before the input started.\n");
+        if_audio_free(a);
+        return nullptr;
+    }
     if (!if_audio_make_converter(a, cfg)) {
         if_audio_free(a);
         return nullptr;
@@ -692,6 +741,9 @@ rtl_if_audio_create(const rtl_if_audio_config* cfg, input_ring_state* ring) {
         if_audio_free(a);
         return nullptr;
     }
+    /* Opened: an earlier open's failure is not this session's, as an RTL-SDR's or Airspy's open takes it back
+       (issue #1027); a failure that is not an open's stays. */
+    dsd_input_failure_open_succeeded();
     LOG_INFO("IF audio: reading %s at 48 kHz, %d channel%s.\n",
              a->spec.device[0] ? a->spec.device : "the default input device", a->channels_open.load(),
              a->channels_open.load() == 1 ? "" : "s");

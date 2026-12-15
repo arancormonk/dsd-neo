@@ -62,6 +62,8 @@ size_t dsd_iq_net_convert(dsd_iq_net_format format, const uint8_t* src, size_t s
 /** Reconnect backoff: this many ms times the failed attempt's number, at most DSD_IQ_NET_BACKOFF_MAX_MS. */
 #define DSD_IQ_NET_BACKOFF_STEP_MS      200U
 #define DSD_IQ_NET_BACKOFF_MAX_MS       2000U
+/** The first attempt that waits DSD_IQ_NET_BACKOFF_MAX_MS; the attempt count stops there. */
+#define DSD_IQ_NET_BACKOFF_CAP_ATTEMPT  (DSD_IQ_NET_BACKOFF_MAX_MS / DSD_IQ_NET_BACKOFF_STEP_MS)
 /** Receive buffer: a whole datagram of any size, and the most one TCP read takes. */
 #define DSD_IQ_NET_RX_BYTES             65536U
 /** SO_RCVBUF the reader asks for (best effort: the system may cap it). */
@@ -148,10 +150,31 @@ typedef struct {
     uint64_t rate_warnings;         /**< rate telemetry warnings given */
 } dsd_iq_net_counters;
 
+/**
+ * @brief The wait before reconnect attempt @p attempt of an outage, counted from 0 (the first, which waits none):
+ *        DSD_IQ_NET_BACKOFF_STEP_MS per attempt, at most DSD_IQ_NET_BACKOFF_MAX_MS, for any @p attempt (no product is
+ *        formed past the cap, so it cannot wrap). The I/Q stream's reconnect and the IF audio reader's reopen share it.
+ */
+static inline unsigned
+dsd_iq_net_backoff_wait_ms(unsigned attempt) {
+    return attempt >= DSD_IQ_NET_BACKOFF_CAP_ATTEMPT ? DSD_IQ_NET_BACKOFF_MAX_MS : DSD_IQ_NET_BACKOFF_STEP_MS * attempt;
+}
+
+/** @brief The attempt count after @p attempt: one more, up to DSD_IQ_NET_BACKOFF_CAP_ATTEMPT, where it stays, so a long
+ *         outage never wraps it back to a reconnect at once. */
+static inline unsigned
+dsd_iq_net_backoff_next_attempt(unsigned attempt) {
+    return attempt >= DSD_IQ_NET_BACKOFF_CAP_ATTEMPT ? DSD_IQ_NET_BACKOFF_CAP_ATTEMPT : attempt + 1U;
+}
+
 /** Why dsd_iq_net_reader_open() failed. */
 typedef struct {
     int failure_kind; /**< a dsd_input_failure_kind (<dsd-neo/runtime/input_failure.h>) */
     int native_code;  /**< the native socket error, 0 when there is none */
+    /** 1 when a stop or the process exit flag ended the open (during the lookup, the connect or before the socket was
+        published), which is no failure of the input: the kind and code are what the cut-short call left, and the
+        caller reports nothing (issue #1027). The open still returns -1. */
+    int cancelled;
     char message[DSD_IQ_NET_HOST_MAX + 96];
 } dsd_iq_net_open_error;
 

@@ -61,8 +61,10 @@ struct rtl_if_audio_config {
 };
 
 /* Build the converter and buffers, start the reader and wait for its first open: NULL, with the reason logged and
- * reported (dsd_input_failure_report()), when the device does not open or the IF settings cannot be converted. The
- * reader holds the open device and reads nothing until rtl_if_audio_start(). */
+ * reported as an open's failure (dsd_input_failure_report_open()), when the device does not open or the IF settings
+ * cannot be converted; a stop or exit that cancels the open reports nothing. An open that succeeds takes back a
+ * failure an earlier open reported (dsd_input_failure_open_succeeded()), as an RTL-SDR's or Airspy's does, and never
+ * one that is not an open's. The reader holds the open device and reads nothing until rtl_if_audio_start(). */
 struct rtl_if_audio* rtl_if_audio_create(const struct rtl_if_audio_config* cfg, struct input_ring_state* ring);
 
 /* Let the reader write to the input ring; 0, or -1 when it cannot (it ended, or started already). */
@@ -144,6 +146,11 @@ struct rtl_if_audio_ops {
 #ifdef DSD_NEO_ENABLE_INTERNAL_TEST_HOOKS
 /* The calls the next reader created makes (NULL: the platform's). */
 void rtl_if_audio_test_set_ops(const struct rtl_if_audio_ops* ops);
+/* The reopen backoff's waits, for tests: called on the reader thread with the wait the backoff asks for, in ms, before
+   it waits; it returns the wait taken instead (a stop still ends it). Read by the next reader created, as the ops are;
+   NULL (the default) takes the wait asked for. Set while no reader is created. */
+typedef unsigned (*rtl_if_audio_backoff_fn)(unsigned requested_ms, void* ctx);
+void rtl_if_audio_test_set_backoff(rtl_if_audio_backoff_fn fn, void* ctx);
 #endif
 
 #endif /* DSD_NEO_IO_RADIO_RTL_IF_AUDIO_H */

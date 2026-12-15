@@ -65,8 +65,7 @@ expect_end_causes(void) {
     // The user's Stop, then the reader's report of the unplug during cleanup: still the user's stop.
     RunStatus status = running_session(60);
     note_stop_cause(status, kEndUser);
-    dsd_input_failure_report(DSD_INPUT_FAILURE_DEVICE, -1);
-    dsd_input_failure_commit_receiver_end();
+    dsd_input_failure_report_receiver_end(DSD_INPUT_FAILURE_DEVICE, -1);
     note_receiver_fact(status);
     rc |= expect("user stop then unplug stays a user stop", status.end_cause == kEndUser);
     collect_run_result(status, 0, true);
@@ -85,7 +84,8 @@ expect_end_causes(void) {
     dsd_input_failure_report(DSD_INPUT_FAILURE_DEVICE, -5);
     note_receiver_fact(status);
     rc |= expect("a reported device failure alone is no receiver ending", status.end_cause == kEndNone);
-    dsd_input_failure_commit_receiver_end();
+    /* The device failure latched holds its code; the ending is committed beside it. */
+    dsd_input_failure_report_receiver_end(DSD_INPUT_FAILURE_DEVICE, -19);
     note_receiver_fact(status);
     rc |= expect("the committed ending is the receiver's failure", status.end_cause == kEndReceiverFailed);
     note_stop_cause(status, kEndUser);
@@ -93,11 +93,11 @@ expect_end_causes(void) {
 
     // Committed with no poll in between: the stop sees it first, and so does the result collection.
     status = running_session(63);
-    dsd_input_failure_commit_receiver_end();
+    dsd_input_failure_report_receiver_end(DSD_INPUT_FAILURE_DEVICE, -19);
     note_stop_cause(status, kEndUser);
     rc |= expect("a Stop after an unpolled ending keeps the ending", status.end_cause == kEndReceiverFailed);
     status = running_session(64);
-    dsd_input_failure_commit_receiver_end();
+    dsd_input_failure_report_receiver_end(DSD_INPUT_FAILURE_DEVICE, -19);
     collect_run_result(status, 1, false);
     rc |= expect("an ending nobody polled reaches the result", status.end_cause == kEndReceiverFailed);
 
@@ -126,7 +126,7 @@ expect_end_causes(void) {
     note_stop_cause(status, kEndSwitch);
     note_stop_cause(status, kEndDetached);
     note_stop_cause(status, kEndLifecycle);
-    dsd_input_failure_commit_receiver_end();
+    dsd_input_failure_report_receiver_end(DSD_INPUT_FAILURE_DEVICE, -19);
     note_receiver_fact(status);
     rc |= expect("a switch stays a switch past a detach or an unplug", status.end_cause == kEndSwitch);
     collect_run_result(status, 0, true);
