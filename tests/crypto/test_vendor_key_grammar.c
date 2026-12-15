@@ -227,16 +227,16 @@ test_static_reasons(void) {
     /* 882 bits need 111 bytes; 112 are allowed, 113 are not. */
     char longest[4 + (113 * 2) + 1];
     DSD_MEMCPY(longest, "882:", 4);
-    DSD_MEMSET(longest + 4, 'A', 111 * 2);
+    DSD_MEMSET(longest + 4, 'A', (size_t)111 * 2U);
     longest[4 + (111 * 2)] = '\0';
     dsd_static_ks_spec spec;
     check(dsd_static_ks_spec_parse(longest, &spec) == DSD_STATIC_KS_OK && spec.bit_count == 882U
               && spec.byte_count == 111U,
           "static 882 bits from 111 bytes");
-    DSD_MEMSET(longest + 4, 'A', 112 * 2);
+    DSD_MEMSET(longest + 4, 'A', (size_t)112 * 2U);
     longest[4 + (112 * 2)] = '\0';
     check(dsd_static_ks_spec_parse(longest, &spec) == DSD_STATIC_KS_OK && spec.byte_count == 112U, "static 112 bytes");
-    DSD_MEMSET(longest + 4, 'A', 113 * 2);
+    DSD_MEMSET(longest + 4, 'A', (size_t)113 * 2U);
     longest[4 + (113 * 2)] = '\0';
     check(dsd_static_ks_spec_parse(longest, &spec) == DSD_STATIC_KS_BAD_HEX, "static 113 bytes refused");
 
