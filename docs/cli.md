@@ -439,7 +439,7 @@ anything runs (several used to fall back to their default without a word: `--p25
 
 - `--p25-vc-grace <s>` seconds (0–10) after VC tune before eligible to return to CC
 - `--p25-grant-voice-timeout <s>` max seconds (0–120) from grant to voice before returning; `0` is the 3 s default.
-  It wins over `DSD_NEO_P25_GRANT_TIMEOUT`.
+  It wins over `DSD_NEO_P25_GRANT_TIMEOUT`; it sets no environment variable.
 - `--p25-mac-hold <s>` keep MAC activity eligible for audio for this many seconds (0–10) after the last MAC
 - `--p25-cc-grace <s>` CC hunt grace window (0–30 s); delay hunting for a new control channel by this many seconds
   after loss, and at session start (see [Startup control-channel hunt](#startup-control-channel-hunt))
@@ -448,6 +448,10 @@ anything runs (several used to fall back to their default without a word: `--p25
 - Deprecated, with no effect, and to be removed: `--p25-min-follow-dwell <s>`, `--p25-force-release-extra <s>`,
   `--p25-force-release-margin <s>` (0–120 each). Each occurrence prints
   `NOTICE: --<name> has no effect and will be removed`.
+
+The terminal's Trunking > P25 > Timing rows set VC grace and the Phase 1 error hold during a session, with the same
+ranges ([docs/ui-terminal.md](ui-terminal.md#numeric-settings)). The CC hunt grace and the grant timeout are read only
+when the P25 state machine starts, so only these options and their variables set them.
 
 ## DMR Burst Debugging
 
@@ -4223,8 +4227,10 @@ Auto‑PPM (RTL‑SDR)
 - `DSD_NEO_AUTO_PPM_SNR_DB=<dB>` — SNR gate, 0–60 (default 6); `--auto-ppm-snr` sets it for the session, and the
   controller reads it alone
 - `DSD_NEO_AUTO_PPM_PWR_DB=<dB>` — absolute peak gate, a finite value of 0 or less (default −80)
-- `DSD_NEO_AUTO_PPM_ZEROLOCK_PPM=<ppm>` — zero‑step lock guard (default 0.6)
-- `DSD_NEO_AUTO_PPM_ZEROLOCK_HZ=<Hz>` — frequency lock guard (default 60)
+- `DSD_NEO_AUTO_PPM_ZEROLOCK_PPM=<ppm>` — zero‑step lock guard, 0–2 (default 0.6)
+- `DSD_NEO_AUTO_PPM_ZEROLOCK_HZ=<Hz>` — frequency lock guard, 10–500 (default 60)
+- The terminal's auto-PPM rows set these four for the session, refusing a value outside the range, and apply it at
+  once ([docs/ui-terminal.md](ui-terminal.md#numeric-settings))
 - `DSD_NEO_AUTO_PPM_FREEZE=0/1` — freeze retunes during training (default 1)
 - `DSD_NEO_P25_AFC_STATUS_GATE=1` — opt in to suppress P25 Phase 1 auto-PPM updates when status symbols classify a frame as subscriber-originated or unknown. Default is advisory only because this direction hint is not reliable on every system.
 - `DSD_NEO_P25_SOFT_ERASURE_THRESHOLD=<0..255>` — shared P25 soft-decision erasure threshold override; defaults to 64. Lower values are more conservative; higher values expand ranked erasure retries.
@@ -4283,9 +4289,12 @@ Capture/retune behavior
 RTL‑TCP networking
 
 - `DSD_NEO_TCP_PREBUF_MS=<ms>` — prebuffer duration (default 1000, range 5–1000)
-- `DSD_NEO_TCP_RCVBUF=<bytes>` — OS socket receive buffer (default ~4 MiB)
+- `DSD_NEO_TCP_RCVBUF=<bytes>` — OS socket receive buffer, a positive byte count (default 4 MiB)
 - `DSD_NEO_TCP_BUFSZ=<bytes>` — user‑space read size (default ~16 KiB)
-- `DSD_NEO_TCP_RCVTIMEO=<ms>` — socket receive timeout in milliseconds (default 2000)
+- `DSD_NEO_TCP_RCVTIMEO=<ms>` — socket receive timeout in milliseconds, 100–60000 (default 2000)
+- The terminal's rtl_tcp rows set the prebuffer, receive buffer and receive timeout for the session with these ranges
+  (0 restores the default buffer or timeout) and restart a running rtl_tcp stream
+  ([docs/ui-terminal.md](ui-terminal.md#numeric-settings))
 - `DSD_NEO_TCP_WAITALL=0/1` — require full reads (default off)
 - `DSD_NEO_TCP_STATS=1` — print throughput/queue stats
 - `DSD_NEO_TCP_AUTOTUNE=1` — enable adaptive buffering/recv size for TCP links
@@ -4367,9 +4376,7 @@ P25 trunking timing
   wins over it
 - `DSD_NEO_P25_VC_GRACE=<seconds>` — grace after VC tune before eligible to return (also via `--p25-vc-grace`)
 - `DSD_NEO_P25_MIN_FOLLOW_DWELL=<seconds>` — no effect (deprecated with `--p25-min-follow-dwell`)
-- `DSD_NEO_P25_GRANT_VOICE_TO=<seconds>` — the value the terminal's Timing row shows and sets (also via
-  `--p25-grant-voice-timeout`); the P25 state machine does not read it, so it changes no timeout: use
-  `DSD_NEO_P25_GRANT_TIMEOUT` or the option
+- `DSD_NEO_P25_GRANT_VOICE_TO=<seconds>` — no effect: nothing reads it; use `DSD_NEO_P25_GRANT_TIMEOUT`
 - `DSD_NEO_P25_MAC_HOLD=<seconds>` — keep MAC activity eligible for audio (also via `--p25-mac-hold`)
 - `DSD_NEO_P25_VOICE_HOLD=<seconds>` — voice activity hold window
 - `DSD_NEO_P25_CC_GRACE=<seconds>` — CC hunt grace window (also via `--p25-cc-grace`)

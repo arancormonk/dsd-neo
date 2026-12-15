@@ -5159,16 +5159,24 @@ if(DSD_ENABLE_TERMINAL_UI)
         COMMAND dsd-neo_test_ui_menu_dynamic_label
     )
 
+    # Issue #1037: compiles config.cpp itself, with the test hooks, so a terminal edit's publication can fail.
     add_executable(
         dsd-neo_test_ui_menu_env
         ui/test_ui_menu_env.c
         ${PROJECT_SOURCE_DIR}/src/ui/terminal/menu_env.c
+        ${PROJECT_SOURCE_DIR}/src/runtime/config.cpp
     )
+    # curses headers for ui_text_wrap() (ui_prims.h), which measures the status sentences.
     target_include_directories(
         dsd-neo_test_ui_menu_env
         PRIVATE
             ${PROJECT_SOURCE_DIR}/include
             ${PROJECT_SOURCE_DIR}/src/ui/terminal
+            ${CURSES_INCLUDE_DIRS}
+    )
+    target_compile_definitions(
+        dsd-neo_test_ui_menu_env
+        PRIVATE DSD_NEO_TEST_HOOKS
     )
     target_link_libraries(
         dsd-neo_test_ui_menu_env
@@ -5242,9 +5250,12 @@ if(DSD_ENABLE_TERMINAL_UI)
     )
     add_test(NAME UI_PROMPT_CURSOR COMMAND dsd-neo_test_ui_prompt_cursor)
 
+    # Issue #1037: with the terminal's environment bridge, so a prompt accepted unchanged runs through the real writer
+    # and re-parse.
     add_executable(
         dsd-neo_test_ui_prompt_validation
         ui/test_ui_prompt_validation.c
+        ${PROJECT_SOURCE_DIR}/src/ui/terminal/menu_env.c
         ${PROJECT_SOURCE_DIR}/src/ui/terminal/menu_prompts.c
         ${PROJECT_SOURCE_DIR}/src/ui/terminal/ui_text_draw.c
         ${PROJECT_SOURCE_DIR}/src/ui/terminal/ui_text.c

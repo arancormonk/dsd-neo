@@ -6129,12 +6129,27 @@ suite runs under this compiler.
       `dmr_t3_calc_csv_too_long` instead of a cut path. Snapshots compare doubles within `DBL_EPSILON`, so two nonzero values closer than
       that are one setting (a decided limit); zero and any nonzero value are always two (a P25 error hold of `1e-20`
       enables it, `0` disables it).
-      A terminal edit re-parses on the UI thread (`env_reparse_runtime_cfg()`, `menu_env.c`: `dsd_neo_config_init()`
-      publishes an immutable copy) and submits the internal `DSD_APP_CMD_RUNTIME_CONFIG_APPLY` (no payload, not in the
+      A terminal edit re-parses on the UI thread (`env_reparse_runtime_cfg()`, `menu_env.c`:
+      `dsd_neo_config_init_checked()` publishes an immutable copy; -1, said on the status line, when it cannot, and
+      then nothing is submitted) and submits the internal `DSD_APP_CMD_RUNTIME_CONFIG_APPLY` (no payload, not in the
       control API catalog, admitted during Signal search), whose handler applies `dsd_apply_runtime_config_to_opts()`
       (`dmr_t3_heuristic_fill`, `p25_afc_status_gate_enable`) on the decoder thread: the menu never writes `dsd_opts`
       (#672 B10). Both are read where used, so the command is deferred (`k_deferred_commands`) and an Audio LPF or
-      de-emphasis edit never ends a DMR repeater loop. Tests: `UI_MENU_ENV`, `UI_MENU_ACTIONS`, `UI_MENU_CALLBACKS`,
+      de-emphasis edit never ends a DMR repeater loop. The numeric rows (P25 VC grace and Phase 1 error hold, the four
+      auto-PPM settings, the rtl_tcp prebuffer, SO_RCVBUF and SO_RCVTIMEO, whose 0 clears the variable and which
+      restart a running rtl_tcp stream once applied) go through `env_edit_double()`/`env_edit_int()`: one table there holds each variable's range
+      as `config.cpp` reads it, so a value outside is refused before anything is written (a NaN, infinity or subnormal
+      by its bits), an accepted one is written as round-trip text (`dsd_format_double_round_trip_c()`, "C" locale)
+      and published at once, and the result (`env_edit_result`) names a refused write or a failed publication. The
+      default an unset variable gives (the prompt's prefill) is not written (`ENV_EDIT_UNCHANGED`, found through each
+      row's config field and `_is_set` flag), so the variable stays unset; the status sentences lead with the outcome
+      and fit the menu's two 45-column status rows (`UI_MENU_ENV` wraps each with `ui_text_wrap()`). A failed
+      publication stops whatever an edit queues after it (the MSG_WAITALL and rtl_tcp rows' stream restart). Their
+      labels read the published config, never the raw variable, through the header-only `env_number_text()` (the
+      round-trip "C"-locale text, either zero as `0`), and their prompts open on it. The P25 CC hunt grace and grant
+      timeout have no row (the state machine copies them only at `p25_sm_init_ctx()`), nor do
+      the three no-effect options (issue #1037 D11/D12; `UI_MENU_TREE_AUDIT` checks their absence). Tests:
+      `UI_MENU_ENV`, `UI_MENU_ACTIONS`, `UI_MENU_CALLBACKS`, `UI_MENU_LABELS`, `UI_PROMPT_VALIDATION`,
       `APP_COMMAND_QUEUE`, `API_COMMANDS`.
     - In-memory user configs: `dsd_user_config_init()` resets a `dsdneoUserConfig` to the state the INI loader starts
       every file from (not all zero: several keys default to on), `dsd_user_config_apply_section()` marks a section

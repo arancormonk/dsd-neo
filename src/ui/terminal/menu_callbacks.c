@@ -90,6 +90,17 @@ owned_context(void* user) {
 
 // ---- Simple path callbacks ----
 
+/* The runtime config re-parsed after an edit: 0, or -1 when it could not be published, which is said, since the config
+   in force is still the earlier one (issue #1037). */
+static int
+reparse_or_report(void) {
+    if (env_reparse_runtime_cfg() != 0) {
+        ui_statusf("Not applied (out of memory)");
+        return -1;
+    }
+    return 0;
+}
+
 /* A session override (#782). A refused one is reported: the row would otherwise flip back with no word. */
 static void
 ui_env_override(const char* name, const char* value) {
@@ -1195,6 +1206,16 @@ cb_input_warn(void* v, int ok, double thr) {
     }
 }
 
+/* A numeric row's edit (issue #1037): checked against the variable's range before anything is written, published at
+   once; a refusal, a write the store refuses or a publication that fails is said on the status line. */
+static void
+apply_env_edit_double(const char* name, double v) {
+    char why[160];
+    if (!env_edit_took(env_edit_double(name, v, why, sizeof why))) {
+        ui_statusf("%s", why);
+    }
+}
+
 void
 cb_set_p25_num(void* u, int ok, double val) {
     P25NumCtx* pc = (P25NumCtx*)u;
@@ -1202,7 +1223,7 @@ cb_set_p25_num(void* u, int ok, double val) {
         return;
     }
     if (ok) {
-        env_set_double(pc->name, val);
+        apply_env_edit_double(pc->name, val);
     }
     free(pc);
 }
@@ -1218,30 +1239,22 @@ cb_audio_lpf(void* v, int ok, int hz) {
     } else {
         env_set_int("DSD_NEO_AUDIO_LPF", hz);
     }
-    env_reparse_runtime_cfg();
+    (void)reparse_or_report();
 }
 
 void
 cb_auto_ppm_snr(void* v, int ok, double d) {
     (void)v;
-    if (!ok) {
-        return;
+    if (ok) {
+        apply_env_edit_double("DSD_NEO_AUTO_PPM_SNR_DB", d);
     }
-    /* 0..60 dB, as --auto-ppm-snr takes it (issue #1037): anything else (NaN included) keeps the setting, which the
-       runtime would otherwise replace with its 6 dB default. */
-    if (!(d >= 0.0 && d <= 60.0)) {
-        ui_statusf("Auto-PPM SNR must be 0 to 60 dB; kept the current setting");
-        return;
-    }
-    env_set_double("DSD_NEO_AUTO_PPM_SNR_DB", d);
-    env_reparse_runtime_cfg(); /* the controller reads the published config */
 }
 
 void
 cb_auto_ppm_pwr(void* v, int ok, double d) {
     (void)v;
     if (ok) {
-        env_set_double("DSD_NEO_AUTO_PPM_PWR_DB", d);
+        apply_env_edit_double("DSD_NEO_AUTO_PPM_PWR_DB", d);
     }
 }
 
@@ -1249,7 +1262,7 @@ void
 cb_auto_ppm_zeroppm(void* v, int ok, double p) {
     (void)v;
     if (ok) {
-        env_set_double("DSD_NEO_AUTO_PPM_ZEROLOCK_PPM", p);
+        apply_env_edit_double("DSD_NEO_AUTO_PPM_ZEROLOCK_PPM", p);
     }
 }
 
@@ -1257,51 +1270,48 @@ void
 cb_auto_ppm_zerohz(void* v, int ok, int h) {
     (void)v;
     if (ok) {
-        env_set_int("DSD_NEO_AUTO_PPM_ZEROLOCK_HZ", h);
+        char why[160];
+        if (!env_edit_took(env_edit_int("DSD_NEO_AUTO_PPM_ZEROLOCK_HZ", h, why, sizeof why))) {
+            ui_statusf("%s", why);
+        }
+    }
+}
+
+/* An rtl_tcp row's edit (issue #1037): checked and published as the numeric rows are, then a running rtl_tcp stream is
+   restarted so its socket and prebuffer take the setting; a refused edit, or the unchanged default, restarts nothing. */
+static void
+apply_tcp_edit(const UiCtx* c, const char* name, int v) {
+    char why[160];
+    const env_edit_result r = env_edit_int(name, v, why, sizeof why);
+    if (!env_edit_took(r)) {
+        ui_statusf("%s", why);
+    }
+    if (r != ENV_EDIT_APPLIED) {
+        return;
+    }
+    if (c && c->opts && c->opts->audio_in_type == AUDIO_IN_RTL) {
+        (void)dsd_app_command_action(DSD_APP_CMD_RTL_RESTART);
     }
 }
 
 void
 cb_tcp_prebuf(void* v, int ok, int ms) {
-    const UiCtx* c = mutable_ui_ctx_from_callback(v);
-    if (!ok) {
-        return;
-    }
-    env_set_int("DSD_NEO_TCP_PREBUF_MS", ms);
-    if (c && c->opts && c->opts->audio_in_type == AUDIO_IN_RTL) {
-        (void)dsd_app_command_action(DSD_APP_CMD_RTL_RESTART);
+    if (ok) {
+        apply_tcp_edit(mutable_ui_ctx_from_callback(v), "DSD_NEO_TCP_PREBUF_MS", ms);
     }
 }
 
 void
 cb_tcp_rcvbuf(void* v, int ok, int sz) {
-    const UiCtx* c = mutable_ui_ctx_from_callback(v);
-    if (!ok) {
-        return;
-    }
-    if (sz <= 0) {
-        ui_env_override("DSD_NEO_TCP_RCVBUF", "");
-    } else {
-        env_set_int("DSD_NEO_TCP_RCVBUF", sz);
-    }
-    if (c && c->opts && c->opts->audio_in_type == AUDIO_IN_RTL) {
-        (void)dsd_app_command_action(DSD_APP_CMD_RTL_RESTART);
+    if (ok) {
+        apply_tcp_edit(mutable_ui_ctx_from_callback(v), "DSD_NEO_TCP_RCVBUF", sz);
     }
 }
 
 void
 cb_tcp_rcvtimeo(void* v, int ok, int ms) {
-    const UiCtx* c = mutable_ui_ctx_from_callback(v);
-    if (!ok) {
-        return;
-    }
-    if (ms <= 0) {
-        ui_env_override("DSD_NEO_TCP_RCVTIMEO", "");
-    } else {
-        env_set_int("DSD_NEO_TCP_RCVTIMEO", ms);
-    }
-    if (c && c->opts && c->opts->audio_in_type == AUDIO_IN_RTL) {
-        (void)dsd_app_command_action(DSD_APP_CMD_RTL_RESTART);
+    if (ok) {
+        apply_tcp_edit(mutable_ui_ctx_from_callback(v), "DSD_NEO_TCP_RCVTIMEO", ms);
     }
 }
 
@@ -1343,7 +1353,7 @@ cb_env_edit_value(void* u, const char* val) {
         ui_statusf("Cleared %s", ec->name);
     }
     // Apply to runtime config as appropriate
-    env_reparse_runtime_cfg();
+    (void)reparse_or_report();
 }
 
 void

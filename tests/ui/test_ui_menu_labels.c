@@ -40,6 +40,7 @@
 #include "dsd-neo/core/opts_fwd.h"
 #include "dsd-neo/core/state_fwd.h"
 #include "dsd-neo/platform/sockets.h"
+#include "locale_test_support.h"
 #include "menu_env.h"
 #include "menu_internal.h"
 #include "menu_labels.h"
@@ -50,8 +51,6 @@ static int g_cfg_valid = 1;
 static int g_stat_path_rc = -1;
 static int g_rr_available = 1;
 static char g_rr_builtin_key[64];
-static int g_env_int_value;
-static int g_env_int_has_value;
 static double g_env_double_value;
 static int g_env_double_has_value;
 static dsdneoUserDecodeMode g_infer_mode = DSDCFG_MODE_AUTO;
@@ -77,12 +76,6 @@ int
 dsd_channel_lpf_legacy_wide_width_hz(int rate_hz) {
     (void)rate_hz;
     return 0;
-}
-
-int
-env_get_int(const char* name, int defv) {
-    (void)name;
-    return g_env_int_has_value ? g_env_int_value : defv;
 }
 
 double
@@ -196,8 +189,6 @@ reset_fixture(dsd_opts* opts, dsd_state* state, UiCtx* ctx) {
     g_stat_path_rc = -1;
     g_rr_available = 1;
     g_rr_builtin_key[0] = '\0';
-    g_env_int_value = 0;
-    g_env_int_has_value = 0;
     g_env_double_value = 0.0;
     g_env_double_has_value = 0;
     g_infer_mode = DSDCFG_MODE_AUTO;
@@ -618,16 +609,32 @@ test_trunking_labels(void) {
     opts.rigctlhostname[0] = '\0';
     rc |= expect_str("rigctl unconfigured", lbl_rigctl(&ctx, b, sizeof(b)), "Rigctl... [Off]");
 
+    /* Issue #1037: the rows show the settings in force (the published runtime config), never the raw variable, in text
+       that reads back as the same value. An unset or refused variable shows the default the decoder uses: VC grace
+       0.75 s, the Phase 1 error hold off. */
     g_env_double_has_value = 1;
-    g_env_double_value = 1.5;
-    rc |= expect_str("p25 vc grace", lbl_p25_vc_grace(NULL, b, sizeof(b)), "VC grace... [1.500 s]");
-    rc |= expect_str("p25 min follow", lbl_p25_min_follow(NULL, b, sizeof(b)), "Minimum follow dwell... [1.500 s]");
-    rc |= expect_str("p25 grant voice", lbl_p25_grant_voice(NULL, b, sizeof(b)), "Grant-to-voice timeout... [1.500 s]");
-    rc |= expect_str("p25 cc grace", lbl_p25_cc_grace(NULL, b, sizeof(b)), "CC hunt grace... [1.500 s]");
-    rc |= expect_str("p25 force extra", lbl_p25_force_extra(NULL, b, sizeof(b)), "Safety-net extra... [1.500 s]");
-    rc |= expect_str("p25 force margin", lbl_p25_force_margin(NULL, b, sizeof(b)), "Safety-net margin... [1.500 s]");
-    rc |= expect_str("p25p1 err pct", lbl_p25_p1_err_pct(NULL, b, sizeof(b)), "Phase 1 error hold... [1.5%]");
-    rc |= expect_str("p25p1 err sec", lbl_p25_p1_err_sec(NULL, b, sizeof(b)), "Phase 1 error hold time... [1.500 s]");
+    g_env_double_value = 9.0; /* the raw variable: not what the rows show */
+    g_cfg.p25_vc_grace_s = 0.75;
+    rc |= expect_str("p25 vc grace default in use", lbl_p25_vc_grace(NULL, b, sizeof(b)), "VC grace... [0.75 s]");
+    rc |= expect_str("p25p1 err pct off", lbl_p25_p1_err_pct(NULL, b, sizeof(b)), "Phase 1 error hold... [0%]");
+    rc |= expect_str("p25p1 err sec off", lbl_p25_p1_err_sec(NULL, b, sizeof(b)), "Phase 1 error hold time... [0 s]");
+    g_cfg.p25_vc_grace_s = 1.5;
+    g_cfg.p25p1_err_hold_pct = 12.345678901234567;
+    g_cfg.p25p1_err_hold_s = 0.1;
+    rc |= expect_str("p25 vc grace", lbl_p25_vc_grace(NULL, b, sizeof(b)), "VC grace... [1.5 s]");
+    rc |= expect_str("p25p1 err pct unset reads off", lbl_p25_p1_err_pct(NULL, b, sizeof(b)),
+                     "Phase 1 error hold... [0%]");
+    g_cfg.p25p1_err_hold_pct_is_set = 1;
+    g_cfg.p25p1_err_hold_s_is_set = 1;
+    rc |= expect_str("p25p1 err pct", lbl_p25_p1_err_pct(NULL, b, sizeof(b)),
+                     "Phase 1 error hold... [12.345678901234567%]");
+    rc |= expect_str("p25p1 err sec", lbl_p25_p1_err_sec(NULL, b, sizeof(b)), "Phase 1 error hold time... [0.1 s]");
+    /* The environment takes -0 (it is inside 0..10); a zero reads without a sign (issue #669). */
+    g_cfg.p25_vc_grace_s = -0.0;
+    rc |= expect_str("p25 vc grace -0", lbl_p25_vc_grace(NULL, b, sizeof(b)), "VC grace... [0 s]");
+    g_cfg_valid = 0;
+    rc |= expect_str("p25 vc grace no config", lbl_p25_vc_grace(NULL, b, sizeof(b)), "VC grace... [0.75 s]");
+    g_cfg_valid = 1;
 
     return rc;
 }
@@ -1258,53 +1265,80 @@ test_display_and_advanced_labels(void) {
     state.eh_slot = 2;
     rc |= expect_str("history slot both", lbl_history_slot(&ctx, b, sizeof(b)), "Slot [1+2]");
 
+    /* Issue #1037: the auto-PPM rows show what the controller uses (the published runtime config), never the raw
+       variable, in text that reads back as the same value. */
     g_env_double_has_value = 1;
-    g_env_double_value = -22.25;
-    /* Issue #1037 (gate r12): the SNR label reads the published threshold, the 6 dB default when none is (an override
-       the runtime refused reads 0 from the environment). */
+    /* Issue #1037 (gate r12): the SNR label reads the published threshold, the 6 dB default when the runtime publishes
+       none (an override the runtime refused reads 0 from the environment). */
+    g_env_double_value = 0.0;
     g_cfg.auto_ppm_snr_db_is_set = 0;
+    g_cfg.auto_ppm_snr_db = 6.0;
     rc |= expect_str("auto ppm snr unpublished", lbl_auto_ppm_snr(NULL, b, sizeof(b)),
-                     "Auto-PPM SNR threshold... [6.0 dB]");
+                     "Auto-PPM SNR threshold... [6 dB]");
     g_cfg.auto_ppm_snr_db_is_set = 1;
     g_cfg.auto_ppm_snr_db = 22.25;
     rc |= expect_str("auto ppm snr published", lbl_auto_ppm_snr(NULL, b, sizeof(b)),
-                     "Auto-PPM SNR threshold... [22.2 dB]");
-    rc |= expect_str("auto ppm pwr env", lbl_auto_ppm_pwr(NULL, b, sizeof(b)), "Auto-PPM minimum power... [-22.2 dB]");
-    g_env_double_value = 0.75;
-    rc |= expect_str("auto ppm zeroppm env", lbl_auto_ppm_zeroppm(NULL, b, sizeof(b)),
-                     "Auto-PPM zero-lock PPM... [0.75]");
-    g_env_int_has_value = 1;
-    g_env_int_value = 75;
-    /* Settings that round to zero read without a sign (issue #669): -t -0 passes the hangtime check, and the
-       environment accepts -0.0 and small negatives. */
-    g_env_double_value = -0.0;
-    rc |=
-        expect_str("auto ppm zeroppm -0", lbl_auto_ppm_zeroppm(NULL, b, sizeof(b)), "Auto-PPM zero-lock PPM... [0.00]");
-    g_env_double_value = -0.04;
-    g_cfg.auto_ppm_snr_db = -0.04;
-    rc |= expect_str("auto ppm snr -0", lbl_auto_ppm_snr(NULL, b, sizeof(b)), "Auto-PPM SNR threshold... [0.0 dB]");
+                     "Auto-PPM SNR threshold... [22.25 dB]");
     g_cfg.auto_ppm_snr_db_is_set = 0;
-    rc |= expect_str("auto ppm pwr -0", lbl_auto_ppm_pwr(NULL, b, sizeof(b)), "Auto-PPM minimum power... [0.0 dB]");
-    rc |= expect_str("input warn -0", lbl_input_warn(NULL, b, sizeof(b)), "Low-input warning... [0.0 dBFS]");
-    rc |= expect_str("p1 error hold -0", lbl_p25_p1_err_pct(NULL, b, sizeof(b)), "Phase 1 error hold... [0.0%]");
-    g_env_double_value = -0.0001;
-    rc |= expect_str("vc grace -0", lbl_p25_vc_grace(NULL, b, sizeof(b)), "VC grace... [0.000 s]");
-    rc |= expect_str("min dwell -0", lbl_p25_min_follow(NULL, b, sizeof(b)), "Minimum follow dwell... [0.000 s]");
+    g_env_double_value = 50.0; /* the raw variable: not what the rows show */
+    g_cfg.auto_ppm_snr_db = 6.0;
+    g_cfg.auto_ppm_pwr_db = -80.0;
+    g_cfg.auto_ppm_zerolock_ppm = 0.6;
+    g_cfg.auto_ppm_zerolock_hz = 60;
+    rc |= expect_str("auto ppm snr default", lbl_auto_ppm_snr(NULL, b, sizeof(b)), "Auto-PPM SNR threshold... [6 dB]");
     rc |=
-        expect_str("grant timeout -0", lbl_p25_grant_voice(NULL, b, sizeof(b)), "Grant-to-voice timeout... [0.000 s]");
-    rc |= expect_str("cc grace -0", lbl_p25_cc_grace(NULL, b, sizeof(b)), "CC hunt grace... [0.000 s]");
-    rc |= expect_str("force extra -0", lbl_p25_force_extra(NULL, b, sizeof(b)), "Safety-net extra... [0.000 s]");
-    rc |= expect_str("force margin -0", lbl_p25_force_margin(NULL, b, sizeof(b)), "Safety-net margin... [0.000 s]");
-    rc |= expect_str("p1 error hold time -0", lbl_p25_p1_err_sec(NULL, b, sizeof(b)),
-                     "Phase 1 error hold time... [0.000 s]");
-    g_env_double_value = 0.75;
-    rc |= expect_str("auto ppm zerohz env", lbl_auto_ppm_zerohz(NULL, b, sizeof(b)), "Auto-PPM zero-lock Hz... [75]");
-    rc |= expect_str("tcp prebuffer env", lbl_tcp_prebuf(NULL, b, sizeof(b)), "rtl_tcp prebuffer... [75 ms]");
-    rc |= expect_str("tcp rcvbuf env", lbl_tcp_rcvbuf(NULL, b, sizeof(b)), "rtl_tcp SO_RCVBUF... [75 bytes]");
-    rc |= expect_str("tcp rcvtimeo env", lbl_tcp_rcvtimeo(NULL, b, sizeof(b)), "rtl_tcp SO_RCVTIMEO... [75 ms]");
-    g_env_int_value = 0;
-    rc |= expect_str("tcp rcvbuf default", lbl_tcp_rcvbuf(NULL, b, sizeof(b)), "rtl_tcp SO_RCVBUF... [system default]");
-    rc |= expect_str("tcp rcvtimeo off", lbl_tcp_rcvtimeo(NULL, b, sizeof(b)), "rtl_tcp SO_RCVTIMEO... [Off]");
+        expect_str("auto ppm pwr default", lbl_auto_ppm_pwr(NULL, b, sizeof(b)), "Auto-PPM minimum power... [-80 dB]");
+    rc |= expect_str("auto ppm zeroppm default", lbl_auto_ppm_zeroppm(NULL, b, sizeof(b)),
+                     "Auto-PPM zero-lock PPM... [0.6]");
+    rc |=
+        expect_str("auto ppm zerohz default", lbl_auto_ppm_zerohz(NULL, b, sizeof(b)), "Auto-PPM zero-lock Hz... [60]");
+    g_cfg.auto_ppm_snr_db = 12.345678901234567;
+    g_cfg.auto_ppm_pwr_db = -22.25;
+    g_cfg.auto_ppm_zerolock_ppm = 0.75;
+    g_cfg.auto_ppm_zerolock_hz = 125;
+    rc |= expect_str("auto ppm snr", lbl_auto_ppm_snr(NULL, b, sizeof(b)),
+                     "Auto-PPM SNR threshold... [12.345678901234567 dB]");
+    rc |= expect_str("auto ppm pwr", lbl_auto_ppm_pwr(NULL, b, sizeof(b)), "Auto-PPM minimum power... [-22.25 dB]");
+    rc |= expect_str("auto ppm zeroppm", lbl_auto_ppm_zeroppm(NULL, b, sizeof(b)), "Auto-PPM zero-lock PPM... [0.75]");
+    rc |= expect_str("auto ppm zerohz", lbl_auto_ppm_zerohz(NULL, b, sizeof(b)), "Auto-PPM zero-lock Hz... [125]");
+    /* A zero reads without a sign (issue #669): the runtime takes -0 for the minimum power. Small values keep their
+       digits rather than rounding to a zero they are not. */
+    g_cfg.auto_ppm_pwr_db = -0.0;
+    rc |= expect_str("auto ppm pwr -0", lbl_auto_ppm_pwr(NULL, b, sizeof(b)), "Auto-PPM minimum power... [0 dB]");
+    g_cfg.auto_ppm_pwr_db = -0.04;
+    rc |=
+        expect_str("auto ppm pwr small", lbl_auto_ppm_pwr(NULL, b, sizeof(b)), "Auto-PPM minimum power... [-0.04 dB]");
+    g_cfg_valid = 0;
+    rc |=
+        expect_str("auto ppm snr no config", lbl_auto_ppm_snr(NULL, b, sizeof(b)), "Auto-PPM SNR threshold... [6 dB]");
+    rc |= expect_str("auto ppm zerohz no config", lbl_auto_ppm_zerohz(NULL, b, sizeof(b)),
+                     "Auto-PPM zero-lock Hz... [60]");
+    g_cfg_valid = 1;
+    g_env_double_value = -0.04;
+    /* A zero SNR reads without a sign too (the environment takes -0 inside 0..60). */
+    g_cfg.auto_ppm_snr_db = -0.0;
+    rc |= expect_str("auto ppm snr -0", lbl_auto_ppm_snr(NULL, b, sizeof(b)), "Auto-PPM SNR threshold... [0 dB]");
+    rc |= expect_str("input warn -0", lbl_input_warn(NULL, b, sizeof(b)), "Low-input warning... [0.0 dBFS]");
+    /* Issue #1037: the rtl_tcp rows show the settings a stream opens with, never the raw variable. */
+    g_cfg.tcp_prebuf_ms = 1000;
+    g_cfg.tcp_rcvbuf_bytes = 4 * 1024 * 1024;
+    g_cfg.tcp_rcvtimeo_ms = 2000;
+    rc |= expect_str("tcp prebuffer default", lbl_tcp_prebuf(NULL, b, sizeof(b)), "rtl_tcp prebuffer... [1000 ms]");
+    rc |= expect_str("tcp rcvbuf default", lbl_tcp_rcvbuf(NULL, b, sizeof(b)), "rtl_tcp SO_RCVBUF... [4194304 bytes]");
+    rc |= expect_str("tcp rcvtimeo default", lbl_tcp_rcvtimeo(NULL, b, sizeof(b)), "rtl_tcp SO_RCVTIMEO... [2000 ms]");
+    g_cfg.tcp_prebuf_ms = 75;
+    g_cfg.tcp_rcvbuf_bytes = 65536;
+    g_cfg.tcp_rcvtimeo_ms = 1500;
+    rc |= expect_str("tcp prebuffer", lbl_tcp_prebuf(NULL, b, sizeof(b)), "rtl_tcp prebuffer... [75 ms]");
+    rc |= expect_str("tcp rcvbuf", lbl_tcp_rcvbuf(NULL, b, sizeof(b)), "rtl_tcp SO_RCVBUF... [65536 bytes]");
+    rc |= expect_str("tcp rcvtimeo", lbl_tcp_rcvtimeo(NULL, b, sizeof(b)), "rtl_tcp SO_RCVTIMEO... [1500 ms]");
+    g_cfg_valid = 0;
+    rc |= expect_str("tcp prebuffer no config", lbl_tcp_prebuf(NULL, b, sizeof(b)), "rtl_tcp prebuffer... [1000 ms]");
+    rc |=
+        expect_str("tcp rcvbuf no config", lbl_tcp_rcvbuf(NULL, b, sizeof(b)), "rtl_tcp SO_RCVBUF... [4194304 bytes]");
+    rc |=
+        expect_str("tcp rcvtimeo no config", lbl_tcp_rcvtimeo(NULL, b, sizeof(b)), "rtl_tcp SO_RCVTIMEO... [2000 ms]");
+    g_cfg_valid = 1;
 
     g_cfg.window_freeze_is_set = 1;
     g_cfg.window_freeze = 1;
@@ -1571,6 +1605,40 @@ test_scan_lists_row(void) {
     return rc;
 }
 
+/* Issue #1037 (review): the numeric rows' labels keep the "C" locale's '.' while a decimal-comma locale is active. */
+static int
+test_numeric_labels_in_a_comma_locale(void) {
+    const char* chosen = dsd_test_use_comma_numeric_locale();
+    if (chosen == NULL) {
+        printf("UI_MENU_LABELS: no comma-decimal locale installed; the comma label check is skipped\n");
+        return 0;
+    }
+    int rc = 0;
+    char b[160];
+    DSD_MEMSET(&g_cfg, 0, sizeof g_cfg);
+    g_cfg_valid = 1;
+    g_cfg.p25_vc_grace_s = 0.75;
+    g_cfg.p25p1_err_hold_pct_is_set = 1;
+    g_cfg.p25p1_err_hold_pct = 12.5;
+    g_cfg.p25p1_err_hold_s_is_set = 1;
+    g_cfg.p25p1_err_hold_s = 0.1;
+    g_cfg.auto_ppm_snr_db = 12.345678901234567;
+    g_cfg.auto_ppm_pwr_db = -22.25;
+    g_cfg.auto_ppm_zerolock_ppm = 0.6;
+    rc |= expect_str("comma vc grace", lbl_p25_vc_grace(NULL, b, sizeof(b)), "VC grace... [0.75 s]");
+    rc |= expect_str("comma p1 pct", lbl_p25_p1_err_pct(NULL, b, sizeof(b)), "Phase 1 error hold... [12.5%]");
+    rc |= expect_str("comma p1 sec", lbl_p25_p1_err_sec(NULL, b, sizeof(b)), "Phase 1 error hold time... [0.1 s]");
+    rc |= expect_str("comma snr", lbl_auto_ppm_snr(NULL, b, sizeof(b)),
+                     "Auto-PPM SNR threshold... [12.345678901234567 dB]");
+    rc |= expect_str("comma pwr", lbl_auto_ppm_pwr(NULL, b, sizeof(b)), "Auto-PPM minimum power... [-22.25 dB]");
+    rc |= expect_str("comma zeroppm", lbl_auto_ppm_zeroppm(NULL, b, sizeof(b)), "Auto-PPM zero-lock PPM... [0.6]");
+    (void)setlocale(LC_NUMERIC, "C");
+    if (rc != 0) {
+        DSD_FPRINTF(stderr, "(under %s)\n", chosen);
+    }
+    return rc;
+}
+
 int
 main(void) {
     int rc = 0;
@@ -1580,6 +1648,7 @@ main(void) {
     rc |= test_trunking_labels();
     rc |= test_input_freq_label();
     rc |= test_encryption_labels();
+    rc |= test_numeric_labels_in_a_comma_locale();
     rc |= test_input_and_audio_labels();
     rc |= test_input_width_labels();
     rc |= test_tone_filter_label();

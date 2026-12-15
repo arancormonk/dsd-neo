@@ -101,11 +101,6 @@
     X(act_set_input_warn)                                                                                              \
     X(act_set_nfm_bw)                                                                                                  \
     X(act_set_squelch)                                                                                                 \
-    X(act_set_p25_cc_grace)                                                                                            \
-    X(act_set_p25_force_extra)                                                                                         \
-    X(act_set_p25_force_margin)                                                                                        \
-    X(act_set_p25_grant_voice)                                                                                         \
-    X(act_set_p25_min_follow)                                                                                          \
     X(act_set_p25_p1_err_pct)                                                                                          \
     X(act_set_p25_p1_err_sec)                                                                                          \
     X(act_set_p25_vc_grace)                                                                                            \
@@ -278,12 +273,7 @@
     X(lbl_monitor)                                                                                                     \
     X(lbl_muting)                                                                                                      \
     X(lbl_out_mute)                                                                                                    \
-    X(lbl_p25_cc_grace)                                                                                                \
     X(lbl_p25_enc_lockout)                                                                                             \
-    X(lbl_p25_force_extra)                                                                                             \
-    X(lbl_p25_force_margin)                                                                                            \
-    X(lbl_p25_grant_voice)                                                                                             \
-    X(lbl_p25_min_follow)                                                                                              \
     X(lbl_p25_p1_err_pct)                                                                                              \
     X(lbl_p25_p1_err_sec)                                                                                              \
     X(lbl_p25_vc_grace)                                                                                                \

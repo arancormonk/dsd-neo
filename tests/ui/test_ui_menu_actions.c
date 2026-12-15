@@ -48,6 +48,7 @@
 #include "dsd-neo/core/state_fwd.h"
 #include "dsd-neo/runtime/scan_row_edit.h"
 #include "dsd-neo/ui/menu_core.h"
+#include "dsd-neo/ui/ui_prims.h"
 #include "menu_actions.h"
 #include "menu_callbacks.h"
 #include "menu_env.h"
@@ -114,9 +115,9 @@ static int g_list_profiles_rc;
 static char g_list_profiles_path[1024];
 static char g_env_name[128];
 static char g_env_value[128];
-static int g_env_int_value = 77;
 static double g_env_double_value = 12.5;
 static int g_reparse_calls;
+static int g_reparse_rc; /* what the re-parse returns: -1 when no config could be published */
 static int g_audio_enum_rc;
 static dsd_audio_device g_audio_inputs[2];
 static dsd_audio_device g_audio_outputs[2];
@@ -146,9 +147,9 @@ reset_capture(void) {
     DSD_MEMSET(g_list_profiles_path, 0, sizeof g_list_profiles_path);
     DSD_MEMSET(g_env_name, 0, sizeof g_env_name);
     DSD_MEMSET(g_env_value, 0, sizeof g_env_value);
-    g_env_int_value = 77;
     g_env_double_value = 12.5;
     g_reparse_calls = 0;
+    g_reparse_rc = 0;
     g_audio_enum_rc = 0;
     DSD_MEMSET(g_audio_inputs, 0, sizeof g_audio_inputs);
     DSD_MEMSET(g_audio_outputs, 0, sizeof g_audio_outputs);
@@ -639,13 +640,6 @@ dsd_env_set(dsd_env_layer layer, const char* name, const char* value) {
     return 0;
 }
 
-int
-env_get_int(const char* name, int defv) {
-    (void)name;
-    (void)defv;
-    return g_env_int_value;
-}
-
 double
 env_get_double(const char* name, double defv) {
     (void)name;
@@ -653,9 +647,10 @@ env_get_double(const char* name, double defv) {
     return g_env_double_value;
 }
 
-void
+int
 env_reparse_runtime_cfg(void) {
     g_reparse_calls++;
+    return g_reparse_rc;
 }
 
 int
@@ -1362,16 +1357,44 @@ test_config_profile_and_env_actions(void) {
     rc |= expect_str("tcp waitall value", g_env_value, "0");
     rc |= expect_int("tcp waitall restart", g_cmd.id, DSD_APP_CMD_RTL_RESTART);
 
+    /* Issue #1037: the prompt opens on the setting in force (the published runtime config), not the raw variable
+       (77 here); with no config yet, on the default the controller uses. */
     reset_capture();
+    g_cfg.auto_ppm_zerolock_hz = 125;
     act_auto_ppm_zerohz_prompt(&ctx);
-    rc |= expect_int("auto ppm hz initial", g_prompt.initial_int, 77);
+    rc |= expect_int("auto ppm hz initial", g_prompt.initial_int, 125);
     rc |= expect_str("auto ppm hz title", g_prompt.title, "Auto-PPM zero-lock Hz");
-
     reset_capture();
-    act_set_p25_min_follow(&ctx);
-    rc |= expect_str("p25 prompt title", g_prompt.title, "P25: Min follow dwell (s)");
-    rc |= expect_int("p25 prompt initial", g_prompt.initial_double == 12.5, 1);
-    free(g_prompt.user);
+    g_cfg_valid = 0;
+    act_auto_ppm_zerohz_prompt(&ctx);
+    rc |= expect_int("auto ppm hz initial default", g_prompt.initial_int, 60);
+
+    /* A toggle whose re-parse cannot publish says so: the config in force is still the earlier one. */
+    reset_capture();
+    g_reparse_rc = -1;
+    act_rt_sched(&ctx);
+    rc |= expect_int("rt sched reparse", g_reparse_calls, 1);
+    rc |= expect_str("rt sched unpublished status", g_status, "Not applied (out of memory)");
+    {
+        /* It fits the menu's two status rows at the narrowest menu (45 columns each after the border; UI_MENU_ENV). */
+        char line[288];
+        DSD_SNPRINTF(line, sizeof line, "Status: %s", g_status);
+        UiTextSlice rows[2];
+        size_t consumed = 0;
+        (void)ui_text_wrap(line, 45, 2, rows, &consumed);
+        rc |= expect_int("rt sched unpublished status fits", consumed == strlen(line), 1);
+    }
+
+    /* Issue #1037 (review): a WAITALL toggle whose publication fails restarts nothing: the restart re-reads the
+       environment, so it would apply what was just said not to be, and stop an I/Q capture for it. */
+    reset_capture();
+    opts.audio_in_type = AUDIO_IN_RTL;
+    g_cfg.tcp_waitall_enable = 1;
+    g_reparse_rc = -1;
+    act_tcp_waitall(&ctx);
+    rc |= expect_int("tcp waitall unpublished reparse", g_reparse_calls, 1);
+    rc |= expect_int("tcp waitall unpublished: no restart", g_cmd.calls, 0);
+    rc |= expect_str("tcp waitall unpublished status", g_status, "Not applied (out of memory)");
 
     return rc;
 }
@@ -2016,10 +2039,11 @@ test_additional_prompt_and_toggle_actions(void) {
     rc |= expect_str("auto ppm freeze value", g_env_value, "0");
 
     /* Issue #1037 (gate r12): the prompt opens on the published threshold the controller runs on. With the override
-       refused ("nan": the environment reads it as 0, the runtime publishes none), that is the 6 dB default, so
-       accepting it unchanged keeps 6; it used to offer 0. */
+       refused ("nan": the environment reads it as 0, the runtime publishes its 6 dB default, unset), accepting it
+       unchanged keeps 6; it used to offer 0. */
     reset_capture();
     g_cfg.auto_ppm_snr_db_is_set = 0;
+    g_cfg.auto_ppm_snr_db = 6.0;
     g_env_double_value = 0.0;
     act_auto_ppm_snr_prompt(&ctx);
     rc |= expect_str("auto ppm snr title", g_prompt.title, "Auto-PPM SNR threshold (dB)");
@@ -2031,72 +2055,90 @@ test_additional_prompt_and_toggle_actions(void) {
     rc |= expect_int("auto ppm snr initial is the published value", fabs(g_prompt.initial_double - 33.5) <= 1e-12, 1);
     g_cfg.auto_ppm_snr_db_is_set = 0;
 
+    /* Issue #1037: the prompts open on the settings in force (the published runtime config), never the raw variable
+       (12.5 here), and on the defaults the decoder uses when there is no config yet. */
     reset_capture();
+    g_cfg.auto_ppm_snr_db = 12.345678901234567;
+    g_cfg.auto_ppm_pwr_db = -31.25;
+    g_cfg.auto_ppm_zerolock_ppm = 0.75;
+    g_cfg.p25_vc_grace_s = 1.5;
+    g_cfg.p25p1_err_hold_pct = 40.0;
+    g_cfg.p25p1_err_hold_s = 3.25;
+    act_auto_ppm_snr_prompt(&ctx);
+    rc |= expect_str("auto ppm snr title", g_prompt.title, "Auto-PPM SNR threshold (dB)");
+    rc |= expect_int("auto ppm snr initial", fabs(g_prompt.initial_double - 12.345678901234567) < 1e-15, 1);
     act_auto_ppm_pwr_prompt(&ctx);
     rc |= expect_str("auto ppm power title", g_prompt.title, "Auto-PPM min power (dB)");
-    rc |= expect_int("auto ppm power initial", g_prompt.initial_double == 12.5, 1);
-
-    reset_capture();
+    rc |= expect_int("auto ppm power initial", fabs(g_prompt.initial_double - -31.25) < 1e-12, 1);
     act_auto_ppm_zeroppm_prompt(&ctx);
     rc |= expect_str("auto ppm zeroppm title", g_prompt.title, "Auto-PPM zero-lock PPM");
-    rc |= expect_int("auto ppm zeroppm initial", g_prompt.initial_double == 12.5, 1);
+    rc |= expect_int("auto ppm zeroppm initial", fabs(g_prompt.initial_double - 0.75) < 1e-12, 1);
 
-    reset_capture();
     act_set_p25_vc_grace(&ctx);
     rc |= expect_str("p25 vc grace prompt", g_prompt.title, "P25: VC grace seconds");
     rc |= expect_str("p25 vc grace env", ((P25NumCtx*)g_prompt.user)->name, "DSD_NEO_P25_VC_GRACE");
+    rc |= expect_int("p25 vc grace initial", fabs(g_prompt.initial_double - 1.5) < 1e-12, 1);
     release_prompt_user();
 
-    reset_capture();
-    act_set_p25_grant_voice(&ctx);
-    rc |= expect_str("p25 grant voice prompt", g_prompt.title, "P25: Grant->Voice timeout (s)");
-    rc |= expect_str("p25 grant voice env", ((P25NumCtx*)g_prompt.user)->name, "DSD_NEO_P25_GRANT_VOICE_TO");
-    release_prompt_user();
-
-    reset_capture();
-    act_set_p25_cc_grace(&ctx);
-    rc |= expect_str("p25 cc grace prompt", g_prompt.title, "P25: CC hunt grace (s)");
-    rc |= expect_str("p25 cc grace env", ((P25NumCtx*)g_prompt.user)->name, "DSD_NEO_P25_CC_GRACE");
-    release_prompt_user();
-
-    reset_capture();
-    act_set_p25_force_extra(&ctx);
-    rc |= expect_str("p25 force extra prompt", g_prompt.title, "P25: Safety-net extra (s)");
-    rc |= expect_str("p25 force extra env", ((P25NumCtx*)g_prompt.user)->name, "DSD_NEO_P25_FORCE_RELEASE_EXTRA");
-    release_prompt_user();
-
-    reset_capture();
-    act_set_p25_force_margin(&ctx);
-    rc |= expect_str("p25 force margin prompt", g_prompt.title, "P25: Safety-net margin (s)");
-    rc |= expect_str("p25 force margin env", ((P25NumCtx*)g_prompt.user)->name, "DSD_NEO_P25_FORCE_RELEASE_MARGIN");
-    release_prompt_user();
-
-    reset_capture();
+    /* The Phase 1 error hold is off (0) until set, as the P25 state machine reads it. */
     act_set_p25_p1_err_pct(&ctx);
     rc |= expect_str("p25 p1 err pct prompt", g_prompt.title, "P25p1: Error-hold percent");
     rc |= expect_str("p25 p1 err pct env", ((P25NumCtx*)g_prompt.user)->name, "DSD_NEO_P25P1_ERR_HOLD_PCT");
+    rc |= expect_int("p25 p1 err pct unset initial", fabs(g_prompt.initial_double) < 1e-12, 1);
+    release_prompt_user();
+    g_cfg.p25p1_err_hold_pct_is_set = 1;
+    act_set_p25_p1_err_pct(&ctx);
+    rc |= expect_int("p25 p1 err pct initial", fabs(g_prompt.initial_double - 40.0) < 1e-12, 1);
     release_prompt_user();
 
-    reset_capture();
     act_set_p25_p1_err_sec(&ctx);
     rc |= expect_str("p25 p1 err sec prompt", g_prompt.title, "P25p1: Error-hold seconds");
     rc |= expect_str("p25 p1 err sec env", ((P25NumCtx*)g_prompt.user)->name, "DSD_NEO_P25P1_ERR_HOLD_S");
+    rc |= expect_int("p25 p1 err sec unset initial", fabs(g_prompt.initial_double) < 1e-12, 1);
+    release_prompt_user();
+    g_cfg.p25p1_err_hold_s_is_set = 1;
+    act_set_p25_p1_err_sec(&ctx);
+    rc |= expect_int("p25 p1 err sec initial", fabs(g_prompt.initial_double - 3.25) < 1e-12, 1);
     release_prompt_user();
 
+    g_cfg_valid = 0;
+    act_auto_ppm_snr_prompt(&ctx);
+    rc |= expect_int("auto ppm snr default", fabs(g_prompt.initial_double - 6.0) < 1e-12, 1);
+    act_auto_ppm_pwr_prompt(&ctx);
+    rc |= expect_int("auto ppm power default", fabs(g_prompt.initial_double - -80.0) < 1e-12, 1);
+    act_auto_ppm_zeroppm_prompt(&ctx);
+    rc |= expect_int("auto ppm zeroppm default", fabs(g_prompt.initial_double - 0.6) < 1e-12, 1);
+    act_set_p25_vc_grace(&ctx);
+    rc |= expect_int("p25 vc grace default", fabs(g_prompt.initial_double - 0.75) < 1e-12, 1);
+    release_prompt_user();
+    act_set_p25_p1_err_pct(&ctx);
+    rc |= expect_int("p25 p1 err pct default", fabs(g_prompt.initial_double) < 1e-12, 1);
+    release_prompt_user();
+    g_cfg_valid = 1;
+
+    /* Issue #1037: the rtl_tcp prompts open on the settings a stream opens with (the published runtime config), and on
+       the defaults (1000 ms, 4 MiB, 2000 ms) when there is no config yet. */
     reset_capture();
+    g_cfg.tcp_prebuf_ms = 250;
+    g_cfg.tcp_rcvbuf_bytes = 65536;
+    g_cfg.tcp_rcvtimeo_ms = 1500;
     act_tcp_prebuf_prompt(&ctx);
     rc |= expect_str("tcp prebuf prompt", g_prompt.title, "RTL-TCP prebuffer (ms)");
-    rc |= expect_int("tcp prebuf initial", g_prompt.initial_int, 77);
-
-    reset_capture();
+    rc |= expect_int("tcp prebuf initial", g_prompt.initial_int, 250);
     act_tcp_rcvbuf_prompt(&ctx);
-    rc |= expect_str("tcp rcvbuf prompt", g_prompt.title, "RTL-TCP SO_RCVBUF (0=default)");
-    rc |= expect_int("tcp rcvbuf initial", g_prompt.initial_int, 77);
-
-    reset_capture();
+    rc |= expect_str("tcp rcvbuf prompt", g_prompt.title, "RTL-TCP SO_RCVBUF (bytes; 0=default)");
+    rc |= expect_int("tcp rcvbuf initial", g_prompt.initial_int, 65536);
     act_tcp_rcvtimeo_prompt(&ctx);
-    rc |= expect_str("tcp rcvtimeo prompt", g_prompt.title, "RTL-TCP SO_RCVTIMEO (ms; 0=off)");
-    rc |= expect_int("tcp rcvtimeo initial", g_prompt.initial_int, 77);
+    rc |= expect_str("tcp rcvtimeo prompt", g_prompt.title, "RTL-TCP SO_RCVTIMEO (ms; 0=default)");
+    rc |= expect_int("tcp rcvtimeo initial", g_prompt.initial_int, 1500);
+    g_cfg_valid = 0;
+    act_tcp_prebuf_prompt(&ctx);
+    rc |= expect_int("tcp prebuf default", g_prompt.initial_int, 1000);
+    act_tcp_rcvbuf_prompt(&ctx);
+    rc |= expect_int("tcp rcvbuf default", g_prompt.initial_int, 4 * 1024 * 1024);
+    act_tcp_rcvtimeo_prompt(&ctx);
+    rc |= expect_int("tcp rcvtimeo default", g_prompt.initial_int, 2000);
+    g_cfg_valid = 1;
 
     reset_capture();
     act_rt_sched(&ctx);

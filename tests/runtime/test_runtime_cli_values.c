@@ -838,19 +838,17 @@ test_numbers_refused_when_the_override_fails(void) {
 
 /* D5 (B14): --p25-grant-voice-timeout keeps its value in the options, where the P25 state machine reads it ahead of
    DSD_NEO_P25_GRANT_TIMEOUT; an explicit 0 is the 3 s default it has always meant, so a 0 is told from no option.
-   It still writes DSD_NEO_P25_GRANT_VOICE_TO as given, which only the terminal's Timing row reads (that write goes
-   with the row). */
+   It sets no variable: DSD_NEO_P25_GRANT_VOICE_TO, which it used to write, is read by nothing. */
 static int
 test_grant_timeout_option(void) {
     static const struct {
         const char* args[6];
         double want;
-        const char* written;
     } cases[] = {
-        {{"dsd-neo", "--p25-grant-voice-timeout", "20", NULL}, 20.0, "20"},
-        {{"dsd-neo", "--p25-grant-voice-timeout", "0", NULL}, 3.0, "0"},
-        {{"dsd-neo", "--p25-grant-voice-timeout", "20", "--p25-grant-voice-timeout", "0", NULL}, 3.0, "0"},
-        {{"dsd-neo", "--p25-grant-voice-timeout", "0", "--p25-grant-voice-timeout", "120", NULL}, 120.0, "120"},
+        {{"dsd-neo", "--p25-grant-voice-timeout", "20", NULL}, 20.0},
+        {{"dsd-neo", "--p25-grant-voice-timeout", "0", NULL}, 3.0},
+        {{"dsd-neo", "--p25-grant-voice-timeout", "20", "--p25-grant-voice-timeout", "0", NULL}, 3.0},
+        {{"dsd-neo", "--p25-grant-voice-timeout", "0", "--p25-grant-voice-timeout", "120", NULL}, 120.0},
     };
 
     int rc = 0;
@@ -865,8 +863,7 @@ test_grant_timeout_option(void) {
         DSD_SNPRINTF(what, sizeof what, "grant timeout case %zu", i);
         rc |= num_check(what,
                         run.rc == DSD_PARSE_CONTINUE && !num_off(run.opts->p25_grant_voice_to_s, cases[i].want, 1e-12)
-                            && dsd_env_read("DSD_NEO_P25_GRANT_VOICE_TO", buf, sizeof buf) != NULL
-                            && strcmp(buf, cases[i].written) == 0,
+                            && dsd_env_read("DSD_NEO_P25_GRANT_VOICE_TO", buf, sizeof buf) == NULL,
                         &run);
         cli_free(&run);
     }

@@ -31,8 +31,6 @@
 
 static dsdneoRuntimeConfig g_cfg;
 static int g_cfg_valid = 1;
-static int g_env_int_value;
-static int g_env_int_has_value;
 static double g_env_double_value;
 static int g_env_double_has_value;
 static int g_rtl_cqpsk;
@@ -63,12 +61,6 @@ int
 dsd_channel_lpf_legacy_wide_width_hz(int rate_hz) {
     (void)rate_hz;
     return 0;
-}
-
-int
-env_get_int(const char* name, int defv) {
-    (void)name;
-    return g_env_int_has_value ? g_env_int_value : defv;
 }
 
 double
@@ -273,8 +265,6 @@ reset_fixture(dsd_opts* opts, dsd_state* state, UiCtx* ctx) {
     DSD_MEMSET(state, 0, sizeof(*state));
     DSD_MEMSET(&g_cfg, 0, sizeof(g_cfg));
     g_cfg_valid = 1;
-    g_env_int_value = 0;
-    g_env_int_has_value = 0;
     g_env_double_value = 0.0;
     g_env_double_has_value = 0;
     g_rtl_cqpsk = 0;

@@ -65,6 +65,17 @@ ui_ctx_from_action(void* v) {
     return (UiCtx*)v;
 }
 
+/* The runtime config re-parsed after an edit: 0, or -1 when it could not be published, which is said, since the config
+   in force is still the earlier one (issue #1037). */
+static int
+reparse_or_report(void) {
+    if (env_reparse_runtime_cfg() != 0) {
+        ui_statusf("Not applied (out of memory)");
+        return -1;
+    }
+    return 0;
+}
+
 /* A session override (#782). A refused one is reported: the row would otherwise flip back with no word. */
 static void
 ui_env_override(const char* name, const char* value) {
@@ -648,7 +659,7 @@ act_deemph_cycle(void* v) {
         case DSD_NEO_DEEMPH_NFM: ui_env_override("DSD_NEO_DEEMPH", "nfm"); break;
         default: break;
     }
-    env_reparse_runtime_cfg();
+    (void)reparse_or_report();
 }
 
 void
@@ -1211,7 +1222,7 @@ act_window_freeze_toggle(void* v) {
     const dsdneoRuntimeConfig* cfg = dsd_neo_get_config();
     int on = (cfg && cfg->window_freeze_is_set) ? cfg->window_freeze : 0;
     ui_env_override("DSD_NEO_WINDOW_FREEZE", on ? "0" : "1");
-    env_reparse_runtime_cfg();
+    (void)reparse_or_report();
 }
 
 void
@@ -1220,7 +1231,7 @@ act_auto_ppm_freeze(void* v) {
     const dsdneoRuntimeConfig* cfg = dsd_neo_get_config();
     int on = (cfg && cfg->auto_ppm_freeze_enable) ? 1 : 0;
     ui_env_override("DSD_NEO_AUTO_PPM_FREEZE", on ? "0" : "1");
-    env_reparse_runtime_cfg();
+    (void)reparse_or_report();
 }
 
 void
@@ -1229,7 +1240,11 @@ act_tcp_waitall(void* v) {
     const dsdneoRuntimeConfig* cfg = dsd_neo_get_config();
     int on = (cfg && cfg->tcp_waitall_enable) ? 1 : 0;
     ui_env_override("DSD_NEO_TCP_WAITALL", on ? "0" : "1");
-    env_reparse_runtime_cfg();
+    /* A restart re-reads the environment itself, so after a failed publication it would apply what was said not to be
+       (and stop an I/Q capture for it). */
+    if (reparse_or_report() != 0) {
+        return;
+    }
     if (c && c->opts && c->opts->audio_in_type == AUDIO_IN_RTL) {
         (void)dsd_app_command_action(DSD_APP_CMD_RTL_RESTART);
     }
@@ -1241,7 +1256,7 @@ act_rt_sched(void* v) {
     const dsdneoRuntimeConfig* cfg = dsd_neo_get_config();
     int on = (cfg && cfg->rt_sched_enable) ? 1 : 0;
     ui_env_override("DSD_NEO_RT_SCHED", on ? "0" : "1");
-    env_reparse_runtime_cfg();
+    (void)reparse_or_report();
 }
 
 void
@@ -1257,48 +1272,53 @@ act_env_editor(void* v) {
 
 // ---- Prompt wrappers for Advanced menu ----
 
+/* The auto-PPM prompts open on the settings in force (the published runtime config, issue #1037), not on the raw
+   variable: a value the runtime refused opens as the default it uses. */
 void
 act_auto_ppm_snr_prompt(void* v) {
-    /* Prefilled with the published threshold (issue #1037), so accepting it unchanged keeps the setting in effect. */
     const dsdneoRuntimeConfig* cfg = dsd_neo_get_config();
-    double d = (cfg && cfg->auto_ppm_snr_db_is_set) ? cfg->auto_ppm_snr_db : 6.0;
-    ui_prompt_open_double_async("Auto-PPM SNR threshold (dB)", d, cb_auto_ppm_snr, v);
+    ui_prompt_open_double_async("Auto-PPM SNR threshold (dB)", cfg ? cfg->auto_ppm_snr_db : 6.0, cb_auto_ppm_snr, v);
 }
 
 void
 act_auto_ppm_pwr_prompt(void* v) {
-    double d = env_get_double("DSD_NEO_AUTO_PPM_PWR_DB", -80.0);
-    ui_prompt_open_double_async("Auto-PPM min power (dB)", d, cb_auto_ppm_pwr, v);
+    const dsdneoRuntimeConfig* cfg = dsd_neo_get_config();
+    ui_prompt_open_double_async("Auto-PPM min power (dB)", cfg ? cfg->auto_ppm_pwr_db : -80.0, cb_auto_ppm_pwr, v);
 }
 
 void
 act_auto_ppm_zeroppm_prompt(void* v) {
-    double p = env_get_double("DSD_NEO_AUTO_PPM_ZEROLOCK_PPM", 0.6);
-    ui_prompt_open_double_async("Auto-PPM zero-lock PPM", p, cb_auto_ppm_zeroppm, v);
+    const dsdneoRuntimeConfig* cfg = dsd_neo_get_config();
+    ui_prompt_open_double_async("Auto-PPM zero-lock PPM", cfg ? cfg->auto_ppm_zerolock_ppm : 0.6, cb_auto_ppm_zeroppm,
+                                v);
 }
 
 void
 act_auto_ppm_zerohz_prompt(void* v) {
-    int h = env_get_int("DSD_NEO_AUTO_PPM_ZEROLOCK_HZ", 60);
-    ui_prompt_open_int_async("Auto-PPM zero-lock Hz", h, cb_auto_ppm_zerohz, v);
+    const dsdneoRuntimeConfig* cfg = dsd_neo_get_config();
+    ui_prompt_open_int_async("Auto-PPM zero-lock Hz", cfg ? cfg->auto_ppm_zerolock_hz : 60, cb_auto_ppm_zerohz, v);
 }
 
+/* The rtl_tcp prompts open on the settings a stream opens with (the published runtime config, issue #1037): 1000 ms of
+   prebuffer, a 4 MiB receive buffer and a 2000 ms receive timeout unless set. */
 void
 act_tcp_prebuf_prompt(void* v) {
-    int ms = env_get_int("DSD_NEO_TCP_PREBUF_MS", 30);
-    ui_prompt_open_int_async("RTL-TCP prebuffer (ms)", ms, cb_tcp_prebuf, v);
+    const dsdneoRuntimeConfig* cfg = dsd_neo_get_config();
+    ui_prompt_open_int_async("RTL-TCP prebuffer (ms)", cfg ? cfg->tcp_prebuf_ms : 1000, cb_tcp_prebuf, v);
 }
 
 void
 act_tcp_rcvbuf_prompt(void* v) {
-    int sz = env_get_int("DSD_NEO_TCP_RCVBUF", 0);
-    ui_prompt_open_int_async("RTL-TCP SO_RCVBUF (0=default)", sz, cb_tcp_rcvbuf, v);
+    const dsdneoRuntimeConfig* cfg = dsd_neo_get_config();
+    ui_prompt_open_int_async("RTL-TCP SO_RCVBUF (bytes; 0=default)", cfg ? cfg->tcp_rcvbuf_bytes : 4 * 1024 * 1024,
+                             cb_tcp_rcvbuf, v);
 }
 
 void
 act_tcp_rcvtimeo_prompt(void* v) {
-    int ms = env_get_int("DSD_NEO_TCP_RCVTIMEO", 0);
-    ui_prompt_open_int_async("RTL-TCP SO_RCVTIMEO (ms; 0=off)", ms, cb_tcp_rcvtimeo, v);
+    const dsdneoRuntimeConfig* cfg = dsd_neo_get_config();
+    ui_prompt_open_int_async("RTL-TCP SO_RCVTIMEO (ms; 0=default)", cfg ? cfg->tcp_rcvtimeo_ms : 2000, cb_tcp_rcvtimeo,
+                             v);
 }
 
 // ---- P25 follower numeric settings ----
@@ -1315,50 +1335,27 @@ act_prompt_p25_num(void* v, const char* env_name, const char* title, double defv
     ui_prompt_open_double_async(title, defv, cb_set_p25_num, pc);
 }
 
+/* The P25 timing prompts open on the settings in force, as the decoder reads them (issue #1037): VC grace is 0.75 s
+   and the Phase 1 error hold is off unless set. The CC hunt grace and grant timeout have no row: the P25 state machine
+   copies them only when it initialises, which a running session has no dependable point for. */
 void
 act_set_p25_vc_grace(void* v) {
-    act_prompt_p25_num(v, "DSD_NEO_P25_VC_GRACE", "P25: VC grace seconds", env_get_double("DSD_NEO_P25_VC_GRACE", 0));
-}
-
-void
-act_set_p25_min_follow(void* v) {
-    act_prompt_p25_num(v, "DSD_NEO_P25_MIN_FOLLOW_DWELL", "P25: Min follow dwell (s)",
-                       env_get_double("DSD_NEO_P25_MIN_FOLLOW_DWELL", 0));
-}
-
-void
-act_set_p25_grant_voice(void* v) {
-    act_prompt_p25_num(v, "DSD_NEO_P25_GRANT_VOICE_TO", "P25: Grant->Voice timeout (s)",
-                       env_get_double("DSD_NEO_P25_GRANT_VOICE_TO", 0));
-}
-
-void
-act_set_p25_cc_grace(void* v) {
-    act_prompt_p25_num(v, "DSD_NEO_P25_CC_GRACE", "P25: CC hunt grace (s)", env_get_double("DSD_NEO_P25_CC_GRACE", 0));
-}
-
-void
-act_set_p25_force_extra(void* v) {
-    act_prompt_p25_num(v, "DSD_NEO_P25_FORCE_RELEASE_EXTRA", "P25: Safety-net extra (s)",
-                       env_get_double("DSD_NEO_P25_FORCE_RELEASE_EXTRA", 0));
-}
-
-void
-act_set_p25_force_margin(void* v) {
-    act_prompt_p25_num(v, "DSD_NEO_P25_FORCE_RELEASE_MARGIN", "P25: Safety-net margin (s)",
-                       env_get_double("DSD_NEO_P25_FORCE_RELEASE_MARGIN", 0));
+    const dsdneoRuntimeConfig* cfg = dsd_neo_get_config();
+    act_prompt_p25_num(v, "DSD_NEO_P25_VC_GRACE", "P25: VC grace seconds", cfg ? cfg->p25_vc_grace_s : 0.75);
 }
 
 void
 act_set_p25_p1_err_pct(void* v) {
+    const dsdneoRuntimeConfig* cfg = dsd_neo_get_config();
     act_prompt_p25_num(v, "DSD_NEO_P25P1_ERR_HOLD_PCT", "P25p1: Error-hold percent",
-                       env_get_double("DSD_NEO_P25P1_ERR_HOLD_PCT", 0));
+                       (cfg && cfg->p25p1_err_hold_pct_is_set) ? cfg->p25p1_err_hold_pct : 0.0);
 }
 
 void
 act_set_p25_p1_err_sec(void* v) {
+    const dsdneoRuntimeConfig* cfg = dsd_neo_get_config();
     act_prompt_p25_num(v, "DSD_NEO_P25P1_ERR_HOLD_S", "P25p1: Error-hold seconds",
-                       env_get_double("DSD_NEO_P25P1_ERR_HOLD_S", 0));
+                       (cfg && cfg->p25p1_err_hold_s_is_set) ? cfg->p25p1_err_hold_s : 0.0);
 }
 
 // ---- IO actions ----
@@ -2149,7 +2146,7 @@ rtl_toggle_tuner_autogain(void* v) {
         const dsdneoRuntimeConfig* cfg = dsd_neo_get_config();
         int on = (cfg && cfg->tuner_autogain_enable) ? 1 : 0;
         ui_env_override("DSD_NEO_TUNER_AUTOGAIN", on ? "0" : "1");
-        env_reparse_runtime_cfg();
+        (void)reparse_or_report();
     }
 }
 
