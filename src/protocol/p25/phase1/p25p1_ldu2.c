@@ -51,6 +51,7 @@
 #include "dsd-neo/core/secret_redaction.h"
 #include "dsd-neo/core/state_fwd.h"
 #include "p25p1_current_call.h"
+#include "p25p1_sidext.h"
 
 static void
 build_ldu2_rs_reliability(const P25P1SoftDibit* soft_dibits, uint8_t data_reliab[16], uint8_t parity_reliab[8]) {
@@ -495,6 +496,8 @@ processLDU2(dsd_opts* opts, dsd_state* state) {
 
     Ldu2Frame frame = {0};
     const uint32_t carrier_seq = state->carrier_seq;
+    /* Where this LDU2 stands: its sync and NID are read, nothing of its body yet. */
+    const dsd_p25p1_unit_place entry = dsd_state_p25p1_unit_place_now(state);
     ldu2_collect_voice_symbols(opts, state, &frame);
     ldu2_consume_trailing_status(opts, state);
     if (dsd_state_frame_read_lost(state, carrier_seq)) {
@@ -502,11 +505,15 @@ processLDU2(dsd_opts* opts, dsd_state* state) {
            read whole by the seventh voice frame but decodes only now, so it would publish the carrier left's
            algorithm, key and MI after the boundary ended that call: the encryption sync and low-speed data are
            dropped, as on a sync loss, and the MI is not advanced for a superframe that will not follow. So are those
-           of an LDU an input interruption cut, whose rest is erasures the reader stood in. */
+           of an LDU an input interruption cut, whose rest is erasures the reader stood in. A voice user waiting for
+           its Source ID Extension waits no longer (issue #1062). */
+        dsd_state_p25p1_sidext_clear(state);
         state->xl_is_hdu = 0;
         DSD_FPRINTF(stderr, "\n");
         return;
     }
+    /* Read whole: a voice user waiting for its Source ID Extension waits on only past its own superframe's LDU2. */
+    p25p1_sidext_note_ldu2(state, &entry);
     const unsigned int soft_rs_before = state->p25_p1_soft_rs_ok;
     frame.irrecoverable_errors = ldu2_run_fec(state, frame.hex_data, frame.hex_parity, frame.soft_dibits);
     if (frame.irrecoverable_errors == 0 && dsd_receive_allows(opts, state, DSD_SYNC_P25P1_POS, 0)) {

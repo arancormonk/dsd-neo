@@ -64,6 +64,8 @@ static int g_lsd_soft_result = 1;
 static int g_lcw_calls;
 /* state->p25_p1_lcw_soft as the last p25_lcw() call found it. */
 static int g_lcw_soft_seen = -1;
+static dsd_p25p1_unit_place g_lcw_entry; /* the entry place the last link control was handed */
+static int g_lcw_entry_given;
 static int g_policy_make_calls;
 static int g_policy_learn_calls;
 static int g_soft_dibit_value;
@@ -198,6 +200,9 @@ process_IMBE(dsd_opts* opts, dsd_state* state, int* status_count) {
     if (g_imbe_calls == g_interrupt_at_imbe && state != NULL) {
         state->input_interrupted = 1;
     }
+    if (state != NULL) {
+        state->symbol_clock += 72U; /* a voice frame's dibits, so a place taken after the read differs from the entry */
+    }
     g_imbe_calls++;
     return (state != NULL && state->input_interrupted) ? 0 : g_imbe_dispatched;
 }
@@ -231,11 +236,16 @@ read_and_correct_hex_word(dsd_opts* opts, dsd_state* state, char* hex, int* stat
 }
 
 void
-p25_lcw(dsd_opts* opts, dsd_state* state, uint8_t LCW_bits[], uint8_t irrecoverable_errors) {
+p25_lcw_at(dsd_opts* opts, dsd_state* state, uint8_t LCW_bits[], uint8_t irrecoverable_errors,
+           const dsd_p25p1_unit_place* entry) {
     (void)opts;
     (void)LCW_bits;
     (void)irrecoverable_errors;
     g_lcw_soft_seen = state->p25_p1_lcw_soft;
+    g_lcw_entry_given = entry != NULL;
+    if (entry != NULL) {
+        g_lcw_entry = *entry;
+    }
     g_lcw_calls++;
 }
 
@@ -294,6 +304,8 @@ reset_hook_counters(void) {
     g_soft_rs_result = 0;
     g_lsd_soft_result = 1;
     g_lcw_calls = 0;
+    g_lcw_entry_given = 0;
+    DSD_MEMSET(&g_lcw_entry, 0, sizeof(g_lcw_entry));
     g_policy_make_calls = 0;
     g_policy_learn_calls = 0;
     g_soft_dibit_value = 0;
@@ -587,11 +599,18 @@ test_ldu1_lcw_output_dispatch(void) {
     DSD_MEMSET(&state, 0, sizeof(state));
     reset_hook_counters();
 
-    p25p1_ldu1_handle_lcw_output(&opts, &state, lcw_bits, 0);
+    const dsd_p25p1_unit_place entry = {.clock = 4321U, .rx_gen = 7U, .clock_epoch = 2U, .carrier_seq = 3U};
+    p25p1_ldu1_handle_lcw_output(&opts, &state, lcw_bits, 0, &entry);
     rc |= expect_int("LCW dispatch on good FEC", g_lcw_calls, 1);
+    rc |= expect_int("LCW dispatch hands the LDU1's entry", g_lcw_entry_given, 1);
+    rc |= expect_int("LCW dispatch hands the entry clock", (int)g_lcw_entry.clock, 4321);
 
-    p25p1_ldu1_handle_lcw_output(&opts, &state, lcw_bits, 1);
+    /* Issue #1062: a link control that fails FEC was still the one a waiting Source ID Extension request was due in. */
+    state.p25_p1_sidext.call_epoch = 9U;
+    state.p25_p1_sidext.ldu2_seen = 1U;
+    p25p1_ldu1_handle_lcw_output(&opts, &state, lcw_bits, 1, &entry);
     rc |= expect_int("LCW dispatch suppressed on FEC error", g_lcw_calls, 1);
+    rc |= expect_int("LCW FEC error drops the extension request", (int)state.p25_p1_sidext.call_epoch, 0);
     return rc;
 }
 
@@ -836,13 +855,23 @@ test_ldu1_split_by_a_carrier_boundary_publishes_no_link_control(void) {
     DSD_MEMSET(&opts, 0, sizeof(opts));
     DSD_MEMSET(&state, 0, sizeof(state));
     reset_hook_counters();
+    state.symbol_clock = 10000U;
+    state.symbol_clock_epoch = 4U;
+    state.carrier_seq = 5U;
     processLDU1(&opts, &state);
     rc |= expect_int("whole LDU1 reads nine voice frames", g_imbe_calls, 9);
     rc |= expect_int("whole LDU1 checks its link control", (int)state.p25_p1_voice_fec_ok, 1);
     rc |= expect_int("whole LDU1 publishes its link control", g_lcw_calls, 1);
+    /* Issue #1062: the link control is handed the place the LDU1 was entered at, not where its read ended. */
+    rc |= expect_int("whole LDU1 hands its entry", g_lcw_entry_given, 1);
+    rc |= expect_int("whole LDU1 entry clock", (int)g_lcw_entry.clock, 10000);
+    rc |= expect_int("whole LDU1 entry clock epoch", (int)g_lcw_entry.clock_epoch, 4);
+    rc |= expect_int("whole LDU1 entry carrier", (int)g_lcw_entry.carrier_seq, 5);
+    rc |= expect_int("whole LDU1 read past its entry", state.symbol_clock > 10000U, 1);
 
     DSD_MEMSET(&state, 0, sizeof(state));
     reset_hook_counters();
+    state.p25_p1_sidext.call_epoch = 9U;
     g_boundary_at_imbe = 7; /* the eighth voice frame: the link control and its parity were read before it */
     processLDU1(&opts, &state);
     rc |= expect_int("split LDU1 moved the carrier count", (int)state.carrier_seq, 1);
@@ -850,6 +879,7 @@ test_ldu1_split_by_a_carrier_boundary_publishes_no_link_control(void) {
     rc |= expect_int("split LDU1 checks no link control", (int)(state.p25_p1_voice_fec_ok + state.p25_p1_voice_fec_err),
                      0);
     rc |= expect_int("split LDU1 publishes no link control", g_lcw_calls, 0);
+    rc |= expect_int("split LDU1 drops the extension request", (int)state.p25_p1_sidext.call_epoch, 0);
     rc |= expect_int("split LDU1 refreshes no voice activity", (int)state.last_vc_sync_time, 0);
     return rc;
 }
@@ -876,6 +906,7 @@ test_ldu1_cut_by_an_input_interruption_plays_and_publishes_nothing_after_the_cut
     DSD_MEMSET(&state, 0, sizeof(state));
     state.p25_crypto_state[0] = DSD_P25_CRYPTO_CLEAR;
     reset_hook_counters();
+    state.p25_p1_sidext.call_epoch = 9U;
     g_interrupt_at_imbe = 0;
     processLDU1(&opts, &state);
     rc |= expect_int("LDU1 cut in its first voice frame still reads the frame", g_imbe_calls, 9);
@@ -884,6 +915,8 @@ test_ldu1_cut_by_an_input_interruption_plays_and_publishes_nothing_after_the_cut
     rc |= expect_int("LDU1 cut in its first voice frame checks no link control",
                      (int)(state.p25_p1_voice_fec_ok + state.p25_p1_voice_fec_err), 0);
     rc |= expect_int("LDU1 cut in its first voice frame publishes no link control", g_lcw_calls, 0);
+    rc |= expect_int("LDU1 cut in its first voice frame drops the extension request",
+                     (int)state.p25_p1_sidext.call_epoch, 0);
     rc |= expect_int("LDU1 cut in its first voice frame refreshes no voice activity", (int)state.last_vc_sync_time, 0);
 
     DSD_MEMSET(&state, 0, sizeof(state));

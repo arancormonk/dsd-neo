@@ -24,6 +24,7 @@ extern "C" {
 #endif
 
 struct dsd_event_closing_call;
+struct dsd_p25p1_unit_place;
 
 /**
  * Decode an LCW carried by an active-call data unit such as LDU1.
@@ -33,6 +34,16 @@ struct dsd_event_closing_call;
  * checked position; issue #800), as a soft-erasure retry does.
  */
 void p25_lcw(dsd_opts* opts, dsd_state* state, uint8_t lcw_bits[], uint8_t irrecoverable_errors);
+
+/**
+ * p25_lcw() for the link control of the LDU1 whose decoder was entered at @p entry
+ * (dsd_state_p25p1_unit_place_now()). Only such a link control asks for a Source ID Extension or answers a request:
+ * the extension is the next link control after a voice user that requires one, so it pairs only from the LDU1 one
+ * superframe after the request's, read on the same stream with the LDU2 between them (issue #1062). Every link control
+ * takes the waiting request, whether it answers it or not. A NULL @p entry decodes as p25_lcw().
+ */
+void p25_lcw_at(dsd_opts* opts, dsd_state* state, uint8_t lcw_bits[], uint8_t irrecoverable_errors,
+                const struct dsd_p25p1_unit_place* entry);
 
 /**
  * Decode an LCW carried by a TDULC terminator.
@@ -47,7 +58,8 @@ void p25_lcw(dsd_opts* opts, dsd_state* state, uint8_t lcw_bits[], uint8_t irrec
  * talker lookups speak for the open P25 Phase 1 call, or for the ended one
  * whose epoch is @p ended_epoch: the call this TDULC ended, or the one the
  * TDULC it repeats ended (0: none). An older ended call the slot still holds is
- * not its call. @p irrecoverable_errors is the RS verdict, as for p25_lcw().
+ * not its call. @p irrecoverable_errors is the RS verdict, as for p25_lcw(). A TDULC ends the wait for a Source ID
+ * Extension, and its own extension pairs with nothing: the call it would name has ended (issue #1062).
  */
 void p25_lcw_from_tdulc(dsd_opts* opts, dsd_state* state, uint8_t lcw_bits[], uint8_t irrecoverable_errors,
                         const struct dsd_event_closing_call* closing, uint64_t ended_epoch);

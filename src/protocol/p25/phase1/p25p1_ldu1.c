@@ -308,14 +308,18 @@ p25p1_ldu1_build_lcw_buffers(const uint8_t lcformat[9], const uint8_t mfid[9], c
     dsd_unpack_bytes_to_bits(LCW_bytes, 9U, LCW_bits, 72U, 9U);
 }
 
+/* The link control of the LDU1 entered at @p entry. One that does not decode was still this LDU1's, so a voice user
+   waiting for its Source ID Extension waits no longer: the extension was due here (issue #1062). */
 static void
-p25p1_ldu1_handle_lcw_output(dsd_opts* opts, dsd_state* state, uint8_t LCW_bits[72], int irrecoverable_errors) {
+p25p1_ldu1_handle_lcw_output(dsd_opts* opts, dsd_state* state, uint8_t LCW_bits[72], int irrecoverable_errors,
+                             const dsd_p25p1_unit_place* entry) {
     if (irrecoverable_errors == 0) {
         DSD_FPRINTF(stderr, "%s", KYEL);
-        p25_lcw(opts, state, LCW_bits, 0);
+        p25_lcw_at(opts, state, LCW_bits, 0, entry);
         DSD_FPRINTF(stderr, "%s", KNRM);
         return;
     }
+    dsd_state_p25p1_sidext_clear(state);
     DSD_FPRINTF(stderr, "%s", KRED);
     DSD_FPRINTF(stderr, " LCW FEC ERR ");
     DSD_FPRINTF(stderr, "%s\n", KNRM);
@@ -473,6 +477,8 @@ processLDU1(dsd_opts* opts, dsd_state* state) {
     p25p1_ldu1_init_decode_ctx(state, &ctx);
 
     const uint32_t carrier_seq = state->carrier_seq;
+    /* Where this LDU1 stands: its sync and NID are read, nothing of its body yet. */
+    const dsd_p25p1_unit_place entry = dsd_state_p25p1_unit_place_now(state);
     p25p1_ldu1_collect_voice_and_data(opts, state, &ctx);
     if (opts->errorbars == 1) {
         DSD_FPRINTF(stderr, "\n");
@@ -486,7 +492,9 @@ processLDU1(dsd_opts* opts, dsd_state* state) {
         /* The carrier boundary moved the carrier count while the LDU was read (issue #575). The link control is read
            whole by the seventh voice frame but decodes only now, so it would publish the carrier left's call after the
            boundary ended it: the link control and low-speed data are dropped, as on a sync loss. So are those of an
-           LDU an input interruption cut, whose rest is erasures the reader stood in. */
+           LDU an input interruption cut, whose rest is erasures the reader stood in. No voice user's Source ID
+           Extension is answered either (issue #1062). */
+        dsd_state_p25p1_sidext_clear(state);
         return;
     }
     const unsigned int soft_rs_before = state->p25_p1_soft_rs_ok;
@@ -507,7 +515,7 @@ processLDU1(dsd_opts* opts, dsd_state* state) {
     p25p1_ldu1_build_lcw_buffers(lcformat, mfid, lcinfo, LCW_bytes, LCW_bits);
     // Only the hard decode checks the link control; p25p1_ldu1_apply_rs_fec() counts each soft-erasure recovery.
     state->p25_p1_lcw_soft = (uint8_t)(state->p25_p1_soft_rs_ok != soft_rs_before);
-    p25p1_ldu1_handle_lcw_output(opts, state, LCW_bits, irrecoverable_errors);
+    p25p1_ldu1_handle_lcw_output(opts, state, LCW_bits, irrecoverable_errors, &entry);
     state->p25_p1_lcw_soft = 0U;
 
     p25p1_ldu1_correct_lsd(state, &ctx);

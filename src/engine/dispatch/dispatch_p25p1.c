@@ -510,6 +510,11 @@ p25p1_handle_unknown_duid(dsd_opts* opts, dsd_state* state, uint8_t duid) {
 static int DSD_ATTR_USED
 p25p1_dispatch_by_duid(dsd_opts* opts, dsd_state* state, uint8_t duid) {
     p25p1_clear_pdu_summary_display(state);
+    /* A voice user's Source ID Extension comes in the next LDU1, past the LDU2 between them (issue #1062): any other
+       data unit, one whose NID failed included, ends the wait. */
+    if (duid != P25P1_DUID_LDU1 && duid != P25P1_DUID_LDU2) {
+        dsd_state_p25p1_sidext_clear(state);
+    }
 
     int tsbk_crc_passed = 0;
     switch (duid) {

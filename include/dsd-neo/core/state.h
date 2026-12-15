@@ -647,6 +647,33 @@ typedef struct {
     dsd_position_origin origin;
 } p25_p1_harris_gps_part_a;
 
+/**
+ * Where a P25 Phase 1 data unit stands (issue #1062): the symbol clock its sync and NID were read at, and the stream it
+ * was read on (the clock epoch, the carrier and the reception generation, dsd_state_reception_generation()), captured
+ * together as its decoder is entered.
+ */
+typedef struct dsd_p25p1_unit_place {
+    uint64_t clock;
+    uint64_t rx_gen;
+    uint32_t clock_epoch;
+    uint32_t carrier_seq;
+} dsd_p25p1_unit_place;
+
+/**
+ * A P25 Phase 1 voice user that requires a Source ID Extension (LCO $49, TIA-102.AABF-D §7.3.1, §7.3.29), waiting for
+ * it (issue #1062): the extension must be the next link control, so only the next LDU1's, one superframe on with the
+ * LDU2 between them read, can be it. Set by a hard-decoded LDU1 voice user whose accepted start left slot 0 on its own
+ * call with no source; taken and cleared by the next link control of any kind, and cleared by any data unit but an
+ * LDU1 or LDU2 (dispatch_p25p1.c), by an LDU1 whose link control is not decoded, and by an LDU2 out of place.
+ */
+typedef struct {
+    uint64_t call_epoch;        /* the call the voice user left open; 0: no request */
+    uint32_t target;            /* that call's target */
+    uint8_t kind;               /* that call's dsd_call_kind */
+    uint8_t ldu2_seen;          /* the LDU2 one data unit after the request's LDU1 was read */
+    dsd_p25p1_unit_place place; /* the requesting LDU1's */
+} dsd_p25p1_sidext_request;
+
 /** Fragments in one Kenwood NXDN talker alias, and the text octets they carry (the last two octets of fragment 4 are
  * not text). */
 #define NXDN_ALIAS_FRAGMENTS  4
@@ -2776,6 +2803,7 @@ struct dsd_state {
        voice-user identity are not checked provenance (issue #800, spec 2.20). */
     uint8_t p25_p1_lcw_soft;
     p25_p1_harris_gps_part_a p25_p1_harris_part_a; /* L3Harris GPS Part A waiting for its Part B */
+    dsd_p25p1_sidext_request p25_p1_sidext;        /* a voice user waiting for its Source ID Extension (issue #1062) */
     /* The identity a P25 Phase 1 voice-user link control (LCO 0x00, 0x03, Motorola LCGRGR) that passed a hard RS decode
        named for slot 0's ACTIVE Phase 1 call: the evidence a GPS link control of that call borrows its source, target
        and group flag by (dsd_position_attribution_grant()). Cleared by every HDU. */
@@ -3996,6 +4024,24 @@ dsd_state_reception_generation(const dsd_state* state) {
 static inline int
 dsd_state_frame_read_lost(const dsd_state* state, uint32_t carrier_seq) {
     return state->carrier_seq != carrier_seq || state->input_interrupted != 0;
+}
+
+/** Where a P25 Phase 1 data unit entered now stands (dsd_p25p1_unit_place). Decoder thread. */
+static inline dsd_p25p1_unit_place
+dsd_state_p25p1_unit_place_now(const dsd_state* state) {
+    dsd_p25p1_unit_place place;
+    place.clock = state->symbol_clock;
+    place.rx_gen = dsd_state_reception_generation(state);
+    place.clock_epoch = state->symbol_clock_epoch;
+    place.carrier_seq = state->carrier_seq;
+    return place;
+}
+
+/** Drops the P25 Phase 1 Source ID Extension request (dsd_state::p25_p1_sidext). Decoder thread. */
+static inline void
+dsd_state_p25p1_sidext_clear(dsd_state* state) {
+    state->p25_p1_sidext.call_epoch = 0U;
+    state->p25_p1_sidext.ldu2_seen = 0U;
 }
 
 /**

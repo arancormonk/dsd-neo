@@ -44,6 +44,7 @@
 #include "p25_heard_tg.h"
 #include "p25_unit_activity.h"
 #include "phase1/p25p1_current_call.h"
+#include "phase1/p25p1_sidext.h"
 
 static void
 p25_lcw_publish_activity(dsd_state* state, uint8_t index, dsd_call_kind kind, uint64_t target, uint64_t source,
@@ -125,6 +126,8 @@ typedef struct p25_lcw_ctx {
     int is_standard_mfid;
     const dsd_event_closing_call* closing; /* the call the TDULC carrying this LC ended; NULL otherwise */
     uint64_t ended_epoch;                  /* TDULC: the call it ended, or whose end it repeats (0: none) */
+    const dsd_p25p1_unit_place* entry;     /* where the LDU1 carrying this LC was entered; NULL otherwise */
+    dsd_p25p1_sidext_request sidext;       /* the Source ID Extension request this LC took (issue #1062) */
 } p25_lcw_ctx;
 
 typedef void (*p25_lcw_handler_fn)(p25_lcw_ctx* ctx);
@@ -133,6 +136,14 @@ typedef struct p25_lcw_handler_entry {
     uint8_t key;
     p25_lcw_handler_fn fn;
 } p25_lcw_handler_entry;
+
+/* The first bit of the service options octet (TIA-102.AABF-D §7.3): octet 2 in $00, $03, $44, $46 and $4A (§7.3.29:
+ * octet 1 is Reserved and S there), octet 1 in the Unit to Unit Answer Request $45 (§7.3.5: octet 2 is Reserved and
+ * S). A format without the octet reads octet 2, which only the unknown format's printout shows. */
+static int
+p25_lcw_service_options_bit(uint8_t lc_format) {
+    return lc_format == 0x45 ? 8 : 16;
+}
 
 static int
 p25_lcw_format_has_service_options(uint8_t lc_format) {
@@ -299,6 +310,49 @@ p25_lcw_drop_alias_unless_continued(const p25_lcw_ctx* ctx, const dsd_call_snaps
     }
 }
 
+/* Whether @p call, slot 0's open Phase 1 call after a voice user's accepted start (NULL: none), is the voice user's own:
+ * of its @p kind, with its nonzero @p target. A start the trunk state machine accepted may still publish no call (a
+ * conventional voice user naming target 0 publishes none), leaving another call open. */
+static int
+p25_lcw_call_is_voice_users(const dsd_call_snapshot* call, dsd_call_kind kind, uint32_t target) {
+    return call != NULL && target != 0U && call->kind == kind && call->ota_target_id == (uint64_t)target;
+}
+
+/* Whether the encrypted service option of a voice user whose start was accepted speaks for slot 0: under a trunk
+ * assignment the tuned channel's traffic is the assignment's; otherwise only when the start left the voice user's own
+ * call open. A start that published none must not mark the crypto of another call that is open pending, which mutes
+ * it (issue #1062). */
+static int
+p25_lcw_start_speaks_for_slot(const dsd_call_snapshot* call, dsd_call_kind kind, uint32_t target) {
+    return p25_sm_get_ctx()->state == P25_SM_TUNED || p25_lcw_call_is_voice_users(call, kind, target);
+}
+
+/* Whether @p call has no source a Source ID Extension could replace: none at all, neither a checked literal 0 (issue
+ * #1036) nor a call that has no source field by design (issue #1041), either of which a source would end. */
+static int
+p25_lcw_call_source_fillable(const dsd_call_snapshot* call) {
+    return call->ota_source_id == 0U && call->source_zero_checked == 0U && call->source_absent == 0U;
+}
+
+/* A voice user that requires a Source ID Extension (TIA-102.AABF-D §7.3.1 S=1, §7.3.29; @p source_local 0) asks for it
+ * (dsd_state::p25_p1_sidext) when the extension could tell anything: decoded hard from an LDU1 whose stream still holds,
+ * its accepted start left its own call (@p call) open with no source. Any other voice user asks for nothing; the
+ * request this link control took was dropped on its way in. */
+static void
+p25_lcw_request_source_extension(const p25_lcw_ctx* ctx, const dsd_call_snapshot* call, dsd_call_kind kind,
+                                 uint32_t target, int source_local) {
+    if (source_local || ctx->entry == NULL || !ctx->lc_hard || !p25_lcw_call_is_voice_users(call, kind, target)
+        || !p25_lcw_call_source_fillable(call) || !p25p1_sidext_stream_holds(ctx->state, ctx->entry)) {
+        return;
+    }
+    dsd_p25p1_sidext_request* req = &ctx->state->p25_p1_sidext;
+    req->call_epoch = call->epoch;
+    req->target = target;
+    req->kind = (uint8_t)kind;
+    req->ldu2_seen = 0U;
+    req->place = *ctx->entry;
+}
+
 static int
 p25_lcw_accept_private_voice_user(p25_lcw_ctx* ctx, uint32_t target, uint32_t source, int source_local) {
     ctx->state->dmr_so = ctx->lc_svcopt;
@@ -311,7 +365,10 @@ p25_lcw_accept_private_voice_user(p25_lcw_ctx* ctx, uint32_t target, uint32_t so
     if (!accepted) {
         return 0;
     }
-    p25_lcw_mark_encrypted_voice_pending(ctx, 0, 0);
+    p25_lcw_request_source_extension(ctx, open ? &call : NULL, DSD_CALL_KIND_PRIVATE_VOICE, target, source_local);
+    if (p25_lcw_start_speaks_for_slot(open ? &call : NULL, DSD_CALL_KIND_PRIVATE_VOICE, target)) {
+        p25_lcw_mark_encrypted_voice_pending(ctx, 0, 0);
+    }
     return 1;
 }
 
@@ -339,7 +396,10 @@ p25_lcw_accept_group_voice_user(p25_lcw_ctx* ctx, uint16_t group, uint32_t sourc
     if (open && ctx->lc_hard) {
         p25_heard_tg_note(ctx->opts, ctx->state, 0U, &call, group, regroup);
     }
-    p25_lcw_mark_encrypted_voice_pending(ctx, group, 1);
+    p25_lcw_request_source_extension(ctx, open ? &call : NULL, DSD_CALL_KIND_GROUP_VOICE, group, source_local);
+    if (p25_lcw_start_speaks_for_slot(open ? &call : NULL, DSD_CALL_KIND_GROUP_VOICE, group)) {
+        p25_lcw_mark_encrypted_voice_pending(ctx, group, 1);
+    }
     return 1;
 }
 
@@ -620,65 +680,65 @@ p25_lcw_handle_format_47(p25_lcw_ctx* ctx) {
     DSD_FPRINTF(stderr, " Telephone Interconnect Answer Request");
 }
 
-/* A full SUID (WACN, System ID, unit) naming the open Phase 1 call's talker (the Source ID Extension $49, Tait's
- * Subscriber FQ-SUID): the call takes the unit ID for display, or, naming another talker than the call's, opens a new
- * call that carries the live crypto instead of claiming it. A home of another system, or one not known yet, is no
- * local radio: the trunk state machine's record withdraws the source's verdict, even when the number is the one a local
- * voice user checked, so no alias is learned for it (dsd_call_state_source_learnable()). */
-/* A special address as a full SUID's unit ($FFFFFC-$FFFFFF) names no radio (issue #1041): the call it rides on, open
- * (an LDU1) or the one its TDULC ended, keeps its source for display and loses its checked verdict, as for a voice user
- * naming one (p25_sm_note_call_identity() reads the raw value as a placeholder; on an ended call it takes the mirrored
- * verdict away). */
-static void
-p25_lcw_withdraw_for_special_suid(const p25_lcw_ctx* ctx, uint32_t src) {
-    dsd_call_snapshot call;
-    const int open = p25p1_current_call(ctx->state, &call);
-    const int ended = !open && ctx->ended_epoch != 0U && dsd_call_state_get(ctx->state, 0U, &call) > 0
-                      && call.epoch == ctx->ended_epoch;
-    if ((open || ended) && call.ota_target_id <= UINT32_MAX) {
-        p25_sm_note_call_identity(ctx->state, 0, src, (uint32_t)call.ota_target_id,
-                                  call.kind == DSD_CALL_KIND_GROUP_VOICE, 0U, 0U);
+/* The P25 Phase 1 call a link control naming a full SUID speaks for: slot 0's open call (an LDU1), or the call the
+ * TDULC carrying it ended (ctx->ended_epoch). */
+static int
+p25_lcw_suid_call(const p25_lcw_ctx* ctx, dsd_call_snapshot* call) {
+    if (p25p1_current_call(ctx->state, call)) {
+        return 1;
     }
+    return ctx->ended_epoch != 0U && dsd_call_state_get(ctx->state, 0U, call) > 0 && call->epoch == ctx->ended_epoch
+           && DSD_SYNC_IS_P25P1(call->protocol);
 }
 
+/* Whether the Source ID Extension $49 now decoding answers the request this link control took (issue #1062): the next
+ * link control after the voice user that required it, so the LDU1 one superframe after that voice user's, read hard on
+ * the same stream with the LDU2 between them, still on the voice user's call (@p call), which still has no source. The
+ * full SUID names a radio of a known system: WACN, System ID and unit all set, the unit no special address. */
+static int
+p25_lcw_source_extension_pairs(const p25_lcw_ctx* ctx, uint32_t wacn, uint16_t sysid, uint32_t src,
+                               dsd_call_snapshot* call) {
+    const dsd_p25p1_sidext_request* req = &ctx->sidext;
+    if (req->call_epoch == 0U || req->ldu2_seen == 0U || ctx->entry == NULL || !ctx->lc_hard || wacn == 0U
+        || sysid == 0U || !p25_source_id_is_subscriber(src)) {
+        return 0;
+    }
+    if (!p25p1_sidext_place_follows(&req->place, ctx->entry, 2U) || !p25p1_sidext_stream_holds(ctx->state, ctx->entry)
+        || !p25p1_current_call(ctx->state, call)) {
+        return 0;
+    }
+    return call->epoch == req->call_epoch && (uint8_t)call->kind == req->kind && call->ota_target_id == req->target
+           && p25_lcw_call_source_fillable(call);
+}
+
+/* A Source ID Extension answering its voice user gives that call, which had no source, the talker's unit ID: the same
+ * call, a source that is not a local address and is never checked (as the voice user that asked for it named it), the
+ * trunk assignment's absent source filled the same way. It never replaces a source or splits a call. */
 static void
-p25_lcw_note_full_suid_source(const p25_lcw_ctx* ctx, uint32_t wacn, uint16_t sysid, uint32_t src) {
-    if (src != 0U && !p25_source_id_is_subscriber(src)) {
-        p25_lcw_withdraw_for_special_suid(ctx, src);
-        return;
-    }
-    dsd_call_snapshot call;
-    if (src == 0U || !p25p1_current_call(ctx->state, &call)) {
-        return;
-    }
-    /* No service options, emergency flag or priority: the $49 carries none. The same call keeps its own; a new talker's
-     * call has only what its own voice users publish, never its predecessor's (p25_crypto_carried_classification()). */
+p25_lcw_fill_call_source(const p25_lcw_ctx* ctx, const dsd_call_snapshot* call, uint32_t src) {
+    /* No service options, emergency flag or priority: the $49 carries none, and the call keeps its own. */
     const dsd_call_observation observation = {
-        .protocol = call.protocol,
+        .protocol = call->protocol,
         .slot = 0U,
-        .kind = call.kind,
-        .ota_target_id = call.ota_target_id,
-        .policy_target_id = call.policy_target_id,
+        .kind = call->kind,
+        .ota_target_id = call->ota_target_id,
+        .policy_target_id = call->policy_target_id,
         .ota_source_id = src,
-        .channel = call.channel,
-        .frequency_hz = call.frequency_hz,
+        .channel = call->channel,
+        .frequency_hz = call->frequency_hz,
     };
     (void)dsd_call_state_observe(ctx->state, &observation, DSD_CALL_BOUNDARY_CONTINUE);
-    dsd_call_snapshot current;
-    if (dsd_call_state_get(ctx->state, 0U, &current) > 0 && current.epoch != call.epoch) {
-        /* Another talker (another radio than the call's, or one after a checked 0, issue #1036) opened a new call
-         * whose predecessor's terminator was missed: the live crypto is still that call's. Decryption keeps it; the
-         * new call does not publish it as its own (as p25_sm_publish_conventional_voice() marks it). */
-        p25_crypto_note_inherited(ctx->state, 0);
-    }
-    if (!p25_sm_suid_home_is_local(ctx->state, wacn, sysid) && call.ota_target_id <= UINT32_MAX) {
-        p25_sm_note_call_identity(ctx->state, 0, src, (uint32_t)call.ota_target_id,
-                                  call.kind == DSD_CALL_KIND_GROUP_VOICE, 0U, 1U);
+    if (call->ota_target_id <= UINT32_MAX) {
+        p25_sm_note_call_identity(ctx->state, 0, src, (uint32_t)call->ota_target_id,
+                                  call->kind == DSD_CALL_KIND_GROUP_VOICE, 0U, 1U);
     }
     dsd_event_sync_slot(ctx->opts, ctx->state, 0U);
     dsd_signal_search_note_call(ctx->state, 0U);
 }
 
+/* Source ID Extension (TIA-102.AABF-D §7.3.32). It names the talker of the voice user that required it, and nothing else:
+ * one after a status update, a message update, an extended function command or a voice user it did not answer leaves
+ * every call as it is (issue #1062). */
 static void
 p25_lcw_handle_format_49(p25_lcw_ctx* ctx) {
     DSD_FPRINTF(stderr, " Source ID Extension -");
@@ -689,7 +749,29 @@ p25_lcw_handle_format_49(p25_lcw_ctx* ctx) {
     if (wacn != 0) {
         ctx->state->p25_src_nid = wacn;
     }
-    p25_lcw_note_full_suid_source(ctx, wacn, sysid, src);
+    dsd_call_snapshot call;
+    if (p25_lcw_source_extension_pairs(ctx, wacn, sysid, src, &call)) {
+        p25_lcw_fill_call_source(ctx, &call, src);
+    }
+}
+
+/* Tait's Subscriber FQ-SUID (MFID $D8 format $01), a full SUID whose meaning and timing no public document gives: it
+ * never names the call's talker. Unless it agrees with the talker the call already holds (the same radio, of this
+ * system), the call it rides on (open, or the one its TDULC ended) loses its talker's checked verdict, so no alias is
+ * learned and no position attributed on a talker in doubt; the call keeps its source for display. The claim names no
+ * source (p25_sm_note_call_identity(): 0, not a local address), so the trunk assignment keeps its own, unchecked. */
+static void
+p25_lcw_note_tait_fq_suid(const p25_lcw_ctx* ctx, uint32_t wacn, uint16_t sysid, uint32_t src) {
+    dsd_call_snapshot call;
+    if (!p25_lcw_suid_call(ctx, &call) || call.ota_target_id > UINT32_MAX) {
+        return;
+    }
+    if (p25_source_id_is_subscriber(src) && call.ota_source_id == src
+        && p25_sm_suid_home_is_local(ctx->state, wacn, sysid)) {
+        return;
+    }
+    p25_sm_note_call_identity(ctx->state, 0, 0U, (uint32_t)call.ota_target_id, call.kind == DSD_CALL_KIND_GROUP_VOICE,
+                              0U, 1U);
 }
 
 static void
@@ -1000,8 +1082,9 @@ p25_lcw_handle_format_69(p25_lcw_ctx* ctx) {
     p25_lcw_update_primary_control_channel(ctx, wacn, sysid, channelt, 1, "P25 LCW NET_STS-EX");
 }
 
+/* Conventional Fallback (TIA-102.AABF-D §7.3.34): LCO 42 with SF=0 and MFID $00 (format $2A), or with SF=1 ($6A). */
 static void
-p25_lcw_handle_format_6a(p25_lcw_ctx* ctx) {
+p25_lcw_handle_conventional_fallback(p25_lcw_ctx* ctx) {
     UNUSED(ctx);
     DSD_FPRINTF(stderr, " Conventional Fallback");
 }
@@ -1021,17 +1104,39 @@ p25_lcw_handle_call_termination(p25_lcw_ctx* ctx) {
 static int
 p25_lcw_dispatch_standard_format(p25_lcw_ctx* ctx) {
     static const p25_lcw_handler_entry handlers[] = {
-        {0x00, p25_lcw_handle_format_00}, {0x03, p25_lcw_handle_format_03}, {0x42, p25_lcw_handle_format_42},
-        {0x44, p25_lcw_handle_format_44}, {0x45, p25_lcw_handle_format_45}, {0x46, p25_lcw_handle_format_46},
-        {0x47, p25_lcw_handle_format_47}, {0x49, p25_lcw_handle_format_49}, {0x4A, p25_lcw_handle_format_4a},
-        {0x50, p25_lcw_handle_format_50}, {0x51, p25_lcw_handle_format_51}, {0x52, p25_lcw_handle_format_52},
-        {0x53, p25_lcw_handle_format_53}, {0x54, p25_lcw_handle_format_54}, {0x55, p25_lcw_handle_format_55},
-        {0x56, p25_lcw_handle_format_56}, {0x57, p25_lcw_handle_format_57}, {0x58, p25_lcw_handle_format_58},
-        {0x59, p25_lcw_handle_format_59}, {0x5A, p25_lcw_handle_format_5a}, {0x5B, p25_lcw_handle_format_5b},
-        {0x5C, p25_lcw_handle_format_5c}, {0x60, p25_lcw_handle_format_60}, {0x61, p25_lcw_handle_format_61},
-        {0x62, p25_lcw_handle_format_62}, {0x63, p25_lcw_handle_format_63}, {0x64, p25_lcw_handle_format_64},
-        {0x65, p25_lcw_handle_format_65}, {0x66, p25_lcw_handle_format_66}, {0x67, p25_lcw_handle_format_67},
-        {0x68, p25_lcw_handle_format_68}, {0x69, p25_lcw_handle_format_69}, {0x6A, p25_lcw_handle_format_6a},
+        {0x00, p25_lcw_handle_format_00},
+        {0x03, p25_lcw_handle_format_03},
+        {0x42, p25_lcw_handle_format_42},
+        {0x44, p25_lcw_handle_format_44},
+        {0x45, p25_lcw_handle_format_45},
+        {0x46, p25_lcw_handle_format_46},
+        {0x47, p25_lcw_handle_format_47},
+        {0x49, p25_lcw_handle_format_49},
+        {0x4A, p25_lcw_handle_format_4a},
+        {0x50, p25_lcw_handle_format_50},
+        {0x51, p25_lcw_handle_format_51},
+        {0x52, p25_lcw_handle_format_52},
+        {0x53, p25_lcw_handle_format_53},
+        {0x54, p25_lcw_handle_format_54},
+        {0x55, p25_lcw_handle_format_55},
+        {0x56, p25_lcw_handle_format_56},
+        {0x57, p25_lcw_handle_format_57},
+        {0x58, p25_lcw_handle_format_58},
+        {0x59, p25_lcw_handle_format_59},
+        {0x5A, p25_lcw_handle_format_5a},
+        {0x5B, p25_lcw_handle_format_5b},
+        {0x5C, p25_lcw_handle_format_5c},
+        {0x60, p25_lcw_handle_format_60},
+        {0x61, p25_lcw_handle_format_61},
+        {0x62, p25_lcw_handle_format_62},
+        {0x63, p25_lcw_handle_format_63},
+        {0x64, p25_lcw_handle_format_64},
+        {0x65, p25_lcw_handle_format_65},
+        {0x66, p25_lcw_handle_format_66},
+        {0x67, p25_lcw_handle_format_67},
+        {0x68, p25_lcw_handle_format_68},
+        {0x69, p25_lcw_handle_format_69},
+        {0x6A, p25_lcw_handle_conventional_fallback},
     };
 
     for (size_t i = 0; i < (sizeof(handlers) / sizeof(handlers[0])); i++) {
@@ -1039,6 +1144,11 @@ p25_lcw_dispatch_standard_format(p25_lcw_ctx* ctx) {
             handlers[i].fn(ctx);
             return 1;
         }
+    }
+
+    if (ctx->lc_format == 0x2A && ctx->lc_mfid == 0x00) {
+        p25_lcw_handle_conventional_fallback(ctx);
+        return 1;
     }
 
     if (ctx->lc_opcode == 0x0F) {
@@ -1397,7 +1507,7 @@ p25_lcw_dispatch_mfid_d8(p25_lcw_ctx* ctx) {
         if (wacn != 0) {
             ctx->state->p25_src_nid = wacn;
         }
-        p25_lcw_note_full_suid_source(ctx, wacn, sysid, src);
+        p25_lcw_note_tait_fq_suid(ctx, wacn, sysid, src);
         return 1;
     }
     return 0;
@@ -1431,7 +1541,8 @@ p25_lcw_handle_unknown_vendor(const p25_lcw_ctx* ctx) {
 
 static void
 p25_lcw_decode(dsd_opts* opts, dsd_state* state, uint8_t lcw_bits[], uint8_t irrecoverable_errors,
-               uint8_t allow_voice_start, const dsd_event_closing_call* closing, uint64_t ended_epoch) {
+               uint8_t allow_voice_start, const dsd_event_closing_call* closing, uint64_t ended_epoch,
+               const dsd_p25p1_unit_place* entry) {
     if (opts == NULL || state == NULL || lcw_bits == NULL) {
         return;
     }
@@ -1444,8 +1555,7 @@ p25_lcw_decode(dsd_opts* opts, dsd_state* state, uint8_t lcw_bits[], uint8_t irr
     ctx.lc_format = (uint8_t)convert_bits_into_output(&lcw_bits[0], 8);
     ctx.lc_opcode = (uint8_t)convert_bits_into_output(&lcw_bits[2], 6);
     ctx.lc_mfid = (uint8_t)convert_bits_into_output(&lcw_bits[8], 8);
-    const int svcopt_offset = ctx.lc_format == 0x4A ? 8 : 16;
-    ctx.lc_svcopt = (uint8_t)convert_bits_into_output(&lcw_bits[svcopt_offset], 8);
+    ctx.lc_svcopt = (uint8_t)convert_bits_into_output(&lcw_bits[p25_lcw_service_options_bit(ctx.lc_format)], 8);
     ctx.lc_pf = lcw_bits[0];
     ctx.lc_sf = lcw_bits[1];
     ctx.allow_voice_start = allow_voice_start;
@@ -1454,6 +1564,11 @@ p25_lcw_decode(dsd_opts* opts, dsd_state* state, uint8_t lcw_bits[], uint8_t irr
     ctx.lc_hard = (uint8_t)(state->p25_p1_lcw_soft == 0U && irrecoverable_errors == 0U);
     ctx.closing = closing;
     ctx.ended_epoch = ended_epoch;
+    /* The Source ID Extension is the next link control after its request: this one, whatever it is, takes the request
+       (issue #1062). */
+    ctx.entry = allow_voice_start ? entry : NULL;
+    ctx.sidext = state->p25_p1_sidext;
+    dsd_state_p25p1_sidext_clear(state);
     ctx.is_standard_mfid = (ctx.lc_sf == 1) || ctx.lc_mfid == 0 || ctx.lc_mfid == 1;
 
     if (ctx.lc_pf == 1) {
@@ -1484,11 +1599,17 @@ p25_lcw_decode(dsd_opts* opts, dsd_state* state, uint8_t lcw_bits[], uint8_t irr
 
 void
 p25_lcw(dsd_opts* opts, dsd_state* state, uint8_t lcw_bits[], uint8_t irrecoverable_errors) {
-    p25_lcw_decode(opts, state, lcw_bits, irrecoverable_errors, 1, NULL, 0U);
+    p25_lcw_decode(opts, state, lcw_bits, irrecoverable_errors, 1, NULL, 0U, NULL);
+}
+
+void
+p25_lcw_at(dsd_opts* opts, dsd_state* state, uint8_t lcw_bits[], uint8_t irrecoverable_errors,
+           const dsd_p25p1_unit_place* entry) {
+    p25_lcw_decode(opts, state, lcw_bits, irrecoverable_errors, 1, NULL, 0U, entry);
 }
 
 void
 p25_lcw_from_tdulc(dsd_opts* opts, dsd_state* state, uint8_t lcw_bits[], uint8_t irrecoverable_errors,
                    const dsd_event_closing_call* closing, uint64_t ended_epoch) {
-    p25_lcw_decode(opts, state, lcw_bits, irrecoverable_errors, 0, closing, ended_epoch);
+    p25_lcw_decode(opts, state, lcw_bits, irrecoverable_errors, 0, closing, ended_epoch, NULL);
 }

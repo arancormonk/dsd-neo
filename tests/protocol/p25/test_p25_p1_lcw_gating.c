@@ -237,8 +237,9 @@ test_extended_private_resolves_retained_identity(void) {
     rc |= expect_eq_int("extended private retained fixture", init_retained_p1_call(&opts, &state, 0x1234, 0x010203), 1);
     DSD_MEMSET(lcw, 0, sizeof(lcw));
     set_bits_msb(lcw, 0, 8, 0x4A);
-    set_bits_msb(lcw, 8, 8, (unsigned)svc);
-    set_bits_msb(lcw, 16, 8, 0x40); // Reserved octet must not be treated as service options.
+    /* TIA-102.AABF-D §7.3.29 (issue #1062): octet 1 is Reserved and S (always 1), octet 2 the service options. */
+    set_bits_msb(lcw, 8, 8, 0x01);
+    set_bits_msb(lcw, 16, 8, (unsigned)svc);
     set_bits_msb(lcw, 24, 24, (unsigned)target);
     set_bits_msb(lcw, 48, 24, (unsigned)source);
 
@@ -280,8 +281,9 @@ test_extended_private_encrypted_service_lockout(void) {
     opts.trunk_tune_enc_calls = 0;
     DSD_MEMSET(lcw, 0, sizeof(lcw));
     set_bits_msb(lcw, 0, 8, 0x4A);
-    set_bits_msb(lcw, 8, 8, 0x40);
-    set_bits_msb(lcw, 16, 8, 0x00); // Reserved octet must not make the call appear clear.
+    /* Octet 2 carries the service options (TIA-102.AABF-D §7.3.29); octet 1's Reserved and S never read as them. */
+    set_bits_msb(lcw, 8, 8, 0x01);
+    set_bits_msb(lcw, 16, 8, 0x40);
     set_bits_msb(lcw, 24, 24, (unsigned)target);
     set_bits_msb(lcw, 48, 24, (unsigned)source);
 
@@ -556,10 +558,12 @@ test_voice_user_keeps_its_calls_alias(void) {
     p25_lcw(opts, state, lcw, 0);
     rc |= expect_eq_int("extension-required source drops the alias", state->generic_talker_alias[0][0], '\0');
 
-    /* A Source ID Extension naming another radio moves the call's talker to it; that radio's alias is not the alias of
-       the radio the next ordinary voice user names, which the trunk assignment still holds. */
+    /* A Source ID Extension no voice user asked for (issue #1062) names nobody on the call: the call keeps its talker,
+       its epoch and its alias. */
     build_group_voice_user_lcw(lcw, 0x00, 0x00, LCGRGR_SG, LCGRGR_SRC + 1);
     p25_lcw(opts, state, lcw, 0);
+    const uint64_t before_ext = slot0_call_epoch(state);
+    tag_alias(state, before_ext);
     uint8_t ext[72];
     DSD_MEMSET(ext, 0, sizeof ext);
     set_bits_msb(ext, 0, 8, 0x49);
@@ -567,13 +571,13 @@ test_voice_user_keeps_its_calls_alias(void) {
     set_bits_msb(ext, 36, 12, 0x2A7U);
     set_bits_msb(ext, 48, 24, (unsigned)(LCGRGR_SRC + 7));
     p25_lcw(opts, state, ext, 0);
-    dsd_call_snapshot moved;
-    if (dsd_call_state_get(state, 0U, &moved) > 0 && moved.ota_source_id == (uint64_t)(LCGRGR_SRC + 7)) {
-        tag_alias(state, moved.epoch);
-        p25_lcw(opts, state, lcw, 0);
-        rc |= expect_eq_int("assignment's talker does not take the extension radio's alias",
-                            state->generic_talker_alias[0][0] == '\0' || (slot0_call_epoch(state) != moved.epoch), 1);
-    }
+    rc |= expect_eq_int("unrequested extension keeps the call", slot0_call_epoch(state) == before_ext, 1);
+    dsd_call_snapshot kept;
+    rc |=
+        expect_eq_int("unrequested extension keeps the talker",
+                      dsd_call_state_get(state, 0U, &kept) > 0 && kept.ota_source_id == (uint64_t)(LCGRGR_SRC + 1), 1);
+    rc |= expect_eq_int("unrequested extension keeps the alias",
+                        strcmp(state->generic_talker_alias[0], "OLD ALIAS") == 0, 1);
 
     /* A foreign radio (Source ID Extension required) keeps its alias across its own repeats; a local radio with the
        same number on the same call (no end decoded) is another radio and drops it. */
@@ -614,9 +618,10 @@ test_voice_user_keeps_its_calls_alias(void) {
     return rc;
 }
 
-/* A full SUID ($49) naming another system's home for the number a local voice user checked withdraws the verdict: no
-   alias is learned for it (dsd_call_state_source_learnable()). Between two hard-decoded voice users of one radio, it
-   stays learnable. In hangtime, a claim naming another source takes the verdict mirrored on the retained call away; a
+/* Tait's Subscriber FQ-SUID naming another system's home for the number a local voice user checked withdraws the
+   verdict: no alias is learned for it (dsd_call_state_source_learnable()). A Source ID Extension ($49) no voice user
+   asked for names nobody on the call and leaves it learnable (issue #1062). Between two hard-decoded voice users of one
+   radio, it stays learnable. In hangtime, a claim naming another source takes the verdict mirrored on the retained call away; a
    claim naming the call's own source leaves it. */
 static int
 test_foreign_suid_withdraws_learning(void) {
@@ -642,8 +647,14 @@ test_foreign_suid_withdraws_learning(void) {
     set_bits_msb(ext, 36, 12, 0x2A7U);
     set_bits_msb(ext, 48, 24, (unsigned)LCGRGR_SRC);
     p25_lcw(opts, state, ext, 0);
-    rc |= expect_eq_int("foreign SUID for the same number withdraws learning",
+    rc |= expect_eq_int("unrequested extension leaves learning",
+                        dsd_call_state_get(state, 0U, &call) > 0 && dsd_call_state_source_learnable(state, &call), 1);
+    set_bits_msb(ext, 0, 8, 0x01);
+    set_bits_msb(ext, 8, 8, 0xD8);
+    p25_lcw(opts, state, ext, 0);
+    rc |= expect_eq_int("foreign Tait FQ-SUID for the same number withdraws learning",
                         dsd_call_state_get(state, 0U, &call) > 0 && dsd_call_state_source_learnable(state, &call), 0);
+    rc |= expect_eq_int("foreign Tait FQ-SUID keeps the talker", (int)call.ota_source_id, LCGRGR_SRC);
 
     p25_lcw(opts, state, lcw, 0);
     rc |= expect_eq_int("relearnable after a local voice user",
@@ -1191,29 +1202,25 @@ test_checked_zero_source_lifetime(void) {
     return rc;
 }
 
-/* Issue #1036: a full SUID ($49) naming another talker than the call's opens a new epoch, whose terminator-less
- * predecessor left the live crypto behind: a radio on a call whose source is a checked 0, or radio B on radio A's call.
- * As at any conventional fork, decryption keeps the live ALG ID, key id and MI, but the new call never publishes them
- * as its own: its voice users publish them as carried. The new call has none of its predecessor's service options,
- * emergency flag or priority either, so an anonymous voice start before its own service options leaves the carried
- * crypto unclassified rather than clear. A $49 naming the call's own radio forks nothing, marks nothing and keeps the
- * call's service options. */
+/* Issue #1062: a Source ID Extension ($49) no voice user asked for (here no LDU1 place: it can answer no request) names
+ * nobody on the call, whatever unit it names: the call's own radio, a radio after a checked 0 (issue #1036), or radio
+ * B on radio A's call. It opens no epoch, marks no crypto inherited and keeps the call's source, service options and
+ * received crypto. */
 static int
-test_source_extension_fork_carries_crypto(void) {
+test_unrequested_source_extension_leaves_the_call(void) {
     enum { SUID_SAME = 0, SUID_AFTER_ZERO, SUID_OTHER_RADIO };
 
     static const char* const names[] = {"suid same radio", "suid after a checked 0", "suid radio A to radio B"};
     static const uint32_t first_source[] = {ZERO_RADIO, 0U, ZERO_UNIT};
     int rc = 0;
     for (int mode = SUID_SAME; mode <= SUID_OTHER_RADIO; mode++) {
-        const int other = mode != SUID_SAME;
         char tag[160];
         zero_fixture f = zero_fixture_open(0);
         g_zero_lc_svcopt = 0x85U; // emergency, clear, priority 5
         send_zero_lc(&f, 0x00, 0x00, ZERO_TG, first_source[mode], mode == SUID_SAME, 0, 0);
         g_zero_lc_svcopt = 0U;
         /* The clear service options make one encrypted tuple a conflict, held back until a second matching tuple
-         * corroborates it: after the second, the first call has received its ALG ID and key id. */
+         * corroborates it: after the second, the call has received its ALG ID and key id. */
         for (int repeat = 0; repeat < 2; repeat++) {
             (void)p25_crypto_resolve(f.opts, f.st, DSD_P25_CRYPTO_PHASE1, 0, 0x84, 0x1234, UINT64_C(0x0102030405060708),
                                      ZERO_TG);
@@ -1226,53 +1233,22 @@ test_source_extension_fork_carries_crypto(void) {
                                 && call.source_zero_checked == (uint8_t)(mode == SUID_AFTER_ZERO) && call.algid == 0x84
                                 && call.kid == 0x1234,
                             1);
-        DSD_SNPRINTF(tag, sizeof tag, "%s: the first call received its crypto", names[mode]);
-        rc |= expect_eq_int(tag, call.crypto_received, DSD_CALL_CRYPTO_RX_ALG | DSD_CALL_CRYPTO_RX_KID);
         send_zero_lc(&f, 0x49, 0x00, 0U, ZERO_RADIO, 0, 0, 0);
         call = zero_call(&f);
-        DSD_SNPRINTF(tag, sizeof tag, "%s: %s", names[mode], other ? "another talker" : "same call");
-        rc |= expect_eq_int(tag, (call.epoch != first) == other && call.ota_source_id == ZERO_RADIO, 1);
-        DSD_SNPRINTF(tag, sizeof tag, "%s: crypto %s", names[mode], other ? "marked inherited" : "not inherited");
-        rc |= expect_eq_int(tag, p25_crypto_live_is_inherited(f.st, 0), other);
-        DSD_SNPRINTF(tag, sizeof tag, "%s: %s", names[mode],
-                     other ? "no service options of the previous talker" : "keeps its service options");
+        DSD_SNPRINTF(tag, sizeof tag, "%s: same call, same talker", names[mode]);
+        rc |= expect_eq_int(tag, call.epoch == first && call.ota_source_id == first_source[mode], 1);
+        DSD_SNPRINTF(tag, sizeof tag, "%s: crypto not inherited", names[mode]);
+        rc |= expect_eq_int(tag, p25_crypto_live_is_inherited(f.st, 0), 0);
+        DSD_SNPRINTF(tag, sizeof tag, "%s: keeps its service options", names[mode]);
         rc |= expect_eq_int(tag,
-                            other ? call.has_service_metadata == 0U && call.service_options == 0U
-                                        && call.emergency == 0U && call.priority == 0U
-                                  : call.has_service_metadata == 1U && call.service_options == 0x85U
-                                        && call.emergency == 1U && call.priority == 5U,
+                            call.has_service_metadata == 1U && call.service_options == 0x85U && call.emergency == 1U
+                                && call.priority == 5U,
                             1);
-        const uint64_t extended = call.epoch;
-        if (other) {
-            /* A voice start naming no identity and no service options continues the new call, whose carried crypto
-             * has no service options of its own to be classified from. */
-            rc |= expect_eq_int("suid fork: anonymous voice start accepted", p25_sm_emit_active(f.opts, f.st, 0), 1);
-            call = zero_call(&f);
-            DSD_SNPRINTF(tag, sizeof tag, "%s: anonymous voice start continues the new call", names[mode]);
-            rc |= expect_eq_int(tag, call.epoch == extended && call.phase == DSD_CALL_PHASE_ACTIVE, 1);
-            DSD_SNPRINTF(tag, sizeof tag, "%s: not classified from the previous talker", names[mode]);
-            rc |= expect_eq_int(tag, (int)call.crypto, (int)DSD_CALL_CRYPTO_UNKNOWN);
-        }
-        /* The radio's next voice user (S=1, its source extended) continues the new call and publishes the crypto. */
-        send_zero_lc(&f, 0x00, 0x00, ZERO_TG, ZERO_RADIO, 1, 0, 0);
-        call = zero_call(&f);
-        DSD_SNPRINTF(tag, sizeof tag, "%s: %s", names[mode],
-                     other ? "voice user continues the new call" : "still one call");
-        rc |= expect_eq_int(tag, call.epoch == extended && call.ota_source_id == ZERO_RADIO, 1);
-        DSD_SNPRINTF(tag, sizeof tag, "%s: %s", names[mode], other ? "the full SUID forked" : "no fork");
-        rc |= expect_eq_int(tag, extended != first, other);
-        DSD_SNPRINTF(tag, sizeof tag, "%s: %s", names[mode], other ? "no inherited ALG ID" : "own ALG ID");
-        rc |= expect_eq_int(tag, call.algid, other ? 0 : 0x84);
-        DSD_SNPRINTF(tag, sizeof tag, "%s: %s", names[mode], other ? "no inherited key id" : "own key id");
-        rc |= expect_eq_int(tag, call.kid, other ? 0 : 0x1234);
-        DSD_SNPRINTF(tag, sizeof tag, "%s: %s", names[mode], other ? "nothing received" : "still received");
-        rc |= expect_eq_int(tag, call.crypto_received, other ? 0 : DSD_CALL_CRYPTO_RX_ALG | DSD_CALL_CRYPTO_RX_KID);
-        DSD_SNPRINTF(tag, sizeof tag, "%s: live ALG ID untouched", names[mode]);
-        rc |= expect_eq_int(tag, f.st->payload_algid, 0x84);
-        DSD_SNPRINTF(tag, sizeof tag, "%s: live key id untouched", names[mode]);
-        rc |= expect_eq_int(tag, f.st->payload_keyid, 0x1234);
-        DSD_SNPRINTF(tag, sizeof tag, "%s: live MI untouched", names[mode]);
-        rc |= expect_eq_int(tag, f.st->payload_miP == UINT64_C(0x0102030405060708), 1);
+        DSD_SNPRINTF(tag, sizeof tag, "%s: keeps its received crypto", names[mode]);
+        rc |= expect_eq_int(tag,
+                            call.algid == 0x84 && call.kid == 0x1234
+                                && call.crypto_received == (DSD_CALL_CRYPTO_RX_ALG | DSD_CALL_CRYPTO_RX_KID),
+                            1);
         zero_fixture_close(&f);
     }
     return rc;
@@ -1988,7 +1964,7 @@ main(void) {
     rc |= test_trunked_named_repeat_leaves_telephone_call();
     rc |= test_trunked_telephone_mark_learned_and_dropped();
     rc |= test_conventional_special_then_checked_zero();
-    rc |= test_source_extension_fork_carries_crypto();
+    rc |= test_unrequested_source_extension_leaves_the_call();
     rc |= test_checked_zero_source_scan_report();
 
     dsd_state_ext_free_all(&st);
