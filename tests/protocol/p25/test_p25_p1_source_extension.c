@@ -1426,14 +1426,19 @@ test_doubt_details(void) {
     rc |= expect_eq_int("grant talker: no GPS", harris_part_b_reports(&f), 0);
     trunked_fixture_close(&f);
 
-    /* Successive extensions with the same unit, differing only in WACN or only in System ID. */
+    /* After a genuine fill, an extension with the same unit differing only in WACN or only in System ID is no repeat of
+       the fill. */
     for (int field = 0; field < 2; field++) {
         f = fixture_open();
-        lc_group(lc, 1, 0U, TG, RADIO_A);
+        lc_group(lc, 1, 0U, TG, 0U);
         ldu1_lc(&f, lc, 0, 0);
+        ldu2(&f, LDU);
         lc_extension(ext, HOME_WACN, HOME_SYS, HOME_UNIT);
         ldu1_lc(&f, ext, 2 * LDU, 0);
         harris_part_a(&f);
+        rc |= expect_eq_int(field == 0 ? "WACN differs: filled, GPS half pending"
+                                       : "System ID differs: filled, GPS half pending",
+                            (int)slot0(&f).ota_source_id == HOME_UNIT && f.st->p25_p1_harris_part_a.valid == 1U, 1);
         lc_extension(ext, field == 0 ? HOME_WACN + 1U : HOME_WACN, field == 1 ? HOME_SYS + 1U : HOME_SYS, HOME_UNIT);
         ldu1_lc(&f, ext, 4 * LDU, 0);
         rc |= expect_eq_int(field == 0 ? "WACN differs: pending GPS half dropped"
@@ -1443,6 +1448,58 @@ test_doubt_details(void) {
                             alias_parts_assembled(&f), 0);
         fixture_close(&f);
     }
+
+    /* The same full SUID as a fill on an earlier transmission is no repeat on this one. */
+    f = fixture_open();
+    lc_group(lc, 1, 0U, TG, 0U);
+    ldu1_lc(&f, lc, 0, 0);
+    ldu2(&f, LDU);
+    lc_extension(ext, HOME_WACN, HOME_SYS, HOME_UNIT);
+    ldu1_lc(&f, ext, 2 * LDU, 0);
+    rc |=
+        expect_eq_int("earlier transmission: call ends", dsd_call_state_end(f.st, 0U, dsd_decode_now_mono_s()) > 0, 1);
+    lc_group(lc, 0, 0U, TG, RADIO_A);
+    ldu1_lc(&f, lc, 4 * LDU, 0);
+    rc |= expect_eq_int("earlier transmission: a new call", slot0(&f).source_doubted, 0);
+    ldu1_lc(&f, ext, 6 * LDU, 0);
+    rc |= expect_eq_int("earlier transmission's SUID: doubt", slot0(&f).source_doubted, 1);
+    fixture_close(&f);
+
+    /* An extension naming another subscriber with an incomplete home (WACN 0 or System ID 0) is a second radio too. */
+    for (int field = 0; field < 2; field++) {
+        f = fixture_open();
+        lc_group(lc, 0, 0U, TG, RADIO_A);
+        ldu1_lc(&f, lc, 0, 0);
+        harris_part_a(&f);
+        lc_extension(ext, field == 0 ? 0U : HOME_WACN, field == 1 ? 0U : HOME_SYS, RADIO_B);
+        ldu1_lc(&f, ext, 2 * LDU, 0);
+        rc |= expect_eq_int(field == 0 ? "WACN 0: doubt" : "System ID 0: doubt", slot0(&f).source_doubted, 1);
+        ldu1_lc(&f, lc, 4 * LDU, 0);
+        rc |= expect_eq_int(field == 0 ? "WACN 0: no GPS" : "System ID 0: no GPS", harris_part_b_reports(&f), 0);
+        fixture_close(&f);
+    }
+
+    /* A Tait FQ-SUID on a call an encryption sync opened before any voice user (no target yet) doubts it, and the voice
+       user that gives it its identity keeps the epoch and the mark. */
+    f = fixture_open();
+    const dsd_call_observation provisional = {
+        .protocol = DSD_SYNC_P25P1_POS,
+        .slot = 0U,
+        .kind = DSD_CALL_KIND_VOICE,
+        .observed_m = dsd_decode_now_mono_s(),
+    };
+    rc |= expect_eq_int("provisional call opens",
+                        dsd_call_state_observe(f.st, &provisional, DSD_CALL_BOUNDARY_BEGIN) > 0, 1);
+    const uint64_t provisional_epoch = slot0(&f).epoch;
+    lc_tait_fq_suid(ext, HOME_WACN, HOME_SYS, RADIO_B);
+    p25_lcw(f.opts, f.st, ext, 0);
+    lc_group(lc, 0, 0U, TG, RADIO_A);
+    ldu1_lc(&f, lc, 0, 0);
+    const dsd_call_snapshot specialized = slot0(&f);
+    rc |= expect_eq_int("provisional, Tait: same epoch, doubted",
+                        specialized.epoch == provisional_epoch && specialized.source_doubted == 1U, 1);
+    rc |= expect_eq_int("provisional, Tait: not learnable", dsd_call_state_source_learnable(f.st, &specialized), 0);
+    fixture_close(&f);
 
     /* A roaming radio's repeat of the extension that filled its call keeps what it is assembling. */
     f = fixture_open();
@@ -1510,10 +1567,10 @@ test_doubt_details(void) {
     return rc;
 }
 
-/* The call-level mark (dsd_snapshot::source_doubted) keeps doubt fail closed wherever the verdict could come back: a
+/* The call-level mark (dsd_call_snapshot::source_doubted) keeps doubt fail closed wherever the verdict could come back: a
  * sync-loss reacquire (also for detecting the conflict), a voice user that itself reopens the doubted transmission, a
- * checked grant repeat. A voice user opening another transmission is not in doubt. A header clears it. A soft local
- * voice user checks nothing, so it gives no talker to contradict; a $4A asks for the extension whatever its S bit. */
+ * checked grant repeat. A voice user opening another transmission is not in doubt. A soft local voice user is no
+ * exemption either; a $4A asks for the extension whatever its S bit. */
 static int
 test_call_level_doubt(void) {
     int rc = 0;
@@ -1698,6 +1755,9 @@ test_call_level_doubt(void) {
     rc |= expect_eq_int("TDULC extension: talker and epoch kept",
                         after_ext.epoch == ended_call.epoch && after_ext.ota_source_id == RADIO_A, 1);
     rc |= expect_eq_int("TDULC extension: verdict withdrawn", dsd_call_state_source_learnable(f.st, &after_ext), 0);
+    rc |= expect_eq_int(
+        "TDULC extension: mirrored verdict and mark",
+        ended_call.source_checked == 1U && after_ext.source_checked == 0U && after_ext.source_doubted == 1U, 1);
     fixture_close(&f);
 
     /* A TDULC that ended no call while the call stays open names nothing on it. */
@@ -1919,6 +1979,9 @@ test_unpublished_voice_user_leaves_the_open_call(void) {
     lc_group(lc, 0, 0U, TG, RADIO_A);
     ldu1_lc(&f, lc, 4 * LDU, 0);
     rc |= expect_eq_int("open call kept", slot0(&f).epoch == epoch && slot0(&f).ota_source_id == RADIO_A, 1);
+    const dsd_call_snapshot kept_call = slot0(&f);
+    rc |= expect_eq_int("open call still learnable",
+                        kept_call.source_doubted == 0U && dsd_call_state_source_learnable(f.st, &kept_call), 1);
     rc |= expect_eq_int("staged alias kept", strcmp(row->alias, "LOCAL A") == 0, 1);
     rc |= expect_eq_int("GPS Part A kept", f.st->p25_p1_harris_part_a.valid, 1);
     rc |= expect_eq_int("alias fragments kept", (int)f.st->p25_l3h_alias_phase1[0].mask, 1);
@@ -1972,8 +2035,8 @@ test_withdrawal_names_its_call(void) {
 }
 
 /* Tait's Subscriber FQ-SUID never names the call's talker: it neither replaces the source nor splits the call, and
- * withdraws the talker's checked verdict unless it names the call's own radio of this system. A later grant repeat
- * naming no source does not restore it. */
+ * withdraws the talker's checked verdict, whatever radio and home it names (issue #1062). A later grant repeat naming no
+ * source does not restore it. */
 static int
 test_tait_fq_suid(void) {
     int rc = 0;
@@ -2079,6 +2142,8 @@ test_tait_fq_suid(void) {
     const dsd_call_snapshot now = slot0(&f);
     rc |= expect_eq_int("Tait TDULC: talker kept", (int)now.ota_source_id, RADIO_A);
     rc |= expect_eq_int("Tait TDULC: verdict withdrawn", dsd_call_state_source_learnable(f.st, &now), 0);
+    rc |= expect_eq_int("Tait TDULC: mirrored verdict and mark",
+                        ended.source_checked == 1U && now.source_checked == 0U && now.source_doubted == 1U, 1);
     fixture_close(&f);
 
     /* A call whose identity is still pending (a header's, no voice user yet) leaves the assignment's talker alone. */

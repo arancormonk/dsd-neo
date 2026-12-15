@@ -867,13 +867,14 @@ p25_lcw_fill_call_source(const p25_lcw_ctx* ctx, const dsd_call_snapshot* call, 
 
 /* The full SUID a Source ID Extension shows on the call it rides on (issue #1062; a TDULC's only on the call it ended).
  * It is the talker's own only when it filled the call (@p paired, recorded as the transmission's), or when it repeats
- * exactly the full SUID that filled the call. Any other shows a second radio: the transmission's talker is in doubt
- * (p25_lcw_doubt_talker()). A full SUID that names no radio of a known system says nothing. */
+ * exactly the full SUID that filled the call. Any other naming a subscriber unit, whatever home it gives (an
+ * incomplete one included), shows a second radio: the transmission's talker is in doubt (p25_lcw_doubt_talker()). One
+ * naming no radio (unit 0, a special address) says nothing. */
 static void
 p25_lcw_note_extension_suid(const p25_lcw_ctx* ctx, uint32_t wacn, uint16_t sysid, uint32_t unit, int paired) {
     dsd_state* state = ctx->state;
     dsd_call_snapshot call;
-    if (wacn == 0U || sysid == 0U || !p25_source_id_is_subscriber(unit) || !p25_lcw_suid_call(ctx, &call)) {
+    if (!p25_source_id_is_subscriber(unit) || !p25_lcw_suid_call(ctx, &call)) {
         return;
     }
     const uint64_t transmission = dsd_call_snapshot_transmission(&call);
@@ -918,13 +919,11 @@ p25_lcw_handle_format_49(p25_lcw_ctx* ctx) {
 static void
 p25_lcw_note_tait_fq_suid(const p25_lcw_ctx* ctx) {
     dsd_call_snapshot call;
-    /* An anonymous call (an HDU's or the vocoder's, no voice user yet: no target, no group or private kind) has no
-       talker to doubt. */
-    if (!p25_lcw_suid_call(ctx, &call) || call.ota_target_id == 0U || call.ota_target_id > UINT32_MAX
-        || (call.kind != DSD_CALL_KIND_GROUP_VOICE && call.kind != DSD_CALL_KIND_PRIVATE_VOICE)) {
-        return;
+    /* An anonymous call (an ESS's or the vocoder's, no voice user yet) is doubted too: a voice user that specializes
+       it keeps its epoch. p25_lcw_doubt_talker() touches the trunk assignment only for a call of its kind and target. */
+    if (p25_lcw_suid_call(ctx, &call)) {
+        p25_lcw_doubt_talker(ctx->state, &call);
     }
-    p25_lcw_doubt_talker(ctx->state, &call);
 }
 
 static void
@@ -937,7 +936,9 @@ p25_lcw_handle_format_4a(p25_lcw_ctx* ctx) {
        unit ID, never a checked local radio, whatever a grant repeat naming the same number says (issue #1062). */
     if (p25_lcw_accept_private_voice_user(ctx, target, src, 0) && p25_source_id_is_subscriber(src)) {
         dsd_call_snapshot call;
-        if (p25p1_current_call(ctx->state, &call) && call.ota_source_id == (uint64_t)src) {
+        const int open = p25p1_current_call(ctx->state, &call);
+        if (p25_lcw_call_is_voice_users(open ? &call : NULL, DSD_CALL_KIND_PRIVATE_VOICE, target)
+            && call.ota_source_id == (uint64_t)src) {
             (void)dsd_call_state_note_source_doubt(ctx->state, 0U, call.epoch, 1);
         }
     }

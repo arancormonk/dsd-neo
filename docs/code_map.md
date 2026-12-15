@@ -4902,8 +4902,8 @@ suite runs under this compiler.
     preemption, the private-grant prefilters, slot storage, the route and carrier source, recent-activity rows, their
     labels and notices, Phase 1 inbound data responses and SDRTrunk JSON playback; the affiliation, registration and
     patch-member tables refuse it. The identity claims keep the raw value, which withdraws a talker's verdict
-    (`p25_sm_identity_claim::source_placeholder`; a Tait FQ-SUID naming one withdraws it on the open call or on the
-    call the TDULC carrying it ended, as it does for any unit but the call's own radio, issue #1062). On conventional and
+    (`p25_sm_identity_claim::source_placeholder`; any Tait FQ-SUID, one naming a special address included, withdraws it
+    on the open call or on the call the TDULC carrying it ended, issue #1062). On conventional and
     trunked voice alike it never splits a call: a radio's call keeps the radio. Decided limits: a dispatcher keying as
     `$FFFFFC` right after a radio whose terminator was missed is shown under that radio; a checked private voice user
     with a special source and an unknown target 0 publishes no call and withdraws nothing. Tests:

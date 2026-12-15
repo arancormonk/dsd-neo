@@ -2605,9 +2605,11 @@ struct dsd_state {
     uint8_t p25_p1_voice_user_local;
     /* The P25 Phase 1 call transmission (dsd_call_snapshot_transmission()) whose talker is in doubt, 0 for none (issue
        #1062): one that showed two radios under one call (the same number named locally and as needing a Source ID
-       Extension, a Source ID Extension naming another full SUID than the one it showed before or than a local talker's,
-       a Tait FQ-SUID that does not corroborate the talker). For the rest of that transmission no two-part L3Harris GPS
-       update and no multi-block L3Harris or Motorola alias is assembled: its parts may be two radios'. */
+       Extension; a Source ID Extension naming a subscriber, other than the one that filled the call and its exact
+       repeats; any Tait FQ-SUID). For the rest of that transmission no two-part L3Harris GPS update and no multi-block
+       L3Harris or Motorola alias is assembled (its parts may be two radios'), and no voice user learns GPS evidence. A
+       header resets it with the transmission; the call's own learning mark (dsd_call_snapshot::source_doubted) lasts
+       for the epoch. */
     uint64_t p25_p1_doubt_transmission;
     /* The full SUID of the Source ID Extension that filled the call on the transmission p25_p1_suid_transmission (issue
        #1062): only its exact repeats are the talker's own. */
