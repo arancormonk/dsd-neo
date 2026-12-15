@@ -1021,7 +1021,8 @@ test_refreshes_publish_in_order(void) {
         return 1;
     }
     dsd_neo_config_init();
-    refresh_gate gate;
+    /* File-lifetime: the hook keeps the pointer in a global until it is disarmed below. */
+    static refresh_gate gate;
     DSD_MEMSET(&gate, 0, sizeof gate);
     if (dsd_mutex_init(&gate.mu) != 0 || dsd_cond_init(&gate.cv) != 0) {
         return 1;
