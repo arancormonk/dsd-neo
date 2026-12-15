@@ -8,6 +8,11 @@
 # log's FRAME lines and the event log's rows. Raw records are printable bytes: only their count matters here.
 #
 # Expected -D inputs: DSD_BIN, WORK_DIR.
+
+# A script run with -P takes no policy settings from the project: the project's own minimum here, so CMake 3.x reads
+# if() and while() conditions as the project does (CMP0012: while(TRUE) is the constant, not a variable).
+cmake_minimum_required(VERSION 3.20)
+
 foreach(_var DSD_BIN WORK_DIR)
     if(NOT DEFINED ${_var})
         message(FATAL_ERROR "playback_outcome_check: missing -D${_var}")
