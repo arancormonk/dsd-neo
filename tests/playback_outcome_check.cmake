@@ -288,6 +288,9 @@ foreach(
 endforeach()
 if(EXISTS "/dev/full")
     _po_run(--frontend none -o null -Z --frame-log /dev/full -r good.amb)
+    if(NOT "${_rc}" STREQUAL "0")
+        _po_fail("-Z frame log /dev/full: exit '${_rc}', expected 0\n${_err}")
+    endif()
     _po_expect_line_start(
         "-Z frame log /dev/full"
         " AMBE 414141414141 err = [41] [41] "

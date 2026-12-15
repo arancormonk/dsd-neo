@@ -6,6 +6,11 @@
 # exact byte sequences in the real stderr.
 #
 # Expected -D inputs: DSD_BIN, FIXTURE_DIR, WORK_DIR, COLORS (the COLORSLOGS build option).
+
+# A script run with -P takes no policy settings from the project: the project's own minimum here, so CMake 3.x reads
+# if() and while() conditions as the project does (CMP0012: while(TRUE) is the constant, not a variable).
+cmake_minimum_required(VERSION 3.20)
+
 foreach(_var DSD_BIN FIXTURE_DIR WORK_DIR COLORS)
     if(NOT DEFINED ${_var})
         message(FATAL_ERROR "console_line_check: missing -D${_var}")
