@@ -109,6 +109,7 @@ tait_iso7_embedded_alias_decode(const dsd_opts* opts, dsd_state* state, uint8_t 
     (void)slot;
     (void)len;
     (void)input;
+    g_alias_parts++;
 }
 
 /* The Motorola single-message GPS reports the link control decoder made, and whether the last named a checked sender. */
@@ -773,10 +774,11 @@ test_extension_fields(void) {
         unsigned sysid;
         unsigned unit;
         int soft;
+        int doubts; /* a subscriber it does not fill with is a second radio; unit 0 or a special address names none */
     } cases[] = {
-        {"soft extension", HOME_WACN, HOME_SYS, HOME_UNIT, 1}, {"WACN 0", 0U, HOME_SYS, HOME_UNIT, 0},
-        {"System ID 0", HOME_WACN, 0U, HOME_UNIT, 0},          {"unit 0", HOME_WACN, HOME_SYS, 0U, 0},
-        {"special unit", HOME_WACN, HOME_SYS, 0xFFFFFDU, 0},
+        {"soft extension", HOME_WACN, HOME_SYS, HOME_UNIT, 1, 1}, {"WACN 0", 0U, HOME_SYS, HOME_UNIT, 0, 1},
+        {"System ID 0", HOME_WACN, 0U, HOME_UNIT, 0, 1},          {"unit 0", HOME_WACN, HOME_SYS, 0U, 0, 0},
+        {"special unit", HOME_WACN, HOME_SYS, 0xFFFFFDU, 0, 0},
     };
 
     int rc = 0;
@@ -792,10 +794,28 @@ test_extension_fields(void) {
         const uint64_t revision = slot0(&f).revision;
         ldu1_lc(&f, ext, 2 * LDU, cases[i].soft);
         const dsd_call_snapshot call = slot0(&f);
-        rc |= expect_eq_int(cases[i].name, call.epoch == epoch && call.ota_source_id == 0U && call.revision == revision,
-                            1);
+        rc |= expect_eq_int(cases[i].name, call.epoch == epoch && call.ota_source_id == 0U, 1);
+        char tag[96];
+        DSD_SNPRINTF(tag, sizeof tag, "%s: doubt", cases[i].name);
+        rc |= expect_eq_int(tag, f.st->p25_p1_doubt_transmission != 0U, cases[i].doubts);
+        if (!cases[i].doubts) {
+            DSD_SNPRINTF(tag, sizeof tag, "%s: the call untouched", cases[i].name);
+            rc |= expect_eq_int(tag, call.revision == revision && call.source_doubted == 0U, 1);
+        }
         fixture_close(&f);
     }
+
+    /* A soft-decoded Tait FQ-SUID doubts too. */
+    fixture f = fixture_open();
+    uint8_t lc[72];
+    lc_group(lc, 0, 0U, TG, RADIO_A);
+    ldu1_lc(&f, lc, 0, 0);
+    lc_tait_fq_suid(lc, HOME_WACN, HOME_SYS, RADIO_B);
+    f.st->p25_p1_lcw_soft = 1U;
+    p25_lcw(f.opts, f.st, lc, 0);
+    f.st->p25_p1_lcw_soft = 0U;
+    rc |= expect_eq_int("soft Tait: doubt", slot0(&f).source_doubted, 1);
+    fixture_close(&f);
     return rc;
 }
 
@@ -1784,6 +1804,74 @@ test_call_level_doubt(void) {
     return rc;
 }
 
+/* Round of issue #1062 gaps: a conflicting full SUID heard while a sync loss has briefly ended the call is kept for the
+ * reacquire; a voice user naming a special address asks for no extension; a doubted transmission shows no Tait alias;
+ * a target-0 $4A over a checked private call of the same Source ID leaves it learnable. */
+static int
+test_more_doubt_paths(void) {
+    int rc = 0;
+    uint8_t lc[72];
+    uint8_t ext[72];
+
+    fixture f = fixture_open();
+    lc_group(lc, 0, 0U, TG, RADIO_A);
+    ldu1_lc(&f, lc, 0, 0);
+    const double now = dsd_decode_now_mono_s();
+    (void)dsd_call_state_end_ex(f.st, 0U, now, DSD_CALL_END_SYNC_LOSS);
+    lc_extension(ext, HOME_WACN, HOME_SYS, RADIO_B);
+    ldu1_lc(&f, ext, 2 * LDU, 0);
+    const dsd_call_observation heal = {
+        .protocol = DSD_SYNC_P25P1_POS,
+        .slot = 0U,
+        .kind = DSD_CALL_KIND_GROUP_VOICE,
+        .ota_target_id = TG,
+        .policy_target_id = TG,
+        .ota_source_id = RADIO_A,
+        .observed_m = now + 0.2,
+    };
+    (void)dsd_call_state_observe(f.st, &heal, DSD_CALL_BOUNDARY_BEGIN);
+    harris_part_a(&f);
+    ldu1_lc(&f, lc, 4 * LDU, 0);
+    const dsd_call_snapshot healed = slot0(&f);
+    rc |= expect_eq_int("conflict during the gap: doubted", healed.source_doubted, 1);
+    rc |= expect_eq_int("conflict during the gap: not learnable", dsd_call_state_source_learnable(f.st, &healed), 0);
+    rc |= expect_eq_int("conflict during the gap: no GPS", harris_part_b_reports(&f), 0);
+    fixture_close(&f);
+
+    f = trunked_fixture_open(0, TG, 0U);
+    lc_group(lc, 1, 0U, TG, 0xFFFFFDU);
+    ldu1_lc(&f, lc, 0, 0);
+    rc |= expect_eq_int("special address with S set: no request", (int)f.st->p25_p1_sidext.call_epoch, 0);
+    trunked_fixture_close(&f);
+
+    f = fixture_open();
+    lc_group(lc, 0, 0U, TG, RADIO_A);
+    ldu1_lc(&f, lc, 0, 0);
+    lc_extension(ext, HOME_WACN, HOME_SYS, RADIO_B);
+    ldu1_lc(&f, ext, 2 * LDU, 0);
+    const int parts = g_alias_parts;
+    DSD_MEMSET(lc, 0, sizeof lc);
+    set_bits_msb(lc, 0, 8, 0x00U);
+    set_bits_msb(lc, 8, 8, 0xD8U);
+    p25_lcw(f.opts, f.st, lc, 0);
+    rc |= expect_eq_int("doubted: no Tait alias", g_alias_parts, parts);
+    fixture_close(&f);
+
+    f = fixture_open();
+    lc_private(lc, 0U, UNIT, RADIO_A);
+    ldu1_lc(&f, lc, 0, 0);
+    const dsd_call_snapshot private_call = slot0(&f);
+    lc_private_ext(lc, 0U, 0U, RADIO_A);
+    ldu1_lc(&f, lc, 2 * LDU, 0);
+    const dsd_call_snapshot still = slot0(&f);
+    rc |= expect_eq_int("target-0 $4A over a private call: still learnable",
+                        still.epoch == private_call.epoch && still.source_doubted == 0U
+                            && dsd_call_state_source_learnable(f.st, &still),
+                        1);
+    fixture_close(&f);
+    return rc;
+}
+
 /* A trunk assignment from a grant naming @p grant_src (0: none) for @p target (a group, or a unit when @p is_private),
  * tuned on a fixture whose symbol clock stands at BASE_CLOCK. */
 static fixture
@@ -2316,6 +2404,7 @@ main(void) {
     rc |= test_conflicting_identity_puts_the_talker_in_doubt();
     rc |= test_doubt_details();
     rc |= test_call_level_doubt();
+    rc |= test_more_doubt_paths();
     rc |= test_private_trunk_assignments();
     rc |= test_tuned_encrypted_voice_user_marks_pending();
     rc |= test_unpublished_voice_user_leaves_the_open_call();

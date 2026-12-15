@@ -470,6 +470,11 @@ ldu2_maybe_finalize_lsd_alias(dsd_state* state) {
 
 static void
 ldu2_handle_lsd_alias(dsd_state* state, const Ldu2Frame* frame) {
+    /* On a transmission whose talker is in doubt the characters may be two radios' (issue #1062). */
+    if (p25p1_open_call_in_doubt(state)) {
+        p25p1_forget_soft_id_alias(state);
+        return;
+    }
     ldu2_store_lsd_alias_chars(state, frame);
     ldu2_maybe_begin_lsd_alias(state, frame);
     ldu2_maybe_finalize_lsd_alias(state);

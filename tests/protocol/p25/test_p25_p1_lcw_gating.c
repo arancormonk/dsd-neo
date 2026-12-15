@@ -657,8 +657,9 @@ test_foreign_suid_withdraws_learning(void) {
                         dsd_call_state_get(state, 0U, &call) > 0 && dsd_call_state_source_learnable(state, &call), 0);
     rc |= expect_eq_int("foreign Tait FQ-SUID keeps the talker", (int)call.ota_source_id, LCGRGR_SRC);
 
-    /* The call is in doubt for its epoch (issue #1062): its local voice users check nothing again, also after a header
-       that continues it. */
+    /* The call is in doubt for its epoch (issue #1062): a later local voice user's checked verdict is mirrored again,
+       but the call's learning mark (dsd_call_snapshot::source_doubted) keeps it unlearnable, also after a header that
+       continues it. */
     p25_lcw(opts, state, lcw, 0);
     rc |= expect_eq_int("doubted call: a local voice user checks nothing",
                         dsd_call_state_get(state, 0U, &call) > 0 && dsd_call_state_source_learnable(state, &call), 0);

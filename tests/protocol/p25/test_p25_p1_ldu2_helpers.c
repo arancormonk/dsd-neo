@@ -14,6 +14,7 @@
 #include <dsd-neo/core/call_state.h>
 #include <dsd-neo/core/dibit.h>
 #include <dsd-neo/core/state.h>
+#include <dsd-neo/core/state_ext.h>
 #include <dsd-neo/core/synctype_ids.h>
 #include <dsd-neo/core/talkgroup_policy.h>
 #include <dsd-neo/protocol/p25/p25_status_symbol.h>
@@ -1252,6 +1253,42 @@ test_ldu2_places_a_source_extension_request(void) {
     return rc;
 }
 
+/* Issue #1062: on a transmission whose talker is in doubt the low-speed data Soft ID alias is not assembled (its
+   characters may be two radios'), and what was being assembled goes. */
+static int
+test_ldu2_soft_id_refused_while_in_doubt(void) {
+    dsd_state* state = (dsd_state*)calloc(1, sizeof(dsd_state));
+    if (state == NULL) {
+        return 1;
+    }
+    int rc = 0;
+    const dsd_call_observation call_obs = {
+        .protocol = DSD_SYNC_P25P1_POS,
+        .slot = 0U,
+        .kind = DSD_CALL_KIND_GROUP_VOICE,
+        .ota_target_id = 100U,
+        .policy_target_id = 100U,
+        .ota_source_id = 1001U,
+    };
+    (void)dsd_call_state_observe(state, &call_obs, DSD_CALL_BOUNDARY_BEGIN);
+    dsd_call_snapshot call;
+    (void)dsd_call_state_get(state, 0U, &call);
+    Ldu2Frame frame = {0};
+    frame.lsd_hex1 = 0x02;
+    frame.lsd_hex2 = 4;
+    frame.lsd1_okay = 1;
+    frame.lsd2_okay = 1;
+    ldu2_handle_lsd_alias(state, &frame);
+    rc |= expect_int("Soft ID header begins an alias", state->dmr_alias_format[0], 0x02);
+    state->p25_p1_doubt_transmission = dsd_call_snapshot_transmission(&call);
+    ldu2_handle_lsd_alias(state, &frame);
+    rc |= expect_int("doubted: the alias being assembled goes", state->dmr_alias_format[0], 0);
+    rc |= expect_int("doubted: nothing counted", state->data_block_counter[0], 0);
+    dsd_state_ext_free_all(state);
+    free(state);
+    return rc;
+}
+
 /* An LDU2's crypto tuple is received only when the hard Reed-Solomon decode passed (see the HDU case). */
 static int
 test_ldu2_soft_recovered_crypto_is_not_received(void) {
@@ -1297,6 +1334,7 @@ main(void) {
     rc |= test_ldu2_split_by_a_carrier_boundary_publishes_no_encryption_sync();
     rc |= test_ldu2_cut_by_an_input_interruption_plays_and_publishes_nothing_after_the_cut();
     rc |= test_ldu2_places_a_source_extension_request();
+    rc |= test_ldu2_soft_id_refused_while_in_doubt();
     dsd_decode_clock_use_system();
     return rc;
 }

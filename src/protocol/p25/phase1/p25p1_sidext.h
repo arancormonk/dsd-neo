@@ -4,9 +4,12 @@
 #ifndef DSD_NEO_SRC_PROTOCOL_P25_PHASE1_P25P1_SIDEXT_H_
 #define DSD_NEO_SRC_PROTOCOL_P25_PHASE1_P25P1_SIDEXT_H_
 
+#include <dsd-neo/core/call_state.h>
 #include <dsd-neo/core/state.h>
+#include <dsd-neo/core/synctype_ids.h>
 #include <dsd-neo/protocol/p25/p25.h>
 #include <stdint.h>
+#include "dsd-neo/core/safe_api.h"
 #include "dsd-neo/core/state_fwd.h"
 #include "p25p1_terminator_end.h"
 
@@ -50,6 +53,25 @@ p25p1_sidext_note_ldu2(dsd_state* state, const dsd_p25p1_unit_place* entry) {
         return;
     }
     req->ldu2_seen = 1U;
+}
+
+/* Drops the low-speed data Soft ID alias being assembled (issue #1062): its characters may be another radio's. */
+static inline void
+p25p1_forget_soft_id_alias(dsd_state* state) {
+    state->dmr_alias_format[0] = 0;
+    state->dmr_alias_block_len[0] = 0;
+    state->data_block_counter[0] = 0;
+    DSD_MEMSET(state->dmr_alias_block_segment[0], 0, sizeof(state->dmr_alias_block_segment[0]));
+}
+
+/* Whether slot 0's open P25 Phase 1 call is on a transmission whose talker is in doubt
+   (dsd_state::p25_p1_doubt_transmission): nothing is assembled from parts on it. */
+static inline int
+p25p1_open_call_in_doubt(const dsd_state* state) {
+    dsd_call_snapshot call;
+    return state->p25_p1_doubt_transmission != 0U && dsd_call_state_get(state, 0U, &call) > 0
+           && call.phase == DSD_CALL_PHASE_ACTIVE && DSD_SYNC_IS_P25P1(call.protocol)
+           && dsd_call_snapshot_transmission(&call) == state->p25_p1_doubt_transmission;
 }
 
 #endif

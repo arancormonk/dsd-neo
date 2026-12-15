@@ -17925,9 +17925,10 @@ Private per-protocol modules worth knowing about:
   source is shown and never learned; Tait's Subscriber FQ-SUID (MFID $D8 LCO $01, `p25_lcw_note_tait_fq_suid()`), a
   vendor message whose meaning and timing no public document gives, never names the call's talker (no new source, no
   new epoch, the assignment's source kept) and puts the transmission's talker in doubt whatever radio and home it
-  names (issue #1062, below; `p25_sm_withdraw_call_source()`, which touches the record and the assignment only when
-  they hold that call; an anonymous call, with no target or no group or private kind, has no talker to doubt, while a
-  call reacquired with its identity still pending is doubted).
+  names (issue #1062, below), a call an encryption sync opened before any voice user included: the call and
+  transmission marks apply to it, and the voice user that later names it keeps them; only the verdict withdrawal
+  (`p25_sm_withdraw_call_source()`) needs a call of a group or private kind with a target, and touches the record and
+  the assignment only when they hold that call.
   Phase 1 records no home identity (issue #1062). A Source ID Extension (format $49: LCO 9 with SF=1, TIA-102.AABF-D
   §7.3.32) names only the
   talker of the voice user that required it (format $00 and LCGRGR with S set, format $4A), and must be the link control right
@@ -17959,9 +17960,11 @@ Private per-protocol modules worth knowing about:
   - the same number switching between a local address and one needing the extension (the radio compared is the one
     the voice user names, or, for a voice user needing the extension with working address 0, the radio the call kept;
     a radio a `$49` filled counts as named the extended way);
-  - any `$49` other than the one that filled the call and its exact repeats on the transmission (`p25_p1_suid_*`); a
-    TDULC's only on the call it ended;
-  - any Tait FQ-SUID.
+  - any `$49` naming a subscriber unit (whatever home it gives, an incomplete one included) other than the one that
+    filled the call and its exact repeats on the transmission (`p25_p1_suid_*`); unit 0 or a special address names no
+    radio and counts for nothing; a TDULC's only on the call it ended, and an LDU1's also on the call a sync loss
+    ended while it may still be reacquired (the reacquire carries the mark);
+  - any Tait FQ-SUID, a soft-decoded one included.
 
   MFID `$01`, whose S bit is undefined, names a source neither way, and a `$00` or `$03` voice user under it never
   checks its source. Doubt is fail closed for attribution: the call is marked (`dsd_call_snapshot::source_doubted`,
@@ -17969,18 +17972,17 @@ Private per-protocol modules worth knowing about:
   `$4A`'s Source ID, mark the call too, a home unit ID being no checked local radio), and `dsd_call_state_source_learnable()` refuses a marked call whatever verdict a
   later voice user, a checked grant repeat or a reacquire mirrors; the talker also loses its checked verdict
   (`p25_sm_withdraw_call_source()`) and its voice-user GPS evidence, which no voice user of the transmission learns
-  again. For the rest of that transmission the link control decoder also pairs no two-part L3Harris GPS update and
-  hands no L3Harris or Motorola alias part to the alias assemblers (`p25_lcw_talker_in_doubt()`; the Motorola gate
-  also covers the ended call the slot retains, which a TDULC's alias parts bind to), and what was pending goes; a
+  again. For the rest of that transmission the link control decoder also pairs no two-part L3Harris GPS update, hands
+  no L3Harris, Motorola or Tait alias part to the alias assemblers (`p25_lcw_talker_in_doubt()`; the Motorola gate also
+  covers the ended call the slot retains, which a TDULC's alias parts bind to), and the LDU1 and LDU2 low-speed data
+  assemble no Soft ID alias (`p25p1_open_call_in_doubt()`); what was pending goes; a
   locality switch also drops the live alias and the alias staged on the call's row (`p25_lcw_forget_other_radio()`).
   Decided limits: such a transmission loses its talker's verdict, its two-part GPS updates and multi-block aliases
   for its remainder (single-message Motorola GPS is kept, anonymous), and a doubted call stays unlearnable for its
-  epoch even when a header begins another transmission on it; any `$49` other than a fill and its repeats counts as a
-  second radio: a status sender's, one corroborating a local talker, a roaming radio's that names its home beside a
-  working address (whose multipart GPS and aliases are therefore lost; main's per-`$49` call split already broke
-  their pairing), one after a missed voice user; every Tait FQ-SUID counts as one; the
-  low-speed data Soft ID alias is not gated (it can show two radios' characters, and is never learned on the withdrawn
-  verdict); and, as on main whenever no `$49` naming another unit came between, the call stays one call: a position
+  epoch even when a header begins another transmission on it; any `$49` naming a subscriber other than a fill and its
+  repeats counts as a second radio: a status sender's, one corroborating a local talker, a roaming radio's that names
+  its home beside a working address (whose multipart GPS and aliases are therefore lost; main's per-`$49` call split
+  already broke their pairing), one after a missed voice user; every Tait FQ-SUID counts as one; and, as on main whenever no `$49` naming another unit came between, the call stays one call: a position
   the earlier radio already completed stays on the call's row, its encryption classification stays until the next
   encryption sync (an LDU2's) is decoded, and merging a row segment from before a sync loss can bring its alias back
   on the row. Two related paths are filed as #1102: L3Harris Phase 1 alias fragments keyed by source and group alone

@@ -52,6 +52,7 @@
 #include <dsd-neo/core/call_state.h>
 #include <dsd-neo/core/talkgroup_policy.h>
 #include "p25p1_current_call.h"
+#include "p25p1_sidext.h"
 #else
 #include <dsd-neo/core/constants.h>
 #endif
@@ -454,6 +455,11 @@ p25p1_ldu1_softid_finalize_alias(dsd_state* state, int k) {
 
 static void
 p25p1_ldu1_handle_softid(dsd_state* state, const ldu1_decode_ctx_t* ctx) {
+    /* On a transmission whose talker is in doubt the characters may be two radios' (issue #1062). */
+    if (p25p1_open_call_in_doubt(state)) {
+        p25p1_forget_soft_id_alias(state);
+        return;
+    }
     int k = p25p1_ldu1_softid_append_segment(state, ctx);
     p25p1_ldu1_softid_reset_format(state, ctx);
     p25p1_ldu1_softid_finalize_alias(state, k);

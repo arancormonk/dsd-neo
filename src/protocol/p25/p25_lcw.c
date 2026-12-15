@@ -233,7 +233,11 @@ p25_lcw_gps_call_get(const p25_lcw_ctx* ctx, p25_lcw_gps_call* out) {
 static int
 p25_lcw_suid_call(const p25_lcw_ctx* ctx, dsd_call_snapshot* call) {
     if (ctx->allow_voice_start) {
-        return p25p1_current_call(ctx->state, call);
+        /* Slot 0's open call, or, between a sync loss and the reacquire that may follow, the call the loss ended: a
+           reacquire continues its transmission (issue #1062). */
+        return p25p1_current_call(ctx->state, call)
+               || (p25p1_open_or_ended_call(ctx->state, call) && call->phase == DSD_CALL_PHASE_ENDED
+                   && dsd_call_snapshot_may_reacquire(call, dsd_decode_now_mono_s()));
     }
     /* A TDULC that ended no call speaks for none, not for a call left open (issue #1062). */
     return ctx->ended_epoch != 0U && dsd_call_state_get(ctx->state, 0U, call) > 0 && call->epoch == ctx->ended_epoch
@@ -390,6 +394,7 @@ p25_lcw_doubt_talker(dsd_state* state, const dsd_call_snapshot* call) {
     DSD_MEMSET(&state->p25_p1_harris_part_a, 0, sizeof(state->p25_p1_harris_part_a));
     DSD_MEMSET(&state->p25_l3h_alias_phase1[0], 0, sizeof(state->p25_l3h_alias_phase1[0]));
     DSD_MEMSET(&state->p25_apx_alias_rx[0], 0, sizeof(state->p25_apx_alias_rx[0]));
+    p25p1_forget_soft_id_alias(state);
 }
 
 /* How the voice user that left its own call @p call open named its radio (issue #1062): the radio's locality
@@ -468,8 +473,10 @@ p25_lcw_call_source_fillable(const dsd_call_snapshot* call) {
  * request this link control took was dropped on its way in. */
 static void
 p25_lcw_request_source_extension(const p25_lcw_ctx* ctx, const dsd_call_snapshot* call, dsd_call_kind kind,
-                                 uint32_t target, int source_local) {
-    if (source_local || ctx->entry == NULL || !ctx->lc_hard || !p25_lcw_defines_source_extension(ctx)
+                                 uint32_t target, uint32_t source, int source_local) {
+    /* Only a voice user that named no source (working address 0, "unassigned or unknown") leaves one to fill: a special
+       address is no radio, and no extension names one for it. */
+    if (source_local || source != 0U || ctx->entry == NULL || !ctx->lc_hard || !p25_lcw_defines_source_extension(ctx)
         || !p25_lcw_call_is_voice_users(call, kind, target) || !p25_lcw_call_source_fillable(call)
         || !p25p1_sidext_stream_holds(ctx->state, ctx->entry)) {
         return;
@@ -495,7 +502,8 @@ p25_lcw_accept_private_voice_user(p25_lcw_ctx* ctx, uint32_t target, uint32_t so
     if (!accepted) {
         return 0;
     }
-    p25_lcw_request_source_extension(ctx, open ? &call : NULL, DSD_CALL_KIND_PRIVATE_VOICE, target, source_local);
+    p25_lcw_request_source_extension(ctx, open ? &call : NULL, DSD_CALL_KIND_PRIVATE_VOICE, target, source,
+                                     source_local);
     if (p25_lcw_start_speaks_for_slot(open ? &call : NULL, DSD_CALL_KIND_PRIVATE_VOICE, target)) {
         p25_lcw_mark_encrypted_voice_pending(ctx, 0, 0);
     }
@@ -527,7 +535,7 @@ p25_lcw_accept_group_voice_user(p25_lcw_ctx* ctx, uint16_t group, uint32_t sourc
     if (open && ctx->lc_hard) {
         p25_heard_tg_note(ctx->opts, ctx->state, 0U, &call, group, regroup);
     }
-    p25_lcw_request_source_extension(ctx, open ? &call : NULL, DSD_CALL_KIND_GROUP_VOICE, group, source_local);
+    p25_lcw_request_source_extension(ctx, open ? &call : NULL, DSD_CALL_KIND_GROUP_VOICE, group, source, source_local);
     if (p25_lcw_start_speaks_for_slot(open ? &call : NULL, DSD_CALL_KIND_GROUP_VOICE, group)) {
         p25_lcw_mark_encrypted_voice_pending(ctx, group, 1);
     }
@@ -1681,6 +1689,10 @@ static int
 p25_lcw_dispatch_mfid_d8(p25_lcw_ctx* ctx) {
     if (ctx->lc_format == 0x00) {
         DSD_FPRINTF(stderr, " MFIDD8 (Tait) Talker Alias: ");
+        if (p25_lcw_talker_in_doubt(ctx)) {
+            DSD_FPRINTF(stderr, "(talker in doubt; not shown)");
+            return 1;
+        }
         tait_iso7_embedded_alias_decode(ctx->opts, ctx->state, 0, 8, ctx->bits);
         return 1;
     }
