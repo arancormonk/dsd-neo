@@ -337,12 +337,12 @@ test_move_is_capped_at_the_reach(void) {
 static void
 test_dead_zone_is_an_eighth_of_a_symbol(void) {
     for (int sign = -1; sign <= 1; sign += 2) {
-        const word_env near = base_env(SPS, 2.0 * sign);
-        word_result r = run_word(&near, 1.0, 0, 0.0);
-        check_move(&r, 0, "20 sps, dead zone", near.offset);
-        const word_env far = base_env(SPS, sign > 0 ? 2.6 : -2.9);
-        r = run_word(&far, 1.0, 0, 0.0);
-        check_move(&r, 3 * sign, "20 sps, past the dead zone", far.offset);
+        const word_env within = base_env(SPS, 2.0 * sign);
+        word_result r = run_word(&within, 1.0, 0, 0.0);
+        check_move(&r, 0, "20 sps, dead zone", within.offset);
+        const word_env beyond = base_env(SPS, sign > 0 ? 2.6 : -2.9);
+        r = run_word(&beyond, 1.0, 0, 0.0);
+        check_move(&r, 3 * sign, "20 sps, past the dead zone", beyond.offset);
     }
 }
 
