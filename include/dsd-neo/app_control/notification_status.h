@@ -41,7 +41,15 @@ typedef struct {
     uint64_t revision; /**< Advances on every publish; 0 before the first. */
     /** dsd_synctype_to_string() for the current sync, or "" when NONE/UNKNOWN. */
     char protocol[DSD_APP_NOTIFICATION_PROTOCOL_SIZE];
-    int64_t vc_freq_hz;     /**< Voice channel; 0 when none resolves. */
+    /**
+     * Voice channel; 0 when none resolves (dsd_app_vc_freq(): a granted or tuned channel, else a recent-activity row's).
+     * It is no proof of a follow. Decided limit: parked on a Hytera XPT rest channel (an XPT site status raises
+     * @c trunk_tuned there) after a grant decoded for display only or within a recent-activity row's life, it can name
+     * a channel the receiver never followed, and a reader taking its frequency line from the lead (DecoderService.kt)
+     * shows it. That already held for a named lead; a DMR call no identity names, which can now lead, shows it too. No
+     * follow detection is added on the notification side (tracked as a follow-up).
+     */
+    int64_t vc_freq_hz;
     int64_t cc_freq_hz;     /**< Control channel; 0 when none is known. */
     int64_t center_freq_hz; /**< Tuner centre; 0 unless the input is a radio. */
     uint8_t radio_input;    /**< Non-zero for RTL-family input only. */
@@ -112,6 +120,33 @@ void dsd_app_notification_publish_opts(const dsd_opts* opts);
 int dsd_app_notification_get(dsd_app_notification_status* out);
 
 /**
+ * @brief dsd_app_notification_get() at decode-clock time @p now_m: the one get() reads with dsd_decode_now_mono_s().
+ *
+ * A record is published only when the decoder runs, so a stalled input would leave a line in it that the slot view
+ * would no longer show. Before copying, each cached line past its deadline at @p now_m reads idle, as a publish at
+ * @p now_m would have it: an ended call at the end of its DSD_APP_CALL_LINE_ENDED_HOLD_S hold (gone at it), and a DMR
+ * call no identity names once its last voice frame is more than DSD_CALL_ANONYMOUS_VOICE_FRESH_S old (gone strictly
+ * after it), whatever the receiver follows. Decided limit: during an input stall on a followed voice channel, once the
+ * last call goes a reader taking its frequency line from the lead (DecoderService.kt) reads the control channel though
+ * the receiver is still on the voice channel, as it does after a publish during DMR hangtime. The next state
+ * publication applies the view's own rules again. When a line goes, the lead is chosen again and the revision advances
+ * once. The record keeps the change, so every later reader sees the same record, and an earlier @p now_m restores
+ * nothing. Each copy's active lines carry their elapsed time up to @p now_m (never back from the record's).
+ *
+ * get() reads the decode clock under the record's lock, so its copy is the record as it stands at that reading.
+ */
+int dsd_app_notification_get_at(dsd_app_notification_status* out, double now_m);
+
+/**
+ * @brief dsd_app_notification_get(), also reporting in @p now_m the decode-clock reading the copy was taken at.
+ *
+ * The reading is taken under the record's lock, so no other reader can have expired the record at a later instant
+ * before the copy: a caller that derives other records from the live state in the same update (the API feed) builds
+ * them at @p now_m and gets records that agree with this copy at one instant. 0 with a NULL argument.
+ */
+int dsd_app_notification_get_sampled(dsd_app_notification_status* out, double* now_m);
+
+/**
  * @brief Forget everything published, so the next get() reports nothing again.
  *
  * The published record is a module static and outlives the session that filled it. The
@@ -146,7 +181,11 @@ enum {
  * trunk_tuned, cc_freq_hz, vc_freq_hz, center_freq_hz, lead_slot, audible_stamp (unsigned
  * decimal), audible_age_ms (signed decimal, -1 for none) -- then 14 fields per slot:
  * state, name, tg_text, src_text, tg_id, enc, algid, kid, elapsed_ms, emergency, priority,
- * kind (dsd_call_kind), tg_label, protocol_label.
+ * kind (dsd_call_kind), tg_label, protocol_label. On an encrypted line algid and kid are what
+ * a display may show (issue #995): algid the algorithm in use (dsd_app_slot_call::alg_known),
+ * 0 where none is; kid the key ID the call's own messages named (@c shown_kid), a named 0
+ * included, or -1 where none did. Every other line carries algid 0 and kid 0. The record's raw
+ * @c algid / @c kid stay for the API.
  * android/.../DecoderStatus.kt reads it; change both together, version included.
  *
  * One record per call so a reader cannot tear its view across fields. Text fields have

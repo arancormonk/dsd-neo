@@ -46,6 +46,10 @@ Item {
             testContext.setMetric("slot2TgId", 1234567);
             testContext.setMetric("slot1HoldId", 456);
             testContext.setMetric("slot2HoldId", 1234567);
+            testContext.setMetric("slot1SkipTarget", 456);
+            testContext.setMetric("slot2SkipTarget", 1234567);
+            testContext.setMetric("slot1LockoutTarget", 456);
+            testContext.setMetric("slot2LockoutTarget", 1234567);
             testContext.setMetric("heldTg", 0);
             testContext.setMetric("persistTgLockouts", true);
         }
@@ -57,6 +61,10 @@ Item {
                 testContext.setMetric("slot" + slot + "CallName", "");
                 testContext.setMetric("slot" + slot + "TgId", 0);
                 testContext.setMetric("slot" + slot + "HoldId", 0);
+                testContext.setMetric("slot" + slot + "SkipTarget", 0);
+                testContext.setMetric("slot" + slot + "LockoutTarget", 0);
+                testContext.setMetric("slot" + slot + "SkipRefusal", 0);
+                testContext.setMetric("slot" + slot + "LockoutRefusal", 0);
             }
             testContext.setMetric("slot2CallKind", 0);
             testContext.setMetric("leadSlot", 0);
@@ -108,6 +116,9 @@ Item {
         // A private call on the other slot holds its radio and has no talkgroup to lock out.
         function test_private_call_menu() {
             testContext.setMetric("slot2CallKind", 3);
+            // The decoder's Lock out refuses a private call (DSD_APP_CALL_ACTION_PRIVATE); Hold and Skip still act.
+            testContext.setMetric("slot2LockoutTarget", 0);
+            testContext.setMetric("slot2LockoutRefusal", 4);
             var menu = openMenu();
             var hold = item("otherSlotHold");
             compare(hold.text, "Hold radio 1234567");

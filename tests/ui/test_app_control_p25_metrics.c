@@ -10,6 +10,7 @@
 #include <dsd-neo/core/state_ext.h>
 #include <dsd-neo/core/synctype_ids.h>
 #include <limits.h>
+#include <stdlib.h>
 
 static void
 begin(dsd_state* state, int protocol, unsigned slot) {
@@ -21,8 +22,48 @@ begin(dsd_state* state, int protocol, unsigned slot) {
     assert(dsd_call_state_observe(state, &call, DSD_CALL_BOUNDARY_BEGIN) == 1);
 }
 
+/* A DMR call no identity names gives its last-frame errors while the call view shows it, its voice fresh, and none once
+   that voice is stale with the epoch still open; an NXDN identity-less call with media is read as before. An isolated
+   state with every FEC and RS counter zero, so only the slot's reading can make the quality valid. */
+static void
+test_anonymous_dmr_quality_follows_fresh_voice(void) {
+    const double tick = 1.0 / 512.0;
+    dsd_state* state = (dsd_state*)calloc(1U, sizeof(*state));
+    assert(state != NULL);
+    dsd_call_observation call = {0};
+    call.protocol = DSD_SYNC_DMR_BS_VOICE_POS;
+    call.slot = 0U;
+    call.kind = DSD_CALL_KIND_VOICE;
+    call.observed_m = 100.0;
+    assert(dsd_call_state_observe(state, &call, DSD_CALL_BOUNDARY_BEGIN) == 1);
+    assert(dsd_call_state_update_media(state, 0U, 1, 100.0) == 1);
+    state->errs = 3;
+    state->errs2 = 5;
+    dsd_app_p25_quality q;
+    dsd_app_p25_quality_from_state_at(state, 100.25, &q);
+    assert(q.valid && q.last_frame[0].valid && q.last_frame[0].errs == 3 && q.last_frame[0].errs2 == 5);
+    dsd_app_p25_quality_from_state_at(state, 100.0 + DSD_CALL_ANONYMOUS_VOICE_FRESH_S, &q);
+    assert(q.valid && q.last_frame[0].valid);
+    dsd_app_p25_quality_from_state_at(state, 100.0 + DSD_CALL_ANONYMOUS_VOICE_FRESH_S + tick, &q);
+    assert(!q.valid && !q.last_frame[0].valid);
+    dsd_state_ext_free_all(state);
+    free(state);
+
+    /* Control: NXDN's identity-less voice is read whatever its age, as before. */
+    dsd_state* nxdn = (dsd_state*)calloc(1U, sizeof(*nxdn));
+    assert(nxdn != NULL);
+    call.protocol = DSD_SYNC_NXDN_POS;
+    assert(dsd_call_state_observe(nxdn, &call, DSD_CALL_BOUNDARY_BEGIN) == 1);
+    assert(dsd_call_state_update_media(nxdn, 0U, 1, 100.0) == 1);
+    dsd_app_p25_quality_from_state_at(nxdn, 110.0, &q);
+    assert(q.valid && q.last_frame[0].valid);
+    dsd_state_ext_free_all(nxdn);
+    free(nxdn);
+}
+
 int
 main(void) {
+    test_anonymous_dmr_quality_follows_fresh_voice();
     dsd_app_fec_ratio r = dsd_app_fec_ratio_make(0, 0);
     assert(!r.valid && r.ok_pct == 0.0 && r.ok == 0 && r.err == 0);
     r = dsd_app_fec_ratio_make(3, 1);

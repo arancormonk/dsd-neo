@@ -125,9 +125,11 @@ frameEquals(const dsd_app_frame_errs& a, const dsd_app_frame_errs& b) {
  * @brief Structured identity for one slot, display-ready for the hero panel.
  *
  * Thin adapter over the shared app-control view: it owns the ended-hold decay, the
- * identity-less-epoch suppression and the staged CSV group name lookup, so this panel,
- * the Android notification and the terminal's TETRA call block cannot drift apart on any
- * of them. (The terminal's P25/DMR slot rows read the call-state snapshot directly.)
+ * identity-less-epoch rule (shown only for the protocols that name no party, and for a DMR
+ * call whose IDs could not be read while its voice is fresh, on @p now_m, the refresh's one
+ * decode-clock sample) and the staged CSV group name lookup, so this panel, the Android
+ * notification and the terminal's TETRA call block cannot drift apart on any of them. (The
+ * terminal's P25/DMR slot rows read the call-state snapshot directly.)
  */
 MetricsModel::SlotCall
 MetricsModel::slotCallView(const dsd_state* snapshot, quint8 slot, double now_m) {
@@ -143,6 +145,10 @@ MetricsModel::slotCallView(const dsd_state* snapshot, quint8 slot, double now_m)
     out.tg_text = QString::fromUtf8(view.tg_text);
     out.tg_id = static_cast<qulonglong>(view.tg_id);
     out.hold_id = static_cast<qulonglong>(view.hold_id);
+    out.skip_target = static_cast<qulonglong>(view.skip_target);
+    out.lockout_target = static_cast<qulonglong>(view.lockout_target);
+    out.skip_refusal = view.skip_refusal;
+    out.lockout_refusal = view.lockout_refusal;
     out.src_text = QString::fromUtf8(view.src_text);
     out.tg_label = QString::fromUtf8(view.tg_label);
     out.src_label = QString::fromUtf8(view.src_label);
@@ -158,6 +164,7 @@ MetricsModel::slotCallView(const dsd_state* snapshot, quint8 slot, double now_m)
     }
     out.seconds = static_cast<int>(view.elapsed_ms / 1000U);
     out.started_m = view.started_m;
+    out.identityless = view.identityless != 0U;
     return out;
 }
 
@@ -1209,6 +1216,7 @@ void
 MetricsModel::fillSlotCalls(View& next, const dsd_state* snapshot, double now_m) const {
     int line_states[DSD_CALL_STATE_SLOT_COUNT];
     double started[DSD_CALL_STATE_SLOT_COUNT];
+    uint8_t identityless[DSD_CALL_STATE_SLOT_COUNT];
     for (quint8 slot = 0; slot < DSD_CALL_STATE_SLOT_COUNT; ++slot) {
         next.slot_call[slot] = slotCallView(snapshot, slot, now_m);
         SlotCall& call = next.slot_call[slot];
@@ -1221,8 +1229,9 @@ MetricsModel::fillSlotCalls(View& next, const dsd_state* snapshot, double now_m)
         }
         line_states[slot] = next.slot_call[slot].state;
         started[slot] = next.slot_call[slot].started_m;
+        identityless[slot] = next.slot_call[slot].identityless ? 1U : 0U;
     }
-    next.lead_slot = dsd_app_lead_slot(line_states, started, DSD_CALL_STATE_SLOT_COUNT);
+    next.lead_slot = dsd_app_lead_slot(line_states, started, identityless, DSD_CALL_STATE_SLOT_COUNT);
     /* The decoder's verdict as published, in the same snapshot as the slots it frames. */
     next.two_slot_carrier = snapshot->tdma_carrier != 0U;
 }
@@ -1242,8 +1251,9 @@ MetricsModel::fillCallBusy(View& next, const dsd_opts* opts_snapshot, const dsd_
 }
 
 void
-MetricsModel::fillQualityView(View& next, const dsd_state* snapshot) {
-    dsd_app_p25_quality_from_state(snapshot, &next.quality);
+MetricsModel::fillQualityView(View& next, const dsd_state* snapshot, double now_m) {
+    // The refresh's one decode-clock sample, so the readout and the call lines agree on a DMR call's freshness.
+    dsd_app_p25_quality_from_state_at(snapshot, now_m, &next.quality);
     // Filled by refresh() before this call: the quality row must headline the same slot as the hero.
     next.voice_errs = next.quality.p1_voice;
     if (next.lead_slot >= 0) {
@@ -1424,7 +1434,7 @@ MetricsModel::refresh(const dsd_opts* opts_snapshot, const dsd_state* snapshot, 
     const double now_m = dsd_decode_now_mono_s();
     fillSlotCalls(next, snapshot, now_m);
     fillCallBusy(next, opts_snapshot, snapshot);
-    fillQualityView(next, snapshot);
+    fillQualityView(next, snapshot, now_m);
     fillSiteView(next, snapshot);
     fillCrcPolicy(next, opts_snapshot, snapshot);
 

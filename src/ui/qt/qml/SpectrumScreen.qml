@@ -626,8 +626,10 @@ Item {
                         width: Math.max(0, Math.min(implicitWidth, statusLine.width - statusLine.lockedWidth - (cfoLabel.visible ? statusLine.spacing + cfoLabel.width : 0) - statusLine.spacing))
                         elide: Text.ElideRight
                         // A target that has not decoded has no text (the call view
-                        // leaves it empty, never "0"), so nothing is named for it.
-                        text: metrics.slot1CallState === 2 ? metrics.slot1TgText : metrics.slot2CallState === 2 ? metrics.slot2TgText : ""
+                        // leaves it empty, never "0"), so nothing is named for it:
+                        // the first active call with a target is named, so slot 1's
+                        // unnamed call never hides slot 2's talkgroup.
+                        text: metrics.slot1CallState === 2 && metrics.slot1TgText.length > 0 ? metrics.slot1TgText : metrics.slot2CallState === 2 ? metrics.slot2TgText : ""
                         // A textual target comes off the air: drawn as written.
                         textFormat: Text.PlainText
                         font.family: Theme.mono

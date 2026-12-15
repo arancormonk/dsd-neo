@@ -63,27 +63,33 @@ open class Service : Context() {
 // API 31's refusal of a background foreground-service start, an IllegalStateException as on the platform.
 class ForegroundServiceStartNotAllowedException(message: String) : IllegalStateException(message)
 
-class Notification(val actions: List<Action> = emptyList()) {
+// Keeps the text it was built with (the collapsed line and the expanded big text), so a test reads what the shade shows.
+class Notification(val actions: List<Action> = emptyList(), val text: String? = null, val bigText: String? = null) {
     class Builder(context: Context, channel: String) {
         private val actions = mutableListOf<Action>()
+        private var text: String? = null
+        private var bigText: String? = null
         fun setSmallIcon(id: Int) = this
         fun setOngoing(value: Boolean) = this
         fun setOnlyAlertOnce(value: Boolean) = this
         fun addAction(value: Action) = apply { actions += value }
         fun setContentIntent(value: PendingIntent) = this
         fun setContentTitle(value: String) = this
-        fun setContentText(value: String) = this
+        fun setContentText(value: String) = apply { text = value }
         fun setShowWhen(value: Boolean) = this
         fun setSubText(value: String) = this
         fun setWhen(value: Long) = this
         fun setUsesChronometer(value: Boolean) = this
-        fun setStyle(value: BigTextStyle) = this
-        fun build() = Notification(actions.toList())
+        fun setStyle(value: BigTextStyle) = apply { bigText = value.text }
+        fun build() = Notification(actions.toList(), text, bigText)
     }
     class Action(val intent: PendingIntent) {
         class Builder(icon: Any?, title: String, private val intent: PendingIntent) { fun build() = Action(intent) }
     }
-    class BigTextStyle { fun bigText(text: String) = this }
+    class BigTextStyle {
+        var text: String? = null
+        fun bigText(text: String) = apply { this.text = text }
+    }
 }
 
 class NotificationChannel(id: String, title: String, importance: Int) {

@@ -306,6 +306,8 @@ Item {
                 reason: "A tag on the idle second-slot strip, shown only by the every-branch pass: the strip draws its tags only with a call, when its node names each flag the call has from the call's state (issue #901 r5 H1, r6 J3)."},
             {file: "PrivateTag.qml", name: "tag", when: idleStripTag,
                 reason: "A tag on the idle second-slot strip, shown only by the every-branch pass: the strip draws its tags only with a call, when its node names each flag the call has from the call's state (issue #901 r5 H1, r6 J3)."},
+            {file: "OutlineButton.qml", name: "label", texts: ["Skip"], when: idleStripSkip,
+                reason: "The idle second-slot strip's Skip, shown only by the every-branch pass: the strip offers Skip only with an active call, and names it from that call's own state, so a strip going away names no refusal for a slot it no longer shows (issue #1036)."},
             {file: "EncTag.qml", name: "tag", when: function (text) {
                     // The call row the tag is in, however deep (its text sits inside the row's node).
                     var row = text.parent;
@@ -382,6 +384,20 @@ Item {
             if (node === null || node.objectName !== "otherSlotNode")
                 return false;
             for (var at = node; at; at = at.parent) {
+                if (at.stripIdle !== undefined)
+                    return at.stripIdle === true;
+            }
+            return false;
+        }
+        // Whether @p text is the label of the second-slot strip's Skip while the strip is idle, in the every-branch pass,
+        // the only walk that shows that Skip with no call on the strip.
+        function idleStripSkip(text) {
+            if (!everyBranchShown)
+                return false;
+            var button = text.parent;
+            if (button === null || button.objectName !== "otherSlotSkip")
+                return false;
+            for (var at = button; at; at = at.parent) {
                 if (at.stripIdle !== undefined)
                     return at.stripIdle === true;
             }

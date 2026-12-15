@@ -13,6 +13,8 @@
 
 #include <assert.h>
 #include <dsd-neo/app_control/frontend_runtime.h>
+#include <dsd-neo/app_control/notification_status.h>
+#include <dsd-neo/core/call_state.h>
 #include <dsd-neo/core/init.h>
 #include <dsd-neo/core/opts.h>
 #include <dsd-neo/core/position.h>
@@ -22,6 +24,7 @@
 #include <dsd-neo/core/synctype_ids.h>
 #include <dsd-neo/platform/threading.h>
 #include <dsd-neo/platform/timing.h>
+#include <dsd-neo/runtime/decode_clock.h>
 #include <dsd-neo/runtime/telemetry.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -43,9 +46,20 @@
 static int g_clients = 1;
 static uint32_t g_interest = 0U;
 static dsd_json_buf g_position_lines;
+/* Nonzero: the decode clock (TEST) moves to this many nanoseconds once the call record is broadcast, so the rest of
+   the update is built after a boundary its first record was built before. */
+static uint64_t g_advance_clock_after_call_ns = 0U;
+
+/* Nonzero: the decode clock (TEST) moves to this many nanoseconds when the feed next asks for its clients, after the
+   notification record was published and before the feed samples the clock. */
+static uint64_t g_advance_clock_in_client_count_ns = 0U;
 
 int
 dsd_api_client_count(void) {
+    if (g_advance_clock_in_client_count_ns != 0U) {
+        dsd_decode_clock_test_set_ns(g_advance_clock_in_client_count_ns);
+        g_advance_clock_in_client_count_ns = 0U;
+    }
     return g_clients;
 }
 
@@ -59,6 +73,14 @@ dsd_api_broadcast(const char* line, size_t len, uint32_t topic) {
     (void)line;
     (void)len;
     assert(topic != DSD_API_TOPIC_POSITIONS); /* positions go through dsd_api_broadcast_positions() */
+    if (topic == DSD_API_TOPIC_CALL && g_advance_clock_after_call_ns != 0U) {
+        dsd_decode_clock_test_set_ns(g_advance_clock_after_call_ns);
+        g_advance_clock_after_call_ns = 0U;
+        /* Another reader of the notification record (the Android poll) right after the boundary: it expires the cached
+           line, which the update's own copy, taken with its clock sample, must not see. */
+        dsd_app_notification_status other;
+        (void)dsd_app_notification_get(&other);
+    }
 }
 
 /* One subscriber that subscribed before every report: it gets the whole batch, whose index must describe it. */
@@ -586,6 +608,107 @@ test_positions_failed_line(void) {
     dsd_json_buf_free(&g_position_lines);
 }
 
+/*============================================================================
+ * One decode-clock sample per update (issue #1036)
+ *============================================================================*/
+
+/* Record @p what of the last update contains @p needle (or lacks it, @p present 0). */
+static void
+expect_record(const char* what, const char* needle, int present) {
+    dsd_json_buf buf;
+    dsd_json_buf_init(&buf);
+    assert(dsd_api_feed_latest(what, &buf) == 1);
+    if ((strstr(buf.data, needle) != NULL) != (present != 0)) {
+        DSD_FPRINTF(stderr, "%s %s %s: %s\n", what, present ? "lacks" : "has", needle, buf.data);
+        assert(0);
+    }
+    dsd_json_buf_free(&buf);
+}
+
+/* The top-level "valid" of the last quality record: the nested readings carry "valid" keys of their own. */
+static int
+quality_valid(void) {
+    dsd_json_buf buf;
+    dsd_json_buf_init(&buf);
+    assert(dsd_api_feed_latest("quality", &buf) == 1);
+    dsd_json_node* root = NULL;
+    char err[96];
+    assert(dsd_json_parse(buf.data, &root, err, sizeof err) == 0);
+    int valid = -1;
+    assert(dsd_json_as_bool(dsd_json_obj_get(root, "valid"), &valid) == 0);
+    dsd_json_free(root);
+    dsd_json_buf_free(&buf);
+    return valid;
+}
+
+/* A DMR call whose IDs could not be read, its voice exactly at the end of its fresh window when an update samples the
+   clock, which then passes the boundary while the update is still being built and another reader of the notification
+   record reads it there: call, quality and status were judged at the one sample and agree that the call is on the
+   air. The next update finds it stale in all three. */
+static void
+test_update_samples_the_clock_once(void) {
+    const uint64_t t0_ns = UINT64_C(5000000000000); /* 5000 s */
+    const uint64_t window_ns = (uint64_t)(DSD_CALL_ANONYMOUS_VOICE_FRESH_S * 1e9);
+    dsd_decode_clock_use_test(t0_ns);
+    dsd_call_observation voice = {.protocol = DSD_SYNC_DMR_BS_VOICE_POS, .slot = 0U, .kind = DSD_CALL_KIND_VOICE};
+    assert(dsd_call_state_observe(g_state, &voice, DSD_CALL_BOUNDARY_BEGIN) == 1);
+    assert(dsd_call_state_update_media(g_state, 0U, 1, 0.0) == 1);
+    dsd_decode_clock_test_set_ns(t0_ns + window_ns);
+    dsd_telemetry_publish_both_and_redraw(g_opts, g_state); /* the notification record, within the feed's interval */
+
+    g_interest = DSD_API_TOPIC_CALL;
+    g_advance_clock_after_call_ns = t0_ns + window_ns + UINT64_C(1953125); /* 2^-9 s past the boundary */
+    feed_tick();
+    assert(g_advance_clock_after_call_ns == 0U); /* the call record was broadcast, and the clock moved */
+    expect_record("call", "{\"slot\":0,\"state\":2,", 1);
+    expect_record("call", "\"protocol_label\":\"DMR\"", 1);
+    assert(quality_valid() == 1);
+    expect_record("status", "{\"slot\":0,\"state\":2,", 1);
+    expect_record("status", "\"lead_slot\":0,", 1);
+
+    feed_tick();
+    expect_record("call", "{\"slot\":0,\"state\":1,", 1);
+    assert(quality_valid() == 0);
+    expect_record("status", "{\"slot\":0,\"state\":1,", 1);
+    expect_record("status", "\"lead_slot\":-1,", 1);
+
+    g_interest = 0U;
+    (void)dsd_call_state_end(g_state, 0U, 0.0);
+    dsd_decode_clock_use_system();
+}
+
+/* On a followed voice channel (trunking, tuned, a grant's voice frequency), an anonymous DMR call crosses its deadline
+   between the notification's publication and the feed's sample (10 us past it): call, quality and status agree that
+   it is over, the status's lead included. */
+static void
+test_followed_channel_status_agrees_at_the_deadline(void) {
+    const uint64_t t0_ns = UINT64_C(6000000000000); /* 6000 s */
+    const uint64_t window_ns = (uint64_t)(DSD_CALL_ANONYMOUS_VOICE_FRESH_S * 1e9);
+    dsd_decode_clock_use_test(t0_ns);
+    g_opts->trunk_enable = 1;
+    g_opts->trunk_is_tuned = 1;
+    g_state->trunk_vc_freq[0] = 851012500L;
+    g_state->trunk_cc_freq = 851006250L;
+    dsd_call_observation voice = {.protocol = DSD_SYNC_DMR_BS_VOICE_POS, .slot = 0U, .kind = DSD_CALL_KIND_VOICE};
+    assert(dsd_call_state_observe(g_state, &voice, DSD_CALL_BOUNDARY_BEGIN) == 1);
+    assert(dsd_call_state_update_media(g_state, 0U, 1, 0.0) == 1);
+    dsd_decode_clock_test_set_ns(t0_ns + window_ns);
+    g_advance_clock_in_client_count_ns = t0_ns + window_ns + UINT64_C(10000);
+    feed_tick();
+    assert(g_advance_clock_in_client_count_ns == 0U);
+    expect_record("call", "{\"slot\":0,\"state\":1,", 1);
+    assert(quality_valid() == 0);
+    expect_record("status", "{\"slot\":0,\"state\":1,", 1);
+    expect_record("status", "\"lead_slot\":-1,", 1);
+
+    (void)dsd_call_state_end(g_state, 0U, 0.0);
+    g_opts->trunk_enable = 0;
+    g_opts->trunk_is_tuned = 0;
+    g_state->trunk_vc_freq[0] = 0;
+    g_state->trunk_cc_freq = 0;
+    dsd_decode_clock_use_system();
+}
+
 int
 main(void) {
     g_opts = (dsd_opts*)calloc(1U, sizeof(*g_opts));
@@ -603,6 +726,8 @@ main(void) {
     test_event_row_position();
     test_positions_topic();
     test_positions_failed_line();
+    test_update_samples_the_clock_once();
+    test_followed_channel_status_agrees_at_the_deadline();
 
     dsd_api_feed_stop();
     dsd_app_frontend_runtime_stop();

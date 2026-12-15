@@ -8464,32 +8464,24 @@ apply_cmd_trunk_controls(dsd_opts* opts, dsd_state* state, const struct dsd_app_
     }
 }
 
-static int
-apply_cmd_lockout_resolve_target(const dsd_state* state, const struct dsd_app_command* c, uint8_t* slot_out,
-                                 uint32_t* target_out) {
+/* The slot and talkgroup a Lock out acts on (dsd_app_call_lockout_target()), or 0 with the reason in @p why; @p why is
+   DSD_APP_CALL_ACTION_ENDED with no call at all. */
+static uint32_t
+apply_cmd_lockout_resolve_target(const dsd_state* state, const struct dsd_app_command* c, uint8_t* slot_out, int* why) {
     uint8_t slot = 0U;
     if (c->n >= 1) {
         DSD_MEMCPY(&slot, c->data, 1U);
     }
+    slot &= 1U;
+    *slot_out = slot;
     dsd_call_snapshot call;
+    if (dsd_call_state_get(state, slot, &call) <= 0) {
+        *why = DSD_APP_CALL_ACTION_ENDED;
+        return 0U;
+    }
     /* An EDACS call has no talkgroup lockout to apply (as Skip passes it by); another protocol's call is locked out
        whatever decoders are enabled beside it. */
-    if (dsd_call_state_get(state, slot & 1U, &call) <= 0 || call.phase != DSD_CALL_PHASE_ACTIVE
-        || DSD_SYNC_IS_EDACS(call.protocol)) {
-        return 0;
-    }
-    // The over-the-air target, as Skip uses: it is the talkgroup every frontend
-    // shows. On a patched P25 call the policy target is only the member WG the
-    // grant matched, and locking that member leaves the supergroup free to tune.
-    const uint64_t target = call.ota_target_id != 0U ? call.ota_target_id : call.policy_target_id;
-    if (target == 0U || target > UINT32_MAX) {
-        return 0;
-    }
-    *slot_out = slot;
-    *target_out = (uint32_t)target;
-    /* A private call's target is a radio. A lockout writes a talkgroup row, which would block the talkgroup with that
-       number; a radio is blocked from the radio ID list instead (issue #773). */
-    return call.kind == DSD_CALL_KIND_PRIVATE_VOICE ? 2 : 1;
+    return dsd_app_call_lockout_target(&call, why);
 }
 
 static int
@@ -9147,13 +9139,19 @@ apply_cmd_lockout_slot(dsd_opts* opts, dsd_state* state, const struct dsd_app_co
         return 0;
     }
     uint8_t slot = 0U;
-    uint32_t target = 0U;
+    int why = DSD_APP_CALL_ACTION_OK;
     int upsert_rc = 0;
-    const int resolved = apply_cmd_lockout_resolve_target(state, c, &slot, &target);
-    if (resolved == 2) {
-        ui_set_toast(state, 4, "A private call has no talkgroup to lock out");
-    }
-    if (resolved != 1) {
+    const uint32_t target = apply_cmd_lockout_resolve_target(state, c, &slot, &why);
+    if (target == 0U) {
+        /* Said where the frontends would have said it (their Lock out is disabled with the same reason); no call, an
+           ended one, and EDACS and ProVoice, whose frontends offer no lockout, stay silent. */
+        if (why == DSD_APP_CALL_ACTION_PRIVATE) {
+            ui_set_toast(state, 4, "A private call has no talkgroup to lock out");
+        } else if (why == DSD_APP_CALL_ACTION_NO_TALKGROUP) {
+            ui_set_toast(state, 4, "Cannot lock out: the call has no talkgroup number");
+        } else if (why == DSD_APP_CALL_ACTION_CALLSIGN) {
+            ui_set_toast(state, 4, "Cannot lock out: the call is addressed by callsign");
+        }
         return 1;
     }
     const unsigned int tg = target;
@@ -9198,17 +9196,21 @@ apply_cmd_skip_slot(dsd_opts* opts, dsd_state* state, const struct dsd_app_comma
     DSD_MEMCPY(&slot, c->data, sizeof slot);
     slot &= 1U;
     dsd_call_snapshot call;
-    /* No call, or an EDACS call (EDACS has no call skip), is a no-op; another protocol's call is skipped whatever
-       decoders are enabled beside it, Auto's ProVoice included. */
-    if (dsd_call_state_get(state, slot, &call) <= 0 || call.phase != DSD_CALL_PHASE_ACTIVE
-        || DSD_SYNC_IS_EDACS(call.protocol)) {
+    /* No call, an ended one, or an EDACS or ProVoice call (they have no call skip) is a no-op; a call with no talkgroup
+       number, or one addressed by callsign, says why, as the frontends' disabled Skip does (dsd_app_call_skip_target()). */
+    if (dsd_call_state_get(state, slot, &call) <= 0) {
         return UI_CMD_APPLY_COMPLETED;
     }
-    const uint64_t target = call.ota_target_id ? call.ota_target_id : call.policy_target_id;
-    if (!target || target > UINT32_MAX || call.ota_source_id > UINT32_MAX) {
+    int why = DSD_APP_CALL_ACTION_OK;
+    const unsigned int tg = dsd_app_call_skip_target(&call, &why);
+    if (tg == 0U) {
+        if (why == DSD_APP_CALL_ACTION_NO_TALKGROUP) {
+            ui_set_toast(state, 4, "Cannot skip: the call has no talkgroup number");
+        } else if (why == DSD_APP_CALL_ACTION_CALLSIGN) {
+            ui_set_toast(state, 4, "Cannot skip: the call is addressed by callsign");
+        }
         return UI_CMD_APPLY_COMPLETED;
     }
-    const unsigned int tg = (uint32_t)target;
     const int fallback = call.kind == DSD_CALL_KIND_PRIVATE_VOICE || !DSD_SYNC_IS_P25(call.protocol);
     const int arm_rc =
         dsd_tg_policy_call_skip_arm(state, tg, (uint32_t)call.ota_source_id, fallback, dsd_decode_now_mono_s());
