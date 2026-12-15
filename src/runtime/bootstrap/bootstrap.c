@@ -4,6 +4,7 @@
  */
 
 #include <dsd-neo/core/csv_import.h>
+#include <dsd-neo/core/key_set.h>
 #include <dsd-neo/core/opts.h>
 #include <dsd-neo/core/opts_fwd.h>
 #include <dsd-neo/core/safe_api.h>
@@ -308,16 +309,19 @@ static int
 bootstrap_handle_failed_user_config_load(dsd_state* state, const bootstrap_cli_args* args,
                                          int explicit_profile_selected, const char* config_env, const char* cfg_path,
                                          int load_rc, int* out_exit_rc) {
-    /* A refused device name stops the start (issue #947): the config would open another device, or the default one,
-       in place of the one it names. The loader said which key; nothing opens and nothing is autosaved. */
+    /* A refused device name, or another text value longer than its key holds (issue #1027), stops the start (issue
+       #947): the config would open another device or endpoint, or the default one, in place of the one it names. The
+       loader said which key; nothing opens and nothing is autosaved. */
     if (load_rc == DSD_USER_CONFIG_DEVICE_NAME_REFUSED) {
         /* --validate-config opens no device: the start goes on without the config, its command line parsed as any
            other, and the validation it asks for (of this file, with its diagnostics, or another) is the run's. */
         if (args->validate_config_cli) {
             return DSD_BOOTSTRAP_CONTINUE;
         }
-        LOG_ERROR("Config %s not loaded: it names an audio device (pulse_source, pulse_sink or if_device) the loader "
-                  "refuses (see above); not starting.\n",
+        LOG_ERROR("Config %s not loaded: it names an audio device (pulse_source, pulse_sink or if_device) or holds a "
+                  "text value longer than its key holds, or a line of such a key (a device, a host or address, a "
+                  "SoapySDR key, the DMR port lists, the RadioReference account) too long to read or holding a NUL "
+                  "byte, which the loader refuses (see above); not starting.\n",
                   cfg_path);
         bootstrap_set_exit_rc(out_exit_rc, 1);
         return DSD_BOOTSTRAP_ERROR;
@@ -1083,7 +1087,8 @@ bootstrap_refuse_if_audio_build(const dsd_opts* opts, int* out_exit_rc) {
 /* An IF audio input the start runs (from the config or -i; issue #947) whose open would refuse it, refused here with
    exit 1 before the input opens: an IF centre the sound card's 48 kHz cannot convert, and an analog monitor certain
    from the options to be wider than the channel that IF carries
-   (dsd_if_audio_band_width_refusal(): an explicit width, the AM default, the filtered NFM default at 20 kHz and up). */
+   (dsd_if_audio_band_width_refusal(): an explicit width, the AM default, the filtered NFM default at 20 kHz and up,
+   and below that an NFM default neither the older filter nor none fits). */
 static int
 bootstrap_refuse_if_audio_settings(const dsd_opts* opts, int* out_exit_rc) {
     if (!dsd_opts_audio_in_dev_is_if_audio_spec(opts->audio_in_dev) || opts->iq_replay_requested) {
@@ -1188,6 +1193,8 @@ bootstrap_reset_session(dsd_state* state) {
     bootstrap_disable_autosave(state);
     state->config_autosave_off_session = 0;
     state->config_file_loaded_session = 0;
+    state->config_composition = DSD_CONFIG_COMPOSITION_UNJUDGED;
+    state->config_composition_unshown = 0;
     dsd_config_load_guard_reset();
     dsd_user_config_forget_retained_input(state);
 }
@@ -1332,9 +1339,27 @@ bootstrap_refuse_start(int argc, char** argv, const dsd_opts* opts, const dsd_st
     return 0;
 }
 
+static int bootstrap_run(int argc, char** argv, dsd_opts* opts, dsd_state* state, int* out_argc_effective,
+                         int* out_exit_rc);
+
+/* The Hytera OTA key is the session's own (dsd_key_set_dmr_ota()): cleared when a bootstrap starts, so a session never
+   inherits the last one's, and again on every return that starts no session (an error or a one-shot exit), so none
+   is left behind in a state no decoder runs. */
 int
 dsd_runtime_bootstrap(int argc, char** argv, dsd_opts* opts, dsd_state* state, int* out_argc_effective,
                       int* out_exit_rc) {
+    if (state != NULL) {
+        dsd_key_set_dmr_ota(state, NULL);
+    }
+    const int rc = bootstrap_run(argc, argv, opts, state, out_argc_effective, out_exit_rc);
+    if (rc != DSD_BOOTSTRAP_CONTINUE && state != NULL) {
+        dsd_key_set_dmr_ota(state, NULL);
+    }
+    return rc;
+}
+
+static int
+bootstrap_run(int argc, char** argv, dsd_opts* opts, dsd_state* state, int* out_argc_effective, int* out_exit_rc) {
     /* A session starts from the process environment and the host's overrides: an embedding host bootstraps one
        session after another in one process, and none may inherit the options, INI keys or toggles of the last
        (#782). */

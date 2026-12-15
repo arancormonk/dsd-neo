@@ -275,8 +275,21 @@ test_failed_start_reports_a_wedge() {
         dsd_input_failure failure_seen{};
         dsd_input_failure_get(&failure_seen);
         CHECK(failure_seen.kind == DSD_INPUT_FAILURE_DEVICE && failure_seen.native_code == -ETIMEDOUT);
-        dsd_input_failure_clear();
         close_retired(s, 0);
+        /* Issue #1027: reported after the device opened, the wedge is no open's failure: a later open that succeeds
+           (the receiver plugged in again) leaves it, and the run still ends as the receiver's failure. */
+        wedge_at = WEDGE_NONE;
+        wedged = false;
+#ifdef AIRSPY_SOURCE_TEST_OPEN_FD
+        CHECK(airspy_source_set_fd(kFd + 1) == 0);
+#endif
+        airspy_source* again = airspy_source_open(&cfg, discard, nullptr);
+        CHECK(again != nullptr);
+        dsd_input_failure_get(&failure_seen);
+        CHECK(failure_seen.kind == DSD_INPUT_FAILURE_DEVICE && failure_seen.native_code == -ETIMEDOUT);
+        airspy_source_close(again);
+        (void)errors_take();
+        dsd_input_failure_clear();
     }
 }
 

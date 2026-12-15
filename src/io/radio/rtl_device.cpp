@@ -4443,8 +4443,8 @@ rtl_device_end_for_receiver(struct rtl_device* s, int native_code, uint64_t verd
     if (cause != nullptr) {
         LOG_ERROR("%s\n", cause);
     }
-    dsd_input_failure_report(DSD_INPUT_FAILURE_DEVICE, native_code);
-    dsd_input_failure_commit_receiver_end();
+    /* The failure and the ending in one write (issue #1027), so no other write lands between them. */
+    dsd_input_failure_report_receiver_end(DSD_INPUT_FAILURE_DEVICE, native_code);
     dsd_exitflag_store(1);
     replay_signal_input_waiters(s);
     return 1;
@@ -6679,6 +6679,7 @@ static RtlTestHook<> g_test_tcp_discard_hook;
 static std::atomic<uint64_t> g_test_tcp_odd_drops{0U};
 static std::atomic<uint64_t> g_test_tcp_discard_bytes{0U};
 static RtlTestHook<> g_test_tcp_read_hook;
+static RtlTestHook<> g_test_tcp_released_hook;
 #endif
 
 static void
@@ -6719,6 +6720,16 @@ rtl_tcp_cancelled(void* ctx) {
     return (dsd_exitflag_load() || (dev && dev->stop_requested.load(std::memory_order_acquire))) ? 1 : 0;
 }
 
+/* An rtl_tcp connection that opened: connected, its header read, and published (the session's first) or handed over
+ * and released to the reader (a reconnect). An earlier open's failure is taken back then (issue #1027), unless a stop
+ * or exit latched meanwhile, which leaves the latch as it was. */
+static void
+rtl_tcp_note_opened(struct rtl_device* dev) {
+    if (!rtl_tcp_cancelled(dev)) {
+        dsd_input_failure_open_succeeded();
+    }
+}
+
 /* Whether a socket call's negative result @p r only means its timeout (or a signal) cut it short. */
 static int
 rtl_tcp_recv_is_timeout(int r) {
@@ -6736,7 +6747,11 @@ static dsd_socket_t
 tcp_connect_host(const char* host, int port, struct rtl_device* dev) {
     dsd_socket_t sockfd = dsd_socket_create(AF_INET, SOCK_STREAM, 0);
     if (sockfd == DSD_INVALID_SOCKET) {
-        dsd_input_failure_report(DSD_INPUT_FAILURE_NETWORK, dsd_socket_get_error());
+        /* The socket's own error, read before any other call; a stop or exit before it is not the host's failure. */
+        const int code = dsd_socket_get_error();
+        if (!rtl_tcp_cancelled(dev)) {
+            dsd_input_failure_report_open(DSD_INPUT_FAILURE_NETWORK, code);
+        }
         DSD_FPRINTF(stderr, "rtl_tcp: ERROR opening socket\n");
         return DSD_INVALID_SOCKET;
     }
@@ -6752,7 +6767,11 @@ tcp_connect_host(const char* host, int port, struct rtl_device* dev) {
     }
     struct sockaddr_in serveraddr;
     if (dsd_socket_resolve(host, port, &serveraddr) != 0) {
-        dsd_input_failure_report(DSD_INPUT_FAILURE_RESOLVE, dsd_socket_get_error());
+        /* A stop or exit that came during the lookup is not the server's failure. */
+        const int code = dsd_socket_get_error();
+        if (!rtl_tcp_cancelled(dev)) {
+            dsd_input_failure_report_open(DSD_INPUT_FAILURE_RESOLVE, code);
+        }
         DSD_FPRINTF(stderr, "rtl_tcp: ERROR, no such host as %s\n", host);
         dsd_socket_close(sockfd);
         return DSD_INVALID_SOCKET;
@@ -6762,13 +6781,14 @@ tcp_connect_host(const char* host, int port, struct rtl_device* dev) {
                                    kRtlTcpConnectMs, rtl_tcp_cancelled, dev, &code)
         != 0) {
         if (!rtl_tcp_cancelled(dev)) {
-            dsd_input_failure_report(dsd_input_failure_classify_socket(code), code);
+            dsd_input_failure_report_open(dsd_input_failure_classify_socket(code), code);
             DSD_FPRINTF(stderr, "rtl_tcp: ERROR connecting to %s:%d\n", host, port);
         }
         dsd_socket_close(sockfd);
         return DSD_INVALID_SOCKET;
     }
-    dsd_input_failure_clear();
+    /* Connected, not yet opened: the server's header (and a reconnect's hand-off) decide that, and an earlier open's
+       failure is taken back only then (rtl_tcp_note_opened()). */
     return sockfd;
 }
 
@@ -7730,6 +7750,12 @@ rtl_tcp_handoff_and_wait(struct rtl_device* dev, struct rtl_tcp_conn* conn, stru
             dead = rtl_tcp_discard_slice(conn, st, &parity);
         }
     }
+    /* Opened, before the acknowledgement the controller waits for. A stop can land after the release, while the
+       controller's wait gives up (-ECANCELED with the hand-off still released): rtl_tcp_note_opened() checks again. */
+#ifdef DSD_NEO_ENABLE_INTERNAL_TEST_HOOKS
+    g_test_tcp_released_hook.invoke();
+#endif
+    rtl_tcp_note_opened(dev);
     rtl_tcp_ack_handoff_release(dev, parity, skip_odd);
     return RTL_TCP_HANDOFF_RELEASED;
 }
@@ -7796,20 +7822,24 @@ rtl_tcp_reconnect(struct rtl_device* s, struct rtl_tcp_conn* lost, const char* w
         DSD_FPRINTF(stderr, "rtl_tcp: %s; attempting to reconnect to %s:%d...\n", why, s->host, s->port);
     }
 
-    int attempt = 0;
+    /* 64-bit so the count logged cannot overflow in any outage; the wait comes from the I/Q stream's saturating backoff
+       (200 ms more per attempt, at most 2 s), which forms no product past its cap. */
+    uint64_t attempt = 0U;
     while (rtl_tcp_reconnect_continues(s)) {
         attempt++;
         struct rtl_tcp_conn* conn = nullptr;
         const int got = rtl_tcp_reconnect_attempt(s, st, skip_odd, &conn);
         if (got > 0) {
-            DSD_FPRINTF(stderr, "rtl_tcp: reconnected on attempt %d.\n", attempt);
+            DSD_FPRINTF(stderr, "rtl_tcp: reconnected on attempt %llu.\n", (unsigned long long)attempt);
             return conn;
         }
         if (got < 0) {
             return nullptr;
         }
         /* Back off, a slice at a time so a stop is not kept waiting. */
-        const uint64_t until_ms = dsd_realtime_mono_ms() + (uint64_t)(200 * (attempt < 10 ? attempt : 10));
+        const unsigned backoff_attempt =
+            attempt >= DSD_IQ_NET_BACKOFF_CAP_ATTEMPT ? DSD_IQ_NET_BACKOFF_CAP_ATTEMPT : (unsigned)attempt;
+        const uint64_t until_ms = dsd_realtime_mono_ms() + (uint64_t)dsd_iq_net_backoff_wait_ms(backoff_attempt);
         while (rtl_tcp_reconnect_continues(s) && dsd_realtime_mono_ms() < until_ms) {
             dsd_sleep_ms(10U);
         }
@@ -10360,7 +10390,7 @@ rtl_usb_fd_identity_same(const struct rtl_usb_identity* a, const struct rtl_usb_
 static int
 rtl_usb_open_failed(int r) {
     g_last_usb_open_error.store(r, std::memory_order_release);
-    dsd_input_failure_report(DSD_INPUT_FAILURE_DEVICE, r);
+    dsd_input_failure_report_open(DSD_INPUT_FAILURE_DEVICE, r);
     return r;
 }
 
@@ -10388,7 +10418,7 @@ rtl_usb_open_refuse_wedged(struct rtl_device* dev) {
 static int
 rtl_usb_open_refuse_retired(int fd) {
     g_last_usb_open_error.store(-ETIMEDOUT, std::memory_order_release);
-    dsd_input_failure_report(DSD_INPUT_FAILURE_DEVICE, -ETIMEDOUT);
+    dsd_input_failure_report_open(DSD_INPUT_FAILURE_DEVICE, -ETIMEDOUT);
     LOG_ERROR("RTL-SDR: the USB connection handed over (descriptor %d) stopped completing transfers before; it is not "
               "opened again.\n",
               fd);
@@ -10508,7 +10538,7 @@ rtl_device_refuse_preopened(rtlsdr_dev_t* handle, int fd, const char* serial, co
     }
     g_preopened_usb_fd_held.store(-1, std::memory_order_release);
     g_last_usb_open_error.store(RTL_DEVICE_ESERIAL, std::memory_order_release);
-    dsd_input_failure_report(DSD_INPUT_FAILURE_DEVICE, RTL_DEVICE_ESERIAL);
+    dsd_input_failure_report_open(DSD_INPUT_FAILURE_DEVICE, RTL_DEVICE_ESERIAL);
     if (got[0] != '\0') {
         char shown[RTL_DEVICE_SHOWN_SIZE];
         rtl_device_string_shown(got, shown, sizeof shown);
@@ -10577,7 +10607,7 @@ rtl_device_open_preopened(struct rtl_device* dev, const rtl_preopened_take* take
         g_last_usb_open_error.store(r, std::memory_order_release);
         g_preopened_usb_fd_held.store(-1, std::memory_order_release);
         /* The session's failure, as Airspy's open reports its own: the UI words a device failure from it (#782). */
-        dsd_input_failure_report(DSD_INPUT_FAILURE_DEVICE, r);
+        dsd_input_failure_report_open(DSD_INPUT_FAILURE_DEVICE, r);
         DSD_FPRINTF(stderr, "Failed to open rtlsdr device from descriptor %d.\n", preopened_fd);
         return r;
     }
@@ -10603,7 +10633,7 @@ rtl_device_open_preopened(struct rtl_device* dev, const rtl_preopened_take* take
         DSD_SNPRINTF(dev->opened_serial, sizeof dev->opened_serial, "%s", serial);
     }
     /* Opened: an earlier open's failure is not this session's, as Airspy's open clears it. */
-    dsd_input_failure_clear();
+    dsd_input_failure_open_succeeded();
     dev->owns_preopened_fd = 1;
     /* The descriptor is the identity (#782): its VID:PID and the strings on the handle, checked again after a
      * stall recovery reopened it. */
@@ -10648,7 +10678,7 @@ rtl_device_open_by_index(struct rtl_device* dev, int dev_index) {
         DSD_FPRINTF(stderr, "Failed to open rtlsdr device %d.\n", dev_index);
         return rtl_usb_open_failed(r);
     }
-    dsd_input_failure_clear();
+    dsd_input_failure_open_succeeded();
     rtl_usb_note_identity(dev, identified);
     return 0;
 }
@@ -10696,7 +10726,7 @@ rtl_device_open_by_serial(struct rtl_device* dev, const char* serial, int* out_i
         }
         char got[RTL_DEVICE_STRING_SIZE];
         if (rtl_select_handle_serial(dev->dev, got) == 0 && strcmp(got, serial) == 0) {
-            dsd_input_failure_clear();
+            dsd_input_failure_open_succeeded();
             rtl_usb_note_identity(dev, identified);
             DSD_SNPRINTF(dev->opened_serial, sizeof dev->opened_serial, "%s", serial);
             dev->dev_index = rep.index;
@@ -10896,6 +10926,7 @@ rtl_device_create_tcp(const char* host, int port, struct input_ring_state* input
     conn->generation = ++dev->tcp_generation;
     dev->tcp_conn = conn;
     dev->tcp_connected.store(1, std::memory_order_release);
+    rtl_tcp_note_opened(dev);
     DSD_FPRINTF(stderr, "rtl_tcp: Connected to %s:%d (tuner %s, %u gains)\n", host, port,
                 rtl_tuner_type_name((int)tuner_type), (unsigned)gain_count);
     /* Optional TCP stats: enable with DSD_NEO_TCP_STATS=1 */
@@ -11090,6 +11121,8 @@ rtl_device_create_soapy(const char* soapy_args, struct input_ring_state* input_r
         return NULL;
     }
 
+    /* Opened: an earlier open's failure is not this session's (issue #1027). */
+    dsd_input_failure_open_succeeded();
     // Prime the UI/config caches; failures here leave a usable device with defaults.
     if (dsd_mutex_lock(&dev->soapy_lock) == 0) {
         try {
@@ -11472,6 +11505,8 @@ rtl_device_create_iq_replay(const dsd_iq_replay_config* cfg, struct input_ring_s
         free(dev);
         return NULL;
     }
+    /* Opened: an earlier open's failure is not this session's (issue #1027). */
+    dsd_input_failure_open_succeeded();
     return dev;
 }
 
@@ -14267,6 +14302,11 @@ rtl_device_test_tcp_set_discard_hook(void (*hook)(void* ctx), void* ctx) {
 extern "C" void
 rtl_device_test_tcp_set_read_hook(void (*hook)(void* ctx), void* ctx) {
     g_test_tcp_read_hook.set(hook, ctx);
+}
+
+extern "C" void
+rtl_device_test_tcp_set_released_hook(void (*hook)(void* ctx), void* ctx) {
+    g_test_tcp_released_hook.set(hook, ctx);
 }
 
 extern "C" uint64_t

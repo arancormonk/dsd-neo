@@ -788,6 +788,8 @@ test_encode_matches_expected_record_field_order(void) {
     crypto.classification = DSD_CALL_CRYPTO_ENCRYPTED;
     crypto.algid = 0xAAU;
     crypto.kid = 0x1234U;
+    /* Received over the air: the call names its algorithm and key ID, which the record then carries for display. */
+    crypto.received = DSD_CALL_CRYPTO_RX_ALG | DSD_CALL_CRYPTO_RX_KID;
     crypto.observed_m = dsd_decode_now_mono_s();
     assert(dsd_call_state_update_crypto(state, 0U, DSD_SYNC_P25P2_POS, &crypto) > 0);
 
@@ -891,6 +893,103 @@ test_encode_carries_private_and_unidentified_calls(void) {
     destroy_state(state);
 }
 
+/* The record's algorithm and key ID are what a display may show (issue #995): a call whose messages named no key ID
+   (a DMR privacy LC with zero IDs keyed by a forced algorithm: its working key id is a placeholder) encodes kid -1, and
+   one naming no algorithm algid 0, while a key ID the call did name is encoded even when it is 0. The struct keeps the
+   raw working values for the API. */
+static void
+test_encode_carries_only_the_call_named_key_id(void) {
+    publish_any_opts();
+
+    enum { SLOT0 = NOTIFICATION_HEADER_FIELDS };
+
+    static const struct {
+        uint8_t received;
+        uint16_t kid;
+        const char* alg_field;
+        const char* kid_field;
+    } cases[] = {
+        {0U, 0x00FFU, "36", "-1"},                                        /* placeholder: not named */
+        {DSD_CALL_CRYPTO_RX_ALG | DSD_CALL_CRYPTO_RX_KID, 0U, "36", "0"}, /* a named zero */
+        {DSD_CALL_CRYPTO_RX_ALG | DSD_CALL_CRYPTO_RX_KID, 0x0102U, "36", "258"},
+    };
+
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        dsd_state* state = make_state();
+        dsd_call_observation observation = dsd_call_observation_data(DSD_SYNC_DMR_BS_VOICE_POS, 0U, 7001U, 4101U);
+        observation.kind = DSD_CALL_KIND_GROUP_VOICE;
+        observation.observed_m = dsd_decode_now_mono_s();
+        assert(dsd_call_state_observe(state, &observation, DSD_CALL_BOUNDARY_BEGIN) > 0);
+        dsd_call_crypto_update crypto;
+        DSD_MEMSET(&crypto, 0, sizeof(crypto));
+        crypto.classification = DSD_CALL_CRYPTO_ENCRYPTED;
+        crypto.algid = 0x24U;
+        crypto.kid = cases[i].kid;
+        crypto.received = cases[i].received;
+        crypto.observed_m = dsd_decode_now_mono_s();
+        assert(dsd_call_state_update_crypto(state, 0U, DSD_SYNC_DMR_BS_VOICE_POS, &crypto) > 0);
+        dsd_app_notification_publish_state(state);
+        dsd_app_notification_status status;
+        assert(dsd_app_notification_get(&status) == 1);
+        assert(status.slots[0].enc == 1U && status.slots[0].kid == cases[i].kid && status.slots[0].algid == 0x24U);
+        char record[DSD_APP_NOTIFICATION_RECORD_SIZE];
+        assert(dsd_app_notification_encode(record, sizeof(record)) > 0);
+        assert(record_field_is(record, SLOT0 + 5, "1"));
+        assert(record_field_is(record, SLOT0 + 6, cases[i].alg_field));
+        assert(record_field_is(record, SLOT0 + 7, cases[i].kid_field));
+        destroy_state(state);
+    }
+}
+
+/* The evidenced key ID, not the working one: a late-entry identifier names key 0x0301 while the decoder's working key
+   id is still 0x00FF; the struct keeps the working value for the API, the wire carries the evidenced one. An algorithm
+   no display names (P25's ALG ID 0x80, clear, on a call classed encrypted) is 0 on the wire, the key ID still shown on
+   its own. */
+static void
+test_encode_carries_the_evidenced_key_id(void) {
+    publish_any_opts();
+
+    enum { SLOT0 = NOTIFICATION_HEADER_FIELDS };
+
+    static const struct {
+        int protocol;
+        uint8_t algid;
+        const char* alg_field;
+    } cases[] = {
+        {DSD_SYNC_DMR_BS_VOICE_POS, 0x24U, "36"},
+        {DSD_SYNC_P25P1_POS, 0x80U, "0"},
+    };
+
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        dsd_state* state = make_state();
+        dsd_call_observation observation = dsd_call_observation_data(cases[i].protocol, 0U, 7001U, 4101U);
+        observation.kind = DSD_CALL_KIND_GROUP_VOICE;
+        observation.observed_m = dsd_decode_now_mono_s();
+        assert(dsd_call_state_observe(state, &observation, DSD_CALL_BOUNDARY_BEGIN) > 0);
+        dsd_call_crypto_update crypto;
+        DSD_MEMSET(&crypto, 0, sizeof(crypto));
+        crypto.classification = DSD_CALL_CRYPTO_ENCRYPTED;
+        crypto.algid = cases[i].algid;
+        crypto.kid = 0x00FFU;
+        crypto.observed_m = dsd_decode_now_mono_s();
+        assert(dsd_call_state_update_crypto(state, 0U, cases[i].protocol, &crypto) > 0);
+        dsd_call_snapshot call;
+        assert(dsd_call_state_get(state, 0U, &call) == 1);
+        assert(dsd_call_state_note_kid_evidence(state, 0U, cases[i].protocol, call.epoch,
+                                                DSD_CALL_KID_EVIDENCE_UNCHECKED, 0x24U, 0x0301U)
+               == 1);
+        dsd_app_notification_publish_state(state);
+        dsd_app_notification_status status;
+        assert(dsd_app_notification_get(&status) == 1);
+        assert(status.slots[0].enc == 1U && status.slots[0].kid == 0x00FFU && status.slots[0].algid == cases[i].algid);
+        char record[DSD_APP_NOTIFICATION_RECORD_SIZE];
+        assert(dsd_app_notification_encode(record, sizeof(record)) > 0);
+        assert(record_field_is(record, SLOT0 + 6, cases[i].alg_field));
+        assert(record_field_is(record, SLOT0 + 7, "769"));
+        destroy_state(state);
+    }
+}
+
 /* The stamp is unsigned on the wire: the largest one must print as itself, not as the -1 a signed conversion makes of
    it. DecoderStatusTest.kt reads the same value back as ULong.MAX_VALUE. */
 static void
@@ -921,6 +1020,7 @@ test_encode_writes_the_audible_stamp_unsigned(void) {
    that gives the TSan run something to say no to. */
 
 #define NOTIFICATION_RACE_WRITER_ITERATIONS 4000
+#define NOTIFICATION_RACE_T0_NS             UINT64_C(2000000000000)
 #define NOTIFICATION_RACE_READER_ITERATIONS 8000
 #define NOTIFICATION_RACE_FREQ_P25P2        851000000L
 #define NOTIFICATION_RACE_FREQ_DMR          852000000L
@@ -931,6 +1031,7 @@ typedef struct {
 
 typedef struct {
     int mismatches; /* Any observed (protocol, freq) pair outside the two published ones. */
+    int bad_lines;  /* A lead naming no shown line, or a slot line that is no line any publish or expiry wrote. */
     int matches;    /* How many gets actually landed on one of the two profiles below. */
 } notification_race_reader_ctx;
 
@@ -948,6 +1049,12 @@ notification_race_writer(void* arg) {
         } else {
             ctx->state->synctype = DSD_SYNC_DMR_BS_VOICE_POS;
             ctx->state->trunk_vc_freq[0] = NOTIFICATION_RACE_FREQ_DMR;
+        }
+        /* An advancing decode clock: the anonymous call on slot 0 gets a voice frame every fourth step (a quarter
+           second each), so the readers' get() expires it in between, beside the publishes. */
+        dsd_decode_clock_test_set_ns(NOTIFICATION_RACE_T0_NS + (uint64_t)i * UINT64_C(250000000));
+        if ((i % 4) == 0) {
+            (void)dsd_call_state_update_media(ctx->state, 0U, 1, 0.0);
         }
         dsd_app_notification_publish_state(ctx->state);
     }
@@ -974,6 +1081,26 @@ notification_race_reader(void* arg) {
            profile, so every get() from here to the end of the race must land on one of
            the two -- an empty string, a third protocol, or a truncated/corrupted one can
            only mean bytes from two different publishes were observed in one record. */
+        /* The lead names a shown line or none, and slot 0 is the anonymous DMR line whole or the idle line whole. */
+        if (status.lead_slot != -1
+            && (status.lead_slot < 0 || status.lead_slot >= DSD_CALL_STATE_SLOT_COUNT
+                || (status.slots[status.lead_slot].state != DSD_APP_CALL_LINE_ACTIVE
+                    && status.slots[status.lead_slot].state != DSD_APP_CALL_LINE_ENDED))) {
+            ctx->bad_lines++;
+        }
+        const dsd_app_slot_call* line = &status.slots[0];
+        if (line->state == DSD_APP_CALL_LINE_ACTIVE) {
+            if (strcmp(line->protocol_label, "DMR") != 0 || line->identityless != 1U || status.lead_slot != 0) {
+                ctx->bad_lines++;
+            }
+        } else if (line->state == DSD_APP_CALL_LINE_IDLE) {
+            if (line->protocol_label[0] != '\0' || line->identityless != 0U || line->started_m > 1e-9
+                || line->started_m < -1e-9 || status.lead_slot != -1) {
+                ctx->bad_lines++;
+            }
+        } else {
+            ctx->bad_lines++;
+        }
         if (!is_p25 && !is_dmr) {
             ctx->mismatches++;
             continue;
@@ -989,6 +1116,48 @@ notification_race_reader(void* arg) {
     DSD_THREAD_RETURN;
 }
 
+/* One get() from a reader thread, kept for the expiry phase below. */
+typedef struct {
+    dsd_app_notification_status status;
+    int have;
+} notification_expiry_reader_ctx;
+
+static DSD_THREAD_RETURN_TYPE
+notification_expiry_reader(void* arg) {
+    notification_expiry_reader_ctx* ctx = (notification_expiry_reader_ctx*)arg;
+    ctx->have = dsd_app_notification_get(&ctx->status);
+    DSD_THREAD_RETURN;
+}
+
+/* Expiry under concurrent readers, synchronized: one fresh publication, then the clock past the anonymous line's
+   deadline with no publication after it. Every reader, whichever runs first, sees the line expired and the lead gone,
+   and the revision advanced exactly once however many readers applied the deadline. */
+static void
+expire_under_concurrent_readers(dsd_state* state) {
+    enum { READERS = 4 };
+
+    dsd_decode_clock_test_set_ns(NOTIFICATION_RACE_T0_NS);
+    assert(dsd_call_state_update_media(state, 0U, 1, 0.0) == 1);
+    dsd_app_notification_publish_state(state);
+    dsd_app_notification_status fresh;
+    assert(dsd_app_notification_get(&fresh) == 1);
+    assert(fresh.slots[0].state == DSD_APP_CALL_LINE_ACTIVE && fresh.lead_slot == 0);
+    dsd_decode_clock_test_set_ns(NOTIFICATION_RACE_T0_NS + (uint64_t)(DSD_CALL_ANONYMOUS_VOICE_FRESH_S * 1e9)
+                                 + UINT64_C(1953125));
+    notification_expiry_reader_ctx readers[READERS];
+    dsd_thread_t threads[READERS];
+    for (int i = 0; i < READERS; i++) {
+        DSD_MEMSET(&readers[i], 0, sizeof(readers[i]));
+        assert(dsd_thread_create(&threads[i], notification_expiry_reader, &readers[i]) == 0);
+    }
+    for (int i = 0; i < READERS; i++) {
+        assert(dsd_thread_join(threads[i]) == 0);
+        assert(readers[i].have == 1);
+        assert(readers[i].status.slots[0].state == DSD_APP_CALL_LINE_IDLE && readers[i].status.lead_slot == -1);
+        assert(readers[i].status.revision == fresh.revision + 1U);
+    }
+}
+
 static void
 test_concurrent_publish_and_get_never_tears(void) {
     dsd_state* state = make_state();
@@ -998,6 +1167,17 @@ test_concurrent_publish_and_get_never_tears(void) {
        way to tell that apart from a real torn read. */
     state->synctype = DSD_SYNC_P25P2_POS;
     state->trunk_vc_freq[0] = NOTIFICATION_RACE_FREQ_P25P2;
+    /* The anonymous DMR call the writer keeps fresh and lets go stale (issue #1036), on the TEST decode clock. */
+    dsd_decode_clock_use_test(NOTIFICATION_RACE_T0_NS);
+    dsd_call_observation voice = dsd_call_observation_data(DSD_SYNC_DMR_BS_VOICE_POS, 0U, 0U, 0U);
+    voice.kind = DSD_CALL_KIND_VOICE;
+    assert(dsd_call_state_observe(state, &voice, DSD_CALL_BOUNDARY_BEGIN) > 0);
+    assert(dsd_call_state_update_media(state, 0U, 1, 0.0) == 1);
+    dsd_app_notification_publish_state(state);
+    expire_under_concurrent_readers(state);
+
+    /* Then the stress: publishes and reader-side expiry interleaved however the scheduler runs them. */
+    dsd_decode_clock_test_set_ns(NOTIFICATION_RACE_T0_NS);
     dsd_app_notification_publish_state(state);
 
     notification_race_writer_ctx writer_ctx;
@@ -1005,9 +1185,11 @@ test_concurrent_publish_and_get_never_tears(void) {
     notification_race_reader_ctx reader_ctx_a;
     reader_ctx_a.mismatches = 0;
     reader_ctx_a.matches = 0;
+    reader_ctx_a.bad_lines = 0;
     notification_race_reader_ctx reader_ctx_b;
     reader_ctx_b.mismatches = 0;
     reader_ctx_b.matches = 0;
+    reader_ctx_b.bad_lines = 0;
 
     dsd_thread_t writer;
     dsd_thread_t reader_a;
@@ -1023,8 +1205,11 @@ test_concurrent_publish_and_get_never_tears(void) {
     assert(dsd_thread_join(reader_a) == 0);
     assert(dsd_thread_join(reader_b) == 0);
 
+    dsd_decode_clock_use_system();
     assert(reader_ctx_a.mismatches == 0);
     assert(reader_ctx_b.mismatches == 0);
+    assert(reader_ctx_a.bad_lines == 0);
+    assert(reader_ctx_b.bad_lines == 0);
     /* Not vacuous: both readers must have actually landed inside the race window, not
        only ever seen the pre-seeded value before the writer got scheduled. */
     assert(reader_ctx_a.matches > 0);
@@ -1075,6 +1260,507 @@ test_reset_forgets_the_published_status(void) {
     destroy_state(state);
 }
 
+/* Expiry of the cached record (issue #1036 B3): a stalled input publishes nothing, so the record's lines must go when
+   the view would let them go, applied when the record is read. Every time below is an exact binary fraction of a second
+   on the TEST decode clock (2^-9 s = 1,953,125 ns), so each boundary is tested exactly. */
+#define EXPIRY_T0_S   1000.0
+#define EXPIRY_TICK_S (1.0 / 512.0)
+#define EXPIRY_VC_HZ  851012500L
+#define EXPIRY_CC_HZ  851006250L
+
+static void
+expiry_clock_at(double seconds) {
+    dsd_decode_clock_test_set_ns((uint64_t)(seconds * 1e9));
+}
+
+static void
+expiry_begin(void) {
+    dsd_app_notification_reset();
+    dsd_decode_clock_use_test((uint64_t)(EXPIRY_T0_S * 1e9));
+}
+
+static void
+expiry_end(dsd_state* state, dsd_opts* opts) {
+    dsd_decode_clock_use_system();
+    dsd_app_notification_reset();
+    destroy_state(state);
+    free(opts);
+}
+
+static dsd_opts*
+expiry_opts(int trunking, int tuned) {
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(dsd_opts));
+    assert(opts != NULL);
+    opts->trunk_enable = trunking;
+    opts->trunk_is_tuned = tuned;
+    return opts;
+}
+
+/* A named DMR group call on @p slot from @p start_s, ended on its terminator at @p end_s (0: left active). */
+static void
+expiry_named_call(dsd_state* state, uint8_t slot, uint64_t target, double start_s, double end_s) {
+    dsd_call_observation observation = dsd_call_observation_data(DSD_SYNC_DMR_BS_VOICE_POS, slot, 7001U, target);
+    observation.kind = DSD_CALL_KIND_GROUP_VOICE;
+    observation.observed_m = start_s;
+    assert(dsd_call_state_observe(state, &observation, DSD_CALL_BOUNDARY_BEGIN) > 0);
+    if (end_s > 0.0) {
+        assert(dsd_call_state_end_ex(state, slot, end_s, DSD_CALL_END_TERMINATOR) > 0);
+    }
+}
+
+/* The record's slot state and lead as the encoder writes them. */
+static void
+expect_encoded(int slot, const char* state, const char* lead) {
+    char record[DSD_APP_NOTIFICATION_RECORD_SIZE];
+    assert(dsd_app_notification_encode(record, sizeof(record)) > 0);
+    assert(record_field_is(record, NOTIFICATION_FIELD_LEAD_SLOT, lead));
+    assert(record_field_is(record, NOTIFICATION_HEADER_FIELDS + slot * NOTIFICATION_SLOT_FIELDS, state));
+}
+
+/* A sole ended call is shown up to the end of its hold and gone at it, read with no publish in between, by get() and by
+   the encoder alike. */
+static void
+test_ended_line_expires_without_a_publish(void) {
+    expiry_begin();
+    dsd_state* state = make_state();
+    expiry_named_call(state, 0U, 4101U, EXPIRY_T0_S, EXPIRY_T0_S + 0.5);
+    expiry_clock_at(EXPIRY_T0_S + 1.0);
+    dsd_app_notification_publish_state(state);
+
+    const double deadline = EXPIRY_T0_S + 0.5 + DSD_APP_CALL_LINE_ENDED_HOLD_S;
+    dsd_app_notification_status status;
+    expiry_clock_at(deadline - EXPIRY_TICK_S);
+    assert(dsd_app_notification_get(&status) == 1);
+    assert(status.slots[0].state == DSD_APP_CALL_LINE_ENDED && status.lead_slot == 0);
+    expect_encoded(0, "3", "0");
+
+    expiry_clock_at(deadline);
+    assert(dsd_app_notification_get(&status) == 1);
+    assert(status.slots[0].state == DSD_APP_CALL_LINE_IDLE && status.lead_slot == -1);
+    assert(status.slots[0].tg_text[0] == '\0' && status.slots[0].tg_id == 0U);
+    expect_encoded(0, "1", "-1");
+    expiry_end(state, NULL);
+}
+
+/* Two ended calls: the lowest leads, then the other once the first goes, its duration still frozen at its end, then
+   neither. */
+static void
+test_staggered_ended_lines_expire_in_turn(void) {
+    expiry_begin();
+    dsd_state* state = make_state();
+    expiry_named_call(state, 0U, 4101U, EXPIRY_T0_S, EXPIRY_T0_S + 0.5);
+    expiry_named_call(state, 1U, 4102U, EXPIRY_T0_S + 0.25, EXPIRY_T0_S + 1.0);
+    expiry_clock_at(EXPIRY_T0_S + 1.0);
+    dsd_app_notification_publish_state(state);
+
+    dsd_app_notification_status status;
+    assert(dsd_app_notification_get(&status) == 1);
+    assert(status.lead_slot == 0);
+    expiry_clock_at(EXPIRY_T0_S + 0.5 + DSD_APP_CALL_LINE_ENDED_HOLD_S);
+    assert(dsd_app_notification_get(&status) == 1);
+    assert(status.slots[0].state == DSD_APP_CALL_LINE_IDLE);
+    assert(status.slots[1].state == DSD_APP_CALL_LINE_ENDED && status.lead_slot == 1);
+    assert(status.slots[1].elapsed_ms == 750U);
+    expiry_clock_at(EXPIRY_T0_S + 1.0 + DSD_APP_CALL_LINE_ENDED_HOLD_S);
+    assert(dsd_app_notification_get(&status) == 1);
+    assert(status.slots[1].state == DSD_APP_CALL_LINE_IDLE && status.lead_slot == -1);
+    expiry_end(state, NULL);
+}
+
+/* A followed voice channel holds no expired line: during a stall, a trunked and tuned receiver's ended lead goes at
+   the end of its hold like any other (the decided limit: Android then reads the control channel though the receiver
+   is still on the voice channel), with no publish and whatever the options say. */
+static void
+test_followed_channel_holds_no_expired_lead(void) {
+    expiry_begin();
+    dsd_state* state = make_state();
+    dsd_opts* opts = expiry_opts(1, 1);
+    state->trunk_vc_freq[0] = EXPIRY_VC_HZ;
+    state->trunk_cc_freq = EXPIRY_CC_HZ;
+    dsd_app_notification_publish_opts(opts);
+    expiry_named_call(state, 0U, 4101U, EXPIRY_T0_S, EXPIRY_T0_S + 0.5);
+    dsd_app_notification_publish_state(state);
+    dsd_app_notification_status status;
+    expiry_clock_at(EXPIRY_T0_S + 0.5 + DSD_APP_CALL_LINE_ENDED_HOLD_S);
+    assert(dsd_app_notification_get(&status) == 1);
+    assert(status.slots[0].state == DSD_APP_CALL_LINE_IDLE && status.lead_slot == -1);
+    assert(status.trunking == 1U && status.trunk_tuned == 1U && status.vc_freq_hz == EXPIRY_VC_HZ);
+    expiry_end(state, opts);
+}
+
+/* get_at() as the first reader, at a time past a pending deadline: it applies the deadline at the time it is given (the
+   clock itself still before it), the revision advances once, and a read at an earlier time restores nothing. */
+static void
+test_get_at_applies_its_own_time(void) {
+    expiry_begin();
+    dsd_state* state = make_state();
+    expiry_named_call(state, 0U, 4101U, EXPIRY_T0_S, EXPIRY_T0_S + 0.5);
+    dsd_app_notification_publish_state(state);
+    const double deadline = EXPIRY_T0_S + 0.5 + DSD_APP_CALL_LINE_ENDED_HOLD_S;
+    dsd_app_notification_status status;
+    assert(dsd_app_notification_get_at(&status, deadline - EXPIRY_TICK_S) == 1);
+    assert(status.slots[0].state == DSD_APP_CALL_LINE_ENDED);
+    const uint64_t before = status.revision;
+    assert(dsd_app_notification_get_at(&status, deadline) == 1);
+    assert(status.slots[0].state == DSD_APP_CALL_LINE_IDLE && status.lead_slot == -1);
+    assert(status.revision == before + 1U);
+    assert(dsd_app_notification_get(&status) == 1); /* the clock is still at the publish */
+    assert(status.slots[0].state == DSD_APP_CALL_LINE_IDLE && status.revision == before + 1U);
+    expiry_end(state, NULL);
+}
+
+/* The encoder, the one reader Android polls, applies an ended line's deadline itself as the first read past it, and
+   later reads keep the expired record. */
+static void
+test_encode_first_past_an_ended_deadline(void) {
+    expiry_begin();
+    dsd_state* state = make_state();
+    expiry_named_call(state, 0U, 4101U, EXPIRY_T0_S, EXPIRY_T0_S + 0.5);
+    dsd_app_notification_publish_state(state);
+    expiry_clock_at(EXPIRY_T0_S + 0.5 + DSD_APP_CALL_LINE_ENDED_HOLD_S);
+    expect_encoded(0, "1", "-1");
+    dsd_app_notification_status status;
+    assert(dsd_app_notification_get(&status) == 1);
+    assert(status.slots[0].state == DSD_APP_CALL_LINE_IDLE && status.lead_slot == -1);
+    expiry_end(state, NULL);
+}
+
+/* A reset forgets a pending deadline: after it, an options-only publish reads as before, and nothing expires when the
+   old deadline passes (no slot line, no revision step). */
+static void
+test_reset_drops_a_pending_deadline(void) {
+    expiry_begin();
+    dsd_state* state = make_state();
+    expiry_named_call(state, 0U, 4101U, EXPIRY_T0_S, EXPIRY_T0_S + 0.5);
+    dsd_app_notification_publish_state(state);
+    dsd_app_notification_reset();
+    dsd_opts* opts = expiry_opts(0, 0);
+    dsd_app_notification_publish_opts(opts);
+    dsd_app_notification_status before;
+    assert(dsd_app_notification_get(&before) == 1);
+    expiry_clock_at(EXPIRY_T0_S + 0.5 + DSD_APP_CALL_LINE_ENDED_HOLD_S + 1.0);
+    dsd_app_notification_status after;
+    assert(dsd_app_notification_get(&after) == 1);
+    assert(after.revision == before.revision && after.lead_slot == -1);
+    assert(after.slots[0].state == DSD_APP_CALL_LINE_NONE && after.slots[1].state == DSD_APP_CALL_LINE_NONE);
+    expiry_end(state, opts);
+}
+
+/* A publish replaces the deadlines with its own: an ended slot that a new call took over expires no more. A reset
+   forgets them, an options-only publish then reads as before, and an expiry is applied once: later reads see the same
+   record, and a read at an earlier time restores nothing. A named call republished after its hold reads as on main. */
+static void
+test_expiry_lifecycle(void) {
+    expiry_begin();
+    dsd_state* state = make_state();
+    expiry_named_call(state, 0U, 4101U, EXPIRY_T0_S, EXPIRY_T0_S + 0.5);
+    dsd_app_notification_publish_state(state);
+    expiry_named_call(state, 0U, 4102U, EXPIRY_T0_S + 1.0, 0.0);
+    expiry_clock_at(EXPIRY_T0_S + 1.0);
+    dsd_app_notification_publish_state(state);
+    dsd_app_notification_status status;
+    expiry_clock_at(EXPIRY_T0_S + 10.0);
+    assert(dsd_app_notification_get(&status) == 1);
+    assert(status.slots[0].state == DSD_APP_CALL_LINE_ACTIVE && status.slots[0].tg_id == 4102U);
+
+    /* Reset, then options alone: readable, nothing to expire. */
+    dsd_app_notification_reset();
+    dsd_opts* opts = expiry_opts(0, 0);
+    dsd_app_notification_publish_opts(opts);
+    assert(dsd_app_notification_get(&status) == 1);
+    assert(status.lead_slot == -1 && status.slots[0].state == DSD_APP_CALL_LINE_NONE);
+
+    /* One expiry, applied once. */
+    assert(dsd_call_state_end_ex(state, 0U, EXPIRY_T0_S + 10.0, DSD_CALL_END_TERMINATOR) > 0);
+    dsd_app_notification_publish_state(state);
+    assert(dsd_app_notification_get(&status) == 1);
+    const uint64_t before = status.revision;
+    expiry_clock_at(EXPIRY_T0_S + 10.0 + DSD_APP_CALL_LINE_ENDED_HOLD_S);
+    dsd_app_notification_status first;
+    dsd_app_notification_status again;
+    assert(dsd_app_notification_get(&first) == 1);
+    assert(dsd_app_notification_get(&again) == 1);
+    assert(first.revision == before + 1U);
+    assert(again.revision == first.revision);
+    for (int slot = 0; slot < DSD_CALL_STATE_SLOT_COUNT; slot++) {
+        assert(again.slots[slot].state == first.slots[slot].state
+               && again.slots[slot].tg_id == first.slots[slot].tg_id);
+        assert(again.slots[slot].elapsed_ms == first.slots[slot].elapsed_ms);
+        assert(strcmp(again.slots[slot].name, first.slots[slot].name) == 0);
+    }
+    assert(first.lead_slot == -1 && again.lead_slot == -1);
+    assert(dsd_app_notification_get_at(&again, EXPIRY_T0_S + 10.0) == 1);
+    assert(again.slots[0].state == DSD_APP_CALL_LINE_IDLE && again.lead_slot == -1 && again.revision == first.revision);
+
+    /* Republished after its hold, the ended call reads idle (the view's rule, as on main). */
+    expiry_clock_at(EXPIRY_T0_S + 20.0);
+    dsd_app_notification_publish_state(state);
+    assert(dsd_app_notification_get(&status) == 1);
+    assert(status.slots[0].state == DSD_APP_CALL_LINE_IDLE && status.lead_slot == -1);
+    expiry_end(state, opts);
+}
+
+/* A DMR call whose IDs could not be read (issue #1036): the vocoder's identity-less DMR epoch on @p slot from @p start_s,
+   its last voice frame at @p media_s. */
+static void
+expiry_anonymous_call(dsd_state* state, uint8_t slot, double start_s, double media_s) {
+    dsd_call_observation observation = dsd_call_observation_data(DSD_SYNC_DMR_BS_VOICE_POS, slot, 0U, 0U);
+    observation.kind = DSD_CALL_KIND_VOICE;
+    observation.observed_m = start_s;
+    assert(dsd_call_state_observe(state, &observation, DSD_CALL_BOUNDARY_BEGIN) > 0);
+    assert(dsd_call_state_update_media(state, slot, 1, media_s) == 1);
+}
+
+/* Such a call reaches the notification as a DMR call no party named, leads only when no named call is on (D2), and
+   goes strictly after its fresh window with no publish in between, by get() and the encoder alike. */
+static void
+test_anonymous_dmr_call_reaches_the_record(void) {
+    expiry_begin();
+    dsd_state* state = make_state();
+    expiry_anonymous_call(state, 0U, EXPIRY_T0_S, EXPIRY_T0_S + 0.25);
+    expiry_named_call(state, 1U, 4102U, EXPIRY_T0_S + 0.125, 0.0);
+    expiry_clock_at(EXPIRY_T0_S + 0.25);
+    dsd_app_notification_publish_state(state);
+    dsd_app_notification_status status;
+    assert(dsd_app_notification_get(&status) == 1);
+    assert(status.slots[0].state == DSD_APP_CALL_LINE_ACTIVE && status.lead_slot == 1);
+    char record[DSD_APP_NOTIFICATION_RECORD_SIZE];
+    assert(dsd_app_notification_encode(record, sizeof(record)) > 0);
+    assert(record_field_is(record, NOTIFICATION_HEADER_FIELDS, "2"));
+    assert(record_field_is(record, NOTIFICATION_HEADER_FIELDS + 2, ""));
+    assert(record_field_is(record, NOTIFICATION_HEADER_FIELDS + 3, ""));
+    assert(record_field_is(record, NOTIFICATION_HEADER_FIELDS + 13, "DMR"));
+    assert(record_field_is(record, NOTIFICATION_FIELD_LEAD_SLOT, "1"));
+    destroy_state(state);
+
+    expiry_begin();
+    state = make_state();
+    expiry_anonymous_call(state, 0U, EXPIRY_T0_S, EXPIRY_T0_S + 0.25);
+    expiry_clock_at(EXPIRY_T0_S + 0.25);
+    dsd_app_notification_publish_state(state);
+    const double deadline = EXPIRY_T0_S + 0.25 + DSD_CALL_ANONYMOUS_VOICE_FRESH_S;
+    expiry_clock_at(deadline);
+    assert(dsd_app_notification_get(&status) == 1);
+    assert(status.slots[0].state == DSD_APP_CALL_LINE_ACTIVE && status.lead_slot == 0);
+    expect_encoded(0, "2", "0");
+    expiry_clock_at(deadline + EXPIRY_TICK_S);
+    assert(dsd_app_notification_get(&status) == 1);
+    assert(status.slots[0].state == DSD_APP_CALL_LINE_IDLE && status.lead_slot == -1);
+    expect_encoded(0, "1", "-1");
+    expiry_end(state, NULL);
+}
+
+/* A fresh encrypted DMR call no identity names (TG 0, source 0, voice heard; an over-the-air encrypted call keyed by
+   a forced algorithm) reaches the record encrypted, with the algorithm in use and no key ID (-1): its working key id
+   is a placeholder no message named (issue #995). The struct keeps the raw working key id for the API. */
+static void
+test_encrypted_anonymous_call_shows_its_algorithm_only(void) {
+    expiry_begin();
+    dsd_state* state = make_state();
+    expiry_anonymous_call(state, 0U, EXPIRY_T0_S, EXPIRY_T0_S + 0.25);
+    dsd_call_crypto_update crypto;
+    DSD_MEMSET(&crypto, 0, sizeof(crypto));
+    crypto.classification = DSD_CALL_CRYPTO_ENCRYPTED;
+    crypto.algid = 0x24U;
+    crypto.kid = 0x00FFU;
+    crypto.observed_m = EXPIRY_T0_S + 0.25;
+    assert(dsd_call_state_update_crypto(state, 0U, DSD_SYNC_DMR_BS_VOICE_POS, &crypto) > 0);
+    expiry_clock_at(EXPIRY_T0_S + 0.25);
+    dsd_app_notification_publish_state(state);
+    dsd_app_notification_status status;
+    assert(dsd_app_notification_get(&status) == 1);
+    assert(status.slots[0].state == DSD_APP_CALL_LINE_ACTIVE && status.slots[0].identityless == 1U);
+    assert(status.slots[0].tg_id == 0U && status.slots[0].src_text[0] == '\0');
+    assert(status.slots[0].enc == 1U && status.slots[0].algid == 0x24U && status.slots[0].kid == 0x00FFU);
+    char record[DSD_APP_NOTIFICATION_RECORD_SIZE];
+    assert(dsd_app_notification_encode(record, sizeof(record)) > 0);
+    assert(record_field_is(record, NOTIFICATION_HEADER_FIELDS, "2"));
+    assert(record_field_is(record, NOTIFICATION_HEADER_FIELDS + 5, "1"));
+    assert(record_field_is(record, NOTIFICATION_HEADER_FIELDS + 6, "36"));
+    assert(record_field_is(record, NOTIFICATION_HEADER_FIELDS + 7, "-1"));
+    assert(record_field_is(record, NOTIFICATION_HEADER_FIELDS + 13, "DMR"));
+    expiry_end(state, NULL);
+}
+
+/* The encoder as the first read past an anonymous line's deadline applies it, and later reads keep it. */
+static void
+test_encode_first_past_an_anonymous_deadline(void) {
+    expiry_begin();
+    dsd_state* state = make_state();
+    expiry_anonymous_call(state, 0U, EXPIRY_T0_S, EXPIRY_T0_S);
+    expiry_clock_at(EXPIRY_T0_S);
+    dsd_app_notification_publish_state(state);
+    expiry_clock_at(EXPIRY_T0_S + DSD_CALL_ANONYMOUS_VOICE_FRESH_S + EXPIRY_TICK_S);
+    expect_encoded(0, "1", "-1");
+    dsd_app_notification_status status;
+    assert(dsd_app_notification_get(&status) == 1);
+    assert(status.slots[0].state == DSD_APP_CALL_LINE_IDLE && status.lead_slot == -1);
+    expiry_end(state, NULL);
+}
+
+/* The earlier of two anonymous calls leads until its voice goes stale; then the other leads, its elapsed time brought
+   up to the read. */
+static void
+test_expiry_promotes_the_remaining_call(void) {
+    expiry_begin();
+    dsd_state* state = make_state();
+    expiry_anonymous_call(state, 0U, EXPIRY_T0_S, EXPIRY_T0_S + 1.0);
+    expiry_anonymous_call(state, 1U, EXPIRY_T0_S + 0.5, EXPIRY_T0_S + 1.375);
+    expiry_clock_at(EXPIRY_T0_S + 1.375);
+    dsd_app_notification_publish_state(state);
+    dsd_app_notification_status status;
+    assert(dsd_app_notification_get(&status) == 1);
+    assert(status.lead_slot == 0 && status.slots[1].elapsed_ms == 875U);
+    expiry_clock_at(EXPIRY_T0_S + 1.625);
+    assert(dsd_app_notification_get(&status) == 1);
+    assert(status.slots[0].state == DSD_APP_CALL_LINE_IDLE);
+    assert(status.lead_slot == 1 && status.slots[1].elapsed_ms == 1125U);
+    /* The promotion's elapsed time is the record's, not only this copy's: a read at an earlier time keeps it and
+       changes nothing. */
+    const uint64_t promoted = status.revision;
+    assert(dsd_app_notification_get_at(&status, EXPIRY_T0_S + 1.375) == 1);
+    assert(status.lead_slot == 1 && status.slots[1].elapsed_ms == 1125U && status.revision == promoted);
+    char record[DSD_APP_NOTIFICATION_RECORD_SIZE];
+    assert(dsd_app_notification_encode(record, sizeof(record)) > 0);
+    assert(record_field_is(record, NOTIFICATION_FIELD_LEAD_SLOT, "1"));
+    assert(record_field_is(record, NOTIFICATION_HEADER_FIELDS + NOTIFICATION_SLOT_FIELDS + 8, "1125"));
+    expiry_end(state, NULL);
+}
+
+/* A followed voice channel holds no stale anonymous lead either: it goes strictly after its fresh window, with no
+   publish. */
+static void
+test_followed_channel_holds_no_stale_anonymous_lead(void) {
+    expiry_begin();
+    dsd_state* state = make_state();
+    dsd_opts* opts = expiry_opts(1, 1);
+    state->trunk_vc_freq[0] = EXPIRY_VC_HZ;
+    state->trunk_cc_freq = EXPIRY_CC_HZ;
+    dsd_app_notification_publish_opts(opts);
+    expiry_anonymous_call(state, 0U, EXPIRY_T0_S, EXPIRY_T0_S);
+    dsd_app_notification_publish_state(state);
+    dsd_app_notification_status status;
+    expiry_clock_at(EXPIRY_T0_S + DSD_CALL_ANONYMOUS_VOICE_FRESH_S + EXPIRY_TICK_S);
+    assert(dsd_app_notification_get(&status) == 1);
+    assert(status.slots[0].state == DSD_APP_CALL_LINE_IDLE && status.lead_slot == -1);
+    expiry_end(state, opts);
+}
+
+/* An active lead's elapsed time in a copy runs to that copy's read, not to an earlier reader's: a named lead from
+   43 s, an anonymous companion whose voice stops at 47 s; a poll at 47.375 s, another reader at 47.625 s that applies
+   the companion's deadline, then a poll at 48.375 s, which must give 5375 ms (the Android chronometer's base). */
+static void
+test_lead_elapsed_runs_to_each_read(void) {
+    expiry_begin();
+    dsd_state* state = make_state();
+    expiry_named_call(state, 0U, 4101U, 43.0, 0.0);
+    expiry_anonymous_call(state, 1U, 46.0, 47.0);
+    expiry_clock_at(47.0);
+    dsd_app_notification_publish_state(state);
+    expiry_clock_at(47.375);
+    char record[DSD_APP_NOTIFICATION_RECORD_SIZE];
+    assert(dsd_app_notification_encode(record, sizeof(record)) > 0);
+    assert(record_field_is(record, NOTIFICATION_HEADER_FIELDS + 8, "4375"));
+    dsd_app_notification_status status;
+    expiry_clock_at(47.625);
+    assert(dsd_app_notification_get(&status) == 1);
+    assert(status.slots[1].state == DSD_APP_CALL_LINE_IDLE && status.lead_slot == 0);
+    expiry_clock_at(48.375);
+    assert(dsd_app_notification_encode(record, sizeof(record)) > 0);
+    assert(record_field_is(record, NOTIFICATION_HEADER_FIELDS + 8, "5375"));
+    assert(record_field_is(record, NOTIFICATION_FIELD_LEAD_SLOT, "0"));
+    expiry_end(state, NULL);
+}
+
+/* On a followed voice channel a stale companion goes while a live lead stays: a named call leads on slot 0 and an
+   anonymous companion on slot 1 goes stale; with no publish, the companion goes from the cached and the encoded record
+   while the lead, which waits on no deadline, stays. */
+static void
+test_followed_channel_keeps_only_its_lead(void) {
+    expiry_begin();
+    dsd_state* state = make_state();
+    dsd_opts* opts = expiry_opts(1, 1);
+    state->trunk_vc_freq[0] = EXPIRY_VC_HZ;
+    state->trunk_cc_freq = EXPIRY_CC_HZ;
+    dsd_app_notification_publish_opts(opts);
+    expiry_named_call(state, 0U, 4101U, EXPIRY_T0_S, 0.0);
+    expiry_anonymous_call(state, 1U, EXPIRY_T0_S + 0.125, EXPIRY_T0_S + 0.25);
+    expiry_clock_at(EXPIRY_T0_S + 0.25);
+    dsd_app_notification_publish_state(state);
+    dsd_app_notification_status status;
+    assert(dsd_app_notification_get(&status) == 1);
+    assert(status.lead_slot == 0 && status.slots[1].state == DSD_APP_CALL_LINE_ACTIVE);
+    expiry_clock_at(EXPIRY_T0_S + 0.25 + DSD_CALL_ANONYMOUS_VOICE_FRESH_S + EXPIRY_TICK_S);
+    char record[DSD_APP_NOTIFICATION_RECORD_SIZE];
+    assert(dsd_app_notification_encode(record, sizeof(record)) > 0);
+    assert(record_field_is(record, NOTIFICATION_HEADER_FIELDS, "2"));
+    assert(record_field_is(record, NOTIFICATION_HEADER_FIELDS + NOTIFICATION_SLOT_FIELDS, "1"));
+    assert(record_field_is(record, NOTIFICATION_FIELD_LEAD_SLOT, "0"));
+    assert(dsd_app_notification_get(&status) == 1);
+    assert(status.lead_slot == 0 && status.slots[0].state == DSD_APP_CALL_LINE_ACTIVE);
+    assert(status.slots[1].state == DSD_APP_CALL_LINE_IDLE);
+    expiry_end(state, opts);
+}
+
+/* During a followed call's hangtime the receiver stays on the voice channel. Republished while the anonymous call is
+   fresh, it leads (Android reads the voice frequency); republished once stale, the view's rule applies and the lead
+   goes though the receiver is still tuned (the decided limit; the cached record's expiry does the same,
+   test_followed_channel_holds_no_expired_lead()). A named call's ended line republished past its hold does the
+   same. */
+static void
+test_hangtime_publication_applies_the_view(void) {
+    for (int named = 0; named <= 1; named++) {
+        expiry_begin();
+        dsd_state* state = make_state();
+        dsd_opts* opts = expiry_opts(1, 1);
+        state->trunk_vc_freq[0] = EXPIRY_VC_HZ;
+        state->trunk_cc_freq = EXPIRY_CC_HZ;
+        dsd_app_notification_publish_opts(opts);
+        if (named) {
+            expiry_named_call(state, 0U, 4101U, EXPIRY_T0_S, EXPIRY_T0_S + 0.25);
+        } else {
+            expiry_anonymous_call(state, 0U, EXPIRY_T0_S, EXPIRY_T0_S + 0.25);
+        }
+        expiry_clock_at(EXPIRY_T0_S + 0.25);
+        dsd_app_notification_publish_state(state);
+        dsd_app_notification_status status;
+        assert(dsd_app_notification_get(&status) == 1);
+        assert(status.lead_slot == 0 && status.vc_freq_hz == EXPIRY_VC_HZ && status.cc_freq_hz == EXPIRY_CC_HZ);
+        expiry_clock_at(EXPIRY_T0_S + 0.25 + (named ? DSD_APP_CALL_LINE_ENDED_HOLD_S : 1.0));
+        dsd_app_notification_publish_state(state);
+        /* Read first at a time before the cached line's deadline, where no reader-side expiry applies: the lead went
+           with the publication. */
+        assert(dsd_app_notification_get_at(&status, EXPIRY_T0_S + 0.25) == 1);
+        assert(status.lead_slot == -1 && status.slots[0].state == DSD_APP_CALL_LINE_IDLE);
+        assert(dsd_app_notification_get(&status) == 1);
+        assert(status.trunk_tuned == 1U && status.lead_slot == -1);
+        assert(status.slots[0].state == DSD_APP_CALL_LINE_IDLE);
+        expiry_end(state, opts);
+    }
+}
+
+/* An anonymous line a publish names before its deadline waits on nothing after: the named call stays. */
+static void
+test_named_republish_clears_the_anonymous_deadline(void) {
+    expiry_begin();
+    dsd_state* state = make_state();
+    expiry_anonymous_call(state, 0U, EXPIRY_T0_S, EXPIRY_T0_S);
+    dsd_app_notification_publish_state(state);
+    expiry_clock_at(EXPIRY_T0_S + 0.25);
+    dsd_call_observation late = dsd_call_observation_data(DSD_SYNC_DMR_BS_VOICE_POS, 0U, 7001U, 4101U);
+    late.kind = DSD_CALL_KIND_GROUP_VOICE;
+    late.observed_m = EXPIRY_T0_S + 0.25;
+    assert(dsd_call_state_observe(state, &late, DSD_CALL_BOUNDARY_CONTINUE) >= 0);
+    dsd_app_notification_publish_state(state);
+    dsd_app_notification_status status;
+    expiry_clock_at(EXPIRY_T0_S + 10.0);
+    assert(dsd_app_notification_get(&status) == 1);
+    assert(status.slots[0].state == DSD_APP_CALL_LINE_ACTIVE && status.slots[0].tg_id == 4101U);
+    assert(status.slots[0].identityless == 0U && status.lead_slot == 0);
+    assert(status.slots[0].started_m > EXPIRY_T0_S - 1e-9 && status.slots[0].started_m < EXPIRY_T0_S + 1e-9);
+    expiry_end(state, NULL);
+}
+
 /* Both publishers early-return until a reader has asked once (g_wanted, notification_status.c).
    Every publish below therefore depends on a get() having happened first -- which today is
    incidental, because test_get_before_any_publish_reports_nothing() happens to run first.
@@ -1119,7 +1805,25 @@ main(void) {
     test_encode_matches_expected_record_field_order();
     test_encode_carries_private_and_unidentified_calls();
     test_encode_writes_the_audible_stamp_unsigned();
+    test_encode_carries_only_the_call_named_key_id();
+    test_encode_carries_the_evidenced_key_id();
     test_concurrent_publish_and_get_never_tears();
+    test_ended_line_expires_without_a_publish();
+    test_staggered_ended_lines_expire_in_turn();
+    test_followed_channel_holds_no_expired_lead();
+    test_expiry_lifecycle();
+    test_encode_first_past_an_ended_deadline();
+    test_get_at_applies_its_own_time();
+    test_reset_drops_a_pending_deadline();
+    test_anonymous_dmr_call_reaches_the_record();
+    test_expiry_promotes_the_remaining_call();
+    test_followed_channel_holds_no_stale_anonymous_lead();
+    test_lead_elapsed_runs_to_each_read();
+    test_hangtime_publication_applies_the_view();
+    test_named_republish_clears_the_anonymous_deadline();
+    test_encode_first_past_an_anonymous_deadline();
+    test_followed_channel_keeps_only_its_lead();
+    test_encrypted_anonymous_call_shows_its_algorithm_only();
     test_reset_forgets_the_published_status();
     printf("APP_CONTROL_NOTIFICATION_STATUS ok\n");
     return 0;

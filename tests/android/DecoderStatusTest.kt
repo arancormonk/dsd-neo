@@ -200,6 +200,32 @@ private fun sameDisplayIgnoresOnlyTheAudiblePair() {
     }
 }
 
+/**
+ * Issue #995: the record carries the algorithm and key ID a display may show. A key ID no message of the call named is
+ * -1 and is not shown (a placeholder working value such as 0x00FF never reaches the wire); a named 0 is shown; an
+ * algorithm the call names none of is 0. A clear call shows neither.
+ */
+private fun onlyTheNamedKeyIdIsShown() {
+    val unnamed = distinctFields().apply {
+        this[HEADER_FIELDS + 5] = "1"
+        this[HEADER_FIELDS + 6] = "36"
+        this[HEADER_FIELDS + 7] = "-1"
+    }
+    val first = parseOrFail(record(unnamed)).slots[0]
+    check(first.shownAlg == 0x24 && first.shownKid == null)
+    val namedZero = unnamed.apply { this[HEADER_FIELDS + 7] = "0" }
+    check(parseOrFail(record(namedZero)).slots[0].shownKid == 0)
+    val noAlg = unnamed.apply {
+        this[HEADER_FIELDS + 6] = "0"
+        this[HEADER_FIELDS + 7] = "258"
+    }
+    val second = parseOrFail(record(noAlg)).slots[0]
+    check(second.shownAlg == null && second.shownKid == 258)
+    val clear = noAlg.apply { this[HEADER_FIELDS + 5] = "0" }
+    val third = parseOrFail(record(clear)).slots[0]
+    check(third.shownAlg == null && third.shownKid == null)
+}
+
 /** A slot with the fields the headline reads, every other field at rest. */
 private fun call(
     kind: Int,
@@ -248,6 +274,22 @@ private fun headlinesFollowTheCallKind() {
     val provoice = call(voice, protocolLabel = "ProVoice")
     check(provoice.headline == CallHeadline.Protocol("ProVoice") && !provoice.identityNotDecoded)
     check(call(voice, protocolLabel = "X2-TDMA").headline == CallHeadline.Protocol("X2-TDMA"))
+    check(!call(voice, protocolLabel = "X2-TDMA").identityNotDecoded)
+    // DMR names its parties in its link control: a call whose IDs could not be read says so too (issue #1036); a named
+    // DMR call -- a group call, a private call, one known by its source alone -- does not.
+    val dmr = call(voice, protocolLabel = "DMR")
+    check(dmr.headline == CallHeadline.Protocol("DMR") && dmr.isAnonymous && dmr.identityNotDecoded)
+    check(!call(group, name = "456", tgText = "456", tgId = 456uL, srcText = "7001", protocolLabel = "DMR")
+        .identityNotDecoded)
+    check(!call(private, tgText = "2001234", tgId = 2001234uL, srcText = "7001", protocolLabel = "DMR")
+        .identityNotDecoded)
+    check(!call(voice, srcText = "7001", protocolLabel = "DMR").identityNotDecoded)
+    // Beside the headline: a private call says so, and one that named neither party says the identity did not decode
+    // too.
+    check(dmr.kindTags == listOf(CallKindTag.IDENTITY_NOT_DECODED))
+    check(call(private, protocolLabel = "DMR").kindTags == listOf(CallKindTag.PRIVATE, CallKindTag.IDENTITY_NOT_DECODED))
+    check(call(private, srcText = "7001", protocolLabel = "DMR").kindTags == listOf(CallKindTag.PRIVATE))
+    check(call(group, name = "456", tgText = "456", tgId = 456uL, protocolLabel = "DMR").kindTags.isEmpty())
     // Analog has no protocol label: its channel names its call.
     check(call(voice, name = "NFM").headline == CallHeadline.Named("NFM"))
     // A source or a target alone is identity.
@@ -267,6 +309,7 @@ fun main() {
     headerAndSlotOffsets()
     wrongShapesAreRejected()
     malformedNumbersAreRejected()
+    onlyTheNamedKeyIdIsShown()
     sameDisplayIgnoresOnlyTheAudiblePair()
     headlinesFollowTheCallKind()
     println(

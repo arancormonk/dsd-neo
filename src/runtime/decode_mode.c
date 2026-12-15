@@ -145,6 +145,11 @@ decode_mode_base_symbol_timing(dsdneoUserDecodeMode mode, int* out_sps, int* out
 }
 
 int
+dsd_decode_mode_has_preset(dsdneoUserDecodeMode mode) {
+    return decode_mode_preset_find(mode) != NULL ? 1 : 0;
+}
+
+int
 dsd_apply_decode_mode_symbol_timing(dsdneoUserDecodeMode mode, int effective_input_rate_hz, dsd_state* state) {
     if (!state || !decode_mode_preset_find(mode)) {
         return -1;

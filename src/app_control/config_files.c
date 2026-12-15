@@ -7,6 +7,7 @@
 #include <dsd-neo/app_control/config_files.h>
 #include <dsd-neo/core/opts_fwd.h>
 #include <dsd-neo/core/safe_api.h>
+#include <dsd-neo/core/state.h>
 #include <dsd-neo/core/state_fwd.h>
 #include <dsd-neo/platform/file_compat.h>
 #include <dsd-neo/runtime/config.h>
@@ -144,6 +145,13 @@ dsd_app_config_default_missing(char* path, size_t path_size) {
 int
 dsd_app_config_save(const char* path, const dsd_opts* opts, const dsd_state* state, int adopt_autosave) {
     if (!path || !*path || !opts || !state || (adopt_autosave && !config_path_fits(path))) {
+        return -1;
+    }
+    if (state->config_snapshot_unsavable) {
+        /* The snapshot lost its copy of the retained [input] (issue #1027): the file is left as it was. */
+        LOG_WARN("WARNING: Config not saved to %s: the session's [input] could not be copied (out of memory); the file "
+                 "is left as it was. Try again.\n",
+                 path);
         return -1;
     }
     /* The loads this save writes over: those before it began (issue #1024). */

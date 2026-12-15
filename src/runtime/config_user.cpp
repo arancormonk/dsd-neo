@@ -11,6 +11,7 @@
  * existing CLI/environment workflows.
  */
 
+#include <algorithm>
 #include <cmath>
 #include <dsd-neo/core/airspy_config.h>
 #include <dsd-neo/core/analog_tone.h>
@@ -46,11 +47,14 @@
 #include <dsd-neo/runtime/spec_fields.h>
 #include <dsd-neo/runtime/squelch.h>
 #include <errno.h>
+#include <iterator>
 #include <limits.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <string>
 #include "config_user_internal.h"
 #include "dsd-neo/core/opts_fwd.h"
 #include "dsd-neo/core/safe_api.h"
@@ -241,7 +245,7 @@ user_config_strip_wrapping_quotes(char* val) {
 }
 
 int
-user_config_device_name_survives(const char* key, const char* name, size_t name_size) {
+user_config_quoted_value_survives(const char* key, const char* name, size_t name_size) {
     if (!key || !name || name_size == 0U || memchr(name, '\0', name_size) == NULL) {
         return 0;
     }
@@ -257,18 +261,21 @@ user_config_device_name_survives(const char* key, const char* name, size_t name_
     char line[8192];
     const int n = DSD_SNPRINTF(line, sizeof line, "%s = \"%s\"", key, name);
     if (n < 0 || static_cast<size_t>(n) >= sizeof line) {
+        DSD_SECURE_ZERO(line, sizeof line);
         return 0;
     }
     user_config_strip_inline_comment(line);
     user_config_trim_ascii_whitespace(line);
     char* eq = strchr(line, '=');
-    if (!eq) {
-        return 0;
+    int same = 0;
+    if (eq) {
+        char* val = eq + 1;
+        user_config_trim_ascii_whitespace(val);
+        user_config_strip_wrapping_quotes(val);
+        same = strcmp(val, name) == 0;
     }
-    char* val = eq + 1;
-    user_config_trim_ascii_whitespace(val);
-    user_config_strip_wrapping_quotes(val);
-    return strcmp(val, name) == 0;
+    DSD_SECURE_ZERO(line, sizeof line); /* the value may be a credential (an app key, an rdio-scanner key) */
+    return same;
 }
 
 void
@@ -445,11 +452,28 @@ snapshot_parse_optional_int_token(char* const* tokens, size_t token_count, size_
     }
 }
 
-/* An empty field leaves @p dst: the spec leaves that place at its default. */
+/* @p src into @p dst whole, or @p dst left empty with @p bit marked in input_unholdable when it does not fit (issue
+   #1027 B22, B27): a value cut to fit names another file, device or host, which a save would write. */
 static void
-snapshot_copy_optional_token(char* const* tokens, size_t token_count, size_t index, char* dst, size_t dst_size) {
+snapshot_copy_whole(dsdneoUserConfig* cfg, unsigned bit, char* dst, size_t dst_size, const char* src) {
+    if (src == NULL) {
+        src = "";
+    }
+    if (strlen(src) < dst_size) {
+        DSD_SNPRINTF(dst, dst_size, "%s", src);
+        cfg->input_unholdable &= ~bit;
+    } else {
+        dst[0] = '\0';
+        cfg->input_unholdable |= bit;
+    }
+}
+
+/* An empty field leaves @p dst: the spec leaves that place at its default. Copied whole (snapshot_copy_whole()). */
+static void
+snapshot_copy_optional_token(char* const* tokens, size_t token_count, size_t index, dsdneoUserConfig* cfg, unsigned bit,
+                             char* dst, size_t dst_size) {
     if (tokens && index < token_count && tokens[index][0] != '\0') {
-        copy_token_string(dst, dst_size, tokens[index]);
+        snapshot_copy_whole(cfg, bit, dst, dst_size, tokens[index]);
     }
 }
 
@@ -541,9 +565,9 @@ digital_resample_mode_from_name(const char* name) {
 
 int
 dsd_user_config_digital_resample_after(const dsdneoUserConfig* cfg, int current) {
-    /* An [input] applies its digital_resample whatever its source, as apply_input_config() does: none named is
-       "auto". */
-    if (!cfg || !cfg->has_input) {
+    /* A live apply takes the digital_resample an [input] names, whatever its source, and keeps the running policy when
+       it names none (apply_input_config(), issue #1027). The loader holds a named empty value as "auto". */
+    if (!cfg || !cfg->has_input || cfg->digital_resample[0] == '\0') {
         return current;
     }
     return digital_resample_mode_of(
@@ -645,14 +669,22 @@ snapshot_apply_live_rtl_values(const dsd_opts* opts, const dsd_state* state, dsd
     if (opts->rtlsdr_center_freq > 0) {
         DSD_SNPRINTF(cfg->rtl_freq, sizeof cfg->rtl_freq, "%u", opts->rtlsdr_center_freq);
         cfg->rtl_freq[sizeof cfg->rtl_freq - 1] = '\0';
+        cfg->input_unholdable &= ~(unsigned)DSD_USER_CONFIG_UNHOLDABLE_RTL_FREQ; /* the frequency it runs, whole */
     }
-    if (opts->digital_resample_mode != 0) {
-        copy_token_string(cfg->digital_resample, sizeof cfg->digital_resample,
-                          digital_resample_mode_name(opts->digital_resample_mode));
-    } else {
-        /* Auto is the default; drop any explicit value so a mode returned to auto is not
-           frozen at its previous setting by autosave. */
-        cfg->digital_resample[0] = '\0';
+}
+
+/* The digital resample policy the session holds, by name, for every input it saves (issue #1027 B4): every source
+   applies the key, and a PCM session's policy is the one a later radio row runs. Auto is the default; it drops any
+   explicit value, so a policy returned to auto is not frozen at its previous setting by autosave. */
+static void
+snapshot_digital_resample(const dsd_opts* opts, dsdneoUserConfig* cfg) {
+    dsd_user_config_set_digital_resample(cfg, opts->digital_resample_mode);
+}
+
+void
+dsd_user_config_set_digital_resample(dsdneoUserConfig* cfg, int mode) {
+    if (cfg != nullptr) {
+        copy_token_string(cfg->digital_resample, sizeof cfg->digital_resample, digital_resample_mode_name(mode));
     }
 }
 
@@ -716,7 +748,8 @@ snapshot_parse_rtl_device_spec(const dsd_opts* opts, dsdneoUserConfig* cfg) {
     char* tok[9] = {0};
     size_t n = split_colon_tokens(buf, sizeof buf, opts->audio_in_dev, tok, sizeof(tok) / sizeof(tok[0]));
     snapshot_rtl_device_field(n > 1 ? tok[1] : NULL, cfg);
-    snapshot_copy_optional_token(tok, n, 2, cfg->rtl_freq, sizeof cfg->rtl_freq);
+    snapshot_copy_optional_token(tok, n, 2, cfg, DSD_USER_CONFIG_UNHOLDABLE_RTL_FREQ, cfg->rtl_freq,
+                                 sizeof cfg->rtl_freq);
     snapshot_parse_rtl_tuning_tokens(tok, n, 3, cfg);
 }
 
@@ -730,13 +763,16 @@ snapshot_parse_rtltcp_device_spec(const dsd_opts* opts, dsdneoUserConfig* cfg) {
     char* tok[10] = {0};
     size_t n = split_colon_tokens(buf, sizeof buf, opts->audio_in_dev, tok, sizeof(tok) / sizeof(tok[0]));
     /* An empty host or port field is the one the session connects to, its default. */
-    copy_token_string(cfg->rtltcp_host, sizeof cfg->rtltcp_host, opts->rtltcp_hostname);
-    snapshot_copy_optional_token(tok, n, 1, cfg->rtltcp_host, sizeof cfg->rtltcp_host);
+    snapshot_copy_whole(cfg, DSD_USER_CONFIG_UNHOLDABLE_RTLTCP_HOST, cfg->rtltcp_host, sizeof cfg->rtltcp_host,
+                        opts->rtltcp_hostname);
+    snapshot_copy_optional_token(tok, n, 1, cfg, DSD_USER_CONFIG_UNHOLDABLE_RTLTCP_HOST, cfg->rtltcp_host,
+                                 sizeof cfg->rtltcp_host);
     cfg->rtltcp_port = opts->rtltcp_portno;
     if (n > 2 && tok[2][0] != '\0') {
         snapshot_parse_optional_int_token(tok, n, 2, &cfg->rtltcp_port, NULL);
     }
-    snapshot_copy_optional_token(tok, n, 3, cfg->rtl_freq, sizeof cfg->rtl_freq);
+    snapshot_copy_optional_token(tok, n, 3, cfg, DSD_USER_CONFIG_UNHOLDABLE_RTL_FREQ, cfg->rtl_freq,
+                                 sizeof cfg->rtl_freq);
     snapshot_parse_rtl_tuning_tokens(tok, n, 4, cfg);
 }
 
@@ -748,15 +784,16 @@ snapshot_parse_soapy_device_spec(const char* audio_in_dev, dsdneoUserConfig* cfg
 
     const char* colon = strchr(audio_in_dev, ':');
     if (colon && *(colon + 1) != '\0') {
-        copy_token_string(cfg->soapy_args, sizeof cfg->soapy_args, colon + 1);
+        snapshot_copy_whole(cfg, DSD_USER_CONFIG_UNHOLDABLE_SOAPY_ARGS, cfg->soapy_args, sizeof cfg->soapy_args,
+                            colon + 1);
     }
 }
 
 /* The host and port of a `tcp:` or `udp:` spec; an empty or missing field is @p default_host or @p default_port, the
-   session's, as the engine reads it. */
+   session's, as the engine reads it. The host whole, or marked (@p bit, snapshot_copy_whole()). */
 static void
-snapshot_parse_host_port_spec(const char* audio_in_dev, const char* default_host, int default_port, char* host,
-                              size_t host_size, int* port) {
+snapshot_parse_host_port_spec(const char* audio_in_dev, const char* default_host, int default_port,
+                              dsdneoUserConfig* cfg, unsigned bit, char* host, size_t host_size, int* port) {
     if (!audio_in_dev || !host || host_size == 0 || !port) {
         return;
     }
@@ -764,7 +801,7 @@ snapshot_parse_host_port_spec(const char* audio_in_dev, const char* default_host
     char buf[2048];
     char* tok[4] = {0};
     size_t n = split_colon_tokens(buf, sizeof buf, audio_in_dev, tok, sizeof(tok) / sizeof(tok[0]));
-    copy_token_string(host, host_size, n > 1 && tok[1][0] != '\0' ? tok[1] : default_host);
+    snapshot_copy_whole(cfg, bit, host, host_size, n > 1 && tok[1][0] != '\0' ? tok[1] : default_host);
     *port = default_port;
     if (n > 2 && tok[2][0] != '\0') {
         if (dsd_parse_int_strict(tok[2], 10, INT_MIN, INT_MAX, port) != 0) {
@@ -1024,10 +1061,23 @@ config_rendered_holds_profile_header(FILE* tmp) {
 /* The settings of @p cfg, then the profile sections of the file at @p save_path (none when it is not there), into
    @p tmp. 0, or -1 with the reason logged when the file is there but cannot be read, a setting would write a profile
    header, or a write fails: the save then replaces nothing. */
+static int config_rendered_holds_every_quoted_key(FILE* tmp, const dsdneoUserConfig* cfg);
+
 static int
 config_render_with_profiles(FILE* tmp, const dsdneoUserConfig* cfg, const char* save_path, const char* shown_path) {
     if (dsd_user_config_render_ini(cfg, tmp) != 0) {
         return -1; /* the save checked its numbers first (config_numbers_survive()); kept for a direct path */
+    }
+    /* The render checks each quoted key again and leaves out one it cannot write, as --print-config must; a save checked
+       them before it began, so a key missing now (an expansion that failed the second time) fails it, the file as it
+       was. Judged from this render's own output (review round 3). */
+    const int whole = config_rendered_holds_every_quoted_key(tmp, cfg);
+    if (whole <= 0) {
+        LOG_WARN(
+            "WARNING: Config not saved to %s: a setting the save checked could not be written as checked; the file "
+            "is left as it was.\n",
+            shown_path);
+        return -1;
     }
     const int holds = config_rendered_holds_profile_header(tmp);
     if (holds > 0) {
@@ -1111,9 +1161,6 @@ config_replace_temp_file(const char* tmp, const char* save_path) {
     return 0;
 }
 
-/* Whether every device name @p cfg would save reads back unchanged (user_config_device_name_survives()): one that
-   would not fails the save, the file at @p path left as it was, the log naming the key, so a later load never opens
-   another device, or none, in place of the one the session ran. */
 static int format_if_audio_input_spec(const dsdneoUserConfig* cfg, char* out, size_t out_size, char* why,
                                       size_t why_size);
 
@@ -1123,27 +1170,362 @@ config_renders_if_endpoint(const dsdneoUserConfig* cfg) {
     return cfg->has_input && cfg->input_source == DSDCFG_INPUT_IFAUDIO;
 }
 
+/* Quoted text keys (issue #1027 B5) -------------------------------------------
+
+   Every key the writer writes as free text, quoted (`key = "value"`), in one table that the save and the render share:
+   the value is written only when the loader reads its line back as the value, judged by
+   user_config_quoted_value_survives() (a line break, or a '#' or ';' a '"' in the value leaves outside quotes, which the
+   loader cuts at, does not), and for a path key also by the loader's expansion ($VAR, ${VAR}, a leading ~), which must
+   give the value back. A save of a config holding one that does not refuses, naming the key, and leaves the file as it
+   was (config_quoted_values_survive()); --print-config leaves the key out, saying so (render_quoted_key()). Keys written
+   by name (an enum, a policy) or formatted from numbers are not here: they always read back. */
+
+namespace {
+
+enum quoted_key_flags : unsigned {
+    QK_PATH = 1U << 0,          /* the loader expands it (copy_path_expanded()) */
+    QK_BOUNDED = 1U << 1,       /* a C caller's field may not end inside it: read bounded */
+    QK_SERIAL_MARKED = 1U << 2, /* rtl_serial: a refused serial is written as its marker instead */
+    QK_LIST = 1U << 3,          /* a trunk-scan list's path: written for a list inside the span */
+};
+
+enum quoted_key_id {
+    QK_PULSE_SOURCE,
+    QK_RTL_SERIAL,
+    QK_RTL_FREQ,
+    QK_RTLTCP_HOST,
+    QK_SOAPY_ARGS,
+    QK_SOAPY_PROFILE,
+    QK_SOAPY_STREAM_FORMAT,
+    QK_SOAPY_ANTENNA,
+    QK_SOAPY_CLOCK,
+    QK_SOAPY_SETTINGS,
+    QK_SOAPY_GAINS,
+    QK_FILE_PATH,
+    QK_TCP_HOST,
+    QK_UDP_ADDR,
+    QK_IQ_HOST,
+    QK_IQ_RATE,
+    QK_IQ_FORMAT,
+    QK_IQ_FREQ,
+    QK_IF_DEVICE,
+    QK_IF_FREQ,
+    QK_PULSE_SINK,
+    QK_DMR_LRRP_PORTS,
+    QK_DMR_UDP_COMP_PORTS,
+    QK_CHAN_CSV,
+    QK_GROUP_CSV,
+    QK_P25_BANDPLAN_CSV,
+    QK_SRC_CSV,
+    QK_RR_USERNAME,
+    QK_RR_APP_KEY,
+    QK_TARGETS_CSV, /* list 1; list N is QK_TARGETS_CSV + N - 1 */
+    QK_TARGETS_CSV_2,
+    QK_TARGETS_CSV_3,
+    QK_TARGETS_CSV_4,
+    QK_TARGETS_CSV_5,
+    QK_TARGETS_CSV_6,
+    QK_TARGETS_CSV_7,
+    QK_TARGETS_CSV_8,
+    QK_EVENT_LOG,
+    QK_FRAME_LOG,
+    QK_P25_SM_LOG,
+    QK_PER_CALL_WAV_DIR,
+    QK_STATIC_WAV,
+    QK_RAW_WAV,
+    QK_RDIO_API_URL,
+    QK_RDIO_API_KEY,
+    QK_COUNT
+};
+
+/* One quoted key: its section and name, its field, and the writer branch that writes it: the section's has_* flag,
+   the flag of a key written even empty (0 for none), and for an [input] key the sources whose writer writes it (a bit
+   per dsdneoUserInputSource). */
+struct quoted_key {
+    const char* section;
+    const char* key;
+    size_t offset;
+    size_t size;
+    size_t has_offset;
+    size_t named_offset;
+    uint32_t sources;
+    unsigned flags;
+    int list;
+    unsigned unholdable; /* its DSD_USER_CONFIG_UNHOLDABLE_* bit, 0 for none */
+};
+
+constexpr uint32_t
+qk_source(dsdneoUserInputSource source) {
+    return 1U << static_cast<unsigned>(source);
+}
+
+constexpr uint32_t k_qk_rtl_common = qk_source(DSDCFG_INPUT_RTL) | qk_source(DSDCFG_INPUT_RTLTCP)
+                                     | qk_source(DSDCFG_INPUT_SOAPY) | qk_source(DSDCFG_INPUT_AIRSPY);
+constexpr uint32_t k_qk_iq = qk_source(DSDCFG_INPUT_IQTCP) | qk_source(DSDCFG_INPUT_IQUDP);
+
+#define QK_INPUT(name, field, sources, flags)                                                                          \
+    {"input",                                                                                                          \
+     name,                                                                                                             \
+     offsetof(dsdneoUserConfig, field),                                                                                \
+     sizeof(dsdneoUserConfig::field),                                                                                  \
+     offsetof(dsdneoUserConfig, has_input),                                                                            \
+     0U,                                                                                                               \
+     sources,                                                                                                          \
+     flags,                                                                                                            \
+     0,                                                                                                                \
+     0U}
+#define QK_INPUT_WHOLE(name, field, sources, flags, bit)                                                               \
+    {"input",                                                                                                          \
+     name,                                                                                                             \
+     offsetof(dsdneoUserConfig, field),                                                                                \
+     sizeof(dsdneoUserConfig::field),                                                                                  \
+     offsetof(dsdneoUserConfig, has_input),                                                                            \
+     0U,                                                                                                               \
+     sources,                                                                                                          \
+     flags,                                                                                                            \
+     0,                                                                                                                \
+     bit}
+#define QK_INPUT_NAMED(name, field, sources, named, flags)                                                             \
+    {"input",                                                                                                          \
+     name,                                                                                                             \
+     offsetof(dsdneoUserConfig, field),                                                                                \
+     sizeof(dsdneoUserConfig::field),                                                                                  \
+     offsetof(dsdneoUserConfig, has_input),                                                                            \
+     offsetof(dsdneoUserConfig, named),                                                                                \
+     sources,                                                                                                          \
+     flags,                                                                                                            \
+     0,                                                                                                                \
+     0U}
+#define QK_KEY(section, name, field, has, flags)                                                                       \
+    {section,                                                                                                          \
+     name,                                                                                                             \
+     offsetof(dsdneoUserConfig, field),                                                                                \
+     sizeof(dsdneoUserConfig::field),                                                                                  \
+     offsetof(dsdneoUserConfig, has),                                                                                  \
+     0U,                                                                                                               \
+     0U,                                                                                                               \
+     flags,                                                                                                            \
+     0,                                                                                                                \
+     0U}
+#define QK_TARGETS(name, n)                                                                                            \
+    {"trunk_scan",                                                                                                     \
+     name,                                                                                                             \
+     offsetof(dsdneoUserConfig, trunk_scan_lists) + (n) * sizeof(dsd_trunk_scan_list_spec)                             \
+         + offsetof(dsd_trunk_scan_list_spec, path),                                                                   \
+     sizeof(dsd_trunk_scan_list_spec::path),                                                                           \
+     offsetof(dsdneoUserConfig, has_trunk_scan),                                                                       \
+     0U,                                                                                                               \
+     0U,                                                                                                               \
+     QK_PATH | QK_LIST,                                                                                                \
+     n,                                                                                                                \
+     0U}
+
+constexpr quoted_key k_quoted_keys[QK_COUNT] = {
+    QK_INPUT("pulse_source", pulse_input, qk_source(DSDCFG_INPUT_PULSE), 0U),
+    QK_INPUT("rtl_serial", rtl_serial, qk_source(DSDCFG_INPUT_RTL) | qk_source(DSDCFG_INPUT_AIRSPY), QK_SERIAL_MARKED),
+    QK_INPUT_WHOLE("rtl_freq", rtl_freq, k_qk_rtl_common, 0U, DSD_USER_CONFIG_UNHOLDABLE_RTL_FREQ),
+    QK_INPUT_WHOLE("rtltcp_host", rtltcp_host, qk_source(DSDCFG_INPUT_RTLTCP), 0U,
+                   DSD_USER_CONFIG_UNHOLDABLE_RTLTCP_HOST),
+    QK_INPUT_WHOLE("soapy_args", soapy_args, qk_source(DSDCFG_INPUT_SOAPY), 0U, DSD_USER_CONFIG_UNHOLDABLE_SOAPY_ARGS),
+    QK_INPUT("soapy_profile", soapy_profile, qk_source(DSDCFG_INPUT_SOAPY), 0U),
+    QK_INPUT("soapy_stream_format", soapy_stream_format, qk_source(DSDCFG_INPUT_SOAPY), 0U),
+    QK_INPUT("soapy_antenna", soapy_antenna, qk_source(DSDCFG_INPUT_SOAPY), 0U),
+    QK_INPUT("soapy_clock", soapy_clock, qk_source(DSDCFG_INPUT_SOAPY), 0U),
+    QK_INPUT("soapy_settings", soapy_settings, qk_source(DSDCFG_INPUT_SOAPY), 0U),
+    QK_INPUT("soapy_gains", soapy_gains, qk_source(DSDCFG_INPUT_SOAPY), 0U),
+    QK_INPUT_WHOLE("file_path", file_path, qk_source(DSDCFG_INPUT_FILE), QK_PATH, DSD_USER_CONFIG_UNHOLDABLE_FILE_PATH),
+    QK_INPUT_WHOLE("tcp_host", tcp_host, qk_source(DSDCFG_INPUT_TCP), 0U, DSD_USER_CONFIG_UNHOLDABLE_TCP_HOST),
+    QK_INPUT_WHOLE("udp_addr", udp_addr, qk_source(DSDCFG_INPUT_UDP), 0U, DSD_USER_CONFIG_UNHOLDABLE_UDP_ADDR),
+    QK_INPUT("iq_host", iq_host, k_qk_iq, 0U),
+    QK_INPUT("iq_rate", iq_rate, k_qk_iq, 0U),
+    QK_INPUT("iq_format", iq_format, k_qk_iq, 0U),
+    QK_INPUT("iq_freq", iq_freq, k_qk_iq, 0U),
+    QK_INPUT_NAMED("if_device", if_device, qk_source(DSDCFG_INPUT_IFAUDIO), if_device_is_set, 0U),
+    QK_INPUT_NAMED("if_freq", if_freq, qk_source(DSDCFG_INPUT_IFAUDIO), if_freq_is_set, QK_BOUNDED),
+    QK_KEY("output", "pulse_sink", pulse_output, has_output, 0U),
+    QK_KEY("mode", "dmr_lrrp_ports", dmr_lrrp_ports, has_mode, 0U),
+    QK_KEY("mode", "dmr_udp_comp_ports", dmr_udp_comp_ports, has_mode, 0U),
+    QK_KEY("trunking", "chan_csv", trunk_chan_csv, has_trunking, QK_PATH),
+    QK_KEY("trunking", "group_csv", trunk_group_csv, has_trunking, QK_PATH),
+    QK_KEY("trunking", "p25_bandplan_csv", trunk_p25_bandplan_csv, has_trunking, QK_PATH),
+    QK_KEY("trunking", "src_csv", trunk_src_csv, has_trunking, QK_PATH),
+    QK_KEY("radioreference", "username", rr_username, has_radioreference, 0U),
+    QK_KEY("radioreference", "app_key", rr_app_key, has_radioreference, 0U),
+    QK_TARGETS("targets_csv", 0),
+    QK_TARGETS("targets_csv_2", 1),
+    QK_TARGETS("targets_csv_3", 2),
+    QK_TARGETS("targets_csv_4", 3),
+    QK_TARGETS("targets_csv_5", 4),
+    QK_TARGETS("targets_csv_6", 5),
+    QK_TARGETS("targets_csv_7", 6),
+    QK_TARGETS("targets_csv_8", 7),
+    QK_KEY("logging", "event_log", event_log, has_logging, QK_PATH),
+    QK_KEY("logging", "frame_log", frame_log, has_logging, QK_PATH),
+    QK_KEY("logging", "p25_sm_log", p25_sm_log, has_logging, QK_PATH),
+    QK_KEY("recording", "per_call_wav_dir", per_call_wav_dir, has_recording, QK_PATH),
+    QK_KEY("recording", "static_wav", static_wav_path, has_recording, QK_PATH),
+    QK_KEY("recording", "raw_wav", raw_wav_path, has_recording, QK_PATH),
+    QK_KEY("recording", "rdio_api_url", rdio_api_url, has_recording, 0U),
+    QK_KEY("recording", "rdio_api_key", rdio_api_key, has_recording, 0U),
+};
+
+#undef QK_INPUT
+#undef QK_INPUT_WHOLE
+#undef QK_INPUT_NAMED
+#undef QK_KEY
+#undef QK_TARGETS
+
+static_assert(DSD_TRUNK_SCAN_MAX_LISTS == 8, "k_quoted_keys names targets_csv to targets_csv_8");
+static_assert(QK_EVENT_LOG == QK_TARGETS_CSV + DSD_TRUNK_SCAN_MAX_LISTS, "a quoted key for every trunk-scan list");
+static_assert(DSDCFG_INPUT_IFAUDIO < 32, "a quoted key's sources are a bit per input source");
+
+} // namespace
+
+static const char*
+quoted_key_field(const dsdneoUserConfig* cfg, const quoted_key* k) {
+    return reinterpret_cast<const char*>(cfg) + k->offset;
+}
+
 static int
-config_device_names_survive(const char* path, const dsdneoUserConfig* cfg) {
-    const char* field = NULL;
-    /* The names the writer writes: [input]'s with a Pulse source (render_input_section()), [output]'s always. */
-    if (cfg->has_input && cfg->input_source == DSDCFG_INPUT_PULSE
-        && !user_config_device_name_survives("pulse_source", cfg->pulse_input, sizeof cfg->pulse_input)) {
-        field = "pulse_source";
-    } else if (config_renders_if_endpoint(cfg)
-               && !user_config_device_name_survives("if_device", cfg->if_device, sizeof cfg->if_device)) {
-        field = "if_device";
-    } else if (cfg->has_output
-               && !user_config_device_name_survives("pulse_sink", cfg->pulse_output, sizeof cfg->pulse_output)) {
-        field = "pulse_sink";
+quoted_key_flag(const dsdneoUserConfig* cfg, size_t offset) {
+    int flag = 0;
+    DSD_MEMCPY(&flag, reinterpret_cast<const unsigned char*>(cfg) + offset, sizeof flag);
+    return flag;
+}
+
+/* Whether @p cfg's section and writer branch write @p k, whatever its value. */
+static bool
+quoted_key_branch(const dsdneoUserConfig* cfg, const quoted_key* k) {
+    if (!quoted_key_flag(cfg, k->has_offset)) {
+        return false;
     }
-    if (!field) {
-        return 1;
+    if (k->sources != 0U
+        && ((unsigned)cfg->input_source >= 32U || (k->sources & (1U << (unsigned)cfg->input_source)) == 0U)) {
+        return false;
     }
-    LOG_WARN("WARNING: Config not saved to %s: its %s cannot be written so that it reads back unchanged (a line break, "
-             "or a quote and a comment character the loader would cut it at); the file is left as it was.\n",
-             path, field);
-    return 0;
+    if ((k->flags & QK_SERIAL_MARKED) != 0U && cfg->rtl_serial_invalid) {
+        return false;
+    }
+    if ((k->flags & QK_LIST) != 0U && (k->list >= cfg->trunk_scan_list_count || k->list >= DSD_TRUNK_SCAN_MAX_LISTS)) {
+        return false;
+    }
+    return true;
+}
+
+/* Whether the writer writes @p k's line for @p cfg: its section and writer branch, and a value (or a key written even
+   empty, named so). */
+static bool
+quoted_key_rendered(const dsdneoUserConfig* cfg, const quoted_key* k) {
+    return quoted_key_branch(cfg, k)
+           && (quoted_key_field(cfg, k)[0] != '\0' || (k->named_offset != 0U && quoted_key_flag(cfg, k->named_offset)));
+}
+
+/* Whether the writer would write @p k's line for @p cfg with a value a session's snapshot could not hold whole (issue
+   #1027 B22, B27): the field is empty, and marked. */
+static bool
+quoted_key_unholdable(const dsdneoUserConfig* cfg, const quoted_key* k) {
+    return k->unholdable != 0U && (cfg->input_unholdable & k->unholdable) != 0U && quoted_key_branch(cfg, k);
+}
+
+const char*
+dsd_user_config_unholdable_key(const dsdneoUserConfig* cfg) {
+    if (cfg == nullptr || cfg->input_unholdable == 0U) {
+        return nullptr;
+    }
+    const quoted_key* found = std::find_if(std::begin(k_quoted_keys), std::end(k_quoted_keys),
+                                           [cfg](const quoted_key& k) { return quoted_key_unholdable(cfg, &k); });
+    return found != std::end(k_quoted_keys) ? found->key : nullptr;
+}
+
+/* Whether the loader reads @p k's line back as its value (user_config_quoted_value_survives()), a path key's expansion
+   included. A bounded field is judged on the bytes the writer writes; another with no end inside it fails. The
+   buffers that held the value are wiped: it may be a credential. */
+static bool
+quoted_key_survives(const dsdneoUserConfig* cfg, const quoted_key* k) {
+    const char* value = quoted_key_field(cfg, k);
+    char bounded[sizeof(dsdneoUserConfig::if_freq) + 1U];
+    if ((k->flags & QK_BOUNDED) != 0U && k->size < sizeof bounded) {
+        const size_t n = strnlen(value, k->size);
+        DSD_MEMCPY(bounded, value, n);
+        bounded[n] = '\0';
+        value = bounded;
+    }
+    const size_t size = value == bounded ? sizeof bounded : k->size;
+    bool survives = user_config_quoted_value_survives(k->key, value, size) != 0;
+    if (survives && (k->flags & QK_SERIAL_MARKED) != 0U && value[0] != '\0') {
+        /* A raw serial (a C caller's; a refused one is written as its marker, quoted_key_branch()) is read back only
+           when the loader takes it as a serial (apply_rtl_serial()), else it clears it and refuses the input. */
+        survives = dsd_rtl_serial_is_valid(value) != 0;
+    }
+    if (survives && (k->flags & QK_PATH) != 0U) {
+        /* In the room the loader expands it in (copy_path_expanded()): a larger buffer can expand what the loader's
+           cannot, and a save would write a path that reloads empty. */
+        char expanded[USER_CONFIG_PATH_EXPAND_SIZE];
+        survives = dsd_config_expand_path(value, expanded, sizeof expanded) == 0 && strcmp(expanded, value) == 0;
+        DSD_SECURE_ZERO(expanded, sizeof expanded);
+    }
+    DSD_SECURE_ZERO(bounded, sizeof bounded);
+    return survives;
+}
+
+static void render_quoted_key(FILE* out, const dsdneoUserConfig* cfg, int id);
+
+/* Whether the render in @p tmp (a save's) wrote a line for every quoted key @p cfg writes: 1, 0 when one is missing, -1
+   when @p tmp cannot be read. The render's text is wiped once read: it can hold a credential. */
+static int
+config_rendered_holds_every_quoted_key(FILE* tmp, const dsdneoUserConfig* cfg) {
+    if (fflush(tmp) != 0 || fseek(tmp, 0L, SEEK_END) != 0) {
+        return -1;
+    }
+    const long size = ftell(tmp);
+    if (size < 0L || fseek(tmp, 0L, SEEK_SET) != 0) {
+        return -1;
+    }
+    /* Room for the whole render up front, so the text is never moved and left behind unwiped by a reallocation. */
+    std::string text;
+    text.reserve((size_t)size + 2U);
+    text.push_back('\n');
+    char buf[4096];
+    size_t got = 0U;
+    while ((got = fread(buf, 1U, sizeof buf, tmp)) > 0U) {
+        text.append(buf, got);
+    }
+    DSD_SECURE_ZERO(buf, sizeof buf);
+    const int read_ok = !ferror(tmp) && fseek(tmp, 0L, SEEK_END) == 0;
+    int whole = 1;
+    for (const quoted_key& k : k_quoted_keys) {
+        if (quoted_key_rendered(cfg, &k) && text.find(std::string("\n") + k.key + " = \"") == std::string::npos) {
+            whole = 0;
+        }
+    }
+    if (!text.empty()) {
+        DSD_SECURE_ZERO(&text[0], text.size());
+    }
+    return read_ok ? whole : -1;
+}
+
+/* Whether every quoted key @p cfg would save reads back unchanged: one that would not fails the save, the file at
+   @p path left as it was, the log naming the key (never the value), so a later load never opens another device, file
+   or account, or none, in place of the one the session ran. */
+static int
+config_quoted_values_survive(const char* path, const dsdneoUserConfig* cfg) {
+    for (const quoted_key& k : k_quoted_keys) {
+        if (quoted_key_unholdable(cfg, &k)) {
+            LOG_WARN("WARNING: Config not saved to %s: its [%s] %s the session ran is longer than the config can hold "
+                     "whole; the file is left as it was.\n",
+                     path, k.section, k.key);
+            return 0;
+        }
+        if (!quoted_key_rendered(cfg, &k) || quoted_key_survives(cfg, &k)) {
+            continue;
+        }
+        LOG_WARN("WARNING: Config not saved to %s: its [%s] %s cannot be written so that it reads back unchanged (a "
+                 "line break, a quote and a comment character the loader would cut it at, in a path a $ or ~ the "
+                 "loader would expand, or an RTL-SDR serial the loader refuses); the file is left as it was.\n",
+                 path, k.section, k.key);
+        return 0;
+    }
+    return 1;
 }
 
 int
@@ -1155,8 +1537,9 @@ dsd_user_config_path_names_session_variable(const char* path) {
    [input] (dsd_user_config_if_keys_refused_key()); an IF audio [input]'s if_freq builds a spec
    (dsd_user_config_if_audio_input_spec(), which reads the field bounded) and its if_hz is one the sound card's 48 kHz
    converts (dsd_real_if_check()); and no flagged IF lane or orientation is one no INI text gives
-   (dsd_user_config_if_settings_refused_key()); and its analog monitor fits the band its IF carries
-   (dsd_user_config_if_band_width_refused(), as --validate-config judges it). A save that would write a config the next
+   (dsd_user_config_if_settings_refused_key()); and its analog monitor fits the band its IF carries and the rate it is
+   planned to (dsd_user_config_if_monitor_refused(), as --validate-config judges both; a replay's dry run asks the
+   same, issue #1027). A save that would write a config the next
    start refuses, or one that reads as other settings, replaces nothing. */
 static int
 config_if_values_survive(const char* path, const dsdneoUserConfig* cfg) {
@@ -1175,7 +1558,7 @@ config_if_values_survive(const char* path, const dsdneoUserConfig* cfg) {
     }
     if (field == nullptr && config_renders_if_endpoint(cfg)) {
         char why[256];
-        if (dsd_user_config_if_band_width_refused(cfg, why, sizeof why)) {
+        if (dsd_user_config_if_monitor_refused(cfg, why, sizeof why)) {
             LOG_WARN("WARNING: Config not saved to %s: %s; the file is left as it was.\n", path, why);
             return 0;
         }
@@ -1202,6 +1585,22 @@ config_digital_resample_survives(const char* path, const dsdneoUserConfig* cfg) 
     return 0;
 }
 
+/* An Airspy [input] whose settings the writer cannot write (a C caller's raw ones the rules refuse, not marked
+   refused; or a gain or rate the rules refuse, refused serial or not): dsd_airspy_config_render() writes no Airspy key
+   for them, so the reload would open the first Airspy found. The save is refused, the file left as it was. */
+static int
+config_airspy_values_survive(const char* path, const dsdneoUserConfig* cfg) {
+    if (!cfg->has_input || cfg->input_source != DSDCFG_INPUT_AIRSPY
+        || (dsd_airspy_config_settings_valid(&cfg->airspy)
+            && (cfg->airspy_invalid || dsd_airspy_config_serial_valid(&cfg->airspy)))) {
+        return 1;
+    }
+    LOG_WARN("WARNING: Config not saved to %s: its [input] Airspy settings (airspy_serial or a gain) are not ones the "
+             "config can hold; the file is left as it was.\n",
+             path);
+    return 0;
+}
+
 static bool config_numbers_survive(const dsdneoUserConfig* cfg, char* warn_db, size_t warn_db_size);
 
 int
@@ -1210,8 +1609,9 @@ dsd_user_config_save_atomic(const char* path, const dsdneoUserConfig* cfg) {
         return -1;
     }
     char warn_db[40]; /* checked before the temp file; the render formats and checks it again, writing that text */
-    if (!config_device_names_survive(path, cfg) || !config_if_values_survive(path, cfg)
-        || !config_digital_resample_survives(path, cfg) || !config_numbers_survive(cfg, warn_db, sizeof warn_db)) {
+    if (!config_quoted_values_survive(path, cfg) || !config_if_values_survive(path, cfg)
+        || !config_digital_resample_survives(path, cfg) || !config_airspy_values_survive(path, cfg)
+        || !config_numbers_survive(cfg, warn_db, sizeof warn_db)) {
         return -1;
     }
 
@@ -1361,14 +1761,17 @@ render_input_pcm_squelch(FILE* out, const dsdneoUserConfig* cfg) {
     }
 }
 
-/* The digital resample policy an [input] names, read within its field (a C caller's field may not end inside it; a save
-   refuses one, config_digital_resample_survives()). */
+/* The digital resample policy an [input] names, by the name of the policy it runs (issue #1027 item 4): text the policy
+   reads as auto (`off"#`, an unknown name) saves as "auto", so the reload runs what the session ran, never another
+   policy the text reads as once quoted. Read within its field through dsd_user_config_digital_resample_after() (a C
+   caller's field may not end inside it; a save refuses one, config_digital_resample_survives()). Every source applies
+   it (apply_input_config()), so the [input] writer writes it once for every source, a source-less one included. */
 static void
 render_digital_resample(FILE* out, const dsdneoUserConfig* cfg) {
-    if (cfg->digital_resample[0]) {
-        DSD_FPRINTF(out, "digital_resample = \"%.*s\"\n",
-                    (int)strnlen(cfg->digital_resample, sizeof cfg->digital_resample), cfg->digital_resample);
-    }
+    /* Always by name, auto included (review round 3): an omitted key carries no meaning in a saved [input]. A field
+       that names none reads as auto, as it does at the start. */
+    DSD_FPRINTF(out, "digital_resample = \"%s\"\n",
+                digital_resample_mode_name(dsd_user_config_digital_resample_after(cfg, 0)));
 }
 
 static void
@@ -1376,9 +1779,7 @@ render_input_rtl_common(FILE* out, const dsdneoUserConfig* cfg, int include_auto
     if (!out || !cfg) {
         return;
     }
-    if (cfg->rtl_freq[0]) {
-        DSD_FPRINTF(out, "rtl_freq = \"%s\"\n", cfg->rtl_freq);
-    }
+    render_quoted_key(out, cfg, QK_RTL_FREQ);
     if (dsd_user_config_rtl_gain_is_set(cfg)) {
         DSD_FPRINTF(out, "rtl_gain = %d\n", cfg->rtl_gain);
     }
@@ -1395,29 +1796,37 @@ render_input_rtl_common(FILE* out, const dsdneoUserConfig* cfg, int include_auto
     if (include_auto_ppm) {
         DSD_FPRINTF(out, "auto_ppm = %s\n", ini_bool(cfg->rtl_auto_ppm));
     }
-    render_digital_resample(out, cfg);
 }
 
-/* pulse_source or pulse_sink (@p key): the name, literally, quoted. A save never gets here with a name the loader would
-   not read back unchanged (config_device_names_survive() refuses it first); --print-config leaves such a name out,
-   saying so, rather than print a line that reads as another name. */
+/* A quoted key's line (k_quoted_keys), the value literally, quoted, when the writer writes it. A save never gets here
+   with a value the loader would not read back unchanged (config_quoted_values_survive() refuses it first);
+   --print-config leaves such a key out, saying so (never the value), rather than print a line that reads as another
+   value. */
 static void
-render_device_name(FILE* out, const char* key, const char* name, size_t name_size) {
-    if (name[0] == '\0') {
+render_quoted_key(FILE* out, const dsdneoUserConfig* cfg, int id) {
+    const quoted_key* k = &k_quoted_keys[id];
+    if (quoted_key_unholdable(cfg, k)) {
+        LOG_WARN("WARNING: %s is left out: the value the session ran is longer than the config can hold whole.\n",
+                 k->key);
         return;
     }
-    if (!user_config_device_name_survives(key, name, name_size)) {
-        LOG_WARN("WARNING: %s is left out: the config cannot hold its name as it is (a line break, or a quote and a "
-                 "comment character the loader would cut it at).\n",
-                 key);
+    if (!quoted_key_rendered(cfg, k)) {
         return;
     }
-    DSD_FPRINTF(out, "%s = \"%s\"\n", key, name);
+    if (!quoted_key_survives(cfg, k)) {
+        LOG_WARN("WARNING: %s is left out: the config cannot hold its value as it is (a line break, a quote and a "
+                 "comment character the loader would cut it at, in a path a $ or ~ the loader would expand, or an "
+                 "RTL-SDR serial the loader refuses).\n",
+                 k->key);
+        return;
+    }
+    const char* value = quoted_key_field(cfg, k);
+    DSD_FPRINTF(out, "%s = \"%.*s\"\n", k->key, (int)strnlen(value, k->size), value);
 }
 
 static void
 render_input_pulse(FILE* out, const dsdneoUserConfig* cfg) {
-    render_device_name(out, "pulse_source", cfg->pulse_input, sizeof cfg->pulse_input);
+    render_quoted_key(out, cfg, QK_PULSE_SOURCE);
 }
 
 /* An rtl_serial the loader refused, saved as a value it refuses again: the input it named stays refused on the next
@@ -1441,7 +1850,7 @@ render_input_rtl_selector(FILE* out, const dsdneoUserConfig* cfg) {
             kRtlSerialRefused);
         DSD_FPRINTF(out, "rtl_serial = \"%s\"\n", kRtlSerialRefused);
     } else if (cfg->rtl_serial[0]) {
-        DSD_FPRINTF(out, "rtl_serial = \"%s\"\n", cfg->rtl_serial);
+        render_quoted_key(out, cfg, QK_RTL_SERIAL);
     } else {
         DSD_FPRINTF(out, "rtl_device = %d\n", cfg->rtl_device);
     }
@@ -1453,11 +1862,26 @@ render_input_rtl(FILE* out, const dsdneoUserConfig* cfg) {
     render_input_rtl_common(out, cfg, 1);
 }
 
+/* An Airspy [input]'s keys. A selection the loader refused (airspy_invalid: the serial named was refused, and the one
+   left in place is the default or an earlier valid one) saves as the refusal marker rtl_serial uses, which the loader
+   refuses again, so the next start refuses the Airspy input as this one did instead of opening the first Airspy found
+   or another (issue #1027 B25). */
+static void
+render_input_airspy(FILE* out, const dsdneoUserConfig* cfg) {
+    render_input_rtl(out, cfg);
+    if (!cfg->airspy_invalid) {
+        dsd_airspy_config_render(out, &cfg->airspy);
+        return;
+    }
+    LOG_WARN("WARNING: airspy_serial was refused when the config was loaded; it is saved as airspy_serial = \"%s\", "
+             "which keeps the Airspy input refused until it names the Airspy's serial.\n",
+             kRtlSerialRefused);
+    dsd_airspy_config_render_refused(out, &cfg->airspy, kRtlSerialRefused);
+}
+
 static void
 render_input_rtltcp(FILE* out, const dsdneoUserConfig* cfg) {
-    if (cfg->rtltcp_host[0]) {
-        DSD_FPRINTF(out, "rtltcp_host = \"%s\"\n", cfg->rtltcp_host);
-    }
+    render_quoted_key(out, cfg, QK_RTLTCP_HOST);
     if (cfg->rtltcp_port) {
         DSD_FPRINTF(out, "rtltcp_port = %d\n", cfg->rtltcp_port);
     }
@@ -1466,27 +1890,13 @@ render_input_rtltcp(FILE* out, const dsdneoUserConfig* cfg) {
 
 static void
 render_input_soapy(FILE* out, const dsdneoUserConfig* cfg) {
-    if (cfg->soapy_args[0]) {
-        DSD_FPRINTF(out, "soapy_args = \"%s\"\n", cfg->soapy_args);
-    }
-    if (cfg->soapy_profile[0]) {
-        DSD_FPRINTF(out, "soapy_profile = \"%s\"\n", cfg->soapy_profile);
-    }
-    if (cfg->soapy_stream_format[0]) {
-        DSD_FPRINTF(out, "soapy_stream_format = \"%s\"\n", cfg->soapy_stream_format);
-    }
-    if (cfg->soapy_antenna[0]) {
-        DSD_FPRINTF(out, "soapy_antenna = \"%s\"\n", cfg->soapy_antenna);
-    }
-    if (cfg->soapy_clock[0]) {
-        DSD_FPRINTF(out, "soapy_clock = \"%s\"\n", cfg->soapy_clock);
-    }
-    if (cfg->soapy_settings[0]) {
-        DSD_FPRINTF(out, "soapy_settings = \"%s\"\n", cfg->soapy_settings);
-    }
-    if (cfg->soapy_gains[0]) {
-        DSD_FPRINTF(out, "soapy_gains = \"%s\"\n", cfg->soapy_gains);
-    }
+    render_quoted_key(out, cfg, QK_SOAPY_ARGS);
+    render_quoted_key(out, cfg, QK_SOAPY_PROFILE);
+    render_quoted_key(out, cfg, QK_SOAPY_STREAM_FORMAT);
+    render_quoted_key(out, cfg, QK_SOAPY_ANTENNA);
+    render_quoted_key(out, cfg, QK_SOAPY_CLOCK);
+    render_quoted_key(out, cfg, QK_SOAPY_SETTINGS);
+    render_quoted_key(out, cfg, QK_SOAPY_GAINS);
     if (cfg->soapy_bandwidth_hz_is_set) {
         DSD_FPRINTF(out, "soapy_bandwidth_hz = %d\n", cfg->soapy_bandwidth_hz);
     }
@@ -1495,9 +1905,7 @@ render_input_soapy(FILE* out, const dsdneoUserConfig* cfg) {
 
 static void
 render_input_file(FILE* out, const dsdneoUserConfig* cfg) {
-    if (cfg->file_path[0]) {
-        DSD_FPRINTF(out, "file_path = \"%s\"\n", cfg->file_path);
-    }
+    render_quoted_key(out, cfg, QK_FILE_PATH);
     if (cfg->file_sample_rate) {
         DSD_FPRINTF(out, "file_sample_rate = %d\n", cfg->file_sample_rate);
     }
@@ -1505,9 +1913,7 @@ render_input_file(FILE* out, const dsdneoUserConfig* cfg) {
 
 static void
 render_input_tcp(FILE* out, const dsdneoUserConfig* cfg) {
-    if (cfg->tcp_host[0]) {
-        DSD_FPRINTF(out, "tcp_host = \"%s\"\n", cfg->tcp_host);
-    }
+    render_quoted_key(out, cfg, QK_TCP_HOST);
     if (cfg->tcp_port) {
         DSD_FPRINTF(out, "tcp_port = %d\n", cfg->tcp_port);
     }
@@ -1515,9 +1921,7 @@ render_input_tcp(FILE* out, const dsdneoUserConfig* cfg) {
 
 static void
 render_input_udp(FILE* out, const dsdneoUserConfig* cfg) {
-    if (cfg->udp_addr[0]) {
-        DSD_FPRINTF(out, "udp_addr = \"%s\"\n", cfg->udp_addr);
-    }
+    render_quoted_key(out, cfg, QK_UDP_ADDR);
     if (cfg->udp_port) {
         DSD_FPRINTF(out, "udp_port = %d\n", cfg->udp_port);
     }
@@ -1527,21 +1931,13 @@ render_input_udp(FILE* out, const dsdneoUserConfig* cfg) {
    squelch, the monitor volume, the digital resample policy). No tuner key: the sending program tunes. */
 static void
 render_input_iq_stream(FILE* out, const dsdneoUserConfig* cfg) {
-    if (cfg->iq_host[0]) {
-        DSD_FPRINTF(out, "iq_host = \"%s\"\n", cfg->iq_host);
-    }
+    render_quoted_key(out, cfg, QK_IQ_HOST);
     if (cfg->iq_port) {
         DSD_FPRINTF(out, "iq_port = %d\n", cfg->iq_port);
     }
-    if (cfg->iq_rate[0]) {
-        DSD_FPRINTF(out, "iq_rate = \"%s\"\n", cfg->iq_rate);
-    }
-    if (cfg->iq_format[0]) {
-        DSD_FPRINTF(out, "iq_format = \"%s\"\n", cfg->iq_format);
-    }
-    if (cfg->iq_freq[0]) {
-        DSD_FPRINTF(out, "iq_freq = \"%s\"\n", cfg->iq_freq);
-    }
+    render_quoted_key(out, cfg, QK_IQ_RATE);
+    render_quoted_key(out, cfg, QK_IQ_FORMAT);
+    render_quoted_key(out, cfg, QK_IQ_FREQ);
     if (cfg->rtl_bw_khz) {
         DSD_FPRINTF(out, "rtl_bw_khz = %d\n", cfg->rtl_bw_khz);
     }
@@ -1549,7 +1945,6 @@ render_input_iq_stream(FILE* out, const dsdneoUserConfig* cfg) {
     if (cfg->rtl_volume) {
         DSD_FPRINTF(out, "rtl_volume = %d\n", cfg->rtl_volume);
     }
-    render_digital_resample(out, cfg);
 }
 
 /* The IF settings an IF audio [input] names (issue #947). */
@@ -1571,15 +1966,9 @@ render_input_if_settings(FILE* out, const dsdneoUserConfig* cfg) {
    stream. No tuner key: the receiver tunes. */
 static void
 render_input_if_audio(FILE* out, const dsdneoUserConfig* cfg) {
-    if (cfg->if_device[0] == '\0' && cfg->if_device_is_set) {
-        DSD_FPRINTF(out, "if_device = \"\"\n");
-    } else {
-        render_device_name(out, "if_device", cfg->if_device, sizeof cfg->if_device);
-    }
-    if (cfg->if_freq[0] || cfg->if_freq_is_set) {
-        /* Read bounded: a C caller's field need not end inside it (a save refuses one, config_if_values_survive()). */
-        DSD_FPRINTF(out, "if_freq = \"%.*s\"\n", (int)strnlen(cfg->if_freq, sizeof cfg->if_freq), cfg->if_freq);
-    }
+    render_quoted_key(out, cfg, QK_IF_DEVICE);
+    /* Read bounded: a C caller's field need not end inside it (a save refuses one, config_if_values_survive()). */
+    render_quoted_key(out, cfg, QK_IF_FREQ);
     render_input_if_settings(out, cfg);
     if (cfg->rtl_bw_khz) {
         DSD_FPRINTF(out, "rtl_bw_khz = %d\n", cfg->rtl_bw_khz);
@@ -1588,7 +1977,6 @@ render_input_if_audio(FILE* out, const dsdneoUserConfig* cfg) {
     if (cfg->rtl_volume) {
         DSD_FPRINTF(out, "rtl_volume = %d\n", cfg->rtl_volume);
     }
-    render_digital_resample(out, cfg);
 }
 
 /* @p value as the shortest text that reads back as the same double, bit for bit (dsd_format_double_round_trip_c(): the
@@ -1645,10 +2033,7 @@ render_input_section(FILE* out, const dsdneoUserConfig* cfg, const char* warn_db
             break;
         case DSDCFG_INPUT_RTL: render_input_rtl(out, cfg); break;
         case DSDCFG_INPUT_RTLTCP: render_input_rtltcp(out, cfg); break;
-        case DSDCFG_INPUT_AIRSPY:
-            render_input_rtl(out, cfg);
-            dsd_airspy_config_render(out, &cfg->airspy);
-            break;
+        case DSDCFG_INPUT_AIRSPY: render_input_airspy(out, cfg); break;
         case DSDCFG_INPUT_SOAPY: render_input_soapy(out, cfg); break;
         case DSDCFG_INPUT_FILE:
             render_input_file(out, cfg);
@@ -1670,6 +2055,7 @@ render_input_section(FILE* out, const dsdneoUserConfig* cfg, const char* warn_db
         case DSDCFG_INPUT_UNSET: render_input_pcm_squelch(out, cfg); break;
         default: break;
     }
+    render_digital_resample(out, cfg);
     DSD_FPRINTF(out, "input_warn_db = %s\n", warn_db); /* formatted once, checked (config_numbers_survive()) */
     DSD_FPRINTF(out, "\n");
 }
@@ -1682,7 +2068,7 @@ render_output_section(FILE* out, const dsdneoUserConfig* cfg) {
         case DSDCFG_OUTPUT_NULL: DSD_FPRINTF(out, "backend = \"null\"\n"); break;
         default: break;
     }
-    render_device_name(out, "pulse_sink", cfg->pulse_output, sizeof cfg->pulse_output);
+    render_quoted_key(out, cfg, QK_PULSE_SINK);
     if (cfg->frontend_kind_is_set) {
         DSD_FPRINTF(out, "frontend = \"%s\"\n", frontend_kind_to_ini_name(cfg->frontend_kind));
     }
@@ -1725,12 +2111,8 @@ render_mode_section(FILE* out, const dsdneoUserConfig* cfg) {
     if (cfg->has_dmr_mono) {
         DSD_FPRINTF(out, "dmr_mono = %s\n", ini_bool(cfg->dmr_mono));
     }
-    if (cfg->dmr_lrrp_ports[0]) {
-        DSD_FPRINTF(out, "dmr_lrrp_ports = \"%s\"\n", cfg->dmr_lrrp_ports);
-    }
-    if (cfg->dmr_udp_comp_ports[0]) {
-        DSD_FPRINTF(out, "dmr_udp_comp_ports = \"%s\"\n", cfg->dmr_udp_comp_ports);
-    }
+    render_quoted_key(out, cfg, QK_DMR_LRRP_PORTS);
+    render_quoted_key(out, cfg, QK_DMR_UDP_COMP_PORTS);
     /* Only the tri-state key is written, so a saved file holds one answer for the addressing mode; an edacs_ea read
        from an older file is written back as its edacs_addressing. */
     if (cfg->has_edacs_variant) {
@@ -1753,18 +2135,10 @@ static void
 render_trunking_section(FILE* out, const dsdneoUserConfig* cfg) {
     DSD_FPRINTF(out, "[trunking]\n");
     DSD_FPRINTF(out, "enabled = %s\n", ini_bool(cfg->trunk_enabled));
-    if (cfg->trunk_chan_csv[0]) {
-        DSD_FPRINTF(out, "chan_csv = \"%s\"\n", cfg->trunk_chan_csv);
-    }
-    if (cfg->trunk_group_csv[0]) {
-        DSD_FPRINTF(out, "group_csv = \"%s\"\n", cfg->trunk_group_csv);
-    }
-    if (cfg->trunk_p25_bandplan_csv[0]) {
-        DSD_FPRINTF(out, "p25_bandplan_csv = \"%s\"\n", cfg->trunk_p25_bandplan_csv);
-    }
-    if (cfg->trunk_src_csv[0]) {
-        DSD_FPRINTF(out, "src_csv = \"%s\"\n", cfg->trunk_src_csv);
-    }
+    render_quoted_key(out, cfg, QK_CHAN_CSV);
+    render_quoted_key(out, cfg, QK_GROUP_CSV);
+    render_quoted_key(out, cfg, QK_P25_BANDPLAN_CSV);
+    render_quoted_key(out, cfg, QK_SRC_CSV);
     DSD_FPRINTF(out, "allow_list = %s\n", ini_bool(cfg->trunk_use_allow_list));
     DSD_FPRINTF(out, "tune_group_calls = %s\n", ini_bool(cfg->trunk_tune_group_calls));
     DSD_FPRINTF(out, "tune_private_calls = %s\n", ini_bool(cfg->trunk_tune_private_calls));
@@ -1785,12 +2159,8 @@ render_trunking_section(FILE* out, const dsdneoUserConfig* cfg) {
 static void
 render_radioreference_section(FILE* out, const dsdneoUserConfig* cfg) {
     DSD_FPRINTF(out, "[radioreference]\n");
-    if (cfg->rr_username[0]) {
-        DSD_FPRINTF(out, "username = \"%s\"\n", cfg->rr_username);
-    }
-    if (cfg->rr_app_key[0]) {
-        DSD_FPRINTF(out, "app_key = \"%s\"\n", cfg->rr_app_key);
-    }
+    render_quoted_key(out, cfg, QK_RR_USERNAME);
+    render_quoted_key(out, cfg, QK_RR_APP_KEY);
     DSD_FPRINTF(out, "\n");
 }
 
@@ -1806,11 +2176,7 @@ render_trunk_scan_lists(FILE* out, const dsdneoUserConfig* cfg) {
         cfg->trunk_scan_list_count < DSD_TRUNK_SCAN_MAX_LISTS ? cfg->trunk_scan_list_count : DSD_TRUNK_SCAN_MAX_LISTS;
     for (int i = 0; i < count; i++) {
         const dsd_trunk_scan_list_spec* list = &cfg->trunk_scan_lists[i];
-        if (list->path[0] != '\0' && i == 0) {
-            DSD_FPRINTF(out, "targets_csv = \"%s\"\n", list->path);
-        } else if (list->path[0] != '\0') {
-            DSD_FPRINTF(out, "targets_csv_%d = \"%s\"\n", i + 1, list->path);
-        }
+        render_quoted_key(out, cfg, QK_TARGETS_CSV + i);
         if (list->start_off != 0U && used < sizeof off) {
             const int n = DSD_SNPRINTF(off + used, sizeof off - used, "%s%d", used ? ", " : "", i + 1);
             used += n > 0 ? (size_t)n : 0U;
@@ -1841,15 +2207,9 @@ render_trunk_scan_section(FILE* out, const dsdneoUserConfig* cfg) {
 static void
 render_logging_section(FILE* out, const dsdneoUserConfig* cfg) {
     DSD_FPRINTF(out, "[logging]\n");
-    if (cfg->event_log[0]) {
-        DSD_FPRINTF(out, "event_log = \"%s\"\n", cfg->event_log);
-    }
-    if (cfg->frame_log[0]) {
-        DSD_FPRINTF(out, "frame_log = \"%s\"\n", cfg->frame_log);
-    }
-    if (cfg->p25_sm_log[0]) {
-        DSD_FPRINTF(out, "p25_sm_log = \"%s\"\n", cfg->p25_sm_log);
-    }
+    render_quoted_key(out, cfg, QK_EVENT_LOG);
+    render_quoted_key(out, cfg, QK_FRAME_LOG);
+    render_quoted_key(out, cfg, QK_P25_SM_LOG);
     DSD_FPRINTF(out, "\n");
 }
 
@@ -1868,15 +2228,9 @@ static void
 render_recording_section(FILE* out, const dsdneoUserConfig* cfg) {
     DSD_FPRINTF(out, "[recording]\n");
     DSD_FPRINTF(out, "per_call_wav = %s\n", ini_bool(cfg->per_call_wav));
-    if (cfg->per_call_wav_dir[0]) {
-        DSD_FPRINTF(out, "per_call_wav_dir = \"%s\"\n", cfg->per_call_wav_dir);
-    }
-    if (cfg->static_wav_path[0]) {
-        DSD_FPRINTF(out, "static_wav = \"%s\"\n", cfg->static_wav_path);
-    }
-    if (cfg->raw_wav_path[0]) {
-        DSD_FPRINTF(out, "raw_wav = \"%s\"\n", cfg->raw_wav_path);
-    }
+    render_quoted_key(out, cfg, QK_PER_CALL_WAV_DIR);
+    render_quoted_key(out, cfg, QK_STATIC_WAV);
+    render_quoted_key(out, cfg, QK_RAW_WAV);
     DSD_FPRINTF(out, "unknown_talkgroups_only = %s\n", ini_bool(cfg->unknown_talkgroups_only));
     DSD_FPRINTF(out, "analog_max_gap_ms = %d\n", cfg->analog_max_gap_ms);
     DSD_FPRINTF(out, "analog_preroll_ms = %d\n", cfg->analog_preroll_ms);
@@ -1884,12 +2238,8 @@ render_recording_section(FILE* out, const dsdneoUserConfig* cfg) {
     if (cfg->rdio_system_id > 0) {
         DSD_FPRINTF(out, "rdio_system_id = %d\n", cfg->rdio_system_id);
     }
-    if (cfg->rdio_api_url[0]) {
-        DSD_FPRINTF(out, "rdio_api_url = \"%s\"\n", cfg->rdio_api_url);
-    }
-    if (cfg->rdio_api_key[0]) {
-        DSD_FPRINTF(out, "rdio_api_key = \"%s\"\n", cfg->rdio_api_key);
-    }
+    render_quoted_key(out, cfg, QK_RDIO_API_URL);
+    render_quoted_key(out, cfg, QK_RDIO_API_KEY);
     if (cfg->rdio_upload_timeout_ms > 0) {
         DSD_FPRINTF(out, "rdio_upload_timeout_ms = %d\n", cfg->rdio_upload_timeout_ms);
     }
@@ -2474,7 +2824,7 @@ apply_input_source_config(const dsdneoUserConfig* cfg, dsd_opts* opts, int apply
 }
 
 static void
-apply_input_config(const dsdneoUserConfig* cfg, dsd_opts* opts, int apply_file_input_rate_now) {
+apply_input_config(const dsdneoUserConfig* cfg, dsd_opts* opts, int apply_file_input_rate_now, int live) {
     if (!cfg || !opts || !cfg->has_input) {
         return;
     }
@@ -2494,10 +2844,15 @@ apply_input_config(const dsdneoUserConfig* cfg, dsd_opts* opts, int apply_file_i
         }
         opts->input_warn_db = warn_db;
     }
-    /* The digital resample policy governs the whole rtl-family demod chain, including IQ
-       replay, which can run under any configured input source — apply it unconditionally. */
-    opts->digital_resample_mode = digital_resample_mode_from_name(
-        memchr(cfg->digital_resample, '\0', sizeof cfg->digital_resample) != nullptr ? cfg->digital_resample : "");
+    /* The digital resample policy governs the whole rtl-family demod chain, including IQ replay, which can run under
+       any configured input source: every [input] applies it. At the start one that names none runs auto; a live apply
+       (@p live) keeps the running policy then (issue #1027), as a running stream does, which copies it only when it
+       opens: a replay's retained [input] keeps it too (dsd_user_config_merge_retained_input()), so the save holds what
+       runs. */
+    if (!live || cfg->digital_resample[0] != '\0') {
+        opts->digital_resample_mode = digital_resample_mode_from_name(
+            memchr(cfg->digital_resample, '\0', sizeof cfg->digital_resample) != nullptr ? cfg->digital_resample : "");
+    }
     /* The IF settings an IF audio [input] names (issue #947): no other source holds one. */
     if (cfg->input_source != DSDCFG_INPUT_IFAUDIO) {
         return;
@@ -2900,7 +3255,7 @@ dsd_apply_user_config_to_opts_impl(const dsdneoUserConfig* cfg, dsd_opts* opts, 
         dsd_squelch_analog_default_end(opts);
     }
     const int old_effective_input_rate = dsd_opts_effective_input_rate(opts);
-    apply_input_config(cfg, opts, apply_file_input_rate_now);
+    apply_input_config(cfg, opts, apply_file_input_rate_now, stage_mode); /* stage_mode: the live apply's */
     apply_output_config(cfg, opts);
     apply_mode_config(cfg, opts, state, stage_mode);
     apply_demod_config(cfg, opts, state);
@@ -2964,12 +3319,13 @@ static void
 snapshot_tcp_input_config(const dsd_opts* opts, const dsd_state* state, dsdneoUserConfig* cfg) {
     cfg->input_source = DSDCFG_INPUT_TCP;
     if (strcmp(opts->audio_in_dev, "tcp") == 0) {
-        DSD_SNPRINTF(cfg->tcp_host, sizeof cfg->tcp_host, "%s",
-                     opts->tcp_hostname[0] ? opts->tcp_hostname : "localhost");
+        snapshot_copy_whole(cfg, DSD_USER_CONFIG_UNHOLDABLE_TCP_HOST, cfg->tcp_host, sizeof cfg->tcp_host,
+                            opts->tcp_hostname[0] ? opts->tcp_hostname : "localhost");
         cfg->tcp_port = opts->tcp_portno > 0 ? opts->tcp_portno : 7355;
     } else {
-        snapshot_parse_host_port_spec(opts->audio_in_dev, opts->tcp_hostname, opts->tcp_portno, cfg->tcp_host,
-                                      sizeof cfg->tcp_host, &cfg->tcp_port);
+        snapshot_parse_host_port_spec(opts->audio_in_dev, opts->tcp_hostname, opts->tcp_portno, cfg,
+                                      DSD_USER_CONFIG_UNHOLDABLE_TCP_HOST, cfg->tcp_host, sizeof cfg->tcp_host,
+                                      &cfg->tcp_port);
     }
     snapshot_pcm_squelch_values(opts, state, cfg);
 }
@@ -2979,12 +3335,13 @@ static void
 snapshot_udp_input_config(const dsd_opts* opts, const dsd_state* state, dsdneoUserConfig* cfg) {
     cfg->input_source = DSDCFG_INPUT_UDP;
     if (strcmp(opts->audio_in_dev, "udp") == 0) {
-        DSD_SNPRINTF(cfg->udp_addr, sizeof cfg->udp_addr, "%s",
-                     opts->udp_in_bindaddr[0] ? opts->udp_in_bindaddr : "127.0.0.1");
+        snapshot_copy_whole(cfg, DSD_USER_CONFIG_UNHOLDABLE_UDP_ADDR, cfg->udp_addr, sizeof cfg->udp_addr,
+                            opts->udp_in_bindaddr[0] ? opts->udp_in_bindaddr : "127.0.0.1");
         cfg->udp_port = opts->udp_in_portno > 0 ? opts->udp_in_portno : 7355;
     } else {
-        snapshot_parse_host_port_spec(opts->audio_in_dev, snapshot_udp_bind_default(opts), opts->udp_in_portno,
-                                      cfg->udp_addr, sizeof cfg->udp_addr, &cfg->udp_port);
+        snapshot_parse_host_port_spec(opts->audio_in_dev, snapshot_udp_bind_default(opts), opts->udp_in_portno, cfg,
+                                      DSD_USER_CONFIG_UNHOLDABLE_UDP_ADDR, cfg->udp_addr, sizeof cfg->udp_addr,
+                                      &cfg->udp_port);
     }
     snapshot_pcm_squelch_values(opts, state, cfg);
 }
@@ -3012,10 +3369,6 @@ snapshot_iq_stream_input_config(const dsd_opts* opts, const dsd_state* state, ds
     snapshot_squelch_values(opts, state, cfg);
     cfg->rtl_sql_is_set = 1;
     cfg->rtl_volume = opts->rtl_volume_multiplier;
-    if (opts->digital_resample_mode != 0) {
-        copy_token_string(cfg->digital_resample, sizeof cfg->digital_resample,
-                          digital_resample_mode_name(opts->digital_resample_mode));
-    }
 }
 
 /* A receiver's IF audio input (issue #947) saves as its own source: the device and the receiver's frequency from its
@@ -3039,10 +3392,6 @@ snapshot_if_audio_input_config(const dsd_opts* opts, const dsd_state* state, dsd
     snapshot_squelch_values(opts, state, cfg);
     cfg->rtl_sql_is_set = 1;
     cfg->rtl_volume = opts->rtl_volume_multiplier;
-    if (opts->digital_resample_mode != 0) {
-        copy_token_string(cfg->digital_resample, sizeof cfg->digital_resample,
-                          digital_resample_mode_name(opts->digital_resample_mode));
-    }
 }
 
 /* An RTL-SDR, rtl_tcp, SoapySDR, raw I/Q stream or IF audio input saved as its source; 0 when @p opts runs none. */
@@ -3094,9 +3443,9 @@ snapshot_pcm_input_config(const dsd_opts* opts, const dsd_state* state, dsdneoUs
         snapshot_pcm_squelch_values(opts, state, cfg);
     } else {
         cfg->input_source = DSDCFG_INPUT_FILE;
-        DSD_SNPRINTF(cfg->file_path, sizeof cfg->file_path, "%.*s", (int)(sizeof cfg->file_path - 1),
-                     opts->audio_in_dev);
-        cfg->file_path[sizeof cfg->file_path - 1] = '\0';
+        /* Whole: -i takes a longer path than file_path holds (issue #1027 B22). */
+        snapshot_copy_whole(cfg, DSD_USER_CONFIG_UNHOLDABLE_FILE_PATH, cfg->file_path, sizeof cfg->file_path,
+                            opts->audio_in_dev);
         /* The rate the next headerless file opens at: a staged file rate, else the configured raw rate. A running
            file's own rate (a WAV header's, a .rrc file's 48 kHz) holds for that file only, and the raw rate it replaced
            (wav_header_replaced_rate) is the configured one. */
@@ -3133,9 +3482,14 @@ snapshot_input_config(const dsd_opts* opts, const dsd_state* state, dsdneoUserCo
         cfg->has_input = 1;
         cfg->input_source = DSDCFG_INPUT_AIRSPY;
         cfg->airspy = opts->airspy;
+        /* A configured serial the loader refused refuses the session's Airspy input too: it saves refused. */
+        cfg->airspy_invalid = opts->airspy_config_error ? 1 : 0;
         snapshot_apply_live_rtl_values(opts, state, cfg);
     } else {
         snapshot_other_input_config(opts, state, cfg);
+    }
+    if (cfg->has_input) {
+        snapshot_digital_resample(opts, cfg);
     }
 
     /* LOW advisories exist for every input source, so the threshold snapshots unconditionally. */

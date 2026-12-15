@@ -370,11 +370,11 @@ airspy_source_open(const dsd_airspy_config* config, airspy_source_callback callb
         rc = control_result(s, checked_on(s, configure_device(s, serial), "configure"));
     }
     if (rc != 0) {
-        dsd_input_failure_report(DSD_INPUT_FAILURE_DEVICE, rc);
+        dsd_input_failure_report_open(DSD_INPUT_FAILURE_DEVICE, rc);
         airspy_source_close(s);
         return nullptr;
     }
-    dsd_input_failure_clear();
+    dsd_input_failure_open_succeeded();
     LOG_INFO("Airspy %s: %u samples/s, float IQ\n", s->info.serial, s->info.sample_rate);
     return s;
 }

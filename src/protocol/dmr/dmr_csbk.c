@@ -3238,14 +3238,17 @@ dmr_cspdu_handle_moto_unknown(uint8_t cs_pdu[], int csbk_o, int csbk_fid) {
     }
 }
 
+/* The PDU's protect flag, cleared on the Hytera XPT opcodes that use the bit as a field. The "Protected" label is a
+   verdict on the PDU's content, so it prints only when its check passed or -F accepted it as RAS (@p CRCCorrect). */
 static int
-dmr_cspdu_apply_protect_flag_checks(uint32_t IrrecoverableErrors, int csbk_o, int csbk_fid, int csbk_pf) {
+dmr_cspdu_apply_protect_flag_checks(uint32_t CRCCorrect, uint32_t IrrecoverableErrors, int csbk_o, int csbk_fid,
+                                    int csbk_pf) {
     if (IrrecoverableErrors == 0) {
         //Hytera XPT CSBK Check -- if bits 0 and 1 are used as lcss, gi, ts, then the pf bit may be set on
         if (csbk_fid == 0x68 && (csbk_o == 0x0A || csbk_o == 0x0B)) {
             csbk_pf = 0;
         }
-        if (csbk_pf == 1) //check the protect flag, don't run if set
+        if (csbk_pf == 1 && CRCCorrect == 1) //check the protect flag, don't run if set
         {
             DSD_FPRINTF(stderr, "%s", KRED);
             DSD_FPRINTF(stderr, "\n Protected Control Signalling Block(s)");
@@ -3400,13 +3403,18 @@ dmr_cspdu_dispatch(dsd_opts* opts, dsd_state* state, uint8_t cs_pdu_bits[], uint
     int csbk_o = cs_pdu[0] & 0x3F;
     int csbk_fid = cs_pdu[1]; //feature set id
 
-    csbk_pf = dmr_cspdu_apply_protect_flag_checks(IrrecoverableErrors, csbk_o, csbk_fid, csbk_pf);
+    csbk_pf = dmr_cspdu_apply_protect_flag_checks(CRCCorrect, IrrecoverableErrors, csbk_o, csbk_fid, csbk_pf);
 
     const dmr_cspdu_shape* const shape = dmr_cspdu_current_shape();
     if (dmr_cspdu_malformed(state, cs_pdu_bits, csbk_o, csbk_fid, csbk_pf, shape)) {
-        DSD_FPRINTF(stderr, "%s", KRED);
-        DSD_FPRINTF(stderr, "\n Malformed Control Signalling Block (CSBKO %02X); ignored", csbk_o);
-        DSD_FPRINTF(stderr, "%s", KNRM);
+        // Refused either way. The label is a verdict on the content, so a single CSBK whose check failed (and that -F
+        // did not accept as RAS), or whose FEC failed, gets none: its fields were never read. An assembled MBC keeps
+        // its diagnostics.
+        if (shape->is_mbc != 0U || (CRCCorrect == 1 && IrrecoverableErrors == 0)) {
+            DSD_FPRINTF(stderr, "%s", KRED);
+            DSD_FPRINTF(stderr, "\n Malformed Control Signalling Block (CSBKO %02X); ignored", csbk_o);
+            DSD_FPRINTF(stderr, "%s", KNRM);
+        }
         return;
     }
     /* Activity for a scan quiet check (issue #834), from the bursts that proved it, now the PDU is not refused: with

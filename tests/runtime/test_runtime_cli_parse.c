@@ -3,6 +3,7 @@
  * Copyright (C) 2026 by arancormonk <180709949+arancormonk@users.noreply.github.com>
  */
 
+#include <ctype.h>
 #include <dsd-neo/core/access_code.h>
 #include <dsd-neo/core/analog_tone.h>
 #include <dsd-neo/core/audio.h>
@@ -48,6 +49,7 @@
 #include <time.h>
 
 #include "dsd-neo/core/frontend_types.h"
+#include "dsd-neo/core/key_set.h"
 #include "dsd-neo/core/opts_fwd.h"
 #include "dsd-neo/core/real_if_settings.h"
 #include "dsd-neo/core/safe_api.h"
@@ -14456,6 +14458,51 @@ print_config_with_ini(const char* ini, const char* const* args, int nargs, char*
     return print_config_with_ini_err(ini, args, nargs, out, out_size, err, sizeof err);
 }
 
+/* bootstrap_with_ini(), also handing back what the bootstrap printed on stdout in @p out (valid until the next
+   call). */
+static int
+bootstrap_with_ini_out(const char* const* args, int nargs, int* exit_rc, const char** out, char* err, size_t err_size,
+                       dsd_opts* opts, dsd_state* state) {
+    static char printed[65536];
+    char path[DSD_TEST_PATH_MAX];
+    DSD_MEMSET(printed, 0, sizeof printed);
+    *out = printed;
+    const int fd = dsd_test_mkstemp(path, sizeof path, "runtime_cli_boot_out");
+    if (fd < 0) {
+        return -103;
+    }
+    (void)fflush(stdout);
+    const int saved = dsd_dup(DSD_STDOUT_FILENO);
+    if (saved < 0 || dsd_dup2(fd, DSD_STDOUT_FILENO) < 0) {
+        if (saved >= 0) {
+            dsd_close(saved);
+        }
+        dsd_close(fd);
+        (void)dsd_remove_file(path);
+        return -104;
+    }
+    dsd_close(fd);
+    int boot = bootstrap_with_ini("", args, nargs, exit_rc, err, err_size, opts, state);
+    (void)fflush(stdout);
+    (void)dsd_dup2(saved, DSD_STDOUT_FILENO);
+    dsd_close(saved);
+    /* Reopened and removed through the platform file API; zeroed first, so what is read ends in a NUL. */
+    FILE* f = dsd_fopen_existing_regular_file(path, "rb");
+    if (f == NULL) {
+        boot = -105;
+    } else {
+        const size_t got = fread(printed, 1U, sizeof printed - 1U, f);
+        if (ferror(f) != 0 || got >= sizeof printed - 1U) {
+            boot = -105;
+        }
+        (void)fclose(f);
+    }
+    if (dsd_remove_file(path) != 0) {
+        boot = -106;
+    }
+    return boot;
+}
+
 /* print_config_with_ini(), also handing back what the bootstrap printed on stderr in @p err. */
 static int
 print_config_with_ini_err(const char* ini, const char* const* args, int nargs, char* out, size_t out_size, char* err,
@@ -14497,6 +14544,275 @@ print_config_with_ini_err(const char* ini, const char* const* args, int nargs, c
         return -1;
     }
     return read_rc;
+}
+
+/* --dmr-hytera-ota-key: a canary key no expected output carries. */
+static const char k_ota_canary[] = "9E3779B97F4A7C15F39CC0605CEDC834";
+/* Refused or replaced values beside the canary; named by what they test. */
+static const char k_ota_other[] = "00112233445566778899AABBCCDDEEFF";
+static const char k_ota_digits_31[] = "9E3779B97F4A7C15F39CC0605CEDC83";
+static const char k_ota_digits_33[] = "9E3779B97F4A7C15F39CC0605CEDC8341";
+static const char k_ota_not_hex[] = "9E3779B97F4A7C15F39CC0605CEDC83G";
+static const char k_ota_dash_led[] = "-9E3779B97F4A7C15F39CC0605CEDC834";
+static const uint8_t k_ota_canary_octets[16] = {0x9E, 0x37, 0x79, 0xB9, 0x7F, 0x4A, 0x7C, 0x15,
+                                                0xF3, 0x9C, 0xC0, 0x60, 0x5C, 0xED, 0xC8, 0x34};
+
+/* 1 when @p text holds the canary key in any form: whole (either case, plain or grouped by 2, 4 or 16 digits) or any
+   8-digit fragment of it (either case). */
+static int
+ota_canary_leaked(const char* text) {
+    char frag[9];
+    char lower[sizeof k_ota_canary];
+    for (size_t i = 0; i < sizeof k_ota_canary; i++) {
+        lower[i] = (char)tolower((unsigned char)k_ota_canary[i]);
+    }
+    for (int c = 0; c < 2; c++) {
+        const char* key = c == 0 ? k_ota_canary : lower;
+        for (size_t i = 0; i + 8U <= 32U; i++) {
+            DSD_MEMCPY(frag, key + i, 8U);
+            frag[8] = '\0';
+            if (strstr(text, frag) != NULL) {
+                return 1;
+            }
+        }
+        static const size_t groups[] = {2U, 4U, 16U};
+        for (size_t g = 0; g < sizeof groups / sizeof groups[0]; g++) {
+            char grouped[64];
+            size_t w = 0;
+            for (size_t i = 0; i < 32U; i++) {
+                if (i != 0U && i % groups[g] == 0U) {
+                    grouped[w++] = ' ';
+                }
+                grouped[w++] = key[i];
+            }
+            grouped[w] = '\0';
+            if (strstr(text, grouped) != NULL) {
+                return 1;
+            }
+        }
+    }
+    return 0;
+}
+
+static int
+ota_key_is(const dsd_state* state, const uint8_t* key) {
+    if (key == NULL) {
+        static const uint8_t zero[16] = {0};
+        return state->dmr_hytera_ota_key_present == 0U
+               && memcmp(state->dmr_hytera_ota_key, zero, sizeof state->dmr_hytera_ota_key) == 0;
+    }
+    return state->dmr_hytera_ota_key_present == 1U
+           && memcmp(state->dmr_hytera_ota_key, key, sizeof state->dmr_hytera_ota_key) == 0;
+}
+
+/* --dmr-hytera-ota-key: both forms, an optional 0x, whitespace and either case accepted, the last one given wins, an
+   all-zero key is a key; a missing, short, long or non-hex value, wherever it stands, stops the start (exit 1) with a message naming the
+   grammar, never the value. Nothing printed holds the key. Bootstraps run one after another on one state: one without
+   the option starts with no key, and so does one after an argument-guard failure, after a failure past the key's
+   installation, and after a successful one-shot exit. --print-config never shows it, with or without --show-keys. */
+static int
+test_dmr_hytera_ota_key_option(void) {
+    static const uint8_t zero[16] = {0};
+    static const char k_grouped[] = "0x9e3779b9 7f4a7c15 f39cc060 5cedc834";
+    static const char k_bad_msg[] = "Invalid --dmr-hytera-ota-key value: 32 hex digits expected (optional 0x prefix)";
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(dsd_opts));
+    dsd_state* state = (dsd_state*)calloc(1, sizeof(dsd_state));
+    if (!opts || !state) {
+        free(opts);
+        free(state);
+        return 1;
+    }
+    initOpts(opts);
+    initState(state);
+    int rc = 0;
+    int exit_rc = -1;
+    static char err[16384];
+    const char* out = "";
+    char eq_form[64];
+    DSD_SNPRINTF(eq_form, sizeof eq_form, "--dmr-hytera-ota-key=%s", k_ota_canary);
+    char eq_dash_form[64];
+    DSD_SNPRINTF(eq_dash_form, sizeof eq_dash_form, "--dmr-hytera-ota-key=%s", k_ota_dash_led);
+    /* The canary twenty times over: longer than any key, shorter than an argument the test can pass. */
+    char long_form[20U * 32U + 1U];
+    for (size_t k = 0; k < 20U; k++) {
+        DSD_MEMCPY(long_form + 32U * k, k_ota_canary, 32U);
+    }
+    long_form[sizeof long_form - 1U] = '\0';
+
+    static const struct {
+        const char* args[5];
+        int nargs;
+        int want_boot;
+        const uint8_t* want_key; /* NULL: no key */
+        const char* want_err;    /* a line stderr must hold, NULL for none */
+        const char* tag;
+    } cases[] = {
+        {{"--config", "{ini}", "--dmr-hytera-ota-key", k_ota_canary},
+         4,
+         DSD_BOOTSTRAP_CONTINUE,
+         k_ota_canary_octets,
+         NULL,
+         "separate value"},
+        {{"--config", "{ini}"}, 2, DSD_BOOTSTRAP_CONTINUE, NULL, NULL, "a later session without it"},
+        {{"--config", "{ini}", "{eq}"}, 3, DSD_BOOTSTRAP_CONTINUE, k_ota_canary_octets, NULL, "= form"},
+        {{"--config", "{ini}", "--dmr-hytera-ota-key", k_grouped},
+         4,
+         DSD_BOOTSTRAP_CONTINUE,
+         k_ota_canary_octets,
+         NULL,
+         "0x, lower case, grouped"},
+        {{"--config", "{ini}", "--dmr-hytera-ota-key", k_ota_other, "{eq}"},
+         5,
+         DSD_BOOTSTRAP_CONTINUE,
+         k_ota_canary_octets,
+         NULL,
+         "last wins"},
+        {{"--config", "{ini}", "--dmr-hytera-ota-key", "9E3779B9", "{eq}"},
+         5,
+         DSD_BOOTSTRAP_ERROR,
+         NULL,
+         k_bad_msg,
+         "an invalid value before a valid one"},
+        {{"--config", "{ini}", "--dmr-hytera-ota-key", "00000000000000000000000000000000"},
+         4,
+         DSD_BOOTSTRAP_CONTINUE,
+         zero,
+         NULL,
+         "explicit all-zero key"},
+        {{"--config", "{ini}"}, 2, DSD_BOOTSTRAP_CONTINUE, NULL, NULL, "the zero key cleared"},
+        {{"--config", "{ini}", "--dmr-hytera-ota-key", k_ota_digits_31},
+         4,
+         DSD_BOOTSTRAP_ERROR,
+         NULL,
+         k_bad_msg,
+         "31 digits"},
+        {{"--config", "{ini}", "--dmr-hytera-ota-key", k_ota_digits_33},
+         4,
+         DSD_BOOTSTRAP_ERROR,
+         NULL,
+         k_bad_msg,
+         "33 digits"},
+        {{"--config", "{ini}", "--dmr-hytera-ota-key", k_ota_not_hex},
+         4,
+         DSD_BOOTSTRAP_ERROR,
+         NULL,
+         k_bad_msg,
+         "not hex"},
+        {{"--config", "{ini}", "--dmr-hytera-ota-key"},
+         3,
+         DSD_BOOTSTRAP_ERROR,
+         NULL,
+         "--dmr-hytera-ota-key requires a hex key value",
+         "missing value (argument guard)"},
+        /* The refusals the command line's value checks also see: none prints the value or any part of it. */
+        {{"--config", "{ini}", "--dmr-hytera-ota-key", ""}, 4, DSD_BOOTSTRAP_ERROR, NULL, k_bad_msg, "empty"},
+        {{"--config", "{ini}", "--dmr-hytera-ota-key="}, 3, DSD_BOOTSTRAP_ERROR, NULL, k_bad_msg, "empty, = form"},
+        {{"--config", "{ini}", "--dmr-hytera-ota-key", k_ota_dash_led},
+         4,
+         DSD_BOOTSTRAP_ERROR,
+         NULL,
+         k_bad_msg,
+         "a leading '-'"},
+        {{"--config", "{ini}", "{eq-dash}"}, 3, DSD_BOOTSTRAP_ERROR, NULL, k_bad_msg, "a leading '-', = form"},
+        {{"--config", "{ini}", "--dmr-hytera-ota-key",
+          "9E3779B9\x01"
+          "7F4A7C15F39CC0605CEDC834"},
+         4,
+         DSD_BOOTSTRAP_ERROR,
+         NULL,
+         k_bad_msg,
+         "a control character"},
+        {{"--config", "{ini}",
+          "--dmr-hytera-ota-key=9E3779B9\x1b"
+          "7F4A7C15F39CC0605CEDC834"},
+         3,
+         DSD_BOOTSTRAP_ERROR,
+         NULL,
+         k_bad_msg,
+         "a control character, = form"},
+        {{"--config", "{ini}", "--dmr-hytera-ota-key", "{long}"}, 4, DSD_BOOTSTRAP_ERROR, NULL, k_bad_msg, "over-long"},
+        {{"--config", "{ini}", "{eq}", "--dmr-csi-ee72", "ZZ"},
+         5,
+         DSD_BOOTSTRAP_ERROR,
+         NULL,
+         "Invalid --dmr-csi-ee72",
+         "a failure after the key was installed"},
+        {{"--config", "{ini}", "{eq}", "--print-config"},
+         4,
+         DSD_BOOTSTRAP_EXIT,
+         NULL,
+         NULL,
+         "a successful one-shot exit"},
+    };
+
+    /* Each refusal also with --show-keys before the option: the OTA key is never printed, whatever that says. */
+    for (size_t run = 0; run < 2U * (sizeof cases / sizeof cases[0]); run++) {
+        const size_t i = run / 2U;
+        const int show = (int)(run % 2U);
+        if (show && cases[i].want_boot != DSD_BOOTSTRAP_ERROR) {
+            continue;
+        }
+        const char* args[6];
+        int nargs = 0;
+        for (int a = 0; a < cases[i].nargs; a++) {
+            if (show && a == 2) {
+                args[nargs++] = "--show-keys";
+            }
+            args[nargs++] = strcmp(cases[i].args[a], "{eq}") == 0        ? eq_form
+                            : strcmp(cases[i].args[a], "{eq-dash}") == 0 ? eq_dash_form
+                            : strcmp(cases[i].args[a], "{long}") == 0    ? long_form
+                                                                         : cases[i].args[a];
+        }
+        /* A key left by the session before must never survive into this one. */
+        if (run > 0U && cases[i].want_key == NULL) {
+            dsd_key_set_dmr_ota(state, k_ota_canary_octets);
+        }
+        exit_rc = -1;
+        const int boot = bootstrap_with_ini_out(args, nargs, &exit_rc, &out, err, sizeof err, opts, state);
+        const int want_exit = cases[i].want_boot == DSD_BOOTSTRAP_ERROR ? 1 : 0;
+        /* No value given to the option, valid or not, short or long, reaches either stream. */
+        int echoed = ota_canary_leaked(err) || ota_canary_leaked(out);
+        for (int a = 0; a < nargs; a++) {
+            static const char k_eq[] = "--dmr-hytera-ota-key=";
+            const char* value = NULL;
+            if (a > 0 && strcmp(args[a - 1], "--dmr-hytera-ota-key") == 0) {
+                value = args[a];
+            } else if (strncmp(args[a], k_eq, sizeof k_eq - 1U) == 0) {
+                value = args[a] + sizeof k_eq - 1U;
+            }
+            if (value != NULL && value[0] != '\0' && (strstr(err, value) != NULL || strstr(out, value) != NULL)) {
+                echoed = 1;
+            }
+        }
+        if (boot != cases[i].want_boot || (boot != DSD_BOOTSTRAP_CONTINUE && exit_rc != want_exit)
+            || !ota_key_is(state, cases[i].want_key) || echoed
+            || (cases[i].want_err != NULL && strstr(err, cases[i].want_err) == NULL)) {
+            DSD_FPRINTF(
+                stderr,
+                "--dmr-hytera-ota-key, %s, show-keys %d: boot %d exit %d present %u echoed %d\n%s\n--- stdout\n%s\n",
+                cases[i].tag, show, boot, exit_rc, (unsigned)state->dmr_hytera_ota_key_present, echoed, err, out);
+            rc = 1;
+        }
+    }
+
+    for (int show = 0; show <= 1; show++) {
+        const char* const plain[] = {"--config", "{ini}", "--dmr-hytera-ota-key", k_ota_canary, "--print-config"};
+        const char* const shown[] = {"--config",   "{ini}",         "--show-keys", "--dmr-hytera-ota-key",
+                                     k_ota_canary, "--print-config"};
+        static char printed[65536];
+        if (print_config_with_ini_err("", show ? shown : plain, show ? 6 : 5, printed, sizeof printed, err, sizeof err)
+                != 0
+            || ota_canary_leaked(printed) || ota_canary_leaked(err) || strstr(printed, "hytera_ota") != NULL) {
+            DSD_FPRINTF(stderr, "--print-config with --dmr-hytera-ota-key, show-keys %d:\n%s\n%s\n", show, printed,
+                        err);
+            rc = 1;
+        }
+    }
+    freeState(state);
+    rc |= !ota_key_is(state, NULL);
+    free(opts);
+    free(state);
+    return rc;
 }
 
 /* Issue #931 (B6/B9): no credential reaches stdout or stderr. The rdio API URL notice says only that one is
@@ -15559,8 +15875,8 @@ parse_timing_after_staged_rate(const char* const* args, const char* staged_dev, 
     return rc;
 }
 
-/* Issue #947 (D5, scheme recognition): a fixed live stream is a radio input, whose decoders time from the demodulator's
-   rate, so a timing preset on one never follows a PCM file rate: a staged config file rate (96 kHz) the -i keeps does
+/* Issue #947 (D5, scheme recognition): a fixed live stream (an I/Q stream, or an IF audio input) is a radio input,
+   whose decoders time from the demodulator's rate, so a timing preset on one never follows a PCM file rate: a staged config file rate (96 kHz) the -i keeps does
    not rescale DMR's timing, which stays what the same stream and preset give at no file rate. */
 static int
 test_fixed_stream_timing_ignores_the_file_rate(void) {
@@ -15590,6 +15906,58 @@ test_fixed_stream_timing_ignores_the_file_rate(void) {
         DSD_FPRINTF(stderr, "FAIL: a file at a staged 96 kHz kept the 48 kHz timing: rc=%d sps=%d\n", file, sps);
         rc = 1;
     }
+    /* Issue #1027 (test item 2): a receiver's IF audio input too, at DMR's own 48 kHz timing (10/4) with and without
+       the staged rate, and through a bootstrap whose config stages a 96 kHz file input that -i replaces. A build whose
+       audio backend cannot read a sound card (AAudio, none) refuses the input at the parse instead. */
+    static const char k_if[] = "ifaudio:851375000:Receiver";
+    static const char* const k_if_args[] = {"-i", k_if, "-fs", NULL};
+    const int if_audio_opens = dsd_if_audio_backend_refusal(dsd_audio_backend_name()) == NULL;
+    for (int with_staged = 0; with_staged <= 1; with_staged++) {
+        const int parsed = parse_timing_after_staged_rate(k_if_args, with_staged ? k_if : NULL, 96000, &sps, &center);
+        if (!if_audio_opens) {
+            if (parsed != DSD_PARSE_ERROR) {
+                DSD_FPRINTF(stderr, "FAIL: IF audio refused by this build's backend: rc=%d\n", parsed);
+                rc = 1;
+            }
+            continue;
+        }
+        if (parsed != DSD_PARSE_CONTINUE || sps != 10 || center != 4) {
+            DSD_FPRINTF(stderr, "FAIL: IF audio timing%s: rc=%d sps=%d center=%d (want 10 4)\n",
+                        with_staged ? " with a staged 96 kHz file rate" : "", parsed, sps, center);
+            rc = 1;
+        }
+    }
+    dsd_opts* boot_opts = (dsd_opts*)calloc(1, sizeof(dsd_opts));
+    dsd_state* boot_state = (dsd_state*)calloc(1, sizeof(dsd_state));
+    if (!boot_opts || !boot_state) {
+        free(boot_opts);
+        free(boot_state);
+        return 1;
+    }
+    initOpts(boot_opts);
+    initState(boot_state);
+    static const char* const k_boot_args[] = {"--config", "{ini}", "-i", k_if, "-fs"};
+    int exit_rc = -1;
+    static char err[16384];
+    const int boot = bootstrap_with_ini("[input]\nsource = \"file\"\nfile_path = \"/tmp/fixed-stream-timing.wav\"\n"
+                                        "file_sample_rate = 96000\n",
+                                        k_boot_args, 5, &exit_rc, err, sizeof err, boot_opts, boot_state);
+    if (!if_audio_opens) {
+        if (boot == DSD_BOOTSTRAP_CONTINUE) {
+            DSD_FPRINTF(stderr, "FAIL: IF audio after a config's file input runs on a backend that refuses it\n");
+            rc = 1;
+        }
+    } else if (boot != DSD_BOOTSTRAP_CONTINUE || strcmp(boot_opts->audio_in_dev, k_if) != 0
+               || boot_state->samplesPerSymbol != 10 || boot_state->symbolCenter != 4) {
+        DSD_FPRINTF(stderr,
+                    "FAIL: IF audio timing after a config's 96 kHz file input: rc=%d dev=%s sps=%d center=%d\n%s", boot,
+                    boot_opts->audio_in_dev, boot_state->samplesPerSymbol, boot_state->symbolCenter, err);
+        rc = 1;
+    }
+    close_parse_outputs(boot_opts);
+    freeState(boot_state);
+    free(boot_opts);
+    free(boot_state);
     return rc;
 }
 #endif
@@ -17110,6 +17478,7 @@ main(void) {
     rc |= test_rdio_system_id_range();
     rc |= test_enum_options_checked_per_occurrence();
     rc |= test_print_config_leaves_out_credentials();
+    rc |= test_dmr_hytera_ota_key_option();
     rc |= test_bootstrap_steps_over_option_values();
     rc |= test_bootstrap_config_read_error_reported();
     rc |= test_bootstrap_refused_device_name_stops_the_start();

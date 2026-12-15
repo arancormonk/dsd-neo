@@ -17,6 +17,7 @@ target_sources(
         crypt-rc4.c
         crypt-tyt.c
         dmr_mi.c
+        hytera_ota.c
         md2ii.c
         nxdn_keystream.c
         tetra_ta61.c

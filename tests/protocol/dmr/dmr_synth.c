@@ -79,6 +79,10 @@
  *   --ras              the voice LC headers, PI headers and terminators carry the on-air RAS signature a Motorola
  *                      repeater's do: BPTC reserved bits set, the codeword whole, and the RS(12,9) parity (CRC-CCITT
  *                      for a PI header) keyed, so the standard check fails
+ *   --ota-key HEX      Hytera OTA Encrypt (32 hex digits): every voice LC header, PI header, terminator and embedded LC
+ *                      is sent encrypted under this key (the voice is encrypted by --alg as usual). The cipher is
+ *                      implemented here, independently of the decoder, and checked against dsd-fme issue #373's
+ *                      published known-key vectors before anything is written
  *   --pulse rrc|rc     the 4FSK pulse (default rrc): rrc is ETSI TS 102 361-1 clause 10.2.2.2's square root raised
  *                      cosine (roll-off 0.2), the transmit half whose receive half is the decoder's DMR filter; rc is
  *                      the whole raised cosine, which crosses zero at every other symbol centre, so the audio at a
@@ -390,6 +394,8 @@ typedef struct {
     int ms;
     int slc_on, slco, slc_code;
     int ras;
+    int ota;
+    uint8_t ota_key[16];
     int lose_first;
     uint64_t seed;
     fault_t faults[MAX_FAULTS];
@@ -850,6 +856,177 @@ idle_payload(uint8_t* data96) {
     bytes_to_bits(k_idle, 12, data96);
 }
 
+/* ---------------------------------------------------------------- Hytera OTA Encrypt: own implementation
+ * RC4 with no octets dropped. A 96-bit burst of data type t: the payload (9 octets for a voice LC header or terminator,
+ * 10 otherwise) XOR RC4(key || check octets, len), the check octets XOR S[(t + j) mod 16] with S = RC4(key, 80), each
+ * octet i rotated left by S[16 + i] mod 8, the 96 bits left by (S[29] * 256 + S[28]) mod 96. The embedded LC's 128
+ * transmitted bits XOR a keystream made from the call's voice LC (its 77-bit block's row 3 and the XOR of its rows). */
+static void
+ota_rc4(const uint8_t* key, int keylen, uint8_t* out, int n) {
+    uint8_t s[256];
+    int i;
+    int j = 0;
+    for (i = 0; i < 256; i++) {
+        s[i] = (uint8_t)i;
+    }
+    for (i = 0; i < 256; i++) {
+        j = (j + s[i] + key[i % keylen]) & 0xFF;
+        const uint8_t t = s[i];
+        s[i] = s[j];
+        s[j] = t;
+    }
+    i = 0;
+    j = 0;
+    for (int k = 0; k < n; k++) {
+        i = (i + 1) & 0xFF;
+        j = (j + s[i]) & 0xFF;
+        const uint8_t t = s[i];
+        s[i] = s[j];
+        s[j] = t;
+        out[k] = s[(s[i] + s[j]) & 0xFF];
+    }
+    DSD_SECURE_ZERO(s, sizeof s);
+}
+
+static void
+ota_encrypt96(const uint8_t key[16], int type, uint8_t b[12]) {
+    uint8_t sched[80];
+    ota_rc4(key, 16, sched, 80);
+    const int len = (type == 1 || type == 2) ? 9 : 10;
+    uint8_t rkey[19];
+    uint8_t ks[10];
+    DSD_MEMCPY(rkey, key, 16);
+    DSD_MEMCPY(rkey + 16, b + len, (size_t)(12 - len));
+    ota_rc4(rkey, 16 + 12 - len, ks, len);
+    for (int i = 0; i < len; i++) {
+        b[i] ^= ks[i];
+    }
+    for (int j = 0; len + j < 12; j++) {
+        b[len + j] ^= sched[(type + j) % 16];
+    }
+    for (int i = 0; i < 12; i++) {
+        const int r = sched[16 + i] % 8;
+        b[i] = (uint8_t)(r == 0 ? b[i] : ((b[i] << r) | (b[i] >> (8 - r))));
+    }
+    const int rot = ((sched[29] << 8) | sched[28]) % 96;
+    uint8_t in[12];
+    DSD_MEMCPY(in, b, 12);
+    DSD_MEMSET(b, 0, 12);
+    for (int k = 0; k < 96; k++) {
+        const int from = (k + rot) % 96;
+        b[k / 8] |= (uint8_t)(((in[from / 8] >> (7 - from % 8)) & 1) << (7 - k % 8));
+    }
+    DSD_SECURE_ZERO(sched, sizeof sched);
+    DSD_SECURE_ZERO(rkey, sizeof rkey);
+    DSD_SECURE_ZERO(ks, sizeof ks);
+    DSD_SECURE_ZERO(in, sizeof in);
+}
+
+/* The embedded LC keystream (128 bits, 16 octets) of the call whose voice LC is @p lc9. */
+static void
+ota_emb_keystream(const uint8_t key[16], const uint8_t lc9[9], uint8_t ks2[16]) {
+    static const uint8_t rowmap[77] = {0,  1,  2,  3,  4,  5,  6,  7,  8,  9,  10, 11, 12, 13, 14, 15, 16, 17, 18, 19,
+                                       20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 72, 32, 33, 34, 35, 36, 37, 38,
+                                       39, 40, 41, 73, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 74, 52, 53, 54, 55, 56,
+                                       57, 58, 59, 60, 61, 75, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 76};
+    static const uint8_t tmap[32] = {0, 4, 8,  12, 16, 20, 24, 28, 1, 5, 9,  13, 17, 21, 25, 29,
+                                     2, 6, 10, 14, 18, 22, 26, 30, 3, 7, 11, 15, 19, 23, 27, 31};
+    uint8_t bits[77];
+    unsigned sum = 0;
+    for (int i = 0; i < 9; i++) {
+        sum += lc9[i];
+    }
+    bytes_to_bits(lc9, 9, bits);
+    for (int i = 0; i < 5; i++) {
+        bits[72 + i] = (uint8_t)(((sum % 31) >> (4 - i)) & 1u);
+    }
+    unsigned rows[7] = {0};
+    for (int i = 0; i < 77; i++) {
+        rows[i / 11] = (rows[i / 11] << 1) | bits[rowmap[i]];
+    }
+    const unsigned q0 = rows[3] & 0x7FFu;
+    unsigned q1 = 0;
+    for (int r = 0; r < 7; r++) {
+        q1 ^= rows[r];
+    }
+    q1 &= 0x7FFu;
+    uint8_t sched[80];
+    ota_rc4(key, 16, sched, 80);
+    uint8_t rkey[20];
+    DSD_MEMCPY(rkey, key, 16);
+    rkey[16] = (uint8_t)(q0 >> 3);
+    rkey[17] = (uint8_t)((q0 & 7u) << 5);
+    rkey[18] = (uint8_t)(q1 >> 3);
+    rkey[19] = (uint8_t)((q1 & 7u) << 5);
+    uint8_t e[16];
+    ota_rc4(rkey, 20, e, 16);
+    for (int n = 0; n < 6; n++) {
+        e[2 * n + 1] = (uint8_t)((e[2 * n + 1] & 0xF0u) | (sched[30 + n] & 0x0Fu));
+    }
+    uint8_t groups[3][4];
+    DSD_MEMSET(groups, 0, sizeof groups);
+    for (int g = 0; g < 3; g++) {
+        for (int k = 0; k < 32; k++) {
+            const int src = tmap[k] + 32 * g;
+            const int bit = (e[src / 8] >> (7 - src % 8)) & 1;
+            groups[g][k / 8] |= (uint8_t)(bit << (7 - k % 8));
+        }
+    }
+    DSD_MEMCPY(ks2, groups[0], 4);
+    DSD_MEMCPY(ks2 + 4, groups[1], 4);
+    DSD_MEMCPY(ks2 + 8, groups[1], 4);
+    DSD_MEMCPY(ks2 + 12, groups[2], 4);
+    DSD_SECURE_ZERO(sched, sizeof sched);
+    DSD_SECURE_ZERO(rkey, sizeof rkey);
+    DSD_SECURE_ZERO(e, sizeof e);
+    DSD_SECURE_ZERO(groups, sizeof groups);
+}
+
+/* Encrypts the 96 bits of a data burst of data type @p type in place. */
+static void
+ota_encrypt_burst(int type, uint8_t* data96) {
+    uint8_t b[12];
+    for (int i = 0; i < 12; i++) {
+        b[i] = 0;
+        for (int k = 0; k < 8; k++) {
+            b[i] = (uint8_t)((b[i] << 1) | (data96[8 * i + k] & 1u));
+        }
+    }
+    ota_encrypt96(cfg.ota_key, type, b);
+    bytes_to_bits(b, 12, data96);
+    DSD_SECURE_ZERO(b, sizeof b);
+}
+
+/* The cipher against dsd-fme issue #373 (key 00..01): its PI header, voice LC header and terminator, and its embedded
+   LC keystream for that call. */
+static void
+ota_selftest(void) {
+    static const uint8_t key[16] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1};
+    static const uint8_t vlc_plain[12] = {0x00, 0x10, 0x40, 0x00, 0x00, 0x01, 0x00, 0x03, 0xE8, 0x03, 0xC1, 0x00};
+    static const uint8_t vlc_air[12] = {0x32, 0x48, 0x64, 0x61, 0xF9, 0xF4, 0x15, 0x84, 0x08, 0xF1, 0xD0, 0x95};
+    static const uint8_t tlc_plain[12] = {0x00, 0x10, 0x40, 0x00, 0x00, 0x01, 0x00, 0x03, 0xE8, 0x0C, 0xCE, 0x0F};
+    static const uint8_t tlc_air[12] = {0xBD, 0x16, 0x40, 0x5A, 0x14, 0xDD, 0xA5, 0x70, 0xC3, 0xCD, 0x52, 0x25};
+    static const uint8_t ks2_want[16] = {0x3F, 0xEA, 0xCB, 0x83, 0x66, 0xA5, 0xAB, 0xD2,
+                                         0x66, 0xA5, 0xAB, 0xD2, 0xBA, 0x9B, 0x76, 0x3F};
+    static const uint8_t pi_plain[12] = {0x21, 0x10, 0x01, 0x99, 0x32, 0xDC, 0x7E, 0x00, 0x00, 0x01, 0x8B, 0xB6};
+    static const uint8_t pi_air[12] = {0x71, 0xCD, 0xD8, 0x02, 0xD1, 0x15, 0x44, 0x67, 0x28, 0x92, 0x7A, 0x5F};
+    uint8_t b[12];
+    DSD_MEMCPY(b, pi_plain, 12);
+    ota_encrypt96(key, 0, b);
+    int ok = memcmp(b, pi_air, 12) == 0;
+    DSD_MEMCPY(b, vlc_plain, 12);
+    ota_encrypt96(key, 1, b);
+    ok = ok && memcmp(b, vlc_air, 12) == 0;
+    DSD_MEMCPY(b, tlc_plain, 12);
+    ota_encrypt96(key, 2, b);
+    ok = ok && memcmp(b, tlc_air, 12) == 0;
+    uint8_t ks2[16];
+    ota_emb_keystream(key, vlc_plain, ks2);
+    if (!ok || memcmp(ks2, ks2_want, 16) != 0) {
+        die("the OTA Encrypt implementation does not reproduce issue #373's vectors");
+    }
+}
+
 /* ---------------------------------------------------------------- per-slot voice call state */
 typedef struct {
     voice_src vs;
@@ -1231,6 +1408,12 @@ modulate(const int* sym, size_t nsym, size_t* nsamp_out) {
     return x;
 }
 
+/* The OTA key leaves memory on every way out: exit() from die(), usage() or a failed search, and main's return. */
+static void
+wipe_ota_key(void) {
+    DSD_SECURE_ZERO(cfg.ota_key, sizeof cfg.ota_key);
+}
+
 /* ---------------------------------------------------------------- argument parsing */
 static void
 usage(void) {
@@ -1515,6 +1698,11 @@ parse_args(int argc, char** argv, int* have_key) {
             parse_slc(next_arg(argc, argv, &i));
         } else if (strcmp(a, "--ras") == 0) {
             cfg.ras = 1;
+        } else if (strcmp(a, "--ota-key") == 0) {
+            if (parse_hex_key(next_arg(argc, argv, &i), cfg.ota_key, 16) != 16) {
+                die("bad --ota-key: 32 hex digits");
+            }
+            cfg.ota = 1;
         } else if (strcmp(a, "--no-le") == 0) {
             cfg.le = 0;
         } else if (strcmp(a, "--le-corrupt") == 0) {
@@ -1616,6 +1804,9 @@ main(int argc, char** argv) {
     if (argc == 2 && strcmp(argv[1], "--voice-selftest") == 0) {
         return voice_selftest();
     }
+    if (atexit(wipe_ota_key) != 0) {
+        die("cannot register the key wipe");
+    }
     parse_args(argc, argv, &have_key);
     if (!cfg.out) {
         usage();
@@ -1625,6 +1816,9 @@ main(int argc, char** argv) {
     }
     if (cfg.ms && cfg.slc_on) {
         die("--ms sends no CACH; drop --slc");
+    }
+    if (cfg.ota) {
+        ota_selftest();
     }
     FILE* wav = open_output(cfg.out, "wbx");
     FILE* ef = cfg.expect ? open_output(cfg.expect, "wx") : NULL;
@@ -1698,6 +1892,14 @@ main(int argc, char** argv) {
         full_lc_bytes(s, lc);
         bytes_to_bits(lc, 9, lcb);
         bptc128_encode(lcb, calls[s].emb128);
+        if (cfg.ota) {
+            uint8_t ks2[16];
+            ota_emb_keystream(cfg.ota_key, lc, ks2);
+            for (int n = 0; n < 128; n++) {
+                calls[s].emb128[n] ^= (uint8_t)((ks2[n / 8] >> (7 - n % 8)) & 1u);
+            }
+            DSD_SECURE_ZERO(ks2, sizeof ks2);
+        }
     }
 
     if (ef) {
@@ -1734,14 +1936,23 @@ main(int argc, char** argv) {
         switch (bd.type) {
             case B_VLC:
                 lc_burst_payload(slot, 0x969696u ^ ras_key, d96);
+                if (cfg.ota) {
+                    ota_encrypt_burst(1, d96);
+                }
                 build_data_burst(slot, g_cc, 1, d96, cfg.ras, out);
                 break;
             case B_TLC:
                 lc_burst_payload(slot, 0x999999u ^ ras_key, d96);
+                if (cfg.ota) {
+                    ota_encrypt_burst(2, d96);
+                }
                 build_data_burst(slot, g_cc, 2, d96, cfg.ras, out);
                 break;
             case B_PI:
                 pi_burst_payload(slot, d96);
+                if (cfg.ota) {
+                    ota_encrypt_burst(0, d96);
+                }
                 build_data_burst(slot, g_cc, 0, d96, cfg.ras, out);
                 break;
             case B_VOICE: emit_voice_burst(&calls[slot], slot, bd, p, ef, out); break;
@@ -1776,6 +1987,7 @@ main(int argc, char** argv) {
         mbe_ambe2450EncoderFree(calls[s].vs.enc);
     }
     free(calls);
+    wipe_ota_key();
     free(x);
     free(sym);
     free(sched[0]);

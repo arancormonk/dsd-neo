@@ -1041,7 +1041,7 @@ test_refusal_comes_before_any_side_effect(void) {
         /* Gate r8: a start refused for its rounding mode resets the session too, the receiver's ending included. */
         fill_args(loads, ini, made, args);
         const int loaded = bootstrap_args_in(&session, args, run) == 0 && session.state->config_autosave_enabled;
-        dsd_input_failure_commit_receiver_end();
+        dsd_input_failure_report_receiver_end(DSD_INPUT_FAILURE_DEVICE, -19);
         const int saved_round = fegetround();
         (void)fesetround(FE_DOWNWARD);
         const int ran = bootstrap_args_in(&session, args, run);

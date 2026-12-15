@@ -587,6 +587,16 @@ typedef enum DSD_ATTR_PACKED {
     DSDCFG_EDACS_ADDRESSING_EXTENDED
 } dsdneoUserEdacsAddressing;
 
+/** The [input] keys dsdneoUserConfig::input_unholdable marks (issue #1027 B22, B27). */
+enum {
+    DSD_USER_CONFIG_UNHOLDABLE_FILE_PATH = 1U << 0,
+    DSD_USER_CONFIG_UNHOLDABLE_RTL_FREQ = 1U << 1,
+    DSD_USER_CONFIG_UNHOLDABLE_RTLTCP_HOST = 1U << 2,
+    DSD_USER_CONFIG_UNHOLDABLE_SOAPY_ARGS = 1U << 3,
+    DSD_USER_CONFIG_UNHOLDABLE_TCP_HOST = 1U << 4,
+    DSD_USER_CONFIG_UNHOLDABLE_UDP_ADDR = 1U << 5
+};
+
 typedef struct dsdneoUserConfig {
     /* [input]: has_input through input_warn_db_is_set, one block a replay session retains whole
        (dsd_user_config_retain_input()), so every [input] field belongs inside it, and in the merge table of
@@ -595,7 +605,7 @@ typedef struct dsdneoUserConfig {
     dsdneoUserInputSource input_source;
     /* [input] pulse_source: the input device by name, whole, read and saved literally. A config naming one longer than
        DSD_AUDIO_DEVICE_NAME_MAX does not load at all (DSD_USER_CONFIG_DEVICE_NAME_REFUSED); a save of a name the
-       loader would not read back unchanged fails (user_config_device_name_survives()). */
+       loader would not read back unchanged fails (user_config_quoted_value_survives()). */
     char pulse_input[DSD_AUDIO_DEVICE_NAME_MAX + 1];
     /* The RTL-SDR the input opens: rtl_serial, a USB serial (dsd_rtl_serial_is_valid(); DSD_RTL_SERIAL_MAX + 1 bytes),
        wins over rtl_device, the index, which names it only while rtl_serial is "". rtl_device_is_set and
@@ -636,6 +646,9 @@ typedef struct dsdneoUserConfig {
     int rtltcp_port;
     dsd_airspy_config airspy;
     int airspy_invalid; /* Invalid airspy_serial; other invalid Airspy keys warn and keep prior values. */
+    /* The config names airspy_serial, valid or refused: a patch's serial and its refusal (airspy_invalid) replace a
+       retained [input]'s together (dsd_user_config_retained_input_patched()), so a valid one clears a refusal. */
+    int airspy_serial_is_set;
     char soapy_args[256];
     char soapy_profile[32];
     char soapy_stream_format[16];
@@ -682,6 +695,14 @@ typedef struct dsdneoUserConfig {
     /* The first IF key a config built key by key (dsd_user_config_apply_key(), the API's config_apply) named in
        [input], whether its value was taken or not; "" for none. Judged once every key is in, against the source. */
     char if_key_named[16];
+    /* The [input] keys a session's snapshot could not hold whole (issue #1027 B22, B27), a
+       DSD_USER_CONFIG_UNHOLDABLE_* bit each: a value longer than its field (a -i path past file_path's 1023 bytes, a
+       Soapy argument string, an rtl_tcp, TCP or UDP host, an RTL-SDR frequency field) is left empty and marked, never
+       cut to another name. A save refuses an [input] that writes a marked key, naming it, and --print-config leaves the
+       key out, saying so (dsd_user_config_unholdable_key()). A marked [input] is never retained for a replay (the radio
+       row that would return to one refuses it, naming the key). A value the key takes clears its mark
+       (dsd_user_config_apply_key(), a profile overlay); one it refuses keeps it. 0 in a loaded config. */
+    unsigned input_unholdable;
     double input_warn_db;     /* low input-level advisory threshold in dBFS */
     int input_warn_db_is_set; /* distinguish explicit value from default */
 
@@ -887,7 +908,10 @@ int dsd_user_config_load(const char* path, dsdneoUserConfig* cfg);
 /** dsd_user_config_load() / dsd_user_config_load_profile() result (issue #947): the config, an include or the profile
     loaded names a Pulse device the loader refuses, so nothing of it is loaded: a pulse_source or pulse_sink (or alias,
     or a profile's `input.pulse_source` / `output.pulse_sink`) longer than DSD_AUDIO_DEVICE_NAME_MAX bytes, or such a
-    key on a line too long for the loader to read or holding a NUL byte. The key is logged, never its value. A start
+    key on a line too long for the loader to read or holding a NUL byte. Since issue #1027 the same for every other
+    text key the loader holds whole, whose value cut to fit would name another device, endpoint or account
+    (rtltcp_host, the soapy_* text keys, tcp_host, udp_addr, dmr_lrrp_ports, dmr_udp_comp_ports, and the
+    RadioReference username and app_key): a value longer than its field. The key is logged, never its value. A start
     stops on it, and a live load applies nothing. */
 #define DSD_USER_CONFIG_DEVICE_NAME_REFUSED (-5)
 
@@ -951,7 +975,8 @@ int dsd_user_config_apply_section(dsdneoUserConfig* cfg, const char* section);
  * @return 1 when @p cfg, @p section and @p key are valid handles and both
  *         names are shorter than 64 bytes, 0 otherwise, and 0 for a
  *         pulse_source or pulse_sink (or alias) value longer than
- *         DSD_AUDIO_DEVICE_NAME_MAX, which refuses a loaded config whole
+ *         DSD_AUDIO_DEVICE_NAME_MAX, or another text value longer than its
+ *         field, which refuses a loaded config whole
  *         (DSD_USER_CONFIG_DEVICE_NAME_REFUSED).
  */
 int dsd_user_config_apply_key(dsdneoUserConfig* cfg, const char* section, const char* key, const char* value);
@@ -1072,18 +1097,26 @@ const char* dsd_user_config_if_keys_refused_key(const dsdneoUserConfig* cfg);
 void dsd_user_config_drop_if_keys(dsdneoUserConfig* cfg);
 
 /**
- * @brief The digital resample policy (DSD_DIGITAL_RESAMPLE_*) the options hold once @p cfg is applied: its [input]'s
- * digital_resample (none named is "auto"), or @p current when it has no [input]. The radio stream copies the policy
- * only when it is configured, so a change to it needs a reopen.
+ * @brief The digital resample policy (DSD_DIGITAL_RESAMPLE_*) the options hold once @p cfg is applied live
+ * (dsd_stage_user_config_to_opts()): its [input]'s digital_resample, or @p current when it names none or has no
+ * [input] (issue #1027). The radio stream copies the policy only when it opens, so a live apply that names another one
+ * while a fixed-rate stream runs is refused (it takes effect at a restart).
  */
 int dsd_user_config_digital_resample_after(const dsdneoUserConfig* cfg, int current);
+
+/**
+ * @brief Name the digital resample policy @p mode (DSD_DIGITAL_RESAMPLE_*) in @p cfg's [input], by its INI name ("auto",
+ * "on", "off"; another value is "auto").
+ */
+void dsd_user_config_set_digital_resample(dsdneoUserConfig* cfg, int mode);
 
 /**
  * @brief Whether a receiver's IF audio input refuses an analog monitor that is certain from the config alone (issue
  * #947): @p am (AM, else NFM) at @p configured_hz (0: the kind's default) and DSP rate @p rate_hz, against the channel
  * an IF of @p if_hz carries at the sound card's 48 kHz. Judged: an explicit width, the AM default, and the filtered
- * 16 kHz NFM default at a rate of 20 kHz and up, where the channel filter runs by default. Not judged (0): the NFM
- * default below 20 kHz, where an older filter runs, and DSD_NEO_CHANNEL_LPF, which is not read; the open judges those.
+ * 16 kHz NFM default at a rate of 20 kHz and up, where the channel filter runs by default, and below 20 kHz an NFM
+ * default that neither the older filter nor none can fit (issue #1027). DSD_NEO_CHANNEL_LPF is not read: a low-rate
+ * default one of the two fits is left to the open.
  * --validate-config and the start ask it.
  *
  * @return 1 when refused, @p why (may be NULL) saying why; 0 otherwise.
@@ -1098,6 +1131,46 @@ int dsd_if_audio_band_width_refusal(int am, int configured_hz, int rate_hz, uint
  * @return 1 when refused, @p why (may be NULL) saying why; 0 otherwise.
  */
 int dsd_user_config_if_band_width_refused(const dsdneoUserConfig* cfg, char* why, size_t why_size);
+
+/**
+ * @brief The composed config's analog monitor against its IF audio [input] (issue #1027): the IF band
+ * (dsd_user_config_if_band_width_refused()) and the ordinary rule that the planned DSP rate realizes the width (an
+ * explicit NFM width under decode = analog, the AM width under decode = am), both as --validate-config judges them.
+ * Side-effect free. A save refuses a config it refuses (dsd_user_config_save_atomic()), and a replay's session asks it
+ * of the config it would save, holding the exit autosave while it refuses.
+ *
+ * @return 1 when refused, @p why (may be NULL) saying why; 0 otherwise, and for any other [input].
+ */
+int dsd_user_config_if_monitor_refused(const dsdneoUserConfig* cfg, char* why, size_t why_size);
+
+/** What dsd_config_composition_judge() changed. */
+enum {
+    DSD_CONFIG_COMPOSITION_CHANGE_NONE = 0,   /* the hold is as it was */
+    DSD_CONFIG_COMPOSITION_CHANGE_HELD = 1,   /* the hold started */
+    DSD_CONFIG_COMPOSITION_CHANGE_LIFTED = 2, /* the config the replay saves fits again */
+    DSD_CONFIG_COMPOSITION_CHANGE_LEFT = 3,   /* the session left the replay, and with it the hold */
+};
+
+/**
+ * @brief Judge the config an I/Q replay's session would save (issue #1027, D16): the [input] the replay keeps for its
+ * saves beside the session's settings (dsd_snapshot_opts_to_user_config()), dry-run through
+ * dsd_user_config_if_monitor_refused(). Sets dsd_state::config_composition (HELD while it is refused, which holds the
+ * exit autosave; SAVES otherwise and off the replay) and logs a change: a warning when the hold starts, a note when it
+ * lifts (which says when a config load that did not apply still holds the exit autosave). Nothing else: a frontend
+ * shows its own notice. Runs on the decoder thread.
+ *
+ * @param why [out] The refusal whenever it holds, changed or not; empty otherwise (may be NULL).
+ * @return DSD_CONFIG_COMPOSITION_CHANGE_*; -1 out of memory, which leaves the verdict unjudged (judged again by the
+ *         next command drain and by the exit autosave).
+ */
+int dsd_config_composition_judge(const dsd_opts* opts, dsd_state* state, char* why, size_t why_size);
+
+/**
+ * @brief The judgement of a run's start (dsd_config_composition_judge()), made by the engine at every run, whether or
+ * not a frontend runs: a verdict and a pending notice an earlier run on the same state left are dropped first. A hold
+ * it starts is marked for the first frontend notice (dsd_state::config_composition_unshown).
+ */
+void dsd_config_composition_judge_start(const dsd_opts* opts, dsd_state* state);
 
 /**
  * @brief Whether @p cfg names a tuner gain: an `rtl_gain` key that was read (0 included, which is AGC), or a nonzero
@@ -1182,7 +1255,8 @@ int dsd_user_config_retain_input(dsd_state* state, const dsdneoUserConfig* cfg);
  * A key counts as set when its value differs from dsd_user_config_init()'s, or, for a key with an `_is_set` flag
  * (rtl_gain, rtl_ppm, the squelch keys, soapy_bandwidth_hz, input_warn_db), when its flag is set; a key written with
  * its default value is not told apart from an absent one. The source and the endpoint keys stay as held unless the
- * patch names them. A merge that would leave an [input] no config can start keeps the copy held.
+ * patch names them; so does digital_resample, which a live apply keeps running when the patch names none (issue
+ * #1027), so the save holds what runs. A merge that would leave an [input] no config can start keeps the copy held.
  *
  * @param state Decoder state that owns the copy.
  * @param patch Config whose [input] keys are merged (has_input set).
@@ -1203,6 +1277,62 @@ int dsd_user_config_merge_retained_input(dsd_state* state, const dsdneoUserConfi
  */
 int dsd_user_config_retained_input_patched(const dsd_state* state, const dsdneoUserConfig* patch,
                                            dsdneoUserConfig* out);
+
+/** The longest reason dsd_user_config_input_unstartable_reason() gives, in bytes with its terminator. */
+#define DSD_USER_CONFIG_INPUT_REASON_MAX 384
+
+/**
+ * @brief Why @p cfg's [input] is one no config can start (issue #1027), the rule dsd_user_config_retain_input()
+ * declines by: a file input whose file_path names an input (dsd_user_config_file_path_refusal()); a raw I/Q stream
+ * whose keys build no spec or whose rate is above DSD_IQ_NET_MAX_RATE_HZ; an IF audio input whose keys build no spec or
+ * whose if_hz the sound card's 48 kHz cannot convert (the next start's defaults for an IF setting it does not name);
+ * a flagged IF lane or orientation no INI text gives; or an IF key without source = "ifaudio".
+ *
+ * @param cfg Config whose [input] is judged (none: startable).
+ * @param why [out] Receives the reason (may be NULL); DSD_USER_CONFIG_INPUT_REASON_MAX bytes hold it whole.
+ * @param why_size Size of @p why.
+ * @return NULL when it can start; else @p why, or a fixed text when @p why is NULL.
+ */
+const char* dsd_user_config_input_unstartable_reason(const dsdneoUserConfig* cfg, char* why, size_t why_size);
+
+/**
+ * @brief The refused device setting a merge newly makes one a saved [input] opens with (issue #1027 B26): in an
+ * [input] that opens a device (dsd_user_config_input_sets_device(), so an RTL-SDR source only with rtl_freq), an
+ * RTL-SDR source's refused or malformed rtl_serial, or an Airspy source's airspy_serial refused at the load
+ * (airspy_invalid), in @p merged where @p before (the [input] held before the merge, may be NULL) opened with no such
+ * refused selector: one refused already stays through a patch; one in an [input] that opens no device is dormant. An
+ * Airspy [input] whose settings do not validate (dsd_airspy_config_refused_key(): the writer could not write them) is
+ * refused whatever it held before and whatever marker it carries.
+ *
+ * @return "rtl_serial", "airspy_serial" or another airspy_ key, else NULL.
+ */
+const char* dsd_user_config_merged_selector_refused(const dsdneoUserConfig* before, const dsdneoUserConfig* merged);
+
+/** What dsd_user_config_retain_input_checked() and dsd_user_config_merge_retained_input_checked() did. */
+enum {
+    DSD_RETAIN_INPUT_NOMEM = -1,        /* an allocation failed (or no state): the copy held stays */
+    DSD_RETAIN_INPUT_KEPT = 0,          /* retained, or nothing to retain */
+    DSD_RETAIN_INPUT_NOT_STARTABLE = 1, /* the [input] it would leave cannot start: the copy held stays */
+};
+
+/**
+ * @brief dsd_user_config_retain_input() that says when it declined: an [input] no config can start
+ * (dsd_user_config_input_unstartable_reason()) is not retained, and the reason is in @p why.
+ *
+ * @return DSD_RETAIN_INPUT_KEPT, DSD_RETAIN_INPUT_NOT_STARTABLE or DSD_RETAIN_INPUT_NOMEM.
+ */
+int dsd_user_config_retain_input_checked(dsd_state* state, const dsdneoUserConfig* cfg, char* why, size_t why_size);
+
+/**
+ * @brief dsd_user_config_merge_retained_input() that judges the [input] the merge leaves and says when it declined: one
+ * no config can start, or one whose merge newly makes a refused device selector the one it opens
+ * (dsd_user_config_merged_selector_refused(); with none retained yet, any it opens with), is not retained, the reason
+ * in @p why.
+ *
+ * @return DSD_RETAIN_INPUT_KEPT, DSD_RETAIN_INPUT_NOT_STARTABLE or DSD_RETAIN_INPUT_NOMEM.
+ */
+int dsd_user_config_merge_retained_input_checked(dsd_state* state, const dsdneoUserConfig* patch, char* why,
+                                                 size_t why_size);
 
 /**
  * @brief Return 1 when @p path, as a file input's file_path, names an input spec no file input can start (an I/Q
@@ -1245,10 +1375,21 @@ int dsd_user_config_retained_input(const dsd_state* state, dsdneoUserConfig* cfg
  *
  * Copies only when @p src retained another [input] since the last copy, so a snapshot publish pays a compare.
  *
+ * A copy that cannot be allocated sets @p dst's config_snapshot_unsavable (issue #1027): a save from that snapshot
+ * would write no [input], or an earlier one, so dsd_app_config_save() refuses it until a copy succeeds.
+ *
  * @param dst Snapshot state to update.
  * @param src Decoder state (or the snapshot it was published to).
+ * @return 0, or -1 when the copy could not be allocated.
  */
-void dsd_user_config_copy_retained_input(dsd_state* dst, const dsd_state* src);
+int dsd_user_config_copy_retained_input(dsd_state* dst, const dsd_state* src);
+
+/**
+ * @brief The first [input] key @p cfg's [input] writes for its source whose value a session's snapshot could not hold
+ * whole (dsdneoUserConfig::input_unholdable), which a save refuses and --print-config leaves out; NULL for none, for a
+ * config with no [input], and for NULL.
+ */
+const char* dsd_user_config_unholdable_key(const dsdneoUserConfig* cfg);
 
 /**
  * @brief Render a user config as INI to the given stream (stdout/stderr/file).

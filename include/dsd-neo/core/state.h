@@ -1772,6 +1772,12 @@ struct dsd_state {
     // TETRA air-interface keys, one per network (--tetra-key). Kept here, outside every ui_snapshot.c copy range,
     // for the same reason as rkey_array.
     dsd_tetra_air_key tetra_air_keys[DSD_TETRA_AIR_KEY_SLOTS];
+    /* The session's Hytera OTA Encrypt key (--dmr-hytera-ota-key), which decrypts DMR signalling, not voice: session
+       material outside every key set, scan row and global replacement, written only by dsd_key_set_dmr_ota() and
+       wiped with the other keys (dsd_key_state_secure_wipe()). Outside every ui_snapshot.c copy range, like
+       tetra_air_keys (static-asserted there). */
+    uint8_t dmr_hytera_ota_key[16];
+    uint8_t dmr_hytera_ota_key_present;
     // DMR talkgroup -> key ID override map (--dmr-tg-key-csv): a mapped talkgroup
     // selects its key id in place of the OTA-signaled one at key-activation time.
     // payload_keyid* stay the OTA truth; the map only steers the keyring lookup.
@@ -2137,6 +2143,10 @@ struct dsd_state {
     // CLI argv/argc snapshot for file playback modes (set by frontend)
     int cli_argc_effective;
     char** cli_argv;
+    /* 1 in a UI snapshot whose copy of the retained [input] could not be allocated (issue #1027): a save from it would
+       write no [input], or an earlier one, so dsd_app_config_save() refuses it. 0 in the decoder's state. Outside the
+       snapshot's copied render range: the snapshot's own copy sets it (dsd_user_config_copy_retained_input()). */
+    int config_snapshot_unsavable;
     // User config autosave state (set by frontend when config is active)
     int config_autosave_enabled;
     char config_autosave_path[1024];
@@ -3937,6 +3947,24 @@ struct dsd_state {
        does too). Decoder-owned, outside the snapshot's copy ranges; bootstrap clears it with
        config_autosave_off_session. */
     uint8_t config_file_loaded_session;
+    /* Whether the config an I/Q replay's session would save, its kept [input] beside the session's settings, can be
+       saved (issue #1027): DSD_CONFIG_COMPOSITION_HELD holds the exit autosave while that [input] (an IF audio input)
+       cannot carry the session's analog monitor, as a save would refuse it. Judged on the decoder thread at every run's
+       start (the engine, with or without a frontend, afresh on a reused state), at the first command drain and after every command and setting
+       put back (dsd_config_composition_judge()). Decoder-owned, outside the snapshot's copy ranges; bootstrap clears it
+       with config_autosave_off_session. */
+    uint8_t config_composition;
+    /* 1 while a hold the run's start judged (dsd_config_composition_judge_start()) has had no frontend notice: the
+       first command drain shows it, once (issue #1027). Decoder-owned, outside the snapshot's copy ranges; bootstrap and
+       every run's start clear it with config_composition. */
+    uint8_t config_composition_unshown;
+};
+
+/* dsd_state::config_composition. */
+enum {
+    DSD_CONFIG_COMPOSITION_UNJUDGED = 0, /* not judged yet this session */
+    DSD_CONFIG_COMPOSITION_SAVES = 1,    /* the config the session would save can be saved */
+    DSD_CONFIG_COMPOSITION_HELD = 2,     /* it cannot: the exit autosave is held */
 };
 
 // cppcheck-suppress-end uninitMemberVarNoCtor

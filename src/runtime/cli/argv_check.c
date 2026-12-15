@@ -367,6 +367,7 @@ static const struct {
     {"--analog-record-preroll-ms", "a millisecond value"},
     {"--dmr-baofeng-pc5", "a hex key value"},
     {"--dmr-csi-ee72", "a hex key value"},
+    {"--dmr-hytera-ota-key", "a hex key value"},
     {"--dmr-vertex-ks-csv", "a CSV path"},
     {"--dmr-tg-key-csv", "a CSV path"},
     {"--dmr-chan-overrides", "a CSV path"},

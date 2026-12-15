@@ -50,6 +50,7 @@ main(void) {
     (void)&dsd_app_p25_neighbors;
     (void)sizeof(dsd_app_p25_quality);
     (void)&dsd_app_p25_quality_from_state;
+    (void)&dsd_app_p25_quality_from_state_at;
     (void)sizeof(dsd_frontend_kind);
     (void)sizeof(dsd_frontend_metrics);
     (void)sizeof(dsd_app_endpoint_payload);

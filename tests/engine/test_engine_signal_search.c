@@ -519,8 +519,8 @@ visit_strongest(dsd_opts* o, dsd_state* s) {
 }
 
 /* Issue #743 (B13): a replay restarted mid-run decodes on the system clock but still cannot retune, and an I/Q stream
-   never can. Both are refused at the start, before the search takes the tuner or runs a carrier boundary; the stream
-   with its own reason, which names it. */
+   never can, nor can an IF audio input (issue #1027). Each is refused at the start, before the search takes the tuner
+   or runs a carrier boundary; a stream with its own reason, which names it. */
 static void
 test_fixed_tuning_refused_before_a_boundary(dsd_opts* o, dsd_state* s, const dsd_signal_search_config* config) {
     static const char k_live[] = "Signal search needs exclusive use of a live tunable SDR";
@@ -533,6 +533,7 @@ test_fixed_tuning_refused_before_a_boundary(dsd_opts* o, dsd_state* s, const dsd
         {"iqreplay:capture.iq.json", k_live},
         {"iqtcp:127.0.0.1:5555:240k:cs16", k_stream},
         {"iqudp:0.0.0.0:7356:48k:cu8", k_stream},
+        {"ifaudio:851375000:Receiver", "Signal search needs a tunable SDR: an IF audio input cannot retune"},
     };
 
     char live_dev[sizeof o->audio_in_dev];

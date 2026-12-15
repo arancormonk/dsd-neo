@@ -10,18 +10,25 @@
  */
 
 #include <dsd-neo/core/airspy_config.h>
+#include <dsd-neo/core/opts.h>
 #include <dsd-neo/core/real_if_settings.h>
 #include <dsd-neo/core/safe_api.h>
+#include <dsd-neo/core/state.h>
 #include <dsd-neo/core/state_ext.h>
 #include <dsd-neo/dsp/real_if.h>
 #include <dsd-neo/io/iq_net_spec.h>
 #include <dsd-neo/platform/atomic_compat.h>
+#include <dsd-neo/runtime/airspy_config.h>
 #include <dsd-neo/runtime/config.h>
+#include <dsd-neo/runtime/config_load_guard.h>
+#include <dsd-neo/runtime/input_spec.h>
+#include <dsd-neo/runtime/log.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 
+#include "dsd-neo/core/opts_fwd.h"
 #include "dsd-neo/core/state_fwd.h"
 
 /* The [input] block of dsdneoUserConfig, has_input through input_warn_db_is_set. */
@@ -50,8 +57,9 @@ retained_input_slot(dsd_state* state) {
     if (kept != NULL) {
         return kept;
     }
-    kept = (retained_input*)calloc(1, sizeof *kept);
+    kept = (retained_input*)malloc(sizeof *kept);
     if (kept != NULL) {
+        DSD_MEMSET(kept, 0, sizeof *kept);
         (void)dsd_state_ext_set(state, DSD_STATE_EXT_RUNTIME_CONFIG_INPUT, kept, free);
     }
     return kept;
@@ -139,40 +147,153 @@ dsd_user_config_if_settings_refused_key(const dsdneoUserConfig* cfg) {
 
 /* A raw I/Q stream [input] whose keys build no spec, or whose rate is past the stream ceiling (DSD_IQ_NET_MAX_RATE_HZ),
    which --validate-config and the start refuse: the replay's command line overrode it at the start, but a save would
-   write it. */
+   write it. 1 with the reason in @p why (@p why_size bytes), 0 when it starts. */
 static int
-iq_stream_input_unstartable(const dsdneoUserConfig* cfg, char* spec, size_t spec_size) {
+iq_stream_input_unstartable(const dsdneoUserConfig* cfg, char* why, size_t why_size) {
+    char spec[DSD_IQ_NET_SPEC_TEXT_MAX];
     dsd_iq_net_spec parsed;
-    return dsd_user_config_iq_stream_input_spec(cfg, spec, spec_size, NULL, 0U) != 0
-           || dsd_iq_net_spec_parse(spec, &parsed, NULL, 0U) != 0 || parsed.rate_hz > DSD_IQ_NET_MAX_RATE_HZ;
+    if (dsd_user_config_iq_stream_input_spec(cfg, spec, sizeof spec, why, why_size) != 0
+        || dsd_iq_net_spec_parse(spec, &parsed, why, why_size) != 0) {
+        return 1;
+    }
+    if (parsed.rate_hz <= DSD_IQ_NET_MAX_RATE_HZ) {
+        return 0;
+    }
+    DSD_SNPRINTF(why, why_size, "the stream's rate (%u Hz) is above %u Hz", (unsigned)parsed.rate_hz,
+                 (unsigned)DSD_IQ_NET_MAX_RATE_HZ);
+    return 1;
 }
 
-/* An [input] no config can start: a file input whose file_path is an input spec (an I/Q replay). A config saved by
-   the bug this copy fixes has one; retaining it would write it back. So is a raw I/Q stream or an IF audio input whose
-   keys build no spec (issues #743, #947), which a replay's command line overrode at the start: a save would write the
-   config its next start refuses; an IF audio input whose if_hz the sound card's 48 kHz cannot convert (the start
-   refuses it, dsd_real_if_check()); and any [input] whose flagged IF lane or orientation no INI text gives
-   (dsd_user_config_if_settings_refused_key()), which a save would write as another. */
+/* An IF audio [input] whose keys build no spec, or whose if_hz the sound card's 48 kHz cannot convert (the start
+   refuses it, dsd_real_if_check()). 1 with the reason in @p why, 0 when it starts. */
 static int
-input_is_unstartable(const dsdneoUserConfig* cfg) {
+if_audio_input_unstartable(const dsdneoUserConfig* cfg, char* why, size_t why_size) {
+    char spec[DSD_IF_AUDIO_SPEC_TEXT_MAX];
+    if (dsd_user_config_if_audio_input_spec(cfg, spec, sizeof spec, why, why_size) != 0) {
+        return 1;
+    }
+    const uint32_t if_hz = cfg->if_hz_is_set ? cfg->if_settings.if_hz : DSD_REAL_IF_SETTINGS_DEFAULT_HZ;
+    const dsd_real_if_status status = dsd_real_if_check(DSD_IF_AUDIO_RATE_HZ, if_hz);
+    if (status == DSD_REAL_IF_OK) {
+        return 0;
+    }
+    DSD_SNPRINTF(why, why_size, "an IF of %u Hz at 48 kHz cannot be converted: %s", (unsigned)if_hz,
+                 dsd_real_if_status_text(status));
+    return 1;
+}
+
+/* An [input] no config can start, its reason in @p why: a file input whose file_path is an input spec (an I/Q replay).
+   A config saved by the bug this copy fixes has one; retaining it would write it back. So is a raw I/Q stream or an IF
+   audio input whose keys build no spec (issues #743, #947), which a replay's command line overrode at the start: a save
+   would write the config its next start refuses; an IF audio input whose if_hz the sound card's 48 kHz cannot convert;
+   and any [input] whose flagged IF lane or orientation no INI text gives (dsd_user_config_if_settings_refused_key()),
+   which a save would write as another, or that names an IF key without source = "ifaudio". */
+static int
+input_unstartable(const dsdneoUserConfig* cfg, char* why, size_t why_size) {
     if (!cfg->has_input) {
         return 0;
     }
-    if (dsd_user_config_if_settings_refused_key(cfg) != NULL || dsd_user_config_if_keys_refused_key(cfg) != NULL) {
+    /* Nor is an [input] holding a value a snapshot could not hold whole (issue #1027 B27): a save of the replay could not
+       write it, so it is never retained (the radio row that would return to the replay refuses it first). */
+    if (cfg->input_unholdable != 0U) {
+        const char* unholdable = dsd_user_config_unholdable_key(cfg);
+        DSD_SNPRINTF(why, why_size, "%s is longer than a config can hold",
+                     unholdable != NULL ? unholdable : "an [input] value");
         return 1;
     }
-    char spec[DSD_IF_AUDIO_SPEC_TEXT_MAX + DSD_IQ_NET_SPEC_TEXT_MAX];
+    /* Nor is an Airspy [input] whose settings other than the serial the rules refuse (a C caller's raw gain or rate,
+       review round 3): a refused serial alone is a refusal the save writes; these it cannot write. */
+    if (cfg->input_source == DSDCFG_INPUT_AIRSPY && !dsd_airspy_config_settings_valid(&cfg->airspy)) {
+        const char* refused = dsd_airspy_config_refused_key_name(dsd_airspy_config_refused_keys(&cfg->airspy) & ~1U);
+        DSD_SNPRINTF(why, why_size, "%s is not a value a config can hold",
+                     refused != NULL ? refused : "an Airspy setting");
+        return 1;
+    }
+    const char* key = dsd_user_config_if_settings_refused_key(cfg);
+    if (key != NULL) {
+        DSD_SNPRINTF(why, why_size, "%s is not a value a config can hold", key);
+        return 1;
+    }
+    key = dsd_user_config_if_keys_refused_key(cfg);
+    if (key != NULL) {
+        DSD_SNPRINTF(why, why_size, "%s needs source = \"ifaudio\"", key);
+        return 1;
+    }
     switch (cfg->input_source) {
-        case DSDCFG_INPUT_FILE: return dsd_user_config_file_path_is_input_spec(cfg->file_path);
+        case DSDCFG_INPUT_FILE: {
+            const char* refusal = dsd_user_config_file_path_refusal(cfg->file_path);
+            if (refusal == NULL) {
+                return 0;
+            }
+            DSD_SNPRINTF(why, why_size, "%s", refusal);
+            return 1;
+        }
         case DSDCFG_INPUT_IQTCP:
-        case DSDCFG_INPUT_IQUDP: return iq_stream_input_unstartable(cfg, spec, sizeof spec);
-        case DSDCFG_INPUT_IFAUDIO:
-            return dsd_user_config_if_audio_input_spec(cfg, spec, sizeof spec, NULL, 0U) != 0
-                   || dsd_real_if_check(DSD_IF_AUDIO_RATE_HZ,
-                                        cfg->if_hz_is_set ? cfg->if_settings.if_hz : DSD_REAL_IF_SETTINGS_DEFAULT_HZ)
-                          != DSD_REAL_IF_OK;
+        case DSDCFG_INPUT_IQUDP: return iq_stream_input_unstartable(cfg, why, why_size);
+        case DSDCFG_INPUT_IFAUDIO: return if_audio_input_unstartable(cfg, why, why_size);
         default: return 0;
     }
+}
+
+static int
+input_is_unstartable(const dsdneoUserConfig* cfg) {
+    char why[DSD_USER_CONFIG_INPUT_REASON_MAX];
+    return input_unstartable(cfg, why, sizeof why);
+}
+
+const char*
+dsd_user_config_input_unstartable_reason(const dsdneoUserConfig* cfg, char* why, size_t why_size) {
+    char text[DSD_USER_CONFIG_INPUT_REASON_MAX];
+    if (cfg == NULL || !input_unstartable(cfg, text, sizeof text)) {
+        return NULL;
+    }
+    if (why == NULL || why_size == 0U) {
+        return "[input] cannot start";
+    }
+    DSD_SNPRINTF(why, why_size, "%s", text);
+    return why;
+}
+
+/* The device selectors refused at the load that @p cfg's [input] opens with, one bit each, in an [input] that opens a
+   device (dsd_user_config_input_sets_device(): an RTL-SDR source only with rtl_freq; one that opens none leaves its
+   refused selector dormant): bit 0 an RTL-SDR source's refused or malformed rtl_serial, bit 1 an Airspy source's
+   airspy_serial refused at the load (airspy_invalid). */
+static uint32_t
+input_refused_markers(const dsdneoUserConfig* cfg) {
+    if (!dsd_user_config_input_sets_device(cfg)) {
+        return 0U;
+    }
+    if (cfg->input_source == DSDCFG_INPUT_RTL) {
+        const int refused = cfg->rtl_serial_invalid || memchr(cfg->rtl_serial, '\0', sizeof cfg->rtl_serial) == NULL
+                            || (cfg->rtl_serial[0] != '\0' && !dsd_rtl_serial_is_valid(cfg->rtl_serial));
+        return refused ? 1U : 0U;
+    }
+    if (cfg->input_source == DSDCFG_INPUT_AIRSPY && cfg->airspy_invalid) {
+        return 2U;
+    }
+    return 0U;
+}
+
+const char*
+dsd_user_config_merged_selector_refused(const dsdneoUserConfig* before, const dsdneoUserConfig* merged) {
+    if (merged == NULL) {
+        return NULL;
+    }
+    /* An Airspy [input] whose settings the writer cannot write (dsd_airspy_config_render() omits them all) is refused
+       whatever it held before and whatever marker it carries: the first key that does not validate. */
+    if (dsd_user_config_input_sets_device(merged) && merged->input_source == DSDCFG_INPUT_AIRSPY) {
+        const char* key = dsd_airspy_config_refused_key(&merged->airspy);
+        if (key != NULL) {
+            return key;
+        }
+    }
+    /* A selector refused at the load stays through a patch; one the merge newly makes the one it opens is refused. */
+    const uint32_t held = before != NULL ? input_refused_markers(before) : 0U;
+    const uint32_t added = input_refused_markers(merged) & ~held;
+    if (added == 0U) {
+        return NULL;
+    }
+    return (added & 1U) ? "rtl_serial" : "airspy_serial";
 }
 
 int
@@ -196,6 +317,17 @@ dsd_user_config_retain_input(dsd_state* state, const dsdneoUserConfig* cfg) {
     return 0;
 }
 
+int
+dsd_user_config_retain_input_checked(dsd_state* state, const dsdneoUserConfig* cfg, char* why, size_t why_size) {
+    if (why != NULL && why_size > 0U) {
+        why[0] = '\0';
+    }
+    if (cfg != NULL && dsd_user_config_input_unstartable_reason(cfg, why, why_size) != NULL) {
+        return DSD_RETAIN_INPUT_NOT_STARTABLE;
+    }
+    return dsd_user_config_retain_input(state, cfg) == 0 ? DSD_RETAIN_INPUT_KEPT : DSD_RETAIN_INPUT_NOMEM;
+}
+
 /* One [input] key of the merge: its field, and the field of its `_is_set` flag (0 for none: has_input, at offset 0, is
    no key's flag). A flagged key counts as set when its flag is; any other when it differs from the default. */
 typedef struct {
@@ -208,8 +340,8 @@ typedef struct {
 #define INPUT_FLAGGED_KEY(field, flag)                                                                                 \
     {offsetof(dsdneoUserConfig, field), sizeof(((dsdneoUserConfig*)0)->field), offsetof(dsdneoUserConfig, flag)}
 
-/* Every [input] field but has_input, the flags (merged with their keys), the RTL-SDR selector and airspy (each merged
-   whole, below). */
+/* Every [input] field but has_input, the flags (merged with their keys), the RTL-SDR selector and airspy with its serial's
+   refusal (each merged whole, below) and input_unholdable (a patch's marks make the merge unstartable, below). */
 static const input_key k_input_keys[] = {
     INPUT_KEY(input_source),
     INPUT_KEY(pulse_input),
@@ -229,7 +361,6 @@ static const input_key k_input_keys[] = {
     INPUT_KEY(rtl_auto_ppm),
     INPUT_KEY(rtltcp_host),
     INPUT_KEY(rtltcp_port),
-    INPUT_KEY(airspy_invalid),
     INPUT_KEY(soapy_args),
     INPUT_KEY(soapy_profile),
     INPUT_KEY(soapy_stream_format),
@@ -319,6 +450,26 @@ merge_rtl_selector(dsdneoUserConfig* merged, const dsdneoUserConfig* patch, cons
     merged->rtl_serial_is_set = 1;
 }
 
+/* The Airspy keys travel as one struct (airspy_keys_are_set()). The serial's refusal (airspy_invalid) goes with the
+   serial (issue #1027 B25): a patch that names the serial (airspy_serial_is_set, a refusal, or a C caller's serial other
+   than the default) takes its serial and its refusal, so a valid serial clears the retained refusal and an empty one
+   selects the first Airspy; a patch naming other Airspy keys alone keeps the retained refusal. */
+static void
+merge_airspy(dsdneoUserConfig* merged, const dsdneoUserConfig* patch, const dsdneoUserConfig* defaults) {
+    const int names_serial = patch->airspy_serial_is_set || patch->airspy_invalid
+                             || memcmp(patch->airspy.serial, defaults->airspy.serial, sizeof patch->airspy.serial) != 0;
+    if (airspy_keys_are_set(patch, defaults)) {
+        merged->airspy = patch->airspy;
+    }
+    if (names_serial) {
+        DSD_MEMCPY(merged->airspy.serial, patch->airspy.serial, sizeof merged->airspy.serial);
+        /* A C caller's serial the rules refuse, without its refusal flag, refuses the selection too: it never clears a
+           refusal held (review round 2). */
+        merged->airspy_invalid = patch->airspy_invalid || !dsd_airspy_config_serial_valid(&merged->airspy);
+        merged->airspy_serial_is_set = 1;
+    }
+}
+
 /* @p merged takes each of the @p count @p keys @p patch sets. */
 static void
 merge_key_table(dsdneoUserConfig* merged, const dsdneoUserConfig* patch, const dsdneoUserConfig* defaults,
@@ -340,14 +491,15 @@ merge_key_table(dsdneoUserConfig* merged, const dsdneoUserConfig* patch, const d
 /* @p merged (holding the retained [input]) takes every key @p patch sets, the IF keys only from an IF audio patch. */
 static void
 merge_input_keys(dsdneoUserConfig* merged, const dsdneoUserConfig* patch, const dsdneoUserConfig* defaults) {
+    /* A retained [input] never holds a value a snapshot could not hold whole (issue #1027): a patch carrying one makes
+       the merge an [input] no config can start (input_is_unstartable()), and the copy held stays. */
+    merged->input_unholdable |= patch->input_unholdable;
     merge_key_table(merged, patch, defaults, k_input_keys, sizeof k_input_keys / sizeof k_input_keys[0]);
     if (patch->input_source == DSDCFG_INPUT_IFAUDIO) {
         merge_key_table(merged, patch, defaults, k_if_input_keys, sizeof k_if_input_keys / sizeof k_if_input_keys[0]);
     }
     merge_rtl_selector(merged, patch, defaults);
-    if (airspy_keys_are_set(patch, defaults)) {
-        merged->airspy = patch->airspy;
-    }
+    merge_airspy(merged, patch, defaults);
     merged->has_input = 1;
     if (merged->input_source != DSDCFG_INPUT_IFAUDIO) {
         /* The IF keys belong to an IF audio [input] (issue #947): a patch to another source drops them. */
@@ -397,6 +549,54 @@ dsd_user_config_merge_retained_input(dsd_state* state, const dsdneoUserConfig* p
     return rc;
 }
 
+int
+dsd_user_config_merge_retained_input_checked(dsd_state* state, const dsdneoUserConfig* patch, char* why,
+                                             size_t why_size) {
+    if (why != NULL && why_size > 0U) {
+        why[0] = '\0';
+    }
+    if (state == NULL) {
+        return DSD_RETAIN_INPUT_NOMEM;
+    }
+    if (patch == NULL || !patch->has_input) {
+        return DSD_RETAIN_INPUT_KEPT;
+    }
+    if (retained_input_of(state) == NULL) {
+        /* The first [input] kept: none was held before it, so any refused selector it opens with is new. */
+        const char* key = dsd_user_config_merged_selector_refused(NULL, patch);
+        if (key != NULL) {
+            if (why != NULL && why_size > 0U) {
+                DSD_SNPRINTF(why, why_size, "%s was refused, and the [input] would open with it", key);
+            }
+            return DSD_RETAIN_INPUT_NOT_STARTABLE;
+        }
+        return dsd_user_config_retain_input_checked(state, patch, why, why_size);
+    }
+    dsdneoUserConfig* pair = (dsdneoUserConfig*)calloc(2, sizeof *pair);
+    if (pair == NULL) {
+        return DSD_RETAIN_INPUT_NOMEM;
+    }
+    dsdneoUserConfig* before = &pair[0];
+    dsdneoUserConfig* merged = &pair[1];
+    int rc = DSD_RETAIN_INPUT_NOMEM;
+    (void)dsd_user_config_retained_input(state, before);
+    before->has_input = 1;
+    if (dsd_user_config_retained_input_patched(state, patch, merged) == 1) {
+        const char* key = dsd_user_config_merged_selector_refused(before, merged);
+        if (key != NULL) {
+            if (why != NULL && why_size > 0U) {
+                DSD_SNPRINTF(why, why_size, "%s was refused, and the merge would make the [input] open with it", key);
+            }
+            rc = DSD_RETAIN_INPUT_NOT_STARTABLE;
+        } else {
+            rc = dsd_user_config_retain_input_checked(state, merged, why, why_size);
+        }
+    }
+    DSD_SECURE_ZERO(pair, 2U * sizeof *pair);
+    free(pair);
+    return rc;
+}
+
 void
 dsd_user_config_forget_retained_input(dsd_state* state) {
     if (retained_input_of(state) != NULL) {
@@ -415,22 +615,110 @@ dsd_user_config_retained_input(const dsd_state* state, dsdneoUserConfig* cfg) {
     return 1;
 }
 
-void
+int
 dsd_user_config_copy_retained_input(dsd_state* dst, const dsd_state* src) {
     if (dst == NULL || dst == src) {
-        return;
+        return 0;
+    }
+    if (src == NULL) {
+        dsd_user_config_forget_retained_input(dst);
+        dst->config_snapshot_unsavable = 0;
+        return 0;
     }
     const retained_input* from = retained_input_of(src);
+    /* A snapshot copied from one that lost its copy is as unsavable as its source (review round 3): the flag goes
+       with every copy, the decoder's state never holding it. */
     if (from == NULL) {
         dsd_user_config_forget_retained_input(dst);
-        return;
+        dst->config_snapshot_unsavable = src->config_snapshot_unsavable;
+        return 0;
     }
     const retained_input* held = retained_input_of(dst);
     if (held != NULL && held->revision == from->revision) {
-        return;
+        dst->config_snapshot_unsavable = src->config_snapshot_unsavable;
+        return 0;
     }
     retained_input* to = retained_input_slot(dst);
-    if (to != NULL) {
-        DSD_MEMCPY(to, from, sizeof *to);
+    if (to == NULL) {
+        /* Without the copy a save of @p dst would write no [input], or an earlier one (issue #1027): refused. */
+        dst->config_snapshot_unsavable = 1;
+        return -1;
+    }
+    DSD_MEMCPY(to, from, sizeof *to);
+    dst->config_snapshot_unsavable = src->config_snapshot_unsavable;
+    return 0;
+}
+
+/* The hold starting or lifting, said in the log (a frontend adds its own notice). */
+static void
+composition_log_change(const dsd_state* state, int change, const char* why) {
+    if (change == DSD_CONFIG_COMPOSITION_CHANGE_HELD) {
+        LOG_WARN(
+            "Config: the [input] this replay saves (a receiver's IF audio input) cannot carry the session's analog "
+            "monitor: %s. The replay runs on; the exit autosave is held and a save is refused until the width, "
+            "the mode or the DSP bandwidth fits it.\n",
+            why);
+    } else if (change == DSD_CONFIG_COMPOSITION_CHANGE_LEFT) {
+        LOG_INFO("Config: the session left the replay; the exit autosave is no longer held for its saved [input].\n");
+    } else if (state->config_autosave_enabled && dsd_config_load_guard_held()) {
+        /* Lifted by whatever made the saved config whole again (a width that fits, a mode with no analog monitor, an
+           [input] that replaced the IF one): the words claim none of them. */
+        LOG_INFO("Config: the config this replay saves can be written again; a save works again, but the exit autosave "
+                 "stays held: a config load did not apply.\n");
+    } else {
+        LOG_INFO("Config: the config this replay saves can be written again; the exit autosave is no longer held.\n");
+    }
+}
+
+int
+dsd_config_composition_judge(const dsd_opts* opts, dsd_state* state, char* why, size_t why_size) {
+    char text[256];
+    text[0] = '\0';
+    if (why != NULL && why_size > 0U) {
+        why[0] = '\0';
+    }
+    if (opts == NULL || state == NULL) {
+        return DSD_CONFIG_COMPOSITION_CHANGE_NONE;
+    }
+    const int was_held = state->config_composition == DSD_CONFIG_COMPOSITION_HELD;
+    int refused = 0;
+    if (dsd_opts_input_saves_loaded_input(opts)) {
+        dsdneoUserConfig* saves = (dsdneoUserConfig*)calloc(1, sizeof *saves);
+        if (saves == NULL) {
+            /* Unjudged, never the verdict before it: the next drain judges again, and so does the exit autosave. */
+            state->config_composition = DSD_CONFIG_COMPOSITION_UNJUDGED;
+            return -1;
+        }
+        dsd_snapshot_opts_to_user_config(opts, state, saves);
+        refused = dsd_user_config_if_monitor_refused(saves, text, sizeof text) ? 1 : 0;
+        DSD_SECURE_ZERO(saves, sizeof *saves);
+        free(saves);
+    }
+    state->config_composition = refused ? DSD_CONFIG_COMPOSITION_HELD : DSD_CONFIG_COMPOSITION_SAVES;
+    /* Why it holds, whenever it holds: a refusal as it was, or one width's in place of another's. */
+    if (refused && why != NULL && why_size > 0U) {
+        DSD_SNPRINTF(why, why_size, "%s", text);
+    }
+    if (refused == was_held) {
+        return DSD_CONFIG_COMPOSITION_CHANGE_NONE;
+    }
+    const int change = refused                                   ? DSD_CONFIG_COMPOSITION_CHANGE_HELD
+                       : dsd_opts_input_saves_loaded_input(opts) ? DSD_CONFIG_COMPOSITION_CHANGE_LIFTED
+                                                                 : DSD_CONFIG_COMPOSITION_CHANGE_LEFT;
+    composition_log_change(state, change, text);
+    return change;
+}
+
+void
+dsd_config_composition_judge_start(const dsd_opts* opts, dsd_state* state) {
+    if (state == NULL) {
+        return;
+    }
+    /* Every run judges its own start: a verdict or a notice an earlier run on this state left (an embedder runs the
+       engine again with no bootstrap between) is not this run's. */
+    state->config_composition = DSD_CONFIG_COMPOSITION_UNJUDGED;
+    state->config_composition_unshown = 0;
+    if (dsd_config_composition_judge(opts, state, NULL, 0U) == DSD_CONFIG_COMPOSITION_CHANGE_HELD) {
+        state->config_composition_unshown = 1;
     }
 }

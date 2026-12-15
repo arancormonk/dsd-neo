@@ -2199,6 +2199,22 @@ target_link_libraries(
 
 add_test(NAME CSI72 COMMAND dsd-neo_test_csi72)
 
+# Hytera OTA Encrypt on 96-bit signalling bursts: dsd-fme issue #373's and hytera_ota_unit_testing()'s vectors.
+add_executable(
+    dsd-neo_test_hytera_ota
+    crypto/test_hytera_ota.c
+    test_support/dmr_rs_test_encoder.c
+)
+target_include_directories(
+    dsd-neo_test_hytera_ota
+    PRIVATE ${PROJECT_SOURCE_DIR}/include
+)
+target_link_libraries(
+    dsd-neo_test_hytera_ota
+    PRIVATE dsd-neo_crypto dsd-neo_test_support
+)
+add_test(NAME HYTERA_OTA COMMAND dsd-neo_test_hytera_ota)
+
 add_executable(dsd-neo_test_kirisun crypto/test_kirisun.c)
 target_include_directories(
     dsd-neo_test_kirisun
@@ -10939,10 +10955,16 @@ if(DSD_HAS_RADIO AND NOT APPLE AND (CMAKE_C_COMPILER_ID MATCHES "GNU|Clang"))
         dsd-neo_test_engine_replay_read_error
         PRIVATE ${PROJECT_SOURCE_DIR}/include
     )
+    target_compile_definitions(
+        dsd-neo_test_engine_replay_read_error
+        PRIVATE
+            "DSD_NEO_TEST_IQ_FIXTURE_DIR=\"${PROJECT_SOURCE_DIR}/tests/fixtures/iq\""
+    )
     target_link_libraries(
         dsd-neo_test_engine_replay_read_error
         PRIVATE
             "-Wl,--start-group"
+            dsd-neo_app_control
             dsd-neo_engine
             dsd-neo_io_radio
             dsd-neo_io_iq
@@ -10950,12 +10972,20 @@ if(DSD_HAS_RADIO AND NOT APPLE AND (CMAKE_C_COMPILER_ID MATCHES "GNU|Clang"))
             "-Wl,--wrap=dsd_iq_replay_read"
             "-Wl,--wrap=dsd_thread_audio_enter"
             "-Wl,--wrap=dsd_thread_audio_leave"
+            "-Wl,--wrap=dsd_input_failure_report"
             ${LIBS}
             dsd-neo_test_support
     )
     add_test(
         NAME ENGINE_REPLAY_READ_ERROR
         COMMAND dsd-neo_test_engine_replay_read_error
+    )
+    # A restart queued, through the frontend's command queue, while the failed
+    # replay drains: the replay opens again, and the read error and exit 1 stay
+    # (issue #1027).
+    add_test(
+        NAME ENGINE_REPLAY_READ_ERROR_RESTART
+        COMMAND dsd-neo_test_engine_replay_read_error restart
     )
     # The same replay, with its data file cut short under it instead: the real
     # read reports that as the read error, and the run exits 1.
@@ -10966,6 +10996,7 @@ if(DSD_HAS_RADIO AND NOT APPLE AND (CMAKE_C_COMPILER_ID MATCHES "GNU|Clang"))
     set_tests_properties(
         ENGINE_REPLAY_READ_ERROR
         ENGINE_REPLAY_TRUNCATED_CAPTURE
+        ENGINE_REPLAY_READ_ERROR_RESTART
         PROPERTIES TIMEOUT 60
     )
 endif()
@@ -11009,6 +11040,52 @@ if(DSD_HAS_RADIO)
         COMMAND dsd-neo_test_engine_replay_decode_clock
     )
     set_tests_properties(ENGINE_REPLAY_DECODE_CLOCK PROPERTIES TIMEOUT 60)
+endif()
+
+# Issue #1027: a headless replay (--frontend none, no API, so no command drain) whose saved
+# config cannot carry its analog width holds the exit autosave from the run's start.
+if(DSD_HAS_RADIO)
+    add_executable(
+        dsd-neo_test_engine_replay_saved_config_hold
+        engine/test_engine_replay_saved_config_hold.c
+    )
+    target_include_directories(
+        dsd-neo_test_engine_replay_saved_config_hold
+        PRIVATE ${PROJECT_SOURCE_DIR}/include
+    )
+    target_compile_definitions(
+        dsd-neo_test_engine_replay_saved_config_hold
+        PRIVATE
+            "DSD_NEO_TEST_IQ_FIXTURE_DIR=\"${PROJECT_SOURCE_DIR}/tests/fixtures/iq\""
+    )
+    if(NOT APPLE AND (CMAKE_C_COMPILER_ID MATCHES "GNU|Clang"))
+        target_compile_definitions(
+            dsd-neo_test_engine_replay_saved_config_hold
+            PRIVATE DSD_TEST_WRAP_CALLOC=1
+        )
+        target_link_libraries(
+            dsd-neo_test_engine_replay_saved_config_hold
+            PRIVATE
+                "-Wl,--start-group"
+                dsd-neo_engine
+                dsd-neo_io_radio
+                dsd-neo_io_iq
+                "-Wl,--end-group"
+                "-Wl,--wrap=calloc"
+                ${LIBS}
+                dsd-neo_test_support
+        )
+    else()
+        target_link_libraries(
+            dsd-neo_test_engine_replay_saved_config_hold
+            PRIVATE dsd-neo_engine ${LIBS} dsd-neo_test_support
+        )
+    endif()
+    add_test(
+        NAME ENGINE_REPLAY_SAVED_CONFIG_HOLD
+        COMMAND dsd-neo_test_engine_replay_saved_config_hold
+    )
+    set_tests_properties(ENGINE_REPLAY_SAVED_CONFIG_HOLD PROPERTIES TIMEOUT 60)
 endif()
 
 # End to end: a trunked P25 control channel replayed through the real engine, then a conventional P25 carrier of
@@ -11937,6 +12014,7 @@ add_test(NAME ENGINE_P25_PATCH_SCAN COMMAND dsd-neo_test_engine_p25_patch_scan)
 add_executable(
     dsd-neo_test_runtime_config_user
     runtime/test_runtime_config_user.cpp
+    runtime/test_runtime_config_round_trip.cpp
 )
 target_include_directories(
     dsd-neo_test_runtime_config_user
@@ -11959,6 +12037,7 @@ if(_dsd_config_user_wrap AND DSD_TEST_HAVE_GLIBC)
         PRIVATE
             "$<${_dsd_config_user_wrap}:LINKER:--wrap=dsd_path_fopen_user_read_file>"
             "$<${_dsd_config_user_wrap}:LINKER:--wrap=dsd_path_fopen_resolved_read_file>"
+            "$<${_dsd_config_user_wrap}:LINKER:--wrap=dsd_config_expand_path>"
     )
     target_compile_definitions(
         dsd-neo_test_runtime_config_user
@@ -12663,6 +12742,8 @@ if(
             "LINKER:--wrap=rtl_stream_replay_replan_check"
             "LINKER:--wrap=rtl_stream_replay_replan_check_request"
             "LINKER:--wrap=rtl_stream_replay_checkpoint"
+            "LINKER:--wrap=malloc"
+            "LINKER:--wrap=calloc"
             "LINKER:--wrap=p25_sm_tick_guard_enter"
             "LINKER:--wrap=p25_sm_tick_guard_try_enter"
             "LINKER:--wrap=p25_sm_tick_guard_leave"
@@ -16978,6 +17059,7 @@ add_executable(
     dsd-neo_test_dmr_dburst_profile
     protocol/dmr/test_dmr_dburst_profile.c
     ${PROJECT_SOURCE_DIR}/src/protocol/dmr/dmr_dburst.c
+    ${PROJECT_SOURCE_DIR}/src/protocol/dmr/dmr_hytera.c
     ${PROJECT_SOURCE_DIR}/src/protocol/dmr/dmr_ras.c
     ${PROJECT_SOURCE_DIR}/src/core/util/received_identity.c
     ${PROJECT_SOURCE_DIR}/src/core/util/received_identity_site.c
@@ -17239,6 +17321,55 @@ target_link_libraries(
 add_test(
     NAME DMR_FLCO_MONO_CRC_SCOPE
     COMMAND dsd-neo_test_dmr_flco_mono_crc_scope
+)
+
+# Hytera OTA Encrypt on the burst path: decrypted voice LC headers and terminators, clear first, the exact RS(12,9) check
+add_executable(
+    dsd-neo_test_dmr_hytera_ota
+    protocol/dmr/test_dmr_hytera_ota.c
+    test_support/dmr_bptc_test_encoder.c
+    test_support/dmr_rs_test_encoder.c
+)
+target_include_directories(
+    dsd-neo_test_dmr_hytera_ota
+    PRIVATE ${PROJECT_SOURCE_DIR}/include
+)
+target_link_libraries(
+    dsd-neo_test_dmr_hytera_ota
+    PRIVATE dsd-neo_proto_dmr dsd-neo_crypto dsd-neo_test_support
+)
+add_test(NAME DMR_HYTERA_OTA COMMAND dsd-neo_test_dmr_hytera_ota)
+
+# Hytera OTA Encrypt, the missing-terminator control: the epoch voice opened after an unread encrypted header ends by
+# sync loss at the engine's real noCarrier(), without the key and with a wrong one.
+add_executable(
+    dsd-neo_test_engine_hytera_ota_sync_loss
+    engine/test_engine_hytera_ota_sync_loss.c
+    test_support/dmr_bptc_test_encoder.c
+)
+target_include_directories(
+    dsd-neo_test_engine_hytera_ota_sync_loss
+    PRIVATE ${PROJECT_SOURCE_DIR}/include
+)
+if(NOT APPLE AND (CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang"))
+    target_link_libraries(
+        dsd-neo_test_engine_hytera_ota_sync_loss
+        PRIVATE
+            "-Wl,--start-group"
+            dsd-neo_engine
+            "-Wl,--end-group"
+            ${LIBS}
+            dsd-neo_test_support
+    )
+else()
+    target_link_libraries(
+        dsd-neo_test_engine_hytera_ota_sync_loss
+        PRIVATE dsd-neo_engine ${LIBS} dsd-neo_test_support
+    )
+endif()
+add_test(
+    NAME ENGINE_HYTERA_OTA_SYNC_LOSS
+    COMMAND dsd-neo_test_engine_hytera_ota_sync_loss
 )
 
 # DMR embedded LC: a checksum-failed alias/GPS applies nothing and abandons the alias; a failed LC holds no scan (#602)
@@ -20268,7 +20399,7 @@ function(dsd_neo_add_dmr_synth_test test_name)
     cmake_parse_arguments(
         _ds
         ""
-        "GEN;DEC;MATCH;HELD;HELD_FORM;BEFORE_HELD_REGEX;MAX_MISSING;MIN_PERCENT;RECOVER;MAX_CORRECTIONS;NO_DROPOUT;REQUIRE_REGEX"
+        "GEN;DEC;MATCH;HELD;HELD_FORM;BEFORE_HELD_REGEX;MAX_MISSING;MIN_PERCENT;RECOVER;MAX_CORRECTIONS;NO_DROPOUT;REQUIRE_REGEX;FORBID_REGEX"
         ""
         ${ARGN}
     )
@@ -20285,6 +20416,7 @@ function(dsd_neo_add_dmr_synth_test test_name)
         MAX_CORRECTIONS
         NO_DROPOUT
         REQUIRE_REGEX
+        FORBID_REGEX
     )
         if(DEFINED _ds_${_k})
             list(APPEND _defs "-D${_k}=${_ds_${_k}}")
@@ -20454,6 +20586,64 @@ foreach(_ms "" "_MS")
         BEFORE_HELD_REGEX "Slot 1 DMR PI H- ALG ID: 21, KEY ID: 01, MI.32.: 12345678,"
     )
 endforeach()
+# Hytera OTA Encrypt (stage 1): a Basic Privacy call whose voice LC header, terminator and embedded LC are sent
+# encrypted under an OTA key. With the key the header and terminator decrypt (" (OTA)"), so the call's talkgroup,
+# source and privacy bit are read and -b decrypts the voice from VC3 on, holding the bursts the same call holds with
+# clear signalling. Without the key, or with a wrong one, neither the tag nor the identity appears and the frames come
+# out as transmitted. --no-decryption-keys removes the voice key, never the OTA key. No user config is read
+# (dmr_synth_check.cmake). Each positive case needs the header and the terminator, each tagged with the identity.
+set(_DSD_SYNTH_OTA_KEY "0123456789ABCDEF0123456789ABCDEF")
+set(_DSD_SYNTH_OTA_GEN "-t 6 --alg bp --ota-key ${_DSD_SYNTH_OTA_KEY}")
+dsd_neo_add_dmr_synth_test(
+    DMR_SYNTH_HYTERA_OTA_BP
+    GEN "${_DSD_SYNTH_OTA_GEN}"
+    DEC "-b 1 --dmr-hytera-ota-key ${_DSD_SYNTH_OTA_KEY}"
+    HELD "1:0:1 1:0:2"
+    HELD_FORM bs
+    MAX_MISSING 6
+    REQUIRE_REGEX "VLC [^(]*TGT=100 SRC=1001 [^(]*[(]OTA[)].*TLC [^(]*TGT=100 SRC=1001 [^(]*[(]OTA[)]"
+)
+dsd_neo_add_dmr_synth_test(
+    DMR_SYNTH_HYTERA_OTA_BP_NO_OTA_KEY
+    GEN "${_DSD_SYNTH_OTA_GEN}"
+    DEC "-b 1"
+    MATCH transmitted
+    HELD "1:0:1 1:0:2"
+    HELD_FORM bs
+    MAX_MISSING 6
+    FORBID_REGEX "[(]OTA[)]|TGT=100[^0-9]|SRC=1001[^0-9]"
+)
+dsd_neo_add_dmr_synth_test(
+    DMR_SYNTH_HYTERA_OTA_BP_WRONG_OTA_KEY
+    GEN "${_DSD_SYNTH_OTA_GEN}"
+    DEC "-b 1 --dmr-hytera-ota-key 0123456789ABCDEF0123456789ABCDEE"
+    MATCH transmitted
+    HELD "1:0:1 1:0:2"
+    HELD_FORM bs
+    MAX_MISSING 6
+    FORBID_REGEX "[(]OTA[)]|TGT=100[^0-9]|SRC=1001[^0-9]"
+)
+dsd_neo_add_dmr_synth_test(
+    DMR_SYNTH_HYTERA_OTA_BP_NO_DECRYPTION_KEYS
+    GEN "${_DSD_SYNTH_OTA_GEN}"
+    DEC "-b 1 --no-decryption-keys --dmr-hytera-ota-key ${_DSD_SYNTH_OTA_KEY}"
+    MATCH transmitted
+    HELD "1:0:1 1:0:2"
+    HELD_FORM bs
+    MAX_MISSING 6
+    REQUIRE_REGEX "VLC [^(]*TGT=100 SRC=1001 [^(]*[(]OTA[)].*TLC [^(]*TGT=100 SRC=1001 [^(]*[(]OTA[)]"
+)
+# An RC4 call under OTA Encrypt: its PI header is sent encrypted as well and stays unread at this stage, so no PI is
+# printed although the voice LC header decrypts (DMR_SYNTH_RC4_HELD_PAYLOAD prints the same call's clear PI).
+dsd_neo_add_dmr_synth_test(
+    DMR_SYNTH_HYTERA_OTA_RC4_PI
+    GEN "-t 6 --alg rc4 --ota-key ${_DSD_SYNTH_OTA_KEY}"
+    DEC "-1 0123456789 --dmr-hytera-ota-key ${_DSD_SYNTH_OTA_KEY}"
+    MATCH none
+    REQUIRE_REGEX "VLC [^(]*TGT=100 SRC=1001 [^(]*[(]OTA[)].*[|] PI [^(]*[(]CRC ERR[)]"
+    FORBID_REGEX "DMR PI H-"
+)
+
 # The checker's reading of a held MS burst A read back in part (discussion
 # #958), on decoder text the script writes.
 add_test(

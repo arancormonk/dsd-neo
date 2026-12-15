@@ -13,7 +13,6 @@
 #include <dsd-neo/core/parse.h>
 #include <dsd-neo/core/power.h>
 #include <dsd-neo/core/trunk_scan_lists.h>
-#include <dsd-neo/platform/audio.h>
 #include <dsd-neo/platform/platform.h>
 #include <dsd-neo/platform/posix_compat.h>
 #include <dsd-neo/runtime/airspy_config.h>
@@ -30,6 +29,7 @@
 #include <iterator>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <string>
 #include <vector>
@@ -68,7 +68,7 @@ copy_path_expanded(const char* key_lc, char* dst, size_t dst_size, const char* s
         return 0;
     }
 
-    char expanded[1024];
+    char expanded[USER_CONFIG_PATH_EXPAND_SIZE];
     if (dsd_config_expand_path(src, expanded, sizeof(expanded)) != 0 || strlen(expanded) >= dst_size) {
         LOG_WARN("Config: invalid %s; the path cannot be expanded or is too long, keeping previous/default value\n",
                  key_lc);
@@ -381,31 +381,63 @@ parse_demod_path_value(const char* val, dsdneoUserDemodPath* out_path) {
     return -1;
 }
 
-/* Whether @p key_lc in @p section names an audio device: pulse_source, pulse_sink, an alias, or the IF audio input's
-   if_device. */
-static int
-is_device_key(const char* section, const char* key_lc) {
-    if (strcmp(section, "input") == 0) {
-        return strcmp(key_lc, "pulse_source") == 0 || strcmp(key_lc, "pulse_input") == 0
-               || strcmp(key_lc, "if_device") == 0;
+/* The text keys the loader holds whole, by the bytes their field holds (NUL included); 0 for any other key. A device
+   name (pulse_source, pulse_sink, an alias, the IF audio input's if_device; issue #947), and every other text key the
+   loader copies as it is (issue #1027): a value cut to fit would name another device, endpoint or account. The keys
+   with a rule of their own for a value too long are not here: rtl_freq, rtl_serial, the I/Q stream and IF fields, the
+   rdio-scanner URL and key and the paths each keep what was there, and digital_resample reads any name it does not
+   know, cut or not, as "auto". */
+size_t
+user_config_whole_text_capacity(const char* section, const char* key_lc) {
+    struct whole_text_key {
+        const char* section;
+        const char* key;
+        size_t capacity;
+    };
+
+    static const whole_text_key k_keys[] = {
+        {"input", "pulse_source", sizeof(dsdneoUserConfig::pulse_input)},
+        {"input", "pulse_input", sizeof(dsdneoUserConfig::pulse_input)},
+        {"input", "if_device", sizeof(dsdneoUserConfig::if_device)},
+        {"output", "pulse_sink", sizeof(dsdneoUserConfig::pulse_output)},
+        {"output", "pulse_output", sizeof(dsdneoUserConfig::pulse_output)},
+        {"input", "rtltcp_host", sizeof(dsdneoUserConfig::rtltcp_host)},
+        {"input", "soapy_args", sizeof(dsdneoUserConfig::soapy_args)},
+        {"input", "soapy_profile", sizeof(dsdneoUserConfig::soapy_profile)},
+        {"input", "soapy_stream_format", sizeof(dsdneoUserConfig::soapy_stream_format)},
+        {"input", "soapy_antenna", sizeof(dsdneoUserConfig::soapy_antenna)},
+        {"input", "soapy_clock", sizeof(dsdneoUserConfig::soapy_clock)},
+        {"input", "soapy_settings", sizeof(dsdneoUserConfig::soapy_settings)},
+        {"input", "soapy_gains", sizeof(dsdneoUserConfig::soapy_gains)},
+        {"input", "tcp_host", sizeof(dsdneoUserConfig::tcp_host)},
+        {"input", "udp_addr", sizeof(dsdneoUserConfig::udp_addr)},
+        {"mode", "dmr_lrrp_ports", sizeof(dsdneoUserConfig::dmr_lrrp_ports)},
+        {"mode", "dmr_udp_comp_ports", sizeof(dsdneoUserConfig::dmr_udp_comp_ports)},
+        {"radioreference", "username", sizeof(dsdneoUserConfig::rr_username)},
+        {"radioreference", "app_key", sizeof(dsdneoUserConfig::rr_app_key)},
+    };
+    if (section == nullptr || key_lc == nullptr) {
+        return 0U;
     }
-    if (strcmp(section, "output") == 0) {
-        return strcmp(key_lc, "pulse_sink") == 0 || strcmp(key_lc, "pulse_output") == 0;
-    }
-    return 0;
+    const whole_text_key* found =
+        std::find_if(std::begin(k_keys), std::end(k_keys), [section, key_lc](const whole_text_key& k) {
+            return strcmp(section, k.section) == 0 && strcmp(key_lc, k.key) == 0;
+        });
+    return found != std::end(k_keys) ? found->capacity : 0U;
 }
 
-/* pulse_source / pulse_sink (issue #947): a device name, whole, as the loader reads it, up to
-   DSD_AUDIO_DEVICE_NAME_MAX bytes. A longer one refuses the whole config (DSD_USER_CONFIG_DEVICE_NAME_REFUSED): a name
-   cut to fit would name another device, and none would open the default device in place of the one named. 1, the key
-   logged (never the value), when @p key_lc in @p section is such a key and @p val too long. */
+/* A text key held whole (user_config_whole_text_capacity()) whose value is longer than its field refuses the whole
+   config (DSD_USER_CONFIG_DEVICE_NAME_REFUSED): a value cut to fit would name another device, endpoint or account, and
+   none would open the default one in place of the one named. 1, the key logged (never the value, which can be a
+   credential), when @p key_lc in @p section is such a key and @p val too long. */
 static int
-device_value_refuses_config(const char* section, const char* key_lc, const char* val) {
-    if (!is_device_key(section, key_lc) || strlen(val) <= (size_t)DSD_AUDIO_DEVICE_NAME_MAX) {
+text_value_refuses_config(const char* section, const char* key_lc, const char* val) {
+    const size_t capacity = user_config_whole_text_capacity(section, key_lc);
+    if (capacity == 0U || strlen(val) < capacity) {
         return 0;
     }
     const char* field = key_lc; /* the key's name, never its value */
-    LOG_WARN("Config: %s is longer than %d bytes; the config is refused whole\n", field, DSD_AUDIO_DEVICE_NAME_MAX);
+    LOG_WARN("Config: %s is longer than %zu bytes; the config is refused whole\n", field, capacity - 1U);
     return 1;
 }
 
@@ -429,8 +461,9 @@ split_profile_key(const char* dotted, char* section, char* key) {
    @p section, or, with @p dotted, a profile overlay line whose key names its section (`input.pulse_source`). Only its
    first token is read: after the leading whitespace of the part read, up to whitespace or '=', as the loader's own
    trim tells whitespace (dsd_ascii_isspace()), wherever the '=' is, inside the part read or past it. What follows is the value,
-   never read (it can be a credential). A token that names a Pulse device refuses the whole config, as a name too long
-   does (device_value_refuses_config()); any other line is ignored. @p line_size is the reader's buffer. 1 when it
+   never read (it can be a credential). A token that names a key held whole (a Pulse device, or another text key of
+   user_config_whole_text_capacity()) refuses the whole config, as a value too long does (text_value_refuses_config());
+   any other line is ignored. @p line_size is the reader's buffer. 1 when it
    refuses the config. */
 static int
 dropped_line_refuses_config(const char* section, const char* line, size_t line_size, int dotted) {
@@ -460,7 +493,7 @@ dropped_line_refuses_config(const char* section, const char* line, size_t line_s
         DSD_SNPRINTF(key_lc, sizeof key_lc, "%s", overlay_key);
         section = overlay_section;
     }
-    if (!is_device_key(section, key_lc)) {
+    if (user_config_whole_text_capacity(section, key_lc) == 0U) {
         return 0;
     }
     const char* field = key_lc; /* the key's name, never its value */
@@ -477,7 +510,7 @@ apply_input_source_keys(dsdneoUserConfig* cfg, const char* key_lc, const char* v
             cfg->input_source = source;
         }
     } else if (strcmp(key_lc, "pulse_source") == 0 || strcmp(key_lc, "pulse_input") == 0) {
-        /* Whole: a longer name refused the config before it got here (device_value_refuses_config()). */
+        /* Whole: a longer name refused the config before it got here (text_value_refuses_config()). */
         if (strlen(val) < sizeof cfg->pulse_input) {
             copy_text_value(cfg->pulse_input, sizeof cfg->pulse_input, val);
         }
@@ -497,6 +530,13 @@ apply_rtl_sql_mode(const char* val, dsdneoUserConfig* cfg) {
     }
 }
 
+/* A key a session's snapshot marked unholdable (issue #1027 B22, B27) holds a value again once a replacement is taken:
+   its mark goes. A replacement refused (too long, a path that does not expand) leaves the field, and its mark. */
+static void
+unmark_unholdable(dsdneoUserConfig* cfg, unsigned bit) {
+    cfg->input_unholdable &= ~bit;
+}
+
 /* rtl_freq is kept as text. A value cut to fit would parse as another frequency ("146.52...M" without its M), so one
    too long for the field is refused and the key keeps what was there. */
 static void
@@ -506,6 +546,7 @@ apply_rtl_freq(const char* key_lc, const char* val, dsdneoUserConfig* cfg) {
         return;
     }
     copy_text_value(cfg->rtl_freq, sizeof cfg->rtl_freq, val);
+    unmark_unholdable(cfg, DSD_USER_CONFIG_UNHOLDABLE_RTL_FREQ);
 }
 
 static_assert(sizeof(((dsdneoUserConfig*)0)->rtl_serial) == DSD_RTL_SERIAL_MAX + 1,
@@ -592,10 +633,12 @@ static int
 apply_input_rtltcp_soapy_keys(dsdneoUserConfig* cfg, const char* key_lc, const char* val, user_cfg_parse_mode_t mode) {
     if (strcmp(key_lc, "rtltcp_host") == 0) {
         copy_text_value(cfg->rtltcp_host, sizeof cfg->rtltcp_host, val);
+        unmark_unholdable(cfg, DSD_USER_CONFIG_UNHOLDABLE_RTLTCP_HOST);
     } else if (strcmp(key_lc, "rtltcp_port") == 0) {
         (void)apply_integer_setting(val, 1234, mode, &cfg->rtltcp_port);
     } else if (strcmp(key_lc, "soapy_args") == 0) {
         copy_text_value(cfg->soapy_args, sizeof cfg->soapy_args, val);
+        unmark_unholdable(cfg, DSD_USER_CONFIG_UNHOLDABLE_SOAPY_ARGS);
     } else if (strcmp(key_lc, "soapy_profile") == 0) {
         copy_text_value(cfg->soapy_profile, sizeof cfg->soapy_profile, val);
     } else if (strcmp(key_lc, "soapy_stream_format") == 0) {
@@ -613,7 +656,10 @@ apply_input_rtltcp_soapy_keys(dsdneoUserConfig* cfg, const char* key_lc, const c
             cfg->soapy_bandwidth_hz_is_set = 1;
         }
     } else if (strcmp(key_lc, "digital_resample") == 0) {
-        copy_text_value(cfg->digital_resample, sizeof cfg->digital_resample, val);
+        /* Empty is auto, as the policy reads it, and is held by that name (issue #1027 B28): a patch that resets the
+           policy names a value, which a replay's retained [input] then takes (dsd_user_config_merge_retained_input()
+           cannot tell an empty field from a key the patch left out). */
+        copy_text_value(cfg->digital_resample, sizeof cfg->digital_resample, val[0] != '\0' ? val : "auto");
     } else {
         return 0;
     }
@@ -623,15 +669,19 @@ apply_input_rtltcp_soapy_keys(dsdneoUserConfig* cfg, const char* key_lc, const c
 static int
 apply_input_file_network_keys(dsdneoUserConfig* cfg, const char* key_lc, const char* val, user_cfg_parse_mode_t mode) {
     if (strcmp(key_lc, "file_path") == 0) {
-        (void)copy_path_expanded(key_lc, cfg->file_path, sizeof cfg->file_path, val);
+        if (copy_path_expanded(key_lc, cfg->file_path, sizeof cfg->file_path, val) == 0) {
+            unmark_unholdable(cfg, DSD_USER_CONFIG_UNHOLDABLE_FILE_PATH);
+        }
     } else if (strcmp(key_lc, "file_sample_rate") == 0) {
         (void)apply_integer_setting(val, 48000, mode, &cfg->file_sample_rate);
     } else if (strcmp(key_lc, "tcp_host") == 0) {
         copy_text_value(cfg->tcp_host, sizeof cfg->tcp_host, val);
+        unmark_unholdable(cfg, DSD_USER_CONFIG_UNHOLDABLE_TCP_HOST);
     } else if (strcmp(key_lc, "tcp_port") == 0) {
         (void)apply_integer_setting(val, 7355, mode, &cfg->tcp_port);
     } else if (strcmp(key_lc, "udp_addr") == 0) {
         copy_text_value(cfg->udp_addr, sizeof cfg->udp_addr, val);
+        unmark_unholdable(cfg, DSD_USER_CONFIG_UNHOLDABLE_UDP_ADDR);
     } else if (strcmp(key_lc, "udp_port") == 0) {
         (void)apply_integer_setting(val, 7355, mode, &cfg->udp_port);
     } else {
@@ -774,7 +824,7 @@ apply_input_if_audio_keys(dsdneoUserConfig* cfg, const char* key_lc, const char*
     static const char* const k_spectrum[] = {"upright", "inverted"};
     static const char* const k_channel[] = {"mix", "left", "right"};
     if (strcmp(key_lc, "if_device") == 0) {
-        /* Whole: a longer name refused the config before it got here (device_value_refuses_config()). */
+        /* Whole: a longer name refused the config before it got here (text_value_refuses_config()). */
         if (strlen(val) < sizeof cfg->if_device) {
             copy_text_value(cfg->if_device, sizeof cfg->if_device, val);
             cfg->if_device_is_set = 1;
@@ -838,6 +888,9 @@ apply_input_section_key(dsdneoUserConfig* cfg, const char* key_lc, const char* v
         return;
     }
     if (strncmp(key_lc, "airspy_", 7) == 0) {
+        if (strcmp(key_lc, "airspy_serial") == 0) {
+            cfg->airspy_serial_is_set = 1;
+        }
         if (dsd_airspy_config_set(&cfg->airspy, key_lc, val) != 0) {
             LOG_WARN("Config: invalid %s = '%s'; %s\n", key_lc, val,
                      strcmp(key_lc, "airspy_serial") == 0 ? "Airspy selection requires an explicit serial override"
@@ -1523,7 +1576,7 @@ dsd_user_config_apply_key(dsdneoUserConfig* cfg, const char* section, const char
         return 0;
     }
     /* A device name too long is refused, as the loader refuses the file holding it: the config is not taken. */
-    if (device_value_refuses_config(section_lc, key_lc, value)) {
+    if (text_value_refuses_config(section_lc, key_lc, value)) {
         return 0;
     }
     apply_section_key(cfg, section_lc, key_lc, value, USER_CFG_PARSE_MODE_BASE);
@@ -1615,19 +1668,21 @@ user_config_load_no_reset_stream(FILE* fp, dsdneoUserConfig* cfg) {
     trunk_scan_lists_begin_layer(cfg);
     const input_scope_guard scope_guard;
 
-    char line[8192];
+    user_config_line_buffer line_buffer;
+    char* const line = line_buffer.text;
     char current_section[USER_CONFIG_SECTION_BYTES];
     current_section[0] = '\0';
     int section_ignored = 0; /* under a header whose name is too long */
 
     int invalid = 0;
     int got = 0;
-    while ((got = user_config_read_line(fp, line, sizeof line, &invalid)) > 0) {
+    while ((got = user_config_read_line(fp, line, sizeof line_buffer.text, &invalid)) > 0) {
         if (invalid) {
-            if (dropped_line_refuses_config(current_section, line, sizeof line, 0)) {
+            if (dropped_line_refuses_config(current_section, line, sizeof line_buffer.text, 0)) {
                 return DSD_USER_CONFIG_DEVICE_NAME_REFUSED;
             }
-            LOG_WARN("Config: ignored a line longer than %zu bytes or holding a NUL byte, whole\n", sizeof line - 1U);
+            LOG_WARN("Config: ignored a line longer than %zu bytes or holding a NUL byte, whole\n",
+                     sizeof line_buffer.text - 1U);
             continue;
         }
         if (config_line_trim_is_blank(line)) {
@@ -1661,7 +1716,7 @@ user_config_load_no_reset_stream(FILE* fp, dsdneoUserConfig* cfg) {
             continue;
         }
 
-        if (device_value_refuses_config(current_section, key_lc, val)) {
+        if (text_value_refuses_config(current_section, key_lc, val)) {
             return DSD_USER_CONFIG_DEVICE_NAME_REFUSED;
         }
         apply_section_key(cfg, current_section, key_lc, val, USER_CFG_PARSE_MODE_BASE);
@@ -1789,18 +1844,22 @@ skip_ascii_spaces(char* p, char** out_next) {
     return 0;
 }
 
+/* The include path of @p p, its wrapping quotes removed, whole: -1 when it does not fit @p out_inc_path (issue #1027),
+   which is left empty, never a cut path naming another file. */
 static int
-copy_include_path_value(char* p, char* out_inc_path, size_t out_inc_path_size) {
+copy_include_path_value(const char* p, char* out_inc_path, size_t out_inc_path_size) {
     if (!p || !out_inc_path || out_inc_path_size == 0) {
         return -1;
     }
     size_t n = strlen(p);
-    if (n >= 2 && p[0] == '"' && p[n - 1] == '"') {
-        DSD_SNPRINTF(out_inc_path, out_inc_path_size, "%.*s", (int)(n - 2), p + 1);
-    } else {
-        DSD_SNPRINTF(out_inc_path, out_inc_path_size, "%s", p);
+    const int quoted = n >= 2 && p[0] == '"' && p[n - 1] == '"';
+    const size_t path_len = quoted ? n - 2U : n;
+    if (path_len >= out_inc_path_size) {
+        out_inc_path[0] = '\0';
+        return -1;
     }
-    out_inc_path[out_inc_path_size - 1] = '\0';
+    DSD_MEMCPY(out_inc_path, quoted ? p + 1 : p, path_len);
+    out_inc_path[path_len] = '\0';
     return 0;
 }
 
@@ -1832,7 +1891,7 @@ user_config_parse_include_directive_line(char* line, char* out_include_path, siz
     }
     (void)skip_ascii_spaces(p + 1, &p);
     if (copy_include_path_value(p, out_include_path, out_include_path_size) != 0) {
-        return 0;
+        return USER_CONFIG_INCLUDE_PATH_TOO_LONG;
     }
     return 1;
 }
@@ -1966,6 +2025,90 @@ process_nested_includes(const char* inc_path, dsdneoUserConfig* cfg, int depth, 
     return process_includes(inc_path, cfg, depth + 1, nested_stack, nested_stack_size);
 }
 
+/* An include whose path is longer than its @p path_size buffer (USER_CONFIG_INCLUDE_PATH_TOO_LONG): an invalid include,
+   skipped as a missing one is, never opened cut to another file (issue #1027). 1, said with the file and @p line_num,
+   when @p parse_rc is one. */
+static int
+include_path_too_long_skipped(int parse_rc, const char** include_stack, int include_stack_size, int line_num,
+                              size_t path_size) {
+    if (parse_rc != USER_CONFIG_INCLUDE_PATH_TOO_LONG) {
+        return 0;
+    }
+    LOG_WARN("Config: %s line %d: an include path longer than %zu bytes is skipped\n",
+             include_stack_size > 0 ? include_stack[include_stack_size - 1] : "(config)", line_num, path_size - 1U);
+    return 1;
+}
+
+int
+user_config_resolve_include_path(const char* including_path, const char* inc_path, char* out, size_t out_size) {
+    if (out == nullptr || out_size < USER_CONFIG_INCLUDE_PATH_SIZE || inc_path == nullptr) {
+        errno = EINVAL;
+        return -1;
+    }
+    /* dsd_path_expand_user() says ENAMETOOLONG for an expansion that is empty or fails as well as for one too long
+       (issue #1027): tell them apart first, in the room it expands in, so only a path past the limit is said as one. */
+    char expanded[2048];
+    const int expand_rc = dsd_config_expand_path(inc_path, expanded, sizeof expanded);
+    const int empty = expand_rc == 0 && expanded[0] == '\0';
+    DSD_SECURE_ZERO(expanded, sizeof expanded);
+    if (empty) {
+        errno = ENOENT;
+        return -1;
+    }
+    if (expand_rc != 0) {
+        /* Too long for that room, or an expansion that fails whatever the room: told apart by the return of one in a
+           room far past any path (review round 3), never by reading the failed output. */
+        const size_t big_size = 65536U;
+        char* big = static_cast<char*>(malloc(big_size));
+        const int big_rc = big != nullptr ? dsd_config_expand_path(inc_path, big, big_size) : -1;
+        if (big != nullptr) {
+            DSD_SECURE_ZERO(big, big_size);
+            free(big);
+        }
+        errno = big == nullptr ? ENOMEM : (big_rc == 0 ? ENAMETOOLONG : EINVAL);
+        return -1;
+    }
+    return dsd_path_resolve_relative_to_file(including_path, inc_path, out, USER_CONFIG_INCLUDE_PATH_SIZE);
+}
+
+const char*
+user_config_include_unresolved_reason(int err) {
+    switch (err) {
+        case ENAMETOOLONG: return "it resolves to a path longer than 1023 bytes";
+        case ENOENT: return "it expands to an empty path";
+        case EINVAL: return "it cannot be expanded";
+        default: return strerror(err);
+    }
+}
+
+/* An include whose path does not resolve (user_config_resolve_include_path()): skipped, said with the including file
+   and @p line_num (issue #1027), never silently. */
+static void
+include_unresolved_skipped(const char** include_stack, int include_stack_size, int line_num) {
+    const int err = errno;
+    LOG_WARN("Config: %s line %d: an include path that cannot be resolved (%s) is skipped\n",
+             include_stack_size > 0 ? include_stack[include_stack_size - 1] : "(config)", line_num,
+             user_config_include_unresolved_reason(err));
+}
+
+namespace {
+/* An include's candidate config, wiped on every exit from its scope, a refusal's early return included: an included
+   file can hold a credential (a RadioReference app key, an rdio-scanner key or URL), and a refused or failed include's
+   candidate is discarded (review round 2). */
+struct include_candidate {
+    dsdneoUserConfig cfg;
+
+    explicit include_candidate(const dsdneoUserConfig& from) : cfg(from) {}
+
+    ~include_candidate() { DSD_SECURE_ZERO(&cfg, sizeof cfg); }
+
+    include_candidate(const include_candidate&) = delete;
+    include_candidate& operator=(const include_candidate&) = delete;
+    include_candidate(include_candidate&&) = delete;
+    include_candidate& operator=(include_candidate&&) = delete;
+};
+} // namespace
+
 static int
 process_includes_stream(FILE* fp, dsdneoUserConfig* cfg, int depth, const char** include_stack,
                         int include_stack_size) {
@@ -1976,21 +2119,28 @@ process_includes_stream(FILE* fp, dsdneoUserConfig* cfg, int depth, const char**
         return -1;
     }
 
-    char line[8192];
+    user_config_line_buffer line_buffer;
+    char* const line = line_buffer.text;
     int got = 0;
-    while ((got = user_config_read_line(fp, line, sizeof line, NULL)) > 0) {
-        char inc_path[1024];
+    int line_num = 0;
+    while ((got = user_config_read_line(fp, line, sizeof line_buffer.text, NULL)) > 0) {
+        line_num++;
+        char inc_path[USER_CONFIG_INCLUDE_PATH_SIZE];
         int parse_rc = user_config_parse_include_directive_line(line, inc_path, sizeof inc_path);
+        if (include_path_too_long_skipped(parse_rc, include_stack, include_stack_size, line_num, sizeof inc_path)) {
+            continue;
+        }
         if (parse_rc < 0) {
             break;
         }
         if (parse_rc == 0) {
             continue;
         }
-        char resolved_inc_path[1024];
+        char resolved_inc_path[USER_CONFIG_INCLUDE_PATH_SIZE];
         const char* including_path = include_stack_size > 0 ? include_stack[include_stack_size - 1] : NULL;
-        if (dsd_path_resolve_relative_to_file(including_path, inc_path, resolved_inc_path, sizeof resolved_inc_path)
+        if (user_config_resolve_include_path(including_path, inc_path, resolved_inc_path, sizeof resolved_inc_path)
             != 0) {
+            include_unresolved_skipped(include_stack, include_stack_size, line_num);
             continue;
         }
         DSD_SNPRINTF(inc_path, sizeof inc_path, "%s", resolved_inc_path);
@@ -2005,7 +2155,8 @@ process_includes_stream(FILE* fp, dsdneoUserConfig* cfg, int depth, const char**
         /* Apply each optional include atomically. Missing or invalid includes are skipped without discarding values
          * already composed from earlier includes; a read error in one fails the whole load (issue #931). Nested
          * includes retain their normal precedence below the file that names them. */
-        dsdneoUserConfig candidate = *cfg;
+        include_candidate held(*cfg);
+        dsdneoUserConfig& candidate = held.cfg;
         const int nested_rc = process_nested_includes(inc_path, &candidate, depth, include_stack, include_stack_size);
         if (user_cfg_load_failed_whole(nested_rc)) {
             return nested_rc;
@@ -2085,14 +2236,14 @@ should_skip_profile_overlay_line(int in_target_profile, const char* current_sect
 }
 
 /* A profile pass line: an overlay of the profile loaded is applied, any other line skipped (1 either way); -1 for an
-   overlay whose device name is too long, which refuses the whole config (device_value_refuses_config()). */
+   overlay whose device name is too long, which refuses the whole config (text_value_refuses_config()). */
 static int
 handle_profile_overlay_key(dsdneoUserConfig* cfg, const char* current_section, int in_target_profile, const char* key,
                            const char* val) {
     if (in_target_profile) {
         char section[64];
         char key_lc[64];
-        if (split_profile_key(key, section, key_lc) && device_value_refuses_config(section, key_lc, val)) {
+        if (split_profile_key(key, section, key_lc) && text_value_refuses_config(section, key_lc, val)) {
             return -1;
         }
         apply_profile_key(cfg, key, val);
@@ -2146,7 +2297,8 @@ load_config_internal_stream(FILE* fp, const char* profile_name, dsdneoUserConfig
      * calling this function. This function only extracts profile overlay keys. */
     const input_scope_guard scope_guard; /* the profile's input.* keys, one section */
 
-    char line[8192];
+    user_config_line_buffer line_buffer;
+    char* const line = line_buffer.text;
     char current_section[USER_CONFIG_SECTION_BYTES];
     current_section[0] = '\0';
     int section_ignored = 0; /* under a header whose name is too long */
@@ -2158,11 +2310,11 @@ load_config_internal_stream(FILE* fp, const char* profile_name, dsdneoUserConfig
 
     int invalid = 0;
     int got = 0;
-    while ((got = user_config_read_line(fp, line, sizeof line, &invalid)) > 0) {
+    while ((got = user_config_read_line(fp, line, sizeof line_buffer.text, &invalid)) > 0) {
         if (invalid) {
             /* The base pass has said it ignored the line; an overlay of the profile loaded naming a device refuses the
                config. */
-            if (profile_dropped_line_refuses_config(in_target_profile, line, sizeof line)) {
+            if (profile_dropped_line_refuses_config(in_target_profile, line, sizeof line_buffer.text)) {
                 return DSD_USER_CONFIG_DEVICE_NAME_REFUSED;
             }
             continue;
@@ -2322,12 +2474,13 @@ dsd_user_config_list_profiles_stream(FILE* stream, const char** names, char* nam
 
     int count = 0;
     size_t buf_used = 0;
-    char line[8192];
+    user_config_line_buffer line_buffer;
+    char* const line = line_buffer.text;
 
     /* Read to the end even once the output is full: a read error after it still fails the list (issue #931). */
     int got = 0;
     int full = 0;
-    while ((got = user_config_read_line(stream, line, sizeof line, NULL)) > 0) {
+    while ((got = user_config_read_line(stream, line, sizeof line_buffer.text, NULL)) > 0) {
         const char* profile_name = NULL;
         if (full || !extract_profile_section_name(line, &profile_name)) {
             continue;

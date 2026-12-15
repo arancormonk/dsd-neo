@@ -489,11 +489,19 @@ rtl_net_iq_create(const struct rtl_net_iq_config* cfg, struct input_ring_state* 
     }
     dsd_iq_net_open_error err = {};
     if (dsd_iq_net_reader_open(n->reader, &err) != 0) {
-        LOG_ERROR("%s.\n", err.message);
-        dsd_input_failure_report((dsd_input_failure_kind)err.failure_kind, err.native_code);
+        /* A cancelled open (a stop or the process exiting) is not the input's failure: nothing is reported, and an
+           earlier failure stays as it was (issue #1027). */
+        if (err.cancelled) {
+            LOG_INFO("I/Q stream: stopped before the input opened.\n");
+        } else {
+            LOG_ERROR("%s.\n", err.message);
+            dsd_input_failure_report_open((dsd_input_failure_kind)err.failure_kind, err.native_code);
+        }
         net_iq_free(n);
         return nullptr;
     }
+    /* Opened: an earlier open's failure is not this session's (issue #1027). */
+    dsd_input_failure_open_succeeded();
     return n;
 }
 

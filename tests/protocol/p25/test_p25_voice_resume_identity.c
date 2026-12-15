@@ -336,6 +336,50 @@ test_p1_terminated_call_waits_for_identity(void) {
     return rc;
 }
 
+/* Media carries no protocol: an identity-less DMR voice epoch that replaced the followed P25 call on slot 0 (DMR voice
+ * on the voice channel) is refreshed by the P25 state machine's voice activity for the unchanged assignment. The
+ * documented limit of the fresh-voice rule: the refresh keeps the DMR call fresh, protocol DMR, and the call goes stale
+ * no later than DSD_CALL_ANONYMOUS_VOICE_FRESH_S after that activity stops. */
+static int
+test_p1_activity_refreshes_anonymous_dmr_media(void) {
+    int rc = 0;
+    (void)follow_grant(0);
+    p1_clear_ess();
+    p1_gvcu(TEST_SRC);
+    rc |= expect("P1 call opens", slot0_named(TEST_SRC));
+
+    clock_at_ms(100U);
+    const dsd_call_observation dmr = {
+        .protocol = DSD_SYNC_DMR_BS_VOICE_POS,
+        .slot = 0U,
+        .kind = DSD_CALL_KIND_VOICE,
+    };
+    (void)dsd_call_state_observe(&g_state, &dmr, DSD_CALL_BOUNDARY_BEGIN);
+    (void)dsd_call_state_update_media(&g_state, 0U, 1, 0.0);
+    dsd_call_snapshot call = {0};
+    rc |= expect("DMR voice replaces the P25 call",
+                 slot0(&call) && DSD_SYNC_IS_DMR(call.protocol) && call.phase == DSD_CALL_PHASE_ACTIVE);
+    const double dmr_media_m = call.media_updated_m;
+    rc |= expect("DMR voice is fresh", dsd_call_snapshot_anonymous_voice(&call, dsd_decode_now_mono_s()) == 1);
+
+    clock_at_ms(1100U);
+    rc |= expect("DMR voice is stale a second later",
+                 slot0(&call) && dsd_call_snapshot_anonymous_voice(&call, dsd_decode_now_mono_s()) == -1);
+
+    p1_ldu_activity();
+    rc |= expect("P25 activity refreshes the DMR call's media", slot0(&call) && call.media_updated_m > dmr_media_m);
+    rc |= expect("the refreshed call is still DMR", DSD_SYNC_IS_DMR(call.protocol));
+    rc |= expect("the refreshed call reads fresh",
+                 dsd_call_snapshot_anonymous_voice(&call, dsd_decode_now_mono_s()) == 1);
+
+    /* Activity stops: at most the fresh window later the call is stale (2^-9 s past the boundary). */
+    dsd_decode_clock_test_set_ns(TEST_T0_NS + UINT64_C(1100) * UINT64_C(1000000) + UINT64_C(500000000)
+                                 + UINT64_C(1953125));
+    rc |= expect("stale once P25 activity stops",
+                 slot0(&call) && dsd_call_snapshot_anonymous_voice(&call, dsd_decode_now_mono_s()) == -1);
+    return rc;
+}
+
 /* A FACCH MAC_ACTIVE carrying a Group Voice Channel User (TG, SRC, clear service), with a valid CRC-12. */
 static void
 facch_mac_active_gvcu(int payload[180], int tg, int src) {
@@ -406,6 +450,7 @@ main(void) {
     rc |= test_p1_fade_avoided_talkgroup_not_republished();
     rc |= test_p1_terminated_call_waits_for_identity();
     rc |= test_p2_fade_mac_active_restores_call_and_audio();
+    rc |= test_p1_activity_refreshes_anonymous_dmr_media();
     dsd_decode_clock_use_system();
     dsd_state_ext_free_all(&g_state);
     if (rc == 0) {

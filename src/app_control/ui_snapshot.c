@@ -346,6 +346,23 @@ _Static_assert(offsetof(dsd_state, rx_id) >= offsetof(dsd_state, vertex_ks_count
 _Static_assert(offsetof(dsd_state, rx_id_trunk_tune_pending) >= UI_SNAPSHOT_FIELD_END(ui_msg),
                "rx_id_trunk_tune_pending must stay outside every snapshot copy range");
 
+/* The Hytera OTA key and its presence flag are session key material no frontend renders: outside every range
+ * ui_snapshot_copy_render_state() copies, so no snapshot holds either. */
+#define UI_SNAPSHOT_OUTSIDE(field, first, last)                                                                        \
+    (UI_SNAPSHOT_FIELD_END(field) <= offsetof(dsd_state, first)                                                        \
+     || offsetof(dsd_state, field) >= UI_SNAPSHOT_FIELD_END(last))
+#define UI_SNAPSHOT_OUTSIDE_ALL(field)                                                                                 \
+    (UI_SNAPSHOT_OUTSIDE(field, dibit_buf, trunk_lcn_freq) && UI_SNAPSHOT_OUTSIDE(field, audio_out_idx, lastsample)    \
+     && UI_SNAPSHOT_OUTSIDE(field, err_str, optind) && UI_SNAPSHOT_OUTSIDE(field, config_autosave_enabled, last_dibit) \
+     && UI_SNAPSHOT_OUTSIDE(field, input_sample_buffer, directmode)                                                    \
+     && UI_SNAPSHOT_OUTSIDE(field, dmr_alias_format, DMRvcR)                                                           \
+     && UI_SNAPSHOT_OUTSIDE(field, octet_counter, p25_p2_audio_allowed)                                                \
+     && UI_SNAPSHOT_OUTSIDE(field, p25_p2_active_slot, dstar_gps)                                                      \
+     && UI_SNAPSHOT_OUTSIDE(field, m17_pbc_ct, straight_frame_step)                                                    \
+     && UI_SNAPSHOT_OUTSIDE(field, vertex_ks_count, ui_msg))
+_Static_assert(UI_SNAPSHOT_OUTSIDE_ALL(dmr_hytera_ota_key) && UI_SNAPSHOT_OUTSIDE_ALL(dmr_hytera_ota_key_present),
+               "the Hytera OTA key must stay outside every snapshot copy range");
+
 /* The embedded trunk_lcn_freq[] is a plain array copied by the byte ranges
  * above; the scan-list heap tail past it needs an explicit deep copy.
  * Runs after the range that carries lcn_freq_count/lcn_freq_roll so dst is
@@ -529,7 +546,8 @@ ui_snapshot_copy_render_state(dsd_state* dst, ui_snapshot_marks* marks, const ds
 }
 
 /* The key material the copied ranges carry: the scalar and AES keys (as dsd_key_state_secure_wipe() wipes them on the
- * live state, the keyring and the TETRA air keys aside, which no range copies), the talkgroup autoload's copies of them,
+ * live state, the keyring, the TETRA air keys and the Hytera OTA key aside, which no range copies), the talkgroup
+ * autoload's copies of them,
  * the CSI key, and the NXDN/dPMR working register (nxdn_payload_mi) unless it holds an IV received over the air
  * (nxdn_iv_on_air): a scrambled call loads it from the key (R) and runs the scrambler on from there. */
 static void
@@ -637,7 +655,7 @@ ui_snapshot_publish(const dsd_state* state) {
     dsd_mutex_lock(&g_mu);
     ui_snapshot_copy_render_state(&g_pub, &g_pub_marks, state, &k_live_marks);
     dsd_scan_mode_copy_snapshot(&g_pub, state);
-    dsd_user_config_copy_retained_input(&g_pub, state);
+    (void)dsd_user_config_copy_retained_input(&g_pub, state); /* a failure marks the snapshot unsavable */
     ui_snapshot_copy_trunk_cc_candidates(&g_pub, state, &g_pub_cc_candidates);
     UI_SNAPSHOT_COUNT_DMR_T3_SOURCE_COPY(dsd_app_dmr_t3_view_publish(&g_pub_dmr_t3, &g_pub_dmr_t3_mark, state));
     dsd_app_dmr_t3_view_attach(&g_pub, &g_pub_dmr_t3);
@@ -747,13 +765,13 @@ dsd_app_get_latest_snapshot(void) {
     if (g_consume_seq != g_pub_seq || g_consume_needs_retry) {
         ui_snapshot_copy_render_state(&g_consume, &g_consume_marks, &g_pub, &g_pub_marks);
         dsd_scan_mode_copy_snapshot(&g_consume, &g_pub);
-        dsd_user_config_copy_retained_input(&g_consume, &g_pub);
+        const int retained_copied = dsd_user_config_copy_retained_input(&g_consume, &g_pub) == 0;
         ui_snapshot_copy_trunk_cc_candidates(&g_consume, &g_pub, &g_consume_cc_candidates);
         UI_SNAPSHOT_COUNT_DMR_T3_CONSUMER_COPY(dsd_app_dmr_t3_view_consume(&g_consume_dmr_t3, &g_pub_dmr_t3));
         dsd_app_dmr_t3_view_attach(&g_consume, &g_consume_dmr_t3);
         (void)dsd_call_state_copy_to_state(&g_consume, &g_pub);
         g_consume_seq = g_pub_seq;
-        g_consume_needs_retry = !ui_snapshot_marks_whole(&g_consume_marks);
+        g_consume_needs_retry = !ui_snapshot_marks_whole(&g_consume_marks) || !retained_copied;
         if (g_consume_keys_withheld) {
             ui_snapshot_wipe_key_copies(&g_consume);
         }

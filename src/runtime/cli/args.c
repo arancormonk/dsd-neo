@@ -129,6 +129,36 @@ cli_collect_hex_digits(const char* in, char* out, size_t out_cap, size_t* out_le
     return 1;
 }
 
+/* The 16 octets of a --dmr-hytera-ota-key value: 32 hex digits, an optional 0x prefix, whitespace ignored. 0 when it is
+   not that; the digits are wiped either way and @p out only on failure. */
+static int
+cli_parse_hytera_ota_key(const char* text, uint8_t out[16]) {
+    char digits[40];
+    size_t len = 0;
+    const int ok = cli_collect_hex_digits(text, digits, sizeof digits, &len) && len == 32U
+                   && dsd_parse_hex_bytes_exact(digits, len, out, 16U) == 0;
+    DSD_SECURE_ZERO(digits, sizeof digits);
+    if (!ok) {
+        DSD_SECURE_ZERO(out, 16U);
+    }
+    return ok;
+}
+
+/* Installs a --dmr-hytera-ota-key value as the session's OTA key (each occurrence replaces the last). 0, with exit
+   code 1 and a message naming the grammar, never the value, when it is not 32 hex digits. */
+static int
+cli_apply_hytera_ota_key(dsd_state* state, const char* text, int* out_exit_rc) {
+    uint8_t key[16];
+    if (!cli_parse_hytera_ota_key(text, key)) {
+        LOG_ERROR("Invalid --dmr-hytera-ota-key value: 32 hex digits expected (optional 0x prefix)\n");
+        cli_set_exit_rc(out_exit_rc, 1);
+        return 0;
+    }
+    dsd_key_set_dmr_ota(state, key);
+    DSD_SECURE_ZERO(key, sizeof key);
+    return 1;
+}
+
 static int
 cli_parse_force_algid(const char* text, uint64_t* algid) {
     char hex[3];
@@ -3044,6 +3074,23 @@ cli_parse_tetra_net(const char* spec, dsd_opts* opts) {
         }                                                                                                              \
         if (strncmp(argv[i], "--dmr-baofeng-pc5=", 18) == 0) {                                                         \
             dmr_baofeng_pc5_cli = argv[i] + 18;                                                                        \
+            continue;                                                                                                  \
+        }                                                                                                              \
+        if (strcmp(argv[i], "--dmr-hytera-ota-key") == 0) {                                                            \
+            if (i + 1 >= argc) {                                                                                       \
+                LOG_ERROR("--dmr-hytera-ota-key requires a hex key value\n");                                          \
+                cli_set_exit_rc(out_exit_rc, 1);                                                                       \
+                return DSD_PARSE_ERROR;                                                                                \
+            }                                                                                                          \
+            if (!cli_apply_hytera_ota_key(state, DSD_PARSE_ARGS_NEXT_ARG(), out_exit_rc)) {                            \
+                return DSD_PARSE_ERROR;                                                                                \
+            }                                                                                                          \
+            continue;                                                                                                  \
+        }                                                                                                              \
+        if (strncmp(argv[i], "--dmr-hytera-ota-key=", 21) == 0) {                                                      \
+            if (!cli_apply_hytera_ota_key(state, argv[i] + 21, out_exit_rc)) {                                         \
+                return DSD_PARSE_ERROR;                                                                                \
+            }                                                                                                          \
             continue;                                                                                                  \
         }                                                                                                              \
         if (strcmp(argv[i], "--dmr-csi-ee72") == 0) {                                                                  \

@@ -103,6 +103,11 @@ is_compatible_enum_value(const dsdcfg_schema_entry_t* entry, const char* val) {
         return user_config_parse_decode_mode_value(val, &mode) == 0;
     }
 
+    /* An empty digital_resample is the reset to auto, which the loader holds as "auto" (issue #1027 B28). */
+    if (dsd_strcasecmp(entry->section, "input") == 0 && dsd_strcasecmp(entry->key, "digital_resample") == 0) {
+        return val[0] == '\0';
+    }
+
     return dsd_strcasecmp(entry->section, "output") == 0 && dsd_strcasecmp(entry->key, "frontend") == 0
            && dsd_strcasecmp(val, "native") == 0;
 }
@@ -400,6 +405,22 @@ validate_pulse_device_entry(const dsdcfg_schema_entry_t* entry, const char* val,
     return 1;
 }
 
+/* Another text key the loader holds whole (user_config_whole_text_capacity(), issue #1027): a value longer than its
+   field refuses the whole config, never cut to another device, endpoint or account. Nonzero only when it reported
+   one, so a value that fits goes on to the key's other checks. */
+static int
+validate_whole_text_entry(const dsdcfg_schema_entry_t* entry, const char* val, dsdcfg_diagnostics_t* diags,
+                          int line_num, const char* diag_section, const char* diag_key) {
+    const size_t capacity = user_config_whole_text_capacity(entry->section, entry->key);
+    if (capacity == 0U || strlen(val) < capacity) {
+        return 0;
+    }
+    char msg[128];
+    DSD_SNPRINTF(msg, sizeof msg, "Value is longer than %zu bytes; the config is not loaded", capacity - 1U);
+    dsdcfg_diags_add(diags, DSDCFG_DIAG_ERROR, line_num, diag_section, diag_key, msg);
+    return 1;
+}
+
 /* A path the loader cannot expand, or whose expansion does not fit its key (user_config_path_capacity()), is refused
    by the loader (it keeps the previous value), never cut short. */
 static int
@@ -409,7 +430,7 @@ validate_path_entry(const dsdcfg_schema_entry_t* entry, const char* val, dsdcfg_
         return 0;
     }
     const size_t capacity = user_config_path_capacity(entry->section, entry->key);
-    char expanded[1024];
+    char expanded[USER_CONFIG_PATH_EXPAND_SIZE];
     if (val[0] != '\0'
         && (dsd_config_expand_path(val, expanded, sizeof expanded) != 0
             || strlen(expanded) >= (capacity > 0U ? capacity : sizeof expanded))) {
@@ -484,6 +505,7 @@ validate_keyed_entry(const dsdcfg_schema_entry_t* entry, const char* val, dsdcfg
            || validate_rdio_credential_entry(entry, val, diags, line_num, diag_section, diag_key)
            || validate_soapy_text_entry(entry, val, diags, line_num, diag_section, diag_key)
            || validate_pulse_device_entry(entry, val, diags, line_num, diag_section, diag_key)
+           || validate_whole_text_entry(entry, val, diags, line_num, diag_section, diag_key)
            || validate_if_hz_entry(entry, val, diags, line_num, diag_section, diag_key)
            || validate_path_entry(entry, val, diags, line_num, diag_section, diag_key);
 }
@@ -1017,10 +1039,12 @@ validate_configured_width_rate_hz(const dsdneoUserConfig* cfg) {
     return (int)rate_hz;
 }
 
+/* An explicit NFM width held to the rate: one the config carries (has_analog; with it clear a save writes no [analog],
+   so the start runs the default), under decode = analog, on an input whose rate the config plans. */
 static int
 validate_analog_width_rate_applies(const dsdneoUserConfig* cfg) {
-    return cfg->analog_nfm_bandwidth_hz > 0 && cfg->has_mode && cfg->decode_mode == DSDCFG_MODE_ANALOG
-           && validate_config_live_radio_source(cfg) >= 0;
+    return cfg->has_analog && cfg->analog_nfm_bandwidth_hz > 0 && cfg->has_mode
+           && cfg->decode_mode == DSDCFG_MODE_ANALOG && validate_config_live_radio_source(cfg) >= 0;
 }
 
 static void
@@ -1195,23 +1219,40 @@ validate_composed_iq_stream(const dsdneoUserConfig* cfg, const char* section, co
     return true;
 }
 
+/* The narrowest channel the unset NFM default takes below a 20 kHz DSP rate @p rate_hz, whatever DSD_NEO_CHANNEL_LPF
+   says (it is not read): without the filter the whole DSP band; with it the 16 kHz default where the rate realizes it,
+   else the older WIDE filter, whose protected band is the widest the rate realizes (dsd_analog_width_max_for_rate(),
+   which rounds down, so this bound never exceeds the width the stream runs). 0 when no bound is known. */
+static int
+if_audio_low_rate_nfm_default_floor_hz(int rate_hz) {
+    const int filtered_hz =
+        std::min(dsd_analog_width_default_hz(DSD_ANALOG_DEMOD_FM), dsd_analog_width_max_for_rate(rate_hz));
+    return filtered_hz > 0 ? std::min(filtered_hz, rate_hz) : 0;
+}
+
 int
 dsd_if_audio_band_width_refusal(int am, int configured_hz, int rate_hz, uint32_t if_hz, char* why, size_t why_size) {
     const int kind = am ? DSD_ANALOG_DEMOD_AM : DSD_ANALOG_DEMOD_FM;
     int need_hz = 0;
+    int at_least = 0;
     if (configured_hz > 0 || am) {
         need_hz = configured_hz > 0 ? configured_hz : dsd_analog_width_default_hz(kind); /* the filter runs it */
     } else if (rate_hz >= 20000) {
         need_hz = dsd_analog_width_default_hz(kind); /* the filtered 16 kHz default the rate turns the filter on for */
     } else {
-        return 0; /* the older filter, or none, below 20 kHz: the open judges it */
+        /* The older filter, or none, below 20 kHz: refused when even the narrower of the two cannot fit. */
+        need_hz = rate_hz > 0 ? if_audio_low_rate_nfm_default_floor_hz(rate_hz) : 0;
+        at_least = 1;
     }
     const int band_hz = (int)dsd_real_if_usable_hz(48000U, if_hz);
     if (need_hz <= band_hz) {
         return 0;
     }
     if (why != nullptr && why_size > 0U) {
-        const char* which = configured_hz > 0 ? "" : (am ? "the AM default " : "the NFM monitor's default ");
+        const char* which = configured_hz > 0 ? ""
+                            : am              ? "the AM default "
+                            : at_least        ? "the NFM monitor's default below a 20 kHz DSP bandwidth, at least "
+                                              : "the NFM monitor's default ";
         DSD_SNPRINTF(why, why_size,
                      "%s%d Hz is wider than the %d Hz of channel an IF of %u Hz carries at the sound card's 48 kHz "
                      "([input] source = \"ifaudio\")%s",
@@ -1221,9 +1262,10 @@ dsd_if_audio_band_width_refusal(int am, int configured_hz, int rate_hz, uint32_t
 }
 
 /* The analog monitor a receiver's IF audio [input] runs (issue #947): under decode = analog or am, a width certain from
-   the config alone (dsd_if_audio_band_width_refusal(): an explicit width, the AM default, and the filtered NFM default
-   at a planned DSP rate of 20 kHz and up) wider than the channel its IF carries at 48 kHz is an error on the width.
-   Below a 20 kHz rate, and whatever DSD_NEO_CHANNEL_LPF says (the environment is not read), the open judges it. */
+   the config alone (dsd_if_audio_band_width_refusal(): an explicit width, the AM default, the filtered NFM default at a
+   planned DSP rate of 20 kHz and up, and below that the narrower of the older filter and none, issue #1027) wider than
+   the channel its IF carries at 48 kHz is an error on the width. Whatever DSD_NEO_CHANNEL_LPF says (the environment is
+   not read), a low-rate default that one of the two fits is left to the open. */
 int
 dsd_user_config_if_band_width_refused(const dsdneoUserConfig* cfg, char* why, size_t why_size) {
     if (cfg == nullptr || !cfg->has_input || cfg->input_source != DSDCFG_INPUT_IFAUDIO) {
@@ -1239,6 +1281,43 @@ dsd_user_config_if_band_width_refused(const dsdneoUserConfig* cfg, char* why, si
                                            why, why_size)
                ? 1
                : 0;
+}
+
+int
+dsd_user_config_if_monitor_refused(const dsdneoUserConfig* cfg, char* why, size_t why_size) {
+    if (dsd_user_config_if_band_width_refused(cfg, why, why_size)) {
+        return 1;
+    }
+    if (cfg == nullptr || !cfg->has_input || cfg->input_source != DSDCFG_INPUT_IFAUDIO) {
+        return 0;
+    }
+    /* The ordinary rule (validate_composed_analog_width(), validate_composed_am_width()): a width the planned rate
+       cannot realize, which the start refuses too. */
+    int kind = DSD_ANALOG_DEMOD_FM;
+    int width_hz = 0;
+    if (validate_analog_width_rate_applies(cfg)) {
+        width_hz = cfg->analog_nfm_bandwidth_hz;
+    } else if (validate_am_width_rate_applies(cfg)) {
+        kind = DSD_ANALOG_DEMOD_AM;
+        const int configured_hz =
+            (cfg->has_analog && dsd_analog_width_in_range(DSD_ANALOG_DEMOD_AM, cfg->analog_am_bandwidth_hz))
+                ? cfg->analog_am_bandwidth_hz
+                : 0;
+        width_hz = dsd_analog_width_effective_hz(DSD_ANALOG_DEMOD_AM, configured_hz);
+    } else {
+        return 0;
+    }
+    const int rate_hz = validate_configured_width_rate_hz(cfg);
+    char err[DSD_ANALOG_ERROR_TEXT_MAX];
+    if (rate_hz <= 0
+        || dsd_analog_width_check_at(kind, width_hz, rate_hz, validate_config_live_radio_source(cfg), err, sizeof err)
+               == 0) {
+        return 0;
+    }
+    if (why != nullptr && why_size > 0U) {
+        DSD_SNPRINTF(why, why_size, "%s", err);
+    }
+    return 1;
 }
 
 static void
@@ -1486,10 +1565,12 @@ validate_include_directive(const char* source_path, const char* requested_path, 
         return;
     }
 
-    char resolved_path[2048];
-    if (dsd_path_resolve_relative_to_file(source_path, requested_path, resolved_path, sizeof resolved_path) != 0) {
+    char resolved_path[USER_CONFIG_INCLUDE_PATH_SIZE];
+    if (user_config_resolve_include_path(source_path, requested_path, resolved_path, sizeof resolved_path) != 0) {
+        const int err = errno;
         char msg[256];
-        DSD_SNPRINTF(msg, sizeof msg, "Cannot resolve include '%s': %s", requested_path, strerror(errno));
+        DSD_SNPRINTF(msg, sizeof msg, "Cannot resolve include '%.128s': %s; the include is skipped", requested_path,
+                     user_config_include_unresolved_reason(err));
         dsdcfg_diags_add(diags, DSDCFG_DIAG_ERROR, directive_line, "", "include", msg);
         return;
     }
@@ -1545,6 +1626,10 @@ parse_validation_include(config_validation_scan_t* scan, const char* line, char*
        has a limit of its own (issue #931). */
     std::string include_line(line);
     int rc = user_config_parse_include_directive_line(&include_line[0], include_path, include_path_size);
+    DSD_SECURE_ZERO(&include_line[0], include_line.size()); /* the line can hold a credential */
+    if (rc == USER_CONFIG_INCLUDE_PATH_TOO_LONG) {
+        return rc; /* reported by its line, and the includes after it are read on */
+    }
     if (rc < 0) {
         scan->scan_includes = 0;
         return 0;
@@ -1554,7 +1639,7 @@ parse_validation_include(config_validation_scan_t* scan, const char* line, char*
 
 static void
 validate_config_stream_line(char* line, int line_num, config_validation_scan_t* scan, dsdcfg_diagnostics_t* diags) {
-    char include_path[1024];
+    char include_path[USER_CONFIG_INCLUDE_PATH_SIZE];
     int include_parse_rc = parse_validation_include(scan, line, include_path, sizeof include_path);
     char* p = user_config_trim_ascii_whitespace(line);
     if (p[0] == '\0' || p[0] == '#' || p[0] == ';') {
@@ -1585,6 +1670,15 @@ validate_config_stream_line(char* line, int line_num, config_validation_scan_t* 
         validate_config_line(p, line_num, scan->current_section, scan->is_profile_section, diags);
     }
     set_scan_diagnostic_sources(scan, diags, first_diag);
+    if (include_parse_rc == USER_CONFIG_INCLUDE_PATH_TOO_LONG) {
+        first_diag = diags->count;
+        char msg[128];
+        DSD_SNPRINTF(msg, sizeof msg, "Include path is longer than %zu bytes; the include is skipped",
+                     sizeof include_path - 1U);
+        dsdcfg_diags_add(diags, DSDCFG_DIAG_ERROR, line_num, "", "include", msg);
+        set_scan_diagnostic_sources(scan, diags, first_diag);
+        return;
+    }
     if (include_parse_rc <= 0) {
         return;
     }
@@ -1617,7 +1711,8 @@ validate_config_stream_syntax_append(FILE* stream, const char* source_path, int 
         return -1;
     }
 
-    char line[8192];
+    user_config_line_buffer line_buffer;
+    char* const line = line_buffer.text;
     config_validation_scan_t scan = {};
     scan.source_path = source_path;
     scan.depth = depth;
@@ -1628,16 +1723,17 @@ validate_config_stream_syntax_append(FILE* stream, const char* source_path, int 
 
     int invalid = 0;
     int got = 0;
-    while ((got = user_config_read_line(stream, line, sizeof line, &invalid)) > 0) {
+    while ((got = user_config_read_line(stream, line, sizeof line_buffer.text, &invalid)) > 0) {
         line_num++;
         if (invalid) {
             /* Never quoted, nor any part of it read as a key: it can be a credential (issue #931). Reported against
                the file it is in, an included one too. */
-            char msg[192];
+            char msg[256];
             DSD_SNPRINTF(msg, sizeof msg,
-                         "Line is longer than %zu bytes or holds a NUL byte; the loader ignores it whole (a "
-                         "pulse_source, pulse_sink or if_device line fails the whole load)",
-                         sizeof line - 1U);
+                         "Line is longer than %zu bytes or holds a NUL byte; the loader ignores it whole, but one of a "
+                         "key it holds whole (an audio device, a host or address, a SoapySDR key, the DMR port lists, "
+                         "the RadioReference account) fails the whole load",
+                         sizeof line_buffer.text - 1U);
             const int first_diag = diags->count;
             dsdcfg_diags_add(diags, DSDCFG_DIAG_ERROR, line_num, "", "", msg);
             set_scan_diagnostic_sources(&scan, diags, first_diag);

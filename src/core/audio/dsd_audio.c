@@ -1625,7 +1625,7 @@ dsd_audio_open_headless_wav_input(dsd_opts* opts, int sample_rate_hz, int includ
     opts->audio_in_file_info = dsd_audio_alloc_pcm16_mono_info_exact_rate(sample_rate_hz);
     if (opts->audio_in_file_info == NULL) {
         LOG_ERROR("Error, couldn't allocate memory for audio input\n");
-        dsd_input_failure_report(DSD_INPUT_FAILURE_FILE, errno);
+        dsd_input_failure_report_open(DSD_INPUT_FAILURE_FILE, errno);
         return -1;
     }
 
@@ -1636,7 +1636,7 @@ dsd_audio_open_headless_wav_input(dsd_opts* opts, int sample_rate_hz, int includ
                   open_err == EINVAL ? "not a pipe or character device" : strerror(open_err));
         free(opts->audio_in_file_info);
         opts->audio_in_file_info = NULL;
-        dsd_input_failure_report(DSD_INPUT_FAILURE_FILE, open_err);
+        dsd_input_failure_report_open(DSD_INPUT_FAILURE_FILE, open_err);
         return -1;
     }
     if (opts->audio_in_file == NULL) {
@@ -1647,7 +1647,7 @@ dsd_audio_open_headless_wav_input(dsd_opts* opts, int sample_rate_hz, int includ
         }
         free(opts->audio_in_file_info);
         opts->audio_in_file_info = NULL;
-        dsd_input_failure_report(DSD_INPUT_FAILURE_FILE, errno);
+        dsd_input_failure_report_open(DSD_INPUT_FAILURE_FILE, errno);
         return -1;
     }
     return 0;
@@ -1671,19 +1671,19 @@ dsd_audio_open_symbol_input(dsd_opts* opts, dsd_state* state, int symbol_type, c
 
     if (dsd_stat_path(opts->audio_in_dev, &stat_buf) != 0) {
         LOG_ERROR("Error, couldn't open %s file %s\n", label, opts->audio_in_dev);
-        dsd_input_failure_report(DSD_INPUT_FAILURE_FILE, errno);
+        dsd_input_failure_report_open(DSD_INPUT_FAILURE_FILE, errno);
         return -1;
     }
     if (!dsd_stat_is_regular(&stat_buf)) {
         LOG_ERROR("Error, %s input path is not a regular file: %s\n", label, opts->audio_in_dev);
-        dsd_input_failure_report(DSD_INPUT_FAILURE_FILE, errno);
+        dsd_input_failure_report_open(DSD_INPUT_FAILURE_FILE, errno);
         return -1;
     }
 
     opts->symbolfile = dsd_fopen_existing_regular_file(opts->audio_in_dev, "rb");
     if (opts->symbolfile == NULL) {
         LOG_ERROR("Error, couldn't open %s file %s\n", label, opts->audio_in_dev);
-        dsd_input_failure_report(DSD_INPUT_FAILURE_FILE, errno);
+        dsd_input_failure_report_open(DSD_INPUT_FAILURE_FILE, errno);
         return -1;
     }
 
@@ -1702,7 +1702,7 @@ dsd_audio_input_path_type(const dsd_opts* opts, dsd_path_type* type) {
     if (dsd_path_type_nofollow(opts->audio_in_dev, type) != 1) {
         const int err = errno != 0 ? errno : ENOENT;
         LOG_ERROR("Error, couldn't open input file %s: %s\n", opts->audio_in_dev, strerror(err));
-        dsd_input_failure_report(DSD_INPUT_FAILURE_FILE, err);
+        dsd_input_failure_report_open(DSD_INPUT_FAILURE_FILE, err);
         return -1;
     }
     return 0;
@@ -1736,7 +1736,7 @@ dsd_audio_open_fallback_file_input(dsd_opts* opts, dsd_state* state, int old_eff
     }
     if (type != DSD_PATH_TYPE_FILE && type != DSD_PATH_TYPE_LINK) {
         LOG_ERROR("Error, couldn't open input file %s: not a regular file\n", opts->audio_in_dev);
-        dsd_input_failure_report(DSD_INPUT_FAILURE_FILE, EINVAL);
+        dsd_input_failure_report_open(DSD_INPUT_FAILURE_FILE, EINVAL);
         return -1;
     }
 
@@ -1757,7 +1757,7 @@ dsd_audio_open_fallback_file_input(dsd_opts* opts, dsd_state* state, int old_eff
                       why != NULL ? why->error : "out of memory");
         }
         free(why);
-        dsd_input_failure_report(DSD_INPUT_FAILURE_FILE, err);
+        dsd_input_failure_report_open(DSD_INPUT_FAILURE_FILE, err);
         return -1;
     }
     free(why);
@@ -1793,7 +1793,7 @@ dsd_audio_open_rrc_file_input(dsd_opts* opts) {
             LOG_ERROR("Error, couldn't open %s: %s\n", opts->audio_in_dev, why != NULL ? why->error : "out of memory");
         }
         free(why);
-        dsd_input_failure_report(DSD_INPUT_FAILURE_FILE, err);
+        dsd_input_failure_report_open(DSD_INPUT_FAILURE_FILE, err);
         return -1;
     }
     free(why);

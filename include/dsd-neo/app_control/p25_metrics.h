@@ -49,6 +49,10 @@ dsd_app_voice_errs dsd_app_p25p2_voice_avg_errs(const dsd_state* state, int slot
  * FEC validity follows the engine's no-carrier counter reset, independent of
  * transient sync gaps. NULL state clears the output; NULL output is a no-op. */
 void dsd_app_p25_quality_from_state(const dsd_state* state, dsd_app_p25_quality* out);
+/** dsd_app_p25_quality_from_state() at decode-clock time @p now_m, the one the call view of the same update reads: a
+ * DMR call no identity names gives its last-frame errors only while its voice is fresh at @p now_m
+ * (dsd_call_snapshot_anonymous_voice()), as the view shows it. The plain function reads dsd_decode_now_mono_s(). */
+void dsd_app_p25_quality_from_state_at(const dsd_state* state, double now_m, dsd_app_p25_quality* out);
 
 #ifdef __cplusplus
 }

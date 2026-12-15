@@ -27,6 +27,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include "../../src/app_control/commands_internal.h"
 #include "test_support.h"
@@ -766,6 +767,82 @@ test_tetra_air_key_output(void) {
           "loading prints no key");
 }
 
+/* The Hytera OTA key is session material: a global replacement of the decryption keys (DSD_APP_CMD_DECRYPTION_APPLY,
+   a direct key or none at all), with no scan row's keys active and with one active (which replaces the baseline), a
+   direct key set while a row is active, and the row's own keys going in and out, all leave it as it was. */
+/* 1 when @p state still holds the session's OTA key @p ota. */
+static int
+ota_key_kept(const dsd_state* state, const uint8_t ota[16]) {
+    return state->dmr_hytera_ota_key_present == 1U
+           && memcmp(state->dmr_hytera_ota_key, ota, sizeof state->dmr_hytera_ota_key) == 0;
+}
+
+static void
+test_global_replacement_keeps_hytera_ota_key(void) {
+    static const uint8_t ota[16] = {0xC0, 0xFF, 0xEE, 0x11, 0x22, 0x33, 0x44, 0x55,
+                                    0x66, 0x77, 0x88, 0x99, 0xAA, 0xBB, 0xCC, 0xDD};
+    dsd_state* const state = (dsd_state*)calloc(1, sizeof(dsd_state));
+    dsd_opts* const opts = (dsd_opts*)calloc(1, sizeof(dsd_opts));
+    check(state != NULL && opts != NULL, "OTA: fixtures allocated");
+    if (state == NULL || opts == NULL) {
+        free(state);
+        free(opts);
+        return;
+    }
+    for (int with_row = 0; with_row <= 1; with_row++) {
+        for (int source = 0; source <= 1; source++) {
+            seed(opts, state);
+            dsd_key_set_dmr_ota(state, ota);
+            dsd_key_set row = {0};
+            if (with_row) {
+                check(dsd_key_set_load_direct(&row, NULL, "51") == DSD_KEY_DIRECT_OK, "OTA: row prepared");
+                row.keyloader = 1;
+                check(dsd_scan_keys_enter(state, &row) == 1, "OTA: keyed row entered");
+            }
+            dsd_app_decryption_payload p = {0};
+            p.request_id = 2001U + (uint32_t)(with_row * 2 + source);
+            p.session_generation = dsd_app_command_session_generation();
+            p.fields = DSD_APP_DECRYPTION_MATERIAL;
+            p.source = source ? DSD_APP_KEY_SOURCE_DIRECT : DSD_APP_KEY_SOURCE_NONE;
+            p.key_type = DSD_APP_KEY_TYPE_BASIC;
+            DSD_SNPRINTF(p.value, sizeof(p.value), "%s", "73");
+            check(dsd_app_command_submit(DSD_APP_CMD_DECRYPTION_APPLY, &p, sizeof(p)) > 0, "OTA: replacement queued");
+            dsd_app_drain_cmds(opts, state);
+            dsd_app_decryption_result result = {0};
+            check(dsd_app_decryption_result_get(&result) && result.request_id == p.request_id
+                      && result.status == DSD_APP_KEY_APPLIED,
+                  "OTA: replacement applied");
+            /* With a row active the row's key stays in effect and the replacement goes to the baseline. */
+            check(with_row ? state->scan_keys_active_set != 0 && state->K == 51U
+                                 && state->scan_keys_baseline.scalars.K == (source ? 73U : 0U)
+                           : state->K == (source ? 73U : 0U),
+                  "OTA: the replacement reached the keys");
+            check(ota_key_kept(state, ota), "OTA: a global key replacement keeps the session's OTA key");
+            if (with_row) {
+                dsd_app_key_direct_payload direct = {DSD_APP_KEY_TYPE_BASIC, "74"};
+                check(dsd_app_command_submit(DSD_APP_CMD_KEY_DIRECT_SET, &direct, sizeof direct) > 0,
+                      "OTA: direct key queued");
+                DSD_SECURE_ZERO(&direct, sizeof direct);
+                dsd_app_drain_cmds(opts, state);
+                check(state->K == 51U && state->scan_keys_baseline.scalars.K == 74U,
+                      "OTA: the direct key reached the baseline under the row");
+                check(ota_key_kept(state, ota), "OTA: a direct key keeps the session's OTA key");
+                dsd_scan_keys_leave(state);
+                check(state->scan_keys_active_set == 0 && state->K == 74U,
+                      "OTA: leaving the row restores the baseline");
+            }
+            check(ota_key_kept(state, ota), "OTA: leaving the row keeps the session's OTA key");
+            DSD_SECURE_ZERO(&p, sizeof(p));
+            dsd_key_set_free(&row);
+            freeState(state);
+            check(state->dmr_hytera_ota_key_present == 0U && state->dmr_hytera_ota_key[0] == 0U,
+                  "OTA: freeState wipes it");
+        }
+    }
+    free(state);
+    free(opts);
+}
+
 static void
 test_retained_decryption_request(void) {
     static dsd_state state;
@@ -1129,6 +1206,7 @@ main(void) {
     presence_follows_material();
     test_tetra_air_keys();
     test_tetra_air_key_output();
+    test_global_replacement_keeps_hytera_ota_key();
     test_target_key_keeps_m17_types_to_m17();
     static dsd_state state;
     static dsd_opts opts;

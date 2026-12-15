@@ -981,6 +981,9 @@ void rtl_device_test_tcp_set_discard_hook(void (*hook)(void* ctx), void* ctx);
 /* Call @p hook(@p ctx) in the reader's normal path, right before each of its receives; NULL removes it. Set while no
  * reader runs. */
 void rtl_device_test_tcp_set_read_hook(void (*hook)(void* ctx), void* ctx);
+/* Call @p hook(@p ctx) on the reader once a reconnected connection was released to it, before it takes an earlier open
+ * failure back (issue #1027); NULL removes it. Set while no reader runs. */
+void rtl_device_test_tcp_set_released_hook(void (*hook)(void* ctx), void* ctx);
 /* How many releases from the discard path left an odd byte for the reader to drop, process-wide. */
 uint64_t rtl_device_test_tcp_odd_drops(void);
 /* How many bytes the reader's discard path received, process-wide. */

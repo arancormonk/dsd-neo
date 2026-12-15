@@ -551,6 +551,19 @@ dsd_call_state_end_reason_reacquire_gap_s(uint8_t end_reason) {
                                                                      : DSD_CALL_REACQUIRE_GAP_S;
 }
 
+// Exported through call_state.h: the call view, the quality readout and the notification's expiry show an
+// identity-less DMR call by the same rule; a mirror of it would let the three disagree about when the call is over.
+int
+dsd_call_snapshot_anonymous_voice(const dsd_call_snapshot* call, double now_m) {
+    if (call == NULL || call->phase != DSD_CALL_PHASE_ACTIVE || !DSD_SYNC_IS_DMR(call->protocol)
+        || call->media_updated_m <= 0.0 || dsd_call_state_snapshot_has_identity(call)) {
+        return 0;
+    }
+    /* Against the deadline itself, the one sum the notification cache compares too (call_view.c), so the two can never
+       round apart at a boundary. */
+    return now_m <= call->media_updated_m + DSD_CALL_ANONYMOUS_VOICE_FRESH_S ? 1 : -1;
+}
+
 int
 dsd_call_snapshot_contradicted_by(const dsd_call_snapshot* call, const dsd_call_observation* observation) {
     return call != NULL && observation != NULL && call_state_observation_changes_identity(call, observation);

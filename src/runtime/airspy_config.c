@@ -50,21 +50,67 @@ serial_valid(const char serial[17]) {
     return 1;
 }
 
-int
-dsd_airspy_config_valid(const dsd_airspy_config* c) {
-    if (!c || !serial_valid(c->serial) || c->gain_mode < 0 || c->gain_mode > 2) {
-        return 0;
+uint32_t
+dsd_airspy_config_refused_keys(const dsd_airspy_config* c) {
+    if (!c) {
+        return 1U;
+    }
+    uint32_t refused = 0U;
+    if (!serial_valid(c->serial)) {
+        refused |= 1U;
+    }
+    if (c->gain_mode < 0 || c->gain_mode > 2) {
+        refused |= 1U << 1;
     }
     if (c->sample_rate && (c->sample_rate < 225000 || c->sample_rate > DSD_AIRSPY_MAX_RATE)) {
-        return 0;
+        refused |= 1U << 2;
     }
     for (size_t i = 0; i < sizeof integer_settings / sizeof integer_settings[0]; ++i) {
         const int value = *(const int*)((const char*)c + integer_settings[i].offset);
         if (value < 0 || value > integer_settings[i].maximum) {
-            return 0;
+            refused |= 1U << (3U + i);
         }
     }
-    return 1;
+    return refused;
+}
+
+const char*
+dsd_airspy_config_refused_key_name(uint32_t keys) {
+    if (keys & 1U) {
+        return "airspy_serial";
+    }
+    if (keys & (1U << 1)) {
+        return "airspy_gain_mode";
+    }
+    if (keys & (1U << 2)) {
+        return "airspy_sample_rate";
+    }
+    for (size_t i = 0; i < sizeof integer_settings / sizeof integer_settings[0]; ++i) {
+        if (keys & (1U << (3U + i))) {
+            return integer_settings[i].key;
+        }
+    }
+    return NULL;
+}
+
+const char*
+dsd_airspy_config_refused_key(const dsd_airspy_config* c) {
+    return dsd_airspy_config_refused_key_name(dsd_airspy_config_refused_keys(c));
+}
+
+int
+dsd_airspy_config_valid(const dsd_airspy_config* c) {
+    return dsd_airspy_config_refused_key(c) == NULL;
+}
+
+int
+dsd_airspy_config_serial_valid(const dsd_airspy_config* c) {
+    return c != NULL && (dsd_airspy_config_refused_keys(c) & 1U) == 0U;
+}
+
+int
+dsd_airspy_config_settings_valid(const dsd_airspy_config* c) {
+    return c != NULL && (dsd_airspy_config_refused_keys(c) & ~1U) == 0U;
 }
 
 static int
@@ -135,13 +181,11 @@ dsd_airspy_config_set(dsd_airspy_config* cfg, const char* key, const char* value
     return 0;
 }
 
-void
-dsd_airspy_config_render(FILE* out, const dsd_airspy_config* c) {
+/* @p c's keys, airspy_serial as @p serial. */
+static void
+render_airspy_keys(FILE* out, const dsd_airspy_config* c, const char* serial) {
     const char* modes[] = {"sensitivity", "linearity", "manual"};
-    if (!out || !dsd_airspy_config_valid(c)) {
-        return;
-    }
-    DSD_FPRINTF(out, "airspy_serial = \"%s\"\nairspy_sample_rate = %u\nairspy_gain_mode = \"%s\"\n", c->serial,
+    DSD_FPRINTF(out, "airspy_serial = \"%s\"\nairspy_sample_rate = %u\nairspy_gain_mode = \"%s\"\n", serial,
                 c->sample_rate, modes[c->gain_mode]);
     DSD_FPRINTF(out,
                 "airspy_sensitivity_gain = %d\nairspy_linearity_gain = %d\nairspy_lna_gain = %d\n"
@@ -149,6 +193,26 @@ dsd_airspy_config_render(FILE* out, const dsd_airspy_config* c) {
                 "airspy_mixer_agc = %s\nairspy_bias_tee = %s\n",
                 c->sensitivity_gain, c->linearity_gain, c->lna_gain, c->mixer_gain, c->vga_gain,
                 c->lna_agc ? "true" : "false", c->mixer_agc ? "true" : "false", c->bias_tee ? "true" : "false");
+}
+
+void
+dsd_airspy_config_render(FILE* out, const dsd_airspy_config* c) {
+    if (!out || !dsd_airspy_config_valid(c)) {
+        return;
+    }
+    render_airspy_keys(out, c, c->serial);
+}
+
+void
+dsd_airspy_config_render_refused(FILE* out, const dsd_airspy_config* c, const char* serial_marker) {
+    if (!out || !serial_marker) {
+        return;
+    }
+    if (!dsd_airspy_config_valid(c)) {
+        DSD_FPRINTF(out, "airspy_serial = \"%s\"\n", serial_marker);
+        return;
+    }
+    render_airspy_keys(out, c, serial_marker);
 }
 
 typedef struct {

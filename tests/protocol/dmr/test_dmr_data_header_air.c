@@ -19,6 +19,7 @@
 #include <dsd-neo/core/call_state.h>
 #include <dsd-neo/core/dibit.h>
 #include <dsd-neo/core/events.h>
+#include <dsd-neo/core/key_set.h>
 #include <dsd-neo/core/opts.h>
 #include <dsd-neo/core/position.h>
 #include <dsd-neo/core/received_identity.h>
@@ -734,6 +735,77 @@ run_continuity_cases(dsd_opts* opts, dsd_state* state) {
     return failed;
 }
 
+/* A voice LC header Hytera OTA Encrypt encrypted (TG 1000, SRC 900) and its key, both public test vectors (dsd-fme's
+   hytera_ota_unit_testing()). */
+static const uint8_t k_ota_vlc[12] = {0xDE, 0x49, 0x98, 0x49, 0x1F, 0xE4, 0xDA, 0x82, 0x2D, 0x5D, 0x55, 0x68};
+static const uint8_t k_ota_key[16] = {0x17, 0xBF, 0xE5, 0x9B, 0x29, 0xA0, 0x61, 0x36,
+                                      0xFB, 0x7D, 0x38, 0x11, 0xFD, 0x1A, 0x49, 0x04};
+
+/* 1 when lane @p lane's call names TG 1000 and SRC 900. */
+static int
+ota_call_published(const dsd_state* state, uint8_t lane) {
+    dsd_call_snapshot call;
+    return dsd_call_state_get(state, lane, &call) > 0 && call.phase == DSD_CALL_PHASE_ACTIVE
+           && call.ota_target_id == 1000U && call.ota_source_id == 900U;
+}
+
+/* The header @p vlc (none sent when NULL) on a repeater from reset, TS1 headers with TS2 idle between them, up to six:
+   the header after which the call names TG 1000 and SRC 900, 0 when none did, -1 when a burst could not be built. */
+static int
+repeater_header_published_at(dsd_opts* opts, dsd_state* state, const uint8_t* key, const uint8_t vlc[12]) {
+    static const uint8_t idle[12] = {0};
+    reset_state(state);
+    dsd_key_set_dmr_ota(state, key);
+    for (int n = 1; n <= 6; n++) {
+        if ((n > 1 && !send_bs_burst(state, opts, 1U, 0x09U, idle)) || !send_bs_burst(state, opts, 0U, 0x01U, vlc)) {
+            return -1;
+        }
+        if (ota_call_published(state, 0U)) {
+            return n;
+        }
+    }
+    return 0;
+}
+
+/* Cold start, from reset through the real readers, no colour code lock set up: Hytera OTA Encrypt adds no acquisition
+   step. On a repeater the confidence gate withholds the carrier's first header until the colour code locks, the same
+   header sent in clear is published at the second, and so is the encrypted one with the key, never without it. An MS
+   and a direct-mode transmission (either slot) publish the first header. 0 when all held, 1 otherwise. */
+static int
+send_ota_header_cold(dsd_opts* opts, dsd_state* state) {
+    static const uint8_t lc[9] = {0x00, 0x00, 0x00, 0x00, 0x03, 0xE8, 0x00, 0x03, 0x84}; /* TG 1000, SRC 900 */
+    uint8_t clear[12];
+    DSD_MEMCPY(clear, lc, sizeof lc);
+    dmr_test_encode_rs_12_9(lc, clear + 9);
+    for (size_t i = 9; i < 12U; ++i) {
+        clear[i] ^= 0x96U;
+    }
+    int failed = 0;
+    const int clear_at = repeater_header_published_at(opts, state, NULL, clear);
+    const int keyed_at = repeater_header_published_at(opts, state, k_ota_key, k_ota_vlc);
+    const int none_at = repeater_header_published_at(opts, state, NULL, k_ota_vlc);
+    if (clear_at != 2 || keyed_at != 2 || none_at != 0) {
+        DSD_FPRINTF(stderr, "\nOTA cold start, repeater: published at header %d clear, %d with the key, %d without\n",
+                    clear_at, keyed_at, none_at);
+        failed = 1;
+    }
+    for (int keyed = 0; keyed <= 1; keyed++) {
+        static const burst_source* const froms[] = {&k_ms, &k_direct_ts1, &k_direct_ts2};
+        for (size_t i = 0; i < sizeof froms / sizeof froms[0]; i++) {
+            reset_state(state);
+            dsd_key_set_dmr_ota(state, keyed ? k_ota_key : NULL);
+            const int sent = receive_burst(opts, state, froms[i], 0x01U, k_ota_vlc);
+            if (!sent || ota_call_published(state, 0U) != keyed) {
+                DSD_FPRINTF(stderr, "\nOTA cold start, %zu, key %d: first header published %d\n", i, keyed,
+                            ota_call_published(state, 0U));
+                failed = 1;
+            }
+        }
+    }
+    dsd_key_set_dmr_ota(state, NULL);
+    return failed;
+}
+
 int
 main(void) {
     InitAllFecFunction();
@@ -805,6 +877,7 @@ main(void) {
         }
     }
     failed |= run_continuity_cases(&opts, &state);
+    failed |= send_ota_header_cold(&opts, &state);
     const int trunked = send_trunked_mono_header_then_gps(&opts, &state);
     if (trunked != 1) {
         DSD_FPRINTF(stderr, "\n-fr -T, TS2 voice LC header then its embedded GPS on TS2: got %d, want 1\n", trunked);

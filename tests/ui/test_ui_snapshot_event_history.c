@@ -1278,6 +1278,9 @@ main(void) {
     /* The air keys the publication only names the kind of never ride the snapshot themselves. */
     state->tetra_air_keys[0].loaded = 1U;
     state->tetra_air_keys[0].key[0] = 0xA5U;
+    /* Nor the Hytera OTA key or its presence flag. */
+    DSD_MEMSET(state->dmr_hytera_ota_key, 0x5C, sizeof state->dmr_hytera_ota_key);
+    state->dmr_hytera_ota_key_present = 1U;
     /* So does the identity received on the carrier, which every frontend's identity line reads. */
     dsd_rxid_note_p25_network(state, 0xBEE00U, 0x348U);
     dsd_rxid_note_p25_site(state, 0x348U, 3U, 21U);
@@ -1329,6 +1332,10 @@ main(void) {
     assert(snap->tetra_pub.aie == DSD_TETRA_AIE_AVAILABLE && snap->tetra_pub.sec_known == 1U
            && snap->tetra_pub.sec_sckn == 3U && snap->tetra_pub.dmo_sckn == 5U);
     assert(snap->tetra_air_keys[0].loaded == 0U && snap->tetra_air_keys[0].key[0] == 0U);
+    assert(snap->dmr_hytera_ota_key_present == 0U);
+    for (size_t i = 0; i < sizeof snap->dmr_hytera_ota_key; i++) {
+        assert(snap->dmr_hytera_ota_key[i] == 0U);
+    }
     assert(snap->rx_id.family == DSD_RXID_FAMILY_P25 && snap->rx_id.epoch == rxid_epoch);
     assert(snap->rx_id.p25_wacn == 0xBEE00U && snap->rx_id.p25_sysid == 0x348U && snap->rx_id.p25_rfss == 3U
            && snap->rx_id.p25_site == 21U && snap->rx_id.cc_freq_hz == 851012500U);

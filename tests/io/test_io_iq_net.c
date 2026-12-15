@@ -26,6 +26,7 @@
 #include <dsd-neo/runtime/input_failure.h>
 #include <dsd-neo/runtime/log.h>
 #include <errno.h>
+#include <limits.h>
 #include <stdarg.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -1658,6 +1659,24 @@ test_error_classes(void) {
     CHECK(!iq_net_tcp_error_is_transient(0));
 }
 
+/* Issue #1027 (B11): the reconnect backoff, shared by the I/Q stream and the IF audio reader: none before the first
+   attempt, 200 ms more per attempt up to 2000 ms, and 2000 ms from there however long the outage runs (the product
+   once wrapped at attempt 21,474,837 to 104 ms). The attempt count stops at the first attempt that waits the most, so
+   it cannot wrap back to a reconnect at once either. */
+static void
+test_backoff_saturates(void) {
+    CHECK(dsd_iq_net_backoff_wait_ms(0U) == 0U);
+    CHECK(dsd_iq_net_backoff_wait_ms(1U) == 200U);
+    CHECK(dsd_iq_net_backoff_wait_ms(10U) == 2000U);
+    CHECK(dsd_iq_net_backoff_wait_ms(11U) == 2000U);
+    CHECK(dsd_iq_net_backoff_wait_ms(21474837U) == 2000U);
+    CHECK(dsd_iq_net_backoff_wait_ms(UINT_MAX) == 2000U);
+    CHECK(dsd_iq_net_backoff_next_attempt(0U) == 1U);
+    CHECK(dsd_iq_net_backoff_next_attempt(9U) == 10U);
+    CHECK(dsd_iq_net_backoff_next_attempt(10U) == 10U);
+    CHECK(dsd_iq_net_backoff_next_attempt(UINT_MAX) == 10U);
+}
+
 int
 main(void) {
     if (dsd_socket_init() != 0) {
@@ -1671,6 +1690,7 @@ main(void) {
 
     test_split_fields();
     test_error_classes();
+    test_backoff_saturates();
     test_spec_parse_ok();
     test_spec_parse_refusals();
     test_spec_parse_names_the_field();

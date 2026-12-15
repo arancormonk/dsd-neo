@@ -119,8 +119,9 @@ Item {
     // imported or typed name is drawn as a space (r2 B1), and read as one.
     readonly property string sessionLine: Util.oneLine(sessionName)
 
-    // Which slot the hero shows: the earliest active call keeps the headline, then a
-    // recently ended one; exact start ties and ended calls prefer the lower slot.
+    // Which slot the hero shows: an active call, named ones before a DMR call no identity
+    // names (issue #1036), then a recently ended one. Within each class of active call the
+    // earliest keeps the headline; exact start ties and ended calls prefer the lower slot.
     // dsd_app_lead_slot() compares exact starts so this panel and the Android notification
     // agree despite different polling rates. An earlier call gaining identity late takes
     // the headline once, using its original start.
@@ -207,6 +208,8 @@ Item {
     readonly property string otherTg: otherSlot === 1 ? metrics.slot1TgText : otherSlot === 2 ? metrics.slot2TgText : ""
     readonly property double otherTgId: otherSlot === 1 ? metrics.slot1TgId : otherSlot === 2 ? metrics.slot2TgId : 0
     readonly property double otherHoldId: otherSlot === 1 ? metrics.slot1HoldId : otherSlot === 2 ? metrics.slot2HoldId : 0
+    readonly property double otherLockoutTarget: otherSlot === 1 ? metrics.slot1LockoutTarget : otherSlot === 2 ? metrics.slot2LockoutTarget : 0
+    readonly property int otherLockoutRefusal: otherSlot === 1 ? metrics.slot1LockoutRefusal : otherSlot === 2 ? metrics.slot2LockoutRefusal : 0
     readonly property bool otherEnc: otherSlot === 1 ? metrics.slot1CallEnc : otherSlot === 2 ? metrics.slot2CallEnc : false
     readonly property int otherKind: otherSlot === 1 ? metrics.slot1CallKind : otherSlot === 2 ? metrics.slot2CallKind : 0
     readonly property string otherTgLabel: otherSlot === 1 ? metrics.slot1TgLabel : otherSlot === 2 ? metrics.slot2TgLabel : ""
@@ -254,14 +257,92 @@ Item {
         }).join(", ");
     }
 
+    // Why Skip or Avoid TG / Lock out cannot act on a call, by the decoder's own rule (dsd_app_call_action_refusal,
+    // MetricsModel::slot1SkipRefusal()): 1 the call has ended, 2 EDACS or ProVoice, 3 no talkgroup number, 4 a private
+    // call (Lock out only), 5 addressed by callsign (M17, D-STAR, YSF). Each names its action, and the strip's its slot
+    // too (@p slot, 0 for the hero), so no two disabled buttons read the same. Empty for 0, a line with nothing to
+    // refuse.
+    function refusalReason(refusal, lockout) {
+        switch (refusal) {
+        case 1:
+            return qsTr("the call has ended");
+        case 2:
+            return lockout ? qsTr("EDACS and ProVoice calls have no lockout") : qsTr("EDACS and ProVoice calls have no skip");
+        case 3:
+            return qsTr("the call has no talkgroup number");
+        case 5:
+            return qsTr("the call is addressed by callsign");
+        default:
+            return "";
+        }
+    }
+    function skipRefusalText(refusal, slot) {
+        var reason = refusalReason(refusal, false);
+        if (reason.length === 0)
+            return "";
+        return slot > 0 ? qsTr("Cannot skip on slot %1: %2").arg(slot).arg(reason) : qsTr("Cannot skip: %1").arg(reason);
+    }
+    function lockoutRefusalText(refusal, persist, slot) {
+        // A private call's target is a radio, which the decoder will not lock out as a talkgroup.
+        if (refusal === 4)
+            return qsTr("A private call has no talkgroup to lock out");
+        var reason = refusalReason(refusal, true);
+        if (reason.length === 0)
+            return "";
+        if (persist)
+            return slot > 0 ? qsTr("Cannot lock out on slot %1: %2").arg(slot).arg(reason) : qsTr("Cannot lock out: %1").arg(reason);
+        return slot > 0 ? qsTr("Cannot avoid on slot %1: %2").arg(slot).arg(reason) : qsTr("Cannot avoid: %1").arg(reason);
+    }
+
+    // What an action of slot @p slot's call acts on and is named, from one reading of that slot (issue #1036): the
+    // lead and the slot's target and refusal are read here together, as stripSpeech() reads them, never from the
+    // screen's properties above, which settle one after another within a publication; a name built from those could
+    // mix the old lead with the new call, and TalkBack speaks each rename of a focused control. @p kind is "Skip" or
+    // "Lockout"; a slot of 0 is no call.
+    function slotActionTarget(slot, kind) {
+        return metrics && (slot === 1 || slot === 2) ? metrics["slot" + slot + kind + "Target"] : 0;
+    }
+    function stripSlotOf(lead) {
+        return lead === 1 ? 2 : lead === 2 ? 1 : 0;
+    }
+    // Whether slot @p slot has a call its line shows, read from that slot's own state as stripSpeech() reads it: the
+    // strip shows only an active call (@p ended false), the hero an ended one too. A line going away within a
+    // publication (its call ended, or the lead moved to it) refuses nothing, so no refusal is spoken for a slot the
+    // line no longer shows.
+    function slotShowsCall(slot, ended) {
+        var callState = metrics && (slot === 1 || slot === 2) ? metrics["slot" + slot + "CallState"] : 0;
+        return callState === 2 || (ended && callState === 3);
+    }
+    // The hero's Skip (@p strip false, the lead's call) or the strip's (the other slot's). The strip's is unnamed while
+    // the other slot has no active call.
+    function skipActionName(strip) {
+        var lead = metrics ? metrics.leadSlot : 0;
+        var slot = strip ? stripSlotOf(lead) : lead;
+        if (strip && !slotShowsCall(slot, false))
+            return "";
+        var refusal = slotShowsCall(slot, true) && slotActionTarget(slot, "Skip") <= 0
+            ? skipRefusalText(metrics["slot" + slot + "SkipRefusal"], strip ? slot : 0) : "";
+        if (refusal.length > 0)
+            return refusal;
+        return strip ? qsTr("Skip this call on slot %1").arg(slot) : qsTr("Skip this call");
+    }
+    // The hero's Avoid TG / Lock out.
+    function lockoutActionName(persist) {
+        var slot = metrics ? metrics.leadSlot : 0;
+        var refusal = slotShowsCall(slot, true) && slotActionTarget(slot, "Lockout") <= 0
+            ? lockoutRefusalText(metrics["slot" + slot + "LockoutRefusal"], persist, 0) : "";
+        if (refusal.length > 0)
+            return refusal;
+        return persist ? qsTr("Lock out talkgroup and save") : qsTr("Avoid talkgroup for this session");
+    }
+
     component AvoidAction: OutlineButton {
         property int heroSlot: 0
         property bool running: false
-        // A private call's target is a radio, which the decoder will not lock out as a talkgroup.
-        property bool privateCall: false
+        // The talkgroup the decoder's Lock out acts on (0: none); the instance names it (screen.lockoutActionName()).
+        property double target: 0
         text: metrics.persistTgLockouts ? qsTr("Lock out") : qsTr("Avoid TG")
-        accessibleName: privateCall ? qsTr("A private call has no talkgroup to lock out") : metrics.persistTgLockouts ? qsTr("Lock out talkgroup and save") : qsTr("Avoid talkgroup for this session")
-        enabled: running && heroSlot !== 0 && !privateCall
+        enabled: running && heroSlot !== 0 && target > 0
         onClicked: commands.lockoutSlot(heroSlot === 2 ? 1 : 0)
     }
 
@@ -1701,10 +1782,11 @@ Item {
                             color: Theme.textSecondary
                         }
 
-                        // A TETRA call no party named (#773). TETRA names its parties
-                        // in the call setup, so saying the identity did not decode keeps
-                        // "TETRA call" from reading as all there is. X2-TDMA and ProVoice
-                        // never carry one and get no note. Prose, so the sans face.
+                        // A TETRA or DMR call no party named (#773, #1036). TETRA names
+                        // its parties in the call setup and DMR in its link control, so
+                        // saying the identity did not decode keeps "TETRA call" or "DMR
+                        // call" from reading as all there is. X2-TDMA and ProVoice never
+                        // carry one and get no note. Prose, so the sans face.
                         Text {
                             id: heroIdentityNote
                             fontSizeMode: Text.VerticalFit
@@ -1715,7 +1797,9 @@ Item {
                             // 74 px tall in a 34 px reservation).
                             height: screen.heroSublineHeight
                             verticalAlignment: Text.AlignVCenter
-                            readonly property bool shown: screen.heroAnonymous && screen.heroProtocol === "TETRA"
+                            // A private call no party named says so too, beside its PRIVATE tag.
+                            readonly property bool shown: screen.heroSlot !== 0 && Util.callIsAnonymous(screen.heroTg, screen.heroTgId, screen.heroSrc, screen.heroProtocol)
+                                && (screen.heroProtocol === "TETRA" || screen.heroProtocol === "DMR")
                             anchors.verticalCenter: parent.verticalCenter
                             visible: shown && heroSubline.plan.note > 0
                             width: heroSubline.plan.note
@@ -2035,10 +2119,11 @@ Item {
                     text: qsTr("Skip")
                     // Unnamed while covered or hidden (r4 F3: a lead-slot change
                     // under the session's Settings renamed it).
-                    accessibleName: navigationAllowed && visible ? qsTr("Skip this call on slot %1").arg(screen.otherSlot) : ""
+                    accessibleName: navigationAllowed && visible ? screen.skipActionName(true) : ""
                     // Idle: nothing to skip. Hidden, its place kept so the strip reads the same either way.
                     visible: !screen.stripIdle
-                    enabled: decoderHost.running
+                    // Offered only where the decoder's Skip acts (a call with a talkgroup number, not EDACS or ProVoice).
+                    enabled: decoderHost.running && screen.slotActionTarget(screen.stripSlotOf(metrics ? metrics.leadSlot : 0), "Skip") > 0
                     onClicked: commands.skipSlot(screen.otherSlot === 2 ? 1 : 0)
                 }
 
@@ -3666,6 +3751,9 @@ Item {
         readonly property bool persistTgLockouts: metrics.persistTgLockouts
         property bool menuHeld: false
         property bool menuPrivate: false
+        // What the menu's Lock out acts on (screen.otherLockoutTarget, 0: nothing) and why not.
+        property double menuLockoutTarget: 0
+        property int menuLockoutRefusal: 0
         readonly property bool heldHere: menuHoldId > 0 && menuHeld
         title: qsTr("Slot %1").arg(menuSlot)
         onPersistTgLockoutsChanged: {
@@ -3678,6 +3766,8 @@ Item {
             menuTgId = screen.otherTgId;
             menuHoldId = screen.otherHoldId;
             menuPrivate = screen.otherPrivate;
+            menuLockoutTarget = screen.otherLockoutTarget;
+            menuLockoutRefusal = screen.otherLockoutRefusal;
             menuPersist = metrics.persistTgLockouts;
             menuHeldTg = metrics.heldTg || 0;
             menuKind = screen.otherKind;
@@ -3692,7 +3782,7 @@ Item {
         readonly property double heldTgNow: metrics.heldTg || 0
         onHeldTgNowChanged: closeIfCallChanged()
         function closeIfCallChanged() {
-            if (visible && (screen.otherSlot !== menuSlot || screen.otherTgId !== menuTgId || screen.otherHoldId !== menuHoldId || screen.otherKind !== menuKind || heldTgNow !== menuHeldTg || !screen.otherActive))
+            if (visible && (screen.otherSlot !== menuSlot || screen.otherTgId !== menuTgId || screen.otherHoldId !== menuHoldId || screen.otherLockoutTarget !== menuLockoutTarget || screen.otherLockoutRefusal !== menuLockoutRefusal || screen.otherKind !== menuKind || heldTgNow !== menuHeldTg || !screen.otherActive))
                 visible = false;
         }
         Connections {
@@ -3700,6 +3790,8 @@ Item {
             function onOtherSlotChanged() { otherSlotMenu.closeIfCallChanged(); }
             function onOtherTgIdChanged() { otherSlotMenu.closeIfCallChanged(); }
             function onOtherHoldIdChanged() { otherSlotMenu.closeIfCallChanged(); }
+            function onOtherLockoutTargetChanged() { otherSlotMenu.closeIfCallChanged(); }
+            function onOtherLockoutRefusalChanged() { otherSlotMenu.closeIfCallChanged(); }
             function onOtherKindChanged() { otherSlotMenu.closeIfCallChanged(); }
             function onOtherActiveChanged() { otherSlotMenu.closeIfCallChanged(); }
         }
@@ -3713,8 +3805,8 @@ Item {
             {
                 objectName: "otherSlotAvoid",
                 text: menuPersist ? qsTr("Lock out") : qsTr("Avoid TG"),
-                description: menuPrivate ? qsTr("A private call has no talkgroup to lock out") : menuPersist ? qsTr("Lock out talkgroup and save") : qsTr("Avoid talkgroup for this session"),
-                enabled: decoderHost.running && menuSlot !== 0 && !menuPrivate
+                description: menuLockoutTarget <= 0 && menuLockoutRefusal !== 0 ? screen.lockoutRefusalText(menuLockoutRefusal, menuPersist, menuSlot) : menuPersist ? qsTr("Lock out talkgroup and save") : qsTr("Avoid talkgroup for this session"),
+                enabled: decoderHost.running && menuSlot !== 0 && menuLockoutTarget > 0
             }
         ]
         onTriggered: function (index) {
@@ -3921,8 +4013,9 @@ Item {
                 maximumLineCount: liveActions.labelLines
                 wrapMode: Text.WordWrap
                 text: qsTr("Skip")
-                accessibleName: qsTr("Skip this call")
-                enabled: decoderHost.running && screen.heroSlot !== 0
+                // Offered only where the decoder's Skip acts; disabled, it says why.
+                accessibleName: screen.skipActionName(false)
+                enabled: decoderHost.running && screen.slotActionTarget(metrics ? metrics.leadSlot : 0, "Skip") > 0
                 onClicked: commands.skipSlot(screen.heroSlot === 2 ? 1 : 0)
             }
 
@@ -3931,7 +4024,8 @@ Item {
                 objectName: "avoidButton"
                 heroSlot: screen.heroSlot
                 running: decoderHost.running
-                privateCall: screen.heroPrivate
+                target: screen.slotActionTarget(metrics ? metrics.leadSlot : 0, "Lockout")
+                accessibleName: screen.lockoutActionName(metrics.persistTgLockouts)
                 x: liveActions.inset + (3 % liveActions.columns) * (liveActions.cell + liveActions.spacing)
                 y: Math.floor(3 / liveActions.columns) * (liveActions.cellHeight + liveActions.spacing)
                 width: liveActions.cell

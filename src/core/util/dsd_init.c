@@ -9,6 +9,7 @@
 #include <dsd-neo/core/enc_lockout.h>
 #include <dsd-neo/core/events.h>
 #include <dsd-neo/core/init.h>
+#include <dsd-neo/core/key_set.h>
 #include <dsd-neo/core/keyring.h>
 #include <dsd-neo/core/opts.h>
 #include <dsd-neo/core/p25_cqpsk_dibit.h>
@@ -1458,6 +1459,7 @@ init_state_nxdn_and_dmr_defaults(dsd_state* state) {
     DSD_MEMSET(state->rkey_array, 0, sizeof(state->rkey_array));
     DSD_MEMSET(state->rkey_array_loaded, 0, sizeof(state->rkey_array_loaded));
     DSD_MEMSET(state->tetra_air_keys, 0, sizeof(state->tetra_air_keys));
+    dsd_key_set_dmr_ota(state, NULL);
     state->keyloader = 0; //keyloader off
 
     //Remus DMR End Call Alert Beep

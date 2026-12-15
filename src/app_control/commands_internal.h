@@ -56,6 +56,8 @@ int dsd_app_command_test_storage_cleared(void);
 int dsd_app_command_test_tail_padding_cleared(void);
 /* 1 when the last command the drain applied failed (a refusal, or a change it could not make), 0 otherwise. */
 int dsd_app_command_test_last_failed(void);
+/* 1 when the last command the drain applied completed (UI_CMD_APPLY_COMPLETED exactly), 0 otherwise. */
+int dsd_app_command_test_last_completed(void);
 int dsd_app_command_test_last_invalid_payload(void);
 /* 1 when the last command the drain applied asked for a change only a restart makes, 0 otherwise. */
 int dsd_app_command_test_last_restart_required(void);

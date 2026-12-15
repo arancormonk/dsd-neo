@@ -4996,7 +4996,11 @@ suite runs under this compiler.
   talkgroup: `apply_cmd_lockout_resolve_target()` refuses its lockout with a toast (issue #773), since the talkgroup
   row it would write blocks the talkgroup with the radio's number; a radio is blocked from the radio ID list.
   `dsd_call_kind` does not tell individual from group data, so a data call is locked out as a talkgroup (decided
-  limit). Skip still passes the call by (`APP_COMMAND_QUEUE`, `test_lockout_refuses_a_private_call()`).
+  limit). Skip still passes the call by (`APP_COMMAND_QUEUE`, `test_lockout_refuses_a_private_call()`). Both act
+  through `dsd_app_call_skip_target()` and `dsd_app_call_lockout_target()` (`call_view.h`), which also refuse a call
+  with no talkgroup number and a callsign family's address with a toast (issue #1036,
+  `test_skip_and_lockout_refuse_a_call_with_no_talkgroup()`). Decided limit, tracked as a follow-up: the command
+  carries only the slot, so it acts on whatever call holds the slot when the decoder drains the queue.
 - Invariant (record only unknown talkgroups, issue #708: `opts->record_unknown_only`, `--record-unknown-only`, INI
   `[recording] unknown_talkgroups_only`, `DSD_APP_CMD_RECORD_UNKNOWN_ONLY_SET`): the group and private evaluators turn
   it into the explicit record block a row's `record=off` takes (`record_allowed` 0, `DSD_TG_POLICY_BLOCK_RECORD`), so
@@ -5170,11 +5174,18 @@ suite runs under this compiler.
   (`dmr_flco_publish_kirisun_clear()`, `test_dmr_hold_kirisun_clear_lc_reaches_the_call()`). No
   other unread shape's privacy bit is read, so its LC drops only a forced fallback. From then on the hysteresis runs as before.
 
-  Decided limit (issue #1036): Hytera Over the Air Encryption ciphers the signalling a call's identity rides in, so its
-  voice LC header, embedded LC and terminator fail their check and the call is published with no identity. A
+  Decided limit (issue #1036): Hytera Over the Air Encryption ciphers the signalling a call's identity rides in, so
+  without `--dmr-hytera-ota-key` its voice LC header, embedded LC and terminator normally fail their check and the call
+  is published with no identity (a voice LC header or terminator whose clear reading happens to pass the RS(12,9)
+  check with its one-symbol correction, about 1 in 5,500, is read as clear; an embedded LC publishes a voice user's
+  identity only when its BPTC(128,77) FEC decodes and its 5-bit checksum passes, which an encrypted one rarely does,
+  although an FEC-clean one whose checksum failed still reaches the slot's live service options; a followed grant can
+  name the call). With the key, stage 1 below decrypts the header and terminator; it does not decrypt the embedded LC,
+  which is read as above. A
   ciphertext header that reads as a voice user with the privacy bit set can still mute the call on a slot that is not
   held, under the existing classifier and audio settings. The classifier is unchanged until a capture shows how those
-  calls' header bits read.
+  calls' header bits read. The frontends show such a call while its voice is fresh, as "DMR call" with "identity not
+  decoded" (see the shared call view under App Control).
 
   A DMR frame on a held slot is unknown there (`mbe_dmr_slot_judge()`, `dsd_state::dmr_enc_class_held`), with X2-TDMA's
   rule below, whatever class its privacy bit or ALG ID reads: an embedded LC whose checksum failed still sets the live
@@ -6129,6 +6140,27 @@ suite runs under this compiler.
       every file from (not all zero: several keys default to on), `dsd_user_config_apply_section()` marks a section
       present as a `[section]` header does (an empty `[analog]` acts), and `dsd_user_config_apply_key()` applies one
       `[section] key = value` through the loader's own mapper (the control API's `config_apply`)
+    - INI round trip (issue #1027 D7, `config_user.cpp`): every key the writer writes as quoted free text is one row
+      of `k_quoted_keys` (its section, field, the sources whose `[input]` writer writes it, a path or bounded flag);
+      `config_quoted_values_survive()` (save) and `render_quoted_key()` (render, `--print-config`) share it, so a save
+      refuses by name, file untouched, and the render leaves out, a value the loader would not read back
+      (`user_config_quoted_value_survives()`, which wipes its line buffer: a value may be a credential) or a path the
+      loader's expansion (`dsd_config_expand_path()`) would change, and a marked unholdable input value (replay
+      provenance, below). A new quoted key needs a row there. `digital_resample` is written by name, once from the
+      common `[input]` writer for every source (`render_digital_resample()`), from the bounded
+      `dsd_user_config_digital_resample_after()`, always, auto included; the snapshot names the policy for every input
+      (`dsd_user_config_set_digital_resample()`, as a Config > Load's retained `[input]` that names none), and the loader
+      holds an empty value as "auto". A live apply (`dsd_stage_user_config_to_opts()`) whose `[input]` names no policy
+      keeps the running one (`apply_input_config()`, its `live` flag), and the retained merge keeps it too, as every key
+      the patch does not name; a live apply naming another policy while a fixed-rate stream runs is refused whole
+      (`cfg_check_fixed_rate_resample()`, the IF audio input by its own rule). A refused `airspy_serial` (`airspy_invalid`, or a
+      session's `airspy_config_error`) renders as the marker `":"` (`dsd_airspy_config_render_refused()`); the refusal goes
+      with the serial in a merge (`merge_airspy()`, `airspy_serial_is_set`), so a patch naming a valid serial clears it.
+      The loader holds the text keys of `user_config_whole_text_capacity()` (`config_user_loader.cpp`: the device
+      names, `rtltcp_host`, the `soapy_*` text keys, `tcp_host`, `udp_addr`, the DMR port lists, the RadioReference
+      account) whole: a longer value, or a too-long line naming one, refuses the config
+      (`text_value_refuses_config()`, `DSD_USER_CONFIG_DEVICE_NAME_REFUSED`), and `validate_whole_text_entry()`
+      reports it.
     - RTL-SDR selector: `[input] rtl_serial` (the USB serial, `dsd_rtl_serial_is_valid()`) wins over `rtl_device` in
       the spec the apply builds (`format_rtl_device_field()`: `rtl:serial=<sn>:...` through
       `dsd_rtl_device_field_format()`, else `rtl:<index>:...`). A serial the rule refuses is never cut or trimmed: the
@@ -6182,17 +6214,33 @@ suite runs under this compiler.
       checked first on the `[input]` its merge would leave
       (`dsd_user_config_retained_input_patched()`, `cfg_check_retained_stream_patch()`): one that leaves a raw I/Q
       stream whose keys build no spec, or whose RATE no plan takes, is refused before anything changes, as the next start
-      would refuse the save. An `[input]` that is a file input of a non-file spec
-      (`dsd_user_config_file_path_is_input_spec()`) is never retained. The RTL-SDR row that returns a PCM session to the
-      replay it left retains the snapshot of the input it leaves (`ui_input_left_for_replay()`);
-      `dsd_app_drain_cmds()` drops the copy after any command that left the replay. The UI snapshot copies it
-      (`dsd_user_config_copy_retained_input()`, only when it changed) so the terminal's Save writes it too.
+      would refuse the save; so is one, in both pre-change passes, that leaves any `[input]` no config can start
+      (`dsd_user_config_input_unstartable_reason()`: a file input whose `file_path` names an input, a stream or IF
+      input whose keys build no spec, an IF the sound card cannot convert, an IF key or value no config can hold, a
+      value the snapshot could not hold whole, an Airspy setting other than the serial that the rules refuse), or
+      that newly makes a refused `rtl_serial` or `airspy_serial` the selector the saved `[input]` opens
+      (`dsd_user_config_merged_selector_refused()`, against the selection held before; a selector refused already
+      stays), issue #1027. A patch that names its own device replaces the replay and is not judged on the saved one.
+      The settle uses the checked variants (`dsd_user_config_retain_input_checked()`,
+      `dsd_user_config_merge_retained_input_checked()`: kept, not startable, out of memory); one the checks missed fails
+      the apply as one in part. `dsd_user_config_retain_input()` keeps its contract (declining is success). An
+      `[input]` no config can start is never retained. The RTL-SDR row that returns a PCM session to the
+      replay it left retains the snapshot of the input it leaves (`ui_input_left_for_replay()`), copied before it
+      switches; `dsd_app_drain_cmds()` drops the copy after any command that left the replay. An input value the
+      snapshot could not hold whole (issue #1027 B22, B27: `snapshot_copy_whole()` leaves the field empty and sets its
+      `DSD_USER_CONFIG_UNHOLDABLE_*` bit in `input_unholdable`) makes the session's own save refuse it by name
+      (`dsd_user_config_unholdable_key()`), and is never retained (`input_is_unstartable()`): the row refuses the
+      return to the replay naming the key, as it does when the copy cannot be allocated, the input unchanged; the rest
+      of the snapshot stays whole for the next-start checks. The UI snapshot copies the retained `[input]`
+      (`dsd_user_config_copy_retained_input()`, only when it changed) so the terminal's Save writes it too; a copy that
+      cannot be allocated sets the snapshot's `config_snapshot_unsavable`, which `dsd_app_config_save()` refuses, and
+      the consumer copies again.
       `--validate-config` refuses a file input whose `file_path` is a spec kind no config can start
       (`k_file_path_spec_kinds` in `config_user_validation.cpp`: `iqreplay:`, and `iqtcp:` / `iqudp:` and `ifaudio`,
       which have a source of their own, and a name starting with `-` that is not `-`, issue #1037; a live apply refuses
       `-` too, `cfg_live_file_path_refusal()` in `app_command_queue.c`, also for a sourceless patch merged into a
       retained file input). A receiver's IF audio source (issue #947, `DSDCFG_INPUT_IFAUDIO`):
-      `if_device` (held as `pulse_source`: a refused name fails the load, `is_device_key()`; a save of one the INI cannot
+      `if_device` (held as `pulse_source`: a refused name fails the load, `user_config_whole_text_capacity()`; a save of one the INI cannot
       hold fails), `if_freq`, and the IF settings `if_hz` / `if_spectrum` / `if_channel` (`dsdneoUserConfig::if_settings`,
       applied to `dsd_opts::real_if` and saved for this source only), each with an `_is_set` flag the retained-input
       merge reads from an `ifaudio` patch (`k_if_input_keys`), so a patch naming a default applies it. The five keys
@@ -6215,6 +6263,29 @@ suite runs under this compiler.
       once staging would leave it (`cfg_if_audio_monitor_refused()`, the front end's own check, a reset to the default
       width included); one that
       keeps them applies, with its squelch. While another input runs, a config selecting `ifaudio` is refused. The
+      IF audio input's restart rule answers before the generic remedies (issue #1027): the running-radio refusal of a PCM
+      `[input]` (`cfg_check_input_over_running_radio()`) skips while the IF audio input is the input, running or
+      stopped, and an IF audio `[input]` (`cfg_check_if_audio_input()`) is judged on its spec, IF and backend first
+      (a restart cannot cure those), then the restart rule, then a scan's "stop the scan first"; an I/Q stream
+      `[input]` keeps its own order. An IF it does not name falls back on the running IF only while the IF audio input
+      is the input, else on the next start's defaults, never a replay's `--if-*`. With the input selected but stopped
+      (no stream to ask), every analog width is held to the band its IF carries at the rate it is planned to
+      (`svc_if_audio_planned_band_refusal()`: the stream's start check `rtl_stream_analog_fits_band()` with the raw
+      configured width, 0 included, so the default filter and `DSD_NEO_CHANNEL_LPF` count; Analog entry plans the
+      ordinary rate, not TETRA's): the RTL-SDR row that reopens it, a config load (`cfg_if_audio_monitor_refused()`),
+      `svc_check_analog_bandwidth()` before its width-0 return (the width commands), Analog entry with no width, and
+      `RTL_SET_BW` before it stores anything; a `RTL_SET_BW` whose open fails puts the bandwidth back
+      (`ui_cmd_handle_rtl_set_bw()`). During an I/Q replay that keeps a loaded IF audio `[input]` for its saves, the
+      config the session would save is dry-run at every run's start in the engine, once its setup resolved the input,
+      with or without a frontend and afresh on a reused state (`dsd_config_composition_judge_start()`), and after every command and every setting put back
+      (`cfg_judge_saved_composition()`), through the save's own check (`dsd_user_config_if_monitor_refused()`: the IF
+      band and the planned rate's realizability, which `dsd_user_config_save_atomic()` shares, so Save and Save As refuse
+      the same); nothing is refused, and while it fails `dsd_state::config_composition` holds the exit autosave
+      (`autosave_user_config()`, a reason beside the load guard; bootstrap clears it). `dsd_config_composition_judge()`
+      (runtime) sets the hold and logs each change; app-control adds one toast when the hold starts and one when a change
+      lifts it (after the command's or the put-back's own message), and the first drain shows a hold the start judged
+      (`dsd_state::config_composition_unshown`). A lift while the load guard still holds the exit autosave says only that
+      a save works again. The
       start and `--print-config` refuse an IF it cannot convert and a width certain to exceed the band
       (`bootstrap_refuse_if_audio_settings()`, `dsd_if_audio_band_width_refusal()`, which `--validate-config` asks
       too); a recording's replay (`--iq-replay-if`, `--iq-info`) starts from the replay defaults, never the config's
@@ -7245,17 +7316,33 @@ suite runs under this compiler.
     at. Tests:
     `CORE_AUDIO_INPUT_RATE`, `CORE_AUDIO_INPUT_SWITCH`, `CORE_AUDIO_OPEN_INPUT`, `APP_COMMAND_QUEUE`.
   - Session input failure latch (`include/dsd-neo/runtime/input_failure.h`, `src/runtime/input_failure.c`): the last
-    failure of the session's input, kind and native code (`dsd_input_failure_report()`; `dsd_input_failure_clear()`
-    at the session's start and when an Airspy opens or an rtl_tcp server connects), which
-    `dsd_engine_run_with_lifecycle()` reads at the end to return 1 after a device failure. A mutex guards it, since
-    device threads report. `dsd_input_failure_generation()` counts its writes, a clear included, so a caller can tell
-    that something wrote the latch even when the write repeats the failure latched (the rollback restart,
-    `svc_rtl_restart_recovery_locked()`). Beside the latch, the committed receiver ending
-    (`dsd_input_failure_commit_receiver_end()`, `dsd_input_failure_receiver_ended()`; cleared only by
-    `dsd_input_failure_clear()`, and not counted by the generation): set only by the radio path that ends a session for
-    its USB receiver, when it raises the exit flag. The latch alone is not that fact, since a path that recovers may
-    write and restore it (an Airspy reconfigure that fails, rolls back and keeps streaming). Tests:
-    `RUNTIME_INPUT_FAILURE`, `IO_RTL_READER_EXIT`, `IO_USB_PROGRESS_MONITOR`.
+    failure of the session's input, kind, native code and provenance, which `dsd_engine_run_with_lifecycle()` reads at
+    the end to return 1 after a device failure, a replay's file failure or a CONFIGURATION failure that is not an
+    open's (a restored rate that cannot run the analog filter). A mutex guards it, since device threads report.
+    Provenance (issue #1027): a failed open reports with `dsd_input_failure_report_open()` (USB, rtl_tcp connect and
+    resolve, Airspy, IF audio and I/Q stream opens, the startup TCP audio connect, the file, pipe and symbol-input opens
+    in `dsd_audio.c`), and every successful device, server or stream open calls `dsd_input_failure_open_succeeded()`,
+    which clears only such an open failure (rtl_tcp once its header is read and the connection published or released
+    to the reader; a switch to a PCM input with no radio stream behind it, `svc_switch_input_request()`). Every other
+    write (`dsd_input_failure_report()`: a stream or reader that failed, a replay read failure, a restore after a
+    refused retune, a post-open wedge in an Airspy start or a stream start) holds until the session's reset
+    (`dsd_input_failure_clear()`, at the engine's and the bootstrap's start) against every later write, which is
+    refused and not counted. A cancelled open (a stop or exit during an I/Q stream's or rtl_tcp's resolve, connect,
+    header or release; `dsd_iq_net_open_error::cancelled`) reports and clears nothing. `dsd_input_failure_generation()`
+    counts the accepted writes, so a caller can tell that something wrote the latch even when the write repeats the
+    failure latched. The rollback restart (`svc_rtl_restart_recovery_locked()`) reads the record whole
+    (`dsd_input_failure_get_record()`) and puts the failure from before the change back with
+    `dsd_input_failure_restore_if_unchanged()`: only over the change's own write, read before its stop, and its
+    failed-restart fallback in the same locked step. The receiver ending (`dsd_input_failure_report_receiver_end()`,
+    `dsd_input_failure_receiver_ended()`; cleared only by `dsd_input_failure_clear()`) is published with its failure
+    in one write by the radio path that ends a session for its receiver, when it raises the exit flag; a non-open
+    failure latched before it keeps its kind and code. Limits: a create that opens and then a stream start that fails
+    without reporting (input ring sizing, the demod thread) leaves the latch clear, so the quit exits 0 while the
+    row's failure toast shows, as for an Airspy; a restart or switch queued while a replay that could not be read is
+    still draining stops that replay, and the exit status stays 1, since its read failure is not an open's. Soapy and
+    replay creates report nothing when they fail. Tests: `RUNTIME_INPUT_FAILURE`, `IO_RTL_READER_EXIT`,
+    `IO_USB_PROGRESS_MONITOR`, `IO_RTL_TCP_RECONNECT`, `IO_NET_IQ_STREAM`, `IO_IF_AUDIO`, `UI_MENU_SERVICES`,
+    `ENGINE_RUN_SETUP`.
 - Build files: `src/runtime/CMakeLists.txt`
 - Config docs: `docs/config-system.md`, `docs/radioreference-import.md`
 
@@ -8802,7 +8889,8 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
   is refused before the command does anything, a scan scope's suspend included (`cfg_check_input_over_running_radio()`
   through `config_refused_over_running_radio()` at the top of `apply_cmd()`; the command's recording outcome reads as
   failed), toasting `Refused: this config selects <input> while the radio runs; use Switch source, or stop the receiver
-  first`. A config apply never switches the input type, so that `[input]` would leave
+  first`. A receiver's IF audio input is excluded: its own restart rule refuses the config, running or stopped
+  (issue #1027). A config apply never switches the input type, so that `[input]` would leave
   `audio_in_dev` naming an input that does not run; refused, `audio_in_dev` always names the running receiver while a
   radio runs, which every restart, rollback and device change reopens. A radio `[input]` builds a spec, which reopens
   the receiver when it differs from the running one, or builds none (an RTL-SDR source without `rtl_freq`), applying
@@ -9031,7 +9119,30 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
   identity reads idle, except on the
   protocols whose identity-less voice is a real transmission: X2-TDMA, ProVoice, analog, and TETRA, which publishes a
   call only from a CRC-checked carrier and publishes speech no D-SETUP named, and a direct mode DM-2-C call (whose
-  security class encrypts every identity), as a voice call with no parties (issue #773). The Qt hero and second-slot
+  security class encrypts every identity), as a voice call with no parties (issue #773). A DMR call whose IDs could
+  not be read (issue #1036: over-the-air encryption, a RAS call without `-F`, a missed header and embedded LC, late
+  entry before the embedded LC) reads ACTIVE while `dsd_call_snapshot_anonymous_voice()` (`call_state.h`) calls it
+  fresh: an active identity-less DMR epoch with decoded voice whose last frame is at most
+  `DSD_CALL_ANONYMOUS_VOICE_FRESH_S` (the 0.5 s reacquire window) old at the caller's one decode-clock sample. DMR
+  voice reaches the vocoder only through the colour-code voice gate (`dmr_confidence_voice_slot_open()`), and the
+  vocoder marks the media before muting, so a held-class muted frame counts and a receive-refused one opens nothing.
+  Stale, or ended for any reason, it reads idle: no ended hold. `identityless` marks a shown line naming no party
+  (that call and the exemptions above; analog reads 0). Decided limits: after a missed terminator a later
+  identity-less transmission on the slot reuses the stale epoch and shows its earlier start (history merges the same
+  way); a false voice sync on a still-open gate, or burst F voice decoded after its own LC sent the receiver back to
+  the control channel, shows "DMR call" for that burst plus at most 0.5 s; media carries no protocol, so another
+  decoder's media refresh on the slot (an unchanged followed P25 assignment's voice activity, reachable only if DMR
+  voice replaced the P25 epoch on that slot; `P25_VOICE_RESUME_IDENTITY`) keeps it fresh, stale within 0.5 s after
+  that stops; the live line does not predict history. The same view says what Skip and Lock out act on
+  (`dsd_app_call_skip_target()`, `dsd_app_call_lockout_target()`, issue #1036 B1/B4): the active call's target (over
+  the air, else the policy's) within 32 bits, Skip also with a source within 32 bits, or 0 with a
+  `dsd_app_call_action_refusal`: ended, EDACS and ProVoice (`DSD_SYNC_IS_EDACS()`), no talkgroup number, a callsign
+  family's address (`dsd_tg_protocol_names_by_callsign()` in `tg_hold.h`: M17, D-STAR, YSF), and a private call for
+  Lock out. The handlers in `app_command_queue.c` decide by them and toast the no-talkgroup and callsign refusals (4 s,
+  as the private one); the view carries `skip_target`, `lockout_target`, `skip_refusal` and `lockout_refusal`, which Qt
+  exposes as `slotNSkipTarget`, `slotNLockoutTarget`, `slotNSkipRefusal` and `slotNLockoutRefusal`, and the hero's and
+  strip's Skip and Avoid TG / Lock out are enabled only on a target, disabled naming their action and the reason. The
+  Qt hero and second-slot
   strip, the Android notification, the API `call` feed and the terminal's TETRA call block
   (`ui_format_tetra_call_lines()`) read it; the terminal's P25/DMR slot rows do not -- they read the
   call-state snapshot directly because they mix the call with per-slot decoder state (burst type, payload crypto,
@@ -9464,6 +9575,9 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
   canonical call starts reset the affected slot. Qt publishes one `qualityChanged`
   group, and the terminal average helpers wrap the same arithmetic. Counts are
   corrected errors per voice frame, not BER; 0/0 FEC ratios are invalid.
+  `dsd_app_p25_quality_from_state_at()` takes the caller's decode-clock sample (Qt's refresh, the API update) and gives
+  no last-frame errors for a DMR call no identity names once `dsd_call_snapshot_anonymous_voice()` calls it stale, as
+  the call view stops showing it; the plain function reads the clock itself.
 - Android notification record: `include/dsd-neo/app_control/notification_status.h` and
   `src/app_control/notification_status.c`. The snapshot publishers (`ui_snapshot.c`, `ui_opts_snapshot.c`) feed it
   through `dsd_app_notification_publish_state()`/`_publish_opts()`, which stay dormant until a reader has called
@@ -9476,8 +9590,34 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
   center_freq_hz, lead_slot, audible_stamp in unsigned decimal, audible_age_ms in signed decimal with -1 for none), then
   14 fields per slot (state, name, tg_text, src_text, tg_id, enc, algid, kid, elapsed_ms, emergency, priority, kind,
   tg_label, protocol_label; issue #773 added the last three so the notification headlines a private call and a call no
-  party named as the Qt hero does, `SlotCall.headline` in `DecoderStatus.kt`). Text
+  party named as the Qt hero does, `SlotCall.headline` in `DecoderStatus.kt`). On an encrypted line the record's
+  `algid` and `kid` are what a display may show (issue #995): `algid` the algorithm in use (`alg_known`: a received,
+  forced or inferred ALG ID; 0 where none is), `kid` the key ID the call's own messages named (`shown_kid`, a named 0
+  included) or -1 where none did, each independent of the other; every other line carries `algid` 0 and `kid` 0, and
+  the struct keeps the raw working values for the API. `SlotCall.shownAlg` /
+  `shownKid` render them independently (`DecoderService.cryptoParts()`). Text
   fields have control characters replaced with spaces, and a record that does not fit is dropped (0), never truncated.
+  Expiry (issue #1036 B3): the record is published only while the decoder runs, so a stalled input would keep a line
+  the view no longer shows. The view also reports each shown line's deadline (`src/app_control/call_view_internal.h`,
+  `app_slot_call_view_expiry()`): an ENDED line's at `ended_m` plus the hold, gone at it; an anonymous DMR line's at
+  its last voice frame plus `DSD_CALL_ANONYMOUS_VOICE_FRESH_S`, gone strictly after it. The live view
+  (`dsd_app_call_line_state()`, `dsd_call_snapshot_anonymous_voice()`) compares against the same sums, so the live and
+  the cached line agree at every sample. The cache keeps them beside the record, replaced by every state publish and
+  cleared by a reset. `dsd_app_notification_get_at(out, now_m)` applies them under the lock (`get()` reads
+  `dsd_decode_now_mono_s()` under the lock, and `dsd_app_notification_get_sampled()` also returns that reading): a
+  line past its deadline becomes the idle line, the lead is chosen again, the remaining active lines' `elapsed_ms` run
+  to `now_m` (ended ones stay frozen) and the revision advances once, on the cache, so every reader sees the same
+  record and an earlier `now_m` restores nothing; each copy also carries its active lines' `elapsed_ms` up to its own
+  read (never back), so a reader that consumed an expiry does not leave the next one's chronometer behind. Lines
+  expire whatever the receiver follows. Decided limit: during an input stall on a followed voice channel, once the
+  last call expires Android's frequency line (`DecoderService.frequencyPart()`) reads the control channel though the
+  receiver is still on the voice channel, as it does after a state publish during DMR hangtime once a stale or ended
+  anonymous call's lead goes, or a named call's after its hold. Decided limit, tracked as a follow-up: `vc_freq_hz`
+  (`dsd_app_vc_freq()`) is no proof of a follow. Parked on a Hytera XPT rest channel (an XPT site status raises
+  `trunk_is_tuned` there) after a grant decoded for display only, or within a recent-activity row's life, it can name a
+  channel the receiver never followed, and Android's frequency line shows it beside the lead. A named lead could
+  always do this; a DMR call no identity names, which can now lead, does the same. No follow detection is added on the
+  notification side.
   `nativeNotificationStatus()` in `android/dsdneo_jni.cpp` is its one caller, from the Android service's status poll and
   `ScreenSupport`'s synchronous samples, and `DecoderStatus.kt` parses the record; change both together, the version
   included. The audible pair (issue #574) is not stored by the publishers: every `get()` reads it afresh from one
@@ -9488,7 +9628,9 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
   the service re-posts the notification only when what it shows changed, while every running poll tick still feeds the
   screen policy (see "Android screen modes" under Build Targets). Tests: `APP_CONTROL_NOTIFICATION_STATUS` (the v4 field
   order, the pair before any audio and after a note, the unsigned stamp, the reset, only `encode()` arming, the kind,
-  labels and protocol of private and identity-less calls), and `ANDROID_DECODER_STATUS_JVM`, which parses the same
+  labels and protocol of private and identity-less calls, the expiry boundaries, a followed channel holding no expired
+  lead, hangtime publications, the copy's elapsed time, the evidenced key ID and the algorithm in use, and expiry
+  under concurrent readers), and `ANDROID_DECODER_STATUS_JVM`, which parses the same
   golden v4 record, rejects v3, and pins the headline rules.
 - Build files: `src/app_control/CMakeLists.txt`
 
@@ -9516,7 +9658,11 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
     `call` slots carry `analog_mode` (`nfm`/`am`/`unknown` on an analog call, `""` on any other; issue #667), the
     row's in its fingerprint; the slot's is read off the call snapshot, as `frequency_hz` is. While an authenticated
     client is connected it also encodes the call/status/system/metrics/quality records every 250 ms (cached for
-    `get`). The cache (those records and the scan avoid copy below) only ever holds the current run as a client sees
+    `get`), sampling the decode clock once per update for the call, status, system and quality records (issue #1036:
+    the clock is read with the copy of the notification record under its lock, `dsd_app_notification_get_sampled()`,
+    and the call and quality records are built from the live state at that reading, so neither a freshness boundary
+    crossed while the update is built nor another reader expiring the record meanwhile can split them; status is still the notification publisher's last publish
+    and can lag `call` by one publish). The cache (those records and the scan avoid copy below) only ever holds the current run as a client sees
     it: the first publish that finds no client drops it all (nothing refreshes it then) and makes the next publish
     with a client run the update at once, and a publish from a new state instance (a restarted decoder) drops it and
     runs the update at that publish (one flag test per publish without clients, one instance compare with them), so
@@ -13496,7 +13642,8 @@ Key public headers:
     timeout. Callbacks run on the reader thread with no reader lock held; a RECONNECT or RESUME event comes before the
     first sample after it, which is where the stream boundary belongs. TCP: the carry of a partial sample survives a
     stall and is discarded at a reconnect; a loss reconnects forever, resolving again at every attempt, the first at
-    once and then 0.2 s x attempt (cap 2 s) in 20 ms slices; a connection that ends before it delivers a sample does not
+    once and then 0.2 s x attempt (cap 2 s, `dsd_iq_net_backoff_wait_ms()`, the attempt count stopping at the cap) in
+    20 ms slices; a connection that ends before it delivers a sample does not
     reset the attempt count, so a server that accepts and closes is backed off. UDP: datagrams must hold whole samples
     (others dropped whole, one warning per run naming the packet size, and a KNOWN_LOSS event when from the locked
     sender); empty datagrams are ignored and are no sign of life; the first valid sender is locked and others dropped
@@ -13589,14 +13736,18 @@ Key public headers:
     name "the receiver's IF"), and the auto squelch's floor is keyed by the IF settings too. `rtl_if_audio_create()`
     builds the converter and starts the reader thread, which makes the first open (48 kHz 16-bit stereo, else one mono
     open; `dsd_audio_params::exact_device`; a backend with no loss count fails it) and hands its result back before
-    the create returns: a device that does not open fails the start (exit 1 at startup). The reader then holds the
-    device until `rtl_if_audio_start()` (the backend reader's start) lets it write.
+    the create returns: a device that does not open fails the start (exit 1 at startup), reported as an open's failure,
+    and one that opens takes back an earlier open's failure (`dsd_input_failure_open_succeeded()`, issue #1027); a
+    cancelled open does neither. The reader then holds the device until `rtl_if_audio_start()` (the backend reader's
+    start) lets it write.
   - Read loop, on the reader thread, which owns the device, the converter and the ingest: `dsd_audio_read_held()`
     with recover 0 (never a blocking read), a 5 ms wait between empty polls that a stop ends (a condition variable);
     the loss count (`dsd_audio_input_loss_count()`) after every poll, an empty one included. A read that fails, or a
     count that moved, drops that read's frames, closes the device (dropping what it still holds) and reopens it at
     once, then after `DSD_IQ_NET_BACKOFF_STEP_MS` more per attempt of the outage up to `DSD_IQ_NET_BACKOFF_MAX_MS` (an
-    open whose first read fails counts; the first audio accepted ends the outage), quietly. A handle's count starts at
+    open whose first read fails counts; the first audio accepted ends the outage), quietly: the wait and the count are
+    the I/Q stream's saturating ones (`dsd_iq_net_backoff_wait_ms()`, `dsd_iq_net_backoff_next_attempt()`), and a test
+    sees each wait asked for (`rtl_if_audio_test_set_backoff()`). A handle's count starts at
     0, so one already moved at the first poll is a loss too. One
     log line when it went down and one when audio came back; the outage (unavailable, `REOPENING`,
     `rtl_stream_input_level_reset()`, `No input`) is published before the handle's close, whose host call may block.
@@ -13625,11 +13776,13 @@ Key public headers:
     no input after 2 s without audio, reopening, stopped) with the open device's channels, one value for both.
   - Carrier identity: `carrier_source_key_fixed_stream()` keys it by its canonical spec (the device and FREQ);
     `dsd_engine_setup_parse_if_audio_input()` makes it a radio input on FREQ before the startup's squelch checks, and
-    `note_iq_stream_started()` puts the receiver on FREQ, or 0. A switch away from it to any input (Pulse, a file, UDP,
-    TCP audio: every app-control switch goes through `svc_switch_input_request()`, `svc_tcp_connect_audio()` too)
-    stops and joins it first (an IF reader left behind a file or TCP input would still hold the card), once the
-    request passes the checks that need no device (`dsd_audio_switch_input_check()`); a new input that does not open
-    then leaves none (`DSD_AUDIO_INPUT_LOST`, one boundary), which the RTL-SDR row reopens; so does a radio row
+    `note_iq_stream_started()` puts the receiver on FREQ, or 0. A switch away from it to any input (Pulse, a file, UDP:
+    every app-control switch goes through `svc_switch_input_request()`) stops and joins it first (an IF reader left
+    behind a file or TCP input would still hold the card), once the request passes the checks that need no device
+    (`dsd_audio_switch_input_check()`). TCP audio connects first, within its bound (`svc_tcp_connect_audio()`): a
+    connection that fails changes nothing and the IF input runs on, and one that connects goes through the same switch,
+    which stops and joins the IF input before the input switches. A new input that does not open then leaves none
+    (`DSD_AUDIO_INPUT_LOST`, one boundary), which the RTL-SDR row reopens; so does a radio row
     (Airspy, RTL-SDR) whose destination does not start once it stopped the IF input (`ui_radio_row_start_locked()`,
     no rollback). The reader starts the audio backend on the creating thread (`rtl_if_audio_ops::init`) and holds the
     thread's audio state, a COM apartment on Windows, for its life (`dsd_thread_audio_enter()`). That row's way back from a
@@ -14449,10 +14602,10 @@ Notes:
   `name_too_long` (empty name), which the terminal chooser and the startup picker list as not selectable. The config
   keys hold the name literally. A config naming a longer one, or whose device key sits on a line the reader drops whole
   (its first token read, `dropped_line_refuses_config()`), fails the whole load with
-  `DSD_USER_CONFIG_DEVICE_NAME_REFUSED` (`device_value_refuses_config()`; includes and profile overlays too, and
+  `DSD_USER_CONFIG_DEVICE_NAME_REFUSED` (`text_value_refuses_config()`; includes and profile overlays too, and
   `dsd_user_config_apply_key()` refuses the key): startup stops (`bootstrap_handle_failed_user_config_load()`; a
   `--validate-config` run validates instead), a live load submits nothing (`dsd_app_config_load_submit()`). A save of
-  a name the loader would not read back unchanged (`user_config_device_name_survives()`: a line break, a `#` or `;`
+  a name the loader would not read back unchanged (`user_config_quoted_value_survives()`: a line break, a `#` or `;`
   outside quotes on the written line, or no terminator within the field) fails before the file is touched
   (`dsd_user_config_save_atomic()`). An empty `PULSE_OUT_SET` name is the default device, as for the input.
 - Network audio/input backends live in `src/io/audio_backends/` (`udp_input.c`, `tcp_input.c`, `udp_audio.c`,
@@ -14568,6 +14721,12 @@ Build files: `src/io/CMakeLists.txt` (defines radio/audio/control subtargets)
   HURDLE block encryption it runs on, ported from the pinned TETRA_crypto `taa1.c` / `hurdle.c` (Apache-2.0, see
   THIRD_PARTY.md) byte by byte: upstream reads words through byte pointers and picks a bit order by host byte order, so
   it is not compiled. `TETRA_CRYPTO` pins both directions to upstream's vectors.
+- `hytera_ota.c` / `<dsd-neo/crypto/hytera_ota.h>` is Hytera OTA Encrypt on a 96-bit DMR signalling burst
+  (`dsd_hytera_ota_decrypt96()` / `_encrypt96()`, `dsd_hytera_ota_schedule_init()`), derived from dsd-fme (ISC, see
+  THIRD_PARTY.md): a stateless function of the 16-octet key and the burst, with an RC4 of its own that wipes its
+  permutation; the schedule and every key-bearing buffer are wiped before return. The decrypted burst carries its own
+  standard check, the only evidence the key was right. `HYTERA_OTA` pins the schedules and the published known-key
+  vectors of both public test keys.
 - `backup_seal.c` / `<dsd-neo/crypto/backup_seal.h>` seal and open passphrase-protected backups (scrypt + AES-256-GCM,
   issue #580). The 64-byte header is the GCM AAD. Seal and open both accept only log2(N) 14..17, r 8 and p 1..4, so an
   untrusted file cannot demand more scrypt memory than that. `dsd_backup_check_header()` judges a header from its first
@@ -16511,6 +16670,23 @@ Private per-protocol modules worth knowing about:
   with or without `-F`). Decided limit: the decoder is iterative, correct-or-reject; a RAS burst with more than 4
   errors, or one of the few-error patterns it carries beyond 4, is a failure. Tests: `DMR_RAS_SIGNATURE`,
   `DMR_DBURST_PROFILE`, `DMR_EVENT_CRC`, `DECODE_IQ_DMR_T3_RAS_CC`, `DECODE_IQ_DMR_T3_RAS_CC_KEYED`.
+- Hytera OTA Encrypt, stage 1 (`dmr_dburst.c`, `dmr_dburst_try_hytera_ota()`; key `--dmr-hytera-ota-key`). The key is
+  session material in `dsd_state::dmr_hytera_ota_key` / `_present`, beside the TETRA air keys and outside every UI
+  snapshot copy range (static-asserted in `ui_snapshot.c`); `dsd_key_set_dmr_ota()` is its only writer, and
+  `dsd_key_state_secure_wipe()` wipes it. Key sets, scan rows, global key replacement and `--no-decryption-keys` never
+  touch it; `dsd_runtime_bootstrap()` clears it at its start and on every return that starts no session. Without a key
+  the burst path pays two flag tests: the key's presence, before any other work, and the status line's ` (OTA)` tag.
+  With one, a voice LC header (0x01) or terminator (0x02) whose BPTC decoded with R 0 and whose every clear reading
+  failed (the RS check with its one-symbol correction; for a header also the Hytera Enhanced checksum `dmr_flco()`
+  reads) is decrypted into storage of its own and adopted only when the result passes the exact RS(12,9) syndrome
+  (`CheckFullLinkControlCrc()`): octets, bits and check fields together, `crc_correct` set before
+  `crc_original_validity` is saved, the status line tagged ` (OTA)`. From there it is an ordinary checked LC. A RAS
+  candidate (R != 0) and every other burst type are never decrypted; PI, CSBK, data headers, the embedded LC and SB/RC
+  are not decrypted (stages 2 and 3): they reach their readers as received. A wrong key passes the 24-bit check for
+  about one word in 2^24, deterministically. `--dmr-debug-burst` / `-Q` beside `-Z`'s decrypted payload is known
+  plaintext (docs/cli.md). Tests: `DMR_HYTERA_OTA`, `DMR_DBURST_PROFILE`, `DMR_DATA_HEADER_AIR` (cold start),
+  `ENGINE_HYTERA_OTA_SYNC_LOSS`, `DMR_SYNTH_HYTERA_OTA_*`, `CORE_KEY_SET`, `CORE_KEY_DIRECT`, `RUNTIME_CLI_PARSE`,
+  `UI_QT_DIAGNOSTICS_LOG`, `APP_CONTROL_SNAPSHOT_EVENT_HISTORY`.
 - RAS keyed check (`src/protocol/dmr/dmr_ras_mac.{c,h}`). The check a RAS system puts in place of the standard one,
   under the one default access key Capacity Max systems have been seen to use (`DMR_RAS_MAC_DEFAULT_KEY`; where it
   comes from, and whether every Capacity Max system or any other RAS system uses it, is not known). The key's top
@@ -23103,8 +23279,11 @@ Qt Quick frontend (`src/ui/qt`):
   `UI_QT_QML_CALL_LISTS` (`tst_monitor_tetra.qml`, `tst_wizard_decode_chip.qml`), `UI_NCURSES_PRINTER_HELPERS`.
 - `dsd_app_lead_slot()` in `app_control/call_view.c` selects the earliest exact start among identified active
   calls for the Monitor hero, its quality row and the Android notification. Later calls on the other slot do not
-  displace it. Exact ties prefer the lower slot; when no call is active, the lowest ended slot wins. An earlier
-  call gaining identity late takes the headline using its original start.
+  displace it. An active call naming no party (`dsd_app_slot_call::identityless`, issue #1036) ranks after every
+  named active call, whatever the starts, and among such calls the earliest start leads. Exact ties prefer the lower
+  slot; when no call is active, the lowest ended slot wins. An earlier call gaining identity late takes the headline
+  using its original start; a DMR call joined mid-transmission reads "DMR call" until its embedded LC names it, then
+  its name with its original start (decided).
 - Second-slot strip (`otherSlotPanel` in `qml/MonitorScreen.qml`): shown while `MetricsModel::twoSlotCarrier` holds or
   the non-hero slot has an active call, so on a two-slot carrier the other slot's calls never move what is below it.
   Idle, it reads "SLOT N · idle" (slot 2 with no call or slot 1 leading, slot 1 with slot 2 leading), and Skip and More
@@ -23113,13 +23292,20 @@ Qt Quick frontend (`src/ui/qt`):
   `ID <n>` for a known nonzero target, else `Private call`, never a service or channel name -- with a `PrivateTag.qml`
   (the ENC/EMERGENCY tag metrics, neutral `Theme.privateBorder`) leading the hero subline before `SRC ...`, or beside
   the strip's identity; a call no party named (no target text or id, no source, a `slotNProtocolLabel`) by
-  `<protocol> call`, TETRA alone adding "identity not decoded" (`heroIdentityNote`). The hero's channel shows
+  `<protocol> call`, TETRA and DMR (which name their parties in the call setup and the link control) adding "identity
+  not decoded" (`heroIdentityNote`; Android's `SlotCall.kindTags`), a private call that named neither party too, beside
+  its PRIVATE tag. The hero's channel shows
   whenever it differs from the headline. The Android notification applies the same rules (`SlotCall.headline`). The
   painted hero headline
   (`heroHeadlineText`, a Canvas, out of the tree) is read by the hero, whose accessible name leads with it. On a
   private call the actions name the radio: **Hold** (the strip menu's **Hold radio n**) holds it, as the decoder's hold
   matches either party of a private call, and **Avoid TG**/**Lock out** are disabled, since the decoder refuses a
-  lockout whose target is a radio (below).
+  lockout whose target is a radio (below). Skip and Avoid TG / Lock out follow `slotNSkipTarget` and
+  `slotNLockoutTarget` on every call (issue #1036 B1): disabled where the decoder would act on nothing, each with an
+  accessible name naming its action, the strip's its slot too, and the reason (`skipRefusalText()`,
+  `lockoutRefusalText()`), except a private call's Lock out, which keeps "A private call has no talkgroup to lock out"
+  on the hero and the strip in either mode (D5); the Spectrum
+  screen's call label names the first active call that has a target text (B2).
   The strip and the hero's subline are one line each at any width and text size (issue #901 B6/B10), of the heights
   they always had (the strip `max(56, its line boxes and tags + 8)`, 56 up to text 2.0; the hero's from its fixed
   lines), and what does not fit is left out in a fixed order, the first item that does not fit ending the run so a
@@ -25049,7 +25235,8 @@ Qt Quick frontend (`src/ui/qt`):
   avoid without changing rows. **Skip** submits `DSD_APP_CMD_SKIP_SLOT`, arms the core call-skip ledger and leaves
   the call without changing rows or saving. P25 group skips refresh while the receiver sees the call and expire
   at `DSD_TG_CALL_SKIP_QUIET_S` of quiet or `DSD_TG_CALL_SKIP_MAX_AGE_S` from the press; private and non-P25 skips
-  use the fixed quiet-window duration from the press. ProVoice has no skip. The active policy context retains
+  use the fixed quiet-window duration from the press. EDACS and ProVoice have no skip, and a call with no talkgroup
+  number or addressed by callsign offers neither Skip nor Lock out. The active policy context retains
   unexpired skips across scan visits; **Clear temporary avoids and call skips — current list** clears them with
   session avoids. Runtime's `dsd_rr_talkgroups_apply_categories()` supplies category names to both RadioReference
   frontends before CSV generation.

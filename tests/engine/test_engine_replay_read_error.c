@@ -15,8 +15,18 @@
  * With the argument "truncate" the wrapper fails no read itself: it cuts the data file to the chunks already read,
  * under the open replay source, before the next real read, as a capture file that shrinks during its replay. The real
  * read has to report that as the same read error.
+ *
+ * With the argument "restart" (issue #1027) the run has the app-control command queue a frontend gives it, replays the
+ * committed DMR voice fixture under -fs (the decoder returns to its main pass, where it takes commands, between
+ * frames; on noise it would hunt to the end), and one read in the middle of the call fails. Right after the replay
+ * reader latches the read error (dsd_input_failure_report(), wrapped with --wrap), while the failed replay still has
+ * its samples to drain, RTL_RESTART is queued, and the decoder takes it: the failed replay stops, and the replay opens
+ * again, an open that succeeds. The run then ends, as a restart while a failed replay drains leaves it. The read error
+ * is not an open's failure: it stays latched with its code, and the run still exits 1.
  */
 
+#include <dsd-neo/app_control/commands.h>
+#include <dsd-neo/app_control/frontend_runtime.h>
 #include <dsd-neo/core/init.h>
 #include <dsd-neo/core/opts.h>
 #include <dsd-neo/core/state.h>
@@ -40,12 +50,18 @@
 #include "dsd-neo/core/state_fwd.h"
 #include "test_support.h"
 
+#ifndef DSD_NEO_TEST_IQ_FIXTURE_DIR
+#error "DSD_NEO_TEST_IQ_FIXTURE_DIR must name tests/fixtures/iq"
+#endif
+
 enum {
     /* One replay reader read: one chunk of the 1.536 Msps cu8 capture, a live transfer
        (dsd_iq_replay_chunk_bytes(), which main() checks this against). */
     kReplayChunkBytes = 16384,
     kChunks = 8,
     kReadsBeforeError = 3,
+    /* "restart": tests/fixtures/iq/dmr_voice_synth.iq is cu8 at 48 kHz. */
+    kRestartRateHz = 48000,
 };
 
 static const unsigned int kWatchdogMs = 20000U;
@@ -60,6 +76,11 @@ static char g_data_path[DSD_TEST_PATH_MAX];
 /* "truncate": cut the data file instead of failing the read. */
 static int g_truncate_mode;
 static atomic_int g_cut_ok;
+/* "restart": fail one read only, and queue a restart once its failure is latched. */
+static int g_restart_mode;
+static atomic_int g_restart_queued;
+/* The read that fails: kReadsBeforeError, or in "restart" mode one in the middle of the DMR call. */
+static int g_failed_read = kReadsBeforeError;
 
 /* The decoder thread's audio preparation (dsd_thread_audio_enter()): once before the run reads its input, left once
    after it, with what the enter returned. */
@@ -113,6 +134,15 @@ int
 // NOLINTNEXTLINE(bugprone-reserved-identifier, cert-dcl37-c, cert-dcl51-cpp, misc-use-internal-linkage)
 __wrap_dsd_iq_replay_read(dsd_iq_replay_source* src, void* out, size_t max_bytes, size_t* out_bytes) {
     const int read_index = atomic_fetch_add(&g_reads, 1);
+    if (g_restart_mode) {
+        if (read_index != g_failed_read) {
+            return __real_dsd_iq_replay_read(src, out, max_bytes, out_bytes);
+        }
+        if (out_bytes) {
+            *out_bytes = 0U;
+        }
+        return DSD_IQ_ERR_IO;
+    }
     if (read_index >= kReadsBeforeError) {
         if (g_truncate_mode) {
             if (read_index == kReadsBeforeError) {
@@ -126,6 +156,39 @@ __wrap_dsd_iq_replay_read(dsd_iq_replay_source* src, void* out, size_t max_bytes
         return DSD_IQ_ERR_IO;
     }
     return __real_dsd_iq_replay_read(src, out, max_bytes, out_bytes);
+}
+
+// NOLINTNEXTLINE(bugprone-reserved-identifier, cert-dcl37-c, cert-dcl51-cpp, misc-use-internal-linkage)
+void __real_dsd_input_failure_report(dsd_input_failure_kind kind, int native_code);
+// NOLINTNEXTLINE(bugprone-reserved-identifier, cert-dcl37-c, cert-dcl51-cpp, misc-use-internal-linkage)
+void __wrap_dsd_input_failure_report(dsd_input_failure_kind kind, int native_code);
+
+/* The replay reader latching its read error: in "restart" mode the restart is queued right after it, while the failed
+   replay still has its samples to drain; the decoder's input wait sees the command and pumps it. */
+void
+// NOLINTNEXTLINE(bugprone-reserved-identifier, cert-dcl37-c, cert-dcl51-cpp, misc-use-internal-linkage)
+__wrap_dsd_input_failure_report(dsd_input_failure_kind kind, int native_code) {
+    __real_dsd_input_failure_report(kind, native_code);
+    if (g_restart_mode && kind == DSD_INPUT_FAILURE_FILE && !atomic_load(&g_restart_queued)
+        && dsd_app_command_action(DSD_APP_CMD_RTL_RESTART) == DSD_APP_COMMAND_SUBMIT_QUEUED) {
+        atomic_store(&g_restart_queued, 1);
+    }
+}
+
+/* The frontend's command session, as the CLI's terminal or API opens it. */
+static int
+start_frontend(dsd_opts* opts, dsd_state* state, void* context) {
+    (void)context;
+    dsd_app_frontend_runtime_start(opts, state);
+    return 0;
+}
+
+static void
+stop_frontend(dsd_opts* opts, dsd_state* state, void* context) {
+    (void)opts;
+    (void)state;
+    (void)context;
+    dsd_app_frontend_runtime_stop();
 }
 
 static DSD_THREAD_RETURN_TYPE
@@ -204,7 +267,10 @@ expect_true(const char* label, int cond) {
 int
 main(int test_argc, char** test_argv) {
     g_truncate_mode = test_argc > 1 && strcmp(test_argv[1], "truncate") == 0;
-    const char* const test_name = g_truncate_mode ? "ENGINE_REPLAY_TRUNCATED_CAPTURE" : "ENGINE_REPLAY_READ_ERROR";
+    g_restart_mode = test_argc > 1 && strcmp(test_argv[1], "restart") == 0;
+    const char* const test_name = g_truncate_mode  ? "ENGINE_REPLAY_TRUNCATED_CAPTURE"
+                                  : g_restart_mode ? "ENGINE_REPLAY_READ_ERROR_RESTART"
+                                                   : "ENGINE_REPLAY_READ_ERROR";
     if (dsd_iq_replay_chunk_bytes(DSD_IQ_FORMAT_CU8, 1536000U) != (size_t)kReplayChunkBytes) {
         DSD_FPRINTF(stderr, "FAIL: %s: the replay reader's chunk is %zu bytes, not the %d the reads here count\n",
                     test_name, dsd_iq_replay_chunk_bytes(DSD_IQ_FORMAT_CU8, 1536000U), (int)kReplayChunkBytes);
@@ -217,7 +283,24 @@ main(int test_argc, char** test_argv) {
     }
     const char* const files[] = {"read_error.iq", "read_error.iq.json", NULL};
     char metadata_path[DSD_TEST_PATH_MAX];
-    if (write_fixture(dir, metadata_path, sizeof(metadata_path)) != 0) {
+    /* "restart": the committed DMR call, whose reads the replay counts in chunks of its own rate. */
+    char restart_data[DSD_TEST_PATH_MAX];
+    dsd_stat_t restart_st;
+    const size_t restart_chunk = dsd_iq_replay_chunk_bytes(DSD_IQ_FORMAT_CU8, kRestartRateHz);
+    int restart_reads = 0;
+    if (g_restart_mode && restart_chunk > 0U
+        && dsd_test_path_join(restart_data, sizeof(restart_data), DSD_NEO_TEST_IQ_FIXTURE_DIR, "dmr_voice_synth.iq")
+               == 0
+        && dsd_stat_path(restart_data, &restart_st) == 0 && restart_st.st_size > 0) {
+        restart_reads = (int)(((size_t)restart_st.st_size + restart_chunk - 1U) / restart_chunk);
+    }
+    g_failed_read = g_restart_mode ? restart_reads / 2 : kReadsBeforeError;
+    if (g_restart_mode ? (restart_reads < 8
+                          || dsd_test_path_join(metadata_path, sizeof(metadata_path), DSD_NEO_TEST_IQ_FIXTURE_DIR,
+                                                "dmr_voice_synth.iq.json")
+                                 != 0)
+                       : write_fixture(dir, metadata_path, sizeof(metadata_path)) != 0) {
+        DSD_FPRINTF(stderr, "FAIL: %s: no capture to replay\n", test_name);
         (void)dsd_test_remove_temp_dir(dir, files);
         return 1;
     }
@@ -227,6 +310,9 @@ main(int test_argc, char** test_argv) {
     char arg_frontend[] = "--frontend";
     char arg_none[] = "none";
     char arg_mode[] = "-fa";
+    if (g_restart_mode) {
+        DSD_SNPRINTF(arg_mode, sizeof(arg_mode), "%s", "-fs");
+    }
     char arg_replay[] = "--iq-replay";
     char arg_out[] = "-o";
     char arg_null[] = "null";
@@ -248,7 +334,16 @@ main(int test_argc, char** test_argv) {
         const uint64_t start_ns = dsd_time_monotonic_ns();
         int boot_rc = 1;
         if (dsd_runtime_bootstrap(argc, argv, opts, state, NULL, &boot_rc) == DSD_BOOTSTRAP_CONTINUE) {
-            engine_rc = dsd_engine_run_with_lifecycle(opts, state, NULL);
+            const dsd_engine_lifecycle_hooks frontend = {.start = start_frontend, .stop = stop_frontend};
+            engine_rc = dsd_engine_run_with_lifecycle(opts, state, g_restart_mode ? &frontend : NULL);
+            if (g_restart_mode) {
+                rc |= expect_true("the restart was queued once the read error was latched",
+                                  atomic_load(&g_restart_queued));
+                if (strstr(state->ui_msg, "I/Q replay input restarted") == NULL) {
+                    DSD_FPRINTF(stderr, "FAIL: the restart's toast reads \"%s\"\n", state->ui_msg);
+                    rc = 1;
+                }
+            }
         } else {
             DSD_FPRINTF(stderr, "FAIL: bootstrap did not continue (rc %d)\n", boot_rc);
             rc = 1;
@@ -264,13 +359,15 @@ main(int test_argc, char** test_argv) {
     dsd_input_failure failure;
     dsd_input_failure_get(&failure);
     rc |= expect_true("the replay ended by itself, before the watchdog", !atomic_load(&g_watchdog_fired));
-    rc |= expect_true("the read error was reached", atomic_load(&g_reads) > kReadsBeforeError);
+    rc |= expect_true("the read error was reached", atomic_load(&g_reads) > g_failed_read);
     if (g_truncate_mode) {
         rc |= expect_true("the data file was cut under the replay", atomic_load(&g_cut_ok));
     }
     if (engine_rc != 1) {
         DSD_FPRINTF(stderr, "FAIL: the engine returned %d for a replay %s (want 1)\n", engine_rc,
-                    g_truncate_mode ? "whose data file was cut short" : "read error");
+                    g_truncate_mode  ? "whose data file was cut short"
+                    : g_restart_mode ? "read error and a restart"
+                                     : "read error");
         rc = 1;
     }
     rc |= expect_true("the decoder thread is prepared for audio once, before the run reads",
