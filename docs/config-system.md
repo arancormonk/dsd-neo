@@ -50,15 +50,32 @@ We use a minimal INI-style format:
   introduced by either character.
 - Lines: at most 8191 bytes each, not counting the line ending (LF or CRLF, read
   alike). A longer line, or one holding a NUL byte, is ignored whole, with a
-  warning that quotes none of it (a `pulse_source` or `pulse_sink` line
-  instead fails the whole load, its key alone read, wherever its `=` is);
+  warning that quotes none of it. A line of a key the loader holds whole
+  instead fails the whole load, its key alone read, wherever its `=` is: an
+  audio device (`pulse_source`, `pulse_sink`, `if_device`), `rtltcp_host`,
+  `tcp_host`, `udp_addr`, the `soapy_*` text keys, `dmr_lrrp_ports`,
+  `dmr_udp_comp_ports` and the `[radioreference]` `username` and `app_key`;
   `--validate-config` reports it as an error against the file it is in,
   an included one too. A read error part way through
   any file of a load (the config, an include, a profile) fails the whole load:
   nothing of it is used, and the file is named once. `--validate-config` reports
   it as an error.
 - Values:
-  - Strings (unquoted or double-quoted).
+  - Strings (unquoted or double-quoted). A string is never cut to fit its key. A value
+    longer than its key holds refuses the whole config, as a device name too long does:
+    `rtltcp_host` and `tcp_host` (127 bytes), `udp_addr` (63), `soapy_args` (255),
+    `soapy_profile` (31), `soapy_stream_format` (15), `soapy_antenna` and `soapy_clock`
+    (63), `soapy_settings` (1023), `soapy_gains` (511), `dmr_lrrp_ports` (63),
+    `dmr_udp_comp_ports` (399), and `[radioreference]` `username` (127) and `app_key` (63),
+    in the config, an include or a profile, or a line too long to read that names one. The
+    log names the key, never its value; a start stops with exit status 1, a live load
+    applies nothing, the API's `config_apply` refuses the key, and `--validate-config`
+    reports an error; `if_device` refuses the config the same way. Other keys refuse a
+    value too long in their own way, with a warning: `rtl_freq`, the I/Q stream fields
+    (`iq_host`, `iq_rate`, `iq_format`, `iq_freq`), the rdio-scanner URL and key, and the
+    paths keep their previous value; `rtl_serial` drops the serial and refuses the RTL-SDR
+    input until it is fixed; `if_freq` holds a value the IF audio input refuses to start
+    with.
   - Integers (parsed with `strtol`).
   - Booleans (`true` / `false`, `yes` / `no`, `on` / `off`, `1` / `0`).
   - Paths (support `~` and `$VAR` expansion).
@@ -232,6 +249,12 @@ source = "rtl"  # overrides anything from includes
   an unsupported persisted version are skipped during normal startup so they
   cannot discard the root configuration. `--validate-config` still reports
   these problems as errors.
+- An include whose path is longer than 1023 bytes, as written or once resolved
+  (expanded, and joined to the including file's folder when it is relative), is
+  invalid: it is skipped with a warning naming the file and line, never opened cut
+  to a path that names another file, and `--validate-config` reports it as an error.
+  An include that cannot be resolved for another reason is skipped with the same
+  warning.
 - Circular includes are detected and silently skipped.
 - Included files are processed first; main file values override includes.
 - Profile sections in included files are ignored (profiles are only read
@@ -418,6 +441,22 @@ or the app) writes the session's settings and keeps the file's `[profile.NAME]` 
 the loader reads where each section starts and ends. A save fails and leaves the file as it was when the file is there
 but cannot be read, when a write falls short, or when a setting holds a line break that would read as a profile header.
 
+A save writes every text value quoted (`key = "value"`), and only a value the loader reads back as it is (issue #1027):
+a value holding a line break, or a `"` that leaves a `#` or `;` outside the quotes on the written line (`x"#y`, which
+would read back as `x`), cannot be written, and neither can a path key's value (`file_path`, the `[trunking]` and
+`[trunk_scan]` CSV paths, the log paths, `per_call_wav_dir`, `static_wav`, `raw_wav`) holding a `$VAR`, `${VAR}` or a
+`~` path component, which the loader would expand into another path, or an `rtl_serial` the serial rule refuses (one set
+by a program through the API; a serial refused at load saves as its marker, below). Nor can an input value longer than
+its key holds, which the session runs whole: a `-i` file path over 1023 bytes, a SoapySDR argument string over 255, an
+rtl_tcp or TCP host over 127, a UDP address over 63, an RTL-SDR frequency field over 63 (unless the session tuned to a
+frequency it holds as a number, which the save writes instead). The save fails, the log naming the key (never its value,
+which may be a credential), and leaves the file as it was (the exit autosave too, with a warning); `--print-config`
+leaves the key out, saying so. Values written by name (`decode`, `digital_resample`, the squelch mode) read back as the
+policy they name. Numbers are written at the precision their key's writer uses (`input_warn_db` to one decimal place,
+for example), which is not always the precision they were set with. An Airspy `[input]` whose `airspy_serial` was
+refused at load saves `airspy_serial = ":"`, a serial the loader refuses again, so the Airspy input stays refused until
+the config names its serial, as `rtl_serial` does.
+
 An input switch in the terminal UI (Input > Switch source, Replay last, Stop replay, a TCP connect) names the input it
 opened the way `-i` and `[input]` spell it (`udp:127.0.0.1:7355`, `tcp:host:port`, `pulse:<device>`, a file path), so
 autosave records the input that runs. A switch to an audio input keeps the radio spec it replaced only for the session's
@@ -431,9 +470,15 @@ that `[input]` is an I/Q stream (`iqtcp` or `iqudp`), the save writes `[trunking
 `[trunk_scan] enabled` off, even if the replay ran trunking or a scan (`-T`, `-Y`, `--trunk-scan`): the next start of
 the saved file runs the stream, which cannot run beside them. A config file loaded during the replay (Config > Load) whose `[input]` leaves the replay running is saved in its place. A
 config patch (the API's `config_apply`) changes only the `[input]` keys it names: one that sets `input_warn_db` alone
-keeps the saved source and its endpoint. A config without an `[input]`, or one that is not applied, keeps the saved one.
+keeps the saved source and its endpoint, and the `digital_resample` policy the replay runs. A config applied while
+the program runs (a patch, or Config > Load) whose `[input]` does not name `digital_resample` keeps the policy that
+runs (a loaded file's `[input]` that replays save in its place names that policy); one that names another policy while
+an I/Q replay, a raw I/Q stream or the IF audio input runs is refused whole,
+as those streams take the policy only when they open: it takes effect at a restart. A config without an `[input]`, or one that is not applied, keeps the saved one.
 Once the session leaves the replay, it saves the input it runs again; the RTL-SDR row that returns it to the replay
-keeps saving the input it left. An `[input]` no config can start (a file input whose `file_path` is an `iqreplay:...`
+keeps saving the input it left. An input running a value its key cannot hold whole, such as a `-i` path over 1023
+bytes, has no `[input]` the replay could save: the row refuses to return to the replay from it, naming the key, and the
+input runs on. An `[input]` no config can start (a file input whose `file_path` is an `iqreplay:...`
 spec) is never kept for a save, and `--validate-config` reports such a `file_path` as an error. A config patch that
 would leave the saved `[input]` one no config can start (a sourceless `file_path = "IFAUDIO"` over a saved file input,
 or `source = "file"` over a saved Pulse input that kept such a `file_path`) is refused whole before any of it applies,
@@ -507,7 +552,7 @@ the session; they never write the process environment.
 | `soapy_settings` | STRING | SoapySDR driver settings (`key=value`, `rx:key=value`) | (empty) |
 | `soapy_gains` | STRING | Named SoapySDR gain stages (`NAME:dB`) | (empty) |
 | `soapy_bandwidth_hz` | INT (-1-20000000) | SoapySDR hardware bandwidth (`-1` profile/default, `0` driver auto) | `-1` |
-| `digital_resample` | ENUM | Resample the digital FSK stream to the resampler target (`auto|on|off`) | `auto` |
+| `digital_resample` | ENUM | Resample the digital FSK stream to the resampler target (`auto|on|off`; empty, or any other value, is `auto`). Every source supports it, and a save always writes it, for every source, by the name of the policy it runs, `auto` included (`off"#` runs and saves as `auto`). At the start an `[input]` that names none runs `auto`; a config applied while the program runs keeps the running policy then | `auto` |
 | `file_path` | PATH | Input file path (WAV/BIN/RAW/SYM; `-` is stdin, and an `m17udp:` spec from `-i m17udp` is saved here as the input it is) | (empty) |
 | `file_sample_rate` | INT (8000-192000) | File sample rate (WAV/RAW) | `48000` |
 | `tcp_host` | STRING | TCP PCM input host | `127.0.0.1` |
@@ -626,7 +671,7 @@ audio input) sound no alert.
 | Key | Type | Description | Default |
 |-----|------|-------------|---------|
 | `per_call_wav` | BOOL | Enable per-call WAV output: decoded voice, and conventional analog calls | `false` |
-| `per_call_wav_dir` | PATH | Per-call WAV output directory | `./WAV` |
+| `per_call_wav_dir` | PATH | Per-call WAV output directory; empty means the default (a save leaves an empty one out, so it reads back as `./WAV`; a live reload of an empty one keeps the directory in use) | `./WAV` |
 | `static_wav` | PATH | Static decoded voice WAV output file | (empty) |
 | `raw_wav` | PATH | Raw (48 kHz) audio WAV output file; input at another rate is converted to 48 kHz | (empty) |
 | `unknown_talkgroups_only` | BOOL | Record only calls whose talkgroup has no row in the group list (`--record-unknown-only`) | `false` |
@@ -634,7 +679,7 @@ audio input) sound no alert.
 | `analog_preroll_ms` | INT | Audio, 0 to 1000 ms, heard just before a conventional NFM call that each new recording of it starts with; only audio the tone filter allows; 0 is off; works only with `per_call_wav` on (`--analog-record-preroll-ms`) | `200` |
 | `rdio_mode` | ENUM | rdio export mode: off/dirwatch/api/both; any other value, an empty one included, is refused with a warning and the mode already loaded stays | `off` |
 | `rdio_system_id` | INT | rdio-scanner numeric system ID, 0 to 2147483647 (`--rdio-system-id`) | `0` |
-| `rdio_api_url` | STRING | rdio API base URL, up to 1023 bytes; a longer one is refused with a warning (`too long`) and the value already loaded stays; empty means none, and a session with none uploads to the default (a profile that sets it empty clears the base config's URL: leave the key out to keep it; a live reload of an empty one keeps the URL in use); a URL without a scheme is http, except one whose host starts with `ftp.`, `imap.` and the like, or that has a user name and password, which needs `http://` or `https://` in front; a URL with a query or fragment (`?`, `#`) is refused at upload; `--rdio-api-url` replaces it, and leaving that option out keeps it | `http://127.0.0.1:3000` |
+| `rdio_api_url` | STRING | rdio API base URL, up to 1023 bytes; a longer one is refused with a warning (`too long`) and the value already loaded stays; empty means the default: a session with none uploads to the default, and a save leaves an empty one out, so it reads back as the default (a profile that sets it empty clears the base config's URL: leave the key out to keep it; a live reload of an empty one keeps the URL in use); a URL without a scheme is http, except one whose host starts with `ftp.`, `imap.` and the like, or that has a user name and password, which needs `http://` or `https://` in front; a URL with a query or fragment (`?`, `#`) is refused at upload; `--rdio-api-url` replaces it, and leaving that option out keeps it | `http://127.0.0.1:3000` |
 | `rdio_api_key` | STRING | rdio API key, up to 255 bytes; a longer one is refused with a warning (`too long`) and the value already loaded stays | (empty) |
 | `rdio_upload_timeout_ms` | INT | rdio API timeout per call in ms | `5000` |
 | `rdio_upload_retries` | INT | rdio API upload attempts per call | `1` |

@@ -2222,24 +2222,43 @@ ui_restore_released_pulse(dsd_opts* opts, dsd_state* state) {
 /*
  * The input a radio row leaves for an I/Q replay (issue #743): the RTL-SDR row reopens the replay a switch to PCM left
  * (svc_rtl_row_destination()), and the replay session saves the input it ran until then, the last one a save could
- * describe, so leaving the replay and coming back never drops the [input] from the save. NULL when the row opens no
- * replay, the session already runs one, or the copy cannot be allocated.
+ * describe, so leaving the replay and coming back never drops the [input] from the save. Its copy, in *@p out, is made
+ * before the row switches, and checked (issue #1027 B27): an input whose value the config cannot hold whole (a -i path
+ * past file_path's 1023 bytes, say) has no [input] the replay could save, so the row is refused naming the key, the
+ * input running on, as it is when the copy cannot be allocated. 0, *@p out NULL when the row opens no replay or the
+ * session already runs one; -1 when the row is refused (its toast set).
  */
-static dsdneoUserConfig*
-ui_input_left_for_replay(const dsd_opts* opts, const dsd_state* state, int cmd_id) {
+static int
+ui_input_left_for_replay(const dsd_opts* opts, dsd_state* state, int cmd_id, dsdneoUserConfig** out) {
+    *out = NULL;
     if (cmd_id != DSD_APP_CMD_RTL_ENABLE_INPUT || dsd_opts_input_saves_loaded_input(opts)) {
-        return NULL;
+        return 0;
     }
     char destination[sizeof opts->audio_in_dev];
     svc_rtl_row_destination(opts, destination, sizeof destination);
     if (!dsd_opts_audio_in_dev_saves_loaded_input(destination)) {
-        return NULL;
+        return 0;
     }
     dsdneoUserConfig* left = (dsdneoUserConfig*)malloc(sizeof *left);
-    if (left) {
-        dsd_snapshot_opts_to_user_config(opts, state, left);
+    if (!left) {
+        LOG_WARN("Input: out of memory keeping the input before the replay; the input is left as it is.\n");
+        ui_set_toast(state, 5, "Failed: RTL input -> out of memory; input unchanged");
+        return -1;
     }
-    return left;
+    dsd_snapshot_opts_to_user_config(opts, state, left);
+    const char* key = dsd_user_config_unholdable_key(left);
+    if (key != NULL) {
+        LOG_WARN(
+            "Input: the input before the replay has a %s longer than the config can hold whole, which a save of the "
+            "replay could not write; the input is left as it is.\n",
+            key);
+        ui_set_toast(state, 5, "Refused: RTL input -> %s too long to save; input unchanged", key);
+        DSD_SECURE_ZERO(left, sizeof *left);
+        free(left);
+        return -1;
+    }
+    *out = left;
+    return 0;
 }
 
 /* The replay the row opened saves @p left (ui_input_left_for_replay()); a start that failed put the input back. */
@@ -2357,6 +2376,30 @@ ui_radio_row_start_locked(dsd_opts* opts, dsd_state* state, int cmd_id, ui_radio
     }
 }
 
+/* What a radio row's start (@p out) says, and the command's status. */
+static int
+ui_rtl_enable_input_result(dsd_state* state, const ui_radio_row_outcome* out) {
+    int result = ui_cmd_apply_status_from_service_rc(out->rc);
+    if (out->rc == 0) {
+        if (!out->output_failed) {
+            /* The input that opened, by its kind (issue #1027): an IF audio input, an I/Q stream or replay, a SoapySDR
+               device or an rtl_tcp server, not "RTL" for all of them. */
+            ui_set_toast(state, 3, "Applied: %s input enabled", out->label);
+        } else {
+            result = UI_CMD_APPLY_FAILED;
+        }
+    } else if (out->pulse_lost) {
+        ui_set_toast(state, 5, "Failed: the IF audio input did not start, and the Pulse input did not open again");
+    } else if (out->if_audio_lost) {
+        ui_set_if_audio_lost_toast(state, out->label, out->why);
+    } else if (!out->failed) {
+        ui_set_toast(state, 3, "Unsupported: active radio backend cannot enable RTL input");
+    } else {
+        ui_set_rollback_toast(state, out->refused ? "Refused: " : "Failed: ", out->why, out->capture_stopped);
+    }
+    return result;
+}
+
 static int
 ui_cmd_handle_rtl_enable_input(dsd_opts* opts, dsd_state* state, const struct dsd_app_command* c) {
     if (opts && state && ui_input_switch_refused(opts, state)) {
@@ -2370,31 +2413,15 @@ ui_cmd_handle_rtl_enable_input(dsd_opts* opts, dsd_state* state, const struct ds
     }
     ui_radio_row_outcome out;
     DSD_MEMSET(&out, 0, sizeof out);
-    dsdneoUserConfig* left_for_replay = ui_input_left_for_replay(opts, state, c->id);
+    dsdneoUserConfig* left_for_replay = NULL;
+    if (ui_input_left_for_replay(opts, state, c->id, &left_for_replay) != 0) {
+        return UI_CMD_APPLY_FAILED;
+    }
     p25_sm_tick_guard_enter();
     ui_radio_row_start_locked(opts, state, c->id, &out);
     p25_sm_tick_guard_leave();
     ui_keep_input_left_for_replay(opts, state, left_for_replay);
-
-    int result = ui_cmd_apply_status_from_service_rc(out.rc);
-    if (out.rc == 0) {
-        if (!out.output_failed) {
-            /* The input that opened, by its kind (issue #1027): an IF audio input, an I/Q stream or replay, a SoapySDR
-               device or an rtl_tcp server, not "RTL" for all of them. */
-            ui_set_toast(state, 3, "Applied: %s input enabled", out.label);
-        } else {
-            result = UI_CMD_APPLY_FAILED;
-        }
-    } else if (out.pulse_lost) {
-        ui_set_toast(state, 5, "Failed: the IF audio input did not start, and the Pulse input did not open again");
-    } else if (out.if_audio_lost) {
-        ui_set_if_audio_lost_toast(state, out.label, out.why);
-    } else if (!out.failed) {
-        ui_set_toast(state, 3, "Unsupported: active radio backend cannot enable RTL input");
-    } else {
-        ui_set_rollback_toast(state, out.refused ? "Refused: " : "Failed: ", out.why, out.capture_stopped);
-    }
-    return result;
+    return ui_rtl_enable_input_result(state, &out);
 }
 
 /* Restart the radio input's stream, the toast naming the input by its kind (issue #1027). A restart asked while a PCM
@@ -11144,9 +11171,35 @@ cfg_check_if_audio_live_load(const dsd_opts* opts, dsd_state* state, const dsdne
     return UI_CMD_APPLY_FAILED;
 }
 
+/* A live apply that names a digital resample policy other than the one a running fixed-rate stream runs (an I/Q replay
+   or a raw I/Q stream it leaves running; the IF audio input's own rule refuses it first) is refused whole (issue
+   #1027): the stream copies the policy only when it opens, so the policy takes effect at a restart. That holds when the
+   config also moves the stream to another endpoint (review round 3); only a config that replaces the stream with a
+   live radio takes it. One that names none keeps the running policy (apply_input_config()). */
+static int
+cfg_check_fixed_rate_resample(const dsd_opts* opts, dsd_state* state, const dsdneoUserConfig* cfg) {
+#ifdef USE_RADIO
+    if (!state->rtl_ctx || opts->audio_in_type != AUDIO_IN_RTL || !dsd_opts_input_rate_is_fixed(opts)
+        || dsd_user_config_digital_resample_after(cfg, opts->digital_resample_mode) == opts->digital_resample_mode
+        || (cfg_radio_reopen(opts, state, cfg) == CFG_REOPEN_AT_RTL_BW && !cfg_is_fixed_stream_source(cfg))) {
+        return UI_CMD_APPLY_COMPLETED;
+    }
+    LOG_WARN("Config not applied: it changes digital_resample, which the running replay or I/Q stream takes only when "
+             "it opens; restart dsd-neo with this config.\n");
+    ui_set_toast(state, 5, "Refused: digital_resample changes only at a restart; restart dsd-neo with this config");
+    return UI_CMD_APPLY_FAILED;
+#else
+    (void)opts;
+    (void)state;
+    (void)cfg;
+    return UI_CMD_APPLY_COMPLETED;
+#endif
+}
+
 /* The [input] of @p cfg as the session would take it, checked before anything changes (issues #743, #947): its flagged
-   IF values (cfg_check_if_settings_values()), a fixed live stream it names (cfg_check_fixed_stream_input()), and the
-   IF audio input's live-load rule (cfg_check_if_audio_live_load()). */
+   IF values (cfg_check_if_settings_values()), a fixed live stream it names (cfg_check_fixed_stream_input()), the
+   IF audio input's live-load rule (cfg_check_if_audio_live_load()) and the fixed-rate stream's resample policy
+   (cfg_check_fixed_rate_resample()). */
 static int
 cfg_check_input_values(const dsd_opts* opts, dsd_state* state, const dsdneoUserConfig* cfg, int loaded_file) {
     if (cfg_check_if_settings_values(state, cfg) != UI_CMD_APPLY_COMPLETED) {
@@ -11157,7 +11210,13 @@ cfg_check_input_values(const dsd_opts* opts, dsd_state* state, const dsdneoUserC
         return stream_rc;
     }
     /* An IF audio [input]'s restart rule has answered already (cfg_check_if_audio_input()). */
-    return cfg_is_if_audio_source(cfg) ? UI_CMD_APPLY_COMPLETED : cfg_check_if_audio_live_load(opts, state, cfg);
+    if (!cfg_is_if_audio_source(cfg)) {
+        const int if_rc = cfg_check_if_audio_live_load(opts, state, cfg);
+        if (if_rc != UI_CMD_APPLY_COMPLETED) {
+            return if_rc;
+        }
+    }
+    return cfg_check_fixed_rate_resample(opts, state, cfg);
 }
 
 /* Check that the config @p cfg applies, before anything changes. A group file it names in place of the session's is
@@ -12371,6 +12430,11 @@ cfg_settle_retained_input(const dsd_opts* opts, dsd_state* state, const struct d
     DSD_MEMCPY(applied, c->data, sizeof *applied);
     /* Only a load's payload has the fields after the config (cfg_adopt_loaded_autosave()). */
     const int loaded_file = c->n >= sizeof(dsd_app_config_load_payload);
+    if (loaded_file && applied->has_input && applied->digital_resample[0] == '\0') {
+        /* A loaded [input] that names no policy left the running one in force (a live apply keeps it): the section
+           that replaces the retained one names it, so the save holds what runs (review round 3). */
+        dsd_user_config_set_digital_resample(applied, opts->digital_resample_mode);
+    }
     char why[DSD_USER_CONFIG_INPUT_REASON_MAX];
     const int retain_rc = loaded_file ? dsd_user_config_retain_input_checked(state, applied, why, sizeof why)
                                       : dsd_user_config_merge_retained_input_checked(state, applied, why, sizeof why);

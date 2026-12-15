@@ -308,16 +308,19 @@ static int
 bootstrap_handle_failed_user_config_load(dsd_state* state, const bootstrap_cli_args* args,
                                          int explicit_profile_selected, const char* config_env, const char* cfg_path,
                                          int load_rc, int* out_exit_rc) {
-    /* A refused device name stops the start (issue #947): the config would open another device, or the default one,
-       in place of the one it names. The loader said which key; nothing opens and nothing is autosaved. */
+    /* A refused device name, or another text value longer than its key holds (issue #1027), stops the start (issue
+       #947): the config would open another device or endpoint, or the default one, in place of the one it names. The
+       loader said which key; nothing opens and nothing is autosaved. */
     if (load_rc == DSD_USER_CONFIG_DEVICE_NAME_REFUSED) {
         /* --validate-config opens no device: the start goes on without the config, its command line parsed as any
            other, and the validation it asks for (of this file, with its diagnostics, or another) is the run's. */
         if (args->validate_config_cli) {
             return DSD_BOOTSTRAP_CONTINUE;
         }
-        LOG_ERROR("Config %s not loaded: it names an audio device (pulse_source, pulse_sink or if_device) the loader "
-                  "refuses (see above); not starting.\n",
+        LOG_ERROR("Config %s not loaded: it names an audio device (pulse_source, pulse_sink or if_device) or holds a "
+                  "text value longer than its key holds, or a line of such a key (a device, a host or address, a "
+                  "SoapySDR key, the DMR port lists, the RadioReference account) too long to read or holding a NUL "
+                  "byte, which the loader refuses (see above); not starting.\n",
                   cfg_path);
         bootstrap_set_exit_rc(out_exit_rc, 1);
         return DSD_BOOTSTRAP_ERROR;

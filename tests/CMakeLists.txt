@@ -11969,6 +11969,7 @@ add_test(NAME ENGINE_P25_PATCH_SCAN COMMAND dsd-neo_test_engine_p25_patch_scan)
 add_executable(
     dsd-neo_test_runtime_config_user
     runtime/test_runtime_config_user.cpp
+    runtime/test_runtime_config_round_trip.cpp
 )
 target_include_directories(
     dsd-neo_test_runtime_config_user
@@ -11991,6 +11992,7 @@ if(_dsd_config_user_wrap AND DSD_TEST_HAVE_GLIBC)
         PRIVATE
             "$<${_dsd_config_user_wrap}:LINKER:--wrap=dsd_path_fopen_user_read_file>"
             "$<${_dsd_config_user_wrap}:LINKER:--wrap=dsd_path_fopen_resolved_read_file>"
+            "$<${_dsd_config_user_wrap}:LINKER:--wrap=dsd_config_expand_path>"
     )
     target_compile_definitions(
         dsd-neo_test_runtime_config_user
@@ -12682,6 +12684,8 @@ if(
             "LINKER:--wrap=rtl_stream_replay_replan_check"
             "LINKER:--wrap=rtl_stream_replay_replan_check_request"
             "LINKER:--wrap=rtl_stream_replay_checkpoint"
+            "LINKER:--wrap=malloc"
+            "LINKER:--wrap=calloc"
             "LINKER:--wrap=p25_sm_tick_guard_enter"
             "LINKER:--wrap=p25_sm_tick_guard_try_enter"
             "LINKER:--wrap=p25_sm_tick_guard_leave"

@@ -44,6 +44,7 @@
 #include <string.h>
 #include <string>
 #include <sys/types.h>
+#include "config_round_trip_tests.h"
 #include "dsd-neo/core/opts_fwd.h"
 #include "dsd-neo/core/safe_api.h"
 #include "dsd-neo/core/state_ext.h"
@@ -119,6 +120,16 @@ capture_log(dsd_neo_log_level_t level, const char* text, void* ctx) {
     if (text && used < sizeof g_log_text - 1U) {
         DSD_SNPRINTF(g_log_text + used, sizeof g_log_text - used, "%s", text);
     }
+}
+
+const char*
+config_user_test_log(void) {
+    return g_log_text;
+}
+
+void
+config_user_test_log_clear(void) {
+    g_log_text[0] = '\0';
 }
 
 static int
@@ -537,7 +548,8 @@ test_save_keeps_profile_sections(void) {
 }
 
 /* Issue #1042: a setting that would write a line reading as a [profile.NAME] header (a value with a line break) fails
-   the save, the file left as it was, rather than add a profile at every save. */
+   the save, the file left as it was, rather than add a profile at every save. Since issue #1027 a quoted text key with a
+   line break is refused first, by name, as a value that does not read back (the header check stays behind it). */
 static int
 test_save_refuses_a_rendered_profile_header(void) {
     static const char k_before[] = "[recording]\nrdio_system_id = 77\n";
@@ -557,7 +569,7 @@ test_save_refuses_a_rendered_profile_header(void) {
         g_log_text[0] = '\0';
         const int saved = dsd_user_config_save_atomic(path, &cfg);
         if (saved == 0 || read_whole_file(path) != k_before
-            || strstr(g_log_text, "would read as a [profile]") == nullptr) {
+            || strstr(g_log_text, "rdio_api_url cannot be written so that it reads back unchanged") == nullptr) {
             DSD_FPRINTF(stderr, "FAIL: a rendered header %.12s...: rc=%d (log: '%s')\n", header.c_str(), saved,
                         g_log_text);
             rc |= 1;
@@ -3571,15 +3583,16 @@ test_if_audio_values_held_at_the_boundaries(void) {
     DSD_SNPRINTF(want, sizeof want, "if_freq = \"%.*s\"\n", (int)sizeof cfg->if_freq, cfg->if_freq);
     rc |= render_config_to_buffer(cfg, text, sizeof text);
     rc |= expect_contains("an unterminated if_freq renders bounded", text, want);
-    /* So is a digital resample policy with no end inside its field, and a save of one replaces nothing. */
+    /* A digital resample policy with no end inside its field is read bounded and saved by the policy it runs, auto
+       (issue #1027 item 4: never its bytes, which read back as another policy), and a save of one replaces nothing. */
     dsd_user_config_init(cfg);
     cfg->has_input = 1;
     cfg->input_source = DSDCFG_INPUT_IFAUDIO;
     DSD_MEMCPY(cfg->digital_resample, "autoXXXX", sizeof cfg->digital_resample);
     DSD_SNPRINTF(cfg->file_path, sizeof cfg->file_path, "%s", "after.wav");
     rc |= render_config_to_buffer(cfg, text, sizeof text);
-    rc |=
-        expect_contains("an unterminated digital_resample renders bounded", text, "digital_resample = \"autoXXXX\"\n");
+    rc |= expect_contains("an unterminated digital_resample renders as the policy it runs", text,
+                          "digital_resample = \"auto\"\n");
     if (write_temp_config(k_kept, path, sizeof path) != 0) {
         rc = 1;
     } else {
@@ -4752,12 +4765,12 @@ test_snapshot_digital_resample_mode(void) {
         rc |= 1;
     }
 
-    /* A mode returned to auto must clear any previously snapshotted value so autosave
-       does not freeze the old explicit setting. */
+    /* A mode returned to auto replaces any previously snapshotted value so autosave does not freeze the old explicit
+       setting; it is named, as every snapshot names its policy (issue #1027 review round 3). */
     opts.digital_resample_mode = 0;
     DSD_SNPRINTF(snap.digital_resample, sizeof snap.digital_resample, "%s", "off");
     dsd_snapshot_opts_to_user_config(&opts, &state, &snap);
-    if (snap.digital_resample[0] != '\0') {
+    if (strcmp(snap.digital_resample, "auto") != 0) {
         DSD_FPRINTF(stderr, "auto mode left stale digital_resample: \"%s\"\n", snap.digital_resample);
         rc |= 1;
     }
@@ -7740,6 +7753,28 @@ extern "C" FILE* __real_dsd_path_fopen_user_read_file(const char* requested, cha
 extern "C" FILE* __wrap_dsd_path_fopen_user_read_file(const char* requested, char* out, size_t out_size);
 extern "C" FILE* __real_dsd_path_fopen_resolved_read_file(const char* resolved, char* out, size_t out_size);
 extern "C" FILE* __wrap_dsd_path_fopen_resolved_read_file(const char* resolved, char* out, size_t out_size);
+extern "C" int __real_dsd_config_expand_path(const char* input, char* output, size_t output_size);
+extern "C" int __wrap_dsd_config_expand_path(const char* input, char* output, size_t output_size);
+
+/* The path expansion call (counted from 1 once armed) that fails, as one that cannot expand (0: none). */
+static int g_fail_expand_at;
+static bool g_fail_expand_armed;
+
+extern "C" int
+__wrap_dsd_config_expand_path(const char* input, char* output, size_t output_size) {
+    if (g_fail_expand_at > 0) {
+        g_fail_expand_at--;
+    }
+    const bool fails = g_fail_expand_at == 0 && g_fail_expand_armed;
+    if (fails) {
+        g_fail_expand_armed = false;
+        if (output && output_size > 0U) {
+            output[0] = '\0';
+        }
+        return -1;
+    }
+    return __real_dsd_config_expand_path(input, output, output_size);
+}
 
 static FILE* fault_open(const char* requested, char* out, size_t out_size);
 
@@ -7915,6 +7950,46 @@ test_config_read_error_mid_line(void) {
 /* Issue #1042: a save that cannot read the file it replaces, to keep its profile sections, replaces nothing: a read
    error mid-file, or an open that fails for any reason but the file not being there (EACCES); a file that is not
    there keeps nothing and is written. */
+/* Issue #1027 review round 2: the save checks a path key before it renders it, and the render expands it again. A
+   render that left the key out (its expansion failing the second time) still replaced the file, without the key. The
+   save fails instead, the file left as it was. */
+static int
+test_save_refused_when_a_checked_key_is_not_rendered(void) {
+    dsdneoUserConfig* cfg = static_cast<dsdneoUserConfig*>(calloc(1, sizeof(dsdneoUserConfig)));
+    if (cfg == nullptr) {
+        return 1;
+    }
+    dsd_user_config_init(cfg);
+    (void)dsd_user_config_apply_section(cfg, "input");
+    (void)dsd_user_config_apply_key(cfg, "input", "source", "file");
+    (void)dsd_user_config_apply_key(cfg, "input", "file_path", "/captures/a.wav");
+    char path[DSD_TEST_PATH_MAX];
+    static const char k_before[] = "[input]\nsource = \"pulse\"\n";
+    int rc = 0;
+    const int fd = dsd_test_mkstemp(path, sizeof path, "dsdneo_cfg_render_refused");
+    if (fd < 0) {
+        free(cfg);
+        return 1;
+    }
+    rc |= dsd_write(fd, k_before, sizeof k_before - 1U) == (ssize_t)(sizeof k_before - 1U) ? 0 : 1;
+    (void)dsd_close(fd);
+    g_fail_expand_at = 3; /* the check of file_path and the save path expand; the render of file_path fails */
+    g_fail_expand_armed = true;
+    const int save_rc = dsd_user_config_save_atomic(path, cfg);
+    const int unspent = g_fail_expand_armed ? 1 : 0;
+    g_fail_expand_at = 0;
+    g_fail_expand_armed = false;
+    const std::string after = read_whole_file(path);
+    (void)remove(path);
+    if (save_rc == 0 || after != k_before || unspent != 0) {
+        DSD_FPRINTF(stderr, "FAIL: a key the render left out: save rc %d, file %s, expansions left %d\n", save_rc,
+                    after == k_before ? "kept" : "changed", unspent);
+        rc = 1;
+    }
+    free(cfg);
+    return rc;
+}
+
 static int
 test_save_refused_when_profiles_unreadable(void) {
     static const char k_before[] = "[recording]\nrdio_system_id = 77\n\n[profile.p]\nrecording.rdio_system_id = 9123\n";
@@ -9953,6 +10028,7 @@ main(void) {
 #if defined(DSD_TEST_FAULT_READS)
     rc |= test_config_read_error_mid_line();
     rc |= test_save_refused_when_profiles_unreadable();
+    rc |= test_save_refused_when_a_checked_key_is_not_rendered();
 #endif
     rc |= test_save_keeps_profile_sections();
     rc |= test_save_refuses_a_rendered_profile_header();
@@ -10071,5 +10147,6 @@ main(void) {
     rc |= test_edacs_addressing_key_precedence();
     rc |= test_edacs_variant_unanswered_is_not_persisted();
     rc |= test_scanner_and_trunking_are_mutually_exclusive();
+    rc |= config_round_trip_tests();
     return rc;
 }

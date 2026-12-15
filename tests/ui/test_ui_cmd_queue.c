@@ -12701,6 +12701,37 @@ __wrap_rtl_stream_replay_replan_check_request(const dsd_opts* opts, const rtl_st
     return fake_replay_replan_check(req, out_dsp_rate_hz, out_resampled, why, why_size);
 }
 
+/* The next allocation of a dsdneoUserConfig fails (an out-of-memory case), or with g_fail_next_alloc the next one of
+   any size; others go through. */
+static int g_fail_next_config_alloc;
+static int g_fail_next_alloc;
+
+void* __real_malloc(size_t size);
+void* __wrap_malloc(size_t size);
+void* __real_calloc(size_t count, size_t size);
+void* __wrap_calloc(size_t count, size_t size);
+
+/* An optimizing compiler may turn malloc() and a memset() of it into calloc(): both are wrapped alike. */
+void*
+__wrap_calloc(size_t count, size_t size) {
+    if ((g_fail_next_config_alloc && count == 1U && size == sizeof(dsdneoUserConfig)) || g_fail_next_alloc) {
+        g_fail_next_config_alloc = 0;
+        g_fail_next_alloc = 0;
+        return NULL;
+    }
+    return __real_calloc(count, size);
+}
+
+void*
+__wrap_malloc(size_t size) {
+    if ((g_fail_next_config_alloc && size == sizeof(dsdneoUserConfig)) || g_fail_next_alloc) {
+        g_fail_next_config_alloc = 0;
+        g_fail_next_alloc = 0;
+        return NULL;
+    }
+    return __real_malloc(size);
+}
+
 int
 __wrap_rtl_stream_replay_checkpoint(dsd_iq_replay_checkpoint* out) {
     if (!g_fake_replay.active) {
@@ -16813,6 +16844,69 @@ init_stream_replan_context(dsd_opts* opts, dsd_state* state, void** fake_ctx, co
 }
 
 static const char k_stream_240k[] = "iqtcp:127.0.0.1:1234:240000:cs16";
+static void stream_input_config(dsdneoUserConfig* cfg, const char* rate, const char* format);
+
+/*
+ * Issue #1027 review round 2: a live config apply over a running raw I/Q stream whose [input] names no digital_resample
+ * keeps the running policy; one naming another policy is refused whole, the stream taking it only when it opens.
+ */
+static int
+test_stream_config_keeps_its_resample_policy(void) {
+    dsd_opts* opts = NULL;
+    dsd_state* state = NULL;
+    if (heap_fixture_new(&opts, &state) != 0) {
+        return 1;
+    }
+    static void* fake_ctx[2];
+    dsdneoUserConfig* cfg = (dsdneoUserConfig*)calloc(1, sizeof *cfg);
+    int rc = cfg == NULL ? 1 : 0;
+
+    static const struct {
+        const char* key;
+        const char* value;
+        int refused;
+    } k_cases[] = {{"input_warn_db", "-30", 0}, {"digital_resample", "off", 0}, {"digital_resample", "auto", 1}};
+
+    for (size_t i = 0; cfg != NULL && i < sizeof k_cases / sizeof k_cases[0]; i++) {
+        init_stream_replan_context(opts, state, fake_ctx, k_stream_240k, 48, 48000);
+        opts->digital_resample_mode = 2;
+        dsd_user_config_init(cfg);
+        (void)dsd_user_config_apply_section(cfg, "input");
+        (void)dsd_user_config_apply_key(cfg, "input", k_cases[i].key, k_cases[i].value);
+        state->ui_msg[0] = '\0';
+        rc |= submit_config(opts, state, cfg, "stream resample policy: patch");
+        rc |= expect_int("stream resample policy: refused", dsd_app_command_test_last_failed(), k_cases[i].refused);
+        rc |= expect_int("stream resample policy: the policy runs on", opts->digital_resample_mode, 2);
+        rc |= expect_int("stream resample policy: nothing restarts", g_config_rtl_creates, 0);
+        if (k_cases[i].refused) {
+            rc |= expect_toast("stream resample policy: toast", state, "changes only at a restart");
+        }
+        state->rtl_ctx = NULL;
+        freeState(state);
+    }
+    /* Review round 3: a config that also moves the stream's endpoint (it reopens the stream) names another policy: it
+       is refused whole too, the stream running on its endpoint and policy. */
+    if (cfg != NULL) {
+        init_stream_replan_context(opts, state, fake_ctx, k_stream_240k, 48, 48000);
+        opts->digital_resample_mode = 2;
+        stream_input_config(cfg, "240000", "cs16");
+        cfg->iq_port = 1235;
+        DSD_SNPRINTF(cfg->digital_resample, sizeof cfg->digital_resample, "%s", "auto");
+        state->ui_msg[0] = '\0';
+        rc |= submit_config(opts, state, cfg, "stream resample policy and endpoint: patch");
+        rc |= expect_int("stream resample policy and endpoint: refused", dsd_app_command_test_last_failed(), 1);
+        rc |= expect_int("stream resample policy and endpoint: the policy runs on", opts->digital_resample_mode, 2);
+        rc |=
+            expect_str("stream resample policy and endpoint: the endpoint runs on", opts->audio_in_dev, k_stream_240k);
+        rc |= expect_int("stream resample policy and endpoint: nothing restarts", g_config_rtl_creates, 0);
+        state->rtl_ctx = NULL;
+        freeState(state);
+    }
+    free(cfg);
+    reset_rx_family_wrap();
+    heap_fixture_free(opts, state);
+    return rc;
+}
 
 /*
  * RTL_SET_BW 48 -> 24 kHz on a 240 kS/s stream: one restart on the explicit request, no replay resume, a stream gap on
@@ -19840,6 +19934,324 @@ test_replay_input_switches_keep_a_saved_input(void) {
     freeState(&state);
     reset_rx_family_wrap();
     dsd_decode_clock_use_system();
+    return rc;
+}
+
+/* @p snap saved to a new temp file and loaded back into @p back; the file's text (up to @p text_size - 1 bytes) in
+   @p text. 1 on any failure. */
+static int
+save_and_reload_config(const dsdneoUserConfig* snap, dsdneoUserConfig* back, char* text, size_t text_size) {
+    char path[DSD_TEST_PATH_MAX];
+    const int fd = dsd_test_mkstemp(path, sizeof path, "dsd_replay_round_trip");
+    if (fd < 0) {
+        return 1;
+    }
+    dsd_close(fd);
+    int rc = dsd_user_config_save_atomic(path, snap) != 0;
+    FILE* in = rc == 0 ? dsd_fopen_existing_regular_file(path, "rb") : NULL;
+    size_t got = 0U;
+    if (in) {
+        got = fread(text, 1U, text_size - 1U, in);
+        fclose(in);
+    }
+    text[got] = '\0';
+    dsd_user_config_init(back);
+    rc |= rc == 0 && dsd_user_config_load(path, back) != 0;
+    (void)remove(path);
+    return rc;
+}
+
+/*
+ * Issue #1027 item 4: a replay whose retained [input] is an I/Q stream takes a config patch naming digital_resample
+ * `off"#`, which the replay runs as auto. Its save wrote the patch's text, `digital_resample = "off"#"`, which reloads
+ * as off: the next start of the save ran another policy. It saves "auto", the policy the replay ran.
+ */
+static int
+test_replay_saves_digital_resample_it_runs(void) {
+    dsd_opts* opts = NULL;
+    dsd_state* state = NULL;
+    if (heap_fixture_new(&opts, &state) != 0) {
+        return 1;
+    }
+    static void* fake_ctx[2];
+    static dsdneoUserConfig saved_stream;
+    static dsdneoUserConfig cfg;
+    static dsdneoUserConfig snap;
+    static dsdneoUserConfig back;
+    char text[8192];
+    int rc = 0;
+    stream_input_config(&saved_stream, "240k", "cs16");
+    init_replay_replan_context(opts, state, fake_ctx, 48000U, 48, 48, DSD_RTL_DSP_BW_SOURCE_DEFAULT);
+    rc |= expect_int("replay digital_resample: retained", dsd_user_config_retain_input(state, &saved_stream), 0);
+    dsd_user_config_init(&cfg);
+    (void)dsd_user_config_apply_section(&cfg, "input");
+    rc |= expect_int("replay digital_resample: patch key",
+                     dsd_user_config_apply_key(&cfg, "input", "digital_resample", "off\"#"), 1);
+    rc |= submit_config(opts, state, &cfg, "replay digital_resample patch");
+    rc |= expect_int("replay digital_resample: not failed", dsd_app_command_test_last_failed(), 0);
+    rc |= expect_int("replay digital_resample: the replay runs auto", opts->digital_resample_mode, 0); /* auto */
+    dsd_snapshot_opts_to_user_config(opts, state, &snap);
+    rc |= expect_int("replay digital_resample: saved and reloaded",
+                     save_and_reload_config(&snap, &back, text, sizeof text), 0);
+    rc |= expect_true("replay digital_resample: the save names the policy it ran",
+                      strstr(text, "digital_resample = \"auto\"\n") != NULL);
+    rc |= expect_int("replay digital_resample: the reload runs auto", dsd_user_config_digital_resample_after(&back, -1),
+                     0); /* auto */
+
+    /* Review round 2: a live patch whose [input] names no digital_resample keeps the policy the replay runs, and so
+       does its retained [input]; it reset both to auto, while the replay's demodulator kept off. One naming the
+       running policy applies. One naming another is refused whole: the replay takes the policy only when it opens. */
+    static const struct {
+        const char* key;
+        const char* value;
+        int want;
+        int refused;
+    } k_follow[] = {
+        {"input_warn_db", "-30", 2, 0}, {"digital_resample", "off", 2, 0}, {"digital_resample", "on", 2, 1}};
+
+    for (size_t i = 0; i < sizeof k_follow / sizeof k_follow[0]; i++) {
+        static dsdneoUserConfig off_stream;
+        stream_input_config(&off_stream, "240k", "cs16");
+        DSD_SNPRINTF(off_stream.digital_resample, sizeof off_stream.digital_resample, "%s", "off");
+        rc |= expect_int("replay digital_resample follows: retained", dsd_user_config_retain_input(state, &off_stream),
+                         0);
+        opts->digital_resample_mode = 2;
+        dsd_user_config_init(&cfg);
+        (void)dsd_user_config_apply_section(&cfg, "input");
+        (void)dsd_user_config_apply_key(&cfg, "input", k_follow[i].key, k_follow[i].value);
+        state->ui_msg[0] = '\0';
+        rc |= submit_config(opts, state, &cfg, "replay digital_resample follows: patch");
+        rc |= expect_int("replay digital_resample follows: refused", dsd_app_command_test_last_failed(),
+                         k_follow[i].refused);
+        if (k_follow[i].refused) {
+            rc |= expect_toast("replay digital_resample follows: toast", state, "changes only at a restart");
+        }
+        rc |= expect_int("replay digital_resample follows: runs", opts->digital_resample_mode, k_follow[i].want);
+        dsd_snapshot_opts_to_user_config(opts, state, &snap);
+        rc |= expect_int("replay digital_resample follows: saves", dsd_user_config_digital_resample_after(&snap, -1),
+                         k_follow[i].want);
+    }
+
+    /* Review round 3: a loaded file (Config > Load) replaces the retained section whole. One whose [input] names no
+       policy leaves the running one in force, and the section the replay saves names it: it saved as auto. */
+    {
+        static dsdneoUserConfig off_stream;
+        static dsd_app_config_load_payload load;
+        stream_input_config(&off_stream, "240k", "cs16");
+        DSD_SNPRINTF(off_stream.digital_resample, sizeof off_stream.digital_resample, "%s", "off");
+        rc |= expect_int("replay digital_resample load: retained", dsd_user_config_retain_input(state, &off_stream), 0);
+        opts->digital_resample_mode = 2;
+        DSD_MEMSET(&load, 0, sizeof load);
+        dsd_user_config_init(&load.config);
+        load.config.has_input = 1;
+        load.config.input_source = DSDCFG_INPUT_RTL; /* no spec of its own: the replay stays the input */
+        load.config.input_warn_db = -31.0;
+        load.config.input_warn_db_is_set = 1;
+        rc |= expect_true("replay digital_resample load: queued", dsd_app_command_load_config(&load) > 0);
+        rc |= expect_int("replay digital_resample load: drained", dsd_app_drain_cmds(opts, state), 1);
+        rc |= expect_str("replay digital_resample load: the replay stays the input", opts->audio_in_dev,
+                         "iqreplay:capture.iq.json");
+        rc |= expect_int("replay digital_resample load: runs", opts->digital_resample_mode, 2);
+        static dsdneoUserConfig held;
+        DSD_MEMSET(&held, 0, sizeof held);
+        rc |= expect_int("replay digital_resample load: a section retained",
+                         dsd_user_config_retained_input(state, &held), 1);
+        rc |= expect_true("replay digital_resample load: the loaded section is retained",
+                          held.input_warn_db_is_set && held.input_warn_db < -30.5);
+        rc |= expect_str("replay digital_resample load: it names the policy that runs", held.digital_resample, "off");
+    }
+    state->rtl_ctx = NULL;
+    freeState(state);
+    reset_rx_family_wrap();
+    dsd_decode_clock_use_system();
+    heap_fixture_free(opts, state);
+    return rc;
+}
+
+/*
+ * Issue #1027 B22, B27 (review round 2): the RTL-SDR row that returns a session to a replay keeps the input it left for
+ * the replay's saves. A file input whose -i path is longer than file_path holds was kept cut to 1023 bytes, and the
+ * save named another file. Such an input has no [input] the replay could save, so the return is refused naming
+ * file_path, before anything switches: the file input runs on.
+ */
+static int
+test_replay_return_keeps_an_unholdable_input_refused(void) {
+    dsd_opts* opts = NULL;
+    dsd_state* state = NULL;
+    if (heap_fixture_new(&opts, &state) != 0) {
+        return 1;
+    }
+    static void* fake_ctx[2];
+    static dsdneoUserConfig loaded;
+    int rc = 0;
+    init_replay_loaded_input(&loaded);
+    init_replay_replan_context(opts, state, fake_ctx, 48000U, 48, 48, DSD_RTL_DSP_BW_SOURCE_DEFAULT);
+    rc |= expect_int("long path: retained", dsd_user_config_retain_input(state, &loaded), 0);
+    arm_open_audio_input_stub(1, 0);
+    rc |= expect_int("long path: leave for pulse", post_empty(DSD_APP_CMD_INPUT_SET_PULSE),
+                     DSD_APP_COMMAND_SUBMIT_QUEUED);
+    rc |= expect_int("long path: drained", dsd_app_drain_cmds(opts, state), 1);
+    arm_open_audio_input_stub(0, 0);
+    /* The session runs a file named by a path longer than file_path's 1023 bytes. */
+    char long_path[1500];
+    DSD_MEMSET(long_path, 'p', sizeof long_path - 1U);
+    long_path[0] = '/';
+    long_path[sizeof long_path - 1U] = '\0';
+    DSD_SNPRINTF(opts->audio_in_dev, sizeof opts->audio_in_dev, "%s", long_path);
+    opts->audio_in_type = AUDIO_IN_WAV;
+    DSD_SNPRINTF(opts->radio_in_dev, sizeof opts->radio_in_dev, "%s", "iqreplay:capture.iq.json");
+    state->rtl_ctx = NULL;
+    state->ui_msg[0] = '\0';
+    g_config_rtl_open_ok = 1;
+    rc |= expect_int("long path: back to the replay", post_empty(DSD_APP_CMD_RTL_ENABLE_INPUT),
+                     DSD_APP_COMMAND_SUBMIT_QUEUED);
+    rc |= expect_int("long path: back to the replay drained", dsd_app_drain_cmds(opts, state), 1);
+    g_config_rtl_open_ok = 0;
+    rc |= expect_int("long path: refused", dsd_app_command_test_last_failed(), 1);
+    rc |= expect_true("long path: the file input runs on", !dsd_opts_input_is_iq_replay(opts)
+                                                               && opts->audio_in_type == AUDIO_IN_WAV
+                                                               && strcmp(opts->audio_in_dev, long_path) == 0);
+    rc |= expect_toast("long path: the toast names the key", state, "file_path too long to save");
+    state->rtl_ctx = NULL;
+    freeState(state);
+    reset_rx_family_wrap();
+    dsd_decode_clock_use_system();
+    heap_fixture_free(opts, state);
+    return rc;
+}
+
+/*
+ * Issue #1027 B27 (plan review r3): the copy of the input the RTL-SDR row leaves for the replay is made before the
+ * switch. When it could not be allocated, the switch went ahead and the replay's saves wrote the input retained before
+ * it, never refusing the file path the session ran, which the config cannot hold whole. The row is refused before it
+ * switches: the file input runs on, nothing opens, and the replay's saves never see it.
+ */
+static int
+test_replay_return_refused_when_its_copy_cannot_be_made(void) {
+    dsd_opts* opts = NULL;
+    dsd_state* state = NULL;
+    if (heap_fixture_new(&opts, &state) != 0) {
+        return 1;
+    }
+    static void* fake_ctx[2];
+    dsdneoUserConfig* loaded = (dsdneoUserConfig*)calloc(1, sizeof *loaded);
+    if (loaded == NULL) {
+        heap_fixture_free(opts, state);
+        return 1;
+    }
+    int rc = 0;
+    init_replay_loaded_input(loaded);
+    init_replay_replan_context(opts, state, fake_ctx, 48000U, 48, 48, DSD_RTL_DSP_BW_SOURCE_DEFAULT);
+    rc |= expect_int("copy fails: retained", dsd_user_config_retain_input(state, loaded), 0);
+    arm_open_audio_input_stub(1, 0);
+    rc |= expect_int("copy fails: leave for pulse", post_empty(DSD_APP_CMD_INPUT_SET_PULSE),
+                     DSD_APP_COMMAND_SUBMIT_QUEUED);
+    rc |= expect_int("copy fails: drained", dsd_app_drain_cmds(opts, state), 1);
+    arm_open_audio_input_stub(0, 0);
+    char long_path[1500];
+    DSD_MEMSET(long_path, 'p', sizeof long_path - 1U);
+    long_path[0] = '/';
+    long_path[sizeof long_path - 1U] = '\0';
+    DSD_SNPRINTF(opts->audio_in_dev, sizeof opts->audio_in_dev, "%s", long_path);
+    opts->audio_in_type = AUDIO_IN_WAV;
+    DSD_SNPRINTF(opts->radio_in_dev, sizeof opts->radio_in_dev, "%s", "iqreplay:capture.iq.json");
+    state->rtl_ctx = NULL;
+    g_config_rtl_open_ok = 1;
+    g_config_rtl_creates = 0;
+    g_fail_next_config_alloc = 1;
+    state->ui_msg[0] = '\0';
+    rc |= expect_int("copy fails: back to the replay", post_empty(DSD_APP_CMD_RTL_ENABLE_INPUT),
+                     DSD_APP_COMMAND_SUBMIT_QUEUED);
+    rc |= expect_int("copy fails: drained", dsd_app_drain_cmds(opts, state), 1);
+    g_fail_next_config_alloc = 0;
+    g_config_rtl_open_ok = 0;
+    rc |= expect_int("copy fails: failed", dsd_app_command_test_last_failed(), 1);
+    rc |= expect_true("copy fails: the file input runs on", !dsd_opts_input_is_iq_replay(opts)
+                                                                && opts->audio_in_type == AUDIO_IN_WAV
+                                                                && strcmp(opts->audio_in_dev, long_path) == 0);
+    rc |= expect_int("copy fails: nothing opened", g_config_rtl_creates, 0);
+    rc |= expect_toast("copy fails: toast", state, "out of memory");
+    state->rtl_ctx = NULL;
+    freeState(state);
+    reset_rx_family_wrap();
+    dsd_decode_clock_use_system();
+    free(loaded);
+    heap_fixture_free(opts, state);
+    return rc;
+}
+
+/*
+ * Issue #1027 review round 2: a UI snapshot whose copy of the retained [input] cannot be allocated saved without it
+ * (no [input], or an earlier one) and replaced the file. The snapshot is marked unsavable: Save is refused, the file left
+ * as it was, until a copy succeeds.
+ */
+static int
+test_snapshot_without_its_retained_input_is_not_saved(void) {
+    dsd_opts* opts = NULL;
+    dsd_state* src = NULL;
+    if (heap_fixture_new(&opts, &src) != 0) {
+        return 1;
+    }
+    dsd_state* published = (dsd_state*)calloc(1, sizeof *published);
+    dsdneoUserConfig* loaded = (dsdneoUserConfig*)calloc(1, sizeof *loaded);
+    int rc = published == NULL || loaded == NULL ? 1 : 0;
+    char path[DSD_TEST_PATH_MAX];
+    static const char k_before[] = "[input]\nsource = \"pulse\"\n";
+    const int fd = rc == 0 ? dsd_test_mkstemp(path, sizeof path, "dsd_snapshot_retained") : -1;
+    if (fd >= 0) {
+        rc |= expect_int("snapshot copy: prior file", (int)dsd_write(fd, k_before, sizeof k_before - 1U),
+                         (int)(sizeof k_before - 1U));
+        dsd_close(fd);
+        init_replay_loaded_input(loaded);
+        initOpts(opts);
+        opts->audio_in_type = AUDIO_IN_RTL;
+        opts->iq_replay_requested = 1;
+        DSD_SNPRINTF(opts->audio_in_dev, sizeof opts->audio_in_dev, "%s", "iqreplay:capture.iq.json");
+        rc |= expect_int("snapshot copy: retained", dsd_user_config_retain_input(src, loaded), 0);
+        g_fail_next_alloc = 1;
+        rc |= expect_int("snapshot copy: fails", dsd_user_config_copy_retained_input(published, src), -1);
+        g_fail_next_alloc = 0;
+        rc |= expect_true("snapshot copy: save refused", dsd_app_config_save(path, opts, published, 0) != 0);
+        char text[256];
+        FILE* in = dsd_fopen_existing_regular_file(path, "rb");
+        size_t got = 0U;
+        if (in) {
+            got = fread(text, 1U, sizeof text - 1U, in);
+            fclose(in);
+        }
+        text[got] = '\0';
+        rc |= expect_str("snapshot copy: the file is left as it was", text, k_before);
+        /* The second hop (the published snapshot to the consumer's) keeps the flag: the consumer's copy of an
+           unsavable snapshot is unsavable too, however it copies. */
+        dsd_state* consumer = (dsd_state*)calloc(1, sizeof *consumer);
+        if (consumer != NULL) {
+            rc |= expect_int("snapshot copy: second hop", dsd_user_config_copy_retained_input(consumer, published), 0);
+            rc |= expect_int("snapshot copy: second hop unsavable", consumer->config_snapshot_unsavable, 1);
+            rc |= expect_true("snapshot copy: second hop save refused",
+                              dsd_app_config_save(path, opts, consumer, 0) != 0);
+        } else {
+            rc = 1;
+        }
+        rc |= expect_int("snapshot copy: copied again", dsd_user_config_copy_retained_input(published, src), 0);
+        rc |= expect_int("snapshot copy: then saved", dsd_app_config_save(path, opts, published, 0), 0);
+        if (consumer != NULL) {
+            rc |= expect_int("snapshot copy: second hop again",
+                             dsd_user_config_copy_retained_input(consumer, published), 0);
+            rc |= expect_int("snapshot copy: second hop savable", consumer->config_snapshot_unsavable, 0);
+            dsd_state_ext_free_all(consumer);
+            free(consumer);
+        }
+        (void)remove(path);
+    } else {
+        rc = 1;
+    }
+    if (published != NULL) {
+        dsd_state_ext_free_all(published);
+    }
+    dsd_state_ext_free_all(src);
+    free(published);
+    free(loaded);
+    heap_fixture_free(opts, src);
     return rc;
 }
 
@@ -38489,6 +38901,7 @@ cmd_queue_behaviour_cases(void) {
     rc |= test_replay_refused_replan_restores_the_profile();
     rc |= test_replay_config_apply_replans();
     rc |= test_stream_bandwidth_change_replans();
+    rc |= test_stream_config_keeps_its_resample_policy();
     rc |= test_config_same_dongle_keeps_the_input_level();
     rc |= test_rtl_row_reselect_keeps_the_input_level();
     rc |= test_stream_mode_change_replans();
@@ -38514,6 +38927,10 @@ cmd_queue_behaviour_cases(void) {
     rc |= test_replay_patch_dash_file_path_refused();
     rc |= test_replay_with_a_saved_stream_runs_trunking_and_scans();
     rc |= test_replay_input_switches_keep_a_saved_input();
+    rc |= test_replay_saves_digital_resample_it_runs();
+    rc |= test_replay_return_keeps_an_unholdable_input_refused();
+    rc |= test_replay_return_refused_when_its_copy_cannot_be_made();
+    rc |= test_snapshot_without_its_retained_input_is_not_saved();
     rc |= test_replay_widths_held_to_the_planned_rate();
     rc |= test_if_audio_replan_refused();
 #ifdef DSD_NEO_TEST_IO_CONTROL_WRAP

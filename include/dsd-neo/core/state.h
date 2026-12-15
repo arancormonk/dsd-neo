@@ -2143,6 +2143,10 @@ struct dsd_state {
     // CLI argv/argc snapshot for file playback modes (set by frontend)
     int cli_argc_effective;
     char** cli_argv;
+    /* 1 in a UI snapshot whose copy of the retained [input] could not be allocated (issue #1027): a save from it would
+       write no [input], or an earlier one, so dsd_app_config_save() refuses it. 0 in the decoder's state. Outside the
+       snapshot's copied render range: the snapshot's own copy sets it (dsd_user_config_copy_retained_input()). */
+    int config_snapshot_unsavable;
     // User config autosave state (set by frontend when config is active)
     int config_autosave_enabled;
     char config_autosave_path[1024];

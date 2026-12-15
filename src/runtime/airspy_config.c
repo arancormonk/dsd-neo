@@ -103,6 +103,16 @@ dsd_airspy_config_valid(const dsd_airspy_config* c) {
     return dsd_airspy_config_refused_key(c) == NULL;
 }
 
+int
+dsd_airspy_config_serial_valid(const dsd_airspy_config* c) {
+    return c != NULL && (dsd_airspy_config_refused_keys(c) & 1U) == 0U;
+}
+
+int
+dsd_airspy_config_settings_valid(const dsd_airspy_config* c) {
+    return c != NULL && (dsd_airspy_config_refused_keys(c) & ~1U) == 0U;
+}
+
 static int
 set_integer(dsd_airspy_config* c, const char* key, const char* value) {
     for (size_t i = 0; i < sizeof integer_settings / sizeof integer_settings[0]; ++i) {
@@ -171,13 +181,11 @@ dsd_airspy_config_set(dsd_airspy_config* cfg, const char* key, const char* value
     return 0;
 }
 
-void
-dsd_airspy_config_render(FILE* out, const dsd_airspy_config* c) {
+/* @p c's keys, airspy_serial as @p serial. */
+static void
+render_airspy_keys(FILE* out, const dsd_airspy_config* c, const char* serial) {
     const char* modes[] = {"sensitivity", "linearity", "manual"};
-    if (!out || !dsd_airspy_config_valid(c)) {
-        return;
-    }
-    DSD_FPRINTF(out, "airspy_serial = \"%s\"\nairspy_sample_rate = %u\nairspy_gain_mode = \"%s\"\n", c->serial,
+    DSD_FPRINTF(out, "airspy_serial = \"%s\"\nairspy_sample_rate = %u\nairspy_gain_mode = \"%s\"\n", serial,
                 c->sample_rate, modes[c->gain_mode]);
     DSD_FPRINTF(out,
                 "airspy_sensitivity_gain = %d\nairspy_linearity_gain = %d\nairspy_lna_gain = %d\n"
@@ -185,6 +193,26 @@ dsd_airspy_config_render(FILE* out, const dsd_airspy_config* c) {
                 "airspy_mixer_agc = %s\nairspy_bias_tee = %s\n",
                 c->sensitivity_gain, c->linearity_gain, c->lna_gain, c->mixer_gain, c->vga_gain,
                 c->lna_agc ? "true" : "false", c->mixer_agc ? "true" : "false", c->bias_tee ? "true" : "false");
+}
+
+void
+dsd_airspy_config_render(FILE* out, const dsd_airspy_config* c) {
+    if (!out || !dsd_airspy_config_valid(c)) {
+        return;
+    }
+    render_airspy_keys(out, c, c->serial);
+}
+
+void
+dsd_airspy_config_render_refused(FILE* out, const dsd_airspy_config* c, const char* serial_marker) {
+    if (!out || !serial_marker) {
+        return;
+    }
+    if (!dsd_airspy_config_valid(c)) {
+        DSD_FPRINTF(out, "airspy_serial = \"%s\"\n", serial_marker);
+        return;
+    }
+    render_airspy_keys(out, c, serial_marker);
 }
 
 typedef struct {

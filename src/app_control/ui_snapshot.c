@@ -655,7 +655,7 @@ ui_snapshot_publish(const dsd_state* state) {
     dsd_mutex_lock(&g_mu);
     ui_snapshot_copy_render_state(&g_pub, &g_pub_marks, state, &k_live_marks);
     dsd_scan_mode_copy_snapshot(&g_pub, state);
-    dsd_user_config_copy_retained_input(&g_pub, state);
+    (void)dsd_user_config_copy_retained_input(&g_pub, state); /* a failure marks the snapshot unsavable */
     ui_snapshot_copy_trunk_cc_candidates(&g_pub, state, &g_pub_cc_candidates);
     UI_SNAPSHOT_COUNT_DMR_T3_SOURCE_COPY(dsd_app_dmr_t3_view_publish(&g_pub_dmr_t3, &g_pub_dmr_t3_mark, state));
     dsd_app_dmr_t3_view_attach(&g_pub, &g_pub_dmr_t3);
@@ -765,13 +765,13 @@ dsd_app_get_latest_snapshot(void) {
     if (g_consume_seq != g_pub_seq || g_consume_needs_retry) {
         ui_snapshot_copy_render_state(&g_consume, &g_consume_marks, &g_pub, &g_pub_marks);
         dsd_scan_mode_copy_snapshot(&g_consume, &g_pub);
-        dsd_user_config_copy_retained_input(&g_consume, &g_pub);
+        const int retained_copied = dsd_user_config_copy_retained_input(&g_consume, &g_pub) == 0;
         ui_snapshot_copy_trunk_cc_candidates(&g_consume, &g_pub, &g_consume_cc_candidates);
         UI_SNAPSHOT_COUNT_DMR_T3_CONSUMER_COPY(dsd_app_dmr_t3_view_consume(&g_consume_dmr_t3, &g_pub_dmr_t3));
         dsd_app_dmr_t3_view_attach(&g_consume, &g_consume_dmr_t3);
         (void)dsd_call_state_copy_to_state(&g_consume, &g_pub);
         g_consume_seq = g_pub_seq;
-        g_consume_needs_retry = !ui_snapshot_marks_whole(&g_consume_marks);
+        g_consume_needs_retry = !ui_snapshot_marks_whole(&g_consume_marks) || !retained_copied;
         if (g_consume_keys_withheld) {
             ui_snapshot_wipe_key_copies(&g_consume);
         }

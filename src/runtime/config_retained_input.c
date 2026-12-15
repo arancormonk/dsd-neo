@@ -57,8 +57,9 @@ retained_input_slot(dsd_state* state) {
     if (kept != NULL) {
         return kept;
     }
-    kept = (retained_input*)calloc(1, sizeof *kept);
+    kept = (retained_input*)malloc(sizeof *kept);
     if (kept != NULL) {
+        DSD_MEMSET(kept, 0, sizeof *kept);
         (void)dsd_state_ext_set(state, DSD_STATE_EXT_RUNTIME_CONFIG_INPUT, kept, free);
     }
     return kept;
@@ -192,6 +193,22 @@ input_unstartable(const dsdneoUserConfig* cfg, char* why, size_t why_size) {
     if (!cfg->has_input) {
         return 0;
     }
+    /* Nor is an [input] holding a value a snapshot could not hold whole (issue #1027 B27): a save of the replay could not
+       write it, so it is never retained (the radio row that would return to the replay refuses it first). */
+    if (cfg->input_unholdable != 0U) {
+        const char* unholdable = dsd_user_config_unholdable_key(cfg);
+        DSD_SNPRINTF(why, why_size, "%s is longer than a config can hold",
+                     unholdable != NULL ? unholdable : "an [input] value");
+        return 1;
+    }
+    /* Nor is an Airspy [input] whose settings other than the serial the rules refuse (a C caller's raw gain or rate,
+       review round 3): a refused serial alone is a refusal the save writes; these it cannot write. */
+    if (cfg->input_source == DSDCFG_INPUT_AIRSPY && !dsd_airspy_config_settings_valid(&cfg->airspy)) {
+        const char* refused = dsd_airspy_config_refused_key_name(dsd_airspy_config_refused_keys(&cfg->airspy) & ~1U);
+        DSD_SNPRINTF(why, why_size, "%s is not a value a config can hold",
+                     refused != NULL ? refused : "an Airspy setting");
+        return 1;
+    }
     const char* key = dsd_user_config_if_settings_refused_key(cfg);
     if (key != NULL) {
         DSD_SNPRINTF(why, why_size, "%s is not a value a config can hold", key);
@@ -323,8 +340,8 @@ typedef struct {
 #define INPUT_FLAGGED_KEY(field, flag)                                                                                 \
     {offsetof(dsdneoUserConfig, field), sizeof(((dsdneoUserConfig*)0)->field), offsetof(dsdneoUserConfig, flag)}
 
-/* Every [input] field but has_input, the flags (merged with their keys), the RTL-SDR selector and airspy (each merged
-   whole, below). */
+/* Every [input] field but has_input, the flags (merged with their keys), the RTL-SDR selector and airspy with its serial's
+   refusal (each merged whole, below) and input_unholdable (a patch's marks make the merge unstartable, below). */
 static const input_key k_input_keys[] = {
     INPUT_KEY(input_source),
     INPUT_KEY(pulse_input),
@@ -344,7 +361,6 @@ static const input_key k_input_keys[] = {
     INPUT_KEY(rtl_auto_ppm),
     INPUT_KEY(rtltcp_host),
     INPUT_KEY(rtltcp_port),
-    INPUT_KEY(airspy_invalid),
     INPUT_KEY(soapy_args),
     INPUT_KEY(soapy_profile),
     INPUT_KEY(soapy_stream_format),
@@ -434,6 +450,26 @@ merge_rtl_selector(dsdneoUserConfig* merged, const dsdneoUserConfig* patch, cons
     merged->rtl_serial_is_set = 1;
 }
 
+/* The Airspy keys travel as one struct (airspy_keys_are_set()). The serial's refusal (airspy_invalid) goes with the
+   serial (issue #1027 B25): a patch that names the serial (airspy_serial_is_set, a refusal, or a C caller's serial other
+   than the default) takes its serial and its refusal, so a valid serial clears the retained refusal and an empty one
+   selects the first Airspy; a patch naming other Airspy keys alone keeps the retained refusal. */
+static void
+merge_airspy(dsdneoUserConfig* merged, const dsdneoUserConfig* patch, const dsdneoUserConfig* defaults) {
+    const int names_serial = patch->airspy_serial_is_set || patch->airspy_invalid
+                             || memcmp(patch->airspy.serial, defaults->airspy.serial, sizeof patch->airspy.serial) != 0;
+    if (airspy_keys_are_set(patch, defaults)) {
+        merged->airspy = patch->airspy;
+    }
+    if (names_serial) {
+        DSD_MEMCPY(merged->airspy.serial, patch->airspy.serial, sizeof merged->airspy.serial);
+        /* A C caller's serial the rules refuse, without its refusal flag, refuses the selection too: it never clears a
+           refusal held (review round 2). */
+        merged->airspy_invalid = patch->airspy_invalid || !dsd_airspy_config_serial_valid(&merged->airspy);
+        merged->airspy_serial_is_set = 1;
+    }
+}
+
 /* @p merged takes each of the @p count @p keys @p patch sets. */
 static void
 merge_key_table(dsdneoUserConfig* merged, const dsdneoUserConfig* patch, const dsdneoUserConfig* defaults,
@@ -455,14 +491,15 @@ merge_key_table(dsdneoUserConfig* merged, const dsdneoUserConfig* patch, const d
 /* @p merged (holding the retained [input]) takes every key @p patch sets, the IF keys only from an IF audio patch. */
 static void
 merge_input_keys(dsdneoUserConfig* merged, const dsdneoUserConfig* patch, const dsdneoUserConfig* defaults) {
+    /* A retained [input] never holds a value a snapshot could not hold whole (issue #1027): a patch carrying one makes
+       the merge an [input] no config can start (input_is_unstartable()), and the copy held stays. */
+    merged->input_unholdable |= patch->input_unholdable;
     merge_key_table(merged, patch, defaults, k_input_keys, sizeof k_input_keys / sizeof k_input_keys[0]);
     if (patch->input_source == DSDCFG_INPUT_IFAUDIO) {
         merge_key_table(merged, patch, defaults, k_if_input_keys, sizeof k_if_input_keys / sizeof k_if_input_keys[0]);
     }
     merge_rtl_selector(merged, patch, defaults);
-    if (airspy_keys_are_set(patch, defaults)) {
-        merged->airspy = patch->airspy;
-    }
+    merge_airspy(merged, patch, defaults);
     merged->has_input = 1;
     if (merged->input_source != DSDCFG_INPUT_IFAUDIO) {
         /* The IF keys belong to an IF audio [input] (issue #947): a patch to another source drops them. */
@@ -578,24 +615,38 @@ dsd_user_config_retained_input(const dsd_state* state, dsdneoUserConfig* cfg) {
     return 1;
 }
 
-void
+int
 dsd_user_config_copy_retained_input(dsd_state* dst, const dsd_state* src) {
     if (dst == NULL || dst == src) {
-        return;
+        return 0;
+    }
+    if (src == NULL) {
+        dsd_user_config_forget_retained_input(dst);
+        dst->config_snapshot_unsavable = 0;
+        return 0;
     }
     const retained_input* from = retained_input_of(src);
+    /* A snapshot copied from one that lost its copy is as unsavable as its source (review round 3): the flag goes
+       with every copy, the decoder's state never holding it. */
     if (from == NULL) {
         dsd_user_config_forget_retained_input(dst);
-        return;
+        dst->config_snapshot_unsavable = src->config_snapshot_unsavable;
+        return 0;
     }
     const retained_input* held = retained_input_of(dst);
     if (held != NULL && held->revision == from->revision) {
-        return;
+        dst->config_snapshot_unsavable = src->config_snapshot_unsavable;
+        return 0;
     }
     retained_input* to = retained_input_slot(dst);
-    if (to != NULL) {
-        DSD_MEMCPY(to, from, sizeof *to);
+    if (to == NULL) {
+        /* Without the copy a save of @p dst would write no [input], or an earlier one (issue #1027): refused. */
+        dst->config_snapshot_unsavable = 1;
+        return -1;
     }
+    DSD_MEMCPY(to, from, sizeof *to);
+    dst->config_snapshot_unsavable = src->config_snapshot_unsavable;
+    return 0;
 }
 
 /* The hold starting or lifting, said in the log (a frontend adds its own notice). */
