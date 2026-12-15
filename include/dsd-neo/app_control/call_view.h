@@ -148,13 +148,15 @@ typedef struct {
     uint8_t
         lockout_refusal; /**< Why @c lockout_target is 0: a dsd_app_call_action_refusal; 0 on a line with no call. */
     /** The call's working ALG ID and key id as the record holds them (raw: an API reports them as they are). A display
-        shows @c shown_kid and @c algid only where @c kid_known / @c alg_known say they name one (issue #995). */
+        shows @c shown_kid and @c shown_alg only where @c kid_known / @c alg_known say they name one (issue #995). */
     uint16_t kid;
     uint8_t algid;
     /** 1 when the call's own messages named its key ID (dsd_call_snapshot_key_id()), which is then @c shown_kid. */
     uint8_t kid_known;
-    /** 1 when @c algid names the algorithm in use (dsd_call_snapshot_algorithm()). */
+    /** 1 when the call names an algorithm to show (dsd_call_snapshot_shown_algorithm()), which is then @c shown_alg. */
     uint8_t alg_known;
+    /** The algorithm to show: the one the message naming the key ID named, else the algorithm in use (issue #1063). */
+    uint8_t shown_alg;
     uint16_t shown_kid;
     uint8_t kind; /**< dsd_call_kind of the call: a frontend words a private call or speech of no known kind apart. */
     uint8_t emergency;

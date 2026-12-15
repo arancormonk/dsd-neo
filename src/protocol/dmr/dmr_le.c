@@ -635,8 +635,11 @@ dmr_sbrc_apply_enc_identifier(const dsd_opts* opts, dsd_state* state, uint8_t sl
     if (slot == 1U) {
         taken = dmr_sbrc_apply_enc_identifier_slot1(opts, state, alg, key);
     }
-    if (taken && single_burst) {
-        (void)dmr_note_kid_evidence(state, slot, (uint8_t)DSD_CALL_KID_EVIDENCE_UNCHECKED, (uint8_t)(alg + 0x20), key);
+    if (taken && single_burst
+        && dmr_note_kid_evidence(state, slot, (uint8_t)DSD_CALL_KID_EVIDENCE_UNCHECKED, (uint8_t)(alg + 0x20), key)) {
+        /* The open call's pair, which its voice is decrypted with now: a heal of the call puts this back, not the pair
+           its last LC published, which can be the one a replaced call left live (issue #1063). */
+        dmr_note_published_live_crypto(state, slot, alg + 0x20, key);
     }
 }
 

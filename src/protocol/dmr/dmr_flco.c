@@ -799,9 +799,12 @@ dmr_flco_handle_irrecoverable_hytera_enhanced(dmr_flco_ctx* ctx) {
             dmr_enc_class_release_hold(ctx->state, ctx->slot);
         }
         dmr_le_vendor_set(ctx->state, ctx->slot, DMR_LE_VENDOR_HYTERA_ENH);
-        // Its own checksum named the call's key ID: the call's evidence, though not a CRC (issue #995).
-        (void)dmr_note_kid_evidence(ctx->state, ctx->slot, (uint8_t)DSD_CALL_KID_EVIDENCE_UNCHECKED, (uint8_t)alg,
-                                    (uint16_t)key);
+        // Its own checksum named the call's key ID: the call's evidence, though not a CRC (issue #995). For the open
+        // call, also the pair its voice is decrypted with now, which a heal of the call puts back (issue #1063).
+        if (dmr_note_kid_evidence(ctx->state, ctx->slot, (uint8_t)DSD_CALL_KID_EVIDENCE_UNCHECKED, (uint8_t)alg,
+                                  (uint16_t)key)) {
+            dmr_note_published_live_crypto(ctx->state, (uint8_t)ctx->slot, alg, key);
+        }
         *ctx->IrrecoverableErrors = 0;
         dmr_flco_note_hytera_rekey(ctx, cipher_known);
     } else {
