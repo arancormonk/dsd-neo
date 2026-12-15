@@ -33,6 +33,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include "frame_sync_internal.h"
 #include "p25_search_site.h"
@@ -533,25 +534,28 @@ test_p25p1_dispatch_ends_a_source_extension_wait(void) {
         {0x5U, NID_OK, 0, 1},          /* an LDU1: its link control takes the request */
     };
 
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(dsd_opts));
+    dsd_state* state = (dsd_state*)calloc(1, sizeof(dsd_state));
+    assert(opts != NULL && state != NULL);
     for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
-        static dsd_opts opts;
-        static dsd_state state;
-        DSD_MEMSET(&opts, 0, sizeof(opts));
-        DSD_MEMSET(&state, 0, sizeof(state));
+        DSD_MEMSET(opts, 0, sizeof(*opts));
+        DSD_MEMSET(state, 0, sizeof(*state));
         reset_stub_state();
-        state.synctype = DSD_SYNC_P25P1_POS;
-        state.nac = 0x293;
-        state.p25_p1_sidext.call_epoch = 9U;
+        state->synctype = DSD_SYNC_P25P1_POS;
+        state->nac = 0x293;
+        state->p25_p1_sidext.call_epoch = 9U;
         g_test_duid = cases[i].duid;
         g_check_result = cases[i].check;
         g_nac_borrowed = cases[i].borrowed;
-        (void)dsd_dispatch_handle_p25p1(&opts, &state);
-        if ((state.p25_p1_sidext.call_epoch == 9U) != (cases[i].kept != 0)) {
+        (void)dsd_dispatch_handle_p25p1(opts, state);
+        if ((state->p25_p1_sidext.call_epoch == 9U) != (cases[i].kept != 0)) {
             DSD_FPRINTF(stderr, "source extension wait, case %zu (DUID %X): kept %d, want %d\n", i,
-                        (unsigned)cases[i].duid, state.p25_p1_sidext.call_epoch == 9U, cases[i].kept);
+                        (unsigned)cases[i].duid, state->p25_p1_sidext.call_epoch == 9U, cases[i].kept);
             assert(0);
         }
     }
+    free(state);
+    free(opts);
 }
 
 static void

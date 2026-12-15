@@ -22,6 +22,7 @@
 #include <dsd-neo/runtime/decode_clock.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "dsd-neo/core/opts.h"
@@ -1187,60 +1188,67 @@ seed_extension_request(dsd_state* state, uint64_t request_clock) {
 
 static int
 test_ldu2_places_a_source_extension_request(void) {
-    static dsd_opts opts;
-    static dsd_state state;
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(dsd_opts));
+    dsd_state* state = (dsd_state*)calloc(1, sizeof(dsd_state));
     int rc = 0;
+    if (!opts || !state) {
+        free(opts);
+        free(state);
+        return 1;
+    }
 
     for (int fec_fails = 0; fec_fails < 2; fec_fails++) {
-        DSD_MEMSET(&opts, 0, sizeof(opts));
-        DSD_MEMSET(&state, 0, sizeof(state));
+        DSD_MEMSET(opts, 0, sizeof(*opts));
+        DSD_MEMSET(state, 0, sizeof(*state));
         reset_hook_counters();
         g_hard_rs_result = fec_fails;
         g_soft_rs_result = fec_fails;
-        state.symbol_clock = 20000U + 864U;
-        seed_extension_request(&state, 20000U);
-        processLDU2(&opts, &state);
+        state->symbol_clock = 20000U + 864U;
+        seed_extension_request(state, 20000U);
+        processLDU2(opts, state);
         rc |= expect_int(fec_fails ? "LDU2 failing FEC keeps the request" : "LDU2 keeps the request",
-                         (int)state.p25_p1_sidext.call_epoch, 9);
+                         (int)state->p25_p1_sidext.call_epoch, 9);
         rc |= expect_int(fec_fails ? "LDU2 failing FEC is the one between" : "LDU2 is the one between",
-                         state.p25_p1_sidext.ldu2_seen, 1);
-        rc |= expect_int("LDU2 read past its entry", state.symbol_clock > 20000U + 864U + 12U, 1);
+                         state->p25_p1_sidext.ldu2_seen, 1);
+        rc |= expect_int("LDU2 read past its entry", state->symbol_clock > 20000U + 864U + 12U, 1);
     }
 
-    DSD_MEMSET(&state, 0, sizeof(state));
+    DSD_MEMSET(state, 0, sizeof(*state));
     reset_hook_counters();
-    state.symbol_clock = 20000U + 864U + 40U;
-    seed_extension_request(&state, 20000U);
-    processLDU2(&opts, &state);
-    rc |= expect_int("LDU2 out of place drops the request", (int)state.p25_p1_sidext.call_epoch, 0);
+    state->symbol_clock = 20000U + 864U + 40U;
+    seed_extension_request(state, 20000U);
+    processLDU2(opts, state);
+    rc |= expect_int("LDU2 out of place drops the request", (int)state->p25_p1_sidext.call_epoch, 0);
 
-    DSD_MEMSET(&state, 0, sizeof(state));
+    DSD_MEMSET(state, 0, sizeof(*state));
     reset_hook_counters();
-    state.symbol_clock = 20000U + 864U;
-    seed_extension_request(&state, 20000U);
+    state->symbol_clock = 20000U + 864U;
+    seed_extension_request(state, 20000U);
     g_boundary_at_imbe = 7;
-    processLDU2(&opts, &state);
-    rc |= expect_int("split LDU2 drops the request", (int)state.p25_p1_sidext.call_epoch, 0);
+    processLDU2(opts, state);
+    rc |= expect_int("split LDU2 drops the request", (int)state->p25_p1_sidext.call_epoch, 0);
 
-    DSD_MEMSET(&state, 0, sizeof(state));
+    DSD_MEMSET(state, 0, sizeof(*state));
     reset_hook_counters();
-    state.symbol_clock = 20000U + 864U;
-    seed_extension_request(&state, 20000U);
+    state->symbol_clock = 20000U + 864U;
+    seed_extension_request(state, 20000U);
     g_interrupt_at_imbe = 4;
-    processLDU2(&opts, &state);
-    rc |= expect_int("cut LDU2 drops the request", (int)state.p25_p1_sidext.call_epoch, 0);
+    processLDU2(opts, state);
+    rc |= expect_int("cut LDU2 drops the request", (int)state->p25_p1_sidext.call_epoch, 0);
     g_interrupt_at_imbe = -1;
 
     /* A stream flush while it was read (the clock's epoch moved; the carrier and the input held) also drops it. */
-    DSD_MEMSET(&state, 0, sizeof(state));
+    DSD_MEMSET(state, 0, sizeof(*state));
     reset_hook_counters();
-    state.symbol_clock = 20000U + 864U;
-    seed_extension_request(&state, 20000U);
+    state->symbol_clock = 20000U + 864U;
+    seed_extension_request(state, 20000U);
     g_clock_epoch_at_imbe = 4;
-    processLDU2(&opts, &state);
-    rc |= expect_int("flushed LDU2 still decodes", (int)state.p25_p1_voice_fec_ok, 1);
-    rc |= expect_int("flushed LDU2 drops the request", (int)state.p25_p1_sidext.call_epoch, 0);
+    processLDU2(opts, state);
+    rc |= expect_int("flushed LDU2 still decodes", (int)state->p25_p1_voice_fec_ok, 1);
+    rc |= expect_int("flushed LDU2 drops the request", (int)state->p25_p1_sidext.call_epoch, 0);
     g_clock_epoch_at_imbe = -1;
+    free(state);
+    free(opts);
     return rc;
 }
 

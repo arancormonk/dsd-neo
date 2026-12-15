@@ -291,6 +291,48 @@ p25_lcw_call_is_voice_users(const dsd_call_snapshot* call, dsd_call_kind kind, u
     return call != NULL && target != 0U && call->kind == kind && call->ota_target_id == (uint64_t)target;
 }
 
+/* Whether this link control's S bit is the one TIA-102.AABF-D defines (§7.3.1, §7.3.29): a standard format with
+ * explicit MFID $00, an implicit-MFID format (SF=1), or Motorola's LCGRGR (MFID $90), which copies $00's layout. MFID
+ * $01, which the standard dispatch also takes, defines no S bit. */
+static int
+p25_lcw_defines_source_extension(const p25_lcw_ctx* ctx) {
+    return ctx->lc_sf == 1U || ctx->lc_mfid == 0x00U || ctx->lc_mfid == 0x90U;
+}
+
+/* The radio a voice user that left its own call @p call open names, for comparing how it was named (issue #1062): its
+ * source when that names a radio; with no source (working address 0) but needing a Source ID Extension, the radio the
+ * call kept, which it now names as another system's; otherwise none. Only a link control whose S bit is defined
+ * (p25_lcw_defines_source_extension()) says how it named it. */
+static uint32_t
+p25_lcw_voice_user_names(const p25_lcw_ctx* ctx, const dsd_call_snapshot* call, uint32_t source, int source_local) {
+    if (!p25_lcw_defines_source_extension(ctx)) {
+        return 0U;
+    }
+    if (p25_source_id_is_subscriber(source)) {
+        return source;
+    }
+    if (source == 0U && !source_local && call->ota_source_id <= UINT32_MAX
+        && p25_source_id_is_subscriber(call->ota_source_id)) {
+        return (uint32_t)call->ota_source_id;
+    }
+    return 0U;
+}
+
+/* Records that the radio @p named was last named on the transmission of @p call as a local address (@p local 1) or as
+ * one needing a Source ID Extension (0); returns whether the transmission's earlier voice users named it the other way,
+ * which makes it another radio with the same number. */
+static int
+p25_lcw_note_locality(dsd_state* state, const dsd_call_snapshot* call, uint32_t named, uint8_t local) {
+    const uint64_t transmission = dsd_call_snapshot_transmission(call);
+    const int flipped = state->p25_p1_voice_user_source == named
+                        && state->p25_p1_voice_user_transmission == transmission
+                        && state->p25_p1_voice_user_local != local;
+    state->p25_p1_voice_user_source = named;
+    state->p25_p1_voice_user_transmission = transmission;
+    state->p25_p1_voice_user_local = local;
+    return flipped;
+}
+
 /* The same number switched between a local address and one needing a Source ID Extension on the call @p epoch: another
  * radio, though the call goes on (issue #1062). Nothing the earlier radio began sending is this one's: its L3Harris
  * GPS Part A waiting for a Part B, its L3Harris alias fragments (keyed by source and group only) and the alias staged
@@ -319,17 +361,9 @@ p25_lcw_drop_alias_unless_continued(const p25_lcw_ctx* ctx, const dsd_call_snaps
     dsd_state* state = ctx->state;
     const int open = call != NULL;
     const int own = accepted && p25_lcw_call_is_voice_users(call, kind, target);
-    const uint8_t local = (uint8_t)(source_local != 0);
     const uint64_t rx_gen = dsd_state_reception_generation(state);
-    const int names_radio = own && p25_source_id_is_subscriber(source);
-    const int locality_flipped = names_radio && state->p25_p1_voice_user_source == source
-                                 && state->p25_p1_voice_user_rx_gen == rx_gen
-                                 && state->p25_p1_voice_user_local != local;
-    if (names_radio) {
-        state->p25_p1_voice_user_source = source;
-        state->p25_p1_voice_user_rx_gen = rx_gen;
-        state->p25_p1_voice_user_local = local;
-    }
+    const uint32_t named = own ? p25_lcw_voice_user_names(ctx, call, source, source_local) : 0U;
+    const int locality_flipped = named != 0U && p25_lcw_note_locality(state, call, named, (uint8_t)(source_local != 0));
     if (!accepted || !open || !p25_source_id_is_subscriber(source) || locality_flipped || call->ota_source_id != source
         || call->epoch != state->generic_talker_alias_epoch[0] || state->generic_talker_alias_rx_gen[0] != rx_gen) {
         state->generic_talker_alias[0][0] = '\0';
@@ -360,14 +394,6 @@ p25_lcw_call_source_fillable(const dsd_call_snapshot* call) {
         return 0;
     }
     return call->ota_source_id == 0U && call->source_zero_checked == 0U && call->source_absent == 0U;
-}
-
-/* Whether this link control's S bit is the one TIA-102.AABF-D defines (§7.3.1, §7.3.29): a standard format with
- * explicit MFID $00, an implicit-MFID format (SF=1), or Motorola's LCGRGR (MFID $90), which copies $00's layout. MFID
- * $01, which the standard dispatch also takes, defines no S bit. */
-static int
-p25_lcw_defines_source_extension(const p25_lcw_ctx* ctx) {
-    return ctx->lc_sf == 1U || ctx->lc_mfid == 0x00U || ctx->lc_mfid == 0x90U;
 }
 
 /* A voice user that requires a Source ID Extension (TIA-102.AABF-D §7.3.1 S=1, §7.3.29; @p source_local 0) asks for it
@@ -767,6 +793,9 @@ p25_lcw_fill_call_source(const p25_lcw_ctx* ctx, const dsd_call_snapshot* call, 
         .frequency_hz = call->frequency_hz,
     };
     (void)dsd_call_state_observe(ctx->state, &observation, DSD_CALL_BOUNDARY_CONTINUE);
+    /* The radio is named as another system's: a later voice user naming the number as a local address is another radio
+       (p25_lcw_drop_alias_unless_continued()). */
+    (void)p25_lcw_note_locality(ctx->state, call, src, 0U);
     if (call->ota_target_id <= UINT32_MAX) {
         p25_sm_note_call_identity(ctx->state, 0, src, (uint32_t)call->ota_target_id,
                                   call->kind == DSD_CALL_KIND_GROUP_VOICE, 0U, 1U);
@@ -802,7 +831,8 @@ p25_lcw_handle_format_49(p25_lcw_ctx* ctx) {
 static void
 p25_lcw_note_tait_fq_suid(const p25_lcw_ctx* ctx, uint32_t wacn, uint16_t sysid, uint32_t src) {
     dsd_call_snapshot call;
-    /* A call whose identity is still pending (an HDU's, no voice user yet) has no checked talker to doubt. */
+    /* An anonymous call (an HDU's or the vocoder's, no voice user yet: no target, no group or private kind) has no
+       checked talker to doubt. A call reacquired with its identity still pending has, and loses its verdict. */
     if (!p25_lcw_suid_call(ctx, &call) || call.ota_target_id == 0U || call.ota_target_id > UINT32_MAX
         || (call.kind != DSD_CALL_KIND_GROUP_VOICE && call.kind != DSD_CALL_KIND_PRIVATE_VOICE)) {
         return;

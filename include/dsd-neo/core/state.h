@@ -2594,14 +2594,14 @@ struct dsd_state {
        outside call enrichment. A P25 alias is shown and kept only for its own call. */
     uint64_t generic_talker_alias_epoch[2];
     uint64_t generic_talker_alias_rx_gen[2];
-    /* The radio the last P25 Phase 1 voice-user link control whose start left its own call open named, the reception
-       generation it was named under (dsd_state_reception_generation()), and whether it named it as a local address
-       (p25_p1_voice_user_local 1) or as one needing a Source ID Extension (0): the same number named the other way
-       under the same reception is another radio, whose alias and pending L3Harris data are not the earlier one's.
-       Kept by number and reception rather than by call epoch, so a call reacquired after a sync loss still compares it
-       (issue #1062). */
+    /* The radio the last P25 Phase 1 voice-user link control whose start left its own call open named (or a Source ID
+       Extension filled), the call transmission it was named on (dsd_call_snapshot_transmission()), and whether it was
+       named as a local address (p25_p1_voice_user_local 1) or as one needing a Source ID Extension (0): the same number
+       named the other way on the same transmission is another radio, whose alias and pending L3Harris data are not the
+       earlier one's. Kept by transmission rather than call epoch, so a call reacquired after a sync loss still
+       compares it, and a new transmission never does (issue #1062). */
     uint32_t p25_p1_voice_user_source;
-    uint64_t p25_p1_voice_user_rx_gen;
+    uint64_t p25_p1_voice_user_transmission;
     uint8_t p25_p1_voice_user_local;
 
     dPMRVoiceFS2Frame_t dPMRVoiceFS2Frame;

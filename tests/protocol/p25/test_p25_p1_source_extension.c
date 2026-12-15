@@ -640,6 +640,27 @@ test_requests_that_do_not_arm(void) {
     rc |= expect_eq_int("telephone call: no request", (int)f.st->p25_p1_sidext.call_epoch, 0);
     fixture_close(&f);
 
+    /* A status update, a message update or an extended function command, each with every reserved and S bit set, on a
+       fillable call: no voice user, no request. */
+    static const uint8_t non_voice[] = {0x5BU, 0x5CU, 0x53U, 0x56U, 0x5AU};
+    for (size_t i = 0; i < sizeof non_voice / sizeof non_voice[0]; i++) {
+        char tag[96];
+        fixture g = fixture_open();
+        const uint64_t fillable = open_fillable_group_call(&g);
+        uint8_t msg[72];
+        DSD_MEMSET(msg, 0, sizeof msg);
+        set_bits_msb(msg, 0, 8, non_voice[i]);
+        set_bits_msb(msg, 8, 16, 0xFFFFU);
+        ldu1_lc(&g, msg, 0, 0);
+        DSD_SNPRINTF(tag, sizeof tag, "%02X: no request", non_voice[i]);
+        rc |= expect_eq_int(tag, (int)g.st->p25_p1_sidext.call_epoch, 0);
+        ldu2(&g, LDU);
+        ldu1_lc(&g, ext, 2 * LDU, 0);
+        DSD_SNPRINTF(tag, sizeof tag, "%02X: nothing filled", non_voice[i]);
+        rc |= expect_eq_int(tag, slot0(&g).epoch == fillable && slot0(&g).ota_source_id == 0U, 1);
+        fixture_close(&g);
+    }
+
     /* $45 Unit to Unit Answer Request with S=1 (octet 2 bit 0) on a fillable call. */
     f = fixture_open();
     const uint64_t epoch = open_fillable_group_call(&f);
@@ -939,6 +960,9 @@ extension_on_a_trunked_call(int mode, const char* name, char* tag, size_t tag_si
     return rc;
 }
 
+static int locality_across_transmissions(void);
+static int locality_of_other_namings(void);
+
 /* The same number switching between an address that needs a Source ID Extension and a local one on one call, with no
  * end decoded between them, is another radio, though the call goes on: nothing the first began sending carries over
  * to the second (its L3Harris GPS Part A, its L3Harris alias fragments, the alias staged on the call's row, the live
@@ -992,42 +1016,143 @@ test_locality_change_forgets_the_other_radio(void) {
         fixture_close(&f);
     }
 
-    /* A sync loss between them: the call the roaming radio's voice users opened was reacquired as a new epoch with the
-       same talker. The local radio's voice user still drops the Part A sent on the reacquired call. */
-    fixture f = fixture_open();
-    f.st->rx_id.epoch = 7U;
+    rc |= locality_across_transmissions();
+    rc |= locality_of_other_namings();
+    return rc;
+}
+
+/* Sends an L3Harris GPS Part A (MFID $A4 LCO 42) on slot 0's open call. */
+static void
+harris_part_a(fixture* f) {
     uint8_t lc[72];
-    lc_group(lc, 1, 0U, TG, RADIO_A);
-    ldu1_lc(&f, lc, 0, 0);
-    const uint64_t first = slot0(&f).epoch;
-    rc |= expect_eq_int("reacquire: call ends on a sync loss",
-                        dsd_call_state_end(f.st, 0U, dsd_decode_now_mono_s()) > 0, 1);
-    const dsd_call_observation reacquired = {
-        .protocol = DSD_SYNC_P25P1_POS,
-        .slot = 0U,
-        .kind = DSD_CALL_KIND_GROUP_VOICE,
-        .ota_target_id = TG,
-        .policy_target_id = TG,
-        .ota_source_id = RADIO_A,
-        .observed_m = 5.0,
-    };
-    rc |= expect_eq_int("reacquire: call reopens",
-                        dsd_call_state_observe(f.st, &reacquired, DSD_CALL_BOUNDARY_BEGIN) > 0, 1);
-    rc |= expect_eq_int("reacquire: another epoch", slot0(&f).epoch != first, 1);
     DSD_MEMSET(lc, 0, sizeof lc);
     set_bits_msb(lc, 0, 8, 0x2AU);
     set_bits_msb(lc, 8, 8, 0xA4U);
-    p25_lcw(f.opts, f.st, lc, 0);
-    rc |= expect_eq_int("reacquire: GPS Part A waits", f.st->p25_p1_harris_part_a.valid, 1);
-    lc_group(lc, 0, 0U, TG, RADIO_A);
-    ldu1_lc(&f, lc, 2 * LDU, 0);
-    rc |= expect_eq_int("reacquire: GPS Part A dropped", f.st->p25_p1_harris_part_a.valid, 0);
-    const int reports = g_harris_reports;
+    p25_lcw(f->opts, f->st, lc, 0);
+}
+
+/* Sends the matching Part B (LCO 43); returns whether a report was made. */
+static int
+harris_part_b_reports(fixture* f) {
+    uint8_t lc[72];
     DSD_MEMSET(lc, 0, sizeof lc);
     set_bits_msb(lc, 0, 8, 0x2BU);
     set_bits_msb(lc, 8, 8, 0xA4U);
-    p25_lcw(f.opts, f.st, lc, 0);
-    rc |= expect_eq_int("reacquire: no GPS from two radios' halves", g_harris_reports, reports);
+    const int before = g_harris_reports;
+    p25_lcw(f->opts, f->st, lc, 0);
+    return g_harris_reports != before;
+}
+
+/* The comparison follows the call's transmission: a sync loss healed into a new epoch of the same transmission still
+ * compares it (the local radio's voice user drops the Part A sent on the reacquired call), and a new transmission never
+ * does (its own alias and Part A, received before its first local voice user, stay). */
+static int
+locality_across_transmissions(void) {
+    int rc = 0;
+    for (int healed = 1; healed >= 0; healed--) {
+        const char* name = healed ? "reacquired" : "new transmission";
+        char tag[128];
+        fixture f = fixture_open();
+        f.st->rx_id.epoch = 7U;
+        uint8_t lc[72];
+        lc_group(lc, 1, 0U, TG, RADIO_A);
+        ldu1_lc(&f, lc, 0, 0);
+        const dsd_call_snapshot first = slot0(&f);
+        const double now = dsd_decode_now_mono_s();
+        DSD_SNPRINTF(tag, sizeof tag, "%s: call ends", name);
+        rc |= expect_eq_int(
+            tag,
+            (healed ? dsd_call_state_end_ex(f.st, 0U, now, DSD_CALL_END_SYNC_LOSS) : dsd_call_state_end(f.st, 0U, now))
+                > 0,
+            1);
+        const dsd_call_observation reopened = {
+            .protocol = DSD_SYNC_P25P1_POS,
+            .slot = 0U,
+            .kind = DSD_CALL_KIND_GROUP_VOICE,
+            .ota_target_id = TG,
+            .policy_target_id = TG,
+            .ota_source_id = RADIO_A,
+            .observed_m = now + 0.2,
+        };
+        DSD_SNPRINTF(tag, sizeof tag, "%s: call reopens", name);
+        rc |= expect_eq_int(tag, dsd_call_state_observe(f.st, &reopened, DSD_CALL_BOUNDARY_BEGIN) > 0, 1);
+        dsd_event_sync_slot(f.opts, f.st, 0U); /* as a publisher renders the reopened call's row */
+        const dsd_call_snapshot second = slot0(&f);
+        DSD_SNPRINTF(tag, sizeof tag, "%s: another epoch", name);
+        rc |= expect_eq_int(tag, second.epoch != first.epoch, 1);
+        DSD_SNPRINTF(tag, sizeof tag, "%s: transmission", name);
+        rc |= expect_eq_int(tag, dsd_call_snapshot_transmission(&second) == dsd_call_snapshot_transmission(&first),
+                            healed);
+        rc |= expect_eq_int("alias published",
+                            dsd_event_enrich_alias(f.st, 0U, DSD_SYNC_P25P1_POS, second.epoch, "ALIAS") >= 0, 1);
+        harris_part_a(&f);
+        lc_group(lc, 0, 0U, TG, RADIO_A);
+        ldu1_lc(&f, lc, 2 * LDU, 0);
+        const Event_History* row = &f.st->event_history_s[0].Event_History_Items[0];
+        DSD_SNPRINTF(tag, sizeof tag, "%s: GPS Part A", name);
+        rc |= expect_eq_int(tag, f.st->p25_p1_harris_part_a.valid, !healed);
+        DSD_SNPRINTF(tag, sizeof tag, "%s: staged alias", name);
+        rc |= expect_eq_int(tag, strcmp(row->alias, "ALIAS") == 0, !healed);
+        DSD_SNPRINTF(tag, sizeof tag, "%s: GPS report", name);
+        rc |= expect_eq_int(tag, harris_part_b_reports(&f), !healed);
+        fixture_close(&f);
+    }
+    return rc;
+}
+
+/* The radio compared is not only the one a voice user names: a voice user needing the extension with working address
+ * 0 names the radio the call kept, the other system's way; a radio a paired $49 filled was named that way too. MFID
+ * $01, whose S bit is undefined, names it neither way. */
+static int
+locality_of_other_namings(void) {
+    int rc = 0;
+    uint8_t lc[72];
+    uint8_t ext[72];
+    lc_extension(ext, HOME_WACN, HOME_SYS, HOME_UNIT);
+
+    /* A local A, then S=1 with working address 0 on A's call (the call keeps A), then local A again. */
+    fixture f = fixture_open();
+    lc_group(lc, 0, 0U, TG, RADIO_A);
+    ldu1_lc(&f, lc, 0, 0);
+    lc_group(lc, 1, 0U, TG, 0U);
+    ldu1_lc(&f, lc, 2 * LDU, 0);
+    rc |= expect_eq_int("kept radio: call keeps A", (int)slot0(&f).ota_source_id, RADIO_A);
+    harris_part_a(&f);
+    lc_group(lc, 0, 0U, TG, RADIO_A);
+    ldu1_lc(&f, lc, 4 * LDU, 0);
+    rc |= expect_eq_int("kept radio: GPS Part A dropped", f.st->p25_p1_harris_part_a.valid, 0);
+    rc |= expect_eq_int("kept radio: no GPS from two radios' halves", harris_part_b_reports(&f), 0);
+    fixture_close(&f);
+
+    /* S=1 with working address 0, a paired $49 naming H, then local H. */
+    f = fixture_open();
+    lc_group(lc, 1, 0U, TG, 0U);
+    ldu1_lc(&f, lc, 0, 0);
+    ldu2(&f, LDU);
+    ldu1_lc(&f, ext, 2 * LDU, 0);
+    rc |= expect_eq_int("filled radio: call filled", (int)slot0(&f).ota_source_id, HOME_UNIT);
+    harris_part_a(&f);
+    lc_group(lc, 0, 0U, TG, HOME_UNIT);
+    ldu1_lc(&f, lc, 4 * LDU, 0);
+    rc |= expect_eq_int("filled radio: GPS Part A dropped", f.st->p25_p1_harris_part_a.valid, 0);
+    rc |= expect_eq_int("filled radio: no GPS from two radios' halves", harris_part_b_reports(&f), 0);
+    fixture_close(&f);
+
+    /* Local A, then $00 with MFID $01 and bit 31 set naming A: no locality change, nothing dropped. */
+    f = fixture_open();
+    f.st->rx_id.epoch = 7U;
+    lc_group(lc, 0, 0U, TG, RADIO_A);
+    ldu1_lc(&f, lc, 0, 0);
+    const uint64_t epoch = slot0(&f).epoch;
+    rc |= expect_eq_int("MFID $01: alias published",
+                        dsd_event_enrich_alias(f.st, 0U, DSD_SYNC_P25P1_POS, epoch, "LOCAL A") >= 0, 1);
+    harris_part_a(&f);
+    lc_group(lc, 1, 0U, TG, RADIO_A);
+    set_bits_msb(lc, 8, 8, 0x01U);
+    ldu1_lc(&f, lc, 2 * LDU, 0);
+    const Event_History* row = &f.st->event_history_s[0].Event_History_Items[0];
+    rc |= expect_eq_int("MFID $01: GPS Part A kept", f.st->p25_p1_harris_part_a.valid, 1);
+    rc |= expect_eq_int("MFID $01: staged alias kept", strcmp(row->alias, "LOCAL A") == 0, 1);
     fixture_close(&f);
     return rc;
 }
@@ -1166,6 +1291,30 @@ test_withdrawal_names_its_call(void) {
     call = slot0(&f);
     rc |= expect_eq_int("its own call's verdict withdrawn", dsd_call_state_source_learnable(f.st, &call), 0);
     fixture_close(&f);
+
+    /* A trunk assignment holding a checked group call, while the slot's call is another (a private call): withdrawing
+       from that call leaves the assignment's talker and its flags. */
+    f = trunked_fixture_open(0, TG, RADIO_A);
+    lc_group(lc, 0, 0U, TG, RADIO_A);
+    ldu1_lc(&f, lc, 0, 0);
+    p25_sm_ctx_t* sm = p25_sm_get_ctx();
+    const uint8_t checked = sm->slots[0].identity_checked;
+    rc |= expect_eq_int("assignment checked", (checked & P25_SM_IDENTITY_CHECKED_SOURCE) != 0U, 1);
+    rc |= expect_eq_int("group call ends", dsd_call_state_end(f.st, 0U, dsd_decode_now_mono_s()) > 0, 1);
+    const dsd_call_observation other = {
+        .protocol = DSD_SYNC_P25P1_POS,
+        .slot = 0U,
+        .kind = DSD_CALL_KIND_PRIVATE_VOICE,
+        .ota_target_id = UNIT,
+        .policy_target_id = UNIT,
+        .ota_source_id = RADIO_B,
+        .observed_m = dsd_decode_now_mono_s() + 1.0,
+    };
+    rc |= expect_eq_int("private call opens", dsd_call_state_observe(f.st, &other, DSD_CALL_BOUNDARY_BEGIN) > 0, 1);
+    p25_sm_withdraw_call_source(f.st, 0, UNIT, 0);
+    rc |= expect_eq_int("assignment keeps its talker", sm->slots[0].src, RADIO_A);
+    rc |= expect_eq_int("assignment keeps its flags", sm->slots[0].identity_checked, checked);
+    trunked_fixture_close(&f);
     return rc;
 }
 
