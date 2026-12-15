@@ -5611,6 +5611,22 @@ record_fault_read(void* cookie, char* buf, size_t size) {
 }
 #endif
 
+/* A read-write stream on a new file in the test's temp folder (its path in @p path, which the caller removes after
+   closing it), or NULL, with nothing left behind. */
+static FILE*
+open_scratch_stream(char* path, size_t cap, const char* prefix) {
+    const int fd = dsd_test_mkstemp(path, cap, prefix);
+    if (fd < 0) {
+        return NULL;
+    }
+    (void)dsd_close(fd);
+    FILE* f = dsd_fopen_private(path, "w+b");
+    if (f == NULL) {
+        (void)dsd_remove_file(path);
+    }
+    return f;
+}
+
 /* dsd_mbe_file_read_record() tells a whole record, the end, a record cut short and a read error apart (C3), and writes
    nothing but the record; a public reader given less than a record writes nothing. The error rows read streams that
    fail at a chosen offset, where glibc's fopencookie() is there. */
@@ -5619,9 +5635,10 @@ test_mbe_file_read_record_tells_the_ends_apart(void) {
     static const unsigned char bytes[17] = {0x35, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 0x12, 13, 14, 15, 16};
     int rc = 0;
     dsd_mbe_file_record rec;
-    FILE* f = tmpfile();
+    char path[DSD_TEST_PATH_MAX];
+    FILE* f = open_scratch_stream(path, sizeof path, "dsdneo_read_record");
     if (f == NULL) {
-        return expect_true("read record: tmpfile", 0);
+        return expect_true("read record: a scratch file opened", 0);
     }
     rc |= expect_true("read record: written",
                       fwrite(bytes, 1, sizeof bytes, f) == sizeof bytes && fseek(f, 0, SEEK_SET) == 0);
@@ -5656,6 +5673,7 @@ test_mbe_file_read_record_tells_the_ends_apart(void) {
     free(state);
     free(opts);
     (void)fclose(f);
+    rc |= expect_int("read record: its scratch file removed", dsd_remove_file(path), 0);
 #if defined(DSD_TEST_STREAM_FAULTS)
     static const struct {
         const char* tag;
@@ -6014,18 +6032,22 @@ play_sdrtrunk_json_len(const char* json, size_t len, dsd_opts* opts, dsd_state* 
     out->first_protocol = -1;
     InitAllFecFunction();
     prepare_gain_stage(state);
-    FILE* in = tmpfile();
+    char path[DSD_TEST_PATH_MAX];
+    FILE* in = open_scratch_stream(path, sizeof path, "dsdneo_sdrtrunk_len");
     if (in == NULL) {
         return 1;
     }
+    int rc = 0;
     if (fwrite(json, 1, len, in) != len || fseek(in, 4L, SEEK_SET) != 0) {
-        (void)fclose(in);
-        return 1;
+        rc = 1;
+    } else {
+        opts->mbe_in_f = in;
+        *out = dsd_sdrtrunk_json_play(opts, state, in, "", DSD_SDRTRUNK_CALLER_DIRECT);
+        opts->mbe_in_f = NULL;
     }
-    opts->mbe_in_f = in;
-    *out = dsd_sdrtrunk_json_play(opts, state, in, "", DSD_SDRTRUNK_CALLER_DIRECT);
-    opts->mbe_in_f = NULL;
-    return fclose(in) != 0;
+    rc |= fclose(in) != 0;
+    rc |= dsd_remove_file(path) != 0;
+    return rc;
 }
 
 #define GOLDEN_DMR(body) "{\"protocol\":\"DMR\"," body "}"

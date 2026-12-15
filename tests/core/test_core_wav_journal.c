@@ -123,6 +123,7 @@ static int g_stop_at_malformed_frame;
 static int g_unremoved_discards;
 /* The last "not in the shape SDRTrunk writes" warning logged (issue #1037 part 2). */
 static char g_unrecorded_warning[512];
+static int g_unrecorded_warnings;
 
 /* The process's one log tap (it is installed once and never replaced): the errors the tests count. */
 static void
@@ -142,6 +143,7 @@ count_log_lines(dsd_neo_log_level_t level, const char* text, void* ctx) {
     }
     if (text && strstr(text, "is not in the shape SDRTrunk writes") != NULL) {
         DSD_SNPRINTF(g_unrecorded_warning, sizeof g_unrecorded_warning, "%s", text);
+        g_unrecorded_warnings++;
     }
 }
 
@@ -7201,6 +7203,11 @@ test_playback_record_order_and_stamps(void) {
             rc |= expect_true(tag, row->event_time == 0
                                        || ((long long)row->event_time >= (long long)k_t0
                                            && (long long)row->event_time <= (long long)k_t0 + 60));
+            /* Whatever the row stores, the recording's start (its consumer, U10) is the rig's decode clock. */
+            const long long start = (long long)dsd_rdio_recording_start(row, 0, 0);
+            DSD_SNPRINTF(tag, sizeof tag, "%s: the recording starts on the decode clock (%lld)", k_cases[c].label,
+                         start);
+            rc |= expect_true(tag, start >= (long long)k_t0 && start <= (long long)k_t0 + 60);
         }
         rc |= expect_played_not_recorded(&r, k_cases[c].label);
         rdio_fallback_off(&r);
@@ -7301,11 +7308,12 @@ test_playback_unrecorded_warning_waits_for_a_played_file(void) {
                                            sizeof second),
                      0);
     g_unrecorded_warning[0] = '\0';
+    g_unrecorded_warnings = 0;
     char* argv[3] = {"dsd-neo", first, second};
     r.state->optind = 1;
     rc |= expect_int("unrecorded warning: the unplayable file fails", dsd_mbe_play_files(r.opts, r.state, 3, argv), 1);
     rc |= expect_true("unrecorded warning: said for the file that played",
-                      strstr(g_unrecorded_warning, "playable_shape.mbe") != NULL
+                      g_unrecorded_warnings == 1 && strstr(g_unrecorded_warning, "playable_shape.mbe") != NULL
                           && strstr(g_unrecorded_warning, "unplayable_shape.mbe") == NULL);
     if (rc != 0) {
         DSD_FPRINTF(stderr, "  unrecorded warning: '%s'\n", g_unrecorded_warning);
