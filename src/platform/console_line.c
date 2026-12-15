@@ -15,9 +15,13 @@
 #include <dsd-neo/platform/console_line.h>
 #include <limits.h>
 #include <stdarg.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include "console_line_test_support.h"
+
+/* A formatted length (an int, so at most INT_MAX) plus its terminator always fits a size_t. */
+_Static_assert(SIZE_MAX > (size_t)INT_MAX, "size_t must hold any int length plus one");
 
 /* The console lock is stderr's own stdio lock: the state check, the separator, the message and the state update run
    under it, so a print through these functions and a plain stdio write to stderr never interleave, and the writes
@@ -223,10 +227,7 @@ dsd_console_vfprintf(dsd_console_kind kind, const char* fmt, va_list ap) {
         return dsd_console_write(kind, stack_buf, (size_t)n);
     }
 
-    /* n <= INT_MAX, so n + 1 fits a size_t wherever size_t is at least as wide as int. */
-    if ((size_t)n > (size_t)-1 - 1U) {
-        return -1;
-    }
+    /* n <= INT_MAX < SIZE_MAX (checked where the file starts), so n + 1 fits a size_t. */
     const size_t capacity = (size_t)n + 1U;
     char* heap_buf = g_test_fail_allocation != 0 ? NULL : (char*)malloc(capacity);
     if (heap_buf == NULL) {
