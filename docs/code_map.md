@@ -17852,7 +17852,8 @@ Private per-protocol modules worth knowing about:
   hard-decoded voice-user LC record (`p25_p1_lc_attribution`, `p25_lcw.c` `p25_lcw_note_checked_identity()`), which
   follows the same rule and fails closed: any later voice user of the call (LCO $00, $03, $4A, LCGRGR) that does not
   record a radio takes the record away, unless it only repeats the record's source by a soft decode or names source 0
-  (an omitted field, as the trunk state machine reads it). A voice user that checks the source as 0 (issue #1036) is
+  as a local address (an omitted field, as the trunk state machine reads it); source 0 named as one needing a Source
+  ID Extension, or under MFID `$01`, whose S bit is undefined, takes it away too. A voice user that checks the source as 0 (issue #1036) is
   only one the exact eligibility rule admits (Core, the radio policy bullet "A source checked as the literal 0":
   trunking off, LCO $00 with S=0 or $03, explicit MFID $00, P=0, a hard RS decode, a nonzero target). While the call's
   target and kind agree, it opens a new call, whose reports are anonymous, only when the call's source is nonzero (or
@@ -17944,7 +17945,9 @@ Private per-protocol modules worth knowing about:
   the call's numeric source, so the radio list matches it (it is never learnable). It never replaces a source or
   splits a call:
   any other `$49` (after a status or message update, an extended function command, an answer request or a voice user
-  it does not answer) is printed only. Decided limits: a roaming radio with a working address is shown by that address
+  it does not answer) is printed only, except that one naming another radio than the open call's talker drops a
+  pending L3Harris GPS Part A (`p25_lcw_doubt_pending_gps()`), as a Tait FQ-SUID that withdraws the verdict does, so no
+  position is made of two radios' halves. Decided limits: a roaming radio with a working address is shown by that address
   only (Phase 2 and SDRTrunk also show its home); a `$49` that only a TDULC carries names nobody (the call has ended);
   a pair whose LDU1s slipped by more than 12 dibits is not paired; the `$49` after a status, message update or extended
   function command is not attached to that message's row. Because the extension no longer splits a call, the same

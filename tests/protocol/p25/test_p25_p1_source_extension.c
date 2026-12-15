@@ -480,6 +480,16 @@ test_extension_place(void) {
     p25_lcw_at(f.opts, f.st, ext, 0, &entry);
     rc |= expect_eq_int("stream changed during the extension's LDU1", (int)slot0(&f).ota_source_id, 0);
     fixture_close(&f);
+
+    /* A retune (the reception generation's high half) while the extension's LDU1 was read. */
+    f = fixture_open();
+    ldu1_lc(&f, req, 0, 0);
+    ldu2(&f, LDU);
+    const dsd_p25p1_unit_place retuned = place_at(&f, 2 * LDU);
+    f.st->rx_tune_seq++;
+    p25_lcw_at(f.opts, f.st, ext, 0, &retuned);
+    rc |= expect_eq_int("retune during the extension's LDU1", (int)slot0(&f).ota_source_id, 0);
+    fixture_close(&f);
     return rc;
 }
 
@@ -553,6 +563,7 @@ test_any_link_control_takes_the_request(void) {
     lc_group(req, 1, 0U, TG, 0U);
     lc_extension(ext, HOME_WACN, HOME_SYS, HOME_UNIT);
     ldu1_lc(&f, req, 0, 0);
+    ldu2(&f, LDU); /* the request is ready: only the TDULC keeps it from pairing */
     p25_lcw_from_tdulc(f.opts, f.st, ext, 0, NULL, 0U);
     rc |= expect_eq_int("TDULC takes the request", (int)f.st->p25_p1_sidext.call_epoch, 0);
     rc |= expect_eq_int("TDULC extension fills nothing", (int)slot0(&f).ota_source_id, 0);
@@ -762,9 +773,11 @@ test_extension_fields(void) {
         ldu1_lc(&f, req, 0, 0);
         const uint64_t epoch = slot0(&f).epoch;
         ldu2(&f, LDU);
+        const uint64_t revision = slot0(&f).revision;
         ldu1_lc(&f, ext, 2 * LDU, cases[i].soft);
         const dsd_call_snapshot call = slot0(&f);
-        rc |= expect_eq_int(cases[i].name, call.epoch == epoch && call.ota_source_id == 0U, 1);
+        rc |= expect_eq_int(cases[i].name, call.epoch == epoch && call.ota_source_id == 0U && call.revision == revision,
+                            1);
         fixture_close(&f);
     }
     return rc;
@@ -1181,10 +1194,67 @@ locality_of_other_namings(void) {
         const dsd_call_snapshot call = slot0(&f);
         rc |= expect_eq_int(format == 0 ? "MFID $01 $00: source not checked" : "MFID $01 $03: source not checked",
                             dsd_call_state_source_learnable(f.st, &call), 0);
+        rc |= expect_eq_int(format == 0 ? "MFID $01 $00: no GPS evidence" : "MFID $01 $03: no GPS evidence",
+                            (int)f.st->p25_p1_lc_attribution.call_epoch, 0);
         rc |= expect_eq_int(format == 0 ? "MFID $01 $00: GPS names no sender" : "MFID $01 $03: GPS names no sender",
                             harris_gps_source_verified(f.opts, f.st), 0);
         fixture_close(&f);
     }
+    return rc;
+}
+
+/* A full SUID naming another radio than the call's talker drops a pending L3Harris GPS Part A, so no position is made
+ * of two radios' halves: a second roaming radio's extension after a missed terminator (the call keeps the first
+ * radio's filled unit), and a Tait FQ-SUID that does not corroborate the talker. */
+static int
+test_conflicting_suid_drops_a_gps_half(void) {
+    int rc = 0;
+    uint8_t lc[72];
+    uint8_t ext[72];
+
+    fixture f = fixture_open();
+    lc_group(lc, 1, 0U, TG, 0U);
+    lc_extension(ext, HOME_WACN, HOME_SYS, HOME_UNIT);
+    ldu1_lc(&f, lc, 0, 0);
+    ldu2(&f, LDU);
+    ldu1_lc(&f, ext, 2 * LDU, 0);
+    rc |= expect_eq_int("second roaming radio: first filled", (int)slot0(&f).ota_source_id, HOME_UNIT);
+    harris_part_a(&f);
+    lc_group(lc, 1, 0U, TG, 0U);
+    ldu1_lc(&f, lc, 4 * LDU, 0);
+    ldu2(&f, 5 * LDU);
+    lc_extension(ext, HOME_WACN, HOME_SYS, HOME_UNIT + 1U);
+    ldu1_lc(&f, ext, 6 * LDU, 0);
+    rc |= expect_eq_int("second roaming radio: call keeps the first unit", (int)slot0(&f).ota_source_id, HOME_UNIT);
+    rc |= expect_eq_int("second roaming radio: GPS Part A dropped", f.st->p25_p1_harris_part_a.valid, 0);
+    rc |= expect_eq_int("second roaming radio: no GPS from two radios' halves", harris_part_b_reports(&f), 0);
+    fixture_close(&f);
+
+    /* The same unit again (the talker's own extension repeated) keeps the Part A. */
+    f = fixture_open();
+    lc_group(lc, 1, 0U, TG, 0U);
+    lc_extension(ext, HOME_WACN, HOME_SYS, HOME_UNIT);
+    ldu1_lc(&f, lc, 0, 0);
+    ldu2(&f, LDU);
+    ldu1_lc(&f, ext, 2 * LDU, 0);
+    harris_part_a(&f);
+    ldu1_lc(&f, lc, 4 * LDU, 0);
+    ldu2(&f, 5 * LDU);
+    ldu1_lc(&f, ext, 6 * LDU, 0);
+    rc |= expect_eq_int("same radio's extension: GPS Part A kept", f.st->p25_p1_harris_part_a.valid, 1);
+    fixture_close(&f);
+
+    f = fixture_open();
+    lc_group(lc, 0, 0U, TG, RADIO_A);
+    ldu1_lc(&f, lc, 0, 0);
+    harris_part_a(&f);
+    lc_tait_fq_suid(lc, HOME_WACN, HOME_SYS, RADIO_B);
+    p25_lcw(f.opts, f.st, lc, 0);
+    lc_group(lc, 0, 0U, TG, RADIO_A);
+    ldu1_lc(&f, lc, 2 * LDU, 0);
+    rc |= expect_eq_int("Tait between the halves: GPS Part A dropped", f.st->p25_p1_harris_part_a.valid, 0);
+    rc |= expect_eq_int("Tait between the halves: no GPS", harris_part_b_reports(&f), 0);
+    fixture_close(&f);
     return rc;
 }
 
@@ -1437,13 +1507,36 @@ test_tait_fq_suid(void) {
         fixture_close(&f);
     }
 
-    /* Carried by the TDULC that ended the call: the ended call loses the verdict, keeps its talker. */
+    /* A checked private call: the same withdrawal, on the private call's own kind and target. */
+    {
+        fixture p = fixture_open();
+        lc_private(lc, 0U, UNIT, RADIO_A);
+        ldu1_lc(&p, lc, 0, 0);
+        const dsd_call_snapshot private_call = slot0(&p);
+        rc |= expect_eq_int("Tait private: checked", dsd_call_state_source_learnable(p.st, &private_call), 1);
+        rc |= expect_eq_int("Tait private: GPS names the talker", harris_gps_source_verified(p.opts, p.st), 1);
+        lc_tait_fq_suid(lc, HOME_WACN, HOME_SYS, RADIO_B);
+        p25_lcw(p.opts, p.st, lc, 0);
+        const dsd_call_snapshot doubted = slot0(&p);
+        rc |= expect_eq_int("Tait private: call and talker kept",
+                            doubted.epoch == private_call.epoch && doubted.ota_source_id == RADIO_A, 1);
+        rc |= expect_eq_int("Tait private: verdict withdrawn", dsd_call_state_source_learnable(p.st, &doubted), 0);
+        rc |= expect_eq_int("Tait private: GPS names no sender", harris_gps_source_verified(p.opts, p.st), 0);
+        fixture_close(&p);
+    }
+
+    /* Carried by the TDULC that ended the call: the ended call loses the verdict, keeps its talker. A TDULC that ended
+       no call (ended_epoch 0) speaks for none, and the retained call keeps its verdict. */
     fixture f = fixture_open();
     lc_group(lc, 0, 0U, TG, RADIO_A);
     ldu1_lc(&f, lc, 0, 0);
     rc |= expect_eq_int("Tait TDULC: call ends", dsd_call_state_end(f.st, 0U, dsd_decode_now_mono_s()) > 0, 1);
     const dsd_call_snapshot ended = slot0(&f);
     lc_tait_fq_suid(lc, HOME_WACN, HOME_SYS, RADIO_B);
+    p25_lcw_from_tdulc(f.opts, f.st, lc, 0, NULL, 0U);
+    const dsd_call_snapshot unrelated = slot0(&f);
+    rc |= expect_eq_int("Tait TDULC of no call: retained call keeps its verdict",
+                        dsd_call_state_source_learnable(f.st, &unrelated), 1);
     p25_lcw_from_tdulc(f.opts, f.st, lc, 0, NULL, ended.epoch);
     const dsd_call_snapshot now = slot0(&f);
     rc |= expect_eq_int("Tait TDULC: talker kept", (int)now.ota_source_id, RADIO_A);
@@ -1617,6 +1710,7 @@ main(void) {
     rc |= test_extension_keeps_an_assignments_talker();
     rc |= test_locality_change_forgets_the_other_radio();
     rc |= test_trunked_requests();
+    rc |= test_conflicting_suid_drops_a_gps_half();
     rc |= test_unpublished_voice_user_leaves_the_open_call();
     rc |= test_withdrawal_names_its_call();
     rc |= test_tait_fq_suid();

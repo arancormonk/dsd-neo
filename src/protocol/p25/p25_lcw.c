@@ -809,9 +809,18 @@ p25_lcw_fill_call_source(const p25_lcw_ctx* ctx, const dsd_call_snapshot* call, 
     dsd_signal_search_note_call(ctx->state, 0U);
 }
 
+/* A full SUID that does not name the open call's talker (a Source ID Extension that answers no request and names
+ * another radio, a Tait FQ-SUID that does not corroborate the talker): an L3Harris GPS Part A waiting for its Part B may
+ * be that other radio's, and pairing it with the talker's Part B would make one position of two radios' halves. The
+ * call stays as it is; the Part A goes (issue #1062). */
+static void
+p25_lcw_doubt_pending_gps(dsd_state* state) {
+    DSD_MEMSET(&state->p25_p1_harris_part_a, 0, sizeof(state->p25_p1_harris_part_a));
+}
+
 /* Source ID Extension (TIA-102.AABF-D §7.3.32). It names the talker of the voice user that required it, and nothing else:
  * one after a status update, a message update, an extended function command or a voice user it did not answer leaves
- * every call as it is (issue #1062). */
+ * every call as it is (issue #1062), but for an L3Harris GPS half it may share with another radio. */
 static void
 p25_lcw_handle_format_49(p25_lcw_ctx* ctx) {
     DSD_FPRINTF(stderr, " Source ID Extension -");
@@ -825,6 +834,9 @@ p25_lcw_handle_format_49(p25_lcw_ctx* ctx) {
     dsd_call_snapshot call;
     if (p25_lcw_source_extension_pairs(ctx, wacn, sysid, src, &call)) {
         p25_lcw_fill_call_source(ctx, &call, src);
+    } else if (p25_source_id_is_subscriber(src) && p25p1_current_call(ctx->state, &call)
+               && call.ota_source_id != (uint64_t)src) {
+        p25_lcw_doubt_pending_gps(ctx->state);
     }
 }
 
@@ -847,6 +859,7 @@ p25_lcw_note_tait_fq_suid(const p25_lcw_ctx* ctx, uint32_t wacn, uint16_t sysid,
         return;
     }
     p25_sm_withdraw_call_source(ctx->state, 0, (uint32_t)call.ota_target_id, call.kind == DSD_CALL_KIND_GROUP_VOICE);
+    p25_lcw_doubt_pending_gps(ctx->state);
 }
 
 static void
