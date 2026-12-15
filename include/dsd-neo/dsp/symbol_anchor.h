@@ -30,10 +30,15 @@
 extern "C" {
 #endif
 
+struct dsd_opts;
 struct dsd_state;
 
 /** Longest sync word an anchor takes, in symbols. */
-#define DSD_SYMBOL_ANCHOR_MAX_SYMS 48
+#define DSD_SYMBOL_ANCHOR_MAX_SYMS          48
+
+/** NXDN's frame sync word and the LICH behind it, in symbols (NXDN TS 1-A 4.4, 4.5.3). */
+#define DSD_SYMBOL_ANCHOR_NXDN_FSW_SYMBOLS  10
+#define DSD_SYMBOL_ANCHOR_NXDN_LICH_SYMBOLS 8
 
 /**
  * @brief Start recording for a sync word that is about to be read.
@@ -110,9 +115,10 @@ void dsd_symbol_note_walked_sync_anchor(struct dsd_state* state, const char* syn
  * The word is measured against the grid its symbols would have had without the slips the hunt's crossing loop took
  * while reading it, ending at its last centre: the first word after acquisition, a lapse or a reset is read on a grid
  * nothing holds, and the frame behind it goes on from that last centre. Only the P25 Phase 1 frame sync calls it; YSF
- * measures its word both ways (dsd_symbol_note_walked_sync_anchor()), and every other caller's word is measured on the
- * centres it was read on, whatever dsd_state::lastsynctype says. YSF's word read with no recording armed is measured
- * on the raw history the same way.
+ * measures its word both ways (dsd_symbol_note_walked_sync_anchor()), NXDN names its word through
+ * dsd_symbol_note_nxdn_sync_anchor(), and every other caller's word is measured on the centres it was read on, whatever
+ * dsd_state::lastsynctype says. YSF's word read with no recording armed, and NXDN48's, are measured on the raw history
+ * the same way.
  *
  * With no recording armed (the word that acquires a transmission, or the first after a lapse or a reset), the word is
  * measured on the raw samples the matched-filter seam keeps (dsd_matched_filter_seam), at a whole number of samples a
@@ -120,6 +126,34 @@ void dsd_symbol_note_walked_sync_anchor(struct dsd_state* state, const char* syn
  * zone on the offset).
  */
 void dsd_symbol_note_p25p1_sync_anchor(struct dsd_state* state, const char* sync_dibits, int count);
+
+/**
+ * @brief Name the NXDN frame sync word the hunt just accepted (all ten symbols, @p fsw_dibits oldest first).
+ *
+ * A word read into a recording (the FSW after a frame read whole) is named from its second symbol, as
+ * dsd_symbol_note_sync_anchor() names any word. A word read with no recording armed (the word that acquires a
+ * transmission, or the first after a lapse) on NXDN48 sliced as GFSK at 20, 30 or 40 samples a symbol, where the
+ * stream's rate is known and exactly that span times 2400, is measured on the matched-filter seam's raw history as P25 Phase 1's is (its
+ * symbols 2-9, where the crossings beside its two inner symbols pair off), and the grid moves at the next symbol, up to
+ * just under half a symbol, when the word sits an eighth of a symbol off it or more (issue #1055). NXDN48's crossing
+ * loop leaves the grid up to six samples of 20 off, where a frame reads with errors from about three. The move is
+ * stamped with the stream it was measured on, and the frame settles it once its LICH is read
+ * (dsd_symbol_settle_nxdn_sync_anchor()).
+ */
+void dsd_symbol_note_nxdn_sync_anchor(const struct dsd_opts* opts, struct dsd_state* state, const char* fsw_dibits);
+
+/**
+ * @brief Settle the move dsd_symbol_note_nxdn_sync_anchor() queued for the frame whose LICH was just read.
+ *
+ * A move still queued is cancelled whatever @p lich_ok says: the frame was not read on it. With @p lich_ok zero (the
+ * LICH failed its parity, direction or profile check, so the word was no FSW of the frame followed) a move taken on the
+ * stream it was measured on is given back at the next symbol. With @p lich_ok set it returns 1 when the LICH's
+ * DSD_SYMBOL_ANCHOR_NXDN_LICH_SYMBOLS symbols were all read on the moved grid: the move was taken at the first, on the
+ * stream it was measured on, and exactly that many symbols were committed since, with no input fallback pending; the
+ * frame then sets the slicer from them, only to widen its rails (dsd_sync_widen_thresholds_outer_only()), since the
+ * FSW's warm start was measured on the hunt's grid. Returns 0 otherwise, and always clears the move.
+ */
+int dsd_symbol_settle_nxdn_sync_anchor(struct dsd_state* state, int lich_ok);
 
 struct dsd_matched_filter_seam_mark;
 

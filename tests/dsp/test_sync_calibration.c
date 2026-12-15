@@ -19,6 +19,7 @@
 #include <math.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include "dsd-neo/core/safe_api.h"
 #include "test_env.h"
@@ -163,6 +164,88 @@ test_warm_start_ideal(void) {
     check_float("lmid", -1.875f, state.lmid, FLOAT_TOL);
 
     printf("test_warm_start_ideal: passed\n\n");
+}
+
+/* Issue #1055: NXDN48's LICH, read on a grid the FSW's raw measurement moved, resets the slicer only to widen its rails:
+   read on the symbols, the outer levels lie further apart than the FSW read them off the grid. Levels no further apart
+   leave the rails and everything set from them as they were. */
+static void
+push_levels(struct dsd_state* state, const float* signs, int count, float level) {
+    for (int i = 0; i < count; i++) {
+        dsd_symbol_history_push(state, signs[i] * level);
+    }
+}
+
+static void
+set_rails(struct dsd_state* state, float rail) {
+    state->max = rail;
+    state->min = -rail;
+    state->center = 0.0f;
+    state->umid = rail * 0.5f;
+    state->lmid = -rail * 0.5f;
+}
+
+/* The rails after a widen-only warm start from eight symbols of @p signs at +-@p level, the rails at +-@p rail and a
+   crossing pending; returns the result. */
+static dsd_warm_start_result_t
+widen_from(struct dsd_state* state, const struct dsd_opts* opts, float* history, const float* signs, float level,
+           float rail) {
+    DSD_MEMSET(state, 0, sizeof(*state));
+    attach_history_fixture(state, history, 64);
+    set_rails(state, rail);
+    state->jitter = 4;
+    push_levels(state, signs, 8, level);
+    return dsd_sync_widen_thresholds_outer_only(opts, state, 8);
+}
+
+static void
+check_rails_kept(const char* what, const struct dsd_state* state, float rail) {
+    check_float(what, rail, state->max, FLOAT_TOL);
+    check_float(what, -rail, state->min, FLOAT_TOL);
+    check_float(what, rail * 0.5f, state->umid, FLOAT_TOL);
+    check_int(what, 4, state->jitter);
+}
+
+static void
+test_widen_only_warm_start(void) {
+    printf("=== test_widen_only_warm_start ===\n");
+    struct dsd_state* state = (struct dsd_state*)calloc(1, sizeof(*state));
+    struct dsd_opts* opts = (struct dsd_opts*)calloc(1, sizeof(*opts));
+    static float history[64];
+    if (state == NULL || opts == NULL) {
+        printf("FAIL: allocation\n");
+        g_fail_count++;
+        free(state);
+        free(opts);
+        return;
+    }
+    opts->msize = 64;
+    static const float even[8] = {+1.0f, -1.0f, -1.0f, +1.0f, -1.0f, +1.0f, +1.0f, -1.0f};
+    static const float uneven[8] = {+1.0f, +1.0f, -1.0f, +1.0f, -1.0f, +1.0f, +1.0f, -1.0f};
+    static const float one_sign[8] = {+1.0f, +1.0f, +1.0f, +1.0f, +1.0f, +1.0f, +1.0f, +1.0f};
+
+    /* Wider: the rails move out to the LICH's levels. */
+    check_int("wider: applied", DSD_WARM_START_OK, widen_from(state, opts, history, even, 3.0f, 2.0f));
+    check_float("wider: max", 3.0f, state->max, FLOAT_TOL);
+    check_float("wider: min", -3.0f, state->min, FLOAT_TOL);
+
+    /* Narrower, as wide, and as wide summed over an uneven split of signs (which rounding can put a few parts in a
+       million wider): the rails stand. */
+    check_int("narrower: refused", DSD_WARM_START_NARROWER, widen_from(state, opts, history, even, 1.5f, 2.0f));
+    check_rails_kept("narrower: kept", state, 2.0f);
+    check_int("as wide: refused", DSD_WARM_START_NARROWER, widen_from(state, opts, history, even, 2.0f, 2.0f));
+    check_rails_kept("as wide: kept", state, 2.0f);
+    check_int("as wide, 5/3: refused", DSD_WARM_START_NARROWER, widen_from(state, opts, history, uneven, 1.62f, 1.62f));
+    check_rails_kept("as wide, 5/3: kept", state, 1.62f);
+
+    /* One sign: no outer levels to compare, as the plain warm start. */
+    check_int("one sign: degenerate", DSD_WARM_START_DEGENERATE,
+              widen_from(state, opts, history, one_sign, 3.0f, 2.0f));
+    check_float("one sign: max kept", 2.0f, state->max, FLOAT_TOL);
+
+    free(state);
+    free(opts);
+    printf("test_widen_only_warm_start: passed\n\n");
 }
 
 /**
@@ -798,6 +881,7 @@ main(void) {
     test_history_wraparound();
     test_warm_start_ideal();
     test_warm_start_drops_stale_crossing();
+    test_widen_only_warm_start();
     test_warm_start_dc_offset();
     test_center_only_warm_start();
     test_center_only_large_bias();

@@ -141,7 +141,7 @@ note_ysf(dsd_state* state, double polarity, int* out_from_raw) {
     if (out_from_raw != NULL) {
         *out_from_raw = dsd_symbol_anchor_slip_from_raw(anchor);
     }
-    return anchor != NULL ? dsd_symbol_anchor_take_slip(anchor) : 0;
+    return anchor != NULL ? dsd_symbol_anchor_take_slip(anchor, state) : 0;
 }
 
 static void
@@ -321,7 +321,7 @@ run_walk(const walk_case* c, int* out_placed) {
         }
         if (k == last + 1) {
             *out_placed = dsd_symbol_anchor_test_placed(state);
-            slip = *out_placed ? dsd_symbol_anchor_take_slip(anchor) : 99;
+            slip = *out_placed ? dsd_symbol_anchor_take_slip(anchor, state) : 99;
         }
     }
     free_state(state);

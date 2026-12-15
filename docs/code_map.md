@@ -10066,7 +10066,8 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
   protocol's sync, or noCarrier forgot the last), it ends for the rest of the recording, so no other protocol's frame
   is read on a held grid. The first frame after acquisition, and
   any grid no word placed, are not held: held at the acquisition's phase, a YSF frame sync read inner symbols at the
-  wrong sign and was missed (P25's and YSF's acquiring words are measured on the seam's raw history instead, below). The decoder names the word the hunt accepted at its frame's entry: NXDN
+  wrong sign and was missed (P25's, YSF's and NXDN48's acquiring words are measured on the seam's raw history instead,
+  below). The decoder names the word the hunt accepted at its frame's entry: NXDN
   the FSW from its second symbol and YSF the frame sync from its second (the recording starts on the word's first
   sample, and the measurement needs a sample of margin before the first centre), DMR MS the 24 dibits below
   `dmr_payload_p`. An M17 preamble's `dsd_symbol_hold_sync_anchor()` lets the crossing loop back on. `processYSF()`
@@ -10140,10 +10141,66 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
   then `input_interrupt_seq`) is in the stamp too. Tests:
   `DSP_SYMBOL_ANCHOR_YSF_HUNT`, `SYMBOL_MATCHED_FILTER_SEAM` (raw-mark), `DECODE_IQ_YSF_ACQUIRE_SYMBOLS`,
   `DECODE_IQ_YSF_REACQUIRE_SYMBOLS`.
-  NXDN's, DMR's and M17's words (`dsd_symbol_note_sync_anchor()`) keep their recorded centres, whatever
-  `lastsynctype` a P25 frame left: their words and timing differ (NXDN48's 2400 grid and nine-symbol suffix, a DMR BS
-  word read inside its burst, DMR MS armed a dibit early, M17's preamble hold and filter switch), and no frame of
-  theirs was measured lost this way.
+  NXDN48's FSW read with no recording armed (issue #1055: the word that acquires a transmission, or the first after a
+  lapse; `dsd_symbol_note_nxdn_sync_anchor()`, which names an armed word to its recording as before) is measured on the
+  seam's raw history too. NXDN48's crossing loop runs the 2400 symbol/s bands, which slip only on a crossing 7..14
+  twentieths into a symbol, so the hunt leaves the grid anywhere in its dead band, up to six samples of 20 off, and the
+  first frame read there with tens of symbol errors; the 48 kHz cap of two samples then took the recorded words of the
+  next two frames to undo it. Named from its second symbol, the locator measures symbols 2-9 of 10, where the crossings
+  beside the FSW's two inner symbols (a quarter symbol late beside one, early beside the other) pair off. Only for the
+  NXDN48 variant sliced as GFSK (`rf_mod` 2, NXDN48's own; C4FM slicing clips a frame's samples at the rails the FSW
+  set off the grid, so the moved frame read inner symbols as outer, and a real capture lost a call's first FACCH1 in
+  every realization) at 20, 30 or 40 samples a symbol (48, 72, 96 kHz: where it was measured; the slicer averages a
+  window whose centre lies a little after the grid's centre sample, a larger share of the dead zone between them, and at
+  14 a word read 2.5 samples off moved three and its frame read more errors than on main) on a stream whose rate is
+  known and exactly that span times 2400 (the RTL
+  output-rate hook for the radio and I/Q replay, a PCM input's rate after its integer upsample; symbol replay and an
+  unknown rate decline): a rate that only rounds to the span drifts against it unseen. The move goes up to just under
+  half a symbol (`sps / 2 - 1`) and only when the word sits an eighth of a symbol off or more: below that a first frame
+  read as well as on the grid on generated calls at every S/N tried, and a move there only adds the reading's noise
+  (with P25's 0.75-sample dead zone generated calls at 8-12 dB lost frames measurably). NXDN96 and NXDN48 at 10 samples
+  a symbol or fewer keep the hunt's grid (their bands leave it near the symbols; measured, no gain). The move is a
+  ticket in the anchor (queued, taken, with the symbol clock before the symbol that took it), and the frame settles it
+  once its LICH is read (`dsd_symbol_settle_nxdn_sync_anchor()`, `nxdn_settle_fsw_anchor()` in `nxdn_frame.c`): a move
+  still queued is cancelled whatever the LICH said; a LICH that failed its parity, direction or profile gives a taken
+  one back at the next symbol (a
+  false FSW in noise is measured too, and its move would carry into the hunt; the grid is restored, but the crossing
+  the hunt then acts on was read on the moved grid, not the one the hunt would have had without the move, so the hunt
+  after a rejected word can go on from main's by a sample, either way: on one clean 96 kHz signal it lost a call main
+  decoded, and the generated sweeps show no aggregate loss); one that passed, read whole on the moved
+  grid (taken at its first symbol, the stream unchanged, exactly eight symbols committed since, no input fallback
+  pending, eight in the symbol history), warm-starts the slicer from the LICH when its outer levels lie further apart
+  than the rails the FSW set (`dsd_sync_widen_thresholds_outer_only()`: replacing them with a LICH read no wider cost a
+  real NXDN48 capture a voice frame in most realizations;
+  every LICH symbol is an outer level, each bit sent as the dibit (b, 1) and scrambled by sign only, TS 1-A 4.5.3,
+  4.6), since the FSW's warm start was measured on the hunt's grid, where the outer symbols read low and the moved
+  frame then read inner symbols as outer. A covered filter switch keeps the ticket, as it keeps `raw_mark`;
+  every reset, an arm, a span change and any other give-back drop it. The raw measurement places no grid for a hold: the next word is
+  read on the crossing loop's grid and measured on its recorded centres, as before.
+  The NXDN48 word's move is bound to the stream it was measured on (carrier count, clock epoch, input interruptions,
+  span, and `dsd_matched_filter_seam::stream_seq`): the grid takes it at the next symbol only while that holds
+  (`dsd_symbol_anchor_take_slip()`; a rigctl retune taken at that read moves the epoch and drops input without
+  resetting the anchor). `seam_note_stream()`, at each symbol's start and end and at every sample of the symbol that
+  took that move, counts in `stream_seq` any change of the epoch, the carrier count, the I/Q replay centre (a trunked
+  replay's retune keeps the carrier count and epoch) or the stream-gap count, and starts `raw_since_change` over: the
+  word is measured only on samples wholly after the stream's last discontinuity, counted in samples, so a whole word
+  read just after a retune is still measured. A stream change read inside the symbol that took the move gives it back
+  there, once (`symbol_give_back_anchor_move()` in `dsd_symbol.c`, which a PCM input change uses too), and so does a
+  filter switch the seam could not cover; a covered one keeps it. P25's and YSF's raw moves are not bound and are
+  taken as before (issue #1103). Samples a positive move read
+  past the span before the change cannot go back inside the symbol: the next symbol takes as many fewer
+  (`dsd_symbol_anchor_owe_samples()`), so the grid is where it would have been without the move from then on. A gap
+  the decoder is not told of (a driver overflow the demodulator resets at, `demod_reset_at_input_gap()`) is seen by
+  none of this, as by nothing else in the decoder: a frame read across one is read on whatever grid it was on (generated
+  gaps of 3 to 25 samples in a first frame: as many symbol errors on main, more or fewer case by case). Also left: the
+  epoch a PCM input change moves is seen at the next symbol, so the first symbol of a new connection is not in the
+  window; and a low-rate TCP reconnect's resampler tail from the old connection counts as new samples. Tests: `DSP_SYMBOL_ANCHOR_NXDN_HUNT`, `SYMBOL_MATCHED_FILTER_SEAM`, `NXDN_FRAME_ROUTING`,
+  `DECODE_IQ_NXDN48_SYNTH_SYMBOLS`, `DECODE_IQ_NXDN48_REACQUIRE_SYMBOLS`.
+  A recorded NXDN word, and DMR's and M17's (`dsd_symbol_note_sync_anchor()`), keep their recorded centres, whatever
+  `lastsynctype` a P25 frame left: their words and timing differ (NXDN's nine-symbol suffix, a DMR BS word read inside
+  its burst, DMR MS armed a dibit early, M17's preamble hold and filter switch), and no frame of theirs was measured
+  lost this way. NXDN's suffix keeps one unpaired inner-symbol crossing, about half a sample at 20 samples a symbol; a
+  balanced suffix measured better on NXDN96 and worse on NXDN48 (issue #1097).
   The word that acquires a transmission (and the first after a lapse or a reset) is read with no recording armed, so
   `dsd_symbol_note_p25p1_sync_anchor()` measures it on the matched-filter seam's raw history instead
   (`dsd_matched_filter_seam::raw`, which keeps every raw sample the grid took): the hunt records nothing and pays

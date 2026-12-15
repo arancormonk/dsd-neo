@@ -2684,7 +2684,8 @@ frame_sync_nxdn96_accepts(const frame_sync_match_ctx* ctx, int synctype) {
 }
 
 /* The slicer from the FSW just accepted, at its own levels: the word was sent as the FSW whichever variant matched its
-   signs. */
+   signs. The word was read on the hunt's grid: when its raw-history measurement moved the grid, the frame sets the
+   slicer again from its LICH, read on the moved grid (nxdn_settle_fsw_anchor(), issue #1055). */
 static void
 frame_sync_warm_start_nxdn(const dsd_opts* opts, dsd_state* state, int synctype) {
     const char* fsw = synctype == DSD_SYNC_NXDN_POS ? NXDN_FSW_DIBITS : INV_NXDN_FSW_DIBITS;
