@@ -3958,7 +3958,8 @@ suite runs under this compiler.
   the alias was published for, under the same reception, and drops it otherwise: a new call or talker, a declined start,
   a TDULC, another system, a source other than the call's own talker, no source or a special address, the same number
   switching between a local address and one needing a Source ID Extension within the call (another system's radio:
-  `p25_p1_voice_user_epoch` / `_local`), an alias from an earlier call or set outside enrichment
+  `p25_p1_voice_user_source` / `_rx_gen` / `_local`, kept across a sync-loss reacquire), an alias from an earlier call
+  or set outside enrichment
   (`p25_lcw_drop_alias_unless_continued()`). Dropping it at every LDU1 made a Phase 1 alias flash on and off. Phase 2
   drops it when a voice user begins a new epoch, or when another roaming radio's home replaces the call's
   (`p25p2_note_voice_home()`); the trunk state machine drops it when a slot's media closes. The terminal UI shows an
@@ -17945,7 +17946,11 @@ Private per-protocol modules worth knowing about:
   function command is not attached to that message's row. Because the extension no longer splits a call, the same
   number switching between a local address and one needing the extension on one call (another radio, no end decoded)
   drops everything the earlier radio began sending, beside the live alias: its L3Harris GPS Part A, its L3Harris alias
-  fragments and the alias staged on the call's row (`p25_lcw_forget_other_radio()`). Tests: `P25_P1_SOURCE_EXTENSION`,
+  fragments and the alias staged on the call's row (`p25_lcw_forget_other_radio()`), also when a sync-loss reacquire
+  came between them. Decided limits (as on main whenever no `$49` naming another unit came between): the call stays
+  one call, so a position the earlier radio already completed stays on the call's row, its encryption classification
+  stays until the next encryption sync (an LDU2's) is decoded, and merging a row segment from before a sync loss can
+  bring its alias back on the row. Tests: `P25_P1_SOURCE_EXTENSION`,
   `P25_LCW_SRC_ZERO_GUARD`, `P25_P1_LDU1_HELPERS`, `P25_P1_LDU2_HELPERS`, `P25_P1_SYNC_DISPATCH`. A Harris alias
   (0xA8, which names no radio) attaches to the call's talker, a working address or a home identity; a Motorola alias
   names a fully qualified SUID and matches a call with a home identity only by that whole SUID, any other call by its

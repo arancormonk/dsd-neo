@@ -320,15 +320,18 @@ p25_lcw_drop_alias_unless_continued(const p25_lcw_ctx* ctx, const dsd_call_snaps
     const int open = call != NULL;
     const int own = accepted && p25_lcw_call_is_voice_users(call, kind, target);
     const uint8_t local = (uint8_t)(source_local != 0);
-    const int locality_flipped =
-        own && state->p25_p1_voice_user_epoch == call->epoch && state->p25_p1_voice_user_local != local;
-    if (own) {
-        state->p25_p1_voice_user_epoch = call->epoch;
+    const uint64_t rx_gen = dsd_state_reception_generation(state);
+    const int names_radio = own && p25_source_id_is_subscriber(source);
+    const int locality_flipped = names_radio && state->p25_p1_voice_user_source == source
+                                 && state->p25_p1_voice_user_rx_gen == rx_gen
+                                 && state->p25_p1_voice_user_local != local;
+    if (names_radio) {
+        state->p25_p1_voice_user_source = source;
+        state->p25_p1_voice_user_rx_gen = rx_gen;
         state->p25_p1_voice_user_local = local;
     }
     if (!accepted || !open || !p25_source_id_is_subscriber(source) || locality_flipped || call->ota_source_id != source
-        || call->epoch != state->generic_talker_alias_epoch[0]
-        || state->generic_talker_alias_rx_gen[0] != dsd_state_reception_generation(state)) {
+        || call->epoch != state->generic_talker_alias_epoch[0] || state->generic_talker_alias_rx_gen[0] != rx_gen) {
         state->generic_talker_alias[0][0] = '\0';
     }
     if (locality_flipped) {

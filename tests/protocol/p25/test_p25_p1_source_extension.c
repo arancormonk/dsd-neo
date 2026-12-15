@@ -17,6 +17,7 @@
 #include <dsd-neo/core/events.h>
 #include <dsd-neo/core/gps.h>
 #include <dsd-neo/core/opts.h>
+#include <dsd-neo/core/position_attribution.h>
 #include <dsd-neo/core/received_identity.h>
 #include <dsd-neo/core/state.h>
 #include <dsd-neo/core/state_ext.h>
@@ -990,6 +991,44 @@ test_locality_change_forgets_the_other_radio(void) {
         rc |= expect_eq_int(tag, g_harris_reports, reports);
         fixture_close(&f);
     }
+
+    /* A sync loss between them: the call the roaming radio's voice users opened was reacquired as a new epoch with the
+       same talker. The local radio's voice user still drops the Part A sent on the reacquired call. */
+    fixture f = fixture_open();
+    f.st->rx_id.epoch = 7U;
+    uint8_t lc[72];
+    lc_group(lc, 1, 0U, TG, RADIO_A);
+    ldu1_lc(&f, lc, 0, 0);
+    const uint64_t first = slot0(&f).epoch;
+    rc |= expect_eq_int("reacquire: call ends on a sync loss",
+                        dsd_call_state_end(f.st, 0U, dsd_decode_now_mono_s()) > 0, 1);
+    const dsd_call_observation reacquired = {
+        .protocol = DSD_SYNC_P25P1_POS,
+        .slot = 0U,
+        .kind = DSD_CALL_KIND_GROUP_VOICE,
+        .ota_target_id = TG,
+        .policy_target_id = TG,
+        .ota_source_id = RADIO_A,
+        .observed_m = 5.0,
+    };
+    rc |= expect_eq_int("reacquire: call reopens",
+                        dsd_call_state_observe(f.st, &reacquired, DSD_CALL_BOUNDARY_BEGIN) > 0, 1);
+    rc |= expect_eq_int("reacquire: another epoch", slot0(&f).epoch != first, 1);
+    DSD_MEMSET(lc, 0, sizeof lc);
+    set_bits_msb(lc, 0, 8, 0x2AU);
+    set_bits_msb(lc, 8, 8, 0xA4U);
+    p25_lcw(f.opts, f.st, lc, 0);
+    rc |= expect_eq_int("reacquire: GPS Part A waits", f.st->p25_p1_harris_part_a.valid, 1);
+    lc_group(lc, 0, 0U, TG, RADIO_A);
+    ldu1_lc(&f, lc, 2 * LDU, 0);
+    rc |= expect_eq_int("reacquire: GPS Part A dropped", f.st->p25_p1_harris_part_a.valid, 0);
+    const int reports = g_harris_reports;
+    DSD_MEMSET(lc, 0, sizeof lc);
+    set_bits_msb(lc, 0, 8, 0x2BU);
+    set_bits_msb(lc, 8, 8, 0xA4U);
+    p25_lcw(f.opts, f.st, lc, 0);
+    rc |= expect_eq_int("reacquire: no GPS from two radios' halves", g_harris_reports, reports);
+    fixture_close(&f);
     return rc;
 }
 
