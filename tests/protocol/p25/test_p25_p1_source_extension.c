@@ -1257,19 +1257,30 @@ test_conflicting_identity_puts_the_talker_in_doubt(void) {
     uint8_t lc[72];
     uint8_t ext[72];
 
-    /* Control: a roaming radio with working address A repeats its extension naming H every superframe. */
+    /* Control: a roaming radio with working address 0 repeats, every superframe, the extension that filled its call. */
     fixture f = fixture_open();
-    lc_group(lc, 1, 0U, TG, RADIO_A);
+    lc_group(lc, 1, 0U, TG, 0U);
     lc_extension(ext, HOME_WACN, HOME_SYS, HOME_UNIT);
     for (int sf = 0; sf < 3; sf++) {
         ldu1_lc(&f, lc, 4 * sf * LDU, 0);
         ldu2(&f, (4 * sf + 1) * LDU);
         ldu1_lc(&f, ext, (4 * sf + 2) * LDU, 0);
     }
-    rc |= expect_eq_int("roaming radio: call keeps its working address", (int)slot0(&f).ota_source_id, RADIO_A);
+    rc |= expect_eq_int("roaming radio: call filled", (int)slot0(&f).ota_source_id, HOME_UNIT);
+    rc |= expect_eq_int("roaming radio: no doubt from its own repeats", f.st->p25_p1_doubt_transmission != 0U, 0);
     harris_part_a(&f);
     rc |= expect_eq_int("roaming radio: two-part GPS pairs", harris_part_b_reports(&f), 1);
     rc |= expect_eq_int("roaming radio: alias parts assembled", alias_parts_assembled(&f), 3);
+    fixture_close(&f);
+
+    /* A roaming radio with a working address A: its extension names H, no fill; the call keeps A and the extension
+       counts as a second radio (decided limit, fail closed). */
+    f = fixture_open();
+    lc_group(lc, 1, 0U, TG, RADIO_A);
+    ldu1_lc(&f, lc, 0, 0);
+    ldu1_lc(&f, ext, 2 * LDU, 0);
+    rc |= expect_eq_int("working address: call keeps A", (int)slot0(&f).ota_source_id, RADIO_A);
+    rc |= expect_eq_int("working address: doubt", slot0(&f).source_doubted, 1);
     fixture_close(&f);
 
     /* Two roaming radios with working address 0 on one talkgroup, the terminator between them missed: 3001's extension
@@ -1433,11 +1444,12 @@ test_doubt_details(void) {
         fixture_close(&f);
     }
 
-    /* A roaming radio's repeated extension keeps what it is assembling. */
+    /* A roaming radio's repeat of the extension that filled its call keeps what it is assembling. */
     f = fixture_open();
-    lc_group(lc, 1, 0U, TG, RADIO_A);
+    lc_group(lc, 1, 0U, TG, 0U);
     lc_extension(ext, HOME_WACN, HOME_SYS, HOME_UNIT);
     ldu1_lc(&f, lc, 0, 0);
+    ldu2(&f, LDU);
     ldu1_lc(&f, ext, 2 * LDU, 0);
     harris_part_a(&f);
     f.st->p25_l3h_alias_phase1[0].mask = 1U;
@@ -1603,18 +1615,19 @@ test_call_level_doubt(void) {
     rc |= expect_eq_int("grant, reacquire: no GPS", harris_part_b_reports(&f), 0);
     trunked_fixture_close(&f);
 
-    /* A roaming working address A, its extension H, a checked grant repeat naming A, the same extension again: one
-       roaming radio, no doubt. */
-    f = trunked_fixture_open(0, TG, RADIO_A);
-    lc_group(lc, 1, 0U, TG, RADIO_A);
+    /* A roaming radio whose extension filled its source-less assignment, a checked grant repeat naming the filled unit,
+       the same extension again: one roaming radio, no doubt. */
+    f = trunked_fixture_open(0, TG, 0U);
+    lc_group(lc, 1, 0U, TG, 0U);
     ldu1_lc(&f, lc, 0, 0);
+    ldu2(&f, LDU);
     lc_extension(ext, HOME_WACN, HOME_SYS, HOME_UNIT);
     ldu1_lc(&f, ext, 2 * LDU, 0);
-    p25_sm_event_t repeat = p25_sm_ev_group_grant(0x100A, 851125000, TG, RADIO_A, 0);
+    p25_sm_event_t repeat = p25_sm_ev_group_grant(0x100A, 851125000, TG, HOME_UNIT, 0);
     repeat.identity_checked = P25_SM_IDENTITY_CHECKED_ALL;
     p25_sm_event(p25_sm_get_ctx(), f.opts, f.st, &repeat);
     ldu1_lc(&f, ext, 4 * LDU, 0);
-    rc |= expect_eq_int("roaming, grant repeat: no doubt", slot0(&f).source_doubted, 0);
+    rc |= expect_eq_int("roaming, grant repeat: no doubt", f.st->p25_p1_doubt_transmission != 0U, 0);
     rc |= expect_eq_int("roaming, grant repeat: alias assembled", alias_parts_assembled(&f), 3);
     trunked_fixture_close(&f);
 
@@ -1646,15 +1659,55 @@ test_call_level_doubt(void) {
     rc |= expect_eq_int("roaming, Tait naming the working address: doubt", slot0(&f).source_doubted, 1);
     fixture_close(&f);
 
+    /* A voice user with S set naming a special address, or working address 0 with nothing filled, makes no extension
+       the talker's own: one naming B puts the transmission in doubt. */
+    for (int form = 0; form < 2; form++) {
+        f = fixture_open();
+        lc_group(lc, 0, 0U, TG, RADIO_A);
+        ldu1_lc(&f, lc, 0, 0);
+        lc_group(lc, 1, 0U, TG, form == 0 ? 0xFFFFFDU : 0U);
+        ldu1_lc(&f, lc, 2 * LDU, 0);
+        lc_extension(ext, HOME_WACN, HOME_SYS, RADIO_B);
+        ldu1_lc(&f, ext, 4 * LDU, 0);
+        rc |= expect_eq_int(form == 0 ? "special address with S set: doubt" : "working address 0, unpaired: doubt",
+                            slot0(&f).source_doubted, 1);
+        fixture_close(&f);
+    }
+
+    /* A $4A's Source ID is a home unit ID: a checked private grant repeat naming the same number leaves it unlearnable. */
+    f = trunked_fixture_open(1, UNIT, RADIO_A);
+    lc_private_ext(lc, 0U, UNIT, RADIO_A);
+    ldu1_lc(&f, lc, 0, 0);
+    p25_sm_event_t private_repeat = p25_sm_ev_indiv_grant(0x100A, 851125000, UNIT, RADIO_A, 0);
+    private_repeat.identity_checked = P25_SM_IDENTITY_CHECKED_ALL;
+    p25_sm_event(p25_sm_get_ctx(), f.opts, f.st, &private_repeat);
+    const dsd_call_snapshot home_id = slot0(&f);
+    rc |= expect_eq_int("$4A Source ID, grant repeat: not learnable",
+                        home_id.ota_source_id == RADIO_A && dsd_call_state_source_learnable(f.st, &home_id) == 0, 1);
+    trunked_fixture_close(&f);
+
+    /* A subscriber extension in the TDULC that ended a checked local call withdraws its verdict, keeps its talker. */
+    f = fixture_open();
+    lc_group(lc, 0, 0U, TG, RADIO_A);
+    ldu1_lc(&f, lc, 0, 0);
+    rc |= expect_eq_int("TDULC extension: call ends", dsd_call_state_end(f.st, 0U, dsd_decode_now_mono_s()) > 0, 1);
+    const dsd_call_snapshot ended_call = slot0(&f);
+    lc_extension(ext, HOME_WACN, HOME_SYS, RADIO_B);
+    p25_lcw_from_tdulc(f.opts, f.st, ext, 0, NULL, ended_call.epoch);
+    const dsd_call_snapshot after_ext = slot0(&f);
+    rc |= expect_eq_int("TDULC extension: talker and epoch kept",
+                        after_ext.epoch == ended_call.epoch && after_ext.ota_source_id == RADIO_A, 1);
+    rc |= expect_eq_int("TDULC extension: verdict withdrawn", dsd_call_state_source_learnable(f.st, &after_ext), 0);
+    fixture_close(&f);
+
     /* A TDULC that ended no call while the call stays open names nothing on it. */
     f = fixture_open();
     lc_group(lc, 1, 0U, TG, RADIO_A);
     ldu1_lc(&f, lc, 0, 0);
     lc_extension(ext, HOME_WACN, HOME_SYS, RADIO_B);
     p25_lcw_from_tdulc(f.opts, f.st, ext, 0, NULL, 0U);
-    lc_extension(ext, HOME_WACN, HOME_SYS, HOME_UNIT);
-    ldu1_lc(&f, ext, 2 * LDU, 0);
     rc |= expect_eq_int("unbound TDULC: no doubt", slot0(&f).source_doubted, 0);
+    rc |= expect_eq_int("unbound TDULC: no assembly doubt", f.st->p25_p1_doubt_transmission != 0U, 0);
     fixture_close(&f);
 
     /* A $4A with octet 1 clear (S always 1 by §7.3.29) still asks for the extension. */
@@ -1970,7 +2023,7 @@ test_tait_fq_suid(void) {
     rc |= expect_eq_int("Tait: single-message GPS names no sender", apx_gps_source_verified(&tait_f), 0);
     dsd_state_ext_free_all(state);
 
-    /* Conventional: the call's own radio of this system corroborates; another radio, or another system, withdraws. */
+    /* Conventional: a Tait FQ-SUID withdraws the verdict whichever radio and home it names (issue #1062). */
     for (int mode = 0; mode < 3; mode++) {
         static const char* const names[] = {"own radio, local home", "another radio, local home",
                                             "own radio, foreign home"};
@@ -1987,8 +2040,8 @@ test_tait_fq_suid(void) {
         char tag[128];
         DSD_SNPRINTF(tag, sizeof tag, "Tait %s: call and talker kept", names[mode]);
         rc |= expect_eq_int(tag, now.epoch == open.epoch && now.ota_source_id == RADIO_A, 1);
-        DSD_SNPRINTF(tag, sizeof tag, "Tait %s: learnable", names[mode]);
-        rc |= expect_eq_int(tag, dsd_call_state_source_learnable(f.st, &now), mode == 0);
+        DSD_SNPRINTF(tag, sizeof tag, "Tait %s: verdict withdrawn", names[mode]);
+        rc |= expect_eq_int(tag, dsd_call_state_source_learnable(f.st, &now), 0);
         fixture_close(&f);
     }
 

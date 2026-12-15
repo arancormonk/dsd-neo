@@ -458,10 +458,10 @@ typedef struct {
     uint8_t source_absent;
     /**
      * 1 once this call's transmission showed two radios under one call (a P25 Phase 1 link control naming another
-     * radio than its talker), or once its source was filled from a Source ID Extension (a home unit ID, never a checked
-     * local radio) (issue #1062; dsd_call_state_note_source_doubt()). Kept for the epoch and carried into a
-     * reacquired epoch, which is the same transmission; a new transmission starts without it, and a P25 Phase 1 header
-     * that begins another transmission the call goes on with clears it. While set, no source of
+     * radio than its talker), or once its source is a home unit ID (filled from a Source ID Extension, or a $4A
+     * Source ID), never a checked local radio (issue #1062; dsd_call_state_note_source_doubt()). Kept for the epoch,
+     * a header continuing it included, and carried into a reacquired epoch; a new epoch of another transmission starts
+     * without it. While set, no source of
      * the call is learnable (dsd_call_state_source_learnable()) or names a position's sender, whatever verdict the
      * trunk state machine mirrors. It changes no identity: the call keeps its source for display.
      */

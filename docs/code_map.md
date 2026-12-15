@@ -17924,10 +17924,10 @@ Private per-protocol modules worth knowing about:
   (`dsd_call_state_source_learnable()`), so a foreign home unit ID from a grant, an unchecked decode or a withdrawn
   source is shown and never learned; Tait's Subscriber FQ-SUID (MFID $D8 LCO $01, `p25_lcw_note_tait_fq_suid()`), a
   vendor message whose meaning and timing no public document gives, never names the call's talker (no new source, no
-  new epoch, the assignment's source kept) and withdraws the verdict, even for the number a local voice user checked,
-  unless it names the call's own radio with this system's home (issue #1062; `p25_sm_withdraw_call_source()`, which
-  touches the record and the assignment only when they hold that call; an anonymous call, with no target or no group
-  or private kind, has no verdict to take, while a call reacquired with its identity still pending loses it).
+  new epoch, the assignment's source kept) and puts the transmission's talker in doubt whatever radio and home it
+  names (issue #1062, below; `p25_sm_withdraw_call_source()`, which touches the record and the assignment only when
+  they hold that call; an anonymous call, with no target or no group or private kind, has no talker to doubt, while a
+  call reacquired with its identity still pending is doubted).
   Phase 1 records no home identity (issue #1062). A Source ID Extension (format $49: LCO 9 with SF=1, TIA-102.AABF-D
   §7.3.32) names only the
   talker of the voice user that required it (format $00 and LCGRGR with S set, format $4A), and must be the link control right
@@ -17954,21 +17954,19 @@ Private per-protocol modules worth knowing about:
   Because no full SUID splits a call any more, a transmission can show two radios under one call. It then has its
   talker in doubt (`dsd_state::p25_p1_doubt_transmission`, `p25_lcw_doubt_talker()`, keyed by call transmission so a
   sync-loss reacquire keeps it; a new transmission, or an HDU, which begins one, ends it:
-  `dsd_state_p25p1_forget_talker_marks()`; the HDU also drops the last talker's live alias, the continued call's
-  mirrored verdict and the call's mark). Detection is structural, never read from verdicts:
+  `dsd_state_p25p1_forget_talker_marks()`; the HDU also drops the last talker's live alias, while the call's own mark
+  stays for its epoch). Detection is structural, never read from verdicts:
   - the same number switching between a local address and one needing the extension (the radio compared is the one
     the voice user names, or, for a voice user needing the extension with working address 0, the radio the call kept;
     a radio a `$49` filled counts as named the extended way);
-  - a `$49` that is not the talker's own: its own only when it filled the call, or when the transmission's last voice
-    user named its source as a roaming radio's (`p25_p1_last_voice_user_*`) and it repeats the first full SUID the
-    transmission showed (`p25_p1_suid_*`); a TDULC's only on the call it ended;
-  - a Tait FQ-SUID other than a local talker's own (this system's home and the call's number, not on a roaming
-    radio's transmission).
+  - any `$49` other than the one that filled the call and its exact repeats on the transmission (`p25_p1_suid_*`); a
+    TDULC's only on the call it ended;
+  - any Tait FQ-SUID.
 
   MFID `$01`, whose S bit is undefined, names a source neither way, and a `$00` or `$03` voice user under it never
   checks its source. Doubt is fail closed for attribution: the call is marked (`dsd_call_snapshot::source_doubted`,
-  `dsd_call_state_note_source_doubt()`, carried into a reacquired epoch; a fill marks the call too, a home unit ID
-  being no checked local radio), and `dsd_call_state_source_learnable()` refuses a marked call whatever verdict a
+  `dsd_call_state_note_source_doubt()`, kept for the epoch and carried into a reacquired one; a fill, and an accepted
+  `$4A`'s Source ID, mark the call too, a home unit ID being no checked local radio), and `dsd_call_state_source_learnable()` refuses a marked call whatever verdict a
   later voice user, a checked grant repeat or a reacquire mirrors; the talker also loses its checked verdict
   (`p25_sm_withdraw_call_source()`) and its voice-user GPS evidence, which no voice user of the transmission learns
   again. For the rest of that transmission the link control decoder also pairs no two-part L3Harris GPS update and
@@ -17976,8 +17974,11 @@ Private per-protocol modules worth knowing about:
   also covers the ended call the slot retains, which a TDULC's alias parts bind to), and what was pending goes; a
   locality switch also drops the live alias and the alias staged on the call's row (`p25_lcw_forget_other_radio()`).
   Decided limits: such a transmission loses its talker's verdict, its two-part GPS updates and multi-block aliases
-  for its remainder (single-message Motorola GPS is kept, anonymous); on a local talker's transmission any `$49` (a
-  status sender's, one corroborating the talker, one after a missed voice user) counts as a second radio; the
+  for its remainder (single-message Motorola GPS is kept, anonymous), and a doubted call stays unlearnable for its
+  epoch even when a header begins another transmission on it; any `$49` other than a fill and its repeats counts as a
+  second radio: a status sender's, one corroborating a local talker, a roaming radio's that names its home beside a
+  working address (whose multipart GPS and aliases are therefore lost; main's per-`$49` call split already broke
+  their pairing), one after a missed voice user; every Tait FQ-SUID counts as one; the
   low-speed data Soft ID alias is not gated (it can show two radios' characters, and is never learned on the withdrawn
   verdict); and, as on main whenever no `$49` naming another unit came between, the call stays one call: a position
   the earlier radio already completed stays on the call's row, its encryption classification stays until the next

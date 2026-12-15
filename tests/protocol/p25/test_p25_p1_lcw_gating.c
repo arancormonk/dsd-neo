@@ -657,16 +657,20 @@ test_foreign_suid_withdraws_learning(void) {
                         dsd_call_state_get(state, 0U, &call) > 0 && dsd_call_state_source_learnable(state, &call), 0);
     rc |= expect_eq_int("foreign Tait FQ-SUID keeps the talker", (int)call.ota_source_id, LCGRGR_SRC);
 
-    /* The transmission's talker is in doubt (issue #1062): its local voice users check nothing again. A header begins
-       another transmission, whose local voice user is checked. */
+    /* The call is in doubt for its epoch (issue #1062): its local voice users check nothing again, also after a header
+       that continues it. */
     p25_lcw(opts, state, lcw, 0);
-    rc |= expect_eq_int("doubted transmission: a local voice user checks nothing",
+    rc |= expect_eq_int("doubted call: a local voice user checks nothing",
                         dsd_call_state_get(state, 0U, &call) > 0 && dsd_call_state_source_learnable(state, &call), 0);
-    /* What processHDU() does at a header (p25p1_hdu.c). */
-    dsd_state_p25p1_forget_talker_marks(state);
-    (void)dsd_call_state_note_source_doubt(state, 0U, call.epoch, 0);
+    dsd_state_p25p1_forget_talker_marks(state); /* what processHDU() does at a header (p25p1_hdu.c) */
     p25_lcw(opts, state, lcw, 0);
-    rc |= expect_eq_int("relearnable after a header and a local voice user",
+    rc |= expect_eq_int("doubted call continued by a header: still not learnable",
+                        dsd_call_state_get(state, 0U, &call) > 0 && dsd_call_state_source_learnable(state, &call), 0);
+    /* A fresh call of the same radio is learnable again. */
+    dsd_state_ext_free_all(state);
+    rc |= expect_eq_int("fresh fixture", init_retained_p1_call(opts, state, LCGRGR_SG, LCGRGR_SRC), 1);
+    p25_lcw(opts, state, lcw, 0);
+    rc |= expect_eq_int("learnable on a fresh call",
                         dsd_call_state_get(state, 0U, &call) > 0 && dsd_call_state_source_learnable(state, &call), 1);
     rc |= expect_eq_int(
         "call ends", p25_sm_emit_end_call_at(opts, state, 0, LCGRGR_SG, LCGRGR_SRC, dsd_decode_now_mono_s()) != 0, 1);

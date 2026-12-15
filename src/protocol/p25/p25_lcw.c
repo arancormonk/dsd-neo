@@ -392,19 +392,13 @@ p25_lcw_doubt_talker(dsd_state* state, const dsd_call_snapshot* call) {
     DSD_MEMSET(&state->p25_apx_alias_rx[0], 0, sizeof(state->p25_apx_alias_rx[0]));
 }
 
-/* How the voice user that left its own call @p call open named its source (issue #1062): whether the transmission's
- * talker is now a roaming radio (dsd_state::p25_p1_last_voice_user_*, read by p25_lcw_note_extension_suid()), and the
- * radio's locality (p25_lcw_note_locality()). Returns whether the same number was named the other way before on the
- * transmission. Only a link control whose S bit is defined says either. */
+/* How the voice user that left its own call @p call open named its radio (issue #1062): the radio's locality
+ * (p25_lcw_note_locality()). Returns whether the same number was named the other way before on the transmission. Only
+ * a link control whose S bit is defined says it (p25_lcw_voice_user_names()). */
 static int
 p25_lcw_note_voice_user_naming(const p25_lcw_ctx* ctx, const dsd_call_snapshot* call, uint32_t source,
                                int source_local) {
     dsd_state* state = ctx->state;
-    if (!p25_lcw_defines_source_extension(ctx)) {
-        return 0;
-    }
-    state->p25_p1_last_voice_user_transmission = dsd_call_snapshot_transmission(call);
-    state->p25_p1_last_voice_user_nonlocal = (uint8_t)(source_local == 0);
     const uint32_t named = p25_lcw_voice_user_names(ctx, call, source, source_local);
     return named != 0U && p25_lcw_note_locality(state, call, named, (uint8_t)(source_local != 0));
 }
@@ -872,23 +866,9 @@ p25_lcw_fill_call_source(const p25_lcw_ctx* ctx, const dsd_call_snapshot* call, 
 }
 
 /* The full SUID a Source ID Extension shows on the call it rides on (issue #1062; a TDULC's only on the call it ended).
- * It is the talker's own only when it filled the call (@p paired), or when the transmission's last voice user named
- * its source as a roaming radio's and it repeats the first full SUID the transmission showed. Any other shows a second
- * radio: the transmission's talker is in doubt (p25_lcw_doubt_talker()). A full SUID that names no radio of a known
- * system says nothing. */
-/* Whether the full SUID contradicts the first one the transmission @p transmission showed; the first one is recorded. */
-static int
-p25_lcw_suid_contradicts_first(dsd_state* state, uint64_t transmission, uint32_t wacn, uint16_t sysid, uint32_t unit) {
-    if (state->p25_p1_suid_transmission != transmission) {
-        state->p25_p1_suid_transmission = transmission;
-        state->p25_p1_suid_wacn = wacn;
-        state->p25_p1_suid_sysid = sysid;
-        state->p25_p1_suid_unit = unit;
-        return 0;
-    }
-    return state->p25_p1_suid_wacn != wacn || state->p25_p1_suid_sysid != sysid || state->p25_p1_suid_unit != unit;
-}
-
+ * It is the talker's own only when it filled the call (@p paired, recorded as the transmission's), or when it repeats
+ * exactly the full SUID that filled the call. Any other shows a second radio: the transmission's talker is in doubt
+ * (p25_lcw_doubt_talker()). A full SUID that names no radio of a known system says nothing. */
 static void
 p25_lcw_note_extension_suid(const p25_lcw_ctx* ctx, uint32_t wacn, uint16_t sysid, uint32_t unit, int paired) {
     dsd_state* state = ctx->state;
@@ -897,10 +877,16 @@ p25_lcw_note_extension_suid(const p25_lcw_ctx* ctx, uint32_t wacn, uint16_t sysi
         return;
     }
     const uint64_t transmission = dsd_call_snapshot_transmission(&call);
-    const int contradicts_first = p25_lcw_suid_contradicts_first(state, transmission, wacn, sysid, unit);
-    const int roaming =
-        state->p25_p1_last_voice_user_transmission == transmission && state->p25_p1_last_voice_user_nonlocal != 0U;
-    if (contradicts_first || (!paired && !roaming)) {
+    if (paired) {
+        state->p25_p1_suid_transmission = transmission;
+        state->p25_p1_suid_wacn = wacn;
+        state->p25_p1_suid_sysid = sysid;
+        state->p25_p1_suid_unit = unit;
+        return;
+    }
+    const int repeats_fill = state->p25_p1_suid_transmission == transmission && state->p25_p1_suid_wacn == wacn
+                             && state->p25_p1_suid_sysid == sysid && state->p25_p1_suid_unit == unit;
+    if (!repeats_fill) {
         p25_lcw_doubt_talker(state, &call);
     }
 }
@@ -927,27 +913,15 @@ p25_lcw_handle_format_49(p25_lcw_ctx* ctx) {
 }
 
 /* Tait's Subscriber FQ-SUID (MFID $D8 format $01), a full SUID whose meaning and timing no public document gives: it
- * never names the call's talker. Unless it agrees with the talker the call already holds (the same radio, of this
- * system), the call it rides on (open, or the one its TDULC ended) loses its talker's checked verdict, so no alias is
- * learned and no position attributed on a talker in doubt; the call keeps its source for display, and the trunk
- * assignment its own, unchecked (p25_sm_withdraw_call_source()). */
+ * never names the call's talker and never corroborates it (issue #1062). The call it rides on (open, or the one its
+ * TDULC ended) keeps its source for display, and the transmission's talker is in doubt (p25_lcw_doubt_talker()). */
 static void
-p25_lcw_note_tait_fq_suid(const p25_lcw_ctx* ctx, uint32_t wacn, uint16_t sysid, uint32_t src) {
+p25_lcw_note_tait_fq_suid(const p25_lcw_ctx* ctx) {
     dsd_call_snapshot call;
     /* An anonymous call (an HDU's or the vocoder's, no voice user yet: no target, no group or private kind) has no
-       checked talker to doubt. A call reacquired with its identity still pending has, and loses its verdict. */
+       talker to doubt. */
     if (!p25_lcw_suid_call(ctx, &call) || call.ota_target_id == 0U || call.ota_target_id > UINT32_MAX
         || (call.kind != DSD_CALL_KIND_GROUP_VOICE && call.kind != DSD_CALL_KIND_PRIVATE_VOICE)) {
-        return;
-    }
-    /* Only a local talker's own full SUID corroborates it, never on a roaming radio's transmission (one that showed
-       another full SUID while its talker was local is in doubt already, p25_lcw_note_extension_suid()). */
-    const uint64_t transmission = dsd_call_snapshot_transmission(&call);
-    const dsd_state* state = ctx->state;
-    const int roaming =
-        state->p25_p1_last_voice_user_transmission == transmission && state->p25_p1_last_voice_user_nonlocal != 0U;
-    if (!roaming && p25_source_id_is_subscriber(src) && call.ota_source_id == src
-        && p25_sm_suid_home_is_local(state, wacn, sysid)) {
         return;
     }
     p25_lcw_doubt_talker(ctx->state, &call);
@@ -959,8 +933,14 @@ p25_lcw_handle_format_4a(p25_lcw_ctx* ctx) {
     uint32_t target = (uint32_t)convert_bits_into_output(&ctx->bits[24], 24);
     uint32_t src = (uint32_t)convert_bits_into_output(&ctx->bits[48], 24);
     DSD_FPRINTF(stderr, "TGT: %d; SRC: %d; ", target, src);
-    /* The Source ID is not a complete local address: S is always 1 (TIA-102.AABF-D §7.3.29). */
-    (void)p25_lcw_accept_private_voice_user(ctx, target, src, 0);
+    /* The Source ID is not a complete local address: S is always 1 (TIA-102.AABF-D §7.3.29). It is the talker's home
+       unit ID, never a checked local radio, whatever a grant repeat naming the same number says (issue #1062). */
+    if (p25_lcw_accept_private_voice_user(ctx, target, src, 0) && p25_source_id_is_subscriber(src)) {
+        dsd_call_snapshot call;
+        if (p25p1_current_call(ctx->state, &call) && call.ota_source_id == (uint64_t)src) {
+            (void)dsd_call_state_note_source_doubt(ctx->state, 0U, call.epoch, 1);
+        }
+    }
     p25_lcw_note_checked_identity(ctx, target, src, 0U, 0);
 }
 
@@ -1711,7 +1691,7 @@ p25_lcw_dispatch_mfid_d8(p25_lcw_ctx* ctx) {
         if (wacn != 0) {
             ctx->state->p25_src_nid = wacn;
         }
-        p25_lcw_note_tait_fq_suid(ctx, wacn, sysid, src);
+        p25_lcw_note_tait_fq_suid(ctx);
         return 1;
     }
     return 0;
