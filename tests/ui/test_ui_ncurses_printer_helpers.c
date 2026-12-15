@@ -17,6 +17,7 @@
 #include <dsd-neo/app_control/unit_activity_view.h>
 #include <dsd-neo/core/access_code.h>
 #include <dsd-neo/core/analog_tone.h>
+#include <dsd-neo/core/audio.h>
 #include <dsd-neo/core/channel_label.h>
 #include <dsd-neo/core/nxdn_channel_access.h>
 #include <dsd-neo/core/opts.h>
@@ -287,6 +288,12 @@ getcury(const WINDOW* win) { // NOLINT(misc-use-internal-linkage)
 int
 ui_is_thread_context(void) { // NOLINT(misc-use-internal-linkage)
     return 1;
+}
+
+/* The --dmr-force-algid value the Basic Privacy tag reads, by dsd_audio_gate.c's rule (0 and 1 are off, 0x16 is none). */
+int
+dsd_dmr_forced_algid(const dsd_state* state) { // NOLINT(misc-use-internal-linkage)
+    return (state == NULL || state->M <= 1 || state->M == 0x16) ? 0 : (state->M & 0xFF);
 }
 
 int
@@ -4071,7 +4078,8 @@ test_canonical_p25_slot_and_recent_activity(void) {
     assert_capture_contains("TGT: [    1201]");
     assert_capture_contains("SRC: [       0]");
     assert_capture_contains("ALG: 0x84 KEY ID: 0x2468 MI: 0x1122334455667788");
-    // A pending reset clears the live algorithm; the key ID the call named still shows, with no MI.
+    // A pending reset clears the live algorithm; the key ID the call named still shows, beside the algorithm the tuple
+    // naming it named (issue #1063), with no MI: the MI goes with the working algorithm.
     crypto.algid = 0U;
     crypto.kid = 0U;
     crypto.received = 0U;
@@ -4081,8 +4089,8 @@ test_canonical_p25_slot_and_recent_activity(void) {
     DSD_MEMSET(&flags, 0, sizeof(flags));
     ui_render_slot_header_line(state, &slot, &flags);
     ui_render_slot_vxtra_line(&no_opts, state, &slot, &flags);
-    assert_capture_contains("KEY ID: 0x2468");
-    assert(strstr(g_printw_capture, "ALG:") == NULL && strstr(g_printw_capture, "MI:") == NULL);
+    assert_capture_contains("ALG: 0x84 KEY ID: 0x2468");
+    assert(strstr(g_printw_capture, "MI:") == NULL);
     // The same call returned to clear (a forced-clear restart): its retained key ID is no longer shown.
     crypto.classification = DSD_CALL_CRYPTO_CLEAR;
     assert(dsd_call_state_update_crypto(state, 0U, DSD_SYNC_P25P2_POS, &crypto) == 1);
@@ -5629,7 +5637,8 @@ test_withheld_call_names_no_placeholder_key_id(void) {
     assert(slot.payload_algid == 0x21);
     dsd_state_ext_free_all(&state);
 
-    // A vendor LC named the key ID of an admitted call whose classification is not known yet: shown, with no algorithm.
+    // A vendor LC named the key ID of an admitted call whose classification is not known yet: shown, beside the
+    // algorithm it named (issue #1063).
     DSD_MEMSET(&state, 0, sizeof(state));
     static dsd_opts open_opts;
     DSD_MEMSET(&open_opts, 0, sizeof(open_opts));
@@ -5643,8 +5652,7 @@ test_withheld_call_names_no_placeholder_key_id(void) {
     slot = ui_build_slot_view(&open_opts, &state, 0);
     reset_printw_capture();
     ui_render_slot_p25_dmr_alg_details(&slot, 0);
-    assert_capture_contains("KEY ID: 0x34");
-    assert(strstr(g_printw_capture, "ALG:") == NULL);
+    assert_capture_contains("ALG: 0x02 KEY ID: 0x34");
     dsd_state_ext_free_all(&state);
 }
 
@@ -6160,6 +6168,175 @@ test_unit_activity_section(void) {
     free(opts);
 }
 
+/* A voice burst with the privacy bit and no ALG ID on the call reads "**BP**" (Basic Privacy), except under
+   --dmr-force-algid: the voice path decrypts such a call with the forced ALG ID, which the call record shows only from
+   the call's next checked LC (issue #1063). An encrypted call whose late-entry identifier named an algorithm is not Basic
+   Privacy either, though its working ALG ID is still none. */
+static void
+test_basic_privacy_tag_respects_the_forced_algid(void) {
+    dsd_state* state = calloc(1, sizeof(*state));
+    dsd_opts* opts = calloc(1, sizeof(*opts));
+    assert(state != NULL && opts != NULL);
+    state->synctype = DSD_SYNC_DMR_BS_VOICE_POS;
+    dsd_call_observation obs = {0};
+    obs.protocol = DSD_SYNC_DMR_BS_VOICE_POS;
+    obs.slot = 0U;
+    obs.kind = DSD_CALL_KIND_GROUP_VOICE;
+    obs.ota_target_id = 100U;
+    obs.policy_target_id = 100U;
+    obs.observed_m = 1.0;
+    assert(dsd_call_state_observe(state, &obs, DSD_CALL_BOUNDARY_BEGIN) == 1);
+    dsd_call_crypto_update crypto = {0};
+    crypto.classification = DSD_CALL_CRYPTO_ENCRYPTED_PENDING;
+    assert(dsd_call_state_update_crypto(state, 0U, DSD_SYNC_DMR_BS_VOICE_POS, &crypto) == 1);
+    state->dmrburstL = 16;
+    state->dmr_so = 0x40;
+    ui_slot_view slot = ui_build_slot_view(opts, state, 0);
+    reset_printw_capture();
+    ui_render_slot_basic_privacy(opts, state, &slot);
+    assert_capture_contains("**BP**");
+    // --dmr-force-algid 21, installed by the voice path while the record still names no ALG ID.
+    state->M = 0x21;
+    state->payload_algid = 0x21;
+    state->payload_keyid = 0xFF;
+    slot = ui_build_slot_view(opts, state, 0);
+    assert(slot.payload_algid == 0);
+    reset_printw_capture();
+    ui_render_slot_basic_privacy(opts, state, &slot);
+    assert(strstr(g_printw_capture, "BP") == NULL);
+    // A late-entry identifier named ALG 0x25 / key 0x44 for the call, the record's working ALG ID still none.
+    state->M = 0;
+    dsd_call_snapshot call;
+    assert(dsd_call_state_get(state, 0U, &call) == 1);
+    assert(dsd_call_state_note_kid_evidence(state, 0U, DSD_SYNC_DMR_BS_VOICE_POS, call.epoch,
+                                            DSD_CALL_KID_EVIDENCE_UNCHECKED, 0x25U, 0x44U)
+           == 1);
+    slot = ui_build_slot_view(opts, state, 0);
+    assert(slot.payload_algid == 0 && slot.canonical_alg_known && slot.canonical_alg == 0x25);
+    reset_printw_capture();
+    ui_render_slot_basic_privacy(opts, state, &slot);
+    assert(strstr(g_printw_capture, "BP") == NULL);
+    dsd_state_ext_free_all(state);
+    free(state);
+    free(opts);
+}
+
+/* The slot and NXDN lines show the ALG ID the message naming the key ID named (issue #1063), but name a cipher, and show
+   its MI and key material, only when that is the working cipher: a P25 call a forced-clear restart reset, a P25 call
+   whose working pair and MI are another tuple's (RC4) than the one its key ID evidence named (AES), a DMR call a
+   Hytera Enhanced LC named an unknown cipher (0x82) for before an LC published it, and an NXDN call whose DES key ID
+   evidence outlived a forced scrambler. */
+static void
+test_terminal_names_only_the_working_cipher(void) {
+    dsd_state* state = calloc(1, sizeof(*state));
+    dsd_opts* opts = calloc(1, sizeof(*opts));
+    assert(state != NULL && opts != NULL);
+    state->synctype = DSD_SYNC_P25P1_POS;
+    dsd_call_observation obs = {0};
+    obs.protocol = DSD_SYNC_P25P1_POS;
+    obs.slot = 0U;
+    obs.kind = DSD_CALL_KIND_GROUP_VOICE;
+    obs.ota_target_id = 1201U;
+    obs.policy_target_id = 1201U;
+    obs.observed_m = 1.0;
+    assert(dsd_call_state_observe(state, &obs, DSD_CALL_BOUNDARY_BEGIN) == 1);
+    dsd_call_crypto_update crypto = {0};
+    crypto.classification = DSD_CALL_CRYPTO_ENCRYPTED;
+    crypto.algid = 0x84U;
+    crypto.kid = 0x2468U;
+    crypto.mi = 0x1122334455667788ULL;
+    crypto.received = DSD_CALL_CRYPTO_RX_ALG | DSD_CALL_CRYPTO_RX_KID;
+    assert(dsd_call_state_update_crypto(state, 0U, DSD_SYNC_P25P1_POS, &crypto) == 1);
+    state->aes_key_loaded[0] = 1;
+    ui_slot_view slot = ui_build_slot_view(opts, state, 0);
+    reset_printw_capture();
+    ui_render_slot_named_crypto_details(&slot, 1, 0);
+    assert_capture_contains("AES-256");
+    // The working pair and MI are now an RC4 tuple's; the evidence still names AES 0x2468: no RC4 MI or name beside it.
+    crypto.algid = 0xAAU;
+    crypto.kid = 0x0101U;
+    crypto.mi = 0x99AABBCCDDEEFF00ULL;
+    crypto.received = 0U;
+    assert(dsd_call_state_update_crypto(state, 0U, DSD_SYNC_P25P1_POS, &crypto) == 1);
+    slot = ui_build_slot_view(opts, state, 0);
+    reset_printw_capture();
+    ui_render_slot_p25_alg_details(&slot, 1);
+    ui_render_slot_named_crypto_details(&slot, 1, 0);
+    assert_capture_contains("ALG: 0x84 KEY ID: 0x2468");
+    assert(strstr(g_printw_capture, "MI:") == NULL && strstr(g_printw_capture, "RC4") == NULL
+           && strstr(g_printw_capture, "AES") == NULL);
+    // A forced-clear restart: the working ALG ID goes, the evidence stays; the clear call names no cipher.
+    crypto.classification = DSD_CALL_CRYPTO_CLEAR;
+    crypto.algid = 0U;
+    crypto.kid = 0U;
+    crypto.mi = 0U;
+    assert(dsd_call_state_update_crypto(state, 0U, DSD_SYNC_P25P1_POS, &crypto) == 1);
+    slot = ui_build_slot_view(opts, state, 0);
+    reset_printw_capture();
+    ui_render_slot_p25_alg_details(&slot, 1);
+    ui_render_slot_named_crypto_details(&slot, 1, 0);
+    assert(strstr(g_printw_capture, "AES") == NULL && strstr(g_printw_capture, "ALG") == NULL);
+    dsd_state_ext_free_all(state);
+
+    // DMR: a Hytera Enhanced LC named 0x82 / 0x34 on a call the forced ALG keyed (0x21), before an LC published it.
+    DSD_MEMSET(state, 0, sizeof(*state));
+    state->synctype = DSD_SYNC_DMR_BS_VOICE_POS;
+    obs.protocol = DSD_SYNC_DMR_BS_VOICE_POS;
+    assert(dsd_call_state_observe(state, &obs, DSD_CALL_BOUNDARY_BEGIN) == 1);
+    DSD_MEMSET(&crypto, 0, sizeof(crypto));
+    crypto.classification = DSD_CALL_CRYPTO_ENCRYPTED;
+    crypto.algid = 0x21U;
+    crypto.kid = 0xFFU;
+    assert(dsd_call_state_update_crypto(state, 0U, DSD_SYNC_DMR_BS_VOICE_POS, &crypto) == 1);
+    dsd_call_snapshot call;
+    assert(dsd_call_state_get(state, 0U, &call) == 1);
+    assert(dsd_call_state_note_kid_evidence(state, 0U, DSD_SYNC_DMR_BS_VOICE_POS, call.epoch,
+                                            DSD_CALL_KID_EVIDENCE_UNCHECKED, 0x82U, 0x34U)
+           == 1);
+    state->dmrburstL = 16;
+    state->dmr_so = 0x40;
+    state->payload_algid = 0x82;
+    state->payload_keyid = 0x34;
+    state->payload_mi = 0x0123456789ULL;
+    slot = ui_build_slot_view(opts, state, 0);
+    reset_printw_capture();
+    ui_render_slot_p25_dmr_alg_details(&slot, 0);
+    ui_render_slot_named_crypto_details(&slot, 1, 0);
+    assert_capture_contains("ALG: 0x82 KEY ID: 0x34");
+    assert(strstr(g_printw_capture, "MI:") == NULL && strstr(g_printw_capture, "DES") == NULL
+           && strstr(g_printw_capture, "RC4") == NULL);
+    dsd_state_ext_free_all(state);
+
+    // NXDN: a VCALL named DES key 5, then a forced scrambler is the live cipher: the line names no cipher beside DES.
+    DSD_MEMSET(state, 0, sizeof(*state));
+    state->carrier = 1;
+    state->nxdn_cipher_type = 1;
+    state->R = 0x5A5AULL;
+    obs.protocol = DSD_SYNC_NXDN_POS;
+    assert(dsd_call_state_observe(state, &obs, DSD_CALL_BOUNDARY_BEGIN) == 1);
+    DSD_MEMSET(&crypto, 0, sizeof(crypto));
+    crypto.classification = DSD_CALL_CRYPTO_ENCRYPTED;
+    crypto.algid = 1U;
+    assert(dsd_call_state_update_crypto(state, 0U, DSD_SYNC_NXDN_POS, &crypto) == 1);
+    assert(dsd_call_state_get(state, 0U, &call) == 1);
+    assert(dsd_call_state_note_kid_evidence(state, 0U, DSD_SYNC_NXDN_POS, call.epoch, DSD_CALL_KID_EVIDENCE_UNCHECKED,
+                                            2U, 5U)
+           == 1);
+    reset_printw_capture();
+    ui_render_nxdn_encryption_line(opts, state);
+    assert_capture_contains("ALG: 2 Key ID: 05");
+    assert(strstr(g_printw_capture, "Scrambler") == NULL && strstr(g_printw_capture, "Seed") == NULL);
+    // The live cipher agreeing again names it.
+    state->nxdn_cipher_type = 2;
+    reset_printw_capture();
+    ui_render_nxdn_encryption_line(opts, state);
+    assert_capture_contains("ALG: 2 Key ID: 05");
+    assert_capture_contains("DES1");
+    dsd_state_ext_free_all(state);
+    free(state);
+    free(opts);
+}
+
 int
 main(void) {
     test_unit_activity_section();
@@ -6175,6 +6352,8 @@ main(void) {
     test_dmr_and_dcs_live_service_names();
     test_withheld_data_without_a_call();
     test_withheld_call_names_no_placeholder_key_id();
+    test_basic_privacy_tag_respects_the_forced_algid();
+    test_terminal_names_only_the_working_cipher();
     test_voice_average_units();
     test_source_alias_rendering();
     test_target_labels_follow_call_kind();

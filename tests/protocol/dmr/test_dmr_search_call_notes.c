@@ -12,6 +12,7 @@
 
 #include <assert.h>
 #include <dsd-neo/app_control/call_view.h>
+#include <dsd-neo/app_control/notification_status.h>
 #include <dsd-neo/core/audio.h>
 #include <dsd-neo/core/call_state.h>
 #include <dsd-neo/core/crc_provenance.h>
@@ -1051,6 +1052,154 @@ test_ras_lc_names_no_detection(dsd_opts* opts) {
     free_state(state);
 }
 
+/* Field @p index (0-based) of a tab-separated record, empty fields kept, compared with @p want. */
+static int
+record_field_is(const char* record, int index, const char* want) {
+    const char* start = record;
+    for (int i = 0; i < index; i++) {
+        start = strchr(start, '\t');
+        if (start == NULL) {
+            return 0;
+        }
+        start++;
+    }
+    const char* end = strchr(start, '\t');
+    const size_t len = end != NULL ? (size_t)(end - start) : strlen(start);
+    return len == strlen(want) && strncmp(start, want, len) == 0;
+}
+
+/* The Android notification's slot-0 ALG and key ID fields (header 11, then ALG at +6 and KID at +7) after publishing
+   @p state: what the notification shows (#1063). */
+static int
+notification_slot0_crypto_is(const dsd_state* state, const char* alg, const char* kid) {
+    enum { SLOT0_ALG = 11 + 6, SLOT0_KID = 11 + 7 };
+
+    dsd_app_notification_status status;
+    (void)dsd_app_notification_get(&status); /* arms the publisher */
+    dsd_app_notification_publish_state(state);
+    char record[DSD_APP_NOTIFICATION_RECORD_SIZE];
+    if (dsd_app_notification_encode(record, sizeof(record)) == 0U) {
+        return 0;
+    }
+    return record_field_is(record, SLOT0_ALG, alg) && record_field_is(record, SLOT0_KID, kid);
+}
+
+/* Issue #1063, the failing case: a group call whose checked LC sets the privacy bit, with no PI header, decoded with
+   --dmr-force-algid 21. The notification shows ALG 21 and no key ID (the working key id is the 0xFF placeholder); its own
+   PI then names key 5. Before voice, nothing installed the forced ALG yet, and between the voice path installing it and
+   the next checked LC the record still holds none: a documented limit, shown as "Encrypted" alone. */
+static void
+test_notification_forced_algid_names_no_key_id(dsd_opts* opts) {
+    dsd_state* state = fresh_state();
+    state->M = 0x21; // --dmr-force-algid 21
+    run_lc(opts, state, 0U, 1U, 0x40U, 1001U, 2002U);
+    assert(notification_slot0_crypto_is(state, "0", "-1"));
+    state->currentslot = 0;
+    assert(dsd_dmr_apply_forced_algid(state) == 1); // the voice path, at the first voice frame
+    assert(state->payload_algid == 0x21 && state->payload_keyid == 0xFF);
+    assert(notification_slot0_crypto_is(state, "0", "-1"));
+    run_lc(opts, state, 0U, 3U, 0x40U, 1001U, 2002U);
+    dsd_app_slot_call view;
+    dsd_app_slot_call_view(state, 0U, dsd_decode_now_mono_s(), &view);
+    assert(view.enc == 1U && view.alg_known == 1U && view.shown_alg == 0x21U && view.kid_known == 0U);
+    assert(view.algid == 0x21U && view.kid == 0xFFU); // the raw working pair, for the API
+    assert(notification_slot0_crypto_is(state, "33", "-1"));
+    run_pi(opts, state, 0U, 0x21U, 0x05U);
+    assert(notification_slot0_crypto_is(state, "33", "5"));
+    dsd_app_notification_reset();
+    free_state(state);
+}
+
+/* A late-entry identifier names ALG 0x25 / key 0x44 for an encrypted call no PI named: its key ID shows beside the
+   algorithm it named, though the record's working ALG ID changes only at the call's next checked LC (issue #1063). */
+static void
+test_notification_late_entry_key_id_beside_its_algorithm(dsd_opts* opts) {
+    dsd_state* state = fresh_state();
+    opts->dmr_le = 1;
+    run_lc(opts, state, 0U, 1U, 0x40U, 1001U, 2002U);
+    load_single_burst(state, 0U);
+    state->currentslot = 0;
+    dmr_sbrc(opts, state, 0);
+    dsd_call_snapshot call = call_on(state, 0U);
+    assert(call.algid == 0U && call.evidence_alg == 0x25U && call.evidence_kid == 0x44U);
+    assert(notification_slot0_crypto_is(state, "37", "68"));
+    run_lc(opts, state, 0U, 3U, 0x40U, 1001U, 2002U);
+    assert(notification_slot0_crypto_is(state, "37", "68"));
+    opts->dmr_le = 0;
+    dsd_app_notification_reset();
+    free_state(state);
+}
+
+/* A checksum-valid embedded Hytera Enhanced LC names ALG 0x02 / key 0x34 on a call the forced ALG keyed (21/FF): its key
+   ID shows beside 0x02, never beside the working 0x21 the record holds until a checked LC republishes (issue #1063).
+   The pair is also what a heal of the call restores. */
+static void
+test_notification_hytera_lc_key_id_beside_its_algorithm(dsd_opts* opts) {
+    dsd_state* state = fresh_state();
+    state->M = 0x21;
+    run_lc(opts, state, 0U, 1U, 0x40U, 1001U, 2002U);
+    state->currentslot = 0;
+    assert(dsd_dmr_apply_forced_algid(state) == 1);
+    run_lc(opts, state, 0U, 3U, 0x40U, 1001U, 2002U);
+    assert(notification_slot0_crypto_is(state, "33", "-1"));
+    static const uint8_t bytes[9] = {0x02U, 0x68U, 0x34U, 0x01U, 0x23U, 0x45U, 0x67U, 0x89U, 0x09U};
+    uint8_t bits[80];
+    DSD_MEMSET(bits, 0, sizeof(bits));
+    for (size_t i = 0; i < sizeof(bytes); i++) {
+        write_bits(bits, i * 8U, bytes[i], 8U);
+    }
+    uint32_t irr = 1; // the embedded form always reads as an FEC failure; its own checksum checks it
+    state->currentslot = 0;
+    dmr_flco(opts, state, bits, 0U, &irr, 3U);
+    assert(irr == 0U && state->payload_algid == 0x02 && state->payload_keyid == 0x34);
+    const dsd_call_snapshot call = call_on(state, 0U);
+    assert(call.algid == 0x21U && call.evidence_alg == 0x02U && call.evidence_kid == 0x34U);
+    assert(notification_slot0_crypto_is(state, "2", "52"));
+    assert(state->dmr_live_pub_epoch[0] == call.epoch && state->dmr_live_pub_algid[0] == 0x02
+           && state->dmr_live_pub_keyid[0] == 0x34);
+    dsd_app_notification_reset();
+    free_state(state);
+}
+
+/* A replacing call's own late-entry identifier rekeys the slot after the replaced call's pair was left live (its
+   terminator missed); a heal of the replacing call after an unverified terminator puts back the pair its voice was being
+   decrypted with, not the replaced call's its last LC published as carried (issue #1063). */
+static void
+test_heal_restores_the_late_entry_pair(dsd_opts* opts) {
+    dsd_state* state = fresh_state();
+    opts->dmr_le = 1;
+    dsd_decode_clock_use_test(43000000000ULL);
+    run_lc(opts, state, 0U, 1U, 0x40U, 1001U, 2002U);
+    // The replaced call's own late-entry identifier (single burst 0x009: ALG 0x21, key 0x01), then its LC.
+    load_sbrc_value(state, 0U, 0x009U, 0);
+    state->currentslot = 0;
+    dmr_sbrc(opts, state, 0);
+    assert(state->payload_algid == 0x21 && state->payload_keyid == 0x01);
+    run_lc(opts, state, 0U, 3U, 0x40U, 1001U, 2002U);
+    assert(dsd_call_state_update_media(state, 0U, 1, 0.0) > 0);
+    dsd_decode_clock_test_set_ns(43500000000ULL);
+    run_lc(opts, state, 0U, 1U, 0x40U, 3333U, 4444U);
+    dsd_call_snapshot call = call_on(state, 0U);
+    assert(call.ota_target_id == 3333U && call.algid == 0U && call.kid == 0U);
+    load_single_burst(state, 0U);
+    state->currentslot = 0;
+    dmr_sbrc(opts, state, 0);
+    assert(state->payload_algid == 0x25 && state->payload_keyid == 0x44);
+    assert(dsd_call_state_update_media(state, 0U, 1, 0.0) > 0);
+    dsd_decode_clock_test_set_ns(43600000000ULL);
+    run_unverified_terminator(opts, state, 0U, 3333U, 4444U);
+    assert(state->payload_algid == 0 && state->payload_keyid == 0);
+    dsd_decode_clock_test_set_ns(43650000000ULL);
+    run_media_mark(state, 0U);
+    assert(state->payload_algid == 0x25 && state->payload_keyid == 0x44);
+    run_lc(opts, state, 0U, 3U, 0x40U, 3333U, 4444U);
+    call = call_on(state, 0U);
+    assert(call.ota_target_id == 3333U && call.algid == 0x25U && call.kid == 0x44U && call.crypto_received == 0U);
+    opts->dmr_le = 0;
+    dsd_decode_clock_use_system();
+    free_state(state);
+}
+
 int
 main(void) {
     dsd_opts* opts = (dsd_opts*)calloc(1U, sizeof(*opts));
@@ -1083,6 +1232,10 @@ main(void) {
     test_clear_lc_drops_held_evidence(opts);
     test_clear_lc_withdraws_the_calls_key_id(opts);
     test_hytera_pi_key_id_without_cipher(opts);
+    test_notification_forced_algid_names_no_key_id(opts);
+    test_notification_late_entry_key_id_beside_its_algorithm(opts);
+    test_notification_hytera_lc_key_id_beside_its_algorithm(opts);
+    test_heal_restores_the_late_entry_pair(opts);
     dsd_signal_search_call_set(NULL);
     free(opts);
     return 0;

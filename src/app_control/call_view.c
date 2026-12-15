@@ -468,7 +468,7 @@ app_slot_call_view_expiry(const dsd_state* state, uint8_t slot, double now_m, ds
     if (out->enc) {
         out->algid = call.algid;
         out->kid = call.kid;
-        out->alg_known = (uint8_t)(dsd_call_snapshot_algorithm(&call, NULL) != 0);
+        out->alg_known = (uint8_t)(dsd_call_snapshot_shown_algorithm(&call, &out->shown_alg) != 0);
         out->kid_known = (uint8_t)(dsd_call_snapshot_key_id(&call, &out->shown_kid) != 0);
     }
 

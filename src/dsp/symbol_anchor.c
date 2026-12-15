@@ -12,6 +12,7 @@
 #include <stdint.h>
 #include <stdlib.h>
 
+#include <dsd-neo/core/opts.h>
 #include <dsd-neo/core/safe_api.h>
 #include <dsd-neo/core/state.h>
 #include <dsd-neo/core/state_ext.h>
@@ -19,6 +20,8 @@
 #include <dsd-neo/dsp/frame_sync.h>
 #include <dsd-neo/dsp/symbol_anchor.h>
 #include <dsd-neo/dsp/symbol_timing_debug.h>
+#include <dsd-neo/runtime/rtl_stream_metrics_hooks.h>
+#include "dsd-neo/core/opts_fwd.h"
 #include "dsd-neo/core/state_fwd.h"
 #include "symbol_anchor_internal.h"
 
@@ -50,6 +53,19 @@ typedef struct {
     int sps;
 } anchor_stream_stamp;
 
+/* What the NXDN48 word's move was measured on (issue #1055): the stream as above, and the seam's count of stream
+   changes, which a trunked replay's centre change and a stream gap move besides. */
+typedef struct {
+    anchor_stream_stamp stream;
+    uint32_t seam_seq; /* dsd_matched_filter_seam::stream_seq */
+} anchor_move_stamp;
+
+enum {
+    ANCHOR_NXDN_MOVE_NONE = 0,
+    ANCHOR_NXDN_MOVE_QUEUED = 1,
+    ANCHOR_NXDN_MOVE_TAKEN = 2,
+};
+
 struct dsd_symbol_anchor {
     float samples[ANCHOR_RING_SAMPLES];
     uint64_t centres[ANCHOR_RING_SYMBOLS];
@@ -68,7 +84,20 @@ struct dsd_symbol_anchor {
     int sync_pending;
     int sync_measure;  /* how the named word is measured (anchor_measure_kind) */
     int slip;          /* +1: take one sample more at the next symbol; -1: one fewer. */
-    int slip_from_raw; /* the slip was measured on the seam's raw history (anchor_note_hunt_word()) */
+    int slip_from_raw; /* the slip was measured on the seam's raw history (anchor_queue_raw_slip()) */
+    /* The NXDN48 word's move is bound to the stream it was measured on (anchor_queue_bound_slip()): the grid takes it
+       only while the stream is still that one (dsd_symbol_anchor_take_slip()), and gives it back when the stream
+       changes inside the symbol that took it. P25's and YSF's raw moves are not bound. */
+    int slip_bound;
+    anchor_move_stamp slip_stamp;
+    /* Issue #1055. The move the NXDN48 word the hunt read with no recording armed asked for: queued, then taken by the
+       symbol after the word (the LICH's first), with the symbol clock before that symbol was read. The frame settles it
+       once its LICH is read (dsd_symbol_settle_nxdn_sync_anchor()): gives it back when the LICH disproves the word, or
+       says whether the LICH was read whole on the moved grid. Anything else that ends or replaces it drops it. */
+    int nxdn_move;
+    int nxdn_move_state; /* ANCHOR_NXDN_MOVE_NONE, _QUEUED or _TAKEN */
+    anchor_move_stamp nxdn_stamp;
+    uint64_t nxdn_taken_clock;
     int armed;         /* recording: a protocol said a sync word is coming (dsd_symbol_arm_sync_anchor()) */
     int armed_symbols; /* symbols recorded since it was armed */
     int holds_grid;    /* the hunt reads the word: its crossing loop keeps off the grid while recording */
@@ -245,12 +274,14 @@ dsd_symbol_anchor_reset(dsd_state* state) {
     anchor->sync_pending = 0;
     anchor->slip = 0;
     anchor->slip_from_raw = 0;
+    anchor->slip_bound = 0;
     anchor->armed = 0;
     anchor->holds_grid = 0;
     anchor->placed = 0;
     anchor->hold_family = 0;
     anchor->raw_mark = 0;
     anchor->unwalk_bound = 0;
+    anchor->nxdn_move_state = ANCHOR_NXDN_MOVE_NONE;
 }
 
 void
@@ -258,11 +289,17 @@ dsd_symbol_anchor_filter_switched(dsd_state* state, int content_kept) {
     dsd_symbol_anchor* anchor =
         state ? DSD_STATE_EXT_GET_AS(dsd_symbol_anchor, state, DSD_STATE_EXT_DSP_SYMBOL_ANCHOR) : NULL;
     const int raw_mark = anchor != NULL && content_kept && anchor->raw_mark;
+    const int nxdn_move_state = (anchor != NULL && content_kept) ? anchor->nxdn_move_state : ANCHOR_NXDN_MOVE_NONE;
     dsd_symbol_anchor_reset(state);
     if (raw_mark) {
         /* The raw measurement was taken on the content position, which a covered switch keeps, as it keeps a move
            measured there (dsd_symbol_anchor_slip_from_raw()). Nothing recorded on the old filter survives. */
         anchor->raw_mark = 1;
+    }
+    if (anchor != NULL) {
+        /* The NXDN filter switches on behind the word that acquires, inside the symbol that took its move: covered, the
+           move still describes the content (issue #1055). */
+        anchor->nxdn_move_state = nxdn_move_state;
     }
 }
 
@@ -273,9 +310,10 @@ dsd_symbol_anchor_span_changed(const dsd_state* state) {
     if (anchor != NULL) {
         /* A fractional rate's spans alternate under one filter and keep the recording, but a raw measurement and the
            walk since describe the grid at the span they were taken at: a stream that comes back to it is not the same
-           grid. */
+           grid. Nor is the NXDN word's move, should the span come back before its frame settles it. */
         anchor->raw_mark = 0;
         anchor->unwalk_bound = 0;
+        anchor->nxdn_move_state = ANCHOR_NXDN_MOVE_NONE;
     }
 }
 
@@ -552,6 +590,7 @@ anchor_measure_pending(dsd_symbol_anchor* anchor) {
     if (anchor->placed) {
         anchor->slip = slip;
         anchor->slip_from_raw = 0;
+        anchor->slip_bound = 0;
     }
 }
 
@@ -632,6 +671,8 @@ anchor_arm(dsd_state* state) {
     anchor->holds_grid = 0;
     anchor->unwalk_bound = 0;
     anchor->unwalk_walk = 0;
+    /* A frame's recording: the NXDN word's move is settled before its frame arms one; one still open is no longer it. */
+    anchor->nxdn_move_state = ANCHOR_NXDN_MOVE_NONE;
     state->symbol_anchor_hot = 1U;
     return anchor;
 }
@@ -663,6 +704,19 @@ anchor_stream_stamp_holds(const dsd_state* state, const anchor_stream_stamp* sta
     return stamp->carrier_seq == state->carrier_seq && stamp->epoch == state->symbol_clock_epoch
            && stamp->interrupt_seq == state->input_interrupt_seq && !state->input_interrupted
            && stamp->sps == state->samplesPerSymbol;
+}
+
+static anchor_move_stamp
+anchor_move_stamp_now(const dsd_state* state) {
+    anchor_move_stamp stamp;
+    stamp.stream = anchor_stream_stamp_now(state);
+    stamp.seam_seq = state->matched_filter.stream_seq;
+    return stamp;
+}
+
+static int
+anchor_move_stamp_holds(const dsd_state* state, const anchor_move_stamp* stamp) {
+    return anchor_stream_stamp_holds(state, &stamp->stream) && stamp->seam_seq == state->matched_filter.stream_seq;
 }
 
 /* The YSF hunt arm at the end of a frame whose word the raw history measured binds that measurement to this recording
@@ -735,25 +789,101 @@ dsd_symbol_anchor_test_unwalk_bound(const dsd_state* state) {
     return anchor != NULL && anchor->unwalk_bound != 0;
 }
 
+static dsd_symbol_anchor* anchor_queue_raw_slip(dsd_state* state, int slip);
+static dsd_symbol_anchor* anchor_queue_bound_slip(dsd_state* state, int slip);
+
+void
+dsd_symbol_anchor_test_queue_raw_slip(dsd_state* state, int slip, int bound) {
+    if (bound) {
+        (void)anchor_queue_bound_slip(state, slip);
+    } else {
+        (void)anchor_queue_raw_slip(state, slip);
+    }
+}
+
+int
+dsd_symbol_anchor_test_nxdn_move(const dsd_state* state, int* out_move) {
+    const dsd_symbol_anchor* anchor =
+        state ? DSD_STATE_EXT_GET_AS(dsd_symbol_anchor, state, DSD_STATE_EXT_DSP_SYMBOL_ANCHOR) : NULL;
+    if (anchor == NULL) {
+        return ANCHOR_NXDN_MOVE_NONE;
+    }
+    if (out_move != NULL) {
+        *out_move = anchor->nxdn_move;
+    }
+    return anchor->nxdn_move_state;
+}
+
 void
 dsd_symbol_anchor_test_queue_slip(dsd_state* state, int slip) {
     dsd_symbol_anchor* anchor = dsd_symbol_anchor_get(state);
     if (anchor != NULL) {
         anchor->slip = slip;
+        anchor->slip_from_raw = 0;
+        anchor->slip_bound = 0;
         state->symbol_anchor_hot = 1U;
     }
 }
 #endif
 
 int
-dsd_symbol_anchor_take_slip(dsd_symbol_anchor* anchor) {
+dsd_symbol_anchor_take_slip(dsd_symbol_anchor* anchor, const dsd_state* state) {
     if (anchor == NULL) {
         return 0;
     }
     const int slip = anchor->slip;
+    const int bound = anchor->slip_bound;
     anchor->slip = 0;
     anchor->slip_from_raw = 0;
+    anchor->slip_bound = 0;
+    if (slip == 0) {
+        return 0;
+    }
+    if (bound && (state == NULL || !anchor_move_stamp_holds(state, &anchor->slip_stamp))) {
+        /* Measured on a stream that has changed since (a rigctl retune taken at this read moves the clock epoch and
+           drops input without resetting the anchor): the samples ahead are not the ones it was measured for. */
+        anchor->nxdn_move_state = ANCHOR_NXDN_MOVE_NONE;
+        return 0;
+    }
+    if (anchor->nxdn_move_state == ANCHOR_NXDN_MOVE_QUEUED) {
+        if (bound && slip == anchor->nxdn_move) {
+            anchor->nxdn_move_state = ANCHOR_NXDN_MOVE_TAKEN;
+            anchor->nxdn_taken_clock = state->symbol_clock;
+        } else {
+            anchor->nxdn_move_state = ANCHOR_NXDN_MOVE_NONE;
+        }
+    }
     return slip;
+}
+
+int
+dsd_symbol_anchor_slip_bound(const dsd_symbol_anchor* anchor) {
+    return anchor != NULL && anchor->slip != 0 && anchor->slip_bound != 0;
+}
+
+int
+dsd_symbol_anchor_bound_stamp_holds(const dsd_symbol_anchor* anchor, const dsd_state* state) {
+    return anchor != NULL && state != NULL && anchor_move_stamp_holds(state, &anchor->slip_stamp);
+}
+
+void
+dsd_symbol_anchor_owe_samples(dsd_state* state, int samples) {
+    dsd_symbol_anchor* anchor = samples != 0 ? dsd_symbol_anchor_get(state) : NULL;
+    if (anchor == NULL) {
+        return;
+    }
+    /* Not measured on any stream: a plain move, taken at the next symbol whatever the stream. */
+    anchor->slip += samples;
+    anchor->slip_from_raw = 0;
+    anchor->slip_bound = 0;
+    state->symbol_anchor_hot = 1U;
+}
+
+void
+dsd_symbol_anchor_raw_move_given_back(dsd_symbol_anchor* anchor) {
+    if (anchor != NULL) {
+        anchor->nxdn_move_state = ANCHOR_NXDN_MOVE_NONE;
+    }
 }
 
 int
@@ -861,6 +991,34 @@ anchor_measure_hunt_word(const dsd_matched_filter_seam* seam, const anchor_hunt_
    sample 20 of the 264 grids it moved went the wrong way; at three quarters none did. */
 #define ANCHOR_HUNT_DEAD_ZONE 0.75
 
+/* Queues @p slip, measured on the seam's raw history, for the next symbol: the seam keeps the content position across a
+   covered filter switch, so the switch does not discard it (dsd_symbol_anchor_slip_from_raw()). */
+static dsd_symbol_anchor*
+anchor_queue_raw_slip(dsd_state* state, int slip) {
+    dsd_symbol_anchor* anchor = dsd_symbol_anchor_get(state);
+    if (anchor == NULL) {
+        return NULL;
+    }
+    anchor->slip = slip;
+    anchor->slip_from_raw = 1;
+    anchor->slip_bound = 0;
+    state->symbol_anchor_hot = 1U;
+    return anchor;
+}
+
+/* As anchor_queue_raw_slip(), bound to the stream as it is now: the grid takes it only on that stream
+   (dsd_symbol_anchor_take_slip()) and gives it back inside the symbol that took it when the stream changes there
+   (issue #1055, NXDN48's word). */
+static dsd_symbol_anchor*
+anchor_queue_bound_slip(dsd_state* state, int slip) {
+    dsd_symbol_anchor* anchor = anchor_queue_raw_slip(state, slip);
+    if (anchor != NULL) {
+        anchor->slip_bound = 1;
+        anchor->slip_stamp = anchor_move_stamp_now(state);
+    }
+    return anchor;
+}
+
 /* Queues the move a P25 Phase 1 word the hunt read with no recording armed asks for (anchor_measure_hunt_word()). It
    was measured on the raw stream, so the matched filter that switches on behind the word does not discard it: the
    seam keeps the content position across the switch (dsd_symbol.c). The grid is not placed for a hold: the frame
@@ -874,14 +1032,8 @@ anchor_note_hunt_word(dsd_state* state, const anchor_hunt_word* word, const char
     if (fabs(offset) < ANCHOR_HUNT_DEAD_ZONE) {
         return 1;
     }
-    const int slip = anchor_slip_for(offset, anchor_slip_cap(word->sps, anchor_stream_symbol_rate_hz(state)));
-    dsd_symbol_anchor* anchor = dsd_symbol_anchor_get(state);
-    if (anchor == NULL) {
-        return 1;
-    }
-    anchor->slip = slip;
-    anchor->slip_from_raw = 1;
-    state->symbol_anchor_hot = 1U;
+    (void)anchor_queue_raw_slip(
+        state, anchor_slip_for(offset, anchor_slip_cap(word->sps, anchor_stream_symbol_rate_hz(state))));
     return 1;
 }
 
@@ -977,6 +1129,146 @@ dsd_symbol_note_p25p1_sync_anchor(dsd_state* state, const char* sync_dibits, int
         (void)anchor_note_hunt_word(state, &word, sync_dibits);
     }
     anchor_note_sync(state, sync_dibits, count, ANCHOR_MEASURE_NOMINAL);
+}
+
+/*
+ * Issue #1055. The NXDN48 FSW the hunt read with no recording armed: the word that acquires a transmission, or the
+ * first after a lapse. NXDN48's crossing loop runs the 2400 symbol/s bands (symbol_adjust_timing_nxdn()), which slip
+ * only on a crossing 7..14 twentieths into a symbol, so the hunt leaves the grid wherever it entered that dead band, up
+ * to about six samples of 20 off the symbols, and the frame behind the word was read there: on a generated clean signal
+ * a third of a symbol off, 51 symbol errors. The word is measured on the seam's raw history as P25's and YSF's are
+ * (anchor_hunt_word_locate(), anchor_measure_hunt_word()). It is named from its second symbol and the locator leaves
+ * the last named one out, so symbols 2-9 of 10 are measured: next to each of the FSW's two inner symbols (the 2nd and
+ * the 9th) one crossing lies a quarter symbol late and one early, and those eight keep one of each.
+ */
+/* Spans the measurement runs at: 20, 30 and 40 samples a symbol (48, 72 and 96 kHz), where it was measured. The 2400
+   symbol/s bands run above 10 samples a symbol (at 10 and below the 4800 symbol/s rules do, and leave the grid close),
+   and a span plus its largest move fits the 64 samples a symbol's recording holds. The measurement places the grid's
+   centre sample on the symbols, while the slicer averages a window whose centre lies a little later; at the spans
+   between those measured the offset is a larger share of the dead zone (0.7 of a sample at 14, where a word read 2.5
+   samples off was moved three and its frame read more errors than on main). */
+#define ANCHOR_NXDN_MIN_SPS  20
+#define ANCHOR_NXDN_MAX_SPS  40
+#define ANCHOR_NXDN_SPS_STEP 10
+/* Only with GFSK slicing (dsd_state::rf_mod 2), NXDN48's own. C4FM slicing (-mc) clips the samples inside a frame at
+   the rails the FSW set off the grid (symbol_apply_sync_clip()), so the LICH cannot set them again, and a frame read on
+   the moved grid against those rails read inner symbols as outer: a real NXDN48 capture lost a call's first FACCH1
+   that way in every realization. C4FM keeps the hunt's grid. */
+#define ANCHOR_NXDN_GFSK     2
+
+/* The sample rate of the stream the grid reads, when it is known exactly: the radio's FSK output rate (the I/Q replay's
+   too: its sidecar's demod rate can differ from the rate it emits), or a PCM input's rate after its integer upsample.
+   0 for symbol replay and anything else. */
+static long
+anchor_stream_rate_hz(const dsd_opts* opts) {
+    if (opts == NULL) {
+        return 0;
+    }
+    switch (opts->audio_in_type) {
+        case AUDIO_IN_RTL: return (long)dsd_rtl_stream_metrics_hook_output_rate_hz();
+        case AUDIO_IN_PULSE:
+        case AUDIO_IN_STDIN:
+        case AUDIO_IN_WAV:
+        case AUDIO_IN_UDP:
+        case AUDIO_IN_TCP: return (long)dsd_opts_current_input_timing_rate(opts);
+        default: return 0;
+    }
+}
+
+/* Whether the grid reads NXDN48, sliced as GFSK, at a whole span of the 2400 symbol/s bands: a rate that only rounds to the span (a
+   44.1 kHz WAV at 18 for 18.375, a radio a little off 48 kHz) keeps one span for thousands of symbols while the symbols
+   drift against it, which the seam's steady-span check does not see. */
+static int
+anchor_nxdn_hunt_word_eligible(const dsd_opts* opts, const dsd_state* state) {
+    const int sps = state->samplesPerSymbol;
+    if (state->rf_mod != ANCHOR_NXDN_GFSK || sps < ANCHOR_NXDN_MIN_SPS || sps > ANCHOR_NXDN_MAX_SPS
+        || sps % ANCHOR_NXDN_SPS_STEP != 0 || dsd_frame_sync_active_nxdn_variant(opts, state) != DSD_NXDN_VARIANT_48) {
+        return 0;
+    }
+    const long rate_hz = anchor_stream_rate_hz(opts);
+    return rate_hz > 0 && rate_hz == (long)sps * 2400L;
+}
+
+/* The move for an NXDN48 word sitting @p offset samples off the grid: to the nearest sample, at most the measurement's
+   reach (just under half a symbol: the crossing loop's dead band leaves up to six of 20 samples, which the 48 kHz cap
+   of two would take three frames to undo), none within an eighth of a symbol. Below an eighth a frame reads as well as
+   on the grid (generated calls: a first frame read clean up to two samples of 20 off at every S/N tried and broke from
+   three), so a move there only adds the reading's own noise, which at 8-10 dB S/N is one to two samples. */
+static int
+anchor_nxdn_hunt_slip(double offset, int sps) {
+    if (8.0 * fabs(offset) < (double)sps) {
+        return 0;
+    }
+    return anchor_slip_for(offset, (sps / 2) - 1);
+}
+
+void
+dsd_symbol_note_nxdn_sync_anchor(const dsd_opts* opts, dsd_state* state, const char* fsw_dibits) {
+    if (state == NULL || fsw_dibits == NULL) {
+        return;
+    }
+    const dsd_symbol_anchor* existing = DSD_STATE_EXT_GET_AS(dsd_symbol_anchor, state, DSD_STATE_EXT_DSP_SYMBOL_ANCHOR);
+    const int armed = existing != NULL && existing->armed;
+    /* A word read into a recording is measured on its recorded centres, as before; named from its second symbol, which
+       leaves the measurement its sample of margin before the first centre. */
+    dsd_symbol_note_sync_anchor(state, fsw_dibits + 1, DSD_SYMBOL_ANCHOR_NXDN_FSW_SYMBOLS - 1);
+    if (armed || opts == NULL || !anchor_nxdn_hunt_word_eligible(opts, state)) {
+        return;
+    }
+    anchor_hunt_word word;
+    double offset = 0.0;
+    /* Every sample of the word's window after the stream last changed (a retune, a flush, an input change, a carrier
+       boundary, a replay centre change, a gap: dsd_matched_filter_seam::raw_since_change). */
+    if (!anchor_hunt_word_locate(state, DSD_SYMBOL_ANCHOR_NXDN_FSW_SYMBOLS - 1, &word)
+        || word.read_back > state->matched_filter.raw_since_change
+        || !anchor_measure_hunt_word(&state->matched_filter, &word, fsw_dibits + 1, &offset)) {
+        return;
+    }
+    const int slip = anchor_nxdn_hunt_slip(offset, word.sps);
+    if (slip == 0) {
+        return;
+    }
+    dsd_symbol_anchor* anchor = anchor_queue_bound_slip(state, slip);
+    if (anchor != NULL) {
+        anchor->nxdn_move = slip;
+        anchor->nxdn_move_state = ANCHOR_NXDN_MOVE_QUEUED;
+        anchor->nxdn_stamp = anchor->slip_stamp;
+    }
+}
+
+int
+dsd_symbol_settle_nxdn_sync_anchor(dsd_state* state, int lich_ok) {
+    dsd_symbol_anchor* anchor =
+        state ? DSD_STATE_EXT_GET_AS(dsd_symbol_anchor, state, DSD_STATE_EXT_DSP_SYMBOL_ANCHOR) : NULL;
+    if (anchor == NULL || anchor->nxdn_move_state == ANCHOR_NXDN_MOVE_NONE) {
+        return 0;
+    }
+    const int move_state = anchor->nxdn_move_state;
+    anchor->nxdn_move_state = ANCHOR_NXDN_MOVE_NONE;
+    const int stream_held = anchor_move_stamp_holds(state, &anchor->nxdn_stamp);
+    if (move_state == ANCHOR_NXDN_MOVE_QUEUED) {
+        /* Never taken: whatever the LICH said, the frame was not read on it, and nothing takes it now. */
+        if (anchor->slip == anchor->nxdn_move && anchor->slip_bound) {
+            anchor->slip = 0;
+            anchor->slip_from_raw = 0;
+            anchor->slip_bound = 0;
+        }
+        return 0;
+    }
+    if (!lich_ok) {
+        if (stream_held) {
+            /* Taken on this stream: the grid goes back where the hunt had it, at the next symbol, on the same terms as
+               any raw move (dsd_symbol_anchor_take_slip()). */
+            (void)anchor_queue_bound_slip(state, -anchor->nxdn_move);
+        }
+        return 0;
+    }
+    /* The LICH's eight symbols were all read on the moved grid: the move was taken at the first, on the stream it was
+       measured on, and eight symbols were committed since, none of them a read an interruption or an input fallback cut
+       short (those commit no samples, or zeros). */
+    return move_state == ANCHOR_NXDN_MOVE_TAKEN && stream_held && !state->input_fallback_pending
+           && state->symbol_clock - anchor->nxdn_taken_clock == (uint64_t)DSD_SYMBOL_ANCHOR_NXDN_LICH_SYMBOLS
+           && state->symbol_history != NULL && state->symbol_history_count >= DSD_SYMBOL_ANCHOR_NXDN_LICH_SYMBOLS;
 }
 
 void

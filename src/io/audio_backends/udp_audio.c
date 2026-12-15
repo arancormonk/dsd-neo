@@ -160,7 +160,7 @@ udp_socket_connect(dsd_opts* opts, dsd_state* state) {
     int err = 0;
     opts->udp_sockfd = dsd_socket_create(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
     if (opts->udp_sockfd == DSD_INVALID_SOCKET) {
-        DSD_FPRINTF(stderr, " UDP Socket Error\n");
+        DSD_DIAG_FPRINTF(stderr, " UDP Socket Error\n");
         return -1;
     }
 
@@ -168,7 +168,7 @@ udp_socket_connect(dsd_opts* opts, dsd_state* state) {
     int broadcastEnable = 1;
     err = dsd_socket_setsockopt(opts->udp_sockfd, SOL_SOCKET, SO_BROADCAST, &broadcastEnable, sizeof(broadcastEnable));
     if (err != 0) {
-        DSD_FPRINTF(stderr, " UDP Broadcast Set Error %d\n", err);
+        DSD_DIAG_FPRINTF(stderr, " UDP Broadcast Set Error %d\n", err);
         dsd_socket_close(opts->udp_sockfd);
         opts->udp_sockfd = DSD_INVALID_SOCKET;
         return err;
@@ -177,7 +177,7 @@ udp_socket_connect(dsd_opts* opts, dsd_state* state) {
     DSD_MEMSET((char*)&address, 0, sizeof(address));
     address.sin_family = AF_INET;
     if (dsd_socket_resolve(opts->udp_hostname, opts->udp_portno, &address) != 0) {
-        DSD_FPRINTF(stderr, " UDP address resolve error for %s\n", opts->udp_hostname);
+        DSD_DIAG_FPRINTF(stderr, " UDP address resolve error for %s\n", opts->udp_hostname);
         dsd_socket_close(opts->udp_sockfd);
         opts->udp_sockfd = DSD_INVALID_SOCKET;
         return -1;
@@ -194,7 +194,7 @@ udp_socket_connectA(dsd_opts* opts, dsd_state* state) {
     int err = 0;
     opts->udp_sockfdA = dsd_socket_create(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
     if (opts->udp_sockfdA == DSD_INVALID_SOCKET) {
-        DSD_FPRINTF(stderr, " UDP Socket Error\n");
+        DSD_DIAG_FPRINTF(stderr, " UDP Socket Error\n");
         return -1;
     }
 
@@ -202,7 +202,7 @@ udp_socket_connectA(dsd_opts* opts, dsd_state* state) {
     int broadcastEnable = 1;
     err = dsd_socket_setsockopt(opts->udp_sockfdA, SOL_SOCKET, SO_BROADCAST, &broadcastEnable, sizeof(broadcastEnable));
     if (err != 0) {
-        DSD_FPRINTF(stderr, " UDP Broadcast Set Error %d\n", err);
+        DSD_DIAG_FPRINTF(stderr, " UDP Broadcast Set Error %d\n", err);
         dsd_socket_close(opts->udp_sockfdA);
         opts->udp_sockfdA = DSD_INVALID_SOCKET;
         return err;
@@ -212,7 +212,7 @@ udp_socket_connectA(dsd_opts* opts, dsd_state* state) {
     addressA.sin_family = AF_INET;
     //plus 2 to current port assignment for the analog port value
     if (dsd_socket_resolve(opts->udp_hostname, opts->udp_portno + 2, &addressA) != 0) {
-        DSD_FPRINTF(stderr, " UDP address resolve error for %s\n", opts->udp_hostname);
+        DSD_DIAG_FPRINTF(stderr, " UDP address resolve error for %s\n", opts->udp_hostname);
         dsd_socket_close(opts->udp_sockfdA);
         opts->udp_sockfdA = DSD_INVALID_SOCKET;
         return -1;

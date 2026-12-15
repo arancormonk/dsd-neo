@@ -6,6 +6,7 @@
 #include <dsd-neo/io/udp_bind.h>
 #include <dsd-neo/platform/platform.h>
 #include <dsd-neo/platform/sockets.h>
+#include <errno.h>
 #if !DSD_PLATFORM_WIN_NATIVE
 #include <arpa/inet.h>
 #include <netinet/in.h>
@@ -25,7 +26,7 @@ UDPBind(char* hostname, int portno) {
     const char* bind_host = (hostname && hostname[0] != '\0') ? hostname : "127.0.0.1";
     /* The 0.0.0.0 bind below takes no lookup that would refuse a port htons() would narrow (issue #743 B15). */
     if (portno < 0 || portno > 65535) {
-        DSD_FPRINTF(stderr, "ERROR invalid UDP port %d\n", portno);
+        DSD_DIAG_FPRINTF(stderr, "ERROR invalid UDP port %d\n", portno);
         return DSD_INVALID_SOCKET;
     }
 
@@ -34,8 +35,9 @@ UDPBind(char* hostname, int portno) {
     sockfd = dsd_socket_create(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
 
     if (sockfd == DSD_INVALID_SOCKET) {
-        DSD_FPRINTF(stderr, "ERROR opening UDP socket\n");
-        perror("ERROR opening UDP socket");
+        const int err = errno; /* the reason, as perror() printed it, before any print can change errno */
+        DSD_DIAG_FPRINTF(stderr, "ERROR opening UDP socket\n");
+        DSD_DIAG_FPRINTF(stderr, "ERROR opening UDP socket: %s\n", strerror(err));
         return DSD_INVALID_SOCKET;
     }
 
@@ -46,14 +48,14 @@ UDPBind(char* hostname, int portno) {
     if (strcmp(bind_host, "0.0.0.0") == 0) {
         serveraddr.sin_addr.s_addr = htonl(INADDR_ANY);
     } else if (dsd_socket_resolve(bind_host, portno, &serveraddr) != 0) {
-        DSD_FPRINTF(stderr, "ERROR resolving UDP bind address %s\n", bind_host);
+        DSD_DIAG_FPRINTF(stderr, "ERROR resolving UDP bind address %s\n", bind_host);
         dsd_socket_close(sockfd);
         return DSD_INVALID_SOCKET;
     }
 
     //Bind socket to listening
     if (dsd_socket_bind(sockfd, (struct sockaddr*)&serveraddr, sizeof(serveraddr)) != 0) {
-        perror("ERROR on binding UDP Port");
+        DSD_DIAG_FPRINTF(stderr, "ERROR on binding UDP Port: %s\n", strerror(errno));
         dsd_socket_close(sockfd);
         return DSD_INVALID_SOCKET;
     }

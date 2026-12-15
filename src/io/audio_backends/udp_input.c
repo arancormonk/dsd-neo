@@ -346,7 +346,7 @@ static DSD_THREAD_RETURN_TYPE
 static int
 udp_input_bind_address(const char* bindaddr, int port, struct sockaddr_in* addr) {
     if (port < 0 || port > 65535) {
-        DSD_FPRINTF(stderr, "Invalid UDP input port %d\n", port);
+        DSD_DIAG_FPRINTF(stderr, "Invalid UDP input port %d\n", port);
         return -1;
     }
     DSD_MEMSET(addr, 0, sizeof(*addr));
@@ -361,7 +361,7 @@ udp_input_bind_address(const char* bindaddr, int port, struct sockaddr_in* addr)
         return 0;
     }
     if (dsd_socket_resolve(bindaddr, port, addr) != 0) {
-        DSD_FPRINTF(stderr, "Invalid UDP bind address: %s\n", bindaddr);
+        DSD_DIAG_FPRINTF(stderr, "Invalid UDP bind address: %s\n", bindaddr);
         return -1;
     }
     return 0;
@@ -439,7 +439,7 @@ udp_input_start(dsd_opts* opts, const char* bindaddr, int port, int samplerate) 
     }
     dsd_socket_t sockfd = dsd_socket_create(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
     if (sockfd == DSD_INVALID_SOCKET) {
-        DSD_FPRINTF(stderr, "Error creating UDP input socket\n");
+        DSD_DIAG_FPRINTF(stderr, "Error creating UDP input socket\n");
         return -1;
     }
 
@@ -457,13 +457,13 @@ udp_input_start(dsd_opts* opts, const char* bindaddr, int port, int samplerate) 
     /* Reads never wait: the receive thread waits for readiness (with a short timeout, so it notices stop requests), and
        a backlog mark takes what the socket holds without waiting (udp_input_arrived()). */
     if (dsd_socket_set_nonblocking(sockfd, 1) != 0) {
-        DSD_FPRINTF(stderr, "Failed to make the UDP input socket non-blocking\n");
+        DSD_DIAG_FPRINTF(stderr, "Failed to make the UDP input socket non-blocking\n");
         dsd_socket_close(sockfd);
         return -1;
     }
 
     if (dsd_socket_bind(sockfd, (struct sockaddr*)&addr, sizeof(addr)) != 0) {
-        DSD_FPRINTF(stderr, "Failed to bind UDP %s:%d\n", bindaddr ? bindaddr : "127.0.0.1", port);
+        DSD_DIAG_FPRINTF(stderr, "Failed to bind UDP %s:%d\n", bindaddr ? bindaddr : "127.0.0.1", port);
         dsd_socket_close(sockfd);
         return -1;
     }

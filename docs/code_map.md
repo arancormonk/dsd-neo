@@ -2251,15 +2251,22 @@ Tests: `tests/engine/test_engine_trunk_scan.c` (`ENGINE_TRUNK_SCAN`) and
     ` (Center Frequency ...)` half in `rtl_sdr_fm.cpp`) and 3 prefixes (`-F`'s `NOTICE: ` + `KYEL` / `KNRM` in
     `args.c`; `Hashed ` in `dsd_import.c`, a separate log record continued by the key line, or on the statistics path
     by whatever comes next). Limits: the guarantee covers bytes written to the `stderr` FILE* through these writers.
-    Direct `DSD_FPRINTF(stderr, ...)` messages are continuations until converted to `DSD_DIAG_FPRINTF()`, and
-    unconverted ones (decoder trace and protocol lines, unaudited backend messages such as SoapySDR's), third-party
-    writers (librtlsdr, SoapySDR, PortAudio, Pulse), Qt's default `qWarning()` handler, `perror()`, writes to
-    descriptor 2 through another FILE* or directly, stdout merged by the shell, bytes lost at a later flush, and a
-    terminal that does not echo the way its mode says are outside it. Tests: `RUNTIME_LOG` (kinds, lengths 1023-2048,
+    The audited direct messages print through `DSD_DIAG_FPRINTF()`: the RTL-SDR, rtl_tcp and SoapySDR device
+    messages (`rtl_device.cpp`, `rtl_perf.cpp`), the DMR key loaders' parse and forced-key lines (`crypt-*.c`; the
+    straight XOR notice's frame-align and forced-application parts continue it), the
+    UDP and serial backends (the former `perror()` calls print `<message>: <strerror(errno)>` the same way), the
+    engine's socket and rigctl failures and its fixed-tuning refusals (`Retune ignored during IQ replay.` / `on the
+    ...`), protocol disconnects (EDACS, M17), the P25 sync error (one diagnostic with its `KRED`, so the newline goes
+    before the colour), the audio backends' enumeration errors, and the input, history, symbol-file and config-file
+    errors. Plain `DSD_FPRINTF(stderr, ...)` stays a continuation. Outside the guarantee: decoder trace and protocol
+    lines and other unaudited direct prints (for example SoapySDR's `readStream` exception and RX overflow), third-party
+    writers (librtlsdr, SoapySDR, PortAudio, Pulse), Qt's default `qWarning()` handler, writes to descriptor 2 through
+    another FILE* or directly, stdout merged by the shell, bytes lost at a later flush, and a terminal that does not
+    echo the way its mode says. Tests: `RUNTIME_LOG` (kinds, lengths 1023-2048,
     each counted-write row through the writer seam, colour sequences, truncation, embedded NUL, captures in a row,
     redirect failure, two threads; also under `tsan-debug`), `RUNTIME_LOG_TAP`, `RUNTIME_UNICODE_PUT_SCALAR`,
     `UI_NCURSES_INIT`, `RUNTIME_BOOTSTRAP_INTERACTIVE`, `RUNTIME_BOOTSTRAP_AUDIO`, `CORE_CSV_IMPORT`,
-    `ENGINE_MANUAL_TUNE_PENDING`, `CONSOLE_LINE_CHECK`, `PLAYBACK_OUTCOME`.
+    `ENGINE_MANUAL_TUNE_PENDING`, `CONSOLE_LINE_CHECK`, `PLAYBACK_OUTCOME`, `P25_P1_TDU`, `IO_UDP_BIND`.
   - Directory listing: `dsd_dir_list()` in `include/dsd-neo/platform/file_compat.h`, implemented once per
     platform in `file_compat_posix.c` and `file_compat_win32.c`
   - Numbers in the "C" locale (issue #1037): `include/dsd-neo/platform/c_numeric.h` (`src/platform/c_numeric.cpp`).
@@ -3137,10 +3144,22 @@ suite runs under this compiler.
   frame rewrites), never from a member outside a frame or after it; a parsed X2-TDMA identifier. Evidence-only and
   verdict-only changes move the record's revision but not the call's activity time (`updated_m`, which scan holds read:
   `call_state_crypto_observation_differs()`). Display reads
-  `dsd_call_snapshot_key_id()` (no key ID for a P25 0x80 tuple) and `dsd_call_snapshot_algorithm()` (the algorithm in
-  use, forced or inferred included; none for 0 or P25 0x80): the app-control slot view (`dsd_app_slot_call::kid_known`,
-  `shown_kid`, `alg_known`, beside the raw `kid`/`algid` the API keeps), the Qt models (`call_key_view.h`) and the
-  terminal slot and NXDN lines. `dsd_call_snapshot::vendor_key` (with `vendor_key_epoch`) is the last update's verdict
+  `dsd_call_snapshot_key_id()` (no key ID for a P25 0x80 tuple) and `dsd_call_snapshot_shown_algorithm()` (issue #1063:
+  the ALG ID the evidence naming that key ID named, where it names one, so a key ID never shows beside another cipher's
+  working ALG ID; else `dsd_call_snapshot_algorithm()`, the algorithm in use, forced or inferred included; none for 0 or
+  P25 0x80): the app-control slot view (`dsd_app_slot_call::kid_known`, `shown_kid`, `alg_known`, `shown_alg`, beside
+  the raw `kid`/`algid` the API keeps), the Qt call card (`slot_enc_text()`), the Android notification, and the
+  terminal slot and NXDN lines. The terminal names a cipher, and shows its MI, key material, seed or IV, only where the
+  shown ALG ID is the working one (`ui_slot_shows_working_cipher()`, `ui_print_nxdn_alg_kid()`): those describe the
+  working cipher, which a reset can have cleared or another tuple replaced. The Qt key sheet's key algorithm
+  (`CallKeyView::keyAlgorithm`) follows the same rule; its "algorithm in use", key choice and availability read the
+  working ALG ID. The record's working ALG ID changes only when a checked LC or PI publishes it (DMR), so a late-entry
+  SB identifier or a checked Hytera Enhanced LC naming a new pair is shown through its evidence at once. Decided limit:
+  the DMR voice path's `--dmr-force-algid` install, the key-inferred ALG ID and the Kirisun SB's 0x35 name no evidence,
+  so until the call's next checked LC the call shows no algorithm (Android: "Encrypted" alone). The terminal tags a
+  voice burst Basic Privacy only where no forced ALG ID applies (the voice path's `dsd_dmr_classify_algid()` rule) and
+  the call names no algorithm (`ui_slot_has_basic_privacy()`). `dsd_call_snapshot::vendor_key` (with
+  `vendor_key_epoch`) is the last update's verdict
   that a vendor key decrypts the call (DMR `dmr_flco_publish_crypto()` while `dmr_flco_kenwood_descrambled()`: the -9
   Kenwood scrambler key), applied on carried updates too and retired by any other DMR publication or evidence note; a
   note that retires it sets `crypto_reevaluate`, so availability waits until the call's next crypto update or key choice
@@ -3185,7 +3204,9 @@ suite runs under this compiler.
   A reacquired epoch's seeded crypto is kept against updates that receive nothing and name no ALG ID or key id
   (`dsd_call_snapshot::crypto_restored`; the live values a sync loss cleared). Because the record no longer holds
   carried values, the DMR heal restores the slot's live ALG ID and key id from `dsd_state::dmr_live_pub_*` (what DMR
-  last published into the ending epoch), which is what it always restored; it then binds those values to the healed
+  last published into the ending epoch, or the pair a single-burst late-entry identifier or a checked Hytera Enhanced
+  LC named for the open call since, which the call's voice was decrypted with: issue #1063), which is what it always
+  restored; it then binds those values to the healed
   epoch, so a second heal with no LC or PI in between restores them too. The heal also restores the inherited mark
   the terminator reset cleared (stashed with the live values), so the healed call's next LC still publishes them as
   carried. Limits: after a missed terminator, a new
@@ -8199,6 +8220,20 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
     handler stores the same flag). A submission the closed session rejects raises nothing, and an overflow that evicts
     the queued quit cannot take it back. Test: `APP_COMMAND_QUEUE` (`test_quit_takes_effect_at_submit`); tests that
     submit a quit put the flag down after.
+  - Stream keys (issue #1037): the six stream-key commands (`DSD_APP_CMD_KEY_TYT_AP_SET` .. `_XOR_SET`,
+    `k_ui_stream_keys` in `app_command_queue.c`) are applied whole or not at all. `ui_stream_key_payload_check()` takes
+    a payload only when the queue did not mark it cut, it holds 2 to max + 1 bytes (max 255, or 127 for Kenwood and
+    Anytone, the API's limits), its first NUL is its last byte and it is not blanks alone (empty); anything else runs
+    no loader, keeps the key and its
+    lockout epoch, answers `UI_CMD_APPLY_INVALID_PAYLOAD` and toasts `Refused: <key> -> empty value | longer than
+    <max> characters | malformed request; key unchanged` (`ui_stream_key_refuse()`, the value never shown). A whole
+    value goes to the key's loader and then gets its own message, `Applied: <key> loaded` or `Failed: <key> not loaded
+    (see log)` by the key's flag after the loader (`ui_stream_key_loaded()`), which replaces an earlier refusal on every
+    frontend.
+    `apply_cmd_key_management()` passes each group's result on as given. A zero-byte command, which the drain drops
+    before any handler (`ui_cmd_payload_is_valid()`, `ui_cmd_drop_invalid()`), is refused the same way and published
+    as an applied command is. Test: `UI_CMD_STREAM_KEYS` (the queue compiled in with its test hooks;
+    `dsd_app_command_test_queue_marked_cut()` queues a short payload marked cut).
   - Signal search commands 712/713 are frontend-only and not public TCP API commands.
     `actions/actions_signal_search.c` runs them on the decoder thread, adds the access code
     and received tone to copied hits, and flushes on stop. The call tuple (IDs, texts, slot,
@@ -9704,9 +9739,10 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
   14 fields per slot (state, name, tg_text, src_text, tg_id, enc, algid, kid, elapsed_ms, emergency, priority, kind,
   tg_label, protocol_label; issue #773 added the last three so the notification headlines a private call and a call no
   party named as the Qt hero does, `SlotCall.headline` in `DecoderStatus.kt`). On an encrypted line the record's
-  `algid` and `kid` are what a display may show (issue #995): `algid` the algorithm in use (`alg_known`: a received,
-  forced or inferred ALG ID; 0 where none is), `kid` the key ID the call's own messages named (`shown_kid`, a named 0
-  included) or -1 where none did, each independent of the other; every other line carries `algid` 0 and `kid` 0, and
+  `algid` and `kid` are what a display may show (issues #995, #1063): `algid` the shown algorithm (`alg_known`,
+  `shown_alg`: the one the message naming the key ID named, else the algorithm in use, a received, forced or inferred
+  ALG ID; 0 where none is), `kid` the key ID the call's own messages named (`shown_kid`, a named 0 included) or -1
+  where none did; every other line carries `algid` 0 and `kid` 0, and
   the struct keeps the raw working values for the API. `SlotCall.shownAlg` /
   `shownKid` render them independently (`DecoderService.cryptoParts()`). Text
   fields have control characters replaced with spaces, and a record that does not fit is dropped (0), never truncated.
@@ -9742,7 +9778,7 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
   screen policy (see "Android screen modes" under Build Targets). Tests: `APP_CONTROL_NOTIFICATION_STATUS` (the v4 field
   order, the pair before any audio and after a note, the unsigned stamp, the reset, only `encode()` arming, the kind,
   labels and protocol of private and identity-less calls, the expiry boundaries, a followed channel holding no expired
-  lead, hangtime publications, the copy's elapsed time, the evidenced key ID and the algorithm in use, and expiry
+  lead, hangtime publications, the copy's elapsed time, the evidenced key ID beside the algorithm its message named, else the algorithm in use, and expiry
   under concurrent readers), and `ANDROID_DECODER_STATUS_JVM`, which parses the same
   golden v4 record, rejects v3, and pins the headline rules.
 - Build files: `src/app_control/CMakeLists.txt`
@@ -10029,7 +10065,8 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
   protocol's sync, or noCarrier forgot the last), it ends for the rest of the recording, so no other protocol's frame
   is read on a held grid. The first frame after acquisition, and
   any grid no word placed, are not held: held at the acquisition's phase, a YSF frame sync read inner symbols at the
-  wrong sign and was missed (P25's and YSF's acquiring words are measured on the seam's raw history instead, below). The decoder names the word the hunt accepted at its frame's entry: NXDN
+  wrong sign and was missed (P25's, YSF's and NXDN48's acquiring words are measured on the seam's raw history instead,
+  below). The decoder names the word the hunt accepted at its frame's entry: NXDN
   the FSW from its second symbol and YSF the frame sync from its second (the recording starts on the word's first
   sample, and the measurement needs a sample of margin before the first centre), DMR MS the 24 dibits below
   `dmr_payload_p`. An M17 preamble's `dsd_symbol_hold_sync_anchor()` lets the crossing loop back on. `processYSF()`
@@ -10103,10 +10140,66 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
   then `input_interrupt_seq`) is in the stamp too. Tests:
   `DSP_SYMBOL_ANCHOR_YSF_HUNT`, `SYMBOL_MATCHED_FILTER_SEAM` (raw-mark), `DECODE_IQ_YSF_ACQUIRE_SYMBOLS`,
   `DECODE_IQ_YSF_REACQUIRE_SYMBOLS`.
-  NXDN's, DMR's and M17's words (`dsd_symbol_note_sync_anchor()`) keep their recorded centres, whatever
-  `lastsynctype` a P25 frame left: their words and timing differ (NXDN48's 2400 grid and nine-symbol suffix, a DMR BS
-  word read inside its burst, DMR MS armed a dibit early, M17's preamble hold and filter switch), and no frame of
-  theirs was measured lost this way.
+  NXDN48's FSW read with no recording armed (issue #1055: the word that acquires a transmission, or the first after a
+  lapse; `dsd_symbol_note_nxdn_sync_anchor()`, which names an armed word to its recording as before) is measured on the
+  seam's raw history too. NXDN48's crossing loop runs the 2400 symbol/s bands, which slip only on a crossing 7..14
+  twentieths into a symbol, so the hunt leaves the grid anywhere in its dead band, up to six samples of 20 off, and the
+  first frame read there with tens of symbol errors; the 48 kHz cap of two samples then took the recorded words of the
+  next two frames to undo it. Named from its second symbol, the locator measures symbols 2-9 of 10, where the crossings
+  beside the FSW's two inner symbols (a quarter symbol late beside one, early beside the other) pair off. Only for the
+  NXDN48 variant sliced as GFSK (`rf_mod` 2, NXDN48's own; C4FM slicing clips a frame's samples at the rails the FSW
+  set off the grid, so the moved frame read inner symbols as outer, and a real capture lost a call's first FACCH1 in
+  every realization) at 20, 30 or 40 samples a symbol (48, 72, 96 kHz: where it was measured; the slicer averages a
+  window whose centre lies a little after the grid's centre sample, a larger share of the dead zone between them, and at
+  14 a word read 2.5 samples off moved three and its frame read more errors than on main) on a stream whose rate is
+  known and exactly that span times 2400 (the RTL
+  output-rate hook for the radio and I/Q replay, a PCM input's rate after its integer upsample; symbol replay and an
+  unknown rate decline): a rate that only rounds to the span drifts against it unseen. The move goes up to just under
+  half a symbol (`sps / 2 - 1`) and only when the word sits an eighth of a symbol off or more: below that a first frame
+  read as well as on the grid on generated calls at every S/N tried, and a move there only adds the reading's noise
+  (with P25's 0.75-sample dead zone generated calls at 8-12 dB lost frames measurably). NXDN96 and NXDN48 at 10 samples
+  a symbol or fewer keep the hunt's grid (their bands leave it near the symbols; measured, no gain). The move is a
+  ticket in the anchor (queued, taken, with the symbol clock before the symbol that took it), and the frame settles it
+  once its LICH is read (`dsd_symbol_settle_nxdn_sync_anchor()`, `nxdn_settle_fsw_anchor()` in `nxdn_frame.c`): a move
+  still queued is cancelled whatever the LICH said; a LICH that failed its parity, direction or profile gives a taken
+  one back at the next symbol (a
+  false FSW in noise is measured too, and its move would carry into the hunt; the grid is restored, but the crossing
+  the hunt then acts on was read on the moved grid, not the one the hunt would have had without the move, so the hunt
+  after a rejected word can go on from main's by a sample, either way: on one clean 96 kHz signal it lost a call main
+  decoded, and the generated sweeps show no aggregate loss); one that passed, read whole on the moved
+  grid (taken at its first symbol, the stream unchanged, exactly eight symbols committed since, no input fallback
+  pending, eight in the symbol history), warm-starts the slicer from the LICH when its outer levels lie further apart
+  than the rails the FSW set (`dsd_sync_widen_thresholds_outer_only()`: replacing them with a LICH read no wider cost a
+  real NXDN48 capture a voice frame in most realizations;
+  every LICH symbol is an outer level, each bit sent as the dibit (b, 1) and scrambled by sign only, TS 1-A 4.5.3,
+  4.6), since the FSW's warm start was measured on the hunt's grid, where the outer symbols read low and the moved
+  frame then read inner symbols as outer. A covered filter switch keeps the ticket, as it keeps `raw_mark`;
+  every reset, an arm, a span change and any other give-back drop it. The raw measurement places no grid for a hold: the next word is
+  read on the crossing loop's grid and measured on its recorded centres, as before.
+  The NXDN48 word's move is bound to the stream it was measured on (carrier count, clock epoch, input interruptions,
+  span, and `dsd_matched_filter_seam::stream_seq`): the grid takes it at the next symbol only while that holds
+  (`dsd_symbol_anchor_take_slip()`; a rigctl retune taken at that read moves the epoch and drops input without
+  resetting the anchor). `seam_note_stream()`, at each symbol's start and end and at every sample of the symbol that
+  took that move, counts in `stream_seq` any change of the epoch, the carrier count, the I/Q replay centre (a trunked
+  replay's retune keeps the carrier count and epoch) or the stream-gap count, and starts `raw_since_change` over: the
+  word is measured only on samples wholly after the stream's last discontinuity, counted in samples, so a whole word
+  read just after a retune is still measured. A stream change read inside the symbol that took the move gives it back
+  there, once (`symbol_give_back_anchor_move()` in `dsd_symbol.c`, which a PCM input change uses too), and so does a
+  filter switch the seam could not cover; a covered one keeps it. P25's and YSF's raw moves are not bound and are
+  taken as before (issue #1103). Samples a positive move read
+  past the span before the change cannot go back inside the symbol: the next symbol takes as many fewer
+  (`dsd_symbol_anchor_owe_samples()`), so the grid is where it would have been without the move from then on. A gap
+  the decoder is not told of (a driver overflow the demodulator resets at, `demod_reset_at_input_gap()`) is seen by
+  none of this, as by nothing else in the decoder: a frame read across one is read on whatever grid it was on (generated
+  gaps of 3 to 25 samples in a first frame: as many symbol errors on main, more or fewer case by case). Also left: the
+  epoch a PCM input change moves is seen at the next symbol, so the first symbol of a new connection is not in the
+  window; and a low-rate TCP reconnect's resampler tail from the old connection counts as new samples. Tests: `DSP_SYMBOL_ANCHOR_NXDN_HUNT`, `SYMBOL_MATCHED_FILTER_SEAM`, `NXDN_FRAME_ROUTING`,
+  `DECODE_IQ_NXDN48_SYNTH_SYMBOLS`, `DECODE_IQ_NXDN48_REACQUIRE_SYMBOLS`.
+  A recorded NXDN word, and DMR's and M17's (`dsd_symbol_note_sync_anchor()`), keep their recorded centres, whatever
+  `lastsynctype` a P25 frame left: their words and timing differ (NXDN's nine-symbol suffix, a DMR BS word read inside
+  its burst, DMR MS armed a dibit early, M17's preamble hold and filter switch), and no frame of theirs was measured
+  lost this way. NXDN's suffix keeps one unpaired inner-symbol crossing, about half a sample at 20 samples a symbol; a
+  balanced suffix measured better on NXDN96 and worse on NXDN48 (issue #1097).
   The word that acquires a transmission (and the first after a lapse or a reset) is read with no recording armed, so
   `dsd_symbol_note_p25p1_sync_anchor()` measures it on the matched-filter seam's raw history instead
   (`dsd_matched_filter_seam::raw`, which keeps every raw sample the grid took): the hunt records nothing and pays
@@ -20332,6 +20425,20 @@ Build files: `src/protocol/CMakeLists.txt` and per‑protocol `src/protocol/<nam
     `UI_RR_PANEL_KEYS` (browser levels; the real `ui_overlays_shutdown()` over a menu, help, an owned prompt and the
     browser's chooser, then a restart), `UI_MENU_NAVIGATION` (shutdown and restart), `UI_ASYNC_LIFECYCLE` (exit order),
     `UI_MENU_CALLBACKS`, `UI_MENU_ACTIONS`, `UI_TEXT`.
+  - Secret and whole-value prompts (issue #1037): `ui_prompt_open_secret_async()` masks the field (one `*` per byte)
+    and wipes the buffer and the copy it hands the callback; every prompt wipes its buffer on close. A full field drops
+    further typing, and Enter submits what fit, except in a prompt opened with `ui_prompt_open_secret_whole_async()`,
+    which never changes its value silently: it holds printable ASCII and the ASCII blanks (tab, vertical tab, form
+    feed) as bytes, whatever the locale, and remembers a character dropped at the cap or any other character (control,
+    non-ASCII, a stray UTF-8 continuation byte) until it closes; Enter then closes it with NULL text and no copy, the callback reading `ui_prompt_whole_refusal()`
+    (`UI_PROMPT_WHOLE_TOO_LONG` or `_UNKEPT` only inside that callback; Esc and other closes stay a cancel). The mask
+    and the refusal are set as the prompt opens, so the prompt a failed allocation's cancel opens takes neither. The
+    six stream-key rows (`act_tyt_ap()` .. `act_xor_ks()`) open it with the API's limit plus the NUL
+    (`UI_STREAM_KEY_MAX`/`UI_STREAM_KEY_SHORT_MAX` + 1 in `menu_callbacks.h`); their callbacks
+    (`send_stream_key()`) say `<key> not sent: longer than <max> characters` or `<key> not sent: contains a character
+    the field cannot hold` for a refused value, send nothing for blanks alone, and compare the
+    queue's answer (`<key> set requested`, or `not sent: the decoder is not accepting commands` for a rejection).
+    Tests: `UI_PROMPT_SECRET`, `UI_MENU_ACTIONS`, `UI_MENU_CALLBACKS`.
   - Scan avoids (issue #672 D1, D2, D5, B1): Trunking > Avoids (`trunk.avoids`, `TRUNK_AVOID_ITEMS` in
     `menu_items.c`) holds Avoid current channel (`trunk.avoid`, `b`, `scan_rotation_active()`), Avoided channels...
     (`trunk.avoid_list`, `lbl_scan_avoid_list()`) and, after a separator, Clear avoids (`trunk.avoid_clear`); the last

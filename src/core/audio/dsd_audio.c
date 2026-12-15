@@ -1528,11 +1528,12 @@ dsd_audio_open_udp_input(dsd_opts* opts) {
 
     if (dsd_net_audio_input_hook_udp_start(opts, opts->udp_in_bindaddr, opts->udp_in_portno, opts->wav_sample_rate)
         < 0) {
-        DSD_FPRINTF(stderr, "Error, couldn't start UDP input on %s:%d\n", opts->udp_in_bindaddr, opts->udp_in_portno);
+        DSD_DIAG_FPRINTF(stderr, "Error, couldn't start UDP input on %s:%d\n", opts->udp_in_bindaddr,
+                         opts->udp_in_portno);
         return -1;
     }
 
-    DSD_FPRINTF(stderr, "Waiting for UDP audio on %s:%d ...\n", opts->udp_in_bindaddr, opts->udp_in_portno);
+    DSD_DIAG_FPRINTF(stderr, "Waiting for UDP audio on %s:%d ...\n", opts->udp_in_bindaddr, opts->udp_in_portno);
     return 0;
 }
 
@@ -1780,7 +1781,7 @@ dsd_audio_open_fallback_file_input(dsd_opts* opts, dsd_state* state, int old_eff
    open (a symbolic link refused, saying so), never probed for a header. */
 static int
 dsd_audio_open_rrc_file_input(dsd_opts* opts) {
-    DSD_FPRINTF(stderr, "Opening M17 .rrc headless wav file\n");
+    DSD_DIAG_FPRINTF(stderr, "Opening M17 .rrc headless wav file\n");
     opts->audio_in_type = AUDIO_IN_WAV;
     dsd_audio_file_refusal* why = (dsd_audio_file_refusal*)calloc(1, sizeof *why);
     if (dsd_audio_open_raw_file_input_ex(opts->audio_in_dev, DSD_AUDIO_RRC_SAMPLE_RATE_HZ, &opts->audio_in_file,
@@ -1825,7 +1826,7 @@ dsd_audio_open_stream_or_file_input(dsd_opts* opts, dsd_state* state, int rrc, i
     }
     if (dsd_audio_path_is_stream_device(opts->audio_in_dev, type)) {
         if (rrc) {
-            DSD_FPRINTF(stderr, "Opening M17 .rrc headless wav file\n");
+            DSD_DIAG_FPRINTF(stderr, "Opening M17 .rrc headless wav file\n");
         }
         if (dsd_audio_open_headless_wav_input(opts, rrc ? DSD_AUDIO_RRC_SAMPLE_RATE_HZ : opts->wav_sample_rate, rrc)
             != 0) {

@@ -80,8 +80,9 @@ namespace {
 constexpr double kSyncHoldSeconds = DSD_APP_SYNC_HOLD_S;
 
 /**
- * @brief "ALG 84 · KID 0001", "ALG 21" or "KID 0000": the algorithm in use and the key ID the call named, each only
- * where it names one (issue #995: a placeholder or a value nothing signalled is none), else empty.
+ * @brief "ALG 84 · KID 0001", "ALG 21" or "KID 0000": the algorithm and the key ID the call named, each only where it
+ * names one (issue #995: a placeholder or a value nothing signalled is none), else empty. The algorithm is the one the
+ * message naming the key ID named, else the one in use (issue #1063).
  *
  * What the terminal UI's slot line showed, so AES and RC4 traffic read differently at a
  * glance; the ENC tag alone covers "encrypted, alg unknown".
@@ -90,7 +91,7 @@ QString
 slot_enc_text(const dsd_app_slot_call& view) {
     QStringList parts;
     if (view.alg_known != 0U) {
-        parts.append(QStringLiteral("ALG %1").arg(view.algid, 2, 16, QLatin1Char('0')).toUpper());
+        parts.append(QStringLiteral("ALG %1").arg(view.shown_alg, 2, 16, QLatin1Char('0')).toUpper());
     }
     if (view.kid_known != 0U) {
         parts.append(QStringLiteral("KID %1").arg(view.shown_kid, 4, 16, QLatin1Char('0')).toUpper());

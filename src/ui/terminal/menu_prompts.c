@@ -47,6 +47,9 @@ typedef struct {
     void* user;
     ui_context_dispose_fn dispose; // owned prompt: frees user once the prompt is done with it
     int mask;                      // 1: render '*' per byte, and scrub buf + the submit copy
+    int refuse_overflow;           // 1: whole-value prompt: Enter refuses a value it did not keep whole
+    int overflowed;                // a character was dropped at the cap since the prompt opened
+    int unkept;                    // whole-value prompt: a character the field cannot hold was typed
 } UiPrompt;
 
 static UiPrompt g_prompt = {0};
@@ -375,14 +378,28 @@ ui_prompt_secure_zero(void* p, size_t n) {
     }
 }
 
-/* Run a prompt's done-callback, then dispose its owned context unless the callback took it. */
+/* While the done-callback of a whole-value prompt that refused its value runs, why (ui_prompt_whole_refusal()). */
+static int g_prompt_overflow_refused;
+
+/* Run a prompt's done-callback, then dispose its owned context unless the callback took it. @p overflow: the prompt
+   refused an overflow (@p text is NULL then). A callback that opens a prompt whose cancel comes at once (a failed
+   allocation) sees that one's answer inside its own, so the flag is put back after. */
 static void
-ui_prompt_deliver(ui_prompt_string_done_fn cb, void* user, ui_context_dispose_fn dispose, const char* text) {
+ui_prompt_deliver(ui_prompt_string_done_fn cb, void* user, ui_context_dispose_fn dispose, const char* text,
+                  int overflow) {
     const UiPendingContext outer = ui_pending_enter(&g_prompt_pending, user, dispose);
+    const int outer_overflow = g_prompt_overflow_refused;
+    g_prompt_overflow_refused = overflow;
     if (cb) {
         cb(user, text);
     }
+    g_prompt_overflow_refused = outer_overflow;
     ui_pending_leave(&g_prompt_pending, outer);
+}
+
+int
+ui_prompt_whole_refusal(void) {
+    return g_prompt_overflow_refused;
 }
 
 void*
@@ -416,7 +433,7 @@ ui_prompt_close_all(void) {
     (void)ui_prompt_curs_set(0); // hide cursor when no prompt is active
     DSD_MEMSET(&g_prompt, 0, sizeof(g_prompt));
     if (deliver) {
-        ui_prompt_deliver(cb, up, dispose, NULL);
+        ui_prompt_deliver(cb, up, dispose, NULL, 0);
     }
 }
 
@@ -448,7 +465,7 @@ ui_prompt_alloc_buffer(size_t cap) {
 // cppcheck-suppress-begin funcArgNamesDifferentUnnamed
 static void
 ui_prompt_open_impl(const char* title, const char* prefill, size_t cap, ui_prompt_string_done_fn on_done,
-                    void* user_ctx, ui_context_dispose_fn dispose, int mask) {
+                    void* user_ctx, ui_context_dispose_fn dispose, int mask, int refuse_overflow) {
     const ui_context_dispose_fn owner =
         ui_claim_owned_context(user_ctx, g_prompt.active ? g_prompt.user : NULL, &g_prompt.dispose);
     if (!dispose) {
@@ -461,7 +478,7 @@ ui_prompt_open_impl(const char* title, const char* prefill, size_t cap, ui_promp
     char* buf = ui_prompt_alloc_buffer(cap);
     if (!buf) {
         // Allocation failed: answer cancel at once, so the user context is released.
-        ui_prompt_deliver(on_done, user_ctx, dispose, NULL);
+        ui_prompt_deliver(on_done, user_ctx, dispose, NULL, 0);
         return;
     }
     g_prompt.active = 1;
@@ -470,6 +487,9 @@ ui_prompt_open_impl(const char* title, const char* prefill, size_t cap, ui_promp
     g_prompt.user = user_ctx;
     g_prompt.dispose = dispose;
     g_prompt.mask = mask;
+    g_prompt.refuse_overflow = refuse_overflow;
+    g_prompt.overflowed = 0;
+    g_prompt.unkept = 0;
     g_prompt.buf = buf;
     g_prompt.cap = cap;
     g_prompt.len = 0;
@@ -484,13 +504,13 @@ ui_prompt_open_impl(const char* title, const char* prefill, size_t cap, ui_promp
 void
 ui_prompt_open_string_owned(const char* title, const char* prefill, size_t cap, ui_prompt_string_done_fn on_done,
                             void* user_ctx, ui_context_dispose_fn dispose) {
-    ui_prompt_open_impl(title, prefill, cap, on_done, user_ctx, dispose, 0);
+    ui_prompt_open_impl(title, prefill, cap, on_done, user_ctx, dispose, 0, 0);
 }
 
 void
 ui_prompt_open_string_async(const char* title, const char* prefill, size_t cap, ui_prompt_string_done_fn on_done,
                             void* user_ctx) {
-    ui_prompt_open_impl(title, prefill, cap, on_done, user_ctx, NULL, 0);
+    ui_prompt_open_impl(title, prefill, cap, on_done, user_ctx, NULL, 0, 0);
 }
 
 // cppcheck-suppress-end funcArgNamesDifferentUnnamed
@@ -501,10 +521,16 @@ void
 ui_prompt_open_secret_async(const char* title, size_t cap, ui_prompt_string_done_fn on_done, void* user_ctx) {
     // No prefill: a secret is never redisplayed. The mask goes in with the open: set afterwards, it would land on
     // whatever prompt the cancel of a failed allocation opened instead.
-    ui_prompt_open_impl(title, NULL, cap, on_done, user_ctx, NULL, 1);
+    ui_prompt_open_impl(title, NULL, cap, on_done, user_ctx, NULL, 1, 0);
 }
 
 // cppcheck-suppress-end funcArgNamesDifferentUnnamed
+
+void
+ui_prompt_open_secret_whole_async(const char* title, size_t cap, ui_prompt_string_done_fn on_done, void* user_ctx) {
+    // Both modes go in with the open, as the mask does above.
+    ui_prompt_open_impl(title, NULL, cap, on_done, user_ctx, NULL, 1, 1);
+}
 
 static void
 ui_prompt_int_finish(void* u, const char* text) {
@@ -715,8 +741,24 @@ ui_prompt_delete_at_cursor(void) {
     }
 }
 
+/* Enter on a whole-value prompt that did not keep its value whole: closed (its buffer wiped) with no text copied, the
+   callback told why (@p why, a UI_PROMPT_WHOLE_* reason). */
+static void
+ui_prompt_refuse_whole(int why) {
+    const ui_prompt_string_done_fn cb = g_prompt.on_done_str;
+    void* up = g_prompt.user;
+    const ui_context_dispose_fn dispose = g_prompt.dispose;
+    g_prompt.active = 0; // the close delivers nothing; the refusal below does
+    ui_prompt_close_all();
+    ui_prompt_deliver(cb, up, dispose, NULL, why);
+}
+
 static void
 ui_prompt_submit(void) {
+    if (g_prompt.refuse_overflow && (g_prompt.overflowed || g_prompt.unkept)) {
+        ui_prompt_refuse_whole(g_prompt.overflowed ? UI_PROMPT_WHOLE_TOO_LONG : UI_PROMPT_WHOLE_UNKEPT);
+        return;
+    }
     const ui_prompt_string_done_fn cb = g_prompt.on_done_str;
     void* up = g_prompt.user;
     const ui_context_dispose_fn dispose = g_prompt.dispose;
@@ -733,7 +775,7 @@ ui_prompt_submit(void) {
     // Close first so callbacks can safely open a new prompt; the close delivers nothing (this submit does).
     g_prompt.active = 0;
     ui_prompt_close_all();
-    ui_prompt_deliver(cb, up, dispose, have_text ? text_copy : "");
+    ui_prompt_deliver(cb, up, dispose, have_text ? text_copy : "", 0);
     // Zeroed for every prompt, as the input buffer is: a plain prompt can carry a key or token too.
     if (text_copy) {
         ui_prompt_secure_zero(text_copy, copy_len + 1);
@@ -748,6 +790,8 @@ ui_prompt_insert_char(int ch) {
                     g_prompt.len - g_prompt.cursor + 1);
         g_prompt.buf[g_prompt.cursor++] = (char)ch;
         g_prompt.len++;
+    } else {
+        g_prompt.overflowed = 1; // dropped: a whole-value prompt refuses its Enter (ui_prompt_submit())
     }
 }
 
@@ -817,6 +861,27 @@ ui_prompt_byte_for_key(int ch) {
     return ui_prompt_high_byte_for_key(ch);
 }
 
+/* A key typed into a whole-value prompt, which never changes the value silently. It holds printable ASCII and the
+   ASCII blanks the key loaders read (tab, vertical tab, form feed; dropping one would join two words into another
+   value behind the mask), each counted toward the cap. Any other character (a control byte, a byte past ASCII, a
+   stray UTF-8 continuation byte, a wide character) is remembered, and Enter then refuses (ui_prompt_submit()), whatever
+   the locale. A keypad operator key types its ASCII character; other keys that are not characters add nothing. */
+static void
+ui_prompt_insert_whole_key(int ch) {
+    if ((ch >= 0x20 && ch <= 0x7E) || ch == '\t' || ch == '\v' || ch == '\f') {
+        ui_prompt_insert_char(ch);
+        return;
+    }
+    if ((ch >= 0 && ch <= 0xFF) || ch == UI_KEY_WIDE_CHAR) {
+        g_prompt.unkept = 1;
+        return;
+    }
+    const int byte = ui_prompt_byte_for_key(ch); /* past 0xFF: a keypad operator's character, or -1 */
+    if (byte >= 0) {
+        ui_prompt_insert_char(byte);
+    }
+}
+
 int
 ui_prompt_handle_key(int ch) {
     if (!g_prompt.active) {
@@ -848,6 +913,10 @@ ui_prompt_handle_key(int ch) {
     }
     if (ui_key_is_enter(ch)) {
         ui_prompt_submit();
+        return 1;
+    }
+    if (g_prompt.refuse_overflow) {
+        ui_prompt_insert_whole_key(ch);
         return 1;
     }
     int byte = ui_prompt_byte_for_key(ch);

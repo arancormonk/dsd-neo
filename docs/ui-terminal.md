@@ -654,6 +654,16 @@ target is parked its keys replace the globals; leaving restores them. The Import
 underneath a parked row, so a runtime import survives the next hop. The single-key menu rows disarm the keyring, so
 a parked keyed row overrides them again on its next hop.
 
+The six Vendor keystreams rows open a masked prompt: the field shows one `*` per character, and the value is wiped
+when the prompt closes. Tabs and other blanks are kept as separators, as the decoder reads them. Each holds the longest value the decoder takes, 255 characters (127 for the Kenwood scrambler
+and Anytone BP). Typing or pasting past that is refused rather than cut: Enter then sends nothing and the status line
+says `<key> not sent: longer than <max> characters`, even after deleting back under the limit; a character the
+field cannot hold (anything but printable ASCII and blanks: a control or non-ASCII character) is refused the same way, with `<key> not sent: contains a character the field
+cannot hold`. Esc cancels and the key can be typed again. A key is sent as `<key> set requested`, or `<key> not sent: the decoder is not accepting
+commands` when the decoder takes no commands. The decoder then answers in a notice: `Applied: <key> loaded`,
+`Failed: <key> not loaded (see log)` when the key's loader rejects the value, or `Refused: <key> -> ...; key
+unchanged` for a value that did not arrive whole.
+
 ## Input Output Rows
 
 The Input Output section keeps its layout still while its readings change (issue #669). Each reading takes a fixed

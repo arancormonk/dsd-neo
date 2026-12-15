@@ -531,26 +531,37 @@ private fun encryptedCallRecord(algid: String, kid: String): String = listOf(
     "0", "", "", "", "0", "0", "0", "0", "0", "0", "0", "0", "", "",
 ).joinToString("\t")
 
-/** The notification's collapsed line and expanded text after the status poll renders @p record. */
-private fun shownFor(record: String): String {
+/** The notification's collapsed line and expanded text, apart, after the status poll renders @p record. */
+private fun layoutsFor(record: String): Pair<String, String> {
     DsdNative.notificationStatus = record
     Handler.nowMs += STATUS_POLL_MS
     Handler.queueDue()
     Handler.drain()
     val shown = checkNotNull(shade.shown[NOTIFICATION_ID]) { "no notification for $record" }
-    return listOfNotNull(shown.text, shown.bigText).joinToString("\n")
+    return Pair(checkNotNull(shown.text) { "no collapsed line" }, checkNotNull(shown.bigText) { "no expanded text" })
 }
 
-// Issue #995: the crypto words both layouts show. The algorithm in use shows without a key ID the call never named (kid
-// -1, never "KID FFFFFFFF"); a key ID the call named shows though no algorithm is known.
+// Issues #995 and #1063: the crypto words each layout shows, the collapsed line and the expanded text alike. The
+// algorithm shows without a key ID the call never named (kid -1, never "KID FFFFFFFF"); a key ID the call named shows
+// though no algorithm is known; a named 0 is "KID 0000", and the poll that brings it re-posts the notification.
 private fun theNotificationShowsOnlyANamedKeyId() = withRunningService {
     val encrypted = "resource-${R.string.notif_encrypted}"
-    val algOnly = shownFor(encryptedCallRecord("36", "-1"))
-    check(encrypted in algOnly && "resource-${R.string.notif_alg}(24)" in algOnly) { algOnly }
-    check("resource-${R.string.notif_kid}(" !in algOnly) { "a key ID no message named was shown: $algOnly" }
-    val kidOnly = shownFor(encryptedCallRecord("0", "258"))
-    check(encrypted in kidOnly && "resource-${R.string.notif_kid}(0102)" in kidOnly) { kidOnly }
-    check("resource-${R.string.notif_alg}(" !in kidOnly) { "an unknown algorithm was shown: $kidOnly" }
+    val alg = "resource-${R.string.notif_alg}("
+    val kid = "resource-${R.string.notif_kid}("
+    for (layout in layoutsFor(encryptedCallRecord("33", "-1")).toList()) {
+        check(encrypted in layout && "${alg}21)" in layout) { layout }
+        check(kid !in layout) { "a key ID no message named was shown: $layout" }
+    }
+    for (layout in layoutsFor(encryptedCallRecord("0", "258")).toList()) {
+        check(encrypted in layout && "${kid}0102)" in layout) { layout }
+        check(alg !in layout) { "an unknown algorithm was shown: $layout" }
+    }
+    layoutsFor(encryptedCallRecord("33", "-1"))
+    val posts = shade.posts.size
+    for (layout in layoutsFor(encryptedCallRecord("33", "0")).toList()) {
+        check("${alg}21)" in layout && "${kid}0000)" in layout) { layout }
+    }
+    check(shade.posts.size > posts) { "a key ID named 0 changed the notification but did not re-post it" }
 }
 
 // Each intent is logged as it arrives, with how long it took when its sender stamped it.

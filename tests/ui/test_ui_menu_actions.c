@@ -80,6 +80,7 @@ typedef struct {
     ui_prompt_int_done_fn int_cb;
     ui_prompt_double_done_fn double_cb;
     ui_context_dispose_fn dispose; /* an owned prompt's (issue #672, B8) */
+    int secret_whole;              /* opened with ui_prompt_open_secret_whole_async() */
     int calls;
 } PromptCapture;
 
@@ -495,6 +496,12 @@ ui_prompt_open_string_owned(const char* title, const char* prefill, size_t cap, 
                             void* user, ui_context_dispose_fn dispose) {
     ui_prompt_open_string_async(title, prefill, cap, on_done, user);
     g_prompt.dispose = dispose;
+}
+
+void
+ui_prompt_open_secret_whole_async(const char* title, size_t cap, ui_prompt_string_done_fn on_done, void* user) {
+    ui_prompt_open_string_async(title, NULL, cap, on_done, user);
+    g_prompt.secret_whole = 1;
 }
 
 void
@@ -1660,30 +1667,27 @@ test_additional_prompt_and_toggle_actions(void) {
     act_keys_hex(&ctx);
     rc |= expect_str("keys hex prompt", g_prompt.title, "Keys CSV (HEX)");
 
-    reset_capture();
-    act_tyt_ap(&ctx);
-    rc |= expect_str("tyt ap prompt", g_prompt.title, "TYT AP string");
-    rc |= expect_int("tyt ap cap", (int)g_prompt.cap, 256);
+    /* The six stream keys: masked, whole-value prompts holding the API's limit plus the NUL (issue #1037). */
+    static const struct {
+        void (*act)(void*);
+        const char* title;
+        int cap;
+        ui_prompt_string_done_fn cb;
+    } stream_keys[] = {
+        {act_tyt_ap, "TYT AP string", 256, cb_tyt_ap},      {act_retevis_rc2, "Retevis AP string", 256, cb_retevis_rc2},
+        {act_tyt_ep, "TYT EP string", 256, cb_tyt_ep},      {act_ken_scr, "Kenwood scrambler", 128, cb_ken_scr},
+        {act_anytone_bp, "Anytone BP", 128, cb_anytone_bp}, {act_xor_ks, "XOR keystream", 256, cb_xor_ks},
+    };
 
-    reset_capture();
-    act_retevis_rc2(&ctx);
-    rc |= expect_str("retevis prompt", g_prompt.title, "Retevis AP string");
-
-    reset_capture();
-    act_tyt_ep(&ctx);
-    rc |= expect_str("tyt ep prompt", g_prompt.title, "TYT EP string");
-
-    reset_capture();
-    act_ken_scr(&ctx);
-    rc |= expect_str("kenwood prompt", g_prompt.title, "Kenwood scrambler");
-
-    reset_capture();
-    act_anytone_bp(&ctx);
-    rc |= expect_str("anytone prompt", g_prompt.title, "Anytone BP");
-
-    reset_capture();
-    act_xor_ks(&ctx);
-    rc |= expect_str("xor prompt", g_prompt.title, "XOR keystream");
+    for (size_t i = 0; i < sizeof stream_keys / sizeof stream_keys[0]; i++) {
+        reset_capture();
+        stream_keys[i].act(&ctx);
+        rc |= expect_str("stream key prompt title", g_prompt.title, stream_keys[i].title);
+        rc |= expect_int("stream key prompt is a whole secret", g_prompt.secret_whole, 1);
+        rc |= expect_int("stream key prompt cap", (int)g_prompt.cap, stream_keys[i].cap);
+        rc |= expect_int("stream key prompt callback", g_prompt.str_cb == stream_keys[i].cb, 1);
+        rc |= expect_int("stream key prompt opens once", g_prompt.calls, 1);
+    }
 
     reset_capture();
     act_hangtime(&ctx);

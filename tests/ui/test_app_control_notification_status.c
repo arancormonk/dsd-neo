@@ -910,6 +910,7 @@ test_encode_carries_only_the_call_named_key_id(void) {
         const char* kid_field;
     } cases[] = {
         {0U, 0x00FFU, "36", "-1"},                                        /* placeholder: not named */
+        {0U, 0U, "36", "-1"},                                             /* nothing signalled: no "KID 0000" */
         {DSD_CALL_CRYPTO_RX_ALG | DSD_CALL_CRYPTO_RX_KID, 0U, "36", "0"}, /* a named zero */
         {DSD_CALL_CRYPTO_RX_ALG | DSD_CALL_CRYPTO_RX_KID, 0x0102U, "36", "258"},
     };
@@ -941,10 +942,11 @@ test_encode_carries_only_the_call_named_key_id(void) {
     }
 }
 
-/* The evidenced key ID, not the working one: a late-entry identifier names key 0x0301 while the decoder's working key
-   id is still 0x00FF; the struct keeps the working value for the API, the wire carries the evidenced one. An algorithm
-   no display names (P25's ALG ID 0x80, clear, on a call classed encrypted) is 0 on the wire, the key ID still shown on
-   its own. */
+/* The evidenced key ID, not the working one, beside the algorithm the message naming it named (issue #1063): a
+   late-entry identifier names ALG 0x24 / key 0x0301 while the decoder's working pair is still another (a placeholder
+   0x00FF, a forced 0x21, P25's clear 0x80 on a call classed encrypted); the struct keeps the working values for the API,
+   the wire carries the named pair. Evidence naming no algorithm (a Hytera checksum PI with ALG 0, a recording's key ID
+   with none) shows the algorithm in use beside it, and none where nothing is in use. */
 static void
 test_encode_carries_the_evidenced_key_id(void) {
     publish_any_opts();
@@ -953,11 +955,20 @@ test_encode_carries_the_evidenced_key_id(void) {
 
     static const struct {
         int protocol;
-        uint8_t algid;
+        uint8_t algid;   /* the working ALG ID */
+        uint8_t kind;    /* dsd_call_kid_evidence */
+        uint8_t ev_alg;  /* the ALG ID the evidence named */
+        uint16_t ev_kid; /* the key ID it named */
         const char* alg_field;
+        const char* kid_field;
     } cases[] = {
-        {DSD_SYNC_DMR_BS_VOICE_POS, 0x24U, "36"},
-        {DSD_SYNC_P25P1_POS, 0x80U, "0"},
+        {DSD_SYNC_DMR_BS_VOICE_POS, 0x24U, DSD_CALL_KID_EVIDENCE_UNCHECKED, 0x24U, 0x0301U, "36", "769"},
+        {DSD_SYNC_DMR_BS_VOICE_POS, 0x21U, DSD_CALL_KID_EVIDENCE_UNCHECKED, 0x25U, 0x0044U, "37", "68"},
+        {DSD_SYNC_DMR_BS_VOICE_POS, 0x00U, DSD_CALL_KID_EVIDENCE_UNCHECKED, 0x02U, 0x0034U, "2", "52"},
+        {DSD_SYNC_P25P1_POS, 0x80U, DSD_CALL_KID_EVIDENCE_UNCHECKED, 0x24U, 0x0301U, "36", "769"},
+        {DSD_SYNC_DMR_BS_VOICE_POS, 0x21U, DSD_CALL_KID_EVIDENCE_UNCHECKED, 0x00U, 0x0034U, "33", "52"},
+        {DSD_SYNC_DMR_BS_VOICE_POS, 0x00U, DSD_CALL_KID_EVIDENCE_METADATA, 0x00U, 0x0007U, "0", "7"},
+        {DSD_SYNC_P25P1_POS, 0x80U, DSD_CALL_KID_EVIDENCE_METADATA, 0x00U, 0x0007U, "0", "7"},
     };
 
     for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
@@ -976,7 +987,7 @@ test_encode_carries_the_evidenced_key_id(void) {
         dsd_call_snapshot call;
         assert(dsd_call_state_get(state, 0U, &call) == 1);
         assert(dsd_call_state_note_kid_evidence(state, 0U, cases[i].protocol, call.epoch,
-                                                DSD_CALL_KID_EVIDENCE_UNCHECKED, 0x24U, 0x0301U)
+                                                (dsd_call_kid_evidence)cases[i].kind, cases[i].ev_alg, cases[i].ev_kid)
                == 1);
         dsd_app_notification_publish_state(state);
         dsd_app_notification_status status;
@@ -985,7 +996,7 @@ test_encode_carries_the_evidenced_key_id(void) {
         char record[DSD_APP_NOTIFICATION_RECORD_SIZE];
         assert(dsd_app_notification_encode(record, sizeof(record)) > 0);
         assert(record_field_is(record, SLOT0 + 6, cases[i].alg_field));
-        assert(record_field_is(record, SLOT0 + 7, "769"));
+        assert(record_field_is(record, SLOT0 + 7, cases[i].kid_field));
         destroy_state(state);
     }
 }

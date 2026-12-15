@@ -251,8 +251,8 @@ tdulc_finalize_tail_symbols(dsd_opts* opts, dsd_state* state, int* status_count)
         state->last_vc_sync_time_m = dsd_decode_now_mono_s();
     }
     if (*status_count != 35) {
-        DSD_FPRINTF(stderr, "%s", KRED);
-        DSD_FPRINTF(stderr, "*** SYNC ERROR\n");
+        /* One diagnostic with its colour, so a line left open gets its newline before the colour. */
+        DSD_DIAG_FPRINTF(stderr, "%s*** SYNC ERROR\n", KRED);
         DSD_FPRINTF(stderr, "%s", KNRM);
     }
 

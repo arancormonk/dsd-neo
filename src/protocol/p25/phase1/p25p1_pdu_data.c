@@ -99,7 +99,7 @@ p25_emit_pdu_json_if_enabled(const p25_pdu_json_fields* fields) {
     }
 
     /* Start a new line and omit trailing newline so tests parse last segment. */
-    fputc('\n', stderr);
+    DSD_FPRINTF(stderr, "\n");
     DSD_FPRINTF(stderr,
                 "{\"ts\":%ld,\"proto\":\"p25\",\"fmt\":%u,\"sap\":%u,\"mfid\":%u,\"io\":%u,\"llid\":%u,"
                 "\"blks\":%u,\"pad\":%u,\"offset\":%u,\"len\":%d,\"enc\":%d,\"summary\":\"%s\"}",

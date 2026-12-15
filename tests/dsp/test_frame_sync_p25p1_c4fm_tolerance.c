@@ -223,7 +223,7 @@ grid_anchor_take(dsd_state* state) {
     view.recording = dsd_symbol_anchor_recording(anchor);
     view.hot = state->symbol_anchor_hot != 0U;
     view.slip_from_raw = dsd_symbol_anchor_slip_from_raw(anchor);
-    view.slip = dsd_symbol_anchor_take_slip(anchor);
+    view.slip = dsd_symbol_anchor_take_slip(anchor, state);
     return view;
 }
 

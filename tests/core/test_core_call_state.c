@@ -1226,6 +1226,50 @@ test_key_id_evidence(void) {
 
 // Issue #995: a vendor key verdict (the Kenwood scrambler under -9) is the last update's, carried ones included, and
 // records the key generation it was published under; a change of the verdict alone is a change.
+/* The algorithm a display shows (issue #1063): the one the message naming the call's key ID named, so the key ID is never
+   shown beside another cipher's working ALG ID (a forced 0x21 whose next LC has not yet published a late-entry
+   identifier's 0x25); the working one where the evidence names none, or where there is no key ID evidence. */
+static void
+test_shown_algorithm(void) {
+    dsd_call_snapshot call;
+    DSD_MEMSET(&call, 0, sizeof(call));
+    call.protocol = DSD_SYNC_DMR_BS_VOICE_POS;
+    uint8_t alg = 0xEEU;
+    // Nothing: none.
+    assert(!dsd_call_snapshot_shown_algorithm(&call, &alg) && alg == 0xEEU);
+    assert(!dsd_call_snapshot_shown_algorithm(NULL, &alg));
+    // The algorithm in use alone.
+    call.algid = 0x21U;
+    assert(dsd_call_snapshot_shown_algorithm(&call, &alg) && alg == 0x21U);
+    // Evidence naming another pair: its algorithm, whatever the working one says (0x21, or none at all).
+    call.kid_evidence = DSD_CALL_KID_EVIDENCE_UNCHECKED;
+    call.evidence_alg = 0x25U;
+    call.evidence_kid = 0x44U;
+    assert(dsd_call_snapshot_shown_algorithm(&call, &alg) && alg == 0x25U);
+    call.algid = 0U;
+    assert(dsd_call_snapshot_shown_algorithm(&call, NULL) && dsd_call_snapshot_shown_algorithm(&call, &alg)
+           && alg == 0x25U);
+    // Evidence naming no algorithm (a Hytera checksum PI with ALG 0, a recording's key ID alone): the one in use.
+    call.evidence_alg = 0U;
+    assert(!dsd_call_snapshot_shown_algorithm(&call, &alg));
+    call.algid = 0x21U;
+    assert(dsd_call_snapshot_shown_algorithm(&call, &alg) && alg == 0x21U);
+    // A withdrawn or absent key ID names no algorithm either.
+    call.kid_evidence = DSD_CALL_KID_EVIDENCE_NONE;
+    call.evidence_alg = 0x25U;
+    assert(dsd_call_snapshot_shown_algorithm(&call, &alg) && alg == 0x21U);
+    // A P25 clear tuple names no key, so not its 0x80 either; the working clear 0x80 is none.
+    call.protocol = DSD_SYNC_P25P1_POS;
+    call.kid_evidence = DSD_CALL_KID_EVIDENCE_RECEIVED;
+    call.evidence_alg = 0x80U;
+    call.algid = 0x80U;
+    assert(!dsd_call_snapshot_shown_algorithm(&call, &alg));
+    // A P25 key ID named under 0x84 shows 0x84 though a pending reset cleared the working one.
+    call.evidence_alg = 0x84U;
+    call.algid = 0U;
+    assert(dsd_call_snapshot_shown_algorithm(&call, &alg) && alg == 0x84U);
+}
+
 static void
 test_vendor_key_verdict(void) {
     dsd_state* state = (dsd_state*)calloc(1U, sizeof(*state));
@@ -1885,6 +1929,7 @@ main(void) {
     test_positive_p25p1_protocol_observation();
     test_received_crypto_provenance();
     test_key_id_evidence();
+    test_shown_algorithm();
     test_vendor_key_verdict();
     test_reacquire_refused_on_conflicting_site();
     test_reacquire_kept_on_compatible_site();

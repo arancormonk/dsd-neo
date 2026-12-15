@@ -39,6 +39,7 @@
 #include <dsd-neo/app_control/squelch_view.h>
 #include <dsd-neo/app_control/tetra_view.h>
 #include <dsd-neo/app_control/unit_activity_view.h>
+#include <dsd-neo/core/audio.h>
 #include <dsd-neo/core/call_state.h>
 #include <dsd-neo/core/channel_label.h>
 #include <dsd-neo/core/edacs_session.h>
@@ -3222,33 +3223,34 @@ ui_print_nxdn_received_iv(const dsd_state* state) {
 }
 
 /* The ALG and key ID of the NXDN line (issue #995): the admitted active NXDN call's, each where the call names it (a
-   DCR call's key ID 0, a forced scrambler and a Type-D key ID 0 name none; a recording replayed names its own); with no
-   such call, the live cipher alone. */
-static void
+   DCR call's key ID 0, a forced scrambler and a Type-D key ID 0 name none; a recording replayed names its own), the ALG
+   the one the message naming the key ID named (issue #1063); with no such call, the live cipher alone. Returns 0 when
+   that ALG is not the live cipher, whose name, seed, key and IV the line then leaves out. */
+static int
 ui_print_nxdn_alg_kid(const dsd_state* state) {
     dsd_call_snapshot call;
     if (ui_active_call_snapshot(state, 0U, &call) && DSD_SYNC_IS_NXDN(call.protocol)) {
         uint8_t alg = 0U;
         uint16_t kid = 0U;
-        const int has_alg = dsd_call_snapshot_algorithm(&call, &alg);
+        const int has_alg = dsd_call_snapshot_shown_algorithm(&call, &alg);
         if (has_alg) {
             printw(" ALG: %d ", (int)alg);
         }
         if (dsd_call_snapshot_key_id(&call, &kid)) {
             printw(has_alg ? "Key ID: %02d " : " Key ID: %02d ", (int)kid);
         }
-        return;
+        return !has_alg || (unsigned int)alg == state->nxdn_cipher_type;
     }
     if (state->nxdn_cipher_type > 0) {
         printw(" ALG: %d ", state->nxdn_cipher_type);
     }
+    return 1;
 }
 
 static void
 ui_render_nxdn_encryption_line(const dsd_opts* opts, const dsd_state* state) {
     printw("\n|");
-    ui_print_nxdn_alg_kid(state);
-    if (state->carrier != 1) {
+    if (!ui_print_nxdn_alg_kid(state) || state->carrier != 1) {
         return;
     }
     switch (state->nxdn_cipher_type) {
@@ -3661,7 +3663,7 @@ ui_slot_note_call_crypto(ui_slot_view* slot, const dsd_call_snapshot* call) {
     slot->call_encrypted = call->crypto >= DSD_CALL_CRYPTO_ENCRYPTED_PENDING;
     slot->canonical_kid_known = dsd_call_snapshot_key_id(call, &kid);
     slot->canonical_kid = kid;
-    slot->canonical_alg_known = dsd_call_snapshot_algorithm(call, &alg);
+    slot->canonical_alg_known = dsd_call_snapshot_shown_algorithm(call, &alg);
     slot->canonical_alg = alg;
     // Every cipher detail of the line (its number, its name) is the call's, never a packet's working values.
     slot->payload_algid = call->algid;
@@ -3997,6 +3999,14 @@ ui_render_slot_header_line(const dsd_state* state, const ui_slot_view* slot, ui_
     printw("\n");
 }
 
+/* Whether the slot line's working cipher (payload_algid: its name, MI and key material) is the one the line shows: with a
+   canonical call, the ALG ID shown beside its key ID is the one the message naming it named (issue #1063), which the
+   call's working ALG ID can lag or a reset can have cleared; the working cipher's details then stay off the line. */
+static int
+ui_slot_shows_working_cipher(const ui_slot_view* slot) {
+    return !slot->call_crypto_known || !slot->canonical_alg_known || slot->canonical_alg == slot->payload_algid;
+}
+
 /* "ALG: 0x.. KEY ID: 0x.." of the slot. With a canonical active call, each part only where the call names it (issue
    #995): a key ID its own messages named (a placeholder, an inherited or a cleared value is none), an algorithm in use;
    with none (a raw HDU or voice burst), the decoder's values, as they came. @p kid_width: hex digits of the key ID. */
@@ -4021,6 +4031,7 @@ ui_print_slot_alg_kid(const ui_slot_view* slot, int kid_width) {
 static void
 ui_render_slot_dmr_alg_details(const ui_slot_view* slot) {
     const int burst = slot->burst == 16 && slot->payload_algid > 0 && (slot->dmr_so & 0x40);
+    const int burst_mi = burst && ui_slot_shows_working_cipher(slot);
     // A key ID a message of the call named shows before the call's classification is known too (a vendor LC names it
     // with no crypto update); never on a clear call.
     const int canonical = slot->canonical_active && DSD_SYNC_IS_DMR(slot->call.protocol)
@@ -4032,7 +4043,7 @@ ui_render_slot_dmr_alg_details(const ui_slot_view* slot) {
     }
     attron(COLOR_PAIR(1));
     ui_print_slot_alg_kid(slot, 2);
-    if (burst) {
+    if (burst_mi) {
         printw("MI: 0x%08llX ", slot->payload_mi_dmr);
     }
     attroff(COLOR_PAIR(1));
@@ -4050,7 +4061,7 @@ ui_render_slot_p25_alg_details(const ui_slot_view* slot, int show_p25_vxtra) {
     }
     attron(COLOR_PAIR(1));
     ui_print_slot_alg_kid(slot, 4);
-    if (p25_alg) {
+    if (p25_alg && ui_slot_shows_working_cipher(slot)) {
         printw("MI: 0x%016llX ", slot->payload_mi_p25);
     }
     attroff(COLOR_PAIR(1));
@@ -4168,7 +4179,7 @@ ui_render_slot_named_crypto_vendor(const ui_slot_view* slot, int show_keys) {
 
 static void
 ui_render_slot_named_crypto_details(const ui_slot_view* slot, int show_crypto_status, int show_keys) {
-    if (!show_crypto_status) {
+    if (!show_crypto_status || !ui_slot_shows_working_cipher(slot)) {
         return;
     }
     if (ui_render_slot_named_crypto_rc4_des(slot, show_keys)) {
@@ -4180,9 +4191,15 @@ ui_render_slot_named_crypto_details(const ui_slot_view* slot, int show_crypto_st
     (void)ui_render_slot_named_crypto_vendor(slot, show_keys);
 }
 
+/* A voice burst with the privacy bit and no ALG ID is Basic Privacy, unless --dmr-force-algid names the ALG ID the voice
+   path decrypts such a call with (dsd_dmr_classify_algid()), or the call's late-entry identifier or vendor LC named one:
+   the call record's working ALG ID shows either only from the call's next checked LC, and the burst is not Basic
+   Privacy before it either (issue #1063). */
 static int
-ui_slot_has_basic_privacy(const ui_slot_view* slot) {
-    return slot->burst == 16 && slot->payload_algid == 0 && (slot->dmr_so & 0x40);
+ui_slot_has_basic_privacy(const dsd_state* state, const ui_slot_view* slot) {
+    const int named = slot->call_crypto_known && slot->canonical_alg_known;
+    return slot->burst == 16 && slot->payload_algid == 0 && (slot->dmr_so & 0x40) && !named
+           && dsd_dmr_forced_algid(state) == 0;
 }
 
 /* The key the slot's own call is decrypted with (dsd_dmr_slot_call_key()): the one its open DMR call keyed from, never
@@ -4197,7 +4214,7 @@ ui_slot_call_key(const dsd_state* state, const ui_slot_view* slot, ui_dmr_key* k
 
 static void
 ui_render_slot_basic_privacy(const dsd_opts* opts, const dsd_state* state, const ui_slot_view* slot) {
-    if (!ui_slot_has_basic_privacy(slot)) {
+    if (!ui_slot_has_basic_privacy(state, slot)) {
         return;
     }
     attron(COLOR_PAIR(5));

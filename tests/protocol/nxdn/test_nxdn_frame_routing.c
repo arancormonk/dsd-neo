@@ -12,6 +12,7 @@
 #include <dsd-neo/core/synctype_ids.h>
 #include <dsd-neo/dsp/frame_sync.h>
 #include <dsd-neo/dsp/symbol_anchor.h>
+#include <dsd-neo/dsp/sync_calibration.h>
 #include <dsd-neo/protocol/nxdn/nxdn.h>
 
 #include <dsd-neo/protocol/nxdn/nxdn_deperm.h>
@@ -82,6 +83,15 @@ static int g_hunt_arm_calls;
 static size_t g_hunt_arm_at;
 static int g_note_calls;
 static char g_note_word[DSD_SYMBOL_ANCHOR_MAX_SYMS + 1];
+/* The FSW's move settled (dsd_symbol_settle_nxdn_sync_anchor()): calls, the LICH verdict and the dibit it came at, and
+   what the stub answers; the slicer warm-started from the LICH: calls, the symbols and the dibit it came at. */
+static int g_settle_calls;
+static int g_settle_lich_ok;
+static size_t g_settle_at;
+static int g_settle_answer;
+static int g_lich_warm_calls;
+static int g_lich_warm_len;
+static size_t g_lich_warm_at;
 
 static int
 expect_int(const char* label, int got, int want) {
@@ -241,6 +251,13 @@ reset_state(void) {
     g_hunt_arm_at = 0U;
     g_note_calls = 0;
     g_note_word[0] = '\0';
+    g_settle_calls = 0;
+    g_settle_lich_ok = -1;
+    g_settle_at = 0U;
+    g_settle_answer = 0;
+    g_lich_warm_calls = 0;
+    g_lich_warm_len = 0;
+    g_lich_warm_at = 0U;
 }
 
 void
@@ -251,10 +268,30 @@ dsd_symbol_arm_hunt_sync_anchor(dsd_state* state) {
 }
 
 void
-dsd_symbol_note_sync_anchor(const dsd_state* state, const char* sync_dibits, int count) {
+dsd_symbol_note_nxdn_sync_anchor(const dsd_opts* opts, dsd_state* state, const char* fsw_dibits) {
+    (void)opts;
     (void)state;
     g_note_calls++;
-    DSD_SNPRINTF(g_note_word, sizeof(g_note_word), "%.*s", count, sync_dibits);
+    DSD_SNPRINTF(g_note_word, sizeof(g_note_word), "%.*s", DSD_SYMBOL_ANCHOR_NXDN_FSW_SYMBOLS, fsw_dibits);
+}
+
+int
+dsd_symbol_settle_nxdn_sync_anchor(dsd_state* state, int lich_ok) {
+    (void)state;
+    g_settle_calls++;
+    g_settle_lich_ok = lich_ok;
+    g_settle_at = g_dibit_stream_pos;
+    return g_settle_answer;
+}
+
+dsd_warm_start_result_t
+dsd_sync_widen_thresholds_outer_only(const dsd_opts* opts, dsd_state* state, int sync_len) {
+    (void)opts;
+    (void)state;
+    g_lich_warm_calls++;
+    g_lich_warm_len = sync_len;
+    g_lich_warm_at = g_dibit_stream_pos;
+    return DSD_WARM_START_OK;
 }
 
 void
@@ -1747,8 +1784,7 @@ test_rollback_keeps_a_verified_type_c(void) {
     return rc;
 }
 
-/* Issue #834: every frame names the FSW the hunt accepted it on (from its second symbol, at the polarity it was
-   accepted at), and a frame read whole arms the recording for the next frame's FSW where it ends, so the hunt reads
+/* Issue #834: every frame names the FSW the hunt accepted it on (all of it, at the polarity it was accepted at), and a frame read whole arms the recording for the next frame's FSW where it ends, so the hunt reads
    that FSW on the grid this frame was read on; one a LICH refused, read 8 dibits in, arms nothing. */
 static int
 test_frame_places_the_grid_on_the_next_fsw(void) {
@@ -1758,20 +1794,66 @@ test_frame_places_the_grid_on_the_next_fsw(void) {
     g_state.synctype = DSD_SYNC_NXDN_POS;
     rc |= expect_int("frame accepted", route_frame(0x32U), 1);
     rc |= expect_int("fsw named", g_note_calls, 1);
-    rc |= expect_string("fsw word", g_note_word, &NXDN_FSW_DIBITS[1]);
+    rc |= expect_string("fsw word", g_note_word, NXDN_FSW_DIBITS);
     rc |= expect_int("next fsw armed", g_hunt_arm_calls, 1);
     rc |= expect_int("armed where the frame ends", (int)g_hunt_arm_at, 182);
 
     reset_state();
     g_state.synctype = DSD_SYNC_NXDN_NEG;
     (void)route_frame(0x32U);
-    rc |= expect_string("inverted fsw word", g_note_word, &INV_NXDN_FSW_DIBITS[1]);
+    rc |= expect_string("inverted fsw word", g_note_word, INV_NXDN_FSW_DIBITS);
 
     reset_state();
     g_state.synctype = DSD_SYNC_NXDN_POS;
     rc |= expect_int("unsupported lich rejected", route_frame(0x7FU), 0);
     rc |= expect_int("rejected frame named its fsw", g_note_calls, 1);
     rc |= expect_int("rejected frame arms nothing", g_hunt_arm_calls, 0);
+
+    return rc;
+}
+
+/* Issue #1055: the move the FSW's raw measurement queued is settled once the LICH is read, and only there: given back
+   when the LICH fails its parity or names no supported channel, and when it passes, the slicer is set from the LICH
+   before the frame reads its ninth symbol, if the anchor says all eight were read on the moved grid (only to widen the
+   rails: dsd_sync_widen_thresholds_outer_only(), SYNC_CALIBRATION). */
+static int
+test_frame_settles_the_fsw_move(void) {
+    int rc = 0;
+
+    reset_state();
+    g_state.synctype = DSD_SYNC_NXDN_POS;
+    rc |= expect_int("passing lich: frame accepted", route_frame(0x32U), 1);
+    rc |= expect_int("passing lich: settled once", g_settle_calls, 1);
+    rc |= expect_int("passing lich: settled as passed", g_settle_lich_ok, 1);
+    rc |= expect_int("passing lich: settled after the lich", (int)g_settle_at, DSD_SYMBOL_ANCHOR_NXDN_LICH_SYMBOLS);
+    rc |= expect_int("no move read on: fsw warm start kept", g_lich_warm_calls, 0);
+
+    reset_state();
+    g_state.synctype = DSD_SYNC_NXDN_POS;
+    g_settle_answer = 1;
+    rc |= expect_int("moved grid: frame accepted", route_frame(0x32U), 1);
+    rc |= expect_int("moved grid: slicer set once", g_lich_warm_calls, 1);
+    rc |= expect_int("moved grid: from the lich's symbols", g_lich_warm_len, DSD_SYMBOL_ANCHOR_NXDN_LICH_SYMBOLS);
+    rc |= expect_int("moved grid: before the ninth symbol", (int)g_lich_warm_at, DSD_SYMBOL_ANCHOR_NXDN_LICH_SYMBOLS);
+
+    reset_state();
+    g_state.carrier = 1;
+    g_state.synctype = DSD_SYNC_NXDN_POS;
+    g_state.lastsynctype = DSD_SYNC_NXDN_POS;
+    g_settle_answer = 1;
+    prepare_frame_stream(0x01U, 1);
+    (void)nxdn_frame(&g_opts, &g_state);
+    rc |= expect_int("parity failure: settled once", g_settle_calls, 1);
+    rc |= expect_int("parity failure: move given back", g_settle_lich_ok, 0);
+    rc |= expect_int("parity failure: no warm start", g_lich_warm_calls, 0);
+
+    reset_state();
+    g_state.synctype = DSD_SYNC_NXDN_POS;
+    g_settle_answer = 1;
+    rc |= expect_int("unsupported lich: rejected", route_frame(0x7FU), 0);
+    rc |= expect_int("unsupported lich: settled once", g_settle_calls, 1);
+    rc |= expect_int("unsupported lich: move given back", g_settle_lich_ok, 0);
+    rc |= expect_int("unsupported lich: no warm start", g_lich_warm_calls, 0);
 
     return rc;
 }
@@ -1932,6 +2014,7 @@ main(void) {
     rc |= test_dcr_header_keeps_its_scrambler_reset();
     rc |= test_unconfirmed_frame_keeps_the_shared_register();
     rc |= test_frame_places_the_grid_on_the_next_fsw();
+    rc |= test_frame_settles_the_fsw_move();
     rc |= test_y_scan_hold_needs_a_checked_frame();
     rc |= test_foreign_voice_frame_skips_the_limazulu_tweak();
     dsd_decode_clock_use_system();

@@ -445,7 +445,7 @@ aaudio_stream_open_logged(dsd_audio_stream* stream) {
     const char* direction = stream->is_input ? "input" : "output";
     DSD_FPRINTF(stderr, "AAudio: opening %s (%d Hz, %d ch)\n", direction, stream->sample_rate, stream->channels);
     if (aaudio_stream_open(stream) != 0) {
-        DSD_FPRINTF(stderr, "AAudio: %s open failed (%s)\n", direction, dsd_audio_get_error());
+        DSD_DIAG_FPRINTF(stderr, "AAudio: %s open failed (%s)\n", direction, dsd_audio_get_error());
         return -1;
     }
     DSD_FPRINTF(stderr, "AAudio: %s started (device %d Hz, %d ch, capacity %d frames, sharing %d, performance %d)\n",
@@ -1391,7 +1391,7 @@ dsd_audio_list_devices(void) {
     dsd_audio_device outputs[16];
 
     if (dsd_audio_enumerate_devices(inputs, outputs, 16) < 0) {
-        DSD_FPRINTF(stderr, "Error: Failed to enumerate audio devices: %s\n", dsd_audio_get_error());
+        DSD_DIAG_FPRINTF(stderr, "Error: Failed to enumerate audio devices: %s\n", dsd_audio_get_error());
         return -1;
     }
 

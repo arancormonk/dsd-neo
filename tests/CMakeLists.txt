@@ -9946,6 +9946,29 @@ add_test(
     COMMAND dsd-neo_test_dsp_symbol_anchor_ysf_hunt
 )
 
+# Issue #1055: the NXDN48 word the hunt reads with no recording armed is measured on the matched-filter seam's raw
+# history, its move is a ticket the frame settles at its LICH, and every other NXDN word keeps the recorded path.
+add_executable(
+    dsd-neo_test_dsp_symbol_anchor_nxdn_hunt
+    dsp/test_symbol_anchor_nxdn_hunt.c
+)
+target_include_directories(
+    dsd-neo_test_dsp_symbol_anchor_nxdn_hunt
+    PRIVATE ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/src/dsp
+)
+target_compile_definitions(
+    dsd-neo_test_dsp_symbol_anchor_nxdn_hunt
+    PRIVATE DSD_NEO_TEST_HOOKS
+)
+target_link_libraries(
+    dsd-neo_test_dsp_symbol_anchor_nxdn_hunt
+    PRIVATE dsd-neo_dsp_private_test_support ${DSD_NEO_TEST_MATH_LIB}
+)
+add_test(
+    NAME DSP_SYMBOL_ANCHOR_NXDN_HUNT
+    COMMAND dsd-neo_test_dsp_symbol_anchor_nxdn_hunt
+)
+
 add_executable(
     dsd-neo_test_dsp_tetra_uplink_timing
     dsp/test_dsp_tetra_uplink_timing.c
@@ -10066,7 +10089,7 @@ target_include_directories(
 )
 target_link_libraries(
     dsd-neo_test_core_straight_keystream_validation
-    PRIVATE dsd-neo_crypto
+    PRIVATE dsd-neo_crypto dsd-neo_test_support
 )
 add_test(
     NAME CORE_STRAIGHT_KEYSTREAM_VALIDATION
@@ -12890,6 +12913,42 @@ target_link_libraries(
     PRIVATE ${_DSD_RUNTIME_CONFIG_APPLY_LIBS} ${LIBS} dsd-neo_test_support
 )
 add_test(NAME UI_KEY_CLEANUP COMMAND dsd-neo_test_ui_key_cleanup)
+
+# The six stream-key commands, whole or refused (issue #1037): the queue compiled in with its test hooks, as
+# APP_COMMAND_QUEUE has it, for the last-result probe and a command marked cut.
+add_executable(
+    dsd-neo_test_ui_cmd_stream_keys
+    ui/test_ui_cmd_stream_keys.c
+    ${PROJECT_SOURCE_DIR}/src/app_control/app_command_queue.c
+)
+target_compile_definitions(
+    dsd-neo_test_ui_cmd_stream_keys
+    PRIVATE DSD_NEO_TEST_HOOKS
+)
+target_include_directories(
+    dsd-neo_test_ui_cmd_stream_keys
+    PRIVATE
+        ${PROJECT_SOURCE_DIR}/include
+        ${PROJECT_SOURCE_DIR}/src/app_control
+        ${PROJECT_SOURCE_DIR}/src/engine
+)
+if(NOT APPLE AND (CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang"))
+    target_link_libraries(
+        dsd-neo_test_ui_cmd_stream_keys
+        PRIVATE
+            "-Wl,--start-group"
+            ${_DSD_RUNTIME_CONFIG_APPLY_LIBS}
+            "-Wl,--end-group"
+            ${LIBS}
+            dsd-neo_test_support
+    )
+else()
+    target_link_libraries(
+        dsd-neo_test_ui_cmd_stream_keys
+        PRIVATE ${_DSD_RUNTIME_CONFIG_APPLY_LIBS} ${LIBS} dsd-neo_test_support
+    )
+endif()
+add_test(NAME UI_CMD_STREAM_KEYS COMMAND dsd-neo_test_ui_cmd_stream_keys)
 dsd_neo_add_public_header_smoke_test(
     dsd-neo_test_headers_public_core_key_presence
     HEADERS_PUBLIC_CORE_KEY_PRESENCE
@@ -14624,6 +14683,10 @@ add_executable(
 target_include_directories(
     dsd-neo_test_p25_p1_tdu
     PRIVATE ${PROJECT_SOURCE_DIR}/include
+)
+target_link_libraries(
+    dsd-neo_test_p25_p1_tdu
+    PRIVATE dsd-neo_test_support dsd-neo_feature_colors_logs
 )
 add_test(NAME P25_P1_TDU COMMAND dsd-neo_test_p25_p1_tdu)
 
@@ -21009,7 +21072,10 @@ target_include_directories(
     dsd-neo_test_io_udp_bind
     PRIVATE ${PROJECT_SOURCE_DIR}/include
 )
-target_link_libraries(dsd-neo_test_io_udp_bind PRIVATE dsd-neo_io_audio)
+target_link_libraries(
+    dsd-neo_test_io_udp_bind
+    PRIVATE dsd-neo_io_audio dsd-neo_test_support
+)
 add_test(NAME IO_UDP_BIND COMMAND dsd-neo_test_io_udp_bind)
 
 add_executable(dsd-neo_test_io_udp_control io/test_io_udp_control.c)
@@ -25139,13 +25205,20 @@ if(DSD_HAS_RADIO)
     # each frame's symbols outside the FSW checked against the dibits sent (tests/symbol_capture_check.py). The FSW's
     # two inner symbols were taken for outer ones, which put the slicer's rails at 2.6 of 3, and each frame was read at
     # the phase the hunt's crossing loop left on the FSW: before the fix 7 (NXDN96) and 33 (NXDN48) of the 46 frames
-    # after acquisition read clean, after it all 46.
+    # after acquisition read clean, after it all 46. Every frame from the first the decoder reads is checked: NXDN48's
+    # hunt accepts on a second FSW hit, so frame 0 is the hunt's (frame 1 is the first read), and NXDN96's reads frame 2
+    # first. Issue #1055: NXDN48's frame 1 read 51 symbol errors and frame 2 six, on the grid the crossing loop left a
+    # third of a symbol off, until the word that acquires was measured on the matched filter's raw history.
     if(Python3_Interpreter_FOUND)
         foreach(_nxdn_rate IN ITEMS 96 48)
             if(_nxdn_rate STREQUAL "96")
                 set(_nxdn_mode -fn)
+                set(_nxdn_skip 2)
+                set(_nxdn_expect 47)
             else()
                 set(_nxdn_mode -fi)
+                set(_nxdn_skip 1)
+                set(_nxdn_expect 48)
             endif()
             add_test(
                 NAME DECODE_IQ_NXDN${_nxdn_rate}_SYNTH_SYMBOLS
@@ -25154,14 +25227,34 @@ if(DSD_HAS_RADIO)
                     ${CMAKE_CURRENT_SOURCE_DIR}/symbol_capture_check.py
                     $<TARGET_FILE:dsd-neo>
                     ${_DSD_NEO_IQ_FIXTURE_DIR}/nxdn${_nxdn_rate}_synth.iq.json
-                    --mode=${_nxdn_mode} --frame 192 --sync 10 --skip-frames 3
-                    --min-clean 0.99
+                    --mode=${_nxdn_mode} --frame 192 --sync 10 --skip-frames
+                    ${_nxdn_skip} --min-clean 1.0 --expect-frames
+                    ${_nxdn_expect}
             )
             set_tests_properties(
                 DECODE_IQ_NXDN${_nxdn_rate}_SYNTH_SYMBOLS
                 PROPERTIES LABELS "iq-decode" TIMEOUT 120
             )
         endforeach()
+        # Issue #1055: three NXDN48 transmissions after carrier, under receiver noise 40 dB down
+        # (nxdn48_reacquire_synth, tools/build_iq_fixtures.py), each acquired on its first frame's word with the grid
+        # several samples off. Every frame but each transmission's last is checked: before the fix the first frames of
+        # the first two read 50 and 59 symbol errors; with the word measured but the slicer left as the FSW set it, 11
+        # and 19.
+        add_test(
+            NAME DECODE_IQ_NXDN48_REACQUIRE_SYMBOLS
+            COMMAND
+                ${Python3_EXECUTABLE}
+                ${CMAKE_CURRENT_SOURCE_DIR}/symbol_capture_check.py
+                $<TARGET_FILE:dsd-neo>
+                ${_DSD_NEO_IQ_FIXTURE_DIR}/nxdn48_reacquire_synth.iq.json
+                --mode=-fi --frame 192 --sync 10 --skip-frames 0 --min-clean 1.0
+                --expect-frames 21
+        )
+        set_tests_properties(
+            DECODE_IQ_NXDN48_REACQUIRE_SYMBOLS
+            PROPERTIES LABELS "iq-decode" TIMEOUT 120
+        )
     endif()
     # A call after a scan retune (issue #572): 7.5 s of noise_floor on one channel, the RETUNE, MUTE,
     # RESET and MUTE a real scan retune records, then all of nxdn48 on the next channel
@@ -25172,6 +25265,17 @@ if(DSD_HAS_RADIO)
         nxdn48_after_retune
         -fi
         "Src=901"
+    )
+    # nxdn48_synth with a RETUNE and RESET where its second frame starts (issue #1055): the restarted
+    # symbol's samples count towards the raw history that frame's FSW is measured on, so it is
+    # measured and every frame after the reset decodes its SACCH ("PF X/4" is a SACCH CRC failure).
+    dsd_neo_add_iq_decode_test(
+        DECODE_IQ_NXDN48_RESET_SYMBOLS
+        nxdn48_reset_synth
+        -fi
+        "RAN 01"
+        "PF X/4"
+        47
     )
     # --iq-info reads the fixture's version 2 sidecar, counts its event timeline and finds it
     # replayable, with no warning. It prints and exits before the --iq-replay the helper adds runs.

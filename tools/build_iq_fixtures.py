@@ -771,6 +771,36 @@ YSF_REACQUIRE_FRAMES = 3
 YSF_REACQUIRE_SEED = 1034
 YSF_REACQUIRE_GAP_S = 0.15
 YSF_REACQUIRE_NOISE_SEED = 71034
+#
+# nxdn48_reacquire_synth (issue #1055) is NXDN48_REACQUIRE_TRANSMISSIONS NXDN48 transmissions of NXDN48_REACQUIRE_FRAMES RDCH voice frames of the
+# same generator (payloads drawn in turn from one generator seeded NXDN48_REACQUIRE_SEED), NXDN48_REACQUIRE_LEAD_S of
+# unmodulated carrier before the first, NXDN48_REACQUIRE_GAP_S between them and after the second, the whole signal
+# NXDN48_REACQUIRE_DELAY samples late and under receiver noise NXDN48_REACQUIRE_SNR_DB below the carrier in the 6.25 kHz
+# channel (seed NXDN48_REACQUIRE_NOISE_SEED). NXDN48's crossing loop slips only on a crossing 7..14 twentieths into a
+# symbol, so the hunt leaves the grid anywhere in its dead band; here it acquires each transmission on its first frame's
+# word with the grid several samples off, and that frame was read there (about 50 and 60 symbol errors) until the word
+# was measured on the matched filter's raw history. Moved, the frame still read 10-20 inner symbols as outer, with the
+# slicer warm-started from the word as read off the grid, until the slicer was set again from the frame's LICH.
+# <name>.dibits holds one line per transmission.
+NXDN48_REACQUIRE_NAME = "nxdn48_reacquire_synth"
+NXDN48_REACQUIRE_TRANSMISSIONS = 3
+NXDN48_REACQUIRE_FRAMES = 8
+NXDN48_REACQUIRE_SEED = 5500
+NXDN48_REACQUIRE_NOISE_SEED = 7000
+NXDN48_REACQUIRE_DELAY = 0.5
+NXDN48_REACQUIRE_LEAD_S = 0.1
+NXDN48_REACQUIRE_GAP_S = 0.15
+NXDN48_REACQUIRE_SNR_DB = 40.0
+#
+# nxdn48_reset_synth (issue #1055) is nxdn48_synth's data, shared, with a RETUNE and a RESET at the start of its
+# NXDN48_RESET_AT_FRAME'th frame, as a retune or replay reset taken while the hunt reads: the stream restarts inside the
+# symbol being read, and that frame's FSW is the first word on the new stream. The samples the restarted symbol took
+# were not counted towards the raw history the word is measured on, so the word was not measured and the frame, the
+# one after it too, read where the hunt left the grid.
+NXDN48_RESET_NAME = "nxdn48_reset_synth"
+NXDN48_RESET_DATA = "nxdn48_synth"
+NXDN48_RESET_AT_FRAME = 1
+NXDN48_FRAME_SYMBOLS = 192
 M17_SYNTH_DST = "N0CALL"
 M17_SYNTH_SRC = "LSF-FIRST"
 M17_SYNTH_TYPE = 0x0005  # stream, voice, no encryption, CAN 0
@@ -2038,10 +2068,10 @@ def nxdn_frame_bits(part, rng):
     return bits + interleaved + rng.integers(0, 2, 288).tolist()
 
 
-def nxdn_levels(frames, outer_sync=False):
+def nxdn_levels(frames, outer_sync=False, seed=NXDN_SEED):
     """The symbol levels of the generator's first frames, 192 a frame at either rate (also the I/Q fixtures
-    nxdn96_synth and nxdn48_synth)."""
-    rng = np.random.default_rng(NXDN_SEED)
+    nxdn96_synth and nxdn48_synth; nxdn48_reacquire_synth with seeds of its own)."""
+    rng = np.random.default_rng(seed)
     signs = nxdn_scrambler_signs()
     levels = []
     for frame in range(frames):
@@ -2308,6 +2338,78 @@ def ysf_reacquire_samples():
         transmissions.append(levels)
     parts.append(hold(parts[-1][-1], YSF_ACQUIRE_HOLD_S))
     return np.concatenate(parts), transmissions
+
+
+def fractional_delay(samples, delay):
+    """@p samples @p delay samples later, by a linear phase across the spectrum (the circular wrap lands in the carrier
+    held at the ends)."""
+    if delay == 0.0:
+        return samples
+    freqs = np.fft.fftfreq(len(samples))
+    return np.fft.ifft(np.fft.fft(samples) * np.exp(-2j * math.pi * freqs * delay))
+
+
+def nxdn48_reacquire_samples(seed=NXDN48_REACQUIRE_SEED, noise_seed=NXDN48_REACQUIRE_NOISE_SEED,
+                             delay=NXDN48_REACQUIRE_DELAY, frames=NXDN48_REACQUIRE_FRAMES):
+    """nxdn48_reacquire_synth's transmissions and their levels (see NXDN48_REACQUIRE_NAME)."""
+    rng = np.random.default_rng(seed)
+    signs = nxdn_scrambler_signs()
+    parts = [np.ones(int(NXDN48_REACQUIRE_LEAD_S * SAMPLE_RATE_HZ), complex)]
+    transmissions = []
+    for _ in range(NXDN48_REACQUIRE_TRANSMISSIONS):
+        levels = np.concatenate(
+            [bits_to_levels(nxdn_frame_bits(frame % 4, rng)) * signs for frame in range(frames)]
+        )
+        samples = fm_from_levels(levels, 2400, nxdn_response(2400), 1050.0)
+        # The carrier's phase runs on from the hold before it, and on into the hold after it.
+        parts += [samples * np.conj(samples[0]) * parts[-1][-1], np.ones(int(NXDN48_REACQUIRE_GAP_S * SAMPLE_RATE_HZ), complex)]
+        parts[-1] = parts[-1] * parts[-2][-1]
+        transmissions.append(levels)
+    signal = fractional_delay(np.concatenate(parts), delay)
+    noise_power = 10 ** (-NXDN48_REACQUIRE_SNR_DB / 10.0) * (SAMPLE_RATE_HZ / 6250.0)
+    noise_rng = np.random.default_rng(noise_seed)
+    noise = math.sqrt(noise_power / 2.0) * (noise_rng.standard_normal(len(signal)) + 1j * noise_rng.standard_normal(len(signal)))
+    return SLICER_SYNTH_AMPLITUDE * (signal + noise), transmissions
+
+
+def build_nxdn48_reacquire_synth(out_dir, **params):
+    """Write nxdn48_reacquire_synth and its dibits, one line per transmission (see NXDN48_REACQUIRE_NAME)."""
+    level_to_dibit = {level: dibit for dibit, level in DPMR_DIBIT_TO_LEVEL.items()}
+    samples, transmissions = nxdn48_reacquire_samples(**params)
+    written = write_fixture(out_dir, NXDN48_REACQUIRE_NAME, samples, normalize=False)
+    lines = ["".join(str(level_to_dibit[float(level)]) for level in levels) for levels in transmissions]
+    text = "\n".join(lines) + "\n"
+    with open(os.path.join(out_dir, NXDN48_REACQUIRE_NAME + ".dibits"), "w", encoding="ascii", newline="\n") as handle:
+        handle.write(text)
+    written += len(text)
+    print(f"{NXDN48_REACQUIRE_NAME:28s} synth   {written // 1024:6d} KiB")
+    return written
+
+
+def build_nxdn48_reset_synth(out_dir):
+    """Write nxdn48_reset_synth's sidecar on nxdn48_synth.iq (see NXDN48_RESET_NAME)."""
+    with open(os.path.join(out_dir, NXDN48_RESET_DATA + ".iq"), "rb") as handle:
+        payload = handle.read()
+    sps = SAMPLE_RATE_HZ // 2400
+    reset = {
+        "byte_offset": NXDN48_RESET_AT_FRAME * NXDN48_FRAME_SYMBOLS * sps * CU8_ALIGN_BYTES,
+        "center_frequency_hz": SIDECAR_DEFAULTS["center_frequency_hz"],
+        "capture_center_frequency_hz": SIDECAR_DEFAULTS["capture_center_frequency_hz"],
+        "sample_rate_hz": SAMPLE_RATE_HZ,
+        "reason": "frequency",
+    }
+    written = write_capture(
+        out_dir,
+        NXDN48_RESET_NAME,
+        payload,
+        data_file=NXDN48_RESET_DATA + ".iq",
+        version=2,
+        contains_retunes=True,
+        capture_retune_count=1,
+        events=(dict(reset, kind="RETUNE"), dict(reset, kind="RESET")),
+    )
+    print(f"{NXDN48_RESET_NAME:28s} reset   sidecar on {NXDN48_RESET_DATA}.iq")
+    return written
 
 
 def build_ysf_reacquire_synth(out_dir):
@@ -3809,6 +3911,7 @@ def derived_fixture_names():
         + [entry[0] for entry in M17_SYNTH]
         + [entry[0] for entry in SLICER_SYNTH]
         + [YSF_REACQUIRE_NAME]
+        + [NXDN48_REACQUIRE_NAME, NXDN48_RESET_NAME]
         + [P25_NO_HDU_SYNTH_NAME]
         + [entry[0] for entry in NFM_SYNTH]
         + [entry[0] for entry in AM_SYNTH]
@@ -3870,6 +3973,8 @@ def build_all_derived(out_dir, dmr_synth_gen, speech_synth_gen, cache):
     total += build_m17_synth(out_dir)
     total += build_slicer_synth(out_dir)
     total += build_ysf_reacquire_synth(out_dir)
+    total += build_nxdn48_reacquire_synth(out_dir)
+    total += build_nxdn48_reset_synth(out_dir)
     total += build_p25_no_hdu_synth(out_dir)
     total += build_tetra_synth(out_dir)
     total += build_tetra_gap(out_dir)

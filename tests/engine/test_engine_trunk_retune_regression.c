@@ -54,6 +54,7 @@
 #include "dsd-neo/platform/platform.h"
 #include "dsd-neo/platform/sockets.h"
 #include "dsd-neo/platform/threading.h"
+#include "dsd-neo/platform/timing.h"
 #include "dsd-neo/runtime/trunk_tuning_hooks.h"
 #include "manual_tune_pending.h"
 #include "scan_analog_internal.h"
@@ -2048,14 +2049,47 @@ tune_entry(int entry, dsd_opts* opts, dsd_state* state, uint64_t* scan_request) 
 }
 
 /*
+ * Issue #1037: the I/Q replay's refusal of a tune is a diagnostic. After a decoded line left open (the P25 channel map
+ * line ends in "MHz" with no newline) it starts a line of its own, where it used to run into the frequency. Run first:
+ * the notice is said at most once a second, and this is the first.
+ */
+static void
+test_iq_replay_tune_notice_starts_its_own_line(void) {
+    static const char kOpen[] = "  P25 FREQ: map ch=0x00AB -> 853.137500 MHz";
+    static const char kWant[] =
+        "  P25 FREQ: map ch=0x00AB -> 853.137500 MHz\nNOTICE: Retune ignored during IQ replay.\n";
+    dsd_opts* opts = calloc(1, sizeof(*opts));
+    dsd_state* state = calloc(1, sizeof(*state));
+    assert(opts && state);
+    opts->audio_in_type = AUDIO_IN_RTL;
+    DSD_SNPRINTF(opts->audio_in_dev, sizeof opts->audio_in_dev, "%s", "iqreplay:capture.iq.json");
+    dsd_test_capture_stderr cap;
+    assert(dsd_test_capture_stderr_begin(&cap, "iq_replay_tune_notice") == 0);
+    DSD_FPRINTF(stderr, "%s", kOpen);
+    const dsd_trunk_tune_result got = dsd_engine_trunk_tune_to_freq_request(opts, state, 852000000, 10, 0U);
+    assert(dsd_test_capture_stderr_end(&cap) == 0);
+    char err[1024];
+    assert(dsd_test_capture_stderr_read(&cap, err, sizeof err) == 0);
+    if (got != DSD_TRUNK_TUNE_RESULT_DEFERRED || strcmp(err, kWant) != 0) {
+        DSD_FPRINTF(stderr, "IQ replay tune notice: result %d, \"%s\"\n", (int)got, err);
+    }
+    assert(got == DSD_TRUNK_TUNE_RESULT_DEFERRED);
+    assert(strcmp(err, kWant) == 0);
+    free(state);
+    free(opts);
+}
+
+/*
  * Issue #947: the notice a tune of a fixed live stream logs names it through its words (dsd_fixed_stream_words_of());
- * for the I/Q stream it is the whole line it printed before. Run first: the notice is said at most once a second.
+ * for the I/Q stream it is the whole line it printed before. Run second: the notice is said at most once a second, so
+ * this waits out the second the replay notice above began.
  */
 static void
 test_fixed_stream_tune_notice_keeps_the_iq_stream_wording(void) {
     dsd_opts* opts = calloc(1, sizeof(*opts));
     dsd_state* state = calloc(1, sizeof(*state));
     assert(opts && state);
+    dsd_sleep_ms(1100U);
     opts->audio_in_type = AUDIO_IN_RTL;
     DSD_SNPRINTF(opts->audio_in_dev, sizeof opts->audio_in_dev, "%s", "iqtcp:127.0.0.1:5000:240k:cs16");
     dsd_test_capture_stderr cap;
@@ -3716,6 +3750,7 @@ main(void) {
     /* The tune stamps trunk_tuning.c writes are decode time: hold it still, the real clocks untouched. */
     dsd_decode_clock_use_test(1234500000000ULL);
 
+    test_iq_replay_tune_notice_starts_its_own_line();
     test_fixed_stream_tune_notice_keeps_the_iq_stream_wording();
     test_backend_tune_updates_center_freq_cache();
     test_backend_tune_refuses_past_the_tuner_limit();

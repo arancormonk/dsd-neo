@@ -643,6 +643,24 @@ dsd_call_snapshot_algorithm(const dsd_call_snapshot* call, uint8_t* alg) {
     return 1;
 }
 
+/**
+ * The algorithm a display shows for the call (issue #1063): 1 with @p alg (may be NULL) set to the ALG ID the message
+ * naming the call's key ID named, where it names one (dsd_call_snapshot_key_id(), dsd_call_snapshot::evidence_alg), so a
+ * key ID is never shown beside another cipher's ALG ID; else the algorithm in use (dsd_call_snapshot_algorithm()). The
+ * record's working ALG ID changes only when a checked LC or PI publishes it, so it can lag a late-entry identifier or
+ * a vendor LC that named a new pair. Display only: key choice and availability read the algorithm in use.
+ */
+static inline int
+dsd_call_snapshot_shown_algorithm(const dsd_call_snapshot* call, uint8_t* alg) {
+    if (call && call->evidence_alg != 0U && dsd_call_snapshot_key_id(call, NULL) != 0) {
+        if (alg) {
+            *alg = call->evidence_alg;
+        }
+        return 1;
+    }
+    return dsd_call_snapshot_algorithm(call, alg);
+}
+
 static inline int
 dsd_call_snapshot_source_zero_checked(const dsd_call_snapshot* call) {
     return call != NULL && call->source_zero_checked != 0U && call->ota_source_id == 0U;

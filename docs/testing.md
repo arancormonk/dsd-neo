@@ -1142,10 +1142,13 @@ V/D mode 2 frames (RRC 0.2, 2700 Hz), at half full scale and with no noise. Both
 FSW two, the frame sync seven); the decoder set its slicer from them as if every symbol were outer and read each frame
 at the phase the hunt's crossing loop left on the word. Each NXDN fixture carries the dibits it sent in
 `<name>.dibits` ('0' +1, '1' +3, '2' -1, '3' -3), and `tests/symbol_capture_check.py` compares them with the
-decoder's `-c` symbol capture: `DECODE_IQ_NXDN96_SYNTH_SYMBOLS` and `DECODE_IQ_NXDN48_SYNTH_SYMBOLS` need 99 % of the
-frames after acquisition (the first three) and before the last (whose end the clip cuts out of the filters) clean
-outside the FSW, which the hunt records by sign only. Before the fix 7 (NXDN96) and 33 (NXDN48) of those 46 frames read
-clean, after it all 46. `DECODE_IQ_YSF_SYNTH` needs 19 of the 20 FICHs; 9 passed before the fix, 20 after it. The
+decoder's `-c` symbol capture: `DECODE_IQ_NXDN96_SYNTH_SYMBOLS` and `DECODE_IQ_NXDN48_SYNTH_SYMBOLS` need every frame
+from the first the decoder reads to the last but one (whose end the clip cuts out of the filters) clean outside the
+FSW, which the hunt records by sign only. NXDN48's hunt accepts on a second FSW hit, so frame 0 is the hunt's and frame
+1 the first read (`--skip-frames 1 --expect-frames 48`); NXDN96 reads frame 2 first (`--skip-frames 2
+--expect-frames 47`). Before the #834 fix 7 (NXDN96) and 33 (NXDN48) of the 46 frames after the first three read clean,
+after it all 46. NXDN48's frames 1 and 2 still read 51 and 6 symbol errors, on the grid the hunt's crossing loop left a
+third of a symbol off, until issue #1055 measured the word that acquires on the matched filter's raw history. `DECODE_IQ_YSF_SYNTH` needs 19 of the 20 FICHs; 9 passed before the fix, 20 after it. The
 checker needs only the Python standard library and registers when CTest finds Python 3.
 
 `ysf_acquire_synth` (58 kB, `SLICER_SYNTH`, issue #938) is five frames of the same YSF generator (payload seed 901)
@@ -1176,6 +1179,21 @@ one line per transmission, which `tests/symbol_capture_check.py` aligns one afte
 `DECODE_IQ_YSF_REACQUIRE_SYMBOLS` checks the first frame of each (`--skip-frames 0 --check-frames 1
 --expect-frames 2`): 48 and 35 symbol errors before the fix, none after it; a build that measured only unfiltered
 words still read the second with 35. GCC and clang at `-O0` and at `-O2 -ffast-math` read both fixtures alike.
+
+`nxdn48_reacquire_synth` (237 kB, `NXDN48_REACQUIRE_NAME`, issue #1055) is three NXDN48 transmissions of eight RDCH
+voice frames of the NXDN generator (payloads drawn in turn from one generator), after 0.1 s of carrier and 0.15 s apart,
+the whole signal half a sample late and under receiver noise 40 dB below the carrier in the 6.25 kHz channel. The hunt
+acquires each transmission on its first frame's word with the grid several samples off, where NXDN48's crossing loop
+left it. `DECODE_IQ_NXDN48_REACQUIRE_SYMBOLS` checks every frame but each transmission's last (`--skip-frames 0
+--expect-frames 21`): before the fix the first frames of the first two transmissions read 50 and 59 symbol errors; a
+build that moved the grid but kept the slicer the FSW set read 11 and 19 there (inner symbols as outer), and the fix
+none. GCC and clang at `-O0` and at `-O2 -ffast-math` read it, `nxdn48_synth` and `nxdn96_synth` alike.
+
+`nxdn48_reset_synth` (a sidecar on `nxdn48_synth.iq`, `NXDN48_RESET_NAME`, issue #1055) puts a RETUNE and a RESET where
+`nxdn48_synth`'s second frame starts, so the stream restarts inside the symbol the hunt is reading and that frame's FSW
+is the first word on the new stream. `DECODE_IQ_NXDN48_RESET_SYMBOLS` requires 47 decoded SACCH lines and no SACCH CRC
+failure: when the restarted symbol's samples did not count towards the raw history, the word was not measured and the
+two frames after the reset failed their SACCH (45).
 
 `DECODE_IQ_DSTAR_AUTO_HUNT` and `DECODE_IQ_P25P2_CC_AUTO_HUNT` assert on an `SPS hunt:` rotation line rather than a
 decoded payload. The `dstar` (4 s) and `p25p2_cc` (2 s) fixtures are shorter than one full hunt rotation (~6 s at
@@ -2949,7 +2967,8 @@ A diagnostic never starts on the end of a half-printed stderr line, and every ot
   `-Z` retune line) and `M17_STATE_DISPATCH` (the LSF line) hold the rest at unit level.
 - `CONSOLE_LINE_CHECK` (`tests/console_line_check.cmake`, radio builds) replays I/Q fixtures through the CLI in a fresh
   folder with no config and looks for exact bytes on the real stderr: the DMR capture close starts its own line after
-  `Sync: +DMR  ` as often as the capture closes; M17's ` CAN: 7 DST: BROADCAST SRC: N0CALL Voice (3200bps)` stays one
+  `Sync: +DMR  ` as often as the capture closes; on `p25p1_cqpsk_cc` with `-T` every `NOTICE: Retune ignored during IQ
+  replay.` starts a line (none runs into the `P25 FREQ: map ... MHz` line); M17's ` CAN: 7 DST: BROADCAST SRC: N0CALL Voice (3200bps)` stays one
   line; `-F`'s colour lead-ins stay `NOTICE: ` + colour + `NOTICE: ...`, with the colour sequences built from the
   `COLORSLOGS` option, so a `-DCOLORSLOGS=OFF` configure checks the plain form. `PLAYBACK_OUTCOME` adds the playback
   rows: each diagnostic after an open payload or metadata line (a missing file, the cut-short warning, a malformed
@@ -2968,7 +2987,16 @@ A diagnostic never starts on the end of a half-printed stderr line, and every ot
   `rf_clip -f1 -mq`, `tetra_dmo_call_synth_72k -fT` and `p25p2_cc -f2`, each with and without `-Z`. The expected
   stream is the earlier build's bytes with exactly those insertions; stdout and stderr must then match byte for byte,
   and a row whose two runs of one build differ fails as inconclusive. On Windows the separator is a `\n` the C runtime
-  writes as CRLF in text mode.
+  writes as CRLF in text mode. The migration of the audited direct diagnostics (`DSD_DIAG_FPRINTF()`) adds a row,
+  `-f1 -mq -T` on `p25p1_cqpsk_cc` (each `MHzNOTICE: Retune ignored during IQ replay.` gains a newline after `MHz`, at
+  least once), and the rows above must then show no change at all. That row's `[P25 SM]` lines and what the notice
+  follows depend on when the trunking watchdog's real-time beat lands (`-T` replay is outside the replay determinism
+  guarantee): run the gate on an idle machine, where its two runs per build match; under heavy load it can come out
+  inconclusive, and is run again, never dropped. `P25_P1_TDU` checks the sync error's bytes from a closed and an open
+  line, `IO_UDP_BIND` a refused bind's `ERROR on binding UDP Port: <reason>` after an open line,
+  `ENGINE_TRUNK_RETUNE_REGRESSION` the replay refusal's exact bytes after an open `... MHz` line (the first,
+  unthrottled notice of the run, so no watchdog order is involved), and `CORE_STRAIGHT_KEYSTREAM_VALIDATION` the
+  straight XOR load notice after an open line, its parts on one line.
 - `tests/runtime/bench_console_line.c` (`dsd-neo_bench_console_line`, opt-in, built as `docs/dsp-benchmarking.md`
   describes) times `DSD_FPRINTF(stderr, ...)` and `LOG_INFO()` into the null device or a file (`--sink`): `-Z`
   fragments, short lines, logger lines, 1023-, 1024- and 2048-byte prints and four threads printing fragments, as CPU

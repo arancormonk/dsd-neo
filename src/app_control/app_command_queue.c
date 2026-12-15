@@ -950,9 +950,15 @@ apply_cmd_key_management_block_keys(dsd_opts* opts, dsd_state* state, const stru
 
 typedef void (*UiStreamKeyLoaderFn)(dsd_state* state, const char* input, int show_keys);
 
+enum {
+    /* The longest stream-key value any of the six takes, in characters (the API's limits, docs/api.md). */
+    UI_STREAM_KEY_TEXT_MAX = 255,
+};
+
 struct UiStreamKeyLoaderEntry {
     int cmd_id;
-    size_t payload_cap;
+    size_t max_len; /* characters, the NUL not counted */
+    const char* name;
     UiStreamKeyLoaderFn fn;
 };
 
@@ -972,34 +978,126 @@ ui_load_anytone_bp_key(dsd_state* state, const char* input, int show_keys) {
     DSD_SECURE_ZERO(local, sizeof local);
 }
 
+/* The six stream keys, named as their status lines and refusals name them. */
+static const struct UiStreamKeyLoaderEntry k_ui_stream_keys[] = {
+    {DSD_APP_CMD_KEY_TYT_AP_SET, UI_STREAM_KEY_TEXT_MAX, "TYT AP keystream", tyt_ap_pc4_keystream_creation},
+    {DSD_APP_CMD_KEY_RETEVIS_RC2_SET, UI_STREAM_KEY_TEXT_MAX, "Retevis AP keystream", retevis_rc2_keystream_creation},
+    {DSD_APP_CMD_KEY_TYT_EP_SET, UI_STREAM_KEY_TEXT_MAX, "TYT EP keystream", tyt_ep_aes_keystream_creation},
+    {DSD_APP_CMD_KEY_KEN_SCR_SET, 127U, "Kenwood scrambler keystream", ui_load_ken_scrambler_key},
+    {DSD_APP_CMD_KEY_ANYTONE_BP_SET, 127U, "Anytone BP keystream", ui_load_anytone_bp_key},
+    {DSD_APP_CMD_KEY_XOR_SET, UI_STREAM_KEY_TEXT_MAX, "XOR keystream", straight_mod_xor_keystream_creation},
+};
+
+static const struct UiStreamKeyLoaderEntry*
+ui_stream_key_entry(int cmd_id) {
+    for (size_t i = 0U; i < sizeof k_ui_stream_keys / sizeof k_ui_stream_keys[0]; i++) {
+        if (k_ui_stream_keys[i].cmd_id == cmd_id) {
+            return &k_ui_stream_keys[i];
+        }
+    }
+    return NULL;
+}
+
+typedef enum {
+    UI_STREAM_KEY_WHOLE = 0,
+    UI_STREAM_KEY_EMPTY,
+    UI_STREAM_KEY_TOO_LONG,
+    UI_STREAM_KEY_MALFORMED,
+} ui_stream_key_payload;
+
+/* A stream key's payload is one whole value or nothing (issue #1037): not cut short by the queue (nor marked so), one
+   character at least and @p max_len at most, one string, its first NUL the payload's last byte, and not blanks alone. A prefix of
+   anything else would load a key nobody sent; an empty value would load an all-zero key or drop the one loaded. */
+static ui_stream_key_payload
+ui_stream_key_payload_check(const struct dsd_app_command* c, size_t max_len) {
+    if (c->payload_truncated) {
+        return UI_STREAM_KEY_MALFORMED;
+    }
+    if (c->n == 0U || (c->n == 1U && c->data[0] == '\0')) {
+        return UI_STREAM_KEY_EMPTY;
+    }
+    if (c->n < 2U) {
+        return UI_STREAM_KEY_MALFORMED; /* one character and no terminator */
+    }
+    if (c->n > max_len + 1U) {
+        return UI_STREAM_KEY_TOO_LONG;
+    }
+    const void* nul = memchr(c->data, '\0', c->n);
+    if (nul != (const void*)&c->data[c->n - 1U]) {
+        return UI_STREAM_KEY_MALFORMED;
+    }
+    /* Blanks alone are no key: an empty value, which would load an all-zero key or drop the one loaded. */
+    for (size_t i = 0U; i + 1U < c->n; i++) {
+        if (!strchr(" \t\n\v\f\r", c->data[i])) {
+            return UI_STREAM_KEY_WHOLE;
+        }
+    }
+    return UI_STREAM_KEY_EMPTY;
+}
+
+/* The refusal's toast, which names the key and never the value. Returns UI_CMD_APPLY_INVALID_PAYLOAD. */
+static int
+ui_stream_key_refuse(dsd_state* state, const struct UiStreamKeyLoaderEntry* key, ui_stream_key_payload why) {
+    if (why == UI_STREAM_KEY_TOO_LONG) {
+        ui_set_toast(state, 5, "Refused: %s -> longer than %zu characters; key unchanged", key->name, key->max_len);
+    } else {
+        ui_set_toast(state, 5, "Refused: %s -> %s; key unchanged", key->name,
+                     why == UI_STREAM_KEY_EMPTY ? "empty value" : "malformed request");
+    }
+    return UI_CMD_APPLY_INVALID_PAYLOAD;
+}
+
+/* Whether @p key is loaded: its own flag, which its loader sets on success and clears when it rejects the value. */
+static int
+ui_stream_key_loaded(const dsd_state* state, const struct UiStreamKeyLoaderEntry* key) {
+    switch (key->cmd_id) {
+        case DSD_APP_CMD_KEY_TYT_AP_SET: return state->tyt_ap != 0;
+        case DSD_APP_CMD_KEY_RETEVIS_RC2_SET: return state->retevis_ap != 0;
+        case DSD_APP_CMD_KEY_TYT_EP_SET: return state->tyt_ep != 0;
+        case DSD_APP_CMD_KEY_KEN_SCR_SET: return state->ken_sc != 0;
+        case DSD_APP_CMD_KEY_ANYTONE_BP_SET: return state->any_bp != 0;
+        case DSD_APP_CMD_KEY_XOR_SET: return state->straight_ks != 0;
+        default: return 0;
+    }
+}
+
 static int
 apply_cmd_key_management_stream_keys(const dsd_opts* opts, dsd_state* state, const struct dsd_app_command* c) {
-    static const struct UiStreamKeyLoaderEntry entries[] = {
-        {DSD_APP_CMD_KEY_TYT_AP_SET, 256U, tyt_ap_pc4_keystream_creation},
-        {DSD_APP_CMD_KEY_RETEVIS_RC2_SET, 256U, retevis_rc2_keystream_creation},
-        {DSD_APP_CMD_KEY_TYT_EP_SET, 256U, tyt_ep_aes_keystream_creation},
-        {DSD_APP_CMD_KEY_KEN_SCR_SET, 128U, ui_load_ken_scrambler_key},
-        {DSD_APP_CMD_KEY_ANYTONE_BP_SET, 128U, ui_load_anytone_bp_key},
-        {DSD_APP_CMD_KEY_XOR_SET, 256U, straight_mod_xor_keystream_creation},
-    };
     if (!opts || !state || !c) {
         return 0;
     }
-
-    for (size_t i = 0U; i < sizeof entries / sizeof entries[0]; i++) {
-        if (entries[i].cmd_id == c->id) {
-            /* Zeroed up front: an empty payload copies nothing, and the wipe below covers the whole buffer either
-             * way, so it should never be handed bytes nothing wrote. */
-            char s[256] = {0};
-            if (ui_cmd_copy_payload_string(c, s, entries[i].payload_cap)) {
-                entries[i].fn(state, s, opts->show_keys);
-                dsd_enc_lockout_bump_key_epoch(state);
-            }
-            DSD_SECURE_ZERO(s, sizeof s);
-            return 1;
-        }
+    const struct UiStreamKeyLoaderEntry* key = ui_stream_key_entry(c->id);
+    if (!key) {
+        return 0;
     }
-    return 0;
+    const ui_stream_key_payload why = ui_stream_key_payload_check(c, key->max_len);
+    if (why != UI_STREAM_KEY_WHOLE) {
+        return ui_stream_key_refuse(state, key, why); /* no loader runs, and the key epoch stays */
+    }
+    char s[UI_STREAM_KEY_TEXT_MAX + 1] = {0};
+    DSD_MEMCPY(s, c->data, c->n); /* n <= max_len + 1 <= sizeof s, its NUL included */
+    key->fn(state, s, opts->show_keys);
+    dsd_enc_lockout_bump_key_epoch(state);
+    DSD_SECURE_ZERO(s, sizeof s);
+    /* Every whole value gets its own outcome message, which replaces an earlier refusal on every frontend. */
+    if (ui_stream_key_loaded(state, key)) {
+        ui_set_toast(state, 3, "Applied: %s loaded", key->name);
+    } else {
+        ui_set_toast(state, 5, "Failed: %s not loaded (see log)", key->name);
+    }
+    return UI_CMD_APPLY_COMPLETED;
+}
+
+/* A stream-key command the drain dropped for its empty payload (ui_cmd_payload_is_valid()) is refused as the handler
+   refuses an empty value, toasted. Returns 1 for one of the six keys, else 0. */
+static int
+ui_stream_key_refuse_dropped(dsd_state* state, const struct dsd_app_command* c) {
+    const struct UiStreamKeyLoaderEntry* key = ui_stream_key_entry(c->id);
+    if (!key) {
+        return 0;
+    }
+    (void)ui_stream_key_refuse(state, key, ui_stream_key_payload_check(c, key->max_len));
+    return 1;
 }
 
 static int
@@ -1020,14 +1118,18 @@ apply_cmd_key_management(dsd_opts* opts, dsd_state* state, const struct dsd_app_
     if (!c) {
         return 0;
     }
-    if (apply_cmd_key_management_basic(opts, state, c)) {
-        return 1;
+    /* Each group's result as it gave it: a stream key's refusal is an invalid payload, not a completion. */
+    int r = apply_cmd_key_management_basic(opts, state, c);
+    if (r) {
+        return r;
     }
-    if (apply_cmd_key_management_block_keys(opts, state, c)) {
-        return 1;
+    r = apply_cmd_key_management_block_keys(opts, state, c);
+    if (r) {
+        return r;
     }
-    if (apply_cmd_key_management_stream_keys(opts, state, c)) {
-        return 1;
+    r = apply_cmd_key_management_stream_keys(opts, state, c);
+    if (r) {
+        return r;
     }
     return apply_cmd_key_management_m17(state, c);
 }
@@ -13894,6 +13996,33 @@ ui_forget_saved_input_off_replay(const dsd_opts* opts, dsd_state* state) {
     }
 }
 
+/* A command whose payload does not have its id's shape, dropped before any handler: each retained result is answered as
+   invalid. A stream key's empty value is refused as its handler refuses one, toasted and published as an applied
+   command is, so every frontend shows the refusal (issue #1037). Wipes @p cmd. */
+static void
+ui_cmd_drop_invalid(const dsd_opts* opts, dsd_state* state, struct dsd_app_command* cmd) {
+    tg_export_publish_result(cmd, UI_CMD_APPLY_INVALID_PAYLOAD, NULL);
+    dsd_app_publish_decryption_result(cmd, DSD_APP_KEY_INVALID);
+    dsd_app_scan_list_publish_result(cmd, DSD_APP_SCAN_LIST_SET_INVALID, state);
+    dsd_app_dmr_channel_publish_result(cmd, DSD_APP_DMR_CHANNEL_SET_INVALID, state);
+    dsd_app_recording_command_resolved(recording_command_id(cmd), DSD_APP_RECORDING_COMMAND_FAILED);
+    if (dsd_app_recording_command_tracked(recording_command_id(cmd))) {
+        /* Its failure shows in the next view, as an applied command's outcome does. */
+        dsd_telemetry_publish_opts_snapshot(opts);
+    }
+    if (ui_stream_key_refuse_dropped(state, cmd)) {
+#ifdef DSD_NEO_TEST_HOOKS
+        g_test_last_result = UI_CMD_APPLY_INVALID_PAYLOAD;
+#endif
+        dsd_telemetry_publish_opts_snapshot(opts);
+        if (state) {
+            dsd_telemetry_publish_snapshot(state);
+        }
+        ui_request_redraw_if_published();
+    }
+    DSD_SECURE_ZERO(cmd, sizeof *cmd);
+}
+
 int
 dsd_app_drain_cmds(dsd_opts* opts, dsd_state* state) {
     int n_applied = 0;
@@ -13934,16 +14063,7 @@ dsd_app_drain_cmds(dsd_opts* opts, dsd_state* state) {
            effect before this command can start the stream again. */
         dsd_app_take_capture_stopped(opts, state);
         if (!ui_cmd_payload_is_valid(&cmd)) {
-            tg_export_publish_result(&cmd, UI_CMD_APPLY_INVALID_PAYLOAD, NULL);
-            dsd_app_publish_decryption_result(&cmd, DSD_APP_KEY_INVALID);
-            dsd_app_scan_list_publish_result(&cmd, DSD_APP_SCAN_LIST_SET_INVALID, state);
-            dsd_app_dmr_channel_publish_result(&cmd, DSD_APP_DMR_CHANNEL_SET_INVALID, state);
-            dsd_app_recording_command_resolved(recording_command_id(&cmd), DSD_APP_RECORDING_COMMAND_FAILED);
-            if (dsd_app_recording_command_tracked(recording_command_id(&cmd))) {
-                /* Its failure shows in the next view, as an applied command's outcome does. */
-                dsd_telemetry_publish_opts_snapshot(opts);
-            }
-            DSD_SECURE_ZERO(&cmd, sizeof cmd);
+            ui_cmd_drop_invalid(opts, state, &cmd);
             n_applied++;
             continue;
         }
@@ -14050,5 +14170,20 @@ dsd_app_command_test_tail_padding_cleared(void) {
     int clear = command_bytes_zero(c->data + c->n, sizeof c->data - c->n);
     dsd_mutex_unlock(&g_mu);
     return clear;
+}
+
+int
+dsd_app_command_test_queue_marked_cut(int cmd_id, const void* payload, size_t payload_sz) {
+    ensure_mu_init();
+    dsd_mutex_lock(&g_mu);
+    if (!g_session_open || q_is_full_unlocked() || payload_sz > sizeof g_q[g_tail].data) {
+        dsd_mutex_unlock(&g_mu);
+        return 0;
+    }
+    ui_cmd_store_payload(&g_q[g_tail], cmd_id, payload, payload_sz);
+    g_q[g_tail].payload_truncated = 1U;
+    g_tail = (g_tail + 1) % DSD_APP_CMD_Q_CAP;
+    dsd_mutex_unlock(&g_mu);
+    return 1;
 }
 #endif
