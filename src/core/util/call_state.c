@@ -657,6 +657,7 @@ call_state_seed_reacquired_snapshot(dsd_call_snapshot* snapshot, const dsd_call_
         snapshot->source_zero_checked = previous->source_zero_checked;
         snapshot->source_absent = previous->source_absent;
         snapshot->ota_target_id = previous->ota_target_id;
+        snapshot->source_doubted = previous->source_doubted; // the same transmission (issue #1062)
         snapshot->policy_target_id = previous->policy_target_id;
     }
     DSD_MEMCPY(snapshot->source_text, previous->source_text, sizeof(snapshot->source_text));
@@ -1797,6 +1798,26 @@ dsd_call_state_note_source_verdict(dsd_state* state, uint8_t slot, uint64_t epoc
 }
 
 int
+dsd_call_state_note_source_doubt(dsd_state* state, uint8_t slot, uint64_t epoch, int doubted) {
+    if (!state || slot >= DSD_CALL_STATE_SLOT_COUNT || epoch == 0U) {
+        return -1;
+    }
+    dsd_call_state_ext* ext = dsd_call_state_ext_get(state, 0);
+    if (!ext) {
+        return 0;
+    }
+    dsd_call_state_ext_lock(ext);
+    dsd_call_snapshot* snapshot = &ext->calls.slots[slot];
+    if (snapshot->epoch != epoch) {
+        dsd_call_state_ext_unlock(ext);
+        return 0;
+    }
+    snapshot->source_doubted = (uint8_t)(doubted != 0);
+    dsd_call_state_ext_unlock(ext);
+    return 1;
+}
+
+int
 dsd_call_state_source_learnable(const dsd_state* state, const dsd_call_snapshot* call) {
     if (!state || !call || call->ota_source_id == 0U || call->ota_source_id > UINT32_MAX) {
         return 0;
@@ -1804,7 +1825,8 @@ dsd_call_state_source_learnable(const dsd_state* state, const dsd_call_snapshot*
     if (!DSD_SYNC_IS_P25(call->protocol)) {
         return 1;
     }
-    return call->source_checked != 0U && call->source_checked_id == (uint32_t)call->ota_source_id
+    return call->source_doubted == 0U && call->source_checked != 0U
+           && call->source_checked_id == (uint32_t)call->ota_source_id
            && call->source_checked_rx_gen == dsd_state_reception_generation(state);
 }
 

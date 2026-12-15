@@ -647,6 +647,34 @@ typedef struct {
     dsd_position_origin origin;
 } p25_p1_harris_gps_part_a;
 
+/**
+ * Where a P25 Phase 1 data unit stands (issue #1062): the symbol clock its sync and NID were read at, and the stream it
+ * was read on (the clock epoch, the carrier and the reception generation, dsd_state_reception_generation()), captured
+ * together as its decoder is entered.
+ */
+typedef struct dsd_p25p1_unit_place {
+    uint64_t clock;
+    uint64_t rx_gen;
+    uint32_t clock_epoch;
+    uint32_t carrier_seq;
+} dsd_p25p1_unit_place;
+
+/**
+ * A P25 Phase 1 voice user that requires a Source ID Extension (format $49: LCO 9, SF=1; TIA-102.AABF-D §7.3.1,
+ * §7.3.29, §7.3.32), waiting for
+ * it (issue #1062): the extension must be the next link control, so only the next LDU1's, one superframe on with the
+ * LDU2 between them read, can be it. Set by a hard-decoded LDU1 voice user whose accepted start left slot 0 on its own
+ * call with no source; taken and cleared by the next link control of any kind, and cleared by any data unit but an
+ * LDU1 or LDU2 (dispatch_p25p1.c), by an LDU1 whose link control is not decoded, and by an LDU2 out of place.
+ */
+typedef struct {
+    uint64_t call_epoch;        /* the call the voice user left open; 0: no request */
+    uint32_t target;            /* that call's target */
+    uint8_t kind;               /* that call's dsd_call_kind */
+    uint8_t ldu2_seen;          /* the LDU2 one data unit after the request's LDU1 was read */
+    dsd_p25p1_unit_place place; /* the requesting LDU1's */
+} dsd_p25p1_sidext_request;
+
 /** Fragments in one Kenwood NXDN talker alias, and the text octets they carry (the last two octets of fragment 4 are
  * not text). */
 #define NXDN_ALIAS_FRAGMENTS  4
@@ -2581,11 +2609,29 @@ struct dsd_state {
        outside call enrichment. A P25 alias is shown and kept only for its own call. */
     uint64_t generic_talker_alias_epoch[2];
     uint64_t generic_talker_alias_rx_gen[2];
-    /* The P25 Phase 1 call epoch whose last accepted voice-user link control named its source as a local address
-       (p25_p1_voice_user_local 1) or as one needing a Source ID Extension (0): a change between the two on one call is
-       another radio with the same number, whose alias is not the earlier one's. */
-    uint64_t p25_p1_voice_user_epoch;
+    /* The radio the last P25 Phase 1 voice-user link control whose start left its own call open named (or a Source ID
+       Extension filled), the call transmission it was named on (dsd_call_snapshot_transmission()), and whether it was
+       named as a local address (p25_p1_voice_user_local 1) or as one needing a Source ID Extension (0): the same number
+       named the other way on the same transmission is another radio, whose alias and pending L3Harris data are not the
+       earlier one's. Kept by transmission rather than call epoch, so a call reacquired after a sync loss still
+       compares it, and a new transmission never does (issue #1062). */
+    uint32_t p25_p1_voice_user_source;
+    uint64_t p25_p1_voice_user_transmission;
     uint8_t p25_p1_voice_user_local;
+    /* The P25 Phase 1 call transmission (dsd_call_snapshot_transmission()) whose talker is in doubt, 0 for none (issue
+       #1062): one that showed two radios under one call (the same number named locally and as needing a Source ID
+       Extension; a Source ID Extension naming a subscriber, other than the one that filled the call and its exact
+       repeats; any Tait FQ-SUID). For the rest of that transmission no two-part L3Harris GPS update and no multi-block
+       L3Harris or Motorola alias is assembled (its parts may be two radios'), and no voice user learns GPS evidence. A
+       header resets it with the transmission; the call's own learning mark (dsd_call_snapshot::source_doubted) lasts
+       for the epoch. */
+    uint64_t p25_p1_doubt_transmission;
+    /* The full SUID of the Source ID Extension that filled the call on the transmission p25_p1_suid_transmission (issue
+       #1062): only its exact repeats are the talker's own. */
+    uint64_t p25_p1_suid_transmission;
+    uint32_t p25_p1_suid_wacn;
+    uint32_t p25_p1_suid_unit;
+    uint16_t p25_p1_suid_sysid;
 
     dPMRVoiceFS2Frame_t dPMRVoiceFS2Frame;
 
@@ -2791,6 +2837,7 @@ struct dsd_state {
        voice-user identity are not checked provenance (issue #800, spec 2.20). */
     uint8_t p25_p1_lcw_soft;
     p25_p1_harris_gps_part_a p25_p1_harris_part_a; /* L3Harris GPS Part A waiting for its Part B */
+    dsd_p25p1_sidext_request p25_p1_sidext;        /* a voice user waiting for its Source ID Extension (issue #1062) */
     /* The identity a P25 Phase 1 voice-user link control (LCO 0x00, 0x03, Motorola LCGRGR) that passed a hard RS decode
        named for slot 0's ACTIVE Phase 1 call: the evidence a GPS link control of that call borrows its source, target
        and group flag by (dsd_position_attribution_grant()). Cleared by every HDU. */
@@ -4011,6 +4058,40 @@ dsd_state_reception_generation(const dsd_state* state) {
 static inline int
 dsd_state_frame_read_lost(const dsd_state* state, uint32_t carrier_seq) {
     return state->carrier_seq != carrier_seq || state->input_interrupted != 0;
+}
+
+/** Where a P25 Phase 1 data unit entered now stands (dsd_p25p1_unit_place). Decoder thread. */
+static inline dsd_p25p1_unit_place
+dsd_state_p25p1_unit_place_now(const dsd_state* state) {
+    dsd_p25p1_unit_place place;
+    place.clock = state->symbol_clock;
+    place.rx_gen = dsd_state_reception_generation(state);
+    place.clock_epoch = state->symbol_clock_epoch;
+    place.carrier_seq = state->carrier_seq;
+    return place;
+}
+
+/** Forgets what the P25 Phase 1 link controls of the last transmission showed of its talker (issue #1062): the locality
+ * record (p25_p1_voice_user_*), the filling full SUID (p25_p1_suid_*) and the assembly doubt (p25_p1_doubt_transmission).
+ * A header begins another transmission, even one the canonical call continues; the call's own mark
+ * (dsd_call_snapshot::source_doubted) stays for its epoch. Decoder thread. */
+static inline void
+dsd_state_p25p1_forget_talker_marks(dsd_state* state) {
+    state->p25_p1_voice_user_source = 0U;
+    state->p25_p1_voice_user_transmission = 0U;
+    state->p25_p1_voice_user_local = 0U;
+    state->p25_p1_doubt_transmission = 0U;
+    state->p25_p1_suid_transmission = 0U;
+    state->p25_p1_suid_wacn = 0U;
+    state->p25_p1_suid_unit = 0U;
+    state->p25_p1_suid_sysid = 0U;
+}
+
+/** Drops the P25 Phase 1 Source ID Extension request (dsd_state::p25_p1_sidext). Decoder thread. */
+static inline void
+dsd_state_p25p1_sidext_clear(dsd_state* state) {
+    state->p25_p1_sidext.call_epoch = 0U;
+    state->p25_p1_sidext.ldu2_seen = 0U;
 }
 
 /**

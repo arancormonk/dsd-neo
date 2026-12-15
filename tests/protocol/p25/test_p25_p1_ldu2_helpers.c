@@ -14,6 +14,7 @@
 #include <dsd-neo/core/call_state.h>
 #include <dsd-neo/core/dibit.h>
 #include <dsd-neo/core/state.h>
+#include <dsd-neo/core/state_ext.h>
 #include <dsd-neo/core/synctype_ids.h>
 #include <dsd-neo/core/talkgroup_policy.h>
 #include <dsd-neo/protocol/p25/p25_status_symbol.h>
@@ -22,6 +23,7 @@
 #include <dsd-neo/runtime/decode_clock.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "dsd-neo/core/opts.h"
@@ -104,6 +106,9 @@ static int g_boundary_at_imbe = -1;
 /* The IMBE frame a Signal search's yield (or a stalled live read) cuts: getSymbol() records the interruption there and
    stands erasures in for the rest, so process_IMBE() drops that frame and every one after it; -1 for none. */
 static int g_interrupt_at_imbe = -1;
+/* The voice frame at which a stream flush moves the symbol clock's epoch (no carrier boundary, no interruption); -1 for
+   none. */
+static int g_clock_epoch_at_imbe = -1;
 static uint32_t g_last_policy_id;
 static uint8_t g_last_policy_source;
 static const char* g_lookup_label;
@@ -211,6 +216,12 @@ process_IMBE(dsd_opts* opts, dsd_state* state, int* status_count) {
     }
     if (g_imbe_calls == g_interrupt_at_imbe && state != NULL) {
         state->input_interrupted = 1;
+    }
+    if (g_imbe_calls == g_clock_epoch_at_imbe && state != NULL) {
+        state->symbol_clock_epoch++;
+    }
+    if (state != NULL) {
+        state->symbol_clock += 72U; /* a voice frame's dibits, so a place taken after the read differs from the entry */
     }
     g_imbe_calls++;
     return (state != NULL && state->input_interrupted) ? 0 : g_imbe_dispatched;
@@ -405,6 +416,7 @@ reset_hook_counters(void) {
     g_imbe_dispatched = 1;
     g_boundary_at_imbe = -1;
     g_interrupt_at_imbe = -1;
+    g_clock_epoch_at_imbe = -1;
     g_last_policy_id = 0U;
     g_last_policy_source = 0U;
     g_lookup_label = NULL;
@@ -1161,6 +1173,122 @@ test_ldu2_cut_by_an_input_interruption_plays_and_publishes_nothing_after_the_cut
     return rc;
 }
 
+/* Issue #1062: a voice user waiting for its Source ID Extension waits on past the LDU2 that stands one LDU after its
+   LDU1, placed by where the LDU2 was entered (its sync and NID), not where its read ended, and read whole: an
+   encryption sync that fails FEC changes nothing. An LDU2 out of place, one a carrier boundary split or one an input
+   interruption cut ends the wait. */
+static void
+seed_extension_request(dsd_state* state, uint64_t request_clock) {
+    state->symbol_clock_epoch = 2U;
+    state->carrier_seq = 3U;
+    state->p25_p1_sidext.call_epoch = 9U;
+    state->p25_p1_sidext.ldu2_seen = 0U;
+    state->p25_p1_sidext.place = dsd_state_p25p1_unit_place_now(state);
+    state->p25_p1_sidext.place.clock = request_clock;
+}
+
+static int
+test_ldu2_places_a_source_extension_request(void) {
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(dsd_opts));
+    dsd_state* state = (dsd_state*)calloc(1, sizeof(dsd_state));
+    int rc = 0;
+    if (!opts || !state) {
+        free(opts);
+        free(state);
+        return 1;
+    }
+
+    for (int fec_fails = 0; fec_fails < 2; fec_fails++) {
+        DSD_MEMSET(opts, 0, sizeof(*opts));
+        DSD_MEMSET(state, 0, sizeof(*state));
+        reset_hook_counters();
+        g_hard_rs_result = fec_fails;
+        g_soft_rs_result = fec_fails;
+        state->symbol_clock = 20000U + 864U;
+        seed_extension_request(state, 20000U);
+        processLDU2(opts, state);
+        rc |= expect_int(fec_fails ? "LDU2 failing FEC keeps the request" : "LDU2 keeps the request",
+                         (int)state->p25_p1_sidext.call_epoch, 9);
+        rc |= expect_int(fec_fails ? "LDU2 failing FEC is the one between" : "LDU2 is the one between",
+                         state->p25_p1_sidext.ldu2_seen, 1);
+        rc |= expect_int("LDU2 read past its entry", state->symbol_clock > 20000U + 864U + 12U, 1);
+    }
+
+    DSD_MEMSET(state, 0, sizeof(*state));
+    reset_hook_counters();
+    state->symbol_clock = 20000U + 864U + 40U;
+    seed_extension_request(state, 20000U);
+    processLDU2(opts, state);
+    rc |= expect_int("LDU2 out of place drops the request", (int)state->p25_p1_sidext.call_epoch, 0);
+
+    DSD_MEMSET(state, 0, sizeof(*state));
+    reset_hook_counters();
+    state->symbol_clock = 20000U + 864U;
+    seed_extension_request(state, 20000U);
+    g_boundary_at_imbe = 7;
+    processLDU2(opts, state);
+    rc |= expect_int("split LDU2 drops the request", (int)state->p25_p1_sidext.call_epoch, 0);
+
+    DSD_MEMSET(state, 0, sizeof(*state));
+    reset_hook_counters();
+    state->symbol_clock = 20000U + 864U;
+    seed_extension_request(state, 20000U);
+    g_interrupt_at_imbe = 4;
+    processLDU2(opts, state);
+    rc |= expect_int("cut LDU2 drops the request", (int)state->p25_p1_sidext.call_epoch, 0);
+    g_interrupt_at_imbe = -1;
+
+    /* A stream flush while it was read (the clock's epoch moved; the carrier and the input held) also drops it. */
+    DSD_MEMSET(state, 0, sizeof(*state));
+    reset_hook_counters();
+    state->symbol_clock = 20000U + 864U;
+    seed_extension_request(state, 20000U);
+    g_clock_epoch_at_imbe = 4;
+    processLDU2(opts, state);
+    rc |= expect_int("flushed LDU2 still decodes", (int)state->p25_p1_voice_fec_ok, 1);
+    rc |= expect_int("flushed LDU2 drops the request", (int)state->p25_p1_sidext.call_epoch, 0);
+    g_clock_epoch_at_imbe = -1;
+    free(state);
+    free(opts);
+    return rc;
+}
+
+/* Issue #1062: on a transmission whose talker is in doubt the low-speed data Soft ID alias is not assembled (its
+   characters may be two radios'), and what was being assembled goes. */
+static int
+test_ldu2_soft_id_refused_while_in_doubt(void) {
+    dsd_state* state = (dsd_state*)calloc(1, sizeof(dsd_state));
+    if (state == NULL) {
+        return 1;
+    }
+    int rc = 0;
+    const dsd_call_observation call_obs = {
+        .protocol = DSD_SYNC_P25P1_POS,
+        .slot = 0U,
+        .kind = DSD_CALL_KIND_GROUP_VOICE,
+        .ota_target_id = 100U,
+        .policy_target_id = 100U,
+        .ota_source_id = 1001U,
+    };
+    (void)dsd_call_state_observe(state, &call_obs, DSD_CALL_BOUNDARY_BEGIN);
+    dsd_call_snapshot call;
+    (void)dsd_call_state_get(state, 0U, &call);
+    Ldu2Frame frame = {0};
+    frame.lsd_hex1 = 0x02;
+    frame.lsd_hex2 = 4;
+    frame.lsd1_okay = 1;
+    frame.lsd2_okay = 1;
+    ldu2_handle_lsd_alias(state, &frame);
+    rc |= expect_int("Soft ID header begins an alias", state->dmr_alias_format[0], 0x02);
+    state->p25_p1_doubt_transmission = dsd_call_snapshot_transmission(&call);
+    ldu2_handle_lsd_alias(state, &frame);
+    rc |= expect_int("doubted: the alias being assembled goes", state->dmr_alias_format[0], 0);
+    rc |= expect_int("doubted: nothing counted", state->data_block_counter[0], 0);
+    dsd_state_ext_free_all(state);
+    free(state);
+    return rc;
+}
+
 /* An LDU2's crypto tuple is received only when the hard Reed-Solomon decode passed (see the HDU case). */
 static int
 test_ldu2_soft_recovered_crypto_is_not_received(void) {
@@ -1205,6 +1333,8 @@ main(void) {
     rc |= test_ldu2_encrypted_trunk_lockout_state();
     rc |= test_ldu2_split_by_a_carrier_boundary_publishes_no_encryption_sync();
     rc |= test_ldu2_cut_by_an_input_interruption_plays_and_publishes_nothing_after_the_cut();
+    rc |= test_ldu2_places_a_source_extension_request();
+    rc |= test_ldu2_soft_id_refused_while_in_doubt();
     dsd_decode_clock_use_system();
     return rc;
 }

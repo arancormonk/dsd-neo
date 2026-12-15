@@ -434,6 +434,11 @@ processHDU(dsd_opts* opts, dsd_state* state) {
        of the new transmission names it again (p25_lcw.c). */
     dsd_position_attribution_clear(&state->p25_p1_lc_attribution);
     DSD_MEMSET(&state->p25_p1_harris_part_a, 0, sizeof(state->p25_p1_harris_part_a));
+    /* Nor do the last transmission's locality record, filling full SUID or assembly doubt, nor its talker's live alias,
+       which a voice user of the new one naming the same number could otherwise keep (issue #1062). A call the header
+       continues keeps its own doubt mark for its epoch (fail closed). */
+    dsd_state_p25p1_forget_talker_marks(state);
+    state->generic_talker_alias[0][0] = '\0';
 
     // Now put the corrected data on the DSD structures
 

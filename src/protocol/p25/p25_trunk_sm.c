@@ -8471,6 +8471,30 @@ p25_sm_note_call_identity(dsd_state* state, int slot, uint32_t source, uint32_t 
     p25_slot_note_voice_user(slot_ctx, state, &claim);
 }
 
+void
+p25_sm_withdraw_call_source(dsd_state* state, int slot, uint32_t target, int is_group) {
+    if (!state || slot < 0 || slot > 1 || target == 0U) {
+        return;
+    }
+    const p25_sm_identity_claim claim = {
+        .target = target,
+        .kind = (uint8_t)(is_group ? DSD_CALL_KIND_GROUP_VOICE : DSD_CALL_KIND_PRIVATE_VOICE),
+        .source_placeholder = 1U,
+    };
+    p25_sm_slot_ctx_t* slot_ctx = &p25_sm_get_ctx()->slots[slot];
+    dsd_call_snapshot call;
+    if (dsd_call_state_get(state, (uint8_t)slot, &call) > 0 && call.ota_target_id == (uint64_t)target
+        && (uint8_t)call.kind == claim.kind) {
+        p25_sm_merge_published_identity(&slot_ctx->published, state, slot, &claim);
+    }
+    const p25_sm_identity_claim held = p25_sm_slot_claim(slot_ctx, state);
+    const uint8_t same_call = (uint8_t)(P25_SM_IDENTITY_CHECKED_TARGET | P25_SM_IDENTITY_CHECKED_KIND);
+    if (held.target != 0U
+        && (p25_sm_claim_names(&claim, held.source, held.target, held.kind) & same_call) == same_call) {
+        p25_slot_promote_identity(slot_ctx, state, &claim);
+    }
+}
+
 int
 p25_sm_call_source_withdrawn(const dsd_state* state, int slot, uint64_t epoch, uint32_t source) {
     if (!state || slot < 0 || slot > 1 || epoch == 0U) {

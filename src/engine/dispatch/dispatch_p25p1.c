@@ -613,6 +613,17 @@ p25p1_status_settle(dsd_state* state, const p25p1_sync_acceptance* sync, int los
     }
 }
 
+/* A voice user's Source ID Extension comes in the next LDU1, past the LDU2 between them (issue #1062): any other data
+   unit, one whose NID failed included, ends the wait, and so does an LDU2 whose NID did not validate
+   (p25p1_nid_verdict_validates(): a borrowed NAC, for one), which does not show the superframe went on. */
+static void
+p25p1_note_unit_for_source_extension(dsd_state* state, uint8_t duid, const p25p1_nid_verdict* verdict) {
+    if (duid == P25P1_DUID_LDU1 || (duid == P25P1_DUID_LDU2 && p25p1_nid_verdict_validates(verdict))) {
+        return;
+    }
+    dsd_state_p25p1_sidext_clear(state);
+}
+
 dsd_frame_verdict
 dsd_dispatch_handle_p25p1(dsd_opts* opts, dsd_state* state) {
     /* The tune the frame was synced on: its handler may tune away (a grant) before the frame is reported. */
@@ -629,6 +640,8 @@ dsd_dispatch_handle_p25p1(dsd_opts* opts, dsd_state* state) {
     /* A NID an input interruption cut decoded nothing: no data unit follows it, and it is no evidence about the
        demodulator or the profile (processFrame() withholds the verdict). */
     if (state->input_interrupted) {
+        /* The unit the cut NID began is lost: no Source ID Extension comes past it (issue #1062). */
+        dsd_state_p25p1_sidext_clear(state);
         /* Behind a tolerant word the strict check never spoke: the frame synced nothing, and what its accept changed
            goes back (a command yield, a Signal search, a stream gap or the input's end all cut it). */
         if (sync.kind != DSD_P25P1_SYNC_EXACT) {
@@ -672,6 +685,7 @@ dsd_dispatch_handle_p25p1(dsd_opts* opts, dsd_state* state) {
         state->tdma_carrier = 0U;
     }
     state->p25_p1_unit_dibits = 0U;
+    p25p1_note_unit_for_source_extension(state, duid, &verdict);
     const int tsbk_crc_passed = p25p1_dispatch_by_duid(opts, state, duid);
     p25p1_note_frame_decoded(state, duid, &verdict, tune_generation, tsbk_crc_passed);
     /* The 63-bit BCH over the NID is the one verdict this path has that covers every DUID.
