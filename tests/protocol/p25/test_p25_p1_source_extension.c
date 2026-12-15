@@ -307,6 +307,7 @@ slot0(const fixture* f) {
 }
 
 static int harris_gps_source_verified(dsd_opts* opts, dsd_state* state);
+static int apx_gps_source_verified(fixture* f);
 static fixture trunked_fixture_open(int is_private, uint32_t target, uint32_t grant_src);
 static void trunked_fixture_close(fixture* f);
 
@@ -1355,6 +1356,8 @@ test_doubt_details(void) {
     rc |= expect_eq_int("checked: single-message GPS names the talker", apx_gps_source_verified(&f), 1);
     lc_extension(ext, HOME_WACN, HOME_SYS, RADIO_B);
     ldu1_lc(&f, ext, 2 * LDU, 0);
+    rc |= expect_eq_int("doubt: GPS evidence goes at once", (int)f.st->p25_p1_lc_attribution.call_epoch, 0);
+    rc |= expect_eq_int("doubt: the call is marked", slot0(&f).source_doubted, 1);
     ldu1_lc(&f, lc, 4 * LDU, 0);
     const dsd_call_snapshot doubted = slot0(&f);
     rc |= expect_eq_int("doubt: local voice user checks nothing", dsd_call_state_source_learnable(f.st, &doubted), 0);
@@ -1470,6 +1473,103 @@ test_doubt_details(void) {
     const int parts = g_alias_parts;
     p25_lcw_from_tdulc(f.opts, f.st, lc, 0, NULL, 0U);
     rc |= expect_eq_int("hangtime: Motorola alias header not assembled", g_alias_parts, parts);
+    set_bits_msb(lc, 0, 8, 0x17U);
+    p25_lcw_from_tdulc(f.opts, f.st, lc, 0, NULL, 0U);
+    rc |= expect_eq_int("hangtime: Motorola alias block not assembled", g_alias_parts, parts);
+    fixture_close(&f);
+    return rc;
+}
+
+/* The call-level mark (dsd_snapshot::source_doubted) keeps doubt fail closed wherever the verdict could come back: a
+ * sync-loss reacquire (also for detecting the conflict), a voice user that itself reopens the doubted transmission, a
+ * checked grant repeat. A voice user opening another transmission is not in doubt. A header clears it. A soft local
+ * voice user checks nothing, so it gives no talker to contradict; a $4A asks for the extension whatever its S bit. */
+static int
+test_call_level_doubt(void) {
+    int rc = 0;
+    uint8_t lc[72];
+    uint8_t ext[72];
+
+    /* Checked A, a sync-loss reacquire of the same transmission, a GPS Part A, an extension naming B, checked A again
+       and the Part B: the conflict is seen though the reacquire dropped the verdict. */
+    fixture f = fixture_open();
+    lc_group(lc, 0, 0U, TG, RADIO_A);
+    ldu1_lc(&f, lc, 0, 0);
+    double now = dsd_decode_now_mono_s();
+    (void)dsd_call_state_end_ex(f.st, 0U, now, DSD_CALL_END_SYNC_LOSS);
+    const dsd_call_observation heal = {
+        .protocol = DSD_SYNC_P25P1_POS,
+        .slot = 0U,
+        .kind = DSD_CALL_KIND_GROUP_VOICE,
+        .ota_target_id = TG,
+        .policy_target_id = TG,
+        .ota_source_id = RADIO_A,
+        .observed_m = now + 0.2,
+    };
+    (void)dsd_call_state_observe(f.st, &heal, DSD_CALL_BOUNDARY_BEGIN);
+    harris_part_a(&f);
+    lc_extension(ext, HOME_WACN, HOME_SYS, RADIO_B);
+    ldu1_lc(&f, ext, 2 * LDU, 0);
+    ldu1_lc(&f, lc, 4 * LDU, 0);
+    const dsd_call_snapshot healed = slot0(&f);
+    rc |= expect_eq_int("reacquired: conflict seen", healed.source_doubted, 1);
+    rc |= expect_eq_int("reacquired: not learnable", dsd_call_state_source_learnable(f.st, &healed), 0);
+    rc |= expect_eq_int("reacquired: no GPS", harris_part_b_reports(&f), 0);
+
+    /* The doubted transmission ends on a sync loss and a voice user reopens it: still not learnable. */
+    now = dsd_decode_now_mono_s();
+    (void)dsd_call_state_end_ex(f.st, 0U, now, DSD_CALL_END_SYNC_LOSS);
+    ldu1_lc(&f, lc, 6 * LDU, 0);
+    const dsd_call_snapshot reopened = slot0(&f);
+    rc |= expect_eq_int("reopened by a voice user: same transmission",
+                        dsd_call_snapshot_transmission(&reopened) == dsd_call_snapshot_transmission(&healed), 1);
+    rc |= expect_eq_int("reopened by a voice user: still marked", reopened.source_doubted, 1);
+    rc |= expect_eq_int("reopened by a voice user: not learnable", dsd_call_state_source_learnable(f.st, &reopened), 0);
+
+    /* A checked voice user of another radio opens another transmission: it is checked, and names a GPS sender. */
+    lc_group(lc, 0, 0U, TG, RADIO_A + 7U);
+    ldu1_lc(&f, lc, 8 * LDU, 0);
+    const dsd_call_snapshot other = slot0(&f);
+    rc |= expect_eq_int("another talker: new call", other.epoch != reopened.epoch && other.source_doubted == 0U, 1);
+    rc |= expect_eq_int("another talker: learnable", dsd_call_state_source_learnable(f.st, &other), 1);
+    rc |= expect_eq_int("another talker: GPS names it", apx_gps_source_verified(&f), 1);
+    fixture_close(&f);
+
+    /* A checked grant repeat after the doubt restores nothing. */
+    f = trunked_fixture_open(0, TG, RADIO_A);
+    lc_group(lc, 0, 0U, TG, RADIO_A);
+    ldu1_lc(&f, lc, 0, 0);
+    lc_extension(ext, HOME_WACN, HOME_SYS, RADIO_B);
+    ldu1_lc(&f, ext, 2 * LDU, 0);
+    p25_sm_event_t ev = p25_sm_ev_group_grant(0x100A, 851125000, TG, RADIO_A, 0);
+    ev.identity_checked = P25_SM_IDENTITY_CHECKED_ALL;
+    p25_sm_event(p25_sm_get_ctx(), f.opts, f.st, &ev);
+    const dsd_call_snapshot regranted = slot0(&f);
+    rc |= expect_eq_int("grant repeat: still not learnable", dsd_call_state_source_learnable(f.st, &regranted), 0);
+    rc |= expect_eq_int("grant repeat: GPS names no sender", apx_gps_source_verified(&f), 0);
+    trunked_fixture_close(&f);
+
+    /* A soft local voice user checks nothing: the first extension naming B is the talker's, no doubt. */
+    f = fixture_open();
+    lc_group(lc, 0, 0U, TG, RADIO_A);
+    ldu1_lc(&f, lc, 0, 1);
+    harris_part_a(&f);
+    lc_extension(ext, HOME_WACN, HOME_SYS, RADIO_B);
+    ldu1_lc(&f, ext, 2 * LDU, 0);
+    rc |= expect_eq_int("soft local talker: no doubt", slot0(&f).source_doubted, 0);
+    rc |= expect_eq_int("soft local talker: GPS pairs", harris_part_b_reports(&f), 1);
+    fixture_close(&f);
+
+    /* A $4A with octet 1 clear (S always 1 by §7.3.29) still asks for the extension. */
+    f = fixture_open();
+    lc_private_ext(lc, 0U, UNIT, 0U);
+    set_bits_msb(lc, 8, 8, 0x00U);
+    lc_extension(ext, HOME_WACN, HOME_SYS, HOME_UNIT);
+    ldu1_lc(&f, lc, 0, 0);
+    rc |= expect_eq_int("$4A with S clear: request", f.st->p25_p1_sidext.call_epoch != 0U, 1);
+    ldu2(&f, LDU);
+    ldu1_lc(&f, ext, 2 * LDU, 0);
+    rc |= expect_eq_int("$4A with S clear: filled", (int)slot0(&f).ota_source_id, HOME_UNIT);
     fixture_close(&f);
     return rc;
 }
@@ -1769,6 +1869,8 @@ test_tait_fq_suid(void) {
     rc |=
         expect_eq_int("Tait: anonymous start restores no learning", dsd_call_state_source_learnable(state, &after), 0);
     rc |= expect_eq_int("Tait: anonymous start restores no GPS", harris_gps_source_verified(opts, state), -1);
+    fixture tait_f = {opts, state};
+    rc |= expect_eq_int("Tait: single-message GPS names no sender", apx_gps_source_verified(&tait_f), 0);
     dsd_state_ext_free_all(state);
 
     /* Conventional: the call's own radio of this system corroborates; another radio, or another system, withdraws. */
@@ -1998,6 +2100,7 @@ main(void) {
     rc |= test_trunked_requests();
     rc |= test_conflicting_identity_puts_the_talker_in_doubt();
     rc |= test_doubt_details();
+    rc |= test_call_level_doubt();
     rc |= test_private_trunk_assignments();
     rc |= test_tuned_encrypted_voice_user_marks_pending();
     rc |= test_unpublished_voice_user_leaves_the_open_call();

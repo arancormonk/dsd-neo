@@ -20,6 +20,7 @@
  */
 
 #include <dsd-neo/core/bit_packing.h>
+#include <dsd-neo/core/call_state.h>
 
 #include <dsd-neo/core/dibit.h>
 #include <dsd-neo/core/opts.h>
@@ -434,8 +435,15 @@ processHDU(dsd_opts* opts, dsd_state* state) {
        of the new transmission names it again (p25_lcw.c). */
     dsd_position_attribution_clear(&state->p25_p1_lc_attribution);
     DSD_MEMSET(&state->p25_p1_harris_part_a, 0, sizeof(state->p25_p1_harris_part_a));
-    /* Nor do the last transmission's locality record, first full SUID or doubt (issue #1062). */
+    /* Nor do the last transmission's locality record, checked local talker, first full SUID or doubt, nor its talker's
+       live alias, which a voice user of the new one naming the same number could otherwise keep (issue #1062). */
     dsd_state_p25p1_forget_talker_marks(state);
+    state->generic_talker_alias[0][0] = '\0';
+    dsd_call_snapshot doubted_call;
+    if (dsd_call_state_get(state, 0U, &doubted_call) > 0 && doubted_call.source_doubted != 0U
+        && DSD_SYNC_IS_P25P1(doubted_call.protocol)) {
+        (void)dsd_call_state_note_source_doubt(state, 0U, doubted_call.epoch, 0);
+    }
 
     // Now put the corrected data on the DSD structures
 

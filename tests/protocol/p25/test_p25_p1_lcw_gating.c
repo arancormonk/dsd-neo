@@ -662,7 +662,9 @@ test_foreign_suid_withdraws_learning(void) {
     p25_lcw(opts, state, lcw, 0);
     rc |= expect_eq_int("doubted transmission: a local voice user checks nothing",
                         dsd_call_state_get(state, 0U, &call) > 0 && dsd_call_state_source_learnable(state, &call), 0);
+    /* What processHDU() does at a header (p25p1_hdu.c). */
     dsd_state_p25p1_forget_talker_marks(state);
+    (void)dsd_call_state_note_source_doubt(state, 0U, call.epoch, 0);
     p25_lcw(opts, state, lcw, 0);
     rc |= expect_eq_int("relearnable after a header and a local voice user",
                         dsd_call_state_get(state, 0U, &call) > 0 && dsd_call_state_source_learnable(state, &call), 1);

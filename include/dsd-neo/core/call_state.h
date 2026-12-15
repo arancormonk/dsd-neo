@@ -457,6 +457,15 @@ typedef struct {
      */
     uint8_t source_absent;
     /**
+     * 1 once this call's transmission showed two radios under one call (a P25 Phase 1 link control naming another
+     * radio than its talker, issue #1062; dsd_call_state_note_source_doubt()). Kept for the epoch and carried into a
+     * reacquired epoch, which is the same transmission; a new transmission starts without it, and a P25 Phase 1 header
+     * that begins another transmission the call goes on with clears it. While set, no source of
+     * the call is learnable (dsd_call_state_source_learnable()) or names a position's sender, whatever verdict the
+     * trunk state machine mirrors. It changes no identity: the call keeps its source for display.
+     */
+    uint8_t source_doubted;
+    /**
      * 1 when the call ended on a terminator its own protocol's decoder verified, of a call kind that does not
      * contradict its own (dsd_call_state_end_own_terminator()), 0 for any other end, another protocol's terminator or
      * another call's on the slot included, a restored context's teardown (dsd_call_context_restore_snapshot()), and
@@ -969,8 +978,14 @@ int dsd_call_state_note_source_address(dsd_state* state, uint8_t slot, int proto
  * applied, 0 when the slot holds another call. */
 int dsd_call_state_note_source_verdict(dsd_state* state, uint8_t slot, uint64_t epoch, uint32_t source, int checked,
                                        uint64_t rx_gen);
+/** Marks slot @p slot's call at @p epoch (open, or the ended one the slot retains) as one whose transmission showed two
+ * radios (@p doubted 1), or clears the mark (0: a header began another transmission the call goes on with)
+ * (dsd_call_snapshot::source_doubted, issue #1062). Returns 1 when applied, 0 when the slot holds another call, -1 on
+ * bad arguments. */
+int dsd_call_state_note_source_doubt(dsd_state* state, uint8_t slot, uint64_t epoch, int doubted);
 /** Whether a talker alias may be learned for @p call's P25 source: its mirrored verdict (source_checked) names that
- * source under the reception @p state is in now. Other protocols' calls: 1 for a nonzero source. */
+ * source under the reception @p state is in now, and its transmission is not in doubt (source_doubted). Other
+ * protocols' calls: 1 for a nonzero source. */
 int dsd_call_state_source_learnable(const dsd_state* state, const dsd_call_snapshot* call);
 /** The display-only source of a P25 call with no working address whose extended voice user named the talker's home
  * SUID (a roaming radio): `unit@system`, the decimal unit ID and the hex home System ID, into @p out. Returns 1 when

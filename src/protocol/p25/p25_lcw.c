@@ -300,10 +300,6 @@ static int
 p25_lcw_emit_voice_user(p25_lcw_ctx* ctx, int tg, int dst, uint32_t source, int is_group, int source_local) {
     p25_sm_event_t ev = p25_sm_ev_active_call(0, tg, dst, (int)source, is_group, ctx->lc_svcopt);
     ev.identity_checked = ctx->lc_hard ? P25_SM_IDENTITY_CHECKED_ALL : 0U;
-    /* On a transmission whose talker is in doubt no voice user checks the source again (issue #1062). */
-    if (p25_lcw_talker_in_doubt(ctx)) {
-        ev.identity_checked &= (uint8_t)(P25_SM_IDENTITY_CHECKED_TARGET | P25_SM_IDENTITY_CHECKED_KIND);
-    }
     ev.source_nonlocal = (uint8_t)(source_local ? 0U : 1U);
     ev.source_zero_checked = ctx->source_zero_checked;
     ev.source_absent = ctx->source_absent;
@@ -381,8 +377,10 @@ p25_lcw_doubt_talker(dsd_state* state, const dsd_call_snapshot* call) {
         return;
     }
     state->p25_p1_doubt_transmission = transmission;
-    /* Fail closed for attribution: the talker loses its checked verdict (no alias learned for it, no position
-       attributed to it), and its voice-user evidence goes; no later voice user of the transmission checks it again. */
+    /* Fail closed for attribution: the call is marked (dsd_call_snapshot::source_doubted, carried through a sync-loss
+       reacquire), so no alias is learned and no position attributed for its talker whatever later voice users, grant
+       repeats or a reacquire say; the talker loses its checked verdict and its voice-user evidence now. */
+    (void)dsd_call_state_note_source_doubt(state, 0U, call->epoch, 1);
     dsd_position_attribution_clear(&state->p25_p1_lc_attribution);
     if ((call->kind == DSD_CALL_KIND_GROUP_VOICE || call->kind == DSD_CALL_KIND_PRIVATE_VOICE)
         && call->ota_target_id != 0U && call->ota_target_id <= UINT32_MAX) {
@@ -391,6 +389,26 @@ p25_lcw_doubt_talker(dsd_state* state, const dsd_call_snapshot* call) {
     DSD_MEMSET(&state->p25_p1_harris_part_a, 0, sizeof(state->p25_p1_harris_part_a));
     DSD_MEMSET(&state->p25_l3h_alias_phase1[0], 0, sizeof(state->p25_l3h_alias_phase1[0]));
     DSD_MEMSET(&state->p25_apx_alias_rx[0], 0, sizeof(state->p25_apx_alias_rx[0]));
+}
+
+/* How the voice user that left its own call @p call open named its radio (issue #1062): records the locality
+ * (p25_lcw_note_locality()) and, for a hard-decoded local address, the transmission's checked local talker, which
+ * p25_lcw_note_extension_suid() compares full SUIDs with. Returns whether the same number was named the other way
+ * before on the transmission. */
+static int
+p25_lcw_note_voice_user_naming(const p25_lcw_ctx* ctx, const dsd_call_snapshot* call, uint32_t source,
+                               int source_local) {
+    dsd_state* state = ctx->state;
+    const uint32_t named = p25_lcw_voice_user_names(ctx, call, source, source_local);
+    if (named == 0U) {
+        return 0;
+    }
+    const int flipped = p25_lcw_note_locality(state, call, named, (uint8_t)(source_local != 0));
+    if (named == source && source_local && ctx->lc_hard) {
+        state->p25_p1_checked_local_source = named;
+        state->p25_p1_checked_local_transmission = dsd_call_snapshot_transmission(call);
+    }
+    return flipped;
 }
 
 /* The same number switched between a local address and one needing a Source ID Extension on @p call: another radio,
@@ -419,8 +437,7 @@ p25_lcw_drop_alias_unless_continued(const p25_lcw_ctx* ctx, const dsd_call_snaps
     const int open = call != NULL;
     const int own = accepted && p25_lcw_call_is_voice_users(call, kind, target);
     const uint64_t rx_gen = dsd_state_reception_generation(state);
-    const uint32_t named = own ? p25_lcw_voice_user_names(ctx, call, source, source_local) : 0U;
-    const int locality_flipped = named != 0U && p25_lcw_note_locality(state, call, named, (uint8_t)(source_local != 0));
+    const int locality_flipped = own && p25_lcw_note_voice_user_naming(ctx, call, source, source_local);
     if (!accepted || !open || !p25_source_id_is_subscriber(source) || locality_flipped || call->ota_source_id != source
         || call->epoch != state->generic_talker_alias_epoch[0] || state->generic_talker_alias_rx_gen[0] != rx_gen) {
         state->generic_talker_alias[0][0] = '\0';
@@ -858,6 +875,39 @@ p25_lcw_fill_call_source(const p25_lcw_ctx* ctx, const dsd_call_snapshot* call, 
  * talker's, unless the call's talker is a local radio it does not corroborate (this system's home and the talker's own
  * number); any later one naming another full SUID shows a second radio. Either way the transmission's talker is in
  * doubt (p25_lcw_doubt_talker()). A full SUID that names no radio of a known system says nothing. */
+/* Whether the full SUID @p wacn.@p sysid.@p unit contradicts a local radio the transmission @p transmission of @p call
+ * checked (by its voice users or its grant), now or earlier on it (a sync-loss reacquire keeps the transmission but not
+ * the verdict): only the talker's own full SUID, this system's home and its number, corroborates it. */
+static int
+p25_lcw_suid_contradicts_local_talker(dsd_state* state, const dsd_call_snapshot* call, uint64_t transmission,
+                                      uint32_t wacn, uint16_t sysid, uint32_t unit) {
+    if (call->ota_source_id == 0U || call->ota_source_id > UINT32_MAX) {
+        return 0;
+    }
+    if (dsd_call_state_source_learnable(state, call)) {
+        state->p25_p1_checked_local_source = (uint32_t)call->ota_source_id;
+        state->p25_p1_checked_local_transmission = transmission;
+    }
+    if (state->p25_p1_checked_local_transmission != transmission
+        || (uint64_t)state->p25_p1_checked_local_source != call->ota_source_id) {
+        return 0;
+    }
+    return (uint64_t)unit != call->ota_source_id || !p25_sm_suid_home_is_local(state, wacn, sysid);
+}
+
+/* Whether the full SUID contradicts the first one the transmission @p transmission showed; the first one is recorded. */
+static int
+p25_lcw_suid_contradicts_first(dsd_state* state, uint64_t transmission, uint32_t wacn, uint16_t sysid, uint32_t unit) {
+    if (state->p25_p1_suid_transmission != transmission) {
+        state->p25_p1_suid_transmission = transmission;
+        state->p25_p1_suid_wacn = wacn;
+        state->p25_p1_suid_sysid = sysid;
+        state->p25_p1_suid_unit = unit;
+        return 0;
+    }
+    return state->p25_p1_suid_wacn != wacn || state->p25_p1_suid_sysid != sysid || state->p25_p1_suid_unit != unit;
+}
+
 static void
 p25_lcw_note_extension_suid(const p25_lcw_ctx* ctx, uint32_t wacn, uint16_t sysid, uint32_t unit) {
     dsd_state* state = ctx->state;
@@ -866,22 +916,10 @@ p25_lcw_note_extension_suid(const p25_lcw_ctx* ctx, uint32_t wacn, uint16_t sysi
         return;
     }
     const uint64_t transmission = dsd_call_snapshot_transmission(&call);
-    /* A talker checked as a local radio (by its voice users or its grant): only its own full SUID, this system's home
-       and its number, corroborates it. */
-    const int local_talker = call.ota_source_id != 0U && dsd_call_state_source_learnable(state, &call);
-    const int contradicts_local =
-        local_talker && !((uint64_t)unit == call.ota_source_id && p25_sm_suid_home_is_local(state, wacn, sysid));
-    const int contradicts_first =
-        state->p25_p1_suid_transmission == transmission
-        && (state->p25_p1_suid_wacn != wacn || state->p25_p1_suid_sysid != sysid || state->p25_p1_suid_unit != unit);
+    const int contradicts_local = p25_lcw_suid_contradicts_local_talker(state, &call, transmission, wacn, sysid, unit);
+    const int contradicts_first = p25_lcw_suid_contradicts_first(state, transmission, wacn, sysid, unit);
     if (contradicts_local || contradicts_first) {
         p25_lcw_doubt_talker(state, &call);
-    }
-    if (state->p25_p1_suid_transmission != transmission) {
-        state->p25_p1_suid_transmission = transmission;
-        state->p25_p1_suid_wacn = wacn;
-        state->p25_p1_suid_sysid = sysid;
-        state->p25_p1_suid_unit = unit;
     }
 }
 

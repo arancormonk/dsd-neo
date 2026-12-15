@@ -17947,22 +17947,26 @@ Private per-protocol modules worth knowing about:
   the call's numeric source, so the radio list matches it (it is never learnable). It never replaces a source or
   splits a call:
   any other `$49` (after a status or message update, an extended function command, an answer request or a voice user
-  it does not answer) is printed only. Decided limits: a roaming radio with a working address is shown by that address
+  it does not answer) never replaces or fills a source, but still counts in the conflict check below. Decided limits: a roaming radio with a working address is shown by that address
   only (Phase 2 and SDRTrunk also show its home); a `$49` that only a TDULC carries names nobody (the call has ended);
   a pair whose LDU1s slipped by more than 12 dibits is not paired; the `$49` after a status, message update or extended
   function command is not attached to that message's row.
   Because no full SUID splits a call any more, a transmission can show two radios under one call. It then has its
   talker in doubt (`dsd_state::p25_p1_doubt_transmission`, `p25_lcw_doubt_talker()`, keyed by call transmission so a
   sync-loss reacquire keeps it, and a new transmission or an HDU, which begins one, ends it:
-  `dsd_state_p25p1_forget_talker_marks()`): the same number switching between a local address and
+  `dsd_state_p25p1_forget_talker_marks()`, which also forgets the transmission's checked local talker
+  `p25_p1_checked_local_*`; the HDU also drops the last talker's live alias and clears the call's mark): the same number switching between a local address and
   one needing the extension (the radio compared is the one the voice user names, or, for a voice user needing the
   extension with working address 0, the radio the call kept; a radio a `$49` filled counts as named the extended way;
   MFID `$01`, whose S bit is undefined, names neither way, and a `$00` or `$03` voice user under it never checks its
   source); a `$49` naming another full SUID than the first one the transmission showed, or one that does not
-  corroborate a talker the call checked (by its voice users or its grant: this system's home and the talker's own
-  number); a Tait FQ-SUID that does not corroborate the talker. Doubt is fail closed for attribution: the talker loses
-  its checked verdict and its voice-user GPS evidence (`p25_sm_withdraw_call_source()`), and no later voice user of the
-  transmission checks it again, so no alias is learned and no position attributed for it. For the rest of that
+  corroborate a talker the transmission checked (by its voice users or its grant, remembered across a sync-loss
+  reacquire: this system's home and the talker's own number); a Tait FQ-SUID that does not corroborate the talker.
+  Doubt is fail closed for attribution: the call is marked (`dsd_call_snapshot::source_doubted`,
+  `dsd_call_state_note_source_doubt()`, carried into a reacquired epoch), and `dsd_call_state_source_learnable()`
+  refuses a marked call whatever verdict a later voice user, a checked grant repeat or a reacquire mirrors; the
+  talker also loses its checked verdict (`p25_sm_withdraw_call_source()`) and its voice-user GPS evidence, which no
+  voice user of the transmission learns again, so no alias is learned and no position attributed for it. For the rest of that
   transmission the link control decoder also pairs no two-part L3Harris GPS update and hands no L3Harris or Motorola
   alias part to the alias assemblers (`p25_lcw_talker_in_doubt()`; the Motorola gate also covers the ended call the
   slot retains, which a TDULC's alias parts bind to), and what was pending goes; a locality switch also drops the live alias and the alias staged on the call's row
