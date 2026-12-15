@@ -660,7 +660,8 @@ typedef struct dsd_p25p1_unit_place {
 } dsd_p25p1_unit_place;
 
 /**
- * A P25 Phase 1 voice user that requires a Source ID Extension (LCO $49, TIA-102.AABF-D §7.3.1, §7.3.29), waiting for
+ * A P25 Phase 1 voice user that requires a Source ID Extension (format $49: LCO 9, SF=1; TIA-102.AABF-D §7.3.1,
+ * §7.3.29, §7.3.32), waiting for
  * it (issue #1062): the extension must be the next link control, so only the next LDU1's, one superframe on with the
  * LDU2 between them read, can be it. Set by a hard-decoded LDU1 voice user whose accepted start left slot 0 on its own
  * call with no source; taken and cleared by the next link control of any kind, and cleared by any data unit but an

@@ -283,6 +283,14 @@ p25_lcw_voice_user_source_zero(const p25_lcw_ctx* ctx, uint32_t target, uint32_t
                      && ctx->lc_sf == 0U && ctx->lc_hard != 0U && target != 0U && source == 0U);
 }
 
+/* Whether @p call, slot 0's open Phase 1 call after a voice user's accepted start (NULL: none), is the voice user's own:
+ * of its @p kind, with its nonzero @p target. A start the trunk state machine accepted may still publish no call (a
+ * conventional voice user naming target 0 publishes none), leaving another call open. */
+static int
+p25_lcw_call_is_voice_users(const dsd_call_snapshot* call, dsd_call_kind kind, uint32_t target) {
+    return call != NULL && target != 0U && call->kind == kind && call->ota_target_id == (uint64_t)target;
+}
+
 /* The same number switched between a local address and one needing a Source ID Extension on the call @p epoch: another
  * radio, though the call goes on (issue #1062). Nothing the earlier radio began sending is this one's: its L3Harris
  * GPS Part A waiting for a Part B, its L3Harris alias fragments (keyed by source and group only) and the alias staged
@@ -302,16 +310,19 @@ p25_lcw_forget_other_radio(const p25_lcw_ctx* ctx, uint64_t epoch) {
  * alias flash on and off. Anything else drops it: a new call or talker, a start the trunk state machine declined, a
  * TDULC, another system named on the carrier, no source or a special address (a telephone interconnect, a dispatcher),
  * the same number switching between a local address and one needing a Source ID Extension (another system's radio),
- * an alias from an earlier call or set outside call enrichment. */
+ * an alias from an earlier call or set outside call enrichment. Only a voice user whose start left its own call open
+ * (@p kind, @p target: p25_lcw_call_is_voice_users()) records how it named its source, or compares it with the call's
+ * earlier voice users: one that published no call says nothing of the call that is open. */
 static void
 p25_lcw_drop_alias_unless_continued(const p25_lcw_ctx* ctx, const dsd_call_snapshot* call, int accepted,
-                                    uint32_t source, int source_local) {
+                                    uint32_t source, int source_local, dsd_call_kind kind, uint32_t target) {
     dsd_state* state = ctx->state;
     const int open = call != NULL;
+    const int own = accepted && p25_lcw_call_is_voice_users(call, kind, target);
     const uint8_t local = (uint8_t)(source_local != 0);
     const int locality_flipped =
-        open && accepted && state->p25_p1_voice_user_epoch == call->epoch && state->p25_p1_voice_user_local != local;
-    if (open && accepted) {
+        own && state->p25_p1_voice_user_epoch == call->epoch && state->p25_p1_voice_user_local != local;
+    if (own) {
         state->p25_p1_voice_user_epoch = call->epoch;
         state->p25_p1_voice_user_local = local;
     }
@@ -323,14 +334,6 @@ p25_lcw_drop_alias_unless_continued(const p25_lcw_ctx* ctx, const dsd_call_snaps
     if (locality_flipped) {
         p25_lcw_forget_other_radio(ctx, call->epoch);
     }
-}
-
-/* Whether @p call, slot 0's open Phase 1 call after a voice user's accepted start (NULL: none), is the voice user's own:
- * of its @p kind, with its nonzero @p target. A start the trunk state machine accepted may still publish no call (a
- * conventional voice user naming target 0 publishes none), leaving another call open. */
-static int
-p25_lcw_call_is_voice_users(const dsd_call_snapshot* call, dsd_call_kind kind, uint32_t target) {
-    return call != NULL && target != 0U && call->kind == kind && call->ota_target_id == (uint64_t)target;
 }
 
 /* Whether the encrypted service option of a voice user whose start was accepted speaks for slot 0: under a trunk
@@ -392,7 +395,8 @@ p25_lcw_accept_private_voice_user(p25_lcw_ctx* ctx, uint32_t target, uint32_t so
         ctx->allow_voice_start && p25_lcw_emit_voice_user(ctx, 0, (int)target, source, 0, source_local);
     dsd_call_snapshot call;
     const int open = p25p1_current_call(ctx->state, &call);
-    p25_lcw_drop_alias_unless_continued(ctx, open ? &call : NULL, accepted, source, source_local);
+    p25_lcw_drop_alias_unless_continued(ctx, open ? &call : NULL, accepted, source, source_local,
+                                        DSD_CALL_KIND_PRIVATE_VOICE, target);
     if (!accepted) {
         return 0;
     }
@@ -420,7 +424,8 @@ p25_lcw_accept_group_voice_user(p25_lcw_ctx* ctx, uint16_t group, uint32_t sourc
     const int accepted = ctx->allow_voice_start && p25_lcw_emit_voice_user(ctx, group, 0, source, 1, source_local);
     dsd_call_snapshot call;
     const int open = p25p1_current_call(ctx->state, &call);
-    p25_lcw_drop_alias_unless_continued(ctx, open ? &call : NULL, accepted, source, source_local);
+    p25_lcw_drop_alias_unless_continued(ctx, open ? &call : NULL, accepted, source, source_local,
+                                        DSD_CALL_KIND_GROUP_VOICE, group);
     if (!accepted) {
         return 0;
     }

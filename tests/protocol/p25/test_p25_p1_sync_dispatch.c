@@ -1090,9 +1090,12 @@ test_p25p1_nid_cut_by_an_input_interruption_decodes_nothing(void) {
         state.rf_mod = 0;
         state.p25_p1_validated_rf_mod = -1;
         state.symbolcnt = 5000U;
+        state.p25_p1_sidext.call_epoch = 9U; /* issue #1062: a voice user waiting for its Source ID Extension */
+        state.p25_p1_sidext.ldu2_seen = 1U;
         g_interrupt_at_dibit = cuts[c];
 
         assert(dsd_dispatch_handle_p25p1(&opts, &state) == DSD_FRAME_VERDICT_WITHHELD);
+        assert(state.p25_p1_sidext.call_epoch == 0U); /* the unit the cut NID began is lost */
 
         assert(g_dibit_reads == 33);
         assert(g_nid_decode_calls == 0);

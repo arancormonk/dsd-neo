@@ -104,6 +104,9 @@ static int g_boundary_at_imbe = -1;
 /* The IMBE frame a Signal search's yield (or a stalled live read) cuts: getSymbol() records the interruption there and
    stands erasures in for the rest, so process_IMBE() drops that frame and every one after it; -1 for none. */
 static int g_interrupt_at_imbe = -1;
+/* The voice frame at which a stream flush moves the symbol clock's epoch (no carrier boundary, no interruption); -1 for
+   none. */
+static int g_clock_epoch_at_imbe = -1;
 static uint32_t g_last_policy_id;
 static uint8_t g_last_policy_source;
 static const char* g_lookup_label;
@@ -211,6 +214,9 @@ process_IMBE(dsd_opts* opts, dsd_state* state, int* status_count) {
     }
     if (g_imbe_calls == g_interrupt_at_imbe && state != NULL) {
         state->input_interrupted = 1;
+    }
+    if (g_imbe_calls == g_clock_epoch_at_imbe && state != NULL) {
+        state->symbol_clock_epoch++;
     }
     if (state != NULL) {
         state->symbol_clock += 72U; /* a voice frame's dibits, so a place taken after the read differs from the entry */
@@ -408,6 +414,7 @@ reset_hook_counters(void) {
     g_imbe_dispatched = 1;
     g_boundary_at_imbe = -1;
     g_interrupt_at_imbe = -1;
+    g_clock_epoch_at_imbe = -1;
     g_last_policy_id = 0U;
     g_last_policy_source = 0U;
     g_lookup_label = NULL;
@@ -1223,6 +1230,17 @@ test_ldu2_places_a_source_extension_request(void) {
     processLDU2(&opts, &state);
     rc |= expect_int("cut LDU2 drops the request", (int)state.p25_p1_sidext.call_epoch, 0);
     g_interrupt_at_imbe = -1;
+
+    /* A stream flush while it was read (the clock's epoch moved; the carrier and the input held) also drops it. */
+    DSD_MEMSET(&state, 0, sizeof(state));
+    reset_hook_counters();
+    state.symbol_clock = 20000U + 864U;
+    seed_extension_request(&state, 20000U);
+    g_clock_epoch_at_imbe = 4;
+    processLDU2(&opts, &state);
+    rc |= expect_int("flushed LDU2 still decodes", (int)state.p25_p1_voice_fec_ok, 1);
+    rc |= expect_int("flushed LDU2 drops the request", (int)state.p25_p1_sidext.call_epoch, 0);
+    g_clock_epoch_at_imbe = -1;
     return rc;
 }
 

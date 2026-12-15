@@ -900,8 +900,9 @@ int p25_sm_checked_call_identity(const dsd_state* state, int slot, int report_pr
 
 /**
  * @brief Takes the talker's checked verdict away from the slot's call of @p target and kind (@p is_group) without naming
- * a talker (issue #1062): from the state machine's record of the open call, or from the verdict an ended call keeps,
- * and from the slot's assignment only when it holds that same call. Nothing else changes: no source, target or kind,
+ * a talker (issue #1062): from the state machine's record of the slot's call, open or ended, and from the verdict the
+ * call keeps, only when that call is of @p target and kind, and from the slot's assignment only when it holds that same
+ * call. Nothing else changes: no source, target or kind,
  * and an assignment that holds another call is left alone. A message that casts doubt on the talker without naming one
  * (Tait's Subscriber FQ-SUID) withdraws this way. Target 0 withdraws nothing. Decoder thread.
  */

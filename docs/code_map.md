@@ -17921,8 +17921,9 @@ Private per-protocol modules worth knowing about:
   new epoch, the assignment's source kept) and withdraws the verdict, even for the number a local voice user checked,
   unless it names the call's own radio with this system's home (issue #1062; `p25_sm_withdraw_call_source()`, which
   touches the assignment only when it holds that call, and nothing on a call whose identity is still pending).
-  Phase 1 records no home identity (issue #1062). A Source ID Extension ($49, TIA-102.AABF-D §7.3.32) names only the
-  talker of the voice user that required it (LCO $00 and LCGRGR with S set, LCO $4A), and must be the link control right
+  Phase 1 records no home identity (issue #1062). A Source ID Extension (format $49: LCO 9 with SF=1, TIA-102.AABF-D
+  §7.3.32) names only the
+  talker of the voice user that required it (format $00 and LCGRGR with S set, format $4A), and must be the link control right
   after it: a hard-decoded requesting voice user (MFID `$00`, SF=1 or LCGRGR; MFID `$01` defines no S bit) from an
   LDU1 whose accepted start left its own call open with no source (none at all: not a checked 0, not a telephone
   call; under a trunk assignment, no talker the assignment kept and no telephone mark on it) leaves a request
