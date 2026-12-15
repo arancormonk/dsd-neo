@@ -2217,10 +2217,7 @@ target_compile_definitions(
 )
 target_include_directories(
     dsd-neo_test_rc2_alloc_seam
-    PRIVATE
-        ${PROJECT_SOURCE_DIR}/include
-        ${PROJECT_SOURCE_DIR}/src/crypto
-        ${PROJECT_SOURCE_DIR}/tests/crypto
+    PRIVATE ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/src/crypto
 )
 target_link_libraries(
     dsd-neo_test_rc2_alloc_seam
@@ -2240,6 +2237,81 @@ target_include_directories(
     PRIVATE ${PROJECT_SOURCE_DIR}/include
 )
 add_test(NAME VENDOR_KEY_GRAMMAR COMMAND dsd-neo_test_vendor_key_grammar)
+
+# Load-time key temporaries (issue #1037). Each harness compiles the sources it checks with DSD_NEO_TEST_WIPE_RECORDER
+# (safe_api.h), so their wipes report to the harness; the libraries' copies of those objects are never linked. The
+# first also takes the CLI's -2 installer (tyt_bp_install.c), which parses with the grammar.
+add_executable(
+    dsd-neo_test_crypto_key_cleanup_etc
+    crypto/test_crypto_key_cleanup_etc.c
+    ${PROJECT_SOURCE_DIR}/src/crypto/crypt-etc.c
+    ${PROJECT_SOURCE_DIR}/src/crypto/vendor_key_grammar.c
+    ${PROJECT_SOURCE_DIR}/src/runtime/cli/tyt_bp_install.c
+)
+target_compile_definitions(
+    dsd-neo_test_crypto_key_cleanup_etc
+    PRIVATE DSD_NEO_TEST_WIPE_RECORDER
+)
+target_include_directories(
+    dsd-neo_test_crypto_key_cleanup_etc
+    PRIVATE ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/src/runtime/cli
+)
+target_link_libraries(
+    dsd-neo_test_crypto_key_cleanup_etc
+    PRIVATE dsd-neo_crypto dsd-neo_test_support
+)
+add_test(
+    NAME CRYPTO_KEY_CLEANUP_ETC
+    COMMAND dsd-neo_test_crypto_key_cleanup_etc
+)
+
+add_executable(
+    dsd-neo_test_crypto_key_cleanup_pc4_rc2
+    crypto/test_crypto_key_cleanup_pc4_rc2.c
+    ${PROJECT_SOURCE_DIR}/src/crypto/crypt-tyt.c
+    ${PROJECT_SOURCE_DIR}/src/crypto/crypt-pc4.c
+    ${PROJECT_SOURCE_DIR}/src/crypto/crypt-rc2.c
+    ${PROJECT_SOURCE_DIR}/src/crypto/md2ii.c
+)
+target_compile_definitions(
+    dsd-neo_test_crypto_key_cleanup_pc4_rc2
+    PRIVATE DSD_NEO_TEST_WIPE_RECORDER DSD_NEO_TEST_HOOKS
+)
+target_include_directories(
+    dsd-neo_test_crypto_key_cleanup_pc4_rc2
+    PRIVATE ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/src/crypto
+)
+target_link_libraries(
+    dsd-neo_test_crypto_key_cleanup_pc4_rc2
+    PRIVATE dsd-neo_crypto dsd-neo_test_support
+)
+add_test(
+    NAME CRYPTO_KEY_CLEANUP_PC4_RC2
+    COMMAND dsd-neo_test_crypto_key_cleanup_pc4_rc2
+)
+
+add_executable(
+    dsd-neo_test_crypto_key_cleanup_pc5_ee72
+    crypto/test_crypto_key_cleanup_pc5_ee72.c
+    ${PROJECT_SOURCE_DIR}/src/crypto/crypt-pc5.c
+    ${PROJECT_SOURCE_DIR}/src/crypto/crypt-csi72.c
+)
+target_compile_definitions(
+    dsd-neo_test_crypto_key_cleanup_pc5_ee72
+    PRIVATE DSD_NEO_TEST_WIPE_RECORDER
+)
+target_include_directories(
+    dsd-neo_test_crypto_key_cleanup_pc5_ee72
+    PRIVATE ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/src/crypto
+)
+target_link_libraries(
+    dsd-neo_test_crypto_key_cleanup_pc5_ee72
+    PRIVATE dsd-neo_crypto dsd-neo_test_support
+)
+add_test(
+    NAME CRYPTO_KEY_CLEANUP_PC5_EE72
+    COMMAND dsd-neo_test_crypto_key_cleanup_pc5_ee72
+)
 
 add_executable(dsd-neo_test_pc5_baofeng crypto/test_pc5_baofeng.c)
 target_include_directories(
@@ -9017,10 +9089,17 @@ target_link_libraries(
 )
 add_test(NAME CORE_SECRET_REDACTION COMMAND dsd-neo_test_core_secret_redaction)
 
-add_executable(dsd-neo_test_core_csv_import core/test_core_csv_import.c)
+# dsd_import.c is compiled here with DSD_NEO_TEST_WIPE_RECORDER (safe_api.h), so the importer's key wipes report to the
+# test (issue #1037); the core library's copy of that object is never linked. The test reads the Vertex map's size from
+# its private header (vertex_map_internal.h).
+add_executable(
+    dsd-neo_test_core_csv_import
+    core/test_core_csv_import.c
+    ${PROJECT_SOURCE_DIR}/src/core/file/dsd_import.c
+)
 target_include_directories(
     dsd-neo_test_core_csv_import
-    PRIVATE ${PROJECT_SOURCE_DIR}/include
+    PRIVATE ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/src/core/file
 )
 target_link_libraries(
     dsd-neo_test_core_csv_import
@@ -9028,7 +9107,9 @@ target_link_libraries(
 )
 target_compile_definitions(
     dsd-neo_test_core_csv_import
-    PRIVATE "DSD_NEO_TEST_EXAMPLES_DIR=\"${PROJECT_SOURCE_DIR}/examples\""
+    PRIVATE
+        "DSD_NEO_TEST_EXAMPLES_DIR=\"${PROJECT_SOURCE_DIR}/examples\""
+        DSD_NEO_TEST_WIPE_RECORDER
 )
 add_test(NAME CORE_CSV_IMPORT COMMAND dsd-neo_test_core_csv_import)
 
@@ -24265,6 +24346,9 @@ set(_DSD_NEO_BIT_PACKING_TEST_TARGETS
     dsd-neo_test_core_gps_lrrp_crc_gating
     dsd-neo_test_core_hytera_bp_silence
     dsd-neo_test_core_straight_keystream_validation
+    dsd-neo_test_crypto_key_cleanup_etc
+    dsd-neo_test_crypto_key_cleanup_pc4_rc2
+    dsd-neo_test_crypto_key_cleanup_pc5_ee72
     dsd-neo_test_csi72
     dsd-neo_test_dmr_csbk_helpers
     dsd-neo_test_dmr_dburst_profile

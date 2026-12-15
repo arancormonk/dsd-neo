@@ -99,10 +99,11 @@ dsd_vendor_key_parse_hex16(const char* text, uint16_t* out) {
         p += 2;
     }
     uint32_t value = 0U;
+    int nibble = 0;
     int digits = 0;
     int rc = 0;
     while (*p != '\0' && !dsd_ascii_isspace((unsigned char)*p)) {
-        const int nibble = dsd_hex_nibble_value((int)(unsigned char)*p);
+        nibble = dsd_hex_nibble_value((int)(unsigned char)*p);
         if (nibble < 0) {
             rc = -1;
             break;
@@ -122,6 +123,7 @@ dsd_vendor_key_parse_hex16(const char* text, uint16_t* out) {
         *out = (uint16_t)value;
     }
     DSD_SECURE_ZERO(&value, sizeof value);
+    DSD_SECURE_ZERO(&nibble, sizeof nibble);
     return rc;
 }
 
@@ -159,17 +161,20 @@ static_ks_decimal_u32(const char* token, uint32_t* out) {
         return 0;
     }
     uint64_t value = 0;
-    for (const unsigned char* p = (const unsigned char*)token; *p != '\0'; p++) {
+    int ok = 1;
+    for (const unsigned char* p = (const unsigned char*)token; *p != '\0' && ok; p++) {
         if (*p < '0' || *p > '9') {
-            return 0;
-        }
-        value = (value * 10ULL) + (uint64_t)(*p - '0');
-        if (value > UINT32_MAX) {
-            return 0;
+            ok = 0;
+        } else {
+            value = (value * 10ULL) + (uint64_t)(*p - '0');
+            ok = value <= UINT32_MAX;
         }
     }
-    *out = (uint32_t)value;
-    return 1;
+    if (ok) {
+        *out = (uint32_t)value;
+    }
+    DSD_SECURE_ZERO(&value, sizeof value);
+    return ok;
 }
 
 /* Trims in place; only ever called on the parser's private copy. */
@@ -191,12 +196,13 @@ static_ks_hex_bytes(const char* input, uint8_t* out, size_t out_cap, size_t* out
     *out_len = 0;
     int have_hi = 0;
     int hi = 0;
+    int nib = 0;
     int ok = 1;
     for (const unsigned char* p = (const unsigned char*)input; *p != '\0' && ok; p++) {
         if (dsd_ascii_isspace(*p)) {
             continue;
         }
-        const int nib = dsd_hex_nibble_value((int)*p);
+        nib = dsd_hex_nibble_value((int)*p);
         if (nib < 0 || (have_hi && *out_len >= out_cap)) {
             ok = 0;
         } else if (!have_hi) {
@@ -216,6 +222,7 @@ static_ks_hex_bytes(const char* input, uint8_t* out, size_t out_cap, size_t* out
         }
     }
     DSD_SECURE_ZERO(&hi, sizeof hi);
+    DSD_SECURE_ZERO(&nib, sizeof nib);
     return ok && *out_len > 0U;
 }
 

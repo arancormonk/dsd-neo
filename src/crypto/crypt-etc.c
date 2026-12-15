@@ -1,14 +1,11 @@
 // SPDX-License-Identifier: ISC
 #include <dsd-neo/core/bit_packing.h>
 #include <dsd-neo/core/bp.h>
-#include <dsd-neo/core/parse.h>
 #include <dsd-neo/core/state.h>
 #include <dsd-neo/crypto/dmr_keystream.h>
 #include <dsd-neo/crypto/vendor_key_grammar.h>
-#include <dsd-neo/platform/posix_compat.h>
 #include <stdint.h>
 #include <stdio.h>
-#include <string.h>
 #include "dsd-neo/core/safe_api.h"
 #include "dsd-neo/core/secret_redaction.h"
 #include "dsd-neo/core/state_fwd.h"
@@ -109,29 +106,31 @@ ken_dmr_scrambler_key_load_checked(dsd_state* state, const char* input, int show
   since we may have a positive indicator in link control,
   but needs further samples and validation
   */
+    /* The key and everything derived from it are wiped on every exit, a refused value's partial parse included. */
     uint16_t key = 0U;
-    if (state == NULL || dsd_vendor_key_parse_kenwood(input, &key) != 0) {
-        return DSD_KEY_LOAD_INVALID;
-    }
-
-    int lfsr = (int)key;
+    int lfsr = 0;
     int bit = 0;
-    for (int i = 0; i < 882; i++) {
-        state->static_ks_bits[0][i] = lfsr & 0x1;
-        state->static_ks_bits[1][i] = lfsr & 0x1;
-        bit = ((lfsr >> 1) ^ (lfsr >> 0)) & 1;
-        lfsr = ((lfsr >> 1) | (bit << 14));
-    }
-    state->ken_sc = 1;
+    char key_text[16] = {0};
+    int rc = DSD_KEY_LOAD_INVALID;
+    if (state != NULL && dsd_vendor_key_parse_kenwood(input, &key) == 0) {
+        lfsr = (int)key;
+        for (int i = 0; i < 882; i++) {
+            state->static_ks_bits[0][i] = lfsr & 0x1;
+            state->static_ks_bits[1][i] = lfsr & 0x1;
+            bit = ((lfsr >> 1) ^ (lfsr >> 0)) & 1;
+            lfsr = ((lfsr >> 1) | (bit << 14));
+        }
+        state->ken_sc = 1;
 
-    char key_text[16];
-    DSD_DIAG_FPRINTF(stderr, "DMR Kenwood 15-bit scrambler key loaded with forced application: %s\n",
-                     dsd_secret_format_decimal(key_text, sizeof key_text, show_keys, (unsigned long long)key, 5U));
+        DSD_DIAG_FPRINTF(stderr, "DMR Kenwood 15-bit scrambler key loaded with forced application: %s\n",
+                         dsd_secret_format_decimal(key_text, sizeof key_text, show_keys, (unsigned long long)key, 5U));
+        rc = DSD_KEY_LOAD_OK;
+    }
     DSD_SECURE_ZERO(&key, sizeof key);
     DSD_SECURE_ZERO(&lfsr, sizeof lfsr);
     DSD_SECURE_ZERO(&bit, sizeof bit);
     DSD_SECURE_ZERO(key_text, sizeof key_text);
-    return DSD_KEY_LOAD_OK;
+    return rc;
 }
 
 void
@@ -149,35 +148,41 @@ ken_dmr_scrambler_keystream_creation(dsd_state* state, const char* input, int sh
 
 int
 anytone_bp_key_load_checked(dsd_state* state, const char* input, int show_keys) {
+    /* The key and everything derived from it are wiped on every exit, a refused value's partial parse included. */
     uint16_t key = 0U;
-    if (state == NULL || dsd_vendor_key_parse_hex16(input, &key) != 0) {
-        return DSD_KEY_LOAD_INVALID;
+    uint8_t nib1 = 0U;
+    uint8_t nib2 = 0U;
+    uint8_t nib3 = 0U;
+    uint8_t nib4 = 0U;
+    uint16_t kperm = 0U;
+    char key_text[16] = {0};
+    int rc = DSD_KEY_LOAD_INVALID;
+    if (state != NULL && dsd_vendor_key_parse_hex16(input, &key) == 0) {
+        //calculate key permutation using simple operations
+        //nib 1 and 3 are simple inversions
+        nib1 = (uint8_t)(~(key >> 12) & 0xF);
+        nib3 = (uint8_t)(~(key >> 4) & 0xF);
+
+        //nib 2 and 4 are +8 and mod 16 (& 0xF)
+        nib2 = (uint8_t)((((key >> 8) & 0xF) + 8) % 16);
+        nib4 = (uint8_t)((((key >> 0) & 0xF) + 8) % 16);
+
+        kperm = nib1;
+        kperm = (uint16_t)((kperm << 4) | nib2);
+        kperm = (uint16_t)((kperm << 4) | nib3);
+        kperm = (uint16_t)((kperm << 4) | nib4);
+
+        //load bits into static keystream
+        for (int i = 0; i < 16; i++) {
+            state->static_ks_bits[0][i] = (kperm >> (15 - i)) & 1;
+            state->static_ks_bits[1][i] = (kperm >> (15 - i)) & 1;
+        }
+        state->any_bp = 1;
+
+        DSD_DIAG_FPRINTF(stderr, "DMR Anytone Basic 16-bit key loaded with forced application: %s\n",
+                         dsd_secret_format_hex(key_text, sizeof key_text, show_keys, key, 4U, 1));
+        rc = DSD_KEY_LOAD_OK;
     }
-
-    //calculate key permutation using simple operations
-    //nib 1 and 3 are simple inversions
-    uint8_t nib1 = (uint8_t)(~(key >> 12) & 0xF);
-    uint8_t nib3 = (uint8_t)(~(key >> 4) & 0xF);
-
-    //nib 2 and 4 are +8 and mod 16 (& 0xF)
-    uint8_t nib2 = (uint8_t)((((key >> 8) & 0xF) + 8) % 16);
-    uint8_t nib4 = (uint8_t)((((key >> 0) & 0xF) + 8) % 16);
-
-    uint16_t kperm = nib1;
-    kperm = (uint16_t)((kperm << 4) | nib2);
-    kperm = (uint16_t)((kperm << 4) | nib3);
-    kperm = (uint16_t)((kperm << 4) | nib4);
-
-    //load bits into static keystream
-    for (int i = 0; i < 16; i++) {
-        state->static_ks_bits[0][i] = (kperm >> (15 - i)) & 1;
-        state->static_ks_bits[1][i] = (kperm >> (15 - i)) & 1;
-    }
-    state->any_bp = 1;
-
-    char key_text[16];
-    DSD_DIAG_FPRINTF(stderr, "DMR Anytone Basic 16-bit key loaded with forced application: %s\n",
-                     dsd_secret_format_hex(key_text, sizeof key_text, show_keys, key, 4U, 1));
     DSD_SECURE_ZERO(&key, sizeof key);
     DSD_SECURE_ZERO(&kperm, sizeof kperm);
     DSD_SECURE_ZERO(&nib1, sizeof nib1);
@@ -185,7 +190,7 @@ anytone_bp_key_load_checked(dsd_state* state, const char* input, int show_keys) 
     DSD_SECURE_ZERO(&nib3, sizeof nib3);
     DSD_SECURE_ZERO(&nib4, sizeof nib4);
     DSD_SECURE_ZERO(key_text, sizeof key_text);
-    return DSD_KEY_LOAD_OK;
+    return rc;
 }
 
 void

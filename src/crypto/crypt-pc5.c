@@ -222,6 +222,8 @@ pc5_init_tail_numbers(PC5Context* ctx) {
     }
 }
 
+/* Runs only when a key loads: the key's hash (h4) and the shuffle scratch (numbers) are wiped before return.
+   Intermediate values inside the ARC4 and schedule routines are not (docs/code_map.md, crypto). */
 static void
 create_keys_pc5(PC5Context* ctx, const unsigned char key1[], size_t size1) {
     unsigned char h4[PC5_MD2_N];
@@ -253,6 +255,8 @@ create_keys_pc5(PC5Context* ctx, const unsigned char key1[], size_t size1) {
     pc5_init_round_xor(ctx, ctx->rngxor2);
 
     pc5_init_tail_numbers(ctx);
+    DSD_SECURE_ZERO(h4, sizeof(h4));
+    DSD_SECURE_ZERO(numbers, sizeof(numbers));
 }
 
 static void
@@ -450,46 +454,48 @@ baofeng_ap_pc5_keystream_creation(dsd_state* state, const char* input, int show_
         return -1;
     }
 
+    /* The key's digits, bytes and notice text are wiped on every exit, a refused value's partial digits included. */
     char hex[65];
-    size_t nhex = pc5_collect_hex_digits(input, hex, sizeof(hex));
+    uint8_t raw[16];
+    uint8_t reversed[16];
+    char key_text[65];
+    DSD_MEMSET(hex, 0, sizeof(hex));
+    DSD_MEMSET(raw, 0, sizeof(raw));
+    DSD_MEMSET(reversed, 0, sizeof(reversed));
+    DSD_MEMSET(key_text, 0, sizeof(key_text));
+    int rc = -1;
+    const size_t nhex = pc5_collect_hex_digits(input, hex, sizeof(hex));
     if (nhex == 0) {
         DSD_DIAG_FPRINTF(stderr, "DMR PC5 key parse failed: expected hex input\n");
-        return -1;
-    }
-
-    if (nhex == 32) {
-        uint8_t raw[16];
-        uint8_t reversed[16];
-        DSD_MEMSET(raw, 0, sizeof(raw));
-        DSD_MEMSET(reversed, 0, sizeof(reversed));
+    } else if (nhex == 32) {
         if (dsd_parse_hex_bytes_exact(hex, nhex, raw, sizeof(raw)) != 0) {
             DSD_DIAG_FPRINTF(stderr, "DMR PC5 key parse failed: invalid 128-bit key\n");
-            return -1;
+        } else {
+            for (int i = 0; i < 16; i++) {
+                reversed[i] = raw[15 - i];
+            }
+            create_keys_pc5(&g_pc5_context, reversed, sizeof(reversed));
+            g_pc5_context.rounds = PC5_NBROUND;
+            DSD_DIAG_FPRINTF(stderr, "DMR Baofeng AP (PC5) 128-bit key with forced application: %s\n",
+                             dsd_secret_format_byte_hex(key_text, sizeof key_text, show_keys, raw, sizeof(raw)));
+            state->baofeng_ap = 1;
+            rc = 0;
         }
-        for (int i = 0; i < 16; i++) {
-            reversed[i] = raw[15 - i];
-        }
-        create_keys_pc5(&g_pc5_context, reversed, sizeof(reversed));
-        g_pc5_context.rounds = PC5_NBROUND;
-        char key_text[33];
-        DSD_DIAG_FPRINTF(stderr, "DMR Baofeng AP (PC5) 128-bit key with forced application: %s\n",
-                         dsd_secret_format_byte_hex(key_text, sizeof key_text, show_keys, raw, sizeof(raw)));
-        state->baofeng_ap = 1;
-        return 0;
-    }
-
-    if (nhex == 64) {
+    } else if (nhex == 64) {
         /* PC5-256 uses the 64 ASCII hex characters as OTA key material, unlike
          * PC5-128 which is decoded to bytes and reversed. */
         create_keys_pc5(&g_pc5_context, (const unsigned char*)hex, nhex);
         g_pc5_context.rounds = PC5_NBROUND;
-        char key_text[65];
         DSD_DIAG_FPRINTF(stderr, "DMR Baofeng AP (PC5) 256-bit key with forced application: %s\n",
                          dsd_secret_format_string(key_text, sizeof key_text, show_keys, hex));
         state->baofeng_ap = 1;
-        return 0;
+        rc = 0;
+    } else {
+        DSD_DIAG_FPRINTF(stderr, "DMR PC5 key parse failed: expected 32 or 64 hex characters, got %zu\n", nhex);
     }
-
-    DSD_DIAG_FPRINTF(stderr, "DMR PC5 key parse failed: expected 32 or 64 hex characters, got %zu\n", nhex);
-    return -1;
+    DSD_SECURE_ZERO(hex, sizeof(hex));
+    DSD_SECURE_ZERO(raw, sizeof(raw));
+    DSD_SECURE_ZERO(reversed, sizeof(reversed));
+    DSD_SECURE_ZERO(key_text, sizeof(key_text));
+    return rc;
 }

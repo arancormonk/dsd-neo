@@ -323,12 +323,21 @@ dsd_safe_sscanf(const char* src, const char* fmt, ...) {
 #define DSD_MEMCPY(dst, src, count)           dsd_safe_memcpy_impl((dst), DSD_NEO_OBJECT_SIZE(dst), (src), (count))
 #define DSD_MEMMOVE(dst, src, count)          dsd_safe_memmove_impl((dst), DSD_NEO_OBJECT_SIZE(dst), (src), (count))
 #define DSD_MEMSET(dst, value, count)         dsd_safe_memset_impl((dst), DSD_NEO_OBJECT_SIZE(dst), (value), (count))
-#define DSD_SECURE_ZERO(dst, count)           dsd_safe_secure_zero_impl((dst), DSD_NEO_OBJECT_SIZE(dst), (count))
 #define DSD_FPRINTF(stream, ...)              dsd_safe_fprintf((stream), __VA_ARGS__)
 #define DSD_DIAG_FPRINTF(stream, ...)         dsd_safe_diag_fprintf((stream), __VA_ARGS__)
 #define DSD_SNPRINTF(dst, dst_size, ...)      dsd_safe_snprintf((dst), (dst_size), __VA_ARGS__)
 #define DSD_SSCANF(src, ...)                  dsd_safe_sscanf((src), __VA_ARGS__)
 #define DSD_VSNPRINTF(dst, dst_size, fmt, ap) dsd_safe_vsnprintf((dst), (dst_size), (fmt), (ap))
+
+#ifdef DSD_NEO_TEST_WIPE_RECORDER
+/* Test builds only. A test that compiles a source file with DSD_NEO_TEST_WIPE_RECORDER defined supplies this
+ * function: it records each wipe's call site (the function, the wiped expression as written, the requested size and
+ * the destination's extent), performs the wipe and inspects the bytes while the object is still alive. */
+void* dsd_test_wipe_record(const char* func, const char* expr, void* dst, size_t dst_size, size_t count);
+#define DSD_SECURE_ZERO(dst, count) dsd_test_wipe_record(__func__, #dst, (dst), DSD_NEO_OBJECT_SIZE(dst), (count))
+#else
+#define DSD_SECURE_ZERO(dst, count) dsd_safe_secure_zero_impl((dst), DSD_NEO_OBJECT_SIZE(dst), (count))
+#endif
 
 #undef DSD_NEO_PRINTF_FORMAT
 #undef DSD_NEO_SCANF_FORMAT

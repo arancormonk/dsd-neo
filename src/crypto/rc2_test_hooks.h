@@ -6,8 +6,8 @@
 /* Test seam of src/crypto/crypt-rc2.c, compiled in only with DSD_NEO_TEST_HOOKS: a test that compiles that file
    itself (and so never takes the crypto library's own copy) can make a key schedule allocation fail. */
 
-#ifndef DSD_NEO_TESTS_CRYPTO_RC2_TEST_HOOKS_H
-#define DSD_NEO_TESTS_CRYPTO_RC2_TEST_HOOKS_H
+#ifndef DSD_NEO_CRYPTO_RC2_TEST_HOOKS_H
+#define DSD_NEO_CRYPTO_RC2_TEST_HOOKS_H
 
 #ifdef __cplusplus
 extern "C" {
@@ -20,4 +20,4 @@ void dsd_rc2_test_alloc_fail_after(int after);
 }
 #endif
 
-#endif /* DSD_NEO_TESTS_CRYPTO_RC2_TEST_HOOKS_H */
+#endif /* DSD_NEO_CRYPTO_RC2_TEST_HOOKS_H */

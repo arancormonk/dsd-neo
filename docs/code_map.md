@@ -14984,6 +14984,26 @@ Build files: `src/io/CMakeLists.txt` (defines radio/audio/control subtargets)
   `DSD_NEO_TEST_HOOKS` seam), `CORE_STRAIGHT_KEYSTREAM_VALIDATION`, `HEADERS_PUBLIC_CRYPTO_VENDOR_*`, and
   `CORE_VENDOR_KEYS` (the seven options through the parser and the bootstrap, the autoload and `-2`, the RC2 seam end
   to end).
+- Load-time key temporaries (issue #1037): code that runs when a key loads wipes (`DSD_SECURE_ZERO`) every named
+  temporary that holds a whole key, packed or unpacked key material, a formatted key, or a per-nibble or per-byte
+  value of a key, on every exit: success, a refused value's partial parse, an allocation failure, an early return.
+  That covers the grammar and the AP parser's locals (a function's `out` struct is wiped by the caller that receives
+  it), the `-S` parser's private copy, accumulators and digit, the Kenwood, Anytone, static, TYT EP and AP, Retevis
+  AP (with `create_keys_rc2()`'s hash `h4`), Baofeng PC5 (with `create_keys_pc5()`'s `h4` and `numbers`) and EE72
+  loaders' parsed values and notice text, the CLI's `-2` key and notice text (`tyt_bp_install.c`), and in
+  `dsd_import.c` the Vertex row's key and keystream, the mapping
+  importer's row buffer and the `-k`/`-K` key values, segment values and formatted key text. Limits: the generic
+  inline parse helpers (`dsd_parse_hex_u64_n()` in `parse.h`, `parse_hex_u64_strict()` and `parse_dec_u64_strict()`
+  in `csv_parse_internal.h`) and copies the compiler keeps in registers or spills are not wiped; neither are the
+  intermediate values inside the RC2 and PC5 schedule and generator routines (RC4/ARC4 state steps, `rc4_output()`
+  bytes, mixer counters). Code that runs per superframe or per frame is outside this rule and keeps its cost: PC4
+  `create_keys()` (`h4`, `numbers`, run for every Kirisun superframe), the md2ii hash context and padding, the
+  Kirisun `PC4Context`, the AES schedules and the per-frame keystream buffers. Tests compile the sources they check
+  with `DSD_NEO_TEST_WIPE_RECORDER` (`safe_api.h`), which routes each wipe to the test with its function, the wiped
+  expression and its size, and assert the exact set of wipes per path, each one whole and zeroed:
+  `CRYPTO_KEY_CLEANUP_ETC` (with `-2`'s installer), `CRYPTO_KEY_CLEANUP_PC4_RC2` (with the RC2 allocation seam),
+  `CRYPTO_KEY_CLEANUP_PC5_EE72` and `CORE_CSV_IMPORT`. Such a test never links the library's own object for a source
+  it compiles.
 - Build files: `src/crypto/CMakeLists.txt`
 
 ## Protocols

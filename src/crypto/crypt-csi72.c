@@ -53,26 +53,30 @@ connect_systems_ee72_key_creation(dsd_state* state, const char* input, int show_
         return -1;
     }
 
+    /* The key's digits, bytes and notice text are wiped on every exit, a refused value's partial digits included. */
     char hex[32];
+    uint8_t key[9];
+    char key_text[19];
+    DSD_MEMSET(hex, 0, sizeof(hex));
+    DSD_MEMSET(key, 0, sizeof(key));
+    DSD_MEMSET(key_text, 0, sizeof(key_text));
+    int rc = -1;
     const size_t nhex = csi_collect_hex_digits(input, hex, sizeof(hex));
     if (nhex != 18U) {
         DSD_DIAG_FPRINTF(stderr, "DMR EE72 key parse failed: expected 18 hex characters, got %zu\n", nhex);
-        return -1;
-    }
-
-    uint8_t key[9];
-    DSD_MEMSET(key, 0, sizeof(key));
-    if (dsd_parse_hex_bytes_exact(hex, nhex, key, sizeof(key)) != 0) {
+    } else if (dsd_parse_hex_bytes_exact(hex, nhex, key, sizeof(key)) != 0) {
         DSD_DIAG_FPRINTF(stderr, "DMR EE72 key parse failed: invalid hex string\n");
-        return -1;
+    } else {
+        DSD_MEMCPY(state->csi_ee_key, key, sizeof(key));
+        state->csi_ee = 1;
+        DSD_DIAG_FPRINTF(stderr, "DMR Connect Systems EE72 72-bit key with forced application: %s\n",
+                         dsd_secret_format_byte_hex(key_text, sizeof key_text, show_keys, key, sizeof(key)));
+        rc = 0;
     }
-
-    DSD_MEMCPY(state->csi_ee_key, key, sizeof(key));
-    state->csi_ee = 1;
-    char key_text[19];
-    DSD_DIAG_FPRINTF(stderr, "DMR Connect Systems EE72 72-bit key with forced application: %s\n",
-                     dsd_secret_format_byte_hex(key_text, sizeof key_text, show_keys, key, sizeof(key)));
-    return 0;
+    DSD_SECURE_ZERO(hex, sizeof(hex));
+    DSD_SECURE_ZERO(key, sizeof(key));
+    DSD_SECURE_ZERO(key_text, sizeof(key_text));
+    return rc;
 }
 
 void

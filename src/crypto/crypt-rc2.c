@@ -144,6 +144,9 @@ rc2_encrypt(RC2State* state) {
 }
 
 // Main cryptographic functions
+
+/* Runs only when a key loads: the key's hash (h4) is wiped before return. Intermediate values inside the RC4 and RC2
+   schedule routines are not (docs/code_map.md, crypto). */
 void
 create_keys_rc2(CryptoContext* ctx, const unsigned char key1[], size_t size1) {
     unsigned char h4[RC2_MD2_BLOCK_SIZE];
@@ -195,6 +198,7 @@ create_keys_rc2(CryptoContext* ctx, const unsigned char key1[], size_t size1) {
 
     // Generate RC2 key schedule
     rc2_keyschedule(&ctx->rc2);
+    DSD_SECURE_ZERO(h4, sizeof(h4));
 }
 
 void
@@ -334,13 +338,13 @@ retevis_rc2_key_load_checked(dsd_state* state, const char* input, int show_keys)
     DSD_SECURE_ZERO(&parsed, sizeof(parsed));
     if (rc == DSD_KEY_LOAD_OK) {
         /* Allocate before anything else changes: when that fails, the earlier key stays loaded and nothing is said. */
-        CryptoContext* next = retevis_rc2_context_alloc();
-        if (next == NULL) {
+        CryptoContext* fresh = retevis_rc2_context_alloc();
+        if (fresh == NULL) {
             rc = DSD_KEY_LOAD_NO_MEMORY;
         } else {
-            DSD_MEMCPY(next, &rc2_ctx, sizeof(CryptoContext));
+            DSD_MEMCPY(fresh, &rc2_ctx, sizeof(CryptoContext));
             retevis_rc2_context_release(state);
-            state->rc2_context = next;
+            state->rc2_context = fresh;
             state->retevis_ap = 1;
             retevis_rc2_announce(key_bytes, key_len, show_keys);
         }
