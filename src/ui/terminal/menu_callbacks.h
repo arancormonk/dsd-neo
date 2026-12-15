@@ -45,6 +45,13 @@ void cb_hangtime(void* v, int ok, double s);
 void cb_slot_pref(void* v, int ok, int p);
 
 // ---- Keystream callbacks ----
+/* The longest value each stream-key prompt sends, in characters (the API's limits, docs/api.md): Kenwood and Anytone
+   take the short one. Their prompts (ui_prompt_open_secret_whole_async()) hold one byte more, for the NUL. */
+enum {
+    UI_STREAM_KEY_MAX = 255,
+    UI_STREAM_KEY_SHORT_MAX = 127,
+};
+
 void cb_tyt_ap(void* v, const char* s);
 void cb_retevis_rc2(void* v, const char* s);
 void cb_tyt_ep(void* v, const char* s);

@@ -60,6 +60,10 @@ typedef struct {
 } PromptCapture;
 
 static CmdCapture g_cmd;
+/* What a submission answers: the queue's real results (QUEUED, or REJECTED for a decoder not taking commands). */
+static int g_submit_result = DSD_APP_COMMAND_SUBMIT_QUEUED;
+/* What ui_prompt_whole_refusal() answers inside a prompt callback. */
+static int g_overflow_refused;
 static PromptCapture g_prompt;
 static char g_status[256];
 static int g_status_calls;
@@ -112,7 +116,7 @@ capture_command(int cmd_id, const void* payload, size_t payload_sz) {
         DSD_MEMCPY(g_cmd.data, payload, payload_sz);
     }
     g_cmd.calls++;
-    return 0;
+    return g_submit_result;
 }
 
 int
@@ -246,6 +250,11 @@ ui_prompt_open_string_owned(const char* title, const char* prefill, size_t cap, 
 
 /* The owned context of the prompt whose callback answer_owned_prompt() is running, as menu_prompts.c keeps it. */
 static void* g_pending_context;
+
+int
+ui_prompt_whole_refusal(void) {
+    return g_overflow_refused;
+}
 
 void*
 ui_prompt_take_context(void) {
@@ -415,6 +424,8 @@ dsd_app_config_save(const char* path, const dsd_opts* opts, const dsd_state* sta
 static void
 reset_capture(void) {
     DSD_MEMSET(&g_cmd, 0, sizeof g_cmd);
+    g_submit_result = DSD_APP_COMMAND_SUBMIT_QUEUED;
+    g_overflow_refused = 0;
     DSD_MEMSET(&g_prompt, 0, sizeof g_prompt);
     DSD_MEMSET(g_status, 0, sizeof g_status);
     g_status_calls = 0;
@@ -863,6 +874,76 @@ test_typed_callbacks_clamp_and_cancel(void) {
     return rc;
 }
 
+/* The six stream-key callbacks (issue #1037): a value is sent whole and the status says whether the queue took it; a
+   prompt that refused an overflow sends nothing and says why; a cancel or an empty field says nothing. */
+static int
+test_stream_key_callbacks_report_the_outcome(UiCtx* ctx) {
+    static const struct {
+        void (*cb)(void*, const char*);
+        const char* name;
+        int id;
+        int max;
+    } keys[] = {
+        {cb_tyt_ap, "TYT AP keystream", DSD_APP_CMD_KEY_TYT_AP_SET, 255},
+        {cb_retevis_rc2, "Retevis AP keystream", DSD_APP_CMD_KEY_RETEVIS_RC2_SET, 255},
+        {cb_tyt_ep, "TYT EP keystream", DSD_APP_CMD_KEY_TYT_EP_SET, 255},
+        {cb_ken_scr, "Kenwood scrambler keystream", DSD_APP_CMD_KEY_KEN_SCR_SET, 127},
+        {cb_anytone_bp, "Anytone BP keystream", DSD_APP_CMD_KEY_ANYTONE_BP_SET, 127},
+        {cb_xor_ks, "XOR keystream", DSD_APP_CMD_KEY_XOR_SET, 255},
+    };
+
+    int rc = 0;
+    char want[160];
+    for (size_t i = 0; i < sizeof keys / sizeof keys[0]; i++) {
+        reset_capture();
+        keys[i].cb(ctx, "1234");
+        rc |= expect_cmd_string("stream key queued", keys[i].id, "1234");
+        DSD_SNPRINTF(want, sizeof want, "%s set requested", keys[i].name);
+        rc |= expect_str("stream key queued status", g_status, want);
+
+        reset_capture();
+        g_submit_result = DSD_APP_COMMAND_SUBMIT_REJECTED;
+        keys[i].cb(ctx, "1234");
+        rc |= expect_int("stream key rejected was submitted", g_cmd.calls, 1);
+        DSD_SNPRINTF(want, sizeof want, "%s not sent: the decoder is not accepting commands", keys[i].name);
+        rc |= expect_str("stream key rejected status", g_status, want);
+
+        reset_capture();
+        g_overflow_refused = UI_PROMPT_WHOLE_TOO_LONG;
+        keys[i].cb(ctx, NULL);
+        rc |= expect_int("stream key overflow sends nothing", g_cmd.calls, 0);
+        DSD_SNPRINTF(want, sizeof want, "%s not sent: longer than %d characters", keys[i].name, keys[i].max);
+        rc |= expect_str("stream key overflow status", g_status, want);
+
+        reset_capture();
+        keys[i].cb(ctx, NULL);
+        rc |= expect_int("stream key cancel sends nothing", g_cmd.calls, 0);
+        rc |= expect_int("stream key cancel says nothing", g_status_calls, 0);
+
+        reset_capture();
+        g_overflow_refused = UI_PROMPT_WHOLE_UNKEPT;
+        keys[i].cb(ctx, NULL);
+        rc |= expect_int("stream key unkept character sends nothing", g_cmd.calls, 0);
+        DSD_SNPRINTF(want, sizeof want, "%s not sent: contains a character the field cannot hold", keys[i].name);
+        rc |= expect_str("stream key unkept character status", g_status, want);
+
+        reset_capture();
+        keys[i].cb(ctx, "");
+        rc |= expect_int("stream key empty sends nothing", g_cmd.calls, 0);
+        rc |= expect_int("stream key empty says nothing", g_status_calls, 0);
+
+        /* Blanks alone are no key: nothing is sent, as for an empty field. */
+        reset_capture();
+        keys[i].cb(ctx, "\t");
+        rc |= expect_int("stream key tab only sends nothing", g_cmd.calls, 0);
+        rc |= expect_int("stream key tab only says nothing", g_status_calls, 0);
+        reset_capture();
+        keys[i].cb(ctx, " \f\v ");
+        rc |= expect_int("stream key blanks only sends nothing", g_cmd.calls, 0);
+    }
+    return rc;
+}
+
 static int
 test_key_callbacks_validate_and_pack(void) {
     int rc = 0;
@@ -903,6 +984,8 @@ test_key_callbacks_validate_and_pack(void) {
     reset_capture();
     cb_xor_ks(&ctx, "4:01020304");
     rc |= expect_cmd_string("xor keystream command", DSD_APP_CMD_KEY_XOR_SET, "4:01020304");
+
+    rc |= test_stream_key_callbacks_report_the_outcome(&ctx);
 
     reset_capture();
     cb_key_basic(&ctx, 1, 999);

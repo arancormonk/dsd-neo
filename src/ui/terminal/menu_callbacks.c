@@ -480,76 +480,63 @@ cb_slot_pref(void* v, int ok, int p) {
 
 // ---- Keystream callbacks ----
 
-void
-cb_tyt_ap(void* v, const char* s) {
+/* A stream key from its whole-value prompt (issue #1037): sent whole, the status saying whether the queue took it. A
+   prompt that refused its value sends nothing and says why; a cancel, or a field empty or holding only blanks, says
+   nothing. */
+static void
+send_stream_key(void* v, const char* s, int cmd_id, const char* name, int max_len) {
     const UiCtx* c = mutable_ui_ctx_from_callback(v);
     if (!c) {
         return;
     }
-    if (s && *s) {
-        (void)dsd_app_command_set_string(DSD_APP_CMD_KEY_TYT_AP_SET, s);
-        ui_statusf("TYT AP keystream set requested");
+    if (!s) {
+        const int why = ui_prompt_whole_refusal();
+        if (why == UI_PROMPT_WHOLE_TOO_LONG) {
+            ui_statusf("%s not sent: longer than %d characters", name, max_len);
+        } else if (why == UI_PROMPT_WHOLE_UNKEPT) {
+            ui_statusf("%s not sent: contains a character the field cannot hold", name);
+        }
+        return;
     }
+    if (s[strspn(s, " \t\n\v\f\r")] == '\0') {
+        return; /* empty, or blanks alone: no key */
+    }
+    const int submitted = dsd_app_command_set_string(cmd_id, s);
+    if (submitted == DSD_APP_COMMAND_SUBMIT_QUEUED || submitted == DSD_APP_COMMAND_SUBMIT_COALESCED) {
+        ui_statusf("%s set requested", name);
+    } else {
+        ui_statusf("%s not sent: the decoder is not accepting commands", name);
+    }
+}
+
+void
+cb_tyt_ap(void* v, const char* s) {
+    send_stream_key(v, s, DSD_APP_CMD_KEY_TYT_AP_SET, "TYT AP keystream", UI_STREAM_KEY_MAX);
 }
 
 void
 cb_retevis_rc2(void* v, const char* s) {
-    const UiCtx* c = mutable_ui_ctx_from_callback(v);
-    if (!c) {
-        return;
-    }
-    if (s && *s) {
-        (void)dsd_app_command_set_string(DSD_APP_CMD_KEY_RETEVIS_RC2_SET, s);
-        ui_statusf("Retevis AP keystream set requested");
-    }
+    send_stream_key(v, s, DSD_APP_CMD_KEY_RETEVIS_RC2_SET, "Retevis AP keystream", UI_STREAM_KEY_MAX);
 }
 
 void
 cb_tyt_ep(void* v, const char* s) {
-    const UiCtx* c = mutable_ui_ctx_from_callback(v);
-    if (!c) {
-        return;
-    }
-    if (s && *s) {
-        (void)dsd_app_command_set_string(DSD_APP_CMD_KEY_TYT_EP_SET, s);
-        ui_statusf("TYT EP keystream set requested");
-    }
+    send_stream_key(v, s, DSD_APP_CMD_KEY_TYT_EP_SET, "TYT EP keystream", UI_STREAM_KEY_MAX);
 }
 
 void
 cb_ken_scr(void* v, const char* s) {
-    const UiCtx* c = mutable_ui_ctx_from_callback(v);
-    if (!c) {
-        return;
-    }
-    if (s && *s) {
-        (void)dsd_app_command_set_string(DSD_APP_CMD_KEY_KEN_SCR_SET, s);
-        ui_statusf("Kenwood scrambler keystream set requested");
-    }
+    send_stream_key(v, s, DSD_APP_CMD_KEY_KEN_SCR_SET, "Kenwood scrambler keystream", UI_STREAM_KEY_SHORT_MAX);
 }
 
 void
 cb_anytone_bp(void* v, const char* s) {
-    const UiCtx* c = mutable_ui_ctx_from_callback(v);
-    if (!c) {
-        return;
-    }
-    if (s && *s) {
-        (void)dsd_app_command_set_string(DSD_APP_CMD_KEY_ANYTONE_BP_SET, s);
-        ui_statusf("Anytone BP keystream set requested");
-    }
+    send_stream_key(v, s, DSD_APP_CMD_KEY_ANYTONE_BP_SET, "Anytone BP keystream", UI_STREAM_KEY_SHORT_MAX);
 }
 
 void
 cb_xor_ks(void* v, const char* s) {
-    const UiCtx* c = mutable_ui_ctx_from_callback(v);
-    if (!c) {
-        return;
-    }
-    if (s && *s) {
-        (void)dsd_app_command_set_string(DSD_APP_CMD_KEY_XOR_SET, s);
-        ui_statusf("XOR keystream set requested");
-    }
+    send_stream_key(v, s, DSD_APP_CMD_KEY_XOR_SET, "XOR keystream", UI_STREAM_KEY_MAX);
 }
 
 // ---- Key entry callbacks ----
