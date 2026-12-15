@@ -297,9 +297,13 @@ static int harris_gps_source_verified(dsd_opts* opts, dsd_state* state);
 
 /* A requesting voice user @p requester at 0, its LDU2 at +1 LDU (unless @p no_ldu2), and the home $49 at @p ext_offset.
  * Returns the call epoch the requester left. */
+/* The request the last superframe()'s requester left (dsd_state::p25_p1_sidext.call_epoch), read before anything else. */
+static uint64_t g_requested_epoch;
+
 static uint64_t
 superframe(fixture* f, const uint8_t* requester, int no_ldu2, int ext_offset) {
     ldu1_lc(f, requester, 0, 0);
+    g_requested_epoch = f->st->p25_p1_sidext.call_epoch;
     const uint64_t epoch = slot0(f).epoch;
     if (!no_ldu2) {
         ldu2(f, LDU);
@@ -387,6 +391,7 @@ test_paired_extension_never_replaces_a_source(void) {
     lc_group(req, 1, 0U, TG, RADIO_A);
     const uint64_t epoch = superframe(&f, req, 0, 2 * LDU);
     dsd_call_snapshot call = slot0(&f);
+    rc |= expect_eq_int("working address: no request", (int)g_requested_epoch, 0);
     rc |= expect_eq_int("working address kept: one call", call.epoch == epoch, 1);
     rc |= expect_eq_int("working address kept: source", (int)call.ota_source_id, RADIO_A);
     fixture_close(&f);
@@ -396,6 +401,7 @@ test_paired_extension_never_replaces_a_source(void) {
     lc_private_ext(req, 0U, UNIT, RADIO_B);
     const uint64_t epoch_4a = superframe(&f, req, 0, 2 * LDU);
     call = slot0(&f);
+    rc |= expect_eq_int("$4A Source ID: no request", (int)g_requested_epoch, 0);
     rc |= expect_eq_int("$4A Source ID kept: one call", call.epoch == epoch_4a, 1);
     rc |= expect_eq_int("$4A Source ID kept: source", (int)call.ota_source_id, RADIO_B);
     fixture_close(&f);
@@ -407,6 +413,7 @@ test_paired_extension_never_replaces_a_source(void) {
     lc_group(req, 1, 0U, TG, 0U);
     const uint64_t epoch_kept = superframe(&f, req, 0, 2 * LDU);
     call = slot0(&f);
+    rc |= expect_eq_int("retained source: no request", (int)g_requested_epoch, 0);
     rc |= expect_eq_int("retained source kept: one call", call.epoch == epoch_kept, 1);
     rc |= expect_eq_int("retained source kept: source", (int)call.ota_source_id, RADIO_A);
     fixture_close(&f);
@@ -993,6 +1000,8 @@ test_locality_change_forgets_the_other_radio(void) {
         f.st->p25_l3h_alias_phase1[0].mask = 1U;
         f.st->p25_l3h_alias_phase1[0].src = RADIO_A;
         f.st->p25_l3h_alias_phase1[0].tg = TG;
+        f.st->p25_apx_alias_rx[0].valid = 1U;
+        f.st->p25_apx_alias_rx[0].epoch = epoch;
 
         lc_group(lc, first_local, 0U, TG, RADIO_A);
         ldu1_lc(&f, lc, 2 * LDU, 0);
@@ -1003,6 +1012,8 @@ test_locality_change_forgets_the_other_radio(void) {
         DSD_SNPRINTF(tag, sizeof tag, "%s: alias fragments dropped", dir);
         rc |=
             expect_eq_int(tag, f.st->p25_l3h_alias_phase1[0].mask == 0U && f.st->p25_l3h_alias_phase1[0].src == 0U, 1);
+        DSD_SNPRINTF(tag, sizeof tag, "%s: Motorola alias blocks dropped", dir);
+        rc |= expect_eq_int(tag, f.st->p25_apx_alias_rx[0].valid, 0);
         DSD_SNPRINTF(tag, sizeof tag, "%s: staged alias dropped", dir);
         rc |= expect_eq_int(tag, row->alias[0], '\0');
         DSD_SNPRINTF(tag, sizeof tag, "%s: live alias dropped", dir);
@@ -1154,6 +1165,26 @@ locality_of_other_namings(void) {
     rc |= expect_eq_int("MFID $01: GPS Part A kept", f.st->p25_p1_harris_part_a.valid, 1);
     rc |= expect_eq_int("MFID $01: staged alias kept", strcmp(row->alias, "LOCAL A") == 0, 1);
     fixture_close(&f);
+
+    /* MFID $01 with bit 31 clear after a roaming A, and $03 under MFID $01: the undefined S bit never checks a source. */
+    for (int format = 0; format < 2; format++) {
+        f = fixture_open();
+        lc_group(lc, 1, 0U, TG, RADIO_A);
+        ldu1_lc(&f, lc, 0, 0);
+        if (format == 0) {
+            lc_group(lc, 0, 0U, TG, RADIO_A);
+        } else {
+            lc_private(lc, 0U, UNIT, RADIO_A);
+        }
+        set_bits_msb(lc, 8, 8, 0x01U);
+        ldu1_lc(&f, lc, 2 * LDU, 0);
+        const dsd_call_snapshot call = slot0(&f);
+        rc |= expect_eq_int(format == 0 ? "MFID $01 $00: source not checked" : "MFID $01 $03: source not checked",
+                            dsd_call_state_source_learnable(f.st, &call), 0);
+        rc |= expect_eq_int(format == 0 ? "MFID $01 $00: GPS names no sender" : "MFID $01 $03: GPS names no sender",
+                            harris_gps_source_verified(f.opts, f.st), 0);
+        fixture_close(&f);
+    }
     return rc;
 }
 
@@ -1223,6 +1254,23 @@ test_trunked_requests(void) {
     const dsd_call_snapshot call = slot0(&f);
     rc |= expect_eq_int("no talker: call filled", (int)call.ota_source_id, HOME_UNIT);
     rc |= expect_eq_int("no talker: assignment filled", p25_sm_get_ctx()->slots[0].src, HOME_UNIT);
+    trunked_fixture_close(&f);
+
+    /* The same with the extension's home the received system's: still filled, still never checked. */
+    f = trunked_fixture_open(0, TG, 0U);
+    f.st->rx_id.valid |= DSD_RXID_P25_WACN;
+    f.st->rx_id.p25_wacn = HOME_WACN;
+    f.st->rx_id.p25_sysid = HOME_SYS;
+    lc_group(req, 1, 0U, TG, 0U);
+    ldu1_lc(&f, req, 0, 0);
+    ldu2(&f, LDU);
+    ldu1_lc(&f, ext, 2 * LDU, 0);
+    const dsd_call_snapshot local_home = slot0(&f);
+    rc |= expect_eq_int("local home: call filled", (int)local_home.ota_source_id, HOME_UNIT);
+    rc |= expect_eq_int("local home: assignment filled", p25_sm_get_ctx()->slots[0].src, HOME_UNIT);
+    rc |= expect_eq_int("local home: assignment unchecked",
+                        (p25_sm_get_ctx()->slots[0].identity_checked & P25_SM_IDENTITY_CHECKED_SOURCE) != 0U, 0);
+    rc |= expect_eq_int("local home: not learnable", dsd_call_state_source_learnable(f.st, &local_home), 0);
     trunked_fixture_close(&f);
 
     f = trunked_fixture_open(1, UNIT, 0U);
@@ -1357,6 +1405,14 @@ test_tait_fq_suid(void) {
     rc |= expect_eq_int("Tait: talker and assignment still A",
                         after.ota_source_id == RADIO_A && sm->slots[0].src == RADIO_A, 1);
     rc |= expect_eq_int("Tait: GPS names no checked sender", harris_gps_source_verified(opts, state), 0);
+    /* An anonymous voice start after it continues the call and its talker, without restoring the verdict. */
+    rc |= expect_eq_int("Tait: anonymous voice start accepted", p25_sm_emit_active(opts, state, 0) != 0, 1);
+    (void)dsd_call_state_get(state, 0U, &after);
+    rc |= expect_eq_int("Tait: anonymous start keeps call and talker",
+                        after.epoch == before.epoch && after.ota_source_id == RADIO_A, 1);
+    rc |=
+        expect_eq_int("Tait: anonymous start restores no learning", dsd_call_state_source_learnable(state, &after), 0);
+    rc |= expect_eq_int("Tait: anonymous start restores no GPS sender", harris_gps_source_verified(opts, state), 0);
     dsd_state_ext_free_all(state);
 
     /* Conventional: the call's own radio of this system corroborates; another radio, or another system, withdraws. */
@@ -1404,9 +1460,28 @@ test_tait_fq_suid(void) {
         .observed_m = 4.0,
     };
     rc |= expect_eq_int("pending call opens", dsd_call_state_observe(state, &pending, DSD_CALL_BOUNDARY_BEGIN) > 0, 1);
+    const uint8_t flags = p25_sm_get_ctx()->slots[0].identity_checked;
     lc_tait_fq_suid(lc, HOME_WACN, HOME_SYS, RADIO_B);
     p25_lcw(opts, state, lc, 0);
-    rc |= expect_eq_int("Tait on a pending call: assignment talker kept", p25_sm_get_ctx()->slots[0].src, RADIO_A);
+    rc |= expect_eq_int("Tait on an anonymous call: assignment talker kept", p25_sm_get_ctx()->slots[0].src, RADIO_A);
+    rc |= expect_eq_int("Tait on an anonymous call: assignment flags kept", p25_sm_get_ctx()->slots[0].identity_checked,
+                        flags);
+    dsd_state_ext_free_all(state);
+
+    /* A call of the assignment's group whose identity is pending again (a header after a missed terminator): the Tait
+       message casts doubt on its talker, which keeps its number and loses its verdict (fail closed). */
+    rc |= expect_eq_int("trunked fixture, pending identity", init_trunked_call(opts, state), 1);
+    state->p25_p1_identity_pending = 1;
+    lc_tait_fq_suid(lc, HOME_WACN, HOME_SYS, RADIO_B);
+    p25_lcw(opts, state, lc, 0);
+    dsd_call_snapshot pending_call;
+    (void)dsd_call_state_get(state, 0U, &pending_call);
+    rc |= expect_eq_int("Tait on a pending call: talker kept",
+                        pending_call.ota_source_id == RADIO_A && p25_sm_get_ctx()->slots[0].src == RADIO_A, 1);
+    rc |= expect_eq_int("Tait on a pending call: verdict withdrawn",
+                        (p25_sm_get_ctx()->slots[0].identity_checked & P25_SM_IDENTITY_CHECKED_SOURCE) != 0U
+                            || dsd_call_state_source_learnable(state, &pending_call),
+                        0);
     dsd_state_ext_free_all(state);
     free(state);
     free(opts);
@@ -1496,8 +1571,8 @@ test_conventional_fallback(void) {
 static int
 test_target_zero_voice_user_leaves_the_open_call_clear(void) {
     int rc = 0;
-    for (int mode = 0; mode < 3; mode++) {
-        static const char* const names[] = {"$03 target 0", "$4A target 0", "$03 own call"};
+    for (int mode = 0; mode < 4; mode++) {
+        static const char* const names[] = {"$03 target 0", "$4A target 0", "$03 own call", "$00 group 0"};
         fixture f = fixture_open();
         uint8_t lc[72];
         lc_group(lc, 0, 0U, TG, RADIO_A);
@@ -1508,8 +1583,10 @@ test_target_zero_voice_user_leaves_the_open_call_clear(void) {
             lc_private(lc, 0x40U, 0U, RADIO_B);
         } else if (mode == 1) {
             lc_private_ext(lc, 0x40U, 0U, RADIO_B);
-        } else {
+        } else if (mode == 2) {
             lc_private(lc, 0x40U, UNIT, RADIO_B);
+        } else {
+            lc_group(lc, 0, 0x40U, 0U, RADIO_B);
         }
         ldu1_lc(&f, lc, 2 * LDU, 0);
         char tag[128];

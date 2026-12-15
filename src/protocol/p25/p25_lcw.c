@@ -335,13 +335,14 @@ p25_lcw_note_locality(dsd_state* state, const dsd_call_snapshot* call, uint32_t 
 
 /* The same number switched between a local address and one needing a Source ID Extension on the call @p epoch: another
  * radio, though the call goes on (issue #1062). Nothing the earlier radio began sending is this one's: its L3Harris
- * GPS Part A waiting for a Part B, its L3Harris alias fragments (keyed by source and group only) and the alias staged
- * on the call's history row go, as the live alias does. */
+ * GPS Part A waiting for a Part B, its L3Harris alias fragments (keyed by source and group only), its Motorola alias
+ * blocks (bound to the call epoch) and the alias staged on the call's history row go, as the live alias does. */
 static void
 p25_lcw_forget_other_radio(const p25_lcw_ctx* ctx, uint64_t epoch) {
     dsd_state* state = ctx->state;
     DSD_MEMSET(&state->p25_p1_harris_part_a, 0, sizeof(state->p25_p1_harris_part_a));
     DSD_MEMSET(&state->p25_l3h_alias_phase1[0], 0, sizeof(state->p25_l3h_alias_phase1[0]));
+    DSD_MEMSET(&state->p25_apx_alias_rx[0], 0, sizeof(state->p25_apx_alias_rx[0]));
     (void)dsd_event_enrich_alias_ex(ctx->opts, state, 0U, DSD_SYNC_P25P1_POS, epoch, "");
 }
 
@@ -480,8 +481,10 @@ p25_lcw_handle_format_00(p25_lcw_ctx* ctx) {
     UNUSED(res);
 
     ctx->source_zero_checked = explicit_src == 0U ? p25_lcw_voice_user_source_zero(ctx, group, source) : 0U;
-    (void)p25_lcw_accept_group_voice_user(ctx, group, source, explicit_src == 0U, 0);
-    p25_lcw_note_checked_identity(ctx, group, source, 1U, explicit_src == 0U);
+    /* A local address only where the S bit is defined: MFID $01 says nothing of it, so its source is never checked. */
+    const int source_local = explicit_src == 0U && p25_lcw_defines_source_extension(ctx);
+    (void)p25_lcw_accept_group_voice_user(ctx, group, source, source_local, 0);
+    p25_lcw_note_checked_identity(ctx, group, source, 1U, source_local);
 }
 
 static void
@@ -492,8 +495,10 @@ p25_lcw_handle_format_03(p25_lcw_ctx* ctx) {
     DSD_FPRINTF(stderr, " - Target %d Source %d", target, source);
 
     ctx->source_zero_checked = p25_lcw_voice_user_source_zero(ctx, target, source);
-    (void)p25_lcw_accept_private_voice_user(ctx, target, source, 1);
-    p25_lcw_note_checked_identity(ctx, target, source, 0U, 1);
+    /* TIA-102.AABF-D §7.3.3 defines the format with MFID $00; under MFID $01 its source is never checked. */
+    const int source_local = p25_lcw_defines_source_extension(ctx);
+    (void)p25_lcw_accept_private_voice_user(ctx, target, source, source_local);
+    p25_lcw_note_checked_identity(ctx, target, source, 0U, source_local);
 }
 
 static void p25_lcw_offer_preemption(p25_lcw_ctx* ctx, const uint16_t* channels, const uint16_t* groups,

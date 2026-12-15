@@ -16419,7 +16419,9 @@ Call frequency and access-code provenance (issue #575). A call's canonical `freq
      the ended calls' P25 crypto (`p25_crypto_reset_slot()`: ALG, KID, MI and the LFSR state that steps it); the dPMR
      superframe part; the M17 LSF chunks, packet and signature; the YSF text. The evidence and assemblies together are
      `dsd_engine_forget_carrier_decoding()`, which a trunk-scan target switch runs as well. D-STAR slow data, X2-TDMA
-     signalling and P25 link control live within one superframe or frame, which the carrier count covers; the Phase 2
+     signalling and P25 link control live within one superframe or frame, which the carrier count covers (a P25 Phase 1
+     voice user's Source ID Extension request, which waits into the next superframe, carries its LDU1's stream stamp
+     instead, `dsd_state::p25_p1_sidext`); the Phase 2
      ESS_A is collected fresh from each 2V burst. Outside that forget, which a stream gap runs too, the ended calls' DMR
      privacy goes (`dmr_forget_call_privacy()`: both slots' service options and FID, encryption class, vendor
      late-entry mode, held PI and inherited mark, heal stash, and the talkgroup each slot's autoload keyed from), so
@@ -17934,8 +17936,9 @@ Private per-protocol modules worth knowing about:
   reception generation; `processLDU1()` hands it to `p25_lcw_at()`). Every link control takes the request, the LDU2
   in its place one LDU on, read whole under a NID that validated (`p25p1_sidext_note_ldu2()`), is the only data unit
   that leaves it waiting (the P25 Phase 1 dispatch clears it for any other, and for an LDU2 whose NID did not
-  validate; an LDU1 whose link control does not decode clears it too), and a TDULC never pairs. The `$49` of the next LDU1, two LDUs on within the terminator slip (`P25P1_TERMINATOR_SLIP_DIBITS`) on the same
-  stream, which held until its link control decoded, naming a radio of a known system (WACN, System ID and unit set,
+  validate; an LDU1 whose link control does not decode clears it too), and a TDULC never pairs. The hard-decoded `$49`
+  of the next LDU1, two LDUs on within the terminator slip (`P25P1_TERMINATOR_SLIP_DIBITS`) on the same stream, which
+  held until its link control decoded, naming a radio of a known system (WACN, System ID and unit set,
   the unit no special address) fills that call's source in the same epoch, never checked (`source_nonlocal`), the
   trunk assignment's absent source with it (`p25_lcw_fill_call_source()`). Unlike a Phase 2 home-only talker it is
   the call's numeric source, so the radio list matches it (it is never learnable). It never replaces a source or
@@ -17950,10 +17953,13 @@ Private per-protocol modules worth knowing about:
   fragments and the alias staged on the call's row (`p25_lcw_forget_other_radio()`), also when a sync-loss reacquire
   came between them. The radio compared is the one the voice user names, or, for a voice user needing the extension
   with working address 0, the radio the call kept; a radio a `$49` filled counts as named the extended way; MFID `$01`,
-  whose S bit is undefined, names neither way. Decided limits (as on main whenever no `$49` naming another unit came between): the call stays
+  whose S bit is undefined, names neither way, and a `$00` or `$03` voice user under it never checks its source. The
+  dropped data also includes the Motorola alias blocks bound to the call epoch. Decided limits (as on main whenever no `$49` naming another unit came between): the call stays
   one call, so a position the earlier radio already completed stays on the call's row, its encryption classification
   stays until the next encryption sync (an LDU2's) is decoded, and merging a row segment from before a sync loss can
-  bring its alias back on the row. Tests: `P25_P1_SOURCE_EXTENSION`,
+  bring its alias back on the row. Two related paths are filed as #1102: L3Harris Phase 1 alias fragments keyed by
+  source and group alone complete across transmissions, and an alias withdrawal made while receive admission is
+  checking does not reach the row. Tests: `P25_P1_SOURCE_EXTENSION`,
   `P25_LCW_SRC_ZERO_GUARD`, `P25_P1_LDU1_HELPERS`, `P25_P1_LDU2_HELPERS`, `P25_P1_SYNC_DISPATCH`. A Harris alias
   (0xA8, which names no radio) attaches to the call's talker, a working address or a home identity; a Motorola alias
   names a fully qualified SUID and matches a call with a home identity only by that whole SUID, any other call by its
