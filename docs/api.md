@@ -866,6 +866,17 @@ avoids and call skips, as an import does.
   `source` edit the material (`{"source":0}` clears it), `map` the key map
   (`"map":""` clears it), `force` the force setting. The response carries the
   `request_id` of the later `result`.
+* **`key_tyt_ap_set`**, **`key_retevis_rc2_set`**, **`key_tyt_ep_set`**,
+  **`key_ken_scr_set`**, **`key_anytone_bp_set`** and **`key_xor_set`**: the
+  decoder applies `value` whole or not at all. A value longer than the limit in
+  the table is `invalid_params`. An empty value (`{"value":""}`, or blanks alone) is `queued` and
+  then refused by the decoder: no key is loaded, the key in force and its
+  lockout state stay, and the notice line (`status.message`) says
+  `Refused: <key> -> empty value; key unchanged`, naming the key and never the
+  value. Other frontends get the same refusal for a value past the limit
+  (`... -> longer than <max> characters; key unchanged`) or a request that is
+  not one whole value (`... -> malformed request; key unchanged`). A whole value reports its outcome there too:
+  `Applied: <key> loaded`, or `Failed: <key> not loaded (see log)` when the key's loader rejects the value.
 * **`dsp_op`**: `op` is a `dsd_app_dsp_op` value; `a`..`d` default to 0 and mean
   what that op says in `commands.h`.
 * **`config_apply`**: builds a user config from INI-style
