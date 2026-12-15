@@ -3149,14 +3149,17 @@ suite runs under this compiler.
   working ALG ID; else `dsd_call_snapshot_algorithm()`, the algorithm in use, forced or inferred included; none for 0 or
   P25 0x80): the app-control slot view (`dsd_app_slot_call::kid_known`, `shown_kid`, `alg_known`, `shown_alg`, beside
   the raw `kid`/`algid` the API keeps), the Qt call card (`slot_enc_text()`), the Android notification, and the
-  terminal slot and NXDN lines, whose cipher name follows the shown ALG ID while the MI stays with the working one
-  (`ui_slot_view::mi_algid`). The Qt key sheet's key algorithm (`CallKeyView::keyAlgorithm`) follows the same rule; its
-  "algorithm in use", key choice and availability read the working ALG ID. The record's working ALG ID changes only
-  when a checked LC or PI publishes it (DMR), so a late-entry SB identifier or a checked Hytera Enhanced LC naming a new
-  pair is shown through its evidence at once. Decided limit: the DMR voice path's `--dmr-force-algid` install, the
-  key-inferred ALG ID and the Kirisun SB's 0x35 name no evidence, so until the call's next checked LC the call shows no
-  algorithm (Android: "Encrypted" alone); the terminal does not tag such a burst Basic Privacy under a forced ALG ID
-  (`ui_slot_has_basic_privacy()`, the voice path's `dsd_dmr_classify_algid()` rule). `dsd_call_snapshot::vendor_key` (with `vendor_key_epoch`) is the last update's verdict
+  terminal slot and NXDN lines. The terminal names a cipher, and shows its MI, key material, seed or IV, only where the
+  shown ALG ID is the working one (`ui_slot_shows_working_cipher()`, `ui_print_nxdn_alg_kid()`): those describe the
+  working cipher, which a reset can have cleared or another tuple replaced. The Qt key sheet's key algorithm
+  (`CallKeyView::keyAlgorithm`) follows the same rule; its "algorithm in use", key choice and availability read the
+  working ALG ID. The record's working ALG ID changes only when a checked LC or PI publishes it (DMR), so a late-entry
+  SB identifier or a checked Hytera Enhanced LC naming a new pair is shown through its evidence at once. Decided limit:
+  the DMR voice path's `--dmr-force-algid` install, the key-inferred ALG ID and the Kirisun SB's 0x35 name no evidence,
+  so until the call's next checked LC the call shows no algorithm (Android: "Encrypted" alone). The terminal tags a
+  voice burst Basic Privacy only where no forced ALG ID applies (the voice path's `dsd_dmr_classify_algid()` rule) and
+  the call names no algorithm (`ui_slot_has_basic_privacy()`). `dsd_call_snapshot::vendor_key` (with
+  `vendor_key_epoch`) is the last update's verdict
   that a vendor key decrypts the call (DMR `dmr_flco_publish_crypto()` while `dmr_flco_kenwood_descrambled()`: the -9
   Kenwood scrambler key), applied on carried updates too and retired by any other DMR publication or evidence note; a
   note that retires it sets `crypto_reevaluate`, so availability waits until the call's next crypto update or key choice
