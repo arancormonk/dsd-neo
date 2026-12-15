@@ -11,6 +11,7 @@
 #include <string.h>
 #include "dsd-neo/core/safe_api.h"
 #include "dsd-neo/core/state_fwd.h"
+#include "test_support.h"
 
 #if defined(__GNUC__) && !defined(__cplusplus)
 #pragma GCC diagnostic push
@@ -370,6 +371,25 @@ main(void) {
 
         rc |= expect_eq_frame("frame-mode-overflow-safe", frame0, "1010111100100010010001100000101011001111000100110");
         rc |= expect_eq_int("frame-mode-overflow-counter", st->static_ks_counter[0], 1000000001);
+    }
+
+    /* #1037: the load notice is a diagnostic (a keystream can be set while decoding, with a decoded line open), and
+       its frame-align and forced-application parts continue it. */
+    {
+        char arg[] = "49:123456789ABC80:2:3";
+        char err[256];
+        dsd_test_capture_stderr cap;
+        rc |= expect_eq_int("xor notice capture", dsd_test_capture_stderr_begin(&cap, "straight_ks_notice"), 0);
+        DSD_FPRINTF(stderr, "open");
+        straight_mod_xor_keystream_creation(st, arg, 0);
+        (void)dsd_test_capture_stderr_end(&cap);
+        rc |= expect_eq_int("xor notice read", dsd_test_capture_stderr_read(&cap, err, sizeof err), 0);
+        static const char kWant[] = "open\nAMBE Straight XOR 49-bit keystream loaded: [redacted] with Frame Align "
+                                    "(offset=2, step=3) with Forced Application \n";
+        if (strcmp(err, kWant) != 0) {
+            DSD_FPRINTF(stderr, "xor notice: got \"%s\" want \"%s\"\n", err, kWant);
+            rc |= 1;
+        }
     }
 
     if (rc == 0) {

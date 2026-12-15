@@ -121,7 +121,7 @@ static uint16_t viterbi_history[244];
 uint32_t
 viterbi_decode(uint8_t* out, const uint16_t* in, const uint16_t len) {
     if (len > 244 * 2) {
-        DSD_FPRINTF(stderr, "Input size exceeds max history\n");
+        DSD_DIAG_FPRINTF(stderr, "Input size exceeds max history\n");
     }
 
     viterbi_reset();
@@ -155,7 +155,7 @@ uint32_t
 viterbi_decode_punctured(uint8_t* out, const uint16_t* in, const uint8_t* punct, const uint16_t in_len,
                          const uint16_t p_len) {
     if (in_len > 244 * 2) {
-        DSD_FPRINTF(stderr, "Input size exceeds max history\n");
+        DSD_DIAG_FPRINTF(stderr, "Input size exceeds max history\n");
     }
 
     uint16_t umsg[244 * 2] = {0}; //unpunctured message

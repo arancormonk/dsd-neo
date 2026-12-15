@@ -266,7 +266,7 @@ retevis_rc2_keystream_creation(dsd_state* state, const char* input, int show_key
     dsd_vendor_ap_key parsed;
     const int parse_rc = dsd_vendor_ap_key_parse(input, &parsed);
     if (parse_rc != DSD_VENDOR_AP_KEY_OK) {
-        DSD_FPRINTF(stderr, "DMR RETEVIS AP (RC2) key parse failed: expected 32 or 64 hex characters\n");
+        DSD_DIAG_FPRINTF(stderr, "DMR RETEVIS AP (RC2) key parse failed: expected 32 or 64 hex characters\n");
         DSD_SECURE_ZERO(&parsed, sizeof(parsed));
         retevis_rc2_context_release(state);
         state->retevis_ap = 0;
@@ -281,8 +281,9 @@ retevis_rc2_keystream_creation(dsd_state* state, const char* input, int show_key
         char key_text[65];
         DSD_MEMSET(key_bytes, 0, sizeof(key_bytes));
         (void)dsd_parse_hex_bytes_exact((const char*)parsed.hex, parsed.nhex, key_bytes, sizeof(key_bytes));
-        DSD_FPRINTF(stderr, "DMR RETEVIS AP (RC2) 256-bit key loaded with forced application: %s\n",
-                    dsd_secret_format_byte_hex(key_text, sizeof key_text, show_keys, key_bytes, sizeof(key_bytes)));
+        DSD_DIAG_FPRINTF(
+            stderr, "DMR RETEVIS AP (RC2) 256-bit key loaded with forced application: %s\n",
+            dsd_secret_format_byte_hex(key_text, sizeof key_text, show_keys, key_bytes, sizeof(key_bytes)));
         DSD_SECURE_ZERO(key_bytes, sizeof(key_bytes));
         DSD_SECURE_ZERO(key_text, sizeof(key_text));
     } else {
@@ -292,7 +293,7 @@ retevis_rc2_keystream_creation(dsd_state* state, const char* input, int show_key
         DSD_MEMSET(key2, 0, sizeof(key2));
 
         if (dsd_parse_hex_bytes_exact((const char*)parsed.hex, parsed.nhex, key1, sizeof(key1)) != 0) {
-            DSD_FPRINTF(stderr, "DMR RETEVIS AP (RC2) key parse failed: invalid 128-bit key\n");
+            DSD_DIAG_FPRINTF(stderr, "DMR RETEVIS AP (RC2) key parse failed: invalid 128-bit key\n");
             DSD_SECURE_ZERO(key1, sizeof(key1));
             DSD_SECURE_ZERO(&parsed, sizeof(parsed));
             retevis_rc2_context_release(state);
@@ -304,8 +305,8 @@ retevis_rc2_keystream_creation(dsd_state* state, const char* input, int show_key
         }
         create_keys_rc2(&rc2_ctx, key2, 16);
         char key_text[33];
-        DSD_FPRINTF(stderr, "DMR RETEVIS AP (RC2) 128-bit key loaded with forced application: %s\n",
-                    dsd_secret_format_byte_hex(key_text, sizeof key_text, show_keys, key1, sizeof(key1)));
+        DSD_DIAG_FPRINTF(stderr, "DMR RETEVIS AP (RC2) 128-bit key loaded with forced application: %s\n",
+                         dsd_secret_format_byte_hex(key_text, sizeof key_text, show_keys, key1, sizeof(key1)));
         DSD_SECURE_ZERO(key1, sizeof(key1));
         DSD_SECURE_ZERO(key2, sizeof(key2));
         DSD_SECURE_ZERO(key_text, sizeof(key_text));
@@ -316,7 +317,7 @@ retevis_rc2_keystream_creation(dsd_state* state, const char* input, int show_key
     retevis_rc2_context_release(state);
     state->rc2_context = malloc(sizeof(CryptoContext));
     if (state->rc2_context == NULL) {
-        DSD_FPRINTF(stderr, "DMR RETEVIS AP (RC2) key allocation failed\n");
+        DSD_DIAG_FPRINTF(stderr, "DMR RETEVIS AP (RC2) key allocation failed\n");
         DSD_SECURE_ZERO(&rc2_ctx, sizeof(rc2_ctx));
         state->retevis_ap = 0;
         return;

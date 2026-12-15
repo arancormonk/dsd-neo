@@ -4589,7 +4589,7 @@ dongle_thread_fn(void* arg) {
         __try {
             rc = rtl_usb_read_async(s);
         } __except (EXCEPTION_EXECUTE_HANDLER) {
-            DSD_FPRINTF(
+            DSD_DIAG_FPRINTF(
                 stderr,
                 "ERROR: libusb exception in rtlsdr_read_async (MSVC/Windows). "
                 "Check that the bundled libusb/librtlsdr DLLs match the build and the device driver is installed.\n");
@@ -5239,7 +5239,7 @@ soapy_call_locked(struct rtl_device* dev, const char* op, Fn&& fn) {
         return -1;
     }
     if (soapy_control_lock(dev) != 0) {
-        DSD_FPRINTF(stderr, "SoapySDR: failed to lock mutex for %s.\n", op);
+        DSD_DIAG_FPRINTF(stderr, "SoapySDR: failed to lock mutex for %s.\n", op);
         return -1;
     }
     /* Looked at under the lock: a reader whose stream failed releases the device under it. */
@@ -5610,8 +5610,8 @@ soapy_get_setting_info_locked(struct rtl_device* dev, dsdneo::SoapySettingScope 
         }
         return true;
     } catch (const std::exception& e) {
-        DSD_FPRINTF(stderr, "SoapySDR: could not query %s settings metadata: %s\n",
-                    dsdneo::soapy_setting_scope_name(scope), e.what());
+        DSD_DIAG_FPRINTF(stderr, "SoapySDR: could not query %s settings metadata: %s\n",
+                         dsdneo::soapy_setting_scope_name(scope), e.what());
         return false;
     }
 }
@@ -5631,9 +5631,9 @@ soapy_validate_setting_request_locked(const dsdneo::SoapySettingRequest& request
     }
 
     if (!info->options.empty() && !soapy_setting_option_allowed(*info, request.value)) {
-        DSD_FPRINTF(stderr, "SoapySDR: setting '%s' value is invalid for %s scope; choices=[%s].\n",
-                    request.key.c_str(), dsdneo::soapy_setting_scope_name(request.scope),
-                    dsdneo::soapy_join_names(info->options, 200).c_str());
+        DSD_DIAG_FPRINTF(stderr, "SoapySDR: setting '%s' value is invalid for %s scope; choices=[%s].\n",
+                         request.key.c_str(), dsdneo::soapy_setting_scope_name(request.scope),
+                         dsdneo::soapy_join_names(info->options, 200).c_str());
         return DSD_ERR_NOT_SUPPORTED;
     }
     if (info->options.empty()) {
@@ -5642,8 +5642,8 @@ soapy_validate_setting_request_locked(const dsdneo::SoapySettingRequest& request
         std::string error;
         if (!dsdneo::soapy_validate_setting_value(soapy_setting_value_type_from_arg_info(*info), range_ptr,
                                                   request.value, &error)) {
-            DSD_FPRINTF(stderr, "SoapySDR: setting '%s' value is invalid for %s scope; %s.\n", request.key.c_str(),
-                        dsdneo::soapy_setting_scope_name(request.scope), error.c_str());
+            DSD_DIAG_FPRINTF(stderr, "SoapySDR: setting '%s' value is invalid for %s scope; %s.\n", request.key.c_str(),
+                             dsdneo::soapy_setting_scope_name(request.scope), error.c_str());
             return DSD_ERR_NOT_SUPPORTED;
         }
     }
@@ -5682,7 +5682,7 @@ soapy_apply_settings_locked(struct rtl_device* dev) {
     std::vector<dsdneo::SoapySettingRequest> requests;
     std::string error;
     if (!dsdneo::soapy_parse_settings(dev->soapy_requested_settings, &requests, &error)) {
-        DSD_FPRINTF(stderr, "SoapySDR: invalid soapy_settings: %s.\n", error.c_str());
+        DSD_DIAG_FPRINTF(stderr, "SoapySDR: invalid soapy_settings: %s.\n", error.c_str());
         return -1;
     }
 
@@ -5742,7 +5742,7 @@ soapy_apply_named_gain_item_locked(struct rtl_device* dev, const std::vector<std
 
     double requested_db = 0.0;
     if (!dsdneo::soapy_parse_gain_db(value, &requested_db)) { /* whole, finite, '.' (issue #1037) */
-        DSD_FPRINTF(stderr, "SoapySDR: invalid gain value '%s' for stage '%s'.\n", value.c_str(), name.c_str());
+        DSD_DIAG_FPRINTF(stderr, "SoapySDR: invalid gain value '%s' for stage '%s'.\n", value.c_str(), name.c_str());
         return -1;
     }
     bool supported = false;
@@ -5846,7 +5846,7 @@ soapy_stream_cleanup(struct rtl_device* dev, int unmake_device) {
         return;
     }
     if (dsd_mutex_lock(&dev->soapy_lock) != 0) {
-        DSD_FPRINTF(stderr, "SoapySDR: failed to lock mutex for cleanup.\n");
+        DSD_DIAG_FPRINTF(stderr, "SoapySDR: failed to lock mutex for cleanup.\n");
         return;
     }
     soapy_control_hold_mark(dev, 1);
@@ -5857,7 +5857,7 @@ soapy_stream_cleanup(struct rtl_device* dev, int unmake_device) {
         try {
             int rc = dev->soapy_dev->deactivateStream(dev->soapy_stream, 0, 0);
             if (rc < 0 && rc != SOAPY_SDR_NOT_SUPPORTED) {
-                DSD_FPRINTF(stderr, "SoapySDR: deactivateStream failed: %s (%d).\n", SoapySDR::errToStr(rc), rc);
+                DSD_DIAG_FPRINTF(stderr, "SoapySDR: deactivateStream failed: %s (%d).\n", SoapySDR::errToStr(rc), rc);
             }
         } catch (const std::exception& e) {
             DSD_FPRINTF(stderr, "SoapySDR: exception in deactivateStream: %s\n", e.what());
@@ -5944,7 +5944,7 @@ soapy_open_stream_locked(struct rtl_device* dev, size_t* io_mtu_elems) {
     dev->soapy_mtu_elems = (uint32_t)(*io_mtu_elems);
     int rc = dev->soapy_dev->activateStream(dev->soapy_stream, 0, 0, 0);
     if (rc < 0) {
-        DSD_FPRINTF(stderr, "SoapySDR: activateStream failed: %s (%d).\n", SoapySDR::errToStr(rc), rc);
+        DSD_DIAG_FPRINTF(stderr, "SoapySDR: activateStream failed: %s (%d).\n", SoapySDR::errToStr(rc), rc);
         return rc;
     }
     return 0;
@@ -5958,7 +5958,7 @@ soapy_setup_stream(struct rtl_device* dev, size_t* io_mtu_elems) {
         return -EIO;
     }
     if (dsd_mutex_lock(&dev->soapy_lock) != 0) {
-        DSD_FPRINTF(stderr, "SoapySDR: failed to lock mutex for stream setup.\n");
+        DSD_DIAG_FPRINTF(stderr, "SoapySDR: failed to lock mutex for stream setup.\n");
         return -EIO;
     }
     soapy_control_hold_mark(dev, 1);
@@ -6046,7 +6046,7 @@ soapy_read_stream_locked(struct rtl_device* dev, void* buffs[1], size_t mtu_elem
     }
     soapy_reader_let_controls_in(dev);
     if (dsd_mutex_lock(&dev->soapy_lock) != 0) {
-        DSD_FPRINTF(stderr, "SoapySDR: failed to lock mutex for readStream.\n");
+        DSD_DIAG_FPRINTF(stderr, "SoapySDR: failed to lock mutex for readStream.\n");
         return INT_MIN;
     }
     /* Right before the read, under the lock a retune's programming takes: a retune that finished while the reader
@@ -6111,7 +6111,7 @@ soapy_handle_read_result(struct rtl_device* dev, int ret) {
     }
     if (ret < 0) {
         dev->soapy_read_errors++;
-        DSD_FPRINTF(stderr, "SoapySDR: readStream failed: %s (%d).\n", SoapySDR::errToStr(ret), ret);
+        DSD_DIAG_FPRINTF(stderr, "SoapySDR: readStream failed: %s (%d).\n", SoapySDR::errToStr(ret), ret);
         return -1;
     }
     if (ret == 0) {
@@ -6752,7 +6752,7 @@ tcp_connect_host(const char* host, int port, struct rtl_device* dev) {
         if (!rtl_tcp_cancelled(dev)) {
             dsd_input_failure_report_open(DSD_INPUT_FAILURE_NETWORK, code);
         }
-        DSD_FPRINTF(stderr, "rtl_tcp: ERROR opening socket\n");
+        DSD_DIAG_FPRINTF(stderr, "rtl_tcp: ERROR opening socket\n");
         return DSD_INVALID_SOCKET;
     }
     /* Best-effort: enable TCP keepalive to detect half-open links */
@@ -6772,7 +6772,7 @@ tcp_connect_host(const char* host, int port, struct rtl_device* dev) {
         if (!rtl_tcp_cancelled(dev)) {
             dsd_input_failure_report_open(DSD_INPUT_FAILURE_RESOLVE, code);
         }
-        DSD_FPRINTF(stderr, "rtl_tcp: ERROR, no such host as %s\n", host);
+        DSD_DIAG_FPRINTF(stderr, "rtl_tcp: ERROR, no such host as %s\n", host);
         dsd_socket_close(sockfd);
         return DSD_INVALID_SOCKET;
     }
@@ -6782,7 +6782,7 @@ tcp_connect_host(const char* host, int port, struct rtl_device* dev) {
         != 0) {
         if (!rtl_tcp_cancelled(dev)) {
             dsd_input_failure_report_open(dsd_input_failure_classify_socket(code), code);
-            DSD_FPRINTF(stderr, "rtl_tcp: ERROR connecting to %s:%d\n", host, port);
+            DSD_DIAG_FPRINTF(stderr, "rtl_tcp: ERROR connecting to %s:%d\n", host, port);
         }
         dsd_socket_close(sockfd);
         return DSD_INVALID_SOCKET;
@@ -7107,7 +7107,7 @@ rtl_tcp_apply_on_conn(struct rtl_device* dev, Build&& build, Commit&& commit, Fa
     (void)dsd_mutex_unlock(&conn->tx_lock);
     if (lost) {
         if (!rtl_tcp_cancelled(dev)) {
-            DSD_FPRINTF(stderr, "rtl_tcp: a command to %s:%d failed; reconnecting.\n", dev->host, dev->port);
+            DSD_DIAG_FPRINTF(stderr, "rtl_tcp: a command to %s:%d failed; reconnecting.\n", dev->host, dev->port);
         }
         rtl_tcp_conn_unref(lost);
     }
@@ -7509,8 +7509,8 @@ rtl_tcp_handoff_failed(const struct rtl_device* dev, struct rtl_tcp_conn* conn, 
     rtl_tcp_conn_unref(conn);
     const int stopped = (rc == -ECANCELED || dev->stop_requested.load(std::memory_order_acquire)) ? 1 : 0;
     if (!stopped) {
-        DSD_FPRINTF(stderr, "rtl_tcp: could not restore the settings on %s:%d (rc=%d); reconnecting again.\n",
-                    dev->host, dev->port, rc);
+        DSD_DIAG_FPRINTF(stderr, "rtl_tcp: could not restore the settings on %s:%d (rc=%d); reconnecting again.\n",
+                         dev->host, dev->port, rc);
     }
     if (why && why_size > 0U) {
         if (stopped) {
@@ -7819,7 +7819,7 @@ rtl_tcp_reconnect(struct rtl_device* s, struct rtl_tcp_conn* lost, const char* w
         return nullptr;
     }
     if (why) {
-        DSD_FPRINTF(stderr, "rtl_tcp: %s; attempting to reconnect to %s:%d...\n", why, s->host, s->port);
+        DSD_DIAG_FPRINTF(stderr, "rtl_tcp: %s; attempting to reconnect to %s:%d...\n", why, s->host, s->port);
     }
 
     /* 64-bit so the count logged cannot overflow in any outage; the wait comes from the I/Q stream's saturating backoff
@@ -7830,7 +7830,7 @@ rtl_tcp_reconnect(struct rtl_device* s, struct rtl_tcp_conn* lost, const char* w
         struct rtl_tcp_conn* conn = nullptr;
         const int got = rtl_tcp_reconnect_attempt(s, st, skip_odd, &conn);
         if (got > 0) {
-            DSD_FPRINTF(stderr, "rtl_tcp: reconnected on attempt %llu.\n", (unsigned long long)attempt);
+            DSD_DIAG_FPRINTF(stderr, "rtl_tcp: reconnected on attempt %llu.\n", (unsigned long long)attempt);
             return conn;
         }
         if (got < 0) {
@@ -7857,7 +7857,7 @@ rtl_tcp_watchdog_allows_processing(struct rtl_device* s, int r) {
     if (!rtl_tcp_metrics_record_recv_device(s, (uint32_t)r)) {
         return 1;
     }
-    DSD_FPRINTF(stderr, "rtl_tcp: throughput watchdog triggered; reconnecting to %s:%d...\n", s->host, s->port);
+    DSD_DIAG_FPRINTF(stderr, "rtl_tcp: throughput watchdog triggered; reconnecting to %s:%d...\n", s->host, s->port);
     return 0;
 }
 
@@ -9456,13 +9456,14 @@ rtl_usb_change_gain(struct rtl_device* dev, int gain, int digital_agc, int* out_
     if (restored == 0) {
         dev->gain_state_unknown = 0;
         rtl_usb_effective_note_gain(dev);
-        DSD_FPRINTF(stderr, "RTL-SDR gain change failed; previous gain restored.\n");
+        DSD_DIAG_FPRINTF(stderr, "RTL-SDR gain change failed; previous gain restored.\n");
         return rc;
     }
     dev->gain_state_unknown = 1;
     rtl_usb_effective_note_gain(dev);
-    DSD_FPRINTF(stderr, "WARNING: RTL-SDR gain change failed and the previous gain could not be restored; the tuner "
-                        "gain is unknown until a gain change takes.\n");
+    DSD_DIAG_FPRINTF(stderr,
+                     "WARNING: RTL-SDR gain change failed and the previous gain could not be restored; the tuner "
+                     "gain is unknown until a gain change takes.\n");
     return rc;
 }
 
@@ -9668,7 +9669,7 @@ verbose_set_sample_rate(rtlsdr_dev_t* dev, uint32_t samp_rate, uint32_t* out_act
         return r;
     }
     if (r < 0) {
-        DSD_FPRINTF(stderr, "WARNING: Failed to set sample rate.\n");
+        DSD_DIAG_FPRINTF(stderr, "WARNING: Failed to set sample rate.\n");
     } else {
         if (ctx.actual_rate == 0U) {
             ctx.actual_rate = rtl_usb_ctl_get_sample_rate(dev);
@@ -9699,7 +9700,7 @@ verbose_direct_sampling(rtlsdr_dev_t* dev, int on) {
     int r = rtl_usb_apply_with_runtime_retry(rtl_usb_apply_direct_sampling, NULL, &ctx, &attempts);
     if (r != 0) {
         if (!rtl_usb_control_ended(r)) {
-            DSD_FPRINTF(stderr, "WARNING: Failed to set direct sampling mode.\n");
+            DSD_DIAG_FPRINTF(stderr, "WARNING: Failed to set direct sampling mode.\n");
         }
         return r;
     }
@@ -9774,7 +9775,7 @@ verbose_set_tuner_bandwidth(rtlsdr_dev_t* dev, uint32_t bw_hz) {
         return r;
     }
     if (r != 0) {
-        DSD_FPRINTF(stderr, "WARNING: Failed to set tuner bandwidth to %u Hz.\n", bw_hz);
+        DSD_DIAG_FPRINTF(stderr, "WARNING: Failed to set tuner bandwidth to %u Hz.\n", bw_hz);
     } else {
         rtl_usb_log_retry_attempts("tuner bandwidth apply", attempts);
         if (bw_hz == 0) {
@@ -9802,7 +9803,7 @@ verbose_auto_gain(struct rtl_device* dev) {
         return r;
     }
     if (r != 0) {
-        DSD_FPRINTF(stderr, "WARNING: Failed to set automatic tuner gain.\n");
+        DSD_DIAG_FPRINTF(stderr, "WARNING: Failed to set automatic tuner gain.\n");
     } else {
         rtl_usb_log_retry_attempts("automatic gain apply", attempts);
         DSD_FPRINTF(stderr, "Tuner gain set to automatic.\n");
@@ -9827,7 +9828,7 @@ verbose_gain_set(struct rtl_device* dev, int gain) {
         return r;
     }
     if (r != 0) {
-        DSD_FPRINTF(stderr, "WARNING: Failed to set tuner gain.\n");
+        DSD_DIAG_FPRINTF(stderr, "WARNING: Failed to set tuner gain.\n");
     } else {
         rtl_usb_log_retry_attempts("manual gain apply", attempts);
         DSD_FPRINTF(stderr, "Tuner gain set to %0.2f dB.\n", gain / 10.0);
@@ -9851,10 +9852,10 @@ verbose_ppm_set(rtlsdr_dev_t* dev, int ppm_error) {
         return r;
     }
     if (r < 0) {
-        DSD_FPRINTF(stderr, "WARNING: Failed to set ppm error.\n");
+        DSD_DIAG_FPRINTF(stderr, "WARNING: Failed to set ppm error.\n");
     } else {
         rtl_usb_log_retry_attempts("PPM apply", attempts);
-        DSD_FPRINTF(stderr, "Tuner error set to %i ppm.\n", ppm_error);
+        DSD_DIAG_FPRINTF(stderr, "Tuner error set to %i ppm.\n", ppm_error);
     }
     return r;
 }
@@ -9870,7 +9871,7 @@ verbose_reset_buffer(rtlsdr_dev_t* dev) {
     int r;
     r = rtl_usb_ctl_reset_buffer(dev);
     if (r < 0) {
-        DSD_FPRINTF(stderr, "WARNING: Failed to reset buffers.\n");
+        DSD_DIAG_FPRINTF(stderr, "WARNING: Failed to reset buffers.\n");
     }
     return r;
 }
@@ -10447,7 +10448,7 @@ rtl_usb_open_index(rtlsdr_dev_t** out, uint32_t index) {
     __try {
         return rtl_usb_ctl_open(out, index);
     } __except (EXCEPTION_EXECUTE_HANDLER) {
-        DSD_FPRINTF(
+        DSD_DIAG_FPRINTF(
             stderr,
             "ERROR: libusb exception in rtlsdr_open (MSVC/Windows). "
             "Check that the bundled libusb/librtlsdr DLLs match the build and the device driver is installed.\n");
@@ -10608,7 +10609,7 @@ rtl_device_open_preopened(struct rtl_device* dev, const rtl_preopened_take* take
         g_preopened_usb_fd_held.store(-1, std::memory_order_release);
         /* The session's failure, as Airspy's open reports its own: the UI words a device failure from it (#782). */
         dsd_input_failure_report_open(DSD_INPUT_FAILURE_DEVICE, r);
-        DSD_FPRINTF(stderr, "Failed to open rtlsdr device from descriptor %d.\n", preopened_fd);
+        DSD_DIAG_FPRINTF(stderr, "Failed to open rtlsdr device from descriptor %d.\n", preopened_fd);
         return r;
     }
     if (serial[0] != '\0') {
@@ -10675,7 +10676,7 @@ rtl_device_open_by_index(struct rtl_device* dev, int dev_index) {
     const rtl_usb_id_result identified = rtl_usb_identity_resolve(dev_index, &dev->identity);
     const int r = rtl_usb_open_index(&dev->dev, (uint32_t)dev_index);
     if (r < 0) {
-        DSD_FPRINTF(stderr, "Failed to open rtlsdr device %d.\n", dev_index);
+        DSD_DIAG_FPRINTF(stderr, "Failed to open rtlsdr device %d.\n", dev_index);
         return rtl_usb_open_failed(r);
     }
     dsd_input_failure_open_succeeded();
@@ -10721,7 +10722,7 @@ rtl_device_open_by_serial(struct rtl_device* dev, const char* serial, int* out_i
         const rtl_usb_id_result identified = rtl_usb_identity_resolve(rep.index, &dev->identity);
         const int r = rtl_usb_open_index(&dev->dev, (uint32_t)rep.index);
         if (r < 0) {
-            DSD_FPRINTF(stderr, "Failed to open rtlsdr device %d (serial %s).\n", rep.index, serial);
+            DSD_DIAG_FPRINTF(stderr, "Failed to open rtlsdr device %d (serial %s).\n", rep.index, serial);
             return rtl_usb_open_failed(r);
         }
         char got[RTL_DEVICE_STRING_SIZE];
@@ -11077,7 +11078,7 @@ rtl_device_create_soapy(const char* soapy_args, struct input_ring_state* input_r
 #else
     // The Soapy device handle and cached capabilities are protected by one mutex.
     if (dsd_mutex_init(&dev->soapy_lock) != 0) {
-        DSD_FPRINTF(stderr, "SoapySDR: failed to initialize mutex.\n");
+        DSD_DIAG_FPRINTF(stderr, "SoapySDR: failed to initialize mutex.\n");
         rtl_device_cleanup_common_state(dev);
         free(dev);
         return NULL;
@@ -11092,7 +11093,7 @@ rtl_device_create_soapy(const char* soapy_args, struct input_ring_state* input_r
         rtl_device_copy_cstr(dev->soapy_args_string, sizeof(dev->soapy_args_string), args_cstr);
         (void)SoapySDR::KwargsFromString(args_string);
     } catch (const std::exception& e) {
-        DSD_FPRINTF(stderr, "SoapySDR: invalid args string '%s': %s\n", args_cstr, e.what());
+        DSD_DIAG_FPRINTF(stderr, "SoapySDR: invalid args string '%s': %s\n", args_cstr, e.what());
         (void)dsd_mutex_destroy(&dev->soapy_lock);
         dev->soapy_lock_inited = 0;
         rtl_device_cleanup_common_state(dev);
@@ -11102,7 +11103,7 @@ rtl_device_create_soapy(const char* soapy_args, struct input_ring_state* input_r
 
     // Create the device while holding the lock so later configuration paths share ordering.
     if (dsd_mutex_lock(&dev->soapy_lock) != 0) {
-        DSD_FPRINTF(stderr, "SoapySDR: failed to lock mutex during creation.\n");
+        DSD_DIAG_FPRINTF(stderr, "SoapySDR: failed to lock mutex during creation.\n");
         (void)dsd_mutex_destroy(&dev->soapy_lock);
         dev->soapy_lock_inited = 0;
         rtl_device_cleanup_common_state(dev);
@@ -11113,7 +11114,7 @@ rtl_device_create_soapy(const char* soapy_args, struct input_ring_state* input_r
     (void)dsd_mutex_unlock(&dev->soapy_lock);
 
     if (!dev->soapy_dev) {
-        DSD_FPRINTF(stderr, "SoapySDR: failed to create device for args '%s'.\n", args_cstr);
+        DSD_DIAG_FPRINTF(stderr, "SoapySDR: failed to create device for args '%s'.\n", args_cstr);
         (void)dsd_mutex_destroy(&dev->soapy_lock);
         dev->soapy_lock_inited = 0;
         rtl_device_cleanup_common_state(dev);
@@ -11413,7 +11414,8 @@ rtl_device_open_iq_replay_source(struct rtl_device* dev, const dsd_iq_replay_con
     const char* open_path = cfg->metadata_path[0] ? cfg->metadata_path : cfg->data_path;
     int rc = dsd_iq_replay_open_with(open_path, &cfg->open_opts, &opened_cfg, &replay_src, err_buf, sizeof(err_buf));
     if (rc != DSD_IQ_OK || !replay_src) {
-        DSD_FPRINTF(stderr, "IQ replay: failed to open '%s': %s\n", open_path, err_buf[0] ? err_buf : "unknown error");
+        DSD_DIAG_FPRINTF(stderr, "IQ replay: failed to open '%s': %s\n", open_path,
+                         err_buf[0] ? err_buf : "unknown error");
         return -1;
     }
 
@@ -11934,16 +11936,16 @@ rtl_usb_set_offset_tuning(struct rtl_device* dev, int on) {
         if (took) {
             DSD_FPRINTF(stderr, "Offset tuning mode enabled.\n");
         } else if (on) {
-            DSD_FPRINTF(stderr, "WARNING: Offset tuning was accepted without an LO offset; the capture stays Fs/4 "
-                                "shifted.\n");
+            DSD_DIAG_FPRINTF(stderr, "WARNING: Offset tuning was accepted without an LO offset; the capture stays Fs/4 "
+                                     "shifted.\n");
         } else {
             DSD_FPRINTF(stderr, "Offset tuning mode disabled.\n");
         }
         dev->usb_eff.offset_requested = on ? 1 : 0;
     } else if (!rtl_usb_control_ended(r)) {
         const int tuner_type = rtl_usb_ctl_get_tuner_type(dev->dev);
-        DSD_FPRINTF(stderr, "WARNING: Failed to set offset tuning (%d) for tuner %s.\n", r,
-                    rtl_tuner_type_name(tuner_type));
+        DSD_DIAG_FPRINTF(stderr, "WARNING: Failed to set offset tuning (%d) for tuner %s.\n", r,
+                         rtl_tuner_type_name(tuner_type));
     }
     r = rtl_usb_control_end(dev, r);
     return r;
@@ -11996,7 +11998,7 @@ rtl_usb_set_bias_tee(struct rtl_device* dev, int requested) {
         return rc;
     }
     if (rc != 0) {
-        DSD_FPRINTF(stderr, "WARNING: Failed to %sable RTL-SDR bias tee.\n", requested ? "en" : "dis");
+        DSD_DIAG_FPRINTF(stderr, "WARNING: Failed to %sable RTL-SDR bias tee.\n", requested ? "en" : "dis");
         return -1;
     }
     rtl_usb_log_retry_attempts("bias tee apply", attempts);
@@ -12033,7 +12035,7 @@ rtl_usb_set_xtal_freq(struct rtl_device* dev, uint32_t rtl_xtal_hz, uint32_t tun
         return r;
     }
     if (r != 0) {
-        DSD_FPRINTF(stderr, "WARNING: Failed to set xtal freq (rtl=%u, tuner=%u).\n", rtl_xtal_hz, tuner_xtal_hz);
+        DSD_DIAG_FPRINTF(stderr, "WARNING: Failed to set xtal freq (rtl=%u, tuner=%u).\n", rtl_xtal_hz, tuner_xtal_hz);
         return -1;
     }
     DSD_FPRINTF(stderr, "Set xtal freq: rtl=%u Hz%s, tuner=%u Hz%s.\n", rtl_xtal_hz, rtl_xtal_hz ? "" : " (unchanged)",
@@ -12064,7 +12066,7 @@ rtl_usb_set_testmode(struct rtl_device* dev, int requested) {
         return rc;
     }
     if (rc != 0) {
-        DSD_FPRINTF(stderr, "WARNING: Failed to %s RTL-SDR test mode.\n", requested ? "enable" : "disable");
+        DSD_DIAG_FPRINTF(stderr, "WARNING: Failed to %s RTL-SDR test mode.\n", requested ? "enable" : "disable");
         return -1;
     }
     rtl_usb_log_retry_attempts("test mode apply", attempts);
@@ -12088,7 +12090,7 @@ rtl_usb_set_if_gain(struct rtl_device* dev, int stage, int gain_tenth_db) {
         return r;
     }
     if (r != 0) {
-        DSD_FPRINTF(stderr, "WARNING: Failed to set IF gain: stage=%d, gain=%d (0.1 dB).\n", stage, gain_tenth_db);
+        DSD_DIAG_FPRINTF(stderr, "WARNING: Failed to set IF gain: stage=%d, gain=%d (0.1 dB).\n", stage, gain_tenth_db);
         return -1;
     }
     DSD_FPRINTF(stderr, "IF gain set: stage=%d, gain=%0.1f dB.\n", stage, gain_tenth_db / 10.0);
@@ -12595,7 +12597,7 @@ static int
 rtl_usb_select_gain(rtlsdr_dev_t* dev, int requested, int* selected) {
     const int rc = nearest_gain(dev, requested, selected);
     if (rc != 0) {
-        DSD_FPRINTF(stderr, "WARNING: Failed to read the tuner's gain table (rc=%d); gain unchanged.\n", rc);
+        DSD_DIAG_FPRINTF(stderr, "WARNING: Failed to read the tuner's gain table (rc=%d); gain unchanged.\n", rc);
     }
     return rc;
 }
@@ -12631,7 +12633,7 @@ rtl_device_soapy_named_gain_override_active(struct rtl_device* dev) {
         return 0;
     }
     if (!dev->soapy_named_gain_skip_logged) {
-        DSD_FPRINTF(stderr, "SoapySDR: preserving explicit named gains; aggregate gain requests are ignored.\n");
+        DSD_DIAG_FPRINTF(stderr, "SoapySDR: preserving explicit named gains; aggregate gain requests are ignored.\n");
         dev->soapy_named_gain_skip_logged = 1;
     }
     return 1;
@@ -12743,7 +12745,7 @@ rtl_device_set_gain_nearest_usb(struct rtl_device* dev, int target_tenth_db, int
     r = verbose_gain_set(dev, g);
     if (r != 0) {
         if (!rtl_usb_control_ended(r)) {
-            DSD_FPRINTF(stderr, "WARNING: Failed to set tuner gain (nearest).\n");
+            DSD_DIAG_FPRINTF(stderr, "WARNING: Failed to set tuner gain (nearest).\n");
         }
         return r;
     }
@@ -13184,9 +13186,9 @@ rtl_device_apply_soapy_bandwidth_locked(struct rtl_device* dev, const dsdneo::So
         ranges = soapy_ranges_from_range_list(dev->soapy_dev->getBandwidthRange(SOAPY_SDR_RX, 0));
     } catch (const std::exception& e) {
         if (choice.explicit_request) {
-            DSD_FPRINTF(stderr,
-                        "SoapySDR: explicit bandwidth %d Hz is unsupported; could not query bandwidth ranges: %s\n",
-                        choice.bandwidth_hz, e.what());
+            DSD_DIAG_FPRINTF(
+                stderr, "SoapySDR: explicit bandwidth %d Hz is unsupported; could not query bandwidth ranges: %s\n",
+                choice.bandwidth_hz, e.what());
         }
         return choice.explicit_request ? DSD_ERR_NOT_SUPPORTED : 0;
     }
@@ -13194,8 +13196,8 @@ rtl_device_apply_soapy_bandwidth_locked(struct rtl_device* dev, const dsdneo::So
     double applied_hz = dsdneo::soapy_nearest_in_ranges((double)choice.bandwidth_hz, ranges, &supported);
     if (!supported) {
         if (choice.explicit_request) {
-            DSD_FPRINTF(stderr, "SoapySDR: explicit bandwidth %d Hz is unsupported by this device.\n",
-                        choice.bandwidth_hz);
+            DSD_DIAG_FPRINTF(stderr, "SoapySDR: explicit bandwidth %d Hz is unsupported by this device.\n",
+                             choice.bandwidth_hz);
         }
         return choice.explicit_request ? DSD_ERR_NOT_SUPPORTED : 0;
     }

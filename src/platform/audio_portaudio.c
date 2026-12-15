@@ -645,14 +645,14 @@ int
 dsd_audio_list_devices(void) {
     if (!atomic_load(&s_initialized)) {
         if (dsd_audio_init() != 0) {
-            DSD_FPRINTF(stderr, "Error: Failed to initialize PortAudio: %s\n", dsd_audio_get_error());
+            DSD_DIAG_FPRINTF(stderr, "Error: Failed to initialize PortAudio: %s\n", dsd_audio_get_error());
             return -1;
         }
     }
 
     int num_devices = Pa_GetDeviceCount();
     if (num_devices < 0) {
-        DSD_FPRINTF(stderr, "Error: Failed to enumerate devices: %s\n", Pa_GetErrorText(num_devices));
+        DSD_DIAG_FPRINTF(stderr, "Error: Failed to enumerate devices: %s\n", Pa_GetErrorText(num_devices));
         return -1;
     }
 

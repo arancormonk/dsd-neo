@@ -771,7 +771,7 @@ bootstrap_handle_list_profiles(const bootstrap_cli_args* args, const char* confi
     }
 
     if (count < 0) {
-        DSD_FPRINTF(stderr, "Failed to read config file: %s\n", lpath);
+        DSD_DIAG_FPRINTF(stderr, "Failed to read config file: %s\n", lpath);
         bootstrap_set_exit_rc(out_exit_rc, 1);
         return DSD_BOOTSTRAP_EXIT;
     }

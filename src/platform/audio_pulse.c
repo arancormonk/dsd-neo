@@ -689,7 +689,7 @@ dsd_audio_list_devices(void) {
     dsd_audio_device outputs[16];
 
     if (dsd_audio_enumerate_devices(inputs, outputs, 16) < 0) {
-        DSD_FPRINTF(stderr, "Error: Failed to enumerate audio devices: %s\n", dsd_audio_get_error());
+        DSD_DIAG_FPRINTF(stderr, "Error: Failed to enumerate audio devices: %s\n", dsd_audio_get_error());
         return -1;
     }
 

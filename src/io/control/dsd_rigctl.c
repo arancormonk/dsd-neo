@@ -86,8 +86,9 @@ Connect(char* hostname, int portno) {
     /* socket: create the socket */
     sockfd = dsd_socket_create(AF_INET, SOCK_STREAM, 0);
     if (sockfd == DSD_INVALID_SOCKET) {
+        const int err = errno; /* the reason, as perror() printed it, before any print can change errno */
         LOG_ERROR("ERROR opening socket\n");
-        perror("ERROR opening socket");
+        DSD_DIAG_FPRINTF(stderr, "ERROR opening socket: %s\n", strerror(err));
         return DSD_INVALID_SOCKET;
     }
 

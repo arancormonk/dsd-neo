@@ -3140,7 +3140,7 @@ symbol_tcp_reconnect(dsd_opts* opts, dsd_state* state, dsd_socket_cancel_fn canc
             symbol_tcp_mark_connect_retune(context);
             opts->tcp_in_ctx = dsd_net_audio_input_hook_tcp_open(opts->tcp_sockfd, opts->wav_sample_rate);
             if (opts->tcp_in_ctx == NULL) {
-                DSD_FPRINTF(stderr, "Error, couldn't Reconnect to TCP audio input\n");
+                DSD_DIAG_FPRINTF(stderr, "Error, couldn't Reconnect to TCP audio input\n");
                 /* No input took the opening's posts: they are not the drop of whatever opens next. */
                 dsd_frame_sync_forget_unflushed_retunes();
                 return 0;
@@ -3219,7 +3219,7 @@ symbol_tcp_reconnect_read(dsd_opts* opts, dsd_state* state, float* sample_out, c
     }
     if (got == 0) {
         symbol_tcp_close(opts);
-        DSD_FPRINTF(stderr, "Connection to TCP Server Disconnected.\n");
+        DSD_DIAG_FPRINTF(stderr, "Connection to TCP Server Disconnected.\n");
         return symbol_input_ended(state, work, sample_out);
     }
     *done = 0;
@@ -3613,7 +3613,7 @@ symbol_process_symbol_bin_input(dsd_opts* opts, dsd_state* state, float* symbol_
         if (state->input_fallback_pending) {
             return symbol_bin_input_ended(state, hunting, symbol_out);
         }
-        DSD_FPRINTF(stderr, "Error Opening File %s\n", opts->audio_in_dev);
+        DSD_DIAG_FPRINTF(stderr, "Error Opening File %s\n", opts->audio_in_dev);
         *symbol_out = -1.0f;
         return 1;
     }
@@ -3621,7 +3621,7 @@ symbol_process_symbol_bin_input(dsd_opts* opts, dsd_state* state, float* symbol_
     int replay_retry_count = 0;
     for (;;) {
         if (probe_symbol_replay_format(opts, state) != 0) {
-            DSD_FPRINTF(stderr, "Unsupported symbol capture header in %s\n", opts->audio_in_dev);
+            DSD_DIAG_FPRINTF(stderr, "Unsupported symbol capture header in %s\n", opts->audio_in_dev);
             fclose(opts->symbolfile);
             opts->symbolfile = NULL;
             dsd_request_shutdown(opts, state);
@@ -3656,7 +3656,7 @@ symbol_process_symbol_bin_input(dsd_opts* opts, dsd_state* state, float* symbol_
             state->symbol_replay_header_checked = 0;
             state->symbol_replay_has_soft = 0;
             if (opts->symbolfile == NULL) {
-                DSD_FPRINTF(stderr, "Error Opening File %s\n", opts->audio_in_dev);
+                DSD_DIAG_FPRINTF(stderr, "Error Opening File %s\n", opts->audio_in_dev);
                 *symbol_out = -1.0f;
                 return 1;
             }

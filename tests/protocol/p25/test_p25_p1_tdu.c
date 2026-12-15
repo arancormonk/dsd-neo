@@ -16,12 +16,16 @@
 #include <dsd-neo/protocol/p25/p25_crypto.h>
 #include <dsd-neo/protocol/p25/p25_status_symbol.h>
 #include <dsd-neo/protocol/p25/p25_trunk_sm.h>
+#include <dsd-neo/runtime/colors.h>
 #include <dsd-neo/runtime/decode_clock.h>
 #include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 
 #include "dsd-neo/core/opts_fwd.h"
 #include "dsd-neo/core/safe_api.h"
 #include "dsd-neo/core/state_fwd.h"
+#include "test_support.h"
 
 static int g_read_zeros_calls;
 static unsigned int g_read_zeros_length;
@@ -210,11 +214,47 @@ test_tdu_preserves_gain_when_integer_output_and_reports_sync_mismatch(void) {
     assert(float_close(state.aout_gain, 7.0F, 1e-6F));
 }
 
+/* #1037: the sync error is one diagnostic with its colour. From a closed line its bytes are as before; from a line a
+   payload left open it starts a line of its own, the newline before the colour; the reset after it opens nothing, so the
+   next diagnostic needs no separator. */
+static void
+test_tdu_sync_error_starts_its_own_line(void) {
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(*opts));
+    dsd_state* state = (dsd_state*)calloc(1, sizeof(*state));
+    assert(opts != NULL && state != NULL);
+    for (int open_line = 0; open_line < 2; open_line++) {
+        char out[256];
+        char want[256];
+        dsd_test_capture_stderr cap;
+        reset_harness();
+        seed_active_call_state(opts, state);
+        g_status_count_after_read = 12;
+        g_status_symbol = 1;
+        assert(dsd_test_capture_stderr_begin(&cap, "p25_tdu_sync") == 0);
+        if (open_line) {
+            DSD_FPRINTF(stderr, " IMBE 000000 err = [0] [0] ");
+        }
+        processTDU(opts, state);
+        DSD_DIAG_FPRINTF(stderr, "next\n");
+        assert(dsd_test_capture_stderr_end(&cap) == 0);
+        assert(dsd_test_capture_stderr_read(&cap, out, sizeof out) == 0);
+        DSD_SNPRINTF(want, sizeof want, "%s%s*** SYNC ERROR\n%snext\n",
+                     open_line ? " IMBE 000000 err = [0] [0] \n" : "", KRED, KNRM);
+        if (strcmp(out, want) != 0) {
+            DSD_FPRINTF(stderr, "sync error (open line %d): got \"%s\"\n", open_line, out);
+            assert(0);
+        }
+    }
+    free(state);
+    free(opts);
+}
+
 int
 main(void) {
     dsd_decode_clock_use_test(1234500000000ULL);
     test_tdu_resets_call_crypto_state_and_keeps_float_gain();
     test_tdu_preserves_gain_when_integer_output_and_reports_sync_mismatch();
+    test_tdu_sync_error_starts_its_own_line();
     dsd_decode_clock_use_system();
     printf("P25_P1_TDU: OK\n");
     return 0;

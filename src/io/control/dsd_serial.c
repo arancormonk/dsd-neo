@@ -74,7 +74,7 @@ openSerial(dsd_opts* opts, dsd_state* state) {
     struct termios tty;
     speed_t baud;
 
-    DSD_FPRINTF(stderr, "Opening serial port %s and setting baud to %i\n", opts->serial_dev, opts->serial_baud);
+    DSD_DIAG_FPRINTF(stderr, "Opening serial port %s and setting baud to %i\n", opts->serial_dev, opts->serial_baud);
     opts->serial_fd = -1;
     int fd = dsd_open_serial_write(opts->serial_dev);
     if (fd == -1) {

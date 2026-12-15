@@ -952,8 +952,8 @@ dsd_engine_rigctl_send_passband(const dsd_opts* opts, const dsd_rigctl_passband*
 
 static void
 dsd_engine_rigctl_note_refusal(const dsd_rigctl_passband* passband) {
-    DSD_FPRINTF(stderr, "Rigctl %s modulation update failed for bandwidth %d.\n",
-                dsd_analog_demod_label(passband->kind), passband->bandwidth_hz);
+    DSD_DIAG_FPRINTF(stderr, "Rigctl %s modulation update failed for bandwidth %d.\n",
+                     dsd_analog_demod_label(passband->kind), passband->bandwidth_hz);
 }
 
 /* A passband this client sets goes through SetScanRowModulation(), which first reads the peer's own passband so that
@@ -1012,8 +1012,8 @@ dsd_engine_scan_rigctl_restore(const dsd_opts* opts, const dsd_state* state) {
        of the peer's own taken for it, so the session's later return sends that back. */
     if (!RestoreScanModulation(opts->rigctl_sockfd, passband.kind, passband.bandwidth_hz,
                                dsd_rigctl_passband_captures(opts, &passband) != 0)) {
-        DSD_FPRINTF(stderr, "Rigctl %s modulation restore failed for bandwidth %d.\n",
-                    dsd_analog_demod_label(passband.kind), passband.bandwidth_hz);
+        DSD_DIAG_FPRINTF(stderr, "Rigctl %s modulation restore failed for bandwidth %d.\n",
+                         dsd_analog_demod_label(passband.kind), passband.bandwidth_hz);
     }
 }
 
@@ -1052,10 +1052,10 @@ dsd_engine_tune_rigctl(const dsd_opts* opts, const dsd_state* state, long int fr
         if (SetFreq(opts->rigctl_sockfd, freq)) {
             return 1;
         }
-        DSD_FPRINTF(stderr, "Rigctl frequency update failed for %ld Hz.\n", freq);
+        DSD_DIAG_FPRINTF(stderr, "Rigctl frequency update failed for %ld Hz.\n", freq);
     }
     if (!RevertModulation(opts->rigctl_sockfd, before)) {
-        DSD_FPRINTF(stderr, "Rigctl modulation could not be put back after the failed tune.\n");
+        DSD_DIAG_FPRINTF(stderr, "Rigctl modulation could not be put back after the failed tune.\n");
     }
     return 0;
 }
@@ -1129,11 +1129,11 @@ engine_fixed_tuning_refusal(const dsd_opts* opts) {
     if ((last_ms == 0U || now_ms - last_ms >= 1000U)
         && dsd_atomic_u64_compare_exchange_relaxed(&s_fixed_tuning_notice_ms, &last_ms, now_ms)) {
         if (dsd_opts_input_is_iq_replay(opts)) {
-            DSD_FPRINTF(stderr, "%s", "NOTICE: Retune ignored during IQ replay.\n");
+            DSD_DIAG_FPRINTF(stderr, "%s", "NOTICE: Retune ignored during IQ replay.\n");
         } else {
             const dsd_fixed_stream_words* words = dsd_opts_fixed_stream_words(opts);
-            DSD_FPRINTF(stderr, "NOTICE: Retune ignored on the %s: %s picks the channel.\n", words->name,
-                        words->picker);
+            DSD_DIAG_FPRINTF(stderr, "NOTICE: Retune ignored on the %s: %s picks the channel.\n", words->name,
+                             words->picker);
         }
     }
     return engine_fixed_tuning_result(opts);
@@ -1169,7 +1169,7 @@ dsd_engine_tune_with_backend(dsd_opts* opts, dsd_state* state, long int freq, ui
        an unrelated channel, so the tune fails instead. The callers have already refused freq <= 0. */
 #if LONG_MAX > UINT32_MAX
     if (freq > (long)UINT32_MAX) {
-        DSD_FPRINTF(stderr, "Trunk tune to %ld Hz refused: past the tuner limit of 4294967295 Hz.\n", freq);
+        DSD_DIAG_FPRINTF(stderr, "Trunk tune to %ld Hz refused: past the tuner limit of 4294967295 Hz.\n", freq);
         return DSD_TRUNK_TUNE_RESULT_FAILED;
     }
 #endif

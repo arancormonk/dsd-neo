@@ -10066,7 +10066,7 @@ target_include_directories(
 )
 target_link_libraries(
     dsd-neo_test_core_straight_keystream_validation
-    PRIVATE dsd-neo_crypto
+    PRIVATE dsd-neo_crypto dsd-neo_test_support
 )
 add_test(
     NAME CORE_STRAIGHT_KEYSTREAM_VALIDATION
@@ -14603,6 +14603,10 @@ add_executable(
 target_include_directories(
     dsd-neo_test_p25_p1_tdu
     PRIVATE ${PROJECT_SOURCE_DIR}/include
+)
+target_link_libraries(
+    dsd-neo_test_p25_p1_tdu
+    PRIVATE dsd-neo_test_support dsd-neo_feature_colors_logs
 )
 add_test(NAME P25_P1_TDU COMMAND dsd-neo_test_p25_p1_tdu)
 
@@ -20988,7 +20992,10 @@ target_include_directories(
     dsd-neo_test_io_udp_bind
     PRIVATE ${PROJECT_SOURCE_DIR}/include
 )
-target_link_libraries(dsd-neo_test_io_udp_bind PRIVATE dsd-neo_io_audio)
+target_link_libraries(
+    dsd-neo_test_io_udp_bind
+    PRIVATE dsd-neo_io_audio dsd-neo_test_support
+)
 add_test(NAME IO_UDP_BIND COMMAND dsd-neo_test_io_udp_bind)
 
 add_executable(dsd-neo_test_io_udp_control io/test_io_udp_control.c)

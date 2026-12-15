@@ -350,8 +350,8 @@ edacs_read_sample_tcp(dsd_opts* opts, dsd_state* state, short* out) {
     if (got == 0) {
         dsd_net_audio_input_hook_tcp_close(opts->tcp_in_ctx);
         opts->tcp_in_ctx = NULL;
-        DSD_FPRINTF(stderr, "Connection to TCP Server Disconnected (EDACS Analog).\n");
-        DSD_FPRINTF(stderr, "Closing DSD-neo.\n");
+        DSD_DIAG_FPRINTF(stderr, "Connection to TCP Server Disconnected (EDACS Analog).\n");
+        DSD_DIAG_FPRINTF(stderr, "Closing DSD-neo.\n");
         dsd_request_shutdown(opts, state);
     }
     return got > 0;

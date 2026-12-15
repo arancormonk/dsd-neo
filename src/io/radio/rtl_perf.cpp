@@ -97,7 +97,7 @@ init_locked(void) {
 
     FILE* f = dsd_fopen_private(kRtlPerfCsvPath, "a");
     if (!f) {
-        DSD_FPRINTF(stderr, "RTL PERF: failed to open '%s': %s\n", kRtlPerfCsvPath, strerror(errno));
+        DSD_DIAG_FPRINTF(stderr, "RTL PERF: failed to open '%s': %s\n", kRtlPerfCsvPath, strerror(errno));
         g_perf_state.store(1, std::memory_order_release);
         return;
     }

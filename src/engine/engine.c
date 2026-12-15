@@ -5980,7 +5980,7 @@ engine_run_session(dsd_opts* opts, dsd_state* state, const dsd_engine_lifecycle_
     engine_run_session_reset(state);
 
     if (dsd_socket_init() != 0) {
-        DSD_FPRINTF(stderr, "Failed to initialize socket subsystem\n");
+        DSD_DIAG_FPRINTF(stderr, "Failed to initialize socket subsystem\n");
         /* The run never starts, so dsd_engine_cleanup() never closes what the configure opened. */
         dsd_engine_release_outputs(opts, state);
         return 1;
