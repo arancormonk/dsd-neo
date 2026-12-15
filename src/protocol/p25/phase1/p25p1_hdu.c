@@ -439,10 +439,14 @@ processHDU(dsd_opts* opts, dsd_state* state) {
        live alias, which a voice user of the new one naming the same number could otherwise keep (issue #1062). */
     dsd_state_p25p1_forget_talker_marks(state);
     state->generic_talker_alias[0][0] = '\0';
-    dsd_call_snapshot doubted_call;
-    if (dsd_call_state_get(state, 0U, &doubted_call) > 0 && doubted_call.source_doubted != 0U
-        && DSD_SYNC_IS_P25P1(doubted_call.protocol)) {
-        (void)dsd_call_state_note_source_doubt(state, 0U, doubted_call.epoch, 0);
+    dsd_call_snapshot continued;
+    if (dsd_call_state_get(state, 0U, &continued) > 0 && DSD_SYNC_IS_P25P1(continued.protocol)
+        && continued.ota_source_id <= UINT32_MAX) {
+        /* A call the header continues (the last terminator missed) keeps no verdict of the last transmission's talker:
+           only a checked message of the new one names it. */
+        (void)dsd_call_state_note_source_verdict(state, 0U, continued.epoch, (uint32_t)continued.ota_source_id, 0,
+                                                 dsd_state_reception_generation(state));
+        (void)dsd_call_state_note_source_doubt(state, 0U, continued.epoch, 0);
     }
 
     // Now put the corrected data on the DSD structures

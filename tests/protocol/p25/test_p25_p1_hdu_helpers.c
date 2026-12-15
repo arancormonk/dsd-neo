@@ -1022,6 +1022,8 @@ test_hdu_forgets_the_checked_identity(void) {
         dsd_call_snapshot before;
         (void)dsd_call_state_get(&state, 0U, &before);
         (void)dsd_call_state_note_source_doubt(&state, 0U, before.epoch, 1);
+        (void)dsd_call_state_note_source_verdict(&state, 0U, before.epoch, 1001U, 1,
+                                                 dsd_state_reception_generation(&state));
         processHDU(&opts, &state);
         rc |= expect_int("HDU forgets the checked identity",
                          state.p25_p1_lc_attribution.call_epoch == 0U && state.p25_p1_lc_attribution.source == 0U, 1);
@@ -1029,6 +1031,7 @@ test_hdu_forgets_the_checked_identity(void) {
         dsd_call_snapshot after;
         (void)dsd_call_state_get(&state, 0U, &after);
         rc |= expect_int("HDU clears the call's doubt mark", after.source_doubted, 0);
+        rc |= expect_int("HDU drops the last transmission's verdict", after.source_checked, 0);
         rc |= expect_int("HDU drops the last talker's live alias", state.generic_talker_alias[0][0], '\0');
         rc |= expect_int("HDU forgets the talker doubt and marks",
                          state.p25_p1_doubt_transmission == 0U && state.p25_p1_suid_transmission == 0U

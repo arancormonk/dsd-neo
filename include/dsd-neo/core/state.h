@@ -2609,11 +2609,11 @@ struct dsd_state {
        a Tait FQ-SUID that does not corroborate the talker). For the rest of that transmission no two-part L3Harris GPS
        update and no multi-block L3Harris or Motorola alias is assembled: its parts may be two radios'. */
     uint64_t p25_p1_doubt_transmission;
-    /* The local radio a voice user or grant last checked on the call transmission p25_p1_checked_local_transmission
-       (issue #1062): a sync-loss reacquire keeps the transmission, not the verdict, and a full SUID is compared with
-       it. */
-    uint32_t p25_p1_checked_local_source;
-    uint64_t p25_p1_checked_local_transmission;
+    /* The call transmission whose last voice-user link control (its own call's, with a defined S bit) named its source
+       as needing a Source ID Extension (p25_p1_last_voice_user_nonlocal 1: a roaming radio) or as a local address (0)
+       (issue #1062): only a roaming radio's transmission repeats a Source ID Extension of its own. */
+    uint64_t p25_p1_last_voice_user_transmission;
+    uint8_t p25_p1_last_voice_user_nonlocal;
     /* The full SUID the first Source ID Extension on the transmission p25_p1_suid_transmission named (issue #1062). */
     uint64_t p25_p1_suid_transmission;
     uint32_t p25_p1_suid_wacn;
@@ -4067,8 +4067,8 @@ dsd_state_p25p1_forget_talker_marks(dsd_state* state) {
     state->p25_p1_voice_user_transmission = 0U;
     state->p25_p1_voice_user_local = 0U;
     state->p25_p1_doubt_transmission = 0U;
-    state->p25_p1_checked_local_source = 0U;
-    state->p25_p1_checked_local_transmission = 0U;
+    state->p25_p1_last_voice_user_transmission = 0U;
+    state->p25_p1_last_voice_user_nonlocal = 0U;
     state->p25_p1_suid_transmission = 0U;
     state->p25_p1_suid_wacn = 0U;
     state->p25_p1_suid_unit = 0U;
