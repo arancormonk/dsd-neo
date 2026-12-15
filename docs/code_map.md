@@ -2252,7 +2252,8 @@ Tests: `tests/engine/test_engine_trunk_scan.c` (`ENGINE_TRUNK_SCAN`) and
     `args.c`; `Hashed ` in `dsd_import.c`, a separate log record continued by the key line, or on the statistics path
     by whatever comes next). Limits: the guarantee covers bytes written to the `stderr` FILE* through these writers.
     The audited direct messages print through `DSD_DIAG_FPRINTF()`: the RTL-SDR, rtl_tcp and SoapySDR device
-    messages (`rtl_device.cpp`, `rtl_perf.cpp`), the DMR key loaders' parse and forced-key lines (`crypt-*.c`), the
+    messages (`rtl_device.cpp`, `rtl_perf.cpp`), the DMR key loaders' parse and forced-key lines (`crypt-*.c`; the
+    straight XOR notice's frame-align and forced-application parts continue it), the
     UDP and serial backends (the former `perror()` calls print `<message>: <strerror(errno)>` the same way), the
     engine's socket and rigctl failures and its fixed-tuning refusals (`Retune ignored during IQ replay.` / `on the
     ...`), protocol disconnects (EDACS, M17), the P25 sync error (one diagnostic with its `KRED`, so the newline goes

@@ -2975,7 +2975,10 @@ A diagnostic never starts on the end of a half-printed stderr line, and every ot
   follows depend on when the trunking watchdog's real-time beat lands (`-T` replay is outside the replay determinism
   guarantee): run the gate on an idle machine, where its two runs per build match; under heavy load it can come out
   inconclusive, and is run again, never dropped. `P25_P1_TDU` checks the sync error's bytes from a closed and an open
-  line, and `IO_UDP_BIND` a refused bind's `ERROR on binding UDP Port: <reason>` after an open line.
+  line, `IO_UDP_BIND` a refused bind's `ERROR on binding UDP Port: <reason>` after an open line,
+  `ENGINE_TRUNK_RETUNE_REGRESSION` the replay refusal's exact bytes after an open `... MHz` line (the first,
+  unthrottled notice of the run, so no watchdog order is involved), and `CORE_STRAIGHT_KEYSTREAM_VALIDATION` the
+  straight XOR load notice after an open line, its parts on one line.
 - `tests/runtime/bench_console_line.c` (`dsd-neo_bench_console_line`, opt-in, built as `docs/dsp-benchmarking.md`
   describes) times `DSD_FPRINTF(stderr, ...)` and `LOG_INFO()` into the null device or a file (`--sink`): `-Z`
   fragments, short lines, logger lines, 1023-, 1024- and 2048-byte prints and four threads printing fragments, as CPU
