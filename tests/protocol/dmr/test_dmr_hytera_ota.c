@@ -737,18 +737,17 @@ test_rc4(const uint8_t* key, size_t key_len, uint8_t* out, size_t n) {
 static void
 strip_ansi(const char* in, char* out, size_t cap) {
     size_t w = 0;
-    for (size_t i = 0; in[i] != '\0' && w + 1U < cap; i++) {
-        if (in[i] == '\x1b' && in[i + 1U] == '[') {
-            i += 2U;
-            while (in[i] != '\0' && in[i] != 'm') {
-                i++;
-            }
-            if (in[i] == '\0') {
+    const char* p = in;
+    while (*p != '\0' && w + 1U < cap) {
+        if (p[0] == '\x1b' && p[1] == '[') {
+            const char* m = strchr(p + 2, 'm');
+            if (m == NULL) {
                 break;
             }
+            p = m + 1;
             continue;
         }
-        out[w++] = in[i];
+        out[w++] = *p++;
     }
     out[w] = '\0';
 }

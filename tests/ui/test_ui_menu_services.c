@@ -2013,6 +2013,247 @@ test_stop_clears_the_replay_centre(void) {
     return rc;
 }
 
+static const dsd_input_failure_record k_failure_before = {DSD_INPUT_FAILURE_REFUSED, 111, 1, 0U};
+
+/* test_locked_restarts(): the recovery restart and the I/Q capture. */
+static int
+locked_restart_recovery_capture(dsd_opts* opts, dsd_state* state) {
+    int rc = 0;
+    /* The recovery restart itself: under the caller's hold, without the capture on a radio input, and with it left
+       alone on any other (nothing starts there). */
+    reset_rtl_restart_stubs();
+    DSD_MEMSET(opts, 0, sizeof(*opts));
+    opts->audio_in_type = AUDIO_IN_RTL;
+    opts->iq_capture_requested = 1;
+    g_p25_tick_guard_depth = 1;
+    g_rtl_create_result = 0;
+    g_rtl_start_result = 0;
+    int stopped = -1;
+    rc |= expect_int("recovery restart starts", svc_rtl_restart_recovery_locked(opts, state, 1, 1, NULL, &stopped), 0);
+    rc |= expect_int("recovery restart stops the capture", stopped == 1 && opts->iq_capture_requested == 0, 1);
+    rc |= expect_int("recovery restart opens without it", g_rtl_create_capture, 0);
+    rc |= expect_int("recovery restart under the caller's hold",
+                     g_p25_tick_guard_enter_calls == 0 && g_rtl_lifecycle_outside_guard == 0, 1);
+    rc |= expect_int("recovery restart with the capture off",
+                     svc_rtl_restart_recovery_locked(opts, state, 1, 0, NULL, &stopped), 0);
+    rc |= expect_int("recovery restart: nothing to stop", stopped, 0);
+    /* The capture the change found on was turned off by its restart, before the start that failed (issue #743 B16):
+       the recovery reports that stop. */
+    rc |= expect_int("recovery after a restart that stopped the capture",
+                     svc_rtl_restart_recovery_locked(opts, state, 1, 1, NULL, &stopped), 0);
+    rc |= expect_int("recovery after a restart that stopped the capture: reported",
+                     stopped == 1 && opts->iq_capture_requested == 0, 1);
+    opts->audio_in_type = AUDIO_IN_PULSE;
+    opts->iq_capture_requested = 1;
+    (void)svc_rtl_restart_recovery_locked(opts, state, 0, 1, NULL, NULL);
+    rc |= expect_int("recovery restart of PCM leaves the capture", opts->iq_capture_requested, 1);
+    /* A radio stream that ran behind PCM, recording, was stopped by the change: nothing restarts it, but the capture
+       stops all the same, so the next radio start of the session does not write over what it recorded. */
+    rc |= expect_int("recovery of PCM over a stopped stream",
+                     svc_rtl_restart_recovery_locked(opts, state, 1, 1, NULL, &stopped), 0);
+    rc |= expect_int("recovery of PCM over a stopped stream stops the capture",
+                     stopped == 1 && opts->iq_capture_requested == 0, 1);
+    rc |= expect_int("recovery restart null options",
+                     svc_rtl_restart_recovery_locked(NULL, state, 1, 1, NULL, &stopped), -1);
+    rc |= expect_int("recovery restart null options: nothing stopped", stopped, 0);
+
+    return rc;
+}
+
+/* test_locked_restarts(): the input failure a recovery puts back, part 1. */
+static int
+locked_restart_recovery_latch(dsd_opts* opts, dsd_state* state) {
+    int rc = 0;
+    const dsd_input_failure_record failure_before = k_failure_before;
+    /* Issue #578: once the input that ran runs again, the input failure the session had latched before the change comes
+       back over the one the failed start latched (an Airspy that did not open), for a radio input started again and a
+       PCM input alike; a restart that fails leaves the latch as it is, and so does one given nothing to put back. Issue
+       #1027: a radio input that opens again takes back an open failure put back (it is stale: the input opened), never
+       one that is not an open's, which nothing written after it replaces. */
+    for (int pcm = 0; pcm <= 1; ++pcm) {
+        const char* label = pcm ? "recovery of PCM puts back the latch" : "recovery restart discards a stale failure";
+        opts->audio_in_type = pcm ? AUDIO_IN_PULSE : AUDIO_IN_RTL;
+        g_rtl_start_result = 0;
+        dsd_input_failure_clear();
+        dsd_input_failure_report_open(DSD_INPUT_FAILURE_DEVICE, -5);
+        rc |= expect_int(label, svc_rtl_restart_recovery_locked(opts, state, 1, 0, &failure_before, NULL), 0);
+        rc |= pcm ? expect_input_failure(label, DSD_INPUT_FAILURE_REFUSED, 111)
+                  : expect_input_failure(label, DSD_INPUT_FAILURE_NONE, 0);
+    }
+    opts->audio_in_type = AUDIO_IN_RTL;
+    /* A failure that is not an open's from before the change (a replay that could not be read) held through the change
+       (its failed open was refused), and holds through the recovery's open. */
+    dsd_input_failure_clear();
+    dsd_input_failure_report(DSD_INPUT_FAILURE_FILE, -5);
+    dsd_input_failure_record file_before;
+    dsd_input_failure_get_record(&file_before);
+    dsd_input_failure_report_open(DSD_INPUT_FAILURE_DEVICE, -5);
+    g_rtl_start_result = 0;
+    rc |= expect_int("recovery over a failure that is not an open's",
+                     svc_rtl_restart_recovery_locked(opts, state, 1, 0, &file_before, NULL), 0);
+    rc |= expect_input_failure("recovery keeps a failure that is not an open's", DSD_INPUT_FAILURE_FILE, -5);
+    dsd_input_failure_clear();
+    g_rtl_start_result = -1;
+    dsd_input_failure_report_open(DSD_INPUT_FAILURE_DEVICE, -5);
+    rc |= expect_int("recovery restart that fails",
+                     svc_rtl_restart_recovery_locked(opts, state, 1, 0, &failure_before, NULL) != 0, 1);
+    rc |= expect_input_failure("recovery restart that fails keeps the latch", DSD_INPUT_FAILURE_DEVICE, -5);
+    g_rtl_start_result = 0;
+    dsd_input_failure_clear();
+    dsd_input_failure_report(DSD_INPUT_FAILURE_DEVICE, -5);
+    rc |= expect_int("recovery restart with nothing to put back",
+                     svc_rtl_restart_recovery_locked(opts, state, 1, 0, NULL, NULL), 0);
+    rc |=
+        expect_input_failure("recovery restart with nothing to put back keeps the latch", DSD_INPUT_FAILURE_DEVICE, -5);
+    /* A failure the recovery stream latches itself stands, whether its start then returns success (an Airspy whose
+       monitor thread sees the device stop before the start returns) or fails (a device that again does not open): the
+       failure from before the change is put back before the start, not over what the start latched. */
+    for (int starts = 1; starts >= 0; --starts) {
+        const char* label =
+            starts ? "recovery start that latches a failure keeps it" : "recovery that fails with its own failure";
+        dsd_input_failure_clear();
+        g_rtl_start_result = starts ? 0 : -1;
+        if (starts) {
+            g_rtl_start_ends_code = -7;
+        } else {
+            g_rtl_start_latches_code = -7;
+        }
+        dsd_input_failure_report_open(DSD_INPUT_FAILURE_DEVICE, -5);
+        rc |= expect_int(label, svc_rtl_restart_recovery_locked(opts, state, 1, 0, &failure_before, NULL) == 0, starts);
+        rc |= expect_input_failure(label, DSD_INPUT_FAILURE_DEVICE, -7);
+    }
+    return rc;
+}
+
+/* test_locked_restarts(): the input failure a recovery puts back, part 2. */
+static int
+locked_restart_recovery_latch_races(dsd_opts* opts, dsd_state* state) {
+    int rc = 0;
+    const dsd_input_failure_record failure_before = k_failure_before;
+    /* A recovery that fails latching the very failure that was put back (an Airspy that again does not open, with the
+       code it had before the change) latched it itself: it stands over the change's, here none (the Airspy the change
+       opened cleared the latch before a later step failed). */
+    const dsd_input_failure_record device_before = {DSD_INPUT_FAILURE_DEVICE, -7, 1, 0U};
+    g_rtl_start_result = -1;
+    g_rtl_start_latches_code = -7;
+    dsd_input_failure_clear();
+    rc |= expect_int("recovery that fails with the failure put back",
+                     svc_rtl_restart_recovery_locked(opts, state, 1, 0, &device_before, NULL) != 0, 1);
+    rc |= expect_input_failure("recovery that fails with the failure put back keeps it", DSD_INPUT_FAILURE_DEVICE, -7);
+    /* A recovery that clears the latch (an Airspy that opens) and then fails latched no failure of its own: the change's
+       comes back, whether the one put back was a failure or none. */
+    const dsd_input_failure_record none_before = {DSD_INPUT_FAILURE_NONE, 0, 0, 0U};
+    for (int none = 0; none <= 1; ++none) {
+        const char* label = none ? "recovery that clears, then fails, over none" : "recovery that clears, then fails";
+        dsd_input_failure_clear();
+        g_rtl_start_result = -1;
+        g_rtl_start_clears_latch = 1;
+        dsd_input_failure_report_open(DSD_INPUT_FAILURE_DEVICE, -5);
+        rc |= expect_int(
+            label, svc_rtl_restart_recovery_locked(opts, state, 1, 0, none ? &none_before : &failure_before, NULL) != 0,
+            1);
+        rc |= expect_input_failure(label, DSD_INPUT_FAILURE_DEVICE, -5);
+    }
+    /* A receiver ending published while the recovery stops the stream the change left (a verdict that raced the stop)
+       wins over the put-back, and over the change's failure when the restart then fails: it is the run's. */
+    for (int starts = 1; starts >= 0; --starts) {
+        const char* label =
+            starts ? "an ending during the recovery's stop beats the put-back" : "and the failed restart's fallback";
+        dsd_input_failure_clear();
+        g_rtl_start_result = starts ? 0 : -1;
+        g_rtl_stop_ends_code = -19;
+        state->rtl_ctx = (RtlSdrContext*)state;
+        dsd_input_failure_report_open(DSD_INPUT_FAILURE_DEVICE, -5);
+        rc |= expect_int(label, svc_rtl_restart_recovery_locked(opts, state, 1, 0, &failure_before, NULL) == 0, starts);
+        rc |= expect_input_failure(label, DSD_INPUT_FAILURE_DEVICE, -19);
+        rc |= expect_int(label, dsd_input_failure_receiver_ended(), 1);
+    }
+    /* A newer open's failure written while the recovery stops the stream (an open failure, which a put-back could
+       replace, unlike a receiver ending): the recovery back to a PCM input, which opens nothing, leaves it with its
+       write count. Only the record read before the stop tells it from the change's own failure. */
+    dsd_input_failure_clear();
+    g_rtl_start_result = 0;
+    g_rtl_stop_opens_code = 110;
+    state->rtl_ctx = (RtlSdrContext*)state;
+    opts->audio_in_type = AUDIO_IN_PULSE;
+    dsd_input_failure_report_open(DSD_INPUT_FAILURE_DEVICE, -5);
+    rc |= expect_int("a newer open failure during the stop: recovered",
+                     svc_rtl_restart_recovery_locked(opts, state, 1, 0, &failure_before, NULL), 0);
+    rc |= expect_input_failure("a newer open failure during the stop stays", DSD_INPUT_FAILURE_TIMEOUT, 110);
+    {
+        dsd_input_failure_record now;
+        dsd_input_failure_get_record(&now);
+        rc |= expect_int("a newer open failure during the stop: its write count stays", (int)now.generation,
+                         (int)g_rtl_stop_opens_generation);
+    }
+    opts->audio_in_type = AUDIO_IN_RTL;
+    g_rtl_start_result = 0;
+    dsd_input_failure_clear();
+    state->rtl_ctx = NULL;
+
+    return rc;
+}
+
+/* test_locked_restarts(): the locked Airspy reopen and the bandwidth reopen. */
+static int
+locked_restart_airspy_and_bandwidth(dsd_opts* opts, dsd_state* state) {
+    int rc = 0;
+    /* Issue #578: svc_airspy_reopen_locked() selects the Airspy and restarts once, under the caller's hold, and leaves
+       a failed start as it is for the caller to roll back. */
+    reset_rtl_restart_stubs();
+    DSD_MEMSET(opts, 0, sizeof(*opts));
+    DSD_MEMSET(state, 0, sizeof(*state));
+    opts->audio_in_type = AUDIO_IN_RTL;
+    DSD_SNPRINTF(opts->audio_in_dev, sizeof(opts->audio_in_dev), "%s", "rtl:0:851.375M:0:0:48");
+    dsd_airspy_config_defaults(&opts->airspy);
+    dsd_airspy_config next = opts->airspy;
+    next.sample_rate = 2500000;
+    DSD_SNPRINTF(next.serial, sizeof next.serial, "%s", "123456789ABCDEF0");
+    g_p25_tick_guard_depth = 1;
+    g_rtl_create_result = 0;
+    rc |= expect_int("Airspy locked reopen reports start failure", svc_airspy_reopen_locked(opts, state, &next), -1);
+    rc |= expect_int("Airspy locked reopen starts once", g_rtl_start_calls, 1);
+    rc |= expect_int("Airspy locked reopen never enters", g_p25_tick_guard_enter_calls, 0);
+    rc |= expect_int("Airspy locked reopen lifecycle guarded", g_rtl_lifecycle_outside_guard, 0);
+    rc |= expect_int("Airspy locked reopen keeps the new rate", (int)opts->airspy.sample_rate, 2500000);
+    rc |= expect_str("Airspy locked reopen selects the Airspy", opts->audio_in_dev, "airspy:serial=123456789ABCDEF0");
+    rc |= expect_int("Airspy locked reopen leaves no stream", state->rtl_ctx == NULL, 1);
+    g_rtl_start_result = 0;
+    rc |= expect_int("Airspy locked reopen that starts", svc_airspy_reopen_locked(opts, state, &next), 0);
+    rc |= expect_int("Airspy locked reopen runs", state->rtl_ctx != NULL && opts->rtl_started == 1, 1);
+    next.sample_rate = 1234;
+    rc |= expect_int("Airspy locked reopen refuses invalid settings", svc_airspy_reopen_locked(opts, state, &next), -1);
+    rc |= expect_int("invalid settings left the running stream", state->rtl_ctx != NULL && g_rtl_start_calls == 2, 1);
+    state->rtl_ctx = NULL;
+
+    /* Issue #578: a DSP bandwidth is stored and reopened inside one hold (the caller's, for the locked form), and a
+       start that fails is left with no stream and no reason, for the caller that knows the input that ran to roll
+       back. */
+    for (int locked = 0; locked <= 1; ++locked) {
+        reset_rtl_restart_stubs();
+        DSD_MEMSET(opts, 0, sizeof(*opts));
+        DSD_MEMSET(state, 0, sizeof(*state));
+        opts->audio_in_type = AUDIO_IN_RTL;
+        DSD_SNPRINTF(opts->audio_in_dev, sizeof(opts->audio_in_dev), "%s", "rtl:0:851.375M:0:0:48");
+        opts->rtl_dsp_bw_khz = 48;
+        g_p25_tick_guard_depth = locked;
+        g_rtl_create_result = 0;
+        char why[64];
+        const int result = locked ? svc_rtl_set_bandwidth_locked(opts, state, 24, why, sizeof why)
+                                  : svc_rtl_set_bandwidth(opts, state, 24, why, sizeof why);
+        rc |= expect_int("bandwidth reopen reports the start failure", result, -1);
+        rc |= expect_str("bandwidth reopen that fails gives no reason", why, "");
+        rc |= expect_int("bandwidth reopen left as it failed",
+                         opts->rtl_dsp_bw_khz == 24 && state->rtl_ctx == NULL && g_rtl_start_calls == 1, 1);
+        rc |= expect_int("bandwidth reopen enter count", g_p25_tick_guard_enter_calls, locked ? 0 : 1);
+        rc |= expect_int("bandwidth reopen leave count", g_p25_tick_guard_leave_calls, locked ? 0 : 1);
+        rc |= expect_int("bandwidth reopen preserves caller depth", g_p25_tick_guard_depth, locked);
+        rc |= expect_int("bandwidth reopen does not nest", g_p25_tick_guard_errors, 0);
+        rc |= expect_int("bandwidth reopen lifecycle guarded", g_rtl_lifecycle_outside_guard, 0);
+    }
+    return rc;
+}
+
 static int
 test_locked_restarts(void) {
     static dsd_opts opts;
@@ -2068,220 +2309,10 @@ test_locked_restarts(void) {
         rc |= expect_int("Airspy rollback leaves the capture off", opts.iq_capture_requested, 0);
     }
 
-    /* The recovery restart itself: under the caller's hold, without the capture on a radio input, and with it left
-       alone on any other (nothing starts there). */
-    reset_rtl_restart_stubs();
-    DSD_MEMSET(&opts, 0, sizeof(opts));
-    opts.audio_in_type = AUDIO_IN_RTL;
-    opts.iq_capture_requested = 1;
-    g_p25_tick_guard_depth = 1;
-    g_rtl_create_result = 0;
-    g_rtl_start_result = 0;
-    int stopped = -1;
-    rc |=
-        expect_int("recovery restart starts", svc_rtl_restart_recovery_locked(&opts, &state, 1, 1, NULL, &stopped), 0);
-    rc |= expect_int("recovery restart stops the capture", stopped == 1 && opts.iq_capture_requested == 0, 1);
-    rc |= expect_int("recovery restart opens without it", g_rtl_create_capture, 0);
-    rc |= expect_int("recovery restart under the caller's hold",
-                     g_p25_tick_guard_enter_calls == 0 && g_rtl_lifecycle_outside_guard == 0, 1);
-    rc |= expect_int("recovery restart with the capture off",
-                     svc_rtl_restart_recovery_locked(&opts, &state, 1, 0, NULL, &stopped), 0);
-    rc |= expect_int("recovery restart: nothing to stop", stopped, 0);
-    /* The capture the change found on was turned off by its restart, before the start that failed (issue #743 B16):
-       the recovery reports that stop. */
-    rc |= expect_int("recovery after a restart that stopped the capture",
-                     svc_rtl_restart_recovery_locked(&opts, &state, 1, 1, NULL, &stopped), 0);
-    rc |= expect_int("recovery after a restart that stopped the capture: reported",
-                     stopped == 1 && opts.iq_capture_requested == 0, 1);
-    opts.audio_in_type = AUDIO_IN_PULSE;
-    opts.iq_capture_requested = 1;
-    (void)svc_rtl_restart_recovery_locked(&opts, &state, 0, 1, NULL, NULL);
-    rc |= expect_int("recovery restart of PCM leaves the capture", opts.iq_capture_requested, 1);
-    /* A radio stream that ran behind PCM, recording, was stopped by the change: nothing restarts it, but the capture
-       stops all the same, so the next radio start of the session does not write over what it recorded. */
-    rc |= expect_int("recovery of PCM over a stopped stream",
-                     svc_rtl_restart_recovery_locked(&opts, &state, 1, 1, NULL, &stopped), 0);
-    rc |= expect_int("recovery of PCM over a stopped stream stops the capture",
-                     stopped == 1 && opts.iq_capture_requested == 0, 1);
-    rc |= expect_int("recovery restart null options",
-                     svc_rtl_restart_recovery_locked(NULL, &state, 1, 1, NULL, &stopped), -1);
-    rc |= expect_int("recovery restart null options: nothing stopped", stopped, 0);
-
-    /* Issue #578: once the input that ran runs again, the input failure the session had latched before the change comes
-       back over the one the failed start latched (an Airspy that did not open), for a radio input started again and a
-       PCM input alike; a restart that fails leaves the latch as it is, and so does one given nothing to put back. Issue
-       #1027: a radio input that opens again takes back an open failure put back (it is stale: the input opened), never
-       one that is not an open's, which nothing written after it replaces. */
-    const dsd_input_failure_record failure_before = {DSD_INPUT_FAILURE_REFUSED, 111, 1, 0U};
-    for (int pcm = 0; pcm <= 1; ++pcm) {
-        const char* label = pcm ? "recovery of PCM puts back the latch" : "recovery restart discards a stale failure";
-        opts.audio_in_type = pcm ? AUDIO_IN_PULSE : AUDIO_IN_RTL;
-        g_rtl_start_result = 0;
-        dsd_input_failure_clear();
-        dsd_input_failure_report_open(DSD_INPUT_FAILURE_DEVICE, -5);
-        rc |= expect_int(label, svc_rtl_restart_recovery_locked(&opts, &state, 1, 0, &failure_before, NULL), 0);
-        rc |= pcm ? expect_input_failure(label, DSD_INPUT_FAILURE_REFUSED, 111)
-                  : expect_input_failure(label, DSD_INPUT_FAILURE_NONE, 0);
-    }
-    opts.audio_in_type = AUDIO_IN_RTL;
-    /* A failure that is not an open's from before the change (a replay that could not be read) held through the change
-       (its failed open was refused), and holds through the recovery's open. */
-    dsd_input_failure_clear();
-    dsd_input_failure_report(DSD_INPUT_FAILURE_FILE, -5);
-    dsd_input_failure_record file_before;
-    dsd_input_failure_get_record(&file_before);
-    dsd_input_failure_report_open(DSD_INPUT_FAILURE_DEVICE, -5);
-    g_rtl_start_result = 0;
-    rc |= expect_int("recovery over a failure that is not an open's",
-                     svc_rtl_restart_recovery_locked(&opts, &state, 1, 0, &file_before, NULL), 0);
-    rc |= expect_input_failure("recovery keeps a failure that is not an open's", DSD_INPUT_FAILURE_FILE, -5);
-    dsd_input_failure_clear();
-    g_rtl_start_result = -1;
-    dsd_input_failure_report_open(DSD_INPUT_FAILURE_DEVICE, -5);
-    rc |= expect_int("recovery restart that fails",
-                     svc_rtl_restart_recovery_locked(&opts, &state, 1, 0, &failure_before, NULL) != 0, 1);
-    rc |= expect_input_failure("recovery restart that fails keeps the latch", DSD_INPUT_FAILURE_DEVICE, -5);
-    g_rtl_start_result = 0;
-    dsd_input_failure_clear();
-    dsd_input_failure_report(DSD_INPUT_FAILURE_DEVICE, -5);
-    rc |= expect_int("recovery restart with nothing to put back",
-                     svc_rtl_restart_recovery_locked(&opts, &state, 1, 0, NULL, NULL), 0);
-    rc |=
-        expect_input_failure("recovery restart with nothing to put back keeps the latch", DSD_INPUT_FAILURE_DEVICE, -5);
-    /* A failure the recovery stream latches itself stands, whether its start then returns success (an Airspy whose
-       monitor thread sees the device stop before the start returns) or fails (a device that again does not open): the
-       failure from before the change is put back before the start, not over what the start latched. */
-    for (int starts = 1; starts >= 0; --starts) {
-        const char* label =
-            starts ? "recovery start that latches a failure keeps it" : "recovery that fails with its own failure";
-        dsd_input_failure_clear();
-        g_rtl_start_result = starts ? 0 : -1;
-        if (starts) {
-            g_rtl_start_ends_code = -7;
-        } else {
-            g_rtl_start_latches_code = -7;
-        }
-        dsd_input_failure_report_open(DSD_INPUT_FAILURE_DEVICE, -5);
-        rc |=
-            expect_int(label, svc_rtl_restart_recovery_locked(&opts, &state, 1, 0, &failure_before, NULL) == 0, starts);
-        rc |= expect_input_failure(label, DSD_INPUT_FAILURE_DEVICE, -7);
-    }
-    /* A recovery that fails latching the very failure that was put back (an Airspy that again does not open, with the
-       code it had before the change) latched it itself: it stands over the change's, here none (the Airspy the change
-       opened cleared the latch before a later step failed). */
-    const dsd_input_failure_record device_before = {DSD_INPUT_FAILURE_DEVICE, -7, 1, 0U};
-    g_rtl_start_result = -1;
-    g_rtl_start_latches_code = -7;
-    dsd_input_failure_clear();
-    rc |= expect_int("recovery that fails with the failure put back",
-                     svc_rtl_restart_recovery_locked(&opts, &state, 1, 0, &device_before, NULL) != 0, 1);
-    rc |= expect_input_failure("recovery that fails with the failure put back keeps it", DSD_INPUT_FAILURE_DEVICE, -7);
-    /* A recovery that clears the latch (an Airspy that opens) and then fails latched no failure of its own: the change's
-       comes back, whether the one put back was a failure or none. */
-    const dsd_input_failure_record none_before = {DSD_INPUT_FAILURE_NONE, 0, 0, 0U};
-    for (int none = 0; none <= 1; ++none) {
-        const char* label = none ? "recovery that clears, then fails, over none" : "recovery that clears, then fails";
-        dsd_input_failure_clear();
-        g_rtl_start_result = -1;
-        g_rtl_start_clears_latch = 1;
-        dsd_input_failure_report_open(DSD_INPUT_FAILURE_DEVICE, -5);
-        rc |= expect_int(
-            label,
-            svc_rtl_restart_recovery_locked(&opts, &state, 1, 0, none ? &none_before : &failure_before, NULL) != 0, 1);
-        rc |= expect_input_failure(label, DSD_INPUT_FAILURE_DEVICE, -5);
-    }
-    /* A receiver ending published while the recovery stops the stream the change left (a verdict that raced the stop)
-       wins over the put-back, and over the change's failure when the restart then fails: it is the run's. */
-    for (int starts = 1; starts >= 0; --starts) {
-        const char* label =
-            starts ? "an ending during the recovery's stop beats the put-back" : "and the failed restart's fallback";
-        dsd_input_failure_clear();
-        g_rtl_start_result = starts ? 0 : -1;
-        g_rtl_stop_ends_code = -19;
-        state.rtl_ctx = (RtlSdrContext*)&state;
-        dsd_input_failure_report_open(DSD_INPUT_FAILURE_DEVICE, -5);
-        rc |=
-            expect_int(label, svc_rtl_restart_recovery_locked(&opts, &state, 1, 0, &failure_before, NULL) == 0, starts);
-        rc |= expect_input_failure(label, DSD_INPUT_FAILURE_DEVICE, -19);
-        rc |= expect_int(label, dsd_input_failure_receiver_ended(), 1);
-    }
-    /* A newer open's failure written while the recovery stops the stream (an open failure, which a put-back could
-       replace, unlike a receiver ending): the recovery back to a PCM input, which opens nothing, leaves it with its
-       write count. Only the record read before the stop tells it from the change's own failure. */
-    dsd_input_failure_clear();
-    g_rtl_start_result = 0;
-    g_rtl_stop_opens_code = 110;
-    state.rtl_ctx = (RtlSdrContext*)&state;
-    opts.audio_in_type = AUDIO_IN_PULSE;
-    dsd_input_failure_report_open(DSD_INPUT_FAILURE_DEVICE, -5);
-    rc |= expect_int("a newer open failure during the stop: recovered",
-                     svc_rtl_restart_recovery_locked(&opts, &state, 1, 0, &failure_before, NULL), 0);
-    rc |= expect_input_failure("a newer open failure during the stop stays", DSD_INPUT_FAILURE_TIMEOUT, 110);
-    {
-        dsd_input_failure_record now;
-        dsd_input_failure_get_record(&now);
-        rc |= expect_int("a newer open failure during the stop: its write count stays", (int)now.generation,
-                         (int)g_rtl_stop_opens_generation);
-    }
-    opts.audio_in_type = AUDIO_IN_RTL;
-    g_rtl_start_result = 0;
-    dsd_input_failure_clear();
-    state.rtl_ctx = NULL;
-
-    /* Issue #578: svc_airspy_reopen_locked() selects the Airspy and restarts once, under the caller's hold, and leaves
-       a failed start as it is for the caller to roll back. */
-    reset_rtl_restart_stubs();
-    DSD_MEMSET(&opts, 0, sizeof(opts));
-    DSD_MEMSET(&state, 0, sizeof(state));
-    opts.audio_in_type = AUDIO_IN_RTL;
-    DSD_SNPRINTF(opts.audio_in_dev, sizeof(opts.audio_in_dev), "%s", "rtl:0:851.375M:0:0:48");
-    dsd_airspy_config_defaults(&opts.airspy);
-    dsd_airspy_config next = opts.airspy;
-    next.sample_rate = 2500000;
-    DSD_SNPRINTF(next.serial, sizeof next.serial, "%s", "123456789ABCDEF0");
-    g_p25_tick_guard_depth = 1;
-    g_rtl_create_result = 0;
-    rc |= expect_int("Airspy locked reopen reports start failure", svc_airspy_reopen_locked(&opts, &state, &next), -1);
-    rc |= expect_int("Airspy locked reopen starts once", g_rtl_start_calls, 1);
-    rc |= expect_int("Airspy locked reopen never enters", g_p25_tick_guard_enter_calls, 0);
-    rc |= expect_int("Airspy locked reopen lifecycle guarded", g_rtl_lifecycle_outside_guard, 0);
-    rc |= expect_int("Airspy locked reopen keeps the new rate", (int)opts.airspy.sample_rate, 2500000);
-    rc |= expect_str("Airspy locked reopen selects the Airspy", opts.audio_in_dev, "airspy:serial=123456789ABCDEF0");
-    rc |= expect_int("Airspy locked reopen leaves no stream", state.rtl_ctx == NULL, 1);
-    g_rtl_start_result = 0;
-    rc |= expect_int("Airspy locked reopen that starts", svc_airspy_reopen_locked(&opts, &state, &next), 0);
-    rc |= expect_int("Airspy locked reopen runs", state.rtl_ctx != NULL && opts.rtl_started == 1, 1);
-    next.sample_rate = 1234;
-    rc |=
-        expect_int("Airspy locked reopen refuses invalid settings", svc_airspy_reopen_locked(&opts, &state, &next), -1);
-    rc |= expect_int("invalid settings left the running stream", state.rtl_ctx != NULL && g_rtl_start_calls == 2, 1);
-    state.rtl_ctx = NULL;
-
-    /* Issue #578: a DSP bandwidth is stored and reopened inside one hold (the caller's, for the locked form), and a
-       start that fails is left with no stream and no reason, for the caller that knows the input that ran to roll
-       back. */
-    for (int locked = 0; locked <= 1; ++locked) {
-        reset_rtl_restart_stubs();
-        DSD_MEMSET(&opts, 0, sizeof(opts));
-        DSD_MEMSET(&state, 0, sizeof(state));
-        opts.audio_in_type = AUDIO_IN_RTL;
-        DSD_SNPRINTF(opts.audio_in_dev, sizeof(opts.audio_in_dev), "%s", "rtl:0:851.375M:0:0:48");
-        opts.rtl_dsp_bw_khz = 48;
-        g_p25_tick_guard_depth = locked;
-        g_rtl_create_result = 0;
-        char why[64];
-        const int result = locked ? svc_rtl_set_bandwidth_locked(&opts, &state, 24, why, sizeof why)
-                                  : svc_rtl_set_bandwidth(&opts, &state, 24, why, sizeof why);
-        rc |= expect_int("bandwidth reopen reports the start failure", result, -1);
-        rc |= expect_str("bandwidth reopen that fails gives no reason", why, "");
-        rc |= expect_int("bandwidth reopen left as it failed",
-                         opts.rtl_dsp_bw_khz == 24 && state.rtl_ctx == NULL && g_rtl_start_calls == 1, 1);
-        rc |= expect_int("bandwidth reopen enter count", g_p25_tick_guard_enter_calls, locked ? 0 : 1);
-        rc |= expect_int("bandwidth reopen leave count", g_p25_tick_guard_leave_calls, locked ? 0 : 1);
-        rc |= expect_int("bandwidth reopen preserves caller depth", g_p25_tick_guard_depth, locked);
-        rc |= expect_int("bandwidth reopen does not nest", g_p25_tick_guard_errors, 0);
-        rc |= expect_int("bandwidth reopen lifecycle guarded", g_rtl_lifecycle_outside_guard, 0);
-    }
+    rc |= locked_restart_recovery_capture(&opts, &state);
+    rc |= locked_restart_recovery_latch(&opts, &state);
+    rc |= locked_restart_recovery_latch_races(&opts, &state);
+    rc |= locked_restart_airspy_and_bandwidth(&opts, &state);
     reset_rtl_restart_stubs();
     return rc;
 }
