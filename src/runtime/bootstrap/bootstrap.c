@@ -1060,7 +1060,8 @@ bootstrap_refuse_if_audio_build(const dsd_opts* opts, int* out_exit_rc) {
 /* An IF audio input the start runs (from the config or -i; issue #947) whose open would refuse it, refused here with
    exit 1 before the input opens: an IF centre the sound card's 48 kHz cannot convert, and an analog monitor certain
    from the options to be wider than the channel that IF carries
-   (dsd_if_audio_band_width_refusal(): an explicit width, the AM default, the filtered NFM default at 20 kHz and up). */
+   (dsd_if_audio_band_width_refusal(): an explicit width, the AM default, the filtered NFM default at 20 kHz and up,
+   and below that an NFM default neither the older filter nor none fits). */
 static int
 bootstrap_refuse_if_audio_settings(const dsd_opts* opts, int* out_exit_rc) {
     if (!dsd_opts_audio_in_dev_is_if_audio_spec(opts->audio_in_dev) || opts->iq_replay_requested) {
@@ -1162,6 +1163,8 @@ bootstrap_reset_session(dsd_state* state) {
     bootstrap_disable_autosave(state);
     state->config_autosave_off_session = 0;
     state->config_file_loaded_session = 0;
+    state->config_composition = DSD_CONFIG_COMPOSITION_UNJUDGED;
+    state->config_composition_unshown = 0;
     dsd_config_load_guard_reset();
     dsd_user_config_forget_retained_input(state);
 }

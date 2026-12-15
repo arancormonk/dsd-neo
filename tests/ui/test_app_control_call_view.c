@@ -26,6 +26,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "../../src/app_control/call_view_internal.h"
 #include "../../src/core/util/call_state_internal.h"
 
 static dsd_state*
@@ -215,6 +216,9 @@ test_tg_id_falls_back_to_policy_target_id(void) {
     /* tg_text stays the OTA display text: policy resolution feeds tg_id/name lookups, and with no OTA target decoded
        the text is empty, never "0" (issue #773). */
     assert(view.tg_text[0] == '\0');
+    /* Skip and Lock out act on the same policy-resolved talkgroup when no OTA target decoded (issue #1036 D5). */
+    assert(view.skip_target == 654321U && view.skip_refusal == DSD_APP_CALL_ACTION_OK);
+    assert(view.lockout_target == 654321U && view.lockout_refusal == DSD_APP_CALL_ACTION_OK);
     destroy_state(state);
 }
 
@@ -309,6 +313,165 @@ test_identityless_epoch_reads_idle(void) {
     dsd_app_slot_call view;
     dsd_app_slot_call_view(state, 0U, 10.5, &view);
     assert(view.state == DSD_APP_CALL_LINE_IDLE);
+    destroy_state(state);
+}
+
+/* Whether @p got is within a nanosecond of @p want: timestamps compared with an explicit tolerance; the exact
+   inclusive and exclusive boundaries are checked through app_slot_call_expired() and the predicate. */
+static int
+near_s(double got, double want) {
+    return got > want - 1e-9 && got < want + 1e-9;
+}
+
+/* A DMR call no identity names whose voice the vocoder decoded (an over-the-air-encrypted call, a missed header): the
+   vocoder's identity-less epoch with media. */
+static void
+observe_anonymous_dmr(dsd_state* state, int protocol, uint8_t slot, double start_m, double media_m) {
+    dsd_call_observation observation = dsd_call_observation_data(protocol, slot, 0U, 0U);
+    observation.kind = DSD_CALL_KIND_VOICE;
+    observation.observed_m = start_m;
+    assert(dsd_call_state_observe(state, &observation, DSD_CALL_BOUNDARY_BEGIN) > 0);
+    if (media_m > 0.0) {
+        assert(dsd_call_state_update_media(state, slot, 1, media_m) == 1);
+    }
+}
+
+/* Issue #1036: such a call is shown while its voice is fresh -- no party, no "0", the protocol for a headline -- and
+   reads idle once its last voice frame is more than DSD_CALL_ANONYMOUS_VOICE_FRESH_S old, and with no ended hold
+   whatever ended it. On both base-station slots and in direct mode. */
+static void
+test_anonymous_dmr_voice_shows_while_fresh(void) {
+    const double tick = 1.0 / 512.0;
+
+    static const struct {
+        int protocol;
+        uint8_t slot;
+    } cases[] = {
+        {DSD_SYNC_DMR_BS_VOICE_POS, 0U},
+        {DSD_SYNC_DMR_BS_VOICE_POS, 1U},
+        {DSD_SYNC_DMR_MS_VOICE, 0U},
+    };
+
+    static const dsd_call_end_reason ends[] = {DSD_CALL_END_SYNC_LOSS, DSD_CALL_END_UNVERIFIED_TERMINATOR,
+                                               DSD_CALL_END_EXPLICIT, DSD_CALL_END_TERMINATOR};
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        dsd_state* state = make_state();
+        observe_anonymous_dmr(state, cases[i].protocol, cases[i].slot, 10.0, 10.5);
+        dsd_app_slot_call view;
+        dsd_app_slot_call_view(state, cases[i].slot, 10.75, &view);
+        assert(view.state == DSD_APP_CALL_LINE_ACTIVE);
+        assert(view.tg_text[0] == '\0' && view.src_text[0] == '\0' && view.name[0] == '\0');
+        assert(strcmp(view.protocol_label, "DMR") == 0);
+        assert(view.kind == DSD_CALL_KIND_VOICE);
+        assert(view.tg_id == 0U && view.src_id == 0U && view.hold_id == 0U);
+        assert(view.identityless == 1U);
+        assert(view.skip_target == 0U && view.skip_refusal == DSD_APP_CALL_ACTION_NO_TALKGROUP);
+        assert(view.lockout_target == 0U && view.lockout_refusal == DSD_APP_CALL_ACTION_NO_TALKGROUP);
+        assert(near_s(view.started_m, 10.0) && view.elapsed_ms == 750U);
+        dsd_app_slot_call_view(state, cases[i].slot, 10.5 + DSD_CALL_ANONYMOUS_VOICE_FRESH_S, &view);
+        assert(view.state == DSD_APP_CALL_LINE_ACTIVE);
+        dsd_app_slot_call_view(state, cases[i].slot, 10.5 + DSD_CALL_ANONYMOUS_VOICE_FRESH_S + tick, &view);
+        assert(view.state == DSD_APP_CALL_LINE_IDLE);
+        assert(view.tg_text[0] == '\0' && view.protocol_label[0] == '\0' && view.identityless == 0U);
+        /* Fresh again with the next voice frame. */
+        assert(dsd_call_state_update_media(state, cases[i].slot, 1, 11.5) == 1);
+        dsd_app_slot_call_view(state, cases[i].slot, 11.5, &view);
+        assert(view.state == DSD_APP_CALL_LINE_ACTIVE);
+        destroy_state(state);
+    }
+    for (size_t e = 0; e < sizeof ends / sizeof ends[0]; e++) {
+        dsd_state* state = make_state();
+        observe_anonymous_dmr(state, DSD_SYNC_DMR_BS_VOICE_POS, 0U, 10.0, 10.5);
+        assert(dsd_call_state_end_ex(state, 0U, 10.5, ends[e]) > 0);
+        dsd_app_slot_call view;
+        dsd_app_slot_call_view(state, 0U, 10.5, &view);
+        assert(view.state == DSD_APP_CALL_LINE_IDLE);
+        destroy_state(state);
+    }
+}
+
+/* What stays idle as before: a DMR epoch the vocoder never decoded voice on, and another protocol's identity-less voice
+   (NXDN, P25), fresh or not. */
+static void
+test_anonymous_voice_needs_dmr_media(void) {
+    dsd_state* state = make_state();
+    observe_anonymous_dmr(state, DSD_SYNC_DMR_BS_VOICE_POS, 0U, 10.0, 0.0);
+    dsd_app_slot_call view;
+    dsd_app_slot_call_view(state, 0U, 10.1, &view);
+    assert(view.state == DSD_APP_CALL_LINE_IDLE);
+    destroy_state(state);
+    static const int others[] = {DSD_SYNC_NXDN_POS, DSD_SYNC_P25P1_POS, DSD_SYNC_DPMR_FS1_POS};
+    for (size_t i = 0; i < sizeof others / sizeof others[0]; i++) {
+        state = make_state();
+        observe_anonymous_dmr(state, others[i], 0U, 10.0, 10.0);
+        dsd_app_slot_call_view(state, 0U, 10.1, &view);
+        assert(view.state == DSD_APP_CALL_LINE_IDLE);
+        destroy_state(state);
+    }
+}
+
+/* identityless marks a shown line naming no party: the fresh DMR call above, and the X2-TDMA, ProVoice and TETRA
+   calls shown on their own exemptions; a named call and an analog call (named by its channel or mode) read 0. */
+static void
+test_identityless_marks_lines_naming_no_party(void) {
+    static const struct {
+        uint64_t target;
+        int protocol;
+        uint8_t identityless;
+    } cases[] = {
+        {0U, DSD_SYNC_X2TDMA_VOICE_POS, 1U}, {0U, DSD_SYNC_PROVOICE_POS, 1U},        {0U, DSD_SYNC_TETRA_NDB_POS, 1U},
+        {0U, DSD_SYNC_ANALOG, 0U},           {4101U, DSD_SYNC_DMR_BS_VOICE_POS, 0U},
+    };
+
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        dsd_state* state = make_state();
+        dsd_call_observation observation = dsd_call_observation_data(cases[i].protocol, 0U, 0U, cases[i].target);
+        observation.kind = cases[i].target != 0U ? DSD_CALL_KIND_GROUP_VOICE : DSD_CALL_KIND_VOICE;
+        observation.observed_m = 10.0;
+        assert(dsd_call_state_observe(state, &observation, DSD_CALL_BOUNDARY_BEGIN) > 0);
+        dsd_app_slot_call view;
+        dsd_app_slot_call_view(state, 0U, 10.5, &view);
+        assert(view.state == DSD_APP_CALL_LINE_ACTIVE);
+        assert(view.identityless == cases[i].identityless);
+        destroy_state(state);
+    }
+}
+
+/* The deadlines the notification cache keeps (call_view_internal.h): none on a line that waits on nothing (no call, an
+   idle line, an active named call), the fresh window's end for an anonymous DMR line, gone strictly after it, and the
+   hold's end for an ended line, gone at it. */
+static void
+test_view_expiry_deadlines(void) {
+    dsd_app_slot_call view;
+    dsd_app_slot_call_expiry expiry = {.deadline_m = 99.0, .inclusive = 1U};
+    dsd_state* state = make_state();
+    app_slot_call_view_expiry(state, 0U, 10.0, &view, &expiry);
+    assert(view.state == DSD_APP_CALL_LINE_NONE && near_s(expiry.deadline_m, 0.0)
+           && !app_slot_call_expired(&expiry, 1e9));
+    expiry.deadline_m = 99.0;
+    app_slot_call_view_expiry(NULL, 0U, 10.0, &view, &expiry);
+    assert(near_s(expiry.deadline_m, 0.0));
+
+    observe_anonymous_dmr(state, DSD_SYNC_DMR_BS_VOICE_POS, 0U, 10.0, 10.5);
+    app_slot_call_view_expiry(state, 0U, 10.5, &view, &expiry);
+    assert(view.state == DSD_APP_CALL_LINE_ACTIVE);
+    assert(near_s(expiry.deadline_m, 10.5 + DSD_CALL_ANONYMOUS_VOICE_FRESH_S) && expiry.inclusive == 0U);
+    assert(!app_slot_call_expired(&expiry, expiry.deadline_m));
+    assert(app_slot_call_expired(&expiry, expiry.deadline_m + 1.0 / 512.0));
+    expiry.deadline_m = 99.0;
+    app_slot_call_view_expiry(state, 0U, 20.0, &view, &expiry); /* stale: idle, nothing to wait on */
+    assert(view.state == DSD_APP_CALL_LINE_IDLE && near_s(expiry.deadline_m, 0.0));
+
+    observe_group_call(state, 1U, 4101U, 7001U, 10.0);
+    app_slot_call_view_expiry(state, 1U, 10.5, &view, &expiry);
+    assert(view.state == DSD_APP_CALL_LINE_ACTIVE && near_s(expiry.deadline_m, 0.0));
+    assert(dsd_call_state_end_ex(state, 1U, 11.0, DSD_CALL_END_TERMINATOR) > 0);
+    app_slot_call_view_expiry(state, 1U, 11.0, &view, &expiry);
+    assert(view.state == DSD_APP_CALL_LINE_ENDED);
+    assert(near_s(expiry.deadline_m, 11.0 + DSD_APP_CALL_LINE_ENDED_HOLD_S) && expiry.inclusive == 1U);
+    assert(!app_slot_call_expired(&expiry, expiry.deadline_m - 1.0 / 512.0));
+    assert(app_slot_call_expired(&expiry, expiry.deadline_m));
+    assert(!app_slot_call_expired(NULL, 1e9));
     destroy_state(state);
 }
 
@@ -885,29 +1048,224 @@ test_lead_slot_prefers_earliest_active_then_lowest_ended(void) {
     const double second_earlier[2] = {5.0, 1.0};
     const double equal[2] = {1.0, 1.0};
     const int none[2] = {DSD_APP_CALL_LINE_NONE, DSD_APP_CALL_LINE_IDLE};
-    assert(dsd_app_lead_slot(none, second_earlier, 2U) == -1);
+    assert(dsd_app_lead_slot(none, second_earlier, NULL, 2U) == -1);
 
     const int second_only[2] = {DSD_APP_CALL_LINE_IDLE, DSD_APP_CALL_LINE_ACTIVE};
-    assert(dsd_app_lead_slot(second_only, first_earlier, 2U) == 1);
+    assert(dsd_app_lead_slot(second_only, first_earlier, NULL, 2U) == 1);
 
     /* An open epoch outranks a merely-ended one even on the higher slot: the ended hold
        keeps slot 0 renderable for seconds after its call finished, and headlining it
        would bury the transmission actually on the air. */
     const int ended_over_active[2] = {DSD_APP_CALL_LINE_ENDED, DSD_APP_CALL_LINE_ACTIVE};
-    assert(dsd_app_lead_slot(ended_over_active, first_earlier, 2U) == 1);
+    assert(dsd_app_lead_slot(ended_over_active, first_earlier, NULL, 2U) == 1);
 
     /* The earliest active epoch keeps the headline; exact ties and missing starts
        retain the lowest-index fallback. Ended calls still use only slot order. */
     const int both_active[2] = {DSD_APP_CALL_LINE_ACTIVE, DSD_APP_CALL_LINE_ACTIVE};
-    assert(dsd_app_lead_slot(both_active, second_earlier, 2U) == 1);
-    assert(dsd_app_lead_slot(both_active, first_earlier, 2U) == 0);
-    assert(dsd_app_lead_slot(both_active, equal, 2U) == 0);
-    assert(dsd_app_lead_slot(both_active, NULL, 2U) == 0);
+    assert(dsd_app_lead_slot(both_active, second_earlier, NULL, 2U) == 1);
+    assert(dsd_app_lead_slot(both_active, first_earlier, NULL, 2U) == 0);
+    assert(dsd_app_lead_slot(both_active, equal, NULL, 2U) == 0);
+    assert(dsd_app_lead_slot(both_active, NULL, NULL, 2U) == 0);
     const int both_ended[2] = {DSD_APP_CALL_LINE_ENDED, DSD_APP_CALL_LINE_ENDED};
-    assert(dsd_app_lead_slot(both_ended, second_earlier, 2U) == 0);
+    assert(dsd_app_lead_slot(both_ended, second_earlier, NULL, 2U) == 0);
 
-    assert(dsd_app_lead_slot(NULL, second_earlier, 2U) == -1);
-    assert(dsd_app_lead_slot(both_active, second_earlier, 0U) == -1);
+    assert(dsd_app_lead_slot(NULL, second_earlier, NULL, 2U) == -1);
+    assert(dsd_app_lead_slot(both_active, second_earlier, NULL, 0U) == -1);
+}
+
+/* Skip and Lock out offer themselves exactly where their handlers act (dsd_app_call_skip_target(),
+   dsd_app_call_lockout_target()): the active call's talkgroup, within 32 bits; nothing, with the reason, for an ended
+   call, an EDACS or ProVoice call, a call with no talkgroup number, and (Lock out) a private call. The view carries
+   both, so a frontend disables the button and says why. */
+typedef struct {
+    const char* tag;
+    int protocol;
+    dsd_call_kind kind;
+    uint64_t target;
+    uint64_t source;
+    int ended;
+    uint32_t skip_target;
+    int skip_refusal;
+    uint32_t lockout_target;
+    int lockout_refusal;
+} action_target_case;
+
+static void
+check_action_target_case(const action_target_case* c) {
+    dsd_state* state = make_state();
+    dsd_call_observation observation = dsd_call_observation_data(c->protocol, 0U, c->source, c->target);
+    observation.kind = c->kind;
+    observation.observed_m = 10.0;
+    assert(dsd_call_state_observe(state, &observation, DSD_CALL_BOUNDARY_BEGIN) > 0);
+    if (c->ended) {
+        assert(dsd_call_state_end_ex(state, 0U, 10.2, DSD_CALL_END_TERMINATOR) > 0);
+    }
+    dsd_call_snapshot call;
+    assert(dsd_call_state_get(state, 0U, &call) == 1);
+    int why = -1;
+    if (dsd_app_call_skip_target(&call, &why) != c->skip_target || why != c->skip_refusal) {
+        DSD_FPRINTF(stderr, "%s: skip %d\n", c->tag, why);
+        assert(0);
+    }
+    why = -1;
+    if (dsd_app_call_lockout_target(&call, &why) != c->lockout_target || why != c->lockout_refusal) {
+        DSD_FPRINTF(stderr, "%s: lockout %d\n", c->tag, why);
+        assert(0);
+    }
+    assert(dsd_app_call_skip_target(&call, NULL) == c->skip_target);
+
+    dsd_app_slot_call view;
+    dsd_app_slot_call_view(state, 0U, 10.5, &view);
+    assert(view.state == (c->ended ? DSD_APP_CALL_LINE_ENDED : DSD_APP_CALL_LINE_ACTIVE));
+    assert(view.skip_target == c->skip_target && view.skip_refusal == c->skip_refusal);
+    assert(view.lockout_target == c->lockout_target && view.lockout_refusal == c->lockout_refusal);
+    destroy_state(state);
+}
+
+/* D-STAR and YSF address a call by callsign text alone: no number for Skip or Lock out to act on, and the callsign
+   reason, not the no-talkgroup one. */
+static void
+test_callsign_text_calls_refuse_skip_and_lockout(void) {
+    static const int protocols[] = {DSD_SYNC_DSTAR_VOICE_POS, DSD_SYNC_YSF_POS};
+    for (size_t i = 0; i < sizeof protocols / sizeof protocols[0]; i++) {
+        dsd_state* state = make_state();
+        dsd_call_observation observation = dsd_call_observation_data(protocols[i], 0U, 0U, 0U);
+        observation.kind = DSD_CALL_KIND_GROUP_VOICE;
+        DSD_SNPRINTF(observation.target_text, sizeof(observation.target_text), "%s", "CQCQCQ");
+        DSD_SNPRINTF(observation.source_text, sizeof(observation.source_text), "%s", "KC1ABC");
+        observation.observed_m = 10.0;
+        assert(dsd_call_state_observe(state, &observation, DSD_CALL_BOUNDARY_BEGIN) > 0);
+        dsd_call_snapshot call;
+        assert(dsd_call_state_get(state, 0U, &call) == 1);
+        int why = -1;
+        assert(dsd_app_call_skip_target(&call, &why) == 0U && why == DSD_APP_CALL_ACTION_CALLSIGN);
+        why = -1;
+        assert(dsd_app_call_lockout_target(&call, &why) == 0U && why == DSD_APP_CALL_ACTION_CALLSIGN);
+        dsd_app_slot_call view;
+        dsd_app_slot_call_view(state, 0U, 10.5, &view);
+        assert(view.state == DSD_APP_CALL_LINE_ACTIVE);
+        assert(view.skip_target == 0U && view.skip_refusal == DSD_APP_CALL_ACTION_CALLSIGN);
+        assert(view.lockout_target == 0U && view.lockout_refusal == DSD_APP_CALL_ACTION_CALLSIGN);
+        destroy_state(state);
+    }
+}
+
+static void
+test_action_targets_name_what_skip_and_lockout_act_on(void) {
+    enum {
+        OK = DSD_APP_CALL_ACTION_OK,
+        ENDED = DSD_APP_CALL_ACTION_ENDED,
+        PROTOCOL = DSD_APP_CALL_ACTION_PROTOCOL,
+        NO_TG = DSD_APP_CALL_ACTION_NO_TALKGROUP,
+        PRIVATE = DSD_APP_CALL_ACTION_PRIVATE,
+        CALLSIGN = DSD_APP_CALL_ACTION_CALLSIGN,
+    };
+
+    static const action_target_case cases[] = {
+        {"group", DSD_SYNC_DMR_BS_VOICE_POS, DSD_CALL_KIND_GROUP_VOICE, 4001U, 77U, 0, 4001U, OK, 4001U, OK},
+        {"private", DSD_SYNC_DMR_BS_VOICE_POS, DSD_CALL_KIND_PRIVATE_VOICE, 4002U, 77U, 0, 4002U, OK, 0U, PRIVATE},
+        {"ended", DSD_SYNC_DMR_BS_VOICE_POS, DSD_CALL_KIND_GROUP_VOICE, 4003U, 77U, 1, 0U, ENDED, 0U, ENDED},
+        {"edacs", DSD_SYNC_EDACS_POS, DSD_CALL_KIND_GROUP_VOICE, 654U, 77U, 0, 0U, PROTOCOL, 0U, PROTOCOL},
+        {"provoice", DSD_SYNC_PROVOICE_POS, DSD_CALL_KIND_VOICE, 0U, 0U, 0, 0U, PROTOCOL, 0U, PROTOCOL},
+        {"no talkgroup", DSD_SYNC_X2TDMA_VOICE_POS, DSD_CALL_KIND_VOICE, 0U, 0U, 0, 0U, NO_TG, 0U, NO_TG},
+        {"over 32 bits", DSD_SYNC_P25P1_POS, DSD_CALL_KIND_GROUP_VOICE, UINT64_C(0x100000000), 77U, 0, 0U, NO_TG, 0U,
+         NO_TG},
+        /* A short callsign's encoded address is a small number, which is also a talkgroup's. */
+        {"m17 short", DSD_SYNC_M17_LSF_POS, DSD_CALL_KIND_GROUP_VOICE, 100U, 77U, 0, 0U, CALLSIGN, 0U, CALLSIGN},
+        {"m17 wide", DSD_SYNC_M17_LSF_POS, DSD_CALL_KIND_GROUP_VOICE, UINT64_C(0x2A5B6C7D8E9F), UINT64_C(0x123456789AB),
+         0, 0U, CALLSIGN, 0U, CALLSIGN},
+        {"m17 private", DSD_SYNC_M17_LSF_POS, DSD_CALL_KIND_PRIVATE_VOICE, 100U, 77U, 0, 0U, CALLSIGN, 0U, CALLSIGN},
+        {"source over 32 bits", DSD_SYNC_P25P1_POS, DSD_CALL_KIND_GROUP_VOICE, 4004U, UINT64_C(0x100000000), 0, 0U,
+         NO_TG, 4004U, OK},
+    };
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        check_action_target_case(&cases[i]);
+    }
+    int why = -1;
+    assert(dsd_app_call_skip_target(NULL, &why) == 0U && why == DSD_APP_CALL_ACTION_ENDED);
+    why = -1;
+    assert(dsd_app_call_lockout_target(NULL, &why) == 0U && why == DSD_APP_CALL_ACTION_ENDED);
+
+    /* A line with no call carries no targets and no reason. */
+    dsd_state* state = make_state();
+    dsd_app_slot_call view;
+    dsd_app_slot_call_view(state, 0U, 10.0, &view);
+    assert(view.skip_target == 0U && view.skip_refusal == OK && view.lockout_target == 0U
+           && view.lockout_refusal == OK);
+    destroy_state(state);
+}
+
+/* A named active call outranks one no party named, whatever their starts; among calls no party named, the earlier start
+   leads; exact ties go to the lower slot. The views carry the flag the rank reads. */
+/* The live line, the quality predicate and the notification cache decide a boundary by one comparison against one
+   deadline sum, so they agree at every sample, including where an age computed by subtraction rounds past the window
+   (a deadline across a power of two: media at 1023.996 s read at 1024.496 s, an end at 1021.004 s read at 1024.004 s). */
+static void
+test_live_and_cached_boundaries_agree(void) {
+    static const double reads[] = {1024.496 - 1e-6, 1024.496, 1024.496 + 1e-6};
+    dsd_state* state = make_state();
+    observe_anonymous_dmr(state, DSD_SYNC_DMR_BS_VOICE_POS, 0U, 1023.5, 1023.996);
+    dsd_app_slot_call view;
+    dsd_app_slot_call_expiry expiry;
+    app_slot_call_view_expiry(state, 0U, 1024.0, &view, &expiry);
+    assert(view.state == DSD_APP_CALL_LINE_ACTIVE);
+    dsd_call_snapshot call;
+    assert(dsd_call_state_get(state, 0U, &call) == 1);
+    for (size_t i = 0; i < sizeof reads / sizeof reads[0]; i++) {
+        dsd_app_slot_call_view(state, 0U, reads[i], &view);
+        const int live = view.state == DSD_APP_CALL_LINE_ACTIVE;
+        assert(live == !app_slot_call_expired(&expiry, reads[i]));
+        assert(live == (dsd_call_snapshot_anonymous_voice(&call, reads[i]) == 1));
+    }
+    destroy_state(state);
+
+    static const double ended_reads[] = {1024.004 - 1e-6, 1024.004, 1024.004 + 1e-6};
+    state = make_state();
+    observe_group_call(state, 0U, 4101U, 7001U, 1020.0);
+    assert(dsd_call_state_end_ex(state, 0U, 1021.004, DSD_CALL_END_TERMINATOR) > 0);
+    app_slot_call_view_expiry(state, 0U, 1021.5, &view, &expiry);
+    assert(view.state == DSD_APP_CALL_LINE_ENDED);
+    for (size_t i = 0; i < sizeof ended_reads / sizeof ended_reads[0]; i++) {
+        dsd_app_slot_call_view(state, 0U, ended_reads[i], &view);
+        assert((view.state == DSD_APP_CALL_LINE_ENDED) == !app_slot_call_expired(&expiry, ended_reads[i]));
+    }
+    destroy_state(state);
+}
+
+static void
+test_lead_slot_ranks_named_calls_before_identityless(void) {
+    const int both_active[2] = {DSD_APP_CALL_LINE_ACTIVE, DSD_APP_CALL_LINE_ACTIVE};
+    const double first_earlier[2] = {1.0, 5.0};
+    const double second_earlier[2] = {5.0, 1.0};
+    const double equal[2] = {1.0, 1.0};
+    const uint8_t first_anonymous[2] = {1U, 0U};
+    const uint8_t both_anonymous[2] = {1U, 1U};
+    assert(dsd_app_lead_slot(both_active, first_earlier, first_anonymous, 2U) == 1);
+    assert(dsd_app_lead_slot(both_active, second_earlier, both_anonymous, 2U) == 1);
+    assert(dsd_app_lead_slot(both_active, first_earlier, both_anonymous, 2U) == 0);
+    assert(dsd_app_lead_slot(both_active, equal, both_anonymous, 2U) == 0);
+    const int first_only[2] = {DSD_APP_CALL_LINE_ACTIVE, DSD_APP_CALL_LINE_IDLE};
+    assert(dsd_app_lead_slot(first_only, first_earlier, first_anonymous, 2U) == 0);
+    /* An identity-less active call still outranks an ended named one. */
+    const int active_over_ended[2] = {DSD_APP_CALL_LINE_ACTIVE, DSD_APP_CALL_LINE_ENDED};
+    assert(dsd_app_lead_slot(active_over_ended, first_earlier, first_anonymous, 2U) == 0);
+
+    dsd_state* state = make_state();
+    observe_anonymous_dmr(state, DSD_SYNC_DMR_BS_VOICE_POS, 0U, 1.0, 5.25);
+    observe_group_call(state, 1U, 4102U, 7001U, 5.0);
+    int line_states[2];
+    double started[2];
+    uint8_t identityless[2];
+    for (uint8_t slot = 0; slot < 2U; slot++) {
+        dsd_app_slot_call view;
+        dsd_app_slot_call_view(state, slot, 5.5, &view);
+        line_states[slot] = view.state;
+        started[slot] = view.started_m;
+        identityless[slot] = view.identityless;
+    }
+    assert(line_states[0] == DSD_APP_CALL_LINE_ACTIVE && line_states[1] == DSD_APP_CALL_LINE_ACTIVE);
+    assert(dsd_app_lead_slot(line_states, started, identityless, 2U) == 1);
+    destroy_state(state);
 }
 
 static void
@@ -932,7 +1290,7 @@ test_lead_slot_submillisecond_starts_stay_ordered_across_samples(void) {
            preserve the same headline at every sampling instant. */
         assert(started[0] == 100.0004);
         assert(started[1] == 100.0000);
-        assert(dsd_app_lead_slot(line_states, started, DSD_CALL_STATE_SLOT_COUNT) == 1);
+        assert(dsd_app_lead_slot(line_states, started, NULL, DSD_CALL_STATE_SLOT_COUNT) == 1);
     }
     destroy_state(state);
 }
@@ -951,7 +1309,7 @@ test_lead_slot_late_identity_uses_original_start(void) {
     assert(second.state == DSD_APP_CALL_LINE_ACTIVE);
     int line_states[2] = {first.state, second.state};
     double started[2] = {first.started_m, second.started_m};
-    assert(dsd_app_lead_slot(line_states, started, 2U) == 1);
+    assert(dsd_app_lead_slot(line_states, started, NULL, 2U) == 1);
 
     dsd_call_snapshot call;
     assert(dsd_call_state_get(state, 0U, &call) == 1);
@@ -968,7 +1326,7 @@ test_lead_slot_late_identity_uses_original_start(void) {
     line_states[1] = second.state;
     started[0] = first.started_m;
     started[1] = second.started_m;
-    assert(dsd_app_lead_slot(line_states, started, 2U) == 0);
+    assert(dsd_app_lead_slot(line_states, started, NULL, 2U) == 0);
     destroy_state(state);
 }
 
@@ -1489,6 +1847,14 @@ main(void) {
     test_lead_slot_prefers_earliest_active_then_lowest_ended();
     test_lead_slot_submillisecond_starts_stay_ordered_across_samples();
     test_lead_slot_late_identity_uses_original_start();
+    test_action_targets_name_what_skip_and_lockout_act_on();
+    test_callsign_text_calls_refuse_skip_and_lockout();
+    test_anonymous_dmr_voice_shows_while_fresh();
+    test_anonymous_voice_needs_dmr_media();
+    test_identityless_marks_lines_naming_no_party();
+    test_view_expiry_deadlines();
+    test_lead_slot_ranks_named_calls_before_identityless();
+    test_live_and_cached_boundaries_agree();
     printf("APP_CONTROL_CALL_VIEW ok\n");
     return 0;
 }

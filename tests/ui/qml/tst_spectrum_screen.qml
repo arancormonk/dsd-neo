@@ -1099,6 +1099,28 @@ Item {
             tryVerify(function () { return !call.visible })
         }
 
+        // An active call on slot 1 whose target has not decoded (a private call heard source-first, a DMR call whose
+        // IDs could not be read) leaves slot 2's talkgroup named: the first active call that has a target is.
+        function test_17a_an_unnamed_slot_1_call_leaves_slot_2_named() {
+            var call = findChild(screenLoader.item, "spectrumCallLabel")
+            try {
+                testContext.setMetric("slot1TgText","")
+                testContext.setMetric("slot1CallState",2)
+                testContext.setMetric("slot2TgText","456")
+                testContext.setMetric("slot2CallState",2)
+                tryVerify(function () { return call.visible && call.text === "456" }, 2000,
+                          "slot 1's empty target hid slot 2's talkgroup")
+                testContext.setMetric("slot1TgText","1201")
+                tryVerify(function () { return call.visible && call.text === "1201" }, 2000,
+                          "slot 1's talkgroup is no longer named first")
+            } finally {
+                testContext.setMetric("slot1CallState",0)
+                testContext.setMetric("slot1TgText","")
+                testContext.setMetric("slot2CallState",0)
+                testContext.setMetric("slot2TgText","")
+            }
+        }
+
         // A standing frequency offset is the symptom of a PPM correction that does
         // not match this dongle — the one setting nobody can verify when they type
         // it. Shown only once something is locked, because before that it is noise.

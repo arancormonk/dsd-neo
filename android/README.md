@@ -478,8 +478,8 @@ to **Release hold**. A radio ID holds that radio's private calls. While a hold i
 and the site is quiet, the monitor reads **waiting for ID 1234…**. A hold lasts for
 the session: stopping, or a new session, clears it. It does not pause a scan, and
 it pauses site roaming. M17, D-STAR and YSF calls are addressed by callsign, so they
-offer no hold, and a hold set mutes D-STAR and YSF calls; M17 calls and conventional
-analog audio still play.
+offer no hold, skip or lockout, and a hold set mutes D-STAR and YSF calls; M17 calls and
+conventional analog audio still play.
 
 **Skip** leaves this call without changing the talkgroup list. On P25 a group-call
 skip lasts while the receiver keeps seeing the talkgroup's call: control-channel
@@ -487,8 +487,14 @@ grant updates, or the call on the voice channel it is parked on for the other sl
 It expires 15 s after the receiver last saw it and after 10 minutes at most. Quick
 replies and new calls within that 15 s window are skipped together. Following a
 call on another carrier for longer than 15 s lets the skipped call be followed
-again when next seen; tap **Skip** again. DMR, NXDN, EDACS and P25 private-call skips
-last 15 s from the tap in this version; ProVoice has no skip.
+again when next seen; tap **Skip** again. DMR, NXDN and P25 private-call skips
+last 15 s from the tap in this version. EDACS and ProVoice calls have no skip and no
+lockout, so **Skip** and **Avoid TG** / **Lock out** are off for them. **Skip** needs a
+number to act on, the talkgroup or, on a private call, the destination radio, so it
+stays on for a private call whose destination is known and is off for a call with no
+such number (a DMR call whose IDs could not be read, an X2-TDMA call). **Avoid TG** /
+**Lock out** blocks talkgroups only, so it is off for those calls and for every private
+call too. Both are off for a call that has ended; the button's spoken name says why.
 
 **Avoid TG** blocks the talkgroup for the session, until stop or a list reload or
 replacement that works (a refused one keeps the block).
@@ -3475,22 +3481,40 @@ tune or release cut off keeps the system it began on, and so do calls heard afte
 **Explore from here** that has not tuned anywhere yet. While you hold the tuner,
 History offers no **Hold TG**, even for calls heard before.
 
-The other active slot's **SLOT n** strip has its own **Skip** and a **More actions**
-menu with **Hold TG** (**Hold radio** on a private call) and **Avoid TG**/**Lock out** (off on a
+The other active slot's **SLOT n** strip has its own **Skip** (off, as the hero's, for a
+call with no number to act on or addressed by callsign; on for a private call whose
+destination is known) and a **More actions** menu with **Hold TG** (**Hold radio** on a
+private call) and **Avoid TG**/**Lock out** (off wherever **Skip** is, and for every
 private call). Holding that ID replaces any existing hold; only group calls to it and
 private calls with that radio are heard then, on either slot; **Release hold** clears it. The menu closes
 if its slot or talkgroup changes or the call ends.
 
 The hero stays on the earliest-started identified active call when the other slot
-starts; the notification uses the same rule.
+starts; the notification uses the same rule. A named call always takes the hero from
+a call no radio was named on, whichever started first.
 
 A private (radio-to-radio) call carries a **PRIVATE** tag and headlines the other
 radio: its name from the radio list, else its callsign, else **ID** and its number,
 else **Private call** while the destination is unknown. The talker stays on the line
-below. A call no radio was named on headlines its protocol: **TETRA call** (with
-"identity not decoded", since TETRA normally names both parties), **ProVoice call** or
-**X2-TDMA call**. The SLOT n strip and the notification follow the same rules; the
-notification says **Private** or **Identity not decoded** beside the talker.
+below. A call no radio was named on headlines its protocol: **TETRA call** or **DMR
+call** (with "identity not decoded", since TETRA and DMR normally name both parties),
+**ProVoice call** or **X2-TDMA call**. A DMR call shows this way while its voice is
+heard and its IDs cannot be read: an over-the-air encrypted call, a call whose header
+was missed, or the first moments of a call joined mid-transmission, until its talkgroup
+arrives. It is shown while its last voice frame is at most half a second old, read
+each time the screen or the notification refreshes, with no ended hold. The SLOT n
+strip headlines such a call the same way and tags a private call **PRIVATE**, with no
+note; the hero and the notification add **PRIVATE** / **Private** for a private call
+and "identity not decoded" / **Identity not decoded** for a TETRA or DMR call no party
+was named on, both for a private call that named neither. The notification shows the
+algorithm an encrypted call uses, and its key ID only where the call's own messages named
+one. If the input stalls while the receiver follows a call to a voice channel, the
+notification still drops the call when its time is up, and its frequency line then reads
+the control channel though the receiver is still on the voice channel. The other way round,
+parked on a Hytera XPT rest channel shortly after a grant the receiver did not follow
+(one decoded with trunking off, or a call still in recent activity), the frequency line
+beside a call can name that voice channel though the receiver never went there. A named
+call could always do this; a DMR call with no IDs can now do it too.
 
 ### Scan lists
 

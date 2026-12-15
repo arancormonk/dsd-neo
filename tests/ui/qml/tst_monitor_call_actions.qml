@@ -35,6 +35,8 @@ Item {
                 testContext.setMetric("slot" + slot + "CallName", "Dispatch");
                 testContext.setMetric("slot" + slot + "TgId", 4000 + slot);
                 testContext.setMetric("slot" + slot + "HoldId", 4000 + slot);
+                testContext.setMetric("slot" + slot + "SkipTarget", 4000 + slot);
+                testContext.setMetric("slot" + slot + "LockoutTarget", 4000 + slot);
             }
             Ui.Theme.fontScale = 1;
         }
@@ -48,6 +50,10 @@ Item {
                 testContext.setMetric("slot" + slot + "CallName", "");
                 testContext.setMetric("slot" + slot + "TgId", 0);
                 testContext.setMetric("slot" + slot + "HoldId", 0);
+                testContext.setMetric("slot" + slot + "SkipTarget", 0);
+                testContext.setMetric("slot" + slot + "LockoutTarget", 0);
+                testContext.setMetric("slot" + slot + "SkipRefusal", 0);
+                testContext.setMetric("slot" + slot + "LockoutRefusal", 0);
             }
             testContext.setMetric("leadSlot", 0);
             testContext.setMetric("heldTg", 0);

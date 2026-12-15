@@ -524,6 +524,35 @@ private fun aDuplicateStartKeepsTheRunningNotification() = withRunningService { 
     check(Handler.timeouts.isNotEmpty()) { "the running session's polling must go on" }
 }
 
+/** A v4 record with one active encrypted DMR group call on slot 0 leading, its algorithm and key ID as given. */
+private fun encryptedCallRecord(algid: String, kid: String): String = listOf(
+    "v4", "DMR", "1", "0", "0", "0", "0", "0", "0", "0", "0",
+    "2", "Dispatch", "4101", "7001", "4101", "1", algid, kid, "1500", "0", "0", "2", "Dispatch", "DMR",
+    "0", "", "", "", "0", "0", "0", "0", "0", "0", "0", "0", "", "",
+).joinToString("\t")
+
+/** The notification's collapsed line and expanded text after the status poll renders @p record. */
+private fun shownFor(record: String): String {
+    DsdNative.notificationStatus = record
+    Handler.nowMs += STATUS_POLL_MS
+    Handler.queueDue()
+    Handler.drain()
+    val shown = checkNotNull(shade.shown[NOTIFICATION_ID]) { "no notification for $record" }
+    return listOfNotNull(shown.text, shown.bigText).joinToString("\n")
+}
+
+// Issue #995: the crypto words both layouts show. The algorithm in use shows without a key ID the call never named (kid
+// -1, never "KID FFFFFFFF"); a key ID the call named shows though no algorithm is known.
+private fun theNotificationShowsOnlyANamedKeyId() = withRunningService {
+    val encrypted = "resource-${R.string.notif_encrypted}"
+    val algOnly = shownFor(encryptedCallRecord("36", "-1"))
+    check(encrypted in algOnly && "resource-${R.string.notif_alg}(24)" in algOnly) { algOnly }
+    check("resource-${R.string.notif_kid}(" !in algOnly) { "a key ID no message named was shown: $algOnly" }
+    val kidOnly = shownFor(encryptedCallRecord("0", "258"))
+    check(encrypted in kidOnly && "resource-${R.string.notif_kid}(0102)" in kidOnly) { kidOnly }
+    check("resource-${R.string.notif_alg}(" !in kidOnly) { "an unknown algorithm was shown: $kidOnly" }
+}
+
 // Each intent is logged as it arrives, with how long it took when its sender stamped it.
 private fun receiptsLogTheDelayOfDirectSenders() {
     val service = newService()
@@ -629,6 +658,7 @@ fun main(args: Array<String>) {
         "destroyed_notification" to ::aServiceDestroyedWhileRunningLeavesNoNotification,
         "replacement" to ::aReplacementInstanceGetsTheEndOfTheRunItFronts,
         "duplicate_start" to ::aDuplicateStartKeepsTheRunningNotification,
+        "crypto_text" to ::theNotificationShowsOnlyANamedKeyId,
         "receipt_delay" to ::receiptsLogTheDelayOfDirectSenders,
         "receipt_pending_intent" to ::anAgedNotificationStopLogsNoDelay,
         "receipt_idle_stop" to ::aStopThatFindsNothingRunningIsLogged,

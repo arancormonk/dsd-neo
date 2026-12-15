@@ -300,8 +300,8 @@ scan_row_edit_restart_gain(dsd_opts* opts, dsd_state* state, const dsd_app_scan_
         return 0;
     }
     p25_sm_tick_guard_enter();
-    dsd_input_failure failure_before;
-    dsd_input_failure_get(&failure_before);
+    dsd_input_failure_record failure_before;
+    dsd_input_failure_get_record(&failure_before);
     const int stream_stopped = state->rtl_ctx != NULL;
     const int capture_before = opts->iq_capture_requested;
     if (svc_rtl_restart_locked(opts, state) == 0) {

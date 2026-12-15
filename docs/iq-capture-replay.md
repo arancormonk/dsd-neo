@@ -383,7 +383,9 @@ dsd-neo -fs -i ifaudio --if-spectrum inverted --if-channel left   # the system d
   also keep the default it read first, or offer it under an alias). When the stereo open fails, one mono open is tried; every `--if-channel` then reads the one channel,
   and the log says left and right cannot be told apart. The channels are those the host delivers: a sound server that
   upmixes a mono device delivers left = right.
-- A device that does not open at the start ends it with exit status 1. One that fails later, or whose backend reports
+- A device that does not open at the start ends it with exit status 1. A device that does not open after a switch
+  (the IF audio row while the card is unplugged, or an Airspy that is not attached) no longer counts once an input
+  opens: reopened with its row, the IF input clears it, and a normal quit exits 0. One that fails later, or whose backend reports
   lost audio (a PulseAudio hole, suspend or move; a PortAudio overflow), is closed and opened again, at once and then
   after 0.2 s more per failed try, up to 2 s, the read that saw the loss dropped with whatever the device still held.
   The decoder takes the gap as a stream gap on the same carrier: it ends the call it was decoding before the first sample
@@ -394,7 +396,8 @@ dsd-neo -fs -i ifaudio --if-spectrum inverted --if-channel left   # the system d
   new input then does not open, no input runs, and the status line says so, the way back first: the IF input stays
   selected, and its row, Input > Switch source > `IF audio DEVICE (IF, rate, channel)` (`IF audio default input` for
   the default device), reopens it. That row closes a Pulse input first and opens it again when the IF input does not
-  start.
+  start. TCP audio connects first: a connection that is refused or times out keeps the IF input running, and one that
+  connects stops the IF input before the TCP input takes over.
 - The DSP rate the start planned holds until a restart: a DSP bandwidth, a decode mode (TETRA) or a config that needs
   another rate is refused (`the IF audio input's DSP rate changes only at a restart`; a live config load is refused
   in its own words, below). A mode at the same rate switches as usual. A RadioReference import is refused while the

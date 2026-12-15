@@ -15565,8 +15565,8 @@ parse_timing_after_staged_rate(const char* const* args, const char* staged_dev, 
     return rc;
 }
 
-/* Issue #947 (D5, scheme recognition): a fixed live stream is a radio input, whose decoders time from the demodulator's
-   rate, so a timing preset on one never follows a PCM file rate: a staged config file rate (96 kHz) the -i keeps does
+/* Issue #947 (D5, scheme recognition): a fixed live stream (an I/Q stream, or an IF audio input) is a radio input,
+   whose decoders time from the demodulator's rate, so a timing preset on one never follows a PCM file rate: a staged config file rate (96 kHz) the -i keeps does
    not rescale DMR's timing, which stays what the same stream and preset give at no file rate. */
 static int
 test_fixed_stream_timing_ignores_the_file_rate(void) {
@@ -15596,6 +15596,58 @@ test_fixed_stream_timing_ignores_the_file_rate(void) {
         DSD_FPRINTF(stderr, "FAIL: a file at a staged 96 kHz kept the 48 kHz timing: rc=%d sps=%d\n", file, sps);
         rc = 1;
     }
+    /* Issue #1027 (test item 2): a receiver's IF audio input too, at DMR's own 48 kHz timing (10/4) with and without
+       the staged rate, and through a bootstrap whose config stages a 96 kHz file input that -i replaces. A build whose
+       audio backend cannot read a sound card (AAudio, none) refuses the input at the parse instead. */
+    static const char k_if[] = "ifaudio:851375000:Receiver";
+    static const char* const k_if_args[] = {"-i", k_if, "-fs", NULL};
+    const int if_audio_opens = dsd_if_audio_backend_refusal(dsd_audio_backend_name()) == NULL;
+    for (int with_staged = 0; with_staged <= 1; with_staged++) {
+        const int parsed = parse_timing_after_staged_rate(k_if_args, with_staged ? k_if : NULL, 96000, &sps, &center);
+        if (!if_audio_opens) {
+            if (parsed != DSD_PARSE_ERROR) {
+                DSD_FPRINTF(stderr, "FAIL: IF audio refused by this build's backend: rc=%d\n", parsed);
+                rc = 1;
+            }
+            continue;
+        }
+        if (parsed != DSD_PARSE_CONTINUE || sps != 10 || center != 4) {
+            DSD_FPRINTF(stderr, "FAIL: IF audio timing%s: rc=%d sps=%d center=%d (want 10 4)\n",
+                        with_staged ? " with a staged 96 kHz file rate" : "", parsed, sps, center);
+            rc = 1;
+        }
+    }
+    dsd_opts* boot_opts = (dsd_opts*)calloc(1, sizeof(dsd_opts));
+    dsd_state* boot_state = (dsd_state*)calloc(1, sizeof(dsd_state));
+    if (!boot_opts || !boot_state) {
+        free(boot_opts);
+        free(boot_state);
+        return 1;
+    }
+    initOpts(boot_opts);
+    initState(boot_state);
+    static const char* const k_boot_args[] = {"--config", "{ini}", "-i", k_if, "-fs"};
+    int exit_rc = -1;
+    static char err[16384];
+    const int boot = bootstrap_with_ini("[input]\nsource = \"file\"\nfile_path = \"/tmp/fixed-stream-timing.wav\"\n"
+                                        "file_sample_rate = 96000\n",
+                                        k_boot_args, 5, &exit_rc, err, sizeof err, boot_opts, boot_state);
+    if (!if_audio_opens) {
+        if (boot == DSD_BOOTSTRAP_CONTINUE) {
+            DSD_FPRINTF(stderr, "FAIL: IF audio after a config's file input runs on a backend that refuses it\n");
+            rc = 1;
+        }
+    } else if (boot != DSD_BOOTSTRAP_CONTINUE || strcmp(boot_opts->audio_in_dev, k_if) != 0
+               || boot_state->samplesPerSymbol != 10 || boot_state->symbolCenter != 4) {
+        DSD_FPRINTF(stderr,
+                    "FAIL: IF audio timing after a config's 96 kHz file input: rc=%d dev=%s sps=%d center=%d\n%s", boot,
+                    boot_opts->audio_in_dev, boot_state->samplesPerSymbol, boot_state->symbolCenter, err);
+        rc = 1;
+    }
+    close_parse_outputs(boot_opts);
+    freeState(boot_state);
+    free(boot_opts);
+    free(boot_state);
     return rc;
 }
 #endif

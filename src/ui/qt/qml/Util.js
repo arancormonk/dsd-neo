@@ -31,8 +31,9 @@ function callIsPrivate(kind) {
 }
 
 // A call no party named (#773): no target text or number and no source. TETRA speech
-// before a D-SETUP, and X2-TDMA and ProVoice voice, which never carry identity. Analog
-// has no protocol label, so its channel keeps naming its call.
+// before a D-SETUP, a DMR call whose link control could not be read (#1036), and X2-TDMA
+// and ProVoice voice, which never carry identity. Analog has no protocol label, so its
+// channel keeps naming its call.
 function callIsAnonymous(tgText, tgId, srcText, protocolLabel) {
     return tgText.length === 0 && !(tgId > 0) && srcText.length === 0 && protocolLabel.length > 0;
 }

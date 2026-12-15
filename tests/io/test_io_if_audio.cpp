@@ -148,6 +148,7 @@ struct fake_audio {
     std::vector<std::vector<int16_t>> inject_reads;
     /* The backend start and the reader thread's audio state (rtl_if_audio_ops::init, thread_enter, thread_leave). */
     bool init_fails = false;
+    bool init_exits = false; /* the process exit lands while the backend starts */
     int inits = 0;
     std::thread::id init_thread;
     int enters = 0;
@@ -318,6 +319,9 @@ fake_init(void) {
     std::lock_guard<std::mutex> guard(f->lock);
     f->inits++;
     f->init_thread = std::this_thread::get_id();
+    if (f->init_exits) {
+        dsd_exitflag_store(1);
+    }
     return f->init_fails ? -1 : 0;
 }
 
@@ -400,6 +404,7 @@ struct rig {
     input_ring_state ring;
     boundary_log boundary;
     rtl_if_audio* a = nullptr;
+    uint32_t if_hz = 0U; /* the IF to convert; 0 keeps reader_config()'s */
 
     rig() : fake(fresh_fake()) {}
 
@@ -416,7 +421,10 @@ struct rig {
             return false;
         }
         rtl_if_audio_test_set_ops(&kFakeOps);
-        const rtl_if_audio_config cfg = reader_config(device, lane, dsp_rate_hz, &boundary);
+        rtl_if_audio_config cfg = reader_config(device, lane, dsp_rate_hz, &boundary);
+        if (if_hz != 0U) {
+            cfg.if_settings.if_hz = if_hz;
+        }
         a = rtl_if_audio_create(&cfg, &ring);
         boundary.a = a;
         return a != nullptr;
@@ -728,6 +736,90 @@ test_backoff_across_opens(void) {
         expect(times[2] - failed[1] >= 190U, "the second waits 200 ms");
         expect(times[3] - failed[2] >= 390U, "the third waits 400 ms");
     }
+}
+
+/* The reopen backoff's requested waits (rtl_if_audio_test_set_backoff()), recorded on the reader thread; each wait is
+   taken as 0 ms, so a sequence that would take seconds of real waits runs at once. */
+struct backoff_log {
+    std::mutex lock;
+    std::vector<unsigned> waits;
+};
+
+unsigned
+record_backoff(unsigned requested_ms, void* ctx) {
+    auto* log = static_cast<backoff_log*>(ctx);
+    std::lock_guard<std::mutex> guard(log->lock);
+    log->waits.push_back(requested_ms);
+    return 0U;
+}
+
+std::vector<unsigned>
+backoff_waits(backoff_log& log) {
+    std::lock_guard<std::mutex> guard(log.lock);
+    return log.waits;
+}
+
+/* Issue #1027 (test item 3): the exact waits the backoff asks for. Twelve reopens that fail after a read failed: none
+   before the first, then 200 ms more per attempt up to the 2000 ms cap, which holds. Once audio is accepted the outage
+   is over: the next failed read reopens at once again, and a reopen that fails then waits 200 ms. */
+void
+test_backoff_requested_waits(void) {
+    backoff_log log;
+    rtl_if_audio_test_set_backoff(record_backoff, &log);
+    rig r;
+    expect(r.create("Receiver", DSD_REAL_IF_SETTINGS_LANE_MIX), "the create opens");
+    rtl_if_audio_test_set_backoff(nullptr, nullptr);
+    uint64_t phase = 0U;
+    r.queue(tone_read(13000.0, 960U, &phase, 1, 1));
+    expect(rtl_if_audio_start(r.a) == 0, "the reader starts");
+    expect(wait_until([&] { return r.state().frames_read == 960U; }, kWaitMs), "the first read is taken");
+    {
+        std::lock_guard<std::mutex> guard(r.fake.lock);
+        r.fake.stereo_fails = 12;
+        r.fake.mono_fails = 12;
+        r.fake.on_open = [](fake_audio* f) {
+            uint64_t p = 0U;
+            f->queued.push_back(tone_read(13000.0, 960U, &p, 1, 1));
+        };
+        r.fake.fail_next_read = 1;
+    }
+    expect(wait_until([&] { return r.state().frames_read == 1920U; }, kWaitMs), "the device reopens and is read");
+    const std::vector<unsigned> want = {200U, 400U, 600U, 800U, 1000U, 1200U, 1400U, 1600U, 1800U, 2000U, 2000U, 2000U};
+    expect(backoff_waits(log) == want, "200 ms more per failed attempt, held at 2000 ms");
+    {
+        std::lock_guard<std::mutex> guard(r.fake.lock);
+        r.fake.stereo_fails = 1;
+        r.fake.mono_fails = 1;
+        r.fake.fail_next_read = 1;
+    }
+    expect(wait_until([&] { return r.state().frames_read == 2880U; }, kWaitMs), "the device reopens again");
+    std::vector<unsigned> again = want;
+    again.push_back(200U);
+    expect(backoff_waits(log) == again, "accepted audio ends the outage: the next one starts from 200 ms");
+}
+
+/* Issue #1027 (test item 3): a device that opens and fails its first read each time keeps the outage's count across
+   its opens: exactly 200 ms, then 400 ms. */
+void
+test_backoff_requested_across_opens(void) {
+    backoff_log log;
+    rtl_if_audio_test_set_backoff(record_backoff, &log);
+    rig r;
+    expect(r.create("Receiver", DSD_REAL_IF_SETTINGS_LANE_MIX), "the create opens");
+    rtl_if_audio_test_set_backoff(nullptr, nullptr);
+    {
+        std::lock_guard<std::mutex> guard(r.fake.lock);
+        r.fake.fail_next_read = 3;
+        r.fake.on_open = [](fake_audio* f) {
+            uint64_t p = 0U;
+            f->queued.push_back(tone_read(13000.0, 960U, &p, 1, 1));
+        };
+    }
+    expect(rtl_if_audio_start(r.a) == 0, "the reader starts");
+    expect(wait_until([&] { return r.state().opens == 4U && r.state().frames_read == 960U; }, kWaitMs),
+           "the device is read once a read succeeds");
+    const std::vector<unsigned> want = {200U, 400U};
+    expect(backoff_waits(log) == want, "the count survives an open whose first read fails");
 }
 
 /* A stop that lands during the first poll of a reopened device: what that poll read goes, and no boundary runs. */
@@ -1518,6 +1610,110 @@ test_startup_failures(void) {
     dsd_input_failure_clear();
 }
 
+dsd_input_failure_record
+latch(void) {
+    dsd_input_failure_record record{};
+    dsd_input_failure_get_record(&record);
+    return record;
+}
+
+/* Issue #1027: a create that opens takes back a failure an earlier open reported (the row reopening the IF input after
+   a switch whose input did not open), and never one that is not an open's (a receiver that ended); a create an exit
+   cancels changes neither. */
+void
+test_open_takes_back_an_open_failure(void) {
+    {
+        /* A create whose device does not open, then one whose device opens. */
+        dsd_input_failure_clear();
+        {
+            rig r;
+            r.fake.stereo_fails = -1;
+            r.fake.mono_fails = -1;
+            expect(!r.create("Receiver", DSD_REAL_IF_SETTINGS_LANE_MIX), "the first create fails");
+        }
+        const dsd_input_failure_record failed = latch();
+        expect(failed.kind == DSD_INPUT_FAILURE_DEVICE && failed.open_failure == 1, "the failed open is an open's");
+        rig r;
+        expect(r.create("Receiver", DSD_REAL_IF_SETTINGS_LANE_MIX), "the second create opens");
+        expect(latch().kind == DSD_INPUT_FAILURE_NONE, "an open that succeeds takes the open failure back");
+    }
+    {
+        dsd_input_failure_clear();
+        dsd_input_failure_report(DSD_INPUT_FAILURE_DEVICE, -19);
+        const dsd_input_failure_record held = latch();
+        rig r;
+        expect(r.create("Receiver", DSD_REAL_IF_SETTINGS_LANE_MIX), "the create opens");
+        const dsd_input_failure_record now = latch();
+        expect(now.kind == DSD_INPUT_FAILURE_DEVICE && now.native_code == -19 && now.generation == held.generation,
+               "a failure that is not an open's stays");
+    }
+    for (int non_open = 0; non_open < 2; ++non_open) {
+        rig r;
+        dsd_input_failure_clear();
+        if (non_open != 0) {
+            dsd_input_failure_report(DSD_INPUT_FAILURE_DEVICE, -19);
+        } else {
+            dsd_input_failure_report_open(DSD_INPUT_FAILURE_DEVICE, -5);
+        }
+        const dsd_input_failure_record held = latch();
+        if (create_with_exit_during_open(r, true, "a cancelled create fails")) {
+            const dsd_input_failure_record now = latch();
+            expect(now.kind == held.kind && now.native_code == held.native_code && now.generation == held.generation,
+                   "a cancelled create reports nothing and clears nothing");
+        }
+    }
+    /* An IF the sound card's 48 kHz cannot convert (23 kHz), with the exit pending: a cancelled create, which reports
+       no configuration failure over the earlier open's. Not cancelled, the same IF is a configuration failure. */
+    for (int exiting = 1; exiting >= 0; --exiting) {
+        rig r;
+        r.if_hz = 23000U;
+        dsd_input_failure_clear();
+        dsd_input_failure_report_open(DSD_INPUT_FAILURE_DEVICE, -5);
+        const dsd_input_failure_record held = latch();
+        dsd_exitflag_store(exiting);
+        expect(!r.create("Receiver", DSD_REAL_IF_SETTINGS_LANE_MIX), "an IF that cannot be converted fails the create");
+        dsd_exitflag_store(0);
+        const dsd_input_failure_record now = latch();
+        if (exiting != 0) {
+            if (now.kind != held.kind || now.generation != held.generation) {
+                DSD_FPRINTF(stderr,
+                            "FAIL: a cancelled create of an unconvertible IF: the latch reads kind %d (want %d)\n",
+                            (int)now.kind, (int)held.kind);
+            }
+            expect(now.kind == held.kind && now.native_code == held.native_code && now.generation == held.generation,
+                   "a cancelled create of an unconvertible IF reports nothing over the earlier failure");
+        } else {
+            expect(now.kind == DSD_INPUT_FAILURE_CONFIGURATION && now.open_failure == 1,
+                   "an unconvertible IF is an open's configuration failure");
+        }
+    }
+    /* A backend that does not start, with the exit pending before the create or landing while the backend starts: a
+       cancelled create, which reports no device failure over the earlier open's. */
+    for (int exit_in_init = 0; exit_in_init < 2; ++exit_in_init) {
+        rig r;
+        dsd_input_failure_clear();
+        dsd_input_failure_report_open(DSD_INPUT_FAILURE_REFUSED, -111);
+        const dsd_input_failure_record held = latch();
+        r.fake.init_fails = true;
+        r.fake.init_exits = exit_in_init != 0;
+        if (exit_in_init == 0) {
+            dsd_exitflag_store(1);
+        }
+        expect(!r.create("Receiver", DSD_REAL_IF_SETTINGS_LANE_MIX), "a cancelled create whose backend fails fails");
+        dsd_exitflag_store(0);
+        const dsd_input_failure_record now = latch();
+        if (now.kind != held.kind || now.generation != held.generation) {
+            DSD_FPRINTF(stderr, "FAIL: exit %s, backend start fails: the latch reads kind %d (want the held %d)\n",
+                        exit_in_init != 0 ? "during the backend start" : "before the create", (int)now.kind,
+                        (int)held.kind);
+        }
+        expect(now.kind == held.kind && now.native_code == held.native_code && now.generation == held.generation,
+               "a cancelled create whose backend fails reports nothing over the earlier failure");
+        expect(r.fake.open_attempts == 0, "nothing is opened");
+    }
+    dsd_input_failure_clear();
+}
+
 } // namespace
 
 int
@@ -1528,6 +1724,8 @@ main(void) {
     test_loss_drops_and_reopens();
     test_loss_before_the_first_poll();
     test_backoff_across_opens();
+    test_backoff_requested_waits();
+    test_backoff_requested_across_opens();
     test_stop_during_final_poll();
     test_availability();
     test_soft_stop();
@@ -1546,6 +1744,7 @@ main(void) {
     test_outage_before_close();
     test_startup_stop();
     test_startup_failures();
+    test_open_takes_back_an_open_failure();
     test_stream_cannot_tune();
     test_pipeline_failures_name_the_input();
     expect(g_bad_calls.load() == 0, "the reader reads its own stream without recovery and marks a reconnect gap");

@@ -133,8 +133,11 @@ int svc_tcp_connect_audio(dsd_opts* opts, dsd_state* state, const char* host, in
  * @brief Run the input switch @p request asks for (dsd_audio_switch_input()), for every app-control switch. One away
  * from a receiver's IF audio input (issue #947) stops the IF input and joins its reader first, whatever the new input
  * is, once the request passes every check that needs no device (dsd_audio_switch_input_check()): a request refused
- * there keeps the IF input running (DSD_AUDIO_INPUT_KEPT). A new input that does not open then leaves no input
- * (DSD_AUDIO_INPUT_LOST); choosing the IF input again reopens it. Callers hold the P25 SM tick guard.
+ * there keeps the IF input running (DSD_AUDIO_INPUT_KEPT). TCP audio connects before it gets here
+ * (svc_tcp_connect_audio()), so a connection that fails keeps the IF input running too. A new input that does not open
+ * then leaves no input (DSD_AUDIO_INPUT_LOST); choosing the IF input again reopens it. A switch that succeeds with no
+ * radio stream left running behind the new input takes back a failure an earlier open reported
+ * (dsd_input_failure_open_succeeded(), issue #1027). Callers hold the P25 SM tick guard.
  */
 int svc_switch_input_request(dsd_opts* opts, dsd_state* state, const dsd_audio_input_request* request);
 /**
@@ -1109,12 +1112,18 @@ int svc_check_airspy_input_analog_width(const dsd_opts* opts, const dsd_state* s
  * reason is the one a check before the change gives: DSD_NEO_CHANNEL_LPF=0 turning off the filter the width needs, or
  * the width, the DSP rate the device delivered, the widest width that rate filters and the DSP bandwidths that would
  * fit; a width the rate fits, refused for another reason, points at the log.
- * Otherwise it names the input that did not start (Airspy, SoapySDR, rtl_tcp, I/Q replay or RTL-SDR, as the stream
- * classifies the device string) and points at the log. The start already logged its own text, so this logs nothing.
+ * Otherwise it names the input that did not start (svc_radio_input_label()) and points at the log. The start already
+ * logged its own text, so this logs nothing.
  *
  * @return 1 when the start refused its analog width, 0 when it failed for another reason.
  */
 int svc_describe_start_failure(const dsd_opts* opts, char* why, size_t why_size);
+/**
+ * @brief The kind of radio input @p opts describes, as the stream classifies its device string, for a toast's "the %s
+ * input" (issue #1027): "Airspy", "SoapySDR", "rtl_tcp", "I/Q replay", "I/Q stream", "IF audio", else "RTL-SDR"
+ * (NULL options included). A static string.
+ */
+const char* svc_radio_input_label(const dsd_opts* opts);
 /**
  * @brief Whether the stream that just started, on the input @p opts describes, takes the analog monitor of @p kind at
  * @p width_hz (0 = the kind's default) at the rate it delivers (issue #578).
@@ -1162,6 +1171,20 @@ int svc_replay_planned_rate_hz(const dsd_opts* opts, const dsd_state* state, int
  */
 int svc_if_audio_replan_refused(const dsd_opts* opts, const dsd_state* state, int bw_khz, int frame_tetra, char* why,
                                 size_t why_size);
+
+/**
+ * @brief Whether a receiver's IF audio input @p spec, opened with no stream running, refuses the analog monitor of
+ *        @p kind at the raw configured width @p width_hz (0: the kind's default, whichever filter the rate turns on for
+ *        it, DSD_NEO_CHANNEL_LPF included) at the DSP rate it is planned to for DSP bandwidth @p dsp_bw_khz with the
+ *        TETRA decoder on or off after the change (@p tetra_after), against the band the options' IF carries at the
+ *        sound card's 48 kHz (issue #1027): the check the stream's start makes (rtl_stream_analog_fits_band()), asked
+ *        before anything is stored. Decoder thread.
+ *
+ * @return 1 when refused, @p why (may be NULL) then saying why; 0 when it fits, or @p spec plans no rate (its own
+ *         refusal says why).
+ */
+int svc_if_audio_planned_band_refusal(const dsd_opts* opts, const char* spec, int kind, int width_hz, int dsp_bw_khz,
+                                      int tetra_after, char* why, size_t why_size);
 
 /** What svc_rtl_replay_replan_locked() did (issue #701). */
 typedef enum {
@@ -1245,26 +1268,31 @@ int svc_fixed_stream_replan_locked(dsd_opts* opts, dsd_state* state, const char*
  *
  * The failed start can also have latched a failure of the input that replaced the one that ran for the session (an
  * Airspy that did not open latches a device failure, which turns the session's normal end into a failure exit:
- * dsd_engine_run_with_lifecycle()), and a start of an RTL-SDR, SoapySDR or PCM input clears none. So the failure the
- * session had latched before the change (@p failure_before) is put back once the stream the change left is stopped,
- * before the restart starts anything: a failure the restarted stream latches stands, including one its threads latch
- * before its start returns (an Airspy's monitor thread when the device stops at once). A restart that fails keeps the
- * failure it latched, even the very one put back (an Airspy that again does not open), or, having latched none (it
- * wrote nothing to the latch, or left it clear: an Airspy that opened, then failed), the change's, with no input
- * running. What the restart wrote is told by the latch's write count (dsd_input_failure_generation()), not its value.
+ * dsd_engine_run_with_lifecycle()), and a PCM input's start takes back none. So the failure the session had latched
+ * before the change (@p failure_before, with its provenance and write count) is put back once the stream the change
+ * left is stopped, before the restart starts anything: a failure the restarted stream latches stands, including one
+ * its threads latch before its start returns (an Airspy's monitor thread when the device stops at once), and a device
+ * or stream open that succeeds takes back an open failure put back (dsd_input_failure_open_succeeded(): the input that
+ * ran opened again, so its earlier open failure is stale). The put-back replaces only the change's own write, read
+ * before the stop (issue #1027): it is refused once anything else wrote the latch, and never replaces a failure that
+ * is not an open's (a receiver that ended, a replay that could not be read), which holds for the session. A restart
+ * that fails keeps the failure it latched, even the very one put back (an Airspy that again does not open), or, having
+ * latched none (it wrote nothing to the latch, or left it clear: an Airspy that opened, then failed), the change's,
+ * with no input running, checked and written in one locked step (dsd_input_failure_restore_if_unchanged()). What the
+ * restart wrote is told by the latch's write count (dsd_input_failure_generation()), not its value.
  *
  * @param stream_stopped 1 when a radio stream ran before the change (state->rtl_ctx), which the change stopped: the
  *                       input's own, or one running behind a PCM input.
  * @param capture_before 1 when the I/Q capture was on before the change (dsd_opts::iq_capture_requested): a restart of
  *                       a stream that ran turns it off before its start (svc_rtl_restart_locked(), issue #743 B16),
  *                       so one the change found on and that is off now stopped during the change.
- * @param failure_before The input failure latched before the change started anything (dsd_input_failure_get()); NULL
- *                       leaves the latch alone.
+ * @param failure_before The input failure latched before the change started anything, read whole
+ *                       (dsd_input_failure_get_record()); NULL leaves the latch alone.
  * @param out_capture_stopped Set to 1 when the capture was turned off here or during the change, else 0 (may be NULL).
  * @return 0 when the input runs again; nonzero otherwise, as svc_rtl_restart_locked().
  */
 int svc_rtl_restart_recovery_locked(dsd_opts* opts, dsd_state* state, int stream_stopped, int capture_before,
-                                    const dsd_input_failure* failure_before, int* out_capture_stopped);
+                                    const dsd_input_failure_record* failure_before, int* out_capture_stopped);
 /**
  * @brief Select the Airspy with @p config and reopen it, without acquiring; caller holds the P25 SM tick guard.
  *

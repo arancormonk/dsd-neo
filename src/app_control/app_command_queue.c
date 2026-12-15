@@ -153,7 +153,7 @@ _Static_assert((int)DSD_APP_TG_ROW_EXACT == (int)DSD_TG_POLICY_ROW_EXACT
 _Static_assert(sizeof(((dsd_app_tg_row_payload*)0)->pattern) == sizeof(((dsd_tg_policy_row_key*)0)->pattern),
                "talkgroup payload pattern is a policy pattern");
 
-static void cfg_note_put_backs_since(dsd_state* state, unsigned int* seen);
+static int cfg_note_put_backs_since(dsd_state* state, unsigned int* seen);
 
 enum {
     UI_CMD_APPLY_UNHANDLED = 0,
@@ -1713,7 +1713,7 @@ typedef struct {
     /* The IF settings the input ran (issue #947): a replay a config leaves running keeps them, and a restore puts them
        back. */
     dsd_real_if_settings real_if;
-    dsd_input_failure failure;
+    dsd_input_failure_record failure;
     /* The frequency the receiver was tuned to (dsd_opts_tuned_freq_hz()): during a replay, the centre its capture
        recorded last. Read only to tell a carrier boundary (issue #575); nothing puts it back. */
     uint32_t tuned_freq_hz;
@@ -1761,7 +1761,7 @@ ui_capture_radio_input(const dsd_opts* opts, const dsd_state* state, ui_radio_in
     DSD_MEMCPY(out->soapy_gains, opts->soapy_gains, sizeof out->soapy_gains);
     out->soapy_bandwidth_hz = opts->soapy_bandwidth_hz;
     out->real_if = opts->real_if;
-    dsd_input_failure_get(&out->failure);
+    dsd_input_failure_get_record(&out->failure);
 }
 
 /* Put back the input @p in describes. The caller has it running again (svc_rtl_restart_recovery_locked()). */
@@ -2069,7 +2069,7 @@ ui_rtl_row_refused_for_next_start(const dsd_opts* opts, dsd_state* state, int cm
    is closed: a connected rigctl peer would stay on beside it and give it a frequency the stream's own source (the
    sending program, the receiver) never tuned to, so the row is refused while rigctl is on; and a receiver's IF audio
    input whose IF band cannot carry the analog monitor the session runs at the DSP rate it is planned to
-   (rtl_stream_analog_fits_band()), whose start would fail, is refused too. 1 when refused, with the toast set. */
+   (svc_if_audio_planned_band_refusal()), whose start would fail, is refused too. 1 when refused, with the toast set. */
 static int
 ui_rtl_row_fixed_stream_refused(const dsd_opts* opts, dsd_state* state, int cmd_id) {
     if (cmd_id != DSD_APP_CMD_RTL_ENABLE_INPUT) {
@@ -2087,22 +2087,16 @@ ui_rtl_row_fixed_stream_refused(const dsd_opts* opts, dsd_state* state, int cmd_
                      words->name, words->picker);
         return 1;
     }
-    uint32_t rate_hz = 0U;
-    if (!dsd_opts_audio_in_dev_is_if_audio_spec(destination) || !dsd_opts_is_analog_family(opts)
-        || dsd_input_dsp_stream_plan_check(destination, opts->rtl_dsp_bw_khz, opts->frame_tetra == 1, &rate_hz, NULL,
-                                           0U)
-               != 0) {
+    if (!dsd_opts_audio_in_dev_is_if_audio_spec(destination) || !dsd_opts_is_analog_family(opts)) {
         return 0;
     }
     const int kind = opts->analog_demod == DSD_ANALOG_DEMOD_AM ? DSD_ANALOG_DEMOD_AM : DSD_ANALOG_DEMOD_FM;
-    const int width_hz = dsd_scan_mode_configured_analog_width(opts, state, kind);
-    const int band_hz = (int)dsd_real_if_usable_hz(DSD_IF_AUDIO_RATE_HZ, opts->real_if.if_hz);
     char why[256];
-    if (rtl_stream_analog_fits_band(kind, width_hz, (int)rate_hz, band_hz, 1, why, sizeof why)) {
+    if (!svc_if_audio_planned_band_refusal(opts, destination, kind,
+                                           dsd_scan_mode_configured_analog_width(opts, state, kind),
+                                           opts->rtl_dsp_bw_khz, opts->frame_tetra == 1, why, sizeof why)) {
         return 0;
     }
-    LOG_WARN("%s.\n", why);
-    why[strcspn(why, ";")] = '\0';
     ui_set_toast(state, 5, "Refused: %s", why);
     return 1;
 }
@@ -2299,6 +2293,19 @@ ui_radio_row_input_switched(dsd_opts* opts, dsd_state* state, int from_radio) {
    back would undo while the trunking state follows the retune. A scan in force refuses the switch, as the PCM rows
    refuse it (ui_input_switch_refused(), issue #634): a running -Y scan, or a trunk scan's coordinator, paused or not.
    A paused -Y scan does not: a switch that runs stops it (ui_input_switch_ends_paused_scan()). */
+/* A radio row whose destination (@p label, svc_radio_input_label()) did not start after it stopped the IF audio input
+   (issue #947), for 5 s: the way back first, then why (@p why, which names the destination). A reason too long for
+   the toast after the way back (a width refusal's fix) gives way to the input's name; the log holds the rest. */
+static void
+ui_set_if_audio_lost_toast(dsd_state* state, const char* label, const char* why) {
+    static const char k_way_back[] = "Failed: the IF audio input stopped, choose it again to reopen it; ";
+    if (sizeof k_way_back - 1U + strlen(why) < sizeof state->ui_msg) {
+        ui_set_toast(state, 5, "%s%s", k_way_back, why);
+    } else {
+        ui_set_toast(state, 5, "%sthe %s input did not start (see log)", k_way_back, label);
+    }
+}
+
 /* What a radio row's start did (ui_radio_row_start_locked()), for its toast. */
 typedef struct {
     int rc;
@@ -2308,6 +2315,9 @@ typedef struct {
     int output_failed;
     int pulse_lost;
     int if_audio_lost;
+    /* The input the row tried, as its toast names it (svc_radio_input_label()), taken before a failed start puts the
+       input that ran back. */
+    const char* label;
     char why[128];
 } ui_radio_row_outcome;
 
@@ -2326,9 +2336,13 @@ ui_radio_row_start_locked(dsd_opts* opts, dsd_state* state, int cmd_id, ui_radio
     const int if_audio_ran = dsd_opts_input_is_if_audio(opts) && state->rtl_ctx != NULL;
     const int pcm_timing_rate_hz = ui_pcm_timing_rate_hz(opts);
     ui_radio_row_set_device(opts, cmd_id);
+    out->label = svc_radio_input_label(opts);
     const int pulse_released = ui_release_pulse_for_if_audio(opts, &before);
     out->rc = svc_rtl_enable_input_locked(opts, state);
     out->failed = out->rc != 0 && !ui_rc_is_not_supported(out->rc);
+    /* The failure the attempted open latched, for a Pulse input that then does not open again (below). */
+    dsd_input_failure_record attempted;
+    dsd_input_failure_get_record(&attempted);
     if (out->failed && if_audio_ran) {
         out->refused = svc_describe_start_failure(opts, out->why, sizeof out->why);
         ui_restore_radio_input(opts, &before); /* selected, stopped: the row names it, and choosing it reopens it */
@@ -2344,7 +2358,15 @@ ui_radio_row_start_locked(dsd_opts* opts, dsd_state* state, int cmd_id, ui_radio
         ui_restore_radio_input(opts, &before);
     }
     if (out->rc != 0 && pulse_released) {
+        /* The recovery put back the latch from before (the Pulse input ran, so nothing failed), which holds only if
+           Pulse opens again. One that does not, and reports nothing of its own, leaves no input: the attempted open's
+           failure goes back, unless anything wrote the latch since (issue #1027). */
+        dsd_input_failure_record recovered;
+        dsd_input_failure_get_record(&recovered);
         out->pulse_lost = ui_restore_released_pulse(opts, state) != 0;
+        if (out->pulse_lost && out->failed) {
+            (void)dsd_input_failure_restore_if_unchanged(recovered.generation, &attempted, 0, NULL);
+        }
     } else if (out->rc == 0) {
         ui_radio_row_took_over(opts, state, pcm_timing_rate_hz);
         ui_input_switch_ends_paused_scan(opts, state);
@@ -2356,20 +2378,20 @@ ui_radio_row_start_locked(dsd_opts* opts, dsd_state* state, int cmd_id, ui_radio
 
 /* What a radio row's start (@p out) says, and the command's status. */
 static int
-ui_rtl_enable_input_result(dsd_state* state, int cmd_id, const ui_radio_row_outcome* out) {
+ui_rtl_enable_input_result(dsd_state* state, const ui_radio_row_outcome* out) {
     int result = ui_cmd_apply_status_from_service_rc(out->rc);
     if (out->rc == 0) {
         if (!out->output_failed) {
-            ui_set_toast(state, 3, "Applied: %s input enabled",
-                         cmd_id == DSD_APP_CMD_AIRSPY_ENABLE_INPUT ? "Airspy" : "RTL");
+            /* The input that opened, by its kind (issue #1027): an IF audio input, an I/Q stream or replay, a SoapySDR
+               device or an rtl_tcp server, not "RTL" for all of them. */
+            ui_set_toast(state, 3, "Applied: %s input enabled", out->label);
         } else {
             result = UI_CMD_APPLY_FAILED;
         }
     } else if (out->pulse_lost) {
         ui_set_toast(state, 5, "Failed: the IF audio input did not start, and the Pulse input did not open again");
     } else if (out->if_audio_lost) {
-        ui_set_toast(state, 5, "Failed: the IF audio input stopped, choose it again to reopen it; %s did not start: %s",
-                     cmd_id == DSD_APP_CMD_AIRSPY_ENABLE_INPUT ? "Airspy" : "the radio", out->why);
+        ui_set_if_audio_lost_toast(state, out->label, out->why);
     } else if (!out->failed) {
         ui_set_toast(state, 3, "Unsupported: active radio backend cannot enable RTL input");
     } else {
@@ -2399,23 +2421,33 @@ ui_cmd_handle_rtl_enable_input(dsd_opts* opts, dsd_state* state, const struct ds
     ui_radio_row_start_locked(opts, state, c->id, &out);
     p25_sm_tick_guard_leave();
     ui_keep_input_left_for_replay(opts, state, left_for_replay);
-    return ui_rtl_enable_input_result(state, c->id, &out);
+    return ui_rtl_enable_input_result(state, &out);
 }
 
+/* Restart the radio input's stream, the toast naming the input by its kind (issue #1027). A restart asked while a PCM
+   input is selected restarts nothing, so it is a no-op before anything is torn down: a radio stream running behind the
+   PCM input, and its I/Q capture, run on (B15). */
 static int
 ui_cmd_handle_rtl_restart(dsd_opts* opts, dsd_state* state, const struct dsd_app_command* c) {
     (void)c;
     int result = UI_CMD_APPLY_COMPLETED;
+    if (state && opts && opts->audio_in_type != AUDIO_IN_RTL) {
+        ui_set_toast(state, 3, "Restart skipped: PCM input selected");
+        return result;
+    }
     if (state) {
         const int capture_before = opts && opts->iq_capture_requested;
+        const char* label = svc_radio_input_label(opts);
         int rc = svc_rtl_restart(opts, state);
         result = ui_cmd_apply_status_from_service_rc(rc);
         if (rc == 0) {
-            ui_set_toast(state, 3, "Applied: RTL stream restarted");
+            ui_set_toast(state, 3, "Applied: %s input restarted", label);
         } else if (ui_rc_is_not_supported(rc)) {
             ui_set_toast(state, 3, "Unsupported: active radio backend cannot restart stream");
         } else {
-            ui_set_failed_restart_toast(state, opts, capture_before, "RTL stream restart");
+            char what[64];
+            DSD_SNPRINTF(what, sizeof what, "%s input restart", label);
+            ui_set_failed_restart_toast(state, opts, capture_before, what);
         }
     }
     return result;
@@ -2983,6 +3015,12 @@ ui_cmd_handle_rtl_set_bw(dsd_opts* opts, dsd_state* state, const struct dsd_app_
     const int start_failed = rc != 0 && !ui_rc_is_not_supported(rc) && why[0] == '\0';
     if (start_failed) {
         refused = ui_radio_start_failed_locked(opts, state, &before, why, sizeof why, &capture_stopped);
+        if (!before.running && dsd_opts_audio_in_dev_is_if_audio_spec(before.audio_in_dev)) {
+            /* No input ran to put back (the IF audio input selected but stopped, issue #1027 B19): the bandwidth goes
+               back still, so the session and its save keep the one its IF band was checked at. A stopped RTL-SDR keeps
+               the new bandwidth for its next start, as before. */
+            dsd_opts_set_rtl_dsp_bw(opts, before.rtl_dsp_bw_khz, before.rtl_dsp_bw_source);
+        }
     }
     p25_sm_tick_guard_leave();
 
@@ -7380,6 +7418,17 @@ decode_mode_republish(const dsd_opts* opts, dsd_state* state, dsdneoUserDecodeMo
  * end's log. @p nfm_hz and @p am_hz are the widths the mode keeps: the ones in force, or for a check made before a
  * scan leave (an RR import's preflight, issue #803) the configured ones the leave puts back.
  */
+/* The unset NFM default Analog entry runs, held to the band of the IF audio input selected but stopped (issue #1027,
+   svc_check_analog_bandwidth()); 0 for any other mode or input. */
+static int
+ui_check_mode_nfm_default(const dsd_opts* opts, const dsd_state* state, dsdneoUserDecodeMode mode, char* why,
+                          size_t why_size) {
+    if (mode != DSDCFG_MODE_ANALOG || opts->m17encoder == 1) {
+        return 0;
+    }
+    return svc_check_analog_bandwidth(opts, state, DSD_ANALOG_DEMOD_FM, 0, why, why_size);
+}
+
 static int
 ui_check_mode_receive_profile_widths(const dsd_opts* opts, const dsd_state* state, dsdneoUserDecodeMode mode,
                                      int nfm_hz, int am_hz, char* why, size_t why_size) {
@@ -7404,6 +7453,9 @@ ui_check_mode_receive_profile_widths(const dsd_opts* opts, const dsd_state* stat
     } else if (mode == DSDCFG_MODE_ANALOG && opts->m17encoder != 1 && nfm_hz > 0) {
         kind = DSD_ANALOG_DEMOD_FM;
         width_hz = nfm_hz;
+    }
+    if (kind < 0 && ui_check_mode_nfm_default(opts, state, mode, why, why_size) != 0) {
+        return -1;
     }
     if (kind < 0) {
         return svc_check_mode_receive_profile_widths(opts, state, mode, nfm_hz, am_hz);
@@ -8491,32 +8543,24 @@ apply_cmd_trunk_controls(dsd_opts* opts, dsd_state* state, const struct dsd_app_
     }
 }
 
-static int
-apply_cmd_lockout_resolve_target(const dsd_state* state, const struct dsd_app_command* c, uint8_t* slot_out,
-                                 uint32_t* target_out) {
+/* The slot and talkgroup a Lock out acts on (dsd_app_call_lockout_target()), or 0 with the reason in @p why; @p why is
+   DSD_APP_CALL_ACTION_ENDED with no call at all. */
+static uint32_t
+apply_cmd_lockout_resolve_target(const dsd_state* state, const struct dsd_app_command* c, uint8_t* slot_out, int* why) {
     uint8_t slot = 0U;
     if (c->n >= 1) {
         DSD_MEMCPY(&slot, c->data, 1U);
     }
+    slot &= 1U;
+    *slot_out = slot;
     dsd_call_snapshot call;
+    if (dsd_call_state_get(state, slot, &call) <= 0) {
+        *why = DSD_APP_CALL_ACTION_ENDED;
+        return 0U;
+    }
     /* An EDACS call has no talkgroup lockout to apply (as Skip passes it by); another protocol's call is locked out
        whatever decoders are enabled beside it. */
-    if (dsd_call_state_get(state, slot & 1U, &call) <= 0 || call.phase != DSD_CALL_PHASE_ACTIVE
-        || DSD_SYNC_IS_EDACS(call.protocol)) {
-        return 0;
-    }
-    // The over-the-air target, as Skip uses: it is the talkgroup every frontend
-    // shows. On a patched P25 call the policy target is only the member WG the
-    // grant matched, and locking that member leaves the supergroup free to tune.
-    const uint64_t target = call.ota_target_id != 0U ? call.ota_target_id : call.policy_target_id;
-    if (target == 0U || target > UINT32_MAX) {
-        return 0;
-    }
-    *slot_out = slot;
-    *target_out = (uint32_t)target;
-    /* A private call's target is a radio. A lockout writes a talkgroup row, which would block the talkgroup with that
-       number; a radio is blocked from the radio ID list instead (issue #773). */
-    return call.kind == DSD_CALL_KIND_PRIVATE_VOICE ? 2 : 1;
+    return dsd_app_call_lockout_target(&call, why);
 }
 
 static int
@@ -9174,13 +9218,19 @@ apply_cmd_lockout_slot(dsd_opts* opts, dsd_state* state, const struct dsd_app_co
         return 0;
     }
     uint8_t slot = 0U;
-    uint32_t target = 0U;
+    int why = DSD_APP_CALL_ACTION_OK;
     int upsert_rc = 0;
-    const int resolved = apply_cmd_lockout_resolve_target(state, c, &slot, &target);
-    if (resolved == 2) {
-        ui_set_toast(state, 4, "A private call has no talkgroup to lock out");
-    }
-    if (resolved != 1) {
+    const uint32_t target = apply_cmd_lockout_resolve_target(state, c, &slot, &why);
+    if (target == 0U) {
+        /* Said where the frontends would have said it (their Lock out is disabled with the same reason); no call, an
+           ended one, and EDACS and ProVoice, whose frontends offer no lockout, stay silent. */
+        if (why == DSD_APP_CALL_ACTION_PRIVATE) {
+            ui_set_toast(state, 4, "A private call has no talkgroup to lock out");
+        } else if (why == DSD_APP_CALL_ACTION_NO_TALKGROUP) {
+            ui_set_toast(state, 4, "Cannot lock out: the call has no talkgroup number");
+        } else if (why == DSD_APP_CALL_ACTION_CALLSIGN) {
+            ui_set_toast(state, 4, "Cannot lock out: the call is addressed by callsign");
+        }
         return 1;
     }
     const unsigned int tg = target;
@@ -9225,17 +9275,21 @@ apply_cmd_skip_slot(dsd_opts* opts, dsd_state* state, const struct dsd_app_comma
     DSD_MEMCPY(&slot, c->data, sizeof slot);
     slot &= 1U;
     dsd_call_snapshot call;
-    /* No call, or an EDACS call (EDACS has no call skip), is a no-op; another protocol's call is skipped whatever
-       decoders are enabled beside it, Auto's ProVoice included. */
-    if (dsd_call_state_get(state, slot, &call) <= 0 || call.phase != DSD_CALL_PHASE_ACTIVE
-        || DSD_SYNC_IS_EDACS(call.protocol)) {
+    /* No call, an ended one, or an EDACS or ProVoice call (they have no call skip) is a no-op; a call with no talkgroup
+       number, or one addressed by callsign, says why, as the frontends' disabled Skip does (dsd_app_call_skip_target()). */
+    if (dsd_call_state_get(state, slot, &call) <= 0) {
         return UI_CMD_APPLY_COMPLETED;
     }
-    const uint64_t target = call.ota_target_id ? call.ota_target_id : call.policy_target_id;
-    if (!target || target > UINT32_MAX || call.ota_source_id > UINT32_MAX) {
+    int why = DSD_APP_CALL_ACTION_OK;
+    const unsigned int tg = dsd_app_call_skip_target(&call, &why);
+    if (tg == 0U) {
+        if (why == DSD_APP_CALL_ACTION_NO_TALKGROUP) {
+            ui_set_toast(state, 4, "Cannot skip: the call has no talkgroup number");
+        } else if (why == DSD_APP_CALL_ACTION_CALLSIGN) {
+            ui_set_toast(state, 4, "Cannot skip: the call is addressed by callsign");
+        }
         return UI_CMD_APPLY_COMPLETED;
     }
-    const unsigned int tg = (uint32_t)target;
     const int fallback = call.kind == DSD_CALL_KIND_PRIVATE_VOICE || !DSD_SYNC_IS_P25(call.protocol);
     const int arm_rc =
         dsd_tg_policy_call_skip_arm(state, tg, (uint32_t)call.ota_source_id, fallback, dsd_decode_now_mono_s());
@@ -10213,15 +10267,16 @@ ui_publish_analog_bandwidth(dsd_opts* opts, dsd_state* state, int previous_hz) {
 }
 
 /* The analog kind the session runs once the config's [mode] is applied (dsd_analog_demod), or -1 when it does not run
-   the analog family: decode = "analog" is NFM and decode = "am" AM. A [mode] without a decode key (a demod or LRRP
-   setting alone) applies no preset (dsd_apply_decode_mode_preset() refuses DSDCFG_MODE_UNSET), so the session keeps its
-   family and kind, as it does without a [mode]. The M17 encoder never runs it. */
+   the analog family: decode = "analog" is NFM and decode = "am" AM. A [mode] whose decode value no preset implements
+   (no decode key, DSDCFG_MODE_UNSET, or a C caller's value outside the enum) applies no preset: staging refuses it with
+   nothing changed (dsd_decode_mode_has_preset()), so the session keeps its family and kind, as it does without a
+   [mode]. The M17 encoder never runs it. */
 static int
 cfg_analog_kind_after(const dsd_opts* opts, const dsdneoUserConfig* cfg) {
     if (opts->m17encoder == 1) {
         return -1;
     }
-    if (cfg->has_mode && cfg->decode_mode != DSDCFG_MODE_UNSET) {
+    if (cfg->has_mode && dsd_decode_mode_has_preset(cfg->decode_mode)) {
         if (cfg->decode_mode == DSDCFG_MODE_AM) {
             return DSD_ANALOG_DEMOD_AM;
         }
@@ -10273,7 +10328,7 @@ cfg_replay_rate_hz(const dsd_opts* opts, const dsd_state* state, const dsdneoUse
         bw_khz = dsd_analog_rtl_dsp_bw_or_default(cfg->rtl_bw_khz);
         bw_source = DSD_RTL_DSP_BW_SOURCE_EXPLICIT;
     }
-    const int has_mode = cfg->has_mode && cfg->decode_mode != DSDCFG_MODE_UNSET;
+    const int has_mode = cfg->has_mode && dsd_decode_mode_has_preset(cfg->decode_mode);
     const int frame_tetra = has_mode ? cfg->decode_mode == DSDCFG_MODE_TETRA : opts->frame_tetra == 1;
     const int analog_family =
         has_mode ? cfg_mode_is_analog_family(opts, cfg->decode_mode) : dsd_opts_is_analog_family(opts);
@@ -10595,8 +10650,9 @@ cfg_overlay_next_start_fields(dsdneoUserConfig* next, const void* ctx) {
 /* A config that keeps a running fixed live stream (issues #743, #947, D5), naming no input that replaces it, and turns
    trunking, the -Y scanner or a trunk scan on is refused before anything changes, naming the key, as --validate-config
    and the next start refuse it: the stream cannot retune, and the owner settle (cfg_settle_scan_owner()) would leave
-   them off while the command said it applied. The next-start check cannot see it for an IF audio input, whose save is
-   the [input] the session loaded (dsd_opts_input_saves_loaded_input()), not the stream that runs. */
+   them off while the command said it applied. The next-start check cannot see it: it judges the session's save, a
+   snapshot that writes trunking and the scanners off beside a fixed stream's [input]
+   (dsd_user_config_turn_off_beside_fixed_stream()), not what the running stream would be asked to do. */
 static int
 cfg_check_fixed_stream_kept(const dsd_opts* opts, dsd_state* state, const dsdneoUserConfig* cfg) {
     if (!dsd_opts_input_is_fixed_stream(opts) || dsd_user_config_input_sets_device(cfg)) {
@@ -10666,7 +10722,7 @@ cfg_check_iq_stream_spec(const dsd_opts* opts, dsd_state* state, const dsdneoUse
     char spec[sizeof opts->audio_in_dev];
     char why[192];
     const int bw_khz = input->rtl_bw_khz ? dsd_analog_rtl_dsp_bw_or_default(input->rtl_bw_khz) : opts->rtl_dsp_bw_khz;
-    const int has_mode = cfg->has_mode && cfg->decode_mode != DSDCFG_MODE_UNSET;
+    const int has_mode = cfg->has_mode && dsd_decode_mode_has_preset(cfg->decode_mode);
     const int tetra = has_mode ? cfg->decode_mode == DSDCFG_MODE_TETRA : opts->frame_tetra == 1;
     if (dsd_user_config_iq_stream_input_spec(input, spec, sizeof spec, why, sizeof why) == 0
         && dsd_input_dsp_stream_plan_check(spec, bw_khz, tetra, NULL, why, sizeof why) == 0) {
@@ -10722,11 +10778,32 @@ cfg_live_file_path_refusal(const char* path) {
     return dsd_user_config_file_path_refusal(path);
 }
 
-/* During an I/Q replay a patch's [input] (the control API's config_apply; @p loaded_file 0) that keeps the replay
-   merges into the [input] the session saves (cfg_settle_retained_input()), so one that leaves that [input] a raw I/Q
-   stream is judged on the stream it leaves, as the next start judges it. Before, a sourceless patch with a FORMAT no
-   stream takes merged into a saved stream, and the save stopped the next start. A loaded file's [input] is a whole
-   section, judged as it is. */
+/* The [input] a replay patch leaves the session saving (@p merged, from @p before), past the stream and IF checks with
+   their own reasons (issue #1027): one no config can start (dsd_user_config_input_unstartable_reason(), a sourceless
+   file_path naming an input over a saved file input among them), or one whose merge newly makes a refused device
+   selector the one it opens (dsd_user_config_merged_selector_refused(), B26), is refused whole, as a loaded section's
+   would be. */
+static int
+cfg_check_merged_input(dsd_state* state, const dsdneoUserConfig* before, const dsdneoUserConfig* merged) {
+    char why[DSD_USER_CONFIG_INPUT_REASON_MAX];
+    const char* key = dsd_user_config_merged_selector_refused(before, merged);
+    if (key != NULL) {
+        LOG_WARN("Config not applied: its [input] merges into the [input] the replay saves, whose %s was refused; "
+                 "the merge would make the [input] open with it. Give a valid %s.\n",
+                 key, key);
+        ui_set_toast(state, 5, "Config not applied: [input] %s was refused (see log)", key);
+        return UI_CMD_APPLY_FAILED;
+    }
+    if (dsd_user_config_input_unstartable_reason(merged, why, sizeof why) == NULL) {
+        return UI_CMD_APPLY_COMPLETED;
+    }
+    LOG_WARN("Config not applied: the [input] the replay saves, with this patch merged in, could not start: %s.\n",
+             why);
+    why[strcspn(why, ";")] = '\0';
+    ui_set_toast(state, 5, "Config not applied: [input] %s (see log)", why);
+    return UI_CMD_APPLY_FAILED;
+}
+
 /* A patch's [input] merged into a saved input that is (or becomes) a file input (issue #1037): judged as a file input,
    as a loaded one is (cfg_live_file_path_refusal()), when the patch names a file_path or selects the file source. A
    patch that does neither (a threshold) is not judged on the file_path held. */
@@ -10745,16 +10822,25 @@ cfg_check_retained_file_patch(dsd_state* state, const dsdneoUserConfig* cfg, con
     return UI_CMD_APPLY_FAILED;
 }
 
+/* During an I/Q replay a patch's [input] (the control API's config_apply; @p loaded_file 0) that keeps the replay
+   merges into the [input] the session saves (cfg_settle_retained_input()), so one that leaves that [input] a raw I/Q
+   stream is judged on the stream it leaves, as the next start judges it. Before, a sourceless patch with a FORMAT no
+   stream takes merged into a saved stream, and the save stopped the next start. One that leaves any [input] no config
+   can start, or a refused device selector active, is refused too (cfg_check_merged_input()). A patch that names its
+   own device replaces the replay, and with it the saved [input]. A loaded file's [input] is a whole section, judged as
+   it is. */
 static int
 cfg_check_retained_stream_patch(const dsd_opts* opts, dsd_state* state, const dsdneoUserConfig* cfg, int loaded_file) {
     if (loaded_file || !cfg->has_input || !dsd_opts_input_saves_loaded_input(opts)) {
         return UI_CMD_APPLY_COMPLETED;
     }
-    dsdneoUserConfig* merged = (dsdneoUserConfig*)malloc(sizeof *merged);
-    if (!merged) {
+    dsdneoUserConfig* pair = (dsdneoUserConfig*)calloc(2, sizeof *pair);
+    if (!pair) {
         ui_set_toast(state, 5, "Config not applied: out of memory");
         return UI_CMD_APPLY_FAILED;
     }
+    dsdneoUserConfig* merged = &pair[0];
+    dsdneoUserConfig* before = &pair[1];
     const int held = dsd_user_config_retained_input_patched(state, cfg, merged);
     int rc = held < 0 ? UI_CMD_APPLY_FAILED : UI_CMD_APPLY_COMPLETED;
     if (held < 0) {
@@ -10770,21 +10856,48 @@ cfg_check_retained_stream_patch(const dsd_opts* opts, dsd_state* state, const ds
     } else if (held == 1) {
         rc = cfg_check_retained_file_patch(state, cfg, merged);
     }
-    DSD_SECURE_ZERO(merged, sizeof *merged);
-    free(merged);
+    if (held == 1 && rc == UI_CMD_APPLY_COMPLETED && !dsd_user_config_input_sets_device(cfg)) {
+        (void)dsd_user_config_retained_input(state, before);
+        rc = cfg_check_merged_input(state, before, merged);
+    }
+    DSD_SECURE_ZERO(pair, 2U * sizeof *pair);
+    free(pair);
     return rc;
+}
+
+static int cfg_check_if_audio_live_load(const dsd_opts* opts, dsd_state* state, const dsdneoUserConfig* cfg);
+
+/* An IF audio [input] (issues #947, #1027): first what a restart could not cure either, a spec its keys do not build,
+   an IF the sound card's 48 kHz cannot convert, or a build that cannot open it (cfg_check_if_audio_spec()), judged on
+   its own IF settings, else the running IF input's while that is the input, else the next start's defaults, never a
+   replay's --if-*; then the IF audio input's restart rule (cfg_check_if_audio_live_load()), which answers before a
+   scan's remedy: stopping the scan would only lead to it. */
+static int
+cfg_check_if_audio_input(const dsd_opts* opts, dsd_state* state, const dsdneoUserConfig* cfg) {
+    dsd_real_if_settings next_start;
+    dsd_real_if_settings_default(&next_start);
+    const dsd_real_if_settings* fallback = dsd_opts_input_is_if_audio(opts) ? &opts->real_if : &next_start;
+    const int rc = cfg_check_if_audio_spec(opts, state, cfg, fallback, 1);
+    return rc != UI_CMD_APPLY_COMPLETED ? rc : cfg_check_if_audio_live_load(opts, state, cfg);
 }
 
 /* A fixed live stream [input] (issues #743, #947): while a -Y scan or a trunk-scan coordinator decides the front end
    it is refused whole as the input rows refuse a switch (ui_input_switch_refused()): the stream could not carry on the
-   scan the config would leave running. A raw I/Q stream [input] is refused before anything changes when its keys
-   build no spec, or its RATE no plan takes to the DSP target the config leaves (cfg_check_iq_stream_spec()), with the
-   parser's or planner's reason, as --validate-config and the next start refuse it; so is a replay patch that leaves
-   the [input] the session saves such a stream (cfg_check_retained_stream_patch()). */
+   scan the config would leave running. An IF audio [input] is judged first on its own rules (cfg_check_if_audio_input()).
+   A raw I/Q stream [input] is refused before anything changes when its keys build no spec, or its RATE no plan takes to
+   the DSP target the config leaves (cfg_check_iq_stream_spec()), with the parser's or planner's reason, as
+   --validate-config and the next start refuse it; so is a replay patch that leaves the [input] the session saves such
+   a stream (cfg_check_retained_stream_patch()). */
 static int
 cfg_check_fixed_stream_input(const dsd_opts* opts, dsd_state* state, const dsdneoUserConfig* cfg, int loaded_file) {
     if (!cfg_is_fixed_stream_source(cfg)) {
         return cfg_check_retained_stream_patch(opts, state, cfg, loaded_file);
+    }
+    if (cfg_is_if_audio_source(cfg)) {
+        const int if_rc = cfg_check_if_audio_input(opts, state, cfg);
+        if (if_rc != UI_CMD_APPLY_COMPLETED) {
+            return if_rc;
+        }
     }
     if (dsd_user_config_input_sets_device(cfg)
         && (ui_scan_goes_on(opts, state) || (opts->trunk_scan_enabled == 1 && state->trunk_scan_target_count > 0U))) {
@@ -10793,9 +10906,6 @@ cfg_check_fixed_stream_input(const dsd_opts* opts, dsd_state* state, const dsdne
         LOG_WARN("Config not applied: %s cannot run a scan; stop the scan first.\n", words->a_input);
         ui_set_toast(state, 5, "Config not applied: stop the scan first");
         return UI_CMD_APPLY_FAILED;
-    }
-    if (cfg_is_if_audio_source(cfg)) {
-        return cfg_check_if_audio_spec(opts, state, cfg, &opts->real_if, 1);
     }
     return cfg_is_iq_stream_source(cfg) ? cfg_check_iq_stream_spec(opts, state, cfg, cfg) : UI_CMD_APPLY_COMPLETED;
 }
@@ -10823,11 +10933,14 @@ cfg_pcm_input_label(const dsdneoUserConfig* cfg) {
    I/Q capture untouched; Switch source opens the input, or the config applies once the receiver is stopped. Configs
    for the running receiver, or for another radio input (which reopens it), apply as before. The check runs before the
    command does anything (config_refused_over_running_radio()): a scan scope suspended and resumed around a refusal
-   puts back the row's polarity and ends the call tracking. */
+   puts back the row's polarity and ends the call tracking. A receiver's IF audio input is left to its own restart
+   rule. */
 static int
 cfg_check_input_over_running_radio(const dsd_opts* opts, dsd_state* state, const dsdneoUserConfig* cfg) {
     const char* label = cfg_pcm_input_label(cfg);
-    if (!label || !state->rtl_ctx || opts->audio_in_type != AUDIO_IN_RTL) {
+    /* While the IF audio input is the input, running or stopped, its restart rule refuses every other source
+       (cfg_check_if_audio_live_load(), issue #1027): this remedy would only lead to it. */
+    if (!label || !state->rtl_ctx || opts->audio_in_type != AUDIO_IN_RTL || dsd_opts_input_is_if_audio(opts)) {
         return UI_CMD_APPLY_COMPLETED;
     }
     LOG_WARN("Config not applied: its [input] selects %s while the radio runs; use Input > Switch source to open it, "
@@ -10971,7 +11084,7 @@ cfg_if_audio_rate_changes(const dsd_opts* opts, const dsdneoUserConfig* cfg) {
     const int staged_bw = 0; /* no radio input to stage it for */
 #endif
     const int bw_after = staged_bw ? dsd_analog_rtl_dsp_bw_or_default(cfg->rtl_bw_khz) : opts->rtl_dsp_bw_khz;
-    const int has_mode = cfg->has_mode && cfg->decode_mode != DSDCFG_MODE_UNSET;
+    const int has_mode = cfg->has_mode && dsd_decode_mode_has_preset(cfg->decode_mode);
     const int tetra_after = has_mode ? cfg->decode_mode == DSDCFG_MODE_TETRA : opts->frame_tetra == 1;
     return bw_after != opts->rtl_dsp_bw_khz
            || dsd_input_dsp_target_hz(bw_after, 1, 0, tetra_after)
@@ -10993,17 +11106,27 @@ cfg_if_audio_change(const dsd_opts* opts, const dsdneoUserConfig* cfg, char* wha
     return change;
 }
 
-/* The analog monitor a config leaves a running IF audio input on (issue #947): the kind and width staging leaves
+/* The analog monitor a config leaves an IF audio input on (issue #947): the kind and width staging leaves
    (cfg_analog_kind_after(), cfg_analog_width_after(): an [analog] section without the width resets it to the default),
    asked of the front end, which holds it to the IF band the running stream converts at the rate it runs
-   (rtl_stream_check_analog_profile()). Refused here, before any section applies, never after staging. 0 when it fits
-   or no analog monitor runs; -1 when the front end refuses it (its log says why). */
+   (rtl_stream_check_analog_profile()), or with the input stopped held to that band at the rate it is planned to
+   (svc_if_audio_planned_band_refusal(), issue #1027). Refused here, before any section applies, never after staging.
+   0 when it fits or no analog monitor runs; -1 when refused (the log says why). */
 #ifdef USE_RADIO
 static int
 cfg_if_audio_monitor_refused(const dsd_opts* opts, const dsd_state* state, const dsdneoUserConfig* cfg) {
     const int kind = cfg_analog_kind_after(opts, cfg);
-    if (kind < 0 || !state->rtl_ctx) {
+    if (kind < 0) {
         return 0;
+    }
+    if (!state->rtl_ctx) {
+        /* Selected but stopped (issue #1027): held to its band at the rate it is planned to, as the RTL-SDR row that
+           reopens it holds it; a config changes neither the rate nor the IF here (cfg_if_audio_change()). */
+        return svc_if_audio_planned_band_refusal(opts, opts->audio_in_dev, kind,
+                                                 cfg_analog_width_after(opts, cfg, kind), opts->rtl_dsp_bw_khz, 0, NULL,
+                                                 0U)
+                   ? -1
+                   : 0;
     }
     return rtl_stream_check_analog_profile(DSD_RX_FAMILY_ANALOG, kind, cfg_analog_width_after(opts, cfg, kind)) == 0
                ? 0
@@ -11024,7 +11147,7 @@ cfg_check_if_audio_live_load(const dsd_opts* opts, dsd_state* state, const dsdne
         const char* change = cfg_if_audio_change(opts, cfg, what, sizeof what);
 #ifdef USE_RADIO
         if (change == NULL && cfg_if_audio_monitor_refused(opts, state, cfg) != 0) {
-            LOG_WARN("Config not applied: the running IF audio input cannot carry its analog monitor (see above).\n");
+            LOG_WARN("Config not applied: the IF audio input cannot carry its analog monitor (see above).\n");
             ui_set_toast(state, 5,
                          "Config not applied: the receiver's IF band cannot carry its analog width (see log)");
             return UI_CMD_APPLY_FAILED;
@@ -11086,9 +11209,12 @@ cfg_check_input_values(const dsd_opts* opts, dsd_state* state, const dsdneoUserC
     if (stream_rc != UI_CMD_APPLY_COMPLETED) {
         return stream_rc;
     }
-    const int if_rc = cfg_check_if_audio_live_load(opts, state, cfg);
-    if (if_rc != UI_CMD_APPLY_COMPLETED) {
-        return if_rc;
+    /* An IF audio [input]'s restart rule has answered already (cfg_check_if_audio_input()). */
+    if (!cfg_is_if_audio_source(cfg)) {
+        const int if_rc = cfg_check_if_audio_live_load(opts, state, cfg);
+        if (if_rc != UI_CMD_APPLY_COMPLETED) {
+            return if_rc;
+        }
     }
     return cfg_check_fixed_rate_resample(opts, state, cfg);
 }
@@ -11110,8 +11236,9 @@ cfg_check_if_audio_replan(const dsd_opts* opts, dsd_state* state, const dsdneoUs
     /* The bandwidth and mode staging takes (apply_cfg_replay_replan(), the [mode] preset). */
     const int bw_khz = cfg_uses_rtl_runtime(cfg) && cfg->rtl_bw_khz ? dsd_analog_rtl_dsp_bw_or_default(cfg->rtl_bw_khz)
                                                                     : opts->rtl_dsp_bw_khz;
-    const int tetra = (cfg->has_mode && cfg->decode_mode != DSDCFG_MODE_UNSET) ? cfg->decode_mode == DSDCFG_MODE_TETRA
-                                                                               : opts->frame_tetra == 1;
+    const int tetra = (cfg->has_mode && dsd_decode_mode_has_preset(cfg->decode_mode))
+                          ? cfg->decode_mode == DSDCFG_MODE_TETRA
+                          : opts->frame_tetra == 1;
     char why[128];
     if (!svc_if_audio_replan_refused(opts, state, bw_khz, tetra, why, sizeof why)) {
         return UI_CMD_APPLY_COMPLETED;
@@ -11756,13 +11883,128 @@ cfg_note_receiver_put_back(dsd_state* state) {
 }
 
 /* A drain's put-backs since @p seen (svc_setting_put_back_count()): any turns autosave off after a config file loaded
-   (cfg_note_receiver_put_back()). */
-static void
+   (cfg_note_receiver_put_back()). Returns whether there were any. */
+static int
 cfg_note_put_backs_since(dsd_state* state, unsigned int* seen) {
     const unsigned int now = svc_setting_put_back_count();
-    if (now != *seen) {
-        *seen = now;
-        cfg_note_receiver_put_back(state);
+    if (now == *seen) {
+        return 0;
+    }
+    *seen = now;
+    cfg_note_receiver_put_back(state);
+    return 1;
+}
+
+/* The hold starting (@p held 1) or lifting, the frontend's notice of it (the log says it, with why:
+   dsd_config_composition_judge()): one toast, after the message since the drain's last check when @p said (a command's
+   own, or the receiver's refusal of a setting it put back). With autosave off only a save is refused, and the words say
+   which. A lift while a config load that did not apply still holds the exit autosave (dsd_config_load_guard_held(), a
+   hold of its own) says only that a save works again. */
+static void
+cfg_note_saved_composition(dsd_state* state, int held, int said) {
+    const int autosave = state->config_autosave_enabled != 0;
+    if (held) {
+        if (said) {
+            cfg_toast_append_note(state, autosave
+                                             ? "; exit autosave held: the saved IF input cannot carry it (see log)"
+                                             : "; a save is refused: the saved IF input cannot carry it (see log)");
+        } else {
+            ui_set_toast(state, 5, "%s: the replay's saved IF input cannot carry the analog width (see log)",
+                         autosave ? "Exit autosave held" : "Config saves refused");
+        }
+        return;
+    }
+    const int load_held = autosave && dsd_config_load_guard_held();
+    if (said) {
+        cfg_toast_append_note(state, load_held  ? "; the config saves again (exit autosave still held, see log)"
+                                     : autosave ? "; exit autosave resumes"
+                                                : "; the config saves again");
+    } else if (load_held) {
+        ui_set_toast(state, 3,
+                     "Config saves again: the saved config can be written again; exit autosave still held "
+                     "(see log)");
+    } else {
+        ui_set_toast(state, 3, "%s: the saved config can be written again",
+                     autosave ? "Exit autosave resumes" : "Config saves again");
+    }
+}
+
+/*
+ * The config an I/Q replay's session would save (issue #1027, D16): the [input] the replay keeps for its saves
+ * (issue #947 keeps a loaded IF audio input there) beside the session's settings, dry-run through the save's own check
+ * of that IF audio input's analog monitor (dsd_config_composition_judge(), which sets the hold and logs it). Nothing is
+ * refused: the replay runs what it runs. While that config fails, the exit autosave is held (dsd_state::
+ * config_composition, read by the engine's exit autosave beside the load guard, which it leaves alone), and a save
+ * refuses it too. One toast says so when it starts, after the message given since @p msg_seq_before when @p follows
+ * (a command's own, or a refusal the settle reported), and one when a later change makes the config whole again. The
+ * run's start judges it first, with or without a frontend (dsd_config_composition_judge_start()); here after every
+ * command (a config apply's kept [input] settled, a width, mode or bandwidth change, a departure from the replay) and
+ * after a setting the receiver put back. A session off the replay saves its own [input]: no hold, silently.
+ */
+static int
+cfg_judge_saved_composition(const dsd_opts* opts, dsd_state* state, int follows, uint32_t msg_seq_before) {
+    if (!opts || !state) {
+        return 0;
+    }
+    const int change = dsd_config_composition_judge(opts, state, NULL, 0U);
+    if (change == DSD_CONFIG_COMPOSITION_CHANGE_HELD || change == DSD_CONFIG_COMPOSITION_CHANGE_LIFTED) {
+        state->config_composition_unshown = 0;
+        cfg_note_saved_composition(state, change == DSD_CONFIG_COMPOSITION_CHANGE_HELD,
+                                   follows && state->ui_msg_seq != msg_seq_before);
+        return 1;
+    }
+    if (change == DSD_CONFIG_COMPOSITION_CHANGE_LEFT) {
+        state->config_composition_unshown = 0;
+    }
+    return 0;
+}
+
+static void ui_request_redraw_if_published(void);
+
+/* A notice given outside a command (the first drain's, a put-back's): no command's publication follows it, so the
+   frontends get it here, before a later message can replace it. */
+static void
+cfg_publish_composition_notice(const dsd_state* state) {
+    dsd_telemetry_publish_snapshot(state);
+    ui_request_redraw_if_published();
+}
+
+/* The first drain of a session: a start the engine judged held, which no notice has said yet, gets the frontend's one
+   notice (the log said it at the start); a session no start judged (an embedder's) is judged here, once. Either notice
+   is published at once. */
+static void
+cfg_judge_saved_composition_once(const dsd_opts* opts, dsd_state* state) {
+    if (!state) {
+        return;
+    }
+    int noted = 0;
+    if (state->config_composition == DSD_CONFIG_COMPOSITION_UNJUDGED) {
+        noted = cfg_judge_saved_composition(opts, state, 0, 0U);
+    } else if (state->config_composition_unshown) {
+        state->config_composition_unshown = 0;
+        if (state->config_composition == DSD_CONFIG_COMPOSITION_HELD) {
+            cfg_note_saved_composition(state, 1, 0);
+            noted = 1;
+        }
+    }
+    if (noted) {
+        cfg_publish_composition_notice(state);
+    }
+}
+
+/* The status line's count now (0 with no state), for a later message to be told from the ones before it. */
+static uint32_t
+ui_msg_seq_now(const dsd_state* state) {
+    return state ? state->ui_msg_seq : 0U;
+}
+
+/* The put-backs since @p seen (cfg_note_put_backs_since()); any may change the config a replay saves. A change of the
+   hold follows the message the settle gave since @p msg_seq_before (the receiver's "Refused: ..."), never replaces it. */
+static void
+cfg_settle_put_backs(const dsd_opts* opts, dsd_state* state, unsigned int* seen, uint32_t msg_seq_before) {
+    if (cfg_note_put_backs_since(state, seen) && cfg_judge_saved_composition(opts, state, 1, msg_seq_before)) {
+        /* The receiver's refusal went out with the put-back; the note after it goes out now. */
+        cfg_publish_composition_notice(state);
     }
 }
 
@@ -12124,10 +12366,17 @@ cfg_finish_config_command(dsd_state* state, const struct dsd_app_command* c, uin
     }
     if (g_cfg_apply_applied) {
         /* Put back after it applied (svc_note_setting_put_back()): a refusal that kept the config (a rigctl peer that
-           refused a passband the config did not change) puts nothing back and leaves autosave as it is. */
-        if (svc_setting_put_back_count() != g_cfg_put_backs_before) {
+           refused a passband the config did not change) puts nothing back and leaves autosave as it is. A note goes
+           with this command's own message, or with "Config applied" when it gave none: never with an earlier
+           command's (issue #1027). */
+        const int put_back = svc_setting_put_back_count() != g_cfg_put_backs_before;
+        const int load_held = !put_back && state->config_autosave_enabled && dsd_config_load_guard_held();
+        if ((put_back || load_held) && state->ui_msg_seq == msg_seq_before) {
+            ui_set_toast(state, 3, "Config applied");
+        }
+        if (put_back) {
             cfg_turn_autosave_off(state, "a part of it was put back after it applied (see above)", 1);
-        } else if (state->config_autosave_enabled && dsd_config_load_guard_held()) {
+        } else if (load_held) {
             /* A later load refused already still holds the exit autosave: the final message says so first, before the
                path it may name. */
             cfg_toast_prepend_note(state, "Exit autosave held (see log): ");
@@ -12159,9 +12408,11 @@ cfg_finish_config_command(dsd_state* state, const struct dsd_app_command* c, uin
  * API's config_apply, a payload built from dsd_user_config_init() and the keys given) merges only the keys it sets,
  * so one that names no source (an input_warn_db alone) keeps the source and endpoint the session saves. An apply
  * without an [input] leaves the retained one alone, a refused or rolled-back one never touched it, and an [input] no
- * config can start (a file input of an iqreplay: spec) is never retained. One that left the replay drops it with every
- * other departure (dsd_app_drain_cmds()). Returns -1 when the applied [input] could not be retained (out of memory): a
- * save would write the one before, so the caller treats the apply as one in part (issue #1024); 0 otherwise.
+ * config can start (a file input of an iqreplay: spec), or one a merge would leave with a refused device selector
+ * active, is never retained (dsd_user_config_merge_retained_input_checked(); the checks before the change refuse it
+ * first, issue #1027). One that left the replay drops it with every other departure (dsd_app_drain_cmds()). Returns -1
+ * when the applied [input] was not retained (out of memory, or one of those): a save would write the one before, so
+ * the caller treats the apply as one in part (issue #1024); 0 otherwise.
  */
 static int
 cfg_settle_retained_input(const dsd_opts* opts, dsd_state* state, const struct dsd_app_command* c, int kept) {
@@ -12184,14 +12435,20 @@ cfg_settle_retained_input(const dsd_opts* opts, dsd_state* state, const struct d
            that replaces the retained one names it, so the save holds what runs (review round 3). */
         dsd_user_config_set_digital_resample(applied, opts->digital_resample_mode);
     }
-    const int retain_rc = loaded_file ? dsd_user_config_retain_input(state, applied)
-                                      : dsd_user_config_merge_retained_input(state, applied);
-    if (retain_rc != 0) {
+    char why[DSD_USER_CONFIG_INPUT_REASON_MAX];
+    const int retain_rc = loaded_file ? dsd_user_config_retain_input_checked(state, applied, why, sizeof why)
+                                      : dsd_user_config_merge_retained_input_checked(state, applied, why, sizeof why);
+    if (retain_rc == DSD_RETAIN_INPUT_NOMEM) {
         LOG_WARN("Config: out of memory keeping the applied [input]; a save keeps the one before.\n");
+    } else if (retain_rc == DSD_RETAIN_INPUT_NOT_STARTABLE) {
+        /* The checks before the change refuse every such [input] (cfg_check_retained_stream_patch()); one they missed
+           fails the apply here rather than leaving the save on the [input] from before unsaid. */
+        LOG_WARN("Config: the applied [input] is not kept for the replay's save, which keeps the one before: %s.\n",
+                 why);
     }
     DSD_SECURE_ZERO(applied, sizeof *applied);
     free(applied);
-    return retain_rc != 0 ? -1 : 0;
+    return retain_rc != DSD_RETAIN_INPUT_KEPT ? -1 : 0;
 }
 
 static int
@@ -13645,15 +13902,17 @@ dsd_app_drain_cmds(dsd_opts* opts, dsd_state* state) {
     ui_publish_deferred_snapshots(opts, state);
     ui_show_stream_notice(opts, state);
     svc_scan_entry_settle(state); /* an entry's late failure, or the hold its landing set (issue #644) */
+    cfg_judge_saved_composition_once(opts, state); /* a start that already holds it (issue #1027) */
     for (;;) {
         /* Before each command, not only once per drain: the demod thread can take or refuse a receive request between
            two commands, and a switch between analog kinds or onto the monitor keeps the baseline of one still armed
            only while that one is unsettled (ui_arm_analog_entry()). */
+        const uint32_t settle_seq_before = ui_msg_seq_now(state);
         ui_settle_receive_requests(opts, state);
         ui_settle_squelch(opts, state, 0);
         /* What the settle put back is no command's: counted before the command runs, so a load it adopts is not
-           taken for undone by it (issue #1024). */
-        cfg_note_put_backs_since(state, &put_backs_seen);
+           taken for undone by it (issue #1024). It may change the config a replay saves (issue #1027). */
+        cfg_settle_put_backs(opts, state, &put_backs_seen, settle_seq_before);
         struct dsd_app_command cmd;
         int have = 0;
         dsd_mutex_lock(&g_mu);
@@ -13695,9 +13954,10 @@ dsd_app_drain_cmds(dsd_opts* opts, dsd_state* state) {
         const int result = apply_cmd(opts, state, &cmd, &codes);
         dsd_engine_receiver_gate_hold(0);
         cfg_finish_config_command(state, &cmd, msg_seq_before);
-        cfg_note_put_backs_since(state, &put_backs_seen);
+        (void)cfg_note_put_backs_since(state, &put_backs_seen);
         ui_sync_analog_default_squelch(opts, state);
         ui_forget_saved_input_off_replay(opts, state);
+        (void)cfg_judge_saved_composition(opts, state, 1, msg_seq_before); /* published with the command */
 #ifdef DSD_NEO_TEST_HOOKS
         g_test_last_result = result;
 #endif
@@ -13739,6 +13999,11 @@ dsd_app_command_test_policy_guard_waits(void) {
 int
 dsd_app_command_test_last_failed(void) {
     return g_test_last_result == UI_CMD_APPLY_FAILED;
+}
+
+int
+dsd_app_command_test_last_completed(void) {
+    return g_test_last_result == UI_CMD_APPLY_COMPLETED;
 }
 
 int

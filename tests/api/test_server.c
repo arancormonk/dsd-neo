@@ -837,6 +837,23 @@ test_feed(void) {
         DSD_MEMSET(row, 0, sizeof *row);
     }
 
+    /* Issue #1036: a DMR call whose IDs could not be read is on the call feed while its voice is fresh, with no party's
+       text and the protocol for a headline. Its voice is marked before each publish, as the vocoder marks each frame. */
+    {
+        dsd_call_observation call = {.protocol = DSD_SYNC_DMR_BS_VOICE_POS, .slot = 0, .kind = DSD_CALL_KIND_VOICE};
+        call.observed_m = dsd_decode_now_mono_s();
+        assert(dsd_call_state_observe(state, &call, DSD_CALL_BOUNDARY_BEGIN) > 0);
+        int call_seen = 0;
+        for (int attempt = 0; attempt < 30 && !call_seen; attempt++) {
+            assert(dsd_call_state_update_media(state, 0U, 1, dsd_decode_now_mono_s()) == 1);
+            dsd_telemetry_publish_both_and_redraw(opts, state);
+            call_seen = await_line(c, "call", "\"protocol_label\":\"DMR\"", 100U);
+        }
+        assert(call_seen);
+        assert(strstr(g_line, "\"slot\":0,\"state\":2,\"name\":\"\",\"tg_text\":\"\",\"src_text\":\"\",") != NULL);
+        assert(dsd_call_state_end(state, 0U, dsd_decode_now_mono_s()) > 0);
+    }
+
     /* A one-shot get reads the cached record. */
     send_str(c, "{\"id\":2,\"cmd\":\"get\",\"what\":\"status\"}\n");
     assert(await_text(c, "{\"id\":2,\"ok\":true,\"what\":\"status\",\"data\":{\"type\":\"status\"", 3000U));

@@ -60,6 +60,12 @@ int dsd_decode_mode_from_cli_preset(char preset, dsdneoUserDecodeMode* out_mode)
  * @param state Decoder state.
  * @return 0 on success, -1 for invalid args or unsupported mode.
  */
+/**
+ * @brief Whether @p mode has a preset dsd_stage_decode_mode_preset() can apply: 0 for DSDCFG_MODE_UNSET and any value
+ * outside the enum, which staging refuses with nothing changed.
+ */
+int dsd_decode_mode_has_preset(dsdneoUserDecodeMode mode);
+
 int dsd_apply_decode_mode_preset(dsdneoUserDecodeMode mode, dsdDecodePresetProfile profile, dsd_opts* opts,
                                  dsd_state* state);
 

@@ -343,6 +343,12 @@ file other than the autosave file holds the autosave too: the rule does not comp
 config file; a config the control API's `config_apply` hands over that is refused before it changes anything holds
 nothing (it names no file), and the API's `config_metadata_set` does not release a hold.
 
+During an I/Q replay that keeps a receiver's IF audio `[input]` for its saves, the exit autosave is also held while the
+config the session would save is one a save refuses: the replay runs a width, mode or DSP bandwidth that `[input]`
+cannot carry (see `source = "ifaudio"`). This hold is its own: a load that applies does not release it, and a change
+that fits releases only it. At exit, with autosave on, the log says `NOTICE: Configuration not autosaved: the [input]
+this replay saves cannot carry the session's analog monitor (see the warning above), so <path> is left as it is.`
+
 A config loaded into a running session (terminal Config > Load, Qt, the API `config_apply`) cannot change what only
 startup sets: the frontend, `[trunk_scan] enabled`, `[trunking] chan_csv`, an Airspy input chosen over audio input, and
 under a running trunk scan its lists (`targets_csv`, `targets_csv_N`, `lists_off`), `idle_dwell_ms` and
@@ -357,6 +363,8 @@ all, and the status line gives the rule; a rule the session's own save already b
 keeps it or fixes it. The same rules refuse a channel-map or P25 band-plan import, the `-Y` scanner toggle and a
 RadioReference import while a trunk scan waits for the next start. A config whose new input does not start is rolled
 back to the input that ran, and like a refused one ("Config not applied") it leaves nothing waiting for the next start.
+The device error such a failed open reports does not end the session with exit status 1 once an input opens again (the
+input put back, or a later one); a receiver that ended or a stream that failed still does.
 A value waiting for the next start, an earlier config's or this config's own, that would then sit beside something the
 session keeps (the scanner, a paused `-Y` scan, a band plan) in a way the next start refuses is dropped, and the status
 line and log say so. Two startup refusals are not checked here, because the saved config alone cannot tell: a trunk
@@ -367,7 +375,8 @@ A config loaded while a radio runs (an RTL-SDR, rtl_tcp, Airspy or SoapySDR devi
 `[input]` selects Pulse, file, TCP or UDP audio is not applied at all, since a loaded config never switches the input
 type: the status line says `Refused: this config selects Pulse audio while the radio runs; use Switch source, or stop
 the receiver first`, and the receiver and any I/Q capture run on untouched. Open that input with Switch source, or
-stop the receiver, then load the config. An `[input]` for the running radio applies live (an RTL-SDR source without
+stop the receiver, then load the config. A receiver's IF audio input is the exception: running or stopped, its own
+rule answers (`Refused: IF audio settings change only at a restart`, see `source = "ifaudio"` below). An `[input]` for the running radio applies live (an RTL-SDR source without
 `rtl_freq` applies its settings only), and one naming another radio input reopens the receiver on it.
 
 An I/Q stream input (`source = "iqtcp"` or `"iqudp"`, or `-i iqtcp:` / `-i iqudp:`) decodes the one channel another
@@ -470,7 +479,13 @@ Once the session leaves the replay, it saves the input it runs again; the RTL-SD
 keeps saving the input it left. An input running a value its key cannot hold whole, such as a `-i` path over 1023
 bytes, has no `[input]` the replay could save: the row refuses to return to the replay from it, naming the key, and the
 input runs on. An `[input]` no config can start (a file input whose `file_path` is an `iqreplay:...`
-spec) is never kept for a save, and `--validate-config` reports such a `file_path` as an error. A bare `-i tcp` or
+spec) is never kept for a save, and `--validate-config` reports such a `file_path` as an error. A config patch that
+would leave the saved `[input]` one no config can start (a sourceless `file_path = "IFAUDIO"` over a saved file input,
+or `source = "file"` over a saved Pulse input that kept such a `file_path`) is refused whole before any of it applies,
+naming the reason (`Config not applied: [input] file_path is an IF audio input ...`); so is one that would make a
+refused `rtl_serial` or `airspy_serial` the device the saved `[input]` opens (`source = "rtl"` over a saved file input
+that held a refused serial, or a sourceless refused `airspy_serial` over a saved Airspy). A serial refused already
+stays through a patch that does not touch it, and a patch that names its own device replaces the replay. A bare `-i tcp` or
 `-i udp` is saved as the `tcp` or `udp` source it opens (the session's endpoint, `localhost:7355` or `127.0.0.1:7355` by
 default).
 
@@ -988,9 +1003,11 @@ Output format:
   the same way. An NFM or AM monitor
   wider than the channel the IF carries at 48 kHz (a 6 kHz IF carries 10 kHz) is an error for `--validate-config` and
   stops the start the same way where the width is certain from the config alone: an explicit width, the AM default,
-  and the filtered 16 kHz NFM default at a planned DSP rate of 20 kHz and up. Limits: `--validate-config` does not read
-  the environment, so it judges as if `DSD_NEO_CHANNEL_LPF` were unset; and below a 20 kHz rate an older filter (or
-  none) runs the NFM default. In both cases the open checks the width and refuses the start. `rtl_bw_khz`, the
+  the filtered 16 kHz NFM default at a planned DSP rate of 20 kHz and up, and below that rate an NFM default that
+  neither the older filter nor none can fit (a 6 kHz IF at a 16 kHz DSP bandwidth: 13.2 kHz filtered, 16 kHz
+  unfiltered). Limits: `--validate-config` does not read the environment, so it judges as if `DSD_NEO_CHANNEL_LPF` were
+  unset; and below a 20 kHz rate a default one of the two fits is left to the open, as `DSD_NEO_CHANNEL_LPF` decides
+  which runs. In both cases the open checks the width and refuses the start. `rtl_bw_khz`, the
   squelch keys and `rtl_volume` apply as on any radio input; `rtl_gain`, `rtl_ppm`, `auto_ppm` and `rtl_freq` are not
   used (the receiver runs the radio), and `--validate-config` warns about each. Like an I/Q stream it cannot run
   beside `[trunking] enabled`, `[trunking] scanner` or `[trunk_scan] enabled`, and a `file_path` that holds an
@@ -998,8 +1015,18 @@ Output format:
   settings, and no gain, PPM or frequency key; a save whose `if_freq` builds no spec, whose `if_hz` the sound card's
   48 kHz cannot convert, or whose IF lane or orientation is no value the config can hold, leaves the file as it was. An `[input]` of
   this source whose keys build no spec, or whose `if_hz` the sound card's 48 kHz cannot convert, which a replay
-  overrode at the start, is not kept for the session's save; the replay saves a loaded IF `[input]` as it is otherwise,
-  and does not check it again against a mode or width the replay changed (a limit: the next start checks it). A build
+  overrode at the start, is not kept for the session's save; the replay saves a loaded IF `[input]` as it is otherwise.
+  The replay can run a mode, width or DSP bandwidth that `[input]` cannot carry (its IF band, or a width the rate its
+  `rtl_bw_khz` plans cannot filter, an `[analog]` reset to the default included); nothing is refused for it, but while
+  the config the session would save is one a save refuses, the status line says `Exit autosave held: the replay's
+  saved IF input cannot carry the analog width (see log)` (or adds `; exit autosave held: ...` to the change's own
+  message, a receiver's `Refused: ...` included), the exit autosave writes nothing and Save and Save as refuse it. A
+  change that makes it whole again (a width that fits, a mode with no analog monitor, an `[input]` that replaces the IF
+  one) says `Exit autosave resumes: the saved config can be written again` (or adds `; exit autosave resumes`), or,
+  while a config load that did not apply still holds the exit autosave, `; the config saves again (exit autosave still
+  held, see log)`. A start already in that state (a
+  digital IF config with an unused 25 kHz width replayed with `-fA`) is held from the start and logs it, also with
+  `--frontend none`; a frontend says so at once. A save of such a config is refused outside a replay too (issue #1027). A build
   whose audio backend is AAudio or none, or without the radio pipeline, refuses the source at startup with exit status
   1.
   - IF audio settings change only at a restart; a live load that would change them is refused. A config loaded into a
@@ -1012,7 +1039,14 @@ Output format:
     IF settings match the running ones applies, and so do settings that apply to the running chain without a reopen:
     the squelch keys, and an analog width the running IF band carries. A width it cannot carry is refused whole before
     any section applies, an `[analog]` section without the width included (it resets the width to the default). While
-    another input runs, a config that selects the IF audio input is refused the same way. The message says to restart
+    the IF audio input is selected but stopped, every width is held to that band at the rate the input is planned to,
+    as the RTL-SDR row that reopens it holds it: a config load, the NFM and AM width commands (a reset to the default
+    included), Analog entered with no width, and a DSP bandwidth change are refused before anything is stored, and a
+    bandwidth change whose reopen fails puts the bandwidth back. A config naming another input (`source = "pulse"`,
+    say) gets this restart rule, running or stopped, never "stop the receiver first". While
+    another input runs, a config that selects the IF audio input is refused the same way: its own `if_hz`, or the
+    next start's 12 kHz default when it names none (never an I/Q replay's `--if-hz`), is checked first, then the
+    restart rule answers, ahead of a scan's "stop the scan first". The message says to restart
     dsd-neo with the config; the Input menu's switches are not config loads. A refused load holds the exit autosave, so
     the file just loaded is left as it is (issue #1024). While an I/Q replay runs,
     a live load that names an IF key is refused too, with or without `source = "ifaudio"`: the replay's session keeps

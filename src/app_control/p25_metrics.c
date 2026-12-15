@@ -6,6 +6,7 @@
 #include <dsd-neo/core/safe_api.h>
 #include <dsd-neo/core/state.h>
 #include <dsd-neo/core/synctype_ids.h>
+#include <dsd-neo/runtime/decode_clock.h>
 
 dsd_app_fec_ratio
 dsd_app_fec_ratio_make(uint64_t ok, uint64_t err) {
@@ -50,7 +51,7 @@ dsd_app_p25p2_voice_avg_errs(const dsd_state* state, int slot) {
 }
 
 static void
-p25_quality_slot(const dsd_state* state, dsd_app_p25_quality* out, int slot) {
+p25_quality_slot(const dsd_state* state, dsd_app_p25_quality* out, int slot, double now_m) {
     dsd_call_snapshot call;
     if (dsd_call_state_get(state, (uint8_t)slot, &call) <= 0 || call.phase != DSD_CALL_PHASE_ACTIVE) {
         return;
@@ -59,7 +60,10 @@ p25_quality_slot(const dsd_state* state, dsd_app_p25_quality* out, int slot) {
         out->p1_voice = dsd_app_p25p1_voice_avg_errs(state);
     } else if (DSD_SYNC_IS_P25P2(call.protocol)) {
         out->p2_voice[slot] = dsd_app_p25p2_voice_avg_errs(state, slot);
-    } else if (!DSD_SYNC_IS_P25(call.protocol) && call.protocol != DSD_SYNC_NONE && call.media_active) {
+    } else if (!DSD_SYNC_IS_P25(call.protocol) && call.protocol != DSD_SYNC_NONE && call.media_active
+               && dsd_call_snapshot_anonymous_voice(&call, now_m) >= 0) {
+        /* A DMR call whose IDs could not be read is read only while the call view shows it: its voice going stale
+           leaves its epoch open with media_active set, and its last errors would otherwise headline nothing. */
         out->last_frame[slot].valid = 1;
         out->last_frame[slot].errs = slot == 0 ? state->errs : state->errsR;
         out->last_frame[slot].errs2 = slot == 0 ? state->errs2 : state->errs2R;
@@ -69,6 +73,11 @@ p25_quality_slot(const dsd_state* state, dsd_app_p25_quality* out, int slot) {
 
 void
 dsd_app_p25_quality_from_state(const dsd_state* state, dsd_app_p25_quality* out) {
+    dsd_app_p25_quality_from_state_at(state, dsd_decode_now_mono_s(), out);
+}
+
+void
+dsd_app_p25_quality_from_state_at(const dsd_state* state, double now_m, dsd_app_p25_quality* out) {
     if (!out) {
         return;
     }
@@ -83,6 +92,6 @@ dsd_app_p25_quality_from_state(const dsd_state* state, dsd_app_p25_quality* out)
         (uint64_t)state->p25_p2_rs_facch_err + state->p25_p2_rs_sacch_err + state->p25_p2_rs_ess_err);
     out->valid = out->cc_fec.valid || out->voice_fec.valid || out->rs.valid;
     for (int slot = 0; slot < 2; ++slot) {
-        p25_quality_slot(state, out, slot);
+        p25_quality_slot(state, out, slot, now_m);
     }
 }

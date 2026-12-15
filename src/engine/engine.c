@@ -364,11 +364,12 @@ set_underscores(char* buf, size_t count) {
 }
 
 /* The exit autosave (issue #1024): with @p run_processed 0 (a session that ended before it processed its input: a
-   start that failed, a Stop during the start) or while a config file load has not applied
-   (dsd_config_load_guard_held()), it writes nothing and says so, so the file the session loaded, or the file a load
-   refused, is left as it is. */
+   start that failed, a Stop during the start), while a config file load has not applied
+   (dsd_config_load_guard_held()), or while an I/Q replay's kept [input] cannot carry the session's analog monitor
+   (dsd_state::config_composition, issue #1027), it writes nothing and says so, so the file the session loaded, or the
+   file a load refused, is left as it is. Each hold is its own: one lifting leaves the others. */
 static void
-autosave_user_config(const dsd_opts* opts, const dsd_state* state, int run_processed) {
+autosave_user_config(const dsd_opts* opts, dsd_state* state, int run_processed) {
     if (!opts || !state) {
         return;
     }
@@ -392,6 +393,22 @@ autosave_user_config(const dsd_opts* opts, const dsd_state* state, int run_proce
     }
     if (dsd_config_load_guard_held()) {
         LOG_INFO("NOTICE: Configuration not autosaved: a config load did not apply, so %s is left as it is.\n", path);
+        return;
+    }
+    if (state->config_composition == DSD_CONFIG_COMPOSITION_UNJUDGED) {
+        /* A judgement that ran out of memory left it unjudged (issue #1027): judged now, before anything is written. */
+        (void)dsd_config_composition_judge(opts, state, NULL, 0U);
+    }
+    if (state->config_composition == DSD_CONFIG_COMPOSITION_UNJUDGED) {
+        LOG_WARN("WARNING: Configuration not autosaved: whether the config this session would save can be saved could "
+                 "not be judged (out of memory), so %s is left as it is.\n",
+                 path);
+        return;
+    }
+    if (state->config_composition == DSD_CONFIG_COMPOSITION_HELD) {
+        LOG_INFO("NOTICE: Configuration not autosaved: the [input] this replay saves cannot carry the session's analog "
+                 "monitor (see the warning above), so %s is left as it is.\n",
+                 path);
         return;
     }
     /* A path naming a DSD_NEO_ variable, however it was set (the start, a live load, Save As, the API, the default):
@@ -795,7 +812,7 @@ dsd_engine_setup_parse_tcp_input(dsd_opts* opts, dsd_state* state) {
             continue;
         }
         const int code = dsd_socket_get_error();
-        dsd_input_failure_report(dsd_input_failure_classify_socket(code), code);
+        dsd_input_failure_report_open(dsd_input_failure_classify_socket(code), code);
         LOG_ERROR("TCP Connection Failure.\n");
         return -1;
     }
@@ -5926,6 +5943,19 @@ dsd_engine_decode_clock_leave_replay(dsd_opts* opts, dsd_state* state) {
     dsd_state_rebase_decode_timestamps(opts, state);
 }
 
+/* Whether the session's input failure turns the run's normal end into a failure exit: a receiver that failed, an I/Q
+   replay whose capture could not be read (the replay reader latches a file failure, then ends the stream like its
+   EOF), or a stream that stopped on a configuration it could not run (a restored rate that cannot run the analog
+   filter: a CONFIGURATION failure that is not an open's, issue #1027 B24). */
+static int
+engine_input_failure_fails_run(const dsd_opts* opts) {
+    dsd_input_failure_record failure;
+    dsd_input_failure_get_record(&failure);
+    return failure.kind == DSD_INPUT_FAILURE_DEVICE
+           || (failure.kind == DSD_INPUT_FAILURE_FILE && opts->iq_replay_requested)
+           || (failure.kind == DSD_INPUT_FAILURE_CONFIGURATION && !failure.open_failure);
+}
+
 /* What a run starts from, before anything of it runs: no input failure, nothing processed, no Signal search visit, no
    earlier session's manual tune, fresh filters and FEC tables. */
 static void
@@ -5998,6 +6028,10 @@ engine_run_session(dsd_opts* opts, dsd_state* state, const dsd_engine_lifecycle_
         rc = 1;
         goto ENGINE_OUT;
     }
+    /* Whether the config a replay's session would save can be saved (issue #1027), judged once the setup resolved the
+       input (an embedder's replay gets its radio input type there), before anything is decoded and whether or not a
+       frontend drains commands: a start that cannot is held from here. */
+    dsd_config_composition_judge_start(opts, state);
     if (!early_exit) {
         if (dsd_engine_run_dispatch_mode(opts, state, hooks, &lifecycle_started) != 0) {
             rc = 1;
@@ -6028,12 +6062,7 @@ ENGINE_OUT:
     /* The stream has stopped: the next session's decode time is the system's again. */
     dsd_engine_decode_clock_leave_replay(opts, state);
     dsd_engine_set_decoder_thread(0);
-    dsd_input_failure failure;
-    dsd_input_failure_get(&failure);
-    /* A receiver that failed, or an I/Q replay whose capture could not be read (the replay reader latches a file
-       failure, then ends the stream like its EOF), turns the normal end into a failure exit. */
-    if (failure.kind == DSD_INPUT_FAILURE_DEVICE
-        || (failure.kind == DSD_INPUT_FAILURE_FILE && opts->iq_replay_requested)) {
+    if (engine_input_failure_fails_run(opts)) {
         rc = 1;
     }
     return rc;

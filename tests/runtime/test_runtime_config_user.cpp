@@ -3851,6 +3851,336 @@ test_if_audio_retained_merge(void) {
     return rc;
 }
 
+/* Issue #1027: each arm of an [input] no config can start gives its reason; a startable one gives none. */
+static int
+test_input_unstartable_reasons(void) {
+    static const struct {
+        const char* label;
+        dsdneoUserInputSource source;
+        const char* file_path;
+        const char* iq_rate;
+        uint32_t if_hz;
+        int if_key_outside;
+        const char* want; /* NULL: startable */
+    } k_rows[] = {
+        {"file a.wav", DSDCFG_INPUT_FILE, "a.wav", "", 0U, 0, nullptr},
+        {"file IFAUDIO", DSDCFG_INPUT_FILE, "IFAUDIO", "", 0U, 0, "file_path is an IF audio input"},
+        {"file iqreplay", DSDCFG_INPUT_FILE, "iqreplay:cap.cu8", "", 0U, 0, "file_path is an I/Q replay"},
+        {"iqtcp no rate", DSDCFG_INPUT_IQTCP, "", "", 0U, 0, "RATE is empty"},
+        {"iqtcp above the ceiling", DSDCFG_INPUT_IQTCP, "", "100M", 0U, 0, "is above"},
+        {"iqtcp 240k", DSDCFG_INPUT_IQTCP, "", "240k", 0U, 0, nullptr},
+        {"ifaudio 23 kHz", DSDCFG_INPUT_IFAUDIO, "", "", 23000U, 0, "cannot be converted"},
+        {"ifaudio 12 kHz", DSDCFG_INPUT_IFAUDIO, "", "", 12000U, 0, nullptr},
+        {"IF key on a pulse source", DSDCFG_INPUT_PULSE, "", "", 0U, 1, "if_channel needs source = \"ifaudio\""},
+    };
+
+    int rc = 0;
+    static dsdneoUserConfig cfg;
+    for (const auto& row : k_rows) {
+        dsd_user_config_init(&cfg);
+        cfg.has_input = 1;
+        cfg.input_source = row.source;
+        DSD_SNPRINTF(cfg.file_path, sizeof cfg.file_path, "%s", row.file_path);
+        DSD_SNPRINTF(cfg.iq_host, sizeof cfg.iq_host, "%s", "127.0.0.1");
+        cfg.iq_port = 1234;
+        DSD_SNPRINTF(cfg.iq_rate, sizeof cfg.iq_rate, "%s", row.iq_rate);
+        DSD_SNPRINTF(cfg.iq_format, sizeof cfg.iq_format, "%s", "cs16");
+        DSD_SNPRINTF(cfg.if_device, sizeof cfg.if_device, "%s", "Receiver");
+        DSD_SNPRINTF(cfg.if_freq, sizeof cfg.if_freq, "%s", "851.375M");
+        if (row.if_hz != 0U) {
+            cfg.if_settings.if_hz = row.if_hz;
+            cfg.if_hz_is_set = 1;
+        }
+        if (row.if_key_outside) {
+            cfg.if_settings.lane = DSD_REAL_IF_SETTINGS_LANE_RIGHT;
+            cfg.if_channel_is_set = 1;
+        }
+        char why[256];
+        const char* reason = dsd_user_config_input_unstartable_reason(&cfg, why, sizeof why);
+        const bool ok = row.want == nullptr ? reason == nullptr : reason != nullptr && strstr(reason, row.want);
+        if (!ok) {
+            DSD_FPRINTF(stderr, "FAIL: unstartable reason, %s: got \"%s\", want \"%s\"\n", row.label,
+                        reason ? reason : "(none)", row.want ? row.want : "(none)");
+            rc |= 1;
+        }
+    }
+    return rc;
+}
+
+/* Issue #1027 (D6): the checked retain and merge say whether they kept the [input]. One no config can start is not
+   kept, and the copy held stays; so is a merge that would make an invalid device selector the one the saved [input]
+   opens (B26): a refused rtl_serial a file input held, activated by source = "rtl", and a refused airspy_serial over a
+   valid Airspy. A selector refused already stays through a patch that does not touch it. */
+static int
+test_retained_input_checked(void) {
+    std::unique_ptr<dsd_state, decltype(&free)> state_heap(static_cast<dsd_state*>(calloc(1, sizeof(dsd_state))),
+                                                           &free);
+    if (!state_heap) {
+        return 1;
+    }
+    dsd_state& state = *state_heap;
+    static dsdneoUserConfig held;
+    static dsdneoUserConfig patch;
+    char why[256];
+    int rc = 0;
+    auto expect = [&rc](const char* label, bool ok) {
+        if (!ok) {
+            DSD_FPRINTF(stderr, "FAIL: checked retain: %s\n", label);
+            rc |= 1;
+        }
+    };
+
+    dsd_user_config_init(&held);
+    held.has_input = 1;
+    held.input_source = DSDCFG_INPUT_FILE;
+    DSD_SNPRINTF(held.file_path, sizeof held.file_path, "%s", "a.wav");
+    /* The third result: no state to keep it in reads as out of memory, never as an [input] that cannot start. */
+    expect("no state: the checked retain says out of memory",
+           dsd_user_config_retain_input_checked(nullptr, &held, why, sizeof why) == DSD_RETAIN_INPUT_NOMEM);
+    expect("no state: the checked merge says out of memory",
+           dsd_user_config_merge_retained_input_checked(nullptr, &held, why, sizeof why) == DSD_RETAIN_INPUT_NOMEM);
+    expect("a file input is kept",
+           dsd_user_config_retain_input_checked(&state, &held, why, sizeof why) == DSD_RETAIN_INPUT_KEPT);
+    patch = held;
+    DSD_SNPRINTF(patch.file_path, sizeof patch.file_path, "%s", "IFAUDIO");
+    expect("a whole [input] no config can start is not kept",
+           dsd_user_config_retain_input_checked(&state, &patch, why, sizeof why) == DSD_RETAIN_INPUT_NOT_STARTABLE
+               && strstr(why, "file_path") != nullptr && strcmp(retained_of(&state)->file_path, "a.wav") == 0);
+
+    dsd_user_config_init(&patch);
+    patch.has_input = 1;
+    DSD_SNPRINTF(patch.file_path, sizeof patch.file_path, "%s", "IFAUDIO");
+    expect("a sourceless file_path naming an input is not merged",
+           dsd_user_config_merge_retained_input_checked(&state, &patch, why, sizeof why)
+                   == DSD_RETAIN_INPUT_NOT_STARTABLE
+               && strcmp(retained_of(&state)->file_path, "a.wav") == 0);
+    dsd_user_config_init(&patch);
+    patch.has_input = 1;
+    patch.input_warn_db = -20.0;
+    patch.input_warn_db_is_set = 1;
+    expect("a warning level merges",
+           dsd_user_config_merge_retained_input_checked(&state, &patch, why, sizeof why) == DSD_RETAIN_INPUT_KEPT
+               && retained_of(&state)->input_warn_db_is_set);
+
+    /* B26: a file input holding a tuned RTL-SDR's keys with a refused serial, then source = "rtl" with no serial. */
+    held.input_source = DSDCFG_INPUT_FILE;
+    DSD_SNPRINTF(held.rtl_freq, sizeof held.rtl_freq, "%s", "851.375M");
+    DSD_SNPRINTF(held.rtl_serial, sizeof held.rtl_serial, "%s", "x");
+    held.rtl_serial_is_set = 1;
+    held.rtl_serial_invalid = 1;
+    expect("a file input with a dormant refused serial is kept",
+           dsd_user_config_retain_input_checked(&state, &held, why, sizeof why) == DSD_RETAIN_INPUT_KEPT);
+    dsd_user_config_init(&patch);
+    patch.has_input = 1;
+    patch.input_source = DSDCFG_INPUT_RTL;
+    expect("source = rtl activating the refused serial is not merged",
+           dsd_user_config_merge_retained_input_checked(&state, &patch, why, sizeof why)
+                   == DSD_RETAIN_INPUT_NOT_STARTABLE
+               && strstr(why, "rtl_serial") != nullptr && retained_of(&state)->input_source == DSDCFG_INPUT_FILE);
+
+    /* A refused serial the RTL-SDR [input] held as loaded stays through a tuning patch. */
+    held.input_source = DSDCFG_INPUT_RTL;
+    expect("an RTL-SDR input with a refused serial is kept",
+           dsd_user_config_retain_input_checked(&state, &held, why, sizeof why) == DSD_RETAIN_INPUT_KEPT);
+    dsd_user_config_init(&patch);
+    patch.has_input = 1;
+    patch.rtl_gain = 20;
+    patch.rtl_gain_is_set = 1;
+    expect("a tuning patch keeps the refused serial",
+           dsd_user_config_merge_retained_input_checked(&state, &patch, why, sizeof why) == DSD_RETAIN_INPUT_KEPT
+               && retained_of(&state)->rtl_serial_invalid == 1 && retained_of(&state)->rtl_gain == 20);
+
+    /* A sourceless refused airspy_serial over a valid Airspy. */
+    dsd_user_config_init(&held);
+    held.has_input = 1;
+    held.input_source = DSDCFG_INPUT_AIRSPY;
+    expect("a valid Airspy input is kept",
+           dsd_user_config_retain_input_checked(&state, &held, why, sizeof why) == DSD_RETAIN_INPUT_KEPT);
+    dsd_user_config_init(&patch);
+    patch.has_input = 1;
+    patch.airspy_invalid = 1;
+    expect("a refused airspy_serial is not merged",
+           dsd_user_config_merge_retained_input_checked(&state, &patch, why, sizeof why)
+                   == DSD_RETAIN_INPUT_NOT_STARTABLE
+               && strstr(why, "airspy") != nullptr && retained_of(&state)->airspy_invalid == 0);
+    /* A sourceless gain no Airspy takes, over a valid serial: the refusal names the gain, not the serial. */
+    dsd_user_config_init(&patch);
+    patch.has_input = 1;
+    patch.airspy = held.airspy;
+    patch.airspy.lna_gain = 99;
+    expect("an invalid Airspy gain is not merged, and names the gain",
+           dsd_user_config_merge_retained_input_checked(&state, &patch, why, sizeof why)
+                   == DSD_RETAIN_INPUT_NOT_STARTABLE
+               && strstr(why, "airspy_lna_gain") != nullptr && strstr(why, "airspy_serial") == nullptr
+               && retained_of(&state)->airspy.lna_gain == held.airspy.lna_gain);
+    patch.airspy = held.airspy;
+    patch.airspy.sample_rate = 1000U;
+    expect("an invalid Airspy rate is not merged, and names the rate",
+           dsd_user_config_merge_retained_input_checked(&state, &patch, why, sizeof why)
+                   == DSD_RETAIN_INPUT_NOT_STARTABLE
+               && strstr(why, "airspy_sample_rate") != nullptr && strstr(why, "airspy_serial") == nullptr);
+
+    /* A serial refused already (airspy_invalid) masks no setting a patch makes invalid: a sourceless gain no Airspy
+       takes is still refused, by its key. */
+    held.airspy_invalid = 1;
+    expect("an Airspy input with a refused serial is kept",
+           dsd_user_config_retain_input_checked(&state, &held, why, sizeof why) == DSD_RETAIN_INPUT_KEPT);
+    dsd_user_config_init(&patch);
+    patch.has_input = 1;
+    patch.airspy = held.airspy;
+    patch.airspy.lna_gain = 99;
+    expect("an invalid gain over a refused serial is not merged, and names the gain",
+           dsd_user_config_merge_retained_input_checked(&state, &patch, why, sizeof why)
+                   == DSD_RETAIN_INPUT_NOT_STARTABLE
+               && strstr(why, "airspy_lna_gain") != nullptr
+               && retained_of(&state)->airspy.lna_gain == held.airspy.lna_gain);
+    /* ... and so are serial bytes no Airspy takes, which the writer could not write either. */
+    patch.airspy = held.airspy;
+    DSD_SNPRINTF(patch.airspy.serial, sizeof patch.airspy.serial, "%s", "bad");
+    expect("malformed serial bytes over a refused serial are not merged",
+           dsd_user_config_merge_retained_input_checked(&state, &patch, why, sizeof why)
+                   == DSD_RETAIN_INPUT_NOT_STARTABLE
+               && strstr(why, "airspy_serial") != nullptr && retained_of(&state)->airspy.serial[0] == '\0');
+    /* A valid gain over the refused serial merges, and the refusal stays. */
+    patch.airspy = held.airspy;
+    patch.airspy.lna_gain = 3;
+    expect("a valid gain over a refused serial merges and keeps the refusal",
+           dsd_user_config_merge_retained_input_checked(&state, &patch, why, sizeof why) == DSD_RETAIN_INPUT_KEPT
+               && retained_of(&state)->airspy.lna_gain == 3 && retained_of(&state)->airspy_invalid == 1);
+    held.airspy_invalid = 0;
+
+    /* With no [input] retained yet, the checked merge keeps none whose refused selector it would make active. */
+    {
+        std::unique_ptr<dsd_state, decltype(&free)> fresh_heap(static_cast<dsd_state*>(calloc(1, sizeof(dsd_state))),
+                                                               &free);
+        if (fresh_heap) {
+            dsd_user_config_init(&patch);
+            patch.has_input = 1;
+            patch.input_source = DSDCFG_INPUT_RTL;
+            DSD_SNPRINTF(patch.rtl_freq, sizeof patch.rtl_freq, "%s", "851.375M");
+            DSD_SNPRINTF(patch.rtl_serial, sizeof patch.rtl_serial, "%s", ":");
+            patch.rtl_serial_is_set = 1;
+            patch.rtl_serial_invalid = 1;
+            expect("a first checked merge with an active refused serial is not kept",
+                   dsd_user_config_merge_retained_input_checked(fresh_heap.get(), &patch, why, sizeof why)
+                           == DSD_RETAIN_INPUT_NOT_STARTABLE
+                       && strstr(why, "rtl_serial") != nullptr && retained_of(fresh_heap.get())->has_input == 0);
+            dsd_state_ext_free_all(fresh_heap.get());
+        } else {
+            rc |= 1;
+        }
+    }
+
+    /* An RTL-SDR [input] with no rtl_freq opens no device, so its refused serial is dormant: a sourceless patch that
+       gives it a frequency makes it the one the saved [input] opens, and is refused; a patch that leaves it with no
+       frequency keeps it dormant, and merges. */
+    dsd_user_config_init(&held);
+    held.has_input = 1;
+    held.input_source = DSDCFG_INPUT_RTL;
+    DSD_SNPRINTF(held.rtl_serial, sizeof held.rtl_serial, "%s", ":");
+    held.rtl_serial_is_set = 1;
+    held.rtl_serial_invalid = 1;
+    expect("an RTL-SDR input with no frequency and a refused serial is kept",
+           dsd_user_config_retain_input_checked(&state, &held, why, sizeof why) == DSD_RETAIN_INPUT_KEPT);
+    dsd_user_config_init(&patch);
+    patch.has_input = 1;
+    DSD_SNPRINTF(patch.rtl_freq, sizeof patch.rtl_freq, "%s", "851.375M");
+    expect("a frequency activating the dormant refused serial is not merged",
+           dsd_user_config_merge_retained_input_checked(&state, &patch, why, sizeof why)
+                   == DSD_RETAIN_INPUT_NOT_STARTABLE
+               && strstr(why, "rtl_serial") != nullptr && retained_of(&state)->rtl_freq[0] == '\0');
+    dsd_user_config_init(&held);
+    held.has_input = 1;
+    held.input_source = DSDCFG_INPUT_FILE;
+    DSD_SNPRINTF(held.file_path, sizeof held.file_path, "%s", "a.wav");
+    DSD_SNPRINTF(held.rtl_serial, sizeof held.rtl_serial, "%s", ":");
+    held.rtl_serial_is_set = 1;
+    held.rtl_serial_invalid = 1;
+    expect("a file input with a refused serial and no frequency is kept",
+           dsd_user_config_retain_input_checked(&state, &held, why, sizeof why) == DSD_RETAIN_INPUT_KEPT);
+    dsd_user_config_init(&patch);
+    patch.has_input = 1;
+    patch.input_source = DSDCFG_INPUT_RTL;
+    expect("source = rtl with no frequency leaves the refused serial dormant, and merges",
+           dsd_user_config_merge_retained_input_checked(&state, &patch, why, sizeof why) == DSD_RETAIN_INPUT_KEPT
+               && retained_of(&state)->input_source == DSDCFG_INPUT_RTL);
+    dsd_state_ext_free_all(&state);
+    return rc;
+}
+
+/* Issue #1027 (D16): the composed IF validator a save and a replay's dry run share refuses an IF audio [input]'s analog
+   monitor for its band and for a width its planned rate cannot realize (NFM 12.5 kHz fits a 12 kHz IF's 20 kHz band
+   but not a 12 kHz rate); the save refuses the same, leaving no file; a fitting width passes both. */
+static int
+test_if_monitor_validator_and_save(void) {
+    static dsdneoUserConfig cfg;
+    dsd_user_config_init(&cfg);
+    cfg.has_input = 1;
+    cfg.input_source = DSDCFG_INPUT_IFAUDIO;
+    DSD_SNPRINTF(cfg.if_device, sizeof cfg.if_device, "%s", "Receiver");
+    DSD_SNPRINTF(cfg.if_freq, sizeof cfg.if_freq, "%s", "851.375M");
+    cfg.if_device_is_set = cfg.if_freq_is_set = 1;
+    cfg.rtl_bw_khz = 12;
+    cfg.has_mode = 1;
+    cfg.decode_mode = DSDCFG_MODE_ANALOG;
+    cfg.has_analog = 1;
+    cfg.analog_nfm_bandwidth_hz = 12500;
+    char dir[DSD_TEST_PATH_MAX];
+    char path[DSD_TEST_PATH_MAX];
+    if (!dsd_test_mkdtemp(dir, sizeof dir, "dsdneo_if_monitor")
+        || dsd_test_path_join(path, sizeof path, dir, "c.ini") != 0) {
+        return 1;
+    }
+    int rc = 0;
+    char why[256];
+    if (!dsd_user_config_if_monitor_refused(&cfg, why, sizeof why)
+        || dsd_user_config_if_band_width_refused(&cfg, NULL, 0U) || dsd_user_config_save_atomic(path, &cfg) == 0) {
+        DSD_FPRINTF(stderr, "FAIL: NFM 12.5 kHz at a 12 kHz planned rate was not refused by the IF monitor check\n");
+        rc |= 1;
+    }
+    dsd_stat_t st;
+    if (dsd_stat_path(path, &st) == 0) {
+        DSD_FPRINTF(stderr, "FAIL: a refused save left a file\n");
+        rc |= 1;
+    }
+    cfg.analog_nfm_bandwidth_hz = 8000;
+    if (dsd_user_config_if_monitor_refused(&cfg, why, sizeof why) || dsd_user_config_save_atomic(path, &cfg) != 0) {
+        DSD_FPRINTF(stderr, "FAIL: NFM 8 kHz at a 12 kHz rate was refused\n");
+        rc |= 1;
+    }
+    /* With has_analog clear the save writes no [analog] (the start runs the default width): a width left in the field
+       is not the one judged. */
+    (void)dsd_remove_file(path);
+    cfg.has_analog = 0;
+    cfg.analog_nfm_bandwidth_hz = 12500;
+    if (dsd_user_config_if_monitor_refused(&cfg, why, sizeof why) || dsd_user_config_save_atomic(path, &cfg) != 0) {
+        DSD_FPRINTF(stderr, "FAIL: an unflagged NFM 12.5 kHz the save omits was refused\n");
+        rc |= 1;
+    }
+    (void)dsd_remove_file(path);
+    /* Below a 20 kHz rate the unset NFM default runs the older filter or none, as the environment says; neither fits a
+       6 kHz IF's 10 kHz band at a 16 kHz rate (13.2 kHz filtered, 16 kHz unfiltered), so the config is refused either
+       way. A 12 kHz IF's 20 kHz band takes both. */
+    cfg.has_analog = 0;
+    cfg.analog_nfm_bandwidth_hz = 0;
+    cfg.rtl_bw_khz = 16;
+    cfg.if_settings.if_hz = 6000U;
+    cfg.if_hz_is_set = 1;
+    if (!dsd_user_config_if_monitor_refused(&cfg, why, sizeof why) || dsd_user_config_save_atomic(path, &cfg) == 0) {
+        DSD_FPRINTF(stderr, "FAIL: the low-rate NFM default over a 6 kHz IF at 16 kHz was not refused\n");
+        rc |= 1;
+    }
+    (void)dsd_remove_file(path);
+    cfg.if_settings.if_hz = 12000U;
+    if (dsd_user_config_if_monitor_refused(&cfg, why, sizeof why) || dsd_user_config_save_atomic(path, &cfg) != 0) {
+        DSD_FPRINTF(stderr, "FAIL: the low-rate NFM default over a 12 kHz IF at 16 kHz was refused: %s\n", why);
+        rc |= 1;
+    }
+    (void)dsd_remove_file(path);
+    (void)dsd_test_rmdir(dir);
+    return rc;
+}
+
 /* Issue #743: --validate-config judges a raw I/Q stream [input] by the spec its keys build, an error on the key whose
    field the parser refuses, and on iq_rate for a rate no plan takes to the DSP target the config runs (TETRA's under
    decode = tetra); the tuner keys of the inputs DSD-neo tunes are warnings; a file_path naming a stream is an error. */
@@ -9745,6 +10075,9 @@ main(void) {
     rc |= test_if_audio_input_load_apply_snapshot();
     rc |= test_validate_if_audio_input();
     rc |= test_if_audio_retained_merge();
+    rc |= test_input_unstartable_reasons();
+    rc |= test_retained_input_checked();
+    rc |= test_if_monitor_validator_and_save();
     rc |= test_if_audio_values_held_at_the_boundaries();
     rc |= test_if_audio_save_refuses_a_monitor_wider_than_the_if();
     rc |= test_if_keys_need_their_source();

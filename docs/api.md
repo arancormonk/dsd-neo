@@ -249,7 +249,12 @@ slot with nothing to show is omitted. The fields are documented in
 alone; `tg_label` is the target's own label (a private call's: the other radio's),
 whatever `name` headlines. `protocol_label` is the protocol's display name (`TETRA`,
 `ProVoice`, `X2-TDMA`, `P25p2`, `DMR`, ...; empty for analog), what a client can
-headline a call no party named with. `analog_mode` is a conventional analog call's
+headline a call no party named with; a DMR call whose IDs could not be read is shown
+that way (`state` `2`, empty texts, `tg_id` `0`) while its voice is heard. The decision
+is made when a telemetry update is built: the first update more than half a second of
+decode time after the call's last voice frame reports it idle, and one after the call
+ended reports it idle at once. The `call` topic is rebuilt only while the decoder runs,
+so a stalled input leaves the last record in place. `analog_mode` is a conventional analog call's
 mode, as on its event row below (`nfm`, `am` or `unknown`); empty for any other call.
 An analog call with no service or channel name is named by its mode: `NFM`, `AM`, or
 `Analog` when the mode is unknown. `kind` is the call's `dsd_call_kind` (`0` unknown, `1` voice,

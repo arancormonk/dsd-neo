@@ -50,31 +50,67 @@ serial_valid(const char serial[17]) {
     return 1;
 }
 
-int
-dsd_airspy_config_valid(const dsd_airspy_config* c) {
-    return dsd_airspy_config_serial_valid(c) && dsd_airspy_config_settings_valid(c);
-}
-
-int
-dsd_airspy_config_serial_valid(const dsd_airspy_config* c) {
-    return c != NULL && serial_valid(c->serial);
-}
-
-int
-dsd_airspy_config_settings_valid(const dsd_airspy_config* c) {
-    if (!c || c->gain_mode < 0 || c->gain_mode > 2) {
-        return 0;
+uint32_t
+dsd_airspy_config_refused_keys(const dsd_airspy_config* c) {
+    if (!c) {
+        return 1U;
+    }
+    uint32_t refused = 0U;
+    if (!serial_valid(c->serial)) {
+        refused |= 1U;
+    }
+    if (c->gain_mode < 0 || c->gain_mode > 2) {
+        refused |= 1U << 1;
     }
     if (c->sample_rate && (c->sample_rate < 225000 || c->sample_rate > DSD_AIRSPY_MAX_RATE)) {
-        return 0;
+        refused |= 1U << 2;
     }
     for (size_t i = 0; i < sizeof integer_settings / sizeof integer_settings[0]; ++i) {
         const int value = *(const int*)((const char*)c + integer_settings[i].offset);
         if (value < 0 || value > integer_settings[i].maximum) {
-            return 0;
+            refused |= 1U << (3U + i);
         }
     }
-    return 1;
+    return refused;
+}
+
+const char*
+dsd_airspy_config_refused_key_name(uint32_t keys) {
+    if (keys & 1U) {
+        return "airspy_serial";
+    }
+    if (keys & (1U << 1)) {
+        return "airspy_gain_mode";
+    }
+    if (keys & (1U << 2)) {
+        return "airspy_sample_rate";
+    }
+    for (size_t i = 0; i < sizeof integer_settings / sizeof integer_settings[0]; ++i) {
+        if (keys & (1U << (3U + i))) {
+            return integer_settings[i].key;
+        }
+    }
+    return NULL;
+}
+
+const char*
+dsd_airspy_config_refused_key(const dsd_airspy_config* c) {
+    return dsd_airspy_config_refused_key_name(dsd_airspy_config_refused_keys(c));
+}
+
+int
+dsd_airspy_config_valid(const dsd_airspy_config* c) {
+    return dsd_airspy_config_refused_key(c) == NULL;
+}
+
+int
+dsd_airspy_config_serial_valid(const dsd_airspy_config* c) {
+    return c != NULL && (dsd_airspy_config_refused_keys(c) & 1U) == 0U;
+}
+
+int
+dsd_airspy_config_settings_valid(const dsd_airspy_config* c) {
+    return c != NULL && (dsd_airspy_config_refused_keys(c) & ~1U) == 0U;
 }
 
 static int

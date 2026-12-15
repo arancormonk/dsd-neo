@@ -693,15 +693,12 @@ class DecoderService : Service() {
         is CallHeadline.Protocol -> getString(R.string.notif_protocol_call, headline.label)
     }
 
-    /**
-     * What the call is beside its headline, as the Qt hero's subline tags it: a private call says so, and a TETRA call
-     * no party named says the identity did not decode.
-     */
-    private fun kindParts(call: SlotCall?): List<String> = when {
-        call == null -> emptyList()
-        call.isPrivate -> listOf(getString(R.string.notif_private))
-        call.identityNotDecoded -> listOf(getString(R.string.notif_identity_not_decoded))
-        else -> emptyList()
+    /** What the call is beside its headline ([SlotCall.kindTags]), worded. */
+    private fun kindParts(call: SlotCall?): List<String> = call?.kindTags.orEmpty().map {
+        when (it) {
+            CallKindTag.PRIVATE -> getString(R.string.notif_private)
+            CallKindTag.IDENTITY_NOT_DECODED -> getString(R.string.notif_identity_not_decoded)
+        }
     }
 
     /**
@@ -731,12 +728,18 @@ class DecoderService : Service() {
      * retune moves the centre out from under the call.
      */
     private fun frequencyPart(status: DecoderStatus, lead: SlotCall?): String? {
-        // hasContent, not LINE_ACTIVE: the lead slot stays ENDED for the hold that follows
-        // every transmission, and trunkTuned is still set for as much of it as the trunk
-        // state machine takes to hand the tuner back. Testing for ACTIVE alone made the
-        // body fall through to the branch below and label the control channel as where the
-        // receiver was, for three seconds after every call, while it was still parked on
-        // the voice channel.
+        // hasContent, not LINE_ACTIVE: a call eligible for the ENDED hold keeps the lead
+        // slot ENDED for the hold that follows its transmission, and trunkTuned is still set
+        // for as much of it as the trunk state machine takes to hand the tuner back. Testing
+        // for ACTIVE alone made the body fall through to the branch below and label the
+        // control channel as where the receiver was, for three seconds after every such
+        // call, while it was still parked on the voice channel. A DMR call no identity named
+        // has no hold: its lead goes with the publication that ends it or finds its voice
+        // stale, and this line reads Control at once. With the input stalled the record lets
+        // a lead go at its deadline whatever the receiver follows
+        // (dsd_app_notification_get_at()), and this line then reads Control though the
+        // receiver is still on the voice channel: a decided limit, as after a publish during
+        // DMR hangtime.
         if (lead != null && lead.hasContent && status.trunking && status.trunkTuned) {
             freqText(status.vcFreqHz)?.let { return it }
         }
@@ -752,27 +755,31 @@ class DecoderService : Service() {
     }
 
     /**
-     * `Encrypted`, plus `ALG xx` / `KID xxxx` once a crypto header has decoded.
+     * `Encrypted`, plus `ALG xx` and `KID xxxx`, each on its own condition.
      *
      * One helper for both renderers: written out twice, the expanded view had only the
      * bare `Encrypted` while the collapsed line carried the algorithm — so pulling the
      * notification open *removed* the one thing that tells AES from RC4 at a glance,
      * which is the whole reason the Qt panel formats it.
      *
-     * algid 0 is "encrypted, but no crypto header decoded yet"; the ENC word alone is the
-     * whole of what is known. Same rule the Qt panel applies.
+     * The two conditions are independent. `ALG xx` shows the algorithm in use where it is
+     * known ([SlotCall.shownAlg]), which needs no crypto header of the call's own (a forced
+     * algorithm shows too). `KID xxxx` shows a key ID only where the call's own messages
+     * named one ([SlotCall.shownKid], issue #995), with or without a known algorithm: an
+     * encrypted line with algid 0 and a named key reads `Encrypted · KID xxxx`. With
+     * neither, the ENC word alone is the whole of what is known. Same rule the Qt panel
+     * applies.
      */
     private fun cryptoParts(call: SlotCall?): List<String> {
         if (call == null || !call.enc) {
             return emptyList()
         }
-        if (call.algid == 0) {
-            return listOf(getString(R.string.notif_encrypted))
-        }
-        return listOf(
+        // The algorithm in use, and the key ID only where the call's own messages named one (issue #995), each on
+        // its own, as the Qt hero shows them.
+        return listOfNotNull(
             getString(R.string.notif_encrypted),
-            getString(R.string.notif_alg, "%02X".format(call.algid)),
-            getString(R.string.notif_kid, "%04X".format(call.kid))
+            call.shownAlg?.let { getString(R.string.notif_alg, "%02X".format(it)) },
+            call.shownKid?.let { getString(R.string.notif_kid, "%04X".format(it)) },
         )
     }
 
