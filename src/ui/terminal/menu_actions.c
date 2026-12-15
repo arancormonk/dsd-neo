@@ -65,13 +65,15 @@ ui_ctx_from_action(void* v) {
     return (UiCtx*)v;
 }
 
-/* The runtime config re-parsed after an edit; a refresh that cannot publish is said, since the config in force is still
-   the earlier one (issue #1037). */
-static void
+/* The runtime config re-parsed after an edit: 0, or -1 when it could not be published, which is said, since the config
+   in force is still the earlier one (issue #1037). */
+static int
 reparse_or_report(void) {
     if (env_reparse_runtime_cfg() != 0) {
-        ui_statusf("Not applied: the runtime config could not be published");
+        ui_statusf("Not applied (out of memory)");
+        return -1;
     }
+    return 0;
 }
 
 /* A session override (#782). A refused one is reported: the row would otherwise flip back with no word. */
@@ -657,7 +659,7 @@ act_deemph_cycle(void* v) {
         case DSD_NEO_DEEMPH_NFM: ui_env_override("DSD_NEO_DEEMPH", "nfm"); break;
         default: break;
     }
-    reparse_or_report();
+    (void)reparse_or_report();
 }
 
 void
@@ -1220,7 +1222,7 @@ act_window_freeze_toggle(void* v) {
     const dsdneoRuntimeConfig* cfg = dsd_neo_get_config();
     int on = (cfg && cfg->window_freeze_is_set) ? cfg->window_freeze : 0;
     ui_env_override("DSD_NEO_WINDOW_FREEZE", on ? "0" : "1");
-    reparse_or_report();
+    (void)reparse_or_report();
 }
 
 void
@@ -1229,7 +1231,7 @@ act_auto_ppm_freeze(void* v) {
     const dsdneoRuntimeConfig* cfg = dsd_neo_get_config();
     int on = (cfg && cfg->auto_ppm_freeze_enable) ? 1 : 0;
     ui_env_override("DSD_NEO_AUTO_PPM_FREEZE", on ? "0" : "1");
-    reparse_or_report();
+    (void)reparse_or_report();
 }
 
 void
@@ -1238,7 +1240,11 @@ act_tcp_waitall(void* v) {
     const dsdneoRuntimeConfig* cfg = dsd_neo_get_config();
     int on = (cfg && cfg->tcp_waitall_enable) ? 1 : 0;
     ui_env_override("DSD_NEO_TCP_WAITALL", on ? "0" : "1");
-    reparse_or_report();
+    /* A restart re-reads the environment itself, so after a failed publication it would apply what was said not to be
+       (and stop an I/Q capture for it). */
+    if (reparse_or_report() != 0) {
+        return;
+    }
     if (c && c->opts && c->opts->audio_in_type == AUDIO_IN_RTL) {
         (void)dsd_app_command_action(DSD_APP_CMD_RTL_RESTART);
     }
@@ -1250,7 +1256,7 @@ act_rt_sched(void* v) {
     const dsdneoRuntimeConfig* cfg = dsd_neo_get_config();
     int on = (cfg && cfg->rt_sched_enable) ? 1 : 0;
     ui_env_override("DSD_NEO_RT_SCHED", on ? "0" : "1");
-    reparse_or_report();
+    (void)reparse_or_report();
 }
 
 void
@@ -2140,7 +2146,7 @@ rtl_toggle_tuner_autogain(void* v) {
         const dsdneoRuntimeConfig* cfg = dsd_neo_get_config();
         int on = (cfg && cfg->tuner_autogain_enable) ? 1 : 0;
         ui_env_override("DSD_NEO_TUNER_AUTOGAIN", on ? "0" : "1");
-        reparse_or_report();
+        (void)reparse_or_report();
     }
 }
 

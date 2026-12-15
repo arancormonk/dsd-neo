@@ -31,13 +31,21 @@ typedef enum {
     ENV_EDIT_OUT_OF_RANGE,  /* refused before writing (or a name with no range): the setting is unchanged */
     ENV_EDIT_NOT_WRITTEN,   /* the session store refused the write: the setting is unchanged */
     ENV_EDIT_NOT_PUBLISHED, /* written, but no new runtime config could be published: the one in force stays */
+    ENV_EDIT_UNCHANGED,     /* the default an unset variable already gives: nothing written, the variable stays unset */
 } env_edit_result;
+
+/* Whether the setting in force is the value edited: written and published, or the unchanged default. */
+static inline int
+env_edit_took(env_edit_result r) {
+    return r == ENV_EDIT_APPLIED || r == ENV_EDIT_UNCHANGED;
+}
 
 /*
  * The edit of a terminal numeric row backed by @p name (DSD_NEO_P25_VC_GRACE, DSD_NEO_P25P1_ERR_HOLD_PCT,
  * DSD_NEO_P25P1_ERR_HOLD_S, DSD_NEO_AUTO_PPM_SNR_DB, DSD_NEO_AUTO_PPM_PWR_DB, DSD_NEO_AUTO_PPM_ZEROLOCK_PPM): checked
  * against the range the runtime config reads the variable with before anything is written, written as text that reads
- * back as the same double, then published at once (env_reparse_runtime_cfg()). Anything but ENV_EDIT_APPLIED leaves a
+ * back as the same double, then published at once (env_reparse_runtime_cfg()). The default an unset variable gives
+ * (the value its prompt opened on) is not written: ENV_EDIT_UNCHANGED. Any result env_edit_took() refuses leaves a
  * sentence for the status line in @p why.
  */
 env_edit_result env_edit_double(const char* name, double v, char* why, size_t why_size);

@@ -8,17 +8,21 @@
 #include <limits.h>
 #include <locale.h>
 #include <math.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include <dsd-neo/app_control/commands.h>
+#include <dsd-neo/core/parse.h>
 #include <dsd-neo/core/safe_api.h>
 #include <dsd-neo/platform/c_numeric.h>
 #include <dsd-neo/platform/env.h>
 #include <dsd-neo/runtime/config.h>
 
+#include "dsd-neo/ui/ui_prims.h"
+#include "locale_test_support.h"
 #include "menu_env.h"
 #include "test_env.h"
 
@@ -202,6 +206,38 @@ edit(const char* name, double v, char* why, size_t why_size) {
     return env_edit_double(name, v, why, why_size);
 }
 
+/* Issue #1037: a status sentence fits the menu's two status rows at its narrowest, "Status: " included. The narrowest
+   menu is its key-help footer ("Enter/Right: select  h: help  Esc/Left: back", 44 columns) plus 2 of padding and 2
+   borders, 48 wide; the status text runs from column 2 to the right border, 45 columns (menu_render.c). */
+#define MENU_STATUS_COLS 45
+#define MENU_STATUS_ROWS 2
+
+static void
+expect_status_fits(const char* why) {
+    char text[288];
+    DSD_SNPRINTF(text, sizeof text, "Status: %s", why);
+    UiTextSlice rows[MENU_STATUS_ROWS];
+    size_t consumed = 0;
+    (void)ui_text_wrap(text, MENU_STATUS_COLS, MENU_STATUS_ROWS, rows, &consumed);
+    if (consumed != strlen(text)) {
+        DSD_FPRINTF(stderr, "\"%s\" does not fit two %d-column status rows\n", text, MENU_STATUS_COLS);
+        assert(0);
+    }
+}
+
+/* The text the session holds for @p name, read whole as a double (dsd_parse_double_strict(): no trailing text). */
+static double
+stored_double(const char* name) {
+    char text[64];
+    assert(dsd_env_read(name, text, sizeof text) != NULL);
+    double v = 0.0;
+    if (dsd_parse_double_strict(text, -DBL_MAX, DBL_MAX, &v) != 0) {
+        DSD_FPRINTF(stderr, "%s holds \"%s\", which is not a whole number text\n", name, text);
+        assert(0);
+    }
+    return v;
+}
+
 /* Issue #1037 (S5): the writer leaves text that reads back as the same double, not six digits. */
 static void
 test_double_writer_round_trips(void) {
@@ -209,9 +245,7 @@ test_double_writer_round_trips(void) {
     static const double values[] = {12.345678901234567, 0.1, -80.000000000000014, 1e-300};
     for (size_t i = 0; i < sizeof values / sizeof values[0]; i++) {
         env_set_double("DSD_NEO_TEST_MENU_DOUBLE", values[i]);
-        char text[64];
-        assert(dsd_env_read("DSD_NEO_TEST_MENU_DOUBLE", text, sizeof text) != NULL);
-        assert(same_bits(dsd_strtod_c(text, NULL), values[i]));
+        assert(same_bits(stored_double("DSD_NEO_TEST_MENU_DOUBLE"), values[i]));
     }
     dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
 }
@@ -229,21 +263,21 @@ test_row_ranges_match_the_runtime(void) {
         double above;
         const char* refusal;
     } rows[] = {
-        {"DSD_NEO_P25_VC_GRACE", 0.0, 10.0, -0.001, 10.001, "VC grace must be 0..10 s; not changed"},
-        {"DSD_NEO_P25P1_ERR_HOLD_PCT", 0.0, 100.0, -0.1, 100.1, "Phase 1 error hold must be 0..100%; not changed"},
-        {"DSD_NEO_P25P1_ERR_HOLD_S", 0.0, 120.0, -1.0, 120.25, "Phase 1 error hold time must be 0..120 s; not changed"},
-        {"DSD_NEO_AUTO_PPM_SNR_DB", 0.0, 60.0, -5.0, 61.0, "Auto-PPM SNR threshold must be 0..60 dB; not changed"},
-        {"DSD_NEO_AUTO_PPM_PWR_DB", -1e300, 0.0, -DBL_MAX, 0.5,
-         "Auto-PPM minimum power must be 0 dB or less; not changed"},
-        {"DSD_NEO_AUTO_PPM_ZEROLOCK_PPM", 0.0, 2.0, -0.01, 2.01, "Auto-PPM zero-lock PPM must be 0..2; not changed"},
-        {"DSD_NEO_AUTO_PPM_ZEROLOCK_HZ", 10.0, 500.0, 9.0, 501.0,
-         "Auto-PPM zero-lock Hz must be 10..500 Hz; not changed"},
+        {"DSD_NEO_P25_VC_GRACE", 0.0, 10.0, -0.001, 10.001, "Refused: VC grace must be 0..10 s"},
+        {"DSD_NEO_P25P1_ERR_HOLD_PCT", 0.0, 100.0, -0.1, 100.1, "Refused: Phase 1 error hold must be 0..100%"},
+        {"DSD_NEO_P25P1_ERR_HOLD_S", 0.0, 120.0, -1.0, 120.25, "Refused: Phase 1 error hold time must be 0..120 s"},
+        {"DSD_NEO_AUTO_PPM_SNR_DB", 0.0, 60.0, -5.0, 61.0, "Refused: Auto-PPM SNR threshold must be 0..60 dB"},
+        {"DSD_NEO_AUTO_PPM_PWR_DB", -1e300, 0.0, -DBL_MAX, 0.5, "Refused: Auto-PPM minimum power must be 0 dB or less"},
+        {"DSD_NEO_AUTO_PPM_ZEROLOCK_PPM", 0.0, 2.0, -0.01, 2.01, "Refused: Auto-PPM zero-lock PPM must be 0..2"},
+        {"DSD_NEO_AUTO_PPM_ZEROLOCK_HZ", 10.0, 500.0, 9.0, 501.0, "Refused: Auto-PPM zero-lock Hz must be 10..500 Hz"},
     };
 
     dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
     dsd_neo_config_init();
     for (size_t i = 0; i < sizeof rows / sizeof rows[0]; i++) {
         char why[160];
+        /* Set first, off the default: an end that is the default of an unset variable is not written (below). */
+        assert(edit(rows[i].name, (rows[i].lo + rows[i].hi) / 2.0, why, sizeof why) == ENV_EDIT_APPLIED);
         const double ends[] = {rows[i].lo, rows[i].hi};
         for (size_t e = 0; e < 2; e++) {
             g_action_count = 0;
@@ -268,6 +302,7 @@ test_row_ranges_match_the_runtime(void) {
             g_action_count = 0;
             assert(edit(rows[i].name, outside[e], why, sizeof why) == ENV_EDIT_OUT_OF_RANGE);
             assert(strcmp(why, rows[i].refusal) == 0);
+            expect_status_fits(why);
             assert(same_bits(effective(rows[i].name), before));
             char text_after[64];
             assert(dsd_env_read(rows[i].name, text_after, sizeof text_after) != NULL);
@@ -299,7 +334,8 @@ test_values_the_runtime_cannot_read_are_refused(void) {
         assert(dsd_env_read("DSD_NEO_AUTO_PPM_PWR_DB", text, sizeof text) == NULL);
     }
     assert(env_edit_double("DSD_NEO_P25_CC_GRACE", 5.0, why, sizeof why) == ENV_EDIT_OUT_OF_RANGE);
-    assert(strcmp(why, "DSD_NEO_P25_CC_GRACE has no terminal range; not changed") == 0);
+    assert(strcmp(why, "Refused: DSD_NEO_P25_CC_GRACE has no terminal range") == 0);
+    expect_status_fits(why);
     assert(env_edit_int("DSD_NEO_TCP_BUFSZ", 16384, why, sizeof why) == ENV_EDIT_OUT_OF_RANGE);
     char text[64];
     assert(dsd_env_read("DSD_NEO_P25_CC_GRACE", text, sizeof text) == NULL);
@@ -377,11 +413,14 @@ test_rtl_tcp_rows(void) {
         }
     }
     assert(env_edit_int("DSD_NEO_TCP_PREBUF_MS", 2000, why, sizeof why) == ENV_EDIT_OUT_OF_RANGE);
-    assert(strcmp(why, "rtl_tcp prebuffer must be 5..1000 ms; not changed") == 0);
+    assert(strcmp(why, "Refused: rtl_tcp prebuffer must be 5..1000 ms") == 0);
+    expect_status_fits(why);
     assert(env_edit_int("DSD_NEO_TCP_RCVBUF", -1, why, sizeof why) == ENV_EDIT_OUT_OF_RANGE);
-    assert(strcmp(why, "rtl_tcp SO_RCVBUF must be 0 (default) or a positive byte count; not changed") == 0);
+    assert(strcmp(why, "Refused: rtl_tcp SO_RCVBUF must be 0 (default) or a positive byte count") == 0);
+    expect_status_fits(why);
     assert(env_edit_int("DSD_NEO_TCP_RCVTIMEO", 50, why, sizeof why) == ENV_EDIT_OUT_OF_RANGE);
-    assert(strcmp(why, "rtl_tcp SO_RCVTIMEO must be 0 (default) or 100..60000 ms; not changed") == 0);
+    assert(strcmp(why, "Refused: rtl_tcp SO_RCVTIMEO must be 0 (default) or 100..60000 ms") == 0);
+    expect_status_fits(why);
 
     /* 0 clears: the defaults are in force again at once. */
     assert(env_edit_int("DSD_NEO_TCP_RCVBUF", 65536, why, sizeof why) == ENV_EDIT_APPLIED);
@@ -394,6 +433,146 @@ test_rtl_tcp_rows(void) {
     const dsdneoRuntimeConfig* c = dsd_neo_get_config();
     assert(!c->tcp_rcvbuf_is_set && c->tcp_rcvbuf_bytes == 4 * 1024 * 1024);
     assert(!c->tcp_rcvtimeo_is_set && c->tcp_rcvtimeo_ms == 2000);
+    dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
+    dsd_neo_config_init();
+}
+
+/* The config field a row's variable sets, and whether the runtime took a value for it. */
+static double
+in_force(const char* name, int* is_set) {
+    const dsdneoRuntimeConfig* c = dsd_neo_get_config();
+    assert(c != NULL);
+
+    static const struct {
+        const char* name;
+        size_t value_at;
+        size_t set_at;
+        int is_int;
+    } fields[] = {
+        {"DSD_NEO_P25_VC_GRACE", offsetof(dsdneoRuntimeConfig, p25_vc_grace_s),
+         offsetof(dsdneoRuntimeConfig, p25_vc_grace_is_set), 0},
+        {"DSD_NEO_P25P1_ERR_HOLD_PCT", offsetof(dsdneoRuntimeConfig, p25p1_err_hold_pct),
+         offsetof(dsdneoRuntimeConfig, p25p1_err_hold_pct_is_set), 0},
+        {"DSD_NEO_P25P1_ERR_HOLD_S", offsetof(dsdneoRuntimeConfig, p25p1_err_hold_s),
+         offsetof(dsdneoRuntimeConfig, p25p1_err_hold_s_is_set), 0},
+        {"DSD_NEO_AUTO_PPM_SNR_DB", offsetof(dsdneoRuntimeConfig, auto_ppm_snr_db),
+         offsetof(dsdneoRuntimeConfig, auto_ppm_snr_db_is_set), 0},
+        {"DSD_NEO_AUTO_PPM_PWR_DB", offsetof(dsdneoRuntimeConfig, auto_ppm_pwr_db),
+         offsetof(dsdneoRuntimeConfig, auto_ppm_pwr_db_is_set), 0},
+        {"DSD_NEO_AUTO_PPM_ZEROLOCK_PPM", offsetof(dsdneoRuntimeConfig, auto_ppm_zerolock_ppm),
+         offsetof(dsdneoRuntimeConfig, auto_ppm_zerolock_ppm_is_set), 0},
+        {"DSD_NEO_AUTO_PPM_ZEROLOCK_HZ", offsetof(dsdneoRuntimeConfig, auto_ppm_zerolock_hz),
+         offsetof(dsdneoRuntimeConfig, auto_ppm_zerolock_hz_is_set), 1},
+        {"DSD_NEO_TCP_PREBUF_MS", offsetof(dsdneoRuntimeConfig, tcp_prebuf_ms),
+         offsetof(dsdneoRuntimeConfig, tcp_prebuf_ms_is_set), 1},
+        {"DSD_NEO_TCP_RCVBUF", offsetof(dsdneoRuntimeConfig, tcp_rcvbuf_bytes),
+         offsetof(dsdneoRuntimeConfig, tcp_rcvbuf_is_set), 1},
+        {"DSD_NEO_TCP_RCVTIMEO", offsetof(dsdneoRuntimeConfig, tcp_rcvtimeo_ms),
+         offsetof(dsdneoRuntimeConfig, tcp_rcvtimeo_is_set), 1},
+    };
+
+    for (size_t i = 0; i < sizeof fields / sizeof fields[0]; i++) {
+        if (strcmp(fields[i].name, name) == 0) {
+            const unsigned char* base = (const unsigned char*)c;
+            DSD_MEMCPY(is_set, base + fields[i].set_at, sizeof *is_set);
+            if (fields[i].is_int) {
+                int v = 0;
+                DSD_MEMCPY(&v, base + fields[i].value_at, sizeof v);
+                return (double)v;
+            }
+            double v = 0.0;
+            DSD_MEMCPY(&v, base + fields[i].value_at, sizeof v);
+            return v;
+        }
+    }
+    assert(0);
+    return 0.0;
+}
+
+/* rigctl's receive timeout, as connect_recv_timeout_ms() (dsd_rigctl.c) takes it from the published config:
+   DSD_NEO_RIGCTL_RCVTIMEO, else an explicit DSD_NEO_TCP_RCVTIMEO, else 1500 ms. */
+static int
+rigctl_timeout_ms(void) {
+    const dsdneoRuntimeConfig* c = dsd_neo_get_config();
+    assert(c != NULL);
+    int to_ms = c->rigctl_rcvtimeo_ms;
+    if (!c->rigctl_rcvtimeo_is_set && c->tcp_rcvtimeo_is_set) {
+        to_ms = c->tcp_rcvtimeo_ms;
+    }
+    return to_ms > 0 ? to_ms : 1500;
+}
+
+/* Issue #1037 (review): a prompt opens on the default an unset variable gives; accepting it unchanged writes nothing,
+   so the variable stays unset. Setting DSD_NEO_TCP_RCVTIMEO to its 2000 ms default would also have moved rigctl's
+   timeout from its own 1500 ms default to 2000 ms. */
+static void
+test_unset_default_is_not_written(void) {
+    static const char* const names[] = {"DSD_NEO_P25_VC_GRACE",         "DSD_NEO_P25P1_ERR_HOLD_PCT",
+                                        "DSD_NEO_P25P1_ERR_HOLD_S",     "DSD_NEO_AUTO_PPM_SNR_DB",
+                                        "DSD_NEO_AUTO_PPM_PWR_DB",      "DSD_NEO_AUTO_PPM_ZEROLOCK_PPM",
+                                        "DSD_NEO_AUTO_PPM_ZEROLOCK_HZ", "DSD_NEO_TCP_PREBUF_MS",
+                                        "DSD_NEO_TCP_RCVBUF",           "DSD_NEO_TCP_RCVTIMEO"};
+    dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
+    dsd_neo_config_init();
+    assert(rigctl_timeout_ms() == 1500);
+    char why[160];
+    for (size_t i = 0; i < sizeof names / sizeof names[0]; i++) {
+        int set = 1;
+        const double prefill = in_force(names[i], &set);
+        assert(set == 0);
+        const int is_int = strstr(names[i], "_HZ") != NULL || strstr(names[i], "_TCP_") != NULL;
+        g_action_count = 0;
+        const env_edit_result r = is_int ? env_edit_int(names[i], (int)prefill, why, sizeof why)
+                                         : env_edit_double(names[i], prefill, why, sizeof why);
+        if (r != ENV_EDIT_UNCHANGED) {
+            DSD_FPRINTF(stderr, "accepting %s's default %.17g gave %d\n", names[i], prefill, (int)r);
+            assert(0);
+        }
+        assert(env_edit_took(r));
+        char text[64];
+        assert(dsd_env_read(names[i], text, sizeof text) == NULL);
+        assert(same_bits(in_force(names[i], &set), prefill) && set == 0);
+        assert(g_action_count == 0);
+    }
+    int timeout_set = 1;
+    assert(in_force("DSD_NEO_TCP_RCVTIMEO", &timeout_set) > 1999.0 && timeout_set == 0);
+    assert(rigctl_timeout_ms() == 1500);
+
+    /* Another value is written, and so is the default once the variable is set. */
+    assert(env_edit_int("DSD_NEO_TCP_RCVTIMEO", 2500, why, sizeof why) == ENV_EDIT_APPLIED);
+    assert(rigctl_timeout_ms() == 2500);
+    assert(env_edit_int("DSD_NEO_TCP_RCVTIMEO", 2000, why, sizeof why) == ENV_EDIT_APPLIED);
+    char text[64];
+    assert(dsd_env_read("DSD_NEO_TCP_RCVTIMEO", text, sizeof text) != NULL && strcmp(text, "2000") == 0);
+    dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
+    dsd_neo_config_init();
+}
+
+/* Issue #1037 (review): the checked writer writes the "C" locale's '.' while a decimal-comma locale is active, and the
+   runtime publishes what it wrote. */
+static void
+test_checked_edit_in_a_comma_locale(void) {
+    const char* chosen = dsd_test_use_comma_numeric_locale();
+    if (chosen == NULL) {
+        printf("UI_MENU_ENV: no comma-decimal locale installed; the checked-edit comma check is skipped\n");
+        return;
+    }
+    dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
+    dsd_neo_config_init();
+    char why[160];
+    assert(env_edit_double("DSD_NEO_AUTO_PPM_SNR_DB", 17.5, why, sizeof why) == ENV_EDIT_APPLIED);
+    assert(env_edit_double("DSD_NEO_P25P1_ERR_HOLD_S", 0.125, why, sizeof why) == ENV_EDIT_APPLIED);
+    char text[64];
+    assert(dsd_env_read("DSD_NEO_AUTO_PPM_SNR_DB", text, sizeof text) != NULL);
+    if (strcmp(text, "17.5") != 0) {
+        DSD_FPRINTF(stderr, "under %s the checked edit wrote \"%s\"\n", chosen, text);
+        assert(0);
+    }
+    assert(dsd_env_read("DSD_NEO_P25P1_ERR_HOLD_S", text, sizeof text) != NULL && strcmp(text, "0.125") == 0);
+    const dsdneoRuntimeConfig* c = dsd_neo_get_config();
+    assert(c->auto_ppm_snr_db_is_set && same_bits(c->auto_ppm_snr_db, 17.5));
+    assert(c->p25p1_err_hold_s_is_set && same_bits(c->p25p1_err_hold_s, 0.125));
+    (void)setlocale(LC_NUMERIC, "C");
     dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
     dsd_neo_config_init();
 }
@@ -411,7 +590,8 @@ test_unpublished_edit_is_reported(void) {
     /* A value no earlier snapshot held, so the publication needs a new one. */
     assert(env_edit_double("DSD_NEO_AUTO_PPM_ZEROLOCK_PPM", 1.0625, why, sizeof why) == ENV_EDIT_NOT_PUBLISHED);
     dsd_neo_config_test_fail_allocs(0);
-    assert(strcmp(why, "Auto-PPM zero-lock PPM set but not applied: the runtime config could not be published") == 0);
+    assert(strcmp(why, "Not applied (out of memory): Auto-PPM zero-lock PPM") == 0);
+    expect_status_fits(why);
     assert(g_action_count == 0);
     assert(same_bits(effective("DSD_NEO_AUTO_PPM_ZEROLOCK_PPM"), before));
     g_action_count = 0;
@@ -435,11 +615,31 @@ test_refused_write_is_reported(void) {
     char why[160];
     g_action_count = 0;
     assert(env_edit_double("DSD_NEO_P25P1_ERR_HOLD_S", 7.5, why, sizeof why) == ENV_EDIT_NOT_WRITTEN);
-    assert(strcmp(why, "Could not set DSD_NEO_P25P1_ERR_HOLD_S: too many variables changed") == 0);
+    assert(strcmp(why, "Not set (too many variables changed): Phase 1 error hold time") == 0);
+    expect_status_fits(why);
     assert(g_action_count == 0);
     assert(same_bits(effective("DSD_NEO_P25P1_ERR_HOLD_S"), before));
     char text[64];
     assert(dsd_env_read("DSD_NEO_P25P1_ERR_HOLD_S", text, sizeof text) == NULL);
+
+    /* Every row's refused write fits the status rows. */
+    static const struct {
+        const char* name;
+        double value;
+    } rows[] = {{"DSD_NEO_P25_VC_GRACE", 1.5},          {"DSD_NEO_P25P1_ERR_HOLD_PCT", 40.0},
+                {"DSD_NEO_AUTO_PPM_SNR_DB", 30.0},      {"DSD_NEO_AUTO_PPM_PWR_DB", -40.0},
+                {"DSD_NEO_AUTO_PPM_ZEROLOCK_PPM", 1.5}, {"DSD_NEO_AUTO_PPM_ZEROLOCK_HZ", 250.0},
+                {"DSD_NEO_TCP_PREBUF_MS", 250.0},       {"DSD_NEO_TCP_RCVBUF", 65536.0},
+                {"DSD_NEO_TCP_RCVTIMEO", 1500.0}};
+
+    for (size_t i = 0; i < sizeof rows / sizeof rows[0]; i++) {
+        const int is_int = strstr(rows[i].name, "_HZ") != NULL || strstr(rows[i].name, "_TCP_") != NULL;
+        const env_edit_result r = is_int ? env_edit_int(rows[i].name, (int)rows[i].value, why, sizeof why)
+                                         : env_edit_double(rows[i].name, rows[i].value, why, sizeof why);
+        assert(r == ENV_EDIT_NOT_WRITTEN);
+        assert(strncmp(why, "Not set (too many variables changed): ", 38) == 0);
+        expect_status_fits(why);
+    }
     dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
 }
 
@@ -450,7 +650,8 @@ main(void) {
         "DSD_NEO_P25_VC_GRACE",         "DSD_NEO_P25P1_ERR_HOLD_PCT", "DSD_NEO_P25P1_ERR_HOLD_S",
         "DSD_NEO_AUTO_PPM_SNR_DB",      "DSD_NEO_AUTO_PPM_PWR_DB",    "DSD_NEO_AUTO_PPM_ZEROLOCK_PPM",
         "DSD_NEO_AUTO_PPM_ZEROLOCK_HZ", "DSD_NEO_P25_CC_GRACE",       "DSD_NEO_DMR_T3_HEUR",
-        "DSD_NEO_TCP_PREBUF_MS",        "DSD_NEO_TCP_RCVBUF",         "DSD_NEO_TCP_RCVTIMEO"};
+        "DSD_NEO_TCP_PREBUF_MS",        "DSD_NEO_TCP_RCVBUF",         "DSD_NEO_TCP_RCVTIMEO",
+        "DSD_NEO_RIGCTL_RCVTIMEO"};
     for (size_t i = 0; i < sizeof names / sizeof names[0]; i++) {
         (void)dsd_test_unsetenv(names[i]);
     }
@@ -463,6 +664,8 @@ main(void) {
     test_values_the_runtime_cannot_read_are_refused();
     test_unchanged_high_precision_value_keeps_its_setting();
     test_rtl_tcp_rows();
+    test_unset_default_is_not_written();
+    test_checked_edit_in_a_comma_locale();
     test_unpublished_edit_is_reported();
     test_refused_write_is_reported();
     printf("UI_MENU_ENV: OK\n");

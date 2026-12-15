@@ -1337,6 +1337,46 @@ test_unchanged_prompt_keeps_the_setting_in_force(void) {
     dsd_neo_config_init();
 }
 
+/* Issue #1037 (review): the same round trip with a decimal-comma locale active: the prefill accepted unchanged and an
+   edited value typed with a '.' go through the checked edit, which stores '.' text the runtime publishes. */
+static void
+test_prompt_edit_round_trip_in_a_comma_locale(void) {
+    const char* chosen = dsd_test_use_comma_numeric_locale();
+    if (chosen == NULL) {
+        printf("UI_PROMPT_VALIDATION: no comma-decimal locale installed; the prompt round trip check is skipped\n");
+        return;
+    }
+    dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
+    assert(dsd_env_set(DSD_ENV_LAYER_SESSION, "DSD_NEO_AUTO_PPM_SNR_DB", "12.345678901234567") == 0);
+    assert(dsd_neo_config_init_checked() == 0);
+    const double before = dsd_neo_get_config()->auto_ppm_snr_db;
+    g_snr_edit = ENV_EDIT_OUT_OF_RANGE;
+    ui_prompt_open_double_async("Auto-PPM SNR threshold (dB)", before, edit_snr, NULL);
+    assert(ui_prompt_handle_key('\r') == 1);
+    assert(g_snr_edit == ENV_EDIT_APPLIED);
+    char text[64];
+    assert(dsd_env_read("DSD_NEO_AUTO_PPM_SNR_DB", text, sizeof text) != NULL);
+    if (strcmp(text, "12.345678901234567") != 0) {
+        DSD_FPRINTF(stderr, "under %s the unchanged prompt stored \"%s\"\n", chosen, text);
+        assert(0);
+    }
+    assert(dsd_double_same_bits(dsd_neo_get_config()->auto_ppm_snr_db, before));
+
+    g_snr_edit = ENV_EDIT_OUT_OF_RANGE;
+    ui_prompt_open_double_async("Auto-PPM SNR threshold (dB)", before, edit_snr, NULL);
+    clear_prompt_prefill();
+    clear_prompt_prefill();
+    type_text("17.5");
+    assert(ui_prompt_handle_key('\r') == 1);
+    assert(g_snr_edit == ENV_EDIT_APPLIED);
+    assert(dsd_env_read("DSD_NEO_AUTO_PPM_SNR_DB", text, sizeof text) != NULL && strcmp(text, "17.5") == 0);
+    assert(dsd_neo_get_config()->auto_ppm_snr_db_is_set);
+    assert(dsd_double_same_bits(dsd_neo_get_config()->auto_ppm_snr_db, 17.5));
+    (void)setlocale(LC_NUMERIC, "C");
+    dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
+    dsd_neo_config_init();
+}
+
 int
 main(void) {
     /* A UTF-8 locale where one exists, whatever the environment says: the multibyte rule is the input the prompt
@@ -1355,6 +1395,7 @@ main(void) {
     test_double_prefill_keeps_the_value();
     test_double_prompt_unchanged_keeps_its_value();
     test_unchanged_prompt_keeps_the_setting_in_force();
+    test_prompt_edit_round_trip_in_a_comma_locale();
     test_int_prompt_rejects_out_of_range();
     test_prompt_ignores_non_character_keys();
     test_prompt_marks_unholdable_characters();

@@ -5166,11 +5166,13 @@ if(DSD_ENABLE_TERMINAL_UI)
         ${PROJECT_SOURCE_DIR}/src/ui/terminal/menu_env.c
         ${PROJECT_SOURCE_DIR}/src/runtime/config.cpp
     )
+    # curses headers for ui_text_wrap() (ui_prims.h), which measures the status sentences.
     target_include_directories(
         dsd-neo_test_ui_menu_env
         PRIVATE
             ${PROJECT_SOURCE_DIR}/include
             ${PROJECT_SOURCE_DIR}/src/ui/terminal
+            ${CURSES_INCLUDE_DIRS}
     )
     target_compile_definitions(
         dsd-neo_test_ui_menu_env

@@ -48,6 +48,7 @@
 #include "dsd-neo/core/state_fwd.h"
 #include "dsd-neo/runtime/scan_row_edit.h"
 #include "dsd-neo/ui/menu_core.h"
+#include "dsd-neo/ui/ui_prims.h"
 #include "menu_actions.h"
 #include "menu_callbacks.h"
 #include "menu_env.h"
@@ -1373,7 +1374,27 @@ test_config_profile_and_env_actions(void) {
     g_reparse_rc = -1;
     act_rt_sched(&ctx);
     rc |= expect_int("rt sched reparse", g_reparse_calls, 1);
-    rc |= expect_str("rt sched unpublished status", g_status, "Not applied: the runtime config could not be published");
+    rc |= expect_str("rt sched unpublished status", g_status, "Not applied (out of memory)");
+    {
+        /* It fits the menu's two status rows at the narrowest menu (45 columns each after the border; UI_MENU_ENV). */
+        char line[288];
+        DSD_SNPRINTF(line, sizeof line, "Status: %s", g_status);
+        UiTextSlice rows[2];
+        size_t consumed = 0;
+        (void)ui_text_wrap(line, 45, 2, rows, &consumed);
+        rc |= expect_int("rt sched unpublished status fits", consumed == strlen(line), 1);
+    }
+
+    /* Issue #1037 (review): a WAITALL toggle whose publication fails restarts nothing: the restart re-reads the
+       environment, so it would apply what was just said not to be, and stop an I/Q capture for it. */
+    reset_capture();
+    opts.audio_in_type = AUDIO_IN_RTL;
+    g_cfg.tcp_waitall_enable = 1;
+    g_reparse_rc = -1;
+    act_tcp_waitall(&ctx);
+    rc |= expect_int("tcp waitall unpublished reparse", g_reparse_calls, 1);
+    rc |= expect_int("tcp waitall unpublished: no restart", g_cmd.calls, 0);
+    rc |= expect_str("tcp waitall unpublished status", g_status, "Not applied (out of memory)");
 
     return rc;
 }

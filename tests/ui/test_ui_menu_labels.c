@@ -40,6 +40,7 @@
 #include "dsd-neo/core/opts_fwd.h"
 #include "dsd-neo/core/state_fwd.h"
 #include "dsd-neo/platform/sockets.h"
+#include "locale_test_support.h"
 #include "menu_env.h"
 #include "menu_internal.h"
 #include "menu_labels.h"
@@ -1604,6 +1605,40 @@ test_scan_lists_row(void) {
     return rc;
 }
 
+/* Issue #1037 (review): the numeric rows' labels keep the "C" locale's '.' while a decimal-comma locale is active. */
+static int
+test_numeric_labels_in_a_comma_locale(void) {
+    const char* chosen = dsd_test_use_comma_numeric_locale();
+    if (chosen == NULL) {
+        printf("UI_MENU_LABELS: no comma-decimal locale installed; the comma label check is skipped\n");
+        return 0;
+    }
+    int rc = 0;
+    char b[160];
+    DSD_MEMSET(&g_cfg, 0, sizeof g_cfg);
+    g_cfg_valid = 1;
+    g_cfg.p25_vc_grace_s = 0.75;
+    g_cfg.p25p1_err_hold_pct_is_set = 1;
+    g_cfg.p25p1_err_hold_pct = 12.5;
+    g_cfg.p25p1_err_hold_s_is_set = 1;
+    g_cfg.p25p1_err_hold_s = 0.1;
+    g_cfg.auto_ppm_snr_db = 12.345678901234567;
+    g_cfg.auto_ppm_pwr_db = -22.25;
+    g_cfg.auto_ppm_zerolock_ppm = 0.6;
+    rc |= expect_str("comma vc grace", lbl_p25_vc_grace(NULL, b, sizeof(b)), "VC grace... [0.75 s]");
+    rc |= expect_str("comma p1 pct", lbl_p25_p1_err_pct(NULL, b, sizeof(b)), "Phase 1 error hold... [12.5%]");
+    rc |= expect_str("comma p1 sec", lbl_p25_p1_err_sec(NULL, b, sizeof(b)), "Phase 1 error hold time... [0.1 s]");
+    rc |= expect_str("comma snr", lbl_auto_ppm_snr(NULL, b, sizeof(b)),
+                     "Auto-PPM SNR threshold... [12.345678901234567 dB]");
+    rc |= expect_str("comma pwr", lbl_auto_ppm_pwr(NULL, b, sizeof(b)), "Auto-PPM minimum power... [-22.25 dB]");
+    rc |= expect_str("comma zeroppm", lbl_auto_ppm_zeroppm(NULL, b, sizeof(b)), "Auto-PPM zero-lock PPM... [0.6]");
+    (void)setlocale(LC_NUMERIC, "C");
+    if (rc != 0) {
+        DSD_FPRINTF(stderr, "(under %s)\n", chosen);
+    }
+    return rc;
+}
+
 int
 main(void) {
     int rc = 0;
@@ -1613,6 +1648,7 @@ main(void) {
     rc |= test_trunking_labels();
     rc |= test_input_freq_label();
     rc |= test_encryption_labels();
+    rc |= test_numeric_labels_in_a_comma_locale();
     rc |= test_input_and_audio_labels();
     rc |= test_input_width_labels();
     rc |= test_tone_filter_label();

@@ -1342,8 +1342,7 @@ test_gain_rtl_and_env_callbacks(void) {
     g_reparse_rc = -1;
     cb_audio_lpf(&ctx, 1, 3000);
     rc |= expect_int("audio lpf unpublished reparse", g_reparse_calls, 1);
-    rc |=
-        expect_str("audio lpf unpublished status", g_status, "Not applied: the runtime config could not be published");
+    rc |= expect_str("audio lpf unpublished status", g_status, "Not applied (out of memory)");
 
     /* Issue #1037 (A2a's rows, migrated): an SNR outside 0..60 dB, NaN or an infinity goes to the checked edit, which
        refuses it (UI_MENU_ENV runs the real refusal for these values); the callback writes and publishes nothing itself
@@ -1372,8 +1371,9 @@ test_gain_rtl_and_env_callbacks(void) {
         {"DSD_NEO_P25P1_ERR_HOLD_S", 3.25},
     };
 
+    /* ENV_EDIT_UNCHANGED: the default an unset variable gives, accepted unchanged (issue #1037 review): no status. */
     static const env_edit_result results[] = {ENV_EDIT_APPLIED, ENV_EDIT_OUT_OF_RANGE, ENV_EDIT_NOT_WRITTEN,
-                                              ENV_EDIT_NOT_PUBLISHED};
+                                              ENV_EDIT_NOT_PUBLISHED, ENV_EDIT_UNCHANGED};
     for (size_t i = 0; i < sizeof edits / sizeof edits[0]; i++) {
         for (size_t r = 0; r < sizeof results / sizeof results[0]; r++) {
             for (int ok = 0; ok <= 1; ok++) {
@@ -1403,7 +1403,7 @@ test_gain_rtl_and_env_callbacks(void) {
                     rc |= expect_int(what, fabs(g_edit_value - edits[i].value) < 1e-12, 1);
                 }
                 char want[32] = "";
-                if (ok && results[r] != ENV_EDIT_APPLIED) {
+                if (ok && !env_edit_took(results[r])) {
                     DSD_SNPRINTF(want, sizeof want, "why %d", (int)results[r]);
                 }
                 rc |= expect_str(what, g_status, want);
@@ -1442,7 +1442,7 @@ test_gain_rtl_and_env_callbacks(void) {
                         rc |= expect_int(what, g_cmd.id, DSD_APP_CMD_RTL_RESTART);
                     }
                     char want[32] = "";
-                    if (ok && results[r] != ENV_EDIT_APPLIED) {
+                    if (ok && !env_edit_took(results[r])) {
                         DSD_SNPRINTF(want, sizeof want, "why %d", (int)results[r]);
                     }
                     rc |= expect_str(what, g_status, want);

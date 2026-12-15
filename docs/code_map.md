@@ -6140,7 +6140,11 @@ suite runs under this compiler.
       restart a running rtl_tcp stream once applied) go through `env_edit_double()`/`env_edit_int()`: one table there holds each variable's range
       as `config.cpp` reads it, so a value outside is refused before anything is written (a NaN, infinity or subnormal
       by its bits), an accepted one is written as round-trip text (`dsd_format_double_round_trip_c()`, "C" locale)
-      and published at once, and the result (`env_edit_result`) names a refused write or a failed publication. Their
+      and published at once, and the result (`env_edit_result`) names a refused write or a failed publication. The
+      default an unset variable gives (the prompt's prefill) is not written (`ENV_EDIT_UNCHANGED`, found through each
+      row's config field and `_is_set` flag), so the variable stays unset; the status sentences lead with the outcome
+      and fit the menu's two 45-column status rows (`UI_MENU_ENV` wraps each with `ui_text_wrap()`). A failed
+      publication stops whatever an edit queues after it (the MSG_WAITALL and rtl_tcp rows' stream restart). Their
       labels read the published config, never the raw variable, through the header-only `env_number_text()` (the
       round-trip "C"-locale text, either zero as `0`), and their prompts open on it. The P25 CC hunt grace and grant
       timeout have no row (the state machine copies them only at `p25_sm_init_ctx()`), nor do

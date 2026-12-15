@@ -90,13 +90,15 @@ owned_context(void* user) {
 
 // ---- Simple path callbacks ----
 
-/* The runtime config re-parsed after an edit; a refresh that cannot publish is said, since the config in force is still
-   the earlier one (issue #1037). */
-static void
+/* The runtime config re-parsed after an edit: 0, or -1 when it could not be published, which is said, since the config
+   in force is still the earlier one (issue #1037). */
+static int
 reparse_or_report(void) {
     if (env_reparse_runtime_cfg() != 0) {
-        ui_statusf("Not applied: the runtime config could not be published");
+        ui_statusf("Not applied (out of memory)");
+        return -1;
     }
+    return 0;
 }
 
 /* A session override (#782). A refused one is reported: the row would otherwise flip back with no word. */
@@ -1209,7 +1211,7 @@ cb_input_warn(void* v, int ok, double thr) {
 static void
 apply_env_edit_double(const char* name, double v) {
     char why[160];
-    if (env_edit_double(name, v, why, sizeof why) != ENV_EDIT_APPLIED) {
+    if (!env_edit_took(env_edit_double(name, v, why, sizeof why))) {
         ui_statusf("%s", why);
     }
 }
@@ -1237,7 +1239,7 @@ cb_audio_lpf(void* v, int ok, int hz) {
     } else {
         env_set_int("DSD_NEO_AUDIO_LPF", hz);
     }
-    reparse_or_report();
+    (void)reparse_or_report();
 }
 
 void
@@ -1269,19 +1271,22 @@ cb_auto_ppm_zerohz(void* v, int ok, int h) {
     (void)v;
     if (ok) {
         char why[160];
-        if (env_edit_int("DSD_NEO_AUTO_PPM_ZEROLOCK_HZ", h, why, sizeof why) != ENV_EDIT_APPLIED) {
+        if (!env_edit_took(env_edit_int("DSD_NEO_AUTO_PPM_ZEROLOCK_HZ", h, why, sizeof why))) {
             ui_statusf("%s", why);
         }
     }
 }
 
 /* An rtl_tcp row's edit (issue #1037): checked and published as the numeric rows are, then a running rtl_tcp stream is
-   restarted so its socket and prebuffer take the setting; a refused edit restarts nothing. */
+   restarted so its socket and prebuffer take the setting; a refused edit, or the unchanged default, restarts nothing. */
 static void
 apply_tcp_edit(const UiCtx* c, const char* name, int v) {
     char why[160];
-    if (env_edit_int(name, v, why, sizeof why) != ENV_EDIT_APPLIED) {
+    const env_edit_result r = env_edit_int(name, v, why, sizeof why);
+    if (!env_edit_took(r)) {
         ui_statusf("%s", why);
+    }
+    if (r != ENV_EDIT_APPLIED) {
         return;
     }
     if (c && c->opts && c->opts->audio_in_type == AUDIO_IN_RTL) {
@@ -1348,7 +1353,7 @@ cb_env_edit_value(void* u, const char* val) {
         ui_statusf("Cleared %s", ec->name);
     }
     // Apply to runtime config as appropriate
-    reparse_or_report();
+    (void)reparse_or_report();
 }
 
 void

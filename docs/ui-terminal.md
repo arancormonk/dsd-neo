@@ -345,14 +345,18 @@ a rounded `[12.3 dB]`, and a prompt opens on the same text, so accepting it unch
 
 An entry outside the range the decoder reads is refused, and the setting stays as it was: VC grace 0..10 s, Phase 1
 error hold 0..100% and 0..120 s, SNR threshold 0..60 dB, minimum power 0 dB or less, zero-lock 0..2 PPM and
-10..500 Hz (`VC grace must be 0..10 s; not changed`). An accepted value applies at once: VC grace and the error hold
+10..500 Hz (`Refused: VC grace must be 0..10 s`). An accepted value applies at once: VC grace and the error hold
 at their next use, the auto-PPM settings at the controller's next eligible update.
-When the value cannot be stored or the new settings cannot be published, the status line says so.
+When the value cannot be stored or the new settings cannot be published, the status line says so (`Not set (too many
+variables changed): VC grace`, `Not applied (out of memory): VC grace`). Accepting, unchanged, the default a prompt
+opened on for an unset variable writes nothing, so the variable stays unset: an explicit `DSD_NEO_TCP_RCVTIMEO` also
+sets rigctl's receive timeout, whose own default is 1500 ms.
 
 The rtl_tcp prebuffer, SO_RCVBUF and SO_RCVTIMEO rows work the same way and show what the next rtl_tcp stream opens
 with: 1000 ms, 4194304 bytes and 2000 ms unless set. They take 5..1000 ms, a positive byte count and 100..60000 ms;
 for SO_RCVBUF and SO_RCVTIMEO, 0 drops the session's value so the default applies again (it is neither the system's
-buffer size nor "no timeout"). A running rtl_tcp stream restarts to take an accepted value.
+buffer size nor "no timeout"). A running rtl_tcp stream restarts to take an accepted value; it does not restart when
+the value was refused, was the unchanged default, or could not be published (MSG_WAITALL's switch included).
 
 The control-channel hunt grace and the grant timeout have no row: the P25 state machine reads them only when it starts,
 which a running session does not do on request. Set them with `--p25-cc-grace` and `--p25-grant-voice-timeout` or their
