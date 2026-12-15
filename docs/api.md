@@ -876,7 +876,13 @@ avoids and call skips, as an import does.
   value. Other frontends get the same refusal for a value past the limit
   (`... -> longer than <max> characters; key unchanged`) or a request that is
   not one whole value (`... -> malformed request; key unchanged`). A whole value reports its outcome there too:
-  `Applied: <key> loaded`, or `Failed: <key> not loaded (see log)` when the key's loader rejects the value.
+  `Applied: <key> loaded`; `Refused: <key> -> must be <what it takes>; key unchanged` for a value the key's grammar
+  does not take, the command-line option's (TYT EP: 32 hex digits, spaces and `0x` allowed; TYT AP and Retevis AP:
+  32 or 64 hex digits; Kenwood: a whole number from 0 to 32767; Anytone BP: a hex value from 0 to FFFF), and for the
+  XOR keystream `Refused: XOR keystream -> <reason>; key unchanged` with the parser's fixed reason; or
+  `Failed: Retevis AP keystream not loaded (out of memory); key unchanged`. A refused or failed value never loads
+  part of itself, keeps the key in force and its lockout state, and the result is an invalid payload or a failure,
+  not a completion.
 * **`dsp_op`**: `op` is a `dsd_app_dsp_op` value; `a`..`d` default to 0 and mean
   what that op says in `commands.h`.
 * **`config_apply`**: builds a user config from INI-style

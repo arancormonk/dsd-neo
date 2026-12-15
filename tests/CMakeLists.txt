@@ -12981,11 +12981,13 @@ target_link_libraries(
 add_test(NAME UI_KEY_CLEANUP COMMAND dsd-neo_test_ui_key_cleanup)
 
 # The six stream-key commands, whole or refused (issue #1037): the queue compiled in with its test hooks, as
-# APP_COMMAND_QUEUE has it, for the last-result probe and a command marked cut.
+# APP_COMMAND_QUEUE has it, for the last-result probe and a command marked cut; crypt-rc2.c with its allocation seam,
+# as RC2_ALLOC_SEAM has it (the crypto library's own RC2 object is never linked beside it).
 add_executable(
     dsd-neo_test_ui_cmd_stream_keys
     ui/test_ui_cmd_stream_keys.c
     ${PROJECT_SOURCE_DIR}/src/app_control/app_command_queue.c
+    ${PROJECT_SOURCE_DIR}/src/crypto/crypt-rc2.c
 )
 target_compile_definitions(
     dsd-neo_test_ui_cmd_stream_keys
@@ -12996,7 +12998,9 @@ target_include_directories(
     PRIVATE
         ${PROJECT_SOURCE_DIR}/include
         ${PROJECT_SOURCE_DIR}/src/app_control
+        ${PROJECT_SOURCE_DIR}/src/crypto
         ${PROJECT_SOURCE_DIR}/src/engine
+        ${PROJECT_SOURCE_DIR}/tests/crypto
 )
 if(NOT APPLE AND (CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang"))
     target_link_libraries(

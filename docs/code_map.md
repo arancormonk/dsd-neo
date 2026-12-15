@@ -8237,13 +8237,18 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
     no loader, keeps the key and its
     lockout epoch, answers `UI_CMD_APPLY_INVALID_PAYLOAD` and toasts `Refused: <key> -> empty value | longer than
     <max> characters | malformed request; key unchanged` (`ui_stream_key_refuse()`, the value never shown). A whole
-    value goes to the key's loader and then gets its own message, `Applied: <key> loaded` or `Failed: <key> not loaded
-    (see log)` by the key's flag after the loader (`ui_stream_key_loaded()`), which replaces an earlier refusal on every
-    frontend.
+    value goes to the key's checked loader (`ui_stream_key_load()`, by the row's `dsd_vendor_key_kind`) and then gets
+    its own message from the loader's result (`ui_stream_key_outcome()`), which replaces an earlier refusal on every
+    frontend: `Applied: <key> loaded` (the lockout epoch bumped, the only path that bumps it);
+    `Refused: <key> -> must be <grammar phrase>; key unchanged` (`-S`: the parser's fixed reason) as
+    `UI_CMD_APPLY_INVALID_PAYLOAD`; `Failed: <key> not loaded (out of memory); key unchanged` (Retevis AP) as
+    `UI_CMD_APPLY_FAILED`. A failure keeps the key in force. No outcome calls `ui_cmd_reset_key_mute_state()`: the
+    keyloader, slot key IDs, profile reference, mute policy and scan scope stay as they are.
     `apply_cmd_key_management()` passes each group's result on as given. A zero-byte command, which the drain drops
     before any handler (`ui_cmd_payload_is_valid()`, `ui_cmd_drop_invalid()`), is refused the same way and published
-    as an applied command is. Test: `UI_CMD_STREAM_KEYS` (the queue compiled in with its test hooks;
-    `dsd_app_command_test_queue_marked_cut()` queues a short payload marked cut).
+    as an applied command is. Test: `UI_CMD_STREAM_KEYS` (the queue and `crypt-rc2.c` compiled in with their test
+    hooks; `dsd_app_command_test_queue_marked_cut()` queues a short payload marked cut, the RC2 seam fails an
+    allocation).
   - Signal search commands 712/713 are frontend-only and not public TCP API commands.
     `actions/actions_signal_search.c` runs them on the decoder thread, adds the access code
     and received tone to copied hits, and flushes on stop. The call tuple (IDs, texts, slot,
@@ -14967,7 +14972,8 @@ Build files: `src/io/CMakeLists.txt` (defines radio/audio/control subtargets)
   loaders in `<dsd-neo/crypto/dmr_keystream.h>` (`*_key_load_checked()`) return `DSD_KEY_LOAD_OK`, `_INVALID` or
   `_NO_MEMORY` (Retevis AP only): they parse through the grammar, build in locals, write only after success and print
   the load notice only after the write, and print nothing on failure. The `void` loaders wrap them and keep each
-  key's failure effect (a refused EP value now clears `tyt_ep`). Ownership: the TYT AP (PC4) schedule, the TYT EP
+  key's failure effect (a refused EP value now clears `tyt_ep`); the CLI (`args.c`) and the live stream-key commands
+  (`app_command_queue.c`) call the checked loaders, so the `void` ones have no production caller left. Ownership: the TYT AP (PC4) schedule, the TYT EP
   keystream (`g_tyt_ep_bits`, apart from the PC4 frame scratch, so an AP frame cannot overwrite it) and the Baofeng
   (PC5) schedule are process-wide (`crypt-pc4.c`, `crypt-pc5.c`, wiped by `dmr_vendor_key_contexts_wipe()`); a PC4 key
   is built aside and installed by one struct copy, and no refusal clears it. The Retevis AP (RC2) context is the
