@@ -511,6 +511,49 @@ test_p25p1_observed_nac_priority(void) {
     expect_observed_nac("invalid-values", 0xFFFULL, 0, 0xFFF, 0);
 }
 
+/* Issue #1062: a voice user's Source ID Extension request waits only across an LDU2 whose NID validated: every other
+   data unit (header, terminators, TSDU, PDU), a NID that failed, and an LDU2 whose NID decoded only with the observed
+   NAC standing in for its own end it. An LDU1 hands it to its link control. */
+static void
+test_p25p1_dispatch_ends_a_source_extension_wait(void) {
+    static const struct {
+        uint8_t duid;
+        int check;
+        int borrowed;
+        int kept;
+    } cases[] = {
+        {0x0U, NID_OK, 0, 0},          /* HDU */
+        {0x3U, NID_OK, 0, 0},          /* TDU */
+        {0x7U, NID_OK, 0, 0},          /* TSDU */
+        {0xCU, NID_OK, 0, 0},          /* PDU */
+        {0xFU, NID_OK, 0, 0},          /* TDULC */
+        {0xAU, NID_DECODE_FAIL, 0, 0}, /* a NID that failed */
+        {0xAU, NID_OK, 1, 0},          /* an LDU2 under a borrowed NAC */
+        {0xAU, NID_OK, 0, 1},          /* an LDU2 that validated */
+        {0x5U, NID_OK, 0, 1},          /* an LDU1: its link control takes the request */
+    };
+
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        static dsd_opts opts;
+        static dsd_state state;
+        DSD_MEMSET(&opts, 0, sizeof(opts));
+        DSD_MEMSET(&state, 0, sizeof(state));
+        reset_stub_state();
+        state.synctype = DSD_SYNC_P25P1_POS;
+        state.nac = 0x293;
+        state.p25_p1_sidext.call_epoch = 9U;
+        g_test_duid = cases[i].duid;
+        g_check_result = cases[i].check;
+        g_nac_borrowed = cases[i].borrowed;
+        (void)dsd_dispatch_handle_p25p1(&opts, &state);
+        if ((state.p25_p1_sidext.call_epoch == 9U) != (cases[i].kept != 0)) {
+            DSD_FPRINTF(stderr, "source extension wait, case %zu (DUID %X): kept %d, want %d\n", i,
+                        (unsigned)cases[i].duid, state.p25_p1_sidext.call_epoch == 9U, cases[i].kept);
+            assert(0);
+        }
+    }
+}
+
 static void
 test_p25p1_nid_correction_and_failure_state(void) {
     static dsd_opts opts;
@@ -1618,6 +1661,7 @@ main(void) {
     test_p25p1_dispatch_clears_stale_data_call_display();
     test_p25p1_observed_nac_priority();
     test_p25p1_nid_correction_and_failure_state();
+    test_p25p1_dispatch_ends_a_source_extension_wait();
     test_p25p1_nac_update_guards();
     test_p25p1_nid_is_no_phase2_proof();
     test_nid_restores_cleared_p2_cc();

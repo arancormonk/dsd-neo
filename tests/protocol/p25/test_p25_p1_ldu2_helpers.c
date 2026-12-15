@@ -212,6 +212,9 @@ process_IMBE(dsd_opts* opts, dsd_state* state, int* status_count) {
     if (g_imbe_calls == g_interrupt_at_imbe && state != NULL) {
         state->input_interrupted = 1;
     }
+    if (state != NULL) {
+        state->symbol_clock += 72U; /* a voice frame's dibits, so a place taken after the read differs from the entry */
+    }
     g_imbe_calls++;
     return (state != NULL && state->input_interrupted) ? 0 : g_imbe_dispatched;
 }
@@ -1161,6 +1164,68 @@ test_ldu2_cut_by_an_input_interruption_plays_and_publishes_nothing_after_the_cut
     return rc;
 }
 
+/* Issue #1062: a voice user waiting for its Source ID Extension waits on past the LDU2 that stands one LDU after its
+   LDU1, placed by where the LDU2 was entered (its sync and NID), not where its read ended, and read whole: an
+   encryption sync that fails FEC changes nothing. An LDU2 out of place, one a carrier boundary split or one an input
+   interruption cut ends the wait. */
+static void
+seed_extension_request(dsd_state* state, uint64_t request_clock) {
+    state->symbol_clock_epoch = 2U;
+    state->carrier_seq = 3U;
+    state->p25_p1_sidext.call_epoch = 9U;
+    state->p25_p1_sidext.ldu2_seen = 0U;
+    state->p25_p1_sidext.place = dsd_state_p25p1_unit_place_now(state);
+    state->p25_p1_sidext.place.clock = request_clock;
+}
+
+static int
+test_ldu2_places_a_source_extension_request(void) {
+    static dsd_opts opts;
+    static dsd_state state;
+    int rc = 0;
+
+    for (int fec_fails = 0; fec_fails < 2; fec_fails++) {
+        DSD_MEMSET(&opts, 0, sizeof(opts));
+        DSD_MEMSET(&state, 0, sizeof(state));
+        reset_hook_counters();
+        g_hard_rs_result = fec_fails;
+        g_soft_rs_result = fec_fails;
+        state.symbol_clock = 20000U + 864U;
+        seed_extension_request(&state, 20000U);
+        processLDU2(&opts, &state);
+        rc |= expect_int(fec_fails ? "LDU2 failing FEC keeps the request" : "LDU2 keeps the request",
+                         (int)state.p25_p1_sidext.call_epoch, 9);
+        rc |= expect_int(fec_fails ? "LDU2 failing FEC is the one between" : "LDU2 is the one between",
+                         state.p25_p1_sidext.ldu2_seen, 1);
+        rc |= expect_int("LDU2 read past its entry", state.symbol_clock > 20000U + 864U + 12U, 1);
+    }
+
+    DSD_MEMSET(&state, 0, sizeof(state));
+    reset_hook_counters();
+    state.symbol_clock = 20000U + 864U + 40U;
+    seed_extension_request(&state, 20000U);
+    processLDU2(&opts, &state);
+    rc |= expect_int("LDU2 out of place drops the request", (int)state.p25_p1_sidext.call_epoch, 0);
+
+    DSD_MEMSET(&state, 0, sizeof(state));
+    reset_hook_counters();
+    state.symbol_clock = 20000U + 864U;
+    seed_extension_request(&state, 20000U);
+    g_boundary_at_imbe = 7;
+    processLDU2(&opts, &state);
+    rc |= expect_int("split LDU2 drops the request", (int)state.p25_p1_sidext.call_epoch, 0);
+
+    DSD_MEMSET(&state, 0, sizeof(state));
+    reset_hook_counters();
+    state.symbol_clock = 20000U + 864U;
+    seed_extension_request(&state, 20000U);
+    g_interrupt_at_imbe = 4;
+    processLDU2(&opts, &state);
+    rc |= expect_int("cut LDU2 drops the request", (int)state.p25_p1_sidext.call_epoch, 0);
+    g_interrupt_at_imbe = -1;
+    return rc;
+}
+
 /* An LDU2's crypto tuple is received only when the hard Reed-Solomon decode passed (see the HDU case). */
 static int
 test_ldu2_soft_recovered_crypto_is_not_received(void) {
@@ -1205,6 +1270,7 @@ main(void) {
     rc |= test_ldu2_encrypted_trunk_lockout_state();
     rc |= test_ldu2_split_by_a_carrier_boundary_publishes_no_encryption_sync();
     rc |= test_ldu2_cut_by_an_input_interruption_plays_and_publishes_nothing_after_the_cut();
+    rc |= test_ldu2_places_a_source_extension_request();
     dsd_decode_clock_use_system();
     return rc;
 }

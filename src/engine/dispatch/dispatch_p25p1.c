@@ -510,11 +510,6 @@ p25p1_handle_unknown_duid(dsd_opts* opts, dsd_state* state, uint8_t duid) {
 static int DSD_ATTR_USED
 p25p1_dispatch_by_duid(dsd_opts* opts, dsd_state* state, uint8_t duid) {
     p25p1_clear_pdu_summary_display(state);
-    /* A voice user's Source ID Extension comes in the next LDU1, past the LDU2 between them (issue #1062): any other
-       data unit, one whose NID failed included, ends the wait. */
-    if (duid != P25P1_DUID_LDU1 && duid != P25P1_DUID_LDU2) {
-        dsd_state_p25p1_sidext_clear(state);
-    }
 
     int tsbk_crc_passed = 0;
     switch (duid) {
@@ -618,6 +613,17 @@ p25p1_status_settle(dsd_state* state, const p25p1_sync_acceptance* sync, int los
     }
 }
 
+/* A voice user's Source ID Extension comes in the next LDU1, past the LDU2 between them (issue #1062): any other data
+   unit, one whose NID failed included, ends the wait, and so does an LDU2 whose NID did not validate
+   (p25p1_nid_verdict_validates(): a borrowed NAC, for one), which does not show the superframe went on. */
+static void
+p25p1_note_unit_for_source_extension(dsd_state* state, uint8_t duid, const p25p1_nid_verdict* verdict) {
+    if (duid == P25P1_DUID_LDU1 || (duid == P25P1_DUID_LDU2 && p25p1_nid_verdict_validates(verdict))) {
+        return;
+    }
+    dsd_state_p25p1_sidext_clear(state);
+}
+
 dsd_frame_verdict
 dsd_dispatch_handle_p25p1(dsd_opts* opts, dsd_state* state) {
     /* The tune the frame was synced on: its handler may tune away (a grant) before the frame is reported. */
@@ -677,6 +683,7 @@ dsd_dispatch_handle_p25p1(dsd_opts* opts, dsd_state* state) {
         state->tdma_carrier = 0U;
     }
     state->p25_p1_unit_dibits = 0U;
+    p25p1_note_unit_for_source_extension(state, duid, &verdict);
     const int tsbk_crc_passed = p25p1_dispatch_by_duid(opts, state, duid);
     p25p1_note_frame_decoded(state, duid, &verdict, tune_generation, tsbk_crc_passed);
     /* The 63-bit BCH over the NID is the one verdict this path has that covers every DUID.

@@ -283,6 +283,18 @@ p25_lcw_voice_user_source_zero(const p25_lcw_ctx* ctx, uint32_t target, uint32_t
                      && ctx->lc_sf == 0U && ctx->lc_hard != 0U && target != 0U && source == 0U);
 }
 
+/* The same number switched between a local address and one needing a Source ID Extension on the call @p epoch: another
+ * radio, though the call goes on (issue #1062). Nothing the earlier radio began sending is this one's: its L3Harris
+ * GPS Part A waiting for a Part B, its L3Harris alias fragments (keyed by source and group only) and the alias staged
+ * on the call's history row go, as the live alias does. */
+static void
+p25_lcw_forget_other_radio(const p25_lcw_ctx* ctx, uint64_t epoch) {
+    dsd_state* state = ctx->state;
+    DSD_MEMSET(&state->p25_p1_harris_part_a, 0, sizeof(state->p25_p1_harris_part_a));
+    DSD_MEMSET(&state->p25_l3h_alias_phase1[0], 0, sizeof(state->p25_l3h_alias_phase1[0]));
+    (void)dsd_event_enrich_alias_ex(ctx->opts, state, 0U, DSD_SYNC_P25P1_POS, epoch, "");
+}
+
 /* A talker alias belongs to its call. The voice user repeats in every LDU1 of a transmission while the alias is sent
  * in pieces across the superframes after it, so a voice user that goes on with (@p accepted) the open call the alias
  * was published for, under the reception it was published under (dsd_state::generic_talker_alias_epoch, _rx_gen),
@@ -308,6 +320,9 @@ p25_lcw_drop_alias_unless_continued(const p25_lcw_ctx* ctx, const dsd_call_snaps
         || state->generic_talker_alias_rx_gen[0] != dsd_state_reception_generation(state)) {
         state->generic_talker_alias[0][0] = '\0';
     }
+    if (locality_flipped) {
+        p25_lcw_forget_other_radio(ctx, call->epoch);
+    }
 }
 
 /* Whether @p call, slot 0's open Phase 1 call after a voice user's accepted start (NULL: none), is the voice user's own:
@@ -328,10 +343,25 @@ p25_lcw_start_speaks_for_slot(const dsd_call_snapshot* call, dsd_call_kind kind,
 }
 
 /* Whether @p call has no source a Source ID Extension could replace: none at all, neither a checked literal 0 (issue
- * #1036) nor a call that has no source field by design (issue #1041), either of which a source would end. */
+ * #1036) nor a call that has no source field by design (issue #1041), either of which a source would end. Under a trunk
+ * assignment the assignment must have none either: one it kept (a grant's talker, or one held across a fade) is the
+ * call's talker as far as the trunk state machine knows, and the extension never replaces it; and an assignment that is
+ * a telephone call (whose mark the canonical call may have lost to a fade) has no talker to fill. */
 static int
 p25_lcw_call_source_fillable(const dsd_call_snapshot* call) {
+    const p25_sm_ctx_t* sm = p25_sm_get_ctx();
+    if (sm->state == P25_SM_TUNED && (sm->slots[0].src != 0 || sm->slots[0].source_absent != 0U)) {
+        return 0;
+    }
     return call->ota_source_id == 0U && call->source_zero_checked == 0U && call->source_absent == 0U;
+}
+
+/* Whether this link control's S bit is the one TIA-102.AABF-D defines (§7.3.1, §7.3.29): a standard format with
+ * explicit MFID $00, an implicit-MFID format (SF=1), or Motorola's LCGRGR (MFID $90), which copies $00's layout. MFID
+ * $01, which the standard dispatch also takes, defines no S bit. */
+static int
+p25_lcw_defines_source_extension(const p25_lcw_ctx* ctx) {
+    return ctx->lc_sf == 1U || ctx->lc_mfid == 0x00U || ctx->lc_mfid == 0x90U;
 }
 
 /* A voice user that requires a Source ID Extension (TIA-102.AABF-D §7.3.1 S=1, §7.3.29; @p source_local 0) asks for it
@@ -341,8 +371,9 @@ p25_lcw_call_source_fillable(const dsd_call_snapshot* call) {
 static void
 p25_lcw_request_source_extension(const p25_lcw_ctx* ctx, const dsd_call_snapshot* call, dsd_call_kind kind,
                                  uint32_t target, int source_local) {
-    if (source_local || ctx->entry == NULL || !ctx->lc_hard || !p25_lcw_call_is_voice_users(call, kind, target)
-        || !p25_lcw_call_source_fillable(call) || !p25p1_sidext_stream_holds(ctx->state, ctx->entry)) {
+    if (source_local || ctx->entry == NULL || !ctx->lc_hard || !p25_lcw_defines_source_extension(ctx)
+        || !p25_lcw_call_is_voice_users(call, kind, target) || !p25_lcw_call_source_fillable(call)
+        || !p25p1_sidext_stream_holds(ctx->state, ctx->entry)) {
         return;
     }
     dsd_p25p1_sidext_request* req = &ctx->state->p25_p1_sidext;
@@ -758,20 +789,21 @@ p25_lcw_handle_format_49(p25_lcw_ctx* ctx) {
 /* Tait's Subscriber FQ-SUID (MFID $D8 format $01), a full SUID whose meaning and timing no public document gives: it
  * never names the call's talker. Unless it agrees with the talker the call already holds (the same radio, of this
  * system), the call it rides on (open, or the one its TDULC ended) loses its talker's checked verdict, so no alias is
- * learned and no position attributed on a talker in doubt; the call keeps its source for display. The claim names no
- * source (p25_sm_note_call_identity(): 0, not a local address), so the trunk assignment keeps its own, unchecked. */
+ * learned and no position attributed on a talker in doubt; the call keeps its source for display, and the trunk
+ * assignment its own, unchecked (p25_sm_withdraw_call_source()). */
 static void
 p25_lcw_note_tait_fq_suid(const p25_lcw_ctx* ctx, uint32_t wacn, uint16_t sysid, uint32_t src) {
     dsd_call_snapshot call;
-    if (!p25_lcw_suid_call(ctx, &call) || call.ota_target_id > UINT32_MAX) {
+    /* A call whose identity is still pending (an HDU's, no voice user yet) has no checked talker to doubt. */
+    if (!p25_lcw_suid_call(ctx, &call) || call.ota_target_id == 0U || call.ota_target_id > UINT32_MAX
+        || (call.kind != DSD_CALL_KIND_GROUP_VOICE && call.kind != DSD_CALL_KIND_PRIVATE_VOICE)) {
         return;
     }
     if (p25_source_id_is_subscriber(src) && call.ota_source_id == src
         && p25_sm_suid_home_is_local(ctx->state, wacn, sysid)) {
         return;
     }
-    p25_sm_note_call_identity(ctx->state, 0, 0U, (uint32_t)call.ota_target_id, call.kind == DSD_CALL_KIND_GROUP_VOICE,
-                              0U, 1U);
+    p25_sm_withdraw_call_source(ctx->state, 0, (uint32_t)call.ota_target_id, call.kind == DSD_CALL_KIND_GROUP_VOICE);
 }
 
 static void
@@ -1082,7 +1114,8 @@ p25_lcw_handle_format_69(p25_lcw_ctx* ctx) {
     p25_lcw_update_primary_control_channel(ctx, wacn, sysid, channelt, 1, "P25 LCW NET_STS-EX");
 }
 
-/* Conventional Fallback (TIA-102.AABF-D §7.3.34): LCO 42 with SF=0 and MFID $00 (format $2A), or with SF=1 ($6A). */
+/* Conventional Fallback (TIA-102.AABF-D §7.3.34: LCO 42, SF=0, MFID $00, format $2A). The SF=1 form ($6A, implicit
+ * MFID) is not in §7.3.34; it was decoded before the standard form and is kept as it was. */
 static void
 p25_lcw_handle_conventional_fallback(p25_lcw_ctx* ctx) {
     UNUSED(ctx);
