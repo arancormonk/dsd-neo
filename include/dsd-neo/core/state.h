@@ -1102,6 +1102,21 @@ typedef struct {
         of `kind` alone does not count: the samples the switch-on consumes are recorded, and the seam keeps the content
         position, so the grid stays one span a symbol in content and `delay` maps it onto `raw`. */
     uint64_t steady_clock;
+    /** What the grid last saw of the stream it reads: dsd_state::symbol_clock_epoch, dsd_state::carrier_seq, the I/Q
+        replay centre (dsd_opts::iq_replay_center_freq, which a trunked replay's retune moves alone) and
+        dsd_state::rtl_stream_gap_seq. A change of any (a retune, a stream flush, an input change, a carrier boundary, a
+        replay centre change, a stream gap) counts in `stream_seq`, which the NXDN48 word's move measured on `raw` is
+        stamped with, and starts `raw_since_change` over, since the samples before it are another stream's even when
+        the span stayed the same (issue #1055). Noted at each symbol's start and end, and at every sample of a symbol
+        that took that move. P25's and YSF's raw words do not read either. */
+    uint32_t stream_epoch;
+    uint32_t stream_carrier;
+    uint32_t stream_center;
+    uint64_t stream_gap_seq;
+    uint32_t stream_seq;
+    /** Live samples `raw` took since the stream last changed, saturating at the ring's size: the NXDN48 word measured
+        on `raw` must lie wholly within them. */
+    int raw_since_change;
 } dsd_matched_filter_seam;
 
 typedef struct {

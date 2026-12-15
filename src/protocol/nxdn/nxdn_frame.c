@@ -37,6 +37,7 @@
 #include <dsd-neo/core/synctype_ids.h>
 #include <dsd-neo/dsp/frame_sync.h>
 #include <dsd-neo/dsp/symbol_anchor.h>
+#include <dsd-neo/dsp/sync_calibration.h>
 #include <dsd-neo/protocol/nxdn/nxdn.h>
 #include <dsd-neo/runtime/decode_clock.h>
 #include <dsd-neo/runtime/trunk_tuning_hooks.h>
@@ -1035,12 +1036,30 @@ nxdn_finish_decoded_frame(dsd_opts* opts, dsd_state* state, const nxdn_frame_ctx
 
 /* The FSW the hunt just accepted places the symbol grid for the frame behind it, as in ysf.c: the hunt's crossing loop
    leaves the grid where the word's crossings put it, which its two inner symbols pull off the symbol boundaries. A
-   frame read whole armed a recording at its end, so the recording starts on the FSW's first sample; the word is named
-   from its second symbol, which leaves the measurement its sample of margin before the first centre. */
+   frame read whole armed a recording at its end, so the recording starts on the FSW's first sample, and the word is
+   measured there. NXDN48's word read with no recording armed (the one that acquires) is measured on the seam's raw
+   history, and its move is taken at the LICH's first symbol (issue #1055; dsd_symbol_note_nxdn_sync_anchor()). */
 static void
-nxdn_note_fsw_anchor(const dsd_state* state) {
+nxdn_note_fsw_anchor(const dsd_opts* opts, dsd_state* state) {
     const char* fsw = state->synctype == DSD_SYNC_NXDN_NEG ? INV_NXDN_FSW_DIBITS : NXDN_FSW_DIBITS;
-    dsd_symbol_note_sync_anchor(state, fsw + 1, 9);
+    dsd_symbol_note_nxdn_sync_anchor(opts, state, fsw);
+}
+
+/* The LICH is read: settle the move the FSW's raw measurement queued. A LICH that failed says the word was no FSW of the
+   frame followed, and the move goes back. One that passed after the move, read on the moved grid, sets the slicer: the
+   FSW's warm start (frame_sync_warm_start_nxdn()) was measured on the hunt's grid, where the outer symbols read low, and
+   the frame's inner symbols then read as outer. Every LICH symbol is an outer level on the air (each bit b sent as the
+   dibit (b, 1), and the scrambler only inverts signs: NXDN TS 1-A 4.5.3, 4.6), so their means by sign are the outer
+   levels; a LICH of one sign keeps the FSW's. */
+static void
+nxdn_settle_fsw_anchor(const dsd_opts* opts, dsd_state* state, int lich_ok) {
+    const int read_on_moved_grid = dsd_symbol_settle_nxdn_sync_anchor(state, lich_ok);
+    /* Only to widen the rails: read on the symbols, the outer levels lie further apart than the FSW read them off the
+       grid. When they do not, the LICH was read no better than the FSW, and replacing the FSW's warm start with it cost
+       a real NXDN48 capture a voice frame in most realizations. */
+    if (lich_ok && read_on_moved_grid) {
+        (void)dsd_sync_widen_thresholds_outer_only(opts, state, DSD_SYMBOL_ANCHOR_NXDN_LICH_SYMBOLS);
+    }
 }
 
 /* Open the frame's evidence accounting for a frame that began at @p frame_symbol. NXDN96's accept needs a hit one
@@ -1125,7 +1144,7 @@ nxdn_frame(dsd_opts* opts, dsd_state* state) {
 
     nxdn_channel_result result = {0};
 
-    nxdn_note_fsw_anchor(state);
+    nxdn_note_fsw_anchor(opts, state);
     nxdn_frame_ctx_init(&ctx);
     ctx.result = &result;
     ctx.lich48 = &lich48;
@@ -1136,15 +1155,18 @@ nxdn_frame(dsd_opts* opts, dsd_state* state) {
     nxdn_prepare_lich_parity(&ctx);
     if (!nxdn_validate_lich_parity(state, &ctx)) {
         dsd_nxdn96_sync_note_lich(&state->nxdn96_sync, (uint32_t)state->symbolcnt, DSD_NXDN96_LICH_PARITY_ERROR);
+        nxdn_settle_fsw_anchor(opts, state, 0);
         nxdn_report_lich_reject(opts, state, &ctx);
         goto END;
     }
     if (!nxdn_validate_lich_direction(opts, state, &ctx) || !nxdn_apply_lich_profile(state, &ctx)) {
         dsd_nxdn96_sync_note_lich(&state->nxdn96_sync, (uint32_t)state->symbolcnt, DSD_NXDN96_LICH_WRONG);
+        nxdn_settle_fsw_anchor(opts, state, 0);
         nxdn_report_lich_reject(opts, state, &ctx);
         goto END;
     }
     dsd_nxdn96_sync_note_lich(&state->nxdn96_sync, (uint32_t)state->symbolcnt, DSD_NXDN96_LICH_GOOD);
+    nxdn_settle_fsw_anchor(opts, state, 1);
 
     state->carrier = 1;
 

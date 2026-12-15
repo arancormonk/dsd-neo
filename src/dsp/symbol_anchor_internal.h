@@ -62,8 +62,24 @@ void dsd_symbol_anchor_push_sample(dsd_symbol_anchor* anchor, float sample, int 
 /** The symbol whose samples were just pushed is decided; measures a named sync word once it has look-ahead. */
 void dsd_symbol_anchor_end_symbol(dsd_symbol_anchor* anchor, int samples_per_symbol);
 
-/** The slip a measurement queued for the next symbol (+1 one sample more, -1 one fewer, 0 none), consumed. */
-int dsd_symbol_anchor_take_slip(dsd_symbol_anchor* anchor);
+/** The slip a measurement queued for the next symbol (+1 one sample more, -1 one fewer, 0 none), consumed. The NXDN48
+    word's move, bound to the stream it was measured on, is dropped (0) when that stream has changed since (carrier,
+    clock epoch, input interruptions, span, the seam's count of stream changes; issue #1055). */
+int dsd_symbol_anchor_take_slip(dsd_symbol_anchor* anchor, const dsd_state* state);
+
+/** Whether the slip queued now is bound to the stream it was measured on (the NXDN48 word's): the grid gives it back
+    inside the symbol that takes it when that stream changes there. */
+int dsd_symbol_anchor_slip_bound(const dsd_symbol_anchor* anchor);
+
+/** Whether the stream the bound slip just taken was measured on is still the one being read. */
+int dsd_symbol_anchor_bound_stamp_holds(const dsd_symbol_anchor* anchor, const dsd_state* state);
+
+/** The grid gave back a move inside the symbol that took it, after reading @p samples past the symbol's span that it
+    cannot hand back there (negative: that many fewer at the next symbol); queued as a plain move. */
+void dsd_symbol_anchor_owe_samples(dsd_state* state, int samples);
+
+/** The grid gave back a bound move inside the symbol that took it: the NXDN word's move is no longer taken. */
+void dsd_symbol_anchor_raw_move_given_back(dsd_symbol_anchor* anchor);
 
 /** Whether the slip queued now was measured on the matched-filter seam's raw history (a P25 Phase 1 or YSF word the
     hunt read with no recording armed): a filter switch keeps it, as the seam keeps the
@@ -73,6 +89,9 @@ int dsd_symbol_anchor_slip_from_raw(const dsd_symbol_anchor* anchor);
 #ifdef DSD_NEO_TEST_HOOKS
 /** Tests: queue @p slip as a measurement would, on an armed anchor. */
 void dsd_symbol_anchor_test_queue_slip(dsd_state* state, int slip);
+/** Tests: queue @p slip as a raw-history measurement would: bound to the stream as it is now, as NXDN48's word's move
+    is, or not, as P25's and YSF's are. */
+void dsd_symbol_anchor_test_queue_raw_slip(dsd_state* state, int slip, int bound);
 /** Tests: mark the grid placed, as a measured word does, so the next dsd_symbol_arm_hunt_sync_anchor() holds it. */
 void dsd_symbol_anchor_test_place_grid(dsd_state* state);
 /** Tests: whether the last named word was measured (the grid is where a sync word put it). */
@@ -83,6 +102,8 @@ void dsd_symbol_anchor_test_mark_raw(dsd_state* state);
 int dsd_symbol_anchor_test_raw_mark(const dsd_state* state);
 /** Tests: whether the recording is bound to a raw-measured YSF frame (its next YSF word is measured against the walk). */
 int dsd_symbol_anchor_test_unwalk_bound(const dsd_state* state);
+/** Tests: the NXDN word's move and where it stands (0 none, 1 queued, 2 taken); @p out_move may be NULL. */
+int dsd_symbol_anchor_test_nxdn_move(const dsd_state* state, int* out_move);
 #endif
 
 #ifdef __cplusplus

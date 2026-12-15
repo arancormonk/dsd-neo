@@ -193,7 +193,7 @@ run_ring_at(int sps, double offset, int radio) {
     dsd_symbol_note_sync_anchor(state, k_sync, SYNC_LEN); /* nothing recorded yet, so not measured */
     dsd_symbol_anchor* anchor = DSD_STATE_EXT_GET_AS(dsd_symbol_anchor, state, DSD_STATE_EXT_DSP_SYMBOL_ANCHOR);
     assert(anchor != NULL);
-    assert(dsd_symbol_anchor_take_slip(anchor) == 0);
+    assert(dsd_symbol_anchor_take_slip(anchor, state) == 0);
     int slip = 0;
     for (int k = 0; k < N_SYMBOLS; k++) {
         for (int i = 0; i < sps; i++) {
@@ -204,7 +204,7 @@ run_ring_at(int sps, double offset, int radio) {
             dsd_symbol_note_sync_anchor(state, k_sync, SYNC_LEN);
         }
         if (k == 8 + SYNC_LEN) {
-            slip = dsd_symbol_anchor_take_slip(anchor);
+            slip = dsd_symbol_anchor_take_slip(anchor, state);
         }
     }
     dsd_state_ext_free_all(state);
@@ -247,7 +247,7 @@ test_reset_drops_the_pending_move(void) {
         }
     }
     dsd_symbol_anchor_reset(state); /* the stream the samples came from ended */
-    assert(dsd_symbol_anchor_take_slip(anchor) == 0);
+    assert(dsd_symbol_anchor_take_slip(anchor, state) == 0);
     dsd_state_ext_free_all(state);
     free(state);
 }
@@ -287,7 +287,7 @@ run_switch_at(int sps, double offset, int lead_symbols, int radio) {
     dsd_symbol_note_sync_anchor(state, k_sync, SYNC_LEN);
     const int move = dsd_symbol_anchor_take_switch_offset(state);
     assert(dsd_symbol_anchor_take_switch_offset(state) == 0); /* taken once */
-    assert(dsd_symbol_anchor_take_slip(anchor) == 0);         /* nothing queued for the grid behind it */
+    assert(dsd_symbol_anchor_take_slip(anchor, state) == 0);  /* nothing queued for the grid behind it */
     dsd_state_ext_free_all(state);
     free(state);
     return move;
@@ -680,7 +680,7 @@ run_p25_word(const p25_word_case* c) {
             }
         }
         if (k == last + 1) {
-            slip = dsd_symbol_anchor_test_placed(state) ? dsd_symbol_anchor_take_slip(anchor) : 99;
+            slip = dsd_symbol_anchor_test_placed(state) ? dsd_symbol_anchor_take_slip(anchor, state) : 99;
         }
     }
     dsd_state_ext_free_all(state);
@@ -969,7 +969,7 @@ hunt_word_move(dsd_state* state, const hunt_word_case* c, int plain, int* out_fr
     if (out_from_raw != NULL) {
         *out_from_raw = dsd_symbol_anchor_slip_from_raw(anchor);
     }
-    const int slip = dsd_symbol_anchor_take_slip(anchor);
+    const int slip = dsd_symbol_anchor_take_slip(anchor, state);
     assert(slip == 0 || state->symbol_anchor_hot != 0U);
     return slip;
 }
@@ -1028,9 +1028,9 @@ test_p25_hunt_word_dead_zone(void) {
     }
 }
 
-/* Only the P25 frame sync's word (and YSF's, test_symbol_anchor_ysf_hunt.c) is measured on the seam: NXDN, DMR and M17
-   name theirs from a recording they armed, so the same word named by them with none armed moves nothing, and allocates
-   nothing. */
+/* Only the P25 frame sync's word (and YSF's, test_symbol_anchor_ysf_hunt.c, and NXDN48's through its own entry point,
+   test_symbol_anchor_nxdn_hunt.c) is measured on the seam: a word named through dsd_symbol_note_sync_anchor() (DMR, M17,
+   any recorded word) with no recording armed moves nothing, and allocates nothing. */
 static void
 test_hunt_word_is_p25s_own(void) {
     const hunt_word_case c = {10, 1.0, 1.0, 0, 0.0};
@@ -1100,7 +1100,7 @@ marked_word_move(dsd_state* state, const hunt_word_case* c, const dsd_matched_fi
     if (out_from_raw != NULL) {
         *out_from_raw = dsd_symbol_anchor_slip_from_raw(anchor);
     }
-    return anchor != NULL ? dsd_symbol_anchor_take_slip(anchor) : 0;
+    return anchor != NULL ? dsd_symbol_anchor_take_slip(anchor, state) : 0;
 }
 
 /* A word the hunt accepted within a tolerance is marked where it ends and measured only once its NID passed: the mark

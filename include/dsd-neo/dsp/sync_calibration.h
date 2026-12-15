@@ -113,7 +113,12 @@ typedef enum {
     DSD_WARM_START_NO_HISTORY = 2, /**< Not enough symbols in history */
     DSD_WARM_START_DEGENERATE = 3, /**< Span too small (degenerate signal) */
     DSD_WARM_START_NULL_STATE = 4, /**< NULL state pointer */
+    DSD_WARM_START_NARROWER = 5, /**< Levels no further apart than the rails (dsd_sync_widen_thresholds_outer_only()) */
 } dsd_warm_start_result_t;
+
+/** How much wider than the rails, as a fraction of their span, levels must lie for
+    dsd_sync_widen_thresholds_outer_only() to take them: more than rounding. */
+#define DSD_WARM_START_WIDEN_TOLERANCE 1e-3f
 
 /**
  * @brief Return whether sync warm-start is enabled by runtime policy.
@@ -155,6 +160,22 @@ int dsd_sync_warm_start_enabled(void);
  */
 dsd_warm_start_result_t dsd_sync_warm_start_thresholds_outer_only(const struct dsd_opts* opts, struct dsd_state* state,
                                                                   int sync_len);
+
+/**
+ * @brief Warm-start slicer thresholds from the last @p sync_len symbols, all outer levels, as
+ * dsd_sync_warm_start_thresholds_outer_only() does, but only when their outer levels lie further apart than the
+ * slicer's rails (state->max - state->min) do now.
+ *
+ * For symbols read on a grid a measurement just moved onto the symbols, after the rails were set from symbols read off
+ * them, where the outer symbols read low (NXDN48's LICH after its FSW, issue #1055): read on the symbols, the outer
+ * levels lie further apart. When they do not, the premise fails (noise, a read a gap or a transient disturbed), and
+ * the rails stand.
+ *
+ * @return DSD_WARM_START_OK when the thresholds were set, DSD_WARM_START_NARROWER when the symbols lie no further apart
+ *         than the rails, or the reason dsd_sync_warm_start_thresholds_outer_only() would skip.
+ */
+dsd_warm_start_result_t dsd_sync_widen_thresholds_outer_only(const struct dsd_opts* opts, struct dsd_state* state,
+                                                             int sync_len);
 
 /**
  * @brief Warm-start slicer thresholds from a sync word whose levels are known, inner symbols included.

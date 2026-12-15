@@ -194,13 +194,10 @@ dsd_sync_apply_warm_start_levels(const dsd_opts* opts, dsd_state* state, float m
     }
 }
 
-dsd_warm_start_result_t
-dsd_sync_warm_start_thresholds_outer_only(const dsd_opts* opts, dsd_state* state, int sync_len) {
-    if (!dsd_sync_warm_start_enabled()) {
-        return DSD_WARM_START_DISABLED;
-    }
-
-    /* Validate state */
+/* The outer levels of the last @p sync_len symbols, every one an outer level: the means of the positive and of the
+   negative ones. */
+static dsd_warm_start_result_t
+dsd_sync_outer_means(const dsd_state* state, int sync_len, float* mean_neg, float* mean_pos) {
     if (state == NULL) {
         return DSD_WARM_START_NULL_STATE;
     }
@@ -235,15 +232,49 @@ dsd_sync_warm_start_thresholds_outer_only(const dsd_opts* opts, dsd_state* state
     }
 
     /* Calculate actual symbol levels from sync pattern */
-    float mean_pos = sum_pos / (float)count_pos;
-    float mean_neg = sum_neg / (float)count_neg;
+    *mean_pos = sum_pos / (float)count_pos;
+    *mean_neg = sum_neg / (float)count_neg;
 
     /* Check for degenerate span (signal too weak or invalid) */
-    float span = mean_pos - mean_neg;
+    float span = *mean_pos - *mean_neg;
     if (fabsf(span) < DSD_WARM_START_MIN_SPAN) {
         return DSD_WARM_START_DEGENERATE;
     }
+    return DSD_WARM_START_OK;
+}
 
+dsd_warm_start_result_t
+dsd_sync_warm_start_thresholds_outer_only(const dsd_opts* opts, dsd_state* state, int sync_len) {
+    if (!dsd_sync_warm_start_enabled()) {
+        return DSD_WARM_START_DISABLED;
+    }
+    float mean_neg = 0.0f;
+    float mean_pos = 0.0f;
+    const dsd_warm_start_result_t result = dsd_sync_outer_means(state, sync_len, &mean_neg, &mean_pos);
+    if (result != DSD_WARM_START_OK) {
+        return result;
+    }
+    dsd_sync_apply_warm_start_levels(opts, state, mean_neg, mean_pos);
+    return DSD_WARM_START_OK;
+}
+
+dsd_warm_start_result_t
+dsd_sync_widen_thresholds_outer_only(const dsd_opts* opts, dsd_state* state, int sync_len) {
+    if (!dsd_sync_warm_start_enabled()) {
+        return DSD_WARM_START_DISABLED;
+    }
+    float mean_neg = 0.0f;
+    float mean_pos = 0.0f;
+    const dsd_warm_start_result_t result = dsd_sync_outer_means(state, sync_len, &mean_neg, &mean_pos);
+    if (result != DSD_WARM_START_OK) {
+        return result;
+    }
+    /* Wider by more than rounding: levels the rails already sit at, summed over an uneven split of signs, can come
+       out a few parts in a million apart. */
+    const float rails = state->max - state->min;
+    if (!(mean_pos - mean_neg > rails + (DSD_WARM_START_WIDEN_TOLERANCE * fabsf(rails)))) {
+        return DSD_WARM_START_NARROWER;
+    }
     dsd_sync_apply_warm_start_levels(opts, state, mean_neg, mean_pos);
     return DSD_WARM_START_OK;
 }

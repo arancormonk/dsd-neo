@@ -358,6 +358,12 @@ typedef struct {
     uint32_t pcm_generation;
     /* The anchor move taken at this symbol's start, raw-history ones included: the samples it was measured for. */
     int anchor_taken;
+    /* The anchor whose bound move (the NXDN48 word's, measured on the raw history) this symbol took, while the move
+       stands: the grid gives it back inside this symbol when the stream it was measured on changes, or a filter switch
+       the seam could not cover discards the content position (issue #1055). NULL otherwise. */
+    dsd_symbol_anchor* bound_anchor;
+    /* Whether the last filter switch in this symbol kept the grid's content position (symbol_sync_matched_filter_seam()). */
+    int seam_content_kept;
 } symbol_work_ctx;
 
 #ifdef USE_RADIO
@@ -471,6 +477,9 @@ seam_note_raw(dsd_matched_filter_seam* seam, float sample) {
     seam->raw_head = (seam->raw_head + 1) % DSD_MATCHED_FILTER_HISTORY;
     if (seam->raw_count < DSD_MATCHED_FILTER_HISTORY) {
         seam->raw_count++;
+    }
+    if (seam->raw_since_change < DSD_MATCHED_FILTER_HISTORY) {
+        seam->raw_since_change++;
     }
 }
 
@@ -3816,9 +3825,51 @@ symbol_sync_matched_filter_seam(dsd_opts* opts, dsd_state* state, int have_sync,
     if (anchor_stale) {
         dsd_symbol_anchor_filter_switched(state, content_kept);
         work->anchor = NULL;
+        work->seam_content_kept = content_kept;
         return 2;
     }
     return 1;
+}
+
+/* The grid gives back the move it took at this symbol's start, at the sample just taken (span index @p i): the samples
+   ahead are not the ones it was measured for. Once: whatever gives it back clears what was taken. A move of more
+   samples than the span, given back after the span's last sample was read, has read samples the loop cannot return:
+   the next symbol takes that many fewer, so the grid is where it would have been without the move from then on. */
+static void
+symbol_give_back_anchor_move(dsd_state* state, symbol_work_ctx* work, int* i) {
+    *i += work->anchor_taken;
+    const int read_past_span = *i + 1 - work->symbol_span;
+    if (work->bound_anchor != NULL && read_past_span > 0) {
+        dsd_symbol_anchor_owe_samples(state, -read_past_span);
+    }
+    work->anchor_taken = 0;
+    work->anchor_applied = 0;
+    if (work->bound_anchor != NULL) {
+        dsd_symbol_anchor_raw_move_given_back(work->bound_anchor);
+        work->bound_anchor = NULL;
+    }
+}
+
+/* The grid reads a stream that is not the one the samples before it came from (a retune, a flush, an input change, a
+   carrier boundary, a trunked replay's centre change, a stream gap): those samples are no part of a word measured on
+   the seam's raw history from here (anchor_hunt_word_locate()), and a move measured there before is stamped with the
+   count this moves (issue #1055). Noted at each symbol's start and end, which places a change within the symbol it
+   came in (the samples of that symbol are left out of the next word's window, one way or the other), and at every
+   sample of a symbol that took the NXDN48 word's bound move, which gives the move back at the sample the change came
+   at. */
+static inline void
+seam_note_stream(const dsd_opts* opts, dsd_state* state) {
+    dsd_matched_filter_seam* seam = &state->matched_filter;
+    const uint32_t center = opts->iq_replay_center_freq;
+    if (seam->stream_epoch != state->symbol_clock_epoch || seam->stream_carrier != state->carrier_seq
+        || seam->stream_center != center || seam->stream_gap_seq != state->rtl_stream_gap_seq) {
+        seam->stream_epoch = state->symbol_clock_epoch;
+        seam->stream_carrier = state->carrier_seq;
+        seam->stream_center = center;
+        seam->stream_gap_seq = state->rtl_stream_gap_seq;
+        seam->stream_seq++;
+        seam->raw_since_change = 0;
+    }
 }
 
 /* Picks up a pending anchor move before the symbol's first sample and says whether this symbol records samples; the
@@ -3838,11 +3889,13 @@ symbol_anchor_begin(dsd_state* state, symbol_work_ctx* work) {
            sit later than the grid) by consuming more samples. The crossing pending from the previous symbol is not
            acted on as well. */
         const int from_raw = dsd_symbol_anchor_slip_from_raw(anchor);
-        const int slip = dsd_symbol_anchor_take_slip(anchor);
+        const int bound = dsd_symbol_anchor_slip_bound(anchor);
+        const int slip = dsd_symbol_anchor_take_slip(anchor, state);
         if (slip != 0 && work->symbol_span > 1) {
             i = -slip;
             work->anchor_applied = from_raw ? 0 : slip;
             work->anchor_taken = slip;
+            work->bound_anchor = bound ? anchor : NULL;
             state->jitter = -1;
         }
         work->anchor = dsd_symbol_anchor_recording(anchor) ? anchor : NULL;
@@ -3860,7 +3913,7 @@ symbol_anchor_begin(dsd_state* state, symbol_work_ctx* work) {
    was cached. Averaging it with what the old stream left in this symbol would make the symbol depend on how full the
    cache happened to be when the flush landed. The caller restarts the span. */
 static void
-symbol_rtl_span_restart(dsd_state* state, symbol_work_ctx* work) {
+symbol_rtl_span_restart(const dsd_opts* opts, dsd_state* state, symbol_work_ctx* work) {
     work->rtl_span_restart = 0;
     work->sum = 0.0f;
     work->count = 0;
@@ -3871,6 +3924,10 @@ symbol_rtl_span_restart(dsd_state* state, symbol_work_ctx* work) {
     /* The recorded raw history is from the stream that just ended, so it
        cannot prime a filter for the one starting here. */
     seam_forget(&state->matched_filter);
+    /* The new stream starts with this sample: note the change now (the flush already moved the epoch), so the samples
+       the restarted span takes count towards the raw window of a word read on it (issue #1055). */
+    seam_note_stream(opts, state);
+    state->matched_filter.raw_since_change = 0;
     seam_note_raw(&state->matched_filter, work->sample);
     /* Same reasoning for the timing trace: correlating a sync word across a
        stream seam would measure the flush, not the grid. */
@@ -3879,6 +3936,8 @@ symbol_rtl_span_restart(dsd_state* state, symbol_work_ctx* work) {
     work->anchor = NULL;
     work->anchor_applied = 0;
     work->timing_samples = 0;
+    work->anchor_taken = 0;
+    work->bound_anchor = NULL;
 }
 #endif
 
@@ -3890,11 +3949,10 @@ symbol_rtl_span_restart(dsd_state* state, symbol_work_ctx* work) {
 static void
 symbol_pcm_input_changed(const dsd_opts* opts, dsd_state* state, symbol_work_ctx* work, int* i) {
     work->pcm_generation = opts->pcm_input_generation;
-    *i += work->anchor_taken;
-    work->anchor_taken = 0;
     dsd_symbol_anchor_reset(state);
+    /* After the reset, which would drop what the give-back owes the next symbol. */
+    symbol_give_back_anchor_move(state, work, i);
     work->anchor = NULL;
-    work->anchor_applied = 0;
 }
 
 static inline void
@@ -3904,6 +3962,40 @@ symbol_note_pcm_input(const dsd_opts* opts, dsd_state* state, symbol_work_ctx* w
     }
 }
 
+/* What the sample just taken says about the stream the symbol reads: a PCM input change, a change of the stream a
+   raw-history move was measured on, a matched-filter switch, an RTL stream restart. Each moves the span index @p i as
+   it needs. Returns 0 when the input ended. */
+static inline int
+symbol_follow_stream(dsd_opts* opts, dsd_state* state, int have_sync, symbol_work_ctx* work, int* i) {
+    symbol_note_pcm_input(opts, state, work, i);
+    /* A sample a raw-history move's stream ended on (a replay batch's new centre moving the carrier count, a catch-up
+       across a flush): the move goes back once, as for a PCM input change above. */
+    if (work->bound_anchor != NULL) {
+        seam_note_stream(opts, state);
+        if (!dsd_symbol_anchor_bound_stamp_holds(work->bound_anchor, state)) {
+            symbol_give_back_anchor_move(state, work, i);
+        }
+    }
+    /* Before the span-restart check below, so a flush the catch-up runs into is handled by it rather than being
+       swallowed here. */
+    const int seam = symbol_sync_matched_filter_seam(opts, state, have_sync, work);
+    if (seam == 0) {
+        return 0;
+    }
+    /* A switch that discarded the anchor's samples: a move measured on them goes back. A raw-history move holds where
+       the seam kept the content position, and goes back where it could not. */
+    if (seam == 2 && (work->anchor_applied != 0 || (work->bound_anchor != NULL && !work->seam_content_kept))) {
+        symbol_give_back_anchor_move(state, work, i);
+    }
+#ifdef USE_RADIO
+    if (work->rtl_span_restart) {
+        symbol_rtl_span_restart(opts, state, work);
+        *i = 0;
+    }
+#endif
+    return 1;
+}
+
 /* A while loop rather than a for: the span index is not a plain counter. The
    timing nudge moves it before the first sample is taken, and a stream flush
    restarts the span from it, so every step it takes belongs in the body where
@@ -3911,29 +4003,16 @@ symbol_note_pcm_input(const dsd_opts* opts, dsd_state* state, symbol_work_ctx* w
 static int
 symbol_process_live_samples(dsd_opts* opts, dsd_state* state, int have_sync, symbol_work_ctx* work) {
     work->pcm_generation = state->symbol_clock_input;
+    seam_note_stream(opts, state);
     int i = symbol_anchor_begin(state, work);
     while (i < work->symbol_span) {
         symbol_adjust_timing_index(state, have_sync || work->anchor_holds_grid, work->symbol_span, &i);
         if (!symbol_take_sample_into_history(opts, state, work)) {
             return 0;
         }
-        symbol_note_pcm_input(opts, state, work, &i);
-        /* Before the span-restart check below, so a flush the catch-up runs into
-           is handled by it rather than being swallowed here. */
-        const int seam = symbol_sync_matched_filter_seam(opts, state, have_sync, work);
-        if (seam == 0) {
+        if (!symbol_follow_stream(opts, state, have_sync, work, &i)) {
             return 0;
         }
-        if (seam == 2) {
-            i += work->anchor_applied;
-            work->anchor_applied = 0;
-        }
-#ifdef USE_RADIO
-        if (work->rtl_span_restart) {
-            symbol_rtl_span_restart(state, work);
-            i = 0;
-        }
-#endif
 
         if (!work->sample_replayed) {
             symbol_process_analog_capture(opts, state, work, have_sync);
@@ -3964,6 +4043,7 @@ symbol_process_live_samples(dsd_opts* opts, dsd_state* state, int have_sync, sym
     if (work->timing_level >= DSD_NEO_SYMBOL_TIMING_SYNC_LINE) {
         dsd_symbol_timing_trace_push_span(state, work->timing_samples);
     }
+    seam_note_stream(opts, state);
     return 1;
 }
 
