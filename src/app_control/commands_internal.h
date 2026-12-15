@@ -9,6 +9,9 @@
 #include <dsd-neo/core/opts_fwd.h>
 #include <dsd-neo/core/state_fwd.h>
 #include <stdint.h>
+#ifdef DSD_NEO_TEST_HOOKS
+#include <stddef.h> /* the test hooks' payload sizes */
+#endif
 
 #ifdef __cplusplus
 extern "C" {
@@ -59,6 +62,10 @@ int dsd_app_command_test_last_failed(void);
 /* 1 when the last command the drain applied completed (UI_CMD_APPLY_COMPLETED exactly), 0 otherwise. */
 int dsd_app_command_test_last_completed(void);
 int dsd_app_command_test_last_invalid_payload(void);
+/* Queue @p payload whole, as a submission would, but marked cut short (payload_truncated): the command no submission
+   makes, a short payload carrying the mark. 1 when queued; 0 when the session is closed, the queue is full or the
+   payload does not fit a command. */
+int dsd_app_command_test_queue_marked_cut(int cmd_id, const void* payload, size_t payload_sz);
 /* 1 when the last command the drain applied asked for a change only a restart makes, 0 otherwise. */
 int dsd_app_command_test_last_restart_required(void);
 /* Replace the frequency entry's tune leg (svc_rtl_tune_only()) with @p tune_leg, or put it back with NULL: the result

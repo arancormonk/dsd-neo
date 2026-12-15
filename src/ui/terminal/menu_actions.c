@@ -583,40 +583,41 @@ act_keys_hex(void* v) {
     ui_prompt_open_string_async("Keys CSV (HEX)", NULL, 1024, cb_keys_hex, c);
 }
 
+/* The six stream keys: masked, and sent whole or not at all (issue #1037). */
 void
 act_tyt_ap(void* v) {
     UiCtx* c = (UiCtx*)v;
-    ui_prompt_open_string_async("TYT AP string", NULL, 256, cb_tyt_ap, c);
+    ui_prompt_open_secret_whole_async("TYT AP string", UI_STREAM_KEY_MAX + 1, cb_tyt_ap, c);
 }
 
 void
 act_retevis_rc2(void* v) {
     UiCtx* c = (UiCtx*)v;
-    ui_prompt_open_string_async("Retevis AP string", NULL, 256, cb_retevis_rc2, c);
+    ui_prompt_open_secret_whole_async("Retevis AP string", UI_STREAM_KEY_MAX + 1, cb_retevis_rc2, c);
 }
 
 void
 act_tyt_ep(void* v) {
     UiCtx* c = (UiCtx*)v;
-    ui_prompt_open_string_async("TYT EP string", NULL, 256, cb_tyt_ep, c);
+    ui_prompt_open_secret_whole_async("TYT EP string", UI_STREAM_KEY_MAX + 1, cb_tyt_ep, c);
 }
 
 void
 act_ken_scr(void* v) {
     UiCtx* c = (UiCtx*)v;
-    ui_prompt_open_string_async("Kenwood scrambler", NULL, 256, cb_ken_scr, c);
+    ui_prompt_open_secret_whole_async("Kenwood scrambler", UI_STREAM_KEY_SHORT_MAX + 1, cb_ken_scr, c);
 }
 
 void
 act_anytone_bp(void* v) {
     UiCtx* c = (UiCtx*)v;
-    ui_prompt_open_string_async("Anytone BP", NULL, 256, cb_anytone_bp, c);
+    ui_prompt_open_secret_whole_async("Anytone BP", UI_STREAM_KEY_SHORT_MAX + 1, cb_anytone_bp, c);
 }
 
 void
 act_xor_ks(void* v) {
     UiCtx* c = (UiCtx*)v;
-    ui_prompt_open_string_async("XOR keystream", NULL, 256, cb_xor_ks, c);
+    ui_prompt_open_secret_whole_async("XOR keystream", UI_STREAM_KEY_MAX + 1, cb_xor_ks, c);
 }
 
 // ---- P25 Phase 2 actions ----

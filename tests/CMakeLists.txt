@@ -12890,6 +12890,42 @@ target_link_libraries(
     PRIVATE ${_DSD_RUNTIME_CONFIG_APPLY_LIBS} ${LIBS} dsd-neo_test_support
 )
 add_test(NAME UI_KEY_CLEANUP COMMAND dsd-neo_test_ui_key_cleanup)
+
+# The six stream-key commands, whole or refused (issue #1037): the queue compiled in with its test hooks, as
+# APP_COMMAND_QUEUE has it, for the last-result probe and a command marked cut.
+add_executable(
+    dsd-neo_test_ui_cmd_stream_keys
+    ui/test_ui_cmd_stream_keys.c
+    ${PROJECT_SOURCE_DIR}/src/app_control/app_command_queue.c
+)
+target_compile_definitions(
+    dsd-neo_test_ui_cmd_stream_keys
+    PRIVATE DSD_NEO_TEST_HOOKS
+)
+target_include_directories(
+    dsd-neo_test_ui_cmd_stream_keys
+    PRIVATE
+        ${PROJECT_SOURCE_DIR}/include
+        ${PROJECT_SOURCE_DIR}/src/app_control
+        ${PROJECT_SOURCE_DIR}/src/engine
+)
+if(NOT APPLE AND (CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang"))
+    target_link_libraries(
+        dsd-neo_test_ui_cmd_stream_keys
+        PRIVATE
+            "-Wl,--start-group"
+            ${_DSD_RUNTIME_CONFIG_APPLY_LIBS}
+            "-Wl,--end-group"
+            ${LIBS}
+            dsd-neo_test_support
+    )
+else()
+    target_link_libraries(
+        dsd-neo_test_ui_cmd_stream_keys
+        PRIVATE ${_DSD_RUNTIME_CONFIG_APPLY_LIBS} ${LIBS} dsd-neo_test_support
+    )
+endif()
+add_test(NAME UI_CMD_STREAM_KEYS COMMAND dsd-neo_test_ui_cmd_stream_keys)
 dsd_neo_add_public_header_smoke_test(
     dsd-neo_test_headers_public_core_key_presence
     HEADERS_PUBLIC_CORE_KEY_PRESENCE

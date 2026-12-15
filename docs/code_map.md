@@ -8221,6 +8221,20 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
     handler stores the same flag). A submission the closed session rejects raises nothing, and an overflow that evicts
     the queued quit cannot take it back. Test: `APP_COMMAND_QUEUE` (`test_quit_takes_effect_at_submit`); tests that
     submit a quit put the flag down after.
+  - Stream keys (issue #1037): the six stream-key commands (`DSD_APP_CMD_KEY_TYT_AP_SET` .. `_XOR_SET`,
+    `k_ui_stream_keys` in `app_command_queue.c`) are applied whole or not at all. `ui_stream_key_payload_check()` takes
+    a payload only when the queue did not mark it cut, it holds 2 to max + 1 bytes (max 255, or 127 for Kenwood and
+    Anytone, the API's limits), its first NUL is its last byte and it is not blanks alone (empty); anything else runs
+    no loader, keeps the key and its
+    lockout epoch, answers `UI_CMD_APPLY_INVALID_PAYLOAD` and toasts `Refused: <key> -> empty value | longer than
+    <max> characters | malformed request; key unchanged` (`ui_stream_key_refuse()`, the value never shown). A whole
+    value goes to the key's loader and then gets its own message, `Applied: <key> loaded` or `Failed: <key> not loaded
+    (see log)` by the key's flag after the loader (`ui_stream_key_loaded()`), which replaces an earlier refusal on every
+    frontend.
+    `apply_cmd_key_management()` passes each group's result on as given. A zero-byte command, which the drain drops
+    before any handler (`ui_cmd_payload_is_valid()`, `ui_cmd_drop_invalid()`), is refused the same way and published
+    as an applied command is. Test: `UI_CMD_STREAM_KEYS` (the queue compiled in with its test hooks;
+    `dsd_app_command_test_queue_marked_cut()` queues a short payload marked cut).
   - Signal search commands 712/713 are frontend-only and not public TCP API commands.
     `actions/actions_signal_search.c` runs them on the decoder thread, adds the access code
     and received tone to copied hits, and flushes on stop. The call tuple (IDs, texts, slot,
@@ -20280,6 +20294,20 @@ Build files: `src/protocol/CMakeLists.txt` and per‑protocol `src/protocol/<nam
     `UI_RR_PANEL_KEYS` (browser levels; the real `ui_overlays_shutdown()` over a menu, help, an owned prompt and the
     browser's chooser, then a restart), `UI_MENU_NAVIGATION` (shutdown and restart), `UI_ASYNC_LIFECYCLE` (exit order),
     `UI_MENU_CALLBACKS`, `UI_MENU_ACTIONS`, `UI_TEXT`.
+  - Secret and whole-value prompts (issue #1037): `ui_prompt_open_secret_async()` masks the field (one `*` per byte)
+    and wipes the buffer and the copy it hands the callback; every prompt wipes its buffer on close. A full field drops
+    further typing, and Enter submits what fit, except in a prompt opened with `ui_prompt_open_secret_whole_async()`,
+    which never changes its value silently: it holds printable ASCII and the ASCII blanks (tab, vertical tab, form
+    feed) as bytes, whatever the locale, and remembers a character dropped at the cap or any other character (control,
+    non-ASCII, a stray UTF-8 continuation byte) until it closes; Enter then closes it with NULL text and no copy, the callback reading `ui_prompt_whole_refusal()`
+    (`UI_PROMPT_WHOLE_TOO_LONG` or `_UNKEPT` only inside that callback; Esc and other closes stay a cancel). The mask
+    and the refusal are set as the prompt opens, so the prompt a failed allocation's cancel opens takes neither. The
+    six stream-key rows (`act_tyt_ap()` .. `act_xor_ks()`) open it with the API's limit plus the NUL
+    (`UI_STREAM_KEY_MAX`/`UI_STREAM_KEY_SHORT_MAX` + 1 in `menu_callbacks.h`); their callbacks
+    (`send_stream_key()`) say `<key> not sent: longer than <max> characters` or `<key> not sent: contains a character
+    the field cannot hold` for a refused value, send nothing for blanks alone, and compare the
+    queue's answer (`<key> set requested`, or `not sent: the decoder is not accepting commands` for a rejection).
+    Tests: `UI_PROMPT_SECRET`, `UI_MENU_ACTIONS`, `UI_MENU_CALLBACKS`.
   - Scan avoids (issue #672 D1, D2, D5, B1): Trunking > Avoids (`trunk.avoids`, `TRUNK_AVOID_ITEMS` in
     `menu_items.c`) holds Avoid current channel (`trunk.avoid`, `b`, `scan_rotation_active()`), Avoided channels...
     (`trunk.avoid_list`, `lbl_scan_avoid_list()`) and, after a separator, Clear avoids (`trunk.avoid_clear`); the last
