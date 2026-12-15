@@ -3190,8 +3190,7 @@ suite runs under this compiler.
   behave exactly as before at every fork (`FORK_DECRYPT_INPUTS`, which records the same values against the
   pre-feature decoder). When a new call's link control forks such a call, the protocol marks the slot's live ALG ID
   and key id as inherited (DMR `dmr_flco_publish_voice()`: `dsd_state::dmr_crypto_inherited*`; conventional P25
-  `p25_sm_publish_conventional_voice()`, and a Phase 1 full SUID naming another talker,
-  `p25_lcw_note_full_suid_source()`: `p25_crypto_note_inherited()`), and publishes them as
+  `p25_sm_publish_conventional_voice()`: `p25_crypto_note_inherited()`), and publishes them as
   `dsd_call_crypto_update::carried` while they are unchanged: the record keeps its own values (none on the new
   epoch) and takes only the classification (P25: from the new call's own service options,
   `p25_crypto_carried_classification()`; DMR: its LC's privacy bit). Any PI, P25 resolution or new classification
@@ -3980,7 +3979,8 @@ suite runs under this compiler.
   the alias was published for, under the same reception, and drops it otherwise: a new call or talker, a declined start,
   a TDULC, another system, a source other than the call's own talker, no source or a special address, the same number
   switching between a local address and one needing a Source ID Extension within the call (another system's radio:
-  `p25_p1_voice_user_epoch` / `_local`), an alias from an earlier call or set outside enrichment
+  `p25_p1_voice_user_source` / `_transmission` / `_local`, kept by call transmission so a sync-loss reacquire still
+  compares it), an alias from an earlier call or set outside enrichment
   (`p25_lcw_drop_alias_unless_continued()`). Dropping it at every LDU1 made a Phase 1 alias flash on and off. Phase 2
   drops it when a voice user begins a new epoch, or when another roaming radio's home replaces the call's
   (`p25p2_note_voice_home()`); the trunk state machine drops it when a slot's media closes. The terminal UI shows an
@@ -4923,8 +4923,8 @@ suite runs under this compiler.
     preemption, the private-grant prefilters, slot storage, the route and carrier source, recent-activity rows, their
     labels and notices, Phase 1 inbound data responses and SDRTrunk JSON playback; the affiliation, registration and
     patch-member tables refuse it. The identity claims keep the raw value, which withdraws a talker's verdict
-    (`p25_sm_identity_claim::source_placeholder`, also for a Tait FQ-SUID or `$49` naming one, on the open call or on
-    the call the TDULC carrying it ended). On conventional and
+    (`p25_sm_identity_claim::source_placeholder`; any Tait FQ-SUID, one naming a special address included, withdraws it
+    on the open call or on the call the TDULC carrying it ended, issue #1062). On conventional and
     trunked voice alike it never splits a call: a radio's call keeps the radio. Decided limits: a dispatcher keying as
     `$FFFFFC` right after a radio whose terminator was missed is shown under that radio; a checked private voice user
     with a special source and an unknown target 0 publishes no call and withdraws nothing. Tests:
@@ -4946,8 +4946,7 @@ suite runs under this compiler.
     a telephone grant repeated on the carrier of a radio's call to the same address keeps the radio until the telephone
     voice user's voice start (one LDU1 or MAC_ACTIVE); a Phase 2 telephone voice user in a MAC_SIGNAL, which has no
     voice start, and a grant update in the same MAC PDU as a telephone voice user, leave the radio on the assignment
-    until then, so such an update can republish it; a local `$49` or Tait full SUID naming a radio on a telephone call
-    does not clear the assignment's mark (#1062 ties the extension to its voice user); after a repeat naming a radio
+    until then, so such an update can republish it; after a repeat naming a radio
     replaces a telephone call, the radio's first voice user restarts the crypto classification, as after any repeat
     naming another call; the post-END guards may hold back the first telephone update or voice user after a radio's
     call ended within their windows; a Phase 2 radio known only by its home SUID is not told apart from a telephone
@@ -4991,7 +4990,7 @@ suite runs under this compiler.
     queued with and can still play, at most one burst.
     Tests: `CORE_CALL_STATE` (`test_source_zero_checked_belongs_to_the_call`), `CORE_TALKGROUP_POLICY`,
     `P25_P1_LCW_GATING` (`test_checked_zero_source_eligibility`, `_lifetime`, `_scan_report`,
-    `test_source_extension_fork_carries_crypto`), `P25_LCW_SRC_ZERO_GUARD`,
+    `test_unrequested_source_extension_leaves_the_call`), `P25_LCW_SRC_ZERO_GUARD`,
     `P25_P1_HARRIS_GPS`, `CORE_AUDIO_GROUP_GATE` (`test_midcall_checked_zero_source`), `CORE_WAV_JOURNAL`
     (`test_checked_zero_source_mid_call_recording`, `test_checked_zero_source_replaced_by_a_radio`,
     `test_checked_zero_source_history_rows`, `test_checked_zero_source_row_takes_no_merged_radio`,
@@ -16569,7 +16568,9 @@ Call frequency and access-code provenance (issue #575). A call's canonical `freq
      the ended calls' P25 crypto (`p25_crypto_reset_slot()`: ALG, KID, MI and the LFSR state that steps it); the dPMR
      superframe part; the M17 LSF chunks, packet and signature; the YSF text. The evidence and assemblies together are
      `dsd_engine_forget_carrier_decoding()`, which a trunk-scan target switch runs as well. D-STAR slow data, X2-TDMA
-     signalling and P25 link control live within one superframe or frame, which the carrier count covers; the Phase 2
+     signalling and P25 link control live within one superframe or frame, which the carrier count covers (a P25 Phase 1
+     voice user's Source ID Extension request, which waits into the next superframe, carries its LDU1's stream stamp
+     instead, `dsd_state::p25_p1_sidext`); the Phase 2
      ESS_A is collected fresh from each 2V burst. Outside that forget, which a stream gap runs too, the ended calls' DMR
      privacy goes (`dmr_forget_call_privacy()`: both slots' service options and FID, encryption class, vendor
      late-entry mode, held PI and inherited mark, heal stash, and the talkgroup each slot's autoload keyed from), so
@@ -18000,7 +18001,8 @@ Private per-protocol modules worth knowing about:
   hard-decoded voice-user LC record (`p25_p1_lc_attribution`, `p25_lcw.c` `p25_lcw_note_checked_identity()`), which
   follows the same rule and fails closed: any later voice user of the call (LCO $00, $03, $4A, LCGRGR) that does not
   record a radio takes the record away, unless it only repeats the record's source by a soft decode or names source 0
-  (an omitted field, as the trunk state machine reads it). A voice user that checks the source as 0 (issue #1036) is
+  as a local address (an omitted field, as the trunk state machine reads it); source 0 named as one needing a Source
+  ID Extension, or under MFID `$01`, whose S bit is undefined, takes it away too. A voice user that checks the source as 0 (issue #1036) is
   only one the exact eligibility rule admits (Core, the radio policy bullet "A source checked as the literal 0":
   trunking off, LCO $00 with S=0 or $03, explicit MFID $00, P=0, a hard RS decode, a nonzero target). While the call's
   target and kind agree, it opens a new call, whose reports are anonymous, only when the call's source is nonzero (or
@@ -18018,11 +18020,14 @@ Private per-protocol modules worth knowing about:
   naming a special address or a non-local source among them, revokes the LC evidence as well (test
   `P25_P1_HARRIS_GPS` `test_repeat_grant_withdraws_evidence()`). A link control
   counts as hard-decoded only when no soft-erasure retry recovered it and the caller's `irrecoverable_errors` verdict is
-  0 (`p25_lcw()`, `p25_lcw_from_tdulc()`). A special address (`0xFFFFFC`-`0xFFFFFF`) is never a checked source
+  0 (`p25_lcw()`, `p25_lcw_at()`, `p25_lcw_from_tdulc()`). A special address (`0xFFFFFC`-`0xFFFFFF`) is never a checked source
   (`p25_source_id_is_subscriber()`): not in a claim, not in the LC record, not as the source of a SAP 48 NMEA packet, so
   a report during such a call or from such an LLID is kept anonymous (and admission clears one that reaches a report
-  another way, `dsd_position_source_names_radio()`). A message whose source field holds one is no evidence for any
-  talker either (fail closed, `p25_sm_identity_claim::source_placeholder`): the call may keep the assignment's talker
+  another way, `dsd_position_source_names_radio()`). A message that names the call's talker (a voice user, a grant)
+  with one in its source field is no evidence for any talker either (fail closed,
+  `p25_sm_identity_claim::source_placeholder`; a Source ID Extension names the call's talker only when it answers a
+  request, and one naming a special address leaves the call alone; a Tait FQ-SUID names no talker at all and puts the
+  transmission in doubt whatever it names, below): the call may keep the assignment's talker
   for display, as before, but that talker loses its checked flag in the assignment and in the record, so a dispatcher
   or network PTT after a checked talker leaves the next report anonymous until a checked message names a radio. The
   identity tracking reads every source field as received (raw, before the display sanitises it): a MAC_SIGNAL voice
@@ -18067,12 +18072,81 @@ Private per-protocol modules worth knowing about:
   hangtime a claim withdrawing or contradicting the retained call's source clears it, anything else leaves it, so an
   alias completed in hangtime is still learned), and every P25 learner (Harris, Motorola, Tait, Soft ID) reads it
   (`dsd_call_state_source_learnable()`), so a foreign home unit ID from a grant, an unchecked decode or a withdrawn
-  source is shown and never learned; a full SUID ($49, Tait's Subscriber FQ-SUID, `p25_lcw_note_full_suid_source()`)
-  naming another system's home withdraws the verdict even for the number a local voice user checked. A Harris alias
+  source is shown and never learned; Tait's Subscriber FQ-SUID (MFID $D8 LCO $01, `p25_lcw_note_tait_fq_suid()`), a
+  vendor message whose meaning and timing no public document gives, never names the call's talker (no new source, no
+  new epoch, the assignment's source kept) and puts the transmission's talker in doubt whatever radio and home it
+  names (issue #1062, below), a call an encryption sync opened before any voice user included: the call and
+  transmission marks apply to it, and the voice user that later names it keeps them; only the verdict withdrawal
+  (`p25_sm_withdraw_call_source()`) needs a call of a group or private kind with a target, and touches the record and
+  the assignment only when they hold that call.
+  Phase 1 records no home identity (issue #1062). A Source ID Extension (format $49: LCO 9 with SF=1, TIA-102.AABF-D
+  §7.3.32) names only the
+  talker of the voice user that required it (format $00 and LCGRGR with S set, format $4A), and must be the link control right
+  after it: a hard-decoded requesting voice user (MFID `$00`, SF=1 or LCGRGR; MFID `$01` defines no S bit) whose own
+  source field is 0 (a special address there arms nothing, though the call it leaves has no source either), from an
+  LDU1 whose accepted start left its own call open with no source (none at all: not a checked 0, not a telephone
+  call; under a trunk assignment, no talker the assignment kept and no telephone mark on it) leaves a request
+  (`dsd_state::p25_p1_sidext`), stamped
+  with that LDU1's place (`dsd_p25p1_unit_place`: the symbol clock at its sync and NID, the clock epoch, carrier and
+  reception generation; `processLDU1()` hands it to `p25_lcw_at()`). Every link control takes the request, the LDU2
+  in its place one LDU on, read whole under a NID that validated (`p25p1_sidext_note_ldu2()`), is the only data unit
+  that leaves it waiting (the P25 Phase 1 dispatch clears it for any other, and for an LDU2 whose NID did not
+  validate; an LDU1 whose link control does not decode clears it too), and a TDULC never pairs. The hard-decoded `$49`
+  of the next LDU1, two LDUs on within the terminator slip (`P25P1_TERMINATOR_SLIP_DIBITS`) on the same stream, which
+  held until its link control decoded, naming a radio of a known system (WACN, System ID and unit set,
+  the unit no special address) fills that call's source in the same epoch, never checked (`source_nonlocal`), the
+  trunk assignment's absent source with it (`p25_lcw_fill_call_source()`). Unlike a Phase 2 home-only talker it is
+  the call's numeric source, so the radio list matches it (it is never learnable). It never replaces a source or
+  splits a call:
+  any other `$49` (after a status or message update, an extended function command, an answer request or a voice user
+  it does not answer) never replaces or fills a source, but still counts in the conflict check below. Decided limits: a roaming radio with a working address is shown by that address
+  only (Phase 2 and SDRTrunk also show its home); a `$49` that only a TDULC carries names nobody (the call has ended);
+  a pair whose LDU1s slipped by more than 12 dibits is not paired; the `$49` after a status, message update or extended
+  function command is not attached to that message's row.
+  Because no full SUID splits a call any more, a transmission can show two radios under one call. It then has its
+  talker in doubt (`dsd_state::p25_p1_doubt_transmission`, `p25_lcw_doubt_talker()`, keyed by call transmission so a
+  sync-loss reacquire keeps it; a new transmission, or an HDU, which begins one, ends it:
+  `dsd_state_p25p1_forget_talker_marks()`; the HDU also drops the last talker's live alias, while the call's own mark
+  stays for its epoch). Detection is structural, never read from verdicts:
+  - the same number switching between a local address and one needing the extension (the radio compared is the one
+    the voice user names, or, for a voice user needing the extension with working address 0, the radio the call kept;
+    a radio a `$49` filled counts as named the extended way);
+  - any `$49` naming a subscriber unit (whatever home it gives, an incomplete one included) other than the one that
+    filled the call and its exact repeats on the transmission (`p25_p1_suid_*`); unit 0 or a special address names no
+    radio and counts for nothing; a TDULC's only on the call it ended, and an LDU1's also on the call a sync loss
+    ended while it may still be reacquired (the reacquire carries the mark);
+  - any Tait FQ-SUID, a soft-decoded one included.
+
+  MFID `$01`, whose S bit is undefined, names a source neither way, and a `$00` or `$03` voice user under it never
+  checks its source. Doubt is fail closed for attribution: the call is marked (`dsd_call_snapshot::source_doubted`,
+  `dsd_call_state_note_source_doubt()`, kept for the epoch and carried into a reacquired one; a fill, and an accepted
+  `$4A`'s Source ID, mark the call too, a home unit ID being no checked local radio), and `dsd_call_state_source_learnable()` refuses a marked call whatever verdict a
+  later voice user, a checked grant repeat or a reacquire mirrors; the talker also loses its checked verdict
+  (`p25_sm_withdraw_call_source()`) and its voice-user GPS evidence, which no voice user of the transmission learns
+  again. For the rest of that transmission the link control decoder also pairs no two-part L3Harris GPS update, hands
+  no L3Harris, Motorola or Tait alias part to the alias assemblers (`p25_lcw_talker_in_doubt()`; the Motorola gate also
+  covers the ended call the slot retains, which a TDULC's alias parts bind to), and the LDU1 and LDU2 low-speed data
+  assemble no Soft ID alias (`p25p1_open_call_in_doubt()`); what was pending goes; a
+  locality switch also drops the live alias and the alias staged on the call's row (`p25_lcw_forget_other_radio()`).
+  Decided limits: such a transmission loses its talker's verdict, its two-part GPS updates and multi-block aliases
+  for its remainder (single-message Motorola GPS is kept, anonymous), and a doubted call stays unlearnable for its
+  epoch even when a header begins another transmission on it; any `$49` naming a subscriber other than a fill and its
+  repeats counts as a second radio: a status sender's, one corroborating a local talker, a roaming radio's that names
+  its home beside a working address (whose multipart GPS and aliases are therefore lost; main's per-`$49` call split
+  already broke their pairing), one after a missed voice user; every Tait FQ-SUID counts as one; and, as on main whenever no `$49` naming another unit came between, the call stays one call: a position
+  the earlier radio already completed stays on the call's row, its encryption classification stays until the next
+  encryption sync (an LDU2's) is decoded, and merging a row segment from before a sync loss can bring its alias back
+  on the row. Two related paths are filed as #1102: L3Harris Phase 1 alias fragments keyed by source and group alone
+  complete across transmissions, and an alias withdrawal made while receive admission is checking does not reach the
+  row. The doubt follows the call through a sync-loss reacquire but not yet through the other lifecycle transitions,
+  filed as #1105: an encryption sync that opens a second anonymous epoch, a locality change or Soft ID heard while a
+  sync loss has ended the call, a conflicting voice user in a TDULC, and a trunked fade past the reacquire window
+  (which suppresses a valid fill). Tests: `P25_P1_SOURCE_EXTENSION`,
+  `P25_LCW_SRC_ZERO_GUARD`, `P25_P1_LDU1_HELPERS`, `P25_P1_LDU2_HELPERS`, `P25_P1_SYNC_DISPATCH`. A Harris alias
   (0xA8, which names no radio) attaches to the call's talker, a working address or a home identity; a Motorola alias
   names a fully qualified SUID and matches a call with a home identity only by that whole SUID, any other call by its
   working address, and is learned only when that checked address is the alias's unit ID (`alias_call_names_suid()`).
-  Decided limits (display only): a radio named only by its home SUID cannot be allowed, blocked or named through the
+  Decided limits (display only, Phase 2's home model): a radio named only by its home SUID cannot be allowed, blocked or named through the
   radio list (a numeric source from a foreign grant still can, as on main; only learning is gated); a voice user with no
   working address never ends a call (two roaming radios back to back with no end decoded share one call, as on main);
   the row's `source_id` and source text, CSV, WAV names and app History merging carry no home identity, while display

@@ -1004,10 +1004,36 @@ test_hdu_forgets_the_checked_identity(void) {
         state.p25_p1_harris_part_a.valid = 1U;
         state.p25_p1_harris_part_a.epoch = 5U;
         state.p25_p1_harris_part_a.source = 1001U;
+        state.p25_p1_doubt_transmission = 5U; /* issue #1062: the last transmission's talker in doubt */
+        state.p25_p1_suid_transmission = 5U;
+        state.p25_p1_suid_unit = 1002U;
+        state.p25_p1_voice_user_transmission = 5U;
+        state.p25_p1_voice_user_source = 1001U;
+        DSD_SNPRINTF(state.generic_talker_alias[0], sizeof state.generic_talker_alias[0], "%s", "LAST TALKER");
+        const dsd_call_observation doubted = {
+            .protocol = DSD_SYNC_P25P1_POS,
+            .slot = 0U,
+            .kind = DSD_CALL_KIND_GROUP_VOICE,
+            .ota_target_id = 100U,
+            .policy_target_id = 100U,
+            .ota_source_id = 1001U,
+        };
+        (void)dsd_call_state_observe(&state, &doubted, DSD_CALL_BOUNDARY_BEGIN);
+        dsd_call_snapshot before;
+        (void)dsd_call_state_get(&state, 0U, &before);
+        (void)dsd_call_state_note_source_doubt(&state, 0U, before.epoch, 1);
         processHDU(&opts, &state);
         rc |= expect_int("HDU forgets the checked identity",
                          state.p25_p1_lc_attribution.call_epoch == 0U && state.p25_p1_lc_attribution.source == 0U, 1);
         rc |= expect_int("HDU forgets the Part A", state.p25_p1_harris_part_a.valid, 0);
+        dsd_call_snapshot after;
+        (void)dsd_call_state_get(&state, 0U, &after);
+        rc |= expect_int("HDU leaves the continued call's doubt mark", after.source_doubted, 1);
+        rc |= expect_int("HDU drops the last talker's live alias", state.generic_talker_alias[0][0], '\0');
+        rc |= expect_int("HDU forgets the talker doubt and marks",
+                         state.p25_p1_doubt_transmission == 0U && state.p25_p1_suid_transmission == 0U
+                             && state.p25_p1_voice_user_transmission == 0U,
+                         1);
     }
     return rc;
 }

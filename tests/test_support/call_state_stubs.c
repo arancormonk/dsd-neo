@@ -213,6 +213,20 @@ dsd_call_state_note_source_verdict(dsd_state* state, uint8_t slot, uint64_t epoc
 }
 
 int
+dsd_call_state_note_source_doubt(dsd_state* state, uint8_t slot, uint64_t epoch, int doubted) {
+    if (state == NULL || slot >= DSD_CALL_STATE_SLOT_COUNT || epoch == 0U) {
+        return -1;
+    }
+    stub_select_state(state);
+    dsd_call_snapshot* call = &g_stub_calls[slot];
+    if (call->epoch != epoch) {
+        return 0;
+    }
+    call->source_doubted = (uint8_t)(doubted != 0);
+    return 1;
+}
+
+int
 dsd_call_state_source_learnable(const dsd_state* state, const dsd_call_snapshot* call) {
     if (state == NULL || call == NULL || call->ota_source_id == 0U || call->ota_source_id > UINT32_MAX) {
         return 0;
@@ -220,7 +234,8 @@ dsd_call_state_source_learnable(const dsd_state* state, const dsd_call_snapshot*
     if (!DSD_SYNC_IS_P25(call->protocol)) {
         return 1;
     }
-    return call->source_checked != 0U && call->source_checked_id == (uint32_t)call->ota_source_id
+    return call->source_doubted == 0U && call->source_checked != 0U
+           && call->source_checked_id == (uint32_t)call->ota_source_id
            && call->source_checked_rx_gen == dsd_state_reception_generation(state);
 }
 

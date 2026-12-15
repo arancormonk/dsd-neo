@@ -14225,6 +14225,27 @@ target_include_directories(
 target_link_libraries(dsd-neo_test_p25_p1_lcw_gating PRIVATE dsd-neo_proto_p25)
 add_test(NAME P25_P1_LCW_GATING COMMAND dsd-neo_test_p25_p1_lcw_gating)
 
+# P25 P1 Source ID Extension pairing, Tait FQ-SUID and LC service options octets (issue #1062)
+add_executable(
+    dsd-neo_test_p25_p1_source_extension
+    protocol/p25/test_p25_p1_source_extension.c
+)
+target_include_directories(
+    dsd-neo_test_p25_p1_source_extension
+    PRIVATE
+        ${PROJECT_SOURCE_DIR}/include
+        ${PROJECT_SOURCE_DIR}/src/protocol/p25/phase1
+        ${PROJECT_SOURCE_DIR}/tests/protocol/p25
+)
+target_link_libraries(
+    dsd-neo_test_p25_p1_source_extension
+    PRIVATE dsd-neo_proto_p25 dsd-neo_test_support
+)
+add_test(
+    NAME P25_P1_SOURCE_EXTENSION
+    COMMAND dsd-neo_test_p25_p1_source_extension
+)
+
 # P25 P2 trunk SM fuzzer (slot flips, MAC-like idle/signal, ENC pending)
 add_executable(dsd-neo_test_p25_p2_sm_fuzz protocol/p25/test_p25_p2_sm_fuzz.c)
 target_include_directories(

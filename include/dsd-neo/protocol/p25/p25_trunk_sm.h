@@ -899,6 +899,16 @@ uint32_t p25_sm_slot_grant_seq(int slot);
 int p25_sm_checked_call_identity(const dsd_state* state, int slot, int report_protocol, p25_sm_published_identity* out);
 
 /**
+ * @brief Takes the talker's checked verdict away from the slot's call of @p target and kind (@p is_group) without naming
+ * a talker (issue #1062): from the state machine's record of the slot's call, open or ended, and from the verdict the
+ * call keeps, only when that call is of @p target and kind, and from the slot's assignment only when it holds that same
+ * call. Nothing else changes: no source, target or kind,
+ * and an assignment that holds another call is left alone. A message that casts doubt on the talker without naming one
+ * (Tait's Subscriber FQ-SUID) withdraws this way. Target 0 withdraws nothing. Decoder thread.
+ */
+void p25_sm_withdraw_call_source(dsd_state* state, int slot, uint32_t target, int is_group);
+
+/**
  * @brief Whether the state machine's record of the slot's call at @p epoch has withdrawn the talker @p source (issue
  * #800, fail closed): it names another source, or names @p source without its checked flag as it counts now (a special
  * address or a non-local source in a later message's source field, a repeated grant naming another talker, a

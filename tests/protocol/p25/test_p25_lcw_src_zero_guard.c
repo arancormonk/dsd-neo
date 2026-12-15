@@ -32,6 +32,8 @@
 #endif
 
 void p25_lcw(dsd_opts* opts, dsd_state* state, uint8_t LCW_bits[], uint8_t irrecoverable_errors);
+void p25_lcw_at(dsd_opts* opts, dsd_state* state, uint8_t LCW_bits[], uint8_t irrecoverable_errors,
+                const dsd_p25p1_unit_place* entry);
 
 static int g_nmea_harris_calls;
 static uint32_t g_nmea_harris_src;
@@ -371,14 +373,23 @@ main(void) {
     }
 
     /*
-     * Source ID Extension (0x49)
-     * sdrtrunk parses this as WACN[16..35], SYSTEM[36..47], RADIO[48..71].
-     * The radio ID must not be read starting at bit 40.
+     * Source ID Extension (0x49), TIA-102.AABF-D §7.3.32: WACN[16..35], SYSTEM[36..47], RADIO[48..71].
+     * The radio ID must not be read starting at bit 40. It fills the call of the voice user that asked for it, which
+     * had no source (issue #1062): one superframe after that voice user's LDU1, with the LDU2 between them read.
      */
     {
         DSD_MEMSET(&opts, 0, sizeof opts);
         reset_lcw_state(&st);
-        rc |= expect_true("SrcIdExtension_seed_call", seed_call(&st, DSD_CALL_KIND_GROUP_VOICE, 0x1111, 111));
+        rc |= expect_true("SrcIdExtension_seed_call", seed_call(&st, DSD_CALL_KIND_GROUP_VOICE, 0x1111, 0));
+        dsd_call_snapshot seeded;
+        rc |= expect_true("SrcIdExtension_seed_open", get_active_call(&st, &seeded));
+        st.p25_p1_sidext.call_epoch = seeded.epoch;
+        st.p25_p1_sidext.target = 0x1111;
+        st.p25_p1_sidext.kind = (uint8_t)DSD_CALL_KIND_GROUP_VOICE;
+        st.p25_p1_sidext.ldu2_seen = 1U;
+        st.p25_p1_sidext.place = dsd_state_p25p1_unit_place_now(&st);
+        dsd_p25p1_unit_place entry = st.p25_p1_sidext.place;
+        entry.clock += UINT64_C(2) * UINT64_C(864); /* two LDUs on */
 
         uint8_t lcw[96];
         DSD_MEMSET(lcw, 0, sizeof lcw);
@@ -388,16 +399,37 @@ main(void) {
         set_bits_msb(lcw, 36, 12, 0x123);
         set_bits_msb(lcw, 48, 24, 0x456789);
 
-        p25_lcw(&opts, &st, lcw, /*irrecoverable_errors*/ 0);
+        p25_lcw_at(&opts, &st, lcw, /*irrecoverable_errors*/ 0, &entry);
 
         rc |= expect_true("SrcIdExtension_WACN_20bit", st.p25_src_nid == 0xABCDE);
         rc |= expect_true("SrcIdExtension_radio_24bit_at_bit48",
                           active_call_is(&st, DSD_CALL_KIND_GROUP_VOICE, 0x1111, 0x456789));
+        rc |= expect_true("SrcIdExtension_request_taken", st.p25_p1_sidext.call_epoch == 0U);
+    }
+
+    /* A Source ID Extension no voice user asked for names nobody on the call (issue #1062). */
+    {
+        DSD_MEMSET(&opts, 0, sizeof opts);
+        reset_lcw_state(&st);
+        rc |= expect_true("SrcIdExtension_unrequested_seed", seed_call(&st, DSD_CALL_KIND_GROUP_VOICE, 0x1111, 111));
+
+        uint8_t lcw[96];
+        DSD_MEMSET(lcw, 0, sizeof lcw);
+        set_bits_msb(lcw, 0, 8, 0x49);
+        set_bits_msb(lcw, 16, 20, 0xABCDE);
+        set_bits_msb(lcw, 36, 12, 0x123);
+        set_bits_msb(lcw, 48, 24, 0x456789);
+
+        p25_lcw(&opts, &st, lcw, /*irrecoverable_errors*/ 0);
+
+        rc |= expect_true("SrcIdExtension_unrequested_keeps_talker",
+                          active_call_is(&st, DSD_CALL_KIND_GROUP_VOICE, 0x1111, 111));
     }
 
     /*
      * Tait MFID 0xD8 format 0x01 uses the same fully-qualified source layout:
-     * WACN[16..35], SYSTEM[36..47], RADIO[48..71].
+     * WACN[16..35], SYSTEM[36..47], RADIO[48..71]. It never names the call's talker (issue #1062): the layout shows
+     * in its printout.
      */
     {
         DSD_MEMSET(&opts, 0, sizeof opts);
@@ -412,11 +444,12 @@ main(void) {
         set_bits_msb(lcw, 36, 12, 0x987);
         set_bits_msb(lcw, 48, 24, 0x2468AC);
 
-        p25_lcw(&opts, &st, lcw, /*irrecoverable_errors*/ 0);
+        char out[512];
+        rc |= expect_true("TaitD8Fmt01_captured", capture_lcw_output(&opts, &st, lcw, out, sizeof(out)) == 0);
 
         rc |= expect_true("TaitD8Fmt01_WACN_20bit", st.p25_src_nid == 0x54321);
-        rc |= expect_true("TaitD8Fmt01_radio_24bit_at_bit48",
-                          active_call_is(&st, DSD_CALL_KIND_GROUP_VOICE, 0x2222, 0x2468AC));
+        rc |= expect_contains("TaitD8Fmt01_radio_24bit_at_bit48", out, "54321.987.2386092");
+        rc |= expect_true("TaitD8Fmt01_keeps_talker", active_call_is(&st, DSD_CALL_KIND_GROUP_VOICE, 0x2222, 222));
     }
 
     /* Format 0x00 service options are retained on the canonical call. */
