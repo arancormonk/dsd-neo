@@ -103,6 +103,17 @@ test_refused_fields(void) {
          "-t (argument 2): must be a number of seconds, 0 or more"},
         {"a calculator setting without --calc-lcn", "", "-F --calc-step 12500", "", SessionArgsField::AppExtras,
          "--calc-step (argument 2): needs --calc-lcn on the same command line"},
+        /* issue #1037 B1: a vendor key its option does not take, named by its place in the field, never by its value;
+           before, the decoder started and loaded what it could read of it */
+        {"a TYT EP key of the wrong length in the app's arguments", "", "-F -5 0A1B2C", "", SessionArgsField::AppExtras,
+         "-5 (argument 2): must be 32 hex digits (spaces and 0x allowed)"},
+        {"a Kenwood key past 15 bits in the source's arguments", "-9 32768", "", "", SessionArgsField::SystemExtras,
+         "-9 (argument 1): must be a whole number from 0 to 32767"},
+        {"an attached Anytone key past 16 bits", "", "-F -A12345", "", SessionArgsField::AppExtras,
+         "-A (argument 2): must be a hex value from 0 to FFFF"},
+        {"a static keystream with bad hex among the decode options", "", "", "-fs -S 49:zz",
+         SessionArgsField::DecodeFlag,
+         "-S (argument 2): invalid hex bytes for keystream (format bits:hex[:offset[:step]])"},
     };
 
     for (const auto& c : cases) {
@@ -276,10 +287,26 @@ test_every_stored_path(void) {
            built == SessionArgsError::None
                && args.value(args.indexOf(QStringLiteral("--dmr-vertex-ks-csv")) + 1)
                       == QStringLiteral("./--print-config"));
-    sys.insert(QStringLiteral("decryptionVendorArgs"), QStringList{QStringLiteral("-5"), QStringLiteral("0A1B2C")});
+    const QString ep = QStringLiteral("0A1B2C3D4E5F6071 8293A4B5C6D7E8F9");
+    sys.insert(QStringLiteral("decryptionVendorArgs"), QStringList{QStringLiteral("-5"), ep});
     args = dsd_qt::session_args_build(sys, SessionArgPrefs(), &built);
     expect("a vendor key's value is passed as it is",
-           built == SessionArgsError::None && args.value(args.indexOf(QStringLiteral("-5")) + 1) == "0A1B2C");
+           built == SessionArgsError::None && args.value(args.indexOf(QStringLiteral("-5")) + 1) == ep);
+
+    /* Issue #1037 B1: a generated vendor key the decoder would refuse is refused before the start, as the item's,
+       named by its option alone (it has no place in a typed field) and never by its value. */
+    sys.insert(QStringLiteral("decryptionVendorArgs"), QStringList{QStringLiteral("-5"), QStringLiteral("0A1B2C")});
+    SessionArgsFault fault;
+    args = dsd_qt::session_args_build(sys, SessionArgPrefs(), &built, nullptr, &fault);
+    expect(QStringLiteral("a generated vendor key the decoder refuses (%1)").arg(fault.detail),
+           args.isEmpty() && built == SessionArgsError::ExtraStructure && fault.field == SessionArgsField::Item
+               && fault.detail == QStringLiteral("-5: must be 32 hex digits (spaces and 0x allowed)"));
+    sys.insert(QStringLiteral("decryptionVendorArgs"), QStringList{QStringLiteral("-9"), QStringLiteral("99999")});
+    (void)dsd_qt::session_args_build(sys, SessionArgPrefs(), &built, nullptr, &fault);
+    expect(QStringLiteral("a generated Kenwood key past 15 bits (%1)").arg(fault.detail),
+           built == SessionArgsError::ExtraStructure && fault.field == SessionArgsField::Item
+               && fault.detail == QStringLiteral("-9: must be a whole number from 0 to 32767")
+               && !fault.detail.contains(QLatin1String("99999")));
 }
 
 /* What the decoder takes still builds: a negative saved squelch, a free value that reads like an option, files to play

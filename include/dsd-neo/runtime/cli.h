@@ -151,13 +151,16 @@ typedef enum {
     DSD_CLI_ARGV_CALC_UNPAIRED, /**< a --calc-* setting on a command line with no --calc-lcn value */
     /* Structure, appended so no value above is renumbered (issue #1037 part 2): */
     DSD_CLI_ARGV_NO_PLAYBACK_FILE, /**< -r (at index, the first one) with no file to play */
+    /* Values, appended (issue #1037 part 2, B1): */
+    DSD_CLI_ARGV_BAD_KEY, /**< a DMR vendor key (-5 -! -@ -9 -A -2 -S) its option does not take; for -S, detail is the
+                               dsd_static_ks_reason */
 } dsd_cli_argv_status;
 
 /** @brief dsd_cli_check_argv()'s verdict: never a raw argument's text, only its index and a name from the tables. */
 typedef struct {
     dsd_cli_argv_status status;
-    int index;       /**< argv index of the argument at fault; 0 when OK */
-    int detail;      /**< what the status needs besides (the -o refusal, the too-long wording); 0 otherwise */
+    int index;  /**< argv index of the argument at fault; 0 when OK */
+    int detail; /**< what the status needs besides (the -o refusal, the too-long wording, the -S reason); 0 otherwise */
     char option[48]; /**< the option's canonical name ("-J", "--frame-log"), or "" when only the index is safe */
 } dsd_cli_argv_check;
 
@@ -201,10 +204,12 @@ int dsd_cli_format_argv_refusal(const dsd_cli_argv_check* chk, char* out, size_t
  * the --calc-* settings (DSD_CLI_ARGV_BAD_NUMBER: a finite number of the option's type inside its range, an empty or
  * subnormal one refused; the parser applies the same rule); and a --calc-step, --calc-cc-freq, --calc-cc-lcn or
  * --calc-start-lcn with no --calc-lcn value on the same line (DSD_CLI_ARGV_CALC_UNPAIRED: only that calculator reads
- * them). The walk goes on past a refused value, so whichever of the first refused value and the first unpaired
- * setting comes first in the line is reported; a structural refusal comes before both. Nothing else: any other
- * number, a choice, a key or another long option's empty value is the parser's to refuse, so DSD_CLI_ARGV_OK does
- * not mean the parser will accept the line. A lone `.ini` argument (bootstrap's config shortcut) is checked as --config's value
+ * them); and every occurrence of the DMR vendor keys -5, -!, -@, -9, -A, -2 and -S (DSD_CLI_ARGV_BAD_KEY: the grammar
+ * of <dsd-neo/crypto/vendor_key_grammar.h>, which their loaders parse with, so an earlier valid key is never replaced
+ * by a line that also holds a bad one). The walk goes on past a refused value, so whichever of the first refused value
+ * and the first unpaired setting comes first in the line is reported; a structural refusal comes before both. Nothing
+ * else: any other number, a choice, any other key or another long option's empty value is the parser's to refuse, so
+ * DSD_CLI_ARGV_OK does not mean the parser will accept the line. A lone `.ini` argument (bootstrap's config shortcut) is checked as --config's value
  * only by dsd_runtime_check_start_argv() and the bootstrap, which hand it here as `--config PATH`; given here as it is,
  * it is a stray word for dsd_cli_check_argv().
  *

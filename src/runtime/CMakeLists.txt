@@ -78,6 +78,7 @@ target_sources(
         cli/compact.c
         cli/usage.c
         cli/oneshot_dmr_t3.c
+        cli/tyt_bp_install.c
         bootstrap/bootstrap.c
         bootstrap/system.c
         bootstrap/audio.c
@@ -219,6 +220,8 @@ target_link_libraries(
         dsd-neo_feature_expat
 )
 target_link_libraries(dsd-neo_runtime PRIVATE dsd-neo_io_iq)
+# The CLI value pass checks vendor keys with the crypto grammar (vendor_key_grammar.c, libc only).
+target_link_libraries(dsd-neo_runtime PRIVATE dsd-neo_crypto)
 if(WIN32)
     target_link_libraries(dsd-neo_runtime PRIVATE gdi32)
 endif()

@@ -13021,6 +13021,43 @@ dsd_neo_add_public_header_smoke_test(
     dsd-neo/core/key_presence.h C
 )
 
+# The DMR vendor key options end to end (issue #1037 B1): the parser, the bootstrap, the checked loaders and the
+# talkgroup autoload. crypt-rc2.c is compiled here with its allocation seam, so the crypto library's own RC2 object is
+# never linked beside it.
+add_executable(
+    dsd-neo_test_core_vendor_keys
+    core/test_core_vendor_keys.c
+    ${PROJECT_SOURCE_DIR}/src/crypto/crypt-rc2.c
+)
+target_compile_definitions(
+    dsd-neo_test_core_vendor_keys
+    PRIVATE DSD_NEO_TEST_HOOKS
+)
+target_include_directories(
+    dsd-neo_test_core_vendor_keys
+    PRIVATE
+        ${PROJECT_SOURCE_DIR}/include
+        ${PROJECT_SOURCE_DIR}/src/crypto
+        ${PROJECT_SOURCE_DIR}/tests/crypto
+)
+if(NOT APPLE AND (CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang"))
+    target_link_libraries(
+        dsd-neo_test_core_vendor_keys
+        PRIVATE
+            "-Wl,--start-group"
+            ${_DSD_RUNTIME_CONFIG_APPLY_LIBS}
+            "-Wl,--end-group"
+            ${LIBS}
+            dsd-neo_test_support
+    )
+else()
+    target_link_libraries(
+        dsd-neo_test_core_vendor_keys
+        PRIVATE ${_DSD_RUNTIME_CONFIG_APPLY_LIBS} ${LIBS} dsd-neo_test_support
+    )
+endif()
+add_test(NAME CORE_VENDOR_KEYS COMMAND dsd-neo_test_core_vendor_keys)
+
 # WP-D2: shared direct-key helper, real CLI and queue regression.
 add_executable(dsd-neo_test_core_key_direct core/test_core_key_direct.c)
 target_include_directories(

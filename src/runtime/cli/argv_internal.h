@@ -4,11 +4,13 @@
  */
 /*
  * The argv walk the structural check and the value pass share (issue #1037): argv_check.c reads the argv as the two
- * parser passes read it, and hands each value it finds, in argument order, to the value pass (argv_values.c).
+ * parser passes read it, and hands each value it finds, in argument order, to the value pass (argv_values.c). The
+ * parser's -2 installer (tyt_bp_install.c) is declared here too.
  */
 #ifndef DSD_NEO_SRC_RUNTIME_CLI_ARGV_INTERNAL_H
 #define DSD_NEO_SRC_RUNTIME_CLI_ARGV_INTERNAL_H
 
+#include <dsd-neo/core/state_fwd.h>
 #include <dsd-neo/runtime/cli.h>
 #include <stddef.h>
 
@@ -55,6 +57,17 @@ int dsd_cli_parse_number_value(const char* option, const char* text, double* out
 /** The message for a DSD_CLI_ARGV_BAD_NUMBER refusal: "<opt> (argument N): must be <what it takes>", the position
  * left out when @p chk->index is 0 (argv_values.c). */
 void dsd_cli_format_bad_number(const dsd_cli_argv_check* chk, char* out, size_t out_size);
+
+/** The message for a DSD_CLI_ARGV_BAD_KEY refusal: "<opt> (argument N): must be <what the key takes>", the position
+ * left out when @p chk->index is 0; for -S, a reason other than the spec's shape is said in the parser's fixed words,
+ * "<opt> (argument N): <reason> (format bits:hex[:offset[:step]])". Never the value (argv_values.c). */
+void dsd_cli_format_bad_key(const dsd_cli_argv_check* chk, char* out, size_t out_size);
+
+/** -2, the TYT Basic Privacy key (tyt_bp_install.c): @p text is parsed first, so a value -2 does not take changes
+ * nothing and prints nothing (the caller refuses it). Then, in this order, the talkgroup autoload hands its key back
+ * (the working key is the CLI's from now on), H takes the key, tyt_bp arms it and the notice says so (redacted unless
+ * @p show_keys); the local copies are wiped on both paths. Returns 1 when loaded, 0 when refused. */
+int dsd_cli_install_tyt_bp(const char* text, int show_keys, dsd_state* state);
 
 #ifdef __cplusplus
 }

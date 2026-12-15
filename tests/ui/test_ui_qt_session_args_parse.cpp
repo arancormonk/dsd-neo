@@ -1752,8 +1752,10 @@ test_refused_option_after_each_value_option() {
                session_args_recording_extra_error(afterEnd, false) == SessionArgsError::None);
     }
     expect("matrix: every value option was tried", letters >= 30);
-    // Those whose value is free text (-i, -o, -w, file names); the others refuse "--" and fail the parse there.
-    expect("matrix: a \"--\" value lets the option after it apply", honoured > 0);
+    // No short option takes "--" as its value any more: file names and -i/-o refuse a value starting with '-', and the
+    // DMR vendor keys, the last that took any text, refuse one they cannot read (issue #1037 B1), so every parse fails
+    // at the value and nothing applies. A long option's free value still does (--key-profile-ref -- -7, above).
+    expect("matrix: no \"--\" value of a short option lets the option after it apply", honoured == 0);
     expect("matrix: back in the working folder", QDir::setCurrent(was));
 }
 

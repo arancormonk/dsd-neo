@@ -6492,11 +6492,20 @@ suite runs under this compiler.
     override a numeric option writes is `%.17g` of the parsed value (the calculator's keep their text, so a frequency
     keeps its MHz reading), and one the store refuses is a parse error. A calculator setting with no `--calc-lcn` value
     on the line is `DSD_CLI_ARGV_CALC_UNPAIRED` (issue #1037 D3: only that calculator reads them; the environment's
-    reads its `DSD_NEO_DMR_T3_*` variables alone). The walk goes on past a value refusal (`values_walk`), so whichever
-    of the first refused value and the first unpaired setting comes first is reported; a structural refusal comes
-    before both. `dsd_cli_refuse_malformed_argv()` and `dsd_runtime_check_start_argv()` run both checks. Nothing else
-    is checked there (other numbers, choices, keys, long options' empty values are their options' own, in parse
-    order), and what a config, the environment or the filesystem decides stays where it is applied. A direct
+    reads its `DSD_NEO_DMR_T3_*` variables alone). A DMR vendor key (`-5 -! -@ -9 -A -2 -S`, `k_key_options`) its
+    option does not take is `DSD_CLI_ARGV_BAD_KEY` (issue #1037 B1): `dsd_vendor_key_check()` from
+    `<dsd-neo/crypto/vendor_key_grammar.h>`, the grammar the checked loaders parse with, `detail` the `-S` reason
+    index; `dsd_cli_format_bad_key()` says `<opt> (argument N): must be <phrase>` (no position at index 0, a value an
+    app generated), `-S` a reason other than the shape in its fixed words. This is why `dsd-neo_runtime` links
+    `dsd-neo_crypto` (PRIVATE; the grammar object needs only libc). In `args.c` the six loader options call the
+    checked loaders (`cli_load_vendor_key()`) and `-2` is `dsd_cli_install_tyt_bp()` (`tyt_bp_install.c`: parse, then
+    the autoload hand-back, `H`, `tyt_bp`, the redacted notice, wipes); the one failure the pass cannot see, `-@`'s
+    schedule allocation, is a parse error (`-@: out of memory while loading the key`). The walk goes on past a value
+    refusal (`values_walk`), so
+    whichever of the first refused value and the first unpaired setting comes first is reported; a structural refusal
+    comes before both. `dsd_cli_refuse_malformed_argv()` and `dsd_runtime_check_start_argv()` run both checks. Nothing
+    else is checked there (other numbers, choices, other keys, long options' empty values are their options' own, in
+    parse order), and what a config, the environment or the filesystem decides stays where it is applied. A direct
     `dsd_parse_args()` continues its session (only the bootstrap clears it) and, on every successful return, publishes
     the runtime config its options set (`dsd_neo_config_init_checked()`; a failed publication is a parse error). Diagnostics quote a command-line value only through `dsd_cli_value_is_printable()` (decided
     on the whole original value; `CLI_Q`/`CLI_QA` in `args.c`), and trunk-scan logs name a target whose id is not
@@ -14953,7 +14962,8 @@ Build files: `src/io/CMakeLists.txt` (defines radio/audio/control subtargets)
   only their outputs (`dsd_vendor_key_check()` for a yes/no, the per-key parsers for the value, the "must be ..."
   phrase per key, and the `-S` refusal reason as a stable index with its fixed text). It depends only on libc and
   header-only helpers such as `<dsd-neo/crypto/vendor_ap_key_parse.h>` (the 32/64-digit AP parser), so a caller can
-  check a value without the rest of the crypto layer; `VENDOR_KEY_GRAMMAR` is linked from it alone. The checked
+  check a value without the rest of the crypto layer (the CLI value pass does, before anything runs: Runtime, CLI);
+  `VENDOR_KEY_GRAMMAR` is linked from it alone. The checked
   loaders in `<dsd-neo/crypto/dmr_keystream.h>` (`*_key_load_checked()`) return `DSD_KEY_LOAD_OK`, `_INVALID` or
   `_NO_MEMORY` (Retevis AP only): they parse through the grammar, build in locals, write only after success and print
   the load notice only after the write, and print nothing on failure. The `void` loaders wrap them and keep each
@@ -14965,7 +14975,9 @@ Build files: `src/io/CMakeLists.txt` (defines radio/audio/control subtargets)
   keeps the earlier key. Kenwood, Anytone and the static keystream share `static_ks_bits` and `static_ks_counter`:
   `-9 0 -A 2345` arms both and Anytone's 16 bits overwrite Kenwood's first 16. One decoder session per process.
   Tests: `VENDOR_KEY_GRAMMAR`, `PC4_TYT`, `RC2_RETEVIS`, `RC2_ALLOC_SEAM` (the RC2 allocation made to fail through a
-  `DSD_NEO_TEST_HOOKS` seam), `CORE_STRAIGHT_KEYSTREAM_VALIDATION`, `HEADERS_PUBLIC_CRYPTO_VENDOR_*`.
+  `DSD_NEO_TEST_HOOKS` seam), `CORE_STRAIGHT_KEYSTREAM_VALIDATION`, `HEADERS_PUBLIC_CRYPTO_VENDOR_*`, and
+  `CORE_VENDOR_KEYS` (the seven options through the parser and the bootstrap, the autoload and `-2`, the RC2 seam end
+  to end).
 - Build files: `src/crypto/CMakeLists.txt`
 
 ## Protocols
@@ -29303,7 +29315,9 @@ argv is checked again (`session_args_argv_sound()`). A refusal is `SessionArgsEr
 ("extra-structure") with a `SessionArgsFault`: the field (`SessionArgsField`: the source's extra arguments, the app's,
 the decode options, or the item for a stored value) and the decoder's own value-free sentence
 (`dsd_cli_format_argv_refusal()`), an operand's or unknown option's argument number counted inside its field
-(`TypedRuns` records where each typed field's tokens went). `session_args_structure_text()` gives the card's sentence
+(`TypedRuns` records where each typed field's tokens went); a refused number, unpaired calculator setting or vendor key
+(`refusal_numbers_its_option()`) is numbered inside its typed field too, and one the app generated (a decryption
+profile's vendor key) names its option alone. `session_args_structure_text()` gives the card's sentence
 and, as `shortText`, the one without its instruction for the site chooser, Signal search and the Listen menu; the
 category is "appExtras" for the app's field (Edit opens Settings' Extra decoder arguments on any start, the button
 reading "Edit arguments"), "item" otherwise. No argument text is ever shown.

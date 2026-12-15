@@ -11,6 +11,7 @@
 #include <dsd-neo/core/opts.h>
 #include <dsd-neo/core/safe_api.h>
 #include <dsd-neo/core/state.h>
+#include <dsd-neo/crypto/vendor_key_grammar.h>
 #include <dsd-neo/io/iq_capture.h>
 #include <dsd-neo/platform/audio.h>
 #include <dsd-neo/platform/c_numeric.h>
@@ -241,6 +242,46 @@ dsd_cli_value_is_printable(const char* value) {
     return 1;
 }
 
+/* The DMR vendor key options (issue #1037 B1), each read by its loader with the grammar of its kind. */
+static const struct {
+    const char* option;
+    dsd_vendor_key_kind kind;
+} k_key_options[] = {
+    {"-5", DSD_VENDOR_KEY_TYT_EP},  {"-!", DSD_VENDOR_KEY_TYT_AP},     {"-@", DSD_VENDOR_KEY_RETEVIS_AP},
+    {"-9", DSD_VENDOR_KEY_KENWOOD}, {"-A", DSD_VENDOR_KEY_ANYTONE_BP}, {"-2", DSD_VENDOR_KEY_TYT_BP},
+    {"-S", DSD_VENDOR_KEY_STATIC},
+};
+
+/* The row of @p option in k_key_options, or -1. */
+static int
+key_row(const char* option) {
+    for (size_t k = 0; k < sizeof k_key_options / sizeof k_key_options[0]; k++) {
+        if (strcmp(option, k_key_options[k].option) == 0) {
+            return (int)k;
+        }
+    }
+    return -1;
+}
+
+void
+dsd_cli_format_bad_key(const dsd_cli_argv_check* chk, char* out, size_t out_size) {
+    const int row = key_row(chk->option);
+    const dsd_vendor_key_kind kind = row >= 0 ? k_key_options[row].kind : DSD_VENDOR_KEY_KIND_COUNT;
+    const char* phrase = dsd_vendor_key_grammar_phrase(kind);
+    char where[64];
+    if (chk->index > 0) {
+        DSD_SNPRINTF(where, sizeof where, "%s (argument %d)", chk->option, chk->index);
+    } else {
+        DSD_SNPRINTF(where, sizeof where, "%s", chk->option);
+    }
+    /* -S says which part of the spec is wrong, in the parser's own fixed words; never the value */
+    if (kind == DSD_VENDOR_KEY_STATIC && chk->detail != (int)DSD_STATIC_KS_SHAPE && chk->detail != 0) {
+        DSD_SNPRINTF(out, out_size, "%s: %s (format %s)", where, dsd_static_ks_reason_text(chk->detail), phrase);
+    } else {
+        DSD_SNPRINTF(out, out_size, "%s: must be %s", where, phrase);
+    }
+}
+
 /* Refuse the occurrence @p occ with @p status: by its option's name, or by its position for an operand. -1. */
 static int
 values_refuse(const dsd_cli_argv_occurrence* occ, dsd_cli_argv_check* out, dsd_cli_argv_status status, int detail) {
@@ -334,8 +375,9 @@ values_check_output(const dsd_cli_argv_occurrence* occ, dsd_cli_argv_check* out)
 }
 
 /* Every other value: a short option's may not be empty (the parser refuses one only once getopt reaches it, after an
-   earlier option may have opened its file; a long option's is refused in the long-option pass, before getopt runs), and
-   -X is eleven hex digits. */
+   earlier option may have opened its file; a long option's is refused in the long-option pass, before getopt runs),
+   -X is eleven hex digits, and a vendor key is one its loader takes (checked here, so no key loads, no earlier key is
+   replaced and nothing runs on a line that holds a bad one). */
 static int
 values_check_other(const dsd_cli_argv_occurrence* occ, dsd_cli_argv_check* out) {
     if (occ->value[0] == '\0' && occ->option[1] != '-') {
@@ -353,6 +395,13 @@ values_check_other(const dsd_cli_argv_occurrence* occ, dsd_cli_argv_check* out) 
         if (strcmp(occ->option, k_sized_options[k].option) == 0 && strlen(occ->value) >= k_sized_options[k].capacity) {
             return values_refuse(occ, out, DSD_CLI_ARGV_TOO_LONG, k_sized_options[k].too_long);
         }
+    }
+    const int key = key_row(occ->option);
+    if (key >= 0) {
+        int reason = 0;
+        return dsd_vendor_key_check(k_key_options[key].kind, occ->value, &reason) == 0
+                   ? 0
+                   : values_refuse(occ, out, DSD_CLI_ARGV_BAD_KEY, reason);
     }
     double number = 0.0;
     if (dsd_cli_is_number_option(occ->option) && !dsd_cli_parse_number_value(occ->option, occ->value, &number)) {
