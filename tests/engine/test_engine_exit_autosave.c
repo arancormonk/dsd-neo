@@ -602,9 +602,11 @@ static struct {
     size_t stop_at_offset;
     int reads;
     int stop_raised;
-    /* The realloc_fail_at-th realloc() after the faulted file opened fails with ENOMEM (0: none); with stop_in_free,
-       Stop is raised as the last block realloc() gave since then is freed. */
-    int realloc_fail_at;
+    /* With fail_growth, the first realloc() after the faulted file opened that grows a block it was given (a non-NULL
+       pointer: a first allocation may reach malloc() instead, as an optimizer turns realloc(NULL, n) into it) fails
+       with ENOMEM, and that block is the one watched; with stop_in_free, Stop is raised as the watched block is freed,
+       once: the watch ends before the block is released. */
+    int fail_growth;
     int realloc_armed;
     int reallocs;
     int stop_in_free;
@@ -707,7 +709,7 @@ fault_fopen_existing_regular_file(const char* path, const char* mode) {
     if (fs == NULL) {
         return NULL;
     }
-    g_fault.realloc_armed = g_fault.realloc_fail_at != 0;
+    g_fault.realloc_armed = g_fault.fail_growth;
     cookie_io_functions_t io = {fault_read, NULL, fault_seek, fault_close};
     FILE* f = fopencookie(fs, "rb", io);
     if (f == NULL) {
@@ -723,21 +725,22 @@ extern void fault_free(void* ptr) __asm__("__wrap_free");
 
 extern void*
 fault_realloc(void* ptr, size_t size) {
-    if (!g_fault.realloc_armed) {
+    if (!g_fault.realloc_armed || ptr == NULL) {
         return real_realloc(ptr, size);
     }
-    if (++g_fault.reallocs == g_fault.realloc_fail_at) {
-        errno = ENOMEM;
-        return NULL;
-    }
-    void* block = real_realloc(ptr, size);
-    g_fault.last_block = block;
-    return block;
+    /* The growth of a block the reader holds: it fails, and the block it keeps is the one watched. */
+    g_fault.reallocs++;
+    g_fault.realloc_armed = 0;
+    g_fault.last_block = ptr;
+    errno = ENOMEM;
+    return NULL;
 }
 
 extern void
 fault_free(void* ptr) {
     if (g_fault.stop_in_free && ptr != NULL && ptr == g_fault.last_block) {
+        g_fault.stop_in_free = 0;
+        g_fault.last_block = NULL;
         g_fault.stop_raised = 1;
         dsd_exitflag_store(1);
     }
@@ -1008,7 +1011,7 @@ test_playback_stop_classification(void) {
         size_t stop_at_offset;
         autosave_want want;
         int stop_at_read;
-        int realloc_fail_at;
+        int fail_growth;
     } k_rows[] = {
         {"part of a first record, then EOF as Stop comes",
          "fault.imb",
@@ -1063,7 +1066,7 @@ test_playback_stop_classification(void) {
          0U,
          {1, 0, 0, "Failed to allocate memory to read SDRTrunk MBE file", NULL},
          0,
-         2},
+         1},
     };
 
     int rc = 0;
@@ -1076,15 +1079,17 @@ test_playback_stop_classification(void) {
         g_fault.fault_at = SIZE_MAX;
         g_fault.stop_at_read = k_rows[i].stop_at_read;
         g_fault.stop_at_offset = k_rows[i].stop_at_offset;
-        g_fault.realloc_fail_at = k_rows[i].realloc_fail_at;
-        g_fault.stop_in_free = k_rows[i].realloc_fail_at != 0;
+        g_fault.fail_growth = k_rows[i].fail_growth;
+        g_fault.stop_in_free = k_rows[i].fail_growth;
         g_logged_with = k_rows[i].name;
         const autosave_file file = {k_rows[i].name, "", 0U};
         rc |= run_files_case(k_rows[i].tag, &file, 1, NULL, k_rows[i].want);
         char what[200];
         DSD_SNPRINTF(what, sizeof what, "%s: Stop was raised where it should be (reads %d, reallocs %d)", k_rows[i].tag,
                      g_fault.reads, g_fault.reallocs);
-        rc |= expect_true(what, g_fault.stop_raised == 1);
+        rc |= expect_true(what, g_fault.stop_raised == 1 && g_fault.reallocs == k_rows[i].fail_growth);
+        DSD_SNPRINTF(what, sizeof what, "%s: the stream closed once (%d)", k_rows[i].tag, g_fault.closes);
+        rc |= expect_true(what, g_fault.closes == 1);
         DSD_MEMSET(&g_fault, 0, sizeof g_fault);
         g_wrapped_rows++;
     }
