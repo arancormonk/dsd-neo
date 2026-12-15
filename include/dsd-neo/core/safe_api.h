@@ -3,6 +3,7 @@
 #ifndef DSD_NEO_CORE_SAFE_API_H
 #define DSD_NEO_CORE_SAFE_API_H
 
+#include <dsd-neo/platform/console_line.h>
 #include <stdarg.h>
 #include <stdio.h>
 #if !defined(__GNUC__) && !defined(__clang__)
@@ -216,6 +217,10 @@ dsd_safe_vfprintf(FILE* stream, const char* fmt, va_list ap) {
     return 0;
 #else
     FILE* mutable_stream = stream;
+    if (mutable_stream == stderr) {
+        /* stderr keeps its line state (console_line.h): a plain print continues the line as it is. */
+        return dsd_console_vfprintf(DSD_CONSOLE_CONTINUATION, fmt, ap);
+    }
 #if DSD_NEO_USE_STDIO_BUILTINS
     return __builtin_vfprintf(mutable_stream, fmt, ap);
 #else
@@ -231,6 +236,27 @@ dsd_safe_fprintf(FILE* stream, const char* fmt, ...) {
     va_list ap;
     va_start(ap, fmt);
     int rc = dsd_safe_vfprintf(stream, fmt, ap);
+    va_end(ap);
+    return rc;
+}
+
+static inline int dsd_safe_diag_fprintf(FILE* stream, const char* fmt, ...) DSD_NEO_PRINTF_FORMAT(2, 3);
+
+/* A diagnostic: on stderr it starts a line of its own (console_line.h); any other stream gets the bytes as they are. */
+static inline int
+dsd_safe_diag_fprintf(FILE* stream, const char* fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    int rc;
+#if DSD_NEO_ANALYZER
+    rc = dsd_safe_vfprintf(stream, fmt, ap);
+#else
+    if (stream != NULL && fmt != NULL && stream == stderr) {
+        rc = dsd_console_vfprintf(DSD_CONSOLE_DIAGNOSTIC, fmt, ap);
+    } else {
+        rc = dsd_safe_vfprintf(stream, fmt, ap);
+    }
+#endif
     va_end(ap);
     return rc;
 }
@@ -299,6 +325,7 @@ dsd_safe_sscanf(const char* src, const char* fmt, ...) {
 #define DSD_MEMSET(dst, value, count)         dsd_safe_memset_impl((dst), DSD_NEO_OBJECT_SIZE(dst), (value), (count))
 #define DSD_SECURE_ZERO(dst, count)           dsd_safe_secure_zero_impl((dst), DSD_NEO_OBJECT_SIZE(dst), (count))
 #define DSD_FPRINTF(stream, ...)              dsd_safe_fprintf((stream), __VA_ARGS__)
+#define DSD_DIAG_FPRINTF(stream, ...)         dsd_safe_diag_fprintf((stream), __VA_ARGS__)
 #define DSD_SNPRINTF(dst, dst_size, ...)      dsd_safe_snprintf((dst), (dst_size), __VA_ARGS__)
 #define DSD_SSCANF(src, ...)                  dsd_safe_sscanf((src), __VA_ARGS__)
 #define DSD_VSNPRINTF(dst, dst_size, fmt, ap) dsd_safe_vsnprintf((dst), (dst_size), (fmt), (ap))

@@ -11,6 +11,7 @@
  * Keep this header dependency-light and usable from both C and C++ tests.
  */
 
+#include <dsd-neo/platform/console_line.h>
 #include <dsd-neo/platform/file_compat.h>
 #include <dsd-neo/platform/platform.h>
 #include <dsd-neo/platform/posix_compat.h>
@@ -323,8 +324,15 @@ dsd_test_home_dir(void) {
 
 typedef struct dsd_test_capture_stderr {
     int saved_fd;
+    dsd_console_line_state saved_line_state;
     char path[DSD_TEST_PATH_MAX];
 } dsd_test_capture_stderr;
+
+/* dsd_console_redirect() callback: points stderr's descriptor at *(const int*)ctx. */
+static inline int
+dsd_test_stderr_to_fd(const void* ctx) {
+    return dsd_dup2(*(const int*)ctx, DSD_STDERR_FILENO) < 0 ? -1 : 0;
+}
 
 static inline int
 dsd_test_capture_stderr_begin(dsd_test_capture_stderr* cap, const char* prefix) {
@@ -333,6 +341,7 @@ dsd_test_capture_stderr_begin(dsd_test_capture_stderr* cap, const char* prefix) 
         return -1;
     }
     cap->saved_fd = -1;
+    cap->saved_line_state = DSD_CONSOLE_LINE_CLOSED;
     cap->path[0] = '\0';
 
     int saved = dsd_dup(DSD_STDERR_FILENO);
@@ -346,7 +355,8 @@ dsd_test_capture_stderr_begin(dsd_test_capture_stderr* cap, const char* prefix) 
         return -1;
     }
 
-    if (dsd_dup2(fd, DSD_STDERR_FILENO) < 0) {
+    /* The capture file starts on a fresh line, whatever the line before it held. */
+    if (dsd_console_redirect(dsd_test_stderr_to_fd, &fd, DSD_CONSOLE_LINE_CLOSED, &cap->saved_line_state) != 0) {
         dsd_close(fd);
         dsd_close(saved);
         (void)remove(cap->path);
@@ -398,12 +408,12 @@ dsd_test_capture_stderr_end(dsd_test_capture_stderr* cap) {
         return -1;
     }
 
-    (void)fflush(stderr);
-
     if (cap->saved_fd >= 0) {
-        (void)dsd_dup2(cap->saved_fd, DSD_STDERR_FILENO);
+        (void)dsd_console_redirect(dsd_test_stderr_to_fd, &cap->saved_fd, cap->saved_line_state, NULL);
         (void)dsd_close(cap->saved_fd);
         cap->saved_fd = -1;
+    } else {
+        (void)fflush(stderr);
     }
     return 0;
 }
@@ -415,6 +425,7 @@ dsd_test_capture_stderr_end(dsd_test_capture_stderr* cap) {
  */
 typedef struct dsd_test_quiet_stderr {
     int saved_fd;
+    dsd_console_line_state saved_line_state;
 } dsd_test_quiet_stderr;
 
 /** @return 0 once stderr goes to the null device, -1 otherwise, with stderr unchanged. */
@@ -425,6 +436,7 @@ dsd_test_quiet_stderr_begin(dsd_test_quiet_stderr* quiet) {
         return -1;
     }
     quiet->saved_fd = -1;
+    quiet->saved_line_state = DSD_CONSOLE_LINE_CLOSED;
     (void)fflush(stderr);
 
     int saved = dsd_dup(DSD_STDERR_FILENO);
@@ -436,7 +448,9 @@ dsd_test_quiet_stderr_begin(dsd_test_quiet_stderr* quiet) {
         dsd_close(saved);
         return -1;
     }
-    const int rc = dsd_dup2(dsd_fileno(sink), DSD_STDERR_FILENO);
+    int sink_fd = dsd_fileno(sink);
+    const int rc =
+        dsd_console_redirect(dsd_test_stderr_to_fd, &sink_fd, DSD_CONSOLE_LINE_CLOSED, &quiet->saved_line_state);
     (void)fclose(sink);
     if (rc < 0) {
         dsd_close(saved);
@@ -453,11 +467,12 @@ dsd_test_quiet_stderr_end(dsd_test_quiet_stderr* quiet) {
         errno = EINVAL;
         return -1;
     }
-    (void)fflush(stderr);
     if (quiet->saved_fd >= 0) {
-        (void)dsd_dup2(quiet->saved_fd, DSD_STDERR_FILENO);
+        (void)dsd_console_redirect(dsd_test_stderr_to_fd, &quiet->saved_fd, quiet->saved_line_state, NULL);
         (void)dsd_close(quiet->saved_fd);
         quiet->saved_fd = -1;
+    } else {
+        (void)fflush(stderr);
     }
     return 0;
 }

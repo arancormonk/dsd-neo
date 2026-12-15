@@ -2216,6 +2216,50 @@ Tests: `tests/engine/test_engine_trunk_scan.c` (`ENGINE_TRUNK_SCAN`) and
     filesystem or the process's file-size limit cannot hold its sparse file; EOVERFLOW, which a narrow build gives,
     fails), `PLATFORM_FILE_COMPAT` (a
     FIFO through `dsd_stat_path()` and `dsd_open_stream_device_read()`)
+  - Console line starts (issue #1037): `include/dsd-neo/platform/console_line.h` (`src/platform/console_line.c`, its own
+    leaf target `dsd-neo_console_line`, linked into every target through `dsd-neo_safe_api`; test seams in
+    `src/platform/console_line_test_support.h`). One process-wide stderr line state (CLOSED, OPEN, PREFIX) under stderr's
+    own stdio lock (`flockfile()`/`funlockfile()`; `_lock_file()`/`_unlock_file()` on Windows), so a plain stdio write
+    to stderr never lands inside a print either; the writes under it use `fwrite_unlocked()` on glibc and
+    `_fwrite_nolock()` on Windows, elsewhere `fwrite()`, which takes the same lock again recursively. A ThreadSanitizer
+    build marks the lock with `__tsan_acquire()`/`__tsan_release()`, since TSan does not see the C library's lock. The
+    state is set from the bytes the stream accepted: a last byte
+    `\n` closes the line, anything else opens it, and complete ANSI colour sequences (`ESC [ digits/semicolons m`) do
+    not count (a write made only of them keeps the state; a trailing run is skipped). Three kinds of output:
+    - a **diagnostic** (every `LOG_*`, `DSD_DIAG_FPRINTF()`) on an OPEN line gets one `\n` first, unless its first
+      byte after leading colour sequences is a newline;
+    - a **continuation** (`LOG_INFO_CONT`, every plain `DSD_FPRINTF(stderr, ...)`, `dsd_unicode_fput_scalar()` on
+      stderr) is written as it is;
+    - a **prefix** (`LOG_INFO_PREFIX`) is written as it is and, when it holds text, leaves PREFIX, so the next
+      diagnostic continues it (a prefix of colour sequences alone leaves the line as it was).
+    `dsd_console_vfprintf()` formats outside the lock (a stack buffer under 1 KiB, else one allocation of the exact
+    size and a second format that must give the same length; a failed allocation drops the print, state kept), then
+    under the lock writes the separator and the message with one `fwrite()` each and counts what was accepted: a
+    failed separator leaves the line OPEN and the message unwritten, a message cut short sets the state from the bytes
+    accepted, and the return is the message length (the separator not counted) or -1. The logger formats as before
+    (4096-byte buffer, ASCII fallback, error capture and tap outside the lock) and writes `strlen()` bytes of its
+    message with the call's kind (`dsd_neo_log_write_as()` behind `_CONT` and `_PREFIX`). `dsd_console_redirect()`
+    changes stderr's destination and the state as one step under the lock (flush, the caller's descriptor change,
+    then the new state only if the change succeeded): `dsd_terminal_init()`/`dsd_terminal_close()` (the null device
+    while the terminal UI runs; the terminal gets back its state, and a failed restore is retried at the next close)
+    and the test captures (`dsd_test_capture_stderr_*`, `dsd_test_quiet_stderr_*`) use it. A startup prompt's answer
+    (`src/runtime/bootstrap/answer_line.h`, `dsd_bootstrap_answer_done()`) closes the line only when the read took
+    the newline and stdin and stderr are the same terminal and it echoes the newline (one terminal by its device:
+    Linux `TIOCGDEV`, which sees through `/dev/tty`, else the device numbers, the name as the last resort; `termios`
+    `ECHO`, or `ICANON` with `ECHONL`; Windows: both console handles, `ENABLE_ECHO_INPUT`). Audited deliberate fragments: 21 continuations (`m17.c` data type,
+    ENC, CAN, signature, RS, META, IV and its bytes, LSF reasons; `dsd_import.c` key segments; the retune
+    ` (Center Frequency ...)` half in `rtl_sdr_fm.cpp`) and 3 prefixes (`-F`'s `NOTICE: ` + `KYEL` / `KNRM` in
+    `args.c`; `Hashed ` in `dsd_import.c`, a separate log record continued by the key line, or on the statistics path
+    by whatever comes next). Limits: the guarantee covers bytes written to the `stderr` FILE* through these writers.
+    Direct `DSD_FPRINTF(stderr, ...)` messages are continuations until converted to `DSD_DIAG_FPRINTF()`, and
+    unconverted ones (decoder trace and protocol lines, unaudited backend messages such as SoapySDR's), third-party
+    writers (librtlsdr, SoapySDR, PortAudio, Pulse), Qt's default `qWarning()` handler, `perror()`, writes to
+    descriptor 2 through another FILE* or directly, stdout merged by the shell, bytes lost at a later flush, and a
+    terminal that does not echo the way its mode says are outside it. Tests: `RUNTIME_LOG` (kinds, lengths 1023-2048,
+    each counted-write row through the writer seam, colour sequences, truncation, embedded NUL, captures in a row,
+    redirect failure, two threads; also under `tsan-debug`), `RUNTIME_LOG_TAP`, `RUNTIME_UNICODE_PUT_SCALAR`,
+    `UI_NCURSES_INIT`, `RUNTIME_BOOTSTRAP_INTERACTIVE`, `RUNTIME_BOOTSTRAP_AUDIO`, `CORE_CSV_IMPORT`,
+    `ENGINE_MANUAL_TUNE_PENDING`, `CONSOLE_LINE_CHECK`, `PLAYBACK_OUTCOME`.
   - Directory listing: `dsd_dir_list()` in `include/dsd-neo/platform/file_compat.h`, implemented once per
     platform in `file_compat_posix.c` and `file_compat_win32.c`
   - Numbers in the "C" locale (issue #1037): `include/dsd-neo/platform/c_numeric.h` (`src/platform/c_numeric.cpp`).
@@ -6010,7 +6054,9 @@ suite runs under this compiler.
 - Path: `src/runtime`, `include/dsd-neo/runtime`
 - Target: `dsd-neo_runtime`
 - Responsibilities:
-  - Logging (`log.h`, `src/runtime/log.cpp`): `dsd_neo_log_write()` behind the `LOG_*` macros, the sink choice, one
+  - Logging (`log.h`, `src/runtime/log.cpp`): `dsd_neo_log_write()` behind the `LOG_*` macros (each a diagnostic that
+    starts a stderr line of its own), `dsd_neo_log_write_as()` behind `LOG_INFO_CONT` and `LOG_INFO_PREFIX` (the
+    audited fragments that continue a line or lead into the next message; Platform, console line starts), the sink choice, one
     process-wide tap (the diagnostics log) and `dsd_neo_log_capture_error()`, which keeps a copy of the calling thread's
     first error message for a caller that runs a parser and wants its reason (#832: the import worker's `format`
     detail), as formatted in UTF-8 even when the terminal output falls back to ASCII; other threads are never captured.
@@ -26608,6 +26654,11 @@ Native CPU tuning (`cmake/NativeArch.cmake`, `DSD_ENABLE_NATIVE`, default ON):
 Common interface targets:
 
 - `dsd-neo_warnings` — common warning flags (optional; controlled by `DSD_ENABLE_WARNINGS`, `DSD_WARNINGS_AS_ERRORS`)
+  with the hardening, sanitizer and safe-API targets under it (`dsd-neo_hardening`, `dsd-neo_sanitizers`,
+  `dsd-neo_safe_api`)
+- `dsd-neo_sanitizer_options`, `dsd-neo_hardening_options`, `dsd-neo_warning_options` — the same options with nothing
+  else linked, so `dsd-neo_console_line` (the stderr line state every target takes through `dsd-neo_safe_api`) builds
+  with them without a cycle
 - `dsd-neo_test_support` — test-only compile/link defaults used by `tests/` executables
 
 Optional feature interface targets (compile definitions + include paths; stubbed out when deps are missing):

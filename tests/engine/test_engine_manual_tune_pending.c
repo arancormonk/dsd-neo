@@ -42,6 +42,7 @@
 #include "engine_hooks_install.h"
 #include "manual_tune_pending.h"
 #include "rtl_stream_test_support.h"
+#include "test_support.h"
 
 #define APPLIED_HZ 851000000U
 #define ENTRY_A_HZ 853000000U
@@ -777,6 +778,29 @@ test_rr_import_without_id_keeps_the_older_tune(fixture* f) {
     fixture_end();
 }
 
+/* With -Z a retune is announced on one line: "Tuning to" starts it and the centre frequency continues it (#1037: the
+   continuation is not a diagnostic of its own). */
+static void
+test_payload_retune_announcement_is_one_line(fixture* f) {
+    fixture_begin(f);
+    g_stream_opts->payload = 1;
+    dsd_test_capture_stderr cap;
+    char out[256];
+    assert(dsd_test_capture_stderr_begin(&cap, "manual_tune_announce") == 0);
+    assert(rtl_stream_test_manual_tune_standin_tune(g_stream_opts, ENTRY_B_HZ, 0U) == RTL_STREAM_TUNE_TIMEOUT);
+    assert(dsd_test_capture_stderr_end(&cap) == 0);
+    assert(dsd_test_capture_stderr_read(&cap, out, sizeof out) == 0);
+    /* The wait's timeout warning follows on a line of its own. */
+    static const char kAnnouncement[] = "\nTuning to 855000000 Hz. (Center Frequency: 855000000 Hz.) \n";
+    if (strncmp(out, kAnnouncement, sizeof kAnnouncement - 1U) != 0) {
+        DSD_FPRINTF(stderr, "retune announcement: got \"%s\"\n", out);
+        assert(0);
+    }
+    take_request(0U, ENTRY_B_HZ);
+    g_stream_opts->payload = 0;
+    fixture_end();
+}
+
 int
 main(void) {
     fixture f = {calloc(1, sizeof(dsd_opts)), calloc(1, sizeof(dsd_state))};
@@ -809,6 +833,7 @@ main(void) {
     test_rr_import_reports_each_outcome(&f);
     test_rr_import_owner_continuation_is_quiet(&f);
     test_rr_import_without_id_keeps_the_older_tune(&f);
+    test_payload_retune_announcement_is_one_line(&f);
 
     rtl_stream_register_tune_completion_callback(NULL, NULL);
     free(g_stream_opts);

@@ -14,15 +14,16 @@
 
 #include <atomic>
 #include <cstdarg>
-#include <cstdio>
+#include <cstring>
+#include <dsd-neo/platform/console_line.h>
 #include <dsd-neo/platform/env.h>
+#include <dsd-neo/platform/platform.h>
 #include <dsd-neo/runtime/log.h>
 #include <dsd-neo/runtime/unicode.h>
 #include "dsd-neo/core/safe_api.h"
 
 #ifdef __ANDROID__
 #include <android/log.h>
-#include <cstring>
 #endif
 
 namespace {
@@ -134,18 +135,24 @@ dsd_neo_log_get_sink(void) {
     return (dsd_neo_log_sink_t)log_sink_current();
 }
 
-extern "C" void
-dsd_neo_log_write(dsd_neo_log_level_t level, const char* format, ...) {
-    if (format == nullptr) {
-        return;
-    }
+namespace {
 
-    va_list args;
-    va_start(args, format);
+/**
+ * @brief Format, tap and write one message of the given stderr line kind.
+ *
+ * @param kind   How the message relates to the stderr line (console_line.h).
+ * @param level  Log severity for the message.
+ * @param format printf-style format string.
+ * @param args   Arguments for @p format.
+ */
+void log_write_va(dsd_console_kind kind, dsd_neo_log_level_t level, const char* format, va_list args)
+    DSD_ATTR_FORMAT(printf, 3, 0);
+
+void
+log_write_va(dsd_console_kind kind, dsd_neo_log_level_t level, const char* format, va_list args) {
     /* Format into a temporary buffer first so we can apply ASCII fallback if needed. */
     char buf[4096];
     DSD_VSNPRINTF(buf, sizeof(buf), format, args);
-    va_end(args);
 
     /* Writable only where the platform sink trims the message in place. */
 #ifdef __ANDROID__
@@ -190,6 +197,30 @@ dsd_neo_log_write(dsd_neo_log_level_t level, const char* format, ...) {
     (void)sink;
 #endif
 
-    (void)level;
-    fputs(out, stderr);
+    /* The message up to its first NUL, as fputs() wrote it, with the line handling of its kind. */
+    (void)dsd_console_write(kind, out, std::strlen(out));
+}
+
+} // namespace
+
+extern "C" void
+dsd_neo_log_write(dsd_neo_log_level_t level, const char* format, ...) {
+    if (format == nullptr) {
+        return;
+    }
+    va_list args;
+    va_start(args, format);
+    log_write_va(DSD_CONSOLE_DIAGNOSTIC, level, format, args);
+    va_end(args);
+}
+
+extern "C" void
+dsd_neo_log_write_as(dsd_console_kind kind, dsd_neo_log_level_t level, const char* format, ...) {
+    if (format == nullptr) {
+        return;
+    }
+    va_list args;
+    va_start(args, format);
+    log_write_va(kind, level, format, args);
+    va_end(args);
 }

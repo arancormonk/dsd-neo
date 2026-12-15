@@ -3311,7 +3311,7 @@ add_executable(
 )
 target_include_directories(
     dsd-neo_test_runtime_unicode_put_scalar
-    PRIVATE ${PROJECT_SOURCE_DIR}/include
+    PRIVATE ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/src/platform
 )
 target_link_libraries(
     dsd-neo_test_runtime_unicode_put_scalar
@@ -3325,10 +3325,18 @@ add_test(
 add_executable(dsd-neo_test_runtime_log runtime/test_runtime_log.cpp)
 target_include_directories(
     dsd-neo_test_runtime_log
-    PRIVATE ${PROJECT_SOURCE_DIR}/include
+    PRIVATE ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/src/platform
 )
 target_link_libraries(dsd-neo_test_runtime_log PRIVATE dsd-neo_runtime)
 add_test(NAME RUNTIME_LOG COMMAND dsd-neo_test_runtime_log)
+
+# Opt-in micro-benchmark of a print to stderr, before and after the line state (issue #1037); not a test.
+add_executable(
+    dsd-neo_bench_console_line
+    EXCLUDE_FROM_ALL
+    runtime/bench_console_line.c
+)
+target_link_libraries(dsd-neo_bench_console_line PRIVATE dsd-neo_runtime)
 
 add_executable(
     dsd-neo_test_runtime_cli_frontend
@@ -4756,6 +4764,11 @@ if(DSD_ENABLE_TERMINAL_UI)
             ${PROJECT_SOURCE_DIR}/tests/ui
             ${PROJECT_SOURCE_DIR}/include
             ${PROJECT_SOURCE_DIR}/src/ui/terminal
+            ${PROJECT_SOURCE_DIR}/src/platform
+    )
+    target_link_libraries(
+        dsd-neo_test_ui_ncurses_init
+        PRIVATE dsd-neo_console_line
     )
     add_test(NAME UI_NCURSES_INIT COMMAND dsd-neo_test_ui_ncurses_init)
 
@@ -7666,7 +7679,10 @@ add_executable(
 )
 target_include_directories(
     dsd-neo_test_runtime_bootstrap_audio
-    PRIVATE ${PROJECT_SOURCE_DIR}/include ${_PUBLIC_INCLUDES}
+    PRIVATE
+        ${PROJECT_SOURCE_DIR}/include
+        ${_PUBLIC_INCLUDES}
+        ${PROJECT_SOURCE_DIR}/src/platform
 )
 target_link_libraries(
     dsd-neo_test_runtime_bootstrap_audio
@@ -7710,7 +7726,10 @@ add_executable(
 )
 target_include_directories(
     dsd-neo_test_runtime_bootstrap_interactive
-    PRIVATE ${PROJECT_SOURCE_DIR}/include
+    PRIVATE
+        ${PROJECT_SOURCE_DIR}/include
+        ${PROJECT_SOURCE_DIR}/src/platform
+        ${PROJECT_SOURCE_DIR}/src/runtime/bootstrap
 )
 target_link_libraries(
     dsd-neo_test_runtime_bootstrap_interactive
@@ -10825,6 +10844,20 @@ add_test(
         "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/playback_outcome" -P
         "${CMAKE_CURRENT_SOURCE_DIR}/playback_outcome_check.cmake"
 )
+
+# Issue #1037: a diagnostic printed while a decoded line is open on stderr starts a line of its own (DMR capture close),
+# and the deliberate continuations keep their bytes (M17's LSF line, -F's colour lead-ins).
+if(DSD_HAS_RADIO)
+    add_test(
+        NAME CONSOLE_LINE_CHECK
+        COMMAND
+            ${CMAKE_COMMAND} "-DDSD_BIN=$<TARGET_FILE:dsd-neo>"
+            "-DFIXTURE_DIR=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/iq"
+            "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/console_line_check"
+            "-DCOLORS=${COLORSLOGS}" -P
+            "${CMAKE_CURRENT_SOURCE_DIR}/console_line_check.cmake"
+    )
+endif()
 
 # The cleanup's order around the receiver (issue #979): the journal and the session's output files are final when
 # the radio stream's stop begins, and the rdio upload queue is drained only after the stream is destroyed. The
@@ -22070,6 +22103,7 @@ if(DSD_HAS_RADIO)
             dsd-neo_core
             dsd-neo_runtime
             dsd-neo_platform
+            dsd-neo_test_support
     )
     if(DSD_HAS_RTLSDR)
         target_link_libraries(

@@ -4325,11 +4325,11 @@ cli_report_short_opt_error(int c, int argc, char** argv) {
             break;                                                                                                     \
         case 'F':                                                                                                      \
             dsd_opts_set_relaxed_crc(opts, 1);                                                                         \
-            LOG_INFO("NOTICE: %s", KYEL);                                                                              \
+            LOG_INFO_PREFIX("NOTICE: %s", KYEL);                                                                              \
             LOG_INFO("NOTICE: Relax P25 Phase 2 MAC_SIGNAL CRC Checksum Pass/Fail\n");                                 \
             LOG_INFO("NOTICE: Relax DMR RAS/CRC CSBK/DATA Pass/Fail\n");                                               \
             LOG_INFO("NOTICE: Relax M17 LSF/PKT CRC Pass/Fail\n");                                                     \
-            LOG_INFO("NOTICE: %s", KNRM);                                                                              \
+            LOG_INFO_PREFIX("NOTICE: %s", KNRM);                                                                              \
             break;                                                                                                     \
         case 'i':                                                                                                      \
             if (!cli_device_spec_fits("-i", optarg, out_exit_rc)                                                       \

@@ -19,6 +19,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "answer_line.h"
 #include "dsd-neo/core/opts_fwd.h"
 #include "dsd-neo/core/safe_api.h"
 #include "dsd-neo/core/state_fwd.h"
@@ -58,10 +59,13 @@ read_answer_line(char* buf, int size) {
     if (!fgets(buf, size, stdin)) {
         return NULL;
     }
-    if (!strchr(buf, '\n')) {
+    int consumed_newline = strchr(buf, '\n') != NULL;
+    if (!consumed_newline) {
         int ch = 0;
         while ((ch = getchar()) != EOF && ch != '\n') {}
+        consumed_newline = ch == '\n';
     }
+    dsd_bootstrap_answer_done(consumed_newline);
     trim_newline(buf);
     return buf;
 }

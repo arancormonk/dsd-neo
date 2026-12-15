@@ -96,6 +96,29 @@ c_named_domain_reads(struct clock_fixture* fixture, struct clock_fixture copy, c
 }
 
 void
+c_console_line_writers(unsigned short unit) {
+    // The stderr line-kind spellings are format strings like the others (issue #1037).
+    // ruleid: dsd-neo.no-escaped-control-char-in-format-string
+    DSD_DIAG_FPRINTF(stderr, "refused\\n");
+    // ruleid: dsd-neo.no-escaped-control-char-in-format-string
+    LOG_INFO_CONT(" Voice\\n");
+    // ruleid: dsd-neo.no-escaped-control-char-in-format-string
+    LOG_INFO_PREFIX("Hashed\\t");
+    // ruleid: dsd-neo.no-wide-char-conversion-in-format-string
+    DSD_DIAG_FPRINTF(stderr, "unit %lc\n", unit);
+    // ruleid: dsd-neo.no-wide-char-conversion-in-format-string
+    LOG_INFO_CONT(" %lc", unit);
+    // ruleid: dsd-neo.no-wide-char-conversion-in-format-string
+    LOG_INFO_PREFIX("%ls", L"Hashed ");
+    // ok: dsd-neo.no-escaped-control-char-in-format-string
+    DSD_DIAG_FPRINTF(stderr, "refused\n");
+    // ok: dsd-neo.no-escaped-control-char-in-format-string
+    LOG_INFO_CONT(" Voice (3200bps)");
+    // ok: dsd-neo.no-wide-char-conversion-in-format-string
+    LOG_INFO_PREFIX("NOTICE: %s", "");
+}
+
+void
 c_environment_writes(char* entry, const char* name) {
     // ruleid: dsd-neo.no-environment-write
     setenv(name, "1", 1);

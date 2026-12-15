@@ -33,6 +33,8 @@
 #include <dsd-neo/io/rtl_stream_c.h>
 #include <dsd-neo/io/rtl_stream_fwd.h>
 #include <dsd-neo/platform/audio.h>
+#include <dsd-neo/platform/console_line.h>
+#include <dsd-neo/platform/platform.h>
 #include <dsd-neo/platform/sockets.h>
 #include <dsd-neo/platform/threading.h>
 #include <dsd-neo/platform/timing.h>
@@ -63,18 +65,37 @@ std::mutex g_log_lock;
 std::string g_error_log;
 } // namespace
 
+namespace {
+void log_capture(dsd_neo_log_level_t level, const char* format, va_list ap) DSD_ATTR_FORMAT(printf, 2, 0);
+
 void
-dsd_neo_log_write(dsd_neo_log_level_t level, const char* format, ...) {
+log_capture(dsd_neo_log_level_t level, const char* format, va_list ap) {
     char text[1024];
-    va_list ap;
-    va_start(ap, format);
     (void)DSD_VSNPRINTF(text, sizeof text, format, ap);
-    va_end(ap);
     DSD_FPRINTF(stderr, "%s", text);
     if (level == LOG_LEVEL_ERROR) {
         std::lock_guard<std::mutex> guard(g_log_lock);
         g_error_log += text;
     }
+}
+} // namespace
+
+void
+dsd_neo_log_write(dsd_neo_log_level_t level, const char* format, ...) {
+    va_list ap;
+    va_start(ap, format);
+    log_capture(level, format, ap);
+    va_end(ap);
+}
+
+/* The tune path's continuation (rtl_stream_tune_impl()) reaches the logger through this entry. */
+void
+dsd_neo_log_write_as(dsd_console_kind kind, dsd_neo_log_level_t level, const char* format, ...) {
+    (void)kind;
+    va_list ap;
+    va_start(ap, format);
+    log_capture(level, format, ap);
+    va_end(ap);
 }
 
 namespace {

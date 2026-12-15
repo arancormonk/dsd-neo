@@ -10,6 +10,7 @@
 #include <curses.h>
 #include <dsd-neo/core/constants.h>
 #include <dsd-neo/core/opts.h>
+#include <dsd-neo/platform/console_line.h>
 #include <dsd-neo/platform/curses_compat.h>
 #include <dsd-neo/platform/file_compat.h>
 #include <dsd-neo/runtime/log.h>
@@ -23,6 +24,39 @@
  * mixed with the curses screen. Keep track so we can restore on close. */
 static int s_stderr_suppressed = 0;
 static int s_saved_stderr_fd = -1;
+/* The terminal's stderr line state while stderr goes to the null device. */
+static dsd_console_line_state s_saved_line_state = DSD_CONSOLE_LINE_CLOSED;
+
+/* dsd_console_redirect() callback: points stderr's descriptor at *(const int*)ctx. */
+static int
+stderr_to_fd(const void* ctx) {
+    const int fd = *(const int*)ctx;
+    return dsd_dup2(fd, dsd_fileno(stderr)) < 0 ? -1 : 0;
+}
+
+/* Point stderr at the null device, keeping a backup of the terminal's descriptor and its line state for the close. */
+static void
+suppress_stderr(void) {
+    int backup_fd = dsd_dup(dsd_fileno(stderr));
+    if (backup_fd < 0) {
+        return;
+    }
+    FILE* devnull = dsd_fopen_private(dsd_null_device(), "w");
+    int devnull_fd = devnull ? dsd_fileno(devnull) : -1;
+    // The flush, the descriptor change and the line state change as one step, so no print from another thread lands
+    // between them.
+    if (devnull_fd >= 0
+        && dsd_console_redirect(stderr_to_fd, &devnull_fd, DSD_CONSOLE_LINE_CLOSED, &s_saved_line_state) == 0) {
+        s_saved_stderr_fd = backup_fd;
+        s_stderr_suppressed = 1;
+    } else {
+        // No null device, or stderr could not be pointed at it: stderr stays as it was.
+        dsd_close(backup_fd);
+    }
+    if (devnull) {
+        fclose(devnull);
+    }
+}
 
 void
 dsd_terminal_open(const dsd_opts* opts, dsd_state* state) {
@@ -106,35 +140,20 @@ dsd_terminal_open(const dsd_opts* opts, dsd_state* state) {
     // However, if stderr has already been redirected (not a TTY), honor that
     // redirect so users can capture logs with e.g. 2>log.txt.
     if (!s_stderr_suppressed && dsd_isatty(dsd_fileno(stderr))) {
-        // Backup current stderr FD, then redirect to null device.
-        int backup_fd = dsd_dup(dsd_fileno(stderr));
-        if (backup_fd >= 0) {
-            FILE* devnull = dsd_fopen_private(dsd_null_device(), "w");
-            if (devnull) {
-                fflush(stderr);
-                dsd_dup2(dsd_fileno(devnull), dsd_fileno(stderr));
-                fclose(devnull);
-                s_saved_stderr_fd = backup_fd;
-                s_stderr_suppressed = 1;
-            } else {
-                // If we cannot open null device, discard backup.
-                dsd_close(backup_fd);
-            }
-        }
+        suppress_stderr();
     }
 }
 
 void
 dsd_terminal_close(void) {
     // Restore stderr so exit-time logs (e.g., ring stats) are visible.
-    if (s_stderr_suppressed) {
-        fflush(stderr);
-        if (s_saved_stderr_fd >= 0) {
-            dsd_dup2(s_saved_stderr_fd, dsd_fileno(stderr));
+    if (s_stderr_suppressed && s_saved_stderr_fd >= 0) {
+        // Back to the terminal with the line state it had. A failed restore keeps the backup for a later close.
+        if (dsd_console_redirect(stderr_to_fd, &s_saved_stderr_fd, s_saved_line_state, NULL) == 0) {
             dsd_close(s_saved_stderr_fd);
             s_saved_stderr_fd = -1;
+            s_stderr_suppressed = 0;
         }
-        s_stderr_suppressed = 0;
     }
     endwin();
 }

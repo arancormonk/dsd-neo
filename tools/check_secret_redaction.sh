@@ -11,7 +11,7 @@ fi
 
 secret_terms='[Kk]ey|KEY|KS|keystream|Scrambler|Encryption|Privacy|RC4|DES|AES|K[0-9]'
 format_spec='%[#0 +*.0-9-]*(ll|l|z|j)?[Xxdu]'
-output_call='LOG_[A-Z]+|DSD_FPRINTF|\b(f?printf|printw|mvprintw|wprintw)\s*\('
+output_call='LOG_[A-Z_]+|DSD_FPRINTF|DSD_DIAG_FPRINTF|\b(f?printf|printw|mvprintw|wprintw)\s*\('
 
 raw_print_violations=$(
   rg -n \

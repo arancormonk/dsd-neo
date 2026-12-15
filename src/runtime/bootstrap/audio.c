@@ -10,6 +10,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "answer_line.h"
 #include "dsd-neo/core/opts_fwd.h"
 #include "dsd-neo/core/safe_api.h"
 
@@ -31,6 +32,7 @@ prompt_int(const char* q, int def_val, int min_val, int max_val) {
     if (!fgets(buf, sizeof buf, stdin)) {
         return def_val;
     }
+    dsd_bootstrap_answer_done(strchr(buf, '\n') != NULL);
     trim_newline(buf);
     if (buf[0] == '\0') {
         return def_val;

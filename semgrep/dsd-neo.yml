@@ -589,11 +589,14 @@ rules:
     patterns:
       - pattern-either:
           - pattern: DSD_FPRINTF($STREAM, $FMT, ...)
+          - pattern: DSD_DIAG_FPRINTF($STREAM, $FMT, ...)
           - pattern: DSD_SNPRINTF($DST, $SZ, $FMT, ...)
           - pattern: DSD_VSNPRINTF($DST, $SZ, $FMT, $AP)
           - pattern: LOG_ERROR($FMT, ...)
           - pattern: LOG_WARN($FMT, ...)
           - pattern: LOG_INFO($FMT, ...)
+          - pattern: LOG_INFO_CONT($FMT, ...)
+          - pattern: LOG_INFO_PREFIX($FMT, ...)
           - pattern: LOG_DEBUG($FMT, ...)
           - pattern: printf($FMT, ...)
       - metavariable-regex:
@@ -624,11 +627,14 @@ rules:
     patterns:
       - pattern-either:
           - pattern: DSD_FPRINTF($STREAM, $FMT, ...)
+          - pattern: DSD_DIAG_FPRINTF($STREAM, $FMT, ...)
           - pattern: DSD_SNPRINTF($DST, $SZ, $FMT, ...)
           - pattern: DSD_VSNPRINTF($DST, $SZ, $FMT, $AP)
           - pattern: LOG_ERROR($FMT, ...)
           - pattern: LOG_WARN($FMT, ...)
           - pattern: LOG_INFO($FMT, ...)
+          - pattern: LOG_INFO_CONT($FMT, ...)
+          - pattern: LOG_INFO_PREFIX($FMT, ...)
           - pattern: LOG_DEBUG($FMT, ...)
           - pattern: printf($FMT, ...)
           # The terminal UI renders off-air alias and text fields through these.

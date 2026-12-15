@@ -74,6 +74,9 @@ log_line_holds(const char* a, const char* b) {
     return 0;
 }
 
+/* -Z for the runs that follow (each payload printed to stderr). */
+static int g_payload;
+
 static void
 autosave_log_tap(dsd_neo_log_level_t level, const char* text, void* ctx) {
     (void)level;
@@ -187,6 +190,7 @@ autosave_run_open_files(autosave_run* run, const char* tag, const autosave_file*
     initOpts(run->opts);
     initState(run->state);
     run->opts->playfiles = 1;
+    run->opts->payload = g_payload;
     run->opts->audio_in_type = AUDIO_IN_NULL;
     run->opts->audio_out_type = 9;
     DSD_SNPRINTF(run->opts->audio_out_dev, sizeof run->opts->audio_out_dev, "%s", "null");
@@ -232,12 +236,17 @@ autosave_run_close(autosave_run* run) {
     if (run->opts) {
         dsd_frame_log_close(run->opts);
     }
+    /* Each pointer is freed only when set, and cleared: a run whose open failed early closes with both NULL. */
     if (run->state) {
         run->state->cli_argv = NULL;
         freeState(run->state);
+        free(run->state);
+        run->state = NULL;
     }
-    free(run->state);
-    free(run->opts);
+    if (run->opts) {
+        free(run->opts);
+        run->opts = NULL;
+    }
     (void)dsd_remove_file(run->cfg);
     (void)dsd_remove_file(run->frame_log);
     for (int i = 0; i < run->files; i++) {
@@ -988,6 +997,40 @@ test_playback_read_errors(void) {
         ran += 2;
     }
     g_wrapped_rows += ran;
+    /* #1037 line starts: under -Z the frame played before the read fails leaves its payload line open; the error
+       starts a line of its own right after it, one separator. stderr goes to a file for the run. */
+    int line_rows = 0;
+    for (size_t i = 0; i < sizeof rows / sizeof rows[0]; i++) {
+        if (rows[i].alone.logged == NULL || strstr(rows[i].alone.logged, "failed after") == NULL) {
+            continue;
+        }
+        for (int with_good = 0; with_good < 2; with_good++) {
+            static char err[32768];
+            dsd_test_capture_stderr cap;
+            if (dsd_test_capture_stderr_begin(&cap, "autosave_fault_line") != 0) {
+                rc |= expect_true("line start: stderr capture", 0);
+                continue;
+            }
+            g_payload = 1;
+            rc |= run_fault_row(&rows[i], with_good);
+            g_payload = 0;
+            (void)dsd_test_capture_stderr_end(&cap);
+            rc |= expect_true("line start: stderr read", dsd_test_capture_stderr_read(&cap, err, sizeof err) == 0);
+            const char* at = strstr(err, "Error: reading ");
+            char what[240];
+            DSD_SNPRINTF(what, sizeof what, "%s%s: the payload, one newline, the error", rows[i].tag,
+                         with_good ? ", then a good file" : "");
+            const int ok = at != NULL && strstr(at + 1, "Error: reading ") == NULL && at - err >= 4
+                           && strncmp(at - 3, "] \n", 3U) == 0 && strstr(err, " IMBE ") != NULL
+                           && strstr(err, " IMBE ") < at;
+            rc |= expect_true(what, ok);
+            if (!ok) {
+                DSD_FPRINTF(stderr, "%s: stderr was:\n%s\n", what, err);
+            }
+            line_rows++;
+        }
+    }
+    printf("ENGINE_EXIT_AUTOSAVE: wrapped line-start rows ran (%d)\n", line_rows);
     return rc;
 }
 
