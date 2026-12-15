@@ -10,6 +10,7 @@
  * without touching CLI or environment precedence.
  */
 
+#include <cfenv>
 #include <clocale>
 #include <cmath>
 #include <dsd-neo/core/analog_tone.h>
@@ -28,6 +29,7 @@
 #include <dsd-neo/runtime/config.h>
 #include <dsd-neo/runtime/decode_clock.h>
 #include <dsd-neo/runtime/decode_mode.h>
+#include <dsd-neo/runtime/fp_mode.h>
 #include <dsd-neo/runtime/frame_sync_hooks.h>
 #include <dsd-neo/runtime/input_spec.h>
 #include <dsd-neo/runtime/log.h>
@@ -56,6 +58,10 @@
 #include "locale_test_support.h"
 #include "test_env.h"
 #include "test_support.h"
+
+#if DSD_RUNTIME_FP_MODE_HAVE_MXCSR
+#include <xmmintrin.h>
+#endif
 
 #if DSD_PLATFORM_WIN_NATIVE
 #include <direct.h>
@@ -1072,6 +1078,87 @@ test_input_warn_db_load_snapshot_render(void) {
     }
     rc |= expect_contains("render input warn db", rendered, "input_warn_db = -57.5\n");
 
+    /* Issue #1037 (B20): a threshold with more than one decimal (--input-level-warn-db -40.05) is saved so it reads
+       back as itself (it was written "%.1f", -40.0); an integral one keeps its ".0". */
+    static const struct {
+        double value;
+        const char* line;
+    } kept[] = {
+        {-40.05, "input_warn_db = -40.05\n"},
+        {-55.0, "input_warn_db = -55.0\n"},
+        {-0.125, "input_warn_db = -0.125\n"},
+        {-123.456789012345, "input_warn_db = -123.456789012345\n"},
+    };
+
+    for (size_t i = 0; i < sizeof kept / sizeof kept[0]; i++) {
+        render_cfg.input_warn_db = kept[i].value;
+        if (render_config_to_buffer(&render_cfg, rendered, sizeof rendered) != 0) {
+            return 1;
+        }
+        rc |= expect_contains("render input warn db, round trip", rendered, kept[i].line);
+        if (write_temp_config(rendered, path, sizeof path) != 0) {
+            return 1;
+        }
+        dsdneoUserConfig back;
+        if (dsd_user_config_load(path, &back) != 0 || !back.input_warn_db_is_set
+            || !(std::fabs(back.input_warn_db - kept[i].value) <= 0.0)) {
+            DSD_FPRINTF(stderr, "FAIL: input_warn_db %.17g did not read back (got %.17g, is_set=%d)\n", kept[i].value,
+                        back.input_warn_db, back.input_warn_db_is_set);
+            rc |= 1;
+        }
+        (void)remove(path);
+    }
+
+    /* Gate r3: the round trip that picks the shortest text compares bits, so flush-to-zero during the save (two
+       different doubles whose difference is subnormal then subtract to 0) cannot pick a text that reads back as
+       another value. */
+#if DSD_RUNTIME_FP_MODE_HAVE_MXCSR
+    {
+        const double tiny = -1.2345678901234568e-300;
+        render_cfg.input_warn_db = tiny;
+        const unsigned int saved = _mm_getcsr();
+        _mm_setcsr(saved | DSD_RUNTIME_FP_MODE_FTZ_DAZ_BITS);
+        const int rendered_ok = render_config_to_buffer(&render_cfg, rendered, sizeof rendered) == 0;
+        _mm_setcsr(saved);
+        rc |= rendered_ok ? 0 : 1;
+        rc |= expect_contains("round trip under flush-to-zero", rendered, "input_warn_db = -1.2345678901234568e-300\n");
+    }
+#endif
+
+    /* Gate r2: under a comma-decimal locale the threshold is still saved with a '.' and read back (it was written
+       "-40,05.0", which the loader refused). Skipped, with a note, when no such locale is installed. */
+    static const char* const comma_locales[] = {"de_DE.UTF-8", "de_DE.utf8", "fr_FR.UTF-8", "fr_FR.utf8", "de_DE"};
+    const char* chosen = nullptr;
+    for (const char* name : comma_locales) {
+        if (chosen == nullptr && setlocale(LC_NUMERIC, name) != nullptr) {
+            char probe[16];
+            DSD_SNPRINTF(probe, sizeof probe, "%.1f", 1.5);
+            chosen = strcmp(probe, "1,5") == 0 ? name : nullptr;
+        }
+    }
+    if (chosen == nullptr) {
+        (void)setlocale(LC_NUMERIC, "C");
+        printf("RUNTIME_CONFIG_USER: no comma-decimal locale installed; the locale save is skipped\n");
+        return rc;
+    }
+    for (const double value : {-40.05, -55.0}) {
+        render_cfg.input_warn_db = value;
+        const int rendered_ok = render_config_to_buffer(&render_cfg, rendered, sizeof rendered) == 0;
+        const int written = write_temp_config(rendered, path, sizeof path) == 0;
+        dsdneoUserConfig back{};
+        const int loaded = written && dsd_user_config_load(path, &back) == 0;
+        if (written) {
+            (void)remove(path);
+        }
+        if (!rendered_ok || !loaded || !back.input_warn_db_is_set || !(std::fabs(back.input_warn_db - value) <= 0.0)
+            || strstr(rendered, value < -50.0 ? "input_warn_db = -55.0\n" : "input_warn_db = -40.05\n") == nullptr) {
+            DSD_FPRINTF(stderr, "FAIL: under %s input_warn_db %.17g saved and read back as %.17g (is_set=%d)\n%s\n",
+                        chosen, value, loaded ? back.input_warn_db : 0.0, loaded ? back.input_warn_db_is_set : 0,
+                        rendered);
+            rc |= 1;
+        }
+    }
+    (void)setlocale(LC_NUMERIC, "C");
     return rc;
 }
 
@@ -7650,6 +7737,45 @@ load_config_bytes(const std::string& ini, dsdneoUserConfig* cfg) {
     return load_rc;
 }
 
+/* Issue #1037 (gate r11): soapy_gains and soapy_settings hold numbers read whole later; a value longer than the key holds
+   is never cut: "IFGR:.5", 504 zeroes and "oops" was kept as its first 511 bytes, which read as a 0.5 dB gain. Both are
+   keys held whole (issue #1027), so the config is refused whole, the key named; nothing reaches the session's
+   options. */
+static int
+test_soapy_values_too_long_refused(void) {
+    int rc = 0;
+    for (const char* key : {"soapy_gains", "soapy_settings"}) {
+        std::string value = std::string(key[6] == 'g' ? "IFGR:.5" : "rfgain=.5");
+        value.append(key[6] == 'g' ? 504U : 1020U, '0');
+        value += "oops";
+        const std::string ini = std::string("[input]\nsource = \"soapy\"\n") + key + " = \"" + value + "\"\n";
+        dsdneoUserConfig cfg;
+        g_log_text[0] = '\0';
+        const int loaded = load_config_bytes(ini, &cfg);
+        const char* kept = key[6] == 'g' ? cfg.soapy_gains : cfg.soapy_settings;
+        if (loaded != DSD_USER_CONFIG_DEVICE_NAME_REFUSED || kept[0] != '\0' || strstr(g_log_text, key) == nullptr
+            || strstr(g_log_text, "is longer than") == nullptr) {
+            DSD_FPRINTF(stderr, "FAIL: an overlong %s: load %d, kept %zu bytes, log '%.200s'\n", key, loaded,
+                        strlen(kept), g_log_text);
+            rc |= 1;
+            continue;
+        }
+        auto* opts = static_cast<dsd_opts*>(calloc(1, sizeof(dsd_opts)));
+        auto* state = static_cast<dsd_state*>(calloc(1, sizeof(dsd_state)));
+        if (opts != nullptr && state != nullptr) {
+            dsd_apply_user_config_to_opts(&cfg, opts, state);
+            const char* applied = key[6] == 'g' ? opts->soapy_gains : opts->soapy_settings;
+            if (applied[0] != '\0') {
+                DSD_FPRINTF(stderr, "FAIL: an overlong %s reached the options (%zu bytes)\n", key, strlen(applied));
+                rc |= 1;
+            }
+        }
+        free(opts);
+        free(state);
+    }
+    return rc;
+}
+
 /* Issue #931 (gate r2): the reader counts the bytes it reads. A line holding a NUL is one invalid line, consumed whole:
    neither the part before the NUL nor, in an oversized line, the bytes past the buffer are read as a setting, and the
    warning quotes none of it. A line of exactly 8191 bytes loads the same with LF and with CRLF after it. */
@@ -8044,7 +8170,79 @@ test_save_refused_when_profiles_unreadable(void) {
     (void)remove(path);
     return rc;
 }
+
+/* Issue #1037 (gate r7): an export writes the threshold text its check formatted, once. A stream whose first write
+   switches the thread to FE_DOWNWARD (where -40.05 has no text that reads back) made the second formatting fail
+   after the check had passed: the export returned 0 without the key. */
+struct rounding_switch_sink {
+    std::string text;
+    int writes;
+};
+
+static ssize_t
+rounding_switch_write(void* cookie, const char* buf, size_t size) {
+    auto* sink = static_cast<rounding_switch_sink*>(cookie);
+    if (sink->writes++ == 0) {
+        (void)fesetround(FE_DOWNWARD);
+    }
+    sink->text.append(buf, size);
+    return static_cast<ssize_t>(size);
+}
+
+static int
+test_export_writes_the_checked_threshold(void) {
+    dsdneoUserConfig cfg;
+    dsd_user_config_init(&cfg);
+    cfg.has_input = 1;
+    cfg.input_source = DSDCFG_INPUT_RTL;
+    cfg.input_warn_db = -40.05;
+    cfg.input_warn_db_is_set = 1;
+    rounding_switch_sink sink{};
+    cookie_io_functions_t io{};
+    io.write = rounding_switch_write;
+    const int saved_round = fegetround();
+    FILE* fp = fopencookie(&sink, "w", io);
+    int rendered = -2;
+    if (fp != nullptr) {
+        (void)setvbuf(fp, nullptr, _IONBF, 0);
+        rendered = dsd_user_config_render_ini(&cfg, fp);
+        (void)fclose(fp);
+    }
+    (void)fesetround(saved_round);
+    if (rendered != 0 || sink.text.find("input_warn_db = -40.05\n") == std::string::npos) {
+        DSD_FPRINTF(stderr, "FAIL: an export whose stream changes the rounding mode: rc=%d\n%s\n", rendered,
+                    sink.text.c_str());
+        return 1;
+    }
+    return 0;
+}
 #endif
+
+/* Issue #1037 (gate r9): the squelch rounding warning quotes the level with the '.' the config reads, whatever
+   LC_NUMERIC a host set ("-65,50 dB" under a comma locale). */
+static int
+test_squelch_rounding_warning_in_a_comma_locale(void) {
+    if (dsd_test_use_comma_numeric_locale() == nullptr) {
+        printf("RUNTIME_CONFIG_USER: no comma-decimal locale installed; the squelch warning check is skipped\n");
+        return 0;
+    }
+    dsdneoUserConfig cfg;
+    dsd_user_config_init(&cfg);
+    cfg.has_input = 1;
+    cfg.input_source = DSDCFG_INPUT_RTL;
+    cfg.rtl_sql = -66;
+    cfg.rtl_sql_rounded = 1;
+    cfg.rtl_sql_unrounded_db = -65.5;
+    g_log_text[0] = '\0';
+    char out[8192];
+    const int rendered = render_config_to_buffer(&cfg, out, sizeof out);
+    (void)setlocale(LC_NUMERIC, "C");
+    if (rendered != 0 || strstr(g_log_text, "The squelch level -65.50 dB is saved as rtl_sql = -66") == nullptr) {
+        DSD_FPRINTF(stderr, "FAIL: the squelch rounding warning under a comma locale: '%s'\n", g_log_text);
+        return 1;
+    }
+    return 0;
+}
 
 /* Issue #931 (gate r3): a refused [recording] number is never quoted. A credential put in rdio_system_id by mistake
    (a generated config) is warned about by key, range and the value kept, and is printed nowhere. */
@@ -10024,15 +10222,18 @@ main(void) {
     rc |= test_recording_rdio_credentials_too_long();
     rc |= test_config_line_too_long_dropped_whole();
     rc |= test_config_line_nul_and_crlf();
+    rc |= test_soapy_values_too_long_refused();
     rc |= test_recording_refused_number_not_quoted();
 #if defined(DSD_TEST_FAULT_READS)
     rc |= test_config_read_error_mid_line();
     rc |= test_save_refused_when_profiles_unreadable();
     rc |= test_save_refused_when_a_checked_key_is_not_rendered();
+    rc |= test_export_writes_the_checked_threshold();
 #endif
     rc |= test_save_keeps_profile_sections();
     rc |= test_save_refuses_a_rendered_profile_header();
     rc |= test_save_keeps_profiles_under_any_locale();
+    rc |= test_squelch_rounding_warning_in_a_comma_locale();
     rc |= test_listed_profiles_load();
     rc |= test_section_name_rule_edges();
     rc |= test_save_profile_end_in_any_locale();

@@ -40,6 +40,11 @@ void rtl_stream_test_apply_if_gains(struct rtl_device* dev, const char* gains);
 /* The tenths of a dB the stream's open asks the tuner for at a manual gain of @p gain_db (above 0) whole dB. */
 int rtl_stream_test_gain_tenth_db_from_db(int gain_db);
 
+/* The auto-PPM settings the controller gets on its next update (auto_ppm_make_config()): its minimum SNR and power,
+   and its zero-lock PPM and Hz, from the published runtime config alone (issue #1037 D4). */
+void rtl_stream_test_auto_ppm_config(double* out_min_snr_db, double* out_min_power_db, double* out_zero_lock_ppm,
+                                     double* out_zero_lock_hz);
+
 /* Device backends, as rtl_device.cpp numbers them. */
 enum {
     RTL_DEVICE_TEST_BACKEND_USB = 0,

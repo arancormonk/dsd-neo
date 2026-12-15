@@ -1669,9 +1669,12 @@ negativeMeasurementsSurvive() {
     };
 
     const DecoderLine decoderLines[] = {
-        // args.c: the low input warning threshold, from the CLI or the environment.
-        {LOG_LEVEL_INFO, "info", "NOTICE: Low input warning threshold: -50.0 dBFS"},
+        // args.c: the low input warning threshold, from the CLI or the environment, as the shortest text that reads
+        // back as the value (issue #1037).
+        {LOG_LEVEL_INFO, "info", "NOTICE: Low input warning threshold: -50 dBFS"},
         {LOG_LEVEL_INFO, "info", "NOTICE: Low input warning threshold (env): -35.5 dBFS"},
+        {LOG_LEVEL_INFO, "info", "NOTICE: Low input warning threshold: -40.000001 dBFS"},
+        {LOG_LEVEL_INFO, "info", "NOTICE: Low input warning threshold (env): -25.55 dBFS"},
         // rtl_sdr_fm.cpp and rtl_device.cpp: ppm requests, corrections and the replay resampler's ratio error.
         {LOG_LEVEL_INFO, "info", "AUTO-PPM: src=1 pwr=-25.3 dB snr=12.0 dB df=-120.5 Hz ppm -5->-3"},
         {LOG_LEVEL_INFO, "info",
@@ -1721,7 +1724,7 @@ negativeMeasurementsDoNotCarryKeys() {
         QStringLiteral("[stderr] [info] Offset: -5,1A2B"),
         QStringLiteral("[stderr] [info] Offset: -5-2 1A2B"),
         QStringLiteral("[stderr] [info] [-5] -2 1A2B"),
-        QStringLiteral("[stderr] [info] Low input warning threshold: -50.0 dBFS key 1A2B"),
+        QStringLiteral("[stderr] [info] Low input warning threshold: -50 dBFS key 1A2B"),
         QStringLiteral("[stderr] [info] Requested RTL PPM Error Set to -5"),
         QStringLiteral("[decoder] [info] Requested RTL PPM Error Set to -5 -2 1A2B\n"),
         QStringLiteral("[decoder] [info] Requested RTL PPM Error Set to -5123\n"),
@@ -1838,17 +1841,20 @@ measurementCorpusSurvives() {
         {LOG_LEVEL_INFO, "info",
          "Rate chain: capture=2048000 Hz resampled to 1536000 Hz (L/M=3/4, -5.25 ppm), base_decim=2, post=4 -> "
          "demod=48000 Hz; resampler bypassed -> output=48000 Hz."},
-        // args.c: the low input threshold and the P25 timing options echoed as given.
-        {LOG_LEVEL_INFO, "info", "NOTICE: Low input warning threshold: -50.0 dBFS"},
+        // args.c: the low input threshold and the P25 timing options echoed as applied, each as the shortest text
+        // that reads back as its value (issue #1037; the P25 options take 0 or more), and the three deprecated
+        // options' notices, which print no number.
+        {LOG_LEVEL_INFO, "info", "NOTICE: Low input warning threshold: -50.05 dBFS"},
         {LOG_LEVEL_INFO, "info", "NOTICE: Low input warning threshold (env): -25.5 dBFS"},
-        {LOG_LEVEL_INFO, "info", "NOTICE: P25: VC grace set to -1.50s (CLI)."},
-        {LOG_LEVEL_INFO, "info", "NOTICE: P25: Min follow dwell set to -2.00s (CLI)."},
-        {LOG_LEVEL_INFO, "info", "NOTICE: P25: Grant->Voice timeout set to -5.25s (CLI)."},
-        {LOG_LEVEL_INFO, "info", "NOTICE: P25: MAC hold set to -9.00s (CLI)."},
-        {LOG_LEVEL_INFO, "info", "NOTICE: P25: Force-release extra set to -1.25s (CLI)."},
-        {LOG_LEVEL_INFO, "info", "NOTICE: P25: Force-release margin set to -0.50s (CLI)."},
-        {LOG_LEVEL_INFO, "info", "NOTICE: P25p1: Error-hold threshold set to -12.5% (CLI)."},
-        {LOG_LEVEL_INFO, "info", "NOTICE: P25p1: Error-hold seconds set to -2.50s (CLI)."},
+        {LOG_LEVEL_INFO, "info", "NOTICE: P25: VC grace set to 1.5s (CLI)."},
+        {LOG_LEVEL_INFO, "info", "NOTICE: P25: Grant->Voice timeout set to 5.25s (CLI)."},
+        {LOG_LEVEL_INFO, "info", "NOTICE: P25: MAC hold set to 9s (CLI)."},
+        {LOG_LEVEL_INFO, "info", "NOTICE: P25: CC grace set to 0.125s (CLI)."},
+        {LOG_LEVEL_INFO, "info", "NOTICE: P25p1: Error-hold threshold set to 12.5% (CLI)."},
+        {LOG_LEVEL_INFO, "info", "NOTICE: P25p1: Error-hold seconds set to 2.5s (CLI)."},
+        {LOG_LEVEL_INFO, "info", "NOTICE: --p25-min-follow-dwell has no effect and will be removed"},
+        {LOG_LEVEL_INFO, "info", "NOTICE: --p25-force-release-extra has no effect and will be removed"},
+        {LOG_LEVEL_INFO, "info", "NOTICE: --p25-force-release-margin has no effect and will be removed"},
         // channel_scan.c and trunk_scan.c: a row's squelch.
         {LOG_LEVEL_WARN, "warn",
          "WARNING: Scan channel 3 (851.012500 MHz): --squelch-db -100 cannot gate digital acquisition without a radio "
@@ -1868,7 +1874,7 @@ measurementCorpusSurvives() {
         checkLabelled(DiagnosticsLog::redact(expected) == expected, "stored decoder corpus line dropped: " + line.text);
     }
     const auto counts = DiagnosticsLog::measurementTemplateCountsForTest();
-    check(counts.first == 44 && counts.second == counts.first,
+    check(counts.first == 41 && counts.second == counts.first,
           "a measurement template was refused or the list changed");
 }
 
@@ -2709,7 +2715,7 @@ measurementExemptionsKeepKeyForms() {
     // Whole-line templates hold only for their own producer's source and level.
     for (const auto& record : {QStringLiteral("[decoder] [info] Tuner error set to -19 ppm.\n"),
                                QStringLiteral("[stderr] [info] PPM correction applied: -19."),
-                               QStringLiteral("[host] [info] NOTICE: Low input warning threshold: -50.0 dBFS")}) {
+                               QStringLiteral("[host] [info] NOTICE: Low input warning threshold: -50 dBFS")}) {
         checkLabelled(DiagnosticsLog::redact(record) == kDropped,
                       "whole-line template from another producer kept: " + record.toUtf8());
     }

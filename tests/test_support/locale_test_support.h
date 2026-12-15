@@ -27,4 +27,21 @@ dsd_test_use_latin1_locale(void) {
     return 0;
 }
 
+/** Sets LC_NUMERIC to an installed locale whose decimal point is ',' (issue #1037: a host such as Qt sets one), and
+ * returns its name; NULL, with LC_NUMERIC "C", when none is installed. Put back with setlocale(LC_NUMERIC, "C"). */
+static inline const char*
+dsd_test_use_comma_numeric_locale(void) {
+    static const char* const k_names[] = {"de_DE.UTF-8", "de_DE.utf8", "fr_FR.UTF-8", "fr_FR.utf8", "de_DE", 0};
+    for (int i = 0; k_names[i] != 0; i++) {
+        if (setlocale(LC_NUMERIC, k_names[i]) != 0) {
+            const struct lconv* lc = localeconv();
+            if (lc != 0 && lc->decimal_point != 0 && lc->decimal_point[0] == ',') {
+                return k_names[i];
+            }
+        }
+    }
+    (void)setlocale(LC_NUMERIC, "C");
+    return 0;
+}
+
 #endif /* DSD_NEO_TESTS_LOCALE_TEST_SUPPORT_H */

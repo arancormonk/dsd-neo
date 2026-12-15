@@ -27,6 +27,7 @@
 #include <dsd-neo/core/udp_comp_ports.h>
 #include <dsd-neo/dsp/real_if.h>
 #include <dsd-neo/io/iq_net_spec.h>
+#include <dsd-neo/platform/c_numeric.h>
 #include <dsd-neo/platform/env.h>
 #include <dsd-neo/platform/file_compat.h>
 #include <dsd-neo/platform/posix_compat.h>
@@ -126,8 +127,10 @@ user_config_parse_double_value(const char* val, double* out_value) {
     }
     errno = 0;
     char* end = NULL;
-    const double parsed = strtod(val, &end);
-    if (errno == ERANGE || end == val || (end && *end != '\0') || !std::isfinite(parsed)) {
+    const double parsed = dsd_strtod_c(val, &end); /* a config is written with '.', whatever the host's locale */
+    const dsd_double_kind kind = dsd_double_kind_of(parsed, nullptr); /* by the bits: no subnormal (issue #1037) */
+    if (errno == ERANGE || end == val || (end && *end != '\0')
+        || (kind != DSD_DOUBLE_ZERO && kind != DSD_DOUBLE_NORMAL)) {
         return -1;
     }
     /* strtod() also accepts hex-float spellings ("0x10" == 16.0); the config grammar is
@@ -1062,7 +1065,9 @@ static int config_rendered_holds_every_quoted_key(FILE* tmp, const dsdneoUserCon
 
 static int
 config_render_with_profiles(FILE* tmp, const dsdneoUserConfig* cfg, const char* save_path, const char* shown_path) {
-    dsd_user_config_render_ini(cfg, tmp);
+    if (dsd_user_config_render_ini(cfg, tmp) != 0) {
+        return -1; /* the save checked its numbers first (config_numbers_survive()); kept for a direct path */
+    }
     /* The render checks each quoted key again and leaves out one it cannot write, as --print-config must; a save checked
        them before it began, so a key missing now (an expansion that failed the second time) fails it, the file as it
        was. Judged from this render's own output (review round 3). */
@@ -1596,13 +1601,17 @@ config_airspy_values_survive(const char* path, const dsdneoUserConfig* cfg) {
     return 0;
 }
 
+static bool config_numbers_survive(const dsdneoUserConfig* cfg, char* warn_db, size_t warn_db_size);
+
 int
 dsd_user_config_save_atomic(const char* path, const dsdneoUserConfig* cfg) {
     if (!path || !*path || !cfg) {
         return -1;
     }
+    char warn_db[40]; /* checked before the temp file; the render formats and checks it again, writing that text */
     if (!config_quoted_values_survive(path, cfg) || !config_if_values_survive(path, cfg)
-        || !config_digital_resample_survives(path, cfg) || !config_airspy_values_survive(path, cfg)) {
+        || !config_digital_resample_survives(path, cfg) || !config_airspy_values_survive(path, cfg)
+        || !config_numbers_survive(cfg, warn_db, sizeof warn_db)) {
         return -1;
     }
 
@@ -1731,10 +1740,11 @@ render_input_squelch(FILE* out, const dsdneoUserConfig* cfg) {
         return;
     }
     if (cfg->rtl_sql_rounded) {
-        LOG_WARN(
-            "WARNING: The squelch level %.2f dB is saved as rtl_sql = %d: the key holds whole dB, so it is rounded "
-            "to the nearest one from -120 to -1.\n",
-            cfg->rtl_sql_unrounded_db, cfg->rtl_sql);
+        char level[400];
+        (void)dsd_format_fixed_c(level, sizeof level, 2, cfg->rtl_sql_unrounded_db); /* the '.' the config reads */
+        LOG_WARN("WARNING: The squelch level %s dB is saved as rtl_sql = %d: rtl_sql holds whole dB, so it is rounded "
+                 "to the nearest one from -120 to -1.\n",
+                 level, cfg->rtl_sql);
     }
     DSD_FPRINTF(out, "rtl_sql = %d\n", cfg->rtl_sql);
     if (dsd_squelch_mode_is_dynamic(cfg->rtl_sql_mode)) {
@@ -1969,8 +1979,51 @@ render_input_if_audio(FILE* out, const dsdneoUserConfig* cfg) {
     }
 }
 
+/* @p value as the shortest text that reads back as the same double, bit for bit (dsd_format_double_round_trip_c(): the
+   "C" locale's '.', any rounding mode), with ".0" after an integral one so a saved threshold keeps the spelling it
+   always had ("-55.0"). Issue #1037 (B20): "%.1f" saved -40.05 as -40.0. 0, or -1 with @p out "" when the value cannot
+   be written so (not finite, which the loader refuses; no "C" locale for a caller that never set one up; or no text
+   reads back in this rounding mode). */
+static int
+render_round_trip_double(char* out, size_t out_size, double value) {
+    const dsd_double_kind kind = dsd_double_kind_of(value, nullptr);
+    if (kind == DSD_DOUBLE_INFINITE || kind == DSD_DOUBLE_NAN) {
+        if (out_size > 0U) {
+            out[0] = '\0';
+        }
+        return -1; /* "inf" and "nan" read back, but the loader refuses them: the file would load the default */
+    }
+    const int len = dsd_format_double_round_trip_c(out, out_size, value);
+    if (len < 0 || (size_t)len >= out_size) {
+        if (out_size > 0U) {
+            out[0] = '\0';
+        }
+        return -1;
+    }
+    if (strpbrk(out, ".eEnN") == NULL && (size_t)len + 2U < out_size) {
+        DSD_MEMCPY(out + len, ".0", 3U);
+    }
+    return 0;
+}
+
+/* The config's numbers as the text that reads back as each: a save or an export formats them here, once, and writes
+   that text, or fails (the existing file left as it was, nothing printed) rather than leave a number out (issue
+   #1037). */
+static bool
+config_numbers_survive(const dsdneoUserConfig* cfg, char* warn_db, size_t warn_db_size) {
+    if (cfg->has_input && render_round_trip_double(warn_db, warn_db_size, cfg->input_warn_db) != 0) {
+        char shown[40];
+        (void)dsd_format_double_c(shown, sizeof shown, 17, cfg->input_warn_db);
+        LOG_ERROR("Config: input_warn_db (%s) has no text here that reads back as the same number; the config was "
+                  "not written\n",
+                  shown);
+        return false;
+    }
+    return true;
+}
+
 static void
-render_input_section(FILE* out, const dsdneoUserConfig* cfg) {
+render_input_section(FILE* out, const dsdneoUserConfig* cfg, const char* warn_db) {
     DSD_FPRINTF(out, "[input]\n");
     render_input_source(out, cfg->input_source);
     switch (cfg->input_source) {
@@ -2003,7 +2056,7 @@ render_input_section(FILE* out, const dsdneoUserConfig* cfg) {
         default: break;
     }
     render_digital_resample(out, cfg);
-    DSD_FPRINTF(out, "input_warn_db = %.1f\n", cfg->input_warn_db);
+    DSD_FPRINTF(out, "input_warn_db = %s\n", warn_db); /* formatted once, checked (config_numbers_survive()) */
     DSD_FPRINTF(out, "\n");
 }
 
@@ -2264,14 +2317,11 @@ render_receive_section(FILE* out, const dsdneoUserConfig* cfg) {
     DSD_FPRINTF(out, "\n");
 }
 
-void
-dsd_user_config_render_ini(const dsdneoUserConfig* cfg, FILE* stream) {
-    if (!cfg || !stream) {
-        return;
-    }
+static void
+render_ini_sections(const dsdneoUserConfig* cfg, FILE* stream, const char* warn_db) {
 
     if (cfg->has_input) {
-        render_input_section(stream, cfg);
+        render_input_section(stream, cfg, warn_db);
     }
     if (cfg->has_output) {
         render_output_section(stream, cfg);
@@ -2306,6 +2356,16 @@ dsd_user_config_render_ini(const dsdneoUserConfig* cfg, FILE* stream) {
     if (cfg->has_analog) {
         render_analog_section(stream, cfg);
     }
+}
+
+int
+dsd_user_config_render_ini(const dsdneoUserConfig* cfg, FILE* stream) {
+    char warn_db[40];
+    if (!cfg || !stream || !config_numbers_survive(cfg, warn_db, sizeof warn_db)) {
+        return -1;
+    }
+    render_ini_sections(cfg, stream, warn_db);
+    return 0;
 }
 
 // Mapping helpers -------------------------------------------------------------

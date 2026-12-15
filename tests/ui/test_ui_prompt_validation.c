@@ -7,6 +7,7 @@
 #include <ctype.h>
 #include <curses.h>
 #include <dsd-neo/core/safe_api.h>
+#include <dsd-neo/platform/c_numeric.h>
 #include <dsd-neo/platform/platform.h>
 #include <dsd-neo/ui/keymap.h>
 #include <locale.h>
@@ -14,6 +15,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "locale_test_support.h"
 
 #include <time.h>
 #include "menu_prompts.h"
@@ -1242,6 +1244,49 @@ test_prompt_layout_and_view_contracts(void) {
     assert(view.cursor_x == 2);
 }
 
+/* Issue #1037: a number prompt's prefill is written in the "C" locale its parser reads: under a comma locale "1,250000"
+   was refused when the prompt was accepted unchanged. */
+static void
+expect_prefill_accepted_unchanged(double initial) {
+    reset_double_capture();
+    ui_prompt_open_double_async("Number", initial, capture_double_done, NULL);
+    assert(ui_prompt_handle_key('\r') == 1);
+    if (g_double_done_called != 1 || g_double_ok != 1 || !dsd_double_same_bits(g_double_value, initial)) {
+        DSD_FPRINTF(stderr, "a prefill of %.17g accepted unchanged gave ok %d, %.17g\n", initial, g_double_ok,
+                    g_double_value);
+        assert(0);
+    }
+}
+
+/* Issue #1037 (gate r11): the prefill holds every digit the value needs, so accepting it unchanged keeps the value
+   ("%.6f" turned 1e-20 into 0, which switches a P25 error hold off). */
+static void
+test_double_prefill_keeps_the_value(void) {
+    expect_prefill_accepted_unchanged(1e-20);
+    expect_prefill_accepted_unchanged(0.1);
+    expect_prefill_accepted_unchanged(-40.05);
+    if (dsd_test_use_comma_numeric_locale() != NULL) {
+        expect_prefill_accepted_unchanged(1e-20);
+        expect_prefill_accepted_unchanged(-40.05);
+        (void)setlocale(LC_NUMERIC, "C");
+    }
+}
+
+static void
+test_double_prefill_in_a_comma_locale(void) {
+    if (dsd_test_use_comma_numeric_locale() == NULL) {
+        printf("UI_PROMPT_VALIDATION: no comma-decimal locale installed; the prefill check is skipped\n");
+        return;
+    }
+    reset_double_capture();
+    ui_prompt_open_double_async("Number", 1.25, capture_double_done, NULL);
+    assert(ui_prompt_handle_key('\r') == 1);
+    (void)setlocale(LC_NUMERIC, "C");
+    assert(g_double_done_called == 1);
+    assert(g_double_ok == 1);
+    assert(g_double_value > 1.249 && g_double_value < 1.251);
+}
+
 int
 main(void) {
     /* A UTF-8 locale where one exists, whatever the environment says: the multibyte rule is the input the prompt
@@ -1256,6 +1301,8 @@ main(void) {
     test_string_prompt_key_edges();
     test_string_prompt_cursor_editing();
     test_typed_prompt_validation();
+    test_double_prefill_in_a_comma_locale();
+    test_double_prefill_keeps_the_value();
     test_int_prompt_rejects_out_of_range();
     test_prompt_ignores_non_character_keys();
     test_prompt_marks_unholdable_characters();

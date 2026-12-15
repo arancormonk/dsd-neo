@@ -15,6 +15,7 @@
 #include <dsd-neo/core/airspy_config.h>
 #include <dsd-neo/core/input_level.h>
 #include <dsd-neo/core/iq_replay_checkpoint.h>
+#include <dsd-neo/platform/c_numeric.h>
 #include <dsd-neo/runtime/decode_clock.h>
 #include <dsd-neo/runtime/input_failure.h>
 #include "rtl_thread.h"
@@ -5739,9 +5740,8 @@ soapy_apply_named_gain_item_locked(struct rtl_device* dev, const std::vector<std
         return DSD_ERR_NOT_SUPPORTED;
     }
 
-    char* end = NULL;
-    double requested_db = strtod(value.c_str(), &end);
-    if (end == value.c_str()) {
+    double requested_db = 0.0;
+    if (!dsdneo::soapy_parse_gain_db(value, &requested_db)) { /* whole, finite, '.' (issue #1037) */
         DSD_FPRINTF(stderr, "SoapySDR: invalid gain value '%s' for stage '%s'.\n", value.c_str(), name.c_str());
         return -1;
     }
@@ -5753,8 +5753,12 @@ soapy_apply_named_gain_item_locked(struct rtl_device* dev, const std::vector<std
         applied_db = requested_db;
     }
     if (std::fabs(applied_db - requested_db) > 0.05) {
-        DSD_FPRINTF(stderr, "SoapySDR: adjusted gain %s from %.2f dB to %.2f dB.\n", name.c_str(), requested_db,
-                    applied_db);
+        char requested_shown[400];
+        char applied_shown[400];
+        (void)dsd_format_fixed_c(requested_shown, sizeof requested_shown, 2, requested_db); /* as the spec is read */
+        (void)dsd_format_fixed_c(applied_shown, sizeof applied_shown, 2, applied_db);
+        DSD_FPRINTF(stderr, "SoapySDR: adjusted gain %s from %s dB to %s dB.\n", name.c_str(), requested_shown,
+                    applied_shown);
     }
     if (dev->soapy_dev->hasGainMode(SOAPY_SDR_RX, 0)) {
         dev->soapy_dev->setGainMode(SOAPY_SDR_RX, 0, false);

@@ -5,24 +5,43 @@
 /*
  * Option values the parser refuses rather than takes or ignores (issue #931): --rdio-api-url without its URL, a -m or
  * -x letter it does not know, and a -M string that is not M17 user data. Also the help text those options print.
+ * Numbers (issue #1037 part 2): each numeric option's every occurrence is checked against its range before anything
+ * runs, and an accepted value reaches the runtime config as given.
  */
 
 #include <dsd-neo/core/init.h>
 #include <dsd-neo/core/opts.h>
 #include <dsd-neo/core/state.h>
+#include <dsd-neo/platform/c_numeric.h>
+#include <dsd-neo/platform/env.h>
 #include <dsd-neo/platform/file_compat.h>
+#include <dsd-neo/platform/platform.h>
+#include <dsd-neo/platform/threading.h>
+#include <dsd-neo/platform/timing.h>
 #include <dsd-neo/runtime/bootstrap.h>
 #include <dsd-neo/runtime/cli.h>
+#include <dsd-neo/runtime/config.h>
+#include <dsd-neo/runtime/fp_mode.h>
+#include <dsd-neo/runtime/path_policy.h>
+#include <errno.h>
+#include <fenv.h>
+#include <locale.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include "dsd-neo/core/opts_fwd.h"
 #include "dsd-neo/core/safe_api.h"
 #include "dsd-neo/core/state_fwd.h"
+#include "locale_test_support.h"
 #include "test_env.h"
 #include "test_support.h"
 
-#define CLI_VALUES_ARGS_MAX 8
+#if DSD_RUNTIME_FP_MODE_HAVE_MXCSR
+#include <xmmintrin.h>
+#endif
+
+#define CLI_VALUES_ARGS_MAX 14
 
 /* The decoder libraries call noCarrier(); this test runs no decoder. */
 #if defined(__GNUC__) && !defined(__cplusplus)
@@ -146,7 +165,7 @@ cli_parse(const char* const* args, cli_seed_fn seed, cli_run* run) {
         seed(run->opts);
     }
     DSD_MEMCPY(run->before, run->opts, sizeof(dsd_opts));
-    static char storage[CLI_VALUES_ARGS_MAX][128];
+    static char storage[CLI_VALUES_ARGS_MAX][DSD_TEST_PATH_MAX];
     char* argv[CLI_VALUES_ARGS_MAX + 1] = {NULL};
     int argc = 0;
     for (; argc < CLI_VALUES_ARGS_MAX && args[argc] != NULL; argc++) {
@@ -469,6 +488,1376 @@ test_m17_user_data_is_checked(void) {
     return rc;
 }
 
+/* ---- Numbers (issue #1037 part 2) ---- */
+
+/* Nonzero when @p got is not within @p tol of @p want; a NaN is never within. */
+static int
+num_off(double got, double want, double tol) {
+    return !(fabs(got - want) <= tol);
+}
+
+static int
+num_check(const char* what, int ok, const cli_run* run) {
+    if (ok) {
+        return 0;
+    }
+    if (run == NULL) {
+        DSD_FPRINTF(stderr, "%s: failed\n", what);
+    } else {
+        DSD_FPRINTF(stderr, "%s: rc=%d exit_rc=%d\n%s\n", what, run->rc, run->exit_rc, run->cap.err);
+    }
+    return 1;
+}
+
+/* The helper the number assertions rest on: a NaN is never within any tolerance. */
+static int
+test_num_off_refuses_nan(void) {
+    const double nan_value = nan("");
+    if (!num_off(nan_value, 1.0, 1e9) || !num_off(1.0, nan_value, 1e9) || num_off(1.0, 1.0, 0.0)) {
+        DSD_FPRINTF(stderr, "num_off() passed a NaN or failed an exact value\n");
+        return 1;
+    }
+    return 0;
+}
+
+/* What a refused occurrence is said with (named by its option and position, never by its value), and what it must
+   not leave behind: no earlier option's notice, no one-shot, no value echoed. */
+static int
+test_numbers_out_of_range_are_refused(void) {
+    static const struct {
+        const char* args[8];
+        const char* says;
+    } cases[] = {
+        /* B1: CC grace past 30 seconds became 5 without a word; any value outside 0..30 is refused */
+        {{"--p25-cc-grace", "31", NULL}, "--p25-cc-grace (argument 1): must be a number from 0 to 30 seconds"},
+        {{"--p25-cc-grace", "120", NULL}, "--p25-cc-grace (argument 1): must be a number from 0 to 30 seconds"},
+        {{"--p25-cc-grace", "inf", NULL}, "--p25-cc-grace (argument 1): must be a number from 0 to 30 seconds"},
+        {{"--p25-cc-grace", "-1", NULL}, "--p25-cc-grace (argument 1): must be a number from 0 to 30 seconds"},
+        /* B2: NaN reached the runtime config */
+        {{"--p25-cc-grace", "nan", NULL}, "--p25-cc-grace (argument 1): must be a number from 0 to 30 seconds"},
+        {{"--p25-vc-grace", "nan", NULL}, "--p25-vc-grace (argument 1): must be a number from 0 to 10 seconds"},
+        {{"--p25-vc-grace", "11", NULL}, "--p25-vc-grace (argument 1): must be a number from 0 to 10 seconds"},
+        {{"--p25-mac-hold", "10.5", NULL}, "--p25-mac-hold (argument 1): must be a number from 0 to 10 seconds"},
+        {{"--p25-grant-voice-timeout", "nan", NULL},
+         "--p25-grant-voice-timeout (argument 1): must be a number from 0 to 120 seconds"},
+        {{"--p25-grant-voice-timeout", "120.25", NULL},
+         "--p25-grant-voice-timeout (argument 1): must be a number from 0 to 120 seconds"},
+        {{"--p25-p1-err-hold-pct", "100.1", NULL},
+         "--p25-p1-err-hold-pct (argument 1): must be a number from 0 to 100 percent"},
+        {{"--p25-p1-err-hold-sec", "-10", NULL},
+         "--p25-p1-err-hold-sec (argument 1): must be a number from 0 to 120 seconds"},
+        {{"--p25-min-follow-dwell", "-1", NULL},
+         "--p25-min-follow-dwell (argument 1): must be a number from 0 to 120 seconds"},
+        {{"--p25-force-release-extra", "nan", NULL},
+         "--p25-force-release-extra (argument 1): must be a number from 0 to 120 seconds"},
+        {{"--p25-force-release-margin", "121", NULL},
+         "--p25-force-release-margin (argument 1): must be a number from 0 to 120 seconds"},
+        /* B3: a negative -t became 2.0, and 1e39 became infinite as a float */
+        {{"-t", "-1", NULL}, "-t (argument 1): must be a number of seconds, 0 or more"},
+        {{"-t", "1e39", NULL}, "-t (argument 1): must be a number of seconds, 0 or more"},
+        {{"-t", "nan", NULL}, "-t (argument 1): must be a number of seconds, 0 or more"},
+        {{"-t", "inf", NULL}, "-t (argument 1): must be a number of seconds, 0 or more"},
+        {{"-Nt-HSENTINEL", NULL}, "-t (argument 1): must be a number of seconds, 0 or more"},
+        /* B12: --input-level-warn-db nan was stored; 5 was clamped to 0 without a word */
+        {{"--input-level-warn-db", "nan", NULL}, "--input-level-warn-db (argument 1): must be a number from -200 to 0"},
+        {{"--input-level-warn-db", "5", NULL}, "--input-level-warn-db (argument 1): must be a number from -200 to 0"},
+        /* the SNR: out of range, NaN, an empty value (skipped without a word), a subnormal (S2) */
+        {{"--auto-ppm-snr", "61", NULL}, "--auto-ppm-snr (argument 1): must be a number from 0 to 60 dB"},
+        {{"--auto-ppm-snr", "nan", NULL}, "--auto-ppm-snr (argument 1): must be a number from 0 to 60 dB"},
+        {{"--auto-ppm-snr", "", NULL}, "--auto-ppm-snr (argument 1): must be a number from 0 to 60 dB"},
+        {{"--auto-ppm-snr", "0x1p-1074", NULL}, "--auto-ppm-snr (argument 1): must be a number from 0 to 60 dB"},
+        {{"--p25-vc-grace", "0x1p-1070", NULL}, "--p25-vc-grace (argument 1): must be a number from 0 to 10 seconds"},
+        {{"--input-level-warn-db", "-0x1p-1074", NULL},
+         "--input-level-warn-db (argument 1): must be a number from -200 to 0"},
+        /* -s clamped to 8000..192000 without a word */
+        {{"-s", "7999", NULL}, "-s (argument 1): must be a whole number from 8000 to 192000 Hz"},
+        {{"-s", "192001", NULL}, "-s (argument 1): must be a whole number from 8000 to 192000 Hz"},
+        {{"-s", "-HSENTINEL3", NULL}, "-s (argument 1): must be a whole number from 8000 to 192000 Hz"},
+        {{"-s", "4294975296", NULL}, "-s (argument 1): must be a whole number from 8000 to 192000 Hz"},
+        {{"-s", "-4294919296", NULL}, "-s (argument 1): must be a whole number from 8000 to 192000 Hz"},
+        /* B17: -B past int wrapped (4294977296 became 10000) */
+        {{"-B", "4294977296", NULL}, "-B (argument 1): must be a whole number of Hz"},
+        {{"-B", "-4294957296", NULL}, "-B (argument 1): must be a whole number of Hz"},
+        {{"-B", "2147483648", NULL}, "-B (argument 1): must be a whole number of Hz"},
+        {{"-B", "-2147483649", NULL}, "-B (argument 1): must be a whole number of Hz"},
+        /* an earlier bad occurrence is not hidden by a later good one, and names its own position */
+        {{"--p25-cc-grace", "31", "--p25-cc-grace", "5", NULL},
+         "--p25-cc-grace (argument 1): must be a number from 0 to 30 seconds"},
+        {{"-t", "nan", "-t", "2", NULL}, "-t (argument 1): must be a number of seconds, 0 or more"},
+        {{"-s", "7999", "-s", "48000", NULL}, "-s (argument 1): must be a whole number from 8000 to 192000 Hz"},
+        /* refused before an earlier option's notice and before a one-shot */
+        {{"--p25-vc-grace", "1", "--p25-cc-grace", "31", NULL},
+         "--p25-cc-grace (argument 3): must be a number from 0 to 30 seconds"},
+        {{"--p25-cc-grace", "31", "-h", NULL}, "--p25-cc-grace (argument 1): must be a number from 0 to 30 seconds"},
+        {{"-h", "-t", "-1", NULL}, "-t (argument 2): must be a number of seconds, 0 or more"},
+    };
+
+    int rc = 0;
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        const char* args[CLI_VALUES_ARGS_MAX] = {"dsd-neo"};
+        for (int a = 0; cases[i].args[a] != NULL; a++) {
+            args[a + 1] = cases[i].args[a];
+        }
+        dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
+        cli_run run;
+        if (cli_parse(args, NULL, &run) != 0) {
+            return 1;
+        }
+        char what[96];
+        DSD_SNPRINTF(what, sizeof what, "number case %zu (%s)", i, cases[i].says);
+        rc |= cli_refused(what, &run, cases[i].says);
+        if (strstr(run.cap.err, "NOTICE") != NULL || strstr(run.cap.out, "Usage") != NULL
+            || strstr(run.cap.err, "SENTINEL") != NULL || strstr(run.cap.err, "Invalid") != NULL) {
+            DSD_FPRINTF(stderr, "%s: a notice, the usage, the value or the old wording came out\n%s\n", what,
+                        run.cap.err);
+            rc = 1;
+        }
+        cli_free(&run);
+    }
+    return rc;
+}
+
+/* What an accepted value becomes: its exact value in the runtime config (B20: -40.05 read back as -40.0; the P1
+   error hold at 0.04 % was written as "0.0"), the boundaries, and the notice that says the value applied. */
+static int
+test_numbers_reach_the_runtime_config(void) {
+    int rc = 0;
+    {
+        const char* const args[] = {"dsd-neo", "--input-level-warn-db", "-40.05", "--p25-p1-err-hold-pct",
+                                    "0.04",    "--auto-ppm-snr",        "40",     "--p25-cc-grace",
+                                    "30",      "--p25-vc-grace",        "0x1p-3", NULL};
+        dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
+        cli_run run;
+        if (cli_parse(args, NULL, &run) != 0) {
+            return 1;
+        }
+        /* the snapshot as the parse left it (D9: it publishes what it set; no refresh here) */
+        const dsdneoRuntimeConfig* c = dsd_neo_get_config();
+        rc |= num_check("accepted values parse", run.rc == DSD_PARSE_CONTINUE && c != NULL, &run);
+        if (c) {
+            rc |= num_check("input warn -40.05 kept (opts)", !num_off(run.opts->input_warn_db, -40.05, 1e-12), &run);
+            rc |= num_check("input warn -40.05 kept (config)",
+                            c->input_warn_db_is_set && !num_off(c->input_warn_db, -40.05, 1e-12), &run);
+            rc |= num_check("P1 error hold 0.04 % kept",
+                            c->p25p1_err_hold_pct_is_set && !num_off(c->p25p1_err_hold_pct, 0.04, 1e-12), &run);
+            rc |=
+                num_check("CC grace 30 kept", c->p25_cc_grace_is_set && !num_off(c->p25_cc_grace_s, 30.0, 1e-12), &run);
+            rc |= num_check("a hex float still reads",
+                            c->p25_vc_grace_is_set && !num_off(c->p25_vc_grace_s, 0.125, 0.0), &run);
+        }
+        rc |= num_check("the P1 notice says 0.04%", strstr(run.cap.err, "0.04%") != NULL, &run);
+        rc |= num_check("the warning notice says -40.05", strstr(run.cap.err, "-40.05 dBFS") != NULL, &run);
+        cli_free(&run);
+    }
+
+    /* S2: the smallest normal values are taken, and their session text reads back as the same double, so the runtime
+       sets them (a subnormal, refused above, would have been written as text strtod refuses). */
+    /* Gate r4: compared by bits, and once more with FTZ/DAZ on, where a subtraction of two tiny values can be 0. */
+    for (int ftz = 0; ftz < 2; ftz++) {
+#if !DSD_RUNTIME_FP_MODE_HAVE_MXCSR
+        if (ftz) {
+            break;
+        }
+#endif
+        const char* const args[] = {"dsd-neo", "--auto-ppm-snr",        "2.2250738585072014e-308",  "--p25-vc-grace",
+                                    "1e-300",  "--input-level-warn-db", "-2.2250738585072014e-308", NULL};
+        dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
+        cli_run run;
+#if DSD_RUNTIME_FP_MODE_HAVE_MXCSR
+        const unsigned int saved_csr = _mm_getcsr();
+        if (ftz) {
+            _mm_setcsr(saved_csr | DSD_RUNTIME_FP_MODE_FTZ_DAZ_BITS);
+        }
+#endif
+        const int parsed = cli_parse(args, NULL, &run);
+#if DSD_RUNTIME_FP_MODE_HAVE_MXCSR
+        _mm_setcsr(saved_csr);
+#endif
+        if (parsed != 0) {
+            return 1;
+        }
+        const dsdneoRuntimeConfig* c = dsd_neo_get_config(); /* as the parse published it */
+        static const char* const names[] = {"DSD_NEO_AUTO_PPM_SNR_DB", "DSD_NEO_P25_VC_GRACE", "DSD_NEO_INPUT_WARN_DB"};
+        static const double want[] = {2.2250738585072014e-308, 1e-300, -2.2250738585072014e-308};
+        int ok = run.rc == DSD_PARSE_CONTINUE && c != NULL && c->auto_ppm_snr_db_is_set && c->p25_vc_grace_is_set
+                 && c->input_warn_db_is_set;
+        for (size_t k = 0; k < 3 && ok; k++) {
+            char text[64];
+            const char* v = dsd_env_read(names[k], text, sizeof text);
+            char* end = NULL;
+            errno = 0;
+            const double back = v != NULL ? dsd_strtod_c(v, &end) : 1.0;
+            ok = v != NULL && end != v && *end == '\0' && errno == 0 && dsd_double_same_bits(back, want[k]);
+        }
+        rc |= num_check("the smallest normal values read back", ok, &run);
+        cli_free(&run);
+    }
+
+    /* Boundaries and values that stay valid (controls): -t 0 and a -t that rounds to 0 as a float, -B 48000, a
+       negative -B that still means 0, int's own ends. */
+    static const struct {
+        const char* args[6];
+        double hangtime;
+        int setmod_bw;
+        int sample_rate;
+    } kept[] = {
+        {{"-t", "0", NULL}, 0.0, -1, 0},
+        {{"-t", "1e-50", NULL}, 0.0, -1, 0},
+        {{"-t", "0.1", NULL}, 0.1, -1, 0},
+        {{"-B", "48000", NULL}, -1.0, 48000, 0},
+        {{"-B", "-5", NULL}, -1.0, 0, 0},
+        {{"-B", "2147483647", NULL}, -1.0, 2147483647, 0},
+        {{"-B", "-2147483648", NULL}, -1.0, 0, 0},
+        {{"-s", "8000", NULL}, -1.0, -1, 8000},
+        {{"-s", "192000", NULL}, -1.0, -1, 192000},
+    };
+
+    for (size_t i = 0; i < sizeof kept / sizeof kept[0]; i++) {
+        const char* args[CLI_VALUES_ARGS_MAX] = {"dsd-neo"};
+        for (int a = 0; kept[i].args[a] != NULL; a++) {
+            args[a + 1] = kept[i].args[a];
+        }
+        cli_run run;
+        if (cli_parse(args, NULL, &run) != 0) {
+            return 1;
+        }
+        char what[64];
+        DSD_SNPRINTF(what, sizeof what, "kept case %zu (%s %s)", i, kept[i].args[0], kept[i].args[1]);
+        int ok = run.rc == DSD_PARSE_CONTINUE;
+        if (kept[i].hangtime >= 0.0) {
+            ok = ok && !num_off(run.opts->trunk_hangtime, kept[i].hangtime, 1e-6);
+        }
+        if (kept[i].setmod_bw >= 0) {
+            ok = ok && run.opts->setmod_bw == kept[i].setmod_bw;
+        }
+        if (kept[i].sample_rate > 0) {
+            ok = ok && run.opts->wav_sample_rate == kept[i].sample_rate;
+        }
+        rc |= num_check(what, ok, &run);
+        cli_free(&run);
+    }
+    /* Each -s applies where getopt reaches it (control): 10 samples per symbol at 48 kHz, 2 at 11025, then 9. */
+    {
+        const char* const args[] = {"dsd-neo", "-s", "11025", "-s", "48000", NULL};
+        cli_run run;
+        if (cli_parse(args, NULL, &run) != 0) {
+            return 1;
+        }
+        rc |= num_check("each -s rescales the timing",
+                        run.rc == DSD_PARSE_CONTINUE && run.state->samplesPerSymbol == 9
+                            && run.opts->wav_sample_rate == 48000,
+                        &run);
+        cli_free(&run);
+    }
+    return rc;
+}
+
+/* O3: three P25 options that nothing reads are still accepted (and range-checked), and each occurrence says it has
+   no effect instead of claiming it was set. */
+static int
+test_dead_p25_options_say_so(void) {
+    const char* const args[] = {"dsd-neo", "--p25-min-follow-dwell",
+                                "2",       "--p25-force-release-extra",
+                                "1",       "--p25-min-follow-dwell",
+                                "3",       "--p25-force-release-margin",
+                                "0.5",     NULL};
+    dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
+    cli_run run;
+    if (cli_parse(args, NULL, &run) != 0) {
+        return 1;
+    }
+    int rc = num_check("the dead options parse", run.rc == DSD_PARSE_CONTINUE, &run);
+    int dwell = 0;
+    for (const char* p = run.cap.err; (p = strstr(p, "NOTICE: --p25-min-follow-dwell has no effect and will be "
+                                                     "removed"))
+                                      != NULL;
+         p++) {
+        dwell++;
+    }
+    rc |= num_check("one notice per --p25-min-follow-dwell", dwell == 2, &run);
+    rc |= num_check("--p25-force-release-extra says so",
+                    strstr(run.cap.err, "NOTICE: --p25-force-release-extra has no effect and will be removed") != NULL,
+                    &run);
+    rc |= num_check("--p25-force-release-margin says so",
+                    strstr(run.cap.err, "NOTICE: --p25-force-release-margin has no effect and will be removed") != NULL,
+                    &run);
+    rc |= num_check("no old success notice",
+                    strstr(run.cap.err, "set to") == NULL && strstr(run.cap.err, "Min follow dwell") == NULL, &run);
+    cli_free(&run);
+    return rc;
+}
+
+/* D7 (B21): a numeric option (or a switch the runtime config reads) whose session override cannot be set is refused, never only logged: the runtime would
+   otherwise run with the value it had. The host layer is filled so no new name fits. */
+static int
+test_numbers_refused_when_the_override_fails(void) {
+    static const char* const cases[][4] = {
+        {"--p25-vc-grace", "1", NULL, NULL},
+        {"--p25-cc-grace", "4", NULL, NULL},
+        {"--p25-mac-hold", "1", NULL, NULL},
+        {"--p25-p1-err-hold-pct", "20", NULL, NULL},
+        {"--p25-p1-err-hold-sec", "6", NULL, NULL},
+        {"--auto-ppm-snr", "8", NULL, NULL},
+        {"--input-level-warn-db", "-30", NULL, NULL},
+        {"--input-volume", "3", NULL, NULL},
+        {"--p25-min-follow-dwell", "2", NULL, NULL},
+        /* the two switches whose variable the runtime config reads: a host-set 0 would otherwise win */
+        {"--auto-ppm", NULL, NULL, NULL},
+        {"--rtltcp-autotune", NULL, NULL, NULL},
+    };
+    static char names[DSD_ENV_MAX_NAMES][32];
+    int filled = 0;
+    dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
+    for (int n = 0; n < DSD_ENV_MAX_NAMES; n++) {
+        DSD_SNPRINTF(names[n], sizeof names[n], "DSD_NEO_TEST_FILL_%03d", n);
+        if (dsd_env_set(DSD_ENV_LAYER_HOST, names[n], "1") == 0) {
+            filled++;
+        }
+    }
+    int rc = 0;
+    if (dsd_env_set(DSD_ENV_LAYER_SESSION, "DSD_NEO_TEST_FILL_ONE_MORE", "1") == 0) {
+        DSD_FPRINTF(stderr, "the store still takes a name (%d filled)\n", filled);
+        rc = 1;
+    }
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        const char* const args[] = {"dsd-neo", cases[i][0], cases[i][1], NULL};
+        cli_run run;
+        if (cli_parse(args, NULL, &run) != 0) {
+            rc = 1;
+            break;
+        }
+        char what[96];
+        DSD_SNPRINTF(what, sizeof what, "%s with a full store", cases[i][0]);
+        rc |= cli_refused(what, &run, "for this session");
+        cli_free(&run);
+    }
+    dsd_env_clear_layer(DSD_ENV_LAYER_HOST);
+    dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
+    return rc;
+}
+
+/* D5 (B14): --p25-grant-voice-timeout keeps its value in the options, where the P25 state machine reads it ahead of
+   DSD_NEO_P25_GRANT_TIMEOUT; an explicit 0 is the 3 s default it has always meant, so a 0 is told from no option.
+   It still writes DSD_NEO_P25_GRANT_VOICE_TO as given, which only the terminal's Timing row reads (that write goes
+   with the row). */
+static int
+test_grant_timeout_option(void) {
+    static const struct {
+        const char* args[6];
+        double want;
+        const char* written;
+    } cases[] = {
+        {{"dsd-neo", "--p25-grant-voice-timeout", "20", NULL}, 20.0, "20"},
+        {{"dsd-neo", "--p25-grant-voice-timeout", "0", NULL}, 3.0, "0"},
+        {{"dsd-neo", "--p25-grant-voice-timeout", "20", "--p25-grant-voice-timeout", "0", NULL}, 3.0, "0"},
+        {{"dsd-neo", "--p25-grant-voice-timeout", "0", "--p25-grant-voice-timeout", "120", NULL}, 120.0, "120"},
+    };
+
+    int rc = 0;
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
+        cli_run run;
+        if (cli_parse(cases[i].args, NULL, &run) != 0) {
+            return 1;
+        }
+        char buf[32];
+        char what[64];
+        DSD_SNPRINTF(what, sizeof what, "grant timeout case %zu", i);
+        rc |= num_check(what,
+                        run.rc == DSD_PARSE_CONTINUE && !num_off(run.opts->p25_grant_voice_to_s, cases[i].want, 1e-12)
+                            && dsd_env_read("DSD_NEO_P25_GRANT_VOICE_TO", buf, sizeof buf) != NULL
+                            && strcmp(buf, cases[i].written) == 0,
+                        &run);
+        cli_free(&run);
+    }
+    dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
+    return rc;
+}
+
+/* ---- Publication of the runtime config (issue #1037 D4, D9, S3, S4) ---- */
+
+/* D9 (B19): a direct parse publishes the runtime config its options set, after a one-shot too, so a caller reads what
+   it parsed: --auto-ppm-snr lives in the runtime config alone, and takes 0..60. */
+static int
+test_parse_publishes_its_config(void) {
+    static const char k_iq[] = DSD_NEO_TEST_IQ_FIXTURE_DIR "/dmr_t3_cc.iq.json";
+
+    static const struct {
+        const char* args[6];
+        int want_rc;
+        double snr;
+    } cases[] = {
+        {{"dsd-neo", "--auto-ppm-snr", "50", NULL}, DSD_PARSE_CONTINUE, 50.0},
+        {{"dsd-neo", "--auto-ppm-snr", "60", NULL}, DSD_PARSE_CONTINUE, 60.0},
+        {{"dsd-neo", "--auto-ppm-snr", "45.5", "--iq-info", k_iq, NULL}, DSD_PARSE_ONE_SHOT, 45.5},
+    };
+
+    int rc = 0;
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
+        dsd_neo_config_init(); /* the default SNR, 6, is what is published before the parse */
+        cli_run run;
+        if (cli_parse(cases[i].args, NULL, &run) != 0) {
+            return 1;
+        }
+        const dsdneoRuntimeConfig* c = dsd_neo_get_config();
+        char what[64];
+        DSD_SNPRINTF(what, sizeof what, "published SNR case %zu", i);
+        rc |= num_check(what,
+                        run.rc == cases[i].want_rc && c != NULL && c->auto_ppm_snr_db_is_set
+                            && !num_off(c->auto_ppm_snr_db, cases[i].snr, 1e-12),
+                        &run);
+        cli_free(&run);
+    }
+    dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
+    dsd_neo_config_init();
+    return rc;
+}
+
+/* S3: a config that cannot be published (its snapshot not allocated) fails what depends on it, and the snapshot that
+   was active stays: the checked refresh says so, a direct parse is refused, and the calculator does not run with the
+   settings it had. Each value is new, so publishing it needs a new snapshot. */
+static int
+test_failed_publication_is_refused(void) {
+    int rc = 0;
+    dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
+    dsd_neo_config_init();
+    const dsdneoRuntimeConfig* before = dsd_neo_get_config();
+
+    rc |= dsd_env_set(DSD_ENV_LAYER_SESSION, "DSD_NEO_AUTO_PPM_SNR_DB", "33.375") == 0 ? 0 : 1;
+    dsd_neo_config_test_fail_allocs(1);
+    if (dsd_neo_config_init_checked() != -1 || dsd_neo_get_config() != before) {
+        DSD_FPRINTF(stderr, "a failed allocation was not reported, or replaced the active config\n");
+        rc = 1;
+    }
+    dsd_neo_config_test_fail_allocs(0);
+    if (dsd_neo_config_init_checked() != 0 || dsd_neo_get_config() == before
+        || num_off(dsd_neo_get_config()->auto_ppm_snr_db, 33.375, 1e-12)) {
+        DSD_FPRINTF(stderr, "the retried publication did not take\n");
+        rc = 1;
+    }
+
+    dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
+    dsd_neo_config_init();
+    before = dsd_neo_get_config();
+    const char* const args[] = {"dsd-neo", "--auto-ppm-snr", "41.625", NULL};
+    dsd_neo_config_test_fail_allocs(1);
+    cli_run run;
+    if (cli_parse(args, NULL, &run) != 0) {
+        dsd_neo_config_test_fail_allocs(0);
+        return 1;
+    }
+    dsd_neo_config_test_fail_allocs(0);
+    rc |= cli_refused("a direct parse whose config cannot be published", &run, "Could not publish the runtime config");
+    rc |= num_check("the earlier config stays", dsd_neo_get_config() == before, &run);
+    cli_free(&run);
+
+    char dir[DSD_TEST_PATH_MAX];
+    char csv[DSD_TEST_PATH_MAX];
+    if (!dsd_test_mkdtemp(dir, sizeof dir, "runtime_cli_values_calc")
+        || dsd_test_path_join(csv, sizeof csv, dir, "F.csv")) {
+        return 1;
+    }
+    FILE* fp = dsd_fopen_private(csv, "wb");
+    if (fp == NULL) {
+        return 1;
+    }
+    (void)fputs("freq\n451000000\n451012500\n", fp);
+    (void)fclose(fp);
+    dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
+    dsd_neo_config_init();
+    const char* const calc[] = {"dsd-neo", "--calc-lcn", csv, "--calc-step", "12375", NULL};
+    dsd_neo_config_test_fail_allocs(1);
+    if (cli_parse(calc, NULL, &run) != 0) {
+        dsd_neo_config_test_fail_allocs(0);
+        return 1;
+    }
+    dsd_neo_config_test_fail_allocs(0);
+    rc |= cli_refused("a calculator whose settings cannot be published", &run, "Could not publish the runtime config");
+    rc |= num_check("the calculator printed nothing", strstr(run.cap.out, "lcn,freq") == NULL, &run);
+    cli_free(&run);
+    static const char* const files[] = {"F.csv", NULL};
+    rc |= dsd_test_remove_temp_dir(dir, files) == 0 ? 0 : 1;
+    dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
+    dsd_neo_config_init();
+    return rc;
+}
+
+/* S4: two refreshes at once. The first reads the environment (SNR 6) and is held before it publishes; the second,
+   started once the SNR is 27.5, must not finish first and then be undone by the first's older snapshot. */
+typedef struct {
+    dsd_mutex_t mu;
+    dsd_cond_t cv;
+    int held;
+    int release;
+} refresh_gate;
+
+static void
+refresh_gate_hold(void* ctx) {
+    refresh_gate* g = (refresh_gate*)ctx;
+    (void)dsd_mutex_lock(&g->mu);
+    g->held = 1;
+    (void)dsd_cond_broadcast(&g->cv);
+    while (!g->release) {
+        (void)dsd_cond_wait(&g->cv, &g->mu);
+    }
+    (void)dsd_mutex_unlock(&g->mu);
+}
+
+static DSD_THREAD_RETURN_TYPE
+#if DSD_PLATFORM_WIN_NATIVE
+    __stdcall
+#endif
+    refresh_thread(void* arg) {
+    (void)arg;
+    dsd_neo_config_init();
+    DSD_THREAD_RETURN;
+}
+
+static int
+test_refreshes_publish_in_order(void) {
+    dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
+    if (dsd_env_set(DSD_ENV_LAYER_SESSION, "DSD_NEO_AUTO_PPM_SNR_DB", "6") != 0) {
+        return 1;
+    }
+    dsd_neo_config_init();
+    /* File-lifetime: the hook keeps the pointer in a global until it is disarmed below. */
+    static refresh_gate gate;
+    DSD_MEMSET(&gate, 0, sizeof gate);
+    if (dsd_mutex_init(&gate.mu) != 0 || dsd_cond_init(&gate.cv) != 0) {
+        return 1;
+    }
+    dsd_neo_config_test_after_read(refresh_gate_hold, &gate);
+    dsd_thread_t first;
+    dsd_thread_t second;
+    DSD_MEMSET(&first, 0, sizeof first);
+    DSD_MEMSET(&second, 0, sizeof second);
+    const int first_started = dsd_thread_create(&first, refresh_thread, NULL) == 0;
+    int second_started = 0;
+    int rc = first_started ? 0 : 1;
+    if (first_started) {
+        (void)dsd_mutex_lock(&gate.mu);
+        while (!gate.held) {
+            (void)dsd_cond_wait(&gate.cv, &gate.mu);
+        }
+        (void)dsd_mutex_unlock(&gate.mu);
+        rc |= dsd_env_set(DSD_ENV_LAYER_SESSION, "DSD_NEO_AUTO_PPM_SNR_DB", "27.5") == 0 ? 0 : 1;
+        const int contended_before = dsd_neo_config_test_refresh_contended();
+        const int reads_while_held = dsd_neo_config_test_reads_entered();
+        second_started = dsd_thread_create(&second, refresh_thread, NULL) == 0;
+        rc |= second_started ? 0 : 1;
+        /* Ordered by the refresh itself, not by time: wait until the second refresh found the lock held (it then
+           blocks on it). The bound only ends a run in which it never does, the failure this test is for. */
+        int waited_ms = 0;
+        while (second_started && dsd_neo_config_test_refresh_contended() == contended_before && waited_ms < 30000) {
+            dsd_sleep_ms(1);
+            waited_ms++;
+        }
+        if (dsd_neo_config_test_refresh_contended() == contended_before
+            || dsd_neo_config_test_reads_entered() != reads_while_held) {
+            DSD_FPRINTF(stderr, "the second refresh did not wait for the first: contended %d -> %d, reads %d -> %d\n",
+                        contended_before, dsd_neo_config_test_refresh_contended(), reads_while_held,
+                        dsd_neo_config_test_reads_entered());
+            rc = 1;
+        }
+    }
+    (void)dsd_mutex_lock(&gate.mu);
+    gate.release = 1;
+    (void)dsd_cond_broadcast(&gate.cv);
+    (void)dsd_mutex_unlock(&gate.mu);
+    if (first_started) {
+        (void)dsd_thread_join(first);
+    }
+    if (second_started) {
+        (void)dsd_thread_join(second);
+    }
+    dsd_neo_config_test_after_read(NULL, NULL); /* a hook no refresh took must not outlive the gate */
+    const dsdneoRuntimeConfig* c = dsd_neo_get_config();
+    if (rc == 0 && (c == NULL || num_off(c->auto_ppm_snr_db, 27.5, 1e-12))) {
+        DSD_FPRINTF(stderr, "the earlier refresh published last: SNR %g, want 27.5\n", c ? c->auto_ppm_snr_db : -1.0);
+        rc = 1;
+    }
+    (void)dsd_cond_destroy(&gate.cv);
+    (void)dsd_mutex_destroy(&gate.mu);
+    dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
+    dsd_neo_config_init();
+    return rc;
+}
+
+/* Issue #1037 (gate r1): the numbers on a command line are read, and written to the session, in the C locale whatever
+   LC_NUMERIC the process runs under: Qt sets it from the system, and the app writes `-t 2.0` with a point. Under a
+   comma-decimal locale `-t 2.0` was refused, and an override written with a comma would not have read back. Skipped,
+   with a note, when no comma-decimal locale is installed. */
+static int
+test_numbers_ignore_the_numeric_locale(void) {
+    static const char* const comma_locales[] = {"de_DE.UTF-8", "de_DE.utf8",  "fr_FR.UTF-8", "fr_FR.utf8",
+                                                "nl_NL.UTF-8", "ru_RU.UTF-8", "de_DE",       "fr_FR"};
+    const char* chosen = NULL;
+    for (size_t i = 0; i < sizeof comma_locales / sizeof comma_locales[0] && chosen == NULL; i++) {
+        if (setlocale(LC_NUMERIC, comma_locales[i]) != NULL) {
+            char probe[16];
+            DSD_SNPRINTF(probe, sizeof probe, "%.1f", 1.5);
+            chosen = strcmp(probe, "1,5") == 0 ? comma_locales[i] : NULL;
+        }
+    }
+    if (chosen == NULL) {
+        (void)setlocale(LC_NUMERIC, "C");
+        printf("RUNTIME_CLI_VALUES: no comma-decimal locale installed; the C-locale number check is skipped\n");
+        return 0;
+    }
+    const char* const args[] = {"dsd-neo", "-t", "2.0", "--p25-vc-grace", "1.5", "--input-level-warn-db",
+                                "-40.05",  NULL};
+    dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
+    cli_run run;
+    const int parsed = cli_parse(args, NULL, &run);
+    char vc[64];
+    const char* vc_text = dsd_env_read("DSD_NEO_P25_VC_GRACE", vc, sizeof vc);
+    const dsdneoRuntimeConfig* c = dsd_neo_get_config();
+    char* end = NULL;
+    const double direct = dsd_strtod_c("2.5", &end);
+    const int direct_ok = end != NULL && *end == '\0' && !num_off(direct, 2.5, 0.0);
+    char text[32];
+    (void)dsd_format_double_c(text, sizeof text, 17, 0.5);
+    (void)setlocale(LC_NUMERIC, "C");
+    if (parsed != 0) {
+        return 1;
+    }
+    int rc = num_check("numbers parse under a comma-decimal locale",
+                       run.rc == DSD_PARSE_CONTINUE && !num_off(run.opts->trunk_hangtime, 2.0, 1e-6)
+                           && !num_off(run.opts->input_warn_db, -40.05, 1e-12),
+                       &run);
+    rc |= num_check("the override is written with a point", vc_text != NULL && strcmp(vc_text, "1.5") == 0, &run);
+    rc |= num_check("and read back by the runtime config",
+                    c != NULL && c->p25_vc_grace_is_set && !num_off(c->p25_vc_grace_s, 1.5, 1e-12)
+                        && c->input_warn_db_is_set && !num_off(c->input_warn_db, -40.05, 1e-12),
+                    &run);
+    rc |= num_check("the C-locale helpers", direct_ok && strcmp(text, "0.5") == 0, &run);
+    if (rc != 0) {
+        DSD_FPRINTF(stderr, "(under %s)\n", chosen);
+    }
+    cli_free(&run);
+    dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
+    return rc;
+}
+
+/* A CSV of three frequencies in a folder of its own: @p dir and @p csv set, 0; the caller removes both. */
+static int
+calc_csv_make(char* dir, size_t dir_size, char* csv, size_t csv_size, const char* name, const char* rows) {
+    if (!dsd_test_mkdtemp(dir, dir_size, "runtime_cli_values_calc") || dsd_test_path_join(csv, csv_size, dir, name)) {
+        return -1;
+    }
+    FILE* fp = dsd_fopen_private(csv, "wb");
+    if (fp == NULL) {
+        return -1;
+    }
+    const int ok = fputs(rows, fp) >= 0;
+    return fclose(fp) == 0 && ok ? 0 : -1;
+}
+
+/* Gate r1: the calculator called with no runtime config published yet, when one cannot be, refuses: nothing opened,
+   nothing printed, exit 1. It used to take the missing config for "no settings" and print a map from LCN 1 that its
+   DSD_NEO_DMR_T3_START_LCN (42 here) did not ask for. Runs first, before anything publishes a config. */
+static int
+test_calculator_needs_a_published_config(void) {
+    if (dsd_neo_get_config() != NULL) {
+        DSD_FPRINTF(stderr, "a runtime config was published before the test\n");
+        return 1;
+    }
+    char dir[DSD_TEST_PATH_MAX];
+    char csv[DSD_TEST_PATH_MAX];
+    if (calc_csv_make(dir, sizeof dir, csv, sizeof csv, "F.csv", "freq\n451000000\n451012500\n") != 0) {
+        return 1;
+    }
+    int rc = dsd_env_set(DSD_ENV_LAYER_SESSION, "DSD_NEO_DMR_T3_START_LCN", "42") == 0 ? 0 : 1;
+    cli_capture cap;
+    if (cli_capture_begin(&cap) != 0) {
+        return 1;
+    }
+    dsd_neo_config_test_fail_allocs(1);
+    const int calc_rc = dsd_cli_calc_dmr_t3_lcn_from_resolved(csv);
+    dsd_neo_config_test_fail_allocs(0);
+    rc |= cli_capture_end(&cap) == 0 ? 0 : 1;
+    if (calc_rc != 1 || strstr(cap.out, "lcn,freq") != NULL) {
+        DSD_FPRINTF(stderr, "the calculator ran without a published config: rc %d\n%s\n", calc_rc, cap.out);
+        rc = 1;
+    }
+    static const char* const files[] = {"F.csv", NULL};
+    rc |= dsd_test_remove_temp_dir(dir, files) == 0 ? 0 : 1;
+    dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
+    return rc;
+}
+
+/* Gate r1: the environment's calculator runs on a config published after the pre-scan's overrides. When that config
+   cannot be published, the parse is refused with no map: neither the earlier CSV's map (the selector moved from A to
+   B) nor a map printed before a later publication fails (the pre-scan wrote an SNR the active config lacks). */
+static int
+test_env_calculator_needs_a_published_config(void) {
+    char dir_a[DSD_TEST_PATH_MAX];
+    char csv_a[DSD_TEST_PATH_MAX];
+    char dir_b[DSD_TEST_PATH_MAX];
+    char csv_b[DSD_TEST_PATH_MAX];
+    if (calc_csv_make(dir_a, sizeof dir_a, csv_a, sizeof csv_a, "A.csv", "freq\n451000000\n451012500\n") != 0
+        || calc_csv_make(dir_b, sizeof dir_b, csv_b, sizeof csv_b, "B.csv", "freq\n452000000\n452012500\n") != 0) {
+        return 1;
+    }
+    int rc = 0;
+    for (int k = 0; k < 2; k++) {
+        dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
+        (void)dsd_test_setenv("DSD_NEO_DMR_T3_CALC_CSV", csv_a, 1);
+        dsd_neo_config_init(); /* A is published */
+        if (k == 0) {
+            (void)dsd_test_setenv("DSD_NEO_DMR_T3_CALC_CSV", csv_b, 1);
+        }
+        const char* const moved[] = {"dsd-neo", "-o", "null", NULL};
+        const char* const snr[] = {"dsd-neo", "--auto-ppm-snr", "33.3125", NULL};
+        dsd_neo_config_test_fail_allocs(1);
+        cli_run run;
+        const int parsed = cli_parse(k == 0 ? moved : snr, NULL, &run);
+        dsd_neo_config_test_fail_allocs(0);
+        if (parsed != 0) {
+            rc = 1;
+            break;
+        }
+        rc |= cli_refused(k == 0 ? "the environment CSV moved" : "an SNR override before the environment calculator",
+                          &run, "Could not publish the runtime config");
+        rc |= num_check("no map", strstr(run.cap.out, "lcn,freq") == NULL, &run);
+        cli_free(&run);
+    }
+    (void)dsd_test_unsetenv("DSD_NEO_DMR_T3_CALC_CSV");
+    dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
+    dsd_neo_config_init();
+    static const char* const files_a[] = {"A.csv", NULL};
+    static const char* const files_b[] = {"B.csv", NULL};
+    rc |= dsd_test_remove_temp_dir(dir_a, files_a) == 0 ? 0 : 1;
+    rc |= dsd_test_remove_temp_dir(dir_b, files_b) == 0 ? 0 : 1;
+    return rc;
+}
+
+/* Gate r7: the calculator reads its CSV from the one open that checked it. The direct entry and --calc-lcn used to
+   check the file (an open, closed) and then open it again to read it, so a file swapped in between was the one read;
+   each now opens it once. */
+static int
+test_calculator_opens_its_csv_once(void) {
+    char dir[DSD_TEST_PATH_MAX];
+    char csv[DSD_TEST_PATH_MAX];
+    if (calc_csv_make(dir, sizeof dir, csv, sizeof csv, "F.csv", "freq\n451000000\n451012500\n") != 0) {
+        return 1;
+    }
+    dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
+    dsd_neo_config_init();
+    int rc = 0;
+    cli_capture cap;
+    DSD_MEMSET(&cap, 0, sizeof cap);
+    int direct = -1;
+    int direct_opens = -1;
+    if (cli_capture_begin(&cap) == 0) {
+        const int before = dsd_path_test_read_opens();
+        direct = dsd_cli_calc_dmr_t3_lcn_from_csv(csv);
+        direct_opens = dsd_path_test_read_opens() - before;
+        rc |= cli_capture_end(&cap) == 0 ? 0 : 1;
+    } else {
+        rc = 1;
+    }
+    if (direct != 0 || direct_opens != 1 || strstr(cap.out, "451000000") == NULL) {
+        DSD_FPRINTF(stderr, "the direct calculator: rc %d, %d opens\n%s\n", direct, direct_opens, cap.out);
+        rc = 1;
+    }
+    const char* const args[] = {"dsd-neo", "--calc-lcn", csv, NULL};
+    const int before = dsd_path_test_read_opens();
+    cli_run run;
+    if (cli_parse(args, NULL, &run) != 0) {
+        return 1;
+    }
+    const int cli_opens = dsd_path_test_read_opens() - before;
+    if (run.rc != DSD_PARSE_ONE_SHOT || run.exit_rc != 0 || cli_opens != 1
+        || strstr(run.cap.out, "451000000") == NULL) {
+        DSD_FPRINTF(stderr, "--calc-lcn: rc %d exit %d, %d opens\n%s\n", run.rc, run.exit_rc, cli_opens, run.cap.out);
+        rc = 1;
+    }
+    cli_free(&run);
+    static const char* const files[] = {"F.csv", NULL};
+    rc |= dsd_test_remove_temp_dir(dir, files) == 0 ? 0 : 1;
+    dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
+    dsd_neo_config_init();
+    return rc;
+}
+
+/* Gate r1: an allocation that fails while a refresh reads the environment (a dsd_env_value's string) is a refresh
+   that could not publish: the active snapshot stays and the caller is told, never an exception through a C caller. */
+static int
+test_failed_read_is_refused(void) {
+    dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
+    dsd_neo_config_init();
+    const dsdneoRuntimeConfig* before = dsd_neo_get_config();
+    int rc = dsd_env_set(DSD_ENV_LAYER_SESSION, "DSD_NEO_AUTO_PPM_SNR_DB", "17.0625") == 0 ? 0 : 1;
+    dsd_neo_config_test_build_throws(1);
+    const int checked = dsd_neo_config_init_checked();
+    dsd_neo_config_test_build_throws(0);
+    if (checked != -1 || dsd_neo_get_config() != before) {
+        DSD_FPRINTF(stderr, "a refresh that threw was not reported (rc %d), or replaced the active config\n", checked);
+        rc = 1;
+    }
+    dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
+    dsd_neo_config_init();
+    const char* const args[] = {"dsd-neo", "--auto-ppm-snr", "0.1", NULL};
+    dsd_neo_config_test_build_throws(2);
+    cli_run run;
+    if (cli_parse(args, NULL, &run) != 0) {
+        dsd_neo_config_test_build_throws(0);
+        return 1;
+    }
+    dsd_neo_config_test_build_throws(0);
+    rc |= cli_refused("a parse whose config read throws", &run, "Could not publish the runtime config");
+    cli_free(&run);
+    dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
+    dsd_neo_config_init();
+    return rc;
+}
+
+/* Gate r1: a subnormal is refused under any floating-point mode. A caller (a decoder thread) may run with x86's
+   denormals-are-zero and flush-to-zero set, where a comparison sees a subnormal as zero: the value pass used to take
+   `--auto-ppm-snr 0x1p-1074` then, and the runtime fell back to 6 dB. The mode is put back after the parse. */
+static int
+test_subnormal_refused_under_daz(void) {
+#if DSD_RUNTIME_FP_MODE_HAVE_MXCSR
+    static const char* const args[][4] = {
+        {"dsd-neo", "--auto-ppm-snr", "0x1p-1074", NULL},
+        {"dsd-neo", "--p25-vc-grace", "0x1p-1070", NULL},
+        {"dsd-neo", "--input-level-warn-db", "-0x1p-1074", NULL},
+    };
+    int rc = 0;
+    for (size_t i = 0; i < sizeof args / sizeof args[0]; i++) {
+        dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
+        const unsigned int saved = _mm_getcsr();
+        _mm_setcsr(saved | DSD_RUNTIME_FP_MODE_FTZ_DAZ_BITS);
+        cli_run run;
+        const int parsed = cli_parse(args[i], NULL, &run);
+        _mm_setcsr(saved);
+        if (parsed != 0) {
+            return 1;
+        }
+        rc |= cli_refused(args[i][1], &run, "must be a number");
+        cli_free(&run);
+    }
+    dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
+    return rc;
+#else
+    printf("RUNTIME_CLI_VALUES: no MXCSR on this target; the denormals-are-zero check is skipped\n");
+    return 0;
+#endif
+}
+
+/* Gate r2/r3: the "C"-locale number bridge answers as snprintf() does, on every platform: a sizing call and a short
+   buffer get the whole length (the sizing call got -1), and a refusal (a digit count outside 1..40) leaves the
+   buffer empty. */
+static int
+test_c_numeric_contract(void) {
+    int rc = 0;
+    char buf[8];
+    rc |= num_check("a sizing call", dsd_format_double_c(NULL, 0U, 17, 1.5) == 3, NULL);
+    rc |= num_check("a short buffer", dsd_format_double_c(buf, 2U, 17, 1.5) == 3 && strcmp(buf, "1") == 0, NULL);
+    rc |= num_check("one byte short", dsd_format_double_c(buf, 3U, 17, 1.5) == 3 && strcmp(buf, "1.") == 0, NULL);
+    rc |= num_check("room enough", dsd_format_double_c(buf, sizeof buf, 17, 1.5) == 3 && strcmp(buf, "1.5") == 0, NULL);
+    DSD_SNPRINTF(buf, sizeof buf, "%s", "value");
+    rc |= num_check("a digit count outside 1..40, buffer emptied",
+                    dsd_format_double_c(buf, sizeof buf, 0, 1.5) == -1 && buf[0] == '\0', NULL);
+    DSD_SNPRINTF(buf, sizeof buf, "%s", "value");
+    rc |= num_check("41 digits, buffer emptied", dsd_format_double_c(buf, sizeof buf, 41, 1.5) == -1 && buf[0] == '\0',
+                    NULL);
+    rc |= num_check("no buffer with a size", dsd_format_double_c(NULL, 4U, 17, 1.5) == -1, NULL);
+    return rc;
+}
+
+/* The bootstrap, the Android start check, a direct parse and dsd_c_numeric_init() itself, each run with the C numeric
+   setup failing (@p round_mode -1: no "C" locale; -2: SSE's MXCSR rounding down alone; otherwise that rounding mode
+   on this thread, restored before any check): each refuses, exit 1, saying @p want, and the parse writes no override. */
+static int
+start_refused_everywhere(const char* why, int round_mode, const char* want) {
+    int rc = 0;
+    const char* const args[] = {"dsd-neo", "--auto-ppm-snr", "1.5", NULL};
+    char a0[] = "dsd-neo";
+    char a1[] = "-t";
+    char a2[] = "1.5";
+    char* start_argv[] = {a0, a1, a2, NULL};
+    char msg[256];
+    msg[0] = '\0';
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(dsd_opts));
+    dsd_state* state = (dsd_state*)calloc(1, sizeof(dsd_state));
+    cli_capture cap;
+    DSD_MEMSET(&cap, 0, sizeof cap); /* printed below even when the bootstrap never ran */
+    int boot = -1;
+    int boot_exit = -1;
+    dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
+    /* No interactive setup, should the bootstrap go on: it would wait for a terminal. */
+    rc |= dsd_env_set(DSD_ENV_LAYER_SESSION, "DSD_NEO_NO_BOOTSTRAP", "1") == 0 ? 0 : 1;
+#if defined(FE_TONEAREST)
+    const int saved_round = fegetround();
+#endif
+#if DSD_RUNTIME_FP_MODE_HAVE_MXCSR
+    const unsigned int saved_csr = _mm_getcsr();
+#endif
+    if (round_mode == -1) {
+        dsd_c_numeric_test_fail_init(1);
+    } else if (round_mode == -2) {
+#if DSD_RUNTIME_FP_MODE_HAVE_MXCSR
+        _MM_SET_ROUNDING_MODE(_MM_ROUND_DOWN); /* SSE's rounding control only; x87's (fegetround()) stays */
+#endif
+    } else {
+#if defined(FE_TONEAREST)
+        (void)fesetround(round_mode);
+#endif
+    }
+    const int init_rc = dsd_c_numeric_init();
+    cli_run run;
+    const int parsed = cli_parse(args, NULL, &run);
+    /* What the refused parse left, read now: the bootstrap below clears the session layer. */
+    char text[64];
+    const char* read_back = dsd_env_read("DSD_NEO_AUTO_PPM_SNR_DB", text, sizeof text);
+    char written[64];
+    DSD_SNPRINTF(written, sizeof written, "%s", read_back != NULL ? read_back : "");
+    const int start_refused = dsd_runtime_check_start_argv(3, start_argv, msg, sizeof msg);
+    if (opts != NULL && state != NULL && cli_capture_begin(&cap) == 0) {
+        initOpts(opts);
+        initState(state);
+        char* boot_argv[] = {a0, a1, a2, NULL};
+        int argc_effective = 0;
+        boot = dsd_runtime_bootstrap(3, boot_argv, opts, state, &argc_effective, &boot_exit);
+        rc |= cli_capture_end(&cap) == 0 ? 0 : 1;
+        freeState(state);
+    } else {
+        rc = 1;
+    }
+    dsd_c_numeric_test_fail_init(0);
+#if defined(FE_TONEAREST)
+    (void)fesetround(saved_round);
+#endif
+#if DSD_RUNTIME_FP_MODE_HAVE_MXCSR
+    _mm_setcsr(saved_csr);
+#endif
+    free(opts);
+    free(state);
+    if (parsed != 0) {
+        return 1;
+    }
+    if (init_rc == 0 || read_back != NULL) {
+        DSD_FPRINTF(stderr, "%s: init %d, the parse wrote \"%s\"\n", why, init_rc, written);
+        rc = 1;
+    }
+    rc |= cli_refused(why, &run, want);
+    cli_free(&run);
+    if (!start_refused || strstr(msg, want) == NULL) {
+        DSD_FPRINTF(stderr, "%s: the start check went on: \"%s\"\n", why, msg);
+        rc = 1;
+    }
+    if (boot != DSD_BOOTSTRAP_ERROR || boot_exit != 1 || strstr(cap.err, want) == NULL) {
+        DSD_FPRINTF(stderr, "%s: the bootstrap went on: boot %d exit %d\n%s\n", why, boot, boot_exit, cap.err);
+        rc = 1;
+    }
+    dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
+    dsd_neo_config_init();
+    return rc;
+}
+
+/* Gate r3 (the maintainer's "fail startup once"): the "C" numeric locale is made before anything parses, and a start
+   whose locale cannot be made stops, exit 1, with a message. After that no conversion can fail for want of it. */
+static int
+test_start_stops_without_a_c_locale(void) {
+    return start_refused_everywhere("without a C locale", -1, "the C numeric locale could not be set up");
+}
+
+/* Gate r7, by the same rule: a thread that does not round to nearest stops the start, exit 1, before any number is
+   read. Numbers are written as the shortest text that reads back as themselves, which only holds rounding to nearest
+   (under FE_DOWNWARD 40.05 has no such text), so no option is taken or refused one by one. */
+static int
+test_start_stops_without_round_to_nearest(void) {
+#if defined(FE_TONEAREST) && defined(FE_DOWNWARD) && defined(FE_UPWARD) && defined(FE_TOWARDZERO)
+    static const int modes[] = {FE_DOWNWARD, FE_UPWARD, FE_TOWARDZERO};
+    int rc = 0;
+    for (size_t m = 0; m < sizeof modes / sizeof modes[0]; m++) {
+        rc |= start_refused_everywhere("not rounding to nearest", modes[m], "rounding mode is not round-to-nearest");
+    }
+    if (dsd_c_numeric_init() != 0) { /* the mode back to nearest, the start goes on */
+        DSD_FPRINTF(stderr, "dsd_c_numeric_init() fails after the rounding mode was restored\n");
+        rc = 1;
+    }
+    return rc;
+#else
+    printf("RUNTIME_CLI_VALUES: no directed rounding in <fenv.h>; the rounding-mode check is skipped\n");
+    return 0;
+#endif
+}
+
+/* Gate r9: SSE arithmetic rounds by MXCSR's own control, which fegetround() need not report (glibc reads x87's on
+   x86-64): a host that set only _MM_SET_ROUNDING_MODE(_MM_ROUND_DOWN) got its calculator rows read low. */
+static int
+test_start_stops_with_sse_rounding_down(void) {
+#if DSD_RUNTIME_FP_MODE_HAVE_MXCSR
+    return start_refused_everywhere("SSE rounding down", -2, "rounding mode is not round-to-nearest");
+#else
+    return 0;
+#endif
+}
+
+/* Gate r9: -g and -n read the "C" locale's '.' and say their bounds and values with it, whatever LC_NUMERIC a host
+   set (the refusal of "0,001" asked for "0,001..50"); and the shared strict parser refuses a subnormal by its bits
+   for both, so DAZ cannot turn a nonzero -g into auto. -n keeps its rule: under 1 is auto. */
+static int
+gain_case(const char* what, const char* option, const char* value, int want_ok, const char* want_text, int daz) {
+    const char* const args[] = {"dsd-neo", option, value, NULL};
+    dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
+    cli_run run;
+#if DSD_RUNTIME_FP_MODE_HAVE_MXCSR
+    const unsigned int saved_csr = _mm_getcsr();
+    if (daz) {
+        _mm_setcsr(saved_csr | DSD_RUNTIME_FP_MODE_FTZ_DAZ_BITS);
+    }
+#else
+    (void)daz;
+#endif
+    const int parsed = cli_parse(args, NULL, &run);
+#if DSD_RUNTIME_FP_MODE_HAVE_MXCSR
+    _mm_setcsr(saved_csr);
+#endif
+    if (parsed != 0) {
+        return 1;
+    }
+    const int ok = run.rc == DSD_PARSE_CONTINUE;
+    const int rc = ok == want_ok && (want_ok || run.exit_rc == 1) && strstr(run.cap.err, want_text) != NULL ? 0 : 1;
+    if (rc != 0) {
+        DSD_FPRINTF(stderr, "%s: rc %d exit %d (want %s with \"%s\")\n%s\n", what, run.rc, run.exit_rc,
+                    want_ok ? "taken" : "refused", want_text, run.cap.err);
+    }
+    cli_free(&run);
+    return rc;
+}
+
+static int
+test_gains_read_and_said_in_the_c_locale(void) {
+    int rc = 0;
+    rc |= gain_case("-g subnormal", "-g", "0x1.0p-1023", 0, "Invalid -g value", 0);
+    rc |= gain_case("-g subnormal under DAZ", "-g", "0x1.0p-1023", 0, "Invalid -g value", 1);
+    rc |= gain_case("-n subnormal", "-n", "0x1p-1074", 0, "Invalid -n value", 0);
+    rc |= gain_case("-n under 1 is auto", "-n", "0.5", 1, "Analog Audio Out Gain set to auto", 0);
+    rc |= gain_case("-n 0 is auto", "-n", "0", 1, "Analog Audio Out Gain set to auto", 0);
+    rc |= gain_case("-g 0 is auto", "-g", "0", 1, "Enabling audio out auto-gain", 0);
+    const char* chosen = dsd_test_use_comma_numeric_locale();
+    if (chosen == NULL) {
+        printf("RUNTIME_CLI_VALUES: no comma-decimal locale installed; the gain message check is skipped\n");
+        return rc;
+    }
+    rc |= gain_case("-g 0,001", "-g", "0,001", 0, "(expected 0 for auto, or 0.001..50)", 0);
+    rc |= gain_case("-g 0.001", "-g", "0.001", 1, "Setting audio out gain to 0.001\n", 0);
+    rc |= gain_case("-n 1,5", "-n", "1,5", 0, "(expected under 1 (0) for auto, 1..100, or m)", 0);
+    rc |= gain_case("-n 1.5", "-n", "1.5", 1, "Analog Audio Out Gain set to 1.5;", 0);
+    (void)setlocale(LC_NUMERIC, "C");
+    dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
+    return rc;
+}
+
+/* Gate r7: a checked refresh needs the C numeric setup too. Without it a valid "17.5" read as malformed and the
+   refresh published its 6 dB default and said it had; it now publishes nothing and says so. */
+static int
+test_checked_refresh_needs_c_numeric(void) {
+    dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
+    int rc = dsd_env_set(DSD_ENV_LAYER_SESSION, "DSD_NEO_AUTO_PPM_SNR_DB", "33.5") == 0 ? 0 : 1;
+    dsd_neo_config_init();
+    const dsdneoRuntimeConfig* before = dsd_neo_get_config();
+    rc |= dsd_env_set(DSD_ENV_LAYER_SESSION, "DSD_NEO_AUTO_PPM_SNR_DB", "17.5") == 0 ? 0 : 1;
+    dsd_c_numeric_test_fail_init(1);
+    const int no_locale = dsd_neo_config_init_checked();
+    dsd_c_numeric_test_fail_init(0);
+    const dsdneoRuntimeConfig* after_locale = dsd_neo_get_config();
+    int no_round = -1;
+#if defined(FE_TONEAREST) && defined(FE_DOWNWARD)
+    const int saved_round = fegetround();
+    (void)fesetround(FE_DOWNWARD);
+    no_round = dsd_neo_config_init_checked();
+    (void)fesetround(saved_round);
+#endif
+    const dsdneoRuntimeConfig* after_round = dsd_neo_get_config();
+    if (no_locale != -1 || no_round != -1 || after_locale != before || after_round != before) {
+        DSD_FPRINTF(stderr, "a checked refresh without the C numeric setup: rc %d / %d, snapshot %s, SNR %g (set %d)\n",
+                    no_locale, no_round, after_round == before ? "kept" : "replaced",
+                    after_round ? after_round->auto_ppm_snr_db : 0.0,
+                    after_round ? after_round->auto_ppm_snr_db_is_set : 0);
+        rc = 1;
+    }
+    rc |= dsd_neo_config_init_checked() == 0 && dsd_neo_get_config()->auto_ppm_snr_db_is_set ? 0 : 1;
+    dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
+    dsd_neo_config_init();
+    return rc;
+}
+
+/* Gate r2: the bootstrap picks its config file from a config it published, checked. With a host's DSD_NEO_CONFIG moved
+   from A to B and the refresh that would read B failing, it used to load A (still the active snapshot's) and keep it
+   as the autosave path; it now refuses to start, exit 1, with no config loaded. */
+static int
+test_bootstrap_needs_a_published_config(void) {
+    char dir[DSD_TEST_PATH_MAX];
+    char ini_a[DSD_TEST_PATH_MAX];
+    char ini_b[DSD_TEST_PATH_MAX];
+    if (!dsd_test_mkdtemp(dir, sizeof dir, "runtime_cli_values_boot")
+        || dsd_test_path_join(ini_a, sizeof ini_a, dir, "A.ini")
+        || dsd_test_path_join(ini_b, sizeof ini_b, dir, "B.ini")) {
+        return 1;
+    }
+
+    static const struct {
+        const char* path_tag;
+        const char* text;
+    } files[] = {{"A", "[recording]\nrdio_api_url = \"http://a.invalid:8080\"\n"},
+                 {"B", "[recording]\nrdio_api_url = \"http://b.invalid:8080\"\n"}};
+
+    for (size_t i = 0; i < 2; i++) {
+        FILE* fp = dsd_fopen_private(i == 0 ? ini_a : ini_b, "wb");
+        if (fp == NULL) {
+            return 1;
+        }
+        (void)fputs(files[i].text, fp);
+        (void)fclose(fp);
+    }
+    (void)dsd_test_unsetenv("DSD_NEO_CONFIG");
+    (void)dsd_test_setenv("DSD_NEO_NO_BOOTSTRAP", "1", 1);
+    int rc = dsd_env_set(DSD_ENV_LAYER_HOST, "DSD_NEO_CONFIG", ini_a) == 0 ? 0 : 1;
+    dsd_neo_config_init(); /* A is published */
+    rc |= dsd_env_set(DSD_ENV_LAYER_HOST, "DSD_NEO_CONFIG", ini_b) == 0 ? 0 : 1;
+
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(dsd_opts));
+    dsd_state* state = (dsd_state*)calloc(1, sizeof(dsd_state));
+    cli_capture cap;
+    if (!opts || !state || cli_capture_begin(&cap) != 0) {
+        free(opts);
+        free(state);
+        return 1;
+    }
+    initOpts(opts);
+    initState(state);
+    char arg0[] = "dsd-neo";
+    char* argv[] = {arg0, NULL};
+    int argc_effective = 0;
+    int exit_rc = -1;
+    dsd_neo_config_test_build_throws(1);
+    const int boot = dsd_runtime_bootstrap(1, argv, opts, state, &argc_effective, &exit_rc);
+    dsd_neo_config_test_build_throws(0);
+    rc |= cli_capture_end(&cap) == 0 ? 0 : 1;
+    if (boot != DSD_BOOTSTRAP_ERROR || exit_rc != 1 || strstr(opts->rdio_api_url, "a.invalid") != NULL
+        || strstr(cap.err, "Could not publish the runtime config") == NULL) {
+        DSD_FPRINTF(stderr, "a bootstrap without a published config: boot %d exit %d url \"%s\"\n%s\n", boot, exit_rc,
+                    opts->rdio_api_url, cap.err);
+        rc = 1;
+    }
+    freeState(state);
+    free(opts);
+    free(state);
+    dsd_env_clear_layer(DSD_ENV_LAYER_HOST);
+    dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
+    (void)dsd_test_unsetenv("DSD_NEO_NO_BOOTSTRAP");
+    dsd_neo_config_init();
+    static const char* const names[] = {"A.ini", "B.ini", NULL};
+    rc |= dsd_test_remove_temp_dir(dir, names) == 0 ? 0 : 1;
+    return rc;
+}
+
+/* Gate r2: once the calculator has printed its map, nothing that can fail runs: its settings were published before it
+   ran, so a refresh of the environment after it that fails does not turn a printed map into exit 1. The third
+   refresh of the parse (its start, the calculator's, the end) fails here. Other one-shots still publish at the end. */
+static int
+test_calculator_map_is_the_last_word(void) {
+    char dir[DSD_TEST_PATH_MAX];
+    char csv[DSD_TEST_PATH_MAX];
+    if (calc_csv_make(dir, sizeof dir, csv, sizeof csv, "F.csv", "freq\n451000000\n451012500\n") != 0) {
+        return 1;
+    }
+    dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
+    dsd_neo_config_init();
+    const char* const args[] = {"dsd-neo", "--calc-lcn", csv, "--calc-step", "12500", NULL};
+    dsd_neo_config_test_build_throws_after(2, 1);
+    cli_run run;
+    const int parsed = cli_parse(args, NULL, &run);
+    dsd_neo_config_test_build_throws(0);
+    int rc = parsed == 0 ? 0 : 1;
+    if (parsed == 0) {
+        rc |= num_check("the map stands",
+                        run.rc == DSD_PARSE_ONE_SHOT && run.exit_rc == 0
+                            && strstr(run.cap.out, "lcn,freq\n1,451000000\n2,451012500\n") != NULL,
+                        &run);
+        cli_free(&run);
+    }
+    dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
+    dsd_neo_config_init();
+    static const char* const files[] = {"F.csv", NULL};
+    rc |= dsd_test_remove_temp_dir(dir, files) == 0 ? 0 : 1;
+    return rc;
+}
+
+/* Gate r4: an override is written with the shortest text that reads back as the same double, checked by reading it
+   back; each of these is taken, its override reading back as the very value the parse read, and the runtime takes it
+   (the exact control 1.5 published bit for bit). Other rounding modes stop the start (gate r7). */
+static int
+test_overrides_exact_in_round_to_nearest(void) {
+    static const char* const values[] = {"1.5",    "2.2250738585072014e-308", "0.1", "40.05",
+                                         "1e-300", "59.999999999999993"};
+    int rc = 0;
+    for (size_t i = 0; i < sizeof values / sizeof values[0]; i++) {
+        const char* const args[] = {"dsd-neo", "--auto-ppm-snr", values[i], NULL};
+        dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
+        cli_run run;
+        if (cli_parse(args, NULL, &run) != 0) {
+            return 1;
+        }
+        char* want_end = NULL;
+        const double want = dsd_strtod_c(values[i], &want_end);
+        char text[64];
+        const char* written = dsd_env_read("DSD_NEO_AUTO_PPM_SNR_DB", text, sizeof text);
+        char* back_end = NULL;
+        const double back = written != NULL ? dsd_strtod_c(written, &back_end) : 0.0;
+        const dsdneoRuntimeConfig* c = dsd_neo_get_config();
+        const int ok = want_end != values[i] && *want_end == '\0' && written != NULL && back_end != written
+                       && *back_end == '\0' && run.rc == DSD_PARSE_CONTINUE && dsd_double_same_bits(back, want)
+                       && c != NULL && c->auto_ppm_snr_db_is_set
+                       && (i != 0U || dsd_double_same_bits(c->auto_ppm_snr_db, 1.5));
+        if (!ok) {
+            DSD_FPRINTF(stderr, "--auto-ppm-snr %s: rc %d, written %s, published set %d\n", values[i], run.rc,
+                        written ? written : "-", c ? c->auto_ppm_snr_db_is_set : 0);
+            rc = 1;
+        }
+        cli_free(&run);
+    }
+    dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
+    dsd_neo_config_init();
+    return rc;
+}
+
+/* Gate r4: a success notice says the value applied as it reads back exactly ("%g" said 10% for 10.00001 %, which
+   does not extend a call averaging 10 %). */
+static int
+test_notices_say_the_exact_value(void) {
+    const char* const args[] = {"dsd-neo", "--p25-p1-err-hold-pct", "10.00001", "--input-level-warn-db", "-40.00001",
+                                NULL};
+    dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
+    cli_run run;
+    if (cli_parse(args, NULL, &run) != 0) {
+        return 1;
+    }
+    int rc = num_check("the exact threshold in the notices",
+                       strstr(run.cap.err, "Error-hold threshold set to 10.00001%") != NULL
+                           && strstr(run.cap.err, "Low input warning threshold: -40.00001 dBFS") != NULL,
+                       &run);
+    cli_free(&run);
+    dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
+    return rc;
+}
+
+/* Gate r6: a threshold that is not finite has text that reads back ("inf", "nan"), but the loader refuses it: a save
+   or an export fails rather than write a file that loads back with the default. */
+static int
+test_config_save_refuses_non_finite(void) {
+    static const double values[] = {INFINITY, -INFINITY, NAN};
+    int rc = 0;
+    for (size_t i = 0; i < sizeof values / sizeof values[0]; i++) {
+        char path[DSD_TEST_PATH_MAX];
+        const int fd = dsd_test_mkstemp(path, sizeof path, "runtime_cli_values_nonfinite");
+        if (fd < 0) {
+            return 1;
+        }
+        static const char k_kept[] = "[input]\ninput_warn_db = -30.0\n";
+        rc |= (size_t)dsd_write(fd, k_kept, sizeof k_kept - 1U) == sizeof k_kept - 1U ? 0 : 1;
+        dsd_close(fd);
+        dsdneoUserConfig* cfg = (dsdneoUserConfig*)calloc(1, sizeof *cfg);
+        if (cfg == NULL) {
+            (void)dsd_remove_file(path);
+            return 1;
+        }
+        dsd_user_config_init(cfg);
+        cfg->has_input = 1;
+        cfg->input_source = DSDCFG_INPUT_RTL;
+        cfg->input_warn_db = values[i];
+        cfg->input_warn_db_is_set = 1;
+        const int saved = dsd_user_config_save_atomic(path, cfg);
+        char back[256];
+        FILE* fp = dsd_fopen_existing_regular_file(path, "rb");
+        size_t got = 0;
+        if (fp != NULL) {
+            got = fread(back, 1U, sizeof back - 1U, fp);
+            (void)fclose(fp);
+        }
+        back[got] = '\0';
+        char shown[256];
+        shown[0] = '\0';
+        char out_path[DSD_TEST_PATH_MAX];
+        const int out_fd = dsd_test_mkstemp(out_path, sizeof out_path, "runtime_cli_values_render");
+        FILE* out = NULL;
+        if (out_fd >= 0) {
+            dsd_close(out_fd);
+            out = dsd_fopen_private(out_path, "w+b");
+        }
+        const int rendered = out != NULL ? dsd_user_config_render_ini(cfg, out) : 0;
+        if (out != NULL) {
+            (void)fclose(out);
+            FILE* in = dsd_fopen_existing_regular_file(out_path, "rb");
+            if (in != NULL) {
+                const size_t n = fread(shown, 1U, sizeof shown - 1U, in);
+                shown[n] = '\0';
+                (void)fclose(in);
+            }
+        }
+        if (out_fd >= 0) {
+            (void)dsd_remove_file(out_path);
+        }
+        if (saved == 0 || strcmp(back, k_kept) != 0 || rendered == 0 || shown[0] != '\0') {
+            DSD_FPRINTF(stderr, "a %g threshold: save %d, file:\n%s\nrender %d:\n%s\n", values[i], saved, back,
+                        rendered, shown);
+            rc = 1;
+        }
+        free(cfg);
+        (void)dsd_remove_file(path);
+    }
+    return rc;
+}
+
+/* Gate r4: a config save whose number cannot be written fails and leaves the file as it was. A direct library caller
+   that never ran dsd_c_numeric_init() reaches it when the "C" locale cannot be made: the save used to succeed with
+   "input_warn_db = .0". */
+static int
+test_config_save_fails_without_a_number(void) {
+    char path[DSD_TEST_PATH_MAX];
+    const int fd = dsd_test_mkstemp(path, sizeof path, "runtime_cli_values_save");
+    if (fd < 0) {
+        return 1;
+    }
+    static const char k_kept[] = "[input]\ninput_warn_db = -30.0\n";
+    int rc = (size_t)dsd_write(fd, k_kept, sizeof k_kept - 1U) == sizeof k_kept - 1U ? 0 : 1;
+    dsd_close(fd);
+    dsdneoUserConfig* cfg = (dsdneoUserConfig*)calloc(1, sizeof *cfg);
+    if (cfg == NULL) {
+        (void)dsd_remove_file(path);
+        return 1;
+    }
+    dsd_user_config_init(cfg);
+    cfg->has_input = 1;
+    cfg->input_source = DSDCFG_INPUT_RTL;
+    cfg->input_warn_db = -40.05;
+    cfg->input_warn_db_is_set = 1;
+    dsd_c_numeric_test_fail_init(1);
+    const int saved = dsd_user_config_save_atomic(path, cfg);
+    dsd_c_numeric_test_fail_init(0);
+    char back[256];
+    FILE* fp = dsd_fopen_existing_regular_file(path, "rb");
+    size_t got = 0;
+    if (fp != NULL) {
+        got = fread(back, 1U, sizeof back - 1U, fp);
+        (void)fclose(fp);
+    }
+    back[got] = '\0';
+    if (saved == 0 || strcmp(back, k_kept) != 0) {
+        DSD_FPRINTF(stderr, "a save without a number: rc %d, file now:\n%s\n", saved, back);
+        rc = 1;
+    }
+    free(cfg);
+    (void)dsd_remove_file(path);
+    return rc;
+}
+
 /* The help: --rdio-api-url says it needs its URL, -m lists every letter it takes, and no example fails to parse (the
    -fP example passed -S 'Hello World', which is no keystream). */
 static int
@@ -491,6 +1880,12 @@ test_help_text(void) {
         "or https://. Leave the option out to keep the config's rdio_api_url or the default,",
         "  -m3           C4FM demod with P25p2 sync, 10 samples per symbol at 48 kHz (locks demod)",
         "  -m4           P25p2 6000 sps timing",
+        /* issue #1037 part 2: the ranges the value pass checks, the three options that do nothing, the calculator's
+           pairing */
+        "      --p25-min-follow-dwell <s>  P25: Deprecated, no effect (0-120; will be removed)",
+        "      --p25-cc-grace <s>     P25: CC hunt grace window (0-30 s) before treating CC as lost",
+        "      --auto-ppm-snr <dB>    Set SNR gate for auto PPM, 0-60 dB (default 6)",
+        "      --calc-step <hz>       Override inferred channel step (Hz, e.g., 12500). Needs --calc-lcn.",
     };
     for (size_t i = 0; i < sizeof want / sizeof want[0]; i++) {
         if (strstr(cap->out, want[i]) == NULL) {
@@ -510,18 +1905,53 @@ int
 main(void) {
     /* The environment can stop a parse before it reads these options: a calculator CSV makes it a one-shot, and a
        control API setting the parse refuses ends it. */
-    static const char* const env[] = {"DSD_NEO_DMR_T3_CALC_CSV", "DSD_NEO_API_PORT", "DSD_NEO_API_BIND",
-                                      "DSD_NEO_API_TOKEN", "DSD_NEO_API_TOKEN_FILE"};
+    static const char* const env[] = {
+        "DSD_NEO_DMR_T3_CALC_CSV", "DSD_NEO_API_PORT", "DSD_NEO_API_BIND", "DSD_NEO_API_TOKEN",
+        "DSD_NEO_API_TOKEN_FILE",
+        /* the numbers these tests set and read back (issue #1037): an exported one would
+                                         stand in for an option the test leaves out, or make a "new" config old */
+        "DSD_NEO_DMR_T3_STEP_HZ", "DSD_NEO_DMR_T3_CC_FREQ", "DSD_NEO_DMR_T3_CC_LCN", "DSD_NEO_DMR_T3_START_LCN",
+        "DSD_NEO_P25_GRANT_VOICE_TO", "DSD_NEO_P25_GRANT_TIMEOUT", "DSD_NEO_P25_VC_GRACE", "DSD_NEO_P25_MAC_HOLD",
+        "DSD_NEO_P25_CC_GRACE", "DSD_NEO_P25P1_ERR_HOLD_PCT", "DSD_NEO_P25P1_ERR_HOLD_S",
+        "DSD_NEO_P25_MIN_FOLLOW_DWELL", "DSD_NEO_P25_FORCE_RELEASE_EXTRA", "DSD_NEO_P25_FORCE_RELEASE_MARGIN",
+        "DSD_NEO_AUTO_PPM_SNR_DB", "DSD_NEO_AUTO_PPM_PWR_DB", "DSD_NEO_AUTO_PPM", "DSD_NEO_TCP_AUTOTUNE",
+        "DSD_NEO_INPUT_WARN_DB", "DSD_NEO_INPUT_VOLUME", "DSD_NEO_CONFIG"};
     for (size_t i = 0; i < sizeof env / sizeof env[0]; i++) {
         (void)dsd_test_unsetenv(env[i]);
     }
-    int rc = 0;
+    int rc = test_calculator_needs_a_published_config(); /* first: no config is published yet */
+    rc |= test_num_off_refuses_nan();
     rc |= test_rdio_api_url_refuses_a_missing_url();
     rc |= test_rdio_api_url_every_occurrence_is_checked();
     rc |= test_rdio_api_url_left_out_keeps_the_config();
     rc |= test_letter_choices_refuse_unknown_letters();
     rc |= test_m17_user_data_is_checked();
     rc |= test_help_text();
+    rc |= test_numbers_out_of_range_are_refused();
+    rc |= test_numbers_reach_the_runtime_config();
+    rc |= test_dead_p25_options_say_so();
+    rc |= test_numbers_refused_when_the_override_fails();
+    rc |= test_grant_timeout_option();
+    rc |= test_parse_publishes_its_config();
+    rc |= test_failed_publication_is_refused();
+    rc |= test_refreshes_publish_in_order();
+    rc |= test_env_calculator_needs_a_published_config();
+    rc |= test_failed_read_is_refused();
+    rc |= test_subnormal_refused_under_daz();
+    rc |= test_numbers_ignore_the_numeric_locale();
+    rc |= test_c_numeric_contract();
+    rc |= test_start_stops_without_a_c_locale();
+    rc |= test_start_stops_without_round_to_nearest();
+    rc |= test_checked_refresh_needs_c_numeric();
+    rc |= test_start_stops_with_sse_rounding_down();
+    rc |= test_gains_read_and_said_in_the_c_locale();
+    rc |= test_calculator_opens_its_csv_once();
+    rc |= test_overrides_exact_in_round_to_nearest();
+    rc |= test_notices_say_the_exact_value();
+    rc |= test_config_save_fails_without_a_number();
+    rc |= test_config_save_refuses_non_finite();
+    rc |= test_bootstrap_needs_a_published_config();
+    rc |= test_calculator_map_is_the_last_word();
     if (rc == 0) {
         printf("RUNTIME_CLI_VALUES: OK\n");
     }

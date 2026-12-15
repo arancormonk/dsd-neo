@@ -45,15 +45,15 @@ dsd_cli_usage_section_intro(void) {
     printf("      --p25-sm-log <file>   Append P25 state-machine decision diagnostics\n");
     printf("  -^            Prefer P25 CC candidates (RFSS/Adjacent/Network) during hunt\n");
     printf("  -j            Force-enable P25 LCW explicit retune (enabled by default)\n");
-    printf("      --p25-vc-grace <s>     P25: Seconds after VC tune before eligible to return to CC\n");
-    printf("      --p25-min-follow-dwell <s>  P25: Minimum follow dwell after first voice\n");
-    printf("      --p25-grant-voice-timeout <s>  P25: Max seconds from grant to voice before returning\n");
-    printf("      --p25-mac-hold <s>     P25: Seconds to keep MAC activity eligible for audio after last MAC\n");
-    printf("      --p25-cc-grace <s>     P25: CC hunt grace window before treating CC as lost\n");
-    printf("      --p25-force-release-extra <s>  P25: Safety-net extra seconds beyond hangtime\n");
-    printf("      --p25-force-release-margin <s> P25: Safety-net hard margin seconds beyond extra\n");
-    printf("      --p25-p1-err-hold-pct <pct>   P25p1: IMBE error %% threshold to extend hang\n");
-    printf("      --p25-p1-err-hold-sec <s>     P25p1: Additional seconds to hold when threshold exceeded\n");
+    printf("      --p25-vc-grace <s>     P25: Seconds (0-10) after VC tune before eligible to return to CC\n");
+    printf("      --p25-min-follow-dwell <s>  P25: Deprecated, no effect (0-120; will be removed)\n");
+    printf("      --p25-grant-voice-timeout <s>  P25: Max seconds (0-120; 0 = default 3) from grant to voice\n");
+    printf("      --p25-mac-hold <s>     P25: Seconds (0-10) to keep MAC activity eligible for audio after last MAC\n");
+    printf("      --p25-cc-grace <s>     P25: CC hunt grace window (0-30 s) before treating CC as lost\n");
+    printf("      --p25-force-release-extra <s>  P25: Deprecated, no effect (0-120; will be removed)\n");
+    printf("      --p25-force-release-margin <s> P25: Deprecated, no effect (0-120; will be removed)\n");
+    printf("      --p25-p1-err-hold-pct <pct>   P25p1: IMBE error %% threshold (0-100) to extend hang\n");
+    printf("      --p25-p1-err-hold-sec <s>     P25p1: Additional seconds (0-120) to hold past the threshold\n");
     printf("\n");
 }
 
@@ -117,9 +117,9 @@ dsd_cli_usage_section_io(void) {
     printf("                filename.wav for 48K/1 wav files (SDR++, GQRX)\n");
     printf("                filename.wav -s 96000 for 96K/1 wav files (DSDPlus)\n");
     printf("                (Use single quotes '/directory/audio file.wav' when directories/spaces are present)\n");
-    printf("  -s <rate>     Sample rate (Hz) for WAV/TCP/UDP inputs (e.g., 48000, 96000)\n");
+    printf("  -s <rate>     Sample rate (8000-192000 Hz) for WAV/TCP/UDP inputs (e.g., 48000, 96000)\n");
     printf("      --input-volume <N>  Scale non-RTL input samples by N (integer 1..16).\n");
-    printf("      --input-level-warn-db <dB>  Low input-level advisory threshold in dBFS (default -40).\n");
+    printf("      --input-level-warn-db <dB>  Low input-level advisory threshold, -200 to 0 dBFS (default -40).\n");
     printf("  -o <device>   Audio output device (default is pulse)\n");
     printf("                pulse for pulse audio decoded voice or analog output\n");
     printf("                pulse:1 or pulse:alsa_output.pci-0000_0d_00.3.analog-stereo for pulse audio decoded voice "
@@ -261,7 +261,7 @@ dsd_cli_usage_section_radio_and_encoder(void) {
     printf("\n");
     printf("Other options:\n");
     printf("      --auto-ppm             Enable carrier-assisted RTL auto PPM correction\n");
-    printf("      --auto-ppm-snr <dB>    Set SNR gate for auto PPM (default 6)\n");
+    printf("      --auto-ppm-snr <dB>    Set SNR gate for auto PPM, 0-60 dB (default 6)\n");
     printf("      --rtltcp-autotune      Enable RTL-TCP adaptive networking (buffer/recv tuning)\n");
     printf("      --rtl-udp-control <port>  Enable external RTL retune control on 127.0.0.1:<port>\n");
     printf("      --rtl-udp-control-bind <ipv4>  Bind RTL retune control to this numeric IPv4 address\n");
@@ -615,7 +615,7 @@ dsd_cli_usage_section_trunking_and_tools(void) {
     printf("                 (0 = the peer's own passband); never used on AM.\n");
     printf("                 P25 - 12000; NXDN48 - 7000; NXDN96: 12000; DMR - 7000-12000; EDACS/PV - 12000-24000;\n");
     printf("                 May vary based on system stregnth, etc.\n");
-    printf("  -t <secs>     Voice/sync-loss hangtime in seconds (default 2); also conventional -Y scan speed.\n");
+    printf("  -t <secs>     Voice/sync-loss hangtime, 0 or more seconds (default 2); also -Y scan speed.\n");
     printf("                 Does not set --trunk-scan target dwell or DMR control-channel acquisition time.\n");
     printf("                 In --trunk-scan, -t never shortens a conventional target's idle dwell; see "
            "--scan-skip-silent.\n");
@@ -628,10 +628,10 @@ dsd_cli_usage_section_trunking_and_tools(void) {
     printf("\n");
     printf("DMR TIII Tools:\n");
     printf("      --calc-lcn <file>      Calculate LCNs from a CSV of frequencies (Hz or MHz).\n");
-    printf("      --calc-cc-freq <freq>  Anchor CC frequency (Hz or MHz).\n");
-    printf("      --calc-cc-lcn <int>    Anchor CC LCN number.\n");
-    printf("      --calc-step <hz>       Override inferred channel step (Hz, e.g., 12500).\n");
-    printf("      --calc-start-lcn <int>  Starting LCN when no anchor (default 1).\n");
+    printf("      --calc-cc-freq <freq>  Anchor CC frequency (Hz, or MHz below 100000). Needs --calc-lcn.\n");
+    printf("      --calc-cc-lcn <int>    Anchor CC LCN number (1-4094). Needs --calc-lcn.\n");
+    printf("      --calc-step <hz>       Override inferred channel step (Hz, e.g., 12500). Needs --calc-lcn.\n");
+    printf("      --calc-start-lcn <int>  Starting LCN when no anchor (1-4094, default 1). Needs --calc-lcn.\n");
     printf(" Example: dsd-neo --calc-lcn freqs.csv --calc-cc-freq 451.2375 --calc-cc-lcn 50\n");
     printf("\n");
 }

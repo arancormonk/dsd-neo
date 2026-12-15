@@ -20,6 +20,7 @@
 #include <dsd-neo/protocol/p25/p25_lcw.h>
 #include <dsd-neo/protocol/p25/p25_trunk_sm.h>
 #include <dsd-neo/protocol/p25/p25_vpdu.h>
+#include <dsd-neo/runtime/config.h>
 #include <dsd-neo/runtime/decode_clock.h>
 #include <dsd-neo/runtime/trunk_tuning_hooks.h>
 #include <math.h>
@@ -86,6 +87,7 @@ static void
 set_dwell_cooldown_ms(const char* dwell, const char* cooldown) {
     (void)dsd_test_setenv("DSD_NEO_TG_PREEMPT_MIN_DWELL_MS", dwell, 1);
     (void)dsd_test_setenv("DSD_NEO_TG_PREEMPT_COOLDOWN_MS", cooldown, 1);
+    dsd_neo_config_init(); /* the policy reads both from the runtime config */
 }
 
 static int
@@ -1018,6 +1020,15 @@ main(void) {
     int rc = 0;
     static dsd_opts opts;
     static dsd_state st;
+    /* The fixture publishes the runtime config for its preemption timing: the state machine's own timers from their
+       defaults, whatever is exported (issue #1037). */
+    static const char* const exported[] = {
+        "DSD_NEO_P25_HANGTIME",       "DSD_NEO_P25_GRANT_TIMEOUT", "DSD_NEO_P25_CC_GRACE",
+        "DSD_NEO_P25_VC_GRACE",       "DSD_NEO_P25_MAC_HOLD",      "DSD_NEO_P25_VOICE_HOLD",
+        "DSD_NEO_P25P1_ERR_HOLD_PCT", "DSD_NEO_P25P1_ERR_HOLD_S",  "DSD_NEO_P25_WD_MS"};
+    for (size_t i = 0; i < sizeof exported / sizeof exported[0]; i++) {
+        (void)dsd_test_unsetenv(exported[i]);
+    }
     dsd_decode_clock_use_test(1000000000ULL);
     dsd_trunk_tuning_hooks_set((dsd_trunk_tuning_hooks){
         .tune_to_freq_request = test_tune_request,

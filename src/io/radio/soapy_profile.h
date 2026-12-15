@@ -142,6 +142,9 @@ SoapyAntennaChoice soapy_choose_antenna(const char* profile_default_antenna, con
 SoapyBandwidthChoice soapy_choose_bandwidth_hz(int tuner_bw_hz, bool tuner_bw_hz_is_set, int soapy_bandwidth_hz,
                                                double profile_default_bandwidth_hz);
 double soapy_nearest_in_ranges(double requested, const std::vector<SoapyRange>& ranges, bool* out_supported);
+/* A named gain's dB value (soapy_gains = "NAME:dB"): the whole text as one finite number in the "C" locale, no
+ * subnormal; false for anything else (a decimal comma, trailing text, an overflow), never a prefix (issue #1037). */
+bool soapy_parse_gain_db(const std::string& value, double* out);
 double soapy_nearest_sample_rate(double requested, const std::vector<double>& listed_rates,
                                  const std::vector<SoapyRange>& ranges, bool* out_adjusted);
 /* The advertised rate nearest @p requested among those not above @p max_rate in whole hertz (a rate that rounds to it,

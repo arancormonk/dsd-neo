@@ -1260,7 +1260,15 @@ test_display_and_advanced_labels(void) {
 
     g_env_double_has_value = 1;
     g_env_double_value = -22.25;
-    rc |= expect_str("auto ppm snr env", lbl_auto_ppm_snr(NULL, b, sizeof(b)), "Auto-PPM SNR threshold... [-22.2 dB]");
+    /* Issue #1037 (gate r12): the SNR label reads the published threshold, the 6 dB default when none is (an override
+       the runtime refused reads 0 from the environment). */
+    g_cfg.auto_ppm_snr_db_is_set = 0;
+    rc |= expect_str("auto ppm snr unpublished", lbl_auto_ppm_snr(NULL, b, sizeof(b)),
+                     "Auto-PPM SNR threshold... [6.0 dB]");
+    g_cfg.auto_ppm_snr_db_is_set = 1;
+    g_cfg.auto_ppm_snr_db = 22.25;
+    rc |= expect_str("auto ppm snr published", lbl_auto_ppm_snr(NULL, b, sizeof(b)),
+                     "Auto-PPM SNR threshold... [22.2 dB]");
     rc |= expect_str("auto ppm pwr env", lbl_auto_ppm_pwr(NULL, b, sizeof(b)), "Auto-PPM minimum power... [-22.2 dB]");
     g_env_double_value = 0.75;
     rc |= expect_str("auto ppm zeroppm env", lbl_auto_ppm_zeroppm(NULL, b, sizeof(b)),
@@ -1273,7 +1281,9 @@ test_display_and_advanced_labels(void) {
     rc |=
         expect_str("auto ppm zeroppm -0", lbl_auto_ppm_zeroppm(NULL, b, sizeof(b)), "Auto-PPM zero-lock PPM... [0.00]");
     g_env_double_value = -0.04;
+    g_cfg.auto_ppm_snr_db = -0.04;
     rc |= expect_str("auto ppm snr -0", lbl_auto_ppm_snr(NULL, b, sizeof(b)), "Auto-PPM SNR threshold... [0.0 dB]");
+    g_cfg.auto_ppm_snr_db_is_set = 0;
     rc |= expect_str("auto ppm pwr -0", lbl_auto_ppm_pwr(NULL, b, sizeof(b)), "Auto-PPM minimum power... [0.0 dB]");
     rc |= expect_str("input warn -0", lbl_input_warn(NULL, b, sizeof(b)), "Low-input warning... [0.0 dBFS]");
     rc |= expect_str("p1 error hold -0", lbl_p25_p1_err_pct(NULL, b, sizeof(b)), "Phase 1 error hold... [0.0%]");

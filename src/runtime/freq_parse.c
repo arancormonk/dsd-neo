@@ -3,8 +3,10 @@
  * Copyright (C) 2026 by arancormonk <180709949+arancormonk@users.noreply.github.com>
  */
 
+#include <dsd-neo/platform/c_numeric.h>
 #include <dsd-neo/runtime/freq_parse.h>
-#include <stdlib.h>
+#include <errno.h>
+#include <stdint.h>
 #include <string.h>
 #include "dsd-neo/core/safe_api.h"
 #include "freq_parse_internal.h"
@@ -48,8 +50,11 @@ freq_places_factor(int places) {
 static int
 parse_positive_double(const char* text, double* value) {
     char* end = NULL;
-    double parsed = strtod(text, &end);
-    if (end == text || (end && *end != '\0') || parsed <= 0.0) {
+    errno = 0;
+    double parsed = dsd_strtod_c(text, &end); /* the "C" locale's '.', whatever the host's (issue #1037) */
+    /* Normal and positive, by the bits before any comparison: a subnormal compares as 0 under denormals-are-zero. */
+    if (errno != 0 || end == text || (end && *end != '\0') || dsd_double_kind_of(parsed, NULL) != DSD_DOUBLE_NORMAL
+        || parsed <= 0.0) {
         return 0;
     }
 

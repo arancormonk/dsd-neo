@@ -4,12 +4,15 @@
  */
 
 #include <assert.h>
+#include <locale.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include <dsd-neo/app_control/commands.h>
+#include <dsd-neo/core/safe_api.h>
+#include <dsd-neo/platform/c_numeric.h>
 #include <dsd-neo/platform/env.h>
 #include <dsd-neo/runtime/config.h>
 
@@ -72,7 +75,63 @@ test_double_env_defaults_and_validation(void) {
     (void)dsd_test_setenv("DSD_NEO_TEST_MENU_DOUBLE", "3.25x", 1);
     assert(fabs(env_get_double("DSD_NEO_TEST_MENU_DOUBLE", 1.25)) < 0.000001);
 
+    /* Not a finite number: read as 0 (issue #1037), checked by the value's bits, so a build that assumes no NaN or
+       infinity cannot pass a NaN through. */
+    static const char* const non_finite[] = {"nan", "NAN", "inf", "-inf", "infinity", "1e999", "0x1p-1074"};
+    for (size_t i = 0; i < sizeof non_finite / sizeof non_finite[0]; i++) {
+        assert(dsd_env_set(DSD_ENV_LAYER_SESSION, "DSD_NEO_TEST_MENU_DOUBLE", non_finite[i]) == 0);
+        const double got = env_get_double("DSD_NEO_TEST_MENU_DOUBLE", 1.25);
+        if (dsd_double_kind_of(got, NULL) != DSD_DOUBLE_ZERO) {
+            DSD_FPRINTF(stderr, "the menu read \"%s\" as %g\n", non_finite[i], got);
+            assert(0);
+        }
+    }
+    dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
+
     (void)dsd_test_unsetenv("DSD_NEO_TEST_MENU_DOUBLE");
+}
+
+/* Issue #1037: the menu writes and reads its numbers in the "C" locale, as the runtime does. Under a comma locale it
+   wrote "17,5", which the runtime refused (the 6 dB default instead), and read a "17.5" override as 0. */
+static void
+test_double_env_in_a_comma_locale(void) {
+    static const char* const comma_locales[] = {"de_DE.UTF-8", "de_DE.utf8", "fr_FR.UTF-8", "fr_FR.utf8", "de_DE"};
+    const char* chosen = NULL;
+    for (size_t i = 0; i < sizeof comma_locales / sizeof comma_locales[0] && chosen == NULL; i++) {
+        if (setlocale(LC_NUMERIC, comma_locales[i]) != NULL) {
+            char probe[16];
+            DSD_SNPRINTF(probe, sizeof probe, "%.1f", 1.5);
+            chosen = strcmp(probe, "1,5") == 0 ? comma_locales[i] : NULL;
+        }
+    }
+    if (chosen == NULL) {
+        (void)setlocale(LC_NUMERIC, "C");
+        printf("UI_MENU_ENV: no comma-decimal locale installed; the comma-locale check is skipped\n");
+        return;
+    }
+    dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
+    (void)dsd_test_unsetenv("DSD_NEO_AUTO_PPM_SNR_DB");
+    /* As the SNR callback does: write, then publish through the menu's re-parse (no refresh of the test's own). */
+    env_set_double("DSD_NEO_AUTO_PPM_SNR_DB", 17.5);
+    char text[64];
+    const char* written = dsd_env_read("DSD_NEO_AUTO_PPM_SNR_DB", text, sizeof text);
+    env_reparse_runtime_cfg();
+    const dsdneoRuntimeConfig* cfg = dsd_neo_get_config();
+    if (written == NULL || strcmp(written, "17.5") != 0 || cfg == NULL || !cfg->auto_ppm_snr_db_is_set
+        || !(fabs(cfg->auto_ppm_snr_db - 17.5) <= 1e-12)) {
+        DSD_FPRINTF(stderr, "under %s the menu wrote \"%s\", the runtime took %g (set %d)\n", chosen,
+                    written ? written : "-", cfg ? cfg->auto_ppm_snr_db : 0.0, cfg ? cfg->auto_ppm_snr_db_is_set : 0);
+        assert(0);
+    }
+    assert(dsd_env_set(DSD_ENV_LAYER_SESSION, "DSD_NEO_AUTO_PPM_SNR_DB", "17.25") == 0);
+    const double read = env_get_double("DSD_NEO_AUTO_PPM_SNR_DB", 6.0);
+    if (!(fabs(read - 17.25) <= 1e-12)) {
+        DSD_FPRINTF(stderr, "under %s the menu read \"17.25\" as %g\n", chosen, read);
+        assert(0);
+    }
+    (void)setlocale(LC_NUMERIC, "C");
+    dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
+    dsd_neo_config_init();
 }
 
 /* Issue #672 (B10): a re-parse publishes the runtime config on the menu's thread and then asks the decoder to apply it
@@ -96,6 +155,7 @@ int
 main(void) {
     test_int_env_defaults_and_validation();
     test_double_env_defaults_and_validation();
+    test_double_env_in_a_comma_locale();
     test_reparse_hands_the_config_to_the_decoder();
     printf("UI_MENU_ENV: OK\n");
     return 0;

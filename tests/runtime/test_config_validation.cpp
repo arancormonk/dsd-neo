@@ -16,12 +16,14 @@
 #include <dsd-neo/runtime/config_schema.h>
 #include <dsd-neo/runtime/log.h>
 #include <errno.h>
+#include <locale.h>
 #include <stdio.h>
 #include <string.h>
 #include <string>
 #include <sys/types.h>
 #include "dsd-neo/core/safe_api.h"
 #include "dsd-neo/platform/file_compat.h"
+#include "locale_test_support.h"
 #include "test_support.h"
 
 static int
@@ -3019,6 +3021,124 @@ test_dmr_udp_comp_ports_validation(void) {
     return result;
 }
 
+/* Issue #1037 (gate r12): soapy_gains and soapy_settings longer than the key holds are refused by the loader (the
+   previous value is kept), so the validator reports them at the same capacity: one byte under passes, the capacity is an
+   ERROR. Before, --validate-config --strict-config certified a value startup dropped. */
+static int
+test_soapy_text_capacity(void) {
+    int rc = 0;
+
+    static const struct {
+        const char* key;
+        size_t capacity;
+    } keys[] = {{"soapy_gains", sizeof(dsdneoUserConfig::soapy_gains)},
+                {"soapy_settings", sizeof(dsdneoUserConfig::soapy_settings)}};
+
+    for (const auto& k : keys) {
+        for (size_t len = k.capacity - 1U; len <= k.capacity; len++) {
+            std::string ini =
+                std::string("[input]\nsource = \"soapy\"\n") + k.key + " = \"" + std::string(len, 'A') + "\"\n";
+            char path[DSD_TEST_PATH_MAX];
+            if (write_temp_config(ini.c_str(), path, sizeof path) != 0) {
+                return 1;
+            }
+            dsdcfg_diagnostics_t diags;
+            DSD_MEMSET(&diags, 0, sizeof(diags));
+            (void)dsd_user_config_validate(path, &diags);
+            int errors = 0;
+            for (int i = 0; i < diags.count; i++) {
+                if (strcmp(diags.items[i].key, k.key) == 0 && diags.items[i].level == DSDCFG_DIAG_ERROR
+                    && strstr(diags.items[i].message, "too long") != nullptr) {
+                    errors++;
+                }
+            }
+            const int want = len >= k.capacity ? 1 : 0;
+            if (errors != want) {
+                DSD_FPRINTF(stderr, "FAIL: %s of %zu bytes: %d too-long errors, want %d\n", k.key, len, errors, want);
+                rc = 1;
+            }
+            dsdcfg_diags_free(&diags);
+            (void)remove(path);
+        }
+    }
+    return rc;
+}
+
+/* Issue #1037: an rtl_freq whose text is no number (with an optional K/M/G suffix) is an ERROR: startup reads it as 0 Hz
+   (no frequency), so --validate-config --strict-config must not certify it. A valid frequency, an empty value and an
+   explicit zero pass. (iq_freq and if_freq are checked with their source elsewhere.) */
+static int
+test_frequency_keys_read_whole(void) {
+    static const struct {
+        const char* key;
+        const char* value;
+        int want_errors;
+    } cases[] = {
+        {"rtl_freq", "451abcM", 1},   {"rtl_freq", "451,0125M", 1}, {"rtl_freq", "M", 1}, {"rtl_freq", "nan", 1},
+        {"rtl_freq", "451.0125M", 0}, {"rtl_freq", "451012500", 0}, {"rtl_freq", "", 0},  {"rtl_freq", "0", 0},
+    };
+
+    int rc = 0;
+    for (const auto& c : cases) {
+        std::string ini = std::string("[input]\n") + c.key + " = \"" + c.value + "\"\n";
+        char path[DSD_TEST_PATH_MAX];
+        if (write_temp_config(ini.c_str(), path, sizeof path) != 0) {
+            return 1;
+        }
+        dsdcfg_diagnostics_t diags;
+        DSD_MEMSET(&diags, 0, sizeof(diags));
+        (void)dsd_user_config_validate(path, &diags);
+        int errors = 0;
+        for (int i = 0; i < diags.count; i++) {
+            if (strcmp(diags.items[i].key, c.key) == 0 && diags.items[i].level == DSDCFG_DIAG_ERROR
+                && strstr(diags.items[i].message, "frequency") != nullptr) {
+                errors++;
+            }
+        }
+        if (errors != c.want_errors) {
+            DSD_FPRINTF(stderr, "FAIL: %s = \"%s\": %d frequency errors, want %d\n", c.key, c.value, errors,
+                        c.want_errors);
+            rc = 1;
+        }
+        dsdcfg_diags_free(&diags);
+        (void)remove(path);
+    }
+    return rc;
+}
+
+/* Issue #1037: an out-of-range number is quoted with the '.' the config reads, whatever LC_NUMERIC a host set. */
+static int
+test_out_of_range_message_in_a_comma_locale(void) {
+    if (dsd_test_use_comma_numeric_locale() == nullptr) {
+        printf("CONFIG_VALIDATION: no comma-decimal locale installed; the comma-locale check is skipped\n");
+        return 0;
+    }
+    char path[DSD_TEST_PATH_MAX];
+    int rc = 0;
+    if (write_temp_config("[input]\ninput_warn_db = -250.5\n", path, sizeof path) != 0) {
+        (void)setlocale(LC_NUMERIC, "C");
+        return 1;
+    }
+    dsdcfg_diagnostics_t diags;
+    DSD_MEMSET(&diags, 0, sizeof(diags));
+    (void)dsd_user_config_validate(path, &diags);
+    (void)setlocale(LC_NUMERIC, "C");
+    int found = 0;
+    for (int i = 0; i < diags.count; i++) {
+        found |= strstr(diags.items[i].message, "Value -250.5 is out of range [-200, 0]") != nullptr ? 1 : 0;
+    }
+    if (!found) {
+        DSD_FPRINTF(stderr, "FAIL: input_warn_db = -250.5 under a comma locale:\n");
+        for (int i = 0; i < diags.count; i++) {
+            DSD_FPRINTF(stderr, "  %s\n", diags.items[i].message);
+        }
+        rc = 1;
+    }
+    dsdcfg_diags_free(&diags);
+    (void)remove(path);
+    return rc;
+}
+
 int
 main(void) {
     int rc = 0;
@@ -3026,6 +3146,9 @@ main(void) {
     rc |= test_schema_accessors_and_type_names();
     rc |= test_diagnostics_direct_api_and_print_formats();
     rc |= test_valid_config();
+    rc |= test_out_of_range_message_in_a_comma_locale();
+    rc |= test_soapy_text_capacity();
+    rc |= test_frequency_keys_read_whole();
     rc |= test_receive_unreachable_names_validation();
     rc |= test_persisted_v1_validation_boundary();
     rc |= test_included_persisted_version_validation_boundary();

@@ -2213,6 +2213,32 @@ Tests: `tests/engine/test_engine_trunk_scan.c` (`ENGINE_TRUNK_SCAN`) and
     FIFO through `dsd_stat_path()` and `dsd_open_stream_device_read()`)
   - Directory listing: `dsd_dir_list()` in `include/dsd-neo/platform/file_compat.h`, implemented once per
     platform in `file_compat_posix.c` and `file_compat_win32.c`
+  - Numbers in the "C" locale (issue #1037): `include/dsd-neo/platform/c_numeric.h` (`src/platform/c_numeric.cpp`).
+    `dsd_strtod_c()`, `dsd_format_double_c()` (`"%.*g"`, 1..40 digits) and `dsd_format_fixed_c()` (`"%.*f"`, 0..17
+    decimals), with snprintf's return on every platform, read and write with a `.` whatever LC_NUMERIC a host set (Qt
+    sets it from the system): the CLI value pass and parser, the session overrides they write, the runtime config's
+    environment readers, the config file's number parser, renderer and validator, `dsd_parse_double_strict()`,
+    `dsd_parse_freq_hz()`, the input-spec and squelch parsers, Soapy's named gains, the DMR Tier III calculator's
+    rows, and the messages that quote such a number or its range. Decoder-internal formatting of measured values
+    for display is not part of it. The locale is made once: `dsd_c_numeric_init()` runs first in
+    `dsd_runtime_bootstrap()`, `dsd_runtime_check_start_argv()` and `dsd_parse_args()`, and a start whose locale
+    cannot be made, or whose thread does not round to nearest (`fegetround() != FE_TONEAREST` where `<fenv.h>` can
+    tell, or MXCSR's rounding-control bits on SSE builds, which glibc's `fegetround()` does not read on x86-64),
+    stops with exit 1 ("fail startup once", `dsd_c_numeric_init_error()` says which);
+    `dsd_neo_config_init_checked()` refuses to publish then too. After it no conversion fails for want of the locale,
+    and the value pass adds no rounding checks of its own. A
+    direct library caller should call it first; without it the first conversion makes the locale, and if that fails
+    every conversion fails closed (no conversion, so the value is refused; the formatter returns -1 and an empty
+    buffer), never a host-locale reading. `dsd_format_double_round_trip_c()` writes the shortest of 15..17 digits that
+    reads back as the same bits, checked by reading it back, so the thread's rounding mode cannot change the value: the
+    CLI's session overrides, its notices, the config save and `--print-config` use it, and a value with no such text is
+    refused (the option exit 1, the save failed with the file left as it was, `--print-config` exit 1 with nothing
+    printed); a notice then shows `%.17g`. `dsd_double_kind_of()` (zero, subnormal, normal, infinite, NaN, and the sign)
+    and `dsd_double_same_bits()` read a double's bits, so x86's denormals-are-zero, which makes a comparison see a
+    subnormal as zero, cannot change a verdict: the value pass and the environment readers refuse a non-finite or
+    subnormal value through it, and the config renderer's round trip compares bits. The file keeps IEEE semantics
+    (`-fno-fast-math`, `/fp:precise`): with fast-math, an LTO build carried its "never NaN or infinite" result into
+    `config.cpp` and folded that file's finite checks away.
   - Environment overrides (#782): `include/dsd-neo/platform/env.h` (`src/platform/env.c`) is the program's only
     reader of the process environment, and nothing in the program writes it. On Android's bionic, adding a variable
     can free the `environ` array another thread's `getenv()` is walking, and every `localtime_r()` reads `TZ`.
@@ -2477,6 +2503,9 @@ constants, and Clang also folds an integer bit test on a float it computed or re
   On MSVC, `cmake/MsvcFastMath.cmake` applies `/fp:fast` after all targets are declared, only to sources without an
   explicit source or target `/fp` mode. This preserves the IEEE exceptions without conflicting options and D9025
   warnings; configuration-specific target modes, including PFFFT's Debug `/fp:strict`, take precedence too.
+- A function an IEEE reader calls across translation units keeps IEEE semantics as well when it can return NaN or
+  infinity: with LTO, a fast-math callee's "never NaN or infinite" result reaches its caller's checks
+  (`src/platform/c_numeric.cpp`, whose `dsd_strtod_c()` feeds `config.cpp`).
 - A hot file keeps fast-math and moves its check into a small IEEE translation unit called off the per-sample path
   (`frames/dsd_dibit_reliability.c`, `io/radio/rtl_finite.cpp`); a by-value argument goes through `dsd_fp_opaque_*()`
   first.
@@ -6089,6 +6118,17 @@ suite runs under this compiler.
       process environment and the host's overrides and never inherits the last session's `--auto-ppm` or
       extra-argument knobs. Tests: `RUNTIME_ENV_NO_PROCESS_WRITES` (with the `--interactive-setup` hide),
       `RUNTIME_SESSION_OVERRIDES_RESET` (with a host override that survives), `UI_MENU_ENV`
+      A refresh (`dsd_neo_config_init_checked()`, `config.cpp`; `dsd_neo_config_init()` is its void wrapper) reads the
+      whole environment and publishes it under one writer lock (`g_config_refresh_mu`, outside the snapshot list's
+      `g_config_mu`; no caller holds the environment store's lock), so an earlier refresh never publishes after a later
+      one (issue #1037). It returns -1 when a new snapshot cannot be allocated, the earlier one staying active; a caller
+      whose next step depends on what it set (the calculator, a direct parse) fails then. Every range-checked double
+      refuses a non-finite value (unset, default kept), the talkgroup preemption dwell and cooldown included
+      (`tg_preempt_*_ms`, read by the fast-math policy code from the config); the auto-PPM SNR is the controller's only
+      source (`auto_ppm_make_config()`, 0..60), and `DSD_NEO_DMR_T3_CALC_CSV` of 1024 bytes or more sets
+      `dmr_t3_calc_csv_too_long` instead of a cut path. Snapshots compare doubles within `DBL_EPSILON`, so two nonzero values closer than
+      that are one setting (a decided limit); zero and any nonzero value are always two (a P25 error hold of `1e-20`
+      enables it, `0` disables it).
       A terminal edit re-parses on the UI thread (`env_reparse_runtime_cfg()`, `menu_env.c`: `dsd_neo_config_init()`
       publishes an immutable copy) and submits the internal `DSD_APP_CMD_RUNTIME_CONFIG_APPLY` (no payload, not in the
       control API catalog, admitted during Signal search), whose handler applies `dsd_apply_runtime_config_to_opts()`
@@ -6307,10 +6347,23 @@ suite runs under this compiler.
     (`dsd_output_spec_classify()` in `input_spec.c`, which the engine and the config snapshot read outputs through too;
     a config's or host's device name is not judged for control characters); a short option's empty value; `-X` other
     than 11 hex digits; `-M` with a control character; `-M`, `--trunk-scan-hold`, `--rdio-api-url` and `--api-token`
-    longer than what holds them (`k_sized_options`); a lone `.ini` argument checked as `--config`'s value.
-    `dsd_cli_refuse_malformed_argv()` and `dsd_runtime_check_start_argv()` run both checks. Nothing else is checked
-    there (numbers, choices, keys, long options' empty values are their options' own, in parse order), and what a
-    config, the environment or the filesystem decides stays where it is applied. Diagnostics quote a command-line value only through `dsd_cli_value_is_printable()` (decided
+    longer than what holds them (`k_sized_options`); a lone `.ini` argument checked as `--config`'s value; a number
+    of `-t`, `-s`, `-B`, the P25 timing options, `--input-level-warn-db`, `--auto-ppm-snr` or the `--calc-*` settings
+    that its option does not take (`k_number_options`, `DSD_CLI_ARGV_BAD_NUMBER`: finite, inside the row's range,
+    representable in what holds it, never empty or subnormal). `dsd_cli_parse_number_value()` is that rule, and
+    `args.c` reads those options through it (`cli_number_value()`) where it always applied them (the P25 options and
+    the SNR at each pre-scan occurrence, `--input-level-warn-db` and the calculator settings at their last, `-s`/`-B`/
+    `-t` as getopt reaches each), so the two cannot disagree; `argv_values.c` keeps IEEE semantics for it. A session
+    override a numeric option writes is `%.17g` of the parsed value (the calculator's keep their text, so a frequency
+    keeps its MHz reading), and one the store refuses is a parse error. A calculator setting with no `--calc-lcn` value
+    on the line is `DSD_CLI_ARGV_CALC_UNPAIRED` (issue #1037 D3: only that calculator reads them; the environment's
+    reads its `DSD_NEO_DMR_T3_*` variables alone). The walk goes on past a value refusal (`values_walk`), so whichever
+    of the first refused value and the first unpaired setting comes first is reported; a structural refusal comes
+    before both. `dsd_cli_refuse_malformed_argv()` and `dsd_runtime_check_start_argv()` run both checks. Nothing else
+    is checked there (other numbers, choices, keys, long options' empty values are their options' own, in parse
+    order), and what a config, the environment or the filesystem decides stays where it is applied. A direct
+    `dsd_parse_args()` continues its session (only the bootstrap clears it) and, on every successful return, publishes
+    the runtime config its options set (`dsd_neo_config_init_checked()`; a failed publication is a parse error). Diagnostics quote a command-line value only through `dsd_cli_value_is_printable()` (decided
     on the whole original value; `CLI_Q`/`CLI_QA` in `args.c`), and trunk-scan logs name a target whose id is not
     printable by list and row (`TRUNK_SCAN_SHOWN()`) once the runtime targets exist, and by its row in its file
     before that (`TRUNK_SCAN_TARGET_SHOWN()`: the start-up warnings over the merged lists, which can name two targets
@@ -6329,7 +6382,8 @@ suite runs under this compiler.
     globals behind. A pre-scan long option that takes the next argument, given last without it, is refused (exit code
     1), never dropped: the options that used to drop it say `<option> requires a value` (issue #756,
     `cli_has_value()`), and the newer ones their own message. The options that clamp a number (`--input-volume`,
-    `--rdio-upload-timeout-ms`, `--rdio-upload-retries`, `-z`, `-V`, `-s`) clamp while it is still the parsed `long`
+    `--rdio-upload-timeout-ms`, `--rdio-upload-retries`, `-z`, `-V`; `-s` is refused outside 8000..192000 by the value
+    pass instead) clamp while it is still the parsed `long`
     and only then narrow (`cli_clamp_long_to_int()`), so a value past `int`'s range clamps to the nearer bound instead
     of wrapping. The rdio-scanner system IDs (`--rdio-system-id`, `--rdio-analog-system-id`) are refused outside
     0..2147483647 instead, each occurrence as it is read (`cli_parse_rdio_system_id_option()`, issue #931).
@@ -25257,7 +25311,8 @@ Qt Quick frontend (`src/ui/qt`):
   TETRA and socket result codes, the rate chain's replay ppm, configuration range warnings, a negative analog width).
   A fragment that ends in a field must end the record. Integer fields are bounded by `kSignedField` or the producer's
   range (a ppm is at most 200, a P25 transmit offset 13 bits, a socket result one digit), real ones by their exact
-  precision. In a match only the numeric fields leave the key scan: the label, `%s` text and everything else on the
+  precision; `%.Ng` (the low-input threshold and P25 timing notices, which print the shortest text that reads back
+  as the value, issue #1037) by at most N integer digits and N + 4 decimals. In a match only the numeric fields leave the key scan: the label, `%s` text and everything else on the
   record are still judged. A record on the command-line echo path (`isArgumentEcho()`: `args`, `argv`, `argc`, `cmd`,
   `command line`, `exec`, or a quoted option as JSON, list or shell quoting) gets no exemption of any kind:
   `holdsKeyLabel()` judges it before the producer lines, the sync labels and the templates (#782 gate r4 K1; a libusb

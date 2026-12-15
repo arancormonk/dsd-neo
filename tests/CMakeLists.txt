@@ -137,10 +137,15 @@ if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
         dsp/test_dsp_symbol_replay.c
         io/test_io_input_level_metrics.c
         io/test_io_iq_wav.c
+        io/test_io_rtl_auto_ppm.cpp
         io/test_io_rtl_replay_eof_and_cf32.cpp
         io/test_io_signal_measure.cpp
         protocol/m17/test_m17_state_dispatch.c
+        protocol/p25/test_p25_sm_core.c
+        runtime/test_runtime_cli_argv_check.c
         runtime/test_runtime_cli_parse.c
+        runtime/test_runtime_cli_values.c
+        runtime/test_runtime_config_user.cpp
         runtime/test_runtime_decode_clock.c
         runtime/test_runtime_freq_parse.c
         runtime/test_runtime_number_text.c
@@ -149,13 +154,17 @@ if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
         test_support/speech_synth.c
         ui/test_ui_cmd_actions.c
         ui/test_ui_menu_callbacks.c
+        ui/test_ui_menu_env.c
         ui/test_ui_menu_labels.c
         ${PROJECT_SOURCE_DIR}/src/app_control/actions/actions_audio.c
+        ${PROJECT_SOURCE_DIR}/src/platform/c_numeric.cpp
+        ${PROJECT_SOURCE_DIR}/src/runtime/config.cpp
         ${PROJECT_SOURCE_DIR}/src/runtime/decode_clock.c
         ${PROJECT_SOURCE_DIR}/src/runtime/freq_parse.c
         ${PROJECT_SOURCE_DIR}/src/runtime/input_level.c
         ${PROJECT_SOURCE_DIR}/src/runtime/squelch.c
         ${PROJECT_SOURCE_DIR}/src/ui/terminal/menu_callbacks.c
+        ${PROJECT_SOURCE_DIR}/src/ui/terminal/menu_env.c
         ${PROJECT_SOURCE_DIR}/src/ui/terminal/menu_labels.c
         ${PROJECT_SOURCE_DIR}/android/presentation_scale.cpp
         PROPERTIES COMPILE_OPTIONS "-fno-fast-math"
@@ -188,10 +197,15 @@ elseif(MSVC)
         dsp/test_dsp_symbol_replay.c
         io/test_io_input_level_metrics.c
         io/test_io_iq_wav.c
+        io/test_io_rtl_auto_ppm.cpp
         io/test_io_rtl_replay_eof_and_cf32.cpp
         io/test_io_signal_measure.cpp
         protocol/m17/test_m17_state_dispatch.c
+        protocol/p25/test_p25_sm_core.c
+        runtime/test_runtime_cli_argv_check.c
         runtime/test_runtime_cli_parse.c
+        runtime/test_runtime_cli_values.c
+        runtime/test_runtime_config_user.cpp
         runtime/test_runtime_decode_clock.c
         runtime/test_runtime_freq_parse.c
         runtime/test_runtime_number_text.c
@@ -200,13 +214,17 @@ elseif(MSVC)
         test_support/speech_synth.c
         ui/test_ui_cmd_actions.c
         ui/test_ui_menu_callbacks.c
+        ui/test_ui_menu_env.c
         ui/test_ui_menu_labels.c
         ${PROJECT_SOURCE_DIR}/src/app_control/actions/actions_audio.c
+        ${PROJECT_SOURCE_DIR}/src/platform/c_numeric.cpp
+        ${PROJECT_SOURCE_DIR}/src/runtime/config.cpp
         ${PROJECT_SOURCE_DIR}/src/runtime/decode_clock.c
         ${PROJECT_SOURCE_DIR}/src/runtime/freq_parse.c
         ${PROJECT_SOURCE_DIR}/src/runtime/input_level.c
         ${PROJECT_SOURCE_DIR}/src/runtime/squelch.c
         ${PROJECT_SOURCE_DIR}/src/ui/terminal/menu_callbacks.c
+        ${PROJECT_SOURCE_DIR}/src/ui/terminal/menu_env.c
         ${PROJECT_SOURCE_DIR}/src/ui/terminal/menu_labels.c
         ${PROJECT_SOURCE_DIR}/android/presentation_scale.cpp
         PROPERTIES COMPILE_OPTIONS "/fp:precise"
@@ -2533,7 +2551,8 @@ target_include_directories(
     dsd-neo_test_ysf_frame
     PRIVATE ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/src/protocol/ysf
 )
-target_link_libraries(dsd-neo_test_ysf_frame PRIVATE ${LIBS})
+# dsd_misc.c's squelch text is written in the "C" locale (dsd_format_fixed_c(), issue #1037).
+target_link_libraries(dsd-neo_test_ysf_frame PRIVATE dsd-neo_platform ${LIBS})
 add_test(NAME YSF_FRAME COMMAND dsd-neo_test_ysf_frame)
 
 # The DCH path is driven through GNU ld --wrap seams, like the other wrap tests.
@@ -7703,12 +7722,27 @@ add_executable(
 )
 target_include_directories(
     dsd-neo_test_runtime_dmr_t3_lcn_calc
-    PRIVATE ${PROJECT_SOURCE_DIR}/include
+    PRIVATE ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/src/runtime/cli
 )
 target_link_libraries(
     dsd-neo_test_runtime_dmr_t3_lcn_calc
     PRIVATE dsd-neo_runtime dsd-neo_test_support
 )
+# The read error after a full table comes from a stream that fails its reads, made with glibc's fopencookie().
+if(NOT APPLE AND NOT WIN32)
+    include(CheckSymbolExists)
+    set(_DSD_T3_DEFS_SAVE "${CMAKE_REQUIRED_DEFINITIONS}")
+    set(CMAKE_REQUIRED_DEFINITIONS -D_GNU_SOURCE)
+    check_symbol_exists(fopencookie "stdio.h" DSD_HAVE_FOPENCOOKIE)
+    set(CMAKE_REQUIRED_DEFINITIONS "${_DSD_T3_DEFS_SAVE}")
+    unset(_DSD_T3_DEFS_SAVE)
+    if(DSD_HAVE_FOPENCOOKIE)
+        target_compile_definitions(
+            dsd-neo_test_runtime_dmr_t3_lcn_calc
+            PRIVATE DSD_TEST_HAVE_FOPENCOOKIE
+        )
+    endif()
+endif()
 add_test(
     NAME RUNTIME_DMR_T3_LCN_CALC
     COMMAND dsd-neo_test_runtime_dmr_t3_lcn_calc
@@ -8932,7 +8966,7 @@ target_include_directories(
 )
 target_link_libraries(
     dsd-neo_test_core_parse_double_strict
-    PRIVATE ${DSD_NEO_TEST_MATH_LIB}
+    PRIVATE dsd-neo_platform dsd-neo_test_support ${DSD_NEO_TEST_MATH_LIB}
 )
 if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
     target_compile_options(
@@ -10072,13 +10106,24 @@ add_test(NAME RUNTIME_CLI_PARSE COMMAND dsd-neo_test_runtime_cli_parse)
 
 # Issue #931: option values the parser refuses (--rdio-api-url without its URL, -m/-x letters, -M) and the help text
 # for them.
+# Issue #1037: compiles config.cpp and c_numeric.cpp itself, with the test hooks, for their seams (a failed snapshot
+# allocation, a refresh held after it read the environment, a "C" locale that cannot be entered).
 add_executable(
     dsd-neo_test_runtime_cli_values
     runtime/test_runtime_cli_values.c
+    ${PROJECT_SOURCE_DIR}/src/runtime/config.cpp
+    ${PROJECT_SOURCE_DIR}/src/runtime/path_policy.c
+    ${PROJECT_SOURCE_DIR}/src/platform/c_numeric.cpp
 )
 target_include_directories(
     dsd-neo_test_runtime_cli_values
     PRIVATE ${PROJECT_SOURCE_DIR}/include
+)
+target_compile_definitions(
+    dsd-neo_test_runtime_cli_values
+    PRIVATE
+        DSD_NEO_TEST_HOOKS
+        "DSD_NEO_TEST_IQ_FIXTURE_DIR=\"${PROJECT_SOURCE_DIR}/tests/fixtures/iq\""
 )
 if(NOT APPLE AND (CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang"))
     target_link_libraries(
@@ -12181,8 +12226,9 @@ target_link_libraries(
     dsd-neo_test_runtime_config_env
     PRIVATE dsd-neo_runtime dsd-neo_test_support
 )
-# Keep the NaN assertions effective in fast-math builds too: config.cpp already
-# keeps IEEE semantics, and the test's own std::isnan() checks need them as well.
+# Keep the non-finite assertions effective in fast-math builds too: config.cpp
+# already keeps IEEE semantics, and the test's tolerance helper refuses a NaN with
+# an unordered comparison that fast-math would fold away.
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     target_compile_options(
         dsd-neo_test_runtime_config_env
@@ -12305,6 +12351,18 @@ else()
     target_link_libraries(
         dsd-neo_test_runtime_env_overrides
         PRIVATE ${_DSD_RUNTIME_CONFIG_APPLY_LIBS} ${LIBS} dsd-neo_test_support
+    )
+endif()
+# Its expect_near() refuses a NaN with an unordered comparison, which fast-math folds away (issue #1037).
+if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(
+        dsd-neo_test_runtime_env_overrides
+        PRIVATE -fno-fast-math
+    )
+elseif(MSVC)
+    target_compile_options(
+        dsd-neo_test_runtime_env_overrides
+        PRIVATE /fp:precise
     )
 endif()
 add_test(
@@ -21115,6 +21173,8 @@ target_include_directories(
     dsd-neo_test_io_soapy_profile
     PRIVATE ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/src/io/radio
 )
+# Its numbers are read in the "C" locale (dsd_strtod_c(), issue #1037).
+target_link_libraries(dsd-neo_test_io_soapy_profile PRIVATE dsd-neo_platform)
 # soapy_profile.cpp is compiled here directly, so it does not inherit the
 # src/io property that keeps its NaN rejection effective in fast-math builds.
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
@@ -21680,7 +21740,17 @@ if(DSD_HAS_RADIO)
         dsd-neo_test_io_rtl_auto_ppm
         PRIVATE ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/src/io/radio
     )
-    target_link_libraries(dsd-neo_test_io_rtl_auto_ppm PRIVATE dsd-neo_io_radio)
+    # Its seam into auto_ppm_make_config() lives in the hook-enabled mirror of the radio archive (issue #1037).
+    target_link_libraries(
+        dsd-neo_test_io_rtl_auto_ppm
+        PRIVATE dsd-neo_io_radio_private_test_support dsd-neo_core
+    )
+    if(DSD_HAS_RTLSDR)
+        target_link_libraries(
+            dsd-neo_test_io_rtl_auto_ppm
+            PRIVATE ${RTLSDR_LIBRARIES} ${CMAKE_THREAD_LIBS_INIT}
+        )
+    endif()
     add_test(NAME IO_RTL_AUTO_PPM COMMAND dsd-neo_test_io_rtl_auto_ppm)
 
     add_executable(

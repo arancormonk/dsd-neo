@@ -865,6 +865,14 @@ test_spec_frequency_rounds_to_the_hz(void) {
             {"-5M", 0U},
             {"nanM", 0U},
             {"junk", 0U},
+            /* Issue #1037: the whole field is the number. A decimal comma, trailing text, a hex subnormal and an
+               overflow read as no frequency (0), as junk always has; they used to tune the number before them
+               (451,0125M tuned 451 MHz). */
+            {"451,0125M", 0U},
+            {"451.0125Mx", 0U},
+            {"451.0125 M", 0U},
+            {"0x1p-1074", 0U},
+            {"1e999", 0U},
         };
 
         for (size_t i = 0; i < sizeof edges / sizeof edges[0]; i++) {

@@ -12,15 +12,23 @@
 
 #include <cmath>
 #include <dsd-neo/core/opts.h>
+#include <dsd-neo/dsp/costas.h>
+#include <dsd-neo/platform/c_numeric.h>
 #include <dsd-neo/platform/platform.h>
 #include <dsd-neo/platform/threading.h>
 #include <dsd-neo/runtime/config.h>
+#include <dsd-neo/runtime/fp_mode.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <string>
 #include "dsd-neo/core/opts_fwd.h"
 #include "dsd-neo/core/safe_api.h"
 #include "test_env.h"
+
+#if DSD_RUNTIME_FP_MODE_HAVE_MXCSR
+#include <xmmintrin.h>
+#endif
 
 #define setenv   dsd_test_setenv
 #define unsetenv dsd_test_unsetenv
@@ -43,9 +51,11 @@ expect_long_eq(long actual, long expected, int rc, const char* name) {
     return 0;
 }
 
+/* Fails unless @p actual is within @p tol of @p expected: a NaN on either side is never within (issue #1037 B22: the
+   old `fabs(a - e) > tol` was false for a NaN, so a NaN passed). */
 static int
 expect_double_close(double actual, double expected, double tol, int rc, const char* name) {
-    if (std::fabs(actual - expected) > tol) {
+    if (!(std::fabs(actual - expected) <= tol)) {
         DSD_FPRINTF(stderr, "FAIL(%d): %s expected %.9g got %.9g (tol=%.9g)\n", rc, name, expected, actual, tol);
         return rc;
     }
@@ -160,6 +170,8 @@ unset_all_runtime_env(void) {
         "DSD_NEO_TCP_AUTOTUNE",
         "DSD_NEO_TCP_BUFSZ",
         "DSD_NEO_TCPIN_BACKOFF_MS",
+        "DSD_NEO_TG_PREEMPT_COOLDOWN_MS",
+        "DSD_NEO_TG_PREEMPT_MIN_DWELL_MS",
         "DSD_NEO_TCP_MAX_TIMEOUTS",
         "DSD_NEO_TCP_PREBUF_MS",
         "DSD_NEO_TCP_RCVBUF",
@@ -2433,9 +2445,13 @@ test_config_snapshot_republish_reuse(void) {
     return 0;
 }
 
+/* A variable set to "nan" is refused like any unusable value (issue #1037 D8): unset, the default kept, and the
+   snapshot it gives is the default one, reused on every publication, also after a finite setting in between. */
 static int
 test_config_snapshot_republish_reuse_with_nan(void) {
     unset_all_runtime_env();
+    dsd_neo_config_init();
+    const dsdneoRuntimeConfig* base = dsd_neo_get_config();
 
     setenv("DSD_NEO_DMR_HANGTIME", "nan", 1);
     dsd_neo_config_init();
@@ -2444,24 +2460,269 @@ test_config_snapshot_republish_reuse_with_nan(void) {
     if (rc != 0) {
         return rc;
     }
-    rc = expect_int_eq(nan_cfg->dmr_hangtime_is_set, 1, 1683, "dmr_hangtime_is_set (nan)");
-    if (rc != 0) {
-        return rc;
-    }
-    rc = expect(std::isnan(nan_cfg->dmr_hangtime_s), 1684, "dmr_hangtime_s should be NaN");
+    rc = expect_int_eq(nan_cfg->dmr_hangtime_is_set, 0, 1683, "dmr_hangtime_is_set (nan)");
+    rc |= expect_double_close(nan_cfg->dmr_hangtime_s, 2.0, 1e-12, 1684, "dmr_hangtime_s (nan: the default)");
+    rc |= expect(nan_cfg == base, 1685, "a refused nan publishes the default snapshot again");
     if (rc != 0) {
         return rc;
     }
 
     dsd_neo_config_init();
-    const dsdneoRuntimeConfig* nan_repeat = dsd_neo_get_config();
-    rc = expect(nan_repeat == nan_cfg, 1685, "nan-valued config should reuse snapshot");
-    if (rc != 0) {
-        return rc;
-    }
+    rc = expect(dsd_neo_get_config() == nan_cfg, 1686, "nan-valued config should reuse snapshot");
+
+    setenv("DSD_NEO_DMR_HANGTIME", "3.5", 1);
+    dsd_neo_config_init();
+    const dsdneoRuntimeConfig* finite = dsd_neo_get_config();
+    rc |= expect(finite != base && finite->dmr_hangtime_is_set, 1687, "a finite hangtime gets its own snapshot");
+
+    setenv("DSD_NEO_DMR_HANGTIME", "nan", 1);
+    dsd_neo_config_init();
+    rc |= expect(dsd_neo_get_config() == base, 1688, "nan after a finite value reuses the default snapshot");
 
     unsetenv("DSD_NEO_DMR_HANGTIME");
-    return 0;
+    return rc;
+}
+
+/* The tolerance helper itself: a NaN never compares within a tolerance (B22). */
+static int
+test_tolerance_helper_refuses_nan(void) {
+    const double nan_value = std::nan("");
+    int rc = 0;
+    if (expect_double_close(nan_value, 1.0, 1e9, 1, "nan actual (expected to fail)") == 0
+        || expect_double_close(1.0, nan_value, 1e9, 1, "nan expected (expected to fail)") == 0) {
+        DSD_FPRINTF(stderr, "FAIL(1689): the tolerance helper passed a NaN\n");
+        rc = 1689;
+    }
+    rc |= expect_double_close(1.0, 1.0 + 1e-13, 1e-12, 1690, "finite within tolerance");
+    return rc;
+}
+
+/* Issue #1037 D8 (B18): every environment double refuses a non-finite value: unset, the default kept. The range
+   readers already refused infinities with their ordered range test; NaN passed it. */
+static int
+test_env_doubles_refuse_non_finite(void) {
+    static const struct {
+        const char* name;
+        int dsdneoRuntimeConfig::* is_set;
+        double dsdneoRuntimeConfig::* value;
+        double fallback;
+    } knobs[] = {
+        {"DSD_NEO_DMR_HANGTIME", &dsdneoRuntimeConfig::dmr_hangtime_is_set, &dsdneoRuntimeConfig::dmr_hangtime_s, 2.0},
+        {"DSD_NEO_DMR_GRANT_TIMEOUT", &dsdneoRuntimeConfig::dmr_grant_timeout_is_set,
+         &dsdneoRuntimeConfig::dmr_grant_timeout_s, 4.0},
+        {"DSD_NEO_P25_HANGTIME", &dsdneoRuntimeConfig::p25_hangtime_is_set, &dsdneoRuntimeConfig::p25_hangtime_s, 2.0},
+        {"DSD_NEO_P25_GRANT_TIMEOUT", &dsdneoRuntimeConfig::p25_grant_timeout_is_set,
+         &dsdneoRuntimeConfig::p25_grant_timeout_s, 3.0},
+        {"DSD_NEO_P25_CC_GRACE", &dsdneoRuntimeConfig::p25_cc_grace_is_set, &dsdneoRuntimeConfig::p25_cc_grace_s, 5.0},
+        {"DSD_NEO_P25_VC_GRACE", &dsdneoRuntimeConfig::p25_vc_grace_is_set, &dsdneoRuntimeConfig::p25_vc_grace_s, 0.75},
+        {"DSD_NEO_P25_MAC_HOLD", &dsdneoRuntimeConfig::p25_mac_hold_is_set, &dsdneoRuntimeConfig::p25_mac_hold_s, 0.75},
+        {"DSD_NEO_P25_VOICE_HOLD", &dsdneoRuntimeConfig::p25_voice_hold_is_set, &dsdneoRuntimeConfig::p25_voice_hold_s,
+         0.75},
+        {"DSD_NEO_P25_MIN_FOLLOW_DWELL", &dsdneoRuntimeConfig::p25_min_follow_dwell_is_set,
+         &dsdneoRuntimeConfig::p25_min_follow_dwell_s, 0.0},
+        {"DSD_NEO_P25_GRANT_VOICE_TO", &dsdneoRuntimeConfig::p25_grant_voice_to_is_set,
+         &dsdneoRuntimeConfig::p25_grant_voice_to_s, 0.0},
+        {"DSD_NEO_P25_FORCE_RELEASE_EXTRA", &dsdneoRuntimeConfig::p25_force_release_extra_is_set,
+         &dsdneoRuntimeConfig::p25_force_release_extra_s, 0.0},
+        {"DSD_NEO_P25_FORCE_RELEASE_MARGIN", &dsdneoRuntimeConfig::p25_force_release_margin_is_set,
+         &dsdneoRuntimeConfig::p25_force_release_margin_s, 0.0},
+        {"DSD_NEO_P25P1_ERR_HOLD_PCT", &dsdneoRuntimeConfig::p25p1_err_hold_pct_is_set,
+         &dsdneoRuntimeConfig::p25p1_err_hold_pct, 0.0},
+        {"DSD_NEO_P25P1_ERR_HOLD_S", &dsdneoRuntimeConfig::p25p1_err_hold_s_is_set,
+         &dsdneoRuntimeConfig::p25p1_err_hold_s, 0.0},
+        {"DSD_NEO_INPUT_WARN_DB", &dsdneoRuntimeConfig::input_warn_db_is_set, &dsdneoRuntimeConfig::input_warn_db,
+         -40.0},
+        {"DSD_NEO_TUNER_AUTOGAIN_SEED_DB", &dsdneoRuntimeConfig::tuner_autogain_seed_db_is_set,
+         &dsdneoRuntimeConfig::tuner_autogain_seed_db, 30.0},
+        {"DSD_NEO_TUNER_AUTOGAIN_SPEC_SNR_DB", &dsdneoRuntimeConfig::tuner_autogain_spec_snr_db_is_set,
+         &dsdneoRuntimeConfig::tuner_autogain_spec_snr_db, 6.0},
+        {"DSD_NEO_TUNER_AUTOGAIN_INBAND_RATIO", &dsdneoRuntimeConfig::tuner_autogain_inband_ratio_is_set,
+         &dsdneoRuntimeConfig::tuner_autogain_inband_ratio, 0.60},
+        {"DSD_NEO_TUNER_AUTOGAIN_UP_STEP_DB", &dsdneoRuntimeConfig::tuner_autogain_up_step_db_is_set,
+         &dsdneoRuntimeConfig::tuner_autogain_up_step_db, 3.0},
+        {"DSD_NEO_AUTO_PPM_SNR_DB", &dsdneoRuntimeConfig::auto_ppm_snr_db_is_set, &dsdneoRuntimeConfig::auto_ppm_snr_db,
+         6.0},
+        {"DSD_NEO_AUTO_PPM_ZEROLOCK_PPM", &dsdneoRuntimeConfig::auto_ppm_zerolock_ppm_is_set,
+         &dsdneoRuntimeConfig::auto_ppm_zerolock_ppm, 0.6},
+    };
+
+    static const char* const non_finite[] = {"nan", "NaN", "-nan", "inf", "-inf", "infinity"};
+    int rc = 0;
+    for (size_t k = 0; k < sizeof knobs / sizeof knobs[0]; k++) {
+        for (size_t n = 0; n < sizeof non_finite / sizeof non_finite[0]; n++) {
+            unset_all_runtime_env();
+            setenv(knobs[k].name, non_finite[n], 1);
+            dsd_neo_config_init();
+            const dsdneoRuntimeConfig* c = dsd_neo_get_config();
+            char what[96];
+            DSD_SNPRINTF(what, sizeof what, "%s=%s", knobs[k].name, non_finite[n]);
+            if (!c) {
+                return expect(0, 1691, "config NULL");
+            }
+            rc |= expect_int_eq(c->*(knobs[k].is_set), 0, 1692, what);
+            rc |= expect_double_close(c->*(knobs[k].value), knobs[k].fallback, 1e-12, 1693, what);
+            unsetenv(knobs[k].name);
+        }
+    }
+
+    /* The power floor takes any value at or below 0 dB, -inf no longer among them. */
+    static const char* const pwr_refused[] = {"-inf", "nan", "inf", "-infinity"};
+    for (size_t n = 0; n < sizeof pwr_refused / sizeof pwr_refused[0]; n++) {
+        unset_all_runtime_env();
+        setenv("DSD_NEO_AUTO_PPM_PWR_DB", pwr_refused[n], 1);
+        dsd_neo_config_init();
+        const dsdneoRuntimeConfig* c = dsd_neo_get_config();
+        rc |= expect_int_eq(c->auto_ppm_pwr_db_is_set, 0, 1694, pwr_refused[n]);
+        rc |= expect_double_close(c->auto_ppm_pwr_db, -80.0, 1e-12, 1695, pwr_refused[n]);
+    }
+    unset_all_runtime_env();
+    setenv("DSD_NEO_AUTO_PPM_PWR_DB", "-120.5", 1);
+    dsd_neo_config_init();
+    rc |= expect_int_eq(dsd_neo_get_config()->auto_ppm_pwr_db_is_set, 1, 1696, "pwr -120.5 kept (control)");
+    rc |= expect_double_close(dsd_neo_get_config()->auto_ppm_pwr_db, -120.5, 1e-12, 1697, "pwr -120.5 kept");
+    unsetenv("DSD_NEO_AUTO_PPM_PWR_DB");
+    return rc;
+}
+
+/* Issue #1037 D8 (B15): the talkgroup preemption dwell and cooldown are read with the other environment doubles. They
+   keep strtod's syntax (2.5e3, 1.5) and have no ceiling; a negative, non-finite or trailing-text value falls back to
+   the default as "junk" always did. */
+static int
+test_tg_preempt_env(void) {
+    static const struct {
+        const char* text;
+        int is_set;
+        double ms;
+    } cases[] = {
+        {"0", 1, 0.0},     {"500", 1, 500.0},   {"2.5e3", 1, 2500.0},
+        {"1.5", 1, 1.5},   {"1e3", 1, 1000.0},  {"86400001", 1, 86400001.0},
+        {"junk", 0, -1.0}, {"10junk", 0, -1.0}, {"-1", 0, -1.0},
+        {"nan", 0, -1.0},  {"inf", 0, -1.0},    {"-inf", 0, -1.0},
+        {"", 0, -1.0},
+    };
+
+    int rc = 0;
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        for (int which = 0; which < 2; which++) {
+            unset_all_runtime_env();
+            const char* name = which == 0 ? "DSD_NEO_TG_PREEMPT_MIN_DWELL_MS" : "DSD_NEO_TG_PREEMPT_COOLDOWN_MS";
+            setenv(name, cases[i].text, 1);
+            dsd_neo_config_init();
+            const dsdneoRuntimeConfig* c = dsd_neo_get_config();
+            const int is_set = which == 0 ? c->tg_preempt_min_dwell_ms_is_set : c->tg_preempt_cooldown_ms_is_set;
+            const double ms = which == 0 ? c->tg_preempt_min_dwell_ms : c->tg_preempt_cooldown_ms;
+            const double fallback = which == 0 ? 750.0 : 1000.0;
+            char what[96];
+            DSD_SNPRINTF(what, sizeof what, "%s=%s", name, cases[i].text);
+            rc |= expect_int_eq(is_set, cases[i].is_set, 1698, what);
+            rc |= expect_double_close(ms, cases[i].is_set ? cases[i].ms : fallback, 1e-9, 1699, what);
+            unsetenv(name);
+        }
+    }
+    return rc;
+}
+
+/* Gate r3: a subnormal environment value is refused like the command line's, by its bits, so x86's
+   denormals-are-zero during the refresh cannot change the verdict: with it, -0x1p-1074 compared as zero and passed
+   the preemption readers' "0 or more", and a positive subnormal passed every range that starts at 0. */
+static int
+test_env_subnormals_refused_under_daz(void) {
+    static const char* const names[] = {"DSD_NEO_TG_PREEMPT_MIN_DWELL_MS", "DSD_NEO_TG_PREEMPT_COOLDOWN_MS",
+                                        "DSD_NEO_P25_VC_GRACE", "DSD_NEO_AUTO_PPM_PWR_DB"};
+    static const char* const values[] = {"-0x1p-1074", "-0x1p-1074", "0x1p-1074", "-0x1p-1074"};
+    int rc = 0;
+    for (int daz = 0; daz < 2; daz++) {
+#if !DSD_RUNTIME_FP_MODE_HAVE_MXCSR
+        if (daz) {
+            printf("RUNTIME_CONFIG_ENV: no MXCSR on this target; the denormals-are-zero rows are skipped\n");
+            break;
+        }
+#endif
+        unset_all_runtime_env();
+        for (size_t i = 0; i < sizeof names / sizeof names[0]; i++) {
+            setenv(names[i], values[i], 1);
+        }
+#if DSD_RUNTIME_FP_MODE_HAVE_MXCSR
+        const unsigned int saved = _mm_getcsr();
+        if (daz) {
+            _mm_setcsr(saved | DSD_RUNTIME_FP_MODE_FTZ_DAZ_BITS);
+        }
+#endif
+        dsd_neo_config_init();
+#if DSD_RUNTIME_FP_MODE_HAVE_MXCSR
+        _mm_setcsr(saved);
+#endif
+        const dsdneoRuntimeConfig* c = dsd_neo_get_config();
+        const char* what = daz ? "subnormal refused (DAZ)" : "subnormal refused";
+        rc |= expect_int_eq(c->tg_preempt_min_dwell_ms_is_set, 0, 1700, what);
+        rc |= expect_int_eq(c->tg_preempt_cooldown_ms_is_set, 0, 1701, what);
+        rc |= expect_int_eq(c->p25_vc_grace_is_set, 0, 1702, what);
+        rc |= expect_int_eq(c->auto_ppm_pwr_db_is_set, 0, 1703, what);
+    }
+    unset_all_runtime_env();
+    dsd_neo_config_init();
+    return rc;
+}
+
+/* Gate r4: zero and a nonzero value are different settings, however small the value: a snapshot that set the P25
+   error hold to 1e-20 (which enables it) was reused for a later session's 0 (which disables it), since the two are
+   closer than DBL_EPSILON. Two sessions, 1e-20 then 0. */
+/* Gate r10: an environment number is zero or normal by its bits: a subnormal DSD_NEO_TED_GAIN passed the finite check and
+   was taken (clamped to 0.01); it is no setting, so the default stands. */
+/* Gate r11: a Costas number the reader refuses (nan, inf) is no setting: the default stands, never an explicit 0. And a
+   DSD_NEO_RTL_IF_GAINS longer than the config holds is refused, never cut (a cut stage could read as another gain). */
+static int
+test_env_refusals_keep_defaults(void) {
+    unset_all_runtime_env();
+    setenv("DSD_NEO_COSTAS_BW", "nan", 1);
+    setenv("DSD_NEO_COSTAS_DAMPING", "inf", 1);
+    std::string gains = "0:9.5";
+    gains.append(1100U, '0');
+    setenv("DSD_NEO_RTL_IF_GAINS", gains.c_str(), 1);
+    dsd_neo_config_init();
+    const dsdneoRuntimeConfig* c = dsd_neo_get_config();
+    int rc = expect(c != nullptr && !c->costas_bw_is_set && !c->costas_damping_is_set, 1707,
+                    "refused Costas numbers are no setting");
+    rc |= expect(c != nullptr && std::fabs(c->costas_loop_bw - dsd_neo_costas_default_loop_bw()) <= 1e-12
+                     && std::fabs(c->costas_damping - dsd_neo_costas_default_damping()) <= 1e-12,
+                 1708, "refused Costas numbers keep the defaults");
+    rc |= expect(c != nullptr && !c->rtl_if_gains_is_set && c->rtl_if_gains_too_long && c->rtl_if_gains[0] == '\0',
+                 1709, "an overlong DSD_NEO_RTL_IF_GAINS is refused, not cut");
+    unset_all_runtime_env();
+    dsd_neo_config_init();
+    return rc;
+}
+
+static int
+test_env_subnormal_is_no_setting(void) {
+    unset_all_runtime_env();
+    setenv("DSD_NEO_TED_GAIN", "0x1p-1074", 1);
+    dsd_neo_config_init();
+    const dsdneoRuntimeConfig* c = dsd_neo_get_config();
+    int rc = expect(c != nullptr && !c->ted_gain_is_set, 1706, "a subnormal TED gain is no setting");
+    unset_all_runtime_env();
+    dsd_neo_config_init();
+    return rc;
+}
+
+static int
+test_snapshot_tells_zero_from_tiny(void) {
+    unset_all_runtime_env();
+    setenv("DSD_NEO_P25P1_ERR_HOLD_PCT", "1e-20", 1);
+    dsd_neo_config_init();
+    const dsdneoRuntimeConfig* tiny = dsd_neo_get_config();
+    setenv("DSD_NEO_P25P1_ERR_HOLD_PCT", "0", 1);
+    dsd_neo_config_init();
+    const dsdneoRuntimeConfig* zero = dsd_neo_get_config();
+    int rc = expect(tiny != zero && zero->p25p1_err_hold_pct_is_set
+                        && dsd_double_kind_of(zero->p25p1_err_hold_pct, nullptr) == DSD_DOUBLE_ZERO,
+                    1704, "a 0 after 1e-20 is a snapshot of its own, holding 0");
+    setenv("DSD_NEO_P25P1_ERR_HOLD_PCT", "1e-20", 1);
+    dsd_neo_config_init();
+    rc |= expect(dsd_neo_get_config() == tiny, 1705, "1e-20 again reuses its own snapshot");
+    unset_all_runtime_env();
+    dsd_neo_config_init();
+    return rc;
 }
 
 int
@@ -2644,6 +2905,16 @@ main(void) {
         return rc;
     }
     rc = test_config_snapshot_republish_reuse_with_nan();
+    if (rc != 0) {
+        return rc;
+    }
+    rc = test_tolerance_helper_refuses_nan();
+    rc |= test_env_doubles_refuse_non_finite();
+    rc |= test_tg_preempt_env();
+    rc |= test_env_subnormals_refused_under_daz();
+    rc |= test_snapshot_tells_zero_from_tiny();
+    rc |= test_env_subnormal_is_no_setting();
+    rc |= test_env_refusals_keep_defaults();
     if (rc != 0) {
         return rc;
     }

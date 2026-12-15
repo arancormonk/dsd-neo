@@ -1463,7 +1463,8 @@ tg (dec),keyid (hex)
 The `--calc-lcn` one-shot tool is more flexible than the CSV imports above:
 
 - It scans each line for the first numeric field and treats it as a frequency.
-- Frequencies may be in **Hz** (e.g., `451237500`) or **MHz** (e.g., `451.2375`).
+- Frequencies may be in **Hz** (e.g., `451237500`) or **MHz** (e.g., `451.2375`), always with a `.` as the decimal
+  point, whatever the system's locale.
 - The output is printed to stdout as `lcn,freq` CSV.
 - At most 4096 frequency rows, each at most 1023 bytes counting its line ending; the limits and the grid checks are in
   [Environment Variables](cli.md#environment-variables-advanced-tuning).

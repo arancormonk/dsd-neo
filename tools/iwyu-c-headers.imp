@@ -65,4 +65,7 @@
   # takes them from a standard header, <stdio.h>, rather than naming it.
   { symbol: ["__GLIBC__", private, "<stdio.h>", public] },
   { symbol: ["__GLIBC_MINOR__", private, "<stdio.h>", public] },
+  # Likewise glibc's fopencookie() stream callbacks (a GNU extension, _GNU_SOURCE): <stdio.h> declares
+  # fopencookie() and owns cookie_io_functions_t, which glibc defines in a private <bits/types/...> header.
+  { symbol: ["cookie_io_functions_t", private, "<stdio.h>", public] },
 ]

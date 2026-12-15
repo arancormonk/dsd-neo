@@ -19,10 +19,10 @@
 #include <dsd-neo/core/state_fwd.h>
 #include <dsd-neo/core/talkgroup_policy.h>
 #include <dsd-neo/platform/atomic_compat.h>
-#include <dsd-neo/platform/env.h>
 #include <dsd-neo/platform/file_compat.h>
 #include <dsd-neo/platform/platform.h>
 #include <dsd-neo/platform/posix_compat.h>
+#include <dsd-neo/runtime/config.h>
 #include <dsd-neo/runtime/decode_clock.h>
 #include <errno.h>
 #include <inttypes.h>
@@ -3194,21 +3194,16 @@ dsd_tg_policy_append_group_file_row(const dsd_opts* opts, dsd_state* state, cons
     return (wf && rc == 0) ? 0 : -1;
 }
 
-static double
-tg_policy_get_env_ms_default(const char* name, double fallback_ms) {
-    char text[64];
-    const char* s = dsd_env_read(name, text, sizeof text);
-    char* end = NULL;
-    double v = 0.0;
-    if (!s || s[0] == '\0') {
-        return fallback_ms;
-    }
-    errno = 0;
-    v = strtod(s, &end);
-    if (errno != 0 || end == s || v < 0.0) {
-        return fallback_ms;
-    }
-    return v;
+/* The preemption dwell and cooldown in seconds, from the runtime config (DSD_NEO_TG_PREEMPT_MIN_DWELL_MS,
+   DSD_NEO_TG_PREEMPT_COOLDOWN_MS): parsed and checked there, in a translation unit with IEEE semantics, since this one
+   is built with fast-math, where a finite check of a strtod result folds away (issue #1037). */
+static void
+tg_policy_preempt_timing(double* min_dwell_s, double* cooldown_s) {
+    const dsdneoRuntimeConfig* cfg = dsd_neo_get_config();
+    const double dwell_ms = (cfg && cfg->tg_preempt_min_dwell_ms_is_set) ? cfg->tg_preempt_min_dwell_ms : 750.0;
+    const double cooldown_ms = (cfg && cfg->tg_preempt_cooldown_ms_is_set) ? cfg->tg_preempt_cooldown_ms : 1000.0;
+    *min_dwell_s = dwell_ms / 1000.0;
+    *cooldown_s = cooldown_ms / 1000.0;
 }
 
 static int
@@ -3352,9 +3347,9 @@ dsd_tg_policy_should_preempt(const dsd_opts* opts, const dsd_state* state,
     if (displaced_count == 0) {
         return 0;
     }
-    /* Read only for a preempt that would displace a call: the store takes a lock (#782). */
-    const double min_dwell_s = tg_policy_get_env_ms_default("DSD_NEO_TG_PREEMPT_MIN_DWELL_MS", 750.0) / 1000.0;
-    const double cooldown_s = tg_policy_get_env_ms_default("DSD_NEO_TG_PREEMPT_COOLDOWN_MS", 1000.0) / 1000.0;
+    double min_dwell_s = 0.0;
+    double cooldown_s = 0.0;
+    tg_policy_preempt_timing(&min_dwell_s, &cooldown_s);
     if (now_mono_s - ctx->active.last_global_preempt_mono_s < cooldown_s) {
         return 0;
     }

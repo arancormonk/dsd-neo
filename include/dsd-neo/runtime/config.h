@@ -180,6 +180,13 @@ typedef struct dsdneoRuntimeConfig {
     /* Input processing knobs */
     double input_warn_db;
 
+    /* Talkgroup preemption (DSD_NEO_TG_PREEMPT_MIN_DWELL_MS, DSD_NEO_TG_PREEMPT_COOLDOWN_MS): a finite value of 0 ms or
+       more, strtod's syntax; a refused one leaves the default (750 ms, 1000 ms) and _is_set 0 (issue #1037). */
+    double tg_preempt_min_dwell_ms;
+    double tg_preempt_cooldown_ms;
+    int tg_preempt_min_dwell_ms_is_set;
+    int tg_preempt_cooldown_ms_is_set;
+
     /* Supervisory tuner autogain knobs */
     double tuner_autogain_seed_db;
     double tuner_autogain_spec_snr_db;
@@ -288,12 +295,16 @@ typedef struct dsdneoRuntimeConfig {
 
     /* DMR TIII tools (one-shot LCN calculator) */
     int dmr_t3_calc_csv_is_set;
+    /* DSD_NEO_DMR_T3_CALC_CSV of 1024 bytes or more: dmr_t3_calc_csv is left empty and the calculator it selects is
+       refused, never run on the path cut short (issue #1037). */
+    int dmr_t3_calc_csv_too_long;
     int dmr_t3_step_hz_is_set;
     int dmr_t3_cc_freq_is_set;
     int dmr_t3_cc_lcn_is_set;
     int dmr_t3_start_lcn_is_set;
     /* Supplied (env or the --calc-* flag) but unusable: the matching *_is_set stays 0, and the calculator refuses
-       the run rather than print a map without that setting. */
+       the run rather than print a map without that setting. An LCN is 1..4094; a start LCN is checked even when an
+       anchor leaves it unused. */
     int dmr_t3_step_hz_invalid;
     int dmr_t3_cc_freq_invalid;
     int dmr_t3_cc_lcn_invalid;
@@ -345,6 +356,7 @@ typedef struct dsdneoRuntimeConfig {
     int rtl_testmode_is_set;
     int rtl_testmode_enable;
     int rtl_if_gains_is_set;
+    int rtl_if_gains_too_long; /* DSD_NEO_RTL_IF_GAINS was longer than rtl_if_gains holds: refused, not set */
     int rtl_verify_is_set;
     int rtl_verify_enable;
     int rtl_verify_attempts_is_set;
@@ -452,10 +464,37 @@ dsdneoRuntimeConfig;
 /**
  * @brief Parse environment variables and initialize the runtime configuration.
  *
- * Safe to call multiple times; the most recent call wins.
+ * Safe to call multiple times; the most recent call wins. A caller whose next step depends on what it just set uses
+ * dsd_neo_config_init_checked().
  *
  */
 void dsd_neo_config_init(void);
+
+/**
+ * @brief dsd_neo_config_init(), saying whether the configuration it read is the one now published.
+ *
+ * Refreshes run one at a time (each reads the whole environment and publishes it before the next starts), so a
+ * refresh that started earlier never replaces a later one's snapshot (issue #1037).
+ *
+ * @return 0 when the active snapshot holds what the environment says (the one already active, an earlier equal one,
+ *         or a new one); -1 when a new snapshot could not be allocated, or dsd_c_numeric_init() fails (no "C" locale,
+ *         or the calling thread does not round to nearest): the earlier snapshot stays active.
+ */
+int dsd_neo_config_init_checked(void);
+
+#ifdef DSD_NEO_TEST_HOOKS
+/* Fail the next @p count snapshot allocations (0 disarms). */
+void dsd_neo_config_test_fail_allocs(int count);
+/* Make the next @p count refreshes throw std::bad_alloc part-way through reading the environment (0 disarms). */
+void dsd_neo_config_test_build_throws(int count);
+/* The same, after @p skip refreshes that read without throwing. */
+void dsd_neo_config_test_build_throws_after(int skip, int count);
+/* Run @p fn(@p ctx) once, inside the next refresh, after it read the environment and before it publishes. */
+void dsd_neo_config_test_after_read(void (*fn)(void*), void* ctx);
+/* How many refreshes found the refresh lock held and waited for it, and how many entered the read it guards. */
+int dsd_neo_config_test_refresh_contended(void);
+int dsd_neo_config_test_reads_entered(void);
+#endif
 
 /* Get immutable pointer to current runtime config. */
 /**
@@ -1355,10 +1394,14 @@ const char* dsd_user_config_unholdable_key(const dsdneoUserConfig* cfg);
 /**
  * @brief Render a user config as INI to the given stream (stdout/stderr/file).
  *
+ * Nothing is written when a number in @p cfg has no text that reads back as the same double in the thread's rounding
+ * mode (or there is no "C" locale): an export without it would load back with the default (issue #1037).
+ *
  * @param cfg User config to render.
  * @param stream Output stream (stdout/stderr/file).
+ * @return 0, or -1 (logged) when nothing was written for that reason or an argument is NULL.
  */
-void dsd_user_config_render_ini(const dsdneoUserConfig* cfg, FILE* stream);
+int dsd_user_config_render_ini(const dsdneoUserConfig* cfg, FILE* stream);
 
 /**
  * @brief Render a commented config template with all options and defaults.

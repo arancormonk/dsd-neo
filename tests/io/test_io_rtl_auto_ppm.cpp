@@ -5,10 +5,14 @@
 
 #include <cmath>
 #include <cstdio>
+#include <dsd-neo/platform/env.h>
+#include <dsd-neo/runtime/config.h>
 #include <stdint.h>
 #include "dsd-neo/core/safe_api.h"
 #include "rtl_auto_ppm.h"
 #include "rtl_ppm_request.h"
+#include "rtl_stream_test_support.h"
+#include "test_env.h"
 
 using dsd::io::radio::rtl_auto_ppm_fsk_dc_est_to_cfo_hz;
 using dsd::io::radio::rtl_auto_ppm_select_estimate;
@@ -43,9 +47,11 @@ expect_int_eq(const char* label, int got, int want) {
     return 0;
 }
 
+/* A NaN on either side is never close (issue #1037: `fabs(got - want) > tol` was false for one). This file keeps IEEE
+   semantics (tests/CMakeLists.txt). */
 static int
 expect_double_close(const char* label, double got, double want, double tol) {
-    if (std::fabs(got - want) > tol) {
+    if (!(std::fabs(got - want) <= tol)) {
         DSD_FPRINTF(stderr, "FAIL: %s got=%.6f want=%.6f tol=%.6f\n", label, got, want, tol);
         return 1;
     }
@@ -784,9 +790,86 @@ test_disabled_update_needs_only_applied_setting(void) {
     return rc;
 }
 
+/* Issue #1037 D4 (B19): the controller's minimum SNR comes from the published runtime config alone, which takes 0..60
+   dB. Before, 50 reached the controller only through a float copy in the options (the variable's 0..40 refused it),
+   so whatever set the variable (the terminal, a host) and the controller could disagree. A carrier step at a gate SNR
+   below the published minimum is held; above it, it applies. */
+static int
+test_controller_snr_comes_from_the_runtime_config(void) {
+    int rc = 0;
+    /* The other auto-PPM settings at known values: an exported power floor above the inputs' -40 dB would hold the
+       step this test expects to apply, whatever the SNR. */
+    static const char* const exported[] = {"DSD_NEO_AUTO_PPM_SNR_DB", "DSD_NEO_AUTO_PPM_PWR_DB",
+                                           "DSD_NEO_AUTO_PPM_ZEROLOCK_PPM", "DSD_NEO_AUTO_PPM_ZEROLOCK_HZ",
+                                           "DSD_NEO_AUTO_PPM_FREEZE"};
+    for (const char* name : exported) {
+        (void)dsd_test_unsetenv(name);
+    }
+
+    static const struct {
+        const char* text;
+        double want;
+    } cases[] = {{"50", 50.0}, {"60", 60.0}, {"0", 0.0}, {"61", 6.0}, {"nan", 6.0}};
+
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
+        rc |= expect_true("set the SNR",
+                          dsd_env_set(DSD_ENV_LAYER_SESSION, "DSD_NEO_AUTO_PPM_SNR_DB", cases[i].text) == 0);
+        dsd_neo_config_init();
+        double snr = -1.0;
+        double pwr = 0.0;
+        double zppm = 0.0;
+        double zhz = 0.0;
+        rtl_stream_test_auto_ppm_config(&snr, &pwr, &zppm, &zhz);
+        char label[64];
+        DSD_SNPRINTF(label, sizeof label, "published SNR %s", cases[i].text);
+        rc |= expect_double_close(label, snr, cases[i].want, 1e-12);
+    }
+
+    dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
+    rc |= expect_true("set SNR 50", dsd_env_set(DSD_ENV_LAYER_SESSION, "DSD_NEO_AUTO_PPM_SNR_DB", "50") == 0);
+    rc |= expect_true("a permissive power floor",
+                      dsd_env_set(DSD_ENV_LAYER_SESSION, "DSD_NEO_AUTO_PPM_PWR_DB", "-120") == 0);
+    dsd_neo_config_init();
+    RtlAutoPpmConfig config = {};
+    rtl_stream_test_auto_ppm_config(&config.min_snr_db, &config.min_power_db, &config.zero_lock_ppm,
+                                    &config.zero_lock_hz);
+    const uint32_t freq_hz = 851000000U;
+    for (int above = 0; above < 2; above++) {
+        RtlAutoPpmController controller;
+        controller.reset(0, freq_hz);
+        RtlAutoPpmInputs in = make_inputs(0, 0, freq_hz, -8.0, RtlAutoPpmSource::CarrierTotal);
+        in.gate_snr_db = above ? 55.0 : 45.0;
+        in.spec_snr_db = in.gate_snr_db;
+        (void)controller.update(config, in);
+        in.now_ms = 4000;
+        const RtlAutoPpmUpdate update = controller.update(config, in);
+        rc |= expect_int_eq(above ? "a step above the published SNR applies" : "a step below the published SNR waits",
+                            update.apply_ppm, above);
+    }
+    dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
+    dsd_neo_config_init();
+    return rc;
+}
+
+/* The helper the assertions rest on: a NaN is never close. */
+static int
+test_expect_double_close_refuses_nan(void) {
+    const double nan_value = std::nan("");
+    DSD_FPRINTF(stderr, "(two expected FAIL lines follow)\n");
+    if (expect_double_close("nan got (expected to fail)", nan_value, 1.0, 1e9) == 0
+        || expect_double_close("nan want (expected to fail)", 1.0, nan_value, 1e9) == 0) {
+        DSD_FPRINTF(stderr, "FAIL: expect_double_close passed a NaN\n");
+        return 1;
+    }
+    return expect_double_close("finite", 1.0, 1.0, 0.0);
+}
+
 int
 main(void) {
     int rc = 0;
+    rc |= test_expect_double_close_refuses_nan();
+    rc |= test_controller_snr_comes_from_the_runtime_config();
     rc |= test_disabled_update_needs_only_applied_setting();
     rc |= test_select_estimate_accepts_large_finite_cqpsk_nco();
     rc |= test_select_estimate_rejects_nonfinite_cfo();

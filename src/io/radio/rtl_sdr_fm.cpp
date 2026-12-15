@@ -10708,6 +10708,9 @@ stream_open_parse_if_gain_tenth_db(const char* gain_text, int* gain_tenth_out) {
         return -1;
     }
     char gbuf[64];
+    if (strlen(gain_text) >= sizeof gbuf) {
+        return -1; /* refused, never cut: a cut "9.5000...e-1" reads as 9.5 dB (issue #1037) */
+    }
     DSD_SNPRINTF(gbuf, sizeof gbuf, "%s", gain_text);
     size_t gl = strlen(gbuf);
     if (gl >= 2 && (gbuf[gl - 1] == 'B' || gbuf[gl - 1] == 'b')) {
@@ -10848,6 +10851,10 @@ stream_open_apply_runtime_controls(const dsd_opts* opts, RadioSourceKind source_
     /* Offset tuning waits for the sample rate (controller_apply_initial_offset_tuning()). */
     stream_open_apply_xtal_control(cfg);
     stream_open_apply_testmode(cfg);
+    if (cfg->rtl_if_gains_too_long) {
+        LOG_WARN("WARNING: DSD_NEO_RTL_IF_GAINS is longer than %d bytes; no IF gain is set from it\n",
+                 (int)sizeof cfg->rtl_if_gains - 1);
+    }
     if (cfg->rtl_if_gains_is_set && cfg->rtl_if_gains[0] != '\0') {
         stream_open_apply_if_gains_config(rtl_device_handle, cfg->rtl_if_gains);
     }
@@ -11990,8 +11997,10 @@ auto_ppm_effective_enabled(const dsd_opts* opts) {
     return enabled;
 }
 
+/* The controller's settings, from the published runtime config alone (issue #1037 D4): --auto-ppm-snr and every other
+   writer set DSD_NEO_AUTO_PPM_SNR_DB, so they cannot disagree with what the controller uses. */
 static dsd::io::radio::RtlAutoPpmConfig
-auto_ppm_make_config(const dsd_opts* opts) {
+auto_ppm_make_config(void) {
     dsd::io::radio::RtlAutoPpmConfig config = {};
     const dsdneoRuntimeConfig* cfg = dsd_neo_get_config();
     if (cfg) {
@@ -12000,11 +12009,20 @@ auto_ppm_make_config(const dsd_opts* opts) {
         config.zero_lock_ppm = cfg->auto_ppm_zerolock_ppm;
         config.zero_lock_hz = static_cast<double>(cfg->auto_ppm_zerolock_hz);
     }
-    if (opts && opts->rtl_auto_ppm_snr_db > 0.0f && opts->rtl_auto_ppm_snr_db <= 60.0f) {
-        config.min_snr_db = static_cast<double>(opts->rtl_auto_ppm_snr_db);
-    }
     return config;
 }
+
+#if defined(DSD_NEO_ENABLE_INTERNAL_TEST_HOOKS)
+extern "C" void
+rtl_stream_test_auto_ppm_config(double* out_min_snr_db, double* out_min_power_db, double* out_zero_lock_ppm,
+                                double* out_zero_lock_hz) {
+    const dsd::io::radio::RtlAutoPpmConfig config = auto_ppm_make_config();
+    *out_min_snr_db = config.min_snr_db;
+    *out_min_power_db = config.min_power_db;
+    *out_zero_lock_ppm = config.zero_lock_ppm;
+    *out_zero_lock_hz = config.zero_lock_hz;
+}
+#endif
 
 static int
 auto_ppm_fsk_phase_cfo_hz(double* out_cfo_hz) {
@@ -12063,7 +12081,7 @@ auto_ppm_maybe_adjust(dsd_opts* opts, const dsd_state* state) {
        disable after training preserves the same status and re-enable behavior. */
     if (enabled) {
         const uint64_t now_ms = auto_ppm_now_ms();
-        config = auto_ppm_make_config(opts);
+        config = auto_ppm_make_config();
         dsd::io::radio::RtlAutoPpmSignalMetrics metrics = {};
         /* Decode-thread path (rtl_stream_read_live): use the published mirror. */
         metrics.cqpsk_enable = g_pub_cqpsk_enable.load(std::memory_order_relaxed);

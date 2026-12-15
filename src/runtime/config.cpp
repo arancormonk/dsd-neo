@@ -12,11 +12,13 @@
  */
 
 #include <atomic>
+#include <cfloat>
 #include <cmath>
 #include <dsd-neo/core/opts.h>
 #include <dsd-neo/core/parse.h>
 #include <dsd-neo/core/state.h>
 #include <dsd-neo/dsp/costas.h>
+#include <dsd-neo/platform/c_numeric.h>
 #include <dsd-neo/platform/env.h>
 #include <dsd-neo/platform/posix_compat.h>
 #include <dsd-neo/runtime/config.h>
@@ -24,6 +26,7 @@
 #include <limits.h>
 #include <limits>
 #include <mutex>
+#include <new>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -46,6 +49,10 @@ struct config_snapshot_node {
  * To avoid growth on repeated republishes of identical values, publishing
  * reuses any matching existing snapshot. */
 static std::mutex g_config_mu;
+/* One refresh at a time (issue #1037): a refresh reads the whole environment and then publishes what it read, so two
+   unserialised refreshes could publish in the other order, the later environment's snapshot replaced by the earlier
+   one. Taken outside g_config_mu; no caller holds the environment store's lock when it refreshes. */
+static std::mutex g_config_refresh_mu;
 static struct config_snapshot_node* g_config_head = NULL;
 static struct config_snapshot_node* g_config_tail = NULL;
 static std::atomic<const dsdneoRuntimeConfig*> g_config_active{NULL};
@@ -58,11 +65,19 @@ config_scalar_equals(const T& lhs, const T& rhs) {
 
 static inline bool
 config_scalar_equals(float lhs, float rhs) {
+    if ((dsd_double_kind_of(lhs, NULL) == DSD_DOUBLE_ZERO) != (dsd_double_kind_of(rhs, NULL) == DSD_DOUBLE_ZERO)) {
+        return false; /* zero and nonzero are different settings, as for doubles below */
+    }
     return std::fabs(lhs - rhs) <= std::numeric_limits<float>::epsilon() || (std::isnan(lhs) && std::isnan(rhs));
 }
 
 static inline bool
 config_scalar_equals(double lhs, double rhs) {
+    /* Zero and a nonzero value are different settings however small the value (issue #1037: a P25 error hold of
+       1e-20 enables it, 0 disables it); otherwise values closer than DBL_EPSILON are one setting. */
+    if ((dsd_double_kind_of(lhs, NULL) == DSD_DOUBLE_ZERO) != (dsd_double_kind_of(rhs, NULL) == DSD_DOUBLE_ZERO)) {
+        return false;
+    }
     return std::fabs(lhs - rhs) <= std::numeric_limits<double>::epsilon() || (std::isnan(lhs) && std::isnan(rhs));
 }
 
@@ -100,6 +115,10 @@ config_snapshot_equals_block_a(const dsdneoRuntimeConfig& lhs, const dsdneoRunti
     CONFIG_EQ_FIELD(p25_afc_status_gate_is_set);
     CONFIG_EQ_FIELD(p25_afc_status_gate_enable);
     CONFIG_EQ_FIELD(input_warn_db);
+    CONFIG_EQ_FIELD(tg_preempt_min_dwell_ms);
+    CONFIG_EQ_FIELD(tg_preempt_cooldown_ms);
+    CONFIG_EQ_FIELD(tg_preempt_min_dwell_ms_is_set);
+    CONFIG_EQ_FIELD(tg_preempt_cooldown_ms_is_set);
     CONFIG_EQ_FIELD(tuner_autogain_seed_db);
     CONFIG_EQ_FIELD(tuner_autogain_spec_snr_db);
     CONFIG_EQ_FIELD(tuner_autogain_inband_ratio);
@@ -182,6 +201,7 @@ config_snapshot_equals_block_b(const dsdneoRuntimeConfig& lhs, const dsdneoRunti
     CONFIG_EQ_FIELD(input_volume_multiplier);
     CONFIG_EQ_FIELD(input_warn_db_is_set);
     CONFIG_EQ_FIELD(dmr_t3_calc_csv_is_set);
+    CONFIG_EQ_FIELD(dmr_t3_calc_csv_too_long);
     CONFIG_EQ_FIELD(dmr_t3_step_hz_is_set);
     CONFIG_EQ_FIELD(dmr_t3_cc_freq_is_set);
     CONFIG_EQ_FIELD(dmr_t3_cc_lcn_is_set);
@@ -232,6 +252,7 @@ config_snapshot_equals_block_c(const dsdneoRuntimeConfig& lhs, const dsdneoRunti
     CONFIG_EQ_FIELD(rtl_testmode_is_set);
     CONFIG_EQ_FIELD(rtl_testmode_enable);
     CONFIG_EQ_FIELD(rtl_if_gains_is_set);
+    CONFIG_EQ_FIELD(rtl_if_gains_too_long);
     CONFIG_EQ_FIELD(rtl_verify_is_set);
     CONFIG_EQ_FIELD(rtl_verify_enable);
     CONFIG_EQ_FIELD(rtl_verify_attempts_is_set);
@@ -324,22 +345,97 @@ find_matching_snapshot_locked(const dsdneoRuntimeConfig& cfg) {
     return NULL;
 }
 
-static inline void
+#ifdef DSD_NEO_TEST_HOOKS
+static int g_config_test_failed_allocs;                /* allocations still to fail; guarded by g_config_mu */
+static void (*g_config_test_after_read)(void*) = NULL; /* guarded by g_config_refresh_mu */
+static int g_config_test_build_throws;                 /* refreshes whose read throws; guarded by g_config_refresh_mu */
+static int g_config_test_build_throws_skip;            /* refreshes that read before those; same guard */
+static void* g_config_test_after_read_ctx = NULL;
+
+extern "C" void
+dsd_neo_config_test_fail_allocs(int count) {
+    std::lock_guard<std::mutex> lk(g_config_mu);
+    g_config_test_failed_allocs = count;
+}
+
+extern "C" void
+dsd_neo_config_test_build_throws(int count) {
+    std::lock_guard<std::mutex> lk(g_config_refresh_mu);
+    g_config_test_build_throws = count;
+    g_config_test_build_throws_skip = 0;
+}
+
+extern "C" void
+dsd_neo_config_test_build_throws_after(int skip, int count) {
+    std::lock_guard<std::mutex> lk(g_config_refresh_mu);
+    g_config_test_build_throws = count;
+    g_config_test_build_throws_skip = skip;
+}
+
+/* Inside a refresh's read of the environment: throw as a dsd_env_value's string would when memory runs out. */
+static void
+config_test_maybe_throw(void) {
+    if (g_config_test_build_throws_skip > 0) {
+        g_config_test_build_throws_skip--;
+        return;
+    }
+    if (g_config_test_build_throws > 0) {
+        g_config_test_build_throws--;
+        throw std::bad_alloc();
+    }
+}
+
+extern "C" void
+dsd_neo_config_test_after_read(void (*fn)(void*), void* ctx) {
+    std::lock_guard<std::mutex> lk(g_config_refresh_mu);
+    g_config_test_after_read = fn;
+    g_config_test_after_read_ctx = ctx;
+}
+
+/* Refreshes that found the refresh lock taken (and waited for it), and refreshes that entered the read it guards. */
+static std::atomic<int> g_config_test_refresh_contended{0};
+static std::atomic<int> g_config_test_reads_entered{0};
+
+extern "C" int
+dsd_neo_config_test_refresh_contended(void) {
+    return g_config_test_refresh_contended.load();
+}
+
+extern "C" int
+dsd_neo_config_test_reads_entered(void) {
+    return g_config_test_reads_entered.load();
+}
+#endif
+
+static struct config_snapshot_node*
+config_snapshot_node_alloc_locked(void) {
+#ifdef DSD_NEO_TEST_HOOKS
+    if (g_config_test_failed_allocs > 0) {
+        g_config_test_failed_allocs--;
+        return NULL;
+    }
+#endif
+    return static_cast<struct config_snapshot_node*>(malloc(sizeof(struct config_snapshot_node)));
+}
+
+/* Make @p cfg the active snapshot: the active one when it is equal, an earlier one that is, or a new one. False when
+   a new one cannot be allocated: the earlier snapshot stays active. */
+static inline bool
 publish_config_locked(const dsdneoRuntimeConfig& cfg) {
     const dsdneoRuntimeConfig* active = g_config_active.load(std::memory_order_acquire);
     if (active && config_snapshot_equals(*active, cfg)) {
-        return;
+        return true;
     }
 
     struct config_snapshot_node* matched = find_matching_snapshot_locked(cfg);
     if (matched) {
         g_config_active.store(&matched->cfg, std::memory_order_release);
-        return;
+        return true;
     }
 
-    struct config_snapshot_node* node = static_cast<struct config_snapshot_node*>(malloc(sizeof(*node)));
+    struct config_snapshot_node* node = config_snapshot_node_alloc_locked();
     if (!node) {
-        return;
+        return false;
     }
     node->cfg = cfg;
     node->next = NULL;
@@ -351,6 +447,7 @@ publish_config_locked(const dsdneoRuntimeConfig& cfg) {
     }
     g_config_tail = node;
     g_config_active.store(&node->cfg, std::memory_order_release);
+    return true;
 }
 
 /**
@@ -463,23 +560,34 @@ env_parse_double_strict(const char* v, double* out) {
     }
     errno = 0;
     char* end = NULL;
-    double x = strtod(v, &end);
+    double x = dsd_strtod_c(v, &end); /* the "C" locale's '.', as the CLI writes its overrides */
     if (end == v || (end && *end != '\0') || errno == ERANGE) {
+        return 0;
+    }
+    /* Zero or normal, by the bits (issue #1037): every reader then compares a finite, normal value. */
+    const dsd_double_kind kind = dsd_double_kind_of(x, NULL);
+    if (kind != DSD_DOUBLE_ZERO && kind != DSD_DOUBLE_NORMAL) {
         return 0;
     }
     *out = x;
     return 1;
 }
 
+/* Whether @p x is zero or a normal double, read from its bits (dsd_double_kind_of()): NaN, an infinity and a subnormal
+   are refused, whatever floating-point mode the refresh runs in. A subnormal compares as zero under x86's
+   denormals-are-zero, so "-0x1p-1074" passed a "0 or more" range (issue #1037); a normal value compares exactly. */
+static bool
+env_double_is_zero_or_normal(double x) {
+    const dsd_double_kind kind = dsd_double_kind_of(x, NULL);
+    return kind == DSD_DOUBLE_ZERO || kind == DSD_DOUBLE_NORMAL;
+}
+
+/* A zero or normal double inside [min_val, max_val] (issue #1037 D8: NaN, which fails no ordered comparison, used to
+   pass the range test and reach the config with _is_set 1). */
 static int
 env_parse_double_range(const char* v, double min_val, double max_val, double* out) {
-    if (!env_is_set(v) || !out) {
-        return 0;
-    }
-    errno = 0;
-    char* end = NULL;
-    double x = strtod(v, &end);
-    if (end == v || (end && *end != '\0') || errno == ERANGE) {
+    double x = 0.0;
+    if (!env_parse_double_strict(v, &x) || !env_double_is_zero_or_normal(x)) {
         return 0;
     }
     if (x < min_val || x > max_val) {
@@ -546,6 +654,8 @@ config_init_defaults(dsdneoRuntimeConfig& c) {
 
     c.input_volume_multiplier = 1;
     c.input_warn_db = -40.0;
+    c.tg_preempt_min_dwell_ms = 750.0;
+    c.tg_preempt_cooldown_ms = 1000.0;
 
     c.dmr_t3_step_hz = 0;
     c.dmr_t3_cc_freq_hz = 0;
@@ -831,11 +941,21 @@ config_init_input_and_dmr_t3(dsdneoRuntimeConfig& c) {
     const char* iw = iw_value.c_str();
     c.input_warn_db_is_set = env_parse_double_range(iw, -200.0, 0.0, &c.input_warn_db);
 
+    /* Talkgroup preemption: milliseconds, strtod's syntax (2.5e3, 1.5), 0 or more, no ceiling. Parsed here, where IEEE
+       semantics hold, rather than in the fast-math policy code, where a finite check of a strtod result folds away. */
+    const dsd_env_value tgd_value("DSD_NEO_TG_PREEMPT_MIN_DWELL_MS");
+    c.tg_preempt_min_dwell_ms_is_set =
+        env_parse_double_range(tgd_value.c_str(), 0.0, DBL_MAX, &c.tg_preempt_min_dwell_ms);
+    const dsd_env_value tgc_value("DSD_NEO_TG_PREEMPT_COOLDOWN_MS");
+    c.tg_preempt_cooldown_ms_is_set =
+        env_parse_double_range(tgc_value.c_str(), 0.0, DBL_MAX, &c.tg_preempt_cooldown_ms);
+
     /* DMR TIII tools (one-shot LCN calculator) */
     const dsd_env_value t3csv_value("DSD_NEO_DMR_T3_CALC_CSV");
     const char* t3csv = t3csv_value.c_str();
     c.dmr_t3_calc_csv_is_set = env_is_set(t3csv);
-    env_copy_str(c.dmr_t3_calc_csv, sizeof c.dmr_t3_calc_csv, t3csv);
+    c.dmr_t3_calc_csv_too_long = c.dmr_t3_calc_csv_is_set && strlen(t3csv) >= sizeof c.dmr_t3_calc_csv;
+    env_copy_str(c.dmr_t3_calc_csv, sizeof c.dmr_t3_calc_csv, c.dmr_t3_calc_csv_too_long ? NULL : t3csv);
 
     const dsd_env_value t3step_value("DSD_NEO_DMR_T3_STEP_HZ");
     const char* t3step = t3step_value.c_str();
@@ -844,12 +964,12 @@ config_init_input_and_dmr_t3(dsdneoRuntimeConfig& c) {
 
     const dsd_env_value t3ccl_value("DSD_NEO_DMR_T3_CC_LCN");
     const char* t3ccl = t3ccl_value.c_str();
-    c.dmr_t3_cc_lcn_is_set = env_parse_long_range(t3ccl, 1, 1000000000L, &c.dmr_t3_cc_lcn);
+    c.dmr_t3_cc_lcn_is_set = env_parse_long_range(t3ccl, 1, 4094, &c.dmr_t3_cc_lcn);
     c.dmr_t3_cc_lcn_invalid = env_is_set(t3ccl) && !c.dmr_t3_cc_lcn_is_set;
 
     const dsd_env_value t3start_value("DSD_NEO_DMR_T3_START_LCN");
     const char* t3start = t3start_value.c_str();
-    c.dmr_t3_start_lcn_is_set = env_parse_long_range(t3start, 1, 1000000000L, &c.dmr_t3_start_lcn);
+    c.dmr_t3_start_lcn_is_set = env_parse_long_range(t3start, 1, 4094, &c.dmr_t3_start_lcn);
     c.dmr_t3_start_lcn_invalid = env_is_set(t3start) && !c.dmr_t3_start_lcn_is_set;
 
     const dsd_env_value t3ccf_value("DSD_NEO_DMR_T3_CC_FREQ");
@@ -1006,8 +1126,10 @@ static void
 config_init_rtl_if_gains_and_tuner_bw(dsdneoRuntimeConfig& c) {
     const dsd_env_value rig_value("DSD_NEO_RTL_IF_GAINS");
     const char* rig = rig_value.c_str();
-    c.rtl_if_gains_is_set = env_is_set(rig);
-    env_copy_str(c.rtl_if_gains, sizeof c.rtl_if_gains, rig);
+    /* A value longer than the copy holds is refused, never cut: a cut stage could read as another gain (issue #1037). */
+    c.rtl_if_gains_too_long = env_is_set(rig) && strlen(rig) >= sizeof c.rtl_if_gains ? 1 : 0;
+    c.rtl_if_gains_is_set = env_is_set(rig) && !c.rtl_if_gains_too_long ? 1 : 0;
+    env_copy_str(c.rtl_if_gains, sizeof c.rtl_if_gains, c.rtl_if_gains_too_long ? NULL : rig);
 
     const dsd_env_value rv_value("DSD_NEO_RTL_VERIFY");
     const char* rv = rv_value.c_str();
@@ -1088,14 +1210,14 @@ config_init_auto_ppm(dsdneoRuntimeConfig& c) {
 
     const dsd_env_value apsnr_value("DSD_NEO_AUTO_PPM_SNR_DB");
     const char* apsnr = apsnr_value.c_str();
-    c.auto_ppm_snr_db_is_set = env_parse_double_range(apsnr, 0.0, 40.0, &c.auto_ppm_snr_db);
+    c.auto_ppm_snr_db_is_set = env_parse_double_range(apsnr, 0.0, 60.0, &c.auto_ppm_snr_db);
 
     const dsd_env_value apwr_value("DSD_NEO_AUTO_PPM_PWR_DB");
     const char* apwr = apwr_value.c_str();
     c.auto_ppm_pwr_db_is_set = 0;
     if (env_is_set(apwr)) {
         double v = 0.0;
-        if (env_parse_double_strict(apwr, &v) && v <= 0.0) {
+        if (env_parse_double_strict(apwr, &v) && env_double_is_zero_or_normal(v) && v <= 0.0) {
             c.auto_ppm_pwr_db = v;
             c.auto_ppm_pwr_db_is_set = 1;
         }
@@ -1144,20 +1266,13 @@ config_init_costas(dsdneoRuntimeConfig& c) {
     const char* cbw = cbw_value.c_str();
     const dsd_env_value cdp_value("DSD_NEO_COSTAS_DAMPING");
     const char* cdp = cdp_value.c_str();
-    c.costas_bw_is_set = env_is_set(cbw);
-    c.costas_damping_is_set = env_is_set(cdp);
-    if (c.costas_bw_is_set) {
-        double v = 0.0;
-        c.costas_loop_bw = env_parse_double_strict(cbw, &v) ? v : 0.0;
-    } else {
-        c.costas_loop_bw = dsd_neo_costas_default_loop_bw();
-    }
-    if (c.costas_damping_is_set) {
-        double v = 0.0;
-        c.costas_damping = env_parse_double_strict(cdp, &v) ? v : 0.0;
-    } else {
-        c.costas_damping = dsd_neo_costas_default_damping();
-    }
+    /* Set only by a number the reader takes: a refused one (nan, inf, junk) keeps the default, as every other numeric
+       environment reader does (issue #1037), never an explicit 0. */
+    double v = 0.0;
+    c.costas_bw_is_set = env_parse_double_strict(cbw, &v) ? 1 : 0;
+    c.costas_loop_bw = c.costas_bw_is_set ? v : dsd_neo_costas_default_loop_bw();
+    c.costas_damping_is_set = env_parse_double_strict(cdp, &v) ? 1 : 0;
+    c.costas_damping = c.costas_damping_is_set ? v : dsd_neo_costas_default_damping();
 }
 
 static void
@@ -1361,14 +1476,10 @@ config_init_iq_and_channel_lpf(dsdneoRuntimeConfig& c) {
     }
 }
 
-/**
- * @brief Parse environment variables and initialize the runtime configuration.
- *
- * @note Safe to call multiple times; the most recent call wins.
- */
-void
-dsd_neo_config_init(void) {
-    dsdneoRuntimeConfig c{};
+/* Read every setting the environment holds into @p c. It throws what a dsd_env_value's string throws when memory
+   runs out. */
+static void
+config_read_environment(dsdneoRuntimeConfig& c) {
     config_init_defaults(c);
     config_init_paths_and_cache(c);
     config_init_realtime_and_cpu(c);
@@ -1377,6 +1488,9 @@ dsd_neo_config_init(void) {
     config_init_dmr_and_p25(c);
     config_init_p25_follower_and_soft(c);
     config_init_input_and_dmr_t3(c);
+#ifdef DSD_NEO_TEST_HOOKS
+    config_test_maybe_throw();
+#endif
     config_init_tcp_and_rigctl(c);
     config_init_rtl_and_tuner(c);
     config_init_tuner_autogain(c);
@@ -1387,11 +1501,59 @@ dsd_neo_config_init(void) {
     config_init_frontend_and_retune(c);
     config_init_tcpin_window_pdu_snr(c);
     config_init_iq_and_channel_lpf(c);
+}
 
-    {
-        std::lock_guard<std::mutex> lk(g_config_mu);
-        publish_config_locked(c);
+/**
+ * @brief Parse environment variables and publish the runtime configuration, saying whether it was published.
+ *
+ * @note Safe to call multiple times from any thread; refreshes run one at a time, so the last to start wins.
+ */
+int
+dsd_neo_config_init_checked(void) {
+    /* Every number is read in the "C" locale and round-to-nearest: without them a valid setting would read as
+       malformed and its default be published in its place (issue #1037). */
+    if (dsd_c_numeric_init() != 0) {
+        return -1;
     }
+#ifdef DSD_NEO_TEST_HOOKS
+    /* As the lock_guard below, counting a refresh that had to wait for an earlier one (a test's proof that it did). */
+    std::unique_lock<std::mutex> refresh(g_config_refresh_mu, std::try_to_lock);
+    if (!refresh.owns_lock()) {
+        g_config_test_refresh_contended.fetch_add(1);
+        refresh.lock();
+    }
+    g_config_test_reads_entered.fetch_add(1);
+#else
+    std::lock_guard<std::mutex> refresh(g_config_refresh_mu);
+#endif
+    dsdneoRuntimeConfig c{};
+    /* A read that runs out of memory is a refresh that could not publish: the active snapshot stays, and a C caller
+       is told rather than reached by an exception. */
+    try {
+        config_read_environment(c);
+    } catch (const std::bad_alloc&) {
+        return -1;
+    }
+#ifdef DSD_NEO_TEST_HOOKS
+    if (g_config_test_after_read != NULL) {
+        void (*after_read)(void*) = g_config_test_after_read;
+        g_config_test_after_read = NULL;
+        after_read(g_config_test_after_read_ctx);
+    }
+#endif
+
+    std::lock_guard<std::mutex> lk(g_config_mu);
+    return publish_config_locked(c) ? 0 : -1;
+}
+
+/**
+ * @brief Parse environment variables and initialize the runtime configuration.
+ *
+ * @note Safe to call multiple times; the most recent call wins.
+ */
+void
+dsd_neo_config_init(void) {
+    (void)dsd_neo_config_init_checked();
 }
 
 /**

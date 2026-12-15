@@ -14,6 +14,7 @@
 #include <dsd-neo/core/safe_api.h>
 #include <dsd-neo/core/state.h>
 #include <dsd-neo/core/state_fwd.h>
+#include <dsd-neo/platform/c_numeric.h>
 #include <dsd-neo/platform/fp_opaque.h>
 #include <dsd-neo/platform/posix_compat.h>
 #include <dsd-neo/runtime/analog_channel.h>
@@ -214,10 +215,11 @@ squelch_parse_level(const char* start, size_t len, dsd_squelch_setting* out, cha
         DSD_MEMCPY(number, start, len);
         number[len] = '\0';
         errno = 0;
-        value = strtod(number, &end);
+        value = dsd_strtod_c(number, &end); /* the "C" locale's '.', whatever the host's (issue #1037) */
     }
-    if (len >= sizeof number || errno != 0 || !end || end == number || *end != '\0'
-        || !isfinite(dsd_fp_opaque_d(value))) {
+    /* A subnormal is refused by its bits before any comparison with 0, which denormals-are-zero changes (issue #1037). */
+    if (len >= sizeof number || errno != 0 || !end || end == number || *end != '\0' || !isfinite(dsd_fp_opaque_d(value))
+        || dsd_double_kind_of(value, NULL) == DSD_DOUBLE_SUBNORMAL) {
         return squelch_reason(err, err_size,
                               "expected off, a level in dB (negative), a linear power, auto[+N] or noise[+N]");
     }
@@ -287,8 +289,12 @@ dsd_squelch_setting_format(const dsd_squelch_setting* s, char* out, size_t out_s
     if (db < -120.0) {
         db = -120.0;
     }
-    char num[32];
-    (void)dsd_number_text(num, sizeof num, db, 0, 1, 0);
+    /* The "C" locale's '.', as the squelch parser reads it back (issue #1037), without a negative zero. */
+    char num[400];
+    if (dsd_format_fixed_c(num, sizeof num, 1, db) < 0) {
+        num[0] = '\0';
+    }
+    (void)dsd_number_text_drop_negative_zero(num, 0);
     DSD_SNPRINTF(out, out_size, "%s dB", num);
     return 0;
 }

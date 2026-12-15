@@ -11,14 +11,14 @@
 #include "menu_env.h"
 #include <dsd-neo/app_control/commands.h>
 #include <dsd-neo/core/parse.h>
+#include <dsd-neo/platform/c_numeric.h>
 #include <dsd-neo/platform/env.h>
 #include <dsd-neo/runtime/config.h>
 #include <dsd-neo/runtime/log.h>
-#include <float.h> // IWYU pragma: keep
+#include <errno.h>
 #include <limits.h>
+#include <stddef.h>
 #include "dsd-neo/core/safe_api.h"
-
-// IWYU pragma: no_include <__float_float.h>
 
 static int
 parse_int_with_default(const char* text, int defv) {
@@ -37,8 +37,12 @@ parse_double_with_default(const char* text, double defv) {
     if (!text || *text == '\0') {
         return defv;
     }
-    double value = 0.0;
-    if (dsd_parse_double_strict(text, -DBL_MAX, DBL_MAX, &value) != 0) {
+    /* The "C" locale's '.', as the runtime reads its overrides (issue #1037); the whole text, zero or normal. */
+    char* end = NULL;
+    errno = 0;
+    const double value = dsd_strtod_c(text, &end);
+    const dsd_double_kind kind = dsd_double_kind_of(value, NULL);
+    if (errno != 0 || end == text || *end != '\0' || (kind != DSD_DOUBLE_ZERO && kind != DSD_DOUBLE_NORMAL)) {
         return 0.0;
     }
     return value;
@@ -70,8 +74,11 @@ env_set_int(const char* name, int v) {
 void
 env_set_double(const char* name, double v) {
     char buf[64];
-    // limit precision just for display sanity
-    DSD_SNPRINTF(buf, sizeof buf, "%.6g", v);
+    /* The text the runtime reads back as @p v, in the "C" locale whatever the host's (issue #1037). */
+    if (dsd_format_double_round_trip_c(buf, sizeof buf, v) < 0) {
+        LOG_WARN("Could not set %s: the value cannot be written as a number here\n", name);
+        return;
+    }
     if (dsd_env_set(DSD_ENV_LAYER_SESSION, name, buf) != 0) {
         LOG_WARN("Could not set %s: too many variables changed\n", name);
     }

@@ -18,6 +18,7 @@
 #include <dsd-neo/core/talkgroup_policy.h>
 #include <dsd-neo/platform/file_compat.h>
 #include <dsd-neo/platform/posix_compat.h>
+#include <dsd-neo/runtime/config.h>
 #include <dsd-neo/runtime/decode_clock.h>
 #include <dsd-neo/runtime/log.h>
 #include <dsd-neo/runtime/scan_options.h>
@@ -1044,6 +1045,7 @@ test_preemption_same_call_by_class(void) {
     }
     (void)dsd_test_setenv("DSD_NEO_TG_PREEMPT_MIN_DWELL_MS", "500", 1);
     (void)dsd_test_setenv("DSD_NEO_TG_PREEMPT_COOLDOWN_MS", "1000", 1);
+    dsd_neo_config_init(); /* the policy reads both from the runtime config */
     for (int held_private = 0; held_private < 2; held_private++) {
         for (int slot = -1; slot <= 0; slot++) {
             rc |= expect_true("clear before class case", dsd_tg_policy_clear_active_call(st, -1) == 0);
@@ -1068,6 +1070,7 @@ test_preemption_same_call_by_class(void) {
     }
     (void)dsd_test_unsetenv("DSD_NEO_TG_PREEMPT_MIN_DWELL_MS");
     (void)dsd_test_unsetenv("DSD_NEO_TG_PREEMPT_COOLDOWN_MS");
+    dsd_neo_config_init(); /* the policy reads both from the runtime config */
     free_test_state(st);
     free(opts);
     return rc;
@@ -1089,6 +1092,7 @@ test_route_equality_zero_channels_use_freq(void) {
     }
     (void)dsd_test_setenv("DSD_NEO_TG_PREEMPT_MIN_DWELL_MS", "500", 1);
     (void)dsd_test_setenv("DSD_NEO_TG_PREEMPT_COOLDOWN_MS", "1000", 1);
+    dsd_neo_config_init(); /* the policy reads both from the runtime config */
 
     static const struct {
         int held_channel;
@@ -1125,6 +1129,7 @@ test_route_equality_zero_channels_use_freq(void) {
     }
     (void)dsd_test_unsetenv("DSD_NEO_TG_PREEMPT_MIN_DWELL_MS");
     (void)dsd_test_unsetenv("DSD_NEO_TG_PREEMPT_COOLDOWN_MS");
+    dsd_neo_config_init(); /* the policy reads both from the runtime config */
     free_test_state(st);
     free(opts);
     return rc;
@@ -1154,6 +1159,7 @@ test_preemption_helpers(void) {
      */
     (void)dsd_test_setenv("DSD_NEO_TG_PREEMPT_MIN_DWELL_MS", "500", 1);
     (void)dsd_test_setenv("DSD_NEO_TG_PREEMPT_COOLDOWN_MS", "1000", 1);
+    dsd_neo_config_init(); /* the policy reads both from the runtime config */
     opts->trunk_tune_group_calls = 1;
     opts->trunk_tune_private_calls = 1;
     opts->trunk_tune_data_calls = 1;
@@ -1262,6 +1268,7 @@ test_preemption_helpers(void) {
 
     (void)dsd_test_unsetenv("DSD_NEO_TG_PREEMPT_MIN_DWELL_MS");
     (void)dsd_test_unsetenv("DSD_NEO_TG_PREEMPT_COOLDOWN_MS");
+    dsd_neo_config_init(); /* the policy reads both from the runtime config */
     free_test_state(st);
     free(opts);
     return rc;
@@ -1493,6 +1500,7 @@ test_followed_call_bookkeeping(void) {
     }
     (void)dsd_test_setenv("DSD_NEO_TG_PREEMPT_MIN_DWELL_MS", "750", 1);
     (void)dsd_test_setenv("DSD_NEO_TG_PREEMPT_COOLDOWN_MS", "1000", 1);
+    dsd_neo_config_init(); /* the policy reads both from the runtime config */
 
     init_route(&held, 100, 1, 851000000L, 10, -1, 0);
     init_decision(&held_dec, 100, 1, 50, 1, 1);
@@ -1582,8 +1590,104 @@ test_followed_call_bookkeeping(void) {
 
     (void)dsd_test_setenv("DSD_NEO_TG_PREEMPT_MIN_DWELL_MS", "0", 1);
     (void)dsd_test_setenv("DSD_NEO_TG_PREEMPT_COOLDOWN_MS", "0", 1);
+    dsd_neo_config_init(); /* the policy reads both from the runtime config */
     free_test_state(st);
     free(opts);
+    return rc;
+}
+
+/* Issue #1037 D8 (B15): the preemption dwell and cooldown refuse a non-finite or trailing-text value and use their
+   defaults (750 ms, 1000 ms), as "junk" always did; fractional and scientific values still read. Before, an infinite
+   dwell blocked every preemption, a NaN cooldown never held, and "10junk" read as 10 ms. Each row is an otherwise
+   eligible displacement: a held call followed from 0 s, a preempting candidate of higher priority. */
+static int
+test_preempt_env_refuses_non_finite(void) {
+    static const struct {
+        const char* dwell;
+        const char* cooldown;
+        double now_s;
+        int want;
+    } dwell_cases[] = {
+        {"inf", "0", 1.0, 1}, /* 750 ms have passed */
+        {"inf", "0", 0.5, 0}, /* 750 ms have not */
+        {"nan", "0", 0.5, 0},   {"10junk", "0", 0.5, 0},
+        {"-1", "0", 0.5, 0},    {"2.5e3", "0", 1.0, 0}, /* 2.5 s, as written */
+        {"2.5e3", "0", 3.0, 1}, {"1.5", "0", 0.5, 1},   /* 1.5 ms */
+    };
+
+    int rc = 0;
+    for (size_t i = 0; i < sizeof dwell_cases / sizeof dwell_cases[0]; i++) {
+        dsd_state* st = (dsd_state*)calloc(1, sizeof(*st));
+        dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(*opts));
+        if (!st || !opts) {
+            free_test_state(st);
+            free(opts);
+            return 1;
+        }
+        (void)dsd_test_setenv("DSD_NEO_TG_PREEMPT_MIN_DWELL_MS", dwell_cases[i].dwell, 1);
+        (void)dsd_test_setenv("DSD_NEO_TG_PREEMPT_COOLDOWN_MS", dwell_cases[i].cooldown, 1);
+        dsd_neo_config_init(); /* the policy reads both from the runtime config */
+        dsd_tg_policy_call_route held;
+        dsd_tg_policy_call_route cand;
+        dsd_tg_policy_decision held_dec;
+        dsd_tg_policy_decision cand_dec;
+        init_route(&held, 100, 1, 851000000L, 10, -1, 0);
+        init_decision(&held_dec, 100, 1, 50, 1, 1);
+        init_route(&cand, 200, 2, 852000000L, 20, -1, 1);
+        init_decision(&cand_dec, 200, 2, 60, 1, 1);
+        (void)dsd_tg_policy_describe_followed_call(st, &held, &held_dec, 0.0, dwell_cases[i].now_s);
+        const int got = dsd_tg_policy_should_preempt(opts, st, &cand, &cand_dec, dwell_cases[i].now_s);
+        if (got != dwell_cases[i].want) {
+            DSD_FPRINTF(stderr, "FAIL: dwell %s at %.1f s: preempt %d, want %d\n", dwell_cases[i].dwell,
+                        dwell_cases[i].now_s, got, dwell_cases[i].want);
+            rc = 1;
+        }
+        free_test_state(st);
+        free(opts);
+    }
+
+    /* The cooldown after a committed takeover at 11 s: a refused value means the 1000 ms default. */
+    static const struct {
+        const char* cooldown;
+        double now_s;
+        int want;
+    } cooldown_cases[] = {
+        {"nan", 11.8, 0}, {"nan", 12.1, 1}, {"inf", 12.1, 1}, {"5junk", 11.8, 0}, {"1e2", 11.2, 1}, {"1e2", 11.05, 0},
+    };
+
+    for (size_t i = 0; i < sizeof cooldown_cases / sizeof cooldown_cases[0]; i++) {
+        dsd_state* st = (dsd_state*)calloc(1, sizeof(*st));
+        dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(*opts));
+        if (!st || !opts) {
+            free_test_state(st);
+            free(opts);
+            return 1;
+        }
+        (void)dsd_test_setenv("DSD_NEO_TG_PREEMPT_MIN_DWELL_MS", "0", 1);
+        (void)dsd_test_setenv("DSD_NEO_TG_PREEMPT_COOLDOWN_MS", cooldown_cases[i].cooldown, 1);
+        dsd_neo_config_init(); /* the policy reads both from the runtime config */
+        dsd_tg_policy_call_route cand;
+        dsd_tg_policy_call_route third;
+        dsd_tg_policy_decision cand_dec;
+        dsd_tg_policy_decision third_dec;
+        init_route(&cand, 200, 2, 852000000L, 20, -1, 1);
+        init_decision(&cand_dec, 200, 2, 60, 1, 1);
+        init_route(&third, 300, 3, 853000000L, 30, -1, 1);
+        init_decision(&third_dec, 300, 3, 90, 1, 1);
+        (void)dsd_tg_policy_note_active_call(st, &cand, &cand_dec, 11.0);
+        (void)dsd_tg_policy_commit_preemption(st, 11.0);
+        const int got = dsd_tg_policy_should_preempt(opts, st, &third, &third_dec, cooldown_cases[i].now_s);
+        if (got != cooldown_cases[i].want) {
+            DSD_FPRINTF(stderr, "FAIL: cooldown %s at %.2f s: preempt %d, want %d\n", cooldown_cases[i].cooldown,
+                        cooldown_cases[i].now_s, got, cooldown_cases[i].want);
+            rc = 1;
+        }
+        free_test_state(st);
+        free(opts);
+    }
+    (void)dsd_test_unsetenv("DSD_NEO_TG_PREEMPT_MIN_DWELL_MS");
+    (void)dsd_test_unsetenv("DSD_NEO_TG_PREEMPT_COOLDOWN_MS");
+    dsd_neo_config_init(); /* the policy reads both from the runtime config */
     return rc;
 }
 
@@ -3456,6 +3560,7 @@ test_priority_refresh_pattern_and_unknown(void) {
     opts.trunk_tune_private_calls = 1;
     (void)dsd_test_setenv("DSD_NEO_TG_PREEMPT_MIN_DWELL_MS", "750", 1);
     (void)dsd_test_setenv("DSD_NEO_TG_PREEMPT_COOLDOWN_MS", "1000", 1);
+    dsd_neo_config_init(); /* the policy reads both from the runtime config */
     rc |= expect_true("pattern row", add_pattern_row(st, "12*", "A", "Twelve") == 0);
     dsd_tg_policy_call_route active, candidate;
     init_route(&active, 1234, 1, 851000000L, 1, 0, 0);
@@ -3508,6 +3613,7 @@ test_priority_refresh_pattern_and_unknown(void) {
                       dsd_tg_policy_should_preempt(&opts, st, &candidate, &competing, 23.0));
     (void)dsd_test_unsetenv("DSD_NEO_TG_PREEMPT_MIN_DWELL_MS");
     (void)dsd_test_unsetenv("DSD_NEO_TG_PREEMPT_COOLDOWN_MS");
+    dsd_neo_config_init(); /* the policy reads both from the runtime config */
     free_test_state(st);
     return rc;
 }
@@ -3529,6 +3635,7 @@ test_private_refresh_keeps_reception_scope(void) {
     opts.trunk_tune_private_calls = 1;
     (void)dsd_test_setenv("DSD_NEO_TG_PREEMPT_MIN_DWELL_MS", "750", 1);
     (void)dsd_test_setenv("DSD_NEO_TG_PREEMPT_COOLDOWN_MS", "1000", 1);
+    dsd_neo_config_init(); /* the policy reads both from the runtime config */
     dsd_rxid_note_p25_network(st, 0xBEE00U, 0x123U);
     rc |= expect_true("source row", add_exact_row(st, 1001, "A", "Source") == 0);
     dsd_tg_policy_entry values;
@@ -3562,6 +3669,7 @@ test_private_refresh_keeps_reception_scope(void) {
                       !dsd_tg_policy_should_preempt(&opts, st, &candidate, &competing, 13.0));
     (void)dsd_test_unsetenv("DSD_NEO_TG_PREEMPT_MIN_DWELL_MS");
     (void)dsd_test_unsetenv("DSD_NEO_TG_PREEMPT_COOLDOWN_MS");
+    dsd_neo_config_init(); /* the policy reads both from the runtime config */
     free_test_state(st);
     return rc;
 }
@@ -4515,6 +4623,7 @@ test_hold_matches_rule(void) {
 int
 main(void) {
     int rc = 0;
+    rc |= test_preempt_env_refuses_non_finite();
     rc |= test_learn_exact();
     rc |= test_hold_matches_rule();
     rc |= test_snapshot_chain_identity();

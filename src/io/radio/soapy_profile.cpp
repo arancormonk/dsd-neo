@@ -15,6 +15,7 @@
 #include <iterator>
 #include <limits.h>
 #include <limits>
+#include <locale>
 #include <sstream>
 #include <utility>
 
@@ -133,6 +134,7 @@ set_error(std::string* out_error, const std::string& text) {
 std::string
 range_text(const SoapyRange& range) {
     std::ostringstream out;
+    out.imbue(std::locale::classic()); /* the '.' the setting parser reads, whatever the global locale (issue #1037) */
     out << '[' << range.minimum << ", " << range.maximum << ']';
     return out.str();
 }
@@ -159,6 +161,15 @@ parse_finite_double(const std::string& value, double* out) {
     *out = parsed;
     return true;
 }
+
+} // namespace
+
+bool
+soapy_parse_gain_db(const std::string& value, double* out) {
+    return parse_finite_double(value, out);
+}
+
+namespace {
 
 const SoapyProfile k_profiles[] = {
     {SoapyProfileId::Auto, "auto", "auto", 0.0, nullptr, 0.0},

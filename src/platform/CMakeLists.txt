@@ -47,6 +47,7 @@ target_sources(
     dsd-neo_platform
     PRIVATE
         audio_concealment.c
+        c_numeric.cpp
         env.c
         input_backlog.c
         nonce.c
@@ -55,6 +56,22 @@ target_sources(
         ${PROJECT_SOURCE_DIR}/src/io/radio/tcp_quality_metrics.cpp
         ${PROJECT_SOURCE_DIR}/src/runtime/input_ring_watermark.cpp
 )
+
+# The "C"-locale number bridge (c_numeric.cpp) returns what strtod() read, NaN and
+# infinity included, to readers that refuse them (config.cpp, the CLI value pass).
+# Built with fast-math, an LTO build carries its "never NaN or infinite" result
+# into those precise readers and folds their checks away (issue #1037).
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    set_source_files_properties(
+        c_numeric.cpp
+        PROPERTIES COMPILE_OPTIONS "-fno-fast-math"
+    )
+elseif(MSVC)
+    set_source_files_properties(
+        c_numeric.cpp
+        PROPERTIES COMPILE_OPTIONS "/fp:precise"
+    )
+endif()
 
 # Audio backend sources
 if(DSD_AUDIO_BACKEND STREQUAL "portaudio")

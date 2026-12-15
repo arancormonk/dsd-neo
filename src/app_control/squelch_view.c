@@ -10,6 +10,7 @@
 #include <dsd-neo/core/safe_api.h>
 #include <dsd-neo/core/state.h>
 #include <dsd-neo/core/state_fwd.h>
+#include <dsd-neo/platform/c_numeric.h>
 #include <dsd-neo/runtime/analog_channel.h>
 #include <dsd-neo/runtime/number_text.h>
 #include <dsd-neo/runtime/scan_mode.h>
@@ -369,12 +370,16 @@ dsd_app_squelch_view_configured_text(const dsd_app_squelch_view* view, char* out
            off) from -200.0 (dsd_squelch_level_from_sql()'s floor). Past either end, the linear mean power, which the
            parser keeps as written. */
         const double db = 10.0 * log10(view->configured_level);
-        char text[32];
-        (void)dsd_number_text(text, sizeof text, db, 0, 1, 0);
+        /* Written in the "C" locale, as the squelch parser reads it back (issue #1037: "-80,0" under a comma locale). */
+        char text[400];
+        if (dsd_format_fixed_c(text, sizeof text, 1, db) < 0) {
+            text[0] = '\0';
+        }
+        (void)dsd_number_text_drop_negative_zero(text, 0);
         if (text[0] == '-' && db >= -200.0) {
             DSD_SNPRINTF(out, out_size, "%s", text);
         } else {
-            DSD_SNPRINTF(out, out_size, "%.6g", view->configured_level);
+            (void)dsd_format_double_c(out, out_size, 6, view->configured_level);
         }
     }
     return 0;

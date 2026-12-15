@@ -13,11 +13,16 @@
 #include <dsd-neo/core/state.h>
 #include <dsd-neo/io/iq_capture.h>
 #include <dsd-neo/platform/audio.h>
+#include <dsd-neo/platform/c_numeric.h>
 #include <dsd-neo/platform/posix_compat.h>
 #include <dsd-neo/runtime/cli.h>
 #include <dsd-neo/runtime/input_spec.h>
 
+#include <errno.h>
+#include <float.h>
+#include <limits.h>
 #include <stddef.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "argv_internal.h"
@@ -98,6 +103,130 @@ static const struct {
     {"--config", sizeof(((dsd_state*)0)->config_autosave_path), VALUE_LONG_CONFIG}, /* the autosave keeps it */
     {"--validate-config", 0U, VALUE_LONG_NONE}, /* its length counts once expanded, where bootstrap resolves it */
 };
+
+/* How a numeric option's value is read and what holds it. */
+enum {
+    NUMBER_REAL = 0, /* a double */
+    NUMBER_FLOAT,    /* a double that narrows to a float setting: past FLT_MAX it would be infinite */
+    NUMBER_WHOLE,    /* strtol, base 10 */
+    NUMBER_FREQ,     /* a frequency: below 100000 it is MHz; checked in Hz, before rounding */
+};
+
+/* Every numeric option the value pass checks, each occurrence where it stands (issue #1037 part 2): what it takes and
+   the words a refusal says it in. The parser reads them with the same rule (dsd_cli_parse_number_value()) and applies
+   each where it always has: the P25 options and the SNR at each pre-scan occurrence, --input-level-warn-db and the
+   calculator settings at their last, -s/-B/-t as getopt reaches each one. */
+static const struct {
+    const char* option;
+    int kind;
+    double min;
+    double max;
+    const char* takes;
+} k_number_options[] = {
+    {"-t", NUMBER_FLOAT, 0.0, FLT_MAX, "a number of seconds, 0 or more"},
+    {"-s", NUMBER_WHOLE, 8000.0, 192000.0, "a whole number from 8000 to 192000 Hz"},
+    /* -B keeps no upper bound of its own (-B 48000 is a use); a negative one still means 0, past int is refused */
+    {"-B", NUMBER_WHOLE, (double)INT_MIN, (double)INT_MAX, "a whole number of Hz"},
+    {"--p25-vc-grace", NUMBER_REAL, 0.0, 10.0, "a number from 0 to 10 seconds"},
+    {"--p25-mac-hold", NUMBER_REAL, 0.0, 10.0, "a number from 0 to 10 seconds"},
+    {"--p25-cc-grace", NUMBER_REAL, 0.0, 30.0, "a number from 0 to 30 seconds"},
+    {"--p25-grant-voice-timeout", NUMBER_REAL, 0.0, 120.0, "a number from 0 to 120 seconds"},
+    {"--p25-p1-err-hold-pct", NUMBER_REAL, 0.0, 100.0, "a number from 0 to 100 percent"},
+    {"--p25-p1-err-hold-sec", NUMBER_REAL, 0.0, 120.0, "a number from 0 to 120 seconds"},
+    {"--p25-min-follow-dwell", NUMBER_REAL, 0.0, 120.0, "a number from 0 to 120 seconds"},
+    {"--p25-force-release-extra", NUMBER_REAL, 0.0, 120.0, "a number from 0 to 120 seconds"},
+    {"--p25-force-release-margin", NUMBER_REAL, 0.0, 120.0, "a number from 0 to 120 seconds"},
+    {"--input-level-warn-db", NUMBER_REAL, -200.0, 0.0, "a number from -200 to 0 dBFS"},
+    {"--auto-ppm-snr", NUMBER_REAL, 0.0, 60.0, "a number from 0 to 60 dB"},
+    {"--calc-step", NUMBER_WHOLE, 1.0, 1000000000.0, "a whole number from 1 to 1000000000 Hz"},
+    {"--calc-cc-lcn", NUMBER_WHOLE, 1.0, 4094.0, "a whole number from 1 to 4094"},
+    {"--calc-start-lcn", NUMBER_WHOLE, 1.0, 4094.0, "a whole number from 1 to 4094"},
+    {"--calc-cc-freq", NUMBER_FREQ, 0.5, (double)DSD_TRUNK_FREQ_MAX_HZ,
+     "a frequency in Hz, or in MHz below 100000, up to 2147483647 Hz"},
+};
+
+static int
+number_row(const char* option) {
+    for (size_t k = 0; k < sizeof k_number_options / sizeof k_number_options[0]; k++) {
+        if (strcmp(option, k_number_options[k].option) == 0) {
+            return (int)k;
+        }
+    }
+    return -1;
+}
+
+int
+dsd_cli_is_number_option(const char* option) {
+    return option != NULL && number_row(option) >= 0;
+}
+
+/* A whole number as strtol base 10 reads it, inside [min, max]. */
+static int
+number_parse_whole(const char* text, double min, double max, double* out) {
+    errno = 0;
+    char* end = NULL;
+    const long v = strtol(text, &end, 10);
+    if (errno != 0 || end == text || *end != '\0' || (double)v < min || (double)v > max) {
+        return 0;
+    }
+    *out = (double)v;
+    return 1;
+}
+
+/* A real number as strtod reads it: finite, zero or normal. This file keeps IEEE semantics (src/runtime/CMakeLists.txt),
+   so the checks hold in fast-math builds. */
+static int
+number_parse_real(const char* text, double* out) {
+    errno = 0;
+    char* end = NULL;
+    const double v = dsd_strtod_c(text, &end); /* the "C" locale's '.', whatever LC_NUMERIC the host set */
+    if (errno != 0 || end == text || *end != '\0') {
+        return 0;
+    }
+    /* Finite, and zero or normal: a subnormal (0x1p-1074) would be written to the session as text strtod refuses with
+       ERANGE. Told by the bits, never by a comparison, which denormals-are-zero changes. Once it is normal, the range
+       comparisons below are exact in any mode. */
+    const dsd_double_kind kind = dsd_double_kind_of(v, NULL);
+    if (kind != DSD_DOUBLE_ZERO && kind != DSD_DOUBLE_NORMAL) {
+        return 0;
+    }
+    *out = v;
+    return 1;
+}
+
+int
+dsd_cli_parse_number_value(const char* option, const char* text, double* out) {
+    const int row = option != NULL ? number_row(option) : -1;
+    if (row < 0 || text == NULL || text[0] == '\0' || out == NULL) {
+        return 0;
+    }
+    const double min = k_number_options[row].min;
+    const double max = k_number_options[row].max;
+    if (k_number_options[row].kind == NUMBER_WHOLE) {
+        return number_parse_whole(text, min, max, out);
+    }
+    double v = 0.0;
+    if (!number_parse_real(text, &v)) {
+        return 0;
+    }
+    const double checked = (k_number_options[row].kind == NUMBER_FREQ && v < 1e5) ? v * 1000000.0 : v;
+    if (!(checked >= min && checked <= max)) {
+        return 0;
+    }
+    *out = v;
+    return 1;
+}
+
+void
+dsd_cli_format_bad_number(const dsd_cli_argv_check* chk, char* out, size_t out_size) {
+    const int row = number_row(chk->option);
+    const char* takes = row >= 0 ? k_number_options[row].takes : "a number it takes";
+    if (chk->index > 0) {
+        DSD_SNPRINTF(out, out_size, "%s (argument %d): must be %s", chk->option, chk->index, takes);
+    } else {
+        DSD_SNPRINTF(out, out_size, "%s: must be %s", chk->option, takes);
+    }
+}
 
 int
 dsd_cli_value_is_printable(const char* value) {
@@ -225,15 +354,16 @@ values_check_other(const dsd_cli_argv_occurrence* occ, dsd_cli_argv_check* out) 
             return values_refuse(occ, out, DSD_CLI_ARGV_TOO_LONG, k_sized_options[k].too_long);
         }
     }
+    double number = 0.0;
+    if (dsd_cli_is_number_option(occ->option) && !dsd_cli_parse_number_value(occ->option, occ->value, &number)) {
+        return values_refuse(occ, out, DSD_CLI_ARGV_BAD_NUMBER, 0);
+    }
     return 0;
 }
 
+/* One value's checks: 0, or nonzero with the refusal in @p out. */
 static int
-values_visit(void* ctx, const dsd_cli_argv_occurrence* occ, dsd_cli_argv_check* out) {
-    (void)ctx;
-    if (occ->value == NULL) {
-        return 0;
-    }
+values_check(const dsd_cli_argv_occurrence* occ, dsd_cli_argv_check* out) {
     if (occ->operand) {
         return values_check_path(occ, OPTS_FIELD_SIZE(mbe_in_file), VALUE_LONG_OPERAND, out); /* a file -r plays */
     }
@@ -251,9 +381,60 @@ values_visit(void* ctx, const dsd_cli_argv_occurrence* occ, dsd_cli_argv_check* 
     return values_check_other(occ, out);
 }
 
+/* The calculator's settings (issue #1037 D3): only a --calc-lcn on the same line reads them. */
+static int
+values_is_calc_setting(const char* option) {
+    return strcmp(option, "--calc-step") == 0 || strcmp(option, "--calc-cc-freq") == 0
+           || strcmp(option, "--calc-cc-lcn") == 0 || strcmp(option, "--calc-start-lcn") == 0;
+}
+
+/* What the walk found: the first value refused, the first calculator setting, and whether a --calc-lcn value was
+   seen. The walk goes to the end even past a refusal: a --calc-lcn after them decides which one is reported. */
+typedef struct {
+    dsd_cli_argv_check refused; /* DSD_CLI_ARGV_OK until a value is refused */
+    dsd_cli_argv_check setting; /* DSD_CLI_ARGV_OK until a calculator setting is seen */
+    int calc_selected;
+} values_walk;
+
+static int
+values_visit(void* ctx, const dsd_cli_argv_occurrence* occ, dsd_cli_argv_check* out) {
+    (void)out;
+    values_walk* vw = (values_walk*)ctx;
+    if (occ->value == NULL) {
+        return 0;
+    }
+    if (!occ->operand && strcmp(occ->option, "--calc-lcn") == 0) {
+        vw->calc_selected = 1; /* before its path is checked: a refused path is still a selector */
+    }
+    if (!occ->operand && vw->setting.status == DSD_CLI_ARGV_OK && values_is_calc_setting(occ->option)) {
+        (void)values_refuse(occ, &vw->setting, DSD_CLI_ARGV_CALC_UNPAIRED, 0);
+    }
+    if (vw->refused.status == DSD_CLI_ARGV_OK) {
+        (void)values_check(occ, &vw->refused);
+    }
+    return 0;
+}
+
 dsd_cli_argv_status
 dsd_cli_check_values(int argc, char** argv, dsd_cli_argv_check* out) {
-    return dsd_cli_argv_walk(argc, argv, out, values_visit, NULL);
+    dsd_cli_argv_check scratch;
+    dsd_cli_argv_check* const result = out != NULL ? out : &scratch;
+    values_walk vw;
+    DSD_MEMSET(&vw, 0, sizeof vw);
+    vw.refused.status = DSD_CLI_ARGV_OK;
+    vw.setting.status = DSD_CLI_ARGV_OK;
+    if (dsd_cli_argv_walk(argc, argv, result, values_visit, &vw) != DSD_CLI_ARGV_OK) {
+        return result->status; /* a structural refusal comes first */
+    }
+    const dsd_cli_argv_check* chosen = vw.refused.status != DSD_CLI_ARGV_OK ? &vw.refused : NULL;
+    if (!vw.calc_selected && vw.setting.status != DSD_CLI_ARGV_OK
+        && (chosen == NULL || vw.setting.index < chosen->index)) {
+        chosen = &vw.setting;
+    }
+    if (chosen != NULL) {
+        *result = *chosen;
+    }
+    return result->status;
 }
 
 /* The bytes a too-long @p option's value holds, NUL included (0 when the table has no limit for it). */

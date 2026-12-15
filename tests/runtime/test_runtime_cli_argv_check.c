@@ -18,6 +18,11 @@
 #include <dsd-neo/platform/posix_compat.h>
 #include <dsd-neo/runtime/bootstrap.h>
 #include <dsd-neo/runtime/cli.h>
+#include <dsd-neo/runtime/config.h>
+#include <dsd-neo/runtime/input_failure.h>
+#include <fenv.h>
+#include <locale.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -313,6 +318,37 @@ test_value_verdicts(void) {
         {{"-h", "-o", "bogus", NULL}, DSD_CLI_ARGV_BAD_OUTPUT, 2, "-o"},
         /* the first refusal in argument order */
         {{"-o", "bogus", "-J", "-x", NULL}, DSD_CLI_ARGV_BAD_OUTPUT, 1, "-o"},
+        /* numbers (issue #1037 part 2): every occurrence, separate, attached and clustered, named by its owner */
+        {{"-t", "nan", NULL}, DSD_CLI_ARGV_BAD_NUMBER, 1, "-t"},
+        {{"-Nt-HSENTINEL", NULL}, DSD_CLI_ARGV_BAD_NUMBER, 1, "-t"},
+        {{"-s48000x", NULL}, DSD_CLI_ARGV_BAD_NUMBER, 1, "-s"},
+        {{"-t2", "-NB", "4294977296", NULL}, DSD_CLI_ARGV_BAD_NUMBER, 2, "-B"},
+        {{"--p25-cc-grace", "31", "--p25-cc-grace", "5", NULL}, DSD_CLI_ARGV_BAD_NUMBER, 1, "--p25-cc-grace"},
+        {{"--p25-vc-grace", "1", "--p25-mac-hold", "inf", NULL}, DSD_CLI_ARGV_BAD_NUMBER, 3, "--p25-mac-hold"},
+        {{"--auto-ppm-snr", "", NULL}, DSD_CLI_ARGV_BAD_NUMBER, 1, "--auto-ppm-snr"},
+        {{"--auto-ppm-snr", "0x1p-1074", NULL}, DSD_CLI_ARGV_BAD_NUMBER, 1, "--auto-ppm-snr"},
+        {{"--input-level-warn-db", "-200.5", NULL}, DSD_CLI_ARGV_BAD_NUMBER, 1, "--input-level-warn-db"},
+        {{"--calc-step", "0", NULL}, DSD_CLI_ARGV_BAD_NUMBER, 1, "--calc-step"},
+        {{"--calc-cc-lcn", "4095", NULL}, DSD_CLI_ARGV_BAD_NUMBER, 1, "--calc-cc-lcn"},
+        {{"--calc-cc-freq", "nan", NULL}, DSD_CLI_ARGV_BAD_NUMBER, 1, "--calc-cc-freq"},
+        {{"--calc-cc-freq", "99999.99999", NULL}, DSD_CLI_ARGV_BAD_NUMBER, 1, "--calc-cc-freq"},
+        {{"-h", "-t", "-1", NULL}, DSD_CLI_ARGV_BAD_NUMBER, 2, "-t"},
+        /* a calculator setting needs --calc-lcn on the same line (D3): the first unpaired one, or the first value
+           refused, whichever comes first; a value another option took is no selector */
+        {{"--calc-step", "12500", "-h", NULL}, DSD_CLI_ARGV_CALC_UNPAIRED, 1, "--calc-step"},
+        {{"-o", "null", "--calc-start-lcn", "8", "--calc-step", "1", NULL},
+         DSD_CLI_ARGV_CALC_UNPAIRED,
+         3,
+         "--calc-start-lcn"},
+        {{"--calc-step", "12500", "-t", "nan", NULL}, DSD_CLI_ARGV_CALC_UNPAIRED, 1, "--calc-step"},
+        {{"--calc-step", "12500", "-t", "nan", "--calc-lcn", "x.csv", NULL}, DSD_CLI_ARGV_BAD_NUMBER, 3, "-t"},
+        {{"-t", "nan", "--calc-step", "12500", NULL}, DSD_CLI_ARGV_BAD_NUMBER, 1, "-t"},
+        {{"--api-token", "--calc-lcn", "--calc-step", "12500", "-h", NULL},
+         DSD_CLI_ARGV_CALC_UNPAIRED,
+         3,
+         "--calc-step"},
+        /* an empty short value keeps its own status and words */
+        {{"-s", "", NULL}, DSD_CLI_ARGV_EMPTY_VALUE, 1, "-s"},
         /* values that stay valid */
         {{"-i", "-", "-o", "-", NULL}, DSD_CLI_ARGV_OK, 0, ""},
         {{"-J", "./-h", "-i", "./-P", NULL}, DSD_CLI_ARGV_OK, 0, ""},
@@ -324,6 +360,17 @@ test_value_verdicts(void) {
         {{"--config", "--print-config", NULL}, DSD_CLI_ARGV_OK, 0, ""},
         {{"--squelch", "-60", "--api-token", "-x", NULL}, DSD_CLI_ARGV_OK, 0, ""},
         {{"--airspy-serial=", NULL}, DSD_CLI_ARGV_OK, 0, ""},
+        {{"-t", "0", "-s8000", "-B", "-5", "-t", " 1", NULL}, DSD_CLI_ARGV_OK, 0, ""},
+        {{"--p25-cc-grace", "0x10", "--p25-vc-grace", "10", "--input-level-warn-db", "-200", NULL},
+         DSD_CLI_ARGV_OK,
+         0,
+         ""},
+        {{"--auto-ppm-snr", "60", "-B", "48000", "--calc-cc-freq", "0.05", "--calc-cc-lcn", "4094", "--calc-lcn",
+          "x.csv", NULL},
+         DSD_CLI_ARGV_OK,
+         0,
+         ""},
+        {{"--calc-lcn", "-x.csv", "--calc-step", "1", NULL}, DSD_CLI_ARGV_DASH_PATH, 1, "--calc-lcn"},
     };
 
     int rc = 0;
@@ -370,6 +417,15 @@ test_value_wording(void) {
         {{"--trunk-scan-off", "", NULL}, "--trunk-scan-off requires a target CSV path"},
         {{"--config", "", NULL}, "--config was given an empty path; give it alone for the default config"},
         {{"-J", "a\tb", NULL}, "-J: the value holds a control character"},
+        {{"-o", "null", "--p25-cc-grace", "31", NULL},
+         "--p25-cc-grace (argument 3): must be a number from 0 to 30 seconds"},
+        {{"-Nt-HSENTINEL", NULL}, "-t (argument 1): must be a number of seconds, 0 or more"},
+        {{"-B", "4294977296", NULL}, "-B (argument 1): must be a whole number of Hz"},
+        {{"--calc-start-lcn", "0", NULL}, "--calc-start-lcn (argument 1): must be a whole number from 1 to 4094"},
+        {{"-o", "null", "--calc-cc-lcn", "7", NULL},
+         "--calc-cc-lcn (argument 3): needs --calc-lcn on the same command line"},
+        {{"--calc-cc-freq", "1e400", NULL},
+         "--calc-cc-freq (argument 1): must be a frequency in Hz, or in MHz below 100000, up to 2147483647 Hz"},
     };
 
     int rc = 0;
@@ -981,6 +1037,24 @@ test_refusal_comes_before_any_side_effect(void) {
                         session.state->config_autosave_enabled);
             rc = 1;
         }
+#if defined(FE_TONEAREST) && defined(FE_DOWNWARD)
+        /* Gate r8: a start refused for its rounding mode resets the session too, the receiver's ending included. */
+        fill_args(loads, ini, made, args);
+        const int loaded = bootstrap_args_in(&session, args, run) == 0 && session.state->config_autosave_enabled;
+        dsd_input_failure_report_receiver_end(DSD_INPUT_FAILURE_DEVICE, -19);
+        const int saved_round = fegetround();
+        (void)fesetround(FE_DOWNWARD);
+        const int ran = bootstrap_args_in(&session, args, run);
+        (void)fesetround(saved_round);
+        if (!loaded || ran != 0 || run->boot != DSD_BOOTSTRAP_ERROR || session.state->config_autosave_enabled != 0
+            || session.state->config_autosave_path[0] != '\0' || dsd_input_failure_receiver_ended()) {
+            DSD_FPRINTF(stderr,
+                        "a start refused for its rounding mode kept the last run (%d %d autosave %d ended %d)\n",
+                        loaded, run->boot, session.state->config_autosave_enabled, dsd_input_failure_receiver_ended());
+            rc = 1;
+        }
+        dsd_input_failure_clear();
+#endif
         boot_session_close(&session);
     } else {
         rc = 1;
@@ -1068,6 +1142,9 @@ test_bootstrap_keeps_the_playback_files(void) {
     return rc;
 }
 
+/* Set while a test parses twice in one session (issue #1037 B5): parse_capturing_in() then keeps the session layer. */
+static int g_parse_keeps_session;
+
 /* dsd_parse_args() of @p args (program name added) on @p opts and @p state, initialized here, with what it printed on
    stdout in @p out and on stderr in @p err. -100 when it could not run or a capture filled its buffer (something may
    have been cut off). The caller frees what the parse left in @p state. */
@@ -1091,9 +1168,11 @@ parse_capturing_in(const char* const* args, dsd_opts* opts, dsd_state* state, in
         }
         return -100;
     }
-    /* A session of its own, as the bootstrap starts one: no option an earlier parse set for its session (--calc-lcn's
-       CSV) carries over. */
-    dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
+    /* A session of its own, as the bootstrap starts one: no option an earlier parse set for its session carries over
+       (unless a test parses twice in one session on purpose). */
+    if (!g_parse_keeps_session) {
+        dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
+    }
     initOpts(opts);
     initState(state);
     (void)fflush(stdout);
@@ -1309,6 +1388,620 @@ test_refusal_runs_no_one_shot(void) {
     (void)dsd_remove_file(absent);
     (void)dsd_remove_file(wav);
     return rc | src_csv_refusal_imports_nothing();
+}
+
+/* Gate r2: --print-config under a comma-decimal locale writes the input threshold with a '.', and that text loads
+   back as the same value (it printed "-40,05.0", which the loader refused). Skipped, with a note, when no
+   comma-decimal locale is installed. */
+static int
+test_print_config_under_a_comma_locale(void) {
+    static const char* const comma_locales[] = {"de_DE.UTF-8", "de_DE.utf8", "fr_FR.UTF-8", "fr_FR.utf8", "de_DE"};
+    const char* chosen = NULL;
+    for (size_t i = 0; i < sizeof comma_locales / sizeof comma_locales[0] && chosen == NULL; i++) {
+        if (setlocale(LC_NUMERIC, comma_locales[i]) != NULL) {
+            char probe[16];
+            DSD_SNPRINTF(probe, sizeof probe, "%.1f", 1.5);
+            chosen = strcmp(probe, "1,5") == 0 ? comma_locales[i] : NULL;
+        }
+    }
+    if (chosen == NULL) {
+        (void)setlocale(LC_NUMERIC, "C");
+        printf("RUNTIME_CLI_ARGV_CHECK: no comma-decimal locale installed; the --print-config check is skipped\n");
+        return 0;
+    }
+    boot_run* run = (boot_run*)calloc(1, sizeof *run);
+    const char* const args[] = {"--input-level-warn-db", "-40.05", "--print-config", NULL};
+    int system_id = 0;
+    int rc = 0;
+    if (!run || bootstrap_args(args, run, &system_id) != 0 || strstr(run->out, "input_warn_db = -40.05\n") == NULL) {
+        DSD_FPRINTF(stderr, "--print-config under %s:\n%s\n", chosen, run ? run->out : "");
+        rc = 1;
+    }
+    char path[DSD_TEST_PATH_MAX];
+    const int fd = run != NULL && rc == 0 ? dsd_test_mkstemp(path, sizeof path, "runtime_cli_argv_check_ini") : -1;
+    if (fd >= 0) {
+        const size_t len = strlen(run->out);
+        rc |= (size_t)dsd_write(fd, run->out, len) == len ? 0 : 1;
+        dsd_close(fd);
+        dsdneoUserConfig back;
+        if (dsd_user_config_load(path, &back) != 0 || !back.input_warn_db_is_set
+            || !(fabs(back.input_warn_db - -40.05) <= 1e-12)) {
+            DSD_FPRINTF(stderr, "the printed config did not load back under %s\n", chosen);
+            rc = 1;
+        }
+        (void)dsd_remove_file(path);
+    }
+    /* Gate r9: an input spec's frequency reads the "C" locale's '.' too: it printed 451000000 for 451.0125M. */
+    const char* const rtl[] = {"-i", "rtl:0:451.0125M", "--print-config", NULL};
+    if (run != NULL && (bootstrap_args(rtl, run, &system_id) != 0 || strstr(run->out, "451012500") == NULL)) {
+        DSD_FPRINTF(stderr, "-i rtl:0:451.0125M --print-config under %s:\n%s\n%s\n", chosen, run->out, run->err);
+        rc = 1;
+    }
+    free(run);
+    (void)setlocale(LC_NUMERIC, "C");
+    return rc;
+}
+
+/* Gate r9: --print-config whose effective config holds a number with no text that reads back (an initialised
+   session's NaN threshold), in round-to-nearest: exit 1, no INI, the export's own diagnostic. Its startup-refusal
+   control (FE_DOWNWARD) is test_print_config_fails_without_a_number(). */
+static int
+test_print_config_fails_on_a_nan_threshold(void) {
+    boot_session session;
+    if (boot_session_open(&session) != 0) {
+        return 1;
+    }
+    boot_run* run = (boot_run*)calloc(1, sizeof *run);
+    int rc = 0;
+    if (run == NULL) {
+        boot_session_close(&session);
+        return 1;
+    }
+    session.opts->input_warn_db = NAN;
+    static const char* const args[] = {"--print-config", NULL};
+    if (bootstrap_args_in(&session, args, run) != 0 || run->boot != DSD_BOOTSTRAP_ERROR || run->exit_rc != 1
+        || strchr(run->out, '[') != NULL || strstr(run->err, "the effective config was not printed") == NULL
+        || strstr(run->err, "input_warn_db") == NULL) {
+        DSD_FPRINTF(stderr, "--print-config with a NaN threshold: boot %d exit %d\nstdout:\n%s\nstderr:\n%s\n",
+                    run->boot, run->exit_rc, run->out, run->err);
+        rc = 1;
+    }
+    free(run);
+    boot_session_close(&session);
+    return rc;
+}
+
+/* ---- The DMR Tier III calculator's outcomes (issue #1037 part 2, D3) ---- */
+
+/* Gate r5, r7: --print-config under FE_DOWNWARD, where -40.05 has no text that reads back as itself, prints nothing
+   and exits 1 (it printed the config without input_warn_db and exited 0, and loading that export brought back the
+   default threshold): the start stops before reading a number, as the rounding mode is not round-to-nearest. */
+static int
+test_print_config_fails_without_a_number(void) {
+#if defined(FE_DOWNWARD)
+    char path[DSD_TEST_PATH_MAX];
+    const int fd = dsd_test_mkstemp(path, sizeof path, "runtime_cli_argv_check_warn_ini");
+    if (fd < 0) {
+        return 1;
+    }
+    static const char k_ini[] = "[input]\nsource = \"pulse\"\ninput_warn_db = -40.05\n";
+    int rc = (size_t)dsd_write(fd, k_ini, sizeof k_ini - 1U) == sizeof k_ini - 1U ? 0 : 1;
+    dsd_close(fd);
+    boot_run* run = (boot_run*)calloc(1, sizeof *run);
+    if (run == NULL) {
+        (void)dsd_remove_file(path);
+        return 1;
+    }
+    const char* const args[] = {"--config", path, "--print-config", NULL};
+    int system_id = 0;
+    const int saved_round = fegetround();
+    (void)fesetround(FE_DOWNWARD);
+    const int ran = bootstrap_args(args, run, &system_id);
+    (void)fesetround(saved_round);
+    if (ran != 0 || run->boot == DSD_BOOTSTRAP_CONTINUE || run->exit_rc != 1 || strchr(run->out, '[') != NULL
+        || strstr(run->err, "rounding mode is not round-to-nearest") == NULL) {
+        DSD_FPRINTF(stderr, "--print-config without a number: boot %d exit %d\nstdout:\n%s\nstderr:\n%s\n", run->boot,
+                    run->exit_rc, run->out, run->err);
+        rc = 1;
+    }
+    free(run);
+    (void)dsd_remove_file(path);
+    return rc;
+#else
+    return 0;
+#endif
+}
+
+typedef struct {
+    char dir[DSD_TEST_PATH_MAX];
+    char csv[DSD_TEST_PATH_MAX];     /* 451000000, 451012500, 451037500: a map from LCN 1 */
+    char dollar[DSD_TEST_PATH_MAX];  /* "<dir>/$B.csv": 452000000 only */
+    char other[DSD_TEST_PATH_MAX];   /* "<dir>/other.csv": 453000000 only */
+    char missing[DSD_TEST_PATH_MAX]; /* no such file */
+} calc_files;
+
+static int
+write_small_file(const char* path, const char* text) {
+    FILE* fp = dsd_fopen_private(path, "wb");
+    if (fp == NULL) {
+        return -1;
+    }
+    const size_t len = strlen(text);
+    const int ok = fwrite(text, 1U, len, fp) == len;
+    return (fclose(fp) == 0 && ok) ? 0 : -1;
+}
+
+static void
+calc_env_clear(void) {
+    static const char* const names[] = {"DSD_NEO_DMR_T3_CALC_CSV", "DSD_NEO_DMR_T3_STEP_HZ",   "DSD_NEO_DMR_T3_CC_FREQ",
+                                        "DSD_NEO_DMR_T3_CC_LCN",   "DSD_NEO_DMR_T3_START_LCN", "DSD_NEO_TEST_CALC_A",
+                                        "DSD_NEO_TEST_CALC_B"};
+    for (size_t i = 0; i < sizeof names / sizeof names[0]; i++) {
+        (void)dsd_test_unsetenv(names[i]);
+    }
+    dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
+    dsd_env_clear_layer(DSD_ENV_LAYER_HOST);
+}
+
+static int
+calc_files_make(calc_files* f) {
+    DSD_MEMSET(f, 0, sizeof *f);
+    if (!dsd_test_mkdtemp(f->dir, sizeof f->dir, "runtime_cli_calc")
+        || dsd_test_path_join(f->csv, sizeof f->csv, f->dir, "F.csv")
+        || dsd_test_path_join(f->dollar, sizeof f->dollar, f->dir, "$DSD_NEO_TEST_CALC_B.csv")
+        || dsd_test_path_join(f->other, sizeof f->other, f->dir, "other.csv")
+        || dsd_test_path_join(f->missing, sizeof f->missing, f->dir, "missing.csv")) {
+        return -1;
+    }
+    if (write_small_file(f->csv, "freq\n451000000\n451012500\n451037500\n") != 0
+        || write_small_file(f->dollar, "freq\n452000000\n") != 0
+        || write_small_file(f->other, "freq\n453000000\n") != 0) {
+        return -1;
+    }
+    return 0;
+}
+
+static int
+calc_files_remove(const calc_files* f) {
+    static const char* const names[] = {"F.csv", "$DSD_NEO_TEST_CALC_B.csv", "other.csv", NULL};
+    return dsd_test_remove_temp_dir(f->dir, names);
+}
+
+/* @p args with "{csv}", "{missing}", "{dollar}" and "{iq}" replaced by the paths, into @p storage. */
+static void
+calc_args(const calc_files* f, const char* const* args, char storage[][DSD_TEST_PATH_MAX + 16], const char** out) {
+    static const char k_iq[] = DSD_NEO_TEST_IQ_FIXTURE_DIR "/dmr_t3_cc.iq.json";
+    int n = 0;
+    for (; args[n] != NULL; n++) {
+        const char* a = args[n];
+        if (strcmp(a, "{csv}") == 0) {
+            a = f->csv;
+        } else if (strcmp(a, "{missing}") == 0) {
+            a = f->missing;
+        } else if (strcmp(a, "{iq}") == 0) {
+            a = k_iq;
+        }
+        if (strcmp(args[n], "--iq-info={iq}") == 0) {
+            DSD_SNPRINTF(storage[n], DSD_TEST_PATH_MAX + 16, "--iq-info=%s", k_iq);
+        } else {
+            DSD_SNPRINTF(storage[n], DSD_TEST_PATH_MAX + 16, "%s", a);
+        }
+        out[n] = storage[n];
+    }
+    out[n] = NULL;
+}
+
+/* What each line comes to: a refusal (exit 1, no map), the calculator's own result (its exit code; the map from LCN 1
+   when it is 0), or another one-shot or the session continuing. */
+static int
+test_calculator_outcomes(void) {
+    calc_files f;
+    if (calc_files_make(&f) != 0) {
+        return 1;
+    }
+
+    enum { WANT_REFUSED = 0, WANT_MAP, WANT_CALC_EXIT, WANT_IQ, WANT_CONTINUE, WANT_USAGE };
+
+    static const struct {
+        const char* env_csv; /* DSD_NEO_DMR_T3_CALC_CSV, "{csv}" or "{missing}"; NULL unset */
+        const char* env_name;
+        const char* env_value;
+        const char* args[10];
+        int want;
+        int calc_exit;
+        const char* says;
+    } cases[] = {
+        /* B4: a side option without --calc-lcn was ignored */
+        {NULL,
+         NULL,
+         NULL,
+         {"--calc-step", "12500", "-h", NULL},
+         WANT_REFUSED,
+         0,
+         "--calc-step (argument 1): needs --calc-lcn on the same command line"},
+        {NULL,
+         NULL,
+         NULL,
+         {"--calc-cc-freq", "451.0", "-o", "null", NULL},
+         WANT_REFUSED,
+         0,
+         "--calc-cc-freq (argument 1): needs --calc-lcn on the same command line"},
+        {"{csv}",
+         NULL,
+         NULL,
+         {"--calc-start-lcn", "8", "-o", "null", NULL},
+         WANT_REFUSED,
+         0,
+         "--calc-start-lcn (argument 1): needs --calc-lcn on the same command line"},
+        /* whichever comes first: the unpaired option or the first value refused */
+        {NULL,
+         NULL,
+         NULL,
+         {"--calc-step", "12500", "-t", "nan", NULL},
+         WANT_REFUSED,
+         0,
+         "--calc-step (argument 1): needs --calc-lcn"},
+        {NULL,
+         NULL,
+         NULL,
+         {"--calc-step", "12500", "-t", "nan", "--calc-lcn", "{csv}", NULL},
+         WANT_REFUSED,
+         0,
+         "-t (argument 3): must be"},
+        {NULL, NULL, NULL, {"-t", "nan", "--calc-step", "12500", NULL}, WANT_REFUSED, 0, "-t (argument 1): must be"},
+        /* --api-token takes --calc-lcn as its value: there is no calculator here */
+        {NULL,
+         NULL,
+         NULL,
+         {"--api-token", "--calc-lcn", "--calc-step", "12500", "-h", NULL},
+         WANT_REFUSED,
+         0,
+         "--calc-step (argument 3): needs --calc-lcn"},
+        /* refused before another one-shot runs */
+        {NULL,
+         NULL,
+         NULL,
+         {"--calc-step", "1", "--iq-info", "{iq}", NULL},
+         WANT_REFUSED,
+         0,
+         "--calc-step (argument 1): needs --calc-lcn"},
+        {NULL,
+         NULL,
+         NULL,
+         {"--calc-lcn", "{csv}", "--calc-step", "junk", "--iq-info", "{iq}", NULL},
+         WANT_REFUSED,
+         0,
+         "--calc-step (argument 3): must be"},
+        /* B11: an earlier bad setting is not hidden by a later good one */
+        {NULL,
+         NULL,
+         NULL,
+         {"--calc-lcn", "{csv}", "--calc-step", "junk", "--calc-step", "12500", NULL},
+         WANT_REFUSED,
+         0,
+         "--calc-step (argument 3): must be"},
+        {NULL,
+         NULL,
+         NULL,
+         {"--calc-lcn", "{csv}", "--calc-cc-lcn", "4095", "--calc-cc-lcn", "10", NULL},
+         WANT_REFUSED,
+         0,
+         "--calc-cc-lcn (argument 3): must be"},
+        /* an unresolved CSV */
+        {NULL, NULL, NULL, {"--calc-lcn", "{missing}", NULL}, WANT_REFUSED, 0, "--calc-lcn must name an existing"},
+        /* controls: paired in either order, with -h, a side option that replaces an invalid environment one */
+        {NULL, NULL, NULL, {"--calc-step", "12500", "--calc-lcn", "{csv}", NULL}, WANT_MAP, 0, NULL},
+        {NULL, NULL, NULL, {"--calc-lcn", "{csv}", "-h", NULL}, WANT_MAP, 0, NULL},
+        {NULL, "DSD_NEO_DMR_T3_STEP_HZ", "0", {"--calc-lcn", "{csv}", "--calc-step", "12500", NULL}, WANT_MAP, 0, NULL},
+        {NULL, "DSD_NEO_DMR_T3_STEP_HZ", "0", {"--calc-lcn", "{csv}", NULL}, WANT_CALC_EXIT, 3, NULL},
+        {"{missing}", NULL, NULL, {"--calc-lcn", "{csv}", NULL}, WANT_MAP, 0, NULL},
+        /* the environment's calculator: its own settings only */
+        {"{csv}", NULL, NULL, {"-h", NULL}, WANT_MAP, 0, NULL},
+        {"{csv}", "DSD_NEO_DMR_T3_START_LCN", "5000", {"-o", "null", NULL}, WANT_CALC_EXIT, 3, NULL},
+        /* B8: an anchored run checks the start LCN too, and the anchor's LCN is 1..4094 at parse */
+        {"{csv}", "DSD_NEO_DMR_T3_START_LCN", "99999", {"-o", "null", NULL}, WANT_CALC_EXIT, 3, NULL},
+        {"{missing}", NULL, NULL, {"-h", NULL}, WANT_REFUSED, 0, "DSD_NEO_DMR_T3_CALC_CSV must name an existing"},
+        /* --iq-info, before any calculator */
+        {"{csv}", NULL, NULL, {"--iq-info", "{iq}", NULL}, WANT_IQ, 0, NULL},
+        {NULL, NULL, NULL, {"--calc-lcn", "{missing}", "--calc-step", "1", "--iq-info={iq}", NULL}, WANT_IQ, 0, NULL},
+    };
+
+    int rc = 0;
+    static char out[65536];
+    static char err[8192];
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        calc_env_clear();
+        if (cases[i].env_csv != NULL) {
+            (void)dsd_test_setenv("DSD_NEO_DMR_T3_CALC_CSV", strcmp(cases[i].env_csv, "{csv}") == 0 ? f.csv : f.missing,
+                                  1);
+        }
+        if (cases[i].env_name != NULL) {
+            (void)dsd_test_setenv(cases[i].env_name, cases[i].env_value, 1);
+        }
+        if (cases[i].env_value != NULL && strcmp(cases[i].env_value, "99999") == 0) { /* the anchored row */
+            (void)dsd_test_setenv("DSD_NEO_DMR_T3_CC_FREQ", "451.0", 1);
+            (void)dsd_test_setenv("DSD_NEO_DMR_T3_CC_LCN", "10", 1);
+        }
+        static char storage[12][DSD_TEST_PATH_MAX + 16];
+        const char* args[12];
+        calc_args(&f, cases[i].args, storage, args);
+        int exit_rc = -1;
+        const int prc = parse_capturing(args, &exit_rc, out, sizeof out, err, sizeof err);
+        const int mapped = strstr(out, "lcn,freq") != NULL;
+        int ok = 0;
+        switch (cases[i].want) {
+            case WANT_REFUSED:
+                ok = prc == DSD_PARSE_ERROR && exit_rc == 1 && !mapped && strstr(err, cases[i].says) != NULL;
+                break;
+            case WANT_MAP:
+                ok = prc == DSD_PARSE_ONE_SHOT && exit_rc == 0 && strstr(out, "lcn,freq\n1,451000000\n") != NULL;
+                break;
+            case WANT_CALC_EXIT: ok = prc == DSD_PARSE_ONE_SHOT && exit_rc == cases[i].calc_exit && !mapped; break;
+            case WANT_IQ: ok = prc == DSD_PARSE_ONE_SHOT && exit_rc == 0 && !mapped && out[0] != '\0'; break;
+            default: break;
+        }
+        if (!ok) {
+            DSD_FPRINTF(stderr, "calculator case %zu (%s %s): rc %d exit %d map %d\n%s\n", i, cases[i].args[0],
+                        cases[i].args[1] ? cases[i].args[1] : "", prc, exit_rc, mapped, err);
+            rc = 1;
+        }
+    }
+
+    /* Through the bootstrap: the calculator runs before --print-config and --validate-config (controls), and an
+       unpaired setting is refused before the validation runs. */
+    static const struct {
+        const char* args[6];
+        int want_map;
+    } boots[] = {
+        {{"--calc-lcn", "{csv}", "--print-config", NULL}, 1},
+        {{"--calc-lcn", "{csv}", "--validate-config", "{missing}", NULL}, 1},
+        {{"--calc-step", "1", "--validate-config", "{missing}", NULL}, 0},
+    };
+
+    for (size_t i = 0; i < sizeof boots / sizeof boots[0]; i++) {
+        calc_env_clear();
+        static char storage[12][DSD_TEST_PATH_MAX + 16];
+        const char* args[12];
+        calc_args(&f, boots[i].args, storage, args);
+        boot_run* run = (boot_run*)calloc(1, sizeof *run);
+        int system_id = 0;
+        if (!run || bootstrap_args(args, run, &system_id) != 0) {
+            free(run);
+            rc = 1;
+            continue;
+        }
+        const int mapped = strstr(run->out, "lcn,freq\n1,451000000\n") != NULL;
+        const int ok = boots[i].want_map ? (run->boot == DSD_BOOTSTRAP_EXIT && run->exit_rc == 0 && mapped)
+                                         : (run->boot == DSD_BOOTSTRAP_ERROR && run->exit_rc == 1 && !mapped
+                                            && strstr(run->err, "--calc-step (argument 1): needs --calc-lcn") != NULL);
+        if (!ok) {
+            DSD_FPRINTF(stderr, "bootstrap calculator case %zu: boot %d exit %d map %d\n%s\n", i, run->boot,
+                        run->exit_rc, mapped, run->err);
+            rc = 1;
+        }
+        free(run);
+    }
+
+    /* S6: the file the calculator reads is the one resolved, never a second expansion of its name: "$A" names
+       "<dir>/$DSD_NEO_TEST_CALC_B.csv", which a second expansion turned into "<dir>/other.csv". Both selectors. */
+    for (int env_branch = 0; env_branch < 2; env_branch++) {
+        calc_env_clear();
+        (void)dsd_test_setenv("DSD_NEO_TEST_CALC_A", f.dollar, 1);
+        (void)dsd_test_setenv("DSD_NEO_TEST_CALC_B", "other", 1);
+        const char* const cli_args[] = {"--calc-lcn", "$DSD_NEO_TEST_CALC_A", NULL};
+        const char* const env_args[] = {"-h", NULL};
+        if (env_branch) {
+            (void)dsd_test_setenv("DSD_NEO_DMR_T3_CALC_CSV", "$DSD_NEO_TEST_CALC_A", 1);
+        }
+        int exit_rc = -1;
+        const int prc = parse_capturing(env_branch ? env_args : cli_args, &exit_rc, out, sizeof out, err, sizeof err);
+        if (prc != DSD_PARSE_ONE_SHOT || exit_rc != 0 || strstr(out, "452000000") == NULL
+            || strstr(out, "453000000") != NULL) {
+            DSD_FPRINTF(stderr, "%s selector: the calculator read another file (rc %d exit %d)\n%s\n%s\n",
+                        env_branch ? "environment" : "command-line", prc, exit_rc, out, err);
+            rc = 1;
+        }
+    }
+    calc_env_clear();
+    rc |= calc_files_remove(&f) == 0 ? 0 : 1;
+    return rc;
+}
+
+#if !DSD_PLATFORM_WIN_NATIVE
+/* B7: an environment CSV path of 1024 bytes or more is refused (it was cut to the 1023 bytes the config holds, and the
+   calculator ran whatever file that named). The file at the first 1023 bytes exists; with one more byte it does not.
+   POSIX only: a 1023-byte path needs the long paths Windows does not give a test. */
+static int
+test_calculator_overlong_env_csv(void) {
+    char dir[DSD_TEST_PATH_MAX];
+    if (!dsd_test_mkdtemp(dir, sizeof dir, "runtime_cli_calc_long")) {
+        return 1;
+    }
+    static char path[2048];
+    static char dirs[8][2048];
+    int ndirs = 0;
+    size_t len = (size_t)DSD_SNPRINTF(path, sizeof path, "%s", dir);
+    while (len + 201U < 1023U - 8U && ndirs < 8) {
+        path[len++] = '/';
+        DSD_MEMSET(path + len, 'd', 200U);
+        len += 200U;
+        path[len] = '\0';
+        if (dsd_mkdir(path, 0700) != 0) {
+            return 1;
+        }
+        DSD_SNPRINTF(dirs[ndirs++], sizeof dirs[0], "%s", path);
+    }
+    path[len++] = '/';
+    while (len < 1023U) {
+        path[len++] = 'f';
+    }
+    path[len] = '\0';
+    int rc = write_small_file(path, "freq\n451000000\n451012500\n") == 0 ? 0 : 1;
+    static char longer[2048];
+    DSD_SNPRINTF(longer, sizeof longer, "%sZ", path);
+    rc |= strlen(path) == 1023U && strlen(longer) == 1024U ? 0 : 1;
+
+    static char out[65536];
+    static char err[8192];
+
+    const struct {
+        const char* env;
+        int want_refused;
+    } rows[] = {{path, 0}, {longer, 1}};
+
+    for (size_t i = 0; i < 2; i++) {
+        calc_env_clear();
+        (void)dsd_test_setenv("DSD_NEO_DMR_T3_CALC_CSV", rows[i].env, 1);
+        const char* const args[] = {"-h", NULL};
+        int exit_rc = -1;
+        const int prc = parse_capturing(args, &exit_rc, out, sizeof out, err, sizeof err);
+        const int mapped = strstr(out, "lcn,freq") != NULL;
+        const int ok = rows[i].want_refused
+                           ? (prc == DSD_PARSE_ERROR && exit_rc == 1 && !mapped
+                              && strstr(err, "DSD_NEO_DMR_T3_CALC_CSV is longer than 1023 bytes") != NULL)
+                           : (prc == DSD_PARSE_ONE_SHOT && exit_rc == 0 && mapped);
+        if (!ok) {
+            DSD_FPRINTF(stderr, "environment CSV of %zu bytes: rc %d exit %d map %d\n%s\n", strlen(rows[i].env), prc,
+                        exit_rc, mapped, err);
+            rc = 1;
+        }
+    }
+    /* An overlong environment CSV does not get in the way of --iq-info or a command-line CSV. */
+    calc_files f;
+    if (calc_files_make(&f) != 0) {
+        return 1;
+    }
+    for (int k = 0; k < 2; k++) {
+        calc_env_clear();
+        (void)dsd_test_setenv("DSD_NEO_DMR_T3_CALC_CSV", longer, 1);
+        static char storage[12][DSD_TEST_PATH_MAX + 16];
+        const char* args[12];
+        const char* const iq_args[] = {"--calc-lcn", "{missing}", "--calc-step", "1", "--iq-info={iq}", NULL};
+        const char* const cli_args[] = {"--calc-lcn", "{csv}", NULL};
+        calc_args(&f, k == 0 ? iq_args : cli_args, storage, args);
+        int exit_rc = -1;
+        const int prc = parse_capturing(args, &exit_rc, out, sizeof out, err, sizeof err);
+        const int mapped = strstr(out, "lcn,freq\n1,451000000\n") != NULL;
+        if (prc != DSD_PARSE_ONE_SHOT || exit_rc != 0 || (k == 0 ? mapped : !mapped)) {
+            DSD_FPRINTF(stderr, "overlong environment CSV with %s: rc %d exit %d\n%s\n",
+                        k == 0 ? "--iq-info" : "--calc-lcn", prc, exit_rc, err);
+            rc = 1;
+        }
+    }
+    calc_env_clear();
+    rc |= calc_files_remove(&f) == 0 ? 0 : 1;
+    rc |= remove(path) == 0 ? 0 : 1;
+    while (ndirs > 0) {
+        rc |= dsd_test_rmdir(dirs[--ndirs]) == 0 ? 0 : 1;
+    }
+    rc |= dsd_test_rmdir(dir) == 0 ? 0 : 1;
+    return rc;
+}
+#endif
+
+/* B6: a calculator setting the session cannot take is a refusal, never a map made with the settings it had. The host
+   layer is filled, so no new name fits. */
+static int
+test_calculator_refused_when_a_setting_cannot_be_set(void) {
+    calc_files f;
+    if (calc_files_make(&f) != 0) {
+        return 1;
+    }
+    calc_env_clear();
+    static char names[DSD_ENV_MAX_NAMES][32];
+    for (int n = 0; n < DSD_ENV_MAX_NAMES; n++) {
+        DSD_SNPRINTF(names[n], sizeof names[n], "DSD_NEO_TEST_CALC_FILL_%03d", n);
+        (void)dsd_env_set(DSD_ENV_LAYER_HOST, names[n], "1");
+    }
+    static char storage[12][DSD_TEST_PATH_MAX + 16];
+    const char* args[12];
+    const char* const in[] = {"--calc-lcn", "{csv}", "--calc-step", "25000", NULL};
+    calc_args(&f, in, storage, args);
+    static char out[65536];
+    static char err[8192];
+    int exit_rc = -1;
+    const int prc = parse_capturing(args, &exit_rc, out, sizeof out, err, sizeof err);
+    int rc = 0;
+    if (prc != DSD_PARSE_ERROR || exit_rc != 1 || strstr(out, "lcn,freq") != NULL
+        || strstr(err, "Could not set DSD_NEO_DMR_T3_STEP_HZ for this session") == NULL) {
+        DSD_FPRINTF(stderr, "a full store: rc %d exit %d\n%s\n%s\n", prc, exit_rc, out, err);
+        rc = 1;
+    }
+    calc_env_clear();
+    rc |= calc_files_remove(&f) == 0 ? 0 : 1;
+    return rc;
+}
+
+/* B5: a direct parse continues its session. A command-line calculator leaves its side settings there but no CSV
+   selector, so the next parse in the same session runs no calculator of its own: with no CSV anywhere, with a host
+   CSV (that one is the host's own selector, and runs), and with the host hiding an exported one. A bootstrap still
+   starts a fresh session. */
+static int
+test_calculator_leaves_no_selector_in_the_session(void) {
+    calc_files f;
+    if (calc_files_make(&f) != 0) {
+        return 1;
+    }
+    static char out[65536];
+    static char err[8192];
+    int rc = 0;
+    for (int host = 0; host < 3; host++) {
+        calc_env_clear();
+        if (host == 1) {
+            (void)dsd_env_set(DSD_ENV_LAYER_HOST, "DSD_NEO_DMR_T3_CALC_CSV", f.other);
+        } else if (host == 2) {
+            (void)dsd_test_setenv("DSD_NEO_DMR_T3_CALC_CSV", f.other, 1);
+            (void)dsd_env_set(DSD_ENV_LAYER_HOST, "DSD_NEO_DMR_T3_CALC_CSV", NULL);
+        }
+        static char storage[12][DSD_TEST_PATH_MAX + 16];
+        const char* args[12];
+        const char* const first[] = {"--calc-lcn", "{csv}", "--calc-step", "12500", NULL};
+        calc_args(&f, first, storage, args);
+        g_parse_keeps_session = 1;
+        int exit_rc = -1;
+        int prc = parse_capturing(args, &exit_rc, out, sizeof out, err, sizeof err);
+        if (prc != DSD_PARSE_ONE_SHOT || exit_rc != 0 || strstr(out, "lcn,freq\n1,451000000\n") == NULL) {
+            DSD_FPRINTF(stderr, "host %d: the first calculator did not run (rc %d exit %d)\n%s\n", host, prc, exit_rc,
+                        err);
+            rc = 1;
+        }
+        char buf[64];
+        const char* step = dsd_env_read("DSD_NEO_DMR_T3_STEP_HZ", buf, sizeof buf);
+        if (step == NULL || strcmp(step, "12500") != 0) {
+            DSD_FPRINTF(stderr, "host %d: the side setting left the session\n", host);
+            rc = 1;
+        }
+        char csv_now[DSD_TEST_PATH_MAX];
+        const char* csv_read = dsd_env_read("DSD_NEO_DMR_T3_CALC_CSV", csv_now, sizeof csv_now);
+        if ((host == 1) ? (csv_read == NULL || strcmp(csv_read, f.other) != 0) : (csv_read != NULL)) {
+            DSD_FPRINTF(stderr, "host %d: the session holds a CSV selector (%s)\n", host, csv_read ? csv_read : "-");
+            rc = 1;
+        }
+        const char* const second[] = {"-o", "null", NULL};
+        prc = parse_capturing(second, &exit_rc, out, sizeof out, err, sizeof err);
+        g_parse_keeps_session = 0;
+        const int ran = strstr(out, "lcn,freq") != NULL;
+        if (host == 1 ? (prc != DSD_PARSE_ONE_SHOT || strstr(out, "453000000") == NULL)
+                      : (prc != DSD_PARSE_CONTINUE || ran)) {
+            DSD_FPRINTF(stderr, "host %d: the next parse: rc %d, calculator %d\n%s\n", host, prc, ran, err);
+            rc = 1;
+        }
+    }
+    /* a bootstrap clears the session: the side setting is gone */
+    calc_env_clear();
+    (void)dsd_env_set(DSD_ENV_LAYER_SESSION, "DSD_NEO_DMR_T3_STEP_HZ", "12500");
+    boot_run* run = (boot_run*)calloc(1, sizeof *run);
+    const char* const boot[] = {"-o", "null", "--frontend", "none", NULL};
+    int system_id = 0;
+    if (!run || bootstrap_args(boot, run, &system_id) != 0
+        || dsd_env_read("DSD_NEO_DMR_T3_STEP_HZ", out, sizeof out) != NULL) {
+        DSD_FPRINTF(stderr, "a bootstrap kept the earlier session's side setting\n");
+        rc = 1;
+    }
+    free(run);
+    calc_env_clear();
+    rc |= calc_files_remove(&f) == 0 ? 0 : 1;
+    return rc;
 }
 
 /* A refused value runs nothing before it (issue #1037): an empty short-option value and a bad -X are refused before
@@ -1567,6 +2260,14 @@ test_start_argv_check(void) {
 
 int
 main(void) {
+    /* The calculator's variables, which an exported one would add to every calculator run here, and the warning
+       threshold, which would win over the INI's in the --print-config checks (issue #1037). */
+    static const char* const exported[] = {"DSD_NEO_DMR_T3_CALC_CSV",  "DSD_NEO_DMR_T3_STEP_HZ",
+                                           "DSD_NEO_DMR_T3_CC_FREQ",   "DSD_NEO_DMR_T3_CC_LCN",
+                                           "DSD_NEO_DMR_T3_START_LCN", "DSD_NEO_INPUT_WARN_DB"};
+    for (size_t i = 0; i < sizeof exported / sizeof exported[0]; i++) {
+        (void)dsd_test_unsetenv(exported[i]);
+    }
     int rc = 0;
     rc |= test_check_verdicts();
     rc |= test_messages_carry_no_argument_text();
@@ -1580,6 +2281,15 @@ main(void) {
     rc |= test_refusal_output_holds_no_secret();
     rc |= test_bootstrap_keeps_the_playback_files();
     rc |= test_refusal_runs_no_one_shot();
+    rc |= test_calculator_outcomes();
+#if !DSD_PLATFORM_WIN_NATIVE
+    rc |= test_calculator_overlong_env_csv();
+#endif
+    rc |= test_calculator_refused_when_a_setting_cannot_be_set();
+    rc |= test_calculator_leaves_no_selector_in_the_session();
+    rc |= test_print_config_under_a_comma_locale();
+    rc |= test_print_config_fails_without_a_number();
+    rc |= test_print_config_fails_on_a_nan_threshold();
     rc |= test_start_argv_check();
     rc |= test_value_refusal_leaves_files_alone();
     rc |= test_long_playback_name_refused();

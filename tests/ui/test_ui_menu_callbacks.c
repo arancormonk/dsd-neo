@@ -1319,6 +1319,18 @@ test_gain_rtl_and_env_callbacks(void) {
     cb_auto_ppm_snr(&ctx, 1, 27.5);
     rc |= expect_str("auto ppm snr env name", g_env_double_name, "DSD_NEO_AUTO_PPM_SNR_DB");
     rc |= expect_int("auto ppm snr env value", g_env_double_value == 27.5, 1);
+    /* Issue #1037: published, so the controller (which reads only the published config) takes it now. */
+    rc |= expect_int("auto ppm snr reparse", g_reparse_calls, 1);
+    /* Outside 0..60 dB (NaN included): refused with a status, nothing written or published. */
+    static const double refused_snr[] = {60.5, -0.5, NAN, INFINITY};
+    for (size_t i = 0; i < sizeof refused_snr / sizeof refused_snr[0]; i++) {
+        reset_capture();
+        g_env_double_name[0] = '\0';
+        cb_auto_ppm_snr(&ctx, 1, refused_snr[i]);
+        rc |= expect_str("auto ppm snr refused: nothing written", g_env_double_name, "");
+        rc |= expect_int("auto ppm snr refused: nothing published", g_reparse_calls, 0);
+        rc |= expect_int("auto ppm snr refused: a status", g_status_calls, 1);
+    }
 
     reset_capture();
     cb_auto_ppm_pwr(&ctx, 1, -31.25);

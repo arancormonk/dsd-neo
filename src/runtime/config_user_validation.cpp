@@ -18,6 +18,7 @@
 #include <dsd-neo/core/udp_comp_ports.h>
 #include <dsd-neo/dsp/real_if.h>
 #include <dsd-neo/io/iq_net_spec.h>
+#include <dsd-neo/platform/c_numeric.h>
 #include <dsd-neo/platform/posix_compat.h>
 #include <dsd-neo/runtime/airspy_config.h>
 #include <dsd-neo/runtime/analog_channel.h>
@@ -121,8 +122,50 @@ validate_double_entry_value(const dsdcfg_schema_entry_t* entry, const char* val,
     } else if ((entry->min_val != 0 || entry->max_val != 0)
                && (dbl_val < (double)entry->min_val || dbl_val > (double)entry->max_val)) {
         char msg[128];
-        DSD_SNPRINTF(msg, sizeof msg, "Value %g is out of range [%d, %d]", dbl_val, entry->min_val, entry->max_val);
+        char shown[32];
+        (void)dsd_format_double_c(shown, sizeof shown, 6, dbl_val); /* the '.' the config reads */
+        DSD_SNPRINTF(msg, sizeof msg, "Value %s is out of range [%d, %d]", shown, entry->min_val, entry->max_val);
         dsdcfg_diags_add(diags, DSDCFG_DIAG_WARNING, line_num, diag_section, diag_key, msg);
+    }
+}
+
+/* Whether @p val reads whole as a frequency's text: one finite C-locale number with at most one K/M/G suffix after it.
+   Its range is checked elsewhere (an out-of-range one has its own message); this only refuses text that is no number. */
+static int
+freq_text_reads_whole(const char* val) {
+    char* end = NULL;
+    const double v = dsd_strtod_c(val, &end);
+    if (end == val) {
+        return 0;
+    }
+    if (*end == 'K' || *end == 'k' || *end == 'M' || *end == 'm' || *end == 'G' || *end == 'g') {
+        end++;
+    }
+    const dsd_double_kind kind = dsd_double_kind_of(v, NULL);
+    return *end == '\0' && (kind == DSD_DOUBLE_ZERO || kind == DSD_DOUBLE_NORMAL);
+}
+
+static void
+validate_int_entry_value(const dsdcfg_schema_entry_t* entry, const char* val, dsdcfg_diagnostics_t* diags, int line_num,
+                         const char* diag_section, const char* diag_key) {
+    int int_val = 0;
+    if (user_config_parse_int_value(val, &int_val) != 0) {
+        dsdcfg_diags_add(diags, DSDCFG_DIAG_ERROR, line_num, diag_section, diag_key, "Invalid integer value");
+    } else if ((entry->min_val != 0 || entry->max_val != 0) && (int_val < entry->min_val || int_val > entry->max_val)) {
+        char msg[128];
+        DSD_SNPRINTF(msg, sizeof msg, "Value %d is out of range [%d, %d]", int_val, entry->min_val, entry->max_val);
+        dsdcfg_diags_add(diags, DSDCFG_DIAG_WARNING, line_num, diag_section, diag_key, msg);
+    }
+}
+
+/* rtl_freq: startup reads text that is no frequency as 0 Hz (no frequency), so it is refused here (issue #1037). iq_freq
+   and if_freq have checks of their own with their source (validate_composed_*()). */
+static void
+validate_freq_entry_value(const dsdcfg_schema_entry_t* entry, const char* val, dsdcfg_diagnostics_t* diags,
+                          int line_num, const char* diag_section, const char* diag_key) {
+    if (strcmp(entry->key, "rtl_freq") == 0 && val[0] != '\0' && !freq_text_reads_whole(val)) {
+        dsdcfg_diags_add(diags, DSDCFG_DIAG_ERROR, line_num, diag_section, diag_key,
+                         "Invalid frequency (use a number with an optional K, M or G suffix)");
     }
 }
 
@@ -141,23 +184,13 @@ validate_standard_entry_value(const dsdcfg_schema_entry_t* entry, const char* va
             }
             break;
 
-        case DSDCFG_TYPE_INT: {
-            int int_val = 0;
-            if (user_config_parse_int_value(val, &int_val) != 0) {
-                dsdcfg_diags_add(diags, DSDCFG_DIAG_ERROR, line_num, diag_section, diag_key, "Invalid integer value");
-            } else if ((entry->min_val != 0 || entry->max_val != 0)
-                       && (int_val < entry->min_val || int_val > entry->max_val)) {
-                char msg[128];
-                DSD_SNPRINTF(msg, sizeof msg, "Value %d is out of range [%d, %d]", int_val, entry->min_val,
-                             entry->max_val);
-                dsdcfg_diags_add(diags, DSDCFG_DIAG_WARNING, line_num, diag_section, diag_key, msg);
-            }
-            break;
-        }
+        case DSDCFG_TYPE_INT: validate_int_entry_value(entry, val, diags, line_num, diag_section, diag_key); break;
 
         case DSDCFG_TYPE_DOUBLE:
             validate_double_entry_value(entry, val, diags, line_num, diag_section, diag_key);
             break;
+
+        case DSDCFG_TYPE_FREQ: validate_freq_entry_value(entry, val, diags, line_num, diag_section, diag_key); break;
 
         case DSDCFG_TYPE_ENUM:
             if (!is_compatible_enum_value(entry, val)) {
@@ -432,6 +465,31 @@ validate_rdio_credential_entry(const dsdcfg_schema_entry_t* entry, const char* v
     return 1;
 }
 
+/* soapy_gains and soapy_settings: their numbers are read whole later, so the loader refuses a value longer than the key
+   holds (the previous value is kept) rather than cut it (issue #1037); the validator says so, at the same capacity. */
+static int
+validate_soapy_text_entry(const dsdcfg_schema_entry_t* entry, const char* val, dsdcfg_diagnostics_t* diags,
+                          int line_num, const char* diag_section, const char* diag_key) {
+    if (strcmp(entry->section, "input") != 0) {
+        return 0;
+    }
+    size_t capacity = 0U;
+    if (strcmp(entry->key, "soapy_gains") == 0) {
+        capacity = sizeof(dsdneoUserConfig::soapy_gains);
+    } else if (strcmp(entry->key, "soapy_settings") == 0) {
+        capacity = sizeof(dsdneoUserConfig::soapy_settings);
+    } else {
+        return 0;
+    }
+    if (strlen(val) >= capacity) {
+        char msg[128];
+        DSD_SNPRINTF(msg, sizeof msg, "Value is too long (at most %zu bytes); the previous value is kept",
+                     capacity - 1U);
+        dsdcfg_diags_add(diags, DSDCFG_DIAG_ERROR, line_num, diag_section, diag_key, msg);
+    }
+    return 1;
+}
+
 /* The keys with a check of their own instead of the schema walk's: nonzero once one of them took @p entry. Factored out
    of validate_entry_value() so it stays under the CCN 15 gate tools/lizard.sh --strict enforces. */
 static int
@@ -445,6 +503,7 @@ validate_keyed_entry(const dsdcfg_schema_entry_t* entry, const char* val, dsdcfg
            || validate_trunk_scan_lists_off_entry(entry, val, diags, line_num, diag_section, diag_key)
            || validate_rtl_serial_entry(entry, val, diags, line_num, diag_section, diag_key)
            || validate_rdio_credential_entry(entry, val, diags, line_num, diag_section, diag_key)
+           || validate_soapy_text_entry(entry, val, diags, line_num, diag_section, diag_key)
            || validate_pulse_device_entry(entry, val, diags, line_num, diag_section, diag_key)
            || validate_whole_text_entry(entry, val, diags, line_num, diag_section, diag_key)
            || validate_if_hz_entry(entry, val, diags, line_num, diag_section, diag_key)

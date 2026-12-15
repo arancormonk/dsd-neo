@@ -7,6 +7,7 @@
 #include <dsd-neo/core/parse.h>
 #include <dsd-neo/core/power.h>
 #include <dsd-neo/platform/audio.h>
+#include <dsd-neo/platform/c_numeric.h>
 #include <dsd-neo/runtime/analog_channel.h>
 #include <dsd-neo/runtime/freq_parse.h>
 #include <dsd-neo/runtime/input_spec.h>
@@ -89,7 +90,7 @@ is_suffixed_freq_token(const char* tok) {
     /* No number continues into a K, M or G (none is a hex digit or an exponent), so strtod() stopping at the suffix
        letter is strtod() consuming all of the text before it. */
     char* end = NULL;
-    (void)strtod(tok, &end);
+    (void)dsd_strtod_c(tok, &end); /* the "C" locale's '.', as dsd_parse_freq_hz() reads it (issue #1037) */
     return end == tok + len - 1;
 }
 
@@ -568,7 +569,10 @@ rtl_spec_parse_int(const char* token, int* out) {
     return 0;
 }
 
-/* A number at the start of token, as strtod() reads it; *consumed is the length of its text. */
+/* The whole of token as one number, as strtod() reads it in the "C" locale; *consumed is the length of its text. A
+   decimal comma or anything else after the number makes the field unreadable (0 Hz, as any unreadable frequency
+   field always read), never a prefix (issue #1037: "451,0125M" tuned 451 MHz), and so do a non-finite value and a
+   subnormal (by its bits). */
 static int
 rtl_spec_parse_double(const char* token, double* out, size_t* consumed) {
     if (!token || !out || !consumed || token[0] == '\0') {
@@ -576,8 +580,9 @@ rtl_spec_parse_double(const char* token, double* out, size_t* consumed) {
     }
     errno = 0;
     char* end = NULL;
-    const double value = strtod(token, &end);
-    if (errno != 0 || end == token) {
+    const double value = dsd_strtod_c(token, &end); /* the "C" locale's '.', whatever the host's (issue #1037) */
+    const dsd_double_kind kind = dsd_double_kind_of(value, NULL);
+    if (errno != 0 || end == token || *end != '\0' || (kind != DSD_DOUBLE_ZERO && kind != DSD_DOUBLE_NORMAL)) {
         return -1;
     }
     *out = value;

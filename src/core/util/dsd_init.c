@@ -217,10 +217,9 @@ init_opts_radio_input_defaults(dsd_opts* opts) {
     opts->digital_resample_mode = 0; // DSD_DIGITAL_RESAMPLE_AUTO
     opts->rtl_started = 0;
     opts->rtl_needs_restart = 0;
-    opts->rtl_pwr = 0;                // mean power approximation level on rtl input signal
-    opts->rtl_bias_tee = 0;           // bias tee disabled by default
-    opts->rtl_auto_ppm = 0;           // auto PPM disabled by default
-    opts->rtl_auto_ppm_snr_db = 0.0f; // use default SNR threshold unless overridden
+    opts->rtl_pwr = 0;      // mean power approximation level on rtl input signal
+    opts->rtl_bias_tee = 0; // bias tee disabled by default
+    opts->rtl_auto_ppm = 0; // auto PPM disabled by default
     //end RTL user options
 }
 

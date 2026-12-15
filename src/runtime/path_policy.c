@@ -218,8 +218,20 @@ dsd_path_fopen_user_read_file(const char* requested, char* out, size_t out_size)
     return dsd_path_fopen_resolved_read_file(resolved, out, out_size);
 }
 
+#ifdef DSD_NEO_TEST_HOOKS
+static int g_path_test_read_opens;
+
+int
+dsd_path_test_read_opens(void) {
+    return g_path_test_read_opens;
+}
+#endif
+
 FILE*
 dsd_path_fopen_resolved_read_file(const char* resolved, char* out, size_t out_size) {
+#ifdef DSD_NEO_TEST_HOOKS
+    g_path_test_read_opens++;
+#endif
     if (!resolved || resolved[0] == '\0') {
         errno = EINVAL;
         return NULL;

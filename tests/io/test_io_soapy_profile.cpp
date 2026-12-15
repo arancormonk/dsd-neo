@@ -11,6 +11,8 @@
 #include <cstdint>
 #include <cstdio>
 #include <limits>
+#include <locale>
+#include <stdexcept>
 #include <string>
 #include <vector>
 #include "dsd-neo/core/safe_api.h"
@@ -781,10 +783,60 @@ test_floor_filter_passes_the_warning(void) {
     return rc;
 }
 
+/* Issue #1037: a named gain's dB value is the whole text as one finite number in the "C" locale ("IFGR:.5e999" became
+   the range's top and ".5oops" applied 0.5 dB), and a range is quoted in the syntax the parser reads, whatever the
+   C++ global locale. */
+static int
+test_gain_values_and_ranges_in_the_c_locale(void) {
+    int rc = 0;
+
+    static const struct {
+        const char* text;
+        bool ok;
+        double want;
+    } gains[] = {{"-12.5", true, -12.5}, {"40", true, 40.0},  {".5e999", false, 0.0},    {".5oops", false, 0.0},
+                 {"0,5", false, 0.0},    {"nan", false, 0.0}, {"0x1p-1074", false, 0.0}, {"", false, 0.0}};
+
+    for (const auto& g : gains) {
+        double v = 0.0;
+        const bool ok = dsdneo::soapy_parse_gain_db(g.text, &v);
+        if (ok != g.ok || (ok && !(std::fabs(v - g.want) <= 1e-12))) {
+            DSD_FPRINTF(stderr, "gain '%s': ok %d value %g\n", g.text, ok ? 1 : 0, v);
+            rc = 1;
+        }
+    }
+    std::locale comma;
+    bool have_comma = false;
+    for (const char* name : {"de_DE.UTF-8", "de_DE.utf8", "fr_FR.UTF-8", "fr_FR.utf8"}) {
+        try {
+            comma = std::locale(name);
+            have_comma = true;
+            break;
+        } catch (const std::runtime_error&) {
+            continue;
+        }
+    }
+    if (!have_comma) {
+        printf("IO_SOAPY_PROFILE: no comma-decimal locale installed; the range text check is skipped\n");
+        return rc;
+    }
+    const std::locale saved = std::locale::global(comma);
+    const SoapyRange range = {0.25, 1.5, 0.0};
+    std::string error;
+    const bool valid = dsdneo::soapy_validate_setting_value(SoapySettingValueType::Float, &range, "1.75", &error);
+    (void)std::locale::global(saved);
+    if (valid || error.find("[0.25, 1.5]") == std::string::npos) {
+        DSD_FPRINTF(stderr, "a range under a comma C++ locale: valid %d, '%s'\n", valid ? 1 : 0, error.c_str());
+        rc = 1;
+    }
+    return rc;
+}
+
 int
 main(void) {
     int rc = 0;
     rc |= test_profile_selection();
+    rc |= test_gain_values_and_ranges_in_the_c_locale();
     rc |= test_airspy_identity();
     rc |= test_antenna_selection();
     rc |= test_sddc_rate_grid();
