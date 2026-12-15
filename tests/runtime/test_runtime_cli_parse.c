@@ -22,6 +22,7 @@
 #include <dsd-neo/crypto/dmr_keystream.h>
 #include <dsd-neo/crypto/ecdsa.h>
 #include <dsd-neo/dsp/frame_sync.h>
+#include <dsd-neo/fec/block_codes.h>
 #include <dsd-neo/io/iq_net_spec.h>
 #include <dsd-neo/io/iq_types.h>
 #include <dsd-neo/platform/audio.h>
@@ -36,6 +37,7 @@
 #include <dsd-neo/runtime/cli.h>
 #include <dsd-neo/runtime/config.h>
 #include <dsd-neo/runtime/decode_mode.h>
+#include <dsd-neo/runtime/input_failure.h>
 #include <dsd-neo/runtime/log.h>
 #include <dsd-neo/runtime/rdio_export.h>
 #include <dsd-neo/runtime/squelch.h>
@@ -5030,7 +5032,7 @@ test_sdrtrunk_json_forced_dmr_algid_uses_talkgroup_key(void) {
 
     static const char json[] =
         "{\"protocol\":\"DMR\",\"call_type\":\"INDIVIDUAL\",\"encrypted\":\"false\",\"to\":\"1234\",\"from\":\"5678\","
-        "\"time\":\"1700000000000\"}";
+        "\"time\":\"1700000000000\",\"hex\":\"3ABF032D9ADEE4CB50\"}";
     if (fwrite(json, 1, sizeof(json) - 1U, fp) != sizeof(json) - 1U) {
         DSD_FPRINTF(stderr, "failed to write temporary SDRTrunk JSON input\n");
         fclose(fp);
@@ -5059,9 +5061,16 @@ test_sdrtrunk_json_forced_dmr_algid_uses_talkgroup_key(void) {
     state->aes_key_loaded[0] = 1;
     state->rkey_array[1234] = tg_key;
 
+    /* A file plays only once it holds a voice frame (issue #1037 part 2); playback needs the FEC tables first. */
+    InitAllFecFunction();
+    dsd_input_processing_reset();
     read_sdrtrunk_json_format(opts, state);
 
     int test_rc = 0;
+    if (!dsd_input_processing_started()) {
+        DSD_FPRINTF(stderr, "expected forced SDRTrunk JSON playback to play its voice frame\n");
+        test_rc = 1;
+    }
     if (state->payload_mi != 0) {
         DSD_FPRINTF(stderr, "expected forced SDRTrunk JSON playback to reset payload_mi, got 0x%llX\n",
                     state->payload_mi);

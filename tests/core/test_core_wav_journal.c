@@ -76,6 +76,7 @@
 #include "analog_call_test_support.h"
 #include "commands_internal.h"
 #include "edacs_internal.h"
+#include "sdrtrunk_test_support.h"
 #include "snapshot_internal.h"
 #include "test_support.h"
 #include "tetra_confirm.h"
@@ -120,6 +121,9 @@ static int g_sdrtrunk_refusals;
 /* Set: a played SDRTrunk file's malformed voice frame (its warning) sets the exit flag, as Stop does mid-file. */
 static int g_stop_at_malformed_frame;
 static int g_unremoved_discards;
+/* The last "not in the shape SDRTrunk writes" warning logged (issue #1037 part 2). */
+static char g_unrecorded_warning[512];
+static int g_unrecorded_warnings;
 
 /* The process's one log tap (it is installed once and never replaced): the errors the tests count. */
 static void
@@ -136,6 +140,10 @@ count_log_lines(dsd_neo_log_level_t level, const char* text, void* ctx) {
     }
     if (text && strstr(text, "was to be discarded but could not be removed") != NULL) {
         g_unremoved_discards++;
+    }
+    if (text && strstr(text, "is not in the shape SDRTrunk writes") != NULL) {
+        DSD_SNPRINTF(g_unrecorded_warning, sizeof g_unrecorded_warning, "%s", text);
+        g_unrecorded_warnings++;
     }
 }
 
@@ -6985,9 +6993,28 @@ test_empty_segment_discard_checks_the_removal(void) {
     return rc;
 }
 
+/* The check pass's hook: raises Stop at its first look. */
+static void
+stop_in_the_check(size_t offset) {
+    (void)offset;
+    dsd_exitflag_store(1);
+}
+
+/* One played file through dsd_mbe_play_files(), in the rig's run: the failures it counted. */
+static int
+play_one_file(rig* r, const char* path) {
+    char path_arg[DSD_TEST_PATH_MAX * 2];
+    DSD_SNPRINTF(path_arg, sizeof path_arg, "%s", path);
+    char* argv[2] = {"dsd-neo", path_arg};
+    r->state->optind = 1;
+    return dsd_mbe_play_files(r->opts, r->state, 2, argv);
+}
+
 /* Issue #888: a file's call takes no stamp staged before the file. An export of a protocol the reader does not play
-   stamps the staged row from its frame's "time" but opens no call; the next file's call, whose frames carry no "time",
-   is filed on the decode clock, in the journal and in its file name. Before, it took the earlier file's date. */
+   changes nothing (issue #1037 part 2): not even the staged row's stamp from its frame's "time"; the next file's call,
+   whose frames carry no "time", is filed on the decode clock, in the journal and in its file name. Before, it took the
+   earlier file's date; and then the unplayable file still stamped the staged row (test_playback_seeded_stamp_is_not_the_calls()
+   now seeds that stamp itself). */
 static int
 test_playback_next_file_takes_no_earlier_stamp(void) {
     static const char k_unplayed[] = "{\"protocol\":\"LTR\",\"version\":2,\"call_type\":\"GROUP\",\"to\":\"77\","
@@ -7004,9 +7031,10 @@ test_playback_next_file_takes_no_earlier_stamp(void) {
                      json_write_leaf(&r, "unplayed.mbe", k_unplayed, first, sizeof first)
                          | json_write_leaf(&r, "unstamped.mbe", K_DMR_HEAD K_THREE_FRAMES "]}", second, sizeof second),
                      0);
-    char* argv[3] = {"dsd-neo", first, second};
-    r.state->optind = 1;
-    playMbeFiles(r.opts, r.state, 3, argv);
+    rc |= expect_int("next file: the unplayable file fails", play_one_file(&r, first), 1);
+    rc |= expect_int("next file: the unplayable file stamps nothing",
+                     (long long)r.state->event_history_s[0].Event_History_Items[0].event_time, 0);
+    rc |= expect_int("next file: the next file plays", play_one_file(&r, second), 0);
     playback_end_run(&r);
     reload(&r);
     int count = 0;
@@ -7024,6 +7052,273 @@ test_playback_next_file_takes_no_earlier_stamp(void) {
     if (rc != 0) {
         DSD_FPRINTF(stderr, "  next file: start %lld, file %s\n", start, file);
     }
+    rdio_fallback_off(&r);
+    rig_close(&r);
+    return rc;
+}
+
+/* ---------------------------------------------------------------------------------------------------------------
+ * Issue #1037 part 2: a played file that holds nothing the reader plays changes nothing, a call's recording included.
+ * ------------------------------------------------------------------------------------------------------------- */
+
+/* -P: a good export, then a file with no frame the reader plays (or one stopped before it commits): the second file
+   leaves the call the first opened, and its recording, as they were -- the same recording handle, the same frames in
+   it, the same call epoch, its row still pending -- and the run ends with one history row and one recording, the
+   first file's (U7). Before, the second file ended the first file's call (and an export of metadata only opened a
+   call of its own). */
+static int
+test_playback_file_with_no_voice_files_no_call(void) {
+    static const unsigned char k_cookie[] = {'.', 'i', 'm', 'b'};
+    static const unsigned char k_part[] = {'.', 'a', 'm', 'b', 0, 0, 0, 0, 0};
+
+    static const struct {
+        const char* label;
+        const char* leaf;
+        const char* json; /* NULL: the raw bytes below */
+        const unsigned char* raw;
+        size_t raw_len;
+        int stop_in_check;
+    } k_cases[] = {
+        {"no frames, same talkgroup", "same.mbe", K_DMR_HEAD "]}", NULL, 0U, 0},
+        {"no frames, another talkgroup", "other.mbe",
+         "{\"protocol\":\"DMR\",\"version\":2,\"call_type\":\"GROUP\",\"from\":\"777\",\"to\":\"4321\","
+         "\"encrypted\":false,\"frames\":[]}",
+         NULL, 0U, 0},
+        {"malformed frames only", "malformed.mbe", K_DMR_HEAD K_SHORT_FRAME "]}", NULL, 0U, 0},
+        {"a protocol the reader does not play", "unsupported.mbe",
+         "{\"protocol\":\"LTR\",\"version\":2,\"call_type\":\"GROUP\",\"to\":\"4321\",\"frames\":[" K_GOOD_FRAME "]}",
+         NULL, 0U, 0},
+        {"a raw file of its cookie only", "cookie.imb", NULL, k_cookie, sizeof k_cookie, 0},
+        {"a raw file of part of a frame", "part.amb", NULL, k_part, sizeof k_part, 0},
+        {"a good export stopped before it commits", "stopped.mbe", K_DMR_HEAD K_THREE_FRAMES "]}", NULL, 0U, 1},
+    };
+
+    int rc = 0;
+    for (size_t c = 0; c < sizeof k_cases / sizeof k_cases[0]; c++) {
+        rig r;
+        rc |= rig_open(&r, "dsdneo_journal_playback_no_voice");
+        r.opts->audio_out = 0;
+        r.opts->playfiles = 1;
+        rdio_fallback_on(&r, DSD_RDIO_MODE_DIRWATCH);
+        submit(&r, DSD_APP_CMD_WAV_START);
+        char first[DSD_TEST_PATH_MAX * 2];
+        char second[DSD_TEST_PATH_MAX * 2];
+        int written = json_write_leaf(&r, "good.mbe", K_DMR_HEAD K_THREE_FRAMES "]}", first, sizeof first);
+        if (k_cases[c].json != NULL) {
+            written |= json_write_leaf(&r, k_cases[c].leaf, k_cases[c].json, second, sizeof second);
+        } else {
+            written |= dsd_test_path_join(second, sizeof second, r.dir, k_cases[c].leaf) != 0;
+            FILE* f = written ? NULL : dsd_fopen_private(second, "wb");
+            written |= f == NULL || fwrite(k_cases[c].raw, 1, k_cases[c].raw_len, f) != k_cases[c].raw_len;
+            if (f != NULL) {
+                written |= fclose(f) != 0;
+            }
+        }
+        char tag[200];
+        DSD_SNPRINTF(tag, sizeof tag, "%s: inputs written", k_cases[c].label);
+        rc |= expect_int(tag, written, 0);
+        DSD_SNPRINTF(tag, sizeof tag, "%s: the good export plays", k_cases[c].label);
+        rc |= expect_int(tag, play_one_file(&r, first), 0);
+        SNDFILE* const handle = r.opts->wav_out_f;
+        int64_t frames = 0;
+        int rate = 0;
+        DSD_SNPRINTF(tag, sizeof tag, "%s: its recording is open and holds its frames", k_cases[c].label);
+        rc |= expect_true(tag, handle != NULL && wav_segment_info(handle, &frames, &rate) == 1 && frames > 0);
+        dsd_call_snapshot before;
+        DSD_MEMSET(&before, 0, sizeof before);
+        (void)dsd_call_state_get(r.state, 0U, &before);
+        if (k_cases[c].stop_in_check) {
+            dsd_sdrtrunk_test_set_check_hook(stop_in_the_check);
+        }
+        const int failed = play_one_file(&r, second);
+        dsd_sdrtrunk_test_set_check_hook(NULL);
+        dsd_exitflag_store(0);
+        DSD_SNPRINTF(tag, sizeof tag, "%s: %s", k_cases[c].label,
+                     k_cases[c].stop_in_check ? "a Stop fails nothing" : "the file fails");
+        rc |= expect_int(tag, failed, k_cases[c].stop_in_check ? 0 : 1);
+        int64_t frames_after = -1;
+        DSD_SNPRINTF(tag, sizeof tag, "%s: the same recording, its frames as they were", k_cases[c].label);
+        rc |= expect_true(tag, r.opts->wav_out_f == handle && wav_segment_info(handle, &frames_after, &rate) == 1
+                                   && frames_after == frames);
+        dsd_call_snapshot after;
+        DSD_MEMSET(&after, 0, sizeof after);
+        (void)dsd_call_state_get(r.state, 0U, &after);
+        DSD_SNPRINTF(tag, sizeof tag, "%s: the same call, its row pending", k_cases[c].label);
+        rc |= expect_true(tag, after.epoch == before.epoch && after.phase == before.phase
+                                   && after.ota_target_id == 1234U && r.state->event_history_s[0].push_seq == 0U);
+        playback_end_run(&r);
+        reload(&r);
+        DSD_SNPRINTF(tag, sizeof tag, "%s: one history row", k_cases[c].label);
+        rc |= expect_int(tag, (long long)r.state->event_history_s[0].push_seq, 1);
+        rc |= expect_int(tag, (long long)r.state->event_history_s[0].Event_History_Items[1].target_id, 1234);
+        rc |= expect_played_file(&r, k_cases[c].label, 3, 1234U, 5678U);
+        rdio_fallback_off(&r);
+        rig_close(&r);
+    }
+    return rc;
+}
+
+/* The row of a file of several records takes its time from the right record (T10): a metadata-only record then a
+   stamped one is filed at the stamped one's; a stamped record then a metadata-only one naming another call leaves the
+   row no stamp (the recording's start falls back to the decode clock); a stamped record then a metadata-only one of the
+   same call keeps its stamp. One history row each, and no per-call export (several records are not SDRTrunk's
+   shape). */
+static int
+test_playback_record_order_and_stamps(void) {
+    static const struct {
+        const char* label;
+        playback_record recs[2];
+        uint32_t row_tg;
+        long long row_time; /* -1: none (0, or the decode clock) */
+    } k_cases[] = {
+        {"metadata-only, then stamped",
+         {{2001U, 5678U, 0, 0U}, {2002U, 5678U, 3, 1600000100250ULL}},
+         2002U,
+         1600000100LL},
+        {"stamped, then metadata-only of another call",
+         {{2001U, 5678U, 3, 1600000100250ULL}, {2002U, 777U, 0, 0U}},
+         2002U,
+         -1},
+        {"stamped, then metadata-only of the same call",
+         {{2001U, 5678U, 3, 1600000100250ULL}, {2001U, 5678U, 0, 0U}},
+         2001U,
+         1600000100LL},
+    };
+
+    int rc = 0;
+    for (size_t c = 0; c < sizeof k_cases / sizeof k_cases[0]; c++) {
+        char tag[200];
+        rig r;
+        rc |= rig_open(&r, "dsdneo_journal_playback_order");
+        rc |= playback_records_run(&r, "order.mbe", k_cases[c].recs, 2);
+        DSD_SNPRINTF(tag, sizeof tag, "%s: one history row", k_cases[c].label);
+        rc |= expect_int(tag, (long long)r.state->event_history_s[0].push_seq, 1);
+        const Event_History* row = &r.state->event_history_s[0].Event_History_Items[1];
+        DSD_SNPRINTF(tag, sizeof tag, "%s: the row's talkgroup", k_cases[c].label);
+        rc |= expect_int(tag, (long long)row->target_id, (long long)k_cases[c].row_tg);
+        DSD_SNPRINTF(tag, sizeof tag, "%s: the row's time", k_cases[c].label);
+        if (k_cases[c].row_time >= 0) {
+            rc |= expect_int(tag, (long long)row->event_time, k_cases[c].row_time);
+        } else {
+            rc |= expect_true(tag, row->event_time == 0
+                                       || ((long long)row->event_time >= (long long)k_t0
+                                           && (long long)row->event_time <= (long long)k_t0 + 60));
+            /* Whatever the row stores, the recording's start (its consumer, U10) is the rig's decode clock. */
+            const long long start = (long long)dsd_rdio_recording_start(row, 0, 0);
+            DSD_SNPRINTF(tag, sizeof tag, "%s: the recording starts on the decode clock (%lld)", k_cases[c].label,
+                         start);
+            rc |= expect_true(tag, start >= (long long)k_t0 && start <= (long long)k_t0 + 60);
+        }
+        rc |= expect_played_not_recorded(&r, k_cases[c].label);
+        rdio_fallback_off(&r);
+        rig_close(&r);
+    }
+    return rc;
+}
+
+/* Issue #888 (R12): a stamp staged before a file (seeded on the staged row) is not its call's: an export whose frames
+   carry no "time" is filed on the decode clock. */
+static int
+test_playback_seeded_stamp_is_not_the_calls(void) {
+    rig r;
+    int rc = rig_open(&r, "dsdneo_journal_playback_seeded_stamp");
+    r.opts->audio_out = 0;
+    r.opts->playfiles = 1;
+    rdio_fallback_on(&r, DSD_RDIO_MODE_DIRWATCH);
+    submit(&r, DSD_APP_CMD_WAV_START);
+    char path[DSD_TEST_PATH_MAX * 2];
+    rc |= expect_int("seeded stamp: input written",
+                     json_write_leaf(&r, "unstamped.mbe", K_DMR_HEAD K_THREE_FRAMES "]}", path, sizeof path), 0);
+    r.state->event_history_s[0].Event_History_Items[0].event_time = (time_t)1262304000;
+    rc |= expect_int("seeded stamp: the file plays", play_one_file(&r, path), 0);
+    playback_end_run(&r);
+    reload(&r);
+    int count = 0;
+    const char* pub = publish_of_duration(3LL * 20LL, &count);
+    rc |= expect_int("seeded stamp: one recording of its call", count, 1);
+    const long long start = pub ? field_ll(pub, "start") : -9;
+    rc |= expect_true("seeded stamp: filed on the decode clock, not the seeded stamp",
+                      start >= (long long)k_t0 && start <= (long long)k_t0 + 60);
+    rdio_fallback_off(&r);
+    rig_close(&r);
+    return rc;
+}
+
+/* Issue #888 (R12): a played file whose frames play but record no audio (withheld: encrypted with no key) leaves the
+   next file's recording whole: a nonstandard export, and a standard-shaped one from a source the reader cannot read,
+   each followed by a normal export, whose call is recorded and exported under its talkgroup. */
+static int
+test_playback_silent_files_leave_the_next_recording(void) {
+    static const struct {
+        const char* label;
+        const char* json;
+    } k_cases[] = {
+        {"a nonstandard export, its frames withheld",
+         "{\"protocol\":\"DMR\",\"version\":2,\"call_type\":\"GROUP\",\"from\":\"777\",\"to\":\"4321\","
+         "\"encrypted\":true,\"frames\":[{\"encryption_algorithm\":36,\"encryption_key_id\":9,\"hex\":"
+         "\"3ABF032D9ADEE4CB50\"}],\"extra\":1}"},
+        {"an export from an unread source, its frames withheld",
+         "{\"protocol\":\"DMR\",\"version\":2,\"call_type\":\"GROUP\",\"from\":\"ROAM 5678(BEE01.2A3.5678)\","
+         "\"to\":\"4321\",\"encrypted\":true,\"frames\":[{\"encryption_algorithm\":36,\"encryption_key_id\":9,"
+         "\"hex\":\"3ABF032D9ADEE4CB50\"}]}"},
+    };
+
+    int rc = 0;
+    for (size_t c = 0; c < sizeof k_cases / sizeof k_cases[0]; c++) {
+        rig r;
+        rc |= rig_open(&r, "dsdneo_journal_playback_silent_first");
+        r.opts->audio_out = 0;
+        r.opts->playfiles = 1;
+        rdio_fallback_on(&r, DSD_RDIO_MODE_DIRWATCH);
+        submit(&r, DSD_APP_CMD_WAV_START);
+        char first[DSD_TEST_PATH_MAX * 2];
+        char second[DSD_TEST_PATH_MAX * 2];
+        rc |= expect_int("silent first: inputs written",
+                         json_write_leaf(&r, "silent.mbe", k_cases[c].json, first, sizeof first)
+                             | json_write_leaf(&r, "normal.mbe", K_DMR_HEAD K_THREE_FRAMES "]}", second, sizeof second),
+                         0);
+        char* argv[3] = {"dsd-neo", first, second};
+        r.state->optind = 1;
+        rc |= expect_int("silent first: both files play", dsd_mbe_play_files(r.opts, r.state, 3, argv), 0);
+        playback_end_run(&r);
+        reload(&r);
+        rc |= expect_played_file(&r, k_cases[c].label, 3, 1234U, 5678U);
+        rdio_fallback_off(&r);
+        rig_close(&r);
+    }
+    return rc;
+}
+
+/* The once-a-run warning that a played file is not in SDRTrunk's shape (-P) is said for a file that plays: an
+   unplayable nonstandard export says nothing, and the playable nonstandard export after it is the one named. Before,
+   the first file took the run's one line. */
+static int
+test_playback_unrecorded_warning_waits_for_a_played_file(void) {
+    rig r;
+    int rc = rig_open(&r, "dsdneo_journal_playback_unrecorded_warning");
+    r.opts->audio_out = 0;
+    r.opts->playfiles = 1;
+    rdio_fallback_on(&r, DSD_RDIO_MODE_DIRWATCH);
+    submit(&r, DSD_APP_CMD_WAV_START);
+    char first[DSD_TEST_PATH_MAX * 2];
+    char second[DSD_TEST_PATH_MAX * 2];
+    rc |= expect_int("unrecorded warning: inputs written",
+                     json_write_leaf(&r, "unplayable_shape.mbe", K_DMR_HEAD "],\"extra\":1}", first, sizeof first)
+                         | json_write_leaf(&r, "playable_shape.mbe", K_DMR_HEAD K_THREE_FRAMES "],\"extra\":1}", second,
+                                           sizeof second),
+                     0);
+    g_unrecorded_warning[0] = '\0';
+    g_unrecorded_warnings = 0;
+    char* argv[3] = {"dsd-neo", first, second};
+    r.state->optind = 1;
+    rc |= expect_int("unrecorded warning: the unplayable file fails", dsd_mbe_play_files(r.opts, r.state, 3, argv), 1);
+    rc |= expect_true("unrecorded warning: said for the file that played",
+                      g_unrecorded_warnings == 1 && strstr(g_unrecorded_warning, "playable_shape.mbe") != NULL
+                          && strstr(g_unrecorded_warning, "unplayable_shape.mbe") == NULL);
+    if (rc != 0) {
+        DSD_FPRINTF(stderr, "  unrecorded warning: '%s'\n", g_unrecorded_warning);
+    }
+    playback_end_run(&r);
     rdio_fallback_off(&r);
     rig_close(&r);
     return rc;
@@ -7123,6 +7418,11 @@ main(void) {
     rc |= test_empty_segment_discard_checks_the_removal();
     rc |= test_playback_unread_ids_say_they_stay_local();
     rc |= test_playback_next_file_takes_no_earlier_stamp();
+    rc |= test_playback_file_with_no_voice_files_no_call();
+    rc |= test_playback_record_order_and_stamps();
+    rc |= test_playback_seeded_stamp_is_not_the_calls();
+    rc |= test_playback_silent_files_leave_the_next_recording();
+    rc |= test_playback_unrecorded_warning_waits_for_a_played_file();
     rc |= test_playback_long_export_plays_once();
     if (rc == 0) {
         printf("CORE_WAV_JOURNAL: OK\n");

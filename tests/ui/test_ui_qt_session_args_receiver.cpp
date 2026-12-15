@@ -41,6 +41,8 @@ using dsd_qt::session_args_apply_app_receiver;
 using dsd_qt::session_args_build;
 using dsd_qt::SessionArgPrefs;
 using dsd_qt::SessionArgsError;
+using dsd_qt::SessionArgsFault;
+using dsd_qt::SessionArgsField;
 
 namespace {
 
@@ -344,10 +346,17 @@ test_replaced_start_refusals(void) {
                !session_args_build(sys, replaced, &error).isEmpty() && error == SessionArgsError::None);
     }
     QVariantMap asSaved = stored_system("usb");
-    asSaved.insert("extraArgs", "-r");
+    asSaved.insert("extraArgs", "-r capture.mbe");
     SessionArgsError error = SessionArgsError::None;
     expect("As saved, -r is the system's own business",
            !session_args_build(asSaved, SessionArgPrefs(), &error).isEmpty() && error == SessionArgsError::None);
+    /* -r with no file to play is one the decoder refuses (issue #1037 part 2), named in the field it was typed in. */
+    asSaved.insert("extraArgs", "-r");
+    SessionArgsFault fault;
+    expect("-r with no file is refused",
+           session_args_build(asSaved, SessionArgPrefs(), &error, nullptr, &fault).isEmpty()
+               && error == SessionArgsError::ExtraStructure && fault.field == SessionArgsField::SystemExtras
+               && fault.detail == QStringLiteral("-r needs at least one MBE file to play"));
     QVariantMap network = stored_system("udp");
     network.insert("extraArgs", "-fU");
     expect("a network source the receiver never replaces keeps -fU",

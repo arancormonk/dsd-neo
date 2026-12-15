@@ -226,6 +226,18 @@ jobs:
           if [ "$ctest_status" -ne 0 ]; then exit "$ctest_status"; fi
           exit "$check_status"
 
+      # The -r playback read-error rows (issue #1037 part 2) run only where they can be built (glibc's fopencookie();
+      # the wrapped ones also --wrap and no LTO). Each binary prints how many it ran: a count that falls, or a marker
+      # that goes missing, fails here instead of passing quietly.
+      - name: Playback read-error rows ran (${{ matrix.variant }})
+        if: env.CI_RUN_CHECK == 'true'
+        run: |
+          set -euo pipefail
+          log="$RUNNER_TEMP/playback-faults-${{ matrix.variant }}.log"
+          ctest --preset dev-debug -V -R '^(CORE_MBE_FILE_IO|ENGINE_EXIT_AUTOSAVE)$' --no-tests=error | tee "$log"
+          grep -F "CORE_MBE_FILE_IO: direct read-error rows ran (3)" "$log"
+          grep -F "ENGINE_EXIT_AUTOSAVE: wrapped read-error rows ran (38)" "$log"
+
   # Manual only: dispatch this workflow on a branch with dsp_bench set. It builds
   # dsd-neo_bench_dsp (perf-bench preset) for the branch and for its merge base
   # with main on the native arm64 runner, where the NEON paths run, and runs the

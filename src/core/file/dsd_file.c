@@ -79,6 +79,7 @@
 #include "dsd-neo/core/safe_api.h"
 #include "dsd-neo/core/state_fwd.h"
 #include "dsd-neo/platform/platform.h"
+#include "mbe_file_internal.h"
 #include "sdrtrunk_test_support.h"
 #include "wav_journal.h"
 #include "wav_segment.h"
@@ -348,46 +349,54 @@ PrintAMBEData(dsd_opts* opts, const dsd_state* state, const char* ambe_d) {
     dsd_frame_logf(opts, "FRAME AMBE slot=%d data=%014llX err=[%X] [%X]", state->currentslot + 1, ambe, errs, errs2);
 }
 
-int
-readImbe4400Data(dsd_opts* opts, dsd_state* state, char* imbe_d) {
+/* A name for a diagnostic: the file's, or "the MBE input" for a direct call that names none. */
+static const char*
+mbe_input_name(const char* name) {
+    return (name != NULL && name[0] != '\0') ? name : "the MBE input";
+}
 
-    int i, j, k;
-    unsigned char x;
-    int c;
+size_t
+dsd_mbe_record_size(dsd_mbe_record_format format) {
+    return format == DSD_MBE_RECORD_IMBE_4400 ? 12U : 8U;
+}
 
-    c = fgetc(opts->mbe_in_f);
-    if (c == EOF) {
-        return (1);
+dsd_mbe_read_status
+dsd_mbe_file_read_record(FILE* f, dsd_mbe_record_format format, dsd_mbe_file_record* rec) {
+    const size_t want = dsd_mbe_record_size(format);
+    rec->len = fread(rec->bytes, 1, want, f);
+    rec->err = errno;
+    if (rec->len == want) {
+        return DSD_MBE_READ_OK;
     }
-    state->errs2 = c;
-    state->errs = state->errs2;
+    if (ferror(f)) {
+        return DSD_MBE_READ_ERROR;
+    }
+    return rec->len == 0U ? DSD_MBE_READ_END : DSD_MBE_READ_SHORT;
+}
 
-    k = 0;
+/* The bits of @p n record bytes from @p bytes into @p bits, most significant first; under -Z each byte as hex. */
+static void
+mbe_record_take_bits(const dsd_opts* opts, const unsigned char* bytes, size_t n, char* bits) {
+    size_t k = 0;
+    for (size_t i = 0; i < n; i++) {
+        const unsigned char b = bytes[i];
+        for (int j = 7; j >= 0; j--) {
+            bits[k++] = (char)((b >> j) & 1U);
+        }
+        if (opts->payload == 1) {
+            DSD_FPRINTF(stderr, "%02X", b);
+        }
+    }
+}
+
+void
+dsd_mbe_file_take_imbe(dsd_opts* opts, dsd_state* state, const dsd_mbe_file_record* rec, char* imbe_d) {
+    state->errs2 = rec->bytes[0];
+    state->errs = state->errs2;
     if (opts->payload == 1) {
         DSD_FPRINTF(stderr, "\n IMBE ");
     }
-    x = 0;
-    for (i = 0; i < 11; i++) {
-        c = fgetc(opts->mbe_in_f);
-        if (c == EOF) {
-            return (1);
-        }
-        unsigned char b = (unsigned char)c;
-        for (j = 0; j < 8; j++) {
-            imbe_d[k] = (b & 128) >> 7;
-
-            x = x << 1;
-            x |= ((b & 0x80) >> 7);
-
-            b = b << 1;
-            b = b & 255;
-            k++;
-        }
-
-        if (opts->payload == 1) {
-            DSD_FPRINTF(stderr, "%02X", x);
-        }
-    }
+    mbe_record_take_bits(opts, rec->bytes + 1, 11U, imbe_d);
     if (opts->payload == 1) {
         DSD_FPRINTF(stderr, " err = [%X] [%X] ", state->errs, state->errs2); //not sure that errs here are legit values
     }
@@ -395,7 +404,7 @@ readImbe4400Data(dsd_opts* opts, dsd_state* state, char* imbe_d) {
         char imbe_hex[23];
         size_t hex_off = 0;
         imbe_hex[0] = '\0';
-        for (i = 0; i < 11; i++) {
+        for (int i = 0; i < 11; i++) {
             uint8_t oct = convert_bits_into_output((uint8_t*)imbe_d + ((size_t)i * 8u), 8);
             if (hex_off + 2 < sizeof(imbe_hex)) {
                 (void)DSD_SNPRINTF(imbe_hex + hex_off, sizeof(imbe_hex) - hex_off, "%02X", oct);
@@ -406,144 +415,160 @@ readImbe4400Data(dsd_opts* opts, dsd_state* state, char* imbe_d) {
         dsd_frame_logf(opts, "FRAME IMBE slot=%d data=%s err=[%X] [%X] source=mbe-file", state->currentslot + 1,
                        imbe_hex, state->errs, state->errs2);
     }
-    return (0);
 }
 
-int
-readAmbe2450Data(dsd_opts* opts, dsd_state* state, char* ambe_d) {
-
-    int i, j, k;
-    unsigned char b, x;
-    int c;
-
-    c = fgetc(opts->mbe_in_f);
-    if (c == EOF) {
-        return (1);
-    }
-    if (((unsigned)c & DSD_MBE_AMB_ERR_FLAG) != 0U) {
-        state->errs = (int)(((unsigned)c >> DSD_MBE_AMB_ERR_C0_SHIFT) & (unsigned)DSD_MBE_AMB_ERR_C0_MAX);
-        state->errs2 = (int)((unsigned)c & (unsigned)DSD_MBE_AMB_ERR_TOTAL_MAX);
+void
+dsd_mbe_file_take_ambe(dsd_opts* opts, dsd_state* state, const dsd_mbe_file_record* rec, char* ambe_d) {
+    const unsigned c = rec->bytes[0];
+    if ((c & DSD_MBE_AMB_ERR_FLAG) != 0U) {
+        state->errs = (int)((c >> DSD_MBE_AMB_ERR_C0_SHIFT) & (unsigned)DSD_MBE_AMB_ERR_C0_MAX);
+        state->errs2 = (int)(c & (unsigned)DSD_MBE_AMB_ERR_TOTAL_MAX);
         state->mbe_file_c0_valid = 1;
     } else {
-        state->errs2 = c;
+        state->errs2 = (int)c;
         state->errs = state->errs2;
         state->mbe_file_c0_valid = 0;
     }
-
-    k = 0;
     if (opts->payload == 1) {
         DSD_FPRINTF(stderr, "\n AMBE ");
     }
-
-    x = 0;
-    for (i = 0; i < 6; i++) // AMBE payload occupies six bytes
-    {
-        c = fgetc(opts->mbe_in_f);
-        if (c == EOF) {
-            return (1);
-        }
-        b = (unsigned char)c;
-        for (j = 0; j < 8; j++) {
-            ambe_d[k] = (b & 128) >> 7;
-
-            x = x << 1;
-            x |= ((b & 0x80) >> 7);
-
-            b = b << 1;
-            b = b & 255;
-            k++;
-        }
-        if (opts->payload == 1) {
-            DSD_FPRINTF(stderr, "%02X", x);
-        }
-    }
+    mbe_record_take_bits(opts, rec->bytes + 1, 6U, ambe_d); // AMBE payload occupies six bytes
     if (opts->payload == 1) {
         DSD_FPRINTF(stderr, " err = [%X] [%X] ", state->errs, state->errs2);
     }
-    c = fgetc(opts->mbe_in_f);
-    if (c == EOF) {
-        return (1);
-    }
-    b = (unsigned char)c;
-    ambe_d[48] = (b & 1);
+    ambe_d[48] = (char)(rec->bytes[7] & 1U);
     if (dsd_frame_log_enabled(opts)) {
         unsigned long long ambe = convert_bits_into_output((uint8_t*)ambe_d, 49);
         ambe = ambe << 7;
         dsd_frame_logf(opts, "FRAME AMBE slot=%d data=%014llX err=[%X] [%X] source=mbe-file", state->currentslot + 1,
                        ambe, state->errs, state->errs2);
     }
+}
 
-    return (0);
+int
+readImbe4400Data(dsd_opts* opts, dsd_state* state, char* imbe_d) {
+    dsd_mbe_file_record rec;
+    if (dsd_mbe_file_read_record(opts->mbe_in_f, DSD_MBE_RECORD_IMBE_4400, &rec) != DSD_MBE_READ_OK) {
+        return 1;
+    }
+    dsd_mbe_file_take_imbe(opts, state, &rec, imbe_d);
+    return 0;
+}
+
+int
+readAmbe2450Data(dsd_opts* opts, dsd_state* state, char* ambe_d) {
+    dsd_mbe_file_record rec;
+    if (dsd_mbe_file_read_record(opts->mbe_in_f, DSD_MBE_RECORD_AMBE_2450, &rec) != DSD_MBE_READ_OK) {
+        return 1;
+    }
+    dsd_mbe_file_take_ambe(opts, state, &rec, ambe_d);
+    return 0;
+}
+
+int
+dsd_mbe_file_outcome_failed(dsd_mbe_file_outcome outcome) {
+    return outcome == DSD_MBE_FILE_UNOPENED || outcome == DSD_MBE_FILE_UNREADABLE || outcome == DSD_MBE_FILE_NO_CONTENT;
+}
+
+/* Whether the exit flag ends an operation of @p stop's: only the playlist's ever read it. */
+static int
+mbe_open_stopped(dsd_mbe_stop_policy stop) {
+    return stop == DSD_MBE_STOP_HONOURED && dsd_exitflag_load() == 1;
+}
+
+/* The candidate @p o refused with @p status: its stream closed, nothing handed over. */
+static void
+mbe_open_refuse(dsd_mbe_open* o, dsd_mbe_open_status status) {
+    if (o->f != NULL) {
+        fclose(o->f);
+        o->f = NULL;
+    }
+    o->type = -1;
+    o->status = status;
+}
+
+/* The type a whole cookie names: 0 .imb, 1 .amb, 2 .dmb, 3 an SDRTrunk export (named .mbe); -1 none. */
+static int
+mbe_cookie_type(const char cookie[5], const char ext[5]) {
+    if (strstr(cookie, ".amb") != NULL) { //ambe+2
+        return 1;
+    }
+    if (strstr(cookie, ".imb") != NULL) { //p1 and pv
+        return 0;
+    }
+    if (strstr(cookie, ".dmb") != NULL) { //d-star ambe
+        return 2;
+    }
+    if (strncmp(".mbe", ext, 4) == 0) { //sdrtrunk formated mbe json file
+        return 3;
+    }
+    return -1;
+}
+
+dsd_mbe_open
+dsd_mbe_file_open_checked(const char* path, dsd_mbe_stop_policy stop) {
+    dsd_mbe_open o = {NULL, -1, DSD_MBE_OPEN_OK, 0};
+    const char* name = mbe_input_name(path);
+    o.f = dsd_fopen_existing_regular_file(path, "rb");
+    if (o.f == NULL) {
+        o.err = errno;
+        if (mbe_open_stopped(stop)) {
+            mbe_open_refuse(&o, DSD_MBE_OPEN_STOPPED);
+            return o;
+        }
+        LOG_ERROR("Error: could not open %s\n", name);
+        mbe_open_refuse(&o, DSD_MBE_OPEN_UNOPENED);
+        return o;
+    }
+
+    //this will check the last 4 characters of the file's name
+    char ext[5];
+    DSD_MEMSET(ext, 0, sizeof(ext));
+    const size_t str_len = path != NULL ? strlen(path) : 0U;
+    if (str_len >= 4U) {
+        DSD_STRNCPY(ext, path + (str_len - 4U), 4);
+    }
+
+    // read cookie
+    char cookie[5];
+    DSD_MEMSET(cookie, 0, sizeof(cookie));
+    const size_t got = fread(cookie, 1, 4U, o.f);
+    o.err = errno;
+    if (got < 4U && ferror(o.f)) {
+        if (mbe_open_stopped(stop)) {
+            mbe_open_refuse(&o, DSD_MBE_OPEN_STOPPED);
+            return o;
+        }
+        LOG_ERROR("Error: could not read %s\n", name);
+        mbe_open_refuse(&o, DSD_MBE_OPEN_UNREADABLE);
+        return o;
+    }
+    /* A cookie no reader takes is the file's content: a failure whatever Stop does (C6 rule 2). */
+    if (got < 4U && strncmp(".mbe", ext, 4) != 0) {
+        LOG_ERROR("Error - incomplete MBE file header: %s\n", name);
+        mbe_open_refuse(&o, DSD_MBE_OPEN_NO_CONTENT);
+        return o;
+    }
+    o.type = got < 4U ? 3 : mbe_cookie_type(cookie, ext);
+    if (o.type < 0) {
+        LOG_ERROR("Error - unrecognized file type: %s\n", name);
+        mbe_open_refuse(&o, DSD_MBE_OPEN_NO_CONTENT);
+        return o;
+    }
+    /* A candidate that can go on: Stop looked at between this step and the next (C6 rule 3). */
+    if (mbe_open_stopped(stop)) {
+        mbe_open_refuse(&o, DSD_MBE_OPEN_STOPPED);
+    }
+    return o;
 }
 
 void
 openMbeInFile(dsd_opts* opts, dsd_state* state) {
-
-    char cookie[5];
     state->mbe_file_type = -1;
-
-    opts->mbe_in_f = dsd_fopen_existing_regular_file(opts->mbe_in_file, "rb");
-    if (opts->mbe_in_f == NULL) {
-        LOG_ERROR("Error: could not open %s\n", opts->mbe_in_file);
-        return;
-    }
-
-    //this will check the last 4 characters of the opts->mbe_in_file string
-    char ext[5];
-    DSD_MEMSET(ext, 0, sizeof(ext));
-    size_t str_len = strlen((const char*)opts->mbe_in_file);
-    if (str_len >= 4U) {
-        size_t ext_ptr = str_len - 4U;
-        DSD_STRNCPY(ext, opts->mbe_in_file + ext_ptr, 4);
-    }
-
-    //debug
-
-    // read cookie
-    int cookie_ok = 1;
-    for (size_t i = 0; i < 4U; i++) {
-        int c = fgetc(opts->mbe_in_f);
-        if (c == EOF) {
-            cookie_ok = 0;
-            cookie[i] = '\0';
-        } else {
-            cookie[i] = (char)c;
-        }
-    }
-    cookie[4] = 0;
-
-    if (cookie_ok == 0) {
-        if (strncmp(".mbe", ext, 4) == 0) {
-            state->mbe_file_type = 3;
-            return;
-        }
-        state->mbe_file_type = -1;
-        LOG_ERROR("Error - incomplete MBE file header\n");
-        fclose(opts->mbe_in_f);
-        opts->mbe_in_f = NULL;
-        return;
-    }
-
-    //ambe+2
-    if (strstr(cookie, ".amb") != NULL) {
-        state->mbe_file_type = 1;
-    }
-    //p1 and pv
-    else if (strstr(cookie, ".imb") != NULL) {
-        state->mbe_file_type = 0;
-    }
-    //d-star ambe
-    else if (strstr(cookie, ".dmb") != NULL) {
-        state->mbe_file_type = 2;
-    }
-    //sdrtrunk formated mbe json file
-    else if (strncmp(".mbe", ext, 4) == 0) {
-        state->mbe_file_type = 3;
-    } else {
-        state->mbe_file_type = -1;
-        LOG_ERROR("Error - unrecognized file type\n");
-        fclose(opts->mbe_in_f);
-        opts->mbe_in_f = NULL;
+    const dsd_mbe_open o = dsd_mbe_file_open_checked(opts->mbe_in_file, DSD_MBE_STOP_IGNORED);
+    opts->mbe_in_f = o.f;
+    if (o.status == DSD_MBE_OPEN_OK) {
+        state->mbe_file_type = o.type;
     }
 }
 
@@ -2484,6 +2509,13 @@ typedef struct {
     // identity: the call is published with dsd_call_observation::identity_unread, so it never takes the fallback
     // talkgroup (issue #888).
     uint8_t id_unread;
+    // The protocol the records named last, as recognised (sdrtrunk_json_protocol_of()): protocol's number alone does
+    // not tell DMR from P25 Phase 2.
+    dsd_sdrtrunk_proto_id proto_id;
+    // The walk's count of frames played, and the first one's "hex" key offset and protocol (issue #1037 part 2).
+    uint64_t frames_played;
+    int64_t first_offset;
+    dsd_sdrtrunk_proto_id first_protocol;
 } sdrtrunk_json_context;
 
 /* The separators the SDRTrunk export's JSON puts between its tokens: white space and structure. */
@@ -2494,6 +2526,7 @@ typedef struct {
    (or, in a file that is one array, an element of it); its "frames" array holds the voice frames, whose members sit at
    frames_depth + 1. */
 typedef struct {
+    char* text; // the text's start: a member's offset is counted from it
     char* p;
     unsigned depth;        // objects and arrays open around the cursor
     unsigned record_depth; // the depth of a record's own members: 1, or 2 in a file that is one array of records
@@ -2503,6 +2536,7 @@ typedef struct {
 
 static void
 sdrtrunk_json_cursor_init(sdrtrunk_json_cursor* cursor, char* text) {
+    cursor->text = text;
     cursor->p = text;
     cursor->depth = 0U;
     cursor->record_depth = 1U;
@@ -2540,9 +2574,13 @@ sdrtrunk_json_in_frame(const sdrtrunk_json_cursor* cursor) {
 /* The next token of the SDRTrunk export's JSON at @p cursor, which moves past it: a quoted string whole, spaces and
    escapes (\" and \\ among them, left as written) included, with its closing quote cut; else bare text (a number,
    true, false, null) up to the next separator. NULL at the end of the text. *@p is_key, when given, gets whether the
-   token is a member's name, a string a ':' follows: only such a token is a key, so a word inside a value never is. */
+   token is a member's name, a string a ':' follows: only such a token is a key, so a word inside a value never is.
+   *@p len gets the token's length. With @p terminate the character that ends it (its closing quote, or the separator
+   after bare text) is overwritten with a NUL, always behind the cursor, which never reads back; without, the text is
+   left as it was and the cursor moves exactly the same way. */
 static char*
-sdrtrunk_json_token(sdrtrunk_json_cursor* cursor, int* is_key) {
+sdrtrunk_json_token(sdrtrunk_json_cursor* cursor, int* is_key, int terminate, size_t* len) {
+    *len = 0U;
     if (is_key != NULL) {
         *is_key = 0;
     }
@@ -2575,8 +2613,11 @@ sdrtrunk_json_token(sdrtrunk_json_cursor* cursor, int* is_key) {
         // The brace or bracket that ends a bare value is cut below: count it here.
         sdrtrunk_json_cursor_pass(cursor, *end);
     }
+    *len = (size_t)(end - token);
     if (*end != '\0') {
-        *end = '\0';
+        if (terminate) {
+            *end = '\0';
+        }
         cursor->p = end + 1;
     } else {
         cursor->p = end;
@@ -2584,10 +2625,12 @@ sdrtrunk_json_token(sdrtrunk_json_cursor* cursor, int* is_key) {
     return token;
 }
 
-/* The value of the member whose name was just read: its scalar token whole (sdrtrunk_json_token()); NULL when there is
-   none or it is an object or an array, whose members are then read as keys of their own. */
+/* The value of the member whose name was just read: its scalar token whole (sdrtrunk_json_token(), @p terminate and
+   *@p len as there); NULL when there is none or it is an object or an array, whose members are then read as keys of
+   their own. */
 static char*
-sdrtrunk_json_next_value(sdrtrunk_json_cursor* str_saveptr) {
+sdrtrunk_json_next_value(sdrtrunk_json_cursor* str_saveptr, int terminate, size_t* len) {
+    *len = 0U;
     char* p = str_saveptr->p;
     if (p == NULL) {
         return NULL;
@@ -2597,7 +2640,7 @@ sdrtrunk_json_next_value(sdrtrunk_json_cursor* str_saveptr) {
     if (*p == '{' || *p == '[' || *p == ',' || *p == '}' || *p == ']') {
         return NULL;
     }
-    return sdrtrunk_json_token(str_saveptr, NULL);
+    return sdrtrunk_json_token(str_saveptr, NULL, terminate, len);
 }
 
 /* Passes over the object or array at @p cursor whole, its strings read as text, so none of its members is read as a
@@ -2666,6 +2709,10 @@ sdrtrunk_json_context_init(sdrtrunk_json_context* ctx) {
     ctx->source_id = 0U;
     ctx->target_id = 0U;
     ctx->id_unread = 0U;
+    ctx->proto_id = DSD_SDRTRUNK_PROTO_NONE;
+    ctx->frames_played = 0U;
+    ctx->first_offset = -1;
+    ctx->first_protocol = DSD_SDRTRUNK_PROTO_NONE;
 }
 
 static void
@@ -2793,48 +2840,76 @@ sdrtrunk_json_apply_forced_algid(dsd_state* state, sdrtrunk_json_context* ctx) {
     }
 }
 
-static void
-sdrtrunk_json_set_protocol(const char* value, dsd_state* state, sdrtrunk_json_context* ctx) {
-    if (strncmp("APCO25-PHASE1", value, 13) == 0) {
-        ctx->protocol = 1;
-        ctx->rc4_db = 267;
-        ctx->rc4_mod = 13;
-        state->synctype = DSD_SYNC_P25P1_POS;
-        state->lastsynctype = DSD_SYNC_P25P1_POS;
+/* The protocol a record's "protocol" value (@p len characters at @p value) names, as the reader recognises it:
+   APCO25-PHASE1 and APCO25-PHASE2 by their first 13 characters, DMR by its first 3, NXDN exactly. Any other text names
+   none, and changes nothing: the record keeps the protocol read before it. Pure. */
+static dsd_sdrtrunk_proto_id
+sdrtrunk_json_protocol_of(const char* value, size_t len) {
+    if (len >= 13U && memcmp(value, "APCO25-PHASE1", 13U) == 0) {
+        return DSD_SDRTRUNK_PROTO_P25P1;
     }
-    if (strncmp("APCO25-PHASE2", value, 13) == 0) {
-        ctx->protocol = 2;
-        ctx->rc4_db = 256;
-        ctx->rc4_mod = 13;
-        state->synctype = DSD_SYNC_P25P2_POS;
-        state->lastsynctype = DSD_SYNC_P25P2_POS;
+    if (len >= 13U && memcmp(value, "APCO25-PHASE2", 13U) == 0) {
+        return DSD_SDRTRUNK_PROTO_P25P2;
     }
-    if (strncmp("DMR", value, 3) == 0) {
-        ctx->protocol = 2;
-        ctx->rc4_db = 256;
-        ctx->rc4_mod = 9;
-        state->synctype = DSD_SYNC_DMR_BS_DATA_POS;
-        state->lastsynctype = DSD_SYNC_DMR_BS_DATA_POS;
+    if (len >= 3U && memcmp(value, "DMR", 3U) == 0) {
+        return DSD_SDRTRUNK_PROTO_DMR;
     }
-    if (strcmp(value, "NXDN") == 0) {
-        ctx->protocol = 3;
-        ctx->is_dmra = 0;
-        ctx->dmra_le = 0;
-        state->synctype = DSD_SYNC_NXDN_POS;
-        state->lastsynctype = DSD_SYNC_NXDN_POS;
+    if (len == 4U && memcmp(value, "NXDN", 4U) == 0) {
+        return DSD_SDRTRUNK_PROTO_NXDN;
+    }
+    return DSD_SDRTRUNK_PROTO_NONE;
+}
+
+/* The reader's protocol number for @p id: 1 P25 Phase 1, 2 DMR and P25 Phase 2 (AMBE), 3 NXDN, -1 none. */
+static int
+sdrtrunk_json_protocol_number(dsd_sdrtrunk_proto_id id) {
+    switch (id) {
+        case DSD_SDRTRUNK_PROTO_P25P1: return 1;
+        case DSD_SDRTRUNK_PROTO_P25P2:
+        case DSD_SDRTRUNK_PROTO_DMR: return 2;
+        case DSD_SDRTRUNK_PROTO_NXDN: return 3;
+        default: return -1;
     }
 }
 
-static int
-sdrtrunk_json_handle_version(const dsd_opts* opts, const char* token, sdrtrunk_json_cursor* str_saveptr,
-                             sdrtrunk_json_context* ctx) {
-    if (strcmp("version", token) != 0) {
-        return 0;
+/* The record's protocol @p id (sdrtrunk_json_protocol_of()) applied: the reader's protocol, its RC4 parameters and the
+   sync types; NXDN also leaves the DMR late-entry fields and keeps RC4's. DSD_SDRTRUNK_PROTO_NONE changes nothing. */
+static void
+sdrtrunk_json_set_protocol(dsd_sdrtrunk_proto_id id, dsd_state* state, sdrtrunk_json_context* ctx) {
+    int sync = DSD_SYNC_NONE;
+    switch (id) {
+        case DSD_SDRTRUNK_PROTO_P25P1:
+            ctx->rc4_db = 267;
+            ctx->rc4_mod = 13;
+            sync = DSD_SYNC_P25P1_POS;
+            break;
+        case DSD_SDRTRUNK_PROTO_P25P2:
+            ctx->rc4_db = 256;
+            ctx->rc4_mod = 13;
+            sync = DSD_SYNC_P25P2_POS;
+            break;
+        case DSD_SDRTRUNK_PROTO_DMR:
+            ctx->rc4_db = 256;
+            ctx->rc4_mod = 9;
+            sync = DSD_SYNC_DMR_BS_DATA_POS;
+            break;
+        case DSD_SDRTRUNK_PROTO_NXDN:
+            ctx->is_dmra = 0;
+            ctx->dmra_le = 0;
+            sync = DSD_SYNC_NXDN_POS;
+            break;
+        default: return;
     }
+    ctx->proto_id = id;
+    ctx->protocol = sdrtrunk_json_protocol_number(id);
+    state->synctype = sync;
+    state->lastsynctype = sync;
+}
 
-    const char* value = sdrtrunk_json_next_value(str_saveptr);
+static void
+sdrtrunk_json_handle_version(const dsd_opts* opts, const char* value, sdrtrunk_json_context* ctx) {
     if (!value) {
-        return 1;
+        return;
     }
     uint16_t version = 0;
     if (dsd_parse_uint16_strict(value, 10, UINT16_MAX, &version) == 0) {
@@ -2843,7 +2918,6 @@ sdrtrunk_json_handle_version(const dsd_opts* opts, const char* token, sdrtrunk_j
     if (opts->payload == 1) {
         DSD_FPRINTF(stderr, "\n Version: %d;", ctx->version);
     }
-    return 1;
 }
 
 /* Whether the member just read at @p cursor is one of the record's own: a call's IDs are read only there, so a
@@ -2854,28 +2928,17 @@ sdrtrunk_json_at_record(const sdrtrunk_json_cursor* cursor) {
 }
 
 static void
-sdrtrunk_json_handle_protocol(dsd_state* state, const char* token, sdrtrunk_json_cursor* str_saveptr,
-                              sdrtrunk_json_context* ctx) {
-    if (strcmp("protocol", token) != 0 || !sdrtrunk_json_at_record(str_saveptr)) {
-        return;
-    }
-
-    const char* value = sdrtrunk_json_next_value(str_saveptr);
+sdrtrunk_json_handle_protocol(dsd_state* state, const char* value, size_t len, sdrtrunk_json_context* ctx) {
     if (!value) {
         return;
     }
     DSD_FPRINTF(stderr, "\n Protocol: %s", value);
     /* The capture, if any, is created by the first voice frame recorded under this protocol (issue #661). */
-    sdrtrunk_json_set_protocol(value, state, ctx);
+    sdrtrunk_json_set_protocol(sdrtrunk_json_protocol_of(value, len), state, ctx);
 }
 
 static void
-sdrtrunk_json_handle_call_type(const char* token, sdrtrunk_json_cursor* str_saveptr, sdrtrunk_json_context* ctx) {
-    if (strcmp("call_type", token) != 0 || !sdrtrunk_json_at_record(str_saveptr)) {
-        return;
-    }
-
-    const char* value = sdrtrunk_json_next_value(str_saveptr);
+sdrtrunk_json_handle_call_type(const char* value, sdrtrunk_json_context* ctx) {
     if (!value) {
         return;
     }
@@ -2883,22 +2946,16 @@ sdrtrunk_json_handle_call_type(const char* token, sdrtrunk_json_cursor* str_save
     DSD_FPRINTF(stderr, "\n Call Type: %s", value);
 }
 
-static int
-sdrtrunk_json_handle_encrypted(const char* token, sdrtrunk_json_cursor* str_saveptr, sdrtrunk_json_context* ctx) {
-    if (strcmp("encrypted", token) != 0) {
-        return 0;
-    }
-
-    const char* value = sdrtrunk_json_next_value(str_saveptr);
+static void
+sdrtrunk_json_handle_encrypted(const char* value, sdrtrunk_json_context* ctx) {
     if (!value) {
-        return 1;
+        return;
     }
     ctx->is_enc = (strncmp("true", value, 4) == 0) ? 1 : 0;
     ctx->alg_id = 0;
     ctx->key_id = 0;
     ctx->alg_seen = 0;
     DSD_FPRINTF(stderr, "\n Encryption: %s", value);
-    return 1;
 }
 
 /* The group number's length in an SDRTrunk P25 patch group's text past its "P:", the @p len characters at @p value:
@@ -2944,12 +3001,7 @@ sdrtrunk_json_parse_id(const char* value, size_t len, int patch_group, uint32_t*
 }
 
 static void
-sdrtrunk_json_handle_to_from(sdrtrunk_json_context* ctx, const char* token, sdrtrunk_json_cursor* str_saveptr) {
-    const int is_to = strcmp("to", token) == 0;
-    if ((!is_to && strcmp("from", token) != 0) || !sdrtrunk_json_at_record(str_saveptr)) {
-        return;
-    }
-    const char* value = sdrtrunk_json_next_value(str_saveptr);
+sdrtrunk_json_handle_to_from(sdrtrunk_json_context* ctx, int is_to, const char* value) {
     if (!value) {
         return;
     }
@@ -2969,19 +3021,13 @@ sdrtrunk_json_handle_to_from(sdrtrunk_json_context* ctx, const char* token, sdrt
     }
 }
 
-static int
-sdrtrunk_json_handle_alg(const dsd_opts* opts, const char* token, sdrtrunk_json_cursor* str_saveptr,
-                         sdrtrunk_json_context* ctx) {
-    if (strcmp("encryption_algorithm", token) != 0) {
-        return 0;
-    }
-
-    // Whether this member is a voice frame's, read before the value: reading a bare number moves the cursor past a
-    // closing brace that follows it.
+static void
+sdrtrunk_json_handle_alg(const dsd_opts* opts, const char* value, sdrtrunk_json_context* ctx) {
+    // Whether this member is a voice frame's, read at its key, before the value: reading a bare number moves the cursor
+    // past a closing brace that follows it.
     const unsigned frame = ctx->frame_now;
-    const char* value = sdrtrunk_json_next_value(str_saveptr);
     if (!value) {
-        return 1;
+        return;
     }
     uint8_t alg_id = 0;
     const uint8_t previous_alg = ctx->alg_id;
@@ -3003,22 +3049,15 @@ sdrtrunk_json_handle_alg(const dsd_opts* opts, const char* token, sdrtrunk_json_
         DSD_FPRINTF(stderr, "\n Alg ID: %02X;", ctx->alg_id);
     }
     ctx->is_enc = 1;
-    return 1;
 }
 
-static int
-sdrtrunk_json_handle_key_id(const dsd_opts* opts, const char* token, sdrtrunk_json_cursor* str_saveptr,
-                            sdrtrunk_json_context* ctx) {
-    if (strcmp("encryption_key_id", token) != 0) {
-        return 0;
-    }
-
-    // Whether this member is a voice frame's, read before the value: reading a bare number moves the cursor past a
-    // closing brace that follows it.
+static void
+sdrtrunk_json_handle_key_id(const dsd_opts* opts, const char* value, sdrtrunk_json_context* ctx) {
+    // Whether this member is a voice frame's, read at its key, before the value: reading a bare number moves the cursor
+    // past a closing brace that follows it.
     const unsigned frame = ctx->frame_now;
-    const char* value = sdrtrunk_json_next_value(str_saveptr);
     if (!value) {
-        return 1;
+        return;
     }
     uint16_t key_id = 0;
     const uint16_t previous_key = ctx->key_id;
@@ -3038,7 +3077,6 @@ sdrtrunk_json_handle_key_id(const dsd_opts* opts, const char* token, sdrtrunk_js
         DSD_FPRINTF(stderr, "\n Key ID: %04X;", ctx->key_id);
     }
     ctx->is_enc = 1;
-    return 1;
 }
 
 static void
@@ -3194,16 +3232,10 @@ sdrtrunk_json_classify_p25_crypto(dsd_state* state, const sdrtrunk_json_context*
 
 // opts is read-only here: the key activation moved to keyring_activate_slot_with_kid(), which
 // takes no opts, leaving only the payload-verbosity read and two const-taking helpers.
-static int
-sdrtrunk_json_handle_mi(const dsd_opts* opts, dsd_state* state, const char* token, sdrtrunk_json_cursor* str_saveptr,
-                        sdrtrunk_json_context* ctx) {
-    if (strcmp("encryption_mi", token) != 0) {
-        return 0;
-    }
-
-    const char* value = sdrtrunk_json_next_value(str_saveptr);
+static void
+sdrtrunk_json_handle_mi(const dsd_opts* opts, dsd_state* state, const char* value, sdrtrunk_json_context* ctx) {
     if (!value) {
-        return 1;
+        return;
     }
 
     char iv_str[20];
@@ -3250,7 +3282,6 @@ sdrtrunk_json_handle_mi(const dsd_opts* opts, dsd_state* state, const char* toke
     ctx->ks_idx = 0;
     ctx->imbe_counter = 0;
     ctx->is_enc = 1;
-    return 1;
 }
 
 static void
@@ -3355,12 +3386,8 @@ sdrtrunk_json_decode_ambe_hex(dsd_opts* opts, dsd_state* state, sdrtrunk_json_co
 }
 
 static void
-sdrtrunk_json_handle_nxdn_tag(const char* token, sdrtrunk_json_cursor* str_saveptr, sdrtrunk_json_context* ctx) {
-    if (ctx->protocol != 3 || strcmp(token, "tag") != 0) {
-        return;
-    }
+sdrtrunk_json_handle_nxdn_tag(const char* value, sdrtrunk_json_context* ctx) {
     /* "SACCH <n>", one quoted value: the frame's place in the SACCH superframe. */
-    const char* value = sdrtrunk_json_next_value(str_saveptr);
     if (!value || strncmp(value, "SACCH ", 6) != 0) {
         return;
     }
@@ -3413,34 +3440,47 @@ sdrtrunk_json_decode_nxdn_hex(dsd_opts* opts, dsd_state* state, sdrtrunk_json_co
    decoders read that many digits, so any other value (empty, short, long, or with a character that is no hex digit)
    is a lost frame: it plays nothing but keeps its place (sdrtrunk_json_handle_hex()). */
 static int
-sdrtrunk_json_frame_is_valid(const sdrtrunk_json_context* ctx, const char* value) {
-    const size_t want = ctx->protocol == 1 ? 36U : 18U;
-    return strspn(value, "0123456789ABCDEFabcdef") == want && value[want] == '\0';
-}
-
-static int
-sdrtrunk_json_handle_hex(dsd_opts* opts, dsd_state* state, const char* token, sdrtrunk_json_cursor* str_saveptr,
-                         sdrtrunk_json_context* ctx) {
-    if (strcmp("hex", token) != 0) {
+sdrtrunk_json_frame_is_valid(int protocol, const char* value, size_t len) {
+    const size_t want = protocol == 1 ? 36U : 18U;
+    if (len != want) {
         return 0;
     }
-
-    const char* value = sdrtrunk_json_next_value(str_saveptr);
-    if (value == NULL) {
-        /* An array or an object is no frame, and none of its members is a key of the call's. */
-        sdrtrunk_json_skip_container(str_saveptr);
+    for (size_t i = 0; i < len; i++) {
+        const unsigned char c = (unsigned char)value[i];
+        const unsigned char lower = (unsigned char)(c | 0x20U);
+        if (!(c >= '0' && c <= '9') && !(lower >= 'a' && lower <= 'f')) {
+            return 0;
+        }
     }
+    return 1;
+}
+
+/* Whether a "hex" member's value (@p len characters at @p value, NULL for none) is a frame the reader plays under its
+   protocol number @p protocol: one of 1..3, and a valid frame (sdrtrunk_json_frame_is_valid()). */
+static int
+sdrtrunk_json_frame_plays(int protocol, const char* value, size_t len) {
+    return protocol >= 1 && protocol <= 3 && value != NULL && sdrtrunk_json_frame_is_valid(protocol, value, len);
+}
+
+static void
+sdrtrunk_json_handle_hex(dsd_opts* opts, dsd_state* state, const char* value, size_t len, int64_t offset,
+                         sdrtrunk_json_context* ctx) {
     if (ctx->protocol < 1 || ctx->protocol > 3) {
-        return 1;
+        return;
     }
     /* A malformed frame (a value that is no frame's, a missing one, an array, an object) is a lost one: it plays
        nothing, but it keeps its place in the frame count and the keystream, so the frames after it decrypt with their
        own bits. */
-    if (value == NULL || !sdrtrunk_json_frame_is_valid(ctx, value)) {
+    if (!sdrtrunk_json_frame_plays(ctx->protocol, value, len)) {
         LOG_WARN("Skipping malformed SDRTrunk MBE voice frame\n");
         value = NULL;
     } else {
         dsd_input_processing_note_started(); /* a voice frame plays: the run processed its input (issue #1024) */
+        if (ctx->frames_played++ == 0U) {
+            /* The first frame played, at its "hex", under the protocol read so far (issue #1037 part 2). */
+            ctx->first_offset = offset;
+            ctx->first_protocol = ctx->proto_id;
+        }
     }
     if (ctx->protocol == 1) {
         sdrtrunk_json_decode_imbe_hex(opts, state, ctx, value);
@@ -3449,7 +3489,6 @@ sdrtrunk_json_handle_hex(dsd_opts* opts, dsd_state* state, const char* token, sd
     } else {
         sdrtrunk_json_decode_nxdn_hex(opts, state, ctx, value);
     }
-    return 1;
 }
 
 /* A frame's "time": when SDRTrunk heard it, in Unix milliseconds (VoiceFrame), as a whole decimal integer. Returns 0
@@ -3472,10 +3511,11 @@ sdrtrunk_json_parse_time(const char* value, time_t* out) {
     return 0;
 }
 
-/* The record's "frames" member: when its value is an array, the objects directly inside it are the voice frames. */
+/* The record's "frames" member, its key just read: when its value is an array, the objects directly inside it are the
+   voice frames. */
 static void
-sdrtrunk_json_handle_frames(const char* token, sdrtrunk_json_cursor* cursor) {
-    if (cursor->depth != cursor->record_depth || strcmp("frames", token) != 0) {
+sdrtrunk_json_mark_frames(sdrtrunk_json_cursor* cursor) {
+    if (cursor->depth != cursor->record_depth) {
         return;
     }
     const char* value = cursor->p + strspn(cursor->p, " \t\r\n:");
@@ -3489,20 +3529,11 @@ sdrtrunk_json_handle_frames(const char* token, sdrtrunk_json_cursor* cursor) {
    B21); the row of a --playfiles call keeps no end (see dsd_rdio_recording_start()). Another call in the same file is
    stamped afresh from its own first valid frame. Only a voice frame's own "time" counts, a member of an object directly
    inside the record's "frames": a "time" of the record or of any other object is not when the call was heard. */
-static int
-sdrtrunk_json_handle_time(const char* token, sdrtrunk_json_cursor* str_saveptr, dsd_state* state,
-                          sdrtrunk_json_context* ctx) {
-    if (strcmp("time", token) != 0) {
-        return 0;
-    }
-    if (str_saveptr->frames_depth == 0U || str_saveptr->depth != str_saveptr->frames_depth + 1U) {
-        return 1;
-    }
-
+static void
+sdrtrunk_json_handle_time(const char* value, dsd_state* state, sdrtrunk_json_context* ctx) {
     // The key exactly, not a "timestamp", and its value whole: "1700000000000 junk" is not a time.
-    const char* value = sdrtrunk_json_next_value(str_saveptr);
     if (!value || ctx->time_stamped != 0U) {
-        return 1;
+        return;
     }
     // Until one parses, a value that does not clears the stamp, as it always has: the row keeps no earlier file's.
     time_t event_time = 0;
@@ -3513,7 +3544,7 @@ sdrtrunk_json_handle_time(const char* token, sdrtrunk_json_cursor* str_saveptr, 
     dsd_event_history_mark_dirty(&state->event_history_s[0]);
     dsd_event_history_transaction_end(&transaction);
     if (ctx->time_stamped == 0U) {
-        return 1;
+        return;
     }
 
     char timestr[9];
@@ -3521,7 +3552,6 @@ sdrtrunk_json_handle_time(const char* token, sdrtrunk_json_cursor* str_saveptr, 
     (void)dsd_format_local_datetime(event_time, DSD_LOCAL_DATETIME_TIME_COLON, timestr, sizeof timestr);
     (void)dsd_format_local_datetime(event_time, DSD_LOCAL_DATETIME_DATE_HYPHEN, datestr, sizeof datestr);
     DSD_FPRINTF(stderr, " Date: %s Time: %s", datestr, timestr);
-    return 1;
 }
 
 /* The staged row's stamp cleared, so a call with no valid "time" is filed on the decode clock. */
@@ -3600,30 +3630,178 @@ sdrtrunk_json_publish_call(dsd_state* state, sdrtrunk_json_context* ctx) {
     (void)dsd_call_state_update_crypto(state, 0U, state->synctype, &crypto);
 }
 
+/* What a member the reader reads is (sdrtrunk_json_next_member()). */
+typedef enum {
+    SDRTRUNK_MEMBER_NONE = 0, /* a token that is no key: a value no member took, passed over */
+    SDRTRUNK_MEMBER_OTHER,    /* a key the reader takes no value for here: unknown, or one whose place is not its own */
+    SDRTRUNK_MEMBER_VERSION,  /* "version" */
+    SDRTRUNK_MEMBER_PROTOCOL, /* a record's "protocol" */
+    SDRTRUNK_MEMBER_CALL_TYPE, /* a record's "call_type" */
+    SDRTRUNK_MEMBER_ENCRYPTED, /* "encrypted" */
+    SDRTRUNK_MEMBER_TO,        /* a record's "to" */
+    SDRTRUNK_MEMBER_FROM,      /* a record's "from" */
+    SDRTRUNK_MEMBER_ALG,       /* "encryption_algorithm" */
+    SDRTRUNK_MEMBER_KEY_ID,    /* "encryption_key_id" */
+    SDRTRUNK_MEMBER_MI,        /* "encryption_mi" */
+    SDRTRUNK_MEMBER_TAG,       /* "tag", in an NXDN record */
+    SDRTRUNK_MEMBER_HEX,       /* "hex": a frame's bits, anywhere */
+    SDRTRUNK_MEMBER_TIME,      /* a voice frame's "time" */
+    SDRTRUNK_MEMBER_FRAMES,    /* "frames", which takes no value: a record's marks the voice frames */
+} sdrtrunk_member_kind;
+
+/* Where a member's value is taken: always, at a record's own depth, in an NXDN record, in a voice frame, never. */
+typedef enum {
+    SDRTRUNK_TAKE_ALWAYS = 0,
+    SDRTRUNK_TAKE_AT_RECORD,
+    SDRTRUNK_TAKE_IN_NXDN,
+    SDRTRUNK_TAKE_IN_FRAME,
+    SDRTRUNK_TAKE_NEVER,
+} sdrtrunk_member_take;
+
+typedef struct {
+    const char* name;
+    uint8_t len;
+    uint8_t kind; /* sdrtrunk_member_kind */
+    uint8_t take; /* sdrtrunk_member_take */
+} sdrtrunk_member_spec;
+
+#define SDRTRUNK_MEMBER_SPEC(name, kind, take) {name, (uint8_t)(sizeof(name) - 1U), kind, take}
+
+/* Each member the reader knows, and where it takes the member's value (else the key is SDRTRUNK_MEMBER_OTHER). */
+static const sdrtrunk_member_spec k_sdrtrunk_member_specs[] = {
+    SDRTRUNK_MEMBER_SPEC("version", SDRTRUNK_MEMBER_VERSION, SDRTRUNK_TAKE_ALWAYS),
+    SDRTRUNK_MEMBER_SPEC("protocol", SDRTRUNK_MEMBER_PROTOCOL, SDRTRUNK_TAKE_AT_RECORD),
+    SDRTRUNK_MEMBER_SPEC("call_type", SDRTRUNK_MEMBER_CALL_TYPE, SDRTRUNK_TAKE_AT_RECORD),
+    SDRTRUNK_MEMBER_SPEC("encrypted", SDRTRUNK_MEMBER_ENCRYPTED, SDRTRUNK_TAKE_ALWAYS),
+    SDRTRUNK_MEMBER_SPEC("to", SDRTRUNK_MEMBER_TO, SDRTRUNK_TAKE_AT_RECORD),
+    SDRTRUNK_MEMBER_SPEC("from", SDRTRUNK_MEMBER_FROM, SDRTRUNK_TAKE_AT_RECORD),
+    SDRTRUNK_MEMBER_SPEC("encryption_algorithm", SDRTRUNK_MEMBER_ALG, SDRTRUNK_TAKE_ALWAYS),
+    SDRTRUNK_MEMBER_SPEC("encryption_key_id", SDRTRUNK_MEMBER_KEY_ID, SDRTRUNK_TAKE_ALWAYS),
+    SDRTRUNK_MEMBER_SPEC("encryption_mi", SDRTRUNK_MEMBER_MI, SDRTRUNK_TAKE_ALWAYS),
+    SDRTRUNK_MEMBER_SPEC("tag", SDRTRUNK_MEMBER_TAG, SDRTRUNK_TAKE_IN_NXDN),
+    SDRTRUNK_MEMBER_SPEC("hex", SDRTRUNK_MEMBER_HEX, SDRTRUNK_TAKE_ALWAYS),
+    SDRTRUNK_MEMBER_SPEC("time", SDRTRUNK_MEMBER_TIME, SDRTRUNK_TAKE_IN_FRAME),
+    SDRTRUNK_MEMBER_SPEC("frames", SDRTRUNK_MEMBER_FRAMES, SDRTRUNK_TAKE_NEVER),
+};
+
+/* One member as read: its kind, its key's offset in the text, the voice frame it belongs to (0: none, taken at its
+   key), and its value (@c value_len characters; NULL when none was taken, or it was an object or array). */
+typedef struct {
+    sdrtrunk_member_kind kind;
+    int64_t offset;
+    unsigned frame_now;
+    char* value;
+    size_t value_len;
+} sdrtrunk_json_member;
+
+/* The spec of the key of @p len characters at @p key, or NULL. */
+static const sdrtrunk_member_spec*
+sdrtrunk_json_member_spec(const char* key, size_t len) {
+    for (size_t i = 0; i < sizeof k_sdrtrunk_member_specs / sizeof k_sdrtrunk_member_specs[0]; i++) {
+        const sdrtrunk_member_spec* spec = &k_sdrtrunk_member_specs[i];
+        if (spec->len == len && memcmp(spec->name, key, len) == 0) {
+            return spec;
+        }
+    }
+    return NULL;
+}
+
+/* Whether a member of @p take takes its value at @p cursor (its key just read) under the reader's protocol number. */
+static int
+sdrtrunk_json_member_takes(sdrtrunk_member_take take, const sdrtrunk_json_cursor* cursor, int protocol) {
+    switch (take) {
+        case SDRTRUNK_TAKE_ALWAYS: return 1;
+        case SDRTRUNK_TAKE_AT_RECORD: return sdrtrunk_json_at_record(cursor);
+        case SDRTRUNK_TAKE_IN_NXDN: return protocol == 3;
+        case SDRTRUNK_TAKE_IN_FRAME: return sdrtrunk_json_in_frame(cursor);
+        default: return 0;
+    }
+}
+
+/* The one member reader both passes over an export use (issue #1037 part 2): the next token at @p cursor; for a key,
+   its kind, the frame it belongs to and its value, taken exactly where the reader takes it (k_sdrtrunk_member_specs),
+   @p protocol (the reader's protocol number so far) deciding an NXDN tag's. A "hex" whose value is an object or array
+   passes it whole, so none of its members is a key; a record's "frames" marks the voice frames when an array follows.
+   @p terminate as sdrtrunk_json_token(): the walk's values are NUL-terminated, the check pass writes nothing. 0 at the
+   end of the text. */
+static int
+sdrtrunk_json_next_member(sdrtrunk_json_cursor* cursor, int protocol, int terminate, sdrtrunk_json_member* m) {
+    int is_key = 0;
+    size_t len = 0U;
+    const char* token = sdrtrunk_json_token(cursor, &is_key, terminate, &len);
+    m->kind = SDRTRUNK_MEMBER_NONE;
+    m->value = NULL;
+    m->value_len = 0U;
+    m->frame_now = 0U;
+    if (token == NULL) {
+        return 0;
+    }
+    m->offset = (int64_t)(token - cursor->text);
+    if (!is_key) {
+        return 1;
+    }
+    m->frame_now = sdrtrunk_json_in_frame(cursor) ? cursor->frame_seq : 0U;
+    const sdrtrunk_member_spec* spec = sdrtrunk_json_member_spec(token, len);
+    m->kind = spec != NULL ? (sdrtrunk_member_kind)spec->kind : SDRTRUNK_MEMBER_OTHER;
+    if (m->kind == SDRTRUNK_MEMBER_FRAMES) {
+        sdrtrunk_json_mark_frames(cursor);
+    } else if (spec != NULL && !sdrtrunk_json_member_takes((sdrtrunk_member_take)spec->take, cursor, protocol)) {
+        m->kind = SDRTRUNK_MEMBER_OTHER;
+    } else if (spec != NULL) {
+        m->value = sdrtrunk_json_next_value(cursor, terminate, &m->value_len);
+        if (m->value == NULL && m->kind == SDRTRUNK_MEMBER_HEX) {
+            /* An array or an object is no frame, and none of its members is a key of the call's. */
+            sdrtrunk_json_skip_container(cursor);
+        }
+    }
+    return 1;
+}
+
+/* The members read before the forced algorithm and the key map. */
 static void
-sdrtrunk_json_process_token(dsd_opts* opts, dsd_state* state, sdrtrunk_json_context* ctx, const char* token,
-                            sdrtrunk_json_cursor* str_saveptr) {
-    // The voice frame this member belongs to (0: none), taken before any handler reads its value: the key ID evidence it
-    // names, and its publication, are that frame's only (issue #995).
-    ctx->frame_now = sdrtrunk_json_in_frame(str_saveptr) ? str_saveptr->frame_seq : 0U;
-    (void)sdrtrunk_json_handle_version(opts, token, str_saveptr, ctx);
-    sdrtrunk_json_handle_protocol(state, token, str_saveptr, ctx);
-    sdrtrunk_json_handle_call_type(token, str_saveptr, ctx);
-    (void)sdrtrunk_json_handle_encrypted(token, str_saveptr, ctx);
+sdrtrunk_json_early_member(const dsd_opts* opts, dsd_state* state, sdrtrunk_json_context* ctx,
+                           const sdrtrunk_json_member* m) {
+    switch (m->kind) {
+        case SDRTRUNK_MEMBER_VERSION: sdrtrunk_json_handle_version(opts, m->value, ctx); break;
+        case SDRTRUNK_MEMBER_PROTOCOL: sdrtrunk_json_handle_protocol(state, m->value, m->value_len, ctx); break;
+        case SDRTRUNK_MEMBER_CALL_TYPE: sdrtrunk_json_handle_call_type(m->value, ctx); break;
+        case SDRTRUNK_MEMBER_ENCRYPTED: sdrtrunk_json_handle_encrypted(m->value, ctx); break;
+        default: break;
+    }
+}
+
+/* The members read after the forced algorithm and the key map. */
+static void
+sdrtrunk_json_late_member(dsd_opts* opts, dsd_state* state, sdrtrunk_json_context* ctx, const sdrtrunk_json_member* m) {
+    switch (m->kind) {
+        case SDRTRUNK_MEMBER_TO:
+        case SDRTRUNK_MEMBER_FROM: sdrtrunk_json_handle_to_from(ctx, m->kind == SDRTRUNK_MEMBER_TO, m->value); break;
+        case SDRTRUNK_MEMBER_ALG: sdrtrunk_json_handle_alg(opts, m->value, ctx); break;
+        case SDRTRUNK_MEMBER_KEY_ID: sdrtrunk_json_handle_key_id(opts, m->value, ctx); break;
+        case SDRTRUNK_MEMBER_MI: sdrtrunk_json_handle_mi(opts, state, m->value, ctx); break;
+        case SDRTRUNK_MEMBER_TAG: sdrtrunk_json_handle_nxdn_tag(m->value, ctx); break;
+        case SDRTRUNK_MEMBER_HEX: sdrtrunk_json_handle_hex(opts, state, m->value, m->value_len, m->offset, ctx); break;
+        case SDRTRUNK_MEMBER_TIME: sdrtrunk_json_handle_time(m->value, state, ctx); break;
+        default: break;
+    }
+}
+
+/* One key the walk read (@p m), in the order the reader has always taken a key's steps: the record's own members, the
+   forced algorithm and the key map, the frame's members, then the call's publication. */
+static void
+sdrtrunk_json_process_member(dsd_opts* opts, dsd_state* state, sdrtrunk_json_context* ctx,
+                             const sdrtrunk_json_member* m) {
+    // The voice frame this member belongs to (0: none), taken at its key, before its value was read: the key ID
+    // evidence it names, and its publication, are that frame's only (issue #995).
+    ctx->frame_now = m->frame_now;
+    sdrtrunk_json_early_member(opts, state, ctx, m);
     if (ctx->protocol == 3) {
         sdrtrunk_json_apply_forced_nxdn(state, ctx);
     } else {
         sdrtrunk_json_apply_forced_algid(state, ctx);
     }
     sdrtrunk_json_apply_dmr_tg_key_map(opts, state, ctx);
-    sdrtrunk_json_handle_to_from(ctx, token, str_saveptr);
-    (void)sdrtrunk_json_handle_alg(opts, token, str_saveptr, ctx);
-    (void)sdrtrunk_json_handle_key_id(opts, token, str_saveptr, ctx);
-    (void)sdrtrunk_json_handle_mi(opts, state, token, str_saveptr, ctx);
-    sdrtrunk_json_handle_nxdn_tag(token, str_saveptr, ctx);
-    (void)sdrtrunk_json_handle_hex(opts, state, token, str_saveptr, ctx);
-    (void)sdrtrunk_json_handle_time(token, str_saveptr, state, ctx);
-    sdrtrunk_json_handle_frames(token, str_saveptr);
+    sdrtrunk_json_late_member(opts, state, ctx, m);
     sdrtrunk_json_publish_call(state, ctx);
 }
 
@@ -4096,86 +4274,194 @@ sdrtrunk_json_shape(const char* text, size_t size) {
    export: its audio could be judged by IDs read after it, or by none of the file's. Said once a run while per-call
    recording is on. */
 static void
-sdrtrunk_json_note_unrecorded(const dsd_opts* opts) {
+sdrtrunk_json_note_unrecorded(const dsd_opts* opts, const char* name) {
     if (opts->dmr_stereo_wav == 1 && wav_recording_played_file_unrecorded_first_this_run()) {
         LOG_WARN(
             "Played file %s is not in the shape SDRTrunk writes (one call record, its members in SDRTrunk's order): "
             "it plays, but it is not recorded per call or exported; later such files are not logged\n",
-            opts->mbe_in_file);
+            mbe_input_name(name));
     }
 }
 
 enum { SDRTRUNK_JSON_READ_CHUNK = 0x100000 };
 
-/* Reads up to @p want bytes into @p dst, one SDRTRUNK_JSON_READ_CHUNK at most at a time, Stop looked at between
-   chunks. The bytes read; *@p stopped set when the exit flag ended the read. */
-static size_t
-sdrtrunk_json_read_chunks(FILE* f, char* dst, size_t want, int* stopped) {
-    size_t got = 0;
-    while (got < want) {
-        const size_t n = want - got < SDRTRUNK_JSON_READ_CHUNK ? want - got : SDRTRUNK_JSON_READ_CHUNK;
-        const size_t r = fread(dst + got, 1, n, f);
-        got += r;
-        if (r < n) {
-            break;
-        }
-        if (dsd_exitflag_load() == 1) {
-            *stopped = 1;
-            break;
-        }
-    }
-    return got;
+static dsd_sdrtrunk_test_poll_fn s_sdrtrunk_test_read_hook;
+static dsd_sdrtrunk_test_poll_fn s_sdrtrunk_test_check_hook;
+
+void
+dsd_sdrtrunk_test_set_read_hook(dsd_sdrtrunk_test_poll_fn hook) {
+    s_sdrtrunk_test_read_hook = hook;
 }
 
-/* The whole SDRTrunk export at @p f, read from its start through EOF into one NUL-terminated buffer the caller frees,
-   its length in *@p out_size; NULL (with one log line) when it cannot be read or is larger than
-   DSD_SDRTRUNK_JSON_MAX_BYTES, and NULL (silently, the part read dropped) when Stop comes during the read, which looks
-   at the exit flag after each MiB. A file is one call (issue #888), so it is parsed with one state: a long call's text
-   is not cut at a buffer's end and read again from the start. */
-static char*
-sdrtrunk_json_read_whole(FILE* f, const char* name, size_t* out_size) {
-    // openMbeInFile() probes a four-byte binary cookie even for JSON exports.
-    // Rewind so compact JSON does not lose the start of its first property.
+void
+dsd_sdrtrunk_test_set_check_hook(dsd_sdrtrunk_test_poll_fn hook) {
+    s_sdrtrunk_test_check_hook = hook;
+}
+
+/* What reading an export whole found (sdrtrunk_json_read_whole()). */
+typedef enum {
+    SDRTRUNK_READ_OK = 0,
+    SDRTRUNK_READ_STOPPED,       /* Stop came during the read, or as one of its calls failed */
+    SDRTRUNK_READ_TOO_LARGE,     /* larger than DSD_SDRTRUNK_JSON_MAX_BYTES */
+    SDRTRUNK_READ_ERROR,         /* a read failed (ferror()) */
+    SDRTRUNK_READ_REWIND_FAILED, /* the rewind to its start failed */
+    SDRTRUNK_READ_NO_MEMORY,     /* its buffer could not be allocated */
+} sdrtrunk_read_status;
+
+/* A call of the read that failed, errno saved in *@p err right after it (by the caller): Stop when the exit flag is
+   set as it fails, else @p failure, which then stays a failure whatever comes after (issue #1037 part 2). */
+static sdrtrunk_read_status
+sdrtrunk_json_read_failed(sdrtrunk_read_status failure) {
+    return dsd_exitflag_load() == 1 ? SDRTRUNK_READ_STOPPED : failure;
+}
+
+/* Reads @p f into @p text from *@p size until *@p size is @p cap or the file ends, one SDRTRUNK_JSON_READ_CHUNK at most
+   at a time, Stop looked at after each whole chunk (the read hook first). */
+static sdrtrunk_read_status
+sdrtrunk_json_read_chunks(FILE* f, char* text, size_t cap, size_t* size, int* err) {
+    while (*size < cap) {
+        const size_t n = cap - *size < SDRTRUNK_JSON_READ_CHUNK ? cap - *size : SDRTRUNK_JSON_READ_CHUNK;
+        const size_t r = fread(text + *size, 1, n, f);
+        *err = errno;
+        *size += r;
+        if (r < n) {
+            return ferror(f) ? sdrtrunk_json_read_failed(SDRTRUNK_READ_ERROR) : SDRTRUNK_READ_OK;
+        }
+        if (s_sdrtrunk_test_read_hook != NULL) {
+            s_sdrtrunk_test_read_hook(*size);
+        }
+        if (dsd_exitflag_load() == 1) {
+            return SDRTRUNK_READ_STOPPED;
+        }
+    }
+    return SDRTRUNK_READ_OK;
+}
+
+/* The whole SDRTrunk export at @p f, read from its start through EOF into one NUL-terminated buffer the caller frees
+   (*@p out_text, its length in *@p out_size), or why not, with errno after the failing call in *@p err. The exit flag
+   is looked at after each MiB, and sampled as any call fails (sdrtrunk_json_read_failed()). A file is one call (issue
+   #888), so it is parsed with one state: a long call's text is not cut at a buffer's end and read again from the
+   start. */
+static sdrtrunk_read_status
+sdrtrunk_json_read_whole(FILE* f, char** out_text, size_t* out_size, int* err) {
+    *out_text = NULL;
+    *out_size = 0U;
+    *err = 0;
+    // The cookie probe read up to four bytes even of a JSON export: rewind so compact JSON keeps its first property.
     if (fseek(f, 0L, SEEK_SET) != 0) {
-        LOG_ERROR("Failed to rewind MBE JSON input\n");
-        return NULL;
+        *err = errno;
+        return sdrtrunk_json_read_failed(SDRTRUNK_READ_REWIND_FAILED);
     }
     size_t cap = SDRTRUNK_JSON_READ_CHUNK;
     size_t size = 0;
     char* text = NULL;
-    int stopped = 0;
+    sdrtrunk_read_status st = SDRTRUNK_READ_OK;
     for (;;) {
         char* grown = (char*)realloc(text, cap + 1U);
         if (grown == NULL) {
+            *err = errno;
+            /* Sampled before the cleanup: a Stop during it cannot turn the failure into one. */
+            const sdrtrunk_read_status failed = sdrtrunk_json_read_failed(SDRTRUNK_READ_NO_MEMORY);
             free(text);
-            LOG_ERROR("Failed to allocate memory for MBE file buffer\n");
-            return NULL;
+            return failed;
         }
         text = grown;
-        size += sdrtrunk_json_read_chunks(f, text + size, cap - size, &stopped);
-        if (stopped || size < cap || cap >= DSD_SDRTRUNK_JSON_MAX_BYTES) {
+        st = sdrtrunk_json_read_chunks(f, text, cap, &size, err);
+        if (st != SDRTRUNK_READ_OK || size < cap || cap >= DSD_SDRTRUNK_JSON_MAX_BYTES) {
             break;
         }
         cap = cap * 2U < DSD_SDRTRUNK_JSON_MAX_BYTES ? cap * 2U : DSD_SDRTRUNK_JSON_MAX_BYTES;
     }
-    if (stopped) {
-        free(text);
-        return NULL;
+    if (st == SDRTRUNK_READ_OK && size == cap) {
+        const int c = fgetc(f);
+        *err = errno;
+        const int stopped = dsd_exitflag_load() == 1;
+        if (c != EOF) {
+            /* A byte past the cap is a refusal, unless Stop came while it was read. */
+            st = stopped ? SDRTRUNK_READ_STOPPED : SDRTRUNK_READ_TOO_LARGE;
+        } else if (ferror(f)) {
+            st = stopped ? SDRTRUNK_READ_STOPPED : SDRTRUNK_READ_ERROR;
+        }
     }
-    if (size == cap && fgetc(f) != EOF) {
+    if (st != SDRTRUNK_READ_OK) {
         free(text);
-        LOG_ERROR("SDRTrunk MBE file %s is larger than %lu MiB: not played\n", name,
-                  DSD_SDRTRUNK_JSON_MAX_BYTES / (1024UL * 1024UL));
-        return NULL;
-    }
-    if (ferror(f)) {
-        free(text);
-        LOG_ERROR("Failed to read SDRTrunk MBE file %s\n", name);
-        return NULL;
+        return st;
     }
     text[size] = '\0';
+    *out_text = text;
     *out_size = size;
-    return text;
+    return SDRTRUNK_READ_OK;
+}
+
+/* "SDRTrunk MBE file <name>", or "the MBE input" for a direct call that names none, into @p buf. */
+static const char*
+sdrtrunk_json_label(const char* name, char* buf, size_t cap) {
+    if (name == NULL || name[0] == '\0') {
+        return "the MBE input";
+    }
+    DSD_SNPRINTF(buf, cap, "SDRTrunk MBE file %s", name);
+    return buf;
+}
+
+/* The outcome of a read that did not end in a text, logged (a Stop silently). */
+static dsd_mbe_file_outcome
+sdrtrunk_json_read_outcome(sdrtrunk_read_status st, const char* name) {
+    char buf[1100];
+    const char* label = sdrtrunk_json_label(name, buf, sizeof buf);
+    switch (st) {
+        case SDRTRUNK_READ_STOPPED: return DSD_MBE_FILE_STOPPED;
+        case SDRTRUNK_READ_TOO_LARGE:
+            LOG_ERROR("%s is larger than %lu MiB: not played\n", label,
+                      DSD_SDRTRUNK_JSON_MAX_BYTES / (1024UL * 1024UL));
+            break;
+        case SDRTRUNK_READ_REWIND_FAILED: LOG_ERROR("Failed to rewind %s\n", label); break;
+        case SDRTRUNK_READ_NO_MEMORY: LOG_ERROR("Failed to allocate memory to read %s\n", label); break;
+        default: LOG_ERROR("Failed to read %s\n", label); break;
+    }
+    return DSD_MBE_FILE_UNREADABLE;
+}
+
+/* The check pass (issue #1037 part 2): the export's members, from its start, through the same member reader as the
+   walk with a protocol of its own, until the first "hex" whose value is a frame the walk plays (its key's offset and
+   the protocol it is read under) or the end of the text. It writes nothing (not the text, a context, opts or state),
+   runs no handler and prints nothing. It looks at Stop after each member read (the check hook first, with the offset
+   reached, or with the text's size at its end), the eligible member's and the last included: each read can pass a whole
+   skipped container, separator run or string. */
+static dsd_sdrtrunk_check_result
+sdrtrunk_json_check(char* text, size_t size) {
+    dsd_sdrtrunk_check_result result = {DSD_SDRTRUNK_CHECK_NO_CONTENT, -1, DSD_SDRTRUNK_PROTO_NONE};
+    sdrtrunk_json_cursor cursor;
+    sdrtrunk_json_cursor_init(&cursor, text);
+    dsd_sdrtrunk_proto_id protocol = DSD_SDRTRUNK_PROTO_NONE;
+    for (;;) {
+        sdrtrunk_json_member m;
+        const int more = sdrtrunk_json_next_member(&cursor, sdrtrunk_json_protocol_number(protocol), 0, &m);
+        if (s_sdrtrunk_test_check_hook != NULL) {
+            s_sdrtrunk_test_check_hook(more ? (size_t)(cursor.p - text) : size);
+        }
+        if (dsd_exitflag_load() == 1) {
+            result.status = DSD_SDRTRUNK_CHECK_STOPPED;
+            return result;
+        }
+        if (!more) {
+            return result;
+        }
+        if (m.kind == SDRTRUNK_MEMBER_PROTOCOL && m.value != NULL) {
+            const dsd_sdrtrunk_proto_id named = sdrtrunk_json_protocol_of(m.value, m.value_len);
+            protocol = named != DSD_SDRTRUNK_PROTO_NONE ? named : protocol;
+        } else if (m.kind == SDRTRUNK_MEMBER_HEX
+                   && sdrtrunk_json_frame_plays(sdrtrunk_json_protocol_number(protocol), m.value, m.value_len)) {
+            result.status = DSD_SDRTRUNK_CHECK_ELIGIBLE;
+            result.offset = m.offset;
+            result.protocol = protocol;
+            return result;
+        }
+    }
+}
+
+dsd_sdrtrunk_check_result
+dsd_sdrtrunk_json_check_text(char* text, size_t size) {
+    return sdrtrunk_json_check(text, size);
 }
 
 // Each file replays its own traffic. An SDRTrunk JSON export leaves its last
@@ -4207,24 +4493,12 @@ dsd_mbe_file_end_replayed_call(dsd_opts* opts, dsd_state* state) {
     dsd_voice_level_reset(state, -1);
 }
 
-void
-read_sdrtrunk_json_format(dsd_opts* opts, dsd_state* state) {
-    size_t source_size = 0;
-    char* source_str = sdrtrunk_json_read_whole(opts->mbe_in_f, opts->mbe_in_file, &source_size);
-    if (source_str == NULL) {
-        /* Unread (refused, cut by Stop, or a read error): it plays nothing and changes nothing, so the earlier file's
-           call goes on as it was. */
-        return;
-    }
-
-    /* Checked before it plays, with nothing changed: a Stop during the check leaves the call and the recordings as they
-       were, the earlier file's included, and a Stop part-way through the playback leaves the verdict on the whole
-       file. Only then does the earlier file end (dsd_mbe_file_end_replayed_call()). */
-    const int shape = sdrtrunk_json_shape(source_str, source_size);
-    if (shape == SDRTRUNK_JSON_STOPPED) {
-        free(source_str);
-        return;
-    }
+/* The walk over a committed export's @p size bytes of @p text: the earlier file's call ended, the reader's state set up
+   as for a fresh -r run, then every member read and taken in order (sdrtrunk_json_process_member()), Stop honoured at
+   each, as it always has; the frames it played, the first one's offset and protocol, and the outcome into @p result. */
+static void
+sdrtrunk_json_walk(dsd_opts* opts, dsd_state* state, char* text, size_t size, int shape, const char* name,
+                   dsd_mbe_file_result* result) {
     dsd_mbe_file_end_replayed_call(opts, state);
     sdrtrunk_json_context ctx;
     sdrtrunk_json_context_init(&ctx);
@@ -4238,34 +4512,100 @@ read_sdrtrunk_json_format(dsd_opts* opts, dsd_state* state) {
     }
 
     if (shape != SDRTRUNK_JSON_STANDARD) {
-        sdrtrunk_json_note_unrecorded(opts);
+        sdrtrunk_json_note_unrecorded(opts, name);
     }
     s_sdrtrunk_per_call_off = shape != SDRTRUNK_JSON_STANDARD;
 
-    /* Members are read by name: a token that is no key (a value no handler took) is passed over. */
+    /* Members are read by name: a token that is no key (a value no member took) is passed over. */
     sdrtrunk_json_cursor cursor;
-    sdrtrunk_json_cursor_init(&cursor, source_str);
-    for (size_t i = 0; i < source_size && dsd_exitflag_load() != 1; i++) {
-        int is_key = 0;
-        const char* token = sdrtrunk_json_token(&cursor, &is_key);
-        if (token == NULL) {
+    sdrtrunk_json_cursor_init(&cursor, text);
+    int stopped = 0;
+    for (size_t i = 0; i < size; i++) {
+        if (dsd_exitflag_load() == 1) {
+            stopped = 1;
             break;
         }
-        if (!is_key) {
+        sdrtrunk_json_member m;
+        if (!sdrtrunk_json_next_member(&cursor, ctx.protocol, 1, &m)) {
+            break;
+        }
+        if (m.kind == SDRTRUNK_MEMBER_NONE) {
             continue;
         }
-        sdrtrunk_json_process_token(opts, state, &ctx, token, &cursor);
+        sdrtrunk_json_process_member(opts, state, &ctx, &m);
         if (ctx.is_enc == 0) {
             ctx.ks_idx = 0;
         }
     }
     s_sdrtrunk_per_call_off = 0;
 
-    free(source_str);
-    source_str = NULL;
     dsd_event_sync_slot(opts, state, 0);
     if (opts->mbe_out_f != NULL) {
         closeMbeOutFile(opts, state);
     }
     DSD_FPRINTF(stderr, "\n");
+
+    result->frames_played = ctx.frames_played;
+    result->first_offset = ctx.first_offset;
+    result->first_protocol = (int)ctx.first_protocol;
+    if (stopped) {
+        result->outcome = DSD_MBE_FILE_STOPPED;
+    } else if (ctx.frames_played == 0U) {
+        result->outcome = DSD_MBE_FILE_NO_CONTENT; /* excluded by the check pass, which found a frame it plays */
+    } else {
+        result->outcome = shape == SDRTRUNK_JSON_STANDARD ? DSD_MBE_FILE_PLAYED : DSD_MBE_FILE_PLAYED_NONSTANDARD;
+    }
+}
+
+dsd_mbe_file_result
+dsd_sdrtrunk_json_play(dsd_opts* opts, dsd_state* state, FILE* f, const char* name, dsd_sdrtrunk_caller caller) {
+    dsd_mbe_file_result result = {DSD_MBE_FILE_NO_CONTENT, 0U, -1, (int)DSD_SDRTRUNK_PROTO_NONE};
+    char* text = NULL;
+    size_t size = 0;
+    int err = 0;
+    const sdrtrunk_read_status st = sdrtrunk_json_read_whole(f, &text, &size, &err);
+    if (st != SDRTRUNK_READ_OK) {
+        /* Unread (refused, cut by Stop, or a read error): it plays nothing and changes nothing, so the earlier file's
+           call goes on as it was. */
+        result.outcome = sdrtrunk_json_read_outcome(st, name);
+        return result;
+    }
+
+    /* Checked before it plays, with nothing changed: its shape, then whether it holds a frame the reader plays. A Stop
+       during either leaves the call and the recordings as they were, the earlier file's included, and a Stop part-way
+       through the playback leaves the verdict on the whole file. Only then does the earlier file end
+       (dsd_mbe_file_end_replayed_call()). */
+    const int shape = sdrtrunk_json_shape(text, size);
+    const dsd_sdrtrunk_check_result check =
+        shape == SDRTRUNK_JSON_STOPPED
+            ? (dsd_sdrtrunk_check_result){DSD_SDRTRUNK_CHECK_STOPPED, -1, DSD_SDRTRUNK_PROTO_NONE}
+            : sdrtrunk_json_check(text, size);
+    if (check.status != DSD_SDRTRUNK_CHECK_ELIGIBLE) {
+        if (check.status == DSD_SDRTRUNK_CHECK_NO_CONTENT) {
+            char buf[1100];
+            LOG_ERROR("%s holds no voice frame this reader plays: not played\n",
+                      sdrtrunk_json_label(name, buf, sizeof buf));
+        }
+        result.outcome = check.status == DSD_SDRTRUNK_CHECK_STOPPED ? DSD_MBE_FILE_STOPPED : DSD_MBE_FILE_NO_CONTENT;
+        free(text);
+        return result;
+    }
+
+    /* The commit: a playlist's file becomes the run's, and is announced. */
+    if (caller == DSD_SDRTRUNK_CALLER_PLAYLIST) {
+        if (opts->mbe_in_file != name) {
+            DSD_SNPRINTF(opts->mbe_in_file, sizeof(opts->mbe_in_file), "%s", name);
+        }
+        opts->mbe_in_f = f;
+        state->mbe_file_type = 3;
+        DSD_FPRINTF(stderr, "\n playing %s\n", mbe_input_name(name));
+    }
+    sdrtrunk_json_walk(opts, state, text, size, shape, name, &result);
+    free(text);
+    return result;
+}
+
+void
+read_sdrtrunk_json_format(dsd_opts* opts, dsd_state* state) {
+    (void)dsd_sdrtrunk_json_play(opts, state, opts->mbe_in_f, opts->mbe_in_file, DSD_SDRTRUNK_CALLER_DIRECT);
 }

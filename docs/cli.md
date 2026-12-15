@@ -131,7 +131,9 @@ it refuses ends with exit code 1 and a message that names the option or the argu
   `--frontend=none`, `--api=0` and the `--airspy-` options. `--config=PATH`, `--frame-log=x` and the like are refused (write `--config PATH`), and so is
   `=value` on a switch (`--no-slot-filter=`).
 - A word that is no option or value is refused unless `-r` plays files. With `-r`, the files may come before or after
-  the other options, on every platform (`dsd-neo -r a.amb -w out.wav`, `dsd-neo a.amb -r`). A `--` that is no
+  the other options, on every platform (`dsd-neo -r a.amb -w out.wav`, `dsd-neo a.amb -r`). `-r` with no file to play
+  (`-r`, `-r --`) is refused as the structure is checked (`-r needs at least one MBE file to play`, exit 1), before
+  any value, notice, config, output or one-shot: `-r -h` and `-r --print-config` print no help and no config. A `--` that is no
   option's value ends the options, and every word after it is a file (`-r -- ./-x.amb`). A `--` given as a long
   option's value is that value (`--api-token -- --print-config`), and every option still reads after it; a short
   option's file value cannot be `--` (the file rule above). A single `.ini` argument is a config file, as above.
@@ -649,7 +651,16 @@ to it, `-d` creates the folder it names, and `-Q` creates `./DSP`, the folder it
 - A call whose talkgroup or radio policy row has `stream=off` is recorded but not exported (no sidecar, no upload);
   see `docs/csv-formats.md`. An analog call has no talkgroup or radio, so no row's `stream` applies to it.
 - `-r <files>` Play saved MBE files; the files may come before or after the other options. A word that is no option or
-  value is refused without `-r` (see "How the command line is read").
+  value is refused without `-r` (see "How the command line is read"), and so is `-r` with no file.
+  The files play in order. A file that is not there or cannot be opened, cannot be read, or holds nothing the reader
+  plays (a raw file with no whole frame, an incomplete or unknown header, an SDRTrunk export with no voice frame it
+  plays) is an error named in the log (`Error: could not open x.amb`, `Error: MBE file x.amb holds no complete frame:
+  not played`, `SDRTrunk MBE file x.mbe holds no voice frame this reader plays: not played`); it plays nothing and
+  changes nothing, and the next file still plays. The run then exits with status 1. A raw file whose last frame is cut
+  short plays its whole frames, with `Warning: the last frame of x.amb is cut short (3 of 8 bytes) and is not played`,
+  and is no error; a read error after frames have played is one (`Error: reading x.amb failed after 12 frames`). Stop
+  ends the run with status 0, or 1 when a file failed before it. Outputs opened at the start (`-w`, `-c`, `-6`, the
+  per-call recordings) open whether or not any file plays; an MBE capture (`-d`) is created only by a frame played.
   SDRTrunk JSON exports support P25, DMR, and NXDN enhanced-half-rate voice. NXDN playback accepts clear voice,
   the 15-bit scrambler, DES-OFB, and AES-256-OFB; use `-R`, `-1`, or `-H`, respectively, or a key CSV indexed by
   the recorded key ID. For an encrypted NXDN scrambler export without algorithm metadata, use `-4 -R <key>`.
@@ -658,20 +669,27 @@ to it, `-d` creates the folder it names, and `-Q` creates `./DSP`, the folder it
   FACCH-stolen voice within an RF frame cannot fully reconstruct that frame's keystream alignment.
   NXDN full-rate voice is not supported by this reader.
   An export is read whole before it plays, up to 64 MiB (hours of one call); a larger file, or one that cannot be
-  read, is not played, with one line in the log, and changes nothing. Stop during the read, or during the shape check
-  below, ends it within a MiB, and nothing of the file plays or changes. Either way the call an earlier file of the
-  same `-r` left goes on, as it was, with its recording and its speech decoder. That call ends only once a later
-  export has been read and checked, at a raw file, or when the run ends. A voice frame whose `hex`
-  is not one SDRTrunk writes (18 hex digits, 36 for P25 Phase 1) is a lost frame, with a warning: it plays nothing,
-  but it keeps its place in the call, so the frames after it in an encrypted call still decrypt with their own
-  keystream.
+  read, is not played, with one line in the log, and changes nothing. It is then checked: its shape (below), and
+  whether it holds a voice frame the reader plays (a `hex` of the length its record's protocol takes, read as the
+  playback reads it). One with none is not played either: no call, no history row, no `playing` line, one line in the
+  log. Stop during the read, the shape check or that check ends it (within a MiB in the read and the shape check;
+  within one member, which may be a long string or a skipped array, in the last), and nothing of the file plays or
+  changes. In each of these cases the call an earlier file of the same `-r` left goes on, as it was, with its recording
+  and its speech decoder. That call ends only once a later file holds a frame that plays (a raw file: its first whole
+  frame read; an export: read, checked and found to hold one), or when the run ends. A Stop after that and before the
+  file's first frame plays (while the metadata and lost frames ahead of it are read) still ends the file as a Stop does:
+  the earlier call has ended, the file's own metadata may have opened its call, and nothing of it played; it is no
+  error. A voice frame whose `hex` is not one SDRTrunk writes (18 hex digits, 36 for P25 Phase 1) is a lost frame,
+  with a warning, in a file that plays: it plays nothing, but it keeps its place in the call, so the frames after it
+  in an encrypted call still decrypt with their own keystream. An export whose frames are all lost is not played (the
+  one refusal line, no warning).
   DMR AES-128/AES-256 exports use ALGID `0x24`/`0x25` and a 32-bit MI. For metadata-free DMR exports, use
   `-H '<key>' --dmr-force-algid 24` (or `25`); audio remains muted until a Golay/CRC-verified late-entry MI
   supplies the next superframe's context. For example:
   `dsd-neo -o null -w decoded.wav -H '<key>' --dmr-force-algid 25 -r call.mbe`.
   These are known-key playback modes, not key recovery.
-  With `-P`, each played file is a recording of its own, and an SDRTrunk export, one call per file as SDRTrunk writes
-  them, is recorded under its own history row, filed at its first frame's `time` (a member of a frame in the record's
+  With `-P`, each file that plays is a recording of its own, and an SDRTrunk export, one call per file as SDRTrunk
+  writes them, is recorded under its own history row, filed at its first frame's `time` (a member of a frame in the record's
   `frames` array; a `time` anywhere else is not the call's). Members are matched by their full names, and a call's
   `protocol`, `call_type`, `to` and `from` are read only as the record's own members (a `from` inside a `metadata`
   object is not the call's). A `to` written as an SDRTrunk patch group (`P:1234`, or `P:1234 [5001, 5002]` with its
@@ -702,9 +720,9 @@ to it, `-d` creates the folder it names, and `-Q` creates `./DSP`, the folder it
   - no member name written with an escape (`"\u0074o"` is not `to`).
 
   A file in that shape is recorded and exported as its talkgroup and radio settings allow, also when Stop ends it
-  part-way, since its call is known before any of its audio. Any other file still plays, makes its history rows and
+  part-way, since its call is known before any of its audio. Any other file that holds a frame still plays, makes its history rows and
   writes the static WAV (`-w`) and MBE captures (`-d`), but none of its audio goes into a per-call recording: it leaves
-  no per-call WAV, no sidecar and no upload, and one line in the log a run says so. That covers, among others, a file of
+  no per-call WAV, no sidecar and no upload, and one line in the log a run says so (for the first such file that plays). That covers, among others, a file of
   several records, a `to` or `from` after the frames, a member SDRTrunk never writes (such as a `metadata` object), a
   `to` that is a list, a frame with no `hex`, and a file cut off part-way. An ID is read by its value, so
   `"00000005678"` is radio 5678. A `to` or `from` the reader cannot read as a number (or, for `to`, a patch group), such
@@ -718,7 +736,7 @@ to it, `-d` creates the folder it names, and `-Q` creates `./DSP`, the folder it
   change (on the decode clock when there is none). The SDRTrunk calls that are exported carry no frequency or access
   code, so one with no talkgroup uses `--rdio-unknown-talkgroup` ([Digital calls with no talkgroup in
   rdio-scanner](#digital-calls-with-no-talkgroup-in-rdio-scanner)). A raw `.imb`, `.amb` or `.dmb` file names no call:
-  it is recorded, one recording per file, and never exported.
+  one that plays is recorded, one recording per file, and never exported.
 - `-c <file>` Save symbol captures to a .bin file
 - `--symbol-capture-format <soft|legacy>` Select the current soft/v2 writer. `legacy` remains accepted as an alias; it
   does not reactivate the removed one-byte writer.

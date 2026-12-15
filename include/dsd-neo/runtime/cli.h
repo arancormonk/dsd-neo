@@ -149,6 +149,8 @@ typedef enum {
     DSD_CLI_ARGV_BAD_IDENTITY,  /**< an -X value that is not eleven hex digits */
     DSD_CLI_ARGV_BAD_NUMBER,    /**< a numeric option's value outside what it takes (its range, finite, its type) */
     DSD_CLI_ARGV_CALC_UNPAIRED, /**< a --calc-* setting on a command line with no --calc-lcn value */
+    /* Structure, appended so no value above is renumbered (issue #1037 part 2): */
+    DSD_CLI_ARGV_NO_PLAYBACK_FILE, /**< -r (at index, the first one) with no file to play */
 } dsd_cli_argv_status;
 
 /** @brief dsd_cli_check_argv()'s verdict: never a raw argument's text, only its index and a name from the tables. */
@@ -169,7 +171,10 @@ typedef struct {
  * with '-'; `--profile ""`), an option where a value belongs (the next argument of a short value slot, or of a long
  * one that is no free-value option, is a supported long option), a known option in a form the parser does not take
  * (`--frame-log=x`, `--no-slot-filter=`, a non-canonical `--airspy-` spelling, `--config=`), an unknown option, and
- * then an operand when no `-r` plays files. An unknown `--word` in a value slot stays a value.
+ * then an operand when no `-r` plays files, then `-r` with no file to play (DSD_CLI_ARGV_NO_PLAYBACK_FILE, at the
+ * first `-r`; `-r --` too). An unknown `--word` in a value slot stays a value. A structural refusal comes before any
+ * value refusal, any notice, the config, any output opened and any one-shot (`-r -h` and `-r --print-config` are
+ * refused).
  *
  * @return @p out->status (DSD_CLI_ARGV_OK when the argv is sound); @p out may be NULL.
  */

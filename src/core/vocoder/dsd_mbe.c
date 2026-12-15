@@ -45,12 +45,14 @@
 #include <dsd-neo/protocol/p25/p25_crypto.h>
 #include <dsd-neo/runtime/exitflag.h>
 #include <dsd-neo/runtime/input_failure.h>
+#include <dsd-neo/runtime/log.h>
 #include <dsd-neo/runtime/rtl_stream_metrics_hooks.h>
 #include <dsd-neo/runtime/shutdown.h>
 #include <dsd-neo/runtime/tuner_owner.h>
 #include <mbelib-neo/mbelib.h>
 #include <stdint.h>
 #include <stdio.h>
+#include "../file/mbe_file_internal.h"
 #include "../mbe_result_context.h"
 
 static void
@@ -340,11 +342,12 @@ init_mbe_file_result(mbe_process_result* result, int stored_errors) {
     result->protected_errors = result->total_errors;
 }
 
-static int
-play_imbe_file_frame(dsd_opts* opts, dsd_state* state, char imbe_d[88], char file_err_str[260], int want_static_wav) {
-    if (readImbe4400Data(opts, state, imbe_d) != 0) {
-        return -1;
-    }
+/* One whole record @p rec of the committed .imb file, taken (-Z, the frame log) and played. */
+static void
+play_imbe_file_frame(dsd_opts* opts, dsd_state* state, const dsd_mbe_file_record* rec, char file_err_str[260],
+                     int want_static_wav) {
+    char imbe_d[88];
+    dsd_mbe_file_take_imbe(opts, state, rec, imbe_d);
     file_err_str[0] = '\0';
     mbe_process_result result;
     init_mbe_file_result(&result, state->errs2);
@@ -358,7 +361,6 @@ play_imbe_file_frame(dsd_opts* opts, dsd_state* state, char imbe_d[88], char fil
         update_p25_p1_voice_err_hist(state);
     }
     play_mbe_output_frame(opts, state, want_static_wav, dsd_voice_media_of_mbe(ret, result.flags));
-    return 0;
 }
 
 static void
@@ -401,18 +403,18 @@ decode_ambe_file_frame(dsd_state* state, char ambe_d[49], char file_err_str[260]
     return dsd_voice_media_of_mbe(ret, result.flags);
 }
 
-static int
-play_ambe_file_frame(dsd_opts* opts, dsd_state* state, char ambe_d[49], char file_err_str[260], int want_static_wav) {
-    if (readAmbe2450Data(opts, state, ambe_d) != 0) {
-        return -1;
-    }
+/* One whole record @p rec of the committed .amb or .dmb file, taken (-Z, the frame log) and played. */
+static void
+play_ambe_file_frame(dsd_opts* opts, dsd_state* state, const dsd_mbe_file_record* rec, char file_err_str[260],
+                     int want_static_wav) {
+    char ambe_d[49];
+    dsd_mbe_file_take_ambe(opts, state, rec, ambe_d);
     // DMR basic privacy is an AMBE+2 transform: D-STAR's AMBE 2400 (.dmb) frames never carry it (issue #656).
     if (state->mbe_file_type == 1) {
         decrypt_ambe_with_pr_key(state, ambe_d);
     }
     const dsd_voice_media media = decode_ambe_file_frame(state, ambe_d, file_err_str);
     play_mbe_output_frame(opts, state, want_static_wav, media);
-    return 0;
 }
 
 /* Which save point the frame reached: the frame is captured by mbe_capture_frame() once the post stage has classified
@@ -2586,78 +2588,138 @@ mbe_post_audio_and_recording(dsd_opts* opts, dsd_state* state, const mbe_frame_c
     }
 }
 
-/* Plays the open raw .imb/.amb/.dmb file's frames to its end, or until the exit flag is set. */
-static void
-play_mbe_file_frames(dsd_opts* opts, dsd_state* state, int want_static_wav) {
-    char imbe_d[88];
-    char ambe_d[49];
-    char file_err_str[260];
-    int played = 0;
-    /* A Stop made while the file opened plays none of it (issue #1024); the caller closes it. */
-    if (dsd_exitflag_load() == 1) {
-        dsd_request_shutdown(opts, state);
-        return;
+/* A raw file's last read: whole frames played, then the end (PLAYED), a record cut short (PLAYED, with a warning: a
+   capture cut while it was written, C4), Stop (STOPPED) or a read error (UNREADABLE; STOPPED when the exit flag was
+   already set as the read failed). */
+static dsd_mbe_file_outcome
+raw_file_tail(dsd_mbe_read_status st, const dsd_mbe_file_record* rec, size_t record_len, const char* name,
+              uint64_t frames) {
+    if (st == DSD_MBE_READ_END) {
+        return DSD_MBE_FILE_PLAYED;
     }
-    while (opts->mbe_in_f != NULL && feof(opts->mbe_in_f) == 0) {
-        if (state->mbe_file_type == 0) {
-            if (play_imbe_file_frame(opts, state, imbe_d, file_err_str, want_static_wav) != 0) {
-                break;
-            }
-        } else if (state->mbe_file_type > 0) {
-            if (play_ambe_file_frame(opts, state, ambe_d, file_err_str, want_static_wav) != 0) {
-                break;
-            }
+    if (st == DSD_MBE_READ_SHORT) {
+        LOG_WARN("Warning: the last frame of %s is cut short (%zu of %zu bytes) and is not played\n", name, rec->len,
+                 record_len);
+        return DSD_MBE_FILE_PLAYED;
+    }
+    if (dsd_exitflag_load() == 1) {
+        return DSD_MBE_FILE_STOPPED;
+    }
+    LOG_ERROR("Error: reading %s failed after %llu frames\n", name, (unsigned long long)frames);
+    return DSD_MBE_FILE_UNREADABLE;
+}
+
+/* Plays the raw .imb/.amb/.dmb candidate @p cand (its cookie read) named @p name. Staged: its first record is read with
+   nothing changed, and a file with no whole record, a failed read or a Stop before then changes nothing. The commit
+   (the first whole record read) makes the file the run's, announces it and ends the earlier file's call; then every
+   whole record plays, Stop looked at after each (issue #1024). */
+static dsd_mbe_file_result
+play_raw_mbe_file(dsd_opts* opts, dsd_state* state, const dsd_mbe_open* cand, const char* name, int want_static_wav) {
+    dsd_mbe_file_result result = {DSD_MBE_FILE_NO_CONTENT, 0U, -1, cand->type};
+    const dsd_mbe_record_format format = cand->type == 0 ? DSD_MBE_RECORD_IMBE_4400 : DSD_MBE_RECORD_AMBE_2450;
+    dsd_mbe_file_record rec;
+    dsd_mbe_read_status st = dsd_mbe_file_read_record(cand->f, format, &rec);
+    /* The exit flag is sampled as the first read returns, before what it found is judged: a Stop that came during it
+       ends the file, a read error or a missing frame then is no failure of the file's; with a whole record it is the
+       look between staging and the commit. */
+    if (dsd_exitflag_load() == 1) {
+        result.outcome = DSD_MBE_FILE_STOPPED;
+        return result;
+    }
+    if (st == DSD_MBE_READ_ERROR) {
+        LOG_ERROR("Error: could not read %s\n", name);
+        result.outcome = DSD_MBE_FILE_UNREADABLE;
+        return result;
+    }
+    if (st != DSD_MBE_READ_OK) {
+        LOG_ERROR("Error: MBE file %s holds no complete frame: not played\n", name);
+        return result;
+    }
+    /* The commit. */
+    if (opts->mbe_in_file != name) {
+        DSD_SNPRINTF(opts->mbe_in_file, sizeof(opts->mbe_in_file), "%s", name);
+    }
+    opts->mbe_in_f = cand->f;
+    state->mbe_file_type = cand->type;
+    DSD_FPRINTF(stderr, "\n playing %s\n", name);
+    dsd_mbe_file_end_replayed_call(opts, state);
+    result.first_offset = 4;
+    char file_err_str[260];
+    while (st == DSD_MBE_READ_OK) {
+        if (format == DSD_MBE_RECORD_IMBE_4400) {
+            play_imbe_file_frame(opts, state, &rec, file_err_str, want_static_wav);
+        } else {
+            play_ambe_file_frame(opts, state, &rec, file_err_str, want_static_wav);
         }
-        if (!played && state->mbe_file_type >= 0) {
+        if (result.frames_played++ == 0U) {
             /* A frame played: the run processed its input (issue #1024), not when a file only opened. */
             dsd_input_processing_note_started();
-            played = 1;
         }
         if (dsd_exitflag_load() == 1) {
+            result.outcome = DSD_MBE_FILE_STOPPED;
+            return result;
+        }
+        st = dsd_mbe_file_read_record(cand->f, format, &rec);
+    }
+    result.outcome = raw_file_tail(st, &rec, dsd_mbe_record_size(format), name, result.frames_played);
+    return result;
+}
+
+/* What a refused open makes of the file. */
+static dsd_mbe_file_outcome
+mbe_open_outcome(dsd_mbe_open_status status) {
+    switch (status) {
+        case DSD_MBE_OPEN_UNOPENED: return DSD_MBE_FILE_UNOPENED;
+        case DSD_MBE_OPEN_UNREADABLE: return DSD_MBE_FILE_UNREADABLE;
+        case DSD_MBE_OPEN_STOPPED: return DSD_MBE_FILE_STOPPED;
+        default: return DSD_MBE_FILE_NO_CONTENT;
+    }
+}
+
+int
+dsd_mbe_play_files(dsd_opts* opts, dsd_state* state, int argc, char** argv) {
+    // Playback mode: keep static WAV writing functional even when audio output is disabled (-o null).
+    const int want_static_wav = (opts->wav_out_f != NULL && opts->static_wav_file == 1) ? 1 : 0;
+    int failed = 0;
+    for (int i = state->optind; i < argc; i++) {
+        /* A Stop made before a file starts (one the start hook honoured) plays none of it (issue #1024). */
+        if (dsd_exitflag_load() == 1) {
+            break;
+        }
+        dsd_mbe_open cand = dsd_mbe_file_open_checked(argv[i], DSD_MBE_STOP_HONOURED);
+        dsd_mbe_file_result result = {mbe_open_outcome(cand.status), 0U, -1, -1};
+        if (cand.status == DSD_MBE_OPEN_OK && cand.type == 3) {
+            // The reader takes the whole SDRTrunk file, or refuses it, in one call: it is never read again from the
+            // start, and it ends the earlier file's call, and resets the speech decoder, only once it has read and
+            // checked the file, found a frame it plays and seen no Stop (issues #888, #1037).
+            result = dsd_sdrtrunk_json_play(opts, state, cand.f, argv[i], DSD_SDRTRUNK_CALLER_PLAYLIST);
+        } else if (cand.status == DSD_MBE_OPEN_OK) {
+            result = play_raw_mbe_file(opts, state, &cand, argv[i], want_static_wav);
+        }
+        if (cand.f != NULL) {
+            /* Only the playlist closes a stream it opened, once; the file's name and type stay the run's. Whether the
+               run holds it is decided before the close: a closed stream's pointer is not compared. */
+            const int committed = opts->mbe_in_f == cand.f;
+            fclose(cand.f);
+            cand.f = NULL;
+            if (committed) {
+                opts->mbe_in_f = NULL;
+            }
+        }
+        if (dsd_mbe_file_outcome_failed(result.outcome)) {
+            failed++;
+        }
+        if (result.outcome == DSD_MBE_FILE_STOPPED || dsd_exitflag_load() == 1) {
             dsd_request_shutdown(opts, state);
             break;
         }
     }
+    return failed;
 }
 
 void
 playMbeFiles(dsd_opts* opts, dsd_state* state, int argc, char** argv) {
-    // Playback mode: keep static WAV writing functional even when audio output is disabled (-o null).
-    const int want_static_wav = (opts->wav_out_f != NULL && opts->static_wav_file == 1) ? 1 : 0;
-
-    for (int i = state->optind; i < argc; i++) {
-        /* A Stop made before a file starts (one the start hook honoured) plays none of it (issue #1024). */
-        if (dsd_exitflag_load() == 1) {
-            return;
-        }
-        DSD_SNPRINTF(opts->mbe_in_file, sizeof(opts->mbe_in_file), "%s", argv[i]);
-        openMbeInFile(opts, state);
-        if (opts->mbe_in_f == NULL) {
-            continue;
-        }
-        if (state->mbe_file_type != 3) {
-            dsd_mbe_file_end_replayed_call(opts, state);
-        }
-        DSD_FPRINTF(stderr, "\n playing %s\n", opts->mbe_in_file);
-        if (state->mbe_file_type == 3) {
-            // The reader takes the whole SDRTrunk file, or refuses it, in one call: it is never read again from the
-            // start, and it ends the earlier file's call, and resets the speech decoder, only once it has read and
-            // checked the file with no Stop (issue #888).
-            read_sdrtrunk_json_format(opts, state);
-            if (dsd_exitflag_load() == 1) {
-                dsd_request_shutdown(opts, state);
-            }
-        } else {
-            play_mbe_file_frames(opts, state, want_static_wav);
-        }
-        if (opts->mbe_in_f != NULL) {
-            fclose(opts->mbe_in_f); //close file after playing it
-            opts->mbe_in_f = NULL;
-        }
-        if (dsd_exitflag_load() == 1) {
-            return;
-        }
-    }
+    (void)dsd_mbe_play_files(opts, state, argc, argv);
 }
 
 static int

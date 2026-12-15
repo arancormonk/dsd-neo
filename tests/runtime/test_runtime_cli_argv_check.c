@@ -154,6 +154,17 @@ test_check_verdicts(void) {
         /* an unknown short option that is no printable ASCII letter is named by its position, never copied */
         {{"-\xC3\xA9", NULL}, DSD_CLI_ARGV_UNKNOWN_SHORT, 1, ""},
         {{"-N\x01", NULL}, DSD_CLI_ARGV_UNKNOWN_SHORT, 1, ""},
+        /* -r with no file to play, at the first -r (its cluster's index); a missing value comes first */
+        {{"-r", NULL}, DSD_CLI_ARGV_NO_PLAYBACK_FILE, 1, "-r"},
+        {{"-r", "--", NULL}, DSD_CLI_ARGV_NO_PLAYBACK_FILE, 1, "-r"},
+        {{"-Nr", NULL}, DSD_CLI_ARGV_NO_PLAYBACK_FILE, 1, "-r"},
+        {{"-r", "-h", NULL}, DSD_CLI_ARGV_NO_PLAYBACK_FILE, 1, "-r"},
+        {{"-h", "-r", NULL}, DSD_CLI_ARGV_NO_PLAYBACK_FILE, 2, "-r"},
+        {{"-r", "--print-config", NULL}, DSD_CLI_ARGV_NO_PLAYBACK_FILE, 1, "-r"},
+        {{"-r", "-r", NULL}, DSD_CLI_ARGV_NO_PLAYBACK_FILE, 1, "-r"},
+        {{"-r", "-J", NULL}, DSD_CLI_ARGV_MISSING_VALUE, 2, "-J"},
+        {{"-r", "--", "a.amb", NULL}, DSD_CLI_ARGV_OK, 0, ""},
+        {{"--api-token", "-r", NULL}, DSD_CLI_ARGV_OK, 0, ""},
     };
 
     int rc = 0;
@@ -1138,6 +1149,85 @@ test_bootstrap_keeps_the_playback_files(void) {
         }
     }
     boot_session_close(&session);
+    free(run);
+    return rc;
+}
+
+/* -r with no file to play (issue #1037 part 2) is refused by the structure check, before the value pass, help, the
+   config and any output: a bootstrap of each argv below stops with exit 1, prints the refusal and nothing on stdout (no
+   help, no config), and creates no -w file. */
+static int
+test_playback_without_a_file_is_refused(void) {
+    char dir[DSD_TEST_PATH_MAX];
+    char wav[DSD_TEST_PATH_MAX];
+    if (!dsd_test_mkdtemp(dir, sizeof dir, "runtime_cli_argv_check_nofile")
+        || dsd_test_path_join(wav, sizeof wav, dir, "w.wav") != 0) {
+        return 1;
+    }
+    const char* const argvs[][ARGS_MAX] = {
+        {"-r", NULL},
+        {"-r", "--", NULL},
+        {"-r", "-h", NULL},
+        {"-h", "-r", NULL},
+        {"-r", "--print-config", NULL},
+        {"-r", "-t", "nan", NULL},
+        {"-r", "--calc-step", "1", NULL},
+        {"-r", "-w", wav, NULL},
+    };
+    int rc = 0;
+    /* The message, with no usage; the value pass reports the structural refusal before a value of its own. */
+    dsd_cli_argv_check chk;
+    DSD_MEMSET(&chk, 0, sizeof chk);
+    chk.status = DSD_CLI_ARGV_NO_PLAYBACK_FILE;
+    chk.index = 1;
+    DSD_SNPRINTF(chk.option, sizeof chk.option, "%s", "-r");
+    char msg[256];
+    const int usage = dsd_cli_format_argv_refusal(&chk, msg, sizeof msg);
+    if (usage != 0 || strcmp(msg, "-r needs at least one MBE file to play") != 0) {
+        DSD_FPRINTF(stderr, "no file: message '%s' usage %d\n", msg, usage);
+        rc = 1;
+    }
+    for (size_t i = 5; i < 7; i++) {
+        static char storage[ARGS_MAX + 1][ARG_BYTES];
+        char* argv[ARGS_MAX + 2];
+        const int argc = build_argv(argvs[i], storage, argv);
+        if (argc < 0 || dsd_cli_check_values(argc, argv, &chk) != DSD_CLI_ARGV_NO_PLAYBACK_FILE || chk.index != 1) {
+            DSD_FPRINTF(stderr, "no file: the value pass of case %zu reports status %d\n", i, (int)chk.status);
+            rc = 1;
+        }
+    }
+    (void)dsd_test_unsetenv("DSD_NEO_CONFIG");
+    (void)dsd_test_setenv("DSD_NEO_NO_BOOTSTRAP", "1", 1);
+    boot_run* run = (boot_run*)calloc(1, sizeof *run);
+    rc |= run == NULL ? 1 : 0;
+    for (size_t i = 0; run != NULL && i < sizeof argvs / sizeof argvs[0]; i++) {
+        boot_session session;
+        if (boot_session_open(&session) != 0) {
+            rc = 1;
+            break;
+        }
+        const int ran = bootstrap_args_in(&session, argvs[i], run);
+        if (ran != 0 || run->boot != DSD_BOOTSTRAP_ERROR || run->exit_rc != 1 || run->out[0] != '\0'
+            || strstr(run->err, "-r needs at least one MBE file to play") == NULL
+            || strstr(run->err, "--calc-lcn") != NULL || strstr(run->err, "-t (argument") != NULL) {
+            DSD_FPRINTF(stderr, "no file case %zu (%s %s): boot %d exit %d\nstdout: %.200s\nstderr: %s\n", i,
+                        argvs[i][0], argvs[i][1] != NULL ? argvs[i][1] : "", run->boot, run->exit_rc, run->out,
+                        run->err);
+            rc = 1;
+        }
+        boot_session_close(&session);
+    }
+    FILE* made = dsd_fopen_existing_regular_file(wav, "rb");
+    if (made != NULL) {
+        (void)fclose(made);
+        (void)dsd_remove_file(wav);
+        DSD_FPRINTF(stderr, "no file: -w created its file\n");
+        rc = 1;
+    }
+    (void)dsd_test_unsetenv("DSD_NEO_NO_BOOTSTRAP");
+    if (dsd_test_rmdir(dir) != 0) {
+        rc = 1;
+    }
     free(run);
     return rc;
 }
@@ -2280,6 +2370,7 @@ main(void) {
     rc |= test_refusal_comes_before_any_side_effect();
     rc |= test_refusal_output_holds_no_secret();
     rc |= test_bootstrap_keeps_the_playback_files();
+    rc |= test_playback_without_a_file_is_refused();
     rc |= test_refusal_runs_no_one_shot();
     rc |= test_calculator_outcomes();
 #if !DSD_PLATFORM_WIN_NATIVE

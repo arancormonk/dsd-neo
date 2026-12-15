@@ -5842,8 +5842,8 @@ dsd_engine_run_dispatch_frameless_mode(dsd_opts* opts, dsd_state* state, const d
         if (dsd_engine_lifecycle_start_if_needed(opts, state, hooks, lifecycle_started) != 0) {
             return -1;
         }
-        playMbeFiles(opts, state, state->cli_argc_effective, state->cli_argv);
-        return 0;
+        /* A failed file fails the run (issue #1037 part 2); the autosave still follows the processed input. */
+        return dsd_mbe_play_files(opts, state, state->cli_argc_effective, state->cli_argv) > 0 ? 1 : 0;
     }
     if (opts->m17encoder == 1) {
         return dsd_engine_run_mode_m17_str(opts, state, hooks, lifecycle_started);
