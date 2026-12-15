@@ -97,7 +97,8 @@ void* ui_prompt_take_context(void);
  *                 the pointer, so it must outlive the prompt.
  * @param cap      Buffer capacity, as passed to calloc(). The longest secret
  *                 that survives is cap - 1 bytes (characters plus the NUL), so
- *                 pass max_secret_len + 1; further typing is silently dropped.
+ *                 pass max_secret_len + 1; further typing is silently dropped
+ *                 (ui_prompt_open_secret_whole_async() refuses it instead).
  *                 Values below 2 are clamped to 2.
  * @param on_done  Callback invoked when the user completes. The text is freed
  *                 immediately after the callback returns, so a caller that
@@ -106,6 +107,43 @@ void* ui_prompt_take_context(void);
  * @param user_ctx User context passed to callback.
  */
 void ui_prompt_open_secret_async(const char* title, size_t cap, ui_prompt_string_done_fn on_done, void* user_ctx);
+
+/** Why a whole-value prompt refused its value (ui_prompt_whole_refusal()). */
+enum {
+    UI_PROMPT_WHOLE_SENT = 0,     /**< not refused: a value, a cancel, or not a whole-value prompt */
+    UI_PROMPT_WHOLE_TOO_LONG = 1, /**< a character was dropped at the cap */
+    UI_PROMPT_WHOLE_UNKEPT = 2,   /**< a character outside printable ASCII and blanks was typed */
+};
+
+/**
+ * @brief Open a masked prompt for a value that is sent whole or not at all.
+ *
+ * As ui_prompt_open_secret_async(), but the value is never changed silently.
+ * It holds printable ASCII and the ASCII blanks (tab, vertical tab, form
+ * feed), each counted toward the cap, whatever the locale. A typed or pasted
+ * character the full field drops, or any other character (a control byte, a
+ * byte past ASCII, a stray UTF-8 continuation byte, a wide character), is
+ * remembered until the prompt closes, even after deleting back under the cap. Enter in that state closes the prompt (its buffer wiped
+ * as on every close) and calls @p on_done with NULL text, inside which
+ * ui_prompt_whole_refusal() says why; no part of the value is copied or
+ * delivered. Esc and every other close stay a plain cancel (NULL,
+ * UI_PROMPT_WHOLE_SENT). Both modes are set as the prompt opens, so a prompt
+ * the cancel of a failed allocation opens never takes them.
+ *
+ * @param cap Buffer capacity: pass the longest value + 1.
+ */
+void ui_prompt_open_secret_whole_async(const char* title, size_t cap, ui_prompt_string_done_fn on_done, void* user_ctx);
+
+/**
+ * @brief Why the whole-value prompt whose done-callback is running refused its value.
+ *
+ * UI_PROMPT_WHOLE_TOO_LONG or UI_PROMPT_WHOLE_UNKEPT only inside the callback
+ * of a ui_prompt_open_secret_whole_async() prompt that Enter closed without
+ * its value (its text is NULL; too long wins when both apply);
+ * UI_PROMPT_WHOLE_SENT for a cancel, a submitted value, any other prompt and
+ * outside a callback.
+ */
+int ui_prompt_whole_refusal(void);
 
 /**
  * @brief Open an integer prompt asynchronously.
