@@ -39,6 +39,7 @@
 #include <dsd-neo/app_control/squelch_view.h>
 #include <dsd-neo/app_control/tetra_view.h>
 #include <dsd-neo/app_control/unit_activity_view.h>
+#include <dsd-neo/core/audio.h>
 #include <dsd-neo/core/call_state.h>
 #include <dsd-neo/core/channel_label.h>
 #include <dsd-neo/core/edacs_session.h>
@@ -4197,9 +4198,12 @@ ui_render_slot_named_crypto_details(const ui_slot_view* slot, int show_crypto_st
     (void)ui_render_slot_named_crypto_vendor(slot, show_keys);
 }
 
+/* A voice burst with the privacy bit and no ALG ID is Basic Privacy, unless --dmr-force-algid names the ALG ID the voice
+   path decrypts such a call with (dsd_dmr_classify_algid()): the call record shows that ALG ID only from the call's
+   next checked LC, and the burst is not Basic Privacy before it either (issue #1063). */
 static int
-ui_slot_has_basic_privacy(const ui_slot_view* slot) {
-    return slot->burst == 16 && slot->payload_algid == 0 && (slot->dmr_so & 0x40);
+ui_slot_has_basic_privacy(const dsd_state* state, const ui_slot_view* slot) {
+    return slot->burst == 16 && slot->payload_algid == 0 && (slot->dmr_so & 0x40) && dsd_dmr_forced_algid(state) == 0;
 }
 
 /* The key the slot's own call is decrypted with (dsd_dmr_slot_call_key()): the one its open DMR call keyed from, never
@@ -4214,7 +4218,7 @@ ui_slot_call_key(const dsd_state* state, const ui_slot_view* slot, ui_dmr_key* k
 
 static void
 ui_render_slot_basic_privacy(const dsd_opts* opts, const dsd_state* state, const ui_slot_view* slot) {
-    if (!ui_slot_has_basic_privacy(slot)) {
+    if (!ui_slot_has_basic_privacy(state, slot)) {
         return;
     }
     attron(COLOR_PAIR(5));

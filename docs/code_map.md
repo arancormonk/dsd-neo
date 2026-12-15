@@ -3155,7 +3155,8 @@ suite runs under this compiler.
   when a checked LC or PI publishes it (DMR), so a late-entry SB identifier or a checked Hytera Enhanced LC naming a new
   pair is shown through its evidence at once. Decided limit: the DMR voice path's `--dmr-force-algid` install, the
   key-inferred ALG ID and the Kirisun SB's 0x35 name no evidence, so until the call's next checked LC the call shows no
-  algorithm (Android: "Encrypted" alone). `dsd_call_snapshot::vendor_key` (with `vendor_key_epoch`) is the last update's verdict
+  algorithm (Android: "Encrypted" alone); the terminal does not tag such a burst Basic Privacy under a forced ALG ID
+  (`ui_slot_has_basic_privacy()`, the voice path's `dsd_dmr_classify_algid()` rule). `dsd_call_snapshot::vendor_key` (with `vendor_key_epoch`) is the last update's verdict
   that a vendor key decrypts the call (DMR `dmr_flco_publish_crypto()` while `dmr_flco_kenwood_descrambled()`: the -9
   Kenwood scrambler key), applied on carried updates too and retired by any other DMR publication or evidence note; a
   note that retires it sets `crypto_reevaluate`, so availability waits until the call's next crypto update or key choice

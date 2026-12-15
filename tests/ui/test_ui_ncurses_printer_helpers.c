@@ -17,6 +17,7 @@
 #include <dsd-neo/app_control/unit_activity_view.h>
 #include <dsd-neo/core/access_code.h>
 #include <dsd-neo/core/analog_tone.h>
+#include <dsd-neo/core/audio.h>
 #include <dsd-neo/core/channel_label.h>
 #include <dsd-neo/core/nxdn_channel_access.h>
 #include <dsd-neo/core/opts.h>
@@ -287,6 +288,12 @@ getcury(const WINDOW* win) { // NOLINT(misc-use-internal-linkage)
 int
 ui_is_thread_context(void) { // NOLINT(misc-use-internal-linkage)
     return 1;
+}
+
+/* The --dmr-force-algid value the Basic Privacy tag reads, by dsd_audio_gate.c's rule (0 and 1 are off, 0x16 is none). */
+int
+dsd_dmr_forced_algid(const dsd_state* state) { // NOLINT(misc-use-internal-linkage)
+    return (state == NULL || state->M <= 1 || state->M == 0x16) ? 0 : (state->M & 0xFF);
 }
 
 int
@@ -6161,6 +6168,58 @@ test_unit_activity_section(void) {
     free(opts);
 }
 
+/* A voice burst with the privacy bit and no ALG ID on the call reads "**BP**" (Basic Privacy), except under
+   --dmr-force-algid: the voice path decrypts such a call with the forced ALG ID, which the call record shows only from
+   the call's next checked LC (issue #1063). An encrypted call whose late-entry identifier named an algorithm is not Basic
+   Privacy either, though its working ALG ID is still none. */
+static void
+test_basic_privacy_tag_respects_the_forced_algid(void) {
+    static dsd_state state;
+    static dsd_opts opts;
+    DSD_MEMSET(&state, 0, sizeof(state));
+    DSD_MEMSET(&opts, 0, sizeof(opts));
+    state.synctype = DSD_SYNC_DMR_BS_VOICE_POS;
+    dsd_call_observation obs = {0};
+    obs.protocol = DSD_SYNC_DMR_BS_VOICE_POS;
+    obs.slot = 0U;
+    obs.kind = DSD_CALL_KIND_GROUP_VOICE;
+    obs.ota_target_id = 100U;
+    obs.policy_target_id = 100U;
+    obs.observed_m = 1.0;
+    assert(dsd_call_state_observe(&state, &obs, DSD_CALL_BOUNDARY_BEGIN) == 1);
+    dsd_call_crypto_update crypto = {0};
+    crypto.classification = DSD_CALL_CRYPTO_ENCRYPTED_PENDING;
+    assert(dsd_call_state_update_crypto(&state, 0U, DSD_SYNC_DMR_BS_VOICE_POS, &crypto) == 1);
+    state.dmrburstL = 16;
+    state.dmr_so = 0x40;
+    ui_slot_view slot = ui_build_slot_view(&opts, &state, 0);
+    reset_printw_capture();
+    ui_render_slot_basic_privacy(&opts, &state, &slot);
+    assert_capture_contains("**BP**");
+    // --dmr-force-algid 21, installed by the voice path while the record still names no ALG ID.
+    state.M = 0x21;
+    state.payload_algid = 0x21;
+    state.payload_keyid = 0xFF;
+    slot = ui_build_slot_view(&opts, &state, 0);
+    assert(slot.payload_algid == 0);
+    reset_printw_capture();
+    ui_render_slot_basic_privacy(&opts, &state, &slot);
+    assert(strstr(g_printw_capture, "BP") == NULL);
+    // A late-entry identifier named ALG 0x25 / key 0x44 for the call, the record's working ALG ID still none.
+    state.M = 0;
+    dsd_call_snapshot call;
+    assert(dsd_call_state_get(&state, 0U, &call) == 1);
+    assert(dsd_call_state_note_kid_evidence(&state, 0U, DSD_SYNC_DMR_BS_VOICE_POS, call.epoch,
+                                            DSD_CALL_KID_EVIDENCE_UNCHECKED, 0x25U, 0x44U)
+           == 1);
+    slot = ui_build_slot_view(&opts, &state, 0);
+    assert(slot.payload_algid == 0x25 && slot.mi_algid == 0);
+    reset_printw_capture();
+    ui_render_slot_basic_privacy(&opts, &state, &slot);
+    assert(strstr(g_printw_capture, "BP") == NULL);
+    dsd_state_ext_free_all(&state);
+}
+
 int
 main(void) {
     test_unit_activity_section();
@@ -6176,6 +6235,7 @@ main(void) {
     test_dmr_and_dcs_live_service_names();
     test_withheld_data_without_a_call();
     test_withheld_call_names_no_placeholder_key_id();
+    test_basic_privacy_tag_respects_the_forced_algid();
     test_voice_average_units();
     test_source_alias_rendering();
     test_target_labels_follow_call_kind();
