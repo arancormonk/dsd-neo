@@ -662,8 +662,9 @@ rec_samples(void* ctx, const float* iq, size_t pairs) {
         }
         rec->floats++;
     }
-    (void)dsd_mutex_unlock(&rec->mu);
+    /* Under the lock: a waiter that sees these floats also sees the state they move to STREAMING. */
     dsd_iq_net_reader_note_written(rec->reader);
+    (void)dsd_mutex_unlock(&rec->mu);
 }
 
 static void
