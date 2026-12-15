@@ -661,8 +661,10 @@ test_foreign_suid_withdraws_learning(void) {
        but the call's learning mark (dsd_call_snapshot::source_doubted) keeps it unlearnable, also after a header that
        continues it. */
     p25_lcw(opts, state, lcw, 0);
-    rc |= expect_eq_int("doubted call: a local voice user checks nothing",
-                        dsd_call_state_get(state, 0U, &call) > 0 && dsd_call_state_source_learnable(state, &call), 0);
+    rc |= expect_eq_int(
+        "doubted call: a local voice user's verdict is mirrored, the call stays marked",
+        dsd_call_state_get(state, 0U, &call) > 0 && call.source_checked == 1U && call.source_doubted == 1U, 1);
+    rc |= expect_eq_int("doubted call: not learnable", dsd_call_state_source_learnable(state, &call), 0);
     dsd_state_p25p1_forget_talker_marks(state); /* what processHDU() does at a header (p25p1_hdu.c) */
     p25_lcw(opts, state, lcw, 0);
     rc |= expect_eq_int("doubted call continued by a header: still not learnable",

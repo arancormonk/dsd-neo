@@ -1383,18 +1383,31 @@ test_doubt_details(void) {
     uint8_t lc[72];
     uint8_t ext[72];
 
-    /* Doubt withdraws the verdict: a later local voice user checks nothing, and a single-message GPS names no sender. */
+    /* Doubt withdraws the verdict: a later local voice user's verdict is mirrored again, but the call's learning mark
+       keeps it unlearnable, and a single-message GPS names no sender. The conflicting extension also drops a Soft ID
+       being assembled at once. */
     fixture f = fixture_open();
     lc_group(lc, 0, 0U, TG, RADIO_A);
     ldu1_lc(&f, lc, 0, 0);
     rc |= expect_eq_int("checked: single-message GPS names the talker", apx_gps_source_verified(&f), 1);
+    f.st->dmr_alias_format[0] = 0x02;
+    f.st->dmr_alias_block_len[0] = 4;
+    f.st->data_block_counter[0] = 2;
+    f.st->dmr_alias_block_segment[0][0][0][0] = 'B';
     lc_extension(ext, HOME_WACN, HOME_SYS, RADIO_B);
     ldu1_lc(&f, ext, 2 * LDU, 0);
+    rc |= expect_eq_int("doubt: Soft ID being assembled goes",
+                        f.st->dmr_alias_format[0] == 0 && f.st->dmr_alias_block_len[0] == 0
+                            && f.st->data_block_counter[0] == 0 && f.st->dmr_alias_block_segment[0][0][0][0] == 0,
+                        1);
     rc |= expect_eq_int("doubt: GPS evidence goes at once", (int)f.st->p25_p1_lc_attribution.call_epoch, 0);
     rc |= expect_eq_int("doubt: the call is marked", slot0(&f).source_doubted, 1);
     ldu1_lc(&f, lc, 4 * LDU, 0);
     const dsd_call_snapshot doubted = slot0(&f);
-    rc |= expect_eq_int("doubt: local voice user checks nothing", dsd_call_state_source_learnable(f.st, &doubted), 0);
+    rc |= expect_eq_int("doubt: local voice user's verdict mirrored, call marked",
+                        doubted.source_checked == 1U && doubted.source_doubted == 1U, 1);
+    rc |= expect_eq_int("doubt: local voice user's talker not learnable",
+                        dsd_call_state_source_learnable(f.st, &doubted), 0);
     rc |=
         expect_eq_int("doubt: local voice user leaves no GPS evidence", (int)f.st->p25_p1_lc_attribution.call_epoch, 0);
     rc |= expect_eq_int("doubt: single-message GPS names no sender", apx_gps_source_verified(&f), 0);

@@ -17874,10 +17874,11 @@ Private per-protocol modules worth knowing about:
   0 (`p25_lcw()`, `p25_lcw_at()`, `p25_lcw_from_tdulc()`). A special address (`0xFFFFFC`-`0xFFFFFF`) is never a checked source
   (`p25_source_id_is_subscriber()`): not in a claim, not in the LC record, not as the source of a SAP 48 NMEA packet, so
   a report during such a call or from such an LLID is kept anonymous (and admission clears one that reaches a report
-  another way, `dsd_position_source_names_radio()`). A message that names the call's talker (a voice user, a grant,
-  a Tait FQ-SUID) with one in its source field is no evidence for any talker either (fail closed,
+  another way, `dsd_position_source_names_radio()`). A message that names the call's talker (a voice user, a grant)
+  with one in its source field is no evidence for any talker either (fail closed,
   `p25_sm_identity_claim::source_placeholder`; a Source ID Extension names the call's talker only when it answers a
-  request, and one naming a special address leaves the call alone): the call may keep the assignment's talker
+  request, and one naming a special address leaves the call alone; a Tait FQ-SUID names no talker at all and puts the
+  transmission in doubt whatever it names, below): the call may keep the assignment's talker
   for display, as before, but that talker loses its checked flag in the assignment and in the record, so a dispatcher
   or network PTT after a checked talker leaves the next report anonymous until a checked message names a radio. The
   identity tracking reads every source field as received (raw, before the display sanitises it): a MAC_SIGNAL voice
@@ -17932,7 +17933,8 @@ Private per-protocol modules worth knowing about:
   Phase 1 records no home identity (issue #1062). A Source ID Extension (format $49: LCO 9 with SF=1, TIA-102.AABF-D
   §7.3.32) names only the
   talker of the voice user that required it (format $00 and LCGRGR with S set, format $4A), and must be the link control right
-  after it: a hard-decoded requesting voice user (MFID `$00`, SF=1 or LCGRGR; MFID `$01` defines no S bit) from an
+  after it: a hard-decoded requesting voice user (MFID `$00`, SF=1 or LCGRGR; MFID `$01` defines no S bit) whose own
+  source field is 0 (a special address there arms nothing, though the call it leaves has no source either), from an
   LDU1 whose accepted start left its own call open with no source (none at all: not a checked 0, not a telephone
   call; under a trunk assignment, no talker the assignment kept and no telephone mark on it) leaves a request
   (`dsd_state::p25_p1_sidext`), stamped
@@ -17986,8 +17988,11 @@ Private per-protocol modules worth knowing about:
   the earlier radio already completed stays on the call's row, its encryption classification stays until the next
   encryption sync (an LDU2's) is decoded, and merging a row segment from before a sync loss can bring its alias back
   on the row. Two related paths are filed as #1102: L3Harris Phase 1 alias fragments keyed by source and group alone
-  complete across transmissions, and an alias withdrawal made while receive admission is
-  checking does not reach the row. Tests: `P25_P1_SOURCE_EXTENSION`,
+  complete across transmissions, and an alias withdrawal made while receive admission is checking does not reach the
+  row. The doubt follows the call through a sync-loss reacquire but not yet through the other lifecycle transitions,
+  filed as #1105: an encryption sync that opens a second anonymous epoch, a locality change or Soft ID heard while a
+  sync loss has ended the call, a conflicting voice user in a TDULC, and a trunked fade past the reacquire window
+  (which suppresses a valid fill). Tests: `P25_P1_SOURCE_EXTENSION`,
   `P25_LCW_SRC_ZERO_GUARD`, `P25_P1_LDU1_HELPERS`, `P25_P1_LDU2_HELPERS`, `P25_P1_SYNC_DISPATCH`. A Harris alias
   (0xA8, which names no radio) attaches to the call's talker, a working address or a home identity; a Motorola alias
   names a fully qualified SUID and matches a call with a home identity only by that whole SUID, any other call by its

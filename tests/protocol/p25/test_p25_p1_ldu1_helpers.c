@@ -776,6 +776,21 @@ test_ldu1_softid_alias_state(void) {
     rc |= expect_cstr("softid clear mode", g_last_policy_mode, "D");
     rc |= expect_cstr("softid alias name", g_last_policy_name, "AB");
 
+    /* Issue #1062: on a transmission whose talker is in doubt nothing is assembled (the characters may be two radios'),
+       what was being assembled goes, and nothing is learned. */
+    DSD_MEMSET(&state, 0, sizeof(state));
+    reset_hook_counters();
+    seed_p25_call(&state, 0U, 1357U);
+    dsd_call_snapshot doubted;
+    (void)dsd_call_state_get(&state, 0U, &doubted);
+    state.p25_p1_doubt_transmission = dsd_call_snapshot_transmission(&doubted);
+    state.dmr_alias_format[0] = 0x02;
+    state.dmr_alias_block_len[0] = 2;
+    p25p1_ldu1_handle_softid(&state, &ctx);
+    rc |= expect_int("doubted softid assembles nothing", state.data_block_counter[0], 0);
+    rc |= expect_int("doubted softid assembly goes", state.dmr_alias_format[0], 0);
+    rc |= expect_int("doubted softid learns nothing", g_policy_learn_calls, 0);
+
     DSD_MEMSET(&state, 0, sizeof(state));
     DSD_MEMSET(&ctx, 0, sizeof(ctx));
     ctx.lsd_hex1 = 0x02;
