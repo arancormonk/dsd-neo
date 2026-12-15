@@ -2720,7 +2720,10 @@ suite runs under this compiler.
   dropped and nothing plays. `sdrtrunk_json_read_whole()` says why a read ended (`sdrtrunk_read_status`: OK, STOPPED,
   TOO_LARGE, ERROR, REWIND_FAILED, NO_MEMORY), and a call that fails (the rewind, an allocation, a chunk's `fread()`
   with `ferror()`, the over-cap `fgetc()`) samples the exit flag at once (`sdrtrunk_json_read_failed()`): set, the
-  file is STOPPED; clear, it is a failure that stays one, logged with the file's name (issue #1037 part 2). A frame's `hex` must be the frame as SDRTrunk
+  file is STOPPED; clear, it is a failure that stays one, logged with the file's name (issue #1037 part 2). The
+  allocation failure is sampled before its buffer is freed, and the over-cap probe's byte is a refusal only when Stop
+  did not come as it was read. A raw file's first record read samples the flag as it returns, before what it found is
+  judged: a Stop then ends the file whatever the read found. A frame's `hex` must be the frame as SDRTrunk
   writes it (`sdrtrunk_json_frame_is_valid()`: 36 hex digits for P25 Phase 1, 18 for the AMBE protocols), since the
   decoders read that many; any other value is a lost frame, with a warning: `imbe_str_to_decode()` /
   `ambe2_str_to_decode()` take a NULL frame, decode, play and record nothing, and return the keystream position past
@@ -2797,7 +2800,9 @@ suite runs under this compiler.
   is STOPPED, not a failure (a documented limit, `test_sdrtrunk_json_stop_after_the_commit`). The private header
   `src/core/file/mbe_file_internal.h` holds the outcome types: the checked opener `dsd_mbe_file_open_checked()` (the
   opener and cookie read of `openMbeInFile()`, writing nothing to opts or state, a refused candidate closed inside;
-  with `DSD_MBE_STOP_HONOURED` a failing open or cookie read samples the exit flag at once), the one-`fread()` record
+  with `DSD_MBE_STOP_HONOURED` a failing open or cookie read samples the exit flag at once; a cookie no reader takes is
+  content, a failure whatever Stop does, and only a candidate that can go on looks at Stop after it), the one-`fread()`
+  record
   read `dsd_mbe_file_read_record()` (OK, END, SHORT, ERROR by count and `ferror()`, errno saved) with
   `dsd_mbe_file_take_imbe/ambe()`, and `dsd_mbe_file_result` (outcome, frames played, the first played frame's offset
   and protocol). Only `dsd_mbe_play_files()` closes a stream it opened, once, clearing `opts->mbe_in_f` and keeping the

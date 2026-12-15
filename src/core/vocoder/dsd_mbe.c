@@ -2619,22 +2619,20 @@ play_raw_mbe_file(dsd_opts* opts, dsd_state* state, const dsd_mbe_open* cand, co
     const dsd_mbe_record_format format = cand->type == 0 ? DSD_MBE_RECORD_IMBE_4400 : DSD_MBE_RECORD_AMBE_2450;
     dsd_mbe_file_record rec;
     dsd_mbe_read_status st = dsd_mbe_file_read_record(cand->f, format, &rec);
+    /* The exit flag is sampled as the first read returns, before what it found is judged: a Stop that came during it
+       ends the file, a read error or a missing frame then is no failure of the file's; with a whole record it is the
+       look between staging and the commit. */
+    if (dsd_exitflag_load() == 1) {
+        result.outcome = DSD_MBE_FILE_STOPPED;
+        return result;
+    }
     if (st == DSD_MBE_READ_ERROR) {
-        /* The exit flag is sampled as the read fails: a Stop then is no failure of the file's. */
-        if (dsd_exitflag_load() == 1) {
-            result.outcome = DSD_MBE_FILE_STOPPED;
-            return result;
-        }
         LOG_ERROR("Error: could not read %s\n", name);
         result.outcome = DSD_MBE_FILE_UNREADABLE;
         return result;
     }
     if (st != DSD_MBE_READ_OK) {
         LOG_ERROR("Error: MBE file %s holds no complete frame: not played\n", name);
-        return result;
-    }
-    if (dsd_exitflag_load() == 1) {
-        result.outcome = DSD_MBE_FILE_STOPPED;
         return result;
     }
     /* The commit. */
@@ -2699,12 +2697,14 @@ dsd_mbe_play_files(dsd_opts* opts, dsd_state* state, int argc, char** argv) {
             result = play_raw_mbe_file(opts, state, &cand, argv[i], want_static_wav);
         }
         if (cand.f != NULL) {
-            /* Only the playlist closes a stream it opened, once; the file's name and type stay the run's. */
+            /* Only the playlist closes a stream it opened, once; the file's name and type stay the run's. Whether the
+               run holds it is decided before the close: a closed stream's pointer is not compared. */
+            const int committed = opts->mbe_in_f == cand.f;
             fclose(cand.f);
-            if (opts->mbe_in_f == cand.f) {
+            cand.f = NULL;
+            if (committed) {
                 opts->mbe_in_f = NULL;
             }
-            cand.f = NULL;
         }
         if (dsd_mbe_file_outcome_failed(result.outcome)) {
             failed++;

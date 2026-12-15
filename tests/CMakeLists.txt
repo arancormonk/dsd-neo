@@ -10806,6 +10806,8 @@ if(_dsd_exit_autosave_wrap AND DSD_TEST_PLAYBACK_FAULTS)
         dsd-neo_test_engine_exit_autosave
         PRIVATE
             "$<${_dsd_exit_autosave_wrap}:LINKER:--wrap=dsd_fopen_existing_regular_file>"
+            "$<${_dsd_exit_autosave_wrap}:LINKER:--wrap=realloc>"
+            "$<${_dsd_exit_autosave_wrap}:LINKER:--wrap=free>"
     )
     target_compile_definitions(
         dsd-neo_test_engine_exit_autosave

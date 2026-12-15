@@ -543,23 +543,21 @@ dsd_mbe_file_open_checked(const char* path, dsd_mbe_stop_policy stop) {
         mbe_open_refuse(&o, DSD_MBE_OPEN_UNREADABLE);
         return o;
     }
-    if (mbe_open_stopped(stop)) {
-        mbe_open_refuse(&o, DSD_MBE_OPEN_STOPPED);
-        return o;
-    }
-    if (got < 4U) {
-        if (strncmp(".mbe", ext, 4) == 0) {
-            o.type = 3;
-            return o;
-        }
+    /* A cookie no reader takes is the file's content: a failure whatever Stop does (C6 rule 2). */
+    if (got < 4U && strncmp(".mbe", ext, 4) != 0) {
         LOG_ERROR("Error - incomplete MBE file header: %s\n", name);
         mbe_open_refuse(&o, DSD_MBE_OPEN_NO_CONTENT);
         return o;
     }
-    o.type = mbe_cookie_type(cookie, ext);
+    o.type = got < 4U ? 3 : mbe_cookie_type(cookie, ext);
     if (o.type < 0) {
         LOG_ERROR("Error - unrecognized file type: %s\n", name);
         mbe_open_refuse(&o, DSD_MBE_OPEN_NO_CONTENT);
+        return o;
+    }
+    /* A candidate that can go on: Stop looked at between this step and the next (C6 rule 3). */
+    if (mbe_open_stopped(stop)) {
+        mbe_open_refuse(&o, DSD_MBE_OPEN_STOPPED);
     }
     return o;
 }
@@ -4362,8 +4360,10 @@ sdrtrunk_json_read_whole(FILE* f, char** out_text, size_t* out_size, int* err) {
         char* grown = (char*)realloc(text, cap + 1U);
         if (grown == NULL) {
             *err = errno;
+            /* Sampled before the cleanup: a Stop during it cannot turn the failure into one. */
+            const sdrtrunk_read_status failed = sdrtrunk_json_read_failed(SDRTRUNK_READ_NO_MEMORY);
             free(text);
-            return sdrtrunk_json_read_failed(SDRTRUNK_READ_NO_MEMORY);
+            return failed;
         }
         text = grown;
         st = sdrtrunk_json_read_chunks(f, text, cap, &size, err);
@@ -4375,10 +4375,12 @@ sdrtrunk_json_read_whole(FILE* f, char** out_text, size_t* out_size, int* err) {
     if (st == SDRTRUNK_READ_OK && size == cap) {
         const int c = fgetc(f);
         *err = errno;
+        const int stopped = dsd_exitflag_load() == 1;
         if (c != EOF) {
-            st = SDRTRUNK_READ_TOO_LARGE;
+            /* A byte past the cap is a refusal, unless Stop came while it was read. */
+            st = stopped ? SDRTRUNK_READ_STOPPED : SDRTRUNK_READ_TOO_LARGE;
         } else if (ferror(f)) {
-            st = sdrtrunk_json_read_failed(SDRTRUNK_READ_ERROR);
+            st = stopped ? SDRTRUNK_READ_STOPPED : SDRTRUNK_READ_ERROR;
         }
     }
     if (st != SDRTRUNK_READ_OK) {

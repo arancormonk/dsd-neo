@@ -52,6 +52,27 @@ static const char* s_mbe_name = "voice.imb";
 static char g_log[16384];
 static size_t g_log_len;
 static const char* g_stop_on;
+/* A file name the logged diagnostic of a case must hold in the same line (NULL: none). */
+static const char* g_logged_with;
+
+/* Whether one line of the run's log holds both @p a and @p b. */
+static int
+log_line_holds(const char* a, const char* b) {
+    for (const char* line = g_log; *line != '\0';) {
+        const char* end = strchr(line, '\n');
+        const size_t len = end != NULL ? (size_t)(end - line) : strlen(line);
+        const char* hit_a = strstr(line, a);
+        const char* hit_b = strstr(line, b);
+        if (hit_a != NULL && hit_b != NULL && (size_t)(hit_a - line) < len && (size_t)(hit_b - line) < len) {
+            return 1;
+        }
+        if (end == NULL) {
+            break;
+        }
+        line = end + 1;
+    }
+    return 0;
+}
 
 static void
 autosave_log_tap(dsd_neo_log_level_t level, const char* text, void* ctx) {
@@ -228,6 +249,7 @@ autosave_run_close(autosave_run* run) {
     }
     dsd_exitflag_store(0);
     g_stop_on = NULL;
+    g_logged_with = NULL;
 }
 
 static int
@@ -369,6 +391,10 @@ run_files_case(const char* tag, const autosave_file* files, int n, const dsd_eng
         if (want.logged != NULL) {
             DSD_SNPRINTF(what, sizeof what, "%s: logged '%s'", tag, want.logged);
             rc |= expect_true(what, strstr(g_log, want.logged) != NULL);
+            if (g_logged_with != NULL) {
+                DSD_SNPRINTF(what, sizeof what, "%s: '%s' names %s", tag, want.logged, g_logged_with);
+                rc |= expect_true(what, log_line_holds(want.logged, g_logged_with));
+            }
         }
         if (want.logged_not != NULL) {
             DSD_SNPRINTF(what, sizeof what, "%s: did not log '%s'", tag, want.logged_not);
@@ -532,13 +558,16 @@ static int
 test_playlist_outcomes(void) {
     int rc = 0;
     const autosave_file cut_short = {"cut.imb", k_imb_cut_short, sizeof k_imb_cut_short};
+    g_logged_with = "cut.imb";
     rc |= run_files_case("cut-short last frame", &cut_short, 1, NULL,
                          (autosave_want){0, 1, 1, "is cut short (5 of 12 bytes) and is not played", NULL});
     const autosave_file part = {"part.imb", k_imb_part_frame, sizeof k_imb_part_frame};
+    g_logged_with = "part.imb";
     rc |= run_files_case("cookie and a part frame", &part, 1, NULL,
                          (autosave_want){1, 0, 0, "holds no complete frame: not played", NULL});
     const autosave_file missing_then_good[] = {{"missing.imb", NULL, 0U},
                                                {"good.imb", k_imb_one_frame, sizeof k_imb_one_frame}};
+    g_logged_with = "missing.imb";
     rc |= run_files_case("missing, then good", missing_then_good, 2, NULL,
                          (autosave_want){1, 1, 1, "Error: could not open", NULL});
     return rc;
@@ -552,6 +581,9 @@ test_playlist_outcomes(void) {
    exit flag set first when @c fault_stops. A seek fails when @c seek_fails. @c open_errno nonzero: the open itself
    fails so (the exit flag set first when @c fault_stops). What happened is counted: the offset the failing read was
    asked at, and the closes. */
+/* The wrapped rows run, for the marker CI checks. */
+static int g_wrapped_rows;
+
 static struct {
     const char* path;
     const char* text;
@@ -564,6 +596,21 @@ static struct {
     size_t hit_at;
     int hits;
     int closes;
+    /* Stop raised as a read is asked for: at the stop_at_read-th read call (0: never), or by a read from
+       stop_at_offset on (0: never); stop_raised says it was. */
+    int stop_at_read;
+    size_t stop_at_offset;
+    int reads;
+    int stop_raised;
+    /* The realloc_fail_at-th realloc() after the faulted file opened fails with ENOMEM (0: none); with stop_in_free,
+       Stop is raised as the last block realloc() gave since then is freed. */
+    int realloc_fail_at;
+    int realloc_armed;
+    int reallocs;
+    int stop_in_free;
+    void* last_block;
+    /* Where a stream that never fails ends (fault_at SIZE_MAX): 0 for the end of text, else past it, in spaces. */
+    size_t stream_len;
 } g_fault;
 
 typedef struct {
@@ -573,7 +620,14 @@ typedef struct {
 static ssize_t
 fault_read(void* cookie, char* buf, size_t size) {
     fault_stream* fs = (fault_stream*)cookie;
-    const size_t end = g_fault.fault_at == SIZE_MAX ? g_fault.text_len : g_fault.fault_at;
+    g_fault.reads++;
+    if (g_fault.reads == g_fault.stop_at_read
+        || (g_fault.stop_at_offset != 0U && fs->offset >= g_fault.stop_at_offset)) {
+        g_fault.stop_raised = 1;
+        dsd_exitflag_store(1);
+    }
+    const size_t clean_end = g_fault.stream_len != 0U ? g_fault.stream_len : g_fault.text_len;
+    const size_t end = g_fault.fault_at == SIZE_MAX ? clean_end : g_fault.fault_at;
     if (fs->offset >= end) {
         if (g_fault.fault_at == SIZE_MAX) {
             return 0;
@@ -653,12 +707,41 @@ fault_fopen_existing_regular_file(const char* path, const char* mode) {
     if (fs == NULL) {
         return NULL;
     }
+    g_fault.realloc_armed = g_fault.realloc_fail_at != 0;
     cookie_io_functions_t io = {fault_read, NULL, fault_seek, fault_close};
     FILE* f = fopencookie(fs, "rb", io);
     if (f == NULL) {
         free(fs);
     }
     return f;
+}
+
+extern void* real_realloc(void* ptr, size_t size) __asm__("__real_realloc");
+extern void real_free(void* ptr) __asm__("__real_free");
+extern void* fault_realloc(void* ptr, size_t size) __asm__("__wrap_realloc");
+extern void fault_free(void* ptr) __asm__("__wrap_free");
+
+extern void*
+fault_realloc(void* ptr, size_t size) {
+    if (!g_fault.realloc_armed) {
+        return real_realloc(ptr, size);
+    }
+    if (++g_fault.reallocs == g_fault.realloc_fail_at) {
+        errno = ENOMEM;
+        return NULL;
+    }
+    void* block = real_realloc(ptr, size);
+    g_fault.last_block = block;
+    return block;
+}
+
+extern void
+fault_free(void* ptr) {
+    if (g_fault.stop_in_free && ptr != NULL && ptr == g_fault.last_block) {
+        g_fault.stop_raised = 1;
+        dsd_exitflag_store(1);
+    }
+    real_free(ptr);
 }
 
 /* One read-error row: the faulted file alone (@p alone), then followed by a one-frame good file (@p then). The
@@ -691,6 +774,7 @@ run_fault_row(const fault_row* row, int with_good) {
     g_fault.seek_fails = row->seek_fails;
     g_fault.open_errno = row->open_fails ? (row->stops ? EINTR : EIO) : 0;
     g_stop_on = row->stop_on;
+    g_logged_with = row->name;
     /* The faulted file is on disk too (empty): the stream serves it. */
     const autosave_file files[] = {{row->name, "", 0U}, {"good.imb", k_imb_one_frame, sizeof k_imb_one_frame}};
     int rc = run_files_case(tag, files, with_good ? 2 : 1, NULL, with_good ? row->then : row->alone);
@@ -900,13 +984,122 @@ test_playback_read_errors(void) {
         rc |= run_fault_row(&rows[i], 1);
         ran += 2;
     }
-    printf("ENGINE_EXIT_AUTOSAVE: wrapped read-error rows ran (%d)\n", ran);
+    g_wrapped_rows += ran;
+    return rc;
+}
+
+/* A Stop is told from a failure by the plan's rules (C6): a Stop that comes while the first record is read ends the
+   file, whatever that read found; a cookie no reader takes is the file's content, a failure whatever Stop does; and
+   a Stop raised as the over-cap probe returns a byte, or as the buffer of a failed allocation is freed, does not
+   change what the read found before it: the probe's byte is no refusal once Stop came, and the allocation failure
+   stays one. */
+static int
+test_playback_stop_classification(void) {
+    static const char k_short_cookie[] = ".am";
+    static const char k_junk[] = "junkjunk";
+    const size_t json_len = sizeof k_json_prefix - 1U;
+
+    static const struct {
+        const char* tag;
+        const char* name;
+        const char* text;
+        size_t text_len;
+        size_t stream_len;
+        size_t stop_at_offset;
+        autosave_want want;
+        int stop_at_read;
+        int realloc_fail_at;
+    } k_rows[] = {
+        {"part of a first record, then EOF as Stop comes",
+         "fault.imb",
+         (const char*)k_imb_part_frame,
+         sizeof k_imb_part_frame,
+         0U,
+         0U,
+         {0, 0, 0, NULL, "holds no complete frame"},
+         2,
+         0},
+        {"a cookie alone, then EOF as Stop comes",
+         "fault.imb",
+         (const char*)k_imb_cookie_only,
+         sizeof k_imb_cookie_only,
+         0U,
+         0U,
+         {0, 0, 0, NULL, "holds no complete frame"},
+         2,
+         0},
+        {"an incomplete header read as Stop comes",
+         "fault.amb",
+         k_short_cookie,
+         sizeof k_short_cookie - 1U,
+         0U,
+         0U,
+         {1, 0, 0, "Error - incomplete MBE file header", NULL},
+         1,
+         0},
+        {"an unrecognised cookie read as Stop comes",
+         "fault.amb",
+         k_junk,
+         sizeof k_junk - 1U,
+         0U,
+         0U,
+         {1, 0, 0, "Error - unrecognized file type", NULL},
+         1,
+         0},
+        {"the over-cap probe returns a byte as Stop comes",
+         "fault.mbe",
+         k_json_prefix,
+         json_len,
+         (size_t)DSD_SDRTRUNK_JSON_MAX_BYTES + 1U,
+         (size_t)DSD_SDRTRUNK_JSON_MAX_BYTES,
+         {0, 0, 0, NULL, "is larger than"},
+         0,
+         0},
+        {"an allocation fails, Stop comes as the old buffer is freed",
+         "fault.mbe",
+         k_json_prefix,
+         json_len,
+         json_len + 0x100000U,
+         0U,
+         {1, 0, 0, "Failed to allocate memory to read SDRTrunk MBE file", NULL},
+         0,
+         2},
+    };
+
+    int rc = 0;
+    for (size_t i = 0; i < sizeof k_rows / sizeof k_rows[0]; i++) {
+        DSD_MEMSET(&g_fault, 0, sizeof g_fault);
+        g_fault.path = "fault.";
+        g_fault.text = k_rows[i].text;
+        g_fault.text_len = k_rows[i].text_len;
+        g_fault.stream_len = k_rows[i].stream_len;
+        g_fault.fault_at = SIZE_MAX;
+        g_fault.stop_at_read = k_rows[i].stop_at_read;
+        g_fault.stop_at_offset = k_rows[i].stop_at_offset;
+        g_fault.realloc_fail_at = k_rows[i].realloc_fail_at;
+        g_fault.stop_in_free = k_rows[i].realloc_fail_at != 0;
+        g_logged_with = k_rows[i].name;
+        const autosave_file file = {k_rows[i].name, "", 0U};
+        rc |= run_files_case(k_rows[i].tag, &file, 1, NULL, k_rows[i].want);
+        char what[200];
+        DSD_SNPRINTF(what, sizeof what, "%s: Stop was raised where it should be (reads %d, reallocs %d)", k_rows[i].tag,
+                     g_fault.reads, g_fault.reallocs);
+        rc |= expect_true(what, g_fault.stop_raised == 1);
+        DSD_MEMSET(&g_fault, 0, sizeof g_fault);
+        g_wrapped_rows++;
+    }
+    printf("ENGINE_EXIT_AUTOSAVE: wrapped read-error rows ran (%d)\n", g_wrapped_rows);
     return rc;
 }
 #else
 static int
 test_playback_read_errors(void) {
     printf("ENGINE_EXIT_AUTOSAVE: wrapped read-error rows not built in this configuration\n");
+    return 0;
+}
+
+static int
+test_playback_stop_classification(void) {
     return 0;
 }
 #endif
@@ -965,6 +1158,7 @@ main(void) {
     }
     rc |= test_saved_config_hold();
     rc |= test_playback_read_errors();
+    rc |= test_playback_stop_classification();
     rc |= g_cleanup_failed;
     if (rc == 0) {
         printf("ENGINE_EXIT_AUTOSAVE: OK\n");

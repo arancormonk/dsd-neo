@@ -2861,13 +2861,17 @@ documented limit (a Stop raised by the malformed-frame warning ahead of the firs
 earlier call ended); `test_sdrtrunk_json_lost_frame_at_zero` repeats the lost-frame comparison with the lost frame
 first (P25 Phase 1 v1 and v2, DMR RC4, NXDN DES-OFB, DMR AES-128); `test_sdrtrunk_json_capture_waits_for_a_later_protocols_frame`
 plays a two-record export whose first protocol has no frame: one capture, the later protocol's. `ENGINE_EXIT_AUTOSAVE`
-plays playlists through the engine (exit code, autosave, frames in a frame log, the log tap's named diagnostic); where
+plays playlists through the engine (exit code, autosave, frames in a frame log, the log tap's diagnostic naming its file
+in the same line); where
 the opener can be wrapped (`dsd_neo_test_wrap_condition()` and glibc's `fopencookie()`), `--wrap
 dsd_fopen_existing_regular_file` serves the playback file from a stream that fails at a chosen offset (the cookie, the
 first record, after one record, after one and a part, the JSON rewind, a chunk read, the over-cap read after exactly
 64 MiB) or fails the open, each with the exit flag clear (a failure) and set as it fails (a Stop), alone and before a
-good file, and a failure whose own log line raises Stop; it prints `ENGINE_EXIT_AUTOSAVE: wrapped read-error rows ran
-(32)`, and linux-ci's dev-debug job fails unless both markers are there with their counts. `PLAYBACK_OUTCOME`
+good file, and a failure whose own log line raises Stop; and, with `--wrap realloc` and `--wrap free` too, a Stop raised
+during a call that does not fail (`test_playback_stop_classification`: as the first record's read ends at EOF, a
+Stop; as an incomplete or unrecognised cookie is read, still a failure; as the over-cap probe returns a byte, a Stop;
+as a failed allocation's buffer is freed, still a failure). It prints `ENGINE_EXIT_AUTOSAVE: wrapped read-error rows
+ran (38)`, and linux-ci's dev-debug job fails unless both markers are there with their counts. `PLAYBACK_OUTCOME`
 (`tests/playback_outcome_check.cmake`) runs the CLI in a fresh folder per case, no config, no sound server: exit codes,
 frame-log lines, event-log rows and the named diagnostics of each kind of file and playlist, and `-r` with no file
 refused before help, the config and any output.
