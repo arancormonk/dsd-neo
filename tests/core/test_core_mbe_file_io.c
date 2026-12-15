@@ -5639,19 +5639,22 @@ test_mbe_file_read_record_tells_the_ends_apart(void) {
                      DSD_MBE_READ_OK);
     rc |= expect_true("read record: eight bytes", rec.len == 8U);
     /* A public reader given part of a record writes nothing. */
-    static dsd_opts opts;
-    static dsd_state state;
-    DSD_MEMSET(&opts, 0, sizeof opts);
-    DSD_MEMSET(&state, 0, sizeof state);
-    char imbe_d[88];
-    DSD_MEMSET(imbe_d, 0x55, sizeof imbe_d);
-    state.errs2 = 0x77;
-    rc |= expect_true("read record: part of a record", fseek(f, 12, SEEK_SET) == 0);
-    opts.mbe_in_f = f;
-    rc |= expect_int("read record: the public reader refuses it", readImbe4400Data(&opts, &state, imbe_d), 1);
-    rc |=
-        expect_true("read record: and writes nothing", state.errs2 == 0x77 && imbe_d[0] == 0x55 && imbe_d[87] == 0x55);
-    opts.mbe_in_f = NULL;
+    dsd_opts* const opts = (dsd_opts*)calloc(1, sizeof *opts);
+    dsd_state* const state = (dsd_state*)calloc(1, sizeof *state);
+    rc |= expect_true("read record: fixtures allocated", opts != NULL && state != NULL);
+    if (opts != NULL && state != NULL) {
+        char imbe_d[88];
+        DSD_MEMSET(imbe_d, 0x55, sizeof imbe_d);
+        state->errs2 = 0x77;
+        rc |= expect_true("read record: part of a record", fseek(f, 12, SEEK_SET) == 0);
+        opts->mbe_in_f = f;
+        rc |= expect_int("read record: the public reader refuses it", readImbe4400Data(opts, state, imbe_d), 1);
+        rc |= expect_true("read record: and writes nothing",
+                          state->errs2 == 0x77 && imbe_d[0] == 0x55 && imbe_d[87] == 0x55);
+        opts->mbe_in_f = NULL;
+    }
+    free(state);
+    free(opts);
     (void)fclose(f);
 #if defined(DSD_TEST_STREAM_FAULTS)
     static const struct {
@@ -5851,8 +5854,15 @@ test_playback_file_outcomes(void) {
     dsd_mbe_open stopped = dsd_mbe_file_open_checked(f.path[PB_GOOD_AMB], DSD_MBE_STOP_HONOURED);
     rc |= expect_true("outcomes: a Stop ends the playlist's open",
                       stopped.status == DSD_MBE_OPEN_STOPPED && stopped.f == NULL);
-    static dsd_opts o_opts;
-    static dsd_state o_state;
+    dsd_opts* const o_opts = (dsd_opts*)calloc(1, sizeof *o_opts);
+    dsd_state* const o_state = (dsd_state*)calloc(1, sizeof *o_state);
+    if (o_opts == NULL || o_state == NULL) {
+        free(o_state);
+        free(o_opts);
+        dsd_exitflag_store(0);
+        remove_dir_tree(f.dir);
+        return expect_true("outcomes: fixtures allocated", 0);
+    }
 
     static const struct {
         int file;
@@ -5860,18 +5870,20 @@ test_playback_file_outcomes(void) {
     } k_public[] = {{PB_GOOD_AMB, 1}, {PB_SHORT_AMB, -1}, {PB_BAD_AMB, -1}, {PB_SHORTC_MBE, 3}};
 
     for (size_t i = 0; i < sizeof k_public / sizeof k_public[0]; i++) {
-        DSD_MEMSET(&o_opts, 0, sizeof o_opts);
-        DSD_MEMSET(&o_state, 0, sizeof o_state);
-        DSD_SNPRINTF(o_opts.mbe_in_file, sizeof o_opts.mbe_in_file, "%s", f.path[k_public[i].file]);
-        openMbeInFile(&o_opts, &o_state);
+        DSD_MEMSET(o_opts, 0, sizeof *o_opts);
+        DSD_MEMSET(o_state, 0, sizeof *o_state);
+        DSD_SNPRINTF(o_opts->mbe_in_file, sizeof o_opts->mbe_in_file, "%s", f.path[k_public[i].file]);
+        openMbeInFile(o_opts, o_state);
         rc |= expect_int("outcomes: openMbeInFile() with the exit flag set classifies as with it clear",
-                         o_state.mbe_file_type, k_public[i].type);
+                         o_state->mbe_file_type, k_public[i].type);
         rc |= expect_true("outcomes: openMbeInFile() hands over a stream only for a known file",
-                          (o_opts.mbe_in_f != NULL) == (k_public[i].type >= 0));
-        if (o_opts.mbe_in_f != NULL) {
-            (void)fclose(o_opts.mbe_in_f);
+                          (o_opts->mbe_in_f != NULL) == (k_public[i].type >= 0));
+        if (o_opts->mbe_in_f != NULL) {
+            (void)fclose(o_opts->mbe_in_f);
         }
     }
+    free(o_state);
+    free(o_opts);
     dsd_exitflag_store(0);
 
     /* The playlist, one file at a time, the run's file seeded as an earlier one's. */
@@ -5897,7 +5909,22 @@ test_playback_file_outcomes(void) {
         char log[DSD_TEST_PATH_MAX * 2];
         DSD_SNPRINTF(log, sizeof log, "%s%cframes%zu.log", f.dir, dsd_test_path_sep(), i);
         DSD_SNPRINTF(run.opts->frame_log_file, sizeof run.opts->frame_log_file, "%s", log);
-        FILE* sentinel = tmpfile();
+        /* The earlier file's stream, a real one: a file that does not commit must leave it the run's. */
+        char sentinel_path[DSD_TEST_PATH_MAX];
+        const int sentinel_fd = dsd_test_mkstemp(sentinel_path, sizeof sentinel_path, "dsdneo_playback_sentinel");
+        FILE* sentinel = NULL;
+        if (sentinel_fd >= 0) {
+            (void)dsd_close(sentinel_fd);
+            sentinel = dsd_fopen_private(sentinel_path, "r+b");
+        }
+        if (sentinel == NULL) {
+            rc |= expect_true("outcomes: the sentinel stream opened", 0);
+            if (sentinel_fd >= 0) {
+                (void)dsd_remove_file(sentinel_path);
+            }
+            sdrtrunk_run_close(&run);
+            continue;
+        }
         DSD_SNPRINTF(run.opts->mbe_in_file, sizeof run.opts->mbe_in_file, "%s", "earlier.amb");
         run.opts->mbe_in_f = sentinel;
         run.state->mbe_file_type = 1;
@@ -5914,9 +5941,8 @@ test_playback_file_outcomes(void) {
             rc |= expect_true(tag, strcmp(run.opts->mbe_in_file, f.path[k_plays[i].file]) == 0
                                        && run.opts->mbe_in_f == NULL);
         }
-        if (sentinel != NULL) {
-            (void)fclose(sentinel);
-        }
+        (void)fclose(sentinel);
+        (void)dsd_remove_file(sentinel_path);
         run.opts->mbe_in_f = NULL;
         (void)dsd_remove_file(log);
         sdrtrunk_run_close(&run);
