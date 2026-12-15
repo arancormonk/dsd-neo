@@ -87,7 +87,8 @@ main(void) {
         command.n = strlen(values[i]) + 1;
         DSD_MEMCPY(command.data, values[i], command.n);
         watch('1');
-        check_cleanup(apply_cmd_key_management_stream_keys(&opts, &state, &command), "stream command handled");
+        check_cleanup(apply_cmd_key_management_stream_keys(&opts, &state, &command) == UI_CMD_APPLY_COMPLETED,
+                      "stream command applied");
         watching = 0;
         check_cleanup(erased[256] > 0, "stream handler erases its key text");
         if (i == 3 || i == 4) {
