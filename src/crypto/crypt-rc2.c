@@ -333,16 +333,16 @@ retevis_rc2_key_load_checked(dsd_state* state, const char* input, int show_keys)
                  : DSD_KEY_LOAD_INVALID;
     DSD_SECURE_ZERO(&parsed, sizeof(parsed));
     if (rc == DSD_KEY_LOAD_OK) {
-        retevis_rc2_announce(key_bytes, key_len, show_keys);
-        // Store context in DSD state
-        retevis_rc2_context_release(state);
-        state->rc2_context = retevis_rc2_context_alloc();
-        if (state->rc2_context == NULL) {
-            state->retevis_ap = 0;
+        /* Allocate before anything else changes: when that fails, the earlier key stays loaded and nothing is said. */
+        CryptoContext* next = retevis_rc2_context_alloc();
+        if (next == NULL) {
             rc = DSD_KEY_LOAD_NO_MEMORY;
         } else {
-            DSD_MEMCPY(state->rc2_context, &rc2_ctx, sizeof(CryptoContext));
+            DSD_MEMCPY(next, &rc2_ctx, sizeof(CryptoContext));
+            retevis_rc2_context_release(state);
+            state->rc2_context = next;
             state->retevis_ap = 1;
+            retevis_rc2_announce(key_bytes, key_len, show_keys);
         }
     }
     DSD_SECURE_ZERO(&rc2_ctx, sizeof(rc2_ctx));

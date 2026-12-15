@@ -14961,7 +14961,8 @@ Build files: `src/io/CMakeLists.txt` (defines radio/audio/control subtargets)
   keystream (`g_tyt_ep_bits`, apart from the PC4 frame scratch, so an AP frame cannot overwrite it) and the Baofeng
   (PC5) schedule are process-wide (`crypt-pc4.c`, `crypt-pc5.c`, wiped by `dmr_vendor_key_contexts_wipe()`); a PC4 key
   is built aside and installed by one struct copy, and no refusal clears it. The Retevis AP (RC2) context is the
-  state's (`rc2_context`). Kenwood, Anytone and the static keystream share `static_ks_bits` and `static_ks_counter`:
+  state's (`rc2_context`); a replacement is allocated before the earlier one is released, so an allocation failure
+  keeps the earlier key. Kenwood, Anytone and the static keystream share `static_ks_bits` and `static_ks_counter`:
   `-9 0 -A 2345` arms both and Anytone's 16 bits overwrite Kenwood's first 16. One decoder session per process.
   Tests: `VENDOR_KEY_GRAMMAR`, `PC4_TYT`, `RC2_RETEVIS`, `RC2_ALLOC_SEAM` (the RC2 allocation made to fail through a
   `DSD_NEO_TEST_HOOKS` seam), `CORE_STRAIGHT_KEYSTREAM_VALIDATION`, `HEADERS_PUBLIC_CRYPTO_VENDOR_*`.

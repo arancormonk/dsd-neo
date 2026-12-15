@@ -56,7 +56,7 @@ int straight_mod_xor_key_load_checked(dsd_state* state, const char* input, int s
  * always had. A refused TYT EP, TYT AP, Kenwood or Anytone value clears its key's flag; a refused Retevis AP value also
  * releases the RC2 context; the static loader resets straight_* and both counters before it parses, and returns early,
  * changing nothing, for a NULL input. None of them clears the PC4 schedule or the EP keystream, which other states
- * may use.
+ * may use. A Retevis AP key whose schedule cannot be allocated keeps the earlier key loaded and its flag set.
  */
 void tyt_ep_aes_keystream_creation(dsd_state* state, const char* input, int show_keys);
 void tyt_ap_pc4_keystream_creation(dsd_state* state, const char* input, int show_keys);
