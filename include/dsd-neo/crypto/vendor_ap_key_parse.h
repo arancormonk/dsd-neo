@@ -1,4 +1,9 @@
 // SPDX-License-Identifier: ISC
+/*
+ * The TYT/Retevis AP key text parser (32 or 64 hex digits in whitespace-separated runs, an optional 0x before each
+ * run), header-only so a caller with no crypto library dependency can check a value. It writes only its output.
+ * The TYT EP grammar (vendor_key_grammar.h) is this parser held to 32 digits.
+ */
 #ifndef DSD_NEO_CRYPTO_VENDOR_AP_KEY_PARSE_H
 #define DSD_NEO_CRYPTO_VENDOR_AP_KEY_PARSE_H
 

@@ -5,6 +5,7 @@
 
 #include <dsd-neo/core/state.h>
 #include <dsd-neo/crypto/dmr_keystream.h>
+#include <dsd-neo/crypto/vendor_key_grammar.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -79,6 +80,232 @@ fill_zero_tail(char frame[49]) {
     }
 }
 
+/* Everything a Kenwood, Anytone or static (XOR) key can write. */
+typedef struct {
+    uint8_t bits[2][882];
+    int counter[2];
+    int ken_sc;
+    int any_bp;
+    int straight_ks;
+    int straight_mod;
+    int frame_mode;
+    int frame_off;
+    int frame_step;
+} StaticKeyState;
+
+static void
+take_static(const dsd_state* st, StaticKeyState* out) {
+    DSD_MEMSET(out, 0, sizeof *out);
+    DSD_MEMCPY(out->bits, st->static_ks_bits, sizeof out->bits);
+    DSD_MEMCPY(out->counter, st->static_ks_counter, sizeof out->counter);
+    out->ken_sc = st->ken_sc;
+    out->any_bp = st->any_bp;
+    out->straight_ks = st->straight_ks;
+    out->straight_mod = st->straight_mod;
+    out->frame_mode = st->straight_frame_mode;
+    out->frame_off = st->straight_frame_off;
+    out->frame_step = st->straight_frame_step;
+}
+
+static int
+same_static(const StaticKeyState* a, const StaticKeyState* b) {
+    return memcmp(a->bits, b->bits, sizeof a->bits) == 0 && memcmp(a->counter, b->counter, sizeof a->counter) == 0
+           && a->ken_sc == b->ken_sc && a->any_bp == b->any_bp && a->straight_ks == b->straight_ks
+           && a->straight_mod == b->straight_mod && a->frame_mode == b->frame_mode && a->frame_off == b->frame_off
+           && a->frame_step == b->frame_step;
+}
+
+/* A keyed state: a distinctive pattern in every static keystream bit, both counters, every flag and field. */
+static void
+seed_keyed(dsd_state* st) {
+    for (int slot = 0; slot < 2; slot++) {
+        for (int i = 0; i < 882; i++) {
+            st->static_ks_bits[slot][i] = (uint8_t)(((i * 3) + slot) % 5 == 0);
+        }
+    }
+    st->static_ks_counter[0] = 11;
+    st->static_ks_counter[1] = 22;
+    st->ken_sc = 1;
+    st->any_bp = 1;
+    st->straight_ks = 1;
+    st->straight_mod = 40;
+    st->straight_frame_mode = 1;
+    st->straight_frame_off = 3;
+    st->straight_frame_step = 7;
+}
+
+/* -9 takes 0..32767 (the register holds 15 bits); -A 0..FFFF with any number of leading zeros (#1037). Through the
+   legacy loaders: a refused value turns its key off, an accepted one on. */
+static int
+test_legacy_vendor_key_grammar(dsd_state* st) {
+    static const struct {
+        int kenwood; /* 1: -9, 0: -A */
+        const char* value;
+        int loads;
+    } rows[] = {
+        {1, "0", 1},         {1, "32767", 1},
+        {1, " 32767 ", 1},   {1, "000032767", 1},
+        {1, "32768", 0},     {1, "4294967295", 0},
+        {1, "-1", 0},        {1, "+1", 0},
+        {1, "1 2", 0},       {1, "0x10", 0},
+        {0, "FFFF", 1},      {0, "0000FFFF", 1},
+        {0, "00000FFFF", 1}, {0, "000000000000FFFF", 1},
+        {0, " 0x12 ", 1},    {0, "0x12345", 0},
+        {0, "12345", 0},     {0, "FFFFFFFF", 0},
+        {0, "10000", 0},     {0, "-1", 0},
+        {0, "+1", 0},        {0, "0x", 0},
+        {0, "1 2", 0},
+    };
+
+    int rc = 0;
+    for (size_t i = 0; i < sizeof rows / sizeof rows[0]; i++) {
+        char label[96];
+        if (rows[i].kenwood) {
+            st->ken_sc = 1 - rows[i].loads;
+            ken_dmr_scrambler_keystream_creation(st, rows[i].value, 0);
+            DSD_SNPRINTF(label, sizeof label, "kenwood \"%s\"", rows[i].value);
+            rc |= expect_eq_int(label, st->ken_sc, rows[i].loads);
+        } else {
+            st->any_bp = 1 - rows[i].loads;
+            anytone_bp_keystream_creation(st, rows[i].value, 0);
+            DSD_SNPRINTF(label, sizeof label, "anytone \"%s\"", rows[i].value);
+            rc |= expect_eq_int(label, st->any_bp, rows[i].loads);
+        }
+    }
+
+    /* -9 0 is a key: an all-zero keystream. */
+    DSD_MEMSET(st->static_ks_bits, 1, sizeof(st->static_ks_bits));
+    ken_dmr_scrambler_keystream_creation(st, "0", 0);
+    int ones = 0;
+    for (int slot = 0; slot < 2; slot++) {
+        for (int i = 0; i < 882; i++) {
+            ones += st->static_ks_bits[slot][i];
+        }
+    }
+    rc |= expect_eq_int("kenwood 0 is an all-zero keystream", ones, 0);
+    return rc;
+}
+
+/* The checked Kenwood, Anytone and static loaders: a refusal on a keyed state changes nothing (no flag, bit beyond or
+   within the write extent, counter or field); a success writes only its own extent. */
+static int
+test_checked_static_loaders(dsd_state* st) {
+    StaticKeyState before;
+    StaticKeyState after;
+    int rc = 0;
+
+    static const char* const bad_ken[] = {"32768", "zz", "", "-1"};
+    static const char* const bad_any[] = {"0x12345", "zz", "", "+1"};
+    static const char* const bad_xor[] = {"49", "0:AA", "8:F0:2x:3", "8:F0:1:2:3", ""};
+    for (size_t i = 0; i < sizeof bad_ken / sizeof bad_ken[0]; i++) {
+        seed_keyed(st);
+        take_static(st, &before);
+        rc |= expect_eq_int("kenwood checked refusal", ken_dmr_scrambler_key_load_checked(st, bad_ken[i], 0),
+                            DSD_KEY_LOAD_INVALID);
+        take_static(st, &after);
+        rc |= expect_eq_int("kenwood checked refusal changes nothing", same_static(&before, &after), 1);
+    }
+    for (size_t i = 0; i < sizeof bad_any / sizeof bad_any[0]; i++) {
+        seed_keyed(st);
+        take_static(st, &before);
+        rc |= expect_eq_int("anytone checked refusal", anytone_bp_key_load_checked(st, bad_any[i], 0),
+                            DSD_KEY_LOAD_INVALID);
+        take_static(st, &after);
+        rc |= expect_eq_int("anytone checked refusal changes nothing", same_static(&before, &after), 1);
+    }
+    for (size_t i = 0; i < sizeof bad_xor / sizeof bad_xor[0]; i++) {
+        seed_keyed(st);
+        take_static(st, &before);
+        int reason = -1;
+        rc |= expect_eq_int("xor checked refusal", straight_mod_xor_key_load_checked(st, bad_xor[i], 0, &reason),
+                            DSD_KEY_LOAD_INVALID);
+        rc |= expect_eq_int("xor checked refusal has a reason", reason > 0, 1);
+        take_static(st, &after);
+        rc |= expect_eq_int("xor checked refusal changes nothing", same_static(&before, &after), 1);
+    }
+    rc |= expect_eq_int("kenwood checked null state", ken_dmr_scrambler_key_load_checked(NULL, "1", 0),
+                        DSD_KEY_LOAD_INVALID);
+    rc |= expect_eq_int("anytone checked null state", anytone_bp_key_load_checked(NULL, "1", 0), DSD_KEY_LOAD_INVALID);
+    int reason = -1;
+    rc |= expect_eq_int("xor checked null input", straight_mod_xor_key_load_checked(st, NULL, 0, &reason),
+                        DSD_KEY_LOAD_INVALID);
+    rc |= expect_eq_int("xor checked null input reason", reason, DSD_STATIC_KS_EMPTY);
+    rc |= expect_eq_int("xor checked reason shape", (straight_mod_xor_key_load_checked(st, "49", 0, &reason), reason),
+                        DSD_STATIC_KS_SHAPE);
+    rc |= expect_eq_int("xor checked reason offset",
+                        (straight_mod_xor_key_load_checked(st, "8:F0:2x:3", 0, &reason), reason), DSD_STATIC_KS_OFFSET);
+
+    /* Anytone writes the first 16 bits of both keystreams and its flag, nothing else. */
+    seed_keyed(st);
+    st->any_bp = 0;
+    take_static(st, &before);
+    rc |= expect_eq_int("anytone checked valid", anytone_bp_key_load_checked(st, "0x2345", 0), DSD_KEY_LOAD_OK);
+    take_static(st, &after);
+    rc |= expect_eq_int("anytone checked flag", after.any_bp, 1);
+    rc |= expect_eq_u8("anytone checked byte0", bits_to_u8(st->static_ks_bits[0], 0), 0xDBU);
+    rc |= expect_eq_u8("anytone checked byte1", bits_to_u8(st->static_ks_bits[1], 8), 0xBDU);
+    rc |= expect_eq_int("anytone checked leaves bits past 16",
+                        memcmp(&before.bits[0][16], &after.bits[0][16], 882 - 16) == 0
+                            && memcmp(&before.bits[1][16], &after.bits[1][16], 882 - 16) == 0,
+                        1);
+    rc |= expect_eq_int("anytone checked leaves the counters",
+                        memcmp(before.counter, after.counter, sizeof before.counter), 0);
+
+    /* The static keystream writes its first bits, straight_* and both counters (reset), nothing else. */
+    seed_keyed(st);
+    take_static(st, &before);
+    rc |= expect_eq_int("xor checked valid", straight_mod_xor_key_load_checked(st, "8:F0:2:3", 0, &reason),
+                        DSD_KEY_LOAD_OK);
+    rc |= expect_eq_int("xor checked valid reason", reason, DSD_STATIC_KS_OK);
+    take_static(st, &after);
+    rc |= expect_eq_u8("xor checked byte0", bits_to_u8(st->static_ks_bits[0], 0), 0xF0U);
+    rc |= expect_eq_int("xor checked leaves bits past 8", memcmp(&before.bits[0][8], &after.bits[0][8], 882 - 8), 0);
+    rc |= expect_eq_int("xor checked fields",
+                        after.straight_ks == 1 && after.straight_mod == 8 && after.frame_mode == 1
+                            && after.frame_off == 2 && after.frame_step == 3,
+                        1);
+    rc |= expect_eq_int("xor checked counters reset", after.counter[0] == 0 && after.counter[1] == 0, 1);
+    rc |= expect_eq_int("xor checked leaves other flags", after.ken_sc == 1 && after.any_bp == 1, 1);
+
+    /* Kenwood writes both whole keystreams and its flag; the counters stay. */
+    seed_keyed(st);
+    st->ken_sc = 0;
+    rc |= expect_eq_int("kenwood checked valid", ken_dmr_scrambler_key_load_checked(st, "1", 0), DSD_KEY_LOAD_OK);
+    rc |= expect_eq_int("kenwood checked flag", st->ken_sc, 1);
+    rc |= expect_eq_u8("kenwood checked byte0", bits_to_u8(st->static_ks_bits[0], 0), 0x80U);
+    rc |=
+        expect_eq_int("kenwood checked counters", st->static_ks_counter[0] == 11 && st->static_ks_counter[1] == 22, 1);
+    return rc;
+}
+
+/* A checked refusal prints nothing; a legacy one prints one value-free line. */
+static int
+test_refusal_output(dsd_state* st) {
+    int rc = 0;
+    char err[512];
+    dsd_test_capture_stderr cap;
+    rc |= expect_eq_int("capture checked", dsd_test_capture_stderr_begin(&cap, "vendor_checked_refusal"), 0);
+    (void)ken_dmr_scrambler_key_load_checked(st, "98765", 0);
+    (void)anytone_bp_key_load_checked(st, "98765", 0);
+    (void)straight_mod_xor_key_load_checked(st, "8:98765X", 0, NULL);
+    (void)dsd_test_capture_stderr_end(&cap);
+    rc |= expect_eq_int("read checked", dsd_test_capture_stderr_read(&cap, err, sizeof err), 0);
+    rc |= expect_eq_int("checked refusals print nothing", err[0] == '\0', 1);
+
+    rc |= expect_eq_int("capture legacy", dsd_test_capture_stderr_begin(&cap, "vendor_legacy_refusal"), 0);
+    ken_dmr_scrambler_keystream_creation(st, "98765", 0);
+    anytone_bp_keystream_creation(st, "98765", 0);
+    (void)dsd_test_capture_stderr_end(&cap);
+    rc |= expect_eq_int("read legacy", dsd_test_capture_stderr_read(&cap, err, sizeof err), 0);
+    static const char kWant[] = "DMR Kenwood scrambler key parse failed: must be a whole number from 0 to 32767\n"
+                                "DMR Anytone BP key parse failed: must be a hex value from 0 to FFFF\n";
+    if (strcmp(err, kWant) != 0) {
+        DSD_FPRINTF(stderr, "legacy refusal output: got \"%s\"\n", err);
+        rc |= 1;
+    }
+    return rc;
+}
+
 /*
  * Provide a local parser stub required by straight_mod_xor_keystream_creation.
  * This test only needs uppercase/lowercase contiguous hex parsing.
@@ -130,11 +357,17 @@ main(void) {
     }
 
     {
-        char arg[] = "0x12345";
+        /* A value past FFFF is refused, never cut to its low 16 bits (#1037). */
+        char wide[] = "0x12345";
+        anytone_bp_keystream_creation(st, wide, 0);
+        rc |= expect_eq_int("anytone-wide-refused", st->any_bp, 0);
+        rc |= expect_eq_u8("anytone-wide-no-bits", bits_to_u8(st->static_ks_bits[0], 0), 0x00U);
+
+        char arg[] = "0x2345";
         anytone_bp_keystream_creation(st, arg, 0);
         rc |= expect_eq_int("anytone-enabled", st->any_bp, 1);
-        rc |= expect_eq_u8("anytone-truncated-byte0", bits_to_u8(st->static_ks_bits[0], 0), 0xDBU);
-        rc |= expect_eq_u8("anytone-truncated-byte1", bits_to_u8(st->static_ks_bits[0], 8), 0xBDU);
+        rc |= expect_eq_u8("anytone-byte0", bits_to_u8(st->static_ks_bits[0], 0), 0xDBU);
+        rc |= expect_eq_u8("anytone-byte1", bits_to_u8(st->static_ks_bits[0], 8), 0xBDU);
         rc |= expect_eq_u8("anytone-slot1-byte0", bits_to_u8(st->static_ks_bits[1], 0), 0xDBU);
     }
 
@@ -391,6 +624,10 @@ main(void) {
             rc |= 1;
         }
     }
+
+    rc |= test_legacy_vendor_key_grammar(st);
+    rc |= test_checked_static_loaders(st);
+    rc |= test_refusal_output(st);
 
     if (rc == 0) {
         printf("CORE_STRAIGHT_KEYSTREAM_VALIDATION: OK\n");

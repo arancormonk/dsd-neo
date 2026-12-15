@@ -22,21 +22,58 @@
 extern "C" {
 #endif
 
+/** Results of a checked vendor key loader (`*_key_load_checked()`). */
+enum {
+    DSD_KEY_LOAD_OK = 0,         /**< parsed, built and loaded; the load notice printed */
+    DSD_KEY_LOAD_INVALID = -1,   /**< refused by the key's grammar (vendor_key_grammar.h) */
+    DSD_KEY_LOAD_NO_MEMORY = -2, /**< valid, but its storage could not be allocated (Retevis AP only) */
+};
+
+/*
+ * Checked vendor key loaders. Each validates @p input against its key's grammar (vendor_key_grammar.h), builds every
+ * derived value in locals, writes the decoder (and, for TYT AP/EP, the crypto module's process-wide storage) only
+ * after that succeeded, and prints its load notice (redacted unless @p show_keys) only after the write. Any other
+ * result writes nothing and prints nothing: the caller reports it. On success:
+ *   - TYT EP: the EP keystream (apart from the AP schedule) and tyt_ep;
+ *   - TYT AP: the PC4 key schedule (one copy of a schedule built aside) and tyt_ap;
+ *   - Retevis AP: a new RC2 context and retevis_ap;
+ *   - Kenwood: both 882-bit static keystreams and ken_sc;
+ *   - Anytone BP: the first 16 bits of both static keystreams and any_bp;
+ *   - static (XOR): the first bits of both static keystreams, straight_* and both static_ks_counter.
+ * Kenwood, Anytone and the static keystream share the static keystream arrays and counters: loading two of them
+ * arms both, and the later one's bits overwrite the earlier one's first bits.
+ */
+int tyt_ep_aes_key_load_checked(dsd_state* state, const char* input, int show_keys);
+int tyt_ap_pc4_key_load_checked(dsd_state* state, const char* input, int show_keys);
+int retevis_rc2_key_load_checked(dsd_state* state, const char* input, int show_keys);
+int ken_dmr_scrambler_key_load_checked(dsd_state* state, const char* input, int show_keys);
+int anytone_bp_key_load_checked(dsd_state* state, const char* input, int show_keys);
+/** As the loaders above; @p reason (may be NULL) receives the refusal's dsd_static_ks_reason, 0 on success. */
+int straight_mod_xor_key_load_checked(dsd_state* state, const char* input, int show_keys, int* reason);
+
+/*
+ * The legacy loaders: the checked loader, then a refusal's diagnostic on stderr and the failure effect the key has
+ * always had. A refused TYT EP, TYT AP, Kenwood or Anytone value clears its key's flag; a refused Retevis AP value also
+ * releases the RC2 context; the static loader resets straight_* and both counters before it parses, and returns early,
+ * changing nothing, for a NULL input. None of them clears the PC4 schedule or the EP keystream, which other states
+ * may use.
+ */
 void tyt_ep_aes_keystream_creation(dsd_state* state, const char* input, int show_keys);
 void tyt_ap_pc4_keystream_creation(dsd_state* state, const char* input, int show_keys);
 void retevis_rc2_keystream_creation(dsd_state* state, const char* input, int show_keys);
 int retevis_rc2_apply_frame49(dsd_state* state, char ambe_d[49]);
 /** Wipe (DSD_SECURE_ZERO) and free the Retevis AP RC2 key schedule the state holds, if any. */
 void retevis_rc2_context_release(dsd_state* state);
-/** Wipe (DSD_SECURE_ZERO) the TYT AP (PC4) and Baofeng AP (PC5) key schedules and the TYT EP keystream. They are
- * the crypto module's, one set for the process, not the state's: freeState() wipes them with the session's keys. */
+/** Wipe (DSD_SECURE_ZERO) the TYT AP (PC4) and Baofeng AP (PC5) key schedules and the TYT EP keystream (held apart
+ * from the PC4 schedule and its frame scratch). They are the crypto module's, one set for the process, not the
+ * state's: freeState() wipes them with the session's keys. */
 void dmr_vendor_key_contexts_wipe(void);
 int baofeng_ap_pc5_keystream_creation(dsd_state* state, const char* input, int show_keys);
 int baofeng_pc5_apply_frame49(const dsd_state* state, char ambe_d[49]);
 int connect_systems_ee72_key_creation(dsd_state* state, const char* input, int show_keys);
-void ken_dmr_scrambler_keystream_creation(dsd_state* state, char* input, int show_keys);
+void ken_dmr_scrambler_keystream_creation(dsd_state* state, const char* input, int show_keys);
 int ken_dmr_scrambler_apply_frame49(dsd_state* state, int slot, char ambe_d[49]);
-void anytone_bp_keystream_creation(dsd_state* state, char* input, int show_keys);
+void anytone_bp_keystream_creation(dsd_state* state, const char* input, int show_keys);
 int anytone_bp_apply_frame49(dsd_state* state, int slot, char ambe_d[49]);
 int dmr_parse_static_keystream_spec(const char* input, uint8_t out_bits[882], int* out_mod, int* out_frame_mode,
                                     int* out_frame_off, int* out_frame_step, char* err, size_t err_cap);

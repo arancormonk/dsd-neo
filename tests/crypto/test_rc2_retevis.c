@@ -290,6 +290,69 @@ test_retevis_apply_decrypts_voice_frame(void) {
     return rc;
 }
 
+/* The checked Retevis AP loader: every parser refusal (a bad length included) is INVALID and keeps the earlier
+   context, its schedule and the flag; a valid value replaces the schedule. */
+static int
+test_retevis_checked_loader(void) {
+    CryptoContext first;
+    DSD_MEMSET(&first, 0, sizeof(first));
+    unsigned char key[16];
+    DSD_MEMSET(key, 0, sizeof(key));
+    build_rc2_128_key(0x736B9A9C5645288BULL, 0x243AD5CB8701EF8AULL, key);
+    create_keys_rc2(&first, key, sizeof(key));
+
+    dsd_state* state = (dsd_state*)calloc(1, sizeof(dsd_state)); /* on the heap, freed below */
+    if (state == NULL) {
+        DSD_FPRINTF(stderr, "allocation failed\n");
+        return 1;
+    }
+    int rc = 0;
+    rc |= expect_int("retevis checked null state",
+                     retevis_rc2_key_load_checked(NULL, "736B9A9C5645288B 243AD5CB8701EF8A", 0), DSD_KEY_LOAD_INVALID);
+    rc |= expect_int("retevis checked null input", retevis_rc2_key_load_checked(state, NULL, 0), DSD_KEY_LOAD_INVALID);
+    rc |= expect_int("retevis checked null input keeps no context", state->rc2_context == NULL, 1);
+    rc |= expect_int("retevis checked 128", retevis_rc2_key_load_checked(state, "736B9A9C5645288B 243AD5CB8701EF8A", 0),
+                     DSD_KEY_LOAD_OK);
+    rc |= expect_int("retevis checked 128 flag", state->retevis_ap, 1);
+    rc |= expect_rc2_schedule("retevis checked 128", (const CryptoContext*)state->rc2_context, &first);
+
+    static const char* const bad[] = {
+        "736B9A9C5645288B 243AD5CB8701EF8Z",
+        "736B9A9C5645288B",
+        "0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF01",
+        "",
+    };
+    const void* held = state->rc2_context;
+    for (size_t i = 0; i < sizeof bad / sizeof bad[0]; i++) {
+        char label[64];
+        DSD_SNPRINTF(label, sizeof label, "retevis checked refuses value %zu", i);
+        rc |= expect_int(label, retevis_rc2_key_load_checked(state, bad[i], 0), DSD_KEY_LOAD_INVALID);
+        DSD_SNPRINTF(label, sizeof label, "retevis checked keeps the key after value %zu", i);
+        rc |= expect_int(label, state->retevis_ap == 1 && state->rc2_context == held, 1);
+        rc |= expect_rc2_schedule(label, (const CryptoContext*)state->rc2_context, &first);
+    }
+
+    static const uint64_t chunks[4] = {0x1122334455667788ULL, 0x99AABBCCDDEEFF11ULL, 0x1122334455667788ULL,
+                                       0x99AABBCCDDEEFF11ULL};
+    CryptoContext second;
+    DSD_MEMSET(&second, 0, sizeof(second));
+    unsigned char key256[64];
+    DSD_MEMSET(key256, 0, sizeof(key256));
+    for (size_t i = 0; i < 4U; i++) {
+        append_ascii_hex_chunk(chunks[i], key256 + (i * 16U));
+    }
+    create_keys_rc2(&second, key256, sizeof(key256));
+    rc |= expect_int(
+        "retevis checked replacement",
+        retevis_rc2_key_load_checked(state, "1122334455667788 99AABBCCDDEEFF11 1122334455667788 99AABBCCDDEEFF11", 0),
+        DSD_KEY_LOAD_OK);
+    rc |= expect_int("retevis checked replacement flag", state->retevis_ap, 1);
+    rc |= expect_rc2_schedule("retevis checked replacement", (const CryptoContext*)state->rc2_context, &second);
+    retevis_rc2_context_release(state);
+    free(state);
+    return rc;
+}
+
 int
 main(void) {
     int rc = 0;
@@ -300,5 +363,6 @@ main(void) {
     rc |= test_retevis_rejects_malformed_keys();
     rc |= test_retevis_apply_skips_silence_and_zero_tail();
     rc |= test_retevis_apply_decrypts_voice_frame();
+    rc |= test_retevis_checked_loader();
     return rc;
 }

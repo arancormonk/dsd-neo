@@ -14948,6 +14948,23 @@ Build files: `src/io/CMakeLists.txt` (defines radio/audio/control subtargets)
   (`dsd_backup_check_header()` and its whole-buffer form `dsd_backup_parse_header()`, the only parsers that run before
   authentication), `HEADERS_PUBLIC_CRYPTO_BACKUP_SEAL`
   and `HEADERS_PUBLIC_CRYPTO_BACKUP_SEAL_CXX`.
+- DMR vendor keys (`-5 -! -@ -9 -A -2 -S`, issue #1037): `vendor_key_grammar.c` /
+  `<dsd-neo/crypto/vendor_key_grammar.h>` is what each option accepts, as pure validators over `const char*` that write
+  only their outputs (`dsd_vendor_key_check()` for a yes/no, the per-key parsers for the value, the "must be ..."
+  phrase per key, and the `-S` refusal reason as a stable index with its fixed text). It depends only on libc and
+  header-only helpers such as `<dsd-neo/crypto/vendor_ap_key_parse.h>` (the 32/64-digit AP parser), so a caller can
+  check a value without the rest of the crypto layer; `VENDOR_KEY_GRAMMAR` is linked from it alone. The checked
+  loaders in `<dsd-neo/crypto/dmr_keystream.h>` (`*_key_load_checked()`) return `DSD_KEY_LOAD_OK`, `_INVALID` or
+  `_NO_MEMORY` (Retevis AP only): they parse through the grammar, build in locals, write only after success and print
+  the load notice only after the write, and print nothing on failure. The `void` loaders wrap them and keep each
+  key's failure effect (a refused EP value now clears `tyt_ep`). Ownership: the TYT AP (PC4) schedule, the TYT EP
+  keystream (`g_tyt_ep_bits`, apart from the PC4 frame scratch, so an AP frame cannot overwrite it) and the Baofeng
+  (PC5) schedule are process-wide (`crypt-pc4.c`, `crypt-pc5.c`, wiped by `dmr_vendor_key_contexts_wipe()`); a PC4 key
+  is built aside and installed by one struct copy, and no refusal clears it. The Retevis AP (RC2) context is the
+  state's (`rc2_context`). Kenwood, Anytone and the static keystream share `static_ks_bits` and `static_ks_counter`:
+  `-9 0 -A 2345` arms both and Anytone's 16 bits overwrite Kenwood's first 16. One decoder session per process.
+  Tests: `VENDOR_KEY_GRAMMAR`, `PC4_TYT`, `RC2_RETEVIS`, `RC2_ALLOC_SEAM` (the RC2 allocation made to fail through a
+  `DSD_NEO_TEST_HOOKS` seam), `CORE_STRAIGHT_KEYSTREAM_VALIDATION`, `HEADERS_PUBLIC_CRYPTO_VENDOR_*`.
 - Build files: `src/crypto/CMakeLists.txt`
 
 ## Protocols
@@ -25523,8 +25540,7 @@ Qt Quick frontend (`src/ui/qt`):
   bundled key options, and anything else on such a line is still judged. Keep that list in step with those labels.
   Signed measurements are exempt only as fields of a producer's own format (`kMeasurementTemplates`,
   `withoutMeasurementFields()`, #782 gate r3 J2/J3). No shape of a number tells a measurement from a key: getopt reads
-  `-19` as `-1` with RC4 key `9` whatever unit follows, and `tyt_ep_aes_keystream_creation()` takes `-55.3` as `-5`
-  with key 5. Each template is a run of one producer's printf text (or of one function's consecutive prints for a
+  `-19` as `-1` with RC4 key `9` whatever unit follows. Each template is a run of one producer's printf text (or of one function's consecutive prints for a
   line) with a label before its first field: a whole line tied to its `[source] [level] ` prefix (the tuner ppm and
   gains, ppm corrections and AUTO-PPM, the replay resampler, the low-input threshold, the P25 timing options), or a
   fragment found anywhere in a record (positions, altitudes and elevations from `dsd_gps.c`, `dmr_pdu.c` and `m17.c`,

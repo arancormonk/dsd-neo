@@ -2098,6 +2098,32 @@ dsd_neo_add_public_header_smoke_test(
   CXX
 )
 
+# The vendor key grammar and the AP key parser; the CLI and the Qt frontend read them (issue #1037).
+dsd_neo_add_public_header_smoke_test(
+  dsd-neo_test_headers_public_crypto_vendor_key_grammar
+  HEADERS_PUBLIC_CRYPTO_VENDOR_KEY_GRAMMAR
+  dsd-neo/crypto/vendor_key_grammar.h
+  C
+)
+dsd_neo_add_public_header_smoke_test(
+  dsd-neo_test_headers_public_crypto_vendor_key_grammar_cxx
+  HEADERS_PUBLIC_CRYPTO_VENDOR_KEY_GRAMMAR_CXX
+  dsd-neo/crypto/vendor_key_grammar.h
+  CXX
+)
+dsd_neo_add_public_header_smoke_test(
+  dsd-neo_test_headers_public_crypto_vendor_ap_key_parse
+  HEADERS_PUBLIC_CRYPTO_VENDOR_AP_KEY_PARSE
+  dsd-neo/crypto/vendor_ap_key_parse.h
+  C
+)
+dsd_neo_add_public_header_smoke_test(
+  dsd-neo_test_headers_public_crypto_vendor_ap_key_parse_cxx
+  HEADERS_PUBLIC_CRYPTO_VENDOR_AP_KEY_PARSE_CXX
+  dsd-neo/crypto/vendor_ap_key_parse.h
+  CXX
+)
+
 add_executable(
     dsd-neo_test_core_ambe_interleave
     core/test_core_ambe_interleave.c
@@ -2162,7 +2188,10 @@ target_include_directories(
     dsd-neo_test_pc4_tyt
     PRIVATE ${PROJECT_SOURCE_DIR}/include
 )
-target_link_libraries(dsd-neo_test_pc4_tyt PRIVATE dsd-neo_crypto)
+target_link_libraries(
+    dsd-neo_test_pc4_tyt
+    PRIVATE dsd-neo_crypto dsd-neo_test_support
+)
 
 add_test(NAME PC4_TYT COMMAND dsd-neo_test_pc4_tyt)
 
@@ -2198,6 +2227,19 @@ target_link_libraries(
     PRIVATE dsd-neo_crypto dsd-neo_test_support
 )
 add_test(NAME RC2_ALLOC_SEAM COMMAND dsd-neo_test_rc2_alloc_seam)
+
+# The vendor key grammar (issue #1037), built from its source alone without the crypto library: the build fails if
+# the grammar comes to need another crypto object (the CLI value pass links it on its own).
+add_executable(
+    dsd-neo_test_vendor_key_grammar
+    crypto/test_vendor_key_grammar.c
+    ${PROJECT_SOURCE_DIR}/src/crypto/vendor_key_grammar.c
+)
+target_include_directories(
+    dsd-neo_test_vendor_key_grammar
+    PRIVATE ${PROJECT_SOURCE_DIR}/include
+)
+add_test(NAME VENDOR_KEY_GRAMMAR COMMAND dsd-neo_test_vendor_key_grammar)
 
 add_executable(dsd-neo_test_pc5_baofeng crypto/test_pc5_baofeng.c)
 target_include_directories(

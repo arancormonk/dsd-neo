@@ -3,6 +3,8 @@
 #include <dsd-neo/core/state.h>
 #include <dsd-neo/crypto/dmr_keystream.h>
 #include <dsd-neo/crypto/rc2.h>
+#include <dsd-neo/crypto/vendor_ap_key_parse.h>
+#include <dsd-neo/crypto/vendor_key_grammar.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -10,7 +12,6 @@
 #include "dsd-neo/core/secret_redaction.h"
 #include "dsd-neo/core/state_fwd.h"
 #include "md2ii.h"
-#include "vendor_ap_key_parse.h"
 #ifdef DSD_NEO_TEST_HOOKS
 #include "rc2_test_hooks.h"
 #endif
@@ -284,73 +285,83 @@ retevis_rc2_context_release(dsd_state* state) {
     state->rc2_context = NULL;
 }
 
+/* The RC2 schedule of a parsed AP key into @p ctx, and the key's bytes as its load notice shows them (@p key_bytes,
+   32 for a 64-digit key, 16 for a 32-digit one). Returns DSD_KEY_LOAD_OK or DSD_KEY_LOAD_INVALID. */
+static int
+retevis_rc2_derive(CryptoContext* ctx, const dsd_vendor_ap_key* parsed, uint8_t key_bytes[32], size_t* key_len) {
+    *key_len = parsed->nhex / 2U;
+    if (dsd_parse_hex_bytes_exact((const char*)parsed->hex, parsed->nhex, key_bytes, *key_len) != 0) {
+        return DSD_KEY_LOAD_INVALID;
+    }
+    if (parsed->nhex == 64U) {
+        create_keys_rc2(ctx, parsed->hex, parsed->nhex);
+        return DSD_KEY_LOAD_OK;
+    }
+    unsigned char key2[16];
+    for (int i = 0; i < 16; i++) {
+        key2[i] = key_bytes[15 - i];
+    }
+    create_keys_rc2(ctx, key2, 16);
+    DSD_SECURE_ZERO(key2, sizeof(key2));
+    return DSD_KEY_LOAD_OK;
+}
+
+static void
+retevis_rc2_announce(const uint8_t* key_bytes, size_t key_len, int show_keys) {
+    char key_text[65];
+    DSD_DIAG_FPRINTF(stderr, "DMR RETEVIS AP (RC2) %s key loaded with forced application: %s\n",
+                     key_len == 32U ? "256-bit" : "128-bit",
+                     dsd_secret_format_byte_hex(key_text, sizeof key_text, show_keys, key_bytes, key_len));
+    DSD_SECURE_ZERO(key_text, sizeof(key_text));
+}
+
+int
+retevis_rc2_key_load_checked(dsd_state* state, const char* input, int show_keys) {
+    if (state == NULL || input == NULL) {
+        return DSD_KEY_LOAD_INVALID;
+    }
+
+    dsd_vendor_ap_key parsed;
+    CryptoContext rc2_ctx;
+    DSD_MEMSET(&rc2_ctx, 0, sizeof(rc2_ctx));
+    uint8_t key_bytes[32];
+    DSD_MEMSET(key_bytes, 0, sizeof(key_bytes));
+    size_t key_len = 0U;
+    /* Every parser refusal, a bad length included, is an invalid value. */
+    int rc = dsd_vendor_ap_key_parse(input, &parsed) == DSD_VENDOR_AP_KEY_OK
+                 ? retevis_rc2_derive(&rc2_ctx, &parsed, key_bytes, &key_len)
+                 : DSD_KEY_LOAD_INVALID;
+    DSD_SECURE_ZERO(&parsed, sizeof(parsed));
+    if (rc == DSD_KEY_LOAD_OK) {
+        retevis_rc2_announce(key_bytes, key_len, show_keys);
+        // Store context in DSD state
+        retevis_rc2_context_release(state);
+        state->rc2_context = retevis_rc2_context_alloc();
+        if (state->rc2_context == NULL) {
+            state->retevis_ap = 0;
+            rc = DSD_KEY_LOAD_NO_MEMORY;
+        } else {
+            DSD_MEMCPY(state->rc2_context, &rc2_ctx, sizeof(CryptoContext));
+            state->retevis_ap = 1;
+        }
+    }
+    DSD_SECURE_ZERO(&rc2_ctx, sizeof(rc2_ctx));
+    DSD_SECURE_ZERO(key_bytes, sizeof(key_bytes));
+    return rc;
+}
+
 void
 retevis_rc2_keystream_creation(dsd_state* state, const char* input, int show_keys) {
     if (state == NULL || input == NULL) {
         return;
     }
-
-    dsd_vendor_ap_key parsed;
-    const int parse_rc = dsd_vendor_ap_key_parse(input, &parsed);
-    if (parse_rc != DSD_VENDOR_AP_KEY_OK) {
-        DSD_DIAG_FPRINTF(stderr, "DMR RETEVIS AP (RC2) key parse failed: expected 32 or 64 hex characters\n");
-        DSD_SECURE_ZERO(&parsed, sizeof(parsed));
+    const int rc = retevis_rc2_key_load_checked(state, input, show_keys);
+    if (rc == DSD_KEY_LOAD_INVALID) {
+        DSD_DIAG_FPRINTF(stderr, "DMR RETEVIS AP (RC2) key parse failed: must be %s\n",
+                         dsd_vendor_key_grammar_phrase(DSD_VENDOR_KEY_RETEVIS_AP));
         retevis_rc2_context_release(state);
         state->retevis_ap = 0;
-        return;
-    }
-
-    CryptoContext rc2_ctx;
-    DSD_MEMSET(&rc2_ctx, 0, sizeof(rc2_ctx));
-    if (parsed.nhex == 64U) {
-        create_keys_rc2(&rc2_ctx, parsed.hex, parsed.nhex);
-        uint8_t key_bytes[32];
-        char key_text[65];
-        DSD_MEMSET(key_bytes, 0, sizeof(key_bytes));
-        (void)dsd_parse_hex_bytes_exact((const char*)parsed.hex, parsed.nhex, key_bytes, sizeof(key_bytes));
-        DSD_DIAG_FPRINTF(
-            stderr, "DMR RETEVIS AP (RC2) 256-bit key loaded with forced application: %s\n",
-            dsd_secret_format_byte_hex(key_text, sizeof key_text, show_keys, key_bytes, sizeof(key_bytes)));
-        DSD_SECURE_ZERO(key_bytes, sizeof(key_bytes));
-        DSD_SECURE_ZERO(key_text, sizeof(key_text));
-    } else {
-        unsigned char key1[16];
-        DSD_MEMSET(key1, 0, sizeof(key1));
-        unsigned char key2[16];
-        DSD_MEMSET(key2, 0, sizeof(key2));
-
-        if (dsd_parse_hex_bytes_exact((const char*)parsed.hex, parsed.nhex, key1, sizeof(key1)) != 0) {
-            DSD_DIAG_FPRINTF(stderr, "DMR RETEVIS AP (RC2) key parse failed: invalid 128-bit key\n");
-            DSD_SECURE_ZERO(key1, sizeof(key1));
-            DSD_SECURE_ZERO(&parsed, sizeof(parsed));
-            retevis_rc2_context_release(state);
-            state->retevis_ap = 0;
-            return;
-        }
-        for (int i = 0; i < 16; i++) {
-            key2[i] = key1[15 - i];
-        }
-        create_keys_rc2(&rc2_ctx, key2, 16);
-        char key_text[33];
-        DSD_DIAG_FPRINTF(stderr, "DMR RETEVIS AP (RC2) 128-bit key loaded with forced application: %s\n",
-                         dsd_secret_format_byte_hex(key_text, sizeof key_text, show_keys, key1, sizeof(key1)));
-        DSD_SECURE_ZERO(key1, sizeof(key1));
-        DSD_SECURE_ZERO(key2, sizeof(key2));
-        DSD_SECURE_ZERO(key_text, sizeof(key_text));
-    }
-    DSD_SECURE_ZERO(&parsed, sizeof(parsed));
-
-    // Store context in DSD state
-    retevis_rc2_context_release(state);
-    state->rc2_context = retevis_rc2_context_alloc();
-    if (state->rc2_context == NULL) {
+    } else if (rc == DSD_KEY_LOAD_NO_MEMORY) {
         DSD_DIAG_FPRINTF(stderr, "DMR RETEVIS AP (RC2) key allocation failed\n");
-        DSD_SECURE_ZERO(&rc2_ctx, sizeof(rc2_ctx));
-        state->retevis_ap = 0;
-        return;
     }
-    DSD_MEMCPY(state->rc2_context, &rc2_ctx, sizeof(CryptoContext));
-    DSD_SECURE_ZERO(&rc2_ctx, sizeof(rc2_ctx));
-
-    state->retevis_ap = 1;
 }
