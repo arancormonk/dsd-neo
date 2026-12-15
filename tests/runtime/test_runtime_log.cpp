@@ -355,6 +355,23 @@ test_prefix_is_continued_by_the_next_message(void) {
            == 0);
 }
 
+/* A prefix made only of colour sequences leaves the line as it found it: an open line stays open, so the diagnostic
+   after it still starts a line of its own (the newline after the colour). */
+static void
+test_colour_only_prefix_keeps_an_open_line(void) {
+    writer_record rec;
+    console_seam_begin(&rec, DSD_CONSOLE_LINE_CLOSED);
+    DSD_FPRINTF(stderr, "open");
+    LOG_INFO_PREFIX("%s", "\x1b[33m");
+    assert(dsd_console_test_state() == DSD_CONSOLE_LINE_OPEN);
+    LOG_ERROR("error\n");
+    assert(joined(&rec) == "open\x1b[33m\nerror\n");
+    /* from a closed line the colour-only prefix leaves it closed */
+    LOG_INFO_PREFIX("%s", "\x1b[0m");
+    assert(dsd_console_test_state() == DSD_CONSOLE_LINE_CLOSED);
+    console_seam_end();
+}
+
 /* Plain prints of each length around the stack buffer (1023, 1024, 1025, 2048) end in the state their last byte
    says, whatever the state they started from, and return their length. */
 static void
@@ -465,7 +482,11 @@ test_counted_write_rows(void) {
         dsd_console_test_fail_allocation(1);
         const std::string body(2048U, 'z');
         assert(DSD_DIAG_FPRINTF(stderr, "%s\n", body.c_str()) == -1);
+        assert(dsd_console_test_state() == DSD_CONSOLE_LINE_OPEN);
+        assert(DSD_FPRINTF(stderr, "%s\n", body.c_str()) == -1);
+        assert(dsd_console_test_state() == DSD_CONSOLE_LINE_OPEN);
         assert(DSD_FPRINTF(stderr, "%s", body.c_str()) == -1);
+        assert(dsd_console_test_state() == DSD_CONSOLE_LINE_OPEN);
         assert(DSD_FPRINTF(stderr, "short\n") == 6); /* the stack buffer needs no allocation */
         dsd_console_test_fail_allocation(0);
         assert(rec.writes.size() == 1U && rec.writes[0] == "short\n");
@@ -648,6 +669,7 @@ main(void) {
     test_log_capture_keeps_utf8_under_ascii_fallback();
     test_diagnostic_starts_a_line_and_continuation_joins();
     test_prefix_is_continued_by_the_next_message();
+    test_colour_only_prefix_keeps_an_open_line();
     test_print_lengths_around_the_stack_buffer();
     test_counted_write_rows();
     test_empty_diagnostic_keeps_the_line_open();

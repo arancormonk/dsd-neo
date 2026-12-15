@@ -595,6 +595,11 @@ target_include_directories(
     PUBLIC ${PROJECT_SOURCE_DIR}/include
 )
 target_link_libraries(dsd-neo_console_line PRIVATE dsd-neo_warning_options)
+# The same feature definition as dsd-neo_safe_api: glibc declares fwrite_unlocked() under it, also when a build asks
+# for a strict POSIX level (-D_POSIX_C_SOURCE).
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" OR ANDROID)
+    target_compile_definitions(dsd-neo_console_line PRIVATE _GNU_SOURCE)
+endif()
 if(DSD_ENABLE_TSAN AND CMAKE_BUILD_TYPE MATCHES "Debug")
     # ThreadSanitizer does not see the C library's stream lock the leaf takes; console_line.c marks it for TSan.
     target_compile_definitions(dsd-neo_console_line PRIVATE DSD_CONSOLE_TSAN=1)

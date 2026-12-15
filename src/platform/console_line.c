@@ -120,17 +120,23 @@ console_sgr_starting_at(const char* bytes, size_t start, size_t len) {
     return 0U;
 }
 
-/* The state @p len accepted bytes leave, read from their last byte that is not part of a trailing colour run. */
-static dsd_console_line_state
-console_state_after(const char* bytes, size_t len, dsd_console_line_state before) {
+/* The end of @p len bytes with any trailing run of colour sequences left out: 0 when they are all colour. */
+static size_t
+console_text_end(const char* bytes, size_t len) {
     size_t end = len;
     for (;;) {
         const size_t sgr = console_sgr_ending_at(bytes, end);
         if (sgr == 0U) {
-            break;
+            return end;
         }
         end -= sgr;
     }
+}
+
+/* The state @p len accepted bytes leave, read from their last byte that is not part of a trailing colour run. */
+static dsd_console_line_state
+console_state_after(const char* bytes, size_t len, dsd_console_line_state before) {
+    const size_t end = console_text_end(bytes, len);
     if (end == 0U) {
         return before;
     }
@@ -177,7 +183,9 @@ console_write_locked(dsd_console_kind kind, const char* bytes, size_t len) {
     }
     const size_t accepted = console_put_locked(bytes, len);
     dsd_console_line_state next = console_state_after(bytes, accepted, state);
-    if (kind == DSD_CONSOLE_PREFIX && accepted == len && next == DSD_CONSOLE_LINE_OPEN) {
+    /* Only a lead-in with text is one; colour alone leaves the line as it was. */
+    if (kind == DSD_CONSOLE_PREFIX && accepted == len && next == DSD_CONSOLE_LINE_OPEN
+        && console_text_end(bytes, accepted) > 0U) {
         next = DSD_CONSOLE_LINE_PREFIX;
     }
     g_line_state = next;
