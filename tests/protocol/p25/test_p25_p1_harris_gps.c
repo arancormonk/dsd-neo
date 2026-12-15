@@ -975,6 +975,24 @@ expect_gps_names(fixture* f, int apx, uint32_t src, const char* tag) {
     expect_true(tag, lrrp_rows(f, last) > 0 && strstr(last, want) != NULL);
 }
 
+/* An L3Harris GPS update on the call makes no report: a transmission whose talker is in doubt pairs no halves (issue
+ * #1062). */
+static void
+expect_harris_gps_none(fixture* f, const char* tag) {
+    static int64_t at_s = T0_S + 100000;
+    at_s += 31;
+    set_clock_s(at_s);
+    body_fields b = fields_default();
+    uint8_t body[BODY_OCTETS];
+    make_body(&b, body);
+    send_update(f, LCO_A_ODD, LCO_B_ODD, body);
+    dsd_position_fix fix;
+    if (feed_next(f, &fix)) {
+        DSD_FPRINTF(stderr, "FAIL: %s (Harris): a report was made (source %u)\n", tag, fix.source_id);
+        g_fail = 1;
+    }
+}
+
 static dsd_trunk_tune_result
 tune_ok(dsd_opts* opts, dsd_state* state, long int freq, int ted_sps, uint64_t request_id) {
     (void)state;
@@ -1042,21 +1060,22 @@ test_voice_user_withdraws_evidence(void) {
         uint8_t format, mfid;
         uint32_t src;
         int ext, soft, keeps, conventional_keeps;
+        int doubts; /* the same number named the other way on the transmission: no two-part update pairs after it */
     } cases[] = {
-        {"special FFFFFC", 0x00, 0x00, 0xFFFFFCU, 0, 0, 0, 0},
-        {"special FFFFFD", 0x00, 0x00, 0xFFFFFDU, 0, 0, 0, 0},
-        {"special FFFFFF", 0x00, 0x00, 0xFFFFFFU, 0, 0, 0, 0},
-        {"special FFFFFD soft", 0x00, 0x00, 0xFFFFFDU, 0, 1, 0, 0},
-        {"regroup special FFFFFD", 0x00, 0x90, 0xFFFFFDU, 0, 0, 0, 0},
-        {"private special FFFFFD", 0x03, 0x00, 0xFFFFFDU, 0, 0, 0, 0},
-        {"source id extension required", 0x00, 0x00, SRC_A, 1, 0, 0, 0},
-        {"regroup source id extension required", 0x00, 0x90, SRC_A, 1, 0, 0, 0},
-        {"private extended", 0x4A, 0x00, SRC_A, 0, 0, 0, 0},
-        {"other radio, soft", 0x00, 0x00, SRC_B, 0, 1, 0, 0},
-        {"no source", 0x00, 0x00, 0U, 0, 0, 1, 0},
-        {"no source, soft", 0x00, 0x00, 0U, 0, 1, 1, 1},
-        {"same radio, soft", 0x00, 0x00, SRC_A, 0, 1, 1, 1},
-        {"same radio, hard", 0x00, 0x00, SRC_A, 0, 0, 1, 1},
+        {"special FFFFFC", 0x00, 0x00, 0xFFFFFCU, 0, 0, 0, 0, 0},
+        {"special FFFFFD", 0x00, 0x00, 0xFFFFFDU, 0, 0, 0, 0, 0},
+        {"special FFFFFF", 0x00, 0x00, 0xFFFFFFU, 0, 0, 0, 0, 0},
+        {"special FFFFFD soft", 0x00, 0x00, 0xFFFFFDU, 0, 1, 0, 0, 0},
+        {"regroup special FFFFFD", 0x00, 0x90, 0xFFFFFDU, 0, 0, 0, 0, 0},
+        {"private special FFFFFD", 0x03, 0x00, 0xFFFFFDU, 0, 0, 0, 0, 0},
+        {"source id extension required", 0x00, 0x00, SRC_A, 1, 0, 0, 0, 1},
+        {"regroup source id extension required", 0x00, 0x90, SRC_A, 1, 0, 0, 0, 1},
+        {"private extended", 0x4A, 0x00, SRC_A, 0, 0, 0, 0, 1},
+        {"other radio, soft", 0x00, 0x00, SRC_B, 0, 1, 0, 0, 0},
+        {"no source", 0x00, 0x00, 0U, 0, 0, 1, 0, 0},
+        {"no source, soft", 0x00, 0x00, 0U, 0, 1, 1, 1, 0},
+        {"same radio, soft", 0x00, 0x00, SRC_A, 0, 1, 1, 1, 0},
+        {"same radio, hard", 0x00, 0x00, SRC_A, 0, 0, 1, 1, 0},
     };
 
     for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
@@ -1082,9 +1101,15 @@ test_voice_user_withdraws_evidence(void) {
                             (p25_sm_get_ctx()->slots[0].identity_checked & P25_SM_IDENTITY_CHECKED_SOURCE) == 0U);
             }
             const int keeps = trunked ? cases[i].keeps : cases[i].conventional_keeps;
-            expect_gps_names(&f, apx, keeps ? SRC_A : 0U, tag);
-            send_voice_user(&f, opener, 0x00, SRC_A, 0, 0);
-            expect_gps_names(&f, apx, SRC_A, "withdraw: named again");
+            if (cases[i].doubts && !apx) {
+                expect_harris_gps_none(&f, tag);
+                send_voice_user(&f, opener, 0x00, SRC_A, 0, 0);
+                expect_harris_gps_none(&f, "withdraw: named again on the doubted transmission");
+            } else {
+                expect_gps_names(&f, apx, keeps ? SRC_A : 0U, tag);
+                send_voice_user(&f, opener, 0x00, SRC_A, 0, 0);
+                expect_gps_names(&f, apx, SRC_A, "withdraw: named again");
+            }
             p25_sm_init_ctx(p25_sm_get_ctx(), f.opts, f.st);
             fixture_close(&f);
         }

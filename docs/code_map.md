@@ -17874,8 +17874,10 @@ Private per-protocol modules worth knowing about:
   0 (`p25_lcw()`, `p25_lcw_at()`, `p25_lcw_from_tdulc()`). A special address (`0xFFFFFC`-`0xFFFFFF`) is never a checked source
   (`p25_source_id_is_subscriber()`): not in a claim, not in the LC record, not as the source of a SAP 48 NMEA packet, so
   a report during such a call or from such an LLID is kept anonymous (and admission clears one that reaches a report
-  another way, `dsd_position_source_names_radio()`). A message whose source field holds one is no evidence for any
-  talker either (fail closed, `p25_sm_identity_claim::source_placeholder`): the call may keep the assignment's talker
+  another way, `dsd_position_source_names_radio()`). A message that names the call's talker (a voice user, a grant,
+  a Tait FQ-SUID) with one in its source field is no evidence for any talker either (fail closed,
+  `p25_sm_identity_claim::source_placeholder`; a Source ID Extension names the call's talker only when it answers a
+  request, and one naming a special address leaves the call alone): the call may keep the assignment's talker
   for display, as before, but that talker loses its checked flag in the assignment and in the record, so a dispatcher
   or network PTT after a checked talker leaves the next report anonymous until a checked message names a radio. The
   identity tracking reads every source field as received (raw, before the display sanitises it): a MAC_SIGNAL voice
@@ -17945,23 +17947,29 @@ Private per-protocol modules worth knowing about:
   the call's numeric source, so the radio list matches it (it is never learnable). It never replaces a source or
   splits a call:
   any other `$49` (after a status or message update, an extended function command, an answer request or a voice user
-  it does not answer) is printed only, except that one naming another radio than the open call's talker drops a
-  pending L3Harris GPS Part A (`p25_lcw_doubt_pending_gps()`), as a Tait FQ-SUID that withdraws the verdict does, so no
-  position is made of two radios' halves. Decided limits: a roaming radio with a working address is shown by that address
+  it does not answer) is printed only. Decided limits: a roaming radio with a working address is shown by that address
   only (Phase 2 and SDRTrunk also show its home); a `$49` that only a TDULC carries names nobody (the call has ended);
   a pair whose LDU1s slipped by more than 12 dibits is not paired; the `$49` after a status, message update or extended
-  function command is not attached to that message's row. Because the extension no longer splits a call, the same
-  number switching between a local address and one needing the extension on one call (another radio, no end decoded)
-  drops everything the earlier radio began sending, beside the live alias: its L3Harris GPS Part A, its L3Harris alias
-  fragments and the alias staged on the call's row (`p25_lcw_forget_other_radio()`), also when a sync-loss reacquire
-  came between them. The radio compared is the one the voice user names, or, for a voice user needing the extension
-  with working address 0, the radio the call kept; a radio a `$49` filled counts as named the extended way; MFID `$01`,
-  whose S bit is undefined, names neither way, and a `$00` or `$03` voice user under it never checks its source. The
-  dropped data also includes the Motorola alias blocks bound to the call epoch. Decided limits (as on main whenever no `$49` naming another unit came between): the call stays
-  one call, so a position the earlier radio already completed stays on the call's row, its encryption classification
-  stays until the next encryption sync (an LDU2's) is decoded, and merging a row segment from before a sync loss can
-  bring its alias back on the row. Two related paths are filed as #1102: L3Harris Phase 1 alias fragments keyed by
-  source and group alone complete across transmissions, and an alias withdrawal made while receive admission is
+  function command is not attached to that message's row.
+  Because no full SUID splits a call any more, a transmission can show two radios under one call. It then has its
+  talker in doubt (`dsd_state::p25_p1_doubt_transmission`, `p25_lcw_doubt_talker()`, keyed by call transmission so a
+  sync-loss reacquire keeps it and a new transmission ends it): the same number switching between a local address and
+  one needing the extension (the radio compared is the one the voice user names, or, for a voice user needing the
+  extension with working address 0, the radio the call kept; a radio a `$49` filled counts as named the extended way;
+  MFID `$01`, whose S bit is undefined, names neither way, and a `$00` or `$03` voice user under it never checks its
+  source); a `$49` naming another full SUID than the first one the transmission showed, or, as the first, one that
+  does not corroborate a checked local talker (this system's home and the talker's own number); a Tait FQ-SUID that
+  withdraws the verdict. For the rest of that transmission the link control decoder pairs no two-part L3Harris GPS
+  update and hands no L3Harris or Motorola alias part to the alias assemblers (`p25_lcw_talker_in_doubt()`), and what
+  was pending goes; a locality switch also drops the live alias and the alias staged on the call's row
+  (`p25_lcw_forget_other_radio()`). Decided limits: such a transmission loses its two-part GPS updates and multi-block
+  aliases for its remainder (single-message Motorola GPS is kept), a `$49` naming another radio after a status or
+  message update on a local talker's call counts as a second radio, and, as on main whenever no `$49` naming another
+  unit came between, the call stays one call: a position the earlier radio already completed stays on the call's row,
+  its encryption classification stays until the next encryption sync (an LDU2's) is decoded, and merging a row
+  segment from before a sync loss can bring its alias back on the row. Two related paths are filed as #1102: L3Harris
+  Phase 1 alias fragments keyed by source and group alone complete across transmissions, and an alias withdrawal made
+  while receive admission is
   checking does not reach the row. Tests: `P25_P1_SOURCE_EXTENSION`,
   `P25_LCW_SRC_ZERO_GUARD`, `P25_P1_LDU1_HELPERS`, `P25_P1_LDU2_HELPERS`, `P25_P1_SYNC_DISPATCH`. A Harris alias
   (0xA8, which names no radio) attaches to the call's talker, a working address or a home identity; a Motorola alias

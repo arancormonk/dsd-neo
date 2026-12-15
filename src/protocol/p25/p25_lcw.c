@@ -333,17 +333,27 @@ p25_lcw_note_locality(dsd_state* state, const dsd_call_snapshot* call, uint32_t 
     return flipped;
 }
 
-/* The same number switched between a local address and one needing a Source ID Extension on the call @p epoch: another
- * radio, though the call goes on (issue #1062). Nothing the earlier radio began sending is this one's: its L3Harris
- * GPS Part A waiting for a Part B, its L3Harris alias fragments (keyed by source and group only), its Motorola alias
- * blocks (bound to the call epoch) and the alias staged on the call's history row go, as the live alias does. */
+/* The call transmission @p transmission showed two radios under one call (dsd_state::p25_p1_doubt_transmission, issue
+ * #1062): what is being assembled from parts goes (an L3Harris GPS Part A waiting for its Part B, L3Harris alias
+ * fragments, Motorola alias blocks), and for the rest of the transmission nothing more is. */
 static void
-p25_lcw_forget_other_radio(const p25_lcw_ctx* ctx, uint64_t epoch) {
-    dsd_state* state = ctx->state;
+p25_lcw_doubt_talker(dsd_state* state, uint64_t transmission) {
+    if (transmission == 0U) {
+        return;
+    }
+    state->p25_p1_doubt_transmission = transmission;
     DSD_MEMSET(&state->p25_p1_harris_part_a, 0, sizeof(state->p25_p1_harris_part_a));
     DSD_MEMSET(&state->p25_l3h_alias_phase1[0], 0, sizeof(state->p25_l3h_alias_phase1[0]));
     DSD_MEMSET(&state->p25_apx_alias_rx[0], 0, sizeof(state->p25_apx_alias_rx[0]));
-    (void)dsd_event_enrich_alias_ex(ctx->opts, state, 0U, DSD_SYNC_P25P1_POS, epoch, "");
+}
+
+/* The same number switched between a local address and one needing a Source ID Extension on @p call: another radio,
+ * though the call goes on (issue #1062). The transmission's talker is in doubt (p25_lcw_doubt_talker()), and the alias
+ * staged on the call's history row goes, as the live alias does. */
+static void
+p25_lcw_forget_other_radio(const p25_lcw_ctx* ctx, const dsd_call_snapshot* call) {
+    p25_lcw_doubt_talker(ctx->state, dsd_call_snapshot_transmission(call));
+    (void)dsd_event_enrich_alias_ex(ctx->opts, ctx->state, 0U, DSD_SYNC_P25P1_POS, call->epoch, "");
 }
 
 /* A talker alias belongs to its call. The voice user repeats in every LDU1 of a transmission while the alias is sent
@@ -370,7 +380,7 @@ p25_lcw_drop_alias_unless_continued(const p25_lcw_ctx* ctx, const dsd_call_snaps
         state->generic_talker_alias[0][0] = '\0';
     }
     if (locality_flipped) {
-        p25_lcw_forget_other_radio(ctx, call->epoch);
+        p25_lcw_forget_other_radio(ctx, call);
     }
 }
 
@@ -809,18 +819,39 @@ p25_lcw_fill_call_source(const p25_lcw_ctx* ctx, const dsd_call_snapshot* call, 
     dsd_signal_search_note_call(ctx->state, 0U);
 }
 
-/* A full SUID that does not name the open call's talker (a Source ID Extension that answers no request and names
- * another radio, a Tait FQ-SUID that does not corroborate the talker): an L3Harris GPS Part A waiting for its Part B may
- * be that other radio's, and pairing it with the talker's Part B would make one position of two radios' halves. The
- * call stays as it is; the Part A goes (issue #1062). */
+/* The full SUID a Source ID Extension shows on the open call (issue #1062). The first one on a transmission is its
+ * talker's, unless the call's talker is a local radio it does not corroborate (this system's home and the talker's own
+ * number); any later one naming another full SUID shows a second radio. Either way the transmission's talker is in
+ * doubt (p25_lcw_doubt_talker()). A full SUID that names no radio of a known system says nothing. */
 static void
-p25_lcw_doubt_pending_gps(dsd_state* state) {
-    DSD_MEMSET(&state->p25_p1_harris_part_a, 0, sizeof(state->p25_p1_harris_part_a));
+p25_lcw_note_extension_suid(const p25_lcw_ctx* ctx, uint32_t wacn, uint16_t sysid, uint32_t unit) {
+    dsd_state* state = ctx->state;
+    dsd_call_snapshot call;
+    if (wacn == 0U || sysid == 0U || !p25_source_id_is_subscriber(unit) || !p25p1_current_call(state, &call)) {
+        return;
+    }
+    const uint64_t transmission = dsd_call_snapshot_transmission(&call);
+    if (state->p25_p1_suid_transmission == transmission) {
+        if (state->p25_p1_suid_wacn != wacn || state->p25_p1_suid_sysid != sysid || state->p25_p1_suid_unit != unit) {
+            p25_lcw_doubt_talker(state, transmission);
+        }
+        return;
+    }
+    const int local_talker = call.ota_source_id != 0U && state->p25_p1_voice_user_transmission == transmission
+                             && state->p25_p1_voice_user_local != 0U
+                             && (uint64_t)state->p25_p1_voice_user_source == call.ota_source_id;
+    if (local_talker && !((uint64_t)unit == call.ota_source_id && p25_sm_suid_home_is_local(state, wacn, sysid))) {
+        p25_lcw_doubt_talker(state, transmission);
+    }
+    state->p25_p1_suid_transmission = transmission;
+    state->p25_p1_suid_wacn = wacn;
+    state->p25_p1_suid_sysid = sysid;
+    state->p25_p1_suid_unit = unit;
 }
 
 /* Source ID Extension (TIA-102.AABF-D §7.3.32). It names the talker of the voice user that required it, and nothing else:
  * one after a status update, a message update, an extended function command or a voice user it did not answer leaves
- * every call as it is (issue #1062), but for an L3Harris GPS half it may share with another radio. */
+ * every call as it is (issue #1062); one showing a second radio puts the transmission's talker in doubt. */
 static void
 p25_lcw_handle_format_49(p25_lcw_ctx* ctx) {
     DSD_FPRINTF(stderr, " Source ID Extension -");
@@ -834,10 +865,8 @@ p25_lcw_handle_format_49(p25_lcw_ctx* ctx) {
     dsd_call_snapshot call;
     if (p25_lcw_source_extension_pairs(ctx, wacn, sysid, src, &call)) {
         p25_lcw_fill_call_source(ctx, &call, src);
-    } else if (p25_source_id_is_subscriber(src) && p25p1_current_call(ctx->state, &call)
-               && call.ota_source_id != (uint64_t)src) {
-        p25_lcw_doubt_pending_gps(ctx->state);
     }
+    p25_lcw_note_extension_suid(ctx, wacn, sysid, src);
 }
 
 /* Tait's Subscriber FQ-SUID (MFID $D8 format $01), a full SUID whose meaning and timing no public document gives: it
@@ -859,7 +888,16 @@ p25_lcw_note_tait_fq_suid(const p25_lcw_ctx* ctx, uint32_t wacn, uint16_t sysid,
         return;
     }
     p25_sm_withdraw_call_source(ctx->state, 0, (uint32_t)call.ota_target_id, call.kind == DSD_CALL_KIND_GROUP_VOICE);
-    p25_lcw_doubt_pending_gps(ctx->state);
+    p25_lcw_doubt_talker(ctx->state, dsd_call_snapshot_transmission(&call));
+}
+
+/* Whether the transmission this link control speaks for (p25_lcw_suid_call()) has its talker in doubt
+ * (dsd_state::p25_p1_doubt_transmission): nothing is assembled from parts on it. */
+static int
+p25_lcw_talker_in_doubt(const p25_lcw_ctx* ctx) {
+    dsd_call_snapshot call;
+    return ctx->state->p25_p1_doubt_transmission != 0U && p25_lcw_suid_call(ctx, &call)
+           && dsd_call_snapshot_transmission(&call) == ctx->state->p25_p1_doubt_transmission;
 }
 
 static void
@@ -1446,12 +1484,22 @@ p25_lcw_handle_mfid90_opcode_0a(p25_lcw_ctx* ctx) {
 static void
 p25_lcw_handle_mfid90_opcode_15(p25_lcw_ctx* ctx) {
     DSD_FPRINTF(stderr, " MFID90 (Moto) Talker Alias Header");
+    if (p25_lcw_talker_in_doubt(ctx)) {
+        DSD_MEMSET(&ctx->state->p25_apx_alias_rx[0], 0, sizeof(ctx->state->p25_apx_alias_rx[0]));
+        DSD_FPRINTF(stderr, " (talker in doubt; not assembled)");
+        return;
+    }
     apx_embedded_alias_header_phase1(ctx->opts, ctx->state, 0, ctx->bits);
 }
 
 static void
 p25_lcw_handle_mfid90_opcode_17(p25_lcw_ctx* ctx) {
     DSD_FPRINTF(stderr, " MFID90 (Moto) Talker Alias Blocks");
+    if (p25_lcw_talker_in_doubt(ctx)) {
+        DSD_MEMSET(&ctx->state->p25_apx_alias_rx[0], 0, sizeof(ctx->state->p25_apx_alias_rx[0]));
+        DSD_FPRINTF(stderr, " (talker in doubt; not assembled)");
+        return;
+    }
     apx_embedded_alias_blocks_phase1(ctx->opts, ctx->state, 0, ctx->bits);
 }
 
@@ -1482,6 +1530,11 @@ p25_lcw_dispatch_mfid90(p25_lcw_ctx* ctx) {
 static void
 p25_lcw_harris_gps_part_a(p25_lcw_ctx* ctx, uint8_t even) {
     DSD_FPRINTF(stderr, " MFIDA4 (Harris) GPS Update Part A");
+    if (p25_lcw_talker_in_doubt(ctx)) {
+        DSD_MEMSET(&ctx->state->p25_p1_harris_part_a, 0, sizeof(ctx->state->p25_p1_harris_part_a));
+        DSD_FPRINTF(stderr, " (talker in doubt; not paired)");
+        return;
+    }
     p25_lcw_gps_call call;
     p25_lcw_gps_call_get(ctx, &call);
     p25_p1_harris_gps_part_a* a = &ctx->state->p25_p1_harris_part_a;
@@ -1533,6 +1586,10 @@ p25_lcw_harris_gps_part_b(p25_lcw_ctx* ctx, uint8_t even) {
     // The pending Part A is used or dropped here, whatever the outcome.
     const p25_p1_harris_gps_part_a a = ctx->state->p25_p1_harris_part_a;
     DSD_MEMSET(&ctx->state->p25_p1_harris_part_a, 0, sizeof(ctx->state->p25_p1_harris_part_a));
+    if (p25_lcw_talker_in_doubt(ctx)) {
+        DSD_FPRINTF(stderr, " (talker in doubt; not paired)");
+        return;
+    }
     p25_lcw_gps_call call;
     p25_lcw_gps_call_get(ctx, &call);
     const char* unpaired = p25_lcw_harris_gps_unpaired(ctx->state, &a, &call, even);
@@ -1554,6 +1611,11 @@ static int
 p25_lcw_dispatch_mfid_a4(p25_lcw_ctx* ctx) {
     if (ctx->lc_opcode > 0x31 && ctx->lc_opcode < 0x36) {
         DSD_FPRINTF(stderr, " MFIDA4 (Harris) Talker Alias Blocks");
+        if (p25_lcw_talker_in_doubt(ctx)) {
+            DSD_MEMSET(&ctx->state->p25_l3h_alias_phase1[0], 0, sizeof(ctx->state->p25_l3h_alias_phase1[0]));
+            DSD_FPRINTF(stderr, " (talker in doubt; not assembled)");
+            return 1;
+        }
         l3h_embedded_alias_blocks_phase1(ctx->opts, ctx->state, 0, ctx->bits);
         return 1;
     }
