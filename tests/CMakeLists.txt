@@ -2175,6 +2175,30 @@ target_link_libraries(dsd-neo_test_rc2_retevis PRIVATE dsd-neo_crypto)
 
 add_test(NAME RC2_RETEVIS COMMAND dsd-neo_test_rc2_retevis)
 
+# The Retevis AP key schedule allocation made to fail (issue #1037): crypt-rc2.c compiled here with its test seam, so
+# every RC2 symbol comes from this copy and the crypto library's own RC2 object is never linked beside it.
+add_executable(
+    dsd-neo_test_rc2_alloc_seam
+    crypto/test_rc2_alloc_seam.c
+    ${PROJECT_SOURCE_DIR}/src/crypto/crypt-rc2.c
+)
+target_compile_definitions(
+    dsd-neo_test_rc2_alloc_seam
+    PRIVATE DSD_NEO_TEST_HOOKS
+)
+target_include_directories(
+    dsd-neo_test_rc2_alloc_seam
+    PRIVATE
+        ${PROJECT_SOURCE_DIR}/include
+        ${PROJECT_SOURCE_DIR}/src/crypto
+        ${PROJECT_SOURCE_DIR}/tests/crypto
+)
+target_link_libraries(
+    dsd-neo_test_rc2_alloc_seam
+    PRIVATE dsd-neo_crypto dsd-neo_test_support
+)
+add_test(NAME RC2_ALLOC_SEAM COMMAND dsd-neo_test_rc2_alloc_seam)
+
 add_executable(dsd-neo_test_pc5_baofeng crypto/test_pc5_baofeng.c)
 target_include_directories(
     dsd-neo_test_pc5_baofeng
@@ -24244,6 +24268,7 @@ set(_DSD_NEO_BIT_PACKING_TEST_TARGETS
     dsd-neo_test_pc5_baofeng
     dsd-neo_test_provoice_process
     dsd-neo_test_protocol_p25_tier3_conformance
+    dsd-neo_test_rc2_alloc_seam
     dsd-neo_test_rc2_retevis
     dsd-neo_test_ysf_dch_decode
     dsd-neo_test_ysf_frame

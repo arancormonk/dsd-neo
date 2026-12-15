@@ -11,6 +11,9 @@
 #include "dsd-neo/core/state_fwd.h"
 #include "md2ii.h"
 #include "vendor_ap_key_parse.h"
+#ifdef DSD_NEO_TEST_HOOKS
+#include "rc2_test_hooks.h"
+#endif
 
 enum { RC2_MD2_BLOCK_SIZE = 264 };
 
@@ -246,6 +249,30 @@ retevis_rc2_apply_frame49(dsd_state* state, char ambe_d[49]) {
     return 1;
 }
 
+#ifdef DSD_NEO_TEST_HOOKS
+static int g_rc2_test_alloc_fail_after = -1;
+
+void
+dsd_rc2_test_alloc_fail_after(int after) {
+    g_rc2_test_alloc_fail_after = after;
+}
+#endif
+
+/* A key schedule's storage. Test builds can make one allocation fail (dsd_rc2_test_alloc_fail_after()). */
+static CryptoContext*
+retevis_rc2_context_alloc(void) {
+#ifdef DSD_NEO_TEST_HOOKS
+    if (g_rc2_test_alloc_fail_after == 0) {
+        g_rc2_test_alloc_fail_after = -1;
+        return NULL;
+    }
+    if (g_rc2_test_alloc_fail_after > 0) {
+        g_rc2_test_alloc_fail_after--;
+    }
+#endif
+    return (CryptoContext*)malloc(sizeof(CryptoContext));
+}
+
 /* Key creation for Retevis AP */
 void
 retevis_rc2_context_release(dsd_state* state) {
@@ -315,7 +342,7 @@ retevis_rc2_keystream_creation(dsd_state* state, const char* input, int show_key
 
     // Store context in DSD state
     retevis_rc2_context_release(state);
-    state->rc2_context = malloc(sizeof(CryptoContext));
+    state->rc2_context = retevis_rc2_context_alloc();
     if (state->rc2_context == NULL) {
         DSD_DIAG_FPRINTF(stderr, "DMR RETEVIS AP (RC2) key allocation failed\n");
         DSD_SECURE_ZERO(&rc2_ctx, sizeof(rc2_ctx));
