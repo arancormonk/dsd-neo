@@ -5145,8 +5145,14 @@ suite runs under this compiler.
   (`dmr_flco_publish_kirisun_clear()`, `test_dmr_hold_kirisun_clear_lc_reaches_the_call()`). No
   other unread shape's privacy bit is read, so its LC drops only a forced fallback. From then on the hysteresis runs as before.
 
-  Decided limit (issue #1036): Hytera Over the Air Encryption ciphers the signalling a call's identity rides in, so its
-  voice LC header, embedded LC and terminator fail their check and the call is published with no identity. A
+  Decided limit (issue #1036): Hytera Over the Air Encryption ciphers the signalling a call's identity rides in, so
+  without `--dmr-hytera-ota-key` its voice LC header, embedded LC and terminator normally fail their check and the call
+  is published with no identity (a voice LC header or terminator whose clear reading happens to pass the RS(12,9)
+  check with its one-symbol correction, about 1 in 5,500, is read as clear; an embedded LC publishes a voice user's
+  identity only when its BPTC(128,77) FEC decodes and its 5-bit checksum passes, which an encrypted one rarely does,
+  although an FEC-clean one whose checksum failed still reaches the slot's live service options; a followed grant can
+  name the call). With the key, stage 1 below decrypts the header and terminator; it does not decrypt the embedded LC,
+  which is read as above. A
   ciphertext header that reads as a voice user with the privacy bit set can still mute the call on a slot that is not
   held, under the existing classifier and audio settings. The classifier is unchanged until a capture shows how those
   calls' header bits read. The frontends show such a call while its voice is fresh, as "DMR call" with "identity not
@@ -14632,6 +14638,12 @@ Build files: `src/io/CMakeLists.txt` (defines radio/audio/control subtargets)
   HURDLE block encryption it runs on, ported from the pinned TETRA_crypto `taa1.c` / `hurdle.c` (Apache-2.0, see
   THIRD_PARTY.md) byte by byte: upstream reads words through byte pointers and picks a bit order by host byte order, so
   it is not compiled. `TETRA_CRYPTO` pins both directions to upstream's vectors.
+- `hytera_ota.c` / `<dsd-neo/crypto/hytera_ota.h>` is Hytera OTA Encrypt on a 96-bit DMR signalling burst
+  (`dsd_hytera_ota_decrypt96()` / `_encrypt96()`, `dsd_hytera_ota_schedule_init()`), derived from dsd-fme (ISC, see
+  THIRD_PARTY.md): a stateless function of the 16-octet key and the burst, with an RC4 of its own that wipes its
+  permutation; the schedule and every key-bearing buffer are wiped before return. The decrypted burst carries its own
+  standard check, the only evidence the key was right. `HYTERA_OTA` pins the schedules and the published known-key
+  vectors of both public test keys.
 - `backup_seal.c` / `<dsd-neo/crypto/backup_seal.h>` seal and open passphrase-protected backups (scrypt + AES-256-GCM,
   issue #580). The 64-byte header is the GCM AAD. Seal and open both accept only log2(N) 14..17, r 8 and p 1..4, so an
   untrusted file cannot demand more scrypt memory than that. `dsd_backup_check_header()` judges a header from its first
@@ -16575,6 +16587,23 @@ Private per-protocol modules worth knowing about:
   with or without `-F`). Decided limit: the decoder is iterative, correct-or-reject; a RAS burst with more than 4
   errors, or one of the few-error patterns it carries beyond 4, is a failure. Tests: `DMR_RAS_SIGNATURE`,
   `DMR_DBURST_PROFILE`, `DMR_EVENT_CRC`, `DECODE_IQ_DMR_T3_RAS_CC`, `DECODE_IQ_DMR_T3_RAS_CC_KEYED`.
+- Hytera OTA Encrypt, stage 1 (`dmr_dburst.c`, `dmr_dburst_try_hytera_ota()`; key `--dmr-hytera-ota-key`). The key is
+  session material in `dsd_state::dmr_hytera_ota_key` / `_present`, beside the TETRA air keys and outside every UI
+  snapshot copy range (static-asserted in `ui_snapshot.c`); `dsd_key_set_dmr_ota()` is its only writer, and
+  `dsd_key_state_secure_wipe()` wipes it. Key sets, scan rows, global key replacement and `--no-decryption-keys` never
+  touch it; `dsd_runtime_bootstrap()` clears it at its start and on every return that starts no session. Without a key
+  the burst path pays two flag tests: the key's presence, before any other work, and the status line's ` (OTA)` tag.
+  With one, a voice LC header (0x01) or terminator (0x02) whose BPTC decoded with R 0 and whose every clear reading
+  failed (the RS check with its one-symbol correction; for a header also the Hytera Enhanced checksum `dmr_flco()`
+  reads) is decrypted into storage of its own and adopted only when the result passes the exact RS(12,9) syndrome
+  (`CheckFullLinkControlCrc()`): octets, bits and check fields together, `crc_correct` set before
+  `crc_original_validity` is saved, the status line tagged ` (OTA)`. From there it is an ordinary checked LC. A RAS
+  candidate (R != 0) and every other burst type are never decrypted; PI, CSBK, data headers, the embedded LC and SB/RC
+  are not decrypted (stages 2 and 3): they reach their readers as received. A wrong key passes the 24-bit check for
+  about one word in 2^24, deterministically. `--dmr-debug-burst` / `-Q` beside `-Z`'s decrypted payload is known
+  plaintext (docs/cli.md). Tests: `DMR_HYTERA_OTA`, `DMR_DBURST_PROFILE`, `DMR_DATA_HEADER_AIR` (cold start),
+  `ENGINE_HYTERA_OTA_SYNC_LOSS`, `DMR_SYNTH_HYTERA_OTA_*`, `CORE_KEY_SET`, `CORE_KEY_DIRECT`, `RUNTIME_CLI_PARSE`,
+  `UI_QT_DIAGNOSTICS_LOG`, `APP_CONTROL_SNAPSHOT_EVENT_HISTORY`.
 - RAS keyed check (`src/protocol/dmr/dmr_ras_mac.{c,h}`). The check a RAS system puts in place of the standard one,
   under the one default access key Capacity Max systems have been seen to use (`DMR_RAS_MAC_DEFAULT_KEY`; where it
   comes from, and whether every Capacity Max system or any other RAS system uses it, is not known). The key's top

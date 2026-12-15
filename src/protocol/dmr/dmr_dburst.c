@@ -25,6 +25,7 @@
 #include <dsd-neo/core/opts.h>
 #include <dsd-neo/core/state.h>
 #include <dsd-neo/core/synctype_ids.h>
+#include <dsd-neo/crypto/hytera_ota.h>
 #include <dsd-neo/fec/bptc.h>
 #include <dsd-neo/platform/file_compat.h>
 #include <dsd-neo/protocol/dmr/dmr.h>
@@ -40,6 +41,7 @@
 #include "dmr_air_slot.h"
 #include "dmr_crc_provenance.h"
 #include "dmr_dburst_profile.h"
+#include "dmr_hytera.h"
 #include "dmr_r34_internal.h"
 #include "dmr_ras_mac.h"
 #include "dmr_slot_reset.h"
@@ -85,7 +87,8 @@ typedef struct {
     uint8_t ras_announce;   // this signature made -F the advice for the carrier (RAS confirmed, a burst unverified)
     uint8_t ras_row_strict; // ...with -F configured on and the scan row on air setting strict CRC itself
     uint32_t crc_original_validity;
-    uint8_t crc_flags; // DSD_CRC_* bits for this burst, set once its CRC and RAS verdicts are final
+    uint8_t crc_flags;  // DSD_CRC_* bits for this burst, set once its CRC and RAS verdicts are final
+    uint8_t hytera_ota; // its payload was decrypted with the session's Hytera OTA key (dmr_dburst_try_hytera_ota())
 
     uint32_t crcmask;
     uint8_t crclen;
@@ -441,6 +444,43 @@ dmr_dburst_decode_ras_candidate(dmr_data_burst_ctx* ctx) {
                                    ctx->bptc_reserved_bits, distance, ctx->crc_correct != 0);
 }
 
+/* A voice LC header the Hytera Enhanced handler reads in clear: FID 0x68, FLCO 0x02 and its vendor checksum over
+   octets 0..7 in octet 8 (dmr_flco_handle_irrecoverable_hytera_enhanced()). */
+static int
+dmr_dburst_hytera_enhanced_header(const dmr_data_burst_ctx* ctx) {
+    const uint8_t* b = ctx->bptc_data_bytes;
+    return ctx->databurst == 0x01 && b[1] == 0x68U && (b[0] & 0x3FU) == 0x02U && dmr_hytera_checksum(b, 8U) == b[8];
+}
+
+/* Hytera OTA Encrypt (stage 1: voice LC headers and terminators). Called only with a key loaded. A candidate is a voice
+   LC header or terminator whose BPTC decoded (no irrecoverable error, R 0) and whose every clear reading failed: the RS
+   check with its one-symbol correction, and for a header the Hytera Enhanced checksum. Its 12 octets are decrypted into
+   storage of their own and adopted only when the result passes the exact RS(12,9) syndrome (no correction): octets and
+   check fields together, as a checked burst. Otherwise the burst goes on as received. A RAS candidate (R != 0)
+   is never one, nor is any other burst type. */
+static void
+dmr_dburst_try_hytera_ota(dmr_data_burst_ctx* ctx) {
+    if ((ctx->databurst != 0x01 && ctx->databurst != 0x02) || ctx->irrecoverable_errors != 0U
+        || ctx->bptc_reserved_bits != 0U || ctx->crc_correct != 0U || dmr_dburst_hytera_enhanced_header(ctx)) {
+        return;
+    }
+    uint8_t candidate[12];
+    if (dsd_hytera_ota_decrypt96(ctx->state->dmr_hytera_ota_key, ctx->databurst, ctx->bptc_data_bytes, candidate) != 0
+        || CheckFullLinkControlCrc(candidate, ctx->crcmask) == 0U) {
+        DSD_SECURE_ZERO(candidate, sizeof candidate);
+        return;
+    }
+    // Octets only: dmr_dburst_copy_bptc_outputs() unpacks all twelve into the bits the dispatch reads.
+    DSD_MEMCPY(ctx->bptc_data_bytes, candidate, sizeof candidate);
+    DSD_SECURE_ZERO(candidate, sizeof candidate);
+    ctx->crc_extracted = ((((uint32_t)ctx->bptc_data_bytes[9] << 16) | ((uint32_t)ctx->bptc_data_bytes[10] << 8)
+                           | (uint32_t)ctx->bptc_data_bytes[11])
+                          ^ ctx->crcmask);
+    ctx->crc_computed = ctx->crc_extracted;
+    ctx->crc_correct = 1;
+    ctx->hytera_ota = 1;
+}
+
 static void
 dmr_dburst_handle_bptc(dmr_data_burst_ctx* ctx) {
     ctx->crc_computed = 0;
@@ -449,6 +489,10 @@ dmr_dburst_handle_bptc(dmr_data_burst_ctx* ctx) {
     BPTCDeInterleaveDMRData(ctx->info, ctx->bptc_deinterleaved);
     ctx->irrecoverable_errors = BPTC_196x96_Extract_Data(ctx->bptc_deinterleaved, ctx->bptc_data_bits, ctx->r);
     dmr_dburst_check_bptc_payload(ctx);
+    // Without a key this load and branch, and the status tag's flag test, are all OTA Encrypt costs.
+    if (ctx->state->dmr_hytera_ota_key_present != 0U) {
+        dmr_dburst_try_hytera_ota(ctx);
+    }
 
     // Only bursts with R != 0 whose check failed pay for the codeword distance that gates a RAS signature.
     if (ctx->bptc_reserved_bits != 0 && ctx->crc_correct == 0
@@ -1068,6 +1112,21 @@ dmr_dburst_dispatch_in_scope(dmr_data_burst_ctx* ctx) {
     state->event_crc_invalid[ctx->slot] = saved_crc_invalid;
 }
 
+/* -Z: the PDU's octets as dispatched (an idle burst has none). */
+static void
+dmr_dburst_print_payload(const dmr_data_burst_ctx* ctx) {
+    if (ctx->opts->payload != 1 || ctx->databurst == 0x09) {
+        return;
+    }
+    DSD_FPRINTF(stderr, "\n");
+    DSD_FPRINTF(stderr, "%s", KCYN);
+    DSD_FPRINTF(stderr, " DMR PDU Payload ");
+    for (uint32_t i = 0; i < ctx->pdu_len; i++) {
+        DSD_FPRINTF(stderr, "[%02X]", ctx->dmr_pdu[i]);
+    }
+    DSD_FPRINTF(stderr, "%s", KNRM);
+}
+
 static void
 dmr_dburst_finalize_status(dmr_data_burst_ctx* ctx) {
     if (ctx->is_ras == 1) {
@@ -1078,6 +1137,10 @@ dmr_dburst_finalize_status(dmr_data_burst_ctx* ctx) {
         DSD_FPRINTF(stderr, "%s", KRED);
         DSD_FPRINTF(stderr, " (FEC ERR)");
         DSD_FPRINTF(stderr, "%s", KNRM);
+    }
+
+    if (ctx->hytera_ota) {
+        DSD_FPRINTF(stderr, " (OTA)");
     }
 
     if (ctx->is_ras == 1) {
@@ -1096,15 +1159,7 @@ dmr_dburst_finalize_status(dmr_data_burst_ctx* ctx) {
         DSD_FPRINTF(stderr, "%s", KNRM);
     }
 
-    if (ctx->opts->payload == 1 && ctx->databurst != 0x09) {
-        DSD_FPRINTF(stderr, "\n");
-        DSD_FPRINTF(stderr, "%s", KCYN);
-        DSD_FPRINTF(stderr, " DMR PDU Payload ");
-        for (uint32_t i = 0; i < ctx->pdu_len; i++) {
-            DSD_FPRINTF(stderr, "[%02X]", ctx->dmr_pdu[i]);
-        }
-        DSD_FPRINTF(stderr, "%s", KNRM);
-    }
+    dmr_dburst_print_payload(ctx);
 }
 
 /* 0 when the burst goes no further: an off-code block dropped (its status printed) ahead of the sequence check and the

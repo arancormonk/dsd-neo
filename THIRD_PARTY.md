@@ -107,6 +107,11 @@ not a finding that every component is cleared for redistribution.
 - **OP25/GNU Radio/Yair Linn-derived DSP and protocol snippets** (`src/dsp/costas.cpp`, `src/dsp/ted.cpp`,
   `src/protocol/p25/phase2/p25p2_frame.c`, `src/protocol/p25/p25_crc.c`) - source comments identify OP25, GNU Radio,
   KA1RBI, Free Software Foundation, and Yair Linn provenance for selected algorithms/tables.
+- **Hytera OTA Encrypt cipher** (`src/crypto/hytera_ota.c`) - derived from dsd-fme (revision `8c212464c5ca`,
+  `src/crypt-rc4.c`: `hytera_ota_keystream_setup()`, `hytera_ota_decrypt_bptc_96()`, `rsr_rot()`), which follows Hytera
+  patent CN106789903B. ISC (Copyright (C) 2010 DSD Author; the full notice is kept in the file) with the changes under
+  GPL-3.0-or-later. Its tests use the known-key vectors published in dsd-fme issue #373 and the ciphertexts of
+  dsd-fme's `hytera_ota_unit_testing()`, under public test keys.
 - **Miscellaneous embedded provenance** (`src/core/util/dsd_misc.c`, `src/io/control/dsd_rigctl.c`,
   `src/protocol/ysf/ysf.c`) - source comments identify OP25, libM17, NedSimao/FilteringLibrary, gqrx-scanner, DSDcc,
   gr-ysf, and Munaut-derived code or ideas.

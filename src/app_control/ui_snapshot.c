@@ -346,6 +346,23 @@ _Static_assert(offsetof(dsd_state, rx_id) >= offsetof(dsd_state, vertex_ks_count
 _Static_assert(offsetof(dsd_state, rx_id_trunk_tune_pending) >= UI_SNAPSHOT_FIELD_END(ui_msg),
                "rx_id_trunk_tune_pending must stay outside every snapshot copy range");
 
+/* The Hytera OTA key and its presence flag are session key material no frontend renders: outside every range
+ * ui_snapshot_copy_render_state() copies, so no snapshot holds either. */
+#define UI_SNAPSHOT_OUTSIDE(field, first, last)                                                                        \
+    (UI_SNAPSHOT_FIELD_END(field) <= offsetof(dsd_state, first)                                                        \
+     || offsetof(dsd_state, field) >= UI_SNAPSHOT_FIELD_END(last))
+#define UI_SNAPSHOT_OUTSIDE_ALL(field)                                                                                 \
+    (UI_SNAPSHOT_OUTSIDE(field, dibit_buf, trunk_lcn_freq) && UI_SNAPSHOT_OUTSIDE(field, audio_out_idx, lastsample)    \
+     && UI_SNAPSHOT_OUTSIDE(field, err_str, optind) && UI_SNAPSHOT_OUTSIDE(field, config_autosave_enabled, last_dibit) \
+     && UI_SNAPSHOT_OUTSIDE(field, input_sample_buffer, directmode)                                                    \
+     && UI_SNAPSHOT_OUTSIDE(field, dmr_alias_format, DMRvcR)                                                           \
+     && UI_SNAPSHOT_OUTSIDE(field, octet_counter, p25_p2_audio_allowed)                                                \
+     && UI_SNAPSHOT_OUTSIDE(field, p25_p2_active_slot, dstar_gps)                                                      \
+     && UI_SNAPSHOT_OUTSIDE(field, m17_pbc_ct, straight_frame_step)                                                    \
+     && UI_SNAPSHOT_OUTSIDE(field, vertex_ks_count, ui_msg))
+_Static_assert(UI_SNAPSHOT_OUTSIDE_ALL(dmr_hytera_ota_key) && UI_SNAPSHOT_OUTSIDE_ALL(dmr_hytera_ota_key_present),
+               "the Hytera OTA key must stay outside every snapshot copy range");
+
 /* The embedded trunk_lcn_freq[] is a plain array copied by the byte ranges
  * above; the scan-list heap tail past it needs an explicit deep copy.
  * Runs after the range that carries lcn_freq_count/lcn_freq_roll so dst is
@@ -529,7 +546,8 @@ ui_snapshot_copy_render_state(dsd_state* dst, ui_snapshot_marks* marks, const ds
 }
 
 /* The key material the copied ranges carry: the scalar and AES keys (as dsd_key_state_secure_wipe() wipes them on the
- * live state, the keyring and the TETRA air keys aside, which no range copies), the talkgroup autoload's copies of them,
+ * live state, the keyring, the TETRA air keys and the Hytera OTA key aside, which no range copies), the talkgroup
+ * autoload's copies of them,
  * the CSI key, and the NXDN/dPMR working register (nxdn_payload_mi) unless it holds an IV received over the air
  * (nxdn_iv_on_air): a scrambled call loads it from the key (R) and runs the scrambler on from there. */
 static void

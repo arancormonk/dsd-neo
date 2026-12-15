@@ -3009,8 +3009,8 @@ producerErrorLinesDoNotCarryKeys() {
 static void
 everyKeyOptionFormIsDropped() {
     const QStringList shortOptions = {"1", "2", "!", "@", "5", "9", "A", "S", "H", "R", "b"};
-    const QStringList longOptions = {"--dmr-baofeng-pc5",   "--dmr-csi-ee72", "--tetra-key",   "--m17-aes-key",
-                                     "--m17-scrambler-key", "--api-token",    "--rdio-api-key"};
+    const QStringList longOptions = {"--dmr-baofeng-pc5",   "--dmr-csi-ee72", "--tetra-key",    "--m17-aes-key",
+                                     "--m17-scrambler-key", "--api-token",    "--rdio-api-key", "--dmr-hytera-ota-key"};
     const QString first = QStringLiteral("1A2B");
     const QString second = QStringLiteral("3C4D");
     // String-valued options (API credentials) take any text, so their values need not look like keys.

@@ -24,7 +24,7 @@ Friendly, practical overview of the `dsd-neo` command line. This covers what you
   `--api-token-file <path>` (one line of 1..255 bytes; a file that cannot be read is an error). See
   [docs/api.md](api.md).
 - M17 encode: `-fZ -M M17:CAN:SRC:DST[:RATE[:VOX]]`, `-fP`, `-fB`
-- Keys: `-b`, `-H '<hex...>'`, `-R`, `-1`, `-2`, `-! '<hex...>'`, `-@ '<hex...>'`, `-5 '<hex...>'`, `-9`, `-A`, `-S bits:hex[:offset[:step]]`, `-k keys.csv`, `-K keys_hex.csv`, `--dmr-baofeng-pc5 <hex>`, `--dmr-csi-ee72 <hex>`, `--dmr-vertex-ks-csv <file>`, `--dmr-tg-key-csv <file>`, `--dmr-force-algid <hex>`, `--tetra-key mcc,mnc,<hex>[,teaN]`, `--tetra-key mcc,mnc,<hex>,la=N,cc=N,carrier=N`, `--show-keys`, `-4`, `-0`, `-3`
+- Keys: `-b`, `-H '<hex...>'`, `-R`, `-1`, `-2`, `-! '<hex...>'`, `-@ '<hex...>'`, `-5 '<hex...>'`, `-9`, `-A`, `-S bits:hex[:offset[:step]]`, `-k keys.csv`, `-K keys_hex.csv`, `--dmr-baofeng-pc5 <hex>`, `--dmr-csi-ee72 <hex>`, `--dmr-hytera-ota-key <hex>`, `--dmr-vertex-ks-csv <file>`, `--dmr-tg-key-csv <file>`, `--dmr-force-algid <hex>`, `--tetra-key mcc,mnc,<hex>[,teaN]`, `--tetra-key mcc,mnc,<hex>,la=N,cc=N,carrier=N`, `--show-keys`, `-4`, `-0`, `-3`
 - Tools: `--calc-lcn file`, `--calc-cc-freq 451.2375`, `--calc-cc-lcn 50`, `--calc-step 12500`, `--calc-start-lcn 1`, `--auto-ppm`, `--auto-ppm-snr 6`, `--rtltcp-autotune`, `--rdio-mode off|dirwatch|api|both`
 
 ## Quick Start
@@ -456,6 +456,9 @@ Notes:
   for sync. Chunk boundaries are arbitrary and symbol thresholds may still be uncalibrated, so the bytes are
   best-effort and not aligned to burst boundaries. Expect noise hex on an idle channel.
 - The options write to stderr only. They do not imply `-Q`, `-Z`, symbol capture, or payload file logging.
+- With `--dmr-hytera-ota-key`, a burst's dump (here or in `-Q`) beside `-Z`'s decrypted payload of the same burst is
+  known plaintext: one such pair gives that word's keystream, which also decrypts any other word with the same
+  check field, and many pairs give the key's fixed masks and rotations. Keep such logs as private as the key.
 
 Windows console runs:
 
@@ -973,7 +976,8 @@ does.
   port outside 1-65535, or a second, different port for an index is an error; repeating the same pair is not. Config
   key: `mode.dmr_udp_comp_ports` (comma-separated, e.g. `"97=4005,98=4007"`); the first CLI entry replaces the config
   list.
-- `-Q <file>` Write structured DSP or M17 stream data to `./DSP/<file>`
+- `-Q <file>` Write structured DSP or M17 stream data to `./DSP/<file>`. With `--dmr-hytera-ota-key` and `-Z`, the
+  DMR bursts written here are known plaintext beside the decrypted payloads (see DMR Burst Debugging).
 - `-q` Reverse mute: mute clear audio, play encrypted audio, whether or not a loaded key decrypts it. It applies to
   the protocols whose encryption the decoder classifies: DMR, P25 (encrypted P25 without a key plays only while
   encrypted calls are followed), NXDN, dPMR and X2-TDMA, in both output formats. YSF, D-STAR and ProVoice are not
@@ -3996,6 +4000,25 @@ Out-of-range decimal keys are rejected without changing the installed key.
 - TYT Enhanced Privacy AES‑128: `-5 '<16 hex digits> <16 hex digits>'` (two words, one quoted argument)
 - Baofeng AP PC5 key override (hex): `--dmr-baofeng-pc5 <hex>` (32 or 64 hex chars)
 - Connect Systems EE72 key override (hex): `--dmr-csi-ee72 <hex>` (18 hex chars)
+- Hytera OTA Encrypt key (hex): `--dmr-hytera-ota-key <hex>` (32 hex digits, an optional `0x`, spaces ignored; also
+  `--dmr-hytera-ota-key=<hex>`; the last one given wins, and any invalid one stops the start; an all-zero key is a key).
+  A Hytera system with OTA Encrypt encrypts its DMR signalling, not its voice: without the key, its voice LC headers and
+  terminators normally fail their check and calls show no talkgroup or source (a rare encrypted word whose clear reading
+  passes is read as clear, and a followed grant can still name a call). With it, a voice LC header or terminator whose
+  BPTC decoded with no irrecoverable error and no reserved bit set, and whose clear reading failed every check, is
+  decrypted and used only when the result passes the exact RS(12,9) check (no correction), and is tagged ` (OTA)`. A
+  burst whose BPTC did not decode is never decrypted. A clear reading that passes, a Kenwood or XPT LC or a
+  checksum-valid Hytera Enhanced header included, is kept as it is. A decrypted voice LC header is an ordinary checked
+  LC: when it is an unprotected voice user's, its talkgroup, source and privacy bit are published as a clear header's
+  would be, so Basic Privacy voice (`-b`) decrypts as on a clear system; a protected or non-voice LC publishes no
+  voice-call identity (the diagnostics that LC prints anyway, such as an XPT call alert's target and source, still
+  print). PI headers, CSBKs, data headers, the embedded LC and SB/RC are not decrypted (they are read as received, which
+  under OTA Encrypt normally fails their checks), so RC4/AES voice under OTA Encrypt gets no MI from its PI header: with
+  its voice key loaded, DMRA voice can still be decrypted once late entry has collected the MI from the voice bursts;
+  other RC4/AES voice cannot be decrypted. A burst with BPTC reserved bits set (RAS) is never decrypted. The check is 24
+  bits: a wrong key passes it for about one encrypted word in 2^24, always the same words. The key is session material,
+  separate from the decryption keys: `--no-decryption-keys`, key files, scan rows and key replacement leave it alone; it
+  is never printed (`--show-keys` included), not saved in the config, and not set from the INI file.
 - Vertex ALG `0x07` key->keystream map CSV: `--dmr-vertex-ks-csv <file>` (`key_hex,bits:hex[:offset[:step]]`)
 - TETRA air interface cipher key: `--tetra-key mcc,mnc,<20 hex digits>[,tea1|tea2|tea3]` loads the 80-bit cipher key
   of one network: the SCK of a security class 2 cell or the CCK of a class 3 cell, never a derived encryption cipher

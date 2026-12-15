@@ -16,11 +16,13 @@
 #include <dsd-neo/core/state.h>
 #include <dsd-neo/core/state_fwd.h>
 #include <dsd-neo/core/synctype_ids.h>
+#include <dsd-neo/crypto/hytera_ota.h>
 #include <dsd-neo/fec/bptc.h>
 #include <dsd-neo/platform/file_compat.h>
 #include <dsd-neo/protocol/dmr/dmr.h>
 #include <dsd-neo/protocol/dmr/dmr_utils_api.h>
 #include <dsd-neo/protocol/dmr/r34_viterbi.h>
+#include <dsd-neo/runtime/frame_sync_hooks.h>
 #include <dsd-neo/runtime/scan_mode.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -29,6 +31,7 @@
 #include "dmr_abs_params.h"
 #include "dmr_crc_provenance.h"
 #include "dmr_dburst_profile.h"
+#include "dmr_hytera.h"
 #include "dmr_r34_internal.h"
 #include "dmr_ras_mac.h"
 #include "dsd-neo/core/safe_api.h"
@@ -72,6 +75,10 @@ static int g_r34_soft_metric;
 static uint8_t g_r34_soft_bytes[18];
 static uint8_t g_r34_hard_bytes[18];
 static dmr_r34_candidate g_r34_candidates[4];
+static uint32_t g_lc_check;    // what the ComputeAndCorrectFullLinkControlCrc() stub returns
+static uint32_t g_exact_check; // what the CheckFullLinkControlCrc() stub returns
+static int g_hota_calls;       // dsd_hytera_ota_decrypt96() calls
+static int g_evidence_calls;
 
 static void
 reset_handler_counters(void) {
@@ -113,6 +120,10 @@ reset_handler_counters(void) {
     DSD_MEMSET(g_r34_soft_bytes, 0, sizeof(g_r34_soft_bytes));
     DSD_MEMSET(g_r34_hard_bytes, 0, sizeof(g_r34_hard_bytes));
     DSD_MEMSET(g_r34_candidates, 0, sizeof(g_r34_candidates));
+    g_lc_check = 1U;
+    g_exact_check = 0U;
+    g_hota_calls = 0;
+    g_evidence_calls = 0;
 }
 
 uint16_t
@@ -145,7 +156,21 @@ ComputeAndCorrectFullLinkControlCrc(uint8_t* bytes, uint32_t* computed, uint32_t
     if (computed != NULL) {
         *computed = 0;
     }
-    return 1;
+    return g_lc_check;
+}
+
+/* The Hytera OTA decryption entry: counted; its candidate is all zero, which the CheckFullLinkControlCrc() stub judges
+   as g_exact_check says. */
+int
+// NOLINTNEXTLINE(misc-use-internal-linkage)
+dsd_hytera_ota_decrypt96(const uint8_t key[DSD_HYTERA_OTA_KEY_BYTES], uint8_t data_type, const uint8_t in[12],
+                         uint8_t out[12]) {
+    (void)key;
+    (void)data_type;
+    (void)in;
+    g_hota_calls++;
+    DSD_MEMSET(out, 0, 12U);
+    return 0;
 }
 
 /* The syndrome-only check a voice LC with its reserved bits set gets: the stub parity never checks. */
@@ -154,7 +179,7 @@ uint32_t
 CheckFullLinkControlCrc(const uint8_t* bytes, uint32_t mask) {
     (void)bytes;
     (void)mask;
-    return 0;
+    return g_exact_check;
 }
 
 void
@@ -1239,9 +1264,155 @@ test_usbd_direction(void) {
     return rc;
 }
 
+static void
+count_content_evidence(dsd_state* state, int level, uint32_t hold_ms) {
+    (void)state;
+    (void)level;
+    (void)hold_ms;
+    g_evidence_calls++;
+}
+
+/* What a burst left: the decryption calls, the LC dispatch and its verdict, the TDMA carrier and the scan activity
+   evidence (the -Y content count and the quiet-check hook, with the setting on). */
+typedef struct {
+    int hota_calls;
+    int flco_calls;
+    uint32_t flco_crc_correct;
+    uint8_t tdma;
+    uint32_t content_seq;
+    int evidence;
+    char subtype[16];
+} burst_outcome;
+
+/* The 12 octets @p b sent as data type @p type through the handler, with or without a Hytera OTA key, the RS
+   correction stub answering @p lc_check and the exact check stub @p exact_check. */
+static burst_outcome
+send_octets(uint8_t type, const uint8_t b[12], int key_loaded, uint32_t lc_check, uint32_t exact_check) {
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(*opts));
+    dsd_state* state = (dsd_state*)calloc(1, sizeof(*state));
+    burst_outcome d;
+    DSD_MEMSET(&d, 0, sizeof d);
+    if (opts == NULL || state == NULL) {
+        free(opts);
+        free(state);
+        d.hota_calls = -1;
+        return d;
+    }
+    uint8_t info[196];
+    prepare_handler_state(opts, state, info, type, 0U, 1U, 0);
+    opts->scan_skip_silent = 1;
+    state->dmr_hytera_ota_key_present = (uint8_t)key_loaded;
+    dsd_unpack_bytes_to_bits(b, 12U, g_bptc_bits, sizeof g_bptc_bits, 12U);
+    g_lc_check = lc_check;
+    g_exact_check = exact_check;
+    const dsd_frame_sync_hooks hooks = {.content_evidence = count_content_evidence};
+    dsd_frame_sync_hooks_set(&hooks);
+    dmr_data_burst_handler_origin(opts, state, info, type, NULL, DMR_BURST_ORIGIN_BS);
+    dsd_frame_sync_hooks_set(NULL);
+    d.hota_calls = g_hota_calls;
+    d.flco_calls = g_flco_calls;
+    d.flco_crc_correct = g_flco_last_crc_correct;
+    d.tdma = state->tdma_carrier;
+    d.content_seq = state->scan_y_content_seq;
+    d.evidence = g_evidence_calls;
+    DSD_SNPRINTF(d.subtype, sizeof d.subtype, "%s", state->fsubtype);
+    free(opts);
+    free(state);
+    return d;
+}
+
+static int
+same_outcome(const burst_outcome* a, const burst_outcome* b) {
+    return a->flco_calls == b->flco_calls && a->flco_crc_correct == b->flco_crc_correct && a->tdma == b->tdma
+           && a->content_seq == b->content_seq && a->evidence == b->evidence && strcmp(a->subtype, b->subtype) == 0;
+}
+
+/* Only a voice LC header or terminator whose every clear reading failed is a decryption candidate. None is attempted
+   for a clear LC whose RS check (or one-symbol correction) passed, for a header the Hytera Enhanced handler reads by its
+   vendor checksum (ALG octet 0x42: PF 0, FLCO 0x02; FID 0x68), or for any other burst type, key or not. The same header
+   with its vendor checksum corrupted is one, with a key only, and so is one with a valid checksum but another FID or
+   another FLCO. A terminator has no vendor reading, so the same Enhanced
+   word is one; its candidate fails the exact check and the burst dispatches as without a key: verdict, TDMA carrier
+   and scan evidence, which a checked LC does count (the positive control). A failed clear reading whose candidate
+   passes the exact check is adopted as a checked LC, with the same verdict, carrier and evidence. */
+static int
+test_hytera_ota_candidates(void) {
+    int rc = 0;
+    uint8_t enh[12] = {0x42, 0x68, 0x05, 0x12, 0x34, 0x56, 0x78, 0x9A, 0x00, 0x11, 0x22, 0x33};
+    enh[8] = dmr_hytera_checksum(enh, 8U);
+    static const uint8_t other[12] = {0x5A, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A, 0x0B};
+
+    const burst_outcome header_none = send_octets(0x01U, enh, 0, 0U, 0U);
+    const burst_outcome header_key = send_octets(0x01U, enh, 1, 0U, 0U);
+    rc |= expect_u8("ota-enhanced-header-no-key-calls", (uint8_t)header_none.hota_calls, 0U);
+    rc |= expect_u8("ota-enhanced-header-key-calls", (uint8_t)header_key.hota_calls, 0U);
+    rc |= expect_u8("ota-enhanced-header-dispatch", (uint8_t)same_outcome(&header_none, &header_key), 1U);
+    rc |= expect_u8("ota-enhanced-header-flco", (uint8_t)header_key.flco_calls, 1U);
+
+    uint8_t enh_bad[12];
+    DSD_MEMCPY(enh_bad, enh, sizeof enh_bad);
+    enh_bad[8] ^= 0x01U;
+    rc |= expect_u8("ota-enhanced-bad-checksum-no-key-calls",
+                    (uint8_t)send_octets(0x01U, enh_bad, 0, 0U, 0U).hota_calls, 0U);
+    rc |= expect_u8("ota-enhanced-bad-checksum-key-calls", (uint8_t)send_octets(0x01U, enh_bad, 1, 0U, 0U).hota_calls,
+                    1U);
+    /* A valid vendor checksum is not enough: another FID, or another FLCO, makes it a candidate again. */
+    uint8_t enh_fid[12];
+    uint8_t enh_flco[12];
+    DSD_MEMCPY(enh_fid, enh, sizeof enh_fid);
+    DSD_MEMCPY(enh_flco, enh, sizeof enh_flco);
+    enh_fid[1] = 0x10U;
+    enh_fid[8] = dmr_hytera_checksum(enh_fid, 8U);
+    enh_flco[0] = 0x40U;
+    enh_flco[8] = dmr_hytera_checksum(enh_flco, 8U);
+    rc |= expect_u8("ota-enhanced-other-fid-key-calls", (uint8_t)send_octets(0x01U, enh_fid, 1, 0U, 0U).hota_calls, 1U);
+    rc |=
+        expect_u8("ota-enhanced-other-flco-key-calls", (uint8_t)send_octets(0x01U, enh_flco, 1, 0U, 0U).hota_calls, 1U);
+
+    const burst_outcome term_none = send_octets(0x02U, enh, 0, 0U, 0U);
+    const burst_outcome term_key = send_octets(0x02U, enh, 1, 0U, 0U);
+    rc |= expect_u8("ota-terminator-no-key-calls", (uint8_t)term_none.hota_calls, 0U);
+    rc |= expect_u8("ota-terminator-key-calls", (uint8_t)term_key.hota_calls, 1U);
+    rc |= expect_u8("ota-terminator-failed-candidate-dispatch", (uint8_t)same_outcome(&term_none, &term_key), 1U);
+    rc |= expect_u32("ota-terminator-verdict", term_key.flco_crc_correct, 0U);
+    rc |= expect_u8("ota-terminator-failed-candidate-no-evidence", (uint8_t)(term_key.content_seq + term_key.tdma), 0U);
+
+    for (uint8_t type = 0x01U; type <= 0x02U; type++) {
+        const burst_outcome checked = send_octets(type, other, 1, 1U, 0U);
+        rc |= expect_u8("ota-clear-rs-pass-calls", (uint8_t)checked.hota_calls, 0U);
+        rc |= expect_u32("ota-clear-rs-pass-verdict", checked.flco_crc_correct, 1U);
+        rc |= expect_u8("ota-clear-rs-pass-tdma", checked.tdma, 1U);
+        rc |= expect_u32("ota-clear-rs-pass-content", checked.content_seq, 1U);
+        rc |= expect_u8("ota-clear-rs-pass-hook", (uint8_t)checked.evidence, 1U);
+    }
+
+    for (uint8_t type = 0x01U; type <= 0x02U; type++) {
+        const burst_outcome adopted = send_octets(type, other, 1, 0U, 1U);
+        rc |= expect_u8("ota-adopted-calls", (uint8_t)adopted.hota_calls, 1U);
+        rc |= expect_u8("ota-adopted-flco", (uint8_t)adopted.flco_calls, 1U);
+        rc |= expect_u32("ota-adopted-verdict", adopted.flco_crc_correct, 1U);
+        rc |= expect_u8("ota-adopted-tdma", adopted.tdma, 1U);
+        rc |= expect_u32("ota-adopted-content", adopted.content_seq, 1U);
+        rc |= expect_u8("ota-adopted-hook", (uint8_t)adopted.evidence, 1U);
+        const burst_outcome unkeyed = send_octets(type, other, 0, 0U, 1U);
+        rc |= expect_u8("ota-unkeyed-calls", (uint8_t)unkeyed.hota_calls, 0U);
+        rc |= expect_u32("ota-unkeyed-verdict", unkeyed.flco_crc_correct, 0U);
+        rc |=
+            expect_u8("ota-unkeyed-no-evidence", (uint8_t)(unkeyed.content_seq + unkeyed.tdma + unkeyed.evidence), 0U);
+    }
+
+    static const uint8_t out_of_scope[] = {0x00U, 0x03U, 0x04U, 0x06U, 0x0BU};
+    for (size_t i = 0; i < sizeof out_of_scope; i++) {
+        const burst_outcome o = send_octets(out_of_scope[i], other, 1, 0U, 0U);
+        rc |= expect_u8("ota-out-of-scope-type-calls", (uint8_t)o.hota_calls, 0U);
+    }
+    return rc;
+}
+
 int
 main(void) {
     int rc = 0;
+    rc |= test_hytera_ota_candidates();
     rc |= test_profile_contracts();
     rc |= test_handler_dispatch_paths();
     rc |= test_handler_additional_dispatch_paths();
