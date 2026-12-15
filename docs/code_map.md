@@ -2230,7 +2230,8 @@ Tests: `tests/engine/test_engine_trunk_scan.c` (`ENGINE_TRUNK_SCAN`) and
       byte after leading colour sequences is a newline;
     - a **continuation** (`LOG_INFO_CONT`, every plain `DSD_FPRINTF(stderr, ...)`, `dsd_unicode_fput_scalar()` on
       stderr) is written as it is;
-    - a **prefix** (`LOG_INFO_PREFIX`) is written as it is and leaves PREFIX, so the next diagnostic continues it.
+    - a **prefix** (`LOG_INFO_PREFIX`) is written as it is and, when it holds text, leaves PREFIX, so the next
+      diagnostic continues it (a prefix of colour sequences alone leaves the line as it was).
     `dsd_console_vfprintf()` formats outside the lock (a stack buffer under 1 KiB, else one allocation of the exact
     size and a second format that must give the same length; a failed allocation drops the print, state kept), then
     under the lock writes the separator and the message with one `fwrite()` each and counts what was accepted: a
@@ -2243,8 +2244,9 @@ Tests: `tests/engine/test_engine_trunk_scan.c` (`ENGINE_TRUNK_SCAN`) and
     while the terminal UI runs; the terminal gets back its state, and a failed restore is retried at the next close)
     and the test captures (`dsd_test_capture_stderr_*`, `dsd_test_quiet_stderr_*`) use it. A startup prompt's answer
     (`src/runtime/bootstrap/answer_line.h`, `dsd_bootstrap_answer_done()`) closes the line only when the read took
-    the newline and stdin and stderr are the same terminal with echo on (`ttyname()` and `termios` `ECHO`; Windows:
-    both console handles, `ENABLE_ECHO_INPUT`). Audited deliberate fragments: 21 continuations (`m17.c` data type,
+    the newline and stdin and stderr are the same terminal and it echoes the newline (one terminal by its device:
+    Linux `TIOCGDEV`, which sees through `/dev/tty`, else the device numbers, the name as the last resort; `termios`
+    `ECHO`, or `ICANON` with `ECHONL`; Windows: both console handles, `ENABLE_ECHO_INPUT`). Audited deliberate fragments: 21 continuations (`m17.c` data type,
     ENC, CAN, signature, RS, META, IV and its bytes, LSF reasons; `dsd_import.c` key segments; the retune
     ` (Center Frequency ...)` half in `rtl_sdr_fm.cpp`) and 3 prefixes (`-F`'s `NOTICE: ` + `KYEL` / `KNRM` in
     `args.c`; `Hashed ` in `dsd_import.c`, a separate log record continued by the key line, or on the statistics path

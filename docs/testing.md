@@ -2972,8 +2972,10 @@ A diagnostic never starts on the end of a half-printed stderr line, and every ot
 - `tests/runtime/bench_console_line.c` (`dsd-neo_bench_console_line`, opt-in, built as `docs/dsp-benchmarking.md`
   describes) times `DSD_FPRINTF(stderr, ...)` and `LOG_INFO()` into the null device or a file (`--sink`): `-Z`
   fragments, short lines, logger lines, 1023-, 1024- and 2048-byte prints and four threads printing fragments, as CPU
-  and elapsed time per print and throughput, with the file's byte count checked against what the prints returned. It
-  builds on trees with and without the line state, so one run of each compares them.
+  and elapsed time per print and throughput (process CPU: `clock()`, `GetProcessTimes()` on Windows), with the file's
+  byte count (opened `"wb"`, sized with `dsd_fstat()`) checked against what the prints returned; a failed print, flush
+  or stream, or a count that does not match, makes it exit 1, and its counts are parsed strictly. It builds on trees
+  with and without the line state, so one run of each compares them.
 
 ### Digital voice chain checks (issue #653)
 
