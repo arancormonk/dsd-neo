@@ -3144,10 +3144,18 @@ suite runs under this compiler.
   frame rewrites), never from a member outside a frame or after it; a parsed X2-TDMA identifier. Evidence-only and
   verdict-only changes move the record's revision but not the call's activity time (`updated_m`, which scan holds read:
   `call_state_crypto_observation_differs()`). Display reads
-  `dsd_call_snapshot_key_id()` (no key ID for a P25 0x80 tuple) and `dsd_call_snapshot_algorithm()` (the algorithm in
-  use, forced or inferred included; none for 0 or P25 0x80): the app-control slot view (`dsd_app_slot_call::kid_known`,
-  `shown_kid`, `alg_known`, beside the raw `kid`/`algid` the API keeps), the Qt models (`call_key_view.h`) and the
-  terminal slot and NXDN lines. `dsd_call_snapshot::vendor_key` (with `vendor_key_epoch`) is the last update's verdict
+  `dsd_call_snapshot_key_id()` (no key ID for a P25 0x80 tuple) and `dsd_call_snapshot_shown_algorithm()` (issue #1063:
+  the ALG ID the evidence naming that key ID named, where it names one, so a key ID never shows beside another cipher's
+  working ALG ID; else `dsd_call_snapshot_algorithm()`, the algorithm in use, forced or inferred included; none for 0 or
+  P25 0x80): the app-control slot view (`dsd_app_slot_call::kid_known`, `shown_kid`, `alg_known`, `shown_alg`, beside
+  the raw `kid`/`algid` the API keeps), the Qt call card (`slot_enc_text()`), the Android notification, and the
+  terminal slot and NXDN lines, whose cipher name follows the shown ALG ID while the MI stays with the working one
+  (`ui_slot_view::mi_algid`). The Qt key sheet's key algorithm (`CallKeyView::keyAlgorithm`) follows the same rule; its
+  "algorithm in use", key choice and availability read the working ALG ID. The record's working ALG ID changes only
+  when a checked LC or PI publishes it (DMR), so a late-entry SB identifier or a checked Hytera Enhanced LC naming a new
+  pair is shown through its evidence at once. Decided limit: the DMR voice path's `--dmr-force-algid` install, the
+  key-inferred ALG ID and the Kirisun SB's 0x35 name no evidence, so until the call's next checked LC the call shows no
+  algorithm (Android: "Encrypted" alone). `dsd_call_snapshot::vendor_key` (with `vendor_key_epoch`) is the last update's verdict
   that a vendor key decrypts the call (DMR `dmr_flco_publish_crypto()` while `dmr_flco_kenwood_descrambled()`: the -9
   Kenwood scrambler key), applied on carried updates too and retired by any other DMR publication or evidence note; a
   note that retires it sets `crypto_reevaluate`, so availability waits until the call's next crypto update or key choice
@@ -9712,9 +9720,10 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
   14 fields per slot (state, name, tg_text, src_text, tg_id, enc, algid, kid, elapsed_ms, emergency, priority, kind,
   tg_label, protocol_label; issue #773 added the last three so the notification headlines a private call and a call no
   party named as the Qt hero does, `SlotCall.headline` in `DecoderStatus.kt`). On an encrypted line the record's
-  `algid` and `kid` are what a display may show (issue #995): `algid` the algorithm in use (`alg_known`: a received,
-  forced or inferred ALG ID; 0 where none is), `kid` the key ID the call's own messages named (`shown_kid`, a named 0
-  included) or -1 where none did, each independent of the other; every other line carries `algid` 0 and `kid` 0, and
+  `algid` and `kid` are what a display may show (issues #995, #1063): `algid` the shown algorithm (`alg_known`,
+  `shown_alg`: the one the message naming the key ID named, else the algorithm in use, a received, forced or inferred
+  ALG ID; 0 where none is), `kid` the key ID the call's own messages named (`shown_kid`, a named 0 included) or -1
+  where none did; every other line carries `algid` 0 and `kid` 0, and
   the struct keeps the raw working values for the API. `SlotCall.shownAlg` /
   `shownKid` render them independently (`DecoderService.cryptoParts()`). Text
   fields have control characters replaced with spaces, and a record that does not fit is dropped (0), never truncated.
@@ -9750,7 +9759,7 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
   screen policy (see "Android screen modes" under Build Targets). Tests: `APP_CONTROL_NOTIFICATION_STATUS` (the v4 field
   order, the pair before any audio and after a note, the unsigned stamp, the reset, only `encode()` arming, the kind,
   labels and protocol of private and identity-less calls, the expiry boundaries, a followed channel holding no expired
-  lead, hangtime publications, the copy's elapsed time, the evidenced key ID and the algorithm in use, and expiry
+  lead, hangtime publications, the copy's elapsed time, the evidenced key ID beside the algorithm its message named, else the algorithm in use, and expiry
   under concurrent readers), and `ANDROID_DECODER_STATUS_JVM`, which parses the same
   golden v4 record, rejects v3, and pins the headline rules.
 - Build files: `src/app_control/CMakeLists.txt`

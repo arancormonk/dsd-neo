@@ -4071,7 +4071,8 @@ test_canonical_p25_slot_and_recent_activity(void) {
     assert_capture_contains("TGT: [    1201]");
     assert_capture_contains("SRC: [       0]");
     assert_capture_contains("ALG: 0x84 KEY ID: 0x2468 MI: 0x1122334455667788");
-    // A pending reset clears the live algorithm; the key ID the call named still shows, with no MI.
+    // A pending reset clears the live algorithm; the key ID the call named still shows, beside the algorithm the tuple
+    // naming it named (issue #1063), with no MI: the MI goes with the working algorithm.
     crypto.algid = 0U;
     crypto.kid = 0U;
     crypto.received = 0U;
@@ -4081,8 +4082,8 @@ test_canonical_p25_slot_and_recent_activity(void) {
     DSD_MEMSET(&flags, 0, sizeof(flags));
     ui_render_slot_header_line(state, &slot, &flags);
     ui_render_slot_vxtra_line(&no_opts, state, &slot, &flags);
-    assert_capture_contains("KEY ID: 0x2468");
-    assert(strstr(g_printw_capture, "ALG:") == NULL && strstr(g_printw_capture, "MI:") == NULL);
+    assert_capture_contains("ALG: 0x84 KEY ID: 0x2468");
+    assert(strstr(g_printw_capture, "MI:") == NULL);
     // The same call returned to clear (a forced-clear restart): its retained key ID is no longer shown.
     crypto.classification = DSD_CALL_CRYPTO_CLEAR;
     assert(dsd_call_state_update_crypto(state, 0U, DSD_SYNC_P25P2_POS, &crypto) == 1);
@@ -5629,7 +5630,8 @@ test_withheld_call_names_no_placeholder_key_id(void) {
     assert(slot.payload_algid == 0x21);
     dsd_state_ext_free_all(&state);
 
-    // A vendor LC named the key ID of an admitted call whose classification is not known yet: shown, with no algorithm.
+    // A vendor LC named the key ID of an admitted call whose classification is not known yet: shown, beside the
+    // algorithm it named (issue #1063).
     DSD_MEMSET(&state, 0, sizeof(state));
     static dsd_opts open_opts;
     DSD_MEMSET(&open_opts, 0, sizeof(open_opts));
@@ -5643,8 +5645,7 @@ test_withheld_call_names_no_placeholder_key_id(void) {
     slot = ui_build_slot_view(&open_opts, &state, 0);
     reset_printw_capture();
     ui_render_slot_p25_dmr_alg_details(&slot, 0);
-    assert_capture_contains("KEY ID: 0x34");
-    assert(strstr(g_printw_capture, "ALG:") == NULL);
+    assert_capture_contains("ALG: 0x02 KEY ID: 0x34");
     dsd_state_ext_free_all(&state);
 }
 

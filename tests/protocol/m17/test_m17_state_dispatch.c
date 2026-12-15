@@ -677,6 +677,31 @@ publish_m17_voice_lsf(dsd_opts* opts, dsd_state* state, uint8_t encryption_type,
     return m17_finalize_lsf_crc(opts, state, lsf_packed, crc);
 }
 
+/* An encrypted LSF's subtype is the scrambler length or the AES key size (M17 spec, LSF TYPE: encryption subtype), never
+   a key ID: a display shows the encryption type as the call's algorithm and no key ID, for every subtype (issue #1063:
+   "KID 0001" for subtype 1). */
+static int
+test_lsf_subtype_names_no_key_id(void) {
+    dsd_opts* opts = &g_opts;
+    dsd_state* state = &g_state;
+    int err = 0;
+    for (uint8_t subtype = 0U; subtype <= 2U; subtype++) {
+        DSD_MEMSET(opts, 0, sizeof(*opts));
+        DSD_MEMSET(state, 0, sizeof(*state));
+        dsd_call_snapshot call;
+        err |= expect_int("AES LSF accepted", publish_m17_voice_lsf(opts, state, 2U, subtype), 0);
+        err |= expect_int("AES LSF publishes call", get_m17_call(state, &call), 1);
+        err |= expect_u8("AES LSF working key id is the subtype", (uint8_t)call.kid, subtype);
+        uint16_t kid = 0xBEEFU;
+        err |= expect_int("AES LSF subtype names no key ID", dsd_call_snapshot_key_id(&call, &kid), 0);
+        uint8_t alg = 0U;
+        err |= expect_int("AES LSF shows an algorithm", dsd_call_snapshot_shown_algorithm(&call, &alg), 1);
+        err |= expect_u8("AES LSF algorithm is its encryption type", alg, 2U);
+        dsd_state_ext_free_all(state);
+    }
+    return err;
+}
+
 static int
 test_lsf_crypto_availability_matches_payload_validation(void) {
     dsd_opts* opts = &g_opts;
@@ -7961,6 +7986,7 @@ main(void) {
     err |= test_embedded_lich_rejects_invalid_counter_and_gates_bad_lsf_crc();
     err |= test_rf_lsf_crc_policy_preserves_relaxed_decode();
     err |= test_lsf_crypto_availability_matches_payload_validation();
+    err |= test_lsf_subtype_names_no_key_id();
     err |= test_lsf_application_stores_state_and_keeps_signature();
     err |= test_rebuilt_lsf_is_strong_evidence();
     err |= test_relaxed_lsf_keeps_checked_fields();

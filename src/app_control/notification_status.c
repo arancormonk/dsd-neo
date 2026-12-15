@@ -517,13 +517,14 @@ dsd_app_notification_encode(char* out, size_t out_size) {
 
         /* v4 (issue #773) added kind, tg_label and protocol_label after priority: the notification words a private
            call by its other party and a call no party named by its protocol, as the Qt hero does. */
-        /* The algorithm and key ID as a display may show them (issue #995): on an encrypted line, algid 0 where it
-           names no algorithm and kid -1 where no message of the call named a key ID (a genuinely named 0 stays 0);
-           other lines carry 0 and 0, as before. The raw working values stay in the record for the API. */
+        /* The algorithm and key ID as a display may show them (issues #995, #1063): on an encrypted line, algid 0 where
+           it names no algorithm, else the one the message naming the key ID named or the algorithm in use, and kid -1
+           where no message of the call named a key ID (a genuinely named 0 stays 0); other lines carry 0 and 0, as
+           before. The raw working values stay in the record for the API. */
         unsigned alg = 0U;
         long kid = 0L;
         if (call->enc != 0U) {
-            alg = call->alg_known != 0U ? (unsigned)call->algid : 0U;
+            alg = call->alg_known != 0U ? (unsigned)call->shown_alg : 0U;
             kid = call->kid_known != 0U ? (long)call->shown_kid : -1L;
         }
         const int added = DSD_SNPRINTF(scratch + used, sizeof(scratch) - (size_t)used,
