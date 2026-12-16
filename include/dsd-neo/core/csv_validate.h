@@ -83,8 +83,13 @@ int dsd_csv_inspect_channel_profiles(const char* path, void* context, dsd_csv_ch
 struct dsd_scan_option_baseline;
 int dsd_csv_inspect_channel_profiles_against(const char* path, const struct dsd_scan_option_baseline* baseline,
                                              void* context, dsd_csv_channel_profile_cb callback);
+/** Dry runs of the -k / -K loaders: they report counts and never refuse a file for its rows. */
 int dsd_csv_validate_key_file_dec(const char* path, dsd_csv_validation* out);
 int dsd_csv_validate_key_file_hex(const char* path, dsd_csv_validation* out);
+/** A -K (@p hex 1) or -k (@p hex 0) key file judged as the loaders take it: the dry run's counts in @p out, and -1 when
+ * the loaders refuse the file (it is unreadable, or has data rows none of which loads), else 0. A header-only file is
+ * admitted. Every frontend that admits a key file asks this. */
+int dsd_csv_admit_key_file(const char* path, int hex, dsd_csv_validation* out);
 /** Strict, atomic Vertex key to keystream validation. */
 int dsd_csv_validate_vertex_file(const char* path, dsd_csv_validation* out);
 int dsd_csv_validate_p25_bandplan_file(const char* path, dsd_csv_validation* out);

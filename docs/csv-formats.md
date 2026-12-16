@@ -70,8 +70,13 @@ indistinguishable — nothing stops one site's map being picked for another. A g
 source ID list (`id,name`) are not distinguishable by content either; the library validates against the kind you
 picked, so select **Radio IDs** for a source ID list.
 
+A decimal or hex key file with rows none of which loads is not taken (it is "not a valid" key file), as a new file or
+as the update of one the library holds, which then keeps its old copy; a header-only key file is taken, with no rows.
+
 Programmatic validation uses the same dry-run parser: `dsd_csv_validate_*` in `<dsd-neo/core/csv_validate.h>` reports
-accepted/skipped/total row counts without touching live decoder state.
+accepted/skipped/total row counts without touching live decoder state. The key file validators keep reporting the
+counts of a file with no usable row; `dsd_csv_admit_key_file()` judges a key file as the loaders take it, refusing one
+with data rows none of which loads.
 
 ### Generated imports
 
@@ -1331,6 +1336,9 @@ Notes:
   number is skipped and changes no key (`5,,70` is skipped; it does not load `70` as key 5). The import names the
   row and column (`Key file '<path>' row 3: column 2 is empty; row skipped.`), never the value.
 - Extra columns after `value` are ignored (notes).
+- A file with data rows none of which loads is refused whole (`Key file '<path>' has no usable row; no key was
+  changed.`): `-k` stops the start, a live import or a scan row's key file fails, and the keys already loaded stay.
+  A file with only its header loads nothing and is not an error. A file with some good rows loads those.
 - A DMR call with no ALG ID (Basic Privacy, Hytera) takes the key its talkgroup's row names, for that call only: a
   call whose talkgroup has no row takes no other talkgroup's key, on either slot; it keys from a `-b` key if one is set
   and still loaded, else it is muted.
@@ -1370,6 +1378,8 @@ Notes:
   no room in the keyring for its values. A skipped row changes no key; the import names the row and column, never the
   value.
 - Extra columns beyond these (the sixth on) are ignored (notes).
+- As with `-k`, a file with data rows none of which loads is refused whole and changes no key; a header-only file
+  loads nothing and is not an error.
 - A channel-map row (`keys_hex_csv`) or trunk-scan target (`keys_hex_csv`) can name a file in this format to
   override the global keyring on that row or target; see the Channel Map and Trunk Scan Target sections above.
 

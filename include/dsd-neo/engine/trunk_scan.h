@@ -242,6 +242,10 @@ int dsd_trunk_scan_check_target_lists(const dsd_trunk_scan_target_list* lists, c
 /** Shared lexical splitter for target import/relocation. Modifies line in place. */
 int dsd_trunk_scan_split_csv_fields(char* line, char** fields, size_t max_fields, size_t* out_count);
 
+/** Ends one physical line of a target CSV where the loader ends it: at its first CR or LF, so an embedded CR ends the
+ * row and nothing after it on that line is read. Anything that reads a target CSV as the loader does uses it. */
+void dsd_trunk_scan_csv_line_end(char* line);
+
 int dsd_engine_trunk_scan_init(dsd_opts* opts, dsd_state* state, char* err, size_t err_sz);
 /**
  * @brief Detach the coordinator and put back the session's configured trunking and gain.

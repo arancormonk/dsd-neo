@@ -10,8 +10,10 @@
 #include <dsd-neo/runtime/scan_options.h>
 #include <errno.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include "../../src/app_control/trunk_scan_document_internal.h"
+#include "../test_support/test_env.h"
 #include "../test_support/test_support.h"
 #include "dsd-neo/core/safe_api.h"
 #include "dsd-neo/platform/file_compat.h"
@@ -429,6 +431,155 @@ test_bundle_checks_each_file_once(void) {
     assert(dsd_test_remove_temp_dir(dir, files) == 0);
 }
 
+/* --- Issue #1037 S6: a key companion with rows none of which loads --- */
+
+/* A target's dec or hex key companion whose data rows are all refused fails the bundle, as the target's key load would;
+ * a header-only one passes, and so does a file with one usable row. */
+static void
+test_key_companion_without_usable_row(void) {
+    static const struct {
+        const char* column;
+        const char* keys;
+        int ok;
+    } cases[] = {
+        {"keys_hex_csv", "id,value\n1A,,1111222233334444\n1B,AA,,BB\n", 0},
+        {"keys_dec_csv", "id,value\n5,,70\n", 0},
+        {"keys_hex_csv", "id,value\n", 1},
+        {"keys_dec_csv", "id,value\n5,,70\n6,80\n", 1},
+    };
+
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        char dir[DSD_TEST_PATH_MAX];
+        assert(dsd_test_mkdtemp(dir, sizeof dir, "trunk-scan-keys-"));
+        write_file_in(dir, "keys.csv", cases[i].keys);
+        char body[512];
+        DSD_SNPRINTF(body, sizeof body,
+                     "id,type,frequency_hz,chan_csv,dwell_ms,activity_hold_ms,notes,%s\n"
+                     "Mall,dmr-conventional,464125000,,500,,,keys.csv\n",
+                     cases[i].column);
+        write_file_in(dir, "targets.csv", body);
+        char path[DSD_TEST_PATH_MAX];
+        DSD_SNPRINTF(path, sizeof path, "%s/targets.csv", dir);
+        int count = 0;
+        char err[256] = {0};
+        const int rc = dsd_app_trunk_scan_validate_bundle(path, &count, NULL, err, sizeof err);
+        if (cases[i].ok) {
+            assert(rc == 0 && count == 1);
+        } else {
+            assert(rc != 0 && count == 0 && strstr(err, cases[i].column) != NULL);
+        }
+        const char* const files[] = {"keys.csv", "targets.csv", NULL};
+        assert(dsd_test_remove_temp_dir(dir, files) == 0);
+    }
+}
+
+/* The companion a bundle admits is the file the engine loads: relative to the document as expanded (`${NAME}`), never to
+ * the working directory, which the unexpanded text would name. Each case puts a good key file on one side and a refused
+ * one on the other. */
+static void
+test_key_companion_beside_the_expanded_document(void) {
+    static const char k_var[] = "DSD_NEO_TEST_SCAN_DOC";
+    static const char k_good[] = "id,value\n6,80\n";
+    static const char k_refused[] = "id,value\n5,,70\n";
+    assert(getenv(k_var) == NULL);
+    char outer[DSD_TEST_PATH_MAX];
+    assert(dsd_test_mkdtemp(outer, sizeof outer, "trunk-scan-env-"));
+    char nested[DSD_TEST_PATH_MAX];
+    DSD_SNPRINTF(nested, sizeof nested, "%s/nested", outer);
+    assert(dsd_mkdir(nested, 0700) == 0);
+    write_file_in(nested, "targets.csv",
+                  "id,type,frequency_hz,chan_csv,dwell_ms,activity_hold_ms,notes,keys_dec_csv\n"
+                  "Mall,dmr-conventional,464125000,,500,,,keys.csv\n");
+    char document[DSD_TEST_PATH_MAX];
+    DSD_SNPRINTF(document, sizeof document, "%s/targets.csv", nested);
+    assert(dsd_test_setenv(k_var, document, 1) == 0);
+    dsd_test_temp_cwd cwd;
+    assert(dsd_test_temp_cwd_enter(&cwd, "trunk-scan-env-cwd-") == 0);
+
+    /* The engine reads the document's companion beside it. */
+    dsd_trunk_scan_target_list list;
+    DSD_MEMSET(&list, 0, sizeof list);
+    char err[256] = {0};
+    char want[DSD_TEST_PATH_MAX];
+    DSD_SNPRINTF(want, sizeof want, "%s/keys.csv", nested);
+    assert(dsd_trunk_scan_load_targets_csv("${DSD_NEO_TEST_SCAN_DOC}", NULL, &list, err, sizeof err) == 0);
+    assert(list.count == 1U && strcmp(list.targets[0].keys_dec_csv, want) == 0);
+    dsd_trunk_scan_target_list_reset(&list);
+
+    for (int beside_good = 0; beside_good < 2; beside_good++) {
+        write_file_in(nested, "keys.csv", beside_good ? k_good : k_refused);
+        write_file_in(cwd.dir, "keys.csv", beside_good ? k_refused : k_good);
+        int count = 0;
+        err[0] = '\0';
+        const int rc = dsd_app_trunk_scan_validate_bundle("${DSD_NEO_TEST_SCAN_DOC}", &count, NULL, err, sizeof err);
+        if (beside_good) {
+            assert(rc == 0 && count == 1);
+        } else {
+            assert(rc != 0 && count == 0 && strstr(err, "keys_dec_csv") != NULL);
+        }
+    }
+
+    assert(remove("keys.csv") == 0);
+    assert(dsd_test_temp_cwd_leave(&cwd) == 0);
+    assert(dsd_test_unsetenv(k_var) == 0);
+    const char* const nested_files[] = {"keys.csv", "targets.csv", NULL};
+    assert(dsd_test_remove_temp_dir(nested, nested_files) == 0);
+    const char* const none[] = {NULL};
+    assert(dsd_test_remove_temp_dir(outer, none) == 0);
+}
+
+/* A target CSV line ends at its first CR, as the engine reads it: a key column the header names before an embedded CR
+ * is a key column, and a key path before one in a row is the path, so the bundle admits the companion the engine loads
+ * and refuses the one it refuses. */
+static void
+test_key_companion_before_an_embedded_cr(void) {
+    static const struct {
+        const char* header_tail;
+        const char* row_tail;
+        const char* keys;
+        int ok;
+    } cases[] = {
+        {",keys_dec_csv\rNote", "keys.csv", "id,value\n5,,70\n", 0},
+        {",keys_dec_csv\rNote", "keys.csv", "id,value\n6,80\n", 1},
+        {",keys_dec_csv", "keys.csv\rspare", "id,value\n6,80\n", 1},
+        {",keys_dec_csv", "keys.csv\rspare", "id,value\n5,,70\n", 0},
+    };
+
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        char dir[DSD_TEST_PATH_MAX];
+        assert(dsd_test_mkdtemp(dir, sizeof dir, "trunk-scan-cr-"));
+        write_file_in(dir, "keys.csv", cases[i].keys);
+        char body[512];
+        DSD_SNPRINTF(body, sizeof body,
+                     "id,type,frequency_hz,chan_csv,dwell_ms,activity_hold_ms,notes%s\n"
+                     "Mall,dmr-conventional,464125000,,500,,,%s\n",
+                     cases[i].header_tail, cases[i].row_tail);
+        write_file_in(dir, "targets.csv", body);
+        char path[DSD_TEST_PATH_MAX];
+        DSD_SNPRINTF(path, sizeof path, "%s/targets.csv", dir);
+
+        /* What the engine reads: the key column, naming keys.csv beside the list. */
+        dsd_trunk_scan_target_list list;
+        DSD_MEMSET(&list, 0, sizeof list);
+        char err[256] = {0};
+        char want[DSD_TEST_PATH_MAX];
+        DSD_SNPRINTF(want, sizeof want, "%s/keys.csv", dir);
+        assert(dsd_trunk_scan_load_targets_csv(path, NULL, &list, err, sizeof err) == 0);
+        assert(list.count == 1U && strcmp(list.targets[0].keys_dec_csv, want) == 0);
+        dsd_trunk_scan_target_list_reset(&list);
+
+        int count = 0;
+        const int rc = dsd_app_trunk_scan_validate_bundle(path, &count, NULL, err, sizeof err);
+        if (cases[i].ok) {
+            assert(rc == 0 && count == 1);
+        } else {
+            assert(rc != 0 && count == 0 && strstr(err, "keys_dec_csv") != NULL);
+        }
+        const char* const files[] = {"keys.csv", "targets.csv", NULL};
+        assert(dsd_test_remove_temp_dir(dir, files) == 0);
+    }
+}
+
 /* --- Issue #637: options cells a spreadsheet quoted --- */
 
 typedef struct {
@@ -773,6 +924,9 @@ main(void) {
     test_trunk_scan_examples_validate();
     test_rewrite_write_failure();
     test_bundle_checks_each_file_once();
+    test_key_companion_without_usable_row();
+    test_key_companion_beside_the_expanded_document();
+    test_key_companion_before_an_embedded_cr();
     test_quoted_options_cells();
     test_bom_target_file_bundle();
     test_previews_note_unreachable_names();

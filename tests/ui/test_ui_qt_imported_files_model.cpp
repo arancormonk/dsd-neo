@@ -59,6 +59,7 @@
 #include <dsd-neo/core/state_fwd.h>
 #include <dsd-neo/crypto/backup_seal.h>
 #include <dsd-neo/platform/env.h>
+#include <dsd-neo/platform/file_compat.h>
 #include <dsd-neo/platform/sockets.h>
 #include <dsd-neo/runtime/scan_options.h>
 #include <initializer_list> // IWYU pragma: keep -- braced range-for lists require this header.
@@ -368,6 +369,19 @@ write_file(const QString& path, const QByteArray& contents) {
     }
     file.write(contents);
     return true;
+}
+
+/* A fixture file created owner-only, as the decoder's own files are. */
+bool
+write_private_file(const QString& path, const QByteArray& contents) {
+    FILE* fp = dsd_fopen_private(path.toUtf8().constData(), "wb");
+    if (fp == nullptr) {
+        return false;
+    }
+    const bool written = contents.isEmpty()
+                         || fwrite(contents.constData(), 1, static_cast<size_t>(contents.size()), fp)
+                                == static_cast<size_t>(contents.size());
+    return fclose(fp) == 0 && written;
 }
 
 QByteArray
@@ -1919,6 +1933,50 @@ test_replace_failures() {
     const QVariantMap replaced = importAndWait(model, repick, "repick.csv", "group", stored);
     expect("the replace succeeds once both can be written",
            replaced.value("ok").toBool() && indexedAccepted(stored) == 2 && read_file(stored) == read_file(repick));
+    model.remove(row);
+}
+
+/* Issue #1037 S6: a key file with data rows none of which loads is a file the decoder refuses, so the library does not
+   take it, as a new import or as the replacement of a key file it holds (the old bytes and counts stay). A header-only
+   key file is still taken, with no rows. */
+void
+test_key_file_without_usable_row() {
+    QDir(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation)).removeRecursively();
+    TestHost host;
+    dsd_qt::ImportedFilesModel model(&host);
+    QTemporaryDir source;
+    const QString good = source.filePath("keys.csv");
+    const QString holes = source.filePath("holes.csv");
+    const QString bad = source.filePath("bad.csv");
+    const QString header = source.filePath("header.csv");
+    const QByteArray kept("id,value\n1A,0123456789\n");
+    expect("unusable key fixtures",
+           write_private_file(good, kept) && write_private_file(holes, "id,value\n1A,,AA\n1B,BB,,CC\n")
+               && write_private_file(bad, "id,value\n5,,70\nxyz,70\n") && write_private_file(header, "id,value\n"));
+
+    int accepted = -1;
+    int skipped = -1;
+    expect("validate refuses a hex key file with no usable row",
+           !dsd_qt::ImportedFilesModel::validate(holes, "keysHex", &accepted, &skipped));
+    expect("validate refuses a decimal key file with no usable row",
+           !dsd_qt::ImportedFilesModel::validate(bad, "keysDec", &accepted, &skipped));
+    expect("validate takes a header-only key file",
+           dsd_qt::ImportedFilesModel::validate(header, "keysHex", &accepted, &skipped) && accepted == 0);
+
+    const QVariantMap refused = importAndWait(model, holes, "holes.csv", "keysHex");
+    expect("an import with no usable key row fails as a format error",
+           !refused.value("ok").toBool() && refused.value("error") == "format" && model.rowCount() == 0);
+    const QVariantMap empty = importAndWait(model, header, "header.csv", "keysDec");
+    expect("a header-only key file imports with no rows", empty.value("ok").toBool() && empty.value("accepted") == 0);
+    model.remove(model.rowForPath(empty.value("path").toString()));
+
+    const QString stored = importAndWait(model, good, "keys.csv", "keysHex").value("path").toString();
+    const int row = model.rowForPath(stored);
+    expect("a key file to replace", row >= 0 && model.get(row).value("accepted") == 1);
+    const QVariantMap replaced = importAndWait(model, holes, "holes.csv", "keysHex", stored);
+    expect("a replacement with no usable key row fails", !replaced.value("ok").toBool());
+    expect("the refused replacement keeps the old bytes and counts",
+           read_file(stored) == kept && model.get(row).value("accepted") == 1);
     model.remove(row);
 }
 
@@ -4731,6 +4789,7 @@ main(int argc, char** argv) {
     test_async_replace_stale();
     test_group_replace_busy();
     test_replace_failures();
+    test_key_file_without_usable_row();
     test_replace_double_failure();
     test_cancel_does_not_wait_for_the_copy();
     test_inspect_document();

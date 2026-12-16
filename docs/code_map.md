@@ -4060,9 +4060,20 @@ suite runs under this compiler.
   (`key_dec_row`, `key_hex_row`; validity apart from the key ID) and written to the keyring only when every cell it
   needs holds: an empty or malformed key ID or value, a `-K` hole (an empty value cell before a given one), or a `-K`
   key ID whose value slots fall outside the keyring skips the row and writes nothing; unused trailing value cells and
-  notes after them are fine. Outside the dry run a skipped row logs `Key file '<file>' row N: column C is empty`
-  (or `is not a decimal|hex number`, or `the key ID is out of range`), never a value. The mapping files refuse the
-  whole file on the first bad row, as before.
+  notes after them are fine. A skipped row counts into the statistics' `skipped` (an overlong or NUL line is counted
+  once, by `csv_data_row_ready()`), so a load's counts match the dry run's. A load (`key_import_mode`
+  `KEY_IMPORT_LOAD`) logs each skipped row as `Key file '<file>' row N: column C is empty` (or `is not a decimal|hex
+  number`, or `the key ID is out of range`), never a value, and an overlong or NUL line, whether or not its caller
+  counts statistics; the dry run (`KEY_IMPORT_DRY_RUN`) is quiet. The mapping files refuse the whole file on the
+  first bad row, as before. A `-k`/`-K` load (the CLI, the live import, `dsd_key_set_load_csv()` for scan rows,
+  targets and live defaults) refuses a file with data rows none of which was accepted (S6): it fails and, having
+  written nothing, keeps the keys loaded before. The mode decides this, not whether the caller passed statistics
+  (the key-set loader does). The dry run (the `dsd_csv_validate_key_file_*()` validators) keeps reporting counts;
+  every frontend admits a key file through `dsd_csv_admit_key_file()`, which refuses what the loaders refuse
+  (`ImportedFilesModel::validate()`, the trunk-scan bundle's companion check in `trunk_scan_document.cpp`, the Qt
+  decryption profile's attached key CSV). A manual Qt scan list is not admitted that way: its save checks the
+  target CSV's structure only, and a key file the decoder refuses is refused when the scan starts (limit, "Qt
+  scan-list start path"). A header-only file loads nothing and succeeds.
 - State extension slots (`<dsd-neo/core/state_ext.h>`): engine owns 0, 1, 3 and 7; core 2, 4, 5 and 8, and 13 and 14
   (taken from the io range): 13 is `DSD_STATE_EXT_CORE_VOICE_LEVEL`, the digital voice chain's per-slot speech AGC and
   the reception it runs for, the talkers both slots remember, and the DMR superframe mixer's one-channel limiter (issue
@@ -29485,6 +29496,13 @@ the single `sessionInitialized` recency handler. Every public `ScanListStarter` 
 companion lists with the app receiver once (`resolvedList()`/`resolvedLists()` over one `SessionArgPrefs` snapshot)
 before joins, CSV preparation, rate checks and argv; the scan builder appends the receiver's options after the app
 extras `appendScanOptions()` adds (see "Qt app receiver (issue #924)").
+
+Limit (issue #1037): a manual list's save (`validateAndStoreCsv()`, behind `validate()`, `validateSaved()` and
+`build()`) checks the generated target CSV's structure only (`dsd_app_trunk_scan_validate_targets_csv()`), not the
+files it names. A manual list whose key file the decoder refuses (a saved system's key CSV, or one a channel map
+names) is saved as it is and refused when the scan starts: the engine's target set-up loads each target's key files
+and channel map and refuses the start, naming the target. An imported list's companions are admitted at import
+(`dsd_app_trunk_scan_validate_bundle()`).
 
 A manual list refuses a saved system with Extra arguments, with one exception (issue #890): an analog system whose
 Extra arguments are exactly its own kind's width option (`--nfm-bandwidth-hz N` for `-fA`, `--am-bandwidth-hz N` for

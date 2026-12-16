@@ -527,11 +527,10 @@ validate_csv_kind(const QByteArray& local, const QString& type, dsd_csv_validati
     if (type == QLatin1String("group")) {
         return dsd_csv_validate_group_file(local.constData(), counts);
     }
-    if (type == QLatin1String("keysDec")) {
-        return dsd_csv_validate_key_file_dec(local.constData(), counts);
-    }
-    if (type == QLatin1String("keysHex")) {
-        return dsd_csv_validate_key_file_hex(local.constData(), counts);
+    // A key file with rows none of which loads is one the loader refuses (issue #1037 S6): it is not admitted, so a
+    // replacement keeps the file it would replace. A header-only key file is admitted, as before.
+    if (type == QLatin1String("keysDec") || type == QLatin1String("keysHex")) {
+        return dsd_csv_admit_key_file(local.constData(), type == QLatin1String("keysHex") ? 1 : 0, counts);
     }
     if (type == QLatin1String("vertexKeys")) {
         return dsd_csv_validate_vertex_file(local.constData(), counts);

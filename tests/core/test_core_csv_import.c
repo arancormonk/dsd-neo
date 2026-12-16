@@ -154,6 +154,26 @@ check_had_data(const char* path, const char* site) {
     return 1;
 }
 
+/* The path wiped @p site once for each of its @p rows, and every wipe cleared material: a row whose wipe is left out
+   (a multi-segment -K row beside a scalar one) shows, where check_had_data() would take the other row's wipe. */
+static int
+check_row_wipes(const char* path, const char* site, int rows) {
+    int wiped = 0;
+    int held = 0;
+    for (int j = 0; j < g_obs_count; j++) {
+        if (strcmp(g_obs[j].site, site) == 0) {
+            wiped++;
+            held += g_obs[j].had_data != 0;
+        }
+    }
+    if (wiped != rows || held != rows) {
+        DSD_FPRINTF(stderr, "FAIL %s: %s wiped %d times, %d holding material; want %d rows\n", path, site, wiped, held,
+                    rows);
+        return 1;
+    }
+    return 0;
+}
+
 /* Every wipe of @p site in the path cleared exactly @p want bytes, and there was one: the size the code asked for,
    checked even where the compiler cannot tell the object's extent (the heap Vertex map). */
 static int
@@ -418,7 +438,7 @@ record_key_log(dsd_neo_log_level_t level, const char* text, void* ctx) {
 
 /* #1037 control: a decimal key ID above 65535 is hashed, and "Hashed " leads the key line of an ordinary import (one
    stderr line, separate log records). A validation run (the key-set loader's statistics path) prints no key line, and
-   the next output continues "Hashed " as before. With and without --show-keys. */
+   the next output continues "Hashed " as before. A dry run prints nothing. With and without --show-keys. */
 static int
 test_hashed_key_id_lead_in_keeps_its_bytes(void) {
     static const char* const kKeyLine[2] = {"Key [51407] loaded: [redacted]", "Key [51407] [00254]"};
@@ -492,6 +512,25 @@ test_hashed_key_id_lead_in_keeps_its_bytes(void) {
             DSD_FPRINTF(stderr, "hashed key validation (show_keys %d): %d log records, %d accepted\n", show_keys,
                         g_key_log_record_count, (int)stats.accepted);
             failed = 1;
+        }
+
+        /* A dry run (the admission check frontends run, and the validator) prints nothing for the hashed row. */
+        for (int admit = 0; admit < 2; admit++) {
+            DSD_MEMSET(&stats, 0, sizeof stats);
+            g_key_log_record_count = 0;
+            g_key_log_recording = 1;
+            failed |= dsd_test_capture_stderr_begin(&cap, "keyhashdry") != 0;
+            failed |=
+                (admit ? dsd_csv_admit_key_file(tmpl, 0, &stats) : dsd_csv_validate_key_file_dec(tmpl, &stats)) != 0;
+            LOG_INFO("next\n");
+            (void)dsd_test_capture_stderr_end(&cap);
+            g_key_log_recording = 0;
+            failed |= dsd_test_capture_stderr_read(&cap, err, sizeof err) != 0;
+            if (strcmp(err, "next\n") != 0 || g_key_log_record_count != 1 || stats.accepted != 1) {
+                DSD_FPRINTF(stderr, "hashed key dry run (admit %d, show_keys %d): got \"%s\", %d log records\n", admit,
+                            show_keys, err, g_key_log_record_count);
+                failed = 1;
+            }
         }
         free(opts);
         free_test_state(state);
@@ -3648,8 +3687,13 @@ test_vertex_import_wipes(void) {
     return failed;
 }
 
+/* Every -k / -K row path: the staged row, its key line, the line buffer. */
+#define KEY_DEC_ROW_WIPES "key_import_dec_row:&row", "key_import_take_row:&line", "key_import_file:buffer"
+#define KEY_HEX_ROW_WIPES "key_import_hex_row:&row", "key_import_take_row:&line", "key_import_file:buffer"
+
 /* The -k and -K key lists: the parsed values, the key text (written only when keys are shown), the segment values and
-   the row. */
+   the row. Each row's staged row and key line are counted (check_row_wipes()), so the -K list's four-value row is
+   checked apart from its scalar row. */
 static int
 test_key_list_import_wipes(void) {
     char dec_path[512];
@@ -3672,45 +3716,68 @@ test_key_list_import_wipes(void) {
         }
         begin_wipe_path();
         failed |= fixture_check(csvKeyImportDecPath(dec_path, show_keys, state, NULL) == 0, "dec import");
-        failed |= check_wipes("dec import", WANT("key_import_dec_stats:&row", "key_import_dec_stats:buffer",
-                                                 "key_import_dec_stats:key_text"));
-        failed |= check_had_data("dec import", "key_import_dec_stats:&row");
+        failed |= check_wipes("dec import", WANT(KEY_DEC_ROW_WIPES, "key_import_announce:key_text"));
+        failed |= check_row_wipes("dec import", "key_import_dec_row:&row", 2);
+        failed |= check_row_wipes("dec import", "key_import_take_row:&line", 2);
         if (show_keys != 0) {
-            failed |= check_had_data("dec import", "key_import_dec_stats:key_text");
+            failed |= check_had_data("dec import", "key_import_announce:key_text");
         }
 
         begin_wipe_path();
         failed |= fixture_check(csvKeyImportHexPath(hex_path, show_keys, state, NULL) == 0, "hex import");
-        failed |=
-            check_wipes("hex import", WANT("key_import_hex_stats:&row", "key_import_hex_stats:buffer",
-                                           "key_import_hex_stats:key_text", "csv_key_import_hex_log_offsets:values",
-                                           "csv_key_import_hex_log_offsets:seg"));
-        failed |= check_had_data("hex import", "key_import_hex_stats:&row");
-        failed |= check_had_data("hex import", "csv_key_import_hex_log_offsets:values");
+        failed |= check_wipes("hex import",
+                              WANT(KEY_HEX_ROW_WIPES, "key_import_announce:key_text", "key_hex_log_segments:seg"));
+        failed |= check_row_wipes("hex import", "key_import_hex_row:&row", 2);
+        failed |= check_row_wipes("hex import", "key_import_take_row:&line", 2);
         if (show_keys != 0) {
-            failed |= check_had_data("hex import", "key_import_hex_stats:key_text");
-            failed |= check_had_data("hex import", "csv_key_import_hex_log_offsets:seg");
+            failed |= check_had_data("hex import", "key_import_announce:key_text");
+            failed |= check_had_data("hex import", "key_hex_log_segments:seg");
         }
         free_test_state(state);
     }
 
     dsd_state* state = (dsd_state*)calloc(1, sizeof(*state));
     if (state) {
+        /* A counted load: statistics, no key line. */
         dsd_csv_validation stats = {0};
         begin_wipe_path();
-        failed |= fixture_check(csvKeyImportDecPath(dec_path, 0, state, &stats) == 0, "dec dry run");
-        failed |= check_wipes("dec dry run", WANT("key_import_dec_stats:&row", "key_import_dec_stats:buffer"));
-        failed |= check_had_data("dec dry run", "key_import_dec_stats:&row");
+        failed |= fixture_check(csvKeyImportDecPath(dec_path, 0, state, &stats) == 0, "dec counted load");
+        failed |= check_wipes("dec counted load", WANT(KEY_DEC_ROW_WIPES));
+        failed |= check_row_wipes("dec counted load", "key_import_dec_row:&row", 2);
+        failed |= check_row_wipes("dec counted load", "key_import_take_row:&line", 2);
 
-        /* A row refused at its hole after value0 was staged: the staging is wiped all the same. */
+        /* The validators' dry run (KEY_IMPORT_DRY_RUN): every row path is wiped as in a load, the staged row and its
+           key line holding the material they were wiped of. */
+        dsd_csv_validation dry = {0};
+        begin_wipe_path();
+        failed |= fixture_check(dsd_csv_validate_key_file_dec(dec_path, &dry) == 0 && dry.accepted == 2, "dec dry run");
+        failed |= check_wipes("dec dry run", WANT(KEY_DEC_ROW_WIPES));
+        failed |= check_row_wipes("dec dry run", "key_import_dec_row:&row", 2);
+        failed |= check_row_wipes("dec dry run", "key_import_take_row:&line", 2);
+        DSD_MEMSET(&dry, 0, sizeof dry);
+        begin_wipe_path();
+        failed |= fixture_check(dsd_csv_validate_key_file_hex(hex_path, &dry) == 0 && dry.accepted == 2, "hex dry run");
+        failed |= check_wipes("hex dry run", WANT(KEY_HEX_ROW_WIPES));
+        failed |= check_row_wipes("hex dry run", "key_import_hex_row:&row", 2);
+        failed |= check_row_wipes("hex dry run", "key_import_take_row:&line", 2);
+
+        /* A row refused at its hole after value0 was staged: the staging is wiped all the same (and the file, with no
+           usable row, is refused). */
         char hole_path[512];
         if (write_wipe_fixture(hole_path, sizeof hole_path, "key id(hex),key value (hex)", "1A,0123456789ABCDEF,,BB\n")
             == 0) {
             begin_wipe_path();
-            failed |= fixture_check(csvKeyImportHexPath(hole_path, 0, state, NULL) == 0, "hex hole import");
-            failed |= check_wipes("hex hole import", WANT("key_import_hex_stats:&row", "key_import_hex_stats:buffer"));
-            failed |= check_had_data("hex hole import", "key_import_hex_stats:&row");
+            failed |= fixture_check(csvKeyImportHexPath(hole_path, 0, state, NULL) == -1, "hex hole import");
+            failed |= check_wipes("hex hole import", WANT(KEY_HEX_ROW_WIPES));
+            failed |= check_had_data("hex hole import", "key_import_hex_row:&row");
             failed |= fixture_check(state->rkey_array_loaded[0x1A] == 0U, "hex hole import stores nothing");
+            DSD_MEMSET(&dry, 0, sizeof dry);
+            begin_wipe_path();
+            failed |= fixture_check(dsd_csv_validate_key_file_hex(hole_path, &dry) == 0 && dry.accepted == 0U
+                                        && dry.skipped == 1U,
+                                    "hex hole dry run");
+            failed |= check_wipes("hex hole dry run", WANT(KEY_HEX_ROW_WIPES));
+            failed |= check_had_data("hex hole dry run", "key_import_hex_row:&row");
             (void)remove(hole_path);
         } else {
             failed = 1;
@@ -3937,6 +4004,167 @@ test_mapping_rows_by_position(void) {
     return failed;
 }
 
+/* A row a load refuses is counted as skipped, as the dry run counts it, and an overlong line once (it never reaches the
+   cell checks). Every load names the refused rows in the log, statistics or not -- the key-set loader that scan rows,
+   trunk-scan targets and live defaults use passes statistics -- while the dry run stays quiet. */
+static int
+test_key_load_counts_and_names_refused_rows(void) {
+    char overlong[1100];
+    DSD_MEMSET(overlong, 'x', sizeof overlong - 1U);
+    overlong[sizeof overlong - 1U] = '\0';
+    static const char* const kRowWarning = "row 2: column 2 is empty; row skipped.";
+    static const char* const kLineWarning = "row 3 is overlong or contains NUL; skipped.";
+    int failed = 0;
+    for (int hex = 0; hex < 2; hex++) {
+        char rows[1200];
+        DSD_SNPRINTF(rows, sizeof rows, "%s%s\n%s", hex ? "1A,,BB\n" : "5,,70\n", overlong, hex ? "2B,11\n" : "6,80\n");
+        char path[512];
+        dsd_state* state = (dsd_state*)calloc(1, sizeof(*state));
+        if (state == NULL || write_wipe_fixture(path, sizeof path, "key id,value", rows) != 0) {
+            free_test_state(state);
+            return 1;
+        }
+        char err[4096] = {0};
+        dsd_test_capture_stderr cap;
+        dsd_csv_validation loaded = {0U, 0U, 0U};
+        int ok = dsd_test_capture_stderr_begin(&cap, "keyloadstats") == 0;
+        ok &= (hex ? csvKeyImportHexPath(path, 0, state, &loaded) : csvKeyImportDecPath(path, 0, state, &loaded)) == 0;
+        (void)dsd_test_capture_stderr_end(&cap);
+        (void)dsd_test_capture_stderr_read(&cap, err, sizeof err);
+        ok &= loaded.accepted == 1U && loaded.skipped == 2U && loaded.total == 3U;
+        ok &= strstr(err, kRowWarning) != NULL && strstr(err, kLineWarning) != NULL;
+
+        dsd_csv_validation checked = {0U, 0U, 0U};
+        DSD_MEMSET(err, 0, sizeof err);
+        ok &= dsd_test_capture_stderr_begin(&cap, "keydryrun") == 0;
+        ok &=
+            (hex ? dsd_csv_validate_key_file_hex(path, &checked) : dsd_csv_validate_key_file_dec(path, &checked)) == 0;
+        (void)dsd_test_capture_stderr_end(&cap);
+        (void)dsd_test_capture_stderr_read(&cap, err, sizeof err);
+        ok &= checked.accepted == loaded.accepted && checked.skipped == loaded.skipped && checked.total == loaded.total;
+        ok &= err[0] == '\0';
+
+        dsd_key_set set;
+        DSD_MEMSET(&set, 0, sizeof set);
+        DSD_MEMSET(err, 0, sizeof err);
+        ok &= dsd_test_capture_stderr_begin(&cap, "keysetload") == 0;
+        ok &= dsd_key_set_load_csv(&set, hex ? path : NULL, hex ? NULL : path, 0) == 0;
+        (void)dsd_test_capture_stderr_end(&cap);
+        (void)dsd_test_capture_stderr_read(&cap, err, sizeof err);
+        ok &= strstr(err, kRowWarning) != NULL && strstr(err, kLineWarning) != NULL
+              && strstr(err, "Loaded 1 of 3 entries") != NULL;
+        dsd_key_set_free(&set);
+        if (!ok) {
+            DSD_FPRINTF(stderr, "FAIL: key load (hex %d) counts %u/%u/%u, dry run %u/%u/%u, stderr \"%s\"\n", hex,
+                        loaded.accepted, loaded.skipped, loaded.total, checked.accepted, checked.skipped, checked.total,
+                        err);
+            failed = 1;
+        }
+        (void)remove(path);
+        free_test_state(state);
+    }
+    return failed;
+}
+
+/* S6: a key file with data rows none of which loads is refused whole by every load (the CLI path, the Path form with
+   and without statistics, the key-set loader the scan rows and live defaults use) and changes no key; a dry run still
+   reports its counts, and a header-only file still loads nothing and succeeds. */
+static int
+test_key_file_without_usable_row_is_refused(void) {
+    static const struct {
+        int hex;
+        const char* rows;
+    } files[] = {
+        {1, "1A,,1111222233334444\n1A,AA,,BB\n"},
+        {0, "5,,70\n6,abc\n"},
+        {0, "xyz,70\n"},
+    };
+
+    int failed = 0;
+    for (size_t i = 0; i < sizeof files / sizeof files[0]; i++) {
+        char path[512];
+        dsd_state* state = (dsd_state*)calloc(1, sizeof(*state));
+        dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(*opts));
+        if (state == NULL || opts == NULL
+            || write_wipe_fixture(path, sizeof path, "key id,value", files[i].rows) != 0) {
+            free(opts);
+            free_test_state(state);
+            return 1;
+        }
+        int ok = 1;
+        char err[2048] = {0};
+        seed_keyring(state);
+        DSD_SNPRINTF(opts->key_in_file, sizeof opts->key_in_file, "%s", path);
+        dsd_test_capture_stderr cap;
+        ok &= dsd_test_capture_stderr_begin(&cap, "keyunusable") == 0;
+        ok &= (files[i].hex ? csvKeyImportHex(opts, state) : csvKeyImportDec(opts, state)) == -1;
+        (void)dsd_test_capture_stderr_end(&cap);
+        (void)dsd_test_capture_stderr_read(&cap, err, sizeof err);
+        ok &= strstr(err, "has no usable row; no key was changed.") != NULL;
+
+        dsd_csv_validation stats = {0U, 0U, 0U};
+        ok &= (files[i].hex ? csvKeyImportHexPath(path, 0, state, &stats) : csvKeyImportDecPath(path, 0, state, &stats))
+              == -1;
+        ok &= (files[i].hex ? csvKeyImportHexPath(path, 1, state, NULL) : csvKeyImportDecPath(path, 1, state, NULL))
+              == -1;
+        for (size_t k = 0; k < sizeof k_seeded_slots / sizeof k_seeded_slots[0]; k++) {
+            ok &= slot_seeded(state, k_seeded_slots[k]);
+        }
+
+        dsd_key_set set;
+        DSD_MEMSET(&set, 0, sizeof set);
+        set.keyloader = 7;
+        ok &= dsd_key_set_load_csv(&set, files[i].hex ? path : NULL, files[i].hex ? NULL : path, 0) == -1;
+        ok &= set.keyloader == 7 && set.entries == NULL;
+
+        DSD_MEMSET(&stats, 0, sizeof stats);
+        ok &= (files[i].hex ? dsd_csv_validate_key_file_hex(path, &stats) : dsd_csv_validate_key_file_dec(path, &stats))
+              == 0;
+        ok &= stats.accepted == 0U && stats.total != 0U && stats.skipped == stats.total;
+        if (!ok) {
+            DSD_FPRINTF(stderr, "FAIL: key file %zu without a usable row was not refused whole\n", i);
+            failed = 1;
+        }
+        (void)remove(path);
+        free(opts);
+        free_test_state(state);
+    }
+
+    /* Header only, and a header with blank lines: nothing loads, nothing is refused. */
+    static const char* const empty_bodies[] = {"", "\n   \n"};
+    for (size_t i = 0; i < sizeof empty_bodies / sizeof empty_bodies[0]; i++) {
+        for (int hex = 0; hex < 2; hex++) {
+            char path[512];
+            dsd_state* state = (dsd_state*)calloc(1, sizeof(*state));
+            if (state == NULL || write_wipe_fixture(path, sizeof path, "key id,value", empty_bodies[i]) != 0) {
+                free_test_state(state);
+                return 1;
+            }
+            seed_keyring(state);
+            const int rc = hex ? csvKeyImportHexPath(path, 0, state, NULL) : csvKeyImportDecPath(path, 0, state, NULL);
+            if (rc != 0 || !slot_seeded(state, 0x1A)) {
+                DSD_FPRINTF(stderr, "FAIL: header-only key file %zu (hex %d) refused\n", i, hex);
+                failed = 1;
+            }
+            (void)remove(path);
+            free_test_state(state);
+        }
+    }
+
+    /* One usable row among refused ones loads it (the per-row policy). */
+    dsd_state* state = (dsd_state*)calloc(1, sizeof(*state));
+    if (state == NULL) {
+        return 1;
+    }
+    char err[512] = {0};
+    if (import_key_rows(state, 1, "1A,,BB\n2B,1234\n", err, sizeof err) != 0 || state->rkey_array[0x2B] != 0x1234ULL) {
+        DSD_FPRINTF(stderr, "FAIL: a mixed key file does not load its good row\n");
+        failed = 1;
+    }
+    free_test_state(state);
+    return failed;
+}
+
 int
 main(void) {
     if (test_bandplan_offset_boundaries() != 0) {
@@ -4089,6 +4317,12 @@ main(void) {
         return 1;
     }
     if (test_mapping_rows_by_position() != 0) {
+        return 1;
+    }
+    if (test_key_load_counts_and_names_refused_rows() != 0) {
+        return 1;
+    }
+    if (test_key_file_without_usable_row_is_refused() != 0) {
         return 1;
     }
     return 0;

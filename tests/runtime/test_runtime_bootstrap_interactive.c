@@ -64,6 +64,7 @@ static int g_state_at_output_chooser = -1;
 static int g_chan_import_calls;
 static int g_group_import_calls;
 static int g_chan_import_rc;
+static int g_setup_rc; /* what the last scripted run of the wizard returned */
 static int g_group_import_rc;
 
 void
@@ -210,6 +211,7 @@ reset_harness(void) {
     g_group_import_calls = 0;
     g_chan_import_rc = 0;
     g_group_import_rc = 0;
+    g_setup_rc = 0;
 }
 
 static int
@@ -231,7 +233,7 @@ expect_str(const char* tag, const char* got, const char* want) {
 }
 
 #if !defined(_WIN32)
-typedef void (*bootstrap_interactive_fn)(dsd_opts* opts, dsd_state* state);
+typedef int (*bootstrap_interactive_fn)(dsd_opts* opts, dsd_state* state);
 
 /*
  * Point stdin at a script and run the wizard.
@@ -272,7 +274,7 @@ with_stdin_text(const char* text, bootstrap_interactive_fn fn, dsd_opts* opts, d
         return 1;
     }
 
-    fn(opts, state);
+    g_setup_rc = fn(opts, state);
 
     int rc = 0;
     if (!freopen("/dev/null", "r", stdin)) {
@@ -520,6 +522,56 @@ test_rtltcp_trunking_imports_group_allow_list_and_null_output(void) {
     rc |= expect_str("rtltcp-null-output", opts.audio_out_dev, "null");
     rc |= expect_int("rtltcp-audio-output-chooser", g_audio_output_calls, 0);
     rc |= expect_int("rtltcp-ncurses-disabled", opts.frontend_kind, DSD_FRONTEND_NONE);
+    return rc;
+}
+
+/* A channel map that fails to import part way (issue #1037: a row's key file refused) has its earlier rows in the state,
+   and the engine imports no map over one the state holds: the setup stops with the failure, as -C does, and asks
+   nothing more; the start is refused. */
+static int
+test_rtltcp_trunking_stops_when_the_channel_map_fails(void) {
+    const char* input = "3\n"
+                        "host.example\n"
+                        "2345\n"
+                        "851.375M\n"
+                        "30\n"
+                        "-5\n"
+                        "12\n"
+                        "7\n"
+                        "2\n"
+                        "2\n"
+                        "y\n"
+                        "chan.csv\n"
+                        "group.csv\n"
+                        "y\n"
+                        "n\n"
+                        "y\n"
+                        "n\n";
+
+    int rc = 1;
+    dsd_opts* opts = (dsd_opts*)calloc(1U, sizeof *opts);
+    dsd_state* state = (dsd_state*)calloc(1U, sizeof *state);
+    if (opts && state) {
+        reset_harness();
+        g_chan_import_rc = -1;
+        rc = with_stdin_text(input, dsd_bootstrap_interactive, opts, state);
+        rc |= expect_int("failed-map-setup-stops", g_setup_rc, -1);
+        rc |= expect_int("failed-map-import-tried", g_chan_import_calls, 1);
+        rc |= expect_int("failed-map-no-group-prompt", g_group_import_calls, 0);
+        rc |= expect_str("failed-map-no-group-file", opts->group_in_file, "");
+        rc |= expect_str("failed-map-no-output-asked", opts->audio_out_dev, "");
+
+        /* The same answers with a map that imports run the setup to its end. */
+        reset_harness();
+        DSD_MEMSET(opts, 0, sizeof *opts);
+        DSD_MEMSET(state, 0, sizeof *state);
+        rc |= with_stdin_text(input, dsd_bootstrap_interactive, opts, state);
+        rc |= expect_int("imported-map-setup-completes", g_setup_rc, 0);
+        rc |= expect_int("imported-map-group-import", g_group_import_calls, 1);
+        rc |= expect_str("imported-map-output-asked", opts->audio_out_dev, "null");
+    }
+    free(state);
+    free(opts);
     return rc;
 }
 
@@ -906,7 +958,7 @@ test_non_tty_keeps_defaults(void) {
     DSD_SNPRINTF(opts.audio_in_dev, sizeof opts.audio_in_dev, "%s", "sentinel-in");
     DSD_SNPRINTF(opts.audio_out_dev, sizeof opts.audio_out_dev, "%s", "sentinel-out");
 
-    dsd_bootstrap_interactive(&opts, &state);
+    rc |= expect_int("non-tty-setup", dsd_bootstrap_interactive(&opts, &state), 0);
     rc |= expect_str("non-tty-audio-in", opts.audio_in_dev, "sentinel-in");
     rc |= expect_str("non-tty-audio-out", opts.audio_out_dev, "sentinel-out");
     rc |= expect_int("non-tty-config-init", g_config_init_calls, 0);
@@ -1295,6 +1347,7 @@ main(void) {
     rc |= test_rtl_device_takes_an_index_or_a_serial();
     rc |= test_tetra_entry_asks_about_trunking();
     rc |= test_rtltcp_trunking_imports_group_allow_list_and_null_output();
+    rc |= test_rtltcp_trunking_stops_when_the_channel_map_fails();
     rc |= test_tcp_trunking_enables_default_rigctl_and_skips_missing_csv();
     rc |= test_am_entry_needs_an_iq_source();
     rc |= test_am_entry_needs_a_dsp_bandwidth_that_fits();

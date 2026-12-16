@@ -954,6 +954,13 @@ scan_report_invalid_type(const dsd_trunk_scan_row_parse* parse, const char* type
                    type_s, len > TRUNK_SCAN_TYPE_ECHO_MAX ? "..." : "", names);
 }
 
+void
+dsd_trunk_scan_csv_line_end(char* line) {
+    if (line != NULL) {
+        line[strcspn(line, "\r\n")] = '\0';
+    }
+}
+
 int
 dsd_trunk_scan_split_csv_fields(char* line, char** fields, size_t max_fields, size_t* out_count) {
     if (!line || !fields || max_fields == 0 || !out_count) {
@@ -1576,7 +1583,7 @@ scan_read_target_csv_header(FILE* fp, char* line, size_t line_sz, dsd_trunk_scan
         scan_set_error(parse->err, parse->err_sz, "row 1 is too long");
         return -1;
     }
-    line[strcspn(line, "\r\n")] = '\0';
+    dsd_trunk_scan_csv_line_end(line);
     char* header = scan_skip_utf8_bom(line);
 
     char* fields[DSD_TRUNK_SCAN_MAX_CSV_FIELDS] = {0};
@@ -1641,7 +1648,7 @@ scan_load_target_csv_rows(FILE* fp, char* line, size_t line_sz, dsd_trunk_scan_t
             scan_set_error(parse->err, parse->err_sz, "row %u is too long", row);
             return -1;
         }
-        line[strcspn(line, "\r\n")] = '\0';
+        dsd_trunk_scan_csv_line_end(line);
         char* trimmed_line = scan_trim(line);
         if (trimmed_line[0] == '\0') {
             continue;

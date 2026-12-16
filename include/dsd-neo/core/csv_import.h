@@ -66,6 +66,13 @@ struct dsd_scan_option_baseline;
  * The names are kept. Call once the map and the policies it runs over are final, with the configured ones
  * (dsd_scan_option_baseline_configured() on the live state), never an import's scratch state. */
 void csvChanWarnUnreachableNames(const dsd_state* rows, const struct dsd_scan_option_baseline* baseline);
+/**
+ * Load a decimal (-k) or hex (-K) key list (docs/csv-formats.md) into state's keyring, over the keys already there.
+ * Cells are read by position; a row with an empty or malformed cell it needs is skipped, writes nothing and is named
+ * in the log. A file with data rows none of which loads is refused (-1) and changes no key; a header-only file loads
+ * nothing (0). The Path forms read @p path and count data rows into @p stats when it is non-NULL (a written row then
+ * prints no key line; a skipped one still logs). Returns 0 on success, -1 on a missing, unreadable or refused file.
+ */
 int csvKeyImportDec(const dsd_opts* opts, dsd_state* state);
 int csvKeyImportHex(const dsd_opts* opts, dsd_state* state);
 int csvKeyImportDecPath(const char* path, int show_keys, dsd_state* state, dsd_csv_validation* stats);

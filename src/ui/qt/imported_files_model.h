@@ -21,6 +21,7 @@
 #include <QAbstractListModel>
 #include <QHash>
 #include <QList>
+#include <QMap>
 #include <QObject>
 #include <QPointer>
 #include <QSet>
@@ -106,7 +107,8 @@ class ImportedFilesModel : public QAbstractListModel {
      * @brief Dry-run validate @p path as @p type; false when it cannot be parsed.
      *
      * The rule every library row passed when it was imported (a file with no usable row still passes, with
-     * @p accepted 0). A backup restore runs it on each staged library file before staging is accepted.
+     * @p accepted 0, except a key file, which its loader refuses: dsd_csv_admit_key_file()). A backup restore runs it
+     * on each staged library file before staging is accepted.
      */
     static bool validate(const QString& path, const QString& type, int* accepted, int* skipped,
                          QString* detail = nullptr);

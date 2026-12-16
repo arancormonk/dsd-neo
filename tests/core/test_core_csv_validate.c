@@ -391,6 +391,8 @@ test_key_rows_with_holes_are_skipped(void) {
     } cases[] = {
         {1, "key id (hex),value0\n1A,,1111222233334444\n1B,AA,,BB\n1C,CC,,,\n1D,DD,,,,note\n1E,EE,ZZ\n", 2U, 3U},
         {0, "key id (dec),value\n5,,70\n6,80,,note\n7,abc\n,90\n", 1U, 3U},
+        /* none usable: the dry run still reports the counts (the loaders refuse such a file) */
+        {1, "key id (hex),value0\n1A,,BB\n1B,CC,,DD\n", 0U, 2U},
     };
 
     int failed = 0;
@@ -409,6 +411,40 @@ test_key_rows_with_holes_are_skipped(void) {
         }
         (void)remove(tmpl);
     }
+    return failed;
+}
+
+/* A channel map row whose key file has data rows none of which loads fails validation, as the scan row's key load
+   would (issue #1037 S6); a header-only key file still validates. */
+static int
+test_chan_key_file_without_usable_row_fails(void) {
+    char keys[DSD_TEST_PATH_MAX];
+    char empty_keys[DSD_TEST_PATH_MAX];
+    char chan[DSD_TEST_PATH_MAX];
+    if (write_test_csv(keys, sizeof keys, "dsd-neo-test-validate-chankeys", "key id (hex),value0\n1A,,BB\n") != 0
+        || write_test_csv(empty_keys, sizeof empty_keys, "dsd-neo-test-validate-chanempty", "key id (hex),value0\n")
+               != 0) {
+        return 1;
+    }
+    int failed = 0;
+    const char* const key_files[] = {keys, empty_keys};
+    for (size_t i = 0; i < 2; i++) {
+        char body[DSD_TEST_PATH_MAX + 64];
+        DSD_SNPRINTF(body, sizeof body, "channel,frequency,keys_hex_csv\n1,851012500,%s\n", key_files[i]);
+        if (write_test_csv(chan, sizeof chan, "dsd-neo-test-validate-chanmap", body) != 0) {
+            failed = 1;
+            break;
+        }
+        dsd_csv_validation v = {0U, 0U, 0U};
+        const int rc = dsd_csv_validate_chan_file(chan, &v);
+        if ((i == 0) != (rc != 0)) {
+            DSD_FPRINTF(stderr, "chan map naming key file %zu: rc %d\n", i, rc);
+            failed = 1;
+        }
+        (void)remove(chan);
+    }
+    (void)remove(keys);
+    (void)remove(empty_keys);
     return failed;
 }
 
@@ -832,6 +868,9 @@ main(void) {
         return 1;
     }
     if (test_key_rows_with_holes_are_skipped() != 0) {
+        return 1;
+    }
+    if (test_chan_key_file_without_usable_row_fails() != 0) {
         return 1;
     }
     if (test_key_dec_bad_id_is_skipped() != 0) {

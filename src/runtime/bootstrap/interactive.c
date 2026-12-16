@@ -422,27 +422,31 @@ interactive_mode_supports_trunk(int mode) {
     }
 }
 
-static void
+/* A map that fails to import part way (a row the importer refuses, a key file it refuses) has its earlier rows in
+   @p state already, and the engine imports no map over one it holds: the setup stops there, as -C does (issue #1037),
+   rather than start on part of the map. Returns 0, or -1 when the setup must stop. */
+static int
 interactive_maybe_import_channel_map(dsd_opts* opts, dsd_state* state) {
     char cpath[1024];
     prompt_string("Channel map CSV path (optional)", "", cpath, sizeof cpath);
     if (cpath[0] == '\0') {
-        return;
+        return 0;
     }
     if (!path_is_regular_file(cpath)) {
         LOG_WARN("WARNING: Channel map file not found: %s — skipping import.\n", cpath);
-        return;
+        return 0;
     }
     DSD_STRNCPY(opts->chan_in_file, cpath, sizeof opts->chan_in_file - 1);
     opts->chan_in_file[sizeof opts->chan_in_file - 1] = '\0';
-    if (csvChanImport(opts, state) == 0) {
-        LOG_INFO("NOTICE: Imported channel map from %s\n", opts->chan_in_file);
-        dsd_scan_option_baseline configured;
-        dsd_scan_option_baseline_configured(opts, state, &configured);
-        csvChanWarnUnreachableNames(state, &configured);
-    } else {
-        LOG_WARN("WARNING: Failed to import channel map from %s\n", opts->chan_in_file);
+    if (csvChanImport(opts, state) != 0) {
+        LOG_ERROR("Failed to import channel map from %s; setup stopped.\n", opts->chan_in_file);
+        return -1;
     }
+    LOG_INFO("NOTICE: Imported channel map from %s\n", opts->chan_in_file);
+    dsd_scan_option_baseline configured;
+    dsd_scan_option_baseline_configured(opts, state, &configured);
+    csvChanWarnUnreachableNames(state, &configured);
+    return 0;
 }
 
 static void
@@ -469,13 +473,13 @@ interactive_maybe_import_group_list(dsd_opts* opts, dsd_state* state) {
     }
 }
 
-static void
+static int
 interactive_maybe_configure_trunking(int mode, int src, dsd_opts* opts, dsd_state* state) {
     if (!interactive_mode_supports_trunk(mode) || (src != 2 && src != 3 && src != 5)) {
-        return;
+        return 0;
     }
     if (!prompt_yes_no("Is this a trunked system?", 0)) {
-        return;
+        return 0;
     }
     opts->trunk_enable = 1;
     opts->scanner_mode = 0;
@@ -486,8 +490,11 @@ interactive_maybe_configure_trunking(int mode, int src, dsd_opts* opts, dsd_stat
         opts->use_rigctl = 1;
     }
     LOG_INFO("NOTICE: Trunking: Enabled.\n");
-    interactive_maybe_import_channel_map(opts, state);
+    if (interactive_maybe_import_channel_map(opts, state) != 0) {
+        return -1;
+    }
     interactive_maybe_import_group_list(opts, state);
+    return 0;
 }
 
 static void
@@ -518,11 +525,11 @@ interactive_maybe_enable_terminal_frontend(dsd_opts* opts) {
 #endif
 }
 
-void
+int
 dsd_bootstrap_interactive(dsd_opts* opts, dsd_state* state) {
     if (!dsd_isatty(DSD_STDIN_FILENO) || !dsd_isatty(DSD_STDOUT_FILENO)) {
         // Non-interactive environment: keep defaults
-        return;
+        return 0;
     }
 
     const dsdneoRuntimeConfig* cfg = dsd_neo_get_config();
@@ -531,7 +538,7 @@ dsd_bootstrap_interactive(dsd_opts* opts, dsd_state* state) {
         cfg = dsd_neo_get_config();
     }
     if (cfg && cfg->no_bootstrap_enable) {
-        return;
+        return 0;
     }
 
     LOG_INFO("NOTICE: No CLI arguments detected — starting interactive setup.\n");
@@ -552,9 +559,12 @@ dsd_bootstrap_interactive(dsd_opts* opts, dsd_state* state) {
         (void)dsd_apply_decode_mode_preset(decode_mode, DSD_DECODE_PRESET_PROFILE_INTERACTIVE, opts, state);
     }
 
-    interactive_maybe_configure_trunking(mode, src, opts, state);
+    if (interactive_maybe_configure_trunking(mode, src, opts, state) != 0) {
+        return -1;
+    }
     interactive_maybe_configure_output(opts, src);
     interactive_maybe_enable_terminal_frontend(opts);
 
     LOG_INFO("NOTICE: Interactive setup complete.\n");
+    return 0;
 }
