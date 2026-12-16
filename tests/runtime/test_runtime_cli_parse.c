@@ -1502,48 +1502,33 @@ test_b_accepts_basic_privacy_table_max(void) {
     return 0;
 }
 
+/* Issue #1037 B1: -2 past 16 bits is refused before anything runs (it kept the low 16 bits); TYT BP stays off. */
 static int
-test_2_loads_tyt_basic_privacy_key_and_truncates_to_16_bits(void) {
+test_2_refuses_tyt_basic_privacy_key_past_16_bits(void) {
     dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(dsd_opts));
     dsd_state* state = (dsd_state*)calloc(1, sizeof(dsd_state));
     if (!opts || !state) {
         free(opts);
         free(state);
-        DSD_FPRINTF(stderr, "out of memory\n");
         return 1;
     }
     initOpts(opts);
     initState(state);
-
     char arg0[] = "dsd-neo";
     char arg1[] = "-2";
     char arg2[] = "12345";
     char* argv[] = {arg0, arg1, arg2, NULL};
-
-    int argc_effective = 0;
     int exit_rc = -1;
-    int rc = dsd_parse_args(3, argv, opts, state, &argc_effective, &exit_rc);
-    if (rc != DSD_PARSE_CONTINUE) {
-        DSD_FPRINTF(stderr, "expected rc=%d, got %d (exit_rc=%d)\n", DSD_PARSE_CONTINUE, rc, exit_rc);
-        freeState(state);
-        free(opts);
-        free(state);
-        return 1;
-    }
-
-    if (state->tyt_bp != 1 || state->H != 0x2345ULL) {
-        DSD_FPRINTF(stderr, "expected -2 12345 to enable TYT BP and truncate H=2345, got tyt_bp=%d H=%llX\n",
+    const int rc = dsd_parse_args(3, argv, opts, state, NULL, &exit_rc);
+    const int failed = rc != DSD_PARSE_ERROR || exit_rc != 1 || state->tyt_bp != 0 || state->H != 0ULL;
+    if (failed) {
+        DSD_FPRINTF(stderr, "expected -2 12345 refused, got rc=%d exit_rc=%d tyt_bp=%d H=%llX\n", rc, exit_rc,
                     state->tyt_bp, state->H);
-        freeState(state);
-        free(opts);
-        free(state);
-        return 1;
     }
-
     freeState(state);
     free(opts);
     free(state);
-    return 0;
+    return failed;
 }
 
 static int
@@ -17275,7 +17260,7 @@ main(void) {
     rc |= test_b_loads_basic_privacy_key_and_unmutes_dmr();
     rc |= test_b_zero_key_arms_dmr_decryption();
     rc |= test_b_accepts_basic_privacy_table_max();
-    rc |= test_2_loads_tyt_basic_privacy_key_and_truncates_to_16_bits();
+    rc |= test_2_refuses_tyt_basic_privacy_key_past_16_bits();
     rc |= test_1_loads_rc4_key_for_both_slots_and_allows_spaces();
     rc |= test_1_loads_rc4_key_allows_0x_prefix();
     rc |= test_R_loads_nxdn_scrambler_key_and_disables_keyloader();

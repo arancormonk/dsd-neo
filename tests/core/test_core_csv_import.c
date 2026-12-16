@@ -33,6 +33,7 @@
 #include "dsd-neo/core/safe_api.h"
 #include "dsd-neo/core/state_fwd.h"
 #include "dsd-neo/platform/platform.h"
+#include "vertex_map_internal.h"
 
 #if !DSD_PLATFORM_WIN_NATIVE
 #include <unistd.h>
@@ -44,6 +45,139 @@ LFSRN(const char* BufferIn, char* BufferOut, dsd_state* state) {
     (void)BufferOut;
     (void)state;
 }
+
+/* ---- The wipe recorder (DSD_NEO_TEST_WIPE_RECORDER in safe_api.h): this executable compiles dsd_import.c itself
+ * with it, so the importer's wipes report their call sites here (issue #1037). ---- */
+
+typedef struct {
+    char site[96]; /* "function:expression" */
+    size_t size;
+    size_t extent;
+    int had_data;
+    int zeroed;
+} wipe_obs;
+
+enum { WIPE_OBS_MAX = 256 };
+
+static wipe_obs g_obs[WIPE_OBS_MAX];
+static int g_obs_count;
+static int g_obs_overflow;
+
+void*
+dsd_test_wipe_record(const char* func, const char* expr, void* dst, size_t dst_size, size_t count) {
+    unsigned char* bytes = (unsigned char*)dst;
+    int had_data = 0;
+    if (bytes != NULL && count <= dst_size) {
+        for (size_t i = 0; i < count; i++) {
+            had_data |= bytes[i] != 0U;
+        }
+    }
+    void* result = dsd_safe_secure_zero_impl(dst, dst_size, count);
+    int zeroed = result != NULL;
+    for (size_t i = 0; zeroed && i < count; i++) {
+        zeroed = bytes[i] == 0U;
+    }
+    if (g_obs_count >= WIPE_OBS_MAX) {
+        g_obs_overflow = 1;
+        return result;
+    }
+    wipe_obs* obs = &g_obs[g_obs_count++];
+    (void)DSD_SNPRINTF(obs->site, sizeof obs->site, "%s:%s", func, expr);
+    obs->size = count;
+    obs->extent = dst_size;
+    obs->had_data = had_data;
+    obs->zeroed = zeroed;
+    return result;
+}
+
+static void
+begin_wipe_path(void) {
+    g_obs_count = 0;
+    g_obs_overflow = 0;
+}
+
+static int
+wipe_site_in(const char* site, const char* const* want, size_t n) {
+    for (size_t i = 0; i < n; i++) {
+        if (strcmp(site, want[i]) == 0) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* The path's wipes are exactly @p want (as a set), each one zeroed the whole object it named. */
+static int
+check_wipes(const char* path, const char* const* want, size_t n) {
+    int rc = 0;
+    if (g_obs_overflow) {
+        DSD_FPRINTF(stderr, "FAIL %s: too many wipes recorded\n", path);
+        return 1;
+    }
+    for (size_t i = 0; i < n; i++) {
+        int seen = 0;
+        for (int j = 0; j < g_obs_count; j++) {
+            seen |= strcmp(g_obs[j].site, want[i]) == 0;
+        }
+        if (!seen) {
+            DSD_FPRINTF(stderr, "FAIL %s: %s not wiped\n", path, want[i]);
+            rc = 1;
+        }
+    }
+    for (int j = 0; j < g_obs_count; j++) {
+        const wipe_obs* obs = &g_obs[j];
+        if (!wipe_site_in(obs->site, want, n)) {
+            DSD_FPRINTF(stderr, "FAIL %s: unexpected wipe %s\n", path, obs->site);
+            rc = 1;
+        }
+        if (!obs->zeroed) {
+            DSD_FPRINTF(stderr, "FAIL %s: %s not zero after its wipe\n", path, obs->site);
+            rc = 1;
+        }
+        if (obs->extent != (size_t)-1 && obs->size != obs->extent) {
+            DSD_FPRINTF(stderr, "FAIL %s: %s wiped %zu of %zu bytes\n", path, obs->site, obs->size, obs->extent);
+            rc = 1;
+        }
+    }
+    return rc;
+}
+
+/* The path left material in @p site, and its wipe cleared it. */
+static int
+check_had_data(const char* path, const char* site) {
+    for (int j = 0; j < g_obs_count; j++) {
+        if (strcmp(g_obs[j].site, site) == 0 && g_obs[j].had_data) {
+            return 0;
+        }
+    }
+    DSD_FPRINTF(stderr, "FAIL %s: %s held no material when wiped\n", path, site);
+    return 1;
+}
+
+/* Every wipe of @p site in the path cleared exactly @p want bytes, and there was one: the size the code asked for,
+   checked even where the compiler cannot tell the object's extent (the heap Vertex map). */
+static int
+check_wipe_size(const char* path, const char* site, size_t want) {
+    int seen = 0;
+    int rc = 0;
+    for (int j = 0; j < g_obs_count; j++) {
+        if (strcmp(g_obs[j].site, site) != 0) {
+            continue;
+        }
+        seen = 1;
+        if (g_obs[j].size != want) {
+            DSD_FPRINTF(stderr, "FAIL %s: %s wiped %zu bytes, want %zu\n", path, site, g_obs[j].size, want);
+            rc = 1;
+        }
+    }
+    if (!seen) {
+        DSD_FPRINTF(stderr, "FAIL %s: %s not wiped\n", path, site);
+        rc = 1;
+    }
+    return rc;
+}
+
+#define WANT(...) (const char* const[]){__VA_ARGS__}, sizeof((const char* const[]){__VA_ARGS__}) / sizeof(const char*)
 
 static int
 pick_missing_dir(char* out, size_t out_sz) {
@@ -3387,6 +3521,141 @@ test_simplex_channel_map_keys(void) {
     return rc;
 }
 
+/* A key or mapping file for the wipe rows: header plus @p rows. Returns 0 with @p path set. */
+static int
+write_wipe_fixture(char* path, size_t path_sz, const char* header, const char* rows) {
+    int fd = dsd_test_mkstemp(path, path_sz, "dsd-neo-test-key-wipe");
+    if (fd < 0) {
+        return -1;
+    }
+    (void)dsd_close(fd);
+    FILE* fp = dsd_fopen_private(path, "w");
+    if (!fp) {
+        (void)remove(path);
+        return -1;
+    }
+    DSD_FPRINTF(fp, "%s\n%s", header, rows);
+    fclose(fp);
+    return 0;
+}
+
+#define VERTEX_ROW_WIPES "vertex_ks_parse_row:&key", "vertex_ks_parse_row:parsed_bits", "csv_mapping_import_rows:buffer"
+
+/* One Vertex mapping file through the importer: result @p want_rc and the wipe set of every Vertex row path. */
+static int
+vertex_wipe_row(dsd_state* state, const char* path_label, const char* rows, int want_rc, const char* had) {
+    char path[512];
+    if (write_wipe_fixture(path, sizeof path, "key_hex,keystream_spec", rows) != 0) {
+        return 1;
+    }
+    int failed = 0;
+    begin_wipe_path();
+    const int rc = csvVertexKsImport(state, path);
+    failed |= fixture_check(rc == want_rc, path_label);
+    failed |= check_wipes(path_label, WANT(VERTEX_ROW_WIPES, "csvVertexKsImport:tmp"));
+    failed |= check_wipe_size(path_label, "csvVertexKsImport:tmp", sizeof(vertex_map_tmp_t));
+    if (want_rc == 0) {
+        failed |= check_had_data(path_label, "csvVertexKsImport:tmp");
+    }
+    failed |= check_had_data(path_label, had);
+
+    dsd_csv_validation stats;
+    begin_wipe_path();
+    failed |= fixture_check(dsd_csv_validate_vertex_file(path, &stats) == want_rc, path_label);
+    failed |= check_wipes(path_label, WANT(VERTEX_ROW_WIPES, "dsd_csv_validate_vertex_file:tmp"));
+    failed |= check_wipe_size(path_label, "dsd_csv_validate_vertex_file:tmp", sizeof(vertex_map_tmp_t));
+    (void)remove(path);
+    return failed;
+}
+
+static int
+test_vertex_import_wipes(void) {
+    dsd_state* state = (dsd_state*)calloc(1, sizeof(*state));
+    if (!state) {
+        return 1;
+    }
+    int failed = 0;
+    failed |= vertex_wipe_row(state, "vertex ok", "1234567891,8:F0:2:3\nABCDEF,8:0F\n0,8:AA\n", 0,
+                              "vertex_ks_parse_row:parsed_bits");
+    failed |= vertex_wipe_row(state, "vertex bad key", "12zz,8:F0\n", -1, "csv_mapping_import_rows:buffer");
+    failed |= vertex_wipe_row(state, "vertex bad spec", "1234,8:zz\n", -1, "vertex_ks_parse_row:&key");
+    failed |= vertex_wipe_row(state, "vertex no spec", "1234\n", -1, "csv_mapping_import_rows:buffer");
+    failed |= vertex_wipe_row(state, "vertex after a good row", "1234,8:F0\n5678,8:zz\n", -1,
+                              "vertex_ks_parse_row:parsed_bits");
+
+    char dir[128];
+    if (pick_missing_dir(dir, sizeof dir) == 0) {
+        begin_wipe_path();
+        failed |= fixture_check(csvVertexKsImport(state, dir) != 0, "vertex missing file");
+        failed |= check_wipes("vertex missing file", WANT("csvVertexKsImport:tmp"));
+        failed |= check_wipe_size("vertex missing file", "csvVertexKsImport:tmp", sizeof(vertex_map_tmp_t));
+    }
+    free_test_state(state);
+    return failed;
+}
+
+/* The -k and -K key lists: the parsed values, the key text (written only when keys are shown), the segment values and
+   the row. */
+static int
+test_key_list_import_wipes(void) {
+    char dec_path[512];
+    char hex_path[512];
+    if (write_wipe_fixture(dec_path, sizeof dec_path, "key id (dec),key value (dec)", "2,70\n3,123456\n") != 0) {
+        return 1;
+    }
+    if (write_wipe_fixture(hex_path, sizeof hex_path, "key id(hex),key value (hex)",
+                           "C197,A753BC945DE5E0F1,0,D9DF2FAC6278FA93,0\n1A,0123456789ABCDEF\n")
+        != 0) {
+        (void)remove(dec_path);
+        return 1;
+    }
+    int failed = 0;
+    for (int show_keys = 0; show_keys < 2; show_keys++) {
+        dsd_state* state = (dsd_state*)calloc(1, sizeof(*state));
+        if (!state) {
+            failed = 1;
+            break;
+        }
+        begin_wipe_path();
+        failed |= fixture_check(csvKeyImportDecPath(dec_path, show_keys, state, NULL) == 0, "dec import");
+        failed |= check_wipes("dec import", WANT("csv_key_import_dec_store_value:&keyvalue",
+                                                 "key_import_dec_stats:buffer", "key_import_dec_stats:key_text"));
+        failed |= check_had_data("dec import", "csv_key_import_dec_store_value:&keyvalue");
+        if (show_keys != 0) {
+            failed |= check_had_data("dec import", "key_import_dec_stats:key_text");
+        }
+
+        begin_wipe_path();
+        failed |= fixture_check(csvKeyImportHexPath(hex_path, show_keys, state, NULL) == 0, "hex import");
+        failed |=
+            check_wipes("hex import", WANT("csv_key_import_hex_store_value:&v", "key_import_hex_stats:buffer",
+                                           "key_import_hex_stats:key_text", "csv_key_import_hex_log_offsets:values",
+                                           "csv_key_import_hex_log_offsets:seg"));
+        failed |= check_had_data("hex import", "csv_key_import_hex_store_value:&v");
+        failed |= check_had_data("hex import", "csv_key_import_hex_log_offsets:values");
+        if (show_keys != 0) {
+            failed |= check_had_data("hex import", "key_import_hex_stats:key_text");
+            failed |= check_had_data("hex import", "csv_key_import_hex_log_offsets:seg");
+        }
+        free_test_state(state);
+    }
+
+    dsd_state* state = (dsd_state*)calloc(1, sizeof(*state));
+    if (state) {
+        dsd_csv_validation stats = {0};
+        begin_wipe_path();
+        failed |= fixture_check(csvKeyImportDecPath(dec_path, 0, state, &stats) == 0, "dec dry run");
+        failed |=
+            check_wipes("dec dry run", WANT("csv_key_import_dec_store_value:&keyvalue", "key_import_dec_stats:buffer"));
+        free_test_state(state);
+    } else {
+        failed = 1;
+    }
+    (void)remove(dec_path);
+    (void)remove(hex_path);
+    return failed;
+}
+
 int
 main(void) {
     if (test_bandplan_offset_boundaries() != 0) {
@@ -3521,6 +3790,12 @@ main(void) {
         return 1;
     }
     if (test_hex_key_segments_continue_the_key_line() != 0) {
+        return 1;
+    }
+    if (test_vertex_import_wipes() != 0) {
+        return 1;
+    }
+    if (test_key_list_import_wipes() != 0) {
         return 1;
     }
     return 0;

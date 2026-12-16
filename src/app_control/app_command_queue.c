@@ -55,6 +55,7 @@
 #include <dsd-neo/core/time_format.h>
 #include <dsd-neo/core/trunk_scan_lists.h>
 #include <dsd-neo/crypto/dmr_keystream.h>
+#include <dsd-neo/crypto/vendor_key_grammar.h>
 #include <dsd-neo/dsp/analog_rx.h>
 #include <dsd-neo/dsp/frame_sync.h>
 #include <dsd-neo/dsp/real_if.h>
@@ -948,44 +949,26 @@ apply_cmd_key_management_block_keys(dsd_opts* opts, dsd_state* state, const stru
     return ui_cmd_apply_handler_table(entries, sizeof entries / sizeof entries[0], opts, state, c);
 }
 
-typedef void (*UiStreamKeyLoaderFn)(dsd_state* state, const char* input, int show_keys);
-
 enum {
     /* The longest stream-key value any of the six takes, in characters (the API's limits, docs/api.md). */
     UI_STREAM_KEY_TEXT_MAX = 255,
 };
 
 struct UiStreamKeyLoaderEntry {
-    int cmd_id;
     size_t max_len; /* characters, the NUL not counted */
     const char* name;
-    UiStreamKeyLoaderFn fn;
+    int cmd_id;
+    dsd_vendor_key_kind kind; /* its grammar, and the checked loader ui_stream_key_load() calls */
 };
-
-static void
-ui_load_ken_scrambler_key(dsd_state* state, const char* input, int show_keys) {
-    char local[128];
-    DSD_SNPRINTF(local, sizeof local, "%s", input ? input : "");
-    ken_dmr_scrambler_keystream_creation(state, local, show_keys);
-    DSD_SECURE_ZERO(local, sizeof local);
-}
-
-static void
-ui_load_anytone_bp_key(dsd_state* state, const char* input, int show_keys) {
-    char local[128];
-    DSD_SNPRINTF(local, sizeof local, "%s", input ? input : "");
-    anytone_bp_keystream_creation(state, local, show_keys);
-    DSD_SECURE_ZERO(local, sizeof local);
-}
 
 /* The six stream keys, named as their status lines and refusals name them. */
 static const struct UiStreamKeyLoaderEntry k_ui_stream_keys[] = {
-    {DSD_APP_CMD_KEY_TYT_AP_SET, UI_STREAM_KEY_TEXT_MAX, "TYT AP keystream", tyt_ap_pc4_keystream_creation},
-    {DSD_APP_CMD_KEY_RETEVIS_RC2_SET, UI_STREAM_KEY_TEXT_MAX, "Retevis AP keystream", retevis_rc2_keystream_creation},
-    {DSD_APP_CMD_KEY_TYT_EP_SET, UI_STREAM_KEY_TEXT_MAX, "TYT EP keystream", tyt_ep_aes_keystream_creation},
-    {DSD_APP_CMD_KEY_KEN_SCR_SET, 127U, "Kenwood scrambler keystream", ui_load_ken_scrambler_key},
-    {DSD_APP_CMD_KEY_ANYTONE_BP_SET, 127U, "Anytone BP keystream", ui_load_anytone_bp_key},
-    {DSD_APP_CMD_KEY_XOR_SET, UI_STREAM_KEY_TEXT_MAX, "XOR keystream", straight_mod_xor_keystream_creation},
+    {UI_STREAM_KEY_TEXT_MAX, "TYT AP keystream", DSD_APP_CMD_KEY_TYT_AP_SET, DSD_VENDOR_KEY_TYT_AP},
+    {UI_STREAM_KEY_TEXT_MAX, "Retevis AP keystream", DSD_APP_CMD_KEY_RETEVIS_RC2_SET, DSD_VENDOR_KEY_RETEVIS_AP},
+    {UI_STREAM_KEY_TEXT_MAX, "TYT EP keystream", DSD_APP_CMD_KEY_TYT_EP_SET, DSD_VENDOR_KEY_TYT_EP},
+    {127U, "Kenwood scrambler keystream", DSD_APP_CMD_KEY_KEN_SCR_SET, DSD_VENDOR_KEY_KENWOOD},
+    {127U, "Anytone BP keystream", DSD_APP_CMD_KEY_ANYTONE_BP_SET, DSD_VENDOR_KEY_ANYTONE_BP},
+    {UI_STREAM_KEY_TEXT_MAX, "XOR keystream", DSD_APP_CMD_KEY_XOR_SET, DSD_VENDOR_KEY_STATIC},
 };
 
 static const struct UiStreamKeyLoaderEntry*
@@ -1047,18 +1030,45 @@ ui_stream_key_refuse(dsd_state* state, const struct UiStreamKeyLoaderEntry* key,
     return UI_CMD_APPLY_INVALID_PAYLOAD;
 }
 
-/* Whether @p key is loaded: its own flag, which its loader sets on success and clears when it rejects the value. */
+/* Load @p text as @p key through its checked loader (issue #1037): whole or not at all, the key loaded before kept
+   on any failure. DSD_KEY_LOAD_OK, _INVALID (the -S reason in *@p reason) or _NO_MEMORY (Retevis AP). */
 static int
-ui_stream_key_loaded(const dsd_state* state, const struct UiStreamKeyLoaderEntry* key) {
-    switch (key->cmd_id) {
-        case DSD_APP_CMD_KEY_TYT_AP_SET: return state->tyt_ap != 0;
-        case DSD_APP_CMD_KEY_RETEVIS_RC2_SET: return state->retevis_ap != 0;
-        case DSD_APP_CMD_KEY_TYT_EP_SET: return state->tyt_ep != 0;
-        case DSD_APP_CMD_KEY_KEN_SCR_SET: return state->ken_sc != 0;
-        case DSD_APP_CMD_KEY_ANYTONE_BP_SET: return state->any_bp != 0;
-        case DSD_APP_CMD_KEY_XOR_SET: return state->straight_ks != 0;
-        default: return 0;
+ui_stream_key_load(const struct UiStreamKeyLoaderEntry* key, dsd_state* state, const char* text, int show_keys,
+                   int* reason) {
+    *reason = 0;
+    switch (key->kind) {
+        case DSD_VENDOR_KEY_TYT_AP: return tyt_ap_pc4_key_load_checked(state, text, show_keys);
+        case DSD_VENDOR_KEY_RETEVIS_AP: return retevis_rc2_key_load_checked(state, text, show_keys);
+        case DSD_VENDOR_KEY_TYT_EP: return tyt_ep_aes_key_load_checked(state, text, show_keys);
+        case DSD_VENDOR_KEY_KENWOOD: return ken_dmr_scrambler_key_load_checked(state, text, show_keys);
+        case DSD_VENDOR_KEY_ANYTONE_BP: return anytone_bp_key_load_checked(state, text, show_keys);
+        case DSD_VENDOR_KEY_STATIC: return straight_mod_xor_key_load_checked(state, text, show_keys, reason);
+        default: return DSD_KEY_LOAD_INVALID;
     }
+}
+
+/* A whole value's outcome, toasted with the key's name and never its value: loaded (the lockout epoch bumped, and
+   only then), refused by the key's grammar, or not loaded for want of memory. Neither failure touches the key in
+   force or the epoch, and none of them resets the keyloader, the slot key IDs, the profile reference or the mute
+   policy (ui_cmd_reset_key_mute_state() is the scalar keys'). */
+static int
+ui_stream_key_outcome(dsd_state* state, const struct UiStreamKeyLoaderEntry* key, int loaded, int reason) {
+    if (loaded == DSD_KEY_LOAD_OK) {
+        dsd_enc_lockout_bump_key_epoch(state);
+        ui_set_toast(state, 3, "Applied: %s loaded", key->name);
+        return UI_CMD_APPLY_COMPLETED;
+    }
+    if (loaded == DSD_KEY_LOAD_NO_MEMORY) {
+        ui_set_toast(state, 5, "Failed: %s not loaded (out of memory); key unchanged", key->name);
+        return UI_CMD_APPLY_FAILED;
+    }
+    if (key->kind == DSD_VENDOR_KEY_STATIC) {
+        ui_set_toast(state, 5, "Refused: %s -> %s; key unchanged", key->name, dsd_static_ks_reason_text(reason));
+    } else {
+        ui_set_toast(state, 5, "Refused: %s -> must be %s; key unchanged", key->name,
+                     dsd_vendor_key_grammar_phrase(key->kind));
+    }
+    return UI_CMD_APPLY_INVALID_PAYLOAD;
 }
 
 static int
@@ -1076,16 +1086,11 @@ apply_cmd_key_management_stream_keys(const dsd_opts* opts, dsd_state* state, con
     }
     char s[UI_STREAM_KEY_TEXT_MAX + 1] = {0};
     DSD_MEMCPY(s, c->data, c->n); /* n <= max_len + 1 <= sizeof s, its NUL included */
-    key->fn(state, s, opts->show_keys);
-    dsd_enc_lockout_bump_key_epoch(state);
+    int reason = 0;
+    const int loaded = ui_stream_key_load(key, state, s, opts->show_keys, &reason);
     DSD_SECURE_ZERO(s, sizeof s);
     /* Every whole value gets its own outcome message, which replaces an earlier refusal on every frontend. */
-    if (ui_stream_key_loaded(state, key)) {
-        ui_set_toast(state, 3, "Applied: %s loaded", key->name);
-    } else {
-        ui_set_toast(state, 5, "Failed: %s not loaded (see log)", key->name);
-    }
-    return UI_CMD_APPLY_COMPLETED;
+    return ui_stream_key_outcome(state, key, loaded, reason);
 }
 
 /* A stream-key command the drain dropped for its empty payload (ui_cmd_payload_is_valid()) is refused as the handler

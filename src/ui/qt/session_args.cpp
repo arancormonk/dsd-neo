@@ -2170,11 +2170,13 @@ refusal_by_position(const dsd_cli_argv_check& chk) {
 }
 
 /* Whether the check's sentence gives the option's position as well as its name ("<opt> (argument N): ..."): a number
-   the option does not take, a calculator setting with no --calc-lcn (issue #1037 part 2). An option the app generated
-   has no place in a typed field: its sentence then names the option alone. */
+   the option does not take, a calculator setting with no --calc-lcn, a vendor key its option does not take (issue
+   #1037 part 2). An option the app generated (a decryption profile's vendor key) has no place in a typed field: its
+   sentence then names the option alone. */
 bool
 refusal_numbers_its_option(const dsd_cli_argv_check& chk) {
-    return chk.status == DSD_CLI_ARGV_BAD_NUMBER || chk.status == DSD_CLI_ARGV_CALC_UNPAIRED;
+    return chk.status == DSD_CLI_ARGV_BAD_NUMBER || chk.status == DSD_CLI_ARGV_CALC_UNPAIRED
+           || chk.status == DSD_CLI_ARGV_BAD_KEY;
 }
 
 /* The UTF-8 argv the decoder gets for a list, as the Android service converts it (android/start_argv.cpp): the

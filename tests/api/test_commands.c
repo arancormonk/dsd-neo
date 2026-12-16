@@ -20,6 +20,7 @@
 #include <dsd-neo/core/opts.h>
 #include <dsd-neo/core/safe_api.h>
 #include <dsd-neo/core/state.h>
+#include <dsd-neo/crypto/dmr_keystream.h>
 #include <dsd-neo/platform/audio.h>
 #include <dsd-neo/runtime/config.h>
 #include <dsd-neo/runtime/decode_mode.h>
@@ -461,6 +462,47 @@ check_reload_commands(void) {
     api_session_stop(opts, state);
 }
 
+/* The TYT EP keystream loaded now, as it turns a fixed voice frame. */
+static void
+ep_frame_of(const dsd_state* state, char frame[49]) {
+    for (int i = 0; i < 49; i++) {
+        frame[i] = (char)((i * 7 + 1) & 1);
+    }
+    assert(tyt_ep_aes_apply_frame49(state, frame) == 1);
+}
+
+/* Issue #1037 B1: key_tyt_ep_set's sample is 32 hex digits in one run, the API's and a codeplug's form. Drained, it
+   loads those 32 digits in order, the same key as the two-run form (it loaded FFFFFFFFFFFFFFFF 0000000000000000);
+   a value the EP grammar refuses is refused by the decoder, the key kept. */
+static void
+check_ep_sample_loads_its_digits(void) {
+    dsd_opts* opts = NULL;
+    dsd_state* state = NULL;
+    api_session_start(&opts, &state, AUDIO_IN_PULSE, "pulse", 48);
+    api_execute_and_drain(opts, state, "key_tyt_ep_set", sample_for("key_tyt_ep_set"));
+    assert(state->tyt_ep == 1 && strcmp(state->ui_msg, "Applied: TYT EP keystream loaded") == 0);
+    char contiguous[49];
+    ep_frame_of(state, contiguous);
+
+    api_execute_and_drain(opts, state, "key_tyt_ep_set", "{\"value\":\"zz\"}");
+    assert(strcmp(state->ui_msg, "Refused: TYT EP keystream -> must be 32 hex digits (spaces and 0x allowed); key "
+                                 "unchanged")
+           == 0);
+    char kept[49];
+    ep_frame_of(state, kept);
+    assert(state->tyt_ep == 1 && memcmp(kept, contiguous, sizeof kept) == 0);
+
+    api_execute_and_drain(opts, state, "key_tyt_ep_set", "{\"value\":\"0123456789ABCDEF 0123456789ABCDEF\"}");
+    char runs[49];
+    ep_frame_of(state, runs);
+    assert(memcmp(runs, contiguous, sizeof runs) == 0);
+    api_execute_and_drain(opts, state, "key_tyt_ep_set", "{\"value\":\"FFFFFFFFFFFFFFFF 0000000000000000\"}");
+    char saturated[49];
+    ep_frame_of(state, saturated);
+    assert(memcmp(saturated, contiguous, sizeof saturated) != 0);
+    api_session_stop(opts, state);
+}
+
 int
 main(void) {
     int ids[MAX_IDS];
@@ -600,6 +642,7 @@ main(void) {
     dsd_app_frontend_runtime_stop();
     check_scan_list_set_request_ids();
     check_reload_commands();
+    check_ep_sample_loads_its_digits();
 
     dsd_json_free(root);
     dsd_json_buf_free(&catalog);

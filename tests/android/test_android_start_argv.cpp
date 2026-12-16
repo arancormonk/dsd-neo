@@ -113,6 +113,19 @@ main() {
         {{units_of("-o"), units_of("pulsefoo")}, {}, 1, "-o: no such output", "an -o that names no output"},
         {{units_of("-J"), units_of("./-x")}, {}, 0, "", "a dash file name written ./-x"},
         {{units_of("-o"), units_of("NULL")}, {}, 0, "", "-o NULL"},
+        /* A vendor key its option does not take (issue #1037 B1), refused before USB by its option and position;
+           before, the engine started and loaded what it could read of it. A valid one starts. */
+        {{units_of("-i"), units_of("rtl"), units_of("-5"), units_of("0A1B2C")},
+         {},
+         1,
+         "-5 (argument 3): must be 32 hex digits (spaces and 0x allowed)",
+         "a TYT EP key of the wrong length"},
+        {{units_of("-S"), units_of("49:zz")},
+         {},
+         1,
+         "-S (argument 1): invalid hex bytes for keystream (format bits:hex[:offset[:step]])",
+         "a static keystream with bad hex"},
+        {{units_of("-A"), units_of("0x1234"), units_of("-9"), units_of("32767")}, {}, 0, "", "valid vendor keys"},
     };
     for (const Case& c : cases) {
         run(c);
@@ -122,7 +135,8 @@ main() {
     /* The refused values are not in the messages. */
     const std::vector<uint16_t> k_dash_args[] = {units_of("-J"), units_of("-xSENTINEL")};
     const std::vector<uint16_t> k_out_args[] = {units_of("-o"), units_of("pulseSENTINEL")};
-    for (const std::vector<uint16_t>* args : {k_dash_args, k_out_args}) {
+    const std::vector<uint16_t> k_key_args[] = {units_of("-5"), units_of("0ASENTINEL")};
+    for (const std::vector<uint16_t>* args : {k_dash_args, k_out_args, k_key_args}) {
         const dsd_android::Utf16Arg items[] = {{args[0].data(), args[0].size(), true},
                                                {args[1].data(), args[1].size(), true}};
         char text[256];

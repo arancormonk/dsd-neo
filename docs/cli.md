@@ -110,9 +110,14 @@ it refuses ends with exit code 1 and a message that names the option or the argu
   calculator setting (`--calc-step`, `--calc-cc-freq`, `--calc-cc-lcn`, `--calc-start-lcn`) needs `--calc-lcn` on the
   same command line (`--calc-step (argument 1): needs --calc-lcn on the same command line`); with only
   `DSD_NEO_DMR_T3_CALC_CSV`, the calculator reads its `DSD_NEO_DMR_T3_*` variables alone. Whichever of a refused
-  number and an unpaired calculator setting comes first in the line is reported. Every other value (another number, a
-  choice, a key, another long option's empty value) is refused by its own option, in the order the parser reads it,
-  and some are judged only on their last occurrence.
+  number and an unpaired calculator setting comes first in the line is reported.
+- The DMR vendor keys `-5`, `-!`, `-@`, `-9`, `-A`, `-2` and `-S` are checked the same way, every occurrence (separate
+  or attached, `-N5...` included) before anything runs, against what each takes (Keys & Privacy below). The refusal
+  names the option and its position, never the value (`-9 (argument 2): must be a whole number from 0 to 32767`;
+  `-S (argument 1): invalid hex bytes for keystream (format bits:hex[:offset[:step]])`), and a key loaded before the
+  refused line stays as it was: `-9 12345 -9 zz` loads neither.
+- Every other value (another number, a choice, another key, another long option's empty value) is refused by its own
+  option, in the order the parser reads it, and some are judged only on their last occurrence.
 - Numbers are read and written with a `.` whatever the system's locale, and in round-to-nearest: the options, the
   fields of an `-i` spec (`rtl:0:451.0125M`), squelch levels, Soapy gains and settings, and the messages and edit
   fields that show a number or its range (`-g` says `0.001..50`). Each is read whole: an `rtl:` or `rtltcp:`
@@ -4042,16 +4047,24 @@ muted (turn "Mute encrypted audio" off to hear undecryptable audio). It turns th
 so undecodable P25 audio stays muted.
 Presence is retained separately from the numeric value, including all-zero RC4 and AES keys, across startup,
 live key commands and scoped scan-key restoration. Entering zero supplies a key; omitting the option starts without one.
-Out-of-range decimal keys are rejected without changing the installed key.
+Out-of-range decimal keys are rejected without changing the installed key. A DMR vendor key (`-5 -! -@ -9 -A -2 -S`)
+its option does not take stops the start before anything runs, and a key loaded before it stays (see "How the command
+line is read").
 
 - Basic Privacy key (decimal, 0–255): `-b <dec>`
 - Hytera 10/32/64‑char BP or AES‑128/256 key (hex, groups of 16): `-H '<hex…>'`
 - dPMR/NXDN scrambler (decimal, 0–32767): `-R <dec>`
 - RC4/DES key (hex): `-1 <hex>`
-- TYT Basic Privacy (16‑bit, hex, enforced): `-2 <hex>`
-- TYT Advanced Privacy PC4 (128/256-bit hex stream, groups of 16): `-! '<hex…>'`
-- Retevis Advanced Privacy RC2 (128/256-bit hex stream, groups of 16): `-@ '<hex…>'`
-- TYT Enhanced Privacy AES‑128: `-5 '<16 hex digits> <16 hex digits>'` (two words, one quoted argument)
+- TYT Basic Privacy (16‑bit, enforced): `-2 <hex>`, a hex value from 0 to FFFF (an optional `0x`, leading zeros
+  allowed); a longer value is refused, not cut to its low 16 bits
+- TYT Advanced Privacy PC4 (128/256-bit hex stream, groups of 16): `-! '<hex…>'`, 32 or 64 hex digits
+- Retevis Advanced Privacy RC2 (128/256-bit hex stream, groups of 16): `-@ '<hex…>'`, 32 or 64 hex digits. If its
+  key schedule cannot be allocated, the start stops (`-@: out of memory while loading the key`) and a key loaded
+  before stays
+- TYT Enhanced Privacy (EP): `-5 '<hex>'`, 32 hex digits of input material in any grouping (spaces and an optional
+  `0x` before each group allowed: `-5 '736B9A9C5645288B 243AD5CB8701EF8A'` and the same 32 digits in one run load
+  the same key; an all-zero value is a key). Any other value is refused: fewer or more digits, a sign, a word after
+  the digits
 - Baofeng AP PC5 key override (hex): `--dmr-baofeng-pc5 <hex>` (32 or 64 hex chars)
 - Connect Systems EE72 key override (hex): `--dmr-csi-ee72 <hex>` (18 hex chars)
 - Hytera OTA Encrypt key (hex): `--dmr-hytera-ota-key <hex>` (32 hex digits, an optional `0x`, spaces ignored; also
@@ -4146,14 +4159,17 @@ Out-of-range decimal keys are rejected without changing the installed key.
   operation (EN 300 392-2 clause 21.4.4.1). The `[TETRA SYSINFO]` line prints the duplex spacing code `ds=`, whose
   value in MHz for the band is in ETSI TS 100 392-15, and `rev=` (0 subtract, 1 add). Radios transmit at low power,
   so the uplink is heard near them.
-- Kenwood 15‑bit scrambler (decimal): `-9 <dec>`. The key is applied to DMR voice whatever a call's LC says, across
+- Kenwood 15‑bit scrambler (decimal): `-9 <dec>`, a whole number from 0 to 32767 (`0` is a key, an all-zero
+  keystream). The key is applied to DMR voice whatever a call's LC says, across
   calls; a silent frame advances the keystream without being changed. For a call whose checked LC carries the Kenwood
   scrambler signature (PF set, FID 0x20, privacy bit set), the call state marks the call encrypted and, once the
   decoder's live privacy bit for the slot has cleared, decryptable; history, events and exports carry their encrypted
   flag for it. Decoding itself is unchanged. Limits: under `-F` a header repeat accepted only as RAS after a checked
   Kenwood header can return the call record to clear, and the Qt app's key details for such a call (key ID shown as 0;
   after a missed terminator with the keyloader on, "No usable key material") are tracked in #995.
-- Anytone 16‑bit BP (hex): `-A <hex>`
+- Anytone 16‑bit BP (hex): `-A <hex>`, a hex value from 0 to FFFF (an optional `0x`, leading zeros allowed); a longer
+  value is refused, not cut to its low 16 bits. `-9` and `-A` share one keystream: `-9 0 -A 2345` arms both, and
+  Anytone's 16 bits overwrite the first 16 of Kenwood's
 - Generic keystream (length:hexbytes, optional frame align): `-S <bits:hex[:offset[:step]]>` (e.g., `-S 49:123456789ABC80`, `-S 168:<hex>:0:49`)
 - For Vertex Std voice ALG `0x07`, prefer `--dmr-vertex-ks-csv` for repeatable key->keystream mapping. Use `-S` for
   one-off manual keystream experiments.

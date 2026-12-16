@@ -1,8 +1,15 @@
 // SPDX-License-Identifier: ISC
+/*
+ * The TYT/Retevis AP key text parser (32 or 64 hex digits in whitespace-separated runs, an optional 0x before each
+ * run), header-only so a caller with no crypto library dependency can check a value. It writes only its output, and
+ * wipes its own digit temporary; the caller wipes the dsd_vendor_ap_key it receives, on success and on refusal.
+ * The TYT EP grammar (vendor_key_grammar.h) is this parser held to 32 digits.
+ */
 #ifndef DSD_NEO_CRYPTO_VENDOR_AP_KEY_PARSE_H
 #define DSD_NEO_CRYPTO_VENDOR_AP_KEY_PARSE_H
 
 #include <dsd-neo/core/parse.h>
+#include <dsd-neo/core/safe_api.h>
 #include <dsd-neo/platform/posix_compat.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -50,20 +57,26 @@ dsd_vendor_ap_key_parse_hex_run(const unsigned char** cursor, dsd_vendor_ap_key*
         }
     }
 
-    while (*p != '\0' && !dsd_ascii_isspace((unsigned char)*p)) {
-        const int nibble = dsd_hex_nibble_value((int)*p);
+    /* A digit of the key: wiped however the run ends. */
+    int nibble = 0;
+    int rc = DSD_VENDOR_AP_KEY_OK;
+    while (rc == DSD_VENDOR_AP_KEY_OK && *p != '\0' && !dsd_ascii_isspace((unsigned char)*p)) {
+        nibble = dsd_hex_nibble_value((int)*p);
         if (nibble < 0) {
-            return DSD_VENDOR_AP_KEY_INVALID;
+            rc = DSD_VENDOR_AP_KEY_INVALID;
+        } else if (out->nhex >= sizeof(out->hex)) {
+            rc = DSD_VENDOR_AP_KEY_BAD_LENGTH;
+        } else {
+            out->hex[out->nhex++] = dsd_vendor_ap_key_hex_char(nibble);
+            p++;
         }
-        if (out->nhex >= sizeof(out->hex)) {
-            return DSD_VENDOR_AP_KEY_BAD_LENGTH;
-        }
-        out->hex[out->nhex++] = dsd_vendor_ap_key_hex_char(nibble);
-        p++;
     }
+    DSD_SECURE_ZERO(&nibble, sizeof(nibble));
 
-    *cursor = p;
-    return DSD_VENDOR_AP_KEY_OK;
+    if (rc == DSD_VENDOR_AP_KEY_OK) {
+        *cursor = p;
+    }
+    return rc;
 }
 
 static inline int

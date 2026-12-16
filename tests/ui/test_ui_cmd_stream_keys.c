@@ -4,8 +4,11 @@
  * not at all (issue #1037). A value the decoder reads is the payload's one string, terminated exactly at its end and
  * no longer than the API's limit; anything else (empty, too long, cut short by the queue or marked so, an interior or
  * missing terminator) is refused with a toast that names the key and never the value, and the key loaded before stays
- * as it was, its lockout epoch too. The queue is compiled into this test with its test hooks, as APP_COMMAND_QUEUE
- * does.
+ * as it was, its lockout epoch too. A whole value the key's grammar does not take is refused the same way, naming
+ * what the key takes; a Retevis AP key whose schedule cannot be allocated fails and keeps the key before it (issue
+ * #1037 B1, the checked loaders). Neither a success nor a refusal touches the keyloader, the slot key IDs, the profile
+ * reference, the mute settings or an active scan scope. The queue and crypt-rc2.c are compiled into this test with
+ * their test hooks, as APP_COMMAND_QUEUE and RC2_ALLOC_SEAM do.
  */
 
 #include <dsd-neo/app_control/commands.h>
@@ -14,6 +17,7 @@
 #include <dsd-neo/core/safe_api.h>
 #include <dsd-neo/core/state.h>
 #include <dsd-neo/crypto/dmr_keystream.h>
+#include <dsd-neo/runtime/scan_mode.h>
 #include <dsd-neo/runtime/telemetry.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -24,6 +28,7 @@
 #include "commands_internal.h"
 #include "dsd-neo/core/opts_fwd.h"
 #include "dsd-neo/core/state_fwd.h"
+#include "rc2_test_hooks.h"
 
 enum {
     FRAME_BITS = 49,
@@ -38,6 +43,8 @@ typedef struct {
     int id;
     int pad_zeros; /* pad a value to length with leading zeros (the XOR length field) instead of leading spaces */
     void (*load)(dsd_state* state, const char* input); /* the key's own loader, called directly for the expectation */
+    const char* bad;                                   /* a whole value the key's grammar refuses */
+    const char* refusal;                               /* what the refusal says after "Refused: <name> -> " */
 } StreamKeyCase;
 
 static void
@@ -76,16 +83,21 @@ load_xor(dsd_state* state, const char* input) {
 
 static const StreamKeyCase k_cases[] = {
     {"TYT AP keystream", 255U, "736B9A9C5645288B 243AD5CB8701EF8A",
-     "0123456789ABCDEF FEDCBA9876543210 1111222233334444 5555666677778888", DSD_APP_CMD_KEY_TYT_AP_SET, 0, load_tyt_ap},
+     "0123456789ABCDEF FEDCBA9876543210 1111222233334444 5555666677778888", DSD_APP_CMD_KEY_TYT_AP_SET, 0, load_tyt_ap,
+     "736B9A9C5645288B", "must be 32 or 64 hex digits"},
     {"Retevis AP keystream", 255U, "736B9A9C5645288B 243AD5CB8701EF8A",
      "0123456789ABCDEF FEDCBA9876543210 1111222233334444 5555666677778888", DSD_APP_CMD_KEY_RETEVIS_RC2_SET, 0,
-     load_retevis},
+     load_retevis, "zz", "must be 32 or 64 hex digits"},
+    /* EP junk: before, any text loaded (zz as an all-zero key) and was "Applied" */
     {"TYT EP keystream", 255U, "736B9A9C5645288B 243AD5CB8701EF8A", "1111111111111111 2222222222222222",
-     DSD_APP_CMD_KEY_TYT_EP_SET, 0, load_tyt_ep},
-    {"Kenwood scrambler keystream", 127U, "1", "12345", DSD_APP_CMD_KEY_KEN_SCR_SET, 0, load_kenwood},
-    {"Anytone BP keystream", 127U, "2345", "1A2B", DSD_APP_CMD_KEY_ANYTONE_BP_SET, 0, load_anytone},
+     DSD_APP_CMD_KEY_TYT_EP_SET, 0, load_tyt_ep, "zz", "must be 32 hex digits (spaces and 0x allowed)"},
+    {"Kenwood scrambler keystream", 127U, "1", "12345", DSD_APP_CMD_KEY_KEN_SCR_SET, 0, load_kenwood, "32768",
+     "must be a whole number from 0 to 32767"},
+    {"Anytone BP keystream", 127U, "2345", "1A2B", DSD_APP_CMD_KEY_ANYTONE_BP_SET, 0, load_anytone, "12345",
+     "must be a hex value from 0 to FFFF"},
     /* 56 bits, so the last nibble is key material (a 49-bit value's last nibble is padding its parser restores). */
-    {"XOR keystream", 255U, "56:123456789ABCDE", "16:A5C3", DSD_APP_CMD_KEY_XOR_SET, 1, load_xor},
+    {"XOR keystream", 255U, "56:123456789ABCDE", "16:A5C3", DSD_APP_CMD_KEY_XOR_SET, 1, load_xor, "49:zz",
+     "invalid hex bytes for keystream"},
 };
 
 /* The TYT EP frame vector of tests/crypto/test_pc4_tyt.c for the working key above. */
@@ -395,6 +407,14 @@ run_case(const StreamKeyCase* c) {
     rc |= expect_true(label, send_bytes(c->id, g_big, sizeof g_big));
     rc |= expect_refused(label, toast_malformed, &before);
 
+    /* A whole value the key's grammar refuses: refused by what the key takes, never its value; the key and its epoch
+       stay (before, the loader ran: a value it rejected disabled the key and bumped the epoch, and EP took any text). */
+    char toast_grammar[192];
+    DSD_SNPRINTF(toast_grammar, sizeof toast_grammar, "Refused: %s -> %s; key unchanged", c->name, c->refusal);
+    DSD_SNPRINTF(label, sizeof label, "%s grammar refusal", c->name);
+    rc |= expect_true(label, send_string(c->id, c->bad));
+    rc |= expect_refused(label, toast_grammar, &before);
+
     /* And a valid value still loads. */
     DSD_SNPRINTF(label, sizeof label, "%s other key", c->name);
     rc |= expect_true(label, send_string(c->id, c->other));
@@ -423,11 +443,74 @@ test_outcome_follows_the_value(void) {
     rc |= expect_str("refusal replaced", g_state->ui_msg, "Applied: Kenwood scrambler keystream loaded");
     rc |= expect_str("published replaced", g_published_msg, "Applied: Kenwood scrambler keystream loaded");
 
-    rc |= expect_true("kenwood rejected by its loader", send_string(DSD_APP_CMD_KEY_KEN_SCR_SET, "zz"));
-    rc |= expect_true("loader rejection completes", dsd_app_command_test_last_completed());
-    rc |= expect_true("kenwood off after its loader's rejection", g_state->ken_sc == 0);
-    rc |= expect_str("loader rejection says so", g_state->ui_msg,
-                     "Failed: Kenwood scrambler keystream not loaded (see log)");
+    rc |= expect_true("kenwood refused by its grammar", send_string(DSD_APP_CMD_KEY_KEN_SCR_SET, "zz"));
+    rc |= expect_true("grammar refusal is an invalid payload", dsd_app_command_test_last_invalid_payload());
+    rc |= expect_true("kenwood kept after the refusal", g_state->ken_sc == 1);
+    rc |= expect_str("grammar refusal says what the key takes", g_state->ui_msg,
+                     "Refused: Kenwood scrambler keystream -> must be a whole number from 0 to 32767; key unchanged");
+    rc |= expect_true("XOR refused by its grammar", send_string(DSD_APP_CMD_KEY_XOR_SET, "Hello World"));
+    rc |= expect_str("XOR refusal gives its parser's reason", g_state->ui_msg,
+                     "Refused: XOR keystream -> expected bits:hex[:offset[:step]]; key unchanged");
+    return rc;
+}
+
+/* A Retevis AP key whose schedule cannot be allocated: the command fails, says so, and the key before it stays, its
+   context and epoch too. The next value loads. */
+static int
+test_rc2_allocation_failure(void) {
+    const StreamKeyCase* rc2 = &k_cases[1];
+    int rc = 0;
+    fresh_state();
+    rc |= expect_true("RC2 working key", send_string(rc2->id, rc2->working));
+    Material before;
+    take_material(&before);
+    dsd_rc2_test_alloc_fail_after(0);
+    rc |= expect_true("RC2 other key under the seam", send_string(rc2->id, rc2->other));
+    dsd_rc2_test_alloc_fail_after(-1);
+    Material after;
+    take_material(&after);
+    rc |= expect_true("allocation failure is a failure", dsd_app_command_test_last_failed());
+    rc |= expect_str("allocation failure says so", g_state->ui_msg,
+                     "Failed: Retevis AP keystream not loaded (out of memory); key unchanged");
+    rc |= expect_true("the earlier RC2 key stays",
+                      material_same_key(&before, &after) && after.rc2_context == before.rc2_context);
+    rc |= expect_true("the epoch stays", after.epoch == before.epoch);
+    rc |= expect_true("the next value loads", send_string(rc2->id, rc2->other));
+    rc |= expect_applied("RC2 after the failure", rc2->name, &before);
+    return rc;
+}
+
+/* Plan D7: a stream key's success and its refusal touch nothing but that key and, on success, the lockout epoch: not
+   the keyloader, the slot key IDs, the profile reference, the mute settings or an active scan scope (the other key
+   commands reset those through ui_cmd_reset_key_mute_state()). */
+static int
+test_stream_keys_leave_the_rest(void) {
+    int rc = 0;
+    fresh_state();
+    g_opts->trunk_scan_enabled = 1;
+    rc |= expect_true("a DMR scan scope", dsd_scan_mode_enter(g_opts, g_state, DSD_SCAN_MODE_DMR) == 0);
+    g_state->keyloader = 1;
+    g_state->payload_keyid = 0x11;
+    g_state->payload_keyidR = 0x22;
+    DSD_SNPRINTF(g_state->key_profile_ref, sizeof g_state->key_profile_ref, "%s", "profile-7");
+    g_opts->dmr_mute_encL = 0;
+    g_opts->dmr_mute_encR = 1;
+    g_opts->unmute_encrypted_p25 = 1;
+    for (size_t i = 0; i < sizeof k_cases / sizeof k_cases[0]; i++) {
+        const char* values[2] = {k_cases[i].working, k_cases[i].bad};
+        for (int v = 0; v < 2; v++) {
+            char label[128];
+            DSD_SNPRINTF(label, sizeof label, "%s %s leaves the rest", k_cases[i].name, v ? "refusal" : "success");
+            rc |= expect_true(
+                label, send_string(k_cases[i].id, values[v]) && g_state->keyloader == 1
+                           && g_state->payload_keyid == 0x11 && g_state->payload_keyidR == 0x22
+                           && strcmp(g_state->key_profile_ref, "profile-7") == 0 && g_opts->dmr_mute_encL == 0
+                           && g_opts->dmr_mute_encR == 1 && g_opts->unmute_encrypted_p25 == 1
+                           && dsd_scan_mode_active(g_state) == DSD_SCAN_MODE_DMR && !dsd_scan_mode_updating(g_state));
+        }
+    }
+    dsd_scan_mode_leave(g_opts, g_state);
+    g_opts->trunk_scan_enabled = 0;
     return rc;
 }
 
@@ -452,6 +535,8 @@ main(void) {
         rc |= run_case(&k_cases[i]);
     }
     rc |= test_outcome_follows_the_value();
+    rc |= test_rc2_allocation_failure();
+    rc |= test_stream_keys_leave_the_rest();
 
     dsd_app_command_session_set_open(0);
     dsd_telemetry_hooks_set((dsd_telemetry_hooks){NULL, NULL, NULL});

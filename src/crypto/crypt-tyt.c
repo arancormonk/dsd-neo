@@ -5,14 +5,14 @@
 #include <dsd-neo/core/state.h>
 #include <dsd-neo/crypto/aes.h>
 #include <dsd-neo/crypto/dmr_keystream.h>
+#include <dsd-neo/crypto/vendor_ap_key_parse.h>
+#include <dsd-neo/crypto/vendor_key_grammar.h>
 #include <stdint.h>
 #include <stdio.h>
-#include <stdlib.h>
 #include "dsd-neo/core/safe_api.h"
 #include "dsd-neo/core/secret_redaction.h"
 #include "dsd-neo/core/state_fwd.h"
 #include "pc4_internal.h"
-#include "vendor_ap_key_parse.h"
 
 //NOTE: This mode DOES NOT work over a repeater, simplex only
 //repeaters may or will attempt to correct the frame errors
@@ -69,72 +69,92 @@ tyt16_ambe2_codeword_keystream(const dsd_state* state, char ambe_fr[4][24], int 
     DSD_SECURE_ZERO(ks, sizeof ks);
 }
 
+/* A 64-digit TYT AP key: its ASCII hex text keys the schedule. */
+static int
+tyt_ap_pc4_commit_256(dsd_state* state, const dsd_vendor_ap_key* parsed, int show_keys) {
+    uint8_t key_bytes[32];
+    DSD_MEMSET(key_bytes, 0, sizeof(key_bytes));
+    if (dsd_parse_hex_bytes_exact((const char*)parsed->hex, parsed->nhex, key_bytes, sizeof(key_bytes)) != 0) {
+        DSD_SECURE_ZERO(key_bytes, sizeof key_bytes);
+        return DSD_KEY_LOAD_INVALID;
+    }
+    pc4_tyt_set_key(parsed->hex, parsed->nhex);
+    state->tyt_ap = 1;
+
+    char key_text[65];
+    DSD_DIAG_FPRINTF(stderr, "DMR TYT AP (PC4) 256-bit key loaded with forced application: %s\n",
+                     dsd_secret_format_byte_hex(key_text, sizeof key_text, show_keys, key_bytes, sizeof(key_bytes)));
+    DSD_SECURE_ZERO(key_bytes, sizeof key_bytes);
+    DSD_SECURE_ZERO(key_text, sizeof key_text);
+    return DSD_KEY_LOAD_OK;
+}
+
+/* A 32-digit TYT AP key: its bytes, reversed, key the schedule. */
+static int
+tyt_ap_pc4_commit_128(dsd_state* state, const dsd_vendor_ap_key* parsed, int show_keys) {
+    unsigned char key1[16];
+    DSD_MEMSET(key1, 0, sizeof(key1));
+    unsigned char key2[16];
+    DSD_MEMSET(key2, 0, sizeof(key2));
+    if (dsd_parse_hex_bytes_exact((const char*)parsed->hex, parsed->nhex, key1, sizeof(key1)) != 0) {
+        DSD_SECURE_ZERO(key1, sizeof key1);
+        DSD_SECURE_ZERO(key2, sizeof key2);
+        return DSD_KEY_LOAD_INVALID;
+    }
+    for (int i = 0; i < 16; i++) {
+        key2[i] = key1[15 - i];
+    }
+    pc4_tyt_set_key(key2, sizeof(key2));
+    state->tyt_ap = 1;
+
+    char key_text[33];
+    DSD_DIAG_FPRINTF(stderr, "DMR TYT AP (PC4) 128-bit key loaded with forced application: %s\n",
+                     dsd_secret_format_byte_hex(key_text, sizeof key_text, show_keys, key1, sizeof(key1)));
+    DSD_SECURE_ZERO(key1, sizeof key1);
+    DSD_SECURE_ZERO(key2, sizeof key2);
+    DSD_SECURE_ZERO(key_text, sizeof key_text);
+    return DSD_KEY_LOAD_OK;
+}
+
+int
+tyt_ap_pc4_key_load_checked(dsd_state* state, const char* input, int show_keys) {
+    if (state == NULL || input == NULL) {
+        return DSD_KEY_LOAD_INVALID;
+    }
+
+    dsd_vendor_ap_key parsed;
+    int rc = DSD_KEY_LOAD_INVALID;
+    /* Every parser refusal, a bad length included, is an invalid value. */
+    if (dsd_vendor_ap_key_parse(input, &parsed) == DSD_VENDOR_AP_KEY_OK) {
+        rc = parsed.nhex == 64U ? tyt_ap_pc4_commit_256(state, &parsed, show_keys)
+                                : tyt_ap_pc4_commit_128(state, &parsed, show_keys);
+    }
+    DSD_SECURE_ZERO(&parsed, sizeof parsed);
+    return rc;
+}
+
 void
 tyt_ap_pc4_keystream_creation(dsd_state* state, const char* input, int show_keys) {
     if (state == NULL || input == NULL) {
         return;
     }
-
-    dsd_vendor_ap_key parsed;
-    const int parse_rc = dsd_vendor_ap_key_parse(input, &parsed);
-    if (parse_rc != DSD_VENDOR_AP_KEY_OK) {
-        DSD_DIAG_FPRINTF(stderr, "DMR TYT AP (PC4) key parse failed: expected 32 or 64 hex characters\n");
+    if (tyt_ap_pc4_key_load_checked(state, input, show_keys) != DSD_KEY_LOAD_OK) {
+        DSD_DIAG_FPRINTF(stderr, "DMR TYT AP (PC4) key parse failed: must be %s\n",
+                         dsd_vendor_key_grammar_phrase(DSD_VENDOR_KEY_TYT_AP));
         state->tyt_ap = 0;
-        DSD_SECURE_ZERO(&parsed, sizeof parsed);
-        return;
     }
-
-    if (parsed.nhex == 64U) {
-        pc4_tyt_set_key(parsed.hex, parsed.nhex);
-
-        uint8_t key_bytes[32];
-        char key_text[65];
-        DSD_MEMSET(key_bytes, 0, sizeof(key_bytes));
-        (void)dsd_parse_hex_bytes_exact((const char*)parsed.hex, parsed.nhex, key_bytes, sizeof(key_bytes));
-        DSD_DIAG_FPRINTF(
-            stderr, "DMR TYT AP (PC4) 256-bit key loaded with forced application: %s\n",
-            dsd_secret_format_byte_hex(key_text, sizeof key_text, show_keys, key_bytes, sizeof(key_bytes)));
-        DSD_SECURE_ZERO(key_bytes, sizeof key_bytes);
-        DSD_SECURE_ZERO(key_text, sizeof key_text);
-    } else {
-        unsigned char key1[16];
-        DSD_MEMSET(key1, 0, sizeof(key1));
-        unsigned char key2[16];
-        DSD_MEMSET(key2, 0, sizeof(key2));
-
-        if (dsd_parse_hex_bytes_exact((const char*)parsed.hex, parsed.nhex, key1, sizeof(key1)) != 0) {
-            DSD_DIAG_FPRINTF(stderr, "DMR TYT AP (PC4) key parse failed: invalid 128-bit key\n");
-            state->tyt_ap = 0;
-            DSD_SECURE_ZERO(&parsed, sizeof parsed);
-            DSD_SECURE_ZERO(key1, sizeof key1);
-            DSD_SECURE_ZERO(key2, sizeof key2);
-            return;
-        }
-        for (int i = 0; i < 16; i++) {
-            key2[i] = key1[15 - i];
-        }
-
-        pc4_tyt_set_key(key2, sizeof(key2));
-
-        char key_text[33];
-        DSD_DIAG_FPRINTF(stderr, "DMR TYT AP (PC4) 128-bit key loaded with forced application: %s\n",
-                         dsd_secret_format_byte_hex(key_text, sizeof key_text, show_keys, key1, sizeof(key1)));
-        DSD_SECURE_ZERO(key1, sizeof key1);
-        DSD_SECURE_ZERO(key2, sizeof key2);
-        DSD_SECURE_ZERO(key_text, sizeof key_text);
-    }
-    state->tyt_ap = 1;
-    DSD_SECURE_ZERO(&parsed, sizeof parsed);
 }
 
-void
-tyt_ep_aes_keystream_creation(dsd_state* state, const char* input, int show_keys) {
-    char buf[1024];
-    DSD_SNPRINTF(buf, sizeof(buf), "%s", input);
-
-    char* pEnd;
-    unsigned long long int K1 = strtoull(buf, &pEnd, 16);
-    unsigned long long int K2 = strtoull(pEnd, &pEnd, 16);
+int
+tyt_ep_aes_key_load_checked(dsd_state* state, const char* input, int show_keys) {
+    if (state == NULL) {
+        return DSD_KEY_LOAD_INVALID;
+    }
+    uint64_t words[2] = {0U, 0U};
+    if (dsd_vendor_key_parse_tyt_ep(input, words) != 0) {
+        DSD_SECURE_ZERO(words, sizeof words);
+        return DSD_KEY_LOAD_INVALID;
+    }
 
     //
     uint8_t static_key[32];
@@ -158,14 +178,12 @@ tyt_ep_aes_keystream_creation(dsd_state* state, const char* input, int show_keys
     static_key[14] = 0x31;
     static_key[15] = 0xfa;
 
-    //the key value provided by user
+    //the key value provided by user: digits 1-16, then 17-32
     uint8_t user_key[16];
     DSD_MEMSET(user_key, 0, sizeof(user_key));
-
-    //Load user key into array to manipulate
     for (int i = 0; i < 8; i++) {
-        user_key[i + 0] = (K1 >> (56 - (i * 8))) & 0xFF;
-        user_key[i + 8] = (K2 >> (56 - (i * 8))) & 0xFF;
+        user_key[i + 0] = (uint8_t)((words[0] >> (56 - (i * 8))) & 0xFF);
+        user_key[i + 8] = (uint8_t)((words[1] >> (56 - (i * 8))) & 0xFF);
     }
 
     uint8_t input_register[16];
@@ -186,21 +204,32 @@ tyt_ep_aes_keystream_creation(dsd_state* state, const char* input, int show_keys
     DSD_UNPACK_ARRAY_TO_BITS(ks_bytes, ks_bits, 16);
 
     pc4_tyt_set_static_keystream(ks_bits);
+    state->tyt_ep = 1;
 
-    unsigned long long segments[2] = {K1, K2};
+    unsigned long long segments[2] = {words[0], words[1]};
     char key_text[34];
     DSD_DIAG_FPRINTF(stderr, "DMR TYT EP (AES-128) key loaded with forced application: %s\n",
                      dsd_secret_format_u64_segments(key_text, sizeof key_text, show_keys, segments, 2U));
-    state->tyt_ep = 1;
-    DSD_SECURE_ZERO(buf, sizeof buf);
-    DSD_SECURE_ZERO(&K1, sizeof K1);
-    DSD_SECURE_ZERO(&K2, sizeof K2);
+    DSD_SECURE_ZERO(words, sizeof words);
     DSD_SECURE_ZERO(user_key, sizeof user_key);
     DSD_SECURE_ZERO(input_register, sizeof input_register);
     DSD_SECURE_ZERO(ks_bytes, sizeof ks_bytes);
     DSD_SECURE_ZERO(ks_bits, sizeof ks_bits);
     DSD_SECURE_ZERO(segments, sizeof segments);
     DSD_SECURE_ZERO(key_text, sizeof key_text);
+    return DSD_KEY_LOAD_OK;
+}
+
+void
+tyt_ep_aes_keystream_creation(dsd_state* state, const char* input, int show_keys) {
+    if (state == NULL) {
+        return;
+    }
+    if (tyt_ep_aes_key_load_checked(state, input, show_keys) != DSD_KEY_LOAD_OK) {
+        DSD_DIAG_FPRINTF(stderr, "DMR TYT EP (AES-128) key parse failed: must be %s\n",
+                         dsd_vendor_key_grammar_phrase(DSD_VENDOR_KEY_TYT_EP));
+        state->tyt_ep = 0;
+    }
 }
 
 int

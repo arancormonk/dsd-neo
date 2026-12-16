@@ -617,6 +617,121 @@ test_numbers_out_of_range_are_refused(void) {
     return rc;
 }
 
+#define KEY_EP_32  "0123456789ABCDEF0123456789ABCDEF"
+#define KEY_EP_RUN "0123456789ABCDEF 0123456789ABCDEF"
+#define KEY_AP_64  KEY_EP_32 KEY_EP_32
+#define KEY_EP_MSG "must be 32 hex digits (spaces and 0x allowed)"
+#define KEY_AP_MSG "must be 32 or 64 hex digits"
+#define KEY_KW_MSG "must be a whole number from 0 to 32767"
+#define KEY_16_MSG "must be a hex value from 0 to FFFF"
+#define KEY_S_FMT  "(format bits:hex[:offset[:step]])"
+
+/* The value pass on the DMR vendor keys (issue #1037 B1): every occurrence of -5 -! -@ -9 -A -2 -S, separate or
+   attached, is checked with the grammar its loader parses with, and refused by option and position (never the
+   value); "" is a value the line takes. Before, the pass took any text for them and the loaders decided once getopt
+   reached each, after earlier options had run. */
+static int
+test_vendor_keys_value_pass(void) {
+    static const struct {
+        const char* args[8];
+        const char* says;
+    } cases[] = {
+        {{"-5", KEY_EP_32, NULL}, ""},
+        {{"-5", KEY_EP_RUN, NULL}, ""},
+        {{"-5", " 0x" KEY_EP_32 " ", NULL}, ""},
+        {{"-5", "zz", NULL}, "-5 (argument 1): " KEY_EP_MSG},
+        {{"-5", "0123456789ABCDEF0123456789ABCDE", NULL}, "-5 (argument 1): " KEY_EP_MSG},
+        {{"-5", KEY_EP_RUN " trailing", NULL}, "-5 (argument 1): " KEY_EP_MSG},
+        {{"-!", KEY_EP_32, NULL}, ""},
+        {{"-!", "0123", NULL}, "-! (argument 1): " KEY_AP_MSG},
+        {{"-@", KEY_AP_64, NULL}, ""},
+        {{"-@", "zz", NULL}, "-@ (argument 1): " KEY_AP_MSG},
+        {{"-9", "0", NULL}, ""},
+        {{"-9", "32767", NULL}, ""},
+        {{"-9", "32768", NULL}, "-9 (argument 1): " KEY_KW_MSG},
+        {{"-9", "-1", NULL}, "-9 (argument 1): " KEY_KW_MSG},
+        {{"-A", "FFFF", NULL}, ""},
+        {{"-A00001", NULL}, ""},
+        {{"-A", "0x10000", NULL}, "-A (argument 1): " KEY_16_MSG},
+        {{"-2", "0xFFFF", NULL}, ""},
+        {{"-2", "-1", NULL}, "-2 (argument 1): " KEY_16_MSG},
+        {{"-2", "12345", NULL}, "-2 (argument 1): " KEY_16_MSG},
+        {{"-S", "49:123456789ABC80", NULL}, ""},
+        {{"-S", "168:0123456789ABCDEF0123456789ABCDEF0123456789:0:49", NULL}, ""},
+        {{"-S", "Hello World", NULL}, "-S (argument 1): must be bits:hex[:offset[:step]]"},
+        {{"-S", "49:zz", NULL}, "-S (argument 1): invalid hex bytes for keystream " KEY_S_FMT},
+        {{"-S", "883:00", NULL}, "-S (argument 1): length must be decimal 1..882 bits " KEY_S_FMT},
+        {{"-S", "49:12", NULL}, "-S (argument 1): hex bytes shorter than requested bit length " KEY_S_FMT},
+        /* attached, alone and at the end of a cluster */
+        {{"-5zz", NULL}, "-5 (argument 1): " KEY_EP_MSG},
+        {{"-N5SENTINEL", NULL}, "-5 (argument 1): " KEY_EP_MSG},
+        {{"-F", "-NS49:SENTINEL", NULL}, "-S (argument 2): invalid hex bytes for keystream " KEY_S_FMT},
+        /* every occurrence: an earlier bad one is not hidden by a later good one, and a later bad one is found */
+        {{"-9", "zz", "-9", "1", NULL}, "-9 (argument 1): " KEY_KW_MSG},
+        {{"-9", "1", "-A", "1234", "-9", "SENTINEL", NULL}, "-9 (argument 5): " KEY_KW_MSG},
+        /* before a one-shot, as a number is */
+        {{"-h", "-A", "12345", NULL}, "-A (argument 2): " KEY_16_MSG},
+    };
+
+    int rc = 0;
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        char* argv[10] = {(char*)"dsd-neo"};
+        int argc = 1;
+        for (; cases[i].args[argc - 1] != NULL; argc++) {
+            argv[argc] = (char*)cases[i].args[argc - 1];
+        }
+        dsd_cli_argv_check chk;
+        dsd_cli_argv_status st = dsd_cli_check_argv(argc, argv, &chk);
+        if (st == DSD_CLI_ARGV_OK) {
+            st = dsd_cli_check_values(argc, argv, &chk);
+        }
+        char msg[256];
+        (void)dsd_cli_format_argv_refusal(&chk, msg, sizeof msg);
+        const int want_ok = cases[i].says[0] == '\0';
+        if ((want_ok ? st != DSD_CLI_ARGV_OK : st != DSD_CLI_ARGV_BAD_KEY) || strcmp(msg, cases[i].says) != 0
+            || strstr(msg, "SENTINEL") != NULL) {
+            DSD_FPRINTF(stderr, "vendor key case %zu: status %d \"%s\", want \"%s\"\n", i, (int)st, msg, cases[i].says);
+            rc = 1;
+        }
+    }
+
+    /* A value an app generated has no position (index 0): the sentence names the option alone. */
+    static const struct {
+        const char* option;
+        int detail;
+        const char* says;
+    } unplaced[] = {
+        {"-5", 0, "-5: " KEY_EP_MSG},
+        {"-@", 0, "-@: " KEY_AP_MSG},
+        {"-9", 0, "-9: " KEY_KW_MSG},
+        {"-2", 0, "-2: " KEY_16_MSG},
+        {"-S", 2, "-S: must be bits:hex[:offset[:step]]"},
+        {"-S", 9, "-S: invalid hex bytes for keystream " KEY_S_FMT},
+    };
+
+    for (size_t i = 0; i < sizeof unplaced / sizeof unplaced[0]; i++) {
+        dsd_cli_argv_check chk;
+        DSD_MEMSET(&chk, 0, sizeof chk);
+        chk.status = DSD_CLI_ARGV_BAD_KEY;
+        chk.detail = unplaced[i].detail;
+        DSD_SNPRINTF(chk.option, sizeof chk.option, "%s", unplaced[i].option);
+        char msg[256];
+        const int usage = dsd_cli_format_argv_refusal(&chk, msg, sizeof msg);
+        if (usage != 0 || strcmp(msg, unplaced[i].says) != 0) {
+            DSD_FPRINTF(stderr, "unplaced key %zu: \"%s\" (usage %d), want \"%s\"\n", i, msg, usage, unplaced[i].says);
+            rc = 1;
+        }
+    }
+    /* "" stays the empty-value refusal it was */
+    char* empty[] = {(char*)"dsd-neo", (char*)"-5", (char*)"", NULL};
+    dsd_cli_argv_check chk;
+    if (dsd_cli_check_values(3, empty, &chk) != DSD_CLI_ARGV_EMPTY_VALUE) {
+        DSD_FPRINTF(stderr, "-5 \"\" is no longer an empty value\n");
+        rc = 1;
+    }
+    return rc;
+}
+
 /* What an accepted value becomes: its exact value in the runtime config (B20: -40.05 read back as -40.0; the P1
    error hold at 0.04 % was written as "0.0"), the boundaries, and the notice that says the value applied. */
 static int
@@ -1925,6 +2040,7 @@ main(void) {
     rc |= test_m17_user_data_is_checked();
     rc |= test_help_text();
     rc |= test_numbers_out_of_range_are_refused();
+    rc |= test_vendor_keys_value_pass();
     rc |= test_numbers_reach_the_runtime_config();
     rc |= test_dead_p25_options_say_so();
     rc |= test_numbers_refused_when_the_override_fails();

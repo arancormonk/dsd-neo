@@ -5,12 +5,12 @@
 #include <stdio.h>
 #include <string.h>
 #include "../../src/app_control/command_dispatch.h"
-#include "../../src/crypto/vendor_ap_key_parse.h"
 #include "dsd-neo/app_control/commands.h"
 #include "dsd-neo/core/opts.h"
 #include "dsd-neo/core/opts_fwd.h"
 #include "dsd-neo/core/state.h"
 #include "dsd-neo/core/state_fwd.h"
+#include "dsd-neo/crypto/vendor_ap_key_parse.h"
 
 static unsigned char needle[4];
 static unsigned int erased[2048];
@@ -90,10 +90,7 @@ main(void) {
         check_cleanup(apply_cmd_key_management_stream_keys(&opts, &state, &command) == UI_CMD_APPLY_COMPLETED,
                       "stream command applied");
         watching = 0;
-        check_cleanup(erased[256] > 0, "stream handler erases its key text");
-        if (i == 3 || i == 4) {
-            check_cleanup(erased[128] > 0, "stream adapter erases its key text");
-        }
+        check_cleanup(erased[256] > 0, "stream handler erases its key text"); /* the loaders read it in place */
     }
     struct dsd_app_command command = {0};
     command.n = 5 * sizeof(uint64_t);
@@ -103,12 +100,10 @@ main(void) {
     check_cleanup(erased[40] > 0, "Hytera handler erases parsed payload");
     check_cleanup(apply_cmd_key_aes_set(&opts, &state, &command), "AES command handled");
     check_cleanup(erased[32] > 0, "AES handler erases parsed payload");
-    watch('1');
-    tyt_ep_aes_keystream_creation(&state, values[2], 0);
-    check_cleanup(erased[1024] > 0, "TYT EP erases copied input");
     watch(0x11);
     tyt_ep_aes_keystream_creation(&state, values[2], 0);
-    check_cleanup(erased[16] >= 2, "TYT EP erases derived user and reversed keys");
+    check_cleanup(erased[16] >= 4, "TYT EP erases its parsed words, their copy for the notice, and the user and "
+                                   "reversed keys");
     watch('1');
     tyt_ap_pc4_keystream_creation(&state, values[0], 0);
     check_cleanup(erased[sizeof(dsd_vendor_ap_key)] > 0, "TYT AP erases parsed key");

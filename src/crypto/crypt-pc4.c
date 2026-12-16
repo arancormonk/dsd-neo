@@ -36,6 +36,10 @@ typedef struct {
 
 static PC4Context g_tyt_pc4_context;
 
+/* The TYT EP keystream's 49 bits. They live apart from the PC4 schedule, whose frame scratch (.bits) a TYT AP frame
+   overwrites, and whose next key replaces the whole context. */
+static uint8_t g_tyt_ep_bits[49];
+
 /* ---------------------------------
    Internal utility functions
 ----------------------------------- */
@@ -429,13 +433,19 @@ pc4decrypt(PC4Context* pc4_ctx) {
 
 void
 pc4_tyt_set_key(const unsigned char* key, size_t key_len) {
-    create_keys(&g_tyt_pc4_context, key, key_len);
-    g_tyt_pc4_context.rounds = nbround;
+    /* Built aside, then installed by one copy: the schedule in use is never half made. */
+    PC4Context next;
+    DSD_MEMSET(&next, 0, sizeof next);
+    create_keys(&next, key, key_len);
+    next.rounds = nbround;
+    g_tyt_pc4_context = next;
+    DSD_SECURE_ZERO(&next, sizeof next);
 }
 
 void
 pc4_tyt_context_wipe(void) {
     DSD_SECURE_ZERO(&g_tyt_pc4_context, sizeof g_tyt_pc4_context);
+    DSD_SECURE_ZERO(g_tyt_ep_bits, sizeof g_tyt_ep_bits);
 }
 
 void
@@ -469,14 +479,14 @@ pc4_tyt_decrypt_frame49(short frame_bits[49]) {
 void
 pc4_tyt_set_static_keystream(const uint8_t bits[49]) {
     for (int i = 0; i < 49; i++) {
-        g_tyt_pc4_context.bits[i] = bits[i];
+        g_tyt_ep_bits[i] = (uint8_t)(bits[i] & 1U);
     }
 }
 
 void
 pc4_tyt_apply_static_keystream(char frame_bits[49]) {
     for (int i = 0; i < 49; i++) {
-        frame_bits[i] ^= (char)(g_tyt_pc4_context.bits[i] & 1);
+        frame_bits[i] ^= (char)(g_tyt_ep_bits[i] & 1U);
     }
 }
 

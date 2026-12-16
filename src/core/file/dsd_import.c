@@ -31,6 +31,7 @@
 #include "../util/key_set_internal.h"
 #include "../util/talkgroup_policy_internal.h"
 #include "csv_parse_internal.h"
+#include "vertex_map_internal.h"
 
 static int
 csv_rkey_index(unsigned long long keynumber, unsigned long long offset, size_t* out_index) {
@@ -83,16 +84,6 @@ group_parse_priority_field(char* token, int* out) {
 }
 
 typedef dsd_tg_policy_group_header group_policy_header;
-
-typedef struct {
-    unsigned long long key[DSD_VERTEX_KS_MAP_MAX];
-    uint8_t bits[DSD_VERTEX_KS_MAP_MAX][882];
-    int mod[DSD_VERTEX_KS_MAP_MAX];
-    int frame_mode[DSD_VERTEX_KS_MAP_MAX];
-    int frame_off[DSD_VERTEX_KS_MAP_MAX];
-    int frame_step[DSD_VERTEX_KS_MAP_MAX];
-    int count;
-} vertex_map_tmp_t;
 
 static group_policy_header
 group_parse_policy_header(char* header_line) {
@@ -857,13 +848,15 @@ csv_key_import_dec_store_value(dsd_state* state, unsigned long long keynumber, c
         keyvalue = 0;
     }
 
+    int stored = 0;
     size_t key_index = 0;
     if (csv_rkey_index(keynumber, 0ULL, &key_index)) {
         state->rkey_array[key_index] = keyvalue & 0xFFFFFFFFFFULL; // doesn't exceed 40-bit value
         state->rkey_array_loaded[key_index] = parsed_keyvalue ? 1U : 0U;
-        return parsed_keyvalue ? 1 : 0;
+        stored = parsed_keyvalue ? 1 : 0;
     }
-    return 0;
+    DSD_SECURE_ZERO(&keyvalue, sizeof(keyvalue));
+    return stored;
 }
 
 static void
@@ -1488,7 +1481,7 @@ key_import_dec_stats(int show_keys, const char* key_file_path, dsd_state* state,
         }
         char key_id_text[32];
         (void)DSD_SNPRINTF(key_id_text, sizeof key_id_text, "%03lld", keynumber);
-        char key_text[16];
+        char key_text[16] = {0};
         if (show_keys != 0) {
             LOG_INFO("Key [%s] [%s]", key_id_text,
                      dsd_secret_format_decimal(key_text, sizeof key_text, show_keys, state->rkey_array[keynumber], 5U));
@@ -1496,6 +1489,7 @@ key_import_dec_stats(int show_keys, const char* key_file_path, dsd_state* state,
             LOG_INFO("Key [%s] loaded: %s", key_id_text,
                      dsd_secret_format_decimal(key_text, sizeof key_text, show_keys, state->rkey_array[keynumber], 5U));
         }
+        DSD_SECURE_ZERO(key_text, sizeof(key_text));
         LOG_INFO("\n");
     }
     DSD_SECURE_ZERO(buffer, sizeof(buffer));
@@ -1529,12 +1523,14 @@ csv_key_import_hex_store_value(dsd_state* state, unsigned long long keynumber, u
         return 0;
     }
     unsigned long long v = 0;
+    int stored = 0;
     if (parse_hex_u64_strict(field, &v)) {
         state->rkey_array[idx] = v;
         state->rkey_array_loaded[idx] = 1U;
-        return 1;
+        stored = 1;
     }
-    return 0;
+    DSD_SECURE_ZERO(&v, sizeof(v));
+    return stored;
 }
 
 static void
@@ -1542,6 +1538,7 @@ csv_key_import_hex_log_offsets(const dsd_state* state, unsigned long long keynum
     static const unsigned long long offsets[] = {0x101ULL, 0x201ULL, 0x301ULL};
     unsigned long long values[3] = {0ULL, 0ULL, 0ULL};
     unsigned char loaded[3] = {0U, 0U, 0U};
+    char seg[17] = {0};
     int any_loaded = 0;
 
     for (size_t i = 0U; i < sizeof(offsets) / sizeof(offsets[0]); i++) {
@@ -1553,23 +1550,18 @@ csv_key_import_hex_log_offsets(const dsd_state* state, unsigned long long keynum
         }
     }
 
-    if (any_loaded == 0) {
-        return;
-    }
-
-    if (show_keys == 0) {
-        char seg[17];
+    if (any_loaded != 0 && show_keys == 0) {
         LOG_INFO_CONT(" [additional key segments loaded: %s]",
                       dsd_secret_format_hex(seg, sizeof seg, show_keys, 0ULL, 16U, 0));
-        return;
-    }
-
-    for (size_t i = 0U; i < sizeof(values) / sizeof(values[0]); i++) {
-        if (loaded[i] != 0U) {
-            char seg[17];
-            LOG_INFO_CONT(" [%s]", dsd_secret_format_hex(seg, sizeof seg, show_keys, values[i], 16U, 0));
+    } else if (any_loaded != 0) {
+        for (size_t i = 0U; i < sizeof(values) / sizeof(values[0]); i++) {
+            if (loaded[i] != 0U) {
+                LOG_INFO_CONT(" [%s]", dsd_secret_format_hex(seg, sizeof seg, show_keys, values[i], 16U, 0));
+            }
         }
     }
+    DSD_SECURE_ZERO(values, sizeof(values));
+    DSD_SECURE_ZERO(seg, sizeof(seg));
 }
 
 static unsigned long long
@@ -1615,9 +1607,10 @@ vertex_ks_find_or_add_index(vertex_map_tmp_t* tmp, unsigned long long key, const
     return 0;
 }
 
+/* A row's tokens, then its key and keystream into @p tmp. The parsed key and keystream are wiped on every exit. */
 static int
-vertex_ks_parse_row(const char* path, int row_count, char* line, void* ctx) {
-    vertex_map_tmp_t* tmp = (vertex_map_tmp_t*)ctx;
+vertex_ks_parse_row_into(vertex_map_tmp_t* tmp, const char* path, int row_count, char* line, unsigned long long* key,
+                         uint8_t parsed_bits[882]) {
     char* saveptr = NULL;
     char* key_tok = dsd_strtok_r(line, ",", &saveptr);
     char* ks_tok = dsd_strtok_r(NULL, ",", &saveptr);
@@ -1633,13 +1626,11 @@ vertex_ks_parse_row(const char* path, int row_count, char* line, void* ctx) {
         return -1;
     }
 
-    unsigned long long key = 0ULL;
-    if (parse_hex_u64_strict(key_tok, &key) != 1) {
+    if (parse_hex_u64_strict(key_tok, key) != 1) {
         LOG_ERROR("Vertex KS CSV '%s' line %d: invalid key (expected hex)\n", path, row_count);
         return -1;
     }
 
-    uint8_t parsed_bits[882];
     int parsed_mod = 0;
     int parsed_frame_mode = 0;
     int parsed_frame_off = 0;
@@ -1657,18 +1648,29 @@ vertex_ks_parse_row(const char* path, int row_count, char* line, void* ctx) {
     }
 
     int idx = -1;
-    if (vertex_ks_find_or_add_index(tmp, key, path, row_count, &idx) != 0) {
+    if (vertex_ks_find_or_add_index(tmp, *key, path, row_count, &idx) != 0) {
         return -1;
     }
 
-    tmp->key[idx] = key;
+    tmp->key[idx] = *key;
     tmp->mod[idx] = parsed_mod;
     tmp->frame_mode[idx] = parsed_frame_mode;
     tmp->frame_off[idx] = parsed_frame_off;
     tmp->frame_step[idx] = parsed_frame_step;
     DSD_MEMSET(tmp->bits[idx], 0, sizeof(tmp->bits[idx]));
-    DSD_MEMCPY(tmp->bits[idx], parsed_bits, sizeof(parsed_bits));
+    DSD_MEMCPY(tmp->bits[idx], parsed_bits, sizeof(tmp->bits[idx]));
     return 0;
+}
+
+static int
+vertex_ks_parse_row(const char* path, int row_count, char* line, void* ctx) {
+    unsigned long long key = 0ULL;
+    uint8_t parsed_bits[882];
+    DSD_MEMSET(parsed_bits, 0, sizeof(parsed_bits));
+    const int rc = vertex_ks_parse_row_into((vertex_map_tmp_t*)ctx, path, row_count, line, &key, parsed_bits);
+    DSD_SECURE_ZERO(&key, sizeof(key));
+    DSD_SECURE_ZERO(parsed_bits, sizeof(parsed_bits));
+    return rc;
 }
 
 static void
@@ -1732,7 +1734,7 @@ key_import_hex_stats(int show_keys, const char* key_file_path, dsd_state* state,
         if (csv_rkey_index(keynumber, 0ULL, &key_index)) {
             char key_id_text[32];
             (void)DSD_SNPRINTF(key_id_text, sizeof key_id_text, "%04llX", keynumber);
-            char key_text[17];
+            char key_text[17] = {0};
             if (show_keys != 0) {
                 LOG_INFO(
                     "Key [%s] [%s]", key_id_text,
@@ -1742,6 +1744,7 @@ key_import_hex_stats(int show_keys, const char* key_file_path, dsd_state* state,
                     "Key [%s] loaded: %s", key_id_text,
                     dsd_secret_format_hex(key_text, sizeof key_text, show_keys, state->rkey_array[key_index], 16U, 0));
             }
+            DSD_SECURE_ZERO(key_text, sizeof(key_text));
             // If longer key is loaded (or clash with the 0x101, 0x201, 0x301 offset), then print the full key listing.
             csv_key_import_hex_log_offsets(state, keynumber, show_keys);
         } else {
@@ -2020,6 +2023,7 @@ csv_mapping_import_rows(const char* csv_label, const char* open_label, const cha
         rows++;
     }
 
+    DSD_SECURE_ZERO(buffer, sizeof(buffer));
     if (ferror(fp)) {
         rc = -1;
     }

@@ -470,7 +470,7 @@ dsd_cli_usage_section_advanced_key_options(void) {
     printf("\n");
     printf("  -1 <hex>      Manually Enter RC4 or DES Key Value (DMR, P25, NXDN) (Hex Value)\n");
     printf("\n");
-    printf("  -2 <hex>      Manually Enter and Enforce TYT 16-bit BP Key Value (DMR) (Hex Value)\n");
+    printf("  -2 <hex>      Manually Enter and Enforce TYT 16-bit BP Key Value (DMR) (Hex Value, 0 to FFFF)\n");
     printf("\n");
     printf("  -! <hex>      Manually Enter and Enforce TYT Advanced Privacy (PC4) 128 or 256 bit AP Hex Key "
            "(see examples below)\n");
@@ -485,8 +485,8 @@ dsd_cli_usage_section_advanced_key_options(void) {
     printf("                 -@ '1122334455667788 99AABBCCDDEEFF11 1122334455667788 99AABBCCDDEEFF11'\n");
     printf("\n");
     printf(
-        "  -5 <hex>      Manually Enter and Enforce TYT Enhanced Privacy (AES-128) EP Hex Key (see example below)\n");
-    printf("                 Encapulate in Single Quotation Marks; Space every 16 chars.\n");
+        "  -5 <hex>      Manually Enter and Enforce TYT Enhanced Privacy (EP) Key: 32 hex digits of input material\n");
+    printf("                 (spaces and 0x allowed); quote it when it holds spaces.\n");
     printf("                 -5 '736B9A9C5645288B 243AD5CB8701EF8A'\n");
     printf("\n");
     printf("      --dmr-baofeng-pc5 <hex>  Force Baofeng AP (PC5) key (32 or 64 hex chars).\n");
@@ -498,9 +498,10 @@ dsd_cli_usage_section_advanced_key_options(void) {
     printf("      --dmr-tg-key-csv <file>  DMR talkgroup->key ID map CSV (tg_dec, keyid_hex); a mapped talkgroup\n");
     printf("                               selects that key ID from -K/-k instead of the signaled one.\n");
     printf("\n");
-    printf("  -9 <dec>      Manually Enter and Enforce Kenwood 15-bit Scrambler Key Value (DMR) (Dec Value)\n");
+    printf("  -9 <dec>      Manually Enter and Enforce Kenwood 15-bit Scrambler Key Value (DMR) (Dec Value, 0 to "
+           "32767)\n");
     printf("\n");
-    printf("  -A <hex>      Manually Enter and Enforce Anytone 16-bit BP Key Value (DMR) (Hex Value)\n");
+    printf("  -A <hex>      Manually Enter and Enforce Anytone 16-bit BP Key Value (DMR) (Hex Value, 0 to FFFF)\n");
     printf("\n");
     printf("  -S <str>      Manually Enter and Enforce Generic Static Keystream -> bits:hex[:offset[:step]] "
            "(up to 882 bits)\n");

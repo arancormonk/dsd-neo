@@ -355,8 +355,7 @@ isProducerErrorLine(const QString& text) {
 /*
  * Signed measurements inside producer lines (#782 gate r3 J2, J3). A negative number whose first digit is a key option's
  * letter (-1, -2, -5, -9, or one bundled behind -0, -3, -4, -8) reads to getopt as that option with the rest of the
- * token or the next one as its value, and a key loader may take a value with a fraction or a unit after it ("-55.3":
- * -5 with "5.3", which tyt_ep_aes_keystream_creation() reads as 5). No shape of the number tells a measurement from a
+ * token or the next one as its value ("-19 dB": -1 with RC4 key 9). No shape of the number tells a measurement from a
  * key, so none is exempt by its shape: a number leaves the key scan only as a field of a template copied from the
  * producer that prints it, with that producer's label before it.
  *

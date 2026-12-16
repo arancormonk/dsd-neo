@@ -10,7 +10,6 @@
 #include <dsd-neo/core/file_io.h>
 #include <dsd-neo/core/frontend_types.h>
 #include <dsd-neo/core/gain_setting.h>
-#include <dsd-neo/core/key_presence.h>
 #include <dsd-neo/core/key_set.h>
 #include <dsd-neo/core/keyring.h>
 #include <dsd-neo/core/lrrp_ports.h>
@@ -19,7 +18,6 @@
 #include <dsd-neo/core/parse.h>
 #include <dsd-neo/core/power.h>
 #include <dsd-neo/core/safe_api.h>
-#include <dsd-neo/core/secret_redaction.h>
 #include <dsd-neo/core/state.h>
 #include <dsd-neo/core/state_fwd.h>
 #include <dsd-neo/core/string_utils.h>
@@ -817,21 +815,6 @@ cli_parse_ulong_base(const char* in, int base, unsigned long* out) {
 }
 
 static int
-cli_parse_u64_base(const char* in, int base, unsigned long long* out) {
-    if (!in || !out || in[0] == '\0') {
-        return 0;
-    }
-    errno = 0;
-    char* end = NULL;
-    unsigned long long value = strtoull(in, &end, base);
-    if (errno != 0 || end == in || (end && *end != '\0')) {
-        return 0;
-    }
-    *out = value;
-    return 1;
-}
-
-static int
 cli_parse_double_strict(const char* in, double* out) {
     if (!in || !out || in[0] == '\0') {
         return 0;
@@ -1023,18 +1006,59 @@ cli_parse_ulong_option(const char* option_name, const char* in, int base, unsign
     return 0;
 }
 
+/* A vendor key option's refusal when its loader refused the value (a direct parse; the value pass refuses it before
+   anything runs on the command line): the value pass's own words, never the value. */
+static void
+cli_refuse_vendor_key(const char* option, int reason, int* out_exit_rc) {
+    dsd_cli_argv_check chk;
+    DSD_MEMSET(&chk, 0, sizeof chk);
+    chk.status = DSD_CLI_ARGV_BAD_KEY;
+    chk.detail = reason;
+    DSD_SNPRINTF(chk.option, sizeof chk.option, "%s", option);
+    char msg[160];
+    dsd_cli_format_bad_key(&chk, msg, sizeof msg);
+    LOG_ERROR("%s\n", msg);
+    cli_set_exit_rc(out_exit_rc, 1);
+}
+
+/* -!, -@, -5, -9, -A and -S through their checked loaders (issue #1037): a value is loaded whole or not at all, and the
+   key loaded before stays when it is not. The value pass took every value; the one failure left is -@'s key schedule
+   allocation, which ends the parse before any one-shot runs. Returns 1 when loaded, else 0 with *out_exit_rc 1. */
 static int
-cli_parse_u64_option(const char* option_name, const char* in, int base, unsigned long long* out, int* out_exit_rc) {
-    if (cli_parse_u64_base(in, base, out)) {
+cli_load_vendor_key(char letter, const char* text, int show_keys, dsd_state* state, int* out_exit_rc) {
+    int reason = 0;
+    int result = DSD_KEY_LOAD_INVALID;
+    switch (letter) {
+        case '!': result = tyt_ap_pc4_key_load_checked(state, text, show_keys); break;
+        case '@': result = retevis_rc2_key_load_checked(state, text, show_keys); break;
+        case '5': result = tyt_ep_aes_key_load_checked(state, text, show_keys); break;
+        case '9': result = ken_dmr_scrambler_key_load_checked(state, text, show_keys); break;
+        case 'A': result = anytone_bp_key_load_checked(state, text, show_keys); break;
+        case 'S': result = straight_mod_xor_key_load_checked(state, text, show_keys, &reason); break;
+        default: break;
+    }
+    if (result == DSD_KEY_LOAD_OK) {
         return 1;
     }
-    if (strcmp(option_name, "-2") == 0) {
-        LOG_ERROR("Invalid -2 value (expected 64-bit hex key)\n");
+    const char option[3] = {'-', letter, '\0'};
+    if (result == DSD_KEY_LOAD_NO_MEMORY) {
+        LOG_ERROR("%s: out of memory while loading the key\n", option);
+        cli_set_exit_rc(out_exit_rc, 1);
     } else {
-        LOG_ERROR("Invalid %s value" CLI_Q "\n", option_name, CLI_QA(in ? in : ""));
+        cli_refuse_vendor_key(option, reason, out_exit_rc);
     }
-    cli_set_exit_rc(out_exit_rc, 1);
     return 0;
+}
+
+/* -2, the TYT Basic Privacy key (issue #1037), through dsd_cli_install_tyt_bp() (tyt_bp_install.c). Returns 1 when
+   loaded, else 0 with *out_exit_rc 1 and the value pass's own words. */
+static int
+cli_install_tyt_bp(const char* text, int show_keys, dsd_state* state, int* out_exit_rc) {
+    if (!dsd_cli_install_tyt_bp(text, show_keys, state)) {
+        cli_refuse_vendor_key("-2", 0, out_exit_rc);
+        return 0;
+    }
+    return 1;
 }
 
 /* -g: 0 is auto, otherwise a fixed multiplier in DSD_DIGITAL_GAIN_MIN..MAX. Checked in double before it narrows to
@@ -1998,15 +2022,6 @@ cli_next_arg(char** argv, int i, int* arg_advance) {
     do {                                                                                                               \
         unsigned long dsd_cli_parsed_value = 0;                                                                        \
         if (!cli_parse_ulong_option((option_name), (value), (base), &dsd_cli_parsed_value, out_exit_rc)) {             \
-            return DSD_PARSE_ERROR;                                                                                    \
-        }                                                                                                              \
-        (target) = dsd_cli_parsed_value;                                                                               \
-    } while (0)
-
-#define DSD_CLI_PARSE_U64_OR_RETURN(option_name, value, base, target)                                                  \
-    do {                                                                                                               \
-        unsigned long long dsd_cli_parsed_value = 0;                                                                   \
-        if (!cli_parse_u64_option((option_name), (value), (base), &dsd_cli_parsed_value, out_exit_rc)) {               \
             return DSD_PARSE_ERROR;                                                                                    \
         }                                                                                                              \
         (target) = dsd_cli_parsed_value;                                                                               \
@@ -4153,20 +4168,20 @@ cli_report_short_opt_error(int c, int argc, char** argv) {
             break;                                                                                                     \
         }                                                                                                              \
         case '2':                                                                                                      \
-            state->tyt_bp = 1;                                                                                         \
-            dsd_dmr_tg_autoload_hand_back(state);                                                                      \
-            DSD_CLI_PARSE_U64_OR_RETURN("-2", optarg, 16, state->H);                                                   \
-            state->H = state->H & 0xFFFF;                                                                              \
-            char key_text[16];                                                                                         \
-            LOG_INFO("NOTICE: DMR TYT Basic 16-bit key loaded with forced application: %s\n",                          \
-                     dsd_secret_format_hex(key_text, sizeof key_text, opts->show_keys, state->H, 4U, 1));              \
+            if (!cli_install_tyt_bp(optarg, opts->show_keys, state, out_exit_rc)) {                                    \
+                return DSD_PARSE_ERROR;                                                                                \
+            }                                                                                                          \
             break;                                                                                                     \
-        case '!': tyt_ap_pc4_keystream_creation(state, optarg, opts->show_keys); break;                                \
-        case '@': retevis_rc2_keystream_creation(state, optarg, opts->show_keys); break;                               \
-        case '5': tyt_ep_aes_keystream_creation(state, optarg, opts->show_keys); break;                                \
-        case '9': ken_dmr_scrambler_keystream_creation(state, optarg, opts->show_keys); break;                         \
-        case 'A': anytone_bp_keystream_creation(state, optarg, opts->show_keys); break;                                \
-        case 'S': straight_mod_xor_keystream_creation(state, optarg, opts->show_keys); break;                          \
+        case '!':                                                                                                      \
+        case '@':                                                                                                      \
+        case '5':                                                                                                      \
+        case '9':                                                                                                      \
+        case 'A':                                                                                                      \
+        case 'S':                                                                                                      \
+            if (!cli_load_vendor_key((char)c, optarg, opts->show_keys, state, out_exit_rc)) {                          \
+                return DSD_PARSE_ERROR;                                                                                \
+            }                                                                                                          \
+            break;                                                                                                     \
         case '3':                                                                                                      \
             opts->dmr_le = 0;                                                                                          \
             LOG_INFO("NOTICE: DMRA Late Entry Encryption Identifiers Disabled\n");                                     \

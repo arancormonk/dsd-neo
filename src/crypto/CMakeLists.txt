@@ -22,6 +22,7 @@ target_sources(
         nxdn_keystream.c
         tetra_ta61.c
         tetra_tea.c
+        vendor_key_grammar.c
 )
 
 target_include_directories(

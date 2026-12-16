@@ -6491,11 +6491,20 @@ suite runs under this compiler.
     override a numeric option writes is `%.17g` of the parsed value (the calculator's keep their text, so a frequency
     keeps its MHz reading), and one the store refuses is a parse error. A calculator setting with no `--calc-lcn` value
     on the line is `DSD_CLI_ARGV_CALC_UNPAIRED` (issue #1037 D3: only that calculator reads them; the environment's
-    reads its `DSD_NEO_DMR_T3_*` variables alone). The walk goes on past a value refusal (`values_walk`), so whichever
-    of the first refused value and the first unpaired setting comes first is reported; a structural refusal comes
-    before both. `dsd_cli_refuse_malformed_argv()` and `dsd_runtime_check_start_argv()` run both checks. Nothing else
-    is checked there (other numbers, choices, keys, long options' empty values are their options' own, in parse
-    order), and what a config, the environment or the filesystem decides stays where it is applied. A direct
+    reads its `DSD_NEO_DMR_T3_*` variables alone). A DMR vendor key (`-5 -! -@ -9 -A -2 -S`, `k_key_options`) its
+    option does not take is `DSD_CLI_ARGV_BAD_KEY` (issue #1037 B1): `dsd_vendor_key_check()` from
+    `<dsd-neo/crypto/vendor_key_grammar.h>`, the grammar the checked loaders parse with, `detail` the `-S` reason
+    index; `dsd_cli_format_bad_key()` says `<opt> (argument N): must be <phrase>` (no position at index 0, a value an
+    app generated), `-S` a reason other than the shape in its fixed words. This is why `dsd-neo_runtime` links
+    `dsd-neo_crypto` (PRIVATE; the grammar object needs only libc). In `args.c` the six loader options call the
+    checked loaders (`cli_load_vendor_key()`) and `-2` is `dsd_cli_install_tyt_bp()` (`tyt_bp_install.c`: parse, then
+    the autoload hand-back, `H`, `tyt_bp`, the redacted notice, wipes); the one failure the pass cannot see, `-@`'s
+    schedule allocation, is a parse error (`-@: out of memory while loading the key`). The walk goes on past a value
+    refusal (`values_walk`), so
+    whichever of the first refused value and the first unpaired setting comes first is reported; a structural refusal
+    comes before both. `dsd_cli_refuse_malformed_argv()` and `dsd_runtime_check_start_argv()` run both checks. Nothing
+    else is checked there (other numbers, choices, other keys, long options' empty values are their options' own, in
+    parse order), and what a config, the environment or the filesystem decides stays where it is applied. A direct
     `dsd_parse_args()` continues its session (only the bootstrap clears it) and, on every successful return, publishes
     the runtime config its options set (`dsd_neo_config_init_checked()`; a failed publication is a parse error). Diagnostics quote a command-line value only through `dsd_cli_value_is_printable()` (decided
     on the whole original value; `CLI_Q`/`CLI_QA` in `args.c`), and trunk-scan logs name a target whose id is not
@@ -8227,13 +8236,18 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
     no loader, keeps the key and its
     lockout epoch, answers `UI_CMD_APPLY_INVALID_PAYLOAD` and toasts `Refused: <key> -> empty value | longer than
     <max> characters | malformed request; key unchanged` (`ui_stream_key_refuse()`, the value never shown). A whole
-    value goes to the key's loader and then gets its own message, `Applied: <key> loaded` or `Failed: <key> not loaded
-    (see log)` by the key's flag after the loader (`ui_stream_key_loaded()`), which replaces an earlier refusal on every
-    frontend.
+    value goes to the key's checked loader (`ui_stream_key_load()`, by the row's `dsd_vendor_key_kind`) and then gets
+    its own message from the loader's result (`ui_stream_key_outcome()`), which replaces an earlier refusal on every
+    frontend: `Applied: <key> loaded` (the lockout epoch bumped, the only path that bumps it);
+    `Refused: <key> -> must be <grammar phrase>; key unchanged` (`-S`: the parser's fixed reason) as
+    `UI_CMD_APPLY_INVALID_PAYLOAD`; `Failed: <key> not loaded (out of memory); key unchanged` (Retevis AP) as
+    `UI_CMD_APPLY_FAILED`. A failure keeps the key in force. No outcome calls `ui_cmd_reset_key_mute_state()`: the
+    keyloader, slot key IDs, profile reference, mute policy and scan scope stay as they are.
     `apply_cmd_key_management()` passes each group's result on as given. A zero-byte command, which the drain drops
     before any handler (`ui_cmd_payload_is_valid()`, `ui_cmd_drop_invalid()`), is refused the same way and published
-    as an applied command is. Test: `UI_CMD_STREAM_KEYS` (the queue compiled in with its test hooks;
-    `dsd_app_command_test_queue_marked_cut()` queues a short payload marked cut).
+    as an applied command is. Test: `UI_CMD_STREAM_KEYS` (the queue and `crypt-rc2.c` compiled in with their test
+    hooks; `dsd_app_command_test_queue_marked_cut()` queues a short payload marked cut, the RC2 seam fails an
+    allocation).
   - Signal search commands 712/713 are frontend-only and not public TCP API commands.
     `actions/actions_signal_search.c` runs them on the decoder thread, adds the access code
     and received tone to copied hits, and flushes on stop. The call tuple (IDs, texts, slot,
@@ -14947,6 +14961,48 @@ Build files: `src/io/CMakeLists.txt` (defines radio/audio/control subtargets)
   (`dsd_backup_check_header()` and its whole-buffer form `dsd_backup_parse_header()`, the only parsers that run before
   authentication), `HEADERS_PUBLIC_CRYPTO_BACKUP_SEAL`
   and `HEADERS_PUBLIC_CRYPTO_BACKUP_SEAL_CXX`.
+- DMR vendor keys (`-5 -! -@ -9 -A -2 -S`, issue #1037): `vendor_key_grammar.c` /
+  `<dsd-neo/crypto/vendor_key_grammar.h>` is what each option accepts, as pure validators over `const char*` that write
+  only their outputs (`dsd_vendor_key_check()` for a yes/no, the per-key parsers for the value, the "must be ..."
+  phrase per key, and the `-S` refusal reason as a stable index with its fixed text). It depends only on libc and
+  header-only helpers such as `<dsd-neo/crypto/vendor_ap_key_parse.h>` (the 32/64-digit AP parser), so a caller can
+  check a value without the rest of the crypto layer (the CLI value pass does, before anything runs: Runtime, CLI);
+  `VENDOR_KEY_GRAMMAR` is linked from it alone. The checked
+  loaders in `<dsd-neo/crypto/dmr_keystream.h>` (`*_key_load_checked()`) return `DSD_KEY_LOAD_OK`, `_INVALID` or
+  `_NO_MEMORY` (Retevis AP only): they parse through the grammar, build in locals, write only after success and print
+  the load notice only after the write, and print nothing on failure. The `void` loaders wrap them and keep each
+  key's failure effect (a refused EP value now clears `tyt_ep`); the CLI (`args.c`) and the live stream-key commands
+  (`app_command_queue.c`) call the checked loaders, so the `void` ones have no production caller left. Ownership: the TYT AP (PC4) schedule, the TYT EP
+  keystream (`g_tyt_ep_bits`, apart from the PC4 frame scratch, so an AP frame cannot overwrite it) and the Baofeng
+  (PC5) schedule are process-wide (`crypt-pc4.c`, `crypt-pc5.c`, wiped by `dmr_vendor_key_contexts_wipe()`); a PC4 key
+  is built aside and installed by one struct copy, and no refusal clears it. The Retevis AP (RC2) context is the
+  state's (`rc2_context`); a replacement is allocated before the earlier one is released, so an allocation failure
+  keeps the earlier key. Kenwood, Anytone and the static keystream share `static_ks_bits` and `static_ks_counter`:
+  `-9 0 -A 2345` arms both and Anytone's 16 bits overwrite Kenwood's first 16. One decoder session per process.
+  Tests: `VENDOR_KEY_GRAMMAR`, `PC4_TYT`, `RC2_RETEVIS`, `RC2_ALLOC_SEAM` (the RC2 allocation made to fail through a
+  `DSD_NEO_TEST_HOOKS` seam), `CORE_STRAIGHT_KEYSTREAM_VALIDATION`, `HEADERS_PUBLIC_CRYPTO_VENDOR_*`, and
+  `CORE_VENDOR_KEYS` (the seven options through the parser and the bootstrap, the autoload and `-2`, the RC2 seam end
+  to end).
+- Load-time key temporaries (issue #1037): code that runs when a key loads wipes (`DSD_SECURE_ZERO`) every named
+  temporary that holds a whole key, packed or unpacked key material, a formatted key, or a per-nibble or per-byte
+  value of a key, on every exit: success, a refused value's partial parse, an allocation failure, an early return.
+  That covers the grammar and the AP parser's locals (a function's `out` struct is wiped by the caller that receives
+  it), the `-S` parser's private copy, accumulators and digit, the Kenwood, Anytone, static, TYT EP and AP, Retevis
+  AP (with `create_keys_rc2()`'s hash `h4`), Baofeng PC5 (with `create_keys_pc5()`'s `h4` and `numbers`) and EE72
+  loaders' parsed values and notice text, the CLI's `-2` key and notice text (`tyt_bp_install.c`), and in
+  `dsd_import.c` the Vertex row's key and keystream, the mapping
+  importer's row buffer and the `-k`/`-K` key values, segment values and formatted key text. Limits: the generic
+  inline parse helpers (`dsd_parse_hex_u64_n()` in `parse.h`, `parse_hex_u64_strict()` and `parse_dec_u64_strict()`
+  in `csv_parse_internal.h`) and copies the compiler keeps in registers or spills are not wiped; neither are the
+  intermediate values inside the RC2 and PC5 schedule and generator routines (RC4/ARC4 state steps, `rc4_output()`
+  bytes, mixer counters). Code that runs per superframe or per frame is outside this rule and keeps its cost: PC4
+  `create_keys()` (`h4`, `numbers`, run for every Kirisun superframe), the md2ii hash context and padding, the
+  Kirisun `PC4Context`, the AES schedules and the per-frame keystream buffers. Tests compile the sources they check
+  with `DSD_NEO_TEST_WIPE_RECORDER` (`safe_api.h`), which routes each wipe to the test with its function, the wiped
+  expression and its size, and assert the exact set of wipes per path, each one whole and zeroed:
+  `CRYPTO_KEY_CLEANUP_ETC` (with `-2`'s installer), `CRYPTO_KEY_CLEANUP_PC4_RC2` (with the RC2 allocation seam),
+  `CRYPTO_KEY_CLEANUP_PC5_EE72` and `CORE_CSV_IMPORT`. Such a test never links the library's own object for a source
+  it compiles.
 - Build files: `src/crypto/CMakeLists.txt`
 
 ## Protocols
@@ -25597,8 +25653,7 @@ Qt Quick frontend (`src/ui/qt`):
   bundled key options, and anything else on such a line is still judged. Keep that list in step with those labels.
   Signed measurements are exempt only as fields of a producer's own format (`kMeasurementTemplates`,
   `withoutMeasurementFields()`, #782 gate r3 J2/J3). No shape of a number tells a measurement from a key: getopt reads
-  `-19` as `-1` with RC4 key `9` whatever unit follows, and `tyt_ep_aes_keystream_creation()` takes `-55.3` as `-5`
-  with key 5. Each template is a run of one producer's printf text (or of one function's consecutive prints for a
+  `-19` as `-1` with RC4 key `9` whatever unit follows. Each template is a run of one producer's printf text (or of one function's consecutive prints for a
   line) with a label before its first field: a whole line tied to its `[source] [level] ` prefix (the tuner ppm and
   gains, ppm corrections and AUTO-PPM, the replay resampler, the low-input threshold, the P25 timing options), or a
   fragment found anywhere in a record (positions, altitudes and elevations from `dsd_gps.c`, `dmr_pdu.c` and `m17.c`,
@@ -29360,7 +29415,9 @@ argv is checked again (`session_args_argv_sound()`). A refusal is `SessionArgsEr
 ("extra-structure") with a `SessionArgsFault`: the field (`SessionArgsField`: the source's extra arguments, the app's,
 the decode options, or the item for a stored value) and the decoder's own value-free sentence
 (`dsd_cli_format_argv_refusal()`), an operand's or unknown option's argument number counted inside its field
-(`TypedRuns` records where each typed field's tokens went). `session_args_structure_text()` gives the card's sentence
+(`TypedRuns` records where each typed field's tokens went); a refused number, unpaired calculator setting or vendor key
+(`refusal_numbers_its_option()`) is numbered inside its typed field too, and one the app generated (a decryption
+profile's vendor key) names its option alone. `session_args_structure_text()` gives the card's sentence
 and, as `shortText`, the one without its instruction for the site chooser, Signal search and the Listen menu; the
 category is "appExtras" for the app's field (Edit opens Settings' Extra decoder arguments on any start, the button
 reading "Edit arguments"), "item" otherwise. No argument text is ever shown.
