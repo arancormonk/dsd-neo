@@ -1163,15 +1163,9 @@ svc_import_keys_dec(dsd_opts* opts, dsd_state* state, const char* path) {
     }
     DSD_STRNCPY(opts->key_in_file, path, sizeof opts->key_in_file - 1);
     opts->key_in_file[sizeof opts->key_in_file - 1] = '\0';
-    const int rc = csvKeyImportDec(opts, state);
-    if (rc == 0) {
-        // Arm the keyring, exactly as -k does. Without this the rows land in
-        // rkey_array but every consumer (dsd_mbe, P25/NXDN crypto) gates on
-        // keyloader, so a session that started without a key file would report
-        // the import as applied and keep failing to decrypt.
-        state->keyloader = 1;
-    }
-    return rc;
+    // Prepared on a copy of the global keyring and committed only when the file loads; a success arms the keyring as
+    // -k does (every consumer -- dsd_mbe, P25/NXDN crypto -- gates on keyloader). A parked keyed row keeps its keys.
+    return dsd_scan_keys_import_csv(state, path, 0);
 }
 
 int
@@ -1181,11 +1175,7 @@ svc_import_keys_hex(dsd_opts* opts, dsd_state* state, const char* path) {
     }
     DSD_STRNCPY(opts->key_in_file, path, sizeof opts->key_in_file - 1);
     opts->key_in_file[sizeof opts->key_in_file - 1] = '\0';
-    const int rc = csvKeyImportHex(opts, state);
-    if (rc == 0) {
-        state->keyloader = 1; // see svc_import_keys_dec
-    }
-    return rc;
+    return dsd_scan_keys_import_csv(state, path, 1); // see svc_import_keys_dec
 }
 
 void

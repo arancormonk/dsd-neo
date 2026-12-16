@@ -21,6 +21,7 @@
 #include "dsd-neo/core/opts_fwd.h"
 #include "dsd-neo/core/safe_api.h"
 #include "dsd-neo/core/state_fwd.h"
+#include "test_support.h"
 
 static void
 free_test_state(dsd_state* state) {
@@ -375,6 +376,116 @@ test_load_hex_dec(void) {
     dsd_key_set_free(&ks);
     (void)remove(hex_tmpl);
     (void)remove(dec_tmpl);
+    free_test_state(state);
+    return failed;
+}
+
+/* The global keyring a live import edits: an explicit-zero key at 3, a key at 4, keyloader off. */
+static void
+seed_global_keys(dsd_state* state) {
+    state->rkey_array[3] = 0ULL;
+    state->rkey_array_loaded[3] = 1U;
+    state->rkey_array[4] = 0x44ULL;
+    state->rkey_array_loaded[4] = 1U;
+    state->keyloader = 0;
+}
+
+static int
+global_keys_kept(const dsd_state* state) {
+    return state->rkey_array[3] == 0ULL && state->rkey_array_loaded[3] == 1U && state->rkey_array[4] == 0x44ULL
+           && state->rkey_array_loaded[4] == 1U;
+}
+
+/* Issue #1037 T2: a live -k/-K import is prepared on a copy of the global keyring and committed only when it
+   succeeds. Off any scan it overlays the live keyring (rows it does not name and their explicit-zero flags stay) and
+   arms it; a refused file changes nothing. Parked on a keyed row it edits the baseline beneath the row, and neither a
+   success nor a refusal reinstalls the row's set: an activation made since the row was entered (R here) stays. */
+static int
+test_live_import_commits_only_on_success(void) {
+    char good[DSD_TEST_PATH_MAX];
+    char bad[DSD_TEST_PATH_MAX];
+    int fd = dsd_test_mkstemp(good, sizeof good, "dsd-neo-test-live-import-good");
+    if (fd < 0) {
+        return 1;
+    }
+    (void)dsd_close(fd);
+    fd = dsd_test_mkstemp(bad, sizeof bad, "dsd-neo-test-live-import-bad");
+    if (fd < 0) {
+        (void)remove(good);
+        return 1;
+    }
+    (void)dsd_close(fd);
+    dsd_state* state = (dsd_state*)calloc(1, sizeof(*state));
+    if (state == NULL || write_text_file(good, "key id(hex),key value (hex)\n7,1234\n") != 0
+        || write_text_file(bad, "key id(hex),key value (hex)\n7,,1234\n") != 0) {
+        (void)remove(good);
+        (void)remove(bad);
+        free_test_state(state);
+        return 1;
+    }
+    int failed = 0;
+
+    seed_global_keys(state);
+    if (dsd_scan_keys_import_csv(state, bad, 1) != -1 || !global_keys_kept(state) || state->keyloader != 0
+        || state->rkey_array_loaded[7] != 0U) {
+        DSD_FPRINTF(stderr, "a refused live import changed the keyring\n");
+        failed = 1;
+    }
+    if (dsd_scan_keys_import_csv(state, "dsd-neo-test-missing-dir/missing.csv", 1) != -1 || state->keyloader != 0) {
+        DSD_FPRINTF(stderr, "a missing live import file changed the keyring\n");
+        failed = 1;
+    }
+    if (dsd_scan_keys_import_csv(state, good, 1) != 0 || !global_keys_kept(state) || state->keyloader != 1
+        || state->rkey_array[7] != 0x1234ULL || state->rkey_array_loaded[7] != 1U) {
+        DSD_FPRINTF(stderr, "a live import did not overlay and arm the keyring\n");
+        failed = 1;
+    }
+
+    /* Parked on a keyed row (key 9). */
+    DSD_MEMSET(state->rkey_array, 0, sizeof(state->rkey_array));
+    DSD_MEMSET(state->rkey_array_loaded, 0, sizeof(state->rkey_array_loaded));
+    seed_global_keys(state);
+    dsd_key_set row;
+    DSD_MEMSET(&row, 0, sizeof(row));
+    row.entries = (dsd_key_set_entry*)calloc(1U, sizeof(*row.entries));
+    if (row.entries == NULL) {
+        failed = 1;
+    } else {
+        row.count = 1U;
+        row.present = 1;
+        row.keyloader = 1;
+        row.entries[0].index = 9U;
+        row.entries[0].value = 999ULL;
+        row.entries[0].loaded = 1U;
+        failed |= dsd_scan_keys_enter(state, &row) != 1;
+        state->R = 0xABCULL; /* activated since the row was entered */
+        dsd_key_set before;
+        DSD_MEMSET(&before, 0, sizeof(before));
+        failed |= dsd_key_set_copy(&before, &state->scan_keys_baseline) != 0;
+
+        if (dsd_scan_keys_import_csv(state, bad, 1) != -1 || state->R != 0xABCULL || state->rkey_array[9] != 999ULL
+            || !dsd_key_set_equal(&before, &state->scan_keys_baseline)) {
+            DSD_FPRINTF(stderr, "a refused parked import changed the row or the baseline\n");
+            failed = 1;
+        }
+        if (dsd_scan_keys_import_csv(state, good, 1) != 0 || state->R != 0xABCULL || state->rkey_array[9] != 999ULL
+            || state->rkey_array_loaded[7] != 0U || state->scan_keys_baseline.keyloader != 1) {
+            DSD_FPRINTF(stderr, "a parked import reinstalled the row or missed the baseline\n");
+            failed = 1;
+        }
+        dsd_scan_keys_leave(state);
+        if (!global_keys_kept(state) || state->rkey_array[7] != 0x1234ULL || state->rkey_array_loaded[7] != 1U
+            || state->rkey_array_loaded[9] != 0U || state->keyloader != 1) {
+            DSD_FPRINTF(stderr, "a parked import did not reach the globals\n");
+            failed = 1;
+        }
+        dsd_key_set_free(&before);
+        dsd_key_set_free(&row);
+    }
+
+    (void)remove(good);
+    (void)remove(bad);
+    dsd_key_state_secure_wipe(state);
     free_test_state(state);
     return failed;
 }
@@ -1092,6 +1203,9 @@ main(void) {
         return 1;
     }
     if (test_load_hex_dec() != 0) {
+        return 1;
+    }
+    if (test_live_import_commits_only_on_success() != 0) {
         return 1;
     }
     if (test_load_direct() != 0) {

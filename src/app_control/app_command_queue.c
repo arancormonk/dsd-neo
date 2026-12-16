@@ -3961,11 +3961,9 @@ ui_cmd_handle_import_keys_dec(dsd_opts* opts, dsd_state* state, const struct dsd
     if (state && c->n > 0) {
         char path[1024] = {0};
         if (ui_cmd_copy_payload_string(c, path, sizeof path)) {
-            // A parked keyed row holds the foreground keyring: edit the globals
-            // underneath it so the import survives the next hop.
-            dsd_scan_keys_suspend(state);
+            // A parked keyed row holds the foreground keyring: the import edits the globals underneath it, so it
+            // survives the next hop, and only when it succeeds (the row is never reinstalled).
             int rc = svc_import_keys_dec(opts, state, path);
-            dsd_scan_keys_resume(state);
             result = ui_cmd_apply_status_from_service_rc(rc);
             if (rc == 0) {
                 dsd_enc_lockout_bump_key_epoch(state);
@@ -3984,9 +3982,7 @@ ui_cmd_handle_import_keys_hex(dsd_opts* opts, dsd_state* state, const struct dsd
     if (state && c->n > 0) {
         char path[1024] = {0};
         if (ui_cmd_copy_payload_string(c, path, sizeof path)) {
-            dsd_scan_keys_suspend(state);
             int rc = svc_import_keys_hex(opts, state, path);
-            dsd_scan_keys_resume(state);
             result = ui_cmd_apply_status_from_service_rc(rc);
             if (rc == 0) {
                 dsd_enc_lockout_bump_key_epoch(state);

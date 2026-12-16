@@ -3733,6 +3733,16 @@ test_key_list_import_wipes(void) {
             failed |= check_had_data("hex import", "key_import_announce:key_text");
             failed |= check_had_data("hex import", "key_hex_log_segments:seg");
         }
+
+        /* A quiet load (the live import): the row paths are wiped, and no key text is formatted. */
+        dsd_csv_validation quiet_stats = {0};
+        begin_wipe_path();
+        failed |=
+            fixture_check(csvKeyImportPathQuiet(hex_path, 1, 0, state, &quiet_stats) == 0 && quiet_stats.accepted == 2,
+                          "quiet hex import");
+        failed |= check_wipes("quiet hex import", WANT(KEY_HEX_ROW_WIPES));
+        failed |= check_row_wipes("quiet hex import", "key_import_hex_row:&row", 2);
+        failed |= check_row_wipes("quiet hex import", "key_import_take_row:&line", 2);
         free_test_state(state);
     }
 

@@ -4,15 +4,24 @@
  */
 
 #include <assert.h>
+#include <dsd-neo/core/csv_import.h>
 #include <dsd-neo/core/csv_validate.h>
+#include <dsd-neo/core/key_set.h>
+#include <dsd-neo/core/opts.h>
+#include <dsd-neo/core/state.h>
+#include <dsd-neo/core/state_ext.h>
 #include <dsd-neo/core/state_fwd.h>
 #include <dsd-neo/platform/file_compat.h>
 #include <dsd-neo/platform/posix_compat.h>
 #include <dsd-neo/protocol/nxdn/nxdn_lfsr.h>
+#include <dsd-neo/runtime/log.h>
 #include <errno.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/types.h>
+#include "../../src/core/util/key_set_internal.h"
+#include "dsd-neo/core/opts_fwd.h"
 #include "dsd-neo/core/safe_api.h"
 #include "test_support.h"
 
@@ -448,6 +457,359 @@ test_chan_key_file_without_usable_row_fails(void) {
     return failed;
 }
 
+/* ---- Live key import (issue #1037 T2): prepared quietly on a copy of the global keyring, committed only when it
+   succeeds, then reported in one summary line ---- */
+
+void dsd_key_set_test_alloc_fail_after(long count);
+
+/* What the log printed while counting: per-key output (a "Key [...]" line or the "Hashed " lead-in) and summary lines
+   ("NOTICE: Loaded ..."), the last of which is kept. The tap is installed once, by main(). */
+static int g_key_lines;
+static int g_summary_lines;
+static char g_summary[DSD_TEST_PATH_MAX + 128];
+static int g_counting_key_lines;
+static int g_row_warnings; /* a refused key row, or an overlong or NUL line, named */
+static int g_refusals;     /* a key file refused whole */
+
+static void
+count_key_lines(dsd_neo_log_level_t level, const char* text, void* ctx) {
+    (void)level;
+    (void)ctx;
+    if (!g_counting_key_lines || text == NULL) {
+        return;
+    }
+    if (strstr(text, "Key [") != NULL || strstr(text, "Hashed") != NULL) {
+        g_key_lines++;
+    }
+    if (strstr(text, "NOTICE: Loaded") != NULL) {
+        g_summary_lines++;
+        DSD_SNPRINTF(g_summary, sizeof g_summary, "%s", text);
+    }
+    if (strstr(text, "row skipped") != NULL || strstr(text, "is overlong or contains NUL") != NULL) {
+        g_row_warnings++;
+    }
+    if (strstr(text, "has no usable row") != NULL) {
+        g_refusals++;
+    }
+}
+
+static void
+start_counting(void) {
+    g_key_lines = 0;
+    g_summary_lines = 0;
+    g_summary[0] = '\0';
+    g_row_warnings = 0;
+    g_refusals = 0;
+    g_counting_key_lines = 1;
+}
+
+/* The global keyring a live import edits: an explicit-zero key at 3, keys at 4 and 7, keyloader off. */
+static void
+seed_live_keys(dsd_state* state) {
+    state->rkey_array[3] = 0ULL;
+    state->rkey_array_loaded[3] = 1U;
+    state->rkey_array[4] = 0x44ULL;
+    state->rkey_array_loaded[4] = 1U;
+    state->rkey_array[7] = 0x5EEDULL;
+    state->rkey_array_loaded[7] = 1U;
+    state->keyloader = 0;
+}
+
+/* Parks @p state on a keyed row (key 9 = 999) over its global keys; @p baseline gets a copy of the parked baseline.
+   0, or -1. */
+static int
+park_on_keyed_row(dsd_state* state, dsd_key_set* row, dsd_key_set* baseline) {
+    DSD_MEMSET(row, 0, sizeof(*row));
+    DSD_MEMSET(baseline, 0, sizeof(*baseline));
+    row->entries = (dsd_key_set_entry*)calloc(1U, sizeof(*row->entries));
+    if (row->entries == NULL) {
+        return -1;
+    }
+    row->count = 1U;
+    row->present = 1;
+    row->keyloader = 1;
+    row->entries[0].index = 9U;
+    row->entries[0].value = 999ULL;
+    row->entries[0].loaded = 1U;
+    if (dsd_scan_keys_enter(state, row) != 1 || dsd_key_set_copy(baseline, &state->scan_keys_baseline) != 0) {
+        return -1;
+    }
+    return 0;
+}
+
+/* Imports @p path live (-K when @p hex), counting what it prints. */
+static int
+live_import_counting(dsd_state* state, const char* path, int hex) {
+    start_counting();
+    const int rc = dsd_scan_keys_import_csv(state, path, hex);
+    g_counting_key_lines = 0;
+    return rc;
+}
+
+/* A committed live import printed no per-key output and one summary, the key-set loads' own, naming @p path. */
+static int
+live_import_reported(const char* path, int hex, const char* counts) {
+    char want[sizeof g_summary];
+    DSD_SNPRINTF(want, sizeof want, "NOTICE: Loaded %s entries (%s file) from '%s'.\n", counts, hex ? "hex" : "dec",
+                 path);
+    if (g_key_lines != 0 || g_summary_lines != 1 || strcmp(g_summary, want) != 0) {
+        DSD_FPRINTF(stderr, "live import (hex %d): %d per-key outputs, %d summaries, last \"%s\"\n", hex, g_key_lines,
+                    g_summary_lines, g_summary);
+        return 1;
+    }
+    return 0;
+}
+
+/* An allocation that fails while the parked baseline takes the import: -1, the baseline and the row's keys unchanged,
+   and nothing printed, neither a key line nor the summary. A successful import then prints the summary alone, after
+   its commit, parked or off any scan; a hashed decimal ID prints no "Hashed " lead-in either. */
+static int
+test_live_key_import_reports_one_summary(void) {
+    char path[DSD_TEST_PATH_MAX];
+    char hashed[DSD_TEST_PATH_MAX];
+    if (write_test_csv(path, sizeof path, "dsd-neo-test-live-keys", "key id,value\n7,11\n5,,9\n") != 0) {
+        return 1;
+    }
+    if (write_test_csv(hashed, sizeof hashed, "dsd-neo-test-live-hashed", "key id,value\n65536,254\n") != 0) {
+        (void)remove(path);
+        return 1;
+    }
+    int failed = 0;
+    for (int hex = 0; hex < 2; hex++) {
+        dsd_state* state = (dsd_state*)calloc(1, sizeof(*state));
+        if (state == NULL) {
+            failed = 1;
+            break;
+        }
+        seed_live_keys(state);
+        dsd_key_set row;
+        dsd_key_set before;
+        if (park_on_keyed_row(state, &row, &before) != 0) {
+            failed = 1;
+        } else {
+            dsd_key_set_test_alloc_fail_after(0);
+            const int rc = live_import_counting(state, path, hex);
+            dsd_key_set_test_alloc_fail_after(-1);
+            if (rc != -1 || g_key_lines != 0 || g_summary_lines != 0 || state->rkey_array[9] != 999ULL
+                || !dsd_key_set_equal(&before, &state->scan_keys_baseline)) {
+                DSD_FPRINTF(stderr,
+                            "live import (hex %d) failing its baseline commit: rc %d, %d key lines, %d summaries\n",
+                            hex, rc, g_key_lines, g_summary_lines);
+                failed = 1;
+            }
+            if (live_import_counting(state, path, hex) != 0 || state->rkey_array[9] != 999ULL) {
+                failed = 1;
+            }
+            failed |= live_import_reported(path, hex, "1 of 2");
+            dsd_scan_keys_leave(state);
+        }
+        dsd_key_set_free(&before);
+        dsd_key_set_free(&row);
+
+        seed_live_keys(state);
+        if (live_import_counting(state, path, hex) != 0 || state->keyloader != 1
+            || state->rkey_array[7] != (hex ? 0x11ULL : 11ULL) || state->rkey_array_loaded[7] != 1U) {
+            DSD_FPRINTF(stderr, "live import (hex %d) off any scan did not commit\n", hex);
+            failed = 1;
+        }
+        failed |= live_import_reported(path, hex, "1 of 2");
+        if (hex == 0) {
+            failed |= live_import_counting(state, hashed, 0) != 0;
+            failed |= live_import_reported(hashed, 0, "1 of 1");
+        }
+        dsd_key_state_secure_wipe(state);
+        dsd_state_ext_free_all(state);
+        free(state);
+    }
+    (void)remove(path);
+    (void)remove(hashed);
+    return failed;
+}
+
+/* ---- A channel map's validation and preview (issue #1037): each row's key files are read as the scan load reads
+   them and refused the same, but nothing is printed per key row, nor a summary; the scan load still names each refused
+   row ---- */
+
+static void
+count_profile_rows(const dsd_csv_channel_profile* row, void* context) {
+    int* keyed = (int*)context;
+    if (row->key_source == 2) {
+        (*keyed)++;
+    }
+}
+
+/* Validates and previews @p map, counting what they print: 0 when both pass, see @p want_keyed rows with keys from a
+   file, and print nothing per key row. */
+static int
+chan_preview_is_silent(const char* label, const char* map, int want_keyed) {
+    dsd_csv_validation v = {0U, 0U, 0U};
+    int keyed = 0;
+    start_counting();
+    const int validated = dsd_csv_validate_chan_file(map, &v);
+    const int inspected = dsd_csv_inspect_channel_profiles(map, &keyed, count_profile_rows);
+    g_counting_key_lines = 0;
+    if (validated != 0 || inspected != 0 || keyed != want_keyed || g_key_lines != 0 || g_summary_lines != 0
+        || g_row_warnings != 0 || g_refusals != 0) {
+        DSD_FPRINTF(stderr,
+                    "%s preview: validate %d, inspect %d, %d keyed rows; printed %d key lines, %d summaries, %d row "
+                    "warnings, %d refusals\n",
+                    label, validated, inspected, keyed, g_key_lines, g_summary_lines, g_row_warnings, g_refusals);
+        return 1;
+    }
+    return 0;
+}
+
+enum { PREVIEW_REFUSED_ROWS = 40 };
+
+static int
+test_chan_preview_prints_no_key_rows(void) {
+    /* One good row, PREVIEW_REFUSED_ROWS rows with a hole, one overlong line. */
+    char* keys_text = (char*)calloc(1U, 64U + (PREVIEW_REFUSED_ROWS * 8U) + 2100U);
+    if (keys_text == NULL) {
+        return 1;
+    }
+    size_t used = (size_t)DSD_SNPRINTF(keys_text, 64U, "key id,value\n7,11\n");
+    for (int i = 0; i < PREVIEW_REFUSED_ROWS; i++) {
+        DSD_MEMCPY(keys_text + used, "5,,70\n", 6U);
+        used += 6U;
+    }
+    DSD_MEMSET(keys_text + used, '9', 2000U);
+    used += 2000U;
+    keys_text[used] = '\n';
+    char keys[DSD_TEST_PATH_MAX];
+    char refused[DSD_TEST_PATH_MAX];
+    const int made =
+        write_test_csv(keys, sizeof keys, "dsd-neo-test-preview-keys", keys_text) == 0
+        && write_test_csv(refused, sizeof refused, "dsd-neo-test-preview-refused", "key id,value\n5,,70\n") == 0;
+    free(keys_text);
+    if (!made) {
+        return 1;
+    }
+    char body[(3 * DSD_TEST_PATH_MAX) + 128];
+    char map[DSD_TEST_PATH_MAX];
+    char options_map[DSD_TEST_PATH_MAX];
+    char refused_map[DSD_TEST_PATH_MAX];
+    int failed = 0;
+    DSD_SNPRINTF(body, sizeof body, "channel,frequency,keys_dec_csv\n1,851012500,%s\n2,851025000,%s\n", keys, keys);
+    failed |= write_test_csv(map, sizeof map, "dsd-neo-test-preview-map", body) != 0;
+    DSD_SNPRINTF(body, sizeof body, "channel,frequency,mode,options\n1,851012500,dmr,-k '%s'\n", keys);
+    failed |= write_test_csv(options_map, sizeof options_map, "dsd-neo-test-preview-options", body) != 0;
+    DSD_SNPRINTF(body, sizeof body, "channel,frequency,keys_dec_csv\n1,851012500,%s\n", refused);
+    failed |= write_test_csv(refused_map, sizeof refused_map, "dsd-neo-test-preview-refusedmap", body) != 0;
+    if (failed) {
+        return 1;
+    }
+
+    failed |= chan_preview_is_silent("key column", map, 2);
+    failed |= chan_preview_is_silent("options cell", options_map, 1);
+
+    /* A key file the load refuses is refused here too, and said to be, once. */
+    dsd_csv_validation v = {0U, 0U, 0U};
+    start_counting();
+    const int refused_rc = dsd_csv_validate_chan_file(refused_map, &v);
+    g_counting_key_lines = 0;
+    if (refused_rc == 0 || g_refusals != 1 || g_row_warnings != 0) {
+        DSD_FPRINTF(stderr, "refused companion preview: rc %d, %d refusals, %d row warnings\n", refused_rc, g_refusals,
+                    g_row_warnings);
+        failed = 1;
+    }
+
+    /* The scan load names every refused row of each row's file, and prints each file's summary. */
+    dsd_opts* opts = (dsd_opts*)calloc(1U, sizeof(*opts));
+    dsd_state* state = (dsd_state*)calloc(1U, sizeof(*state));
+    if (opts == NULL || state == NULL) {
+        failed = 1;
+    } else {
+        DSD_SNPRINTF(opts->chan_in_file, sizeof opts->chan_in_file, "%s", map);
+        start_counting();
+        const int loaded = csvChanImport(opts, state);
+        g_counting_key_lines = 0;
+        if (loaded != 0 || g_row_warnings != 2 * (PREVIEW_REFUSED_ROWS + 1) || g_summary_lines != 2) {
+            DSD_FPRINTF(stderr, "channel map load: rc %d, %d row warnings, %d summaries\n", loaded, g_row_warnings,
+                        g_summary_lines);
+            failed = 1;
+        }
+        dsd_state_ext_free_all(state);
+        dsd_state_trunk_lcn_free(state);
+        dsd_key_state_secure_wipe(state);
+    }
+    free(opts);
+    free(state);
+    (void)remove(map);
+    (void)remove(options_map);
+    (void)remove(refused_map);
+    (void)remove(keys);
+    (void)remove(refused);
+    return failed;
+}
+
+#if defined(DSD_TEST_FAULT_READS)
+static int
+live_keys_kept(const dsd_state* state) {
+    return state->rkey_array[3] == 0ULL && state->rkey_array_loaded[3] == 1U && state->rkey_array[4] == 0x44ULL
+           && state->rkey_array_loaded[4] == 1U && state->rkey_array[7] == 0x5EEDULL
+           && state->rkey_array_loaded[7] == 1U && state->keyloader == 0;
+}
+
+/* A live import that stages the valid row 7,11 and then hits a read error (EIO): -1, and key 7 keeps its value, its
+   presence flag and the keyloader as they were, off any scan and parked on a keyed row (whose baseline stays); nothing
+   is printed, neither a key line nor the summary. An import made in place would leave 7 loaded. */
+static int
+live_import_faulted(dsd_state* state, int hex) {
+    static const char content[] = "key id,value\n7,11\n";
+    DSD_MEMCPY(g_fault_content, content, sizeof content - 1U);
+    g_fault_size = sizeof content - 1U;
+    g_fault_hits = 0;
+    g_fault_reads = 1;
+    const int rc = live_import_counting(state, "faulted-keys.csv", hex);
+    g_fault_reads = 0;
+    /* Without the wrap the opener would fail outright, and the import would fail for the wrong reason. */
+    return g_fault_hits == 0 || g_fault_offset != g_fault_size ? 99 : rc;
+}
+
+static int
+test_live_key_import_read_error_changes_nothing(void) {
+    int failed = 0;
+    for (int hex = 0; hex < 2; hex++) {
+        dsd_state* state = (dsd_state*)calloc(1, sizeof(*state));
+        if (state == NULL) {
+            return 1;
+        }
+        seed_live_keys(state);
+        int rc = live_import_faulted(state, hex);
+        if (rc != -1 || g_key_lines != 0 || g_summary_lines != 0 || !live_keys_kept(state)) {
+            DSD_FPRINTF(stderr, "faulted live import (hex %d) off any scan: rc %d, %d key lines, %d summaries\n", hex,
+                        rc, g_key_lines, g_summary_lines);
+            failed = 1;
+        }
+        dsd_key_set row;
+        dsd_key_set before;
+        if (park_on_keyed_row(state, &row, &before) != 0) {
+            failed = 1;
+        } else {
+            rc = live_import_faulted(state, hex);
+            if (rc != -1 || g_key_lines != 0 || g_summary_lines != 0 || state->rkey_array[9] != 999ULL
+                || !dsd_key_set_equal(&before, &state->scan_keys_baseline)) {
+                DSD_FPRINTF(stderr, "faulted live import (hex %d) parked: rc %d, %d key lines, %d summaries\n", hex, rc,
+                            g_key_lines, g_summary_lines);
+                failed = 1;
+            }
+            dsd_scan_keys_leave(state);
+            if (!live_keys_kept(state)) {
+                DSD_FPRINTF(stderr, "faulted parked live import (hex %d) reached the globals\n", hex);
+                failed = 1;
+            }
+        }
+        dsd_key_set_free(&before);
+        dsd_key_set_free(&row);
+        dsd_key_state_secure_wipe(state);
+        dsd_state_ext_free_all(state);
+        free(state);
+    }
+    return failed;
+}
+#endif
+
 /*
  * A trailing empty line is filler, not a malformed row — editors and several
  * exporters leave one behind, and counting it would tell the user a clean file
@@ -882,8 +1244,18 @@ main(void) {
     if (test_p25_bandplan_rejects_other_kinds() != 0) {
         return 1;
     }
+    dsd_neo_log_set_tap(count_key_lines, NULL);
+    if (test_live_key_import_reports_one_summary() != 0) {
+        return 1;
+    }
+    if (test_chan_preview_prints_no_key_rows() != 0) {
+        return 1;
+    }
 #if defined(DSD_TEST_FAULT_READS)
     if (test_p25_bandplan_read_error_reports_no_counts() != 0) {
+        return 1;
+    }
+    if (test_live_key_import_read_error_changes_nothing() != 0) {
         return 1;
     }
 #endif

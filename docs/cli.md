@@ -4190,7 +4190,12 @@ line is read").
 - Import keys CSV (decimal): `-k <file>`
 - Import keys CSV (hex): `-K <file>`
 - A runtime key import or clear (Keys menu, `IMPORT_KEYS_*` commands) edits the global keys even while a keyed
-  `-Y` row or trunk-scan target is parked, so the change survives the next hop. Scalar key commands (`-b`/`-1`/
+  `-Y` row or trunk-scan target is parked, so the change survives the next hop. An import is read into a copy of the
+  global keys and applied only when the file loads: a file with no usable row ("Failed: Keys (HEX) import") changes
+  no key, and a parked row keeps the keys it runs with. It prints no line per key: once the keys are applied, one
+  summary line (`NOTICE: Loaded <n> of <m> entries (hex file) from '<file>'.`, `dec file` for `-k`); an import that
+  failed prints none. Refused rows are still named. `-k`/`-K` at start-up keep their `Key [...] loaded` lines. Scalar
+  key commands (`-b`/`-1`/
   `-H`/`-R` legacy menu entries) can disarm the keyloader and be overwritten by a keyed hop. The typed
   `KEY_DIRECT_SET`/`DECRYPTION_APPLY` frontend entry points instead update the global baseline beneath an
   active keyed row; the row keeps its effective keys. See [decryption scope](decryption-profiles.md).

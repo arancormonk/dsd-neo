@@ -4073,7 +4073,21 @@ suite runs under this compiler.
   (`ImportedFilesModel::validate()`, the trunk-scan bundle's companion check in `trunk_scan_document.cpp`, the Qt
   decryption profile's attached key CSV). A manual Qt scan list is not admitted that way: its save checks the
   target CSV's structure only, and a key file the decoder refuses is refused when the scan starts (limit, "Qt
-  scan-list start path"). A header-only file loads nothing and succeeds.
+  scan-list start path"). A header-only file loads nothing and succeeds. A written row's key line is
+  printed as it is written, or left out when the caller counts statistics (a hashed `-k` ID still prints its
+  `Hashed ` lead-in there, as before). A quiet load (`csvKeyImportPathQuiet()`, the live import) and a dry run print
+  nothing per row; the live import's caller prints one summary once it has committed the keys. A channel map's
+  validation and preview (`dsd_csv_validate_chan_file()`, `dsd_csv_inspect_channel_profiles*()`: a dry run of the map,
+  `chan_import_stats()` with statistics) read each row's key files as the scan load does
+  (`dsd_key_set_load_csv_preview()`, `dsd_scan_profile_load_preview()`, `csvKeyImportPathQuiet()` with `silent`), so the
+  same files are refused, but print nothing per key row (no key line, no refused-row or overlong-line warning) and no
+  summary; a refused or unreadable file is still reported. The scan load (`csvChanImport()`) names each refused row.
+  The trunk-scan bundle check reads a target CSV as the engine does: companions resolve against the document as
+  expanded and opened (`${NAME}`, `~`), and each line ends at its first CR or LF (`dsd_trunk_scan_csv_line_end()`, the
+  engine's own rule). A target naming both key files whose load fails names the file it stopped at
+  (`dsd_key_set_load_csv_naming()`). The interactive setup stops, and the start is refused, when its channel map
+  fails to import part way, as `-C` does (the rows before the failure would stay, and the engine imports no map over
+  one the state holds).
 - State extension slots (`<dsd-neo/core/state_ext.h>`): engine owns 0, 1, 3 and 7; core 2, 4, 5 and 8, and 13 and 14
   (taken from the io range): 13 is `DSD_STATE_EXT_CORE_VOICE_LEVEL`, the digital voice chain's per-slot speech AGC and
   the reception it runs for, the talkers both slots remember, and the DMR superframe mixer's one-channel limiter (issue
@@ -28525,7 +28539,17 @@ and overlay/replace semantics. `dsd_key_apply_mute_policy` reconciles startup an
 live mute behavior; `dsd_key_apply_force` maps the three configured force modes.
 The CLI and `KEY_DIRECT_SET`/`FORCE_KEY_SET` handlers share these helpers.
 `dsd_scan_keys_apply_direct` validates a direct edit before changing the global
-baseline without allocating or swapping live keys. A target-scoped `DECRYPTION_APPLY` refuses an M17-typed direct key
+baseline without allocating or swapping live keys. The legacy live key-file imports (`IMPORT_KEYS_DEC`/`_HEX`,
+`svc_import_keys_*()`) go through `dsd_scan_keys_import_csv()` (issue #1037 T2): the file is imported into a throwaway
+state seeded with the global keyring (the parked baseline's entries, else the live arrays, explicit-zero flags kept),
+and only a successful import is committed (the baseline's entries, else the live arrays, keyloader armed). No
+suspend/resume runs, so a refused file reinstalls nothing and a parked row keeps its keys and activations. The
+import is read quietly (`csvKeyImportPathQuiet()`): no line per key. Once committed it prints one summary, the key-set
+loads' `NOTICE: Loaded <n> of <m> entries (<hex|dec> file) from '<path>'.` (`key_set_log_summary()`); a read error, a
+refused file or a failed baseline commit prints none (refused rows are still named). Start-up `-k`/`-K` keep their
+per-key lines. `CORE_KEY_SET` and
+`APP_COMMAND_QUEUE` (`test_scan_row_keys_commands()`) cover both; `CORE_CSV_VALIDATE` faults the read after a valid
+row and fails the baseline commit (`key_set.c` built there with `DSD_NEO_TEST_HOOKS`). A target-scoped `DECRYPTION_APPLY` refuses an M17-typed direct key
 (scrambler or AES, `payload_m17_typed_key()` in `key_commands.c`, issue #890) before the key set is flattened: an M17
 key is the session's alone, and flattened it would read as a dPMR or NXDN scrambler key or an AES key. An active row retains its
 signalled key IDs and the scalar/AES state activated since row entry. `CORE_KEY_DIRECT` exercises the

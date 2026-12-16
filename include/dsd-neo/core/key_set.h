@@ -200,6 +200,21 @@ void dsd_key_set_dmr_ota(dsd_state* state, const uint8_t key[16]);
 int dsd_key_set_load_csv(dsd_key_set* out, const char* hex_path, const char* dec_path, int show_keys);
 
 /**
+ * dsd_key_set_load_csv() that names the file it stopped at: on -1, `*failed_path` (when @p failed_path is non-NULL) is
+ * @p hex_path or @p dec_path, whichever could not be read or was refused, or NULL when neither was (an allocation
+ * failed). A caller given both files names the right one in its own error.
+ */
+int dsd_key_set_load_csv_naming(dsd_key_set* out, const char* hex_path, const char* dec_path, int show_keys,
+                                const char** failed_path);
+
+/**
+ * dsd_key_set_load_csv() for a channel map's validation or preview (issue #1037): the same files load and the same are
+ * refused (a file with data rows none of which loads), but nothing is printed per row and no summary; a refused or
+ * unreadable file is still reported.
+ */
+int dsd_key_set_load_csv_preview(dsd_key_set* out, const char* hex_path, const char* dec_path);
+
+/**
  * Parse direct `-H`/`-b` equivalents into a scalar-only set. Either value may
  * be NULL or ASCII-whitespace-only, but at least one must be present. Hex input
  * accepts an optional leading `0x`, ignores embedded ASCII whitespace, and
@@ -266,6 +281,18 @@ void dsd_scan_keys_suspend(dsd_state* state);
 
 /** Re-capture the baseline from live state, reinstall the active set. */
 void dsd_scan_keys_resume(dsd_state* state);
+
+/**
+ * Import a `-k` (@p hex 0) or `-K` (@p hex 1) key file over the global keys, as one change. The file is read into a
+ * copy of the global keyring: the parked baseline's entries while a keyed `-Y` row or trunk-scan target is active,
+ * else the live keyring. Rows the file does not name keep their entries, explicit-zero presence flags included. Only
+ * a successful import is committed: into the baseline's entries while parked (the row's effective keys, and any
+ * activation since it was entered, stay installed), else into the live keyring; either way the global keyring is
+ * armed (keyloader 1). A missing, unreadable or refused file (one with rows none of which loads) changes nothing and
+ * reinstalls no set. No line is printed per key: a committed import prints one summary (the key-set loads' "Loaded N of M
+ * entries"), a failed one none; a refused row is named either way. Returns 0, or -1.
+ */
+int dsd_scan_keys_import_csv(dsd_state* state, const char* path, int hex);
 
 /** Validate into erased temporary storage, then overlay a direct key onto globals.
  * With an active scan row, only the baseline scalars/keyloader change; effective

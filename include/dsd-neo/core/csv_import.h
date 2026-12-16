@@ -77,6 +77,14 @@ int csvKeyImportDec(const dsd_opts* opts, dsd_state* state);
 int csvKeyImportHex(const dsd_opts* opts, dsd_state* state);
 int csvKeyImportDecPath(const char* path, int show_keys, dsd_state* state, dsd_csv_validation* stats);
 int csvKeyImportHexPath(const char* path, int show_keys, dsd_state* state, dsd_csv_validation* stats);
+/**
+ * csvKeyImportDecPath() (@p hex 0) or csvKeyImportHexPath() (@p hex 1) that prints nothing for a written row, neither a
+ * key line nor the "Hashed " lead-in: a live import, whose caller reports one summary once it has committed the keys
+ * (issue #1037). A refused row is still named unless @p silent is set (a channel map's validation or preview, which
+ * prints nothing per row), and a file with no usable row is still refused, and said to be. @p stats, when non-NULL,
+ * takes the counts.
+ */
+int csvKeyImportPathQuiet(const char* path, int hex, int silent, dsd_state* state, dsd_csv_validation* stats);
 int csvVertexKsImport(dsd_state* state, const char* path);
 int csvDmrTgKeyImport(dsd_state* state, const char* path);
 

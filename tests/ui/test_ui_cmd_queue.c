@@ -9108,11 +9108,20 @@ test_scan_row_keys_commands(void) {
     static dsd_opts opts;
     static dsd_state state;
     const char* hex_csv = "ui_cmd_queue_rowkey_hex.csv";
+    const char* bad_csv = "ui_cmd_queue_rowkey_bad.csv";
     static const unsigned char hex_data[] = "key id(hex),key value (hex)\n0007,0000000000001234\n";
+    static const unsigned char bad_data[] = "key id(hex),key value (hex)\n0007,,0000000000001234\n";
+
+    // The key files are written in a temp dir, so none is left where the binary was launched.
+    dsd_test_temp_cwd cwd;
+    if (dsd_test_temp_cwd_enter(&cwd, "dsdneo_ui_cmd_queue_rowkeys") != 0) {
+        DSD_FPRINTF(stderr, "temp working directory setup failed: %s\n", strerror(errno));
+        return 1;
+    }
 
     init_test_context(&opts, &state);
-    remove(hex_csv);
     rc |= expect_int("rowkey hex file written", write_file_bytes(hex_csv, hex_data, sizeof(hex_data) - 1U), 0);
+    rc |= expect_int("rowkey bad file written", write_file_bytes(bad_csv, bad_data, sizeof(bad_data) - 1U), 0);
 
     state.lcn_freq_count = 2;
     state.lcn_freq_roll = 1;
@@ -9126,6 +9135,8 @@ test_scan_row_keys_commands(void) {
         ks.entries = (dsd_key_set_entry*)calloc(1U, sizeof(*ks.entries));
         if (ks.entries == NULL) {
             remove(hex_csv);
+            remove(bad_csv);
+            (void)dsd_test_temp_cwd_leave(&cwd);
             freeState(&state);
             return 1;
         }
@@ -9137,6 +9148,8 @@ test_scan_row_keys_commands(void) {
         ks.entries[0].loaded = 1U;
         if (dsd_state_trunk_lcn_keys_set(&state, 1U, &ks) != 0) {
             remove(hex_csv);
+            remove(bad_csv);
+            (void)dsd_test_temp_cwd_leave(&cwd);
             freeState(&state);
             return 1;
         }
@@ -9169,10 +9182,22 @@ test_scan_row_keys_commands(void) {
     rc |= expect_u64("keyed cycle installs the row set", state.rkey_array[9], 999ULL);
     rc |= expect_int("keyed cycle arms keyloader", state.keyloader, 1);
 
+    // A refused import while parked (no row of the file loads) changes nothing and never reinstalls the row set, so an
+    // activation made since the row was entered stays (issue #1037 T2).
+    state.R = 0xABCULL;
+    const uint64_t key_epoch = state.enc_lockout_key_epoch;
+    post_string(DSD_APP_CMD_IMPORT_KEYS_HEX, bad_csv);
+    rc |= expect_int("refused parked key import drained", dsd_app_drain_cmds(&opts, &state), 1);
+    rc |= expect_contains("refused parked key import toast", state.ui_msg, "Failed: Keys (HEX)");
+    rc |= expect_u64("refused parked import keeps the row set live", state.rkey_array[9], 999ULL);
+    rc |= expect_u64("refused parked import keeps the activation", state.R, 0xABCULL);
+    rc |= expect_u64("refused parked import keeps the key epoch", state.enc_lockout_key_epoch, key_epoch);
+
     // A runtime import while parked edits the globals underneath the row set.
     post_string(DSD_APP_CMD_IMPORT_KEYS_HEX, hex_csv);
     rc |= expect_int("parked key import drained", dsd_app_drain_cmds(&opts, &state), 1);
     rc |= expect_u64("parked import keeps the row set live", state.rkey_array[9], 999ULL);
+    rc |= expect_u64("parked import keeps the activation", state.R, 0xABCULL);
     dsd_scan_keys_leave(&state);
     rc |= expect_u64("parked import survives the leave", state.rkey_array[7], 0x1234ULL);
     rc |= expect_int("parked import arms the baseline", state.keyloader, 1);
@@ -9189,6 +9214,8 @@ test_scan_row_keys_commands(void) {
     rc |= expect_u64("scanner toggle drops the row slot", state.rkey_array[9], 0ULL);
 
     remove(hex_csv);
+    remove(bad_csv);
+    rc |= expect_int("row key temp dir restored and emptied", dsd_test_temp_cwd_leave(&cwd), 0);
     reset_io_control_tune_stub(RTL_STREAM_TUNE_OK);
     reset_cc_tune_stub(DSD_TRUNK_TUNE_RESULT_OK);
     freeState(&state);

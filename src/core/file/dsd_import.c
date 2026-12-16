@@ -1094,9 +1094,11 @@ chan_import_direct_keys(dsd_key_set* ks, const char* single_hex_cell, const char
     return 0;
 }
 
+/* A row's key files, read as a scan load reads them; a preview (@p preview, a validation or an inspection) reads them
+   the same way and prints nothing per row (dsd_key_set_load_csv_preview()). */
 static int
 chan_import_key_files(dsd_key_set* ks, const char* hex_cell, const char* dec_cell, const char* base_path,
-                      int row_number, int show_keys) {
+                      int row_number, int show_keys, int preview) {
     char hex_path[CSV_IMPORT_PATH_MAX] = "";
     char dec_path[CSV_IMPORT_PATH_MAX] = "";
     if (chan_resolve_key_cell(base_path, hex_cell, hex_path, sizeof(hex_path), row_number) != 0) {
@@ -1107,7 +1109,9 @@ chan_import_key_files(dsd_key_set* ks, const char* hex_cell, const char* dec_cel
     }
     const int have_hex = chan_key_cell_present(hex_cell);
     const int have_dec = chan_key_cell_present(dec_cell);
-    if (dsd_key_set_load_csv(ks, have_hex ? hex_path : NULL, have_dec ? dec_path : NULL, show_keys) == 0) {
+    const char* hex = have_hex ? hex_path : NULL;
+    const char* dec = have_dec ? dec_path : NULL;
+    if ((preview ? dsd_key_set_load_csv_preview(ks, hex, dec) : dsd_key_set_load_csv(ks, hex, dec, show_keys)) == 0) {
         return 0;
     }
     char row_text[32] = "?";
@@ -1118,7 +1122,7 @@ chan_import_key_files(dsd_key_set* ks, const char* hex_cell, const char* dec_cel
 
 static int
 chan_import_row_keys(dsd_state* state, char** fields, size_t field_count, const char* base_path, int row_number,
-                     int show_keys, int store, size_t slot) {
+                     int show_keys, int preview, int store, size_t slot) {
     const char* hex_cell = chan_key_cell(fields, field_count, CHAN_KEYS_HEX);
     const char* dec_cell = chan_key_cell(fields, field_count, CHAN_KEYS_DEC);
     const char* single_hex_cell = chan_key_cell(fields, field_count, CHAN_SINGLE_HEX);
@@ -1152,7 +1156,7 @@ chan_import_row_keys(dsd_state* state, char** fields, size_t field_count, const 
         dsd_key_set_free(&ks);
         return 0;
     }
-    if (have_files && chan_import_key_files(&ks, hex_cell, dec_cell, base_path, row_number, show_keys) != 0) {
+    if (have_files && chan_import_key_files(&ks, hex_cell, dec_cell, base_path, row_number, show_keys, preview) != 0) {
         return -1;
     }
     if (dsd_state_trunk_lcn_keys_set(state, slot, &ks) != 0) {
@@ -1163,9 +1167,17 @@ chan_import_row_keys(dsd_state* state, char** fields, size_t field_count, const 
     return 0;
 }
 
+/* A row's options profile and key files, as the scan load reads them; a preview reads them silently. */
+static int
+chan_load_profile(const dsd_scan_options* parsed, int show_keys, int preview, dsd_scan_row_profile** profile,
+                  dsd_key_set* keys) {
+    return preview ? dsd_scan_profile_load_preview(parsed, profile, keys)
+                   : dsd_scan_profile_load(parsed, show_keys, profile, keys);
+}
+
 static int
 chan_import_options(dsd_state* state, char** fields, dsd_scan_mode mode, const char* base_path, int row_number,
-                    int show_keys, int store, size_t slot) {
+                    int show_keys, int preview, int store, size_t slot) {
     dsd_scan_options parsed = {0};
     char error[192] = "could not load options or companion file";
     /* A cell wrapped in double quotes may be a spreadsheet's quoting (dsd_scan_options_parse_cell()). */
@@ -1187,7 +1199,7 @@ chan_import_options(dsd_state* state, char** fields, dsd_scan_mode mode, const c
         rc = dsd_scan_options_resolve(&parsed, base_path, error, sizeof(error));
     }
     if (!rc) {
-        rc = dsd_scan_profile_load(&parsed, show_keys, &profile, &keys);
+        rc = chan_load_profile(&parsed, show_keys, preview, &profile, &keys);
     }
     if (!rc && store && keys.present) {
         rc = dsd_state_trunk_lcn_keys_set(state, slot, &keys);
@@ -1293,7 +1305,7 @@ chan_import_options_split(char** fields, const chan_header_cols* cols, const cha
  */
 static int
 chan_import_row(dsd_state* state, char* buffer, const chan_header_cols* cols, const char* base_path, int row_number,
-                int show_keys, int* out_field_count, long int* out_chan_number) {
+                int show_keys, int preview, int* out_field_count, long int* out_chan_number) {
     char* fields[CHAN_FIELD_COUNT];
     int freq_parsed = 0;
     long int chan_number = -1;
@@ -1320,11 +1332,11 @@ chan_import_row(dsd_state* state, char* buffer, const chan_header_cols* cols, co
     }
     int keys_rc;
     if (chan_key_cell_present(chan_key_cell(fields, CHAN_FIELD_COUNT, CHAN_OPTIONS))) {
-        keys_rc = chan_import_options(state, fields, mode, base_path, row_number, show_keys, row_has_slot,
+        keys_rc = chan_import_options(state, fields, mode, base_path, row_number, show_keys, preview, row_has_slot,
                                       row_has_slot ? (size_t)lcn_before : 0U);
     } else {
-        keys_rc = chan_import_row_keys(state, fields, CHAN_FIELD_COUNT, base_path, row_number, show_keys, row_has_slot,
-                                       row_has_slot ? (size_t)lcn_before : 0U);
+        keys_rc = chan_import_row_keys(state, fields, CHAN_FIELD_COUNT, base_path, row_number, show_keys, preview,
+                                       row_has_slot, row_has_slot ? (size_t)lcn_before : 0U);
     }
     if (keys_rc != 0) {
         return -1;
@@ -1403,9 +1415,12 @@ chan_read_line(FILE* fp, char** buffer, size_t* capacity) {
     return 1;
 }
 
-/* stats may be NULL; when set, counts data rows so a dry run can report them. */
+/* stats may be NULL; when set, counts data rows so a dry run can report them. A dry run (a validation or an inspection)
+   is a preview: it reads each row's key files as the load does, refusing the same files, and prints nothing per key
+   row. */
 static int
 chan_import_stats(const char* chan_file_path, dsd_state* state, dsd_csv_validation* stats, int show_keys) {
+    const int preview = stats != NULL;
     if (!chan_file_path || chan_file_path[0] == '\0' || !state) {
         return -1;
     }
@@ -1440,7 +1455,7 @@ chan_import_stats(const char* chan_file_path, dsd_state* state, dsd_csv_validati
             continue;
         }
         const int freq_parsed =
-            chan_import_row(state, buffer, &cols, filename, row_count, show_keys, &field_count, &chan_number);
+            chan_import_row(state, buffer, &cols, filename, row_count, show_keys, preview, &field_count, &chan_number);
         if (freq_parsed < 0) {
             rc = -1;
             break;
@@ -1657,8 +1672,11 @@ vertex_ks_apply_to_state(dsd_state* state, const vertex_map_tmp_t* tmp, const ch
 
 /*
  * The -k / -K loaders. A written row's key line ("Key [id] loaded: [redacted]", the key itself with --show-keys) is
- * printed as the row is written, unless the caller counts rows (statistics: no key line). A row refused for its cells
- * is counted as skipped and, on a load, named in the log whether or not statistics are counted; a dry run is quiet.
+ * printed as the row is written, unless the caller counts rows (statistics: no key line, only the "Hashed " lead-in of
+ * a hashed -k ID) or loads quietly (a live import, issue #1037: nothing per row; its caller prints one summary once the
+ * keys are committed). A row refused for its cells is counted as skipped and, on a load, named in the log whether or
+ * not statistics are counted, unless the load is silent (a channel map's validation or preview, which reads each row's
+ * key files as the scan load does and prints nothing per row); a dry run is quiet.
  */
 typedef struct {
     unsigned long long id;          /* -k: the slot; -K: the key ID */
@@ -1729,11 +1747,19 @@ key_import_announce(const key_import_line* line, int hex, int show_keys) {
     LOG_INFO("\n");
 }
 
+/* What a load prints per row. */
+typedef enum {
+    KEY_ROWS_LOGGED = 0, /* a written row's key line (left out when counted) and a refused row's warning */
+    KEY_ROWS_QUIET,      /* a live import: nothing for a written row; a refused row is still named */
+    KEY_ROWS_SILENT,     /* a channel map's validation or preview: nothing for any row */
+} key_import_rows;
+
 typedef struct {
     key_import_mode mode;
     int hex; /* -K, else -k */
     int show_keys;
     dsd_csv_validation* stats; /* NULL, or the counts (a counted row prints no key line) */
+    key_import_rows rows;
     const char* filename;
     key_import_tally tally;
 } key_import_run;
@@ -1770,14 +1796,15 @@ key_import_hex_row(dsd_state* state, char* buffer, key_import_line* line) {
     return check;
 }
 
-/* A written row: counted, then, on a load, its key line left out (statistics) or printed. A dry run prints nothing. */
+/* A written row: counted, then, on a load that is not quiet, its key line left out (statistics) or printed. A dry run
+   prints nothing. */
 static void
 key_import_report_row(key_import_run* run, const key_import_line* line) {
     run->tally.accepted++;
     if (run->stats != NULL) {
         run->stats->accepted++;
     }
-    if (run->mode != KEY_IMPORT_LOAD) {
+    if (run->mode != KEY_IMPORT_LOAD || run->rows != KEY_ROWS_LOGGED) {
         return;
     }
     if (run->stats != NULL) {
@@ -1802,20 +1829,24 @@ key_import_take_row(key_import_run* run, dsd_state* state, char* buffer, int row
         if (run->stats != NULL) {
             run->stats->skipped++; // csv_data_row_ready() counted the lines it refused, which never get here
         }
-        if (run->mode == KEY_IMPORT_LOAD) {
+        if (run->mode == KEY_IMPORT_LOAD && run->rows != KEY_ROWS_SILENT) {
             key_row_warn(run->filename, row_number, check, run->hex ? "hex" : "decimal");
         }
     }
     DSD_SECURE_ZERO(&line, sizeof(line));
 }
 
-/* csv_data_row_ready() for a key file: a load names an overlong or NUL line in the log whether or not it counts rows. */
+/* csv_data_row_ready() for a key file: a load that is not silent names an overlong or NUL line in the log whether or not
+   it counts rows (a silent load counts them into a scratch tally when its caller does not, which keeps them out of the
+   log). */
 static int
 key_import_row_ready(const key_import_run* run, const char* buffer, int invalid_line, int row_number) {
-    if (invalid_line && run->stats != NULL && run->mode == KEY_IMPORT_LOAD) {
+    if (invalid_line && run->stats != NULL && run->mode == KEY_IMPORT_LOAD && run->rows != KEY_ROWS_SILENT) {
         (void)csv_data_row_ready(buffer, invalid_line, run->filename, (unsigned)row_number, NULL); // the warning only
     }
-    return csv_data_row_ready(buffer, invalid_line, run->filename, (unsigned)row_number, run->stats);
+    dsd_csv_validation scratch = {0U, 0U, 0U};
+    dsd_csv_validation* stats = (run->stats == NULL && run->rows == KEY_ROWS_SILENT) ? &scratch : run->stats;
+    return csv_data_row_ready(buffer, invalid_line, run->filename, (unsigned)row_number, stats);
 }
 
 /* Reads @p key_file_path as @p settings say. The run it reads with is this frame's own copy, which names the file
@@ -1855,13 +1886,14 @@ key_import_file(const key_import_run* settings, const char* key_file_path, dsd_s
 /* @p mode decides the whole-file refusal, not @p stats. */
 static int
 key_import_path(key_import_mode mode, int hex, int show_keys, const char* path, dsd_state* state,
-                dsd_csv_validation* stats) {
+                dsd_csv_validation* stats, key_import_rows rows) {
     key_import_run run;
     DSD_MEMSET(&run, 0, sizeof run);
     run.mode = mode;
     run.hex = hex != 0;
     run.show_keys = show_keys;
     run.stats = stats;
+    run.rows = rows;
     return key_import_file(&run, path, state);
 }
 
@@ -1871,12 +1903,12 @@ csvKeyImportDec(const dsd_opts* opts, dsd_state* state) //multi-key support
     if (!opts || !state) {
         return -1;
     }
-    return key_import_path(KEY_IMPORT_LOAD, 0, opts->show_keys, opts->key_in_file, state, NULL);
+    return key_import_path(KEY_IMPORT_LOAD, 0, opts->show_keys, opts->key_in_file, state, NULL, KEY_ROWS_LOGGED);
 }
 
 int
 csvKeyImportDecPath(const char* path, int show_keys, dsd_state* state, dsd_csv_validation* stats) {
-    return key_import_path(KEY_IMPORT_LOAD, 0, show_keys, path, state, stats);
+    return key_import_path(KEY_IMPORT_LOAD, 0, show_keys, path, state, stats, KEY_ROWS_LOGGED);
 }
 
 int
@@ -1885,12 +1917,17 @@ csvKeyImportHex(const dsd_opts* opts, dsd_state* state) //key import for hex key
     if (!opts || !state) {
         return -1;
     }
-    return key_import_path(KEY_IMPORT_LOAD, 1, opts->show_keys, opts->key_in_file, state, NULL);
+    return key_import_path(KEY_IMPORT_LOAD, 1, opts->show_keys, opts->key_in_file, state, NULL, KEY_ROWS_LOGGED);
 }
 
 int
 csvKeyImportHexPath(const char* path, int show_keys, dsd_state* state, dsd_csv_validation* stats) {
-    return key_import_path(KEY_IMPORT_LOAD, 1, show_keys, path, state, stats);
+    return key_import_path(KEY_IMPORT_LOAD, 1, show_keys, path, state, stats, KEY_ROWS_LOGGED);
+}
+
+int
+csvKeyImportPathQuiet(const char* path, int hex, int silent, dsd_state* state, dsd_csv_validation* stats) {
+    return key_import_path(KEY_IMPORT_LOAD, hex, 0, path, state, stats, silent ? KEY_ROWS_SILENT : KEY_ROWS_QUIET);
 }
 
 typedef int (*csv_validate_run_fn)(const char* path, dsd_state* state, dsd_csv_validation* out);
@@ -1932,12 +1969,12 @@ csv_validate_into_throwaway(const char* path, dsd_csv_validation* out, csv_valid
 
 static int
 csv_validate_run_key_dec(const char* path, dsd_state* state, dsd_csv_validation* out) {
-    return key_import_path(KEY_IMPORT_DRY_RUN, 0, 0, path, state, out);
+    return key_import_path(KEY_IMPORT_DRY_RUN, 0, 0, path, state, out, KEY_ROWS_LOGGED);
 }
 
 static int
 csv_validate_run_key_hex(const char* path, dsd_state* state, dsd_csv_validation* out) {
-    return key_import_path(KEY_IMPORT_DRY_RUN, 1, 0, path, state, out);
+    return key_import_path(KEY_IMPORT_DRY_RUN, 1, 0, path, state, out, KEY_ROWS_LOGGED);
 }
 
 int

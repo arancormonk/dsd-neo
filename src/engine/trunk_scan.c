@@ -3472,6 +3472,26 @@ trunk_scan_load_profile(dsd_trunk_scan_target_runtime* rt, char* error, size_t e
     return 0;
 }
 
+/* A target's keys_hex_csv and keys_dec_csv, as one key set. The error names the file the load stopped at: with both
+   given, the dec file may be the one refused. */
+static int
+trunk_scan_load_target_key_files(const dsd_opts* opts, dsd_trunk_scan_target_runtime* rt, char* err, size_t err_sz) {
+    const char* failed = NULL;
+    if (dsd_key_set_load_csv_naming(&rt->keys, rt->target.keys_hex_csv[0] != '\0' ? rt->target.keys_hex_csv : NULL,
+                                    rt->target.keys_dec_csv[0] != '\0' ? rt->target.keys_dec_csv : NULL,
+                                    opts->show_keys, &failed)
+        == 0) {
+        return 0;
+    }
+    if (failed != NULL) {
+        scan_set_error(err, err_sz, "failed to import keys for trunk scan target '%s' from '%s'", TRUNK_SCAN_SHOWN(rt),
+                       failed);
+    } else {
+        scan_set_error(err, err_sz, "failed to import keys for trunk scan target '%s'", TRUNK_SCAN_SHOWN(rt));
+    }
+    return -1;
+}
+
 static int
 trunk_scan_build_target_runtime(dsd_trunk_scan_coord* coord, dsd_opts* opts, dsd_state* state,
                                 const dsd_trunk_scan_target_list* list, char* err, size_t err_sz) {
@@ -3514,17 +3534,8 @@ trunk_scan_build_target_runtime(dsd_trunk_scan_coord* coord, dsd_opts* opts, dsd
         if (trunk_scan_import_target_p25_bandplan(state, rt, err, err_sz) != 0) {
             return -1;
         }
-        if (have_key_files) {
-            const char* key_src =
-                rt->target.keys_hex_csv[0] != '\0' ? rt->target.keys_hex_csv : rt->target.keys_dec_csv;
-            if (dsd_key_set_load_csv(&rt->keys, rt->target.keys_hex_csv[0] != '\0' ? rt->target.keys_hex_csv : NULL,
-                                     rt->target.keys_dec_csv[0] != '\0' ? rt->target.keys_dec_csv : NULL,
-                                     opts->show_keys)
-                != 0) {
-                scan_set_error(err, err_sz, "failed to import keys for trunk scan target '%s' from '%s'",
-                               TRUNK_SCAN_SHOWN(rt), key_src);
-                return -1;
-            }
+        if (have_key_files && trunk_scan_load_target_key_files(opts, rt, err, err_sz) != 0) {
+            return -1;
         }
         DSD_SNPRINTF(rt->keys.profile_ref, sizeof(rt->keys.profile_ref), "%s", rt->target.row_options.key_profile_ref);
         p25_sm_init_ctx(&rt->p25_ctx, opts, state);
