@@ -2954,7 +2954,7 @@ test_take_back_in_one_save() {
         return;
     }
     const int count = model.count();
-    const QString stuck = paths.at(2);
+    const QString& stuck = paths.at(2);
     // Each removal looks at the index on disk first: a file removed earlier in the call that the index no longer
     // lists means the index was saved between files.
     QStringList removed;

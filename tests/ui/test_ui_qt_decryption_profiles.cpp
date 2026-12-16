@@ -1295,6 +1295,7 @@ test_simulcast_preset_is_p25(dsd_qt::DecryptionProfilesModel& profiles, dsd_qt::
     check(builder.savedRowError(system) == mismatch);
 }
 
+namespace {
 /* A host that records whether a start reached it. */
 class StartHost : public dsd_qt::DecoderHost {
   public:
@@ -1319,6 +1320,7 @@ class StartHost : public dsd_qt::DecoderHost {
     void
     stop() override {}
 };
+} // namespace
 
 /* A saved system whose decryption profile cannot be used is refused with the profile's own sentence (its key file is
    gone, the profile is gone), in "profileError" beside the encryption error the start screen maps; the row check of
