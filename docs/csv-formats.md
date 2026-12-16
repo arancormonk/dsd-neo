@@ -1538,7 +1538,11 @@ files, and is then refused by the import's final check of the whole map.
 
 Qt and Android channel-map imports copy referenced `keys_hex_csv`, `keys_dec_csv` and
 `-k`/`-K`/`-G`/`--dmr-tg-key-csv` option files into a private bundle and rewrite their
-paths. Target CSV imports also copy channel maps (including their nested companions)
+paths. An option file is one the loader reads as that option's value: text inside another option's value, such as a
+service name holding `-K=`, is none, and the rest of the cell is kept exactly as written. The import looks for it where
+the decoder would open it: `~` and `$NAME` expanded and a relative name read from the map's own folder. A map whose
+option file name is not UTF-8 text cannot be imported into the app (`Channel map file 'map.csv' row 2: -K: the file
+name is not UTF-8 text`); the decoder still reads it from the command line. Target CSV imports also copy channel maps (including their nested companions)
 and P25 band plans. On the desktop a reference is read beside the picked file (or
 wherever its path points); an Android document has no folder to look in, so the
 sheet below asks for it. A CSV picked in DSD-neo's own file browser on Android

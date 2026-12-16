@@ -30246,7 +30246,16 @@ passbands. The scan-list, Home and Monitor QML cases run in `UI_QT_QML_CALL_LIST
   `dsd_scan_options_cell_csv_quoted()`), so the reading never depends on the row's mode and every cell that loaded
   before keeps its meaning. The trunk-scan loader, the channel-map loader, the scan document's companion visitor
   (`dsd_scan_options_visit_cell_files()`, offsets into the cell's content) and the Qt channel-map bundle rewrite read it
-  the same way; a rewritten companion path is bare or grouped by doubled quotes.
+  the same way; a rewritten companion path is bare or grouped by doubled quotes. The bundle import finds and rewrites
+  companions from the visitor's operands alone, quoted cells and legacy ones (`rewriteOptions()`): text inside another
+  option's value (a service name holding `-K=`) is no companion, and every byte of the cell but the operands stays as
+  written (issue #1037 B4; the import used a pattern match before, which read inside quoted values). An operand is
+  decoded exactly (`exactUtf8()`: a leading U+FEFF is part of a file name, as the loader reads it), and one whose bytes
+  are not UTF-8 refuses the map (`refusedOptionsCell()`, which reads the cells from the map's bytes: U+FFFD would name
+  another file; a documented limit). A local candidate is where the decoder opens the operand (`decoderPath()`:
+  `dsd_path_resolve_relative_to_file()`, `~` and `$NAME` expanded, as `dsd_scan_options_resolve()`); the written
+  operand stays the companion's identity and the confinement check's. The cell, which can hold a key, is never edited
+  in place: the rewrite goes to a second wiping buffer reserved at its final size.
 - A row's `--key-profile-ref` (either form) is `dsd_key_profile_ref_valid()` in `option_set_path()`, refused with
   `KEY_PROFILE_REF_HINT`, and the file visitor (`option_file_visit_value()`) refuses the same values, and every file
   operand its setter refuses (`option_path_fits()`: empty, longer than its field) before its callback hears of it, so the target
