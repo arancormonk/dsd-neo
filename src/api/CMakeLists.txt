@@ -11,10 +11,11 @@ target_include_directories(
     PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}
 )
 
+# dsd-neo_crypto: the stream key commands check a value with the vendor key grammar (vendor_key_grammar.c, libc only).
 target_link_libraries(
     dsd-neo_api
     PUBLIC dsd-neo_app_control dsd-neo_runtime dsd-neo_platform
-    PRIVATE dsd-neo_warnings
+    PRIVATE dsd-neo_warnings dsd-neo_crypto
 )
 
 if(NOT WIN32)

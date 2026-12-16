@@ -9863,7 +9863,12 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
     frontends use; each entry names its submit function and, for a string command, the longest value its handler
     stores. Values that do not fit their field are refused, never wrapped or cut; 64-bit values convert from
     the JSON literal or a decimal/hex string, never through a double; secret payloads are wiped; `config_apply`
-    starts from `dsd_user_config_init()` like the INI loader. `scan_list_set` (issue #697) takes its request id from
+    starts from `dsd_user_config_init()` like the INI loader. The six stream key commands (`API_KEY`, issue #1037)
+    also run `dsd_vendor_key_check()` (`<dsd-neo/crypto/vendor_key_grammar.h>`, hence `dsd-neo_api` links
+    `dsd-neo_crypto`) on the session thread after the bounded read, so a value the decoder would refuse is never
+    queued; the decoder still checks it. A refusal travels in the submitter's return code (`API_BAD_KEY` minus the
+    `-S` reason) and `dsd_api_command_execute()` words it from the descriptor's key kind and that reason, as the CLI
+    does, with no shared error storage and never the value. `scan_list_set` (issue #697) takes its request id from
     `dsd_app_scan_list_request_next()` (a client's `request` is refused, since its own ids would collide with the
     terminal's and Qt's) and echoes it as `request`; a full queue refuses it as `queue_full` (no result follows), told
     apart from a closed session's `rejected` by reading the session after the submit, so a session opening in between

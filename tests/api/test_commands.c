@@ -472,8 +472,9 @@ ep_frame_of(const dsd_state* state, char frame[49]) {
 }
 
 /* Issue #1037 B1: key_tyt_ep_set's sample is 32 hex digits in one run, the API's and a codeplug's form. Drained, it
-   loads those 32 digits in order, the same key as the two-run form (it loaded FFFFFFFFFFFFFFFF 0000000000000000);
-   a value the EP grammar refuses is refused by the decoder, the key kept. */
+   loads those 32 digits in order, the same key as the two-run form (it loaded FFFFFFFFFFFFFFFF 0000000000000000).
+   A value the EP grammar refuses is refused by the API (invalid_params, the command's fixed message) and never
+   queued, the key kept. */
 static void
 check_ep_sample_loads_its_digits(void) {
     dsd_opts* opts = NULL;
@@ -484,10 +485,13 @@ check_ep_sample_loads_its_digits(void) {
     char contiguous[49];
     ep_frame_of(state, contiguous);
 
-    api_execute_and_drain(opts, state, "key_tyt_ep_set", "{\"value\":\"zz\"}");
-    assert(strcmp(state->ui_msg, "Refused: TYT EP keystream -> must be 32 hex digits (spaces and 0x allowed); key "
-                                 "unchanged")
-           == 0);
+    dsd_json_node* resp = execute("key_tyt_ep_set", "{\"value\":\"zz\"}");
+    const char* message = dsd_json_as_str(dsd_json_obj_get(dsd_json_obj_get(resp, "error"), "message"));
+    assert(!is_ok(resp) && strcmp(error_code(resp), "invalid_params") == 0);
+    assert(message != NULL && strcmp(message, "value must be 32 hex digits (spaces and 0x allowed)") == 0);
+    dsd_json_free(resp);
+    state->ui_msg[0] = '\0';
+    assert(dsd_app_drain_cmds(opts, state) == 0 && state->ui_msg[0] == '\0');
     char kept[49];
     ep_frame_of(state, kept);
     assert(state->tyt_ep == 1 && memcmp(kept, contiguous, sizeof kept) == 0);
@@ -500,6 +504,27 @@ check_ep_sample_loads_its_digits(void) {
     char saturated[49];
     ep_frame_of(state, saturated);
     assert(memcmp(saturated, contiguous, sizeof saturated) != 0);
+    api_session_stop(opts, state);
+}
+
+/* Issue #1037: with a session open, a stream key value its grammar refuses is invalid_params at the API, for each of
+   the six commands, and the decoder finds nothing queued. */
+static void
+check_stream_key_refusals_queue_nothing(void) {
+    const char* const names[] = {"key_tyt_ap_set",  "key_retevis_rc2_set", "key_tyt_ep_set",
+                                 "key_ken_scr_set", "key_anytone_bp_set",  "key_xor_set"};
+    dsd_opts* opts = NULL;
+    dsd_state* state = NULL;
+    api_session_start(&opts, &state, AUDIO_IN_PULSE, "pulse", 48);
+    for (size_t i = 0; i < sizeof names / sizeof names[0]; i++) {
+        dsd_json_node* resp = execute(names[i], "{\"value\":\"zz\"}");
+        if (is_ok(resp) || strcmp(error_code(resp), "invalid_params") != 0) {
+            DSD_FPRINTF(stderr, "%s: a value its grammar refuses was not invalid_params\n", names[i]);
+            assert(0);
+        }
+        dsd_json_free(resp);
+        assert(dsd_app_drain_cmds(opts, state) == 0);
+    }
     api_session_stop(opts, state);
 }
 
@@ -643,6 +668,7 @@ main(void) {
     check_scan_list_set_request_ids();
     check_reload_commands();
     check_ep_sample_loads_its_digits();
+    check_stream_key_refusals_queue_nothing();
 
     dsd_json_free(root);
     dsd_json_buf_free(&catalog);

@@ -16,7 +16,9 @@
  * type, out of the field's range, or too long for its field is refused with
  * invalid_params (never cut short or wrapped); whether a well-formed value is
  * acceptable is the decoder's call when the command is applied, as it is for
- * every frontend.
+ * every frontend. The stream keys are the exception: their values are also
+ * checked against the key's grammar here, so a value the decoder would refuse
+ * is never queued (the decoder still checks it).
  */
 
 #include <dsd-neo/app_control/commands.h>
@@ -27,6 +29,7 @@
 #include <dsd-neo/core/opts.h>
 #include <dsd-neo/core/safe_api.h>
 #include <dsd-neo/core/trunk_scan_lists.h>
+#include <dsd-neo/crypto/vendor_key_grammar.h>
 #include <dsd-neo/platform/atomic_compat.h>
 #include <dsd-neo/platform/audio.h>
 #include <dsd-neo/runtime/config.h>
@@ -47,6 +50,11 @@
 /* Status codes the submitters return besides the queue's own (dsd_app_command_submit_status). */
 enum { API_INVALID_PARAMS = -2, API_NO_MEMORY = -3, API_QUEUE_FULL = -4, API_DEVICE_NAME_TOO_LONG = -5 };
 
+/* A stream key value its key's grammar refuses: API_BAD_KEY minus the static keystream reason (0 for the other keys),
+   so the refusal carries everything its message is built from and nothing is stored between submit and response. A
+   reason outside the band is sent as its last code, which reads as an unknown reason. */
+enum { API_BAD_KEY = -100, API_BAD_KEY_REASONS = 1000 };
+
 typedef struct api_command_desc api_command_desc;
 
 /* Build one command's payload from params and submit it. Returns a dsd_app_command_submit_status, API_INVALID_PARAMS
@@ -56,11 +64,15 @@ typedef int (*api_submit_fn)(const api_command_desc* d, const dsd_json_node* par
 struct api_command_desc {
     const char* name;
     int cmd_id;
+    dsd_vendor_key_kind key_kind; /* a stream key command: the key its value must match; API_NO_KEY for the others */
     api_submit_fn submit;
     int64_t min; /* scalar commands: the accepted range of params.value */
     int64_t max;
     const char* params;
 };
+
+/* Not a stream key (no key's grammar takes a value for it). */
+#define API_NO_KEY DSD_VENDOR_KEY_KIND_COUNT
 
 /* Every string a command takes is refused at this length or longer, never cut: the decoder's path and name fields
    are 1024 bytes. */
@@ -275,6 +287,25 @@ submit_string(const api_command_desc* d, const dsd_json_node* params, uint64_t* 
     const char* s = dsd_json_as_str_bounded(dsd_json_obj_get(params, "value"), (size_t)d->max + 1U);
     if (s == NULL) {
         return API_INVALID_PARAMS;
+    }
+    return dsd_app_command_set_string(d->cmd_id, s);
+}
+
+/* A stream key command (key_tyt_ap_set ... key_xor_set): submit_string()'s bounded read, then the key's grammar on
+   this thread, so a value the decoder would refuse is never queued. A refusal is API_BAD_KEY minus the reason. */
+static int
+submit_stream_key(const api_command_desc* d, const dsd_json_node* params, uint64_t* request_id) {
+    (void)request_id;
+    const char* s = dsd_json_as_str_bounded(dsd_json_obj_get(params, "value"), (size_t)d->max + 1U);
+    if (s == NULL) {
+        return API_INVALID_PARAMS;
+    }
+    int reason = DSD_STATIC_KS_OK;
+    if (dsd_vendor_key_check(d->key_kind, s, &reason) != 0) {
+        if (reason < 0 || reason >= API_BAD_KEY_REASONS) {
+            reason = API_BAD_KEY_REASONS - 1;
+        }
+        return API_BAD_KEY - reason;
     }
     return dsd_app_command_set_string(d->cmd_id, s);
 }
@@ -1000,18 +1031,20 @@ submit_config_meta(const api_command_desc* d, const dsd_json_node* params, uint6
  * The table
  *============================================================================*/
 
-#define API_ACTION(name, id)                 {name, id, submit_action, 0, 0, ""}
-#define API_I32(name, id, doc)               {name, id, submit_i32, INT32_MIN, INT32_MAX, doc}
-#define API_I32_RANGE(name, id, lo, hi, doc) {name, id, submit_i32, lo, hi, doc}
-#define API_U8(name, id, lo, hi, doc)        {name, id, submit_u8, lo, hi, doc}
-#define API_U32(name, id, doc)               {name, id, submit_u32, 0, UINT32_MAX, doc}
-#define API_KIND(name, id, fn, doc)          {name, id, fn, 0, 0, doc}
+#define API_ACTION(name, id)                 {name, id, API_NO_KEY, submit_action, 0, 0, ""}
+#define API_I32(name, id, doc)               {name, id, API_NO_KEY, submit_i32, INT32_MIN, INT32_MAX, doc}
+#define API_I32_RANGE(name, id, lo, hi, doc) {name, id, API_NO_KEY, submit_i32, lo, hi, doc}
+#define API_U8(name, id, lo, hi, doc)        {name, id, API_NO_KEY, submit_u8, lo, hi, doc}
+#define API_U32(name, id, doc)               {name, id, API_NO_KEY, submit_u32, 0, UINT32_MAX, doc}
+#define API_KIND(name, id, fn, doc)          {name, id, API_NO_KEY, fn, 0, 0, doc}
 /* A string command: max is the longest value its handler stores without cutting it, in bytes. */
-#define API_STR(name, id, max_len, doc)      {name, id, submit_string, 0, max_len, doc}
+#define API_STR(name, id, max_len, doc)      {name, id, API_NO_KEY, submit_string, 0, max_len, doc}
 /* The same with the value optional (submit_string_opt()). */
-#define API_STR_OPT(name, id, max_len, doc)  {name, id, submit_string_opt, 0, max_len, doc}
+#define API_STR_OPT(name, id, max_len, doc)  {name, id, API_NO_KEY, submit_string_opt, 0, max_len, doc}
 /* A device name (submit_device_name()): at most max_len bytes, a longer one refused with its own message. */
-#define API_DEVICE(name, id, max_len, doc)   {name, id, submit_device_name, 0, max_len, doc}
+#define API_DEVICE(name, id, max_len, doc)   {name, id, API_NO_KEY, submit_device_name, 0, max_len, doc}
+/* A stream key (submit_stream_key()): a string of at most max bytes that key kind's grammar takes. */
+#define API_KEY(name, id, kind, max, doc)    {name, id, kind, submit_stream_key, 0, max, doc}
 
 /* Ordered to follow include/dsd-neo/app_control/commands.h. */
 static const api_command_desc k_commands[] = {
@@ -1243,12 +1276,18 @@ static const api_command_desc k_commands[] = {
     API_KIND("key_rc4des_set", DSD_APP_CMD_KEY_RC4DES_SET, submit_u64, "{value:uint64}"),
     API_KIND("key_hytera_set", DSD_APP_CMD_KEY_HYTERA_SET, submit_hytera, "{H,K1,K2,K3,K4}"),
     API_KIND("key_aes_set", DSD_APP_CMD_KEY_AES_SET, submit_aes, "{K1,K2,K3,K4}"),
-    API_STR("key_tyt_ap_set", DSD_APP_CMD_KEY_TYT_AP_SET, 255, "{value:hex, <=255 bytes}"),
-    API_STR("key_retevis_rc2_set", DSD_APP_CMD_KEY_RETEVIS_RC2_SET, 255, "{value:hex, <=255 bytes}"),
-    API_STR("key_tyt_ep_set", DSD_APP_CMD_KEY_TYT_EP_SET, 255, "{value:hex, <=255 bytes}"),
-    API_STR("key_ken_scr_set", DSD_APP_CMD_KEY_KEN_SCR_SET, 127, "{value:decimal, <=127 bytes}"),
-    API_STR("key_anytone_bp_set", DSD_APP_CMD_KEY_ANYTONE_BP_SET, 127, "{value:hex16, <=127 bytes}"),
-    API_STR("key_xor_set", DSD_APP_CMD_KEY_XOR_SET, 255, "{value:len:hex, <=255 bytes}"),
+    API_KEY("key_tyt_ap_set", DSD_APP_CMD_KEY_TYT_AP_SET, DSD_VENDOR_KEY_TYT_AP, 255,
+            "{value:32 or 64 hex digits, <=255 bytes}"),
+    API_KEY("key_retevis_rc2_set", DSD_APP_CMD_KEY_RETEVIS_RC2_SET, DSD_VENDOR_KEY_RETEVIS_AP, 255,
+            "{value:32 or 64 hex digits, <=255 bytes}"),
+    API_KEY("key_tyt_ep_set", DSD_APP_CMD_KEY_TYT_EP_SET, DSD_VENDOR_KEY_TYT_EP, 255,
+            "{value:32 hex digits (spaces and 0x allowed), <=255 bytes}"),
+    API_KEY("key_ken_scr_set", DSD_APP_CMD_KEY_KEN_SCR_SET, DSD_VENDOR_KEY_KENWOOD, 127,
+            "{value:whole number 0..32767, <=127 bytes}"),
+    API_KEY("key_anytone_bp_set", DSD_APP_CMD_KEY_ANYTONE_BP_SET, DSD_VENDOR_KEY_ANYTONE_BP, 127,
+            "{value:hex 0..FFFF, <=127 bytes}"),
+    API_KEY("key_xor_set", DSD_APP_CMD_KEY_XOR_SET, DSD_VENDOR_KEY_STATIC, 255,
+            "{value:bits:hex[:offset[:step]], <=255 bytes}"),
     API_STR("m17_user_data_set", DSD_APP_CMD_M17_USER_DATA_SET, 49, "{value:string, <=49 bytes}"),
     API_KIND("key_direct_set", DSD_APP_CMD_KEY_DIRECT_SET, submit_key_direct, "{key_type,value}"),
     API_I32_RANGE("force_key_set", DSD_APP_CMD_FORCE_KEY_SET, 0, 2, "{value:0|1|2}"),
@@ -1294,6 +1333,20 @@ response_request(dsd_json_writer* w, const api_command_desc* desc, uint64_t requ
     }
 }
 
+/* The refusal of a stream key value its key's grammar does not take (@p reason as submit_stream_key() sent it), worded as
+   the command line words it: what the key takes, or for the XOR keystream the parser's fixed reason and the format.
+   Built from the command and the reason alone; the value is never part of it. */
+static void
+bad_key_message(const api_command_desc* desc, int reason, char* out, size_t out_size) {
+    const dsd_vendor_key_kind kind = desc->key_kind;
+    const char* phrase = dsd_vendor_key_grammar_phrase(kind);
+    if (kind == DSD_VENDOR_KEY_STATIC && reason != (int)DSD_STATIC_KS_OK && reason != (int)DSD_STATIC_KS_SHAPE) {
+        DSD_SNPRINTF(out, out_size, "value: %s (format %s)", dsd_static_ks_reason_text(reason), phrase);
+    } else {
+        DSD_SNPRINTF(out, out_size, "value must be %s", phrase);
+    }
+}
+
 int
 dsd_api_command_execute(const dsd_json_node* request, dsd_json_buf* out) {
     const dsd_json_node* id = dsd_json_obj_get(request, "id");
@@ -1317,6 +1370,10 @@ dsd_api_command_execute(const dsd_json_node* request, dsd_json_buf* out) {
         response_request(&w, desc, request_id);
     } else if (rc == API_INVALID_PARAMS) {
         dsd_api_response_error(&w, "invalid_params", "missing, out-of-range or over-long parameters");
+    } else if (rc <= API_BAD_KEY && rc > API_BAD_KEY - API_BAD_KEY_REASONS) {
+        char message[256];
+        bad_key_message(desc, API_BAD_KEY - rc, message, sizeof message);
+        dsd_api_response_error(&w, "invalid_params", message);
     } else if (rc == API_DEVICE_NAME_TOO_LONG) {
         dsd_api_response_error(&w, "invalid_params",
                                "the device name is longer than " API_XSTR(DSD_AUDIO_DEVICE_NAME_MAX) " bytes");

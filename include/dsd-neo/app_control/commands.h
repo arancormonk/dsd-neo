@@ -383,13 +383,15 @@ enum dsd_app_command_id {
     DSD_APP_CMD_KEY_HYTERA_SET = 643,    // payload: struct { uint64_t H,K1,K2,K3,K4; }
     DSD_APP_CMD_KEY_AES_SET = 644,       // payload: struct { uint64_t K1,K2,K3,K4; }
 
-    // Keystream creation (string payloads processed on demod thread)
-    DSD_APP_CMD_KEY_TYT_AP_SET = 645,      // payload: char s[] (two 64-bit hex concatenated)
-    DSD_APP_CMD_KEY_RETEVIS_RC2_SET = 646, // payload: char s[] (two 64-bit hex concatenated)
-    DSD_APP_CMD_KEY_TYT_EP_SET = 647,      // payload: char s[] (two 64-bit hex concatenated)
-    DSD_APP_CMD_KEY_KEN_SCR_SET = 648,     // payload: char s[] (decimal lfsr)
-    DSD_APP_CMD_KEY_ANYTONE_BP_SET = 649,  // payload: char s[] (16-bit hex)
-    DSD_APP_CMD_KEY_XOR_SET = 650,         // payload: char s[] ("len:hexbytes")
+    // Keystream creation (string payloads processed on demod thread). Each value is one whole string that its key's
+    // grammar (<dsd-neo/crypto/vendor_key_grammar.h>) takes, applied whole or not at all; the control API refuses any
+    // other value with invalid_params before queuing it, and the decoder checks it again.
+    DSD_APP_CMD_KEY_TYT_AP_SET = 645,      // payload: char s[] (32 or 64 hex digits, <=255 bytes)
+    DSD_APP_CMD_KEY_RETEVIS_RC2_SET = 646, // payload: char s[] (32 or 64 hex digits, <=255 bytes)
+    DSD_APP_CMD_KEY_TYT_EP_SET = 647,      // payload: char s[] (32 hex digits, spaces and 0x allowed, <=255 bytes)
+    DSD_APP_CMD_KEY_KEN_SCR_SET = 648,     // payload: char s[] (decimal 0..32767, <=127 bytes)
+    DSD_APP_CMD_KEY_ANYTONE_BP_SET = 649,  // payload: char s[] (hex 0..FFFF, <=127 bytes)
+    DSD_APP_CMD_KEY_XOR_SET = 650,         // payload: char s[] ("bits:hex[:offset[:step]]", <=255 bytes)
 
     // Encoders / protocol helpers
     DSD_APP_CMD_M17_USER_DATA_SET = 651, // payload: char s[] (<=49 chars)

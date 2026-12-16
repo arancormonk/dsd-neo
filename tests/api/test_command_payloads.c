@@ -435,6 +435,195 @@ test_strings(void) {
             "\"0123456789012345678901234567890123456789\"}}");
 }
 
+/*
+ * Issue #1037: the six stream key commands check the value against its key's grammar before it is queued. A refused
+ * value answers invalid_params with the command's fixed message, queues nothing and is never echoed; a missing or
+ * over-long value keeps the generic message. Synthetic vectors only, named so that no hex literal shares a line with a
+ * command name.
+ */
+static const char k_vec_hex32[] = "0123456789ABCDEF0123456789ABCDEF";
+static const char k_vec_hex32_runs[] = "0x0123456789abcdef 0X0123456789ABCDEF";
+static const char k_vec_hex33[] = "0123456789ABCDEF0123456789ABCDEF0";
+static const char k_vec_hex64[] = "0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF";
+static const char k_vec_hex65[] = "0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0";
+static const char k_vec_hex32_minus[] = "-0123456789ABCDEF0123456789ABCDEF";
+static const char k_vec_hex32_plus[] = "+0123456789ABCDEF0123456789ABCDEF";
+static const char k_vec_xor_window[] = "49:0123456789ABCD:3:7";
+
+static const char k_msg_generic[] = "missing, out-of-range or over-long parameters";
+static const char k_msg_ep[] = "value must be 32 hex digits (spaces and 0x allowed)";
+static const char k_msg_ap[] = "value must be 32 or 64 hex digits";
+static const char k_msg_kenwood[] = "value must be a whole number from 0 to 32767";
+static const char k_msg_hex16[] = "value must be a hex value from 0 to FFFF";
+static const char k_msg_xor_shape[] = "value must be bits:hex[:offset[:step]]";
+
+static void
+stream_value_request(char* dst, size_t cap, const char* cmd, const char* value) {
+    DSD_SNPRINTF(dst, cap, "{\"cmd\":\"%s\",\"params\":{\"value\":\"%s\"}}", cmd, value);
+}
+
+/* @p value with blanks in front of it, @p len bytes in all (the grammars take surrounding white space). */
+static char*
+blank_padded(const char* value, size_t len) {
+    const size_t n = strlen(value);
+    assert(len >= n);
+    char* s = repeat_char(' ', len);
+    DSD_MEMCPY(s + (len - n), value, n);
+    return s;
+}
+
+/* Queued as command @p cmd_id with @p value's bytes and terminator, exactly. */
+static void
+stream_value_queued(const char* cmd, int cmd_id, const char* value) {
+    char request[1024];
+    stream_value_request(request, sizeof request, cmd, value);
+    if (!ok(request) || g_last_id != cmd_id || g_last_n != strlen(value) + 1U || memcmp(g_last, value, g_last_n) != 0) {
+        DSD_FPRINTF(stderr, "%s: a valid value (%zu bytes) was not queued whole\n", cmd, strlen(value));
+        assert(0);
+    }
+}
+
+/* Refused as invalid_params with exactly @p want, nothing submitted, and the value nowhere in the response. */
+static void
+stream_request_refused(const char* cmd, const char* request, const char* value, const char* want) {
+    dsd_json_buf out;
+    dsd_json_buf_init(&out);
+    const int before = g_submits;
+    const int was_ok = run(request, &out);
+    assert(out.len > 0U && out.data[out.len - 1U] == '\n');
+    out.data[out.len - 1U] = '\0';
+    dsd_json_node* resp = NULL;
+    char err[96] = "";
+    assert(dsd_json_parse(out.data, &resp, err, sizeof err) == 0);
+    const dsd_json_node* error = dsd_json_obj_get(resp, "error");
+    const char* code = dsd_json_as_str(dsd_json_obj_get(error, "code"));
+    const char* message = dsd_json_as_str(dsd_json_obj_get(error, "message"));
+    /* A value the fixed message itself contains ("0x") cannot tell. */
+    const int echoed =
+        value != NULL && strlen(value) >= 2U && strstr(want, value) == NULL && strstr(out.data, value) != NULL;
+    if (was_ok || g_submits != before || code == NULL || strcmp(code, "invalid_params") != 0 || message == NULL
+        || strcmp(message, want) != 0 || echoed) {
+        DSD_FPRINTF(stderr, "%s: refusal %s (submitted %d, echoed %d), want invalid_params \"%s\"\n", cmd, out.data,
+                    g_submits - before, echoed, want);
+        assert(0);
+    }
+    dsd_json_free(resp);
+    dsd_json_buf_free(&out);
+}
+
+static void
+stream_value_refused(const char* cmd, const char* value, const char* want) {
+    char request[1024];
+    stream_value_request(request, sizeof request, cmd, value);
+    stream_request_refused(cmd, request, value, want);
+}
+
+/* A value of exactly @p max bytes (valid: blanks before @p valid) is queued; one byte more is over-long. */
+static void
+stream_value_limit(const char* cmd, int cmd_id, const char* valid, size_t max) {
+    char* fits = blank_padded(valid, max);
+    stream_value_queued(cmd, cmd_id, fits);
+    free(fits);
+    char* over = blank_padded(valid, max + 1U);
+    stream_value_refused(cmd, over, k_msg_generic);
+    free(over);
+}
+
+static void
+test_stream_keys(void) {
+    const struct {
+        const char* cmd;
+        int id;
+        const char* msg;
+        int takes_64;
+    } hex_keys[] = {
+        {"key_tyt_ep_set", DSD_APP_CMD_KEY_TYT_EP_SET, k_msg_ep, 0},
+        {"key_tyt_ap_set", DSD_APP_CMD_KEY_TYT_AP_SET, k_msg_ap, 1},
+        {"key_retevis_rc2_set", DSD_APP_CMD_KEY_RETEVIS_RC2_SET, k_msg_ap, 1},
+    };
+
+    const char* const hex_bad[] = {
+        "", "   ", "zz", "0x", k_vec_hex33, k_vec_hex65, k_vec_hex32_minus, k_vec_hex32_plus};
+    for (size_t k = 0; k < sizeof hex_keys / sizeof hex_keys[0]; k++) {
+        stream_value_queued(hex_keys[k].cmd, hex_keys[k].id, k_vec_hex32);
+        stream_value_limit(hex_keys[k].cmd, hex_keys[k].id, k_vec_hex32, 255U);
+        if (hex_keys[k].takes_64) {
+            stream_value_queued(hex_keys[k].cmd, hex_keys[k].id, k_vec_hex64);
+        } else {
+            stream_value_queued(hex_keys[k].cmd, hex_keys[k].id, k_vec_hex32_runs);
+            stream_value_refused(hex_keys[k].cmd, k_vec_hex64, hex_keys[k].msg);
+        }
+        for (size_t b = 0; b < sizeof hex_bad / sizeof hex_bad[0]; b++) {
+            stream_value_refused(hex_keys[k].cmd, hex_bad[b], hex_keys[k].msg);
+        }
+    }
+
+    const char* const ken = "key_ken_scr_set";
+    stream_value_queued(ken, DSD_APP_CMD_KEY_KEN_SCR_SET, "0");
+    stream_value_queued(ken, DSD_APP_CMD_KEY_KEN_SCR_SET, "32767");
+    stream_value_limit(ken, DSD_APP_CMD_KEY_KEN_SCR_SET, "12345", 127U);
+    const char* const ken_bad[] = {"", "   ", "zz", "32768", "100000", "-1", "+1", "1.5", "0x10"};
+    for (size_t b = 0; b < sizeof ken_bad / sizeof ken_bad[0]; b++) {
+        stream_value_refused(ken, ken_bad[b], k_msg_kenwood);
+    }
+
+    const char* const bp = "key_anytone_bp_set";
+    stream_value_queued(bp, DSD_APP_CMD_KEY_ANYTONE_BP_SET, "FFFF");
+    stream_value_queued(bp, DSD_APP_CMD_KEY_ANYTONE_BP_SET, "0x0");
+    stream_value_limit(bp, DSD_APP_CMD_KEY_ANYTONE_BP_SET, "ABCD", 127U);
+    const char* const bp_bad[] = {"", "   ", "zz", "10000", "0x10000", "-1", "+1"};
+    for (size_t b = 0; b < sizeof bp_bad / sizeof bp_bad[0]; b++) {
+        stream_value_refused(bp, bp_bad[b], k_msg_hex16);
+    }
+
+    /* XOR: the shape reason says the format; every other reason is the parser's fixed words, then the format. The
+       rows use values whose reason does not depend on how the parser treats an empty ':' field. */
+    const char* const xor_cmd = "key_xor_set";
+    stream_value_queued(xor_cmd, DSD_APP_CMD_KEY_XOR_SET, "2:ABCD");
+    stream_value_queued(xor_cmd, DSD_APP_CMD_KEY_XOR_SET, k_vec_xor_window);
+    stream_value_limit(xor_cmd, DSD_APP_CMD_KEY_XOR_SET, k_vec_xor_window, 255U);
+
+    const struct {
+        const char* value;
+        const char* msg;
+    } xor_bad[] = {
+        {"ABCD", k_msg_xor_shape},
+        {"   ", k_msg_xor_shape},
+        {"", "value: keystream spec is empty (format bits:hex[:offset[:step]])"},
+        {"8:AB:1:2:3", "value: too many ':' fields (max 4) (format bits:hex[:offset[:step]])"},
+        {"0:AB", "value: length must be decimal 1..882 bits (format bits:hex[:offset[:step]])"},
+        {"883:AB", "value: length must be decimal 1..882 bits (format bits:hex[:offset[:step]])"},
+        {"-8:AB", "value: length must be decimal 1..882 bits (format bits:hex[:offset[:step]])"},
+        {"8:AB:x", "value: offset must be decimal bits (format bits:hex[:offset[:step]])"},
+        {"8:AB:1:x", "value: step must be decimal bits (format bits:hex[:offset[:step]])"},
+        {"8:ZZ", "value: invalid hex bytes for keystream (format bits:hex[:offset[:step]])"},
+        {"16:AB", "value: hex bytes shorter than requested bit length (format bits:hex[:offset[:step]])"},
+    };
+
+    for (size_t b = 0; b < sizeof xor_bad / sizeof xor_bad[0]; b++) {
+        stream_value_refused(xor_cmd, xor_bad[b].value, xor_bad[b].msg);
+    }
+
+    /* A missing value, or one that is not a string, keeps the generic message. */
+    const char* const all[] = {"key_tyt_ep_set",  "key_tyt_ap_set",     "key_retevis_rc2_set",
+                               "key_ken_scr_set", "key_anytone_bp_set", "key_xor_set"};
+    char request[256];
+    for (size_t k = 0; k < sizeof all / sizeof all[0]; k++) {
+        DSD_SNPRINTF(request, sizeof request, "{\"cmd\":\"%s\",\"params\":{}}", all[k]);
+        stream_request_refused(all[k], request, NULL, k_msg_generic);
+        DSD_SNPRINTF(request, sizeof request, "{\"cmd\":\"%s\"}", all[k]);
+        stream_request_refused(all[k], request, NULL, k_msg_generic);
+        DSD_SNPRINTF(request, sizeof request, "{\"cmd\":\"%s\",\"params\":{\"value\":12345}}", all[k]);
+        stream_request_refused(all[k], request, NULL, k_msg_generic);
+    }
+    /* An embedded NUL never reaches a command: the request is not valid JSON (json.c). */
+    dsd_json_node* req = NULL;
+    char err[96] = "";
+    assert(dsd_json_parse("{\"cmd\":\"key_ken_scr_set\",\"params\":{\"value\":\"1\\u00002\"}}", &req, err, sizeof err)
+           != 0);
+    assert(req == NULL);
+}
+
 /* rtl_set_dev selects the RTL-SDR by {value:<index>}, as before, or {serial:"<sn>"}, sent as RTL_SET_DEV_SERIAL: a serial
    of digits ("1090") stays a serial. Both keys, neither, a negative index, a serial the rule refuses or one past
    DSD_RTL_SERIAL_MAX are invalid, never cut. */
@@ -867,6 +1056,7 @@ main(void) {
     test_scalars();
     test_gain_values();
     test_strings();
+    test_stream_keys();
     test_rtl_device();
     test_talkgroup_edits();
     test_talkgroup_row_tokens();
