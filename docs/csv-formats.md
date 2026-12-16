@@ -1542,7 +1542,11 @@ paths. An option file is one the loader reads as that option's value: text insid
 service name holding `-K=`, is none, and the rest of the cell is kept exactly as written. The import looks for it where
 the decoder would open it: `~` and `$NAME` expanded and a relative name read from the map's own folder. A map whose
 option file name is not UTF-8 text cannot be imported into the app (`Channel map file 'map.csv' row 2: -K: the file
-name is not UTF-8 text`); the decoder still reads it from the command line. Target CSV imports also copy channel maps (including their nested companions)
+name is not UTF-8 text`); the decoder still reads it from the command line. Known limits of this lookup: a `$NAME`
+whose value holds another `$NAME` is expanded once, where the decoder expands it again; on Windows a file name outside
+the active code page may not be found; a channel map nested in a target list is not checked for non-UTF-8 file names;
+and non-UTF-8 bytes elsewhere in a rewritten options cell are replaced. Pick the companion by hand when the sheet
+offers it. Target CSV imports also copy channel maps (including their nested companions)
 and P25 band plans. On the desktop a reference is read beside the picked file (or
 wherever its path points); an Android document has no folder to look in, so the
 sheet below asks for it. A CSV picked in DSD-neo's own file browser on Android

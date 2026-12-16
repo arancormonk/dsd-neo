@@ -3537,6 +3537,9 @@ test_channel_bundle_judges_options_cells_as_the_loader() {
     const QString refusedQuoted = header + "1,464125000,dmr,\"--key-profile-ref \"\"site -F\"\" -K keys.csv\"\n";
     /* A quoted cell the loader refuses names no companion, never read another way (backup inspection reads it too). */
     expect("a refused quoted cell names no companion", dsd_qt::csv_companion_references(refusedQuoted).isEmpty());
+    /* A refusal after a file operand was already read still names no companion. */
+    expect("a cell refused after its -K names no companion",
+           dsd_qt::csv_companion_references(header + "1,464125000,dmr,-K keys.csv --key-profile-ref=-x\n").isEmpty());
     expect("a service name holding -K= names no companion",
            dsd_qt::csv_companion_references(header + "1,464125000,dmr,--dcc-name \"7=X -K=foo.csv\"\n").isEmpty());
     expect("only a real file operand is a companion",
