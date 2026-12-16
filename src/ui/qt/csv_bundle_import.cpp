@@ -5,6 +5,7 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QHash>
 #include <QIODevice>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -20,10 +21,15 @@
 #include <QVariant>
 #include <QtGlobal>
 #include <algorithm>
+#ifdef DSD_NEO_TEST_BUNDLE_HOOKS
+#include <atomic>
+#endif
 #include <cerrno>
+#include <cstdio>
 #include <dsd-neo/app_control/trunk_scan_validate.h>
 #include <dsd-neo/core/csv_validate.h>
 #include <dsd-neo/core/safe_api.h>
+#include <dsd-neo/platform/file_compat.h>
 #include <dsd-neo/runtime/path_policy.h>
 #include <dsd-neo/runtime/scan_options.h>
 #include <functional>
@@ -33,7 +39,9 @@
 #include "backup_archive.h"
 #include "csv_bundle_import.h"
 #include "decoder_host.h"
+#include "document_import_transport.h"
 #include "json_store.h"
+#include "platform_path.h"
 
 namespace dsd_qt {
 namespace {
@@ -42,36 +50,6 @@ documentReference(const QString& source) {
     // Library selections are stored paths; Android's host requires a URI. Do
     // this only at the copy boundary so opaque selection identities stay intact.
     return QFileInfo(source).isAbsolute() ? QUrl::fromLocalFile(source).toString() : source;
-}
-
-/* @p text without the white space the channel loader trims around a cell (trim_ws(), csv_line_is_blank()): ASCII
-   space, tab, CR, LF, FF and VT only. A U+00A0 or any other Unicode space is part of the cell to the loader, so it is
-   to the import too (issue #1037 B4: QString::trimmed() made `site` + U+00A0 the reference `site`). */
-QString
-asciiTrimmed(const QString& text) {
-    const auto space = [](QChar c) {
-        return c == QLatin1Char(' ') || c == QLatin1Char('\t') || c == QLatin1Char('\n') || c == QLatin1Char('\r')
-               || c == QLatin1Char('\f') || c == QLatin1Char('\v');
-    };
-    qsizetype begin = 0;
-    qsizetype end = text.size();
-    while (begin < end && space(text.at(begin))) {
-        ++begin;
-    }
-    while (end > begin && space(text.at(end - 1))) {
-        --end;
-    }
-    return text.mid(begin, end - begin);
-}
-
-QString
-unquote(QString text) {
-    text = asciiTrimmed(text);
-    if (text.size() >= 2
-        && ((text.front() == '"' && text.back() == '"') || (text.front() == '\'' && text.back() == '\''))) {
-        text = text.mid(1, text.size() - 2);
-    }
-    return text;
 }
 
 QString
@@ -128,6 +106,13 @@ exactUtf8(QByteArrayView bytes) {
     return text + QString::fromUtf8(bytes);
 }
 
+/* Whether @p bytes are UTF-8 text the app holds exactly (a byte that is no UTF-8 would read as U+FFFD and not come
+   back), judged in place: an options cell can hold a key, so it is never copied into a string to be judged. */
+bool
+utf8Text(QByteArrayView bytes) {
+    return bytes.isValidUtf8();
+}
+
 struct QuotedOperand {
     size_t offset = 0, length = 0;
     QString option, path;
@@ -138,68 +123,9 @@ struct QuotedOperand {
 int
 collectQuotedOperand(void* context, const char* option, const char* path, size_t offset, size_t length, int whole) {
     const QByteArray bytes(path);
-    QString text = exactUtf8(bytes);
-    const bool utf8 = text.toUtf8() == bytes; // a byte that is no UTF-8 reads as U+FFFD and does not come back
     static_cast<QList<QuotedOperand>*>(context)->append(
-        {offset, length, QString::fromLatin1(option), std::move(text), whole != 0, utf8});
+        {offset, length, QString::fromLatin1(option), exactUtf8(bytes), whole != 0, utf8Text(bytes)});
     return 0;
-}
-
-/* A channel-map options cell with its file operands resolved: the operands are the ones the loader's file visitor
-   reads in the cell (dsd_scan_options_visit_cell_files(), spreadsheet-quoted or not, issue #637), each put in place of
-   its own bytes, and every other byte of the cell stays as written. Text inside another option's value (a service
-   name holding "-K=") is no operand. A cell the visitor refuses is left as it is and names no companion: it is never
-   read another way (issue #1037 B4). */
-QString
-rewriteOptions(const QString& options, const std::function<QString(const QString&, const QString&)>& resolve) {
-    const QString trimmed = asciiTrimmed(options);
-    if (trimmed.isEmpty()) {
-        return options;
-    }
-    const qsizetype lead = options.indexOf(trimmed);
-    PrivateBytes cell;
-    cell.bytes = trimmed.toUtf8();
-    const bool wrapped = cell.bytes.size() >= 2 && cell.bytes.front() == '"' && cell.bytes.back() == '"';
-    QList<QuotedOperand> operands;
-    int csvQuoted = 0;
-    if (dsd_scan_options_visit_cell_files(cell.bytes.constData(), wrapped ? cell.bytes.constData() + 1 : nullptr,
-                                          wrapped ? static_cast<size_t>(cell.bytes.size()) - 2 : 0, &operands,
-                                          collectQuotedOperand, &csvQuoted)
-            != 0
-        || operands.isEmpty()) {
-        return options;
-    }
-
-    /* The cell holds key text, so it is never edited in place, which could move it and leave the old allocation
-       unwiped. Each operand's replacement is made first (a path: no key text); the rewritten cell is then built in its
-       own buffer, reserved at its exact final size (the cell's size, plus each replacement's size less the bytes it
-       replaces), so no append reallocates it. Both buffers are wiped when they go. */
-    struct Edit {
-        qsizetype at;
-        qsizetype length;
-        QByteArray bytes;
-    };
-
-    const qsizetype base = csvQuoted != 0 ? 1 : 0; // offsets into a quoted cell's content
-    QList<Edit> edits;
-    qsizetype size = cell.bytes.size();
-    for (const QuotedOperand& op : operands) {
-        const QByteArray value = cellOperand(resolve(op.path, optionType(op.option)), csvQuoted != 0);
-        Edit edit{base + static_cast<qsizetype>(op.offset), static_cast<qsizetype>(op.length),
-                  op.whole ? op.option.toLatin1() + "=" + value : value};
-        size += edit.bytes.size() - edit.length;
-        edits.append(std::move(edit));
-    }
-    PrivateBytes rewritten;
-    rewritten.bytes.reserve(size);
-    qsizetype from = 0;
-    for (const Edit& edit : edits) {
-        rewritten.bytes.append(cell.bytes.constData() + from, edit.at - from);
-        rewritten.bytes.append(edit.bytes);
-        from = edit.at + edit.length;
-    }
-    rewritten.bytes.append(cell.bytes.constData() + from, cell.bytes.size() - from);
-    return options.left(lead) + exactUtf8(rewritten.bytes) + options.mid(lead + trimmed.size());
 }
 
 /* The columns the channel-map loader reads key files and options from, by its own header rules
@@ -224,7 +150,9 @@ lineField(QByteArrayView line, int column) {
     return comma < 0 ? line : line.first(comma);
 }
 
-/* @p bytes without the ASCII white space the loader trims (asciiTrimmed()). */
+/* @p bytes without the white space the channel loader trims around a cell (trim_ws(), csv_line_is_blank()): ASCII
+   space, tab, CR, LF, FF and VT only. A U+00A0 or any other Unicode space is part of the cell to the loader, so it is
+   to the import too (issue #1037 B4: QString::trimmed() made `site` + U+00A0 the reference `site`). */
 QByteArrayView
 asciiTrimmedBytes(QByteArrayView bytes) {
     const auto space = [](char c) { return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v'; };
@@ -237,6 +165,246 @@ asciiTrimmedBytes(QByteArrayView bytes) {
     return bytes;
 }
 
+/* One data row of a channel map as the loader counts it (the header is row 1): the line's bytes, at @p at in the map. */
+struct MapRow {
+    int number = 0;
+    qsizetype at = 0;
+    QByteArrayView line;
+};
+
+/* A cell of a row as the loader reads it, trimmed (asciiTrimmedBytes()), and where its bytes lie in the map. */
+struct MapCell {
+    qsizetype at = 0;
+    QByteArrayView bytes;
+};
+
+/* Cell @p column of @p row (-1: a column the map has not): empty past the last field. */
+MapCell
+rowCell(const MapRow& row, int column) {
+    if (column < 0) {
+        return {};
+    }
+    const QByteArrayView cell = asciiTrimmedBytes(lineField(row.line, column));
+    if (cell.isEmpty()) {
+        return {};
+    }
+    return {row.at + (cell.data() - row.line.data()), cell};
+}
+
+/* Calls @p visit with each data row of @p map that holds text and the loader's columns (channelColumns()), until it
+   returns false. Nothing for a header the loader refuses. The rows are views into @p map. */
+void
+forEachMapRow(const QByteArray& map, const std::function<bool(const MapRow&, const int*)>& visit) {
+    const qsizetype headerEnd = map.indexOf('\n');
+    int columns[3] = {-1, -1, -1};
+    if (!channelColumns(map.left(headerEnd < 0 ? map.size() : headerEnd), columns)) {
+        return;
+    }
+    int number = 1;
+    for (qsizetype at = headerEnd < 0 ? map.size() : headerEnd + 1; at < map.size();) {
+        ++number;
+        qsizetype end = map.indexOf('\n', at);
+        if (end < 0) {
+            end = map.size();
+        }
+        const MapRow row{number, at, QByteArrayView(map.constData() + at, end - at)};
+        at = end + 1;
+        if (!asciiTrimmedBytes(row.line).isEmpty() && !visit(row, columns)) {
+            return;
+        }
+    }
+}
+
+/* Whether the loader reads @p row's key columns: a row with a channel slot or with an options cell; a row with neither
+   opens no key file (chan_import_row_keys(), the inspector's inactiveChannelKeys()). */
+bool
+readsKeyColumns(const MapRow& row, const int* columns) {
+    if (!rowCell(row, columns[2]).bytes.isEmpty()) {
+        return true;
+    }
+    const QByteArray channel = lineField(row.line, 0).toByteArray();
+    return dsd_csv_channel_has_slot(channel.constData()) != 0;
+}
+
+/* The file operands of an options cell by the loader's file visitor (dsd_scan_options_visit_cell_files(), quoted by a
+   spreadsheet or not, issue #637): text inside another option's value (a service name holding "-K=") is no operand.
+   False, with @p why when it is given, for a cell the visitor refuses: such a cell is never read another way (issue
+   #1037 B4). The copy of the cell (it can hold a key) is wiped. */
+#ifdef DSD_NEO_TEST_BUNDLE_HOOKS
+/* Test builds only: the visitor call that fails as an allocation inside it would (-1: none), counted from the last
+   arming, and the decoder opener probes lookupCompanion() made. */
+std::atomic<int> g_visitCalls{0};
+std::atomic<int> g_failVisitCall{-1};
+std::atomic<int> g_openerProbes{0};
+#endif
+
+bool
+visitOptionsCell(QByteArrayView cell, QList<QuotedOperand>& operands, int* csvQuoted, char* why, size_t whySize) {
+#ifdef DSD_NEO_TEST_BUNDLE_HOOKS
+    if (g_visitCalls.fetch_add(1) == g_failVisitCall.load()) {
+        return false;
+    }
+#endif
+    PrivateBytes copy;
+    copy.bytes = cell.toByteArray();
+    const bool wrapped = copy.bytes.size() >= 2 && copy.bytes.front() == '"' && copy.bytes.back() == '"';
+    return dsd_scan_options_visit_cell_files_reason(copy.bytes.constData(),
+                                                    wrapped ? copy.bytes.constData() + 1 : nullptr,
+                                                    wrapped ? static_cast<size_t>(copy.bytes.size()) - 2 : 0, &operands,
+                                                    collectQuotedOperand, csvQuoted, why, whySize)
+           == 0;
+}
+
+/* A companion reference a channel map's row names as the loader reads it: where its bytes lie in the map, its role
+   and its text. An option written name=value is replaced with its @p prefix ("-K="); an option's operand is quoted as
+   the cell reads it back (cellOperand(), doubled in a spreadsheet-quoted cell); a key cell's is written as it is. */
+struct MapReference {
+    qsizetype at = 0, length = 0;
+    QString type, path;
+    QByteArray prefix;
+    bool option = false, csvQuoted = false;
+};
+
+/* @p row's references: its key cells when the loader reads them, then its options cell's file operands. False when the
+   visitor fails on the options cell, which then adds none. */
+bool
+rowReferences(const MapRow& row, const int* columns, QList<MapReference>& refs) {
+    if (readsKeyColumns(row, columns)) {
+        for (int i = 0; i < 2; ++i) {
+            const MapCell cell = rowCell(row, columns[i]);
+            if (!cell.bytes.isEmpty()) {
+                refs.append({cell.at, cell.bytes.size(), i == 0 ? "keysHex" : "keysDec", exactUtf8(cell.bytes), {}});
+            }
+        }
+    }
+    const MapCell options = rowCell(row, columns[2]);
+    QList<QuotedOperand> operands;
+    int csvQuoted = 0;
+    if (options.bytes.isEmpty()) {
+        return true;
+    }
+    if (!visitOptionsCell(options.bytes, operands, &csvQuoted, nullptr, 0)) {
+        return false;
+    }
+    const qsizetype content = options.at + (csvQuoted != 0 ? 1 : 0); // offsets into a quoted cell's content
+    for (const QuotedOperand& op : operands) {
+        refs.append({content + static_cast<qsizetype>(op.offset), static_cast<qsizetype>(op.length),
+                     optionType(op.option), op.path, op.whole ? op.option.toLatin1() + "=" : QByteArray(), true,
+                     csvQuoted != 0});
+    }
+    return true;
+}
+
+/* Calls @p visit with every companion reference @p map names where its loader reads one, in the order its bytes lie.
+   Only one row's references are held at a time, so a map that repeats a name on every row costs no more memory than
+   one row (issue #1111). */
+#ifdef DSD_NEO_TEST_BUNDLE_HOOKS
+/* The most references forEachMapReference() held at once, and the most distinct references a bundle's document held,
+   since the last reset (test builds only). */
+std::atomic<qsizetype> g_peakHeldReferences{0};
+std::atomic<qsizetype> g_peakDocumentReferences{0};
+#endif
+
+/* False, stopping there, when the visitor fails on an options cell and @p strict: in a staging every cell was already
+   read once (refusedMapCell()), so a failure now (memory running out) must not leave a name unread. A backup's notice
+   (not @p strict) reads past a cell the visitor refuses. */
+bool
+forEachMapReference(const QByteArray& map, const std::function<void(const MapReference&)>& visit, bool strict) {
+    QList<MapReference> refs;
+    bool complete = true;
+    forEachMapRow(map, [&refs, &visit, &complete, strict](const MapRow& row, const int* columns) {
+        refs.clear();
+        if (!rowReferences(row, columns, refs) && strict) {
+            complete = false;
+            return false;
+        }
+        std::sort(refs.begin(), refs.end(), [](const MapReference& a, const MapReference& b) { return a.at < b.at; });
+#ifdef DSD_NEO_TEST_BUNDLE_HOOKS
+        g_peakHeldReferences.store(std::max(g_peakHeldReferences.load(), refs.size()));
+#endif
+        std::for_each(refs.cbegin(), refs.cend(), visit);
+        return true;
+    });
+    return complete;
+}
+
+/* A companion a channel map names: its role and its name, once however many rows name it. */
+struct MapCompanion {
+    QString type, path;
+};
+
+/* The companions @p map names, each role and name once, in the order first named; false when a cell could not be read
+   (forEachMapReference(), @p strict). */
+bool
+mapCompanions(const QByteArray& map, bool strict, QList<MapCompanion>* companions) {
+    QSet<QString> seen;
+    return forEachMapReference(
+        map,
+        [companions, &seen](const MapReference& ref) {
+            const QString key = ref.type + QLatin1Char('\n') + ref.path;
+            if (!seen.contains(key)) {
+                seen.insert(key);
+                companions->append({ref.type, ref.path});
+            }
+        },
+        strict);
+}
+
+/* What rewriteReferences() made of a map. */
+enum class Rewrite { Written, TooLarge, Failed };
+
+/* @p map with each reference replaced by @p replace's path for it, into @p out, when the result fits @p limit bytes;
+   TooLarge, with nothing built, when it does not, and Failed (@p out cleared) when a cell cannot be read again or the
+   output is not the size counted for it, so no name is ever left unrewritten. Every other byte of the map stays as written, the white space around a
+   name and a line's CR included (issue #1111). Each distinct replacement is made once, however many rows use it; the
+   output's size is counted first, so a map whose rewrite is too large is refused before any of it is built. The map
+   holds key text, so the output is built once in its own buffer, reserved at its exact final size, and wiped when it
+   goes. */
+Rewrite
+rewriteReferences(const QByteArray& map, const std::function<QString(const MapReference&)>& replace, qint64 limit,
+                  PrivateBytes& out) {
+    QHash<QString, QByteArray> replacements;
+    const auto replacement = [&replacements, &replace](const MapReference& ref) -> const QByteArray& {
+        // The replacement depends on the name and on how it is written: a key cell, or an option (quoted by a
+        // spreadsheet or not, written name=value or not; the option itself follows from the role).
+        const QString key = ref.type + QLatin1Char(ref.option ? 'o' : 'k') + QLatin1Char(ref.csvQuoted ? 'q' : '-')
+                            + QLatin1Char(ref.prefix.isEmpty() ? '-' : '=') + QLatin1Char('\n') + ref.path;
+        auto found = replacements.find(key);
+        if (found == replacements.end()) {
+            const QString path = replace(ref);
+            found =
+                replacements.insert(key, ref.option ? ref.prefix + cellOperand(path, ref.csvQuoted) : path.toUtf8());
+        }
+        return found.value();
+    };
+    qint64 size = map.size();
+    if (!forEachMapReference(
+            map, [&size, &replacement](const MapReference& ref) { size += replacement(ref).size() - ref.length; },
+            true)) {
+        return Rewrite::Failed;
+    }
+    if (size > limit) {
+        return Rewrite::TooLarge;
+    }
+    out.bytes.reserve(static_cast<qsizetype>(size));
+    qsizetype from = 0;
+    const bool read = forEachMapReference(
+        map,
+        [&map, &out, &from, &replacement](const MapReference& ref) {
+            out.bytes.append(map.constData() + from, ref.at - from);
+            out.bytes.append(replacement(ref));
+            from = ref.at + ref.length;
+        },
+        true);
+    out.bytes.append(map.constData() + from, map.size() - from);
+    if (!read || out.bytes.size() != size) {
+        DSD_SECURE_ZERO(out.bytes.data(), static_cast<size_t>(out.bytes.size()));
+        out.bytes.clear();
+        return Rewrite::Failed;
+    }
+    return Rewrite::Written;
+}
+
 /* The option of the first of @p operands whose bytes are not UTF-8 text, or empty. */
 QString
 notUtf8Operand(const QList<QuotedOperand>& operands) {
@@ -244,81 +412,51 @@ notUtf8Operand(const QList<QuotedOperand>& operands) {
     return bad == operands.cend() ? QString() : bad->option;
 }
 
-/* Issue #1037 B4: why the loader refuses one of the options cells of the map @p map (its bytes as read), or empty. Each
-   cell in the loader's options column goes through its file visitor on the cell's own bytes, quoted by a spreadsheet
-   or not, before any companion is looked for; the first refused is said as the loader says it, "Channel map file
-   '<name>' row N: <option>: <reason>", never with a value. A file operand whose bytes are not UTF-8 is refused too: the
-   app holds names as text and would name another file (a documented limit). Rows are counted as the loader counts
-   them, the header being row 1. The cells are read from the bytes in place; only the one being checked is copied, and
-   that copy is wiped. */
+/* Why one of @p row's cells refuses the map, as "<option or column>: <reason>", or empty. The options cell goes
+   through the loader's file visitor first (its reason in the parser's words); an option's file name, the rest of
+   the cell, or a key cell the loader reads that is not UTF-8 text is refused too: the app holds those as text, and
+   U+FFFD would name another file or change the cell (issues #1037 B4, #1111). */
 QString
-refusedOptionsCell(const QByteArray& map, const QString& name) {
-    const qsizetype headerEnd = map.indexOf('\n');
-    int columns[3] = {-1, -1, -1};
-    if (!channelColumns(map.left(headerEnd < 0 ? map.size() : headerEnd), columns) || columns[2] < 0 || headerEnd < 0) {
-        return {};
-    }
-    int row = 1;
-    for (qsizetype at = headerEnd + 1; at < map.size();) {
-        ++row;
-        qsizetype end = map.indexOf('\n', at);
-        if (end < 0) {
-            end = map.size();
-        }
-        const QByteArrayView line(map.constData() + at, end - at);
-        at = end + 1;
-        PrivateBytes cell; // the cell can hold a direct key: wiped on every exit
-        cell.bytes = asciiTrimmedBytes(lineField(line, columns[2])).toByteArray();
-        if (cell.bytes.isEmpty()) {
-            continue;
-        }
-        const bool wrapped = cell.bytes.size() >= 2 && cell.bytes.front() == '"' && cell.bytes.back() == '"';
+refusedRowCell(const MapRow& row, const int* columns) {
+    const MapCell options = rowCell(row, columns[2]);
+    if (!options.bytes.isEmpty()) {
         QList<QuotedOperand> operands;
         char why[192] = {};
-        if (dsd_scan_options_visit_cell_files_reason(cell.bytes.constData(),
-                                                     wrapped ? cell.bytes.constData() + 1 : nullptr,
-                                                     wrapped ? static_cast<size_t>(cell.bytes.size()) - 2 : 0,
-                                                     &operands, collectQuotedOperand, nullptr, why, sizeof why)
-            != 0) {
-            return QStringLiteral("Channel map file '%1' row %2: %3")
-                .arg(name, QString::number(row),
-                     why[0] != '\0' ? QString::fromUtf8(why) : QStringLiteral("invalid options"));
+        if (!visitOptionsCell(options.bytes, operands, nullptr, why, sizeof why)) {
+            return why[0] != '\0' ? QString::fromUtf8(why) : QStringLiteral("invalid options");
         }
         const QString notUtf8 = notUtf8Operand(operands);
         if (!notUtf8.isEmpty()) {
-            return QStringLiteral("Channel map file '%1' row %2: %3: the file name is not UTF-8 text")
-                .arg(name, QString::number(row), notUtf8);
+            return notUtf8 + QStringLiteral(": the file name is not UTF-8 text");
+        }
+        if (!utf8Text(options.bytes)) {
+            return QStringLiteral("options: the cell is not UTF-8 text");
+        }
+    }
+    static const char* const names[] = {"keys_hex_csv", "keys_dec_csv"};
+    for (int i = 0; i < 2 && readsKeyColumns(row, columns); ++i) {
+        const MapCell cell = rowCell(row, columns[i]);
+        if (!cell.bytes.isEmpty() && !utf8Text(cell.bytes)) {
+            return QLatin1String(names[i]) + QStringLiteral(": the file name is not UTF-8 text");
         }
     }
     return {};
 }
 
-/* @p text with each companion reference resolved, in the columns the loader reads (channelColumns()). */
+/* Why the map @p map (its bytes as read, named @p name) is refused before any companion is looked for, or empty:
+   "Channel map file '<name>' row N: <option or column>: <reason>", never with a value. Rows are counted as the loader
+   counts them, the header being row 1. */
 QString
-rewriteMap(const QString& text, const std::function<QString(const QString&, const QString&)>& resolve) {
-    auto lines = text.split('\n');
-    int columns[3] = {-1, -1, -1};
-    if (lines.isEmpty() || !channelColumns(lines[0].toUtf8(), columns)) {
-        return text;
-    }
-    for (int row = 1; row < lines.size(); ++row) {
-        if (asciiTrimmed(lines[row]).isEmpty()) {
-            continue;
+refusedMapCell(const QByteArray& map, const QString& name) {
+    QString refusal;
+    forEachMapRow(map, [&refusal, &name](const MapRow& row, const int* columns) {
+        const QString why = refusedRowCell(row, columns);
+        if (!why.isEmpty()) {
+            refusal = QStringLiteral("Channel map file '%1' row %2: %3").arg(name, QString::number(row.number), why);
         }
-        auto cells = lines[row].split(',');
-        for (int column = 0; column < cells.size(); ++column) {
-            if (column == columns[0] || column == columns[1]) {
-                const QString path = unquote(cells[column]);
-                if (!path.isEmpty()) {
-                    cells[column] = resolve(path, column == columns[0] ? "keysHex" : "keysDec");
-                }
-            } else if (column == columns[2]) {
-                cells[column] = rewriteOptions(cells[column], resolve);
-            }
-        }
-        lines[row] = cells.join(',');
-    }
-    return lines.join('\n');
+        return why.isEmpty();
+    });
+    return refusal;
 }
 
 bool
@@ -480,12 +618,15 @@ layoutBundle(const BundleTarget& target, const QString& newPrimary, CsvBundleImp
 QStringList
 csv_companion_references(const QString& text) {
     QStringList references;
-    (void)rewriteMap(text, [&references](const QString& path, const QString&) {
-        if (!references.contains(path)) {
-            references.append(path);
+    PrivateBytes bytes;
+    bytes.bytes = text.toUtf8();
+    QList<MapCompanion> companions;
+    (void)mapCompanions(bytes.bytes, false, &companions);
+    for (const MapCompanion& companion : companions) {
+        if (!references.contains(companion.path)) {
+            references.append(companion.path);
         }
-        return path;
-    });
+    }
     return references;
 }
 
@@ -597,29 +738,119 @@ companion_within(const QString& written, const QString& candidate, const QString
     return canonical.startsWith(prefix);
 }
 
-/* The file the decoder opens for the operand @p operand of the map at @p mapFile: ~ and $NAME expanded and a relative
-   path joined to the map's folder, by its own rule (dsd_path_resolve_relative_to_file(), as dsd_scan_options_resolve()
-   does); empty when it cannot be resolved. The written operand stays the companion's identity and the confinement's. */
-static QString
-decoderPath(const QString& mapFile, const QString& operand) {
-    char resolved[DSD_SCAN_OPTIONS_KEY_PATH_MAX] = {0};
-    const QByteArray base = QFile::encodeName(mapFile);
-    const QByteArray requested = operand.toUtf8();
-    if (dsd_path_resolve_relative_to_file(base.constData(), requested.constData(), resolved, sizeof resolved) != 0) {
-        return {};
+namespace {
+/* What a companion lookup by path found: a file the decoder certainly reads (@p source, the reference its copy reads),
+   no file at that name (another place may be tried), or something to ask the user for. */
+enum class Lookup { Found, Absent, Ask };
+
+struct CompanionLookup {
+    Lookup state = Lookup::Ask;
+    QString source;
+};
+
+/* Whether @p bytes hold what the decoder's path expansion reads (dsd_config_expand_path()): a `$`, or a `~` that is a
+   whole path component, bounded by '/', '\' or the ends (`RUNNER~1` and `keys~1.csv` are names). */
+bool
+expandable(QByteArrayView bytes) {
+    if (bytes.indexOf('$') >= 0) {
+        return true;
     }
-    return QFile::decodeName(resolved);
+    const auto separator = [](char c) { return c == '/' || c == '\\'; };
+    for (qsizetype i = 0; i < bytes.size(); ++i) {
+        if (bytes[i] == '~' && (i == 0 || separator(bytes[i - 1]))
+            && (i + 1 == bytes.size() || separator(bytes[i + 1]))) {
+            return true;
+        }
+    }
+    return false;
 }
 
-/* @p candidate as the source of the companion a CSV names as @p written, or empty when it is no file or, with
-   @p confine, does not stay in the tree of @p anchorDir. */
-static QString
-foundCompanion(const QString& written, const QString& candidate, bool confine, const QString& anchorDir) {
-    if (!QFileInfo(candidate).isFile() || (confine && !companion_within(written, candidate, anchorDir))) {
+/* The path the decoder opens for @p written, named in the file opened at @p base, as its bytes, when that is certain:
+   the decoder's own join (dsd_path_resolve_relative_to_file(), the base's folder as the decoder keeps it) of a name
+   and a folder holding nothing its two expansions read, which then leave it as it is, and short enough for the
+   loader's field of @p capacity bytes. Empty otherwise (issue #1111). */
+QByteArray
+plainCompanionPath(const QByteArray& base, const QByteArray& written, size_t capacity) {
+    if (written.isEmpty() || expandable(written)) {
         return {};
     }
-    return QUrl::fromLocalFile(candidate).toString();
+    char joined[DSD_SCAN_OPTIONS_KEY_PATH_MAX] = {0};
+    if (dsd_path_resolve_relative_to_file(base.constData(), written.constData(), joined, sizeof joined) != 0) {
+        return {};
+    }
+    const QByteArray path(joined);
+    return static_cast<size_t>(path.size()) < capacity && !expandable(path) ? path : QByteArray();
 }
+
+/* Whether the decoder's own opener takes @p path (dsd_path_fopen_resolved_read_file(): no expansion, a regular file, no
+   link), asked once per path when @p opened (the answers so far) is given. */
+bool
+openerTakes(const QByteArray& path, QHash<QByteArray, bool>* opened) {
+    if (opened != nullptr) {
+        const auto known = opened->constFind(path);
+        if (known != opened->cend()) {
+            return known.value();
+        }
+    }
+#ifdef DSD_NEO_TEST_BUNDLE_HOOKS
+    g_openerProbes.fetch_add(1);
+#endif
+    FILE* fp = dsd_path_fopen_resolved_read_file(path.constData(), nullptr, 0);
+    const bool openable = fp != nullptr;
+    if (fp != nullptr) {
+        (void)fclose(fp);
+    }
+    if (opened != nullptr) {
+        opened->insert(path, openable);
+    }
+    return openable;
+}
+
+/* Issue #1111: the companion a CSV names as @p written in the file opened at @p base is found by path only when the
+   decoder certainly reads that very file: its path is certain (plainCompanionPath()); that name is a regular file and
+   no link (dsd_path_type_nofollow(), which opens nothing; only no file there at all is Absent); with @p confine, it
+   stays in the tree of one of @p anchors; its copy reads the reference back as the same path; and the decoder's own
+   opener takes it (dsd_path_fopen_resolved_read_file(): no expansion, a regular file, no link). Anything else is
+   asked for. Nothing out of the tree is opened. */
+CompanionLookup
+lookupCompanion(const QByteArray& base, const QString& written, size_t capacity, bool confine,
+                const QStringList& anchors, QHash<QByteArray, bool>* opened = nullptr) {
+    const QByteArray path = plainCompanionPath(base, written.toUtf8(), capacity);
+    const QString candidate = QString::fromUtf8(path);
+    if (path.isEmpty() || platform_path(candidate) != path) {
+        return {};
+    }
+    dsd_path_type type = DSD_PATH_TYPE_OTHER;
+    const int exists = dsd_path_type_nofollow(path.constData(), &type);
+    if (exists == 0) {
+        return {Lookup::Absent, {}};
+    }
+    const bool inTree = std::any_of(anchors.cbegin(), anchors.cend(), [&written, &candidate](const QString& anchor) {
+        return companion_within(written, candidate, anchor);
+    });
+    if (exists < 0 || type != DSD_PATH_TYPE_FILE || (confine && !inTree)) {
+        return {};
+    }
+    const QString source = QUrl::fromLocalFile(candidate).toString();
+    if (local_document_path(documentReference(source)) != candidate) {
+        return {};
+    }
+    // Each reference passed its own checks above; only the decoder opener's probe of the same path, taken or refused,
+    // is not repeated.
+    const bool openable = openerTakes(path, opened);
+    return openable ? CompanionLookup{Lookup::Found, source} : CompanionLookup{};
+}
+
+/* The size of the loader's field a channel map's companion of @p type is held in. */
+size_t
+mapCompanionCapacity(const QString& type) {
+    if (type == QLatin1String("group")) {
+        return sizeof(dsd_scan_option_values::group_file);
+    }
+    return type == QLatin1String("dmrTgKeys") ? sizeof(dsd_scan_option_values::dmr_map_file)
+                                              : sizeof(dsd_scan_options::hex_file);
+}
+} // namespace
 
 /* The real path of @p dir, the folder companions found by path must stay in when @p confine; empty when not confined
    or when @p dir is empty or gone, and then no companion stays in it. */
@@ -637,16 +868,24 @@ resolveSources(const QString& reference, const QStringList& references, const QV
     const bool localPrimary = QFileInfo(local).isFile();
     const QString primaryAnchor = companionAnchor(confine && localPrimary, QFileInfo(local).absolutePath());
     const QString rootAnchor = companionAnchor(confine, existingRoot);
+    QHash<QByteArray, bool> probed; // the decoder opener's answer per path: probed once however many roles name it
     for (const auto& key : references) {
-        const QString path = result.requiredDetails.value(key).toMap().value("reference").toString();
+        const QVariantMap detail = result.requiredDetails.value(key).toMap();
+        const QString path = detail.value("reference").toString();
+        const size_t capacity = mapCompanionCapacity(detail.value("type").toString());
         // Retain the original channel import API's explicit path-keyed choices.
         QString source = companions.value(key, companions.value(path)).toString();
+        CompanionLookup found{Lookup::Absent, {}};
         if (source.isEmpty() && localPrimary) {
-            source = foundCompanion(path, decoderPath(local, path), confine, primaryAnchor);
+            found = lookupCompanion(platform_path(local), path, capacity, confine, {primaryAnchor}, &probed);
         }
-        if (source.isEmpty() && !existingRoot.isEmpty()) {
-            source = foundCompanion(path, decoderPath(QDir(existingRoot).filePath(QStringLiteral("map.csv")), path),
-                                    confine, rootAnchor);
+        // Only a name with no file at all beside the map is looked for in the replaced bundle (issue #1111).
+        if (source.isEmpty() && found.state == Lookup::Absent && !existingRoot.isEmpty()) {
+            found = lookupCompanion(platform_path(QDir(existingRoot).filePath(QStringLiteral("map.csv"))), path,
+                                    capacity, confine, {rootAnchor}, &probed);
+        }
+        if (source.isEmpty()) {
+            source = found.source;
         }
         if (source.isEmpty()) {
             result.required.append(key);
@@ -693,31 +932,36 @@ channelSourcesReady(const QMap<QString, QString>& sources, const QVariantMap& li
 
 /* The channel map's companion references, each once, with their labels and roles in @p result. */
 static QStringList
-channelReferences(const QString& text, CsvBundleImport& result) {
+channelReferences(const QList<MapCompanion>& named, CsvBundleImport& result) {
     QStringList references;
-    (void)rewriteMap(text, [&](const QString& path, const QString& type) {
-        const QString key = channelReferenceKey(path, type);
-        if (!references.contains(key)) {
-            references.append(key);
-        }
-        result.requiredLabels.insert(key, path);
-        result.requiredDetails.insert(
-            key, QVariantMap{{"name", QFileInfo(path).fileName()}, {"type", type}, {"reference", path}});
-        return path;
-    });
+    for (const MapCompanion& companion : named) {
+        const QString key = channelReferenceKey(companion.path, companion.type);
+        references.append(key);
+        result.requiredLabels.insert(key, companion.path);
+        result.requiredDetails.insert(key, QVariantMap{{"name", QFileInfo(companion.path).fileName()},
+                                                       {"type", companion.type},
+                                                       {"reference", companion.path}});
+    }
     return references;
 }
 
 /* The rewritten primary, written to its place in the mirror; false with the failure in @p result. */
 static bool
-writeChannelPrimary(const BundleTarget& target, const QString& text, const QMap<QString, QString>& replacements,
+writeChannelPrimary(const BundleTarget& target, const QByteArray& map, const QMap<QString, QString>& replacements,
                     CsvBundleImport& result) {
     PrivateBytes rewritten;
-    rewritten.bytes = rewriteMap(text, [&](const QString& path, const QString& type) {
-                          return replacements.value(channelReferenceKey(path, type), path);
-                      }).toUtf8();
-    if (rewritten.bytes.size() > backup::kMaxFileBytes) {
+    const Rewrite rewrite = rewriteReferences(
+        map,
+        [&replacements](const MapReference& ref) {
+            return replacements.value(channelReferenceKey(ref.path, ref.type), ref.path);
+        },
+        backup::kMaxFileBytes, rewritten);
+    if (rewrite == Rewrite::TooLarge) {
         tooLarge(result, backup::kMaxFileBytes, result.name);
+        return false;
+    }
+    if (rewrite == Rewrite::Failed) {
+        result.error = QStringLiteral("local"); // a cell read before cannot be read again: memory ran out
         return false;
     }
     errno = 0;
@@ -749,15 +993,20 @@ stage_csv_bundle(const ImportFetch& fetch, const BundleTarget& target, const QSt
         result.error = QStringLiteral("format");
         return result;
     }
-    const QString text = exactUtf8(bytes.bytes);
-    // Issue #1037 B4: an options cell the loader refuses refuses the map before any companion is looked for.
-    const QString refused = refusedOptionsCell(bytes.bytes, result.name);
+    // Issue #1037 B4, #1111: a cell the loader refuses, or one the app cannot hold as text, refuses the map before any
+    // companion is looked for.
+    const QString refused = refusedMapCell(bytes.bytes, result.name);
     if (!refused.isEmpty()) {
         result.error = QStringLiteral("format");
         result.detail = refused;
         return result;
     }
-    const QStringList references = channelReferences(text, result);
+    QList<MapCompanion> named;
+    if (!mapCompanions(bytes.bytes, true, &named)) {
+        result.error = QStringLiteral("local"); // a cell read before cannot be read again: memory ran out
+        return result;
+    }
+    const QStringList references = channelReferences(named, result);
     if (references.isEmpty()) {
         // A plain map: its own bytes, at the replaced row's place or under its own name.
         result.primaryRelative = target.primaryRelative.isEmpty() ? result.name : target.primaryRelative;
@@ -779,7 +1028,7 @@ stage_csv_bundle(const ImportFetch& fetch, const BundleTarget& target, const QSt
     }
     const auto replacements = copyCompanions(fetch, budget, target, references, sources, result);
     if (replacements.size() == references.size()) {
-        (void)writeChannelPrimary(target, text, replacements, result);
+        (void)writeChannelPrimary(target, bytes.bytes, replacements, result);
     }
     return result;
 }
@@ -798,16 +1047,92 @@ targetReferenceType(dsd_app_scan_file_kind kind) {
     return {};
 }
 
+/* A file a bundle's document names, once however many of its rows name it: its role, its name as written and the size
+   of the loader's field its path must fit. */
 struct TargetReference {
-    size_t index = 0;
     dsd_app_scan_file_kind kind = DSD_APP_SCAN_FILE_CHANNEL;
-    QString path, resolved;
+    QString path;
+    size_t capacity = 0;
+};
+
+/* One occurrence of a TargetReference: the inspector's reference index (what the rewrite replaces) and which one. */
+struct ReferenceUse {
+    size_t index = 0;
+    qsizetype reference = 0;
+};
+
+/* A document's references as the inspector reports them, held compactly (issue #1111): each distinct name once, by
+   role and bytes; each occurrence as an index pair; and, for the refusal, only the first name that is not UTF-8 text.
+   A map naming the same two files on every row holds two references, not two per row. */
+struct DocumentReferences {
+    QList<TargetReference> distinct;
+    QList<ReferenceUse> uses;
+    QHash<QByteArray, qsizetype> byName;
+    bool notUtf8 = false;
+    unsigned int notUtf8Row = 0;
+    QString notUtf8Field;
 };
 
 void
 collectTargetReference(const dsd_app_scan_csv_reference* ref, void* context) {
-    static_cast<QList<TargetReference>*>(context)->append(
-        {ref->index, ref->kind, exactUtf8(QByteArrayView(ref->path)), exactUtf8(QByteArrayView(ref->resolved_path))});
+    auto& doc = *static_cast<DocumentReferences*>(context);
+    const QByteArrayView path(ref->path);
+    if (!doc.notUtf8 && !utf8Text(path)) {
+        doc.notUtf8 = true;
+        doc.notUtf8Row = ref->row;
+        doc.notUtf8Field = QString::fromUtf8(ref->field);
+    }
+    QByteArray name(1, static_cast<char>(ref->kind));
+    name.append(path);
+    auto found = doc.byName.constFind(name);
+    if (found == doc.byName.cend()) {
+        found = doc.byName.insert(name, doc.distinct.size());
+        doc.distinct.append({ref->kind, exactUtf8(path), ref->path_capacity});
+    }
+    doc.uses.append({ref->index, found.value()});
+}
+
+/* A file a stored bundle's document reaches: its role and where it resolves. */
+struct ReachedReference {
+    dsd_app_scan_file_kind kind = DSD_APP_SCAN_FILE_CHANNEL;
+    QString resolved;
+};
+
+void
+collectReachedReference(const dsd_app_scan_csv_reference* ref, void* context) {
+    static_cast<QList<ReachedReference>*>(context)->append({ref->kind, exactUtf8(QByteArrayView(ref->resolved_path))});
+}
+
+/* Issue #1111: read the copy @p copy of a channel map named @p name in a bundle and say in @p refused why it is
+   refused before it is read for its references, as a map the user picks is (refusedMapCell()), or nothing. False when
+   the copy cannot be read: this device's failure, as for a map the user picks. */
+bool
+checkChannelCopy(const QString& copy, const QString& name, QString* refused) {
+    PrivateBytes bytes;
+    if (!readWhole(copy, bytes.bytes)) {
+        return false;
+    }
+    *refused = refusedMapCell(bytes.bytes, name);
+    return true;
+}
+
+/* Issue #1111: the refusal of a bundle's document (@p channel: a channel map) one of whose @p refs has a file name that
+   is not UTF-8 text, which the app would hold as another name; empty when there is none. */
+QString
+notUtf8Reference(bool channel, const QString& name, const DocumentReferences& refs) {
+    if (!refs.notUtf8) {
+        return {};
+    }
+    return QStringLiteral("%1 '%2' row %3: %4: the file name is not UTF-8 text")
+        .arg(channel ? QStringLiteral("Channel map file") : QStringLiteral("Target list"), name,
+             QString::number(refs.notUtf8Row), refs.notUtf8Field);
+}
+
+/* The base the inspector resolves a document's references from: the local document at @p base, or, for a document
+   with no folder (empty @p base), none. */
+QByteArray
+documentBase(const QByteArray& base) {
+    return base.isEmpty() ? QByteArray("<document>") : base;
 }
 
 struct TargetDocument {
@@ -825,9 +1150,16 @@ class TrunkBundleStager {
 
     QString
     stageDocument(const TargetDocument& input) {
+        // A document is its exact reference (decision 2): each spelling of a map is read, judged and staged on its own,
+        // so its references resolve from that spelling's own base.
         const QString identity = input.source + (input.channel ? "#channel" : "#target");
         if (stored.contains(identity)) {
             return stored.value(identity);
+        }
+        // A document already read under this reference whose own companions are still asked for: not fetched (and
+        // charged) again.
+        if (awaiting.contains(identity)) {
+            return {};
         }
         QString copied;
         const QString copy = fetchDocument(fetch, budget, input.source,
@@ -838,32 +1170,20 @@ class TrunkBundleStager {
         if (input.primary) {
             result.name = copied;
         }
-        const QUrl url(input.source);
-        const QString original = url.isLocalFile() ? url.toLocalFile() : input.source;
-        const bool local = QFileInfo(original).isFile();
-        if (input.primary && local) {
-            // Every document of the bundle, nested channel maps too, finds its companions in the primary's tree.
-            primaryAnchor = companionAnchor(target.confineLocalCompanions, QFileInfo(original).absolutePath());
-        }
-        const QByteArray base = local ? original.toUtf8() : QByteArray("<document>");
-        QList<TargetReference> refs;
-        char error[512] = {};
-        const dsd_app_scan_csv_callbacks callbacks{nullptr, collectTargetReference, &refs, nullptr};
-        if (dsd_app_scan_csv_inspect(copy.toUtf8().constData(), base.constData(), input.channel, &callbacks, error,
-                                     sizeof error)) {
-            result.error = "format";
-            result.detail = QString::fromUtf8(error);
+        const QByteArray base = localBase(input);
+        const DocumentReferences refs = readReferences(input, copy, base, copied);
+        if (!result.error.isEmpty()) {
             return {};
         }
         const QString relative = input.primary ? result.primaryRelative : nextRelative();
         QString destination = target.mirrorRoot + '/' + relative;
         QList<QByteArray> replacements;
         QList<dsd_app_scan_csv_replacement> mapping;
-        if (!stageReferences(input, local, refs, destination, replacements, mapping)) {
+        if (!stageReferences(input, base, refs, destination, replacements, mapping)) {
+            if (result.error.isEmpty()) {
+                awaiting.insert(identity);
+            }
             return {};
-        }
-        for (qsizetype i = 0; i < mapping.size(); ++i) {
-            mapping[i].relative_path = replacements[i].constData();
         }
         if (!rewrite(copy, base, input.channel, destination, mapping)) {
             return {};
@@ -875,6 +1195,57 @@ class TrunkBundleStager {
     }
 
   private:
+    /* The local file @p input names, as the base its references resolve from (empty when it is no local file). For the
+       primary, its real folder also becomes the tree every document of the bundle, nested channel maps too, finds its
+       companions in. */
+    QByteArray
+    localBase(const TargetDocument& input) {
+        const QUrl url(input.source);
+        const QString original = url.isLocalFile() ? url.toLocalFile() : input.source;
+        if (!QFileInfo(original).isFile()) {
+            return {};
+        }
+        if (input.primary) {
+            primaryAnchor = companionAnchor(target.confineLocalCompanions, QFileInfo(original).absolutePath());
+        }
+        return platform_path(original);
+    }
+
+    /* The references of the copy @p copy of @p input (named @p fileName; resolved from the local document at @p base,
+       empty for a document with no folder), refusing a channel map's cells as a map the user picks is refused, and a
+       reference whose name is not UTF-8 text; none, with the refusal in result, when the document is refused. */
+    DocumentReferences
+    readReferences(const TargetDocument& input, const QString& copy, const QByteArray& base, const QString& fileName) {
+        DocumentReferences refs;
+        QString refused;
+        if (input.channel && !checkChannelCopy(copy, fileName, &refused)) {
+            result.error = QStringLiteral("local");
+            return refs;
+        }
+        bool ok = refused.isEmpty();
+        char error[512] = {};
+        const dsd_app_scan_csv_callbacks callbacks{nullptr, collectTargetReference, &refs, nullptr};
+        if (ok
+            && dsd_app_scan_csv_inspect(copy.toUtf8().constData(), documentBase(base).constData(), input.channel,
+                                        &callbacks, error, sizeof error)) {
+            ok = false;
+            refused = QString::fromUtf8(error);
+        }
+        if (ok) {
+            refused = notUtf8Reference(input.channel, fileName, refs);
+            ok = refused.isEmpty();
+        }
+#ifdef DSD_NEO_TEST_BUNDLE_HOOKS
+        g_peakDocumentReferences.store(std::max(g_peakDocumentReferences.load(), refs.distinct.size()));
+#endif
+        if (!ok) {
+            result.error = "format";
+            result.detail = std::move(refused);
+            refs = DocumentReferences();
+        }
+        return refs;
+    }
+
     QString
     nextRelative() {
         return result.revisionRelative + '/' + QString::number(nextFile++) + ".csv";
@@ -887,7 +1258,7 @@ class TrunkBundleStager {
             const QList<dsd_app_scan_csv_replacement>& mapping) {
         char error[512] = {};
         errno = 0;
-        const int rc = dsd_app_scan_csv_rewrite(copy.toUtf8().constData(), base.constData(), channel,
+        const int rc = dsd_app_scan_csv_rewrite(copy.toUtf8().constData(), documentBase(base).constData(), channel,
                                                 destination.toUtf8().constData(), mapping.constData(),
                                                 static_cast<size_t>(mapping.size()), error, sizeof error);
         if (rc == DSD_APP_SCAN_CSV_WRITE_FAILED) {
@@ -907,25 +1278,27 @@ class TrunkBundleStager {
         return true;
     }
 
+    /* The source of @p ref: the user's choice, else a file found by path (lookupCompanion()) beside the local document
+       at @p base (empty: no local document). */
     QString
-    selectedSource(const TargetReference& ref, const QString& key, bool local) {
+    selectedSource(const TargetReference& ref, const QString& key, const QByteArray& base) {
         QString selected = companions.value(key).toString();
         const bool confine = target.confineLocalCompanions;
-        if (selected.isEmpty() && local) {
+        CompanionLookup found{Lookup::Absent, {}};
+        if (selected.isEmpty() && !base.isEmpty()) {
             // In the primary's tree, or, for the documents a stored revision holds, in the replaced bundle's root.
-            selected = foundCompanion(ref.path, ref.resolved, confine, primaryAnchor);
-            if (selected.isEmpty() && confine) {
-                selected = foundCompanion(ref.path, ref.resolved, confine, rootAnchor);
-            }
+            found = lookupCompanion(base, ref.path, ref.capacity, confine, {primaryAnchor, rootAnchor}, &probed);
         }
-        // Detached copies of the stored primary may reuse revision companions,
-        // but arbitrary names must not bind to the bundle's own targets.csv.
+        // Detached copies of the stored primary may reuse revision companions, but arbitrary names must not bind to the
+        // bundle's own targets.csv; and only a name with no file at all beside the copy (issue #1111).
         static const QRegularExpression revisionFile(QStringLiteral("^[0-9a-f-]{36}/[0-9]+\\.csv$"));
-        if (selected.isEmpty() && !existingRoot.isEmpty() && revisionFile.match(ref.path).hasMatch()) {
-            const QString candidate = QDir::cleanPath(QDir(existingRoot).filePath(ref.path));
-            if (candidate.startsWith(existingRoot + '/')) {
-                selected = foundCompanion(ref.path, candidate, confine, rootAnchor);
-            }
+        if (selected.isEmpty() && found.state == Lookup::Absent && !existingRoot.isEmpty()
+            && revisionFile.match(ref.path).hasMatch()) {
+            found = lookupCompanion(platform_path(QDir(existingRoot).filePath(QStringLiteral("targets.csv"))), ref.path,
+                                    ref.capacity, confine, {rootAnchor}, &probed);
+        }
+        if (selected.isEmpty()) {
+            selected = found.source;
         }
         if (rejectCompanionType(result, key, selected, libraryEntries)) {
             return {};
@@ -935,9 +1308,8 @@ class TrunkBundleStager {
 
     QString
     stageLeaf(const QString& source, const QString& label) {
-        const QUrl url(source);
-        const QString canonical = QFileInfo(url.isLocalFile() ? url.toLocalFile() : source).canonicalFilePath();
-        const QString identity = (canonical.isEmpty() ? source : canonical) + "#leaf";
+        // By its exact reference, never a real path a string would hold for two native names (decision 2).
+        const QString identity = source + "#leaf";
         if (stored.contains(identity)) {
             return stored.value(identity);
         }
@@ -952,39 +1324,60 @@ class TrunkBundleStager {
         return destination;
     }
 
+    /* The staged path of @p ref's companion (empty when it is asked for, with the requirement in result); false on a
+       failure, in result. @p ref is a distinct name, so it is described, looked up and staged once however many rows
+       name it (issue #1111). */
     bool
-    stageReferences(const TargetDocument& input, bool local, const QList<TargetReference>& refs,
+    stageReference(const TargetDocument& input, const QByteArray& base, const TargetReference& ref,
+                   QString* companion) {
+        // Opaque, unambiguous identities are separate from the display label.
+        const QString key = QString::fromUtf8(
+            QJsonDocument(QJsonArray{input.primary ? QString() : input.source, ref.path, targetReferenceType(ref.kind)})
+                .toJson(QJsonDocument::Compact));
+        const QString label = input.primary ? ref.path : input.label + QStringLiteral(" → ") + ref.path;
+        result.requiredDetails.insert(
+            key, QVariantMap{{"name", QFileInfo(ref.path).fileName()}, {"type", targetReferenceType(ref.kind)}});
+        result.requiredLabels.insert(key, label);
+        const QString selected = selectedSource(ref, key, base);
+        if (selected.isEmpty()) {
+            if (!result.required.contains(key)) {
+                result.required << key;
+            }
+            return true;
+        }
+        *companion = ref.kind == DSD_APP_SCAN_FILE_CHANNEL ? stageDocument({selected, label, true, false})
+                                                           : stageLeaf(selected, ref.path);
+        return result.error.isEmpty();
+    }
+
+    /* Stage the companions @p refs name and map every occurrence to its copy, relative to @p destination: one
+       replacement per distinct name in @p replacements, one mapping per occurrence. False when a companion is asked
+       for or a stage failed. */
+    bool
+    stageReferences(const TargetDocument& input, const QByteArray& base, const DocumentReferences& refs,
                     const QString& destination, QList<QByteArray>& replacements,
                     QList<dsd_app_scan_csv_replacement>& mapping) {
-        for (const auto& ref : refs) {
-            // Opaque, unambiguous identities are separate from the display label.
-            const QString key = QString::fromUtf8(QJsonDocument(QJsonArray{input.primary ? QString() : input.source,
-                                                                           ref.path, targetReferenceType(ref.kind)})
-                                                      .toJson(QJsonDocument::Compact));
-            const QString label = input.primary ? ref.path : input.label + QStringLiteral(" → ") + ref.path;
-            result.requiredDetails.insert(
-                key, QVariantMap{{"name", QFileInfo(ref.path).fileName()}, {"type", targetReferenceType(ref.kind)}});
-            result.requiredLabels.insert(key, label);
-            const QString selected = selectedSource(ref, key, local);
-            if (selected.isEmpty()) {
-                if (!result.required.contains(key)) {
-                    result.required << key;
-                }
-                continue;
-            }
-            const QString companion = ref.kind == DSD_APP_SCAN_FILE_CHANNEL
-                                          ? stageDocument({selected, label, true, false})
-                                          : stageLeaf(selected, ref.path);
-            if (!result.error.isEmpty()) {
+        replacements.resize(refs.distinct.size());
+        const QDir folder(QFileInfo(destination).absolutePath());
+        for (qsizetype i = 0; i < refs.distinct.size(); ++i) {
+            QString companion;
+            if (!stageReference(input, base, refs.distinct[i], &companion)) {
                 return false;
             }
-            if (companion.isEmpty()) {
-                continue;
+            if (!companion.isEmpty()) {
+                replacements[i] = folder.relativeFilePath(companion).toUtf8();
             }
-            replacements << QDir(QFileInfo(destination).absolutePath()).relativeFilePath(companion).toUtf8();
-            mapping << dsd_app_scan_csv_replacement{ref.index, nullptr};
         }
-        return result.required.isEmpty();
+        if (!result.required.isEmpty()) {
+            return false;
+        }
+        mapping.reserve(refs.uses.size());
+        for (const ReferenceUse& use : refs.uses) {
+            if (!replacements[use.reference].isEmpty()) {
+                mapping << dsd_app_scan_csv_replacement{use.index, replacements[use.reference].constData()};
+            }
+        }
+        return true;
     }
 
     const ImportFetch& fetch;
@@ -998,6 +1391,10 @@ class TrunkBundleStager {
     QString primaryAnchor, rootAnchor;
     CopyBudget budget;
     QMap<QString, QString> stored;
+    /* Documents read in this staging, by exact reference, whose own companions are still asked for. */
+    QSet<QString> awaiting;
+    /* The decoder opener's answer for each path it probed in this staging (lookupCompanion()). */
+    QHash<QByteArray, bool> probed;
     int nextFile = 0;
 };
 } // namespace
@@ -1019,14 +1416,14 @@ stage_trunk_csv_bundle(const ImportFetch& fetch, const BundleTarget& target, con
 }
 
 static bool
-collectReachableReferences(const QString& path, QList<TargetReference>& refs) {
-    const dsd_app_scan_csv_callbacks callbacks{nullptr, collectTargetReference, &refs, nullptr};
+collectReachableReferences(const QString& path, QList<ReachedReference>& refs) {
+    const dsd_app_scan_csv_callbacks callbacks{nullptr, collectReachedReference, &refs, nullptr};
     if (dsd_app_scan_csv_inspect(path.toUtf8().constData(), nullptr, 0, &callbacks, nullptr, 0)) {
         return false;
     }
-    QList<TargetReference> nested;
-    const dsd_app_scan_csv_callbacks nestedCallbacks{nullptr, collectTargetReference, &nested, nullptr};
-    const bool failed = std::any_of(refs.cbegin(), refs.cend(), [&nestedCallbacks](const TargetReference& ref) {
+    QList<ReachedReference> nested;
+    const dsd_app_scan_csv_callbacks nestedCallbacks{nullptr, collectReachedReference, &nested, nullptr};
+    const bool failed = std::any_of(refs.cbegin(), refs.cend(), [&nestedCallbacks](const ReachedReference& ref) {
         return ref.kind == DSD_APP_SCAN_FILE_CHANNEL
                && dsd_app_scan_csv_inspect(ref.resolved.toUtf8().constData(), nullptr, 1, &nestedCallbacks, nullptr, 0);
     });
@@ -1039,9 +1436,9 @@ collectReachableReferences(const QString& path, QList<TargetReference>& refs) {
 
 namespace {
 bool
-collectChannelReferences(const QString& path, QList<TargetReference>& refs) {
-    QList<TargetReference> found;
-    const dsd_app_scan_csv_callbacks callbacks{nullptr, collectTargetReference, &found, nullptr};
+collectChannelReferences(const QString& path, QList<ReachedReference>& refs) {
+    QList<ReachedReference> found;
+    const dsd_app_scan_csv_callbacks callbacks{nullptr, collectReachedReference, &found, nullptr};
     if (dsd_app_scan_csv_inspect(path.toUtf8().constData(), nullptr, 1, &callbacks, nullptr, 0) != 0) {
         return false;
     }
@@ -1052,7 +1449,7 @@ collectChannelReferences(const QString& path, QList<TargetReference>& refs) {
 
 bool
 bundle_reached_files(const QString& path, const QString& root, const QString& type, QSet<QString>* files) {
-    QList<TargetReference> refs;
+    QList<ReachedReference> refs;
     if (type == QLatin1String("trunkTargets")) {
         // A target list reaches its channel maps' companions too; one that no longer validates keeps everything.
         if (dsd_app_trunk_scan_validate_bundle(path.toUtf8().constData(), nullptr, nullptr, nullptr, 0)
@@ -1115,7 +1512,7 @@ addReachedFiles(const LibraryFile& file, QStringList* reached) {
     if ((!targets && file.type != QLatin1String("chan")) || !QFileInfo::exists(file.path)) {
         return true;
     }
-    QList<TargetReference> refs;
+    QList<ReachedReference> refs;
     if (!(targets ? collectReachableReferences(file.path, refs) : collectChannelReferences(file.path, refs))) {
         return false;
     }
@@ -1196,6 +1593,36 @@ cleanBundle(const BundleRevisions& bundle, const QStringList& kept,
     }
 }
 } // namespace
+
+#ifdef DSD_NEO_TEST_BUNDLE_HOOKS
+qsizetype
+csv_bundle_test_peak_held_references() {
+    return g_peakHeldReferences.load();
+}
+
+qsizetype
+csv_bundle_test_peak_document_references() {
+    return g_peakDocumentReferences.load();
+}
+
+void
+csv_bundle_test_fail_options_visit(int call) {
+    g_visitCalls.store(0);
+    g_failVisitCall.store(call);
+}
+
+int
+csv_bundle_test_opener_probes() {
+    return g_openerProbes.load();
+}
+
+void
+csv_bundle_test_reset_held_references() {
+    g_peakHeldReferences.store(0);
+    g_peakDocumentReferences.store(0);
+    g_openerProbes.store(0);
+}
+#endif
 
 void
 clean_bundle_revisions(const QList<BundleRevisions>& bundles, const QList<LibraryFile>& library,
