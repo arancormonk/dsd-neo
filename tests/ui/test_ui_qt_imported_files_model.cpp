@@ -76,7 +76,6 @@ extern "C" {
 #include <dsd-neo/engine/trunk_scan.h>
 #include <dsd-neo/runtime/trunk_scan_hooks.h>
 #include <dsd-neo/runtime/trunk_tuning_hooks.h>
-#include "../../src/app_control/snapshot_internal.h"
 #include "backup_archive.h"
 #include "csv_bundle_import.h"
 #include "decoder_host.h"
