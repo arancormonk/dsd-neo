@@ -1131,19 +1131,22 @@ typedef struct {
         position, so the grid stays one span a symbol in content and `delay` maps it onto `raw`. */
     uint64_t steady_clock;
     /** What the grid last saw of the stream it reads: dsd_state::symbol_clock_epoch, dsd_state::carrier_seq, the I/Q
-        replay centre (dsd_opts::iq_replay_center_freq, which a trunked replay's retune moves alone) and
-        dsd_state::rtl_stream_gap_seq. A change of any (a retune, a stream flush, an input change, a carrier boundary, a
-        replay centre change, a stream gap) counts in `stream_seq`, which the NXDN48 word's move measured on `raw` is
-        stamped with, and starts `raw_since_change` over, since the samples before it are another stream's even when
-        the span stayed the same (issue #1055). Noted at each symbol's start and end, and at every sample of a symbol
-        that took that move. P25's and YSF's raw words do not read either. */
+        replay centre (dsd_opts::iq_replay_center_freq, which a trunked replay's retune moves alone),
+        dsd_state::rtl_stream_gap_seq and dsd_state::input_interrupt_seq. A change of any (a retune, a stream flush, an
+        input change, a carrier boundary, a replay centre change, a stream gap, a hunt read a queued command cut, which
+        the engine took up after a pause in the input) counts in `stream_seq`, which the NXDN48 word's move measured on
+        `raw` is stamped with, and starts `raw_since_change` over, since the samples before it are another stream's even
+        when the span stayed the same (issue #1055). Noted at each symbol's start and end, and at every sample of a
+        symbol that took that move. The YSF word's re-read (dsd_symbol_reread_ysf_word(), issue #1056) reads
+        `raw_since_change`; P25's raw words and #1034's YSF measurement read neither (issue #1103). */
     uint32_t stream_epoch;
     uint32_t stream_carrier;
     uint32_t stream_center;
     uint64_t stream_gap_seq;
+    uint32_t stream_interrupt_seq;
     uint32_t stream_seq;
     /** Live samples `raw` took since the stream last changed, saturating at the ring's size: the NXDN48 word measured
-        on `raw` must lie wholly within them. */
+        on `raw`, and the YSF word re-read there (issue #1056), must lie wholly within them. */
     int raw_since_change;
 } dsd_matched_filter_seam;
 
@@ -1585,6 +1588,19 @@ struct dsd_analog_rx_publication {
 // functions at all — so this is insurance against a version that does, not a live
 // carve-out. Unmatched suppressions are already suppressed tree-wide.
 // cppcheck-suppress-begin uninitMemberVarNoCtor
+/* The stream a YSF frame was read on, and where its sync ended (issue #1056: dsd_state::ysf_chain). */
+typedef struct {
+    uint64_t clock;          /* dsd_state::symbol_clock as the frame's sync ended */
+    uint64_t gap_seq;        /* dsd_state::rtl_stream_gap_seq */
+    uint32_t epoch;          /* dsd_state::symbol_clock_epoch */
+    uint32_t carrier_seq;    /* dsd_state::carrier_seq */
+    uint32_t interrupt_seq;  /* dsd_state::input_interrupt_seq */
+    uint32_t center;         /* dsd_opts::iq_replay_center_freq */
+    uint32_t pcm_generation; /* dsd_opts::pcm_input_generation */
+    int synctype;            /* the polarity it was read in (DSD_SYNC_YSF_POS or _NEG) */
+    uint8_t open;            /* a header or communications frame laid out its payload; a terminator ends the chain */
+} dsd_ysf_frame_chain;
+
 struct dsd_state {
     int* dibit_buf;
     int* dibit_buf_p;
@@ -3457,6 +3473,10 @@ struct dsd_state {
      * from the previous frame's dt/fi and still synthesizes voice from it, so once one FICH
      * has confirmed the transmission those frames are decoding, not validating nothing (#391). */
     uint8_t ysf_fich_confirmed;
+    /* Issue #1056. The last frame that laid out its payload (a verified FICH, or a failed one on the fallback layout),
+     * which a failed FICH may continue (ysf_frame_continues_chain() in ysf.c): the frame directly after it, on the
+     * stream it was read on. Valid while ysf_fich_confirmed is set: the verified FICH that sets that flag writes it. */
+    dsd_ysf_frame_chain ysf_chain;
     char ysf_rm1[6];
     char ysf_rm2[6];
     char ysf_rm3[6];

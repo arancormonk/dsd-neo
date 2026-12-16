@@ -109,6 +109,44 @@ void dsd_symbol_note_sync_anchor(const struct dsd_state* state, const char* sync
  */
 void dsd_symbol_note_walked_sync_anchor(struct dsd_state* state, const char* sync_dibits, int count);
 
+/** The span dsd_symbol_reread_ysf_word() reads at: 10 samples a symbol, where the raw measurement of YSF's word was
+    measured (48 kHz). */
+#define DSD_YSF_REREAD_SPS 10
+
+/** Which YSF word dsd_symbol_reread_ysf_word() read again (issue #1056). */
+typedef enum {
+    DSD_YSF_REREAD_NONE = 0,      /**< none: outside its domain, a stream changed, or not enough history */
+    DSD_YSF_REREAD_ACQUIRING = 1, /**< a word read with no recording armed (the one that acquires a transmission) */
+    DSD_YSF_REREAD_RECORDED = 2,  /**< the word read into the recording the YSF frame before it armed */
+} dsd_ysf_reread_word;
+
+/**
+ * @brief Read the YSF frame sync the hunt has just read (its last symbol the newest) again, on the matched-filter
+ * seam's raw history, where the grid should have read it (issue #1056).
+ *
+ * The 20 symbols on the grid without the crossing loop's walk, ending at the word's last centre, moved as far as the
+ * raw measurement of a word read with no recording armed moves the grid (dsd_symbol_note_walked_sync_anchor(): dead
+ * zone, rounding and cap), through the filter the hunt read the word with, each the mean of the C4FM slicer's window
+ * (centre - 1 to centre + 2). Read-only: changes no anchor or seam state.
+ *
+ * Only on C4FM slicing (rf_mod 0) at 10 samples a symbol on a stream of exactly 48 kHz, every sample of the word taken
+ * live at one span, and only for
+ * a word read with no recording armed or for the first 20 symbols of the recording a YSF frame armed while the hunt
+ * named YSF (@p named_sync). Declines when a stream change could lie inside its reach: any sample it reads from before the
+ * stream last changed, a stamp a matcher moved since the last symbol, an interrupted read. A tune still to land (a trunk
+ * request pending, an off-thread tune not reconciled) is the caller's to rule out first: the frame sync owns those.
+ *
+ * @param named_sync   dsd_state::lastsynctype as it stood before this symbol's matchers ran: a matcher may write it
+ *                     without accepting anything (an uncorroborated NXDN hit).
+ * @param sync_dibits  The word's 20 dibits, oldest first, in the polarity the hunt is testing.
+ * @param stop_on_sign Nonzero to stop, with DSD_YSF_REREAD_NONE, at the first symbol whose sign (against 0) is not the
+ *                     word's: a reading that is to be the word in full is no use past that, and noise stops early.
+ * @param out_values   The 20 re-read symbols, oldest first.
+ * @return A dsd_ysf_reread_word: which word was read, or DSD_YSF_REREAD_NONE.
+ */
+int dsd_symbol_reread_ysf_word(const struct dsd_opts* opts, const struct dsd_state* state, int named_sync,
+                               const char* sync_dibits, int stop_on_sign, float* out_values);
+
 /**
  * @brief Name the P25 Phase 1 sync word the symbol grid just read (C4FM), as dsd_symbol_note_sync_anchor() does.
  *

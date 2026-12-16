@@ -22,12 +22,11 @@ dsd_dispatch_handle_ysf(dsd_opts* opts, dsd_state* state) {
     /* FDMA voice is slot 0. The shared vocoder, record and audio paths read
      * currentslot, which a DMR, P25 Phase 2 or X2-TDMA decode may have left at 1. */
     state->currentslot = 0;
-    /* processYSF() answers with dsd_state::ysf_fich_confirmed, which is sticky for the
-     * transmission rather than per frame: zero only until one FICH has decoded -- Golay
-     * corrected and the CRC-16 over the corrected bits held. Before that, a failure leaves the
-     * ~460 dibits behind it laid out on dt/fi nothing read off the air supplied, so they
-     * validated nothing. After it, the same failure falls back to dt/fi a confirmed frame
-     * supplied and ysf_handle_vd_type2() still synthesizes and plays voice from them, so the
-     * frame is productive whatever its own FICH did. */
+    /* processYSF() answers for the frame: productive when its FICH decoded -- Golay corrected
+     * and the CRC-16 over the corrected bits held -- or when the FICH failed and the payload
+     * was laid out on dt/fi a confirmed frame directly before it supplied, from which
+     * ysf_handle_vd_type2() still synthesizes and plays voice. A failure that lays nothing
+     * out (before the transmission confirmed, or off its frame chain: issue #1056) validated
+     * nothing. */
     return processYSF(opts, state) != 0 ? DSD_FRAME_VERDICT_PRODUCTIVE : DSD_FRAME_VERDICT_UNPRODUCTIVE;
 }

@@ -2721,6 +2721,7 @@ if(NOT APPLE AND NOT WIN32 AND (CMAKE_C_COMPILER_ID MATCHES "GNU|Clang"))
             -Wl,--wrap=get_dibit_and_analog_signal
             -Wl,--wrap=processMbeFrame
             -Wl,--wrap=mbe_processAmbe2450Dataf
+            -Wl,--wrap=dsd_symbol_note_walked_sync_anchor
     )
     add_test(NAME YSF_DCH_DECODE COMMAND dsd-neo_test_ysf_dch_decode)
 
@@ -2755,6 +2756,7 @@ if(NOT APPLE AND NOT WIN32 AND (CMAKE_C_COMPILER_ID MATCHES "GNU|Clang"))
         PRIVATE
             -Wl,--wrap=get_dibit_and_analog_signal
             -Wl,--wrap=mbe_processAmbe2450Dataf
+            -Wl,--wrap=dsd_symbol_note_walked_sync_anchor
     )
     add_test(NAME YSF_MBE_CAPTURE COMMAND dsd-neo_test_ysf_mbe_capture)
 endif()
@@ -20523,6 +20525,36 @@ add_test(
     COMMAND dsd-neo_test_frame_sync_p25p1_c4fm_tolerance
 )
 
+# Issue #1056: the YSF frame sync's tolerant match (a word a few signs off, read again on the raw history and checked in
+# all four levels) and the warm-start choice for the word that acquires a transmission.
+add_executable(
+    dsd-neo_test_frame_sync_ysf_word
+    dsp/test_frame_sync_ysf_word.c
+    test_support/frame_sync_dsp_stubs.c
+    test_support/frame_sync_dibit_stubs.c
+)
+if(DSD_HAS_RADIO)
+    target_compile_definitions(
+        dsd-neo_test_frame_sync_ysf_word
+        PRIVATE USE_RADIO
+    )
+endif()
+target_include_directories(
+    dsd-neo_test_frame_sync_ysf_word
+    PRIVATE ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/src/dsp
+)
+target_link_libraries(
+    dsd-neo_test_frame_sync_ysf_word
+    PRIVATE
+        dsd-neo_dsp_private_test_support
+        dsd-neo_test_audio_activity
+        dsd-neo_test_audio_sink
+        dsd-neo_test_support
+        ${DSD_NEO_TEST_MATH_LIB}
+        ${LIBSNDFILE_LIBRARIES}
+)
+add_test(NAME FRAME_SYNC_YSF_WORD COMMAND dsd-neo_test_frame_sync_ysf_word)
+
 # The frame sync withdraws the P25 proof the CQPSK timing loop's post-lock gain follows at every acquisition restart,
 # symbol profile change and modulation move, and keeps it while a carrier decodes P25.
 add_executable(
@@ -26897,7 +26929,28 @@ if(DSD_HAS_RADIO)
             DECODE_IQ_YSF_REACQUIRE_SYMBOLS
             PROPERTIES LABELS "iq-decode" TIMEOUT 120
         )
+        # Issue #1056: two generated transmissions that open on a header frame with no preamble, after receiver noise
+        # with no carrier (ysf_header_synth, YSF_HEADER_NAME in tools/build_iq_fixtures.py). The grid entered each header
+        # word up to half a symbol off and the crossing loop walked it in while it was read: outer symbols read on the
+        # slope beside them came out with the wrong sign and both headers were missed (6 syncs, no callsigns). Read again on the raw history and checked in
+        # all four levels, both headers are taken with both callsign blocks, 8 syncs, no FICH failure.
+        add_test(
+            NAME DECODE_IQ_YSF_HEADER
+            COMMAND
+                ${Python3_EXECUTABLE}
+                ${CMAKE_CURRENT_SOURCE_DIR}/ysf_header_check.py
+                $<TARGET_FILE:dsd-neo>
+                ${_DSD_NEO_IQ_FIXTURE_DIR}/ysf_header_synth.iq.json
+        )
+        set_tests_properties(
+            DECODE_IQ_YSF_HEADER
+            PROPERTIES LABELS "iq-decode" TIMEOUT 120
+        )
     endif()
+    # Issue #1056: the off-air YSF clip with its driver-overflow gap (ysf_gap). A word read into the recording the frame
+    # before it armed, a few signs off on the held grid, is taken when its re-read reads it in all four levels: 47
+    # communications frames before, 50 after.
+    dsd_neo_add_iq_decode_test(DECODE_IQ_YSF_GAP_FRAMES ysf_gap -fy "Repeater CC FN: [1-8]/8 " "" 49)
     dsd_neo_add_iq_decode_test(
         DECODE_IQ_EDACS
         edacs

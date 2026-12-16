@@ -772,6 +772,31 @@ YSF_REACQUIRE_SEED = 1034
 YSF_REACQUIRE_GAP_S = 0.15
 YSF_REACQUIRE_NOISE_SEED = 71034
 #
+# ysf_header_synth (issue #1056) is two YSF transmissions that open on a header frame (FI 0, DST "ALL", SRC "TEST01" and
+# "TEST02", CSD2 "*" downlink and uplink IDs) with no preamble, each followed by YSF_HEADER_FRAMES V/D mode 2 frames of
+# random payload (seed YSF_HEADER_SEED + transmission), after YSF_HEADER_LEAD_S of receiver noise with no carrier and
+# with YSF_HEADER_GAP_S of it between them and after, the signal YSF_HEADER_SNR_DB above the noise in the 12.5 kHz
+# channel (noise seed YSF_HEADER_NOISE_SEED), the second transmission YSF_HEADER_SECOND_OFFSET samples further on. Over a
+# gap with no carrier the hunt's grid sits wherever the noise left it, and the crossing loop walks it in only a sample a
+# symbol while it reads a word that opens a transmission: on these the header word read with a wrong sign and both
+# headers were missed (the first hunt on the raw stream, the second through the YSF filter, left on by the first call).
+YSF_HEADER_NAME = "ysf_header_synth"
+YSF_HEADER_FRAMES = 3
+YSF_HEADER_SEED = 1072
+YSF_HEADER_NOISE_SEED = 91064
+YSF_HEADER_LEAD_S = 0.1
+YSF_HEADER_GAP_S = 0.1
+YSF_HEADER_TAIL_S = 0.05
+YSF_HEADER_SNR_DB = 30.0
+YSF_HEADER_DELAY = 0
+YSF_HEADER_SECOND_OFFSET = 7
+# A header payload MMDVMHost's own writeHeader() produced (CSD1 "**********N0CALL    ", CSD2 20 spaces), bytes 30-119
+# of the frame: ysf_header_payload_bits() is checked against it before the fixture is written.
+YSF_HEADER_REFERENCE_PAYLOAD = (
+    "F3F8FF3C12531183F4DF2363C017607F1C88B0A5E07FB29226FFBAB9A85ABA46921014BEA9A82CD342511B9C7575A8F7"
+    "7FB81110F2C6714F0D3EE8BE499F8F3DEF0E84251E49946425BC3604570E1231A41373F60DFBD5890193"
+)
+#
 # nxdn48_reacquire_synth (issue #1055) is NXDN48_REACQUIRE_TRANSMISSIONS NXDN48 transmissions of NXDN48_REACQUIRE_FRAMES RDCH voice frames of the
 # same generator (payloads drawn in turn from one generator seeded NXDN48_REACQUIRE_SEED), NXDN48_REACQUIRE_LEAD_S of
 # unmodulated carrier before the first, NXDN48_REACQUIRE_GAP_S between them and after the second, the whole signal
@@ -1982,11 +2007,11 @@ def crc16_ccitt_inverted(bits):
     return crc ^ 0xFFFF
 
 
-def ysf_fich_bits(fn):
-    """The 200 transmitted FICH bits of a V/D mode 2 communications frame numbered fn of 8: FI 1, CS 0, CM 0 (group),
-    BN 0, BT 0, FN, FT 7, MR 2, VoIP 0, DT 2, SQL 0."""
-    info = msb_bits(1, 2) + msb_bits(0, 2) + msb_bits(0, 2) + msb_bits(0, 2) + msb_bits(0, 2) + msb_bits(fn, 3)
-    info += msb_bits(7, 3) + [0, 0] + msb_bits(2, 3) + [0] + msb_bits(2, 2) + [0] + msb_bits(0, 7)
+def ysf_fich_bits(fn, fi=1, ft=7):
+    """The 200 transmitted FICH bits of a V/D mode 2 frame numbered fn: FI fi (1 a communications frame, 0 a header),
+    CS 0, CM 0 (group), BN 0, BT 0, FN, FT ft, MR 2, VoIP 0, DT 2, SQL 0."""
+    info = msb_bits(fi, 2) + msb_bits(0, 2) + msb_bits(0, 2) + msb_bits(0, 2) + msb_bits(0, 2) + msb_bits(fn, 3)
+    info += msb_bits(ft, 3) + [0, 0] + msb_bits(2, 3) + [0] + msb_bits(2, 2) + [0] + msb_bits(0, 7)
     info += msb_bits(crc16_ccitt_inverted(info), 16)
     words = [int("".join(map(str, info[12 * k : 12 * k + 12])), 2) for k in range(4)]
     coded = k5_convolve([b for w in words for b in msb_bits(golay_24_12(w), 24)] + [0, 0, 0, 0])
@@ -1995,6 +2020,45 @@ def ysf_fich_bits(fn):
         position = 40 * (i % 5) + 2 * (i // 5)  # MMDVM YSFFICH.cpp INTERLEAVE_TABLE
         sent[position], sent[position + 1] = coded[2 * i], coded[2 * i + 1]
     return sent
+
+
+def ysf_pn_bits(count):
+    """The data whitening sequence: a 9-bit LFSR seeded 0x1C9, output bit 0, feedback bits 0 ^ 4 into bit 8 (MMDVMHost
+    YSFPayload.cpp WHITENING_DATA, DSDcc's PN_9_5; dsd-neo dsd_ysf_dewhiten_bits())."""
+    lfsr, out = 0x1C9, []
+    for _ in range(count):
+        out.append(lfsr & 1)
+        lfsr = (lfsr >> 1) | ((((lfsr >> 4) ^ lfsr) & 1) << 8)
+    return out
+
+
+def ysf_csd_dibits(text):
+    """One 20-character callsign block (CSD1: destination + source; CSD2: downlink + uplink) as the 180 dibits it is
+    sent as: the 160 data bits whitened, a CRC-16 over the whitened bits appended high byte first and not whitened, 4
+    zero tail bits, the K = 5 rate 1/2 code (g1 first, the dibit's high bit), and the 9 x 20 dibit interleave
+    (MMDVMHost YSFPayload.cpp writeDataFRModeData1() and INTERLEAVE_TABLE_9_20, CRC.cpp addCCITT162(),
+    YSFConvolution.cpp; DSDcc dsd_ysf; dsd-neo ysf_conv_dch())."""
+    data = [b for ch in text.encode("ascii") for b in msb_bits(ch, 8)]
+    if len(data) != 160:
+        raise ValueError("a YSF callsign block is 20 characters")
+    data = [a ^ b for a, b in zip(data, ysf_pn_bits(160))]
+    coded = k5_convolve(data + msb_bits(crc16_ccitt_inverted(data), 16) + [0, 0, 0, 0])
+    dibits = [2 * coded[2 * i] + coded[2 * i + 1] for i in range(180)]
+    sent = [0] * 180
+    for i in range(20):
+        for j in range(9):
+            sent[i + j * 20] = dibits[j + i * 9]
+    return sent
+
+
+def ysf_header_payload_bits(csd1, csd2):
+    """A header's 720 payload bits: the two callsign blocks' dibits in ten blocks of 36, CSD1 first, alternating."""
+    first, second = ysf_csd_dibits(csd1), ysf_csd_dibits(csd2)
+    dibits = []
+    for block in range(10):
+        source = first if block % 2 == 0 else second
+        dibits += source[(block // 2) * 36 : (block // 2) * 36 + 36]
+    return [b for d in dibits for b in (d >> 1, d & 1)]
 
 
 def ysf_levels(frames, outer_sync=False, seed=YSF_SEED, first_frame=0):
@@ -2338,6 +2402,60 @@ def ysf_reacquire_samples():
         transmissions.append(levels)
     parts.append(hold(parts[-1][-1], YSF_ACQUIRE_HOLD_S))
     return np.concatenate(parts), transmissions
+
+
+def ysf_header_check_encoder():
+    """Raise unless ysf_header_payload_bits() reproduces MMDVMHost's header payload (YSF_HEADER_REFERENCE_PAYLOAD)."""
+    bits = ysf_header_payload_bits("**********N0CALL    ", " " * 20)
+    got = "".join(f"{int(''.join(map(str, bits[i : i + 8])), 2):02X}" for i in range(0, len(bits), 8))
+    if got != YSF_HEADER_REFERENCE_PAYLOAD:
+        raise RuntimeError("YSF header encoder does not reproduce the MMDVMHost reference payload")
+
+
+def ysf_header_transmission_levels(transmission):
+    """One ysf_header_synth transmission's levels: its header, then YSF_HEADER_FRAMES V/D mode 2 frames FN 1.. of 8."""
+    rng = np.random.default_rng(YSF_HEADER_SEED + transmission)
+    sync = msb_bits(YSF_FS, 40)
+    source = f"TEST0{transmission + 1}".ljust(10)
+    bits = sync + ysf_fich_bits(0, fi=0, ft=6) + ysf_header_payload_bits("ALL".ljust(10) + source, "*" * 20)
+    for frame in range(YSF_HEADER_FRAMES):
+        bits += sync + ysf_fich_bits(frame) + rng.integers(0, 2, YSF_PAYLOAD_BITS).tolist()
+    return bits_to_levels(bits)
+
+
+def ysf_header_samples():
+    """ysf_header_synth's samples (see YSF_HEADER_NAME)."""
+    noise = np.random.default_rng(YSF_HEADER_NOISE_SEED)
+    sigma = math.sqrt(10 ** (-YSF_HEADER_SNR_DB / 10.0) * (SAMPLE_RATE_HZ / 12500.0) / 2.0)
+
+    def no_carrier(seconds, extra=0):
+        return np.zeros(int(seconds * SAMPLE_RATE_HZ) + extra, complex)
+
+    parts = [no_carrier(YSF_HEADER_LEAD_S)]
+    for transmission in range(2):
+        levels = ysf_header_transmission_levels(transmission)
+        parts.append(fm_from_levels(levels, 4800, rrc_response(0.2, 4800), 2700.0))
+        parts.append(no_carrier(YSF_HEADER_GAP_S if transmission == 0 else YSF_HEADER_TAIL_S,
+                                YSF_HEADER_SECOND_OFFSET if transmission == 0 else 0))
+    samples = np.concatenate(parts)
+    if YSF_HEADER_DELAY:
+        samples = fractional_delay(samples, YSF_HEADER_DELAY)
+    samples = samples + sigma * (noise.standard_normal(len(samples)) + 1j * noise.standard_normal(len(samples)))
+    return SLICER_SYNTH_AMPLITUDE * samples
+
+
+def build_ysf_header_synth(out_dir):
+    """Write ysf_header_synth (see YSF_HEADER_NAME)."""
+    ysf_header_check_encoder()
+    written = write_fixture(
+        out_dir,
+        YSF_HEADER_NAME,
+        ysf_header_samples(),
+        normalize=False,
+        notes="built by tools/build_iq_fixtures.py: two YSF transmissions that open on a header frame, no preamble",
+    )
+    print(f"{YSF_HEADER_NAME:28s} synth   {written // 1024:6d} KiB")
+    return written
 
 
 def fractional_delay(samples, delay):
@@ -3910,7 +4028,7 @@ def derived_fixture_names():
         + [DPMR_SYNTH_NAME]
         + [entry[0] for entry in M17_SYNTH]
         + [entry[0] for entry in SLICER_SYNTH]
-        + [YSF_REACQUIRE_NAME]
+        + [YSF_REACQUIRE_NAME, YSF_HEADER_NAME]
         + [NXDN48_REACQUIRE_NAME, NXDN48_RESET_NAME]
         + [P25_NO_HDU_SYNTH_NAME]
         + [entry[0] for entry in NFM_SYNTH]
@@ -3973,6 +4091,7 @@ def build_all_derived(out_dir, dmr_synth_gen, speech_synth_gen, cache):
     total += build_m17_synth(out_dir)
     total += build_slicer_synth(out_dir)
     total += build_ysf_reacquire_synth(out_dir)
+    total += build_ysf_header_synth(out_dir)
     total += build_nxdn48_reacquire_synth(out_dir)
     total += build_nxdn48_reset_synth(out_dir)
     total += build_p25_no_hdu_synth(out_dir)

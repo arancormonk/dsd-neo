@@ -116,39 +116,40 @@ sps_fir_compute_taps_len(const sps_fir* f, int sps) {
     return taps_len;
 }
 
+/* The taps of @p f's design at @p sps, @p taps_len of them, into @p taps (unnormalized). */
 static void
-sps_fir_design_taps(sps_fir* f, int sps, int taps_len) {
+sps_fir_design_taps(const sps_fir* f, int sps, int taps_len, float* taps) {
     if (sps == f->base_sps && taps_len == f->base_len) {
-        DSD_MEMCPY(f->taps, f->base, (size_t)taps_len * sizeof(float));
+        DSD_MEMCPY(taps, f->base, (size_t)taps_len * sizeof(float));
     } else {
         float mid_new = 0.5f * (float)(taps_len - 1);
         float mid_base = 0.5f * (float)(f->base_len - 1);
         for (int n = 0; n < taps_len; n++) {
             float t_sym = ((float)n - mid_new) / (float)sps;
             if (f->design_kind == SPS_FIR_DESIGN_RRC) {
-                f->taps[n] = rrc_impulse(t_sym, f->rrc_alpha);
+                taps[n] = rrc_impulse(t_sym, f->rrc_alpha);
             } else {
                 float base_idx = t_sym * (float)f->base_sps + mid_base;
-                f->taps[n] = interp_base(f->base, f->base_len, base_idx);
+                taps[n] = interp_base(f->base, f->base_len, base_idx);
             }
         }
     }
 }
 
+/* Unity gain at DC. */
 static void
-sps_fir_normalize_and_clear(sps_fir* f, int taps_len) {
+sps_fir_normalize_taps(float* taps, int taps_len) {
     double sum = 0.0;
     for (int n = 0; n < taps_len; n++) {
-        sum += f->taps[n];
+        sum += taps[n];
     }
     if (fabs(sum) < 1e-12) {
         sum = 1.0;
     }
     float inv_sum = (float)(1.0 / sum);
     for (int n = 0; n < taps_len; n++) {
-        f->taps[n] *= inv_sum;
+        taps[n] *= inv_sum;
     }
-    DSD_MEMSET(f->hist, 0, sizeof(f->hist));
 }
 
 static void
@@ -161,8 +162,9 @@ design_sps_fir(sps_fir* f, int sps) {
     }
 
     int taps_len = sps_fir_compute_taps_len(f, sps);
-    sps_fir_design_taps(f, sps, taps_len);
-    sps_fir_normalize_and_clear(f, taps_len);
+    sps_fir_design_taps(f, sps, taps_len, f->taps);
+    sps_fir_normalize_taps(f->taps, taps_len);
+    DSD_MEMSET(f->hist, 0, sizeof(f->hist));
 
     f->taps_len = taps_len;
     f->head = -1;
@@ -421,6 +423,28 @@ dsd_sps_filter_group_delay(dsd_sps_filter_kind kind, int samples_per_symbol) {
        will run, without designing: that would clear a filter still in use. */
     const int taps_len = sps_fir_compute_taps_len(f, samples_per_symbol);
     return taps_len > 0 ? (taps_len - 1) / 2 : 0;
+}
+
+int
+dsd_sps_filter_copy_taps(dsd_sps_filter_kind kind, int samples_per_symbol, float* out, int cap) {
+    const sps_fir* f = sps_fir_for_kind(kind);
+    if (out == NULL || !sps_fir_can_design(f, samples_per_symbol)) {
+        return 0;
+    }
+    /* The arithmetic design_sps_fir() runs, into the caller's buffer: the running filter keeps its taps and history.
+       A filter already designed at this rate holds exactly those taps, and they are copied rather than designed
+       again. */
+    const int taps_len = sps_fir_compute_taps_len(f, samples_per_symbol);
+    if (taps_len <= 0 || taps_len > cap) {
+        return 0;
+    }
+    if (f->ready && f->last_sps == samples_per_symbol && f->taps_len == taps_len) {
+        DSD_MEMCPY(out, f->taps, (size_t)taps_len * sizeof(float));
+        return taps_len;
+    }
+    sps_fir_design_taps(f, samples_per_symbol, taps_len, out);
+    sps_fir_normalize_taps(out, taps_len);
+    return taps_len;
 }
 
 void

@@ -178,6 +178,20 @@ dsd_warm_start_result_t dsd_sync_widen_thresholds_outer_only(const struct dsd_op
                                                              int sync_len);
 
 /**
+ * @brief Warm-start slicer thresholds from outer levels a caller measured itself.
+ *
+ * The thresholds, references and rolling buffers dsd_sync_warm_start_thresholds_from_dibits() sets from its fit, set
+ * from @p mean_neg and @p mean_pos instead: for a sync word whose symbols were read again elsewhere than the symbol
+ * history holds them (the YSF word re-read on the raw history, issue #1056).
+ *
+ * @return DSD_WARM_START_OK when the thresholds were set; DSD_WARM_START_DISABLED, DSD_WARM_START_NULL_STATE, or
+ *         DSD_WARM_START_DEGENERATE when the levels are not finite or lie less than DSD_WARM_START_MIN_SPAN apart the
+ *         right way round, which change nothing.
+ */
+dsd_warm_start_result_t dsd_sync_warm_start_apply_levels(const struct dsd_opts* opts, struct dsd_state* state,
+                                                         float mean_neg, float mean_pos);
+
+/**
  * @brief Warm-start slicer thresholds from a sync word whose levels are known, inner symbols included.
  *
  * NXDN's FSW and YSF's frame sync carry inner symbols (+1/-1) among their outer ones, so their positive and negative
