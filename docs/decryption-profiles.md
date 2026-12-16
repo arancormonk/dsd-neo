@@ -103,6 +103,18 @@ mapping and vendor CSVs it names from the file library, never its generated file
 The restoring app compiles every profile again at its next start; a profile that
 cannot compile there stays listed, and a start that uses it is refused with
 "Open this decryption profile and save it again."
+Each profile carries an opaque reference the decoder shows beside a call's key
+source: 1 to 63 letters, digits, `_` or `-`, not starting with `-`. A stored
+profile whose reference is anything else (a hand-edited file, a character the
+decoder cannot read among them) is kept as it is but not used: a start or a live
+apply that names it is refused with the same sentence, and saving the profile
+gives it a fresh reference. A start whose arguments the decoder's own check
+refuses, where the argument came from the profile (its vendor options or its
+reference), is refused with that sentence too; the same option typed in a
+source's or the app's extra decoder arguments is named by its place there.
+The app-private profile file is trusted as written, like the app's settings: a
+hand-edited compiled profile whose values are well-formed is used as stored.
+Restored backups never carry a compiled form, so they are compiled again.
 Existing direct keys migrate from `saved_systems.json` only after their profile is
 saved successfully. A saved system whose profile cannot be made (its attached key
 CSV is refused, say) keeps its legacy settings and is tried again at the next start;

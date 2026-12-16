@@ -26113,7 +26113,12 @@ Qt Quick frontend (`src/ui/qt`):
     this device's service runs (`listen/acceptedStart*`, `listen/lastStartedCompanions`); `UI_QT_PERSISTENCE` pins the
     set), with `readPortable()`/`replacePortable()`; a new key must be classed there. `DecryptionProfilesModel` compiles at load
     any row without a compiled form, which every restored row is, and persists once; a row that cannot compile is kept,
-    and `configuration()` refuses it ("Open this decryption profile and save it again."). Its key files are written only
+    and `configuration()` refuses it ("Open this decryption profile and save it again."). So does a compiled row whose
+    `runtimeRef` or compiled `decryptionProfileRef` is no reference (`usableCompiled()`, `validReference()`: all of its
+    UTF-8 bytes, no U+0000, `dsd_key_profile_ref_valid()`; issue #1037 B4, rule Q): it is kept as stored, never
+    recompiled at load, until a user save gives it a fresh `runtimeRef`; `compileLoadedRows()` does not compile a
+    definition-only row whose `runtimeRef` is no reference, `""` included (only one without the field gets a fresh one). The profile
+    file is trusted as written otherwise (documented limit). Its key files are written only
     below `<root>/decryption` reached through no symlink or junction (`privateWrite()`), so a link left under
     `decryption/` refuses the compile, at load or on save, instead of placing keys elsewhere. `-fp` (ProVoice) reads as
     `mixed` in `Util.js` `decryptionProtocol()`, `session_args_profile_compatible()` and the legacy key migration.
@@ -29553,9 +29558,18 @@ argv is checked again (`session_args_argv_sound()`). A refusal is `SessionArgsEr
 ("extra-structure") with a `SessionArgsFault`: the field (`SessionArgsField`: the source's extra arguments, the app's,
 the decode options, or the item for a stored value) and the decoder's own value-free sentence
 (`dsd_cli_format_argv_refusal()`), an operand's or unknown option's argument number counted inside its field
-(`TypedRuns` records where each typed field's tokens went); a refused number, unpaired calculator setting or vendor key
-(`refusal_numbers_its_option()`) is numbered inside its typed field too, and one the app generated (a decryption
-profile's vendor key) names its option alone. `session_args_structure_text()` gives the card's sentence
+(`TypedRuns` records where each typed field's tokens went); a refused number, unpaired calculator setting, vendor key
+or key profile reference (`refusal_numbers_its_option()`) is numbered inside its typed field too, and one the app
+generated names its option alone. An argument the decryption profile generated (its key files and key-set switches
+from `append_profile_args()`, `TypedRuns::profileFiles`; its vendor options and `--key-profile-ref`,
+`TypedRuns::profile`; both kept through later insertions; a direct key between them may be the source's own legacy
+key and is not in either, nor is a source's own legacy key file) that the check refuses, or that holds
+U+0000, is told by its place before any position is counted and is `SessionArgsError::ProfileArguments` instead
+(issue #1037 B4): the "encryption" category with the profile's sentence as `profileError`
+(`kDecryptionProfileResaveText`, `decryption_profile_provider.h`), as a profile `configuration()` refuses. The run moves
+with every later insertion (`TypedRuns::shift()`): a generated `--` among the vendor options ends the decoder's options
+there, so a saved system's DMR channels path goes in before it and the reference after it moves on by two.
+`session_args_structure_text()` gives the card's sentence
 and, as `shortText`, the one without its instruction for the site chooser, Signal search and the Listen menu; the
 category is "appExtras" for the app's field (Edit opens Settings' Extra decoder arguments on any start, the button
 reading "Edit arguments"), "item" otherwise. No argument text is ever shown.
