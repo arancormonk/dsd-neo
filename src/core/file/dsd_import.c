@@ -724,6 +724,34 @@ csv_chan_freq_plausible(long int freq) {
     return freq >= CSV_CHAN_FREQ_MIN_HZ && freq <= DSD_TRUNK_FREQ_MAX_HZ;
 }
 
+/* The IDEN before a channel key's '-': at most 3 characters, decimal digits with blanks around them (no sign), 0..15.
+   Read in place from @p text's first @p len bytes. Returns 1 and @p out, else 0. */
+static int
+csv_chan_parse_iden(const char* text, size_t len, unsigned long long* out) {
+    if (len >= 4U) {
+        return 0;
+    }
+    size_t i = 0U;
+    while (i < len && is_ascii_space((unsigned char)text[i])) {
+        i++;
+    }
+    unsigned long long value = 0ULL;
+    size_t digits = 0U;
+    while (i < len && text[i] >= '0' && text[i] <= '9') {
+        value = (value * 10ULL) + (unsigned long long)(text[i] - '0');
+        digits++;
+        i++;
+    }
+    while (i < len && is_ascii_space((unsigned char)text[i])) {
+        i++;
+    }
+    if (digits == 0U || i != len || value > 15ULL) {
+        return 0;
+    }
+    *out = value;
+    return 1;
+}
+
 /*
  * The key column takes three spellings of one 16-bit key: plain decimal (the
  * historical form), 0x-prefixed hex (what the P25 UI prints, "Active Ch: 2A46"),
@@ -746,16 +774,9 @@ csv_chan_parse_key(const char* token, long int* out) {
     }
     const char* dash = strchr(p, '-');
     if (dash != NULL && dash != p) {
-        char iden_s[4];
-        const size_t iden_len = (size_t)(dash - p);
-        if (iden_len >= sizeof iden_s) {
-            return 0;
-        }
-        DSD_MEMCPY(iden_s, p, iden_len);
-        iden_s[iden_len] = '\0';
         unsigned long long iden = 0ULL;
         unsigned long long chan = 0ULL;
-        if (!parse_dec_u64_strict(iden_s, &iden) || iden > 15ULL || !parse_dec_u64_strict(dash + 1, &chan)
+        if (!csv_chan_parse_iden(p, (size_t)(dash - p), &iden) || !parse_dec_u64_strict(dash + 1, &chan)
             || chan > 0xFFFULL) {
             return 0;
         }
