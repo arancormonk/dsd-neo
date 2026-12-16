@@ -14969,7 +14969,11 @@ Build files: `src/io/CMakeLists.txt` (defines radio/audio/control subtargets)
 - DMR vendor keys (`-5 -! -@ -9 -A -2 -S`, issue #1037): `vendor_key_grammar.c` /
   `<dsd-neo/crypto/vendor_key_grammar.h>` is what each option accepts, as pure validators over `const char*` that write
   only their outputs (`dsd_vendor_key_check()` for a yes/no, the per-key parsers for the value, the "must be ..."
-  phrase per key, and the `-S` refusal reason as a stable index with its fixed text). It depends only on libc and
+  phrase per key, and the `-S` refusal reason as a stable index with its fixed text; new reasons are appended). The
+  `-S` parser splits at every `:` where it stands, so a field that is there but empty is refused
+  (`DSD_STATIC_KS_EMPTY_FIELD`; `8::AA:3` no longer reads as `8:AA:3`), and measures the caller's text before copying
+  it: a spec over `DSD_STATIC_KS_MAX_TEXT` (511) bytes is `DSD_STATIC_KS_TOO_LONG`, never its first 511 bytes. The
+  Vertex CSV's keystream cell goes through the same parser. It depends only on libc and
   header-only helpers such as `<dsd-neo/crypto/vendor_ap_key_parse.h>` (the 32/64-digit AP parser), so a caller can
   check a value without the rest of the crypto layer (the CLI value pass does, before anything runs: Runtime, CLI);
   `VENDOR_KEY_GRAMMAR` is linked from it alone. The checked

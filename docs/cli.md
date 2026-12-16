@@ -4170,7 +4170,12 @@ line is read").
 - Anytone 16‑bit BP (hex): `-A <hex>`, a hex value from 0 to FFFF (an optional `0x`, leading zeros allowed); a longer
   value is refused, not cut to its low 16 bits. `-9` and `-A` share one keystream: `-9 0 -A 2345` arms both, and
   Anytone's 16 bits overwrite the first 16 of Kenwood's
-- Generic keystream (length:hexbytes, optional frame align): `-S <bits:hex[:offset[:step]]>` (e.g., `-S 49:123456789ABC80`, `-S 168:<hex>:0:49`)
+- Generic keystream (length:hexbytes, optional frame align): `-S <bits:hex[:offset[:step]]>` (e.g., `-S 49:123456789ABC80`, `-S 168:<hex>:0:49`).
+  `bits` is decimal 1 to 882; `hex` gives at least that many bits (inner spaces allowed, an odd final digit is a high
+  nibble, at most 112 bytes); `offset` and `step` are decimal bits (step 49 when only an offset is given). Each `:`
+  field may have spaces around it, but a field that is there must hold something: `8::AA:3`, `:8:AA`, `8:AA:` and
+  `8:AA::3` are refused (`-S (argument 1): a ':' field is empty (format bits:hex[:offset[:step]])`), and so is a spec
+  longer than 511 characters (`longer than 511 characters`), never read as its first 511
 - For Vertex Std voice ALG `0x07`, prefer `--dmr-vertex-ks-csv` for repeatable key->keystream mapping. Use `-S` for
   one-off manual keystream experiments.
 - M17 stream scrambler: `--m17-scrambler-key <hex>` accepts a nonzero seed of 2, 4 or 6 hex digits (8/16/24 bit).

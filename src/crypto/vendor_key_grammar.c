@@ -127,7 +127,7 @@ dsd_vendor_key_parse_hex16(const char* text, uint16_t* out) {
     return rc;
 }
 
-/* ---- Static keystream spec (-S): today's grammar, unchanged ---- */
+/* ---- Static keystream spec (-S) ---- */
 
 const char*
 dsd_static_ks_reason_text(int reason) {
@@ -144,6 +144,8 @@ dsd_static_ks_reason_text(int reason) {
         case DSD_STATIC_KS_BAD_HEX: return "invalid hex bytes for keystream";
         case DSD_STATIC_KS_HEX_SHORT: return "hex bytes shorter than requested bit length";
         case DSD_STATIC_KS_INTERNAL: return "internal parser argument error";
+        case DSD_STATIC_KS_EMPTY_FIELD: return "a ':' field is empty";
+        case DSD_STATIC_KS_TOO_LONG: return "longer than 511 characters";
         default: return "invalid keystream spec";
     }
 }
@@ -226,61 +228,60 @@ static_ks_hex_bytes(const char* input, uint8_t* out, size_t out_cap, size_t* out
     return ok && *out_len > 0U;
 }
 
+/* Splits at every ':' where it stands (an empty field stays a field, none is skipped), then trims each field. Two to
+   four fields, each holding something. */
 static int
 static_ks_tokenize(char* spec, static_ks_tokens* tokens) {
-    char* saveptr = NULL;
-    tokens->len = dsd_strtok_r(spec, ":", &saveptr);
-    tokens->hex = dsd_strtok_r(NULL, ":", &saveptr);
-    tokens->off = dsd_strtok_r(NULL, ":", &saveptr);
-    tokens->step = dsd_strtok_r(NULL, ":", &saveptr);
-    const char* extra_tok = dsd_strtok_r(NULL, ":", &saveptr);
-
-    if (tokens->len == NULL || tokens->hex == NULL) {
+    char* fields[4] = {spec, NULL, NULL, NULL};
+    size_t count = 1;
+    for (char* p = spec; *p != '\0'; p++) {
+        if (*p != ':') {
+            continue;
+        }
+        if (count == sizeof fields / sizeof fields[0]) {
+            return DSD_STATIC_KS_TOO_MANY_FIELDS;
+        }
+        *p = '\0';
+        fields[count++] = p + 1;
+    }
+    if (count < 2U) {
         return DSD_STATIC_KS_SHAPE;
     }
-    if (extra_tok != NULL) {
-        return DSD_STATIC_KS_TOO_MANY_FIELDS;
+    for (size_t i = 0; i < count; i++) {
+        fields[i] = static_ks_trim(fields[i]);
+        if (fields[i][0] == '\0') {
+            return DSD_STATIC_KS_EMPTY_FIELD;
+        }
     }
-    tokens->len = static_ks_trim(tokens->len);
-    tokens->hex = static_ks_trim(tokens->hex);
-    if (tokens->off != NULL) {
-        tokens->off = static_ks_trim(tokens->off);
-    }
-    if (tokens->step != NULL) {
-        tokens->step = static_ks_trim(tokens->step);
-    }
+    tokens->len = fields[0];
+    tokens->hex = fields[1];
+    tokens->off = fields[2];
+    tokens->step = fields[3];
     return DSD_STATIC_KS_OK;
 }
 
+/* The optional window: an offset, then a step (49 when absent), each taken modulo the length. A step always comes
+   with an offset, since it is the fourth field. */
 static int
 static_ks_window(const static_ks_tokens* tokens, dsd_static_ks_spec* out) {
-    if (tokens->off != NULL && tokens->off[0] != '\0') {
-        out->frame_mode = 1;
-        if (static_ks_decimal_u32(tokens->off, &out->frame_off) != 1) {
-            return DSD_STATIC_KS_OFFSET;
-        }
-        if (tokens->step != NULL && tokens->step[0] != '\0') {
-            if (static_ks_decimal_u32(tokens->step, &out->frame_step) != 1) {
-                return DSD_STATIC_KS_STEP;
-            }
-        } else {
-            out->frame_step = 49U;
-        }
-    } else if (tokens->step != NULL && tokens->step[0] != '\0') {
-        return DSD_STATIC_KS_STEP_NO_OFFSET;
+    if (tokens->off == NULL) {
+        return DSD_STATIC_KS_OK;
     }
-    if (out->frame_mode == 1) {
-        out->frame_off %= out->bit_count;
-        out->frame_step %= out->bit_count;
+    out->frame_mode = 1;
+    if (static_ks_decimal_u32(tokens->off, &out->frame_off) != 1) {
+        return DSD_STATIC_KS_OFFSET;
     }
+    out->frame_step = 49U;
+    if (tokens->step != NULL && static_ks_decimal_u32(tokens->step, &out->frame_step) != 1) {
+        return DSD_STATIC_KS_STEP;
+    }
+    out->frame_off %= out->bit_count;
+    out->frame_step %= out->bit_count;
     return DSD_STATIC_KS_OK;
 }
 
 static int
 static_ks_bytes(const char* hex_tok, dsd_static_ks_spec* out) {
-    if (hex_tok == NULL || hex_tok[0] == '\0') {
-        return DSD_STATIC_KS_MISSING_HEX;
-    }
     if (static_ks_hex_bytes(hex_tok, out->bytes, sizeof out->bytes, &out->byte_count) != 1) {
         return DSD_STATIC_KS_BAD_HEX;
     }
@@ -318,8 +319,17 @@ dsd_static_ks_spec_parse(const char* text, dsd_static_ks_spec* out) {
     if (text == NULL || text[0] == '\0') {
         return DSD_STATIC_KS_EMPTY;
     }
-    char spec[512];
-    (void)DSD_SNPRINTF(spec, sizeof spec, "%s", text);
+    /* Measured on the caller's text, never on a copy: a longer spec is refused, not read as its first 511 bytes. */
+    size_t length = 0;
+    while (length <= DSD_STATIC_KS_MAX_TEXT && text[length] != '\0') {
+        length++;
+    }
+    if (length > DSD_STATIC_KS_MAX_TEXT) {
+        return DSD_STATIC_KS_TOO_LONG;
+    }
+    char spec[DSD_STATIC_KS_MAX_TEXT + 1U];
+    DSD_MEMCPY(spec, text, length);
+    spec[length] = '\0';
     const int reason = static_ks_parse_copy(spec, out);
     DSD_SECURE_ZERO(spec, sizeof spec);
     return reason;

@@ -1383,10 +1383,12 @@ Required columns:
 Notes:
 
 - Header row is ignored (required by importer convention).
-- `keystream_spec` format matches the `-S` option exactly:
+- `keystream_spec` format matches the `-S` option exactly, read by the same parser after the cell is trimmed:
   - `bits` is decimal and must be `1..882`
   - `hex` is packed keystream bytes
   - Optional `offset` and `step` are decimal bit positions for frame-aligned application
+  - A `:` field that is there must hold something (`8::AA:3` and `8:AA:` are refused), and the trimmed cell may be at
+    most 511 characters
 - Duplicate keys are allowed; the last occurrence replaces earlier rows.
 - Maximum rows: `64`.
 

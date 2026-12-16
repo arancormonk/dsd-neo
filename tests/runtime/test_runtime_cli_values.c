@@ -662,6 +662,9 @@ test_vendor_keys_value_pass(void) {
         {{"-S", "49:zz", NULL}, "-S (argument 1): invalid hex bytes for keystream " KEY_S_FMT},
         {{"-S", "883:00", NULL}, "-S (argument 1): length must be decimal 1..882 bits " KEY_S_FMT},
         {{"-S", "49:12", NULL}, "-S (argument 1): hex bytes shorter than requested bit length " KEY_S_FMT},
+        /* every ':' field that is there holds something (B13) */
+        {{"-S", "8::AA:3", NULL}, "-S (argument 1): a ':' field is empty " KEY_S_FMT},
+        {{"-F", "-S", "8:AA:", NULL}, "-S (argument 2): a ':' field is empty " KEY_S_FMT},
         /* attached, alone and at the end of a cluster */
         {{"-5zz", NULL}, "-5 (argument 1): " KEY_EP_MSG},
         {{"-N5SENTINEL", NULL}, "-5 (argument 1): " KEY_EP_MSG},
@@ -707,6 +710,8 @@ test_vendor_keys_value_pass(void) {
         {"-2", 0, "-2: " KEY_16_MSG},
         {"-S", 2, "-S: must be bits:hex[:offset[:step]]"},
         {"-S", 9, "-S: invalid hex bytes for keystream " KEY_S_FMT},
+        {"-S", 12, "-S: a ':' field is empty " KEY_S_FMT},
+        {"-S", 13, "-S: longer than 511 characters " KEY_S_FMT},
     };
 
     for (size_t i = 0; i < sizeof unplaced / sizeof unplaced[0]; i++) {

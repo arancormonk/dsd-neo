@@ -1804,6 +1804,61 @@ test_vertex_import_and_apply(void) {
     return 0;
 }
 
+/* A Vertex file of header plus @p rows into a state holding one mapping: returns the import's result, and 1 in
+   @p kept when the earlier mapping is still the whole map. */
+static int
+vertex_import_over_seed(const char* rows, int* kept) {
+    char path[512];
+    int fd = dsd_test_mkstemp(path, sizeof path, "dsd-neo-test-vertex-seed");
+    dsd_state* state = (dsd_state*)calloc(1, sizeof(*state));
+    if (fd < 0 || state == NULL) {
+        free_test_state(state);
+        *kept = 0;
+        return 99;
+    }
+    (void)dsd_close(fd);
+    FILE* fp = dsd_fopen_private(path, "w");
+    if (fp == NULL) {
+        (void)remove(path);
+        free_test_state(state);
+        *kept = 0;
+        return 99;
+    }
+    DSD_FPRINTF(fp, "key_hex,keystream_spec\n%s", rows);
+    fclose(fp);
+    state->vertex_ks_count = 1;
+    state->vertex_ks_key[0] = 0x77ULL;
+    state->vertex_ks_mod[0] = 8;
+    const int rc = csvVertexKsImport(state, path);
+    *kept = state->vertex_ks_count == 1 && state->vertex_ks_key[0] == 0x77ULL && state->vertex_ks_mod[0] == 8;
+    (void)remove(path);
+    free_test_state(state);
+    return rc;
+}
+
+/* B13: the keystream cell is read by the -S grammar, so a ':' field that is there but empty refuses the row and the
+   file, and the earlier map stays. Before, 8::AA:3 loaded as 8:AA:3. A trimmed cell is read whole. */
+static int
+test_vertex_import_refuses_empty_spec_fields(void) {
+    static const char* const rows[] = {
+        "1,8::AA:3\n", "1,:8:AA\n", "1,8:AA:\n", "1,8:AA::3\n", "1,49:123456789ABC80::3\n", "2,8:AA\n1,8:AA:3: \n"};
+    int failed = 0;
+    for (size_t i = 0; i < sizeof rows / sizeof rows[0]; i++) {
+        int kept = 0;
+        const int rc = vertex_import_over_seed(rows[i], &kept);
+        if (rc != -1 || !kept) {
+            DSD_FPRINTF(stderr, "FAIL: vertex empty spec field row %zu: rc %d, map kept %d\n", i, rc, kept);
+            failed = 1;
+        }
+    }
+    int kept = 1;
+    if (vertex_import_over_seed("1, 8:AA:3 \n", &kept) != 0 || kept) {
+        DSD_FPRINTF(stderr, "FAIL: vertex trimmed spec cell does not load\n");
+        failed = 1;
+    }
+    return failed;
+}
+
 static int
 write_tg_key_csv(char* tmpl, size_t tmpl_size, const char* rows) {
     DSD_SNPRINTF(tmpl, tmpl_size, "%s", "dsd-neo-test-tg-key-XXXXXX");
@@ -3775,6 +3830,9 @@ main(void) {
         return 1;
     }
     if (test_vertex_import_and_apply() != 0) {
+        return 1;
+    }
+    if (test_vertex_import_refuses_empty_spec_fields() != 0) {
         return 1;
     }
     if (test_dmr_tg_key_import_and_lookup() != 0) {
