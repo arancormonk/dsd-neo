@@ -905,6 +905,64 @@ test_retained_decryption_request(void) {
     freeState(&state);
 }
 
+/* A live decryption request's profile reference (issue #1037 B4) is the one reference grammar, or empty for none: one
+   outside it ("-x", an option's name, a space, a '.') is refused as invalid at the queue, whoever built the payload,
+   and changes nothing; a valid one and an empty one apply. */
+static void
+test_decryption_request_profile_ref(void) {
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(dsd_opts));
+    dsd_state* state = (dsd_state*)calloc(1, sizeof(dsd_state));
+    if (!opts || !state) {
+        free(opts);
+        free(state);
+        check(0, "profile ref: out of memory");
+        return;
+    }
+    seed(opts, state);
+    dsd_app_command_session_set_open(1);
+    DSD_SNPRINTF(state->key_profile_ref, sizeof(state->key_profile_ref), "%s", "existing-profile");
+
+    static const struct {
+        const char* ref;
+        int applied;
+    } rows[] = {
+        {"-x", 0}, {"--print-config", 0}, {"a b", 0}, {"a.b", 0}, {"site-A_1", 1}, {"", 1},
+    };
+
+    dsd_app_decryption_payload p = {0};
+    for (size_t i = 0; i < sizeof(rows) / sizeof(rows[0]); i++) {
+        DSD_MEMSET(&p, 0, sizeof(p));
+        p.request_id = 2001U + (uint64_t)i;
+        p.session_generation = dsd_app_command_session_generation();
+        p.fields = DSD_APP_DECRYPTION_MATERIAL;
+        p.source = DSD_APP_KEY_SOURCE_DIRECT;
+        p.key_type = DSD_APP_KEY_TYPE_BASIC;
+        DSD_SNPRINTF(p.value, sizeof(p.value), "%s", "42");
+        DSD_SNPRINTF(p.profile_ref, sizeof(p.profile_ref), "%s", rows[i].ref);
+        char before[sizeof state->key_profile_ref];
+        DSD_MEMCPY(before, state->key_profile_ref, sizeof before);
+        const unsigned long long k_before = state->K;
+        check(dsd_app_command_submit(DSD_APP_CMD_DECRYPTION_APPLY, &p, sizeof(p)) > 0, "profile ref: request queued");
+        dsd_app_drain_cmds(opts, state);
+        dsd_app_decryption_result result = {0};
+        const int got = dsd_app_decryption_result_get(&result) && result.request_id == p.request_id;
+        if (rows[i].applied) {
+            check(got && result.status == DSD_APP_KEY_APPLIED && strcmp(state->key_profile_ref, rows[i].ref) == 0
+                      && state->K == 42U,
+                  "profile ref: a reference in the grammar, or none, applies");
+        } else {
+            check(got && result.status == DSD_APP_KEY_INVALID
+                      && memcmp(state->key_profile_ref, before, sizeof before) == 0 && state->K == k_before,
+                  "profile ref: a reference outside the grammar is refused and changes nothing");
+        }
+    }
+    DSD_SECURE_ZERO(&p, sizeof(p));
+    dsd_app_frontend_runtime_stop();
+    freeState(state);
+    free(state);
+    free(opts);
+}
+
 /* ---- A live key change for the target on air keeps each key type to its family (issue #890) ---- */
 
 /* The class of the fake target on air, and how many keys the fake coordinator installed for it. */
@@ -1326,6 +1384,7 @@ main(void) {
         }
     }
     test_retained_decryption_request();
+    test_decryption_request_profile_ref();
     test_autoload_key_commands();
     test_autoload_decryption_requests();
     test_autoload_key_sets();

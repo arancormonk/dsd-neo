@@ -9907,7 +9907,10 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
     `dsd-neo_crypto`) on the session thread after the bounded read, so a value the decoder would refuse is never
     queued; the decoder still checks it. A refusal travels in the submitter's return code (`API_BAD_KEY` minus the
     `-S` reason) and `dsd_api_command_execute()` words it from the descriptor's key kind and that reason, as the CLI
-    does, with no shared error storage and never the value. `scan_list_set` (issue #697) takes its request id from
+    does, with no shared error storage and never the value. `decryption_apply`'s `profile` is empty or
+    `dsd_key_profile_ref_valid()` (issue #1037 B4), else `API_BAD_PROFILE_REF`, worded from
+    `DSD_KEY_PROFILE_REF_PHRASE`; the decoder's `valid_payload()` (`key_commands.c`) applies the same rule to a request
+    from any frontend. `scan_list_set` (issue #697) takes its request id from
     `dsd_app_scan_list_request_next()` (a client's `request` is refused, since its own ids would collide with the
     terminal's and Qt's) and echoes it as `request`; a full queue refuses it as `queue_full` (no result follows), told
     apart from a closed session's `rejected` by reading the session after the submit, so a session opening in between

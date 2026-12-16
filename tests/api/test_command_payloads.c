@@ -806,6 +806,38 @@ test_keys(void) {
     refused("{\"cmd\":\"decryption_apply\",\"params\":{\"type\":\"m17Aes\"}}");
 }
 
+/* Issue #1037 B4: decryption_apply's "profile" is empty (none) or the one reference grammar; anything else is
+   invalid_params with the field's own message, never the value, and nothing is submitted. A reference longer than the
+   field keeps the generic message, as every string does. */
+static void
+test_decryption_profile_ref(void) {
+    static const char k_msg_ref[] =
+        "profile must be empty, or 1 to 63 letters, digits, '_' or '-', not starting with '-'";
+    static const char* const valid[] = {"site-A_1", "", "a-",
+                                        "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_"};
+    for (size_t i = 0; i < sizeof valid / sizeof valid[0]; i++) {
+        char request[256];
+        DSD_SNPRINTF(request, sizeof request,
+                     "{\"cmd\":\"decryption_apply\",\"params\":{\"source\":0,\"profile\":\"%s\"}}", valid[i]);
+        assert(ok(request));
+        dsd_app_decryption_payload dec = {0};
+        DSD_MEMCPY(&dec, g_last, sizeof dec);
+        assert(g_last_id == DSD_APP_CMD_DECRYPTION_APPLY && strcmp(dec.profile_ref, valid[i]) == 0);
+    }
+    static const char* const bad[] = {"-SENTINEL",    "--print-config",  "SENTINEL ref",
+                                      "SENTINEL.ref", "SENTINEL\\u00e9", "SENTINEL\\t"};
+    for (size_t i = 0; i < sizeof bad / sizeof bad[0]; i++) {
+        char request[256];
+        DSD_SNPRINTF(request, sizeof request,
+                     "{\"cmd\":\"decryption_apply\",\"params\":{\"source\":0,\"profile\":\"%s\"}}", bad[i]);
+        stream_request_refused("decryption_apply", request, "SENTINEL", k_msg_ref);
+    }
+    char request[256];
+    DSD_SNPRINTF(request, sizeof request, "{\"cmd\":\"decryption_apply\",\"params\":{\"profile\":\"%s\"}}",
+                 "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_x");
+    stream_request_refused("decryption_apply", request, NULL, k_msg_generic);
+}
+
 static void
 test_receive(void) {
     assert(ok("{\"cmd\":\"receive_set\",\"params\":{\"kind\":3,\"enabled\":1,\"allow\":\"293/0x370\","
@@ -1061,6 +1093,7 @@ main(void) {
     test_talkgroup_edits();
     test_talkgroup_row_tokens();
     test_keys();
+    test_decryption_profile_ref();
     test_receive();
     test_structured();
     test_scan_avoid_remove();

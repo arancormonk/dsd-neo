@@ -10,6 +10,7 @@
 #include <dsd-neo/platform/atomic_compat.h>
 #include <dsd-neo/platform/threading.h>
 #include <dsd-neo/runtime/exitflag.h>
+#include <dsd-neo/runtime/key_profile_ref.h>
 #include <dsd-neo/runtime/trunk_scan_hooks.h>
 #include <dsd-neo/runtime/trunk_tuning_hooks.h>
 #include <stddef.h>
@@ -120,8 +121,8 @@ valid_payload(const dsd_app_decryption_payload* p) {
         || p->scope > DSD_APP_KEY_SCOPE_TARGET || !payload_text_terminated(p)) {
         return 0;
     }
-    if (strspn(p->profile_ref, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-")
-        != strlen(p->profile_ref)) {
+    /* Empty is none; any other reference is the one grammar (issue #1037 B4), whoever built the payload. */
+    if (p->profile_ref[0] != '\0' && !dsd_key_profile_ref_valid(p->profile_ref)) {
         return 0;
     }
     if ((p->fields & DSD_APP_DECRYPTION_FORCE) && (p->force < 0 || p->force > 255 || (p->force > 1 && p->force < 32))) {

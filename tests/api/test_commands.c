@@ -528,6 +528,35 @@ check_stream_key_refusals_queue_nothing(void) {
     api_session_stop(opts, state);
 }
 
+/* Issue #1037 B4: a decryption request's profile reference outside the reference grammar is invalid_params with a
+   message that names the field, never the value, and nothing reaches the real queue; a valid one is queued. */
+static void
+check_profile_ref_refusals_queue_nothing(void) {
+    const char* const refs[] = {"-SENTINEL", "--print-config", "SENTINEL ref", "SENTINEL.ref"};
+    dsd_opts* opts = NULL;
+    dsd_state* state = NULL;
+    api_session_start(&opts, &state, AUDIO_IN_PULSE, "pulse", 48);
+    for (size_t i = 0; i < sizeof refs / sizeof refs[0]; i++) {
+        char params[256];
+        DSD_SNPRINTF(params, sizeof params, "{\"source\":0,\"profile\":\"%s\"}", refs[i]);
+        dsd_json_node* resp = execute("decryption_apply", params);
+        const char* message = dsd_json_as_str(dsd_json_obj_get(dsd_json_obj_get(resp, "error"), "message"));
+        if (is_ok(resp) || strcmp(error_code(resp), "invalid_params") != 0 || message == NULL
+            || strcmp(message, "profile must be empty, or 1 to 63 letters, digits, '_' or '-', not starting with '-'")
+                   != 0) {
+            DSD_FPRINTF(stderr, "profile %zu: a reference outside the grammar was not refused with its message\n", i);
+            assert(0);
+        }
+        dsd_json_free(resp);
+        assert(dsd_app_drain_cmds(opts, state) == 0);
+    }
+    dsd_json_node* resp = execute("decryption_apply", "{\"source\":0,\"profile\":\"site-A_1\"}");
+    assert(is_ok(resp));
+    dsd_json_free(resp);
+    assert(dsd_app_drain_cmds(opts, state) == 1);
+    api_session_stop(opts, state);
+}
+
 int
 main(void) {
     int ids[MAX_IDS];
@@ -669,6 +698,7 @@ main(void) {
     check_reload_commands();
     check_ep_sample_loads_its_digits();
     check_stream_key_refusals_queue_nothing();
+    check_profile_ref_refusals_queue_nothing();
 
     dsd_json_free(root);
     dsd_json_buf_free(&catalog);

@@ -34,6 +34,7 @@
 #include <dsd-neo/platform/audio.h>
 #include <dsd-neo/runtime/config.h>
 #include <dsd-neo/runtime/input_spec.h>
+#include <dsd-neo/runtime/key_profile_ref.h>
 
 #include <float.h>
 #include <stddef.h>
@@ -48,7 +49,13 @@
 #define API_XSTR(x) API_STR_(x)
 
 /* Status codes the submitters return besides the queue's own (dsd_app_command_submit_status). */
-enum { API_INVALID_PARAMS = -2, API_NO_MEMORY = -3, API_QUEUE_FULL = -4, API_DEVICE_NAME_TOO_LONG = -5 };
+enum {
+    API_INVALID_PARAMS = -2,
+    API_NO_MEMORY = -3,
+    API_QUEUE_FULL = -4,
+    API_DEVICE_NAME_TOO_LONG = -5,
+    API_BAD_PROFILE_REF = -6, /* a decryption request's "profile" outside the reference grammar (issue #1037 B4) */
+};
 
 /* A stream key value its key's grammar refuses: API_BAD_KEY minus the static keystream reason (0 for the other keys),
    so the refusal carries everything its message is built from and nothing is stored between submit and response. A
@@ -948,8 +955,12 @@ submit_decryption(const api_command_desc* d, const dsd_json_node* params, uint64
     (void)d;
     dsd_app_decryption_payload p;
     DSD_MEMSET(&p, 0, sizeof p);
-    int rc = API_INVALID_PARAMS;
-    if (fill_decryption(params, &p) == 0) {
+    int rc = fill_decryption(params, &p) == 0 ? 0 : API_INVALID_PARAMS;
+    /* Empty is none; any other reference is the one grammar, which the decoder applies too (issue #1037 B4). */
+    if (rc == 0 && p.profile_ref[0] != '\0' && !dsd_key_profile_ref_valid(p.profile_ref)) {
+        rc = API_BAD_PROFILE_REF;
+    }
+    if (rc == 0) {
         p.request_id = next_request_id();
         p.session_generation = dsd_app_command_session_generation();
         *request_id = p.request_id;
@@ -1374,6 +1385,8 @@ dsd_api_command_execute(const dsd_json_node* request, dsd_json_buf* out) {
         char message[256];
         bad_key_message(desc, API_BAD_KEY - rc, message, sizeof message);
         dsd_api_response_error(&w, "invalid_params", message);
+    } else if (rc == API_BAD_PROFILE_REF) {
+        dsd_api_response_error(&w, "invalid_params", "profile must be empty, or " DSD_KEY_PROFILE_REF_PHRASE);
     } else if (rc == API_DEVICE_NAME_TOO_LONG) {
         dsd_api_response_error(&w, "invalid_params",
                                "the device name is longer than " API_XSTR(DSD_AUDIO_DEVICE_NAME_MAX) " bytes");
