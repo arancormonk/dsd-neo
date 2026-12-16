@@ -103,7 +103,9 @@ internal object UsbReceiverKind {
     /**
      * Long options whose value is free text, taken whatever it starts with: an API token, an Rdio API key, a profile
      * name, a key profile reference, a target id or the name of a CSV file to read (DMR channels, talkgroup keys, a P25
-     * band plan, source names) may begin with '-', even with another option's name. `k_free_value_options`.
+     * band plan, source names) may begin with '-', even with another option's name. `k_free_value_options`. The
+     * decoder's value check then refuses a key profile reference that starts with '-'; the value is still this
+     * option's, so nothing after it is read as an option.
      */
     private val LONG_FREE_VALUE: Set<String> = setOf(
         "--api-token", "--api-token-file", "--rdio-api-key", "--profile", "--key-profile-ref", "--trunk-scan-hold",

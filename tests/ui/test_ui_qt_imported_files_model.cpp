@@ -76,7 +76,6 @@ extern "C" {
 #include <dsd-neo/engine/trunk_scan.h>
 #include <dsd-neo/runtime/trunk_scan_hooks.h>
 #include <dsd-neo/runtime/trunk_tuning_hooks.h>
-#include "../../src/app_control/snapshot_internal.h"
 #include "backup_archive.h"
 #include "csv_bundle_import.h"
 #include "decoder_host.h"
@@ -3517,6 +3516,185 @@ test_channel_bundle_quoted_options() {
     model.remove(row);
 }
 
+/* Issue #1037 B4: the bundle import judges a channel map's options cells as the loader does. The options column is the
+   one the loader's header rules find (a quoted "options" header is a column it ignores), and each cell there, quoted by
+   a spreadsheet or not, goes through the loader's file visitor on its own text before any companion is looked for. A
+   cell the visitor refuses refuses the import as a format error naming the row and the option, never the value, and
+   no companion is asked for; the cell is never read another way (unquoted, `--key-profile-ref ""site -F""` would be
+   the reference "site" and -F). Cells the loader takes, with companions, still import. */
+/* A service name holding "-K=" before a direct key, a reference and a switch (synthetic values). */
+static const char kNamedKeyCell[] = "--dcc-name \"7=X -K=\" -b 42 --key-profile-ref=site_1 \"-F\"";
+
+static void
+test_channel_bundle_judges_options_cells_as_the_loader() {
+    QTemporaryDir source;
+    TestHost host;
+    dsd_qt::ImportedFilesModel model(&host);
+    expect("write the companion", write_private_file(source.filePath("keys.csv"), "keyid,value\n02,ABCDE\n"));
+    expect("write the group companion",
+           write_private_file(source.filePath("groups.csv"), "TG,Mode,Name\n101,D,Dispatch\n"));
+    const QString header = "channel,frequency_hz,mode,options\n";
+    const QString refusedQuoted = header + "1,464125000,dmr,\"--key-profile-ref \"\"site -F\"\" -K keys.csv\"\n";
+    /* A quoted cell the loader refuses names no companion, never read another way (backup inspection reads it too). */
+    expect("a refused quoted cell names no companion", dsd_qt::csv_companion_references(refusedQuoted).isEmpty());
+    /* A refusal after a file operand was already read still names no companion. */
+    expect("a cell refused after its -K names no companion",
+           dsd_qt::csv_companion_references(header + "1,464125000,dmr,-K keys.csv --key-profile-ref=-x\n").isEmpty());
+    expect("a service name holding -K= names no companion",
+           dsd_qt::csv_companion_references(header + "1,464125000,dmr,--dcc-name \"7=X -K=foo.csv\"\n").isEmpty());
+    expect("only a real file operand is a companion",
+           dsd_qt::csv_companion_references(header + "1,464125000,dmr," + kNamedKeyCell + " -G groups.csv\n")
+               == QStringList{QStringLiteral("groups.csv")});
+    static const char k_ref_reason[] =
+        "row 2: --key-profile-ref: expects 1 to 63 letters, digits, '_' or '-', not starting with '-'";
+
+    const struct {
+        const char* what;
+        QString text;
+        const char* reason; /* nullptr: imported */
+    } cases[] = {
+        /* its row refuses the map before row 3's missing companion is asked for */
+        {"a quoted cell whose reference holds a space", refusedQuoted + "2,464100000,dmr,-K missing.csv\n",
+         k_ref_reason},
+        {"a quoted cell whose reference holds a '.'", header + "1,464125000,dmr,\"--key-profile-ref site.b\"\n",
+         k_ref_reason},
+        {"a quoted cell missing an option's value", header + "1,464125000,dmr,\"--squelch-db\"\n",
+         "row 2: --squelch-db: requires a valid argument"},
+        /* its row refuses the map before row 3's missing companion is asked for */
+        {"an unquoted cell whose reference starts with '-'",
+         header
+             + "1,464125000,dmr,--dcc-name \"7=X -K=\" --key-profile-ref=-x \"-F\"\n2,464100000,dmr,-K missing.csv\n",
+         k_ref_reason},
+        /* an empty file operand is one the loader refuses: no blank companion is asked for */
+        {"an empty file operand", header + "1,464125000,dmr,--dmr-tg-key-csv=\n",
+         "row 2: --dmr-tg-key-csv: invalid value"},
+        /* the loader trims ASCII white space only: a U+00A0 after the reference is part of it, and refuses it before
+           the missing companion is asked for */
+        {"a reference followed by a no-break space",
+         header + "1,464125000,dmr,-K missing.csv --key-profile-ref site" + QChar(0x00A0) + "\n", k_ref_reason},
+        /* both rows are notes in a column the loader ignores: no companion is asked for */
+        {"a quoted header the loader ignores",
+         "channel,frequency_hz,mode,\"options\"\n1,464125000,dmr,\"Call Dispatch\"\n2,464100000,dmr,-K missing.csv\n",
+         nullptr},
+        /* a "-K=" inside a quoted service name is no file operand: the loader needs no companion, none is asked for */
+        {"a service name holding -K=", header + "1,464125000,dmr,--dcc-name \"7=X -K=foo.csv\"\n", nullptr},
+        {"a service name holding -K= before a key, a reference and a switch",
+         header + "1,464125000,dmr," + kNamedKeyCell + "\n", nullptr},
+        {"the same with a companion", header + "1,464125000,dmr," + kNamedKeyCell + " -G groups.csv\n", nullptr},
+        {"a quoted cell with a reference and a companion",
+         header + "1,464125000,dmr,\"--key-profile-ref \"\"site-A_1\"\" -K keys.csv\"\n", nullptr},
+        {"an unquoted cell with a reference and a companion",
+         header + "1,464125000,dmr,--key-profile-ref=site-A_1 -K keys.csv\n", nullptr},
+    };
+
+    int n = 0;
+    for (const auto& c : cases) {
+        const QString name = QStringLiteral("map%1.csv").arg(n++);
+        expect("write the map", write_private_file(source.filePath(name), c.text.toUtf8()));
+        const int before = model.count();
+        const auto result = importAndWait(model, source.filePath(name), name, "chan");
+        const QString detail = result.value("detail").toString();
+        if (c.reason != nullptr) {
+            expect(c.what, !result.value("ok").toBool() && result.value("error") == "format"
+                               && result.value("required").toStringList().isEmpty() && model.count() == before
+                               && detail.startsWith("Channel map file '") && detail.endsWith(QLatin1String(c.reason))
+                               && !detail.contains("site") && !detail.contains("7=X"));
+            continue;
+        }
+        const int row = model.rowForPath(result.value("path").toString());
+        expect(c.what, result.value("ok").toBool() && row >= 0 && result.value("required").toStringList().isEmpty());
+        if (c.text.contains(QLatin1String(kNamedKeyCell))) {
+            /* the rewrite replaces the file operand alone: the name, the key, the reference and the switch stay */
+            const QByteArray stored = read_file(result.value("path").toString());
+            expect("the rest of the cell stays as written",
+                   stored.contains(QByteArray(",") + kNamedKeyCell) && !stored.contains("groups.csv"));
+        }
+        if (row >= 0) {
+            model.remove(row);
+        }
+    }
+    /* A key column's path is the loader's too: a U+00A0 after it names another file, never keys.csv. */
+    const QString spaced =
+        "channel,frequency_hz,mode,keys_hex_csv\n1,464125000,dmr,keys.csv" + QString(QChar(0x00A0)) + "\n";
+    expect("write the spaced map", write_private_file(source.filePath("spaced.csv"), spaced.toUtf8()));
+    const int before = model.count();
+    const auto spacedResult = importAndWait(model, source.filePath("spaced.csv"), "spaced.csv", "chan");
+    expect("a key path followed by a no-break space is not keys.csv",
+           !spacedResult.value("ok").toBool() && model.count() == before);
+
+    /* A file name that begins with U+FEFF is that name to the loader: the companion is that file, never k.csv. */
+    const QString bomName = QString(QChar(0xFEFF)) + QStringLiteral("k.csv");
+    expect("write k.csv", write_private_file(source.filePath("k.csv"), "keyid,value\n02,ABCDE\n"));
+    expect("write the U+FEFF file", write_private_file(source.filePath(bomName), "keyid,value\n03,12345\n"));
+    const QString bomMap = header + "1,464125000,dmr,-K " + bomName + " --key-profile-ref=alpha\n";
+    expect("the U+FEFF name is the companion", dsd_qt::csv_companion_references(bomMap) == QStringList{bomName});
+    expect("write the U+FEFF map", write_private_file(source.filePath("bom.csv"), bomMap.toUtf8()));
+    const auto bomResult = importAndWait(model, source.filePath("bom.csv"), "bom.csv", "chan");
+    const QString stored = bomResult.value("path").toString();
+    const QByteArray storedMap = read_file(stored);
+    const qsizetype at = storedMap.indexOf("-K ");
+    const QByteArray operand = at < 0 ? QByteArray() : storedMap.mid(at + 3).split(' ').value(0);
+    const QString companion = QFileInfo(stored).dir().filePath(QString::fromUtf8(operand));
+    expect("the bundle holds the U+FEFF file, not k.csv",
+           bomResult.value("ok").toBool() && read_file(companion) == "keyid,value\n03,12345\n");
+    const int bomRow = model.rowForPath(stored);
+    if (bomRow >= 0) {
+        model.remove(bomRow);
+    }
+
+    /* An operand is resolved as the decoder resolves it (dsd_path_resolve_relative_to_file()): $DSD_B4_DIR expands to
+       the folder it names, so that folder's keys.csv is the companion, with no question, never a folder literally
+       named "$DSD_B4_DIR" beside the map. */
+    QTemporaryDir elsewhere;
+    expect("write the expanded companion",
+           elsewhere.isValid() && write_private_file(elsewhere.filePath("keys.csv"), "keyid,value\n04,23456\n"));
+    expect("a folder literally named $DSD_B4_DIR", QDir(source.path()).mkpath("$DSD_B4_DIR"));
+    expect("write the literal folder's keys.csv",
+           write_private_file(source.filePath("$DSD_B4_DIR/keys.csv"), "keyid,value\n05,34567\n"));
+    expect("set DSD_B4_DIR",
+           dsd_env_set(DSD_ENV_LAYER_SESSION, "DSD_B4_DIR", elsewhere.path().toUtf8().constData()) == 0);
+    const QString varMap = header + "1,464125000,dmr,\"-K\" $DSD_B4_DIR/keys.csv --key-profile-ref=alpha\n";
+    expect("write the variable map", write_private_file(source.filePath("var.csv"), varMap.toUtf8()));
+    const auto varResult = importAndWait(model, source.filePath("var.csv"), "var.csv", "chan");
+    (void)dsd_env_set(DSD_ENV_LAYER_SESSION, "DSD_B4_DIR", nullptr);
+    const QString varStored = varResult.value("path").toString();
+    const QByteArray varBytes = read_file(varStored);
+    const qsizetype varAt = varBytes.indexOf("\"-K\" ");
+    const QByteArray varOperand = varAt < 0 ? QByteArray() : varBytes.mid(varAt + 5).split(' ').value(0);
+    expect("the expanded folder's keys.csv is the companion, with no question",
+           varResult.value("ok").toBool() && varResult.value("required").toStringList().isEmpty()
+               && read_file(QFileInfo(varStored).dir().filePath(QString::fromUtf8(varOperand)))
+                      == "keyid,value\n04,23456\n");
+    const int varRow = model.rowForPath(varStored);
+    if (varRow >= 0) {
+        model.remove(varRow);
+    }
+
+#if defined(__linux__)
+    /* A file name that is not UTF-8 (a raw 0xE9) cannot be carried through the app's text: the map is refused, naming
+       the row and the option, and nothing is bundled, never the distinct file whose name holds U+FFFD. */
+    const QByteArray rawName = QByteArray("k\xE9.csv");
+    const QByteArray rawPath = QFile::encodeName(source.path()) + "/" + rawName;
+    FILE* raw = dsd_fopen_private(rawPath.constData(), "wb");
+    expect("write the raw-named file", raw != nullptr && fputs("keyid,value\n06,45678\n", raw) >= 0);
+    if (raw != nullptr) {
+        (void)fclose(raw);
+    }
+    expect("write the U+FFFD file",
+           write_private_file(source.filePath(QStringLiteral("k") + QChar(0xFFFD) + QStringLiteral(".csv")),
+                              "keyid,value\n07,56789\n"));
+    const QByteArray rawMap = header.toUtf8() + "1,464125000,dmr,-K " + rawName + "\n";
+    expect("write the raw map", write_private_file(source.filePath("raw.csv"), rawMap));
+    const int beforeRaw = model.count();
+    const auto rawResult = importAndWait(model, source.filePath("raw.csv"), "raw.csv", "chan");
+    expect("a file name that is not UTF-8 refuses the map",
+           !rawResult.value("ok").toBool() && rawResult.value("error") == "format"
+               && rawResult.value("required").toStringList().isEmpty() && model.count() == beforeRaw
+               && rawResult.value("detail").toString().endsWith(
+                   QLatin1String("row 2: -K: the file name is not UTF-8 text")));
+#endif
+}
+
 static void
 test_target_bundle() {
     QTemporaryDir source;
@@ -4817,6 +4995,7 @@ main(int argc, char** argv) {
 #endif
     test_channel_bundle();
     test_channel_bundle_quoted_options();
+    test_channel_bundle_judges_options_cells_as_the_loader();
     test_channel_review_bandwidth();
     test_channel_review_tone_filter();
     test_target_bundle();

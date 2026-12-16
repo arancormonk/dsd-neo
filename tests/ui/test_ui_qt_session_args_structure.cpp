@@ -114,6 +114,14 @@ test_refused_fields(void) {
         {"a static keystream with bad hex among the decode options", "", "", "-fs -S 49:zz",
          SessionArgsField::DecodeFlag,
          "-S (argument 2): invalid hex bytes for keystream (format bits:hex[:offset[:step]])"},
+        /* issue #1037 B4: a key profile reference outside its grammar, named by its place in the field; before, an
+           option after it became the reference */
+        {"a key profile reference that is an option in the app's arguments", "", "-F --key-profile-ref --print-config",
+         "", SessionArgsField::AppExtras,
+         "--key-profile-ref (argument 2): must be 1 to 63 letters, digits, '_' or '-', not starting with '-'"},
+        {"a key profile reference starting with '-' in the source's arguments", "--key-profile-ref=-x", "", "",
+         SessionArgsField::SystemExtras,
+         "--key-profile-ref (argument 1): must be 1 to 63 letters, digits, '_' or '-', not starting with '-'"},
     };
 
     for (const auto& c : cases) {
@@ -292,21 +300,142 @@ test_every_stored_path(void) {
     args = dsd_qt::session_args_build(sys, SessionArgPrefs(), &built);
     expect("a vendor key's value is passed as it is",
            built == SessionArgsError::None && args.value(args.indexOf(QStringLiteral("-5")) + 1) == ep);
+}
 
-    /* Issue #1037 B1: a generated vendor key the decoder would refuse is refused before the start, as the item's,
-       named by its option alone (it has no place in a typed field) and never by its value. */
+/* Issue #1037 B4 (rule Q, T5): an argument a decryption profile generated (its vendor options, its --key-profile-ref)
+   that the decoder's check refuses is the profile's to mend: the build refuses it as ProfileArguments, whose sentence
+   is the profile's own ("Open this decryption profile and save it again."), never the generic one and never the value.
+   The same option typed in an extra-options field keeps its field and its place there. */
+void
+test_profile_arguments_refused(void) {
+    const QString resave = QStringLiteral("Open this decryption profile and save it again.");
+    const QStringList ep{QStringLiteral("-5"), QStringLiteral("0A1B2C3D4E5F6071 8293A4B5C6D7E8F9")};
+
+    const struct {
+        const char* tag;
+        QStringList vendor;
+        QString ref;
+        QString appExtras;
+        QString overrides;
+    } refused[] = {
+        {"a generated EP key of the wrong length",
+         {QStringLiteral("-5"), QStringLiteral("0A1B2C")},
+         QString(),
+         QString(),
+         QString()},
+        {"a generated Kenwood key past 15 bits",
+         {QStringLiteral("-9"), QStringLiteral("99999")},
+         QString(),
+         QString(),
+         QString()},
+        {"a generated reference that is an option", ep, QStringLiteral("--print-config"), QString(), QString()},
+        {"a generated reference starting with '-'", ep, QStringLiteral("-SENTINEL"), QString(), QString()},
+        {"a generated key holding U+0000",
+         {QStringLiteral("-5"), QStringLiteral("0A1B") + QChar(0) + QStringLiteral("SENTINEL")},
+         QString(),
+         QString(),
+         QString()},
+        /* first in the argv: the profile's, before the same option typed in the app's arguments */
+        {"a generated key before the same typed one",
+         {QStringLiteral("-5"), QStringLiteral("0A1B2C")},
+         QString(),
+         QStringLiteral("-5 0A1B2C"),
+         QString()},
+        /* a generated "--" ends the decoder's options there, so a saved system's DMR channels go in before it: the
+           whole run of the profile's arguments moves on by two, and its reference, now an operand, is still its own */
+        {"a generated end of options before the reference",
+         {QStringLiteral("--")},
+         QStringLiteral("site-A_1"),
+         QString(),
+         QStringLiteral("/data/dmr/channels.csv")},
+        /* an option inserted after the profile's arguments (a saved system's DMR channels) leaves them the profile's */
+        {"a generated key whose value ends the options",
+         {QStringLiteral("-5"), QStringLiteral("--")},
+         QString(),
+         QString(),
+         QStringLiteral("/data/dmr/channels.csv")},
+    };
+
+    for (const auto& c : refused) {
+        QVariantMap sys = usb_system();
+        sys.insert(QStringLiteral("decryptionVendorArgs"), c.vendor);
+        if (!c.ref.isEmpty()) {
+            sys.insert(QStringLiteral("decryptionProfileRef"), c.ref);
+        }
+        if (!c.overrides.isEmpty()) {
+            sys.insert(QStringLiteral("dmrChanOverridesPath"), c.overrides);
+        }
+        SessionArgPrefs prefs;
+        prefs.extraArgs = c.appExtras;
+        SessionArgsError built = SessionArgsError::None;
+        SessionArgsFault fault;
+        const QStringList args = dsd_qt::session_args_build(sys, prefs, &built, nullptr, &fault);
+        expect(QStringLiteral("%1: the profile's to mend (%2)").arg(QLatin1String(c.tag), fault.detail),
+               args.isEmpty() && built == SessionArgsError::ProfileArguments && fault.detail.isEmpty()
+                   && dsd_qt::session_args_error_text(built) == resave
+                   && dsd_qt::session_args_error_code(built) == QStringLiteral("encryption"));
+    }
+
+    /* A profile's generated key files are the profile's too (append_profile_args()); the same option a source names
+       itself (its legacy key file) keeps its own sentence. */
+    const QString longPath = QStringLiteral("/data/") + QString(1100, QLatin1Char('a')) + QStringLiteral(".csv");
+    {
+        QVariantMap sys = usb_system();
+        sys.insert(QStringLiteral("keysHexCsvPath"), longPath);
+        SessionArgsError built = SessionArgsError::None;
+        SessionArgsFault fault;
+        const QStringList args = dsd_qt::session_args_build(sys, SessionArgPrefs(), &built, nullptr, &fault);
+        expect(QStringLiteral("a profile's over-long generated key file is the profile's (%1)").arg(fault.detail),
+               args.isEmpty() && built == SessionArgsError::ProfileArguments && fault.detail.isEmpty());
+        sys.remove(QStringLiteral("keysHexCsvPath"));
+        sys.insert(QStringLiteral("keyCsvPath"), longPath);
+        sys.insert(QStringLiteral("keyCsvHex"), true);
+        (void)dsd_qt::session_args_build(sys, SessionArgPrefs(), &built, nullptr, &fault);
+        expect(QStringLiteral("a source's own over-long key file keeps its sentence (%1)").arg(fault.detail),
+               built == SessionArgsError::ExtraStructure && fault.field == SessionArgsField::Item
+                   && fault.detail == QStringLiteral("-K path is too long"));
+    }
+
+    /* Typed by the user, the same options keep their field and their place in it. */
+    QVariantMap sys = usb_system();
+    sys.insert(QStringLiteral("decryptionVendorArgs"), ep);
+    sys.insert(QStringLiteral("decryptionProfileRef"), QStringLiteral("site-A_1"));
+
+    const struct {
+        const char* tag;
+        QString app;
+        QString detail;
+    } typed[] = {
+        {"a typed EP key of the wrong length", QStringLiteral("-5 0A1B2C"),
+         QStringLiteral("-5 (argument 1): must be 32 hex digits (spaces and 0x allowed)")},
+        {"a typed reference that is an option", QStringLiteral("-F --key-profile-ref --print-config"),
+         QStringLiteral(
+             "--key-profile-ref (argument 2): must be 1 to 63 letters, digits, '_' or '-', not starting with '-'")},
+    };
+
+    for (const auto& c : typed) {
+        SessionArgPrefs prefs;
+        prefs.extraArgs = c.app;
+        SessionArgsError built = SessionArgsError::None;
+        SessionArgsFault fault;
+        (void)dsd_qt::session_args_build(sys, prefs, &built, nullptr, &fault);
+        expect(QStringLiteral("%1: the field's (%2)").arg(QLatin1String(c.tag), fault.detail),
+               built == SessionArgsError::ExtraStructure && fault.field == SessionArgsField::AppExtras
+                   && fault.detail == c.detail);
+    }
+    SessionArgsError built = SessionArgsError::None;
+    expect("a sound profile builds",
+           !dsd_qt::session_args_build(sys, SessionArgPrefs(), &built).isEmpty() && built == SessionArgsError::None);
+
+    /* The start's verdict: the encryption category with the profile's sentence, as a profile that cannot be used. */
+    dsd_qt::SessionArgsBuilder builder(nullptr);
+    sys.insert(QStringLiteral("name"), QStringLiteral("County"));
     sys.insert(QStringLiteral("decryptionVendorArgs"), QStringList{QStringLiteral("-5"), QStringLiteral("0A1B2C")});
-    SessionArgsFault fault;
-    args = dsd_qt::session_args_build(sys, SessionArgPrefs(), &built, nullptr, &fault);
-    expect(QStringLiteral("a generated vendor key the decoder refuses (%1)").arg(fault.detail),
-           args.isEmpty() && built == SessionArgsError::ExtraStructure && fault.field == SessionArgsField::Item
-               && fault.detail == QStringLiteral("-5: must be 32 hex digits (spaces and 0x allowed)"));
-    sys.insert(QStringLiteral("decryptionVendorArgs"), QStringList{QStringLiteral("-9"), QStringLiteral("99999")});
-    (void)dsd_qt::session_args_build(sys, SessionArgPrefs(), &built, nullptr, &fault);
-    expect(QStringLiteral("a generated Kenwood key past 15 bits (%1)").arg(fault.detail),
-           built == SessionArgsError::ExtraStructure && fault.field == SessionArgsField::Item
-               && fault.detail == QStringLiteral("-9: must be a whole number from 0 to 32767")
-               && !fault.detail.contains(QLatin1String("99999")));
+    const QVariantMap verdict = builder.build(sys);
+    expect(QStringLiteral("the verdict names the profile (%1)").arg(verdict.value("errorText").toString()),
+           !verdict.value("ok").toBool() && verdict.value("error") == QStringLiteral("encryption")
+               && verdict.value("profileError") == resave && verdict.value("errorText") == resave
+               && verdict.value("category") == QStringLiteral("item") && !verdict.contains(QStringLiteral("field")));
 }
 
 /* What the decoder takes still builds: a negative saved squelch, a free value that reads like an option, files to play
@@ -540,6 +669,7 @@ session_args_structure_tests(void) {
     test_stored_paths();
     test_gates_read_what_the_argv_carries();
     test_every_stored_path();
+    test_profile_arguments_refused();
     test_recording_option_notes();
     test_decode_preset_read_as_the_start_reads_it();
     test_still_taken();

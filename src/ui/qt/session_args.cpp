@@ -91,6 +91,12 @@ struct TypedRuns {
     Run system;
     Run app;
     Run decode;
+    /* Issue #1037 B4: the arguments a decryption profile generated, kept through every later insertion, so a refusal of
+       one is told from the same option typed in a field or named by the source itself: its key files and key-set
+       switches (append_profile_args()), then its vendor options and --key-profile-ref. A direct key in between
+       (append_key_args()) may be the source's own legacy key, so the two runs are apart. */
+    Run profileFiles;
+    Run profile;
 
     /* @p count elements went in at @p at: the runs at or after it move on, one it splits grows. */
     void
@@ -98,6 +104,14 @@ struct TypedRuns {
         shift_run(system, at, count);
         shift_run(app, at, count);
         shift_run(decode, at, count);
+        shift_run(profileFiles, at, count);
+        shift_run(profile, at, count);
+    }
+
+    /* Whether list index @p at is an argument the decryption profile generated. */
+    bool
+    from_profile(qsizetype at) const {
+        return (at >= profileFiles.begin && at < profileFiles.end) || (at >= profile.begin && at < profile.end);
     }
 
     static void
@@ -202,7 +216,7 @@ append_vendor_args(QStringList& args, const QStringList& vendor) {
     }
 }
 
-enum class TypedRunKind { System, App, Decode };
+enum class TypedRunKind { System, App, Decode, ProfileFiles, Profile };
 
 /* Records in @p runs (may be null) that the field @p kind's @p count tokens start at list index @p at. */
 void note_typed_run(TypedRuns* runs, TypedRunKind kind, qsizetype at, qsizetype count);
@@ -1345,6 +1359,7 @@ constexpr SessionArgsErrorText k_error_texts[] = {
     {SessionArgsError::ExtraStructure,
      "The decoder refuses these arguments as written: an option where a value belongs, an unknown option, or a word "
      "that is no option. Correct the extra decoder arguments."},
+    {SessionArgsError::ProfileArguments, kDecryptionProfileResaveText},
 };
 
 constexpr std::size_t k_error_text_count = sizeof k_error_texts / sizeof k_error_texts[0];
@@ -2125,9 +2140,11 @@ note_typed_run(TypedRuns* runs, TypedRunKind kind, qsizetype at, qsizetype count
     if (runs == nullptr) {
         return;
     }
-    TypedRuns::Run& run = kind == TypedRunKind::System ? runs->system
-                          : kind == TypedRunKind::App  ? runs->app
-                                                       : runs->decode;
+    TypedRuns::Run& run = kind == TypedRunKind::System         ? runs->system
+                          : kind == TypedRunKind::App          ? runs->app
+                          : kind == TypedRunKind::ProfileFiles ? runs->profileFiles
+                          : kind == TypedRunKind::Profile      ? runs->profile
+                                                               : runs->decode;
     run.begin = at;
     run.end = at + count;
 }
@@ -2170,13 +2187,13 @@ refusal_by_position(const dsd_cli_argv_check& chk) {
 }
 
 /* Whether the check's sentence gives the option's position as well as its name ("<opt> (argument N): ..."): a number
-   the option does not take, a calculator setting with no --calc-lcn, a vendor key its option does not take (issue
-   #1037 part 2). An option the app generated (a decryption profile's vendor key) has no place in a typed field: its
-   sentence then names the option alone. */
+   the option does not take, a calculator setting with no --calc-lcn, a vendor key its option does not take, a key
+   profile reference outside its grammar (issue #1037 part 2). An option the app generated (a decryption profile's
+   vendor key) has no place in a typed field: its sentence then names the option alone. */
 bool
 refusal_numbers_its_option(const dsd_cli_argv_check& chk) {
     return chk.status == DSD_CLI_ARGV_BAD_NUMBER || chk.status == DSD_CLI_ARGV_CALC_UNPAIRED
-           || chk.status == DSD_CLI_ARGV_BAD_KEY;
+           || chk.status == DSD_CLI_ARGV_BAD_KEY || chk.status == DSD_CLI_ARGV_BAD_REFERENCE;
 }
 
 /* The UTF-8 argv the decoder gets for a list, as the Android service converts it (android/start_argv.cpp): the
@@ -2245,11 +2262,22 @@ decode_flag_hides_what_follows(const QVariantMap& system) {
     return session_args_extra_incomplete(typed_field(system.value(QStringLiteral("decodeFlag")).toString()));
 }
 
+/* A refused argument the decryption profile generated: no field and no sentence of the decoder's in @p fault. */
+SessionArgsError
+profile_refusal(SessionArgsFault* fault) {
+    if (fault != nullptr) {
+        *fault = SessionArgsFault();
+    }
+    return SessionArgsError::ProfileArguments;
+}
+
 /* Issue #1044: why the decoder would refuse the built list @p args (SessionArgsError::ExtraStructure, with the field in
    @p fault), or None. The decode flag that hides what follows first (B8), then the decoder's own structural check
    (dsd_cli_check_argv(), then its value check dsd_cli_check_values(), issue #1037) on the argv the Android service
    would hand it, which every Qt argv reaches as itself: it
-   starts "--frontend none", so the bootstrap's lone-.ini shortcut never applies. */
+   starts "--frontend none", so the bootstrap's lone-.ini shortcut never applies. A refused argument the decryption
+   profile generated is the profile's (ProfileArguments, issue #1037 B4), told by its place before any position is
+   counted inside a field. */
 SessionArgsError
 argv_structure_error(const QStringList& args, const QVariantMap& system, const TypedRuns& runs,
                      SessionArgsFault* fault) {
@@ -2259,6 +2287,9 @@ argv_structure_error(const QStringList& args, const QVariantMap& system, const T
     } else {
         Utf8Argv argv(args);
         int position = 0;
+        if (runs.from_profile(argv.unreadable())) {
+            return profile_refusal(fault);
+        }
         if (argv.unreadable() >= 0) {
             found.field = typed_field_at(runs, argv.unreadable(), &position);
             if (position > 0) {
@@ -2269,6 +2300,9 @@ argv_structure_error(const QStringList& args, const QVariantMap& system, const T
             if (dsd_cli_check_argv(argv.argc(), argv.argv(), &chk) == DSD_CLI_ARGV_OK
                 && dsd_cli_check_values(argv.argc(), argv.argv(), &chk) == DSD_CLI_ARGV_OK) {
                 return SessionArgsError::None;
+            }
+            if (runs.from_profile(static_cast<qsizetype>(chk.index) - 1)) {
+                return profile_refusal(fault);
             }
             found.field = typed_field_at(runs, static_cast<qsizetype>(chk.index) - 1, &position);
             if (refusal_by_position(chk) || refusal_numbers_its_option(chk)) {
@@ -2390,12 +2424,16 @@ build_session_args(const QVariantMap& input, const SessionArgPrefs& prefs, Sessi
     append_squelch_default_args(args, prefs);
     args << QStringLiteral("-o") << QStringLiteral("pulse");
     append_csv_args(args, system);
+    const qsizetype profileFiles = args.size();
     append_profile_args(args, system);
+    note_typed_run(runs, TypedRunKind::ProfileFiles, profileFiles, args.size() - profileFiles);
     append_key_args(args, keyIndex, keyType, keyValue, force);
+    const qsizetype profileArgs = args.size();
     append_vendor_args(args, system.value("decryptionVendorArgs").toStringList());
     if (!system.value("decryptionProfileRef").toString().isEmpty()) {
         args << "--key-profile-ref" << system.value("decryptionProfileRef").toString();
     }
+    note_typed_run(runs, TypedRunKind::Profile, profileArgs, args.size() - profileArgs);
     append_flag_args(args, system, prefs, hangtime, runs);
     radio_settings_append(args, system.value(QStringLiteral("radioSettings")).toMap());
     append_dmr_channels_args(args, system, runs);
@@ -2795,7 +2833,9 @@ SessionArgsBuilder::verdict(SessionArgsError error, const QVariantMap& system, c
     QVariantMap result = validationResult(error, message, session_args_error_owner(error, system, prefs));
     // Why the system's decryption profile cannot serve it, which the profile and not the key fields fixes: the start
     // screen shows it in place of its general encryption sentence.
-    const QString profile = error == SessionArgsError::ProfileProtocol ? session_args_error_text(error) : profileError;
+    const QString profile = error == SessionArgsError::ProfileProtocol || error == SessionArgsError::ProfileArguments
+                                ? session_args_error_text(error)
+                                : profileError;
     if (error != SessionArgsError::None && !profile.isEmpty()) {
         result.insert(QStringLiteral("profileError"), profile);
     }

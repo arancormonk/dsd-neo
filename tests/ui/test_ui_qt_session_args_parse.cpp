@@ -1657,7 +1657,10 @@ test_extras_judged_as_the_parser_reads_them() {
         // A "--" that is a value ends nothing: getopt reads on after it, as the long-option pass does. As -o's value it
         // is no output, so the decoder refuses that line (issue #1037); the app's judgment of the extras stands.
         {"-o -- -7 %1 -o null", Refused, SessionArgsError::CallRecordingOption, false, false, Applied::Folder},
-        {"--key-profile-ref -- -7 %1", Honoured, SessionArgsError::CallRecordingOption, false, false, Applied::Folder},
+        // A free-text long option's value is still "--" and ends nothing: -7 after it applies. A key profile reference
+        // is free in structure too, but "--" is none, so the decoder refuses that line (issue #1037 B4).
+        {"--rdio-api-key -- -7 %1", Honoured, SessionArgsError::CallRecordingOption, false, false, Applied::Folder},
+        {"--key-profile-ref -- -7 %1", Refused, SessionArgsError::CallRecordingOption, false, false, Applied::Folder},
         // One that is no value ends the options: what follows is an operand, which without -r is refused.
         {"-o null -- -7 %1", Refused, SessionArgsError::None, false, false, Applied::Folder},
         {"-o -- -- -7 %1", Refused, SessionArgsError::None, false, false, Applied::Folder},
@@ -1754,7 +1757,7 @@ test_refused_option_after_each_value_option() {
     expect("matrix: every value option was tried", letters >= 30);
     // No short option takes "--" as its value any more: file names and -i/-o refuse a value starting with '-', and the
     // DMR vendor keys, the last that took any text, refuse one they cannot read (issue #1037 B1), so every parse fails
-    // at the value and nothing applies. A long option's free value still does (--key-profile-ref -- -7, above).
+    // at the value and nothing applies. A long option's free value still does (--rdio-api-key -- -7, above).
     expect("matrix: no \"--\" value of a short option lets the option after it apply", honoured == 0);
     expect("matrix: back in the working folder", QDir::setCurrent(was));
 }

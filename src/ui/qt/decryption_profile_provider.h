@@ -5,6 +5,10 @@
 #include <QVariantMap>
 
 namespace dsd_qt {
+/** Why a profile cannot be used until it is saved again: a stored row that did not compile, a stored reference outside
+ * the reference grammar, or an argument it generated that the decoder refuses (issue #1037). */
+inline constexpr char kDecryptionProfileResaveText[] = "Open this decryption profile and save it again.";
+
 /** Private C++ interface. Configuration can contain key material and must never
  * be returned through an invokable, a model role, diagnostics or a snapshot. */
 class DecryptionProfileProvider {

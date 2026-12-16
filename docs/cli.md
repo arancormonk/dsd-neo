@@ -118,6 +118,11 @@ it refuses ends with exit code 1 and a message that names the option or the argu
   names the option and its position, never the value (`-9 (argument 2): must be a whole number from 0 to 32767`;
   `-S (argument 1): invalid hex bytes for keystream (format bits:hex[:offset[:step]])`), and a key loaded before the
   refused line stays as it was: `-9 12345 -9 zz` loads neither.
+- `--key-profile-ref` is checked the same way, every occurrence, either form: its value is 1 to 63 letters, digits,
+  `_` or `-` and does not start with `-`. An option after it is still its value, so `--key-profile-ref --print-config`
+  prints no config: it is refused before anything runs
+  (`--key-profile-ref (argument 1): must be 1 to 63 letters, digits, '_' or '-', not starting with '-'`), as are
+  `--key-profile-ref=-x` and an empty one.
 - Every other value (another number, a choice, another key, another long option's empty value) is refused by its own
   option, in the order the parser reads it, and some are judged only on their last occurrence.
 - Numbers are read and written with a `.` whatever the system's locale, and in round-to-nearest: the options, the
@@ -131,7 +136,7 @@ it refuses ends with exit code 1 and a message that names the option or the argu
 - These options take any next argument, an option's name included, since their value is a name, a secret or a path
   you pick: `--api-token`, `--api-token-file`, `--rdio-api-key`, `--profile`, `--key-profile-ref`,
   `--trunk-scan-hold`, `--dmr-chan-overrides`, `--dmr-tg-key-csv`, `--p25-bandplan`, `--src-csv`. An empty
-  `--profile ""` is refused: a profile needs a name. The paths among them follow the file rule above. A token or key
+  `--profile ""` is refused: a profile needs a name, and a `--key-profile-ref` that is no reference (above). The paths among them follow the file rule above. A token or key
   is never printed in a message; a `--profile` name only when it is printable ASCII and does not start with `-`; a
   `--trunk-scan-hold` id never as given, only as the matching target's CSV id when that is printable.
 - A value goes after `=` only for the options that take that form, among them `--squelch=-60`, `--api-token=...`,
@@ -4185,8 +4190,9 @@ line is read").
   from M17 signature-verification keys. The generic `-H` grammar remains unchanged.
 - `--no-decryption-keys` explicitly installs an empty set, including in supported scan-row options.
 - `--dmr-tg-key-clear` explicitly clears group-to-key selection overrides. Scoped rows restore their baseline on exit.
-- `--key-profile-ref <opaque-id>` attaches a nonsecret frontend profile revision (1–63 letters, digits, `_` or `-`)
-  to the installed key set. It does not supply key material.
+- `--key-profile-ref <opaque-id>` attaches a nonsecret frontend profile revision (1–63 letters, digits, `_` or `-`,
+  not starting with `-`) to the installed key set. It does not supply key material. Any other value is refused
+  before anything runs, the option named by its position and never the value.
 - Import keys CSV (decimal): `-k <file>`
 - Import keys CSV (hex): `-K <file>`
 - A runtime key import or clear (Keys menu, `IMPORT_KEYS_*` commands) edits the global keys even while a keyed

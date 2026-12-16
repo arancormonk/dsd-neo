@@ -2148,8 +2148,8 @@ test_every_error_has_text() {
             g_failures++;
         }
     }
-    expect("the last error value is an argv the decoder's structural check refuses (issue #1044)",
-           dsd_qt::SessionArgsErrorLast == SessionArgsError::ExtraStructure);
+    expect("the last error value is a profile argument the decoder refuses (issue #1037)",
+           dsd_qt::SessionArgsErrorLast == SessionArgsError::ProfileArguments);
     expect("a value past the last one has no text",
            dsd_qt::session_args_error_text(static_cast<SessionArgsError>(last + 1)).isEmpty());
 }

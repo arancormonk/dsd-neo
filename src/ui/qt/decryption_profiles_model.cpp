@@ -36,6 +36,7 @@
 #include <dsd-neo/core/keyring.h>
 #include <dsd-neo/core/safe_api.h>
 #include <dsd-neo/crypto/vendor_key_grammar.h>
+#include <dsd-neo/runtime/key_profile_ref.h>
 #include <dsd-neo/runtime/log.h>
 #include <iterator>
 
@@ -152,6 +153,22 @@ hasCompiled(const QVariantMap& row) {
     return row.value("compiled").typeId() == QMetaType::QVariantMap;
 }
 
+/* Issue #1037 B4: whether @p reference is a key profile reference (dsd_key_profile_ref_valid()), judged on all of its
+   UTF-8 bytes: a U+0000 inside it is refused, never read as the end of the text C would see (S14). */
+bool
+validReference(const QString& reference) {
+    const QByteArray bytes = reference.toUtf8();
+    return !bytes.contains('\0') && dsd_key_profile_ref_valid(bytes.constData()) != 0;
+}
+
+/* A compiled row the decoder may be given (rule Q, T4): its runtime reference and its compiled reference are both
+   references. A row that fails is kept as stored, definition and reference, until a user save gives it a fresh one. */
+bool
+usableCompiled(const QVariantMap& row) {
+    return hasCompiled(row) && validReference(row.value("runtimeRef").toString())
+           && validReference(row.value("compiled").toMap().value("decryptionProfileRef").toString());
+}
+
 void
 removeFiles(const QStringList& paths) {
     for (const auto& path : paths) {
@@ -183,7 +200,9 @@ DecryptionProfilesModel::DecryptionProfilesModel(QObject* parent) : QAbstractLis
    persisted together; if that fails their files are removed and they stay uncompiled, to be tried again on the next
    load. A row that cannot compile stays as stored, and configuration() asks for it to be saved again. Both failures
    are logged by profile reference and reason, never material. A row that already has a compiled form is kept as
-   stored. An attached key CSV that several rows name is read once per format. */
+   stored, even one whose references are not references (issue #1037 B4): configuration() refuses it, and only a user
+   save replaces them. A row stored without a runtime reference gets a fresh one; one stored with a reference that is
+   no reference ("" included) is not compiled. An attached key CSV that several rows name is read once per format. */
 void
 DecryptionProfilesModel::compileLoadedRows() {
     auto next = m_rows;
@@ -195,12 +214,15 @@ DecryptionProfilesModel::compileLoadedRows() {
             continue;
         }
         auto candidate = row;
-        if (candidate.value("runtimeRef").toString().isEmpty()) {
+        /* Only a row stored without one gets a fresh reference; a supplied one, "" included, is judged as stored. */
+        if (!candidate.contains("runtimeRef")) {
             candidate.insert("runtimeRef", uuid());
         }
-        QString error;
+        /* A stored reference that is no reference is never compiled: only a user save replaces it. */
+        QString error =
+            validReference(candidate.value("runtimeRef").toString()) ? QString() : tr("Invalid profile reference.");
         QStringList files;
-        if (compile(candidate, &error, &files, &admissions)) {
+        if (error.isEmpty() && compile(candidate, &error, &files, &admissions)) {
             row = std::move(candidate);
             staged << files;
             compiled = true;
@@ -1226,9 +1248,9 @@ DecryptionProfilesModel::configuration(const QString& uid, QString* error) const
         }
         return {};
     }
-    if (!hasCompiled(m_rows[row])) {
+    if (!usableCompiled(m_rows[row])) {
         if (error) {
-            *error = tr("Open this decryption profile and save it again.");
+            *error = tr(kDecryptionProfileResaveText);
         }
         return {};
     }

@@ -1004,6 +1004,128 @@ check_tetra_dmo_options(void) {
     DSD_SECURE_ZERO(&parsed, sizeof(parsed));
 }
 
+/* Issue #1037 B4: a row's --key-profile-ref is the one reference grammar (1 to 63 letters, digits, '_' or '-', not
+   starting with '-'), either form; the refusal is value-free. The file visitor (which the target-file inspector and the
+   bundle import walk a cell with) refuses the same values, so no reader of a cell takes one its loader refuses. */
+#define SCAN_REF_63   "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_"
+#define SCAN_REF_HINT "--key-profile-ref: expects 1 to 63 letters, digits, '_' or '-', not starting with '-'"
+
+static void
+check_key_profile_ref_grammar(void) {
+    static const struct {
+        const char* text;
+        const char* ref;    /* the reference kept; NULL when refused */
+        const char* reason; /* the refusal, when refused */
+    } rows[] = {
+        {"--key-profile-ref site-A_1", "site-A_1", NULL},
+        {"--key-profile-ref=site-A_1", "site-A_1", NULL},
+        {"--key-profile-ref 'a-'", "a-", NULL},
+        {"--key-profile-ref " SCAN_REF_63, SCAN_REF_63, NULL},
+        {"--key-profile-ref=-SENTINEL", NULL, SCAN_REF_HINT},
+        {"--key-profile-ref=--print-config", NULL, SCAN_REF_HINT},
+        {"--key-profile-ref '-SENTINEL'", NULL, "--key-profile-ref: requires a valid argument"},
+        {"--key-profile-ref 'SENTINEL ref'", NULL, SCAN_REF_HINT},
+        {"--key-profile-ref=SENTINEL.ref", NULL, SCAN_REF_HINT},
+        {"--key-profile-ref=", NULL, SCAN_REF_HINT},
+        {"--key-profile-ref " SCAN_REF_63 "x", NULL, SCAN_REF_HINT},
+    };
+
+    for (size_t i = 0; i < sizeof(rows) / sizeof(rows[0]); i++) {
+        dsd_scan_options parsed = {0};
+        char error[192] = {0};
+        const int rc = dsd_scan_options_parse(rows[i].text, DSD_SCAN_MODE_DMR, 1, &parsed, error, sizeof(error));
+        const int ok = rows[i].ref != NULL
+                           ? rc == 0 && strcmp(parsed.values.key_profile_ref, rows[i].ref) == 0
+                           : rc < 0 && parsed.values.key_profile_ref[0] == '\0' && strcmp(error, rows[i].reason) == 0;
+        size_t visited = 0;
+        const int visit = dsd_scan_options_visit_files(rows[i].text, &visited, count_file_spans);
+        if (!ok || strstr(error, "SENTINEL") != NULL || visit != (rows[i].ref != NULL ? 0 : -1)) {
+            DSD_FPRINTF(stderr, "ref row '%s': rc %d visit %d ref '%s' error '%s'\n", rows[i].text, rc, visit,
+                        parsed.values.key_profile_ref, error);
+            assert(0);
+        }
+        DSD_SECURE_ZERO(&parsed, sizeof(parsed));
+    }
+    /* A spreadsheet-quoted cell is read the same way. */
+    const char* cell = "\"--dcc-name \"\"7=St Mary's\"\" --key-profile-ref=-SENTINEL\"";
+    const size_t length = strlen(cell);
+    size_t visited = 0;
+    assert(dsd_scan_options_visit_cell_files(cell, cell + 1, length - 2, &visited, count_file_spans, NULL) == -1);
+    const char* good = "\"--dcc-name \"\"7=St Mary's\"\" --key-profile-ref=site-A_1\"";
+    assert(dsd_scan_options_visit_cell_files(good, good + 1, strlen(good) - 2, &visited, count_file_spans, NULL) == 0);
+
+    /* Which quoting a cell is read by does not depend on the reference grammar: a target cell that its legacy reading
+       has always taken (a service name, a key, a reference that was taken before) keeps that reading, and a reference
+       the grammar refuses then refuses the row. Read as spreadsheet quoting instead, the whole cell would become one
+       service name holding the key. A valid reference reads as before. */
+    {
+        const char* legacy = "--dcc-name \"\"7=A -b 42 --key-profile-ref=-SENTINEL\"\"";
+        dsd_scan_options parsed_cell = {0};
+        char why[192] = {0};
+        assert(dsd_scan_options_cell_csv_quoted(legacy, legacy, strlen(legacy)) == 0);
+        assert(dsd_scan_options_parse_cell(legacy, legacy, strlen(legacy), DSD_SCAN_MODE_DMR, 1, &parsed_cell, why,
+                                           sizeof(why))
+               < 0);
+        assert(strcmp(why, SCAN_REF_HINT) == 0 && parsed_cell.values.present == 0U && parsed_cell.bp == 0U
+               && parsed_cell.values.receive.names.count == 0U);
+        const char* control = "--dcc-name \"\"7=A -b 42 --key-profile-ref=site-A_1\"\"";
+        assert(dsd_scan_options_parse_cell(control, control, strlen(control), DSD_SCAN_MODE_DMR, 1, &parsed_cell, why,
+                                           sizeof(why))
+               == 0);
+        assert(parsed_cell.bp == 42U && (parsed_cell.values.present & DSD_SCAN_OPT_BP) != 0U
+               && strcmp(parsed_cell.values.key_profile_ref, "site-A_1") == 0
+               && parsed_cell.values.receive.names.count == 1U
+               && strcmp(parsed_cell.values.receive.names.rules[0].name, "A") == 0);
+        DSD_SECURE_ZERO(&parsed_cell, sizeof(parsed_cell));
+    }
+
+    /* The visitor says why, in the parser's words for the first option it refuses, never the value; "" when it takes
+       the cell. Quoted cells and legacy ones alike. */
+    static const struct {
+        const char* cell;
+        const char* why;
+    } reasons[] = {
+        {"\"--key-profile-ref SENTINEL.b\"", SCAN_REF_HINT},
+        {"\"--squelch-db\"", "--squelch-db: requires a valid argument"},
+        {"--dcc-name \"7=X -K=\" --key-profile-ref=-SENTINEL \"-F\"", SCAN_REF_HINT},
+        {"--strict-crc=SENTINEL", "--strict-crc: takes no argument"},
+        {"-K keys.csv SENTINEL", "options: unsupported switch or positional argument"},
+        {"--strict-crc \"7=SENTINEL", "options: invalid quoting or oversized argument"},
+        {"--key-profile-ref=site-A_1 -K keys.csv", ""},
+        {"\"--key-profile-ref \"\"site-A_1\"\" -K keys.csv\"", ""},
+        /* a file operand its setter refuses (option_set_path(): empty, longer than it holds) is refused here, before
+           the callback hears of it */
+        {"--dmr-tg-key-csv=", "--dmr-tg-key-csv: invalid value"},
+        {"-K ''", "-K: invalid value"},
+        {"\"-G \"\"\"\"\"", "-G: invalid value"},
+        {"-G {long}", "-G: invalid value"},
+        {"-G {fits}", ""},
+    };
+
+    /* -G holds DSD_SCAN_OPTIONS_GROUP_PATH_MAX bytes with its NUL */
+    char long_group[DSD_SCAN_OPTIONS_GROUP_PATH_MAX + 8];
+    char fits_group[DSD_SCAN_OPTIONS_GROUP_PATH_MAX + 8];
+    DSD_SNPRINTF(long_group, sizeof(long_group), "-G %0*d", DSD_SCAN_OPTIONS_GROUP_PATH_MAX, 0);
+    DSD_SNPRINTF(fits_group, sizeof(fits_group), "-G %0*d", DSD_SCAN_OPTIONS_GROUP_PATH_MAX - 1, 0);
+
+    for (size_t i = 0; i < sizeof(reasons) / sizeof(reasons[0]); i++) {
+        const char* text = strcmp(reasons[i].cell, "-G {long}") == 0   ? long_group
+                           : strcmp(reasons[i].cell, "-G {fits}") == 0 ? fits_group
+                                                                       : reasons[i].cell;
+        const size_t n = strlen(text);
+        const int wrapped = n >= 2 && text[0] == '"' && text[n - 1] == '"';
+        char why[192] = "stale";
+        visited = 0;
+        const int rc = dsd_scan_options_visit_cell_files_reason(text, wrapped ? text + 1 : NULL, wrapped ? n - 2 : 0,
+                                                                &visited, count_file_spans, NULL, why, sizeof(why));
+        if (rc != (reasons[i].why[0] ? -1 : 0) || strcmp(why, reasons[i].why) != 0 || strstr(why, "SENTINEL")
+            || (strstr(reasons[i].why, "invalid value") != NULL && visited != 0)) {
+            DSD_FPRINTF(stderr, "visitor reason '%s': rc %d '%s', want '%s'\n", text, rc, why, reasons[i].why);
+            assert(0);
+        }
+    }
+}
+
 /* Issue #890 key matrix (dsd_scan_mode_key_capability()), switch by switch and class by class: dPMR takes its scoped
    15-bit -R scrambler key and what a legacy NXDN-scrambler system carries with it (-4, --no-force-key, a profile
    reference, --no-decryption-keys) and nothing else; M17 takes no key setting (the session's keys apply); YSF, D-STAR
@@ -1113,6 +1235,7 @@ int
 main(void) {
     check_tetra_dmo_options();
     check_key_matrix_options();
+    check_key_profile_ref_grammar();
     check_recording_switches_refused();
     check_tone_options();
     check_tone_summary();

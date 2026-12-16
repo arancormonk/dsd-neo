@@ -63,6 +63,10 @@ void dsd_cli_format_bad_number(const dsd_cli_argv_check* chk, char* out, size_t 
  * "<opt> (argument N): <reason> (format bits:hex[:offset[:step]])". Never the value (argv_values.c). */
 void dsd_cli_format_bad_key(const dsd_cli_argv_check* chk, char* out, size_t out_size);
 
+/** The message for a DSD_CLI_ARGV_BAD_REFERENCE refusal: "<opt> (argument N): must be " DSD_KEY_PROFILE_REF_PHRASE, the
+ * position left out when @p chk->index is 0. Never the value (argv_values.c). */
+void dsd_cli_format_bad_reference(const dsd_cli_argv_check* chk, char* out, size_t out_size);
+
 /** -2, the TYT Basic Privacy key (tyt_bp_install.c): @p text is parsed first, so a value -2 does not take changes
  * nothing and prints nothing (the caller refuses it). Then, in this order, the talkgroup autoload hands its key back
  * (the working key is the CLI's from now on), H takes the key, tyt_bp arms it and the notice says so (redacted unless

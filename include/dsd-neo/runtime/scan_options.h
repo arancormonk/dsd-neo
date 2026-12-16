@@ -177,6 +177,12 @@ int dsd_scan_options_parse_cell(const char* legacy, const char* content, size_t 
  * into @p legacy. */
 int dsd_scan_options_visit_cell_files(const char* legacy, const char* content, size_t length, void* context,
                                       dsd_scan_option_file_cb callback, int* csv_quoted);
+/** dsd_scan_options_visit_cell_files() that says why it refuses the cell's own text (issue #1037 B4): @p error (when
+ * not NULL) gets the parser's words for the first option it refuses, "<option>: <reason>" as dsd_scan_options_parse()
+ * says it, never a value; "" when it takes the cell or a callback refused. */
+int dsd_scan_options_visit_cell_files_reason(const char* legacy, const char* content, size_t length, void* context,
+                                             dsd_scan_option_file_cb callback, int* csv_quoted, char* error,
+                                             size_t error_size);
 
 /** Whether a row's options cell lost the rest of a tone list to a comma (issue #527). The CSV splitters end a cell at
  * every unquoted comma, so `--tone-allow 100.0,67.0` reaches dsd_scan_options_parse() as `--tone-allow 100.0` and

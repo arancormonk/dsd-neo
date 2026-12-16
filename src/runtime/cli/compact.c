@@ -295,7 +295,8 @@ static const char* const k_skip_prefix[] = {
 int
 dsd_cli_option_takes_free_value(const char* arg) {
     /* Their value is a name, a secret or a path the user picks, documented as taken whatever it starts with: the
-       structural check (dsd_cli_check_argv()) lets an option stand as their value (issue #1037). */
+       structural check (dsd_cli_check_argv()) lets an option stand as their value (issue #1037), so nothing after
+       it reads anew. The value pass then refuses a --key-profile-ref that is no reference (issue #1037 B4). */
     static const char* const k_free_value_options[] = {
         "--api-token",       "--api-token-file",     "--rdio-api-key",   "--profile",      "--key-profile-ref",
         "--trunk-scan-hold", "--dmr-chan-overrides", "--dmr-tg-key-csv", "--p25-bandplan", "--src-csv",

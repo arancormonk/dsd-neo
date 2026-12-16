@@ -1525,11 +1525,28 @@ accepts `--dmr-tg-key-csv <file>` or `--dmr-tg-key-clear` for DMR rows. Map file
 resolved relative to the containing CSV, validated before installation, and restored
 with the target's key/force scope on exit. An explicit clear differs from inheritance.
 `--no-decryption-keys` selects an empty key set and rejects simultaneous key material.
-`--key-profile-ref <opaque-id>` carries an optional nonsecret profile revision.
+`--key-profile-ref <opaque-id>` carries an optional nonsecret profile revision: 1 to 63 letters, digits, `_` or `-`,
+not starting with `-`, written `--key-profile-ref id` or `--key-profile-ref=id`. Any other value refuses the row
+(`--key-profile-ref: expects 1 to 63 letters, digits, '_' or '-', not starting with '-'`), and the trunk-scan target
+check and the imports refuse it too; the value is never shown. A Qt or Android channel-map import checks every
+`options` cell with the loader's option reader before it looks for any companion file, in the columns the loader
+reads and with the white space the loader trims (ASCII only): a cell that reader refuses (an unknown option, a
+missing value, a reference that is no reference) refuses the import, naming the row and the option
+(`Channel map file 'map.csv' row 2: --key-profile-ref: expects ...`). A map the loader refuses for other row reasons
+(an option its mode does not take, a duplicate option, key material from two sources) may first ask for its companion
+files, and is then refused by the import's final check of the whole map.
 
 Qt and Android channel-map imports copy referenced `keys_hex_csv`, `keys_dec_csv` and
 `-k`/`-K`/`-G`/`--dmr-tg-key-csv` option files into a private bundle and rewrite their
-paths. Target CSV imports also copy channel maps (including their nested companions)
+paths. An option file is one the loader reads as that option's value: text inside another option's value, such as a
+service name holding `-K=`, is none, and the rest of the cell is kept exactly as written. The import looks for it where
+the decoder would open it: `~` and `$NAME` expanded and a relative name read from the map's own folder. A map whose
+option file name is not UTF-8 text cannot be imported into the app (`Channel map file 'map.csv' row 2: -K: the file
+name is not UTF-8 text`); the decoder still reads it from the command line. Known limits of this lookup: a `$NAME`
+whose value holds another `$NAME` is expanded once, where the decoder expands it again; on Windows a file name outside
+the active code page may not be found; a channel map nested in a target list is not checked for non-UTF-8 file names;
+and non-UTF-8 bytes elsewhere in a rewritten options cell are replaced. Pick the companion by hand when the sheet
+offers it. Target CSV imports also copy channel maps (including their nested companions)
 and P25 band plans. On the desktop a reference is read beside the picked file (or
 wherever its path points); an Android document has no folder to look in, so the
 sheet below asks for it. A CSV picked in DSD-neo's own file browser on Android

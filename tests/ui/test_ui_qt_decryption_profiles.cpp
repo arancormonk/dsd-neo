@@ -1381,6 +1381,137 @@ test_profile_refusal_reaches_start(dsd_qt::DecryptionProfilesModel& profiles, ds
     check(builder.build(direct).value("errorText").toString() == "Enter a basic key from 0 to 255.");
 }
 
+/* Issue #1037 B4 (rule Q, T4, S14): a stored row whose runtime reference or compiled reference is no reference
+   (1 to 63 letters, digits, '_' or '-', not starting with '-') is not usable: configuration() asks for the profile to
+   be saved again, whatever persistence does, and the stored row keeps its definition and that reference until a user
+   save gives it a fresh one. A definition-only row with such a reference is not compiled; one with none gets a fresh
+   reference. A U+0000 inside a reference is judged on the whole text, never on the part before it. A start of a
+   system that uses such a row shows the profile's sentence. */
+static QJsonObject
+withRef(QJsonObject row, const QString& runtimeRef, const QString& compiledRef) {
+    row.insert("runtimeRef", runtimeRef);
+    QJsonObject compiled = row.value("compiled").toObject();
+    compiled.insert("decryptionProfileRef", compiledRef);
+    row.insert("compiled", compiled);
+    return row;
+}
+
+static void
+test_stored_references_outside_the_grammar(dsd_qt::SavedSystemsModel& systems) {
+    seedStore({});
+    QJsonObject none;
+    {
+        dsd_qt::DecryptionProfilesModel model;
+        check(model.saveProfile({{"uid", "ref-template"}, {"label", "Template"}, {"protocol", "p25"}, {"mode", "none"}})
+                  .value("ok")
+                  .toBool());
+        none = storedRow("ref-template");
+    }
+    const QString good = none.value("runtimeRef").toString();
+    check(!good.isEmpty() && none.value("compiled").toObject().value("decryptionProfileRef").toString() == good);
+    const QString nul = QStringLiteral("ab") + QChar(0) + QStringLiteral("-x");
+    const auto named = [&none](const char* uid) {
+        QJsonObject row = none;
+        row.insert("uid", uid);
+        row.insert("label", uid);
+        return row;
+    };
+    QJsonObject definitionBad = named("def-bad");
+    definitionBad.remove("compiled");
+    definitionBad.insert("runtimeRef", "-SENTINEL");
+    QJsonObject definitionNul = named("def-nul");
+    definitionNul.remove("compiled");
+    definitionNul.insert("runtimeRef", nul);
+    QJsonObject definitionEmpty = named("def-empty"); /* supplied, and empty: no reference */
+    definitionEmpty.remove("compiled");
+    definitionEmpty.insert("runtimeRef", "");
+    QJsonObject definitionAbsent = named("def-absent");
+    definitionAbsent.remove("compiled");
+    definitionAbsent.remove("runtimeRef");
+    const QJsonArray rows{named("ref-ok"),
+                          withRef(named("ref-runtime"), "-SENTINEL", good),
+                          withRef(named("ref-compiled"), good, "--print-config"),
+                          withRef(named("ref-empty"), good, ""),
+                          withRef(named("ref-nul"), nul, nul),
+                          withRef(named("ref-long"), good, QString(64, QLatin1Char('a'))),
+                          definitionBad,
+                          definitionNul,
+                          definitionEmpty,
+                          definitionAbsent};
+    seedStore(rows);
+    static const char* const refused[] = {"ref-runtime", "ref-compiled", "ref-empty", "ref-nul",
+                                          "ref-long",    "def-bad",      "def-nul",   "def-empty"};
+    QByteArray afterLoad;
+    for (int construction = 0; construction < 2; ++construction) {
+        dsd_qt::DecryptionProfilesModel loaded;
+        check(loaded.count() == rows.size());
+        QString error;
+        check(!loaded.configuration("ref-ok", &error).isEmpty() && error.isEmpty());
+        const QString fresh = loaded.configuration("def-absent", &error).value("decryptionProfileRef").toString();
+        check(error.isEmpty() && !fresh.isEmpty() && fresh != good
+              && storedRow("def-absent").value("runtimeRef") == fresh);
+        for (const char* uid : refused) {
+            check(loaded.configuration(uid, &error).isEmpty() && error == kResaveError);
+            /* the stored row keeps its definition and its reference as written */
+            QJsonObject want;
+            for (const auto& value : rows) {
+                if (value.toObject().value("uid").toString() == QLatin1String(uid)) {
+                    want = value.toObject();
+                }
+            }
+            check(storedRow(uid) == want);
+        }
+        if (construction == 0) {
+            afterLoad = storeBytes();
+        } else {
+            check(storeBytes() == afterLoad); /* nothing compiled again, nothing rewritten */
+        }
+    }
+
+    /* A start of a system that uses one says the profile's sentence, not the decoder's. */
+    dsd_qt::DecryptionProfilesModel loaded;
+    const QVariantMap system{{"uid", "00000000-0000-4000-8000-0000000b4a11"},
+                             {"name", "Referenced"},
+                             {"sourceType", "rtltcp"},
+                             {"host", "127.0.0.1"},
+                             {"port", 1234},
+                             {"freqMhz", "851.5"},
+                             {"decodeFlag", "-ft"},
+                             {"decryptionProfileUid", "def-bad"}};
+    dsd_qt::SessionArgsBuilder builder(nullptr);
+    builder.setSavedSystems(&systems);
+    builder.setDecryptionProfiles(&loaded);
+    const QVariantMap built = builder.build(system);
+    check(!built.value("ok").toBool() && built.value("error").toString() == "encryption"
+          && built.value("profileError").toString() == kResaveError);
+    check(!QJsonDocument::fromVariant(built).toJson().contains("SENTINEL"));
+
+    /* A user save issues a fresh reference, and the row is usable again. */
+    check(loaded.saveProfile({{"uid", "ref-runtime"}, {"label", "Saved again"}}).value("ok").toBool());
+    QString error;
+    const QString saved = loaded.configuration("ref-runtime", &error).value("decryptionProfileRef").toString();
+    check(error.isEmpty() && !saved.isEmpty() && saved != "-SENTINEL"
+          && storedRow("ref-runtime").value("runtimeRef").toString() == saved);
+    check(loaded.saveProfile({{"uid", "def-nul"}, {"label", "Saved again"}}).value("ok").toBool());
+    check(!loaded.configuration("def-nul", &error).isEmpty() && error.isEmpty());
+
+    /* The refusal does not depend on persistence: a load that cannot persist what it compiled still refuses. */
+    seedStore(QJsonArray{withRef(named("ref-runtime"), "-SENTINEL", good), definitionAbsent});
+    const QString directory = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
+    const auto permissions = QFile::permissions(directory);
+    check(QFile::setPermissions(directory, QFile::ReadOwner | QFile::ExeOwner));
+    const QString probe = directory + "/write-probe";
+    if (writePrivate(probe, QByteArray())) {
+        check(QFile::remove(probe) && QFile::setPermissions(directory, permissions));
+        std::fputs("SKIP: the read-only data directory is still writable; reference persist-failure check skipped\n",
+                   stderr);
+    } else {
+        dsd_qt::DecryptionProfilesModel unpersisted;
+        check(QFile::setPermissions(directory, permissions));
+        check(unpersisted.configuration("ref-runtime", &error).isEmpty() && error == kResaveError);
+    }
+}
+
 int
 main(int argc, char** argv) {
     QCoreApplication app(argc, argv);
@@ -1499,5 +1630,6 @@ main(int argc, char** argv) {
     test_vendor_definitions_refused_at_load(vertexCsv);
     test_attached_key_csv_definitions_at_load(fixtureDir.path());
     test_attached_key_csv_judged_once_per_load(fixtureDir.path());
+    test_stored_references_outside_the_grammar(systems);
     return 0;
 }

@@ -18,6 +18,7 @@
 #include <dsd-neo/platform/posix_compat.h>
 #include <dsd-neo/runtime/cli.h>
 #include <dsd-neo/runtime/input_spec.h>
+#include <dsd-neo/runtime/key_profile_ref.h>
 
 #include <errno.h>
 #include <float.h>
@@ -282,6 +283,16 @@ dsd_cli_format_bad_key(const dsd_cli_argv_check* chk, char* out, size_t out_size
     }
 }
 
+void
+dsd_cli_format_bad_reference(const dsd_cli_argv_check* chk, char* out, size_t out_size) {
+    if (chk->index > 0) {
+        DSD_SNPRINTF(out, out_size, "%s (argument %d): must be %s", chk->option, chk->index,
+                     DSD_KEY_PROFILE_REF_PHRASE);
+    } else {
+        DSD_SNPRINTF(out, out_size, "%s: must be %s", chk->option, DSD_KEY_PROFILE_REF_PHRASE);
+    }
+}
+
 /* Refuse the occurrence @p occ with @p status: by its option's name, or by its position for an operand. -1. */
 static int
 values_refuse(const dsd_cli_argv_occurrence* occ, dsd_cli_argv_check* out, dsd_cli_argv_status status, int detail) {
@@ -421,6 +432,11 @@ values_check(const dsd_cli_argv_occurrence* occ, dsd_cli_argv_check* out) {
     }
     if (strcmp(occ->option, "-o") == 0) {
         return values_check_output(occ, out);
+    }
+    /* Free in structure (an option after it is its value, so nothing after it reads anew), then the reference grammar
+       (issue #1037 B4): such a value, or "", is refused here, before it could be taken as the reference. */
+    if (strcmp(occ->option, "--key-profile-ref") == 0) {
+        return dsd_key_profile_ref_valid(occ->value) ? 0 : values_refuse(occ, out, DSD_CLI_ARGV_BAD_REFERENCE, 0);
     }
     for (size_t k = 0; k < sizeof k_path_options / sizeof k_path_options[0]; k++) {
         if (strcmp(occ->option, k_path_options[k].option) == 0) {

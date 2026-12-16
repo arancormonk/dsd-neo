@@ -26,6 +26,7 @@ target_sources(
         channel_scan_hooks.c
         stream_notice_hooks.c
         scan_options.c
+        key_profile_ref.c
         scan_row_edit.c
         squelch.c
         squelch_analog_default.c

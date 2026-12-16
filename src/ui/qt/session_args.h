@@ -253,12 +253,16 @@ enum class SessionArgsError {
        that is no option, a value the value check refuses (a file name starting with '-', an -o that is no output), or a
        decode flag that would end the options or take what the app appends after it. SessionArgsFault says which field
        and why. */
-    ExtraStructure
+    ExtraStructure,
+    /* Issue #1037 B4: an argument a decryption profile generated (its vendor options, its --key-profile-ref) that the
+       decoder's check refuses: the profile's to mend, so its sentence is the profile's own (a profileError, in the
+       "encryption" category), never the field-relative one an extra option gets. */
+    ProfileArguments
 };
 
 /* The last SessionArgsError value. A value added after it takes its place here, and session_args_error_text() then
  * needs its text: a static_assert there holds the text table to this value. */
-constexpr SessionArgsError SessionArgsErrorLast = SessionArgsError::ExtraStructure;
+constexpr SessionArgsError SessionArgsErrorLast = SessionArgsError::ProfileArguments;
 
 /** @brief The field a refused argv's fault lies in (issue #1044): what the user typed, or the source's other settings. */
 enum class SessionArgsField {
@@ -595,8 +599,9 @@ class SessionArgsBuilder : public QObject {
      * @return {"ok": bool, "error": category, "errorText": sentence}, and for "am-bandwidth" "bandwidthChoices":
      *         session_args_am_bandwidth_choices(). A refusal the system's decryption profile makes ("error"
      *         "encryption") also carries "profileError": the profile's own sentence (DecryptionProfileProvider::
-     *         configuration(): a missing key file, a missing profile, one to save again) or the protocol mismatch's;
-     *         left out when the profile gave none.
+     *         configuration(): a missing key file, a missing profile, one to save again) or the protocol mismatch's,
+     *         or, for an argument the profile generated that the decoder's check refuses (issue #1037 B4), "Open this
+     *         decryption profile and save it again."; left out when the profile gave none.
      *
      * Issue #1044: the argv is checked as the decoder will check it (SessionArgsError::ExtraStructure, "error"
      * "extra-structure"), as the start would build it: @p kind "saved" adds the saved system's DMR Tier III channels
@@ -741,7 +746,7 @@ class SessionArgsBuilder : public QObject {
     QVariantMap resolved(const QVariantMap& system, const SessionArgPrefs& prefs) const;
     /* The start check's verdict for @p system (resolved()): validationResult() with its owner and, for a preflight
        refusal, its own sentence. "profileError": @p profileError (resolveEncryption()'s sentence), or for
-       ProfileProtocol its text; left out when empty. */
+       ProfileProtocol and ProfileArguments their text; left out when empty. */
     static QVariantMap verdict(SessionArgsError error, const QVariantMap& system, const SessionArgPrefs& prefs,
                                const QString& profileError = QString(), const SessionArgsFault* fault = nullptr);
     /* Issue #1044: build()'s stand-ins for what a start of @p kind writes before its final build: the saved system's

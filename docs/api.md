@@ -162,7 +162,7 @@ waiting). Error codes:
 | `bad_request` | Not an object with a `cmd` string, or `params` is not an object. |
 | `unauthorized` | Not authenticated yet, or a wrong token (the connection is then closed). |
 | `unknown_command` | No such command. |
-| `invalid_params` | A parameter is missing, of the wrong type, out of range, or too long for its field, or a stream key's value is not in its key's format. Nothing was submitted. |
+| `invalid_params` | A parameter is missing, of the wrong type, out of range, or too long for its field, or a stream key's value is not in its key's format, or a decryption request's `profile` is no reference. Nothing was submitted. |
 | `rejected` | The command queue did not admit the command: no decoder session is open. |
 | `queue_full` | `scan_list_set` only: the command queue is full. Nothing was submitted and no result follows; try again. (Other commands make room by dropping the oldest queued one.) A request refused just as a decoder session opens can read `queue_full` where `rejected` was meant; nothing was submitted either way, so trying again is safe. |
 | `internal_error` | The server could not build the response. |
@@ -865,7 +865,13 @@ avoids and call skips, as an import does.
   the request names, even with an empty value: `value`, `hex`, `dec` or
   `source` edit the material (`{"source":0}` clears it), `map` the key map
   (`"map":""` clears it), `force` the force setting. The response carries the
-  `request_id` of the later `result`.
+  `request_id` of the later `result`. `profile` is empty (no profile) or a
+  reference of 1 to 63 letters, digits, `_` or `-`, not starting with `-`; any
+  other value is `invalid_params` and nothing is queued, the message never
+  showing it:
+  `profile must be empty, or 1 to 63 letters, digits, '_' or '-', not starting with '-'`
+  (one longer than 63 bytes gets the generic message). The decoder refuses such
+  a request from any other frontend the same way.
 * **`key_tyt_ap_set`**, **`key_retevis_rc2_set`**, **`key_tyt_ep_set`**,
   **`key_ken_scr_set`**, **`key_anytone_bp_set`** and **`key_xor_set`**: the
   decoder applies `value` whole or not at all. A missing value, one that is not

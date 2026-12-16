@@ -1197,6 +1197,10 @@ the session's: a live change of the target's own keys refuses it for every targe
 `-R: a tetra-dmo row or target takes no key setting: it decrypts nothing`. `-Y` rows of these modes follow the same
 rules.
 
+A target's `--key-profile-ref` is 1 to 63 letters, digits, `_` or `-`, not starting with `-`, in either form
+(`--key-profile-ref id`, `--key-profile-ref=id`); any other value refuses the target, never showing the value
+([Scoped decryption maps](csv-formats.md#scoped-decryption-maps-and-companion-files)).
+
 ## Skipping silent channels
 
 Skip-silent lets a scan leave a silent conventional channel early (issue #834). When the receiver lands on a

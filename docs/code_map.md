@@ -6533,7 +6533,12 @@ suite runs under this compiler.
     `dsd-neo_crypto` (PRIVATE; the grammar object needs only libc). In `args.c` the six loader options call the
     checked loaders (`cli_load_vendor_key()`) and `-2` is `dsd_cli_install_tyt_bp()` (`tyt_bp_install.c`: parse, then
     the autoload hand-back, `H`, `tyt_bp`, the redacted notice, wipes); the one failure the pass cannot see, `-@`'s
-    schedule allocation, is a parse error (`-@: out of memory while loading the key`). The walk goes on past a value
+    schedule allocation, is a parse error (`-@: out of memory while loading the key`). A `--key-profile-ref` value
+    (either form, every occurrence) outside the reference grammar is `DSD_CLI_ARGV_BAD_REFERENCE` (issue #1037 B4):
+    `dsd_key_profile_ref_valid()` from `<dsd-neo/runtime/key_profile_ref.h>`, the one rule every boundary that takes
+    a reference applies (scan rows, the API, the live decryption request, the Qt profiles); `dsd_cli_format_bad_reference()`
+    says `<opt> (argument N): must be ` `DSD_KEY_PROFILE_REF_PHRASE`. `args.c` keeps its own check, in the same words,
+    for a caller that skipped the pass. The walk goes on past a value
     refusal (`values_walk`), so
     whichever of the first refused value and the first unpaired setting comes first is reported; a structural refusal
     comes before both. `dsd_cli_refuse_malformed_argv()` and `dsd_runtime_check_start_argv()` run both checks. Nothing
@@ -6548,7 +6553,7 @@ suite runs under this compiler.
     `dsd_cli_option_takes_free_value()` names the options whose value is any text whatever it starts with, an option's
     name included (`--api-token`, `--api-token-file`, `--rdio-api-key`, `--profile`, `--key-profile-ref`,
     `--trunk-scan-hold` and the CSV paths), which compaction steps over even when it starts with `-` and the structural
-    check lets stand as their value. The Android
+    check lets stand as their value (the value pass then refuses a `--key-profile-ref` that is no reference). The Android
     receiver's `UsbReceiverKind.kt` mirrors the lists (`ANDROID_USB_RECEIVER_JVM`). A frontend reading options a user
     typed walks them by the parser's own arity: `dsd_cli_long_option_arity()` (the tables compaction steps by) and
     `dsd_cli_short_option_takes_value()` (the getopt string `dsd_cli_short_options()` the parser reads), in the
@@ -9902,7 +9907,10 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
     `dsd-neo_crypto`) on the session thread after the bounded read, so a value the decoder would refuse is never
     queued; the decoder still checks it. A refusal travels in the submitter's return code (`API_BAD_KEY` minus the
     `-S` reason) and `dsd_api_command_execute()` words it from the descriptor's key kind and that reason, as the CLI
-    does, with no shared error storage and never the value. `scan_list_set` (issue #697) takes its request id from
+    does, with no shared error storage and never the value. `decryption_apply`'s `profile` is empty or
+    `dsd_key_profile_ref_valid()` (issue #1037 B4), else `API_BAD_PROFILE_REF`, worded from
+    `DSD_KEY_PROFILE_REF_PHRASE`; the decoder's `valid_payload()` (`key_commands.c`) applies the same rule to a request
+    from any frontend. `scan_list_set` (issue #697) takes its request id from
     `dsd_app_scan_list_request_next()` (a client's `request` is refused, since its own ids would collide with the
     terminal's and Qt's) and echoes it as `request`; a full queue refuses it as `queue_full` (no result follows), told
     apart from a closed session's `rejected` by reading the session after the submit, so a session opening in between
@@ -26105,7 +26113,12 @@ Qt Quick frontend (`src/ui/qt`):
     this device's service runs (`listen/acceptedStart*`, `listen/lastStartedCompanions`); `UI_QT_PERSISTENCE` pins the
     set), with `readPortable()`/`replacePortable()`; a new key must be classed there. `DecryptionProfilesModel` compiles at load
     any row without a compiled form, which every restored row is, and persists once; a row that cannot compile is kept,
-    and `configuration()` refuses it ("Open this decryption profile and save it again."). Its key files are written only
+    and `configuration()` refuses it ("Open this decryption profile and save it again."). So does a compiled row whose
+    `runtimeRef` or compiled `decryptionProfileRef` is no reference (`usableCompiled()`, `validReference()`: all of its
+    UTF-8 bytes, no U+0000, `dsd_key_profile_ref_valid()`; issue #1037 B4, rule Q): it is kept as stored, never
+    recompiled at load, until a user save gives it a fresh `runtimeRef`; `compileLoadedRows()` does not compile a
+    definition-only row whose `runtimeRef` is no reference, `""` included (only one without the field gets a fresh one). The profile
+    file is trusted as written otherwise (documented limit). Its key files are written only
     below `<root>/decryption` reached through no symlink or junction (`privateWrite()`), so a link left under
     `decryption/` refuses the compile, at load or on save, instead of placing keys elsewhere. `-fp` (ProVoice) reads as
     `mixed` in `Util.js` `decryptionProtocol()`, `session_args_profile_compatible()` and the legacy key migration.
@@ -29545,9 +29558,18 @@ argv is checked again (`session_args_argv_sound()`). A refusal is `SessionArgsEr
 ("extra-structure") with a `SessionArgsFault`: the field (`SessionArgsField`: the source's extra arguments, the app's,
 the decode options, or the item for a stored value) and the decoder's own value-free sentence
 (`dsd_cli_format_argv_refusal()`), an operand's or unknown option's argument number counted inside its field
-(`TypedRuns` records where each typed field's tokens went); a refused number, unpaired calculator setting or vendor key
-(`refusal_numbers_its_option()`) is numbered inside its typed field too, and one the app generated (a decryption
-profile's vendor key) names its option alone. `session_args_structure_text()` gives the card's sentence
+(`TypedRuns` records where each typed field's tokens went); a refused number, unpaired calculator setting, vendor key
+or key profile reference (`refusal_numbers_its_option()`) is numbered inside its typed field too, and one the app
+generated names its option alone. An argument the decryption profile generated (its key files and key-set switches
+from `append_profile_args()`, `TypedRuns::profileFiles`; its vendor options and `--key-profile-ref`,
+`TypedRuns::profile`; both kept through later insertions; a direct key between them may be the source's own legacy
+key and is not in either, nor is a source's own legacy key file) that the check refuses, or that holds
+U+0000, is told by its place before any position is counted and is `SessionArgsError::ProfileArguments` instead
+(issue #1037 B4): the "encryption" category with the profile's sentence as `profileError`
+(`kDecryptionProfileResaveText`, `decryption_profile_provider.h`), as a profile `configuration()` refuses. The run moves
+with every later insertion (`TypedRuns::shift()`): a generated `--` among the vendor options ends the decoder's options
+there, so a saved system's DMR channels path goes in before it and the reference after it moves on by two.
+`session_args_structure_text()` gives the card's sentence
 and, as `shortText`, the one without its instruction for the site chooser, Signal search and the Listen menu; the
 category is "appExtras" for the app's field (Edit opens Settings' Extra decoder arguments on any start, the button
 reading "Edit arguments"), "item" otherwise. No argument text is ever shown.
@@ -30224,7 +30246,33 @@ passbands. The scan-list, Home and Monitor QML cases run in `UI_QT_QML_CALL_LIST
   `dsd_scan_options_cell_csv_quoted()`), so the reading never depends on the row's mode and every cell that loaded
   before keeps its meaning. The trunk-scan loader, the channel-map loader, the scan document's companion visitor
   (`dsd_scan_options_visit_cell_files()`, offsets into the cell's content) and the Qt channel-map bundle rewrite read it
-  the same way; a rewritten companion path is bare or grouped by doubled quotes.
+  the same way; a rewritten companion path is bare or grouped by doubled quotes. The bundle import finds and rewrites
+  companions from the visitor's operands alone, quoted cells and legacy ones (`rewriteOptions()`): text inside another
+  option's value (a service name holding `-K=`) is no companion, and every byte of the cell but the operands stays as
+  written (issue #1037 B4; the import used a pattern match before, which read inside quoted values). An operand is
+  decoded exactly (`exactUtf8()`: a leading U+FEFF is part of a file name, as the loader reads it), and one whose bytes
+  are not UTF-8 refuses the map (`refusedOptionsCell()`, which reads the cells from the map's bytes: U+FFFD would name
+  another file; a documented limit). A local candidate is where the decoder opens the operand (`decoderPath()`:
+  `dsd_path_resolve_relative_to_file()`, `~` and `$NAME` expanded, as `dsd_scan_options_resolve()`); the written
+  operand stays the companion's identity and the confinement check's. The cell, which can hold a key, is never edited
+  in place: the rewrite goes to a second wiping buffer reserved at its final size.
+- A row's `--key-profile-ref` (either form) is `dsd_key_profile_ref_valid()` in `option_set_path()`, refused with
+  `KEY_PROFILE_REF_HINT`, and the file visitor (`option_file_visit_value()`) refuses the same values, and every file
+  operand its setter refuses (`option_path_fits()`: empty, longer than its field) before its callback hears of it, so the target
+  check, the companion inspector and the bundle imports never take a reference the loaders refuse (issue #1037 B4;
+  `RUNTIME_SCAN_OPTIONS`, `APP_CONTROL_TRUNK_SCAN_VALIDATE`). `dsd_scan_options_visit_cell_files_reason()` says why it
+  refused, in the parser's words for that option. The Qt channel-map bundle import (`csv_bundle_import.cpp`) checks
+  options cells with the loader's file visitor before any companion is looked for: the columns by the loader's header
+  rules (`dsd_csv_channel_path_columns()`: a quoted `"options"` header is a column it ignores), each cell trimmed of
+  ASCII white space only (`asciiTrimmed()`, as `trim_ws()`; a U+00A0 stays part of the cell) and, spreadsheet-quoted or
+  not, visited on its own text (`refusedOptionsCell()`); a refusal is the `format` error with
+  `Channel map file '<name>' row N: <option>: <reason>` as its detail, never a value, and the cell is never read another
+  way (`UI_QT_IMPORTED_FILES`). The visitor is not the row-aware parser: a map the loader refuses for mode rules,
+  duplicates or source conflicts may first ask for its companions and is refused by the final validation (decided
+  limit, maintainer decision of 2026-12-16). Which quoting a cell is read by (`option_legacy_reads()`) judges a
+  reference by the rule it was decided by before the grammar (`option_set()` with `legacy_references`), so the
+  grammar refuses a bad reference in the reading the cell always had and never moves the cell to the other quoting,
+  where a service name could swallow the cell's keys (`RUNTIME_SCAN_OPTIONS`, `ENGINE_TRUNK_SCAN`).
 - `dsd_engine_end_calls()` (`engine/end_calls.c`) ends every call the way every end-all path must: the analog call
   through its own lifecycle first, so its per-call recording closes under the row it was heard as, then each slot's
   call, committing it. The UI end-all and ProVoice toggle, the `-Y` leave and step, the trunk release, the replay leave
