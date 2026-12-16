@@ -1062,6 +1062,19 @@ dsd_neo_add_public_header_smoke_test(
   dsd-neo/runtime/number_text.h
   C
 )
+# The key profile reference grammar; the CLI, scan rows, the API and the Qt frontend read it (issue #1037).
+dsd_neo_add_public_header_smoke_test(
+  dsd-neo_test_headers_public_runtime_key_profile_ref
+  HEADERS_PUBLIC_RUNTIME_KEY_PROFILE_REF
+  dsd-neo/runtime/key_profile_ref.h
+  C
+)
+dsd_neo_add_public_header_smoke_test(
+  dsd-neo_test_headers_public_runtime_key_profile_ref_cxx
+  HEADERS_PUBLIC_RUNTIME_KEY_PROFILE_REF_CXX
+  dsd-neo/runtime/key_profile_ref.h
+  CXX
+)
 dsd_neo_add_public_header_smoke_test(
   dsd-neo_test_headers_public_runtime_analog_tones
   HEADERS_PUBLIC_RUNTIME_ANALOG_TONES

@@ -482,6 +482,7 @@ argv_format_value_refusal(const dsd_cli_argv_check* chk, char* out, size_t out_s
             return 1;
         case DSD_CLI_ARGV_BAD_NUMBER: dsd_cli_format_bad_number(chk, out, out_size); return 1;
         case DSD_CLI_ARGV_BAD_KEY: dsd_cli_format_bad_key(chk, out, out_size); return 1;
+        case DSD_CLI_ARGV_BAD_REFERENCE: dsd_cli_format_bad_reference(chk, out, out_size); return 1;
         case DSD_CLI_ARGV_CALC_UNPAIRED:
             if (chk->index > 0) {
                 DSD_SNPRINTF(out, out_size, "%s (argument %d): needs --calc-lcn on the same command line", chk->option,

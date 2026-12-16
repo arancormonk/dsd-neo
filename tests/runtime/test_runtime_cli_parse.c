@@ -14955,6 +14955,80 @@ boot_values(const char* ini, const char* const* args, int nargs, boot_values_run
     return 0;
 }
 
+#define KEY_REF_REFUSAL                                                                                                \
+    "--key-profile-ref (argument 1): must be 1 to 63 letters, digits, '_' or '-', not starting with '-'"
+
+/* 64 bytes: one more than a reference holds. */
+#define REF_64_BYTES "SENTINEL01234567890123456789012345678901234567890123456789012345"
+
+/* --key-profile-ref through the parser and the bootstrap (issue #1037 B4): a reference in either form is kept; one
+   outside the grammar ("--print-config" taken as its value, "=-x", a space, 64 bytes, "") ends the parse with one line
+   that names the option and its position, never the value, and sets nothing. Bootstrap refuses it before any config is
+   loaded or any one-shot runs. */
+static int
+test_key_profile_ref_through_the_parser(void) {
+    static const struct {
+        const char* args[3];
+        int nargs;
+        const char* want_ref; /* NULL: refused */
+    } cases[] = {
+        {{"--key-profile-ref", "site-A_1"}, 2, "site-A_1"},
+        {{"--key-profile-ref=site-A_1"}, 1, "site-A_1"},
+        {{"--key-profile-ref", "--print-config"}, 2, NULL},
+        {{"--key-profile-ref=-SENTINEL"}, 1, NULL},
+        {{"--key-profile-ref", "SENTINEL ref"}, 2, NULL},
+        {{"--key-profile-ref", REF_64_BYTES}, 2, NULL},
+        {{"--key-profile-ref", ""}, 2, NULL},
+    };
+
+    int rc = 0;
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(dsd_opts));
+        dsd_state* state = (dsd_state*)calloc(1, sizeof(dsd_state));
+        if (!opts || !state) {
+            free(opts);
+            free(state);
+            return 1;
+        }
+        initOpts(opts);
+        initState(state);
+        char* argv[4] = {(char*)"dsd-neo", (char*)cases[i].args[0], (char*)cases[i].args[1], NULL};
+        int argc_effective = 0;
+        int exit_rc = -1;
+        char err[1024];
+        const int parsed = parse_args_capture_stderr(cases[i].nargs + 1, argv, opts, state, &argc_effective, &exit_rc,
+                                                     err, sizeof err);
+        const int ok = cases[i].want_ref != NULL
+                           ? parsed == DSD_PARSE_CONTINUE && strcmp(state->key_profile_ref, cases[i].want_ref) == 0
+                           : parsed == DSD_PARSE_ERROR && exit_rc == 1 && state->key_profile_ref[0] == '\0'
+                                 && strcmp(err, KEY_REF_REFUSAL "\n") == 0;
+        if (!ok || strstr(err, "SENTINEL") != NULL) {
+            DSD_FPRINTF(stderr, "key profile ref parse case %zu: rc=%d exit=%d ref=\"%s\" err=\"%s\"\n", i, parsed,
+                        exit_rc, state->key_profile_ref, err);
+            rc = 1;
+        }
+        close_parse_outputs(opts);
+        freeState(state);
+        free(opts);
+        free(state);
+    }
+    /* Bootstrap: the one line, before the config named after it is read (its system would be 77) and before
+       --print-config, the reference it swallowed, could run. */
+    static const char ini[] = "[recording]\nrdio_system_id = 77\n";
+    static const char* const boot_args[] = {"--key-profile-ref", "--print-config", "--config", "{ini}"};
+    boot_values_run run;
+    if (boot_values(ini, boot_args, 4, &run) != 0) {
+        return 1;
+    }
+    if (run.boot != DSD_BOOTSTRAP_ERROR || run.exit_rc != 1 || run.system_id != 0
+        || strcmp(run.err, KEY_REF_REFUSAL "\n") != 0) {
+        DSD_FPRINTF(stderr, "key profile ref bootstrap: rc=%d exit=%d system=%d err=\"%s\"\n", run.boot, run.exit_rc,
+                    run.system_id, run.err);
+        rc = 1;
+    }
+    return rc;
+}
+
 /* Issue #931 (B10): bootstrap reads the argv as the parser does. Every long option's value is stepped over by the
    parser's arity, not only a free-value option's, so a key spelled like a bootstrap option is the key: "--print-config"
    runs the decoder, "--config" loads no config, and "--" ends no options. The options end at a "--" that is no value,
@@ -14981,11 +15055,12 @@ test_bootstrap_steps_over_option_values(void) {
         {"url --print-config", {"--rdio-api-url", "--print-config"}, 2, DSD_BOOTSTRAP_ERROR, 0, ""},
         /* Bootstrap steps over the refused value too: no config is loaded from it (the system would be 77). */
         {"url --config", {"--rdio-api-url", "--config", "{ini}"}, 3, DSD_BOOTSTRAP_ERROR, 0, ""},
+        /* The reference is "--list-profiles", which no reference is (#1037 B4): refused before the config loads. */
         {"key-profile-ref --list-profiles",
          {"--key-profile-ref", "--list-profiles", "--config", "{ini}"},
          4,
-         DSD_BOOTSTRAP_CONTINUE,
-         77,
+         DSD_BOOTSTRAP_ERROR,
+         0,
          ""},
         /* After "--" the word is an operand, refused without -r (#1037): --print-config never runs. */
         {"--no-config -- --print-config", {"--no-config", "--", "--print-config"}, 3, DSD_BOOTSTRAP_ERROR, 0, ""},
@@ -17474,6 +17549,7 @@ main(void) {
     rc |= test_print_config_leaves_out_credentials();
     rc |= test_dmr_hytera_ota_key_option();
     rc |= test_bootstrap_steps_over_option_values();
+    rc |= test_key_profile_ref_through_the_parser();
     rc |= test_bootstrap_config_read_error_reported();
     rc |= test_bootstrap_refused_device_name_stops_the_start();
     rc |= test_bootstrap_config_if_audio_refusals();

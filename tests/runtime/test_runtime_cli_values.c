@@ -737,6 +737,82 @@ test_vendor_keys_value_pass(void) {
     return rc;
 }
 
+#define REF_MSG "must be 1 to 63 letters, digits, '_' or '-', not starting with '-'"
+#define REF_63  "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_"
+#define REF_64  REF_63 "x"
+
+/* --key-profile-ref (issue #1037 B4): every occurrence, either form, is a reference of 1 to 63 letters, digits, '_'
+   or '-' that does not start with '-', refused before anything runs by its option and position, never its value. Its
+   value is still structurally free: an option after it is its value (so nothing after it changes how the line reads),
+   and that value is then refused. */
+static int
+test_key_profile_ref_value_pass(void) {
+    static const struct {
+        const char* args[6];
+        const char* says;
+    } cases[] = {
+        {{"--key-profile-ref", "site-A_1", NULL}, ""},
+        {{"--key-profile-ref=site-A_1", NULL}, ""},
+        {{"--key-profile-ref", "a", NULL}, ""},
+        {{"--key-profile-ref", "a-", NULL}, ""},
+        {{"--key-profile-ref", "_x", NULL}, ""},
+        {{"--key-profile-ref", REF_63, NULL}, ""},
+        /* B22: an option after it is its value, refused, and does not run */
+        {{"--key-profile-ref", "--print-config", NULL}, "--key-profile-ref (argument 1): " REF_MSG},
+        {{"--key-profile-ref", "--list-profiles", "--config", "x.ini", NULL},
+         "--key-profile-ref (argument 1): " REF_MSG},
+        {{"--key-profile-ref", "-h", NULL}, "--key-profile-ref (argument 1): " REF_MSG},
+        {{"--key-profile-ref=-x", NULL}, "--key-profile-ref (argument 1): " REF_MSG},
+        {{"--key-profile-ref", "-SENTINEL", NULL}, "--key-profile-ref (argument 1): " REF_MSG},
+        {{"--key-profile-ref", "", NULL}, "--key-profile-ref (argument 1): " REF_MSG},
+        {{"--key-profile-ref=", NULL}, "--key-profile-ref (argument 1): " REF_MSG},
+        {{"--key-profile-ref", REF_64, NULL}, "--key-profile-ref (argument 1): " REF_MSG},
+        {{"--key-profile-ref", "SENTINEL ref", NULL}, "--key-profile-ref (argument 1): " REF_MSG},
+        {{"--key-profile-ref", "SENTINEL.ref", NULL}, "--key-profile-ref (argument 1): " REF_MSG},
+        {{"--key-profile-ref", "SENTINEL\xC3\xA9", NULL}, "--key-profile-ref (argument 1): " REF_MSG},
+        /* every occurrence, at its own position, and before a one-shot as a number is */
+        {{"-F", "--key-profile-ref", "good", "--key-profile-ref=-SENTINEL", NULL},
+         "--key-profile-ref (argument 4): " REF_MSG},
+        {{"-h", "--key-profile-ref", "-SENTINEL", NULL}, "--key-profile-ref (argument 2): " REF_MSG},
+    };
+
+    int rc = 0;
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        char* argv[8] = {(char*)"dsd-neo"};
+        int argc = 1;
+        for (; cases[i].args[argc - 1] != NULL; argc++) {
+            argv[argc] = (char*)cases[i].args[argc - 1];
+        }
+        dsd_cli_argv_check chk;
+        dsd_cli_argv_status st = dsd_cli_check_argv(argc, argv, &chk);
+        if (st == DSD_CLI_ARGV_OK) {
+            st = dsd_cli_check_values(argc, argv, &chk);
+        }
+        char msg[256];
+        const int usage = dsd_cli_format_argv_refusal(&chk, msg, sizeof msg);
+        const int want_ok = cases[i].says[0] == '\0';
+        if ((want_ok ? st != DSD_CLI_ARGV_OK : st != DSD_CLI_ARGV_BAD_REFERENCE) || strcmp(msg, cases[i].says) != 0
+            || usage != 0 || strstr(msg, "SENTINEL") != NULL) {
+            DSD_FPRINTF(stderr, "key profile ref case %zu: status %d \"%s\", want \"%s\"\n", i, (int)st, msg,
+                        cases[i].says);
+            rc = 1;
+        }
+    }
+
+    /* An argv an app generated has no position to give (index 0): the sentence names the option alone. */
+    dsd_cli_argv_check chk;
+    DSD_MEMSET(&chk, 0, sizeof chk);
+    chk.status = DSD_CLI_ARGV_BAD_REFERENCE;
+    DSD_SNPRINTF(chk.option, sizeof chk.option, "%s", "--key-profile-ref");
+    char msg[256];
+    (void)dsd_cli_format_argv_refusal(&chk, msg, sizeof msg);
+    if (strcmp(msg, "--key-profile-ref: " REF_MSG) != 0) {
+        DSD_FPRINTF(stderr, "unplaced key profile ref: \"%s\"\n", msg);
+        rc = 1;
+    }
+    return rc;
+}
+
 /* What an accepted value becomes: its exact value in the runtime config (B20: -40.05 read back as -40.0; the P1
    error hold at 0.04 % was written as "0.0"), the boundaries, and the notice that says the value applied. */
 static int
@@ -2046,6 +2122,7 @@ main(void) {
     rc |= test_help_text();
     rc |= test_numbers_out_of_range_are_refused();
     rc |= test_vendor_keys_value_pass();
+    rc |= test_key_profile_ref_value_pass();
     rc |= test_numbers_reach_the_runtime_config();
     rc |= test_dead_p25_options_say_so();
     rc |= test_numbers_refused_when_the_override_fails();

@@ -126,6 +126,19 @@ main() {
          "-S (argument 1): invalid hex bytes for keystream (format bits:hex[:offset[:step]])",
          "a static keystream with bad hex"},
         {{units_of("-A"), units_of("0x1234"), units_of("-9"), units_of("32767")}, {}, 0, "", "valid vendor keys"},
+        /* A key profile reference outside its grammar (issue #1037 B4), refused before USB by its option and
+           position; before, an option after it became the reference. A valid one starts. */
+        {{units_of("-i"), units_of("rtl"), units_of("--key-profile-ref"), units_of("--print-config")},
+         {},
+         1,
+         "--key-profile-ref (argument 3): must be 1 to 63 letters, digits, '_' or '-', not starting with '-'",
+         "a key profile reference that is an option"},
+        {{units_of("--key-profile-ref=-x")},
+         {},
+         1,
+         "--key-profile-ref (argument 1): must be 1 to 63 letters, digits, '_' or '-', not starting with '-'",
+         "a key profile reference starting with '-'"},
+        {{units_of("--key-profile-ref"), units_of("site-A_1")}, {}, 0, "", "a valid key profile reference"},
     };
     for (const Case& c : cases) {
         run(c);
@@ -136,7 +149,8 @@ main() {
     const std::vector<uint16_t> k_dash_args[] = {units_of("-J"), units_of("-xSENTINEL")};
     const std::vector<uint16_t> k_out_args[] = {units_of("-o"), units_of("pulseSENTINEL")};
     const std::vector<uint16_t> k_key_args[] = {units_of("-5"), units_of("0ASENTINEL")};
-    for (const std::vector<uint16_t>* args : {k_dash_args, k_out_args, k_key_args}) {
+    const std::vector<uint16_t> k_ref_args[] = {units_of("--key-profile-ref"), units_of("-SENTINEL")};
+    for (const std::vector<uint16_t>* args : {k_dash_args, k_out_args, k_key_args, k_ref_args}) {
         const dsd_android::Utf16Arg items[] = {{args[0].data(), args[0].size(), true},
                                                {args[1].data(), args[1].size(), true}};
         char text[256];

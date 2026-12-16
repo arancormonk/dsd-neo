@@ -49,6 +49,7 @@
 #include <dsd-neo/runtime/decode_mode.h>
 #include <dsd-neo/runtime/freq_parse.h>
 #include <dsd-neo/runtime/input_spec.h>
+#include <dsd-neo/runtime/key_profile_ref.h>
 #include <dsd-neo/runtime/log.h>
 #include <dsd-neo/runtime/path_policy.h>
 #include <dsd-neo/runtime/rdio_export.h>
@@ -1017,6 +1018,20 @@ cli_refuse_vendor_key(const char* option, int reason, int* out_exit_rc) {
     DSD_SNPRINTF(chk.option, sizeof chk.option, "%s", option);
     char msg[160];
     dsd_cli_format_bad_key(&chk, msg, sizeof msg);
+    LOG_ERROR("%s\n", msg);
+    cli_set_exit_rc(out_exit_rc, 1);
+}
+
+/* A --key-profile-ref outside the reference grammar, in the value pass's own words (issue #1037 B4). The pass refuses
+   it first in every parse; this stays for a caller that reaches the parser without it. */
+static void
+cli_refuse_key_profile_ref(int* out_exit_rc) {
+    dsd_cli_argv_check chk;
+    DSD_MEMSET(&chk, 0, sizeof chk);
+    chk.status = DSD_CLI_ARGV_BAD_REFERENCE;
+    DSD_SNPRINTF(chk.option, sizeof chk.option, "%s", "--key-profile-ref");
+    char msg[160];
+    dsd_cli_format_bad_reference(&chk, msg, sizeof msg);
     LOG_ERROR("%s\n", msg);
     cli_set_exit_rc(out_exit_rc, 1);
 }
@@ -3223,11 +3238,8 @@ cli_parse_tetra_net(const char* spec, dsd_opts* opts) {
         if (strcmp(argv[i], "--key-profile-ref") == 0 || strncmp(argv[i], "--key-profile-ref=", 18) == 0) {            \
             key_profile_ref_cli =                                                                                      \
                 argv[i][17] == '=' ? argv[i] + 18 : (i + 1 < argc ? DSD_PARSE_ARGS_NEXT_ARG() : NULL);                 \
-            if (!key_profile_ref_cli || !*key_profile_ref_cli || strlen(key_profile_ref_cli) >= 64                     \
-                || strspn(key_profile_ref_cli, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-")     \
-                       != strlen(key_profile_ref_cli)) {                                                               \
-                LOG_ERROR("Invalid key profile reference\n");                                                          \
-                cli_set_exit_rc(out_exit_rc, 1);                                                                       \
+            if (!dsd_key_profile_ref_valid(key_profile_ref_cli)) {                                                     \
+                cli_refuse_key_profile_ref(out_exit_rc);                                                               \
                 return DSD_PARSE_ERROR;                                                                                \
             }                                                                                                          \
             continue;                                                                                                  \

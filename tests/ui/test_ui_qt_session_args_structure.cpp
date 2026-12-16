@@ -114,6 +114,14 @@ test_refused_fields(void) {
         {"a static keystream with bad hex among the decode options", "", "", "-fs -S 49:zz",
          SessionArgsField::DecodeFlag,
          "-S (argument 2): invalid hex bytes for keystream (format bits:hex[:offset[:step]])"},
+        /* issue #1037 B4: a key profile reference outside its grammar, named by its place in the field; before, an
+           option after it became the reference */
+        {"a key profile reference that is an option in the app's arguments", "", "-F --key-profile-ref --print-config",
+         "", SessionArgsField::AppExtras,
+         "--key-profile-ref (argument 2): must be 1 to 63 letters, digits, '_' or '-', not starting with '-'"},
+        {"a key profile reference starting with '-' in the source's arguments", "--key-profile-ref=-x", "", "",
+         SessionArgsField::SystemExtras,
+         "--key-profile-ref (argument 1): must be 1 to 63 letters, digits, '_' or '-', not starting with '-'"},
     };
 
     for (const auto& c : cases) {

@@ -6533,7 +6533,12 @@ suite runs under this compiler.
     `dsd-neo_crypto` (PRIVATE; the grammar object needs only libc). In `args.c` the six loader options call the
     checked loaders (`cli_load_vendor_key()`) and `-2` is `dsd_cli_install_tyt_bp()` (`tyt_bp_install.c`: parse, then
     the autoload hand-back, `H`, `tyt_bp`, the redacted notice, wipes); the one failure the pass cannot see, `-@`'s
-    schedule allocation, is a parse error (`-@: out of memory while loading the key`). The walk goes on past a value
+    schedule allocation, is a parse error (`-@: out of memory while loading the key`). A `--key-profile-ref` value
+    (either form, every occurrence) outside the reference grammar is `DSD_CLI_ARGV_BAD_REFERENCE` (issue #1037 B4):
+    `dsd_key_profile_ref_valid()` from `<dsd-neo/runtime/key_profile_ref.h>`, the one rule every boundary that takes
+    a reference applies (scan rows, the API, the live decryption request, the Qt profiles); `dsd_cli_format_bad_reference()`
+    says `<opt> (argument N): must be ` `DSD_KEY_PROFILE_REF_PHRASE`. `args.c` keeps its own check, in the same words,
+    for a caller that skipped the pass. The walk goes on past a value
     refusal (`values_walk`), so
     whichever of the first refused value and the first unpaired setting comes first is reported; a structural refusal
     comes before both. `dsd_cli_refuse_malformed_argv()` and `dsd_runtime_check_start_argv()` run both checks. Nothing
@@ -6548,7 +6553,7 @@ suite runs under this compiler.
     `dsd_cli_option_takes_free_value()` names the options whose value is any text whatever it starts with, an option's
     name included (`--api-token`, `--api-token-file`, `--rdio-api-key`, `--profile`, `--key-profile-ref`,
     `--trunk-scan-hold` and the CSV paths), which compaction steps over even when it starts with `-` and the structural
-    check lets stand as their value. The Android
+    check lets stand as their value (the value pass then refuses a `--key-profile-ref` that is no reference). The Android
     receiver's `UsbReceiverKind.kt` mirrors the lists (`ANDROID_USB_RECEIVER_JVM`). A frontend reading options a user
     typed walks them by the parser's own arity: `dsd_cli_long_option_arity()` (the tables compaction steps by) and
     `dsd_cli_short_option_takes_value()` (the getopt string `dsd_cli_short_options()` the parser reads), in the
