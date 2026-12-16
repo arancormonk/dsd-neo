@@ -3657,6 +3657,8 @@ test_channel_bundle_judges_options_cells_as_the_loader() {
     if (bomRow >= 0) {
         model.remove(bomRow);
     }
+    // QTemporaryDir cannot remove a name Qt's text drops a leading U+FEFF from: the folder would be left behind.
+    expect("remove the U+FEFF file", dsd_remove_file(dsd_qt::platform_path(source.filePath(bomName)).constData()) == 0);
 
     /* Issue #1111: an operand holding a variable names the file the decoder's expansions find, which the import cannot
        know for certain: it is asked for, never looked up, neither in the folder the variable names nor in a folder
@@ -3700,6 +3702,8 @@ test_channel_bundle_judges_options_cells_as_the_loader() {
                && rawResult.value("required").toStringList().isEmpty() && model.count() == beforeRaw
                && rawResult.value("detail").toString().endsWith(
                    QLatin1String("row 2: -K: the file name is not UTF-8 text")));
+    // QTemporaryDir cannot remove a name Qt's text cannot hold: the folder would be left behind.
+    expect("remove the raw-named file", dsd_remove_file(rawPath.constData()) == 0);
 #endif
 }
 
