@@ -66,10 +66,25 @@ struct dsd_scan_option_baseline;
  * The names are kept. Call once the map and the policies it runs over are final, with the configured ones
  * (dsd_scan_option_baseline_configured() on the live state), never an import's scratch state. */
 void csvChanWarnUnreachableNames(const dsd_state* rows, const struct dsd_scan_option_baseline* baseline);
+/**
+ * Load a decimal (-k) or hex (-K) key list (docs/csv-formats.md) into state's keyring, over the keys already there.
+ * Cells are read by position; a row with an empty or malformed cell it needs is skipped, writes nothing and is named
+ * in the log. A file with data rows none of which loads is refused (-1) and changes no key; a header-only file loads
+ * nothing (0). The Path forms read @p path and count data rows into @p stats when it is non-NULL (a written row then
+ * prints no key line; a skipped one still logs). Returns 0 on success, -1 on a missing, unreadable or refused file.
+ */
 int csvKeyImportDec(const dsd_opts* opts, dsd_state* state);
 int csvKeyImportHex(const dsd_opts* opts, dsd_state* state);
 int csvKeyImportDecPath(const char* path, int show_keys, dsd_state* state, dsd_csv_validation* stats);
 int csvKeyImportHexPath(const char* path, int show_keys, dsd_state* state, dsd_csv_validation* stats);
+/**
+ * csvKeyImportDecPath() (@p hex 0) or csvKeyImportHexPath() (@p hex 1) that prints nothing for a written row, neither a
+ * key line nor the "Hashed " lead-in: a live import, whose caller reports one summary once it has committed the keys
+ * (issue #1037). A refused row is still named unless @p silent is set (a channel map's validation or preview, which
+ * prints nothing per row), and a file with no usable row is still refused, and said to be. @p stats, when non-NULL,
+ * takes the counts.
+ */
+int csvKeyImportPathQuiet(const char* path, int hex, int silent, dsd_state* state, dsd_csv_validation* stats);
 int csvVertexKsImport(dsd_state* state, const char* path);
 int csvDmrTgKeyImport(dsd_state* state, const char* path);
 

@@ -4054,6 +4054,40 @@ suite runs under this compiler.
   direction the export uses. Every core CSV importer shares its token helpers through the module-private
   `src/core/file/csv_parse_internal.h`; the channel map's key column accepts decimal, `0x` hex and `<iden>-<chan>`
   spellings there.
+- Invariant (key lists and key mappings, `dsd_import.c`, issue #1037): `-k`, `-K`, the Vertex keystream map and the
+  DMR TG key ID map split each row with `csv_split_preserve_empty()`, so an empty cell stays a cell and no value
+  slides into the column before it. Cells are trimmed and checked whole. A `-k`/`-K` row is parsed into a staged row
+  (`key_dec_row`, `key_hex_row`; validity apart from the key ID) and written to the keyring only when every cell it
+  needs holds: an empty or malformed key ID or value, a `-K` hole (an empty value cell before a given one), or a `-K`
+  key ID whose value slots fall outside the keyring skips the row and writes nothing; unused trailing value cells and
+  notes after them are fine. A skipped row counts into the statistics' `skipped` (an overlong or NUL line is counted
+  once, by `csv_data_row_ready()`), so a load's counts match the dry run's. A load (`key_import_mode`
+  `KEY_IMPORT_LOAD`) logs each skipped row as `Key file '<file>' row N: column C is empty` (or `is not a decimal|hex
+  number`, or `the key ID is out of range`), never a value, and an overlong or NUL line, whether or not its caller
+  counts statistics; the dry run (`KEY_IMPORT_DRY_RUN`) is quiet. The mapping files refuse the whole file on the
+  first bad row, as before. A `-k`/`-K` load (the CLI, the live import, `dsd_key_set_load_csv()` for scan rows,
+  targets and live defaults) refuses a file with data rows none of which was accepted (S6): it fails and, having
+  written nothing, keeps the keys loaded before. The mode decides this, not whether the caller passed statistics
+  (the key-set loader does). The dry run (the `dsd_csv_validate_key_file_*()` validators) keeps reporting counts;
+  every frontend admits a key file through `dsd_csv_admit_key_file()`, which refuses what the loaders refuse
+  (`ImportedFilesModel::validate()`, the trunk-scan bundle's companion check in `trunk_scan_document.cpp`, the Qt
+  decryption profile's attached key CSV). A manual Qt scan list is not admitted that way: its save checks the
+  target CSV's structure only, and a key file the decoder refuses is refused when the scan starts (limit, "Qt
+  scan-list start path"). A header-only file loads nothing and succeeds. A written row's key line is
+  printed as it is written, or left out when the caller counts statistics (a hashed `-k` ID still prints its
+  `Hashed ` lead-in there, as before). A quiet load (`csvKeyImportPathQuiet()`, the live import) and a dry run print
+  nothing per row; the live import's caller prints one summary once it has committed the keys. A channel map's
+  validation and preview (`dsd_csv_validate_chan_file()`, `dsd_csv_inspect_channel_profiles*()`: a dry run of the map,
+  `chan_import_stats()` with statistics) read each row's key files as the scan load does
+  (`dsd_key_set_load_csv_preview()`, `dsd_scan_profile_load_preview()`, `csvKeyImportPathQuiet()` with `silent`), so the
+  same files are refused, but print nothing per key row (no key line, no refused-row or overlong-line warning) and no
+  summary; a refused or unreadable file is still reported. The scan load (`csvChanImport()`) names each refused row.
+  The trunk-scan bundle check reads a target CSV as the engine does: companions resolve against the document as
+  expanded and opened (`${NAME}`, `~`), and each line ends at its first CR or LF (`dsd_trunk_scan_csv_line_end()`, the
+  engine's own rule). A target naming both key files whose load fails names the file it stopped at
+  (`dsd_key_set_load_csv_naming()`). The interactive setup stops, and the start is refused, when its channel map
+  fails to import part way, as `-C` does (the rows before the failure would stay, and the engine imports no map over
+  one the state holds).
 - State extension slots (`<dsd-neo/core/state_ext.h>`): engine owns 0, 1, 3 and 7; core 2, 4, 5 and 8, and 13 and 14
   (taken from the io range): 13 is `DSD_STATE_EXT_CORE_VOICE_LEVEL`, the digital voice chain's per-slot speech AGC and
   the reception it runs for, the talkers both slots remember, and the DMR superframe mixer's one-channel limiter (issue
@@ -14969,7 +15003,11 @@ Build files: `src/io/CMakeLists.txt` (defines radio/audio/control subtargets)
 - DMR vendor keys (`-5 -! -@ -9 -A -2 -S`, issue #1037): `vendor_key_grammar.c` /
   `<dsd-neo/crypto/vendor_key_grammar.h>` is what each option accepts, as pure validators over `const char*` that write
   only their outputs (`dsd_vendor_key_check()` for a yes/no, the per-key parsers for the value, the "must be ..."
-  phrase per key, and the `-S` refusal reason as a stable index with its fixed text). It depends only on libc and
+  phrase per key, and the `-S` refusal reason as a stable index with its fixed text; new reasons are appended). The
+  `-S` parser splits at every `:` where it stands, so a field that is there but empty is refused
+  (`DSD_STATIC_KS_EMPTY_FIELD`; `8::AA:3` no longer reads as `8:AA:3`), and measures the caller's text before copying
+  it: a spec over `DSD_STATIC_KS_MAX_TEXT` (511) bytes is `DSD_STATIC_KS_TOO_LONG`, never its first 511 bytes. The
+  Vertex CSV's keystream cell goes through the same parser. It depends only on libc and
   header-only helpers such as `<dsd-neo/crypto/vendor_ap_key_parse.h>` (the 32/64-digit AP parser), so a caller can
   check a value without the rest of the crypto layer (the CLI value pass does, before anything runs: Runtime, CLI);
   `VENDOR_KEY_GRAMMAR` is linked from it alone. The checked
@@ -26075,6 +26113,22 @@ Qt Quick frontend (`src/ui/qt`):
     against the other draft rows, and judges blank material on what the key keeps (an unsaved row's own material, else
     the stored key's, by key UID) without returning it. `mergeProfileKeys()` refills blank material only under an
     unchanged format; save-time key errors name the key (`Key "Dispatch" (ID 1): ...`).
+  - Vendor values (`compileVendor()`, issue #1037): each kind reads its own value, and only the hex kinds go through
+    `vendorHexNormalize()`. A static spec is checked by `compileStaticSpec()` on a `WipedUtf8` (its own UTF-8 buffer,
+    wiped on every exit): a NUL is refused before it reaches C, more than `DSD_STATIC_KS_MAX_TEXT` bytes is
+    `DSD_STATIC_KS_TOO_LONG`, then `dsd_vendor_key_check()` gives the `-S` reason the message names. A Vertex path
+    that is empty or holds a `QChar::Other_Control` character (NUL included) is refused before
+    `dsd_csv_validate_vertex_file()` opens it (`vertexPathUsable()`); `stored_path_arg()` still prefixes a
+    dash-leading relative path. Save and the definition-only compile at load share these checks; the editor's own
+    `QString`s stay implicitly shared and unwiped (documented limit).
+  - An attached key CSV (`keySource` `csv`, `ProfileCompiler::automatic()`) must be readable and pass
+    `dsd_csv_admit_key_file()` (issue #1037 S6), on save and in the definition-only compile at load: one with data rows
+    none of which loads is refused with `The attached key CSV is not a valid key file. Replace it in Imported files.`;
+    a header-only or mixed file is taken. Judging a file reads all of it, so a batch (`compileLoadedRows()`, the
+    legacy migration) judges each file and format once (`keyFileAdmitted()`'s `KeyFileAdmissions`); a save judges it
+    afresh. The check runs on the editor's (GUI) thread, at save and at restore: a very large attached CSV can pause
+    the editor briefly (documented limit; no worker thread). `migrateLegacySystems()` leaves a system whose profile cannot be made (such a CSV) as it was, logs its
+    reference and the reason, migrates the others and returns false; the next start tries it again.
   - `-mq` (P25 Simulcast) reads as P25 in `Util.decryptionProtocol()`, `session_args_profile_compatible()` and the
     legacy migration's `protocolFor()`.
   - A profile that cannot be used says why with `configuration()`'s own sentence (a key file gone, the profile gone,
@@ -28501,7 +28555,17 @@ and overlay/replace semantics. `dsd_key_apply_mute_policy` reconciles startup an
 live mute behavior; `dsd_key_apply_force` maps the three configured force modes.
 The CLI and `KEY_DIRECT_SET`/`FORCE_KEY_SET` handlers share these helpers.
 `dsd_scan_keys_apply_direct` validates a direct edit before changing the global
-baseline without allocating or swapping live keys. A target-scoped `DECRYPTION_APPLY` refuses an M17-typed direct key
+baseline without allocating or swapping live keys. The legacy live key-file imports (`IMPORT_KEYS_DEC`/`_HEX`,
+`svc_import_keys_*()`) go through `dsd_scan_keys_import_csv()` (issue #1037 T2): the file is imported into a throwaway
+state seeded with the global keyring (the parked baseline's entries, else the live arrays, explicit-zero flags kept),
+and only a successful import is committed (the baseline's entries, else the live arrays, keyloader armed). No
+suspend/resume runs, so a refused file reinstalls nothing and a parked row keeps its keys and activations. The
+import is read quietly (`csvKeyImportPathQuiet()`): no line per key. Once committed it prints one summary, the key-set
+loads' `NOTICE: Loaded <n> of <m> entries (<hex|dec> file) from '<path>'.` (`key_set_log_summary()`); a read error, a
+refused file or a failed baseline commit prints none (refused rows are still named). Start-up `-k`/`-K` keep their
+per-key lines. `CORE_KEY_SET` and
+`APP_COMMAND_QUEUE` (`test_scan_row_keys_commands()`) cover both; `CORE_CSV_VALIDATE` faults the read after a valid
+row and fails the baseline commit (`key_set.c` built there with `DSD_NEO_TEST_HOOKS`). A target-scoped `DECRYPTION_APPLY` refuses an M17-typed direct key
 (scrambler or AES, `payload_m17_typed_key()` in `key_commands.c`, issue #890) before the key set is flattened: an M17
 key is the session's alone, and flattened it would read as a dPMR or NXDN scrambler key or an AES key. An active row retains its
 signalled key IDs and the scalar/AES state activated since row entry. `CORE_KEY_DIRECT` exercises the
@@ -29472,6 +29536,13 @@ the single `sessionInitialized` recency handler. Every public `ScanListStarter` 
 companion lists with the app receiver once (`resolvedList()`/`resolvedLists()` over one `SessionArgPrefs` snapshot)
 before joins, CSV preparation, rate checks and argv; the scan builder appends the receiver's options after the app
 extras `appendScanOptions()` adds (see "Qt app receiver (issue #924)").
+
+Limit (issue #1037): a manual list's save (`validateAndStoreCsv()`, behind `validate()`, `validateSaved()` and
+`build()`) checks the generated target CSV's structure only (`dsd_app_trunk_scan_validate_targets_csv()`), not the
+files it names. A manual list whose key file the decoder refuses (a saved system's key CSV, or one a channel map
+names) is saved as it is and refused when the scan starts: the engine's target set-up loads each target's key files
+and channel map and refuses the start, naming the target. An imported list's companions are admitted at import
+(`dsd_app_trunk_scan_validate_bundle()`).
 
 A manual list refuses a saved system with Extra arguments, with one exception (issue #890): an analog system whose
 Extra arguments are exactly its own kind's width option (`--nfm-bandwidth-hz N` for `-fA`, `--am-bandwidth-hz N` for

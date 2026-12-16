@@ -53,6 +53,9 @@ int dsd_scan_options_resolve(dsd_scan_options* options, const char* base, char* 
  */
 int dsd_scan_profile_load(const dsd_scan_options* options, int show_keys, dsd_scan_row_profile** profile,
                           dsd_key_set* keys);
+/** dsd_scan_profile_load() for a channel map's validation or preview: its key files are read with
+ * dsd_key_set_load_csv_preview(), which prints nothing per row. */
+int dsd_scan_profile_load_preview(const dsd_scan_options* options, dsd_scan_row_profile** profile, dsd_key_set* keys);
 
 /** Release a profile and its group reference. NULL, and a profile with NULL groups, are fine. */
 static inline void

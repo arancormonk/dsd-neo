@@ -278,6 +278,67 @@ test_checked_static_loaders(dsd_state* st) {
     return rc;
 }
 
+/* B13/B14: a ':' field that is there but empty, and a spec longer than 511 bytes, are refused. The checked loader
+   changes nothing on a keyed state and names the reason; the legacy loader turns the static keystream off. Before,
+   the fields closed up (8::AA:3 read as 8:AA:3) and a long spec was cut to its first 511 bytes. */
+static int
+test_static_empty_field_and_length(dsd_state* st) {
+    static const char* const empty_fields[] = {
+        ":8:AA", "8::AA:3", "8:AA:", "8:AA: ", "8:AA:3: ", "8:AA::3", "8:F0: :3", "49:123456789ABC80::3"};
+    StaticKeyState before;
+    StaticKeyState after;
+    int rc = 0;
+    char label[96];
+    for (size_t i = 0; i < sizeof empty_fields / sizeof empty_fields[0]; i++) {
+        seed_keyed(st);
+        take_static(st, &before);
+        int reason = -1;
+        DSD_SNPRINTF(label, sizeof label, "xor \"%s\" refused", empty_fields[i]);
+        rc |= expect_eq_int(label, straight_mod_xor_key_load_checked(st, empty_fields[i], 0, &reason),
+                            DSD_KEY_LOAD_INVALID);
+        DSD_SNPRINTF(label, sizeof label, "xor \"%s\" reason", empty_fields[i]);
+        rc |= expect_eq_int(label, reason, DSD_STATIC_KS_EMPTY_FIELD);
+        take_static(st, &after);
+        DSD_SNPRINTF(label, sizeof label, "xor \"%s\" changes nothing", empty_fields[i]);
+        rc |= expect_eq_int(label, same_static(&before, &after), 1);
+
+        straight_mod_xor_keystream_creation(st, empty_fields[i], 0);
+        DSD_SNPRINTF(label, sizeof label, "legacy xor \"%s\" turns the keystream off", empty_fields[i]);
+        rc |= expect_eq_int(label, st->straight_ks, 0);
+    }
+
+    /* 512 bytes: "8:F0", blanks inside the hex field, ":5". Cut to 511 it loaded as 8:F0 with no frame offset. */
+    char* text = (char*)calloc(1, 600);
+    if (text == NULL) {
+        return 1;
+    }
+    DSD_MEMCPY(text, "8:F0", 4);
+    DSD_MEMSET(text + 4, ' ', 510U - 4U);
+    DSD_MEMCPY(text + 510, ":5", 2);
+    seed_keyed(st);
+    take_static(st, &before);
+    int reason = -1;
+    rc |= expect_eq_int("xor 512 bytes refused", straight_mod_xor_key_load_checked(st, text, 0, &reason),
+                        DSD_KEY_LOAD_INVALID);
+    rc |= expect_eq_int("xor 512 bytes reason", reason, DSD_STATIC_KS_TOO_LONG);
+    take_static(st, &after);
+    rc |= expect_eq_int("xor 512 bytes changes nothing", same_static(&before, &after), 1);
+    straight_mod_xor_keystream_creation(st, text, 0);
+    rc |= expect_eq_int("legacy xor 512 bytes turns the keystream off", st->straight_ks, 0);
+
+    /* 511 bytes (one blank fewer) loads, the offset that ends it included. */
+    DSD_MEMSET(text, 0, 600);
+    DSD_MEMCPY(text, "8:F0", 4);
+    DSD_MEMSET(text + 4, ' ', 509U - 4U);
+    DSD_MEMCPY(text + 509, ":5", 2);
+    rc |=
+        expect_eq_int("xor 511 bytes loads", straight_mod_xor_key_load_checked(st, text, 0, &reason), DSD_KEY_LOAD_OK);
+    rc |=
+        expect_eq_int("xor 511 bytes keeps its offset", st->straight_frame_mode == 1 && st->straight_frame_off == 5, 1);
+    free(text);
+    return rc;
+}
+
 /* A checked refusal prints nothing; a legacy one prints one value-free line. */
 static int
 test_refusal_output(dsd_state* st) {
@@ -627,6 +688,7 @@ main(void) {
 
     rc |= test_legacy_vendor_key_grammar(st);
     rc |= test_checked_static_loaders(st);
+    rc |= test_static_empty_field_and_length(st);
     rc |= test_refusal_output(st);
 
     if (rc == 0) {

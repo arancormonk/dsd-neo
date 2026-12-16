@@ -1,0 +1,6 @@
+Kkeyid,value0,value1,value2,value3,note
+1A,AA,,BB
+1B,CC,,,
+1C,DD,,,,note
+,EE
+1D,0x11,22,33,44,n

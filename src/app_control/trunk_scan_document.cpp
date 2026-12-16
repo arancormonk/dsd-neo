@@ -105,8 +105,10 @@ lower(const char* p) {
     return result;
 }
 
+/* Reads @p path whole into @p bytes; @p opened takes the path as expanded and opened (`~` and `${NAME}` expanded), the
+   base the engine resolves a document's relative companions against. */
 int
-readBytes(const char* path, Bytes& bytes, char* err, size_t size) {
+readBytes(const char* path, Bytes& bytes, std::string& opened, char* err, size_t size) {
     char resolved[2048];
     FILE* fp = path ? dsd_path_fopen_user_read_file(path, resolved, sizeof resolved) : nullptr;
     if (!fp) {
@@ -114,6 +116,7 @@ readBytes(const char* path, Bytes& bytes, char* err, size_t size) {
     }
     const auto closeFile = [](FILE* f) { std::fclose(f); };
     std::unique_ptr<FILE, decltype(closeFile)> file(fp, closeFile);
+    opened = resolved; // may throw: the guard above closes the file
     if (std::fseek(fp, 0, SEEK_END)) {
         return fail(err, size, "Cannot read CSV.");
     }
@@ -317,11 +320,12 @@ inspectDocument(const char* path, const char* base, bool channel, Document& doc,
     if (err && size) {
         err[0] = 0;
     }
-    if (readBytes(path, doc.bytes, err, size)) {
+    std::string opened;
+    if (readBytes(path, doc.bytes, opened, err, size)) {
         return -1;
     }
     if (!base) {
-        base = path;
+        base = opened.c_str(); // as the engine resolves: against the expanded path, never the text as given
     }
     if (!channel && dsd_trunk_scan_load_targets_csv(path, nullptr, &doc.targets.list, err, size)) {
         return -1;
@@ -338,6 +342,10 @@ inspectDocument(const char* path, const char* base, bool channel, Document& doc,
         Bytes line;
         line.data.resize(end - begin + 1);
         std::memcpy(line.data.data(), doc.bytes.data.data() + begin, end - begin);
+        if (!channel) {
+            // A target row is what the loader reads of the line: an embedded CR ends it there.
+            dsd_trunk_scan_csv_line_end(line.data.data());
+        }
         if (inspectLine(doc, base, columns, line.data.data(), ++row, begin, err, size)) {
             return -1;
         }
@@ -407,8 +415,9 @@ validateReference(const Reference& ref) {
         case DSD_APP_SCAN_FILE_CHANNEL: return dsd_csv_validate_chan_file(ref.resolved.c_str(), &stats);
         case DSD_APP_SCAN_FILE_BANDPLAN:
             return dsd_csv_validate_p25_bandplan_file(ref.resolved.c_str(), &stats) || !stats.accepted ? -1 : 0;
-        case DSD_APP_SCAN_FILE_KEYS_HEX: return dsd_csv_validate_key_file_hex(ref.resolved.c_str(), &stats);
-        case DSD_APP_SCAN_FILE_KEYS_DEC: return dsd_csv_validate_key_file_dec(ref.resolved.c_str(), &stats);
+        // A key file its loader refuses (issue #1037 S6) is not admitted.
+        case DSD_APP_SCAN_FILE_KEYS_HEX: return dsd_csv_admit_key_file(ref.resolved.c_str(), 1, &stats);
+        case DSD_APP_SCAN_FILE_KEYS_DEC: return dsd_csv_admit_key_file(ref.resolved.c_str(), 0, &stats);
         case DSD_APP_SCAN_FILE_GROUP: return dsd_csv_validate_group_file(ref.resolved.c_str(), &stats);
         case DSD_APP_SCAN_FILE_DMR_MAP: {
             dsd_dmr_key_map map{};

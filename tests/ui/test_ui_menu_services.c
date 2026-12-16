@@ -409,6 +409,18 @@ csvKeyImportDecPath(const char* path, int show_keys, dsd_state* state, dsd_csv_v
     return g_key_import_result;
 }
 
+/* The live key import the svc_import_keys_*() services run (dsd_scan_keys_import_csv(), in key_set.c) reads through
+   this, with the result the case sets. */
+int
+csvKeyImportPathQuiet(const char* path, int hex, int silent, dsd_state* state, dsd_csv_validation* stats) {
+    (void)path;
+    (void)hex;
+    (void)silent;
+    (void)state;
+    (void)stats;
+    return g_key_import_result;
+}
+
 /* P25 band plan: the service owes a dry run before the live import, the live
  * import only when the dry run accepted a row, and the export a pass-through of
  * the engine's row count. Each stub records what it was handed. */

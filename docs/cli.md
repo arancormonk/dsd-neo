@@ -47,7 +47,9 @@ Tip: If you run with no arguments and no config is loaded, `dsd-neo` starts the 
 `DSD_NEO_NO_BOOTSTRAP`). When a config file is enabled and loads successfully, a no-arg run reuses it; use
 `--interactive-setup` to force the wizard. Its RTL-SDR question, `RTL device (index or serial)`, reads the answer as
 the device field of `-i rtl:<dev>:...` does (an index such as `0`, or a USB serial such as `00000001`; `serial=1090`
-for a serial that is a plain number), and asks again, saying what to enter, when the answer names neither.
+for a serial that is a plain number), and asks again, saying what to enter, when the answer names neither. A channel
+map the setup cannot import (a row it refuses, a key file it refuses) stops the setup, and `dsd-neo` exits as it does
+when `-C` fails.
 
 ## Configuration Files
 
@@ -4170,7 +4172,12 @@ line is read").
 - Anytone 16‑bit BP (hex): `-A <hex>`, a hex value from 0 to FFFF (an optional `0x`, leading zeros allowed); a longer
   value is refused, not cut to its low 16 bits. `-9` and `-A` share one keystream: `-9 0 -A 2345` arms both, and
   Anytone's 16 bits overwrite the first 16 of Kenwood's
-- Generic keystream (length:hexbytes, optional frame align): `-S <bits:hex[:offset[:step]]>` (e.g., `-S 49:123456789ABC80`, `-S 168:<hex>:0:49`)
+- Generic keystream (length:hexbytes, optional frame align): `-S <bits:hex[:offset[:step]]>` (e.g., `-S 49:123456789ABC80`, `-S 168:<hex>:0:49`).
+  `bits` is decimal 1 to 882; `hex` gives at least that many bits (inner spaces allowed, an odd final digit is a high
+  nibble, at most 112 bytes); `offset` and `step` are decimal bits (step 49 when only an offset is given). Each `:`
+  field may have spaces around it, but a field that is there must hold something: `8::AA:3`, `:8:AA`, `8:AA:` and
+  `8:AA::3` are refused (`-S (argument 1): a ':' field is empty (format bits:hex[:offset[:step]])`), and so is a spec
+  longer than 511 characters (`longer than 511 characters`), never read as its first 511
 - For Vertex Std voice ALG `0x07`, prefer `--dmr-vertex-ks-csv` for repeatable key->keystream mapping. Use `-S` for
   one-off manual keystream experiments.
 - M17 stream scrambler: `--m17-scrambler-key <hex>` accepts a nonzero seed of 2, 4 or 6 hex digits (8/16/24 bit).
@@ -4183,7 +4190,12 @@ line is read").
 - Import keys CSV (decimal): `-k <file>`
 - Import keys CSV (hex): `-K <file>`
 - A runtime key import or clear (Keys menu, `IMPORT_KEYS_*` commands) edits the global keys even while a keyed
-  `-Y` row or trunk-scan target is parked, so the change survives the next hop. Scalar key commands (`-b`/`-1`/
+  `-Y` row or trunk-scan target is parked, so the change survives the next hop. An import is read into a copy of the
+  global keys and applied only when the file loads: a file with no usable row ("Failed: Keys (HEX) import") changes
+  no key, and a parked row keeps the keys it runs with. It prints no line per key: once the keys are applied, one
+  summary line (`NOTICE: Loaded <n> of <m> entries (hex file) from '<file>'.`, `dec file` for `-k`); an import that
+  failed prints none. Refused rows are still named. `-k`/`-K` at start-up keep their `Key [...] loaded` lines. Scalar
+  key commands (`-b`/`-1`/
   `-H`/`-R` legacy menu entries) can disarm the keyloader and be overwritten by a keyed hop. The typed
   `KEY_DIRECT_SET`/`DECRYPTION_APPLY` frontend entry points instead update the global baseline beneath an
   active keyed row; the row keeps its effective keys. See [decryption scope](decryption-profiles.md).

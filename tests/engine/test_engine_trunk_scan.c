@@ -770,6 +770,17 @@ csvKeyImportDecPath(const char* path, int show_keys, dsd_state* state, dsd_csv_v
     return seed_scan_key_slot(state, path);
 }
 
+/* The live key import and a channel map preview's key files (key_set.c) read through this; this suite runs neither. */
+int
+csvKeyImportPathQuiet(const char* path, int hex, int silent, dsd_state* state, dsd_csv_validation* stats) {
+    (void)path;
+    (void)hex;
+    (void)silent;
+    (void)state;
+    (void)stats;
+    return -1;
+}
+
 int
 dsd_tg_policy_evaluate_group_call(const dsd_opts* opts, const dsd_state* state, uint32_t tg, uint32_t src,
                                   int encrypted, int data_call, dsd_tg_policy_decision* out) {
@@ -1991,6 +2002,67 @@ expect_target0_p25_state(const dsd_state* state) {
         DSD_FPRINTF(stderr, "P25 pending announcement state leaked across scan targets\n");
         test_rc = 1;
     }
+    return test_rc;
+}
+
+/* A target naming both key files whose second (dec) file is refused or missing (issue #1037): the start's error names
+   that file, not the hex file that loaded; one whose hex file fails names the hex file. */
+static int
+test_init_names_the_key_file_that_failed(void) {
+    char dir[DSD_TEST_PATH_MAX];
+    if (make_temp_dir(dir, sizeof dir) != 0) {
+        return 1;
+    }
+    char good[DSD_TEST_PATH_MAX];
+    char gone[DSD_TEST_PATH_MAX];
+    if (dsd_test_path_join(good, sizeof good, dir, "good.csv") != 0
+        || dsd_test_path_join(gone, sizeof gone, dir, "gone.csv") != 0
+        || write_text_file(good, "id,value\n1,2\n") != 0) {
+        (void)dsd_test_rmdir(dir);
+        return 1;
+    }
+
+    /* Each case's error names gone.csv and never good.csv. */
+    static const struct {
+        const char* hex;
+        const char* dec;
+    } cases[] = {
+        {"good.csv", "gone.csv"},
+        {"gone.csv", "good.csv"},
+    };
+
+    int test_rc = 0;
+    char target_path[DSD_TEST_PATH_MAX] = "";
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        char body[256];
+        DSD_SNPRINTF(body, sizeof body, "a,p25-trunk,851000000,,250,,,%s,%s\n", cases[i].hex, cases[i].dec);
+        if (write_targets_file_with_header(dir,
+                                           "id,type,frequency_hz,chan_csv,dwell_ms,activity_hold_ms,notes,keys_hex_csv,"
+                                           "keys_dec_csv\n",
+                                           body, target_path, sizeof target_path)
+            != 0) {
+            test_rc = 1;
+            break;
+        }
+        reset_scan_opts_state(g_case_opts, g_case_state);
+        DSD_SNPRINTF(g_case_opts->trunk_scan_lists[0].path, sizeof g_case_opts->trunk_scan_lists[0].path, "%s",
+                     target_path);
+        g_case_opts->trunk_scan_list_count = 1;
+        char err[DSD_TRUNK_SCAN_ERROR_MAX] = {0};
+        char want[DSD_TEST_PATH_MAX + 16];
+        DSD_SNPRINTF(want, sizeof want, "from '%s'", gone);
+        if (dsd_engine_trunk_scan_init(g_case_opts, g_case_state, err, sizeof err) == 0) {
+            dsd_engine_trunk_scan_shutdown(g_case_opts, g_case_state);
+            DSD_FPRINTF(stderr, "key files case %zu: the start was not refused\n", i);
+            test_rc = 1;
+        } else if (strstr(err, want) == NULL || strstr(err, "good.csv") != NULL) {
+            DSD_FPRINTF(stderr, "key files case %zu: err=\"%s\", wanted \"%s\"\n", i, err, want);
+            test_rc = 1;
+        }
+    }
+    (void)remove(target_path);
+    (void)remove(good);
+    (void)dsd_test_rmdir(dir);
     return test_rc;
 }
 
@@ -32464,6 +32536,7 @@ main(void) {
     rc |= run_with_default_tune_hook(test_hold_start_single_target_refused_stays_unheld);
     rc |= run_with_default_tune_hook(test_hold_dash_id_never_logged);
     rc |= run_with_default_tune_hook(test_target_dash_id_in_start_warnings_and_load_errors);
+    rc |= run_with_default_tune_hook(test_init_names_the_key_file_that_failed);
     qt_shared_state_free();
     reset_scan_opts_state(g_case_opts, g_case_state);
     free(g_case_state);

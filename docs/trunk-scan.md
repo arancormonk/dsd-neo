@@ -1702,6 +1702,9 @@ CSV's target ID. Existing manual lists keep their original behavior below.
 
 Listen's **Scan lists** tab starts saved systems and bare frequencies as one
 `--trunk-scan` session. Long-press a list to edit, reorder, enable or remove entries.
+Saving a manual list checks the list, not the files its systems name: a list whose key
+file the decoder refuses (a saved system's key CSV, or one its channel map names) is
+saved as it is, and the scan refuses to start, naming the target.
 The editor selects USB or RTL-TCP and one tuner configuration for the entire list.
 System source, host, port, PPM, bandwidth and bias-tee settings are replaced by the
 list's settings. While Settings → **Receiver** names an app receiver

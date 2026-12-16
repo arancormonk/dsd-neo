@@ -6574,3 +6574,14 @@ csvKeyImportDecPath(const char* path, int show, dsd_state* state, dsd_csv_valida
     (void)state;
     return -1;
 }
+
+/* The live key import and a channel map preview's key files (key_set.c) read through this; this suite runs neither. */
+int
+csvKeyImportPathQuiet(const char* path, int hex, int silent, dsd_state* state, dsd_csv_validation* stats) {
+    (void)path;
+    (void)hex;
+    (void)silent;
+    (void)state;
+    (void)stats;
+    return -1;
+}

@@ -273,9 +273,9 @@ dsd_scan_options_resolve(dsd_scan_options* options, const char* base, char* erro
     return rc;
 }
 
-int
-dsd_scan_profile_load(const dsd_scan_options* options, int show_keys, dsd_scan_row_profile** profile,
-                      dsd_key_set* keys) {
+static int
+scan_profile_load(const dsd_scan_options* options, int show_keys, int preview, dsd_scan_row_profile** profile,
+                  dsd_key_set* keys) {
     if (!options || !profile || !keys) {
         return -1;
     }
@@ -293,7 +293,8 @@ dsd_scan_profile_load(const dsd_scan_options* options, int show_keys, dsd_scan_r
     }
     dsd_key_set loaded_keys = {0};
     if (!rc && (options->values.present & DSD_SCAN_OPT_FILES)) {
-        rc = dsd_key_set_load_csv(&loaded_keys, options->hex_file, options->dec_file, show_keys);
+        rc = preview ? dsd_key_set_load_csv_preview(&loaded_keys, options->hex_file, options->dec_file)
+                     : dsd_key_set_load_csv(&loaded_keys, options->hex_file, options->dec_file, show_keys);
     } else if (!rc) {
         rc = dsd_scan_options_keys(options, &loaded_keys);
     }
@@ -308,4 +309,15 @@ dsd_scan_profile_load(const dsd_scan_options* options, int show_keys, dsd_scan_r
     *keys = loaded_keys;
     DSD_SECURE_ZERO(&loaded_keys, sizeof(loaded_keys));
     return 0;
+}
+
+int
+dsd_scan_profile_load(const dsd_scan_options* options, int show_keys, dsd_scan_row_profile** profile,
+                      dsd_key_set* keys) {
+    return scan_profile_load(options, show_keys, 0, profile, keys);
+}
+
+int
+dsd_scan_profile_load_preview(const dsd_scan_options* options, dsd_scan_row_profile** profile, dsd_key_set* keys) {
+    return scan_profile_load(options, 0, 1, profile, keys);
 }
