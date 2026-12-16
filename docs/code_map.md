@@ -10193,6 +10193,49 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
   then `input_interrupt_seq`) is in the stamp too. Tests:
   `DSP_SYMBOL_ANCHOR_YSF_HUNT`, `SYMBOL_MATCHED_FILTER_SEAM` (raw-mark), `DECODE_IQ_YSF_ACQUIRE_SYMBOLS`,
   `DECODE_IQ_YSF_REACQUIRE_SYMBOLS`.
+  YSF's word re-read (issue #1056, `dsd_symbol_reread_ysf_word()`). A YSF transmission opens on its header frame's sync
+  word with no preamble; over a gap with no carrier the grid sits wherever the noise left it, and the crossing loop
+  walks it in a sample a symbol while it reads that word, so the word is read up to half a symbol off: an outer symbol
+  read on the slope beside it came out with the wrong sign (the reporter's 8th, a +3, at -1214) and lost the header, and a word that kept its signs warmed the slicer from distorted reads, and
+  its header frame lost CSD1. The re-read reads the 20 symbols again on the seam's raw history, on the grid without the
+  walk ending at the word's last centre, moved by the slip `anchor_note_ysf_hunt_word()` queues for the same word (one
+  helper, `anchor_hunt_word_slip()`), through the filter the hunt read it with (taps from `dsd_sps_filter_copy_taps()`,
+  oldest first, as the live filter applies them), with the C4FM window centre - 1 .. centre + 2 (centre - 2 ..
+  centre + 2 under `DSD_NEO_WINDOW_FREEZE`, as `select_window_c4fm()` then reads). Read-only. It serves a
+  word read with no recording armed (`DSD_YSF_REREAD_ACQUIRING`) and the first 20 symbols of the recording a YSF frame's
+  hunt arm started (`DSD_YSF_REREAD_RECORDED`: `ysf_arm`, set only by `dsd_symbol_arm_hunt_sync_anchor()` under a YSF
+  `lastsynctype` and cleared by every other arm, an M17 hold, a lapse, a reset, a named word and the hunt naming another
+  family), while the hunt named YSF when the exact YSF slot ran (`frame_sync_match_ctx::ysf_named_sync`: a later
+  matcher, an uncorroborated NXDN hit, may write `lastsynctype` without accepting). Same domain as the raw measurement (C4FM, 10 samples a symbol, every sample
+  live at one span, no hand-back), on a stream of exactly 48 kHz (`anchor_ysf_raw_domain()`: a rate that only rounds to
+  10 samples a symbol drifts against the span; the raw measurement keeps the span alone, which helps there), and only on the stream the seam's stamps still name (epoch, carrier count, replay
+  centre, gap count, input interruptions the engine took up: a change a matcher reconciled since the last symbol moves
+  one first), uninterrupted, with every
+  sample it can touch, at the largest slip and the filter's half-span, inside `raw_since_change`. The frame sync adds
+  no trunk tune pending, no off-thread tune unreconciled, and none reconciled by a matcher since this symbol's matching
+  began (`frame_sync_match_ctx::history_drops`, `frame_sync_ysf_reread()`). The frame sync uses it twice
+  (`src/dsp/frame_sync_ysf_word.c` holds the pure checks): `frame_sync_try_tolerant_ysf()`, after every exact matcher
+  and P25's tolerant tries and outside the timing diagnostic, takes a word whose 20 signs are 1 to 3 off
+  (`DSD_YSF_TOLERANT_MAX_SIGN_ERRORS`; tested once a hunted symbol on a rolling sign register the hunt's history keeps,
+  `frame_sync_runtime_ctx::sign_bits`, rebuilt when a carried history resumes; the re-read stops at the first symbol
+  whose sign is not the word's) when the re-read is the word in all four levels (`dsd_ysf_word_matches()`: all 20
+  signs against 0, and from the second symbol the 19 dibits against the levels they fit; the first symbol, the
+  transmission's first after no carrier, reads at an inner level's size and is checked by sign), with the exact YSF
+  slot's eligibility (`frame_sync_match_ctx::ysf_eligible`), forgetting the P25 proof as any non-P25 accept, and warms
+  the slicer from the re-read's 19-symbol fit; an exact word with no recording armed warms it from the re-read instead
+  of the hunt's reading only when the hunt's misfits its levels past half a level spacing, the re-read's misfits under
+  half as much, and the re-read is the word in all four levels (`dsd_ysf_word_reread_calibrates()`). Decided limits:
+  only C4FM at 10 samples a symbol (AUTO's GFSK slicing, other spans and symbol replay keep the exact match alone); a
+  `-c` capture records a tolerantly taken word as the hunt read it, wrong sign included; a word whose re-read still
+  misreads a symbol is not taken (5 of 480 generated headers at 30 dB); hunting pure noise under `-fy` costs about 0.3 %
+  more instructions (the register, and re-reading the dozen noise windows a second within three signs of the word),
+  about 0.06 % elsewhere. A looser warm-start rule (the better fit wins)
+  moved the slicer's centre on most acquisitions, and through the crossing loop the hunt's path over the next gap, and
+  added exact false syncs there. Tests: `DSP_SYMBOL_ANCHOR_YSF_HUNT` (the re-read against the live filter, its
+  declines, the recording's provenance), `FRAME_SYNC_YSF_WORD` (the gate, the warm-start rule and rails, the matcher:
+  an exact NXDN word wins, eligibility, bookkeeping, a recorded word), `MATCHED_FILTER_SEAM` (the copied taps),
+  `SYMBOL_MATCHED_FILTER_SEAM` (an interruption the engine took up starts the raw window over),
+  `DECODE_IQ_YSF_HEADER`, `DECODE_IQ_YSF_GAP_FRAMES`.
   NXDN48's FSW read with no recording armed (issue #1055: the word that acquires a transmission, or the first after a
   lapse; `dsd_symbol_note_nxdn_sync_anchor()`, which names an armed word to its recording as before) is measured on the
   seam's raw history too. NXDN48's crossing loop runs the 2400 symbol/s bands, which slip only on a crossing 7..14
@@ -10234,9 +10277,11 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
   (`dsd_symbol_anchor_take_slip()`; a rigctl retune taken at that read moves the epoch and drops input without
   resetting the anchor). `seam_note_stream()`, at each symbol's start and end and at every sample of the symbol that
   took that move, counts in `stream_seq` any change of the epoch, the carrier count, the I/Q replay centre (a trunked
-  replay's retune keeps the carrier count and epoch) or the stream-gap count, and starts `raw_since_change` over: the
+  replay's retune keeps the carrier count and epoch), the stream-gap count or the input interruptions the engine took up
+  (issue #1056: a hunt read a queued command cut after a pause in the input), and starts `raw_since_change` over: the
   word is measured only on samples wholly after the stream's last discontinuity, counted in samples, so a whole word
-  read just after a retune is still measured. A stream change read inside the symbol that took the move gives it back
+  read just after a retune is still measured. The YSF word's re-read (#1056) reads only such samples too; #1034's YSF
+  measurement does not check them (issue #1103). A stream change read inside the symbol that took the move gives it back
   there, once (`symbol_give_back_anchor_move()` in `dsd_symbol.c`, which a PCM input change uses too), and so does a
   filter switch the seam could not cover; a covered one keeps it. P25's and YSF's raw moves are not bound and are
   taken as before (issue #1103). Samples a positive move read
@@ -18624,11 +18669,27 @@ Private per-protocol modules worth knowing about:
   behind its own exact sync word before the carrier drops. `processDSTAR()` and `processProVoice()` return the answer,
   the dispatch handlers map it to `dsd_frame_verdict`, and the engine clears it with the carrier through the exported
   `dstar_confirm_reset()`/`provoice_confirm_reset()`.
-- YSF has no confirm module: its verdict is the FICH's (`dsd_state::ysf_fich_confirmed`, set as soon as a FICH
-  verifies, cleared with the carrier). A frame whose FICH fails is laid out as the last verified one only after a FICH
+- YSF has no confirm module: its confirmation is the FICH's (`dsd_state::ysf_fich_confirmed`, set as soon as a FICH
+  verifies, cleared with the carrier), and each frame's verdict its own: productive when its FICH verified, or when it
+  failed and a payload was laid out on the fallback layout. A frame whose FICH fails is laid out as the last verified one only after a FICH
   of this transmission verified (`ysf_parse_fich()`); before that it lays out, plays and publishes nothing and the hunt
   reads on through it, since the last layout may be an earlier transmission's: a sync word matched on noise after a
-  V/D2 call played that call's layout as five frames of voice and opened a call (`YSF_DCH_DECODE`).
+  V/D2 call played that call's layout as five frames of voice and opened a call (`YSF_DCH_DECODE`). It also takes the
+  fallback only on the frame directly after one of the transmission that laid out its payload (issue #1056,
+  `ysf_frame_continues_chain()`, every YSF input; `dsd_state::ysf_chain`): one 480-symbol frame on, within two symbols
+  (a drifting clock gains or loses one), that frame not a terminator, read in the same polarity on the same stream
+  (clock epoch, carrier count, stream gaps, input interruptions the engine took up, I/Q replay centre, PCM input
+  generation), which nothing moved while the FICH was read. The flag lasts until `noCarrier()`, which a short gap after
+  a call does not reach, and a sync matched on the noise there laid the call's layout over a frame that was none of it
+  and read a payload into the next transmission's header. A frame after a missed one is not taken: across a gap one
+  frame long it is the next transmission's first, which nothing tells apart. A stream change inside any frame's FICH
+  stops the read there and drops the frame, so the hunt reads what follows, maybe the next transmission's sync word
+  (`ysf_frame_stream_moved()`). An input that ends inside the FICH drops
+  the frame (`dsd_state_note_input_end()`), as an interruption does, so erasures read past the end lay nothing out; a
+  payload the end of input cuts decodes as before. A frame laid out on the fallback layout also stops at a stream
+  change inside its payload: its payload reads (`ysf_payload_dibit()`) stop at the change, so the hunt resumes there,
+  and `ysf_carrier_left()` drops the frame, since the layout is the old stream's. A failed FICH that lays nothing out
+  returns an unproductive verdict whatever the transmission did before it, so the SPS hunt gives it no credit.
 - X2-TDMA has no confirm module either, and nothing in a superframe can fail a check. Its corroboration is the
   superframe's (`x2tdma_superframe_corroborated()` in `x2tdma_voice.c`): a later X2-TDMA sync word in its place (the
   other timeslot's, read after each burst) or a whole superframe before it on the carrier with no hunt gap, the same

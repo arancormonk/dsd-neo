@@ -161,6 +161,53 @@ test_group_delay_query_does_not_disturb_a_running_filter(void) {
 }
 
 /*
+ * Issue #1056: the taps a caller copies out (dsd_sps_filter_copy_taps()) are the ones the live filter runs, oldest
+ * sample's tap first: its impulse response read back to front, every kind and rate. Copying is a query: a running
+ * filter goes on as if nothing had asked. NONE, a degenerate rate and a buffer too small give nothing.
+ */
+static void
+test_copied_taps_are_the_running_filter(void) {
+    static float taps[MAX_TAPS];
+    static float y[MAX_TAPS + 16];
+    for (unsigned k = 0; k < sizeof(kKinds) / sizeof(kKinds[0]); k++) {
+        for (unsigned s = 0; s < sizeof(kSps) / sizeof(kSps[0]); s++) {
+            const dsd_sps_filter_kind kind = kKinds[k];
+            const int sps = kSps[s];
+            const int count = dsd_sps_filter_copy_taps(kind, sps, taps, MAX_TAPS);
+            assert(count == (2 * dsd_sps_filter_group_delay(kind, sps)) + 1);
+            init_rrc_filter_memory();
+            y[0] = dsd_sps_filter_apply(kind, 1.0f, sps);
+            for (int n = 1; n < count; n++) {
+                y[n] = dsd_sps_filter_apply(kind, 0.0f, sps);
+            }
+            for (int n = 0; n < count; n++) {
+                /* Output n of an impulse is the tap applied to the sample n back: tap count - 1 - n. */
+                assert(fabsf(y[n] - taps[count - 1 - n]) <= 1e-6f);
+            }
+        }
+    }
+    static float ref[SIGNAL];
+    const dsd_sps_filter_kind kind = DSD_SPS_FILTER_DMR;
+    const int sps = 10;
+    reference(kind, sps, ref);
+    const int delay = dsd_sps_filter_group_delay(kind, sps);
+    const int n0 = MAX_TAPS + 64;
+    for (int n = 0; n < n0; n++) {
+        (void)dsd_sps_filter_apply(kind, stimulus(n), sps);
+    }
+    assert(dsd_sps_filter_copy_taps(kind, 20, taps, MAX_TAPS) > 0);
+    assert(dsd_sps_filter_copy_taps(DSD_SPS_FILTER_NXDN, 10, taps, MAX_TAPS) > 0);
+    for (int p = 0; p < 40; p++) {
+        assert(close_enough(dsd_sps_filter_apply(kind, stimulus(n0 + p), sps), ref[n0 + p - delay]));
+    }
+    init_rrc_filter_memory();
+    assert(dsd_sps_filter_copy_taps(DSD_SPS_FILTER_NONE, 10, taps, MAX_TAPS) == 0);
+    assert(dsd_sps_filter_copy_taps(DSD_SPS_FILTER_DMR, 1, taps, MAX_TAPS) == 0);
+    assert(dsd_sps_filter_copy_taps(DSD_SPS_FILTER_DMR, 10, taps, 80) == 0);
+    assert(dsd_sps_filter_copy_taps(DSD_SPS_FILTER_DMR, 10, NULL, MAX_TAPS) == 0);
+}
+
+/*
  * The property the seam fix has to have. After the switch-on the grid's next
  * read must return the filtered signal at the position it was about to read,
  * computed from a full window of real samples.
@@ -278,6 +325,7 @@ main(void) {
     test_impulse_response_is_symmetric_about_the_delay();
     test_none_and_degenerate_rates_have_no_delay();
     test_group_delay_query_does_not_disturb_a_running_filter();
+    test_copied_taps_are_the_running_filter();
     test_prime_and_catch_up_aligns_content();
     test_unprimed_switch_on_is_measurably_wrong();
     test_convolution_across_wraps_and_rate_changes();

@@ -1233,7 +1233,8 @@ test_nxdn_word_move_given_back_when_its_lich_fails(const char* wav_path) {
     }
 }
 
-/* Issue #1055. A stream change (a retune, a flush, a carrier boundary, a replay centre change, a gap) starts the seam's
+/* Issue #1055. A stream change (a retune, a flush, a carrier boundary, a replay centre change, a gap, and since #1056 an
+   input interruption the engine took up) starts the seam's
    count of samples since over (dsd_matched_filter_seam::raw_since_change), and a raw word is measured only on samples
    wholly within it: three symbols before the word ends, the window reaches back across the change and nothing is
    measured; eleven before, the window (191 samples at 20 a symbol, unfiltered) lies wholly after it and the word moves
@@ -1243,7 +1244,7 @@ test_stream_change_starts_the_raw_window_over(const char* wav_path) {
     dsd_opts* const opts = g_new_opts;
     dsd_state* const state = g_new_state;
     (void)wav_path;
-    const int changes[] = {STREAM_SAME, STREAM_EPOCH, STREAM_CARRIER, STREAM_CENTER, STREAM_GAP};
+    const int changes[] = {STREAM_SAME, STREAM_EPOCH, STREAM_CARRIER, STREAM_INTERRUPT, STREAM_CENTER, STREAM_GAP};
     const int tails[] = {3, 11};
     for (unsigned c = 0; c < sizeof(changes) / sizeof(changes[0]); c++) {
         for (unsigned t = 0; t < sizeof(tails) / sizeof(tails[0]); t++) {

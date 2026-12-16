@@ -21,13 +21,14 @@ extern "C" {
 /**
  * @brief Decode one YSF frame.
  *
- * @return 1 once any FICH in this transmission has decoded -- Golay corrected and the
- *         CRC-16 over the corrected bits held -- and 0 until then. A FICH failure before
- *         the first success means the ~460 dibits this call goes on to consume were laid
- *         out by nothing read off the air, and the SPS hunt refuses them the dwell they
- *         would otherwise buy; a failure after it falls back to dt/fi a confirmed frame
- *         supplied and still produces audio, which is a decode (#391). The flag lives in
- *         dsd_state::ysf_fich_confirmed and clears with the rest of the YSF state.
+ * @return 1 when this frame decoded: its FICH did (Golay corrected and the CRC-16 over the
+ *         corrected bits held), or it failed and its payload was laid out on the fallback
+ *         dt/fi, which a confirmed transmission's frame directly before it supplied, and
+ *         still produces audio, which is a decode (#391). 0 otherwise: a FICH failure that
+ *         lays nothing out (before the transmission confirmed, or off its frame chain:
+ *         issue #1056) validated nothing, and the SPS hunt refuses it the dwell it would
+ *         otherwise buy. The transmission's confirmation (dsd_state::ysf_fich_confirmed)
+ *         is sticky and clears with the rest of the YSF state; this verdict is per frame.
  */
 int processYSF(dsd_opts* opts, dsd_state* state);
 

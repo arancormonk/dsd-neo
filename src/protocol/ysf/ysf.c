@@ -30,6 +30,7 @@
 #include <dsd-neo/fec/block_codes.h>
 #include <dsd-neo/protocol/ysf/ysf.h>
 #include <dsd-neo/runtime/colors.h>
+#include <dsd-neo/runtime/exitflag.h>
 #include <dsd-neo/runtime/frame_sync_hooks.h>
 #include <dsd-neo/runtime/scan_mode.h>
 #include <dsd-neo/runtime/trunk_scan_hooks.h>
@@ -526,15 +527,104 @@ typedef struct {
     uint8_t fich_decode[32];
     /* The carrier count (state->carrier_seq) the frame began on (issue #575). */
     uint32_t carrier_seq;
+    /* Where the frame's sync ended and the stream it was read on (issue #1056: the frame chain), and the options that
+       name part of that stream. */
+    dsd_ysf_frame_chain at;
+    const dsd_opts* opts;
+    /* The FICH failed and the frame took the last verified layout (ysf_parse_fich()). */
+    bool fallback;
+    /* The stream changed while the FICH was read, and the read stopped there (ysf_parse_fich()). */
+    bool cut;
 } ysf_fich_info;
+
+/* Symbols in a YSF frame: sync 20, FICH 100, payload 360. */
+#define YSF_FRAME_SYMBOLS    480U
+/* Symbols a frame's sync may land either side of one frame after the last: the hunt's grid can gain or lose a whole
+   symbol when a transmitter's clock drifts against the receiver's, and a symbol stream can carry one more or fewer. */
+#define YSF_FRAME_CHAIN_SLIP 2U
+
+/* Where the frame's sync ended, and the stream as it stands now. */
+static dsd_ysf_frame_chain
+ysf_frame_chain_take(const dsd_opts* opts, const dsd_state* state) {
+    dsd_ysf_frame_chain at;
+    DSD_MEMSET(&at, 0, sizeof(at));
+    at.clock = state->symbol_clock;
+    at.gap_seq = state->rtl_stream_gap_seq;
+    at.epoch = state->symbol_clock_epoch;
+    at.carrier_seq = state->carrier_seq;
+    at.interrupt_seq = state->input_interrupt_seq;
+    at.center = opts->iq_replay_center_freq;
+    at.pcm_generation = opts->pcm_input_generation;
+    at.synctype = state->synctype;
+    return at;
+}
+
+/* Whether two takes name one stream read in one polarity: no retune, flush, input change, carrier boundary, replay centre
+   change, stream gap or input interruption the engine took up between them. */
+static bool
+ysf_frame_chain_same_stream(const dsd_ysf_frame_chain* a, const dsd_ysf_frame_chain* b) {
+    return a->gap_seq == b->gap_seq && a->epoch == b->epoch && a->carrier_seq == b->carrier_seq
+           && a->interrupt_seq == b->interrupt_seq && a->center == b->center && a->pcm_generation == b->pcm_generation
+           && a->synctype == b->synctype;
+}
+
+/* Whether the frame whose FICH failed continues the transmission whose layout it would take: the frame directly after
+   the last one that laid out its payload (one frame on, within YSF_FRAME_CHAIN_SLIP symbols), read on the same stream
+   in the same polarity, which nothing moved while its FICH was read, and that frame not a terminator. A frame after a
+   missed one is not taken: across a gap one frame long it is the next transmission's first, which nothing tells apart
+   from a missed frame. */
+static bool
+ysf_frame_continues_chain(const dsd_opts* opts, const dsd_state* state, const ysf_fich_info* info) {
+    const dsd_ysf_frame_chain* chain = &state->ysf_chain;
+    const dsd_ysf_frame_chain now = ysf_frame_chain_take(opts, state);
+    if (!chain->open || !ysf_frame_chain_same_stream(chain, &info->at) || !ysf_frame_chain_same_stream(&info->at, &now)
+        || info->at.clock < chain->clock + YSF_FRAME_SYMBOLS - YSF_FRAME_CHAIN_SLIP) {
+        return false;
+    }
+    return info->at.clock <= chain->clock + YSF_FRAME_SYMBOLS + YSF_FRAME_CHAIN_SLIP;
+}
+
+/* The frame laid out its payload on the layout @p fi names: the chain goes on from it, unless it ended the
+   transmission. */
+static void
+ysf_note_frame_chain(dsd_state* state, const ysf_fich_info* info, uint8_t fi) {
+    state->ysf_chain = info->at;
+    state->ysf_chain.open = fi != 2U ? 1U : 0U;
+}
 
 /* Whether the carrier boundary moved the carrier count since the frame began (issue #575): a replay read adopting a
    recorded retune. A payload decodes only once read, so a data channel or voice channel read whole before the move
    would decode after the boundary ended the carrier left's call: from there nothing of the frame decodes or publishes,
-   as on a sync loss. Nor once an input interruption cut the frame, whose rest is erasures the reader stood in. */
+   as on a sync loss. Nor once an input interruption cut the frame, whose rest is erasures the reader stood in. A frame
+   laid out on the fallback layout holds to the stream its sync was read on throughout (issue #1056): the layout is that
+   stream's transmission's, and a stream change inside its payload (a replay reset, a retune) leaves it nothing of it. */
+/* Whether the stream moved since the frame's sync was read (a replay reset, a retune, a stream gap, an interruption the
+   engine took up): what is read from here is another stream's. */
+static bool
+ysf_frame_stream_moved(const dsd_state* state, const ysf_fich_info* info) {
+    const dsd_ysf_frame_chain now = ysf_frame_chain_take(info->opts, state);
+    return !ysf_frame_chain_same_stream(&info->at, &now);
+}
+
+static bool
+ysf_fallback_stream_left(const dsd_state* state, const ysf_fich_info* info) {
+    return info->fallback && ysf_frame_stream_moved(state, info);
+}
+
 static bool
 ysf_carrier_left(const dsd_state* state, const ysf_fich_info* info) {
-    return dsd_state_frame_read_lost(state, info->carrier_seq) != 0;
+    return dsd_state_frame_read_lost(state, info->carrier_seq) != 0 || ysf_fallback_stream_left(state, info);
+}
+
+/* One payload dibit of the frame @p info lays out. A frame on the fallback layout reads no further once the stream its
+   sync was read on changed (issue #1056): what follows is the new stream's, maybe its next sync word, which the hunt
+   reads from there; the rest of the payload stands in as 0 and ysf_carrier_left() drops the frame. */
+static int
+ysf_payload_dibit(dsd_opts* opts, dsd_state* state, const ysf_fich_info* info) {
+    if (ysf_fallback_stream_left(state, info)) {
+        return 0;
+    }
+    return get_dibit_and_analog_signal(opts, state, NULL);
 }
 
 // V/D2 decodes straight through mbelib, so its frames never reach the vocoder's
@@ -617,13 +707,18 @@ ysf_parse_fich(dsd_opts* opts, dsd_state* state, ysf_fich_info* info) {
     info->sc = 0;
     info->v_error = UINT32_MAX;
 
-    for (int i = 0; i < 100; i++) {
+    /* The FICH is read only on the stream the sync was (issue #1056): at a change (a replay reset, a retune) the read
+       stops, so the hunt reads what follows, maybe the next transmission's sync word, rather than a FICH taking it. */
+    for (int i = 0; i < 100 && !info->cut; i++) {
         fichrawdibits[i] = get_dibit_and_analog_signal(opts, state, NULL);
+        info->cut = ysf_frame_stream_moved(state, info);
     }
-    /* A carrier boundary split the FICH (issue #575), or an input interruption cut it (a Signal search left the
-       frame): the rest of it belongs to another carrier or is erasures the reader stood in, so it decodes nothing, not
-       even the transmission's evidence, and processYSF() drops the frame. */
-    if (dsd_state_frame_read_lost(state, info->carrier_seq)) {
+    /* A carrier boundary split the FICH (issue #575), an input interruption cut it (a Signal search left the frame), the
+       input ended inside it (issue #1056: dsd_state_note_input_end(), as the M17 and P25 readers note it), or the stream
+       changed inside it: the rest of it belongs to another carrier or is erasures the reader stood in, so it decodes
+       nothing, not even the transmission's evidence, and processYSF() drops the frame. */
+    dsd_state_note_input_end(state, dsd_exitflag_load() == 1);
+    if (info->cut || dsd_state_frame_read_lost(state, info->carrier_seq)) {
         info->err = -1;
         return;
     }
@@ -657,12 +752,17 @@ ysf_parse_fich(dsd_opts* opts, dsd_state* state, ysf_fich_info* info) {
        own FICHs verified (ysf_fich_confirmed, cleared with the carrier): before that it is an earlier transmission's
        layout, or none, and a sync word matched on noise after a V/D call played that call's layout as voice and opened
        a call. Such a frame lays nothing out, and the hunt reads on through it. The layout is the decoder state's own
-       (state->ysf_dt/ysf_fi, written above and reset with the flag), so each carrier falls back to its own. */
-    if (state->ysf_fich_confirmed == 0) {
+       (state->ysf_dt/ysf_fi, written above and reset with the flag), so each carrier falls back to its own. The flag
+       lasts until noCarrier(), which a short gap after a call does not reach: a sync matched on the noise there laid the
+       call's layout out over a frame that was no frame of it, and the payload it read ran into the next transmission's
+       header (issue #1056). So the frame must also continue the confirmed transmission's frame chain
+       (ysf_frame_continues_chain()). */
+    if (state->ysf_fich_confirmed == 0 || !ysf_frame_continues_chain(opts, state, info)) {
         return;
     }
     info->dt = state->ysf_dt;
     info->fi = state->ysf_fi;
+    info->fallback = true;
 }
 
 static void
@@ -792,10 +892,10 @@ ysf_handle_vd_type1(dsd_opts* opts, dsd_state* state, const ysf_fich_info* info)
 
     for (int i = 0; i < YSF_VD1_CHANNEL_PAIRS; i++) {
         for (int j = 0; j < 36; j++) {
-            dbuf[(i * 36) + j] = get_dibit_and_analog_signal(opts, state, NULL);
+            dbuf[(i * 36) + j] = ysf_payload_dibit(opts, state, info);
         }
         for (int j = 0; j < 36; j++) {
-            vbuf[(i * 36) + j] = get_dibit_and_analog_signal(opts, state, NULL);
+            vbuf[(i * 36) + j] = ysf_payload_dibit(opts, state, info);
         }
     }
     if (ysf_carrier_left(state, info)) {
@@ -807,10 +907,10 @@ ysf_handle_vd_type1(dsd_opts* opts, dsd_state* state, const ysf_fich_info* info)
 }
 
 static void
-ysf_read_type2_vech_bits(dsd_opts* opts, dsd_state* state, uint8_t vech_bits[104]) {
+ysf_read_type2_vech_bits(dsd_opts* opts, dsd_state* state, const ysf_fich_info* info, uint8_t vech_bits[104]) {
     int k = 0;
     for (int j = 0; j < 52; j++) {
-        int dibit = get_dibit_and_analog_signal(opts, state, NULL);
+        int dibit = ysf_payload_dibit(opts, state, info);
         uint8_t b1 = (uint8_t)((dibit >> 1) & 1);
         uint8_t b2 = (uint8_t)(dibit & 1);
         uint8_t msb = dsd_ysf_vd2_interleave_index((size_t)k++);
@@ -854,14 +954,14 @@ ysf_handle_vd_type2(dsd_opts* opts, dsd_state* state, const ysf_fich_info* info)
     DSD_MEMSET(dbuf, 0, sizeof(dbuf));
     for (int i = 0; i < 5; i++) {
         for (int j = 0; j < 20; j++) {
-            dbuf[d++] = get_dibit_and_analog_signal(opts, state, NULL);
+            dbuf[d++] = ysf_payload_dibit(opts, state, info);
         }
 
         DSD_MEMSET(vech_bits, 0, sizeof(vech_bits));
         state->errs = 0;
         state->errs2 = 0;
 
-        ysf_read_type2_vech_bits(opts, state, vech_bits);
+        ysf_read_type2_vech_bits(opts, state, info, vech_bits);
         /* A voice block read across the carrier boundary is dropped with the rest of the frame, as V/D1 drops it. */
         if (ysf_carrier_left(state, info)) {
             return;
@@ -916,11 +1016,11 @@ ysf_is_full_rate_csd3(const ysf_fich_info* info) {
 }
 
 static void
-ysf_collect_full_rate_csd3_dch(dsd_opts* opts, dsd_state* state, uint8_t dbuf[190]) {
+ysf_collect_full_rate_csd3_dch(dsd_opts* opts, dsd_state* state, const ysf_fich_info* info, uint8_t dbuf[190]) {
     for (int bank = 0; bank < 6; bank++) {
         for (int j = 0; j < 36; j++) {
             if (bank != 5) {
-                dbuf[(bank * 36) + j] = get_dibit_and_analog_signal(opts, state, NULL);
+                dbuf[(bank * 36) + j] = ysf_payload_dibit(opts, state, info);
             } else {
                 skipDibit(opts, state, 1);
             }
@@ -929,9 +1029,9 @@ ysf_collect_full_rate_csd3_dch(dsd_opts* opts, dsd_state* state, uint8_t dbuf[19
 }
 
 static void
-ysf_read_full_rate_imbe_raw(dsd_opts* opts, dsd_state* state, uint8_t imbe_raw[144]) {
+ysf_read_full_rate_imbe_raw(dsd_opts* opts, dsd_state* state, const ysf_fich_info* info, uint8_t imbe_raw[144]) {
     for (int j = 0; j < 72; j++) {
-        int dibit = get_dibit_and_analog_signal(opts, state, NULL);
+        int dibit = ysf_payload_dibit(opts, state, info);
         imbe_raw[(j * 2) + 0] = (uint8_t)((dibit >> 1) & 1);
         imbe_raw[(j * 2) + 1] = (uint8_t)(dibit & 1);
     }
@@ -948,7 +1048,7 @@ ysf_decode_full_rate_voice_slot(dsd_opts* opts, dsd_state* state, const ysf_fich
     DSD_MEMSET(imbe_vch, 0, sizeof(imbe_vch));
     DSD_MEMSET(imbe_fr, 0, sizeof(imbe_fr));
 
-    ysf_read_full_rate_imbe_raw(opts, state, imbe_raw);
+    ysf_read_full_rate_imbe_raw(opts, state, info, imbe_raw);
     /* A voice slot read across the carrier boundary is dropped with the rest of the frame, as V/D1 drops it. */
     if (ysf_carrier_left(state, info)) {
         return false;
@@ -972,7 +1072,7 @@ ysf_handle_full_rate_voice(dsd_opts* opts, dsd_state* state, const ysf_fich_info
 
     DSD_MEMSET(dbuf, 0, sizeof(dbuf));
     if (is_csd3) {
-        ysf_collect_full_rate_csd3_dch(opts, state, dbuf);
+        ysf_collect_full_rate_csd3_dch(opts, state, info, dbuf);
     }
 
     for (int i = 0; i < voice_slots; i++) {
@@ -993,7 +1093,7 @@ ysf_handle_full_rate_data(dsd_opts* opts, dsd_state* state, const ysf_fich_info*
 
     for (int i = 0; i < 10; i++) {
         for (int j = 0; j < 36; j++) {
-            dbuf_fr[i % 2][((i / 2) * 36) + j] = get_dibit_and_analog_signal(opts, state, NULL);
+            dbuf_fr[i % 2][((i / 2) * 36) + j] = ysf_payload_dibit(opts, state, info);
         }
     }
     if (ysf_carrier_left(state, info)) {
@@ -1123,8 +1223,12 @@ processYSF(dsd_opts* opts, dsd_state* state) {
 
     ysf_note_sync_anchor(state);
     info.carrier_seq = state->carrier_seq;
+    info.at = ysf_frame_chain_take(opts, state);
+    info.opts = opts;
+    info.fallback = false;
+    info.cut = false;
     ysf_parse_fich(opts, state, &info);
-    if (dsd_state_frame_read_lost(state, info.carrier_seq)) {
+    if (info.cut || dsd_state_frame_read_lost(state, info.carrier_seq)) {
         /* The FICH was split or cut: no call observation on the fallback dt/fi, and no payload laid out on them. The
            frame is dropped, as on a sync loss. */
         DSD_FPRINTF(stderr, "\n");
@@ -1151,12 +1255,12 @@ processYSF(dsd_opts* opts, dsd_state* state) {
     DSD_FPRINTF(stderr, "%s", KNRM);
     DSD_FPRINTF(stderr, "\n");
 
-    /* Sticky per transmission, the shape nxdn_confirm_is_confirmed() uses. A FICH failure on
-     * its own says nothing decoded only until one FICH has passed: after that the fallback
-     * dt/fi come from a frame that did check out, ysf_dispatch_payload() lays the rest of the
-     * frame out on them, and ysf_handle_vd_type2() synthesizes and plays voice from it. A
-     * frame that produced audio must not tell the SPS hunt it validated nothing (#391).
-     * noCarrier() clears the flag with the other per-transmission YSF state.
+    /* The verdict is the frame's own. A verified FICH decoded. A failed one decoded only when it took the fallback
+     * layout (ysf_parse_fich(): the transmission confirmed, the frame directly after one that laid out its payload)
+     * and a payload was laid out on it, from which ysf_handle_vd_type2() synthesizes and plays voice: a frame that
+     * produced audio must not tell the SPS hunt it validated nothing (#391). Any other failed FICH validated nothing,
+     * whatever the transmission did before it (issue #1056); ysf_fich_confirmed stays set for the transmission, the
+     * shape nxdn_confirm_is_confirmed() uses, and noCarrier() clears it with the other per-transmission YSF state.
      *
      * A frame the carrier boundary split confirms nothing and reports nothing decoded (issue #575): its FICH was the
      * carrier left's, the boundary restarted the verdict, and the payload was dropped. */
@@ -1165,6 +1269,12 @@ processYSF(dsd_opts* opts, dsd_state* state) {
     }
     if (info.err == 0) {
         state->ysf_fich_confirmed = 1;
+        ysf_note_frame_chain(state, &info, info.fi);
+        return 1;
     }
-    return state->ysf_fich_confirmed != 0 ? 1 : 0;
+    if (info.fallback && payload_read) {
+        ysf_note_frame_chain(state, &info, info.fi);
+        return 1;
+    }
+    return 0;
 } //end processYSF

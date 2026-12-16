@@ -328,6 +328,22 @@ dsd_sync_fit_outer_levels(const dsd_state* state, const char* sync_dibits, int s
 }
 
 dsd_warm_start_result_t
+dsd_sync_warm_start_apply_levels(const dsd_opts* opts, dsd_state* state, float mean_neg, float mean_pos) {
+    if (!dsd_sync_warm_start_enabled()) {
+        return DSD_WARM_START_DISABLED;
+    }
+    if (state == NULL) {
+        return DSD_WARM_START_NULL_STATE;
+    }
+    if (!dsd_sync_fit_value_is_finite((double)mean_neg) || !dsd_sync_fit_value_is_finite((double)mean_pos)
+        || !(mean_pos - mean_neg >= DSD_WARM_START_MIN_SPAN)) {
+        return DSD_WARM_START_DEGENERATE;
+    }
+    dsd_sync_apply_warm_start_levels(opts, state, mean_neg, mean_pos);
+    return DSD_WARM_START_OK;
+}
+
+dsd_warm_start_result_t
 dsd_sync_warm_start_thresholds_from_dibits(const dsd_opts* opts, dsd_state* state, const char* sync_dibits,
                                            int sync_len) {
     if (!dsd_sync_warm_start_enabled()) {

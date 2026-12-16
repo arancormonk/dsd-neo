@@ -25,6 +25,7 @@
 #include <dsd-neo/platform/file_compat.h>
 #include <dsd-neo/platform/posix_compat.h>
 #include <dsd-neo/protocol/ysf/ysf.h>
+#include <dsd-neo/runtime/exitflag.h>
 #include <dsd-neo/runtime/frame_sync_hooks.h>
 #include <dsd-neo/runtime/rdio_export.h>
 #include <dsd-neo/runtime/scan_mode.h>
@@ -106,6 +107,26 @@ get_test_ysf_call(const dsd_state* state) {
     return call;
 }
 
+/* The hunt between frames (issue #1056): processYSF() names the sync word the hunt just accepted first, and the symbol
+   clock then stands at that word's end. Frames follow one another a frame (480 symbols) apart unless a test moves the
+   next one off that chain by g_next_sync_shift symbols, or onto another clock epoch. */
+static uint64_t g_next_sync_clock = 20U;
+static size_t g_epoch_bump_at = SIZE_MAX;
+static size_t g_exit_at = SIZE_MAX;
+static int64_t g_next_sync_shift;
+void __real_dsd_symbol_note_walked_sync_anchor(dsd_state* state, const char* sync_dibits, int count);
+void __wrap_dsd_symbol_note_walked_sync_anchor(dsd_state* state, const char* sync_dibits, int count);
+
+void
+// NOLINTNEXTLINE(bugprone-reserved-identifier, cert-dcl37-c, cert-dcl51-cpp, misc-use-internal-linkage)
+__wrap_dsd_symbol_note_walked_sync_anchor(dsd_state* state, const char* sync_dibits, int count) {
+    g_next_sync_clock = (uint64_t)((int64_t)g_next_sync_clock + g_next_sync_shift);
+    g_next_sync_shift = 0;
+    state->symbol_clock = g_next_sync_clock;
+    g_next_sync_clock += 480U;
+    __real_dsd_symbol_note_walked_sync_anchor(state, sync_dibits, count);
+}
+
 int
 // NOLINTNEXTLINE(bugprone-reserved-identifier, cert-dcl37-c, cert-dcl51-cpp, misc-use-internal-linkage)
 __wrap_get_dibit_and_analog_signal(dsd_opts* opts, dsd_state* state, int* out_analog_signal) {
@@ -119,6 +140,14 @@ __wrap_get_dibit_and_analog_signal(dsd_opts* opts, dsd_state* state, int* out_an
     }
     if (g_dibit_stream_pos == g_interrupt_at && state != NULL) {
         state->input_interrupted = 1;
+    }
+    if (g_dibit_stream_pos == g_epoch_bump_at && state != NULL) {
+        /* A TCP reconnect inside the read: the clock's epoch moves, nothing else (issue #1056). */
+        state->symbol_clock_epoch++;
+    }
+    if (g_dibit_stream_pos == g_exit_at) {
+        /* An I/Q replay ends: the session stops and the reader stands in erasures (issue #1056). */
+        dsd_exitflag_store(1);
     }
     if (g_dibit_stream_pos >= g_dibit_stream_len) {
         return 0;
@@ -1320,6 +1349,134 @@ test_process_ysf_fich_verdict_is_sticky_per_transmission(void) {
     dsd_state_ext_free_all(&state);
 }
 
+/* Issue #1056. The fallback layout serves only the frame directly after one of the confirmed transmission that laid out
+ * its payload (one frame on, within two symbols), read on the same stream in the same polarity. A sync matched on the
+ * noise in a gap after a call (the flag lasts until noCarrier(), which a short gap does not reach) lands anywhere, and
+ * the payload the fallback laid out over it ran into the next transmission's header; a frame after a missed one is not
+ * told apart from the next transmission's first across a gap one frame long. Otherwise the frame reads its FICH and
+ * stops, and reports itself unproductive. */
+typedef enum {
+    CHAIN_NEXT,              /* the frame directly after */
+    CHAIN_SLIP,              /* one symbol more between the syncs */
+    CHAIN_MISSED,            /* the hunt missed a frame */
+    CHAIN_OFF,               /* a sync matched on noise inside the gap */
+    CHAIN_EPOCH,             /* a retune between them */
+    CHAIN_POLARITY,          /* the next word matched the other polarity */
+    CHAIN_EPOCH_IN_FICH,     /* a stream change while the FICH is read */
+    CHAIN_EPOCH_AT_FICH_END, /* a stream change as the FICH's last dibit is read, the FICH itself whole */
+    CHAIN_INTERRUPT,         /* an input interruption the engine took up between them */
+    CHAIN_TERMINATOR,        /* the frame before was the transmission's terminator */
+    CHAIN_INPUT_END,         /* the input ended inside the FICH */
+    CHAIN_EPOCH_IN_PAYLOAD,  /* a stream change (a replay reset) inside the payload of the fallback frame */
+    CHAIN_NOTHING_LAID,      /* the layout the frame before verified lays nothing out (a test frame) */
+    CHAIN_CASES,
+} chain_case;
+
+/* A verified FICH of V/D1 voice with @p fi and @p dt. */
+static void
+make_fich_bits_with(uint8_t fich_bits[48], uint32_t fi, uint32_t dt) {
+    make_fich_bits_for_vd_type1(fich_bits);
+    set_bits_msb(fich_bits, 0U, 2U, fi);
+    set_bits_msb(fich_bits, 22U, 2U, dt);
+    append_ysf_crc(fich_bits);
+}
+
+static void
+test_process_ysf_fich_fallback_follows_the_frame_chain(void) {
+    uint8_t fich_bits[48];
+    uint8_t fich_input[100];
+    uint8_t dch[180];
+
+    InitAllFecFunction();
+    dsd_opts* opts = calloc(1, sizeof(*opts));
+    dsd_state* state = calloc(1, sizeof(*state));
+    assert(opts != NULL && state != NULL);
+    DSD_MEMSET(g_dibit_stream, 0, sizeof(g_dibit_stream));
+    state->synctype = DSD_SYNC_YSF_NEG;
+    encode_dch_payload_to_input("VD1DST0001VD1SRC0002", 20U, dch, 176U, 9U, 0);
+
+    for (int k = 0; k < (int)CHAIN_CASES; k++) {
+        /* A verified frame first, which starts a fresh chain. */
+        if (k == (int)CHAIN_TERMINATOR) {
+            make_fich_bits_with(fich_bits, 2U, 0U);
+        } else if (k == (int)CHAIN_NOTHING_LAID) {
+            make_fich_bits_with(fich_bits, 3U, 2U);
+        } else {
+            make_fich_bits_for_vd_type1(fich_bits);
+        }
+        encode_fich_input(fich_bits, 0, 0, fich_input);
+        g_dibit_stream_len = 0U;
+        g_dibit_stream_pos = 0U;
+        g_process_mbe_call_count = 0;
+        append_dibits_to_stream(fich_input, 100U);
+        append_vd_type1_blocks(dch, 1U);
+        assert(processYSF(opts, state) == 1);
+        assert(state->ysf_fich_confirmed == 1U);
+
+        switch ((chain_case)k) {
+            case CHAIN_SLIP: g_next_sync_shift = 1; break;
+            case CHAIN_MISSED: g_next_sync_shift = 480; break;
+            case CHAIN_OFF: g_next_sync_shift = -173; break;
+            case CHAIN_EPOCH: state->symbol_clock_epoch++; break;
+            case CHAIN_POLARITY: state->synctype = DSD_SYNC_YSF_POS; break;
+            case CHAIN_EPOCH_IN_FICH: g_epoch_bump_at = 35U; break;
+            case CHAIN_EPOCH_AT_FICH_END: g_epoch_bump_at = 99U; break;
+            case CHAIN_INTERRUPT: state->input_interrupt_seq++; break;
+            case CHAIN_INPUT_END: g_exit_at = 60U; break;
+            case CHAIN_EPOCH_IN_PAYLOAD: g_epoch_bump_at = 130U; break;
+            default: break;
+        }
+        make_fich_bits_for_vd_type1(fich_bits);
+        /* The FICH fails, but for the case whose stream changes as its last dibit is read: it verifies. */
+        encode_fich_input(fich_bits, k == (int)CHAIN_EPOCH_AT_FICH_END ? 0 : 1, 0, fich_input);
+        g_dibit_stream_len = 0U;
+        g_dibit_stream_pos = 0U;
+        g_process_mbe_call_count = 0;
+        append_dibits_to_stream(fich_input, 100U);
+        append_vd_type1_blocks(dch, 1U);
+        const int productive = processYSF(opts, state);
+        g_epoch_bump_at = SIZE_MAX;
+        g_exit_at = SIZE_MAX;
+        dsd_exitflag_store(0);
+        state->input_interrupted = 0;
+        state->input_interrupt_reason = 0;
+        state->synctype = DSD_SYNC_YSF_NEG;
+        if (k == (int)CHAIN_NEXT || k == (int)CHAIN_SLIP) {
+            /* The fallback layout: the payload read and voiced, the frame productive. */
+            assert(g_dibit_stream_pos == g_dibit_stream_len);
+            assert(g_process_mbe_call_count == 5);
+            assert(productive == 1);
+        } else if (k == (int)CHAIN_EPOCH_IN_PAYLOAD) {
+            /* Laid out, but the stream changed inside the payload: none of it is the transmission's, the read stops
+               at the change (the dibit read as the epoch moved is the last), nothing is voiced, and the frame validated
+               nothing. */
+            assert(g_dibit_stream_pos == 131U);
+            assert(g_process_mbe_call_count == 0);
+            assert(productive == 0);
+        } else if (k == (int)CHAIN_EPOCH_AT_FICH_END) {
+            /* The FICH is whole and verifies, but the stream changed as its last dibit was read: the payload would be
+               the new stream's, and the frame is dropped there. */
+            assert(g_dibit_stream_pos == 100U);
+            assert(g_process_mbe_call_count == 0);
+            assert(productive == 0);
+        } else if (k == (int)CHAIN_EPOCH_IN_FICH) {
+            /* The stream changed inside the FICH: the read stops at the change (the dibit read as the epoch moved is
+               the last), and the frame is dropped. */
+            assert(g_dibit_stream_pos == 36U);
+            assert(g_process_mbe_call_count == 0);
+            assert(productive == 0);
+        } else {
+            /* The FICH only: the hunt reads on from there, and the frame validated nothing. */
+            assert(g_dibit_stream_pos == 100U);
+            assert(g_process_mbe_call_count == 0);
+            assert(productive == 0);
+        }
+    }
+    dsd_state_ext_free_all(state);
+    free(state);
+    free(opts);
+}
+
 /* The FICH-failure fallback is each carrier's own (issue #890): two decoder states interleaved, A confirmed on V/D1
  * voice and B on full-rate data. A loses a FICH and lays its frame out as voice, not as the data layout B last
  * verified. */
@@ -1367,7 +1524,9 @@ test_process_ysf_fich_fallback_is_per_decoder_state(void) {
     assert(processYSF(&opts, &state_b) == 1);
     assert(state_b.ysf_dt == 1U);
 
-    /* A's next FICH fails: its own V/D1 layout plays, not B's data layout. */
+    /* A's next FICH fails, its frame directly after A's last on A's own carrier (the harness's one modelled clock went
+       a frame on for B): its own V/D1 layout plays, not B's data layout. */
+    g_next_sync_shift = -480;
     encode_fich_input(fich_vd1, 1, 0, fich_input);
     g_dibit_stream_len = 0U;
     g_dibit_stream_pos = 0U;
@@ -2553,6 +2712,7 @@ main(void) {
     test_process_ysf_reports_checked_calls_to_trunk_scan();
     test_process_ysf_test_frame_is_no_traffic_for_a_typed_row();
     test_process_ysf_fich_verdict_is_sticky_per_transmission();
+    test_process_ysf_fich_fallback_follows_the_frame_chain();
     test_process_ysf_fich_fallback_is_per_decoder_state();
     test_process_ysf_vd_type2_routes_dch2_voice_and_audio_errors();
     test_process_ysf_vd_type2_tells_the_chain_each_frame();

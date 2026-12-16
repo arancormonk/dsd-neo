@@ -59,6 +59,17 @@ float dsd_sps_filter_apply(dsd_sps_filter_kind kind, float sample, int samples_p
 int dsd_sps_filter_group_delay(dsd_sps_filter_kind kind, int samples_per_symbol);
 
 /**
+ * @brief The taps @p kind runs at @p samples_per_symbol, normalized, oldest sample's tap first, into @p out.
+ *
+ * The design dsd_sps_filter_apply() would run, written to the caller's buffer: a query only, which neither designs nor
+ * disturbs the running filter. Lets a caller filter samples it holds (the symbol grid's raw history) exactly as the
+ * live filter would.
+ *
+ * @return The number of taps written, or 0 for NONE, a rate the filter cannot design for, or @p cap too small.
+ */
+int dsd_sps_filter_copy_taps(dsd_sps_filter_kind kind, int samples_per_symbol, float* out, int cap);
+
+/**
  * @brief Push one sample into @p kind's history without computing an output.
  *
  * How a filter switching on mid-stream is handed the samples that ran past

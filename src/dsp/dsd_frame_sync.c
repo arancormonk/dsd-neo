@@ -67,6 +67,7 @@
 #include "dsd-neo/core/state_fwd.h"
 #include "frame_sync_internal.h"
 #include "frame_sync_level.h"
+#include "frame_sync_ysf_word.h"
 #ifdef DSD_NEO_TEST_HOOKS
 #include "frame_sync_test_support.h"
 #endif
@@ -378,6 +379,17 @@ typedef struct {
     char* synctest79;
     char* synctest119;
     frame_sync_runtime_ctx* history;
+    /* The exact YSF matcher ran this symbol and found YSF eligible (frame_sync_try_ysf()): the tolerant YSF match tried
+       after every exact matcher (frame_sync_try_tolerant_ysf()) takes its eligibility from here, so a later matcher
+       that writes lastsynctype (an uncorroborated NXDN hit) does not change it. */
+    int ysf_eligible;
+    int ysf_named_sync; /* dsd_state::lastsynctype when the exact YSF slot ran (dsd_symbol_reread_ysf_word()) */
+    /* dsd_frame_sync_history_carry::drops as matching began: a matcher that reconciled an off-thread tune, or met a
+       retune, since moved it (dsd_state_forget_sync_join_histories()), and the samples behind the word are the carrier
+       left's (frame_sync_ysf_reread()). */
+    uint32_t history_drops;
+    /* The hunt's last signs, one bit a symbol, the newest lowest (frame_sync_runtime_ctx::sign_bits). */
+    uint32_t sign_bits;
 } frame_sync_match_ctx;
 
 static unsigned int
@@ -1194,33 +1206,131 @@ frame_sync_try_x2tdma(frame_sync_match_ctx* ctx) {
     return DSD_SYNC_NONE;
 }
 
+/* The hunt's reading of the YSF word that just ended: the last 20 symbols in the history, oldest first. */
+static void
+frame_sync_ysf_hunt_reading(const dsd_state* state, float* out) {
+    for (int i = 0; i < DSD_YSF_WORD_SYMBOLS; i++) {
+        out[i] = dsd_symbol_history_get_back(state, DSD_YSF_WORD_SYMBOLS - 1 - i);
+    }
+}
+
+/* The re-read of the YSF word the hunt just read (dsd_symbol_reread_ysf_word()), refused while a tune is still to land
+   (a trunk request pending, or a tune made off the decoder thread that this one has not reconciled yet: a completed
+   request leaves the pending call before the clock epoch moves) and once one landed since matching began (a matcher
+   that reconciled an off-thread tune: the flushed stream moves the epoch only at the next read). The samples ahead of
+   either are another stream's. */
 static int
-frame_sync_try_ysf(frame_sync_match_ctx* ctx) {
+frame_sync_ysf_reread(const frame_sync_match_ctx* ctx, int named_sync, const char* dibits, int stop_on_sign,
+                      float* out) {
+    if (dsd_trunk_tuning_pending_request() != 0U || dsd_frame_sync_off_thread_tune_pending()
+        || ctx->state->frame_sync_carry.drops != ctx->history_drops) {
+        return DSD_YSF_REREAD_NONE;
+    }
+    return dsd_symbol_reread_ysf_word(ctx->opts, ctx->state, named_sync, dibits, stop_on_sign, out);
+}
+
+/* Warm the slicer from a re-read of the word (dsd_symbol_reread_ysf_word()): the levels its 19 symbols from the second
+   fit. Returns whether it did. */
+static int
+frame_sync_ysf_warm_from_reread(const dsd_opts* opts, dsd_state* state, const char* dibits, const float* reread) {
+    dsd_ysf_word_fit fit;
+    if (!dsd_ysf_word_fit_levels(dibits, reread, 1, &fit)) {
+        return 0;
+    }
+    float mean_neg = 0.0f;
+    float mean_pos = 0.0f;
+    dsd_ysf_word_outer_levels(&fit, &mean_neg, &mean_pos);
+    return dsd_sync_warm_start_apply_levels(opts, state, mean_neg, mean_pos) == DSD_WARM_START_OK;
+}
+
+static int
+frame_sync_accept_ysf(frame_sync_match_ctx* ctx, int inverted) {
     dsd_opts* opts = ctx->opts;
     dsd_state* state = ctx->state;
-    if (!frame_sync_ysf_enabled(ctx) || !frame_sync_match_window_ready(ctx, 20)) {
+    printFrameSync(opts, state, inverted ? "-YSF " : "+YSF ", ctx->synctest_pos + 1, ctx->modulation);
+    frame_sync_set_basic_lock(ctx);
+    opts->inverted_ysf = inverted;
+    state->lastsynctype = inverted ? DSD_SYNC_YSF_NEG : DSD_SYNC_YSF_POS;
+    return state->lastsynctype;
+}
+
+/* An exact word's warm start (issue #1056). The word that acquires a transmission is read while the crossing loop still
+   walks the grid onto it, up to half a symbol off, and its reading can be too distorted to place the levels: the
+   header frame behind such a word was read against rails fitted to it and lost its callsigns. The re-read on the raw
+   history then calibrates instead, under dsd_ysf_word_reread_calibrates()'s conditions; otherwise, and for every word
+   read into a recording, the hunt's reading as before. */
+static void
+frame_sync_warm_start_ysf_exact(const frame_sync_match_ctx* ctx, const char* dibits) {
+    const dsd_opts* opts = ctx->opts;
+    dsd_state* state = ctx->state;
+    float reread[DSD_YSF_WORD_SYMBOLS];
+    /* Only a word that acquires calibrates here: naming no sync leaves a word read into a recording out before the
+       re-read does any work (dsd_symbol_reread_ysf_word()). */
+    if (frame_sync_ysf_reread(ctx, DSD_SYNC_NONE, dibits, 1, reread) == DSD_YSF_REREAD_ACQUIRING) {
+        float hunt[DSD_YSF_WORD_SYMBOLS];
+        frame_sync_ysf_hunt_reading(state, hunt);
+        if (dsd_ysf_word_reread_calibrates(dibits, hunt, reread)
+            && frame_sync_ysf_warm_from_reread(opts, state, dibits, reread)) {
+            return;
+        }
+    }
+    dsd_sync_warm_start_thresholds_from_dibits(opts, state, dibits, DSD_YSF_WORD_SYMBOLS);
+}
+
+static int
+frame_sync_try_ysf(frame_sync_match_ctx* ctx) {
+    if (!frame_sync_ysf_enabled(ctx) || !frame_sync_match_window_ready(ctx, DSD_YSF_WORD_SYMBOLS)) {
         return DSD_SYNC_NONE;
     }
-
-    if (strcmp(ctx->synctest20, FUSION_SYNC) == 0) {
-        printFrameSync(opts, state, "+YSF ", ctx->synctest_pos + 1, ctx->modulation);
-        frame_sync_set_basic_lock(ctx);
-        opts->inverted_ysf = 0;
-        state->lastsynctype = DSD_SYNC_YSF_POS;
-        dsd_sync_warm_start_thresholds_from_dibits(opts, state, FUSION_SYNC_DIBITS, 20);
-        return DSD_SYNC_YSF_POS;
+    ctx->ysf_eligible = 1;
+    ctx->ysf_named_sync = ctx->state->lastsynctype;
+    for (int inverted = 0; inverted <= 1; inverted++) {
+        if (strcmp(ctx->synctest20, inverted ? INV_FUSION_SYNC : FUSION_SYNC) == 0) {
+            const int sync_type = frame_sync_accept_ysf(ctx, inverted);
+            frame_sync_warm_start_ysf_exact(ctx, inverted ? INV_FUSION_SYNC_DIBITS : FUSION_SYNC_DIBITS);
+            return sync_type;
+        }
     }
-
-    if (strcmp(ctx->synctest20, INV_FUSION_SYNC) == 0) {
-        printFrameSync(opts, state, "-YSF ", ctx->synctest_pos + 1, ctx->modulation);
-        frame_sync_set_basic_lock(ctx);
-        opts->inverted_ysf = 1;
-        state->lastsynctype = DSD_SYNC_YSF_NEG;
-        dsd_sync_warm_start_thresholds_from_dibits(opts, state, INV_FUSION_SYNC_DIBITS, 20);
-        return DSD_SYNC_YSF_NEG;
-    }
-
     return DSD_SYNC_NONE;
+}
+
+/*
+ * Issue #1056. A YSF word the hunt read a few signs off, tried after every exact matcher of every protocol (an exact
+ * word always wins) and outside the symbol-timing diagnostic, as P25's tolerant words are. The word that opens a
+ * transmission has no preamble before it: the grid enters it up to half a symbol off and the crossing loop walks it in
+ * a sample a symbol, so a symbol read on the slope beside it can come out with the wrong sign and the header is lost. The word is read
+ * again on the raw history where the grid should have read it (dsd_symbol_reread_ysf_word(): the word that acquires,
+ * or the one read into the recording the frame before it armed) and accepted only if that reading is the word in all
+ * four levels (dsd_ysf_word_matches()): noise that passes the signs fails the levels.
+ */
+static int
+frame_sync_try_tolerant_ysf(frame_sync_match_ctx* ctx) {
+    /* The near miss (one to three signs off the word, frame_sync_ysf_near_miss()) is decided before the call; the
+       re-read's own domain (C4FM at 10 samples a symbol) and the window here. */
+    if (ctx->state->rf_mod != 0 || ctx->state->samplesPerSymbol != DSD_YSF_REREAD_SPS
+        || !frame_sync_match_window_ready(ctx, DSD_YSF_WORD_SYMBOLS)) {
+        return DSD_SYNC_NONE;
+    }
+    const int inverted = dsd_ysf_word_near_miss(ctx->sign_bits) < 0;
+    const char* dibits = inverted ? INV_FUSION_SYNC_DIBITS : FUSION_SYNC_DIBITS;
+    float reread[DSD_YSF_WORD_SYMBOLS];
+    if (frame_sync_ysf_reread(ctx, ctx->ysf_named_sync, dibits, 1, reread) == DSD_YSF_REREAD_NONE
+        || !dsd_ysf_word_matches(dibits, reread)) {
+        return DSD_SYNC_NONE;
+    }
+    const int sync_type = frame_sync_accept_ysf(ctx, inverted);
+    /* A non-P25 accept, as frame_sync_try_protocol_matches_inner() does for an exact one. */
+    dsd_rtl_stream_metrics_hook_forget_p25_proof();
+    /* The hunt's reading has a wrong sign: the levels come from the re-read. */
+    (void)frame_sync_ysf_warm_from_reread(ctx->opts, ctx->state, dibits, reread);
+    return sync_type;
+}
+
+/* Whether the tolerant YSF match is worth trying this symbol: YSF eligible at its exact slot and the hunt's last 20
+   signs one to three off the word. Once a hunted symbol, so a few bit operations on the rolling sign register. */
+static inline int
+frame_sync_ysf_near_miss(const frame_sync_match_ctx* ctx) {
+    return ctx->ysf_eligible && dsd_ysf_word_near_miss(ctx->sign_bits) != 0;
 }
 
 static int
@@ -3129,6 +3239,9 @@ frame_sync_try_protocol_matches_any(frame_sync_match_ctx* ctx) {
             tolerant = frame_sync_try_tolerant_p25p2(ctx);
         }
 #endif
+        if (tolerant == DSD_SYNC_NONE && frame_sync_ysf_near_miss(ctx)) {
+            tolerant = frame_sync_try_tolerant_ysf(ctx);
+        }
         if (tolerant != DSD_SYNC_NONE) {
             frame_sync_p25p1_anchor_note_accept(ctx->state, tolerant);
             frame_sync_p25p2_anchor_note_accept(ctx->state, tolerant);
@@ -3826,6 +3939,10 @@ typedef struct frame_sync_runtime_ctx {
     char synctest16[17];
     char modulation[8];
     char symbol_history[FRAME_SYNC_HISTORY_CAPACITY];
+    /* The history's signs, one bit a symbol (1 positive: '0' and '1'), the newest lowest: the YSF near-miss test reads
+       its low 20 bits (issue #1056). A dropped window refills them before it is ready again; a resumed history rebuilds
+       them (frame_sync_history_resume()). */
+    uint32_t sign_bits;
     /* The last scan quiet answer said a check is under way (issue #834 follow-up): the hunt asks the check's event
        service before each symbol. */
     int quiet_live;
@@ -4129,6 +4246,20 @@ frame_sync_history_carry_in_range(const dsd_frame_sync_history_carry* carry) {
            && carry->level_count <= DSD_FRAME_SYNC_HISTORY_CARRY_LEVELS;
 }
 
+/* The sign register from a taken-up history's last 32 symbols, oldest first, as frame_sync_history_push() would have
+   built it. */
+static void
+frame_sync_history_rebuild_sign_bits(frame_sync_runtime_ctx* rt) {
+    rt->sign_bits = 0U;
+    for (int back = (rt->history_count < 32 ? rt->history_count : 32); back > 0; back--) {
+        int idx = rt->history_head - back;
+        if (idx < 0) {
+            idx += FRAME_SYNC_HISTORY_CAPACITY;
+        }
+        rt->sign_bits = (rt->sign_bits << 1) | dsd_ysf_word_sign_bits(&rt->symbol_history[idx], 1);
+    }
+}
+
 /* A call's start: take up the history the last call kept when the stream went on from there unbroken, and drop it
  * either way, so it is taken up once. An off-thread tune noted after this call applied the pending ones
  * (dsd_frame_sync_apply_off_thread_tunes()) and not applied yet counts as a retune too. */
@@ -4151,6 +4282,7 @@ frame_sync_history_resume(frame_sync_runtime_ctx* rt, dsd_state* state) {
     DSD_MEMCPY(rt->symbol_history, carry->dibits, sizeof(rt->symbol_history));
     rt->history_head = carry->head;
     rt->history_count = carry->count;
+    frame_sync_history_rebuild_sign_bits(rt);
     frame_sync_levels_rewrap(rt, carry->levels, carry->level_count);
     rt->synctest_pos = carry->pass_symbols;
     /* The carried dibits the rolling dibit buffers still hold as the stream's: no more than were written since their
@@ -4207,6 +4339,7 @@ frame_sync_history_confirm(frame_sync_runtime_ctx* rt, const dsd_state* state) {
 static void
 frame_sync_history_push(frame_sync_runtime_ctx* rt, char symbol) {
     rt->symbol_history[rt->history_head] = symbol;
+    rt->sign_bits = (rt->sign_bits << 1) | (uint32_t)((((unsigned)(unsigned char)symbol - (unsigned)'0') & 2U) == 0U);
     rt->history_head = (rt->history_head + 1) % FRAME_SYNC_HISTORY_CAPACITY;
     if (rt->history_count < FRAME_SYNC_HISTORY_CAPACITY) {
         rt->history_count++;
@@ -4644,6 +4777,8 @@ frame_sync_eval_window(dsd_opts* opts, dsd_state* state, frame_sync_runtime_ctx*
         .synctest79 = rt->synctest79,
         .synctest119 = rt->synctest119,
         .history = rt,
+        .sign_bits = rt->sign_bits,
+        .history_drops = state->frame_sync_carry.drops,
     };
     return frame_sync_try_protocol_matches(&match_ctx);
 }
@@ -4700,6 +4835,8 @@ dsd_frame_sync_test_try_protocol_matches(dsd_opts* opts, dsd_state* state, const
         .synctest79 = rt.synctest79,
         .synctest119 = rt.synctest119,
         .history = &rt,
+        .sign_bits = rt.sign_bits,
+        .history_drops = state->frame_sync_carry.drops,
     };
     return frame_sync_try_protocol_matches(&match_ctx);
 }

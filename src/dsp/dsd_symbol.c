@@ -3851,9 +3851,11 @@ symbol_give_back_anchor_move(dsd_state* state, symbol_work_ctx* work, int* i) {
 }
 
 /* The grid reads a stream that is not the one the samples before it came from (a retune, a flush, an input change, a
-   carrier boundary, a trunked replay's centre change, a stream gap): those samples are no part of a word measured on
-   the seam's raw history from here (anchor_hunt_word_locate()), and a move measured there before is stamped with the
-   count this moves (issue #1055). Noted at each symbol's start and end, which places a change within the symbol it
+   carrier boundary, a trunked replay's centre change, a stream gap, a hunt read a queued command cut after a pause in
+   the input, which the engine took up: issue #1056): those samples are no part of the NXDN48 word measured on the
+   seam's raw history from here (anchor_hunt_word_locate()), nor of the YSF word the frame sync re-reads there
+   (dsd_symbol_reread_ysf_word(); #1034's YSF move still reads across them, issue #1103), and a move measured there
+   before is stamped with the count this moves (issue #1055). Noted at each symbol's start and end, which places a change within the symbol it
    came in (the samples of that symbol are left out of the next word's window, one way or the other), and at every
    sample of a symbol that took the NXDN48 word's bound move, which gives the move back at the sample the change came
    at. */
@@ -3862,11 +3864,13 @@ seam_note_stream(const dsd_opts* opts, dsd_state* state) {
     dsd_matched_filter_seam* seam = &state->matched_filter;
     const uint32_t center = opts->iq_replay_center_freq;
     if (seam->stream_epoch != state->symbol_clock_epoch || seam->stream_carrier != state->carrier_seq
-        || seam->stream_center != center || seam->stream_gap_seq != state->rtl_stream_gap_seq) {
+        || seam->stream_center != center || seam->stream_gap_seq != state->rtl_stream_gap_seq
+        || seam->stream_interrupt_seq != state->input_interrupt_seq) {
         seam->stream_epoch = state->symbol_clock_epoch;
         seam->stream_carrier = state->carrier_seq;
         seam->stream_center = center;
         seam->stream_gap_seq = state->rtl_stream_gap_seq;
+        seam->stream_interrupt_seq = state->input_interrupt_seq;
         seam->stream_seq++;
         seam->raw_since_change = 0;
     }

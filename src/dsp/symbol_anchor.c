@@ -18,8 +18,10 @@
 #include <dsd-neo/core/state_ext.h>
 #include <dsd-neo/core/synctype_ids.h>
 #include <dsd-neo/dsp/frame_sync.h>
+#include <dsd-neo/dsp/sps_filters.h>
 #include <dsd-neo/dsp/symbol_anchor.h>
 #include <dsd-neo/dsp/symbol_timing_debug.h>
+#include <dsd-neo/runtime/config.h>
 #include <dsd-neo/runtime/rtl_stream_metrics_hooks.h>
 #include "dsd-neo/core/opts_fwd.h"
 #include "dsd-neo/core/state_fwd.h"
@@ -103,6 +105,11 @@ struct dsd_symbol_anchor {
     int holds_grid;    /* the hunt reads the word: its crossing loop keeps off the grid while recording */
     int placed;        /* the last recording measured its word: the grid is where a sync word put it */
     int hold_family;   /* the protocol whose frame armed the hold (anchor_sync_family()); 0 none */
+    /* Issue #1056. This recording is the one a YSF frame armed for the word that follows it
+       (dsd_symbol_arm_hunt_sync_anchor() under a YSF lastsynctype), untouched since: no other arm, no M17 preamble hold,
+       no lapse, no reset, no word named. Only such a recording serves dsd_symbol_reread_ysf_word() as a recorded word;
+       hold_family alone outlives all of those. */
+    int ysf_arm;
     /* The radio stream's symbol rate when the word was named, 0 off the radio: the move's cap is timed for it
        (anchor_slip_cap()). */
     int sync_symbol_rate_hz;
@@ -279,6 +286,7 @@ dsd_symbol_anchor_reset(dsd_state* state) {
     anchor->holds_grid = 0;
     anchor->placed = 0;
     anchor->hold_family = 0;
+    anchor->ysf_arm = 0;
     anchor->raw_mark = 0;
     anchor->unwalk_bound = 0;
     anchor->nxdn_move_state = ANCHOR_NXDN_MOVE_NONE;
@@ -365,6 +373,7 @@ dsd_symbol_anchor_holds_grid(dsd_symbol_anchor* anchor, int lastsynctype) {
     if (anchor_sync_family(lastsynctype) != anchor->hold_family) {
         anchor->holds_grid = 0;
         anchor->unwalk_bound = 0;
+        anchor->ysf_arm = 0;
         return 0;
     }
     return anchor->holds_grid != 0;
@@ -627,9 +636,11 @@ dsd_symbol_anchor_end_symbol(dsd_symbol_anchor* anchor, int samples_per_symbol) 
     if (anchor->sync_pending && anchor->symbol_total > anchor->sync_end_symbol) {
         anchor_measure_pending(anchor);
         anchor->armed = 0;
+        anchor->ysf_arm = 0;
     } else if (++anchor->armed_symbols > ANCHOR_ARMED_MAX_SYMBOLS) {
         /* No word came: the grid is the hunt's again. */
         anchor->armed = 0;
+        anchor->ysf_arm = 0;
         anchor->placed = 0;
         anchor->raw_mark = 0;
         anchor->unwalk_bound = 0;
@@ -648,6 +659,7 @@ dsd_symbol_hold_sync_anchor(dsd_state* state) {
     }
     anchor->raw_mark = 0;
     anchor->unwalk_bound = 0;
+    anchor->ysf_arm = 0;
     /* The run is the hunt's to time: a recording a frame armed for its next word does not hold the grid across it. */
     anchor->armed_symbols = 0;
     anchor->holds_grid = 0;
@@ -669,6 +681,7 @@ anchor_arm(dsd_state* state) {
     anchor->armed = 1;
     anchor->armed_symbols = 0;
     anchor->holds_grid = 0;
+    anchor->ysf_arm = 0;
     anchor->unwalk_bound = 0;
     anchor->unwalk_walk = 0;
     /* A frame's recording: the NXDN word's move is settled before its frame arms one; one still open is no longer it. */
@@ -746,6 +759,7 @@ dsd_symbol_arm_hunt_sync_anchor(dsd_state* state) {
            what brings that one in. */
         anchor->hold_family = anchor_sync_family(state->lastsynctype);
         anchor->holds_grid = anchor->placed && anchor->hold_family != 0;
+        anchor->ysf_arm = anchor->hold_family == ANCHOR_FAMILY_YSF;
         anchor_unwalk_bind(state, anchor, raw_mark);
     }
 }
@@ -1023,17 +1037,32 @@ anchor_queue_bound_slip(dsd_state* state, int slip) {
    was measured on the raw stream, so the matched filter that switches on behind the word does not discard it: the
    seam keeps the content position across the switch (dsd_symbol.c). The grid is not placed for a hold: the frame
    behind the word arms the next word's recording as before, and that word is read on the crossing loop's grid. */
+/* The whole-sample move a word the hunt read asks for, measured on the seam's raw history: none inside the dead zone,
+   otherwise rounded and capped as every move is. Returns 0 when the measurement cannot place the word. Shared by the
+   move queued below and the YSF re-read (dsd_symbol_reread_ysf_word()), so the re-read is taken where the move puts the
+   grid. */
 static int
-anchor_note_hunt_word(dsd_state* state, const anchor_hunt_word* word, const char* sync_dibits) {
+anchor_hunt_word_slip(const dsd_state* state, const anchor_hunt_word* word, const char* sync_dibits, int* out_slip) {
     double offset = 0.0;
     if (!anchor_measure_hunt_word(&state->matched_filter, word, sync_dibits, &offset)) {
         return 0;
     }
-    if (fabs(offset) < ANCHOR_HUNT_DEAD_ZONE) {
-        return 1;
+    *out_slip = 0;
+    if (fabs(offset) >= ANCHOR_HUNT_DEAD_ZONE) {
+        *out_slip = anchor_slip_for(offset, anchor_slip_cap(word->sps, anchor_stream_symbol_rate_hz(state)));
     }
-    (void)anchor_queue_raw_slip(
-        state, anchor_slip_for(offset, anchor_slip_cap(word->sps, anchor_stream_symbol_rate_hz(state))));
+    return 1;
+}
+
+static int
+anchor_note_hunt_word(dsd_state* state, const anchor_hunt_word* word, const char* sync_dibits) {
+    int slip = 0;
+    if (!anchor_hunt_word_slip(state, word, sync_dibits, &slip)) {
+        return 0;
+    }
+    if (slip != 0) {
+        (void)anchor_queue_raw_slip(state, slip);
+    }
     return 1;
 }
 
@@ -1058,6 +1087,7 @@ anchor_note_sync(const dsd_state* state, const char* sync_dibits, int count, int
                          && state->matched_filter.steady_clock == anchor->unwalk_steady_clock;
     anchor->raw_mark = 0;
     anchor->unwalk_bound = 0;
+    anchor->ysf_arm = 0;
     if (!anchor->armed || anchor->symbol_total < (uint64_t)count) {
         /* The word was read on a grid the hunt timed, not on one a measured word placed. */
         anchor->placed = 0;
@@ -1077,6 +1107,25 @@ dsd_symbol_note_sync_anchor(const dsd_state* state, const char* sync_dibits, int
     anchor_note_sync(state, sync_dibits, count, ANCHOR_MEASURE_RECORDED);
 }
 
+/* The sample rate of the stream the grid reads, when it is known exactly: the radio's FSK output rate (the I/Q replay's
+   too: its sidecar's demod rate can differ from the rate it emits), or a PCM input's rate after its integer upsample.
+   0 for symbol replay and anything else. */
+static long
+anchor_stream_rate_hz(const dsd_opts* opts) {
+    if (opts == NULL) {
+        return 0;
+    }
+    switch (opts->audio_in_type) {
+        case AUDIO_IN_RTL: return (long)dsd_rtl_stream_metrics_hook_output_rate_hz();
+        case AUDIO_IN_PULSE:
+        case AUDIO_IN_STDIN:
+        case AUDIO_IN_WAV:
+        case AUDIO_IN_UDP:
+        case AUDIO_IN_TCP: return (long)dsd_opts_current_input_timing_rate(opts);
+        default: return 0;
+    }
+}
+
 /* A YSF word the hunt read with no recording armed (issue #1034): the first after an acquisition, a lapse, a cut frame
    or a frame whose FICH named no payload. It is measured on the seam's raw history as a P25 Phase 1 word is
    (anchor_hunt_word_locate(), anchor_note_hunt_word()), so the frame behind it is read on a measured grid rather than
@@ -1088,7 +1137,22 @@ dsd_symbol_note_sync_anchor(const dsd_state* state, const char* sync_dibits, int
    recorded one does, while YSF's C4FM symbol is the mean of samples centre - 1 to centre + 2, half a sample later: at 10
    samples a symbol the frames read clean there (measured on generated and off-air YSF), at 5 (24 kHz) that half sample
    is a tenth of a symbol, and a frame the hunt's grid read clean lost its FICH. Other spans keep the hunt's grid. */
-#define ANCHOR_YSF_RAW_SPS 10
+#define ANCHOR_YSF_RAW_SPS        DSD_YSF_REREAD_SPS
+/* YSF's symbol rate. The word's re-read (dsd_symbol_reread_ysf_word(), issue #1056) runs only on a stream whose rate is
+   exactly ANCHOR_YSF_RAW_SPS of them: a rate that only rounds to that span (a 48.05 to 48.5 kHz input) keeps one span
+   while the symbols drift against it, as for NXDN48 (anchor_nxdn_hunt_word_eligible()). Generated calls replayed at
+   47.9 to 48.2 kHz gained frames on average when re-read there but lost some per call and added syncs whose FICH
+   failed; at 48.5 kHz nothing decodes and the re-read only added such syncs. #1034's raw measurement of the same word
+   keeps the span alone: switched off at those rates, the calls lost a third of their frames. */
+#define ANCHOR_YSF_SYMBOL_RATE_HZ 4800L
+
+/* Whether the grid reads YSF where the re-read reads it again: C4FM slicing at ANCHOR_YSF_RAW_SPS samples a symbol, on a
+   stream of exactly that many symbols' rate. */
+static int
+anchor_ysf_raw_domain(const dsd_opts* opts, const dsd_state* state) {
+    return state->rf_mod == 0 && state->samplesPerSymbol == ANCHOR_YSF_RAW_SPS
+           && anchor_stream_rate_hz(opts) == (long)ANCHOR_YSF_RAW_SPS * ANCHOR_YSF_SYMBOL_RATE_HZ;
+}
 
 static void
 anchor_note_ysf_hunt_word(dsd_state* state, const char* sync_dibits, int count) {
@@ -1116,6 +1180,176 @@ dsd_symbol_note_walked_sync_anchor(dsd_state* state, const char* sync_dibits, in
     if (!armed) {
         anchor_note_ysf_hunt_word(state, sync_dibits, count);
     }
+}
+
+/* Issue #1056. The C4FM slicer's window about a YSF symbol's centre sample (select_window_c4fm()): centre - 1 to
+   centre + 2, or centre - 2 to centre + 2 under DSD_NEO_WINDOW_FREEZE, which keeps every protocol on the default
+   window (anchor_ysf_window_before()). */
+#define ANCHOR_YSF_WINDOW_AFTER 2
+/* The YSF word: 20 symbols, the first not measured (named from the second). */
+#define ANCHOR_YSF_WORD_SYMBOLS 20
+
+/* The samples the slicer's window takes before a YSF symbol's centre sample, as select_window_c4fm() picks them. */
+static int
+anchor_ysf_window_before(void) {
+    const dsdneoRuntimeConfig* cfg = dsd_neo_get_config();
+    const int frozen = (cfg != NULL && cfg->window_freeze_is_set) ? (cfg->window_freeze != 0) : 0;
+    return frozen ? 2 : 1;
+}
+
+/* Whether the stream the seam's raw history describes is still the one the grid reads: the stamps the seam took at the
+   last symbol's start and end still name it (a change a matcher reconciled since, such as an unflushed retune taken in
+   the hunt, moves one before seam_note_stream() sees it), and no input interruption cut the read. A tune still to land
+   is the frame sync's to check (frame_sync_ysf_reread()), which owns those queues. */
+static int
+anchor_raw_stream_current(const dsd_opts* opts, const dsd_state* state) {
+    const dsd_matched_filter_seam* seam = &state->matched_filter;
+    return seam->stream_epoch == state->symbol_clock_epoch && seam->stream_carrier == state->carrier_seq
+           && seam->stream_center == opts->iq_replay_center_freq && seam->stream_gap_seq == state->rtl_stream_gap_seq
+           && seam->stream_interrupt_seq == state->input_interrupt_seq && !state->input_interrupted;
+}
+
+/* Which word the re-read may serve: one read with no recording armed, or one read into the recording the YSF frame
+   before it armed, as the first 20 symbols of that recording, while the hunt named YSF (@p named_sync, lastsynctype as
+   it stood before this symbol's matchers ran: a later matcher may write it without accepting anything). */
+static int
+anchor_ysf_reread_word_kind(const dsd_state* state, int named_sync) {
+    const dsd_symbol_anchor* anchor = DSD_STATE_EXT_GET_AS(dsd_symbol_anchor, state, DSD_STATE_EXT_DSP_SYMBOL_ANCHOR);
+    if (anchor == NULL || !anchor->armed) {
+        return DSD_YSF_REREAD_ACQUIRING;
+    }
+    if (anchor->ysf_arm && anchor->hold_family == ANCHOR_FAMILY_YSF && DSD_SYNC_IS_YSF(named_sync)
+        && anchor->symbol_total == (uint64_t)ANCHOR_YSF_WORD_SYMBOLS) {
+        return DSD_YSF_REREAD_RECORDED;
+    }
+    return DSD_YSF_REREAD_NONE;
+}
+
+/* The mean of the slicer's window (@p before samples before the centre, ANCHOR_YSF_WINDOW_AFTER after) about the centre
+   @p centre_index of @p span (the raw samples, oldest first), run through @p taps (oldest sample's tap first,
+   accumulated in float as the live filter does; one tap of 1 for the raw stream). Contiguous, so the tap loop
+   vectorizes. */
+static float
+anchor_ysf_window_read(const float* span, const float* taps, int half_taps, int centre_index, int before) {
+    float sum = 0.0f;
+    for (int s = -before; s <= ANCHOR_YSF_WINDOW_AFTER; s++) {
+        const float* in = span + centre_index + s - half_taps;
+        float acc = 0.0f;
+        for (int i = 0; i <= 2 * half_taps; i++) {
+            acc += taps[i] * in[i];
+        }
+        sum += acc;
+    }
+    return sum / (float)(before + ANCHOR_YSF_WINDOW_AFTER + 1);
+}
+
+/* The filter the hunt read the word through, as taps the re-read applies (one tap of 1 for the raw stream). Returns the
+   half-span, or -1 when the taps are not the seam's filter: its group delay is the same filter's
+   (dsd_sps_filter_group_delay()), and a mismatch would read another content position. */
+static int
+anchor_ysf_reread_taps(const dsd_matched_filter_seam* seam, int sps, float* taps) {
+    int tap_count = 1;
+    taps[0] = 1.0f;
+    if (seam->kind != (int)DSD_SPS_FILTER_NONE) {
+        tap_count = dsd_sps_filter_copy_taps((dsd_sps_filter_kind)seam->kind, sps, taps, DSD_SPS_FILTER_MAX_TAPS);
+    }
+    if (tap_count <= 0 || (tap_count & 1) == 0 || tap_count / 2 != seam->delay) {
+        return -1;
+    }
+    return tap_count / 2;
+}
+
+/* The raw samples the re-read can touch, in samples behind the newest (1: the newest): each window either side of its
+   centre, at the largest move, through the filter's half-span. */
+typedef struct {
+    int oldest;
+    int newest;
+} anchor_ysf_reread_reach;
+
+static anchor_ysf_reread_reach
+anchor_ysf_reread_reach_of(const anchor_hunt_word* word, int last_back, int cap, int half_taps, int before) {
+    anchor_ysf_reread_reach reach;
+    reach.oldest = last_back + ((ANCHOR_YSF_WORD_SYMBOLS - 1) * word->sps) + cap + before + half_taps;
+    reach.newest = last_back - cap - ANCHOR_YSF_WINDOW_AFTER - half_taps;
+    return reach;
+}
+
+/* Whether every sample of @p reach, and every one the measurement behind the move reads, is this stream's
+   (raw_since_change) and still held. */
+static int
+anchor_ysf_reread_reach_holds(const dsd_matched_filter_seam* seam, const anchor_hunt_word* word,
+                              const anchor_ysf_reread_reach* reach) {
+    const int back = reach->oldest > word->read_back ? reach->oldest : word->read_back;
+    return reach->newest >= 1 && back <= seam->raw_since_change && back <= seam->raw_count;
+}
+
+/* The samples @p reach covers, oldest first, out of the ring at once (at most two runs, either side of its wrap):
+   span[n] lies reach->oldest - n back. */
+static void
+anchor_ysf_reread_span(const dsd_matched_filter_seam* seam, const anchor_ysf_reread_reach* reach, float* span) {
+    const int span_len = reach->oldest - reach->newest + 1;
+    int start = seam->raw_head - reach->oldest;
+    if (start < 0) {
+        start += DSD_MATCHED_FILTER_HISTORY;
+    }
+    const int first_run = DSD_MATCHED_FILTER_HISTORY - start < span_len ? DSD_MATCHED_FILTER_HISTORY - start : span_len;
+    DSD_MEMCPY(span, seam->raw + start, (size_t)first_run * sizeof(float));
+    if (first_run < span_len) {
+        DSD_MEMCPY(span + first_run, seam->raw, (size_t)(span_len - first_run) * sizeof(float));
+    }
+}
+
+/* Whether @p value has the sign of the word's dibit @p dibit ('0' and '1' positive), against 0 as the hunt decides. */
+static int
+anchor_ysf_sign_is_words(float value, char dibit) {
+    return (value > 0.0f) == (dibit == '0' || dibit == '1');
+}
+
+/* The re-read's preconditions on the state: its domain, an uninterrupted current stream, and a word it may serve. */
+static int
+anchor_ysf_reread_kind_now(const dsd_opts* opts, const dsd_state* state, int named_sync, const char* sync_dibits,
+                           const float* out_values) {
+    if (opts == NULL || state == NULL || sync_dibits == NULL || out_values == NULL
+        || !anchor_ysf_raw_domain(opts, state) || !anchor_raw_stream_current(opts, state)) {
+        return DSD_YSF_REREAD_NONE;
+    }
+    return anchor_ysf_reread_word_kind(state, named_sync);
+}
+
+int
+dsd_symbol_reread_ysf_word(const dsd_opts* opts, const dsd_state* state, int named_sync, const char* sync_dibits,
+                           int stop_on_sign, float* out_values) {
+    const int kind = anchor_ysf_reread_kind_now(opts, state, named_sync, sync_dibits, out_values);
+    anchor_hunt_word word;
+    if (kind == DSD_YSF_REREAD_NONE || !anchor_hunt_word_locate(state, ANCHOR_YSF_WORD_SYMBOLS - 1, &word)) {
+        return DSD_YSF_REREAD_NONE;
+    }
+    const dsd_matched_filter_seam* seam = &state->matched_filter;
+    float taps[DSD_SPS_FILTER_MAX_TAPS];
+    const int half_taps = anchor_ysf_reread_taps(seam, word.sps, taps);
+    /* The word's last centre, a filter's group delay back in the raw stream when the hunt read through one (as
+       anchor_hunt_word_locate() places it). */
+    const int last_back = word.sps - state->symbolCenter + seam->delay;
+    const int cap = anchor_slip_cap(word.sps, anchor_stream_symbol_rate_hz(state));
+    const int before = anchor_ysf_window_before();
+    const anchor_ysf_reread_reach reach = anchor_ysf_reread_reach_of(&word, last_back, cap, half_taps, before);
+    int slip = 0;
+    if (half_taps < 0 || !anchor_ysf_reread_reach_holds(seam, &word, &reach)
+        || !anchor_hunt_word_slip(state, &word, sync_dibits + 1, &slip)) {
+        return DSD_YSF_REREAD_NONE;
+    }
+    float span[DSD_MATCHED_FILTER_HISTORY];
+    anchor_ysf_reread_span(seam, &reach, span);
+    for (int k = 0; k < ANCHOR_YSF_WORD_SYMBOLS; k++) {
+        const int centre_back = last_back + ((ANCHOR_YSF_WORD_SYMBOLS - 1 - k) * word.sps) - slip;
+        out_values[k] = anchor_ysf_window_read(span, taps, half_taps, reach.oldest - centre_back, before);
+        /* A symbol whose sign is not the word's: the reading is not the word, and the rest is not read. Noise stops
+           here within a few symbols. */
+        if (stop_on_sign && !anchor_ysf_sign_is_words(out_values[k], sync_dibits[k])) {
+            return DSD_YSF_REREAD_NONE;
+        }
+    }
+    return kind;
 }
 
 void
@@ -1155,25 +1389,6 @@ dsd_symbol_note_p25p1_sync_anchor(dsd_state* state, const char* sync_dibits, int
    the moved grid against those rails read inner symbols as outer: a real NXDN48 capture lost a call's first FACCH1
    that way in every realization. C4FM keeps the hunt's grid. */
 #define ANCHOR_NXDN_GFSK     2
-
-/* The sample rate of the stream the grid reads, when it is known exactly: the radio's FSK output rate (the I/Q replay's
-   too: its sidecar's demod rate can differ from the rate it emits), or a PCM input's rate after its integer upsample.
-   0 for symbol replay and anything else. */
-static long
-anchor_stream_rate_hz(const dsd_opts* opts) {
-    if (opts == NULL) {
-        return 0;
-    }
-    switch (opts->audio_in_type) {
-        case AUDIO_IN_RTL: return (long)dsd_rtl_stream_metrics_hook_output_rate_hz();
-        case AUDIO_IN_PULSE:
-        case AUDIO_IN_STDIN:
-        case AUDIO_IN_WAV:
-        case AUDIO_IN_UDP:
-        case AUDIO_IN_TCP: return (long)dsd_opts_current_input_timing_rate(opts);
-        default: return 0;
-    }
-}
 
 /* Whether the grid reads NXDN48, sliced as GFSK, at a whole span of the 2400 symbol/s bands: a rate that only rounds to the span (a
    44.1 kHz WAV at 18 for 18.375, a radio a little off 48 kHz) keeps one span for thousands of symbols while the symbols

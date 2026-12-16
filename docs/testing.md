@@ -1180,6 +1180,16 @@ one line per transmission, which `tests/symbol_capture_check.py` aligns one afte
 --expect-frames 2`): 48 and 35 symbol errors before the fix, none after it; a build that measured only unfiltered
 words still read the second with 35. GCC and clang at `-O0` and at `-O2 -ffast-math` read both fixtures alike.
 
+`ysf_header_synth` (98 kB, `YSF_HEADER_NAME`, issue #1056) is two transmissions that open on a header frame (DST
+`ALL`, SRC `TEST01` and `TEST02`) with no preamble, each followed by three V/D mode 2 frames, after 0.1 s of receiver
+noise with no carrier, with 0.1 s of it between them and 50 ms after, 30 dB above the noise. Over a gap with no carrier
+the hunt's grid sits wherever the noise left it, so the header word is read while the crossing loop walks the grid in:
+both headers read with a wrong sign and were missed (six syncs, no callsigns). The header payload comes from
+`ysf_header_payload_bits()` (whitened CSD1/CSD2 with CRC-16, K=5 code, 9 x 20 interleave), checked against a payload
+MMDVMHost's own header encoder produced before the fixture is written. `DECODE_IQ_YSF_HEADER`
+(`tests/ysf_header_check.py`) needs both headers with both callsign blocks, six communications frames, exactly eight
+syncs and no FICH failure. GCC and clang at `-O0` and at `-O2 -ffast-math` read it alike.
+
 `nxdn48_reacquire_synth` (237 kB, `NXDN48_REACQUIRE_NAME`, issue #1055) is three NXDN48 transmissions of eight RDCH
 voice frames of the NXDN generator (payloads drawn in turn from one generator), after 0.1 s of carrier and 0.15 s apart,
 the whole signal half a sample late and under receiver noise 40 dB below the carrier in the 6.25 kHz channel. The hunt
