@@ -162,7 +162,7 @@ waiting). Error codes:
 | `bad_request` | Not an object with a `cmd` string, or `params` is not an object. |
 | `unauthorized` | Not authenticated yet, or a wrong token (the connection is then closed). |
 | `unknown_command` | No such command. |
-| `invalid_params` | A parameter is missing, of the wrong type, out of range, or too long for its field. Nothing was submitted. |
+| `invalid_params` | A parameter is missing, of the wrong type, out of range, or too long for its field, or a stream key's value is not in its key's format. Nothing was submitted. |
 | `rejected` | The command queue did not admit the command: no decoder session is open. |
 | `queue_full` | `scan_list_set` only: the command queue is full. Nothing was submitted and no result follows; try again. (Other commands make room by dropping the oldest queued one.) A request refused just as a decoder session opens can read `queue_full` where `rejected` was meant; nothing was submitted either way, so trying again is safe. |
 | `internal_error` | The server could not build the response. |
@@ -717,12 +717,12 @@ avoids and call skips, as an import does.
 | `key_rc4des_set` | `{value:uint64}` |
 | `key_hytera_set` | `{H,K1,K2,K3,K4}` |
 | `key_aes_set` | `{K1,K2,K3,K4}` |
-| `key_tyt_ap_set` | `{value:hex, <=255 bytes}` |
-| `key_retevis_rc2_set` | `{value:hex, <=255 bytes}` |
-| `key_tyt_ep_set` | `{value:hex, <=255 bytes}` |
-| `key_ken_scr_set` | `{value:decimal, <=127 bytes}` |
-| `key_anytone_bp_set` | `{value:hex16, <=127 bytes}` |
-| `key_xor_set` | `{value:len:hex, <=255 bytes}` |
+| `key_tyt_ap_set` | `{value:32 or 64 hex digits, <=255 bytes}` |
+| `key_retevis_rc2_set` | `{value:32 or 64 hex digits, <=255 bytes}` |
+| `key_tyt_ep_set` | `{value:32 hex digits (spaces and 0x allowed), <=255 bytes}` |
+| `key_ken_scr_set` | `{value:whole number 0..32767, <=127 bytes}` |
+| `key_anytone_bp_set` | `{value:hex 0..FFFF, <=127 bytes}` |
+| `key_xor_set` | `{value:bits:hex[:offset[:step]], <=255 bytes}` |
 | `m17_user_data_set` | `{value:string, <=49 bytes}` |
 | `key_direct_set` | `{key_type,value}` |
 | `force_key_set` | `{value:0\|1\|2}` |
@@ -868,14 +868,24 @@ avoids and call skips, as an import does.
   `request_id` of the later `result`.
 * **`key_tyt_ap_set`**, **`key_retevis_rc2_set`**, **`key_tyt_ep_set`**,
   **`key_ken_scr_set`**, **`key_anytone_bp_set`** and **`key_xor_set`**: the
-  decoder applies `value` whole or not at all. A value longer than the limit in
-  the table is `invalid_params`. An empty value (`{"value":""}`, or blanks alone) is `queued` and
-  then refused by the decoder: no key is loaded, the key in force and its
-  lockout state stay, and the notice line (`status.message`) says
-  `Refused: <key> -> empty value; key unchanged`, naming the key and never the
-  value. Other frontends get the same refusal for a value past the limit
-  (`... -> longer than <max> characters; key unchanged`) or a request that is
-  not one whole value (`... -> malformed request; key unchanged`). A whole value reports its outcome there too:
+  decoder applies `value` whole or not at all. A missing value, one that is not
+  a string, or one longer than the limit in the table is `invalid_params` with
+  the generic message. A value the key's grammar does not take, an empty value
+  (`{"value":""}`) or blanks alone included, is `invalid_params` and nothing is
+  queued; the message names what the key takes, never the value:
+  `value must be 32 hex digits (spaces and 0x allowed)` (TYT EP),
+  `value must be 32 or 64 hex digits` (TYT AP and Retevis AP),
+  `value must be a whole number from 0 to 32767` (Kenwood),
+  `value must be a hex value from 0 to FFFF` (Anytone BP), and for the XOR
+  keystream `value must be bits:hex[:offset[:step]]` when the value is not of
+  that shape, otherwise `value: <reason> (format bits:hex[:offset[:step]])`
+  with the parser's fixed reason (for example `length must be decimal 1..882
+  bits`). These are the command line's checks. The decoder still checks every
+  value it applies: an empty value is refused there with the notice line
+  (`status.message`) `Refused: <key> -> empty value; key unchanged`, naming the
+  key and never the value, and other frontends get the same refusal for a value
+  past the limit (`... -> longer than <max> characters; key unchanged`) or a
+  request that is not one whole value (`... -> malformed request; key unchanged`). A whole value reports its outcome there too:
   `Applied: <key> loaded`; `Refused: <key> -> must be <what it takes>; key unchanged` for a value the key's grammar
   does not take, the command-line option's (TYT EP: 32 hex digits, spaces and `0x` allowed; TYT AP and Retevis AP:
   32 or 64 hex digits; Kenwood: a whole number from 0 to 32767; Anytone BP: a hex value from 0 to FFFF), and for the

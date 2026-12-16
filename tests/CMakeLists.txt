@@ -32588,9 +32588,10 @@ if(DSD_ENABLE_API)
         dsd-neo_test_api_command_payloads
         PRIVATE ${_dsd_neo_api_ieee_option}
     )
+    # dsd-neo_crypto: the stream key commands' grammar (src/api links it the same way).
     target_link_libraries(
         dsd-neo_test_api_command_payloads
-        PRIVATE dsd-neo_runtime dsd-neo_platform
+        PRIVATE dsd-neo_runtime dsd-neo_platform dsd-neo_crypto
     )
     add_test(
         NAME API_COMMAND_PAYLOADS
