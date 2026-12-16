@@ -3720,7 +3720,7 @@ test_key_list_import_wipes(void) {
         failed |= check_row_wipes("dec import", "key_import_dec_row:&row", 2);
         failed |= check_row_wipes("dec import", "key_import_take_row:&line", 2);
         if (show_keys != 0) {
-            failed |= check_had_data("dec import", "key_import_announce:key_text");
+            failed |= check_row_wipes("dec import", "key_import_announce:key_text", 2);
         }
 
         begin_wipe_path();
@@ -3730,7 +3730,7 @@ test_key_list_import_wipes(void) {
         failed |= check_row_wipes("hex import", "key_import_hex_row:&row", 2);
         failed |= check_row_wipes("hex import", "key_import_take_row:&line", 2);
         if (show_keys != 0) {
-            failed |= check_had_data("hex import", "key_import_announce:key_text");
+            failed |= check_row_wipes("hex import", "key_import_announce:key_text", 2);
             failed |= check_had_data("hex import", "key_hex_log_segments:seg");
         }
 

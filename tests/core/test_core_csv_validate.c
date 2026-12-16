@@ -159,6 +159,19 @@ write_test_csv(char* path, size_t path_size, const char* prefix, const char* con
     return 0;
 }
 
+/* The file name of @p path: map cells name their companions relative to the map, and the fixtures share one folder,
+   so a cell never holds the folder's own characters (a comma, a quote) or its encoding. */
+static const char*
+fixture_name(const char* path) {
+    const char* name = path;
+    for (const char* p = path; *p != '\0'; p++) {
+        if (*p == '/' || *p == '\\') {
+            name = p + 1;
+        }
+    }
+    return name;
+}
+
 static int
 test_missing_file_fails(void) {
     int (*validators[])(const char*, dsd_csv_validation*) = {
@@ -430,16 +443,19 @@ test_chan_key_file_without_usable_row_fails(void) {
     char keys[DSD_TEST_PATH_MAX];
     char empty_keys[DSD_TEST_PATH_MAX];
     char chan[DSD_TEST_PATH_MAX];
-    if (write_test_csv(keys, sizeof keys, "dsd-neo-test-validate-chankeys", "key id (hex),value0\n1A,,BB\n") != 0
-        || write_test_csv(empty_keys, sizeof empty_keys, "dsd-neo-test-validate-chanempty", "key id (hex),value0\n")
-               != 0) {
+    if (write_test_csv(keys, sizeof keys, "dsd-neo-test-validate-chankeys", "key id (hex),value0\n1A,,BB\n") != 0) {
+        return 1;
+    }
+    if (write_test_csv(empty_keys, sizeof empty_keys, "dsd-neo-test-validate-chanempty", "key id (hex),value0\n")
+        != 0) {
+        (void)remove(keys);
         return 1;
     }
     int failed = 0;
     const char* const key_files[] = {keys, empty_keys};
     for (size_t i = 0; i < 2; i++) {
         char body[DSD_TEST_PATH_MAX + 64];
-        DSD_SNPRINTF(body, sizeof body, "channel,frequency,keys_hex_csv\n1,851012500,%s\n", key_files[i]);
+        DSD_SNPRINTF(body, sizeof body, "channel,frequency,keys_hex_csv\n1,851012500,%s\n", fixture_name(key_files[i]));
         if (write_test_csv(chan, sizeof chan, "dsd-neo-test-validate-chanmap", body) != 0) {
             failed = 1;
             break;
@@ -549,10 +565,16 @@ live_import_counting(dsd_state* state, const char* path, int hex) {
 /* A committed live import printed no per-key output and one summary, the key-set loads' own, naming @p path. */
 static int
 live_import_reported(const char* path, int hex, const char* counts) {
+    /* The path is checked by its file name only: an ASCII-only console prints other characters as '?'. */
     char want[sizeof g_summary];
-    DSD_SNPRINTF(want, sizeof want, "NOTICE: Loaded %s entries (%s file) from '%s'.\n", counts, hex ? "hex" : "dec",
-                 path);
-    if (g_key_lines != 0 || g_summary_lines != 1 || strcmp(g_summary, want) != 0) {
+    DSD_SNPRINTF(want, sizeof want, "NOTICE: Loaded %s entries (%s file) from '", counts, hex ? "hex" : "dec");
+    char tail[DSD_TEST_PATH_MAX + 8];
+    DSD_SNPRINTF(tail, sizeof tail, "%s'.\n", fixture_name(path));
+    const size_t got_len = strlen(g_summary);
+    const size_t tail_len = strlen(tail);
+    const int matches = strncmp(g_summary, want, strlen(want)) == 0 && got_len >= tail_len
+                        && strcmp(g_summary + got_len - tail_len, tail) == 0;
+    if (g_key_lines != 0 || g_summary_lines != 1 || !matches) {
         DSD_FPRINTF(stderr, "live import (hex %d): %d per-key outputs, %d summaries, last \"%s\"\n", hex, g_key_lines,
                     g_summary_lines, g_summary);
         return 1;
@@ -678,25 +700,37 @@ test_chan_preview_prints_no_key_rows(void) {
     keys_text[used] = '\n';
     char keys[DSD_TEST_PATH_MAX];
     char refused[DSD_TEST_PATH_MAX];
-    const int made =
-        write_test_csv(keys, sizeof keys, "dsd-neo-test-preview-keys", keys_text) == 0
+    const int made_keys = write_test_csv(keys, sizeof keys, "dsd-neo-test-preview-keys", keys_text) == 0;
+    const int made_refused =
+        made_keys
         && write_test_csv(refused, sizeof refused, "dsd-neo-test-preview-refused", "key id,value\n5,,70\n") == 0;
     free(keys_text);
-    if (!made) {
+    if (!made_refused) {
+        if (made_keys) {
+            (void)remove(keys);
+        }
         return 1;
     }
     char body[(3 * DSD_TEST_PATH_MAX) + 128];
-    char map[DSD_TEST_PATH_MAX];
-    char options_map[DSD_TEST_PATH_MAX];
-    char refused_map[DSD_TEST_PATH_MAX];
+    char map[DSD_TEST_PATH_MAX] = {0};
+    char options_map[DSD_TEST_PATH_MAX] = {0};
+    char refused_map[DSD_TEST_PATH_MAX] = {0};
     int failed = 0;
-    DSD_SNPRINTF(body, sizeof body, "channel,frequency,keys_dec_csv\n1,851012500,%s\n2,851025000,%s\n", keys, keys);
+    const char* const keys_name = fixture_name(keys);
+    DSD_SNPRINTF(body, sizeof body, "channel,frequency,keys_dec_csv\n1,851012500,%s\n2,851025000,%s\n", keys_name,
+                 keys_name);
     failed |= write_test_csv(map, sizeof map, "dsd-neo-test-preview-map", body) != 0;
-    DSD_SNPRINTF(body, sizeof body, "channel,frequency,mode,options\n1,851012500,dmr,-k '%s'\n", keys);
-    failed |= write_test_csv(options_map, sizeof options_map, "dsd-neo-test-preview-options", body) != 0;
-    DSD_SNPRINTF(body, sizeof body, "channel,frequency,keys_dec_csv\n1,851012500,%s\n", refused);
-    failed |= write_test_csv(refused_map, sizeof refused_map, "dsd-neo-test-preview-refusedmap", body) != 0;
+    DSD_SNPRINTF(body, sizeof body, "channel,frequency,mode,options\n1,851012500,dmr,-k '%s'\n", keys_name);
+    failed |= failed || write_test_csv(options_map, sizeof options_map, "dsd-neo-test-preview-options", body) != 0;
+    DSD_SNPRINTF(body, sizeof body, "channel,frequency,keys_dec_csv\n1,851012500,%s\n", fixture_name(refused));
+    failed |= failed || write_test_csv(refused_map, sizeof refused_map, "dsd-neo-test-preview-refusedmap", body) != 0;
     if (failed) {
+        const char* const made[] = {map, options_map, refused_map, keys, refused};
+        for (size_t i = 0; i < sizeof made / sizeof made[0]; i++) {
+            if (made[i][0] != '\0') {
+                (void)remove(made[i]);
+            }
+        }
         return 1;
     }
 
