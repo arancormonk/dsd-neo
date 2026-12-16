@@ -1538,15 +1538,31 @@ files, and is then refused by the import's final check of the whole map.
 
 Qt and Android channel-map imports copy referenced `keys_hex_csv`, `keys_dec_csv` and
 `-k`/`-K`/`-G`/`--dmr-tg-key-csv` option files into a private bundle and rewrite their
-paths. An option file is one the loader reads as that option's value: text inside another option's value, such as a
-service name holding `-K=`, is none, and the rest of the cell is kept exactly as written. The import looks for it where
-the decoder would open it: `~` and `$NAME` expanded and a relative name read from the map's own folder. A map whose
-option file name is not UTF-8 text cannot be imported into the app (`Channel map file 'map.csv' row 2: -K: the file
-name is not UTF-8 text`); the decoder still reads it from the command line. Known limits of this lookup: a `$NAME`
-whose value holds another `$NAME` is expanded once, where the decoder expands it again; on Windows a file name outside
-the active code page may not be found; a channel map nested in a target list is not checked for non-UTF-8 file names;
-and non-UTF-8 bytes elsewhere in a rewritten options cell are replaced. Pick the companion by hand when the sheet
-offers it. Target CSV imports also copy channel maps (including their nested companions)
+paths. The import reads the cells the loader reads: an option file is one the loader reads as that option's value
+(text inside another option's value, such as a service name holding `-K=`, is none), a key cell is its text with the
+white space around it trimmed and never unquoted (`"keys.csv"` names a file with quotes in its name), and a row with
+no channel slot and no options names no key file, so none is asked for. Only the file names are replaced: every other
+byte of the map, the white space around a name and the line ends included, stays exactly as written. A map with an
+options cell or a key cell that is not UTF-8 text cannot be imported into the app (`Channel map file 'map.csv' row 2:
+-K: the file name is not UTF-8 text`, `... row 2: options: the cell is not UTF-8 text`, `... row 2: keys_hex_csv: the
+file name is not UTF-8 text`); neither can a target list with such a file name (`Target list 'targets.csv' row 2:
+chan_csv: the file name is not UTF-8 text`). The decoder still reads them from the command line.
+
+A companion is found by path only when the file is certainly the one the decoder reads; otherwise the sheet asks for
+it. The decoder expands `$NAME` and a `~` path component in the name and again in the path it joins from the map's
+folder ([#1113](https://github.com/arancormonk/dsd-neo/issues/1113)), so a name or a folder path holding a `$`, or a
+`~` that is a whole path component (`~/keys.csv`, a folder named `~`), is asked for; a `~` inside a name, as in
+`keys~1.csv` or `RUNNER~1`, is part of the name. A target list and the channel maps it names are read for their
+references with the names resolved first, as the decoder resolves them, so there a name whose expansion is empty or
+cannot be resolved (`-K $KEYS` with `KEYS` unset, a resolved path too long) refuses the import instead of being asked
+for; a channel map imported on its own asks for it. The joined path must fit the decoder's field (1023 bytes for `-G`
+and for a target row's `chan_csv`, `p25_bandplan_csv`, key files and `-K`/`-k`; 2047 for the rest), name a regular file
+that is not a link (the decoder opens no link at a file's own name), and read back unchanged when the copy opens it.
+Only a name with no file at all beside the CSV is looked for elsewhere (in a bundle that an update replaces); a link or
+any other file that is refused there is asked for. A file a target list names under two spellings (`map.csv` and
+`./map.csv`) is copied once for each, each spelling's own names checked from it, and counts twice toward the bundle's
+64 MiB limit. Target CSV imports also copy channel maps (including their nested
+companions)
 and P25 band plans. On the desktop a reference is read beside the picked file (or
 wherever its path points); an Android document has no folder to look in, so the
 sheet below asks for it. A CSV picked in DSD-neo's own file browser on Android

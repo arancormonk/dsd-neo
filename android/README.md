@@ -1450,7 +1450,8 @@ Limits:
 - Paths typed into Extra decoder arguments are restored as typed; DSD-neo does not adjust them for another phone.
 - Paths written inside CSV files are restored exactly as they are. Companion files that an import bundled are named by
   relative paths, so they keep working; a channel map that names a companion by its full path is listed under **Not
-  included** when you export.
+  included** when you export. Only the files the decoder reads count: a key column on a row with no channel number
+  (and no options) names nothing, so it is not listed.
 - The file is encrypted with AES-256-GCM under a key that scrypt derives from the passphrase (N = 2^16, r = 8, p = 2,
   about 64 MiB of memory per attempt). That slows guessing; it cannot protect a short or common passphrase.
 - Older DSD-neo versions left out imported files whose names start with `.import` or `.staged-`. A backup made by one
