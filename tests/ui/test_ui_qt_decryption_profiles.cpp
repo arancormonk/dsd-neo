@@ -32,6 +32,7 @@
 #include <dsd-neo/core/state.h>
 #include <dsd-neo/core/state_ext.h>
 #include <dsd-neo/core/state_fwd.h>
+#include <dsd-neo/platform/file_compat.h>
 #include <dsd-neo/protocol/nxdn/nxdn_lfsr.h>
 #include <dsd-neo/runtime/log.h>
 #include <qflags.h>
@@ -249,6 +250,19 @@ storedRow(const QString& uid) {
 
 static const char kResaveError[] = "Open this decryption profile and save it again.";
 
+/* A fixture file created owner-only, as the decoder's own files are. */
+static bool
+writePrivate(const QString& path, const QByteArray& bytes) {
+    FILE* fp = dsd_fopen_private(path.toUtf8().constData(), "wb");
+    if (fp == nullptr) {
+        return false;
+    }
+    const bool written = bytes.isEmpty()
+                         || std::fwrite(bytes.constData(), 1, static_cast<size_t>(bytes.size()), fp)
+                                == static_cast<size_t>(bytes.size());
+    return std::fclose(fp) == 0 && written;
+}
+
 /* Warnings the model logs, kept by the process-lifetime log tap main() installs. */
 static QStringList&
 warnings() {
@@ -391,6 +405,259 @@ test_definitions_compile_at_load(const QString& secret) {
     check(storeBytes() == persisted && compiledFiles() == files);
     check(reopened.configuration("restored-managed", &error) == managed && error.isEmpty());
     check(reopened.configuration("restored-csv", &error).isEmpty() && error == kResaveError);
+}
+
+/* Issue #1037 (B13, B14, S14, T6, T7): a static keystream spec is checked as the decoder reads it, its refusal naming
+   the -S reason; a NUL in it is refused before it reaches C (which would read only the part before it), and so is a
+   Vertex path that is empty or holds a NUL or another control character, before anything opens it. A refused save
+   keeps the stored profile. */
+static void
+test_static_and_vertex_vendor_values(dsd_qt::DecryptionProfilesModel& profiles, const QString& vertexCsv) {
+    const QString uid = "vendor-static";
+    QVariantMap saved = profiles.saveProfile({{"uid", uid},
+                                              {"label", "Static"},
+                                              {"protocol", "dmr"},
+                                              {"mode", "vendor"},
+                                              {"vendorType", "static"},
+                                              {"vendorValue", " 8:F0:2:3 "}});
+    check(saved.value("ok").toBool());
+    QString error;
+    const auto kept = profiles.configuration(uid, &error);
+    check(error.isEmpty() && kept.value("decryptionVendorArgs").toStringList() == (QStringList{"-S", "8:F0:2:3"}));
+
+    const QString nul = QStringLiteral("8:F0") + QChar(u'\0') + QStringLiteral(":3");
+    const QString longSpec = QStringLiteral("8:F0") + QString(506, QLatin1Char(' ')) + QStringLiteral(":5");
+
+    const struct {
+        QString value;
+        QString says;
+    } refused[] = {
+        {"8::AA:3", "Static keystream: a ':' field is empty (format bits:hex[:offset[:step]])."},
+        {"8:AA:", "Static keystream: a ':' field is empty (format bits:hex[:offset[:step]])."},
+        {"49:123456789ABC80::3", "Static keystream: a ':' field is empty (format bits:hex[:offset[:step]])."},
+        {nul, "Static keystream: remove the NUL character."},
+        {longSpec, "Static keystream: longer than 511 characters (format bits:hex[:offset[:step]])."},
+        {"Hello", "Static keystream: must be bits:hex[:offset[:step]]."},
+        {"8:GG", "Static keystream: invalid hex bytes for keystream (format bits:hex[:offset[:step]])."},
+    };
+
+    check(longSpec.size() == 512);
+    for (const auto& row : refused) {
+        saved = profiles.saveProfile({{"uid", uid}, {"vendorType", "static"}, {"vendorValue", row.value}});
+        check(!saved.value("ok").toBool() && saved.value("error").toString() == row.says);
+        check(profiles.configuration(uid, &error) == kept);
+    }
+
+    const QString vertexUid = "vendor-vertex";
+    saved = profiles.saveProfile({{"uid", vertexUid},
+                                  {"label", "Vertex"},
+                                  {"protocol", "dmr"},
+                                  {"mode", "vendor"},
+                                  {"vendorType", "vertex"},
+                                  {"vendorCsvPath", vertexCsv}});
+    check(saved.value("ok").toBool());
+    const auto vertex = profiles.configuration(vertexUid, &error);
+    check(vertex.value("decryptionVendorArgs").toStringList() == (QStringList{"--dmr-vertex-ks-csv", vertexCsv}));
+
+    const struct {
+        QString path;
+        QString says;
+    } paths[] = {
+        {"", "Select the Vertex keystream CSV."},
+        {vertexCsv + QChar(u'\0') + "x",
+         "The Vertex keystream CSV path has a control character. Reselect it in Imported files."},
+        {vertexCsv + "\n", "The Vertex keystream CSV path has a control character. Reselect it in Imported files."},
+        {vertexCsv + QChar(0x7F),
+         "The Vertex keystream CSV path has a control character. Reselect it in Imported files."},
+    };
+
+    for (const auto& row : paths) {
+        saved = profiles.saveProfile({{"uid", vertexUid}, {"vendorType", "vertex"}, {"vendorCsvPath", row.path}});
+        check(!saved.value("ok").toBool() && saved.value("error").toString() == row.says);
+        check(profiles.configuration(vertexUid, &error) == vertex);
+    }
+    check(profiles.removeProfile(uid).value("ok").toBool() && profiles.removeProfile(vertexUid).value("ok").toBool());
+}
+
+/* A restored definition (no compiled form) whose static spec holds a NUL, or whose Vertex path does, is not compiled:
+   it asks to be saved again, and the warning names the reason, never the value. */
+static void
+test_vendor_definitions_refused_at_load(const QString& vertexCsv) {
+    const QString nul = QStringLiteral("8:F0") + QChar(u'\0') + QStringLiteral(":3");
+    seedStore({QJsonObject{{"uid", "restored-static"},
+                           {"label", "Restored static"},
+                           {"protocol", "dmr"},
+                           {"mode", "vendor"},
+                           {"force", 0},
+                           {"vendorType", "static"},
+                           {"vendorValue", nul}},
+               QJsonObject{{"uid", "restored-static-empty"},
+                           {"label", "Restored static empty field"},
+                           {"protocol", "dmr"},
+                           {"mode", "vendor"},
+                           {"force", 0},
+                           {"vendorType", "static"},
+                           {"vendorValue", "8::F0:3"}},
+               QJsonObject{{"uid", "restored-vertex"},
+                           {"label", "Restored Vertex"},
+                           {"protocol", "dmr"},
+                           {"mode", "vendor"},
+                           {"force", 0},
+                           {"vendorType", "vertex"},
+                           {"vendorCsvPath", vertexCsv + QChar(u'\0') + "x"}}});
+    warnings().clear();
+    dsd_qt::DecryptionProfilesModel loaded;
+    check(loaded.count() == 3);
+    QString error;
+    for (const char* uid : {"restored-static", "restored-static-empty", "restored-vertex"}) {
+        check(loaded.configuration(uid, &error).isEmpty() && error == kResaveError);
+        check(!storedRow(uid).contains("compiled"));
+    }
+    check(warningsContaining("remove the NUL character") == 1 && warningsContaining("a ':' field is empty") == 1
+          && warningsContaining("control character") == 1);
+    check(warningsContaining("8:F0") == 0 && warningsContaining("8::F0") == 0);
+}
+
+static const char kUnusableKeyCsv[] = "The attached key CSV is not a valid key file. Replace it in Imported files.";
+
+/* The attached key CSV fixtures: data rows none of which loads (hex, decimal), only a header, one good row of two. */
+static void
+writeAttachedKeyCsvs(const QString& dir) {
+    check(writePrivate(dir + "/unusable-hex.csv", "id,value\n1A,,BB\n")
+          && writePrivate(dir + "/unusable-dec.csv", "id,value\n5,,70\nxyz,70\n")
+          && writePrivate(dir + "/header.csv", "id,value\n")
+          && writePrivate(dir + "/mixed.csv", "id,value\n1A,,BB\n2B,11\n"));
+}
+
+/* Issue #1037 S6: an attached key CSV with data rows none of which loads is a file the decoder refuses, so a profile
+   naming it is not saved (the stored profile stays); one with only a header, or with one usable row, still is. */
+static void
+test_attached_key_csv_without_usable_row(dsd_qt::DecryptionProfilesModel& profiles, const QString& dir) {
+    writeAttachedKeyCsvs(dir);
+    const QString uid = "attached-csv";
+    QVariantMap saved = profiles.saveProfile({{"uid", uid},
+                                              {"label", "Attached"},
+                                              {"protocol", "p25"},
+                                              {"mode", "automatic"},
+                                              {"keySource", "csv"},
+                                              {"legacyCsvPath", dir + "/mixed.csv"},
+                                              {"legacyCsvHex", true}});
+    check(saved.value("ok").toBool());
+    QString error;
+    const auto kept = profiles.configuration(uid, &error);
+    check(error.isEmpty() && kept.value("keysHexCsvPath").toString() == dir + "/mixed.csv");
+
+    const struct {
+        const char* file;
+        bool hex;
+    } refused[] = {{"/unusable-hex.csv", true}, {"/unusable-dec.csv", false}};
+
+    for (const auto& row : refused) {
+        saved = profiles.saveProfile({{"uid", uid}, {"legacyCsvPath", dir + row.file}, {"legacyCsvHex", row.hex}});
+        check(!saved.value("ok").toBool() && saved.value("error").toString() == kUnusableKeyCsv);
+        check(profiles.configuration(uid, &error) == kept);
+    }
+
+    saved = profiles.saveProfile({{"uid", uid}, {"legacyCsvPath", dir + "/header.csv"}, {"legacyCsvHex", false}});
+    check(saved.value("ok").toBool());
+    check(profiles.configuration(uid, &error).value("keysDecCsvPath").toString() == dir + "/header.csv");
+    check(profiles.removeProfile(uid).value("ok").toBool());
+}
+
+/* A restored definition attached to such a key CSV is not compiled: it asks to be saved again, and the warning gives
+   the reason. One attached to a file with a usable row compiles. */
+static void
+test_attached_key_csv_definitions_at_load(const QString& dir) {
+    writeAttachedKeyCsvs(dir);
+    const auto attached = [&dir](const char* uid, const char* file, bool hex) {
+        return QJsonObject{{"uid", uid}, {"label", uid},       {"protocol", "p25"},           {"mode", "automatic"},
+                           {"force", 0}, {"keySource", "csv"}, {"legacyCsvPath", dir + file}, {"legacyCsvHex", hex}};
+    };
+    seedStore({attached("restored-unusable-hex", "/unusable-hex.csv", true),
+               attached("restored-unusable-dec", "/unusable-dec.csv", false),
+               attached("restored-mixed", "/mixed.csv", true)});
+    warnings().clear();
+    dsd_qt::DecryptionProfilesModel loaded;
+    check(loaded.count() == 3);
+    QString error;
+    for (const char* uid : {"restored-unusable-hex", "restored-unusable-dec"}) {
+        check(loaded.configuration(uid, &error).isEmpty() && error == kResaveError);
+        check(!storedRow(uid).contains("compiled"));
+    }
+    check(warningsContaining(kUnusableKeyCsv) == 2);
+    check(loaded.configuration("restored-mixed", &error).value("keysHexCsvPath").toString() == dir + "/mixed.csv"
+          && error.isEmpty());
+}
+
+/* A legacy system attached to a key CSV the loader refuses stays as it was (no profile, its CSV still attached), and
+   the migration goes on to the next system, whose direct key migrates; the refusal is reported (false, and a warning
+   naming the system and the reason, never material). The next start tries it again. */
+static void
+test_legacy_migration_continues_past_refused_csv(dsd_qt::DecryptionProfilesModel& profiles,
+                                                 dsd_qt::SavedSystemsModel& systems, const QString& dir,
+                                                 const QString& secret) {
+    writeAttachedKeyCsvs(dir);
+    const auto legacy = [](const char* name) {
+        return QVariantMap{{"name", name},       {"sourceType", "rtltcp"}, {"host", "127.0.0.1"}, {"port", 1234},
+                           {"freqMhz", "851.5"}, {"decodeFlag", "-ft"},    {"encForceKey", 0}};
+    };
+    QVariantMap refused = legacy("Refused CSV");
+    refused.insert("keyCsvPath", dir + "/unusable-hex.csv");
+    refused.insert("keyCsvHex", true);
+    QVariantMap direct = legacy("Direct key");
+    direct.insert("encKeyType", "hex");
+    direct.insert("encKeyValue", secret);
+    check(systems.add(refused) && systems.add(direct));
+    const int refusedRow = systems.count() - 2;
+    const QString refusedUid = systems.get(refusedRow).value("uid").toString();
+    const QString directUid = systems.get(refusedRow + 1).value("uid").toString();
+    const int before = profiles.count();
+
+    dsd_neo_log_set_tap(captureWarning, nullptr);
+    warnings().clear();
+    check(!profiles.migrateLegacySystems());
+    check(profiles.count() == before + 1 && profiles.get(refusedUid).isEmpty());
+    const auto kept = systems.getByUid(refusedUid);
+    check(kept.value("decryptionProfileUid").toString().isEmpty()
+          && kept.value("keyCsvPath").toString() == dir + "/unusable-hex.csv");
+    check(systems.getByUid(directUid).value("decryptionProfileUid").toString() == directUid);
+    QString error;
+    check(profiles.configuration(directUid, &error).value("encKeyValue").toString() == secret && error.isEmpty());
+    check(warningsContaining(refusedUid) == 1 && warningsContaining(kUnusableKeyCsv) == 1
+          && warningsContaining(secret) == 0);
+
+    /* Tried again, it is refused again and changes nothing; once it is gone the migration has nothing left. */
+    check(!profiles.migrateLegacySystems() && profiles.count() == before + 1);
+    check(systems.remove(refusedRow) && profiles.migrateLegacySystems());
+}
+
+/* Issue #1037: restored definitions attached to one key CSV judge it once per format in one load, whatever it holds;
+   each save judges it afresh. */
+static void
+test_attached_key_csv_judged_once_per_load(const QString& dir) {
+    writeAttachedKeyCsvs(dir);
+    const auto attached = [&dir](const char* uid, const char* file, bool hex) {
+        return QJsonObject{{"uid", uid}, {"label", uid},       {"protocol", "p25"},           {"mode", "automatic"},
+                           {"force", 0}, {"keySource", "csv"}, {"legacyCsvPath", dir + file}, {"legacyCsvHex", hex}};
+    };
+    seedStore({attached("shared-1", "/mixed.csv", true), attached("shared-2", "/mixed.csv", true),
+               attached("shared-3", "/mixed.csv", true), attached("shared-dec", "/mixed.csv", false),
+               attached("refused-1", "/unusable-hex.csv", true), attached("refused-2", "/unusable-hex.csv", true)});
+    const int start = dsd_qt::DecryptionProfilesModel::keyFileAdmissionsForTest();
+    dsd_qt::DecryptionProfilesModel loaded;
+    check(dsd_qt::DecryptionProfilesModel::keyFileAdmissionsForTest() - start == 3);
+    QString error;
+    for (const char* uid : {"shared-1", "shared-2", "shared-3"}) {
+        check(loaded.configuration(uid, &error).value("keysHexCsvPath").toString() == dir + "/mixed.csv"
+              && error.isEmpty());
+    }
+    for (const char* uid : {"shared-dec", "refused-1", "refused-2"}) {
+        check(loaded.configuration(uid, &error).isEmpty() && error == kResaveError);
+    }
+    const int saved = dsd_qt::DecryptionProfilesModel::keyFileAdmissionsForTest();
+    check(loaded.saveProfile({{"uid", "shared-1"}, {"label", "again"}}).value("ok").toBool());
+    check(loaded.saveProfile({{"uid", "shared-2"}, {"label", "again"}}).value("ok").toBool());
+    check(dsd_qt::DecryptionProfilesModel::keyFileAdmissionsForTest() - saved == 2);
 }
 
 /* A compiled form that cannot be persisted is not used: its files are removed and the row stays uncompiled in memory
@@ -1208,6 +1475,12 @@ main(int argc, char** argv) {
     test_key_entry_errors(profiles);
     test_key_format_change_and_named_errors(profiles);
     test_hex_normalisation(profiles);
+    QTemporaryDir fixtureDir;
+    const QString vertexCsv = fixtureDir.filePath("vertex.csv");
+    check(fixtureDir.isValid() && writePrivate(vertexCsv, "key_hex,keystream_spec\n1,8:AA\n"));
+    test_static_and_vertex_vendor_values(profiles, vertexCsv);
+    test_attached_key_csv_without_usable_row(profiles, fixtureDir.path());
+    test_legacy_migration_continues_past_refused_csv(profiles, systems, fixtureDir.path(), secret);
     test_aes256_profile_imports(profiles);
     test_simulcast_preset_is_p25(profiles, systems);
     test_profile_refusal_reaches_start(profiles, systems);
@@ -1221,5 +1494,8 @@ main(int argc, char** argv) {
     test_aes256_definition_compiles_at_load();
     test_definitions_past_int_range();
     test_unreadable_store_is_kept();
+    test_vendor_definitions_refused_at_load(vertexCsv);
+    test_attached_key_csv_definitions_at_load(fixtureDir.path());
+    test_attached_key_csv_judged_once_per_load(fixtureDir.path());
     return 0;
 }

@@ -30,7 +30,12 @@ indices, including AES segments and legacy destination hashing, and rejects
 collisions. It does not turn the decoder's flat keyring into an algorithm-namespaced
 database. Use separate profiles for incompatible collections. Attached legacy CSVs
 retain their existing importer semantics; edit those files or build a replacement
-managed collection explicitly.
+managed collection explicitly. An attached key CSV with data rows none of which
+loads is refused when the profile is saved or a restored profile compiles ("The
+attached key CSV is not a valid key file. Replace it in Imported files."); a file
+with only its header, or with some good rows, is taken. Saving a profile, and
+restoring one when the app starts, reads its attached key CSV in full on the
+editor's thread, so a very large key file can pause the editor briefly.
 
 ## Add a P25 AES-256 key
 
@@ -61,7 +66,13 @@ running system's future starts.
 
 Advanced DMR modes include TYT Basic/PC4/Enhanced, Retevis RC2, Baofeng PC5,
 Connect Systems EE72, Kenwood, Anytone, static keystream and Vertex CSV. The editor
-states the input width and scope; TYT Basic requires simplex reception. These
+states the input width and scope; TYT Basic requires simplex reception. A static
+keystream is checked as the decoder reads `-S`: a `:` field that is there but empty
+(`8::AA:3`), a spec past 511 bytes or a NUL character is refused when the profile is
+saved or a restored profile compiles, and the message names the reason
+("Static keystream: a ':' field is empty (format bits:hex[:offset[:step]])."). A
+Vertex CSV path that is empty or holds a control character is refused before the
+file is opened; reselect the file in Imported files. These
 helpers do not all use the standard keyring or talkgroup map. Force privacy and
 missing-algorithm fallback are separate from choosing key material. Inherit and
 Use received identifiers have different meanings in a scoped profile.
@@ -93,10 +104,15 @@ The restoring app compiles every profile again at its next start; a profile that
 cannot compile there stays listed, and a start that uses it is refused with
 "Open this decryption profile and save it again."
 Existing direct keys migrate from `saved_systems.json` only after their profile is
-saved successfully. Public model rows, snapshots, history and diagnostics contain
+saved successfully. A saved system whose profile cannot be made (its attached key
+CSV is refused, say) keeps its legacy settings and is tried again at the next start;
+the other systems migrate. Public model rows, snapshots, history and diagnostics contain
 metadata and opaque references, never material. Outside that backup, private
 configuration must not be exported, and the generated `decryption/` and scan CSVs
-never leave the device. QString/QML copies cannot guarantee memory erasure.
+never leave the device. QString/QML copies cannot guarantee memory erasure: the
+UTF-8 copy the editor makes to check a static keystream is its own buffer and is
+wiped, but the text the editor holds and every copy of it are implicitly shared
+strings and are not.
 Removing a profile requires removing its saved and active-session references first;
 attached profile files must be reassigned before removal from the file library.
 

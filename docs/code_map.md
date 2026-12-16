@@ -26113,6 +26113,22 @@ Qt Quick frontend (`src/ui/qt`):
     against the other draft rows, and judges blank material on what the key keeps (an unsaved row's own material, else
     the stored key's, by key UID) without returning it. `mergeProfileKeys()` refills blank material only under an
     unchanged format; save-time key errors name the key (`Key "Dispatch" (ID 1): ...`).
+  - Vendor values (`compileVendor()`, issue #1037): each kind reads its own value, and only the hex kinds go through
+    `vendorHexNormalize()`. A static spec is checked by `compileStaticSpec()` on a `WipedUtf8` (its own UTF-8 buffer,
+    wiped on every exit): a NUL is refused before it reaches C, more than `DSD_STATIC_KS_MAX_TEXT` bytes is
+    `DSD_STATIC_KS_TOO_LONG`, then `dsd_vendor_key_check()` gives the `-S` reason the message names. A Vertex path
+    that is empty or holds a `QChar::Other_Control` character (NUL included) is refused before
+    `dsd_csv_validate_vertex_file()` opens it (`vertexPathUsable()`); `stored_path_arg()` still prefixes a
+    dash-leading relative path. Save and the definition-only compile at load share these checks; the editor's own
+    `QString`s stay implicitly shared and unwiped (documented limit).
+  - An attached key CSV (`keySource` `csv`, `ProfileCompiler::automatic()`) must be readable and pass
+    `dsd_csv_admit_key_file()` (issue #1037 S6), on save and in the definition-only compile at load: one with data rows
+    none of which loads is refused with `The attached key CSV is not a valid key file. Replace it in Imported files.`;
+    a header-only or mixed file is taken. Judging a file reads all of it, so a batch (`compileLoadedRows()`, the
+    legacy migration) judges each file and format once (`keyFileAdmitted()`'s `KeyFileAdmissions`); a save judges it
+    afresh. The check runs on the editor's (GUI) thread, at save and at restore: a very large attached CSV can pause
+    the editor briefly (documented limit; no worker thread). `migrateLegacySystems()` leaves a system whose profile cannot be made (such a CSV) as it was, logs its
+    reference and the reason, migrates the others and returns false; the next start tries it again.
   - `-mq` (P25 Simulcast) reads as P25 in `Util.decryptionProtocol()`, `session_args_profile_compatible()` and the
     legacy migration's `protocolFor()`.
   - A profile that cannot be used says why with `configuration()`'s own sentence (a key file gone, the profile gone,

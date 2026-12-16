@@ -10,7 +10,7 @@
 #include <Qt>
 #include <QtGlobal>
 #include <initializer_list> // IWYU pragma: keep -- braced range-for lists require this header.
-#include <stdint.h>
+#include <stddef.h>
 #include <utility>
 #include "decryption_profiles_model.h"
 #include "json_store.h"
@@ -35,7 +35,7 @@
 #include <dsd-neo/core/dmr_key_map.h>
 #include <dsd-neo/core/keyring.h>
 #include <dsd-neo/core/safe_api.h>
-#include <dsd-neo/crypto/dmr_keystream.h>
+#include <dsd-neo/crypto/vendor_key_grammar.h>
 #include <dsd-neo/runtime/log.h>
 #include <iterator>
 
@@ -183,11 +183,12 @@ DecryptionProfilesModel::DecryptionProfilesModel(QObject* parent) : QAbstractLis
    persisted together; if that fails their files are removed and they stay uncompiled, to be tried again on the next
    load. A row that cannot compile stays as stored, and configuration() asks for it to be saved again. Both failures
    are logged by profile reference and reason, never material. A row that already has a compiled form is kept as
-   stored. */
+   stored. An attached key CSV that several rows name is read once per format. */
 void
 DecryptionProfilesModel::compileLoadedRows() {
     auto next = m_rows;
     QStringList staged;
+    KeyFileAdmissions admissions;
     bool compiled = false;
     for (auto& row : next) {
         if (hasCompiled(row)) {
@@ -199,7 +200,7 @@ DecryptionProfilesModel::compileLoadedRows() {
         }
         QString error;
         QStringList files;
-        if (compile(candidate, &error, &files)) {
+        if (compile(candidate, &error, &files, &admissions)) {
             row = std::move(candidate);
             staged << files;
             compiled = true;
@@ -452,11 +453,115 @@ vendorHexNormalize(const QString& raw) {
     return value.toUpper();
 }
 
+#ifdef DSD_NEO_TEST_HOOKS
+static int g_keyFileAdmissions = 0;
+
+int
+DecryptionProfilesModel::keyFileAdmissionsForTest() {
+    return g_keyFileAdmissions;
+}
+#endif
+
+/* Whether the key loader takes @p path as a -K (@p hex) or -k file: a file with data rows none of which loads fails the
+   start (issue #1037 S6). Judging it reads the whole file, so a batch (the definitions compiled at load, a legacy
+   migration) judges each file and format once: @p admissions, when given, keeps what it found. */
 static bool
-compileVendor(QVariantMap& row, QVariantMap& compiled) {
+keyFileAdmitted(const QString& path, bool hex, QHash<QString, bool>* admissions) {
+    const QString key = (hex ? QStringLiteral("hex:") : QStringLiteral("dec:")) + path;
+    if (admissions) {
+        const auto known = admissions->constFind(key);
+        if (known != admissions->cend()) {
+            return known.value();
+        }
+    }
+#ifdef DSD_NEO_TEST_HOOKS
+    g_keyFileAdmissions++;
+#endif
+    dsd_csv_validation counts = {0U, 0U, 0U};
+    const bool admitted = dsd_csv_admit_key_file(path.toUtf8().constData(), hex ? 1 : 0, &counts) == 0;
+    if (admissions) {
+        admissions->insert(key, admitted);
+    }
+    return admitted;
+}
+
+namespace {
+/* A string's UTF-8 form in a buffer of its own, wiped when it goes, on every exit of the scope that holds it. The
+   QString it came from, and any copy of it, is implicitly shared and is not wiped (see qstring_scrub.h). */
+class WipedUtf8 {
+  public:
+    explicit WipedUtf8(const QString& text) : m_bytes(text.toUtf8()) {}
+
+    WipedUtf8(const WipedUtf8&) = delete;
+    WipedUtf8& operator=(const WipedUtf8&) = delete;
+
+    ~WipedUtf8() {
+        if (!m_bytes.isEmpty()) {
+            DSD_SECURE_ZERO(m_bytes.data(), static_cast<size_t>(m_bytes.size()));
+        }
+    }
+
+    const QByteArray&
+    bytes() const {
+        return m_bytes;
+    }
+
+  private:
+    QByteArray m_bytes;
+};
+} // namespace
+
+static bool
+vendorError(QString* error, const QString& message) {
+    if (error) {
+        *error = message;
+    }
+    return false;
+}
+
+/* A static keystream (-S) spec, checked as the decoder reads it: its UTF-8 bytes, refused with a NUL among them (the
+   decoder would read only the part before it) or past 511 bytes, then by the -S grammar, whose reason the refusal
+   names as the command line does. The bytes are wiped on every exit. */
+static bool
+compileStaticSpec(const QString& raw, QString* error) {
+    const WipedUtf8 spec(raw);
+    if (spec.bytes().contains('\0')) {
+        return vendorError(error, QObject::tr("Static keystream: remove the NUL character."));
+    }
+    int reason = DSD_STATIC_KS_TOO_LONG;
+    if (static_cast<size_t>(spec.bytes().size()) <= DSD_STATIC_KS_MAX_TEXT) {
+        (void)dsd_vendor_key_check(DSD_VENDOR_KEY_STATIC, spec.bytes().constData(), &reason);
+    }
+    if (reason == DSD_STATIC_KS_OK) {
+        return true;
+    }
+    const QString format = QString::fromUtf8(dsd_vendor_key_grammar_phrase(DSD_VENDOR_KEY_STATIC));
+    if (reason == DSD_STATIC_KS_SHAPE) {
+        return vendorError(error, QObject::tr("Static keystream: must be %1.").arg(format));
+    }
+    return vendorError(error, QObject::tr("Static keystream: %1 (format %2).")
+                                  .arg(QString::fromUtf8(dsd_static_ks_reason_text(reason)), format));
+}
+
+/* The Vertex keystream CSV's stored path, checked before anything opens it: it is there, and holds no NUL (the decoder
+   would open only the part before it) or other control character. */
+static bool
+vertexPathUsable(const QString& path, QString* error) {
+    if (path.isEmpty()) {
+        return vendorError(error, QObject::tr("Select the Vertex keystream CSV."));
+    }
+    const bool control =
+        std::any_of(path.cbegin(), path.cend(), [](QChar ch) { return ch.category() == QChar::Other_Control; });
+    if (control) {
+        return vendorError(error, QObject::tr("The Vertex keystream CSV path has a control character. Reselect it "
+                                              "in Imported files."));
+    }
+    return true;
+}
+
+static bool
+compileVendor(QVariantMap& row, QVariantMap& compiled, QString* error) {
     const QString type = row.value("vendorType").toString();
-    const QString raw = row.value("vendorValue").toString();
-    QString value = vendorHexNormalize(raw);
     const QMap<QString, QString> flags{{"tytBp", "-2"},
                                        {"tytPc4", "-!"},
                                        {"tytEp", "-5"},
@@ -470,30 +575,30 @@ compileVendor(QVariantMap& row, QVariantMap& compiled) {
     if (!flags.contains(type)) {
         return false;
     }
+    // Each kind reads its own value: only the hex kinds go through the hex normalization.
+    QString value;
     if (type == "vertex") {
         value = row.value("vendorCsvPath").toString();
+        if (!vertexPathUsable(value, error)) {
+            return false;
+        }
         dsd_csv_validation counts = {};
         if (dsd_csv_validate_vertex_file(value.toUtf8().constData(), &counts) != 0 || !counts.accepted) {
             return false;
         }
     } else if (type == "static") {
-        uint8_t bits[882] = {};
-        int mod, frame, offset, step;
-        const bool valid =
-            raw.size() < 512
-            && dmr_parse_static_keystream_spec(raw.toUtf8().constData(), bits, &mod, &frame, &offset, &step, nullptr, 0)
-                   == 1;
-        DSD_SECURE_ZERO(bits, sizeof(bits));
-        if (!valid) {
+        const QString raw = row.value("vendorValue").toString();
+        if (!compileStaticSpec(raw, error)) {
             return false;
         }
         value = raw.trimmed();
     } else if (type == "kenwood") {
-        value = raw.trimmed();
+        value = row.value("vendorValue").toString().trimmed();
         if (!QRegularExpression("^[0-9]{1,5}$").match(value).hasMatch() || value.toUInt() > 32767) {
             return false;
         }
     } else {
+        value = vendorHexNormalize(row.value("vendorValue").toString());
         if (!vendorHex(type, value)) {
             return false;
         }
@@ -788,12 +893,13 @@ struct ProfileCompiler {
     QVariantMap compiled;
     QString* error;
     QStringList* staged;
+    QHash<QString, bool>* admissions; // the batch's judged key CSVs, or null
 
-    ProfileCompiler(const QVariantMap& input, QString* why, QStringList* files)
+    ProfileCompiler(const QVariantMap& input, QString* why, QStringList* files, QHash<QString, bool>* judged)
         : row(input), protocol(input.value("protocol", "mixed").toString()),
           mode(input.value("mode", "automatic").toString()),
           prefix(json_store_path("decryption/" + input.value("uid").toString() + "/" + uuid())), error(why),
-          staged(files) {}
+          staged(files), admissions(judged) {}
 
     bool
     fail(const QString& message) {
@@ -844,7 +950,12 @@ struct ProfileCompiler {
             if (!QFileInfo(legacy).isFile() || !QFileInfo(legacy).isReadable()) {
                 return fail(QObject::tr("The attached key CSV is missing. Reselect it in Imported files."));
             }
-            compiled.insert(row.value("legacyCsvHex").toBool() ? "keysHexCsvPath" : "keysDecCsvPath", legacy);
+            // A file the key loader refuses (data rows none of which loads, issue #1037 S6) would fail the start.
+            const bool hex = row.value("legacyCsvHex").toBool();
+            if (!keyFileAdmitted(legacy, hex, admissions)) {
+                return fail(QObject::tr("The attached key CSV is not a valid key file. Replace it in Imported files."));
+            }
+            compiled.insert(hex ? "keysHexCsvPath" : "keysDecCsvPath", legacy);
             return true;
         }
         ManagedCollection collection;
@@ -938,8 +1049,9 @@ validProfileForce(int force) {
 }
 
 bool
-DecryptionProfilesModel::compile(QVariantMap& row, QString* error, QStringList* staged) const {
-    ProfileCompiler builder(row, error, staged);
+DecryptionProfilesModel::compile(QVariantMap& row, QString* error, QStringList* staged,
+                                 KeyFileAdmissions* admissions) const {
+    ProfileCompiler builder(row, error, staged, admissions);
     const auto& protocol = builder.protocol;
     const auto& mode = builder.mode;
     int force = 0;
@@ -960,7 +1072,7 @@ DecryptionProfilesModel::compile(QVariantMap& row, QString* error, QStringList* 
                 {"decryptionForce", force}};
     bool valid = mode == "none";
     if (mode == "vendor") {
-        valid = (protocol == "dmr" || protocol == "mixed") && compileVendor(row, compiled);
+        valid = (protocol == "dmr" || protocol == "mixed") && compileVendor(row, compiled, error);
     }
     if (mode == "direct") {
         valid = builder.direct(directTypes(protocol));
@@ -1047,6 +1159,11 @@ mergeProfileKeys(QVariantMap& row, const QVariantMap& draft) {
 
 QVariantMap
 DecryptionProfilesModel::saveProfile(const QVariantMap& draft) {
+    return saveDraft(draft, nullptr);
+}
+
+QVariantMap
+DecryptionProfilesModel::saveDraft(const QVariantMap& draft, KeyFileAdmissions* admissions) {
     const QString uid = draft.value("uid").toString().isEmpty() ? uuid() : draft.value("uid").toString();
     if (!validId(uid)) {
         return failure(tr("Invalid profile reference."));
@@ -1070,7 +1187,7 @@ DecryptionProfilesModel::saveProfile(const QVariantMap& draft) {
     row.insert("pastRuntimeRefs", past);
     row.insert("runtimeRef", uuid());
     QStringList staged;
-    if (!compile(row, &error, &staged)) {
+    if (!compile(row, &error, &staged, admissions)) {
         removeFiles(staged);
         return failure(error);
     }
@@ -1304,11 +1421,16 @@ DecryptionProfilesModel::keyEntryError(const QString& profileUid, const QVariant
     return problem;
 }
 
+/* A system whose material cannot make a profile (an attached key CSV the loader refuses, say) keeps its legacy fields
+   and is logged by reference and reason, never material; the others migrate all the same. It is tried again on the
+   next start, so a file replaced meanwhile migrates then. */
 bool
 DecryptionProfilesModel::migrateLegacySystems() {
     if (!m_systems) {
         return true;
     }
+    bool migrated = true;
+    KeyFileAdmissions admissions;
     for (int i = 0; i < m_systems->count(); ++i) {
         const auto system = m_systems->get(i);
         if (!system.value("decryptionProfileUid").toString().isEmpty()) {
@@ -1322,27 +1444,31 @@ DecryptionProfilesModel::migrateLegacySystems() {
         const QString uid = system.value("uid").toString();
         if (rowForUid(uid) < 0) {
             const int oldForce = system.value("encForceKey").toInt();
-            const auto result = saveProfile({{"uid", uid},
-                                             {"label", system.value("name")},
-                                             {"protocol", protocolFor(system.value("decodeFlag").toString())},
-                                             {"legacy", true},
-                                             {"mode", type.isEmpty() ? "automatic" : "direct"},
-                                             {"directType", type},
-                                             {"directValue", m_systems->keyValueForUid(uid)},
-                                             {"keySource", "csv"},
-                                             {"legacyCsvPath", csv},
-                                             {"legacyCsvHex", system.value("keyCsvHex")},
-                                             {"force", oldForce == 2   ? 0x21
-                                                       : oldForce == 1 ? 1
-                                                                       : -1}});
+            const auto result = saveDraft({{"uid", uid},
+                                           {"label", system.value("name")},
+                                           {"protocol", protocolFor(system.value("decodeFlag").toString())},
+                                           {"legacy", true},
+                                           {"mode", type.isEmpty() ? "automatic" : "direct"},
+                                           {"directType", type},
+                                           {"directValue", m_systems->keyValueForUid(uid)},
+                                           {"keySource", "csv"},
+                                           {"legacyCsvPath", csv},
+                                           {"legacyCsvHex", system.value("keyCsvHex")},
+                                           {"force", oldForce == 2   ? 0x21
+                                                     : oldForce == 1 ? 1
+                                                                     : -1}},
+                                          &admissions);
             if (!result.value("ok").toBool()) {
-                return false;
+                LOG_WARN("Saved system %s keeps its legacy keys; they could not be moved to a decryption profile: %s\n",
+                         qUtf8Printable(uid), qUtf8Printable(result.value("error").toString()));
+                migrated = false;
+                continue;
             }
         }
         if (!m_systems->update(i, {{"decryptionProfileUid", uid}, {"encKeyValue", ""}})) {
-            return false;
+            migrated = false;
         }
     }
-    return true;
+    return migrated;
 }
 } // namespace dsd_qt
