@@ -4054,6 +4054,15 @@ suite runs under this compiler.
   direction the export uses. Every core CSV importer shares its token helpers through the module-private
   `src/core/file/csv_parse_internal.h`; the channel map's key column accepts decimal, `0x` hex and `<iden>-<chan>`
   spellings there.
+- Invariant (key lists and key mappings, `dsd_import.c`, issue #1037): `-k`, `-K`, the Vertex keystream map and the
+  DMR TG key ID map split each row with `csv_split_preserve_empty()`, so an empty cell stays a cell and no value
+  slides into the column before it. Cells are trimmed and checked whole. A `-k`/`-K` row is parsed into a staged row
+  (`key_dec_row`, `key_hex_row`; validity apart from the key ID) and written to the keyring only when every cell it
+  needs holds: an empty or malformed key ID or value, a `-K` hole (an empty value cell before a given one), or a `-K`
+  key ID whose value slots fall outside the keyring skips the row and writes nothing; unused trailing value cells and
+  notes after them are fine. Outside the dry run a skipped row logs `Key file '<file>' row N: column C is empty`
+  (or `is not a decimal|hex number`, or `the key ID is out of range`), never a value. The mapping files refuse the
+  whole file on the first bad row, as before.
 - State extension slots (`<dsd-neo/core/state_ext.h>`): engine owns 0, 1, 3 and 7; core 2, 4, 5 and 8, and 13 and 14
   (taken from the io range): 13 is `DSD_STATE_EXT_CORE_VOICE_LEVEL`, the digital voice chain's per-slot speech AGC and
   the reception it runs for, the talkers both slots remember, and the DMR superframe mixer's one-channel limiter (issue

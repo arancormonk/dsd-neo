@@ -1327,7 +1327,10 @@ Notes:
 
 - The value is stored as a 40-bit quantity (higher bits are discarded).
 - If `key_id` exceeds 16 bits, it is truncated to 24 bits and hashed down to 16 bits for storage.
-- Extra columns are ignored.
+- Columns are read by position and each cell is trimmed. A row whose `key_id` or `value` is empty or not a decimal
+  number is skipped and changes no key (`5,,70` is skipped; it does not load `70` as key 5). The import names the
+  row and column (`Key file '<path>' row 3: column 2 is empty; row skipped.`), never the value.
+- Extra columns after `value` are ignored (notes).
 - A DMR call with no ALG ID (Basic Privacy, Hytera) takes the key its talkgroup's row names, for that call only: a
   call whose talkgroup has no row takes no other talkgroup's key, on either slot; it keys from a `-b` key if one is set
   and still loaded, else it is muted.
@@ -1360,7 +1363,13 @@ Optional columns (for longer multi-part keys):
 Notes:
 
 - Each `valueN` is parsed as a hex integer. For long keys, DSD-neo stores the additional parts at internal offsets.
-- Extra columns beyond these are ignored.
+- Columns are read by position and each cell is trimmed. `value1` to `value3` are optional but come in order: an empty
+  value cell before a given one is a hole, and the row is skipped (`1A,AA,,BB`; `1A,,1111222233334444` does not load
+  the second value as `value0`). Empty cells after the last value are unused (`1A,AA,,,` and `1A,AA,,,,note` load
+  `value0`). A row is also skipped when its `key_id` is empty or not hex, a given value is not hex, or the key ID has
+  no room in the keyring for its values. A skipped row changes no key; the import names the row and column, never the
+  value.
+- Extra columns beyond these (the sixth on) are ignored (notes).
 - A channel-map row (`keys_hex_csv`) or trunk-scan target (`keys_hex_csv`) can name a file in this format to
   override the global keyring on that row or target; see the Channel Map and Trunk Scan Target sections above.
 
@@ -1389,6 +1398,8 @@ Notes:
   - Optional `offset` and `step` are decimal bit positions for frame-aligned application
   - A `:` field that is there must hold something (`8::AA:3` and `8:AA:` are refused), and the trimmed cell may be at
     most 511 characters
+- Columns are read by position: an empty cell is a cell (`1,,8:AA` has an empty keystream cell). A row with an empty
+  or malformed cell refuses the whole file, and the previous map stays.
 - Duplicate keys are allowed; the last occurrence replaces earlier rows.
 - Maximum rows: `64`.
 
@@ -1446,6 +1457,8 @@ Notes:
 - In sdrtrunk JSON replay, a map row wins over the older implicit "key indexed by talkgroup"
   convention; with no matching row, that older behavior is unchanged. This holds regardless of the
   order in which fields appear in the JSON record.
+- Columns are read by position: an empty cell is a cell (`123,,7B` has an empty key ID cell). A row with an empty or
+  malformed cell refuses the whole file, and the previous map stays.
 - Duplicate talkgroups are allowed; the last occurrence replaces earlier rows.
 - Maximum rows: `256`.
 - CLI-only: there's no TUI or Android import path to load this map, only `--dmr-tg-key-csv` at startup.

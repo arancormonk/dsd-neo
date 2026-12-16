@@ -14,6 +14,7 @@
 #include <string.h>
 #include <sys/types.h>
 #include "dsd-neo/core/safe_api.h"
+#include "test_support.h"
 
 void
 LFSRN(const char* BufferIn, char* BufferOut, dsd_state* state) {
@@ -124,6 +125,24 @@ write_temp_csv(char* tmpl, const char* contents) {
     FILE* fp = dsd_fopen_private(tmpl, "w");
     if (!fp) {
         (void)remove(tmpl);
+        return -1;
+    }
+    DSD_FPRINTF(fp, "%s", contents);
+    fclose(fp);
+    return 0;
+}
+
+/* @p contents in a new file in the test's temporary directory, whose path goes to @p path. */
+static int
+write_test_csv(char* path, size_t path_size, const char* prefix, const char* contents) {
+    int fd = dsd_test_mkstemp(path, path_size, prefix);
+    if (fd < 0) {
+        return -1;
+    }
+    (void)dsd_close(fd);
+    FILE* fp = dsd_fopen_private(path, "w");
+    if (!fp) {
+        (void)remove(path);
         return -1;
     }
     DSD_FPRINTF(fp, "%s", contents);
@@ -354,6 +373,42 @@ test_key_hex_counts_mixed_rows(void) {
         failed = 1;
     }
     (void)remove(tmpl);
+    return failed;
+}
+
+/*
+ * Key list cells are read by position (issue #1037 B15): a row with an empty cell before a given one, or an empty
+ * required cell, is skipped, while unused trailing value cells and notes are not. Before, the empty cell closed up and
+ * every row below counted as accepted.
+ */
+static int
+test_key_rows_with_holes_are_skipped(void) {
+    static const struct {
+        int hex;
+        const char* contents;
+        unsigned accepted;
+        unsigned skipped;
+    } cases[] = {
+        {1, "key id (hex),value0\n1A,,1111222233334444\n1B,AA,,BB\n1C,CC,,,\n1D,DD,,,,note\n1E,EE,ZZ\n", 2U, 3U},
+        {0, "key id (dec),value\n5,,70\n6,80,,note\n7,abc\n,90\n", 1U, 3U},
+    };
+
+    int failed = 0;
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        char tmpl[DSD_TEST_PATH_MAX];
+        if (write_test_csv(tmpl, sizeof tmpl, "dsd-neo-test-validate-keyholes", cases[i].contents) != 0) {
+            return 1;
+        }
+        dsd_csv_validation v = {0U, 0U, 0U};
+        const int rc = cases[i].hex ? dsd_csv_validate_key_file_hex(tmpl, &v) : dsd_csv_validate_key_file_dec(tmpl, &v);
+        if (rc != 0 || v.accepted != cases[i].accepted || v.skipped != cases[i].skipped
+            || v.total != cases[i].accepted + cases[i].skipped) {
+            DSD_FPRINTF(stderr, "key holes case %zu: rc %d accepted=%u skipped=%u total=%u\n", i, rc, v.accepted,
+                        v.skipped, v.total);
+            failed = 1;
+        }
+        (void)remove(tmpl);
+    }
     return failed;
 }
 
@@ -774,6 +829,9 @@ main(void) {
         return 1;
     }
     if (test_blank_lines_are_not_rows() != 0) {
+        return 1;
+    }
+    if (test_key_rows_with_holes_are_skipped() != 0) {
         return 1;
     }
     if (test_key_dec_bad_id_is_skipped() != 0) {

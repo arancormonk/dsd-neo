@@ -1861,8 +1861,7 @@ test_vertex_import_refuses_empty_spec_fields(void) {
 
 static int
 write_tg_key_csv(char* tmpl, size_t tmpl_size, const char* rows) {
-    DSD_SNPRINTF(tmpl, tmpl_size, "%s", "dsd-neo-test-tg-key-XXXXXX");
-    int fd = dsd_mkstemp(tmpl);
+    int fd = dsd_test_mkstemp(tmpl, tmpl_size, "dsd-neo-test-tg-key");
     if (fd < 0) {
         return -1;
     }
@@ -1886,7 +1885,7 @@ test_dmr_tg_key_import_and_lookup(void) {
     }
 
     // The duplicate TG row must replace the earlier mapping, not add a row.
-    char tmpl[64];
+    char tmpl[DSD_TEST_PATH_MAX];
     if (write_tg_key_csv(tmpl, sizeof tmpl, "123,7B\n4567,03\n123,1F\n") != 0) {
         free_test_state(state);
         return 1;
@@ -1929,7 +1928,7 @@ test_dmr_tg_key_import_rejects_bad_rows(void) {
         if (!state) {
             return 1;
         }
-        char tmpl[64];
+        char tmpl[DSD_TEST_PATH_MAX];
         if (write_tg_key_csv(tmpl, sizeof tmpl, bad_rows[i]) != 0) {
             free_test_state(state);
             return 1;
@@ -3673,9 +3672,9 @@ test_key_list_import_wipes(void) {
         }
         begin_wipe_path();
         failed |= fixture_check(csvKeyImportDecPath(dec_path, show_keys, state, NULL) == 0, "dec import");
-        failed |= check_wipes("dec import", WANT("csv_key_import_dec_store_value:&keyvalue",
-                                                 "key_import_dec_stats:buffer", "key_import_dec_stats:key_text"));
-        failed |= check_had_data("dec import", "csv_key_import_dec_store_value:&keyvalue");
+        failed |= check_wipes("dec import", WANT("key_import_dec_stats:&row", "key_import_dec_stats:buffer",
+                                                 "key_import_dec_stats:key_text"));
+        failed |= check_had_data("dec import", "key_import_dec_stats:&row");
         if (show_keys != 0) {
             failed |= check_had_data("dec import", "key_import_dec_stats:key_text");
         }
@@ -3683,10 +3682,10 @@ test_key_list_import_wipes(void) {
         begin_wipe_path();
         failed |= fixture_check(csvKeyImportHexPath(hex_path, show_keys, state, NULL) == 0, "hex import");
         failed |=
-            check_wipes("hex import", WANT("csv_key_import_hex_store_value:&v", "key_import_hex_stats:buffer",
+            check_wipes("hex import", WANT("key_import_hex_stats:&row", "key_import_hex_stats:buffer",
                                            "key_import_hex_stats:key_text", "csv_key_import_hex_log_offsets:values",
                                            "csv_key_import_hex_log_offsets:seg"));
-        failed |= check_had_data("hex import", "csv_key_import_hex_store_value:&v");
+        failed |= check_had_data("hex import", "key_import_hex_stats:&row");
         failed |= check_had_data("hex import", "csv_key_import_hex_log_offsets:values");
         if (show_keys != 0) {
             failed |= check_had_data("hex import", "key_import_hex_stats:key_text");
@@ -3700,14 +3699,241 @@ test_key_list_import_wipes(void) {
         dsd_csv_validation stats = {0};
         begin_wipe_path();
         failed |= fixture_check(csvKeyImportDecPath(dec_path, 0, state, &stats) == 0, "dec dry run");
-        failed |=
-            check_wipes("dec dry run", WANT("csv_key_import_dec_store_value:&keyvalue", "key_import_dec_stats:buffer"));
+        failed |= check_wipes("dec dry run", WANT("key_import_dec_stats:&row", "key_import_dec_stats:buffer"));
+        failed |= check_had_data("dec dry run", "key_import_dec_stats:&row");
+
+        /* A row refused at its hole after value0 was staged: the staging is wiped all the same. */
+        char hole_path[512];
+        if (write_wipe_fixture(hole_path, sizeof hole_path, "key id(hex),key value (hex)", "1A,0123456789ABCDEF,,BB\n")
+            == 0) {
+            begin_wipe_path();
+            failed |= fixture_check(csvKeyImportHexPath(hole_path, 0, state, NULL) == 0, "hex hole import");
+            failed |= check_wipes("hex hole import", WANT("key_import_hex_stats:&row", "key_import_hex_stats:buffer"));
+            failed |= check_had_data("hex hole import", "key_import_hex_stats:&row");
+            failed |= fixture_check(state->rkey_array_loaded[0x1A] == 0U, "hex hole import stores nothing");
+            (void)remove(hole_path);
+        } else {
+            failed = 1;
+        }
         free_test_state(state);
     } else {
         failed = 1;
     }
     (void)remove(dec_path);
     (void)remove(hex_path);
+    return failed;
+}
+
+/* ---- Key lists read by position (issue #1037 B15) ---- */
+
+/* Every keyring cell a row test looks at, seeded with a value and loaded, so a write by a refused row shows. 0x1FF00
+   is the base slot of 1FF00,AA,BB, whose second value has no slot: its value0 would fit, and must not be written. */
+static const size_t k_seeded_slots[] = {0x0U,           0x5U,           0x6U,           0x1AU,
+                                        0x1AU + 0x101U, 0x1AU + 0x201U, 0x1AU + 0x301U, 0x1FF00U};
+
+static void
+seed_keyring(dsd_state* state) {
+    for (size_t i = 0; i < sizeof k_seeded_slots / sizeof k_seeded_slots[0]; i++) {
+        state->rkey_array[k_seeded_slots[i]] = 0x5EED0000ULL + i;
+        state->rkey_array_loaded[k_seeded_slots[i]] = 1U;
+    }
+}
+
+/* Whether seeded @p slot still holds its seed (value and flag). */
+static int
+slot_seeded(const dsd_state* state, size_t slot) {
+    for (size_t i = 0; i < sizeof k_seeded_slots / sizeof k_seeded_slots[0]; i++) {
+        if (k_seeded_slots[i] == slot) {
+            return state->rkey_array[slot] == 0x5EED0000ULL + i && state->rkey_array_loaded[slot] == 1U;
+        }
+    }
+    return 0;
+}
+
+/* A -k (@p hex 0) or -K (1) file of header plus @p rows, imported over a seeded keyring into @p state (calloc'd by the
+   caller); the import's result, with the stderr it printed in @p err. */
+static int
+import_key_rows(dsd_state* state, int hex, const char* rows, char* err, size_t err_size) {
+    char path[512];
+    if (write_wipe_fixture(path, sizeof path, "key id,value", rows) != 0) {
+        return 99;
+    }
+    seed_keyring(state);
+    dsd_test_capture_stderr cap;
+    int rc = dsd_test_capture_stderr_begin(&cap, "keyrows") != 0 ? 99 : 0;
+    if (rc == 0) {
+        rc = hex ? csvKeyImportHexPath(path, 0, state, NULL) : csvKeyImportDecPath(path, 0, state, NULL);
+        (void)dsd_test_capture_stderr_end(&cap);
+        (void)dsd_test_capture_stderr_read(&cap, err, err_size);
+    }
+    (void)remove(path);
+    return rc;
+}
+
+/* -K: a value cell left empty before a given one is a hole and refuses the row; so do an empty or malformed key ID or
+   value. Before, the cells closed up: 1A,,1111222233334444 loaded the second value as value0. Unused trailing value
+   cells, empty, and a note after value3 are fine. A refused row writes nothing (its own slots, their offsets and slot
+   0 keep their seeds); a good row in the same file loads. */
+static int
+test_hex_key_rows_by_position(void) {
+    static const struct {
+        const char* row;
+        const char* says;
+    } refused[] = {
+        {"1A,,1111222233334444\n", "row 2: column 2 is empty; row skipped."},
+        {"1A,AA,,BB\n", "row 2: column 3 is empty; row skipped."},
+        {"1A,AA,BB,,CC\n", "row 2: column 4 is empty; row skipped."},
+        {"1A,AA,ZZ\n", "row 2: column 3 is not a hex number; row skipped."},
+        {"1A, \n", "row 2: column 2 is empty; row skipped."},
+        {",AA\n", "row 2: column 1 is empty; row skipped."},
+        {"ZZ,AA\n", "row 2: column 1 is not a hex number; row skipped."},
+        {"1FFFF,AA\n", "row 2: the key ID is out of range; row skipped."},
+        {"1FF00,AA,BB\n", "row 2: the key ID is out of range; row skipped."},
+    };
+
+    int failed = 0;
+    for (size_t i = 0; i < sizeof refused / sizeof refused[0]; i++) {
+        dsd_state* state = (dsd_state*)calloc(1, sizeof(*state));
+        if (state == NULL) {
+            return 1;
+        }
+        char rows[128];
+        char err[512] = {0};
+        DSD_SNPRINTF(rows, sizeof rows, "%s2B,1234\n", refused[i].row);
+        const int rc = import_key_rows(state, 1, rows, err, sizeof err);
+        int ok = rc == 0 && state->rkey_array[0x2B] == 0x1234ULL && state->rkey_array_loaded[0x2B] == 1U;
+        for (size_t k = 0; k < sizeof k_seeded_slots / sizeof k_seeded_slots[0]; k++) {
+            ok = ok && slot_seeded(state, k_seeded_slots[k]);
+        }
+        ok = ok && strstr(err, refused[i].says) != NULL && strstr(err, "Key [001A]") == NULL;
+        if (!ok) {
+            DSD_FPRINTF(stderr, "FAIL: hex key row %zu (\"%s\"): rc %d, stderr \"%s\"\n", i, refused[i].row, rc, err);
+            failed = 1;
+        }
+        free_test_state(state);
+    }
+
+    /* Unused trailing value cells and a note: value0 loads, the offsets keep their seeds. */
+    static const char* const accepted[] = {"1A,AA,,,\n", "1A,AA,,,,note\n", "1A,AA\n", " 1A , AA \n"};
+    for (size_t i = 0; i < sizeof accepted / sizeof accepted[0]; i++) {
+        dsd_state* state = (dsd_state*)calloc(1, sizeof(*state));
+        if (state == NULL) {
+            return 1;
+        }
+        char err[512] = {0};
+        const int rc = import_key_rows(state, 1, accepted[i], err, sizeof err);
+        if (rc != 0 || state->rkey_array[0x1A] != 0xAAULL || !slot_seeded(state, 0x1AU + 0x101U)
+            || !slot_seeded(state, 0x1AU + 0x201U) || !slot_seeded(state, 0x1AU + 0x301U) || !slot_seeded(state, 0)
+            || strstr(err, "skipped") != NULL) {
+            DSD_FPRINTF(stderr, "FAIL: hex key row \"%s\" not loaded as value0 alone\n", accepted[i]);
+            failed = 1;
+        }
+        free_test_state(state);
+    }
+
+    /* All four values, then a note column. */
+    dsd_state* state = (dsd_state*)calloc(1, sizeof(*state));
+    if (state == NULL) {
+        return 1;
+    }
+    char err[512] = {0};
+    if (import_key_rows(state, 1, "1A,A1,A2,A3,A4,note\n", err, sizeof err) != 0 || state->rkey_array[0x1A] != 0xA1ULL
+        || state->rkey_array[0x1AU + 0x101U] != 0xA2ULL || state->rkey_array[0x1AU + 0x201U] != 0xA3ULL
+        || state->rkey_array[0x1AU + 0x301U] != 0xA4ULL || !slot_seeded(state, 0)) {
+        DSD_FPRINTF(stderr, "FAIL: hex key row with four values and a note\n");
+        failed = 1;
+    }
+    free_test_state(state);
+    return failed;
+}
+
+/* -k: an empty or malformed key ID or value refuses the row and writes nothing. Before, 5,,70 loaded 70 as key 5, a
+   value that did not parse cleared key 5 (value 0, not loaded), and an ID that did not parse wrote its value to slot
+   0. A note after the value is fine. */
+static int
+test_dec_key_rows_by_position(void) {
+    static const struct {
+        const char* row;
+        const char* says;
+    } refused[] = {
+        {"5,,70\n", "row 2: column 2 is empty; row skipped."},
+        {"5,abc\n", "row 2: column 2 is not a decimal number; row skipped."},
+        {"5\n", "row 2: column 2 is empty; row skipped."},
+        {"xyz,70\n", "row 2: column 1 is not a decimal number; row skipped."},
+        {",70\n", "row 2: column 1 is empty; row skipped."},
+        {"1A,70\n", "row 2: column 1 is not a decimal number; row skipped."},
+    };
+
+    int failed = 0;
+    for (size_t i = 0; i < sizeof refused / sizeof refused[0]; i++) {
+        dsd_state* state = (dsd_state*)calloc(1, sizeof(*state));
+        if (state == NULL) {
+            return 1;
+        }
+        char rows[64];
+        char err[512] = {0};
+        DSD_SNPRINTF(rows, sizeof rows, "%s7,99\n", refused[i].row);
+        const int rc = import_key_rows(state, 0, rows, err, sizeof err);
+        int ok = rc == 0 && state->rkey_array[7] == 99ULL && state->rkey_array_loaded[7] == 1U;
+        for (size_t k = 0; k < sizeof k_seeded_slots / sizeof k_seeded_slots[0]; k++) {
+            ok = ok && slot_seeded(state, k_seeded_slots[k]);
+        }
+        ok = ok && strstr(err, refused[i].says) != NULL && strstr(err, "Key [005]") == NULL
+             && strstr(err, "Key [000]") == NULL;
+        if (!ok) {
+            DSD_FPRINTF(stderr, "FAIL: dec key row %zu (\"%s\"): rc %d, stderr \"%s\"\n", i, refused[i].row, rc, err);
+            failed = 1;
+        }
+        free_test_state(state);
+    }
+
+    dsd_state* state = (dsd_state*)calloc(1, sizeof(*state));
+    if (state == NULL) {
+        return 1;
+    }
+    char err[512] = {0};
+    if (import_key_rows(state, 0, "5,70,,note\n6, 80 \n", err, sizeof err) != 0 || state->rkey_array[5] != 70ULL
+        || state->rkey_array[6] != 80ULL || !slot_seeded(state, 0) || strstr(err, "skipped") != NULL) {
+        DSD_FPRINTF(stderr, "FAIL: dec key rows with a note and blanks\n");
+        failed = 1;
+    }
+    free_test_state(state);
+    return failed;
+}
+
+/* Vertex and the TG key map: an empty second cell is that cell, so the file is refused and the earlier map stays.
+   Before, 1,,8:AA loaded 8:AA and 123,,7B loaded key ID 7B. */
+static int
+test_mapping_rows_by_position(void) {
+    int failed = 0;
+    int kept = 0;
+    if (vertex_import_over_seed("1,,8:AA\n", &kept) != -1 || !kept) {
+        DSD_FPRINTF(stderr, "FAIL: vertex row with an empty keystream cell\n");
+        failed = 1;
+    }
+    if (vertex_import_over_seed("1,8:AA,,note\n", &kept) != 0 || kept) {
+        DSD_FPRINTF(stderr, "FAIL: vertex row with notes after an empty cell\n");
+        failed = 1;
+    }
+    static const char* const tg_rows[] = {"123,,7B\n", ",123,7B\n", "123, ,7B\n"};
+    for (size_t i = 0; i < sizeof tg_rows / sizeof tg_rows[0]; i++) {
+        dsd_state* state = (dsd_state*)calloc(1, sizeof(*state));
+        char path[DSD_TEST_PATH_MAX];
+        if (state == NULL || write_tg_key_csv(path, sizeof path, tg_rows[i]) != 0) {
+            free_test_state(state);
+            return 1;
+        }
+        state->dmr_tg_key_map_tg[0] = 999U;
+        state->dmr_tg_key_map_kid[0] = 0x11;
+        state->dmr_tg_key_map_count = 1;
+        if (csvDmrTgKeyImport(state, path) != -1 || state->dmr_tg_key_map_count != 1
+            || state->dmr_tg_key_map_tg[0] != 999U || state->dmr_tg_key_map_kid[0] != 0x11) {
+            DSD_FPRINTF(stderr, "FAIL: TG key map row \"%s\" not refused\n", tg_rows[i]);
+            failed = 1;
+        }
+        (void)remove(path);
+        free_test_state(state);
+    }
     return failed;
 }
 
@@ -3854,6 +4080,15 @@ main(void) {
         return 1;
     }
     if (test_key_list_import_wipes() != 0) {
+        return 1;
+    }
+    if (test_hex_key_rows_by_position() != 0) {
+        return 1;
+    }
+    if (test_dec_key_rows_by_position() != 0) {
+        return 1;
+    }
+    if (test_mapping_rows_by_position() != 0) {
         return 1;
     }
     return 0;
