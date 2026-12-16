@@ -6390,6 +6390,31 @@ test_simplex_targets_follow_the_key_matrix(void) {
         }
         dsd_trunk_scan_target_list_reset(&list);
     }
+    /* Issue #1037 B4: a target cell its legacy reading takes keeps that reading whatever the reference grammar says,
+       so a reference outside it refuses the row; the cell is never read again as spreadsheet quoting, which would make
+       it one service name holding the key. */
+    DSD_MEMSET(err, 0, sizeof err);
+    if (load_nfm_targets(
+            "a,dmr-conventional,461000000,,,,,,,,,\"--dcc-name \"\"7=A -b 42 --key-profile-ref=-x\"\"\",\n", &list, err,
+            sizeof err)
+            != -1
+        || !strstr(err, "row 2: --key-profile-ref: expects 1 to 63 letters, digits, '_' or '-', not starting with '-'")
+        || strstr(err, "42")) {
+        DSD_FPRINTF(stderr, "legacy-read target with a bad reference: err='%s'\n", err);
+        test_rc = 1;
+    }
+    dsd_trunk_scan_target_list_reset(&list);
+    if (load_nfm_targets(
+            "a,dmr-conventional,461000000,,,,,,,,,\"--dcc-name \"\"7=A -b 42 --key-profile-ref=site-A_1\"\"\",\n",
+            &list, err, sizeof err)
+            != 0
+        || list.count != 1 || (list.targets[0].row_options.present & DSD_SCAN_OPT_BP) == 0U
+        || list.targets[0].row_options.receive.names.count != 1U
+        || strcmp(list.targets[0].row_options.receive.names.rules[0].name, "A") != 0) {
+        DSD_FPRINTF(stderr, "legacy-read target with a reference: err='%s'\n", err);
+        test_rc = 1;
+    }
+    dsd_trunk_scan_target_list_reset(&list);
     /* What the Qt scan list writes for a legacy NXDN-scrambler dPMR system, and an M17 row's talkgroup file alone. */
     if (load_nfm_targets("a,dpmr-conventional,433000000,,,,,,,,,-R 17 -4 --key-profile-ref legacy-ref,\n"
                          "b,dpmr-conventional,433100000,,,,,,,,,--no-decryption-keys --no-force-key,\n"

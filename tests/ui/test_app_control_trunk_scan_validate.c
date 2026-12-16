@@ -112,6 +112,45 @@ test_target_squelch(const char* path) {
     assert(strstr(err, "row 2: --squelch: expects") != NULL && count == 0);
 }
 
+/* --- Issue #1037 B4: a target's key profile reference --- */
+
+/* A target's --key-profile-ref is the one reference grammar in either form: the validator and the companion inspector
+   a frontend previews and imports with both refuse one outside it, by row, never by value; a valid one passes both. */
+static void
+test_target_key_profile_ref(const char* path) {
+    int count = 0;
+    char err[256] = {0};
+    const dsd_app_scan_csv_callbacks callbacks = {NULL, NULL, NULL, NULL};
+    write_targets(path, "ok,dmr-conventional,461000000,,1500,1200,,--key-profile-ref=site-A_1\n");
+    assert(dsd_app_trunk_scan_validate_targets_csv(path, &count, err, sizeof err) == 0 && count == 1);
+    assert(dsd_app_scan_csv_inspect(path, NULL, 0, &callbacks, err, sizeof err) == 0);
+
+    static const char* const bad[] = {"--key-profile-ref=-SENTINEL", "--key-profile-ref=--print-config",
+                                      "--key-profile-ref 'SENTINEL ref'"};
+    for (size_t i = 0; i < sizeof bad / sizeof bad[0]; i++) {
+        char body[256];
+        DSD_SNPRINTF(body, sizeof body,
+                     "ok,dmr-conventional,461000000,,1500,1200,,\nbad,dmr-conventional,462000000,,1500,1200,,%s\n",
+                     bad[i]);
+        write_targets(path, body);
+        DSD_MEMSET(err, 0, sizeof err);
+        assert(dsd_app_trunk_scan_validate_targets_csv(path, &count, err, sizeof err) != 0 && count == 0);
+        if (!strstr(err, "row 3: --key-profile-ref: expects 1 to 63 letters, digits, '_' or '-', not starting with '-'")
+            || strstr(err, "SENTINEL")) {
+            DSD_FPRINTF(stderr, "ref '%s': validator said '%s'\n", bad[i], err);
+            assert(0);
+        }
+        DSD_MEMSET(err, 0, sizeof err);
+        if (dsd_app_scan_csv_inspect(path, NULL, 0, &callbacks, err, sizeof err) == 0
+            || !strstr(err,
+                       "row 3: --key-profile-ref: expects 1 to 63 letters, digits, '_' or '-', not starting with '-'")
+            || strstr(err, "SENTINEL")) {
+            DSD_FPRINTF(stderr, "ref '%s': inspector said '%s'\n", bad[i], err);
+            assert(0);
+        }
+    }
+}
+
 /* --- Issue #526: nfm-conventional targets --- */
 
 typedef struct {
@@ -917,6 +956,7 @@ main(void) {
     assert(dsd_app_trunk_scan_validate_targets_csv(path, &count, err, sizeof err) != 0);
     assert(count == 0 && err[0] != '\0');
     test_target_squelch(path);
+    test_target_key_profile_ref(path);
     test_nfm_targets(path);
     test_am_targets(path);
     test_simplex_targets(path);

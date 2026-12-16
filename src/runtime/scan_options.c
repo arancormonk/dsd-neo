@@ -10,6 +10,7 @@
 #include <dsd-neo/core/state_fwd.h>
 #include <dsd-neo/runtime/analog_channel.h>
 #include <dsd-neo/runtime/analog_tones.h>
+#include <dsd-neo/runtime/key_profile_ref.h>
 #include <dsd-neo/runtime/receive_policy.h>
 #include <dsd-neo/runtime/scan_mode.h>
 #include <dsd-neo/runtime/scan_options.h>
@@ -109,8 +110,10 @@ static int option_set_path(const scan_option_spec* spec, const char* argument, u
 #define SQUELCH_HINT "expects whole dB from -120 to 0 (0 = off)"
 #define SQUELCH_SETTING_HINT                                                                                           \
     "expects off, whole dB from -120 to 0, auto[+N] (nfm and am rows) or noise[+N] (nfm rows), N from 3 to 30"
-#define OPTION_TEXT(x) #x
-#define OPTION_HZ(x)   OPTION_TEXT(x)
+/* The reference grammar (<dsd-neo/runtime/key_profile_ref.h>), never the value. */
+#define KEY_PROFILE_REF_HINT "expects " DSD_KEY_PROFILE_REF_PHRASE
+#define OPTION_TEXT(x)       #x
+#define OPTION_HZ(x)         OPTION_TEXT(x)
 #define NFM_BANDWIDTH_HINT                                                                                             \
     "expects whole Hz from " OPTION_HZ(DSD_ANALOG_NFM_WIDTH_MIN_HZ) " to " OPTION_HZ(DSD_ANALOG_NFM_WIDTH_MAX_HZ)
 #define AM_BANDWIDTH_HINT                                                                                              \
@@ -146,7 +149,7 @@ static const scan_option_spec specifications[] = {
     {"--dmr-tg-key-clear", DSD_SCAN_OPT_DMR_MAP, DMR, 0, 0, 0, 0, NULL, option_set_path},
     /* Recognised here and acted on elsewhere: neither carries a value of its own to store. */
     {"--no-decryption-keys", DSD_SCAN_OPT_CLEAR_KEYS, KEYED_MODES, 0, 0, 0, 0, NULL, option_set_none},
-    {"--key-profile-ref", DSD_SCAN_OPT_KEY_PROFILE_REF, KEYED_MODES, 1, 0, 0, 0, NULL, option_set_path},
+    {"--key-profile-ref", DSD_SCAN_OPT_KEY_PROFILE_REF, KEYED_MODES, 1, 0, 0, 0, KEY_PROFILE_REF_HINT, option_set_path},
     {"-4", DSD_SCAN_OPT_FORCE, DMR | NXDN | DPMR, 0, 0, 1, 0, NULL, option_set_force},
     {"-0", DSD_SCAN_OPT_FORCE, DMR, 0, 0, 0x21, 0, NULL, option_set_force},
     {"--dmr-force-algid", DSD_SCAN_OPT_FORCE, DMR, 1, 0, 0, 0, NULL, option_set_force},
@@ -511,6 +514,23 @@ option_set_tone(const scan_option_spec* spec, const char* argument, unsigned int
     return 0;
 }
 
+/* Whether @p argument fits the field @p field keeps it in (option_set_path()): not empty, shorter than the field. The
+   file visitor applies the same rule, so no reader of a cell takes an operand the loader refuses (issue #1037 B4). */
+static int
+option_path_fits(uint32_t field, const char* argument) {
+    size_t capacity = sizeof(((dsd_scan_options*)0)->values.group_file);
+    if (field == DSD_SCAN_OPT_KEY_PROFILE_REF) {
+        capacity = sizeof(((dsd_scan_options*)0)->values.key_profile_ref);
+    } else if (field == DSD_SCAN_OPT_DMR_MAP) {
+        capacity = sizeof(((dsd_scan_options*)0)->values.dmr_map_file);
+    } else if (field == DSD_SCAN_OPT_HEX_FILE) {
+        capacity = sizeof(((dsd_scan_options*)0)->hex_file);
+    } else if (field == DSD_SCAN_OPT_DEC_FILE) {
+        capacity = sizeof(((dsd_scan_options*)0)->dec_file);
+    }
+    return argument[0] != '\0' && strlen(argument) < capacity;
+}
+
 static int
 option_set_path(const scan_option_spec* spec, const char* argument, unsigned int mode, dsd_scan_options* parsed) {
     (void)mode;
@@ -519,7 +539,7 @@ option_set_path(const scan_option_spec* spec, const char* argument, unsigned int
     if (spec->field == DSD_SCAN_OPT_KEY_PROFILE_REF) {
         path = parsed->values.key_profile_ref;
         capacity = sizeof(parsed->values.key_profile_ref);
-        if (strspn(argument, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-") != strlen(argument)) {
+        if (!dsd_key_profile_ref_valid(argument)) {
             return -1;
         }
     }
@@ -538,17 +558,20 @@ option_set_path(const scan_option_spec* spec, const char* argument, unsigned int
         path = parsed->dec_file;
         capacity = sizeof(parsed->dec_file);
     }
-    if (!argument[0] || strlen(argument) >= capacity) {
+    if (!option_path_fits(spec->field, argument)) {
         return -1;
     }
     DSD_SNPRINTF(path, capacity, "%s", argument);
     return 0;
 }
 
+/* One parse's state: the force spellings seen, and whether references are judged as the quoting of a cell is decided
+   (option_legacy_reads()). */
 typedef struct {
     const scan_option_spec* first;
     int alias_used;
-} scan_force_options;
+    int legacy_references;
+} scan_parse_state;
 
 /* The only redundant spelling allowed is -0 paired once with --dmr-force-algid 21. */
 static int
@@ -572,9 +595,28 @@ option_invalid(const scan_option_spec* spec, const char* argument, char* error, 
     return option_error(error, error_size, spec->name, spec->hint ? spec->hint : "invalid value");
 }
 
+/* @p spec's setter. Which quoting a cell is read by (option_legacy_reads()) judges a key profile reference by the rule
+   that decided it before the reference grammar (issue #1037 B4): a run of letters, digits, '_' or '-' that fits. The
+   grammar then refuses the reference in the reading the cell gets, so it never moves a cell to the other quoting,
+   where a service name could swallow the cell's keys. */
+static int
+option_set(const scan_option_spec* spec, const char* argument, unsigned int mode, dsd_scan_options* parsed,
+           const scan_parse_state* state) {
+    if (spec->field != DSD_SCAN_OPT_KEY_PROFILE_REF || !state->legacy_references) {
+        return spec->set(spec, argument, mode, parsed);
+    }
+    const size_t length = strlen(argument);
+    if (length == 0U || length >= sizeof(parsed->values.key_profile_ref)
+        || strspn(argument, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-") != length) {
+        return -1;
+    }
+    DSD_SNPRINTF(parsed->values.key_profile_ref, sizeof(parsed->values.key_profile_ref), "%s", argument);
+    return 0;
+}
+
 static int
 option_apply(const scan_option_spec* spec, const char* argument, unsigned int mode, dsd_scan_options* parsed,
-             scan_force_options* forces, char* error, size_t error_size) {
+             scan_parse_state* forces, char* error, size_t error_size) {
     if (spec->field & DSD_SCAN_OPT_RECEIVE) {
         if (dsd_receive_option_apply(&parsed->values.receive, &parsed->receive_seen, spec->name, argument, error,
                                      error_size)
@@ -588,7 +630,7 @@ option_apply(const scan_option_spec* spec, const char* argument, unsigned int mo
     if ((parsed->values.present & spec->field) && spec->field != DSD_SCAN_OPT_FORCE) {
         return option_error(error, error_size, spec->name, "duplicate option");
     }
-    if (spec->set(spec, argument, mode, parsed)) {
+    if (option_set(spec, argument, mode, parsed, forces)) {
         return option_invalid(spec, argument, error, error_size);
     }
     if ((parsed->values.present & DSD_SCAN_OPT_FORCE) && spec->field == DSD_SCAN_OPT_FORCE
@@ -684,7 +726,7 @@ dsd_scan_options_fields_for_mode(unsigned int mode, int conventional) {
 
 static int
 option_read(const char** cursor, unsigned int mode, int conventional, dsd_scan_options* parsed,
-            scan_force_options* forces, char* error, size_t error_size) {
+            scan_parse_state* forces, char* error, size_t error_size) {
     char token[DSD_RECEIVE_LIST_MAX + 33] = {0};
     char argument[DSD_SCAN_OPTIONS_KEY_PATH_MAX] = {0};
     int rc = option_token(cursor, token, sizeof(token));
@@ -722,13 +764,46 @@ done:
     return rc;
 }
 
+/* Where the visitor reports, and how it says why it refused the cell's own text (error may be NULL). */
+typedef struct {
+    dsd_scan_option_file_cb callback;
+    void* context;
+    char* error;
+    size_t error_size;
+} option_file_visit;
+
+/* One option's @p value in a cell the visitor walks, @p length bytes at @p offset (@p whole: written as name=value). A
+   key profile reference its loader refuses (option_set_path()) is refused here too, in its words, so no reader of the
+   cell takes one; a file operand goes to the callback. 1 to go on, -1 to stop. */
 static int
-option_file_read(const char* text, const char** cursor, dsd_scan_option_file_cb callback, void* context) {
+option_file_visit_value(const scan_option_spec* spec, const char* value, size_t offset, size_t length, int whole,
+                        const option_file_visit* visit) {
+    if (spec->field == DSD_SCAN_OPT_KEY_PROFILE_REF && !dsd_key_profile_ref_valid(value)) {
+        return option_error(visit->error, visit->error_size, spec->name, KEY_PROFILE_REF_HINT);
+    }
+    if (!spec->argument || (spec->field & (DSD_SCAN_OPT_FILES | DSD_SCAN_OPT_GROUP | DSD_SCAN_OPT_DMR_MAP)) == 0U) {
+        return 1;
+    }
+    /* An operand its setter refuses (empty, longer than it holds) is refused in the setter's words, before the callback
+       hears of it: a companion picked for it could otherwise stand in for an option the loader refuses. */
+    if (!option_path_fits(spec->field, value)) {
+        return option_error(visit->error, visit->error_size, spec->name, spec->hint ? spec->hint : "invalid value");
+    }
+    return visit->callback(visit->context, spec->name, value, offset, length, whole) != 0 ? -1 : 1;
+}
+
+/* One option of @p text at *@p cursor: 1 to go on, 0 at the end, -1 refused, saying why in the parser's own words
+   (option_read()) when the cell's text is at fault. */
+static int
+option_file_read(const char* text, const char** cursor, const option_file_visit* visit) {
     *cursor = option_skip_space(*cursor);
     const char* start = *cursor;
     char token[DSD_RECEIVE_LIST_MAX + 33] = {0};
     char argument[DSD_SCAN_OPTIONS_KEY_PATH_MAX] = {0};
     int rc = option_token(cursor, token, sizeof(token));
+    if (rc < 0) {
+        option_error(visit->error, visit->error_size, "options", "invalid quoting or oversized argument");
+    }
     if (rc <= 0) {
         goto done;
     }
@@ -738,39 +813,50 @@ option_file_read(const char* text, const char** cursor, dsd_scan_option_file_cb 
     }
     const scan_option_spec* spec = option_find(token);
     rc = -1;
-    if (!spec || (equals && !spec->argument)) {
+    if (!spec) {
+        option_error(visit->error, visit->error_size, "options", "unsupported switch or positional argument");
+        goto done;
+    }
+    if (equals && !spec->argument) {
+        option_error(visit->error, visit->error_size, spec->name, "takes no argument");
         goto done;
     }
     if (spec->argument && !equals) {
         *cursor = option_skip_space(*cursor);
         start = *cursor;
         if (!option_argument(spec, cursor, argument, sizeof(argument))) {
+            option_error(visit->error, visit->error_size, spec->name, "requires a valid argument");
             goto done;
         }
     }
-    rc = 0;
-    if (spec->argument && (spec->field & (DSD_SCAN_OPT_FILES | DSD_SCAN_OPT_GROUP | DSD_SCAN_OPT_DMR_MAP))) {
-        rc = callback(context, spec->name, equals ? equals : argument, (size_t)(start - text),
-                      (size_t)(*cursor - start), equals != NULL);
-    }
-    rc = rc ? -1 : 1;
+    rc = option_file_visit_value(spec, equals ? equals : argument, (size_t)(start - text), (size_t)(*cursor - start),
+                                 equals != NULL, visit);
 done:
     DSD_SECURE_ZERO(token, sizeof(token));
     DSD_SECURE_ZERO(argument, sizeof(argument));
     return rc;
 }
 
-int
-dsd_scan_options_visit_files(const char* text, void* context, dsd_scan_option_file_cb callback) {
-    if (!text || !callback) {
+static int
+option_visit_text(const char* text, const option_file_visit* visit) {
+    if (visit->error && visit->error_size) {
+        visit->error[0] = '\0';
+    }
+    if (!text || !visit->callback) {
         return -1;
     }
     const char* cursor = text;
     int rc;
     do {
-        rc = option_file_read(text, &cursor, callback, context);
+        rc = option_file_read(text, &cursor, visit);
     } while (rc > 0);
     return rc;
+}
+
+int
+dsd_scan_options_visit_files(const char* text, void* context, dsd_scan_option_file_cb callback) {
+    const option_file_visit visit = {callback, context, NULL, 0U};
+    return option_visit_text(text, &visit);
 }
 
 static int
@@ -787,16 +873,18 @@ option_sources_valid(uint32_t present, char* error, size_t size) {
     return 0;
 }
 
-int
-dsd_scan_options_parse(const char* text, unsigned int mode, int conventional, dsd_scan_options* out, char* error,
-                       size_t error_size) {
+/* dsd_scan_options_parse(), with @p legacy_references for the quoting decision alone (option_set()). */
+static int
+option_parse(const char* text, unsigned int mode, int conventional, dsd_scan_options* out, char* error,
+             size_t error_size, int legacy_references) {
     if (!out || mode > DSD_SCAN_MODE_LAST) {
         return option_error(error, error_size, "options", "invalid argument");
     }
     dsd_scan_options parsed = {0};
     const char* cursor = text ? text : "";
     int rc;
-    scan_force_options forces = {0};
+    scan_parse_state forces = {0};
+    forces.legacy_references = legacy_references;
     do {
         rc = option_read(&cursor, mode, conventional, &parsed, &forces, error, error_size);
     } while (rc > 0);
@@ -814,6 +902,12 @@ dsd_scan_options_parse(const char* text, unsigned int mode, int conventional, ds
     }
     DSD_SECURE_ZERO(&parsed, sizeof(parsed));
     return rc;
+}
+
+int
+dsd_scan_options_parse(const char* text, unsigned int mode, int conventional, dsd_scan_options* out, char* error,
+                       size_t error_size) {
+    return option_parse(text, mode, conventional, out, error, error_size, 0);
 }
 
 /* Whether the @p length bytes at @p content, the inside of a cell wrapped in double quotes, are spreadsheet (RFC 4180)
@@ -834,13 +928,13 @@ option_csv_quoting(const char* content, size_t length) {
 }
 
 /* Whether @p legacy parses for some row class: a cell any class accepts keeps the reading it has always had, so the
-   reading never depends on the row's mode. */
+   reading never depends on the row's mode, nor on the reference grammar (option_set()). */
 static int
 option_legacy_reads(const char* legacy) {
     for (unsigned int mode = 0; mode <= DSD_SCAN_MODE_LAST; mode++) {
         for (int conventional = 0; conventional <= 1; conventional++) {
             dsd_scan_options parsed;
-            const int rc = dsd_scan_options_parse(legacy, mode, conventional, &parsed, NULL, 0);
+            const int rc = option_parse(legacy, mode, conventional, &parsed, NULL, 0, 1);
             DSD_SECURE_ZERO(&parsed, sizeof(parsed));
             if (rc == 0) {
                 return 1;
@@ -917,19 +1011,31 @@ option_csv_visit_file(void* context, const char* option, const char* path, size_
 int
 dsd_scan_options_visit_cell_files(const char* legacy, const char* content, size_t length, void* context,
                                   dsd_scan_option_file_cb callback, int* csv_quoted) {
+    return dsd_scan_options_visit_cell_files_reason(legacy, content, length, context, callback, csv_quoted, NULL, 0U);
+}
+
+int
+dsd_scan_options_visit_cell_files_reason(const char* legacy, const char* content, size_t length, void* context,
+                                         dsd_scan_option_file_cb callback, int* csv_quoted, char* error,
+                                         size_t error_size) {
     const int quoted = dsd_scan_options_cell_csv_quoted(legacy, content, length);
     if (csv_quoted) {
         *csv_quoted = quoted;
     }
     if (!quoted) {
-        return dsd_scan_options_visit_files(legacy, context, callback);
+        const option_file_visit visit = {callback, context, error, error_size};
+        return option_visit_text(legacy, &visit);
+    }
+    if (error && error_size) {
+        error[0] = '\0';
     }
     size_t* map = (size_t*)calloc(length + 1, sizeof(*map));
     char* text = map ? option_csv_decode(content, length, map) : NULL;
     int rc = -1;
     if (text && callback) {
-        option_csv_visit visit = {callback, context, map};
-        rc = dsd_scan_options_visit_files(text, &visit, option_csv_visit_file);
+        option_csv_visit csv = {callback, context, map};
+        const option_file_visit visit = {option_csv_visit_file, &csv, error, error_size};
+        rc = option_visit_text(text, &visit);
     }
     if (text) {
         DSD_SECURE_ZERO(text, length + 1);

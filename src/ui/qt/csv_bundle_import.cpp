@@ -21,6 +21,7 @@
 #include <algorithm>
 #include <cerrno>
 #include <dsd-neo/app_control/trunk_scan_validate.h>
+#include <dsd-neo/core/csv_validate.h>
 #include <dsd-neo/core/safe_api.h>
 #include <dsd-neo/runtime/scan_options.h>
 #include <functional>
@@ -42,9 +43,29 @@ documentReference(const QString& source) {
     return QFileInfo(source).isAbsolute() ? QUrl::fromLocalFile(source).toString() : source;
 }
 
+/* @p text without the white space the channel loader trims around a cell (trim_ws(), csv_line_is_blank()): ASCII
+   space, tab, CR, LF, FF and VT only. A U+00A0 or any other Unicode space is part of the cell to the loader, so it is
+   to the import too (issue #1037 B4: QString::trimmed() made `site` + U+00A0 the reference `site`). */
+QString
+asciiTrimmed(const QString& text) {
+    const auto space = [](QChar c) {
+        return c == QLatin1Char(' ') || c == QLatin1Char('\t') || c == QLatin1Char('\n') || c == QLatin1Char('\r')
+               || c == QLatin1Char('\f') || c == QLatin1Char('\v');
+    };
+    qsizetype begin = 0;
+    qsizetype end = text.size();
+    while (begin < end && space(text.at(begin))) {
+        ++begin;
+    }
+    while (end > begin && space(text.at(end - 1))) {
+        --end;
+    }
+    return text.mid(begin, end - begin);
+}
+
 QString
 unquote(QString text) {
-    text = text.trimmed();
+    text = asciiTrimmed(text);
     if (text.size() >= 2
         && ((text.front() == '"' && text.back() == '"') || (text.front() == '\'' && text.back() == '\''))) {
         text = text.mid(1, text.size() - 2);
@@ -62,6 +83,17 @@ optionType(const QString& option) {
     }
     return option == "-G" ? "group" : "dmrTgKeys";
 }
+
+/* Bytes that may hold key material (a channel map's options can carry -H), wiped when they go. */
+struct PrivateBytes {
+    QByteArray bytes;
+
+    ~PrivateBytes() {
+        if (!bytes.isEmpty()) {
+            DSD_SECURE_ZERO(bytes.data(), static_cast<size_t>(bytes.size()));
+        }
+    }
+};
 
 /* A file operand for a spreadsheet-quoted options cell: as it is when it needs no grouping, else grouped by a
    doubled quote, or by single quotes when it holds a double quote. */
@@ -93,24 +125,35 @@ collectQuotedOperand(void* context, const char* option, const char* path, size_t
     return 0;
 }
 
+/* How rewriteQuotedOptions() read a cell. */
+enum class QuotedCell {
+    Not,       /* not a spreadsheet-quoted cell: read the way such a cell always was */
+    Rewritten, /* its file operands rewritten */
+    Refused,   /* a quoted cell whose options the loader refuses: never read another way (issue #1037 B4) */
+};
+
 /* A channel-map options cell a spreadsheet quoted (dsd_scan_options_cell_csv_quoted(), issue #637), read as the
-   loader reads it: each file operand is rewritten in place, quoted for the cell, which keeps its own quotes. False when
-   the cell is not one. */
-bool
+   loader reads it: each file operand is rewritten in place, quoted for the cell, which keeps its own quotes. A quoted
+   cell the options visitor refuses (a key profile reference that is no reference, an option missing its value) is
+   Refused: unquoted and read again, `--key-profile-ref ""site -F""` would become the reference "site" and -F. */
+QuotedCell
 rewriteQuotedOptions(const QString& options, const std::function<QString(const QString&, const QString&)>& resolve,
                      QString& rewritten) {
-    QByteArray cell = options.trimmed().toUtf8();
+    PrivateBytes owned; // the cell can hold a direct key: wiped on every exit
+    owned.bytes = asciiTrimmed(options).toUtf8();
+    QByteArray& cell = owned.bytes;
     if (cell.size() < 2 || cell.front() != '"' || cell.back() != '"') {
-        return false;
+        return QuotedCell::Not;
     }
     const char* content = cell.constData() + 1;
     const size_t length = static_cast<size_t>(cell.size()) - 2;
+    if (dsd_scan_options_cell_csv_quoted(cell.constData(), content, length) == 0) {
+        return QuotedCell::Not;
+    }
     QList<QuotedOperand> operands;
-    if (dsd_scan_options_cell_csv_quoted(cell.constData(), content, length) == 0
-        || dsd_scan_options_visit_cell_files(cell.constData(), content, length, &operands, collectQuotedOperand,
-                                             nullptr)
-               != 0) {
-        return false;
+    if (dsd_scan_options_visit_cell_files(cell.constData(), content, length, &operands, collectQuotedOperand, nullptr)
+        != 0) {
+        return QuotedCell::Refused;
     }
     for (auto i = operands.crbegin(); i != operands.crend(); ++i) {
         const QByteArray value = csvQuotedOperand(resolve(i->path, optionType(i->option)));
@@ -118,14 +161,20 @@ rewriteQuotedOptions(const QString& options, const std::function<QString(const Q
                      i->whole ? i->option.toUtf8() + "=" + value : value);
     }
     rewritten = QString::fromUtf8(cell);
-    return true;
+    return QuotedCell::Rewritten;
 }
 
+/* @p options with its file operands resolved. A map reaches this only once refusedOptionsCell() took every cell; a
+   quoted cell the loader refuses is still left as it is, never read another way. */
 QString
 rewriteOptions(QString options, const std::function<QString(const QString&, const QString&)>& resolve) {
     QString quoted;
-    if (rewriteQuotedOptions(options, resolve, quoted)) {
+    const QuotedCell read = rewriteQuotedOptions(options, resolve, quoted);
+    if (read == QuotedCell::Rewritten) {
         return quoted;
+    }
+    if (read == QuotedCell::Refused) {
+        return options;
     }
     options = unquote(options);
     static const QRegularExpression paths(
@@ -152,28 +201,69 @@ rewriteOptions(QString options, const std::function<QString(const QString&, cons
     return options;
 }
 
+/* The columns the channel-map loader reads key files and options from, by its own header rules
+   (dsd_csv_channel_path_columns(): names trimmed, never unquoted, the first two columns fixed): [0] keys_hex_csv,
+   [1] keys_dec_csv, [2] options, -1 when absent. False for a header the loader refuses; its own check says why. */
+bool
+channelColumns(const QString& header, int columns[3]) {
+    QByteArray line = header.toUtf8();
+    return dsd_csv_channel_path_columns(line.data(), columns) == 0;
+}
+
+/* Issue #1037 B4: why the loader refuses one of @p text's options cells, or empty. Each cell in the loader's options
+   column goes through its file visitor on the cell's own text, quoted by a spreadsheet or not, before any companion is
+   looked for; the first refused is said as the loader says it, "Channel map file '<name>' row N: <option>: <reason>",
+   never with a value. Rows are counted as the loader counts them, the header being row 1. */
+QString
+refusedOptionsCell(const QString& text, const QString& name) {
+    const QStringList lines = text.split('\n');
+    int columns[3] = {-1, -1, -1};
+    if (lines.isEmpty() || !channelColumns(lines[0], columns) || columns[2] < 0) {
+        return {};
+    }
+    for (qsizetype row = 1; row < lines.size(); ++row) {
+        const QStringList cells = lines[row].split(',');
+        PrivateBytes cell; // the cell can hold a direct key: wiped on every exit
+        cell.bytes = columns[2] < cells.size() ? asciiTrimmed(cells[columns[2]]).toUtf8() : QByteArray();
+        if (cell.bytes.isEmpty()) {
+            continue;
+        }
+        const bool wrapped = cell.bytes.size() >= 2 && cell.bytes.front() == '"' && cell.bytes.back() == '"';
+        QList<QuotedOperand> operands;
+        char why[192] = {};
+        if (dsd_scan_options_visit_cell_files_reason(cell.bytes.constData(),
+                                                     wrapped ? cell.bytes.constData() + 1 : nullptr,
+                                                     wrapped ? static_cast<size_t>(cell.bytes.size()) - 2 : 0,
+                                                     &operands, collectQuotedOperand, nullptr, why, sizeof why)
+            != 0) {
+            return QStringLiteral("Channel map file '%1' row %2: %3")
+                .arg(name, QString::number(row + 1),
+                     why[0] != '\0' ? QString::fromUtf8(why) : QStringLiteral("invalid options"));
+        }
+    }
+    return {};
+}
+
+/* @p text with each companion reference resolved, in the columns the loader reads (channelColumns()). */
 QString
 rewriteMap(const QString& text, const std::function<QString(const QString&, const QString&)>& resolve) {
     auto lines = text.split('\n');
-    if (lines.isEmpty()) {
+    int columns[3] = {-1, -1, -1};
+    if (lines.isEmpty() || !channelColumns(lines[0], columns)) {
         return text;
     }
-    auto headers = lines[0].split(',');
-    std::transform(headers.begin(), headers.end(), headers.begin(),
-                   [](const QString& header) { return unquote(header).toLower(); });
     for (int row = 1; row < lines.size(); ++row) {
-        if (lines[row].trimmed().isEmpty()) {
+        if (asciiTrimmed(lines[row]).isEmpty()) {
             continue;
         }
         auto cells = lines[row].split(',');
-        for (int column = 0; column < cells.size() && column < headers.size(); ++column) {
-            const QString& header = headers[column];
-            if (header == "keys_hex_csv" || header == "keys_dec_csv") {
+        for (int column = 0; column < cells.size(); ++column) {
+            if (column == columns[0] || column == columns[1]) {
                 const QString path = unquote(cells[column]);
                 if (!path.isEmpty()) {
-                    cells[column] = resolve(path, header == "keys_hex_csv" ? "keysHex" : "keysDec");
+                    cells[column] = resolve(path, column == columns[0] ? "keysHex" : "keysDec");
                 }
-            } else if (header == "options" || header == "relevant_cli_switches") {
+            } else if (column == columns[2]) {
                 cells[column] = rewriteOptions(cells[column], resolve);
             }
         }
@@ -195,17 +285,6 @@ ownedRoot(const QString& root) {
     return !QFileInfo(root).isSymLink() && !QFileInfo(root).isJunction() && QFileInfo(root).absolutePath() == parent
            && QRegularExpression("^[A-Za-z0-9_-]{1,63}$").match(QFileInfo(root).fileName()).hasMatch();
 }
-
-/* Bytes that may hold key material (a channel map's options can carry -H), wiped when they go. */
-struct PrivateBytes {
-    QByteArray bytes;
-
-    ~PrivateBytes() {
-        if (!bytes.isEmpty()) {
-            DSD_SECURE_ZERO(bytes.data(), static_cast<size_t>(bytes.size()));
-        }
-    }
-};
 
 /* Read @p path whole; false on any read error, so a failed read's valid prefix is never taken for the file (B9). */
 bool
@@ -608,6 +687,13 @@ stage_csv_bundle(const ImportFetch& fetch, const BundleTarget& target, const QSt
         return result;
     }
     const QString text = QString::fromUtf8(bytes.bytes);
+    // Issue #1037 B4: an options cell the loader refuses refuses the map before any companion is looked for.
+    const QString refused = refusedOptionsCell(text, result.name);
+    if (!refused.isEmpty()) {
+        result.error = QStringLiteral("format");
+        result.detail = refused;
+        return result;
+    }
     const QStringList references = channelReferences(text, result);
     if (references.isEmpty()) {
         // A plain map: its own bytes, at the replaced row's place or under its own name.

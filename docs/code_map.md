@@ -30230,6 +30230,23 @@ passbands. The scan-list, Home and Monitor QML cases run in `UI_QT_QML_CALL_LIST
   before keeps its meaning. The trunk-scan loader, the channel-map loader, the scan document's companion visitor
   (`dsd_scan_options_visit_cell_files()`, offsets into the cell's content) and the Qt channel-map bundle rewrite read it
   the same way; a rewritten companion path is bare or grouped by doubled quotes.
+- A row's `--key-profile-ref` (either form) is `dsd_key_profile_ref_valid()` in `option_set_path()`, refused with
+  `KEY_PROFILE_REF_HINT`, and the file visitor (`option_file_visit_value()`) refuses the same values, and every file
+  operand its setter refuses (`option_path_fits()`: empty, longer than its field) before its callback hears of it, so the target
+  check, the companion inspector and the bundle imports never take a reference the loaders refuse (issue #1037 B4;
+  `RUNTIME_SCAN_OPTIONS`, `APP_CONTROL_TRUNK_SCAN_VALIDATE`). `dsd_scan_options_visit_cell_files_reason()` says why it
+  refused, in the parser's words for that option. The Qt channel-map bundle import (`csv_bundle_import.cpp`) checks
+  options cells with the loader's file visitor before any companion is looked for: the columns by the loader's header
+  rules (`dsd_csv_channel_path_columns()`: a quoted `"options"` header is a column it ignores), each cell trimmed of
+  ASCII white space only (`asciiTrimmed()`, as `trim_ws()`; a U+00A0 stays part of the cell) and, spreadsheet-quoted or
+  not, visited on its own text (`refusedOptionsCell()`); a refusal is the `format` error with
+  `Channel map file '<name>' row N: <option>: <reason>` as its detail, never a value, and the cell is never read another
+  way (`UI_QT_IMPORTED_FILES`). The visitor is not the row-aware parser: a map the loader refuses for mode rules,
+  duplicates or source conflicts may first ask for its companions and is refused by the final validation (decided
+  limit, maintainer decision of 2026-12-16). Which quoting a cell is read by (`option_legacy_reads()`) judges a
+  reference by the rule it was decided by before the grammar (`option_set()` with `legacy_references`), so the
+  grammar refuses a bad reference in the reading the cell always had and never moves the cell to the other quoting,
+  where a service name could swallow the cell's keys (`RUNTIME_SCAN_OPTIONS`, `ENGINE_TRUNK_SCAN`).
 - `dsd_engine_end_calls()` (`engine/end_calls.c`) ends every call the way every end-all path must: the analog call
   through its own lifecycle first, so its per-call recording closes under the row it was heard as, then each slot's
   call, committing it. The UI end-all and ProVoice toggle, the `-Y` leave and step, the trunk release, the replay leave

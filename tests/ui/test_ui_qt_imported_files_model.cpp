@@ -3517,6 +3517,83 @@ test_channel_bundle_quoted_options() {
     model.remove(row);
 }
 
+/* Issue #1037 B4: the bundle import judges a channel map's options cells as the loader does. The options column is the
+   one the loader's header rules find (a quoted "options" header is a column it ignores), and each cell there, quoted by
+   a spreadsheet or not, goes through the loader's file visitor on its own text before any companion is looked for. A
+   cell the visitor refuses refuses the import as a format error naming the row and the option, never the value, and
+   no companion is asked for; the cell is never read another way (unquoted, `--key-profile-ref ""site -F""` would be
+   the reference "site" and -F). Cells the loader takes, with companions, still import. */
+static void
+test_channel_bundle_judges_options_cells_as_the_loader() {
+    QTemporaryDir source;
+    TestHost host;
+    dsd_qt::ImportedFilesModel model(&host);
+    expect("write the companion", write_private_file(source.filePath("keys.csv"), "keyid,value\n02,ABCDE\n"));
+    const QString header = "channel,frequency_hz,mode,options\n";
+    const QString refusedQuoted = header + "1,464125000,dmr,\"--key-profile-ref \"\"site -F\"\" -K keys.csv\"\n";
+    /* A quoted cell the loader refuses names no companion, never read another way (backup inspection reads it too). */
+    expect("a refused quoted cell names no companion", dsd_qt::csv_companion_references(refusedQuoted).isEmpty());
+    static const char k_ref_reason[] =
+        "row 2: --key-profile-ref: expects 1 to 63 letters, digits, '_' or '-', not starting with '-'";
+
+    const struct {
+        const char* what;
+        QString text;
+        const char* reason; /* nullptr: imported */
+    } cases[] = {
+        /* its row refuses the map before row 3's missing companion is asked for */
+        {"a quoted cell whose reference holds a space", refusedQuoted + "2,464100000,dmr,-K missing.csv\n",
+         k_ref_reason},
+        {"a quoted cell whose reference holds a '.'", header + "1,464125000,dmr,\"--key-profile-ref site.b\"\n",
+         k_ref_reason},
+        {"a quoted cell missing an option's value", header + "1,464125000,dmr,\"--squelch-db\"\n",
+         "row 2: --squelch-db: requires a valid argument"},
+        {"an unquoted cell whose reference starts with '-'",
+         header + "1,464125000,dmr,--dcc-name \"7=X -K=\" --key-profile-ref=-x \"-F\"\n", k_ref_reason},
+        /* the loader trims ASCII white space only: a U+00A0 after the reference is part of it, and refuses it before
+           the missing companion is asked for */
+        {"a reference followed by a no-break space",
+         header + "1,464125000,dmr,-K missing.csv --key-profile-ref site" + QChar(0x00A0) + "\n", k_ref_reason},
+        /* both rows are notes in a column the loader ignores: no companion is asked for */
+        {"a quoted header the loader ignores",
+         "channel,frequency_hz,mode,\"options\"\n1,464125000,dmr,\"Call Dispatch\"\n2,464100000,dmr,-K missing.csv\n",
+         nullptr},
+        {"a quoted cell with a reference and a companion",
+         header + "1,464125000,dmr,\"--key-profile-ref \"\"site-A_1\"\" -K keys.csv\"\n", nullptr},
+        {"an unquoted cell with a reference and a companion",
+         header + "1,464125000,dmr,--key-profile-ref=site-A_1 -K keys.csv\n", nullptr},
+    };
+
+    int n = 0;
+    for (const auto& c : cases) {
+        const QString name = QStringLiteral("map%1.csv").arg(n++);
+        expect("write the map", write_private_file(source.filePath(name), c.text.toUtf8()));
+        const int before = model.count();
+        const auto result = importAndWait(model, source.filePath(name), name, "chan");
+        const QString detail = result.value("detail").toString();
+        if (c.reason != nullptr) {
+            expect(c.what, !result.value("ok").toBool() && result.value("error") == "format"
+                               && result.value("required").toStringList().isEmpty() && model.count() == before
+                               && detail.startsWith("Channel map file '") && detail.endsWith(QLatin1String(c.reason))
+                               && !detail.contains("site") && !detail.contains("7=X"));
+            continue;
+        }
+        const int row = model.rowForPath(result.value("path").toString());
+        expect(c.what, result.value("ok").toBool() && row >= 0 && result.value("required").toStringList().isEmpty());
+        if (row >= 0) {
+            model.remove(row);
+        }
+    }
+    /* A key column's path is the loader's too: a U+00A0 after it names another file, never keys.csv. */
+    const QString spaced =
+        "channel,frequency_hz,mode,keys_hex_csv\n1,464125000,dmr,keys.csv" + QString(QChar(0x00A0)) + "\n";
+    expect("write the spaced map", write_private_file(source.filePath("spaced.csv"), spaced.toUtf8()));
+    const int before = model.count();
+    const auto spacedResult = importAndWait(model, source.filePath("spaced.csv"), "spaced.csv", "chan");
+    expect("a key path followed by a no-break space is not keys.csv",
+           !spacedResult.value("ok").toBool() && model.count() == before);
+}
+
 static void
 test_target_bundle() {
     QTemporaryDir source;
@@ -4817,6 +4894,7 @@ main(int argc, char** argv) {
 #endif
     test_channel_bundle();
     test_channel_bundle_quoted_options();
+    test_channel_bundle_judges_options_cells_as_the_loader();
     test_channel_review_bandwidth();
     test_channel_review_tone_filter();
     test_target_bundle();
