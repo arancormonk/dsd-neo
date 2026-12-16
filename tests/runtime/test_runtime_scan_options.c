@@ -1060,22 +1060,23 @@ check_key_profile_ref_grammar(void) {
        service name holding the key. A valid reference reads as before. */
     {
         const char* legacy = "--dcc-name \"\"7=A -b 42 --key-profile-ref=-SENTINEL\"\"";
-        dsd_scan_options cell = {0};
+        dsd_scan_options parsed_cell = {0};
         char why[192] = {0};
         assert(dsd_scan_options_cell_csv_quoted(legacy, legacy, strlen(legacy)) == 0);
-        assert(
-            dsd_scan_options_parse_cell(legacy, legacy, strlen(legacy), DSD_SCAN_MODE_DMR, 1, &cell, why, sizeof(why))
-            < 0);
-        assert(strcmp(why, SCAN_REF_HINT) == 0 && cell.values.present == 0U && cell.bp == 0U
-               && cell.values.receive.names.count == 0U);
+        assert(dsd_scan_options_parse_cell(legacy, legacy, strlen(legacy), DSD_SCAN_MODE_DMR, 1, &parsed_cell, why,
+                                           sizeof(why))
+               < 0);
+        assert(strcmp(why, SCAN_REF_HINT) == 0 && parsed_cell.values.present == 0U && parsed_cell.bp == 0U
+               && parsed_cell.values.receive.names.count == 0U);
         const char* control = "--dcc-name \"\"7=A -b 42 --key-profile-ref=site-A_1\"\"";
-        assert(dsd_scan_options_parse_cell(control, control, strlen(control), DSD_SCAN_MODE_DMR, 1, &cell, why,
+        assert(dsd_scan_options_parse_cell(control, control, strlen(control), DSD_SCAN_MODE_DMR, 1, &parsed_cell, why,
                                            sizeof(why))
                == 0);
-        assert(cell.bp == 42U && (cell.values.present & DSD_SCAN_OPT_BP) != 0U
-               && strcmp(cell.values.key_profile_ref, "site-A_1") == 0 && cell.values.receive.names.count == 1U
-               && strcmp(cell.values.receive.names.rules[0].name, "A") == 0);
-        DSD_SECURE_ZERO(&cell, sizeof(cell));
+        assert(parsed_cell.bp == 42U && (parsed_cell.values.present & DSD_SCAN_OPT_BP) != 0U
+               && strcmp(parsed_cell.values.key_profile_ref, "site-A_1") == 0
+               && parsed_cell.values.receive.names.count == 1U
+               && strcmp(parsed_cell.values.receive.names.rules[0].name, "A") == 0);
+        DSD_SECURE_ZERO(&parsed_cell, sizeof(parsed_cell));
     }
 
     /* The visitor says why, in the parser's words for the first option it refuses, never the value; "" when it takes
