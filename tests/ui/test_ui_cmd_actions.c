@@ -60,6 +60,17 @@ csvKeyImportDecPath(const char* path, int show_keys, dsd_state* state, dsd_csv_v
     return -1;
 }
 
+/* The live key import and a channel map preview's key files (key_set.c) read through this; this suite runs neither. */
+int
+csvKeyImportPathQuiet(const char* path, int hex, int silent, dsd_state* state, dsd_csv_validation* stats) {
+    (void)path;
+    (void)hex;
+    (void)silent;
+    (void)state;
+    (void)stats;
+    return -1;
+}
+
 static int g_open_audio_calls;
 static int g_guard_enters;
 static int g_guard_leaves;

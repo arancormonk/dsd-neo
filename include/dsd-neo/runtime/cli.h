@@ -267,8 +267,9 @@ void dsd_bootstrap_apply_fp_mode(struct dsd_fp_mode_scope* caller);
 void dsd_bootstrap_choose_audio_output(dsd_opts* opts);
 /** @brief Select default audio input device when not explicitly set. */
 void dsd_bootstrap_choose_audio_input(dsd_opts* opts);
-/** @brief Run the interactive bootstrap wizard when no CLI args/config are present. */
-void dsd_bootstrap_interactive(dsd_opts* opts, dsd_state* state);
+/** @brief Run the interactive bootstrap wizard when no CLI args/config are present.
+ * @return 0, or -1 when the setup stopped (a channel map that failed to import): the start is refused. */
+int dsd_bootstrap_interactive(dsd_opts* opts, dsd_state* state);
 
 #ifdef __cplusplus
 }

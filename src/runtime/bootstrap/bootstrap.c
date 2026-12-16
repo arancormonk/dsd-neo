@@ -1181,7 +1181,10 @@ bootstrap_maybe_run_interactive(const bootstrap_cli_args* args, int argc, int us
                 return -1;
             }
         }
-        dsd_bootstrap_interactive(opts, state);
+        if (dsd_bootstrap_interactive(opts, state) != 0) {
+            bootstrap_set_exit_rc(out_exit_rc, 1);
+            return -1;
+        }
     }
     return 0;
 }

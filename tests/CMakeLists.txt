@@ -5910,11 +5910,13 @@ if(DSD_ENABLE_QT_UI)
         PRIVATE Qt6::Gui Qt6::Qml dsd-neo_core dsd-neo_proto_dmr dsd-neo_runtime
     )
     # Util.js is evaluated in a QJSEngine so its decode-flag protocol mapping can
-    # be checked against the C++ one.
+    # be checked against the C++ one. The test hooks count the attached key CSVs the
+    # model reads (one read per file and format in a batch, issue #1037).
     target_compile_definitions(
         dsd-neo_test_ui_qt_decryption_profiles
         PRIVATE
             QT_NO_KEYWORDS
+            DSD_NEO_TEST_HOOKS
             DSD_QML_UI_DIR="${PROJECT_SOURCE_DIR}/src/ui/qt/qml"
     )
     set_target_properties(
@@ -9252,10 +9254,20 @@ add_test(
     COMMAND dsd-neo_test_core_parse_uint_dec_or_hex_strict
 )
 
-add_executable(dsd-neo_test_core_csv_validate core/test_core_csv_validate.c)
+# key_set.c is compiled here with DSD_NEO_TEST_HOOKS for its allocation seam: a live key import whose baseline commit
+# fails must change and print nothing.
+add_executable(
+    dsd-neo_test_core_csv_validate
+    core/test_core_csv_validate.c
+    ${PROJECT_SOURCE_DIR}/src/core/util/key_set.c
+)
 target_include_directories(
     dsd-neo_test_core_csv_validate
     PRIVATE ${PROJECT_SOURCE_DIR}/include
+)
+target_compile_definitions(
+    dsd-neo_test_core_csv_validate
+    PRIVATE DSD_NEO_TEST_HOOKS
 )
 target_link_libraries(
     dsd-neo_test_core_csv_validate

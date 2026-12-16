@@ -70,8 +70,13 @@ indistinguishable — nothing stops one site's map being picked for another. A g
 source ID list (`id,name`) are not distinguishable by content either; the library validates against the kind you
 picked, so select **Radio IDs** for a source ID list.
 
+A decimal or hex key file with rows none of which loads is not taken (it is "not a valid" key file), as a new file or
+as the update of one the library holds, which then keeps its old copy; a header-only key file is taken, with no rows.
+
 Programmatic validation uses the same dry-run parser: `dsd_csv_validate_*` in `<dsd-neo/core/csv_validate.h>` reports
-accepted/skipped/total row counts without touching live decoder state.
+accepted/skipped/total row counts without touching live decoder state. The key file validators keep reporting the
+counts of a file with no usable row; `dsd_csv_admit_key_file()` judges a key file as the loaders take it, refusing one
+with data rows none of which loads.
 
 ### Generated imports
 
@@ -1327,7 +1332,13 @@ Notes:
 
 - The value is stored as a 40-bit quantity (higher bits are discarded).
 - If `key_id` exceeds 16 bits, it is truncated to 24 bits and hashed down to 16 bits for storage.
-- Extra columns are ignored.
+- Columns are read by position and each cell is trimmed. A row whose `key_id` or `value` is empty or not a decimal
+  number is skipped and changes no key (`5,,70` is skipped; it does not load `70` as key 5). The import names the
+  row and column (`Key file '<path>' row 3: column 2 is empty; row skipped.`), never the value.
+- Extra columns after `value` are ignored (notes).
+- A file with data rows none of which loads is refused whole (`Key file '<path>' has no usable row; no key was
+  changed.`): `-k` stops the start, a live import or a scan row's key file fails, and the keys already loaded stay.
+  A file with only its header loads nothing and is not an error. A file with some good rows loads those.
 - A DMR call with no ALG ID (Basic Privacy, Hytera) takes the key its talkgroup's row names, for that call only: a
   call whose talkgroup has no row takes no other talkgroup's key, on either slot; it keys from a `-b` key if one is set
   and still loaded, else it is muted.
@@ -1360,7 +1371,15 @@ Optional columns (for longer multi-part keys):
 Notes:
 
 - Each `valueN` is parsed as a hex integer. For long keys, DSD-neo stores the additional parts at internal offsets.
-- Extra columns beyond these are ignored.
+- Columns are read by position and each cell is trimmed. `value1` to `value3` are optional but come in order: an empty
+  value cell before a given one is a hole, and the row is skipped (`1A,AA,,BB`; `1A,,1111222233334444` does not load
+  the second value as `value0`). Empty cells after the last value are unused (`1A,AA,,,` and `1A,AA,,,,note` load
+  `value0`). A row is also skipped when its `key_id` is empty or not hex, a given value is not hex, or the key ID has
+  no room in the keyring for its values. A skipped row changes no key; the import names the row and column, never the
+  value.
+- Extra columns beyond these (the sixth on) are ignored (notes).
+- As with `-k`, a file with data rows none of which loads is refused whole and changes no key; a header-only file
+  loads nothing and is not an error.
 - A channel-map row (`keys_hex_csv`) or trunk-scan target (`keys_hex_csv`) can name a file in this format to
   override the global keyring on that row or target; see the Channel Map and Trunk Scan Target sections above.
 
@@ -1383,10 +1402,14 @@ Required columns:
 Notes:
 
 - Header row is ignored (required by importer convention).
-- `keystream_spec` format matches the `-S` option exactly:
+- `keystream_spec` format matches the `-S` option exactly, read by the same parser after the cell is trimmed:
   - `bits` is decimal and must be `1..882`
   - `hex` is packed keystream bytes
   - Optional `offset` and `step` are decimal bit positions for frame-aligned application
+  - A `:` field that is there must hold something (`8::AA:3` and `8:AA:` are refused), and the trimmed cell may be at
+    most 511 characters
+- Columns are read by position: an empty cell is a cell (`1,,8:AA` has an empty keystream cell). A row with an empty
+  or malformed cell refuses the whole file, and the previous map stays.
 - Duplicate keys are allowed; the last occurrence replaces earlier rows.
 - Maximum rows: `64`.
 
@@ -1444,6 +1467,8 @@ Notes:
 - In sdrtrunk JSON replay, a map row wins over the older implicit "key indexed by talkgroup"
   convention; with no matching row, that older behavior is unchanged. This holds regardless of the
   order in which fields appear in the JSON record.
+- Columns are read by position: an empty cell is a cell (`123,,7B` has an empty key ID cell). A row with an empty or
+  malformed cell refuses the whole file, and the previous map stays.
 - Duplicate talkgroups are allowed; the last occurrence replaces earlier rows.
 - Maximum rows: `256`.
 - CLI-only: there's no TUI or Android import path to load this map, only `--dmr-tg-key-csv` at startup.

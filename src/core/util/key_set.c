@@ -917,8 +917,29 @@ key_set_free_throwaway(dsd_state* tmp) {
     free(tmp);
 }
 
-int
-dsd_key_set_load_csv(dsd_key_set* out, const char* hex_path, const char* dec_path, int show_keys) {
+/* One file of a key-set load into @p tmp: logged as a scan load is (key lines, refused rows, then the summary), or, for a
+   preview, silent. */
+static int
+key_set_load_one_csv(dsd_state* tmp, const char* path, int hex, int show_keys, int preview) {
+    dsd_csv_validation stats;
+    DSD_MEMSET(&stats, 0, sizeof(stats));
+    if (preview) {
+        return csvKeyImportPathQuiet(path, hex, 1, tmp, &stats);
+    }
+    const int rc =
+        hex ? csvKeyImportHexPath(path, show_keys, tmp, &stats) : csvKeyImportDecPath(path, show_keys, tmp, &stats);
+    if (rc == 0) {
+        key_set_log_summary(hex ? "hex" : "dec", path, &stats);
+    }
+    return rc;
+}
+
+static int
+key_set_load_csv_files(dsd_key_set* out, const char* hex_path, const char* dec_path, int show_keys, int preview,
+                       const char** failed_path) {
+    if (failed_path != NULL) {
+        *failed_path = NULL;
+    }
     if (out == NULL || (key_set_path_empty(hex_path) && key_set_path_empty(dec_path))) {
         return -1;
     }
@@ -926,23 +947,19 @@ dsd_key_set_load_csv(dsd_key_set* out, const char* hex_path, const char* dec_pat
     if (tmp == NULL) {
         return -1;
     }
-    if (!key_set_path_empty(hex_path)) {
-        dsd_csv_validation stats;
-        DSD_MEMSET(&stats, 0, sizeof(stats));
-        if (csvKeyImportHexPath(hex_path, show_keys, tmp, &stats) != 0) {
-            key_set_free_throwaway(tmp);
-            return -1;
-        }
-        key_set_log_summary("hex", hex_path, &stats);
+    // Hex, then dec; the first that fails is the one named.
+    const char* failed = NULL;
+    if (!key_set_path_empty(hex_path) && key_set_load_one_csv(tmp, hex_path, 1, show_keys, preview) != 0) {
+        failed = hex_path;
+    } else if (!key_set_path_empty(dec_path) && key_set_load_one_csv(tmp, dec_path, 0, show_keys, preview) != 0) {
+        failed = dec_path;
     }
-    if (!key_set_path_empty(dec_path)) {
-        dsd_csv_validation stats;
-        DSD_MEMSET(&stats, 0, sizeof(stats));
-        if (csvKeyImportDecPath(dec_path, show_keys, tmp, &stats) != 0) {
-            key_set_free_throwaway(tmp);
-            return -1;
+    if (failed != NULL) {
+        if (failed_path != NULL) {
+            *failed_path = failed;
         }
-        key_set_log_summary("dec", dec_path, &stats);
+        key_set_free_throwaway(tmp);
+        return -1;
     }
     dsd_key_set loaded;
     DSD_MEMSET(&loaded, 0, sizeof(loaded));
@@ -958,6 +975,22 @@ dsd_key_set_load_csv(dsd_key_set* out, const char* hex_path, const char* dec_pat
     *out = loaded;
     DSD_SECURE_ZERO(&loaded, sizeof(loaded));
     return 0;
+}
+
+int
+dsd_key_set_load_csv(dsd_key_set* out, const char* hex_path, const char* dec_path, int show_keys) {
+    return key_set_load_csv_files(out, hex_path, dec_path, show_keys, 0, NULL);
+}
+
+int
+dsd_key_set_load_csv_naming(dsd_key_set* out, const char* hex_path, const char* dec_path, int show_keys,
+                            const char** failed_path) {
+    return key_set_load_csv_files(out, hex_path, dec_path, show_keys, 0, failed_path);
+}
+
+int
+dsd_key_set_load_csv_preview(dsd_key_set* out, const char* hex_path, const char* dec_path) {
+    return key_set_load_csv_files(out, hex_path, dec_path, 0, 1, NULL);
 }
 
 void
@@ -1065,6 +1098,76 @@ dsd_scan_keys_leave(dsd_state* state) {
     dsd_key_set_free(&state->scan_keys_baseline);
     dsd_key_set_free(&state->scan_keys_active);
     state->scan_keys_active_set = 0;
+}
+
+/* Writes @p ks's entries into @p state's keyring arrays, which hold nothing yet; nothing else of @p state changes. */
+static void
+key_set_entries_into(dsd_state* state, const dsd_key_set* ks) {
+    const size_t capacity = key_set_capacity();
+    const size_t count = (ks->entries != NULL) ? ks->count : 0U;
+    for (size_t i = 0; i < count; i++) {
+        const size_t idx = (size_t)ks->entries[i].index;
+        if (idx < capacity) {
+            state->rkey_array[idx] = ks->entries[i].value;
+            state->rkey_array_loaded[idx] = ks->entries[i].loaded != 0U ? (unsigned char)1 : (unsigned char)0;
+        }
+    }
+}
+
+/* Replaces the parked baseline's entries with @p tmp's keyring and arms it. 0, or -1 with the baseline unchanged. */
+static int
+key_set_commit_baseline_entries(dsd_state* state, const dsd_state* tmp) {
+    dsd_key_set fresh;
+    DSD_MEMSET(&fresh, 0, sizeof(fresh));
+    if (dsd_key_set_capture(&fresh, tmp) != 0) {
+        return -1;
+    }
+    dsd_key_set* baseline = &state->scan_keys_baseline;
+    dsd_key_set_entry* const old_entries = baseline->entries;
+    const size_t old_count = baseline->count;
+    baseline->entries = fresh.entries;
+    baseline->count = fresh.count;
+    baseline->keyloader = 1;
+    /* fresh now owns the old entries: free and wipe them with the rest of the capture. */
+    fresh.entries = old_entries;
+    fresh.count = old_count;
+    dsd_key_set_free(&fresh);
+    return 0;
+}
+
+int
+dsd_scan_keys_import_csv(dsd_state* state, const char* path, int hex) {
+    if (state == NULL || key_set_path_empty(path)) {
+        return -1;
+    }
+    dsd_state* tmp = (dsd_state*)calloc(1, sizeof(*tmp));
+    if (tmp == NULL) {
+        return -1;
+    }
+    const int parked = state->scan_keys_active_set != 0;
+    if (parked) {
+        key_set_entries_into(tmp, &state->scan_keys_baseline);
+    } else {
+        DSD_MEMCPY(tmp->rkey_array, state->rkey_array, sizeof(tmp->rkey_array));
+        DSD_MEMCPY(tmp->rkey_array_loaded, state->rkey_array_loaded, sizeof(tmp->rkey_array_loaded));
+    }
+    // Prepared quietly: no line per key, refused rows still named. Only a committed import is reported, in one line.
+    dsd_csv_validation stats;
+    DSD_MEMSET(&stats, 0, sizeof(stats));
+    int rc = csvKeyImportPathQuiet(path, hex, 0, tmp, &stats);
+    if (rc == 0 && parked) {
+        rc = key_set_commit_baseline_entries(state, tmp);
+    } else if (rc == 0) {
+        DSD_MEMCPY(state->rkey_array, tmp->rkey_array, sizeof(state->rkey_array));
+        DSD_MEMCPY(state->rkey_array_loaded, tmp->rkey_array_loaded, sizeof(state->rkey_array_loaded));
+        // Arm the keyring, as -k does: every consumer gates on keyloader.
+        state->keyloader = 1;
+    }
+    key_set_free_throwaway(tmp);
+    if (rc == 0) {
+        key_set_log_summary(hex ? "hex" : "dec", path, &stats);
+    }
+    return rc;
 }
 
 void

@@ -73,11 +73,13 @@ typedef enum {
     DSD_STATIC_KS_LENGTH,          /**< "length must be decimal 1..882 bits" */
     DSD_STATIC_KS_OFFSET,          /**< "offset must be decimal bits" */
     DSD_STATIC_KS_STEP,            /**< "step must be decimal bits" */
-    DSD_STATIC_KS_STEP_NO_OFFSET,  /**< "step requires offset" */
-    DSD_STATIC_KS_MISSING_HEX,     /**< "missing keystream hex bytes" */
+    DSD_STATIC_KS_STEP_NO_OFFSET,  /**< "step requires offset" (no longer returned: an empty offset is EMPTY_FIELD) */
+    DSD_STATIC_KS_MISSING_HEX,     /**< "missing keystream hex bytes" (no longer returned: see EMPTY_FIELD) */
     DSD_STATIC_KS_BAD_HEX,         /**< "invalid hex bytes for keystream" */
     DSD_STATIC_KS_HEX_SHORT,       /**< "hex bytes shorter than requested bit length" */
     DSD_STATIC_KS_INTERNAL,        /**< "internal parser argument error" */
+    DSD_STATIC_KS_EMPTY_FIELD,     /**< "a ':' field is empty" */
+    DSD_STATIC_KS_TOO_LONG,        /**< "longer than 511 characters" */
     DSD_STATIC_KS_REASON_COUNT
 } dsd_static_ks_reason;
 
@@ -88,6 +90,8 @@ const char* dsd_static_ks_reason_text(int reason);
 #define DSD_STATIC_KS_MAX_BITS  882U
 /** Most hex bytes a static spec's keystream field may give. */
 #define DSD_STATIC_KS_MAX_BYTES 112U
+/** Longest static spec, in bytes; a longer one is refused (DSD_STATIC_KS_TOO_LONG), never cut. */
+#define DSD_STATIC_KS_MAX_TEXT  511U
 
 /** A static keystream spec, parsed; the bits are still packed (the crypto layer unpacks them). */
 typedef struct {
@@ -100,7 +104,9 @@ typedef struct {
 } dsd_static_ks_spec;
 
 /**
- * Static keystream (`-S`): `bits:hex[:offset[:step]]`, read from a private copy of at most 511 characters.
+ * Static keystream (`-S`): `bits:hex[:offset[:step]]`. The `:` fields keep their places and each is trimmed of
+ * surrounding white space; one that is there but empty is refused (`8::AA:3`, `8:AA:`), and a spec longer than
+ * DSD_STATIC_KS_MAX_TEXT bytes is refused by its own length before it is copied.
  * @return DSD_STATIC_KS_OK with @p out filled, or a dsd_static_ks_reason (@p out zeroed or partly written).
  */
 int dsd_static_ks_spec_parse(const char* text, dsd_static_ks_spec* out);

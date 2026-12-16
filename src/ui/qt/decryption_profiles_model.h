@@ -3,6 +3,7 @@
 #define DSD_NEO_UI_QT_DECRYPTION_PROFILES_MODEL_H
 // Complete types are needed by inline Qt container and metatype instantiations.
 #include <QAbstractListModel>
+#include <QHash>
 #include <QList>
 #include <QMap> // IWYU pragma: keep -- complete map type for QVariantMap APIs and Qt metatypes.
 #include <QObject>
@@ -64,14 +65,23 @@ class DecryptionProfilesModel : public QAbstractListModel, public DecryptionProf
     bool migrateLegacySystems();
     /** Whether @p uid can name a profile: it names its decryption/<uid>/ directory, so it is a plain name. */
     static bool validUid(const QString& uid);
+#ifdef DSD_NEO_TEST_HOOKS
+    /** Attached key CSVs read to judge them (dsd_csv_admit_key_file() calls) since the process started. */
+    static int keyFileAdmissionsForTest();
+#endif
   Q_SIGNALS:
     void countChanged();
 
   private:
+    /** What one compile batch found of each attached key CSV, by format and path (true: the loader takes it). */
+    using KeyFileAdmissions = QHash<QString, bool>;
+
     int rowForUid(const QString& uid) const;
     static QVariantMap metadata(QVariantMap row);
     bool persist(const QList<QVariantMap>& rows) const;
-    bool compile(QVariantMap& row, QString* error, QStringList* staged) const;
+    /** @p admissions, when given, is the batch's: an attached key CSV it has judged is not read again. */
+    bool compile(QVariantMap& row, QString* error, QStringList* staged, KeyFileAdmissions* admissions = nullptr) const;
+    QVariantMap saveDraft(const QVariantMap& draft, KeyFileAdmissions* admissions);
     void compileLoadedRows();
     QList<QVariantMap> m_rows;
     SavedSystemsModel* m_systems = nullptr;

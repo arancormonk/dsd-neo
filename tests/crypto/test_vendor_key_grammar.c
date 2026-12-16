@@ -199,19 +199,29 @@ test_static_reasons(void) {
     } rows[] = {
         {"", DSD_STATIC_KS_EMPTY},
         {"49", DSD_STATIC_KS_SHAPE},
-        {":", DSD_STATIC_KS_SHAPE},
-        {"8::", DSD_STATIC_KS_SHAPE},
+        {"   ", DSD_STATIC_KS_SHAPE},
         {"8:F0:1:2:3", DSD_STATIC_KS_TOO_MANY_FIELDS},
+        {"8:F0:1:2:", DSD_STATIC_KS_TOO_MANY_FIELDS},
         {"0:AA", DSD_STATIC_KS_LENGTH},
         {"883:AA", DSD_STATIC_KS_LENGTH},
         {"49x:F0", DSD_STATIC_KS_LENGTH},
-        {" :F0", DSD_STATIC_KS_LENGTH},
         {"8:F0:bad", DSD_STATIC_KS_OFFSET},
         {"8:F0:0x10:3", DSD_STATIC_KS_OFFSET},
         {"8:F0:2:3x", DSD_STATIC_KS_STEP},
-        {"8:F0: :3", DSD_STATIC_KS_STEP_NO_OFFSET},
-        {"8: :2", DSD_STATIC_KS_MISSING_HEX},
         {"8:GG", DSD_STATIC_KS_BAD_HEX},
+        /* Every ':' field that is there holds something (B13): the fields keep their places, none is skipped. */
+        {":", DSD_STATIC_KS_EMPTY_FIELD},
+        {"8::", DSD_STATIC_KS_EMPTY_FIELD},
+        {" :F0", DSD_STATIC_KS_EMPTY_FIELD},
+        {":8:AA", DSD_STATIC_KS_EMPTY_FIELD},
+        {"8::AA:3", DSD_STATIC_KS_EMPTY_FIELD},
+        {"8:AA:", DSD_STATIC_KS_EMPTY_FIELD},
+        {"8:AA: ", DSD_STATIC_KS_EMPTY_FIELD},
+        {"8:AA:3: ", DSD_STATIC_KS_EMPTY_FIELD},
+        {"8:AA::3", DSD_STATIC_KS_EMPTY_FIELD},
+        {"8:F0: :3", DSD_STATIC_KS_EMPTY_FIELD},
+        {"8: :2", DSD_STATIC_KS_EMPTY_FIELD},
+        {"49:123456789ABC80::3", DSD_STATIC_KS_EMPTY_FIELD},
         {"16:F0", DSD_STATIC_KS_HEX_SHORT},
         {"8:F0", DSD_STATIC_KS_OK},
         {" 8 : F 0 ", DSD_STATIC_KS_OK},
@@ -252,6 +262,42 @@ test_static_reasons(void) {
     check(dsd_static_ks_spec_parse("49:123456789ABC8", &spec) == DSD_STATIC_KS_OK && spec.byte_count == 7U
               && spec.bytes[6] == 0x80U && spec.frame_mode == 0,
           "static odd final digit is a high nibble");
+    check(dsd_static_ks_spec_parse(" 8 : F0 : 2 : 3 ", &spec) == DSD_STATIC_KS_OK && spec.frame_mode == 1
+              && spec.frame_off == 2U && spec.frame_step == 3U,
+          "static fields trimmed in place");
+    check(dsd_static_ks_spec_parse("8:F 0", &spec) == DSD_STATIC_KS_OK && spec.bytes[0] == 0xF0U,
+          "static inner blanks in the hex");
+}
+
+/* B14: a spec is read whole or refused by its own length (511 bytes at most), never cut to its first 511. */
+static void
+test_static_length(void) {
+    char text[600];
+    dsd_static_ks_spec spec;
+
+    /* "8:F0", blanks inside the hex field, ":5": 511 bytes, read whole (the offset is the last thing in it). */
+    DSD_MEMSET(text, 0, sizeof text);
+    DSD_MEMCPY(text, "8:F0", 4);
+    DSD_MEMSET(text + 4, ' ', 509U - 4U);
+    DSD_MEMCPY(text + 509, ":5", 2);
+    check(strlen(text) == 511U, "static 511-byte fixture");
+    check(dsd_static_ks_spec_parse(text, &spec) == DSD_STATIC_KS_OK && spec.frame_mode == 1 && spec.frame_off == 5U,
+          "static 511 bytes read whole");
+
+    /* One blank more: 512 bytes. Cut to 511 it read as "8:F0" with no offset; whole, it is refused. */
+    DSD_MEMSET(text, 0, sizeof text);
+    DSD_MEMCPY(text, "8:F0", 4);
+    DSD_MEMSET(text + 4, ' ', 510U - 4U);
+    DSD_MEMCPY(text + 510, ":5", 2);
+    check(strlen(text) == 512U, "static 512-byte fixture");
+    check(dsd_static_ks_spec_parse(text, &spec) == DSD_STATIC_KS_TOO_LONG, "static 512 bytes refused");
+
+    DSD_MEMSET(text, 'A', sizeof text - 1U);
+    text[sizeof text - 1U] = '\0';
+    check(dsd_static_ks_spec_parse(text, &spec) == DSD_STATIC_KS_TOO_LONG, "static 599 bytes refused");
+    int reason = 0;
+    check(dsd_vendor_key_check(DSD_VENDOR_KEY_STATIC, text, &reason) == -1 && reason == DSD_STATIC_KS_TOO_LONG,
+          "check static too long");
 }
 
 static void
@@ -269,6 +315,8 @@ test_static_reason_texts(void) {
         "invalid hex bytes for keystream",
         "hex bytes shorter than requested bit length",
         "internal parser argument error",
+        "a ':' field is empty",
+        "longer than 511 characters",
     };
     for (int i = 0; i < DSD_STATIC_KS_REASON_COUNT; i++) {
         char label[64];
@@ -304,6 +352,7 @@ test_check(void) {
         {DSD_VENDOR_KEY_STATIC, " 8 : F0 : 2 ", 0, DSD_STATIC_KS_OK},
         {DSD_VENDOR_KEY_STATIC, "49", -1, DSD_STATIC_KS_SHAPE},
         {DSD_VENDOR_KEY_STATIC, "8:F0:2:3x", -1, DSD_STATIC_KS_STEP},
+        {DSD_VENDOR_KEY_STATIC, "8:AA::3", -1, DSD_STATIC_KS_EMPTY_FIELD},
         {DSD_VENDOR_KEY_KIND_COUNT, "1", -1, 0},
     };
 
@@ -332,6 +381,7 @@ main(void) {
     test_kenwood();
     test_hex16();
     test_static_reasons();
+    test_static_length();
     test_static_reason_texts();
     test_check();
     if (g_failures == 0) {
