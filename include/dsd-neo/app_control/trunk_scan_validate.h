@@ -69,6 +69,9 @@ typedef struct {
     const char* field;
     const char* path;
     const char* resolved_path;
+    /** The size of the loader's field @p resolved_path is held in, terminator included: a longer path is refused
+     * where the loader reads it (a target row's own files and its -K/-k, and -G anywhere, 1024 bytes). */
+    size_t path_capacity;
 } dsd_app_scan_csv_reference;
 
 typedef void (*dsd_app_scan_csv_target_cb)(const dsd_app_scan_csv_target* target, void* context);

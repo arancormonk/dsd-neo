@@ -60,6 +60,7 @@ struct Reference {
     unsigned int row = 0;
     dsd_app_scan_file_kind kind = DSD_APP_SCAN_FILE_CHANNEL;
     std::string field, path, resolved, prefix;
+    size_t capacity = 0;
 };
 
 struct Document {
@@ -132,9 +133,27 @@ readBytes(const char* path, Bytes& bytes, std::string& opened, char* err, size_t
     return 0;
 }
 
+/* The size of the loader's field a reference of @p kind is held in (dsd_app_scan_csv_reference::path_capacity): a target
+   row's own files and its -K/-k land in the target's fields, a channel map's key files in the options' (or, without
+   options, a buffer of the same size), -G and the DMR key map in the options' fields everywhere. */
+size_t
+fieldCapacity(dsd_app_scan_file_kind kind, bool channel) {
+    switch (kind) {
+        case DSD_APP_SCAN_FILE_CHANNEL: return sizeof(dsd_trunk_scan_target::chan_csv);
+        case DSD_APP_SCAN_FILE_BANDPLAN: return sizeof(dsd_trunk_scan_target::p25_bandplan_csv);
+        case DSD_APP_SCAN_FILE_KEYS_HEX:
+            return channel ? sizeof(dsd_scan_options::hex_file) : sizeof(dsd_trunk_scan_target::keys_hex_csv);
+        case DSD_APP_SCAN_FILE_KEYS_DEC:
+            return channel ? sizeof(dsd_scan_options::dec_file) : sizeof(dsd_trunk_scan_target::keys_dec_csv);
+        case DSD_APP_SCAN_FILE_GROUP: return sizeof(dsd_scan_option_values::group_file);
+        case DSD_APP_SCAN_FILE_DMR_MAP: return sizeof(dsd_scan_option_values::dmr_map_file);
+    }
+    return 0;
+}
+
 int
 addRef(Document& doc, const char* base, unsigned int row, const char* field, const char* path,
-       dsd_app_scan_file_kind kind, size_t offset, size_t length, const std::string& prefix = {}) {
+       dsd_app_scan_file_kind kind, size_t offset, size_t length, bool channel, const std::string& prefix = {}) {
     if (!*path) {
         return 0;
     }
@@ -142,7 +161,7 @@ addRef(Document& doc, const char* base, unsigned int row, const char* field, con
     if (dsd_path_resolve_relative_to_file(base, path, resolved, sizeof resolved)) {
         return -1;
     }
-    doc.refs.push_back({offset, length, row, kind, field, path, resolved, prefix});
+    doc.refs.push_back({offset, length, row, kind, field, path, resolved, prefix, fieldCapacity(kind, channel)});
     return 0;
 }
 
@@ -151,6 +170,7 @@ struct OptionsContext {
     const char* base;
     unsigned int row;
     size_t offset;
+    bool channel;
 };
 
 int
@@ -171,7 +191,7 @@ optionRef(void* ptr, const char* option, const char* path, size_t offset, size_t
     if (found == std::end(options)) {
         return -1;
     }
-    return addRef(*ctx.doc, ctx.base, ctx.row, option, path, found->kind, ctx.offset + offset, length,
+    return addRef(*ctx.doc, ctx.base, ctx.row, option, path, found->kind, ctx.offset + offset, length, ctx.channel,
                   whole ? std::string(option) + "=" : std::string());
 }
 
@@ -239,13 +259,13 @@ inspectOptions(Document& doc, const char* base, unsigned int row, char* cell, si
     }
     /* Offsets are into the content of a spreadsheet-quoted cell, else into the legacy text. */
     const char* origin = dsd_scan_options_cell_csv_quoted(value, content, content_length) ? content : value;
-    OptionsContext ctx{&doc, base, row, offset + static_cast<size_t>(origin - cell)};
+    OptionsContext ctx{&doc, base, row, offset + static_cast<size_t>(origin - cell), channel};
     return dsd_scan_options_visit_cell_files(value, content, content_length, &ctx, optionRef, nullptr);
 }
 
 int
 inspectField(Document& doc, const char* base, unsigned int row, const std::string& field, const char* value,
-             size_t offset) {
+             size_t offset, bool channel) {
     if (!*value) {
         return 0;
     }
@@ -262,7 +282,7 @@ inspectField(Document& doc, const char* base, unsigned int row, const std::strin
         std::find_if(std::begin(paths), std::end(paths), [&field](const auto& p) { return field == p.name; });
     return found == std::end(paths)
                ? 0
-               : addRef(doc, base, row, found->name, value, found->kind, offset, std::strlen(value));
+               : addRef(doc, base, row, found->name, value, found->kind, offset, std::strlen(value), channel);
 }
 
 bool
@@ -273,6 +293,52 @@ inactiveChannelKeys(const Columns& columns, const std::vector<char*>& fields) {
     const int options = columns.paths[2];
     return options < 0 || static_cast<size_t>(options) >= fields.size()
            || !*trim(fields[static_cast<size_t>(options)], false);
+}
+
+bool
+optionsField(const std::string& field) {
+    return field == "options" || field == "relevant_cli_switches";
+}
+
+/* Whether a target row's @p cell holds text once trimmed and stripped of one pair of outer quotes, as the target loader
+   reads it (scan_unquote()); the cell is left as it is. */
+bool
+targetCellPresent(const char* cell) {
+    while (space(*cell)) {
+        ++cell;
+    }
+    size_t n = std::strlen(cell);
+    while (n && space(cell[n - 1])) {
+        --n;
+    }
+    if (n >= 2 && cell[0] == '"' && cell[n - 1] == '"') {
+        n -= 2;
+    }
+    return n > 0;
+}
+
+/* Whether a target row has an options cell: its key cells then go through the options merge, where a cell of white
+   space names no key file (profile_text_present()). */
+bool
+targetRowHasOptions(const Columns& columns, const std::vector<char*>& fields) {
+    for (size_t col = 0; !columns.channel && col < fields.size(); ++col) {
+        if (optionsField(fieldName(columns, col)) && targetCellPresent(fields[col])) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/* A key cell of white space beside a target row's options: the loader reads no file there (issue #1111). */
+bool
+blankKeyBesideOptions(const std::string& field, const char* value, bool withOptions) {
+    if (!withOptions || (field != "keys_hex_csv" && field != "keys_dec_csv")) {
+        return false;
+    }
+    while (space(*value)) {
+        ++value;
+    }
+    return *value == '\0';
 }
 
 int
@@ -291,19 +357,23 @@ inspectLine(Document& doc, const char* base, Columns& columns, char* raw, unsign
         return 0;
     }
     const bool inactive = inactiveChannelKeys(columns, fields);
+    const bool withOptions = targetRowHasOptions(columns, fields);
     for (size_t col = 0; col < fields.size(); ++col) {
         const auto field = fieldName(columns, col);
         if (inactive && field != "options") {
             continue;
         }
-        int rc;
-        if (field == "options" || field == "relevant_cli_switches") {
+        int rc = 0;
+        if (optionsField(field)) {
             char* cell = trim(fields[col], false);
             const size_t cell_offset = offset + static_cast<size_t>(cell - raw);
             rc = *cell ? inspectOptions(doc, base, row, cell, cell_offset, columns.channel) : 0;
         } else {
             const char* value = trim(fields[col], !columns.channel);
-            rc = inspectField(doc, base, row, field, value, offset + static_cast<size_t>(value - raw));
+            if (!blankKeyBesideOptions(field, value, withOptions)) {
+                rc = inspectField(doc, base, row, field, value, offset + static_cast<size_t>(value - raw),
+                                  columns.channel);
+            }
         }
         if (rc) {
             if (err && size) {
@@ -515,7 +585,7 @@ dsd_app_scan_csv_inspect(const char* path, const char* base_path, int channel_ma
             for (size_t i = 0; i < doc.refs.size(); ++i) {
                 const auto& r = doc.refs[i];
                 const dsd_app_scan_csv_reference ref{
-                    i, r.row, r.kind, r.field.c_str(), r.path.c_str(), r.resolved.c_str()};
+                    i, r.row, r.kind, r.field.c_str(), r.path.c_str(), r.resolved.c_str(), r.capacity};
                 callbacks->reference(&ref, callbacks->context);
             }
         }
