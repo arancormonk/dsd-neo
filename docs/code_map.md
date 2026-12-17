@@ -12926,6 +12926,33 @@ Key public headers:
     `rtl_device_test_soapy_device()`; internal failures, restart counters, refused reader creation and competing
     grace verdicts included). Timeout, overflow and diagnostic counters reset before every reader start. Bench:
     `dsd-neo_bench_soapy_ingest`.
+  - Start readiness (issue #1023): the engine's session start (`live_scanner_start_rtl_if_needed()`, live decoder and
+    M17 STR) calls `rtl_stream_wait_ready()` after `rtl_stream_start_gated()` and before the audio output open, the
+    trunk scan, the frontends' start hook and M17 STR's first frames (recording and the other named outputs are still
+    opened by the common set-up before it); menu restarts do not wait, so a later reader failure stays a runtime
+    outcome. Each device start has a one-shot `start_result`, PENDING then READY or FAILED, each one compare-and-swap
+    from PENDING: READY at once for rtl_tcp (its receive buffer is allocated by the start, `rtl_tcp_start_reader()`),
+    I/Q replay (its read buffers likewise, `replay_alloc_read_buffers()`), Airspy, I/Q streams and IF audio; for
+    SoapySDR READY once the reader set the stream up, activated it and allocated its buffers; for USB READY at
+    librtlsdr's first callback (progress past `start_progress`, settled when the wait or a failure looks: librtlsdr
+    gives no other sign its transfers run). A reader's failure (`soapy_reader_finished()`, `rtl_usb_reader_finished()`
+    for -ENOMEM and an MSVC exception, `rtl_device_end_for_receiver()`) reports the failure, raises the exit flag and
+    sets FAILED last. `rtl_device_wait_started()` polls every 2 ms until the result leaves PENDING or the exit flag is
+    raised, and answers by one rule: a raised exit flag is STOPPED (1) whatever the device says, else READY (0) or
+    FAILED (-1). The engine goes on for READY; FAILED fails the run with status 1 before the start hook; STOPPED
+    releases the stream and unwinds the run as a stop: no `rtl_started`, no audio output, no start hook, no M17 STR
+    frame. Limit: a reader failure raises the exit flag, so it reads as a stop too; its run then exits as the input
+    failure says (`engine_input_failure_fails_run()`: a device failure exits 1). A USB callback after the flag may still
+    settle READY internally, but the wait answers stopped all the same; a device stop without the flag settles nothing,
+    so a stop that must end the wait raises the exit flag. A host that takes a stop before the run clears the exit flag
+    on entry latches it (`dsd_host_stop_latch()`, Android's Stop, which raises the flag too, after a user Stop's
+    `dsd_rdio_upload_cancel()`), and the run's reset (`dsd_exitflag_reset_for_run()`) raises the flag again when it
+    finds the latch; the four accesses are sequentially consistent, so a stop that races the reset is never lost. Ready
+    means set up, not data: a silent receiver, a connected silent rtl_tcp server or an I/Q stream with no data is ready.
+    An rtl_tcp or replay start that allocated its reader's buffers takes back the open failure an earlier start of the
+    device latched for want of them, unless a stop or exit latched. Tests: `ENGINE_RUN_SETUP`, `RUNTIME_SHUTDOWN`,
+    `IO_SOAPY_STREAM_LOSS`, `IO_RTL_READER_EXIT`, `IO_RTL_TCP_RECONNECT`, `IO_RTL_REPLAY_EOF_AND_CF32`,
+    `IO_NET_IQ_STREAM`, `IO_RTL_STREAM_ORCHESTRATOR`.
   - SoapySDR CS16 full scale (issue #828): SoapySDR hands CS16 over as the driver's integers. A driver whose native
     format is CS16 reports their full scale (`getNativeStreamFormat()`: PlutoSDR and bladeRF 2048, 12-bit LSB
     aligned; Airspy, LMS7 and SDRplay 32767; UHD 32768); CS16 that is not native is converted at 32768, as SoapySDR's

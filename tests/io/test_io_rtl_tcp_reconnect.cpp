@@ -1185,25 +1185,57 @@ test_stop_during_silent_header(void) {
 
 /* ---- Settings across a reconnect (D6) ---- */
 
+/* read_buffer_failure_fails_start (issue #1023): the reader's receive buffer is allocated by the start, so a start with
+ * no memory for it fails there, reported once as the device's failed open, with no reader running and no exit flag
+ * raised; a start that follows runs, takes that open failure back, and its reader reads. */
 void
-test_read_buffer_failure_ends_session(void) {
+test_read_buffer_failure_fails_start(void) {
     server_reset(default_script());
     const auto r_owner = std::make_unique<dev_rig>();
     dev_rig& r = *r_owner;
     rig_open(r, 0, 0);
     dsd_input_failure_clear();
+    const unsigned int generation = dsd_input_failure_generation();
     rtl_device_test_tcp_refuse_read_buffer(1);
-    rig_start(r);
-    const bool ended = wait_until([] { return dsd_exitflag_load() != 0; }, kPromptMs);
-    assert(ended);
-    dsd_input_failure failure{};
-    dsd_input_failure_get(&failure);
-    assert(failure.kind == DSD_INPUT_FAILURE_DEVICE && failure.native_code == -ENOMEM);
-    assert(dsd_input_failure_receiver_ended() == 0);
-    rig_close(r);
+    const int started = rtl_device_start_async(r.dev, 16384U);
     rtl_device_test_tcp_refuse_read_buffer(0);
-    dsd_exitflag_store(0);
+    assert(started < 0);
+    assert(dsd_exitflag_load() == 0);
+    dsd_input_failure_record failure{};
+    dsd_input_failure_get_record(&failure);
+    assert(failure.kind == DSD_INPUT_FAILURE_DEVICE && failure.native_code == -ENOMEM && failure.open_failure == 1);
+    assert(dsd_input_failure_generation() == generation + 1U);
+    assert(dsd_input_failure_receiver_ended() == 0);
+    rig_start(r);
+    /* The start that opens the reader takes the open failure back (input_failure.h). */
+    dsd_input_failure_get_record(&failure);
+    assert(failure.kind == DSD_INPUT_FAILURE_NONE && failure.open_failure == 0);
+    assert(rtl_device_wait_started(r.dev) == 0);
+    assert(wait_until([&] { return r.floats.load() > 0U; }, kWaitMs));
+    rig_close(r);
+    assert(dsd_exitflag_load() == 0);
+    dsd_input_failure_get_record(&failure);
+    assert(failure.kind == DSD_INPUT_FAILURE_NONE);
+}
+
+/* connected_silent_server_is_ready (issue #1023): a server that connected and sent its header but sends no samples is
+ * a receiver that is set up: the start is ready at once, before any sample. */
+void
+test_connected_silent_server_is_ready(void) {
+    conn_script silent;
+    silent.stream = 0;
+    server_reset(silent);
+    const auto r_owner = std::make_unique<dev_rig>();
+    dev_rig& r = *r_owner;
+    rig_open(r, 0, 0);
     dsd_input_failure_clear();
+    rig_start(r);
+    const uint64_t t0 = now_ms();
+    assert(rtl_device_wait_started(r.dev) == 0);
+    assert(now_ms() - t0 < kPromptMs);
+    assert(r.floats.load() == 0U && input_ring_used(&r.ring) == 0U);
+    assert(dsd_exitflag_load() == 0);
+    rig_close(r);
 }
 
 /* The session's settings on the first connection. */
@@ -3451,7 +3483,8 @@ struct named_test {
 };
 
 const named_test kTests[] = {
-    {"read_buffer_failure_ends_session", test_read_buffer_failure_ends_session},
+    {"read_buffer_failure_fails_start", test_read_buffer_failure_fails_start},
+    {"connected_silent_server_is_ready", test_connected_silent_server_is_ready},
     {"gain_send_replaced_before_commit", test_gain_send_replaced_before_commit},
     {"concurrent_hook_replacement", test_concurrent_hook_replacement},
     {"header_has_no_gain_table", test_header_has_no_gain_table},

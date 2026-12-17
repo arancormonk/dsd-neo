@@ -450,6 +450,15 @@ enum rtl_device_start_state : int {
     RTL_DEVICE_START_READY = 1,
     RTL_DEVICE_START_FAILED = 2,
 };
+
+/* The I/Q replay reader's buffers for one start (replay_alloc_read_buffers()); rs is NULL with no resampler. */
+struct replay_read_buffers {
+    uint8_t* raw = nullptr;
+    float* f32 = nullptr;
+    float* rs = nullptr;
+    size_t raw_bytes = 0U;
+    size_t rs_cap_complex = 0U;
+};
 } // namespace
 
 // Internal RTL device structure
@@ -626,6 +635,12 @@ struct rtl_device {
      * its reader runs. */
     std::atomic<int> start_result{RTL_DEVICE_START_READY};
     std::atomic<uint64_t> start_progress{0U};
+    /* What a start allocated for its reader thread, which takes it over: the rtl_tcp receive buffer, and the I/Q
+     * replay's read buffers (raw chunk, converted floats, resampled block). Allocated before the thread starts, so a
+     * failure fails the start. */
+    unsigned char* tcp_start_buf = nullptr;
+    size_t tcp_start_bufsz = 0U;
+    struct replay_read_buffers replay_buffers{};
     /* The sample-progress monitor: the RTL-SDR's or the SoapySDR device's own thread (the Airspy's is the device
      * thread), the flag that stops it, and the lock and condition a stop wakes either with. The lock and condition are
      * made by the first start and freed with the device. */
@@ -2161,6 +2176,8 @@ static std::atomic<int> g_test_replay_read_error_after{-1};
 static std::atomic<int> g_test_replay_read_error_code{0};
 static std::atomic<int> g_test_replay_reads_with_data{0};
 static std::atomic<int> g_test_replay_fail_start{0};
+/* rtl_device_test_replay_fail_buffers(): the start's read-buffer allocation fails as with no memory. */
+static std::atomic<int> g_test_replay_fail_buffers{0};
 static std::atomic<uint64_t> g_test_replay_eof_wait_iterations{0U};
 static std::atomic<size_t> g_test_replay_read_limit{0U};
 static std::atomic<int> g_test_replay_convert_after{-1};
@@ -2199,6 +2216,11 @@ replay_test_override_conversion(int produced) {
 extern "C" void
 rtl_device_test_replay_fail_start(int fail) {
     g_test_replay_fail_start.store(fail ? 1 : 0, std::memory_order_release);
+}
+
+extern "C" void
+rtl_device_test_replay_fail_buffers(int fail) {
+    g_test_replay_fail_buffers.store(fail ? 1 : 0, std::memory_order_release);
 }
 
 extern "C" uint64_t
@@ -3709,28 +3731,32 @@ replay_thread_resume_position(const struct rtl_device* s, const replay_thread_io
     *io->pass_start_sequence = *io->data_offset > 0U ? UINT64_MAX : 0U;
 }
 
+/* Release a replay reader's read buffers (replay_alloc_read_buffers()); they read as none after. */
+static void
+replay_free_read_buffers(replay_read_buffers* buffers) {
+    free(buffers->rs);
+    free(buffers->f32);
+    free(buffers->raw);
+    *buffers = replay_read_buffers{};
+}
+
 /* Read the capture into the input ring until the reader has to stop, and say why it stopped. Each chunk, and so each
  * demod block, is at most one live transfer (dsd_iq_replay_chunk_bytes(), issue #626). */
 static replay_step
 replay_thread_read_capture(struct rtl_device* s, int* out_failure_rc) {
-    const size_t raw_block_bytes = replay_raw_block_bytes(s);
-    if (raw_block_bytes == 0U) {
+    /* Allocated by the start (replay_alloc_read_buffers()), so a replay that runs has them. */
+    const replay_read_buffers* buffers = &s->replay_buffers;
+    const size_t raw_block_bytes = buffers->raw_bytes;
+    if (raw_block_bytes == 0U || !buffers->raw) {
         /* Not reachable: the open refuses a capture with no sample rate or an unknown format. */
         *out_failure_rc = kReplayPipelineFailureRc;
         return REPLAY_STEP_FAILED;
     }
-    uint8_t* raw_block = static_cast<uint8_t*>(malloc(raw_block_bytes));
-    float* f32_block = static_cast<float*>(malloc(raw_block_bytes * sizeof(float)));
-    /* A resampled replay's output block: what the most capture samples one chunk holds resample to. */
-    const size_t align = dsd_iq_sample_format_alignment_bytes(s->replay_cfg.format);
-    const size_t rs_cap_complex =
-        s->replay_resampler ? dsd_iq_resampler_max_out(s->replay_resampler, raw_block_bytes / align) : 0U;
-    float* rs_block = rs_cap_complex > 0U ? static_cast<float*>(malloc(rs_cap_complex * 2U * sizeof(float))) : NULL;
+    uint8_t* raw_block = buffers->raw;
+    float* f32_block = buffers->f32;
+    float* rs_block = buffers->rs;
+    const size_t rs_cap_complex = buffers->rs_cap_complex;
     replay_step step = REPLAY_STEP_CONTINUE;
-    if (!raw_block || !f32_block || (s->replay_resampler && !rs_block)) {
-        *out_failure_rc = DSD_IQ_ERR_ALLOC;
-        step = REPLAY_STEP_FAILED;
-    }
 
     int phase = 0;
     int have_carry = 0;
@@ -3764,10 +3790,6 @@ replay_thread_read_capture(struct rtl_device* s, int* out_failure_rc) {
             *out_failure_rc = io.failure_rc;
         }
     }
-
-    free(rs_block);
-    free(f32_block);
-    free(raw_block);
     return step;
 }
 
@@ -3775,9 +3797,7 @@ replay_thread_read_capture(struct rtl_device* s, int* out_failure_rc) {
  * dsd_engine_run_with_lifecycle() returns 1 once the replay ends. */
 static void
 replay_report_failure(const struct rtl_device* s, int rc) {
-    if (rc == DSD_IQ_ERR_ALLOC) {
-        LOG_ERROR("IQ replay: no memory for the capture read buffers (rc=%d); the replay ends.\n", rc);
-    } else if (rc == kReplayConvertFailureRc) {
+    if (rc == kReplayConvertFailureRc) {
         LOG_ERROR("IQ replay: a capture chunk could not be converted to samples (sample_format '%s', capture_stage "
                   "'%s'); the replay ends after the samples already delivered.\n",
                   dsd_iq_sample_format_name(s->replay_cfg.format), s->replay_cfg.capture_stage);
@@ -3815,6 +3835,7 @@ replay_thread_fn(void* arg) {
         replay_handle_eof_sequence(s);
     }
 
+    replay_free_read_buffers(&s->replay_buffers);
     if (s->replay_has_eof_state && s->replay_eof.replay_reader_exited) {
         s->replay_eof.replay_reader_exited->store(1, std::memory_order_release);
     }
@@ -3823,7 +3844,49 @@ replay_thread_fn(void* arg) {
     DSD_THREAD_RETURN;
 }
 
-/* Start the replay reader thread; a test can make the start fail as a failed thread create does. */
+/* The read buffers for the capture's chunks: the raw chunk (replay_raw_block_bytes()), its samples as floats, and with
+ * a resampler what the most capture samples one chunk holds resample to. Allocated by the start, so a replay with no
+ * memory for them fails its start (issue #1023) instead of ending as a failed file after it started. 0, or
+ * DSD_IQ_ERR_ALLOC with nothing allocated. A capture with no chunk size allocates nothing here; its reader reports
+ * it. */
+static int
+replay_alloc_read_buffers(const struct rtl_device* dev, replay_read_buffers* out) {
+    *out = replay_read_buffers{};
+    const size_t raw_bytes = replay_raw_block_bytes(dev);
+    const size_t align = dsd_iq_sample_format_alignment_bytes(dev->replay_cfg.format);
+    if (raw_bytes == 0U || align == 0U) {
+        return 0;
+    }
+#ifdef DSD_NEO_ENABLE_INTERNAL_TEST_HOOKS
+    if (g_test_replay_fail_buffers.load(std::memory_order_acquire)) {
+        return DSD_IQ_ERR_ALLOC;
+    }
+#endif
+    out->raw_bytes = raw_bytes;
+    out->rs_cap_complex =
+        dev->replay_resampler ? dsd_iq_resampler_max_out(dev->replay_resampler, raw_bytes / align) : 0U;
+    out->raw = static_cast<uint8_t*>(malloc(raw_bytes));
+    out->f32 = static_cast<float*>(malloc(raw_bytes * sizeof(float)));
+    out->rs = out->rs_cap_complex > 0U ? static_cast<float*>(malloc(out->rs_cap_complex * 2U * sizeof(float))) : NULL;
+    if (!out->raw || !out->f32 || (dev->replay_resampler && !out->rs)) {
+        replay_free_read_buffers(out);
+        return DSD_IQ_ERR_ALLOC;
+    }
+    return 0;
+}
+
+/* A start that allocated what its reader needs opened its input: it takes back an open failure an earlier start of
+ * the device latched for want of them (input_failure.h), unless a stop or exit latched meanwhile, which leaves the
+ * latch as it was. Never after a reader that reports open failures (rtl_tcp's reconnects) runs. */
+static void
+rtl_device_note_start_opened(const struct rtl_device* dev) {
+    if (!dsd_exitflag_load() && !dev->stop_requested.load(std::memory_order_acquire)) {
+        dsd_input_failure_open_succeeded();
+    }
+}
+
+/* Start the replay reader thread with its read buffers; a test can make the start fail as a failed thread create
+ * does. Nonzero when it did not start; nothing is left then. */
 static int
 replay_start_reader_thread(struct rtl_device* dev) {
 #ifdef DSD_NEO_ENABLE_INTERNAL_TEST_HOOKS
@@ -3831,7 +3894,20 @@ replay_start_reader_thread(struct rtl_device* dev) {
         return EAGAIN;
     }
 #endif
-    return dsd_thread_create(&dev->thread, replay_thread_fn, dev);
+    const int alloc_rc = replay_alloc_read_buffers(dev, &dev->replay_buffers);
+    if (alloc_rc != 0) {
+        LOG_ERROR("IQ replay: no memory for the capture read buffers (rc=%d); the replay does not start.\n", alloc_rc);
+        dsd_input_failure_report_open(DSD_INPUT_FAILURE_FILE, alloc_rc);
+        return alloc_rc;
+    }
+    const int r = dsd_thread_create(&dev->thread, replay_thread_fn, dev);
+    if (r != 0) {
+        replay_free_read_buffers(&dev->replay_buffers);
+        return r;
+    }
+    /* The reader reports only failures that are not an open's, which this leaves alone. */
+    rtl_device_note_start_opened(dev);
+    return 0;
 }
 
 /**
@@ -7416,13 +7492,11 @@ rtl_tcp_init_loop_state(struct rtl_device* s, const dsdneoRuntimeConfig* cfg, st
         return 0;
     }
     DSD_MEMSET(st, 0, sizeof(*st));
-    st->bufsz = rtl_tcp_cfg_bufsz(s, cfg);
-#ifdef DSD_NEO_ENABLE_INTERNAL_TEST_HOOKS
-    if (g_test_tcp_refuse_read_buffer.load(std::memory_order_relaxed)) {
-        return 0;
-    }
-#endif
-    st->u8 = static_cast<unsigned char*>(malloc(st->bufsz));
+    /* The receive buffer the start allocated (rtl_tcp_start_reader()) is the reader's from here. */
+    st->u8 = s->tcp_start_buf;
+    st->bufsz = s->tcp_start_bufsz;
+    s->tcp_start_buf = nullptr;
+    s->tcp_start_bufsz = 0U;
     if (!st->u8) {
         return 0;
     }
@@ -8493,10 +8567,7 @@ tcp_thread_fn(void* arg) {
     maybe_set_thread_realtime_and_affinity("DONGLE");
     struct rtl_tcp_loop_state st{};
     if (!rtl_tcp_init_loop_state(s, cfg, &st)) {
-        LOG_ERROR("rtl_tcp: could not allocate the receive buffer; the stream stops\n");
-        dsd_input_failure_report(DSD_INPUT_FAILURE_DEVICE, -ENOMEM);
-        dsd_exitflag_store(1);
-        replay_signal_input_waiters(s);
+        /* Not reachable: a start without its receive buffer fails before this thread runs. */
         s->run.store(0);
         DSD_THREAD_RETURN;
     }
@@ -13434,13 +13505,43 @@ rtl_usb_start_reader(struct rtl_device* dev) {
     return 0;
 }
 
+/* Start the rtl_tcp reader thread with its receive buffer, allocated here so a failure fails the start (issue #1023)
+ * rather than end the session from the reader. Nonzero when either is missing; nothing is left then. */
+static int
+rtl_tcp_start_reader(struct rtl_device* dev) {
+    const size_t bufsz = rtl_tcp_cfg_bufsz(dev, dsd_neo_get_config());
+    unsigned char* buf = static_cast<unsigned char*>(malloc(bufsz));
+#ifdef DSD_NEO_ENABLE_INTERNAL_TEST_HOOKS
+    if (g_test_tcp_refuse_read_buffer.load(std::memory_order_relaxed)) {
+        free(buf);
+        buf = nullptr;
+    }
+#endif
+    if (!buf) {
+        LOG_ERROR("rtl_tcp: could not allocate the receive buffer (%zu bytes); the stream does not start\n", bufsz);
+        dsd_input_failure_report_open(DSD_INPUT_FAILURE_DEVICE, -ENOMEM);
+        return -ENOMEM;
+    }
+    dev->tcp_start_buf = buf;
+    dev->tcp_start_bufsz = bufsz;
+    rtl_device_note_start_opened(dev);
+    dev->run.store(1);
+    const int r = dsd_thread_create(&dev->thread, tcp_thread_fn, dev);
+    if (r != 0) {
+        free(dev->tcp_start_buf);
+        dev->tcp_start_buf = nullptr;
+        dev->tcp_start_bufsz = 0U;
+    }
+    return r;
+}
+
 /* Start the reader of a backend other than USB (rtl_device_start_async()): 0, or nonzero when it did not start, its
  * source is missing or the backend has no reader. */
 static int
 rtl_device_start_backend_reader(struct rtl_device* dev) {
     switch (dev->backend) {
         case RTL_BACKEND_AIRSPY: return rtl_airspy_start_stream(dev);
-        case RTL_BACKEND_TCP: dev->run.store(1); return dsd_thread_create(&dev->thread, tcp_thread_fn, dev);
+        case RTL_BACKEND_TCP: return rtl_tcp_start_reader(dev);
         case RTL_BACKEND_IQ_REPLAY:
             if (!dev->replay_src) {
                 return -1;

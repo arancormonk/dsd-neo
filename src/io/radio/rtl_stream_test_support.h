@@ -971,7 +971,7 @@ void rtl_device_test_tcp_set_sndbuf(int bytes);
 void rtl_device_test_tcp_set_send_hook(void (*hook)(uint64_t generation, void* ctx), void* ctx);
 /* After a complete setter send, before its connection is checked for commitment. */
 void rtl_device_test_tcp_set_commit_hook(void (*hook)(uint64_t generation, void* ctx), void* ctx);
-/* Refuse the TCP reader's receive-buffer allocation. */
+/* Refuse the rtl_tcp start's receive-buffer allocation for the reader: the start fails. */
 void rtl_device_test_tcp_refuse_read_buffer(int refuse);
 /* Fail the numbered common synchronization initializer (1..5); 0 restores platform initialization. */
 void rtl_device_test_refuse_common_sync(int step);
@@ -2739,6 +2739,8 @@ void rtl_device_test_replay_limit_read(size_t max_bytes);
 void rtl_device_test_replay_override_conversion(int after_chunks, int produced);
 /* Nonzero: rtl_device_start_async() refuses to start an I/Q replay reader, as a failed thread create would. */
 void rtl_device_test_replay_fail_start(int fail);
+/* Nonzero: an I/Q replay start finds no memory for its reader's read buffers (issue #1023): the start fails. */
+void rtl_device_test_replay_fail_buffers(int fail);
 /* How many times the last replay reader's EOF sequence looked at the input ring while it waited for the ring to
  * empty. */
 uint64_t rtl_device_test_replay_eof_wait_iterations(void);
