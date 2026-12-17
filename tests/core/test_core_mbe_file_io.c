@@ -605,7 +605,7 @@ play_sdrtrunk_json(const char* json, dsd_opts* opts, dsd_state* state, dsd_mbe_f
         return 1;
     }
     opts->mbe_in_f = in;
-    *out = dsd_sdrtrunk_json_play(opts, state, in, "", DSD_SDRTRUNK_CALLER_DIRECT);
+    *out = dsd_sdrtrunk_json_play(opts, state, in, "", DSD_SDRTRUNK_CALLER_DIRECT, NULL);
     fclose(in);
     opts->mbe_in_f = NULL;
     return 0;
@@ -6045,7 +6045,7 @@ play_sdrtrunk_json_len(const char* json, size_t len, dsd_opts* opts, dsd_state* 
         rc = 1;
     } else {
         opts->mbe_in_f = in;
-        *out = dsd_sdrtrunk_json_play(opts, state, in, "", DSD_SDRTRUNK_CALLER_DIRECT);
+        *out = dsd_sdrtrunk_json_play(opts, state, in, "", DSD_SDRTRUNK_CALLER_DIRECT, NULL);
         opts->mbe_in_f = NULL;
     }
     rc |= fclose(in) != 0;
@@ -6545,6 +6545,229 @@ test_sdrtrunk_json_check_pass_stops(void) {
     return rc;
 }
 
+/* A playlist's readiness function (dsd_mbe_play_files_when_ready(), issue #1023): how often it was asked, what it saw
+   then, and what it does. It answers @c answer, raising the exit flag first when @c raise_stop is set (as the engine's
+   does on a Stop) and opening @c static_wav as the static WAV when it is set (as the engine's activation does). */
+static struct {
+    int calls;
+    int context_ok;
+    int committed_at_call;  /* the run's file was no longer the seeded earlier one when it was asked */
+    int processing_at_call; /* the processed-input mark was set when it was asked */
+    dsd_mbe_play_readiness answer;
+    int raise_stop;
+    const char* static_wav;
+} g_ready;
+
+static dsd_mbe_play_readiness
+ready_hook(dsd_opts* opts, dsd_state* state, void* context) {
+    g_ready.calls++;
+    g_ready.context_ok = context == &g_ready;
+    g_ready.committed_at_call |= strcmp(opts->mbe_in_file, "earlier.amb") != 0 || state->mbe_file_type != 2;
+    g_ready.processing_at_call |= dsd_input_processing_started();
+    if (g_ready.static_wav != NULL) {
+        opts->static_wav_file = 1;
+        opts->wav_out_f = open_static_wav_file(g_ready.static_wav);
+    }
+    if (g_ready.raise_stop) {
+        dsd_exitflag_store(1);
+    }
+    return g_ready.answer;
+}
+
+/* pb_play() through dsd_mbe_play_files_when_ready() with ready_hook(), the run's file seeded as an earlier one's
+   (earlier.amb, a .dmb) and the processed-input mark cleared. */
+static int
+pb_play_ready(sdrtrunk_run* run, pb_files* f, const int* idx, int n) {
+    char* argv[8];
+    argv[0] = "dsd-neo";
+    for (int i = 0; i < n && i < 7; i++) {
+        argv[i + 1] = f->path[idx[i]];
+    }
+    run->state->optind = 1;
+    prepare_gain_stage(run->state);
+    InitAllFecFunction();
+    DSD_SNPRINTF(run->opts->mbe_in_file, sizeof run->opts->mbe_in_file, "%s", "earlier.amb");
+    run->state->mbe_file_type = 2;
+    dsd_input_processing_reset();
+    return dsd_mbe_play_files_when_ready(run->opts, run->state, n + 1, argv, ready_hook, &g_ready);
+}
+
+/* Readiness is asked once, by the first file a reader accepts, before that file commits: never for a list of files that
+   play nothing, nor for a file stopped in its check; once for a list whose first playable file is raw or an SDRTrunk
+   export, with every later file playing unasked. */
+static int
+test_playback_readiness_asked_once(void) {
+    pb_files f;
+    int rc = expect_int("readiness: files written", pb_files_open(&f), 0);
+    if (rc != 0) {
+        remove_dir_tree(f.dir);
+        return rc;
+    }
+
+    static const struct {
+        const char* label;
+        int idx[6];
+        int n;
+        int failed;
+        int calls;
+        int frames;
+    } k_lists[] = {
+        {"readiness: no file plays",
+         {PB_MISSING_AMB, PB_BAD_AMB, PB_COOKIE_IMB, PB_META_MBE, PB_MAL_MBE, PB_SHORT_AMB},
+         6,
+         6,
+         0,
+         0},
+        {"readiness: a raw file plays first", {PB_COOKIE_IMB, PB_GOOD_AMB, PB_GOOD_MBE, PB_GOOD_AMB}, 4, 1, 1, 5},
+        {"readiness: an SDRTrunk export plays first", {PB_META_MBE, PB_GOOD_MBE, PB_GOOD_AMB}, 3, 1, 1, 3},
+    };
+
+    for (size_t i = 0; i < sizeof k_lists / sizeof k_lists[0]; i++) {
+        sdrtrunk_run run;
+        if (sdrtrunk_run_open(&run) != 0) {
+            rc |= expect_true("readiness: run allocated", 0);
+            break;
+        }
+        char log[DSD_TEST_PATH_MAX * 2];
+        DSD_SNPRINTF(log, sizeof log, "%s%cready%zu.log", f.dir, dsd_test_path_sep(), i);
+        DSD_SNPRINTF(run.opts->frame_log_file, sizeof run.opts->frame_log_file, "%s", log);
+        DSD_MEMSET(&g_ready, 0, sizeof g_ready);
+        g_ready.answer = DSD_MBE_PLAY_PROCEED;
+        rc |= expect_int(k_lists[i].label, pb_play_ready(&run, &f, k_lists[i].idx, k_lists[i].n), k_lists[i].failed);
+        dsd_frame_log_close(run.opts);
+        rc |= expect_int(k_lists[i].label, g_ready.calls, k_lists[i].calls);
+        rc |= expect_int(k_lists[i].label, count_in_file(log, "FRAME "), k_lists[i].frames);
+        rc |= expect_true(k_lists[i].label, g_ready.calls == 0 || g_ready.context_ok);
+        rc |= expect_true(k_lists[i].label, !g_ready.committed_at_call && !g_ready.processing_at_call);
+        rc |= expect_true(k_lists[i].label, dsd_exitflag_load() == 0);
+        (void)dsd_remove_file(log);
+        sdrtrunk_run_close(&run);
+    }
+    /* A Stop in an export's check pass ends it, and the list, before its commit boundary: not asked. */
+    sdrtrunk_run run;
+    if (sdrtrunk_run_open(&run) == 0) {
+        DSD_MEMSET(&g_ready, 0, sizeof g_ready);
+        DSD_MEMSET(&g_check_polls, 0, sizeof g_check_polls);
+        g_check_polls.stop_at = 0U;
+        dsd_sdrtrunk_test_set_check_hook(check_poll_hook);
+        const int idx[2] = {PB_GOOD_MBE, PB_GOOD_AMB};
+        rc |= expect_int("readiness: stopped in the check", pb_play_ready(&run, &f, idx, 2), 0);
+        dsd_sdrtrunk_test_set_check_hook(NULL);
+        dsd_exitflag_store(0);
+        rc |= expect_int("readiness: not asked for a stopped file", g_ready.calls, 0);
+        sdrtrunk_run_close(&run);
+    }
+    remove_dir_tree(f.dir);
+    return rc;
+}
+
+/* Readiness that answers stopped, with the exit flag raised (a Stop) or not (a run that declined): the first playable
+   file, raw or an export, ends stopped with nothing of it committed -- no "playing" line, the earlier file's identity,
+   type and call left as they were, no frame logged, the processed-input mark clear -- no file fails, the list ends and
+   the exit flag is left set. */
+static int
+test_playback_readiness_stopped_commits_nothing(void) {
+    pb_files f;
+    int rc = expect_int("readiness stopped: files written", pb_files_open(&f), 0);
+    if (rc != 0) {
+        remove_dir_tree(f.dir);
+        return rc;
+    }
+    for (int row = 0; row < 4; row++) {
+        const int first = row < 2 ? PB_GOOD_AMB : PB_GOOD_MBE;
+        char tag[160];
+        DSD_SNPRINTF(tag, sizeof tag, "readiness stopped: %s, %s", row < 2 ? "raw" : "export",
+                     row % 2 == 0 ? "Stop" : "declined");
+        sdrtrunk_run run;
+        if (sdrtrunk_run_open(&run) != 0) {
+            rc |= expect_true(tag, 0);
+            break;
+        }
+        char log[DSD_TEST_PATH_MAX * 2];
+        DSD_SNPRINTF(log, sizeof log, "%s%cstopped%d.log", f.dir, dsd_test_path_sep(), row);
+        DSD_SNPRINTF(run.opts->frame_log_file, sizeof run.opts->frame_log_file, "%s", log);
+        const dsd_call_observation earlier = {
+            .protocol = DSD_SYNC_DMR_BS_DATA_POS,
+            .slot = 0U,
+            .kind = DSD_CALL_KIND_GROUP_VOICE,
+            .ota_target_id = 77U,
+            .policy_target_id = 77U,
+        };
+        (void)dsd_call_state_observe(run.state, &earlier, DSD_CALL_BOUNDARY_BEGIN);
+        dsd_call_snapshot before;
+        DSD_MEMSET(&before, 0, sizeof before);
+        (void)dsd_call_state_get(run.state, 0U, &before);
+        DSD_MEMSET(&g_ready, 0, sizeof g_ready);
+        g_ready.answer = DSD_MBE_PLAY_STOPPED;
+        g_ready.raise_stop = row % 2 == 0;
+        dsd_test_capture_stderr cap;
+        const int captured = dsd_test_capture_stderr_begin(&cap, "dsdneo_ready_stopped") == 0;
+        const int idx[2] = {first, PB_GOOD_AMB};
+        const int failed = pb_play_ready(&run, &f, idx, 2);
+        char err[4096] = {0};
+        if (captured) {
+            (void)dsd_test_capture_stderr_end(&cap);
+            (void)dsd_test_capture_stderr_read(&cap, err, sizeof err);
+        }
+        const int stop_left = dsd_exitflag_load();
+        dsd_exitflag_store(0);
+        dsd_frame_log_close(run.opts);
+        rc |= expect_int(tag, failed, 0);
+        rc |= expect_int(tag, g_ready.calls, 1);
+        rc |= expect_true(tag, captured && strstr(err, " playing ") == NULL);
+        rc |= expect_true(tag, strcmp(run.opts->mbe_in_file, "earlier.amb") == 0 && run.opts->mbe_in_f == NULL
+                                   && run.state->mbe_file_type == 2);
+        rc |= expect_true(tag, !dsd_input_processing_started() && count_in_file(log, "FRAME ") == 0);
+        dsd_call_snapshot after;
+        DSD_MEMSET(&after, 0, sizeof after);
+        (void)dsd_call_state_get(run.state, 0U, &after);
+        rc |= expect_true(tag, after.epoch == before.epoch && after.phase == DSD_CALL_PHASE_ACTIVE
+                                   && after.ota_target_id == 77U);
+        rc |= expect_int(tag, stop_left, 1);
+        (void)dsd_remove_file(log);
+        sdrtrunk_run_close(&run);
+    }
+    remove_dir_tree(f.dir);
+    return rc;
+}
+
+/* A static WAV that readiness opens (as the engine's activation does at the first file that plays) takes the audio of
+   every file after it, not only its header: whether playback writes it is read after readiness. */
+static int
+test_playback_readiness_static_wav_takes_audio(void) {
+    pb_files f;
+    int rc = expect_int("readiness static WAV: files written", pb_files_open(&f), 0);
+    char wav[DSD_TEST_PATH_MAX * 2];
+    sdrtrunk_run run;
+    if (rc != 0 || dsd_test_path_join(wav, sizeof wav, f.dir, "static.wav") != 0 || sdrtrunk_run_open(&run) != 0) {
+        remove_dir_tree(f.dir);
+        return expect_true("readiness static WAV: set up", 0);
+    }
+    DSD_MEMSET(&g_ready, 0, sizeof g_ready);
+    g_ready.answer = DSD_MBE_PLAY_PROCEED;
+    g_ready.static_wav = wav;
+    const int idx[2] = {PB_GOOD_AMB, PB_GOOD_AMB};
+    rc |= expect_int("readiness static WAV: both files play", pb_play_ready(&run, &f, idx, 2), 0);
+    rc |= expect_int("readiness static WAV: asked once", g_ready.calls, 1);
+    rc |= expect_true("readiness static WAV: opened", run.opts->wav_out_f != NULL);
+    if (run.opts->wav_out_f != NULL) {
+        (void)sf_close(run.opts->wav_out_f);
+        run.opts->wav_out_f = NULL;
+    }
+    SF_INFO info;
+    DSD_MEMSET(&info, 0, sizeof info);
+    SNDFILE* written = sf_open(wav, SFM_READ, &info);
+    rc |= expect_true("readiness static WAV: readable", written != NULL);
+    if (written != NULL) {
+        /* Two frames from each file, 160 samples each at 8 kHz. */
+        rc |= expect_true("readiness static WAV: holds the audio of both files", info.frames == (sf_count_t)4 * 160);
+        (void)sf_close(written);
+    }
+    sdrtrunk_run_close(&run);
+    remove_dir_tree(f.dir);
+    return rc;
+}
+
 /* The documented limit (C7): a Stop that comes after an export commits and before its first frame plays -- here
    raised by the malformed-frame warning in front of its good frame -- ends the file as the walk always has: STOPPED,
    no failure, no frame played, and the earlier call ended. */
@@ -6804,6 +7027,9 @@ main(void) {
     rc |= test_playback_unplayable_file_changes_nothing();
     rc |= test_sdrtrunk_json_check_pass_stops();
     rc |= test_sdrtrunk_json_stop_after_the_commit();
+    rc |= test_playback_readiness_asked_once();
+    rc |= test_playback_readiness_stopped_commits_nothing();
+    rc |= test_playback_readiness_static_wav_takes_audio();
     rc |= test_sdrtrunk_json_lost_frame_at_zero();
     rc |= test_sdrtrunk_json_capture_waits_for_a_later_protocols_frame();
 

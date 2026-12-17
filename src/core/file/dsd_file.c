@@ -504,6 +504,18 @@ dsd_mbe_file_outcome_failed(dsd_mbe_file_outcome outcome) {
     return outcome == DSD_MBE_FILE_UNOPENED || outcome == DSD_MBE_FILE_UNREADABLE || outcome == DSD_MBE_FILE_NO_CONTENT;
 }
 
+int
+dsd_mbe_play_gate_pass(dsd_mbe_play_gate* gate, dsd_opts* opts, dsd_state* state) {
+    if (gate == NULL || gate->ready == NULL) {
+        return 1;
+    }
+    if (gate->ready(opts, state, gate->context) != DSD_MBE_PLAY_PROCEED) {
+        return 0;
+    }
+    gate->ready = NULL;
+    return 1;
+}
+
 /* Whether the exit flag ends an operation of @p stop's: only the playlist's ever read it. */
 static int
 mbe_open_stopped(dsd_mbe_stop_policy stop) {
@@ -4654,7 +4666,8 @@ sdrtrunk_json_walk(dsd_opts* opts, dsd_state* state, char* text, size_t size, in
 }
 
 dsd_mbe_file_result
-dsd_sdrtrunk_json_play(dsd_opts* opts, dsd_state* state, FILE* f, const char* name, dsd_sdrtrunk_caller caller) {
+dsd_sdrtrunk_json_play(dsd_opts* opts, dsd_state* state, FILE* f, const char* name, dsd_sdrtrunk_caller caller,
+                       dsd_mbe_play_gate* gate) {
     dsd_mbe_file_result result = {DSD_MBE_FILE_NO_CONTENT, 0U, -1, (int)DSD_SDRTRUNK_PROTO_NONE};
     char* text = NULL;
     size_t size = 0;
@@ -4686,6 +4699,13 @@ dsd_sdrtrunk_json_play(dsd_opts* opts, dsd_state* state, FILE* f, const char* na
         free(text);
         return result;
     }
+    /* The playlist's readiness, before anything of the file is committed (issue #1023): a run that stops there leaves
+       the earlier file's call as it was. */
+    if (!dsd_mbe_play_gate_pass(gate, opts, state)) {
+        result.outcome = DSD_MBE_FILE_STOPPED;
+        free(text);
+        return result;
+    }
 
     /* The commit: a playlist's file becomes the run's, and is announced. */
     if (caller == DSD_SDRTRUNK_CALLER_PLAYLIST) {
@@ -4703,5 +4723,5 @@ dsd_sdrtrunk_json_play(dsd_opts* opts, dsd_state* state, FILE* f, const char* na
 
 void
 read_sdrtrunk_json_format(dsd_opts* opts, dsd_state* state) {
-    (void)dsd_sdrtrunk_json_play(opts, state, opts->mbe_in_f, opts->mbe_in_file, DSD_SDRTRUNK_CALLER_DIRECT);
+    (void)dsd_sdrtrunk_json_play(opts, state, opts->mbe_in_f, opts->mbe_in_file, DSD_SDRTRUNK_CALLER_DIRECT, NULL);
 }

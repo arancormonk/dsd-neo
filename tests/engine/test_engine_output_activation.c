@@ -19,6 +19,8 @@
  * - A recording journal that failed in one session: the next session's first published recording status (the Android
  *   host publishes right after its configure, before the run) is clean.
  * - A capture request (-c) of a configure that failed, exited (-h) or whose run failed is not opened by a later run.
+ * - Playback (-r): the outputs open at the first file that plays, after the frontends started and before that file
+ *   commits; a list in which no file plays opens none.
  * - A socket layer that cannot start: the run ends with nothing staged, so a later direct log write reaches its file
  *   at once, and the next session runs as usual (GNU-style linkers only, which can wrap the call).
  */
@@ -39,6 +41,7 @@
 #include <dsd-neo/platform/posix_compat.h>
 #include <dsd-neo/runtime/bootstrap.h>
 #include <dsd-neo/runtime/exitflag.h>
+#include <dsd-neo/runtime/input_failure.h>
 #include <sndfile.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -519,6 +522,101 @@ test_capture_request_ends_with_its_session(void) {
     check("capture: nothing else left in the folder", dsd_test_temp_cwd_leave(&cwd) == 0);
 }
 
+/* What a playback run's start hook and its outputs' opening saw. */
+typedef struct {
+    int starts;
+    int opened;
+    int started_before_open; /* the frontends' start hook ran before the outputs opened */
+    int processed_at_open;   /* the processed-input mark was set when they opened */
+    int committed_at_open;   /* a file was the run's when they opened */
+} playback_probe;
+
+static int
+playback_start(dsd_opts* opts, dsd_state* state, void* context) {
+    (void)opts;
+    (void)state;
+    ((playback_probe*)context)->starts++;
+    return 0;
+}
+
+static void
+playback_opened(dsd_opts* opts, dsd_state* state, void* context) {
+    playback_probe* probe = (playback_probe*)context;
+    probe->opened++;
+    probe->started_before_open = probe->starts == 1;
+    probe->processed_at_open = dsd_input_processing_started();
+    probe->committed_at_open = opts->mbe_in_file[0] != '\0' || state->mbe_file_type >= 0;
+}
+
+/* Playback (-r) opens its outputs at the first file that plays, before that file commits, after the frontends started
+   (issue #1023): a list of files that play nothing starts the frontends and touches no output; a list whose second
+   file plays opens them once, and its static WAV holds the audio of every file that played. */
+static void
+test_playback_opens_outputs_at_the_first_file_that_plays(void) {
+    dsd_test_temp_cwd cwd;
+    if (dsd_test_temp_cwd_enter(&cwd, "dsdneo_output_activation_playback") != 0) {
+        check("temp working directory", 0);
+        return;
+    }
+    check("playback: fixtures", write_text("good.amb", ".ambAAAAAAAAAAAAAAAA") == 0
+                                    && write_text("bad.amb", "junkjunk") == 0 && write_text("cookie.imb", ".imb") == 0);
+    static const char* const none_play[] = {"-o",  "null", "-c",          "cap.bin", "-w",         "out.wav", "-d",
+                                            "mbe", "-r",   "missing.amb", "bad.amb", "cookie.imb", NULL};
+    static const char* const second_plays[] = {"-o",  "null", "-c",         "cap.bin",  "-w",       "out.wav", "-d",
+                                               "mbe", "-r",   "cookie.imb", "good.amb", "good.amb", NULL};
+    for (int row = 0; row < 2; row++) {
+        const char* name = row == 0 ? "playback, no file plays" : "playback, the second file plays";
+        char label[160];
+        session s = session_new();
+        DSD_SNPRINTF(label, sizeof label, "%s: configure", name);
+        check(label, s.opts != NULL && bootstrap(&s, row == 0 ? none_play : second_plays) == DSD_BOOTSTRAP_CONTINUE);
+        if (s.opts == NULL) {
+            break;
+        }
+        playback_probe probe;
+        DSD_MEMSET(&probe, 0, sizeof probe);
+        const unsigned opened_before = dsd_engine_test_outputs_activations();
+        dsd_engine_test_set_outputs_observer(playback_opened, &probe);
+        const dsd_engine_lifecycle_hooks hooks = {.start = playback_start, .context = &probe};
+        const int rc = dsd_engine_run_with_lifecycle(s.opts, s.state, &hooks);
+        dsd_engine_test_set_outputs_observer(NULL, NULL);
+        dsd_exitflag_store(0);
+        DSD_SNPRINTF(label, sizeof label, "%s: fails for its unplayable files, its frontends started", name);
+        check(label, rc != 0 && probe.starts == 1);
+        if (row == 0) {
+            check("playback, no file plays: no output opened",
+                  probe.opened == 0 && dsd_engine_test_outputs_activations() == opened_before);
+            check("playback, no file plays: no capture, WAV or folder",
+                  !path_exists("cap.bin") && !path_exists("out.wav") && !path_exists("mbe"));
+        } else {
+            check("playback, the second file plays: outputs opened once",
+                  probe.opened == 1 && dsd_engine_test_outputs_activations() == opened_before + 1U);
+            check("playback, the second file plays: after the start, before the file commits",
+                  probe.started_before_open && !probe.processed_at_open && !probe.committed_at_open);
+            check("playback, the second file plays: capture and folder made",
+                  path_exists("cap.bin") && path_exists("mbe"));
+            SF_INFO info;
+            DSD_MEMSET(&info, 0, sizeof info);
+            SNDFILE* wav = sf_open("out.wav", SFM_READ, &info);
+            /* Two frames from each good.amb, 160 samples each at 8 kHz. */
+            check("playback, the second file plays: the static WAV holds both files' audio",
+                  wav != NULL && info.frames == (sf_count_t)4 * 160);
+            if (wav != NULL) {
+                (void)sf_close(wav);
+            }
+        }
+        session_free(&s);
+        remove_folder("mbe");
+        (void)remove("cap.bin");
+        (void)remove("out.wav");
+    }
+    static const char* const files[] = {"good.amb", "bad.amb", "cookie.imb"};
+    for (size_t i = 0; i < sizeof files / sizeof files[0]; i++) {
+        (void)remove(files[i]);
+    }
+    check("playback: nothing else left in the folder", dsd_test_temp_cwd_leave(&cwd) == 0);
+}
+
 #ifdef DSD_NEO_TEST_SOCKET_INIT_WRAP
 /* The socket layer does not start: the run ends before it stages anything, so a frame-log write after it goes
    straight to the file, and the next session runs and logs as usual. */
@@ -558,6 +656,7 @@ main(void) {
     test_stale_retry_bits_open_no_slot();
     test_journal_failure_stays_with_its_session();
     test_capture_request_ends_with_its_session();
+    test_playback_opens_outputs_at_the_first_file_that_plays();
 #ifdef DSD_NEO_TEST_SOCKET_INIT_WRAP
     test_socket_failure_leaves_logging_direct();
 #endif

@@ -33,9 +33,11 @@ typedef struct {
  * Outputs (issue #1023): the session's output files and folders (-c, -w, -6, -d,
  * -Q, -P/-7, the recording journal and the text logs) are opened or created only
  * once the start hook returned 0 with no stop requested (or there is no hook),
- * on this thread, once per run. A run that ends before that point, a failed
- * start hook, or a hook that asks the run to stop, touches none of them; the text
- * logs' records from its set-up and cleanup are dropped. The capture request (-c)
+ * on this thread, once per run; playback (-r) opens them later, at the first
+ * file that plays, before that file is announced. A run that ends before that
+ * point, a failed start hook, a hook that asks the run to stop, or a playback
+ * list in which no file plays, touches none of them; the text logs' records
+ * from its set-up and cleanup are dropped. The capture request (-c)
  * and the per-call retry bits are the run's own and are cleared when it ends.
  * The other recording and log settings (paths, modes) belong to the host across
  * runs on reused options: a later run opens them again.

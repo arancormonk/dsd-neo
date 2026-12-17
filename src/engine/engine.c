@@ -6038,19 +6038,34 @@ dsd_engine_run_mode_m17_decoder_ip(dsd_opts* opts, dsd_state* state, const dsd_e
     return m17_ip_receiver_run(opts, state);
 }
 
+/* Playback's readiness (dsd_mbe_play_files_when_ready()), asked as the first file that plays commits: the run's outputs
+   open there, so a list of files that play nothing touches none (issue #1023). A Stop before or during the opening ends
+   that file before it commits. */
+static dsd_mbe_play_readiness
+engine_playback_ready(dsd_opts* opts, dsd_state* state, void* context) {
+    dsd_engine_run_started* lifecycle_started = (dsd_engine_run_started*)context;
+    engine_activate_outputs(opts, state, lifecycle_started);
+    if (!lifecycle_started->outputs_active || dsd_exitflag_load()) {
+        return DSD_MBE_PLAY_STOPPED;
+    }
+    return DSD_MBE_PLAY_PROCEED;
+}
+
 /* A run that decodes no frames (dsd_engine_run_decodes_frames() is 0): MBE playback, an M17 encoder or the M17 UDP/IP
    decoder. */
 static int
 dsd_engine_run_dispatch_frameless_mode(dsd_opts* opts, dsd_state* state, const dsd_engine_lifecycle_hooks* hooks,
                                        dsd_engine_run_started* lifecycle_started) {
     if (opts->playfiles == 1) {
-        /* Playback's outputs open with the lifecycle start too, before the first file is read. */
-        if (dsd_engine_lifecycle_start_if_needed(opts, state, hooks, lifecycle_started, ENGINE_START_ACTIVATES_OUTPUTS)
+        /* The frontends start here; the outputs wait for the first file that plays (engine_playback_ready()). */
+        if (dsd_engine_lifecycle_start_if_needed(opts, state, hooks, lifecycle_started, ENGINE_START_DEFERS_OUTPUTS)
             != 0) {
             return -1;
         }
         /* A failed file fails the run (issue #1037 part 2); the autosave still follows the processed input. */
-        return dsd_mbe_play_files(opts, state, state->cli_argc_effective, state->cli_argv) > 0 ? 1 : 0;
+        const int failed = dsd_mbe_play_files_when_ready(opts, state, state->cli_argc_effective, state->cli_argv,
+                                                         engine_playback_ready, lifecycle_started);
+        return failed > 0 ? 1 : 0;
     }
     if (opts->m17encoder == 1) {
         return dsd_engine_run_mode_m17_str(opts, state, hooks, lifecycle_started);

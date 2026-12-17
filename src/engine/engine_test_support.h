@@ -19,8 +19,8 @@ void dsd_engine_test_process_synced_frames(dsd_opts* opts, dsd_state* state);
 void dsd_engine_test_live_scanner_run(dsd_opts* opts, dsd_state* state, int max_passes);
 
 /* Called on the decoder thread right after a run opened its outputs (engine_activate_outputs()), before the run reads
-   its first input: the point where a test sees what the start opened. NULL removes it. The count is how many runs in
-   this process opened their outputs (issue #1023). */
+   its first input (playback: before the first file that plays commits): the point where a test sees what the start
+   opened. NULL removes it. The count is how many runs in this process opened their outputs (issue #1023). */
 typedef void (*dsd_engine_test_outputs_observer)(dsd_opts* opts, dsd_state* state, void* context);
 void dsd_engine_test_set_outputs_observer(dsd_engine_test_outputs_observer fn, void* context);
 unsigned dsd_engine_test_outputs_activations(void);

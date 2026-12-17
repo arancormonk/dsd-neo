@@ -12,14 +12,17 @@
 #   before the engine, and so does --rtl-list, run once here (with -w on the existing WAV) rather than per ending:
 #   librtlsdr opens each attached dongle to read its USB strings, and the CLI has no fake enumeration to point it at
 #   (CLI_UNRUN_OUTPUTS_RTL_LIST runs it once too); a missing input and a symbol capture input with a header the reader
-#   cannot use end in the engine's set-up. Only the first five are red on the base for the logs and the export: those reach no
-#   engine, so for them the logs and the export are controls; the -c, -6, -w (new name), -d and -Q effects are red for
-#   every ending, and the missing input is red for the export (B3), the P25 SM log and the INI-only WAVs.
+#   cannot use end in the engine's set-up; four -r files (missing, an unknown cookie, a raw file with no whole frame, an
+#   SDRTrunk export with no frame) end the playlist before any file plays. Only the first five are red on the base for
+#   the logs and the export: those reach no engine, so for them the logs and the export are controls; the -c, -6, -w
+#   (new name), -d and -Q effects are red for every ending, and the missing input is red for the export (B3), the P25 SM
+#   log and the INI-only WAVs.
 # - PER_CALL: -P -7 with a journal that does not end in a newline, ahead of the same endings (-w and -P exclude each
 #   other, so this is its own matrix). Only the endings in the engine's set-up are red on the base (the per-call folder,
 #   its slot files and the journal's repair); the others are controls.
 # - RUN: positive controls (a live run on a short WAV opens and creates everything, with the -J and frame-log start
-#   lines), folder nesting both ways and in mixed spellings, each open failure said once with no success notice (B2),
+#   lines; a playback run of a file that plays makes them too, with its two frame records, no event row and a static
+#   WAV with audio), folder nesting both ways and in mixed spellings, each open failure said once with no success notice (B2),
 #   a repeated -d (D11), and the band plan export of a processed run.
 # - TERM (POSIX terminal builds): a terminal that cannot open fails the start with -c and -6 untouched.
 #
@@ -89,16 +92,25 @@ file(
 )
 file(COPY "${EXAMPLES_DIR}/p25_bandplan.csv" DESTINATION "${_fixtures}")
 
+# Playback files (as in playback_outcome_check.cmake): one that plays two frames, and three that open and play nothing
+# (an unknown cookie, a raw cookie with no whole record, an SDRTrunk export with no frame).
+set(_amb_record "AAAAAAAA")
+file(WRITE "${_fixtures}/good.amb" ".amb${_amb_record}${_amb_record}")
+file(WRITE "${_fixtures}/bad.amb" "junkjunk")
+file(WRITE "${_fixtures}/cookie.imb" ".imb")
+file(
+    WRITE "${_fixtures}/meta.mbe"
+    [=[{"protocol":"APCO25-PHASE1","from":"1001","to":"2002","encrypted":false,"frames":[]}]=]
+)
+
 # A WAV with audio (the static WAV's append target) and a short one-channel 48 kHz WAV (the live input), made by one
 # playback run: a valid static WAV holds a header and payload, which no CMake command can write.
-set(_amb_record "AAAAAAAA")
-file(WRITE "${WORK_DIR}/good.amb" ".amb${_amb_record}${_amb_record}")
 execute_process(
     COMMAND
         "${CMAKE_COMMAND}" -E env --unset=DSD_NEO_CONFIG "HOME=${WORK_DIR}"
         "XDG_CONFIG_HOME=${WORK_DIR}" "APPDATA=${WORK_DIR}" "${DSD_BIN}"
         --frontend none -o null -w "${_fixtures}/static.wav" -6
-        "${_fixtures}/input.wav" -r "${WORK_DIR}/good.amb"
+        "${_fixtures}/input.wav" -r "${_fixtures}/good.amb"
     WORKING_DIRECTORY "${WORK_DIR}"
     INPUT_FILE "${_fixtures}/stdin.txt"
     RESULT_VARIABLE _rc
@@ -223,8 +235,8 @@ function(_ou_expect_rtl_list what)
     endif()
 endfunction()
 
-# Each ending: its label, its arguments (','-separated), exit status, stream and message. -r cases go here too, with
-# playback's own readiness (#1023 D8): -r missing.amb, -r bad.amb, -r cookie.imb and -r meta.mbe.
+# Each ending: its label, its arguments (','-separated), exit status, stream and message. The -r files play nothing:
+# playback opens the outputs at the first file that plays, as it commits (#1023 D8).
 set(_endings
     "getopt refusal|-H,xyz|1|ERR|-H expects 10, 32, or 64 hex digits"
     "help|-h|0|OUT|Usage: dsd-neo"
@@ -235,6 +247,10 @@ set(_endings
     "config refused after the parse|--config,iqfile.ini|1|ERR|[input] file_path is an I/Q stream"
     "missing input|-i,missing.wav|1|ERR|couldn't open input file missing.wav"
     "unusable symbol capture header|-i,bad.bin|1|ERR|Unsupported symbol capture header in bad.bin"
+    "missing playback file|-r,missing.amb|1|ERR|Error: could not open missing.amb"
+    "unknown playback cookie|-r,bad.amb|1|ERR|Error - unrecognized file type: bad.amb"
+    "raw playback file with no frame|-r,cookie.imb|1|ERR|Error: MBE file cookie.imb holds no complete frame: not played"
+    "SDRTrunk file with no frame|-r,meta.mbe|1|ERR|SDRTrunk MBE file meta.mbe holds no voice frame this reader plays"
 )
 
 # Every ending after @p outputs (a list): the run's own end, and nothing touched.
@@ -349,6 +365,53 @@ elseif(MODE STREQUAL "RUN")
             _ou_fail("live run: '${_notice}' said ${_n} times\n${_err}")
         endif()
     endforeach()
+
+    # A playback run whose file plays opens the same outputs at that file: the capture's header, the WAVs, the folders,
+    # the file's two frame records and no event row (playback emits no start line), and a static WAV that holds the
+    # file's audio, not only its header.
+    _ou_run(
+        --frontend none -o null -c cap.bin -6 rawout.wav -w out.wav -d mbe -Q q.bin -J ev.txt --frame-log fl.txt -r
+        good.amb
+    )
+    if(NOT _rc EQUAL 0)
+        _ou_fail("playback run: exit '${_rc}'\n${_err}")
+    endif()
+    set(_cap "")
+    if(EXISTS "${_dir}/cap.bin")
+        file(READ "${_dir}/cap.bin" _cap HEX LIMIT 8)
+    endif()
+    if(NOT _cap STREQUAL "4453444e53594d32") # DSDNSYM2
+        _ou_fail("playback run: the capture has no header\n${_err}")
+    endif()
+    foreach(_wav rawout.wav out.wav)
+        if(NOT EXISTS "${_dir}/${_wav}")
+            _ou_fail("playback run: ${_wav} was not made\n${_err}")
+        endif()
+    endforeach()
+    foreach(_folder mbe DSP)
+        if(NOT IS_DIRECTORY "${_dir}/${_folder}")
+            _ou_fail("playback run: ${_folder}/ was not made\n${_err}")
+        endif()
+    endforeach()
+    set(_fl "")
+    if(EXISTS "${_dir}/fl.txt")
+        file(READ "${_dir}/fl.txt" _fl)
+    endif()
+    _ou_count("${_fl}" "FRAME " _frames)
+    set(_events 0)
+    if(EXISTS "${_dir}/ev.txt")
+        file(STRINGS "${_dir}/ev.txt" _ev_rows REGEX ".")
+        list(LENGTH _ev_rows _events)
+    endif()
+    set(_static_size 0)
+    if(EXISTS "${_dir}/out.wav")
+        file(SIZE "${_dir}/out.wav" _static_size)
+    endif()
+    if(NOT _frames EQUAL 2 OR NOT _events EQUAL 0 OR _static_size LESS_EQUAL 44)
+        _ou_fail(
+            "playback run: ${_frames} frame records, ${_events} event rows, static WAV ${_static_size} bytes\n${_err}"
+        )
+    endif()
 
     # Nesting, both ways and in mixed spellings: the folders a run asks for are created whichever is the other's parent,
     # and a journal inside one opens. The first and the third are controls (the base made the -d folder while it parsed);
