@@ -5846,8 +5846,11 @@ suite runs under this compiler.
   (`<dsd-neo/io/udp_socket_connect.h>`): one lookup of the host, then both sockets, digital and analog (port + 2,
   so a port above 65533 is refused), are made before the old ones close, and a refusal changes nothing; on success the
   local device streams close and a trunked EDACS session turns `-8` off as at startup. It is refused while the M17
-  UDP/IP frame receiver runs (`svc_m17_ip_receiver_runs()`), which reads its frames from `udp_sockfd`. The ensure
-  helpers are idempotent, decoder thread only; a failure is logged once and leaves that family silent.
+  UDP/IP frame receiver runs (`svc_m17_ip_receiver_runs()`): the UDP output cannot be retargeted while `-fU` runs
+  (switching to a local device through `svc_set_pulse_output()` is not refused). The receiver binds a socket of its
+  own (`m17_ip_rx_sock`) and keeps each frame's source address to itself (`m17_socket_receiver()`), so the output's
+  `udp_sockfd` and destination are never the receiver's. The ensure helpers are idempotent, decoder thread only; a
+  failure is logged once and leaves that family silent.
   `DSD_APP_CMD_DECODE_MODE_SET` and the RadioReference import (both through `decode_mode_apply_value()`) call them,
   and so does `DSD_APP_CMD_CONFIG_APPLY` when its `[mode]` moves the session between the analog and digital families
   or lands on a digital mode that writes raw audio (an EDACS session, `-8`). Input Monitor turned on
@@ -12966,6 +12969,33 @@ Key public headers:
     `rtl_device_test_soapy_device()`; internal failures, restart counters, refused reader creation and competing
     grace verdicts included). Timeout, overflow and diagnostic counters reset before every reader start. Bench:
     `dsd-neo_bench_soapy_ingest`.
+  - Start readiness (issue #1023): the engine's session start (`live_scanner_start_rtl_if_needed()`, live decoder and
+    M17 STR) calls `rtl_stream_wait_ready()` after `rtl_stream_start_gated()` and before the audio output open, the
+    trunk scan, the frontends' start hook and M17 STR's first frames (recording and the other named outputs are still
+    opened by the common set-up before it); menu restarts do not wait, so a later reader failure stays a runtime
+    outcome. Each device start has a one-shot `start_result`, PENDING then READY or FAILED, each one compare-and-swap
+    from PENDING: READY at once for rtl_tcp (its receive buffer is allocated by the start, `rtl_tcp_start_reader()`),
+    I/Q replay (its read buffers likewise, `replay_alloc_read_buffers()`), Airspy, I/Q streams and IF audio; for
+    SoapySDR READY once the reader set the stream up, activated it and allocated its buffers; for USB READY at
+    librtlsdr's first callback (progress past `start_progress`, settled when the wait or a failure looks: librtlsdr
+    gives no other sign its transfers run). A reader's failure (`soapy_reader_finished()`, `rtl_usb_reader_finished()`
+    for -ENOMEM and an MSVC exception, `rtl_device_end_for_receiver()`) reports the failure, raises the exit flag and
+    sets FAILED last. `rtl_device_wait_started()` polls every 2 ms until the result leaves PENDING or the exit flag is
+    raised, and answers by one rule: a raised exit flag is STOPPED (1) whatever the device says, else READY (0) or
+    FAILED (-1). The engine goes on for READY; FAILED fails the run with status 1 before the start hook; STOPPED
+    releases the stream and unwinds the run as a stop: no `rtl_started`, no audio output, no start hook, no M17 STR
+    frame. Limit: a reader failure raises the exit flag, so it reads as a stop too; its run then exits as the input
+    failure says (`engine_input_failure_fails_run()`: a device failure exits 1). A USB callback after the flag may still
+    settle READY internally, but the wait answers stopped all the same; a device stop without the flag settles nothing,
+    so a stop that must end the wait raises the exit flag. A host that takes a stop before the run clears the exit flag
+    on entry latches it (`dsd_host_stop_latch()`, Android's Stop, which raises the flag too, after a user Stop's
+    `dsd_rdio_upload_cancel()`), and the run's reset (`dsd_exitflag_reset_for_run()`) raises the flag again when it
+    finds the latch; the four accesses are sequentially consistent, so a stop that races the reset is never lost. Ready
+    means set up, not data: a silent receiver, a connected silent rtl_tcp server or an I/Q stream with no data is ready.
+    An rtl_tcp or replay start that allocated its reader's buffers takes back the open failure an earlier start of the
+    device latched for want of them, unless a stop or exit latched. Tests: `ENGINE_RUN_SETUP`, `RUNTIME_SHUTDOWN`,
+    `IO_SOAPY_STREAM_LOSS`, `IO_RTL_READER_EXIT`, `IO_RTL_TCP_RECONNECT`, `IO_RTL_REPLAY_EOF_AND_CF32`,
+    `IO_NET_IQ_STREAM`, `IO_RTL_STREAM_ORCHESTRATOR`.
   - SoapySDR CS16 full scale (issue #828): SoapySDR hands CS16 over as the driver's integers. A driver whose native
     format is CS16 reports their full scale (`getNativeStreamFormat()`: PlutoSDR and bladeRF 2048, 12-bit LSB
     aligned; Airspy, LMS7 and SDRplay 32767; UHD 32768); CS16 that is not native is converted at 32768, as SoapySDR's
@@ -15151,6 +15181,23 @@ Build files: `src/io/CMakeLists.txt` (defines radio/audio/control subtargets)
 
 Notes:
 
+- M17 sessions that run their own loop set up before the engine's lifecycle start (issue #1023): the stream encoder
+  `m17_str_prepare()` (an input it reads: Pulse, stdin with its handle, TCP, UDP, a radio only with `USE_RADIO`; with
+  `USE_CODEC2`, the selected Codec2 encoder present with a frame of 160 or 320 samples, while a build without it logs
+  one warning, prepares 160-sample frames and sends zero-filled voice payloads, which receivers may play as noise;
+  then the `-o m17udp` socket), the packet encoder `m17_pkt_prepare()` (the socket) and the IP receiver
+  `m17_ip_receiver_open()` (its own `m17_ip_rx_sock`, bound with its receive timeout, both checked by `UDPBind()`). A
+  refusal returns -1 with nothing open. All fallible set-up finishes before the lifecycle start; an input or receive
+  error can still end the run right after it (the IP receiver's first receive can fail: `m17_ip_receiver_run()`
+  returns -1 with no frame decoded). The engine runs neither half after a Stop during the start, and leaves the
+  sockets in `dsd_opts` for `dsd_engine_cleanup_close_net()`. `encodeM17STR()`, `encodeM17PKT()` and `processM17IPF()`
+  are prepare, run and release (`m17_tx_release()`, `m17_ip_receiver_close()`). The releases and the engine cleanup
+  close the M17 sockets through the M17 UDP hook table's `close`, so a socket goes back to the backend that opened it;
+  with no `close` installed nothing is closed (like the other entries without a backend), and the engine's installer
+  sets `dsd_socket_close()`. The table holds no record of which backend opened a socket, so it must not be replaced
+  while sockets the previous table opened are still open: the engine installs it once per run, before any M17 socket
+  opens. The stream encoder's two voice frames are fixed arrays of `M17_STR_MAX_SAMPLES`. The RF and IP voice decoders
+  play nothing when the state's Codec2 decoder is missing.
 - P25 identifier tables (issue #794): `p25_iden_entry_t::flags` carries `P25_IDEN_F_UNTYPED` (LCW 0x58/0x59 or
   CSV empty type), `P25_IDEN_F_OFF_SPACING` (offset in channel spacings, otherwise 250 kHz), and
   `P25_IDEN_F_SEEDED` (user band plan). Whole-entry snapshot/share copies preserve these flags; OTA writers assign

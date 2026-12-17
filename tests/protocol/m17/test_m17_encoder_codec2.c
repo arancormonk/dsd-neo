@@ -22,6 +22,7 @@
 #include <dsd-neo/core/state.h>
 #include <dsd-neo/core/state_ext.h>
 #include <dsd-neo/dsp/analog_voice.h>
+#include <dsd-neo/platform/sockets.h>
 #include <dsd-neo/protocol/m17/m17.h>
 #include <dsd-neo/runtime/exitflag.h>
 #include <dsd-neo/runtime/m17_udp_hooks.h>
@@ -159,6 +160,17 @@ fake_m17_connect(dsd_opts* opts, dsd_state* state) {
     return 0;
 }
 
+/* The session releases the socket it opened through the backend's close: the fake's, so the descriptor the zeroed
+   options hold (0, stdin) is never handed to the system. */
+static int g_closes;
+
+static int
+fake_m17_close(dsd_socket_t sock) {
+    (void)sock;
+    g_closes++;
+    return 0;
+}
+
 /* An IP stream frame: the magic (4 bytes), the stream id (2), the LSF (28), the frame number (2), then the two 8-byte
    Codec2 payloads (dsd-neo's m17_str_build_ip_frame()). */
 static int
@@ -225,9 +237,11 @@ run_encoder(uint8_t dt) {
     g_ip_count = 0;
     g_monitor_count = 0;
     dsd_net_audio_input_hooks_set(&(dsd_net_audio_input_hooks){.udp_read_sample = fake_udp_mic_read});
-    dsd_m17_udp_hooks_set((dsd_m17_udp_hooks){.connect = fake_m17_connect, .blaster = fake_m17_blaster});
+    dsd_m17_udp_hooks_set(
+        (dsd_m17_udp_hooks){.connect = fake_m17_connect, .blaster = fake_m17_blaster, .close = fake_m17_close});
     dsd_udp_audio_hooks_set((dsd_udp_audio_hooks){.blast = fake_udp_audio_blast});
     exitflag = 0;
+    g_closes = 0;
     (void)encodeM17STR(&opts, &state);
     exitflag = 0;
     g_ip_at[g_iters] = g_ip_count;
@@ -239,6 +253,10 @@ run_encoder(uint8_t dt) {
     codec2_destroy(state.codec2_3200);
     codec2_destroy(state.codec2_1600);
     g_state = NULL;
+    if (g_closes != 1) {
+        DSD_FPRINTF(stderr, "the session closed its UDP output %d times, want 1\n", g_closes);
+        return -1;
+    }
     return 0;
 }
 

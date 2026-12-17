@@ -15,6 +15,7 @@
 #include <dsd-neo/platform/sockets.h>
 #include <dsd-neo/protocol/nxdn/nxdn_trunk_diag.h>
 #include <dsd-neo/runtime/config.h>
+#include <dsd-neo/runtime/m17_udp_hooks.h>
 #include <math.h>
 #include <sndfile.h>
 #include <stdint.h>
@@ -419,7 +420,26 @@ test_session_boundary_clears_the_m17_lost_end_fallback(void) {
     return rc;
 }
 
-/* The UDP output sockets and the M17 frame socket a session closes are marked closed: a host running another session
+/* A test double for the M17 UDP backend's close: counts what reaches it, then releases the socket. */
+static int g_m17_closes;
+static int g_m17_out_closes;
+static int g_m17_rx_closes;
+static dsd_socket_t g_m17_out = DSD_INVALID_SOCKET;
+static dsd_socket_t g_m17_rx = DSD_INVALID_SOCKET;
+
+static int
+counting_m17_close(dsd_socket_t sock) {
+    g_m17_closes++;
+    if (sock == g_m17_out) {
+        g_m17_out_closes++;
+    }
+    if (sock == g_m17_rx) {
+        g_m17_rx_closes++;
+    }
+    return dsd_socket_close(sock);
+}
+
+/* The UDP output sockets and the M17 frame sockets a session closes are marked closed: a host running another session
    on the same options would otherwise have the next UDP output change close a number the system gave a new socket. */
 static int
 test_cleanup_marks_its_sockets_closed(void) {
@@ -432,12 +452,28 @@ test_cleanup_marks_its_sockets_closed(void) {
     opts->udp_sockfd = dsd_socket_create(AF_INET, SOCK_DGRAM, 0);
     opts->udp_sockfdA = dsd_socket_create(AF_INET, SOCK_DGRAM, 0);
     opts->m17_udp_sock = dsd_socket_create(AF_INET, SOCK_DGRAM, 0);
+    opts->m17_ip_rx_sock = dsd_socket_create(AF_INET, SOCK_DGRAM, 0);
     rc |= expect_true("sockets-open", opts->udp_sockfd != DSD_INVALID_SOCKET && opts->udp_sockfdA != DSD_INVALID_SOCKET
-                                          && opts->m17_udp_sock != DSD_INVALID_SOCKET);
+                                          && opts->m17_udp_sock != DSD_INVALID_SOCKET
+                                          && opts->m17_ip_rx_sock != DSD_INVALID_SOCKET);
+    /* Issue #1023: the M17 sockets came from the M17 UDP backend, and its close releases them, once each. */
+    const dsd_socket_t m17_out = opts->m17_udp_sock;
+    const dsd_socket_t m17_rx = opts->m17_ip_rx_sock;
+    g_m17_closes = 0;
+    g_m17_out_closes = 0;
+    g_m17_rx_closes = 0;
+    g_m17_out = m17_out;
+    g_m17_rx = m17_rx;
+    dsd_m17_udp_hooks_set((dsd_m17_udp_hooks){.close = counting_m17_close});
     dsd_engine_cleanup(opts, state);
+    dsd_m17_udp_hooks_set((dsd_m17_udp_hooks){0});
+    rc |= expect_true("m17-backend-closes-its-sockets",
+                      g_m17_closes == 2 && g_m17_out_closes == 1 && g_m17_rx_closes == 1);
     rc |= expect_true("udp-sockfd-closed", opts->udp_sockfd == DSD_INVALID_SOCKET);
     rc |= expect_true("udp-sockfdA-closed", opts->udp_sockfdA == DSD_INVALID_SOCKET);
     rc |= expect_true("m17-udp-sock-closed", opts->m17_udp_sock == DSD_INVALID_SOCKET);
+    /* Issue #1023: the M17 UDP/IP receiver's own socket, which the engine prepares before the start. */
+    rc |= expect_true("m17-ip-rx-sock-closed", opts->m17_ip_rx_sock == DSD_INVALID_SOCKET);
     free_runtime_quietly(opts, state);
     return rc;
 }

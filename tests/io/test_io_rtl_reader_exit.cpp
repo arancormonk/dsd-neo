@@ -24,10 +24,13 @@
 #include <memory>
 #include <stdint.h>
 #include <string.h>
+#include "dsd-neo/core/safe_api.h"
 #include "rtl_stream_test_support.h"
 
 // LLVM 22+ misclassifies these runtime test oracles as compile-time assertions.
 // NOLINTBEGIN(cert-dcl03-c,misc-static-assert)
+
+struct rtl_device;
 
 namespace {
 
@@ -278,6 +281,112 @@ test_cause_logged_before_report(input_ring_state* ring) {
     assert(dsd_input_failure_generation() == generation + 1U);
 }
 
+/* Issue #1023: a USB start's set-up result (rtl_device_wait_started()). librtlsdr sets its transfers up inside the
+ * reader's rtlsdr_read_async(), and its first callback is the sign they run. */
+struct delayed_event {
+    rtl_device* dev = nullptr;
+    uint32_t after_ms = 0U;
+    int raise_exit = 0; /* raise the exit flag, as a stop does, in place of a callback */
+};
+
+/* After @p after_ms, one librtlsdr callback of mid-scale I/Q, or the exit flag. */
+DSD_THREAD_RETURN_TYPE
+#if DSD_PLATFORM_WIN_NATIVE
+__stdcall
+#endif
+run_delayed_event(void* arg) {
+    auto* event = static_cast<delayed_event*>(arg);
+    dsd_sleep_ms(event->after_ms);
+    if (event->raise_exit) {
+        dsd_exitflag_store(1);
+    } else {
+        unsigned char block[512];
+        DSD_MEMSET(block, 127, sizeof block);
+        rtl_device_test_usb_stream_deliver(event->dev, block, (uint32_t)sizeof block);
+    }
+    DSD_THREAD_RETURN;
+}
+
+/* rtl_device_wait_started() on a streaming USB device while @p event runs: the wait's result and how long it took,
+ * counted from before the event's thread starts, so a slow thread start cannot shorten the time measured. */
+int
+wait_started_during(delayed_event* event, uint64_t* out_ms) {
+    dsd_thread_t thread{};
+    const uint64_t started_ms = dsd_realtime_mono_ms();
+    const int created = dsd_thread_create(&thread, run_delayed_event, event);
+    assert(created == 0);
+    const int waited = rtl_device_wait_started(event->dev);
+    *out_ms = dsd_realtime_mono_ms() - started_ms;
+    dsd_thread_join(thread);
+    return waited;
+}
+
+/* Not ready before the first callback, ready at it, with nothing reported; a reader that fails after that is the
+ * session's runtime outcome, reported as before. */
+void
+test_usb_start_ready_at_first_callback(input_ring_state* ring) {
+    reset_session();
+    const unsigned int generation = dsd_input_failure_generation();
+    rtl_device* dev = rtl_device_test_usb_stream_start(ring);
+    assert(dev != nullptr);
+    delayed_event event;
+    event.dev = dev;
+    event.after_ms = 150U;
+    uint64_t waited_ms = 0U;
+    assert(wait_started_during(&event, &waited_ms) == 0);
+    assert(waited_ms >= 100U);
+    expect_session_untouched(generation, 0);
+    rtl_device_test_usb_stream_return(-1);
+    const uint64_t deadline_ms = dsd_realtime_mono_ms() + 5000U;
+    while (dsd_input_failure_receiver_ended() == 0 && dsd_realtime_mono_ms() < deadline_ms) {
+        dsd_sleep_ms(1);
+    }
+    assert(dsd_input_failure_receiver_ended() == 1);
+    rtl_device_test_usb_stream_stop(dev);
+    reset_session();
+}
+
+/* A reader that returns @p reader_rc before its first callback fails the start. It reports the failure (the receiver's
+ * ending committed as @p receiver_ended says) and raises the exit flag before it settles the start, so the wait, which
+ * answers a raised exit flag as a stop, finds the failure published when it returns. */
+void
+expect_usb_start_failure(input_ring_state* ring, int reader_rc, int receiver_ended) {
+    reset_session();
+    const unsigned int generation = dsd_input_failure_generation();
+    rtl_device* dev = rtl_device_test_usb_stream_start(ring);
+    assert(dev != nullptr);
+    rtl_device_test_usb_stream_return(reader_rc);
+    assert(rtl_device_wait_started(dev) == 1);
+    assert(dsd_input_failure_generation() == generation + 1U);
+    dsd_input_failure failure{};
+    dsd_input_failure_get(&failure);
+    assert(failure.kind == DSD_INPUT_FAILURE_DEVICE && failure.native_code == reader_rc);
+    assert(dsd_exitflag_load() == 1);
+    assert(dsd_input_failure_receiver_ended() == receiver_ended);
+    rtl_device_test_usb_stream_stop(dev);
+    assert(dsd_input_failure_generation() == generation + 1U);
+    reset_session();
+}
+
+/* A stop (the exit flag) while the transfers are pending ends the wait as a stop, with nothing reported. */
+void
+test_usb_start_wait_ends_on_stop(input_ring_state* ring) {
+    reset_session();
+    const unsigned int generation = dsd_input_failure_generation();
+    rtl_device* dev = rtl_device_test_usb_stream_start(ring);
+    assert(dev != nullptr);
+    delayed_event event;
+    event.dev = dev;
+    event.after_ms = 50U;
+    event.raise_exit = 1;
+    uint64_t waited_ms = 0U;
+    assert(wait_started_during(&event, &waited_ms) == 1);
+    assert(waited_ms < 2000U);
+    rtl_device_test_usb_stream_stop(dev);
+    expect_session_untouched(generation, 1);
+    reset_session();
+}
+
 } // namespace
 
 int
@@ -312,6 +421,15 @@ main(void) {
     expect_stop_while_starting(ring.get(), 0, 0);
     expect_stop_while_starting(ring.get(), 1, 1);
     expect_stop_while_starting(ring.get(), 0, 1);
+
+    /* The start's set-up result. */
+    test_usb_start_ready_at_first_callback(ring.get());
+    expect_usb_start_failure(ring.get(), -ENOMEM, 0);
+    expect_usb_start_failure(ring.get(), -1, 1);
+    /* What the reader returns when rtlsdr_read_async() raised a structured exception (MSVC builds): reported at once,
+     * as -ENOMEM is. */
+    expect_usb_start_failure(ring.get(), -EFAULT, 0);
+    test_usb_start_wait_ends_on_stop(ring.get());
 
     reset_session();
     input_ring_destroy(ring.get());

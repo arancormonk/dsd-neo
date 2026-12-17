@@ -130,6 +130,22 @@ typedef struct rtl_stream_start_gate {
  */
 int rtl_stream_start_gated(RtlSdrContext* ctx, const rtl_stream_start_gate* start_gate);
 /**
+ * @brief Wait until the receiver a successful start started finished its set-up (issue #1023). Decoder thread.
+ *
+ * A start returns once its backend was asked to run, and two backends finish setting up on their reader thread: a
+ * SoapySDR receiver sets up and activates its stream there, a USB RTL-SDR's librtlsdr allocates and submits its
+ * transfers there. This waits for that one-shot result; every other backend (rtl_tcp, I/Q replay, Airspy, I/Q streams,
+ * IF audio) is set up when its start returned and is ready at once. Ready means set up, not that samples arrived: a
+ * silent receiver, a connected rtl_tcp server that sends nothing yet or an I/Q stream with no data yet is ready. Later
+ * reader failures, restarts and reconnects are the session's runtime outcomes, not this start's. The wait polls and
+ * ends early when the exit flag is raised, which it answers as a stop whatever the receiver says: a reader whose set-up
+ * fails reports it and raises the flag, so its failure reads as a stop with the report already published.
+ *
+ * @param ctx Stream context a start succeeded on.
+ * @return 1 when the exit flag is raised; else 0 ready, negative when the set-up failed or @p ctx is not started.
+ */
+int rtl_stream_wait_ready(const RtlSdrContext* ctx);
+/**
  * @brief Whether the last stream start failed at its analog channel check, and what it refused.
  *
  * A start checks the analog channel of the options it opens with once the rate chain is final, at the DSP rate the

@@ -46,6 +46,12 @@ class RtlSdrOrchestrator {
     int start(const struct rtl_stream_start_gate* start_gate = nullptr);
 
     /**
+     * @brief Wait until the receiver start() started finished its set-up (rtl_stream_wait_ready()).
+     * @return 0 ready, 1 the exit flag is raised (a stop), <0 the start failed on its reader or nothing started.
+     */
+    int wait_ready() const;
+
+    /**
      * @brief Stop threads and cleanup resources. Safe to call multiple times.
      * @return 0 on success.
      */

@@ -35,6 +35,7 @@
 #include <dsd-neo/runtime/decode_clock.h>
 #include <dsd-neo/runtime/exitflag.h>
 #include <dsd-neo/runtime/input_failure.h>
+#include <dsd-neo/runtime/log.h>
 #include <dsd-neo/runtime/m17_udp_hooks.h>
 #include <dsd-neo/runtime/net_audio_input_hooks.h>
 #include <dsd-neo/runtime/signal_search_hooks.h>
@@ -73,6 +74,20 @@
 
 struct CODEC2;
 
+/* The Codec2 objects a test hands the encoder and the decoders (dsd_state::codec2_3200/1600), which the fakes stand
+   for: a stream encoder session without the selected one is refused, and a decoder without its own plays no voice. The
+   1600 one's frames take 320 samples, as the real one's do; any other takes 160 (codec2_samples_per_frame()). */
+static int g_codec2_3200_token;
+static int g_codec2_1600_token;
+#define TEST_CODEC2_3200 ((struct CODEC2*)&g_codec2_3200_token)
+#define TEST_CODEC2_1600 ((struct CODEC2*)&g_codec2_1600_token)
+
+static void
+give_codec2(dsd_state* state) {
+    state->codec2_3200 = TEST_CODEC2_3200;
+    state->codec2_1600 = TEST_CODEC2_1600;
+}
+
 static dsd_opts g_opts;
 static dsd_state g_state;
 /* Codec2 decodes of received or monitored voice: the playback attempts. Declared in every build so the lifecycle cases
@@ -96,6 +111,12 @@ static unsigned int g_conv_chainback_bits;
 static int g_m17_connect_calls;
 static int g_m17_connect_result;
 static int g_m17_receiver_calls;
+/* What the fake M17 UDP backend opened and closed (issue #1023): a session releases through the hook table's close, so
+   a fake descriptor (17, or 0 from zeroed options) never reaches the system's close. */
+static int g_m17_open_count;
+static int g_m17_close_count;
+static dsd_socket_t g_m17_last_closed;
+static dsd_socket_t g_m17_bind_sock = (dsd_socket_t)17;
 static uint8_t g_conv_first_symbols[8];
 
 enum { TEST_M17_LSF_BITS = M17_LSF_BYTES * 8U };
@@ -161,13 +182,15 @@ codec2_decode(struct CODEC2* codec2_state, short speech[], const unsigned char* 
     }
 }
 
-/* The fake codec2 1600 a test may hand the encoder (dsd_state::codec2_1600): its frames take 320 samples, as the real
-   one's do; any other codec2 state takes 160. */
-static int g_codec2_1600_token;
-#define TEST_CODEC2_1600 ((struct CODEC2*)&g_codec2_1600_token)
+/* A Codec2 object whose frames hold a sample count the stream does not carry. */
+static int g_codec2_odd_token;
+#define TEST_CODEC2_ODD ((struct CODEC2*)&g_codec2_odd_token)
 
 int
 codec2_samples_per_frame(struct CODEC2* codec2_state) {
+    if (codec2_state == TEST_CODEC2_ODD) {
+        return 200;
+    }
     return codec2_state == TEST_CODEC2_1600 ? 320 : 160;
 }
 
@@ -231,7 +254,35 @@ static dsd_socket_t
 fake_m17_bind_success(char* hostname, int portno) {
     (void)hostname;
     (void)portno;
-    return (dsd_socket_t)17;
+    g_m17_open_count++;
+    return g_m17_bind_sock;
+}
+
+/* A connect that opens descriptor 0, a valid one, as the real backend stores its socket. */
+static int
+fake_m17_connect_success(dsd_opts* opts, dsd_state* state) {
+    (void)state;
+    g_m17_connect_calls++;
+    g_m17_open_count++;
+    opts->m17_udp_sock = (dsd_socket_t)0;
+    return 0;
+}
+
+static int
+fake_m17_close(dsd_socket_t sock) {
+    g_m17_close_count++;
+    g_m17_last_closed = sock;
+    return 0;
+}
+
+static void
+reset_m17_socket_fakes(void) {
+    g_m17_connect_calls = 0;
+    g_m17_receiver_calls = 0;
+    g_m17_open_count = 0;
+    g_m17_close_count = 0;
+    g_m17_last_closed = DSD_INVALID_SOCKET;
+    g_m17_bind_sock = (dsd_socket_t)17;
 }
 
 static int
@@ -294,6 +345,7 @@ static short g_voice_history[100U + (160U * 16U)];
 static void
 prepare_voice_output(dsd_opts* opts, dsd_state* state) {
     DSD_MEMSET(g_voice_history, 0, sizeof(g_voice_history));
+    give_codec2(state);
     state->audio_out_buf = g_voice_history;
     state->audio_out_buf_p = g_voice_history + 100;
     opts->audio_gain = 1.0f;
@@ -1199,6 +1251,7 @@ test_stream_voice_replaces_foreign_active_call(void) {
     dsd_state_ext_free_all(state);
     DSD_MEMSET(opts, 0, sizeof(*opts));
     DSD_MEMSET(state, 0, sizeof(*state));
+    give_codec2(state);
     DSD_MEMSET(payload_bits, 0, sizeof(payload_bits));
 
     const dsd_call_observation foreign = {
@@ -1354,6 +1407,47 @@ test_stream_voice_1600_dispatch_routes_single_audio_to_udp(void) {
     err |= expect_int("1600 voice UDP second frame first sample", (int)g_udp_audio_last_first_sample, 1001 + 160);
     reset_audio_fakes();
     dsd_state_ext_free_all(state);
+    return err;
+}
+
+/* Issue #1023: a state with no Codec2 decoder for the stream's rate (its creation failed, or an earlier session's
+   cleanup destroyed it) plays no voice and decodes nothing, RF and IP alike (both go through this dispatch); the frame
+   is still taken. */
+static int
+test_stream_voice_without_a_decoder_plays_nothing(void) {
+    dsd_opts* opts = &g_opts;
+    dsd_state* state = &g_state;
+    static const uint8_t payload_bytes[16] = {0x60U, 0x61U, 0x62U, 0x63U, 0x64U, 0x65U, 0x66U, 0x67U,
+                                              0x70U, 0x71U, 0x72U, 0x73U, 0x74U, 0x75U, 0x76U, 0x77U};
+    uint8_t payload_bits[128];
+    uint8_t processed_bits[128];
+    int err = 0;
+    for (uint8_t dt = 2U; dt <= 3U; dt++) {
+        DSD_MEMSET(opts, 0, sizeof(*opts));
+        DSD_MEMSET(state, 0, sizeof(*state));
+        reset_audio_fakes();
+        install_fake_udp_audio();
+        prepare_voice_output(opts, state);
+        if (dt == 2U) {
+            state->codec2_3200 = NULL;
+        } else {
+            state->codec2_1600 = NULL;
+        }
+        opts->slot1_on = 1;
+        opts->audio_out = 1;
+        opts->audio_out_type = 8;
+        state->m17_str_dt = dt;
+        state->m17_can_en = -1;
+        m17_confirm_note_evidence(NULL, state, M17_EVIDENCE_STRONG);
+        bytes_to_bits(payload_bytes, payload_bits, sizeof(payload_bytes));
+        err |= expect_int("voice with no decoder: the frame dispatches",
+                          m17_dispatch_stream_payload(opts, state, payload_bits, M17_REF_STREAM_FN, processed_bits),
+                          M17_STREAM_CLEAR_DISPATCHED);
+        err |= expect_int("voice with no decoder: nothing decoded", g_codec2_decode_calls, 0);
+        err |= expect_int("voice with no decoder: nothing played", g_udp_audio_calls, 0);
+        reset_audio_fakes();
+        dsd_state_ext_free_all(state);
+    }
     return err;
 }
 
@@ -2322,10 +2416,12 @@ test_encoders_propagate_requested_udp_setup_failure(void) {
     opts.m17_use_ip = 1;
     opts.audio_in_type = AUDIO_IN_PULSE;
     state.m17_rate = 48000;
-    g_m17_connect_calls = 0;
+    give_codec2(&state);
+    reset_m17_socket_fakes();
     g_m17_connect_result = -1;
     dsd_m17_udp_hooks_set((dsd_m17_udp_hooks){
         .connect = fake_m17_connect_failure,
+        .close = fake_m17_close,
     });
 
     int err = 0;
@@ -2339,6 +2435,8 @@ test_encoders_propagate_requested_udp_setup_failure(void) {
     g_m17_connect_result = 9;
     err |= expect_int("stream encoder reports positive UDP setup error", encodeM17STR(&opts, &state), -1);
     err |= expect_int("positive UDP setup error attempted once", g_m17_connect_calls, 3);
+    /* A refused setup owns nothing: no release reaches the backend. */
+    err |= expect_int("refused UDP setups close nothing", g_m17_close_count, 0);
     dsd_m17_udp_hooks_set((dsd_m17_udp_hooks){0});
 
     /* Issue #1024: a Pulse input whose reads give no sample (here no stream at all) feeds silence, but processed no
@@ -2549,6 +2647,7 @@ test_stream_encoder_treats_stdin_eof_as_clean_shutdown(void) {
     opts.audio_in_type = AUDIO_IN_STDIN;
     state.m17_can_en = -1;
     state.m17_rate = 8000;
+    give_codec2(&state);
     exitflag = 0;
 
     int err = 0;
@@ -2637,6 +2736,7 @@ stream_encoder_run_on_stdin(size_t samples, int* processed) {
     opts.input_volume_multiplier = 1;
     state.m17_can_en = -1;
     state.m17_rate = 48000; /* the default rate: a 20 ms block is 960 samples */
+    give_codec2(&state);
     dsd_input_processing_reset();
     exitflag = 0;
     (void)encodeM17STR(&opts, &state);
@@ -2714,8 +2814,10 @@ test_ip_decoder_propagates_udp_backend_failure(void) {
     static dsd_state state;
     DSD_MEMSET(&opts, 0, sizeof(opts));
     DSD_MEMSET(&state, 0, sizeof(state));
+    reset_m17_socket_fakes();
     dsd_m17_udp_hooks_set((dsd_m17_udp_hooks){
         .udp_bind = fake_m17_bind_failure,
+        .close = fake_m17_close,
     });
 
     int err = 0;
@@ -2738,6 +2840,7 @@ test_ip_decoder_propagates_udp_backend_failure(void) {
     dsd_m17_udp_hooks_set((dsd_m17_udp_hooks){
         .udp_bind = fake_m17_bind_success,
         .receiver = fake_m17_receiver_idle_then_shutdown,
+        .close = fake_m17_close,
     });
     err |= expect_int("IP decoder keeps polling after idle receive", processM17IPF(&opts, &state), 0);
     err |= expect_int("IP decoder polls again after idle receive", g_m17_receiver_calls, 2);
@@ -2750,6 +2853,7 @@ test_ip_decoder_propagates_udp_backend_failure(void) {
     dsd_m17_udp_hooks_set((dsd_m17_udp_hooks){
         .udp_bind = fake_m17_bind_success,
         .receiver = fake_m17_receiver_failure,
+        .close = fake_m17_close,
     });
     err |= expect_int("IP decoder reports UDP receive failure", processM17IPF(&opts, &state), -1);
     err |= expect_int("IP decoder stops after receive failure", g_m17_receiver_calls, 1);
@@ -2761,8 +2865,304 @@ test_ip_decoder_propagates_udp_backend_failure(void) {
     err |= expect_int("IP decoder stopped before its first receive", processM17IPF(&opts, &state), 0);
     err |= expect_int("IP decoder stopped first: no input processed", dsd_input_processing_started(), 0);
     exitflag = 0;
+    /* Issue #1023: each of the three binds was closed once, through the backend's close, and the receiver never took
+       the UDP audio output's socket field. */
+    err |= expect_int("IP decoder: binds", g_m17_open_count, 3);
+    err |= expect_int("IP decoder: each bind closed once", g_m17_close_count, 3);
+    err |= expect_int("IP decoder: the bound socket is what closed", g_m17_last_closed == (dsd_socket_t)17, 1);
+    err |= expect_int("IP decoder: its socket is marked closed", opts.m17_ip_rx_sock == DSD_INVALID_SOCKET, 1);
+    err |= expect_int("IP decoder leaves the UDP output's socket field", opts.udp_sockfd == (dsd_socket_t)0, 1);
     dsd_m17_udp_hooks_set((dsd_m17_udp_hooks){0});
     return err;
+}
+
+/* What the stream encoder sent over RF: the symbol capture's bytes (each encodeM17RF() frame writes some). */
+static long
+m17_capture_bytes(FILE* f) {
+    if (f == NULL || fflush(f) != 0 || fseek(f, 0L, SEEK_END) != 0) {
+        return -1L;
+    }
+    return ftell(f);
+}
+
+/* The log the stream encoder's refusals go to (installed once: the tap stays for the process). */
+static char g_m17_log[4096];
+
+static void
+m17_log_tap(dsd_neo_log_level_t level, const char* text, void* ctx) {
+    (void)level;
+    (void)ctx;
+    const size_t used = strlen(g_m17_log);
+    DSD_SNPRINTF(g_m17_log + used, sizeof(g_m17_log) - used, "%s", text);
+}
+
+/* The no-Codec2 stream encoder's warning, as m17_str_prepare() logs it. */
+static const char* const k_no_codec2_warning =
+    "WARNING: this build has no Codec2 encoder: M17 stream frames (-fZ) carry no encoded voice, and receivers may play "
+    "noise\n";
+
+/* How often @p needle occurs in @p text. */
+static int
+count_text(const char* text, const char* needle) {
+    int n = 0;
+    const size_t len = strlen(needle);
+    for (const char* at = strstr(text, needle); at != NULL; at = strstr(at + len, needle)) {
+        n++;
+    }
+    return n;
+}
+
+static void
+m17_log_watch(void) {
+    static int installed;
+    if (!installed) {
+        dsd_neo_log_set_tap(m17_log_tap, NULL);
+        installed = 1;
+    }
+    g_m17_log[0] = '\0';
+}
+
+/* One stream encoder case of test_stream_encoder_refuses_before_sending(). */
+typedef struct {
+    const char* tag;
+    int input_type;
+    int stdin_handle;
+    uint8_t dt;
+    int codec; /* 0 none, 1 both, 2 the odd one as the selected, 3 the 1600 one as the 3200, 4 the 3200 one as the 1600 */
+    const char* logged;
+} refusal;
+
+/* What a case's session did: refused before sending, with its reason, or (the control) ran and sent. */
+static int
+stream_refusal_outcome(const refusal* c, int rc, long sent) {
+    char what[160];
+    int err = 0;
+    if (c->logged != NULL) {
+        DSD_SNPRINTF(what, sizeof what, "%s: refused", c->tag);
+        err |= expect_int(what, rc, -1);
+        DSD_SNPRINTF(what, sizeof what, "%s: no frame sent", c->tag);
+        err |= expect_int(what, sent == 0L, 1);
+        DSD_SNPRINTF(what, sizeof what, "%s: no UDP output opened", c->tag);
+        err |= expect_int(what, g_m17_connect_calls, 0);
+        DSD_SNPRINTF(what, sizeof what, "%s: says why", c->tag);
+        err |= expect_int(what, strstr(g_m17_log, c->logged) != NULL, 1);
+    } else {
+        DSD_SNPRINTF(what, sizeof what, "%s: runs to the input's end", c->tag);
+        err |= expect_int(what, rc, 0);
+        DSD_SNPRINTF(what, sizeof what, "%s: dead air sent", c->tag);
+        err |= expect_int(what, sent > 0L, 1);
+        DSD_SNPRINTF(what, sizeof what, "%s: UDP output opened and closed once", c->tag);
+        err |= expect_int(what, g_m17_connect_calls == 1 && g_m17_close_count == 1, 1);
+        /* Without Codec2 the stream goes out with zero-filled voice payloads, which receivers may play as noise:
+           the session says so, once. A Codec2 build has nothing to warn about. */
+        DSD_SNPRINTF(what, sizeof what, "%s: the no-Codec2 warning", c->tag);
+#ifdef USE_CODEC2
+        err |= expect_int(what, count_text(g_m17_log, k_no_codec2_warning), 0);
+#else
+        err |= expect_int(what, count_text(g_m17_log, k_no_codec2_warning), 1);
+#endif
+    }
+    return err;
+}
+
+/* Issue #1023 (B9): a stream encoder session that cannot run is refused before it sends anything (no dead air, no
+   CONN) and says why: an input it cannot read, stdin with no handle, a missing Codec2 encoder or one whose frame the
+   stream does not carry. The UDP/IP output is opened last, so a refusal opens nothing. */
+static int
+test_stream_encoder_refuses_before_sending_on(dsd_opts* opts, dsd_state* state) {
+    char capture_path[DSD_TEST_PATH_MAX] = {0};
+    char stdin_path[DSD_TEST_PATH_MAX] = {0};
+    int err = 0;
+    const int capture_fd = dsd_test_mkstemp(capture_path, sizeof capture_path, "dsdneo_m17_refuse_rf");
+    if (capture_fd < 0) {
+        return 1;
+    }
+    (void)dsd_close(capture_fd);
+    dsd_m17_udp_hooks_set((dsd_m17_udp_hooks){.connect = fake_m17_connect_success, .close = fake_m17_close});
+
+    const refusal cases[] = {
+        {"symbol file input", AUDIO_IN_SYMBOL_BIN, 0, 2U, 1, "cannot read the input capture.bin"},
+        {"stdin with no handle", AUDIO_IN_STDIN, 0, 2U, 1, "has no STDIN audio handle"},
+#ifndef USE_RADIO
+        {"radio input without radio support", AUDIO_IN_RTL, 0, 2U, 1, "this build has no radio input"},
+#endif
+#ifdef USE_CODEC2
+        {"no Codec2 3200 encoder", AUDIO_IN_STDIN, 1, 2U, 0, "no Codec2 3200 encoder"},
+        {"no Codec2 1600 encoder", AUDIO_IN_STDIN, 1, 3U, 0, "no Codec2 1600 encoder"},
+        {"a Codec2 frame of 200 samples", AUDIO_IN_STDIN, 1, 2U, 2, "takes 200 samples a frame, not 160"},
+        {"a 320-sample Codec2 frame at 3200 bit/s", AUDIO_IN_STDIN, 1, 2U, 3, "takes 320 samples a frame, not 160"},
+        {"a 160-sample Codec2 frame at 1600 bit/s", AUDIO_IN_STDIN, 1, 3U, 4, "takes 160 samples a frame, not 320"},
+#endif
+        /* The control: the same session with everything it needs sends its dead air and opens its UDP output. */
+        {"control", AUDIO_IN_STDIN, 1, 2U, 1, NULL},
+    };
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        const refusal* c = &cases[i];
+        DSD_MEMSET(opts, 0, sizeof(*opts));
+        DSD_MEMSET(state, 0, sizeof(*state));
+        reset_m17_socket_fakes();
+        m17_log_watch();
+        opts->m17_use_ip = 1;
+        opts->audio_in_type = c->input_type;
+        DSD_SNPRINTF(opts->audio_in_dev, sizeof opts->audio_in_dev, "%s", "capture.bin");
+        opts->symbol_out_f = dsd_fopen_private(capture_path, "w+b");
+        state->m17_rate = 8000;
+        state->m17_can_en = -1;
+        state->m17_str_dt = c->dt;
+        if (c->codec != 0) {
+            give_codec2(state);
+        }
+#ifdef USE_CODEC2
+        if (c->codec == 2) {
+            state->codec2_3200 = TEST_CODEC2_ODD;
+        } else if (c->codec == 3) {
+            state->codec2_3200 = TEST_CODEC2_1600;
+        } else if (c->codec == 4) {
+            state->codec2_1600 = TEST_CODEC2_3200;
+        }
+#endif
+        FILE* in = NULL;
+        if (c->stdin_handle) {
+            in = open_m17_stdin_input(stdin_path, sizeof stdin_path, NULL, 0U, &opts->audio_in_stdin);
+        }
+        exitflag = 0;
+        const int rc = encodeM17STR(opts, state);
+        exitflag = 0;
+        const long sent = m17_capture_bytes(opts->symbol_out_f);
+        err |= stream_refusal_outcome(c, rc, sent);
+        char what[160];
+        DSD_SNPRINTF(what, sizeof what, "%s: nothing left open", c->tag);
+        err |= expect_int(what, g_m17_close_count == g_m17_open_count, 1);
+        if (opts->symbol_out_f != NULL) {
+            (void)fclose(opts->symbol_out_f);
+            opts->symbol_out_f = NULL;
+        }
+        dsd_pcm_stream_close(opts->audio_in_stdin);
+        opts->audio_in_stdin = NULL;
+        if (in != NULL) {
+            (void)fclose(in);
+            (void)remove(stdin_path);
+        }
+        dsd_state_ext_free_all(state);
+    }
+    (void)remove(capture_path);
+    dsd_m17_udp_hooks_set((dsd_m17_udp_hooks){0});
+    return err;
+}
+
+/* The case on heap fixtures (dsd_opts and dsd_state are large). */
+static int
+test_stream_encoder_refuses_before_sending(void) {
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(*opts));
+    dsd_state* state = (dsd_state*)calloc(1, sizeof(*state));
+    int rc = 1;
+    if (opts != NULL && state != NULL) {
+        rc = test_stream_encoder_refuses_before_sending_on(opts, state);
+    } else {
+        DSD_FPRINTF(stderr, "FAIL: %s: fixtures\n", "test_stream_encoder_refuses_before_sending");
+    }
+    free(state);
+    free(opts);
+    return rc;
+}
+
+/* Issue #1023: a session releases what it prepared through the backend that opened it, once, descriptor 0 included:
+   a prepared encoder that never runs, encoders run to their end, and repeated IP receivers, one of them refused. */
+static int
+test_m17_sessions_release_what_they_opened_on(dsd_opts* opts, dsd_state* state) {
+    char stdin_path[DSD_TEST_PATH_MAX] = {0};
+    DSD_MEMSET(opts, 0, sizeof(*opts));
+    DSD_MEMSET(state, 0, sizeof(*state));
+    reset_m17_socket_fakes();
+    give_codec2(state);
+    state->m17_rate = 8000;
+    state->m17_can_en = -1;
+    opts->m17_use_ip = 1;
+    opts->audio_in_type = AUDIO_IN_STDIN;
+    opts->udp_sockfd = (dsd_socket_t)5; /* the UDP audio output's socket: no M17 session touches it */
+    dsd_m17_udp_hooks_set((dsd_m17_udp_hooks){
+        .udp_bind = fake_m17_bind_success,
+        .connect = fake_m17_connect_success,
+        .receiver = fake_m17_receiver_failure,
+        .close = fake_m17_close,
+    });
+    int err = 0;
+
+    /* Prepared, then not run (a start that failed after it): the release closes descriptor 0 once. */
+    FILE* in = open_m17_stdin_input(stdin_path, sizeof stdin_path, NULL, 0U, &opts->audio_in_stdin);
+    if (in == NULL) {
+        dsd_m17_udp_hooks_set((dsd_m17_udp_hooks){0});
+        return 1;
+    }
+    m17_tx_prepared tx;
+    err |= expect_int("stream prepared", m17_str_prepare(opts, state, &tx), 0);
+    err |= expect_int("stream prepared: UDP output open", tx.use_ip, 1);
+    err |= expect_int("stream prepared: the 3200 frame", (int)tx.nsam, 160);
+    m17_tx_release(opts, &tx);
+    m17_tx_release(opts, &tx);
+    err |= expect_int("prepared stream released once", g_m17_close_count, 1);
+    err |= expect_int("prepared stream released descriptor 0", g_m17_last_closed == (dsd_socket_t)0, 1);
+    err |= expect_int("prepared stream: socket marked closed", opts->m17_udp_sock == DSD_INVALID_SOCKET, 1);
+
+    /* Run to the input's end. */
+    exitflag = 0;
+    err |= expect_int("stream encoder runs to EOF", encodeM17STR(opts, state), 0);
+    exitflag = 0;
+    err |= expect_int("stream encoder: opened twice in all", g_m17_open_count, 2);
+    err |= expect_int("stream encoder: closed what it opened", g_m17_close_count, 2);
+    err |= expect_int("stream encoder: socket marked closed", opts->m17_udp_sock == DSD_INVALID_SOCKET, 1);
+    dsd_pcm_stream_close(opts->audio_in_stdin);
+    opts->audio_in_stdin = NULL;
+    (void)fclose(in);
+    (void)remove(stdin_path);
+
+    err |= expect_int("packet encoder runs to its end", encodeM17PKT(opts, state), 0);
+    exitflag = 0;
+    err |= expect_int("packet encoder: closed what it opened", g_m17_close_count == g_m17_open_count, 1);
+    err |= expect_int("packet encoder: socket marked closed", opts->m17_udp_sock == DSD_INVALID_SOCKET, 1);
+
+    /* The IP receiver on descriptor 0, twice, then a receive failure, then a refused bind. */
+    reset_m17_socket_fakes();
+    g_m17_bind_sock = (dsd_socket_t)0;
+    exitflag = 1;
+    err |= expect_int("IP receiver stopped at once", processM17IPF(opts, state), 0);
+    err |= expect_int("IP receiver stopped again", processM17IPF(opts, state), 0);
+    exitflag = 0;
+    err |= expect_int("IP receiver receive failure", processM17IPF(opts, state), -1);
+    err |= expect_int("IP receivers: three binds", g_m17_open_count, 3);
+    err |= expect_int("IP receivers: three closes", g_m17_close_count, 3);
+    err |= expect_int("IP receivers: descriptor 0 closed", g_m17_last_closed == (dsd_socket_t)0, 1);
+    dsd_m17_udp_hooks_set((dsd_m17_udp_hooks){.udp_bind = fake_m17_bind_failure, .close = fake_m17_close});
+    err |= expect_int("IP receiver refused bind", processM17IPF(opts, state), -1);
+    err |= expect_int("IP receiver refused bind closes nothing", g_m17_close_count, 3);
+    err |= expect_int("IP receiver: socket marked closed", opts->m17_ip_rx_sock == DSD_INVALID_SOCKET, 1);
+    /* A direct caller's zero-initialized options: descriptor 0 is a valid socket, so a refused bind must leave the
+       field invalid, and the cleanup after it must close nothing (it would close stdin). */
+    opts->m17_ip_rx_sock = (dsd_socket_t)0;
+    err |= expect_int("IP receiver refused bind on zeroed options", m17_ip_receiver_open(opts), -1);
+    err |= expect_int("IP receiver refused bind: field invalid", opts->m17_ip_rx_sock == DSD_INVALID_SOCKET, 1);
+    m17_ip_receiver_close(opts);
+    err |= expect_int("IP receiver refused bind: cleanup closes nothing", g_m17_close_count, 3);
+    err |= expect_int("no session touched the UDP output's socket", opts->udp_sockfd == (dsd_socket_t)5, 1);
+    dsd_state_ext_free_all(state);
+    dsd_m17_udp_hooks_set((dsd_m17_udp_hooks){0});
+    return err;
+}
+
+/* The case on heap fixtures (dsd_opts and dsd_state are large). */
+static int
+test_m17_sessions_release_what_they_opened(void) {
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(*opts));
+    dsd_state* state = (dsd_state*)calloc(1, sizeof(*state));
+    int rc = 1;
+    if (opts != NULL && state != NULL) {
+        rc = test_m17_sessions_release_what_they_opened_on(opts, state);
+    } else {
+        DSD_FPRINTF(stderr, "FAIL: %s: fixtures\n", "test_m17_sessions_release_what_they_opened");
+    }
+    free(state);
+    free(opts);
+    return rc;
 }
 
 static int
@@ -4227,7 +4627,7 @@ mic_prepare(dsd_opts* opts, dsd_state* state, uint8_t dt, int vox) {
     state->m17_can_en = -1;
     state->m17_vox = vox;
     state->m17_str_dt = dt;
-    state->codec2_1600 = dt == 3U ? TEST_CODEC2_1600 : NULL;
+    give_codec2(state);
 }
 
 /* One stream encoder session (encodeM17STR()) over @p script on @p opts / @p state as they stand. */
@@ -4898,6 +5298,7 @@ vox_run(dsd_opts* opts, dsd_state* state, int mode, int vox) {
     state->m17_vox = vox;
     state->m17_rate = 8000;
     state->m17_can_en = -1;
+    give_codec2(state);
     state->rtl_ctx = (struct RtlSdrContext*)&token;
     g_vox_state = state;
     g_vox_reads = 0;
@@ -4917,7 +5318,8 @@ vox_run(dsd_opts* opts, dsd_state* state, int mode, int vox) {
         .read_ex = fake_vox_read_ex,
         .squelch_status = fake_rtl_gate_status,
     });
-    dsd_m17_udp_hooks_set((dsd_m17_udp_hooks){.connect = fake_vox_connect, .blaster = fake_vox_blaster});
+    dsd_m17_udp_hooks_set(
+        (dsd_m17_udp_hooks){.connect = fake_vox_connect, .blaster = fake_vox_blaster, .close = fake_m17_close});
     exitflag = 0;
 #ifdef DSD_NEO_TEST_AUDIO_WRAP
     g_audio_event_count = 0;
@@ -5422,6 +5824,7 @@ test_signed_rf_stream_verifies_across_lich_rebuilds(void) {
     DSD_MEMSET(opts, 0, sizeof(*opts));
     DSD_MEMSET(state, 0, sizeof(*state));
     opts->aggressive_framesync = 1;
+    give_codec2(state);
     state->m17_can_en = -1;
     DSD_MEMCPY(state->m17_signature_public_key, M17_REF_SIGNATURE_PUBLIC_KEY, sizeof(M17_REF_SIGNATURE_PUBLIC_KEY));
     state->m17_signature_public_key_loaded = 1U;
@@ -5617,14 +6020,21 @@ test_ip_late_copy_after_eot_is_inert(void) {
     DSD_MEMSET(opts, 0, sizeof(*opts));
     DSD_MEMSET(state, 0, sizeof(*state));
     opts->aggressive_framesync = 1;
+    give_codec2(state); /* a decoder, so "plays nothing" below can fail */
     state->m17_can_en = -1;
     build_checked_lsf(lsf_bits, lsf_packed, m17_compose_frame_info(1U, 2U, 0U, 0U, 3U, 0U, 0U), NULL);
     DSD_MEMSET(payload, 0x3C, sizeof(payload));
 
     const uint16_t sid = 0x2345U;
+    const int decodes_before_stream = g_codec2_decode_calls;
     for (uint16_t fn = 0U; fn < 4U; fn++) {
         send_ip_stream_frame(opts, state, lsf_bits, sid, fn, (uint8_t)(fn == 3U), payload, 0);
     }
+#ifdef USE_CODEC2
+    err |= expect_int("the stream's own frames play", g_codec2_decode_calls > decodes_before_stream, 1);
+#else
+    (void)decodes_before_stream;
+#endif
     dsd_call_snapshot call;
     err |= expect_int("unsigned IP stream had a call", get_m17_call(state, &call), 1);
     err |= expect_int("its EOT ended the call", call.phase == DSD_CALL_PHASE_ACTIVE, 0);
@@ -5655,6 +6065,7 @@ ip_test_state(dsd_opts* opts, dsd_state* state) {
     DSD_MEMSET(opts, 0, sizeof(*opts));
     DSD_MEMSET(state, 0, sizeof(*state));
     opts->aggressive_framesync = 1;
+    give_codec2(state);
     state->m17_can_en = -1;
     DSD_MEMCPY(state->m17_signature_public_key, M17_REF_SIGNATURE_PUBLIC_KEY, sizeof(M17_REF_SIGNATURE_PUBLIC_KEY));
     state->m17_signature_public_key_loaded = 1U;
@@ -8071,6 +8482,7 @@ main(void) {
     err |= test_stream_voice_3200_dispatch_routes_pair_audio_to_udp();
     err |= test_stream_voice_1600_dispatch_routes_single_audio_to_udp();
     err |= test_stream_voice_audio_gate_suppresses_udp_when_slot_disabled();
+    err |= test_stream_voice_without_a_decoder_plays_nothing();
     err |= test_stream_voice_audio_honors_mute_on_every_output();
     err |= test_stream_voice_audio_stamps_what_it_plays();
     err |= test_stream_voice_audio_stamps_nothing_no_output_takes();
@@ -8104,6 +8516,8 @@ main(void) {
     err |= test_stream_encoder_reads_stdin_samples();
     err |= test_stream_encoder_drops_audio_queued_before_a_rigctl_retune();
     err |= test_ip_decoder_propagates_udp_backend_failure();
+    err |= test_stream_encoder_refuses_before_sending();
+    err |= test_m17_sessions_release_what_they_opened();
     err |= test_stream_encoder_processes_input_from_its_first_block();
 
     if (err == 0) {

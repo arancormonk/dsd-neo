@@ -107,6 +107,7 @@
 #include <dsd-neo/runtime/input_failure.h>
 #include <dsd-neo/runtime/input_spec.h>
 #include <dsd-neo/runtime/log.h>
+#include <dsd-neo/runtime/m17_udp_hooks.h>
 #include <dsd-neo/runtime/rdio_export.h>
 #include <dsd-neo/runtime/rigctl_passband.h>
 #include <dsd-neo/runtime/rtl_stream_metrics_hooks.h>
@@ -4572,6 +4573,17 @@ live_scanner_apply_audio_gain(dsd_opts* opts) {
 #ifdef USE_RADIO
 /* The engine's own stream open. A replay centre an earlier run left (an embedding host's reused options) is not this
    stream's: it starts with none, which the first replay read sets (issue #575). */
+/* A radio stream that did not start, or whose start a stop overtook: released, the run's radio unstarted. */
+static void
+live_scanner_release_rtl(dsd_opts* opts, dsd_state* state) {
+    rtl_stream_destroy(state->rtl_ctx);
+    state->rtl_ctx = NULL;
+    opts->rtl_started = 0;
+    opts->rtl_needs_restart = 0;
+}
+
+/* Open and start the radio stream of an RTL input: 0 started and ready, 1 a stop came while its receiver set up (the
+   stream is released and the run unwinds as a stop), -1 it failed. */
 static int
 live_scanner_start_rtl_if_needed(dsd_opts* opts, dsd_state* state) {
     if (opts->audio_in_type == AUDIO_IN_RTL) {
@@ -4593,13 +4605,20 @@ live_scanner_start_rtl_if_needed(dsd_opts* opts, dsd_state* state) {
         DSD_MEMSET(&start_gate, 0, sizeof start_gate);
         start_gate.resolved = dsd_engine_receiver_gate_resolve_start(opts, state, &start_gate.gate, &start_gate.digital,
                                                                      &start_gate.session);
-        if (state->rtl_ctx && rtl_stream_start_gated(state->rtl_ctx, &start_gate) < 0) {
-            LOG_ERROR("Failed to open radio stream.\n");
-            rtl_stream_destroy(state->rtl_ctx);
-            state->rtl_ctx = NULL;
-            opts->rtl_started = 0;
-            opts->rtl_needs_restart = 0;
-            return -1;
+        /* A SoapySDR or USB receiver finishes its set-up on its reader thread: the session starts (the frontends' hook,
+           the outputs) only once it is ready (issue #1023). A set-up that fails fails this start; a stop while it is
+           pending, or a failure that raised the exit flag (it reports itself first), unwinds the run as a stop, whose
+           exit status follows the input failure (engine_input_failure_fails_run()). */
+        const int ready =
+            state->rtl_ctx
+                ? (rtl_stream_start_gated(state->rtl_ctx, &start_gate) < 0 ? -1 : rtl_stream_wait_ready(state->rtl_ctx))
+                : 0;
+        if (ready != 0) {
+            if (ready < 0) {
+                LOG_ERROR("Failed to open radio stream.\n");
+            }
+            live_scanner_release_rtl(opts, state);
+            return ready < 0 ? -1 : 1;
         }
         opts->rtl_started = 1;
         opts->rtl_needs_restart = 0;
@@ -5386,8 +5405,10 @@ liveScanner(dsd_opts* opts, dsd_state* state, const dsd_engine_lifecycle_hooks* 
     }
     (void)live_scanner_apply_audio_gain(opts);
 #ifdef USE_RADIO
-    if (live_scanner_start_rtl_if_needed(opts, state) != 0) {
-        return -1;
+    const int rtl = live_scanner_start_rtl_if_needed(opts, state);
+    if (rtl != 0) {
+        /* A stop while the receiver set up: nothing of the session starts. */
+        return rtl < 0 ? -1 : 0;
     }
 #endif
     if (live_scanner_open_audio_if_needed(opts, state) != 0) {
@@ -5505,9 +5526,15 @@ dsd_engine_cleanup_close_net(dsd_opts* opts) {
         dsd_socket_close(opts->udp_sockfdA);
         opts->udp_sockfdA = DSD_INVALID_SOCKET;
     }
+    /* The M17 sockets come from the M17 UDP backend (m17_str_prepare(), m17_pkt_prepare(), m17_ip_receiver_open()),
+       so its close hook releases them, as the sessions' own release does. */
     if (opts->m17_udp_sock != DSD_INVALID_SOCKET) {
-        dsd_socket_close(opts->m17_udp_sock);
+        (void)dsd_m17_udp_hook_close(opts->m17_udp_sock);
         opts->m17_udp_sock = DSD_INVALID_SOCKET;
+    }
+    if (opts->m17_ip_rx_sock != DSD_INVALID_SOCKET) {
+        (void)dsd_m17_udp_hook_close(opts->m17_ip_rx_sock);
+        opts->m17_ip_rx_sock = DSD_INVALID_SOCKET;
     }
     if (opts->udp_in_ctx) {
         udp_input_stop(opts);
@@ -5772,16 +5799,21 @@ dsd_engine_run_mode_m17_str(dsd_opts* opts, dsd_state* state, const dsd_engine_l
        the raw stream, which runs at the analog sink rate. */
     opts->pulse_digi_rate_out = 8000;
 
+    /* Everything that can refuse the session comes before the start (the input it reads, its Codec2 encoder, the M17
+       UDP/IP output): a refused one starts no frontend and sends nothing. The output socket stays in
+       opts->m17_udp_sock, which the cleanup closes (dsd_engine_cleanup_close_net()). */
+    m17_tx_prepared tx;
+    if (m17_str_prepare(opts, state, &tx) != 0) {
+        return -1;
+    }
     if (opts->audio_in_type == AUDIO_IN_PULSE && openAudioInput(opts) != 0) {
         return -1;
     }
 #ifdef USE_RADIO
-    if (live_scanner_start_rtl_if_needed(opts, state) != 0) {
-        return -1;
-    }
-#else
-    if (opts->audio_in_type == AUDIO_IN_RTL) {
-        return -1;
+    const int rtl = live_scanner_start_rtl_if_needed(opts, state);
+    if (rtl != 0) {
+        /* A stop while the receiver set up: no output, no start hook, no dead air. */
+        return rtl < 0 ? -1 : 0;
     }
 #endif
     if (dsd_engine_run_open_audio_output_if_needed(opts, state) != 0) {
@@ -5790,7 +5822,11 @@ dsd_engine_run_mode_m17_str(dsd_opts* opts, dsd_state* state, const dsd_engine_l
     if (dsd_engine_lifecycle_start_if_needed(opts, state, hooks, lifecycle_started) != 0) {
         return -1;
     }
-    return encodeM17STR(opts, state);
+    /* A Stop during the start sends nothing: no dead air, no CONN. */
+    if (dsd_exitflag_load()) {
+        return 0;
+    }
+    return m17_str_run(opts, state, &tx);
 }
 
 static int
@@ -5804,9 +5840,11 @@ dsd_engine_run_mode_m17_brt(dsd_opts* opts, dsd_state* state, const dsd_engine_l
     if (dsd_engine_lifecycle_start_if_needed(opts, state, hooks, lifecycle_started) != 0) {
         return -1;
     }
-    if (!dsd_exitflag_load()) {
-        dsd_input_processing_note_started(); /* the BERT signal needs no input: it runs from here (issue #1024) */
+    /* A Stop during the start sends nothing: no dead air, no preamble. */
+    if (dsd_exitflag_load()) {
+        return 0;
     }
+    dsd_input_processing_note_started(); /* the BERT signal needs no input: it runs from here (issue #1024) */
     encodeM17BRT(opts, state);
     return 0;
 }
@@ -5816,26 +5854,43 @@ dsd_engine_run_mode_m17_pkt(dsd_opts* opts, dsd_state* state, const dsd_engine_l
                             dsd_engine_run_started* lifecycle_started) {
     opts->use_cosine_filter = 1;
     opts->pulse_digi_rate_out = 48000;
+    /* The M17 UDP/IP output before the start; the cleanup closes it (dsd_engine_cleanup_close_net()). */
+    m17_tx_prepared tx;
+    if (m17_pkt_prepare(opts, state, &tx) != 0) {
+        return -1;
+    }
     if (dsd_engine_run_open_audio_output_if_needed(opts, state) != 0) {
         return -1;
     }
     if (dsd_engine_lifecycle_start_if_needed(opts, state, hooks, lifecycle_started) != 0) {
         return -1;
     }
-    return encodeM17PKT(opts, state);
+    /* A Stop during the start sends nothing: no dead air, no packet. */
+    if (dsd_exitflag_load()) {
+        return 0;
+    }
+    return m17_pkt_run(opts, state, &tx);
 }
 
 static int
 dsd_engine_run_mode_m17_decoder_ip(dsd_opts* opts, dsd_state* state, const dsd_engine_lifecycle_hooks* hooks,
                                    dsd_engine_run_started* lifecycle_started) {
     opts->pulse_digi_rate_out = 8000;
+    /* The receiver's socket (bound, with its receive timeout) before the start; it stays in opts->m17_ip_rx_sock, which
+       the cleanup closes (dsd_engine_cleanup_close_net()). */
+    if (m17_ip_receiver_open(opts) != 0) {
+        return -1;
+    }
     if (dsd_engine_run_open_audio_output_if_needed(opts, state) != 0) {
         return -1;
     }
     if (dsd_engine_lifecycle_start_if_needed(opts, state, hooks, lifecycle_started) != 0) {
         return -1;
     }
-    return processM17IPF(opts, state);
+    if (dsd_exitflag_load()) {
+        return 0;
+    }
+    return m17_ip_receiver_run(opts, state);
 }
 
 /* A run that decodes no frames (dsd_engine_run_decodes_frames() is 0): MBE playback, an M17 encoder or the M17 UDP/IP
@@ -5994,7 +6049,9 @@ engine_run_session(dsd_opts* opts, dsd_state* state, const dsd_engine_lifecycle_
     int rc = 0;
     int early_exit = 0;
     dsd_engine_run_started lifecycle_started = {0, 0};
-    dsd_exitflag_store(0);
+    /* The reset raises the flag again for a stop the host latched before it (issue #1023), ordered against the host's
+       stop (shutdown.h), so no setup (a radio receiver's start wait) outlives that stop. */
+    (void)dsd_exitflag_reset_for_run();
     /* This thread decodes the run: its accepted retunes drop the received identity's access code at once. */
     dsd_engine_set_decoder_thread(1);
     /* A run boundary, before the P25 watchdog starts: its tunes read the decision this state publishes, not one an

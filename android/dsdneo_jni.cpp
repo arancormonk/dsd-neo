@@ -91,8 +91,10 @@ std::atomic<bool> g_initialized{false};
  * A stop landing in between would raise the flag only for the engine to clear it,
  * and the session would then decode with no way left to stop it. The latch is
  * cleared in nativeConfigure -- while the service is still STARTING and rejecting
- * stops, so nothing can be dropped -- and re-asserted from the lifecycle start
- * hook, which runs after the engine's reset and before the decode loop. */
+ * stops, so nothing can be dropped. Every stop also latches the runtime's host stop
+ * (dsd_host_stop_latch(), which raises the flag, cleared with this one), which the
+ * engine's reset raises again in order with it, before the run's setup and its radio
+ * receiver's start wait (issue #1023); the lifecycle start hook re-asserts this one too. */
 std::atomic<bool> g_stop_requested{false};
 /* Set when the app's teardown asks the engine to stop (dsd_android::request_teardown_stop(), issue #979), also when no
  * engine exists yet, and never cleared: the process is on its way out. nativeRun reads it under g_lock where it admits
@@ -454,9 +456,10 @@ build_argv_converting(JNIEnv* env, jobjectArray args, cli_argv* out) {
  * @brief Re-asserts a stop that was requested before the decode loop started.
  *
  * The engine calls this after its own shutdown-flag reset and immediately before
- * live processing begins, which is the only point at which a stop latched during
- * startup can still be honoured. Returning 0 lets the run proceed and unwind
- * through the normal stop path rather than reporting a failed start.
+ * live processing begins. A stop latched before the reset was raised again already
+ * (dsd_host_stop_latch()); this keeps the session from being marked initialized
+ * and raises the flag for a stop latched since. Returning 0 lets the run proceed and
+ * unwind through the normal stop path rather than reporting a failed start.
  */
 int
 engine_lifecycle_start(dsd_opts* opts, dsd_state* state, void* context) {
@@ -504,9 +507,9 @@ resolve_stop_cause(const StopCauseSource& source) {
  * the user config and every CSV and key file the arguments name from storage.
  * The input itself, an rtl_tcp connect included, opens later in nativeRun,
  * outside g_lock. A stop has to land at once, not behind that file I/O, and there
- * is nothing to protect: dsd_request_shutdown() ignores both arguments and only
- * raises the process exit flag, so the guard below is purely "has the engine
- * been initialized".
+ * is nothing to protect: dsd_host_stop_latch() only latches the stop and raises
+ * the process exit flag, so the guard below is purely "has the engine been
+ * initialized".
  */
 jint
 request_stop(bool user_requested, const StopCauseSource& source) {
@@ -527,19 +530,20 @@ request_stop(bool user_requested, const StopCauseSource& source) {
     {
         std::lock_guard<std::mutex> status_guard(g_lifecycle_lock);
         dsd_android::note_stop_cause(g_run_status, cause);
+        g_stop_requested.store(true);
+        /* #718 D4: the user's Stop does not wait for the rdio upload backlog. Device detach, lifecycle teardowns and a
+         * roaming switch (#786) pass false and drain, so a normal end still uploads its last calls. A user Stop that
+         * follows a drain already under way is a stop of its own and abandons what is left: the upgrade is this call
+         * (and note_stop_cause() names the user over a switch). Takes no lock. Published before the exit flag rises
+         * below, so the final call the decoder closes on seeing it is not uploaded either. */
+        if (user_requested) {
+            dsd_rdio_upload_cancel();
+        }
         /* Latched as well as raised: a stop arriving before the engine loop starts would
          * otherwise be lost to the engine's own shutdown-flag reset. See g_stop_requested.
          * Under the lock with the cause, so nativeConfigure's reset keeps or drops both. */
-        g_stop_requested.store(true);
+        dsd_host_stop_latch();
     }
-    /* #718 D4: the user's Stop does not wait for the rdio upload backlog. Device detach, lifecycle teardowns and a
-     * roaming switch (#786) pass false and drain, so a normal end still uploads its last calls. A user Stop that
-     * follows a drain already under way is a stop of its own and abandons what is left: the upgrade is this call
-     * (and note_stop_cause() names the user over a switch). Takes no lock. */
-    if (user_requested) {
-        dsd_rdio_upload_cancel();
-    }
-    dsd_request_shutdown(nullptr, nullptr);
     return kStatusOk;
 }
 
@@ -696,6 +700,7 @@ Java_io_github_arancormonk_dsdneo_DsdNative_nativeConfigure(JNIEnv* env, jclass 
          * lock nativeStop latches and raises its flag under (#647). */
         dsd_exitflag_store(0);
         g_stop_requested.store(false);
+        dsd_host_stop_clear();
         /* #718 D4: a user Stop that landed after the last run's upload shutdown must not abandon this run's uploads. */
         dsd_rdio_upload_cancel_reset();
         /* The last run's committed receiver ending stays latched until the bootstrap clears it; cleared here with
