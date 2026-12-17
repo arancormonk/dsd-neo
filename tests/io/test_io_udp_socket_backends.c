@@ -15,6 +15,7 @@
 #include <dsd-neo/runtime/decode_clock.h>
 #include <dsd-neo/runtime/log.h>
 #include <errno.h>
+#include <stdarg.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -69,14 +70,23 @@ static size_t g_recvfrom_payload_len;
 static int g_log_warn_count;
 static int g_log_info_count;
 static uint64_t g_now_ms = 1000U;
+/* The start failures are logged as errors, so the terminal UI keeps them while it hides stderr (issue #1023): how
+   many, and the last one's text. */
+static int g_log_error_count;
+static char g_last_error[256];
 
 void
 dsd_neo_log_write(dsd_neo_log_level_t level, const char* format, ...) {
-    (void)format;
     if (level == LOG_LEVEL_WARN) {
         g_log_warn_count++;
     } else if (level == LOG_LEVEL_INFO) {
         g_log_info_count++;
+    } else if (level == LOG_LEVEL_ERROR) {
+        g_log_error_count++;
+        va_list args;
+        va_start(args, format);
+        DSD_VSNPRINTF(g_last_error, sizeof g_last_error, format, args);
+        va_end(args);
     }
 }
 
@@ -87,6 +97,8 @@ dsd_realtime_mono_ms(void) {
 
 static void
 reset_stubs(void) {
+    g_log_error_count = 0;
+    g_last_error[0] = '\0';
     g_create_result = 11;
     g_create_next = DSD_INVALID_SOCKET;
     g_create_fail_at = 0;
@@ -484,6 +496,7 @@ test_m17_connect_failures(void) {
     g_create_result = DSD_INVALID_SOCKET;
     assert(udp_socket_connectM17(&opts, &state) == -1);
     assert(g_setsockopt_count == 0);
+    assert(g_log_error_count == 1 && strcmp(g_last_error, " UDP Socket Error\n") == 0);
 
     reset_stubs();
     g_setsockopt_result = 9;
@@ -491,6 +504,7 @@ test_m17_connect_failures(void) {
     assert(g_resolve_count == 0);
     assert(g_close_count == 1);
     assert(opts.m17_udp_sock == DSD_INVALID_SOCKET);
+    assert(g_log_error_count == 1 && strcmp(g_last_error, " UDP Broadcast Set Error 9\n") == 0);
 
     reset_stubs();
     init_opts(&opts);
@@ -499,6 +513,7 @@ test_m17_connect_failures(void) {
     assert(g_resolve_count == 1);
     assert(g_close_count == 1);
     assert(opts.m17_udp_sock == DSD_INVALID_SOCKET);
+    assert(g_log_error_count == 1 && strstr(g_last_error, " UDP address resolve error for ") == g_last_error);
     return 0;
 }
 
@@ -515,6 +530,7 @@ test_udp_bind_paths(void) {
     assert(g_resolve_count == 0);
     assert(g_bind_count == 0);
     assert(g_close_count == 0);
+    assert(g_log_error_count == 2 && strstr(g_last_error, "ERROR opening UDP socket: ") == g_last_error);
 
     reset_stubs();
     g_resolve_result = -1;
@@ -524,6 +540,7 @@ test_udp_bind_paths(void) {
     assert(g_last_resolve_port == 17002);
     assert(g_bind_count == 0);
     assert(g_close_count == 1);
+    assert(g_log_error_count == 1 && strcmp(g_last_error, "ERROR resolving UDP bind address 127.0.0.1\n") == 0);
 
     reset_stubs();
     g_bind_result = -1;
@@ -533,6 +550,7 @@ test_udp_bind_paths(void) {
     assert(g_bind_count == 1);
     assert(g_close_count == 1);
     assert(g_recv_timeout_count == 0);
+    assert(g_log_error_count == 1 && strstr(g_last_error, "ERROR on binding UDP Port: ") == g_last_error);
 
     reset_stubs();
     assert(UDPBind(any, 17004) == 11);
@@ -557,6 +575,7 @@ test_udp_bind_paths(void) {
     assert(UDPBind(any, -1) == DSD_INVALID_SOCKET);
     assert(g_create_count == 0);
     assert(g_bind_count == 0);
+    assert(g_log_error_count == 2 && strcmp(g_last_error, "ERROR invalid UDP port -1\n") == 0);
     return 0;
 }
 

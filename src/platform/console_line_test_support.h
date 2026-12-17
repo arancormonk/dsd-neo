@@ -36,6 +36,12 @@ void dsd_console_test_set_state(dsd_console_line_state state);
 /** @brief The line state now. */
 dsd_console_line_state dsd_console_test_state(void);
 
+/** @brief Whether stderr is hidden (dsd_console_hide() succeeded and no dsd_console_show() since). */
+int dsd_console_test_hidden(void);
+
+/** @brief Stop hiding and forget what was kept, writing nothing: a test's clean start. */
+void dsd_console_test_reset_hidden(void);
+
 #ifdef __cplusplus
 }
 #endif

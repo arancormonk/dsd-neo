@@ -14,6 +14,7 @@
 #include <dsd-neo/runtime/log.h>
 #include <dsd-neo/runtime/unicode.h>
 #include <dsd-neo/ui/ncurses.h>
+#include <errno.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
@@ -49,7 +50,9 @@ enum { kTermProbes = 0 };
 enum { kTermProbes = 1 };
 #endif
 static int g_setupterm_calls;
-static int g_setupterm_err = 1; /* 1: known; 0: no terminfo entry; -1: no database or no TERM */
+static int g_setupterm_err = 1; /* 1: known; 0: no entry, or a generic one; -1: no database or no TERM */
+/* A hard-copy terminal: ERR with err 1, and its description left installed, as ncurses does. */
+static int g_setupterm_hardcopy;
 static int g_del_curterm_calls;
 
 /* newterm() as dsd_terminal_open() calls it, and the screen's lifetime: set_term() to it, delscreen() of it. */
@@ -69,13 +72,23 @@ static int g_isatty_result;
 static int g_dup_result = 10;
 static int g_devnull_open_ok = 1;
 static int g_fileno_stderr = 2;
+static int g_fileno_stdout = 1;
+/* Whether stdout is a terminal: when it is not, ncurses sets the terminal's modes through stderr. */
+static int g_stdout_isatty = 1;
+/* endwin() calls made before each dsd_dup2(): the restore must come before endwin(), which puts the modes back through
+   stderr when stdout is redirected. */
+static int g_endwin_at_dup2[8];
+/* An error written when endwin() runs, or NULL. */
+static const char* g_error_at_endwin;
+static int g_dup2_fail_count = 1;
+static int g_dup2_fail_errno = EIO;
 static int g_fileno_devnull = 99;
 static FILE* g_devnull_file;
 static int g_isatty_calls;
 static int g_dup_calls;
 static int g_dup2_calls;
-static int g_dup2_old[4];
-static int g_dup2_new[4];
+static int g_dup2_old[8];
+static int g_dup2_new[8];
 /* The dsd_dup2() call (0-based) that fails, or -1. It runs under the console lock (dsd_console_redirect()), so it
    must not read the line state. */
 static int g_dup2_fail_call = -1;
@@ -99,7 +112,8 @@ dsd_neo_log_write(dsd_neo_log_level_t level, const char* format, ...) {
     va_end(args);
 
     if (level == LOG_LEVEL_ERROR) {
-        assert(strstr(message, "Cannot open the terminal") != NULL);
+        assert(strstr(message, "Cannot open the terminal UI: ") != NULL);
+        assert(strstr(message, "--frontend none\n") != NULL);
         DSD_SNPRINTF(g_last_open_error, sizeof g_last_open_error, "%s", message);
         g_open_errors++;
         return;
@@ -114,6 +128,42 @@ dsd_neo_log_write(dsd_neo_log_level_t level, const char* format, ...) {
     g_payload_warnings++;
 }
 
+/* What the console wrote through its test writer (the errors kept while stderr was hidden, shown at the close; issue
+   #1023), and how far the curses teardown had got when the first of it was written. */
+static char g_shown[1024];
+static size_t g_shown_len;
+static int g_endwin_at_show = -1;
+static int g_delscreen_at_show = -1;
+
+static size_t
+record_shown(const char* bytes, size_t len, void* ctx) {
+    (void)ctx;
+    if (g_shown_len == 0U) {
+        g_endwin_at_show = g_endwin_calls;
+        g_delscreen_at_show = g_delscreen_calls;
+    }
+    assert(len < sizeof g_shown - g_shown_len);
+    DSD_MEMCPY(g_shown + g_shown_len, bytes, len);
+    g_shown_len += len;
+    g_shown[g_shown_len] = '\0';
+    return len;
+}
+
+/* Forget what the writer saw so far. */
+static void
+clear_shown(void) {
+    g_shown_len = 0U;
+    g_shown[0] = '\0';
+    g_endwin_at_show = -1;
+    g_delscreen_at_show = -1;
+}
+
+/* An error written while the terminal runs, as LOG_ERROR() writes it. */
+static void
+write_error(const char* text) {
+    assert(dsd_console_write_error(DSD_CONSOLE_DIAGNOSTIC, text, strlen(text)) == (int)strlen(text));
+}
+
 int
 setupterm(const char* term, int filedes, int* errret) {
     assert(term == NULL);
@@ -126,7 +176,7 @@ setupterm(const char* term, int filedes, int* errret) {
         return ERR;
     }
     cur_term = &g_terminal_storage;
-    return OK;
+    return g_setupterm_hardcopy ? ERR : OK;
 }
 
 int
@@ -144,7 +194,7 @@ newterm(const char* type, FILE* outfd, FILE* infd) {
     assert(type == NULL);
     /* Only after the probe found the terminal known, and released what it loaded. */
     assert(cur_term == NULL);
-    assert(kTermProbes == 0 || (g_setupterm_calls > 0 && g_setupterm_err == 1));
+    assert(kTermProbes == 0 || (g_setupterm_calls > 0 && g_setupterm_err == 1 && !g_setupterm_hardcopy));
     assert(outfd == stdout);
     assert(infd == stdin);
     g_newterm_calls++;
@@ -172,9 +222,23 @@ def_prog_mode(void) {
     return 0;
 }
 
+/* Calls that draw on the terminal (curs_set() already enters an xterm's alternate screen) made while stderr was not
+   hidden: an error logged then would land on the alternate screen (issue #1023). */
+static int g_draws_with_stderr_shown;
+static int g_draws;
+
+static void
+note_draw(void) {
+    g_draws++;
+    if (!dsd_console_test_hidden()) {
+        g_draws_with_stderr_shown++;
+    }
+}
+
 int
 curs_set(int visibility) {
     (void)visibility;
+    note_draw();
     return 0;
 }
 
@@ -185,6 +249,7 @@ timeout(int delay) {
 
 int
 start_color(void) {
+    note_draw();
     return 0;
 }
 
@@ -225,17 +290,27 @@ init_pair(short pair, short fg, short bg) {
 
 int
 noecho(void) {
+    note_draw();
     return 0;
 }
 
 int
 cbreak(void) {
+    note_draw();
     return 0;
 }
 
 int
 endwin(void) {
     g_endwin_calls++;
+    /* Another thread's error logged as the screen ends (issue #1023): it must be kept or reach stderr, never lost. */
+    if (g_error_at_endwin != NULL) {
+        const int hidden = dsd_console_test_hidden();
+        write_error(g_error_at_endwin);
+        if (hidden) {
+            clear_shown(); /* what the null device received */
+        }
+    }
     return 0;
 }
 
@@ -268,6 +343,9 @@ dsd_fileno(FILE* fp) {
     if (fp == stderr) {
         return g_fileno_stderr;
     }
+    if (fp == stdout) {
+        return g_fileno_stdout;
+    }
     if (fp == g_devnull_file) {
         return g_fileno_devnull;
     }
@@ -276,6 +354,9 @@ dsd_fileno(FILE* fp) {
 
 int
 dsd_isatty(int fd) {
+    if (fd == g_fileno_stdout) {
+        return g_stdout_isatty;
+    }
     g_isatty_calls++;
     assert(fd == g_fileno_stderr);
     return g_isatty_result;
@@ -290,12 +371,19 @@ dsd_dup(int oldfd) {
 
 int
 dsd_dup2(int oldfd, int newfd) {
-    assert(g_dup2_calls < 4);
+    assert(g_dup2_calls < 8);
+    g_endwin_at_dup2[g_dup2_calls] = g_endwin_calls;
     g_dup2_old[g_dup2_calls] = oldfd;
     g_dup2_new[g_dup2_calls] = newfd;
-    const int fail = g_dup2_calls == g_dup2_fail_call;
+    /* g_dup2_fail_count calls from g_dup2_fail_call on fail, with g_dup2_fail_errno. */
+    const int fail = g_dup2_fail_call >= 0 && g_dup2_calls >= g_dup2_fail_call
+                     && g_dup2_calls < g_dup2_fail_call + g_dup2_fail_count;
     g_dup2_calls++;
-    return fail ? -1 : newfd;
+    if (fail) {
+        errno = g_dup2_fail_errno;
+        return -1;
+    }
+    return newfd;
 }
 
 int
@@ -344,6 +432,9 @@ reset_stubs(void) {
     g_dup_calls = 0;
     g_dup2_calls = 0;
     g_dup2_fail_call = -1;
+    g_dup2_fail_count = 1;
+    g_dup2_fail_errno = EIO;
+    g_error_at_endwin = NULL;
     DSD_MEMSET(g_dup2_old, 0, sizeof(g_dup2_old));
     DSD_MEMSET(g_dup2_new, 0, sizeof(g_dup2_new));
     g_close_calls = 0;
@@ -357,9 +448,19 @@ reset_stubs(void) {
     g_last_open_error[0] = '\0';
     g_setupterm_calls = 0;
     g_setupterm_err = 1;
+    g_setupterm_hardcopy = 0;
     g_del_curterm_calls = 0;
     cur_term = NULL;
+    dsd_console_test_reset_hidden();
+    dsd_console_test_set_writer(record_shown, NULL);
+    g_draws = 0;
+    g_draws_with_stderr_shown = 0;
+    g_stdout_isatty = 1;
+    DSD_MEMSET(g_endwin_at_dup2, 0, sizeof(g_endwin_at_dup2));
+    clear_shown();
 }
+
+static const char k_hidden_header[] = "NOTICE: Messages written while the terminal UI hid the console:\n";
 
 static void
 test_non_tty_stderr_is_not_suppressed(void) {
@@ -388,6 +489,21 @@ test_non_tty_stderr_is_not_suppressed(void) {
     assert(g_endwin_calls == 1);
     assert(g_delscreen_calls == 1);
     assert(g_payload_warnings == 0);
+    /* Redirected stderr shows every error as it happens: nothing is kept or shown again. */
+    assert(dsd_console_test_hidden() == 0);
+    assert(strcmp(g_shown, "") == 0);
+}
+
+/* stderr that is not hidden (redirected, so not suppressed) gets an error once, as it is written. */
+static void
+test_error_on_unhidden_stderr_is_written_once(void) {
+    reset_stubs();
+    g_isatty_result = 0;
+
+    assert(dsd_terminal_open(NULL, NULL) == DSD_TERMINAL_OPEN_OPENED);
+    write_error("written as it happens\n");
+    dsd_terminal_close();
+    assert(strcmp(g_shown, "written as it happens\n") == 0);
 }
 
 static void
@@ -400,7 +516,24 @@ test_tty_stderr_suppressed_once_and_restored(void) {
     /* A second open keeps the screen it has. */
     assert(dsd_terminal_open(NULL, NULL) == DSD_TERMINAL_OPEN_OPENED);
     assert(g_newterm_calls == 1);
+    /* Errors are kept from the step that points stderr at the null device, so none falls between, and that step comes
+       before the first call that draws. */
+    assert(dsd_console_test_hidden() == 1);
+    assert(g_draws > 0);
+    assert(g_draws_with_stderr_shown == 0);
+    write_error("hidden error\n");
+    clear_shown(); /* what the null device received */
+    g_error_at_endwin = "logged as the screen ends\n";
     dsd_terminal_close();
+    /* stdout is the terminal: stderr stays hidden through endwin(), which leaves an xterm's alternate screen and would
+       take along what was written to it, and comes back after it; the errors it hid, the one logged during endwin()
+       included, are shown once after the screen ended. */
+    assert(g_endwin_at_dup2[1] == 1);
+    assert(dsd_console_test_hidden() == 0);
+    assert(strncmp(g_shown, k_hidden_header, strlen(k_hidden_header)) == 0);
+    assert(strcmp(g_shown + strlen(k_hidden_header), "hidden error\nlogged as the screen ends\n") == 0);
+    assert(g_endwin_at_show == 1);
+    assert(g_delscreen_at_show == 1);
 
     assert(g_dup_calls == 1);
     assert(g_fopen_private_calls == 1);
@@ -417,12 +550,101 @@ test_tty_stderr_suppressed_once_and_restored(void) {
     assert(g_delscreen_calls == 1);
     assert(g_payload_warnings == 0);
 
-    /* The screen is gone: a second close ends and frees nothing. */
+    /* The screen is gone: a second close ends and frees nothing, and shows nothing again. */
+    clear_shown();
     dsd_terminal_close();
+    assert(strcmp(g_shown, "") == 0);
     assert(g_dup2_calls == 2);
     assert(g_close_calls == 1);
     assert(g_endwin_calls == 1);
     assert(g_delscreen_calls == 1);
+}
+
+/* stdout redirected, stderr a terminal: ncurses sets the modes through stderr, so stderr stays on the terminal through
+   the set-up (hidden only after it) and comes back before endwin() puts the modes back. The screen goes to stdout, not
+   to this terminal, so there is no alternate screen to keep the errors from. */
+static void
+test_modes_through_stderr_when_stdout_is_redirected(void) {
+    reset_stubs();
+    g_isatty_result = 1;
+    g_stdout_isatty = 0;
+    g_dup_result = 46;
+
+    assert(dsd_terminal_open(NULL, NULL) == DSD_TERMINAL_OPEN_OPENED);
+    assert(g_draws > 0);
+    assert(g_draws_with_stderr_shown == g_draws);
+    assert(dsd_console_test_hidden() == 1);
+    write_error("hidden while stdout is redirected\n");
+    clear_shown();
+    g_error_at_endwin = "logged as the screen ends\n";
+    dsd_terminal_close();
+    assert(g_dup2_calls == 2);
+    assert(g_endwin_at_dup2[1] == 0);
+    assert(g_endwin_calls == 1);
+    /* stderr was back before endwin(): the error logged then reached it at once, and the kept one follows. */
+    const char k_direct[] = "logged as the screen ends\n";
+    assert(strncmp(g_shown, k_direct, strlen(k_direct)) == 0);
+    assert(strncmp(g_shown + strlen(k_direct), k_hidden_header, strlen(k_hidden_header)) == 0);
+    assert(strcmp(g_shown + strlen(k_direct) + strlen(k_hidden_header), "hidden while stdout is redirected\n") == 0);
+}
+
+/* stdout redirected, a restore interrupted once (EINTR): tried again at once, and the close goes on. */
+static void
+test_interrupted_restore_is_tried_again(void) {
+    reset_stubs();
+    g_isatty_result = 1;
+    g_stdout_isatty = 0;
+    g_dup_result = 47;
+    g_dup2_fail_call = 1;
+    g_dup2_fail_errno = EINTR;
+
+    assert(dsd_terminal_open(NULL, NULL) == DSD_TERMINAL_OPEN_OPENED);
+    write_error("kept\n");
+    clear_shown();
+    dsd_terminal_close();
+    assert(g_dup2_calls == 3);
+    assert(g_endwin_at_dup2[2] == 0);
+    assert(g_endwin_calls == 1);
+    assert(g_delscreen_calls == 1);
+    assert(g_close_calls == 1 && g_closed_fd[0] == 47);
+    assert(dsd_console_test_hidden() == 0);
+    assert(strncmp(g_shown, k_hidden_header, strlen(k_hidden_header)) == 0);
+}
+
+/* stdout redirected, a restore that keeps failing: endwin() would restore no mode through the null device and
+   delscreen() would drop the saved ones, so the close keeps the screen and the kept errors; a later close restores
+   stderr, ends the screen and shows them. */
+static void
+test_failed_restore_keeps_the_screen_when_modes_need_stderr(void) {
+    reset_stubs();
+    g_isatty_result = 1;
+    g_stdout_isatty = 0;
+    g_dup_result = 48;
+    g_dup2_fail_call = 1;
+    g_dup2_fail_count = 1;
+
+    assert(dsd_terminal_open(NULL, NULL) == DSD_TERMINAL_OPEN_OPENED);
+    write_error("kept for the later close\n");
+    clear_shown();
+    dsd_terminal_close();
+    assert(g_dup2_calls == 2); /* EIO: not tried again */
+    assert(g_endwin_calls == 0);
+    assert(g_delscreen_calls == 0);
+    assert(g_close_calls == 0);
+    assert(dsd_console_test_hidden() == 1);
+    assert(strcmp(g_shown, "") == 0);
+    /* The screen is still open: an open keeps it. */
+    assert(dsd_terminal_open(NULL, NULL) == DSD_TERMINAL_OPEN_OPENED);
+    assert(g_newterm_calls == 1);
+
+    dsd_terminal_close();
+    assert(g_dup2_calls == 3);
+    assert(g_endwin_at_dup2[2] == 0);
+    assert(g_endwin_calls == 1);
+    assert(g_delscreen_calls == 1);
+    assert(g_close_calls == 1 && g_closed_fd[0] == 48);
+    assert(strncmp(g_shown, k_hidden_header, strlen(k_hidden_header)) == 0);
+    assert(strcmp(g_shown + strlen(k_hidden_header), "kept for the later close\n") == 0);
 }
 
 /* An unknown TERM fails the open before newterm() (whose failure would leak), where initscr() ended the process: the
@@ -441,7 +663,13 @@ test_unknown_terminal_fails_before_newterm(void) {
         assert(g_del_curterm_calls == 0);
         assert(g_newterm_calls == 0);
         assert(g_open_errors == 1);
-        assert(strstr(g_last_open_error, kErrs[i] == 0 ? "no terminfo entry" : "TERM is not set") != NULL);
+        assert(strcmp(g_last_open_error,
+                      kErrs[i] == 0
+                          ? "Cannot open the terminal UI: TERM names no usable terminal description; "
+                            "set TERM to your terminal's type, or use --frontend none\n"
+                          : "Cannot open the terminal UI: TERM is not set, or the terminfo database cannot be "
+                            "read; set TERM, or use --frontend none\n")
+               == 0);
         assert(g_init_pair_calls == 0);
         assert(g_dup_calls == 0);
 
@@ -449,6 +677,32 @@ test_unknown_terminal_fails_before_newterm(void) {
         assert(g_endwin_calls == 0);
         assert(g_delscreen_calls == 0);
     }
+}
+
+/* A hard-copy terminal (TERM=lpr): ncurses refuses it with err 1 but leaves the description it loaded installed. The
+   open fails with its own reason and releases that description, which every failed start would otherwise leak. */
+static void
+test_hardcopy_terminal_fails_and_releases_its_description(void) {
+    reset_stubs();
+    g_isatty_result = 1;
+    g_setupterm_hardcopy = 1;
+
+    assert(dsd_terminal_open(NULL, NULL) == DSD_TERMINAL_OPEN_FAILED);
+    assert(g_setupterm_calls == 1);
+    assert(g_del_curterm_calls == 1);
+    assert(cur_term == NULL);
+    assert(g_newterm_calls == 0);
+    assert(g_open_errors == 1);
+    assert(strcmp(g_last_open_error,
+                  "Cannot open the terminal UI: TERM names a hard-copy terminal type, which cannot show it; set TERM "
+                  "to your terminal's type, or use --frontend none\n")
+           == 0);
+    assert(g_init_pair_calls == 0);
+    assert(g_dup_calls == 0);
+
+    dsd_terminal_close();
+    assert(g_endwin_calls == 0);
+    assert(g_delscreen_calls == 0);
 }
 #endif
 
@@ -463,6 +717,8 @@ test_failed_open_changes_nothing(void) {
     assert(dsd_terminal_open(NULL, NULL) == DSD_TERMINAL_OPEN_FAILED);
     assert(g_newterm_calls == 1);
     assert(g_open_errors == 1);
+    assert(strcmp(g_last_open_error, "Cannot open the terminal UI: curses could not set it up; use --frontend none\n")
+           == 0);
     assert(g_set_term_calls == 0);
     assert(g_def_prog_mode_calls == 0);
     assert(g_escdelay_value == 0);
@@ -525,6 +781,8 @@ test_devnull_open_failure_closes_backup(void) {
     assert(g_close_calls == 1);
     assert(g_closed_fd[0] == 77);
     assert(g_endwin_calls == 1);
+    /* stderr was never hidden: nothing is kept. */
+    assert(dsd_console_test_hidden() == 0);
 }
 
 /* The suppression and the restore change stderr's line state with the descriptor: the null device starts CLOSED, and
@@ -561,10 +819,17 @@ test_failed_suppression_keeps_stderr(void) {
     assert(g_closed_fd[0] == 43);
     assert(dsd_console_test_state() == DSD_CONSOLE_LINE_OPEN);
 
+    /* stderr was never hidden: an error reaches it as it is written, and is not kept to be shown again. */
+    assert(dsd_console_test_hidden() == 0);
+    write_error("reached stderr\n");
+    assert(strcmp(g_shown, "\nreached stderr\n") == 0); /* after the newline the open line needs */
+    clear_shown();
+
     dsd_terminal_close();
     assert(g_dup2_calls == 1); /* nothing to restore */
     assert(g_close_calls == 1);
     assert(g_endwin_calls == 1);
+    assert(strcmp(g_shown, "") == 0);
     dsd_console_test_set_state(DSD_CONSOLE_LINE_CLOSED);
 }
 
@@ -578,19 +843,29 @@ test_failed_restore_is_retried(void) {
     dsd_console_test_set_state(DSD_CONSOLE_LINE_OPEN);
 
     dsd_terminal_open(NULL, NULL);
+    write_error("kept across the retry\n");
+    clear_shown();
     dsd_terminal_close();
     assert(g_dup2_calls == 2);
     assert(g_close_calls == 0);
     assert(dsd_console_test_state() == DSD_CONSOLE_LINE_CLOSED);
+    /* Still hidden: the errors stay kept for the close that brings stderr back. */
+    assert(dsd_console_test_hidden() == 1);
+    assert(strcmp(g_shown, "") == 0);
 
     dsd_terminal_close();
+    assert(dsd_console_test_hidden() == 0);
+    /* The terminal's line was open: the header starts a line of its own. */
+    assert(g_shown[0] == '\n');
+    assert(strncmp(g_shown + 1, k_hidden_header, strlen(k_hidden_header)) == 0);
+    assert(strcmp(g_shown + 1 + strlen(k_hidden_header), "kept across the retry\n") == 0);
     assert(g_dup2_calls == 3);
     assert(g_dup2_old[2] == 44);
     assert(g_dup2_new[2] == g_fileno_stderr);
     assert(g_close_calls == 1);
     assert(g_closed_fd[0] == 44);
-    assert(dsd_console_test_state() == DSD_CONSOLE_LINE_OPEN);
-    dsd_console_test_set_state(DSD_CONSOLE_LINE_CLOSED);
+    /* Back to the open line, which the shown errors then closed. */
+    assert(dsd_console_test_state() == DSD_CONSOLE_LINE_CLOSED);
 }
 
 static void
@@ -621,9 +896,14 @@ test_payload_warning_only_when_stderr_will_be_suppressed(void) {
 int
 main(void) {
     test_non_tty_stderr_is_not_suppressed();
+    test_error_on_unhidden_stderr_is_written_once();
     test_tty_stderr_suppressed_once_and_restored();
+    test_modes_through_stderr_when_stdout_is_redirected();
+    test_interrupted_restore_is_tried_again();
+    test_failed_restore_keeps_the_screen_when_modes_need_stderr();
 #ifndef DSD_USE_PDCURSES
     test_unknown_terminal_fails_before_newterm();
+    test_hardcopy_terminal_fails_and_releases_its_description();
 #endif
     test_failed_open_changes_nothing();
     test_reopen_after_close_makes_a_new_screen();
@@ -632,6 +912,7 @@ main(void) {
     test_failed_suppression_keeps_stderr();
     test_failed_restore_is_retried();
     test_payload_warning_only_when_stderr_will_be_suppressed();
+    dsd_console_test_set_writer(NULL, NULL);
     return 0;
 }
 

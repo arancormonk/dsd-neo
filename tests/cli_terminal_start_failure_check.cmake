@@ -74,7 +74,7 @@ macro(_tsf_run_failed_start)
     if(
         NOT "${_err}"
             MATCHES
-            "Cannot open the terminal UI: TERM names a terminal type with no terminfo entry; set TERM to your terminal's type, or use --frontend none"
+            "Cannot open the terminal UI: TERM names no usable terminal description; set TERM to your terminal's type, or use --frontend none"
     )
         _tsf_fail("${ARGN}: no reason given\nstderr:\n${_err}")
     endif()

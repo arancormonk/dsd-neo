@@ -5566,6 +5566,36 @@ if(DSD_ENABLE_TERMINAL_UI)
             UI_MOUSE_PTY
             PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60
         )
+
+        # Issue #1023: with stdout redirected, curses sets and puts back the terminal's modes through stderr, which the
+        # UI hides; the open and close (ncurses_init.c, on the host's real ncurses through a pty) leave ECHO and ICANON
+        # as they were, an interrupted restore is tried again and a failed one keeps the screen for a later close.
+        # Skips (77) without a pty or xterm-256color terminfo.
+        add_executable(
+            dsd-neo_test_ui_ncurses_close_pty
+            ui/test_ui_ncurses_close_pty.c
+            ${PROJECT_SOURCE_DIR}/src/ui/terminal/ncurses_init.c
+        )
+        target_include_directories(
+            dsd-neo_test_ui_ncurses_close_pty
+            PRIVATE
+                ${PROJECT_SOURCE_DIR}/include
+                ${PROJECT_SOURCE_DIR}/src/ui/terminal
+                ${CURSES_INCLUDE_DIRS}
+        )
+        find_package(Threads REQUIRED)
+        target_link_libraries(
+            dsd-neo_test_ui_ncurses_close_pty
+            PRIVATE dsd-neo_console_line ${CURSES_LIBRARIES} Threads::Threads
+        )
+        add_test(
+            NAME UI_NCURSES_CLOSE_PTY
+            COMMAND dsd-neo_test_ui_ncurses_close_pty
+        )
+        set_tests_properties(
+            UI_NCURSES_CLOSE_PTY
+            PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 90
+        )
     endif()
 endif()
 
@@ -11143,6 +11173,29 @@ if(DSD_ENABLE_TERMINAL_UI AND NOT WIN32)
             -P
             "${CMAKE_CURRENT_SOURCE_DIR}/cli_terminal_start_failure_check.cmake"
     )
+endif()
+
+# Issue #1023: the errors the terminal UI hid while stderr pointed at the null device (a short run's start failures, an
+# API listener that could not bind) are shown once when it closes. Runs dsd-neo -N on a pseudo-terminal.
+if(DSD_ENABLE_TERMINAL_UI AND NOT WIN32)
+    find_package(Python3 QUIET COMPONENTS Interpreter)
+    if(Python3_Interpreter_FOUND)
+        set(_hidden_errors_api_arg)
+        if(DSD_ENABLE_API)
+            set(_hidden_errors_api_arg --api)
+        endif()
+        add_test(
+            NAME CLI_TERMINAL_HIDDEN_ERRORS
+            COMMAND
+                ${Python3_EXECUTABLE}
+                ${CMAKE_CURRENT_SOURCE_DIR}/cli_terminal_hidden_errors_check.py
+                $<TARGET_FILE:dsd-neo> ${_hidden_errors_api_arg}
+        )
+        set_tests_properties(
+            CLI_TERMINAL_HIDDEN_ERRORS
+            PROPERTIES TIMEOUT 150 SKIP_RETURN_CODE 77
+        )
+    endif()
 endif()
 
 add_executable(dsd-neo_test_engine_run_setup engine/test_engine_run_setup.c)

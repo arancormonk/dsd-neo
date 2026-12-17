@@ -92,6 +92,51 @@ int dsd_console_write(dsd_console_kind kind, const char* bytes, size_t len);
 int dsd_console_redirect(int (*change)(const void* ctx), const void* ctx, dsd_console_line_state new_state,
                          dsd_console_line_state* saved_state);
 
+/** The most error messages kept while stderr is hidden (dsd_console_hide()), and the most bytes they take together. */
+#define DSD_CONSOLE_HELD_ERRORS_MAX      32U
+#define DSD_CONSOLE_HELD_ERROR_BYTES_MAX 8192U
+
+/**
+ * @brief dsd_console_write() for an error message: while stderr is hidden (dsd_console_hide()), a copy is kept for
+ * dsd_console_write_kept() as well.
+ *
+ * Whether to keep it is decided under the console lock with the write, so an error is either written where stderr
+ * went before a hide or show, or kept and written after it: never lost to the hidden stream, never shown twice. The
+ * first ::DSD_CONSOLE_HELD_ERRORS_MAX messages that fit in ::DSD_CONSOLE_HELD_ERROR_BYTES_MAX are kept as written;
+ * later ones are only counted.
+ *
+ * @return as dsd_console_write().
+ */
+int dsd_console_write_error(dsd_console_kind kind, const char* bytes, size_t len);
+
+/**
+ * @brief dsd_console_redirect() to a place the user does not see (the terminal UI points stderr at the null device),
+ * with the new state CLOSED: when @p change succeeds, keeping the errors written from then on starts in the same step.
+ * A second hide keeps what is kept. A failing @p change changes nothing (stderr still reaches the user).
+ *
+ * @return the result of @p change, or -1 when @p change is NULL.
+ */
+int dsd_console_hide(int (*change)(const void* ctx), const void* ctx, dsd_console_line_state* saved_state);
+
+/**
+ * @brief Undo dsd_console_hide(): dsd_console_redirect() back with @p state and, when @p change succeeds, stop keeping
+ * in the same step. Errors written from then on reach stderr at once and are not kept; what was kept stays kept for
+ * dsd_console_write_kept(), so a caller can give stderr back before a step that needs it (curses restores the
+ * terminal's modes through it at endwin() when stdout is redirected) and write the kept errors after another (the
+ * same endwin() leaving the alternate screen, which takes what was written to it along). A failing @p change keeps
+ * stderr hidden and the errors kept, for a later show.
+ *
+ * @return the result of @p change, or -1 when @p change is NULL.
+ */
+int dsd_console_show(int (*change)(const void* ctx), const void* ctx, dsd_console_line_state state);
+
+/**
+ * @brief Write what was kept while stderr was hidden, once: @p header (when not NULL and anything was kept), each
+ * message as it was written and with its line kind, then how many were not kept. Nothing while stderr is still hidden
+ * (a show that failed).
+ */
+void dsd_console_write_kept(const char* header);
+
 /**
  * @brief Note that something outside the project's writers ended the stderr line.
  *
