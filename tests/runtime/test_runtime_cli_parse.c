@@ -15656,6 +15656,12 @@ test_bootstrap_profile_lists_say_what_they_leave_out(void) {
     for (int i = 1; i <= 40; i++) {
         used += (size_t)DSD_SNPRINTF(forty + used, sizeof forty - used, "[profile.p%02d]\n", i);
     }
+    static char longest[4096]; /* 32 names of 55 bytes: all listed, nothing said to be left out */
+    used = 0;
+    for (int i = 1; i <= 32; i++) {
+        used += (size_t)DSD_SNPRINTF(longest + used, sizeof longest - used, "[profile.%02d%s]\n", i,
+                                     "nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn");
+    }
     used = 0;
     for (int i = 1; i <= 67; i++) {
         used += (size_t)DSD_SNPRINTF(sixty_seven + used, sizeof sixty_seven - used, "[profile.p%02d]\n", i);
@@ -15673,7 +15679,7 @@ test_bootstrap_profile_lists_say_what_they_leave_out(void) {
          {"--config", "{ini}", "--list-profiles"},
          3,
          0,
-         "  p32\n  (8 more not shown: this list holds at most 32 names, 1024 bytes in all)\n",
+         "  p32\n  (8 more not shown: this list holds 32 at most)\n",
          ""},
         {sixty_seven,
          {"--validate-config", "{ini}", "--strict-config"},
@@ -15681,6 +15687,12 @@ test_bootstrap_profile_lists_say_what_they_leave_out(void) {
          1,
          "",
          "3 profile sections not checked: validation checks at most 64 profiles"},
+        {longest,
+         {"--config", "{ini}", "--list-profiles"},
+         3,
+         0,
+         "  32nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn\n",
+         ""},
     };
 
     int rc = 0;
@@ -15702,8 +15714,8 @@ test_bootstrap_profile_lists_say_what_they_leave_out(void) {
             bootstrap_with_ini_out(cases[i].args, cases[i].nargs, &exit_rc, &out, err, sizeof err, opts, state);
         g_boot_ini_override = NULL;
         if (boot < 0 || exit_rc != cases[i].want_exit || strstr(out, cases[i].want_out) == NULL
-            || strstr(err, cases[i].want_err) == NULL || strstr(out, "\n  p33\n") != NULL
-            || strstr(err, ": OK") != NULL) {
+            || strstr(err, cases[i].want_err) == NULL || strstr(out, "\n  p33\n") != NULL || strstr(err, ": OK") != NULL
+            || (cases[i].ini == longest && strstr(out, "more not shown") != NULL)) {
             DSD_FPRINTF(stderr, "profile list case %zu: boot %d exit %d\n%s\n%s\n", i, boot, exit_rc, out, err);
             rc = 1;
         }

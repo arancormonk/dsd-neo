@@ -247,7 +247,7 @@ act_config_load_profile(void* v) {
     }
 
     const char* names[32];
-    char names_buf[1024];
+    char names_buf[32 * 56]; /* room for 32 names of the most a profile name holds (55 bytes) */
     int omitted = 0;
     int count = dsd_app_config_list_profiles(path, names, names_buf, sizeof names_buf,
                                              (int)(sizeof names / sizeof names[0]), &omitted);
@@ -269,9 +269,9 @@ act_config_load_profile(void* v) {
     ui_chooser_start_owned("Load Profile", pctx->labels, pctx->n, 0, chooser_done_config_profile, pctx,
                            config_profile_ctx_dispose);
     if (omitted > 0 && ui_chooser_active()) {
-        /* The chooser holds 32 (issue #1043); docs/ui-terminal.md says how to load the rest. Short enough for the
-           chooser's one status row on a narrow terminal, any count. */
-        ui_statusf("%d more not shown (32 at most)", omitted);
+        /* The chooser holds 32 (issue #1043); docs/ui-terminal.md says how to load the rest. Short for the chooser's one
+           status row on a narrow terminal. */
+        ui_statusf("%d more not shown", omitted);
     }
 }
 

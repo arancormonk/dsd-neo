@@ -1370,13 +1370,11 @@ test_config_profile_and_env_actions(void) {
     g_chooser.dispose(g_chooser.user);
 
     /* Issue #1043: a list the chooser could not hold whole says how many it left out, in the chooser's one status row
-       (no prefix), whole on a 50-column terminal (a 44-column body) for any count. */
+       (no prefix), whole on a 32-column terminal (a 26-column body) for any count. */
     static const struct {
         int omitted;
         const char* says;
-    } more[] = {{1, "1 more not shown (32 at most)"},
-                {8, "8 more not shown (32 at most)"},
-                {2147483647, "2147483647 more not shown (32 at most)"}};
+    } more[] = {{1, "1 more not shown"}, {8, "8 more not shown"}, {2147483647, "2147483647 more not shown"}};
 
     for (size_t i = 0; i < sizeof more / sizeof more[0]; i++) {
         reset_capture();
@@ -1387,7 +1385,7 @@ test_config_profile_and_env_actions(void) {
         rc |= expect_str("a cut list says so", g_status, more[i].says);
         UiTextSlice row[1];
         size_t consumed = 0;
-        (void)ui_text_wrap(g_status, 44, 1, row, &consumed);
+        (void)ui_text_wrap(g_status, 26, 1, row, &consumed);
         rc |= expect_int("the note fits the chooser's status row", consumed == strlen(g_status), 1);
         g_chooser.dispose(g_chooser.user);
     }

@@ -811,7 +811,7 @@ bootstrap_handle_list_profiles(const bootstrap_cli_args* args, const char* confi
     char resolved_lpath[DSD_BOOTSTRAP_PATH_MAX];
     const char* lpath = NULL;
     const char* names[32];
-    char names_buf[1024];
+    char names_buf[32 * 56]; /* room for 32 names of the most a profile name holds (55 bytes) */
     int count = -1;
     int omitted = 0;
     if (explicit_lpath) {
@@ -850,7 +850,7 @@ bootstrap_handle_list_profiles(const bootstrap_cli_args* args, const char* confi
             printf("  %s\n", shown);
         }
         if (omitted > 0) { /* the list's room, said (issue #1043) */
-            printf("  (%d more not shown: this list holds at most 32 names, 1024 bytes in all)\n", omitted);
+            printf("  (%d more not shown: this list holds 32 at most)\n", omitted);
         }
     }
     bootstrap_set_exit_rc(out_exit_rc, 0);
