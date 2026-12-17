@@ -6,19 +6,21 @@
 #include <dsd-neo/io/udp_bind.h>
 #include <dsd-neo/platform/platform.h>
 #include <dsd-neo/platform/sockets.h>
+#include <dsd-neo/runtime/log.h>
 #include <errno.h>
 #if !DSD_PLATFORM_WIN_NATIVE
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #endif
 #include <stdint.h>
-#include <stdio.h>
 #include <string.h>
 #if !DSD_PLATFORM_WIN_NATIVE
 #include <sys/socket.h>
 #endif
 #include "dsd-neo/core/safe_api.h"
 
+/* The start failures are logged as errors (issue #1023): the terminal UI, which hides stderr from its open, keeps them
+   and shows them once it closes, and an M17 UDP input binds after it opened. */
 dsd_socket_t
 UDPBind(char* hostname, int portno) {
     dsd_socket_t sockfd;
@@ -26,7 +28,7 @@ UDPBind(char* hostname, int portno) {
     const char* bind_host = (hostname && hostname[0] != '\0') ? hostname : "127.0.0.1";
     /* The 0.0.0.0 bind below takes no lookup that would refuse a port htons() would narrow (issue #743 B15). */
     if (portno < 0 || portno > 65535) {
-        DSD_DIAG_FPRINTF(stderr, "ERROR invalid UDP port %d\n", portno);
+        LOG_ERROR("ERROR invalid UDP port %d\n", portno);
         return DSD_INVALID_SOCKET;
     }
 
@@ -36,8 +38,8 @@ UDPBind(char* hostname, int portno) {
 
     if (sockfd == DSD_INVALID_SOCKET) {
         const int err = errno; /* the reason, as perror() printed it, before any print can change errno */
-        DSD_DIAG_FPRINTF(stderr, "ERROR opening UDP socket\n");
-        DSD_DIAG_FPRINTF(stderr, "ERROR opening UDP socket: %s\n", strerror(err));
+        LOG_ERROR("ERROR opening UDP socket\n");
+        LOG_ERROR("ERROR opening UDP socket: %s\n", strerror(err));
         return DSD_INVALID_SOCKET;
     }
 
@@ -48,14 +50,14 @@ UDPBind(char* hostname, int portno) {
     if (strcmp(bind_host, "0.0.0.0") == 0) {
         serveraddr.sin_addr.s_addr = htonl(INADDR_ANY);
     } else if (dsd_socket_resolve(bind_host, portno, &serveraddr) != 0) {
-        DSD_DIAG_FPRINTF(stderr, "ERROR resolving UDP bind address %s\n", bind_host);
+        LOG_ERROR("ERROR resolving UDP bind address %s\n", bind_host);
         dsd_socket_close(sockfd);
         return DSD_INVALID_SOCKET;
     }
 
     //Bind socket to listening
     if (dsd_socket_bind(sockfd, (struct sockaddr*)&serveraddr, sizeof(serveraddr)) != 0) {
-        DSD_DIAG_FPRINTF(stderr, "ERROR on binding UDP Port: %s\n", strerror(errno));
+        LOG_ERROR("ERROR on binding UDP Port: %s\n", strerror(errno));
         dsd_socket_close(sockfd);
         return DSD_INVALID_SOCKET;
     }

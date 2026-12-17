@@ -25,9 +25,11 @@
 #include <dsd-neo/core/synctype_ids.h>
 #include <dsd-neo/platform/platform.h>
 #include <dsd-neo/runtime/unicode.h>
+#include <dsd-neo/ui/ncurses.h>
 #include <math.h>
 #include <stdarg.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 
 static char g_render_out[32768];
@@ -148,12 +150,22 @@ test_has_colors(void) {
     return g_has_colors;
 }
 
+/* init_pair() calls, and the screen the terminal has open (dsd_terminal_screen_generation()). */
+static int g_init_pair_calls;
+static unsigned g_screen_generation = 1U;
+
 static int
 test_init_pair(short pair, short f, short b) {
     (void)pair;
     (void)f;
     (void)b;
+    g_init_pair_calls++;
     return 0;
+}
+
+unsigned
+dsd_terminal_screen_generation(void) {
+    return g_screen_generation;
 }
 
 int
@@ -807,12 +819,45 @@ test_spectrum_system_line(void) {
     assert(strstr(g_render_out, "Scale:") != NULL && strstr(g_render_out, " System: DMR") != NULL);
 }
 
+/* The plots' colour pairs go with the screen the close frees (delscreen(), issue #1023): each style sets them once per
+   screen, and again on a reopened one, where they were set once per process and a reopened screen drew without them. */
+static void
+test_plot_colours_are_set_once_per_screen(void) {
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(*opts));
+    assert(opts != NULL);
+    opts->frontend_terminal_display.eye_color = 1;
+    g_has_colors = 1;
+    g_screen_generation = 7U;
+    g_init_pair_calls = 0;
+
+    assert(constellation_make_style(opts).color_enabled == 1);
+    const int per_style = g_init_pair_calls;
+    assert(per_style > 0);
+    (void)constellation_make_style(opts);
+    assert(g_init_pair_calls == per_style);
+    (void)eye_make_style(opts, 0);
+    assert(g_init_pair_calls == 2 * per_style);
+    (void)eye_make_style(opts, 0);
+    assert(g_init_pair_calls == 2 * per_style);
+
+    g_screen_generation = 8U; /* closed and reopened */
+    (void)constellation_make_style(opts);
+    (void)eye_make_style(opts, 0);
+    assert(g_init_pair_calls == 4 * per_style);
+    (void)constellation_make_style(opts);
+    (void)eye_make_style(opts, 0);
+    assert(g_init_pair_calls == 4 * per_style);
+    g_has_colors = 0;
+    free(opts);
+}
+
 int
 main(void) {
     test_spectrum_system_line();
     test_density_and_constellation_helpers();
     test_eye_helpers();
     test_histogram_and_spectrum_helpers();
+    test_plot_colours_are_set_once_per_screen();
     return 0;
 }
 

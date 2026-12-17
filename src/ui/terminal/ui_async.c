@@ -52,6 +52,14 @@ static atomic_int g_ui_in_context = 0;
 static uint64_t g_ui_wheel_step_ns = 0;
 static int g_ui_wheel_stepped = 0;
 
+/* The UI thread's start report: whether its terminal opened, failed, or was not needed. ui_start() waits for it, so its
+   success means the terminal is open, and a terminal that cannot open fails the start before the run goes on. The lock
+   and condition live from ui_start() to the join (ui_stop(), or the failed start's own). */
+static dsd_mutex_t g_ui_start_mu;
+static dsd_cond_t g_ui_start_cv;
+static int g_ui_start_reported = 0;
+static dsd_terminal_open_result g_ui_start_result = DSD_TERMINAL_OPEN_NONE;
+
 int
 ui_is_thread_context(void) {
     return atomic_load(&g_ui_in_context);
@@ -231,22 +239,25 @@ ui_process_input_frame(const dsd_opts* osnap, const dsd_state* ssnap) {
     ui_handle_normal_input(ch, osnap, ssnap);
 }
 
-static int
+static dsd_terminal_open_result
 ui_open_curses_if_needed(void) {
     const UiFrame frame = ui_frame_acquire();
     if (!dsd_opts_frontend_is_terminal(frame.opts)) {
-        return 0;
+        return DSD_TERMINAL_OPEN_NONE;
     }
-    dsd_terminal_open(frame.opts, NULL);
-    return 1;
+    return dsd_terminal_open(frame.opts, NULL) == DSD_TERMINAL_OPEN_OPENED ? DSD_TERMINAL_OPEN_OPENED
+                                                                           : DSD_TERMINAL_OPEN_FAILED;
 }
 
+/* Only a terminal that opened is closed: a failed open left no screen behind. The close frees the screen, so a reopened
+   terminal is a new one, configured again at its first frame. */
 static void
-ui_close_curses_if_opened(int curses_opened) {
-    if (curses_opened) {
+ui_close_curses_if_opened(dsd_terminal_open_result curses_opened) {
+    if (curses_opened == DSD_TERMINAL_OPEN_OPENED) {
         ui_mouse_capture_close();
         ui_wheel_forget();
         dsd_terminal_close();
+        g_ui_curses_cfg_done = 0;
     }
 }
 
@@ -314,12 +325,17 @@ dsd_neo_ui_async_test_process_input_frame(const dsd_opts* opts) {
 
 int
 dsd_neo_ui_async_test_open_curses_if_needed(void) {
-    return ui_open_curses_if_needed();
+    return (int)ui_open_curses_if_needed();
 }
 
 void
 dsd_neo_ui_async_test_close_curses_if_opened(int curses_opened) {
-    ui_close_curses_if_opened(curses_opened);
+    ui_close_curses_if_opened((dsd_terminal_open_result)curses_opened);
+}
+
+void
+dsd_neo_ui_async_test_request_stop(void) {
+    atomic_store(&g_ui_stop, 1);
 }
 
 void
@@ -339,25 +355,9 @@ dsd_neo_ui_async_test_run_frame(uint64_t* last_draw_ns, uint64_t frame_ns) {
 }
 #endif
 
-static DSD_THREAD_RETURN_TYPE
-#if DSD_PLATFORM_WIN_NATIVE
-    __stdcall
-#endif
-    ui_thread_main(void* arg) {
-    (void)arg;
-
+static void
+ui_run_frames_until_stop(void) {
     const unsigned int sleep_ms = 15; // ~15 ms sleep cadence
-
-    /* Ctrl+Z is this thread's: curses' SIGTSTP handler ends the screen, stops, and redraws it at the resume, while this
-       thread draws it every frame. Run on another thread, the handler's redraw overlapped this thread's, and the two
-       curses updates, each of which ignores SIGTSTP for its length and then restores the action it saved, could leave
-       the signal ignored for good. Every other thread starts with it blocked (dsd_thread_create(), and the session
-       thread the CLI blocks before the run), so the kernel hands a Ctrl+Z only to this one. */
-    (void)dsd_thread_block_stop_signal(0);
-
-    // Initialize ncurses lifecycle in UI thread
-    int curses_opened = ui_open_curses_if_needed();
-
     uint64_t last_draw_ns = dsd_realtime_mono_ns();
     const uint64_t frame_ns = 66ULL * 1000ULL * 1000ULL; // ~15 FPS cap
 
@@ -367,12 +367,77 @@ static DSD_THREAD_RETURN_TYPE
 
         dsd_sleep_ms(sleep_ms);
     }
+}
 
-    /* RadioReference first (it closes a chooser borrowing the wizard's strings before freeing them), then every other
-       overlay, owned contexts disposed, while curses still runs. */
-    rr_panel_shutdown();
-    ui_overlays_shutdown();
-    ui_close_curses_if_opened(curses_opened);
+static int
+ui_start_sync_init(void) {
+    if (dsd_mutex_init(&g_ui_start_mu) != 0) {
+        return -1;
+    }
+    if (dsd_cond_init(&g_ui_start_cv) != 0) {
+        (void)dsd_mutex_destroy(&g_ui_start_mu);
+        return -1;
+    }
+    g_ui_start_reported = 0;
+    g_ui_start_result = DSD_TERMINAL_OPEN_NONE;
+    return 0;
+}
+
+/* After the UI thread was joined, or when it never started. */
+static void
+ui_start_sync_destroy(void) {
+    (void)dsd_cond_destroy(&g_ui_start_cv);
+    (void)dsd_mutex_destroy(&g_ui_start_mu);
+}
+
+/* UI thread: once, right after the terminal's open. */
+static void
+ui_start_report(dsd_terminal_open_result result) {
+    (void)dsd_mutex_lock(&g_ui_start_mu);
+    g_ui_start_result = result;
+    g_ui_start_reported = 1;
+    (void)dsd_cond_broadcast(&g_ui_start_cv);
+    (void)dsd_mutex_unlock(&g_ui_start_mu);
+}
+
+static dsd_terminal_open_result
+ui_start_wait_report(void) {
+    (void)dsd_mutex_lock(&g_ui_start_mu);
+    while (!g_ui_start_reported) {
+        (void)dsd_cond_wait(&g_ui_start_cv, &g_ui_start_mu);
+    }
+    const dsd_terminal_open_result result = g_ui_start_result;
+    (void)dsd_mutex_unlock(&g_ui_start_mu);
+    return result;
+}
+
+static DSD_THREAD_RETURN_TYPE
+#if DSD_PLATFORM_WIN_NATIVE
+    __stdcall
+#endif
+    ui_thread_main(void* arg) {
+    (void)arg;
+
+    /* Ctrl+Z is this thread's: curses' SIGTSTP handler ends the screen, stops, and redraws it at the resume, while this
+       thread draws it every frame. Run on another thread, the handler's redraw overlapped this thread's, and the two
+       curses updates, each of which ignores SIGTSTP for its length and then restores the action it saved, could leave
+       the signal ignored for good. Every other thread starts with it blocked (dsd_thread_create(), and the session
+       thread the CLI blocks before the run), so the kernel hands a Ctrl+Z only to this one. */
+    (void)dsd_thread_block_stop_signal(0);
+
+    // Initialize ncurses lifecycle in UI thread, and tell ui_start() how that went.
+    const dsd_terminal_open_result curses_opened = ui_open_curses_if_needed();
+    ui_start_report(curses_opened);
+
+    /* A terminal that failed to open runs no frame and has no overlay or screen to close; ui_start() joins it. */
+    if (curses_opened != DSD_TERMINAL_OPEN_FAILED) {
+        ui_run_frames_until_stop();
+        /* RadioReference first (it closes a chooser borrowing the wizard's strings before freeing them), then every
+           other overlay, owned contexts disposed, while curses still runs. */
+        rr_panel_shutdown();
+        ui_overlays_shutdown();
+        ui_close_curses_if_opened(curses_opened);
+    }
     /* This thread reads the snapshots no more: the key copies of its buffers go now, not at a next read. */
     dsd_app_snapshot_consumer_wipe_keys();
     dsd_app_opts_snapshot_consumer_wipe_keys();
@@ -386,6 +451,10 @@ ui_start(const dsd_opts* opts, const dsd_state* state) {
         return 0; // already running
     }
 
+    if (ui_start_sync_init() != 0) {
+        return -1;
+    }
+
     dsd_app_frontend_runtime_start(opts, state);
     ui_keep_start_opts(opts);
     dsd_app_frontend_history_set_mode(opts ? opts->frontend_terminal_display.terminal_history : 1);
@@ -394,6 +463,18 @@ ui_start(const dsd_opts* opts, const dsd_state* state) {
     if (dsd_thread_create(&g_ui_thread, ui_thread_main, NULL) != 0) {
         dsd_app_frontend_runtime_stop();
         g_ui_opts = NULL;
+        ui_start_sync_destroy();
+        return -1;
+    }
+
+    /* The terminal opens on the UI thread; the start succeeds only once it did (or none was needed). A failed open
+       ends the thread by itself; what this start set up is undone as ui_stop() would, and a later start begins anew. */
+    if (ui_start_wait_report() == DSD_TERMINAL_OPEN_FAILED) {
+        dsd_app_frontend_runtime_stop();
+        atomic_store(&g_ui_stop, 1);
+        dsd_thread_join(g_ui_thread);
+        g_ui_opts = NULL;
+        ui_start_sync_destroy();
         return -1;
     }
 
@@ -409,6 +490,7 @@ ui_stop(void) {
     dsd_app_frontend_runtime_stop();
     atomic_store(&g_ui_stop, 1);
     dsd_thread_join(g_ui_thread);
+    ui_start_sync_destroy();
     atomic_store(&g_ui_running, 0);
     g_ui_opts = NULL;
 }

@@ -68,7 +68,7 @@ enum { kSkip = 77 };
 static dsd_opts* g_osnap;
 static dsd_state* g_ssnap;
 static int g_menu_open;
-static int g_posted[16];
+static int g_posted[32];
 static int g_posted_count;
 static int g_handled_keys;
 
@@ -137,14 +137,36 @@ dsd_app_frontend_redraw_consume(void) {
     return 0;
 }
 
-void
+/* The screen on the pty and the pty's input. The terminal's open and close run as ncurses_init.c runs them, on the pty
+   instead of the process's stdin: newterm() and set_term(), then endwin() and delscreen(), which frees the screen. */
+static SCREEN* g_screen;
+static FILE* g_screen_in;
+
+dsd_terminal_open_result
 dsd_terminal_open(const dsd_opts* opts, dsd_state* state) {
     (void)opts;
     (void)state;
+    if (g_screen != NULL) {
+        return DSD_TERMINAL_OPEN_OPENED;
+    }
+    g_screen = newterm("xterm-256color", stdout, g_screen_in);
+    if (g_screen == NULL) {
+        return DSD_TERMINAL_OPEN_FAILED;
+    }
+    (void)set_term(g_screen);
+    cbreak();
+    noecho();
+    return DSD_TERMINAL_OPEN_OPENED;
 }
 
 void
-dsd_terminal_close(void) {}
+dsd_terminal_close(void) {
+    if (g_screen != NULL) {
+        endwin();
+        delscreen(g_screen);
+        g_screen = NULL;
+    }
+}
 
 void
 rr_panel_shutdown(void) {}
@@ -532,17 +554,18 @@ resume_restores_tracking(const char* tag, int frame_between) {
     return rc;
 }
 
-/* The terminal closes (the capture's close, then dsd_terminal_close()'s endwin()) and a reopened one refreshes
-   (initscr() again is a no-op that keeps the screen, so its first doupdate() is a resume): nothing turns tracking on
-   before a capture asks for it. */
+/* The terminal closes (the capture's close, then dsd_terminal_close()'s endwin() and delscreen(), which frees the
+   screen) and a reopened one (a new screen from newterm()) refreshes: nothing turns tracking on before a capture asks
+   for it. */
 static int
 reopen_leaves_tracking_off(void) {
     g_step = "the terminal's close and reopen";
-    dsd_neo_ui_async_test_close_curses_if_opened(1);
+    dsd_neo_ui_async_test_close_curses_if_opened(DSD_TERMINAL_OPEN_OPENED);
     drain_screen_output();
     int rc = expect("closed: tracking off", ui_mouse_capture_is_on() == 0 && last_tracking() == 'l');
+    rc |= expect("closed: screen freed", g_screen == NULL);
     screen_output_clear();
-    endwin();
+    rc |= expect("reopened", dsd_neo_ui_async_test_open_curses_if_needed() == DSD_TERMINAL_OPEN_OPENED);
     doupdate();
     drain_screen_output();
     rc |= expect("reopened: tracking stays off", !screen_wrote("\033[?1006;1000h"));
@@ -585,6 +608,9 @@ run_transitions(int slave) {
     rc |= spread_notches_each_step(slave, "resumed, capture on");
     screen_output_clear();
     rc |= reopen_leaves_tracking_off();
+    /* The reopened screen is a new one: its first frame configures it (non-blocking keys), so frames return in time,
+       and the capture and the wheel work there. */
+    rc |= capture_on_and_step(slave, "reopened screen");
     return rc;
 }
 
@@ -593,7 +619,6 @@ typedef struct {
     int slave;
     int saved_stdout;
     FILE* in;
-    SCREEN* screen;
     dsd_thread_t reader;
     int reader_started;
 } pty_screen;
@@ -625,10 +650,9 @@ open_pty(pty_screen* p) {
 /* Undo whatever open_screen() got to; the test's own report goes to the restored stdout. */
 static void
 close_screen(pty_screen* p) {
-    if (p->screen != NULL) {
-        endwin();
+    if (g_screen != NULL) {
+        dsd_terminal_close();
         drain_screen_output();
-        delscreen(p->screen);
     }
     if (p->reader_started) {
         (void)dsd_mutex_lock(&g_out_lock);
@@ -651,7 +675,7 @@ close_screen(pty_screen* p) {
     }
 }
 
-/* The screen writes to stdout, as initscr() does: putp() (the tracking switch) always writes there. Returns -1 with
+/* The screen writes to stdout, as dsd_terminal_open()'s newterm() does: putp() (the tracking switch) always writes there. Returns -1 with
    the reason in @p why when the host cannot run the test. */
 static int
 open_screen(pty_screen* p, const char** why) {
@@ -673,14 +697,11 @@ open_screen(pty_screen* p, const char** why) {
     /* The admission reads TERM and NCURSES_GPM_TERMS through the override store; the screen is xterm-256color. */
     (void)dsd_env_set(DSD_ENV_LAYER_SESSION, "TERM", "xterm-256color");
     (void)dsd_env_set(DSD_ENV_LAYER_SESSION, "NCURSES_GPM_TERMS", NULL);
-    p->screen = newterm("xterm-256color", stdout, p->in);
-    if (p->screen == NULL) {
+    g_screen_in = p->in;
+    if (dsd_terminal_open(NULL, NULL) != DSD_TERMINAL_OPEN_OPENED) {
         *why = "no xterm-256color terminfo";
         return -1;
     }
-    (void)set_term(p->screen);
-    cbreak();
-    noecho();
     drain_screen_output();
     return 0;
 }
@@ -713,7 +734,7 @@ main(void) {
     printf("UI_MOUSE_PTY: skipped (this ncurses has no button 5)\n");
     return kSkip;
 #else
-    pty_screen p = {.slave = -1, .saved_stdout = -1, .in = NULL, .screen = NULL, .reader_started = 0};
+    pty_screen p = {.slave = -1, .saved_stdout = -1, .in = NULL, .reader_started = 0};
     const char* why = NULL;
     if (dsd_mutex_init(&g_out_lock) != 0) {
         DSD_FPRINTF(stderr, "UI_MOUSE_PTY: mutex init failed\n");
