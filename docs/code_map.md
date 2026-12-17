@@ -15114,6 +15114,23 @@ Build files: `src/io/CMakeLists.txt` (defines radio/audio/control subtargets)
 
 Notes:
 
+- M17 sessions that run their own loop set up before the engine's lifecycle start (issue #1023): the stream encoder
+  `m17_str_prepare()` (an input it reads: Pulse, stdin with its handle, TCP, UDP, a radio only with `USE_RADIO`; with
+  `USE_CODEC2`, the selected Codec2 encoder present with a frame of 160 or 320 samples, while a build without it logs
+  one warning, prepares 160-sample frames and sends zero-filled voice payloads, which receivers may play as noise;
+  then the `-o m17udp` socket), the packet encoder `m17_pkt_prepare()` (the socket) and the IP receiver
+  `m17_ip_receiver_open()` (its own `m17_ip_rx_sock`, bound with its receive timeout, both checked by `UDPBind()`). A
+  refusal returns -1 with nothing open. All fallible set-up finishes before the lifecycle start; an input or receive
+  error can still end the run right after it (the IP receiver's first receive can fail: `m17_ip_receiver_run()`
+  returns -1 with no frame decoded). The engine runs neither half after a Stop during the start, and leaves the
+  sockets in `dsd_opts` for `dsd_engine_cleanup_close_net()`. `encodeM17STR()`, `encodeM17PKT()` and `processM17IPF()`
+  are prepare, run and release (`m17_tx_release()`, `m17_ip_receiver_close()`). The releases and the engine cleanup
+  close the M17 sockets through the M17 UDP hook table's `close`, so a socket goes back to the backend that opened it;
+  with no `close` installed nothing is closed (like the other entries without a backend), and the engine's installer
+  sets `dsd_socket_close()`. The table holds no record of which backend opened a socket, so it must not be replaced
+  while sockets the previous table opened are still open: the engine installs it once per run, before any M17 socket
+  opens. The stream encoder's two voice frames are fixed arrays of `M17_STR_MAX_SAMPLES`. The RF and IP voice decoders
+  play nothing when the state's Codec2 decoder is missing.
 - P25 identifier tables (issue #794): `p25_iden_entry_t::flags` carries `P25_IDEN_F_UNTYPED` (LCW 0x58/0x59 or
   CSV empty type), `P25_IDEN_F_OFF_SPACING` (offset in channel spacings, otherwise 250 kHz), and
   `P25_IDEN_F_SEEDED` (user band plan). Whole-entry snapshot/share copies preserve these flags; OTA writers assign

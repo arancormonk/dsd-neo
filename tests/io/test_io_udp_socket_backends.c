@@ -16,6 +16,7 @@
 #include <dsd-neo/runtime/log.h>
 #include <errno.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -604,6 +605,16 @@ test_udp_bind_paths(void) {
     assert(g_last_bind_port == 17004);
     assert(g_recv_timeout_count == 1);
     assert(g_last_recv_timeout_ms == 1U);
+
+    /* Issue #1023: a socket that cannot take its receive timeout would block a Stop until the next datagram: it is
+       closed and refused. */
+    reset_stubs();
+    g_recv_timeout_result = -1;
+    assert(UDPBind(any, 17006) == DSD_INVALID_SOCKET);
+    assert(g_bind_count == 1);
+    assert(g_recv_timeout_count == 1);
+    assert(g_close_count == 1);
+    assert(g_closed[0] == 11);
 
     reset_stubs();
     assert(UDPBind(NULL, 17005) == 11);

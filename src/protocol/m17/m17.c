@@ -42,6 +42,7 @@
 #include <dsd-neo/platform/file_compat.h>
 #include <dsd-neo/platform/nonce.h>
 #include <dsd-neo/platform/pcm_stream.h>
+#include <dsd-neo/platform/sockets.h>
 #include <dsd-neo/protocol/m17/m17.h>
 #include <dsd-neo/protocol/m17/m17_parse.h>
 #include <dsd-neo/protocol/m17/m17_tables.h>
@@ -1439,13 +1440,14 @@ M17processCodec2_1600(const dsd_opts* opts, dsd_state* state, const uint8_t* pay
     }
 
 #ifdef USE_CODEC2
-    const size_t nsam = 320;
-
-    /* Use fixed-size stack buffers to avoid per-frame heap churn */
-    short samp1[320];
-    codec2_decode(state->codec2_1600, samp1, voice1);
-
-    m17_play_codec2_voice(opts, state, samp1, nsam);
+    /* A state with no decoder (its creation failed, or a session's cleanup destroyed it) plays no voice. */
+    if (state->codec2_1600 != NULL) {
+        const size_t nsam = 320;
+        /* Use fixed-size stack buffers to avoid per-frame heap churn */
+        short samp1[320];
+        codec2_decode(state->codec2_1600, samp1, voice1);
+        m17_play_codec2_voice(opts, state, samp1, nsam);
+    }
 
 #endif
 
@@ -1500,6 +1502,10 @@ M17processCodec2_3200(const dsd_opts* opts, dsd_state* state, const uint8_t* pay
     short samp1[160];
     short samp2[160];
 
+    /* A state with no decoder (its creation failed, or a session's cleanup destroyed it) plays no voice. */
+    if (state->codec2_3200 == NULL) {
+        return;
+    }
     codec2_decode(state->codec2_3200, samp1, voice1);
     codec2_decode(state->codec2_3200, samp2, voice2);
 
@@ -2635,8 +2641,9 @@ typedef struct {
     int eot_vox;
     /* Set when the input stopped with a transmission open: the next frame carries the EOS bit (m17_str_end_open()). */
     int ending;
-    short* samp1;
-    short* samp2;
+    /* The two Codec2 frames of a stream frame, nsam samples each (160 at 3200 bit/s, 320 at 1600), in voice_frames:
+       no allocation, so a prepared session has nothing left to fail on. */
+    short voice_frames[2][M17_STR_MAX_SAMPLES];
     short* voice1;
     short* voice2;
     uint16_t fsn;
@@ -3593,23 +3600,6 @@ m17_str_iter_tail(m17_str_ctx* ctx) {
     dsd_event_sync_slot(ctx->opts, ctx->state, 0);
 }
 
-static int
-m17_str_prepare_audio_buffers(m17_str_ctx* ctx) {
-    ctx->samp1 = malloc(sizeof(short) * ctx->nsam);
-    ctx->samp2 = malloc(sizeof(short) * ctx->nsam);
-    ctx->voice1 = malloc(sizeof(short) * ctx->nsam);
-    ctx->voice2 = malloc(sizeof(short) * ctx->nsam);
-    if (!ctx->samp1 || !ctx->samp2 || !ctx->voice1 || !ctx->voice2) {
-        DSD_DIAG_FPRINTF(stderr, "encodeM17STR: out of memory allocating %zu-sample buffers\n", ctx->nsam);
-        free(ctx->samp1);
-        free(ctx->samp2);
-        free(ctx->voice1);
-        free(ctx->voice2);
-        return 0;
-    }
-    return 1;
-}
-
 static void
 m17_str_prepare_lsf(m17_str_ctx* ctx) {
     DSD_MEMSET(ctx->m17_lsf, 0, sizeof(ctx->m17_lsf));
@@ -3628,8 +3618,101 @@ m17_str_prepare_lsf(m17_str_ctx* ctx) {
     m17_encode_lsf_for_rf(ctx->m17_lsf, ctx->m17_lsfs);
 }
 
+/* The inputs the stream encoder reads (m17_encoder_read_block()); a radio input only in a build with radio support. */
 static int
-m17_str_init(m17_str_ctx* ctx, dsd_opts* opts, dsd_state* state) {
+m17_str_input_check(const dsd_opts* opts) {
+    switch (opts->audio_in_type) {
+        case AUDIO_IN_PULSE:
+        case AUDIO_IN_TCP:
+        case AUDIO_IN_UDP: return 0;
+        case AUDIO_IN_STDIN:
+            if (opts->audio_in_stdin == NULL) {
+                LOG_ERROR("M17 stream encoder has no STDIN audio handle\n");
+                return -1;
+            }
+            return 0;
+        case AUDIO_IN_RTL:
+#ifdef USE_RADIO
+            return 0;
+#else
+            LOG_ERROR("M17 stream encoder: this build has no radio input\n");
+            return -1;
+#endif
+        default:
+            LOG_ERROR(
+                "M17 stream encoder cannot read the input %s: it reads Pulse audio, stdin, TCP or UDP audio, or a "
+                "radio\n",
+                opts->audio_in_dev[0] != '\0' ? opts->audio_in_dev : "selected");
+            return -1;
+    }
+}
+
+#ifdef USE_CODEC2
+/* The selected Codec2 encoder's frame: 160 samples at 3200 bit/s (@p st 2), 320 at 1600 (3); 0 when it is missing or
+   takes another frame size than its mode carries. */
+static size_t
+m17_str_codec_samples(const dsd_state* state, uint8_t st) {
+    struct CODEC2* codec = st == 3 ? state->codec2_1600 : state->codec2_3200;
+    if (codec == NULL) {
+        LOG_ERROR("M17 stream encoder has no Codec2 %s encoder\n", st == 3 ? "1600" : "3200");
+        return 0U;
+    }
+    /* Each mode carries one frame size: 160 samples at 3200 bit/s, 320 at 1600 (two frames, or one, a stream frame). */
+    const int expected = st == 3 ? 320 : 160;
+    const int samples = codec2_samples_per_frame(codec);
+    if (samples != expected) {
+        LOG_ERROR("M17 stream encoder: the Codec2 %s encoder takes %d samples a frame, not %d\n",
+                  st == 3 ? "1600" : "3200", samples, expected);
+        return 0U;
+    }
+    return (size_t)samples;
+}
+#endif
+
+int
+m17_str_prepare(dsd_opts* opts, dsd_state* state, m17_tx_prepared* tx) {
+    if (!opts || !state || !tx) {
+        return -1;
+    }
+    DSD_MEMSET(tx, 0, sizeof(*tx));
+    if (m17_str_input_check(opts) != 0) {
+        return -1;
+    }
+    tx->st = (state->m17_str_dt == 3) ? 3 : 2;
+#ifdef USE_CODEC2
+    tx->nsam = m17_str_codec_samples(state, tx->st);
+    if (tx->nsam == 0U) {
+        return -1;
+    }
+#else
+    /* No Codec2: the stream still goes out, its frames sized for 3200 bit/s with zero-filled voice payloads, which a
+       receiver's Codec2 decodes as noise, not silence; said once a session. */
+    LOG_WARN("WARNING: this build has no Codec2 encoder: M17 stream frames (-fZ) carry no encoded voice, and receivers "
+             "may play noise\n");
+    tx->nsam = 160U;
+#endif
+    /* Last: a refusal above opens nothing. */
+    const int use_ip = m17_open_udp_if_enabled(opts, state);
+    if (use_ip < 0) {
+        return -1;
+    }
+    tx->use_ip = use_ip;
+    return 0;
+}
+
+void
+m17_tx_release(dsd_opts* opts, m17_tx_prepared* tx) {
+    if (!opts || !tx || tx->use_ip != 1) {
+        return;
+    }
+    /* The socket the preparation opened, closed by the backend that opened it, and marked closed at once. */
+    (void)dsd_m17_udp_hook_close(opts->m17_udp_sock);
+    opts->m17_udp_sock = DSD_INVALID_SOCKET;
+    tx->use_ip = 0;
+}
+
+static void
+m17_str_init(m17_str_ctx* ctx, dsd_opts* opts, dsd_state* state, const m17_tx_prepared* tx) {
     DSD_MEMSET(ctx, 0, sizeof(*ctx));
     ctx->opts = opts;
     ctx->state = state;
@@ -3637,10 +3720,12 @@ m17_str_init(m17_str_ctx* ctx, dsd_opts* opts, dsd_state* state) {
     ctx->can = 7;
     ctx->dst = 0;
     ctx->src = 0;
-    ctx->st = (state->m17_str_dt == 3) ? 3 : 2;
+    ctx->st = tx->st;
     DSD_SNPRINTF(ctx->d40, sizeof(ctx->d40), "%s", "BROADCAST");
     DSD_SNPRINTF(ctx->s40, sizeof(ctx->s40), "%s", "DSD-neo  ");
-    ctx->nsam = 160;
+    ctx->nsam = tx->nsam;
+    ctx->voice1 = ctx->voice_frames[0];
+    ctx->voice2 = ctx->voice_frames[1];
     ctx->sql_hit = 11;
     ctx->eot_out = 1;
     ctx->new_lsf = 1;
@@ -3672,32 +3757,17 @@ m17_str_init(m17_str_ctx* ctx, dsd_opts* opts, dsd_state* state) {
         ctx->dst = 0xFFFFFFFFFFFFULL;
     }
 
-    ctx->use_ip = m17_open_udp_if_enabled(opts, state);
-    if (ctx->use_ip < 0) {
-        return 0;
-    }
+    ctx->use_ip = tx->use_ip;
     m17_send_dead_air_frames(opts, state, ctx->nil, 25);
 
     dsd_nonce_fill(ctx->sid, sizeof(ctx->sid));
 
-#ifdef USE_CODEC2
-    if (ctx->st == 2) {
-        ctx->nsam = codec2_samples_per_frame(state->codec2_3200);
-    } else if (ctx->st == 3) {
-        ctx->nsam = codec2_samples_per_frame(state->codec2_1600);
-    }
-#endif
-
-    if (!m17_str_prepare_audio_buffers(ctx)) {
-        return 0;
-    }
     m17_str_prepare_lsf(ctx);
 
     m17_setup_conn_disc_eotx(ctx->src, 0x41, ctx->conn, ctx->disc, ctx->eotx);
     if (ctx->use_ip == 1) {
         (void)dsd_m17_udp_hook_blaster(opts, state, 11, ctx->conn);
     }
-    return 1;
 }
 
 static int
@@ -3762,19 +3832,15 @@ m17_str_finalize(m17_str_ctx* ctx) {
     if (ctx->use_ip == 1) {
         (void)dsd_m17_udp_hook_blaster(ctx->opts, ctx->state, 10, ctx->disc);
     }
-    free(ctx->voice1);
-    free(ctx->voice2);
-    free(ctx->samp1);
-    free(ctx->samp2);
 }
 
-//encode and create audio of a Project M17 Stream signal
 int
-encodeM17STR(dsd_opts* opts, dsd_state* state) {
-    m17_str_ctx ctx;
-    if (!m17_str_init(&ctx, opts, state)) {
+m17_str_run(dsd_opts* opts, dsd_state* state, const m17_tx_prepared* tx) {
+    if (!opts || !state || !tx || tx->nsam == 0U || tx->nsam > M17_STR_MAX_SAMPLES) {
         return -1;
     }
+    m17_str_ctx ctx;
+    m17_str_init(&ctx, opts, state, tx);
 
     int result = 0;
     while (!dsd_exitflag_load()) {
@@ -3786,6 +3852,18 @@ encodeM17STR(dsd_opts* opts, dsd_state* state) {
     }
 
     m17_str_finalize(&ctx);
+    return result;
+}
+
+//encode and create audio of a Project M17 Stream signal
+int
+encodeM17STR(dsd_opts* opts, dsd_state* state) {
+    m17_tx_prepared tx;
+    if (m17_str_prepare(opts, state, &tx) != 0) {
+        return -1;
+    }
+    const int result = m17_str_run(opts, state, &tx);
+    m17_tx_release(opts, &tx);
     return result;
 }
 
@@ -4072,16 +4150,29 @@ m17_pkt_run_loop(m17_pkt_ctx* ctx) {
     }
 }
 
-//encode and create audio of a Project M17 PKT signal
 int
-encodeM17PKT(dsd_opts* opts, dsd_state* state) {
+m17_pkt_prepare(dsd_opts* opts, dsd_state* state, m17_tx_prepared* tx) {
+    if (!opts || !state || !tx) {
+        return -1;
+    }
+    DSD_MEMSET(tx, 0, sizeof(*tx));
+    const int use_ip = m17_open_udp_if_enabled(opts, state);
+    if (use_ip < 0) {
+        return -1;
+    }
+    tx->use_ip = use_ip;
+    return 0;
+}
+
+int
+m17_pkt_run(dsd_opts* opts, dsd_state* state, const m17_tx_prepared* tx) {
+    if (!opts || !state || !tx) {
+        return -1;
+    }
     m17_pkt_ctx ctx;
     m17_pkt_init_defaults(&ctx, opts, state);
     m17_pkt_apply_cli_overrides(&ctx);
-    ctx.use_ip = m17_open_udp_if_enabled(opts, state);
-    if (ctx.use_ip < 0) {
-        return -1;
-    }
+    ctx.use_ip = tx->use_ip;
     if (!dsd_exitflag_load()) {
         dsd_input_processing_note_started(); /* set up: the run encodes from here (issue #1024) */
     }
@@ -4093,6 +4184,18 @@ encodeM17PKT(dsd_opts* opts, dsd_state* state) {
     m17_pkt_run_loop(&ctx);
     m17_end_call(opts, state, DSD_CALL_END_EXPLICIT, 1);
     return 0;
+}
+
+//encode and create audio of a Project M17 PKT signal
+int
+encodeM17PKT(dsd_opts* opts, dsd_state* state) {
+    m17_tx_prepared tx;
+    if (m17_pkt_prepare(opts, state, &tx) != 0) {
+        return -1;
+    }
+    const int result = m17_pkt_run(opts, state, &tx);
+    m17_tx_release(opts, &tx);
+    return result;
 }
 
 static void
@@ -5073,20 +5176,37 @@ m17_ip_dispatch_frame(const dsd_opts* opts, dsd_state* state, const uint8_t* ip_
     }
 }
 
-//Process Received IP Frames
 int
-processM17IPF(dsd_opts* opts, dsd_state* state) {
+m17_ip_receiver_open(dsd_opts* opts) {
+    if (!opts) {
+        return -1;
+    }
+    /* A socket of its own: the UDP audio output (-o udp) keeps udp_sockfd and its destination. */
+    /* Stored before the check: a refused bind leaves the field invalid, never a stale or zeroed descriptor the
+       cleanup would close. */
+    opts->m17_ip_rx_sock = dsd_m17_udp_hook_udp_bind(opts->m17_hostname, opts->m17_portno);
+    return dsd_m17_udp_socket_is_valid(opts->m17_ip_rx_sock) ? 0 : -1;
+}
+
+void
+m17_ip_receiver_close(dsd_opts* opts) {
+    if (!opts || opts->m17_ip_rx_sock == DSD_INVALID_SOCKET) {
+        return;
+    }
+    (void)dsd_m17_udp_hook_close(opts->m17_ip_rx_sock);
+    opts->m17_ip_rx_sock = DSD_INVALID_SOCKET;
+}
+
+int
+m17_ip_receiver_run(dsd_opts* opts, dsd_state* state) {
+    if (!opts || !state) {
+        return -1;
+    }
     opts->dmr_stereo = 0;
     opts->audio_in_type = AUDIO_IN_NULL;
-    /* A socket of its own: the UDP audio output (-o udp) keeps udp_sockfd and its destination. */
-    opts->m17_ip_rx_sock = dsd_m17_udp_hook_udp_bind(opts->m17_hostname, opts->m17_portno);
 
     uint8_t ip_frame[1000];
     DSD_MEMSET(ip_frame, 0, sizeof(ip_frame));
-
-    if (!dsd_m17_udp_socket_is_valid(opts->m17_ip_rx_sock)) {
-        return -1;
-    }
 
     while (!dsd_exitflag_load()) {
         /* Bound: the run processes its input from here (issue #1024), so a later receive failure keeps the autosave. */
@@ -5108,4 +5228,15 @@ processM17IPF(dsd_opts* opts, dsd_state* state) {
         DSD_MEMSET(ip_frame, 0, sizeof(ip_frame));
     }
     return 0;
+}
+
+//Process Received IP Frames
+int
+processM17IPF(dsd_opts* opts, dsd_state* state) {
+    if (m17_ip_receiver_open(opts) != 0) {
+        return -1;
+    }
+    const int result = m17_ip_receiver_run(opts, state);
+    m17_ip_receiver_close(opts);
+    return result;
 }
