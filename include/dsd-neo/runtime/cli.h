@@ -166,7 +166,7 @@ typedef enum {
     DSD_CLI_ARGV_VALIDATE_OTHER_CONFIG, /**< --validate-config PATH (at index) with --profile, PATH not written as the
                                              config path the profile loads from is, or that config the default one */
     DSD_CLI_ARGV_CONFIG_ENV_TOO_LONG,   /**< the config path the start loads is DSD_NEO_CONFIG's, and it is longer than
-                                             the runtime config holds (index 0) */
+                                             a start keeps (1023 bytes; index 0) */
 } dsd_cli_argv_status;
 
 /** @brief dsd_cli_check_argv()'s verdict: never a raw argument's text, only its index and a name from the tables. */
@@ -245,8 +245,8 @@ dsd_cli_argv_status dsd_cli_check_values(int argc, char** argv, dsd_cli_argv_che
  * --config value, else @p config_env), so the validation reads the files the profile was loaded from; a profile loaded
  * from the default config takes a bare --validate-config only. The options are read by their arity, so a --config that
  * is another option's value (`--profile --config`) requests nothing. Before both, with or without a profile: when the
- * start would load DSD_NEO_CONFIG's path (no --config value) and @p config_env_too_long says it is longer than the
- * runtime config holds, DSD_CLI_ARGV_CONFIG_ENV_TOO_LONG (a cut path would name another file).
+ * start would load DSD_NEO_CONFIG's path (no --config value) and @p config_env_too_long says it is longer than a
+ * start keeps, DSD_CLI_ARGV_CONFIG_ENV_TOO_LONG (a cut path would name another file).
  *
  * @return @p out->status (DSD_CLI_ARGV_OK when it passes); @p out may be NULL.
  */
@@ -256,8 +256,8 @@ dsd_cli_argv_status dsd_cli_check_profile_source(int argc, char** argv, const ch
 /**
  * @brief dsd_cli_check_profile_source() with DSD_NEO_CONFIG as the session a start runs reads it: below the session
  * layer, which the bootstrap clears first (dsd_env_copy_below()), so a frontend's start check and the bootstrap judge
- * the same value, and the running session's own overrides are neither read nor touched (issue #1043). A value longer
- * than DSD_ENV_PATH_MAX - 1 bytes is read cut (the bootstrap refuses such a config path).
+ * the same value, and the running session's own overrides are neither read nor touched (issue #1043). It does not
+ * judge the value's length (the start refuses one too long; the apps never set it): a decided limit.
  */
 dsd_cli_argv_status dsd_cli_check_start_profile_source(int argc, char** argv, dsd_cli_argv_check* out);
 

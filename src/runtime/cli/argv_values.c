@@ -18,7 +18,6 @@
 #include <dsd-neo/platform/env.h>
 #include <dsd-neo/platform/posix_compat.h>
 #include <dsd-neo/runtime/cli.h>
-#include <dsd-neo/runtime/config.h>
 #include <dsd-neo/runtime/input_spec.h>
 #include <dsd-neo/runtime/key_profile_ref.h>
 
@@ -34,9 +33,9 @@
 #include "dsd-neo/core/state_fwd.h"
 #include "dsd-neo/io/iq_types.h"
 
-#define OPTS_FIELD_SIZE(field)        sizeof(((dsd_opts*)0)->field)
-/* What the runtime config holds of DSD_NEO_CONFIG, its NUL included (dsdneoRuntimeConfig::config_path). */
-#define OPTS_RUNTIME_CONFIG_PATH_SIZE sizeof(((dsdneoRuntimeConfig*)0)->config_path)
+#define OPTS_FIELD_SIZE(field) sizeof(((dsd_opts*)0)->field)
+/* A config path a start keeps whole (the autosave's), its NUL included. */
+#define OPTS_CONFIG_PATH_SIZE  sizeof(((dsd_state*)0)->config_autosave_path)
 
 /* How an over-long value of an option is said: in the words the parser has always used for it. */
 enum {
@@ -315,8 +314,7 @@ void
 dsd_cli_format_profile_refusal(const dsd_cli_argv_check* chk, char* out, size_t out_size) {
     if (chk->status == DSD_CLI_ARGV_CONFIG_ENV_TOO_LONG) {
         /* The bootstrap's own words for a config path too long to keep (DSD_NEO_CONFIG's, never quoted). */
-        DSD_SNPRINTF(out, out_size, "Config path is too long (at most %d bytes)",
-                     (int)OPTS_RUNTIME_CONFIG_PATH_SIZE - 1);
+        DSD_SNPRINTF(out, out_size, "Config path is too long (at most %d bytes)", (int)OPTS_CONFIG_PATH_SIZE - 1);
         return;
     }
     const char* what = profile_refusal_text(chk->status);
@@ -679,7 +677,6 @@ dsd_cli_argv_status
 dsd_cli_check_start_profile_source(int argc, char** argv, dsd_cli_argv_check* out) {
     char config_env[DSD_ENV_PATH_MAX];
     const size_t need = dsd_env_copy_below(DSD_ENV_LAYER_SESSION, "DSD_NEO_CONFIG", config_env, sizeof config_env);
-    /* need counts the NUL: too long for the runtime config past its capacity, as its publication judges it. */
-    const int too_long = need > OPTS_RUNTIME_CONFIG_PATH_SIZE;
-    return dsd_cli_check_profile_source(argc, argv, need > 1U ? config_env : NULL, too_long, out);
+    /* Its length is the start's to judge (a decided limit: the apps never set it). */
+    return dsd_cli_check_profile_source(argc, argv, need > 1U ? config_env : NULL, 0, out);
 }

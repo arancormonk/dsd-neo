@@ -218,7 +218,6 @@ config_snapshot_equals_block_c(const dsdneoRuntimeConfig& lhs, const dsdneoRunti
     CONFIG_EQ_FIELD(dmr_t3_heur_is_set);
     CONFIG_EQ_FIELD(dmr_t3_heur_enable);
     CONFIG_EQ_FIELD(config_path_is_set);
-    CONFIG_EQ_FIELD(config_path_too_long);
     CONFIG_EQ_FIELD(cache_dir_is_set);
     CONFIG_EQ_FIELD(cc_cache_is_set);
     CONFIG_EQ_FIELD(cc_cache_enable);
@@ -697,8 +696,6 @@ config_init_paths_and_cache(dsdneoRuntimeConfig& c) {
     const char* cfgp = cfgp_value.c_str();
     c.config_path_is_set = env_is_set(cfgp);
     env_copy_str(c.config_path, sizeof c.config_path, cfgp);
-    /* Published with the cut path, so a start judges the value it read, never a later one (issue #1043). */
-    c.config_path_too_long = c.config_path_is_set && strlen(cfgp) >= sizeof c.config_path;
 
     /* Cache/path knobs */
     const dsd_env_value cache_dir_value("DSD_NEO_CACHE_DIR");

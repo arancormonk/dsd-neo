@@ -143,8 +143,9 @@ Configuration values of type `PATH` support shell-like expansion:
   they read the files the load read. Limit: a variable an embedding host changes for the whole process while a start
   runs is read as it is when they run.
 - An explicit config path (`--config` or `DSD_NEO_CONFIG`) is kept as given for the autosave, so one longer than 1023
-  bytes is refused at the start (`Config path is too long (at most 1023 bytes)`), a `DSD_NEO_CONFIG` the start would
-  load by the length it had when the start read it, and by the Qt and Android start checks too.
+  bytes is refused at the start (`Config path is too long (at most 1023 bytes)`). A start reads `DSD_NEO_CONFIG`
+  once and uses that value for every check and for the load. Limit: the Qt and Android start checks leave its length
+  to the start (the apps never set it).
 
 Path expansion is applied to:
 - Explicit config paths passed through `--config`, a single positional

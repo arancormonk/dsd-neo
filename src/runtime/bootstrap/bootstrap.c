@@ -247,9 +247,8 @@ bootstrap_explicit_config_path_for_load(const bootstrap_cli_args* args, const ch
     return NULL;
 }
 
-/* The autosave keeps an explicit config path as given, so it must fit whole: DSD_NEO_CONFIG's value as the runtime
-   config published it, before its copy of it was cut to its field (@p config_env_too_long, from the snapshot
-   @p config_env came from; never the variable read again, nor a later snapshot: issue #1043). */
+/* The autosave keeps an explicit config path as given, so it must fit whole: DSD_NEO_CONFIG's value as this start read
+   it once (@p config_env, @p config_env_too_long; never read again, issue #1043). */
 static int
 bootstrap_explicit_config_path_fits(const dsd_state* state, const char* cfg_path, const char* config_env,
                                     int config_env_too_long, int* out_exit_rc) {
@@ -849,20 +848,30 @@ bootstrap_publish_config(int* out_exit_rc) {
     return -1;
 }
 
-/* DSD_NEO_CONFIG's path in *@p out (NULL when unset) and whether it was cut to fit (*@p out_too_long), both from the
-   one config published now (issue #1043: a later snapshot never mixes in): 0, or -1 (exit 1) when none can be, so no
-   earlier session's config file is picked. */
+/* DSD_NEO_CONFIG as this start reads it, once (issue #1043): its value, NULL when unset or empty, and whether it is
+   longer than a config path the start keeps (the autosave's). Every check and the load use this one read, so no
+   later value, and no other snapshot, mixes in. */
+typedef struct {
+    char text[DSD_ENV_PATH_MAX];
+    const char* path;
+    int too_long;
+} bootstrap_config_env;
+
+/* The runtime config published now (-1, exit 1, when none can be, so no earlier session's config file is picked),
+   then DSD_NEO_CONFIG read once into @p env. */
 static int
-bootstrap_get_config_env_path(const char** out, int* out_too_long, int* out_exit_rc) {
-    *out = NULL;
-    *out_too_long = 0;
+bootstrap_get_config_env_path(bootstrap_config_env* env, int* out_exit_rc) {
+    env->text[0] = '\0';
+    env->path = NULL;
+    env->too_long = 0;
     if (bootstrap_publish_config(out_exit_rc) != 0) {
         return -1;
     }
-    const dsdneoRuntimeConfig* rcfg = dsd_neo_get_config();
-    if (rcfg && rcfg->config_path_is_set) {
-        *out = rcfg->config_path;
-        *out_too_long = rcfg->config_path_too_long;
+    const size_t need = dsd_env_copy("DSD_NEO_CONFIG", env->text, sizeof env->text);
+    if (need > 1U) {
+        env->path = env->text;
+        /* need counts the NUL; a value past the buffer is read cut, and is too long either way */
+        env->too_long = need > sizeof(((dsd_state*)0)->config_autosave_path);
     }
     return 0;
 }
@@ -1333,8 +1342,8 @@ bootstrap_refuse_malformed_argv(int argc, char** argv, const bootstrap_cli_args*
 
 /* Where a --profile reads its profile from (dsd_cli_check_profile_source(), issue #1043): a command line that loads no
    config, or validates another file than the profile's, or would load a DSD_NEO_CONFIG too long to hold, is refused,
-   said, exit 1. @p config_env is DSD_NEO_CONFIG as the runtime config published it, with its too-long flag: the value
-   the load reads (never read again here: a host may change it meanwhile). 1 when refused. */
+   said, exit 1. @p config_env is DSD_NEO_CONFIG as this start read it once, with whether it is too long: the value the
+   load reads. 1 when refused. */
 static int
 bootstrap_refuse_profile_source(int argc, char** argv, const bootstrap_cli_args* args, const char* config_env,
                                 int config_env_too_long, int* out_exit_rc) {
@@ -1458,11 +1467,12 @@ bootstrap_run(int argc, char** argv, dsd_opts* opts, dsd_state* state, int* out_
     }
     /* The runtime config published (its failure is said first), then where a --profile reads from (issue #1043),
        before any notice, load or one-shot. */
-    const char* config_env = NULL;
-    int config_env_too_long = 0;
-    if (bootstrap_get_config_env_path(&config_env, &config_env_too_long, out_exit_rc) != 0) {
+    static bootstrap_config_env env; /* the decoder thread's; a session bootstraps on one thread at a time */
+    if (bootstrap_get_config_env_path(&env, out_exit_rc) != 0) {
         return DSD_BOOTSTRAP_ERROR;
     }
+    const char* config_env = env.path;
+    const int config_env_too_long = env.too_long;
     if (bootstrap_refuse_profile_source(argc, argv, &args, config_env, config_env_too_long, out_exit_rc)) {
         return DSD_BOOTSTRAP_ERROR;
     }
