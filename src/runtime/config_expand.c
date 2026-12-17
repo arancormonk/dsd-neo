@@ -33,11 +33,34 @@
 /* Room for a home directory path, terminator included. */
 enum { DSD_HOME_DIR_CAP = 1024 };
 
+#if defined(_MSC_VER)
+#define DSD_EXPAND_TLS __declspec(thread)
+#else
+#define DSD_EXPAND_TLS _Thread_local
+#endif
+
+/* Nonzero while this thread expands paths with the environment below the session layer
+   (dsd_config_expand_set_session_free()). */
+static DSD_EXPAND_TLS int t_session_free;
+
+int
+dsd_config_expand_set_session_free(int on) {
+    const int was = t_session_free;
+    t_session_free = on ? 1 : 0;
+    return was;
+}
+
+/* A variable's value as this thread's expansions read it, with the result dsd_env_copy() gives. */
+static size_t
+expand_env_copy(const char* name, char* buf, size_t cap) {
+    return t_session_free ? dsd_env_copy_below(DSD_ENV_LAYER_SESSION, name, buf, cap) : dsd_env_copy(name, buf, cap);
+}
+
 /* A variable's non-empty value into out: 1, 0 when unset or empty, -1 when it does not fit (a cut path would name
    another directory). */
 static int
 home_dir_from_env(const char* name, char* out, size_t cap) {
-    const size_t need = dsd_env_copy(name, out, cap);
+    const size_t need = expand_env_copy(name, out, cap);
     if (need <= 1U) {
         return 0;
     }
@@ -102,10 +125,10 @@ get_home_dir(char* out, size_t cap) {
 
     char drive_text[DSD_ENV_PATH_MAX];
     char path_text[DSD_ENV_PATH_MAX];
-    const char* homedrive = dsd_env_read("HOMEDRIVE", drive_text, sizeof drive_text);
-    const char* homepath = dsd_env_read("HOMEPATH", path_text, sizeof path_text);
-    if (homedrive && homepath) {
-        const int n = DSD_SNPRINTF(out, cap, "%s%s", homedrive, homepath);
+    const size_t drive_need = expand_env_copy("HOMEDRIVE", drive_text, sizeof drive_text);
+    const size_t path_need = expand_env_copy("HOMEPATH", path_text, sizeof path_text);
+    if (drive_need > 0U && drive_need <= sizeof drive_text && path_need > 0U && path_need <= sizeof path_text) {
+        const int n = DSD_SNPRINTF(out, cap, "%s%s", drive_text, path_text);
         return (n >= 0 && (size_t)n < cap) ? 1 : -1;
     }
     return 0;
@@ -208,7 +231,7 @@ copy_env_value(char** dst, const char* dst_end, const char* var_start, size_t va
 
     /* Copied straight into the output: a value longer than the room left fails the expansion, as before. */
     const size_t room = (size_t)(dst_end - *dst);
-    const size_t need = dsd_env_copy(var_name, NULL, 0);
+    const size_t need = expand_env_copy(var_name, NULL, 0);
     if (need == 0) {
         return 0;
     }
@@ -219,7 +242,7 @@ copy_env_value(char** dst, const char* dst_end, const char* var_start, size_t va
     if (value == NULL) {
         return -1;
     }
-    const size_t got = dsd_env_copy(var_name, value, need);
+    const size_t got = expand_env_copy(var_name, value, need);
     const int rc = got == 0 ? 0 : (got > need ? -1 : copy_span_checked(dst, dst_end, value, got - 1U));
     DSD_SECURE_ZERO(value, need);
     free(value);

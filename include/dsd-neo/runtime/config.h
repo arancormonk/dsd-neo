@@ -1431,6 +1431,16 @@ void dsd_user_config_render_template(FILE* stream);
 int dsd_config_expand_path(const char* input, char* output, size_t output_size);
 
 /**
+ * @brief Make this thread's path expansions (dsd_config_expand_path(), through which the config loader, the validator
+ * and the path policy expand every path) read the environment below the session layer, as a start's config load reads
+ * it (issue #1043): a start's one-shots (--list-profiles, --validate-config) then read the files the load read,
+ * whatever the command line has set in the session since. Nonzero @p on turns it on, 0 off.
+ *
+ * @return The setting before the call, to restore it.
+ */
+int dsd_config_expand_set_session_free(int on);
+
+/**
  * @brief Whether @p input names, as dsd_config_expand_path() reads it, a variable whose name starts with @p prefix
  * (compared without case).
  */
