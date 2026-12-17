@@ -11237,6 +11237,24 @@ foreach(_mode PARSE_ERROR AIRSPY_LIST RTL_LIST)
     )
 endforeach()
 
+# Issue #1023: a start that ends before its run starts decoding leaves every output it names as it was; a run that
+# starts opens and creates them, each failure said once.
+set(_cli_outputs_untouched_modes STATIC PER_CALL RUN)
+if(DSD_ENABLE_TERMINAL_UI AND NOT WIN32)
+    list(APPEND _cli_outputs_untouched_modes TERM)
+endif()
+foreach(_mode ${_cli_outputs_untouched_modes})
+    add_test(
+        NAME CLI_OUTPUTS_UNTOUCHED_${_mode}
+        COMMAND
+            ${CMAKE_COMMAND} "-DDSD_BIN=$<TARGET_FILE:dsd-neo>"
+            "-DMODE=${_mode}"
+            "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/cli_outputs_untouched/${_mode}"
+            "-DEXAMPLES_DIR=${PROJECT_SOURCE_DIR}/examples" -P
+            "${CMAKE_CURRENT_SOURCE_DIR}/cli_outputs_untouched_check.cmake"
+    )
+endforeach()
+
 # Issue #1023 (B11): a terminal that cannot open fails the frontend's start hook instead of ending the process from the
 # UI thread. PDCurses (Windows) still ends the process on a console it cannot set up.
 if(DSD_ENABLE_TERMINAL_UI AND NOT WIN32)
