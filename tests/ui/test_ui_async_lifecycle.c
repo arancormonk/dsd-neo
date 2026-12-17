@@ -24,9 +24,9 @@
 #include <errno.h>
 #include <stdarg.h>
 #include <stdbool.h>
-#include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "../../src/app_control/commands_internal.h"
@@ -68,6 +68,8 @@ static int g_timeout_calls;
 static int g_escdelay_calls;
 static int g_ncurses_open_calls;
 static int g_ncurses_close_calls;
+/* What the fake terminal open answers: OPENED, or FAILED as a terminal curses cannot set up. */
+static dsd_terminal_open_result g_open_result = DSD_TERMINAL_OPEN_OPENED;
 /* The UI thread's exit, in order ("rr", "overlays", "close"), and the -Z flag curses was opened with (issue #672). */
 static char g_exit_log[64];
 static int g_open_payload = -1;
@@ -124,13 +126,28 @@ static char g_xm[48];
 static int g_xm_num = -1;
 static bool g_isendwin;
 
-/* The UI thread's entry as ui_start() passed it; with g_run_entry_on_join the join runs it, as the thread would have. */
-static dsd_thread_fn g_created_func;
-static void* g_created_arg;
-static int g_run_entry_on_join;
+/*
+ * How many times the fake creation ran the UI thread's entry. ui_start() waits for the entry's start report, so the
+ * fake runs the entry at once, as a thread that ran before its starter looked: with the stop already requested, the
+ * entry opens the terminal, reports, and returns (after the frame loop's exit when the terminal opened). The join then
+ * has nothing left to run.
+ */
+static int g_entry_runs;
+/* Set while the fake creation runs the entry, so a call can tell the UI thread's entry from the starting thread. */
+static int g_in_created_entry;
 
-/* dsd_thread_block_stop_signal() calls, and how many times curses had opened at the last one. */
+/* The start report's lock and condition: initialised and destroyed in pairs, locked and unlocked in pairs, and never
+   waited on here (a wait would mean the start report never came, which the real thread would hang on). */
+static int g_fail_mutex_init;
+static int g_mutex_live;
+static int g_mutex_locked;
+static int g_cond_live;
+static int g_cond_broadcasts;
+
+/* dsd_thread_block_stop_signal() calls, how many of them the UI thread's entry made, and how many times curses had
+   opened at the last one. */
 static int g_stop_signal_calls;
+static int g_stop_signal_calls_in_entry;
 static int g_last_stop_signal_blocked = -1;
 static int g_open_calls_at_stop_signal = -1;
 
@@ -143,9 +160,12 @@ dsd_thread_create_impl(dsd_thread_t* thread, void* arg, dsd_thread_fn func) {
     if (!thread || !func) {
         return EINVAL;
     }
-    g_created_func = func;
-    g_created_arg = arg;
     *thread = (dsd_thread_t)0x1234U;
+    dsd_neo_ui_async_test_request_stop();
+    g_entry_runs++;
+    g_in_created_entry = 1;
+    (void)func(arg);
+    g_in_created_entry = 0;
     return 0;
 }
 
@@ -153,15 +173,75 @@ int
 dsd_thread_join(dsd_thread_t thread) {
     (void)thread;
     g_join_calls++;
-    if (g_run_entry_on_join && g_created_func) {
-        (void)g_created_func(g_created_arg);
-    }
     return 0;
+}
+
+int
+dsd_mutex_init(dsd_mutex_t* mutex) {
+    (void)mutex;
+    if (g_fail_mutex_init) {
+        return -1;
+    }
+    g_mutex_live++;
+    return 0;
+}
+
+int
+dsd_mutex_destroy(dsd_mutex_t* mutex) {
+    (void)mutex;
+    g_mutex_live--;
+    return 0;
+}
+
+int
+dsd_mutex_lock(dsd_mutex_t* mutex) {
+    (void)mutex;
+    g_mutex_locked++;
+    return 0;
+}
+
+int
+dsd_mutex_unlock(dsd_mutex_t* mutex) {
+    (void)mutex;
+    g_mutex_locked--;
+    return 0;
+}
+
+int
+dsd_cond_init(dsd_cond_t* cond) {
+    (void)cond;
+    g_cond_live++;
+    return 0;
+}
+
+int
+dsd_cond_destroy(dsd_cond_t* cond) {
+    (void)cond;
+    g_cond_live--;
+    return 0;
+}
+
+int
+dsd_cond_broadcast(dsd_cond_t* cond) {
+    (void)cond;
+    g_cond_broadcasts++;
+    return 0;
+}
+
+int
+dsd_cond_wait(dsd_cond_t* cond, dsd_mutex_t* mutex) {
+    (void)cond;
+    (void)mutex;
+    DSD_FPRINTF(stderr, "ui_start() waited for a start report the UI thread's entry never made\n");
+    abort();
 }
 
 int
 dsd_thread_block_stop_signal(int blocked) {
     g_stop_signal_calls++;
+    if (g_in_created_entry) {
+        g_stop_signal_calls_in_entry++;
+    }
     g_last_stop_signal_blocked = blocked;
     g_open_calls_at_stop_signal = g_ncurses_open_calls;
     return 0;
@@ -192,10 +272,15 @@ test_frontend_control_pump(dsd_opts* opts, dsd_state* state) {
     (void)dsd_app_drain_cmds(opts, state);
 }
 
+/* With g_runtime_start_unpublished the start publishes nothing, as before the decoder's first publication. */
+static int g_runtime_start_unpublished;
+
 void
 dsd_app_frontend_runtime_start(const dsd_opts* initial_opts, const dsd_state* initial_state) {
-    g_latest_opts = initial_opts;
-    g_latest_state = initial_state;
+    if (!g_runtime_start_unpublished) {
+        g_latest_opts = initial_opts;
+        g_latest_state = initial_state;
+    }
     dsd_runtime_set_control_pump(test_frontend_control_pump);
 }
 
@@ -272,11 +357,12 @@ dsd_app_frontend_redraw_consume(void) {
     return requested;
 }
 
-void
+dsd_terminal_open_result
 dsd_terminal_open(const dsd_opts* opts, dsd_state* state) {
     (void)state;
     g_open_payload = opts ? opts->payload : -1;
     g_ncurses_open_calls++;
+    return g_open_result;
 }
 
 static void
@@ -561,6 +647,17 @@ expect_pump_null(const char* tag, dsd_control_pump_fn fn) {
 }
 
 static int
+expect_start_sync_released(const char* tag) {
+    int rc = 0;
+    if (g_mutex_live != 0 || g_cond_live != 0 || g_mutex_locked != 0) {
+        DSD_FPRINTF(stderr, "%s: start lock %d, condition %d, held %d; want all 0\n", tag, g_mutex_live, g_cond_live,
+                    g_mutex_locked);
+        rc = 1;
+    }
+    return rc;
+}
+
+static int
 test_ui_start_failure_resets_state(void) {
     static dsd_opts opts;
     static dsd_state state;
@@ -570,6 +667,7 @@ test_ui_start_failure_resets_state(void) {
 
     g_create_calls = 0;
     g_join_calls = 0;
+    g_entry_runs = 0;
     g_history_mode = -1;
     g_control_pump = NULL;
     g_fail_create = 1;
@@ -579,9 +677,23 @@ test_ui_start_failure_resets_state(void) {
     rc |= expect_int("start-failure-history-mode", g_history_mode, 2);
     rc |= expect_pump_null("start-failure-control-pump", g_control_pump);
     rc |= expect_int("start-failure-thread-context", ui_is_thread_context(), 0);
+    rc |= expect_int("start-failure-no-entry", g_entry_runs, 0);
+    rc |= expect_start_sync_released("start-failure-sync");
 
     ui_stop();
     rc |= expect_int("start-failure-no-join", g_join_calls, 0);
+    g_fail_create = 0;
+
+    /* No lock for the start report: nothing starts, not even the frontend runtime. */
+    g_fail_mutex_init = 1;
+    g_create_calls = 0;
+    rc |= expect_int("start-lock-failure-return", ui_start(&opts, &state), -1);
+    rc |= expect_int("start-lock-failure-no-create", g_create_calls, 0);
+    rc |= expect_pump_null("start-lock-failure-control-pump", g_control_pump);
+    rc |= expect_start_sync_released("start-lock-failure-sync");
+    g_fail_mutex_init = 0;
+    ui_stop();
+    rc |= expect_int("start-lock-failure-no-join", g_join_calls, 0);
     return rc;
 }
 
@@ -598,11 +710,16 @@ test_ui_start_stop_idempotency_and_control_pump(void) {
     g_history_mode = -1;
     g_control_pump = NULL;
     g_fail_create = 0;
+    g_cond_broadcasts = 0;
 
     int rc = expect_int("start-success-return", ui_start(&opts, &state), 0);
     rc |= expect_int("start-success-create-count", g_create_calls, 1);
     rc |= expect_int("start-success-history-mode", g_history_mode, 1);
     rc |= expect_pump_set("start-success-control-pump", g_control_pump);
+    /* No terminal frontend: the entry reports that none was needed, and the start succeeds without a join. */
+    rc |= expect_int("start-success-report", g_cond_broadcasts, 1);
+    rc |= expect_int("start-success-no-join", g_join_calls, 0);
+    rc |= expect_int("start-success-sync-kept", g_mutex_live + g_cond_live, 2);
 
     rc |= expect_int("duplicate-start-return", ui_start(&opts, &state), 0);
     rc |= expect_int("duplicate-start-no-create", g_create_calls, 1);
@@ -613,9 +730,88 @@ test_ui_start_stop_idempotency_and_control_pump(void) {
     ui_stop();
     rc |= expect_int("stop-join-count", g_join_calls, 1);
     rc |= expect_pump_null("stop-control-pump", g_control_pump);
+    rc |= expect_start_sync_released("stop-sync");
 
     ui_stop();
     rc |= expect_int("second-stop-no-join", g_join_calls, 1);
+    return rc;
+}
+
+/*
+ * Issue #1023 (B11): ui_start() succeeds only once the UI thread opened its terminal. A terminal that cannot open (an
+ * unknown TERM) fails the start: the entry reports the failure, runs no frame, has no overlay or screen to close, and
+ * still wipes its snapshot copies; the start stops the frontend runtime it opened, joins the thread and returns -1, so
+ * the frontend's start hook fails before the run. Nothing is left running: a stop joins nothing, and a later start
+ * opens anew.
+ */
+static int
+test_ui_start_fails_when_the_terminal_cannot_open(void) {
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(*opts));
+    dsd_state* state = (dsd_state*)calloc(1, sizeof(*state));
+    if (opts == NULL || state == NULL) {
+        free(opts);
+        free(state);
+        DSD_FPRINTF(stderr, "terminal-failure: out of memory\n");
+        return 1;
+    }
+    opts->frontend_kind = DSD_FRONTEND_TERMINAL;
+
+    g_create_calls = 0;
+    g_join_calls = 0;
+    g_entry_runs = 0;
+    g_fail_create = 0;
+    g_control_pump = NULL;
+    g_ncurses_open_calls = 0;
+    g_ncurses_close_calls = 0;
+    g_cond_broadcasts = 0;
+    g_exit_log[0] = '\0';
+    g_latest_opts = NULL;
+    g_latest_state = NULL;
+    g_open_result = DSD_TERMINAL_OPEN_FAILED;
+
+    int rc = expect_int("terminal-failure-return", ui_start(opts, state), -1);
+    rc |= expect_int("terminal-failure-entry-ran", g_entry_runs, 1);
+    rc |= expect_int("terminal-failure-open-tried", g_ncurses_open_calls, 1);
+    rc |= expect_int("terminal-failure-report", g_cond_broadcasts, 1);
+    rc |= expect_int("terminal-failure-no-close", g_ncurses_close_calls, 0);
+    rc |= expect_int("terminal-failure-joined", g_join_calls, 1);
+    rc |= expect_pump_null("terminal-failure-control-pump", g_control_pump);
+    rc |= expect_start_sync_released("terminal-failure-sync");
+    /* Without a publication the frame would fall back to the start-time copy, which the failed start dropped. */
+    g_latest_opts = NULL;
+    g_latest_state = NULL;
+    rc |= expect_ptr("terminal-failure-start-copy-dropped", dsd_neo_ui_async_test_opts_snapshot_or_default(), NULL);
+    if (strcmp(g_exit_log, "keys,api-keys") != 0) {
+        DSD_FPRINTF(stderr, "terminal-failure exit '%s', want 'keys,api-keys'\n", g_exit_log);
+        rc |= 1;
+    }
+
+    /* Nothing is running: a stop joins nothing. */
+    ui_stop();
+    rc |= expect_int("terminal-failure-stop-no-join", g_join_calls, 1);
+
+    /* A later start opens anew, and a duplicate of it starts nothing. */
+    g_open_result = DSD_TERMINAL_OPEN_OPENED;
+    g_exit_log[0] = '\0';
+    rc |= expect_int("restart-return", ui_start(opts, state), 0);
+    rc |= expect_int("restart-create-count", g_create_calls, 2);
+    rc |= expect_int("restart-open-count", g_ncurses_open_calls, 2);
+    rc |= expect_pump_set("restart-control-pump", g_control_pump);
+    rc |= expect_int("restart-no-join", g_join_calls, 1);
+    rc |= expect_int("restart-duplicate-return", ui_start(opts, state), 0);
+    rc |= expect_int("restart-duplicate-no-create", g_create_calls, 2);
+    /* The entry ran to its end at once (the fake): it closed the terminal it opened. */
+    if (strcmp(g_exit_log, "rr,overlays,close,keys,api-keys") != 0) {
+        DSD_FPRINTF(stderr, "restart exit '%s', want 'rr,overlays,close,keys,api-keys'\n", g_exit_log);
+        rc |= 1;
+    }
+
+    ui_stop();
+    rc |= expect_int("restart-stop-join", g_join_calls, 2);
+    rc |= expect_pump_null("restart-stop-control-pump", g_control_pump);
+    rc |= expect_start_sync_released("restart-stop-sync");
+    free(state);
+    free(opts);
     return rc;
 }
 
@@ -649,11 +845,22 @@ test_ui_curses_close_uses_opened_state(void) {
     rc |= expect_int("curses-not-opened-after-disable", curses_opened, 0);
     rc |= expect_int("curses-no-open-after-disable", g_ncurses_open_calls, 0);
     rc |= expect_int("curses-no-close-after-disable", g_ncurses_close_calls, 0);
+
+    /* A terminal that failed to open is not closed: the failure is not an opened terminal. */
+    opts.frontend_kind = DSD_FRONTEND_TERMINAL;
+    g_open_result = DSD_TERMINAL_OPEN_FAILED;
+    curses_opened = dsd_neo_ui_async_test_open_curses_if_needed();
+    dsd_neo_ui_async_test_close_curses_if_opened(curses_opened);
+    g_open_result = DSD_TERMINAL_OPEN_OPENED;
+    rc |= expect_int("curses-open-failed", curses_opened, DSD_TERMINAL_OPEN_FAILED);
+    rc |= expect_int("curses-open-tried", g_ncurses_open_calls, 1);
+    rc |= expect_int("curses-no-close-after-failure", g_ncurses_close_calls, 0);
     return rc;
 }
 
 /* Ctrl+Z is the UI thread's (every other thread starts with SIGTSTP blocked): its entry unblocks the signal for itself
-   before curses opens, as initscr() installs curses' handler, and ui_start() leaves the starting thread's mask alone. */
+   before curses opens, as the open installs curses' handler, and ui_start() leaves the starting thread's mask alone
+   (the one call is the entry's unblock: the fake runs the entry inside the start, and marks the call as the entry's). */
 static int
 test_ui_thread_takes_the_stop_signal(void) {
     static dsd_opts opts;
@@ -665,28 +872,30 @@ test_ui_thread_takes_the_stop_signal(void) {
     g_create_calls = 0;
     g_join_calls = 0;
     g_fail_create = 0;
-    g_created_func = NULL;
+    g_open_result = DSD_TERMINAL_OPEN_OPENED;
     g_ncurses_open_calls = 0;
     g_ncurses_close_calls = 0;
     g_stop_signal_calls = 0;
+    g_stop_signal_calls_in_entry = 0;
     g_last_stop_signal_blocked = -1;
     g_open_calls_at_stop_signal = -1;
     g_exit_log[0] = '\0';
     g_open_payload = -1;
     opts.payload = 1; /* -Z: curses opens on the start-time copy, which must carry it for the warning */
 
-    int rc = expect_int("stop-signal-start-return", ui_start(&opts, &state), 0);
-    rc |= expect_int("stop-signal-start-leaves-caller", g_stop_signal_calls, 0);
     /* Nothing published yet, so curses opens on the start-time copy. */
     g_latest_opts = NULL;
     g_latest_state = NULL;
+    g_consumer_buffers = 0;
+    g_runtime_start_unpublished = 1;
 
-    /* The stop is already requested when the entry runs: it opens curses, runs no frame and closes. */
-    g_run_entry_on_join = 1;
+    /* The stop is already requested when the entry runs: it opens curses, reports, runs no frame and closes. */
+    int rc = expect_int("stop-signal-start-return", ui_start(&opts, &state), 0);
+    g_runtime_start_unpublished = 0;
     ui_stop();
-    g_run_entry_on_join = 0;
     rc |= expect_int("stop-signal-entry-ran", g_ncurses_open_calls, 1);
     rc |= expect_int("stop-signal-calls", g_stop_signal_calls, 1);
+    rc |= expect_int("stop-signal-call-in-ui-entry", g_stop_signal_calls_in_entry, 1);
     rc |= expect_int("stop-signal-unblocked", g_last_stop_signal_blocked, 0);
     rc |= expect_int("stop-signal-before-curses-opens", g_open_calls_at_stop_signal, 0);
     /* Issue #672: the start-time copy keeps -Z for dsd_terminal_open()'s warning (nothing was published here). */
@@ -1328,6 +1537,7 @@ main(void) {
 
     rc |= test_ui_start_failure_resets_state();
     rc |= test_ui_start_stop_idempotency_and_control_pump();
+    rc |= test_ui_start_fails_when_the_terminal_cannot_open();
     rc |= test_ui_curses_close_uses_opened_state();
     rc |= test_ui_thread_takes_the_stop_signal();
     rc |= test_ui_single_frame_snapshot_input_and_draw_helpers();

@@ -17,8 +17,57 @@
 #include <dsd-neo/runtime/unicode.h>
 #include <dsd-neo/ui/ncurses.h>
 #include <stdio.h>
+#ifndef DSD_USE_PDCURSES
+#include <term.h>
+#endif
 #include "dsd-neo/core/opts_fwd.h"
 #include "dsd-neo/core/state_fwd.h"
+
+/*
+ * newterm() rather than initscr(): ncurses' initscr() ends the whole process when the terminal cannot be set up (an
+ * unknown TERM), from the UI thread, skipping the engine's cleanup, where newterm() returns NULL and lets the start
+ * fail. The screen is kept for the close's delscreen(), on the same thread.
+ *
+ * PDCurses (Windows) implements newterm() by calling initscr(), which still ends the process on a console it cannot
+ * set up (redirected input, a console too small, an allocation failure). That happens in the frontend's start, before
+ * the run decodes anything, but the engine's cleanup is skipped there.
+ */
+static SCREEN* s_screen = NULL;
+/* dsd_terminal_screen_generation(): moved at each new screen. */
+static unsigned s_screen_generation = 0U;
+
+unsigned
+dsd_terminal_screen_generation(void) {
+    return s_screen_generation;
+}
+
+/*
+ * Whether curses knows the terminal TERM names, asked before newterm(): ncurses' newterm() does not free the screen it
+ * prepared when it cannot set the terminal up (a leak at every failed start), where setupterm() frees what it read.
+ * The description it loaded is released again; newterm() loads its own. PDCurses has no terminal types to ask about.
+ */
+static int
+terminal_type_known(void) {
+#ifdef DSD_USE_PDCURSES
+    return 1;
+#else
+    int err = 0;
+    if (setupterm(NULL, dsd_fileno(stdout), &err) != OK) {
+        if (err == 0) {
+            LOG_ERROR(
+                "Cannot open the terminal UI: TERM names a terminal type with no terminfo entry; set TERM to your "
+                "terminal's type, or use --frontend none\n");
+        } else {
+            LOG_ERROR(
+                "Cannot open the terminal UI: TERM is not set, or the terminfo database cannot be read; set TERM, "
+                "or use --frontend none\n");
+        }
+        return 0;
+    }
+    (void)del_curterm(cur_term);
+    return 1;
+#endif
+}
 
 /* When ncurses UI is active, we temporarily suppress stderr to avoid stdio
  * mixed with the curses screen. Keep track so we can restore on close. */
@@ -58,29 +107,8 @@ suppress_stderr(void) {
     }
 }
 
-void
-dsd_terminal_open(const dsd_opts* opts, dsd_state* state) {
-
-    UNUSED(state);
-
-    // Warn on the normal screen, before curses takes over or stderr is suppressed.
-    if (opts && opts->payload && !s_stderr_suppressed && dsd_isatty(dsd_fileno(stderr))) {
-        LOG_WARN("MBE/PDU payload logging (-Z) is enabled, but the terminal frontend suppresses stderr; "
-                 "re-run with 2> console_log.txt to capture payload output.\n");
-        fflush(stderr);
-    }
-
-    // menu overlays are nonblocking and do not gate demod processing
-    dsd_unicode_init_locale();
-    initscr(); // Initialize NCURSES screen window
-    // Improve ESC-key responsiveness and UI ergonomics
-    dsd_curses_set_escdelay(25);
-    curs_set(0); // hide cursor in main UI (menus will show it when needed)
-    timeout(0);  // non-blocking input on stdscr; menus use nonblocking wtimeout
-    start_color();
-    // Ensure special keys (arrows, keypad Enter) are decoded as KEY_* constants
-    keypad(stdscr, TRUE);
-
+static void
+init_color_pairs(void) {
     if (has_colors()) {
         // Respect terminal themes: use default colors when supported
         use_default_colors();
@@ -131,6 +159,47 @@ dsd_terminal_open(const dsd_opts* opts, dsd_state* state) {
         }
 #endif
     }
+}
+
+dsd_terminal_open_result
+dsd_terminal_open(const dsd_opts* opts, dsd_state* state) {
+
+    UNUSED(state);
+
+    if (s_screen != NULL) {
+        return DSD_TERMINAL_OPEN_OPENED;
+    }
+
+    // Warn on the normal screen, before curses takes over or stderr is suppressed.
+    if (opts && opts->payload && !s_stderr_suppressed && dsd_isatty(dsd_fileno(stderr))) {
+        LOG_WARN("MBE/PDU payload logging (-Z) is enabled, but the terminal frontend suppresses stderr; "
+                 "re-run with 2> console_log.txt to capture payload output.\n");
+        fflush(stderr);
+    }
+
+    // menu overlays are nonblocking and do not gate demod processing
+    dsd_unicode_init_locale();
+    // TERM from the environment, as initscr() reads it.
+    if (!terminal_type_known()) {
+        return DSD_TERMINAL_OPEN_FAILED;
+    }
+    s_screen = newterm(NULL, stdout, stdin);
+    if (s_screen == NULL) {
+        LOG_ERROR("Cannot open the terminal UI: curses could not set it up; use --frontend none\n");
+        return DSD_TERMINAL_OPEN_FAILED;
+    }
+    (void)set_term(s_screen);
+    s_screen_generation++;
+    def_prog_mode(); // as initscr() does after its newterm()
+    // Improve ESC-key responsiveness and UI ergonomics
+    dsd_curses_set_escdelay(25);
+    curs_set(0); // hide cursor in main UI (menus will show it when needed)
+    timeout(0);  // non-blocking input on stdscr; menus use nonblocking wtimeout
+    start_color();
+    // Ensure special keys (arrows, keypad Enter) are decoded as KEY_* constants
+    keypad(stdscr, TRUE);
+
+    init_color_pairs();
 
     noecho();
     cbreak();
@@ -142,6 +211,7 @@ dsd_terminal_open(const dsd_opts* opts, dsd_state* state) {
     if (!s_stderr_suppressed && dsd_isatty(dsd_fileno(stderr))) {
         suppress_stderr();
     }
+    return DSD_TERMINAL_OPEN_OPENED;
 }
 
 void
@@ -155,5 +225,9 @@ dsd_terminal_close(void) {
             s_stderr_suppressed = 0;
         }
     }
-    endwin();
+    if (s_screen != NULL) {
+        endwin();
+        delscreen(s_screen);
+        s_screen = NULL;
+    }
 }

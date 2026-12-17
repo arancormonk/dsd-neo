@@ -21,15 +21,43 @@
 #include "console_line_test_support.h"
 #include "curses.h"
 #include "dsd-neo/core/opts_fwd.h"
+#include "term.h"
 
 struct WINDOW {
     int unused;
 };
 
+struct screen {
+    int unused;
+};
+
+struct term {
+    int unused;
+};
+
 WINDOW g_stdscr_storage;
 WINDOW* stdscr = &g_stdscr_storage;
+static SCREEN g_screen_storage;
+static TERMINAL g_terminal_storage;
+TERMINAL* cur_term;
 
-static int g_initscr_calls;
+/* setupterm(), the probe of TERM before newterm(): its answer, and the description's release. PDCurses has no terminal
+   types, so newterm() runs alone there. */
+#ifdef DSD_USE_PDCURSES
+enum { kTermProbes = 0 };
+#else
+enum { kTermProbes = 1 };
+#endif
+static int g_setupterm_calls;
+static int g_setupterm_err = 1; /* 1: known; 0: no terminfo entry; -1: no database or no TERM */
+static int g_del_curterm_calls;
+
+/* newterm() as dsd_terminal_open() calls it, and the screen's lifetime: set_term() to it, delscreen() of it. */
+static int g_newterm_calls;
+static int g_newterm_fail;
+static int g_set_term_calls;
+static int g_delscreen_calls;
+static int g_def_prog_mode_calls;
 static int g_endwin_calls;
 static int g_escdelay_value;
 static int g_has_colors = 1;
@@ -58,6 +86,9 @@ static const char* g_fopen_private_path;
 static const char* g_fopen_private_mode;
 static int g_unicode_init_calls;
 static int g_payload_warnings;
+/* Errors logged: why the terminal could not open. */
+static int g_open_errors;
+static char g_last_open_error[256];
 
 void
 dsd_neo_log_write(dsd_neo_log_level_t level, const char* format, ...) {
@@ -67,20 +98,78 @@ dsd_neo_log_write(dsd_neo_log_level_t level, const char* format, ...) {
     DSD_VSNPRINTF(message, sizeof(message), format, args);
     va_end(args);
 
+    if (level == LOG_LEVEL_ERROR) {
+        assert(strstr(message, "Cannot open the terminal") != NULL);
+        DSD_SNPRINTF(g_last_open_error, sizeof g_last_open_error, "%s", message);
+        g_open_errors++;
+        return;
+    }
     assert(level == LOG_LEVEL_WARN);
     assert(strstr(message, "payload") != NULL);
     assert(strstr(message, "stderr") != NULL);
     assert(strstr(message, "2>") != NULL);
     /* A warning inside the alternate screen or after redirection is lost. */
-    assert(g_initscr_calls == 0);
+    assert(g_newterm_calls == 0);
     assert(g_dup2_calls == 0);
     g_payload_warnings++;
 }
 
-WINDOW*
-initscr(void) {
-    g_initscr_calls++;
-    return stdscr;
+int
+setupterm(const char* term, int filedes, int* errret) {
+    assert(term == NULL);
+    (void)filedes;
+    assert(errret != NULL);
+    assert(cur_term == NULL);
+    g_setupterm_calls++;
+    *errret = g_setupterm_err;
+    if (g_setupterm_err != 1) {
+        return ERR;
+    }
+    cur_term = &g_terminal_storage;
+    return OK;
+}
+
+int
+del_curterm(TERMINAL* oterm) {
+    assert(oterm == &g_terminal_storage);
+    assert(cur_term == oterm);
+    cur_term = NULL;
+    g_del_curterm_calls++;
+    return OK;
+}
+
+/* The terminal named by TERM, on stdout and stdin, as initscr() would open it; NULL when curses cannot set it up. */
+SCREEN*
+newterm(const char* type, FILE* outfd, FILE* infd) {
+    assert(type == NULL);
+    /* Only after the probe found the terminal known, and released what it loaded. */
+    assert(cur_term == NULL);
+    assert(kTermProbes == 0 || (g_setupterm_calls > 0 && g_setupterm_err == 1));
+    assert(outfd == stdout);
+    assert(infd == stdin);
+    g_newterm_calls++;
+    return g_newterm_fail ? NULL : &g_screen_storage;
+}
+
+SCREEN*
+set_term(SCREEN* screen) {
+    assert(screen == &g_screen_storage);
+    g_set_term_calls++;
+    return screen;
+}
+
+void
+delscreen(SCREEN* screen) {
+    assert(screen == &g_screen_storage);
+    /* Freed after the screen ended, never before. */
+    assert(g_endwin_calls == g_delscreen_calls + 1);
+    g_delscreen_calls++;
+}
+
+int
+def_prog_mode(void) {
+    g_def_prog_mode_calls++;
+    return 0;
 }
 
 int
@@ -236,7 +325,11 @@ dsd_null_device(void) {
 
 static void
 reset_stubs(void) {
-    g_initscr_calls = 0;
+    g_newterm_calls = 0;
+    g_newterm_fail = 0;
+    g_set_term_calls = 0;
+    g_delscreen_calls = 0;
+    g_def_prog_mode_calls = 0;
     g_endwin_calls = 0;
     g_escdelay_value = 0;
     g_has_colors = 1;
@@ -260,6 +353,12 @@ reset_stubs(void) {
     g_fopen_private_mode = NULL;
     g_unicode_init_calls = 0;
     g_payload_warnings = 0;
+    g_open_errors = 0;
+    g_last_open_error[0] = '\0';
+    g_setupterm_calls = 0;
+    g_setupterm_err = 1;
+    g_del_curterm_calls = 0;
+    cur_term = NULL;
 }
 
 static void
@@ -267,11 +366,16 @@ test_non_tty_stderr_is_not_suppressed(void) {
     reset_stubs();
     g_isatty_result = 0;
 
-    dsd_terminal_open(NULL, NULL);
+    assert(dsd_terminal_open(NULL, NULL) == DSD_TERMINAL_OPEN_OPENED);
     dsd_terminal_close();
 
     assert(g_unicode_init_calls == 1);
-    assert(g_initscr_calls == 1);
+    assert(g_setupterm_calls == kTermProbes);
+    assert(g_del_curterm_calls == kTermProbes);
+    assert(g_newterm_calls == 1);
+    assert(g_set_term_calls == 1);
+    assert(g_open_errors == 0);
+    assert(g_def_prog_mode_calls == 1);
     assert(g_escdelay_value == kExpectedEscdelay);
     assert(g_use_default_colors_calls == 1);
     assert(g_assume_default_colors_calls == 1);
@@ -282,6 +386,7 @@ test_non_tty_stderr_is_not_suppressed(void) {
     assert(g_dup2_calls == 0);
     assert(g_close_calls == 0);
     assert(g_endwin_calls == 1);
+    assert(g_delscreen_calls == 1);
     assert(g_payload_warnings == 0);
 }
 
@@ -291,8 +396,10 @@ test_tty_stderr_suppressed_once_and_restored(void) {
     g_isatty_result = 1;
     g_dup_result = 42;
 
-    dsd_terminal_open(NULL, NULL);
-    dsd_terminal_open(NULL, NULL);
+    assert(dsd_terminal_open(NULL, NULL) == DSD_TERMINAL_OPEN_OPENED);
+    /* A second open keeps the screen it has. */
+    assert(dsd_terminal_open(NULL, NULL) == DSD_TERMINAL_OPEN_OPENED);
+    assert(g_newterm_calls == 1);
     dsd_terminal_close();
 
     assert(g_dup_calls == 1);
@@ -307,12 +414,99 @@ test_tty_stderr_suppressed_once_and_restored(void) {
     assert(g_close_calls == 1);
     assert(g_closed_fd[0] == 42);
     assert(g_endwin_calls == 1);
+    assert(g_delscreen_calls == 1);
     assert(g_payload_warnings == 0);
 
+    /* The screen is gone: a second close ends and frees nothing. */
     dsd_terminal_close();
     assert(g_dup2_calls == 2);
     assert(g_close_calls == 1);
+    assert(g_endwin_calls == 1);
+    assert(g_delscreen_calls == 1);
+}
+
+/* An unknown TERM fails the open before newterm() (whose failure would leak), where initscr() ended the process: the
+   reason is logged, nothing is configured, stderr is left as it was, and the close has no screen to end. */
+#ifndef DSD_USE_PDCURSES
+static void
+test_unknown_terminal_fails_before_newterm(void) {
+    static const int kErrs[] = {0, -1};
+    for (size_t i = 0; i < sizeof kErrs / sizeof kErrs[0]; i++) {
+        reset_stubs();
+        g_isatty_result = 1;
+        g_setupterm_err = kErrs[i];
+
+        assert(dsd_terminal_open(NULL, NULL) == DSD_TERMINAL_OPEN_FAILED);
+        assert(g_setupterm_calls == 1);
+        assert(g_del_curterm_calls == 0);
+        assert(g_newterm_calls == 0);
+        assert(g_open_errors == 1);
+        assert(strstr(g_last_open_error, kErrs[i] == 0 ? "no terminfo entry" : "TERM is not set") != NULL);
+        assert(g_init_pair_calls == 0);
+        assert(g_dup_calls == 0);
+
+        dsd_terminal_close();
+        assert(g_endwin_calls == 0);
+        assert(g_delscreen_calls == 0);
+    }
+}
+#endif
+
+/* A known terminal newterm() still cannot set up fails the open the same way. A later open starts anew. */
+static void
+test_failed_open_changes_nothing(void) {
+    reset_stubs();
+    g_isatty_result = 1;
+    g_dup_result = 45;
+    g_newterm_fail = 1;
+
+    assert(dsd_terminal_open(NULL, NULL) == DSD_TERMINAL_OPEN_FAILED);
+    assert(g_newterm_calls == 1);
+    assert(g_open_errors == 1);
+    assert(g_set_term_calls == 0);
+    assert(g_def_prog_mode_calls == 0);
+    assert(g_escdelay_value == 0);
+    assert(g_init_pair_calls == 0);
+    assert(g_dup_calls == 0);
+    assert(g_dup2_calls == 0);
+
+    dsd_terminal_close();
+    assert(g_endwin_calls == 0);
+    assert(g_delscreen_calls == 0);
+    assert(g_dup2_calls == 0);
+
+    g_newterm_fail = 0;
+    assert(dsd_terminal_open(NULL, NULL) == DSD_TERMINAL_OPEN_OPENED);
+    assert(g_newterm_calls == 2);
+    assert(g_set_term_calls == 1);
+    assert(g_dup_calls == 1);
+    dsd_terminal_close();
+    assert(g_endwin_calls == 1);
+    assert(g_delscreen_calls == 1);
+    assert(g_dup2_calls == 2);
+    assert(g_close_calls == 1);
+    assert(g_closed_fd[0] == 45);
+}
+
+/* A closed terminal freed its screen; reopening makes a new one, which the next close frees in turn. */
+static void
+test_reopen_after_close_makes_a_new_screen(void) {
+    reset_stubs();
+
+    /* Each new screen moves the generation that screen-bound state (the plots' colour pairs) follows; a second open of
+       the same screen does not. */
+    const unsigned before = dsd_terminal_screen_generation();
+    assert(dsd_terminal_open(NULL, NULL) == DSD_TERMINAL_OPEN_OPENED);
+    assert(dsd_terminal_open(NULL, NULL) == DSD_TERMINAL_OPEN_OPENED);
+    assert(dsd_terminal_screen_generation() == before + 1U);
+    dsd_terminal_close();
+    assert(dsd_terminal_open(NULL, NULL) == DSD_TERMINAL_OPEN_OPENED);
+    assert(dsd_terminal_screen_generation() == before + 2U);
+    assert(g_newterm_calls == 2);
+    assert(g_set_term_calls == 2);
+    dsd_terminal_close();
     assert(g_endwin_calls == 2);
+    assert(g_delscreen_calls == 2);
 }
 
 static void
@@ -428,6 +622,11 @@ int
 main(void) {
     test_non_tty_stderr_is_not_suppressed();
     test_tty_stderr_suppressed_once_and_restored();
+#ifndef DSD_USE_PDCURSES
+    test_unknown_terminal_fails_before_newterm();
+#endif
+    test_failed_open_changes_nothing();
+    test_reopen_after_close_makes_a_new_screen();
     test_devnull_open_failure_closes_backup();
     test_suppression_carries_the_line_state();
     test_failed_suppression_keeps_stderr();

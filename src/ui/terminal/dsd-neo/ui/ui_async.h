@@ -23,6 +23,10 @@ extern "C" {
 
 /**
  * @brief Start the async UI subsystem (spawns UI thread).
+ *
+ * Returns once the UI thread opened the terminal (or found none needed). A terminal that cannot open fails the start:
+ * the thread is joined, the frontend runtime this start opened is stopped, and a later call starts anew.
+ *
  * @return 0 on success or when already running; negative on failure.
  */
 int ui_start(const dsd_opts* opts, const dsd_state* state);
@@ -46,6 +50,9 @@ int dsd_neo_ui_async_test_read_key_nonblocking(const dsd_opts* opts);
 void dsd_neo_ui_async_test_process_input_frame(const dsd_opts* opts);
 int dsd_neo_ui_async_test_open_curses_if_needed(void);
 void dsd_neo_ui_async_test_close_curses_if_opened(int curses_opened);
+/* Asks the UI thread to stop without joining it, as ui_stop() does before its join: a test whose fake thread creation
+   runs the entry at once sees it open the terminal, report and return. */
+void dsd_neo_ui_async_test_request_stop(void);
 void dsd_neo_ui_async_test_draw_if_needed(const dsd_opts* opts, uint64_t* last_draw_ns, uint64_t frame_ns);
 /* One whole frame of the UI thread (acquisition, key path, draw), as ui_thread_main() runs it. */
 void dsd_neo_ui_async_test_run_frame(uint64_t* last_draw_ns, uint64_t frame_ns);

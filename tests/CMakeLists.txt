@@ -11132,6 +11132,19 @@ foreach(_mode PARSE_ERROR AIRSPY_LIST RTL_LIST)
     )
 endforeach()
 
+# Issue #1023 (B11): a terminal that cannot open fails the frontend's start hook instead of ending the process from the
+# UI thread. PDCurses (Windows) still ends the process on a console it cannot set up.
+if(DSD_ENABLE_TERMINAL_UI AND NOT WIN32)
+    add_test(
+        NAME CLI_TERMINAL_START_FAILURE
+        COMMAND
+            ${CMAKE_COMMAND} "-DDSD_BIN=$<TARGET_FILE:dsd-neo>"
+            "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/cli_terminal_start_failure"
+            -P
+            "${CMAKE_CURRENT_SOURCE_DIR}/cli_terminal_start_failure_check.cmake"
+    )
+endif()
+
 add_executable(dsd-neo_test_engine_run_setup engine/test_engine_run_setup.c)
 target_include_directories(
     dsd-neo_test_engine_run_setup
