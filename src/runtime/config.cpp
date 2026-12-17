@@ -696,6 +696,8 @@ config_init_paths_and_cache(dsdneoRuntimeConfig& c) {
     const char* cfgp = cfgp_value.c_str();
     c.config_path_is_set = env_is_set(cfgp);
     env_copy_str(c.config_path, sizeof c.config_path, cfgp);
+    /* Published with the cut path, so a start judges the value it read, never a later one (issue #1043). */
+    c.config_path_too_long = c.config_path_is_set && strlen(cfgp) >= sizeof c.config_path;
 
     /* Cache/path knobs */
     const dsd_env_value cache_dir_value("DSD_NEO_CACHE_DIR");

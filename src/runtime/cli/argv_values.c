@@ -18,6 +18,7 @@
 #include <dsd-neo/platform/env.h>
 #include <dsd-neo/platform/posix_compat.h>
 #include <dsd-neo/runtime/cli.h>
+#include <dsd-neo/runtime/config.h>
 #include <dsd-neo/runtime/input_spec.h>
 #include <dsd-neo/runtime/key_profile_ref.h>
 
@@ -33,7 +34,9 @@
 #include "dsd-neo/core/state_fwd.h"
 #include "dsd-neo/io/iq_types.h"
 
-#define OPTS_FIELD_SIZE(field) sizeof(((dsd_opts*)0)->field)
+#define OPTS_FIELD_SIZE(field)        sizeof(((dsd_opts*)0)->field)
+/* What the runtime config holds of DSD_NEO_CONFIG, its NUL included (dsdneoRuntimeConfig::config_path). */
+#define OPTS_RUNTIME_CONFIG_PATH_SIZE sizeof(((dsdneoRuntimeConfig*)0)->config_path)
 
 /* How an over-long value of an option is said: in the words the parser has always used for it. */
 enum {
@@ -310,6 +313,12 @@ profile_refusal_text(dsd_cli_argv_status status) {
 
 void
 dsd_cli_format_profile_refusal(const dsd_cli_argv_check* chk, char* out, size_t out_size) {
+    if (chk->status == DSD_CLI_ARGV_CONFIG_ENV_TOO_LONG) {
+        /* The bootstrap's own words for a config path too long to keep (DSD_NEO_CONFIG's, never quoted). */
+        DSD_SNPRINTF(out, out_size, "Config path is too long (at most %d bytes)",
+                     (int)OPTS_RUNTIME_CONFIG_PATH_SIZE - 1);
+        return;
+    }
     const char* what = profile_refusal_text(chk->status);
     if (chk->index > 0) {
         DSD_SNPRINTF(out, out_size, "%s (argument %d): %s", chk->option, chk->index, what);
@@ -635,15 +644,22 @@ profile_source_refuse(dsd_cli_argv_check* out, dsd_cli_argv_status status, const
 }
 
 dsd_cli_argv_status
-dsd_cli_check_profile_source(int argc, char** argv, const char* config_env, dsd_cli_argv_check* out) {
+dsd_cli_check_profile_source(int argc, char** argv, const char* config_env, int config_env_too_long,
+                             dsd_cli_argv_check* out) {
     dsd_cli_argv_check scratch;
     dsd_cli_argv_check* const result = out != NULL ? out : &scratch;
     profile_source_walk pw;
     DSD_MEMSET(&pw, 0, sizeof pw);
-    if (dsd_cli_argv_walk(argc, argv, result, profile_source_visit, &pw) != DSD_CLI_ARGV_OK || pw.profile_index == 0) {
+    if (dsd_cli_argv_walk(argc, argv, result, profile_source_visit, &pw) != DSD_CLI_ARGV_OK) {
         return result->status;
     }
     const int env_set = config_env != NULL && config_env[0] != '\0';
+    if (env_set && config_env_too_long && pw.config_value == NULL) {
+        return profile_source_refuse(result, DSD_CLI_ARGV_CONFIG_ENV_TOO_LONG, "DSD_NEO_CONFIG", 0);
+    }
+    if (pw.profile_index == 0) {
+        return DSD_CLI_ARGV_OK;
+    }
     if (!pw.config_given && !env_set) {
         return profile_source_refuse(result, DSD_CLI_ARGV_PROFILE_NEEDS_CONFIG, "--profile", pw.profile_index);
     }
@@ -663,5 +679,7 @@ dsd_cli_argv_status
 dsd_cli_check_start_profile_source(int argc, char** argv, dsd_cli_argv_check* out) {
     char config_env[DSD_ENV_PATH_MAX];
     const size_t need = dsd_env_copy_below(DSD_ENV_LAYER_SESSION, "DSD_NEO_CONFIG", config_env, sizeof config_env);
-    return dsd_cli_check_profile_source(argc, argv, need > 1U ? config_env : NULL, out);
+    /* need counts the NUL: too long for the runtime config past its capacity, as its publication judges it. */
+    const int too_long = need > OPTS_RUNTIME_CONFIG_PATH_SIZE;
+    return dsd_cli_check_profile_source(argc, argv, need > 1U ? config_env : NULL, too_long, out);
 }

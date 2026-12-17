@@ -140,9 +140,11 @@ Configuration values of type `PATH` support shell-like expansion:
 - `--validate-config` and `--list-profiles` expand every path they read (the config's, its includes', its path keys')
   with the environment the start's config load read: a `DSD_NEO_*` value the config or the command line sets in the
   session (`--p25-p1-err-hold-pct 67` sets `DSD_NEO_P25P1_ERR_HOLD_PCT`) does not change which files they read, so
-  they read the files the load read.
+  they read the files the load read. Limit: a variable an embedding host changes for the whole process while a start
+  runs is read as it is when they run.
 - An explicit config path (`--config` or `DSD_NEO_CONFIG`) is kept as given for the autosave, so one longer than 1023
-  bytes is refused at the start.
+  bytes is refused at the start (`Config path is too long (at most 1023 bytes)`), a `DSD_NEO_CONFIG` the start would
+  load by the length it had when the start read it, and by the Qt and Android start checks too.
 
 Path expansion is applied to:
 - Explicit config paths passed through `--config`, a single positional

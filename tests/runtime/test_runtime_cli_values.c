@@ -943,7 +943,7 @@ test_profile_source_check(void) {
         }
         dsd_cli_argv_check chk;
         DSD_MEMSET(&chk, 0, sizeof chk);
-        const dsd_cli_argv_status st = dsd_cli_check_profile_source(argc, argv, cases[i].env, &chk);
+        const dsd_cli_argv_status st = dsd_cli_check_profile_source(argc, argv, cases[i].env, 0, &chk);
         char msg[256];
         (void)dsd_cli_format_argv_refusal(&chk, msg, sizeof msg);
         int ok = st == cases[i].want && chk.index == cases[i].at;
@@ -964,6 +964,35 @@ test_profile_source_check(void) {
         }
         if (!ok) {
             DSD_FPRINTF(stderr, "profile source case %zu: status %d index %d \"%s\"\n", i, (int)st, chk.index, msg);
+            rc = 1;
+        }
+    }
+
+    /* A DSD_NEO_CONFIG too long to hold, when the start would load it (no --config value), with a profile or not */
+    static const struct {
+        const char* args[6];
+        dsd_cli_argv_status want;
+    } long_env[] = {
+        {{"-h", NULL}, DSD_CLI_ARGV_CONFIG_ENV_TOO_LONG},
+        {{"--config", "--profile", "p", NULL}, DSD_CLI_ARGV_CONFIG_ENV_TOO_LONG},
+        {{"--profile", "p", "--validate-config", "c.ini", NULL}, DSD_CLI_ARGV_CONFIG_ENV_TOO_LONG},
+        {{"--config", "d.ini", "--profile", "p", NULL}, DSD_CLI_ARGV_OK},
+    };
+
+    for (size_t i = 0; i < sizeof long_env / sizeof long_env[0]; i++) {
+        char* argv[8] = {(char*)"dsd-neo"};
+        int argc = 1;
+        for (; long_env[i].args[argc - 1] != NULL; argc++) {
+            argv[argc] = (char*)long_env[i].args[argc - 1];
+        }
+        dsd_cli_argv_check chk;
+        DSD_MEMSET(&chk, 0, sizeof chk);
+        const dsd_cli_argv_status st = dsd_cli_check_profile_source(argc, argv, "c.ini", 1, &chk);
+        char msg[256];
+        (void)dsd_cli_format_argv_refusal(&chk, msg, sizeof msg);
+        if (st != long_env[i].want
+            || (st != DSD_CLI_ARGV_OK && strcmp(msg, "Config path is too long (at most 1023 bytes)") != 0)) {
+            DSD_FPRINTF(stderr, "long DSD_NEO_CONFIG case %zu: status %d \"%s\"\n", i, (int)st, msg);
             rc = 1;
         }
     }
@@ -2034,6 +2063,79 @@ test_bootstrap_needs_a_published_config(void) {
     return rc;
 }
 
+/* Issue #1043 (gate r2): a DSD_NEO_CONFIG longer than the runtime config holds is refused as too long by the start
+   check (as the start reads it) and by the bootstrap from the value it published, never as another file's spelling;
+   a host that shortens it after the publication does not make the cut path load. */
+static void move_config_env(void* ctx);
+
+static int
+test_long_config_env_refused_whole(void) {
+    char long_path[1100];
+    DSD_MEMSET(long_path, 'd', sizeof long_path - 1U);
+    long_path[0] = '/';
+    for (size_t k = 200; k + 1U < sizeof long_path - 1U; k += 200) {
+        long_path[k] = '/'; /* components a file system could hold */
+    }
+    long_path[sizeof long_path - 1U] = '\0';
+    char prefix[1024];
+    DSD_SNPRINTF(prefix, sizeof prefix, "%.1023s", long_path);
+    int rc = 0;
+    (void)dsd_test_unsetenv("DSD_NEO_CONFIG");
+    (void)dsd_test_setenv("DSD_NEO_NO_BOOTSTRAP", "1", 1);
+    rc |= dsd_env_set(DSD_ENV_LAYER_HOST, "DSD_NEO_CONFIG", long_path) == 0 ? 0 : 1;
+    char arg0[] = "dsd-neo";
+    char help[] = "-h";
+    char* start_argv[] = {arg0, help, NULL};
+    char msg[256];
+    if (dsd_runtime_check_start_argv(2, start_argv, msg, sizeof msg) != 1
+        || strcmp(msg, "Config path is too long (at most 1023 bytes)") != 0) {
+        DSD_FPRINTF(stderr, "a long DSD_NEO_CONFIG passed the start check: \"%s\"\n", msg);
+        rc = 1;
+    }
+    for (int profiled = 0; profiled < 2; profiled++) {
+        dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(dsd_opts));
+        dsd_state* state = (dsd_state*)calloc(1, sizeof(dsd_state));
+        cli_capture cap;
+        if (!opts || !state || cli_capture_begin(&cap) != 0) {
+            free(opts);
+            free(state);
+            return 1;
+        }
+        initOpts(opts);
+        initState(state);
+        char profile[] = "--profile";
+        char name[] = "p";
+        char validate[] = "--validate-config";
+        char* plain_argv[] = {arg0, help, NULL};
+        char* profiled_argv[] = {arg0, profile, name, validate, long_path, NULL};
+        int argc_effective = 0;
+        int exit_rc = -1;
+        dsd_neo_config_test_after_read(move_config_env, prefix); /* the host shortens it once published */
+        const int boot = profiled ? dsd_runtime_bootstrap(5, profiled_argv, opts, state, &argc_effective, &exit_rc)
+                                  : dsd_runtime_bootstrap(2, plain_argv, opts, state, &argc_effective, &exit_rc);
+        dsd_neo_config_test_after_read(NULL, NULL);
+        rc |= cli_capture_end(&cap) == 0 ? 0 : 1;
+        if (boot != DSD_BOOTSTRAP_ERROR || exit_rc != 1
+            || strstr(cap.err, "Config path is too long (at most 1023 bytes)") == NULL
+            || strstr(cap.err, "with --profile it checks") != NULL || strstr(cap.err, "Usage") != NULL
+            || strstr(cap.err, "does not exist") != NULL) {
+            DSD_FPRINTF(stderr,
+                        "a long DSD_NEO_CONFIG shortened after its publication (profile %d): boot %d exit %d\n%s\n",
+                        profiled, boot, exit_rc, cap.err);
+            rc = 1;
+        }
+        freeState(state);
+        free(opts);
+        free(state);
+        rc |= dsd_env_set(DSD_ENV_LAYER_HOST, "DSD_NEO_CONFIG", long_path) == 0 ? 0 : 1;
+        dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
+    }
+    dsd_env_clear_layer(DSD_ENV_LAYER_HOST);
+    (void)dsd_test_unsetenv("DSD_NEO_NO_BOOTSTRAP");
+    dsd_neo_config_init();
+    return rc;
+}
+
 /* Moves DSD_NEO_CONFIG's host value to the path @p ctx once the refresh read it (issue #1043). */
 static void
 move_config_env(void* ctx) {
@@ -2408,6 +2510,7 @@ main(void) {
     rc |= test_config_save_refuses_non_finite();
     rc |= test_bootstrap_needs_a_published_config();
     rc |= test_bootstrap_judges_the_published_config_path();
+    rc |= test_long_config_env_refused_whole();
     rc |= test_calculator_map_is_the_last_word();
     if (rc == 0) {
         printf("RUNTIME_CLI_VALUES: OK\n");

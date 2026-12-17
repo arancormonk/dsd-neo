@@ -316,6 +316,7 @@ typedef struct dsdneoRuntimeConfig {
 
     /* User config discovery */
     int config_path_is_set;
+    int config_path_too_long; /* DSD_NEO_CONFIG is longer than config_path holds: config_path is cut (issue #1043) */
 
     /* Cache/path knobs */
     int cache_dir_is_set;

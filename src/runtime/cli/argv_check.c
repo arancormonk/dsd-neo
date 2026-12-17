@@ -505,7 +505,8 @@ argv_format_other_refusal(const dsd_cli_argv_check* chk, char* out, size_t out_s
     } else if (chk->status == DSD_CLI_ARGV_OPERAND) {
         DSD_SNPRINTF(out, out_size, "argument %d is an unexpected file name; use -r for MBE playback", chk->index);
     } else if (chk->status == DSD_CLI_ARGV_BAD_PROFILE_NAME || chk->status == DSD_CLI_ARGV_PROFILE_NEEDS_CONFIG
-               || chk->status == DSD_CLI_ARGV_VALIDATE_OTHER_CONFIG) {
+               || chk->status == DSD_CLI_ARGV_VALIDATE_OTHER_CONFIG
+               || chk->status == DSD_CLI_ARGV_CONFIG_ENV_TOO_LONG) {
         dsd_cli_format_profile_refusal(chk, out, out_size); /* issue #1043 */
     } else {
         (void)argv_format_value_refusal(chk, out, out_size);

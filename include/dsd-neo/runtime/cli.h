@@ -165,6 +165,8 @@ typedef enum {
                                              no --config and no DSD_NEO_CONFIG (dsd_cli_check_profile_source()) */
     DSD_CLI_ARGV_VALIDATE_OTHER_CONFIG, /**< --validate-config PATH (at index) with --profile, PATH not written as the
                                              config path the profile loads from is, or that config the default one */
+    DSD_CLI_ARGV_CONFIG_ENV_TOO_LONG,   /**< the config path the start loads is DSD_NEO_CONFIG's, and it is longer than
+                                             the runtime config holds (index 0) */
 } dsd_cli_argv_status;
 
 /** @brief dsd_cli_check_argv()'s verdict: never a raw argument's text, only its index and a name from the tables. */
@@ -242,11 +244,13 @@ dsd_cli_argv_status dsd_cli_check_values(int argc, char** argv, dsd_cli_argv_che
  * DSD_CLI_ARGV_VALIDATE_OTHER_CONFIG unless PATH is byte for byte the path the config loads from as written (the last
  * --config value, else @p config_env), so the validation reads the files the profile was loaded from; a profile loaded
  * from the default config takes a bare --validate-config only. The options are read by their arity, so a --config that
- * is another option's value (`--profile --config`) requests nothing.
+ * is another option's value (`--profile --config`) requests nothing. Before both, with or without a profile: when the
+ * start would load DSD_NEO_CONFIG's path (no --config value) and @p config_env_too_long says it is longer than the
+ * runtime config holds, DSD_CLI_ARGV_CONFIG_ENV_TOO_LONG (a cut path would name another file).
  *
  * @return @p out->status (DSD_CLI_ARGV_OK when it passes); @p out may be NULL.
  */
-dsd_cli_argv_status dsd_cli_check_profile_source(int argc, char** argv, const char* config_env,
+dsd_cli_argv_status dsd_cli_check_profile_source(int argc, char** argv, const char* config_env, int config_env_too_long,
                                                  dsd_cli_argv_check* out);
 
 /**

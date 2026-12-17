@@ -69,8 +69,8 @@ void dsd_cli_format_bad_key(const dsd_cli_argv_check* chk, char* out, size_t out
  * position left out when @p chk->index is 0. Never the value (argv_values.c). */
 void dsd_cli_format_bad_reference(const dsd_cli_argv_check* chk, char* out, size_t out_size);
 
-/** The message for a DSD_CLI_ARGV_BAD_PROFILE_NAME, DSD_CLI_ARGV_PROFILE_NEEDS_CONFIG or
- * DSD_CLI_ARGV_VALIDATE_OTHER_CONFIG refusal, value-free, the position left out when @p chk->index is 0
+/** The message for a DSD_CLI_ARGV_BAD_PROFILE_NAME, DSD_CLI_ARGV_PROFILE_NEEDS_CONFIG,
+ * DSD_CLI_ARGV_VALIDATE_OTHER_CONFIG or DSD_CLI_ARGV_CONFIG_ENV_TOO_LONG refusal, value-free, the position left out when @p chk->index is 0
  * (argv_values.c). */
 void dsd_cli_format_profile_refusal(const dsd_cli_argv_check* chk, char* out, size_t out_size);
 

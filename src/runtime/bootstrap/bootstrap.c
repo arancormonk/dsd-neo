@@ -247,13 +247,16 @@ bootstrap_explicit_config_path_for_load(const bootstrap_cli_args* args, const ch
     return NULL;
 }
 
-/* The autosave keeps an explicit config path as given, so it must fit whole: DSD_NEO_CONFIG's value as set, before the
-   runtime config's copy of it was cut to its field. */
+/* The autosave keeps an explicit config path as given, so it must fit whole: DSD_NEO_CONFIG's value as the runtime
+   config published it, before its copy of it was cut to its field (its too-long flag, never the variable read again:
+   a host may change it meanwhile, issue #1043). */
 static int
 bootstrap_explicit_config_path_fits(const dsd_state* state, const char* cfg_path, const char* config_env,
                                     int* out_exit_rc) {
     const size_t cap = sizeof state->config_autosave_path;
-    if (strlen(cfg_path) < cap && (cfg_path != config_env || dsd_env_copy("DSD_NEO_CONFIG", NULL, 0) <= cap)) {
+    const dsdneoRuntimeConfig* rcfg = dsd_neo_get_config();
+    const int env_cut = rcfg == NULL || rcfg->config_path_too_long;
+    if (strlen(cfg_path) < cap && (cfg_path != config_env || !env_cut)) {
         return 1;
     }
     LOG_ERROR("Config path is too long (at most %zu bytes)\n", cap - 1U);
@@ -1327,9 +1330,9 @@ bootstrap_refuse_malformed_argv(int argc, char** argv, const bootstrap_cli_args*
 }
 
 /* Where a --profile reads its profile from (dsd_cli_check_profile_source(), issue #1043): a command line that loads no
-   config, or validates another file than the profile's, is refused, said, exit 1. @p config_env is DSD_NEO_CONFIG as
-   the runtime config published it, the value the load reads (never read again here: a host may change it meanwhile).
-   1 when refused. */
+   config, or validates another file than the profile's, or would load a DSD_NEO_CONFIG too long to hold, is refused,
+   said, exit 1. @p config_env is DSD_NEO_CONFIG as the runtime config published it, with its too-long flag: the value
+   the load reads (never read again here: a host may change it meanwhile). 1 when refused. */
 static int
 bootstrap_refuse_profile_source(int argc, char** argv, const bootstrap_cli_args* args, const char* config_env,
                                 int* out_exit_rc) {
@@ -1337,7 +1340,9 @@ bootstrap_refuse_profile_source(int argc, char** argv, const bootstrap_cli_args*
         return 0; /* a lone .ini argument: no --profile */
     }
     dsd_cli_argv_check chk;
-    if (dsd_cli_check_profile_source(argc, argv, config_env, &chk) == DSD_CLI_ARGV_OK) {
+    const dsdneoRuntimeConfig* rcfg = dsd_neo_get_config();
+    const int env_too_long = rcfg != NULL && rcfg->config_path_too_long;
+    if (dsd_cli_check_profile_source(argc, argv, config_env, env_too_long, &chk) == DSD_CLI_ARGV_OK) {
         return 0;
     }
     char msg[256];
