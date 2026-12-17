@@ -224,7 +224,8 @@ open_error_reason(int err) {
         case EPERM: return "permission denied";
         case EINVAL: return "it is not a regular file";
 #ifdef ELOOP
-        case ELOOP: return "too many symbolic links";
+        /* The opener follows no symbolic link at the end of a path (O_NOFOLLOW), so one link alone is ELOOP too. */
+        case ELOOP: return "it is a symbolic link, which is not followed, or its path loops; give the file's own path";
 #endif
         case ENAMETOOLONG: return "its path is too long";
         case EMFILE:
@@ -249,12 +250,18 @@ note_root_open_failed(const char* path, int err) {
     return DSD_USER_CONFIG_OPEN_FAILED;
 }
 
-/* The root config @p path has a `version` this build does not read: said once, as note_root_open_failed() says. */
+/* The root config @p path has a `version` this build does not read (@p rc: a whole number other than 1, or
+   USER_CFG_VERSION_UNREADABLE for one that is none, never quoted): said once, as note_root_open_failed() says. */
 static int
-note_root_version_refused(const char* path) {
+note_root_version_refused(const char* path, int rc) {
     if (t_section_warnings) {
-        LOG_WARN("Config: %s has a version other than 1, which this build does not read; the config is not loaded\n",
-                 path);
+        if (rc == USER_CFG_VERSION_UNREADABLE) {
+            LOG_WARN("Config: %s has a version that is not a whole number; the config is not loaded\n", path);
+        } else {
+            LOG_WARN("Config: %s has a version other than 1, which this build does not read; the config is not "
+                     "loaded\n",
+                     path);
+        }
     }
     return DSD_USER_CONFIG_VERSION_UNSUPPORTED;
 }
@@ -1670,14 +1677,19 @@ user_config_line_section_kind(char* line) {
     return strncmp(section, "profile.", 8) == 0 ? 1 : 0;
 }
 
-/* Whether the top-level key @p key_lc is a `version` other than 1, which the loader does not read. */
+/* The top-level key @p key_lc as a `version` the loader does not read: 0 none (another key, or 1), else
+   DSD_USER_CONFIG_VERSION_UNSUPPORTED for a whole number other than 1, USER_CFG_VERSION_UNREADABLE for one that is no
+   whole number (issue #1043: said apart; both are public DSD_USER_CONFIG_VERSION_UNSUPPORTED). */
 static int
 top_level_version_refused(const char* key_lc, const char* val) {
     if (strcmp(key_lc, "version") != 0) {
         return 0;
     }
     int version = 0;
-    return user_config_parse_int_value(val, &version) != 0 || version != 1;
+    if (user_config_parse_int_value(val, &version) != 0) {
+        return USER_CFG_VERSION_UNREADABLE;
+    }
+    return version != 1 ? DSD_USER_CONFIG_VERSION_UNSUPPORTED : 0;
 }
 
 /* The base pass's reading of @p line as a section line: a header ends the section before it, one whose name is too long
@@ -1754,8 +1766,9 @@ user_config_load_no_reset_stream(FILE* fp, dsdneoUserConfig* cfg) {
 
         if (current_section[0] == '\0') {
             // Top-level keys
-            if (top_level_version_refused(key_lc, val)) {
-                return DSD_USER_CONFIG_VERSION_UNSUPPORTED;
+            const int version_rc = top_level_version_refused(key_lc, val);
+            if (version_rc != 0) {
+                return version_rc;
             }
             continue;
         }
@@ -1816,8 +1829,8 @@ user_config_load_no_reset(const char* path, dsdneoUserConfig* cfg, int root) {
 
     int rc = user_config_load_no_reset_stream(fp, cfg);
     fclose(fp);
-    if (root && rc == DSD_USER_CONFIG_VERSION_UNSUPPORTED) {
-        return note_root_version_refused(path);
+    if (root && (rc == DSD_USER_CONFIG_VERSION_UNSUPPORTED || rc == USER_CFG_VERSION_UNREADABLE)) {
+        return note_root_version_refused(path, rc);
     }
     return note_read_error(rc, opened_path);
 }
