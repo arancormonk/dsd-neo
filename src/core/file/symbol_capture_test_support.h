@@ -18,6 +18,11 @@ extern "C" {
 typedef int (*dsd_symbol_capture_test_io_fn)(FILE* fp);
 void dsd_symbol_capture_test_set_io(dsd_symbol_capture_test_io_fn flush_fn, dsd_symbol_capture_test_io_fn close_fn);
 
+/* Replace the open of a new capture (dsd_fopen_private_ex()) with @p open_fn, which keeps its contract: *out_opened is
+   1 once the file was created or emptied, even when no stream is returned. NULL restores the real one. */
+typedef FILE* (*dsd_symbol_capture_test_open_fn)(const char* path, const char* mode, int* out_opened);
+void dsd_symbol_capture_test_set_open(dsd_symbol_capture_test_open_fn open_fn);
+
 #ifdef __cplusplus
 }
 #endif

@@ -607,12 +607,76 @@ per_call_recording_opens_at_start(const dsd_opts* opts) {
     return opts->dmr_stereo_wav == 1 && opts->wav_out_f == NULL && opts->wav_out_fR == NULL;
 }
 
+/* The outputs a run's start could not open or create (issue #1023), for the one toast that names them: each opener
+   has logged its own failure, so these are only counted, with the first one's name kept. */
+typedef struct {
+    int count;
+    char first[128]; /* the first one's base name */
+} engine_output_failures;
+
+/* The last part of @p path: a file's name, or a folder's own name without the separators that end it. */
+static void
+engine_output_base_name(const char* path, char* out, size_t out_size) {
+#ifdef _WIN32
+#define ENGINE_PATH_SEPARATOR(c) ((c) == '/' || (c) == '\\')
+#else
+#define ENGINE_PATH_SEPARATOR(c) ((c) == '/')
+#endif
+    size_t end = strlen(path);
+    while (end > 1U && ENGINE_PATH_SEPARATOR(path[end - 1U])) {
+        end--;
+    }
+    size_t start = end;
+    while (start > 0U && !ENGINE_PATH_SEPARATOR(path[start - 1U])) {
+        start--;
+    }
+#undef ENGINE_PATH_SEPARATOR
+    DSD_SNPRINTF(out, out_size, "%.*s", (int)(end - start), path + start);
+}
+
+static void
+engine_output_failed(engine_output_failures* failures, const char* path) {
+    if (failures->count++ == 0) {
+        engine_output_base_name(path, failures->first, sizeof failures->first);
+    }
+}
+
+/* The toast: the output that did not open, or how many did and the first; decoding goes on either way. It fits ui_msg
+   whole: a name too long is cut (on a UTF-8 character's boundary), never the way to the log. */
+static void
+engine_toast_output_failures(dsd_state* state, const engine_output_failures* failures) {
+    if (failures->count == 0) {
+        return;
+    }
+    int name_len = (int)strlen(failures->first);
+    for (;;) {
+        const int n = failures->count == 1 ? DSD_SNPRINTF(state->ui_msg, sizeof state->ui_msg,
+                                                          "Failed: Output open -> %.*s; decoding goes on without it "
+                                                          "(see log)",
+                                                          name_len, failures->first)
+                                           : DSD_SNPRINTF(state->ui_msg, sizeof state->ui_msg,
+                                                          "Failed: %d outputs did not open (first: %.*s); decoding "
+                                                          "goes on without them (see log)",
+                                                          failures->count, name_len, failures->first);
+        if (n < 0 || (size_t)n < sizeof state->ui_msg || name_len == 0) {
+            break;
+        }
+        name_len -= n - (int)(sizeof state->ui_msg - 1U);
+        name_len = name_len > 0 ? name_len : 0;
+        while (name_len > 0 && ((unsigned char)failures->first[name_len] & 0xC0U) == 0x80U) {
+            name_len--;
+        }
+    }
+    dsd_state_toast_publish(state, dsd_realtime_time() + 8);
+}
+
 /* One folder the run's start creates (engine_create_output_folders()). */
 typedef struct {
     const char* path;
-    const char* purpose; /* "to save ..." in its notice and failure */
+    const char* purpose; /* "to save ..." in its notice */
     int pending;         /* not created yet, nor found as a folder */
     int failed;          /* the name exists and is no folder */
+    int error;           /* errno of the last mkdir that failed, 0 when the platform gave none */
     uint8_t* ready;      /* set to 1 once the folder is there; may be NULL */
 } engine_output_folder;
 
@@ -629,10 +693,15 @@ engine_output_folders_pass(engine_output_folder* folders, int count) {
         if (dsd_stat_path(f->path, &st) == 0) {
             f->pending = 0;
             f->failed = S_ISDIR(st.st_mode) ? 0 : 1;
-        } else if (dsd_mkdir(f->path, 0700) == 0) {
-            LOG_INFO("NOTICE: Creating directory %s %s\n", f->path, f->purpose);
-            f->pending = 0;
-            created++;
+        } else {
+            errno = 0;
+            if (dsd_mkdir(f->path, 0700) == 0) {
+                LOG_INFO("NOTICE: Creating directory %s %s\n", f->path, f->purpose);
+                f->pending = 0;
+                created++;
+            } else {
+                f->error = errno;
+            }
         }
         if (!f->pending && !f->failed && f->ready != NULL) {
             *f->ready = 1;
@@ -641,28 +710,39 @@ engine_output_folders_pass(engine_output_folder* folders, int count) {
     return created;
 }
 
+/* Whether a request before @p i names the same folder, spelled the same: that one reports it. */
+static int
+engine_output_folder_named_before(const engine_output_folder* folders, int i) {
+    for (int j = 0; j < i; j++) {
+        if (strcmp(folders[j].path, folders[i].path) == 0) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
 /* The folders the session's outputs go in, created when the run starts (issue #1023): the MBE folder (-d), ./DSP for
    -Q, and the per-call folder (-7) when per-call recording opens at start, ahead of the journal's open (a journal
    named inside a new folder, issue #708). Only the final requests: a repeated -d or -Q keeps its last value. One may be
    the parent of another, in either order and in any spelling (`-d "$PWD/rec" -P -7 rec/calls`): a request whose
    parent is missing is tried again while a pass creates something, so no path needs comparing. A request that is still
-   missing after the last pass, or names something that is no folder, is reported once; its outputs then fail as they
-   open, and decoding goes on. */
+   missing after the last pass, or names something that is no folder, is reported once and counted in @p failures (once
+   for requests that name it alike); its outputs then fail as they open, and decoding goes on. */
 static void
-engine_create_output_folders(dsd_opts* opts) {
+engine_create_output_folders(dsd_opts* opts, engine_output_failures* failures) {
     engine_output_folder folders[3];
     int count = 0;
     opts->mbe_out_dir_ready = 0;
     if (opts->mbe_out_dir[0] != '\0') {
-        folders[count++] =
-            (engine_output_folder){opts->mbe_out_dir, "to save mbe+ processed files", 1, 0, &opts->mbe_out_dir_ready};
+        folders[count++] = (engine_output_folder){opts->mbe_out_dir,       "to save mbe+ processed files", 1, 0, 0,
+                                                  &opts->mbe_out_dir_ready};
     }
     if (opts->use_dsp_output == 1) {
         folders[count++] =
-            (engine_output_folder){"./DSP", "to save DSP Structured or M17 Binary Stream files", 1, 0, NULL};
+            (engine_output_folder){"./DSP", "to save DSP Structured or M17 Binary Stream files", 1, 0, 0, NULL};
     }
     if (per_call_recording_opens_at_start(opts) && opts->wav_out_dir[0] != '\0') {
-        folders[count++] = (engine_output_folder){opts->wav_out_dir, "to save decoded wav files", 1, 0, NULL};
+        folders[count++] = (engine_output_folder){opts->wav_out_dir, "to save decoded wav files", 1, 0, 0, NULL};
     }
     for (int pass = 0; pass < count; pass++) {
         if (engine_output_folders_pass(folders, count) == 0) {
@@ -670,19 +750,28 @@ engine_create_output_folders(dsd_opts* opts) {
         }
     }
     for (int i = 0; i < count; i++) {
-        if (folders[i].failed) {
-            LOG_ERROR("Error - %s is not a directory; nothing is saved there\n", folders[i].path);
-        } else if (folders[i].pending) {
-            LOG_ERROR("Error - could not create directory %s %s\n", folders[i].path, folders[i].purpose);
+        const engine_output_folder* f = &folders[i];
+        if (engine_output_folder_named_before(folders, i)) {
+            continue;
+        }
+        if (f->failed) {
+            LOG_ERROR("Error - could not create folder %s: a file of that name is in the way\n", f->path);
+        } else if (f->pending && f->error != 0) {
+            LOG_ERROR("Error - could not create folder %s: %s\n", f->path, strerror(f->error));
+        } else if (f->pending) {
+            LOG_ERROR("Error - could not create folder %s\n", f->path);
+        }
+        if (f->failed || f->pending) {
+            engine_output_failed(failures, f->path);
         }
     }
 }
 
 /* The run's recordings, opened when it starts: the per-call slot files (-P), or the static WAV (-w, the config's
-   static_wav), and the raw WAV (-6, the config's raw_wav). Each opener reports its own failure; the notice follows only
-   a file that opened. */
+   static_wav), and the raw WAV (-6, the config's raw_wav). Each opener reports its own failure, counted in
+   @p failures (the per-call recording once, by its folder); the notice follows only a file that opened. */
 static void
-open_recording_outputs_if_needed(dsd_opts* opts, dsd_state* state) {
+open_recording_outputs_if_needed(dsd_opts* opts, dsd_state* state, engine_output_failures* failures) {
     if (!opts || !state) {
         return;
     }
@@ -697,10 +786,15 @@ open_recording_outputs_if_needed(dsd_opts* opts, dsd_state* state) {
         opts->wav_out_open_timeR = opts->wav_out_open_time;
         // A slot that did not open tries again at its first call end (issue #708).
         opts->wav_out_reopen = (opts->wav_out_f == NULL ? 1 : 0) | (opts->wav_out_fR == NULL ? 2 : 0);
+        if (opts->wav_out_reopen != 0) {
+            engine_output_failed(failures, opts->wav_out_dir);
+        }
     } else if (opts->static_wav_file == 1 && opts->wav_out_f == NULL && opts->wav_out_file[0] != '\0') {
         openWavOutFileLR(opts, state);
         if (opts->wav_out_f != NULL) {
             LOG_INFO("NOTICE: Static WAV output: %s\n", opts->wav_out_file);
+        } else {
+            engine_output_failed(failures, opts->wav_out_file);
         }
     }
 
@@ -708,19 +802,27 @@ open_recording_outputs_if_needed(dsd_opts* opts, dsd_state* state) {
         openWavOutFileRaw(opts, state);
         if (opts->wav_out_raw != NULL) {
             LOG_INFO("NOTICE: Raw audio WAV output: %s\n", opts->wav_out_file_raw);
+        } else {
+            engine_output_failed(failures, opts->wav_out_file_raw);
         }
     }
 }
 
-/* The symbol capture -c asked for, opened once when the run starts; the opener reports a failure. */
+/* The symbol capture -c asked for, opened once when the run starts; the opener reports a failure, counted in
+   @p failures. */
 static void
-open_requested_symbol_capture(dsd_opts* opts, dsd_state* state) {
+open_requested_symbol_capture(dsd_opts* opts, dsd_state* state, engine_output_failures* failures) {
     if (!opts->symbol_out_open_at_start) {
         return;
     }
     opts->symbol_out_open_at_start = 0;
-    if (opts->symbol_out_file[0] != '\0' && openSymbolOutFile(opts, state) == 0) {
+    if (opts->symbol_out_file[0] == '\0') {
+        return;
+    }
+    if (openSymbolOutFile(opts, state) == 0) {
         LOG_INFO("NOTICE: Saving symbol capture to %s\n", opts->symbol_out_file);
+    } else {
+        engine_output_failed(failures, opts->symbol_out_file);
     }
 }
 
@@ -5481,19 +5583,28 @@ dsd_engine_test_outputs_activations(void) {
 
 /* Every output the session names, opened and created once the run has passed every start step (issue #1023): the
  * folders, the recording journal, the recordings, the symbol capture, then the text logs the set-up staged
- * (staged_text.h), written in order, and one publish so the frontends show what opened. Never while the exit flag is
- * set: a start that a stop overtook, or that a start hook refused, touches no output. Decoder thread, once a run. */
+ * (staged_text.h), written in order, and one publish so the frontends show what opened, with one toast for the
+ * outputs that did not (each opener has logged why, once). Never while the exit flag is set: a start that a stop
+ * overtook, or that a start hook refused, touches no output. Once begun, the opening is one step a stop does not
+ * interrupt: everything opens and every staged record is written, and a stop that arrived meanwhile ends the run right
+ * after (the live loop and the M17 modes read the flag before their first frame, playback's readiness answers
+ * STOPPED). An open that waits (a FIFO's open waits for its reader) is ended by a second interrupt signal, which ends
+ * the process (dsd_engine_signal_handler()). Decoder thread, once a run. */
 static void
 engine_activate_outputs(dsd_opts* opts, dsd_state* state, dsd_engine_run_started* lifecycle_started) {
     if (lifecycle_started->outputs_active || dsd_exitflag_load()) {
         return;
     }
     lifecycle_started->outputs_active = 1;
-    engine_create_output_folders(opts);
-    (void)dsd_wav_journal_open(opts->wav_journal_file);
-    open_recording_outputs_if_needed(opts, state);
-    open_requested_symbol_capture(opts, state);
+    engine_output_failures failures = {0, {0}};
+    engine_create_output_folders(opts, &failures);
+    if (dsd_wav_journal_open(opts->wav_journal_file) != 0) {
+        engine_output_failed(&failures, opts->wav_journal_file);
+    }
+    open_recording_outputs_if_needed(opts, state, &failures);
+    open_requested_symbol_capture(opts, state, &failures);
     dsd_staged_text_activate(opts);
+    engine_toast_output_failures(state, &failures);
     dsd_telemetry_publish_both_and_redraw(opts, state);
     s_outputs_activations++;
     if (s_outputs_observer != NULL) {
@@ -6039,8 +6150,8 @@ dsd_engine_run_mode_m17_decoder_ip(dsd_opts* opts, dsd_state* state, const dsd_e
 }
 
 /* Playback's readiness (dsd_mbe_play_files_when_ready()), asked as the first file that plays commits: the run's outputs
-   open there, so a list of files that play nothing touches none (issue #1023). A Stop before or during the opening ends
-   that file before it commits. */
+   open there, so a list of files that play nothing touches none (issue #1023). A Stop before the opening keeps them
+   closed; one during it lets them open; either way the file ends before it commits. */
 static dsd_mbe_play_readiness
 engine_playback_ready(dsd_opts* opts, dsd_state* state, void* context) {
     dsd_engine_run_started* lifecycle_started = (dsd_engine_run_started*)context;
@@ -6206,6 +6317,7 @@ engine_run_session_enter_outputs(dsd_opts* opts) {
     dsd_staged_text_begin();
     opts->wav_out_reopen = 0;
     opts->mbe_out_dir_ready = 0;
+    dsd_event_log_session_reset();
 }
 
 static int

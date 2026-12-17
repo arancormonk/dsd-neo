@@ -66,7 +66,8 @@ void dsd_staged_text_note_lost(dsd_staged_text_sink sink);
  * Write the queue in order through each sink's normal writer, then one marker record per sink that dropped records
  * (in that sink's own format) and one warning, and return to DIRECT. A retained stream (frame log, SM log) is flushed
  * and checked before the next record goes to another sink and after the last one, so sinks that share one file keep
- * the queue's order on disk. Does nothing unless staging.
+ * the queue's order on disk. The replay is not interrupted: a stop (the exit flag) raised while it runs lets every
+ * record, marker and warning be written, and the caller ends the run after it. Does nothing unless staging.
  */
 void dsd_staged_text_activate(dsd_opts* opts);
 

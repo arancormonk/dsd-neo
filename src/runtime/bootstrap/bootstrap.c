@@ -4,6 +4,7 @@
  */
 
 #include <dsd-neo/core/csv_import.h>
+#include <dsd-neo/core/events.h>
 #include <dsd-neo/core/key_set.h>
 #include <dsd-neo/core/opts.h>
 #include <dsd-neo/core/opts_fwd.h>
@@ -1207,7 +1208,7 @@ bootstrap_reset_session(dsd_state* state) {
 /* A new session's outputs (issue #1023): the options only ask for them, and the run opens them when it starts. An
    earlier session's capture request (-c) and per-call retry bits on reused options are not this one's, and the
    recording status a frontend publishes before the run (Android publishes right after the configure) starts clean, the
-   journal's included. Nothing is opened or closed here. */
+   journal's included, and an event log that cannot open is said again. Nothing is opened or closed here. */
 static void
 bootstrap_reset_output_requests(dsd_opts* opts) {
     opts->symbol_out_open_at_start = 0;
@@ -1215,6 +1216,7 @@ bootstrap_reset_output_requests(dsd_opts* opts) {
     opts->mbe_out_dir_ready = 0;
     dsd_wav_recording_session_reset();
     dsd_wav_journal_session_reset();
+    dsd_event_log_session_reset();
 }
 
 /* A lone .ini argument (bootstrap_apply_positional_ini_shortcut()) as the `--config PATH` it stands for, into

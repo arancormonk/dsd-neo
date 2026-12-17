@@ -10530,6 +10530,36 @@ else()
 endif()
 add_test(NAME CORE_STAGED_TEXT COMMAND dsd-neo_test_core_staged_text)
 
+# An event log that cannot open is said once per destination per session (issue #1023)
+add_executable(
+    dsd-neo_test_core_event_log_open_failure
+    core/test_core_event_log_open_failure.c
+)
+target_include_directories(
+    dsd-neo_test_core_event_log_open_failure
+    PRIVATE ${PROJECT_SOURCE_DIR}/include
+)
+if(NOT APPLE AND (CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang"))
+    target_link_libraries(
+        dsd-neo_test_core_event_log_open_failure
+        PRIVATE
+            "-Wl,--start-group"
+            ${_DSD_RUNTIME_CLI_PARSE_LIBS}
+            "-Wl,--end-group"
+            ${LIBS}
+            dsd-neo_test_support
+    )
+else()
+    target_link_libraries(
+        dsd-neo_test_core_event_log_open_failure
+        PRIVATE ${_DSD_RUNTIME_CLI_PARSE_LIBS} ${LIBS} dsd-neo_test_support
+    )
+endif()
+add_test(
+    NAME CORE_EVENT_LOG_OPEN_FAILURE
+    COMMAND dsd-neo_test_core_event_log_open_failure
+)
+
 add_executable(dsd-neo_test_core_mbe_file_io core/test_core_mbe_file_io.c)
 target_include_directories(
     dsd-neo_test_core_mbe_file_io

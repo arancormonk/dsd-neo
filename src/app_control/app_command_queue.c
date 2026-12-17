@@ -9938,7 +9938,7 @@ ui_cmd_handle_symcap_save(dsd_opts* opts, dsd_state* state, const struct dsd_app
     /* The opener arms automatic mode only for a capture whose header is on disk, and logs a failure itself; a capture
        the save closed stays what Replay last replays (issue #1023). */
     if (open_auto_symbol_out_file(opts, state) != 0) {
-        ui_set_toast(state, 4, "Failed: Symbol capture -> %s", opts->symbol_out_file);
+        ui_set_toast(state, 4, "Failed: Symbol capture save -> %s (see log)", opts->symbol_out_file);
         return UI_CMD_APPLY_FAILED;
     }
     if (state && state->event_history_s) {

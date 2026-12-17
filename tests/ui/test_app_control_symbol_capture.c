@@ -22,6 +22,7 @@
 #include <dsd-neo/platform/file_compat.h>
 #include <dsd-neo/runtime/decode_clock.h>
 #include <dsd-neo/runtime/log.h>
+#include <errno.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -63,14 +64,16 @@ expect_str(const char* what, const char* got, const char* want) {
     return 0;
 }
 
-/* Error lines about a symbol capture, counted through the log tap. */
+/* Error lines about a symbol capture, counted through the log tap, and the last one's text. */
 static int g_capture_errors;
+static char g_last_capture_error[512];
 
 static void
 count_log_lines(dsd_neo_log_level_t level, const char* text, void* ctx) {
     (void)ctx;
     if (level == LOG_LEVEL_ERROR && text != NULL && strstr(text, "symbol capture") != NULL) {
         g_capture_errors++;
+        DSD_SNPRINTF(g_last_capture_error, sizeof g_last_capture_error, "%s", text);
     }
 }
 
@@ -88,6 +91,21 @@ static int
 seam_close(FILE* fp) {
     const int rc = fclose(fp);
     return g_fail_close ? EOF : rc;
+}
+
+/* The test seam's open: while g_refuse_stream is set, an open that created or emptied the file returns no stream over
+   it, as an fdopen() out of memory does, with out_opened still 1. */
+static int g_refuse_stream;
+
+static FILE*
+seam_open(const char* path, const char* mode, int* out_opened) {
+    FILE* fp = dsd_fopen_private_ex(path, mode, out_opened);
+    if (fp != NULL && g_refuse_stream) {
+        (void)fclose(fp);
+        errno = ENOMEM;
+        return NULL;
+    }
+    return fp;
 }
 
 typedef struct {
@@ -122,8 +140,10 @@ rig_open(rig* r, const char* prefix) {
     dsd_decode_clock_use_test((uint64_t)T0_S * 1000000000ULL);
     dsd_app_frontend_runtime_start(r->opts, r->state);
     dsd_symbol_capture_test_set_io(seam_flush, seam_close);
+    dsd_symbol_capture_test_set_open(seam_open);
     g_fail_flush = 0;
     g_fail_close = 0;
+    g_refuse_stream = 0;
     g_capture_errors = 0;
     return 0;
 }
@@ -143,6 +163,8 @@ rig_close(rig* r) {
         closeSymbolOutFile(r->opts, r->state);
     }
     dsd_symbol_capture_test_set_io(NULL, NULL);
+    dsd_symbol_capture_test_set_open(NULL);
+    g_refuse_stream = 0;
     if (r->state) {
         freeState(r->state);
     }
@@ -268,8 +290,12 @@ test_save_never_truncates_a_capture_of_the_same_name(void) {
     rc |= expect_int("clash: earlier file size kept", read_file(name, head, sizeof head), 3);
     rc |= expect_str("clash: earlier file kept", head, "OLD");
     rc |= expect_int("clash: no Started event", history_count(r.state, "Capture File Started"), 0);
-    rc |= expect_true("clash: failure toast", strstr(r.state->ui_msg, "Failed") != NULL);
+    char want[256];
+    DSD_SNPRINTF(want, sizeof want, "Failed: Symbol capture save -> %s (see log)", name);
+    rc |= expect_str("clash: failure toast", r.state->ui_msg, want);
     rc |= expect_int("clash: one error line", g_capture_errors, 1);
+    DSD_SNPRINTF(want, sizeof want, "Error - symbol capture file %s already exists; it was not overwritten\n", name);
+    rc |= expect_str("clash: error line", g_last_capture_error, want);
 
     submit_open("manual.bin");
     rc |= expect_int("clash: later manual capture drained", drain(&r), 1);
@@ -371,7 +397,9 @@ test_rotation_that_cannot_open_stops_and_says_so(void) {
     rc |= expect_true("rotation clash: capture off", r.opts->symbol_out_f == NULL);
     rc |= expect_int("rotation clash: automatic mode off", r.opts->symbol_out_file_is_auto, 0);
     rc |= expect_int("rotation clash: no Rotated event", history_count(r.state, "Capture File Rotated"), 0);
-    rc |= expect_true("rotation clash: failure toast", strstr(r.state->ui_msg, "Failed") != NULL);
+    char want[256];
+    DSD_SNPRINTF(want, sizeof want, "Failed: Symbol capture rotation -> %s; capture stopped (see log)", next);
+    rc |= expect_str("rotation clash: failure toast", r.state->ui_msg, want);
     rc |= expect_str("rotation clash: Replay last is the capture rotated out", r.opts->symbol_capture_last, first);
     char head[16];
     rc |= expect_int("rotation clash: earlier file size kept", read_file(next, head, sizeof head), 3);
@@ -421,6 +449,8 @@ test_header_flush_failure_is_reported_once(void) {
     g_fail_flush = 0;
     rc |= expect_true("flush failure: no handle", r.opts->symbol_out_f == NULL);
     rc |= expect_int("flush failure: one error line", g_capture_errors, 1);
+    rc |= expect_str("flush failure: error line", g_last_capture_error,
+                     "Error - could not write symbol capture header to full.bin; capture is off\n");
     rc |= expect_str("flush failure: nothing named open", r.opts->symbol_out_open_path, "");
     rc |= expect_str("flush failure: Replay last kept", r.opts->symbol_capture_last, "earlier.bin");
     DSD_SNPRINTF(r.opts->symbol_out_file, sizeof r.opts->symbol_out_file, "%s", "next.bin");
@@ -448,11 +478,101 @@ test_close_failure_is_no_replay_last(void) {
     rc |= expect_true("close failure: no handle", r.opts->symbol_out_f == NULL);
     rc |= expect_str("close failure: Replay last kept", r.opts->symbol_capture_last, "earlier.bin");
     rc |= expect_int("close failure: one error line", g_capture_errors, 1);
+    rc |= expect_str("close failure: error line", g_last_capture_error,
+                     "Error - symbol capture file cap.bin did not close cleanly; its last symbols may be missing\n");
 
     rc |= expect_int("clean close: opens", openSymbolOutFile(r.opts, r.state), 0);
     closeSymbolOutFile(r.opts, r.state);
     rc |= expect_str("clean close: Replay last", r.opts->symbol_capture_last, "cap.bin");
     rc |= expect_int("clean close: no error line", g_capture_errors, 1);
+    rc |= rig_close(&r);
+    return rc;
+}
+
+/* A manual capture under the name Replay last points at empties that file as it opens: when the new capture then fails
+   (its header, or its close), Replay last no longer names the emptied file; a clean close names it again. */
+static int
+test_reusing_the_replay_last_name_forgets_it_until_a_clean_close(void) {
+    rig r;
+    if (rig_open(&r, "dsdneo_symcap_reuse_last") != 0) {
+        return 1;
+    }
+    int rc = 0;
+    DSD_SNPRINTF(r.opts->symbol_out_file, sizeof r.opts->symbol_out_file, "%s", "cap.bin");
+    rc |= expect_int("reuse: first capture opens", openSymbolOutFile(r.opts, r.state), 0);
+    closeSymbolOutFile(r.opts, r.state);
+    rc |= expect_str("reuse: the first capture is Replay last", r.opts->symbol_capture_last, "cap.bin");
+
+    g_fail_flush = 1;
+    rc |= expect_int("reuse, header fails: -1", openSymbolOutFile(r.opts, r.state), -1);
+    g_fail_flush = 0;
+    rc |= expect_str("reuse, header fails: no Replay last of the emptied file", r.opts->symbol_capture_last, "");
+
+    DSD_SNPRINTF(r.opts->symbol_capture_last, sizeof r.opts->symbol_capture_last, "%s", "./cap.bin");
+    rc |= expect_int("reuse, close fails: opens", openSymbolOutFile(r.opts, r.state), 0);
+    rc |= expect_str("reuse, close fails: the same file by another name is forgotten as it opens",
+                     r.opts->symbol_capture_last, "");
+    g_fail_close = 1;
+    closeSymbolOutFile(r.opts, r.state);
+    g_fail_close = 0;
+    rc |= expect_str("reuse, close fails: still no Replay last", r.opts->symbol_capture_last, "");
+
+    DSD_SNPRINTF(r.opts->symbol_capture_last, sizeof r.opts->symbol_capture_last, "%s", "other.bin");
+    rc |= expect_int("reuse: another name's Replay last", openSymbolOutFile(r.opts, r.state), 0);
+    rc |= expect_str("reuse: a capture under another name keeps it", r.opts->symbol_capture_last, "other.bin");
+    closeSymbolOutFile(r.opts, r.state);
+    rc |= expect_str("reuse: a clean close names the capture again", r.opts->symbol_capture_last, "cap.bin");
+    rc |= rig_close(&r);
+    return rc;
+}
+
+/* A manual open that emptied the file Replay last names but got no stream over it: Replay last no longer names it. */
+static int
+test_reopen_without_a_stream_forgets_the_emptied_last(void) {
+    rig r;
+    if (rig_open(&r, "dsdneo_symcap_reuse_nostream") != 0) {
+        return 1;
+    }
+    int rc = 0;
+    DSD_SNPRINTF(r.opts->symbol_out_file, sizeof r.opts->symbol_out_file, "%s", "cap.bin");
+    rc |= expect_int("no stream: first capture opens", openSymbolOutFile(r.opts, r.state), 0);
+    closeSymbolOutFile(r.opts, r.state);
+    rc |= expect_str("no stream: the first capture is Replay last", r.opts->symbol_capture_last, "cap.bin");
+    g_refuse_stream = 1;
+    rc |= expect_int("no stream: -1", openSymbolOutFile(r.opts, r.state), -1);
+    g_refuse_stream = 0;
+    rc |= expect_str("no stream: no Replay last of the emptied file", r.opts->symbol_capture_last, "");
+    rc |= rig_close(&r);
+    return rc;
+}
+
+/* A record write that failed (the stream's error indicator set) and a close that then succeeds: logged once, and the
+   capture is no Replay last. */
+static int
+test_failed_writes_are_no_replay_last(void) {
+    rig r;
+    if (rig_open(&r, "dsdneo_symcap_write_fail") != 0) {
+        return 1;
+    }
+    int rc = 0;
+    DSD_SNPRINTF(r.opts->symbol_capture_last, sizeof r.opts->symbol_capture_last, "%s", "earlier.bin");
+    DSD_SNPRINTF(r.opts->symbol_out_file, sizeof r.opts->symbol_out_file, "%s", "cap.bin");
+    rc |= expect_int("write failure: opens", openSymbolOutFile(r.opts, r.state), 0);
+    /* The stream the capture writes to now refuses writes (read-only over the same file), as a full disk would. */
+    FILE* read_only = dsd_fopen_private("cap.bin", "rb");
+    rc |= expect_true("write failure: read-only stream", read_only != NULL);
+    if (read_only != NULL) {
+        (void)fclose(r.opts->symbol_out_f);
+        r.opts->symbol_out_f = read_only;
+        (void)fputc('x', r.opts->symbol_out_f);
+        rc |= expect_true("write failure: the stream holds the error", ferror(r.opts->symbol_out_f) != 0);
+    }
+    closeSymbolOutFile(r.opts, r.state);
+    rc |= expect_true("write failure: no handle", r.opts->symbol_out_f == NULL);
+    rc |= expect_str("write failure: Replay last kept", r.opts->symbol_capture_last, "earlier.bin");
+    rc |= expect_int("write failure: one error line", g_capture_errors, 1);
+    rc |= expect_str("write failure: error line", g_last_capture_error,
+                     "Error - writing symbol capture file cap.bin failed; its symbols may be missing\n");
     rc |= rig_close(&r);
     return rc;
 }
@@ -478,10 +598,12 @@ test_save_that_cannot_write_fails(void) {
     rc |= expect_int("save flush: automatic mode not armed", r.opts->symbol_out_file_is_auto, 0);
     rc |= expect_str("save flush: Replay last is the capture closed", r.opts->symbol_capture_last, "prev.bin");
     rc |= expect_int("save flush: no Started event", history_count(r.state, "Capture File Started"), 0);
-    rc |= expect_true("save flush: failure toast", strstr(r.state->ui_msg, "Failed: Symbol capture") != NULL);
-    rc |= expect_int("save flush: one error line", g_capture_errors, 1);
     char name[64];
     auto_name(T0_S, name, sizeof name);
+    char want[256];
+    DSD_SNPRINTF(want, sizeof want, "Failed: Symbol capture save -> %s (see log)", name);
+    rc |= expect_str("save flush: failure toast", r.state->ui_msg, want);
+    rc |= expect_int("save flush: one error line", g_capture_errors, 1);
     rc |= expect_int("save flush: the file it created is removed", read_file(name, NULL, 0), -1);
 
     submit_open("manual.bin");
@@ -490,6 +612,41 @@ test_save_that_cannot_write_fails(void) {
     rc |= expect_true("save flush: later manual capture open", r.opts->symbol_out_f != NULL);
     rc |= expect_int("save flush: later manual capture not automatic", r.opts->symbol_out_file_is_auto, 0);
     rc |= expect_str("save flush: Replay last unchanged", r.opts->symbol_capture_last, "prev.bin");
+    rc |= rig_close(&r);
+    return rc;
+}
+
+/* Save whose exclusive open created the file but got no stream over it: the save fails with the open's own error
+   line, the empty file it created is removed, and a second save in the same second can take the name. A save whose
+   name an earlier capture holds opens nothing, so that capture is kept (the clash case above). */
+static int
+test_save_without_a_stream_removes_the_file_it_created(void) {
+    rig r;
+    if (rig_open(&r, "dsdneo_symcap_no_stream") != 0) {
+        return 1;
+    }
+    int rc = 0;
+    char name[64];
+    auto_name(T0_S, name, sizeof name);
+    g_refuse_stream = 1;
+    submit_save();
+    rc |= expect_int("no stream: save drained", drain(&r), 1);
+    g_refuse_stream = 0;
+    rc |= expect_true("no stream: save failed", dsd_app_command_test_last_failed() == 1);
+    rc |= expect_true("no stream: capture off", r.opts->symbol_out_f == NULL);
+    rc |= expect_int("no stream: automatic mode not armed", r.opts->symbol_out_file_is_auto, 0);
+    rc |= expect_int("no stream: the file it created is removed", read_file(name, NULL, 0), -1);
+    rc |= expect_int("no stream: one error line", g_capture_errors, 1);
+    char want[256];
+    DSD_SNPRINTF(want, sizeof want, "Error - could not open symbol capture file %s\n", name);
+    rc |= expect_str("no stream: the open's error line", g_last_capture_error, want);
+
+    submit_save();
+    rc |= expect_int("no stream: second save drained", drain(&r), 1);
+    rc |=
+        expect_true("no stream: second save in the same second completed", dsd_app_command_test_last_completed() == 1);
+    rc |= expect_true("no stream: second capture open", r.opts->symbol_out_f != NULL);
+    rc |= expect_str("no stream: second capture named", r.opts->symbol_out_file, name);
     rc |= rig_close(&r);
     return rc;
 }
@@ -526,7 +683,11 @@ main(void) {
     rc |= test_manual_capture_replacing_an_automatic_one_is_not_rotated();
     rc |= test_header_flush_failure_is_reported_once();
     rc |= test_close_failure_is_no_replay_last();
+    rc |= test_reusing_the_replay_last_name_forgets_it_until_a_clean_close();
+    rc |= test_reopen_without_a_stream_forgets_the_emptied_last();
+    rc |= test_failed_writes_are_no_replay_last();
     rc |= test_save_that_cannot_write_fails();
     rc |= test_open_command_failure_keeps_its_toast();
+    rc |= test_save_without_a_stream_removes_the_file_it_created();
     return rc;
 }

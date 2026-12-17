@@ -23,6 +23,10 @@
  *   commits; a list in which no file plays opens none.
  * - A socket layer that cannot start: the run ends with nothing staged, so a later direct log write reaches its file
  *   at once, and the next session runs as usual (GNU-style linkers only, which can wrap the call).
+ * - Outputs that cannot open (their folder is a regular file): each opener says why once, and the start posts one
+ *   toast naming the first and the count; an event log there is said once per session.
+ * - A stop that arrives while the outputs open (live and playback): the opening is not interrupted, every output opens
+ *   and every staged record is written, and then the run ends as a stop, with no input read and no file played.
  */
 
 #include <dsd-neo/app_control/frontend_runtime.h>
@@ -42,6 +46,7 @@
 #include <dsd-neo/runtime/bootstrap.h>
 #include <dsd-neo/runtime/exitflag.h>
 #include <dsd-neo/runtime/input_failure.h>
+#include <dsd-neo/runtime/log.h>
 #include <sndfile.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -617,6 +622,339 @@ test_playback_opens_outputs_at_the_first_file_that_plays(void) {
     check("playback: nothing else left in the folder", dsd_test_temp_cwd_leave(&cwd) == 0);
 }
 
+/* The error lines logged since the last error_lines_clear(), through the log tap. */
+static char g_error_lines[16384];
+static size_t g_error_lines_len;
+static int g_error_line_count;
+
+/* While set, a log line holding this text stops the run, as a Stop pressed while that line's output opened would (an
+   open that waits, as a FIFO's does for its reader): the opener's own line is the test double for the wait. */
+static const char* g_stop_on;
+/* How many log lines stopped the run that way. */
+static int g_stops_by_line;
+
+static void
+note_error_line(dsd_neo_log_level_t level, const char* text, void* ctx) {
+    (void)ctx;
+    if (g_stop_on != NULL && text != NULL && strstr(text, g_stop_on) != NULL) {
+        g_stops_by_line++;
+        dsd_exitflag_store(1);
+    }
+    if (level != LOG_LEVEL_ERROR || text == NULL) {
+        return;
+    }
+    g_error_line_count++;
+    const size_t n = strlen(text);
+    if (n < sizeof g_error_lines - g_error_lines_len) {
+        DSD_MEMCPY(g_error_lines + g_error_lines_len, text, n + 1U);
+        g_error_lines_len += n;
+    }
+}
+
+static void
+error_lines_clear(void) {
+    g_error_lines[0] = '\0';
+    g_error_lines_len = 0;
+    g_error_line_count = 0;
+}
+
+static int
+error_lines_with(const char* needle) {
+    int n = 0;
+    for (const char* at = strstr(g_error_lines, needle); at != NULL; at = strstr(at + 1, needle)) {
+        n++;
+    }
+    return n;
+}
+
+/* The toast as the run's outputs opened, and how many toasts were posted by then. */
+typedef struct {
+    char text[sizeof(((dsd_state*)0)->ui_msg)];
+    uint32_t seq;
+    int opened;
+} toast_seen;
+
+static void
+note_toast_and_stop(dsd_opts* opts, dsd_state* state, void* context) {
+    (void)opts;
+    toast_seen* seen = (toast_seen*)context;
+    DSD_SNPRINTF(seen->text, sizeof seen->text, "%s", state->ui_msg);
+    seen->seq = state->ui_msg_seq;
+    seen->opened++;
+    dsd_exitflag_store(1);
+}
+
+/* One session of @p args (after the input and output) up to its outputs opening; the toast it left in @p seen. */
+static void
+run_to_activation(const char* const* args, toast_seen* seen, uint32_t* seq_before) {
+    const char* argv[24] = {"-i", "in.wav", "-o", "null"};
+    size_t n = 4;
+    for (size_t i = 0; args[i] != NULL && n + 1U < sizeof argv / sizeof argv[0]; i++) {
+        argv[n++] = args[i];
+    }
+    argv[n] = NULL;
+    DSD_MEMSET(seen, 0, sizeof *seen);
+    session s = session_new();
+    if (s.opts == NULL || bootstrap(&s, argv) != DSD_BOOTSTRAP_CONTINUE) {
+        check("toast: configure", 0);
+        session_free(&s);
+        return;
+    }
+    *seq_before = s.state->ui_msg_seq;
+    error_lines_clear();
+    dsd_engine_test_set_outputs_observer(note_toast_and_stop, seen);
+    check("toast: the run ends cleanly", dsd_engine_run_with_lifecycle(s.opts, s.state, NULL) == 0);
+    dsd_engine_test_set_outputs_observer(NULL, NULL);
+    dsd_exitflag_store(0);
+    check("toast: the outputs opened once", seen->opened == 1);
+    session_free(&s);
+}
+
+/* Outputs under a regular file: each opener's line once, nothing said again, and one toast with the first output's
+   base name and the count; a long name is cut so the toast keeps its way to the log; outputs that open post none. */
+static void
+test_outputs_that_did_not_open_are_named_in_one_toast(void) {
+    dsd_test_temp_cwd cwd;
+    if (dsd_test_temp_cwd_enter(&cwd, "dsdneo_output_activation_toast") != 0) {
+        check("temp working directory", 0);
+        return;
+    }
+    check("fixtures", write_silent_wav("in.wav", 480U) == 0 && write_text("blocker", "a file, not a folder\n") == 0);
+    toast_seen seen;
+    uint32_t seq = 0U;
+
+    static const char* const two[] = {"-6", "blocker/raw.wav", "-c", "blocker/c.bin", NULL};
+    run_to_activation(two, &seen, &seq);
+    check("two: the toast names the first and the count",
+          strcmp(seen.text, "Failed: 2 outputs did not open (first: raw.wav); decoding goes on without them (see log)")
+              == 0);
+    check("two: one toast posted", seen.seq == seq + 1U);
+    check("two: the raw WAV said once", error_lines_with("could not open raw wav output file blocker/raw.wav") == 1);
+    check("two: the capture said once", error_lines_with("could not open symbol capture file blocker/c.bin") == 1);
+    check("two: nothing said again", g_error_line_count == 2);
+
+    static const char* const one[] = {"-6", "blocker/raw.wav", NULL};
+    run_to_activation(one, &seen, &seq);
+    check("one: the toast names it",
+          strcmp(seen.text, "Failed: Output open -> raw.wav; decoding goes on without it (see log)") == 0);
+    check("one: said once", g_error_line_count == 1);
+
+    static const char* const per_call[] = {"-P", "-7", "blocker/calls", "--wav-journal", "blocker/calls/j.jsonl", NULL};
+    run_to_activation(per_call, &seen, &seq);
+    check("per-call: folder, journal and recording counted, the folder first",
+          strcmp(seen.text, "Failed: 3 outputs did not open (first: calls); decoding goes on without them (see log)")
+              == 0);
+    check("per-call: the folder said once, with its reason",
+          error_lines_with("Error - could not create folder blocker/calls: ") == 1);
+    check("per-call: the journal said once", error_lines_with("Call recording journal blocker/calls/j.jsonl") == 1);
+    check("per-call: the recording said once", error_lines_with("could not open wav output file") == 1);
+    check("per-call: nothing said again", g_error_line_count == 3);
+
+    /* -d and -7 naming one folder that is a file: the folder said and counted once, the recording still counted. */
+    static const char* const shared[] = {"-d", "blocker", "-P", "-7", "blocker", NULL};
+    run_to_activation(shared, &seen, &seq);
+    check("shared folder: the folder and the recording counted",
+          strcmp(seen.text, "Failed: 2 outputs did not open (first: blocker); decoding goes on without them (see log)")
+              == 0);
+    check("shared folder: the folder said once",
+          error_lines_with("Error - could not create folder blocker: a file of that name is in the way") == 1);
+    check("shared folder: the recording said once", error_lines_with("could not open wav output file") == 1);
+    check("shared folder: nothing said again", g_error_line_count == 2);
+
+    char long_name[160];
+    DSD_MEMSET(long_name, 0, sizeof long_name);
+    DSD_SNPRINTF(long_name, sizeof long_name, "%s", "blocker/");
+    DSD_MEMSET(long_name + 8, 'n', 120);
+    DSD_MEMCPY(long_name + 128, ".wav", 4);
+    const char* const longer[] = {"-6", long_name, "-c", "blocker/c.bin", NULL};
+    run_to_activation(longer, &seen, &seq);
+    const size_t len = strlen(seen.text);
+    static const char k_way_out[] = "; decoding goes on without them (see log)";
+    check("long name: the toast uses the room it has, no more", len + 1U == sizeof seen.text);
+    check("long name: the toast keeps its way to the log",
+          len >= sizeof k_way_out - 1U && strcmp(seen.text + len - (sizeof k_way_out - 1U), k_way_out) == 0);
+    check("long name: the toast starts with the count and the name",
+          strncmp(seen.text, "Failed: 2 outputs did not open (first: nnnn", 43) == 0);
+
+    static const char* const fine[] = {"-6", "raw.wav", "-c", "c.bin", NULL};
+    run_to_activation(fine, &seen, &seq);
+    check("fine: no toast", seen.seq == seq && strncmp(seen.text, "Failed", 6) != 0);
+    check("fine: nothing said", g_error_line_count == 0);
+
+    static const char* const files[] = {"in.wav", "blocker", "raw.wav", "c.bin"};
+    for (size_t i = 0; i < sizeof files / sizeof files[0]; i++) {
+        (void)remove(files[i]);
+    }
+    check("toast: nothing else left in the folder", dsd_test_temp_cwd_leave(&cwd) == 0);
+}
+
+/* An event log under a regular file: said once for a session's run and the notices after it, and again by the next
+   session. */
+static void
+test_event_log_that_cannot_open_is_said_once_a_session(void) {
+    dsd_test_temp_cwd cwd;
+    if (dsd_test_temp_cwd_enter(&cwd, "dsdneo_output_activation_event_log") != 0) {
+        check("temp working directory", 0);
+        return;
+    }
+    check("fixtures", write_silent_wav("in.wav", 480U) == 0 && write_text("blocker", "a file, not a folder\n") == 0);
+    static const char* const args[] = {"-i", "in.wav", "-o", "null", "-J", "blocker/events.log", NULL};
+    static const char k_said[] =
+        "Error - could not open event log file blocker/events.log; events are not saved to it\n";
+    error_lines_clear();
+    for (int round = 0; round < 2; round++) {
+        session s = session_new();
+        check("event log: configure", s.opts != NULL && bootstrap(&s, args) == DSD_BOOTSTRAP_CONTINUE);
+        if (s.opts == NULL) {
+            break;
+        }
+        int opened = 0;
+        dsd_engine_test_set_outputs_observer(stop_once_open, &opened);
+        check("event log: the run ends cleanly", dsd_engine_run_with_lifecycle(s.opts, s.state, NULL) == 0);
+        dsd_engine_test_set_outputs_observer(NULL, NULL);
+        dsd_exitflag_store(0);
+        (void)dsd_event_emit_system_notice(s.opts, s.state, 0, "a notice after the run");
+        (void)dsd_event_emit_system_notice(s.opts, s.state, 0, "another notice");
+        check(round == 0 ? "event log: said once in the first session" : "event log: said again by the next session",
+              error_lines_with(k_said) == round + 1);
+        session_free(&s);
+    }
+    check("event log: nothing else said", g_error_line_count == 2);
+    (void)remove("in.wav");
+    (void)remove("blocker");
+    check("event log: nothing else left in the folder", dsd_test_temp_cwd_leave(&cwd) == 0);
+}
+
+static const char k_capture[] = "an earlier capture\n";
+
+/* What the observer saw as the run's outputs finished opening. */
+typedef struct {
+    int opened;
+    int stopped_at_open; /* the exit flag was already raised then */
+} open_seen;
+
+static void
+note_open(dsd_opts* opts, dsd_state* state, void* context) {
+    (void)opts;
+    (void)state;
+    open_seen* seen = (open_seen*)context;
+    seen->opened++;
+    seen->stopped_at_open = dsd_exitflag_load();
+}
+
+/* One run of @p args (after "-o null") that a stop reaches at the log line holding @p stop_on, while its outputs open:
+   the line came once, the stop was already raised when the opening finished (the outputs count as open once), and the
+   run ends as a stop. The fixtures' state is left for the caller; *read_input is whether the run read any input. */
+static int
+run_stopped_while_opening(const char* name, const char* stop_on, const char* const* args, int* read_input) {
+    const char* argv[24] = {"-o", "null"};
+    size_t n = 2;
+    for (size_t i = 0; args[i] != NULL && n + 1U < sizeof argv / sizeof argv[0]; i++) {
+        argv[n++] = args[i];
+    }
+    argv[n] = NULL;
+    char label[160];
+    session s = session_new();
+    DSD_SNPRINTF(label, sizeof label, "%s: configure", name);
+    check(label, s.opts != NULL && bootstrap(&s, argv) == DSD_BOOTSTRAP_CONTINUE);
+    if (s.opts == NULL) {
+        return -1;
+    }
+    const unsigned opened_before = dsd_engine_test_outputs_activations();
+    open_seen seen = {0, 0};
+    dsd_engine_test_set_outputs_observer(note_open, &seen);
+    g_stops_by_line = 0;
+    g_stop_on = stop_on;
+    const int rc = dsd_engine_run_with_lifecycle(s.opts, s.state, NULL);
+    g_stop_on = NULL;
+    dsd_engine_test_set_outputs_observer(NULL, NULL);
+    dsd_exitflag_store(0);
+    *read_input = dsd_input_processing_started();
+    DSD_SNPRINTF(label, sizeof label, "%s: the stop came at its line, once", name);
+    check(label, g_stops_by_line == 1);
+    DSD_SNPRINTF(label, sizeof label, "%s: the opening finished: the outputs counted as open once", name);
+    check(label, seen.opened == 1 && dsd_engine_test_outputs_activations() == opened_before + 1U);
+    DSD_SNPRINTF(label, sizeof label, "%s: the stop was raised while they opened", name);
+    check(label, seen.stopped_at_open == 1);
+    session_free(&s);
+    return rc;
+}
+
+static int
+fixtures_for_a_stop(void) {
+    return write_silent_wav("in.wav", 480U) == 0 && write_text("cap.bin", k_capture) == 0
+           && write_text("ev.log", k_event_log) == 0 && write_text("fl.log", k_frame_log) == 0
+           && write_text("sm.log", k_sm_log) == 0 && write_text("blocker", "a file, not a folder\n") == 0
+           && write_text("good.amb", ".ambAAAAAAAAAAAAAAAA") == 0;
+}
+
+static void
+remove_stop_files(void) {
+    static const char* const files[] = {"in.wav",   "cap.bin", "ev.log",  "fl.log",  "sm.log", "blocker",
+                                        "good.amb", "raw.wav", "out.wav", "j.jsonl", NULL};
+    for (size_t i = 0; files[i] != NULL; i++) {
+        (void)remove(files[i]);
+    }
+    remove_folder("mbe");
+}
+
+static int
+file_contains(const char* path, const char* text) {
+    char buf[4096];
+    return strstr(read_text(path, buf, sizeof buf), text) != NULL;
+}
+
+/* Opening the run's outputs is one step a stop does not interrupt (issue #1023): a stop that arrives while they open
+   lets every output open and every staged record be written, then ends the run as a stop, before it reads any input or
+   plays any file. Live input stopped as its folder is created, and during the logs' replay (as the event log fails to
+   open, before the frame log's turn); playback stopped as its raw WAV opens. */
+static void
+test_stop_while_outputs_open_lets_the_opening_finish(void) {
+    dsd_test_temp_cwd cwd;
+    if (dsd_test_temp_cwd_enter(&cwd, "dsdneo_output_activation_stop") != 0) {
+        check("temp working directory", 0);
+        return;
+    }
+    static const char* const live[] = {
+        "-i",      "in.wav",       "-d",     "mbe", "--wav-journal", "j.jsonl",     "-6",     "raw.wav", "-c",
+        "cap.bin", "--p25-sm-log", "sm.log", "-J",  "ev.log",        "--frame-log", "fl.log", NULL};
+    int read_input = 0;
+
+    check("stop at the folder: fixtures", fixtures_for_a_stop());
+    check("stop at the folder: ends cleanly",
+          run_stopped_while_opening("stop at the folder", "Creating directory mbe", live, &read_input) == 0);
+    check("stop at the folder: every output after it opened too",
+          path_exists("mbe") && path_exists("j.jsonl") && path_exists("raw.wav") && !holds_text("cap.bin", k_capture));
+    check("stop at the folder: the staged records were written",
+          file_contains("ev.log", "DSD-neo Started") && file_contains("fl.log", "frame logging initialized"));
+    check("stop at the folder: no input was read", read_input == 0);
+    remove_stop_files();
+
+    static const char* const replay[] = {"-i", "in.wav", "-J", "blocker/ev.log", "--frame-log", "fl.log", NULL};
+    check("stop in the replay: fixtures", fixtures_for_a_stop());
+    check("stop in the replay: ends cleanly",
+          run_stopped_while_opening("stop in the replay", "could not open event log file", replay, &read_input) == 0);
+    check("stop in the replay: the frame log's records were written after it",
+          file_contains("fl.log", "frame logging initialized"));
+    check("stop in the replay: no input was read", read_input == 0);
+    remove_stop_files();
+
+    static const char* const playback[] = {"-w", "out.wav",  "-6",           "raw.wav", "-c", "cap.bin",
+                                           "-r", "good.amb", "--p25-sm-log", "sm.log",  NULL};
+    check("stop in playback: fixtures", fixtures_for_a_stop());
+    (void)run_stopped_while_opening("stop in playback", "Raw audio WAV output", playback, &read_input);
+    check("stop in playback: the capture after the raw WAV opened too", !holds_text("cap.bin", k_capture));
+    SF_INFO info;
+    DSD_MEMSET(&info, 0, sizeof info);
+    SNDFILE* wav = sf_open("out.wav", SFM_READ, &info);
+    check("stop in playback: no file played", wav != NULL && info.frames == 0);
+    if (wav != NULL) {
+        (void)sf_close(wav);
+    }
+    remove_stop_files();
+    check("stop: nothing else left in the folder", dsd_test_temp_cwd_leave(&cwd) == 0);
+}
+
 #ifdef DSD_NEO_TEST_SOCKET_INIT_WRAP
 /* The socket layer does not start: the run ends before it stages anything, so a frame-log write after it goes
    straight to the file, and the next session runs and logs as usual. */
@@ -652,6 +990,7 @@ test_socket_failure_leaves_logging_direct(void) {
 
 int
 main(void) {
+    dsd_neo_log_set_tap(note_error_line, NULL);
     test_start_hook_records_wait_for_the_outputs();
     test_stale_retry_bits_open_no_slot();
     test_journal_failure_stays_with_its_session();
@@ -660,6 +999,9 @@ main(void) {
 #ifdef DSD_NEO_TEST_SOCKET_INIT_WRAP
     test_socket_failure_leaves_logging_direct();
 #endif
+    test_outputs_that_did_not_open_are_named_in_one_toast();
+    test_event_log_that_cannot_open_is_said_once_a_session();
+    test_stop_while_outputs_open_lets_the_opening_finish();
     if (g_failures != 0) {
         DSD_FPRINTF(stderr, "%d output activation check(s) failed\n", g_failures);
         return 1;

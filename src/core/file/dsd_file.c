@@ -1787,9 +1787,22 @@ openWavOutFileRaw(dsd_opts* opts, dsd_state* state) {
     opts->wav_out_raw = open_raw_wav_file(opts, opts->wav_out_file_raw);
 }
 
-/* Test seam (symbol_capture_test_support.h): the fflush() and fclose() a symbol capture makes; NULL for the real ones. */
+/* Test seam (symbol_capture_test_support.h): the open, fflush() and fclose() a symbol capture makes; NULL for the real
+   ones. */
 static dsd_symbol_capture_test_io_fn s_symbol_capture_test_flush;
 static dsd_symbol_capture_test_io_fn s_symbol_capture_test_close;
+static dsd_symbol_capture_test_open_fn s_symbol_capture_test_open;
+
+void
+dsd_symbol_capture_test_set_open(dsd_symbol_capture_test_open_fn open_fn) {
+    s_symbol_capture_test_open = open_fn;
+}
+
+static FILE*
+symbol_capture_open(const char* path, const char* mode, int* out_opened) {
+    return s_symbol_capture_test_open != NULL ? s_symbol_capture_test_open(path, mode, out_opened)
+                                              : dsd_fopen_private_ex(path, mode, out_opened);
+}
 
 void
 dsd_symbol_capture_test_set_io(dsd_symbol_capture_test_io_fn flush_fn, dsd_symbol_capture_test_io_fn close_fn) {
@@ -1807,6 +1820,23 @@ symbol_capture_close(FILE* fp) {
     return s_symbol_capture_test_close != NULL ? s_symbol_capture_test_close(fp) : fclose(fp);
 }
 
+/* A manual open ("wb") that just emptied the file Replay last names: Replay last no longer points at it, so a capture
+   that then fails (its header, its close) leaves no Replay last of an emptied file; a clean close names it again
+   (closeSymbolOutFile()). The same file by identity, or by name when either cannot be read. */
+static void
+symbol_capture_forget_truncated_last(dsd_opts* opts) {
+    if (opts->symbol_capture_last[0] == '\0') {
+        return;
+    }
+    int same = 0;
+    if (dsd_path_same_file(opts->symbol_capture_last, opts->symbol_out_file, &same) != 0) {
+        same = strcmp(opts->symbol_capture_last, opts->symbol_out_file) == 0;
+    }
+    if (same) {
+        opts->symbol_capture_last[0] = '\0';
+    }
+}
+
 /* Open opts->symbol_out_file as the capture (issue #1023): 0 once its header is on disk, else -1 with the capture off,
    reported here and nowhere else. The capture it replaces closes first, and is what Replay last replays. Automatic mode
    (the hourly rotation) is set only by an automatic open that succeeded; any other open leaves it off. */
@@ -1816,14 +1846,28 @@ open_symbol_out_file_as(dsd_opts* opts, dsd_state* state, int automatic) {
     opts->symbol_out_file_is_auto = 0;
     /* An automatic name has one-second resolution: a file that already has it is an earlier capture, never
        truncated. */
-    FILE* fp = dsd_fopen_private(opts->symbol_out_file, automatic ? "wbx" : "wb");
+    int created = 0;
+    FILE* fp = symbol_capture_open(opts->symbol_out_file, automatic ? "wbx" : "wb", &created);
     if (fp == NULL) {
-        if (automatic && errno == EEXIST) {
-            LOG_ERROR("Error - symbol capture file %s already exists\n", opts->symbol_out_file);
+        const int err = errno;
+        if (automatic && created) {
+            /* The exclusive open created the file but no stream over it: remove what this attempt made, so the name
+               is free again. An earlier capture of that name is never opened (EEXIST), so never removed. */
+            (void)dsd_remove_file(opts->symbol_out_file);
+        } else if (created) {
+            /* A manual open emptied the file before its stream failed: as after an open that worked. */
+            symbol_capture_forget_truncated_last(opts);
+        }
+        errno = err;
+        if (automatic && err == EEXIST) {
+            LOG_ERROR("Error - symbol capture file %s already exists; it was not overwritten\n", opts->symbol_out_file);
         } else {
             LOG_ERROR("Error - could not open symbol capture file %s\n", opts->symbol_out_file);
         }
         return -1;
+    }
+    if (!automatic) {
+        symbol_capture_forget_truncated_last(opts);
     }
     const unsigned char header[DSD_SYMBOL_CAPTURE_SOFT_HEADER_SIZE] = {
         'D', 'S', 'D', 'N', 'S', 'Y', 'M', '2', 2, DSD_SYMBOL_CAPTURE_SOFT_RECORD_SIZE, 0, 0, 0, 0, 0, 0,
@@ -1832,7 +1876,7 @@ open_symbol_out_file_as(dsd_opts* opts, dsd_state* state, int automatic) {
     const int written = fwrite(header, 1, sizeof(header), fp) == sizeof(header);
     if (!written || symbol_capture_flush(fp) != 0) {
         (void)symbol_capture_close(fp);
-        LOG_ERROR("Error - could not write symbol capture header to %s\n", opts->symbol_out_file);
+        LOG_ERROR("Error - could not write symbol capture header to %s; capture is off\n", opts->symbol_out_file);
         if (automatic) {
             /* The exclusive open created this file, so removing it takes nothing that was there before. */
             (void)dsd_remove_file(opts->symbol_out_file);
@@ -1870,11 +1914,18 @@ closeSymbolOutFile(dsd_opts* opts, dsd_state* state) {
     UNUSED(state);
 
     if (opts->symbol_out_f) {
+        /* A record write that failed (a full disk, a size limit) leaves the stream's error indicator, which a close
+           that then succeeds does not clear: such a capture is no Replay last either. */
+        const int write_failed = ferror(opts->symbol_out_f) != 0;
         const int closed = symbol_capture_close(opts->symbol_out_f);
         opts->symbol_out_f = NULL;
-        if (closed != 0) {
+        if (write_failed) {
+            LOG_ERROR("Error - writing symbol capture file %s failed; its symbols may be missing\n",
+                      opts->symbol_out_open_path);
+        } else if (closed != 0) {
             /* Its last records may be lost: no Replay last of a capture that did not close cleanly. */
-            LOG_ERROR("Error - symbol capture file %s did not close cleanly\n", opts->symbol_out_open_path);
+            LOG_ERROR("Error - symbol capture file %s did not close cleanly; its last symbols may be missing\n",
+                      opts->symbol_out_open_path);
         } else if (opts->symbol_out_open_path[0] != '\0') {
             /* A capture that got as far as its header is what Replay last replays (issue #634). */
             DSD_SNPRINTF(opts->symbol_capture_last, sizeof opts->symbol_capture_last, "%s", opts->symbol_out_open_path);
@@ -1891,7 +1942,8 @@ rotate_symbol_out_file(dsd_opts* opts, dsd_state* state) {
             if (open_auto_symbol_out_file(opts, state) != 0) {
                 /* The opener logged why; the capture is off and rotates no more (issue #1023). */
                 if (state != NULL) {
-                    DSD_SNPRINTF(state->ui_msg, sizeof state->ui_msg, "Failed: Symbol capture rotation -> %s",
+                    DSD_SNPRINTF(state->ui_msg, sizeof state->ui_msg,
+                                 "Failed: Symbol capture rotation -> %s; capture stopped (see log)",
                                  opts->symbol_out_file);
                     dsd_state_toast_publish(state, dsd_realtime_time() + 4);
                 }
