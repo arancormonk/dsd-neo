@@ -3731,6 +3731,7 @@ test_mbe_out_failed_creation_is_throttled_and_logged_once(void) {
         reports++;
     }
     rc |= expect_int("one error for the run of failures", reports, 1);
+    rc |= expect_int("failed creation leaves the folder unshown", opts.mbe_out_dir_ready, 0);
 
     /* The folder appears, but the retry time is still ahead: the frame waits for it rather than creating the file. */
     (void)dsd_mkdir(missing, 0700);
@@ -3742,6 +3743,7 @@ test_mbe_out_failed_creation_is_throttled_and_logged_once(void) {
     dsd_mbe_out_write(&opts, &state, 0, DSD_MBE_OUT_FORMAT_AMBE, ambe);
     rc |= expect_true("creation succeeds once the folder exists", opts.mbe_out_f != NULL);
     rc |= expect_int("success ends the run of failures", opts.mbe_out_fail_logged, 0);
+    rc |= expect_int("success shows the folder in the frontends (issue #1023)", opts.mbe_out_dir_ready, 1);
     closeMbeOutFile(&opts, &state);
     remove_dir_tree(missing);
     remove_dir_tree(dir);

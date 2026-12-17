@@ -30,6 +30,16 @@ typedef struct {
  * after live processing returns and before dsd_engine_cleanup() tears down
  * engine-owned state.
  *
+ * Outputs (issue #1023): the session's output files and folders (-c, -w, -6, -d,
+ * -Q, -P/-7, the recording journal and the text logs) are opened or created only
+ * once the start hook returned 0 with no stop requested (or there is no hook),
+ * on this thread, once per run. A run that ends before that point, a failed
+ * start hook, or a hook that asks the run to stop, touches none of them; the text
+ * logs' records from its set-up and cleanup are dropped. The capture request (-c)
+ * and the per-call retry bits are the run's own and are cleared when it ends.
+ * The other recording and log settings (paths, modes) belong to the host across
+ * runs on reused options: a later run opens them again.
+ *
  * Shutdown flag: this clears the global exit flag on entry so a second run in one
  * process is not killed by the previous run's shutdown. A host that can receive a
  * stop request before this call returns to the decode loop -- anything driving the
@@ -42,16 +52,18 @@ int dsd_engine_run_with_lifecycle(dsd_opts* opts, dsd_state* state, const dsd_en
  * Tear down a session's engine state and run the exit config autosave. dsd_engine_run_with_lifecycle() already calls it
  * at the run's end, with the autosave only when the run processed its input (issue #1024: a start that failed leaves
  * the config file as it was); this entry point always runs the autosave (unless a config file load is held,
- * config_load_guard.h), so a host that ran its own session calls it once, never again after a run.
+ * config_load_guard.h), so a host that ran its own session calls it once, never again after a run. It also drops the
+ * session's output requests (a pending -c, the per-call slots' retry bits), as a run's end does (issue #1023).
  */
 void dsd_engine_cleanup(dsd_opts* opts, dsd_state* state);
 /**
- * Close the output files of a session that will not run: the symbol capture (-c), static WAV (-w) and raw WAV (-6)
- * dsd_runtime_bootstrap() opens while it parses the options, which otherwise only the run's dsd_engine_cleanup()
- * closes, and any log or MBE file a run left open. For a host that configured a session and then gives it up, fails
- * its configure, or frees the options without running it (#782). -P opens its per-call WAVs only at the run's start
- * (issue #708); one left open is closed too, and removed when it holds no audio, as at a run's end. Each stream it
- * closes is left NULL, so a second call does nothing.
+ * Give up a session that will not run: drop its per-run requests (the symbol capture -c asked for, the per-call slots'
+ * retry bits) and close any output stream the options still hold, the symbol capture, static and raw WAVs, per-call
+ * WAVs (removed when they hold no audio, as at a run's end), logs and MBE files. dsd_runtime_bootstrap() opens none of
+ * them (issue #1023): the options only ask, and the run opens them when it starts, after its start hook succeeded. A
+ * stream is open here only when a host attached it by hand or a run left it. For a host that configured a session and
+ * then gives it up, fails its configure, or frees the options without running it (#782). Each stream it closes is left
+ * NULL, so a second call does nothing.
  */
 void dsd_engine_release_outputs(dsd_opts* opts, dsd_state* state);
 /** End calls under their old receive policy before a live edit (decoder thread). */

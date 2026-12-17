@@ -47,8 +47,8 @@ class SessionObjects {
     /**
      * @brief Readies the objects for one configure attempt; call it at the start of every attempt.
      *
-     * When an earlier attempt touched the objects, closes the output files it left open
-     * (dsd_engine_release_outputs()), then resets both in place: freeState(), both structures erased, initOpts(),
+     * When an earlier attempt touched the objects, gives its session up (dsd_engine_release_outputs(): its requests
+     * dropped, anything still open closed), then resets both in place: freeState(), both structures erased, initOpts(),
      * initState(). Marks the objects used either way, since the attempt's bootstrap writes to them.
      *
      * @return false when no objects exist, or initState() set `init_failed` during the reset. The objects then must
@@ -56,7 +56,8 @@ class SessionObjects {
      */
     bool prepare_for_configure();
 
-    /** @brief Closes the output files a configured session that never ran left open (dsd_engine_release_outputs()). */
+    /** @brief Gives up a configured session that never ran (dsd_engine_release_outputs()): its output requests are
+     * dropped; it opened no output, as only a run's start does (issue #1023). */
     void release_outputs();
 
     bool

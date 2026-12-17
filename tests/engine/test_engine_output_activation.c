@@ -1,0 +1,570 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+/*
+ * Copyright (C) 2026 by arancormonk <180709949+arancormonk@users.noreply.github.com>
+ */
+
+/**
+ * @file
+ * @brief A session's outputs open only when its run starts (issue #1023).
+ *
+ * The options only record the outputs they ask for; the engine opens them once per run, after the frontends' start
+ * hook returned 0 with no stop requested. These runs check what that leaves untouched and what it carries between
+ * sessions:
+ *
+ * - A start hook that creates a call, syncs it and posts a system notice, then asks the run to stop (as the Android
+ *   host's does for a Stop pressed during the start) or fails: the existing event log, frame log and P25 SM log keep
+ *   their bytes, no per-call folder is made and no slot recording is opened, not even one removed again. The same
+ *   hook in a run that goes on writes those records when the run's outputs open (the control).
+ * - Options reused with a per-call retry bit an earlier run left, and a run refused before its set-up: no slot opens.
+ * - A recording journal that failed in one session: the next session's first published recording status (the Android
+ *   host publishes right after its configure, before the run) is clean.
+ * - A capture request (-c) of a configure that failed, exited (-h) or whose run failed is not opened by a later run.
+ * - A socket layer that cannot start: the run ends with nothing staged, so a later direct log write reaches its file
+ *   at once, and the next session runs as usual (GNU-style linkers only, which can wrap the call).
+ */
+
+#include <dsd-neo/app_control/frontend_runtime.h>
+#include <dsd-neo/app_control/recording_view.h>
+#include <dsd-neo/core/call_state.h>
+#include <dsd-neo/core/events.h>
+#include <dsd-neo/core/file_io.h>
+#include <dsd-neo/core/init.h>
+#include <dsd-neo/core/opts.h>
+#include <dsd-neo/core/state.h>
+#include <dsd-neo/core/synctype_ids.h>
+#include <dsd-neo/core/wav_journal.h>
+#include <dsd-neo/core/wav_recording.h>
+#include <dsd-neo/engine/engine.h>
+#include <dsd-neo/platform/file_compat.h>
+#include <dsd-neo/platform/posix_compat.h>
+#include <dsd-neo/runtime/bootstrap.h>
+#include <dsd-neo/runtime/exitflag.h>
+#include <sndfile.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "dsd-neo/core/opts_fwd.h"
+#include "dsd-neo/core/safe_api.h"
+#include "dsd-neo/core/state_fwd.h"
+#include "engine_test_support.h"
+#include "test_support.h"
+#include "wav_segment_test_support.h"
+
+static int g_failures = 0;
+
+static void
+check(const char* label, int cond) {
+    if (!cond) {
+        DSD_FPRINTF(stderr, "FAIL: %s\n", label);
+        g_failures++;
+    }
+}
+
+#ifdef DSD_NEO_TEST_SOCKET_INIT_WRAP
+static int g_fail_socket_init = 0;
+
+/* GNU ld --wrap binds these names; the C names are the test's own. */
+extern int real_socket_init(void) __asm__("__real_dsd_socket_init");
+extern int failing_socket_init(void) __asm__("__wrap_dsd_socket_init");
+
+/* The socket layer's start, failing once when the test asks. */
+extern int
+failing_socket_init(void) {
+    if (g_fail_socket_init) {
+        g_fail_socket_init = 0;
+        return -1;
+    }
+    return real_socket_init();
+}
+#endif
+
+/* Every slot recording a run opens is closed through here, so a count of 0 means none was opened, not even one the
+   run's end removed again as empty. */
+static int g_wav_closes = 0;
+
+static int
+count_wav_close(SNDFILE* file) {
+    g_wav_closes++;
+    return sf_close(file);
+}
+
+static int
+write_text(const char* path, const char* text) {
+    FILE* fp = dsd_fopen_private(path, "wb");
+    if (!fp) {
+        return -1;
+    }
+    const size_t len = strlen(text);
+    const int ok = fwrite(text, 1, len, fp) == len;
+    return fclose(fp) == 0 && ok ? 0 : -1;
+}
+
+/* The file's text (at most @p cap - 1 bytes), or "" when it cannot be read. */
+static const char*
+read_text(const char* path, char* buf, size_t cap) {
+    buf[0] = '\0';
+    FILE* fp = dsd_fopen_existing_regular_file(path, "rb");
+    if (fp) {
+        const size_t n = fread(buf, 1, cap - 1U, fp);
+        buf[n] = '\0';
+        (void)fclose(fp);
+    }
+    return buf;
+}
+
+static int
+holds_text(const char* path, const char* text) {
+    char buf[4096];
+    return strcmp(read_text(path, buf, sizeof buf), text) == 0;
+}
+
+static int
+path_exists(const char* path) {
+    dsd_stat_t st;
+    return dsd_stat_path(path, &st) == 0;
+}
+
+/* A 16-bit mono WAV of @p frames silent samples at 48 kHz. */
+static int
+write_silent_wav(const char* path, uint32_t frames) {
+    FILE* fp = dsd_fopen_private(path, "wb");
+    if (!fp) {
+        return -1;
+    }
+    const uint32_t rate = 48000U;
+    const uint32_t data_bytes = frames * 2U;
+    uint8_t header[44];
+    DSD_MEMSET(header, 0, sizeof header);
+    DSD_MEMCPY(header, "RIFF", 4);
+    DSD_MEMCPY(header + 8, "WAVEfmt ", 8);
+    DSD_MEMCPY(header + 36, "data", 4);
+    const uint32_t riff = 36U + data_bytes;
+    for (int i = 0; i < 4; i++) {
+        header[4 + i] = (uint8_t)(riff >> (8 * i));
+        header[16 + i] = (uint8_t)(16U >> (8 * i));
+        header[24 + i] = (uint8_t)(rate >> (8 * i));
+        header[28 + i] = (uint8_t)((rate * 2U) >> (8 * i));
+        header[40 + i] = (uint8_t)(data_bytes >> (8 * i));
+    }
+    header[20] = 1U; /* PCM */
+    header[22] = 1U; /* mono */
+    header[32] = 2U; /* block align */
+    header[34] = 16U;
+    int rc = fwrite(header, 1, sizeof header, fp) == sizeof header ? 0 : -1;
+    for (uint32_t i = 0; rc == 0 && i < data_bytes; i++) {
+        rc = fputc(0, fp) == EOF ? -1 : 0;
+    }
+    if (fclose(fp) != 0) {
+        rc = -1;
+    }
+    return rc;
+}
+
+static int
+count_entry(const char* name, void* user) {
+    (void)name;
+    (*(int*)user)++;
+    return 0;
+}
+
+static int
+entries_in(const char* dir) {
+    int n = 0;
+    (void)dsd_dir_list(dir, count_entry, &n);
+    return n;
+}
+
+static int
+remove_entry(const char* name, void* user) {
+    char path[DSD_TEST_PATH_MAX];
+    if (dsd_test_path_join(path, sizeof path, (const char*)user, name) == 0) {
+        (void)remove(path);
+    }
+    return 0;
+}
+
+static void
+remove_folder(const char* dir) {
+    char copy[DSD_TEST_PATH_MAX];
+    DSD_SNPRINTF(copy, sizeof copy, "%s", dir);
+    (void)dsd_dir_list(copy, remove_entry, copy);
+    (void)dsd_test_rmdir(copy);
+}
+
+typedef struct {
+    dsd_opts* opts;
+    dsd_state* state;
+} session;
+
+/* Both halves, or neither: callers test opts alone. */
+static session
+session_new(void) {
+    session s;
+    s.opts = (dsd_opts*)calloc(1, sizeof(*s.opts));
+    s.state = (dsd_state*)calloc(1, sizeof(*s.state));
+    if (s.opts == NULL || s.state == NULL) {
+        free(s.opts);
+        free(s.state);
+        s.opts = NULL;
+        s.state = NULL;
+        return s;
+    }
+    initOpts(s.opts);
+    initState(s.state);
+    return s;
+}
+
+static void
+session_free(session* s) {
+    if (s->state != NULL) {
+        freeState(s->state);
+    }
+    free(s->state);
+    free(s->opts);
+    s->state = NULL;
+    s->opts = NULL;
+}
+
+/* The bootstrap of the NULL-terminated @p args (after "dsd-neo") on @p s, as the CLI and the Android host make it. */
+static int
+bootstrap(const session* s, const char* const* args) {
+    static char storage[24][DSD_TEST_PATH_MAX];
+    char* argv[25];
+    int argc = 0;
+    DSD_SNPRINTF(storage[argc], sizeof storage[argc], "%s", "dsd-neo");
+    argv[argc] = storage[argc];
+    argc++;
+    for (int i = 0; args[i] != NULL && argc < 24; i++) {
+        DSD_SNPRINTF(storage[argc], sizeof storage[argc], "%s", args[i]);
+        argv[argc] = storage[argc];
+        argc++;
+    }
+    argv[argc] = NULL;
+    int exit_rc = 0;
+    dsd_exitflag_store(0);
+    return dsd_runtime_bootstrap(argc, argv, s->opts, s->state, NULL, &exit_rc);
+}
+
+/* A start hook's records: a voice call that goes on the air and is synced to its slot, and a system notice. */
+static void
+make_start_records(dsd_opts* opts, dsd_state* state) {
+    dsd_call_observation observation = dsd_call_observation_data(DSD_SYNC_P25P1_POS, 0, 123, 456);
+    observation.kind = DSD_CALL_KIND_GROUP_VOICE;
+    observation.observed_m = 10;
+    (void)dsd_call_state_observe(state, &observation, DSD_CALL_BOUNDARY_BEGIN);
+    dsd_event_sync_slot(opts, state, 0);
+    (void)dsd_event_emit_system_notice(opts, state, 0, "notice from the start hook");
+}
+
+enum { HOOK_STOPS = 0, HOOK_FAILS = 1, HOOK_GOES_ON = 2 };
+
+static int
+start_with_records(dsd_opts* opts, dsd_state* state, void* context) {
+    const int how = *(const int*)context;
+    make_start_records(opts, state);
+    if (how == HOOK_STOPS) {
+        dsd_exitflag_store(1);
+    }
+    return how == HOOK_FAILS ? -1 : 0;
+}
+
+/* The run opened its outputs: end it before it reads its input. */
+static void
+stop_once_open(dsd_opts* opts, dsd_state* state, void* context) {
+    (void)opts;
+    (void)state;
+    (*(int*)context)++;
+    dsd_exitflag_store(1);
+}
+
+static const char k_event_log[] = "an earlier event\n";
+static const char k_frame_log[] = "an earlier frame\n";
+static const char k_sm_log[] = "an earlier sm record\n";
+
+/* One run whose start hook makes records and then stops, fails or goes on (where the run stops once its outputs open).
+ */
+static void
+start_hook_case(int how) {
+    static const char* const names[] = {"stopped start", "failed start", "started run"};
+    const char* name = names[how];
+    char label[160];
+    dsd_test_temp_cwd cwd;
+    if (dsd_test_temp_cwd_enter(&cwd, "dsdneo_output_activation_hook") != 0) {
+        check("temp working directory", 0);
+        return;
+    }
+    check("fixtures", write_silent_wav("in.wav", 480U) == 0 && write_text("event.log", k_event_log) == 0
+                          && write_text("frame.log", k_frame_log) == 0 && write_text("sm.log", k_sm_log) == 0);
+    session s = session_new();
+    static const char* const args[] = {"-i",        "in.wav",       "-o",     "null", "-J", "event.log", "--frame-log",
+                                       "frame.log", "--p25-sm-log", "sm.log", "-P",   "-7", "calls",     NULL};
+    DSD_SNPRINTF(label, sizeof label, "%s: configure", name);
+    check(label, s.opts != NULL && bootstrap(&s, args) == DSD_BOOTSTRAP_CONTINUE);
+    if (s.opts == NULL) {
+        (void)dsd_test_temp_cwd_leave(&cwd);
+        return;
+    }
+    const unsigned opened_before = dsd_engine_test_outputs_activations();
+    int opened = 0;
+    g_wav_closes = 0;
+    dsd_wav_test_set_io(NULL, count_wav_close);
+    dsd_engine_test_set_outputs_observer(stop_once_open, &opened);
+    const dsd_engine_lifecycle_hooks hooks = {.start = start_with_records, .context = &how};
+    const int rc = dsd_engine_run_with_lifecycle(s.opts, s.state, &hooks);
+    dsd_engine_test_set_outputs_observer(NULL, NULL);
+    dsd_wav_test_set_io(NULL, NULL);
+    dsd_exitflag_store(0);
+
+    char text[4096];
+    if (how != HOOK_GOES_ON) {
+        DSD_SNPRINTF(label, sizeof label, "%s: the run ends as its hook says", name);
+        check(label, how == HOOK_FAILS ? rc != 0 : rc == 0);
+        DSD_SNPRINTF(label, sizeof label, "%s: no output opened", name);
+        check(label, opened == 0 && dsd_engine_test_outputs_activations() == opened_before);
+        DSD_SNPRINTF(label, sizeof label, "%s: the event log keeps its bytes", name);
+        check(label, holds_text("event.log", k_event_log));
+        DSD_SNPRINTF(label, sizeof label, "%s: the frame log keeps its bytes", name);
+        check(label, holds_text("frame.log", k_frame_log));
+        DSD_SNPRINTF(label, sizeof label, "%s: the P25 SM log keeps its bytes", name);
+        check(label, holds_text("sm.log", k_sm_log));
+        DSD_SNPRINTF(label, sizeof label, "%s: no per-call folder", name);
+        check(label, !path_exists("calls"));
+        DSD_SNPRINTF(label, sizeof label, "%s: no slot recording opened, even briefly", name);
+        check(label, g_wav_closes == 0);
+    } else {
+        check("started run: ends cleanly", rc == 0);
+        check("started run: its outputs opened once", opened == 1);
+        read_text("event.log", text, sizeof text);
+        check("started run: the event log keeps what it held",
+              strncmp(text, k_event_log, sizeof k_event_log - 1U) == 0);
+        check("started run: the hook's notice reaches the event log",
+              strstr(text, "notice from the start hook") != NULL);
+        read_text("frame.log", text, sizeof text);
+        check("started run: the frame log gets the run's start line",
+              strncmp(text, k_frame_log, sizeof k_frame_log - 1U) == 0
+                  && strstr(text, "DSD-neo frame logging initialized") != NULL);
+        check("started run: the per-call folder is made", path_exists("calls"));
+        check("started run: the slot recordings opened and closed", g_wav_closes >= 2);
+    }
+    session_free(&s);
+    remove_folder("calls");
+    static const char* const files[] = {"in.wav", "event.log", "frame.log", "sm.log"};
+    for (size_t i = 0; i < sizeof files / sizeof files[0]; i++) {
+        (void)remove(files[i]);
+    }
+    DSD_SNPRINTF(label, sizeof label, "%s: nothing else left in the folder", name);
+    check(label, dsd_test_temp_cwd_leave(&cwd) == 0);
+}
+
+static void
+test_start_hook_records_wait_for_the_outputs(void) {
+    start_hook_case(HOOK_STOPS);
+    start_hook_case(HOOK_FAILS);
+    start_hook_case(HOOK_GOES_ON);
+}
+
+/* Reused options with per-call recording, both slots' retry bits left set and a call on the air, and a run refused
+   before its set-up (an output that is none): the run's end commits the call, and no slot opens for it. */
+static void
+test_stale_retry_bits_open_no_slot(void) {
+    dsd_test_temp_cwd cwd;
+    if (dsd_test_temp_cwd_enter(&cwd, "dsdneo_output_activation_retry") != 0) {
+        check("temp working directory", 0);
+        return;
+    }
+    check("the per-call folder exists already", dsd_mkdir("calls", 0700) == 0);
+    session s = session_new();
+    static const char* const args[] = {"-i", "in.wav", "-o", "null", "-P", "-7", "calls", NULL};
+    check("retry bits: configure", s.opts != NULL && bootstrap(&s, args) == DSD_BOOTSTRAP_CONTINUE);
+    if (s.opts == NULL) {
+        (void)dsd_test_temp_cwd_leave(&cwd);
+        return;
+    }
+    DSD_SNPRINTF(s.opts->audio_out_dev, sizeof s.opts->audio_out_dev, "%s", "bogus");
+    s.opts->wav_out_reopen = 3;
+    dsd_call_observation observation = dsd_call_observation_data(DSD_SYNC_P25P1_POS, 0, 123, 456);
+    observation.kind = DSD_CALL_KIND_GROUP_VOICE;
+    observation.observed_m = 10;
+    (void)dsd_call_state_observe(s.state, &observation, DSD_CALL_BOUNDARY_BEGIN);
+    dsd_event_sync_slot(s.opts, s.state, 0);
+    g_wav_closes = 0;
+    dsd_wav_test_set_io(NULL, count_wav_close);
+    check("retry bits: the refused run fails", dsd_engine_run_with_lifecycle(s.opts, s.state, NULL) != 0);
+    dsd_wav_test_set_io(NULL, NULL);
+    dsd_exitflag_store(0);
+    check("retry bits: no slot opened, even briefly", g_wav_closes == 0);
+    check("retry bits: the per-call folder stays empty", entries_in("calls") == 0);
+    check("retry bits: the run drops them", s.opts->wav_out_reopen == 0);
+    session_free(&s);
+    remove_folder("calls");
+    check("retry bits: nothing else left in the folder", dsd_test_temp_cwd_leave(&cwd) == 0);
+}
+
+/* A journal that failed in session A (its name is under a regular file), then session B with none: B's first
+   published recording status, which the Android host publishes before B's run starts, reads no journal and no
+   failure. */
+static void
+test_journal_failure_stays_with_its_session(void) {
+    dsd_test_temp_cwd cwd;
+    if (dsd_test_temp_cwd_enter(&cwd, "dsdneo_output_activation_journal") != 0) {
+        check("temp working directory", 0);
+        return;
+    }
+    check("fixtures", write_silent_wav("in.wav", 480U) == 0 && write_text("blocker", "a file, not a folder\n") == 0);
+    session a = session_new();
+    static const char* const a_args[] = {
+        "-i", "in.wav", "-o", "null", "-P", "-7", "calls", "--wav-journal", "blocker/j.jsonl", NULL};
+    check("journal: A configures", a.opts != NULL && bootstrap(&a, a_args) == DSD_BOOTSTRAP_CONTINUE);
+    if (a.opts != NULL) {
+        check("journal: A runs", dsd_engine_run_with_lifecycle(a.opts, a.state, NULL) == 0);
+    }
+    check("journal: A's journal failed", dsd_wav_journal_state_get() == DSD_WAV_JOURNAL_FAILED);
+    (void)dsd_wav_recording_note_failure(DSD_WAV_RECORDING_ERROR_OPEN);
+    session_free(&a);
+
+    session b = session_new();
+    static const char* const b_args[] = {"-i", "in.wav", "-o", "null", NULL};
+    check("journal: B configures", b.opts != NULL && bootstrap(&b, b_args) == DSD_BOOTSTRAP_CONTINUE);
+    if (b.opts != NULL) {
+        dsd_app_frontend_runtime_start(b.opts, b.state);
+        dsd_app_recording_view view;
+        DSD_MEMSET(&view, 0, sizeof view);
+        check("journal: B's status is published", dsd_app_recording_view_get(&view) == 1);
+        check("journal: B's first status names no journal", view.journal_state == DSD_APP_RECORDING_JOURNAL_NONE);
+        uint32_t failures = 0U;
+        for (int kind = 0; kind < DSD_WAV_RECORDING_ERROR_KINDS; kind++) {
+            failures += view.failures[kind];
+        }
+        check("journal: B's first status has no failure", failures == 0U);
+        dsd_app_frontend_runtime_stop();
+    }
+    session_free(&b);
+    remove_folder("calls");
+    (void)remove("in.wav");
+    (void)remove("blocker");
+    check("journal: nothing else left in the folder", dsd_test_temp_cwd_leave(&cwd) == 0);
+}
+
+static const char k_host_capture[] = "the host's own capture\n";
+
+/* A -c request whose configure failed or exited, or whose run failed, or whose host ended its own session with
+   dsd_engine_cleanup(), is not opened by a later run on the same objects that does not ask for one. */
+static void
+test_capture_request_ends_with_its_session(void) {
+    dsd_test_temp_cwd cwd;
+    if (dsd_test_temp_cwd_enter(&cwd, "dsdneo_output_activation_capture") != 0) {
+        check("temp working directory", 0);
+        return;
+    }
+    check("fixtures", write_silent_wav("in.wav", 480U) == 0);
+    static const char* const plain[] = {"-i", "in.wav", "-o", "null", NULL};
+    static const char* const refused[] = {"-i", "in.wav", "-o", "null", "-c", "cap.bin", "-H", "xyz", NULL};
+    static const char* const one_shot[] = {"-i", "in.wav", "-o", "null", "-c", "cap.bin", "-h", NULL};
+    const char* const* unrun[] = {refused, one_shot};
+    for (size_t i = 0; i < 2; i++) {
+        const char* name = i == 0 ? "a refused configure" : "a one-shot configure";
+        char label[160];
+        session s = session_new();
+        if (s.opts == NULL) {
+            check("alloc", 0);
+            break;
+        }
+        DSD_SNPRINTF(label, sizeof label, "%s: does not continue", name);
+        check(label, bootstrap(&s, unrun[i]) != DSD_BOOTSTRAP_CONTINUE);
+        DSD_SNPRINTF(label, sizeof label, "%s: leaves no capture request", name);
+        check(label, s.opts->symbol_out_open_at_start == 0);
+        DSD_SNPRINTF(label, sizeof label, "%s: then a configure without -c", name);
+        check(label, bootstrap(&s, plain) == DSD_BOOTSTRAP_CONTINUE);
+        DSD_SNPRINTF(label, sizeof label, "%s: then its run", name);
+        check(label, dsd_engine_run_with_lifecycle(s.opts, s.state, NULL) == 0);
+        DSD_SNPRINTF(label, sizeof label, "%s: no capture was made", name);
+        check(label, !path_exists("cap.bin"));
+        session_free(&s);
+        (void)remove("cap.bin");
+    }
+
+    /* A run that failed (its input is missing), then the same options run again on a good input. */
+    session s = session_new();
+    static const char* const failing[] = {"-i", "missing.wav", "-o", "null", "-c", "cap.bin", NULL};
+    check("failed run: configures", s.opts != NULL && bootstrap(&s, failing) == DSD_BOOTSTRAP_CONTINUE);
+    if (s.opts != NULL) {
+        check("failed run: fails", dsd_engine_run_with_lifecycle(s.opts, s.state, NULL) != 0);
+        check("failed run: made no capture", !path_exists("cap.bin"));
+        check("failed run: leaves no capture request", s.opts->symbol_out_open_at_start == 0);
+        DSD_SNPRINTF(s.opts->audio_in_dev, sizeof s.opts->audio_in_dev, "%s", "in.wav");
+        check("failed run: the next run on the options", dsd_engine_run_with_lifecycle(s.opts, s.state, NULL) == 0);
+        check("failed run: the next run made no capture", !path_exists("cap.bin"));
+    }
+    session_free(&s);
+    (void)remove("cap.bin");
+
+    /* A host that runs its own session and ends it with dsd_engine_cleanup(): the request goes with that session, so a
+       later run on the same options leaves the file as the host left it. */
+    s = session_new();
+    static const char* const hosted[] = {"-i", "in.wav", "-o", "null", "-c", "cap.bin", NULL};
+    check("host cleanup: configures", s.opts != NULL && bootstrap(&s, hosted) == DSD_BOOTSTRAP_CONTINUE);
+    if (s.opts != NULL) {
+        check("host cleanup: the request is pending", s.opts->symbol_out_open_at_start == 1);
+        dsd_engine_cleanup(s.opts, s.state);
+        check("host cleanup: drops the request", s.opts->symbol_out_open_at_start == 0);
+        check("host cleanup: fixture", write_text("cap.bin", k_host_capture) == 0);
+        check("host cleanup: a later run", dsd_engine_run_with_lifecycle(s.opts, s.state, NULL) == 0);
+        check("host cleanup: the later run left the file as it was", holds_text("cap.bin", k_host_capture));
+    }
+    session_free(&s);
+    (void)remove("cap.bin");
+    (void)remove("in.wav");
+    check("capture: nothing else left in the folder", dsd_test_temp_cwd_leave(&cwd) == 0);
+}
+
+#ifdef DSD_NEO_TEST_SOCKET_INIT_WRAP
+/* The socket layer does not start: the run ends before it stages anything, so a frame-log write after it goes
+   straight to the file, and the next session runs and logs as usual. */
+static void
+test_socket_failure_leaves_logging_direct(void) {
+    dsd_test_temp_cwd cwd;
+    if (dsd_test_temp_cwd_enter(&cwd, "dsdneo_output_activation_socket") != 0) {
+        check("temp working directory", 0);
+        return;
+    }
+    check("fixtures", write_silent_wav("in.wav", 480U) == 0);
+    session s = session_new();
+    static const char* const args[] = {"-i", "in.wav", "-o", "null", "--frame-log", "frame.log", NULL};
+    check("socket failure: configure", s.opts != NULL && bootstrap(&s, args) == DSD_BOOTSTRAP_CONTINUE);
+    if (s.opts != NULL) {
+        g_fail_socket_init = 1;
+        check("socket failure: the run fails", dsd_engine_run_with_lifecycle(s.opts, s.state, NULL) != 0);
+        dsd_frame_logf(s.opts, "a direct record");
+        dsd_frame_log_close(s.opts);
+        char text[4096];
+        check("socket failure: a later write reaches the file at once",
+              strstr(read_text("frame.log", text, sizeof text), "a direct record") != NULL);
+        check("socket failure: the next session runs", dsd_engine_run_with_lifecycle(s.opts, s.state, NULL) == 0);
+        check("socket failure: the next session logs its start",
+              strstr(read_text("frame.log", text, sizeof text), "DSD-neo frame logging initialized") != NULL);
+    }
+    session_free(&s);
+    (void)remove("frame.log");
+    (void)remove("in.wav");
+    check("socket failure: nothing else left in the folder", dsd_test_temp_cwd_leave(&cwd) == 0);
+}
+#endif
+
+int
+main(void) {
+    test_start_hook_records_wait_for_the_outputs();
+    test_stale_retry_bits_open_no_slot();
+    test_journal_failure_stays_with_its_session();
+    test_capture_request_ends_with_its_session();
+#ifdef DSD_NEO_TEST_SOCKET_INIT_WRAP
+    test_socket_failure_leaves_logging_direct();
+#endif
+    if (g_failures != 0) {
+        DSD_FPRINTF(stderr, "%d output activation check(s) failed\n", g_failures);
+        return 1;
+    }
+    DSD_FPRINTF(stderr, "ENGINE_OUTPUT_ACTIVATION: OK\n");
+    return 0;
+}

@@ -11195,8 +11195,8 @@ if(DSD_HAS_RADIO AND NOT APPLE AND (CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang"))
     )
 endif()
 
-# A configured session that never runs (the Android host's discard, a failed configure) closes the output files the
-# bootstrap opened (#782 gate r2 H3).
+# A configured session that never runs (the Android host's discard, a failed configure) opens no output, and its release
+# closes any stream the options hold (#782 gate r2 H3, issue #1023).
 add_executable(
     dsd-neo_test_engine_release_outputs
     engine/test_engine_release_outputs.c
@@ -11276,7 +11276,7 @@ endif()
 add_executable(dsd-neo_test_engine_run_setup engine/test_engine_run_setup.c)
 target_include_directories(
     dsd-neo_test_engine_run_setup
-    PRIVATE ${PROJECT_SOURCE_DIR}/include
+    PRIVATE ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/src/engine
 )
 if(NOT APPLE AND (CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang"))
     target_compile_definitions(
@@ -11446,7 +11446,7 @@ if(DSD_HAS_RADIO)
     )
     target_include_directories(
         dsd-neo_test_engine_replay_decode_clock
-        PRIVATE ${PROJECT_SOURCE_DIR}/include
+        PRIVATE ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/src/engine
     )
     target_compile_definitions(
         dsd-neo_test_engine_replay_decode_clock
@@ -11920,6 +11920,46 @@ target_link_libraries(
 add_test(
     NAME ENGINE_BANDPLAN_EXPORT_GATE
     COMMAND dsd-neo_test_engine_bandplan_export_gate
+)
+
+# Issue #1023: a session's outputs open only when its run starts, after a start hook that neither failed nor asked the
+# run to stop; what a stopped or failed start leaves untouched, and what is not carried into the next session.
+add_executable(
+    dsd-neo_test_engine_output_activation
+    engine/test_engine_output_activation.c
+)
+target_include_directories(
+    dsd-neo_test_engine_output_activation
+    PRIVATE
+        ${PROJECT_SOURCE_DIR}/include
+        ${PROJECT_SOURCE_DIR}/src/engine
+        ${PROJECT_SOURCE_DIR}/src/core/file
+)
+if(NOT APPLE AND (CMAKE_C_COMPILER_ID MATCHES "GNU|Clang"))
+    target_compile_definitions(
+        dsd-neo_test_engine_output_activation
+        PRIVATE DSD_NEO_TEST_SOCKET_INIT_WRAP=1
+    )
+    target_link_libraries(
+        dsd-neo_test_engine_output_activation
+        PRIVATE
+            "-Wl,--start-group"
+            dsd-neo_engine
+            dsd-neo_app_control
+            "-Wl,--end-group"
+            "-Wl,--wrap=dsd_socket_init"
+            ${LIBS}
+            dsd-neo_test_support
+    )
+else()
+    target_link_libraries(
+        dsd-neo_test_engine_output_activation
+        PRIVATE dsd-neo_engine dsd-neo_app_control ${LIBS} dsd-neo_test_support
+    )
+endif()
+add_test(
+    NAME ENGINE_OUTPUT_ACTIVATION
+    COMMAND dsd-neo_test_engine_output_activation
 )
 
 # A symbol capture input whose DSDNSYM2 header the reader cannot use refuses the run's start, before the start hook

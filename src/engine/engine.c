@@ -31,6 +31,7 @@
 #include <dsd-neo/core/received_identity.h>
 #include <dsd-neo/core/safe_api.h>
 #include <dsd-neo/core/source_alias.h>
+#include <dsd-neo/core/staged_text.h>
 #include <dsd-neo/core/state.h>
 #include <dsd-neo/core/state_ext.h>
 #include <dsd-neo/core/state_fwd.h>
@@ -130,6 +131,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <time.h>
 #include "engine_hooks_install.h"
 #include "engine_test_support.h"
@@ -605,37 +607,89 @@ per_call_recording_opens_at_start(const dsd_opts* opts) {
     return opts->dmr_stereo_wav == 1 && opts->wav_out_f == NULL && opts->wav_out_fR == NULL;
 }
 
-/* The per-call folder (-7) is created when decoding starts. Ahead of the journal's open: a journal named inside a new
-   folder (`-P -7 ./calls --wav-journal ./calls/recordings.jsonl`) opens with the folder there (issue #708). */
-static void
-create_per_call_folder_if_needed(const dsd_opts* opts) {
-    if (!opts || !per_call_recording_opens_at_start(opts)) {
-        return;
+/* One folder the run's start creates (engine_create_output_folders()). */
+typedef struct {
+    const char* path;
+    const char* purpose; /* "to save ..." in its notice and failure */
+    int pending;         /* not created yet, nor found as a folder */
+    int failed;          /* the name exists and is no folder */
+    uint8_t* ready;      /* set to 1 once the folder is there; may be NULL */
+} engine_output_folder;
+
+/* One pass over the requests: each that is now a folder (found or created) is done. Returns how many it created. */
+static int
+engine_output_folders_pass(engine_output_folder* folders, int count) {
+    int created = 0;
+    for (int i = 0; i < count; i++) {
+        engine_output_folder* f = &folders[i];
+        if (!f->pending) {
+            continue;
+        }
+        dsd_stat_t st;
+        if (dsd_stat_path(f->path, &st) == 0) {
+            f->pending = 0;
+            f->failed = S_ISDIR(st.st_mode) ? 0 : 1;
+        } else if (dsd_mkdir(f->path, 0700) == 0) {
+            LOG_INFO("NOTICE: Creating directory %s %s\n", f->path, f->purpose);
+            f->pending = 0;
+            created++;
+        }
+        if (!f->pending && !f->failed && f->ready != NULL) {
+            *f->ready = 1;
+        }
     }
-    dsd_stat_t st;
-    char wav_file_directory[1024];
-    DSD_SNPRINTF(wav_file_directory, sizeof wav_file_directory, "%s", opts->wav_out_dir);
-    wav_file_directory[sizeof wav_file_directory - 1] = '\0';
-    if (dsd_stat_path(wav_file_directory, &st) == -1) {
-        LOG_INFO("NOTICE: Creating directory %s to save decoded wav files\n", wav_file_directory);
-        dsd_mkdir(wav_file_directory, 0700);
+    return created;
+}
+
+/* The folders the session's outputs go in, created when the run starts (issue #1023): the MBE folder (-d), ./DSP for
+   -Q, and the per-call folder (-7) when per-call recording opens at start, ahead of the journal's open (a journal
+   named inside a new folder, issue #708). Only the final requests: a repeated -d or -Q keeps its last value. One may be
+   the parent of another, in either order and in any spelling (`-d "$PWD/rec" -P -7 rec/calls`): a request whose
+   parent is missing is tried again while a pass creates something, so no path needs comparing. A request that is still
+   missing after the last pass, or names something that is no folder, is reported once; its outputs then fail as they
+   open, and decoding goes on. */
+static void
+engine_create_output_folders(dsd_opts* opts) {
+    engine_output_folder folders[3];
+    int count = 0;
+    opts->mbe_out_dir_ready = 0;
+    if (opts->mbe_out_dir[0] != '\0') {
+        folders[count++] =
+            (engine_output_folder){opts->mbe_out_dir, "to save mbe+ processed files", 1, 0, &opts->mbe_out_dir_ready};
+    }
+    if (opts->use_dsp_output == 1) {
+        folders[count++] =
+            (engine_output_folder){"./DSP", "to save DSP Structured or M17 Binary Stream files", 1, 0, NULL};
+    }
+    if (per_call_recording_opens_at_start(opts) && opts->wav_out_dir[0] != '\0') {
+        folders[count++] = (engine_output_folder){opts->wav_out_dir, "to save decoded wav files", 1, 0, NULL};
+    }
+    for (int pass = 0; pass < count; pass++) {
+        if (engine_output_folders_pass(folders, count) == 0) {
+            break;
+        }
+    }
+    for (int i = 0; i < count; i++) {
+        if (folders[i].failed) {
+            LOG_ERROR("Error - %s is not a directory; nothing is saved there\n", folders[i].path);
+        } else if (folders[i].pending) {
+            LOG_ERROR("Error - could not create directory %s %s\n", folders[i].path, folders[i].purpose);
+        }
     }
 }
 
+/* The run's recordings, opened when it starts: the per-call slot files (-P), or the static WAV (-w, the config's
+   static_wav), and the raw WAV (-6, the config's raw_wav). Each opener reports its own failure; the notice follows only
+   a file that opened. */
 static void
 open_recording_outputs_if_needed(dsd_opts* opts, dsd_state* state) {
     if (!opts || !state) {
         return;
     }
 
-    // Per-call WAV (-P) and static WAV (-w) are mutually exclusive.
-    if (opts->dmr_stereo_wav == 1) {
-        opts->static_wav_file = 0;
-    }
-
     /* -P opens nothing while it is parsed: the per-call files open here, in the folder the whole command line and
        config name, after the decode clock has moved onto a replay's capture (issue #708). The folder is there by now
-       (create_per_call_folder_if_needed()). */
+       (engine_create_output_folders()). */
     if (per_call_recording_opens_at_start(opts)) {
         opts->wav_out_f = open_wav_file(opts->wav_out_dir, opts->wav_out_file, sizeof opts->wav_out_file, 8000, 0);
         opts->wav_out_fR = open_wav_file(opts->wav_out_dir, opts->wav_out_fileR, sizeof opts->wav_out_fileR, 8000, 0);
@@ -645,11 +699,39 @@ open_recording_outputs_if_needed(dsd_opts* opts, dsd_state* state) {
         opts->wav_out_reopen = (opts->wav_out_f == NULL ? 1 : 0) | (opts->wav_out_fR == NULL ? 2 : 0);
     } else if (opts->static_wav_file == 1 && opts->wav_out_f == NULL && opts->wav_out_file[0] != '\0') {
         openWavOutFileLR(opts, state);
+        if (opts->wav_out_f != NULL) {
+            LOG_INFO("NOTICE: Static WAV output: %s\n", opts->wav_out_file);
+        }
     }
 
     if (opts->wav_out_file_raw[0] != '\0' && opts->wav_out_raw == NULL) {
         openWavOutFileRaw(opts, state);
+        if (opts->wav_out_raw != NULL) {
+            LOG_INFO("NOTICE: Raw audio WAV output: %s\n", opts->wav_out_file_raw);
+        }
     }
+}
+
+/* The symbol capture -c asked for, opened once when the run starts; the opener reports a failure. */
+static void
+open_requested_symbol_capture(dsd_opts* opts, dsd_state* state) {
+    if (!opts->symbol_out_open_at_start) {
+        return;
+    }
+    opts->symbol_out_open_at_start = 0;
+    if (opts->symbol_out_file[0] != '\0' && openSymbolOutFile(opts, state) == 0) {
+        LOG_INFO("NOTICE: Saving symbol capture to %s\n", opts->symbol_out_file);
+    }
+}
+
+/* A run's own output state, dropped when the run ends or a session is given up (issue #1023): the -c request, the
+   per-call slots' retry bits and the MBE folder's mark. A retry bit alone opens a slot at a call's end (dsd_events.c),
+   so one left from an earlier run would create a file in a run that never started. */
+static void
+engine_forget_output_requests(dsd_opts* opts) {
+    opts->symbol_out_open_at_start = 0;
+    opts->wav_out_reopen = 0;
+    opts->mbe_out_dir_ready = 0;
 }
 
 static int
@@ -5377,13 +5459,60 @@ dsd_engine_test_live_scanner_run(dsd_opts* opts, dsd_state* state, int max_passe
 typedef struct {
     int decoding;
     int hook_started;
+    /* Whether the run's outputs are open (engine_activate_outputs()): apart from the two above, since a start hook that
+       succeeded can still have asked the run to stop. */
+    int outputs_active;
 } dsd_engine_run_started;
 
+static dsd_engine_test_outputs_observer s_outputs_observer;
+static void* s_outputs_observer_context;
+static unsigned s_outputs_activations;
+
+void
+dsd_engine_test_set_outputs_observer(dsd_engine_test_outputs_observer fn, void* context) {
+    s_outputs_observer = fn;
+    s_outputs_observer_context = context;
+}
+
+unsigned
+dsd_engine_test_outputs_activations(void) {
+    return s_outputs_activations;
+}
+
+/* Every output the session names, opened and created once the run has passed every start step (issue #1023): the
+ * folders, the recording journal, the recordings, the symbol capture, then the text logs the set-up staged
+ * (staged_text.h), written in order, and one publish so the frontends show what opened. Never while the exit flag is
+ * set: a start that a stop overtook, or that a start hook refused, touches no output. Decoder thread, once a run. */
+static void
+engine_activate_outputs(dsd_opts* opts, dsd_state* state, dsd_engine_run_started* lifecycle_started) {
+    if (lifecycle_started->outputs_active || dsd_exitflag_load()) {
+        return;
+    }
+    lifecycle_started->outputs_active = 1;
+    engine_create_output_folders(opts);
+    (void)dsd_wav_journal_open(opts->wav_journal_file);
+    open_recording_outputs_if_needed(opts, state);
+    open_requested_symbol_capture(opts, state);
+    dsd_staged_text_activate(opts);
+    dsd_telemetry_publish_both_and_redraw(opts, state);
+    s_outputs_activations++;
+    if (s_outputs_observer != NULL) {
+        s_outputs_observer(opts, state, s_outputs_observer_context);
+    }
+}
+
+/* Whether the lifecycle start also opens the run's outputs, or the mode does so itself at a later point. */
+typedef enum {
+    ENGINE_START_ACTIVATES_OUTPUTS = 0,
+    ENGINE_START_DEFERS_OUTPUTS = 1,
+} engine_start_outputs;
+
 /* The run starts decoding: the frontends' start hook first, when there is one. A failed start leaves the run unstarted:
- * no lifecycle publish and no stop hook. */
+ * no lifecycle publish and no stop hook. A start that succeeded opens the run's outputs here, unless @p outputs defers
+ * them to the mode. */
 static int
 dsd_engine_lifecycle_start_if_needed(dsd_opts* opts, dsd_state* state, const dsd_engine_lifecycle_hooks* hooks,
-                                     dsd_engine_run_started* lifecycle_started) {
+                                     dsd_engine_run_started* lifecycle_started, engine_start_outputs outputs) {
     if (!lifecycle_started || lifecycle_started->decoding) {
         return 0;
     }
@@ -5394,6 +5523,9 @@ dsd_engine_lifecycle_start_if_needed(dsd_opts* opts, dsd_state* state, const dsd
         lifecycle_started->hook_started = 1;
     }
     lifecycle_started->decoding = 1;
+    if (outputs == ENGINE_START_ACTIVATES_OUTPUTS) {
+        engine_activate_outputs(opts, state, lifecycle_started);
+    }
     return 0;
 }
 
@@ -5428,7 +5560,8 @@ liveScanner(dsd_opts* opts, dsd_state* state, const dsd_engine_lifecycle_hooks* 
         dsd_frame_logf(opts, "DSD-neo frame logging initialized");
     }
 
-    if (dsd_engine_lifecycle_start_if_needed(opts, state, hooks, lifecycle_started) != 0) {
+    if (dsd_engine_lifecycle_start_if_needed(opts, state, hooks, lifecycle_started, ENGINE_START_ACTIVATES_OUTPUTS)
+        != 0) {
         return -1;
     }
     p25_sm_watchdog_start(opts, state);
@@ -5569,6 +5702,7 @@ dsd_engine_release_outputs(dsd_opts* opts, dsd_state* state) {
     if (!opts || !state) {
         return;
     }
+    engine_forget_output_requests(opts);
     dsd_engine_cleanup_close_wavs(opts, state);
     /* As in dsd_engine_cleanup(): no visit tag outlives the last recording close (issue #809). */
     dsd_signal_search_visit_clear();
@@ -5667,6 +5801,11 @@ engine_cleanup(dsd_opts* opts, dsd_state* state, int run_processed) {
 void
 dsd_engine_cleanup(dsd_opts* opts, dsd_state* state) {
     engine_cleanup(opts, state, 1);
+    /* A host that runs its own session ends it here: its requests go with it, as a run's do (engine_run_session()),
+       so a -c it asked for is not opened, and its file truncated, by a later run on the same options. */
+    if (opts) {
+        engine_forget_output_requests(opts);
+    }
 }
 
 static void
@@ -5743,15 +5882,17 @@ dsd_engine_run_common_setup(dsd_opts* opts, dsd_state* state, int* early_exit) {
     if (import_trunking_csvs_if_needed(opts, state) != 0) {
         return -1;
     }
-    /* A run's recording failures are its own: the status a frontend shows starts clean (issue #708). The journal
-       opens before the run's first recording does, and a journal that does not open leaves decoding and recording
-       running, reported by the recording view. */
+    /* A run's recording failures are its own: the status a frontend shows starts clean (issue #708), the journal's
+       included, with nothing opened. The journal opens when the run starts, before its first recording does, and a
+       journal that does not open leaves decoding and recording running, reported by the recording view. */
     dsd_wav_recording_session_reset();
+    dsd_wav_journal_session_reset();
     /* So are its once-a-run rdio warnings, a second Android session's included. */
     dsd_rdio_session_reset();
-    create_per_call_folder_if_needed(opts);
-    (void)dsd_wav_journal_open(opts->wav_journal_file);
-    open_recording_outputs_if_needed(opts, state);
+    // Per-call WAV (-P) and static WAV (-w) are mutually exclusive.
+    if (opts->dmr_stereo_wav == 1) {
+        opts->static_wav_file = 0;
+    }
 
     {
         int filter_rate = analog_filter_rate_hz(opts, state);
@@ -5819,7 +5960,8 @@ dsd_engine_run_mode_m17_str(dsd_opts* opts, dsd_state* state, const dsd_engine_l
     if (dsd_engine_run_open_audio_output_if_needed(opts, state) != 0) {
         return -1;
     }
-    if (dsd_engine_lifecycle_start_if_needed(opts, state, hooks, lifecycle_started) != 0) {
+    if (dsd_engine_lifecycle_start_if_needed(opts, state, hooks, lifecycle_started, ENGINE_START_ACTIVATES_OUTPUTS)
+        != 0) {
         return -1;
     }
     /* A Stop during the start sends nothing: no dead air, no CONN. */
@@ -5837,7 +5979,8 @@ dsd_engine_run_mode_m17_brt(dsd_opts* opts, dsd_state* state, const dsd_engine_l
     if (dsd_engine_run_open_audio_output_if_needed(opts, state) != 0) {
         return -1;
     }
-    if (dsd_engine_lifecycle_start_if_needed(opts, state, hooks, lifecycle_started) != 0) {
+    if (dsd_engine_lifecycle_start_if_needed(opts, state, hooks, lifecycle_started, ENGINE_START_ACTIVATES_OUTPUTS)
+        != 0) {
         return -1;
     }
     /* A Stop during the start sends nothing: no dead air, no preamble. */
@@ -5862,7 +6005,8 @@ dsd_engine_run_mode_m17_pkt(dsd_opts* opts, dsd_state* state, const dsd_engine_l
     if (dsd_engine_run_open_audio_output_if_needed(opts, state) != 0) {
         return -1;
     }
-    if (dsd_engine_lifecycle_start_if_needed(opts, state, hooks, lifecycle_started) != 0) {
+    if (dsd_engine_lifecycle_start_if_needed(opts, state, hooks, lifecycle_started, ENGINE_START_ACTIVATES_OUTPUTS)
+        != 0) {
         return -1;
     }
     /* A Stop during the start sends nothing: no dead air, no packet. */
@@ -5884,7 +6028,8 @@ dsd_engine_run_mode_m17_decoder_ip(dsd_opts* opts, dsd_state* state, const dsd_e
     if (dsd_engine_run_open_audio_output_if_needed(opts, state) != 0) {
         return -1;
     }
-    if (dsd_engine_lifecycle_start_if_needed(opts, state, hooks, lifecycle_started) != 0) {
+    if (dsd_engine_lifecycle_start_if_needed(opts, state, hooks, lifecycle_started, ENGINE_START_ACTIVATES_OUTPUTS)
+        != 0) {
         return -1;
     }
     if (dsd_exitflag_load()) {
@@ -5899,7 +6044,9 @@ static int
 dsd_engine_run_dispatch_frameless_mode(dsd_opts* opts, dsd_state* state, const dsd_engine_lifecycle_hooks* hooks,
                                        dsd_engine_run_started* lifecycle_started) {
     if (opts->playfiles == 1) {
-        if (dsd_engine_lifecycle_start_if_needed(opts, state, hooks, lifecycle_started) != 0) {
+        /* Playback's outputs open with the lifecycle start too, before the first file is read. */
+        if (dsd_engine_lifecycle_start_if_needed(opts, state, hooks, lifecycle_started, ENGINE_START_ACTIVATES_OUTPUTS)
+            != 0) {
             return -1;
         }
         /* A failed file fails the run (issue #1037 part 2); the autosave still follows the processed input. */
@@ -6035,20 +6182,32 @@ engine_run_session_reset(dsd_state* state) {
     CNXDNConvolution_init();
 }
 
+/* The run's outputs before it starts (issue #1023). From here to the run's start, the text logs' records wait in one
+   queue (staged_text.h): a run that never starts writes none of them, and one that starts writes them in order, with
+   their own stamps. Nothing of an earlier run carries into this one: no retry bit opens a slot before the start, and no
+   folder reads as created. The -c request is this session's own (the bootstrap clears an earlier one). */
+static void
+engine_run_session_enter_outputs(dsd_opts* opts) {
+    dsd_staged_text_begin();
+    opts->wav_out_reopen = 0;
+    opts->mbe_out_dir_ready = 0;
+}
+
 static int
 engine_run_session(dsd_opts* opts, dsd_state* state, const dsd_engine_lifecycle_hooks* hooks) {
     engine_run_session_reset(state);
 
     if (dsd_socket_init() != 0) {
         DSD_DIAG_FPRINTF(stderr, "Failed to initialize socket subsystem\n");
-        /* The run never starts, so dsd_engine_cleanup() never closes what the configure opened. */
+        /* The run never starts: no output of it opens, and anything a host attached by hand is closed. */
         dsd_engine_release_outputs(opts, state);
         return 1;
     }
+    engine_run_session_enter_outputs(opts);
 
     int rc = 0;
     int early_exit = 0;
-    dsd_engine_run_started lifecycle_started = {0, 0};
+    dsd_engine_run_started lifecycle_started = {0, 0, 0};
     /* The reset raises the flag again for a stop the host latched before it (issue #1023), ordered against the host's
        stop (shutdown.h), so no setup (a radio receiver's start wait) outlives that stop. */
     (void)dsd_exitflag_reset_for_run();
@@ -6123,6 +6282,9 @@ ENGINE_OUT:
     dsd_frame_sync_off_thread_tunes_reset(NULL);
     /* The stream has stopped: the next session's decode time is the system's again. */
     dsd_engine_decode_clock_leave_replay(opts, state);
+    /* A run that never started drops what its set-up and cleanup logged; a started one wrote it already. */
+    dsd_staged_text_discard();
+    engine_forget_output_requests(opts);
     dsd_engine_set_decoder_thread(0);
     if (engine_input_failure_fails_run(opts)) {
         rc = 1;

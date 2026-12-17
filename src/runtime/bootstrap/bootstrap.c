@@ -10,6 +10,8 @@
 #include <dsd-neo/core/safe_api.h>
 #include <dsd-neo/core/state.h>
 #include <dsd-neo/core/state_fwd.h>
+#include <dsd-neo/core/wav_journal.h>
+#include <dsd-neo/core/wav_recording.h>
 #include <dsd-neo/dsp/real_if.h>
 #include <dsd-neo/io/iq_net_spec.h>
 #include <dsd-neo/platform/audio.h>
@@ -1202,6 +1204,19 @@ bootstrap_reset_session(dsd_state* state) {
     dsd_user_config_forget_retained_input(state);
 }
 
+/* A new session's outputs (issue #1023): the options only ask for them, and the run opens them when it starts. An
+   earlier session's capture request (-c) and per-call retry bits on reused options are not this one's, and the
+   recording status a frontend publishes before the run (Android publishes right after the configure) starts clean, the
+   journal's included. Nothing is opened or closed here. */
+static void
+bootstrap_reset_output_requests(dsd_opts* opts) {
+    opts->symbol_out_open_at_start = 0;
+    opts->wav_out_reopen = 0;
+    opts->mbe_out_dir_ready = 0;
+    dsd_wav_recording_session_reset();
+    dsd_wav_journal_session_reset();
+}
+
 /* A lone .ini argument (bootstrap_apply_positional_ini_shortcut()) as the `--config PATH` it stands for, into
    @p out (4 elements, NULL-terminated): it is checked as that option's value is, never as an operand. */
 static void
@@ -1347,16 +1362,25 @@ static int bootstrap_run(int argc, char** argv, dsd_opts* opts, dsd_state* state
 
 /* The Hytera OTA key is the session's own (dsd_key_set_dmr_ota()): cleared when a bootstrap starts, so a session never
    inherits the last one's, and again on every return that starts no session (an error or a one-shot exit), so none
-   is left behind in a state no decoder runs. */
+   is left behind in a state no decoder runs. The capture request (-c) likewise: a later run on these options must not
+   open a capture this session asked for and never ran (issue #1023). */
 int
 dsd_runtime_bootstrap(int argc, char** argv, dsd_opts* opts, dsd_state* state, int* out_argc_effective,
                       int* out_exit_rc) {
     if (state != NULL) {
         dsd_key_set_dmr_ota(state, NULL);
     }
+    if (opts != NULL) {
+        bootstrap_reset_output_requests(opts);
+    }
     const int rc = bootstrap_run(argc, argv, opts, state, out_argc_effective, out_exit_rc);
-    if (rc != DSD_BOOTSTRAP_CONTINUE && state != NULL) {
-        dsd_key_set_dmr_ota(state, NULL);
+    if (rc != DSD_BOOTSTRAP_CONTINUE) {
+        if (state != NULL) {
+            dsd_key_set_dmr_ota(state, NULL);
+        }
+        if (opts != NULL) {
+            opts->symbol_out_open_at_start = 0;
+        }
     }
     return rc;
 }

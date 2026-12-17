@@ -159,6 +159,8 @@ init_opts_output_defaults(dsd_opts* opts) {
     /* symbol_out_file_creation_time, on the list the engine's replay rebase shares. */
     dsd_state_rebase_decode_timestamps(opts, NULL);
     opts->symbol_out_file_is_auto = 0;
+    opts->symbol_out_open_at_start = 0;
+    opts->mbe_out_dir_ready = 0;
     opts->mbe_out = 0;
     opts->mbe_outR = 0; //second slot on a TDMA system
     opts->wav_out_f = NULL;

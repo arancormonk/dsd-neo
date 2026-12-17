@@ -1017,7 +1017,8 @@ ui_render_file_output_status(const dsd_opts* opts) {
     }
 
     const int dmr_mono_override_active = opts->frame_dmr == 1 && opts->dmr_mono == 1;
-    if (opts->mbe_out_dir[0] != 0 && (opts->dmr_stereo == 0 || dmr_mono_override_active)) {
+    /* Named once the run's start created or found the folder, not from the request alone (issue #1023). */
+    if (opts->mbe_out_dir_ready && opts->mbe_out_dir[0] != 0 && (opts->dmr_stereo == 0 || dmr_mono_override_active)) {
         printw("| Writing MBE data files to directory %s\n", opts->mbe_out_dir);
     }
 
@@ -1030,7 +1031,7 @@ ui_render_file_output_status(const dsd_opts* opts) {
         printw("| Symbol Bin Output: %s\n", opts->symbol_out_file);
     }
 
-    if (opts->dmr_stereo_wav == 0 && opts->wav_out_file[0] != 0) {
+    if (opts->dmr_stereo_wav == 0 && opts->wav_out_f != NULL) { // only while the file is open (issue #1023)
         printw("| Decoded WAV Output: %s\n", opts->wav_out_file);
     }
 

@@ -52,7 +52,7 @@ SessionObjects::create() {
 void
 SessionObjects::destroy() {
     if (opts_ != nullptr && state_ != nullptr) {
-        /* A session configured and never run still holds the output files its bootstrap opened (#782). */
+        /* A session configured and never run opened no output (issue #1023); its requests go with it (#782). */
         dsd_engine_release_outputs(opts_, state_);
     }
     if (state_ != nullptr) {

@@ -854,6 +854,9 @@ mbe_out_create(dsd_opts* opts, dsd_state* state, const mbe_out_slot* s, int owne
     *s->format = (int)format;
     *s->retry_at = 0.0;
     *s->fail_logged = 0;
+    /* The folder is there now, whatever the start found (issue #1023: one created after the start failed it): the
+       frontends show the capture from the next publish. */
+    opts->mbe_out_dir_ready = 1;
     return 1;
 }
 
