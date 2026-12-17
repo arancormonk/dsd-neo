@@ -3308,7 +3308,7 @@ test_cleanup_matches_linked_spellings() {
                                                     && QFile::link(importsDirPath(), alias)
                                                     && QFileInfo::exists(linkedKeys));
         expect("B and a saved system name A's revisions through the alias",
-               write_file(b, "channel,frequency,mode,options\n1,851012500,p25,-K " + linkedKeys.toUtf8() + "\n")
+               write_file(b, "channel,frequency,mode,options\n1,851012500,p25,-K \"" + linkedKeys.toUtf8() + "\"\n")
                    && QDir().mkpath(orphan) && write_file(orphan + "/0.csv", "x\n") && QDir().mkpath(named)
                    && write_file(named + "/0.csv", "id,value\n1,1\n")
                    && dsd_qt::json_store_save_array("saved_systems.json",
