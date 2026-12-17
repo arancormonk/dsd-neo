@@ -897,7 +897,9 @@ int dsd_user_imports_dir_create(void);
  * @param path Path to the INI file.
  * @param cfg [out] Destination user config.
  * @return 0 on success; DSD_USER_CONFIG_READ_ERROR on a read error; DSD_USER_CONFIG_DEVICE_NAME_REFUSED on a refused
- *         device name; DSD_USER_CONFIG_NOT_FOUND when the file itself is not there; other non-zero on other errors.
+ *         device name; DSD_USER_CONFIG_NOT_FOUND when the file itself is not there; DSD_USER_CONFIG_OPEN_FAILED when
+ *         it is there but does not open; DSD_USER_CONFIG_VERSION_UNSUPPORTED for a `version` other than 1; other
+ *         non-zero on other errors. An include that does not open, or has another version, is skipped whole.
  */
 int dsd_user_config_load(const char* path, dsdneoUserConfig* cfg);
 
@@ -919,6 +921,19 @@ int dsd_user_config_load(const char* path, dsdneoUserConfig* cfg);
     the path as the loader expands it, once, failed with ENOENT or ENOTDIR; never one it may not open). A file that is there but does not load gives
     another result, so a start can tell a first run's missing config from one it must leave as it is. */
 #define DSD_USER_CONFIG_NOT_FOUND           (-6)
+
+/** dsd_user_config_load() / dsd_user_config_load_profile() result (issue #1043): the config file is there but did not
+    open (a folder, a file that is not regular, no permission), or was gone at a later open of the same load. The
+    loader logs it once with the path and why. */
+#define DSD_USER_CONFIG_OPEN_FAILED         (-7)
+
+/** dsd_user_config_load() / dsd_user_config_load_profile() result (issue #1043): the config file has a top-level
+    `version` other than 1, which this build does not read. Logged once with the path. */
+#define DSD_USER_CONFIG_VERSION_UNSUPPORTED (-2)
+
+/** dsd_user_config_load_profile() result (issue #1043): the file was read to its end and holds no section of the
+    profile asked for. Only ever after a full read, never for a file that did not open or read. */
+#define DSD_USER_CONFIG_PROFILE_NOT_FOUND   (-8)
 
 /**
  * @brief Atomically write cfg to the given path (for interactive save).
@@ -1457,7 +1472,8 @@ int dsd_config_path_names_variable(const char* input, const char* prefix);
  * @param path Path to INI file.
  * @param profile_name Profile name (NULL for base config only).
  * @param cfg [out] Destination user config.
- * @return 0 on success; non-zero on error, with the results dsd_user_config_load() gives.
+ * @return 0 on success; non-zero on error, with the results dsd_user_config_load() gives, and
+ *         DSD_USER_CONFIG_PROFILE_NOT_FOUND when the file, read whole, has no section of @p profile_name.
  */
 int dsd_user_config_load_profile(const char* path, const char* profile_name, dsdneoUserConfig* cfg);
 

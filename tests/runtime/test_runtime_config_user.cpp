@@ -7915,13 +7915,18 @@ __wrap_dsd_path_fopen_user_read_file(const char* requested, char* out, size_t ou
 /* The config loader opens its files at paths it expanded once (issue #947), through this opener. */
 /* An open that fails with this errno instead of opening (0: opens), while g_fault_reads. */
 static int g_fault_open_errno;
+/* With g_fault_open_errno: only this matching open (counted from 1) fails, the others serve the content; 0: every
+   one fails. g_fault_open_attempts counts the matching opens tried. */
+static int g_fault_open_errno_at;
+static int g_fault_open_attempts;
 
 extern "C" FILE*
 __wrap_dsd_path_fopen_resolved_read_file(const char* resolved, char* out, size_t out_size) {
     if (!g_fault_reads || (!g_fault_path.empty() && (!resolved || !strstr(resolved, g_fault_path.c_str())))) {
         return __real_dsd_path_fopen_resolved_read_file(resolved, out, out_size);
     }
-    if (g_fault_open_errno != 0) {
+    g_fault_open_attempts++;
+    if (g_fault_open_errno != 0 && (g_fault_open_errno_at == 0 || g_fault_open_attempts == g_fault_open_errno_at)) {
         errno = g_fault_open_errno;
         return nullptr;
     }
@@ -7951,6 +7956,8 @@ fault_arm(const char* content, int from_open) {
     g_fault_opens = 0;
     g_fault_hits = 0;
     g_fault_open_errno = 0;
+    g_fault_open_errno_at = 0;
+    g_fault_open_attempts = 0;
     g_fault_reads = 1;
 }
 
@@ -8168,6 +8175,105 @@ test_save_refused_when_profiles_unreadable(void) {
         }
     }
     (void)remove(path);
+    return rc;
+}
+
+/* Issue #1043: each way the root config fails to load has its own result, said once by the loader with the path, and
+   none reads as a missing profile; a failed open is never retried. Exactly one chosen open of the root fails. */
+static int
+test_root_open_failures_have_their_own_results(void) {
+    static const char k_root[] = "[recording]\nrdio_system_id = 12\n\n[profile.p]\nrecording.rdio_system_id = 154\n";
+
+    static const struct {
+        int open_errno;
+        int at;      /* the open that fails: 1 include pass, 2 base pass, 3 profile overlay */
+        int profile; /* load the profile */
+        int want_rc;
+        int attempts; /* opens tried */
+        const char* says;
+    } cases[] = {
+        {EACCES, 1, 0, DSD_USER_CONFIG_OPEN_FAILED, 1, "could not be opened (permission denied)"},
+        {EACCES, 1, 1, DSD_USER_CONFIG_OPEN_FAILED, 1, "could not be opened (permission denied)"},
+        {EINVAL, 1, 1, DSD_USER_CONFIG_OPEN_FAILED, 1, "could not be opened (it is not a regular file)"},
+        {ENOENT, 1, 1, DSD_USER_CONFIG_NOT_FOUND, 1, nullptr},
+        {ENOTDIR, 1, 0, DSD_USER_CONFIG_NOT_FOUND, 1, nullptr},
+        /* gone between the opens of one load: a file that was there, never a first run's missing one */
+        {ENOENT, 2, 1, DSD_USER_CONFIG_OPEN_FAILED, 2, "could not be opened (it does not exist)"},
+        {ENOENT, 3, 1, DSD_USER_CONFIG_OPEN_FAILED, 3, "could not be opened (it does not exist)"},
+        {EXDEV, 2, 0, DSD_USER_CONFIG_OPEN_FAILED, 2, "could not be opened (error "},
+    };
+
+    int rc = 0;
+    for (const auto& c : cases) {
+        dsdneoUserConfig cfg{};
+        g_log_text[0] = '\0';
+        fault_arm(k_root, 99); /* served whole: no read fails */
+        g_fault_open_errno = c.open_errno;
+        g_fault_open_errno_at = c.at;
+        const int got = c.profile ? dsd_user_config_load_profile("faulted.ini", "p", &cfg)
+                                  : dsd_user_config_load("faulted.ini", &cfg);
+        g_fault_reads = 0;
+        static const char k_said[] = "Config: faulted.ini could not be opened";
+        const char* said = strstr(g_log_text, k_said);
+        const int lines = said == nullptr ? 0 : (strstr(said + sizeof k_said - 1U, "could not be opened") ? 2 : 1);
+        const int says_ok = c.says == nullptr ? g_log_text[0] == '\0' : (lines == 1 && strstr(said, c.says) != nullptr);
+        if (got != c.want_rc || g_fault_open_attempts != c.attempts || cfg.rdio_system_id != 0 || !says_ok
+            || strstr(g_log_text, "not found") != nullptr) {
+            DSD_FPRINTF(stderr,
+                        "FAIL: open %d failing with errno %d (profile %d): rc=%d attempts=%d system=%d log='%s'\n",
+                        c.at, c.open_errno, c.profile, got, g_fault_open_attempts, cfg.rdio_system_id, g_log_text);
+            rc = 1;
+        }
+    }
+    return rc;
+}
+
+/* Issue #1043: an include stays optional (a missing, unopenable or other-version one is skipped and the load goes on),
+   and one whose first open fails is skipped whole: never applied without what it includes, its sibling still is. */
+static int
+test_include_open_failure_skips_it_whole(void) {
+    char grandchild[DSD_TEST_PATH_MAX];
+    char sibling[DSD_TEST_PATH_MAX];
+    if (write_temp_config("[recording]\nrdio_unknown_talkgroup = 3\n", grandchild, sizeof grandchild) != 0) {
+        return 1;
+    }
+    if (write_temp_config("[recording]\nrdio_system_by_frequency = true\n", sibling, sizeof sibling) != 0) {
+        (void)remove(grandchild);
+        return 1;
+    }
+    const std::string child_text = std::string("include = \"") + grandchild + "\"\n[recording]\nrdio_system_id = 44\n";
+    char child[DSD_TEST_PATH_MAX];
+    if (write_temp_config(child_text.c_str(), child, sizeof child) != 0) {
+        (void)remove(grandchild);
+        (void)remove(sibling);
+        return 1;
+    }
+    const std::string root_text =
+        std::string("include = \"") + child + "\"\ninclude = \"" + sibling + "\"\n[recording]\nrdio_mode = \"api\"\n";
+    char root[DSD_TEST_PATH_MAX];
+    int rc = write_temp_config(root_text.c_str(), root, sizeof root);
+    for (int at = 1; rc == 0 && at <= 2; at++) {
+        dsdneoUserConfig cfg{};
+        g_log_text[0] = '\0';
+        fault_arm(child_text.c_str(), 99);
+        g_fault_path = child;
+        g_fault_open_errno = EACCES;
+        g_fault_open_errno_at = at; /* 1: the include scan's open, 2: its base pass */
+        const int got = dsd_user_config_load(root, &cfg);
+        g_fault_reads = 0;
+        g_fault_path.clear();
+        if (got != 0 || cfg.rdio_system_id != 0 || cfg.rdio_unknown_talkgroup != 0 || !cfg.rdio_system_by_frequency
+            || strstr(g_log_text, "could not be opened") != nullptr) {
+            DSD_FPRINTF(stderr,
+                        "FAIL: an include whose open %d fails: rc=%d child=%d grandchild=%d sibling=%d log='%s'\n", at,
+                        got, cfg.rdio_system_id, cfg.rdio_unknown_talkgroup, cfg.rdio_system_by_frequency, g_log_text);
+            rc = 1;
+        }
+    }
+    (void)remove(root);
+    (void)remove(child);
+    (void)remove(sibling);
+    (void)remove(grandchild);
     return rc;
 }
 
@@ -10227,6 +10333,8 @@ main(void) {
 #if defined(DSD_TEST_FAULT_READS)
     rc |= test_config_read_error_mid_line();
     rc |= test_save_refused_when_profiles_unreadable();
+    rc |= test_root_open_failures_have_their_own_results();
+    rc |= test_include_open_failure_skips_it_whole();
     rc |= test_save_refused_when_a_checked_key_is_not_rendered();
     rc |= test_export_writes_the_checked_threshold();
 #endif
