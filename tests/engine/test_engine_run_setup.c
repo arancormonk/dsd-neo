@@ -40,6 +40,7 @@
 #include <math.h>
 #include <signal.h>
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -119,6 +120,19 @@ __wrap_rtl_stream_wait_ready(const RtlSdrContext* ctx) {
         dsd_exitflag_store(1);
     }
     return g_rtl_wait_result;
+}
+
+/* The fake stream has no samples: the M17 stream encoder's first read ends its input, as a stream that ended does. */
+int
+__wrap_rtl_stream_read_ex(RtlSdrContext* ctx, float* out, uint8_t* flags, size_t count, int* out_got) {
+    (void)ctx;
+    (void)out;
+    (void)flags;
+    (void)count;
+    if (out_got) {
+        *out_got = 0;
+    }
+    return -1;
 }
 
 /* A run that got past its stream start stops the stream at cleanup, before it destroys it. */
@@ -821,14 +835,18 @@ test_rtl_run_clears_a_stale_replay_centre(void) {
     return test_rc;
 }
 
-/* The frontends' start hook of a radio run: counted, and the run stops there. */
+/* The frontends' start hook of a radio run: counted, and the decoder's run stops there. The M17 stream encoder's run
+   goes on, since a stop during the start sends nothing: it sends its dead air, and its first read ends the input. */
 static int
 count_radio_start_and_stop(dsd_opts* opts, dsd_state* state, void* context) {
     (void)opts;
     (void)state;
-    ((int*)context)[0]++;
-    ((int*)context)[1] = g_rtl_wait_calls;
-    dsd_exitflag_store(1);
+    int* probe = (int*)context;
+    probe[0]++;
+    probe[1] = g_rtl_wait_calls;
+    if (probe[2]) {
+        dsd_exitflag_store(1);
+    }
     return 0;
 }
 
@@ -860,7 +878,7 @@ run_radio_with_host_stop(int wait_result, int m17, int host_stopped, int* out_st
         DSD_SNPRINTF(opts->symbol_out_file, sizeof opts->symbol_out_file, "%s", capture);
         openSymbolOutFile(opts, state);
     }
-    int hook[2] = {0, -1};
+    int hook[3] = {0, -1, !m17};
     const dsd_engine_lifecycle_hooks hooks = {.start = count_radio_start_and_stop, .context = hook};
     /* What an earlier run's end, or a host's stop before this run, left raised: the run's reset clears it. */
     dsd_exitflag_store(1);

@@ -11151,6 +11151,7 @@ if(NOT APPLE AND (CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang"))
             "-Wl,--wrap=rtl_stream_create"
             "-Wl,--wrap=rtl_stream_start_gated"
             "-Wl,--wrap=rtl_stream_wait_ready"
+            "-Wl,--wrap=rtl_stream_read_ex"
             "-Wl,--wrap=rtl_stream_stop"
             "-Wl,--wrap=rtl_stream_destroy"
             "-Wl,--wrap=Connect"
