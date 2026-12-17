@@ -16,6 +16,7 @@ Exits 77 (skipped) with no pseudo-terminal, no curses module or no xterm descrip
 rmcup skips only the alternate-screen check.
 """
 import argparse
+import errno
 import os
 import re
 import select
@@ -94,8 +95,12 @@ def run_on_pty(binary, args, work, rmcup, stdout_redirected=False):
             if ready:
                 try:
                     out += os.read(master, 65536)
-                except OSError:
-                    pass
+                except OSError as exc:
+                    # EIO: nothing holds the terminal's other end any more, so everything written was read.
+                    if exc.errno != errno.EIO:
+                        raise
+                    if proc.poll() is not None:
+                        break
             elif proc.poll() is not None:
                 break  # exited, and nothing more to read
         modes_after = terminal_modes(slave)
