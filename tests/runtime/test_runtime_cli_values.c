@@ -813,6 +813,163 @@ test_key_profile_ref_value_pass(void) {
     return rc;
 }
 
+#define PROFILE_NAME_MSG                                                                                               \
+    "no config section can have this name: at most 55 bytes, no ']' or line feed, no white space at the end"
+#define PROFILE_55 "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ012"
+#define PROFILE_56 PROFILE_55 "x"
+
+/* --profile (issue #1043): every occurrence names a section a config can have, or it is refused before anything runs,
+   by its option and position, never its value. A name the header grammar keeps (leading white space, an inner tab or
+   CR, '=', '#', UTF-8, a leading '-') stays a name. */
+static int
+test_profile_name_value_pass(void) {
+    static const struct {
+        const char* args[6];
+        int refused;
+        int at;
+    } cases[] = {
+        {{"--profile", "night", NULL}, 0, 0},
+        {{"--profile", PROFILE_55, NULL}, 0, 0},
+        {{"--profile", " x", NULL}, 0, 0},
+        {{"--profile", "a\tb", NULL}, 0, 0},
+        {{"--profile", "a\rb", NULL}, 0, 0},
+        {{"--profile", "a=b#c;d\"e", NULL}, 0, 0},
+        {{"--profile", "Caf\xC3\xA9", NULL}, 0, 0},
+        {{"--profile", "--", NULL}, 0, 0},
+        {{"--profile", "-x", NULL}, 0, 0},
+        {{"--profile", "a\x1b[31m", NULL}, 0, 0},
+        {{"--profile", PROFILE_56, NULL}, 1, 1},
+        {{"--profile", "SENTINEL ", NULL}, 1, 1},
+        {{"--profile", "SENTINEL\t", NULL}, 1, 1},
+        {{"--profile", "SENTINEL\r", NULL}, 1, 1},
+        {{"--profile", "SENTI]NEL", NULL}, 1, 1},
+        {{"--profile", "SENTI\nNEL", NULL}, 1, 1},
+        /* every occurrence: an earlier one is refused even when a later one is good, and before a one-shot */
+        {{"--profile", "SENTI]NEL", "--profile", "night", NULL}, 1, 1},
+        {{"-h", "--profile", "night", "--profile", "SENTINEL ", NULL}, 1, 4},
+    };
+
+    int rc = 0;
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        char* argv[8] = {(char*)"dsd-neo"};
+        int argc = 1;
+        for (; cases[i].args[argc - 1] != NULL; argc++) {
+            argv[argc] = (char*)cases[i].args[argc - 1];
+        }
+        dsd_cli_argv_check chk;
+        dsd_cli_argv_status st = dsd_cli_check_argv(argc, argv, &chk);
+        if (st == DSD_CLI_ARGV_OK) {
+            st = dsd_cli_check_values(argc, argv, &chk);
+        }
+        char msg[256];
+        (void)dsd_cli_format_argv_refusal(&chk, msg, sizeof msg);
+        char want[256];
+        DSD_SNPRINTF(want, sizeof want, "--profile (argument %d): %s", cases[i].at, PROFILE_NAME_MSG);
+        const int ok = cases[i].refused
+                           ? st == DSD_CLI_ARGV_BAD_PROFILE_NAME && chk.index == cases[i].at && strcmp(msg, want) == 0
+                           : st == DSD_CLI_ARGV_OK;
+        if (!ok || strstr(msg, "SENTI") != NULL) {
+            DSD_FPRINTF(stderr, "profile name case %zu: status %d index %d \"%s\"\n", i, (int)st, chk.index, msg);
+            rc = 1;
+        }
+    }
+    return rc;
+}
+
+/* Where --profile reads its profile from (issue #1043): a command line that loads no config refuses it, and a
+   --validate-config PATH with it must be the config path as written, so the validation reads the profile's own
+   files. The options are read by their arity. */
+static int
+test_profile_source_check(void) {
+    static const struct {
+        const char* args[8];
+        const char* env;
+        dsd_cli_argv_status want;
+        int at;
+    } cases[] = {
+        {{"--profile", "p", NULL}, NULL, DSD_CLI_ARGV_PROFILE_NEEDS_CONFIG, 1},
+        {{"--profile", "p", NULL}, "", DSD_CLI_ARGV_PROFILE_NEEDS_CONFIG, 1},
+        {{"-h", "--profile", "p", "--profile", "q", NULL}, NULL, DSD_CLI_ARGV_PROFILE_NEEDS_CONFIG, 4},
+        {{"--profile", "p", "--no-config", NULL}, NULL, DSD_CLI_ARGV_PROFILE_NEEDS_CONFIG, 1},
+        {{"--profile", "p", "--validate-config", "c.ini", NULL}, NULL, DSD_CLI_ARGV_PROFILE_NEEDS_CONFIG, 1},
+        /* a --config another option takes as its value requests nothing */
+        {{"--profile", "--config", NULL}, NULL, DSD_CLI_ARGV_PROFILE_NEEDS_CONFIG, 1},
+        {{"--api-token", "--config", "--profile", "p", NULL}, NULL, DSD_CLI_ARGV_PROFILE_NEEDS_CONFIG, 3},
+        {{"--profile", "p", NULL}, "c.ini", DSD_CLI_ARGV_OK, 0},
+        {{"--config", "--profile", "p", NULL}, NULL, DSD_CLI_ARGV_OK, 0},
+        {{"--config", "c.ini", "--profile", "p", NULL}, NULL, DSD_CLI_ARGV_OK, 0},
+        {{"--config", "c.ini", NULL}, NULL, DSD_CLI_ARGV_OK, 0},
+        {{"-h", NULL}, NULL, DSD_CLI_ARGV_OK, 0},
+        /* --validate-config with a profile: its path as the config's is written, or none */
+        {{"--config", "c.ini", "--profile", "p", "--validate-config", NULL}, NULL, DSD_CLI_ARGV_OK, 0},
+        {{"--config", "c.ini", "--profile", "p", "--validate-config", "c.ini", NULL}, NULL, DSD_CLI_ARGV_OK, 0},
+        {{"--config", "c.ini", "--profile", "p", "--validate-config", "./c.ini", NULL},
+         NULL,
+         DSD_CLI_ARGV_VALIDATE_OTHER_CONFIG,
+         5},
+        {{"--config", "c.ini", "--profile", "p", "--validate-config", "long.ini", NULL},
+         NULL,
+         DSD_CLI_ARGV_VALIDATE_OTHER_CONFIG,
+         5},
+        {{"--validate-config", "long.ini", "--config", "c.ini", "--profile", "p", NULL},
+         NULL,
+         DSD_CLI_ARGV_VALIDATE_OTHER_CONFIG,
+         1},
+        {{"--config", "a.ini", "--config", "--profile", "p", "--validate-config", "a.ini", NULL},
+         NULL,
+         DSD_CLI_ARGV_OK,
+         0},
+        {{"--config", "--profile", "p", "--validate-config", "c.ini", NULL},
+         NULL,
+         DSD_CLI_ARGV_VALIDATE_OTHER_CONFIG,
+         4},
+        {{"--profile", "p", "--validate-config", "c.ini", NULL}, "c.ini", DSD_CLI_ARGV_OK, 0},
+        {{"--profile", "p", "--validate-config", "d.ini", NULL}, "c.ini", DSD_CLI_ARGV_VALIDATE_OTHER_CONFIG, 3},
+        {{"--config", "--profile", "p", "--validate-config", "c.ini", NULL}, "c.ini", DSD_CLI_ARGV_OK, 0},
+        {{"--config", "d.ini", "--profile", "p", "--validate-config", "c.ini", NULL},
+         "c.ini",
+         DSD_CLI_ARGV_VALIDATE_OTHER_CONFIG,
+         5},
+        /* without a profile nothing is asked of either */
+        {{"--config", "c.ini", "--validate-config", "long.ini", NULL}, NULL, DSD_CLI_ARGV_OK, 0},
+    };
+
+    int rc = 0;
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        char* argv[10] = {(char*)"dsd-neo"};
+        int argc = 1;
+        for (; cases[i].args[argc - 1] != NULL; argc++) {
+            argv[argc] = (char*)cases[i].args[argc - 1];
+        }
+        dsd_cli_argv_check chk;
+        DSD_MEMSET(&chk, 0, sizeof chk);
+        const dsd_cli_argv_status st = dsd_cli_check_profile_source(argc, argv, cases[i].env, &chk);
+        char msg[256];
+        (void)dsd_cli_format_argv_refusal(&chk, msg, sizeof msg);
+        int ok = st == cases[i].want && chk.index == cases[i].at;
+        if (ok && st == DSD_CLI_ARGV_PROFILE_NEEDS_CONFIG) {
+            char want[256];
+            DSD_SNPRINTF(want, sizeof want,
+                         "--profile (argument %d): needs a config file to read the profile from; add --config [PATH] "
+                         "or set DSD_NEO_CONFIG",
+                         cases[i].at);
+            ok = strcmp(msg, want) == 0;
+        } else if (ok && st == DSD_CLI_ARGV_VALIDATE_OTHER_CONFIG) {
+            char want[256];
+            DSD_SNPRINTF(want, sizeof want,
+                         "--validate-config (argument %d): with --profile it checks the config the profile loads "
+                         "from; leave out its path, or write it exactly as the config path is written",
+                         cases[i].at);
+            ok = strcmp(msg, want) == 0;
+        }
+        if (!ok) {
+            DSD_FPRINTF(stderr, "profile source case %zu: status %d index %d \"%s\"\n", i, (int)st, chk.index, msg);
+            rc = 1;
+        }
+    }
+    return rc;
+}
+
 /* What an accepted value becomes: its exact value in the runtime config (B20: -40.05 read back as -40.0; the P1
    error hold at 0.04 % was written as "0.0"), the boundaries, and the notice that says the value applied. */
 static int
@@ -2123,6 +2280,8 @@ main(void) {
     rc |= test_numbers_out_of_range_are_refused();
     rc |= test_vendor_keys_value_pass();
     rc |= test_key_profile_ref_value_pass();
+    rc |= test_profile_name_value_pass();
+    rc |= test_profile_source_check();
     rc |= test_numbers_reach_the_runtime_config();
     rc |= test_dead_p25_options_say_so();
     rc |= test_numbers_refused_when_the_override_fails();

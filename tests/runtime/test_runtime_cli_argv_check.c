@@ -607,7 +607,7 @@ trace_visit(void* ctx, const dsd_cli_argv_occurrence* occ, dsd_cli_argv_check* o
     trace_log* log = (trace_log*)ctx;
     if (log->count < 16) {
         DSD_SNPRINTF(log->seen[log->count], sizeof log->seen[0], "%s@%d/%d%s=%s", occ->operand ? "op" : occ->option,
-                     occ->owner_index, occ->value_index, occ->attached ? "a" : "", occ->value ? occ->value : "");
+                     occ->owner_index, occ->value_index, occ->attached ? "a" : "", occ->value ? occ->value : "<none>");
     }
     log->count++;
     return 0;
@@ -630,6 +630,11 @@ test_value_walk_trace(void) {
          {"op@1/1=one.amb", "op@4/4=two.amb", "op@5/5=-x.amb", NULL}},
         {{"--config", "c.ini", "--frame-log", "f.log", "-o", "null", NULL},
          {"--config@1/2=c.ini", "--frame-log@3/4=f.log", "-o@5/6=null", NULL}},
+        /* An optional value left out is visited with none (issue #1043); an option that is another's value is not. */
+        {{"--config", "--profile", "p", "--validate-config", NULL},
+         {"--config@1/1=<none>", "--profile@2/3=p", "--validate-config@4/4=<none>", NULL}},
+        {{"--profile", "--config", "--api-token", "--validate-config", NULL},
+         {"--profile@1/2=--config", "--api-token@3/4=--validate-config", NULL}},
     };
 
     int rc = 0;

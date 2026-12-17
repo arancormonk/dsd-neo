@@ -226,7 +226,8 @@ argv_long_option(argv_walk* w, int index) {
         return argv_visit(w, opt, strlen(opt), index, index + 1, w->argv[index + 1], 0) != 0 ? -1 : 2;
     }
     if (dsd_cli_long_option_value_optional(opt)) {
-        return 1;
+        /* Given alone (a bare --config): visited with no value, so a check that asks whether it is there sees it. */
+        return argv_visit(w, opt, strlen(opt), index, index, NULL, 0) != 0 ? -1 : 1;
     }
     argv_set(w, DSD_CLI_ARGV_MISSING_VALUE, index, opt, strlen(opt));
     return -1;
@@ -503,6 +504,9 @@ argv_format_other_refusal(const dsd_cli_argv_check* chk, char* out, size_t out_s
         DSD_SNPRINTF(out, out_size, "%s", "-r needs at least one MBE file to play");
     } else if (chk->status == DSD_CLI_ARGV_OPERAND) {
         DSD_SNPRINTF(out, out_size, "argument %d is an unexpected file name; use -r for MBE playback", chk->index);
+    } else if (chk->status == DSD_CLI_ARGV_BAD_PROFILE_NAME || chk->status == DSD_CLI_ARGV_PROFILE_NEEDS_CONFIG
+               || chk->status == DSD_CLI_ARGV_VALIDATE_OTHER_CONFIG) {
+        dsd_cli_format_profile_refusal(chk, out, out_size); /* issue #1043 */
     } else {
         (void)argv_format_value_refusal(chk, out, out_size);
     }
