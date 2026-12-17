@@ -2077,10 +2077,9 @@ publish_long_config_at_notice(dsd_neo_log_level_t level, const char* text, void*
         return;
     }
     g_long_config_tap_fired++;
+    /* Left set until the bootstrap returns (the test clears the layer): a second read of the variable would see it. */
     (void)dsd_env_set(DSD_ENV_LAYER_SESSION, "DSD_NEO_CONFIG", (const char*)ctx);
     (void)dsd_neo_config_init_checked();
-    (void)dsd_env_set(DSD_ENV_LAYER_SESSION, "DSD_NEO_CONFIG", NULL);
-    (void)dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
 }
 
 /* Issue #1043 (gate r3): the bootstrap reads DSD_NEO_CONFIG once, so a refresh another thread publishes meanwhile
@@ -2272,13 +2271,12 @@ test_bootstrap_judges_the_published_config_path(void) {
         rc |= cli_capture_end(&cap) == 0 ? 0 : 1;
         char ok_line[DSD_TEST_PATH_MAX + 8];
         DSD_SNPRINTF(ok_line, sizeof ok_line, "%s: OK", ini_b);
-        char loaded[DSD_TEST_PATH_MAX + 32];
-        DSD_SNPRINTF(loaded, sizeof loaded, "Loaded user config from %s", ini_b);
-        const int ok = validate_b
-                           ? (exit_rc == 0 && strstr(cap.err, ok_line) != NULL && strstr(cap.err, loaded) != NULL)
-                           : (boot == DSD_BOOTSTRAP_ERROR && exit_rc == 1
-                              && strstr(cap.err, "--validate-config (argument 3): with --profile") != NULL
-                              && strstr(cap.err, "Loaded user config") == NULL);
+        /* The file loaded, by the path the start kept (the notice's text may be shown in ASCII) */
+        const int loaded_b = strcmp(state->config_autosave_path, ini_b) == 0;
+        const int ok = validate_b ? (exit_rc == 0 && strstr(cap.err, ok_line) != NULL && loaded_b)
+                                  : (boot == DSD_BOOTSTRAP_ERROR && exit_rc == 1
+                                     && strstr(cap.err, "--validate-config (argument 3): with --profile") != NULL
+                                     && strstr(cap.err, "Loaded user config") == NULL);
         if (!ok) {
             DSD_FPRINTF(stderr, "DSD_NEO_CONFIG moved after its publication (validate %s): boot %d exit %d\n%s\n",
                         validate_b ? "B" : "A", boot, exit_rc, cap.err);
