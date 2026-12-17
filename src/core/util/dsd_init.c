@@ -388,6 +388,7 @@ init_opts_runtime_and_network_defaults(dsd_opts* opts) {
     opts->m17_use_ip = 0;                    // If enabled, open UDP and broadcast IP frame
     opts->m17_portno = 17000;                //default is 17000
     opts->m17_udp_sock = DSD_INVALID_SOCKET; //actual UDP socket for M17 to send to
+    opts->m17_ip_rx_sock = DSD_INVALID_SOCKET;
     DSD_SNPRINTF(opts->m17_hostname, sizeof opts->m17_hostname, "%s", "127.0.0.1");
 
     // tcp input options

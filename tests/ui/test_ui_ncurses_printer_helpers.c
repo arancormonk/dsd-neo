@@ -2194,12 +2194,17 @@ test_output_rows_fixed_width(void) {
     opts.m17decoderip = 1;
     opts.m17_portno = 17000;
     DSD_SNPRINTF(opts.m17_hostname, sizeof(opts.m17_hostname), "127.0.0.1");
-    opts.udp_sockfd = DSD_INVALID_SOCKET;
+    opts.m17_ip_rx_sock = DSD_INVALID_SOCKET;
     opts.audio_in_type = AUDIO_IN_NULL;
     reset_printw_capture();
     ui_render_basic_input_sources(&opts, &state);
     assert(strstr(g_printw_capture, "M17 UDP IP Frame Input") == NULL);
+    /* Issue #1023: the UDP audio output's socket is not the receiver's. */
     opts.udp_sockfd = (dsd_socket_t)0;
+    reset_printw_capture();
+    ui_render_basic_input_sources(&opts, &state);
+    assert(strstr(g_printw_capture, "M17 UDP IP Frame Input") == NULL);
+    opts.m17_ip_rx_sock = (dsd_socket_t)0;
     reset_printw_capture();
     ui_render_basic_input_sources(&opts, &state);
     assert_capture_contains("| M17 UDP IP Frame Input: 127.0.0.1:17000 \n");

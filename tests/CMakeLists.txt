@@ -11035,6 +11035,57 @@ endif()
 unset(_dsd_exit_autosave_wrap)
 add_test(NAME ENGINE_EXIT_AUTOSAVE COMMAND dsd-neo_test_engine_exit_autosave)
 
+# Issue #1023: each M17 session prepares before the lifecycle start, and a Stop during the start sends nothing. The
+# refusal and Stop cases put their fakes in after the engine's own M17 UDP hooks through a wrapped installer, so they
+# need dsd_neo_test_wrap_condition(); the receiver/UDP output case (#1057) runs everywhere. The group holds M17 and the
+# NXDN convolution code it calls: GNU ld scans archives outside a group once, in order, and finds NXDN before M17.
+add_executable(dsd-neo_test_engine_m17_prepare engine/test_engine_m17_prepare.c)
+target_include_directories(
+    dsd-neo_test_engine_m17_prepare
+    PRIVATE ${PROJECT_SOURCE_DIR} ${PROJECT_SOURCE_DIR}/include
+)
+if(NOT APPLE AND (CMAKE_C_COMPILER_ID MATCHES "GNU|Clang"))
+    target_link_libraries(
+        dsd-neo_test_engine_m17_prepare
+        PRIVATE
+            "-Wl,--start-group"
+            dsd-neo_engine
+            dsd-neo_proto_m17
+            dsd-neo_proto_nxdn
+            "-Wl,--end-group"
+            dsd-neo_feature_codec2
+            ${LIBS}
+            dsd-neo_test_support
+    )
+else()
+    target_link_libraries(
+        dsd-neo_test_engine_m17_prepare
+        PRIVATE
+            dsd-neo_engine
+            dsd-neo_feature_codec2
+            ${LIBS}
+            dsd-neo_test_support
+    )
+endif()
+dsd_neo_test_wrap_condition(dsd-neo_test_engine_m17_prepare _dsd_m17_prepare_wrap)
+if(_dsd_m17_prepare_wrap)
+    target_link_options(
+        dsd-neo_test_engine_m17_prepare
+        PRIVATE
+            "$<${_dsd_m17_prepare_wrap}:LINKER:--wrap=dsd_engine_m17_udp_hooks_install>"
+            "$<${_dsd_m17_prepare_wrap}:LINKER:--wrap=dsd_socket_set_recv_timeout>"
+            "$<${_dsd_m17_prepare_wrap}:LINKER:--wrap=dsd_socket_close>"
+    )
+    target_compile_definitions(
+        dsd-neo_test_engine_m17_prepare
+        PRIVATE "$<${_dsd_m17_prepare_wrap}:DSD_TEST_M17_PREPARE_WRAP=1>"
+    )
+endif()
+unset(_dsd_m17_prepare_wrap)
+add_test(NAME ENGINE_M17_PREPARE COMMAND dsd-neo_test_engine_m17_prepare)
+# The cases bound every socket read; the timeout ends a regression that waits on a socket anyway.
+set_tests_properties(ENGINE_M17_PREPARE PROPERTIES TIMEOUT 60)
+
 # Issue #1037 part 2: the outcome of -r playback through the CLI (exit codes, files that play nothing, -r with no file).
 add_test(
     NAME PLAYBACK_OUTCOME

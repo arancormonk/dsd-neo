@@ -52,3 +52,13 @@ dsd_m17_udp_hook_blaster(dsd_opts* opts, dsd_state* state, size_t nsam, void* da
     }
     return g_m17_udp_hooks.blaster(opts, state, nsam, data);
 }
+
+int
+dsd_m17_udp_hook_close(dsd_socket_t sock) {
+    /* With no backend's close, the descriptor is not the platform's to close: a backend that opened it without a
+       close hook may have handed out a value of its own. */
+    if (!g_m17_udp_hooks.close) {
+        return -1;
+    }
+    return g_m17_udp_hooks.close(sock);
+}

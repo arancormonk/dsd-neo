@@ -7,6 +7,7 @@
 
 #include <dsd-neo/io/m17_udp.h>
 #include <dsd-neo/io/udp_bind.h>
+#include <dsd-neo/platform/sockets.h>
 
 #include "engine_hooks_install.h"
 
@@ -17,5 +18,6 @@ dsd_engine_m17_udp_hooks_install(void) {
     hooks.connect = udp_socket_connectM17;
     hooks.receiver = m17_socket_receiver;
     hooks.blaster = m17_socket_blaster;
+    hooks.close = dsd_socket_close;
     dsd_m17_udp_hooks_set(hooks);
 }
