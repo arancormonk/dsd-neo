@@ -5504,6 +5504,10 @@ dsd_engine_cleanup_close_net(dsd_opts* opts) {
         dsd_socket_close(opts->m17_udp_sock);
         opts->m17_udp_sock = DSD_INVALID_SOCKET;
     }
+    if (opts->m17_ip_rx_sock != DSD_INVALID_SOCKET) {
+        dsd_socket_close(opts->m17_ip_rx_sock);
+        opts->m17_ip_rx_sock = DSD_INVALID_SOCKET;
+    }
     if (opts->udp_in_ctx) {
         udp_input_stop(opts);
     }

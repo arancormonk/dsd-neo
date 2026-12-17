@@ -268,10 +268,10 @@ int svc_set_dsp_output_file(dsd_opts* opts, const char* filename);
 int svc_set_pulse_output(dsd_opts* opts, const char* index);
 /** @brief Switch the input to the Pulse device @p device ("" for the default device): an input switch (above). */
 int svc_set_pulse_input(dsd_opts* opts, dsd_state* state, const char* device);
-/** svc_udp_output_config() result: refused while the M17 UDP/IP frame receiver runs, which owns the UDP socket. */
+/** svc_udp_output_config() result: refused while the M17 UDP/IP frame receiver runs. */
 #define SVC_UDP_OUTPUT_M17_RECEIVER (-2)
 /** @brief Whether the M17 UDP/IP frame receiver (-fU) is what the session runs: the engine dispatches to it when no
- * MBE playback and no M17 encoder is selected. It binds the UDP audio output's socket to receive. */
+ * MBE playback and no M17 encoder is selected. It receives on a socket of its own (dsd_opts::m17_ip_rx_sock). */
 int svc_m17_ip_receiver_runs(const dsd_opts* opts);
 /** @brief Send the audio output to UDP @p host:@p port (the analog audio to port + 2): udp_audio_retarget(), then
  * the local device streams close. 0 on success; -1 when the target is refused or its sockets cannot be made, with the

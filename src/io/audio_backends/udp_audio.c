@@ -118,10 +118,14 @@ udp_socket_blaster(const dsd_opts* opts, dsd_state* state, size_t nsam, const vo
 int
 m17_socket_receiver(const dsd_opts* opts, void* data) {
     int err = 0;
-    int len = sizeof(address);
+    /* The sender's address is the receiver's own: the UDP audio output keeps its socket and destination (`address`),
+       which a received frame's source would otherwise retarget. */
+    struct sockaddr_in source;
+    DSD_MEMSET(&source, 0, sizeof(source));
+    int len = sizeof(source);
 
     //receive data from socket
-    err = dsd_socket_recvfrom(opts->udp_sockfd, data, 1000, 0, (struct sockaddr*)&address,
+    err = dsd_socket_recvfrom(opts->m17_ip_rx_sock, data, 1000, 0, (struct sockaddr*)&source,
                               &len); //was MSG_WAITALL, but that seems to be = 256
 
     if (err < 0 && m17_socket_receive_error_is_retryable()) {

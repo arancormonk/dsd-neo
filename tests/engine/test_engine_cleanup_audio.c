@@ -419,7 +419,7 @@ test_session_boundary_clears_the_m17_lost_end_fallback(void) {
     return rc;
 }
 
-/* The UDP output sockets and the M17 frame socket a session closes are marked closed: a host running another session
+/* The UDP output sockets and the M17 frame sockets a session closes are marked closed: a host running another session
    on the same options would otherwise have the next UDP output change close a number the system gave a new socket. */
 static int
 test_cleanup_marks_its_sockets_closed(void) {
@@ -432,12 +432,16 @@ test_cleanup_marks_its_sockets_closed(void) {
     opts->udp_sockfd = dsd_socket_create(AF_INET, SOCK_DGRAM, 0);
     opts->udp_sockfdA = dsd_socket_create(AF_INET, SOCK_DGRAM, 0);
     opts->m17_udp_sock = dsd_socket_create(AF_INET, SOCK_DGRAM, 0);
+    opts->m17_ip_rx_sock = dsd_socket_create(AF_INET, SOCK_DGRAM, 0);
     rc |= expect_true("sockets-open", opts->udp_sockfd != DSD_INVALID_SOCKET && opts->udp_sockfdA != DSD_INVALID_SOCKET
-                                          && opts->m17_udp_sock != DSD_INVALID_SOCKET);
+                                          && opts->m17_udp_sock != DSD_INVALID_SOCKET
+                                          && opts->m17_ip_rx_sock != DSD_INVALID_SOCKET);
     dsd_engine_cleanup(opts, state);
     rc |= expect_true("udp-sockfd-closed", opts->udp_sockfd == DSD_INVALID_SOCKET);
     rc |= expect_true("udp-sockfdA-closed", opts->udp_sockfdA == DSD_INVALID_SOCKET);
     rc |= expect_true("m17-udp-sock-closed", opts->m17_udp_sock == DSD_INVALID_SOCKET);
+    /* Issue #1023: the M17 UDP/IP receiver's own socket, which the engine prepares before the start. */
+    rc |= expect_true("m17-ip-rx-sock-closed", opts->m17_ip_rx_sock == DSD_INVALID_SOCKET);
     free_runtime_quietly(opts, state);
     return rc;
 }

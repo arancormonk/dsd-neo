@@ -470,8 +470,8 @@ ui_render_basic_input_sources(dsd_opts* opts, const dsd_state* state) {
         printw("| Symbol Float Input: %s \n", opts->audio_in_dev);
     }
 
-    /* The socket M17 binds for its IP frames (m17.c), invalid until it is open: 0 is a valid descriptor. */
-    if (opts->m17decoderip == 1 && opts->udp_sockfd != DSD_INVALID_SOCKET) {
+    /* The socket M17 binds for its IP frames (m17_ip_rx_sock), invalid until it is open: 0 is a valid descriptor. */
+    if (opts->m17decoderip == 1 && opts->m17_ip_rx_sock != DSD_INVALID_SOCKET) {
         printw("| M17 UDP IP Frame Input: %s:%d \n", opts->m17_hostname, opts->m17_portno);
     }
 

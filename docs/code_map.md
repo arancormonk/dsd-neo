@@ -5816,8 +5816,11 @@ suite runs under this compiler.
   (`<dsd-neo/io/udp_socket_connect.h>`): one lookup of the host, then both sockets, digital and analog (port + 2,
   so a port above 65533 is refused), are made before the old ones close, and a refusal changes nothing; on success the
   local device streams close and a trunked EDACS session turns `-8` off as at startup. It is refused while the M17
-  UDP/IP frame receiver runs (`svc_m17_ip_receiver_runs()`), which reads its frames from `udp_sockfd`. The ensure
-  helpers are idempotent, decoder thread only; a failure is logged once and leaves that family silent.
+  UDP/IP frame receiver runs (`svc_m17_ip_receiver_runs()`): the UDP output cannot be retargeted while `-fU` runs
+  (switching to a local device through `svc_set_pulse_output()` is not refused). The receiver binds a socket of its
+  own (`m17_ip_rx_sock`) and keeps each frame's source address to itself (`m17_socket_receiver()`), so the output's
+  `udp_sockfd` and destination are never the receiver's. The ensure helpers are idempotent, decoder thread only; a
+  failure is logged once and leaves that family silent.
   `DSD_APP_CMD_DECODE_MODE_SET` and the RadioReference import (both through `decode_mode_apply_value()`) call them,
   and so does `DSD_APP_CMD_CONFIG_APPLY` when its `[mode]` moves the session between the analog and digital families
   or lands on a digital mode that writes raw audio (an EDACS session, `-8`). Input Monitor turned on

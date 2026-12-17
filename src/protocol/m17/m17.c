@@ -5078,12 +5078,13 @@ int
 processM17IPF(dsd_opts* opts, dsd_state* state) {
     opts->dmr_stereo = 0;
     opts->audio_in_type = AUDIO_IN_NULL;
-    opts->udp_sockfd = dsd_m17_udp_hook_udp_bind(opts->m17_hostname, opts->m17_portno);
+    /* A socket of its own: the UDP audio output (-o udp) keeps udp_sockfd and its destination. */
+    opts->m17_ip_rx_sock = dsd_m17_udp_hook_udp_bind(opts->m17_hostname, opts->m17_portno);
 
     uint8_t ip_frame[1000];
     DSD_MEMSET(ip_frame, 0, sizeof(ip_frame));
 
-    if (!dsd_m17_udp_socket_is_valid(opts->udp_sockfd)) {
+    if (!dsd_m17_udp_socket_is_valid(opts->m17_ip_rx_sock)) {
         return -1;
     }
 
