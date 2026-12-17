@@ -391,7 +391,14 @@ Tip: If paths or names contain spaces, wrap them in single quotes.
 
 ## Display & UI
 
-- `--frontend terminal` Use the terminal UI (`-N` is the supported short alias)
+- `--frontend terminal` Use the terminal UI (`-N` is the supported short alias). A terminal it cannot open (a `TERM`
+  with no terminfo entry or only a generic one such as `unknown`, a hard-copy terminal type such as `lpr`, or none
+  set) fails the start with exit status 1 and a line saying why, before the run decodes anything. On Windows, PDCurses
+  can still end the program itself on a console it cannot set up (redirected input, a console too small); the rest of
+  the shutdown is then skipped.
+  While the UI runs it hides stderr (see `-Z` below); the errors logged meanwhile, such as a start failure of a short
+  run (a `-r` file that cannot open) or an `--api` port already taken, are shown once when it closes, under
+  `NOTICE: Messages written while the terminal UI hid the console:`.
 - `--frontend native` remains accepted and maps to headless mode. The retired native provider was a non-rendering
   scaffold; this keeps existing invocations working without restoring its provider/threading layer.
 - `-Z` Log MBE/PDU payloads to stderr (verbose), including encrypted P25 voice frames when media is gated, the raw
@@ -418,7 +425,11 @@ Tip: If paths or names contain spaces, wrap them in single quotes.
   With `--frontend terminal` / `-N`, redirect stderr to capture them:
   `dsd-neo -Z --frontend terminal 2> console_log.txt`. The terminal frontend suppresses stderr when it is a TTY
   to protect the screen, and warns before opening the UI if payload logging is enabled without a redirect.
-  Already-redirected stderr is preserved; `--frontend none -Z` leaves console payload output visible.
+  Already-redirected stderr is preserved; `--frontend none -Z` leaves console payload output visible. Of what the
+  suppression hides, only error messages come back: the UI's close prints them once under
+  `NOTICE: Messages written while the terminal UI hid the console:` (the first 32 that fit in 8 KiB, then how many
+  more were not kept). Payload and other console output is not kept. Redirected stderr received them as they were
+  logged, so nothing is printed twice.
 - `--frame-log <file>` Append one-line timestamped frame traces (separate from event log)
 - Under `-fT` the terminal frontend (`-N`) shows the TETRA working mode, network, call following,
   control and traffic channels, MM status and codec health in Call Info, as the Qt/Android monitor does.
@@ -755,7 +766,9 @@ to it, `-d` creates the folder it names, and `-Q` creates `./DSP`, the folder it
   The current writer emits `DSDNSYM2` version 2 records with soft-decision metrics. The reader also accepts historical
   headerless dibit captures so persisted files remain replayable; a file carrying `DSDNSYM2` magic with an unsupported
   version or record size, or a header cut short, is rejected rather than reinterpreted as headerless data. A `-i`
-  capture refused so, or one whose header cannot be read, stops the run before it starts, with exit status 1. Remove
+  capture refused so, or one whose header cannot be read, stops the run before it starts, with exit status 1. A capture
+  refused after the run started (one a debug pass reopens with `-~`, or a live input switch to a `.bin`) ends the
+  session with exit status 0, as before. Remove
   the headerless reader after those captures are migrated or their support window ends. Neither stored format carries
   the NXDN symbol rate, so NXDN capture replay requires `-fi` or `-fn` instead of `-fa`.
 - `-d <dir>` Save raw MBE vocoder frames in this folder, with or without a trailing separator (created if missing;
@@ -3475,8 +3488,11 @@ channel is delayed.
   bandwidth, optional WACN/SYS) for sites that never broadcast `IDEN_UP`; rows yield to a real `IDEN_UP`. Format
   in `docs/csv-formats.md`, starter in `examples/p25_bandplan.csv`.
 - Export the learned P25 band plan at clean shutdown: `--p25-bandplan-export <file>` — writes the identifier
-  tables learned this run (every target's under `--trunk-scan`, tagged with their WACN/SYS) in the same format, so
-  the next run can load them with `--p25-bandplan`. The terminal menu has the same action live. LCW-only entries
+  tables the run holds (every target's under `--trunk-scan`, tagged with their WACN/SYS) in the same format, so the
+  next run can load them with `--p25-bandplan`: those learned over the air and those a `--p25-bandplan` import seeded.
+  Only a run that processed its input writes it: a start that failed (an input or a terminal that could not open)
+  leaves an existing file as it was, and a processed run with no identifier to export warns once and writes nothing.
+  The terminal menu has the same action live. LCW-only entries
   export with an empty type and yield to a TDMA definition when reimported; typed definitions take precedence
   within the same system scope. Export warns when the 64-row limit omits entries. See `docs/csv-formats.md` for
   the offset encoding and channel-map invalidation rules.

@@ -5098,7 +5098,7 @@ so the test can show that rows naming the same file share one check.
 
 `UI_MOUSE_PTY` (`tests/ui/test_ui_mouse_pty.c`, every host but Windows) runs the terminal's frame loop
 (`ui_async.c`) with the real mouse capture (`ui_mouse.c`) and key read (`ui_read_key.c`) on the host's ncurses,
-through a pseudo-terminal: `posix_openpt()`, the slave dup'ed onto stdout (as `initscr()` writes there, and `putp()`
+through a pseudo-terminal: `posix_openpt()`, the slave dup'ed onto stdout (as `newterm()` writes there, and `putp()`
 always does) and `newterm("xterm-256color", stdout, slave)`. The test writes SGR mouse reports into the master and
 polls the slave until they are queued, then runs frames. It covers a class that stubs cannot show: ncurses' `wgetch()`
 loops into a blocking read when a queued report does not match the parse mask, so a capture switched off with
@@ -5111,7 +5111,10 @@ terminal (`ESC [?1006;1000h` / `l`) and that wheel notches step with the capture
 ncurses' SIGTSTP handler runs it, without the stop: `endwin()`, `raise(SIGCONT)` and the resume's `doupdate()` (or a
 frame, whose refresh resumes): the resume turns tracking on, the next frame must leave it as the capture is (off, or
 on), and idle frames after it must write nothing. A closed terminal's `endwin()` and a reopened one's first
-`doupdate()` must not turn tracking on. The admission reads `TERM` and
+`doupdate()` must not turn tracking on. The test's open and close doubles keep the real screen lifetime (`newterm()`
+and `set_term()` at the open, `endwin()` and `delscreen()` at the close, issue #1023), so the reopen case checks that
+the old screen was freed and steps a frame on the new one, which the UI configures again at its first frame (a
+reopened screen's first `getch()` blocked before). The admission reads `TERM` and
 `NCURSES_GPM_TERMS` through session overrides, so the host's environment does not matter. It exits 77 (skipped) with
 no pty, no `xterm-256color` terminfo, or an ncurses without button 5.
 
@@ -5176,6 +5179,14 @@ toggle) and then exports a new value calls `dsd_env_clear_layer(DSD_ENV_LAYER_SE
 itself with `dsd_env_set()`. To prove that a path writes nothing, compare `environ` before and after, as
 `RUNTIME_ENV_NO_PROCESS_WRITES` does: neither ASan nor TSan intercepts `setenv()`/`getenv()`, so a sanitizer run cannot
 see the race itself.
+
+A test that bootstraps or runs the decoder must not see the developer's settings: an exported `DSD_NEO_CONFIG` is
+loaded and then autosaved over, and `DSD_NEO_DMR_T3_CALC_CSV`, the API variables and the DSP overrides change what the
+run does. A C test calls `dsd_test_isolate_env(home)` first (`test_env.h`: every `DSD_NEO_*` variable removed, in any
+case on Windows, whose C library reads names that way, and `HOME`, `XDG_CONFIG_HOME` and `APPDATA` at a folder of the
+test's) and runs nothing when it fails; a CMake script or Python test that starts `dsd-neo` drops
+every `DSD_NEO_*` variable from the child's environment and points those three at its work folder
+(`tests/cli_terminal_start_failure_check.cmake`, `tests/cli_terminal_hidden_errors_check.py`).
 
 ### Temporary files and directories
 

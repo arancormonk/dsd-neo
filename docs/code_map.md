@@ -70,6 +70,12 @@ Generated (do not edit/commit):
     `dsd_engine_cleanup()` always autosaves (a host that runs its own session). `autosave_user_config()` also writes
     nothing while a config load is held (`dsd_config_load_guard_held()`). Tests: `ENGINE_EXIT_AUTOSAVE`,
     `RUNTIME_CLI_FAILED_START_KEEPS_CONFIG`, `RUNTIME_CLI_FAILED_START_MISSING_CONFIG`, `CONFIG_LOAD_GUARD`.
+    The cleanup's `--p25-bandplan-export` write takes the same condition (issue #1023): a start that failed (an input
+    or a terminal that could not open) leaves an existing export as it was instead of replacing it with an imported
+    `--p25-bandplan` or rows an earlier session on reused state learned, and an empty plan is reported once, by the
+    exporter. The public `dsd_engine_cleanup()` (a host that runs its own session) and the live menu export are not
+    gated. Tests: `ENGINE_BANDPLAN_EXPORT_GATE`, `CLI_TERMINAL_START_FAILURE` (an existing export after a terminal
+    start failure).
   - Output files of a session that never runs (#782): the bootstrap opens the `-c` symbol capture, `-w` static WAV
     and `-6` raw WAV while it parses, and only `dsd_engine_cleanup()` closed them. `-P` opens its per-call WAVs only
     at the run's start (issue #708), so a configure leaves none. `dsd_engine_release_outputs()` closes them (and any
@@ -2240,9 +2246,33 @@ Tests: `tests/engine/test_engine_trunk_scan.c` (`ENGINE_TRUNK_SCAN`) and
     (4096-byte buffer, ASCII fallback, error capture and tap outside the lock) and writes `strlen()` bytes of its
     message with the call's kind (`dsd_neo_log_write_as()` behind `_CONT` and `_PREFIX`). `dsd_console_redirect()`
     changes stderr's destination and the state as one step under the lock (flush, the caller's descriptor change,
-    then the new state only if the change succeeded): `dsd_terminal_init()`/`dsd_terminal_close()` (the null device
-    while the terminal UI runs; the terminal gets back its state, and a failed restore is retried at the next close)
-    and the test captures (`dsd_test_capture_stderr_*`, `dsd_test_quiet_stderr_*`) use it. A startup prompt's answer
+    then the new state only if the change succeeded): the test captures (`dsd_test_capture_stderr_*`,
+    `dsd_test_quiet_stderr_*`) use it. The terminal UI (`dsd_terminal_init()`/`dsd_terminal_close()`) points stderr at
+    the null device while it runs with `dsd_console_hide()` and back with `dsd_console_show()`, the same step with the
+    error keeping of issue #1023: `LOG_ERROR` writes through `dsd_console_write_error()`, which under the lock, with
+    the write, keeps a copy while stderr is hidden (the first 32 that fit in 8 KiB, a count of the rest), so a message
+    from any thread is either written where stderr went before the switch or kept, never lost or shown twice (the
+    log tap runs before, outside the lock). The hide starts keeping only when its descriptor change succeeds; the
+    show, when its change succeeds, stops keeping in the same step (errors from then on reach stderr at once), and
+    `dsd_console_write_kept()` writes what was kept, once, under "Messages written while the terminal UI hid the
+    console:", then the count; a failed show keeps both for the next close. The open hides stderr once `newterm()`
+    succeeded (its refusals stay visible) and before the first call that draws (`curs_set()` already enters an
+    xterm's alternate screen), except when stdout is not a terminal: ncurses then sets the terminal's modes through
+    stderr, so stderr is hidden after the set-up (`noecho()`, `cbreak()`), the screen going to stdout and not to this
+    terminal. The close follows the same split: when stdout is the terminal, stderr stays hidden, and errors kept,
+    through `endwin()` (an xterm-like terminal discards its alternate screen there) and comes back after
+    `delscreen()`; when curses sets the modes through stderr, stderr comes back first, an interrupted restore (EINTR)
+    tried again, and if it still fails the close keeps the screen and the kept errors (`endwin()` through the null
+    device would restore nothing and `delscreen()` would drop the saved modes) for a later close. The kept errors
+    are written last, once stderr is back. The terminal gets back its line state. Only `LOG_ERROR` messages are kept,
+    so a start failure must be logged as one, as the CLI's API start failure, the M17 UDP bind and connect failures
+    (`UDPBind()`, `udp_socket_connectM17()`) and the symbol capture refusals (`dsd_symbol_replay_check_header()`)
+    are. Tests: `RUNTIME_LOG` (the tap as the point where a hide or show overtakes a message; an error between the
+    show and the kept errors), `UI_NCURSES_INIT` (the order against the drawing calls and `endwin()` both ways, an
+    error logged at `endwin()`, interrupted and failed restores), `UI_NCURSES_CLOSE_PTY` (real ncurses on a pty with
+    stdout redirected: ECHO and ICANON after an interrupted and a failed restore), `CLI_TERMINAL_HIDDEN_ERRORS`
+    (after the alternate screen is left; the terminal's ECHO and ICANON after every run, stdout redirected or not).
+    A startup prompt's answer
     (`src/runtime/bootstrap/answer_line.h`, `dsd_bootstrap_answer_done()`) closes the line only when the read took
     the newline and stdin and stderr are the same terminal and it echoes the newline (one terminal by its device:
     Linux `TIOCGDEV`, which sees through `/dev/tty`, else the device numbers, the name as the last resort; `termios`
@@ -9946,7 +9976,8 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
   an unsupported version or record size, a header cut short, a header read error or a headerless capture it cannot
   rewind: a diagnostic, a file input failure, the stream closed. The engine's setup calls it on the capture it opened,
   before the run starts, and a refusal fails the start (issue #1023); the symbol reader calls it for a capture a debug
-  pass reopened or an input switch installed, and ends the session on a refusal. Tests: `DSP_SYMBOL_REPLAY` (a header
+  pass reopened or an input switch installed, and ends the session on a refusal, with the exit status such an end
+  always had (0): only the set-up's refusal before the start exits 1. Tests: `DSP_SYMBOL_REPLAY` (a header
   read from a stream opened for writing only, which fails, and a rewind refused by a seek test double,
   `dsd_symbol_test_set_replay_probe_seek()`), `ENGINE_SYMBOL_CAPTURE_HEADER`.
 - FSK discriminator output (`<dsd-neo/dsp/fsk_modem.h>`, `fsk_modem.c`): every FSK protocol on an RTL-family, Soapy,
@@ -20540,9 +20571,30 @@ Build files: `src/protocol/CMakeLists.txt` and per‑protocol `src/protocol/<nam
     `dsd_cli_frontend_run()` blocks it on the session thread before the run opens anything when the terminal frontend
     runs (every thread that thread or a library starts from it inherits the block; it stays blocked past `ui_stop()`,
     so the run's tail takes no stop), `dsd_thread_create()` starts every thread with it blocked (a thread the UI thread
-    starts, the RadioReference client's worker, too), and `ui_thread_main()` unblocks it for itself before
-    `initscr()`. Without the terminal frontend the main thread keeps it. POSIX only. Tests:
+    starts, the RadioReference client's worker, too), and `ui_thread_main()` unblocks it for itself before the
+    terminal opens (`dsd_terminal_open()`). Without the terminal frontend the main thread keeps it. POSIX only. Tests:
     `PLATFORM_THREAD_STOP_SIGNAL`, `RUNTIME_CLI_FRONTEND_TERMINAL`, `UI_ASYNC_LIFECYCLE`.
+  - Terminal start (issue #1023): `dsd_terminal_open()` (`ncurses_init.c`) asks `setupterm()` whether curses knows the
+    terminal `TERM` names (ncurses' `newterm()` leaks the screen it prepared when it does not; a hard-copy type such as
+    `lpr` is refused with err 1 and its description left installed, which the probe releases with `del_curterm()`; err
+    0 is a missing entry or a generic one such as `unknown`; each refusal has its own reason), then opens the screen
+    with `newterm(NULL, stdout, stdin)` and `set_term()`, never `initscr()`, which ends the process from the UI thread
+    on an unknown terminal and skips the engine's cleanup. It returns `dsd_terminal_open_result` (OPENED or FAILED, with
+    a LOG_ERROR saying why; NONE is `ui_async.c`'s answer for a session with no terminal) and keeps the `SCREEN*` for
+    `dsd_terminal_close()`, which after `endwin()` frees it with `delscreen()` on the same thread; a duplicate open or
+    close changes nothing, and a reopened terminal is a new screen, configured again at its first frame
+    (`g_ui_curses_cfg_done` reset by the close). The colour pairs go with the freed screen, so state set once per
+    screen follows `dsd_terminal_screen_generation()` (moved at each new screen): the constellation and eye plots set
+    their pairs again on a reopened one (`UI_NCURSES_VISUALIZERS_HELPERS`). `ui_start()` waits for the UI thread's report, made right after the
+    open (a mutex and condition from `ui_start()` to the join). On FAILED the UI thread runs no frame and closes nothing
+    but still wipes its snapshot key copies; `ui_start()` stops the app-control runtime, joins the thread, drops
+    `g_ui_opts` and returns -1, so the frontends' start hook fails, the run exits 1 before it decodes anything; a later
+    start works. PDCurses (Windows) implements `newterm()` with `initscr()`, which can still end the process on a
+    console it cannot set up: in the frontend's start, before the run decodes anything, but past the engine's cleanup (a
+    documented limit). Tests: `UI_ASYNC_LIFECYCLE` (fake thread that runs the entry at creation; start failure, restart,
+    duplicate start), `UI_NCURSES_INIT` (the probe, the screen's lifetime, repeated opens and closes, stderr
+    suppression), `UI_MOUSE_PTY` (a reopened screen), `CLI_TERMINAL_START_FAILURE` (an unknown `TERM`, terminal builds
+    other than Windows), `CLI_TERMINAL_HIDDEN_ERRORS` (a short run's start errors shown after the close, on a pty).
   - Data-driven, nonblocking menu overlay implemented under `src/ui/terminal/` (`menu_*.c`, `menus/menu_defs.c`)
   - Terminal key path (issue #672, B9): the terminal key and render paths read only the frame's published snapshot pair,
     never `dsd_opts`/`dsd_state` themselves. `ui_frame_acquire()` (`ui_async.c`) calls
@@ -20786,8 +20838,8 @@ Build files: `src/protocol/CMakeLists.txt` and per‑protocol `src/protocol/<nam
     flag; the next `ui_mouse_capture_set()` that finds it while `isendwin()` is false (the resume has run, on the UI
     thread, the one thread that takes SIGTSTP) sends the capture's state once more. Steady frames read the flag and write nothing.
     `ui_mouse_capture_close()` before `dsd_terminal_close()` turns the capture off, on ncurses with `mousemask(0)`,
-    which releases the mask so `endwin()` and a reopened terminal's first refresh (a second `initscr()` keeps the
-    screen, so it resumes) leave tracking off, and forgets the terminal. Each accepted notch posts `DSD_APP_CMD_CHANNEL_CYCLE_PREV` (up) or
+    which releases the mask so `endwin()` and a reopened terminal's first refresh (a new screen: the close freed the old
+    one with `delscreen()`) leave tracking off, and forgets the terminal. Each accepted notch posts `DSD_APP_CMD_CHANNEL_CYCLE_PREV` (up) or
     `DSD_APP_CMD_CHANNEL_CYCLE` (down) through `dsd_app_command_action()`, at most one per 150 ms on
     `dsd_realtime_mono_ns()` (later notches dropped, so a flick cannot flood the 128-slot queue, which drops its oldest
     command). Decided limits: a hard crash leaves an ncurses terminal in mouse mode; after `fg` tracking is on until the
