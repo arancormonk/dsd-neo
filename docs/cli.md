@@ -3994,6 +3994,21 @@ Troubleshooting:
 The local encoders emit unencrypted, unsigned frames. M17 CSMA channel access is not implemented; see
 `docs/m17-support.md`.
 
+Start
+
+- Each M17 mode sets itself up before the run starts. The stream encoder (`-fZ`) checks that it can read its input
+  (Pulse audio, stdin, TCP or UDP audio, or a radio in a build with radio support) and, in a build with Codec2, that
+  its Codec2 encoder is there. A build without Codec2 has no voice encoder: `-fZ` prints a warning at the start (`this
+  build has no Codec2 encoder: M17 stream frames (-fZ) carry no encoded voice, and receivers may play noise`), then
+  still reads its input and sends the stream with every voice payload zero-filled, which a receiver may play as noise
+  rather than silence. With `-o m17udp`, the stream and packet encoders (`-fZ`, `-fP`) open their socket. The M17
+  UDP/IP frame decoder (`-fU`) binds its receive socket and sets its receive timeout. A step that fails ends the run
+  with exit status 1 and a line saying why, before the frontends start (earlier versions could send dead air first and
+  end with no message).
+- A Stop during the start sends nothing: no dead air, no preamble, no packet.
+- The `-fU` receive socket is its own, apart from a UDP audio output: with `-o udp`, the decoded audio goes to the
+  `-o udp` target, whatever address the frames come from (issue #1057).
+
 M17 `-M` details
 
 - The value starts with `M17:` (any case; the fields are uppercased) and is at most 49 bytes; any other value is
