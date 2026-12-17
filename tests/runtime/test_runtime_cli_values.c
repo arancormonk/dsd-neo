@@ -1996,6 +1996,32 @@ test_bootstrap_needs_a_published_config(void) {
                     opts->rdio_api_url, cap.err);
         rc = 1;
     }
+    /* Issue #1043: a --profile with no config is refused after the publication, so its failure is still the one said,
+       and no --no-config notice comes before it. */
+    freeState(state);
+    initOpts(opts);
+    initState(state);
+    rc |= dsd_env_set(DSD_ENV_LAYER_HOST, "DSD_NEO_CONFIG", NULL) == 0 ? 0 : 1;
+    char profile_opt[] = "--profile";
+    char profile_name[] = "p";
+    char no_config[] = "--no-config";
+    char* profiled[] = {arg0, profile_opt, profile_name, no_config, NULL};
+    if (cli_capture_begin(&cap) == 0) {
+        exit_rc = -1;
+        dsd_neo_config_test_build_throws(1);
+        const int refused = dsd_runtime_bootstrap(4, profiled, opts, state, &argc_effective, &exit_rc);
+        dsd_neo_config_test_build_throws(0);
+        rc |= cli_capture_end(&cap) == 0 ? 0 : 1;
+        if (refused != DSD_BOOTSTRAP_ERROR || exit_rc != 1
+            || strstr(cap.err, "Could not publish the runtime config") == NULL
+            || strstr(cap.err, "needs a config") != NULL || strstr(cap.err, "NOTICE") != NULL) {
+            DSD_FPRINTF(stderr, "a profile with no config and no published config: boot %d exit %d\n%s\n", refused,
+                        exit_rc, cap.err);
+            rc = 1;
+        }
+    } else {
+        rc = 1;
+    }
     freeState(state);
     free(opts);
     free(state);
