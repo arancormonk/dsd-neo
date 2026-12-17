@@ -28,7 +28,8 @@ dsd_cli_usage_section_intro(void) {
     printf("      --config [PATH]        Enable INI config loading (default path if omitted)\n");
     printf("      --profile <name>       Load a named profile section (profile.<name>) of the config that\n");
     printf("                             --config or DSD_NEO_CONFIG loads; refused without one\n");
-    printf("      --list-profiles        List available profiles in the config and exit\n");
+    printf("      --list-profiles        List available profiles in the config and exit (32 at most, the rest\n");
+    printf("                             counted)\n");
     printf("      --interactive-setup    Run interactive bootstrap wizard\n");
     printf("      --print-config         Print the effective config (as INI) and exit, leaving out the secrets\n");
     printf("                             (rdio_api_key, rdio_api_url, the RadioReference app_key)\n");

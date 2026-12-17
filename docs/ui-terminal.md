@@ -605,8 +605,9 @@ Group policy reload:
 Config profiles:
 
 - In the Config menu, `Load profile...` lists `[profile.NAME]` sections from the active config path, or the default
-  config path when no config has been loaded yet. Loading a profile applies it to the running session and disables
-  autosave, matching CLI `--profile NAME` behavior.
+  config path when no config has been loaded yet, each profile once (names that differ only in letter case are one
+  profile). It holds 32; past that the status line says `N more not shown. Use --config PATH --profile NAME`. Loading
+  a profile applies it to the running session and disables autosave, matching CLI `--profile NAME` behavior.
 
 RadioReference import:
 

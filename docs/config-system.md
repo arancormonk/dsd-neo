@@ -219,6 +219,13 @@ dsd-neo --config config.ini --list-profiles
 The terminal Config menu also supports `Load profile...`, which lists profiles from
 the active config path and applies the selected overlay to the running session.
 
+Both lists show each profile once: sections whose names differ only in ASCII letter case are one profile (all of
+them apply, in file order) and are listed by the first spelling. `--list-profiles` shows at most 32 names (1024 bytes
+in all) and the terminal chooser 32; past that, `--list-profiles` adds `(N more not shown: ...)` and the chooser says
+`N more not shown. Use --config PATH --profile NAME`. N counts the `[profile.NAME]` sections left out, so a profile
+spelled twice past the list counts twice. `--validate-config` composes at most 64 profiles (each reopens the file) and
+reports an error for the sections it did not check, so such a file never validates as OK.
+
 ### Behavior
 
 - Base config is loaded first.
@@ -787,7 +794,8 @@ A row replaces each filter kind it specifies in full, or its entire naming table
 Explicit `--no-<kind>-filter` and `--no-service-names` override enabled/named defaults. Leaving the row
 restores configured defaults.
 A name for an identifier the `[receive]` filters or the `[analog]` tone filter reject is kept but never shows;
-`--validate-config` reports it as a warning (so `--strict-config` exits 2), for the base settings and for each profile.
+`--validate-config` reports it as a warning (so `--strict-config` exits 2), for the base settings and for each profile
+it checks (at most 64; see "Profile Support").
 
 **[analog] section:**
 | Key | Type | Description | Default |
@@ -889,6 +897,9 @@ Exit codes:
 `--validate-config` with no path checks the config the start loads (`--config PATH`, `DSD_NEO_CONFIG`, else the
 default config); a file that is not there is named (`Config path must name an existing regular file: PATH`), exit
 code 1. With `--profile`, see "Profile Support".
+
+A validation that cannot keep a diagnostic (out of memory) still counts it, says `PATH: validation incomplete: N
+diagnostics could not be kept (out of memory)` and exits 1; it never prints `OK`.
 
 Diagnostics are only printed when you run `--validate-config`. During normal
 startup, DSD-neo logs a notice when a config is loaded and warns if loading
@@ -1422,7 +1433,7 @@ the reason and the mode question is asked again.
 | Flag | Description |
 |------|-------------|
 | `--profile NAME` | Load named profile (overrides base config) from the config `--config` or `DSD_NEO_CONFIG` loads |
-| `--list-profiles` | List all profile names in config file |
+| `--list-profiles` | List the profile names in the config file (at most 32, the rest counted) |
 
 ### Bootstrap
 
