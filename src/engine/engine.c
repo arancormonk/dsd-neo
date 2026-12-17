@@ -5610,13 +5610,13 @@ engine_cleanup(dsd_opts* opts, dsd_state* state, int run_processed) {
     if (log_session_ledgers) {
         dmr_t3_missing_log_summary(state);
     }
-    // Before the scan coordinator goes: the parked targets' IDEN tables live in its snapshots.
-    if (opts->p25_bandplan_export_file[0] != '\0') {
+    /* Before the scan coordinator goes: the parked targets' IDEN tables live in its snapshots. Only a run that processed
+       its input replaces the export (issue #1023): a start that failed has learned nothing, and its rows would be an
+       import or an earlier session's. The exporter reports a failure or an empty plan itself. */
+    if (run_processed && opts->p25_bandplan_export_file[0] != '\0') {
         const int rows = dsd_engine_p25_bandplan_export(opts, state, opts->p25_bandplan_export_file);
         if (rows > 0) {
             LOG_INFO("NOTICE: Exported %d P25 band plan rows to %s\n", rows, opts->p25_bandplan_export_file);
-        } else {
-            LOG_WARN("WARNING: P25 band plan export to %s wrote nothing\n", opts->p25_bandplan_export_file);
         }
     }
     dsd_engine_signal_search_shutdown(opts, state);

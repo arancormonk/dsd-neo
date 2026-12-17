@@ -11766,6 +11766,29 @@ add_test(
     COMMAND dsd-neo_test_engine_lifecycle_finalize
 )
 
+# Issue #1023 (B3, B7): --p25-bandplan-export is written only by a run that processed its input, and an empty plan is
+# said once.
+add_executable(
+    dsd-neo_test_engine_bandplan_export_gate
+    engine/test_engine_bandplan_export_gate.c
+)
+target_include_directories(
+    dsd-neo_test_engine_bandplan_export_gate
+    PRIVATE ${PROJECT_SOURCE_DIR}/include
+)
+target_compile_definitions(
+    dsd-neo_test_engine_bandplan_export_gate
+    PRIVATE "DSD_NEO_TEST_EXAMPLES_DIR=\"${PROJECT_SOURCE_DIR}/examples\""
+)
+target_link_libraries(
+    dsd-neo_test_engine_bandplan_export_gate
+    PRIVATE dsd-neo_engine ${LIBS} dsd-neo_test_support
+)
+add_test(
+    NAME ENGINE_BANDPLAN_EXPORT_GATE
+    COMMAND dsd-neo_test_engine_bandplan_export_gate
+)
+
 # A symbol capture input whose DSDNSYM2 header the reader cannot use refuses the run's start, before the start hook
 # (issue #1023); headerless and soft captures still decode.
 add_executable(
