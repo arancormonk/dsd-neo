@@ -218,6 +218,7 @@ config_snapshot_equals_block_c(const dsdneoRuntimeConfig& lhs, const dsdneoRunti
     CONFIG_EQ_FIELD(dmr_t3_heur_is_set);
     CONFIG_EQ_FIELD(dmr_t3_heur_enable);
     CONFIG_EQ_FIELD(config_path_is_set);
+    CONFIG_EQ_FIELD(config_path_too_long);
     CONFIG_EQ_FIELD(cache_dir_is_set);
     CONFIG_EQ_FIELD(cc_cache_is_set);
     CONFIG_EQ_FIELD(cc_cache_enable);

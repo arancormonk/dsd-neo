@@ -248,15 +248,13 @@ bootstrap_explicit_config_path_for_load(const bootstrap_cli_args* args, const ch
 }
 
 /* The autosave keeps an explicit config path as given, so it must fit whole: DSD_NEO_CONFIG's value as the runtime
-   config published it, before its copy of it was cut to its field (its too-long flag, never the variable read again:
-   a host may change it meanwhile, issue #1043). */
+   config published it, before its copy of it was cut to its field (@p config_env_too_long, from the snapshot
+   @p config_env came from; never the variable read again, nor a later snapshot: issue #1043). */
 static int
 bootstrap_explicit_config_path_fits(const dsd_state* state, const char* cfg_path, const char* config_env,
-                                    int* out_exit_rc) {
+                                    int config_env_too_long, int* out_exit_rc) {
     const size_t cap = sizeof state->config_autosave_path;
-    const dsdneoRuntimeConfig* rcfg = dsd_neo_get_config();
-    const int env_cut = rcfg == NULL || rcfg->config_path_too_long;
-    if (strlen(cfg_path) < cap && (cfg_path != config_env || !env_cut)) {
+    if (strlen(cfg_path) < cap && (cfg_path != config_env || !config_env_too_long)) {
         return 1;
     }
     LOG_ERROR("Config path is too long (at most %zu bytes)\n", cap - 1U);
@@ -434,7 +432,7 @@ bootstrap_hold_autosave_for_profile(dsd_state* state, int explicit_profile_selec
 
 static int
 bootstrap_load_user_config_if_requested(dsd_opts* opts, dsd_state* state, const bootstrap_cli_args* args,
-                                        const char* config_env, int explicit_profile_selected,
+                                        const char* config_env, int config_env_too_long, int explicit_profile_selected,
                                         dsdneoUserConfig* user_cfg, int* user_cfg_loaded, int* out_exit_rc) {
     if (!opts || !state || !args || !user_cfg || !user_cfg_loaded) {
         return DSD_BOOTSTRAP_ERROR;
@@ -453,7 +451,8 @@ bootstrap_load_user_config_if_requested(dsd_opts* opts, dsd_state* state, const 
                                                out_exit_rc)) {
             return DSD_BOOTSTRAP_ERROR;
         }
-        if (!bootstrap_explicit_config_path_fits(state, explicit_cfg_path, config_env, out_exit_rc)) {
+        if (!bootstrap_explicit_config_path_fits(state, explicit_cfg_path, config_env, config_env_too_long,
+                                                 out_exit_rc)) {
             return DSD_BOOTSTRAP_ERROR;
         }
         /* The loader and the exit autosave each expand the path as given once, as this did (the file the log names):
@@ -850,17 +849,20 @@ bootstrap_publish_config(int* out_exit_rc) {
     return -1;
 }
 
-/* DSD_NEO_CONFIG's path in *@p out (NULL when unset), from a config published now: 0, or -1 (exit 1) when none can
-   be, so no earlier session's config file is picked. */
+/* DSD_NEO_CONFIG's path in *@p out (NULL when unset) and whether it was cut to fit (*@p out_too_long), both from the
+   one config published now (issue #1043: a later snapshot never mixes in): 0, or -1 (exit 1) when none can be, so no
+   earlier session's config file is picked. */
 static int
-bootstrap_get_config_env_path(const char** out, int* out_exit_rc) {
+bootstrap_get_config_env_path(const char** out, int* out_too_long, int* out_exit_rc) {
     *out = NULL;
+    *out_too_long = 0;
     if (bootstrap_publish_config(out_exit_rc) != 0) {
         return -1;
     }
     const dsdneoRuntimeConfig* rcfg = dsd_neo_get_config();
     if (rcfg && rcfg->config_path_is_set) {
         *out = rcfg->config_path;
+        *out_too_long = rcfg->config_path_too_long;
     }
     return 0;
 }
@@ -1335,14 +1337,12 @@ bootstrap_refuse_malformed_argv(int argc, char** argv, const bootstrap_cli_args*
    the load reads (never read again here: a host may change it meanwhile). 1 when refused. */
 static int
 bootstrap_refuse_profile_source(int argc, char** argv, const bootstrap_cli_args* args, const char* config_env,
-                                int* out_exit_rc) {
+                                int config_env_too_long, int* out_exit_rc) {
     if (args->cfg_path_positional_ini) {
         return 0; /* a lone .ini argument: no --profile */
     }
     dsd_cli_argv_check chk;
-    const dsdneoRuntimeConfig* rcfg = dsd_neo_get_config();
-    const int env_too_long = rcfg != NULL && rcfg->config_path_too_long;
-    if (dsd_cli_check_profile_source(argc, argv, config_env, env_too_long, &chk) == DSD_CLI_ARGV_OK) {
+    if (dsd_cli_check_profile_source(argc, argv, config_env, config_env_too_long, &chk) == DSD_CLI_ARGV_OK) {
         return 0;
     }
     char msg[256];
@@ -1459,10 +1459,11 @@ bootstrap_run(int argc, char** argv, dsd_opts* opts, dsd_state* state, int* out_
     /* The runtime config published (its failure is said first), then where a --profile reads from (issue #1043),
        before any notice, load or one-shot. */
     const char* config_env = NULL;
-    if (bootstrap_get_config_env_path(&config_env, out_exit_rc) != 0) {
+    int config_env_too_long = 0;
+    if (bootstrap_get_config_env_path(&config_env, &config_env_too_long, out_exit_rc) != 0) {
         return DSD_BOOTSTRAP_ERROR;
     }
-    if (bootstrap_refuse_profile_source(argc, argv, &args, config_env, out_exit_rc)) {
+    if (bootstrap_refuse_profile_source(argc, argv, &args, config_env, config_env_too_long, out_exit_rc)) {
         return DSD_BOOTSTRAP_ERROR;
     }
     bootstrap_note_no_config(&args);
@@ -1472,8 +1473,9 @@ bootstrap_run(int argc, char** argv, dsd_opts* opts, dsd_state* state, int* out_
     dsdneoUserConfig user_cfg;
     DSD_MEMSET(&user_cfg, 0, sizeof user_cfg);
 
-    int boot_rc = bootstrap_load_user_config_if_requested(opts, state, &args, config_env, explicit_profile_selected,
-                                                          &user_cfg, &user_cfg_loaded, out_exit_rc);
+    int boot_rc =
+        bootstrap_load_user_config_if_requested(opts, state, &args, config_env, config_env_too_long,
+                                                explicit_profile_selected, &user_cfg, &user_cfg_loaded, out_exit_rc);
     if (boot_rc != DSD_BOOTSTRAP_CONTINUE) {
         return boot_rc;
     }

@@ -22,6 +22,7 @@
 #include <dsd-neo/runtime/cli.h>
 #include <dsd-neo/runtime/config.h>
 #include <dsd-neo/runtime/fp_mode.h>
+#include <dsd-neo/runtime/log.h>
 #include <dsd-neo/runtime/path_policy.h>
 #include <errno.h>
 #include <fenv.h>
@@ -2063,6 +2064,125 @@ test_bootstrap_needs_a_published_config(void) {
     return rc;
 }
 
+/* Issue #1043 (gate r3): the published snapshot says whether DSD_NEO_CONFIG was cut, so a path that grows past what it
+   holds (or shrinks back to fit) publishes anew, never reuses the snapshot whose path reads the same. */
+static int
+test_config_path_length_publishes_anew(void) {
+    char fit[1024];
+    DSD_MEMSET(fit, 'f', sizeof fit - 1U);
+    fit[0] = '/';
+    fit[sizeof fit - 1U] = '\0'; /* 1023 bytes: holds whole */
+    char over[1025];
+    DSD_SNPRINTF(over, sizeof over, "%sx", fit); /* 1024 bytes: cut to the same 1023 */
+    int rc = 0;
+
+    static const struct {
+        int first_over;
+    } order[] = {{0}, {1}};
+
+    for (size_t i = 0; i < sizeof order / sizeof order[0]; i++) {
+        for (int step = 0; step < 2; step++) {
+            const int over_now = (step == 0) == (order[i].first_over != 0);
+            rc |= dsd_env_set(DSD_ENV_LAYER_HOST, "DSD_NEO_CONFIG", over_now ? over : fit) == 0 ? 0 : 1;
+            rc |= dsd_neo_config_init_checked() == 0 ? 0 : 1;
+            const dsdneoRuntimeConfig* cfg = dsd_neo_get_config();
+            if (cfg == NULL || cfg->config_path_too_long != over_now || strcmp(cfg->config_path, fit) != 0) {
+                DSD_FPRINTF(stderr, "config path %s after %s: too long %d\n", over_now ? "over" : "fit",
+                            step == 0 ? "nothing" : (over_now ? "fit" : "over"),
+                            cfg != NULL ? cfg->config_path_too_long : -1);
+                rc = 1;
+            }
+        }
+    }
+    dsd_env_clear_layer(DSD_ENV_LAYER_HOST);
+    dsd_neo_config_init();
+    return rc;
+}
+
+/* Armed by test_bootstrap_reads_one_config_snapshot() alone: the log tap stays installed for the process. */
+static int g_long_config_tap_armed;
+static int g_long_config_tap_fired;
+
+/* A log tap that, at the --no-config notice, publishes a snapshot with a DSD_NEO_CONFIG too long to hold and then the
+   one before it again (issue #1043, gate r3: a refresh between the bootstrap's reads). */
+static void
+publish_long_config_at_notice(dsd_neo_log_level_t level, const char* text, void* ctx) {
+    (void)level;
+    if (!g_long_config_tap_armed || text == NULL || strstr(text, "--no-config has no effect") == NULL) {
+        return;
+    }
+    g_long_config_tap_fired++;
+    (void)dsd_env_set(DSD_ENV_LAYER_SESSION, "DSD_NEO_CONFIG", (const char*)ctx);
+    (void)dsd_neo_config_init_checked();
+    (void)dsd_env_set(DSD_ENV_LAYER_SESSION, "DSD_NEO_CONFIG", NULL);
+    (void)dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
+}
+
+/* Issue #1043 (gate r3): the bootstrap judges DSD_NEO_CONFIG's path and its too-long flag from the one snapshot it
+   published, so a refresh another thread publishes meanwhile neither refuses the path it took nor lets a cut one load. */
+static int
+test_bootstrap_reads_one_config_snapshot(void) {
+    char dir[DSD_TEST_PATH_MAX];
+    char ini[DSD_TEST_PATH_MAX];
+    if (!dsd_test_mkdtemp(dir, sizeof dir, "runtime_cli_values_snap")
+        || dsd_test_path_join(ini, sizeof ini, dir, "a.ini")) {
+        return 1;
+    }
+    FILE* fp = dsd_fopen_private(ini, "wb");
+    if (fp == NULL) {
+        return 1;
+    }
+    (void)fputs("[profile.p]\nmode.decode = \"dmr\"\n", fp);
+    (void)fclose(fp);
+    static char long_path[1100];
+    DSD_MEMSET(long_path, 'l', sizeof long_path - 1U);
+    long_path[0] = '/';
+    long_path[sizeof long_path - 1U] = '\0';
+    (void)dsd_test_unsetenv("DSD_NEO_CONFIG");
+    (void)dsd_test_setenv("DSD_NEO_NO_BOOTSTRAP", "1", 1);
+    int rc = dsd_env_set(DSD_ENV_LAYER_HOST, "DSD_NEO_CONFIG", ini) == 0 ? 0 : 1;
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(dsd_opts));
+    dsd_state* state = (dsd_state*)calloc(1, sizeof(dsd_state));
+    cli_capture cap;
+    if (!opts || !state || cli_capture_begin(&cap) != 0) {
+        free(opts);
+        free(state);
+        return 1;
+    }
+    initOpts(opts);
+    initState(state);
+    char arg0[] = "dsd-neo";
+    char profile[] = "--profile";
+    char name[] = "p";
+    char no_config[] = "--no-config";
+    char list[] = "--list-profiles";
+    char* argv[] = {arg0, profile, name, no_config, list, NULL};
+    int argc_effective = 0;
+    int exit_rc = -1;
+    dsd_neo_log_set_tap(publish_long_config_at_notice, long_path); /* installed once, for the process */
+    g_long_config_tap_fired = 0;
+    g_long_config_tap_armed = 1;
+    const int boot = dsd_runtime_bootstrap(5, argv, opts, state, &argc_effective, &exit_rc);
+    g_long_config_tap_armed = 0;
+    rc |= cli_capture_end(&cap) == 0 ? 0 : 1;
+    if (g_long_config_tap_fired != 1 || exit_rc != 0 || strstr(cap.out, "  p\n") == NULL
+        || strstr(cap.err, "too long") != NULL) {
+        DSD_FPRINTF(stderr, "a refresh during the bootstrap: boot %d exit %d\n%s\n%s\n", boot, exit_rc, cap.out,
+                    cap.err);
+        rc = 1;
+    }
+    freeState(state);
+    free(opts);
+    free(state);
+    dsd_env_clear_layer(DSD_ENV_LAYER_HOST);
+    dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
+    (void)dsd_test_unsetenv("DSD_NEO_NO_BOOTSTRAP");
+    dsd_neo_config_init();
+    static const char* const names[] = {"a.ini", NULL};
+    rc |= dsd_test_remove_temp_dir(dir, names) == 0 ? 0 : 1;
+    return rc;
+}
+
 /* Issue #1043 (gate r2): a DSD_NEO_CONFIG longer than the runtime config holds is refused as too long by the start
    check (as the start reads it) and by the bootstrap from the value it published, never as another file's spelling;
    a host that shortens it after the publication does not make the cut path load. */
@@ -2511,6 +2631,8 @@ main(void) {
     rc |= test_bootstrap_needs_a_published_config();
     rc |= test_bootstrap_judges_the_published_config_path();
     rc |= test_long_config_env_refused_whole();
+    rc |= test_config_path_length_publishes_anew();
+    rc |= test_bootstrap_reads_one_config_snapshot();
     rc |= test_calculator_map_is_the_last_word();
     if (rc == 0) {
         printf("RUNTIME_CLI_VALUES: OK\n");
