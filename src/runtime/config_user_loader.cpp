@@ -213,30 +213,42 @@ parse_section_header_line(const char* line, char* out_section, size_t out_sectio
 
 static thread_local int t_section_warnings = 1;
 
-/* What a root open's saved @p err says, in fixed words (issue #1043): the opener refuses a directory or another file
-   that is not regular with EINVAL, so that one names the rule, not a guess at the cause. */
+/* The open errors a root config's failed open is said by, in fixed words (issue #1043). The opener refuses a directory
+   or another file that is not regular with EINVAL, so that one names the rule, not a guess at the cause; it follows no
+   symbolic link at the end of a path (O_NOFOLLOW), so one link alone is ELOOP too (EMLINK on FreeBSD and DragonFly). */
+static const struct {
+    int err;
+    const char* text;
+} k_open_error_reasons[] = {
+    {ENOENT, "it does not exist"},
+    {ENOTDIR, "a part of its path is not a folder"},
+#if defined(_WIN32)
+    /* the opener's catch-all there */
+    {EACCES, "access denied, or a name Windows cannot open"},
+    {EPERM, "access denied, or a name Windows cannot open"},
+#else
+    {EACCES, "permission denied"},          {EPERM, "permission denied"},
+#endif
+    {EINVAL, "it is not a regular file"},
+#ifdef ELOOP
+    {ELOOP, "it is a symbolic link, which is not followed, or its path loops; give the file's own path"},
+#endif
+#if defined(__FreeBSD__) || defined(__DragonFly__)
+    {EMLINK, "it is a symbolic link, which is not followed, or its path loops; give the file's own path"},
+#endif
+    {ENAMETOOLONG, "its path is too long"},
+    {EMFILE, "too many open files"},
+    {ENFILE, "too many open files"},
+    {EIO, "an I/O error"},
+};
+
+/* What a root open's saved @p err says (k_open_error_reasons), or NULL for another error. */
 static const char*
 open_error_reason(int err) {
-    switch (err) {
-        case ENOENT: return "it does not exist";
-        case ENOTDIR: return "a part of its path is not a folder";
-        case EACCES:
-#if defined(_WIN32)
-        case EPERM: return "access denied, or a name Windows cannot open"; /* the opener's catch-all there */
-#else
-        case EPERM: return "permission denied";
-#endif
-        case EINVAL: return "it is not a regular file";
-#ifdef ELOOP
-        /* The opener follows no symbolic link at the end of a path (O_NOFOLLOW), so one link alone is ELOOP too. */
-        case ELOOP: return "it is a symbolic link, which is not followed, or its path loops; give the file's own path";
-#endif
-        case ENAMETOOLONG: return "its path is too long";
-        case EMFILE:
-        case ENFILE: return "too many open files";
-        case EIO: return "an I/O error";
-        default: return NULL;
-    }
+    const auto* const end = std::end(k_open_error_reasons);
+    const auto* const found =
+        std::find_if(std::begin(k_open_error_reasons), end, [err](const auto& reason) { return reason.err == err; });
+    return found != end ? found->text : NULL;
 }
 
 /* The root config @p path did not open (@p err saved at the failed open): said once, with the path asked for, unless
