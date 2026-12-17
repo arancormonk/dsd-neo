@@ -5198,9 +5198,10 @@ test_companion_cells_and_bytes() {
         refused_with(result, QStringLiteral("Channel map file 'refmap.csv' row 2: --key-profile-ref: expects 1 to 63 "
                                             "letters, digits, '_' or '-', not starting with '-'")));
 
-    // A map naming the same two files on 300,000 rows asks for those two, holding one row's references at a time.
+    // A map naming the same two files on 30,000 rows asks for those two, holding one row's references at a time (the
+    // counter proves the bound; a larger map only makes the run slower under sanitizers).
     QByteArray repeated = "channel,frequency_hz,keys_hex_csv,keys_dec_csv\n";
-    for (int i = 0; i < 300000; ++i) {
+    for (int i = 0; i < 30000; ++i) {
         repeated += "1,461000000,a,b\n";
     }
     dsd_qt::csv_bundle_test_reset_held_references();

@@ -396,7 +396,10 @@ rewriteReferences(const QByteArray& map, const std::function<QString(const MapRe
             from = ref.at + ref.length;
         },
         true);
-    out.bytes.append(map.constData() + from, map.size() - from);
+    /* A failed visit stops here: the rest of the map is never appended, so the buffer never outgrows its reserve. */
+    if (read) {
+        out.bytes.append(map.constData() + from, map.size() - from);
+    }
     if (!read || out.bytes.size() != size) {
         DSD_SECURE_ZERO(out.bytes.data(), static_cast<size_t>(out.bytes.size()));
         out.bytes.clear();
