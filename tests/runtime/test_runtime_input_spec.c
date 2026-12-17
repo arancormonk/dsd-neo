@@ -1767,11 +1767,36 @@ test_endpoint_spec_read(void) {
     return rc;
 }
 
+/* Issue #1043: a name read from a file, copied for display: every control character (0x01-0x1F, 0x7F) as '?', other
+   bytes (UTF-8 included) as they are, cut to the room; NULL reads as "". */
+static int
+test_text_copy_for_display(void) {
+    int rc = 0;
+    char out[16];
+    dsd_text_copy_for_display(out, sizeof out, "a\x1b[2J\tb\x7f\xc3\xa9");
+    if (strcmp(out, "a?[2J?b?\xc3\xa9") != 0) {
+        DSD_FPRINTF(stderr, "FAIL: display copy '%s'\n", out);
+        rc = 1;
+    }
+    dsd_text_copy_for_display(out, 4U, "abcdef");
+    if (strcmp(out, "abc") != 0) {
+        DSD_FPRINTF(stderr, "FAIL: display copy not cut to its room: '%s'\n", out);
+        rc = 1;
+    }
+    dsd_text_copy_for_display(out, sizeof out, NULL);
+    if (out[0] != '\0') {
+        rc = 1;
+    }
+    dsd_text_copy_for_display(NULL, 4U, "x"); /* no room: nothing written, no crash */
+    return rc;
+}
+
 int
 main(void) {
     int rc = 0;
     dsd_neo_log_set_tap(capture_log, NULL);
     rc |= test_spec_gain_overflow_refused();
+    rc |= test_text_copy_for_display();
     rc |= test_spec_frequency_rounds_to_the_hz();
     rc |= test_spec_squelch_grammar();
     rc |= test_rtl_device_field_grammar();

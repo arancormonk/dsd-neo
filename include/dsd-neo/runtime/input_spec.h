@@ -192,6 +192,11 @@ int dsd_input_file_path_is_dash_name(const char* path);
  * line or drive a terminal when printed (issue #1037). */
 int dsd_text_has_control_byte(const char* text);
 
+/** @brief @p src (NULL reads as "") into @p dst for display, cut to @p cap - 1 bytes, with each control character
+ * (0x01-0x1F, 0x7F) shown as '?' (issue #1043): a name read from a file (a profile section) printed to a terminal, a
+ * log or a toast can drive nothing. The text itself is kept for lookup. */
+void dsd_text_copy_for_display(char* dst, size_t cap, const char* src);
+
 /** @brief The output an `-o` spec names (dsd_output_spec_classify()). */
 typedef enum {
     DSD_OUTPUT_BACKEND_NONE = 0,

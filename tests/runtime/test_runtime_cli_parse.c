@@ -14407,6 +14407,8 @@ test_iq_stream_refuses_tuning_options(void) {
 
 /* Nonzero: the next bootstrap_with_ini() names its temporary config in DSD_NEO_CONFIG (issue #1043), unset after. */
 static int g_boot_config_env_ini;
+/* Non-NULL: the config bootstrap_with_ini_out() writes for its "{ini}" (issue #1043); NULL an empty one. */
+static const char* g_boot_ini_override;
 
 /* Bootstrap "dsd-neo" with the @p nargs arguments @p args, a "{ini}" among them standing for a temporary config file
    holding @p ini; returns what the bootstrap returns, and the stderr it printed in @p err. */
@@ -14485,7 +14487,8 @@ bootstrap_with_ini_out(const char* const* args, int nargs, int* exit_rc, const c
         return -104;
     }
     dsd_close(fd);
-    int boot = bootstrap_with_ini("", args, nargs, exit_rc, err, err_size, opts, state);
+    int boot = bootstrap_with_ini(g_boot_ini_override != NULL ? g_boot_ini_override : "", args, nargs, exit_rc, err,
+                                  err_size, opts, state);
     (void)fflush(stdout);
     (void)dsd_dup2(saved, DSD_STDOUT_FILENO);
     dsd_close(saved);
@@ -15471,6 +15474,33 @@ test_bootstrap_profile_load_failures_said(void) {
                         run.exit_rc, run.err);
             rc = 1;
         }
+    }
+    /* --list-profiles shows a section name's control bytes as '?' */
+    {
+        const char* const args[] = {"--config", "{ini}", "--list-profiles"};
+        dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(dsd_opts));
+        dsd_state* state = (dsd_state*)calloc(1, sizeof(dsd_state));
+        if (!opts || !state) {
+            free(opts);
+            free(state);
+            return 1;
+        }
+        initOpts(opts);
+        initState(state);
+        int exit_rc = -1;
+        const char* out = NULL;
+        static char err[4096];
+        g_boot_ini_override = "[profile.a\x1b[2Jb]\nmode.decode = \"dmr\"\n";
+        (void)bootstrap_with_ini_out(args, 3, &exit_rc, &out, err, sizeof err, opts, state);
+        g_boot_ini_override = NULL;
+        if (exit_rc != 0 || strstr(out, "  a?[2Jb\n") == NULL || strchr(out, '\x1b') != NULL) {
+            DSD_FPRINTF(stderr, "--list-profiles of a name holding an escape: exit %d\n%s\n%s\n", exit_rc, out, err);
+            rc = 1;
+        }
+        close_parse_outputs(opts);
+        freeState(state);
+        free(opts);
+        free(state);
     }
     /* The IF keys refused after the load: a profile run's autosave is already off */
     {

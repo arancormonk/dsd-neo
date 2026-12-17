@@ -825,7 +825,9 @@ bootstrap_handle_list_profiles(const bootstrap_cli_args* args, const char* confi
     } else {
         printf("Profiles in %s:\n", lpath);
         for (int i = 0; i < count; i++) {
-            printf("  %s\n", names[i]);
+            char shown[64];
+            dsd_text_copy_for_display(shown, sizeof shown, names[i]); /* a section name the file holds (#1043) */
+            printf("  %s\n", shown);
         }
     }
     bootstrap_set_exit_rc(out_exit_rc, 0);

@@ -3139,12 +3139,57 @@ test_out_of_range_message_in_a_comma_locale(void) {
     return rc;
 }
 
+/* Issue #1043: the validator's printed lines show the file's own control bytes ('[profile.a<ESC>b]', a key holding
+   one) as '?', in the section, the key and the message, for a syntax and a composed diagnostic; the diagnostics keep
+   the bytes. */
+static int
+test_diagnostics_print_shows_no_control_bytes(void) {
+    static const char k_ini[] = "[mode]\ndecode = \"dmr\"\n\n[profile.a\x1b[2Jb]\nbad\x1bkey\x7f = 1\n"
+                                "mode.dmr_lrrp_ports = \"99999999\"\n";
+    char path[DSD_TEST_PATH_MAX];
+    if (write_temp_config(k_ini, path, sizeof path) != 0) {
+        return 1;
+    }
+    dsdcfg_diagnostics_t diags;
+    DSD_MEMSET(&diags, 0, sizeof diags);
+    (void)dsd_user_config_validate(path, &diags);
+    (void)remove(path);
+    int kept = 0;
+    for (int i = 0; i < diags.count; i++) {
+        kept |= strchr(diags.items[i].section, '\x1b') != nullptr;
+    }
+    FILE* tmp = tmpfile();
+    if (!tmp) {
+        dsdcfg_diags_free(&diags);
+        return 1;
+    }
+    dsdcfg_diags_print(&diags, tmp, "config.ini");
+    std::string output;
+    if (fseek(tmp, 0, SEEK_SET) == 0) {
+        char buf[1024];
+        size_t n = 0;
+        while ((n = fread(buf, 1, sizeof buf, tmp)) > 0) {
+            output.append(buf, n);
+        }
+    }
+    fclose(tmp);
+    dsdcfg_diags_free(&diags);
+    const bool control = output.find_first_of("\x1b\x7f") != std::string::npos;
+    if (!kept || control || output.find("[profile.a?[2jb] bad?key?") == std::string::npos
+        || output.find("[profile.a?[2Jb] mode.dmr_lrrp_ports") == std::string::npos) {
+        DSD_FPRINTF(stderr, "FAIL: printed diagnostics carry control bytes (kept %d):\n%s\n", kept, output.c_str());
+        return 1;
+    }
+    return 0;
+}
+
 int
 main(void) {
     int rc = 0;
 
     rc |= test_schema_accessors_and_type_names();
     rc |= test_diagnostics_direct_api_and_print_formats();
+    rc |= test_diagnostics_print_shows_no_control_bytes();
     rc |= test_valid_config();
     rc |= test_out_of_range_message_in_a_comma_locale();
     rc |= test_soapy_text_capacity();
