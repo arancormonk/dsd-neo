@@ -1262,14 +1262,29 @@ bootstrap_positional_ini_as_config(char** argv, char** out) {
     out[3] = NULL;
 }
 
-/* dsd_cli_check_profile_source() of the argv as checked, with DSD_NEO_CONFIG as the session the start runs reads it:
-   below the session layer, which the bootstrap clears first, so a pre-check reads it as the bootstrap will without
-   touching the running session's (issue #1043). */
-static dsd_cli_argv_status
-bootstrap_check_profile_source(int argc, char** argv, dsd_cli_argv_check* chk) {
-    char config_env[DSD_ENV_PATH_MAX];
-    const size_t need = dsd_env_copy_below(DSD_ENV_LAYER_SESSION, "DSD_NEO_CONFIG", config_env, sizeof config_env);
-    return dsd_cli_check_profile_source(argc, argv, need > 1U ? config_env : NULL, chk);
+/* dsd_runtime_check_start_argv()'s checks of a readable argv: a lone .ini argument as the config's path, then the
+   structure, the values and where a --profile reads from. 0 when sound, 1 with the refusal in @p msg. */
+static int
+bootstrap_check_readable_start_argv(int argc, char** argv, char* msg, size_t msg_size) {
+    bootstrap_cli_args args;
+    bootstrap_parse_cli_args(argc, argv, &args);
+    bootstrap_apply_positional_ini_shortcut(argc, argv, &args);
+    dsd_cli_argv_check chk;
+    char* config_argv[4];
+    int checked_argc = argc;
+    char** checked_argv = argv;
+    if (args.cfg_path_positional_ini) {
+        bootstrap_positional_ini_as_config(argv, config_argv);
+        checked_argc = 3;
+        checked_argv = config_argv;
+    }
+    if (dsd_cli_check_argv(checked_argc, checked_argv, &chk) == DSD_CLI_ARGV_OK
+        && dsd_cli_check_values(checked_argc, checked_argv, &chk) == DSD_CLI_ARGV_OK
+        && dsd_cli_check_start_profile_source(checked_argc, checked_argv, &chk) == DSD_CLI_ARGV_OK) {
+        return 0;
+    }
+    (void)dsd_cli_format_argv_refusal(&chk, msg, msg_size);
+    return 1;
 }
 
 int
@@ -1294,25 +1309,7 @@ dsd_runtime_check_start_argv(int argc, char** argv, char* msg, size_t msg_size) 
         }
         return 1;
     }
-    bootstrap_cli_args args;
-    bootstrap_parse_cli_args(argc, argv, &args);
-    bootstrap_apply_positional_ini_shortcut(argc, argv, &args);
-    dsd_cli_argv_check chk;
-    char* config_argv[4];
-    int checked_argc = argc;
-    char** checked_argv = argv;
-    if (args.cfg_path_positional_ini) {
-        bootstrap_positional_ini_as_config(argv, config_argv);
-        checked_argc = 3;
-        checked_argv = config_argv;
-    }
-    if (dsd_cli_check_argv(checked_argc, checked_argv, &chk) == DSD_CLI_ARGV_OK
-        && dsd_cli_check_values(checked_argc, checked_argv, &chk) == DSD_CLI_ARGV_OK
-        && bootstrap_check_profile_source(checked_argc, checked_argv, &chk) == DSD_CLI_ARGV_OK) {
-        return 0;
-    }
-    (void)dsd_cli_format_argv_refusal(&chk, msg, msg_size);
-    return 1;
+    return bootstrap_check_readable_start_argv(argc, argv, msg, msg_size);
 }
 
 /* The argv's structure and then its values first (issue #1037): a refused command line loads no config, prints no notice,
@@ -1335,7 +1332,7 @@ bootstrap_refuse_profile_source(int argc, char** argv, const bootstrap_cli_args*
         return 0; /* a lone .ini argument: no --profile */
     }
     dsd_cli_argv_check chk;
-    if (bootstrap_check_profile_source(argc, argv, &chk) == DSD_CLI_ARGV_OK) {
+    if (dsd_cli_check_start_profile_source(argc, argv, &chk) == DSD_CLI_ARGV_OK) {
         return 0;
     }
     char msg[256];

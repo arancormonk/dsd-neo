@@ -250,6 +250,14 @@ dsd_cli_argv_status dsd_cli_check_profile_source(int argc, char** argv, const ch
                                                  dsd_cli_argv_check* out);
 
 /**
+ * @brief dsd_cli_check_profile_source() with DSD_NEO_CONFIG as the session a start runs reads it: below the session
+ * layer, which the bootstrap clears first (dsd_env_copy_below()), so a frontend's start check and the bootstrap judge
+ * the same value, and the running session's own overrides are neither read nor touched (issue #1043). A value longer
+ * than DSD_ENV_PATH_MAX - 1 bytes is read cut (the bootstrap refuses such a config path).
+ */
+dsd_cli_argv_status dsd_cli_check_start_profile_source(int argc, char** argv, dsd_cli_argv_check* out);
+
+/**
  * @brief Nonzero when a value from the command line may be printed in a diagnostic: it holds only printable ASCII
  * ("" included) and does not start with '-', so it can be no option the command line swallowed (an attached key, an
  * `--api-token=` token) and no control sequence. Decide on the whole original value, before splitting or converting it.

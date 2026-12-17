@@ -47,6 +47,7 @@
 #include <dsd-neo/core/state.h>
 #include <dsd-neo/core/state_fwd.h>
 #include <dsd-neo/core/wav_recording.h>
+#include <dsd-neo/platform/env.h>
 #include <dsd-neo/runtime/analog_channel.h>
 #include <dsd-neo/runtime/bootstrap.h>
 #include <dsd-neo/runtime/cli.h>
@@ -221,8 +222,16 @@ test_qt_check_matches_the_decoders(void) {
                                 QStringLiteral("-r a.mbe b.mbe"),
                                 QStringLiteral("--rdio-api-key --print-config"),
                                 QStringLiteral("-J -fs"),
+                                QStringLiteral("--profile night"),
+                                QStringLiteral("--config /data/a.ini --profile night"),
+                                QStringLiteral("--config /data/a.ini --profile night --validate-config /data/b.ini"),
                                 nul,
                                 lone};
+    /* What each agrees on, for the profile rows (issue #1043): all three refusing a profile with no config, or a
+       validation of another file, and all three taking one with its config. */
+    const QStringList refusedApp{QStringLiteral("--profile night"),
+                                 QStringLiteral("--config /data/a.ini --profile night --validate-config /data/b.ini")};
+    const QStringList takenApp{QStringLiteral("--config /data/a.ini --profile night")};
     for (const QString& app : appExtras) {
         QVariantMap sys{
             {QStringLiteral("sourceType"), QStringLiteral("usb")},
@@ -252,6 +261,9 @@ test_qt_check_matches_the_decoders(void) {
                         service);
         }
         expect("the app's check is the service's", qt == service && built == service);
+        if (refusedApp.contains(app) || takenApp.contains(app)) {
+            expect("a profile row's outcome", qt == takenApp.contains(app));
+        }
         if (!candidate.join(QString()).contains(QChar(0))) {
             QList<QByteArray> storage{QByteArray("dsd-neo")};
             for (const QString& arg : candidate) {
@@ -1767,6 +1779,8 @@ test_refused_option_after_each_value_option() {
 int
 main(int argc, char** argv) {
     QCoreApplication app(argc, argv);
+    /* A DSD_NEO_CONFIG the caller exported would give a --profile its config: hidden, as a host would (#1043). */
+    (void)dsd_env_set(DSD_ENV_LAYER_HOST, "DSD_NEO_CONFIG", nullptr);
     app.setOrganizationName(QStringLiteral("dsd-neo-test"));
     app.setApplicationName(QStringLiteral("session-args-parse-%1").arg(QCoreApplication::applicationPid()));
     dsd_test_qt_isolate_paths();

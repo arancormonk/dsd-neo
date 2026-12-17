@@ -51,6 +51,7 @@
 
 #include <dsd-neo/core/opts.h>
 #include <dsd-neo/engine/trunk_scan.h>
+#include <dsd-neo/platform/env.h>
 #include <dsd-neo/platform/file_compat.h>
 #include <dsd-neo/runtime/analog_channel.h>
 #include "dsd-neo/core/safe_api.h"
@@ -3156,8 +3157,12 @@ test_dmr_channels_last(void) {
     expect("a bare '--' in the extra options refuses the start",
            ended.isEmpty() && error == SessionArgsError::ExtraIncomplete);
     /* A profile named "--" is a name, as the decoder reads it (RUNTIME_CLI_PARSE), so it ends
-       nothing either: the saved channels still come last, after the user's file. */
+       nothing either: the saved channels still come last, after the user's file. A profile reads from the config the
+       extra options load (issue #1043); with none it is refused before the start. */
     sys["extraArgs"] = QStringLiteral("--profile -- --dmr-chan-overrides /data/system.csv");
+    (void)session_args_build(sys, prefs, &error);
+    expect("a profile with no config is refused", error == SessionArgsError::ExtraStructure);
+    sys["extraArgs"] = QStringLiteral("--config /data/a.ini --profile -- --dmr-chan-overrides /data/system.csv");
     const QStringList profiled = session_args_build(sys, prefs, &error);
     expect("a profile named '--' ends nothing",
            error == SessionArgsError::None && profiled.size() >= 2
@@ -3533,6 +3538,8 @@ test_profile_paths_and_empty_file_input() {
 int
 main(int argc, char** argv) {
     QCoreApplication app(argc, argv);
+    /* A DSD_NEO_CONFIG the caller exported would give a --profile its config: hidden, as a host would (#1043). */
+    (void)dsd_env_set(DSD_ENV_LAYER_HOST, "DSD_NEO_CONFIG", nullptr);
     QTemporaryDir data;
     qputenv("XDG_DATA_HOME", data.path().toUtf8());
     /* AppPrefs persists through QSettings: keep it in the scratch directory. */

@@ -15,6 +15,7 @@
 #include <dsd-neo/io/iq_capture.h>
 #include <dsd-neo/platform/audio.h>
 #include <dsd-neo/platform/c_numeric.h>
+#include <dsd-neo/platform/env.h>
 #include <dsd-neo/platform/posix_compat.h>
 #include <dsd-neo/runtime/cli.h>
 #include <dsd-neo/runtime/input_spec.h>
@@ -656,4 +657,11 @@ dsd_cli_check_profile_source(int argc, char** argv, const char* config_env, dsd_
         }
     }
     return DSD_CLI_ARGV_OK;
+}
+
+dsd_cli_argv_status
+dsd_cli_check_start_profile_source(int argc, char** argv, dsd_cli_argv_check* out) {
+    char config_env[DSD_ENV_PATH_MAX];
+    const size_t need = dsd_env_copy_below(DSD_ENV_LAYER_SESSION, "DSD_NEO_CONFIG", config_env, sizeof config_env);
+    return dsd_cli_check_profile_source(argc, argv, need > 1U ? config_env : NULL, out);
 }
