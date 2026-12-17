@@ -241,10 +241,48 @@ test_name_case(void) {
     dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
 }
 
+/* The value below a layer (dsd_env_copy_below(), issue #1043): what a start's pre-check reads as the session it would
+   start sees it, with the running session's overrides left out and a host hide kept. */
+static const char*
+get_below(dsd_env_layer layer, const char* name) {
+    static char buf[256];
+    const size_t need = dsd_env_copy_below(layer, name, buf, sizeof buf);
+    return need == 0U ? NULL : buf;
+}
+
+static void
+test_copy_below(void) {
+    const char* name = "DSD_NEO_TEST_ENV_BELOW";
+    assert(dsd_test_unsetenv(name) == 0);
+    /* A session value over nothing: the session reads it, the layers below do not. */
+    assert(dsd_env_set(DSD_ENV_LAYER_SESSION, name, "session") == 0);
+    assert(streq(get(name), "session"));
+    assert(get_below(DSD_ENV_LAYER_SESSION, name) == NULL);
+    /* A session hide over a host value: the layers below still give the host value. */
+    assert(dsd_env_set(DSD_ENV_LAYER_HOST, name, "host") == 0);
+    assert(dsd_env_set(DSD_ENV_LAYER_SESSION, name, NULL) == 0);
+    assert(get(name) == NULL);
+    assert(streq(get_below(DSD_ENV_LAYER_SESSION, name), "host"));
+    /* Below the host layer: the process environment, and a host hide over it hides it. */
+    assert(dsd_test_setenv(name, "process", 1) == 0);
+    assert(streq(get_below(DSD_ENV_LAYER_HOST, name), "process"));
+    assert(dsd_env_set(DSD_ENV_LAYER_HOST, name, NULL) == 0);
+    assert(get_below(DSD_ENV_LAYER_SESSION, name) == NULL);
+    assert(streq(get_below(DSD_ENV_LAYER_HOST, name), "process"));
+    /* An empty value is set, with size 1; the whole stack is read through DSD_ENV_LAYER_COUNT. */
+    assert(dsd_env_set(DSD_ENV_LAYER_HOST, name, "") == 0);
+    assert(dsd_env_copy_below(DSD_ENV_LAYER_SESSION, name, NULL, 0U) == 1U);
+    assert(dsd_env_copy_below(DSD_ENV_LAYER_COUNT, name, NULL, 0U) == 0U); /* the session hide */
+    dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
+    dsd_env_clear_layer(DSD_ENV_LAYER_HOST);
+    assert(dsd_test_unsetenv(name) == 0);
+}
+
 int
 main(void) {
     test_layer_order();
     test_hide();
+    test_copy_below();
     test_set_if_unset();
     test_copies();
     test_invalid_arguments();

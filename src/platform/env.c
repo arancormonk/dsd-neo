@@ -151,13 +151,13 @@ env_release_if_empty_locked(env_slot* slot) {
     g_slot_count--;
 }
 
-/* The highest layer that has an override for the slot, or -1. Caller holds the lock. */
+/* The highest layer below @p limit that has an override for the slot, or -1. Caller holds the lock. */
 static int
-env_top_layer_locked(const env_slot* slot) {
+env_top_layer_below_locked(const env_slot* slot, int limit) {
     if (slot == NULL) {
         return -1;
     }
-    for (int layer = DSD_ENV_LAYER_COUNT - 1; layer >= 0; layer--) {
+    for (int layer = limit - 1; layer >= 0; layer--) {
         if (slot->present[layer]) {
             return layer;
         }
@@ -206,14 +206,16 @@ env_copy_out(const char* text, char* buf, size_t cap) {
     return len + 1U;
 }
 
-size_t
-dsd_env_copy(const char* name, char* buf, size_t cap) {
+/* The value as the layers below @p limit and the process environment give it (dsd_env_copy() with @p limit
+   DSD_ENV_LAYER_COUNT). */
+static size_t
+env_copy_below(int limit, const char* name, char* buf, size_t cap) {
     if (!env_name_valid(name)) {
         return env_copy_out(NULL, buf, cap);
     }
     env_lock();
     const env_slot* slot = env_find_locked(name);
-    const int top = env_top_layer_locked(slot);
+    const int top = env_top_layer_below_locked(slot, limit);
     if (slot != NULL && top >= 0) {
         const size_t rc = env_copy_out(slot->value[top], buf, cap);
         env_unlock();
@@ -222,6 +224,19 @@ dsd_env_copy(const char* name, char* buf, size_t cap) {
     env_unlock();
     /* No override: the process environment, which nothing in the program writes. */
     return env_copy_out(getenv(name), buf, cap);
+}
+
+size_t
+dsd_env_copy(const char* name, char* buf, size_t cap) {
+    return env_copy_below(DSD_ENV_LAYER_COUNT, name, buf, cap);
+}
+
+size_t
+dsd_env_copy_below(dsd_env_layer layer, const char* name, char* buf, size_t cap) {
+    if (!env_layer_valid(layer) && layer != DSD_ENV_LAYER_COUNT) {
+        return env_copy_out(NULL, buf, cap);
+    }
+    return env_copy_below((int)layer, name, buf, cap);
 }
 
 const char*
@@ -262,7 +277,7 @@ dsd_env_set_if_unset(dsd_env_layer layer, const char* name, const char* value) {
     }
     env_lock();
     const env_slot* slot = env_find_locked(name);
-    const int top = env_top_layer_locked(slot);
+    const int top = env_top_layer_below_locked(slot, DSD_ENV_LAYER_COUNT);
     int is_set = 0;
     if (slot != NULL && top >= 0) {
         is_set = slot->value[top] != NULL;
