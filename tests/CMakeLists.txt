@@ -10506,6 +10506,30 @@ else()
 endif()
 add_test(NAME CORE_FRAME_LOG COMMAND dsd-neo_test_core_frame_log)
 
+# The text logs' staging queue (issue #1023)
+add_executable(dsd-neo_test_core_staged_text core/test_core_staged_text.c)
+target_include_directories(
+    dsd-neo_test_core_staged_text
+    PRIVATE ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/src/core/file
+)
+if(NOT APPLE AND (CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang"))
+    target_link_libraries(
+        dsd-neo_test_core_staged_text
+        PRIVATE
+            "-Wl,--start-group"
+            ${_DSD_RUNTIME_CLI_PARSE_LIBS}
+            "-Wl,--end-group"
+            ${LIBS}
+            dsd-neo_test_support
+    )
+else()
+    target_link_libraries(
+        dsd-neo_test_core_staged_text
+        PRIVATE ${_DSD_RUNTIME_CLI_PARSE_LIBS} ${LIBS} dsd-neo_test_support
+    )
+endif()
+add_test(NAME CORE_STAGED_TEXT COMMAND dsd-neo_test_core_staged_text)
+
 add_executable(dsd-neo_test_core_mbe_file_io core/test_core_mbe_file_io.c)
 target_include_directories(
     dsd-neo_test_core_mbe_file_io

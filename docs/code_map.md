@@ -2621,6 +2621,17 @@ suite runs under this compiler.
 - Target: `dsd-neo_core`
 - Responsibilities: cross-protocol glue (audio output helpers, vocoder glue, frame helpers, GPS, file import),
   misc/util
+- Invariant (text log staging, issue #1023; `<dsd-neo/core/staged_text.h>`, `src/core/file/staged_text.c`): the P25
+  SM log, the `-J` event log and the frame log each format a whole record (an event entry with its detail lines is
+  one) with its stamp, then write it, or, while `dsd_staged_text_is_staging()`, hand it to one process-wide ordered
+  queue (decoder thread only) instead of opening the file. `dsd_staged_text_activate()` (`staged_text_activate.c`, a
+  separate object so a sink links only the queue, not the other sinks) replays the queue through each sink's normal
+  writer, flushing and checking the frame and SM log streams whenever the next record belongs to another sink and
+  after the last, so sinks sharing one file keep the order; `dsd_staged_text_discard()` drops it unwritten. The queue
+  keeps 256 KiB of complete records: the first record that does not fit, or whose copy cannot be allocated, latches
+  overflow for the rest of staging, and activation writes one "<n> records were dropped before decoding started" marker
+  per affected sink in its own format (SM log: `event=log_staging_overflow dropped=<n>`) and one warning. DIRECT (write
+  through) is the default. Test: `CORE_STAGED_TEXT` (seam: `staged_text_test_support.h`).
 - Invariant (MBE capture, `-d`, issue #661; `<dsd-neo/core/file_io.h>`): decoders write capture frames only through
   `dsd_mbe_out_write()`, which creates a slot's capture file (exclusively, `"wbx"`, retrying a taken name with another
   nonce) with the first frame written to it, in the folder whether or not it ends in a separator; there are no

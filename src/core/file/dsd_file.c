@@ -35,6 +35,7 @@
 #include <dsd-neo/core/position.h>
 #include <dsd-neo/core/receive.h>
 #include <dsd-neo/core/receive_types.h>
+#include <dsd-neo/core/staged_text.h>
 #include <dsd-neo/core/state.h>
 #include <dsd-neo/core/string_utils.h>
 #include <dsd-neo/core/synctype_ids.h>
@@ -81,6 +82,7 @@
 #include "dsd-neo/platform/platform.h"
 #include "mbe_file_internal.h"
 #include "sdrtrunk_test_support.h"
+#include "staged_text_internal.h"
 #include "wav_journal.h"
 #include "wav_segment.h"
 #include "wav_size_test_support.h"
@@ -193,7 +195,7 @@ frame_log_ensure_open(dsd_opts* opts) {
         return 0;
     }
     opts->frame_log_open_error_reported = 0;
-    configure_file_stream_buffer(opts->frame_log_f, _IOLBF, (size_t)BUFSIZ);
+    configure_file_stream_buffer(opts->frame_log_f, dsd_text_log_buffer_mode(), (size_t)BUFSIZ);
     return 1;
 }
 
@@ -229,12 +231,42 @@ dsd_frame_log_close(dsd_opts* opts) {
     opts->frame_log_f = NULL;
 }
 
+static void
+frame_log_write_failed(dsd_opts* opts) {
+    if (!opts->frame_log_write_error_reported) {
+        LOG_ERROR("Failed writing frame log file: %s\n", opts->frame_log_file);
+        opts->frame_log_write_error_reported = 1;
+    }
+    dsd_frame_log_close(opts);
+}
+
+int
+dsd_frame_log_write_record(dsd_opts* opts, const char* record, size_t len) {
+    if (!record || !frame_log_ensure_open(opts)) {
+        return -1;
+    }
+    if (fwrite(record, 1, len, opts->frame_log_f) != len) {
+        frame_log_write_failed(opts);
+        return -1;
+    }
+    return 0;
+}
+
+void
+dsd_frame_log_flush_checked(dsd_opts* opts) {
+    if (!opts || opts->frame_log_f == NULL) {
+        return;
+    }
+    if (fflush(opts->frame_log_f) != 0 || ferror(opts->frame_log_f)) {
+        frame_log_write_failed(opts);
+        return;
+    }
+    opts->frame_log_write_error_reported = 0;
+}
+
 void
 dsd_frame_logf(dsd_opts* opts, const char* format, ...) {
     if (!format || !dsd_frame_log_enabled(opts)) {
-        return;
-    }
-    if (!frame_log_ensure_open(opts)) {
         return;
     }
 
@@ -245,21 +277,22 @@ dsd_frame_logf(dsd_opts* opts, const char* format, ...) {
     va_end(args);
     frame_log_sanitize_line(line);
 
+    /* Stamped when logged, also when the record waits in the staging queue until the run's outputs open. */
     time_t now = dsd_decode_time();
     char timestr[9];
     char datestr[11];
     (void)dsd_format_local_datetime(now, DSD_LOCAL_DATETIME_TIME_COLON, timestr, sizeof timestr);
     (void)dsd_format_local_datetime(now, DSD_LOCAL_DATETIME_DATE_HYPHEN, datestr, sizeof datestr);
 
-    if (DSD_FPRINTF(opts->frame_log_f, "%s %s %s\n", datestr, timestr, line) < 0) {
-        if (!opts->frame_log_write_error_reported) {
-            LOG_ERROR("Failed writing frame log file: %s\n", opts->frame_log_file);
-            opts->frame_log_write_error_reported = 1;
-        }
-        dsd_frame_log_close(opts);
+    char record[sizeof line + sizeof datestr + sizeof timestr + 3];
+    DSD_SNPRINTF(record, sizeof record, "%s %s %s\n", datestr, timestr, line);
+    if (dsd_staged_text_is_staging()) {
+        dsd_staged_text_append(DSD_STAGED_TEXT_FRAME_LOG, record, strlen(record));
         return;
     }
-    opts->frame_log_write_error_reported = 0;
+    if (dsd_frame_log_write_record(opts, record, strlen(record)) == 0) {
+        opts->frame_log_write_error_reported = 0;
+    }
 }
 
 void

@@ -29,6 +29,7 @@
 #include <dsd-neo/core/received_identity.h>
 #include <dsd-neo/core/received_identity_site.h>
 #include <dsd-neo/core/source_alias.h>
+#include <dsd-neo/core/staged_text.h>
 #include <dsd-neo/core/state.h>
 #include <dsd-neo/core/string_utils.h>
 #include <dsd-neo/core/synctype_ids.h>
@@ -45,9 +46,11 @@
 #include <math.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <time.h>
 #include "../audio/dsd_audio_gate_internal.h"
+#include "../file/staged_text_internal.h"
 #include "../file/wav_journal.h"
 #include "call_state_internal.h"
 #include "dsd-neo/core/opts_fwd.h"
@@ -309,14 +312,37 @@ watchdog_event_parse_datetime_prefix(const char* s, size_t cap, char* datestr, c
 static int watchdog_event_row_datetime(const Event_History* item, char* datestr, size_t datestr_size, char* timestr,
                                        size_t timestr_size);
 
+/* An event-log entry rendered in memory before it is written, so an entry with its detail lines is one record. Like
+   snprintf, len keeps counting past cap, so the caller learns the size an entry needs. */
+typedef struct {
+    char* buf;
+    size_t cap;
+    size_t len;
+} watchdog_event_log_text;
+
 static void
-watchdog_event_write_log_detail(FILE* event_log_file, const char* stamp, const char* label, const char* value,
+watchdog_event_log_put(watchdog_event_log_text* text, const char* s) {
+    const size_t n = strlen(s);
+    if (text->len < text->cap) {
+        const size_t room = text->cap - text->len;
+        DSD_MEMCPY(text->buf + text->len, s, n < room ? n : room);
+    }
+    text->len += n;
+}
+
+static void
+watchdog_event_write_log_detail(watchdog_event_log_text* text, const char* stamp, const char* label, const char* value,
                                 uint8_t wanted, uint8_t crc_invalid) {
     if (wanted == 0U) {
         return;
     }
     // Unstamped, the line keeps its leading space so it still reads as a continuation.
-    DSD_FPRINTF(event_log_file, "%s %s%s%s \n", stamp, dsd_crc_marker(crc_invalid), label, value);
+    watchdog_event_log_put(text, stamp);
+    watchdog_event_log_put(text, " ");
+    watchdog_event_log_put(text, dsd_crc_marker(crc_invalid));
+    watchdog_event_log_put(text, label);
+    watchdog_event_log_put(text, value);
+    watchdog_event_log_put(text, " \n");
 }
 
 // Which detail lines this entry writes: the caller's selection, else every non-empty field.
@@ -363,7 +389,7 @@ watchdog_event_log_slot_number(const Event_History* row, uint8_t slot) {
 }
 
 static void
-watchdog_event_write_log_rendered_line(FILE* event_log_file, const char* stamp, int stamped_from_line,
+watchdog_event_write_log_rendered_line(watchdog_event_log_text* text, const char* stamp, int stamped_from_line,
                                        const char* prefix, const char* event_string, int slot_number, uint8_t swrite) {
     if (stamped_from_line && prefix != NULL) {
         // The marker follows the stamp so the continuation line filters and sorts with the row
@@ -372,16 +398,83 @@ watchdog_event_write_log_rendered_line(FILE* event_log_file, const char* stamp, 
         if (*rest == ' ') {
             rest++;
         }
-        DSD_FPRINTF(event_log_file, "%s %s%s ", stamp, prefix, rest);
+        watchdog_event_log_put(text, stamp);
+        watchdog_event_log_put(text, " ");
+        watchdog_event_log_put(text, prefix);
+        watchdog_event_log_put(text, rest);
     } else if (prefix != NULL) {
-        DSD_FPRINTF(event_log_file, " %s%s ", prefix, event_string);
+        watchdog_event_log_put(text, " ");
+        watchdog_event_log_put(text, prefix);
+        watchdog_event_log_put(text, event_string);
     } else {
-        DSD_FPRINTF(event_log_file, "%s ", event_string);
+        watchdog_event_log_put(text, event_string);
     }
+    watchdog_event_log_put(text, " ");
     if (swrite == 1) {
-        DSD_FPRINTF(event_log_file, "Slot %d; ", slot_number);
+        char slot_text[32];
+        DSD_SNPRINTF(slot_text, sizeof slot_text, "Slot %d; ", slot_number);
+        watchdog_event_log_put(text, slot_text);
     }
-    DSD_FPRINTF(event_log_file, "\n");
+    watchdog_event_log_put(text, "\n");
+}
+
+static void
+watchdog_event_render_log_entry(watchdog_event_log_text* text, uint8_t slot, uint8_t swrite, const char* prefix,
+                                const char* event_string, const Event_History* row,
+                                const watchdog_event_merge_added* selection) {
+    char stamp[k_watchdog_event_stamp_len + 1];
+    const int stamp_source = watchdog_event_log_entry_stamp(event_string, row, stamp, sizeof stamp);
+    const watchdog_event_merge_added wanted = watchdog_event_log_details_wanted(row, selection);
+
+    if (event_string != NULL) {
+        watchdog_event_write_log_rendered_line(text, stamp, stamp_source == 2, prefix, event_string,
+                                               watchdog_event_log_slot_number(row, slot), swrite);
+    }
+    watchdog_event_write_log_detail(text, stamp, "Text: ", row->text_message, wanted.text_message, row->crc_invalid);
+    watchdog_event_write_log_detail(text, stamp, "Talker Alias: ", row->alias, wanted.alias, row->crc_invalid);
+    watchdog_event_write_log_detail(text, stamp, dsd_event_gps_detail_label(row->gps_s), row->gps_s, wanted.gps,
+                                    row->crc_invalid);
+    watchdog_event_write_log_detail(text, stamp, "DSD-neo: ", row->internal_str, wanted.internal, row->crc_invalid);
+}
+
+void
+dsd_event_log_write_record(const dsd_opts* opts, const char* record, size_t len) {
+    if (opts == NULL || record == NULL || opts->event_out_file[0] == '\0') {
+        return;
+    }
+    FILE* event_log_file = dsd_fopen_private(opts->event_out_file, "a");
+    if (event_log_file == NULL) {
+        return;
+    }
+    (void)fwrite(record, 1, len, event_log_file);
+    (void)fflush(event_log_file);
+    (void)fclose(event_log_file);
+}
+
+/* Hands one finished entry to the staging queue while it holds the logs, else writes it. */
+static void
+watchdog_event_log_emit(const dsd_opts* opts, const char* record, size_t len) {
+    if (dsd_staged_text_is_staging()) {
+        dsd_staged_text_append(DSD_STAGED_TEXT_EVENT_LOG, record, len);
+        return;
+    }
+    dsd_event_log_write_record(opts, record, len);
+}
+
+/* A line in the shape of a notice's rendered line: the decode clock's stamp, the text, a space. */
+void
+dsd_event_log_write_notice(const dsd_opts* opts, const char* text) {
+    if (opts == NULL || text == NULL || opts->event_out_file[0] == '\0') {
+        return;
+    }
+    time_t now = dsd_decode_time();
+    char timestr[9];
+    char datestr[11];
+    (void)dsd_format_local_datetime(now, DSD_LOCAL_DATETIME_TIME_COLON, timestr, sizeof timestr);
+    (void)dsd_format_local_datetime(now, DSD_LOCAL_DATETIME_DATE_HYPHEN, datestr, sizeof datestr);
+    char line[512];
+    DSD_SNPRINTF(line, sizeof line, "%s %s %s \n", datestr, timestr, text);
+    watchdog_event_log_emit(opts, line, strlen(line));
 }
 
 // One event-log entry: the rendered line, then whichever optional detail lines apply. A row's
@@ -399,6 +492,9 @@ watchdog_event_write_log_rendered_line(FILE* event_log_file, const char* stamp, 
 // to report. `prefix` marks the entry as a continuation and sits between the stamp and the rest of
 // the rendered line. `selection` limits the detail lines to what the caller just learned; NULL
 // writes every non-empty one.
+//
+// The entry is rendered whole first and written as one record, so the staging queue keeps or drops it
+// with its detail lines. Every field fits the stack buffer; a longer caller string takes the heap.
 static void
 watchdog_event_write_log_entry(const dsd_opts* opts, uint8_t slot, uint8_t swrite, const char* prefix,
                                const char* event_string, const Event_History* row,
@@ -406,28 +502,24 @@ watchdog_event_write_log_entry(const dsd_opts* opts, uint8_t slot, uint8_t swrit
     if (opts->event_out_file[0] == '\0') {
         return;
     }
-    char stamp[k_watchdog_event_stamp_len + 1];
-    const int stamp_source = watchdog_event_log_entry_stamp(event_string, row, stamp, sizeof stamp);
-    const watchdog_event_merge_added wanted = watchdog_event_log_details_wanted(row, selection);
-
-    FILE* event_log_file = dsd_fopen_private(opts->event_out_file, "a");
-    if (event_log_file == NULL) {
+    char local[12288];
+    watchdog_event_log_text text = {local, sizeof local, 0};
+    watchdog_event_render_log_entry(&text, slot, swrite, prefix, event_string, row, selection);
+    if (text.len <= sizeof local) {
+        watchdog_event_log_emit(opts, local, text.len);
         return;
     }
-    if (event_string != NULL) {
-        watchdog_event_write_log_rendered_line(event_log_file, stamp, stamp_source == 2, prefix, event_string,
-                                               watchdog_event_log_slot_number(row, slot), swrite);
+    char* heap = (char*)malloc(text.len);
+    if (heap == NULL) {
+        dsd_staged_text_note_lost(DSD_STAGED_TEXT_EVENT_LOG);
+        return;
     }
-    watchdog_event_write_log_detail(event_log_file, stamp, "Text: ", row->text_message, wanted.text_message,
-                                    row->crc_invalid);
-    watchdog_event_write_log_detail(event_log_file, stamp, "Talker Alias: ", row->alias, wanted.alias,
-                                    row->crc_invalid);
-    watchdog_event_write_log_detail(event_log_file, stamp, dsd_event_gps_detail_label(row->gps_s), row->gps_s,
-                                    wanted.gps, row->crc_invalid);
-    watchdog_event_write_log_detail(event_log_file, stamp, "DSD-neo: ", row->internal_str, wanted.internal,
-                                    row->crc_invalid);
-    fflush(event_log_file);
-    fclose(event_log_file);
+    text.buf = heap;
+    text.cap = text.len;
+    text.len = 0;
+    watchdog_event_render_log_entry(&text, slot, swrite, prefix, event_string, row, selection);
+    watchdog_event_log_emit(opts, heap, text.len);
+    free(heap);
 }
 
 void
