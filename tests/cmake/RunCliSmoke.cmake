@@ -697,6 +697,28 @@ elseif(DSD_NEO_CLI_SMOKE_MODE STREQUAL "failed-start-missing-config")
     set(_want_stdout_regex "")
     set(_want_stderr_regex "")
     set(_want_output_regex "Configuration not autosaved")
+elseif(DSD_NEO_CLI_SMOKE_MODE STREQUAL "validate-missing-default-config")
+    # Issue #1043: --validate-config with no path and no default config file names the file it looked for, whole,
+    # even one longer than a diagnostic holds (255 bytes); a fresh process, as the default path is read once.
+    string(REPEAT "h" 120 _long)
+    set(_home "${CMAKE_CURRENT_BINARY_DIR}/validate_default_${_long}/${_long}")
+    file(REMOVE_RECURSE "${CMAKE_CURRENT_BINARY_DIR}/validate_default_${_long}")
+    file(MAKE_DIRECTORY "${_home}")
+    set(_env_args
+        "HOME=${_home}"
+        "APPDATA=${_home}"
+        "USERPROFILE=${_home}"
+        --unset=XDG_CONFIG_HOME
+    )
+    set(_args --validate-config)
+    set(_want_rc 1)
+    set(_want_stdout_regex "")
+    set(_want_stderr_regex
+        "Config path must name an existing regular file: [^\n]*${_long}[/\\\\]${_long}[^\n]*config[.]ini"
+    )
+    set(_want_output_regex "")
+    set(_forbid_output_regex "Cannot open file")
+    set(_cleanup_dir "${CMAKE_CURRENT_BINARY_DIR}/validate_default_${_long}")
 else()
     message(
         FATAL_ERROR
@@ -720,8 +742,8 @@ if(DEFINED _stdin_file)
 else()
     execute_process(
         COMMAND
-            "${CMAKE_COMMAND}" -E env --unset=DSD_NEO_CONFIG "${DSD_NEO_CLI}"
-            ${_args}
+            "${CMAKE_COMMAND}" -E env --unset=DSD_NEO_CONFIG ${_env_args}
+            "${DSD_NEO_CLI}" ${_args}
         RESULT_VARIABLE _rc
         OUTPUT_VARIABLE _stdout
         ERROR_VARIABLE _stderr
@@ -748,6 +770,9 @@ endif()
 
 if(DEFINED _cleanup_file)
     file(REMOVE "${_cleanup_file}")
+endif()
+if(DEFINED _cleanup_dir)
+    file(REMOVE_RECURSE "${_cleanup_dir}")
 endif()
 
 set(_combined "${_stdout}\n${_stderr}")

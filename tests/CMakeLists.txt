@@ -13593,6 +13593,13 @@ add_test(
         DSD_NEO_CLI_SMOKE_MODE=no-config-notice -P
         ${CMAKE_CURRENT_SOURCE_DIR}/cmake/RunCliSmoke.cmake
 )
+add_test(
+    NAME RUNTIME_CLI_VALIDATE_MISSING_DEFAULT_CONFIG
+    COMMAND
+        ${CMAKE_COMMAND} -D DSD_NEO_CLI=$<TARGET_FILE:dsd-neo> -D
+        DSD_NEO_CLI_SMOKE_MODE=validate-missing-default-config -P
+        ${CMAKE_CURRENT_SOURCE_DIR}/cmake/RunCliSmoke.cmake
+)
 set_tests_properties(
     RUNTIME_BOOTSTRAP_PRINT_CONFIG_RTLTCP_BAD_PORT
     PROPERTIES WORKING_DIRECTORY "${_DSD_BOOTSTRAP_FIXTURE_DIR}"

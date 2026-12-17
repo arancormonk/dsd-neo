@@ -305,6 +305,30 @@ bootstrap_handle_loaded_user_config(dsd_opts* opts, dsd_state* state, const boot
     LOG_INFO("NOTICE: Loaded user config from %s\n", cfg_path);
 }
 
+/* Why the profile asked for did not load, by the loader's result @p load_rc (issue #1043): the config is not there,
+   did not open or read (the loader said why, with the file), or was read whole without the profile. */
+static void
+bootstrap_report_profile_not_loaded(const bootstrap_cli_args* args, const char* cfg_path, int load_rc) {
+    char shown[96];
+    const char* name = bootstrap_profile_shown(args, shown, sizeof shown);
+    switch (load_rc) {
+        case DSD_USER_CONFIG_NOT_FOUND:
+            LOG_ERROR("Profile %s not loaded: config file %s does not exist\n", name, cfg_path);
+            return;
+        case DSD_USER_CONFIG_READ_ERROR:
+            LOG_ERROR("Profile %s not loaded: the config could not be read (see above)\n", name);
+            return;
+        case DSD_USER_CONFIG_OPEN_FAILED:
+        case DSD_USER_CONFIG_VERSION_UNSUPPORTED:
+            LOG_ERROR("Profile %s not loaded: config file %s could not be read (see above)\n", name, cfg_path);
+            return;
+        case DSD_USER_CONFIG_PROFILE_NOT_FOUND:
+            LOG_ERROR("Profile %s not found in config file %s\n", name, cfg_path);
+            return;
+        default: LOG_ERROR("Profile %s not loaded from config file %s\n", name, cfg_path); return;
+    }
+}
+
 static int
 bootstrap_handle_failed_user_config_load(dsd_state* state, const bootstrap_cli_args* args,
                                          int explicit_profile_selected, const char* config_env, const char* cfg_path,
@@ -314,8 +338,10 @@ bootstrap_handle_failed_user_config_load(dsd_state* state, const bootstrap_cli_a
        loader said which key; nothing opens and nothing is autosaved. */
     if (load_rc == DSD_USER_CONFIG_DEVICE_NAME_REFUSED) {
         /* --validate-config opens no device: the start goes on without the config, its command line parsed as any
-           other, and the validation it asks for (of this file, with its diagnostics, or another) is the run's. */
-        if (args->validate_config_cli) {
+           other, and the validation it asks for (of this file, with its diagnostics, or another) is the run's. Not with
+           a --profile (issue #1043): the profile asked for did not load, which stops the start as any profile's load
+           failure does, before -h or another one-shot could end it as a success. */
+        if (args->validate_config_cli && !explicit_profile_selected) {
             return DSD_BOOTSTRAP_CONTINUE;
         }
         LOG_ERROR("Config %s not loaded: it names an audio device (pulse_source, pulse_sink or if_device) or holds a "
@@ -326,24 +352,24 @@ bootstrap_handle_failed_user_config_load(dsd_state* state, const bootstrap_cli_a
         bootstrap_set_exit_rc(out_exit_rc, 1);
         return DSD_BOOTSTRAP_ERROR;
     }
-    /* A read error is said by the loader, once, with the file it is in (issue #931): no missing profile. */
+    /* A read error is said by the loader, once, with the file it is in (issue #931), as is a config that is there but
+       did not open or has another version (issue #1043): none of them is a missing profile. */
     const int read_error = load_rc == DSD_USER_CONFIG_READ_ERROR;
-    if (explicit_profile_selected && read_error) {
-        char shown[96];
-        LOG_ERROR("Profile %s not loaded: the config could not be read (see above)\n",
-                  bootstrap_profile_shown(args, shown, sizeof shown));
-        bootstrap_set_exit_rc(out_exit_rc, 1);
-        return DSD_BOOTSTRAP_ERROR;
-    }
     if (explicit_profile_selected) {
-        char shown[96];
-        LOG_ERROR("Profile %s not found in config file %s\n", bootstrap_profile_shown(args, shown, sizeof shown),
-                  cfg_path);
+        bootstrap_report_profile_not_loaded(args, cfg_path, load_rc);
         bootstrap_set_exit_rc(out_exit_rc, 1);
         return DSD_BOOTSTRAP_ERROR;
     }
     if (read_error) {
         LOG_WARN("WARNING: Config not loaded: a read error (see above); proceeding without config.\n");
+    } else if (load_rc == DSD_USER_CONFIG_OPEN_FAILED || load_rc == DSD_USER_CONFIG_VERSION_UNSUPPORTED) {
+        LOG_WARN("WARNING: Config %s not loaded (see above); proceeding without config.\n", cfg_path);
+    } else if (load_rc == DSD_USER_CONFIG_NOT_FOUND && state->config_autosave_enabled) {
+        LOG_INFO("NOTICE: Config file %s does not exist yet; running without it. A decode run that processes input may "
+                 "create it with its settings.\n",
+                 cfg_path);
+    } else if (load_rc == DSD_USER_CONFIG_NOT_FOUND) {
+        LOG_WARN("WARNING: Config file %s does not exist; proceeding without config.\n", cfg_path);
     } else if (args->config_path_cli || config_env || args->enable_config_cli) {
         LOG_WARN("WARNING: Failed to load config file from %s; proceeding without config.\n", cfg_path);
     }
@@ -393,6 +419,16 @@ bootstrap_no_default_config_path(const bootstrap_cli_args* args, int explicit_pr
     return DSD_BOOTSTRAP_CONTINUE;
 }
 
+/* A --profile run never autosaves (its overlay would be written into the base sections): off as soon as the path is
+   recorded, so no refusal after it (a load failure, the IF keys) returns a state with it on (issue #1043). The path is
+   kept, as a loaded profile keeps it. */
+static void
+bootstrap_hold_autosave_for_profile(dsd_state* state, int explicit_profile_selected) {
+    if (explicit_profile_selected) {
+        state->config_autosave_enabled = 0;
+    }
+}
+
 static int
 bootstrap_load_user_config_if_requested(dsd_opts* opts, dsd_state* state, const bootstrap_cli_args* args,
                                         const char* config_env, int explicit_profile_selected,
@@ -422,6 +458,7 @@ bootstrap_load_user_config_if_requested(dsd_opts* opts, dsd_state* state, const 
            of an expanded name reaches (`$A` holding `$B`). */
         cfg_path = resolved_cfg_path;
         bootstrap_enable_autosave_for_path(state, explicit_cfg_path);
+        bootstrap_hold_autosave_for_profile(state, explicit_profile_selected);
         load_rc = bootstrap_load_user_config_from_path(args, explicit_cfg_path, user_cfg);
     } else {
         const char* default_cfg_path = dsd_user_config_default_path();
@@ -430,6 +467,7 @@ bootstrap_load_user_config_if_requested(dsd_opts* opts, dsd_state* state, const 
         }
         cfg_path = default_cfg_path;
         bootstrap_enable_autosave_for_path(state, cfg_path);
+        bootstrap_hold_autosave_for_profile(state, explicit_profile_selected);
         load_rc = bootstrap_load_user_config_from_path(args, default_cfg_path, user_cfg);
     }
 
@@ -717,6 +755,12 @@ bootstrap_handle_validate_config(const bootstrap_cli_args* args, const char* con
             bootstrap_set_exit_rc(out_exit_rc, 1);
             return DSD_BOOTSTRAP_ERROR;
         }
+        /* The default file must be there too, said with its path as an explicit one is (issue #1043). */
+        if (!bootstrap_open_existing_config_path_for_stderr(default_vpath, resolved_vpath, sizeof resolved_vpath,
+                                                            out_exit_rc, &validate_stream)) {
+            return DSD_BOOTSTRAP_ERROR;
+        }
+        fclose(validate_stream);
         vpath = default_vpath;
         rc = dsd_user_config_validate(default_vpath, &diags);
     }
@@ -924,11 +968,16 @@ bootstrap_handle_post_parse_actions(const bootstrap_cli_args* args, dsd_opts* op
     if (boot_rc != DSD_BOOTSTRAP_CONTINUE) {
         return boot_rc;
     }
+    /* The validation and the list read the files the config load read (issue #1043): every path they expand (the
+       config's, its includes', its path keys') reads the environment as the load did, not as the command line has set
+       the session's DSD_NEO_* variables since. */
+    const int was_session_free = dsd_config_expand_set_session_free(1);
     boot_rc = bootstrap_handle_validate_config(args, config_env, out_exit_rc);
-    if (boot_rc != DSD_BOOTSTRAP_CONTINUE) {
-        return boot_rc;
+    if (boot_rc == DSD_BOOTSTRAP_CONTINUE) {
+        boot_rc = bootstrap_handle_list_profiles(args, config_env, out_exit_rc);
     }
-    return bootstrap_handle_list_profiles(args, config_env, out_exit_rc);
+    (void)dsd_config_expand_set_session_free(was_session_free);
+    return boot_rc;
 }
 
 /* The trunking, -Y scanner and trunk-scan flags @p judged carries for bootstrap_config_tuning_key(): the loaded
@@ -1213,6 +1262,16 @@ bootstrap_positional_ini_as_config(char** argv, char** out) {
     out[3] = NULL;
 }
 
+/* dsd_cli_check_profile_source() of the argv as checked, with DSD_NEO_CONFIG as the session the start runs reads it:
+   below the session layer, which the bootstrap clears first, so a pre-check reads it as the bootstrap will without
+   touching the running session's (issue #1043). */
+static dsd_cli_argv_status
+bootstrap_check_profile_source(int argc, char** argv, dsd_cli_argv_check* chk) {
+    char config_env[DSD_ENV_PATH_MAX];
+    const size_t need = dsd_env_copy_below(DSD_ENV_LAYER_SESSION, "DSD_NEO_CONFIG", config_env, sizeof config_env);
+    return dsd_cli_check_profile_source(argc, argv, need > 1U ? config_env : NULL, chk);
+}
+
 int
 dsd_runtime_check_start_argv(int argc, char** argv, char* msg, size_t msg_size) {
     if (msg != NULL && msg_size > 0U) {
@@ -1248,7 +1307,8 @@ dsd_runtime_check_start_argv(int argc, char** argv, char* msg, size_t msg_size) 
         checked_argv = config_argv;
     }
     if (dsd_cli_check_argv(checked_argc, checked_argv, &chk) == DSD_CLI_ARGV_OK
-        && dsd_cli_check_values(checked_argc, checked_argv, &chk) == DSD_CLI_ARGV_OK) {
+        && dsd_cli_check_values(checked_argc, checked_argv, &chk) == DSD_CLI_ARGV_OK
+        && bootstrap_check_profile_source(checked_argc, checked_argv, &chk) == DSD_CLI_ARGV_OK) {
         return 0;
     }
     (void)dsd_cli_format_argv_refusal(&chk, msg, msg_size);
@@ -1265,6 +1325,24 @@ bootstrap_refuse_malformed_argv(int argc, char** argv, const bootstrap_cli_args*
         return dsd_cli_refuse_malformed_argv(3, config_argv, out_exit_rc);
     }
     return dsd_cli_refuse_malformed_argv(argc, argv, out_exit_rc);
+}
+
+/* Where a --profile reads its profile from (dsd_cli_check_profile_source(), issue #1043): a command line that loads no
+   config, or validates another file than the profile's, is refused, said, exit 1. 1 when refused. */
+static int
+bootstrap_refuse_profile_source(int argc, char** argv, const bootstrap_cli_args* args, int* out_exit_rc) {
+    if (args->cfg_path_positional_ini) {
+        return 0; /* a lone .ini argument: no --profile */
+    }
+    dsd_cli_argv_check chk;
+    if (bootstrap_check_profile_source(argc, argv, &chk) == DSD_CLI_ARGV_OK) {
+        return 0;
+    }
+    char msg[256];
+    (void)dsd_cli_format_argv_refusal(&chk, msg, sizeof msg);
+    LOG_ERROR("%s\n", msg);
+    bootstrap_set_exit_rc(out_exit_rc, 1);
+    return 1;
 }
 
 /* Config loading has been opt-in since --no-config stopped doing anything; it is still accepted, so a command line that
@@ -1289,19 +1367,6 @@ bootstrap_finish_start(const bootstrap_cli_args* args, int argc, int user_cfg_lo
     }
     bootstrap_set_exit_rc(out_exit_rc, 0);
     return DSD_BOOTSTRAP_CONTINUE;
-}
-
-/* bootstrap_load_user_config_if_requested() with DSD_NEO_CONFIG's path (*@p config_env) read from a config published
-   now, checked (issue #1037). */
-static int
-bootstrap_load_config(dsd_opts* opts, dsd_state* state, const bootstrap_cli_args* args, const char** config_env,
-                      int explicit_profile_selected, dsdneoUserConfig* user_cfg, int* user_cfg_loaded,
-                      int* out_exit_rc) {
-    if (bootstrap_get_config_env_path(config_env, out_exit_rc) != 0) {
-        return DSD_BOOTSTRAP_ERROR;
-    }
-    return bootstrap_load_user_config_if_requested(opts, state, args, *config_env, explicit_profile_selected, user_cfg,
-                                                   user_cfg_loaded, out_exit_rc);
 }
 
 /* bootstrap_parse_runtime_args(), then the runtime config its options set, published, checked, and applied. */
@@ -1384,16 +1449,24 @@ bootstrap_run(int argc, char** argv, dsd_opts* opts, dsd_state* state, int* out_
     if (bootstrap_refuse_malformed_argv(argc, argv, &args, out_exit_rc)) {
         return DSD_BOOTSTRAP_ERROR;
     }
+    /* The runtime config published (its failure is said first), then where a --profile reads from (issue #1043),
+       before any notice, load or one-shot. */
+    const char* config_env = NULL;
+    if (bootstrap_get_config_env_path(&config_env, out_exit_rc) != 0) {
+        return DSD_BOOTSTRAP_ERROR;
+    }
+    if (bootstrap_refuse_profile_source(argc, argv, &args, out_exit_rc)) {
+        return DSD_BOOTSTRAP_ERROR;
+    }
     bootstrap_note_no_config(&args);
 
-    const char* config_env = NULL;
     const int explicit_profile_selected = (args.profile_cli && *args.profile_cli) ? 1 : 0;
     int user_cfg_loaded = 0;
     dsdneoUserConfig user_cfg;
     DSD_MEMSET(&user_cfg, 0, sizeof user_cfg);
 
-    int boot_rc = bootstrap_load_config(opts, state, &args, &config_env, explicit_profile_selected, &user_cfg,
-                                        &user_cfg_loaded, out_exit_rc);
+    int boot_rc = bootstrap_load_user_config_if_requested(opts, state, &args, config_env, explicit_profile_selected,
+                                                          &user_cfg, &user_cfg_loaded, out_exit_rc);
     if (boot_rc != DSD_BOOTSTRAP_CONTINUE) {
         return boot_rc;
     }
