@@ -442,14 +442,15 @@ dsdcfg_diags_add(dsdcfg_diagnostics_t* diags, dsdcfg_diag_level_t level, int lin
         return;
     }
 
-    /* Counted whether or not it is kept: a dropped error still fails the check it belongs to (issue #1043). */
+    /* Counted whether or not it is kept: a dropped error still fails the check it belongs to (issue #1043). The counts
+       stop at INT_MAX: a count that stays positive is what every check reads. */
     if (level == DSDCFG_DIAG_ERROR) {
-        diags->error_count++;
+        diags->error_count += diags->error_count < INT_MAX ? 1 : 0;
     } else if (level == DSDCFG_DIAG_WARNING) {
-        diags->warning_count++;
+        diags->warning_count += diags->warning_count < INT_MAX ? 1 : 0;
     }
     if (!diags_make_room(diags)) {
-        diags->dropped++;
+        diags->dropped += diags->dropped < INT_MAX ? 1 : 0;
         return;
     }
 

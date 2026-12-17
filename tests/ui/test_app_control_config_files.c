@@ -177,6 +177,17 @@ test_profiles_are_listed(const char* path) {
     DSD_SNPRINTF(missing, sizeof missing, "%s.missing", path);
     rc |= expect_int("list: missing file",
                      dsd_app_config_list_profiles(missing, names, names_buf, sizeof names_buf, 8, NULL), -1);
+    /* Issue #1043: what a list leaves out for want of room comes back through the service ("fire" does not fit 4
+       bytes), and every failure says nothing was left out. */
+    int omitted = -1;
+    rc |= expect_int("list: no room", dsd_app_config_list_profiles(path, names, names_buf, 4U, 8, &omitted), 0);
+    rc |= expect_int("list: what it left out", omitted, 1);
+    omitted = 5;
+    (void)dsd_app_config_list_profiles(missing, names, names_buf, sizeof names_buf, 8, &omitted);
+    rc |= expect_int("list: a missing file leaves out nothing it counts", omitted, 0);
+    omitted = 5;
+    (void)dsd_app_config_list_profiles("", names, names_buf, sizeof names_buf, 8, &omitted);
+    rc |= expect_int("list: an empty path leaves out nothing it counts", omitted, 0);
     return rc;
 }
 

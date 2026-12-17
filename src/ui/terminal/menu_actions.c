@@ -268,9 +268,10 @@ act_config_load_profile(void* v) {
 
     ui_chooser_start_owned("Load Profile", pctx->labels, pctx->n, 0, chooser_done_config_profile, pctx,
                            config_profile_ctx_dispose);
-    if (omitted > 0) {
-        /* The chooser holds 32 (issue #1043): the rest load from the command line. Fits one 55-column status row. */
-        ui_statusf("%d more not shown. Use --config PATH --profile NAME", omitted);
+    if (omitted > 0 && ui_chooser_active()) {
+        /* The chooser holds 32 (issue #1043); docs/ui-terminal.md says how to load the rest. Short enough for the
+           chooser's one status row on a narrow terminal, any count. */
+        ui_statusf("%d more not shown (32 at most)", omitted);
     }
 }
 

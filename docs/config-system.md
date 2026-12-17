@@ -222,8 +222,8 @@ the active config path and applies the selected overlay to the running session.
 Both lists show each profile once: sections whose names differ only in ASCII letter case are one profile (all of
 them apply, in file order) and are listed by the first spelling. `--list-profiles` shows at most 32 names (1024 bytes
 in all) and the terminal chooser 32; past that, `--list-profiles` adds `(N more not shown: ...)` and the chooser says
-`N more not shown. Use --config PATH --profile NAME`. N counts the `[profile.NAME]` sections left out, so a profile
-spelled twice past the list counts twice. `--validate-config` composes at most 64 profiles (each reopens the file) and
+`N more not shown (32 at most)`; load one of those with `--config PATH --profile NAME`. N counts the
+`[profile.NAME]` sections left out, so a profile spelled twice past the list counts twice. `--validate-config` composes at most 64 profiles (each reopens the file) and
 reports an error for the sections it did not check, so such a file never validates as OK.
 
 ### Behavior

@@ -27,6 +27,7 @@
 #include <dsd-neo/runtime/path_policy.h>
 #include <errno.h>
 #include <fenv.h>
+#include <limits.h>
 #include <locale.h>
 #include <math.h>
 #include <stdio.h>
@@ -2324,6 +2325,21 @@ test_dropped_diagnostics_fail_validation(void) {
     }
     dsdcfg_diags_free(&diags);
     dsdcfg_test_fail_diag_growth(0, 0);
+    /* The counts stop at INT_MAX, positive, a dropped one included. */
+    dsdcfg_diags_init(&diags);
+    diags.error_count = INT_MAX;
+    diags.warning_count = INT_MAX;
+    diags.dropped = INT_MAX;
+    dsdcfg_test_fail_diag_growth(0, 3);
+    dsdcfg_diags_add(&diags, DSDCFG_DIAG_ERROR, 1, "", "", "e");
+    dsdcfg_diags_add(&diags, DSDCFG_DIAG_WARNING, 2, "", "", "w");
+    dsdcfg_test_fail_diag_growth(0, 0);
+    if (diags.error_count != INT_MAX || diags.warning_count != INT_MAX || diags.dropped != INT_MAX) {
+        DSD_FPRINTF(stderr, "the counts passed INT_MAX: %d %d %d\n", diags.error_count, diags.warning_count,
+                    diags.dropped);
+        rc = 1;
+    }
+    dsdcfg_diags_free(&diags);
 
     /* The validator and --validate-config: a file whose only diagnostic is a warning (OK before, with nowhere to keep
        it); every growth fails. */
@@ -2338,14 +2354,37 @@ test_dropped_diagnostics_fail_validation(void) {
     dsdcfg_diagnostics_t validated;
     dsdcfg_diags_init(&validated);
     dsdcfg_test_fail_diag_growth(0, 1000);
-    (void)dsd_user_config_validate(path, &validated);
+    const int validated_rc = dsd_user_config_validate(path, &validated);
     dsdcfg_test_fail_diag_growth(0, 0);
-    if (validated.dropped < 1 || validated.warning_count < 1 || validated.count != 0) {
-        DSD_FPRINTF(stderr, "a validation that kept nothing: dropped %d warnings %d\n", validated.dropped,
-                    validated.warning_count);
+    if (validated_rc == 0 || validated.dropped < 1 || validated.warning_count < 1 || validated.count != 0) {
+        DSD_FPRINTF(stderr, "a validation that kept nothing: rc %d dropped %d warnings %d\n", validated_rc,
+                    validated.dropped, validated.warning_count);
         rc = 1;
     }
     dsdcfg_diags_free(&validated);
+    /* Only a later warning dropped (the second growth fails): the validation fails all the same. */
+    char many_path[DSD_TEST_PATH_MAX];
+    const int many_fd = dsd_test_mkstemp(many_path, sizeof many_path, "runtime_cli_values_dropped_many");
+    FILE* many_fp = many_fd >= 0 ? dsd_test_fdopen(many_fd, "wb") : NULL;
+    if (many_fp == NULL) {
+        (void)remove(path);
+        return 1;
+    }
+    for (int i = 0; i < 12; i++) {
+        (void)DSD_FPRINTF(many_fp, "[profile.p%d]\nmode.dmr_lrrp_ports = \"99999999\"\n", i);
+    }
+    (void)fclose(many_fp);
+    dsdcfg_diags_init(&validated);
+    dsdcfg_test_fail_diag_growth(1, 1000);
+    const int later_rc = dsd_user_config_validate(many_path, &validated);
+    dsdcfg_test_fail_diag_growth(0, 0);
+    if (later_rc == 0 || validated.dropped < 1 || validated.count != 8) {
+        DSD_FPRINTF(stderr, "a validation that dropped a later warning: rc %d dropped %d kept %d\n", later_rc,
+                    validated.dropped, validated.count);
+        rc = 1;
+    }
+    dsdcfg_diags_free(&validated);
+    (void)remove(many_path);
 
     (void)dsd_test_unsetenv("DSD_NEO_CONFIG");
     (void)dsd_test_setenv("DSD_NEO_NO_BOOTSTRAP", "1", 1);

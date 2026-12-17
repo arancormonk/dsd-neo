@@ -17,6 +17,7 @@
 #include <dsd-neo/io/iq_net_spec.h>
 #include <dsd-neo/platform/audio.h>
 #include <dsd-neo/platform/c_numeric.h>
+#include <dsd-neo/platform/console_line.h>
 #include <dsd-neo/platform/env.h>
 #include <dsd-neo/platform/posix_compat.h>
 #include <dsd-neo/runtime/analog_channel.h>
@@ -740,8 +741,13 @@ bootstrap_report_validation(const dsdcfg_diagnostics_t* diags, const char* vpath
         dsdcfg_diags_print(diags, stderr, vpath);
     }
     if (diags->dropped > 0) {
-        DSD_FPRINTF(stderr, "%s: validation incomplete: %d diagnostic%s could not be kept (out of memory)\n", vpath,
-                    diags->dropped, diags->dropped == 1 ? "" : "s");
+        /* Said with no allocation, whatever the path's length: memory just ran out (the path written as it is). */
+        char tail[96];
+        const int n = DSD_SNPRINTF(tail, sizeof tail,
+                                   ": validation incomplete: %d diagnostic%s could not be kept (out of memory)\n",
+                                   diags->dropped, diags->dropped == 1 ? "" : "s");
+        (void)dsd_console_write(DSD_CONSOLE_DIAGNOSTIC, vpath, strlen(vpath));
+        (void)dsd_console_write(DSD_CONSOLE_CONTINUATION, tail, n > 0 ? (size_t)n : 0U);
     } else if (!said) {
         DSD_FPRINTF(stderr, rc == 0 ? "%s: OK\n" : "%s: validation failed\n", vpath);
     }

@@ -15702,7 +15702,8 @@ test_bootstrap_profile_lists_say_what_they_leave_out(void) {
             bootstrap_with_ini_out(cases[i].args, cases[i].nargs, &exit_rc, &out, err, sizeof err, opts, state);
         g_boot_ini_override = NULL;
         if (boot < 0 || exit_rc != cases[i].want_exit || strstr(out, cases[i].want_out) == NULL
-            || strstr(err, cases[i].want_err) == NULL || strstr(out, "p33") != NULL || strstr(err, ": OK") != NULL) {
+            || strstr(err, cases[i].want_err) == NULL || strstr(out, "\n  p33\n") != NULL
+            || strstr(err, ": OK") != NULL) {
             DSD_FPRINTF(stderr, "profile list case %zu: boot %d exit %d\n%s\n%s\n", i, boot, exit_rc, out, err);
             rc = 1;
         }

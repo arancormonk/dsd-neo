@@ -1787,7 +1787,8 @@ dsd_user_config_validate(const char* path, dsdcfg_diagnostics_t* diags) {
     if (rc == 0) {
         validate_composed_config_path(path, diags);
     }
-    return diags->error_count > 0 ? -1 : rc;
+    /* A diagnostic that could not be kept fails the validation, whatever its level (issue #1043). */
+    return (diags->error_count > 0 || diags->dropped > 0) ? -1 : rc;
 }
 
 int
