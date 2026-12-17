@@ -168,5 +168,17 @@ struct BundleRevisions {
  */
 void clean_bundle_revisions(const QList<BundleRevisions>& bundles, const QList<LibraryFile>& library,
                             const std::function<QStringList(bool* ok)>& journal);
+
+#ifdef DSD_NEO_TEST_BUNDLE_HOOKS
+/** Test builds only: the most channel-map references the import held at once since the last reset (one row's), and the
+ * most distinct references a target bundle's document held. */
+qsizetype csv_bundle_test_peak_held_references();
+qsizetype csv_bundle_test_peak_document_references();
+/** Test builds only: make the options-cell visitor call @p call (counted from 0 from now; -1: none) fail as an
+ * allocation inside it would, and the number of decoder opener probes the lookup made since the last reset. */
+void csv_bundle_test_fail_options_visit(int call);
+int csv_bundle_test_opener_probes();
+void csv_bundle_test_reset_held_references();
+#endif
 } // namespace dsd_qt
 #endif

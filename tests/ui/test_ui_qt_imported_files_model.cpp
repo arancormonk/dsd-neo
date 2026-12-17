@@ -22,6 +22,7 @@
 #include <QList>
 #include <QMap>
 #include <QObject>
+#include <QRegularExpression>
 #include <QSet>
 #include <QSignalSpy>
 #include <QStandardPaths>
@@ -34,6 +35,7 @@
 #include <QVariantList>
 #include <QVariantMap>
 #include <QtGlobal>
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -46,6 +48,10 @@
 #ifndef _WIN32
 #include <sys/stat.h>
 #include <unistd.h>
+#endif
+#if defined(__linux__)
+#include <sys/inotify.h>
+#include <sys/types.h>
 #endif
 
 #include <cerrno>
@@ -60,6 +66,7 @@
 #include <dsd-neo/crypto/backup_seal.h>
 #include <dsd-neo/platform/env.h>
 #include <dsd-neo/platform/file_compat.h>
+#include <dsd-neo/platform/posix_compat.h>
 #include <dsd-neo/platform/sockets.h>
 #include <dsd-neo/runtime/scan_options.h>
 #include <initializer_list> // IWYU pragma: keep -- braced range-for lists require this header.
@@ -83,6 +90,7 @@ extern "C" {
 #include "import_service.h"
 #include "imported_files_model.h"
 #include "json_store.h"
+#include "platform_path.h"
 #include "saved_systems_model.h"
 
 namespace {
@@ -119,6 +127,8 @@ struct TestDocuments {
     std::condition_variable stuckChanged;
     /* Every request a cancel reached, in order. */
     QList<qint64> cancels;
+    /* Fault injection: a copy of a reference ending in this leaves a copy nobody may read (POSIX; not as root). */
+    QString unreadableCopy;
 };
 
 /* A content provider's documents for the import copies: a reference the test names maps to a local file. */
@@ -132,6 +142,7 @@ class TestTransport : public dsd_qt::DocumentImportTransport {
         bool refused = false;
         bool halfway = false;
         bool stuck = false;
+        bool unreadable = false;
         {
             const std::lock_guard<std::mutex> guard(m_documents->lock);
             m_documents->references.append(reference);
@@ -139,6 +150,7 @@ class TestTransport : public dsd_qt::DocumentImportTransport {
             mapped = m_documents->files.value(reference, reference);
             halfway = !m_documents->failHalfway.isEmpty() && reference == m_documents->failHalfway;
             stuck = !m_documents->stuck.isEmpty() && reference == m_documents->stuck;
+            unreadable = !m_documents->unreadableCopy.isEmpty() && reference.endsWith(m_documents->unreadableCopy);
             if (!m_documents->blockPrimary.isEmpty() && reference == m_documents->blockPrimary) {
                 blockPrimaries(destPath);
             }
@@ -160,7 +172,11 @@ class TestTransport : public dsd_qt::DocumentImportTransport {
             }
             return dsd_qt::DecoderHost::DocumentFailed;
         }
-        return DocumentImportTransport::copy(request, mapped, destPath, maxBytes);
+        const int rc = DocumentImportTransport::copy(request, mapped, destPath, maxBytes);
+        if (unreadable && rc == dsd_qt::DecoderHost::DocumentCopied) {
+            (void)QFile::setPermissions(destPath, QFileDevice::Permissions());
+        }
+        return rc;
     }
 
     /* #831: a probe reads the mapped document through the base transport, and can be stuck as a copy can. */
@@ -3292,7 +3308,7 @@ test_cleanup_matches_linked_spellings() {
                                                     && QFile::link(importsDirPath(), alias)
                                                     && QFileInfo::exists(linkedKeys));
         expect("B and a saved system name A's revisions through the alias",
-               write_file(b, "channel,frequency,mode,options\n1,851012500,p25,-K " + linkedKeys.toUtf8() + "\n")
+               write_file(b, "channel,frequency,mode,options\n1,851012500,p25,-K \"" + linkedKeys.toUtf8() + "\"\n")
                    && QDir().mkpath(orphan) && write_file(orphan + "/0.csv", "x\n") && QDir().mkpath(named)
                    && write_file(named + "/0.csv", "id,value\n1,1\n")
                    && dsd_qt::json_store_save_array("saved_systems.json",
@@ -3641,10 +3657,12 @@ test_channel_bundle_judges_options_cells_as_the_loader() {
     if (bomRow >= 0) {
         model.remove(bomRow);
     }
+    // QTemporaryDir cannot remove a name Qt's text drops a leading U+FEFF from: the folder would be left behind.
+    expect("remove the U+FEFF file", dsd_remove_file(dsd_qt::platform_path(source.filePath(bomName)).constData()) == 0);
 
-    /* An operand is resolved as the decoder resolves it (dsd_path_resolve_relative_to_file()): $DSD_B4_DIR expands to
-       the folder it names, so that folder's keys.csv is the companion, with no question, never a folder literally
-       named "$DSD_B4_DIR" beside the map. */
+    /* Issue #1111: an operand holding a variable names the file the decoder's expansions find, which the import cannot
+       know for certain: it is asked for, never looked up, neither in the folder the variable names nor in a folder
+       literally named "$DSD_B4_DIR" beside the map. */
     QTemporaryDir elsewhere;
     expect("write the expanded companion",
            elsewhere.isValid() && write_private_file(elsewhere.filePath("keys.csv"), "keyid,value\n04,23456\n"));
@@ -3655,20 +3673,12 @@ test_channel_bundle_judges_options_cells_as_the_loader() {
            dsd_env_set(DSD_ENV_LAYER_SESSION, "DSD_B4_DIR", elsewhere.path().toUtf8().constData()) == 0);
     const QString varMap = header + "1,464125000,dmr,\"-K\" $DSD_B4_DIR/keys.csv --key-profile-ref=alpha\n";
     expect("write the variable map", write_private_file(source.filePath("var.csv"), varMap.toUtf8()));
+    const int beforeVar = model.count();
     const auto varResult = importAndWait(model, source.filePath("var.csv"), "var.csv", "chan");
     (void)dsd_env_set(DSD_ENV_LAYER_SESSION, "DSD_B4_DIR", nullptr);
-    const QString varStored = varResult.value("path").toString();
-    const QByteArray varBytes = read_file(varStored);
-    const qsizetype varAt = varBytes.indexOf("\"-K\" ");
-    const QByteArray varOperand = varAt < 0 ? QByteArray() : varBytes.mid(varAt + 5).split(' ').value(0);
-    expect("the expanded folder's keys.csv is the companion, with no question",
-           varResult.value("ok").toBool() && varResult.value("required").toStringList().isEmpty()
-               && read_file(QFileInfo(varStored).dir().filePath(QString::fromUtf8(varOperand)))
-                      == "keyid,value\n04,23456\n");
-    const int varRow = model.rowForPath(varStored);
-    if (varRow >= 0) {
-        model.remove(varRow);
-    }
+    expect("a companion named through a variable is asked for",
+           !varResult.value("ok").toBool() && varResult.value("error") == "companions"
+               && varResult.value("required").toStringList().size() == 1 && model.count() == beforeVar);
 
 #if defined(__linux__)
     /* A file name that is not UTF-8 (a raw 0xE9) cannot be carried through the app's text: the map is refused, naming
@@ -3692,6 +3702,8 @@ test_channel_bundle_judges_options_cells_as_the_loader() {
                && rawResult.value("required").toStringList().isEmpty() && model.count() == beforeRaw
                && rawResult.value("detail").toString().endsWith(
                    QLatin1String("row 2: -K: the file name is not UTF-8 text")));
+    // QTemporaryDir cannot remove a name Qt's text cannot hold: the folder would be left behind.
+    expect("remove the raw-named file", dsd_remove_file(rawPath.constData()) == 0);
 #endif
 }
 
@@ -4292,6 +4304,86 @@ test_target_detached_copy() {
     model.remove(row);
 }
 
+/* A session override of the environment variable @p name for one scope; the name reads as it did once it goes. */
+class SessionEnv {
+  public:
+    SessionEnv(const char* name, const char* value) : m_name(name) {
+        char before[4096];
+        const char* old = dsd_env_read(name, before, sizeof before);
+        m_had = old != nullptr;
+        if (m_had) {
+            m_old = old;
+        }
+        m_set = dsd_env_set(DSD_ENV_LAYER_SESSION, name, value) == 0;
+    }
+
+    SessionEnv(const SessionEnv&) = delete;
+    SessionEnv& operator=(const SessionEnv&) = delete;
+
+    ~SessionEnv() { (void)dsd_env_set(DSD_ENV_LAYER_SESSION, m_name, m_had ? m_old.constData() : nullptr); }
+
+    bool
+    set() const {
+        return m_set;
+    }
+
+  private:
+    const char* m_name;
+    QByteArray m_old;
+    bool m_had = false;
+    bool m_set = false;
+};
+
+#if defined(__linux__)
+/* Counts the opens of a set of files from now on (inotify IN_OPEN), so a test can tell how often a file was opened.
+   Closes are watched too: inotify merges an event with an identical one still queued, so opens with no close between
+   them would count once. */
+class OpenWatch {
+  public:
+    explicit OpenWatch(const QStringList& paths) : m_fd(inotify_init1(IN_NONBLOCK | IN_CLOEXEC)) {
+        m_ok = m_fd >= 0;
+        for (const QString& path : paths) {
+            m_ok = m_ok && inotify_add_watch(m_fd, QFile::encodeName(path).constData(), IN_OPEN | IN_CLOSE) >= 0;
+        }
+    }
+
+    OpenWatch(const OpenWatch&) = delete;
+    OpenWatch& operator=(const OpenWatch&) = delete;
+
+    ~OpenWatch() {
+        if (m_fd >= 0) {
+            (void)close(m_fd);
+        }
+    }
+
+    bool
+    valid() const {
+        return m_ok;
+    }
+
+    /* The opens seen since the last call. */
+    int
+    opens() {
+        int count = 0;
+        alignas(struct inotify_event) char events[4096];
+        ssize_t got = 0;
+        while ((got = read(m_fd, events, sizeof events)) > 0) {
+            for (qsizetype at = 0; at < got;) {
+                struct inotify_event event;
+                DSD_MEMCPY(&event, events + at, sizeof event);
+                count += (event.mask & IN_OPEN) != 0 ? 1 : 0;
+                at += static_cast<qsizetype>(sizeof event) + static_cast<qsizetype>(event.len);
+            }
+        }
+        return count;
+    }
+
+  private:
+    int m_fd = -1;
+    bool m_ok = false;
+};
+#endif
+
 /* The labels (the paths as the CSV writes them) of the companions @p result still asks for. */
 static QStringList
 requiredLabels(const QVariantMap& result) {
@@ -4329,7 +4421,9 @@ test_confined_companion_lookup() {
     fixtures = fixtures && QFile::link(elsewhere + "/target.csv", folder + "/link.csv")
                && QFile::link(folder + "/sub/real.csv", folder + "/inlink.csv");
     csv += "6,851075000,p25,link.csv\n7,851087500,p25,inlink.csv\n";
+    // A link is never looked up (issue #1111), even one that stays in the tree.
     confinedOut.append(QStringLiteral("link.csv"));
+    confinedOut.append(QStringLiteral("inlink.csv"));
 #endif
     confinedOut.sort();
     const QString primary = folder + "/chan.csv";
@@ -4338,9 +4432,17 @@ test_confined_companion_lookup() {
     TestHost host;
     host.browser = true;
     dsd_qt::ImportedFilesModel model(&host);
+#if defined(__linux__)
+    // Confinement comes before any open: a file out of the tree is never opened by the lookup (issue #1111).
+    OpenWatch outOfTree({outsideAbsolute, insideAbsolute, tmp.filePath("browse/outside.csv")});
+    expect("watch the files out of the tree", outOfTree.valid());
+#endif
     QVariantMap result = importAndWait(model, QUrl::fromLocalFile(primary).toString(), "chan.csv", "chan");
     expect("confined: the companions out of the CSV's tree stay required",
            result.value("error") == "companions" && requiredLabels(result) == confinedOut);
+#if defined(__linux__)
+    expect("confined: no file out of the tree is opened before it is chosen", outOfTree.opens() == 0);
+#endif
     // An explicit choice outside the tree is the user's: taken as it is.
     QVariantMap chosen;
     for (const QString& key : result.value("required").toStringList()) {
@@ -4394,7 +4496,13 @@ test_confined_companion_lookup() {
     // Without the browser (the desktop) every file the CSV names is found, as before.
     host.browser = false;
     result = importAndWait(model, QUrl::fromLocalFile(primary).toString(), "chan.csv", "chan");
+#ifndef _WIN32
+    expect("unconfined: every companion but the links is found",
+           result.value("error") == "companions"
+               && requiredLabels(result) == QStringList{QStringLiteral("inlink.csv"), QStringLiteral("link.csv")});
+#else
     expect("unconfined: every companion is found", result.value("ok").toBool());
+#endif
     result =
         importAndWait(model, QUrl::fromLocalFile(folder + "/targets.csv").toString(), "targets.csv", "trunkTargets");
     expect("unconfined: a nested map's companions are found", result.value("ok").toBool());
@@ -4403,6 +4511,784 @@ test_confined_companion_lookup() {
     while (model.rowCount() > 0) {
         model.remove(0);
     }
+}
+
+/* Issue #1111: two distinct key files (synthetic values), the one a test expects to be copied and a decoy beside it. */
+static const char kKeysRead[] = "keyid,value\n01,1111111111\n";
+static const char kKeysDecoy[] = "keyid,value\n02,2222222222\n";
+static const char kGroupList[] = "TG,Mode,Name\n101,D,Dispatch\n";
+
+/* The bytes of the file the stored map @p stored names where @p marker ends (its operand runs to a space, comma, double
+   quote or line end), read beside the map; empty when there is none. */
+static QByteArray
+companion_after(const QString& stored, const QByteArray& marker) {
+    const QByteArray map = read_file(stored);
+    const qsizetype at = map.indexOf(marker);
+    if (at < 0) {
+        return {};
+    }
+    const qsizetype begin = at + marker.size();
+    qsizetype end = begin;
+    while (end < map.size() && !QByteArray(" ,\"\r\n").contains(map.at(end))) {
+        ++end;
+    }
+    return end == begin ? QByteArray()
+                        : read_file(QFileInfo(stored).dir().filePath(QString::fromUtf8(map.mid(begin, end - begin))));
+}
+
+/* Whether @p result asked for exactly the companions labelled @p labels and imported nothing. */
+static bool
+asked_for(const QVariantMap& result, QStringList labels) {
+    labels.sort();
+    return !result.value("ok").toBool() && result.value("error") == "companions" && requiredLabels(result) == labels;
+}
+
+/* Whether @p result refused the document as a format error whose detail ends with @p reason. */
+static bool
+refused_with(const QVariantMap& result, const QString& reason) {
+    return !result.value("ok").toBool() && result.value("error") == "format"
+           && result.value("required").toStringList().isEmpty() && result.value("detail").toString().endsWith(reason);
+}
+
+/* Write @p text as @p name in @p dir and import it as a file of @p type. */
+static QVariantMap
+import_named(dsd_qt::ImportedFilesModel& model, const QString& dir, const QString& name, const QByteArray& text,
+             const QString& type = QStringLiteral("chan")) {
+    expect("write the imported file", write_private_file(QDir(dir).filePath(name), text));
+    return importAndWait(model, QDir(dir).filePath(name), name, type);
+}
+
+static void
+remove_imported(dsd_qt::ImportedFilesModel& model, const QVariantMap& result) {
+    const int row = model.rowForPath(result.value("path").toString());
+    if (row >= 0) {
+        model.remove(row);
+    }
+}
+
+/* A folder under @p root whose path is exactly @p length bytes long as the decoder reads it (platform_path(): a
+   non-ASCII temporary folder counts in encoded bytes), in components of at most 255 bytes; empty when the host cannot
+   make one that long. */
+static QString
+folder_of_length(const QString& root, qsizetype length) {
+    QString folder = root;
+    while (dsd_qt::platform_path(folder).size() < length) {
+        const qsizetype left = length - dsd_qt::platform_path(folder).size() - 1;
+        folder += QLatin1Char('/') + QString(left > 255 ? 200 : left, QLatin1Char('d'));
+    }
+    expect("the folder's length", dsd_qt::platform_path(folder).size() == length);
+    return QDir().mkpath(folder) ? folder : QString();
+}
+
+/* A file name of @p length bytes ending in ".csv". */
+static QString
+name_of_length(qsizetype length) {
+    return QString(length - 4, QLatin1Char('n')) + QStringLiteral(".csv");
+}
+
+static const char kMapHeader[] = "channel,frequency_hz,mode,options\n";
+static const char kTargetHeader[] = "id,type,frequency_hz,chan_csv,dwell_ms,activity_hold_ms,notes\n";
+
+/* Issue #1111: the decoder expands `$NAME` and a `~` component in a companion's name, and again in the path it joins
+   from the map's folder, so the file it reads is certain only when neither holds one. Such a companion is asked for,
+   never looked up; a plain name in a plain folder is still found. */
+static void
+test_companion_lookup_markers() {
+    QTemporaryDir source;
+    TestHost host;
+    dsd_qt::ImportedFilesModel model(&host);
+    const QString dir = source.path();
+    const QByteArray header(kMapHeader);
+
+    // A name whose variable holds another: the decoder reads name.csv, never the literal file a single pass names.
+    QVariantMap result;
+    {
+        const SessionEnv fileVariable("T1111_FILE", "$T1111_NAME.csv");
+        const SessionEnv nameVariable("T1111_NAME", "name");
+        expect("set the variables", fileVariable.set() && nameVariable.set());
+        expect("write the two files", write_private_file(source.filePath("name.csv"), kKeysRead)
+                                          && write_private_file(source.filePath("$T1111_NAME.csv"), kKeysDecoy));
+        result = import_named(model, dir, "nested.csv", header + "1,464125000,dmr,-K $T1111_FILE\n");
+        expect("a name holding $ is asked for", asked_for(result, {"$T1111_FILE"}));
+        expect("write the nested fixtures",
+               write_private_file(source.filePath("vmap.csv"), "channel,frequency,mode,options\n"
+                                                               "1,851012500,p25,-K $T1111_FILE\n"));
+        result = import_named(model, dir, "vtargets.csv",
+                              QByteArray(kTargetHeader) + "one,p25-trunk,851012500,vmap.csv,250,,\n", "trunkTargets");
+        expect("a nested map's name holding $ is asked for", asked_for(result, {"vmap.csv → $T1111_FILE"}));
+    }
+
+    // A plain non-ASCII name is found, copied byte for byte (one rule on every platform: UTF-8 in and out). Cyrillic
+    // letters that no Unicode normalization changes, so the name is the same bytes on every file system.
+    const QString plainName = QStringLiteral("\u043a\u043b\u044e\u0447.csv");
+    expect("write the non-ASCII file", write_private_file(source.filePath(plainName), kKeysRead));
+    result = import_named(model, dir, "plain.csv", header + "1,464125000,dmr,-K " + plainName.toUtf8() + "\n");
+    expect("a plain non-ASCII name is found",
+           result.value("ok").toBool() && companion_after(result.value("path").toString(), "-K ") == kKeysRead);
+    remove_imported(model, result);
+#ifdef Q_OS_DARWIN
+    // macOS names files in decomposed form: a composed name the map writes is not the bytes the copy would read, so it
+    // is asked for.
+    const QString composed = QStringLiteral("caf\u00e9.csv");
+    expect("write the composed file", write_private_file(source.filePath(composed), kKeysRead));
+    result = import_named(model, dir, "composed.csv", header + "1,464125000,dmr,-K " + composed.toUtf8() + "\n");
+    expect("a composed name on macOS is asked for", asked_for(result, {composed}));
+#endif
+
+    // A map in a folder whose path the decoder's second expansion reads: every companion is asked for.
+    QStringList markedFolders = {QStringLiteral("$T1111_DIR"), QStringLiteral("~"), QStringLiteral("a/~/b")};
+#ifndef _WIN32
+    markedFolders << QStringLiteral("x\\~") << QStringLiteral("x\\~\\y");
+#endif
+    for (const QString& folder : markedFolders) {
+        const QString at = source.filePath(folder);
+        expect("the marked folder", QDir().mkpath(at) && write_private_file(at + "/keys.csv", kKeysRead));
+        result = import_named(model, at, "map.csv", header + "1,464125000,dmr,-K keys.csv\n");
+        expect(qPrintable("a map in the folder " + folder + " asks for its companion"),
+               asked_for(result, {"keys.csv"}));
+    }
+
+    // A name with a `~` component: asked for, even where ~ is the folder that holds it.
+    QTemporaryDir home;
+    {
+        const SessionEnv homeVariable("HOME", home.path().toUtf8().constData());
+        expect("the home folder",
+               home.isValid() && write_private_file(home.filePath("keys.csv"), kKeysRead) && homeVariable.set());
+        expect("a literal ~ folder",
+               QDir(dir).mkpath("sub/~") && write_private_file(source.filePath("sub/~/k.csv"), kKeysRead));
+        result = import_named(model, dir, "home.csv",
+                              header + "1,464125000,dmr,-K ~/keys.csv\n2,464100000,dmr,-K sub/~/k.csv\n");
+        expect("names with a ~ component are asked for", asked_for(result, {"sub/~/k.csv", "~/keys.csv"}));
+    }
+    {
+        // With a relative home "h" the decoder reads sub/~/k.csv as sub/h/k.csv, which is there: still asked for.
+        const SessionEnv homeVariable("HOME", "h");
+        expect("the file the interior ~ names", homeVariable.set() && QDir(dir).mkpath("sub/h")
+                                                    && write_private_file(source.filePath("sub/h/k.csv"), kKeysRead));
+        result = import_named(model, dir, "inner.csv", header + "1,464125000,dmr,-K sub/~/k.csv\n");
+        expect("an interior ~ component is asked for", asked_for(result, {"sub/~/k.csv"}));
+    }
+
+    // A ~ inside a component is no home folder: short names stay automatic.
+    const QString shortName = source.filePath("RUNNER~1");
+    expect("a short-name folder", QDir().mkpath(shortName) && write_private_file(shortName + "/keys~1.csv", kKeysRead));
+    result = import_named(model, shortName, "map.csv", header + "1,464125000,dmr,-K keys~1.csv\n");
+    expect("short names are found",
+           result.value("ok").toBool() && companion_after(result.value("path").toString(), "-K ") == kKeysRead);
+    remove_imported(model, result);
+
+    // A path the copy would read back as another (Qt reads "///tmp/k.csv" as no local file): asked for.
+    const QString keys = source.filePath("keys.csv");
+    expect("write keys.csv", write_private_file(keys, kKeysRead));
+    const QString slashes = "//" + keys;
+    // Quoted, so a temporary folder with a space in its name is one operand too.
+    result = import_named(model, dir, "slashes.csv", header + "1,464125000,dmr,-K \"" + slashes.toUtf8() + "\"\n");
+    expect("a path the copy reads back as another is asked for", asked_for(result, {slashes}));
+
+    // A key cell is the loader's text, quotes and all: "keys.csv" names a file with quotes in its name.
+    result = import_named(model, dir, "quoted.csv",
+                          "channel,frequency_hz,mode,keys_hex_csv\n1,464125000,dmr,\"keys.csv\"\n");
+    expect("a quoted key cell names the quoted file", asked_for(result, {"\"keys.csv\""}));
+    remove_imported(model, result);
+}
+
+/* Issue #1111: a companion path longer than the decoder's field takes is asked for: 1023 bytes for -G, and for a
+   target row's own files. */
+/* The field sizes the lookup holds a target list's own files and a channel map's -G and -K to, as the inspector reports
+   them: checked on short paths, so on every host, whatever paths its file system takes. */
+static void
+check_companion_field_sizes(const QString& dir) {
+    char error[256] = {};
+    QList<size_t> sizes;
+    const dsd_app_scan_csv_callbacks callbacks{nullptr,
+                                               [](const dsd_app_scan_csv_reference* ref, void* context) {
+                                                   static_cast<QList<size_t>*>(context)->append(ref->path_capacity);
+                                               },
+                                               &sizes, nullptr};
+    expect("write the short documents",
+           write_private_file(QDir(dir).filePath("short-targets.csv"),
+                              QByteArray(kTargetHeader) + "one,p25-trunk,851012500,m.csv,250,,\n")
+               && write_private_file(QDir(dir).filePath("short-map.csv"),
+                                     QByteArray(kMapHeader) + "1,464125000,dmr,-G g.csv -K k.csv\n"));
+    expect("inspect the short target list",
+           dsd_app_scan_csv_inspect(dsd_qt::platform_path(QDir(dir).filePath("short-targets.csv")).constData(), nullptr,
+                                    0, &callbacks, error, sizeof error)
+               == 0);
+    expect("inspect the short map",
+           dsd_app_scan_csv_inspect(dsd_qt::platform_path(QDir(dir).filePath("short-map.csv")).constData(), nullptr, 1,
+                                    &callbacks, error, sizeof error)
+               == 0);
+    expect("a target's chan_csv and a map's -G fit 1023 bytes, a map's -K 2047",
+           sizes == QList<size_t>{1024U, 1024U, 2048U});
+}
+
+/* Issue #1111: a companion path longer than the decoder's field takes is asked for: 1023 bytes for -G, and for a
+   target row's own files. A host whose paths stop short of 1024 bytes (macOS) or far shorter (Windows without long
+   paths) skips the cases it cannot make on disk; the field sizes are checked on short paths everywhere. */
+static void
+test_companion_lookup_limits() {
+    QTemporaryDir source;
+    TestHost host;
+    dsd_qt::ImportedFilesModel model(&host);
+    check_companion_field_sizes(source.path());
+    const QString deep = folder_of_length(source.path(), 990);
+    const QString fits = name_of_length(1023 - 991);
+    const QString over = name_of_length(1024 - 991);
+    const bool fitsMade = !deep.isEmpty() && write_private_file(deep + '/' + fits, kGroupList);
+    const bool overMade = fitsMade && write_private_file(deep + '/' + over, kGroupList);
+    if (fitsMade) {
+        auto result =
+            import_named(model, deep, "g.csv", QByteArray(kMapHeader) + "1,464125000,dmr,-G " + fits.toUtf8() + "\n");
+        expect("a -G path of 1023 bytes is found", result.value("ok").toBool());
+        remove_imported(model, result);
+    }
+    if (overMade) {
+        const auto result =
+            import_named(model, deep, "g.csv", QByteArray(kMapHeader) + "1,464125000,dmr,-G " + over.toUtf8() + "\n");
+        expect("a -G path of 1024 bytes is asked for", asked_for(result, {over}));
+    }
+
+    const QByteArray plainMap = "channel,frequency,mode\n1,851012500,p25\n";
+    if (fitsMade) {
+        expect("write the 1023-byte map", write_private_file(deep + '/' + fits, plainMap));
+        const auto result = import_named(
+            model, deep, "t.csv", QByteArray(kTargetHeader) + "one,p25-trunk,851012500," + fits.toUtf8() + ",250,,\n",
+            "trunkTargets");
+        expect("a target's chan_csv of 1023 bytes is found", result.value("ok").toBool());
+        remove_imported(model, result);
+    }
+    if (overMade) {
+        expect("write the 1024-byte map", write_private_file(deep + '/' + over, plainMap));
+        const auto result = import_named(
+            model, deep, "t.csv", QByteArray(kTargetHeader) + "one,p25-trunk,851012500," + over.toUtf8() + ",250,,\n",
+            "trunkTargets");
+        expect("a target's chan_csv of 1024 bytes is asked for", asked_for(result, {over}));
+    }
+}
+
+#ifndef _WIN32
+/* Issue #1111: the decoder never opens a link at a companion's own name, so the import does not look one up: it asks,
+   and never falls back to a same-named file of the bundle it replaces. */
+static void
+test_companion_links() {
+    QTemporaryDir source;
+    QTemporaryDir elsewhere;
+    TestHost host;
+    dsd_qt::ImportedFilesModel model(&host);
+    const QString dir = source.path();
+    const QByteArray header(kMapHeader);
+    expect("link fixtures", write_private_file(source.filePath("real.csv"), kKeysRead)
+                                && QFile::link(source.filePath("real.csv"), source.filePath("link.csv")));
+    auto result = import_named(model, dir, "linked.csv", header + "1,464125000,dmr,-K link.csv\n");
+    expect("a link is asked for", asked_for(result, {"link.csv"}));
+
+    // Replacing a stored map: a link beside the new map is asked for, never the stored bundle's own keys.csv.
+    expect("write keys.csv", write_private_file(source.filePath("keys.csv"), kKeysRead));
+    result = import_named(model, dir, "stored.csv", header + "1,464125000,dmr,-K keys.csv\n");
+    const int row = model.rowForPath(result.value("path").toString());
+    expect("the stored map", result.value("ok").toBool() && row >= 0);
+    const QString root = row >= 0 ? model.get(row).value("bundleRoot").toString() : QString();
+    expect("a same-named file in the stored bundle",
+           !root.isEmpty() && write_private_file(root + "/keys.csv", kKeysDecoy));
+    QTemporaryDir update;
+    expect("the update's link",
+           write_private_file(elsewhere.filePath("other.csv"), kKeysRead)
+               && QFile::link(elsewhere.filePath("other.csv"), update.filePath("keys.csv"))
+               && write_private_file(update.filePath("stored.csv"), header + "1,464125000,dmr,-K keys.csv\n"));
+    result = importAndWait(model, update.filePath("stored.csv"), "stored.csv", "chan", rowPath(model, row));
+    expect("a refused link never falls back to the stored bundle's file", asked_for(result, {"keys.csv"}));
+    // The same link once its target is gone: a dangling link is still there, never absent, so still asked for.
+    expect("remove the link's target", QFile::remove(elsewhere.filePath("other.csv")));
+    result = importAndWait(model, update.filePath("stored.csv"), "stored.csv", "chan", rowPath(model, row));
+    expect("a dangling link never falls back to the stored bundle's file", asked_for(result, {"keys.csv"}));
+
+    // A regular file the decoder's opener cannot read (no read permission): asked for, never a failed copy, and never
+    // the stored bundle's own keys.csv. Root reads any file, so this runs only as another user.
+    if (geteuid() != 0) {
+        QTemporaryDir locked;
+        const QString lockedKeys = locked.filePath("keys.csv");
+        expect("an unreadable companion",
+               write_private_file(lockedKeys, kKeysRead)
+                   && QFile::setPermissions(lockedKeys, QFileDevice::Permissions())
+                   && write_private_file(locked.filePath("stored.csv"), header + "1,464125000,dmr,-K keys.csv\n"));
+        result = importAndWait(model, locked.filePath("stored.csv"), "stored.csv", "chan", rowPath(model, row));
+        expect("an unreadable companion is asked for, never the stored bundle's file", asked_for(result, {"keys.csv"}));
+        (void)QFile::setPermissions(lockedKeys, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+    }
+    if (row >= 0) {
+        model.remove(row);
+    }
+
+    // A detached copy of a stored target list whose revision file is a link: asked for, never the stored revision.
+    expect("target fixtures",
+           write_private_file(source.filePath("map.csv"), "channel,frequency,mode\n1,851012500,p25\n"));
+    result = import_named(model, dir, "targets.csv",
+                          QByteArray(kTargetHeader) + "one,p25-trunk,851012500,map.csv,250,,\n", "trunkTargets");
+    const QString stored = result.value("path").toString();
+    const int targetRow = model.rowForPath(stored);
+    expect("the stored target list", result.value("ok").toBool() && targetRow >= 0);
+    const QString revisionFile = QFileInfo(stored).dir().relativeFilePath(stored_target_channel(stored));
+    QTemporaryDir detached;
+    expect("a detached copy whose revision file is a link",
+           QFile::copy(stored, detached.filePath("targets.csv"))
+               && QDir(detached.path()).mkpath(QFileInfo(revisionFile).path())
+               && QFile::link(stored_target_channel(stored), detached.filePath(revisionFile)));
+    result = importAndWait(model, detached.filePath("targets.csv"), "targets.csv", "trunkTargets", stored);
+    expect("a linked revision file is asked for", asked_for(result, {revisionFile}));
+    if (targetRow >= 0) {
+        model.remove(targetRow);
+    }
+}
+#endif
+
+/* Issue #1111: an options or key-file cell that is not UTF-8 refuses the map (the app holds those names as text); a
+   map's other bytes, its line ends and the white space around a rewritten name stay exactly as written; a key cell on
+   a row the loader skips is not asked for. */
+#if defined(__linux__)
+/* Issue #1111: a nested map that names the same companion on many rows is looked up once, not once a row: the file is
+   opened once by the lookup and once by its copy, and every row still names the copy. */
+static void
+test_companion_lookup_once_per_name() {
+    QTemporaryDir source;
+    TestHost host;
+    dsd_qt::ImportedFilesModel model(&host);
+    const QString dir = source.path();
+    QByteArray map = "channel,frequency,mode,options\n";
+    for (int i = 0; i < 1000; ++i) {
+        map += QByteArray::number(i + 1) + ',' + QByteArray::number(851012500 + i * 12500) + ",p25,-G groups.csv\n";
+    }
+    expect("write the repeating map and its group list",
+           write_private_file(source.filePath("rmap.csv"), map)
+               && write_private_file(source.filePath("groups.csv"), kGroupList));
+    OpenWatch groups({source.filePath("groups.csv")});
+    expect("watch the group list", groups.valid());
+    dsd_qt::csv_bundle_test_reset_held_references();
+    const auto result =
+        import_named(model, dir, "rtargets.csv", QByteArray(kTargetHeader) + "one,p25-trunk,851012500,rmap.csv,250,,\n",
+                     "trunkTargets");
+    const int opens = groups.opens();
+    if (opens != 2) {
+        DSD_FPRINTF(stderr, "group list opened %d times\n", opens);
+    }
+    expect("a name repeated on every row is looked up once", result.value("ok").toBool() && opens == 2);
+    expect("a name repeated on every row is held once", dsd_qt::csv_bundle_test_peak_document_references() == 1);
+    const QString storedMap = stored_target_channel(result.value("path").toString());
+    const QByteArray stored = read_file(storedMap);
+    expect("every row names the copy", stored.count("-G ") == 1000 && !stored.contains("groups.csv")
+                                           && companion_after(storedMap, "-G ") == kGroupList);
+    remove_imported(model, result);
+
+    // The same map imported on its own: its companions are looked up once each too.
+    const auto standalone = importAndWait(model, source.filePath("rmap.csv"), "rmap.csv", "chan");
+    expect("a standalone map's repeated name is looked up once",
+           standalone.value("ok").toBool() && groups.opens() == 2);
+    remove_imported(model, standalone);
+}
+
+/* Issue #1111: two channel maps of a target list that each name groups.csv beside them: one opener probe of the file
+   and one copy, though each map keeps its own requirement. */
+static void
+test_companion_probe_once_per_path() {
+    QTemporaryDir source;
+    TestHost host;
+    dsd_qt::ImportedFilesModel model(&host);
+    expect("write the sibling maps",
+           write_private_file(source.filePath("groups.csv"), kGroupList)
+               && write_private_file(source.filePath("m1.csv"), "channel,frequency,mode,options\n"
+                                                                "1,851012500,p25,-G groups.csv\n")
+               && write_private_file(source.filePath("m2.csv"), "channel,frequency,mode,options\n"
+                                                                "1,852012500,p25,-G groups.csv\n"));
+    OpenWatch groups({source.filePath("groups.csv")});
+    expect("watch the group list", groups.valid());
+    const auto result = import_named(model, source.path(), "siblings.csv",
+                                     QByteArray(kTargetHeader) + "one,p25-trunk,851012500,m1.csv,250,,\n"
+                                         + "two,p25-trunk,852012500,m2.csv,250,,\n",
+                                     "trunkTargets");
+    const int opens = groups.opens();
+    if (opens != 2) {
+        DSD_FPRINTF(stderr, "group list opened %d times\n", opens);
+    }
+    expect("sibling maps probe their shared file once", result.value("ok").toBool() && opens == 2);
+    remove_imported(model, result);
+}
+#endif
+
+/* Issue #1111: one channel map named by three targets (once by its full path, which joins to the same reference), whose
+   key file is a link and so asked for: the map is read and copied once, and the import asks for the key file, never
+   running out of its copy budget by fetching the map again for each target. */
+static void
+test_awaiting_document_fetched_once() {
+    QTemporaryDir source;
+    TestHost host;
+    dsd_qt::ImportedFilesModel model(&host);
+    bool linked = true;
+#ifndef _WIN32
+    linked = write_private_file(source.filePath("real.csv"), "keyid,value\n1,12345\n")
+             && QFile::link(source.filePath("real.csv"), source.filePath("keys.csv"));
+#else
+    // No link here: a key file that is not there is asked for the same way.
+#endif
+    expect("write the shared map",
+           linked
+               && write_private_file(source.filePath("map.csv"), "channel,frequency,mode,keys_dec_csv\n"
+                                                                 "1,851012500,p25,keys.csv\n"));
+    const auto result = import_named(model, source.path(), "three.csv",
+                                     QByteArray(kTargetHeader) + "one,p25-trunk,851012500,map.csv,250,,\n"
+                                         + "two,p25-trunk,852012500," + source.filePath("map.csv").toUtf8() + ",250,,\n"
+                                         + "three,p25-trunk,853012500,map.csv,250,,\n",
+                                     "trunkTargets");
+    qsizetype copies = 0;
+    {
+        const std::lock_guard<std::mutex> guard(host.shared->lock);
+        copies = std::count_if(host.shared->references.cbegin(), host.shared->references.cend(),
+                               [](const QString& reference) { return reference.endsWith(QLatin1String("/map.csv")); });
+    }
+    expect("the shared map's key file is asked for", asked_for(result, {"map.csv → keys.csv"}));
+    expect("the shared map is copied once", copies == 1);
+}
+
+/* Issue #1111: two targets that share a decimal key file, and a hex key file picked for it from the library: the pick is
+   refused with its explanation, however many rows name the file. */
+/* Decision 2 (issue #1111): a nested map is its exact spelling. Through m.csv its -G name joins to 1023 bytes and is
+   found; through ./m.csv the same name joins to 1025 bytes, over the decoder's field, and is asked for, whichever row
+   comes first. */
+static void
+test_map_spellings_judged_on_their_own() {
+    QTemporaryDir source;
+    TestHost host;
+    dsd_qt::ImportedFilesModel model(&host);
+    const QString deep = folder_of_length(source.path(), 990);
+    const QString group = name_of_length(1023 - 991);
+    if (deep.isEmpty() || !write_private_file(deep + '/' + group, kGroupList)) {
+        return; // a host whose paths stop short of 1023 bytes; the field sizes are checked on short paths elsewhere
+    }
+    expect("write the map", write_private_file(deep + "/m.csv", "channel,frequency,mode,options\n1,851012500,p25,-G "
+                                                                    + group.toUtf8() + "\n"));
+    const QByteArray plain = "one,p25-trunk,851012500,m.csv,250,,\n";
+    const QByteArray dotted = "two,p25-trunk,852012500,./m.csv,250,,\n";
+    for (const QByteArray& rows : {plain + dotted, dotted + plain}) {
+        const auto result = import_named(model, deep, "t.csv", QByteArray(kTargetHeader) + rows, "trunkTargets");
+        expect("each spelling of a map is judged on its own", asked_for(result, {"./m.csv → " + group}));
+    }
+}
+
+#if defined(__linux__)
+/* Decision 2 (issue #1111): two folders whose native names differ (a raw 0xE9 and U+FFFD), reached through ASCII links,
+   each hold their own m.csv: each target gets its own map, though Qt's text would read both real paths as one. */
+static void
+test_alias_folders_keep_their_own_maps() {
+    QTemporaryDir source;
+    TestHost host;
+    dsd_qt::ImportedFilesModel model(&host);
+    const QByteArray root = QFile::encodeName(source.path());
+    const QByteArray rawDir = root + "/d\xE9";
+    const QString textDir = source.filePath(QStringLiteral("d") + QChar(0xFFFD));
+    const QByteArray rawMap = "channel,frequency,mode\n1,851012500,p25\n";
+    const QByteArray textMap = "channel,frequency,mode\n1,851025000,p25\n";
+    FILE* fp = nullptr;
+    const bool made = dsd_mkdir(rawDir.constData(), 0700) == 0
+                      && (fp = dsd_fopen_private((rawDir + "/m.csv").constData(), "wb")) != nullptr;
+    bool wrote = made && fputs(rawMap.constData(), fp) >= 0;
+    if (fp != nullptr) {
+        (void)fclose(fp);
+    }
+    FILE* key = wrote ? dsd_fopen_private((rawDir + "/k.csv").constData(), "wb") : nullptr;
+    wrote = key != nullptr && fputs(kKeysRead, key) >= 0;
+    if (key != nullptr) {
+        (void)fclose(key);
+    }
+    expect("the two folders and their links", wrote && QDir().mkpath(textDir)
+                                                  && write_private_file(textDir + "/m.csv", textMap)
+                                                  && write_private_file(textDir + "/k.csv", kKeysDecoy)
+                                                  && symlink(rawDir.constData(), (root + "/a1").constData()) == 0
+                                                  && QFile::link(textDir, source.filePath("a2")));
+    const auto result = import_named(model, source.path(), "aliases.csv",
+                                     QByteArray(kTargetHeader) + "one,p25-trunk,851012500,a1/m.csv,250,,\n"
+                                         + "two,p25-trunk,852012500,a2/m.csv,250,,\n",
+                                     "trunkTargets");
+    dsd_trunk_scan_target_list parsed{};
+    char error[512] = {};
+    const QString stored = result.value("path").toString();
+    const bool loaded =
+        result.value("ok").toBool()
+        && dsd_trunk_scan_load_targets_csv(stored.toUtf8().constData(), nullptr, &parsed, error, sizeof error) == 0
+        && parsed.count == 2;
+    expect("each target gets its own map", loaded && read_file(QString::fromUtf8(parsed.targets[0].chan_csv)) == rawMap
+                                               && read_file(QString::fromUtf8(parsed.targets[1].chan_csv)) == textMap);
+    dsd_trunk_scan_target_list_reset(&parsed);
+    remove_imported(model, result);
+
+    // The same for key files: each target gets its own.
+    const auto keys = import_named(model, source.path(), "alias-keys.csv",
+                                   "id,type,frequency_hz,chan_csv,dwell_ms,activity_hold_ms,notes,keys_hex_csv\n"
+                                   "one,dmr-conventional,461000000,,1500,1200,,a1/k.csv\n"
+                                   "two,dmr-conventional,461100000,,1500,1200,,a2/k.csv\n",
+                                   "trunkTargets");
+    dsd_trunk_scan_target_list keyed{};
+    const bool keyedLoaded = keys.value("ok").toBool()
+                             && dsd_trunk_scan_load_targets_csv(keys.value("path").toString().toUtf8().constData(),
+                                                                nullptr, &keyed, error, sizeof error)
+                                    == 0
+                             && keyed.count == 2;
+    expect("each target gets its own key file",
+           keyedLoaded && read_file(QString::fromUtf8(keyed.targets[0].keys_hex_csv)) == kKeysRead
+               && read_file(QString::fromUtf8(keyed.targets[1].keys_hex_csv)) == kKeysDecoy);
+    dsd_trunk_scan_target_list_reset(&keyed);
+    remove_imported(model, keys);
+    // QTemporaryDir cannot remove a name Qt's text cannot hold: the folder would be left behind.
+    expect("remove the raw-named folder", dsd_remove_file((rawDir + "/m.csv").constData()) == 0
+                                              && dsd_remove_file((rawDir + "/k.csv").constData()) == 0
+                                              && rmdir(rawDir.constData()) == 0);
+}
+
+/* Issue #1111: a standalone map naming keys.csv once as -k and once as -K: one opener probe of the file, and one copy
+   for each role. */
+static void
+test_standalone_roles_probe_once() {
+    QTemporaryDir source;
+    TestHost host;
+    dsd_qt::ImportedFilesModel model(&host);
+    expect("write the key file", write_private_file(source.filePath("keys.csv"), "keyid,value\n01,12345\n"));
+    OpenWatch keys({source.filePath("keys.csv")});
+    expect("watch the key file", keys.valid());
+    const auto result =
+        import_named(model, source.path(), "roles.csv",
+                     QByteArray(kMapHeader) + "1,464125000,dmr,-k keys.csv\n" + "2,464100000,dmr,-K keys.csv\n");
+    const int opens = keys.opens();
+    if (opens != 3) {
+        DSD_FPRINTF(stderr, "key file opened %d times\n", opens);
+    }
+    expect("two roles probe one file once", result.value("ok").toBool() && opens == 3);
+    remove_imported(model, result);
+}
+#endif
+
+/* Issue #1111: when the options-cell visitor fails (its memory running out) on a cell it read before, at any later pass
+   (the companions, the rewrite's count or its writing), the import stops as this device's failure: no map is stored
+   with a name left unrewritten or larger than its count. */
+static void
+test_failed_cell_read_stops_the_import() {
+    QTemporaryDir source;
+    QTemporaryDir elsewhere;
+    TestHost host;
+    dsd_qt::ImportedFilesModel model(&host);
+    const QString group = elsewhere.filePath("g.csv");
+    expect("write the group list", write_private_file(group, kGroupList));
+    // A spreadsheet-quoted cell, its operand quoted inside it (doubled), so a folder with a space is one operand.
+    const QByteArray map = QByteArray(kMapHeader) + "1,464125000,dmr,\"-G \"\"" + group.toUtf8() + "\"\"\"\n";
+    for (int call = 1; call <= 3; ++call) {
+        const int before = model.count();
+        dsd_qt::csv_bundle_test_fail_options_visit(call);
+        const auto result = import_named(model, source.path(), "fail.csv", map);
+        dsd_qt::csv_bundle_test_fail_options_visit(-1);
+        expect(qPrintable(QStringLiteral("a visitor failure at pass %1 stops the import").arg(call)),
+               !result.value("ok").toBool() && result.value("error") == "local" && model.count() == before);
+    }
+    const auto result = import_named(model, source.path(), "fail.csv", map);
+    expect("the same map imports once the visitor reads it",
+           result.value("ok").toBool() && companion_after(result.value("path").toString(), "-G ") == kGroupList);
+    remove_imported(model, result);
+}
+
+#ifndef _WIN32
+/* Issue #1111: an unreadable regular file a standalone map names as -k and as -K: the decoder opener probes it once,
+   and each role is asked for. Root reads any file, so this runs only as another user. */
+static void
+test_refused_probe_made_once() {
+    if (geteuid() == 0) {
+        return;
+    }
+    QTemporaryDir source;
+    TestHost host;
+    dsd_qt::ImportedFilesModel model(&host);
+    const QString locked = source.filePath("locked.csv");
+    expect("an unreadable key file", write_private_file(locked, "keyid,value\n01,12345\n")
+                                         && QFile::setPermissions(locked, QFileDevice::Permissions()));
+    dsd_qt::csv_bundle_test_reset_held_references();
+    const auto result =
+        import_named(model, source.path(), "locked-roles.csv",
+                     QByteArray(kMapHeader) + "1,464125000,dmr,-k locked.csv\n" + "2,464100000,dmr,-K locked.csv\n");
+    expect("each role of an unreadable file is asked for", asked_for(result, {"locked.csv", "locked.csv"}));
+    expect("an unreadable file is probed once", dsd_qt::csv_bundle_test_opener_probes() == 1);
+    (void)QFile::setPermissions(locked, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+}
+#endif
+
+static void
+test_wrong_kind_pick_on_repeated_reference() {
+    QDir(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation)).removeRecursively();
+    TestHost host;
+    QTemporaryDir source;
+    dsd_qt::ImportedFilesModel model(&host);
+    expect("write the hex key file", write_private_file(source.filePath("other.csv"), "id,value\n1,12345\n"));
+    const auto hex =
+        importAndWait(model, QUrl::fromLocalFile(source.filePath("other.csv")).toString(), "other.csv", "keysHex");
+    expect("write the targets",
+           write_private_file(source.filePath("targets.csv"),
+                              "id,type,frequency_hz,chan_csv,dwell_ms,activity_hold_ms,notes,keys_dec_csv\n"
+                              "a,dmr-conventional,461000000,,1500,1200,,dk.csv\n"
+                              "b,dmr-conventional,461100000,,1500,1200,,dk.csv\n"));
+    const auto pending = importAndWait(model, source.filePath("targets.csv"), "targets.csv", "trunkTargets");
+    const QString slot = pending.value("required").toStringList().value(0);
+    expect("the shared key file is asked for once", pending.value("required").toStringList().size() == 1);
+    const auto rejected = importAndWait(model, source.filePath("targets.csv"), "targets.csv", "trunkTargets", QString(),
+                                        {{slot, hex.value("path")}});
+    expect("a wrong-kind pick for a repeated reference is explained",
+           rejected.value("required").toStringList() == QStringList{slot}
+               && rejected.value("requiredDetails")
+                      .toMap()
+                      .value(slot)
+                      .toMap()
+                      .value("warning")
+                      .toString()
+                      .contains("other.csv is a hex key file; this bundle expects decimal keys"));
+}
+
+static void
+test_companion_cells_and_bytes() {
+    QTemporaryDir source;
+    TestHost host;
+    dsd_qt::ImportedFilesModel model(&host);
+    const QString dir = source.path();
+    const QByteArray header(kMapHeader);
+    expect("write keys.csv", write_private_file(source.filePath("keys.csv"), kKeysRead));
+
+    auto result = import_named(model, dir, "dcc.csv", header + "1,464125000,dmr,--dcc-name 7=\xE9 \"-K\" keys.csv\n");
+    expect("an options cell that is not UTF-8 refuses the map",
+           refused_with(result, QStringLiteral("row 2: options: the cell is not UTF-8 text")));
+
+    result = import_named(model, dir, "name.csv",
+                          "channel,frequency_hz,name,mode,options\n1,464125000,Caf\xE9,dmr,-K keys.csv\n");
+    expect("another column's bytes stay as written",
+           result.value("ok").toBool()
+               && read_file(result.value("path").toString()).contains("\n1,464125000,Caf\xE9,dmr,-K "));
+    remove_imported(model, result);
+
+    result = import_named(model, dir, "crlf.csv",
+                          "channel,frequency_hz,mode,keys_hex_csv\r\n1,464125000,dmr,  keys.csv  \r\n"
+                          "2,464100000,dmr,keys.csv\r\n");
+    const QByteArray crlf = read_file(result.value("path").toString());
+    const QRegularExpression padded(
+        QStringLiteral("^channel,frequency_hz,mode,keys_hex_csv\r\n1,464125000,dmr,  "
+                       "[0-9a-f-]{36}/0\\.csv  \r\n2,464100000,dmr,[0-9a-f-]{36}/0\\.csv\r\n$"));
+    expect("a rewrite keeps the white space around the name and the CRLF",
+           result.value("ok").toBool() && padded.match(QString::fromUtf8(crlf)).hasMatch());
+    remove_imported(model, result);
+
+    result = import_named(model, dir, "slotless.csv",
+                          "channel,frequency_hz,mode,keys_hex_csv\n1,464125000,dmr,keys.csv\n"
+                          "-1,464100000,dmr,missing.csv\n");
+    expect("a key cell the loader skips is not asked for",
+           result.value("ok").toBool()
+               && read_file(result.value("path").toString()).endsWith("\n-1,464100000,dmr,missing.csv\n"));
+    remove_imported(model, result);
+    result = import_named(model, dir, "slotopt.csv", header + "1,464125000,dmr,\n-1,464100000,dmr,-K keys.csv\n");
+    expect("an options cell on a row with no slot is still read",
+           result.value("ok").toBool() && companion_after(result.value("path").toString(), "-K ") == kKeysRead);
+    remove_imported(model, result);
+
+    // A map nested in a target list is judged by the same reader: its refused cell is named as the loader says it.
+    expect("write the refused nested map",
+           write_private_file(source.filePath("refmap.csv"), "channel,frequency,mode,options\n"
+                                                             "1,851012500,p25,-K keys.csv --key-profile-ref=-x\n"));
+    result = import_named(model, dir, "refnested.csv",
+                          QByteArray(kTargetHeader) + "one,p25-trunk,851012500,refmap.csv,250,,\n", "trunkTargets");
+    expect(
+        "a nested map's refused cell is named as the loader says it",
+        refused_with(result, QStringLiteral("Channel map file 'refmap.csv' row 2: --key-profile-ref: expects 1 to 63 "
+                                            "letters, digits, '_' or '-', not starting with '-'")));
+
+    // A map naming the same two files on 30,000 rows asks for those two, holding one row's references at a time (the
+    // counter proves the bound; a larger map only makes the run slower under sanitizers).
+    QByteArray repeated = "channel,frequency_hz,keys_hex_csv,keys_dec_csv\n";
+    for (int i = 0; i < 30000; ++i) {
+        repeated += "1,461000000,a,b\n";
+    }
+    dsd_qt::csv_bundle_test_reset_held_references();
+    result = import_named(model, dir, "repeated.csv", repeated);
+    expect("a map repeating two names asks for the two", asked_for(result, {"a", "b"}));
+    expect("the import holds one row's references at a time", dsd_qt::csv_bundle_test_peak_held_references() == 2);
+
+    // A row with no slot but an options cell merges its key cell into the options: the loader opens that file.
+    result = import_named(model, dir, "slotkey.csv",
+                          "channel,frequency_hz,mode,keys_hex_csv,options\n1,464125000,dmr,,\n"
+                          "-1,464100000,dmr,keys.csv,-F\n");
+    expect("a key cell beside options on a row with no slot is read",
+           result.value("ok").toBool()
+               && companion_after(result.value("path").toString(), "\n-1,464100000,dmr,") == kKeysRead);
+    remove_imported(model, result);
+
+    // The backup notice reads the same cells: a slotless row's key cell names nothing, its options cell does.
+    expect("a slotless key cell names no companion",
+           dsd_qt::csv_companion_references("channel,frequency_hz,mode,keys_hex_csv\n-1,464100000,dmr,/k/abs.csv\n")
+               .isEmpty());
+    expect("a slotless options cell names its companion",
+           dsd_qt::csv_companion_references(QString::fromUtf8(header) + "-1,464100000,dmr,-K /k/abs.csv\n")
+               == QStringList{QStringLiteral("/k/abs.csv")});
+
+    // A target row with options takes no key file from a key cell of white space: nothing is asked for.
+    result = import_named(model, dir, "blank.csv",
+                          "id,type,frequency_hz,chan_csv,dwell_ms,activity_hold_ms,notes,options,keys_hex_csv\n"
+                          "conv,dmr-conventional,461000000,,1500,1200,,-F,\"   \"\n",
+                          "trunkTargets");
+    expect("a blank key cell beside options asks for nothing", result.value("ok").toBool());
+    remove_imported(model, result);
+
+#ifndef _WIN32
+    // A nested map whose copy cannot be read stops the import as this device's failure, before its cells or references
+    // are read (as a standalone map's does). Root reads any file, so this runs only as another user.
+    if (geteuid() != 0) {
+        expect(
+            "write the unreadable nested map",
+            write_private_file(source.filePath("unreadmap.csv"),
+                               "channel,frequency,mode,options\n1,851012500,p25,-K missing.csv --dcc-name 7=\xE9\n"));
+        {
+            const std::lock_guard<std::mutex> guard(host.shared->lock);
+            host.shared->unreadableCopy = QStringLiteral("/unreadmap.csv");
+        }
+        result =
+            import_named(model, dir, "unread.csv",
+                         QByteArray(kTargetHeader) + "one,p25-trunk,851012500,unreadmap.csv,250,,\n", "trunkTargets");
+        expect("a nested map whose copy cannot be read is a local failure",
+               !result.value("ok").toBool() && result.value("error") == "local"
+                   && result.value("required").toStringList().isEmpty());
+        const std::lock_guard<std::mutex> guard(host.shared->lock);
+        host.shared->unreadableCopy.clear();
+    }
+#endif
+
+#if defined(__linux__)
+    // File names that are not UTF-8 (a raw 0xE9), each with a decoy whose name holds U+FFFD beside it.
+    const QByteArray raw = QFile::encodeName(dir) + "/k\xE9.csv";
+    FILE* fp = dsd_fopen_private(raw.constData(), "wb");
+    expect("write the raw-named file", fp != nullptr && fputs(kKeysRead, fp) >= 0);
+    if (fp != nullptr) {
+        (void)fclose(fp);
+    }
+    expect("write the decoys",
+           write_private_file(source.filePath(QStringLiteral("k") + QChar(0xFFFD) + QStringLiteral(".csv")), kKeysDecoy)
+               && write_private_file(source.filePath(QStringLiteral("m") + QChar(0xFFFD) + QStringLiteral(".csv")),
+                                     "channel,frequency,mode\n1,851012500,p25\n"));
+    result =
+        import_named(model, dir, "rawkey.csv", "channel,frequency_hz,mode,keys_hex_csv\n1,464125000,dmr,k\xE9.csv\n");
+    expect("a key cell that is not UTF-8 refuses the map",
+           refused_with(result, QStringLiteral("row 2: keys_hex_csv: the file name is not UTF-8 text")));
+    expect("write the nested map",
+           write_private_file(source.filePath("rawmap.csv"),
+                              "channel,frequency,mode,options\n1,851012500,p25,-K k\xE9.csv\n"));
+    result = import_named(model, dir, "rawnested.csv",
+                          QByteArray(kTargetHeader) + "one,p25-trunk,851012500,rawmap.csv,250,,\n", "trunkTargets");
+    expect("a nested map's name that is not UTF-8 refuses the list",
+           refused_with(result,
+                        QStringLiteral("Channel map file 'rawmap.csv' row 2: -K: the file name is not UTF-8 text")));
+    result = import_named(model, dir, "rawtarget.csv",
+                          QByteArray(kTargetHeader) + "one,p25-trunk,851012500,m\xE9.csv,250,,\n", "trunkTargets");
+    expect("a target row's name that is not UTF-8 refuses the list",
+           refused_with(result, QStringLiteral("row 2: chan_csv: the file name is not UTF-8 text"))
+               && result.value("detail").toString().startsWith(QStringLiteral("Target list '")));
+    // QTemporaryDir cannot remove a name Qt's text cannot hold: the folder would be left behind.
+    expect("remove the raw-named file", dsd_remove_file(raw.constData()) == 0);
+#endif
 }
 
 static void
@@ -5010,6 +5896,27 @@ main(int argc, char** argv) {
     test_target_key_primary_collision();
     test_target_detached_copy();
     test_confined_companion_lookup();
+    test_companion_lookup_markers();
+    test_companion_lookup_limits();
+#ifndef _WIN32
+    test_companion_links();
+#endif
+#if defined(__linux__)
+    test_companion_lookup_once_per_name();
+    test_companion_probe_once_per_path();
+#endif
+    test_awaiting_document_fetched_once();
+    test_map_spellings_judged_on_their_own();
+#if defined(__linux__)
+    test_alias_folders_keep_their_own_maps();
+    test_standalone_roles_probe_once();
+#endif
+    test_wrong_kind_pick_on_repeated_reference();
+    test_failed_cell_read_stops_the_import();
+#ifndef _WIN32
+    test_refused_probe_made_once();
+#endif
+    test_companion_cells_and_bytes();
     test_target_errors_and_opaque_columns();
     test_example_targets();
     test_export_registration_in_place();

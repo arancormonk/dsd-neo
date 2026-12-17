@@ -714,6 +714,103 @@ test_quoted_options_cells(void) {
     assert(dsd_test_remove_temp_dir(dir, files) == 0);
 }
 
+/* --- Issue #1111: references as the loaders read them --- */
+
+/* A target row with an options cell takes its key files through the options merge, where a key cell of white space is
+ * no key file (profile_text_present()): the inspector names none for it. Without options the loader reads the cell as
+ * a file name, and so does the inspector. */
+static void
+test_blank_key_cells_beside_options(void) {
+    char dir[DSD_TEST_PATH_MAX];
+    assert(dsd_test_mkdtemp(dir, sizeof dir, "trunk-scan-blank-"));
+    char path[DSD_TEST_PATH_MAX];
+    char err[256] = {0};
+    DSD_SNPRINTF(path, sizeof path, "%s/targets.csv", dir);
+    static const char header[] =
+        "id,type,frequency_hz,chan_csv,dwell_ms,activity_hold_ms,notes,options,keys_hex_csv,keys_dec_csv\n";
+    csv_references seen = {0};
+    const dsd_app_scan_csv_callbacks callbacks = {NULL, collect_reference, &seen, NULL};
+
+    write_targets_with_header(path, header, "conv,dmr-conventional,461000000,,1500,1200,,-F,\"   \",\" \t \"\n");
+    assert(dsd_app_scan_csv_inspect(path, NULL, 0, &callbacks, err, sizeof err) == 0);
+    assert(seen.count == 0);
+
+    seen.count = 0;
+    write_targets_with_header(path, header, "conv,dmr-conventional,461000000,,1500,1200,,,\"   \",\n");
+    assert(dsd_app_scan_csv_inspect(path, NULL, 0, &callbacks, err, sizeof err) == 0);
+    assert(seen.count == 1 && strcmp(seen.path[0], "   ") == 0);
+
+    seen.count = 0;
+    write_targets_with_header(path, header, "conv,dmr-conventional,461000000,,1500,1200,,-F,keys.csv,\n");
+    assert(dsd_app_scan_csv_inspect(path, NULL, 0, &callbacks, err, sizeof err) == 0);
+    assert(seen.count == 1 && strcmp(seen.path[0], "keys.csv") == 0);
+
+    const char* const files[] = {"targets.csv", NULL};
+    assert(dsd_test_remove_temp_dir(dir, files) == 0);
+}
+
+typedef struct {
+    size_t count;
+    char field[8][32];
+    size_t capacity[8];
+} sized_references;
+
+static void
+collect_sized_reference(const dsd_app_scan_csv_reference* reference, void* context) {
+    sized_references* seen = (sized_references*)context;
+    if (seen->count < 8) {
+        DSD_SNPRINTF(seen->field[seen->count], sizeof seen->field[seen->count], "%s", reference->field);
+        seen->capacity[seen->count] = reference->path_capacity;
+    }
+    seen->count++;
+}
+
+/* Each reference carries the size of the loader's field its resolved path must fit: a target row's own files and its
+ * -K/-k land in the target's 1024-byte fields, -G in the 1024-byte group field everywhere, the rest in 2048. */
+static void
+test_reference_path_capacity(void) {
+    char dir[DSD_TEST_PATH_MAX];
+    assert(dsd_test_mkdtemp(dir, sizeof dir, "trunk-scan-capacity-"));
+    char path[DSD_TEST_PATH_MAX];
+    char err[256] = {0};
+    DSD_SNPRINTF(path, sizeof path, "%s/targets.csv", dir);
+    write_targets_with_header(
+        path, "id,type,frequency_hz,chan_csv,dwell_ms,activity_hold_ms,notes,options,p25_bandplan_csv\n",
+        "trunk,p25-trunk,851000000,map.csv,1500,,,,band.csv\n"
+        "conv,dmr-conventional,461000000,,1500,1200,,-K k.csv -G g.csv --dmr-tg-key-csv d.csv,\n");
+    sized_references seen = {0};
+    const dsd_app_scan_csv_callbacks callbacks = {NULL, collect_sized_reference, &seen, NULL};
+    assert(dsd_app_scan_csv_inspect(path, NULL, 0, &callbacks, err, sizeof err) == 0);
+    const dsd_trunk_scan_target target = {0};
+    const dsd_scan_options options = {0};
+    assert(seen.count == 5);
+    assert(strcmp(seen.field[0], "chan_csv") == 0 && seen.capacity[0] == sizeof target.chan_csv);
+    assert(strcmp(seen.field[1], "p25_bandplan_csv") == 0 && seen.capacity[1] == sizeof target.p25_bandplan_csv);
+    assert(strcmp(seen.field[2], "-K") == 0 && seen.capacity[2] == sizeof target.keys_hex_csv);
+    assert(strcmp(seen.field[3], "-G") == 0 && seen.capacity[3] == sizeof options.values.group_file);
+    assert(strcmp(seen.field[4], "--dmr-tg-key-csv") == 0 && seen.capacity[4] == sizeof options.values.dmr_map_file);
+    assert(seen.capacity[0] == 1024U && seen.capacity[3] == 1024U && seen.capacity[4] == 2048U);
+
+    DSD_SNPRINTF(path, sizeof path, "%s/map.csv", dir);
+    FILE* fp = dsd_fopen_private(path, "w");
+    assert(fp);
+    fputs("channel,frequency,mode,keys_dec_csv,options\n1,461000000,dmr,,-K k.csv -G g.csv --dmr-tg-key-csv d.csv\n"
+          "2,461100000,dmr,k.csv,\n",
+          fp);
+    fclose(fp);
+    seen.count = 0;
+    assert(dsd_app_scan_csv_inspect(path, NULL, 1, &callbacks, err, sizeof err) == 0);
+    assert(seen.count == 4);
+    assert(strcmp(seen.field[0], "-K") == 0 && seen.capacity[0] == sizeof options.hex_file);
+    assert(strcmp(seen.field[1], "-G") == 0 && seen.capacity[1] == sizeof options.values.group_file);
+    assert(strcmp(seen.field[2], "--dmr-tg-key-csv") == 0 && seen.capacity[2] == sizeof options.values.dmr_map_file);
+    assert(strcmp(seen.field[3], "keys_dec_csv") == 0 && seen.capacity[3] == sizeof options.dec_file);
+    assert(seen.capacity[0] == 2048U && seen.capacity[3] == 2048U);
+
+    const char* const files[] = {"targets.csv", "map.csv", NULL};
+    assert(dsd_test_remove_temp_dir(dir, files) == 0);
+}
+
 /* --- Issue #697: a target file a spreadsheet saved as "CSV UTF-8" --- */
 
 /* A UTF-8 byte order mark before the header: the bundle check takes the file, the companion inspector finds the key
@@ -969,6 +1066,8 @@ main(void) {
     test_key_companion_before_an_embedded_cr();
     test_quoted_options_cells();
     test_bom_target_file_bundle();
+    test_blank_key_cells_beside_options();
+    test_reference_path_capacity();
     test_previews_note_unreachable_names();
     test_target_lists_validate_together();
     remove(path);

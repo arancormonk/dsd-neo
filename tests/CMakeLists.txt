@@ -6602,6 +6602,8 @@ if(DSD_ENABLE_QT_UI)
         PRIVATE
             QT_NO_KEYWORDS
             DSD_NEO_TEST_EXAMPLES_DIR="${PROJECT_SOURCE_DIR}/examples"
+            # The bundle import's peak reference count (csv_bundle_import.h).
+            DSD_NEO_TEST_BUNDLE_HOOKS
     )
     set_target_properties(
         dsd-neo_test_ui_qt_imported_files_model

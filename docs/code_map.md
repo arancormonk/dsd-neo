@@ -30246,16 +30246,43 @@ passbands. The scan-list, Home and Monitor QML cases run in `UI_QT_QML_CALL_LIST
   `dsd_scan_options_cell_csv_quoted()`), so the reading never depends on the row's mode and every cell that loaded
   before keeps its meaning. The trunk-scan loader, the channel-map loader, the scan document's companion visitor
   (`dsd_scan_options_visit_cell_files()`, offsets into the cell's content) and the Qt channel-map bundle rewrite read it
-  the same way; a rewritten companion path is bare or grouped by doubled quotes. The bundle import finds and rewrites
-  companions from the visitor's operands alone, quoted cells and legacy ones (`rewriteOptions()`): text inside another
-  option's value (a service name holding `-K=`) is no companion, and every byte of the cell but the operands stays as
-  written (issue #1037 B4; the import used a pattern match before, which read inside quoted values). An operand is
-  decoded exactly (`exactUtf8()`: a leading U+FEFF is part of a file name, as the loader reads it), and one whose bytes
-  are not UTF-8 refuses the map (`refusedOptionsCell()`, which reads the cells from the map's bytes: U+FFFD would name
-  another file; a documented limit). A local candidate is where the decoder opens the operand (`decoderPath()`:
-  `dsd_path_resolve_relative_to_file()`, `~` and `$NAME` expanded, as `dsd_scan_options_resolve()`); the written
-  operand stays the companion's identity and the confinement check's. The cell, which can hold a key, is never edited
-  in place: the rewrite goes to a second wiping buffer reserved at its final size.
+  the same way; a rewritten companion path is bare or grouped by doubled quotes. The bundle import reads a map's bytes
+  with the loader's rules (`mapReferences()`, `forEachMapRow()`): the visitor's operands alone in an options cell, quoted
+  or not (text inside another option's value, a service name holding `-K=`, is no companion; issue #1037 B4), and a key
+  cell trimmed of ASCII white space, never unquoted, read only on a row with a channel slot or an options cell
+  (`readsKeyColumns()`, as `chan_import_row_keys()`). `rewriteReferences()` replaces only those trimmed spans in the
+  map's own bytes, so every other byte (other columns, the white space around a name, a CRLF) stays as written (issue
+  #1111). An operand is decoded exactly (`exactUtf8()`: a leading U+FEFF is part of a file name). Before any companion
+  is looked for, `refusedMapCell()` refuses an options cell the visitor refuses, an option file name, the rest of an
+  options cell or a read key cell that is not UTF-8 text (`... row N: options: the cell is not UTF-8 text`,
+  `... row N: keys_hex_csv: the file name is not UTF-8 text`); a map nested in a target list goes through it too, and a
+  target list or nested map reference whose name is not UTF-8 refuses the list (`notUtf8Reference()`); a nested map
+  whose copy cannot be read stops the import as this device's failure (`local`), before any of it is judged. UTF-8 is
+  judged in place (`utf8Text()`, `QByteArrayView::isValidUtf8()`), so a cell that can hold a key is never copied into a
+  string to be judged. Memory and work stay bounded on maps that repeat names: a standalone map is read one row's references
+  at a time (`forEachMapReference()`), its companions once each (`mapCompanions()`), and its rewrite counted before it
+  is built (a cell that cannot be read again in a later pass, or an output that is not the size counted, stops the
+  import as `local`: no name is left unrewritten); a target bundle's document holds each distinct reference once with an index per occurrence
+  (`DocumentReferences`), a document whose own companions are asked for is not fetched again (`awaiting`), and
+  the decoder opener's probe of a path, taken or refused, is made once per staging (`probed`, standalone maps too). A staged document or
+  leaf is identified by its exact reference, never by a real path (maintainer decision 2: Qt's text can read two
+  native names as one): each spelling of a map is read and its references resolved from that spelling, and a file
+  named under two spellings is copied twice. Test builds of
+  `UI_QT_IMPORTED_FILES` (`DSD_NEO_TEST_BUNDLE_HOOKS`) count the references held. A companion is
+  found by path only through `lookupCompanion()` (issue #1111): the written name and the decoder's own join
+  (`dsd_path_resolve_relative_to_file()` on `platform_path()` of the containing file, the folder kept as the decoder
+  keeps it) hold no `$` and no `~` path component (`expandable()`, the triggers of `dsd_config_expand_path()`), so the
+  decoder's two expansions (#1113) leave the path as it is; the path fits the loader's field (1023 bytes for `-G` and a
+  target row's own files and `-K`/`-k`, from the inspector's `dsd_app_scan_csv_reference::path_capacity`; 2047 for the
+  rest); `dsd_path_type_nofollow()` sees a regular file and no link; with confinement it stays in the tree; the copy's
+  transport reads its reference back as the same path (`local_document_path()`); and the decoder's opener takes it
+  (`dsd_path_fopen_resolved_read_file()`). Only `Absent` (no file at that name) lets the replaced bundle's root or a
+  detached copy's revision file be tried; every other failure asks. The written operand stays the companion's identity
+  and the confinement check's. The cell, which can hold a key, is never edited in place: the rewrite goes to a second
+  wiping buffer reserved at its final size. The inspector (`trunk_scan_document.cpp`) gives each reference its field's
+  size (`fieldCapacity()`, from the loaders' own declarations), and names no key file for a target row's key cell of
+  white space beside an options cell, which the options merge skips (`profile_text_present()`;
+  `APP_CONTROL_TRUNK_SCAN_VALIDATE`).
 - A row's `--key-profile-ref` (either form) is `dsd_key_profile_ref_valid()` in `option_set_path()`, refused with
   `KEY_PROFILE_REF_HINT`, and the file visitor (`option_file_visit_value()`) refuses the same values, and every file
   operand its setter refuses (`option_path_fits()`: empty, longer than its field) before its callback hears of it, so the target
@@ -30264,8 +30291,8 @@ passbands. The scan-list, Home and Monitor QML cases run in `UI_QT_QML_CALL_LIST
   refused, in the parser's words for that option. The Qt channel-map bundle import (`csv_bundle_import.cpp`) checks
   options cells with the loader's file visitor before any companion is looked for: the columns by the loader's header
   rules (`dsd_csv_channel_path_columns()`: a quoted `"options"` header is a column it ignores), each cell trimmed of
-  ASCII white space only (`asciiTrimmed()`, as `trim_ws()`; a U+00A0 stays part of the cell) and, spreadsheet-quoted or
-  not, visited on its own text (`refusedOptionsCell()`); a refusal is the `format` error with
+  ASCII white space only (`asciiTrimmedBytes()`, as `trim_ws()`; a U+00A0 stays part of the cell) and, spreadsheet-quoted
+  or not, visited on its own text (`refusedMapCell()`); a refusal is the `format` error with
   `Channel map file '<name>' row N: <option>: <reason>` as its detail, never a value, and the cell is never read another
   way (`UI_QT_IMPORTED_FILES`). The visitor is not the row-aware parser: a map the loader refuses for mode rules,
   duplicates or source conflicts may first ask for its companions and is refused by the final validation (decided
