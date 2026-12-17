@@ -70,6 +70,7 @@
 #include <dsd-neo/io/rtl_stream_c.h>
 #include <dsd-neo/io/udp_input.h>
 #include <dsd-neo/io/udp_socket_connect.h>
+#include <dsd-neo/platform/atomic_compat.h>
 #include <dsd-neo/platform/audio.h>
 #include <dsd-neo/platform/file_compat.h>
 #include <dsd-neo/platform/input_backlog.h>
@@ -874,11 +875,101 @@ analog_filter_rate_hz(const dsd_opts* opts, const dsd_state* state) {
     return 48000;
 }
 
+/* Whether a signal was taken since the run boundary: 0 or 1, cleared when a run begins and when it ends
+   (dsd_engine_run_with_lifecycle()), so a stop that ended one run never counts against the next. */
+static atomic_int s_signal_stops;
+/* 1 while a run that installs the engine's handlers runs: only then does a second signal end the process. Outside a
+   run (a host that ran one and goes on), and in a run with the handlers turned off, the handlers an earlier run
+   installed stay in place but only raise the exit flag. */
+static atomic_int s_signal_run_owns;
+_Static_assert(ATOMIC_INT_LOCK_FREE == 2, "the interrupt latch is exchanged in a signal handler");
+
+/* The handler's raise of the exit flag: a sequentially consistent store, as the host's stop latch makes
+   (shutdown.c), so it is ordered against the run's reset of the flag (engine_signal_restore_stop()).
+   dsd_exitflag_store() is a release store. Async-signal-safe: one atomic store. */
+static void
+engine_signal_raise_exitflag(void) {
+#if defined(__GNUC__) || defined(__clang__)
+    __atomic_store_n(&exitflag, (uint8_t)1, __ATOMIC_SEQ_CST);
+#elif defined(_MSC_VER)
+    /* A locked exchange is a full barrier. */
+    (void)_InterlockedExchange8((volatile char*)&exitflag, (char)1);
+#else
+    exitflag = 1;
+#endif
+}
+
+/* A second interrupt ends the process now: the signal's default action, raised again. */
+static void
+dsd_engine_signal_end_process(int sgnl) {
+    (void)signal(sgnl, SIG_DFL);
+    (void)raise(sgnl);
+}
+
+static void (*s_signal_end)(int) = dsd_engine_signal_end_process;
+
+/* The first SIGINT, SIGTERM or SIGHUP of a run asks it to stop, and its shutdown finalizes the recordings and logs. A
+   second one, while that stop is pending and the run owns the handlers, ends the process at once and skips the normal
+   shutdown: a step that does not read the exit flag (an open that waits, as a FIFO's does for its reader, issue #1023)
+   cannot hold the process. The first one is taken by one atomic exchange, so of two that arrive together (on two
+   threads, or one interrupting the other's handler) exactly one stops gracefully and the other ends the process. The
+   flag is raised with a seq_cst store, ordered against the run's reset (engine_signal_restore_stop()). Only atomic
+   operations, signal() and raise(): async-signal-safe. */
 static void
 dsd_engine_signal_handler(int sgnl) {
-    UNUSED(sgnl);
+    if (atomic_exchange(&s_signal_stops, 1) != 0 && atomic_load(&s_signal_run_owns) != 0) {
+        s_signal_end(sgnl);
+        return;
+    }
+    engine_signal_raise_exitflag();
+}
 
-    dsd_exitflag_store(1);
+/* Whether the runtime config lets the engine install its signal handlers (dsd_engine_install_signal_handlers()). */
+static int
+engine_signal_handlers_enabled(void) {
+    const dsdneoRuntimeConfig* cfg = dsd_neo_get_config();
+    return !(cfg && cfg->no_signal_handlers_enable);
+}
+
+/* A run begins: no signal taken yet, and the run owns the handlers when it installs them. */
+static void
+engine_signal_run_begin(void) {
+    atomic_store(&s_signal_stops, 0);
+    atomic_store(&s_signal_run_owns, engine_signal_handlers_enabled());
+}
+
+/* The run ended: a later signal only raises the exit flag. */
+static void
+engine_signal_run_end(void) {
+    atomic_store(&s_signal_run_owns, 0);
+    atomic_store(&s_signal_stops, 0);
+}
+
+/* Right after the run's reset of the exit flag (dsd_exitflag_reset_for_run()): a signal taken since the run boundary
+   stops this run. The handler's exchange and flag store, the reset's clear and this load are all sequentially
+   consistent: in their one total order either this load sees the latch and raises the flag again, or the handler's
+   store comes after the clear. A stop that races the reset is never lost. */
+static void
+engine_signal_restore_stop(void) {
+    if (atomic_load(&s_signal_stops) != 0) {
+        engine_signal_raise_exitflag();
+    }
+}
+
+void
+dsd_engine_test_signal(int sgnl) {
+    dsd_engine_signal_handler(sgnl);
+}
+
+void
+dsd_engine_test_set_signal_end(void (*end)(int sgnl)) {
+    s_signal_end = end != NULL ? end : dsd_engine_signal_end_process;
+}
+
+void
+dsd_engine_test_signal_reset(int run_owns) {
+    atomic_store(&s_signal_stops, 0);
+    atomic_store(&s_signal_run_owns, run_owns != 0);
 }
 
 static int
@@ -5950,8 +6041,7 @@ dsd_engine_run_install_hooks(void) {
  * the host drives shutdown with dsd_request_shutdown() instead. */
 static void
 dsd_engine_install_signal_handlers(void) {
-    const dsdneoRuntimeConfig* cfg = dsd_neo_get_config();
-    if (cfg && cfg->no_signal_handlers_enable) {
+    if (!engine_signal_handlers_enabled()) {
         return;
     }
     signal(SIGINT, dsd_engine_signal_handler);
@@ -6338,6 +6428,7 @@ engine_run_session(dsd_opts* opts, dsd_state* state, const dsd_engine_lifecycle_
     /* The reset raises the flag again for a stop the host latched before it (issue #1023), ordered against the host's
        stop (shutdown.h), so no setup (a radio receiver's start wait) outlives that stop. */
     (void)dsd_exitflag_reset_for_run();
+    engine_signal_restore_stop();
     /* This thread decodes the run: its accepted retunes drop the received identity's access code at once. */
     dsd_engine_set_decoder_thread(1);
     /* A run boundary, before the P25 watchdog starts: its tunes read the decision this state publishes, not one an
@@ -6433,7 +6524,12 @@ dsd_engine_run_with_lifecycle(dsd_opts* opts, dsd_state* state, const dsd_engine
        thread that opens it), whichever thread initialized the audio backend: the terminal's device chooser can list
        the devices first, on its own thread. Left after the session closed its streams. */
     const int audio_thread = dsd_thread_audio_enter();
+    /* The interrupt latch is this run's: cleared before any set-up that can wait (an input's connect, a receiver's
+       start), and again once the run ended, so an earlier run's stop never makes this run's first Ctrl-C a second, and
+       no second Ctrl-C ends the process outside a run. */
+    engine_signal_run_begin();
     const int rc = engine_run_session(opts, state, hooks);
+    engine_signal_run_end();
     dsd_thread_audio_leave(audio_thread);
     dsd_runtime_fp_mode_scope_leave(&host_fp_mode);
     return rc;

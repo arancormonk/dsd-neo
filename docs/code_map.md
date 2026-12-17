@@ -108,13 +108,22 @@ Generated (do not edit/commit):
     the host's across runs on reused options (`engine.h`). The activation reads the exit flag once, before it begins;
     once begun it is one step a stop does not interrupt: every output opens and every staged record is written
     (`dsd_staged_text_activate()` reads no flag), and the stop ends the run right after (the live loop and the M17
-    modes read the flag before their first frame; playback's readiness answers STOPPED, so no file plays). Radio inputs
+    modes read the flag before their first frame; playback's readiness answers STOPPED, so no file plays). An open can
+    wait (a FIFO's open waits for its reader); a second SIGINT, SIGTERM or SIGHUP while a stop is pending ends the
+    process at once (`dsd_engine_signal_handler()`: the default action restored and raised again; the first signal is
+    taken by one lock-free atomic exchange, so of two together exactly one stops gracefully; the latch is cleared by
+    `dsd_engine_run_with_lifecycle()` before the run's set-up and again when it ends, so one run's stop never counts
+    against the next; a second signal ends the process only while a run that installs the handlers runs
+    (`s_signal_run_owns`), so outside a run, and in a run with `no_signal_handlers_enable`, the handlers an earlier run
+    left only raise the exit flag; a signal taken before the run's reset of the exit flag raises it again right after
+    (`engine_signal_restore_stop()`, seq_cst as the host's stop latch); seam `dsd_engine_test_signal()`, tests
+    `ENGINE_SIGNAL_STOP` and `CLI_SECOND_INTERRUPT`). Radio inputs
     are waited for before the hook (IO, "Start readiness"); the radio stream's own `--iq-capture` and
     `DSD_NEO_RTL_PERF_CSV` writers still open as the stream starts (issue #1059), so their folder must exist before the
     run (the session's folders are created only here). Test seam (`engine_test_support.h`):
     `dsd_engine_test_set_outputs_observer()`, called right after activation, and
-    `dsd_engine_test_outputs_activations()`. Tests: `ENGINE_OUTPUT_ACTIVATION`, `ENGINE_RUN_SETUP` (per-call and
-    journal probes at the observer), `ENGINE_REPLAY_DECODE_CLOCK`, `ENGINE_RELEASE_OUTPUTS`, `ANDROID_SESSION_OBJECTS`,
+    `dsd_engine_test_outputs_activations()`. Tests: `ENGINE_OUTPUT_ACTIVATION`, `ENGINE_RUN_SETUP` (per-call and journal
+    probes at the observer), `ENGINE_REPLAY_DECODE_CLOCK`, `ENGINE_RELEASE_OUTPUTS`, `ANDROID_SESSION_OBJECTS`,
     `RUNTIME_CLI_PARSE`, `RUNTIME_CLI_ARGV_CHECK`, `CLI_OUTPUTS_UNTOUCHED_{STATIC,PER_CALL,RUN,TERM}`,
     `CLI_UNRUN_OUTPUTS_*`.
   - Session that never runs (#782): `dsd_engine_release_outputs()` gives it up. It drops the run's requests above and

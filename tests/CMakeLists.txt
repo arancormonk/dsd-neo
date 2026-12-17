@@ -11321,6 +11321,21 @@ if(DSD_ENABLE_TERMINAL_UI AND NOT WIN32)
     endif()
 endif()
 
+# Issue #1023: a second SIGINT ends the process while a run's output open waits (a -c FIFO with no reader). POSIX only.
+if(NOT WIN32)
+    find_package(Python3 QUIET COMPONENTS Interpreter)
+    if(Python3_Interpreter_FOUND)
+        add_test(
+            NAME CLI_SECOND_INTERRUPT
+            COMMAND
+                ${Python3_EXECUTABLE}
+                ${CMAKE_CURRENT_SOURCE_DIR}/cli_second_interrupt_check.py
+                $<TARGET_FILE:dsd-neo>
+        )
+        set_tests_properties(CLI_SECOND_INTERRUPT PROPERTIES TIMEOUT 90)
+    endif()
+endif()
+
 add_executable(dsd-neo_test_engine_run_setup engine/test_engine_run_setup.c)
 target_include_directories(
     dsd-neo_test_engine_run_setup
@@ -11969,6 +11984,38 @@ add_test(
     NAME ENGINE_BANDPLAN_EXPORT_GATE
     COMMAND dsd-neo_test_engine_bandplan_export_gate
 )
+
+# Issue #1023: the engine's interrupt-signal handler; a second SIGINT/SIGTERM/SIGHUP while a stop is pending ends the
+# process, only while a run owns the handlers (called through the engine's test seam, no signal sent). The socket
+# layer's start is wrapped (GNU-style linkers) to send a signal before the run's reset of the exit flag.
+add_executable(dsd-neo_test_engine_signal_stop engine/test_engine_signal_stop.c)
+target_include_directories(
+    dsd-neo_test_engine_signal_stop
+    PRIVATE ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/src/engine
+)
+if(NOT APPLE AND (CMAKE_C_COMPILER_ID MATCHES "GNU|Clang"))
+    target_compile_definitions(
+        dsd-neo_test_engine_signal_stop
+        PRIVATE DSD_NEO_TEST_SOCKET_INIT_WRAP=1
+    )
+    target_link_libraries(
+        dsd-neo_test_engine_signal_stop
+        PRIVATE
+            "-Wl,--start-group"
+            dsd-neo_engine
+            dsd-neo_app_control
+            "-Wl,--end-group"
+            "-Wl,--wrap=dsd_socket_init"
+            ${LIBS}
+            dsd-neo_test_support
+    )
+else()
+    target_link_libraries(
+        dsd-neo_test_engine_signal_stop
+        PRIVATE dsd-neo_engine dsd-neo_app_control ${LIBS} dsd-neo_test_support
+    )
+endif()
+add_test(NAME ENGINE_SIGNAL_STOP COMMAND dsd-neo_test_engine_signal_stop)
 
 # Issue #1023: a session's outputs open only when its run starts, after a start hook that neither failed nor asked the
 # run to stop; what a stopped or failed start leaves untouched, and what is not carried into the next session.

@@ -550,7 +550,11 @@ touches none of them.
 
 Opening the outputs is one short step that a Stop does not interrupt. A Stop that arrives while they open lets every
 one of them open and every held log record (below) be written, then ends the run before it decodes anything or plays
-a file.
+a file. An open can wait: a `-c` or `-6` file named at a FIFO opens write-only and waits for a reader. A FIFO is no
+supported `-w` target: the static WAV opens for reading and writing, to append to an existing WAV, and can wait reading
+a header even with a reader attached. A second Ctrl-C (SIGINT, or SIGTERM, SIGHUP) while a stop is pending ends the
+program at once, skipping the normal shutdown: recordings open then are not finalized and the last log records may be
+missing.
 
 The event log (`-J`), the frame log (`--frame-log`) and the P25 state-machine log (`--p25-sm-log`) follow the same
 rule. What they record before the run starts (the start lines, a trunk scan's first target) is held, then written in

@@ -25,4 +25,13 @@ typedef void (*dsd_engine_test_outputs_observer)(dsd_opts* opts, dsd_state* stat
 void dsd_engine_test_set_outputs_observer(dsd_engine_test_outputs_observer fn, void* context);
 unsigned dsd_engine_test_outputs_activations(void);
 
+/* The engine's interrupt-signal handler (dsd_engine_signal_handler()), called directly with @p sgnl, no signal sent:
+   the first call raises the exit flag, a later one calls the process-ending action while a run owns the handlers.
+   dsd_engine_test_set_signal_end() replaces that action (NULL restores the real one: the default action, raised
+   again); dsd_engine_test_signal_reset() forgets the signals taken, as a run's boundary does, and sets whether a run
+   owns the handlers (@p run_owns). */
+void dsd_engine_test_signal(int sgnl);
+void dsd_engine_test_set_signal_end(void (*end)(int sgnl));
+void dsd_engine_test_signal_reset(int run_owns);
+
 #endif
