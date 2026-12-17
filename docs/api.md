@@ -755,8 +755,9 @@ avoids and call skips, as an import does.
 * **`udp_out_cfg`**: sends the audio to `host:port` and the analog and source
   audio to port + 2, and closes the sound device. A host that does not resolve
   or a port above 65533 keeps the output as it was (`Failed, output unchanged
-  ...`). While M17 UDP/IP frames are decoded (`-fU`) it is refused: those
-  frames arrive on the UDP output's socket.
+  ...`). It is refused while M17 UDP/IP frames are decoded (`-fU`): the UDP
+  output cannot be retargeted while `-fU` runs. Switching to a local sound
+  device is not refused. The frames arrive on a socket of the receiver's own.
 * **`airspy_set`**: `key` is the full canonical config key, such as
   `airspy_lna_gain` (see [docs/config-system.md](config-system.md)), and `value`
   its text.

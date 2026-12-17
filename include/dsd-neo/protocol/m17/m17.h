@@ -15,6 +15,9 @@
 #include <dsd-neo/core/opts_fwd.h>
 #include <dsd-neo/core/state_fwd.h>
 
+#include <stddef.h>
+#include <stdint.h>
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -39,6 +42,7 @@ int processM17STR(dsd_opts* opts, dsd_state* state);
 int processM17PKT(dsd_opts* opts, dsd_state* state);
 int processM17LSF(dsd_opts* opts, dsd_state* state);
 int processM17BRT(dsd_opts* opts, dsd_state* state);
+/** @brief M17 UDP/IP frame receiver: m17_ip_receiver_open(), m17_ip_receiver_run(), m17_ip_receiver_close(). */
 int processM17IPF(dsd_opts* opts, dsd_state* state);
 
 /** @brief The one M17 transmission boundary: drop everything held from the current transmission (what it proved, its
@@ -71,9 +75,56 @@ void m17_end_call(const dsd_opts* opts, dsd_state* state, dsd_call_end_reason re
  * incomplete, before m17_confirm_reset() forgets it.
  */
 void m17_note_transmission_end(dsd_state* state);
+
+/** The most samples a stream encoder Codec2 frame holds (1600 bit/s; 3200 takes 160). */
+#define M17_STR_MAX_SAMPLES 320
+
+/**
+ * @brief What an M17 transmitter (the stream encoder -fZ or the packet encoder -fP) set up before it sends anything:
+ * every fallible step of a session, so a session that cannot run is refused before its first frame.
+ */
+typedef struct {
+    int use_ip;  /**< 1: the M17 UDP/IP output (-o m17udp) is open in dsd_opts::m17_udp_sock, which it owns */
+    uint8_t st;  /**< stream encoder: the stream's data type, 2 (3200 bit/s) or 3 (1600 bit/s) */
+    size_t nsam; /**< stream encoder: the samples of each Codec2 frame, 160 or 320 (160 in a build without Codec2) */
+} m17_tx_prepared;
+
+/**
+ * @brief Prepare a stream encoder session into @p tx: an input it reads (Pulse, stdin with its handle, TCP, UDP, or a
+ * radio in a build with radio support), in a build with Codec2 the selected Codec2 encoder present with a frame of 160
+ * or 320 samples, then the requested M17 UDP/IP output opened. 0 when prepared; -1 with a diagnostic when refused, with
+ * nothing left open. A build without Codec2 has no encoder to check: it logs one warning (no encoded voice, receivers
+ * may play noise), prepares 160-sample frames, and the run sends every voice payload zero-filled.
+ */
+int m17_str_prepare(dsd_opts* opts, dsd_state* state, m17_tx_prepared* tx);
+/** @brief Run a prepared stream encoder session: dead air, CONN on M17 UDP/IP, the stream, DISC. As encodeM17STR(). */
+int m17_str_run(dsd_opts* opts, dsd_state* state, const m17_tx_prepared* tx);
+/** @brief Prepare a packet encoder session into @p tx: the requested M17 UDP/IP output. 0, or -1 when refused. */
+int m17_pkt_prepare(dsd_opts* opts, dsd_state* state, m17_tx_prepared* tx);
+/** @brief Run a prepared packet encoder session (dead air, the packet, the end). Returns 0. */
+int m17_pkt_run(dsd_opts* opts, dsd_state* state, const m17_tx_prepared* tx);
+/**
+ * @brief Close what @p tx opened (the M17 UDP/IP output, through the M17 UDP hooks' close) and mark it closed in
+ * @p opts. A caller that hands the socket to the engine's cleanup (which closes dsd_opts::m17_udp_sock) does not call
+ * it.
+ */
+void m17_tx_release(dsd_opts* opts, m17_tx_prepared* tx);
+
+/** @brief Stream encoder: m17_str_prepare(), m17_str_run(), m17_tx_release(). -1 when refused or on an input error. */
 int encodeM17STR(dsd_opts* opts, dsd_state* state);
 void encodeM17BRT(dsd_opts* opts, dsd_state* state);
+/** @brief Packet encoder: m17_pkt_prepare(), m17_pkt_run(), m17_tx_release(). -1 when refused. */
 int encodeM17PKT(dsd_opts* opts, dsd_state* state);
+
+/**
+ * @brief Bind the M17 UDP/IP frame receiver's own socket (dsd_opts::m17_ip_rx_sock) through the M17 UDP hooks: the
+ * bind and its receive timeout, both checked by the backend. 0 when bound; -1 when refused, with nothing open.
+ */
+int m17_ip_receiver_open(dsd_opts* opts);
+/** @brief Receive and decode M17 UDP/IP frames on the bound socket until the exit flag: 0, or -1 on a receive error. */
+int m17_ip_receiver_run(dsd_opts* opts, dsd_state* state);
+/** @brief Close the receiver's socket through the M17 UDP hooks' close and mark it closed. */
+void m17_ip_receiver_close(dsd_opts* opts);
 
 #ifdef __cplusplus
 }

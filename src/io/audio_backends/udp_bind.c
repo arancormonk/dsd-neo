@@ -60,8 +60,13 @@ UDPBind(char* hostname, int portno) {
         return DSD_INVALID_SOCKET;
     }
 
-    //set these for non blocking when no samples to read (very short timeout)
-    dsd_socket_set_recv_timeout(sockfd, 1); // 1ms timeout
+    /* A short receive timeout keeps the receiver's loop polling: a blocking socket would wait out a Stop for the next
+       datagram, so a socket that cannot take one is refused. */
+    if (dsd_socket_set_recv_timeout(sockfd, 1) != 0) {
+        DSD_DIAG_FPRINTF(stderr, "ERROR setting the UDP receive timeout (socket error %d)\n", dsd_socket_get_error());
+        dsd_socket_close(sockfd);
+        return DSD_INVALID_SOCKET;
+    }
 
     return sockfd;
 }

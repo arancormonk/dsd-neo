@@ -418,6 +418,8 @@ struct dsd_opts {
     int m17_use_ip;             //if enabled, open UDP and broadcast IP frame
     int m17_portno;             //default is 17000
     dsd_socket_t m17_udp_sock;  //actual UDP socket for M17 to send to
+    /* The socket the M17 UDP/IP frame receiver (-fU) binds, its own: the UDP audio output keeps udp_sockfd. */
+    dsd_socket_t m17_ip_rx_sock;
     dsd_socket_t tcp_sockfd;
     int tcp_portno;
     int rtltcp_enabled;  // 1 when using rtl_tcp backend

@@ -91,6 +91,8 @@ static dsd_opts* g_opts;
 static dsd_state* g_state;
 static int g_codec2_decodes;
 static int g_search_evidence;
+/* The Codec2 decoders the fake stands for: a state without one plays no voice (issue #1023). */
+static int g_codec2_token;
 
 #ifdef USE_CODEC2
 void
@@ -391,6 +393,8 @@ prepare(dsd_opts* opts, dsd_state* state) {
     state->max = 4.0F;
     state->m17_can_en = -1;
     state->m17_bert_lfsr = 1U;
+    state->codec2_3200 = (struct CODEC2*)&g_codec2_token;
+    state->codec2_1600 = (struct CODEC2*)&g_codec2_token;
     g_interrupt_at = SIZE_MAX;
     g_boundary_at = SIZE_MAX;
     g_input_end_at = SIZE_MAX;

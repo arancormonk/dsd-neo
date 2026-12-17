@@ -372,7 +372,8 @@ open changes nothing: the old output keeps playing, and the message reads `Faile
   (`Applied, output muted: ...`). The device chosen is the one a save and the exit autosave keep.
 - `UDP output...` sends the audio to the host and port given, the analog and source audio to port + 2, and closes the
   sound device. A host that does not resolve, or a port above 65533 (no port + 2), keeps the output as it was. While
-  M17 UDP/IP frames are being decoded (`-fU`) the UDP output cannot change: those frames arrive on its socket.
+  M17 UDP/IP frames are being decoded (`-fU`) the UDP output cannot be retargeted (switching to a sound device is not
+  refused).
 
 ### Switching the input
 

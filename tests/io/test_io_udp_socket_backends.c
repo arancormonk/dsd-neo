@@ -16,6 +16,7 @@
 #include <dsd-neo/runtime/log.h>
 #include <errno.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -64,6 +65,10 @@ static int g_recvfrom_result;
 static int g_socket_error;
 static uint8_t g_recvfrom_payload[32];
 static size_t g_recvfrom_payload_len;
+/* The socket a receive read, and the sender a received datagram names as its source (host order). */
+static dsd_socket_t g_last_recvfrom_sock;
+static uint32_t g_recvfrom_source_addr;
+static int g_recvfrom_source_port;
 
 /* The blasters report send failures through the log, rate-limited on the real-time clock (issue #659). */
 static int g_log_warn_count;
@@ -118,6 +123,9 @@ reset_stubs(void) {
     g_socket_error = 0;
     DSD_MEMSET(g_recvfrom_payload, 0, sizeof(g_recvfrom_payload));
     g_recvfrom_payload_len = 0;
+    g_last_recvfrom_sock = DSD_INVALID_SOCKET;
+    g_recvfrom_source_addr = 0U;
+    g_recvfrom_source_port = 0;
 }
 
 dsd_socket_t
@@ -217,10 +225,17 @@ dsd_socket_sendto(dsd_socket_t sock, const void* buf, size_t len, int flags, con
 
 int
 dsd_socket_recvfrom(dsd_socket_t sock, void* buf, size_t len, int flags, struct sockaddr* src_addr, int* addrlen) {
-    (void)sock;
     (void)flags;
-    (void)src_addr;
-    (void)addrlen;
+    g_last_recvfrom_sock = sock;
+    /* As the system's call does: the sender's address goes where the caller asked for it. */
+    if (src_addr != NULL && addrlen != NULL && *addrlen >= (int)sizeof(struct sockaddr_in)) {
+        struct sockaddr_in* in = (struct sockaddr_in*)(void*)src_addr;
+        DSD_MEMSET(in, 0, sizeof(*in));
+        in->sin_family = AF_INET;
+        in->sin_addr.s_addr = htonl(g_recvfrom_source_addr);
+        in->sin_port = htons((uint16_t)g_recvfrom_source_port);
+        *addrlen = (int)sizeof(*in);
+    }
     size_t copy_len = g_recvfrom_payload_len;
     if (copy_len > len) {
         copy_len = len;
@@ -442,6 +457,54 @@ test_m17_connect_send_and_receive(void) {
     return 0;
 }
 
+/* Issue #1023 (B8, #1057): the M17 UDP/IP receiver reads on its own socket and keeps the sender's address to itself,
+   so a frame received from another port changes neither the UDP audio output's socket nor where its audio goes. */
+static int
+test_m17_receiver_keeps_the_audio_output_on(dsd_opts* opts, dsd_state* state) {
+    init_opts(opts);
+    DSD_MEMSET(state, 0, sizeof(*state));
+
+    reset_stubs();
+    g_resolve_addr = 0xC0000201U; /* 192.0.2.1, the -o udp target */
+    assert(udp_socket_connect(opts, state) == 0);
+    assert(opts->udp_sockfd == 11);
+    opts->m17_ip_rx_sock = (dsd_socket_t)12;
+
+    const uint8_t frame[] = {0x4D, 0x31, 0x37, 0x20};
+    DSD_MEMCPY(g_recvfrom_payload, frame, sizeof(frame));
+    g_recvfrom_payload_len = sizeof(frame);
+    g_recvfrom_source_addr = 0xC0000263U; /* 192.0.2.99, the M17 sender */
+    g_recvfrom_source_port = 34567;
+    uint8_t out[8] = {0};
+    assert(m17_socket_receiver(opts, out) == (int)sizeof(frame));
+    assert(g_last_recvfrom_sock == (dsd_socket_t)12);
+
+    const uint8_t audio[] = {5, 6, 7, 8};
+    udp_socket_blaster(opts, state, sizeof(audio), audio);
+    assert(g_last_sendto_sock == (dsd_socket_t)11);
+    assert(g_last_sendto_addr == 0xC0000201U);
+    assert(g_last_sendto_port == 23456);
+    assert(opts->udp_sockfd == 11);
+    assert(opts->m17_ip_rx_sock == (dsd_socket_t)12);
+    return 0;
+}
+
+/* The case on heap fixtures (dsd_opts and dsd_state are large). */
+static int
+test_m17_receiver_keeps_the_audio_output(void) {
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(*opts));
+    dsd_state* state = (dsd_state*)calloc(1, sizeof(*state));
+    int rc = 1;
+    if (opts != NULL && state != NULL) {
+        rc = test_m17_receiver_keeps_the_audio_output_on(opts, state);
+    } else {
+        DSD_FPRINTF(stderr, "FAIL: %s: fixtures\n", "test_m17_receiver_keeps_the_audio_output");
+    }
+    free(state);
+    free(opts);
+    return rc;
+}
+
 static int
 test_m17_receive_error_classification(void) {
     static dsd_opts opts;
@@ -542,6 +605,16 @@ test_udp_bind_paths(void) {
     assert(g_last_bind_port == 17004);
     assert(g_recv_timeout_count == 1);
     assert(g_last_recv_timeout_ms == 1U);
+
+    /* Issue #1023: a socket that cannot take its receive timeout would block a Stop until the next datagram: it is
+       closed and refused. */
+    reset_stubs();
+    g_recv_timeout_result = -1;
+    assert(UDPBind(any, 17006) == DSD_INVALID_SOCKET);
+    assert(g_bind_count == 1);
+    assert(g_recv_timeout_count == 1);
+    assert(g_close_count == 1);
+    assert(g_closed[0] == 11);
 
     reset_stubs();
     assert(UDPBind(NULL, 17005) == 11);
@@ -682,6 +755,7 @@ main(void) {
     rc |= test_udp_connect_success_and_send_paths();
     rc |= test_udp_send_failures_are_rate_limited();
     rc |= test_m17_connect_send_and_receive();
+    rc |= test_m17_receiver_keeps_the_audio_output();
     rc |= test_m17_receive_error_classification();
     rc |= test_m17_connect_failures();
     rc |= test_udp_bind_paths();

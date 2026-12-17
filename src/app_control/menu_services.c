@@ -747,7 +747,8 @@ svc_udp_output_config(dsd_opts* opts, const dsd_state* state, const char* host, 
     if (!opts || !state || !host) {
         return -1;
     }
-    /* The receiver reads its frames from udp_sockfd: a new output socket would take it away. */
+    /* The UDP output of a -fU session stays the one it started with (docs/api.md, udp_out_cfg). The receiver has a
+       socket of its own (m17_ip_rx_sock), so this is the command's rule, not a shared socket. */
     if (svc_m17_ip_receiver_runs(opts)) {
         return SVC_UDP_OUTPUT_M17_RECEIVER;
     }
