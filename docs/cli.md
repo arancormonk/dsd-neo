@@ -75,6 +75,13 @@ when `-C` fails.
   Explicit `--profile NAME` runs disable autosave for that process. See `docs/config-system.md` for details.
 - `--profile` always takes the next argument as the profile name, whatever it starts with: `--profile --` names a
   profile `[profile.--]` and does not end the options, so an option after it still applies.
+- `--profile` reads the profile from the config the start loads (`--config [PATH]` or `DSD_NEO_CONFIG`); with
+  neither, the start stops before anything runs, `-h` and the one-shots included (`--profile (argument N): needs a
+  config file to read the profile from; add --config [PATH] or set DSD_NEO_CONFIG`). Every `--profile` names a section
+  a config can have (at most 55 bytes, no `]` or line feed, no white space at the end), or it is refused by its
+  position. With `--profile`, `--validate-config` checks the profile's own config: no path, or the config's path
+  written as `--config` or `DSD_NEO_CONFIG` has it. A missing profile, and a config that did not load, each say what
+  they are (see "Profile Support" in `docs/config-system.md`).
 
 ## How the command line is read
 
@@ -136,7 +143,8 @@ it refuses ends with exit code 1 and a message that names the option or the argu
 - These options take any next argument, an option's name included, since their value is a name, a secret or a path
   you pick: `--api-token`, `--api-token-file`, `--rdio-api-key`, `--profile`, `--key-profile-ref`,
   `--trunk-scan-hold`, `--dmr-chan-overrides`, `--dmr-tg-key-csv`, `--p25-bandplan`, `--src-csv`. An empty
-  `--profile ""` is refused: a profile needs a name, and a `--key-profile-ref` that is no reference (above). The paths among them follow the file rule above. A token or key
+  `--profile ""` is refused: a profile needs a name, as is one no config section can have (above), and a
+  `--key-profile-ref` that is no reference (above). The paths among them follow the file rule above. A token or key
   is never printed in a message; a `--profile` name only when it is printable ASCII and does not start with `-`; a
   `--trunk-scan-hold` id never as given, only as the matching target's CSV id when that is printable.
 - A value goes after `=` only for the options that take that form, among them `--squelch=-60`, `--api-token=...`,

@@ -136,8 +136,11 @@ Configuration values of type `PATH` support shell-like expansion:
   `--validate-config` checks the same files.
 - A config path that names a `DSD_NEO_*` variable (`$DSD_NEO_...` or `${DSD_NEO_...}`) gets no autosave, with a
   warning: dsd-neo sets some of those variables from the config itself, so at exit the path could name another file
-  than the one loaded. It is still the session's config, which an explicit save writes. The same holds for
-  `--validate-config` with such a path: it may check the file the path names once the config has set the variable.
+  than the one loaded. It is still the session's config, which an explicit save writes.
+- `--validate-config` and `--list-profiles` expand every path they read (the config's, its includes', its path keys')
+  with the environment the start's config load read: a `DSD_NEO_*` value the config or the command line sets in the
+  session (`--p25-p1-err-hold-pct 67` sets `DSD_NEO_P25P1_ERR_HOLD_PCT`) does not change which files they read, so
+  they read the files the load read.
 - An explicit config path (`--config` or `DSD_NEO_CONFIG`) is kept as given for the autosave, so one longer than 1023
   bytes is refused at the start.
 
@@ -217,10 +220,28 @@ the active config path and applies the selected overlay to the running session.
 
 - Base config is loaded first.
 - Profile keys override base config values.
-- If `--profile NAME` is specified but profile doesn't exist, an error is
-  returned.
+- `--profile NAME` reads the profile from the config the start loads: `--config [PATH]` or `DSD_NEO_CONFIG`. With
+  neither, the start stops (exit code 1) before anything runs, `-h` and the one-shots included: `--profile (argument
+  N): needs a config file to read the profile from; add --config [PATH] or set DSD_NEO_CONFIG`. The Qt app and the
+  Android app refuse such extra options in their start check, before a session is stopped or a receiver taken.
+- If the profile is not in the config, the start stops: `Profile NAME not found in config file PATH`. A config that
+  did not load is never reported as a missing profile: one that is not there says `does not exist`; one that is there
+  but did not open (a folder, a file that is not regular, no permission), has a `version` other than 1, or could not
+  be read says `could not be read (see above)`, after the loader's own line naming the file and why.
+- Every `--profile` on the command line must name a section a config can have: at most 55 bytes, no `]` or line feed,
+  no white space at the end (a header's name is trimmed). Another is refused before anything runs, by its position,
+  never its text. A name may start with white space, hold a tab, `=`, `#`, quotes or UTF-8, and start with `-`.
+- With `--profile`, `--validate-config` checks the config the profile loads from: give it no path, or the config's
+  path written exactly as `--config` (or `DSD_NEO_CONFIG`) has it. Another path, or any path when the profile comes
+  from the default config, is refused before the load (`--validate-config (argument N): with --profile it checks the
+  config the profile loads from; ...`). A missing profile fails the validation run as it fails a start.
+- A config naming a device the loader refuses (see "Value Rules") stops a `--profile` start even with
+  `--validate-config`: the profile asked for did not load.
 - Profile sections do not affect base loading (they are skipped unless
   `--profile` is specified).
+- A name read from the file (`--list-profiles`, the terminal's Load profile, its status line, the "Profile loaded"
+  notice, `--validate-config`'s lines) is shown with each control character as `?`; the name looked up is the
+  file's own.
 
 ---
 
@@ -286,14 +307,18 @@ When multiple config-path sources are present, explicit CLI paths win:
 
 If the file cannot be read or parsed:
 
-- Log a warning (path + reason).
+- Log a warning (path + reason): a file that is not there says `Config file PATH does not exist yet` (when the
+  autosave may create it) or `does not exist`; one that is there but did not open, or has another `version`, is named
+  with why (`Config: PATH could not be opened (permission denied); the config is not loaded`). An included file that is
+  missing, does not open or has another `version` is skipped whole, with everything it includes, and the load goes on.
 - Proceed without applying any user config values (defaults + env + CLI).
 - If config loading was enabled (`--config` or `DSD_NEO_CONFIG`) and the file is not there, autosave stays enabled for
-  decode runs and the effective settings are written on exit (this creates the file), once the run has processed its
-  input (a start that fails creates none). A file that is there but did not
+  decode runs and the effective settings may be written on exit (this creates the file), once the run has processed
+  its input (a start that fails creates none). A file that is there but did not
   load (a read error, a `version` this build does not know, a file it may not open) is left as it is: autosave is
   turned off for the run, with a warning, so the exit does not replace it with the session's settings.
-- If `--profile NAME` is specified and that profile is missing, startup fails instead of falling back silently.
+- If `--profile NAME` is specified and that profile is missing, or its config did not load, startup fails instead of
+  falling back silently (see "Profile Support").
 
 ### Default Path
 
@@ -857,6 +882,10 @@ Exit codes:
 - `1`: Errors present
 - `2`: Only warnings (strict mode only)
 
+`--validate-config` with no path checks the config the start loads (`--config PATH`, `DSD_NEO_CONFIG`, else the
+default config); a file that is not there is named (`Config path must name an existing regular file: PATH`), exit
+code 1. With `--profile`, see "Profile Support".
+
 Diagnostics are only printed when you run `--validate-config`. During normal
 startup, DSD-neo logs a notice when a config is loaded and warns if loading
 fails; unknown keys are ignored without warnings.
@@ -953,7 +982,8 @@ Output format:
   device and saving nothing; a live load (Config > Load, a profile) applies
   nothing, keeps the running input and output and the autosave target, and
   the command fails; `--validate-config` reports an error (it runs even when
-  `DSD_NEO_CONFIG` names such a config, since it opens no device). A save
+  `DSD_NEO_CONFIG` names such a config, since it opens no device, unless a
+  `--profile` was asked for: that profile did not load, which stops the start). A save
   writes a name literally, quoted, when the loader reads its line back
   unchanged: a tab, `#`, `;` and `"` inside the quotes, `%`, and spaces at
   either end are kept, so `"50% ; mix"` and `"Receiver#2"` survive. Limit: a
@@ -1387,7 +1417,7 @@ the reason and the mode question is asked again.
 
 | Flag | Description |
 |------|-------------|
-| `--profile NAME` | Load named profile (overrides base config) |
+| `--profile NAME` | Load named profile (overrides base config) from the config `--config` or `DSD_NEO_CONFIG` loads |
 | `--list-profiles` | List all profile names in config file |
 
 ### Bootstrap

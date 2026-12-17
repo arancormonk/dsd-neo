@@ -129,8 +129,9 @@ QString session_args_scan_list_rate_error(const QVariantMap& list, bool tetraTar
 QStringList session_args_with_scan_hold(const QStringList& args, const QString& targetId);
 
 /**
- * @brief Whether the decoder's structural and value checks (dsd_cli_check_argv(), then dsd_cli_check_values(), as the
- * Android service runs them) take @p args,
+ * @brief Whether the decoder's structural, value and profile-source checks (dsd_cli_check_argv(), then
+ * dsd_cli_check_values() and dsd_cli_check_start_profile_source(), as the Android service runs them, the last reading
+ * DSD_NEO_CONFIG as the session it would start sees it, issue #1043) take @p args,
  * a built argv without its program name (issue #1044). For an argv the build already checked and then changed, such as
  * the hold session_args_with_scan_hold() adds.
  */
@@ -250,7 +251,8 @@ enum class SessionArgsError {
     ProfileProtocol,
     /* Issue #1044: the argv the start builds is one the decoder's structural check (dsd_cli_check_argv()) or its value
        check (dsd_cli_check_values(), issue #1037) refuses: an option where a value belongs, an unknown option, a word
-       that is no option, a value the value check refuses (a file name starting with '-', an -o that is no output), or a
+       that is no option, a value the value check refuses (a file name starting with '-', an -o that is no output), a
+       --profile with no config to read it from or a validation of another file than its config (issue #1043), or a
        decode flag that would end the options or take what the app appends after it. SessionArgsFault says which field
        and why. */
     ExtraStructure,
