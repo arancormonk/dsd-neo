@@ -25,6 +25,9 @@ struct StubState {
     int last_want_no_stream;
     int open_calls;
     int soft_stop_calls;
+    /* The backend's start-readiness wait (issue #1023): its calls and what it answers. */
+    int wait_ready_calls;
+    int wait_ready_rc;
     int tune_calls;
     int tagged_tune_calls;
     int read_calls;
@@ -156,6 +159,12 @@ dsd_rtl_stream_tune_tagged(dsd_opts* opts, uint32_t frequency, uint64_t request_
 }
 
 extern "C" int
+dsd_rtl_stream_wait_ready(void) {
+    g_stub.wait_ready_calls++;
+    return g_stub.wait_ready_rc;
+}
+
+extern "C" int
 dsd_rtl_stream_soft_stop(void) {
     g_stub.soft_stop_calls++;
     return 0;
@@ -271,6 +280,28 @@ test_start_failure_and_prestart_errors(void) {
     rc |= expect_int_eq("prestart read rejected", stream.read(&sample, 1U, got), -1);
     rc |= expect_int_eq("prestart read leaves got unchanged", got, 123);
     rc |= expect_int_eq("prestart read does not call backend read", g_stub.read_calls, 0);
+    rc |= expect_int_eq("prestart wait for readiness rejected", stream.wait_ready(), -1);
+    rc |= expect_int_eq("prestart wait does not call the backend", g_stub.wait_ready_calls, 0);
+    return rc;
+}
+
+/* Issue #1023: a started stream's wait for its receiver's set-up is the backend's answer, whatever it is (ready, a stop
+   first, a failure), and leaves the stream started for its stop. */
+static int
+test_wait_ready_is_the_backend_answer(void) {
+    int rc = 0;
+    const int answers[] = {0, 1, -1};
+    for (const int answer : answers) {
+        reset_stubs();
+        g_stub.wait_ready_rc = answer;
+        std::unique_ptr<dsd_opts> opts = make_opts();
+        RtlSdrOrchestrator stream(*opts);
+        rc |= expect_int_eq("start before the wait", stream.start(), 0);
+        rc |= expect_int_eq("the wait is the backend's answer", stream.wait_ready(), answer);
+        rc |= expect_int_eq("the wait asks the backend once", g_stub.wait_ready_calls, 1);
+        rc |= expect_int_eq("the stream stops after any answer", stream.stop(), 0);
+        rc |= expect_int_eq("with one soft stop", g_stub.soft_stop_calls, 1);
+    }
     return rc;
 }
 
@@ -379,6 +410,7 @@ main(void) {
     rc |= test_start_stop_and_destructor_lifecycle();
     rc |= test_start_gate_is_the_start_argument();
     rc |= test_start_failure_and_prestart_errors();
+    rc |= test_wait_ready_is_the_backend_answer();
     rc |= test_tune_and_read_error_propagation();
     rc |= test_read_carries_yield_and_no_stream();
     return rc ? 1 : 0;
