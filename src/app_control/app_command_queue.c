@@ -52,7 +52,6 @@
 #include <dsd-neo/core/synctype_ids.h>
 #include <dsd-neo/core/talkgroup_policy.h>
 #include <dsd-neo/core/tg_hold.h>
-#include <dsd-neo/core/time_format.h>
 #include <dsd-neo/core/trunk_scan_lists.h>
 #include <dsd-neo/crypto/dmr_keystream.h>
 #include <dsd-neo/crypto/vendor_key_grammar.h>
@@ -9936,21 +9935,19 @@ apply_cmd_channel_cycle(dsd_opts* opts, dsd_state* state, const struct dsd_app_c
 static int
 ui_cmd_handle_symcap_save(dsd_opts* opts, dsd_state* state, const struct dsd_app_command* c) {
     (void)c;
-    char timestr[7];
-    char datestr[9];
-    (void)dsd_format_local_datetime(dsd_decode_time(), DSD_LOCAL_DATETIME_TIME_COMPACT, timestr, sizeof timestr);
-    (void)dsd_format_local_datetime(dsd_decode_time(), DSD_LOCAL_DATETIME_DATE_COMPACT, datestr, sizeof datestr);
-    DSD_SNPRINTF(opts->symbol_out_file, sizeof opts->symbol_out_file, "%s_%s_dibit_capture.bin", datestr, timestr);
-    openSymbolOutFile(opts, state);
+    /* The opener arms automatic mode only for a capture whose header is on disk, and logs a failure itself; a capture
+       the save closed stays what Replay last replays (issue #1023). */
+    if (open_auto_symbol_out_file(opts, state) != 0) {
+        ui_set_toast(state, 4, "Failed: Symbol capture -> %s", opts->symbol_out_file);
+        return UI_CMD_APPLY_FAILED;
+    }
     if (state && state->event_history_s) {
         char event_str[2000] = {0};
         DSD_SNPRINTF(event_str, sizeof event_str, "DSD-neo Dibit Capture File Started: %s;", opts->symbol_out_file);
         (void)dsd_event_emit_system_notice(opts, state, 0U, event_str);
         dsd_event_sync_slot(opts, state, 0);
     }
-    opts->symbol_out_file_creation_time = dsd_decode_time();
-    opts->symbol_out_file_is_auto = 1;
-    return 1;
+    return UI_CMD_APPLY_COMPLETED;
 }
 
 static int

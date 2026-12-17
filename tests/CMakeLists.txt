@@ -12896,6 +12896,33 @@ if(NOT APPLE AND NOT WIN32 AND (CMAKE_C_COMPILER_ID MATCHES "GNU|Clang"))
 endif()
 add_test(NAME APP_CONTROL_RECORDING COMMAND dsd-neo_test_app_control_recording)
 
+# Issue #1023: a symbol capture that cannot be written, through the real command queue (built in with its test hooks,
+# for the result of the last command), the core opener and the rotation, on the test decode clock.
+add_executable(
+    dsd-neo_test_app_control_symbol_capture
+    ui/test_app_control_symbol_capture.c
+    ${PROJECT_SOURCE_DIR}/src/app_control/app_command_queue.c
+)
+target_include_directories(
+    dsd-neo_test_app_control_symbol_capture
+    PRIVATE
+        ${PROJECT_SOURCE_DIR}/include
+        ${PROJECT_SOURCE_DIR}/src/app_control
+        ${PROJECT_SOURCE_DIR}/src/core/file
+)
+target_compile_definitions(
+    dsd-neo_test_app_control_symbol_capture
+    PRIVATE DSD_NEO_TEST_HOOKS
+)
+target_link_libraries(
+    dsd-neo_test_app_control_symbol_capture
+    PRIVATE dsd-neo_app_control dsd-neo_engine ${LIBS} dsd-neo_test_support
+)
+add_test(
+    NAME APP_CONTROL_SYMBOL_CAPTURE
+    COMMAND dsd-neo_test_app_control_symbol_capture
+)
+
 # Issue #708: the recording journal through the real queue, event layer, writers and trunk scan coordinator (compiled
 # here with its test clock, as the scan gate tests do).
 add_executable(

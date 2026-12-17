@@ -83,6 +83,7 @@
 #include "mbe_file_internal.h"
 #include "sdrtrunk_test_support.h"
 #include "staged_text_internal.h"
+#include "symbol_capture_test_support.h"
 #include "wav_journal.h"
 #include "wav_segment.h"
 #include "wav_size_test_support.h"
@@ -1771,23 +1772,82 @@ openWavOutFileRaw(dsd_opts* opts, dsd_state* state) {
     opts->wav_out_raw = open_raw_wav_file(opts, opts->wav_out_file_raw);
 }
 
+/* Test seam (symbol_capture_test_support.h): the fflush() and fclose() a symbol capture makes; NULL for the real ones. */
+static dsd_symbol_capture_test_io_fn s_symbol_capture_test_flush;
+static dsd_symbol_capture_test_io_fn s_symbol_capture_test_close;
+
 void
-openSymbolOutFile(dsd_opts* opts, dsd_state* state) {
+dsd_symbol_capture_test_set_io(dsd_symbol_capture_test_io_fn flush_fn, dsd_symbol_capture_test_io_fn close_fn) {
+    s_symbol_capture_test_flush = flush_fn;
+    s_symbol_capture_test_close = close_fn;
+}
+
+static int
+symbol_capture_flush(FILE* fp) {
+    return s_symbol_capture_test_flush != NULL ? s_symbol_capture_test_flush(fp) : fflush(fp);
+}
+
+static int
+symbol_capture_close(FILE* fp) {
+    return s_symbol_capture_test_close != NULL ? s_symbol_capture_test_close(fp) : fclose(fp);
+}
+
+/* Open opts->symbol_out_file as the capture (issue #1023): 0 once its header is on disk, else -1 with the capture off,
+   reported here and nowhere else. The capture it replaces closes first, and is what Replay last replays. Automatic mode
+   (the hourly rotation) is set only by an automatic open that succeeded; any other open leaves it off. */
+static int
+open_symbol_out_file_as(dsd_opts* opts, dsd_state* state, int automatic) {
     closeSymbolOutFile(opts, state);
-    opts->symbol_out_f = dsd_fopen_private(opts->symbol_out_file, "wb");
-    if (opts->symbol_out_f != NULL) {
-        const unsigned char header[DSD_SYMBOL_CAPTURE_SOFT_HEADER_SIZE] = {
-            'D', 'S', 'D', 'N', 'S', 'Y', 'M', '2', 2, DSD_SYMBOL_CAPTURE_SOFT_RECORD_SIZE, 0, 0, 0, 0, 0, 0,
-        };
-        if (fwrite(header, 1, sizeof(header), opts->symbol_out_f) != sizeof(header)) {
-            LOG_ERROR("Error, couldn't write symbol capture header to %s\n", opts->symbol_out_file);
-            closeSymbolOutFile(opts, state);
-            return;
+    opts->symbol_out_file_is_auto = 0;
+    /* An automatic name has one-second resolution: a file that already has it is an earlier capture, never
+       truncated. */
+    FILE* fp = dsd_fopen_private(opts->symbol_out_file, automatic ? "wbx" : "wb");
+    if (fp == NULL) {
+        if (automatic && errno == EEXIST) {
+            LOG_ERROR("Error - symbol capture file %s already exists\n", opts->symbol_out_file);
+        } else {
+            LOG_ERROR("Error - could not open symbol capture file %s\n", opts->symbol_out_file);
         }
-        /* The name this capture is written under: a rotation or a new capture renames symbol_out_file before it
-           closes this one (issue #634). */
-        DSD_SNPRINTF(opts->symbol_out_open_path, sizeof opts->symbol_out_open_path, "%s", opts->symbol_out_file);
+        return -1;
     }
+    const unsigned char header[DSD_SYMBOL_CAPTURE_SOFT_HEADER_SIZE] = {
+        'D', 'S', 'D', 'N', 'S', 'Y', 'M', '2', 2, DSD_SYMBOL_CAPTURE_SOFT_RECORD_SIZE, 0, 0, 0, 0, 0, 0,
+    };
+    /* Flushed now: a buffered header the file cannot take would otherwise fail only at a write nobody checks. */
+    const int written = fwrite(header, 1, sizeof(header), fp) == sizeof(header);
+    if (!written || symbol_capture_flush(fp) != 0) {
+        (void)symbol_capture_close(fp);
+        LOG_ERROR("Error - could not write symbol capture header to %s\n", opts->symbol_out_file);
+        if (automatic) {
+            /* The exclusive open created this file, so removing it takes nothing that was there before. */
+            (void)dsd_remove_file(opts->symbol_out_file);
+        }
+        return -1;
+    }
+    opts->symbol_out_f = fp;
+    /* The name this capture is written under: a rotation or a new capture renames symbol_out_file before it
+       closes this one (issue #634). */
+    DSD_SNPRINTF(opts->symbol_out_open_path, sizeof opts->symbol_out_open_path, "%s", opts->symbol_out_file);
+    if (automatic) {
+        opts->symbol_out_file_creation_time = dsd_decode_time();
+        opts->symbol_out_file_is_auto = 1;
+    }
+    return 0;
+}
+
+int
+openSymbolOutFile(dsd_opts* opts, dsd_state* state) {
+    return open_symbol_out_file_as(opts, state, 0);
+}
+
+int
+open_auto_symbol_out_file(dsd_opts* opts, dsd_state* state) {
+    char timestr[7];
+    char datestr[9];
+    (void)dsd_format_local_datetime(dsd_decode_time(), DSD_LOCAL_DATETIME_TIME_COMPACT, timestr, sizeof timestr);
+    (void)dsd_format_local_datetime(dsd_decode_time(), DSD_LOCAL_DATETIME_DATE_COMPACT, datestr, sizeof datestr);
+    DSD_SNPRINTF(opts->symbol_out_file, sizeof(opts->symbol_out_file), "%s_%s_dibit_capture.bin", datestr, timestr);
+    return open_symbol_out_file_as(opts, state, 1);
 }
 
 void
@@ -1795,10 +1855,13 @@ closeSymbolOutFile(dsd_opts* opts, dsd_state* state) {
     UNUSED(state);
 
     if (opts->symbol_out_f) {
-        fclose(opts->symbol_out_f);
+        const int closed = symbol_capture_close(opts->symbol_out_f);
         opts->symbol_out_f = NULL;
-        /* A capture that got as far as its header is what Replay last replays (issue #634). */
-        if (opts->symbol_out_open_path[0] != '\0') {
+        if (closed != 0) {
+            /* Its last records may be lost: no Replay last of a capture that did not close cleanly. */
+            LOG_ERROR("Error - symbol capture file %s did not close cleanly\n", opts->symbol_out_open_path);
+        } else if (opts->symbol_out_open_path[0] != '\0') {
+            /* A capture that got as far as its header is what Replay last replays (issue #634). */
             DSD_SNPRINTF(opts->symbol_capture_last, sizeof opts->symbol_capture_last, "%s", opts->symbol_out_open_path);
         }
     }
@@ -1810,16 +1873,15 @@ rotate_symbol_out_file(dsd_opts* opts, dsd_state* state) {
     if (opts->symbol_out_f && opts->symbol_out_file_is_auto == 1) {
         if ((dsd_decode_time() - opts->symbol_out_file_creation_time) >= 3600) //3600 is one hour in seconds
         {
-            //basically just lift the close and open from ncurses handler for 'r' and then 'R'
-            char timestr[7];
-            char datestr[9];
-            (void)dsd_format_local_datetime(dsd_decode_time(), DSD_LOCAL_DATETIME_TIME_COMPACT, timestr,
-                                            sizeof timestr);
-            (void)dsd_format_local_datetime(dsd_decode_time(), DSD_LOCAL_DATETIME_DATE_COMPACT, datestr,
-                                            sizeof datestr);
-            DSD_SNPRINTF(opts->symbol_out_file, sizeof(opts->symbol_out_file), "%s_%s_dibit_capture.bin", datestr,
-                         timestr);
-            openSymbolOutFile(opts, state);
+            if (open_auto_symbol_out_file(opts, state) != 0) {
+                /* The opener logged why; the capture is off and rotates no more (issue #1023). */
+                if (state != NULL) {
+                    DSD_SNPRINTF(state->ui_msg, sizeof state->ui_msg, "Failed: Symbol capture rotation -> %s",
+                                 opts->symbol_out_file);
+                    dsd_state_toast_publish(state, dsd_realtime_time() + 4);
+                }
+                return;
+            }
 
             //add a system event to echo in the event history
             char event_str[2000];
@@ -1827,8 +1889,6 @@ rotate_symbol_out_file(dsd_opts* opts, dsd_state* state) {
             DSD_SNPRINTF(event_str, sizeof(event_str), "DSD-neo Dibit Capture File Rotated: %s;",
                          opts->symbol_out_file);
             (void)dsd_event_emit_system_notice(opts, state, 0U, event_str);
-
-            opts->symbol_out_file_creation_time = dsd_decode_time();
         }
     }
 }

@@ -4037,7 +4037,7 @@ test_symbol_capture_open_writes_expected_headers(void) {
     DSD_MEMSET(&state, 0, sizeof state);
     DSD_SNPRINTF(opts.symbol_out_file, sizeof opts.symbol_out_file, "%s", path);
 
-    openSymbolOutFile(&opts, &state);
+    rc |= expect_int("symbol file opens", openSymbolOutFile(&opts, &state), 0);
     rc |= expect_true("symbol file handle opened", opts.symbol_out_f != NULL);
     closeSymbolOutFile(&opts, &state);
     rc |= expect_true("symbol close clears handle", opts.symbol_out_f == NULL);
@@ -4088,8 +4088,6 @@ test_symbol_capture_auto_rotation_reopens_and_logs_event(void) {
     DSD_MEMSET(history, 0, sizeof history);
     state.event_history_s = history;
     DSD_SNPRINTF(opts.symbol_out_file, sizeof opts.symbol_out_file, "%s", old_path);
-    opts.symbol_out_file_is_auto = 1;
-    opts.symbol_out_file_creation_time = time(NULL) - 4000;
     const dsd_call_observation active_observation = {
         .protocol = DSD_SYNC_DMR_BS_VOICE_POS,
         .slot = 0U,
@@ -4104,8 +4102,11 @@ test_symbol_capture_auto_rotation_reopens_and_logs_event(void) {
     rc |= expect_true("rotation canonical call available before notice",
                       dsd_call_state_get(&state, 0U, &active_before) > 0);
 
-    openSymbolOutFile(&opts, &state);
+    rc |= expect_int("rotation source opens", openSymbolOutFile(&opts, &state), 0);
     rc |= expect_true("rotation source handle opened", opts.symbol_out_f != NULL);
+    /* An automatic capture an hour old; a manual open leaves automatic mode off, so it is set after the open. */
+    opts.symbol_out_file_is_auto = 1;
+    opts.symbol_out_file_creation_time = time(NULL) - 4000;
     if (opts.symbol_out_f) {
         rc |= expect_true("rotation old file marker written", fputc(0xA5, opts.symbol_out_f) != EOF);
         rc |= expect_int("rotation old file flushed", fflush(opts.symbol_out_f), 0);
