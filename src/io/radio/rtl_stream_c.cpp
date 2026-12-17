@@ -92,6 +92,20 @@ rtl_stream_start_gated(RtlSdrContext* ctx, const rtl_stream_start_gate* start_ga
 }
 
 /**
+ * @brief Wait until the started receiver finished its set-up (issue #1023).
+ *
+ * @param ctx Stream context a start succeeded on.
+ * @return 0 ready, 1 the exit flag is raised (a stop), <0 the set-up failed or nothing started.
+ */
+extern "C" int
+rtl_stream_wait_ready(const RtlSdrContext* ctx) {
+    if (!ctx || !ctx->stream) {
+        return -1;
+    }
+    return ctx->stream->wait_ready();
+}
+
+/**
  * @brief Stop the stream and cleanup resources associated with the run.
  *
  * Safe to call multiple times; subsequent calls are no-ops.

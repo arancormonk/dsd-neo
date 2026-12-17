@@ -34,6 +34,7 @@
 #include <dsd-neo/runtime/exitflag.h>
 #include <dsd-neo/runtime/input_failure.h>
 #include <dsd-neo/runtime/log.h>
+#include <dsd-neo/runtime/shutdown.h>
 #include <dsd-neo/runtime/squelch.h>
 #include <locale.h>
 #include <math.h>
@@ -63,6 +64,18 @@ static int g_rtl_start_calls = 0;
 static int g_rtl_destroy_calls = 0;
 static int g_rtl_create_result = 0;
 static int g_rtl_start_result = 0;
+/* Issue #1023: the receiver's set-up result the wait fake returns (0 ready, 1 stopped first, -1 failed), its calls, and
+   the calls of each kind made before it returned. A stopped result raises the exit flag first, as a stop does. */
+static int g_rtl_wait_result = 0;
+static int g_rtl_wait_calls = 0;
+static int g_rtl_wait_starts_before = 0;
+static int g_rtl_wait_destroys_before = 0;
+/* The exit flag when the wait began (-1: no wait yet). */
+static int g_rtl_wait_exit_flag = -1;
+/* Nonzero: a stopped result is a reader's failure, reported (a device failure) before it raised the exit flag. */
+static int g_rtl_wait_reports = 0;
+/* The symbol records an M17 stream encoder run wrote to its symbol capture (its dead air comes first): what it sent. */
+static unsigned int g_m17_symbols_sent = 0U;
 static int g_fake_rtl_context = 0;
 /* The options the stream was created with, and the replay centre they held then (issue #575). */
 static dsd_opts* g_rtl_create_opts = NULL;
@@ -93,6 +106,29 @@ __wrap_rtl_stream_start_gated(RtlSdrContext* ctx, const rtl_stream_start_gate* s
 }
 
 int
+__wrap_rtl_stream_wait_ready(const RtlSdrContext* ctx) {
+    (void)ctx;
+    g_rtl_wait_calls++;
+    g_rtl_wait_starts_before = g_rtl_start_calls;
+    g_rtl_wait_destroys_before = g_rtl_destroy_calls;
+    g_rtl_wait_exit_flag = (int)dsd_exitflag_load();
+    if (g_rtl_wait_result == 1 && g_rtl_wait_reports) {
+        dsd_input_failure_report(DSD_INPUT_FAILURE_DEVICE, -5);
+    }
+    if (g_rtl_wait_result == 1) {
+        dsd_exitflag_store(1);
+    }
+    return g_rtl_wait_result;
+}
+
+/* A run that got past its stream start stops the stream at cleanup, before it destroys it. */
+int
+__wrap_rtl_stream_stop(RtlSdrContext* ctx) {
+    (void)ctx;
+    return 0;
+}
+
+int
 __wrap_rtl_stream_destroy(RtlSdrContext* ctx) {
     (void)ctx;
     g_rtl_destroy_calls++;
@@ -108,6 +144,11 @@ reset_rtl_start_fakes(int create_result, int start_result) {
     g_rtl_destroy_calls = 0;
     g_rtl_create_result = create_result;
     g_rtl_start_result = start_result;
+    g_rtl_wait_result = 0;
+    g_rtl_wait_calls = 0;
+    g_rtl_wait_starts_before = 0;
+    g_rtl_wait_destroys_before = 0;
+    g_rtl_wait_exit_flag = -1;
     g_rtl_create_opts = NULL;
     g_rtl_create_replay_center = 0U;
     g_rtl_start_replay_center = 0U;
@@ -775,6 +816,175 @@ test_rtl_run_clears_a_stale_replay_centre(void) {
         test_rc |=
             expect_true("RTL run reads the tuned centre", dsd_opts_tuned_freq_hz(opts) == opts->rtlsdr_center_freq);
         free_test_runtime(opts, state);
+    }
+    reset_rtl_start_fakes(0, 0);
+    return test_rc;
+}
+
+/* The frontends' start hook of a radio run: counted, and the run stops there. */
+static int
+count_radio_start_and_stop(dsd_opts* opts, dsd_state* state, void* context) {
+    (void)opts;
+    (void)state;
+    ((int*)context)[0]++;
+    ((int*)context)[1] = g_rtl_wait_calls;
+    dsd_exitflag_store(1);
+    return 0;
+}
+
+/* One live radio run (an rtl_tcp spec, the stream wrapped) whose receiver set-up ends with @p wait_result; @p m17 runs
+   the M17 stream encoder on it instead of the decoder; @p host_stopped is the stop the host latched before the run.
+   Returns the run's status; *out_starts the start hook's calls and *out_waits_at_start the waits made before it. */
+static int
+run_radio_with_host_stop(int wait_result, int m17, int host_stopped, int* out_starts, int* out_waits_at_start,
+                         int* out_rtl_started, int* out_ctx_left) {
+    dsd_opts* opts = NULL;
+    dsd_state* state = NULL;
+    if (init_test_runtime(&opts, &state) != 0) {
+        return -100;
+    }
+    opts->playfiles = 0;
+    opts->m17encoder = m17;
+    DSD_SNPRINTF(opts->audio_in_dev, sizeof opts->audio_in_dev, "%s", "rtltcp:127.0.0.1:1234");
+    reset_rtl_start_fakes(0, 0);
+    g_rtl_wait_result = wait_result;
+    /* What the M17 stream encoder sends is also written to a symbol capture, which counts its records. */
+    char capture[DSD_TEST_PATH_MAX] = {0};
+    if (m17) {
+        const int fd = dsd_test_mkstemp(capture, sizeof capture, "dsd-m17-str-capture");
+        if (fd < 0) {
+            free_test_runtime(opts, state);
+            return -100;
+        }
+        (void)dsd_close(fd);
+        DSD_SNPRINTF(opts->symbol_out_file, sizeof opts->symbol_out_file, "%s", capture);
+        openSymbolOutFile(opts, state);
+    }
+    int hook[2] = {0, -1};
+    const dsd_engine_lifecycle_hooks hooks = {.start = count_radio_start_and_stop, .context = hook};
+    /* What an earlier run's end, or a host's stop before this run, left raised: the run's reset clears it. */
+    dsd_exitflag_store(1);
+    if (host_stopped) {
+        dsd_host_stop_latch();
+    }
+    const int rc = dsd_engine_run_with_lifecycle(opts, state, &hooks);
+    *out_starts = hook[0];
+    *out_waits_at_start = hook[1];
+    *out_rtl_started = opts->rtl_started;
+    *out_ctx_left = state->rtl_ctx != NULL;
+    g_m17_symbols_sent = state->symbol_capture_soft_records;
+    free_test_runtime(opts, state);
+    if (capture[0] != '\0') {
+        (void)remove(capture);
+    }
+    dsd_host_stop_clear();
+    dsd_exitflag_store(0);
+    return rc;
+}
+
+static int
+run_radio_with_setup_result(int wait_result, int m17, int* out_starts, int* out_waits_at_start, int* out_rtl_started,
+                            int* out_ctx_left) {
+    return run_radio_with_host_stop(wait_result, m17, 0, out_starts, out_waits_at_start, out_rtl_started, out_ctx_left);
+}
+
+/* A run whose receiver set-up ends in a stop; with @p reported, the stop is a reader's failure that reported itself
+   before raising the exit flag. */
+static int
+run_radio_with_reported_stop(int m17, int reported, int* out_starts, int* out_waits_at_start, int* out_rtl_started,
+                             int* out_ctx_left) {
+    g_rtl_wait_reports = reported;
+    const int rc = run_radio_with_host_stop(1, m17, 0, out_starts, out_waits_at_start, out_rtl_started, out_ctx_left);
+    g_rtl_wait_reports = 0;
+    return rc;
+}
+
+/* Issue #1023: a stop the host latched before the run began (Android's Stop between publishing RUNNING and the engine
+   thread's start) is raised again right after the run's exit flag reset, so the receiver's start wait sees it and ends
+   as a stop instead of waiting for a silent receiver; a run with no stop latched waits with the flag clear. */
+static int
+test_rtl_run_honours_a_host_stop_before_the_wait(void) {
+    int test_rc = 0;
+    for (int host_stopped = 0; host_stopped <= 1; host_stopped++) {
+        int starts = 0;
+        int waits_at_start = 0;
+        int rtl_started = 0;
+        int ctx_left = 0;
+        const int rc = run_radio_with_host_stop(0, 0, host_stopped, &starts, &waits_at_start, &rtl_started, &ctx_left);
+        if (host_stopped) {
+            test_rc |= expect_true("a host stop before the run: the run ends cleanly", rc == 0);
+            test_rc |= expect_true("a host stop before the run: raised before any receiver wait",
+                                   g_rtl_wait_calls == 0 || g_rtl_wait_exit_flag == 1);
+        } else {
+            test_rc |= expect_true("no host stop: the run waits with the exit flag clear",
+                                   rc == 0 && g_rtl_wait_calls == 1 && g_rtl_wait_exit_flag == 0 && starts == 1);
+        }
+        test_rc |= expect_true("the run releases its stream", ctx_left == 0);
+    }
+    reset_rtl_start_fakes(0, 0);
+    return test_rc;
+}
+
+/* A stop while the receiver set up (with @p reported, a reader failure that reported itself and raised the exit flag)
+   unwinds the run as a stop: nothing of the session starts, the stream is released once, and the exit status follows
+   the input failure. */
+static int
+expect_stopped_set_up_starts_nothing(int m17, const char* mode, int reported) {
+    int test_rc = 0;
+    char label[160];
+    int starts = 0;
+    int waits_at_start = 0;
+    int rtl_started = 0;
+    int ctx_left = 0;
+    const int rc = run_radio_with_reported_stop(m17, reported, &starts, &waits_at_start, &rtl_started, &ctx_left);
+    DSD_SNPRINTF(label, sizeof label, "%s: a stop while the set-up is pending ends the run as a stop (%s)", mode,
+                 reported ? "status 1: a reader failure raced it" : "status 0");
+    test_rc |= expect_true(label, rc == reported && g_rtl_wait_calls == 1);
+    DSD_SNPRINTF(label, sizeof label, "%s: a stopped run starts nothing: no start hook, no radio mark%s", mode,
+                 m17 ? ", no stream encoder frame" : "");
+    test_rc |= expect_true(label, starts == 0 && rtl_started == 0 && g_m17_symbols_sent == 0U);
+    DSD_SNPRINTF(label, sizeof label, "%s: a stopped run releases its stream once", mode);
+    test_rc |= expect_true(label, g_rtl_destroy_calls == 1 && ctx_left == 0);
+    return test_rc;
+}
+
+/* Issue #1023: a radio run starts its session (the frontends' hook, the outputs) only once its receiver finished
+   setting up. A set-up that fails on the receiver's reader fails the run with exit status 1, before the start hook,
+   with the stream torn down; a stop while it is pending, or a failure that raised the exit flag, unwinds the run as a
+   stop and starts nothing; a ready receiver starts the session after the wait. The live decoder and the M17 stream
+   encoder alike. */
+static int
+test_rtl_run_waits_for_the_receiver_set_up(void) {
+    int test_rc = 0;
+    for (int m17 = 0; m17 <= 1; m17++) {
+        const char* mode = m17 ? "M17 stream encoder" : "decoder";
+        char label[160];
+        int starts = 0;
+        int waits_at_start = 0;
+        int rtl_started = 0;
+        int ctx_left = 0;
+
+        int rc = run_radio_with_setup_result(-1, m17, &starts, &waits_at_start, &rtl_started, &ctx_left);
+        DSD_SNPRINTF(label, sizeof label, "%s: a receiver set-up that fails fails the run with status 1", mode);
+        test_rc |= expect_true(label, rc == 1);
+        DSD_SNPRINTF(label, sizeof label, "%s: the wait ran once, after the start, before any teardown", mode);
+        test_rc |= expect_true(label, g_rtl_wait_calls == 1 && g_rtl_wait_starts_before == 1
+                                          && g_rtl_wait_destroys_before == 0);
+        DSD_SNPRINTF(label, sizeof label, "%s: a failed set-up never reaches the start hook", mode);
+        test_rc |= expect_true(label, starts == 0);
+        DSD_SNPRINTF(label, sizeof label, "%s: a failed set-up tears the stream down", mode);
+        test_rc |= expect_true(label, g_rtl_destroy_calls == 1 && rtl_started == 0 && ctx_left == 0);
+
+        test_rc |= expect_stopped_set_up_starts_nothing(m17, mode, 0);
+        test_rc |= expect_stopped_set_up_starts_nothing(m17, mode, 1);
+
+        rc = run_radio_with_setup_result(0, m17, &starts, &waits_at_start, &rtl_started, &ctx_left);
+        DSD_SNPRINTF(label, sizeof label, "%s: a ready receiver starts the session after the wait", mode);
+        test_rc |= expect_true(label, rc == 0 && starts == 1 && waits_at_start == 1);
+        DSD_SNPRINTF(label, sizeof label, "%s: a ready run sends what its mode sends", mode);
+        test_rc |= expect_true(label, m17 ? g_m17_symbols_sent > 0U : g_m17_symbols_sent == 0U);
+        DSD_SNPRINTF(label, sizeof label, "%s: a ready run releases its stream once", mode);
+        test_rc |= expect_true(label, g_rtl_destroy_calls == 1 && ctx_left == 0);
     }
     reset_rtl_start_fakes(0, 0);
     return test_rc;
@@ -2770,6 +2980,8 @@ main(void) {
 #if defined(USE_RADIO) && defined(DSD_NEO_TEST_RTL_START_WRAP)
     rc |= test_m17_stream_encoder_propagates_rtl_start_failures();
     rc |= test_rtl_run_clears_a_stale_replay_centre();
+    rc |= test_rtl_run_waits_for_the_receiver_set_up();
+    rc |= test_rtl_run_honours_a_host_stop_before_the_wait();
     rc |= test_if_audio_run_is_a_radio_input();
 #endif
     rc |= test_udp_input_defaults_and_null_output();

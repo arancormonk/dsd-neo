@@ -443,6 +443,13 @@ struct rtl_tcp_took {
      * does for gain_state_unknown. */
     int gain_unknown, testmode_unknown;
 };
+
+/* A start's one-shot result as its reader settles it (rtl_device::start_result): PENDING, then READY or FAILED once. */
+enum rtl_device_start_state : int {
+    RTL_DEVICE_START_PENDING = 0,
+    RTL_DEVICE_START_READY = 1,
+    RTL_DEVICE_START_FAILED = 2,
+};
 } // namespace
 
 // Internal RTL device structure
@@ -612,6 +619,13 @@ struct rtl_device {
     /* Taken by the verdict that ends the session for its receiver, so a reader exit and the progress monitor that race
      * report it once. Reset by each start. */
     std::atomic<int> receiver_end_claimed{0};
+    /* The last start's one-shot result (rtl_device_wait_started(), issue #1023): READY at once for a backend whose
+     * start is synchronous, else PENDING until its reader settles it once, by a compare-and-swap from PENDING: READY,
+     * or FAILED last, after the failure is reported and the exit flag raised. A USB start's readiness is its first
+     * callback, its progress past start_progress, settled when the wait or a failure looks. Set by each start before
+     * its reader runs. */
+    std::atomic<int> start_result{RTL_DEVICE_START_READY};
+    std::atomic<uint64_t> start_progress{0U};
     /* The sample-progress monitor: the RTL-SDR's or the SoapySDR device's own thread (the Airspy's is the device
      * thread), the flag that stops it, and the lock and condition a stop wakes either with. The lock and condition are
      * made by the first start and freed with the device. */
@@ -4399,6 +4413,36 @@ rtl_device_verdict_dropped(const struct rtl_device* s, uint64_t verdict_progress
            || rtl_device_recovery_supersedes(s, epoch);
 }
 
+/* Settle the start a reader still sets up (rtl_device::start_result) as @p result; a settled start keeps its result.
+ * Whether this call settled it. */
+static int
+rtl_device_settle_start(struct rtl_device* s, int result) {
+    int pending = RTL_DEVICE_START_PENDING;
+    return s->start_result.compare_exchange_strong(pending, result, std::memory_order_acq_rel,
+                                                   std::memory_order_acquire)
+               ? 1
+               : 0;
+}
+
+/* A pending USB start whose receiver delivered since it began (a callback counted past start_progress) was ready, and
+ * is settled so before anything else settles it: a reader that delivered and then failed fails the session, not the
+ * start. */
+static void
+rtl_device_settle_start_progress(struct rtl_device* s) {
+    if (s->backend == RTL_BACKEND_USB && s->start_result.load(std::memory_order_acquire) == RTL_DEVICE_START_PENDING
+        && s->progress.load(std::memory_order_relaxed) != s->start_progress.load(std::memory_order_relaxed)) {
+        (void)rtl_device_settle_start(s, RTL_DEVICE_START_READY);
+    }
+}
+
+/* A reader's failure fails a pending start (FAILED) last, once it reported the failure and raised the exit flag, so a
+ * waiter that sees the flag finds the failure published; a USB receiver that delivered first was ready. */
+static void
+rtl_device_fail_start(struct rtl_device* s) {
+    rtl_device_settle_start_progress(s);
+    (void)rtl_device_settle_start(s, RTL_DEVICE_START_FAILED);
+}
+
 /* The one path that ends a session for its receiver: an RTL-SDR, Airspy or SoapySDR receiver stopped delivering, and unless a stop or an exit
  * request comes first, @p cause is logged, the session ends as a device failure of the input (@p native_code kept for
  * diagnostics), the receiver's ending is committed and the demod waiting on the input ring is woken. The cause comes
@@ -4446,6 +4490,8 @@ rtl_device_end_for_receiver(struct rtl_device* s, int native_code, uint64_t verd
     /* The failure and the ending in one write (issue #1027), so no other write lands between them. */
     dsd_input_failure_report_receiver_end(DSD_INPUT_FAILURE_DEVICE, native_code);
     dsd_exitflag_store(1);
+    /* A receiver that ends before its start was ready (a USB dongle whose transfers never ran) fails that start. */
+    rtl_device_fail_start(s);
     replay_signal_input_waiters(s);
     return 1;
 }
@@ -4517,6 +4563,10 @@ rtl_usb_recovery_reader_handoff(struct rtl_device* s, int rc, uint32_t incarnati
                : 0;
 }
 
+/* The USB reader's return when rtlsdr_read_async() raised a structured exception (MSVC builds, dongle_thread_fn()): an
+ * access violation's code, which librtlsdr and libusb never return. Reported as -ENOMEM is. */
+static const int RTL_USB_READER_EXCEPTION_RC = -EFAULT;
+
 static void
 rtl_usb_reader_finished(struct rtl_device* s, int rc, uint32_t incarnation) {
     /* A recovery cancelled it: the swap reports for itself. */
@@ -4524,10 +4574,13 @@ rtl_usb_reader_finished(struct rtl_device* s, int rc, uint32_t incarnation) {
         || s->recovering.load(std::memory_order_acquire)) {
         return;
     }
-    if (rc == -ENOMEM) {
-        LOG_ERROR("RTL-SDR: could not allocate USB transfer buffers (rc=%d)\n", rc);
+    if (rc == -ENOMEM || rc == RTL_USB_READER_EXCEPTION_RC) {
+        if (rc == -ENOMEM) {
+            LOG_ERROR("RTL-SDR: could not allocate USB transfer buffers (rc=%d)\n", rc);
+        }
         dsd_input_failure_report(DSD_INPUT_FAILURE_DEVICE, rc);
         dsd_exitflag_store(1);
+        rtl_device_fail_start(s);
         replay_signal_input_waiters(s);
         return;
     }
@@ -4593,7 +4646,8 @@ dongle_thread_fn(void* arg) {
                 stderr,
                 "ERROR: libusb exception in rtlsdr_read_async (MSVC/Windows). "
                 "Check that the bundled libusb/librtlsdr DLLs match the build and the device driver is installed.\n");
-            dsd_exitflag_store(1);
+            /* Reported by rtl_usb_reader_finished() as an allocation failure is: at once, unless a stop asked for it. */
+            rc = RTL_USB_READER_EXCEPTION_RC;
         }
 #else
         rc = rtl_usb_read_async(s);
@@ -6265,6 +6319,8 @@ soapy_reader_finished(struct rtl_device* s, int streamed, int receiver_failure, 
     LOG_ERROR("SoapySDR: could not %s; the stream stops (rc=%d)\n", operation, native_code);
     dsd_input_failure_report(DSD_INPUT_FAILURE_DEVICE, native_code);
     dsd_exitflag_store(1);
+    /* A reader that never streamed fails its start (rtl_device_wait_started()); one that streamed settled it ready. */
+    rtl_device_fail_start(s);
     replay_signal_input_waiters(s);
 }
 #endif
@@ -6295,6 +6351,8 @@ soapy_thread_fn(void* arg) {
     if (rc == 0) {
         streamed = 1;
         s->reader_entered.store(1, std::memory_order_release);
+        /* Set up, active and with its buffers: the start is ready, whether or not the receiver sends anything yet. */
+        (void)rtl_device_settle_start(s, RTL_DEVICE_START_READY);
         rc = soapy_read_loop(s, mtu_elems, &cf32_buf, &cs16_buf, &receiver_failure);
     }
     s->reader_exited.store(1, std::memory_order_release);
@@ -13306,6 +13364,8 @@ soapy_start_reader(struct rtl_device* dev) {
     dev->soapy_overflow_count.store(0U, std::memory_order_relaxed);
     dev->soapy_read_errors = 0U;
     dev->soapy_last_overflow_log_ns = 0U;
+    /* The reader sets the stream up: it settles the start (soapy_thread_fn(), soapy_reader_finished()). */
+    dev->start_result.store(RTL_DEVICE_START_PENDING, std::memory_order_release);
     dev->run.store(1, std::memory_order_release);
     int r = rtl_progress_monitor_create(dev, soapy_progress_monitor);
     if (r != 0) {
@@ -13353,6 +13413,10 @@ rtl_usb_start_reader(struct rtl_device* dev) {
     dev->recovery_handoff.store(0U, std::memory_order_relaxed);
     (void)rtl_usb_next_reader_incarnation(dev);
     dev->progress_monitor_run.store(1, std::memory_order_relaxed);
+    /* librtlsdr sets the transfers up inside the reader's rtlsdr_read_async(): the first callback after this count says
+     * they run (rtl_device_wait_started()); a failure settles the start (rtl_usb_reader_finished()). */
+    dev->start_progress.store(dev->progress.load(std::memory_order_relaxed), std::memory_order_relaxed);
+    dev->start_result.store(RTL_DEVICE_START_PENDING, std::memory_order_release);
     /* Cleared by a stop request, before it cancels the reader. */
     dev->run.store(1, std::memory_order_release);
     int r = dsd_thread_create(&dev->thread, dongle_thread_fn, dev);
@@ -13440,12 +13504,39 @@ rtl_device_start_async(struct rtl_device* dev, uint32_t buf_len) {
     dev->buf_len = buf_len;
     rtl_reset_capture_state_on_stream_boundary(dev);
     dev->thread_started = 1;
+    /* Every other backend is set up once its start returned (a SoapySDR start makes its result pending). */
+    dev->start_result.store(RTL_DEVICE_START_READY, std::memory_order_release);
     if (rtl_device_start_backend_reader(dev) != 0) {
         dev->thread_started = 0;
         dev->run.store(0);
         return -1;
     }
     return 0;
+}
+
+/* How often rtl_device_wait_started() looks: once per start, so a short poll costs nothing per sample. */
+static const unsigned int RTL_DEVICE_START_POLL_MS = 2U;
+
+int
+rtl_device_wait_started(struct rtl_device* dev) {
+    if (!dev) {
+        return -1;
+    }
+    int result = RTL_DEVICE_START_PENDING;
+    for (;;) {
+        rtl_device_settle_start_progress(dev);
+        result = dev->start_result.load(std::memory_order_acquire);
+        if (result != RTL_DEVICE_START_PENDING || dsd_exitflag_load()) {
+            break;
+        }
+        dsd_sleep_ms(RTL_DEVICE_START_POLL_MS);
+    }
+    /* One rule: a raised exit flag is a stop, whatever the device says. A reader's failure raises it after reporting the
+     * failure (and settles FAILED after that), so a caller that reads a stop finds any failure published. */
+    if (dsd_exitflag_load()) {
+        return 1;
+    }
+    return result == RTL_DEVICE_START_READY ? 0 : -1;
 }
 
 /* A USB device's stop: latched first, whether or not a reader runs: a recovery in progress gives up at its next step

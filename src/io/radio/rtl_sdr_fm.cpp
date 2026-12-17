@@ -11757,6 +11757,20 @@ dsd_rtl_stream_open(dsd_opts* opts, const rtl_stream_start_gate* start_gate) {
     return 0;
 }
 
+/**
+ * @brief Wait until the receiver the last open started finished its set-up (rtl_device_wait_started(), issue #1023).
+ *
+ * @return 0 ready, 1 the exit flag is raised (a stop), negative when the start failed on its reader (the
+ * reader said why) or no stream is open.
+ */
+extern "C" int
+dsd_rtl_stream_wait_ready(void) {
+    if (!g_stream || !rtl_device_handle) {
+        return -1;
+    }
+    return rtl_device_wait_started(rtl_device_handle);
+}
+
 /* A replay whose decoder read every output of a capture the reader read to its end: the stop comes once the decoder has
    finished, so the notice follows every line the capture decoded to and starts a line of its own. */
 static void
