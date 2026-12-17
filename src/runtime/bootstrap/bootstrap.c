@@ -1327,14 +1327,17 @@ bootstrap_refuse_malformed_argv(int argc, char** argv, const bootstrap_cli_args*
 }
 
 /* Where a --profile reads its profile from (dsd_cli_check_profile_source(), issue #1043): a command line that loads no
-   config, or validates another file than the profile's, is refused, said, exit 1. 1 when refused. */
+   config, or validates another file than the profile's, is refused, said, exit 1. @p config_env is DSD_NEO_CONFIG as
+   the runtime config published it, the value the load reads (never read again here: a host may change it meanwhile).
+   1 when refused. */
 static int
-bootstrap_refuse_profile_source(int argc, char** argv, const bootstrap_cli_args* args, int* out_exit_rc) {
+bootstrap_refuse_profile_source(int argc, char** argv, const bootstrap_cli_args* args, const char* config_env,
+                                int* out_exit_rc) {
     if (args->cfg_path_positional_ini) {
         return 0; /* a lone .ini argument: no --profile */
     }
     dsd_cli_argv_check chk;
-    if (dsd_cli_check_start_profile_source(argc, argv, &chk) == DSD_CLI_ARGV_OK) {
+    if (dsd_cli_check_profile_source(argc, argv, config_env, &chk) == DSD_CLI_ARGV_OK) {
         return 0;
     }
     char msg[256];
@@ -1454,7 +1457,7 @@ bootstrap_run(int argc, char** argv, dsd_opts* opts, dsd_state* state, int* out_
     if (bootstrap_get_config_env_path(&config_env, out_exit_rc) != 0) {
         return DSD_BOOTSTRAP_ERROR;
     }
-    if (bootstrap_refuse_profile_source(argc, argv, &args, out_exit_rc)) {
+    if (bootstrap_refuse_profile_source(argc, argv, &args, config_env, out_exit_rc)) {
         return DSD_BOOTSTRAP_ERROR;
     }
     bootstrap_note_no_config(&args);

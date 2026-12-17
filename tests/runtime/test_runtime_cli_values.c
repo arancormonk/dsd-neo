@@ -2034,6 +2034,82 @@ test_bootstrap_needs_a_published_config(void) {
     return rc;
 }
 
+/* Moves DSD_NEO_CONFIG's host value to the path @p ctx once the refresh read it (issue #1043). */
+static void
+move_config_env(void* ctx) {
+    (void)dsd_env_set(DSD_ENV_LAYER_HOST, "DSD_NEO_CONFIG", (const char*)ctx);
+}
+
+/* Issue #1043 (gate r1): the bootstrap judges --profile's --validate-config against DSD_NEO_CONFIG as the runtime
+   config published it, the path its load reads, never a value a host set after: a validation of the file the host
+   named since is refused, and one of the published file validates the file the profile came from. */
+static int
+test_bootstrap_judges_the_published_config_path(void) {
+    char dir[DSD_TEST_PATH_MAX];
+    char ini_a[DSD_TEST_PATH_MAX];
+    char ini_b[DSD_TEST_PATH_MAX];
+    if (!dsd_test_mkdtemp(dir, sizeof dir, "runtime_cli_values_moved")
+        || dsd_test_path_join(ini_a, sizeof ini_a, dir, "A.ini")
+        || dsd_test_path_join(ini_b, sizeof ini_b, dir, "B.ini")) {
+        return 1;
+    }
+    for (int i = 0; i < 2; i++) {
+        FILE* fp = dsd_fopen_private(i == 0 ? ini_a : ini_b, "wb");
+        if (fp == NULL) {
+            return 1;
+        }
+        (void)fputs("[profile.p]\nmode.decode = \"dmr\"\n", fp);
+        (void)fclose(fp);
+    }
+    (void)dsd_test_unsetenv("DSD_NEO_CONFIG");
+    (void)dsd_test_setenv("DSD_NEO_NO_BOOTSTRAP", "1", 1);
+    int rc = 0;
+    for (int validate_b = 0; validate_b < 2; validate_b++) {
+        rc |= dsd_env_set(DSD_ENV_LAYER_HOST, "DSD_NEO_CONFIG", ini_a) == 0 ? 0 : 1;
+        dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(dsd_opts));
+        dsd_state* state = (dsd_state*)calloc(1, sizeof(dsd_state));
+        cli_capture cap;
+        if (!opts || !state || cli_capture_begin(&cap) != 0) {
+            free(opts);
+            free(state);
+            return 1;
+        }
+        initOpts(opts);
+        initState(state);
+        char arg0[] = "dsd-neo";
+        char profile[] = "--profile";
+        char name[] = "p";
+        char validate[] = "--validate-config";
+        char* argv[] = {arg0, profile, name, validate, validate_b ? ini_b : ini_a, NULL};
+        int argc_effective = 0;
+        int exit_rc = -1;
+        dsd_neo_config_test_after_read(move_config_env, ini_b);
+        const int boot = dsd_runtime_bootstrap(5, argv, opts, state, &argc_effective, &exit_rc);
+        dsd_neo_config_test_after_read(NULL, NULL);
+        rc |= cli_capture_end(&cap) == 0 ? 0 : 1;
+        char ok_line[DSD_TEST_PATH_MAX + 8];
+        DSD_SNPRINTF(ok_line, sizeof ok_line, "%s: OK", ini_a);
+        const int ok = validate_b ? (boot == DSD_BOOTSTRAP_ERROR && exit_rc == 1
+                                     && strstr(cap.err, "--validate-config (argument 3): with --profile") != NULL)
+                                  : (exit_rc == 0 && strstr(cap.err, ok_line) != NULL);
+        if (!ok) {
+            DSD_FPRINTF(stderr, "DSD_NEO_CONFIG moved after its publication (validate %s): boot %d exit %d\n%s\n",
+                        validate_b ? "B" : "A", boot, exit_rc, cap.err);
+            rc = 1;
+        }
+        freeState(state);
+        free(opts);
+        free(state);
+        dsd_env_clear_layer(DSD_ENV_LAYER_HOST);
+        dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
+    }
+    (void)dsd_test_unsetenv("DSD_NEO_NO_BOOTSTRAP");
+    dsd_neo_config_init();
+    static const char* const names[] = {"A.ini", "B.ini", NULL};
+    rc |= dsd_test_remove_temp_dir(dir, names) == 0 ? 0 : 1;
+    return rc;
+}
+
 /* Gate r2: once the calculator has printed its map, nothing that can fail runs: its settings were published before it
    ran, so a refresh of the environment after it that fails does not turn a printed map into exit 1. The third
    refresh of the parse (its start, the calculator's, the end) fails here. Other one-shots still publish at the end. */
@@ -2331,6 +2407,7 @@ main(void) {
     rc |= test_config_save_fails_without_a_number();
     rc |= test_config_save_refuses_non_finite();
     rc |= test_bootstrap_needs_a_published_config();
+    rc |= test_bootstrap_judges_the_published_config_path();
     rc |= test_calculator_map_is_the_last_word();
     if (rc == 0) {
         printf("RUNTIME_CLI_VALUES: OK\n");
