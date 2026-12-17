@@ -15416,7 +15416,7 @@ test_bootstrap_profile_load_failures_said(void) {
     } cases[] = {
         {"", "/nonexistent-dir-1043/x.ini", "not loaded: config file /nonexistent-dir-1043/x.ini does not exist"},
         {"version = 2\n[profile.p]\n", "{ini}", "has a version other than 1"},
-        {"version = two\n[profile.p]\n", "{ini}", "has a version that is not a whole number"},
+        {"version = two\n[profile.p]\n", "{ini}", "has a version other than 1"},
         {"version = 2147483648\n[profile.p]\n", "{ini}", "has a version other than 1"},
         {"[mode]\ndecode = \"dmr\"\n", "{ini}", "not found in config file"},
     };

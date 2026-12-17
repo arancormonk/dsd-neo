@@ -19,9 +19,6 @@ static constexpr int DSD_USER_CONFIG_MAX_INCLUDE_DEPTH = 3;
 /* Inside the loader: a read error (DSD_USER_CONFIG_READ_ERROR) of a file already logged with its path, which every
    caller up to the public loader passes on unchanged. */
 static constexpr int USER_CFG_READ_ERROR_SAID = -4;
-/* A file's `version` that is no whole number (issue #1043): the root's is said and becomes the public
-   DSD_USER_CONFIG_VERSION_UNSUPPORTED; an include with one is skipped, as with any other version. */
-static constexpr int USER_CFG_VERSION_UNREADABLE = -9;
 
 void user_cfg_reset(dsdneoUserConfig* cfg);
 void user_config_strip_inline_comment(char* line);
