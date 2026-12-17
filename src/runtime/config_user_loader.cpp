@@ -221,7 +221,11 @@ open_error_reason(int err) {
         case ENOENT: return "it does not exist";
         case ENOTDIR: return "a part of its path is not a folder";
         case EACCES:
+#if defined(_WIN32)
+        case EPERM: return "access denied, or a name Windows cannot open"; /* the opener's catch-all there */
+#else
         case EPERM: return "permission denied";
+#endif
         case EINVAL: return "it is not a regular file";
 #ifdef ELOOP
         /* The opener follows no symbolic link at the end of a path (O_NOFOLLOW), so one link alone is ELOOP too. */
@@ -1686,10 +1690,15 @@ top_level_version_refused(const char* key_lc, const char* val) {
         return 0;
     }
     int version = 0;
-    if (user_config_parse_int_value(val, &version) != 0) {
-        return USER_CFG_VERSION_UNREADABLE;
+    if (user_config_parse_int_value(val, &version) == 0) {
+        return version != 1 ? DSD_USER_CONFIG_VERSION_UNSUPPORTED : 0;
     }
-    return version != 1 ? DSD_USER_CONFIG_VERSION_UNSUPPORTED : 0;
+    /* A whole number past an int's range is still a version other than 1. */
+    errno = 0;
+    char* end = NULL;
+    (void)strtoll(val, &end, 10);
+    return (end != NULL && end != val && *end == '\0') ? DSD_USER_CONFIG_VERSION_UNSUPPORTED
+                                                       : USER_CFG_VERSION_UNREADABLE;
 }
 
 /* The base pass's reading of @p line as a section line: a header ends the section before it, one whose name is too long

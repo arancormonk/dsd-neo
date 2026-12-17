@@ -15417,6 +15417,7 @@ test_bootstrap_profile_load_failures_said(void) {
         {"", "/nonexistent-dir-1043/x.ini", "not loaded: config file /nonexistent-dir-1043/x.ini does not exist"},
         {"version = 2\n[profile.p]\n", "{ini}", "has a version other than 1"},
         {"version = two\n[profile.p]\n", "{ini}", "has a version that is not a whole number"},
+        {"version = 2147483648\n[profile.p]\n", "{ini}", "has a version other than 1"},
         {"[mode]\ndecode = \"dmr\"\n", "{ini}", "not found in config file"},
     };
 
@@ -15430,7 +15431,7 @@ test_bootstrap_profile_load_failures_said(void) {
             }
             if (run.boot != DSD_BOOTSTRAP_ERROR || run.exit_rc != 1 || strstr(run.err, cases[i].want) == NULL
                 || strstr(run.err, "SENTINEL") != NULL || strstr(run.err, "Usage") != NULL || run.autosave != 0
-                || (i < 3 && strstr(run.err, "not found") != NULL)) {
+                || (i < 4 && strstr(run.err, "not found") != NULL)) {
                 DSD_FPRINTF(stderr, "load failure case %zu (secret %d): boot %d exit %d autosave %d\n%s\n", i, secret,
                             run.boot, run.exit_rc, run.autosave, run.err);
                 rc = 1;
