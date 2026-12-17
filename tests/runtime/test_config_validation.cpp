@@ -3158,8 +3158,14 @@ test_diagnostics_print_shows_no_control_bytes(void) {
     for (int i = 0; i < diags.count; i++) {
         kept |= strchr(diags.items[i].section, '\x1b') != nullptr;
     }
-    FILE* tmp = tmpfile();
+    char out_path[DSD_TEST_PATH_MAX];
+    const int fd = dsd_test_mkstemp(out_path, sizeof out_path, "config_validation_print");
+    FILE* tmp = fd >= 0 ? dsd_test_fdopen(fd, "w+b") : nullptr;
     if (!tmp) {
+        if (fd >= 0) {
+            (void)dsd_close(fd);
+            (void)remove(out_path);
+        }
         dsdcfg_diags_free(&diags);
         return 1;
     }
@@ -3173,6 +3179,7 @@ test_diagnostics_print_shows_no_control_bytes(void) {
         }
     }
     fclose(tmp);
+    (void)remove(out_path);
     dsdcfg_diags_free(&diags);
     const bool control = output.find_first_of("\x1b\x7f") != std::string::npos;
     if (!kept || control || output.find("[profile.a?[2jb] bad?key?") == std::string::npos

@@ -8251,8 +8251,14 @@ test_include_open_failure_skips_it_whole(void) {
     const std::string root_text =
         std::string("include = \"") + child + "\"\ninclude = \"" + sibling + "\"\n[recording]\nrdio_mode = \"api\"\n";
     char root[DSD_TEST_PATH_MAX];
-    int rc = write_temp_config(root_text.c_str(), root, sizeof root);
-    for (int at = 1; rc == 0 && at <= 2; at++) {
+    if (write_temp_config(root_text.c_str(), root, sizeof root) != 0) {
+        (void)remove(child);
+        (void)remove(sibling);
+        (void)remove(grandchild);
+        return 1;
+    }
+    int rc = 0;
+    for (int at = 1; at <= 2; at++) {
         dsdneoUserConfig cfg{};
         g_log_text[0] = '\0';
         fault_arm(child_text.c_str(), 99);
