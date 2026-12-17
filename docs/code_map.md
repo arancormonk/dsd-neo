@@ -9940,6 +9940,15 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
   recovery, CQPSK helpers
   (matched/RRC), and SIMD helpers; exposes runtime-tunable parameters consumed by the UI
 - Build files: `src/dsp/CMakeLists.txt`
+- Symbol capture input (`-i file.bin`, `dsd_symbol.c`): `dsd_symbol_replay_check_header()` (`<dsd-neo/dsp/symbol.h>`)
+  is the one header probe. It reads a `DSDNSYM2` header or finds a headerless capture once per opened stream, keeping
+  the result in `dsd_state::symbol_replay_format` (`symbol_replay_header_checked`, cleared by every open), and refuses
+  an unsupported version or record size, a header cut short, a header read error or a headerless capture it cannot
+  rewind: a diagnostic, a file input failure, the stream closed. The engine's setup calls it on the capture it opened,
+  before the run starts, and a refusal fails the start (issue #1023); the symbol reader calls it for a capture a debug
+  pass reopened or an input switch installed, and ends the session on a refusal. Tests: `DSP_SYMBOL_REPLAY` (a header
+  read from a stream opened for writing only, which fails, and a rewind refused by a seek test double,
+  `dsd_symbol_test_set_replay_probe_seek()`), `ENGINE_SYMBOL_CAPTURE_HEADER`.
 - FSK discriminator output (`<dsd-neo/dsp/fsk_modem.h>`, `fsk_modem.c`): every FSK protocol on an RTL-family, Soapy,
   Airspy or I/Q replay input reads the discriminator's instantaneous frequency off the carrier, slowly centred, on a
   fixed scale of `DSD_FSK_DISCRIMINATOR_COUNTS_PER_HZ` (5) counts a hertz at any complex rate; the PCM range (+/-32767)

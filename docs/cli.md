@@ -754,9 +754,10 @@ to it, `-d` creates the folder it names, and `-Q` creates `./DSP`, the folder it
   does not reactivate the removed one-byte writer.
   The current writer emits `DSDNSYM2` version 2 records with soft-decision metrics. The reader also accepts historical
   headerless dibit captures so persisted files remain replayable; a file carrying `DSDNSYM2` magic with an unsupported
-  version or record size is rejected rather than reinterpreted as headerless data. Remove the headerless reader after
-  those captures are migrated or their support window ends. Neither stored format carries the NXDN symbol rate, so NXDN
-  capture replay requires `-fi` or `-fn` instead of `-fa`.
+  version or record size, or a header cut short, is rejected rather than reinterpreted as headerless data. A `-i`
+  capture refused so, or one whose header cannot be read, stops the run before it starts, with exit status 1. Remove
+  the headerless reader after those captures are migrated or their support window ends. Neither stored format carries
+  the NXDN symbol rate, so NXDN capture replay requires `-fi` or `-fn` instead of `-fa`.
 - `-d <dir>` Save raw MBE vocoder frames in this folder, with or without a trailing separator (created if missing;
   a path longer than 1023 bytes is refused). A capture file is created by the first frame written to it, so a call
   none of whose frames may be recorded leaves no file. Each file holds one protocol's frames in one record format,

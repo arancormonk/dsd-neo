@@ -1370,6 +1370,11 @@ dsd_engine_setup_open_audio_paths(dsd_opts* opts, dsd_state* state) {
     if (openAudioInDevice(opts, state) != 0) {
         return -1;
     }
+    /* A symbol capture whose header the reader cannot use, or that cannot be read, refuses the start here, before the
+       run starts anything (issue #1023); the reader's first read takes the result kept for this stream. */
+    if (opts->audio_in_type == AUDIO_IN_SYMBOL_BIN && dsd_symbol_replay_check_header(opts, state) != 0) {
+        return -1;
+    }
     return 0;
 }
 

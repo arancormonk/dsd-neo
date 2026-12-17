@@ -6,6 +6,7 @@
 #include <dsd-neo/core/opts_fwd.h>
 #include <dsd-neo/core/state_fwd.h>
 #include <stdint.h>
+#include <stdio.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -40,6 +41,10 @@ void dsd_symbol_test_push_unsynced_analog_sample_flag(dsd_opts* opts, dsd_state*
    every symbol: a test can move the stream's rate and generation part-way through a block (issue #633). */
 void dsd_symbol_test_push_unsynced_analog_sample_rtl(dsd_opts* opts, dsd_state* state, float sample,
                                                      uint32_t rtl_generation);
+
+/* Make the symbol capture header probe's rewind of a headerless capture (dsd_symbol_replay_check_header()) call
+   @p seek in place of fseek(), until set back to NULL: a test double for a stream that cannot seek. */
+void dsd_symbol_test_set_replay_probe_seek(int (*seek)(FILE* file, long offset, int whence));
 /* Fail the analog sinks' state allocation while @p fail is set (issue #633): a block to convert is then muted. */
 void dsd_analog_sink_test_fail_alloc(int fail);
 /* Call @p sync in place of the unsynced raw WAV's sync to disk after each block: a slow disk's fsync,

@@ -11766,6 +11766,25 @@ add_test(
     COMMAND dsd-neo_test_engine_lifecycle_finalize
 )
 
+# A symbol capture input whose DSDNSYM2 header the reader cannot use refuses the run's start, before the start hook
+# (issue #1023); headerless and soft captures still decode.
+add_executable(
+    dsd-neo_test_engine_symbol_capture_header
+    engine/test_engine_symbol_capture_header.c
+)
+target_include_directories(
+    dsd-neo_test_engine_symbol_capture_header
+    PRIVATE ${PROJECT_SOURCE_DIR}/include
+)
+target_link_libraries(
+    dsd-neo_test_engine_symbol_capture_header
+    PRIVATE dsd-neo_engine ${LIBS} dsd-neo_test_support
+)
+add_test(
+    NAME ENGINE_SYMBOL_CAPTURE_HEADER
+    COMMAND dsd-neo_test_engine_symbol_capture_header
+)
+
 # A no-carrier exit and every carrier boundary withdraw the P25 proof the CQPSK timing loop's post-lock gain follows,
 # a stream gap included, and so does a return to the control channel whose timing moves the chain. Where GNU ld --wrap
 # replaces the rigctl client, the real trunk tunes are driven to the withdrawal as well.

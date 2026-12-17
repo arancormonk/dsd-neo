@@ -49,6 +49,7 @@
 #include <dsd-neo/runtime/decode_clock.h>
 #include <dsd-neo/runtime/exitflag.h>
 #include <dsd-neo/runtime/frame_sync_hooks.h>
+#include <dsd-neo/runtime/input_failure.h>
 #include <dsd-neo/runtime/log.h>
 #include <dsd-neo/runtime/net_audio_input_hooks.h>
 #include <dsd-neo/runtime/shutdown.h>
@@ -56,6 +57,7 @@
 #include <dsd-neo/runtime/squelch.h>
 #include <dsd-neo/runtime/trunk_tuning_hooks.h>
 #include <dsd-neo/runtime/udp_audio_hooks.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <math.h>
 #include <sndfile.h>
@@ -134,37 +136,109 @@ read_le_u32(const unsigned char* in) {
     return (uint32_t)in[0] | ((uint32_t)in[1] << 8) | ((uint32_t)in[2] << 16) | ((uint32_t)in[3] << 24);
 }
 
+#ifdef DSD_NEO_TEST_HOOKS
+/* The seek the probe's rewind makes, fseek() unless a test set a double. */
+static int (*s_replay_probe_seek)(FILE* file, long offset, int whence) = NULL;
+
+void
+dsd_symbol_test_set_replay_probe_seek(int (*seek)(FILE* file, long offset, int whence)) {
+    s_replay_probe_seek = seek;
+}
+#endif
+
 static int
-probe_symbol_replay_format(dsd_opts* opts, dsd_state* state) {
-    if (opts == NULL || state == NULL || opts->symbolfile == NULL) {
-        return -1;
+symbol_replay_probe_seek(FILE* file, long offset) {
+#ifdef DSD_NEO_TEST_HOOKS
+    if (s_replay_probe_seek != NULL) {
+        return s_replay_probe_seek(file, offset, SEEK_SET);
     }
+#endif
+    return fseek(file, offset, SEEK_SET);
+}
+
+/* The header read: the bytes read, and in *read_error the stream's error (an errno value), 0 when it has none. */
+static size_t
+symbol_replay_probe_read(FILE* file, unsigned char* header, size_t size, int* read_error) {
+    errno = 0;
+    const size_t got = fread(header, 1, size, file);
+    *read_error = ferror(file) ? (errno != 0 ? errno : EIO) : 0;
+    return got;
+}
+
+/* Back to where a headerless capture's first dibit is: 0, or an errno value. */
+static int
+symbol_replay_probe_rewind(FILE* file, long pos) {
+    errno = 0;
+    if (symbol_replay_probe_seek(file, pos >= 0 ? pos : 0L) != 0) {
+        return errno != 0 ? errno : EIO;
+    }
+    return 0;
+}
+
+/*
+ * What the open symbol capture holds, read once per opened stream (dsd_state::symbol_replay_header_checked, which the
+ * opens clear): a soft capture is left at its first record, a headerless (legacy) one where it was. -1 for a
+ * recognized header the reader cannot use, and for a stream that failed, with its errno value in *io_error: a header
+ * read that failed, or a headerless capture that could not be put back at its first dibit, which would drop its first
+ * 16 dibits. A file shorter than a header that ends without an error is headerless.
+ */
+static int
+probe_symbol_replay_format(dsd_opts* opts, dsd_state* state, int* io_error) {
+    *io_error = 0;
     if (state->symbol_replay_header_checked) {
         return state->symbol_replay_format == DSD_SYMBOL_REPLAY_FORMAT_UNKNOWN ? -1 : 0;
     }
 
     state->symbol_replay_header_checked = 1;
-    state->symbol_replay_format = DSD_SYMBOL_REPLAY_FORMAT_LEGACY;
+    state->symbol_replay_format = DSD_SYMBOL_REPLAY_FORMAT_UNKNOWN;
     state->symbol_replay_has_soft = 0;
 
-    long pos = ftell(opts->symbolfile);
+    const long pos = ftell(opts->symbolfile);
     unsigned char header[DSD_SYMBOL_CAPTURE_SOFT_HEADER_SIZE];
-    size_t got = fread(header, 1, sizeof(header), opts->symbolfile);
+    int read_error = 0;
+    const size_t got = symbol_replay_probe_read(opts->symbolfile, header, sizeof(header), &read_error);
+    if (read_error != 0) {
+        *io_error = read_error;
+        return -1;
+    }
     if (got >= 8U && memcmp(header, DSD_SYMBOL_CAPTURE_SOFT_MAGIC, 8) == 0) {
         if (got == sizeof(header) && header[8] == 2 && header[9] == DSD_SYMBOL_CAPTURE_SOFT_RECORD_SIZE) {
             state->symbol_replay_format = DSD_SYMBOL_REPLAY_FORMAT_SOFT;
             return 0;
         }
-        state->symbol_replay_format = DSD_SYMBOL_REPLAY_FORMAT_UNKNOWN;
         return -1;
     }
 
-    if (pos >= 0) {
-        (void)fseek(opts->symbolfile, pos, SEEK_SET);
-    } else {
-        (void)fseek(opts->symbolfile, 0L, SEEK_SET);
+    const int rewind_error = symbol_replay_probe_rewind(opts->symbolfile, pos);
+    if (rewind_error != 0) {
+        *io_error = rewind_error;
+        return -1;
     }
+    state->symbol_replay_format = DSD_SYMBOL_REPLAY_FORMAT_LEGACY;
     return 0;
+}
+
+int
+dsd_symbol_replay_check_header(dsd_opts* opts, dsd_state* state) {
+    if (opts == NULL || state == NULL || opts->symbolfile == NULL) {
+        return -1;
+    }
+    int io_error = 0;
+    if (probe_symbol_replay_format(opts, state, &io_error) == 0) {
+        return 0;
+    }
+    /* Logged as errors: the terminal UI, which hides stderr while it runs, keeps them and shows them once it closes (a
+       capture an input switch installed is refused while it runs). */
+    if (io_error != 0) {
+        LOG_ERROR("Error reading symbol capture %s: %s\n", opts->audio_in_dev, strerror(io_error));
+        dsd_input_failure_report_open(DSD_INPUT_FAILURE_FILE, io_error);
+    } else {
+        LOG_ERROR("Unsupported symbol capture header in %s\n", opts->audio_in_dev);
+        dsd_input_failure_report_open(DSD_INPUT_FAILURE_FILE, EINVAL);
+    }
+    (void)fclose(opts->symbolfile);
+    opts->symbolfile = NULL;
+    return -1;
 }
 
 /*
@@ -3629,10 +3703,9 @@ symbol_process_symbol_bin_input(dsd_opts* opts, dsd_state* state, float* symbol_
 
     int replay_retry_count = 0;
     for (;;) {
-        if (probe_symbol_replay_format(opts, state) != 0) {
-            DSD_DIAG_FPRINTF(stderr, "Unsupported symbol capture header in %s\n", opts->audio_in_dev);
-            fclose(opts->symbolfile);
-            opts->symbolfile = NULL;
+        /* The engine's setup checked the capture it opened (dsd_engine_setup_open_audio_paths()); this checks one a
+           debug pass reopened or an input switch installed, once. */
+        if (dsd_symbol_replay_check_header(opts, state) != 0) {
             dsd_request_shutdown(opts, state);
             *symbol_out = 0.0f;
             return 1;
