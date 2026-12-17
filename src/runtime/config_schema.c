@@ -15,6 +15,8 @@
 #include <dsd-neo/runtime/analog_channel.h>
 #include <dsd-neo/runtime/config_schema.h>
 #include <dsd-neo/runtime/input_spec.h>
+#include <limits.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include "dsd-neo/core/safe_api.h"
@@ -378,6 +380,59 @@ dsdcfg_diags_init(dsdcfg_diagnostics_t* diags) {
     diags->capacity = 0;
     diags->error_count = 0;
     diags->warning_count = 0;
+    diags->dropped = 0;
+}
+
+#ifdef DSD_NEO_TEST_HOOKS
+static int g_diag_growth_skip;
+static int g_diag_growth_fail;
+
+void
+dsdcfg_test_fail_diag_growth(int skip, int count) {
+    g_diag_growth_skip = skip;
+    g_diag_growth_fail = count;
+}
+
+/* Whether this growth fails (test hook). */
+static int
+diag_growth_fails(void) {
+    if (g_diag_growth_skip > 0) {
+        g_diag_growth_skip--;
+        return 0;
+    }
+    if (g_diag_growth_fail > 0) {
+        g_diag_growth_fail--;
+        return 1;
+    }
+    return 0;
+}
+#else
+static int
+diag_growth_fails(void) {
+    return 0;
+}
+#endif
+
+/* Room for one more diagnostic in @p diags: 1, or 0 when the array cannot grow (its size checked, issue #1043). */
+static int
+diags_make_room(dsdcfg_diagnostics_t* diags) {
+    if (diags->count < diags->capacity) {
+        return 1;
+    }
+    if (diags->capacity > INT_MAX / 2 || diag_growth_fails()) {
+        return 0;
+    }
+    const int new_cap = diags->capacity == 0 ? 8 : diags->capacity * 2;
+    if ((size_t)new_cap > SIZE_MAX / sizeof(*diags->items)) {
+        return 0;
+    }
+    dsdcfg_diagnostic_t* new_items = (dsdcfg_diagnostic_t*)realloc(diags->items, (size_t)new_cap * sizeof(*new_items));
+    if (!new_items) {
+        return 0;
+    }
+    diags->items = new_items;
+    diags->capacity = new_cap;
+    return 1;
 }
 
 void
@@ -387,16 +442,15 @@ dsdcfg_diags_add(dsdcfg_diagnostics_t* diags, dsdcfg_diag_level_t level, int lin
         return;
     }
 
-    /* Grow array if needed */
-    if (diags->count >= diags->capacity) {
-        int new_cap = diags->capacity == 0 ? 8 : diags->capacity * 2;
-        dsdcfg_diagnostic_t* new_items =
-            (dsdcfg_diagnostic_t*)realloc(diags->items, (size_t)new_cap * sizeof(*new_items));
-        if (!new_items) {
-            return; /* allocation failed, drop diagnostic */
-        }
-        diags->items = new_items;
-        diags->capacity = new_cap;
+    /* Counted whether or not it is kept: a dropped error still fails the check it belongs to (issue #1043). */
+    if (level == DSDCFG_DIAG_ERROR) {
+        diags->error_count++;
+    } else if (level == DSDCFG_DIAG_WARNING) {
+        diags->warning_count++;
+    }
+    if (!diags_make_room(diags)) {
+        diags->dropped++;
+        return;
     }
 
     dsdcfg_diagnostic_t* d = &diags->items[diags->count++];
@@ -421,12 +475,6 @@ dsdcfg_diags_add(dsdcfg_diagnostics_t* diags, dsdcfg_diag_level_t level, int lin
         DSD_SNPRINTF(d->message, sizeof(d->message), "%s", message);
         d->message[sizeof(d->message) - 1] = '\0';
     }
-
-    if (level == DSDCFG_DIAG_ERROR) {
-        diags->error_count++;
-    } else if (level == DSDCFG_DIAG_WARNING) {
-        diags->warning_count++;
-    }
 }
 
 void
@@ -440,6 +488,7 @@ dsdcfg_diags_free(dsdcfg_diagnostics_t* diags) {
     diags->capacity = 0;
     diags->error_count = 0;
     diags->warning_count = 0;
+    diags->dropped = 0;
 }
 
 void

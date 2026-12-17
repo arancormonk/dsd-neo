@@ -10383,11 +10383,13 @@ add_test(NAME RUNTIME_CLI_PARSE COMMAND dsd-neo_test_runtime_cli_parse)
 # Issue #931: option values the parser refuses (--rdio-api-url without its URL, -m/-x letters, -M) and the help text
 # for them.
 # Issue #1037: compiles config.cpp and c_numeric.cpp itself, with the test hooks, for their seams (a failed snapshot
-# allocation, a refresh held after it read the environment, a "C" locale that cannot be entered).
+# allocation, a refresh held after it read the environment, a "C" locale that cannot be entered); issue #1043:
+# config_schema.c too, for a diagnostics array that cannot grow.
 add_executable(
     dsd-neo_test_runtime_cli_values
     runtime/test_runtime_cli_values.c
     ${PROJECT_SOURCE_DIR}/src/runtime/config.cpp
+    ${PROJECT_SOURCE_DIR}/src/runtime/config_schema.c
     ${PROJECT_SOURCE_DIR}/src/runtime/path_policy.c
     ${PROJECT_SOURCE_DIR}/src/platform/c_numeric.cpp
 )

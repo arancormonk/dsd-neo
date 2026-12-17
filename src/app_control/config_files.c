@@ -107,11 +107,14 @@ dsd_app_config_load_profile_submit(const char* path, const char* profile) {
 
 int
 dsd_app_config_list_profiles(const char* path, const char** names, char* names_buf, size_t names_buf_size,
-                             int max_names) {
+                             int max_names, int* out_omitted) {
+    if (out_omitted != NULL) {
+        *out_omitted = 0;
+    }
     if (!path || !*path) {
         return -1;
     }
-    const int count = dsd_user_config_list_profiles(path, names, names_buf, names_buf_size, max_names);
+    const int count = dsd_user_config_list_profiles(path, names, names_buf, names_buf_size, max_names, out_omitted);
     if (count < 0) {
         /* The file a profile load reads did not read: a load that went no further (issue #1024). */
         (void)dsd_config_load_guard_begin();

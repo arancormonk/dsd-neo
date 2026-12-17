@@ -2036,8 +2036,8 @@ act_config_load_profile(void* v) {
 
     const char* names[32];
     char names_buf[1024];
-    int count =
-        dsd_user_config_list_profiles(path, names, names_buf, sizeof names_buf, (int)(sizeof names / sizeof names[0]));
+    int count = dsd_user_config_list_profiles(path, names, names_buf, sizeof names_buf,
+                                              (int)(sizeof names / sizeof names[0]), NULL);
     if (count <= 0) {
         return;
     }

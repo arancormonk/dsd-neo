@@ -113,6 +113,7 @@ static const dsd_opts* g_save_opts;
 static const dsd_state* g_save_state;
 static int g_save_adopt;
 static int g_list_profiles_rc;
+static int g_list_profiles_omitted; /* what the stub says it left out (issue #1043) */
 static char g_list_profiles_path[1024];
 static char g_env_name[128];
 static char g_env_value[128];
@@ -145,6 +146,7 @@ reset_capture(void) {
     g_save_state = NULL;
     g_save_adopt = -1;
     g_list_profiles_rc = 0;
+    g_list_profiles_omitted = 0;
     DSD_MEMSET(g_list_profiles_path, 0, sizeof g_list_profiles_path);
     DSD_MEMSET(g_env_name, 0, sizeof g_env_name);
     DSD_MEMSET(g_env_value, 0, sizeof g_env_value);
@@ -624,8 +626,11 @@ dsd_app_config_save(const char* path, const dsd_opts* opts, const dsd_state* sta
 
 int
 dsd_app_config_list_profiles(const char* path, const char** names, char* names_buf, size_t names_buf_size,
-                             int max_names) {
+                             int max_names, int* out_omitted) {
     DSD_SNPRINTF(g_list_profiles_path, sizeof g_list_profiles_path, "%s", path ? path : "");
+    if (out_omitted != NULL) {
+        *out_omitted = g_list_profiles_rc > 0 ? g_list_profiles_omitted : 0;
+    }
     if (g_list_profiles_rc <= 0) {
         return g_list_profiles_rc;
     }
@@ -1344,7 +1349,31 @@ test_config_profile_and_env_actions(void) {
     rc |= expect_str("profile label zero", g_chooser.labels[0], "base");
     /* Issue #672 (B8): the chooser owns the context and its labels, and frees them through the profile dispose. */
     rc |= expect_int("profile chooser owns its context", g_chooser.dispose == config_profile_ctx_dispose, 1);
+    rc |= expect_str("a whole list says nothing more", g_status, "");
     g_chooser.dispose(g_chooser.user);
+
+    /* Issue #1043: a list the chooser could not hold whole says how many it left out and how to load one, in the
+       chooser's one status row (55 columns at its narrowest, no prefix), up to a six-digit count. */
+    static const struct {
+        int omitted;
+        const char* says;
+    } more[] = {{1, "1 more not shown. Use --config PATH --profile NAME"},
+                {8, "8 more not shown. Use --config PATH --profile NAME"},
+                {999999, "999999 more not shown. Use --config PATH --profile NAME"}};
+
+    for (size_t i = 0; i < sizeof more / sizeof more[0]; i++) {
+        reset_capture();
+        g_list_profiles_rc = 2;
+        g_list_profiles_omitted = more[i].omitted;
+        act_config_load_profile(&ctx);
+        rc |= expect_int("a cut list still opens the chooser", g_chooser.n, 2);
+        rc |= expect_str("a cut list says so", g_status, more[i].says);
+        UiTextSlice row[1];
+        size_t consumed = 0;
+        (void)ui_text_wrap(g_status, 55, 1, row, &consumed);
+        rc |= expect_int("the note fits the chooser's status row", consumed == strlen(g_status), 1);
+        g_chooser.dispose(g_chooser.user);
+    }
 
     /* Issue #672 (B10): the re-parse is handed to the decoder (env_reparse_runtime_cfg() submits it; UI_MENU_ENV pins
        that). That the menu writes no options is a compile-time fact: the re-parse takes none and the context is

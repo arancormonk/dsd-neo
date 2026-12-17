@@ -168,15 +168,15 @@ test_profiles_are_listed(const char* path) {
     int rc = 0;
     const char* names[8];
     char names_buf[256];
-    const int n = dsd_app_config_list_profiles(path, names, names_buf, sizeof names_buf, 8);
+    const int n = dsd_app_config_list_profiles(path, names, names_buf, sizeof names_buf, 8, NULL);
     rc |= expect_int("list: one profile", n, 1);
     if (n == 1) {
         rc |= expect_str("list: its name", names[0], "fire");
     }
     char missing[DSD_TEST_PATH_MAX];
     DSD_SNPRINTF(missing, sizeof missing, "%s.missing", path);
-    rc |= expect_int("list: missing file", dsd_app_config_list_profiles(missing, names, names_buf, sizeof names_buf, 8),
-                     -1);
+    rc |= expect_int("list: missing file",
+                     dsd_app_config_list_profiles(missing, names, names_buf, sizeof names_buf, 8, NULL), -1);
     return rc;
 }
 
