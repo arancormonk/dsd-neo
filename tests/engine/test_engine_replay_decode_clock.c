@@ -393,7 +393,9 @@ test_staged_record_keeps_its_capture_stamp(const char* dir) {
     hook_view view = {0};
     view.keep_running = 1;
     view.sm_log = sm_log;
-    outputs_view opened = {0};
+    /* Static: the outputs observer keeps the context in the engine's file scope until it is cleared below. */
+    static outputs_view opened;
+    DSD_MEMSET(&opened, 0, sizeof opened);
     dsd_engine_test_set_outputs_observer(outputs_opened, &opened);
     dsd_opts* opts = NULL;
     dsd_state* state = NULL;
