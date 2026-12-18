@@ -6737,7 +6737,8 @@ static int
 test_playback_readiness_static_wav_takes_audio(void) {
     pb_files f;
     int rc = expect_int("readiness static WAV: files written", pb_files_open(&f), 0);
-    char wav[DSD_TEST_PATH_MAX * 2];
+    /* Static: g_ready keeps the path at file scope. */
+    static char wav[DSD_TEST_PATH_MAX * 2];
     sdrtrunk_run run;
     if (rc != 0 || dsd_test_path_join(wav, sizeof wav, f.dir, "static.wav") != 0 || sdrtrunk_run_open(&run) != 0) {
         remove_dir_tree(f.dir);
