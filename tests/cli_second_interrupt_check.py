@@ -9,7 +9,7 @@ Once its MBE folder exists, the opening has begun; then:
 - a first SIGINT asks the run to stop, which it cannot see while the open waits: the process is still there 2 s later;
 - a second SIGINT ends the process at once, by that signal, within 10 s.
 
-POSIX only (os.mkfifo).
+Linux only: there the write-only open of a FIFO waits for a reader; macOS refuses it at once.
 """
 import argparse
 import os

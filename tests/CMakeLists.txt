@@ -11321,8 +11321,10 @@ if(DSD_ENABLE_TERMINAL_UI AND NOT WIN32)
     endif()
 endif()
 
-# Issue #1023: a second SIGINT ends the process while a run's output open waits (a -c FIFO with no reader). POSIX only.
-if(NOT WIN32)
+# Issue #1023: a second SIGINT ends the process while a run's output open waits (a -c FIFO with no reader). Linux only:
+# that open waits for a reader there, while macOS refuses it at once, so no open is left to interrupt. The handler's
+# logic itself is ENGINE_SIGNAL_STOP's, on every platform.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     find_package(Python3 QUIET COMPONENTS Interpreter)
     if(Python3_Interpreter_FOUND)
         add_test(

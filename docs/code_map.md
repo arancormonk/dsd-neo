@@ -109,7 +109,7 @@ Generated (do not edit/commit):
     once begun it is one step a stop does not interrupt: every output opens and every staged record is written
     (`dsd_staged_text_activate()` reads no flag), and the stop ends the run right after (the live loop and the M17
     modes read the flag before their first frame; playback's readiness answers STOPPED, so no file plays). An open can
-    wait (a FIFO's open waits for its reader); a second SIGINT, SIGTERM or SIGHUP while a stop is pending ends the
+    wait (on Linux a FIFO's write-only open waits for its reader; macOS refuses it at once); a second SIGINT, SIGTERM or SIGHUP while a stop is pending ends the
     process at once (`dsd_engine_signal_handler()`: the default action restored and raised again; the first signal is
     taken by one lock-free atomic exchange, so of two together exactly one stops gracefully; the latch is cleared by
     `dsd_engine_run_with_lifecycle()` before the run's set-up and again when it ends, so one run's stop never counts
