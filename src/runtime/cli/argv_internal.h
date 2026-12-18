@@ -23,7 +23,9 @@ typedef struct {
     char option[48];   /**< canonical name ("-J", "--frame-log"); "" for an operand (an MBE file -r plays) */
     int owner_index;   /**< argv index of the option (of the operand itself for an operand) */
     int value_index;   /**< argv index of the element holding the value */
-    const char* value; /**< the value: the next element, the rest of a short cluster, or what follows `=` */
+    const char* value; /**< the value: the next element, the rest of a short cluster, or what follows `=`; NULL for
+                            an option whose value may be left out given without one (a bare `--config`), whose
+                            value_index is then its own index */
     int attached;      /**< 1 when the value is inside the option's own element (`-Jfile`, `--name=value`) */
     int operand;       /**< 1 for an operand */
 } dsd_cli_argv_occurrence;
@@ -66,6 +68,11 @@ void dsd_cli_format_bad_key(const dsd_cli_argv_check* chk, char* out, size_t out
 /** The message for a DSD_CLI_ARGV_BAD_REFERENCE refusal: "<opt> (argument N): must be " DSD_KEY_PROFILE_REF_PHRASE, the
  * position left out when @p chk->index is 0. Never the value (argv_values.c). */
 void dsd_cli_format_bad_reference(const dsd_cli_argv_check* chk, char* out, size_t out_size);
+
+/** The message for a DSD_CLI_ARGV_BAD_PROFILE_NAME, DSD_CLI_ARGV_PROFILE_NEEDS_CONFIG,
+ * DSD_CLI_ARGV_VALIDATE_OTHER_CONFIG or DSD_CLI_ARGV_CONFIG_ENV_TOO_LONG refusal, value-free, the position left out when @p chk->index is 0
+ * (argv_values.c). */
+void dsd_cli_format_profile_refusal(const dsd_cli_argv_check* chk, char* out, size_t out_size);
 
 /** -2, the TYT Basic Privacy key (tyt_bp_install.c): @p text is parsed first, so a value -2 does not take changes
  * nothing and prints nothing (the caller refuses it). Then, in this order, the talkgroup autoload hands its key back

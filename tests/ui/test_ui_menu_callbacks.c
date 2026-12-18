@@ -728,6 +728,15 @@ test_config_callbacks_apply_and_report_failures(void) {
     rc |= expect_str("profile load failure", g_status,
                      "Failed to load profile (exit autosave held, see log): field from /tmp/profiles.toml");
 
+    /* Issue #1043: a section name holding an escape is looked up as it is and shown with it as '?'. */
+    reset_capture();
+    pctx = make_profile_ctx("/tmp/profiles.toml", "fi\x1b[2Jeld");
+    g_profile_load_rc = -1;
+    answer_owned_chooser(chooser_done_config_profile, pctx, config_profile_ctx_dispose, 0);
+    rc |= expect_str("profile failure: the name looked up as it is", g_cfg_svc.profile, "fi\x1b[2Jeld");
+    rc |= expect_str("profile failure: the name shown without its escape", g_status,
+                     "Failed to load profile (exit autosave held, see log): fi?[2Jeld from /tmp/profiles.toml");
+
     /* Issue #1024: a listed name far too long to load comes after the outcome, which shows first. */
     reset_capture();
     static char long_name[400];

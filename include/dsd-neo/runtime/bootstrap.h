@@ -46,8 +46,10 @@ int dsd_runtime_bootstrap(int argc, char** argv, dsd_opts* opts, dsd_state* stat
 
 /**
  * @brief The start's argv checked as dsd_runtime_bootstrap() checks it first (issue #1037): a lone `.ini` argument is
- * the config's path, and the rest must pass dsd_cli_check_argv() and then dsd_cli_check_values(). Pure: no config is
- * read, nothing is printed.
+ * the config's path, and the rest must pass dsd_cli_check_argv(), dsd_cli_check_values() and then
+ * dsd_cli_check_start_profile_source() (issue #1043: a --profile needs a config, and a --validate-config with it checks
+ * that config). No config is read and nothing is printed; DSD_NEO_CONFIG is read as the session it would start sees
+ * it, below the session layer, and the running session's environment is left as it is.
  *
  * A host that must decide before it opens a receiver (the Android service) calls it with the argv it will hand the
  * bootstrap.

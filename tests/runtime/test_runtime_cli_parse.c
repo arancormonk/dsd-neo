@@ -60,6 +60,9 @@
 #include "dsd-neo/platform/platform.h"
 #include "test_env.h"
 #include "test_support.h"
+#if !DSD_PLATFORM_WIN_NATIVE
+#include <unistd.h> /* symlink() */
+#endif
 
 #if defined(__GNUC__) && !defined(__cplusplus)
 #pragma GCC diagnostic push
@@ -14408,6 +14411,11 @@ test_iq_stream_refuses_tuning_options(void) {
 
 #endif
 
+/* Nonzero: the next bootstrap_with_ini() names its temporary config in DSD_NEO_CONFIG (issue #1043), unset after. */
+static int g_boot_config_env_ini;
+/* Non-NULL: the config bootstrap_with_ini_out() writes for its "{ini}" (issue #1043); NULL an empty one. */
+static const char* g_boot_ini_override;
+
 /* Bootstrap "dsd-neo" with the @p nargs arguments @p args, a "{ini}" among them standing for a temporary config file
    holding @p ini; returns what the bootstrap returns, and the stderr it printed in @p err. */
 static int
@@ -14419,13 +14427,16 @@ bootstrap_with_ini(const char* ini, const char* const* args, int nargs, int* exi
     if (test_create_temp_ini_with_contents(ini, cfg_path, sizeof cfg_path) != 0) {
         return -100;
     }
-    char storage[8][1024];
-    char* argv[9] = {NULL};
+    if (g_boot_config_env_ini) {
+        (void)dsd_test_setenv("DSD_NEO_CONFIG", cfg_path, 1);
+    }
+    char storage[12][1024];
+    char* argv[13] = {NULL};
     int argc = 0;
     DSD_SNPRINTF(storage[argc], sizeof storage[argc], "%s", "dsd-neo");
     argv[argc] = storage[argc];
     argc++;
-    for (int i = 0; i < nargs && argc < 8; i++) {
+    for (int i = 0; i < nargs && argc < 12; i++) {
         DSD_SNPRINTF(storage[argc], sizeof storage[argc], "%s", strcmp(args[i], "{ini}") == 0 ? cfg_path : args[i]);
         argv[argc] = storage[argc];
         argc++;
@@ -14442,6 +14453,9 @@ bootstrap_with_ini(const char* ini, const char* const* args, int nargs, int* exi
         (void)remove(cap.path);
     }
     (void)remove(cfg_path);
+    if (g_boot_config_env_ini) {
+        (void)dsd_test_unsetenv("DSD_NEO_CONFIG");
+    }
     return boot;
 }
 
@@ -14479,7 +14493,8 @@ bootstrap_with_ini_out(const char* const* args, int nargs, int* exit_rc, const c
         return -104;
     }
     dsd_close(fd);
-    int boot = bootstrap_with_ini("", args, nargs, exit_rc, err, err_size, opts, state);
+    int boot = bootstrap_with_ini(g_boot_ini_override != NULL ? g_boot_ini_override : "", args, nargs, exit_rc, err,
+                                  err_size, opts, state);
     (void)fflush(stdout);
     (void)dsd_dup2(saved, DSD_STDOUT_FILENO);
     dsd_close(saved);
@@ -15245,6 +15260,389 @@ test_bootstrap_steps_over_option_values(void) {
             rc = 1;
         }
     }
+    return rc;
+}
+
+/* One bootstrap of @p ini and @p args for the profile tests (issue #1043): its result, exit code, stderr, stdout, and
+   the autosave it left. */
+typedef struct {
+    int boot;
+    int exit_rc;
+    int autosave;
+    char err[8192];
+    char out[4096];
+} profile_boot_run;
+
+static int
+profile_boot(const char* ini, const char* const* args, int nargs, int env_ini, profile_boot_run* run) {
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(dsd_opts));
+    dsd_state* state = (dsd_state*)calloc(1, sizeof(dsd_state));
+    if (!opts || !state) {
+        free(opts);
+        free(state);
+        return 1;
+    }
+    initOpts(opts);
+    initState(state);
+    run->exit_rc = -1;
+    run->err[0] = '\0';
+    run->out[0] = '\0';
+    g_boot_config_env_ini = env_ini;
+    const char* printed = "";
+    if (strcmp(ini, "") == 0) {
+        run->boot =
+            bootstrap_with_ini_out(args, nargs, &run->exit_rc, &printed, run->err, sizeof run->err, opts, state);
+    } else {
+        /* stdout is not read for these */
+        run->boot = bootstrap_with_ini(ini, args, nargs, &run->exit_rc, run->err, sizeof run->err, opts, state);
+    }
+    g_boot_config_env_ini = 0;
+    DSD_SNPRINTF(run->out, sizeof run->out, "%s", printed);
+    run->autosave = state->config_autosave_enabled;
+    close_parse_outputs(opts);
+    freeState(state);
+    free(opts);
+    free(state);
+    if (run->boot < 0) { /* the harness could not run the bootstrap (a temporary file, stdout) */
+        DSD_FPRINTF(stderr, "profile_boot: the bootstrap did not run (%d)\n", run->boot);
+        return 1;
+    }
+    return 0;
+}
+
+/* Issue #1043: --profile reads its profile from a config the command line or DSD_NEO_CONFIG loads; with none, the start
+   stops before anything runs (-h, a one-shot, a notice, a decode), exit 1, value-free. */
+static int
+test_bootstrap_profile_needs_a_config(void) {
+    static const char k_needs[] =
+        "--profile (argument 1): needs a config file to read the profile from; add --config [PATH] or set "
+        "DSD_NEO_CONFIG";
+
+    static const struct {
+        const char* args[6];
+        int nargs;
+    } refused[] = {
+        {{"--profile", "p", "-h"}, 3},
+        {{"--profile", "p", "--print-config"}, 3},
+        {{"--profile", "p", "--no-config", "-h"}, 4},
+        {{"--profile", "p", "--dump-config-template"}, 3},
+        {{"--profile", "p", "--list-profiles"}, 3},
+        {{"--profile", "p", "--validate-config", "{ini}"}, 4},
+        {{"--profile", "p", "--validate-config", "{ini}", "--strict-config"}, 5},
+        {{"--profile", "p", "-i", "-", "-o", "null"}, 6},
+    };
+
+    int rc = 0;
+    for (size_t i = 0; i < sizeof refused / sizeof refused[0]; i++) {
+        profile_boot_run run;
+        if (profile_boot("", refused[i].args, refused[i].nargs, 0, &run) != 0) {
+            return 1;
+        }
+        if (run.boot != DSD_BOOTSTRAP_ERROR || run.exit_rc != 1 || strstr(run.err, k_needs) == NULL
+            || strstr(run.err, "Usage") != NULL || strstr(run.err, "NOTICE") != NULL || run.out[0] != '\0') {
+            DSD_FPRINTF(stderr, "no-config case %zu: boot %d exit %d\n%s\n%s\n", i, run.boot, run.exit_rc, run.err,
+                        run.out);
+            rc = 1;
+        }
+    }
+    /* DSD_NEO_CONFIG loads the profile, and only one it holds */
+    static const char k_ini[] = "[mode]\ndecode = \"dmr\"\n\n[profile.night]\nmode.decode = \"p25p1\"\n";
+    const char* const night[] = {"--profile", "night", "-h"};
+    const char* const missing[] = {"--profile", "p", "-h"};
+    profile_boot_run run;
+    if (profile_boot(k_ini, night, 3, 1, &run) != 0) {
+        return 1;
+    }
+    if (strstr(run.err, "(profile: 'night')") == NULL || strstr(run.err, "needs a config") != NULL) {
+        DSD_FPRINTF(stderr, "DSD_NEO_CONFIG with its profile: boot %d\n%s\n", run.boot, run.err);
+        rc = 1;
+    }
+    if (profile_boot(k_ini, missing, 3, 1, &run) != 0) {
+        return 1;
+    }
+    if (run.boot != DSD_BOOTSTRAP_ERROR || strstr(run.err, "Profile 'p' not found in config file") == NULL) {
+        DSD_FPRINTF(stderr, "DSD_NEO_CONFIG without the profile: boot %d\n%s\n", run.boot, run.err);
+        rc = 1;
+    }
+    return rc;
+}
+
+/* Issue #1043: with --profile, --validate-config checks the file the profile loads from, its path written as the
+   config's is or left out; any other is refused before the load. */
+static int
+test_bootstrap_profile_validates_its_own_config(void) {
+    static const char k_ini[] = "[mode]\ndecode = \"dmr\"\n\n[profile.night]\nmode.decode = \"p25p1\"\n";
+    static const char k_other[] =
+        "--validate-config (argument 5): with --profile it checks the config the profile loads from; leave out its "
+        "path, or write it exactly as the config path is written";
+
+    static const struct {
+        const char* args[6];
+        int nargs;
+        int want_exit;
+        const char* want;
+    } cases[] = {
+        {{"--config", "{ini}", "--profile", "night", "--validate-config", "other.ini"}, 6, 1, k_other},
+        {{"--config", "{ini}", "--profile", "night", "--validate-config", "missing.ini"}, 6, 1, k_other},
+        {{"--config", "{ini}", "--profile", "night", "--validate-config", "{ini}"}, 6, 0, ": OK"},
+        {{"--config", "{ini}", "--profile", "night", "--validate-config"}, 5, 0, ": OK"},
+        {{"--config", "{ini}", "--profile", "p", "--validate-config"}, 5, 1, "Profile 'p' not found in config file"},
+    };
+
+    int rc = 0;
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        profile_boot_run run;
+        if (profile_boot(k_ini, cases[i].args, cases[i].nargs, 0, &run) != 0) {
+            return 1;
+        }
+        const int loaded = strstr(run.err, "Loaded user config") != NULL;
+        if (run.exit_rc != cases[i].want_exit || strstr(run.err, cases[i].want) == NULL
+            || (cases[i].want == k_other && loaded)) {
+            DSD_FPRINTF(stderr, "validate case %zu: boot %d exit %d\n%s\n", i, run.boot, run.exit_rc, run.err);
+            rc = 1;
+        }
+    }
+    return rc;
+}
+
+/* Issue #1043: a --profile whose config does not load says why, never "not found" for a file that was not read, and
+   never prints a name that may be a swallowed option; a refused device name stops a validation that asks for a
+   profile; a refused profile run leaves autosave off. */
+static int
+test_bootstrap_profile_load_failures_said(void) {
+    int rc = 0;
+
+    static const struct {
+        const char* ini;
+        const char* config;
+        const char* want;
+    } cases[] = {
+        {"", "/nonexistent-dir-1043/x.ini", "not loaded: config file /nonexistent-dir-1043/x.ini does not exist"},
+        {"version = 2\n[profile.p]\n", "{ini}", "has a version other than 1"},
+        {"version = two\n[profile.p]\n", "{ini}", "has a version other than 1"},
+        {"version = 2147483648\n[profile.p]\n", "{ini}", "has a version other than 1"},
+        {"[mode]\ndecode = \"dmr\"\n", "{ini}", "not found in config file"},
+    };
+
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        for (int secret = 0; secret < 2; secret++) {
+            const char* const args[] = {"--config", cases[i].config, "--profile", secret ? "--api-token=SENTINEL" : "p",
+                                        "-h"};
+            profile_boot_run run;
+            if (profile_boot(cases[i].ini[0] ? cases[i].ini : "[mode]\n", args, 5, 0, &run) != 0) {
+                return 1;
+            }
+            if (run.boot != DSD_BOOTSTRAP_ERROR || run.exit_rc != 1 || strstr(run.err, cases[i].want) == NULL
+                || strstr(run.err, "SENTINEL") != NULL || strstr(run.err, "Usage") != NULL || run.autosave != 0
+                || (i < 4 && strstr(run.err, "not found") != NULL)) {
+                DSD_FPRINTF(stderr, "load failure case %zu (secret %d): boot %d exit %d autosave %d\n%s\n", i, secret,
+                            run.boot, run.exit_rc, run.autosave, run.err);
+                rc = 1;
+            }
+        }
+    }
+    /* A folder (the working folder): could not be opened, said once, with the profile not loaded */
+    {
+        const char* const args[] = {"--config", ".", "--profile", "p", "-h"};
+        profile_boot_run run;
+        if (profile_boot("[mode]\n", args, 5, 0, &run) != 0) {
+            return 1;
+        }
+        static const char k_cause[] = "Config: . could not be opened (it is not a regular file)";
+        const char* said = strstr(run.err, k_cause);
+        if (run.boot != DSD_BOOTSTRAP_ERROR || said == NULL || strstr(said + 1, k_cause) != NULL
+            || strstr(run.err, "Profile 'p' not loaded: config file . could not be read (see above)") == NULL
+            || strstr(run.err, "not found") != NULL) {
+            DSD_FPRINTF(stderr, "a folder as the config: boot %d\n%s\n", run.boot, run.err);
+            rc = 1;
+        }
+    }
+#if !DSD_PLATFORM_WIN_NATIVE
+    /* A symbolic link to a config: the opener follows none, and says so */
+    {
+        char target[1024];
+        if (test_create_temp_ini_with_contents("[profile.p]\nmode.decode = \"dmr\"\n", target, sizeof target) != 0) {
+            return 1;
+        }
+        char link_path[1100];
+        DSD_SNPRINTF(link_path, sizeof link_path, "%s.link.ini", target);
+        if (symlink(target, link_path) == 0) {
+            const char* const args[] = {"--config", link_path, "--profile", "p", "-h"};
+            profile_boot_run run;
+            const int harness = profile_boot("[mode]\n", args, 5, 0, &run);
+            if (harness != 0 || run.boot != DSD_BOOTSTRAP_ERROR
+                || strstr(run.err, "it is a symbolic link, which is not followed") == NULL) {
+                DSD_FPRINTF(stderr, "a symbolic link as the config: boot %d\n%s\n", run.boot, run.err);
+                rc = 1;
+            }
+            (void)remove(link_path);
+        } else {
+            rc = 1;
+        }
+        (void)remove(target);
+    }
+#endif
+    /* A device name the loader refuses, in the profile asked for: a validation asking for the profile stops too */
+    {
+        char sink[DSD_AUDIO_DEVICE_NAME_MAX + 2];
+        DSD_MEMSET(sink, 'a', sizeof sink - 1U);
+        sink[sizeof sink - 1U] = '\0';
+        char ini[2048];
+        DSD_SNPRINTF(ini, sizeof ini, "[mode]\ndecode = \"dmr\"\n\n[profile.p]\noutput.pulse_sink = \"%s\"\n", sink);
+        const char* const with_profile[] = {"--config", "{ini}", "--profile", "p", "--validate-config", "-h"};
+        profile_boot_run run;
+        if (profile_boot(ini, with_profile, 6, 0, &run) != 0) {
+            return 1;
+        }
+        if (run.boot != DSD_BOOTSTRAP_ERROR || run.exit_rc != 1 || strstr(run.err, "Usage") != NULL) {
+            DSD_FPRINTF(stderr, "a refused device in the profile validated: boot %d exit %d\n%s\n", run.boot,
+                        run.exit_rc, run.err);
+            rc = 1;
+        }
+    }
+    /* --list-profiles shows a section name's control bytes as '?' */
+    {
+        const char* const args[] = {"--config", "{ini}", "--list-profiles"};
+        dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(dsd_opts));
+        dsd_state* state = (dsd_state*)calloc(1, sizeof(dsd_state));
+        if (!opts || !state) {
+            free(opts);
+            free(state);
+            return 1;
+        }
+        initOpts(opts);
+        initState(state);
+        int exit_rc = -1;
+        const char* out = NULL;
+        static char err[4096];
+        g_boot_ini_override = "[profile.a\x1b[2Jb]\nmode.decode = \"dmr\"\n";
+        (void)bootstrap_with_ini_out(args, 3, &exit_rc, &out, err, sizeof err, opts, state);
+        g_boot_ini_override = NULL;
+        if (exit_rc != 0 || strstr(out, "  a?[2Jb\n") == NULL || strchr(out, '\x1b') != NULL) {
+            DSD_FPRINTF(stderr, "--list-profiles of a name holding an escape: exit %d\n%s\n%s\n", exit_rc, out, err);
+            rc = 1;
+        }
+        close_parse_outputs(opts);
+        freeState(state);
+        free(opts);
+        free(state);
+    }
+    /* The IF keys refused after the load: a profile run's autosave is already off */
+    {
+        static const char k_if[] = "[input]\nsource = \"ifaudio\"\n\n[profile.p]\ninput.if_channel = \"left\"\n";
+        const char* const args[] = {"--config", "{ini}", "--profile", "p"};
+        profile_boot_run run;
+        if (profile_boot(k_if, args, 4, 0, &run) != 0) {
+            return 1;
+        }
+        if (run.boot != DSD_BOOTSTRAP_ERROR || run.autosave != 0) {
+            DSD_FPRINTF(stderr, "IF keys refused after a profile load: boot %d autosave %d\n%s\n", run.boot,
+                        run.autosave, run.err);
+            rc = 1;
+        }
+    }
+    return rc;
+}
+
+/* Write @p text to @p dir/@p name (its path in @p path). 0 on success. */
+static int
+write_dir_file(const char* dir, const char* name, const char* text, char* path, size_t path_size) {
+    if (dsd_test_path_join(path, path_size, dir, name) != 0) {
+        return -1;
+    }
+    FILE* fp = dsd_fopen_private(path, "wb");
+    if (fp == NULL) {
+        return -1;
+    }
+    const int ok = fputs(text, fp) >= 0;
+    return (fclose(fp) == 0 && ok) ? 0 : -1;
+}
+
+/* Issue #1043: --list-profiles and --validate-config read the files the config load read, though the command line set
+   a DSD_NEO_* variable their paths name since (--p25-p1-err-hold-pct sets DSD_NEO_P25P1_ERR_HOLD_PCT): the root's path
+   and an include's both. The thread's expansion is back to the session's after, an early return included. */
+static int
+test_bootstrap_one_shots_read_the_loaded_files(void) {
+    char dir[DSD_TEST_PATH_MAX];
+    if (!dsd_test_mkdtemp(dir, sizeof dir, "runtime_cli_parse_drift")) {
+        return 1;
+    }
+    (void)dsd_test_unsetenv("DSD_NEO_P25P1_ERR_HOLD_PCT");
+    char a[DSD_TEST_PATH_MAX];
+    char a67[DSD_TEST_PATH_MAX];
+    char root[DSD_TEST_PATH_MAX];
+    char base[DSD_TEST_PATH_MAX];
+    char base67[DSD_TEST_PATH_MAX];
+    int rc = 0;
+    rc |= write_dir_file(dir, "a.ini", "[profile.p1]\nmode.decode = \"dmr\"\n", a, sizeof a);
+    rc |= write_dir_file(dir, "a67.ini", "[profile.q67]\nmode.decode = \"dmr\"\n", a67, sizeof a67);
+    rc |= write_dir_file(dir, "root.ini",
+                         "include = \"base${DSD_NEO_P25P1_ERR_HOLD_PCT}.ini\"\n[profile.p]\nmode.decode = \"dmr\"\n",
+                         root, sizeof root);
+    rc |= write_dir_file(dir, "base.ini", "[mode]\ndmr_lrrp_ports = \"99999999\"\n", base, sizeof base);
+    rc |= write_dir_file(dir, "base67.ini", "[mode]\ndecode = \"dmr\"\n", base67, sizeof base67);
+    if (rc != 0) {
+        return 1;
+    }
+    char spelled[DSD_TEST_PATH_MAX];
+    char missing[DSD_TEST_PATH_MAX];
+    if (dsd_test_path_join(spelled, sizeof spelled, dir, "a${DSD_NEO_P25P1_ERR_HOLD_PCT}.ini") != 0
+        || dsd_test_path_join(missing, sizeof missing, dir, "missing.ini") != 0) {
+        return 1;
+    }
+
+    static const struct {
+        int which; /* 0 the list, 1 the validation, 2 a validation of a missing file */
+        int want_exit;
+    } cases[] = {{0, 0}, {1, 2}, {2, 1}};
+
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        const char* list_args[] = {"--config", spelled,          "--profile", "p1", "--p25-p1-err-hold-pct",
+                                   "67",       "--list-profiles"};
+        const char* validate_args[] = {
+            "--config", root, "--profile", "p", "--p25-p1-err-hold-pct", "67", "--validate-config", "--strict-config"};
+        const char* missing_args[] = {"--p25-p1-err-hold-pct", "67", "--validate-config", missing};
+        const char* const* args =
+            cases[i].which == 0 ? list_args : (cases[i].which == 1 ? validate_args : missing_args);
+        const int nargs = cases[i].which == 0 ? 7 : (cases[i].which == 1 ? 8 : 4);
+        dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(dsd_opts));
+        dsd_state* state = (dsd_state*)calloc(1, sizeof(dsd_state));
+        if (!opts || !state) {
+            free(opts);
+            free(state);
+            rc = 1;
+            break;
+        }
+        initOpts(opts);
+        initState(state);
+        int exit_rc = -1;
+        const char* out = NULL;
+        static char err[8192];
+        const int boot = bootstrap_with_ini_out(args, nargs, &exit_rc, &out, err, sizeof err, opts, state);
+        const int left_on = dsd_config_expand_set_session_free(0);
+        int ok = boot >= 0 && exit_rc == cases[i].want_exit && left_on == 0;
+        if (ok && cases[i].which == 0) {
+            char want[DSD_TEST_PATH_MAX + 32];
+            DSD_SNPRINTF(want, sizeof want, "Profiles in %s:", a);
+            ok = strstr(out, want) != NULL && strstr(out, "  p1\n") != NULL && strstr(out, "q67") == NULL;
+        } else if (ok && cases[i].which == 1) {
+            ok = strstr(err, "dmr_lrrp_ports") != NULL; /* base.ini's warning: the include the load read */
+        }
+        if (!ok) {
+            DSD_FPRINTF(stderr,
+                        "one-shot %zu after the command line set the variable: boot %d exit %d left on %d\n%s\n%s\n", i,
+                        boot, exit_rc, left_on, out != NULL ? out : "", err);
+            rc = 1;
+        }
+        close_parse_outputs(opts);
+        freeState(state);
+        free(opts);
+        free(state);
+        dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
+    }
+    (void)dsd_test_unsetenv("DSD_NEO_P25P1_ERR_HOLD_PCT");
+    static const char* const names[] = {"a.ini", "a67.ini", "root.ini", "base.ini", "base67.ini", NULL};
+    rc |= dsd_test_remove_temp_dir(dir, names) == 0 ? 0 : 1;
     return rc;
 }
 
@@ -17554,6 +17952,10 @@ main(void) {
     rc |= test_bootstrap_steps_over_option_values();
     rc |= test_key_profile_ref_through_the_parser();
     rc |= test_bootstrap_config_read_error_reported();
+    rc |= test_bootstrap_profile_needs_a_config();
+    rc |= test_bootstrap_profile_validates_its_own_config();
+    rc |= test_bootstrap_profile_load_failures_said();
+    rc |= test_bootstrap_one_shots_read_the_loaded_files();
     rc |= test_bootstrap_refused_device_name_stops_the_start();
     rc |= test_bootstrap_config_if_audio_refusals();
     rc |= test_print_config_checks_the_if_input();

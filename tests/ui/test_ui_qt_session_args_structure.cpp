@@ -122,6 +122,21 @@ test_refused_fields(void) {
         {"a key profile reference starting with '-' in the source's arguments", "--key-profile-ref=-x", "", "",
          SessionArgsField::SystemExtras,
          "--key-profile-ref (argument 1): must be 1 to 63 letters, digits, '_' or '-', not starting with '-'"},
+        /* issue #1043: a profile with no config to read it from, a name no section can have, and a validation of
+           another file than the profile's, each named by its place in the field; before, the first did nothing and
+           the others started the decoder */
+        {"a profile with no config in the app's arguments", "", "-F --profile night", "", SessionArgsField::AppExtras,
+         "--profile (argument 2): needs a config file to read the profile from; add --config [PATH] or set "
+         "DSD_NEO_CONFIG"},
+        {"a profile name no section can have in the source's arguments",
+         "--config /data/a.ini --profile abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcd", "", "",
+         SessionArgsField::SystemExtras,
+         "--profile (argument 3): no config section can have this name: at most 55 bytes, no ']' or line feed, no "
+         "white space at the end"},
+        {"a validation of another file than the profile's", "",
+         "--config /data/a.ini --profile night --validate-config /data/b.ini", "", SessionArgsField::AppExtras,
+         "--validate-config (argument 5): with --profile it checks the config the profile loads from; leave out its "
+         "path, or write it exactly as the config path is written"},
     };
 
     for (const auto& c : cases) {

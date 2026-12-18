@@ -15,6 +15,7 @@
 #include <dsd-neo/io/iq_capture.h>
 #include <dsd-neo/platform/audio.h>
 #include <dsd-neo/platform/c_numeric.h>
+#include <dsd-neo/platform/env.h>
 #include <dsd-neo/platform/posix_compat.h>
 #include <dsd-neo/runtime/cli.h>
 #include <dsd-neo/runtime/input_spec.h>
@@ -33,6 +34,8 @@
 #include "dsd-neo/io/iq_types.h"
 
 #define OPTS_FIELD_SIZE(field) sizeof(((dsd_opts*)0)->field)
+/* A config path a start keeps whole (the autosave's), its NUL included. */
+#define OPTS_CONFIG_PATH_SIZE  sizeof(((dsd_state*)0)->config_autosave_path)
 
 /* How an over-long value of an option is said: in the words the parser has always used for it. */
 enum {
@@ -293,6 +296,45 @@ dsd_cli_format_bad_reference(const dsd_cli_argv_check* chk, char* out, size_t ou
     }
 }
 
+/* What a profile refusal @p status says after its option. */
+static const char*
+profile_refusal_text(dsd_cli_argv_status status) {
+    if (status == DSD_CLI_ARGV_BAD_PROFILE_NAME) {
+        return "no config section can have this name: at most 55 bytes, no ']' or line feed, no white space at the "
+               "end";
+    }
+    if (status == DSD_CLI_ARGV_PROFILE_NEEDS_CONFIG) {
+        return "needs a config file to read the profile from; add --config [PATH] or set DSD_NEO_CONFIG";
+    }
+    return "with --profile it checks the config the profile loads from; leave out its path, or write it exactly as "
+           "the config path is written";
+}
+
+void
+dsd_cli_format_profile_refusal(const dsd_cli_argv_check* chk, char* out, size_t out_size) {
+    if (chk->status == DSD_CLI_ARGV_CONFIG_ENV_TOO_LONG) {
+        /* The bootstrap's own words for a config path too long to keep (DSD_NEO_CONFIG's, never quoted). */
+        DSD_SNPRINTF(out, out_size, "Config path is too long (at most %d bytes)", (int)OPTS_CONFIG_PATH_SIZE - 1);
+        return;
+    }
+    const char* what = profile_refusal_text(chk->status);
+    if (chk->index > 0) {
+        DSD_SNPRINTF(out, out_size, "%s (argument %d): %s", chk->option, chk->index, what);
+    } else {
+        DSD_SNPRINTF(out, out_size, "%s: %s", chk->option, what);
+    }
+}
+
+/* Whether a [profile.NAME] section can have the name @p name (issue #1043): the loader reads a header's name as the
+   text between '[' and the first ']', ASCII white space trimmed at both ends, at most 63 bytes with "profile." (55
+   for the name), and a line ends at a line feed. Leading white space, a tab, a CR, any other byte stays possible. */
+static int
+values_profile_name_holdable(const char* name) {
+    const size_t len = strlen(name);
+    return len <= 55U && (len == 0U || !dsd_ascii_isspace((unsigned char)name[len - 1U])) && strchr(name, ']') == NULL
+           && strchr(name, '\n') == NULL;
+}
+
 /* Refuse the occurrence @p occ with @p status: by its option's name, or by its position for an operand. -1. */
 static int
 values_refuse(const dsd_cli_argv_occurrence* occ, dsd_cli_argv_check* out, dsd_cli_argv_status status, int detail) {
@@ -438,6 +480,9 @@ values_check(const dsd_cli_argv_occurrence* occ, dsd_cli_argv_check* out) {
     if (strcmp(occ->option, "--key-profile-ref") == 0) {
         return dsd_key_profile_ref_valid(occ->value) ? 0 : values_refuse(occ, out, DSD_CLI_ARGV_BAD_REFERENCE, 0);
     }
+    if (strcmp(occ->option, "--profile") == 0) {
+        return values_profile_name_holdable(occ->value) ? 0 : values_refuse(occ, out, DSD_CLI_ARGV_BAD_PROFILE_NAME, 0);
+    }
     for (size_t k = 0; k < sizeof k_path_options / sizeof k_path_options[0]; k++) {
         if (strcmp(occ->option, k_path_options[k].option) == 0) {
             return values_check_path(occ, k_path_options[k].capacity, k_path_options[k].too_long, out);
@@ -553,4 +598,85 @@ dsd_cli_format_too_long(const dsd_cli_argv_check* chk, char* out, size_t out_siz
         case VALUE_LONG_IQ_REPLAY:
         default: DSD_SNPRINTF(out, out_size, "%s path is too long", opt); return;
     }
+}
+
+/* What dsd_cli_check_profile_source() reads off the walk: the last --profile, whether a --config is given, the last
+   --config value, and the last --validate-config value. */
+typedef struct {
+    int profile_index;
+    int config_given;
+    const char* config_value;
+    int validate_index;
+    const char* validate_value;
+} profile_source_walk;
+
+static int
+profile_source_visit(void* ctx, const dsd_cli_argv_occurrence* occ, dsd_cli_argv_check* out) {
+    (void)out;
+    profile_source_walk* pw = (profile_source_walk*)ctx;
+    if (occ->operand) {
+        return 0;
+    }
+    if (strcmp(occ->option, "--profile") == 0 && occ->value != NULL && occ->value[0] != '\0') {
+        pw->profile_index = occ->owner_index;
+    } else if (strcmp(occ->option, "--config") == 0) {
+        pw->config_given = 1;
+        if (occ->value != NULL) {
+            pw->config_value = occ->value; /* a later bare --config keeps it, as the bootstrap does */
+        }
+    } else if (strcmp(occ->option, "--validate-config") == 0 && occ->value != NULL) {
+        pw->validate_index = occ->owner_index;
+        pw->validate_value = occ->value;
+    }
+    return 0;
+}
+
+/* Set @p out to the refusal @p status of @p option at @p index. */
+static dsd_cli_argv_status
+profile_source_refuse(dsd_cli_argv_check* out, dsd_cli_argv_status status, const char* option, int index) {
+    out->status = status;
+    out->index = index;
+    out->detail = 0;
+    DSD_SNPRINTF(out->option, sizeof out->option, "%s", option);
+    return status;
+}
+
+dsd_cli_argv_status
+dsd_cli_check_profile_source(int argc, char** argv, const char* config_env, int config_env_too_long,
+                             dsd_cli_argv_check* out) {
+    dsd_cli_argv_check scratch;
+    dsd_cli_argv_check* const result = out != NULL ? out : &scratch;
+    profile_source_walk pw;
+    DSD_MEMSET(&pw, 0, sizeof pw);
+    if (dsd_cli_argv_walk(argc, argv, result, profile_source_visit, &pw) != DSD_CLI_ARGV_OK) {
+        return result->status;
+    }
+    const int env_set = config_env != NULL && config_env[0] != '\0';
+    if (env_set && config_env_too_long && pw.config_value == NULL) {
+        return profile_source_refuse(result, DSD_CLI_ARGV_CONFIG_ENV_TOO_LONG, "DSD_NEO_CONFIG", 0);
+    }
+    if (pw.profile_index == 0) {
+        return DSD_CLI_ARGV_OK;
+    }
+    if (!pw.config_given && !env_set) {
+        return profile_source_refuse(result, DSD_CLI_ARGV_PROFILE_NEEDS_CONFIG, "--profile", pw.profile_index);
+    }
+    if (pw.validate_value != NULL) {
+        /* The path the load reads, as written: --config's, else DSD_NEO_CONFIG's (the bootstrap's choice); NULL for
+           the default config. */
+        const char* load_path = pw.config_value != NULL ? pw.config_value : (env_set ? config_env : NULL);
+        if (load_path == NULL || strcmp(load_path, pw.validate_value) != 0) {
+            return profile_source_refuse(result, DSD_CLI_ARGV_VALIDATE_OTHER_CONFIG, "--validate-config",
+                                         pw.validate_index);
+        }
+    }
+    return DSD_CLI_ARGV_OK;
+}
+
+dsd_cli_argv_status
+dsd_cli_check_start_profile_source(int argc, char** argv, dsd_cli_argv_check* out) {
+    char config_env[DSD_ENV_PATH_MAX];
+    const size_t need = dsd_env_copy_below(DSD_ENV_LAYER_SESSION, "DSD_NEO_CONFIG", config_env, sizeof config_env);
+    /* Its length is the start's to judge (a decided limit: the apps never set it). */
+    return dsd_cli_check_profile_source(argc, argv, need > 1U ? config_env : NULL, 0, out);
 }

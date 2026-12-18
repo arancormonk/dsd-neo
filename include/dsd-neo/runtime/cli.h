@@ -158,6 +158,15 @@ typedef enum {
     /* Values, appended (issue #1037 part 2, B4): */
     DSD_CLI_ARGV_BAD_REFERENCE, /**< a --key-profile-ref value outside the reference grammar
                                      (<dsd-neo/runtime/key_profile_ref.h>), "" included */
+    /* Profiles, appended (issue #1043): */
+    DSD_CLI_ARGV_BAD_PROFILE_NAME,      /**< a --profile name no [profile.NAME] section can have: longer than 55 bytes,
+                                             ending in ASCII white space, or holding ']' or a line feed */
+    DSD_CLI_ARGV_PROFILE_NEEDS_CONFIG,  /**< --profile (the last, at index) on a command line that loads no config:
+                                             no --config and no DSD_NEO_CONFIG (dsd_cli_check_profile_source()) */
+    DSD_CLI_ARGV_VALIDATE_OTHER_CONFIG, /**< --validate-config PATH (at index) with --profile, PATH not written as the
+                                             config path the profile loads from is, or that config the default one */
+    DSD_CLI_ARGV_CONFIG_ENV_TOO_LONG,   /**< the config path the start loads is DSD_NEO_CONFIG's, and it is longer than
+                                             a start keeps (1023 bytes; index 0) */
 } dsd_cli_argv_status;
 
 /** @brief dsd_cli_check_argv()'s verdict: never a raw argument's text, only its index and a name from the tables. */
@@ -211,7 +220,9 @@ int dsd_cli_format_argv_refusal(const dsd_cli_argv_check* chk, char* out, size_t
  * them); and every occurrence of the DMR vendor keys -5, -!, -@, -9, -A, -2 and -S (DSD_CLI_ARGV_BAD_KEY: the grammar
  * of <dsd-neo/crypto/vendor_key_grammar.h>, which their loaders parse with, so an earlier valid key is never replaced
  * by a line that also holds a bad one); and every --key-profile-ref, either form (DSD_CLI_ARGV_BAD_REFERENCE: the
- * grammar of <dsd-neo/runtime/key_profile_ref.h>, "" refused). The walk goes on past a refused value, so whichever of the first refused value
+ * grammar of <dsd-neo/runtime/key_profile_ref.h>, "" refused); and every --profile (DSD_CLI_ARGV_BAD_PROFILE_NAME: a
+ * name no [profile.NAME] section can have, longer than 55 bytes, ending in ASCII white space, or holding ']' or a line
+ * feed; issue #1043). The walk goes on past a refused value, so whichever of the first refused value
  * and the first unpaired setting comes first in the line is reported; a structural refusal comes before both. Nothing
  * else: any other number, a choice, any other key or another long option's empty value is the parser's to refuse, so
  * DSD_CLI_ARGV_OK does not mean the parser will accept the line. A lone `.ini` argument (bootstrap's config shortcut) is checked as --config's value
@@ -221,6 +232,34 @@ int dsd_cli_format_argv_refusal(const dsd_cli_argv_check* chk, char* out, size_t
  * @return @p out->status (DSD_CLI_ARGV_OK when every value passes); @p out may be NULL.
  */
 dsd_cli_argv_status dsd_cli_check_values(int argc, char** argv, dsd_cli_argv_check* out);
+
+/**
+ * @brief Check where the --profile of a sound @p argv (dsd_cli_check_argv() and dsd_cli_check_values() first) reads
+ * its profile from, as the bootstrap will (issue #1043).
+ *
+ * Pure but for @p config_env, the value of DSD_NEO_CONFIG the start would read (NULL or "" for none; a pre-check reads
+ * it with dsd_env_copy_below(DSD_ENV_LAYER_SESSION, ...), as the session it would start sees it). Only a command line
+ * that selects a profile (a --profile value) is checked: with no --config (bare or with a path) and no @p config_env
+ * it is refused as DSD_CLI_ARGV_PROFILE_NEEDS_CONFIG, at the last --profile; and a --validate-config PATH is refused as
+ * DSD_CLI_ARGV_VALIDATE_OTHER_CONFIG unless PATH is byte for byte the path the config loads from as written (the last
+ * --config value, else @p config_env), so the validation reads the files the profile was loaded from; a profile loaded
+ * from the default config takes a bare --validate-config only. The options are read by their arity, so a --config that
+ * is another option's value (`--profile --config`) requests nothing. Before both, with or without a profile: when the
+ * start would load DSD_NEO_CONFIG's path (no --config value) and @p config_env_too_long says it is longer than a
+ * start keeps, DSD_CLI_ARGV_CONFIG_ENV_TOO_LONG (a cut path would name another file).
+ *
+ * @return @p out->status (DSD_CLI_ARGV_OK when it passes); @p out may be NULL.
+ */
+dsd_cli_argv_status dsd_cli_check_profile_source(int argc, char** argv, const char* config_env, int config_env_too_long,
+                                                 dsd_cli_argv_check* out);
+
+/**
+ * @brief dsd_cli_check_profile_source() with DSD_NEO_CONFIG as the session a start runs reads it: below the session
+ * layer, which the bootstrap clears first (dsd_env_copy_below()), so a frontend's start check and the bootstrap judge
+ * the same value, and the running session's own overrides are neither read nor touched (issue #1043). It does not
+ * judge the value's length (the start refuses one too long; the apps never set it): a decided limit.
+ */
+dsd_cli_argv_status dsd_cli_check_start_profile_source(int argc, char** argv, dsd_cli_argv_check* out);
 
 /**
  * @brief Nonzero when a value from the command line may be printed in a diagnostic: it holds only printable ASCII

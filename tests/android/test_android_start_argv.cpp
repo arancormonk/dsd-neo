@@ -13,6 +13,7 @@
 #include <vector>
 
 #include <dsd-neo/core/safe_api.h>
+#include <dsd-neo/platform/env.h>
 
 #include "start_argv.h"
 
@@ -74,6 +75,8 @@ run(const Case& c) {
 
 int
 main() {
+    /* A DSD_NEO_CONFIG the caller exported would give a --profile its config: hidden, as a host would (issue #1043). */
+    (void)dsd_env_set(DSD_ENV_LAYER_HOST, "DSD_NEO_CONFIG", nullptr);
     const uint16_t nul_inside[] = {'r', 't', 0, 'l'};
     const uint16_t e_acute_short[] = {'-', 0x00E9};
     const uint16_t lone_surrogate[] = {0xD800};
@@ -139,6 +142,23 @@ main() {
          "--key-profile-ref (argument 1): must be 1 to 63 letters, digits, '_' or '-', not starting with '-'",
          "a key profile reference starting with '-'"},
         {{units_of("--key-profile-ref"), units_of("site-A_1")}, {}, 0, "", "a valid key profile reference"},
+        /* A profile with no config to read it from (issue #1043), refused before USB; before, it did nothing. One the
+           extra options load a config for starts, and a name no section can have is refused by its position. */
+        {{units_of("-i"), units_of("rtl"), units_of("--profile"), units_of("night")},
+         {},
+         1,
+         "--profile (argument 3): needs a config file to read the profile from",
+         "a profile with no config"},
+        {{units_of("--config"), units_of("/data/a.ini"), units_of("--profile"), units_of("night")},
+         {},
+         0,
+         "",
+         "a profile with its config"},
+        {{units_of("--config"), units_of("/data/a.ini"), units_of("--profile"), units_of("night ")},
+         {},
+         1,
+         "--profile (argument 3): no config section can have this name",
+         "a profile name ending in a space"},
     };
     for (const Case& c : cases) {
         run(c);

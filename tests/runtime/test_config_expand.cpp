@@ -7,6 +7,7 @@
  * Unit tests for config path expansion (~, $VAR, ${VAR}).
  */
 
+#include <dsd-neo/platform/env.h>
 #include <dsd-neo/platform/platform.h>
 #include <dsd-neo/runtime/config.h>
 #include <locale.h>
@@ -299,6 +300,62 @@ test_var_name_is_ascii_in_any_locale(void) {
     return rc;
 }
 
+/* A start's one-shots expand with the environment its config load read (issue #1043): with the switch on, a session
+   override (a command-line option's DSD_NEO_* value) and a session hide are not seen, the host and process values
+   are; the switch is per thread and restores. */
+static int
+test_session_free_expansion(void) {
+    int rc = 0;
+    setenv("DSD_TEST_SF", "proc", 1);
+    if (dsd_env_set(DSD_ENV_LAYER_SESSION, "DSD_TEST_SF", "67") != 0) {
+        DSD_FPRINTF(stderr, "FAIL: session override not set\n");
+        return 1;
+    }
+    char buf[256];
+    if (dsd_config_expand_path("/c/a${DSD_TEST_SF}.ini", buf, sizeof buf) != 0 || strcmp(buf, "/c/a67.ini") != 0) {
+        DSD_FPRINTF(stderr, "FAIL: the session's own value expanded to '%s'\n", buf);
+        rc = 1;
+    }
+    const int was = dsd_config_expand_set_session_free(1);
+    if (was != 0 || dsd_config_expand_path("/c/a${DSD_TEST_SF}.ini", buf, sizeof buf) != 0
+        || strcmp(buf, "/c/aproc.ini") != 0) {
+        DSD_FPRINTF(stderr, "FAIL: session-free expansion gave '%s'\n", buf);
+        rc = 1;
+    }
+    /* Another thread keeps the session's view. */
+    std::string other;
+    std::thread t([&other]() {
+        char b[256];
+        if (dsd_config_expand_path("$DSD_TEST_SF", b, sizeof b) == 0) {
+            other = b;
+        }
+    });
+    t.join();
+    if (other != "67") {
+        DSD_FPRINTF(stderr, "FAIL: another thread read '%s'\n", other.c_str());
+        rc = 1;
+    }
+    /* A session hide does not hide the variable from a session-free expansion; a host hide does. */
+    (void)dsd_env_set(DSD_ENV_LAYER_SESSION, "DSD_TEST_SF", NULL);
+    if (dsd_config_expand_path("$DSD_TEST_SF", buf, sizeof buf) != 0 || strcmp(buf, "proc") != 0) {
+        DSD_FPRINTF(stderr, "FAIL: a session hide hid '%s'\n", buf);
+        rc = 1;
+    }
+    (void)dsd_env_set(DSD_ENV_LAYER_HOST, "DSD_TEST_SF", NULL);
+    if (dsd_config_expand_path("x$DSD_TEST_SF", buf, sizeof buf) != 0 || strcmp(buf, "x") != 0) {
+        DSD_FPRINTF(stderr, "FAIL: a host hide was not kept: '%s'\n", buf);
+        rc = 1;
+    }
+    if (dsd_config_expand_set_session_free(was) != 1) {
+        DSD_FPRINTF(stderr, "FAIL: the switch did not report its setting\n");
+        rc = 1;
+    }
+    dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
+    dsd_env_clear_layer(DSD_ENV_LAYER_HOST);
+    unsetenv("DSD_TEST_SF");
+    return rc;
+}
+
 int
 main(void) {
     int rc = 0;
@@ -312,6 +369,7 @@ main(void) {
     rc |= test_combined_expansion();
     rc |= test_buffer_overflow_protection();
     rc |= test_home_follows_environment_and_threads();
+    rc |= test_session_free_expansion();
 
     if (rc == 0) {
         printf("All config_expand tests passed\n");

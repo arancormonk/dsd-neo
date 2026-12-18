@@ -156,9 +156,10 @@ Advanced `-i rtl:serial=B` switches to B or asks for B's permission (see the
 USB broker, below). Before the prompt, the app also builds the start's decoder
 arguments and checks them as the decoder will: an option where a value belongs,
 an option the decoder does not know or a stray word in the Extra decoder
-arguments (the system's or Settings'), or decode options that would end the
-options, are refused on the failure card, which names the field and the
-decoder's reason, and no USB device is asked for or opened. A switch from a
+arguments (the system's or Settings'), decode options that would end the
+options, or a `--profile` with no `--config` to read it from, are refused on the
+failure card, which names the field and the decoder's reason, and no USB device
+is asked for or opened. A switch from a
 running session (the site chooser, Signal search, Listen with its settings, a
 GPS roam) is checked the same way before the session stops. For a
 scan, only quick checks run before the prompt; a target ID shared by two lists

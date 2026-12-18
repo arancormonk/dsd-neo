@@ -124,8 +124,6 @@ namespace {
 
 enum user_cfg_parse_mode_t : unsigned char { USER_CFG_PARSE_MODE_BASE = 0, USER_CFG_PARSE_MODE_PROFILE = 1 };
 
-constexpr int USER_CFG_INVALID_PERSISTED_VERSION = -2;
-
 } // namespace
 
 static void
@@ -214,6 +212,70 @@ parse_section_header_line(const char* line, char* out_section, size_t out_sectio
 }
 
 static thread_local int t_section_warnings = 1;
+
+/* The open errors a root config's failed open is said by, in fixed words (issue #1043). The opener refuses a directory
+   or another file that is not regular with EINVAL, so that one names the rule, not a guess at the cause; it follows no
+   symbolic link at the end of a path (O_NOFOLLOW), so one link alone is ELOOP too (EMLINK on FreeBSD and DragonFly). */
+static const struct {
+    int err;
+    const char* text;
+} k_open_error_reasons[] = {
+    {ENOENT, "it does not exist"},
+    {ENOTDIR, "a part of its path is not a folder"},
+#if defined(_WIN32)
+    /* the opener's catch-all there */
+    {EACCES, "access denied, or a name Windows cannot open"},
+    {EPERM, "access denied, or a name Windows cannot open"},
+#else
+    {EACCES, "permission denied"},          {EPERM, "permission denied"},
+#endif
+    {EINVAL, "it is not a regular file"},
+#ifdef ELOOP
+    {ELOOP, "it is a symbolic link, which is not followed, or its path loops; give the file's own path"},
+#endif
+#if defined(__FreeBSD__) || defined(__DragonFly__)
+    {EMLINK, "it is a symbolic link, which is not followed, or its path loops; give the file's own path"},
+#endif
+    {ENAMETOOLONG, "its path is too long"},
+    {EMFILE, "too many open files"},
+    {ENFILE, "too many open files"},
+    {EIO, "an I/O error"},
+};
+
+/* What a root open's saved @p err says (k_open_error_reasons), or NULL for another error. */
+static const char*
+open_error_reason(int err) {
+    const auto* const end = std::end(k_open_error_reasons);
+    const auto* const found =
+        std::find_if(std::begin(k_open_error_reasons), end, [err](const auto& reason) { return reason.err == err; });
+    return found != end ? found->text : NULL;
+}
+
+/* The root config @p path did not open (@p err saved at the failed open): said once, with the path asked for, unless
+   this thread's loads keep quiet (the validator's composition loads, which reopen a file it reported itself). */
+static int
+note_root_open_failed(const char* path, int err) {
+    if (t_section_warnings) {
+        const char* reason = open_error_reason(err);
+        if (reason != NULL) {
+            LOG_WARN("Config: %s could not be opened (%s); the config is not loaded\n", path, reason);
+        } else {
+            LOG_WARN("Config: %s could not be opened (error %d); the config is not loaded\n", path, err);
+        }
+    }
+    return DSD_USER_CONFIG_OPEN_FAILED;
+}
+
+/* The root config @p path has a `version` other than 1 (a number or not, never quoted): said once, as
+   note_root_open_failed() says. */
+static int
+note_root_version_refused(const char* path) {
+    if (t_section_warnings) {
+        LOG_WARN("Config: %s has a version other than 1, which this build does not read; the config is not loaded\n",
+                 path);
+    }
+    return DSD_USER_CONFIG_VERSION_UNSUPPORTED;
+}
 
 int
 user_config_set_section_warnings(int on) {
@@ -1711,7 +1773,7 @@ user_config_load_no_reset_stream(FILE* fp, dsdneoUserConfig* cfg) {
         if (current_section[0] == '\0') {
             // Top-level keys
             if (top_level_version_refused(key_lc, val)) {
-                return USER_CFG_INVALID_PERSISTED_VERSION;
+                return DSD_USER_CONFIG_VERSION_UNSUPPORTED;
             }
             continue;
         }
@@ -1755,20 +1817,26 @@ finish_public_load(int rc, dsdneoUserConfig* cfg) {
     return rc == USER_CFG_READ_ERROR_SAID ? DSD_USER_CONFIG_READ_ERROR : rc;
 }
 
+/* @p path's base sections into @p cfg. The root config (@p root) that does not open, or has a version this build does
+   not read, is said and given its own result (issue #1043); an include's is skipped by its caller, as before. */
 static int
-user_config_load_no_reset(const char* path, dsdneoUserConfig* cfg) {
+user_config_load_no_reset(const char* path, dsdneoUserConfig* cfg, int root) {
     if (!cfg || !path || !*path) {
         return -1;
     }
 
     char opened_path[2048];
+    errno = 0;
     FILE* fp = dsd_path_fopen_resolved_read_file(path, opened_path, sizeof opened_path);
     if (!fp) {
-        return -1;
+        return root ? note_root_open_failed(path, errno) : -1; /* a root gone since its first open too */
     }
 
     int rc = user_config_load_no_reset_stream(fp, cfg);
     fclose(fp);
+    if (root && rc == DSD_USER_CONFIG_VERSION_UNSUPPORTED) {
+        return note_root_version_refused(path);
+    }
     return note_read_error(rc, opened_path);
 }
 
@@ -1788,12 +1856,12 @@ dsd_user_config_load(const char* path, dsdneoUserConfig* cfg) {
        in any file fails the load, and nothing of it is used. */
     const char* stack[1] = {root_path};
     const int includes_rc = process_includes(root_path, cfg, 0, stack, 1);
-    if (includes_rc == DSD_USER_CONFIG_NOT_FOUND || user_cfg_load_failed_whole(includes_rc)) {
-        return finish_public_load(includes_rc, cfg);
+    if (includes_rc != 0) {
+        return finish_public_load(includes_rc, cfg); /* the root did not open or read: never opened again */
     }
 
     /* Now load the main config (which overrides included values) */
-    return finish_public_load(user_config_load_no_reset(root_path, cfg), cfg);
+    return finish_public_load(user_config_load_no_reset(root_path, cfg, 1), cfg);
 }
 
 // Profile support -------------------------------------------------------------
@@ -2109,6 +2177,29 @@ struct include_candidate {
 };
 } // namespace
 
+/* Apply the include @p inc_path atomically. A missing or invalid one is skipped without discarding values already
+   composed from earlier includes, and one whose open fails is skipped whole, never applied without what it includes
+   (issue #1043); a read error or a refusal in one fails the whole load (issue #931), returned. Nested includes keep
+   their precedence below the file that names them. */
+static int
+apply_one_include(const char* inc_path, dsdneoUserConfig* cfg, int depth, const char** include_stack,
+                  int include_stack_size) {
+    include_candidate held(*cfg);
+    dsdneoUserConfig& candidate = held.cfg;
+    const int nested_rc = process_nested_includes(inc_path, &candidate, depth, include_stack, include_stack_size);
+    if (nested_rc != 0) {
+        return user_cfg_load_failed_whole(nested_rc) ? nested_rc : 0;
+    }
+    const int child_rc = user_config_load_no_reset(inc_path, &candidate, 0);
+    if (user_cfg_load_failed_whole(child_rc)) {
+        return child_rc;
+    }
+    if (child_rc == 0) {
+        *cfg = candidate;
+    }
+    return 0;
+}
+
 static int
 process_includes_stream(FILE* fp, dsdneoUserConfig* cfg, int depth, const char** include_stack,
                         int include_stack_size) {
@@ -2151,22 +2242,9 @@ process_includes_stream(FILE* fp, dsdneoUserConfig* cfg, int depth, const char**
         if (depth >= DSD_USER_CONFIG_MAX_INCLUDE_DEPTH) {
             continue;
         }
-
-        /* Apply each optional include atomically. Missing or invalid includes are skipped without discarding values
-         * already composed from earlier includes; a read error in one fails the whole load (issue #931). Nested
-         * includes retain their normal precedence below the file that names them. */
-        include_candidate held(*cfg);
-        dsdneoUserConfig& candidate = held.cfg;
-        const int nested_rc = process_nested_includes(inc_path, &candidate, depth, include_stack, include_stack_size);
-        if (user_cfg_load_failed_whole(nested_rc)) {
-            return nested_rc;
-        }
-        const int child_rc = user_config_load_no_reset(inc_path, &candidate);
-        if (user_cfg_load_failed_whole(child_rc)) {
-            return child_rc;
-        }
-        if (child_rc == 0) {
-            *cfg = candidate;
+        const int include_rc = apply_one_include(inc_path, cfg, depth, include_stack, include_stack_size);
+        if (include_rc != 0) {
+            return include_rc;
         }
     }
 
@@ -2181,8 +2259,13 @@ process_includes(const char* path, dsdneoUserConfig* cfg, int depth, const char*
     FILE* fp = dsd_path_fopen_resolved_read_file(path, opened_path, sizeof opened_path);
     if (!fp) {
         /* The root file is opened here first, at the path as the public loader expanded it, once: one that is not
-           there is told apart (DSD_USER_CONFIG_NOT_FOUND). */
-        return (depth == 0 && (errno == ENOENT || errno == ENOTDIR)) ? DSD_USER_CONFIG_NOT_FOUND : -1;
+           there is told apart (DSD_USER_CONFIG_NOT_FOUND), and one that is there but does not open is said
+           (DSD_USER_CONFIG_OPEN_FAILED, issue #1043). An include's is skipped by its caller. */
+        const int err = errno;
+        if (depth != 0) {
+            return -1;
+        }
+        return (err == ENOENT || err == ENOTDIR) ? DSD_USER_CONFIG_NOT_FOUND : note_root_open_failed(path, err);
     }
 
     int rc = process_includes_stream(fp, cfg, depth, include_stack, include_stack_size);
@@ -2348,9 +2431,9 @@ load_config_internal_stream(FILE* fp, const char* profile_name, dsdneoUserConfig
     }
     input_scope_end(cfg);
 
-    /* If a profile was requested but not found, return error */
+    /* A profile asked for and not in the file read to its end (issue #1043): never an open failure. */
     if (profile_missing(profile_name, profile_found)) {
-        return -1;
+        return DSD_USER_CONFIG_PROFILE_NOT_FOUND;
     }
 
     return 0;
@@ -2368,9 +2451,10 @@ load_config_internal(const char* path, const char* profile_name, dsdneoUserConfi
     }
 
     char opened_path[2048];
+    errno = 0;
     FILE* fp = dsd_path_fopen_resolved_read_file(path, opened_path, sizeof opened_path);
     if (!fp) {
-        return -1;
+        return note_root_open_failed(path, errno); /* the root, gone since its first two opens */
     }
 
     int rc = load_config_internal_stream(fp, profile_name, cfg);
@@ -2395,12 +2479,12 @@ dsd_user_config_load_profile(const char* path, const char* profile_name, dsdneoU
        in any file fails the load, and nothing of it is used. */
     const char* stack[1] = {root_path};
     const int includes_rc = process_includes(root_path, cfg, 0, stack, 1);
-    if (includes_rc == DSD_USER_CONFIG_NOT_FOUND || user_cfg_load_failed_whole(includes_rc)) {
-        return finish_public_load(includes_rc, cfg);
+    if (includes_rc != 0) {
+        return finish_public_load(includes_rc, cfg); /* the root did not open or read: never opened again */
     }
 
     /* Now load the main config (which overrides included values) */
-    int rc = user_config_load_no_reset(root_path, cfg);
+    int rc = user_config_load_no_reset(root_path, cfg, 1);
     if (rc != 0 || !profile_name || !*profile_name) {
         return finish_public_load(rc, cfg);
     }

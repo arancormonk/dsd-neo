@@ -607,7 +607,7 @@ trace_visit(void* ctx, const dsd_cli_argv_occurrence* occ, dsd_cli_argv_check* o
     trace_log* log = (trace_log*)ctx;
     if (log->count < 16) {
         DSD_SNPRINTF(log->seen[log->count], sizeof log->seen[0], "%s@%d/%d%s=%s", occ->operand ? "op" : occ->option,
-                     occ->owner_index, occ->value_index, occ->attached ? "a" : "", occ->value ? occ->value : "");
+                     occ->owner_index, occ->value_index, occ->attached ? "a" : "", occ->value ? occ->value : "<none>");
     }
     log->count++;
     return 0;
@@ -630,6 +630,11 @@ test_value_walk_trace(void) {
          {"op@1/1=one.amb", "op@4/4=two.amb", "op@5/5=-x.amb", NULL}},
         {{"--config", "c.ini", "--frame-log", "f.log", "-o", "null", NULL},
          {"--config@1/2=c.ini", "--frame-log@3/4=f.log", "-o@5/6=null", NULL}},
+        /* An optional value left out is visited with none (issue #1043); an option that is another's value is not. */
+        {{"--config", "--profile", "p", "--validate-config", NULL},
+         {"--config@1/1=<none>", "--profile@2/3=p", "--validate-config@4/4=<none>", NULL}},
+        {{"--profile", "--config", "--api-token", "--validate-config", NULL},
+         {"--profile@1/2=--config", "--api-token@3/4=--validate-config", NULL}},
     };
 
     int rc = 0;
@@ -2373,6 +2378,75 @@ test_start_argv_check(void) {
     return rc;
 }
 
+/* Issue #1043: the start check refuses a --profile with no config to read it from, with DSD_NEO_CONFIG as the session it
+   would start reads it: a host or the process environment counts, the running session's own override or hide does not
+   (the bootstrap clears those first), and an empty value is none. The running session's layer is left as it was. */
+static int
+test_start_argv_profile_source(void) {
+    static const char k_needs[] = "--profile (argument 1): needs a config file to read the profile from";
+
+    static const struct {
+        const char* process; /* the process environment's value, NULL unset */
+        const char* host;    /* "-": hidden; NULL: none */
+        const char* session; /* "-": hidden; NULL: none */
+        int want_refused;
+    } cases[] = {
+        {NULL, NULL, NULL, 1},    {"", NULL, NULL, 1},      {"c.ini", NULL, NULL, 0},
+        {NULL, "c.ini", NULL, 0}, {NULL, NULL, "c.ini", 1}, /* a running session's own: the next one does not have it */
+        {"c.ini", NULL, "-", 0},                            /* a running session's hide: the next one reads it again */
+        {"c.ini", "-", NULL, 1},                            /* a host hide holds */
+        {NULL, "c.ini", "-", 0},
+    };
+
+    char prog[] = "dsd-neo";
+    char profile[] = "--profile";
+    char name[] = "p";
+    char* argv[] = {prog, profile, name, NULL};
+    int rc = 0;
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        if (cases[i].process != NULL) {
+            (void)dsd_test_setenv("DSD_NEO_CONFIG", cases[i].process, 1);
+        } else {
+            (void)dsd_test_unsetenv("DSD_NEO_CONFIG");
+        }
+        if (cases[i].host != NULL) {
+            (void)dsd_env_set(DSD_ENV_LAYER_HOST, "DSD_NEO_CONFIG",
+                              strcmp(cases[i].host, "-") == 0 ? NULL : cases[i].host);
+        }
+        if (cases[i].session != NULL) {
+            (void)dsd_env_set(DSD_ENV_LAYER_SESSION, "DSD_NEO_CONFIG",
+                              strcmp(cases[i].session, "-") == 0 ? NULL : cases[i].session);
+        }
+        char before[64];
+        const size_t before_need = dsd_env_copy("DSD_NEO_CONFIG", before, sizeof before);
+        char msg[256];
+        const int refused = dsd_runtime_check_start_argv(3, argv, msg, sizeof msg);
+        char after[64];
+        const size_t after_need = dsd_env_copy("DSD_NEO_CONFIG", after, sizeof after);
+        if (refused != cases[i].want_refused || (refused && strstr(msg, k_needs) == NULL) || before_need != after_need
+            || strcmp(before, after) != 0) {
+            DSD_FPRINTF(stderr, "profile source start case %zu: refused %d \"%s\"\n", i, refused, msg);
+            rc = 1;
+        }
+        dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
+        dsd_env_clear_layer(DSD_ENV_LAYER_HOST);
+    }
+    (void)dsd_test_unsetenv("DSD_NEO_CONFIG");
+    /* --validate-config naming another file than the profile's, refused at the start check too */
+    char config[] = "--config";
+    char ini[] = "c.ini";
+    char validate[] = "--validate-config";
+    char other[] = "d.ini";
+    char* mismatch[] = {prog, config, ini, profile, name, validate, other, NULL};
+    char msg[256];
+    if (dsd_runtime_check_start_argv(7, mismatch, msg, sizeof msg) != 1
+        || strstr(msg, "--validate-config (argument 5): with --profile it checks the config") == NULL) {
+        DSD_FPRINTF(stderr, "a validation of another file passed the start check: \"%s\"\n", msg);
+        rc = 1;
+    }
+    return rc;
+}
+
 int
 main(void) {
     /* The calculator's variables, which an exported one would add to every calculator run here, and the warning
@@ -2407,6 +2481,7 @@ main(void) {
     rc |= test_print_config_fails_without_a_number();
     rc |= test_print_config_fails_on_a_nan_threshold();
     rc |= test_start_argv_check();
+    rc |= test_start_argv_profile_source();
     rc |= test_value_refusal_leaves_files_alone();
     rc |= test_long_playback_name_refused();
     rc |= test_output_control_byte_never_printed();

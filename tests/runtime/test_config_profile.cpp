@@ -431,13 +431,64 @@ test_unknown_profile(void) {
     int rc = dsd_user_config_load_profile(path, "nonexistent", &cfg);
 
     int result = 0;
-    // Should fail for unknown profile
-    if (rc == 0) {
-        DSD_FPRINTF(stderr, "FAIL: unknown profile should return error\n");
+    // An unknown profile in a file read whole is its own result (issue #1043), and nothing of the file is kept
+    if (rc != DSD_USER_CONFIG_PROFILE_NOT_FOUND || cfg.has_input) {
+        DSD_FPRINTF(stderr, "FAIL: unknown profile returned %d (want %d)\n", rc, DSD_USER_CONFIG_PROFILE_NOT_FOUND);
         result = 1;
     }
 
     (void)remove(path);
+    return result;
+}
+
+/* Issue #1043: a file that does not load is never a missing profile. A version this build does not read, a folder
+   and a missing file each have their own result, with or without a profile asked for. */
+static int
+test_profile_load_failures_by_cause(void) {
+    int result = 0;
+    char v2[DSD_TEST_PATH_MAX];
+    if (write_temp_config("version = 2\n[profile.p]\nmode.decode = \"dmr\"\n", v2, sizeof v2) != 0) {
+        return 1;
+    }
+    dsdneoUserConfig cfg;
+    DSD_MEMSET(&cfg, 0, sizeof(cfg));
+    if (dsd_user_config_load_profile(v2, "p", &cfg) != DSD_USER_CONFIG_VERSION_UNSUPPORTED
+        || dsd_user_config_load(v2, &cfg) != DSD_USER_CONFIG_VERSION_UNSUPPORTED) {
+        DSD_FPRINTF(stderr, "FAIL: version 2 is not its own result\n");
+        result = 1;
+    }
+    char unreadable_version[DSD_TEST_PATH_MAX];
+    if (write_temp_config("version = two\n[profile.p]\n", unreadable_version, sizeof unreadable_version) == 0) {
+        if (dsd_user_config_load_profile(unreadable_version, "p", &cfg) != DSD_USER_CONFIG_VERSION_UNSUPPORTED) {
+            DSD_FPRINTF(stderr, "FAIL: an unreadable version is not its own result\n");
+            result = 1;
+        }
+        (void)remove(unreadable_version);
+    }
+    /* The folder the temporary file is in. */
+    char dir[DSD_TEST_PATH_MAX];
+    DSD_SNPRINTF(dir, sizeof dir, "%s", v2);
+    char* slash = strrchr(dir, '/');
+#if DSD_PLATFORM_WIN_NATIVE
+    char* bslash = strrchr(dir, '\\');
+    if (bslash != NULL && (slash == NULL || bslash > slash)) {
+        slash = bslash;
+    }
+#endif
+    if (slash != NULL && slash != dir) {
+        *slash = '\0';
+        if (dsd_user_config_load_profile(dir, "p", &cfg) != DSD_USER_CONFIG_OPEN_FAILED) {
+            DSD_FPRINTF(stderr, "FAIL: a folder is not an open failure\n");
+            result = 1;
+        }
+    }
+    char missing[DSD_TEST_PATH_MAX];
+    DSD_SNPRINTF(missing, sizeof missing, "%s.missing", v2);
+    if (dsd_user_config_load_profile(missing, "p", &cfg) != DSD_USER_CONFIG_NOT_FOUND) {
+        DSD_FPRINTF(stderr, "FAIL: a missing file is not DSD_USER_CONFIG_NOT_FOUND\n");
+        result = 1;
+    }
+    (void)remove(v2);
     return result;
 }
 
@@ -1172,6 +1223,7 @@ main(void) {
     rc |= test_profile_decode_mode_compat_aliases();
     rc |= test_profile_native_frontend_alias_selects_headless();
     rc |= test_unknown_profile();
+    rc |= test_profile_load_failures_by_cause();
     rc |= test_list_profiles();
     rc |= test_list_profiles_empty();
     rc |= test_profile_rtl_settings();

@@ -92,10 +92,11 @@ enum { USER_CONFIG_SECTION_BYTES = 64 };
 int user_config_parse_section_header(const char* line, char* out, size_t out_size, int fold);
 
 /**
- * @brief Whether this thread's loads warn about a section whose name is too long (on by default).
+ * @brief Whether this thread's loads warn about a section whose name is too long, and say a root config that does not
+ * open or has another version (on by default).
  *
- * The validator composes the config once and again per profile; it reports such a section once, as a diagnostic,
- * and turns the loader's own warning off for its passes. Returns the previous setting.
+ * The validator composes the config once and again per profile; it reports such a section, and a file it cannot
+ * open, once, as a diagnostic, and turns the loader's own warnings off for its passes. Returns the previous setting.
  */
 int user_config_set_section_warnings(int on);
 

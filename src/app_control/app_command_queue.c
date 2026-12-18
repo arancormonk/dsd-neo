@@ -12347,7 +12347,9 @@ cfg_adopt_loaded_autosave(dsd_state* state, const struct dsd_app_command* c, uin
         return;
     }
     if (profile[0] != '\0') {
-        ui_set_toast(state, 3, "Profile loaded: %s", profile);
+        char shown[sizeof profile];
+        dsd_text_copy_for_display(shown, sizeof shown, profile); /* a section name the file holds (issue #1043) */
+        ui_set_toast(state, 3, "Profile loaded: %s", shown);
     } else {
         ui_set_toast(state, 3, "Config loaded from %s%s", autosave.path,
                      held_off ? "; autosave off for this session" : "");

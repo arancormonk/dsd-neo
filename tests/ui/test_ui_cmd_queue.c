@@ -34019,8 +34019,11 @@ test_menu_refuses_what_the_next_start_refuses(void) {
     return rc;
 }
 
+/* The profile name drain_config_load() loads as. */
+static const char* g_drain_profile = "mobile";
+
 /* Load @p cfg as terminal Config > Load (@p autosave_enabled 1, the file's @p path) or a profile load (0, the file the
-   profile came from) does, and drain it. */
+   profile came from, as g_drain_profile) does, and drain it. */
 static int
 drain_config_load(dsd_opts* opts, dsd_state* state, const dsdneoUserConfig* cfg, int autosave_enabled, const char* path,
                   const char* label) {
@@ -34029,7 +34032,7 @@ drain_config_load(dsd_opts* opts, dsd_state* state, const dsdneoUserConfig* cfg,
     load.config = *cfg;
     load.autosave.autosave_enabled = autosave_enabled;
     DSD_SNPRINTF(load.autosave.path, sizeof load.autosave.path, "%s", path);
-    DSD_SNPRINTF(load.profile, sizeof load.profile, "%s", autosave_enabled ? "" : "mobile");
+    DSD_SNPRINTF(load.profile, sizeof load.profile, "%s", autosave_enabled ? "" : g_drain_profile);
     int rc = expect_true(label, dsd_app_command_load_config(&load) > 0);
     state->ui_msg[0] = '\0';
     state->ui_msg_expire = 0;
@@ -34585,7 +34588,9 @@ test_refused_load_keeps_the_autosave(void) {
     }
 
     /* A load that applies takes the autosave it brings, and the decoder says what loaded. */
-    for (int profile = 0; profile <= 1; profile++) {
+    for (int profile = 0; profile <= 2; profile++) {
+        /* 2: a section name holding an escape and a line break (issue #1043), shown with them as '?' */
+        g_drain_profile = profile == 2 ? "mo\x1b[31m\nbile" : "mobile";
         dsd_config_load_guard_reset();
         init_decode_mode_context(&opts, &state);
         opts.audio_in_type = AUDIO_IN_NULL;
@@ -34595,8 +34600,10 @@ test_refused_load_keeps_the_autosave(void) {
         rc |= drain_config_load(&opts, &state, &cfg, profile ? 0 : 1, loaded_path, "applied load");
         char want[sizeof state.ui_msg];
         DSD_SNPRINTF(want, sizeof want, "Config loaded from %s", loaded_path);
-        rc |= expect_str("applied load: the decoder says so", state.ui_msg, profile ? "Profile loaded: mobile" : want);
+        rc |= expect_str("applied load: the decoder says so", state.ui_msg,
+                         profile == 2 ? "Profile loaded: mo?[31m?bile" : (profile ? "Profile loaded: mobile" : want));
         rc |= expect_int("applied load: the autosave it brings", state.config_autosave_enabled, profile ? 0 : 1);
+        g_drain_profile = "mobile";
         rc |= expect_str("applied load: the autosave target", state.config_autosave_path, loaded_path);
         freeState(&state);
     }

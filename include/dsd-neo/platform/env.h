@@ -60,6 +60,17 @@ typedef enum {
 size_t dsd_env_copy(const char* name, char* buf, size_t cap);
 
 /**
+ * @brief Copy the variable's value as the layers below @p layer and the process environment give it: what
+ * dsd_env_copy() reads once @p layer and every layer above it are cleared, a lower layer's hide included.
+ *
+ * A start's pre-check reads the environment with DSD_ENV_LAYER_SESSION here, as the session it would start sees it
+ * after dsd_runtime_bootstrap() clears that layer, without clearing the running session's (issue #1043).
+ *
+ * @return As dsd_env_copy() (which DSD_ENV_LAYER_COUNT gives); 0 (and @p buf "") for an invalid @p layer.
+ */
+size_t dsd_env_copy_below(dsd_env_layer layer, const char* name, char* buf, size_t cap);
+
+/**
  * @brief The variable's value in @p buf, or NULL when it is unset or hidden.
  *
  * A value too long for @p buf also gives NULL, with errno set to ERANGE: size @p buf for the longest value the caller

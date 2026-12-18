@@ -1082,6 +1082,21 @@ dsd_text_has_control_byte(const char* text) {
     return 0;
 }
 
+void
+dsd_text_copy_for_display(char* dst, size_t cap, const char* src) {
+    if (dst == NULL || cap == 0U) {
+        return;
+    }
+    const char* text = src != NULL ? src : "";
+    const size_t len = strlen(text);
+    const size_t n = len < cap ? len : cap - 1U;
+    for (size_t i = 0U; i < n; i++) {
+        const unsigned char c = (unsigned char)text[i];
+        dst[i] = (c < 0x20U || c == 0x7FU) ? '?' : (char)c;
+    }
+    dst[n] = '\0';
+}
+
 /* What the fields after an output's scheme hold, judged for its kind: a Pulse sink name (everything after the one ':',
    whole, since a sink name may itself hold ':'), or a udp/m17udp host and port. */
 static dsd_output_spec_status

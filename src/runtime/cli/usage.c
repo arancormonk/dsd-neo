@@ -26,13 +26,15 @@ dsd_cli_usage_section_intro(void) {
     printf("\n");
     printf("Config Options:\n");
     printf("      --config [PATH]        Enable INI config loading (default path if omitted)\n");
-    printf("      --profile <name>       Load a named profile section (profile.<name>)\n");
+    printf("      --profile <name>       Load a named profile section (profile.<name>) of the config that\n");
+    printf("                             --config or DSD_NEO_CONFIG loads; refused without one\n");
     printf("      --list-profiles        List available profiles in the config and exit\n");
     printf("      --interactive-setup    Run interactive bootstrap wizard\n");
     printf("      --print-config         Print the effective config (as INI) and exit, leaving out the secrets\n");
     printf("                             (rdio_api_key, rdio_api_url, the RadioReference app_key)\n");
     printf("      --dump-config-template Print a commented config template and exit\n");
-    printf("      --validate-config [PATH] Validate a config file and exit\n");
+    printf("      --validate-config [PATH] Validate a config file and exit (with --profile, the profile's\n");
+    printf("                             config: no PATH, or the config path as written)\n");
     printf("      --strict-config        Treat --validate-config warnings as errors\n");
     printf("\n");
     printf("Display Options:\n");

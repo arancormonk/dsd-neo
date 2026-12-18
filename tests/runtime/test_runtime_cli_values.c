@@ -22,6 +22,7 @@
 #include <dsd-neo/runtime/cli.h>
 #include <dsd-neo/runtime/config.h>
 #include <dsd-neo/runtime/fp_mode.h>
+#include <dsd-neo/runtime/log.h>
 #include <dsd-neo/runtime/path_policy.h>
 #include <errno.h>
 #include <fenv.h>
@@ -809,6 +810,192 @@ test_key_profile_ref_value_pass(void) {
     if (strcmp(msg, "--key-profile-ref: " REF_MSG) != 0) {
         DSD_FPRINTF(stderr, "unplaced key profile ref: \"%s\"\n", msg);
         rc = 1;
+    }
+    return rc;
+}
+
+#define PROFILE_NAME_MSG                                                                                               \
+    "no config section can have this name: at most 55 bytes, no ']' or line feed, no white space at the end"
+#define PROFILE_55 "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ012"
+#define PROFILE_56 PROFILE_55 "x"
+
+/* --profile (issue #1043): every occurrence names a section a config can have, or it is refused before anything runs,
+   by its option and position, never its value. A name the header grammar keeps (leading white space, an inner tab or
+   CR, '=', '#', UTF-8, a leading '-') stays a name. */
+static int
+test_profile_name_value_pass(void) {
+    static const struct {
+        const char* args[6];
+        int refused;
+        int at;
+    } cases[] = {
+        {{"--profile", "night", NULL}, 0, 0},
+        {{"--profile", PROFILE_55, NULL}, 0, 0},
+        {{"--profile", " x", NULL}, 0, 0},
+        {{"--profile", "a\tb", NULL}, 0, 0},
+        {{"--profile", "a\rb", NULL}, 0, 0},
+        {{"--profile", "a=b#c;d\"e", NULL}, 0, 0},
+        {{"--profile", "Caf\xC3\xA9", NULL}, 0, 0},
+        {{"--profile", "--", NULL}, 0, 0},
+        {{"--profile", "-x", NULL}, 0, 0},
+        {{"--profile", "a\x1b[31m", NULL}, 0, 0},
+        {{"--profile", PROFILE_56, NULL}, 1, 1},
+        {{"--profile", "SENTINEL ", NULL}, 1, 1},
+        {{"--profile", "SENTINEL\t", NULL}, 1, 1},
+        {{"--profile", "SENTINEL\r", NULL}, 1, 1},
+        {{"--profile", "SENTI]NEL", NULL}, 1, 1},
+        {{"--profile", "SENTI\nNEL", NULL}, 1, 1},
+        /* every occurrence: an earlier one is refused even when a later one is good, and before a one-shot */
+        {{"--profile", "SENTI]NEL", "--profile", "night", NULL}, 1, 1},
+        {{"-h", "--profile", "night", "--profile", "SENTINEL ", NULL}, 1, 4},
+    };
+
+    int rc = 0;
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        char* argv[8] = {(char*)"dsd-neo"};
+        int argc = 1;
+        for (; cases[i].args[argc - 1] != NULL; argc++) {
+            argv[argc] = (char*)cases[i].args[argc - 1];
+        }
+        dsd_cli_argv_check chk;
+        dsd_cli_argv_status st = dsd_cli_check_argv(argc, argv, &chk);
+        if (st == DSD_CLI_ARGV_OK) {
+            st = dsd_cli_check_values(argc, argv, &chk);
+        }
+        char msg[256];
+        (void)dsd_cli_format_argv_refusal(&chk, msg, sizeof msg);
+        char want[256];
+        DSD_SNPRINTF(want, sizeof want, "--profile (argument %d): %s", cases[i].at, PROFILE_NAME_MSG);
+        const int ok = cases[i].refused
+                           ? st == DSD_CLI_ARGV_BAD_PROFILE_NAME && chk.index == cases[i].at && strcmp(msg, want) == 0
+                           : st == DSD_CLI_ARGV_OK;
+        if (!ok || strstr(msg, "SENTI") != NULL) {
+            DSD_FPRINTF(stderr, "profile name case %zu: status %d index %d \"%s\"\n", i, (int)st, chk.index, msg);
+            rc = 1;
+        }
+    }
+    return rc;
+}
+
+/* Where --profile reads its profile from (issue #1043): a command line that loads no config refuses it, and a
+   --validate-config PATH with it must be the config path as written, so the validation reads the profile's own
+   files. The options are read by their arity. */
+static int
+test_profile_source_check(void) {
+    static const struct {
+        const char* args[8];
+        const char* env;
+        dsd_cli_argv_status want;
+        int at;
+    } cases[] = {
+        {{"--profile", "p", NULL}, NULL, DSD_CLI_ARGV_PROFILE_NEEDS_CONFIG, 1},
+        {{"--profile", "p", NULL}, "", DSD_CLI_ARGV_PROFILE_NEEDS_CONFIG, 1},
+        {{"-h", "--profile", "p", "--profile", "q", NULL}, NULL, DSD_CLI_ARGV_PROFILE_NEEDS_CONFIG, 4},
+        {{"--profile", "p", "--no-config", NULL}, NULL, DSD_CLI_ARGV_PROFILE_NEEDS_CONFIG, 1},
+        {{"--profile", "p", "--validate-config", "c.ini", NULL}, NULL, DSD_CLI_ARGV_PROFILE_NEEDS_CONFIG, 1},
+        /* a --config another option takes as its value requests nothing */
+        {{"--profile", "--config", NULL}, NULL, DSD_CLI_ARGV_PROFILE_NEEDS_CONFIG, 1},
+        {{"--api-token", "--config", "--profile", "p", NULL}, NULL, DSD_CLI_ARGV_PROFILE_NEEDS_CONFIG, 3},
+        {{"--profile", "p", NULL}, "c.ini", DSD_CLI_ARGV_OK, 0},
+        {{"--config", "--profile", "p", NULL}, NULL, DSD_CLI_ARGV_OK, 0},
+        {{"--config", "c.ini", "--profile", "p", NULL}, NULL, DSD_CLI_ARGV_OK, 0},
+        {{"--config", "c.ini", NULL}, NULL, DSD_CLI_ARGV_OK, 0},
+        {{"-h", NULL}, NULL, DSD_CLI_ARGV_OK, 0},
+        /* --validate-config with a profile: its path as the config's is written, or none */
+        {{"--config", "c.ini", "--profile", "p", "--validate-config", NULL}, NULL, DSD_CLI_ARGV_OK, 0},
+        {{"--config", "c.ini", "--profile", "p", "--validate-config", "c.ini", NULL}, NULL, DSD_CLI_ARGV_OK, 0},
+        {{"--config", "c.ini", "--profile", "p", "--validate-config", "./c.ini", NULL},
+         NULL,
+         DSD_CLI_ARGV_VALIDATE_OTHER_CONFIG,
+         5},
+        {{"--config", "c.ini", "--profile", "p", "--validate-config", "long.ini", NULL},
+         NULL,
+         DSD_CLI_ARGV_VALIDATE_OTHER_CONFIG,
+         5},
+        {{"--validate-config", "long.ini", "--config", "c.ini", "--profile", "p", NULL},
+         NULL,
+         DSD_CLI_ARGV_VALIDATE_OTHER_CONFIG,
+         1},
+        {{"--config", "a.ini", "--config", "--profile", "p", "--validate-config", "a.ini", NULL},
+         NULL,
+         DSD_CLI_ARGV_OK,
+         0},
+        {{"--config", "--profile", "p", "--validate-config", "c.ini", NULL},
+         NULL,
+         DSD_CLI_ARGV_VALIDATE_OTHER_CONFIG,
+         4},
+        {{"--profile", "p", "--validate-config", "c.ini", NULL}, "c.ini", DSD_CLI_ARGV_OK, 0},
+        {{"--profile", "p", "--validate-config", "d.ini", NULL}, "c.ini", DSD_CLI_ARGV_VALIDATE_OTHER_CONFIG, 3},
+        {{"--config", "--profile", "p", "--validate-config", "c.ini", NULL}, "c.ini", DSD_CLI_ARGV_OK, 0},
+        {{"--config", "d.ini", "--profile", "p", "--validate-config", "c.ini", NULL},
+         "c.ini",
+         DSD_CLI_ARGV_VALIDATE_OTHER_CONFIG,
+         5},
+        /* without a profile nothing is asked of either */
+        {{"--config", "c.ini", "--validate-config", "long.ini", NULL}, NULL, DSD_CLI_ARGV_OK, 0},
+    };
+
+    int rc = 0;
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        char* argv[10] = {(char*)"dsd-neo"};
+        int argc = 1;
+        for (; cases[i].args[argc - 1] != NULL; argc++) {
+            argv[argc] = (char*)cases[i].args[argc - 1];
+        }
+        dsd_cli_argv_check chk;
+        DSD_MEMSET(&chk, 0, sizeof chk);
+        const dsd_cli_argv_status st = dsd_cli_check_profile_source(argc, argv, cases[i].env, 0, &chk);
+        char msg[256];
+        (void)dsd_cli_format_argv_refusal(&chk, msg, sizeof msg);
+        int ok = st == cases[i].want && chk.index == cases[i].at;
+        if (ok && st == DSD_CLI_ARGV_PROFILE_NEEDS_CONFIG) {
+            char want[256];
+            DSD_SNPRINTF(want, sizeof want,
+                         "--profile (argument %d): needs a config file to read the profile from; add --config [PATH] "
+                         "or set DSD_NEO_CONFIG",
+                         cases[i].at);
+            ok = strcmp(msg, want) == 0;
+        } else if (ok && st == DSD_CLI_ARGV_VALIDATE_OTHER_CONFIG) {
+            char want[256];
+            DSD_SNPRINTF(want, sizeof want,
+                         "--validate-config (argument %d): with --profile it checks the config the profile loads "
+                         "from; leave out its path, or write it exactly as the config path is written",
+                         cases[i].at);
+            ok = strcmp(msg, want) == 0;
+        }
+        if (!ok) {
+            DSD_FPRINTF(stderr, "profile source case %zu: status %d index %d \"%s\"\n", i, (int)st, chk.index, msg);
+            rc = 1;
+        }
+    }
+
+    /* A DSD_NEO_CONFIG too long to hold, when the start would load it (no --config value), with a profile or not */
+    static const struct {
+        const char* args[6];
+        dsd_cli_argv_status want;
+    } long_env[] = {
+        {{"-h", NULL}, DSD_CLI_ARGV_CONFIG_ENV_TOO_LONG},
+        {{"--config", "--profile", "p", NULL}, DSD_CLI_ARGV_CONFIG_ENV_TOO_LONG},
+        {{"--profile", "p", "--validate-config", "c.ini", NULL}, DSD_CLI_ARGV_CONFIG_ENV_TOO_LONG},
+        {{"--config", "d.ini", "--profile", "p", NULL}, DSD_CLI_ARGV_OK},
+    };
+
+    for (size_t i = 0; i < sizeof long_env / sizeof long_env[0]; i++) {
+        char* argv[8] = {(char*)"dsd-neo"};
+        int argc = 1;
+        for (; long_env[i].args[argc - 1] != NULL; argc++) {
+            argv[argc] = (char*)long_env[i].args[argc - 1];
+        }
+        dsd_cli_argv_check chk;
+        DSD_MEMSET(&chk, 0, sizeof chk);
+        const dsd_cli_argv_status st = dsd_cli_check_profile_source(argc, argv, "c.ini", 1, &chk);
+        char msg[256];
+        (void)dsd_cli_format_argv_refusal(&chk, msg, sizeof msg);
+        if (st != long_env[i].want
+            || (st != DSD_CLI_ARGV_OK && strcmp(msg, "Config path is too long (at most 1023 bytes)") != 0)) {
+            DSD_FPRINTF(stderr, "long DSD_NEO_CONFIG case %zu: status %d \"%s\"\n", i, (int)st, msg);
+            rc = 1;
+        }
     }
     return rc;
 }
@@ -1839,11 +2026,268 @@ test_bootstrap_needs_a_published_config(void) {
                     opts->rdio_api_url, cap.err);
         rc = 1;
     }
+    /* Issue #1043: a --profile with no config is refused after the publication, so its failure is still the one said,
+       and no --no-config notice comes before it. */
+    freeState(state);
+    initOpts(opts);
+    initState(state);
+    rc |= dsd_env_set(DSD_ENV_LAYER_HOST, "DSD_NEO_CONFIG", NULL) == 0 ? 0 : 1;
+    char profile_opt[] = "--profile";
+    char profile_name[] = "p";
+    char no_config[] = "--no-config";
+    char* profiled[] = {arg0, profile_opt, profile_name, no_config, NULL};
+    if (cli_capture_begin(&cap) == 0) {
+        exit_rc = -1;
+        dsd_neo_config_test_build_throws(1);
+        const int refused = dsd_runtime_bootstrap(4, profiled, opts, state, &argc_effective, &exit_rc);
+        dsd_neo_config_test_build_throws(0);
+        rc |= cli_capture_end(&cap) == 0 ? 0 : 1;
+        if (refused != DSD_BOOTSTRAP_ERROR || exit_rc != 1
+            || strstr(cap.err, "Could not publish the runtime config") == NULL
+            || strstr(cap.err, "needs a config") != NULL || strstr(cap.err, "NOTICE") != NULL) {
+            DSD_FPRINTF(stderr, "a profile with no config and no published config: boot %d exit %d\n%s\n", refused,
+                        exit_rc, cap.err);
+            rc = 1;
+        }
+    } else {
+        rc = 1;
+    }
     freeState(state);
     free(opts);
     free(state);
     dsd_env_clear_layer(DSD_ENV_LAYER_HOST);
     dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
+    (void)dsd_test_unsetenv("DSD_NEO_NO_BOOTSTRAP");
+    dsd_neo_config_init();
+    static const char* const names[] = {"A.ini", "B.ini", NULL};
+    rc |= dsd_test_remove_temp_dir(dir, names) == 0 ? 0 : 1;
+    return rc;
+}
+
+/* Armed by test_bootstrap_reads_one_config_snapshot() alone: the log tap stays installed for the process. */
+static int g_long_config_tap_armed;
+static int g_long_config_tap_fired;
+
+/* A log tap that, at the --no-config notice, publishes a snapshot with a DSD_NEO_CONFIG too long to hold and then the
+   one before it again (issue #1043, gate r3: a refresh between the bootstrap's reads). */
+static void
+publish_long_config_at_notice(dsd_neo_log_level_t level, const char* text, void* ctx) {
+    (void)level;
+    if (!g_long_config_tap_armed || text == NULL || strstr(text, "--no-config has no effect") == NULL) {
+        return;
+    }
+    g_long_config_tap_fired++;
+    /* Left set until the bootstrap returns (the test clears the layer): a second read of the variable would see it. */
+    (void)dsd_env_set(DSD_ENV_LAYER_SESSION, "DSD_NEO_CONFIG", (const char*)ctx);
+    (void)dsd_neo_config_init_checked();
+}
+
+/* Issue #1043 (gate r3): the bootstrap reads DSD_NEO_CONFIG once, so a refresh another thread publishes meanwhile
+   neither refuses the path it took nor lets a cut one load. */
+static int
+test_bootstrap_reads_one_config_snapshot(void) {
+    char dir[DSD_TEST_PATH_MAX];
+    char ini[DSD_TEST_PATH_MAX];
+    if (!dsd_test_mkdtemp(dir, sizeof dir, "runtime_cli_values_snap")
+        || dsd_test_path_join(ini, sizeof ini, dir, "a.ini")) {
+        return 1;
+    }
+    FILE* fp = dsd_fopen_private(ini, "wb");
+    if (fp == NULL) {
+        return 1;
+    }
+    (void)fputs("[profile.p]\nmode.decode = \"dmr\"\n", fp);
+    (void)fclose(fp);
+    static char long_path[1100];
+    DSD_MEMSET(long_path, 'l', sizeof long_path - 1U);
+    long_path[0] = '/';
+    long_path[sizeof long_path - 1U] = '\0';
+    (void)dsd_test_unsetenv("DSD_NEO_CONFIG");
+    (void)dsd_test_setenv("DSD_NEO_NO_BOOTSTRAP", "1", 1);
+    int rc = dsd_env_set(DSD_ENV_LAYER_HOST, "DSD_NEO_CONFIG", ini) == 0 ? 0 : 1;
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(dsd_opts));
+    dsd_state* state = (dsd_state*)calloc(1, sizeof(dsd_state));
+    cli_capture cap;
+    if (!opts || !state || cli_capture_begin(&cap) != 0) {
+        free(opts);
+        free(state);
+        return 1;
+    }
+    initOpts(opts);
+    initState(state);
+    char arg0[] = "dsd-neo";
+    char profile[] = "--profile";
+    char name[] = "p";
+    char no_config[] = "--no-config";
+    char list[] = "--list-profiles";
+    char* argv[] = {arg0, profile, name, no_config, list, NULL};
+    int argc_effective = 0;
+    int exit_rc = -1;
+    dsd_neo_log_set_tap(publish_long_config_at_notice, long_path); /* installed once, for the process */
+    g_long_config_tap_fired = 0;
+    g_long_config_tap_armed = 1;
+    const int boot = dsd_runtime_bootstrap(5, argv, opts, state, &argc_effective, &exit_rc);
+    g_long_config_tap_armed = 0;
+    rc |= cli_capture_end(&cap) == 0 ? 0 : 1;
+    if (g_long_config_tap_fired != 1 || exit_rc != 0 || strstr(cap.out, "  p\n") == NULL
+        || strstr(cap.err, "too long") != NULL) {
+        DSD_FPRINTF(stderr, "a refresh during the bootstrap: boot %d exit %d\n%s\n%s\n", boot, exit_rc, cap.out,
+                    cap.err);
+        rc = 1;
+    }
+    freeState(state);
+    free(opts);
+    free(state);
+    dsd_env_clear_layer(DSD_ENV_LAYER_HOST);
+    dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
+    (void)dsd_test_unsetenv("DSD_NEO_NO_BOOTSTRAP");
+    dsd_neo_config_init();
+    static const char* const names[] = {"a.ini", NULL};
+    rc |= dsd_test_remove_temp_dir(dir, names) == 0 ? 0 : 1;
+    return rc;
+}
+
+/* Issue #1043 (gate r2): a DSD_NEO_CONFIG longer than a start keeps is refused as too long by the bootstrap, with a
+   profile or not, never as another file's spelling and never loaded cut. The start check leaves its length to the start
+   (a decided limit: the apps never set it). */
+static void move_config_env(void* ctx);
+
+static int
+test_long_config_env_refused_whole(void) {
+    char long_path[1100];
+    DSD_MEMSET(long_path, 'd', sizeof long_path - 1U);
+    long_path[0] = '/';
+    for (size_t k = 200; k + 1U < sizeof long_path - 1U; k += 200) {
+        long_path[k] = '/'; /* components a file system could hold */
+    }
+    long_path[sizeof long_path - 1U] = '\0';
+    int rc = 0;
+    (void)dsd_test_unsetenv("DSD_NEO_CONFIG");
+    (void)dsd_test_setenv("DSD_NEO_NO_BOOTSTRAP", "1", 1);
+    rc |= dsd_env_set(DSD_ENV_LAYER_HOST, "DSD_NEO_CONFIG", long_path) == 0 ? 0 : 1;
+    char arg0[] = "dsd-neo";
+    char help[] = "-h";
+    char* start_argv[] = {arg0, help, NULL};
+    char msg[256];
+    if (dsd_runtime_check_start_argv(2, start_argv, msg, sizeof msg) != 0) {
+        DSD_FPRINTF(stderr, "the start check judged a long DSD_NEO_CONFIG: \"%s\"\n", msg);
+        rc = 1;
+    }
+    /* 0: no profile; 1: a validation of the same value; 2: of another file, said as too long before any spelling */
+    for (int profiled = 0; profiled < 3; profiled++) {
+        dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(dsd_opts));
+        dsd_state* state = (dsd_state*)calloc(1, sizeof(dsd_state));
+        cli_capture cap;
+        if (!opts || !state || cli_capture_begin(&cap) != 0) {
+            free(opts);
+            free(state);
+            return 1;
+        }
+        initOpts(opts);
+        initState(state);
+        char profile[] = "--profile";
+        char name[] = "p";
+        char validate[] = "--validate-config";
+        char* plain_argv[] = {arg0, help, NULL};
+        char other[] = "other.ini";
+        char* profiled_argv[] = {arg0, profile, name, validate, profiled == 2 ? other : long_path, NULL};
+        int argc_effective = 0;
+        int exit_rc = -1;
+        const int boot = profiled ? dsd_runtime_bootstrap(5, profiled_argv, opts, state, &argc_effective, &exit_rc)
+                                  : dsd_runtime_bootstrap(2, plain_argv, opts, state, &argc_effective, &exit_rc);
+        rc |= cli_capture_end(&cap) == 0 ? 0 : 1;
+        if (boot != DSD_BOOTSTRAP_ERROR || exit_rc != 1
+            || strstr(cap.err, "Config path is too long (at most 1023 bytes)") == NULL
+            || strstr(cap.err, "with --profile it checks") != NULL || strstr(cap.err, "Usage") != NULL
+            || strstr(cap.err, "does not exist") != NULL) {
+            DSD_FPRINTF(stderr, "a long DSD_NEO_CONFIG (profile %d): boot %d exit %d\n%s\n", profiled, boot, exit_rc,
+                        cap.err);
+            rc = 1;
+        }
+        freeState(state);
+        free(opts);
+        free(state);
+        rc |= dsd_env_set(DSD_ENV_LAYER_HOST, "DSD_NEO_CONFIG", long_path) == 0 ? 0 : 1;
+        dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
+    }
+    dsd_env_clear_layer(DSD_ENV_LAYER_HOST);
+    (void)dsd_test_unsetenv("DSD_NEO_NO_BOOTSTRAP");
+    dsd_neo_config_init();
+    return rc;
+}
+
+/* Moves DSD_NEO_CONFIG's host value to the path @p ctx once the refresh read it (issue #1043). */
+static void
+move_config_env(void* ctx) {
+    (void)dsd_env_set(DSD_ENV_LAYER_HOST, "DSD_NEO_CONFIG", (const char*)ctx);
+}
+
+/* Issue #1043 (gates r1, r4): the bootstrap judges --profile's --validate-config against DSD_NEO_CONFIG as it read it,
+   once, after the runtime config's publication: the path its load reads. A host that moves the variable while the
+   publication runs moves both: the file the profile loads from is the file validated, never one and the other. */
+static int
+test_bootstrap_judges_the_published_config_path(void) {
+    char dir[DSD_TEST_PATH_MAX];
+    char ini_a[DSD_TEST_PATH_MAX];
+    char ini_b[DSD_TEST_PATH_MAX];
+    if (!dsd_test_mkdtemp(dir, sizeof dir, "runtime_cli_values_moved")
+        || dsd_test_path_join(ini_a, sizeof ini_a, dir, "A.ini")
+        || dsd_test_path_join(ini_b, sizeof ini_b, dir, "B.ini")) {
+        return 1;
+    }
+    for (int i = 0; i < 2; i++) {
+        FILE* fp = dsd_fopen_private(i == 0 ? ini_a : ini_b, "wb");
+        if (fp == NULL) {
+            return 1;
+        }
+        (void)fputs("[profile.p]\nmode.decode = \"dmr\"\n", fp);
+        (void)fclose(fp);
+    }
+    (void)dsd_test_unsetenv("DSD_NEO_CONFIG");
+    (void)dsd_test_setenv("DSD_NEO_NO_BOOTSTRAP", "1", 1);
+    int rc = 0;
+    for (int validate_b = 0; validate_b < 2; validate_b++) {
+        rc |= dsd_env_set(DSD_ENV_LAYER_HOST, "DSD_NEO_CONFIG", ini_a) == 0 ? 0 : 1;
+        dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(dsd_opts));
+        dsd_state* state = (dsd_state*)calloc(1, sizeof(dsd_state));
+        cli_capture cap;
+        if (!opts || !state || cli_capture_begin(&cap) != 0) {
+            free(opts);
+            free(state);
+            return 1;
+        }
+        initOpts(opts);
+        initState(state);
+        char arg0[] = "dsd-neo";
+        char profile[] = "--profile";
+        char name[] = "p";
+        char validate[] = "--validate-config";
+        char* argv[] = {arg0, profile, name, validate, validate_b ? ini_b : ini_a, NULL};
+        int argc_effective = 0;
+        int exit_rc = -1;
+        dsd_neo_config_test_after_read(move_config_env, ini_b);
+        const int boot = dsd_runtime_bootstrap(5, argv, opts, state, &argc_effective, &exit_rc);
+        dsd_neo_config_test_after_read(NULL, NULL);
+        rc |= cli_capture_end(&cap) == 0 ? 0 : 1;
+        char ok_line[DSD_TEST_PATH_MAX + 8];
+        DSD_SNPRINTF(ok_line, sizeof ok_line, "%s: OK", ini_b);
+        /* The file loaded, by the path the start kept (the notice's text may be shown in ASCII) */
+        const int loaded_b = strcmp(state->config_autosave_path, ini_b) == 0;
+        const int ok = validate_b ? (exit_rc == 0 && strstr(cap.err, ok_line) != NULL && loaded_b)
+                                  : (boot == DSD_BOOTSTRAP_ERROR && exit_rc == 1
+                                     && strstr(cap.err, "--validate-config (argument 3): with --profile") != NULL
+                                     && strstr(cap.err, "Loaded user config") == NULL);
+        if (!ok) {
+            DSD_FPRINTF(stderr, "DSD_NEO_CONFIG moved after its publication (validate %s): boot %d exit %d\n%s\n",
+                        validate_b ? "B" : "A", boot, exit_rc, cap.err);
+            rc = 1;
+        }
+        freeState(state);
+        free(opts);
+        free(state);
+        dsd_env_clear_layer(DSD_ENV_LAYER_HOST);
+        dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
+    }
     (void)dsd_test_unsetenv("DSD_NEO_NO_BOOTSTRAP");
     dsd_neo_config_init();
     static const char* const names[] = {"A.ini", "B.ini", NULL};
@@ -2123,6 +2567,8 @@ main(void) {
     rc |= test_numbers_out_of_range_are_refused();
     rc |= test_vendor_keys_value_pass();
     rc |= test_key_profile_ref_value_pass();
+    rc |= test_profile_name_value_pass();
+    rc |= test_profile_source_check();
     rc |= test_numbers_reach_the_runtime_config();
     rc |= test_dead_p25_options_say_so();
     rc |= test_numbers_refused_when_the_override_fails();
@@ -2146,6 +2592,9 @@ main(void) {
     rc |= test_config_save_fails_without_a_number();
     rc |= test_config_save_refuses_non_finite();
     rc |= test_bootstrap_needs_a_published_config();
+    rc |= test_bootstrap_judges_the_published_config_path();
+    rc |= test_long_config_env_refused_whole();
+    rc |= test_bootstrap_reads_one_config_snapshot();
     rc |= test_calculator_map_is_the_last_word();
     if (rc == 0) {
         printf("RUNTIME_CLI_VALUES: OK\n");

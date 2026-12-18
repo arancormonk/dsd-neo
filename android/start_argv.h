@@ -34,7 +34,8 @@ struct Utf16Arg {
  * @param count Number of arguments.
  * @param msg [out] The refusal's value-free message, or "" when the arguments are sound.
  * @param msg_size Size of @p msg.
- * @return 0 when the arguments' structure is sound, 1 when it is refused or the arguments cannot be read.
+ * @return 0 when the arguments pass every check dsd_runtime_check_start_argv() makes (structure, values, where a
+ *         --profile reads from), 1 when they are refused or cannot be read.
  */
 int check_start_argv_utf16(const Utf16Arg* args, size_t count, char* msg, size_t msg_size) noexcept;
 

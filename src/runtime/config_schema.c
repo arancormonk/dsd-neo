@@ -14,6 +14,7 @@
 #include <dsd-neo/platform/posix_compat.h>
 #include <dsd-neo/runtime/analog_channel.h>
 #include <dsd-neo/runtime/config_schema.h>
+#include <dsd-neo/runtime/input_spec.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include "dsd-neo/core/safe_api.h"
@@ -465,15 +466,23 @@ dsdcfg_diags_print(const dsdcfg_diagnostics_t* diags, FILE* stream, const char* 
             DSD_FPRINTF(stream, "%s", level_str);
         }
 
-        if (d->section[0] && d->key[0]) {
-            DSD_FPRINTF(stream, " [%s] %s: ", d->section, d->key);
-        } else if (d->section[0]) {
-            DSD_FPRINTF(stream, " [%s]: ", d->section);
+        /* The section, the key and the message may quote the file's own bytes (a profile name, a key): shown with
+           their control characters as '?' (issue #1043); the diagnostic keeps them. */
+        char section[sizeof d->section];
+        char key[sizeof d->key];
+        char message[sizeof d->message];
+        dsd_text_copy_for_display(section, sizeof section, d->section);
+        dsd_text_copy_for_display(key, sizeof key, d->key);
+        dsd_text_copy_for_display(message, sizeof message, d->message);
+        if (section[0] && key[0]) {
+            DSD_FPRINTF(stream, " [%s] %s: ", section, key);
+        } else if (section[0]) {
+            DSD_FPRINTF(stream, " [%s]: ", section);
         } else {
             DSD_FPRINTF(stream, ": ");
         }
 
-        DSD_FPRINTF(stream, "%s\n", d->message);
+        DSD_FPRINTF(stream, "%s\n", message);
     }
 
     if (diags->error_count > 0 || diags->warning_count > 0) {

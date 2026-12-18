@@ -6453,6 +6453,19 @@ suite runs under this compiler.
       account) whole: a longer value, or a too-long line naming one, refuses the config
       (`text_value_refuses_config()`, `DSD_USER_CONFIG_DEVICE_NAME_REFUSED`), and `validate_whole_text_entry()`
       reports it.
+    - Load results (issue #1043, `config.h`): a root that is not there at its first open is `DSD_USER_CONFIG_NOT_FOUND`
+      (ENOENT/ENOTDIR, the only result a first-run autosave may follow); one that is there but does not open, or is gone
+      at a later open of the same load, `DSD_USER_CONFIG_OPEN_FAILED`; a `version` other than 1
+      `DSD_USER_CONFIG_VERSION_UNSUPPORTED`; a profile not in a file read whole `DSD_USER_CONFIG_PROFILE_NOT_FOUND`
+      (only at the end of the overlay pass). The loader says an open failure and a version once, with the path asked for
+      and a fixed reason (`note_root_open_failed()`, `note_root_version_refused()`), unless the thread's loads are quiet
+      (`user_config_set_section_warnings(0)`, the validator's composition loads). Every non-zero result of the root's
+      include pass ends the public load (no second open). An include stays optional: one that is missing, does not open
+      or has another version is skipped whole, with what it includes (a failed first open never lets a second one apply
+      it without its includes); a read error or a refusal in it still fails the whole load. Path expansion
+      (`config_expand.c`) can be switched per thread to read the environment below the session layer
+      (`dsd_config_expand_set_session_free()`); the bootstrap does so around `--validate-config` and `--list-profiles`,
+      so they read the files the load read whatever the command line has set since.
     - RTL-SDR selector: `[input] rtl_serial` (the USB serial, `dsd_rtl_serial_is_valid()`) wins over `rtl_device` in
       the spec the apply builds (`format_rtl_device_field()`: `rtl:serial=<sn>:...` through
       `dsd_rtl_device_field_format()`, else `rtl:<index>:...`). A serial the rule refuses is never cut or trimmed: the
@@ -6665,7 +6678,19 @@ suite runs under this compiler.
     `dsd_key_profile_ref_valid()` from `<dsd-neo/runtime/key_profile_ref.h>`, the one rule every boundary that takes
     a reference applies (scan rows, the API, the live decryption request, the Qt profiles); `dsd_cli_format_bad_reference()`
     says `<opt> (argument N): must be ` `DSD_KEY_PROFILE_REF_PHRASE`. `args.c` keeps its own check, in the same words,
-    for a caller that skipped the pass. The walk goes on past a value
+    for a caller that skipped the pass. A `--profile` name no `[profile.NAME]` section can have (over 55 bytes, ending
+    in ASCII white space, holding `]` or a line feed, every occurrence) is `DSD_CLI_ARGV_BAD_PROFILE_NAME` (issue
+    #1043). Where the profile is read from is a third check, after both: `dsd_cli_check_profile_source()` (pure but for
+    the `DSD_NEO_CONFIG` value it is handed) walks the same walk, which hands a bare optional value (`--config` alone)
+    as an occurrence with a NULL value, and refuses a profile with no `--config` and no `DSD_NEO_CONFIG`
+    (`DSD_CLI_ARGV_PROFILE_NEEDS_CONFIG`, at the last `--profile`) and, with a profile, a `--validate-config PATH` not
+    byte for byte the config path as written, or any when the profile is the default config's
+    (`DSD_CLI_ARGV_VALIDATE_OTHER_CONFIG`). `dsd_cli_check_start_profile_source()` hands it `DSD_NEO_CONFIG` as the
+    session a start runs reads it (`dsd_env_copy_below(DSD_ENV_LAYER_SESSION, ...)`, which the bootstrap's clear makes
+    the same value, leaving the running session's layer as it is); the bootstrap runs it after the runtime config's
+    publication and before the `--no-config` notice, any load and `-h`, `dsd_runtime_check_start_argv()` after its two
+    checks, and Qt's `argv_structure_error()` after its two (`refusal_numbers_its_option()` numbers the three inside the
+    user's field). The walk goes on past a value
     refusal (`values_walk`), so
     whichever of the first refused value and the first unpaired setting comes first is reported; a structural refusal
     comes before both. `dsd_cli_refuse_malformed_argv()` and `dsd_runtime_check_start_argv()` run both checks. Nothing
@@ -27885,8 +27910,9 @@ from; `connection`, a process-wide generation); while a session's `reopen()` run
 reopen (`reopening`), so the poll never reads the gap between the old connection's close and the new one's publish as
 not ready, and a failed reopen then publishes its own. Every session gets a connection of its own:
 `DecoderService.startDecoding()`, after IDLE→STARTING and before `nativeConfigure()`, first checks the arguments'
-structure and values as the bootstrap checks them first (`DsdNative.nativeCheckArgv()` → `dsd_runtime_check_start_argv()`, issue
-#1037; it fails closed; `android/start_argv.cpp` converts the UTF-16 arguments, without JNI, `ANDROID_START_ARGV`), before
+structure and values as the bootstrap checks them first, and where a `--profile` reads from
+(`DsdNative.nativeCheckArgv()` → `dsd_runtime_check_start_argv()`, issues #1037 and #1043; it fails closed;
+`android/start_argv.cpp` converts the UTF-16 arguments, without JNI, `ANDROID_START_ARGV`), before
 the checkpoint that ends a retired attempt: a refused start ends before any take or configure as the attempt's `configuration` failure
 (`kAttemptConfiguration`, 15), its text "The decoder arguments were refused: <reason>." naming an option or an argument's
 position, never a value; Main.qml leads with it and points at Extra decoder arguments. The log line names no option. It then classifies the start's `-i` as
