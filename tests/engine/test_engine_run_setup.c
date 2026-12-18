@@ -2176,7 +2176,8 @@ test_per_call_wav_opens_in_the_cli_folder_at_start(void) {
             rc = 1;
             break;
         }
-        char dir[DSD_TEST_PATH_MAX];
+        /* Static: the probe below keeps a pointer to it, and the outputs observer keeps the probe. */
+        static char dir[DSD_TEST_PATH_MAX];
         if (dsd_test_path_join(dir, sizeof dir, cwd.dir, PER_CALL_TEST_FOLDER) != 0) {
             free_test_runtime(opts, state);
             rc = 1;
@@ -2197,7 +2198,10 @@ test_per_call_wav_opens_in_the_cli_folder_at_start(void) {
         }
         use_live_wav_input(opts, wav);
 
-        per_call_start_probe probe = {dir, 0, 0, 0, 0};
+        /* Static: the outputs observer keeps the context in the engine's file scope until it is cleared below. */
+        static per_call_start_probe probe;
+        DSD_MEMSET(&probe, 0, sizeof probe);
+        probe.dir = dir;
         const dsd_engine_lifecycle_hooks hooks = {.start = probe_per_call_outputs_at_hook, .context = &probe};
         dsd_engine_test_set_outputs_observer(probe_per_call_outputs_opened, &probe);
         if (dsd_engine_run_with_lifecycle(opts, state, &hooks) != 0 || probe.starts != 1 || probe.activations != 1) {
@@ -2483,7 +2487,8 @@ test_run_journals_its_recordings_from_start_to_end(void) {
     use_live_wav_input(opts, wav);
 
     (void)dsd_wav_recording_note_failure(DSD_WAV_RECORDING_ERROR_OPEN);
-    journal_run_probe probe;
+    /* Static: the outputs observer keeps the context in the engine's file scope until it is cleared below. */
+    static journal_run_probe probe;
     DSD_MEMSET(&probe, 0, sizeof probe);
     const dsd_engine_lifecycle_hooks hooks = {
         .start = count_journal_hook,
