@@ -15,6 +15,7 @@
 
 #include <dsd-neo/core/opts_fwd.h>
 #include <dsd-neo/core/state_fwd.h>
+#include <dsd-neo/core/vocoder.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -142,6 +143,19 @@ typedef struct {
     dsd_sdrtrunk_proto_id protocol;
 } dsd_sdrtrunk_check_result;
 
+/** A playlist's readiness function (dsd_mbe_play_files_when_ready()) as the readers carry it: @c ready is NULL when
+ *  there is none, or once it answered DSD_MBE_PLAY_PROCEED. */
+typedef struct {
+    dsd_mbe_play_ready_fn ready;
+    void* context;
+} dsd_mbe_play_gate;
+
+/**
+ * A file's commit boundary: 1 when it may commit (no @p gate, no function, or the function answered
+ * DSD_MBE_PLAY_PROCEED, after which it is cleared), 0 when the function answered DSD_MBE_PLAY_STOPPED.
+ */
+int dsd_mbe_play_gate_pass(dsd_mbe_play_gate* gate, dsd_opts* opts, dsd_state* state);
+
 /** Who plays an SDRTrunk export. */
 typedef enum {
     DSD_SDRTRUNK_CALLER_DIRECT =
@@ -151,12 +165,13 @@ typedef enum {
 
 /**
  * Plays the SDRTrunk export open at @p f, named @p name, from its start: read whole, its shape checked, then checked
- * for a frame the reader plays (each Stop-aware); then the commit (the identity, for the playlist; the "playing" line;
- * the earlier file's call ended) and the walk, Stop honoured at each member. Borrows @p f: never closes it. A file that
- * does not commit changes nothing and logs why (named; "the MBE input" for an empty name), except Stop.
+ * for a frame the reader plays (each Stop-aware); then @p gate's readiness (NULL: none; DSD_MBE_PLAY_STOPPED ends it
+ * stopped there); then the commit (the identity, for the playlist; the "playing" line; the earlier file's call ended)
+ * and the walk, Stop honoured at each member. Borrows @p f: never closes it. A file that does not commit changes nothing
+ * and logs why (named; "the MBE input" for an empty name), except Stop.
  */
 dsd_mbe_file_result dsd_sdrtrunk_json_play(dsd_opts* opts, dsd_state* state, FILE* f, const char* name,
-                                           dsd_sdrtrunk_caller caller);
+                                           dsd_sdrtrunk_caller caller, dsd_mbe_play_gate* gate);
 
 /** The check pass alone, on @p size bytes of NUL-terminated @p text, which it reads and never writes (tests). */
 dsd_sdrtrunk_check_result dsd_sdrtrunk_json_check_text(char* text, size_t size);

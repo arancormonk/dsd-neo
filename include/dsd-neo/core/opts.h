@@ -418,6 +418,8 @@ struct dsd_opts {
     int m17_use_ip;             //if enabled, open UDP and broadcast IP frame
     int m17_portno;             //default is 17000
     dsd_socket_t m17_udp_sock;  //actual UDP socket for M17 to send to
+    /* The socket the M17 UDP/IP frame receiver (-fU) binds, its own: the UDP audio output keeps udp_sockfd. */
+    dsd_socket_t m17_ip_rx_sock;
     dsd_socket_t tcp_sockfd;
     int tcp_portno;
     int rtltcp_enabled;  // 1 when using rtl_tcp backend
@@ -483,6 +485,13 @@ struct dsd_opts {
     dsd_frontend_kind frontend_kind;
     uint8_t show_keys;               //show radio key/keystream material in CLI/status output (0=redacted)
     uint8_t symbol_out_file_is_auto; //if the user hit the R key
+    /* 1: the run opens symbol_out_file as its capture when it starts (-c; issue #1023). A request of one session:
+       cleared when the open is tried, when a run ends, when a bootstrap starts or returns without a run, and by
+       dsd_engine_release_outputs(). */
+    uint8_t symbol_out_open_at_start;
+    /* 1 once the run's start created or found mbe_out_dir (-d) as a folder, or a capture was created in it later (a
+       folder made after the start failed it); a frontend names the folder only then. */
+    uint8_t mbe_out_dir_ready;
     uint8_t reverse_mute;
     uint8_t dmr_dmrla_is_set; //flag to tell us dmrla is set by the user
     uint8_t dmr_dmrla_n;      //n value for dmrla

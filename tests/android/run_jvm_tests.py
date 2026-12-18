@@ -688,7 +688,7 @@ def teardown_receiver_contract(jni):
             "under g_lifecycle_lock)"
         )
     # nativeConfigure refuses a new session once the flag is set, under g_lock, before the record begins and before
-    # the bootstrap's side effects (output files opened, a capture truncated). Its early errors end the record begun
+    # the bootstrap. Its early errors end the record begun
     # for them as failed, as a bootstrap failure does.
     configure = squashed(c_function(jni, r"DsdNative_nativeConfigure\("))
     if not in_order(
@@ -827,10 +827,16 @@ def native_lifecycle_contract():
     if not re.search(r"DsdNative_nativeStop\(JNIEnv\* env, jclass clazz, jboolean user_requested,\s*jstring cause\)", jni):
         return "android/dsdneo_jni.cpp: nativeStop must take the jstring cause after user_requested"
     # A stop the configure discards must not leave its cause latched (#647): the flag reset and the new record share one
-    # lifecycle-lock block, and nativeStop latches its cause and raises its flag inside one.
+    # lifecycle-lock block, and nativeStop latches its cause and raises its flag inside one. The runtime's host stop
+    # latch, which the engine raises again after its reset (issue #1023), is cleared and set with the flag.
     lock = r"std::lock_guard<std::mutex> status_guard\(g_lifecycle_lock\);"
-    if not re.search(lock + r"[^}]*g_stop_requested\.store\(false\);[^}]*g_run_status\.begin\(", jni):
-        return "android/dsdneo_jni.cpp: nativeConfigure must clear g_stop_requested before begin() under g_lifecycle_lock"
+    if not re.search(
+        lock + r"[^}]*g_stop_requested\.store\(false\);\s*dsd_host_stop_clear\(\);[^}]*g_run_status\.begin\(", jni
+    ):
+        return (
+            "android/dsdneo_jni.cpp: nativeConfigure must clear g_stop_requested and the host stop latch before begin() "
+            "under g_lifecycle_lock"
+        )
     if not re.search(lock + r"[^}]*note_stop_cause\([^}]*g_stop_requested\.store\(true\);", jni):
         return "android/dsdneo_jni.cpp: a stop must latch its cause and raise g_stop_requested under g_lifecycle_lock"
     # #979: the stop's native work is one function, request_stop(), which nativeStop and the app teardown's own
@@ -843,7 +849,7 @@ def native_lifecycle_contract():
     guard = re.search(r"if \(!g_initialized\.load\(\)\) \{\s*return kStatusBadState;\s*\}", body)
     arm = body.find("dsd_qt::DiagnosticsLog::armStartupDiagnostics();")
     latch = body.find("dsd_android::note_stop_cause(g_run_status, cause);")
-    stop_raised = body.find("dsd_request_shutdown(nullptr, nullptr);")
+    stop_raised = body.find("dsd_host_stop_latch();")
     unconditional_arm = (
         "if (!g_initialized.load()) { return kStatusBadState; } dsd_qt::DiagnosticsLog::armStartupDiagnostics();"
     )
@@ -859,12 +865,13 @@ def native_lifecycle_contract():
             "and raises the stop"
         )
     # It never takes g_lock (nativeConfigure holds that across the bootstrap's file I/O). The lifecycle lock covers
-    # the latch of the cause and the flag and nothing more; after it, only the user's stop abandons the rdio uploads
-    # (#718 D4), and then the stop is raised, each once.
+    # the latch of the cause, the user's cancel of the rdio uploads (#718 D4, published before the exit flag rises, so
+    # the final call is not uploaded) and the host stop latch, the stop's one raise of the exit flag (issue #1023), each
+    # once and nothing more.
     tail = (
         "{ std::lock_guard<std::mutex> status_guard(g_lifecycle_lock); "
-        "dsd_android::note_stop_cause(g_run_status, cause); g_stop_requested.store(true); } "
-        "if (user_requested) { dsd_rdio_upload_cancel(); } dsd_request_shutdown(nullptr, nullptr); return kStatusOk; }"
+        "dsd_android::note_stop_cause(g_run_status, cause); g_stop_requested.store(true); "
+        "if (user_requested) { dsd_rdio_upload_cancel(); } dsd_host_stop_latch(); } return kStatusOk; }"
     )
     flat = squashed(body)
     # The whole body, from its opening brace: nothing may come ahead of the initialized guard (an early return there
@@ -880,11 +887,12 @@ def native_lifecycle_contract():
         "g_lock" in body
         or flat != whole
         or flat.count("dsd_rdio_upload_cancel(") != 1
-        or flat.count("dsd_request_shutdown(") != 1
+        or flat.count("dsd_host_stop_latch(") != 1
+        or "dsd_request_shutdown(" in flat
     ):
         return (
-            "android/dsdneo_jni.cpp: request_stop() must not take g_lock, must hold g_lifecycle_lock only for the "
-            "latch, and must then cancel the uploads for the user's stop only and raise the stop, each once"
+            "android/dsdneo_jni.cpp: request_stop() must not take g_lock, and under g_lifecycle_lock only latch the "
+            "cause, cancel the uploads for the user's stop only and then latch and raise the stop, each once"
         )
     # nativeStop forwards its own two arguments, its cause unread, and the teardown asks as a lifecycle stop, not the
     # user's. The cause is read in one place, which request_stop() calls after its guard and arm.
@@ -911,8 +919,8 @@ def native_lifecycle_contract():
     init = re.search(r"DsdNative_nativeInit\(.*?\n\}", jni, re.S)
     if not init or "dsd_android::install_receiver_policy();" not in init.group(0):
         return "android/dsdneo_jni.cpp: nativeInit must call dsd_android::install_receiver_policy()"
-    # #782 gate r2 H3: only a run's dsd_engine_cleanup() closes the files the bootstrap opens (-c, -w, -6; -P opens its
-    # per-call WAVs only at the run's start), so every way a configured session ends without nativeRun() closes them:
+    # #782 gate r2 H3: every way a configured session ends without nativeRun() gives it up (its output requests; the
+    # bootstrap opens no output, a run's start does, issue #1023):
     # a discard, a failed or exiting configure, the next configure over one never run
     # (SessionObjects::prepare_for_configure() releases before its reset), and nativeDestroy()
     # (SessionObjects::destroy() releases before it frees the objects).

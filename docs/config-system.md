@@ -529,9 +529,10 @@ that starts with `-` (issue #1037): `-` alone is stdin, as `-i -` is, and anythi
 (write the file as `./-name`); a config applied while dsd-neo runs (the terminal's load, the API's `config_apply`)
 refuses `-` too, since only a start can read stdin. The other path keys (`event_log`, `static_wav`, the CSV paths and
 the rest) are taken as written, a leading `-` included: the command line refuses such a value, but a live setting (the
-terminal's event log, recording or per-call folder fields) can still set one, and a save keeps it. A refused start can still create or
-truncate the output files its command line names (`-6` and `-c`; see "Recording & Files" in `docs/cli.md`, issue
-#1023).
+terminal's event log, recording or per-call folder fields) can still set one, and a save keeps it. The files and
+folders the output keys name (`static_wav`, `raw_wav`, `per_call_wav_dir`, `event_log`, `frame_log`, `p25_sm_log`), like
+those the command line names, open only when the run starts, so a refused start leaves them as they were (see
+"Recording & Files" in `docs/cli.md`, issue #1023).
 
 ---
 

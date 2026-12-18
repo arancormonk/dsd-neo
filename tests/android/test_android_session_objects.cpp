@@ -12,8 +12,9 @@
  * dsd_android::SessionObjects, the owner nativeInit(), nativeConfigure(), nativeDiscardConfigured() and nativeDestroy()
  * call, through the real bootstrap and engine, the way those entry points do: each configure after a run, a configure
  * that failed or exited, a configure discarded unrun and an unrun configure takes only its own channel map and options,
- * closes what the earlier one left open, survives an allocation failure in its reset, and a replay after a live run
- * gets the replay decode clock.
+ * gives the earlier one up, survives an allocation failure in its reset, and a replay after a live run gets the replay
+ * decode clock. A configure opens no output (issue #1023): an unrun session, and a run its start stops, leave the files
+ * they name as they were; a run that starts opens them, and its end closes them.
  */
 
 #include <dsd-neo/core/init.h>
@@ -322,30 +323,54 @@ test_configure_after_a_failed_or_exiting_one(void) {
     }
 }
 
+bool
+write_text(const char* path, const char* text) {
+    FILE* fp = dsd_fopen_private(path, "wb");
+    if (fp == nullptr) {
+        return false;
+    }
+    const size_t len = strlen(text);
+    const bool ok = fwrite(text, 1, len, fp) == len;
+    return fclose(fp) == 0 && ok;
+}
+
+bool
+path_exists(const char* path) {
+    dsd_stat_t st;
+    return dsd_stat_path(path, &st) == 0;
+}
+
+/* An earlier capture at the -c path: a configure, a discard or a stopped start must leave it as it is. */
+constexpr char kEarlierCapture[] = "an earlier capture, longer than a symbol header";
+
 /* nativeDiscardConfigured(): a configured session given up unrun, then the next configure. */
 void
 test_configure_after_a_discarded_one(void) {
     Owned owned;
     dsd_android::SessionObjects& session = owned.objects;
     check("create", session.create());
+    check("an earlier capture", write_text(g_paths.symbols, kEarlierCapture));
     std::vector<std::string> args = session_a_args();
     args.insert(args.end(), {"-c", g_paths.symbols});
     if (!prepare(&session, "first prepare") || configure(&session, args) != DSD_BOOTSTRAP_CONTINUE) {
         check("session A configures", false);
         return;
     }
+    check("A's configure opened no capture", session.opts()->symbol_out_f == nullptr);
+    check("A's configure records the capture for its run", session.opts()->symbol_out_open_at_start == 1U);
     session.release_outputs();
-    check("the discard closes A's symbol capture", session.opts()->symbol_out_f == nullptr);
-    check("the closed capture holds its header", file_size(g_paths.symbols) == 16);
+    check("the discard drops A's capture request", session.opts()->symbol_out_open_at_start == 0U);
+    check("the earlier capture keeps its bytes", file_size(g_paths.symbols) == (long)(sizeof kEarlierCapture - 1U));
     if (!prepare(&session, "prepare after a discard")
         || configure(&session, session_b_args()) != DSD_BOOTSTRAP_CONTINUE) {
         check("session B configures after a discarded A", false);
         return;
     }
     check_only_session_b(session, "after a discard");
+    (void)remove(g_paths.symbols);
 }
 
-/* A configured session neither run nor discarded holds its output files: the next configure, and destroy, close them. */
+/* A configured session neither run nor discarded opened no output: the next configure, and destroy, create none. */
 void
 test_unrun_outputs_closed(void) {
     for (int by_destroy = 0; by_destroy < 2; by_destroy++) {
@@ -360,23 +385,74 @@ test_unrun_outputs_closed(void) {
             check("session A configures with outputs", false);
             return;
         }
-        check("A's configure opened its outputs",
-              session.opts()->symbol_out_f != nullptr && session.opts()->wav_out_f != nullptr);
+        check("A's configure opened none of its outputs",
+              session.opts()->symbol_out_f == nullptr && session.opts()->wav_out_f == nullptr);
+        check("A's configure created no file", !path_exists(g_paths.symbols) && !path_exists(g_paths.wav));
         if (by_destroy != 0) {
             session.destroy();
             check("destroy forgets the objects", !session.exists());
-            check("destroy closed A's symbol capture", file_size(g_paths.symbols) == 16);
+            check("destroy created no capture", !path_exists(g_paths.symbols));
             continue;
         }
         if (!prepare(&session, "prepare over an unrun configure")) {
             return;
         }
-        check("the reset closed A's symbol capture", file_size(g_paths.symbols) == 16);
+        check("the reset created no file", !path_exists(g_paths.symbols) && !path_exists(g_paths.wav));
         check("the reset left no output open",
               session.opts()->symbol_out_f == nullptr && session.opts()->wav_out_f == nullptr);
         check("session B configures over an unrun A", configure(&session, session_b_args()) == DSD_BOOTSTRAP_CONTINUE);
         check_only_session_b(session, "over an unrun configure");
     }
+}
+
+/* A run on the configured objects with no start hook, as a host with no frontend makes: it opens its outputs, reads
+   its tenth of a second to the end, and its cleanup closes them. */
+int
+run_to_the_end(dsd_android::SessionObjects* session) {
+    return dsd_engine_run_with_lifecycle(session->opts(), session->state(), nullptr);
+}
+
+/* A run its start hook stops (as nativeRun's does for a Stop pressed during the start) touches no output; one that
+   starts opens them, and its end closes them: the capture has its header and more, the static WAV is there, and no
+   handle stays open. */
+void
+test_run_outputs_open_at_start_and_close_at_the_end(void) {
+    (void)remove(g_paths.wav);
+    check("an earlier capture", write_text(g_paths.symbols, kEarlierCapture));
+    std::vector<std::string> args = session_b_args();
+    args.insert(args.end(), {"-c", g_paths.symbols, "-w", g_paths.wav});
+    {
+        Owned owned;
+        dsd_android::SessionObjects& session = owned.objects;
+        check("create", session.create());
+        if (!prepare(&session, "first prepare") || configure(&session, args) != DSD_BOOTSTRAP_CONTINUE) {
+            check("the session with outputs configures", false);
+            return;
+        }
+        RunView view = {};
+        check("the stopped start runs", run_briefly(&session, &view) == 0 && view.calls == 1);
+        check("the stopped start keeps the earlier capture",
+              file_size(g_paths.symbols) == (long)(sizeof kEarlierCapture - 1U));
+        check("the stopped start creates no static WAV", !path_exists(g_paths.wav));
+        check("the stopped start drops its capture request", session.opts()->symbol_out_open_at_start == 0U);
+    }
+    Owned owned;
+    dsd_android::SessionObjects& session = owned.objects;
+    check("create", session.create());
+    if (!prepare(&session, "prepare for the full run") || configure(&session, args) != DSD_BOOTSTRAP_CONTINUE) {
+        check("the session with outputs configures again", false);
+        return;
+    }
+    check("the full run ends cleanly", run_to_the_end(&session) == 0);
+    check("the run's end closed its outputs",
+          session.opts()->symbol_out_f == nullptr && session.opts()->wav_out_f == nullptr);
+    check("the run's capture has its header and its symbols", file_size(g_paths.symbols) > 16);
+    check("the run's static WAV is there", file_size(g_paths.wav) >= 44);
+    session.release_outputs();
+    check("a release after the run finds nothing open",
+          session.opts()->symbol_out_f == nullptr && session.opts()->wav_out_f == nullptr);
+    (void)remove(g_paths.symbols);
+    (void)remove(g_paths.wav);
 }
 
 /* initState() cannot allocate during a reset: that configure fails, and the next one resets and succeeds. */
@@ -469,6 +545,7 @@ main(void) {
     test_configure_after_a_failed_or_exiting_one();
     test_configure_after_a_discarded_one();
     test_unrun_outputs_closed();
+    test_run_outputs_open_at_start_and_close_at_the_end();
     test_reset_allocation_failure_retries();
 #ifdef USE_RADIO
     test_replay_after_a_live_run();

@@ -399,7 +399,14 @@ Tip: If paths or names contain spaces, wrap them in single quotes.
 
 ## Display & UI
 
-- `--frontend terminal` Use the terminal UI (`-N` is the supported short alias)
+- `--frontend terminal` Use the terminal UI (`-N` is the supported short alias). A terminal it cannot open (a `TERM`
+  with no terminfo entry or only a generic one such as `unknown`, a hard-copy terminal type such as `lpr`, or none
+  set) fails the start with exit status 1 and a line saying why, before the run decodes anything or opens an output. On
+  Windows, PDCurses can still end the program itself on a console it cannot set up (redirected input, a console too
+  small); the rest of the shutdown is then skipped.
+  While the UI runs it hides stderr (see `-Z` below); the errors logged meanwhile, such as a start failure of a short
+  run (a `-r` file that cannot open) or an `--api` port already taken, are shown once when it closes, under
+  `NOTICE: Messages written while the terminal UI hid the console:`.
 - `--frontend native` remains accepted and maps to headless mode. The retired native provider was a non-rendering
   scaffold; this keeps existing invocations working without restoring its provider/threading layer.
 - `-Z` Log MBE/PDU payloads to stderr (verbose), including encrypted P25 voice frames when media is gated, the raw
@@ -426,7 +433,11 @@ Tip: If paths or names contain spaces, wrap them in single quotes.
   With `--frontend terminal` / `-N`, redirect stderr to capture them:
   `dsd-neo -Z --frontend terminal 2> console_log.txt`. The terminal frontend suppresses stderr when it is a TTY
   to protect the screen, and warns before opening the UI if payload logging is enabled without a redirect.
-  Already-redirected stderr is preserved; `--frontend none -Z` leaves console payload output visible.
+  Already-redirected stderr is preserved; `--frontend none -Z` leaves console payload output visible. Of what the
+  suppression hides, only error messages come back: the UI's close prints them once under
+  `NOTICE: Messages written while the terminal UI hid the console:` (the first 32 that fit in 8 KiB, then how many
+  more were not kept). Payload and other console output is not kept. Redirected stderr received them as they were
+  logged, so nothing is printed twice.
 - `--frame-log <file>` Append one-line timestamped frame traces (separate from event log)
 - Under `-fT` the terminal frontend (`-N`) shows the TETRA working mode, network, call following,
   control and traffic channels, MM status and codec health in Call Info, as the Qt/Android monitor does.
@@ -527,9 +538,53 @@ Windows console runs:
 
 ## Recording & Files
 
-Some outputs are opened while the command line is read, so a start that is refused or ends at once still leaves them
-so (issue #1023): `-6` and `-c` create or truncate their files, `-w` creates its WAV or opens an existing one to append
-to it, `-d` creates the folder it names, and `-Q` creates `./DSP`, the folder its file goes in.
+Outputs open when the run starts, not while the command line is read (issue #1023): the options and config keys only
+record what they ask for. Once every start step has passed (the config and CSV files loaded, the input open, a radio
+receiver set up, and the frontends' start, such as the terminal UI's, done), the run creates its folders and opens its
+files, once: the `-d` folder, `./DSP` for `-Q`, the `-7` folder with `-P`, the `--wav-journal` journal, the per-call
+WAVs (`-P`), the static WAV (`-w`, or the config's `static_wav`), the raw WAV (`-6`, or `raw_wav`) and the symbol
+capture (`-c`). The control API (`--api`) is optional: a server that fails to start is logged and does not refuse the
+run, so the outputs open anyway. Their notices (`NOTICE: Raw audio WAV output: raw.wav`) print then, and only for a file
+that opened. A start that ends first touches none of them: an existing `-c`, `-6` or `-w` file keeps its bytes, and no
+file or folder appears. That covers an option refused while the command line is read, `-h`, `--print-config` and the
+other options that print and exit, `--rtl-list`, a config refused at the start, an input that does not open, a symbol
+capture input whose header cannot be used (see `--symbol-capture-format`), a radio receiver that fails its start, an M17
+mode that cannot set up (see M17 Encoding), a terminal UI that cannot open (see Display & UI), and a Stop during the
+start. A radio receiver is waited for before the frontends start: one that fails while it sets up (a SoapySDR stream
+that cannot be activated, an RTL-SDR dongle whose USB transfers never start) fails the run with exit status 1. It counts
+as started once it is set up, not once it hears a signal, so a silent receiver starts. MBE playback (`-r`) opens the
+outputs once its reader accepts the first file it can play, before its `playing` line; a list in which no file plays
+touches none of them.
+
+Opening the outputs is one short step that a Stop does not interrupt. A Stop that arrives while they open lets every
+one of them open and every held log record (below) be written, then ends the run before it decodes anything or plays
+a file. An open can wait: on Linux a `-c` or `-6` file named at a FIFO opens write-only and waits for a reader, while
+macOS refuses it at once (reported, decoding goes on). A FIFO is no supported `-w` target: the static WAV opens for
+reading and writing, to append to an existing WAV, and can wait reading a header even with a reader attached. A second Ctrl-C (SIGINT, or SIGTERM, SIGHUP) while a stop is pending ends the
+program at once, skipping the normal shutdown: recordings open then are not finalized and the last log records may be
+missing.
+
+The event log (`-J`), the frame log (`--frame-log`) and the P25 state-machine log (`--p25-sm-log`) follow the same
+rule. What they record before the run starts (the start lines, a trunk scan's first target) is held, then written in
+order and with its own time stamps once the outputs open; a run that never starts writes none of it. Up to 256 KiB of
+records are held. Past that, each log affected gets one line saying how many records were dropped before decoding
+started, and the console gets one warning.
+
+An output that does not open, or a folder that cannot be created, does not stop the run. Its error is logged as each
+option below says, and decoding goes on without it. For the outputs the start opens (the folders, the journal, the
+per-call, static and raw WAVs and the symbol capture), one notice in the terminal UI and the app names it:
+`Failed: Output open -> raw.wav; decoding goes on without it (see log)`, or, when several failed,
+`Failed: 3 outputs did not open (first: raw.wav); decoding goes on without them (see log)`. The three text logs open at
+their first record instead, so one that cannot open is only logged (the event log once per destination per session),
+with no notice. The terminal UI hides the console while it runs (see `-Z`); the errors logged meanwhile are printed
+again, once, when it closes.
+
+Two files are still opened outside this rule: `--iq-capture` and the `DSD_NEO_RTL_PERF_CSV` file are opened by the
+radio stream as it starts, before the frontends do, so a start that fails after the stream started can already have
+created or written over them (issue #1059). For the same reason an `--iq-capture` file's folder must already exist:
+the session's own folders (`-d`, `-7`, `./DSP`) are created only once the run starts, after the radio stream opened
+the capture, so `-P -7 rec --iq-capture rec/session` needs `rec` made first. `--p25-bandplan-export` is written at the
+end, and only by a run that started processing its input (see that option).
 
 - `-6 <file>` Save raw audio WAV (48k/mono), in every decode mode, with or without a sync (NXDN, dPMR and M17 noise
   is held back by those protocols' CRC confirmation, not left out of the recording): the input before the monitor's
@@ -537,8 +592,10 @@ to it, `-d` creates the folder it names, and `-Q` creates `./DSP`, the folder it
   at another rate (see "The analog outputs" under Inputs). On radio input the analog monitor's audio is saved at the
   level a PCM input at the reference has: a 1 kHz tone at 3 kHz deviation, or AM at 50% modulation, peaks at -12 dBFS
   at the default RTL `vol` of 2, whatever `-n` is, so open-squelch FM noise can clip. Audio input, and the FSK
-  discriminator output digital decoding reads on radio input, are saved as they are. Large files (≈360 MB/hour)
-- `-w <file>` Save decoded audio to a single WAV (mutually exclusive with `-P`)
+  discriminator output digital decoding reads on radio input, are saved as they are. Large files (≈360 MB/hour).
+  The file is created, or an existing one emptied, when the run starts.
+- `-w <file>` Save decoded audio to a single WAV (mutually exclusive with `-P`). It is created, or an existing WAV
+  opened to add to, when the run starts.
 - `-P` Per‑call WAV saving (auto‑named files in a folder; mutually exclusive with `-w`). A finished call is
   published under a name no other recording holds: a name already taken draws another number, so an earlier
   recording is never replaced. That holds outright where the filesystem offers a no-replace rename or hard links;
@@ -679,8 +736,11 @@ to it, `-d` creates the folder it names, and `-Q` creates `./DSP`, the folder it
   changes nothing, and the next file still plays. The run then exits with status 1. A raw file whose last frame is cut
   short plays its whole frames, with `Warning: the last frame of x.amb is cut short (3 of 8 bytes) and is not played`,
   and is no error; a read error after frames have played is one (`Error: reading x.amb failed after 12 frames`). Stop
-  ends the run with status 0, or 1 when a file failed before it. Outputs opened at the start (`-w`, `-c`, `-6`, the
-  per-call recordings) open whether or not any file plays; an MBE capture (`-d`) is created only by a frame played.
+  ends the run with status 0, or 1 when a file failed before it. The outputs (`-w`, `-c`, `-6`, the `-d` folder, the
+  per-call recordings, the logs) open when the reader accepts the first file it can play, before its `playing` line,
+  so a list in which no file plays, or a Stop before the reader accepts one, leaves them all as they were. A Stop
+  while they open lets them all open (see Recording & Files), then ends the run with no file played; an MBE capture
+  file (`-d`) is created only by a frame played.
   SDRTrunk JSON exports support P25, DMR, and NXDN enhanced-half-rate voice. NXDN playback accepts clear voice,
   the 15-bit scrambler, DES-OFB, and AES-256-OFB; use `-R`, `-1`, or `-H`, respectively, or a key CSV indexed by
   the recorded key ID. For an encrypted NXDN scrambler export without algorithm metadata, use `-4 -R <key>`.
@@ -757,16 +817,25 @@ to it, `-d` creates the folder it names, and `-Q` creates `./DSP`, the folder it
   code, so one with no talkgroup uses `--rdio-unknown-talkgroup` ([Digital calls with no talkgroup in
   rdio-scanner](#digital-calls-with-no-talkgroup-in-rdio-scanner)). A raw `.imb`, `.amb` or `.dmb` file names no call:
   one that plays is recorded, one recording per file, and never exported.
-- `-c <file>` Save symbol captures to a .bin file
+- `-c <file>` Save symbol captures to a .bin file. It is created, or an existing one emptied, when the run starts. A
+  file that cannot be opened, or whose header cannot be written (a full disk), is an error in the log, and decoding
+  goes on without the capture.
 - `--symbol-capture-format <soft|legacy>` Select the current soft/v2 writer. `legacy` remains accepted as an alias; it
   does not reactivate the removed one-byte writer.
   The current writer emits `DSDNSYM2` version 2 records with soft-decision metrics. The reader also accepts historical
   headerless dibit captures so persisted files remain replayable; a file carrying `DSDNSYM2` magic with an unsupported
-  version or record size is rejected rather than reinterpreted as headerless data. Remove the headerless reader after
-  those captures are migrated or their support window ends. Neither stored format carries the NXDN symbol rate, so NXDN
-  capture replay requires `-fi` or `-fn` instead of `-fa`.
-- `-d <dir>` Save raw MBE vocoder frames in this folder, with or without a trailing separator (created if missing;
-  a path longer than 1023 bytes is refused). A capture file is created by the first frame written to it, so a call
+  version or record size, or a header cut short, is rejected rather than reinterpreted as headerless data. A `-i`
+  capture refused so, or one whose header cannot be read, stops the run before it starts, with exit status 1. A capture
+  refused after the run started (one a debug pass reopens with `-~`, or a live input switch to a `.bin`) ends the
+  session with exit status 0, as before. Remove
+  the headerless reader after those captures are migrated or their support window ends. Neither stored format carries
+  the NXDN symbol rate, so NXDN capture replay requires `-fi` or `-fn` instead of `-fa`.
+- `-d <dir>` Save raw MBE vocoder frames in this folder, with or without a trailing separator (created when the run
+  starts if missing; a path longer than 1023 bytes is refused). Only the last `-d` counts, and only its folder is
+  created, not a missing parent: `-d rec -d rec/mbe` makes `rec/mbe` only where `rec` already exists, and otherwise
+  logs that it could not create it. Earlier versions created every `-d` folder as it was read, so an earlier `-d` could
+  make a parent another output (`-7`, `-c`) needed; it no longer does. The `-d`, `-7` and `./DSP` folders may still be
+  each other's parents, in either order. A capture file is created by the first frame written to it, so a call
   none of whose frames may be recorded leaves no file. Each file holds one protocol's frames in one record format,
   named by its 4-byte header and extension: `.imb` (IMBE: P25 Phase 1, ProVoice, YSF full rate), `.amb` (AMBE 2450:
   DMR, P25 Phase 2, NXDN, dPMR, X2-TDMA, YSF V/D1 and V/D2) or `.dmb` (D-STAR AMBE 2400); `-r` plays them back.
@@ -800,7 +869,9 @@ to it, `-d` creates the folder it names, and `-Q` creates `./DSP`, the folder it
   `--dmr-csi-ee72`) decrypts them, as before. A key the call's own signalling selects waits for that
   signalling to pass its check. On a rigctl peer, audio still inside the radio software right after a retune can end
   that wait early (see `-U`). YSF frames are captured once a FICH has verified the transmission on the carrier.
-- `-J <file>` Append event log output. Every line starts with a `YYYY-MM-DD HH:MM:SS` stamp, so the file
+- `-J <file>` Append event log output. A file that cannot be opened is reported once a run for each file name
+  (`Error - could not open event log file events.log; events are not saved to it`); decoding goes on, and the events
+  are not written there. Every line starts with a `YYYY-MM-DD HH:MM:SS` stamp, so the file
   filters, sorts and splits by time with ordinary line tools. An event's detail lines (`Text:` for a decoded
   text message, `Talker Alias:`, `GPS:`, `DSD-neo:` for a decoder notice) follow its line and repeat that
   event's own stamp rather than reading the clock again. A `GPS:` line carries one label, also when the position text
@@ -916,9 +987,11 @@ to it, `-d` creates the folder it names, and `-Q` creates `./DSP`, the folder it
   2026-04-30 09:12:20 DMR TGT: 00000100; SRC: 00000000; Slot 1;
   2026-04-30 09:12:20 Reacquired: DMR TGT: 00000100; SRC: 00004321; Slot 1;
   ```
-- `--frame-log <file>` Append frame-level one-line timestamped traces
+- `--frame-log <file>` Append frame-level one-line timestamped traces. Traces from before the run starts are held
+  until it does (see the start of this section).
 - `--p25-sm-log <file>` Append P25 state-machine health and frequency-decision traces. Grant traces identify initial
   assignments versus updates; post-call stale-update handling reports guard, validation-probe, and activity outcomes.
+  Traces from before the run starts (its `event=init` line) are held until it does.
 
 Per-call WAVs are written per *segment*, not per history row. When sync is lost mid-transmission and the same call is
 reacquired within the reacquisition window, the Activity history keeps one row for the whole transmission while each
@@ -1045,7 +1118,8 @@ does.
   port outside 1-65535, or a second, different port for an index is an error; repeating the same pair is not. Config
   key: `mode.dmr_udp_comp_ports` (comma-separated, e.g. `"97=4005,98=4007"`); the first CLI entry replaces the config
   list.
-- `-Q <file>` Write structured DSP or M17 stream data to `./DSP/<file>`. With `--dmr-hytera-ota-key` and `-Z`, the
+- `-Q <file>` Write structured DSP or M17 stream data to `./DSP/<file>`; `./DSP` is created when the run starts if it
+  is missing. Given twice, the last `-Q` names the file. With `--dmr-hytera-ota-key` and `-Z`, the
   DMR bursts written here are known plaintext beside the decrypted payloads (see DMR Burst Debugging).
 - `-q` Reverse mute: mute clear audio, play encrypted audio, whether or not a loaded key decrypts it. It applies to
   the protocols whose encryption the decoder classifies: DMR, P25 (encrypted P25 without a key plays only while
@@ -1211,7 +1285,12 @@ Limits:
 ## IQ Capture And Replay
 
 - `--iq-capture <path>` Capture raw I/Q plus metadata sidecar. When `<path>` has no extension, `.iq` is added, so
-  `--iq-capture mycap` writes `mycap.iq` and `mycap.iq.json`.
+  `--iq-capture mycap` writes `mycap.iq` and `mycap.iq.json`. The radio stream opens the capture as it starts, before
+  the frontends and the session's other outputs, so a start that fails after the stream started (a terminal UI that
+  cannot open, say) can already have written over the file (issue #1059). The capture's folder must already exist:
+  the session's own folders (`-d`, `-7`, `./DSP`) are created only once the run starts, after the receiver, so a
+  capture inside one of them (`-P -7 rec --iq-capture rec/session` with no `rec` yet) fails the start with
+  `Failed to open IQ capture writer: failed to open capture data file 'rec/session.iq': ...`.
 - `--iq-capture-format <cu8|cf32>` Capture format request (`cu8` default).
 - `--iq-capture-max-mb <n>` Capture byte cap in MiB (`0` unlimited).
 - `--iq-replay <path>` Replay capture metadata/data, or a two-channel WAV I/Q recording from other SDR software (its
@@ -3482,11 +3561,18 @@ channel is delayed.
   bandwidth, optional WACN/SYS) for sites that never broadcast `IDEN_UP`; rows yield to a real `IDEN_UP`. Format
   in `docs/csv-formats.md`, starter in `examples/p25_bandplan.csv`.
 - Export the learned P25 band plan at clean shutdown: `--p25-bandplan-export <file>` — writes the identifier
-  tables learned this run (every target's under `--trunk-scan`, tagged with their WACN/SYS) in the same format, so
-  the next run can load them with `--p25-bandplan`. The terminal menu has the same action live. LCW-only entries
+  tables the run holds (every target's under `--trunk-scan`, tagged with their WACN/SYS) in the same format, so the
+  next run can load them with `--p25-bandplan`: those learned over the air and those a `--p25-bandplan` import seeded.
+  Only a run that processed its input writes it: a start that failed (an input or a terminal that could not open)
+  leaves an existing file as it was, and a processed run with no identifier to export warns once and writes nothing.
+  The terminal menu has the same action live. LCW-only entries
   export with an empty type and yield to a TDMA definition when reimported; typed definitions take precedence
-  within the same system scope. Export warns when the 64-row limit omits entries. See `docs/csv-formats.md` for
-  the offset encoding and channel-map invalidation rules.
+  within the same system scope. Export warns when the 64-row limit omits entries. Only a run that started processing
+  its input writes it (a live input from the decode loop's first pass, before anything is read; `-r` from the first
+  frame that plays): a start that fails, or a stop before that point, leaves an existing file as it was. A run that
+  started writes every identifier its tables hold, the rows a `--p25-bandplan` import seeded included, even when it
+  read no input or learned nothing new; with no identifier at all it writes nothing, with one warning. See
+  `docs/csv-formats.md` for the offset encoding and channel-map invalidation rules.
 - Group list CSV (allow/block + labels, optional `priority/preempt/audio/record/stream` policy columns; exact IDs,
   ranges and digit patterns such as `12xx` or `*`): `-G <file>`; pattern starter in `examples/group_patterns.csv`.
   Radio aliases heard over the air (P25, the DMR talker alias, the NXDN Kenwood alias) are learned into this list as
@@ -4001,6 +4087,21 @@ Troubleshooting:
 
 The local encoders emit unencrypted, unsigned frames. M17 CSMA channel access is not implemented; see
 `docs/m17-support.md`.
+
+Start
+
+- Each M17 mode sets itself up before the run starts. The stream encoder (`-fZ`) checks that it can read its input
+  (Pulse audio, stdin, TCP or UDP audio, or a radio in a build with radio support) and, in a build with Codec2, that
+  its Codec2 encoder is there. A build without Codec2 has no voice encoder: `-fZ` prints a warning at the start (`this
+  build has no Codec2 encoder: M17 stream frames (-fZ) carry no encoded voice, and receivers may play noise`), then
+  still reads its input and sends the stream with every voice payload zero-filled, which a receiver may play as noise
+  rather than silence. With `-o m17udp`, the stream and packet encoders (`-fZ`, `-fP`) open their socket. The M17
+  UDP/IP frame decoder (`-fU`) binds its receive socket and sets its receive timeout. A step that fails ends the run
+  with exit status 1 and a line saying why, before the frontends start and before any output opens (earlier versions
+  could send dead air first and end with no message).
+- A Stop during the start sends nothing: no dead air, no preamble, no packet.
+- The `-fU` receive socket is its own, apart from a UDP audio output: with `-o udp`, the decoded audio goes to the
+  `-o udp` target, whatever address the frames come from (issue #1057).
 
 M17 `-M` details
 

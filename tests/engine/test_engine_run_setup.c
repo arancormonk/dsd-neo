@@ -7,6 +7,7 @@
 #include <dsd-neo/core/audio.h>
 #include <dsd-neo/core/call_state.h>
 #include <dsd-neo/core/csv_import.h>
+#include <dsd-neo/core/dibit.h>
 #include <dsd-neo/core/events.h>
 #include <dsd-neo/core/file_io.h>
 #include <dsd-neo/core/init.h>
@@ -34,11 +35,13 @@
 #include <dsd-neo/runtime/exitflag.h>
 #include <dsd-neo/runtime/input_failure.h>
 #include <dsd-neo/runtime/log.h>
+#include <dsd-neo/runtime/shutdown.h>
 #include <dsd-neo/runtime/squelch.h>
 #include <locale.h>
 #include <math.h>
 #include <signal.h>
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -48,6 +51,7 @@
 #include "dsd-neo/core/safe_api.h"
 #include "dsd-neo/core/state_fwd.h"
 #include "dsd-neo/io/rtl_stream_fwd.h"
+#include "engine_test_support.h"
 #include "locale_test_support.h"
 #include "test_env.h"
 #include "test_support.h"
@@ -63,6 +67,23 @@ static int g_rtl_start_calls = 0;
 static int g_rtl_destroy_calls = 0;
 static int g_rtl_create_result = 0;
 static int g_rtl_start_result = 0;
+/* Issue #1023: the receiver's set-up result the wait fake returns (0 ready, 1 stopped first, -1 failed), its calls, and
+   the calls of each kind made before it returned. A stopped result raises the exit flag first, as a stop does. */
+static int g_rtl_wait_result = 0;
+static int g_rtl_wait_calls = 0;
+static int g_rtl_wait_starts_before = 0;
+static int g_rtl_wait_destroys_before = 0;
+/* The exit flag when the wait began (-1: no wait yet). */
+static int g_rtl_wait_exit_flag = -1;
+/* Nonzero: a stopped result is a reader's failure, reported (a device failure) before it raised the exit flag. */
+static int g_rtl_wait_reports = 0;
+/* The symbol records an M17 stream encoder run wrote to its symbol capture (its dead air comes first): what it sent. */
+static unsigned int g_m17_symbols_sent = 0U;
+/* The M17 run's capture, a -c request pending when the run began over a file with earlier bytes (issue #1023): whether
+   it still held them at the start hook (-1: no hook) and after the run, and its size after the run. */
+static int g_m17_capture_kept_at_start = -1;
+static int g_m17_capture_kept_after = 0;
+static long long g_m17_capture_bytes = 0;
 static int g_fake_rtl_context = 0;
 /* The options the stream was created with, and the replay centre they held then (issue #575). */
 static dsd_opts* g_rtl_create_opts = NULL;
@@ -93,6 +114,42 @@ __wrap_rtl_stream_start_gated(RtlSdrContext* ctx, const rtl_stream_start_gate* s
 }
 
 int
+__wrap_rtl_stream_wait_ready(const RtlSdrContext* ctx) {
+    (void)ctx;
+    g_rtl_wait_calls++;
+    g_rtl_wait_starts_before = g_rtl_start_calls;
+    g_rtl_wait_destroys_before = g_rtl_destroy_calls;
+    g_rtl_wait_exit_flag = (int)dsd_exitflag_load();
+    if (g_rtl_wait_result == 1 && g_rtl_wait_reports) {
+        dsd_input_failure_report(DSD_INPUT_FAILURE_DEVICE, -5);
+    }
+    if (g_rtl_wait_result == 1) {
+        dsd_exitflag_store(1);
+    }
+    return g_rtl_wait_result;
+}
+
+/* The fake stream has no samples: the M17 stream encoder's first read ends its input, as a stream that ended does. */
+int
+__wrap_rtl_stream_read_ex(RtlSdrContext* ctx, float* out, uint8_t* flags, size_t count, int* out_got) {
+    (void)ctx;
+    (void)out;
+    (void)flags;
+    (void)count;
+    if (out_got) {
+        *out_got = 0;
+    }
+    return -1;
+}
+
+/* A run that got past its stream start stops the stream at cleanup, before it destroys it. */
+int
+__wrap_rtl_stream_stop(RtlSdrContext* ctx) {
+    (void)ctx;
+    return 0;
+}
+
+int
 __wrap_rtl_stream_destroy(RtlSdrContext* ctx) {
     (void)ctx;
     g_rtl_destroy_calls++;
@@ -108,6 +165,11 @@ reset_rtl_start_fakes(int create_result, int start_result) {
     g_rtl_destroy_calls = 0;
     g_rtl_create_result = create_result;
     g_rtl_start_result = start_result;
+    g_rtl_wait_result = 0;
+    g_rtl_wait_calls = 0;
+    g_rtl_wait_starts_before = 0;
+    g_rtl_wait_destroys_before = 0;
+    g_rtl_wait_exit_flag = -1;
     g_rtl_create_opts = NULL;
     g_rtl_create_replay_center = 0U;
     g_rtl_start_replay_center = 0U;
@@ -775,6 +837,245 @@ test_rtl_run_clears_a_stale_replay_centre(void) {
         test_rc |=
             expect_true("RTL run reads the tuned centre", dsd_opts_tuned_freq_hz(opts) == opts->rtlsdr_center_freq);
         free_test_runtime(opts, state);
+    }
+    reset_rtl_start_fakes(0, 0);
+    return test_rc;
+}
+
+/* An M17 frame's symbols (the protocol's M17_FRAME_SYMBOLS). */
+#define M17_TEST_FRAME_SYMBOLS 192U
+
+static const char k_earlier_capture[] = "an earlier capture\n";
+
+/* Whether the file at @p path holds exactly k_earlier_capture. */
+static int
+capture_keeps_earlier_bytes(const char* path) {
+    char buf[64] = {0};
+    FILE* fp = dsd_fopen_private(path, "rb");
+    if (!fp) {
+        return 0;
+    }
+    const size_t n = fread(buf, 1, sizeof buf - 1U, fp);
+    (void)fclose(fp);
+    return n == sizeof k_earlier_capture - 1U && memcmp(buf, k_earlier_capture, n) == 0;
+}
+
+/* What a radio run's start hook saw. */
+typedef struct {
+    int starts;
+    int waits_at_start; /* the receiver waits made before it (-1: no start) */
+    int stop;           /* the hook stops the run */
+    const char* capture;
+} radio_start_probe;
+
+/* The frontends' start hook of a radio run: counted, and the decoder's run stops there. The M17 stream encoder's run
+   goes on, since a stop during the start sends nothing: it sends its dead air, and its first read ends the input. */
+static int
+count_radio_start_and_stop(dsd_opts* opts, dsd_state* state, void* context) {
+    (void)opts;
+    (void)state;
+    radio_start_probe* probe = (radio_start_probe*)context;
+    probe->starts++;
+    probe->waits_at_start = g_rtl_wait_calls;
+    if (probe->capture != NULL) {
+        g_m17_capture_kept_at_start = capture_keeps_earlier_bytes(probe->capture);
+    }
+    if (probe->stop) {
+        dsd_exitflag_store(1);
+    }
+    return 0;
+}
+
+/* One live radio run (an rtl_tcp spec, the stream wrapped) whose receiver set-up ends with @p wait_result; @p m17 runs
+   the M17 stream encoder on it instead of the decoder; @p host_stopped is the stop the host latched before the run.
+   Returns the run's status; *out_starts the start hook's calls and *out_waits_at_start the waits made before it. */
+static int
+run_radio_with_host_stop(int wait_result, int m17, int host_stopped, int* out_starts, int* out_waits_at_start,
+                         int* out_rtl_started, int* out_ctx_left) {
+    dsd_opts* opts = NULL;
+    dsd_state* state = NULL;
+    if (init_test_runtime(&opts, &state) != 0) {
+        return -100;
+    }
+    opts->playfiles = 0;
+    opts->m17encoder = m17;
+    DSD_SNPRINTF(opts->audio_in_dev, sizeof opts->audio_in_dev, "%s", "rtltcp:127.0.0.1:1234");
+    reset_rtl_start_fakes(0, 0);
+    g_rtl_wait_result = wait_result;
+    /* What the M17 stream encoder sends is also written to a symbol capture, which counts its records: a -c request
+       pending as the run begins (the run's start opens it), over a file holding earlier bytes. */
+    char capture[DSD_TEST_PATH_MAX] = {0};
+    g_m17_capture_kept_at_start = -1;
+    g_m17_capture_kept_after = 0;
+    g_m17_capture_bytes = 0;
+    if (m17) {
+        const int fd = dsd_test_mkstemp(capture, sizeof capture, "dsd-m17-str-capture");
+        if (fd < 0) {
+            free_test_runtime(opts, state);
+            return -100;
+        }
+        (void)dsd_close(fd);
+        FILE* fp = dsd_fopen_private(capture, "wb");
+        const int written = fp != NULL && fputs(k_earlier_capture, fp) >= 0;
+        if (fp == NULL || fclose(fp) != 0 || !written) {
+            (void)remove(capture);
+            free_test_runtime(opts, state);
+            return -100;
+        }
+        DSD_SNPRINTF(opts->symbol_out_file, sizeof opts->symbol_out_file, "%s", capture);
+        opts->symbol_out_file_is_auto = 0;
+        opts->symbol_out_open_at_start = 1;
+    }
+    radio_start_probe probe = {0, -1, !m17, m17 ? capture : NULL};
+    const dsd_engine_lifecycle_hooks hooks = {.start = count_radio_start_and_stop, .context = &probe};
+    /* What an earlier run's end, or a host's stop before this run, left raised: the run's reset clears it. */
+    dsd_exitflag_store(1);
+    if (host_stopped) {
+        dsd_host_stop_latch();
+    }
+    const int rc = dsd_engine_run_with_lifecycle(opts, state, &hooks);
+    *out_starts = probe.starts;
+    *out_waits_at_start = probe.waits_at_start;
+    *out_rtl_started = opts->rtl_started;
+    *out_ctx_left = state->rtl_ctx != NULL;
+    g_m17_symbols_sent = state->symbol_capture_soft_records;
+    free_test_runtime(opts, state);
+    if (capture[0] != '\0') {
+        g_m17_capture_kept_after = capture_keeps_earlier_bytes(capture);
+        dsd_stat_t st;
+        g_m17_capture_bytes = dsd_stat_path(capture, &st) == 0 ? (long long)st.st_size : -1;
+        (void)remove(capture);
+    }
+    dsd_host_stop_clear();
+    dsd_exitflag_store(0);
+    return rc;
+}
+
+static int
+run_radio_with_setup_result(int wait_result, int m17, int* out_starts, int* out_waits_at_start, int* out_rtl_started,
+                            int* out_ctx_left) {
+    return run_radio_with_host_stop(wait_result, m17, 0, out_starts, out_waits_at_start, out_rtl_started, out_ctx_left);
+}
+
+/* A run whose receiver set-up ends in a stop; with @p reported, the stop is a reader's failure that reported itself
+   before raising the exit flag. */
+static int
+run_radio_with_reported_stop(int m17, int reported, int* out_starts, int* out_waits_at_start, int* out_rtl_started,
+                             int* out_ctx_left) {
+    g_rtl_wait_reports = reported;
+    const int rc = run_radio_with_host_stop(1, m17, 0, out_starts, out_waits_at_start, out_rtl_started, out_ctx_left);
+    g_rtl_wait_reports = 0;
+    return rc;
+}
+
+/* Issue #1023: a stop the host latched before the run began (Android's Stop between publishing RUNNING and the engine
+   thread's start) is raised again right after the run's exit flag reset, so the receiver's start wait sees it and ends
+   as a stop instead of waiting for a silent receiver; a run with no stop latched waits with the flag clear. */
+static int
+test_rtl_run_honours_a_host_stop_before_the_wait(void) {
+    int test_rc = 0;
+    for (int host_stopped = 0; host_stopped <= 1; host_stopped++) {
+        int starts = 0;
+        int waits_at_start = 0;
+        int rtl_started = 0;
+        int ctx_left = 0;
+        const int rc = run_radio_with_host_stop(0, 0, host_stopped, &starts, &waits_at_start, &rtl_started, &ctx_left);
+        if (host_stopped) {
+            test_rc |= expect_true("a host stop before the run: the run ends cleanly", rc == 0);
+            test_rc |= expect_true("a host stop before the run: raised before any receiver wait",
+                                   g_rtl_wait_calls == 0 || g_rtl_wait_exit_flag == 1);
+        } else {
+            test_rc |= expect_true("no host stop: the run waits with the exit flag clear",
+                                   rc == 0 && g_rtl_wait_calls == 1 && g_rtl_wait_exit_flag == 0 && starts == 1);
+        }
+        test_rc |= expect_true("the run releases its stream", ctx_left == 0);
+    }
+    reset_rtl_start_fakes(0, 0);
+    return test_rc;
+}
+
+/* A stop while the receiver set up (with @p reported, a reader failure that reported itself and raised the exit flag)
+   unwinds the run as a stop: nothing of the session starts, the stream is released once, and the exit status follows
+   the input failure. */
+static int
+expect_stopped_set_up_starts_nothing(int m17, const char* mode, int reported) {
+    int test_rc = 0;
+    char label[160];
+    int starts = 0;
+    int waits_at_start = 0;
+    int rtl_started = 0;
+    int ctx_left = 0;
+    const int rc = run_radio_with_reported_stop(m17, reported, &starts, &waits_at_start, &rtl_started, &ctx_left);
+    DSD_SNPRINTF(label, sizeof label, "%s: a stop while the set-up is pending ends the run as a stop (%s)", mode,
+                 reported ? "status 1: a reader failure raced it" : "status 0");
+    test_rc |= expect_true(label, rc == reported && g_rtl_wait_calls == 1);
+    DSD_SNPRINTF(label, sizeof label, "%s: a stopped run starts nothing: no start hook, no radio mark%s", mode,
+                 m17 ? ", no stream encoder frame" : "");
+    test_rc |= expect_true(label, starts == 0 && rtl_started == 0 && g_m17_symbols_sent == 0U);
+    if (m17) {
+        DSD_SNPRINTF(label, sizeof label, "%s: a stopped run leaves its pending capture's file as it was", mode);
+        test_rc |= expect_true(label, g_m17_capture_kept_after == 1);
+    }
+    DSD_SNPRINTF(label, sizeof label, "%s: a stopped run releases its stream once", mode);
+    test_rc |= expect_true(label, g_rtl_destroy_calls == 1 && ctx_left == 0);
+    return test_rc;
+}
+
+/* Issue #1023: a radio run starts its session (the frontends' hook, the outputs) only once its receiver finished
+   setting up. A set-up that fails on the receiver's reader fails the run with exit status 1, before the start hook,
+   with the stream torn down; a stop while it is pending, or a failure that raised the exit flag, unwinds the run as a
+   stop and starts nothing; a ready receiver starts the session after the wait. The live decoder and the M17 stream
+   encoder alike. */
+static int
+test_rtl_run_waits_for_the_receiver_set_up(void) {
+    int test_rc = 0;
+    for (int m17 = 0; m17 <= 1; m17++) {
+        const char* mode = m17 ? "M17 stream encoder" : "decoder";
+        char label[160];
+        int starts = 0;
+        int waits_at_start = 0;
+        int rtl_started = 0;
+        int ctx_left = 0;
+
+        int rc = run_radio_with_setup_result(-1, m17, &starts, &waits_at_start, &rtl_started, &ctx_left);
+        DSD_SNPRINTF(label, sizeof label, "%s: a receiver set-up that fails fails the run with status 1", mode);
+        test_rc |= expect_true(label, rc == 1);
+        DSD_SNPRINTF(label, sizeof label, "%s: the wait ran once, after the start, before any teardown", mode);
+        test_rc |= expect_true(label, g_rtl_wait_calls == 1 && g_rtl_wait_starts_before == 1
+                                          && g_rtl_wait_destroys_before == 0);
+        DSD_SNPRINTF(label, sizeof label, "%s: a failed set-up never reaches the start hook", mode);
+        test_rc |= expect_true(label, starts == 0);
+        DSD_SNPRINTF(label, sizeof label, "%s: a failed set-up tears the stream down", mode);
+        test_rc |= expect_true(label, g_rtl_destroy_calls == 1 && rtl_started == 0 && ctx_left == 0);
+        if (m17) {
+            DSD_SNPRINTF(label, sizeof label, "%s: a failed set-up leaves its pending capture's file as it was", mode);
+            test_rc |= expect_true(label, g_m17_capture_kept_after == 1);
+        }
+
+        test_rc |= expect_stopped_set_up_starts_nothing(m17, mode, 0);
+        test_rc |= expect_stopped_set_up_starts_nothing(m17, mode, 1);
+
+        rc = run_radio_with_setup_result(0, m17, &starts, &waits_at_start, &rtl_started, &ctx_left);
+        DSD_SNPRINTF(label, sizeof label, "%s: a ready receiver starts the session after the wait", mode);
+        test_rc |= expect_true(label, rc == 0 && starts == 1 && waits_at_start == 1);
+        DSD_SNPRINTF(label, sizeof label, "%s: a ready run sends what its mode sends", mode);
+        test_rc |= expect_true(label, m17 ? g_m17_symbols_sent > 0U : g_m17_symbols_sent == 0U);
+        if (m17) {
+            /* The capture opens with the run's outputs, after the start hook, and takes every symbol sent from the
+               first: the 25 frames of dead air come before anything else. */
+            DSD_SNPRINTF(label, sizeof label, "%s: the pending capture is untouched at the start hook", mode);
+            test_rc |= expect_true(label, g_m17_capture_kept_at_start == 1);
+            const long long dead_air = 25LL * M17_TEST_FRAME_SYMBOLS * DSD_SYMBOL_CAPTURE_SOFT_RECORD_SIZE;
+            DSD_SNPRINTF(label, sizeof label, "%s: the capture holds every symbol sent, the dead air first", mode);
+            test_rc |= expect_true(label, g_m17_symbols_sent >= 25U * M17_TEST_FRAME_SYMBOLS
+                                              && g_m17_capture_bytes
+                                                     == DSD_SYMBOL_CAPTURE_SOFT_HEADER_SIZE
+                                                            + (long long)g_m17_symbols_sent
+                                                                  * DSD_SYMBOL_CAPTURE_SOFT_RECORD_SIZE
+                                              && g_m17_capture_bytes >= DSD_SYMBOL_CAPTURE_SOFT_HEADER_SIZE + dead_air);
+        }
+        DSD_SNPRINTF(label, sizeof label, "%s: a ready run releases its stream once", mode);
+        test_rc |= expect_true(label, g_rtl_destroy_calls == 1 && ctx_left == 0);
     }
     reset_rtl_start_fakes(0, 0);
     return test_rc;
@@ -1741,6 +2042,45 @@ test_configured_group_list_loads_with_trunking_off(int kind) {
     return rc;
 }
 
+/* A 16-bit mono WAV of @p frames silent samples at @p path. */
+static int
+write_silent_wav(const char* path, uint32_t frames) {
+    FILE* fp = dsd_fopen_private(path, "wb");
+    if (!fp) {
+        return -1;
+    }
+    const uint32_t rate = 48000U;
+    const uint32_t data_bytes = frames * 2U;
+    uint8_t header[44];
+    DSD_MEMSET(header, 0, sizeof header);
+    DSD_MEMCPY(header, "RIFF", 4);
+    const uint32_t riff = 36U + data_bytes;
+    const uint32_t fields[] = {16U, rate, rate * 2U};
+    for (int i = 0; i < 4; i++) {
+        header[4 + i] = (uint8_t)(riff >> (8 * i));
+    }
+    DSD_MEMCPY(header + 8, "WAVEfmt ", 8);
+    for (int i = 0; i < 4; i++) {
+        header[16 + i] = (uint8_t)(fields[0] >> (8 * i));
+        header[24 + i] = (uint8_t)(fields[1] >> (8 * i));
+        header[28 + i] = (uint8_t)(fields[2] >> (8 * i));
+        header[40 + i] = (uint8_t)(data_bytes >> (8 * i));
+    }
+    header[20] = 1U; /* PCM */
+    header[22] = 1U; /* mono */
+    header[32] = 2U; /* block align */
+    header[34] = 16U;
+    DSD_MEMCPY(header + 36, "data", 4);
+    int rc = fwrite(header, 1, sizeof header, fp) == sizeof header ? 0 : -1;
+    for (uint32_t i = 0; rc == 0 && i < data_bytes; i++) {
+        rc = fputc(0, fp) == EOF ? -1 : 0;
+    }
+    if (fclose(fp) != 0) {
+        rc = -1;
+    }
+    return rc;
+}
+
 #if DSD_PLATFORM_WIN_NATIVE
 /* The Windows CRT's narrow file calls read a path in the ANSI code page, so a UTF-8 folder name is not tried there. */
 #define PER_CALL_TEST_FOLDER "Call recordings"
@@ -1748,10 +2088,12 @@ test_configured_group_list_loads_with_trunking_off(int kind) {
 #define PER_CALL_TEST_FOLDER "Call recordings \xC3\xA9t\xC3\xA9"
 #endif
 
-/* What the per-call WAV outputs were when the run started. */
+/* What the per-call WAV outputs were at the start hook and once the run opened its outputs. */
 typedef struct {
     const char* dir;
     int starts;
+    int opened_at_hook;
+    int activations;
     int opened_in_dir;
 } per_call_start_probe;
 
@@ -1761,15 +2103,26 @@ path_has_dir(const char* path, const char* dir) {
     return strncmp(path, dir, n) == 0 && path[n] == '/';
 }
 
+/* The start hook: the frontends start before any output opens (issue #1023). */
 static int
-probe_per_call_outputs_at_start(dsd_opts* opts, dsd_state* state, void* context) {
+probe_per_call_outputs_at_hook(dsd_opts* opts, dsd_state* state, void* context) {
     (void)state;
     per_call_start_probe* probe = (per_call_start_probe*)context;
     probe->starts++;
+    probe->opened_at_hook = opts->wav_out_f != NULL || opts->wav_out_fR != NULL;
+    return 0;
+}
+
+/* Once the run opened its outputs: both slots open in the -7 folder. The run then stops, before its first input. */
+static void
+probe_per_call_outputs_opened(dsd_opts* opts, dsd_state* state, void* context) {
+    (void)state;
+    per_call_start_probe* probe = (per_call_start_probe*)context;
+    probe->activations++;
     probe->opened_in_dir = opts->wav_out_f != NULL && opts->wav_out_fR != NULL
                            && path_has_dir(opts->wav_out_file, probe->dir)
                            && path_has_dir(opts->wav_out_fileR, probe->dir);
-    return 0;
+    dsd_exitflag_store(1);
 }
 
 static int
@@ -1781,11 +2134,26 @@ remove_listed_file(const char* name, void* user) {
     return 0;
 }
 
+static int
+count_listed_file(const char* name, void* user) {
+    (void)name;
+    (*(int*)user)++;
+    return 0;
+}
+
+/* A live run of the short silent WAV @p wav, as the session's input, with playback off. */
+static void
+use_live_wav_input(dsd_opts* opts, const char* wav) {
+    opts->playfiles = 0;
+    DSD_SNPRINTF(opts->audio_in_dev, sizeof opts->audio_in_dev, "%s", wav);
+}
+
 /*
  * Issue #708: with -P on the command line, the engine opens both slots' recordings when it starts, in the folder -7
  * names, creating it, whichever order the two options come in. -P used to open them while it was parsed, in the folder
  * set by then, so `-P -7 <folder>` recorded into ./WAV and left the folder empty. The folder's name has a space, and
- * non-ASCII letters where the platform's file calls take UTF-8.
+ * non-ASCII letters where the platform's file calls take UTF-8. Issue #1023: they open once the start hook has
+ * returned, not before it, in a live run on a WAV input.
  */
 static int
 test_per_call_wav_opens_in_the_cli_folder_at_start(void) {
@@ -1795,7 +2163,12 @@ test_per_call_wav_opens_in_the_cli_folder_at_start(void) {
         return 1;
     }
     int rc = 0;
-    for (int order = 0; order < 2; order++) {
+    char wav[DSD_TEST_PATH_MAX];
+    if (dsd_test_path_join(wav, sizeof wav, cwd.dir, "in.wav") != 0 || write_silent_wav(wav, 480U) != 0) {
+        DSD_FPRINTF(stderr, "per-call start: input WAV failed\n");
+        rc = 1;
+    }
+    for (int order = 0; rc == 0 && order < 2; order++) {
         const char* tag = order == 0 ? "-P -7" : "-7 -P";
         dsd_opts* opts = NULL;
         dsd_state* state = NULL;
@@ -1822,11 +2195,20 @@ test_per_call_wav_opens_in_the_cli_folder_at_start(void) {
             DSD_FPRINTF(stderr, "%s: parse rc=%d\n", tag, parsed);
             rc = 1;
         }
+        use_live_wav_input(opts, wav);
 
-        per_call_start_probe probe = {dir, 0, 0};
-        const dsd_engine_lifecycle_hooks hooks = {.start = probe_per_call_outputs_at_start, .context = &probe};
-        if (dsd_engine_run_with_lifecycle(opts, state, &hooks) != 0 || probe.starts != 1) {
-            DSD_FPRINTF(stderr, "%s: the run failed (starts %d)\n", tag, probe.starts);
+        per_call_start_probe probe = {dir, 0, 0, 0, 0};
+        const dsd_engine_lifecycle_hooks hooks = {.start = probe_per_call_outputs_at_hook, .context = &probe};
+        dsd_engine_test_set_outputs_observer(probe_per_call_outputs_opened, &probe);
+        if (dsd_engine_run_with_lifecycle(opts, state, &hooks) != 0 || probe.starts != 1 || probe.activations != 1) {
+            DSD_FPRINTF(stderr, "%s: the run failed (starts %d, outputs opened %d)\n", tag, probe.starts,
+                        probe.activations);
+            rc = 1;
+        }
+        dsd_engine_test_set_outputs_observer(NULL, NULL);
+        dsd_exitflag_store(0);
+        if (probe.opened_at_hook) {
+            DSD_FPRINTF(stderr, "%s: a slot recording was open at the start hook\n", tag);
             rc = 1;
         }
         if (!probe.opened_in_dir) {
@@ -1852,8 +2234,86 @@ test_per_call_wav_opens_in_the_cli_folder_at_start(void) {
         (void)dsd_test_rmdir(default_dir);
         free_test_runtime(opts, state);
     }
+    (void)remove(wav);
     if (dsd_test_temp_cwd_leave(&cwd) != 0) {
         DSD_FPRINTF(stderr, "per-call start: the temp working directory was left non-empty\n");
+        rc = 1;
+    }
+    return rc;
+}
+
+/* The start hook asks the run to stop, as the Android host's does for a Stop pressed during the start. */
+static int
+stop_at_hook(dsd_opts* opts, dsd_state* state, void* context) {
+    (void)opts;
+    (void)state;
+    (*(int*)context)++;
+    dsd_exitflag_store(1);
+    return 0;
+}
+
+/*
+ * Issue #1023: a start hook that asks the run to stop leaves every output the session names untouched: no -7 folder,
+ * no slot recording (not even one created and removed again: the outputs never open), no journal, no MBE or DSP
+ * folder, and the -c request goes with the run.
+ */
+static int
+test_stopped_start_opens_no_output(void) {
+    dsd_test_temp_cwd cwd;
+    if (dsd_test_temp_cwd_enter(&cwd, "dsdneo_engine_stopped_start") != 0) {
+        DSD_FPRINTF(stderr, "stopped start: temp working directory failed\n");
+        return 1;
+    }
+    int rc = 0;
+    char wav[DSD_TEST_PATH_MAX];
+    rc |= expect_true("stopped start: input WAV",
+                      dsd_test_path_join(wav, sizeof wav, cwd.dir, "in.wav") == 0 && write_silent_wav(wav, 480U) == 0);
+    dsd_opts* opts = NULL;
+    dsd_state* state = NULL;
+    if (rc != 0 || init_test_runtime(&opts, &state) != 0) {
+        (void)remove(wav);
+        (void)dsd_test_temp_cwd_leave(&cwd);
+        return 1;
+    }
+    char arg0[] = "dsd-neo";
+    char opt_p[] = "-P";
+    char opt_7[] = "-7";
+    char dir[] = "calls";
+    char opt_journal[] = "--wav-journal";
+    char journal[] = "calls/j.jsonl";
+    char opt_d[] = "-d";
+    char mbe[] = "mbe";
+    char opt_q[] = "-Q";
+    char dsp[] = "dsp.bin";
+    char opt_c[] = "-c";
+    char capture[] = "capture.bin";
+    char* argv[] = {arg0, opt_p, opt_7, dir, opt_journal, journal, opt_d, mbe, opt_q, dsp, opt_c, capture, NULL};
+    int argc_effective = 0;
+    int exit_rc = 0;
+    rc |= expect_true("stopped start: parse",
+                      dsd_parse_args(12, argv, opts, state, &argc_effective, &exit_rc) == DSD_PARSE_CONTINUE);
+    use_live_wav_input(opts, wav);
+    const unsigned before = dsd_engine_test_outputs_activations();
+    int starts = 0;
+    const dsd_engine_lifecycle_hooks hooks = {.start = stop_at_hook, .context = &starts};
+    rc |= expect_true("stopped start: the run", dsd_engine_run_with_lifecycle(opts, state, &hooks) == 0);
+    dsd_exitflag_store(0);
+    rc |= expect_true("stopped start: the hook ran once", starts == 1);
+    rc |= expect_true("stopped start: no output opened", dsd_engine_test_outputs_activations() == before);
+    int entries = 0;
+    (void)dsd_dir_list(cwd.dir, count_listed_file, &entries);
+    rc |= expect_true("stopped start: only the input is in the folder", entries == 1);
+    rc |= expect_true("stopped start: no journal", dsd_wav_journal_state_get() == DSD_WAV_JOURNAL_OFF);
+    rc |= expect_true("stopped start: the capture request goes with the run", opts->symbol_out_open_at_start == 0);
+    (void)dsd_dir_list(dir, remove_listed_file, dir);
+    (void)dsd_test_rmdir(dir);
+    (void)dsd_test_rmdir(mbe);
+    (void)dsd_test_rmdir("DSP");
+    (void)remove(capture);
+    (void)remove(wav);
+    free_test_runtime(opts, state);
+    if (dsd_test_temp_cwd_leave(&cwd) != 0) {
+        DSD_FPRINTF(stderr, "stopped start: the temp working directory was left non-empty\n");
         rc = 1;
     }
     return rc;
@@ -1869,10 +2329,13 @@ count_text(const char* text, const char* needle) {
     return count;
 }
 
-/* What the recording journal was when the run started, and the slot recordings open when live processing ended. */
+/* What the recording journal was at the start hook and when the run opened its outputs, and the slot recordings open
+   when live processing ended. */
 typedef struct {
     int starts;
+    int activations;
     int stops;
+    int journal_at_hook;
     int journal_at_start;
     uint32_t failures_at_start;
     char pending_id[64];
@@ -1901,13 +2364,25 @@ write_slot_voice(dsd_opts* opts, dsd_state* state, int frames) {
     }
 }
 
-/* At start: the journal's state and the run's failure counts. Then slot 1 records a call and closes its recording
-   before the call's row commits (as the EDACS rotation does), so that recording waits for the row, and goes on
-   recording the call in a new file, which is still open when the run ends. */
 static int
-probe_journal_at_start(dsd_opts* opts, dsd_state* state, void* context) {
+count_journal_hook(dsd_opts* opts, dsd_state* state, void* context) {
+    (void)opts;
+    (void)state;
     journal_run_probe* probe = (journal_run_probe*)context;
     probe->starts++;
+    probe->journal_at_hook = (int)dsd_wav_journal_state_get();
+    return 0;
+}
+
+/* Once the run opened its outputs: the journal's state and the run's failure counts. Then slot 1 records a call and
+   closes its recording before the call's row commits (as the EDACS rotation does), so that recording waits for the
+   row, and goes on recording the call in a new file, which is still open when the run ends. The run then stops, before
+   its first input, so no ordinary pass (noCarrier()) retires the call before the run's end does. */
+static void
+probe_journal_at_start(dsd_opts* opts, dsd_state* state, void* context) {
+    journal_run_probe* probe = (journal_run_probe*)context;
+    dsd_exitflag_store(1);
+    probe->activations++;
     probe->journal_at_start = (int)dsd_wav_journal_state_get();
     dsd_wav_recording_status status;
     dsd_wav_recording_status_get(&status);
@@ -1916,7 +2391,7 @@ probe_journal_at_start(dsd_opts* opts, dsd_state* state, void* context) {
         probe->failures_at_start += status.failures[kind];
     }
     if (opts->wav_out_f == NULL) {
-        return 0;
+        return;
     }
     const dsd_call_observation call = {
         .protocol = DSD_SYNC_P25P1_POS,
@@ -1935,7 +2410,6 @@ probe_journal_at_start(dsd_opts* opts, dsd_state* state, void* context) {
     opts->wav_out_f = open_wav_file(opts->wav_out_dir, opts->wav_out_file, sizeof opts->wav_out_file, 8000, 0);
     opts->wav_out_open_time = dsd_decode_time();
     write_slot_voice(opts, state, 2);
-    return 0;
 }
 
 static void
@@ -1970,7 +2444,8 @@ journal_record_for(const char* text, const char* type, const char* id) {
 /*
  * Issue #708: the engine's half of the recording journal. With -P and --wav-journal, the run opens the journal before
  * its first recording, in the -7 folder it creates when that is new (the journal used to open first and fail there),
- * and a failure count left by an earlier run reads 0 at start. The journal closes only after the run's last
+ * and a failure count left by an earlier run reads 0 at start. Issue #1023: it opens once the start hook has returned
+ * (off at the hook), in a live run on a WAV input. The journal closes only after the run's last
  * recordings: each slot recording open at the end gets its record (a publish, or a discard for one with no audio),
  * every recording that waited for its row is resolved by a link or an unlink, and the journal is off afterwards.
  */
@@ -2002,17 +2477,26 @@ test_run_journals_its_recordings_from_start_to_end(void) {
     int exit_rc = 0;
     rc |= expect_true("run journal: parse",
                       dsd_parse_args(6, argv, opts, state, &argc_effective, &exit_rc) == DSD_PARSE_CONTINUE);
+    char wav[DSD_TEST_PATH_MAX];
+    rc |= expect_true("run journal: input WAV",
+                      dsd_test_path_join(wav, sizeof wav, cwd.dir, "in.wav") == 0 && write_silent_wav(wav, 480U) == 0);
+    use_live_wav_input(opts, wav);
 
     (void)dsd_wav_recording_note_failure(DSD_WAV_RECORDING_ERROR_OPEN);
     journal_run_probe probe;
     DSD_MEMSET(&probe, 0, sizeof probe);
     const dsd_engine_lifecycle_hooks hooks = {
-        .start = probe_journal_at_start,
+        .start = count_journal_hook,
         .stop = probe_journal_at_stop,
         .context = &probe,
     };
+    dsd_engine_test_set_outputs_observer(probe_journal_at_start, &probe);
     rc |= expect_true("run journal: the run", dsd_engine_run_with_lifecycle(opts, state, &hooks) == 0);
+    dsd_engine_test_set_outputs_observer(NULL, NULL);
+    dsd_exitflag_store(0);
     rc |= expect_true("run journal: started and stopped once", probe.starts == 1 && probe.stops == 1);
+    rc |= expect_true("run journal: outputs opened once", probe.activations == 1);
+    rc |= expect_true("run journal: off at the start hook", probe.journal_at_hook == DSD_WAV_JOURNAL_OFF);
     rc |= expect_true("run journal: on at start, in the new -7 folder", probe.journal_at_start == DSD_WAV_JOURNAL_ON);
     rc |= expect_true("run journal: an earlier run's failures read 0 at start", probe.failures_at_start == 0U);
     rc |= expect_true("run journal: off after the run", dsd_wav_journal_state_get() == DSD_WAV_JOURNAL_OFF);
@@ -2058,6 +2542,7 @@ test_run_journals_its_recordings_from_start_to_end(void) {
 
     (void)dsd_dir_list(dir, remove_listed_file, dir);
     (void)dsd_test_rmdir(dir);
+    (void)remove(wav);
     free_test_runtime(opts, state);
     if (dsd_test_temp_cwd_leave(&cwd) != 0) {
         DSD_FPRINTF(stderr, "run journal: the temp working directory was left non-empty\n");
@@ -2319,45 +2804,6 @@ test_startup_rigctl_connection_names_the_peer_record(void) {
     opts->use_rigctl = 0;
     opts->rigctl_sockfd = DSD_INVALID_SOCKET;
     free_test_runtime(opts, state);
-    return rc;
-}
-
-/* A 16-bit mono WAV of @p frames silent samples at @p path. */
-static int
-write_silent_wav(const char* path, uint32_t frames) {
-    FILE* fp = dsd_fopen_private(path, "wb");
-    if (!fp) {
-        return -1;
-    }
-    const uint32_t rate = 48000U;
-    const uint32_t data_bytes = frames * 2U;
-    uint8_t header[44];
-    DSD_MEMSET(header, 0, sizeof header);
-    DSD_MEMCPY(header, "RIFF", 4);
-    const uint32_t riff = 36U + data_bytes;
-    const uint32_t fields[] = {16U, rate, rate * 2U};
-    for (int i = 0; i < 4; i++) {
-        header[4 + i] = (uint8_t)(riff >> (8 * i));
-    }
-    DSD_MEMCPY(header + 8, "WAVEfmt ", 8);
-    for (int i = 0; i < 4; i++) {
-        header[16 + i] = (uint8_t)(fields[0] >> (8 * i));
-        header[24 + i] = (uint8_t)(fields[1] >> (8 * i));
-        header[28 + i] = (uint8_t)(fields[2] >> (8 * i));
-        header[40 + i] = (uint8_t)(data_bytes >> (8 * i));
-    }
-    header[20] = 1U; /* PCM */
-    header[22] = 1U; /* mono */
-    header[32] = 2U; /* block align */
-    header[34] = 16U;
-    DSD_MEMCPY(header + 36, "data", 4);
-    int rc = fwrite(header, 1, sizeof header, fp) == sizeof header ? 0 : -1;
-    for (uint32_t i = 0; rc == 0 && i < data_bytes; i++) {
-        rc = fputc(0, fp) == EOF ? -1 : 0;
-    }
-    if (fclose(fp) != 0) {
-        rc = -1;
-    }
     return rc;
 }
 
@@ -2762,6 +3208,7 @@ main(void) {
     rc |= test_configured_group_list_loads_with_trunking_off(GROUP_CONFIG_UNUSABLE);
     rc |= test_per_call_wav_opens_in_the_cli_folder_at_start();
     rc |= test_run_journals_its_recordings_from_start_to_end();
+    rc |= test_stopped_start_opens_no_output();
     rc |= test_conflicting_scan_modes_fail_before_live_setup();
     rc |= test_m17_udp_input_and_output_specs();
     rc |= test_m17_userdata_is_normalized_during_common_setup();
@@ -2770,6 +3217,8 @@ main(void) {
 #if defined(USE_RADIO) && defined(DSD_NEO_TEST_RTL_START_WRAP)
     rc |= test_m17_stream_encoder_propagates_rtl_start_failures();
     rc |= test_rtl_run_clears_a_stale_replay_centre();
+    rc |= test_rtl_run_waits_for_the_receiver_set_up();
+    rc |= test_rtl_run_honours_a_host_stop_before_the_wait();
     rc |= test_if_audio_run_is_a_radio_input();
 #endif
     rc |= test_udp_input_defaults_and_null_output();

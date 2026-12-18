@@ -12,6 +12,7 @@
 #include <dsd-neo/core/constants.h>
 #include <dsd-neo/runtime/number_text.h>
 #include <dsd-neo/runtime/unicode.h>
+#include <dsd-neo/ui/ncurses.h>
 #include <dsd-neo/ui/ncurses_visualizers.h>
 #include <dsd-neo/ui/ui_prims.h>
 #include "dsd-neo/core/opts_fwd.h"
@@ -173,15 +174,17 @@ constellation_make_style(const dsd_opts* opts) {
     style.guide_v_pair = (short)(style.color_base + 9);
     style.guide_x_pair = (short)(style.color_base + 10);
 
-    static int color_inited = 0;
-    if (style.color_enabled && !color_inited) {
+    /* Once per screen: the pairs go with the screen the close frees (delscreen()), so a reopened one needs them again. */
+    static unsigned inited_screen = 0U;
+    const unsigned screen = dsd_terminal_screen_generation();
+    if (style.color_enabled && inited_screen != screen) {
         for (int i = 0; i < style.color_len; i++) {
             init_pair((short)(style.color_base + i), k_density_color_seq[i], COLOR_BLACK);
         }
         init_pair(style.guide_h_pair, COLOR_YELLOW, COLOR_BLACK);
         init_pair(style.guide_v_pair, COLOR_CYAN, COLOR_BLACK);
         init_pair(style.guide_x_pair, COLOR_MAGENTA, COLOR_BLACK);
-        color_inited = 1;
+        inited_screen = screen;
     }
     return style;
 }
@@ -700,15 +703,17 @@ eye_make_style(const dsd_opts* opts, int use_unicode_ui) {
     style.guide_v_pair = (short)(style.color_base + 9);
     style.guide_x_pair = (short)(style.color_base + 10);
 
-    static int color_inited = 0;
-    if (style.color_enabled && !color_inited) {
+    /* Once per screen: the pairs go with the screen the close frees (delscreen()), so a reopened one needs them again. */
+    static unsigned inited_screen = 0U;
+    const unsigned screen = dsd_terminal_screen_generation();
+    if (style.color_enabled && inited_screen != screen) {
         for (int i = 0; i < style.color_len; i++) {
             init_pair((short)(style.color_base + i), k_density_color_seq[i], COLOR_BLACK);
         }
         init_pair(style.guide_h_pair, COLOR_YELLOW, COLOR_BLACK);
         init_pair(style.guide_v_pair, COLOR_CYAN, COLOR_BLACK);
         init_pair(style.guide_x_pair, COLOR_MAGENTA, COLOR_BLACK);
-        color_inited = 1;
+        inited_screen = screen;
     }
     return style;
 }

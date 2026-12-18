@@ -104,8 +104,9 @@ Changing the UDP output target during a session (the terminal's UDP output..., t
 up once and makes both sockets, the digital one and the port + 2 one, before the old ones close: a host that does not
 resolve, or a port above 65533 (no port + 2), leaves the output sending where it did, and the status line says
 `Failed, output unchanged (see log)`. A local sound device the session played to closes once UDP output is in force.
-The change is refused while M17 UDP/IP frames are decoded (`-fU`), since those frames arrive on the UDP output's
-socket; `-fU` with `-o udp` at startup sends the decoded audio to the wrong place (issue #1057).
+The change is refused while M17 UDP/IP frames are decoded (`-fU`): the UDP output cannot be retargeted while `-fU`
+runs (switching to a local sound device is not refused). The frames arrive on a socket of the receiver's own, so `-fU`
+with `-o udp` sends the decoded audio to the `-o udp` target, whatever address the frames come from.
 
 The analog/source monitor stream is:
 

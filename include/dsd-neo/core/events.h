@@ -174,6 +174,12 @@ const dsd_position_fix* dsd_event_staged_position(const dsd_state* state, uint8_
 
 void write_event_to_log_file(const dsd_opts* opts, dsd_state* state, uint8_t slot, uint8_t swrite,
                              const char* event_string);
+/**
+ * Start a new session for the event log's (-J) open failures (issue #1023): a destination that cannot be opened is
+ * reported once a session, so a path said in an earlier session is said again. The bootstrap calls it as a session
+ * begins and the engine as a run starts.
+ */
+void dsd_event_log_session_reset(void);
 void watchdog_event_history(dsd_opts* opts, dsd_state* state, uint8_t slot);
 /**
  * Render the slot's canonical call into its staged row, opening the call's epoch first (committing the outgoing epoch's

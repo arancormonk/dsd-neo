@@ -601,6 +601,112 @@ stop_during_setup(input_ring_state* ring) {
     expect_stop_during_setup(ring, RTL_DEVICE_TEST_SOAPY_STREAM_ERROR);
 }
 
+/* Issue #1023: the start's set-up result, waited for on the starting thread (rtl_device_wait_started()). The reader
+ * sets the stream up after the start returned; a set-up held for kSetupHoldMs that then fails (@p setup_result, with
+ * @p mtu elements per read) is a failed start, reported once by the reader with @p native_code. The reader raises the
+ * exit flag after reporting it, so the wait returns only once the set-up ended, as a stop (a raised exit flag), with
+ * the failure published. */
+constexpr uint32_t kSetupHoldMs = 200U;
+
+void
+expect_delayed_setup_failure(input_ring_state* ring, int setup_result, size_t mtu, int native_code) {
+    rtl_device_test_set_progress_limit_ms(kSteadyLimitMs);
+    reset_session();
+    reset_fake(READ_SAMPLES);
+    g_fake.setup_hold_ms.store(kSetupHoldMs);
+    g_fake.setup_result.store(setup_result);
+    g_fake.mtu.store(mtu);
+    const unsigned int generation = dsd_input_failure_generation();
+    const uint64_t started_ms = dsd_realtime_mono_ms();
+    rtl_device* dev = start_device(ring);
+    const int waited = rtl_device_wait_started(dev);
+    assert(waited == 1);
+    assert(dsd_realtime_mono_ms() - started_ms >= kSetupHoldMs - kPeriodMs);
+    assert(g_fake.setup_calls.load() == 1);
+    expect_reported_once(generation, native_code, 0);
+    assert(g_fake.reads.load() == 0);
+    end_device(dev);
+    expect_reported_once(generation, native_code, 0);
+}
+
+void
+start_wait_reports_delayed_setup_failure(input_ring_state* ring) {
+    expect_delayed_setup_failure(ring, RTL_DEVICE_TEST_SOAPY_STREAM_ERROR, 256U, RTL_DEVICE_TEST_SOAPY_STREAM_ERROR);
+    expect_delayed_setup_failure(ring, RTL_DEVICE_TEST_SOAPY_THROW, 256U, -EIO);
+    /* The reader's own read buffers cannot be allocated. */
+    expect_delayed_setup_failure(ring, 0, SIZE_MAX, -ENOMEM);
+}
+
+/* A set-up that succeeds after kSetupHoldMs is ready then, though the receiver sends nothing (every read times out, or
+ * returns no samples): ready means set up, not that samples arrived. */
+void
+start_wait_ready_after_delayed_setup(input_ring_state* ring) {
+    const int silent_modes[] = {READ_TIMEOUT, READ_EMPTY};
+    for (const int mode : silent_modes) {
+        rtl_device_test_set_progress_limit_ms(kSteadyLimitMs);
+        reset_session();
+        reset_fake(mode);
+        g_fake.setup_hold_ms.store(kSetupHoldMs);
+        const unsigned int generation = dsd_input_failure_generation();
+        const uint64_t started_ms = dsd_realtime_mono_ms();
+        rtl_device* dev = start_device(ring);
+        const int waited = rtl_device_wait_started(dev);
+        assert(waited == 0);
+        assert(dsd_realtime_mono_ms() - started_ms >= kSetupHoldMs - kPeriodMs);
+        assert(device_state(dev).reader_entered == 1);
+        assert(g_fake.sample_reads.load() == 0);
+        expect_running(generation);
+        end_device(dev);
+        expect_running(generation);
+    }
+}
+
+/* Raises the exit flag once the stand-in driver's set-up began, as a Ctrl-C or a frontend's Stop does. */
+DSD_THREAD_RETURN_TYPE
+#if DSD_PLATFORM_WIN_NATIVE
+__stdcall
+#endif
+raise_exit_during_setup(void* arg) {
+    (void)arg;
+    (void)wait_for([] { return g_fake.setup_entered.load() != 0; }, 3000U);
+    dsd_sleep_ms(20U);
+    dsd_exitflag_store(1);
+    DSD_THREAD_RETURN;
+}
+
+/* A stop while the set-up is pending ends the wait as a stop (1), before the set-up finished, with nothing reported;
+ * whether the set-up then succeeds or fails, the stop afterwards is silent and closes what it opened. */
+void
+expect_exit_during_pending_setup(input_ring_state* ring, int setup_result) {
+    rtl_device_test_set_progress_limit_ms(kSteadyLimitMs);
+    reset_session();
+    reset_fake(READ_SAMPLES);
+    g_fake.setup_hold_ms.store(kOutlastMs);
+    g_fake.setup_result.store(setup_result);
+    const unsigned int generation = dsd_input_failure_generation();
+    rtl_device* dev = start_device(ring);
+    dsd_thread_t raiser{};
+    const int created = dsd_thread_create(&raiser, raise_exit_during_setup, nullptr);
+    assert(created == 0);
+    const uint64_t started_ms = dsd_realtime_mono_ms();
+    const int waited = rtl_device_wait_started(dev);
+    const uint64_t waited_ms = dsd_realtime_mono_ms() - started_ms;
+    dsd_thread_join(raiser);
+    assert(waited == 1);
+    assert(waited_ms < kOutlastMs / 2U);
+    assert(g_fake.reads.load() == 0);
+    end_device(dev);
+    assert(dsd_input_failure_generation() == generation);
+    assert(dsd_input_failure_receiver_ended() == 0);
+    reset_session();
+}
+
+void
+start_wait_ends_on_stop_during_setup(input_ring_state* ring) {
+    expect_exit_during_pending_setup(ring, 0);
+    expect_exit_during_pending_setup(ring, RTL_DEVICE_TEST_SOAPY_STREAM_ERROR);
+}
+
 /* A stop while the silence verdict waits out the unplug-owner grace keeps the session silent and joins the monitor at
  * once. */
 void
@@ -958,6 +1064,9 @@ const test_case kCases[] = {
     {"fatal_read_reports_once", fatal_read_reports_once},
     {"monitor_create_failure_fails_start", monitor_create_failure_fails_start},
     {"stop_during_setup", stop_during_setup},
+    {"start_wait_reports_delayed_setup_failure", start_wait_reports_delayed_setup_failure},
+    {"start_wait_ready_after_delayed_setup", start_wait_ready_after_delayed_setup},
+    {"start_wait_ends_on_stop_during_setup", start_wait_ends_on_stop_during_setup},
     {"stop_during_grace", stop_during_grace},
     {"intentional_stop_silent", intentional_stop_silent},
     {"retune_mute_covers_hackrf_backlog", retune_mute_covers_hackrf_backlog},

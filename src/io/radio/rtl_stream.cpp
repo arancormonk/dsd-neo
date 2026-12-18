@@ -24,6 +24,7 @@
 extern "C" {
 // Backend operations hidden from the installed context API.
 int dsd_rtl_stream_open(dsd_opts* opts, const rtl_stream_start_gate* start_gate);
+int dsd_rtl_stream_wait_ready(void);
 int dsd_rtl_stream_read_ex(float* out, float* voice, uint8_t* flags, size_t count, dsd_opts* opts,
                            const dsd_opts* live_opts, const dsd_state* state, int wants);
 uint32_t rtl_stream_output_generation(void);
@@ -119,6 +120,18 @@ RtlSdrOrchestrator::start(const struct rtl_stream_start_gate* start_gate) {
     }
     started_ = true;
     return 0;
+}
+
+/**
+ * @brief Wait until the started receiver finished its set-up (issue #1023).
+ * @return 0 ready, 1 the exit flag is raised (a stop), <0 the start failed on its reader or nothing started.
+ */
+int
+RtlSdrOrchestrator::wait_ready() const {
+    if (!started_) {
+        return -1;
+    }
+    return dsd_rtl_stream_wait_ready();
 }
 
 /**

@@ -91,8 +91,10 @@ std::atomic<bool> g_initialized{false};
  * A stop landing in between would raise the flag only for the engine to clear it,
  * and the session would then decode with no way left to stop it. The latch is
  * cleared in nativeConfigure -- while the service is still STARTING and rejecting
- * stops, so nothing can be dropped -- and re-asserted from the lifecycle start
- * hook, which runs after the engine's reset and before the decode loop. */
+ * stops, so nothing can be dropped. Every stop also latches the runtime's host stop
+ * (dsd_host_stop_latch(), which raises the flag, cleared with this one), which the
+ * engine's reset raises again in order with it, before the run's setup and its radio
+ * receiver's start wait (issue #1023); the lifecycle start hook re-asserts this one too. */
 std::atomic<bool> g_stop_requested{false};
 /* Set when the app's teardown asks the engine to stop (dsd_android::request_teardown_stop(), issue #979), also when no
  * engine exists yet, and never cleared: the process is on its way out. nativeRun reads it under g_lock where it admits
@@ -454,9 +456,10 @@ build_argv_converting(JNIEnv* env, jobjectArray args, cli_argv* out) {
  * @brief Re-asserts a stop that was requested before the decode loop started.
  *
  * The engine calls this after its own shutdown-flag reset and immediately before
- * live processing begins, which is the only point at which a stop latched during
- * startup can still be honoured. Returning 0 lets the run proceed and unwind
- * through the normal stop path rather than reporting a failed start.
+ * live processing begins. A stop latched before the reset was raised again already
+ * (dsd_host_stop_latch()); this keeps the session from being marked initialized
+ * and raises the flag for a stop latched since. Returning 0 lets the run proceed and
+ * unwind through the normal stop path rather than reporting a failed start.
  */
 int
 engine_lifecycle_start(dsd_opts* opts, dsd_state* state, void* context) {
@@ -504,9 +507,9 @@ resolve_stop_cause(const StopCauseSource& source) {
  * the user config and every CSV and key file the arguments name from storage.
  * The input itself, an rtl_tcp connect included, opens later in nativeRun,
  * outside g_lock. A stop has to land at once, not behind that file I/O, and there
- * is nothing to protect: dsd_request_shutdown() ignores both arguments and only
- * raises the process exit flag, so the guard below is purely "has the engine
- * been initialized".
+ * is nothing to protect: dsd_host_stop_latch() only latches the stop and raises
+ * the process exit flag, so the guard below is purely "has the engine been
+ * initialized".
  */
 jint
 request_stop(bool user_requested, const StopCauseSource& source) {
@@ -527,19 +530,20 @@ request_stop(bool user_requested, const StopCauseSource& source) {
     {
         std::lock_guard<std::mutex> status_guard(g_lifecycle_lock);
         dsd_android::note_stop_cause(g_run_status, cause);
+        g_stop_requested.store(true);
+        /* #718 D4: the user's Stop does not wait for the rdio upload backlog. Device detach, lifecycle teardowns and a
+         * roaming switch (#786) pass false and drain, so a normal end still uploads its last calls. A user Stop that
+         * follows a drain already under way is a stop of its own and abandons what is left: the upgrade is this call
+         * (and note_stop_cause() names the user over a switch). Takes no lock. Published before the exit flag rises
+         * below, so the final call the decoder closes on seeing it is not uploaded either. */
+        if (user_requested) {
+            dsd_rdio_upload_cancel();
+        }
         /* Latched as well as raised: a stop arriving before the engine loop starts would
          * otherwise be lost to the engine's own shutdown-flag reset. See g_stop_requested.
          * Under the lock with the cause, so nativeConfigure's reset keeps or drops both. */
-        g_stop_requested.store(true);
+        dsd_host_stop_latch();
     }
-    /* #718 D4: the user's Stop does not wait for the rdio upload backlog. Device detach, lifecycle teardowns and a
-     * roaming switch (#786) pass false and drain, so a normal end still uploads its last calls. A user Stop that
-     * follows a drain already under way is a stop of its own and abandons what is left: the upgrade is this call
-     * (and note_stop_cause() names the user over a switch). Takes no lock. */
-    if (user_requested) {
-        dsd_rdio_upload_cancel();
-    }
-    dsd_request_shutdown(nullptr, nullptr);
     return kStatusOk;
 }
 
@@ -679,8 +683,8 @@ Java_io_github_arancormonk_dsdneo_DsdNative_nativeConfigure(JNIEnv* env, jclass 
     if (!g_session.exists() || g_running.load()) {
         return kStatusBadState;
     }
-    /* The app's teardown has begun (issue #979): no new session is configured. Refused before the bootstrap, whose
-     * side effects (output files opened, an existing capture truncated) a run nativeRun would refuse must not have. */
+    /* The app's teardown has begun (issue #979): no new session is configured. Refused before the bootstrap, which a
+     * run nativeRun would refuse need not get as far as (it opens no output: only a run's start does, issue #1023). */
     if (g_teardown.load()) {
         return kStatusBadState;
     }
@@ -696,6 +700,7 @@ Java_io_github_arancormonk_dsdneo_DsdNative_nativeConfigure(JNIEnv* env, jclass 
          * lock nativeStop latches and raises its flag under (#647). */
         dsd_exitflag_store(0);
         g_stop_requested.store(false);
+        dsd_host_stop_clear();
         /* #718 D4: a user Stop that landed after the last run's upload shutdown must not abandon this run's uploads. */
         dsd_rdio_upload_cancel_reset();
         /* The last run's committed receiver ending stays latched until the bootstrap clears it; cleared here with
@@ -710,9 +715,8 @@ Java_io_github_arancormonk_dsdneo_DsdNative_nativeConfigure(JNIEnv* env, jclass 
     /* This attempt ends any configuration an earlier one left: no run takes that from here. */
     g_configured = false;
     /* #786 B1: a start can reach the service instance, and so the objects, an earlier attempt configured or ran on, and
-     * the bootstrap only adds to what it finds. Every configure after the first therefore closes the output files a
-     * configured session that never ran still holds (-c, -w, -6; #782), which this one would open its own over, and
-     * resets both objects in place to what nativeInit made, so a replay after a live run gets a fresh decode clock. A
+     * the bootstrap only adds to what it finds. Every configure after the first therefore gives up a configured session
+     * that never ran (its output requests, #782; it opened no output, issue #1023), and resets both objects in place to what nativeInit made, so a replay after a live run gets a fresh decode clock. A
      * reset that cannot allocate fails the start; the next configure retries it. */
     if (!g_session.prepare_for_configure()) {
         /* The record begun above ends with the failure, as a bootstrap failure's does. */
@@ -739,7 +743,7 @@ Java_io_github_arancormonk_dsdneo_DsdNative_nativeConfigure(JNIEnv* env, jclass 
     }
 
     g_configured = false;
-    /* What the bootstrap opened before it failed or exited, as a parse error after -c leaves (#782). */
+    /* A configure that failed or exited gives its session up (#782); the bootstrap opened no output (issue #1023). */
     g_session.release_outputs();
     if (rc != DSD_BOOTSTRAP_EXIT || exit_rc != 0) {
         dsd_input_failure_report(DSD_INPUT_FAILURE_CONFIGURATION, exit_rc);
@@ -754,7 +758,7 @@ Java_io_github_arancormonk_dsdneo_DsdNative_nativeConfigure(JNIEnv* env, jclass 
  * @brief Give up a configured session that will never run (#782): DecoderService cancelled its start attempt.
  *
  * Clears the configuration and the run record's receiver, so neither nativeRun nor a USB detach takes the session for
- * one that owns its receiver, and closes the output files its bootstrap opened; the record ends cancelled. g_running
+ * one that owns its receiver, and drops its output requests (it opened no output); the record ends cancelled. g_running
  * stays false: a run already under way is refused.
  */
 JNIEXPORT jint JNICALL
@@ -767,8 +771,8 @@ Java_io_github_arancormonk_dsdneo_DsdNative_nativeDiscardConfigured(JNIEnv* env,
         return kStatusBadState;
     }
     g_configured = false;
-    /* No nativeRun, so no dsd_engine_cleanup(): close the output files the bootstrap opened here (#782). The next
-     * configure resets the objects (#786 B1). */
+    /* No nativeRun, so no dsd_engine_cleanup(): the session is given up here (#782); it opened no output, as only a
+     * run's start does (issue #1023). The next configure resets the objects (#786 B1). */
     g_session.release_outputs();
     std::lock_guard<std::mutex> status_guard(g_lifecycle_lock);
     g_run_status.discard_configured();
@@ -896,7 +900,7 @@ Java_io_github_arancormonk_dsdneo_DsdNative_nativeDestroy(JNIEnv* env, jclass cl
     }
     g_initialized.store(false);
     const bool configured = g_configured;
-    /* Closes the output files a session configured and never run still holds (#782), then frees both objects. */
+    /* Gives up a session configured and never run (#782), then frees both objects. */
     g_session.destroy();
     g_configured = false;
     /* A session configured and never run ends here: its record no longer says a session owns a local receiver (issue

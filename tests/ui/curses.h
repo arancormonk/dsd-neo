@@ -6,10 +6,14 @@
 #ifndef DSD_NEO_TESTS_UI_CURSES_H
 #define DSD_NEO_TESTS_UI_CURSES_H
 
+#include <stdio.h>
+
 typedef struct WINDOW WINDOW;
+typedef struct screen SCREEN;
 typedef int chtype;
 
 #define ERR                    (-1)
+#define OK                     0
 #define TRUE                   1
 #define KEY_ENTER              343
 /* PDCurses keypad Enter (0x1cb there) and Shift+keypad Enter (0x212), and its Shift modifier bit. Defined here so
@@ -28,7 +32,10 @@ typedef int chtype;
 #define COLOR_WHITE            7
 
 extern WINDOW* stdscr;
-WINDOW* initscr(void);
+SCREEN* newterm(const char* type, FILE* outfd, FILE* infd);
+SCREEN* set_term(SCREEN* screen);
+void delscreen(SCREEN* screen);
+int def_prog_mode(void);
 int curs_set(int visibility);
 void timeout(int delay);
 int start_color(void);

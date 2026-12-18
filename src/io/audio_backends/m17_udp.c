@@ -8,10 +8,11 @@
 #include <dsd-neo/io/m17_udp.h>
 #include <dsd-neo/platform/platform.h>
 #include <dsd-neo/platform/sockets.h>
+#include <dsd-neo/runtime/log.h>
 #if !DSD_PLATFORM_WIN_NATIVE
 #include <netinet/in.h>
 #endif
-#include <stdio.h>
+#include <stddef.h>
 #if !DSD_PLATFORM_WIN_NATIVE
 #include <sys/socket.h>
 #endif
@@ -21,6 +22,8 @@
 
 static struct sockaddr_in addressM17;
 
+/* The failures are logged as errors (issue #1023), so the terminal UI, which hides stderr while it runs, shows them
+   once it closes. */
 int
 udp_socket_connectM17(dsd_opts* opts, dsd_state* state) {
     UNUSED(state);
@@ -28,7 +31,7 @@ udp_socket_connectM17(dsd_opts* opts, dsd_state* state) {
     int err = 0;
     opts->m17_udp_sock = dsd_socket_create(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
     if (opts->m17_udp_sock == DSD_INVALID_SOCKET) {
-        DSD_DIAG_FPRINTF(stderr, " UDP Socket Error\n");
+        LOG_ERROR(" UDP Socket Error\n");
         return -1;
     }
 
@@ -37,7 +40,7 @@ udp_socket_connectM17(dsd_opts* opts, dsd_state* state) {
     err =
         dsd_socket_setsockopt(opts->m17_udp_sock, SOL_SOCKET, SO_BROADCAST, &broadcastEnable, sizeof(broadcastEnable));
     if (err != 0) {
-        DSD_DIAG_FPRINTF(stderr, " UDP Broadcast Set Error %d\n", err);
+        LOG_ERROR(" UDP Broadcast Set Error %d\n", err);
         dsd_socket_close(opts->m17_udp_sock);
         opts->m17_udp_sock = DSD_INVALID_SOCKET;
         return err;
@@ -46,7 +49,7 @@ udp_socket_connectM17(dsd_opts* opts, dsd_state* state) {
     DSD_MEMSET((char*)&addressM17, 0, sizeof(addressM17));
     addressM17.sin_family = AF_INET;
     if (dsd_socket_resolve(opts->m17_hostname, opts->m17_portno, &addressM17) != 0) {
-        DSD_DIAG_FPRINTF(stderr, " UDP address resolve error for %s\n", opts->m17_hostname);
+        LOG_ERROR(" UDP address resolve error for %s\n", opts->m17_hostname);
         dsd_socket_close(opts->m17_udp_sock);
         opts->m17_udp_sock = DSD_INVALID_SOCKET;
         return -1;

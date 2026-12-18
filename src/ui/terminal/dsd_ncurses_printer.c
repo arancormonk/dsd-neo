@@ -470,8 +470,8 @@ ui_render_basic_input_sources(dsd_opts* opts, const dsd_state* state) {
         printw("| Symbol Float Input: %s \n", opts->audio_in_dev);
     }
 
-    /* The socket M17 binds for its IP frames (m17.c), invalid until it is open: 0 is a valid descriptor. */
-    if (opts->m17decoderip == 1 && opts->udp_sockfd != DSD_INVALID_SOCKET) {
+    /* The socket M17 binds for its IP frames (m17_ip_rx_sock), invalid until it is open: 0 is a valid descriptor. */
+    if (opts->m17decoderip == 1 && opts->m17_ip_rx_sock != DSD_INVALID_SOCKET) {
         printw("| M17 UDP IP Frame Input: %s:%d \n", opts->m17_hostname, opts->m17_portno);
     }
 
@@ -1017,7 +1017,8 @@ ui_render_file_output_status(const dsd_opts* opts) {
     }
 
     const int dmr_mono_override_active = opts->frame_dmr == 1 && opts->dmr_mono == 1;
-    if (opts->mbe_out_dir[0] != 0 && (opts->dmr_stereo == 0 || dmr_mono_override_active)) {
+    /* Named once the run's start created or found the folder, not from the request alone (issue #1023). */
+    if (opts->mbe_out_dir_ready && opts->mbe_out_dir[0] != 0 && (opts->dmr_stereo == 0 || dmr_mono_override_active)) {
         printw("| Writing MBE data files to directory %s\n", opts->mbe_out_dir);
     }
 
@@ -1030,7 +1031,7 @@ ui_render_file_output_status(const dsd_opts* opts) {
         printw("| Symbol Bin Output: %s\n", opts->symbol_out_file);
     }
 
-    if (opts->dmr_stereo_wav == 0 && opts->wav_out_file[0] != 0) {
+    if (opts->dmr_stereo_wav == 0 && opts->wav_out_f != NULL) { // only while the file is open (issue #1023)
         printw("| Decoded WAV Output: %s\n", opts->wav_out_file);
     }
 

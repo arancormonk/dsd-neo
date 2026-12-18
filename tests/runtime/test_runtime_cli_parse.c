@@ -3,6 +3,7 @@
  * Copyright (C) 2026 by arancormonk <180709949+arancormonk@users.noreply.github.com>
  */
 
+#include <assert.h>
 #include <ctype.h>
 #include <dsd-neo/core/access_code.h>
 #include <dsd-neo/core/analog_tone.h>
@@ -74,20 +75,17 @@ noCarrier(dsd_opts* opts, dsd_state* state) { // NOLINT(misc-use-internal-linkag
     (void)state;
 }
 
+/* A parse only records the outputs it is asked for: the run opens them when it starts (issue #1023), so no stream is
+   open after one, whatever it parsed. */
 static void
-close_parse_outputs(dsd_opts* opts) {
+expect_parse_opened_no_output(const dsd_opts* opts) {
     if (!opts) {
         return;
     }
-    if (opts->wav_out_f) {
-        opts->wav_out_f = close_wav_file(opts->wav_out_f);
-    }
-    if (opts->wav_out_fR) {
-        opts->wav_out_fR = close_wav_file(opts->wav_out_fR);
-    }
-    if (opts->wav_out_raw) {
-        opts->wav_out_raw = close_wav_file(opts->wav_out_raw);
-    }
+    assert(opts->wav_out_f == NULL);
+    assert(opts->wav_out_fR == NULL);
+    assert(opts->wav_out_raw == NULL);
+    assert(opts->symbol_out_f == NULL);
 }
 
 static void
@@ -1130,7 +1128,7 @@ expect_numeric_parse_error(const char* option, const char* value) {
                     exit_rc);
     }
 
-    close_parse_outputs(opts);
+    expect_parse_opened_no_output(opts);
     freeState(state);
     free(opts);
     free(state);
@@ -4524,7 +4522,7 @@ test_r_playback_optind_is_first_file_regardless_of_option_order(void) {
             test_rc = 1;
         }
 
-        close_parse_outputs(opts);
+        expect_parse_opened_no_output(opts);
         freeState(state);
         free(opts);
         free(state);
@@ -4565,7 +4563,7 @@ test_r_playback_optind_is_first_file_regardless_of_option_order(void) {
             test_rc = 1;
         }
 
-        close_parse_outputs(opts);
+        expect_parse_opened_no_output(opts);
         freeState(state);
         free(opts);
         free(state);
@@ -4583,11 +4581,11 @@ test_path_exists(const char* path) {
     return dsd_stat_path(path, &st) == 0;
 }
 
-/* Closes and removes the WAV outputs a parse opened, so a temp working directory empties even where the parse opened
-   them (it should not). */
+/* Checks the parse opened no output, and removes any WAV a parse created, so a temp working directory empties even
+   where one did (it should not). */
 static void
 discard_parse_wav_outputs(dsd_opts* opts) {
-    close_parse_outputs(opts);
+    expect_parse_opened_no_output(opts);
     if (opts->wav_out_file[0] != '\0') {
         (void)remove(opts->wav_out_file);
     }
@@ -4723,7 +4721,6 @@ typedef struct {
     const char* ini;
     const char* cli[3]; /* up to three arguments after the config, NULL-terminated when fewer */
     int want_per_call;
-    int want_static_open;
     const char* want_dir;
 } wav_mode_precedence_case;
 
@@ -4777,9 +4774,15 @@ run_wav_mode_precedence_case(const wav_mode_precedence_case* tc) {
             DSD_FPRINTF(stderr, "%s: per_call=%d static=%d\n", tc->tag, opts->dmr_stereo_wav, opts->static_wav_file);
             rc = 1;
         }
-        if ((opts->wav_out_f != NULL) != tc->want_static_open || opts->wav_out_fR != NULL) {
+        /* The parse opens neither mode's file: a static WAV, like the per-call ones, opens when the run starts
+           (issue #1023). */
+        if (opts->wav_out_f != NULL || opts->wav_out_fR != NULL || test_path_exists("cli.wav")) {
             DSD_FPRINTF(stderr, "%s: open after the parse: left %d right %d\n", tc->tag, opts->wav_out_f != NULL,
                         opts->wav_out_fR != NULL);
+            rc = 1;
+        }
+        if (!tc->want_per_call && strcmp(opts->wav_out_file, "cli.wav") != 0) {
+            DSD_FPRINTF(stderr, "%s: static file=%s\n", tc->tag, opts->wav_out_file);
             rc = 1;
         }
         if (tc->want_per_call && (opts->wav_out_file[0] != '\0' || strcmp(opts->wav_out_dir, tc->want_dir) != 0)) {
@@ -4804,7 +4807,7 @@ run_wav_mode_precedence_case(const wav_mode_precedence_case* tc) {
     return rc;
 }
 
-/* The command line's WAV mode replaces the INI's, either way round, and opens nothing per-call while it is parsed. */
+/* The command line's WAV mode replaces the INI's, either way round, and opens nothing while it is parsed. */
 static int
 test_cli_wav_mode_overrides_the_ini_recording_mode(void) {
     (void)dsd_test_unsetenv("DSD_NEO_CONFIG");
@@ -4820,10 +4823,10 @@ test_cli_wav_mode_overrides_the_ini_recording_mode(void) {
     static const char ini_static[] = "[recording]\n"
                                      "static_wav = \"ini.wav\"\n";
     const wav_mode_precedence_case cases[] = {
-        {"INI per-call, CLI -w", ini_per_call, {"-w", "cli.wav", NULL}, 0, 1, NULL},
-        {"INI static, CLI -P", ini_static, {"-P", NULL, NULL}, 1, 0, "./WAV"},
-        {"INI per-call, CLI -P -7", ini_per_call, {"-P", "-7", "cli_calls"}, 1, 0, "cli_calls"},
-        {"INI per-call alone", ini_per_call, {NULL, NULL, NULL}, 1, 0, "ini_calls"},
+        {"INI per-call, CLI -w", ini_per_call, {"-w", "cli.wav", NULL}, 0, NULL},
+        {"INI static, CLI -P", ini_static, {"-P", NULL, NULL}, 1, "./WAV"},
+        {"INI per-call, CLI -P -7", ini_per_call, {"-P", "-7", "cli_calls"}, 1, "cli_calls"},
+        {"INI per-call alone", ini_per_call, {NULL, NULL, NULL}, 1, "ini_calls"},
     };
     int rc = 0;
     for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
@@ -6396,7 +6399,7 @@ test_replay_ignores_the_configs_live_if(void) {
                     exit_rc, opts->real_if.if_hz, err);
         rc = 1;
     }
-    close_parse_outputs(opts);
+    expect_parse_opened_no_output(opts);
     freeState(state);
     free(opts);
     free(state);
@@ -6438,7 +6441,7 @@ test_overridden_if_endpoint_keeps_receive_settings(void) {
                     opts->rtl_dsp_bw_khz, opts->rtl_volume_multiplier, opts->audio_in_dev);
         rc = 1;
     }
-    close_parse_outputs(opts);
+    expect_parse_opened_no_output(opts);
     freeState(state);
     free(opts);
     free(state);
@@ -6902,7 +6905,7 @@ api_parse(int argc, char** argv) {
     r.port = opts->api_port;
     DSD_SNPRINTF(r.bind, sizeof r.bind, "%s", opts->api_bindaddr);
     DSD_SNPRINTF(r.token, sizeof r.token, "%s", opts->api_token);
-    close_parse_outputs(opts);
+    expect_parse_opened_no_output(opts);
     freeState(state);
     free(opts);
     free(state);
@@ -7121,7 +7124,7 @@ test_api_options(void) {
                         bopts->api_port);
             test_rc = 1;
         }
-        close_parse_outputs(bopts);
+        expect_parse_opened_no_output(bopts);
         freeState(bstate);
         free(bopts);
         free(bstate);
@@ -9721,7 +9724,7 @@ test_rejected_long_option_value_not_echoed(void) {
                         out);
             test_rc = 1;
         }
-        close_parse_outputs(opts);
+        expect_parse_opened_no_output(opts);
         freeState(state);
         free(opts);
         free(state);
@@ -9779,7 +9782,7 @@ test_rejected_long_option_value_not_echoed(void) {
                         out);
             test_rc = 1;
         }
-        close_parse_outputs(opts);
+        expect_parse_opened_no_output(opts);
         freeState(state);
         free(opts);
         free(state);
@@ -9835,7 +9838,7 @@ test_rdio_credentials_too_long_refused(void) {
                             rc, exit_rc, strlen(stored), err);
                 test_rc = 1;
             }
-            close_parse_outputs(opts);
+            expect_parse_opened_no_output(opts);
             freeState(state);
             free(opts);
             free(state);
@@ -11783,7 +11786,7 @@ test_dmr_chan_overrides_value_is_not_an_option(void) {
                         brc, exit_rc);
             test_rc = 1;
         }
-        close_parse_outputs(opts);
+        expect_parse_opened_no_output(opts);
         freeState(state);
         initOpts(opts);
         initState(state);
@@ -11799,7 +11802,7 @@ test_dmr_chan_overrides_value_is_not_an_option(void) {
                         brc, exit_rc, opts->dmr_chan_overrides_file);
             test_rc = 1;
         }
-        close_parse_outputs(opts);
+        expect_parse_opened_no_output(opts);
         freeState(state);
     }
     free(opts);
@@ -11886,7 +11889,7 @@ test_file_option_values_are_not_options(void) {
                             exit_rc);
                 test_rc = 1;
             }
-            close_parse_outputs(opts);
+            expect_parse_opened_no_output(opts);
             freeState(state);
             initOpts(opts);
             initState(state);
@@ -11899,7 +11902,7 @@ test_file_option_values_are_not_options(void) {
                             read);
                 test_rc = 1;
             }
-            close_parse_outputs(opts);
+            expect_parse_opened_no_output(opts);
             freeState(state);
         } else {
             test_rc = 1;
@@ -14070,7 +14073,7 @@ run_cli_stream_row(const cli_stream_row* row) {
                     row->args[0], row->args[1] ? row->args[1] : "", row->args[2] ? row->args[2] : "", rc, row->want_rc,
                     exit_rc, opts->audio_in_dev, row->want_dev ? row->want_dev : "", err);
     }
-    close_parse_outputs(opts);
+    expect_parse_opened_no_output(opts);
     freeState(state);
     free(opts);
     free(state);
@@ -14201,7 +14204,7 @@ test_if_settings_refused_before_outputs(void) {
                         exit_rc, back, err);
             rc = 1;
         }
-        close_parse_outputs(opts);
+        expect_parse_opened_no_output(opts);
         freeState(state);
         free(opts);
         free(state);
@@ -14342,7 +14345,7 @@ test_if_audio_refuses_tuning_options(void) {
                     (unsigned)opts->real_if.if_hz, (unsigned)opts->real_if.inverted, (unsigned)opts->real_if.lane, err);
         rc = 1;
     }
-    close_parse_outputs(opts);
+    expect_parse_opened_no_output(opts);
     freeState(state);
     free(opts);
     free(state);
@@ -14963,7 +14966,7 @@ boot_values(const char* ini, const char* const* args, int nargs, boot_values_run
     run->sample_rate = opts->wav_sample_rate;
     DSD_SNPRINTF(run->key, sizeof run->key, "%s", opts->rdio_api_key);
     DSD_SNPRINTF(run->url, sizeof run->url, "%s", opts->rdio_api_url);
-    close_parse_outputs(opts);
+    expect_parse_opened_no_output(opts);
     freeState(state);
     free(opts);
     free(state);
@@ -15022,7 +15025,7 @@ test_key_profile_ref_through_the_parser(void) {
                         exit_rc, state->key_profile_ref, err);
             rc = 1;
         }
-        close_parse_outputs(opts);
+        expect_parse_opened_no_output(opts);
         freeState(state);
         free(opts);
         free(state);
@@ -15158,7 +15161,7 @@ test_bootstrap_steps_over_option_values(void) {
                             err);
                 rc = 1;
             }
-            close_parse_outputs(opts);
+            expect_parse_opened_no_output(opts);
             freeState(state);
             free(opts);
             free(state);
@@ -15680,7 +15683,7 @@ test_bootstrap_config_read_error_reported(void) {
             DSD_FPRINTF(stderr, "case %zu: bootstrap rc=%d\n%s\n", i, boot, err);
             rc = 1;
         }
-        close_parse_outputs(opts);
+        expect_parse_opened_no_output(opts);
         freeState(state);
         free(opts);
         free(state);
@@ -15822,7 +15825,7 @@ test_bootstrap_config_if_audio_refusals(void) {
             DSD_FPRINTF(stderr, "FAIL: config IF audio case %zu: boot=%d exit=%d\n%.400s\n", i, boot, exit_rc, err);
             rc = 1;
         }
-        close_parse_outputs(opts);
+        expect_parse_opened_no_output(opts);
         freeState(state);
         free(opts);
         free(state);
@@ -15933,7 +15936,7 @@ test_bootstrap_refused_device_name_stops_the_start(void) {
                         form, boot, exit_rc, state->config_autosave_enabled, untouched, err);
             rc = 1;
         }
-        close_parse_outputs(opts);
+        expect_parse_opened_no_output(opts);
         freeState(state);
         free(opts);
         free(state);
@@ -16257,7 +16260,7 @@ test_fixed_stream_refusals_keep_the_iq_stream_wording(void) {
                         err);
             rc = 1;
         }
-        close_parse_outputs(opts);
+        expect_parse_opened_no_output(opts);
         freeState(state);
         free(opts);
         free(state);
@@ -16335,7 +16338,7 @@ parse_timing_after_staged_rate(const char* const* args, const char* staged_dev, 
     const int rc = parse_args_capture_stderr(argc, argv, opts, state, &argc_effective, &exit_rc, err, sizeof err);
     *sps = state->samplesPerSymbol;
     *center = state->symbolCenter;
-    close_parse_outputs(opts);
+    expect_parse_opened_no_output(opts);
     freeState(state);
     free(opts);
     free(state);
@@ -16421,7 +16424,7 @@ test_fixed_stream_timing_ignores_the_file_rate(void) {
                     boot_opts->audio_in_dev, boot_state->samplesPerSymbol, boot_state->symbolCenter, err);
         rc = 1;
     }
-    close_parse_outputs(boot_opts);
+    expect_parse_opened_no_output(boot_opts);
     freeState(boot_state);
     free(boot_opts);
     free(boot_state);
@@ -17198,7 +17201,7 @@ test_tg_lockout_persistence_flags(void) {
             rc = 1;
         }
     }
-    close_parse_outputs(opts);
+    expect_parse_opened_no_output(opts);
     freeState(state);
     free(state);
     free(opts);
@@ -17238,7 +17241,7 @@ test_m17_encoder_digital_output_rates(void) {
                         parsed, opts->pulse_digi_rate_out, opts->pulse_digi_out_channels, cases[i].rate);
             rc = 1;
         }
-        close_parse_outputs(opts);
+        expect_parse_opened_no_output(opts);
         freeState(state);
         free(state);
         free(opts);
@@ -17276,7 +17279,7 @@ test_explicit_source_monitor_survives_mode_selectors(void) {
                             monitor_first, parsed, opts->analog_only, opts->monitor_input_audio);
                 rc = 1;
             }
-            close_parse_outputs(opts);
+            expect_parse_opened_no_output(opts);
             freeState(state);
             free(state);
             free(opts);
@@ -17367,7 +17370,7 @@ test_default_decoder_set_is_auto(void) {
         DSD_FPRINTF(stderr, "no -f should run the -fa session (rc=%d):\n  -fa:  %s\n  none: %s\n", parsed, want, got);
         rc = 1;
     }
-    close_parse_outputs(opts);
+    expect_parse_opened_no_output(opts);
     freeState(state);
 
     initOpts(opts);
@@ -17386,7 +17389,7 @@ test_default_decoder_set_is_auto(void) {
                     opts->mod_c4fm, state->rf_mod);
         rc = 1;
     }
-    close_parse_outputs(opts);
+    expect_parse_opened_no_output(opts);
     freeState(state);
     freeState(fa_state);
     free(opts);
@@ -17416,7 +17419,7 @@ bootstrap_ini_case(const char* ini, const char* const* args, int nargs, int* exi
     if (boot == DSD_BOOTSTRAP_CONTINUE) {
         DSD_SNPRINTF(in_dev, in_dev_size, "%s", opts->audio_in_dev);
     }
-    close_parse_outputs(opts);
+    expect_parse_opened_no_output(opts);
     freeState(state);
     free(opts);
     free(state);
@@ -17502,7 +17505,7 @@ parse_value_case(const char* const* args, int* exit_rc, char* out, size_t out_si
     if (wacn != NULL) {
         *wacn = state->p2_wacn;
     }
-    close_parse_outputs(opts);
+    expect_parse_opened_no_output(opts);
     freeState(state);
     free(opts);
     free(state);
@@ -17659,7 +17662,7 @@ test_output_scheme_kept_in_lower_case(void) {
                         opts->audio_out_dev, cases[i].want);
             rc = 1;
         }
-        close_parse_outputs(opts);
+        expect_parse_opened_no_output(opts);
         freeState(state);
         free(opts);
         free(state);

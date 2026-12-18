@@ -197,8 +197,13 @@ log_write_va(dsd_console_kind kind, dsd_neo_log_level_t level, const char* forma
     (void)sink;
 #endif
 
-    /* The message up to its first NUL, as fputs() wrote it, with the line handling of its kind. */
-    (void)dsd_console_write(kind, out, std::strlen(out));
+    /* The message up to its first NUL, as fputs() wrote it, with the line handling of its kind. An error is also kept
+       while the terminal UI hides stderr, decided with the write under the console lock (issue #1023). */
+    if (level == LOG_LEVEL_ERROR) {
+        (void)dsd_console_write_error(kind, out, std::strlen(out));
+    } else {
+        (void)dsd_console_write(kind, out, std::strlen(out));
+    }
 }
 
 } // namespace

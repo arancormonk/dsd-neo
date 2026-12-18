@@ -95,7 +95,7 @@ ui_text_step(int unicode, const unsigned char* s, size_t i, size_t len, int* cel
 }
 
 #if !defined(DSD_USE_PDCURSES)
-/* Whether the locale dsd_unicode_init_locale() set before initscr() decodes UTF-8, as ncurses will. */
+/* Whether the locale dsd_unicode_init_locale() set before the screen opens decodes UTF-8, as ncurses will. */
 static int
 ui_text_locale_is_utf8(void) {
     mbstate_t st;

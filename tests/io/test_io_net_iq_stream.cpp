@@ -1731,6 +1731,31 @@ test_udp_silence_and_relock_run_the_boundary(void) {
     rtl_net_iq_test_set_clock(nullptr, nullptr);
 }
 
+/* silent_streams_are_ready (issue #1023): a stream's start is set up once it returned, so the start's wait is ready at
+ * once though nothing arrived: an iqudp: socket no sender has sent to, an iqtcp: sender that connected and sends
+ * nothing. */
+void
+test_silent_streams_are_ready(void) {
+    {
+        stream_rig s;
+        stream_open(s, udp_spec(free_udp_port(), kRate, "cs16").c_str(), 0);
+        const uint64_t t0 = now_ms();
+        assert(rtl_stream_wait_ready(s.ctx) == 0);
+        assert(now_ms() - t0 < kPromptMs);
+        assert(ingest(s).reader.datagrams == 0U && dsd_exitflag_load() == 0);
+        (void)stream_close(s);
+    }
+    {
+        tcp_rig t;
+        tcp_open(t, kRate, 0U, 0);
+        const uint64_t t0 = now_ms();
+        assert(rtl_stream_wait_ready(t.s.ctx) == 0);
+        assert(now_ms() - t0 < kPromptMs);
+        assert(dsd_exitflag_load() == 0);
+        tcp_close(t);
+    }
+}
+
 /* stops_are_prompt: a stop during a silent read, during a reconnect's backoff (nothing listens), during a reconnect
  * whose connect hangs (the listener's queue is full), and once the process exit flag is set, each return promptly. */
 void
@@ -2127,6 +2152,7 @@ struct named_test {
 };
 
 const named_test kTests[] = {
+    {"silent_streams_are_ready", test_silent_streams_are_ready},
     {"blocks_exactly_one_chunk", test_blocks_exactly_one_chunk},
     {"purge_before_commit_drops_the_block", test_purge_before_commit_drops_the_block},
     {"level_waits_for_a_block", test_level_waits_for_a_block},

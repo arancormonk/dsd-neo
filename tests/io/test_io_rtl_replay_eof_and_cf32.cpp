@@ -13,6 +13,7 @@
 #include <dsd-neo/core/opts.h>
 #include <dsd-neo/io/iq_capture.h>
 #include <dsd-neo/io/iq_replay.h>
+#include <dsd-neo/io/rtl_device.h>
 #include <dsd-neo/io/rtl_stream_c.h>
 #include <dsd-neo/platform/file_compat.h>
 #include <dsd-neo/platform/threading.h>
@@ -21,6 +22,7 @@
 #include <dsd-neo/runtime/decode_clock.h>
 #include <dsd-neo/runtime/exitflag.h>
 #include <dsd-neo/runtime/input_failure.h>
+#include <dsd-neo/runtime/input_ring.h>
 #include <dsd-neo/runtime/log.h>
 #include <dsd-neo/runtime/rtl_stream_io_hooks.h>
 #include <memory>
@@ -33,9 +35,12 @@
 #include "dsd-neo/core/safe_api.h"
 #include "dsd-neo/io/iq_types.h"
 #include "dsd-neo/io/rtl_stream_fwd.h"
+#include "rtl_replay_device.h"
 #include "rtl_stream_test_support.h"
 #include "test_env.h"
 #include "test_support.h"
+
+struct rtl_device;
 
 static int
 expect_int_eq(const char* label, int got, int want) {
@@ -2371,6 +2376,117 @@ test_replay_reader_start_failure_unwinds(void) {
     return rc;
 }
 
+/* Issue #1023: the replay reader's read buffers are allocated by the start, so a replay with no memory for them fails
+ * its start, reported once as its file's failed open, without the global exit flag, and leaves nothing behind; the
+ * failure is not reported later as a file failure and an EOF of a replay that started. The next replay starts, is
+ * ready at once (its set-up finished with the start), and reads to its end. */
+static int
+test_replay_read_buffer_failure_fails_start(void) {
+    int rc = 0;
+    char metadata_path[DSD_TEST_PATH_MAX];
+    rc |= make_replay_fixture(metadata_path, sizeof(metadata_path), DSD_IQ_FORMAT_CU8, "post_mute_pre_widen", 1,
+                              kReplayChunkBytes);
+    if (rc != 0) {
+        return 1;
+    }
+    std::unique_ptr<dsd_opts> opts(new dsd_opts());
+    prepare_replay_opts(opts.get(), metadata_path);
+    RtlSdrContext* ctx = NULL;
+    if (rtl_stream_create(opts.get(), &ctx) != 0 || !ctx) {
+        DSD_FPRINTF(stderr, "FAIL: read buffer failure: rtl_stream_create failed\n");
+        return 1;
+    }
+    dsd_input_failure_clear();
+    const unsigned int generation = dsd_input_failure_generation();
+    rtl_device_test_replay_fail_buffers(1);
+    const int started = rtl_stream_start(ctx);
+    rtl_device_test_replay_fail_buffers(0);
+    rc |= expect_true("read buffer failure: the start failed", started != 0);
+    rc |= expect_int_eq("read buffer failure: no global exit", (int)dsd_exitflag_load(), 0);
+    dsd_input_failure_record failure = {};
+    dsd_input_failure_get_record(&failure);
+    rc |= expect_true("read buffer failure: reported once as the file's failed open",
+                      failure.kind == DSD_INPUT_FAILURE_FILE && failure.native_code == DSD_IQ_ERR_ALLOC
+                          && failure.open_failure == 1 && dsd_input_failure_generation() == generation + 1U);
+    rc |= expect_true("read buffer failure: nothing to wait for", rtl_stream_wait_ready(ctx) < 0);
+    rtl_stream_destroy(ctx);
+    rc |= expect_int_eq("read buffer failure: no stream resources left", rtl_stream_test_has_resources(), 0);
+    rc |= expect_true("read buffer failure: nothing reported after the start",
+                      dsd_input_failure_generation() == generation + 1U);
+    dsd_input_failure_clear();
+
+    std::unique_ptr<dsd_opts> next_opts;
+    RtlSdrContext* next = NULL;
+    rc |= start_replay_stream(metadata_path, &next_opts, &next);
+    if (next) {
+        rc |= expect_int_eq("replay after a read buffer failure: ready at once", rtl_stream_wait_ready(next), 0);
+        uint64_t delivered = 0U;
+        int rescued = 0;
+        rc |= read_replay_to_end(next, 5000U, "replay after a read buffer failure", &delivered, &rescued);
+        rc |= expect_true("replay after a read buffer failure delivered output", delivered > 0U);
+        finish_replay(next, rescued);
+    }
+    dsd_exitflag_store(0);
+    dsd_input_failure_clear();
+    return rc;
+}
+
+/* Issue #1023: a start of the same replay device after one that found no memory for its read buffers opens its reader,
+ * so it takes back that start's open failure (input_failure.h); one made once the exit flag is raised (a start a stop
+ * overtook) leaves the latch as it was. */
+static int
+test_replay_restart_takes_back_a_buffer_failure(void) {
+    int rc = 0;
+    char metadata_path[DSD_TEST_PATH_MAX];
+    if (make_replay_fixture(metadata_path, sizeof(metadata_path), DSD_IQ_FORMAT_CU8, "post_mute_pre_widen", 1,
+                            kReplayChunkBytes)
+        != 0) {
+        return 1;
+    }
+    dsd_iq_replay_config meta{};
+    char err[256] = {0};
+    if (dsd_iq_replay_read_metadata(metadata_path, &meta, err, sizeof err) != DSD_IQ_OK) {
+        DSD_FPRINTF(stderr, "FAIL: buffer failure retry: metadata not read: %s\n", err);
+        return 1;
+    }
+    for (int exiting = 0; exiting <= 1; exiting++) {
+        const char* label = exiting ? "a start once the exit flag is raised" : "a start that follows";
+        auto ring = std::make_unique<input_ring_state>();
+        if (input_ring_init(ring.get(), 1U << 16) != 0) {
+            return 1;
+        }
+        rtl_device* dev = rtl_device_create_iq_replay(&meta, ring.get(), nullptr);
+        if (!dev) {
+            DSD_FPRINTF(stderr, "FAIL: buffer failure retry: no replay device\n");
+            input_ring_destroy(ring.get());
+            return 1;
+        }
+        dsd_input_failure_clear();
+        rtl_device_test_replay_fail_buffers(1);
+        rc |= expect_true("buffer failure retry: the first start fails",
+                          rtl_device_start_async(dev, (uint32_t)kReplayChunkBytes) != 0);
+        rtl_device_test_replay_fail_buffers(0);
+        dsd_exitflag_store(exiting ? 1 : 0);
+        rc |= expect_true("buffer failure retry: the second start runs",
+                          rtl_device_start_async(dev, (uint32_t)kReplayChunkBytes) == 0);
+        dsd_input_failure_record failure = {};
+        dsd_input_failure_get_record(&failure);
+        if (exiting) {
+            rc |= expect_true(label, failure.kind == DSD_INPUT_FAILURE_FILE && failure.open_failure == 1);
+            rc |= expect_int_eq("buffer failure retry: a raised exit flag is a stop", rtl_device_wait_started(dev), 1);
+        } else {
+            rc |= expect_true(label, failure.kind == DSD_INPUT_FAILURE_NONE && failure.open_failure == 0);
+            rc |= expect_int_eq("buffer failure retry: the start is ready", rtl_device_wait_started(dev), 0);
+        }
+        (void)rtl_device_stop_async(dev);
+        rtl_device_destroy(dev);
+        input_ring_destroy(ring.get());
+        dsd_exitflag_store(0);
+        dsd_input_failure_clear();
+    }
+    return rc;
+}
+
 namespace {
 /* test_replay_eof_wait_does_not_spin(): the demod holds the capture's only block once the reader reached EOF. */
 struct SlowLastBlock {
@@ -4405,6 +4521,8 @@ main(void) {
     rc |= test_replay_read_error_survives_a_restart();
     rc |= test_replay_open_takes_back_an_open_failure();
     rc |= test_replay_reader_start_failure_unwinds();
+    rc |= test_replay_read_buffer_failure_fails_start();
+    rc |= test_replay_restart_takes_back_a_buffer_failure();
     rc |= test_replay_eof_wait_does_not_spin();
     rc |= test_replay_blocks_follow_capture_chunks(0);
     rc |= test_replay_blocks_follow_capture_chunks(1);

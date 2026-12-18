@@ -22,6 +22,7 @@
 #if DSD_CLI_HAS_API
 #include <dsd-neo/api/api.h>
 #include <dsd-neo/app_control/frontend_runtime.h>
+#include <dsd-neo/runtime/log.h>
 #include <dsd-neo/runtime/telemetry.h>
 #endif
 
@@ -91,8 +92,9 @@ dsd_cli_run_start(dsd_opts* opts, dsd_state* state, void* context) {
             /* The feed's first look, before the decoder runs: every event row from here on reaches subscribers. */
             dsd_telemetry_publish_both_and_redraw(opts, state);
         } else {
-            /* The decoder still runs, as it does when the RTL UDP retune control cannot bind; the reason is logged. */
-            DSD_FPRINTF(stderr, "Failed to start the control/telemetry API; decoding continues without it\n");
+            /* The decoder still runs, as it does when the RTL UDP retune control cannot bind; the reason is logged.
+               Logged as an error, so the terminal UI, which hides stderr from its open, shows it once it closes. */
+            LOG_ERROR("Failed to start the control/telemetry API; decoding continues without it\n");
             g_api_enabled = 0;
             if (g_own_runtime) {
                 dsd_app_frontend_runtime_stop();

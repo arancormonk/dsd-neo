@@ -73,6 +73,12 @@ __wrap_rtl_stream_start_gated(RtlSdrContext* ctx, const rtl_stream_start_gate* s
 }
 
 int
+__wrap_rtl_stream_wait_ready(const RtlSdrContext* ctx) {
+    (void)ctx;
+    return 0;
+}
+
+int
 __wrap_rtl_stream_destroy(RtlSdrContext* ctx) {
     (void)ctx;
     return 0;

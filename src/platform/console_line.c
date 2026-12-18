@@ -18,6 +18,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include "console_line_test_support.h"
 
 /* A formatted length (an int, so at most INT_MAX) plus its terminator always fits a size_t. */
@@ -86,6 +87,23 @@ static void* g_test_writer_ctx = NULL;
 
 /* Set by a test before the prints it affects; read outside the lock, where the print is formatted. */
 static int g_test_fail_allocation = 0;
+
+/* What dsd_console_write_error() kept while stderr was hidden (dsd_console_hide()), until dsd_console_write_kept()
+   writes it: the messages as they were written, back to back, with their lengths and line kinds (a continuation is
+   written again as one, so it still joins the line before it). Guarded by the console lock, as is whether stderr is hidden: the decision to keep
+   a message and its write are one step, and so are hiding (or showing) stderr and starting (or stopping) the keeping,
+   so no error falls between them and none is shown twice. */
+typedef struct {
+    int hidden;
+    char text[DSD_CONSOLE_HELD_ERROR_BYTES_MAX];
+    size_t len;
+    size_t lens[DSD_CONSOLE_HELD_ERRORS_MAX];
+    dsd_console_kind kinds[DSD_CONSOLE_HELD_ERRORS_MAX];
+    unsigned kept;
+    unsigned long dropped;
+} console_held_errors;
+
+static console_held_errors g_held;
 
 static int
 console_sgr_param(char c) {
@@ -242,6 +260,112 @@ dsd_console_vfprintf(dsd_console_kind kind, const char* fmt, va_list ap) {
     return rc;
 }
 
+/* Keep a copy of an error written while stderr is hidden: whole, or only counted when it does not fit. Caller holds
+   the lock. */
+static void
+console_keep_locked(dsd_console_kind kind, const char* bytes, size_t len) {
+    if (g_held.kept < DSD_CONSOLE_HELD_ERRORS_MAX && len <= sizeof g_held.text - g_held.len) {
+        DSD_MEMCPY(g_held.text + g_held.len, bytes, len);
+        g_held.len += len;
+        g_held.kinds[g_held.kept] = kind;
+        g_held.lens[g_held.kept++] = len;
+    } else {
+        g_held.dropped++;
+    }
+}
+
+/* Write what was kept, after @p header (when not NULL), then how many were not kept, and forget it. Caller holds the
+   lock. */
+static void
+console_show_held_locked(const char* header) {
+    if (g_held.kept > 0U || g_held.dropped > 0U) {
+        if (header != NULL && header[0] != '\0') {
+            (void)console_write_locked(DSD_CONSOLE_DIAGNOSTIC, header, strlen(header));
+        }
+        size_t at = 0U;
+        for (unsigned i = 0; i < g_held.kept; i++) {
+            if (g_held.lens[i] > 0U) {
+                (void)console_write_locked(g_held.kinds[i], g_held.text + at, g_held.lens[i]);
+            }
+            at += g_held.lens[i];
+        }
+        if (g_held.dropped > 0U) {
+            char line[64];
+            const int n = DSD_SNPRINTF(line, sizeof line,
+                                       g_held.dropped == 1U ? "(%lu more message was not kept)\n"
+                                                            : "(%lu more messages were not kept)\n",
+                                       g_held.dropped);
+            if (n > 0 && (size_t)n < sizeof line) {
+                (void)console_write_locked(DSD_CONSOLE_DIAGNOSTIC, line, (size_t)n);
+            }
+        }
+    }
+    g_held.len = 0U;
+    g_held.kept = 0U;
+    g_held.dropped = 0U;
+}
+
+int
+dsd_console_write_error(dsd_console_kind kind, const char* bytes, size_t len) {
+    if (len == 0U) {
+        return 0;
+    }
+    if (bytes == NULL || len > (size_t)INT_MAX) {
+        return -1;
+    }
+    console_lock();
+    if (g_held.hidden) {
+        console_keep_locked(kind, bytes, len);
+    }
+    const int rc = console_write_locked(kind, bytes, len);
+    console_unlock();
+    return rc;
+}
+
+int
+dsd_console_hide(int (*change)(const void* ctx), const void* ctx, dsd_console_line_state* saved_state) {
+    if (change == NULL) {
+        return -1;
+    }
+    console_lock();
+    (void)fflush(stderr);
+    const int rc = change(ctx);
+    if (rc == 0) {
+        if (saved_state != NULL) {
+            *saved_state = g_line_state;
+        }
+        g_line_state = DSD_CONSOLE_LINE_CLOSED;
+        g_held.hidden = 1;
+    }
+    console_unlock();
+    return rc;
+}
+
+int
+dsd_console_show(int (*change)(const void* ctx), const void* ctx, dsd_console_line_state state) {
+    if (change == NULL) {
+        return -1;
+    }
+    console_lock();
+    (void)fflush(stderr);
+    const int rc = change(ctx);
+    if (rc == 0) {
+        g_line_state = state;
+        g_held.hidden = 0;
+    }
+    console_unlock();
+    return rc;
+}
+
+void
+dsd_console_write_kept(const char* header) {
+    console_lock();
+    if (!g_held.hidden) {
+        console_show_held_locked(header);
+    }
+    console_unlock();
+}
+
 int
 dsd_console_redirect(int (*change)(const void* ctx), const void* ctx, dsd_console_line_state new_state,
                      dsd_console_line_state* saved_state) {
@@ -285,6 +409,24 @@ void
 dsd_console_test_set_state(dsd_console_line_state state) {
     console_lock();
     g_line_state = state;
+    console_unlock();
+}
+
+int
+dsd_console_test_hidden(void) {
+    console_lock();
+    const int hidden = g_held.hidden;
+    console_unlock();
+    return hidden;
+}
+
+void
+dsd_console_test_reset_hidden(void) {
+    console_lock();
+    g_held.hidden = 0;
+    g_held.len = 0U;
+    g_held.kept = 0U;
+    g_held.dropped = 0U;
     console_unlock();
 }
 

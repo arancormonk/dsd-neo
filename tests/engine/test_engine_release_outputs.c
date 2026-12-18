@@ -5,18 +5,21 @@
 
 /**
  * @file
- * @brief A configured session that never runs leaves no output file open (#782 gate r2 H3).
+ * @brief A configured session that never runs opens no output, and its release leaves none open (#782 gate r2 H3,
+ * issue #1023).
  *
  * The Android host configures a session (dsd_runtime_bootstrap()), and can then give it up before nativeRun():
  * DecoderService retires a start that a newer one superseded, a configure fails part way, or the service frees the
- * options. The bootstrap has already opened the -c symbol capture, the -w static WAV and the -6 raw WAV by then, and
- * only the run's dsd_engine_cleanup() closes them; -P opens its per-call WAVs only at the run's start (issue #708), so
- * a configure leaves none. This runs the same configure, then dsd_engine_release_outputs() as the host's discard does,
- * and checks every stream is closed: the pointers are cleared, the symbol header reached the file, no per-call WAV is
- * left in the -7 folder and the directory can be removed (which an open file prevents on Windows), and on Linux the
- * process holds no more descriptors than before.
+ * options. The bootstrap only records the outputs the options ask for (-c, -w, -6, -d, -P): a run opens them when it
+ * starts (issue #1023), so the configure opens and creates nothing, and an existing file keeps its bytes. The release
+ * still closes whatever stream the options hold (a host can attach one by hand, a run can leave one): with real handles
+ * attached, dsd_engine_release_outputs() as the host's discard calls it closes every stream: the pointers are
+ * cleared, the symbol header reached the file, no per-call WAV is left in the -7 folder and the directory can be
+ * removed (which an open file prevents on Windows), and on Linux the process holds no more descriptors than before. It
+ * also drops the run's requests (the capture request and the slot retry bits).
  */
 
+#include <dsd-neo/core/file_io.h>
 #include <dsd-neo/core/init.h>
 #include <dsd-neo/core/opts.h>
 #include <dsd-neo/core/state.h>
@@ -25,6 +28,7 @@
 #include <dsd-neo/runtime/bootstrap.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 #include "dsd-neo/core/opts_fwd.h"
 #include "dsd-neo/core/safe_api.h"
@@ -100,7 +104,25 @@ free_session(dsd_opts* opts, dsd_state* state) {
     free(state);
 }
 
-/* -c, -w and -6: the files the options name, opened by the configure and closed by the release. */
+static int
+write_bytes(const char* path, const char* bytes) {
+    FILE* fp = dsd_fopen_private(path, "wb");
+    if (!fp) {
+        return -1;
+    }
+    const size_t len = strlen(bytes);
+    const int ok = fwrite(bytes, 1, len, fp) == len;
+    return fclose(fp) == 0 && ok ? 0 : -1;
+}
+
+static int
+path_exists(const char* path) {
+    dsd_stat_t st;
+    return dsd_stat_path(path, &st) == 0;
+}
+
+/* -c, -w, -6 and -d: the configure records them and opens or creates nothing; real handles attached afterwards are
+   closed by the release, twice over harmlessly. */
 static int
 static_outputs_close(void) {
     int rc = 0;
@@ -108,11 +130,18 @@ static_outputs_close(void) {
     char symbols[DSD_TEST_PATH_MAX];
     char wav[DSD_TEST_PATH_MAX];
     char raw[DSD_TEST_PATH_MAX];
+    char mbe[DSD_TEST_PATH_MAX];
     if (!dsd_test_mkdtemp(dir, sizeof dir, "dsdneo_release_static")
         || dsd_test_path_join(symbols, sizeof symbols, dir, "symbols.bin") != 0
         || dsd_test_path_join(wav, sizeof wav, dir, "static.wav") != 0
-        || dsd_test_path_join(raw, sizeof raw, dir, "raw.wav") != 0) {
+        || dsd_test_path_join(raw, sizeof raw, dir, "raw.wav") != 0
+        || dsd_test_path_join(mbe, sizeof mbe, dir, "mbe") != 0) {
         return expect_true("temp paths", 0);
+    }
+    static const char k_saved[] = "an earlier capture, longer than a symbol header";
+    static const char k_raw[] = "not a WAV: kept as it is";
+    if (write_bytes(symbols, k_saved) != 0 || write_bytes(raw, k_raw) != 0) {
+        return expect_true("fixtures", 0);
     }
     const int before = open_descriptor_count();
     dsd_opts* opts = NULL;
@@ -120,16 +149,28 @@ static_outputs_close(void) {
     if (new_session(&opts, &state) != 0) {
         return expect_true("alloc", 0);
     }
-    char* argv[] = {"dsd-neo", "-i", "-", "-c", symbols, "-w", wav, "-6", raw, NULL};
+    char* argv[] = {"dsd-neo", "-i", "-", "-c", symbols, "-w", wav, "-6", raw, "-d", mbe, NULL};
     int exit_rc = 1;
     rc |= expect_true("the static outputs configure",
-                      dsd_runtime_bootstrap(9, argv, opts, state, NULL, &exit_rc) == DSD_BOOTSTRAP_CONTINUE);
-    rc |= expect_true("the configure opened all three",
-                      opts->symbol_out_f != NULL && opts->wav_out_f != NULL && opts->wav_out_raw != NULL);
+                      dsd_runtime_bootstrap(11, argv, opts, state, NULL, &exit_rc) == DSD_BOOTSTRAP_CONTINUE);
+    rc |= expect_true("the configure opens none of them",
+                      opts->symbol_out_f == NULL && opts->wav_out_f == NULL && opts->wav_out_raw == NULL);
+    rc |= expect_true("the configure records the capture for the run", opts->symbol_out_open_at_start == 1);
+    rc |= expect_true("the capture keeps its bytes", file_size(symbols) == (long)(sizeof k_saved - 1U));
+    rc |= expect_true("the raw WAV keeps its bytes", file_size(raw) == (long)(sizeof k_raw - 1U));
+    rc |= expect_true("no static WAV is created", !path_exists(wav));
+    rc |= expect_true("no MBE folder is created", !path_exists(mbe));
 
+    /* Real streams, as a run or a host leaves them: the release closes each. */
+    rc |= expect_true("a capture opens", openSymbolOutFile(opts, state) == 0);
+    openWavOutFileLR(opts, state);
+    openWavOutFileRaw(opts, state);
+    rc |= expect_true("all three are open",
+                      opts->symbol_out_f != NULL && opts->wav_out_f != NULL && opts->wav_out_raw != NULL);
     dsd_engine_release_outputs(opts, state);
     rc |= expect_true("the release closes them",
                       opts->symbol_out_f == NULL && opts->wav_out_f == NULL && opts->wav_out_raw == NULL);
+    rc |= expect_true("the release drops the capture request", opts->symbol_out_open_at_start == 0);
     rc |= expect_true("the symbol header reached its file", file_size(symbols) == 16);
     dsd_engine_release_outputs(opts, state);
     rc |= expect_true("a second release finds nothing", opts->symbol_out_f == NULL && opts->wav_out_f == NULL);
@@ -163,8 +204,11 @@ per_call_outputs_close(void) {
     rc |= expect_true("the configure selects per-call mode", opts->dmr_stereo_wav == 1);
     rc |= expect_true("the configure opens no slot", opts->wav_out_f == NULL && opts->wav_out_fR == NULL);
 
+    /* Retry bits alone open a slot at a call's end: the release drops them with the session. */
+    opts->wav_out_reopen = 3;
     dsd_engine_release_outputs(opts, state);
     rc |= expect_true("the release closes both", opts->wav_out_f == NULL && opts->wav_out_fR == NULL);
+    rc |= expect_true("the release drops the slots' retry bits", opts->wav_out_reopen == 0);
     free_session(opts, state);
     if (before >= 0) {
         rc |= expect_true("no descriptor stays open", open_descriptor_count() == before);

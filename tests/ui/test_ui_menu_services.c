@@ -280,10 +280,11 @@ dsd_engine_analog_call_stop_recording(const dsd_opts* opts, dsd_state* state) {
     (void)state;
 }
 
-void
+int
 openSymbolOutFile(dsd_opts* opts, dsd_state* state) {
     (void)opts;
     (void)state;
+    return -1;
 }
 
 void

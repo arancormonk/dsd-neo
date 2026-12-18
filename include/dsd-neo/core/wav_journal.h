@@ -64,6 +64,15 @@ int dsd_wav_journal_open(const char* path);
 /** End the run's journal: every recording still waiting for its row gets an `unlink`, and the state turns OFF. */
 void dsd_wav_journal_close(void);
 
+/**
+ * @brief A new session's journal status, with no I/O: an earlier run's FAILED turns OFF.
+ *
+ * dsd_wav_journal_open() is the run's start (it opens the destination); this is for the points before it, where a
+ * frontend may already show the session's recording status (a bootstrap, a run's set-up). A journal still open belongs
+ * to a run that has not ended and is left as it is.
+ */
+void dsd_wav_journal_session_reset(void);
+
 /** The journal's state. Any thread. */
 dsd_wav_journal_state dsd_wav_journal_state_get(void);
 

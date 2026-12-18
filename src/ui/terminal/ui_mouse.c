@@ -103,7 +103,7 @@ ui_mouse_terminal_admitted(void) {
 }
 
 /* Between frames, after the last doupdate() flushed ncurses' own output: putp() writes to stdout, the terminal
-   initscr() drives, outside ncurses' buffer, so the string is flushed here. */
+   dsd_terminal_open()'s newterm() drives, outside ncurses' buffer, so the string is flushed here. */
 static void
 ui_mouse_set_tracking(int on) {
     const char* seq = tiparm(g_xm, on ? 1 : 0);

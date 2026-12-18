@@ -62,8 +62,8 @@ main(int argc, char** argv) {
     int exit_rc = 1;
     int bootstrap_rc = dsd_runtime_bootstrap(argc, argv, opts, state, NULL, &exit_rc);
     if (bootstrap_rc != DSD_BOOTSTRAP_CONTINUE) {
-        /* No run, so no engine cleanup: close what the options opened before the parse stopped (#782). -P opens
-           its per-call WAVs only at the run's start (issue #708), so none is left behind as an empty TEMP file. */
+        /* No run, so no output was opened: the options only ask for them, and a run opens them when it starts (issue
+           #1023). The release drops the session's requests and closes anything an embedder attached by hand. */
         dsd_engine_release_outputs(opts, state);
         freeState(state);
         freeOpts(opts);

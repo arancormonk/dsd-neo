@@ -23,6 +23,25 @@ extern "C" {
 float getSymbol(dsd_opts* opts, dsd_state* state, int have_sync);
 
 /**
+ * @brief Check the header of the symbol capture (`.bin`) open in dsd_opts::symbolfile, once per opened stream.
+ *
+ * A `DSDNSYM2` soft capture is left at its first record and a headerless (legacy) one at its first dibit, and the
+ * format found is kept in the state for the reader (dsd_state::symbol_replay_format); a later call on the same stream
+ * returns the same answer without reading. The engine's setup calls it on the capture it opened, before the run
+ * starts; the symbol reader calls it for a capture a debug pass reopened or an input switch installed.
+ *
+ * A recognized header with an unsupported version or record size, or one cut short, is refused with "Unsupported
+ * symbol capture header in <path>"; a header read that fails, or a headerless capture that cannot be put back at its
+ * first dibit, with "Error reading symbol capture <path>: <reason>". A refusal reports a file input failure, closes
+ * the capture and clears dsd_opts::symbolfile.
+ *
+ * @param opts Decoder options holding the open capture and its name (dsd_opts::audio_in_dev).
+ * @param state Decoder state that keeps the probe's result.
+ * @return 0 when the capture can be read; -1 when it is refused, or when there is no open capture.
+ */
+int dsd_symbol_replay_check_header(dsd_opts* opts, dsd_state* state);
+
+/**
  * @brief Carry out a pending input drop (dsd_state::input_drop_pending, issue #834): a rigctl peer confirmed a retune
  * while the audio input still held the frequency left's samples. Drops what the input held before the retune was
  * asked for (dsd_state::input_drop_cut), as an RTL retune's flush does, and keeps what arrived after it: the UDP ring

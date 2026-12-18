@@ -38,6 +38,7 @@
 #include <dsd-neo/runtime/decode_clock.h>
 #include <dsd-neo/runtime/exitflag.h>
 #include <dsd-neo/runtime/frame_sync_hooks.h>
+#include <dsd-neo/runtime/input_failure.h>
 #include <dsd-neo/runtime/log.h>
 #include <dsd-neo/runtime/net_audio_input_hooks.h>
 #include <dsd-neo/runtime/rigctl_query_hooks.h>
@@ -46,6 +47,7 @@
 #include <dsd-neo/runtime/squelch.h>
 #include <dsd-neo/runtime/trunk_tuning_hooks.h>
 #include <dsd-neo/runtime/udp_audio_hooks.h>
+#include <errno.h>
 #include <math.h>
 #include <sndfile.h>
 #include <stdint.h>
@@ -271,15 +273,21 @@ write_soft_header(FILE* file) {
 
 /* A soft record whose symbol is @p raw_symbol, the float's bits. */
 static void
-write_soft_record_bits(FILE* file, uint8_t dibit, uint8_t reliability, int16_t llr0, int16_t llr1,
-                       uint32_t raw_symbol) {
-    unsigned char record[DSD_SYMBOL_CAPTURE_SOFT_RECORD_SIZE];
-    DSD_MEMSET(record, 0, sizeof(record));
+fill_soft_record(unsigned char* record, uint8_t dibit, uint8_t reliability, int16_t llr0, int16_t llr1,
+                 uint32_t raw_symbol) {
+    DSD_MEMSET(record, 0, DSD_SYMBOL_CAPTURE_SOFT_RECORD_SIZE);
     record[0] = dibit;
     record[1] = reliability;
     put_le_i16(record + 2, llr0);
     put_le_i16(record + 4, llr1);
     put_le_u32(record + 6, raw_symbol);
+}
+
+static void
+write_soft_record_bits(FILE* file, uint8_t dibit, uint8_t reliability, int16_t llr0, int16_t llr1,
+                       uint32_t raw_symbol) {
+    unsigned char record[DSD_SYMBOL_CAPTURE_SOFT_RECORD_SIZE];
+    fill_soft_record(record, dibit, reliability, llr0, llr1, raw_symbol);
     assert(fwrite(record, 1, sizeof(record), file) == sizeof(record));
 }
 
@@ -516,6 +524,308 @@ static void
 test_unsupported_soft_headers_are_rejected(void) {
     assert_unsupported_soft_header_is_rejected(3U, DSD_SYMBOL_CAPTURE_SOFT_RECORD_SIZE);
     assert_unsupported_soft_header_is_rejected(2U, DSD_SYMBOL_CAPTURE_SOFT_RECORD_SIZE + 1U);
+}
+
+/*
+ * The file-backed header-check cases below count their failures instead of aborting, so a failing check still closes
+ * and removes the files it made (the temporary-file audit counts what a failed test leaves); main() fails at the end
+ * when any did.
+ */
+static int g_probe_check_failures = 0;
+
+static int
+probe_check(int ok, const char* what) {
+    if (!ok) {
+        DSD_FPRINTF(stderr, "FAIL: %s\n", what);
+        g_probe_check_failures++;
+    }
+    return ok;
+}
+
+/* A symbol capture fixture: a file the test helpers create, removed by remove_capture_fixture(). */
+typedef struct {
+    char path[DSD_TEST_PATH_MAX];
+} capture_fixture;
+
+/* The fixture's file, opened with @p mode: "w+b" for a capture that reads, "wb" for a stream whose reads fail. NULL,
+   counted, when it cannot be made; nothing is left then. */
+static FILE*
+open_capture_fixture(capture_fixture* fixture, const char* mode) {
+    const int fd = dsd_test_mkstemp(fixture->path, sizeof(fixture->path), "dsdneo_symbol_probe");
+    if (!probe_check(fd >= 0, "capture fixture: create")) {
+        return NULL;
+    }
+    FILE* file = dsd_test_fdopen(fd, mode);
+    if (!probe_check(file != NULL, "capture fixture: open")) {
+        (void)dsd_close(fd);
+        (void)remove(fixture->path);
+    }
+    return file;
+}
+
+/* Closes the capture when the code under test left it open, then removes the fixture's file. */
+static void
+remove_capture_fixture(dsd_opts* opts, capture_fixture* fixture) {
+    if (opts->symbolfile != NULL) {
+        fclose(opts->symbolfile);
+        opts->symbolfile = NULL;
+    }
+    (void)probe_check(remove(fixture->path) == 0, "capture fixture: remove");
+}
+
+/* A capture of @p count dibits 1, 2, 3, 0, ... with no header, at its start, opened with @p mode; NULL, counted and
+   with nothing left, when it cannot be written. */
+static FILE*
+legacy_capture(capture_fixture* fixture, int count, const char* mode) {
+    FILE* file = open_capture_fixture(fixture, mode);
+    if (file == NULL) {
+        return NULL;
+    }
+    int written = 1;
+    for (int i = 0; i < count && written; i++) {
+        written = fputc((i + 1) & 3, file) != EOF;
+    }
+    if (!probe_check(written && fflush(file) == 0, "capture fixture: write")) {
+        fclose(file);
+        (void)remove(fixture->path);
+        return NULL;
+    }
+    rewind(file);
+    return file;
+}
+
+/* A test double for the probe's rewind on a stream that cannot seek (a pipe, for one). */
+static int
+refused_seek(FILE* file, long offset, int whence) {
+    (void)file;
+    (void)offset;
+    (void)whence;
+    errno = ESPIPE;
+    return -1;
+}
+
+/* The soft header and the two records the kept-answer case reads; 0 when a write fails (the caller counts it and still
+   removes the fixture). */
+static int
+write_kept_soft_capture(FILE* file) {
+    static const unsigned char k_header[DSD_SYMBOL_CAPTURE_SOFT_HEADER_SIZE] = {
+        'D', 'S', 'D', 'N', 'S', 'Y', 'M', '2', 2, DSD_SYMBOL_CAPTURE_SOFT_RECORD_SIZE, 0, 0, 0, 0, 0, 0,
+    };
+    const float symbols[2] = {-1.0f, 3.0f};
+    const uint8_t dibits[2] = {2, 1};
+    if (fwrite(k_header, 1, sizeof k_header, file) != sizeof k_header) {
+        return 0;
+    }
+    for (int i = 0; i < 2; i++) {
+        uint32_t raw_symbol = 0;
+        DSD_MEMCPY(&raw_symbol, &symbols[i], sizeof(raw_symbol));
+        unsigned char record[DSD_SYMBOL_CAPTURE_SOFT_RECORD_SIZE];
+        fill_soft_record(record, dibits[i], (uint8_t)(90 + i), (int16_t)(11 + i), (int16_t)(-11 - i), raw_symbol);
+        if (fwrite(record, 1, sizeof record, file) != sizeof record) {
+            return 0;
+        }
+    }
+    return fflush(file) == 0;
+}
+
+/* A decoder options/state pair on the heap, set up for symbol capture replay. */
+static void
+alloc_symbol_replay_fixture(dsd_opts** opts, dsd_state** state) {
+    *opts = (dsd_opts*)calloc(1, sizeof(**opts));
+    *state = (dsd_state*)calloc(1, sizeof(**state));
+    assert(*opts != NULL && *state != NULL);
+    init_symbol_replay_fixture(*opts, *state);
+}
+
+/*
+ * Issue #1023: the header check the engine's setup runs (dsd_symbol_replay_check_header()) leaves a capture where its
+ * first symbol is, keeps its answer for the stream, and the first read takes that answer without probing again: a
+ * second probe of a soft capture would read its first record as a header, and of a headerless one would rewind it.
+ */
+static void
+test_replay_header_check_result_is_kept_for_the_stream(void) {
+    dsd_opts* opts = NULL;
+    dsd_state* state = NULL;
+    alloc_symbol_replay_fixture(&opts, &state);
+    capture_fixture fixture;
+    g_cleanup_calls = 0;
+    exitflag = 0;
+
+    opts->symbolfile = legacy_capture(&fixture, 20, "w+b");
+    if (opts->symbolfile != NULL) {
+        probe_check(dsd_symbol_replay_check_header(opts, state) == 0, "kept: legacy check");
+        probe_check(state->symbol_replay_format == DSD_SYMBOL_REPLAY_FORMAT_LEGACY, "kept: legacy format");
+        probe_check(state->symbol_replay_header_checked == 1, "kept: legacy checked");
+        probe_check(opts->symbolfile != NULL && ftell(opts->symbolfile) == 0L, "kept: legacy at its first dibit");
+        /* Kept: a second probe would read the first 16 dibits as a header and meet the refused rewind. */
+        dsd_symbol_test_set_replay_probe_seek(refused_seek);
+        probe_check(dsd_symbol_replay_check_header(opts, state) == 0, "kept: second check answers from the stream");
+        probe_check(opts->symbolfile != NULL && symbol_level_matches(getSymbol(opts, state, 0), 1U),
+                    "kept: first dibit");
+        probe_check(opts->symbolfile != NULL && symbol_level_matches(getSymbol(opts, state, 0), 2U),
+                    "kept: second dibit");
+        dsd_symbol_test_set_replay_probe_seek(NULL);
+        probe_check(opts->symbolfile != NULL, "kept: legacy capture still open");
+        remove_capture_fixture(opts, &fixture);
+    }
+
+    init_symbol_replay_fixture(opts, state);
+    opts->symbolfile = open_capture_fixture(&fixture, "w+b");
+    if (opts->symbolfile != NULL) {
+        if (probe_check(write_kept_soft_capture(opts->symbolfile), "kept: soft capture write")) {
+            rewind(opts->symbolfile);
+            probe_check(dsd_symbol_replay_check_header(opts, state) == 0, "kept: soft check");
+            probe_check(state->symbol_replay_format == DSD_SYMBOL_REPLAY_FORMAT_SOFT, "kept: soft format");
+            probe_check(opts->symbolfile != NULL
+                            && ftell(opts->symbolfile) == (long)DSD_SYMBOL_CAPTURE_SOFT_HEADER_SIZE,
+                        "kept: soft at its record");
+            probe_check(opts->symbolfile != NULL && fabsf(getSymbol(opts, state, 0) + 1.0f) < 0.0001f
+                            && state->symbolc == 2,
+                        "kept: first record");
+            probe_check(opts->symbolfile != NULL && fabsf(getSymbol(opts, state, 0) - 3.0f) < 0.0001f
+                            && state->symbolc == 1,
+                        "kept: second record");
+            probe_check(state->symbol_replay_soft_records == 2U, "kept: records counted");
+            probe_check(g_cleanup_calls == 0 && exitflag == 0, "kept: the session goes on");
+        }
+        remove_capture_fixture(opts, &fixture);
+    }
+
+    /* No open capture: nothing to check. */
+    init_symbol_replay_fixture(opts, state);
+    probe_check(dsd_symbol_replay_check_header(opts, state) == -1, "no capture: refused");
+    probe_check(dsd_symbol_replay_check_header(NULL, state) == -1, "no options: refused");
+    free(state);
+    free(opts);
+}
+
+/* What one header check that must refuse did: its result, the diagnostic it logged and printed and the failure it
+   reported, with @p failure_code as its errno value (0: any nonzero value, for a read error whose errno value the C
+   library picks). The stderr capture is always read, which removes its file. */
+static void
+expect_replay_header_check_refuses(dsd_opts* opts, dsd_state* state, const char* diagnostic, int failure_code) {
+    dsd_input_failure_clear();
+    /* Logged as an error, which the terminal UI keeps while it hides stderr. */
+    char logged[512];
+    dsd_neo_log_capture_error(logged, sizeof logged);
+    dsd_test_capture_stderr cap;
+    if (!probe_check(dsd_test_capture_stderr_begin(&cap, "dsdneo_symbol_probe_err") == 0, "refusal: capture stderr")) {
+        dsd_neo_log_capture_error(NULL, 0);
+        return;
+    }
+    const int rc = dsd_symbol_replay_check_header(opts, state);
+    const int ended = dsd_test_capture_stderr_end(&cap) == 0;
+    dsd_neo_log_capture_error(NULL, 0);
+    char err[1024];
+    err[0] = '\0';
+    const int read = dsd_test_capture_stderr_read(&cap, err, sizeof(err)) == 0;
+    probe_check(ended && read, "refusal: stderr captured");
+    probe_check(rc == -1, "refusal: the check refuses");
+    probe_check(strstr(logged, diagnostic) == logged, "refusal: logged as an error");
+    if (!probe_check(strstr(err, diagnostic) != NULL, "refusal: printed")) {
+        DSD_FPRINTF(stderr, "  printed \"%s\", not \"%s\"\n", err, diagnostic);
+    }
+    probe_check(opts->symbolfile == NULL, "refusal: capture closed");
+    probe_check(state->symbol_replay_format == DSD_SYMBOL_REPLAY_FORMAT_UNKNOWN, "refusal: format unknown");
+    probe_check(state->symbol_replay_header_checked == 1, "refusal: checked");
+    dsd_input_failure failure;
+    dsd_input_failure_get(&failure);
+    probe_check(failure.kind == DSD_INPUT_FAILURE_FILE, "refusal: a file input failure");
+    probe_check(failure_code != 0 ? failure.native_code == failure_code : failure.native_code != 0,
+                "refusal: its errno value");
+    dsd_input_failure_clear();
+}
+
+/* A headerless capture of 40 dibits the probe cannot use: @p unreadable for a stream whose reads fail, else one whose
+   rewind is refused (the seek test double stays set until the caller clears it). 0 when it could not be made. */
+static int
+open_unusable_capture(dsd_opts* opts, dsd_state* state, capture_fixture* fixture, int unreadable) {
+    init_symbol_replay_fixture(opts, state);
+    DSD_SNPRINTF(opts->audio_in_dev, sizeof(opts->audio_in_dev), "%s", "unreadable.bin");
+    opts->symbolfile = legacy_capture(fixture, 40, unreadable ? "wb" : "w+b");
+    dsd_symbol_test_set_replay_probe_seek(unreadable ? NULL : refused_seek);
+    return opts->symbolfile != NULL;
+}
+
+/* A recognized header the reader cannot use, written as @p len bytes of @p header: the same refusal the engine's setup
+   makes, with its own words. */
+static void
+expect_bad_header_refused(dsd_opts* opts, dsd_state* state, const unsigned char* header, size_t len) {
+    capture_fixture fixture;
+    init_symbol_replay_fixture(opts, state);
+    DSD_SNPRINTF(opts->audio_in_dev, sizeof(opts->audio_in_dev), "%s", "unsupported.bin");
+    opts->symbolfile = open_capture_fixture(&fixture, "w+b");
+    if (opts->symbolfile == NULL) {
+        return;
+    }
+    if (probe_check(fwrite(header, 1, len, opts->symbolfile) == len, "bad header: write")) {
+        rewind(opts->symbolfile);
+        expect_replay_header_check_refuses(opts, state, "Unsupported symbol capture header in unsupported.bin", EINVAL);
+    }
+    remove_capture_fixture(opts, &fixture);
+}
+
+/*
+ * Issue #1023: a header read that fails, or a headerless capture the probe cannot put back at its first dibit, is a
+ * capture that cannot be read, not a headerless one: the check refuses it with a read error, reports a file input
+ * failure and closes it. A refused header reports the same failure. The read used to be taken as a short headerless
+ * file and the failed rewind ignored, which dropped the capture's first 16 dibits. The failing read is a real stream
+ * error (a stream opened for writing only), so the probe's own ferror() check is what refuses it.
+ */
+static void
+test_replay_header_check_refuses_read_and_rewind_failures(void) {
+    dsd_opts* opts = NULL;
+    dsd_state* state = NULL;
+    alloc_symbol_replay_fixture(&opts, &state);
+    capture_fixture fixture;
+    for (int unreadable = 1; unreadable >= 0; unreadable--) {
+        if (open_unusable_capture(opts, state, &fixture, unreadable)) {
+            expect_replay_header_check_refuses(
+                opts, state, "Error reading symbol capture unreadable.bin: ", unreadable ? 0 : ESPIPE);
+            remove_capture_fixture(opts, &fixture);
+        }
+        dsd_symbol_test_set_replay_probe_seek(NULL);
+    }
+
+    /* The reader's own check (a capture a debug pass reopened or a switch installed) ends the session on it. */
+    for (int unreadable = 1; unreadable >= 0; unreadable--) {
+        if (open_unusable_capture(opts, state, &fixture, unreadable)) {
+            g_cleanup_calls = 0;
+            exitflag = 0;
+            probe_check(fabsf(getSymbol(opts, state, 0)) < 0.0001f, "reader: no symbol");
+            probe_check(opts->symbolfile == NULL, "reader: capture closed");
+            probe_check(state->symbol_replay_format == DSD_SYMBOL_REPLAY_FORMAT_UNKNOWN, "reader: format unknown");
+            probe_check(g_cleanup_calls == 1 && exitflag == 1, "reader: the session ends");
+            dsd_input_failure_clear();
+            remove_capture_fixture(opts, &fixture);
+        }
+        dsd_symbol_test_set_replay_probe_seek(NULL);
+    }
+    exitflag = 0;
+
+    static const unsigned char kBadHeaders[][DSD_SYMBOL_CAPTURE_SOFT_HEADER_SIZE] = {
+        {'D', 'S', 'D', 'N', 'S', 'Y', 'M', '2', 3, DSD_SYMBOL_CAPTURE_SOFT_RECORD_SIZE, 0, 0, 0, 0, 0, 0},
+        {'D', 'S', 'D', 'N', 'S', 'Y', 'M', '2', 2, DSD_SYMBOL_CAPTURE_SOFT_RECORD_SIZE + 1, 0, 0, 0, 0, 0, 0},
+        {'D', 'S', 'D', 'N', 'S', 'Y', 'M', '2', 2, DSD_SYMBOL_CAPTURE_SOFT_RECORD_SIZE, 0, 0, 0, 0, 0, 0},
+    };
+    expect_bad_header_refused(opts, state, kBadHeaders[0], sizeof(kBadHeaders[0]));
+    expect_bad_header_refused(opts, state, kBadHeaders[1], sizeof(kBadHeaders[1]));
+    expect_bad_header_refused(opts, state, kBadHeaders[2], 8U);
+    expect_bad_header_refused(opts, state, kBadHeaders[2], sizeof(kBadHeaders[2]) - 1U);
+
+    /* A short headerless capture and an empty one end without an error: headerless, as before. */
+    for (int count = 0; count < 2; count++) {
+        init_symbol_replay_fixture(opts, state);
+        opts->symbolfile = legacy_capture(&fixture, count * 5, "w+b");
+        if (opts->symbolfile != NULL) {
+            probe_check(dsd_symbol_replay_check_header(opts, state) == 0, "short legacy: accepted");
+            probe_check(state->symbol_replay_format == DSD_SYMBOL_REPLAY_FORMAT_LEGACY, "short legacy: format");
+            probe_check(opts->symbolfile != NULL && ftell(opts->symbolfile) == 0L, "short legacy: at its first dibit");
+            remove_capture_fixture(opts, &fixture);
+        }
+    }
+    free(state);
+    free(opts);
 }
 
 static void
@@ -7293,6 +7603,8 @@ main(void) {
     test_debug_replay_reopens_and_reprobes();
     test_missing_symbol_file_returns_error_symbol();
     test_unsupported_soft_headers_are_rejected();
+    test_replay_header_check_result_is_kept_for_the_stream();
+    test_replay_header_check_refuses_read_and_rewind_failures();
     test_soft_header_without_record_cleans_up_at_eof();
     test_float_symbol_replay_scales_values();
     test_float_symbol_replay_keeps_tetra_symbols();
@@ -7396,6 +7708,10 @@ main(void) {
     test_rtl_monitor_rate_override_is_converted();
     test_rtl_rate_round_trip_block_is_mixed();
 #endif
+    if (g_probe_check_failures != 0) {
+        DSD_FPRINTF(stderr, "%d symbol capture header check(s) failed\n", g_probe_check_failures);
+        return 1;
+    }
     return 0;
 }
 

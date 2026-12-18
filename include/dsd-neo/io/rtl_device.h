@@ -691,6 +691,22 @@ int rtl_device_reset_buffer(struct rtl_device* dev);
 int rtl_device_start_async(struct rtl_device* dev, uint32_t buf_len);
 
 /**
+ * @brief Wait, on the thread that started the device, until the start's set-up finished (issue #1023).
+ *
+ * Most backends finish their set-up in rtl_device_start_async() and are ready at once. Two finish it on their reader
+ * thread and say once how it went: a SoapySDR reader once its stream is set up and active and its read buffers are
+ * allocated, a USB RTL-SDR reader once librtlsdr's transfers run (its first callback: librtlsdr gives no other sign,
+ * and a dongle whose transfers run delivers within one transfer). Ready means set up, not that a signal arrived; the
+ * set-up of a later reader restart is not waited for. The wait polls until the result is settled or the exit flag is
+ * raised. A raised exit flag is a stop whatever the device says: a reader that fails reports the failure and raises
+ * the flag before it settles the start, so a failure reads as a stop, its report already published.
+ *
+ * @param dev Device a start succeeded on.
+ * @return 1 when the exit flag is raised; else 0 ready, negative when the start failed or @p dev is NULL.
+ */
+int rtl_device_wait_started(struct rtl_device* dev);
+
+/**
  * @brief Stop asynchronous reading and join the device thread.
  *
  * On a USB device it first latches the stop (whether or not a reader runs), so a recovery in progress gives up and

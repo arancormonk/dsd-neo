@@ -15,6 +15,9 @@
  * - A capture older than the session: no init seed is ahead of the capture's now, so the elapsed times the DMR Cap+
  *   grant check and the NXDN recent-context check take from last_vc_sync_time are not negative.
  * - A `-mq --p25-sm-log` replay without `-T`: the P25 SM log's initial event=init record carries the capture's time.
+ *   It is written when the run opens its outputs, after the start hook (issue #1023): a run the hook stops leaves no
+ *   log, and one that goes on writes the record the set-up staged, with the stamp it was made at, though decode time
+ *   has moved on since.
  * - A 1970-anchored fixture: decode time starts at the 2000-01-01Z floor, clear of the "0 = never" sentinels, so a P25
  *   patch stamped in the first second expires after its TTL of listening read on the decode clock, and the DMR
  *   single-fragment SLCO print is throttled to one per second from the first second on.
@@ -43,6 +46,7 @@
 #include "dsd-neo/core/opts_fwd.h"
 #include "dsd-neo/core/safe_api.h"
 #include "dsd-neo/core/state_fwd.h"
+#include "engine_test_support.h"
 #include "test_support.h"
 
 #ifndef DSD_NEO_TEST_IQ_FIXTURE_DIR
@@ -82,6 +86,9 @@ typedef struct {
     time_t last_vc_sync_time;
     time_t last_t3_tune_time;
     time_t symbol_out_file_creation_time;
+    int keep_running; /* leave the run going: it opens its outputs, where outputs_opened() ends it */
+    int log_at_hook;  /* the P25 SM log existed when the hook ran */
+    const char* sm_log;
     int floor_checks; /* run the 1970-anchor checks inside the hook */
     int slco_check;   /* feed one single-fragment SLCO inside the hook */
     time_t slco_stamp_after;
@@ -203,9 +210,35 @@ observe_start(dsd_opts* opts, dsd_state* state, void* context) {
         view->slco_stamp_after = state->slco_sfrag_last[0];
         view->slco_now_after = dsd_decode_time();
     }
+    if (view->sm_log != NULL) {
+        dsd_stat_t st;
+        view->log_at_hook = dsd_stat_path(view->sm_log, &st) == 0;
+    }
+    if (view->keep_running) {
+        /* Decode time moves on before the run opens its outputs: the staged record keeps its own stamp. */
+        dsd_decode_clock_set_media_ns(5U * NS_PER_S);
+        return 0;
+    }
     /* Seen what it needed: end the run before the decoder reads a sample. */
     dsd_exitflag_store(1);
     return 0;
+}
+
+/* What the run saw once it opened its outputs. */
+typedef struct {
+    int calls;
+    time_t now;
+} outputs_view;
+
+/* The run has opened its outputs: note decode time, then end the run before the decoder reads a sample. */
+static void
+outputs_opened(dsd_opts* opts, dsd_state* state, void* context) {
+    (void)opts;
+    (void)state;
+    outputs_view* view = (outputs_view*)context;
+    view->calls++;
+    view->now = dsd_decode_time();
+    dsd_exitflag_store(1);
 }
 
 /* Configure @p opts and @p state for a replay of @p fixture under @p mode, the way the CLI (or a host's configure step)
@@ -280,7 +313,30 @@ free_run(dsd_opts* opts, dsd_state* state) {
     free(opts);
 }
 
-/* Old anchor, real init order, P25 SM log, and the return to the system clock. */
+/* The P25 SM log's first record is event=init at the capture's time. */
+static void
+check_sm_log_starts_at_the_capture(const char* sm_log) {
+    char want[64];
+    char date[16];
+    char clock[16];
+    (void)dsd_format_local_datetime(kCaptureAnchorS, DSD_LOCAL_DATETIME_DATE_HYPHEN, date, sizeof(date));
+    (void)dsd_format_local_datetime(kCaptureAnchorS, DSD_LOCAL_DATETIME_TIME_COLON, clock, sizeof(clock));
+    DSD_SNPRINTF(want, sizeof(want), "%s %s event=init ", date, clock);
+    char line[512] = {0};
+    FILE* fp = dsd_fopen_existing_regular_file(sm_log, "r");
+    if (!fp || !fgets(line, sizeof(line), fp)) {
+        check("the P25 SM log has a first record", 0);
+    } else if (strncmp(line, want, strlen(want)) != 0) {
+        DSD_FPRINTF(stderr, "FAIL: the P25 SM log's first record is \"%.80s\", want it to start \"%s\"\n", line, want);
+        g_failures++;
+    }
+    if (fp) {
+        (void)fclose(fp);
+    }
+}
+
+/* Old anchor, real init order, and the return to the system clock. The hook stops the run before it opens its
+   outputs, so the P25 SM log the run names is never written. */
 static void
 test_capture_clock_from_an_older_capture(const char* dir) {
     char sm_log[DSD_TEST_PATH_MAX];
@@ -289,12 +345,15 @@ test_capture_clock_from_an_older_capture(const char* dir) {
         return;
     }
     hook_view view = {0};
+    view.sm_log = sm_log;
     dsd_opts* opts = NULL;
     dsd_state* state = NULL;
+    const unsigned opened_before = dsd_engine_test_outputs_activations();
     const int rc = run_replay("p25p1_cqpsk_cc", "-f1", sm_log, &view, &opts, &state);
     const time_t after = dsd_realtime_time();
     check("the replay run ended cleanly", rc == 0);
     check("the start hook ran once", view.calls == 1);
+    check("the stopped run opened no output", dsd_engine_test_outputs_activations() == opened_before);
     check("the decode clock ran on the capture's during the run", view.source == DSD_DECODE_CLOCK_REPLAY);
     check_time("decode now at media time 0", view.now, kCaptureAnchorS);
     check_time("last_cc_sync_time rebased onto the capture", view.last_cc_sync_time, kCaptureAnchorS);
@@ -316,24 +375,37 @@ test_capture_clock_from_an_older_capture(const char* dir) {
     }
     free_run(opts, state);
 
-    /* The P25 SM log's first record: event=init, at the capture's time. */
-    char want[64];
-    char date[16];
-    char clock[16];
-    (void)dsd_format_local_datetime(kCaptureAnchorS, DSD_LOCAL_DATETIME_DATE_HYPHEN, date, sizeof(date));
-    (void)dsd_format_local_datetime(kCaptureAnchorS, DSD_LOCAL_DATETIME_TIME_COLON, clock, sizeof(clock));
-    DSD_SNPRINTF(want, sizeof(want), "%s %s event=init ", date, clock);
-    char line[512] = {0};
-    FILE* fp = dsd_fopen_existing_regular_file(sm_log, "r");
-    if (!fp || !fgets(line, sizeof(line), fp)) {
-        check("the P25 SM log has a first record", 0);
-    } else if (strncmp(line, want, strlen(want)) != 0) {
-        DSD_FPRINTF(stderr, "FAIL: the P25 SM log's first record is \"%.80s\", want it to start \"%s\"\n", line, want);
-        g_failures++;
+    dsd_stat_t st;
+    check("no P25 SM log at the hook", !view.log_at_hook);
+    check("a run its hook stopped leaves no P25 SM log", dsd_stat_path(sm_log, &st) != 0);
+}
+
+/* The same replay with the run going on past the hook: the P25 SM log does not exist at the hook, decode time moves on,
+   and the run's start writes the record the set-up staged, still stamped at the capture's time. */
+static void
+test_staged_record_keeps_its_capture_stamp(const char* dir) {
+    char sm_log[DSD_TEST_PATH_MAX];
+    if (dsd_test_path_join(sm_log, sizeof(sm_log), dir, "sm.log") != 0) {
+        check("sm log path", 0);
+        return;
     }
-    if (fp) {
-        (void)fclose(fp);
-    }
+    (void)remove(sm_log);
+    hook_view view = {0};
+    view.keep_running = 1;
+    view.sm_log = sm_log;
+    outputs_view opened = {0};
+    dsd_engine_test_set_outputs_observer(outputs_opened, &opened);
+    dsd_opts* opts = NULL;
+    dsd_state* state = NULL;
+    const int rc = run_replay("p25p1_cqpsk_cc", "-f1", sm_log, &view, &opts, &state);
+    dsd_engine_test_set_outputs_observer(NULL, NULL);
+    check("the activating replay run ended cleanly", rc == 0);
+    check("its start hook ran once", view.calls == 1);
+    check("its outputs opened once", opened.calls == 1);
+    check("no P25 SM log at its hook", !view.log_at_hook);
+    check_time("decode time moved on before the outputs opened", opened.now, kCaptureAnchorS + 5);
+    free_run(opts, state);
+    check_sm_log_starts_at_the_capture(sm_log);
 }
 
 /* A 1970-anchored capture decodes from the 2000-01-01Z floor. */
@@ -428,6 +500,7 @@ main(void) {
         return 1;
     }
     test_capture_clock_from_an_older_capture(dir);
+    test_staged_record_keeps_its_capture_stamp(dir);
     test_1970_anchor_starts_at_the_floor();
     test_reused_state_stays_on_the_system_clock();
 

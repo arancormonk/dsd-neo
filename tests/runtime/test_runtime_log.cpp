@@ -655,6 +655,268 @@ test_diagnostic_from_another_thread_waits_and_starts_a_line(void) {
     console_seam_end();
 }
 
+/* ---- What the terminal UI hid (issue #1023) ---- */
+
+static const char k_held_header[] = "NOTICE: Messages written while the terminal UI hid the console:\n";
+
+/* Where the console's writes go while installed: the hidden stream (the null device the terminal UI points stderr at)
+   or the visible one, switched by the hide and show steps' change callbacks, which run under the console lock as a
+   dup2() does. The writer runs under the same lock. */
+static bool g_stream_hidden = false;
+static std::string g_hidden_stream;
+static std::string g_visible_stream;
+
+static size_t
+split_write(const char* bytes, size_t len, void* ctx) {
+    (void)ctx;
+    (g_stream_hidden ? g_hidden_stream : g_visible_stream).append(bytes, len);
+    return len;
+}
+
+static int
+change_to_hidden(const void* ctx) {
+    (void)ctx;
+    g_stream_hidden = true;
+    return 0;
+}
+
+static int
+change_to_visible(const void* ctx) {
+    (void)ctx;
+    g_stream_hidden = false;
+    return 0;
+}
+
+static int
+change_fails(const void* ctx) {
+    (void)ctx;
+    return -1;
+}
+
+static void
+split_seam_begin(void) {
+    set_env_flag("DSD_FORCE_ASCII", nullptr);
+    set_env_flag("DSD_FORCE_UTF8", "1");
+    dsd_neo_log_set_sink(DSD_NEO_LOG_SINK_STDERR);
+    dsd_console_test_reset_hidden();
+    g_stream_hidden = false;
+    g_hidden_stream.clear();
+    g_visible_stream.clear();
+    dsd_console_test_set_writer(split_write, nullptr);
+    dsd_console_test_set_state(DSD_CONSOLE_LINE_CLOSED);
+}
+
+static void
+split_seam_end(void) {
+    dsd_console_test_set_writer(nullptr, nullptr);
+    dsd_console_test_reset_hidden();
+    dsd_console_test_set_state(DSD_CONSOLE_LINE_CLOSED);
+}
+
+static void
+hide(void) {
+    assert(dsd_console_hide(change_to_hidden, nullptr, nullptr) == 0);
+}
+
+/* Show again and write what was kept, and return what that wrote to the visible stream. */
+static std::string
+show(const char* header) {
+    const size_t before = g_visible_stream.size();
+    assert(dsd_console_show(change_to_visible, nullptr, DSD_CONSOLE_LINE_CLOSED) == 0);
+    dsd_console_write_kept(header);
+    return g_visible_stream.substr(before);
+}
+
+static size_t
+occurrences(const std::string& text, const std::string& needle) {
+    size_t n = 0;
+    for (size_t at = text.find(needle); at != std::string::npos; at = text.find(needle, at + needle.size())) {
+        n++;
+    }
+    return n;
+}
+
+static void
+test_held_errors_are_shown_once_after_the_header(void) {
+    split_seam_begin();
+
+    /* Nothing kept: a show writes nothing. */
+    assert(show(k_held_header).empty());
+
+    hide();
+    LOG_ERROR("first error\n");
+    LOG_WARN("a warning\n");
+    LOG_INFO("a notice\n");
+    std::vector<std::thread> threads;
+    threads.reserve(4);
+    for (int i = 0; i < 4; i++) {
+        threads.emplace_back([i] { LOG_ERROR("error from thread %d\n", i); });
+    }
+    for (std::thread& t : threads) {
+        t.join();
+    }
+    hide(); /* a second hide keeps what is kept */
+    LOG_ERROR("last error, no newline");
+    /* Written as usual while hidden, and nothing reached the visible stream. */
+    assert(g_hidden_stream.find("first error\n") != std::string::npos);
+    assert(g_hidden_stream.find("a warning\n") != std::string::npos);
+    assert(g_visible_stream.empty());
+
+    const std::string shown = show(k_held_header);
+    assert(shown.rfind(std::string(k_held_header) + "first error\n", 0) == 0);
+    for (int i = 0; i < 4; i++) {
+        assert(occurrences(shown, "error from thread " + std::to_string(i) + "\n") == 1U);
+    }
+    assert(occurrences(shown, "last error, no newline") == 1U);
+    assert(occurrences(shown, k_held_header) == 1U);
+    assert(shown.find("a warning") == std::string::npos);
+    assert(shown.find("a notice") == std::string::npos);
+    assert(shown.find("not kept") == std::string::npos);
+
+    /* Shown once: an error written now goes straight to the visible stream, and a second show writes nothing. */
+    LOG_ERROR("after the show\n");
+    assert(occurrences(g_visible_stream, "after the show\n") == 1U);
+    assert(show(k_held_header).empty());
+    split_seam_end();
+}
+
+static void
+test_held_errors_are_bounded(void) {
+    split_seam_begin();
+
+    /* By count: the first 32, then how many more. */
+    hide();
+    for (unsigned i = 0; i < DSD_CONSOLE_HELD_ERRORS_MAX + 8U; i++) {
+        LOG_ERROR("held %02u\n", i);
+    }
+    std::string shown = show(nullptr);
+    assert(shown.find("held 00\nheld 01\n") == 0);
+    assert(occurrences(shown, "held ") == DSD_CONSOLE_HELD_ERRORS_MAX);
+    assert(shown.find("held 31\n(8 more messages were not kept)\n") != std::string::npos);
+    assert(shown.find("held 32") == std::string::npos);
+
+    /* By size: two messages of 3000 bytes fit 8 KiB, a third does not; a short one after it still fits. */
+    const std::string big(3000U, 'x');
+    hide();
+    for (int i = 0; i < 3; i++) {
+        LOG_ERROR("%d%s\n", i, big.c_str());
+    }
+    LOG_ERROR("short\n");
+    shown = show(k_held_header);
+    assert(occurrences(shown, big) == 2U);
+    assert(shown.find("2" + big) == std::string::npos);
+    assert(shown.find("short\n(1 more message was not kept)\n") != std::string::npos);
+    assert(shown.size() <= sizeof k_held_header + DSD_CONSOLE_HELD_ERROR_BYTES_MAX + 64U);
+    split_seam_end();
+}
+
+/* A hide whose change fails leaves stderr where the user sees it: an error reaches it once and is not kept. A show
+   whose change fails keeps stderr hidden and the errors kept, for the show that succeeds. */
+/* stderr comes back before the kept errors are written (the terminal UI gives it back before endwin() and writes them
+   after): an error logged between the two reaches stderr at once and is not kept, so it is written once, and what was
+   kept is written after it, once. */
+static void
+test_error_between_show_and_writing_the_kept_ones(void) {
+    split_seam_begin();
+    hide();
+    LOG_ERROR("kept while hidden\n");
+    assert(dsd_console_show(change_to_visible, nullptr, DSD_CONSOLE_LINE_CLOSED) == 0);
+    assert(dsd_console_test_hidden() == 0);
+    LOG_ERROR("between the two\n");
+    assert(g_visible_stream == "between the two\n");
+    dsd_console_write_kept(k_held_header);
+    assert(g_visible_stream == std::string("between the two\n") + k_held_header + "kept while hidden\n");
+    dsd_console_write_kept(k_held_header);
+    assert(occurrences(g_visible_stream, "kept while hidden") == 1U);
+    split_seam_end();
+}
+
+/* A kept message is written again with its line kind: a continuation still joins the prefix before it, where a
+   diagnostic would start a line of its own. */
+static void
+test_kept_errors_keep_their_line_kind(void) {
+    split_seam_begin();
+    hide();
+    dsd_neo_log_write_as(DSD_CONSOLE_PREFIX, LOG_LEVEL_ERROR, "lead-in: ");
+    dsd_neo_log_write_as(DSD_CONSOLE_CONTINUATION, LOG_LEVEL_ERROR, "the rest\n");
+    LOG_ERROR("a line of its own\n");
+    assert(show(k_held_header) == std::string(k_held_header) + "lead-in: the rest\na line of its own\n");
+    split_seam_end();
+}
+
+static void
+test_failed_hide_and_show_keep_their_state(void) {
+    split_seam_begin();
+    assert(dsd_console_hide(change_fails, nullptr, nullptr) == -1);
+    LOG_ERROR("reached stderr already\n");
+    assert(occurrences(g_visible_stream, "reached stderr already\n") == 1U);
+    assert(show(k_held_header).empty());
+    assert(occurrences(g_visible_stream, "reached stderr already\n") == 1U);
+
+    hide();
+    LOG_ERROR("kept for the retry\n");
+    assert(dsd_console_show(change_fails, nullptr, DSD_CONSOLE_LINE_CLOSED) == -1);
+    assert(dsd_console_test_hidden() == 1);
+    dsd_console_write_kept(k_held_header); /* still hidden: nothing written */
+    assert(g_visible_stream.find("kept for the retry") == std::string::npos);
+    assert(show(k_held_header) == std::string(k_held_header) + "kept for the retry\n");
+    split_seam_end();
+}
+
+/*
+ * The log tap runs between a message's formatting and its write, so it is where a producer thread can be overtaken by
+ * the terminal hiding or showing stderr on another thread. The tap here takes that step itself, at that point, on the
+ * message named: the error must be kept or written by what the console is at the write, so it is never lost to the
+ * hidden stream nor shown twice.
+ */
+enum race_step { RACE_NONE, RACE_HIDE, RACE_SHOW };
+
+static race_step g_race_step = RACE_NONE;
+static const char* g_race_on = nullptr;
+
+static void
+race_tap(dsd_neo_log_level_t level, const char* text, void* ctx) {
+    (void)level;
+    (void)ctx;
+    if (g_race_step == RACE_NONE || g_race_on == nullptr || std::strstr(text, g_race_on) == nullptr) {
+        return;
+    }
+    const race_step step = g_race_step;
+    g_race_step = RACE_NONE;
+    if (step == RACE_HIDE) {
+        hide();
+    } else {
+        (void)show(k_held_header);
+    }
+}
+
+static void
+test_hide_or_show_between_formatting_and_write(void) {
+    dsd_neo_log_set_tap(race_tap, nullptr);
+
+    /* Hidden after the error was formatted: it is kept, and shown once. */
+    split_seam_begin();
+    g_race_on = "overtaken by the hide";
+    g_race_step = RACE_HIDE;
+    LOG_ERROR("overtaken by the hide\n");
+    assert(dsd_console_test_hidden() == 1);
+    assert(g_visible_stream.empty());
+    assert(show(k_held_header) == std::string(k_held_header) + "overtaken by the hide\n");
+    split_seam_end();
+
+    /* Shown after the error was formatted: it is written once, to the visible stream, and not shown as kept. */
+    split_seam_begin();
+    hide();
+    g_race_on = "overtaken by the show";
+    g_race_step = RACE_SHOW;
+    LOG_ERROR("overtaken by the show\n");
+    assert(dsd_console_test_hidden() == 0);
+    assert(g_visible_stream == "overtaken by the show\n");
+    assert(g_hidden_stream.empty());
+    split_seam_end();
+    g_race_on = nullptr;
+}
+
 int
 main(void) {
     test_log_sink_resolves_from_environment_once();
@@ -678,6 +940,12 @@ main(void) {
     test_captures_in_a_row_keep_their_own_state();
     test_failed_redirect_keeps_the_state();
     test_diagnostic_from_another_thread_waits_and_starts_a_line();
+    test_held_errors_are_shown_once_after_the_header();
+    test_held_errors_are_bounded();
+    test_failed_hide_and_show_keep_their_state();
+    test_kept_errors_keep_their_line_kind();
+    test_error_between_show_and_writing_the_kept_ones();
+    test_hide_or_show_between_formatting_and_write();
     set_env_flag("DSD_FORCE_ASCII", nullptr);
     set_env_flag("DSD_FORCE_UTF8", nullptr);
 

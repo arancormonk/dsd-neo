@@ -133,7 +133,22 @@ SNDFILE* open_static_wav_file(const char* path);
 SNDFILE* open_raw_wav_file(const dsd_opts* opts, const char* path);
 SNDFILE* open_wav_file(char* dir, char* temp_filename, size_t temp_filename_size, uint16_t sample_rate, uint8_t ext);
 void openWavOutFileRaw(dsd_opts* opts, dsd_state* state);
-void openSymbolOutFile(dsd_opts* opts, dsd_state* state);
+/**
+ * Open opts->symbol_out_file as a manual symbol capture, replacing any capture open (which closes first, as
+ * closeSymbolOutFile() closes it). An existing file is overwritten. 0 once the capture's header is on disk; -1, with
+ * the capture off and the reason logged here (callers do not log it again), when it is not. Either way automatic mode
+ * (symbol_out_file_is_auto) is left off. Overwriting the file Replay last names (opts->symbol_capture_last) empties it,
+ * so Replay last is cleared then (also when the stream over the emptied file could not be made), and names it again
+ * only when this capture closes cleanly.
+ */
+int openSymbolOutFile(dsd_opts* opts, dsd_state* state);
+/**
+ * Open an automatic symbol capture, named from the decode clock to the second (YYYYMMDD_HHMMSS_dibit_capture.bin, in
+ * opts->symbol_out_file), as openSymbolOutFile() opens a manual one, except that a file that already has the name is
+ * never overwritten: the open fails. On success it arms the hourly rotation (symbol_out_file_is_auto and
+ * symbol_out_file_creation_time); on failure automatic mode is off.
+ */
+int open_auto_symbol_out_file(dsd_opts* opts, dsd_state* state);
 SNDFILE* close_wav_file(SNDFILE* wav_file);
 /**
  * Write @p count samples to @p file (issue #708). On a per-call segment (one open_wav_file() opened) the first short
@@ -236,7 +251,16 @@ SNDFILE* close_and_rename_analog_wav_file(SNDFILE* wav_file, const char* wav_out
 SNDFILE* discard_analog_wav_file(SNDFILE* wav_file, const char* wav_out_filename);
 void closeMbeOutFile(dsd_opts* opts, dsd_state* state);
 void closeMbeOutFileR(dsd_opts* opts, dsd_state* state);
+/**
+ * Close the symbol capture, if one is open. A capture that closed cleanly becomes the one Replay last replays
+ * (opts->symbol_capture_last); one whose close or record writes failed (the stream's error indicator) is logged once
+ * and does not.
+ */
 void closeSymbolOutFile(dsd_opts* opts, dsd_state* state);
+/**
+ * Replace an automatic symbol capture an hour old with the next (open_auto_symbol_out_file()), with a system event
+ * naming it. When the next does not open, the capture is off, rotation ends and a failure toast says so.
+ */
 void rotate_symbol_out_file(dsd_opts* opts, dsd_state* state);
 
 #ifdef __cplusplus

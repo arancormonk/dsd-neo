@@ -1365,7 +1365,9 @@ test_live_without_storage(dsd_qt::AppPrefs& prefs) {
 }
 
 /* A session whose extra options record to one static WAV (Record calls off at its start): turning Record calls on is
- * refused, so the user's file is not closed under them, and it applies at the next start. */
+ * refused, so the user's file is not closed under them, and it applies at the next start. The session here is
+ * configured and never runs, so its WAV never opens (a run opens it as it starts, issue #1023): what is checked is
+ * that nothing reaches the decoder and the static WAV it was given stays its mode and its path. */
 void
 test_live_beside_a_static_wav(dsd_qt::AppPrefs& prefs, Sessions& sessions, const QString& staticWav) {
     prefs.setExtraArgs(QStringLiteral("-w ") + staticWav);
@@ -1373,6 +1375,12 @@ test_live_beside_a_static_wav(dsd_qt::AppPrefs& prefs, Sessions& sessions, const
     LiveSession live(prefs, sessions, &started);
     prefs.setExtraArgs(QString());
     expect("a session recording to a static WAV starts", started && live.decoder.opts->static_wav_file == 1);
+    const dsd_opts* opts = live.decoder.opts.get();
+    const auto staticWavKept = [opts, &staticWav]() {
+        return opts->static_wav_file == 1 && QByteArray(opts->wav_out_file) == staticWav.toUtf8()
+               && opts->wav_out_f == nullptr;
+    };
+    expect("the configure opened no file", staticWavKept());
     dsd_qt::CommandBridge bridge;
     dsd_qt::RecordingStatus status;
     bridge.setRecordingStatus(&status);
@@ -1380,14 +1388,12 @@ test_live_beside_a_static_wav(dsd_qt::AppPrefs& prefs, Sessions& sessions, const
     status.setRunUp(true);
     expect("Record calls on is refused", !bridge.setRecordCalls(true, false, 200, 0));
     status.refresh();
-    expect("nothing is sent and the static WAV stays open",
-           live.drain() == 0 && live.decoder.opts->static_wav_file == 1 && live.decoder.opts->wav_out_f != nullptr);
+    expect("nothing is sent and the static WAV is kept", live.drain() == 0 && staticWavKept());
     expect("the status says why", status.refusal() == QStringLiteral("static-wav") && status.staticWav());
     const int refused = status.refusalCount();
     // Nor is Record calls off sent: a stop would close the user's file as surely as a start.
     expect("Record calls off is refused too", !bridge.setRecordCalls(false, false, 200, 0));
-    expect("nothing is sent and the static WAV stays open",
-           live.drain() == 0 && live.decoder.opts->static_wav_file == 1 && live.decoder.opts->wav_out_f != nullptr);
+    expect("nothing is sent and the static WAV is kept", live.drain() == 0 && staticWavKept());
     expect("for the same reason", status.refusal() == QStringLiteral("static-wav"));
     // A refusal for the same reason is still counted, so Settings can tell this switch's refusal from an earlier one.
     expect("and counted again", status.refusalCount() == refused + 1);

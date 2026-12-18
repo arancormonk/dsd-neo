@@ -2610,11 +2610,13 @@ raw_file_tail(dsd_mbe_read_status st, const dsd_mbe_file_record* rec, size_t rec
 }
 
 /* Plays the raw .imb/.amb/.dmb candidate @p cand (its cookie read) named @p name. Staged: its first record is read with
-   nothing changed, and a file with no whole record, a failed read or a Stop before then changes nothing. The commit
-   (the first whole record read) makes the file the run's, announces it and ends the earlier file's call; then every
-   whole record plays, Stop looked at after each (issue #1024). */
+   nothing changed, and a file with no whole record, a failed read, a Stop before then or a run that @p gate's
+   readiness stops changes nothing. The commit (the first whole record read, the run ready) makes the file the run's,
+   announces it and ends the earlier file's call; then every whole record plays, Stop looked at after each (issue
+   #1024). */
 static dsd_mbe_file_result
-play_raw_mbe_file(dsd_opts* opts, dsd_state* state, const dsd_mbe_open* cand, const char* name, int want_static_wav) {
+play_raw_mbe_file(dsd_opts* opts, dsd_state* state, const dsd_mbe_open* cand, const char* name,
+                  dsd_mbe_play_gate* gate) {
     dsd_mbe_file_result result = {DSD_MBE_FILE_NO_CONTENT, 0U, -1, cand->type};
     const dsd_mbe_record_format format = cand->type == 0 ? DSD_MBE_RECORD_IMBE_4400 : DSD_MBE_RECORD_AMBE_2450;
     dsd_mbe_file_record rec;
@@ -2635,6 +2637,14 @@ play_raw_mbe_file(dsd_opts* opts, dsd_state* state, const dsd_mbe_open* cand, co
         LOG_ERROR("Error: MBE file %s holds no complete frame: not played\n", name);
         return result;
     }
+    /* The playlist's readiness, where the engine opens the run's outputs (issue #1023). */
+    if (!dsd_mbe_play_gate_pass(gate, opts, state)) {
+        result.outcome = DSD_MBE_FILE_STOPPED;
+        return result;
+    }
+    /* Playback writes the static WAV even when audio output is disabled (-o null). Read after the readiness, which may
+       have opened it. */
+    const int want_static_wav = (opts->wav_out_f != NULL && opts->static_wav_file == 1) ? 1 : 0;
     /* The commit. */
     if (opts->mbe_in_file != name) {
         DSD_SNPRINTF(opts->mbe_in_file, sizeof(opts->mbe_in_file), "%s", name);
@@ -2677,9 +2687,9 @@ mbe_open_outcome(dsd_mbe_open_status status) {
 }
 
 int
-dsd_mbe_play_files(dsd_opts* opts, dsd_state* state, int argc, char** argv) {
-    // Playback mode: keep static WAV writing functional even when audio output is disabled (-o null).
-    const int want_static_wav = (opts->wav_out_f != NULL && opts->static_wav_file == 1) ? 1 : 0;
+dsd_mbe_play_files_when_ready(dsd_opts* opts, dsd_state* state, int argc, char** argv, dsd_mbe_play_ready_fn ready,
+                              void* context) {
+    dsd_mbe_play_gate gate = {ready, context};
     int failed = 0;
     for (int i = state->optind; i < argc; i++) {
         /* A Stop made before a file starts (one the start hook honoured) plays none of it (issue #1024). */
@@ -2692,9 +2702,9 @@ dsd_mbe_play_files(dsd_opts* opts, dsd_state* state, int argc, char** argv) {
             // The reader takes the whole SDRTrunk file, or refuses it, in one call: it is never read again from the
             // start, and it ends the earlier file's call, and resets the speech decoder, only once it has read and
             // checked the file, found a frame it plays and seen no Stop (issues #888, #1037).
-            result = dsd_sdrtrunk_json_play(opts, state, cand.f, argv[i], DSD_SDRTRUNK_CALLER_PLAYLIST);
+            result = dsd_sdrtrunk_json_play(opts, state, cand.f, argv[i], DSD_SDRTRUNK_CALLER_PLAYLIST, &gate);
         } else if (cand.status == DSD_MBE_OPEN_OK) {
-            result = play_raw_mbe_file(opts, state, &cand, argv[i], want_static_wav);
+            result = play_raw_mbe_file(opts, state, &cand, argv[i], &gate);
         }
         if (cand.f != NULL) {
             /* Only the playlist closes a stream it opened, once; the file's name and type stay the run's. Whether the
@@ -2715,6 +2725,11 @@ dsd_mbe_play_files(dsd_opts* opts, dsd_state* state, int argc, char** argv) {
         }
     }
     return failed;
+}
+
+int
+dsd_mbe_play_files(dsd_opts* opts, dsd_state* state, int argc, char** argv) {
+    return dsd_mbe_play_files_when_ready(opts, state, argc, argv, NULL, NULL);
 }
 
 void

@@ -55,6 +55,7 @@
 #include <dsd-neo/ui/ui_prims.h>
 #include <limits.h>
 #include <math.h>
+#include <sndfile.h>
 #include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -1109,6 +1110,7 @@ test_dmr_mono_override_terminal_reporting(void) {
     assert_capture_contains("Slot 2 (2)");
 
     opts.dmr_mono = 1;
+    opts.mbe_out_dir_ready = 1;
     reset_printw_capture();
     ui_render_file_output_status(&opts);
     assert_capture_contains("| Writing MBE data files to directory /tmp/mbe");
@@ -1153,6 +1155,33 @@ test_dmr_mono_override_terminal_reporting(void) {
     assert(strstr(g_printw_capture, "Relaxed CRC") == NULL);
 
     ncurses_last_synctype = DSD_SYNC_NONE;
+}
+
+/* The file outputs a session asked for are named only once they are there (issue #1023): the MBE folder once the run's
+   start created or found it, the static WAV while its file is open. A request alone (a refused start, a folder that
+   could not be created, a WAV that did not open) names nothing. */
+static void
+test_file_outputs_named_only_when_open(void) {
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof *opts);
+    assert(opts != NULL);
+    static int fake_handle;
+    DSD_SNPRINTF(opts->mbe_out_dir, sizeof(opts->mbe_out_dir), "%s", "rec/mbe");
+    DSD_SNPRINTF(opts->wav_out_file, sizeof(opts->wav_out_file), "%s", "static.wav");
+    opts->static_wav_file = 1;
+
+    reset_printw_capture();
+    ui_render_file_output_status(opts);
+    assert(strstr(g_printw_capture, "Writing MBE data files") == NULL);
+    assert(strstr(g_printw_capture, "Decoded WAV Output") == NULL);
+
+    opts->mbe_out_dir_ready = 1;
+    opts->wav_out_f = (SNDFILE*)(void*)&fake_handle;
+    reset_printw_capture();
+    ui_render_file_output_status(opts);
+    assert_capture_contains("| Writing MBE data files to directory rec/mbe");
+    assert_capture_contains("| Decoded WAV Output: static.wav");
+    opts->wav_out_f = NULL;
+    free(opts);
 }
 
 /* The column a field starts at in the first row of the capture, or -1. */
@@ -2194,12 +2223,17 @@ test_output_rows_fixed_width(void) {
     opts.m17decoderip = 1;
     opts.m17_portno = 17000;
     DSD_SNPRINTF(opts.m17_hostname, sizeof(opts.m17_hostname), "127.0.0.1");
-    opts.udp_sockfd = DSD_INVALID_SOCKET;
+    opts.m17_ip_rx_sock = DSD_INVALID_SOCKET;
     opts.audio_in_type = AUDIO_IN_NULL;
     reset_printw_capture();
     ui_render_basic_input_sources(&opts, &state);
     assert(strstr(g_printw_capture, "M17 UDP IP Frame Input") == NULL);
+    /* Issue #1023: the UDP audio output's socket is not the receiver's. */
     opts.udp_sockfd = (dsd_socket_t)0;
+    reset_printw_capture();
+    ui_render_basic_input_sources(&opts, &state);
+    assert(strstr(g_printw_capture, "M17 UDP IP Frame Input") == NULL);
+    opts.m17_ip_rx_sock = (dsd_socket_t)0;
     reset_printw_capture();
     ui_render_basic_input_sources(&opts, &state);
     assert_capture_contains("| M17 UDP IP Frame Input: 127.0.0.1:17000 \n");
@@ -6363,6 +6397,7 @@ main(void) {
     test_visual_aids_title_names_the_backend();
 #endif
     test_dmr_mono_override_terminal_reporting();
+    test_file_outputs_named_only_when_open();
     test_basic_input_source_rendering();
     test_peer_passband_status_rendering();
     test_rtl_and_soapy_input_source_rendering();

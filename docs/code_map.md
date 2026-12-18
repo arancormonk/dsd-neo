@@ -70,14 +70,69 @@ Generated (do not edit/commit):
     `dsd_engine_cleanup()` always autosaves (a host that runs its own session). `autosave_user_config()` also writes
     nothing while a config load is held (`dsd_config_load_guard_held()`). Tests: `ENGINE_EXIT_AUTOSAVE`,
     `RUNTIME_CLI_FAILED_START_KEEPS_CONFIG`, `RUNTIME_CLI_FAILED_START_MISSING_CONFIG`, `CONFIG_LOAD_GUARD`.
-  - Output files of a session that never runs (#782): the bootstrap opens the `-c` symbol capture, `-w` static WAV
-    and `-6` raw WAV while it parses, and only `dsd_engine_cleanup()` closed them. `-P` opens its per-call WAVs only
-    at the run's start (issue #708), so a configure leaves none. `dsd_engine_release_outputs()` closes them (and any
-    log or MBE file, or a per-call WAV left open, removed when empty as a run's end does) with the same helpers the
-    cleanup uses. The Android host calls it on every path that gives up a configured session
-    (`nativeDiscardConfigured()`, a failed or exiting `nativeConfigure()` and the configure after one never run,
-    `nativeDestroy()`), the CLI on a failed bootstrap and after `--airspy-list` or `--rtl-list`, and
-    `dsd_engine_run_with_lifecycle()` when the socket layer fails to start before the run
+    The cleanup's `--p25-bandplan-export` write takes the same condition (issue #1023): a start that failed (an input
+    or a terminal that could not open) leaves an existing export as it was instead of replacing it with an imported
+    `--p25-bandplan` or rows an earlier session on reused state learned, and an empty plan is reported once, by the
+    exporter. The public `dsd_engine_cleanup()` (a host that runs its own session) and the live menu export are not
+    gated. Tests: `ENGINE_BANDPLAN_EXPORT_GATE`, `CLI_TERMINAL_START_FAILURE` (an existing export after a terminal
+    start failure).
+  - Session outputs (issue #1023): options and config keys only record what they ask for (`-c` its path and
+    `dsd_opts::symbol_out_open_at_start`; `-w`, `-6`, `-d`, `-Q`, `-P`/`-7`, the journal and the logs their paths and
+    modes). `engine_activate_outputs()` opens and creates them once a run, on the decoder thread, and never with the
+    exit flag set: from `dsd_engine_lifecycle_start_if_needed()` once the frontends' start hook returned 0 (or there is
+    none), or, for playback (`ENGINE_START_DEFERS_OUTPUTS`), from `engine_playback_ready()`, the readiness function the
+    playlist asks at the first file that plays (Core, "Playback readiness"). A failed hook, a hook that asked the run to
+    stop (Android's Stop during the start) and every refusal before the hook touch no output. In order: the folders
+    (`engine_create_output_folders()`: the final `-d`, `./DSP` for `-Q`, and `-7` when per-call recording opens at
+    start; repeated passes while one creates something, so they may nest in either order and any spelling without
+    comparing paths; an existing path must be a folder; a failure is reported once after the last pass, and once for
+    requests that name the same folder alike;
+    `mbe_out_dir_ready` marks a `-d` folder that is there, which the terminal's MBE row reads; a capture created in it
+    later, once a folder the start failed exists, sets it too), the recording journal,
+    `open_recording_outputs_if_needed()` (the per-call slots, or the static WAV, then the raw WAV; each notice only
+    after an open that worked), the `-c` capture (`open_requested_symbol_capture()`), the staged text logs
+    (`dsd_staged_text_activate()`, Core), one publish. Each opener reports its own failure as before; the engine counts
+    the eager outputs that failed and posts one toast (`dsd_state::ui_msg`) naming the first by its base name and the
+    count, and logs nothing more. Limit: on a state a host reuses, that toast is not cleared at the next session's
+    start; it expires on its own after its 8 s. An `-J` destination that cannot open is said once a session
+    (`dsd_events.c`: a list of every failed destination, freed by `dsd_event_log_session_reset()`); one found while
+    `dsd_events.c` holds a call-state lock on that thread (a transaction or a direct lock) is said when it releases the
+    last, since a log tap may read call state. The text logs stage from right after `dsd_socket_init()` succeeded
+    (`engine_run_session_enter_outputs()`) and the queue is dropped after `dsd_engine_decode_clock_leave_replay()` on
+    every exit, so a run that never activates writes none of its set-up's or cleanup's records. Request lifetime: the
+    `-c` request, the per-call retry bits (`wav_out_reopen`, which alone would open a slot at a call end) and the folder
+    mark are the run's own. They are cleared when a bootstrap starts (`bootstrap_reset_output_requests()`, which also
+    resets the recording counters and the journal status, with no I/O, before Android's first publish), on a bootstrap
+    return that starts no session (the `-c` request), at run entry, at run exit (`engine_forget_output_requests()`), by
+    `dsd_engine_cleanup()` (a host that ran its own session) and by `dsd_engine_release_outputs()`; paths and modes stay
+    the host's across runs on reused options (`engine.h`). The activation reads the exit flag once, before it begins;
+    once begun it is one step a stop does not interrupt: every output opens and every staged record is written
+    (`dsd_staged_text_activate()` reads no flag), and the stop ends the run right after (the live loop and the M17
+    modes read the flag before their first frame; playback's readiness answers STOPPED, so no file plays). An open can
+    wait (on Linux a FIFO's write-only open waits for its reader; macOS refuses it at once); a second SIGINT, SIGTERM or SIGHUP while a stop is pending ends the
+    process at once (`dsd_engine_signal_handler()`: the default action restored and raised again; the first signal is
+    taken by one lock-free atomic exchange, so of two together exactly one stops gracefully; the latch is cleared by
+    `dsd_engine_run_with_lifecycle()` before the run's set-up and again when it ends, so one run's stop never counts
+    against the next; a second signal ends the process only while a run that installs the handlers runs
+    (`s_signal_run_owns`), so outside a run, and in a run with `no_signal_handlers_enable`, the handlers an earlier run
+    left only raise the exit flag; a signal taken before the run's reset of the exit flag raises it again right after
+    (`engine_signal_restore_stop()`, seq_cst as the host's stop latch); seam `dsd_engine_test_signal()`, tests
+    `ENGINE_SIGNAL_STOP` and `CLI_SECOND_INTERRUPT`). Radio inputs
+    are waited for before the hook (IO, "Start readiness"); the radio stream's own `--iq-capture` and
+    `DSD_NEO_RTL_PERF_CSV` writers still open as the stream starts (issue #1059), so their folder must exist before the
+    run (the session's folders are created only here). Test seam (`engine_test_support.h`):
+    `dsd_engine_test_set_outputs_observer()`, called right after activation, and
+    `dsd_engine_test_outputs_activations()`. Tests: `ENGINE_OUTPUT_ACTIVATION`, `ENGINE_RUN_SETUP` (per-call and journal
+    probes at the observer), `ENGINE_REPLAY_DECODE_CLOCK`, `ENGINE_RELEASE_OUTPUTS`, `ANDROID_SESSION_OBJECTS`,
+    `RUNTIME_CLI_PARSE`, `RUNTIME_CLI_ARGV_CHECK`, `CLI_OUTPUTS_UNTOUCHED_{STATIC,PER_CALL,RUN,TERM}`,
+    `CLI_UNRUN_OUTPUTS_*`.
+  - Session that never runs (#782): `dsd_engine_release_outputs()` gives it up. It drops the run's requests above and
+    closes any output stream the options still hold, one a host attached by hand or a run left (a per-call WAV removed
+    when empty, as a run's end does), with the helpers the cleanup uses; a bootstrap opens none (issue #1023). The
+    Android host calls it on every path that gives up a configured session (`nativeDiscardConfigured()`, a failed or
+    exiting `nativeConfigure()` and the configure after one never run, `nativeDestroy()`), the CLI on a failed
+    bootstrap and after `--airspy-list` or `--rtl-list`, and `dsd_engine_run_with_lifecycle()` when the socket layer
+    fails to start before the run.
   - Local RTL-SDR startup (`dsd_engine_setup_configure_local_rtl()` in `engine.c`): after the spec is read
     (`dsd_rtl_input_spec_apply()`: an index or a serial, never both), the devices are listed through
     `rtl_device_list()` (IO, below; an unreadable device prints `(could not read: in use by another program, or no
@@ -2240,9 +2295,33 @@ Tests: `tests/engine/test_engine_trunk_scan.c` (`ENGINE_TRUNK_SCAN`) and
     (4096-byte buffer, ASCII fallback, error capture and tap outside the lock) and writes `strlen()` bytes of its
     message with the call's kind (`dsd_neo_log_write_as()` behind `_CONT` and `_PREFIX`). `dsd_console_redirect()`
     changes stderr's destination and the state as one step under the lock (flush, the caller's descriptor change,
-    then the new state only if the change succeeded): `dsd_terminal_init()`/`dsd_terminal_close()` (the null device
-    while the terminal UI runs; the terminal gets back its state, and a failed restore is retried at the next close)
-    and the test captures (`dsd_test_capture_stderr_*`, `dsd_test_quiet_stderr_*`) use it. A startup prompt's answer
+    then the new state only if the change succeeded): the test captures (`dsd_test_capture_stderr_*`,
+    `dsd_test_quiet_stderr_*`) use it. The terminal UI (`dsd_terminal_init()`/`dsd_terminal_close()`) points stderr at
+    the null device while it runs with `dsd_console_hide()` and back with `dsd_console_show()`, the same step with the
+    error keeping of issue #1023: `LOG_ERROR` writes through `dsd_console_write_error()`, which under the lock, with
+    the write, keeps a copy while stderr is hidden (the first 32 that fit in 8 KiB, a count of the rest), so a message
+    from any thread is either written where stderr went before the switch or kept, never lost or shown twice (the
+    log tap runs before, outside the lock). The hide starts keeping only when its descriptor change succeeds; the
+    show, when its change succeeds, stops keeping in the same step (errors from then on reach stderr at once), and
+    `dsd_console_write_kept()` writes what was kept, once, under "Messages written while the terminal UI hid the
+    console:", then the count; a failed show keeps both for the next close. The open hides stderr once `newterm()`
+    succeeded (its refusals stay visible) and before the first call that draws (`curs_set()` already enters an
+    xterm's alternate screen), except when stdout is not a terminal: ncurses then sets the terminal's modes through
+    stderr, so stderr is hidden after the set-up (`noecho()`, `cbreak()`), the screen going to stdout and not to this
+    terminal. The close follows the same split: when stdout is the terminal, stderr stays hidden, and errors kept,
+    through `endwin()` (an xterm-like terminal discards its alternate screen there) and comes back after
+    `delscreen()`; when curses sets the modes through stderr, stderr comes back first, an interrupted restore (EINTR)
+    tried again, and if it still fails the close keeps the screen and the kept errors (`endwin()` through the null
+    device would restore nothing and `delscreen()` would drop the saved modes) for a later close. The kept errors
+    are written last, once stderr is back. The terminal gets back its line state. Only `LOG_ERROR` messages are kept,
+    so a start failure must be logged as one, as the CLI's API start failure, the M17 UDP bind and connect failures
+    (`UDPBind()`, `udp_socket_connectM17()`) and the symbol capture refusals (`dsd_symbol_replay_check_header()`)
+    are. Tests: `RUNTIME_LOG` (the tap as the point where a hide or show overtakes a message; an error between the
+    show and the kept errors), `UI_NCURSES_INIT` (the order against the drawing calls and `endwin()` both ways, an
+    error logged at `endwin()`, interrupted and failed restores), `UI_NCURSES_CLOSE_PTY` (real ncurses on a pty with
+    stdout redirected: ECHO and ICANON after an interrupted and a failed restore), `CLI_TERMINAL_HIDDEN_ERRORS`
+    (after the alternate screen is left; the terminal's ECHO and ICANON after every run, stdout redirected or not).
+    A startup prompt's answer
     (`src/runtime/bootstrap/answer_line.h`, `dsd_bootstrap_answer_done()`) closes the line only when the read took
     the newline and stdin and stderr are the same terminal and it echoes the newline (one terminal by its device:
     Linux `TIOCGDEV`, which sees through `/dev/tty`, else the device numbers, the name as the last resort; `termios`
@@ -2591,6 +2670,46 @@ suite runs under this compiler.
 - Target: `dsd-neo_core`
 - Responsibilities: cross-protocol glue (audio output helpers, vocoder glue, frame helpers, GPS, file import),
   misc/util
+- Invariant (text log staging, issue #1023; `<dsd-neo/core/staged_text.h>`, `src/core/file/staged_text.c`): the P25
+  SM log, the `-J` event log and the frame log each format a whole record (an event entry with its detail lines is
+  one) with its stamp, then write it, or, while `dsd_staged_text_is_staging()`, hand it to one process-wide ordered
+  queue (decoder thread only) instead of opening the file. `dsd_staged_text_activate()` (`staged_text_activate.c`, a
+  separate object so a sink links only the queue, not the other sinks) replays the queue through each sink's normal
+  writer, flushing and checking the frame and SM log streams whenever the next record belongs to another sink and
+  after the last, so sinks sharing one file keep the order; `dsd_staged_text_discard()` drops it unwritten. The queue
+  keeps 256 KiB of complete records: the first record that does not fit, or whose copy cannot be allocated, latches
+  overflow for the rest of staging, and activation writes one "<n> records were dropped before decoding started" marker
+  per affected sink in its own format (SM log: `event=log_staging_overflow dropped=<n>`) and one warning. DIRECT (write
+  through) is the default. The replay reads no exit flag: a stop while it runs lets it finish (Engine, "Session
+  outputs"). Test: `CORE_STAGED_TEXT` (seam: `staged_text_test_support.h`).
+- Invariant (playback readiness, issue #1023; `<dsd-neo/core/vocoder.h>`): `dsd_mbe_play_files_when_ready()` is
+  `dsd_mbe_play_files()` with a readiness function (`dsd_mbe_play_ready_fn`), carried to the readers as a
+  `dsd_mbe_play_gate` (`mbe_file_internal.h`, `dsd_mbe_play_gate_pass()`). The first file a reader accepts asks it once,
+  at its commit boundary: the raw reader (`play_raw_mbe_file()`, `dsd_mbe.c`) after the first whole record and its
+  Stop and error checks, the SDRTrunk reader (`dsd_sdrtrunk_json_play()`) after the read, shape check and check pass;
+  both before the file becomes the run's, is announced or ends the earlier file's call. DSD_MBE_PLAY_PROCEED lets it
+  commit and the gate is cleared, so later files never ask; DSD_MBE_PLAY_STOPPED ends that file stopped (no failure)
+  with nothing committed. A file refused, unreadable or stopped before its boundary does not ask. The engine's
+  playlist passes `engine_playback_ready()`, which opens the run's outputs (Engine, "Session outputs") and answers
+  STOPPED when the exit flag kept them closed or is set once they opened; `dsd_mbe_play_files()`, `playMbeFiles()` and
+  the direct SDRTrunk reader pass none and proceed. `want_static_wav` is read per raw file after the gate, so a static
+  WAV the readiness opened takes that file's audio. Tests: `CORE_MBE_FILE_IO` (`test_playback_readiness_*`),
+  `ENGINE_OUTPUT_ACTIVATION`, `CLI_OUTPUTS_UNTOUCHED_*`.
+- Invariant (symbol capture output, issue #1023; `<dsd-neo/core/file_io.h>`, `dsd_file.c`): `openSymbolOutFile()`
+  (manual: `-c` at the run's start, the menu's and API's `symcap_open`) and `open_auto_symbol_out_file()` (automatic:
+  `SYMCAP_SAVE` and the hourly rotation, named `YYYYMMDD_HHMMSS_dibit_capture.bin` from the decode clock and opened
+  exclusively, `"wbx"`, so a name taken in the same second fails instead of truncating the earlier capture) share
+  `open_symbol_out_file_as()`. It closes the capture it replaces (`closeSymbolOutFile()`, which checks `fclose()` and
+  makes a capture Replay last only when it closed cleanly), clears automatic mode, opens, writes and `fflush()`es the
+  16-byte header, both checked, and only then commits the handle and open path; an automatic open then sets the
+  creation time and automatic mode, so a manual capture is never rotated away. Each failure logs one LOG_ERROR naming
+  the path and returns -1 with the capture off (an automatic file the open created is removed, also when no stream
+  could be made over it: `dsd_fopen_private_ex()`'s `out_opened`, with the open's errno kept). `SYMCAP_SAVE` returns
+  `UI_CMD_APPLY_FAILED` with a toast and no Started event; a rotation that cannot open stops automatic capture with a
+  toast and no Rotated event, Replay last being the capture it rotated out. Seam:
+  `symbol_capture_test_support.h` (`dsd_symbol_capture_test_set_io()`, the flush and close;
+  `dsd_symbol_capture_test_set_open()`, the open). Tests:
+  `APP_CONTROL_SYMBOL_CAPTURE`, `CORE_MBE_FILE_IO`, `UI_MENU_SERVICES`, `CLI_OUTPUTS_UNTOUCHED_RUN`.
 - Invariant (MBE capture, `-d`, issue #661; `<dsd-neo/core/file_io.h>`): decoders write capture frames only through
   `dsd_mbe_out_write()`, which creates a slot's capture file (exclusively, `"wbx"`, retrying a taken name with another
   nonce) with the first frame written to it, in the folder whether or not it ends in a separator; there are no
@@ -2841,7 +2960,8 @@ suite runs under this compiler.
   `dsd_sdrtrunk_test_set_check_hook()` first); one read can pass a whole skipped container, a long separator run or a
   long string, so its Stop bound is one member (a decided limit). An export with no such frame is refused with one log
   line (`SDRTrunk MBE file <name> holds no voice frame this reader plays: not played`) and changes nothing: no call, no
-  history row, no `playing` line. Only then does it commit (`dsd_sdrtrunk_json_play()`): for the playlist, the file
+  history row, no `playing` line. Only then, after the playlist's readiness (above), does it commit
+  (`dsd_sdrtrunk_json_play()`): for the playlist, the file
   becomes the run's (`opts->mbe_in_file`, `opts->mbe_in_f`, `state->mbe_file_type`) and is announced; then the earlier
   file's call ends and the walk runs, Stop honoured at each member as before. Both passes read the same members with the
   same functions, and the NUL writes land behind the cursor, so the walk's first played frame is the one the check found
@@ -3516,10 +3636,11 @@ suite runs under this compiler.
   replay moves the clock is never dated after its calls. `-P` opens nothing while it is parsed (issue #708, B2: `-P -7
   <dir>` opened its first files in the folder set before `-7`): it sets the mode, and the parser keeps which WAV mode
   the command line chose (`cli_wav_mode`, local to `dsd_parse_short_opts()`, which `-P` and `-w` read to refuse each
-  other in either order while still replacing a config's mode). The engine creates the folder before it opens the
-  recording journal (`create_per_call_folder_if_needed()`, so a journal inside a new `-7` folder opens) and opens the
-  slot files at start (`open_recording_outputs_if_needed()`), after the replay clock is set and in the folder the whole
-  command line names (`RUNTIME_CLI_PARSE`, `ENGINE_RUN_SETUP`).
+  other in either order while still replacing a config's mode). When the run starts (`engine_activate_outputs()`,
+  Engine, "Session outputs") the engine creates the folder before it opens the recording journal
+  (`engine_create_output_folders()`, so a journal inside a new `-7` folder opens) and then opens the slot files
+  (`open_recording_outputs_if_needed()`), after the replay clock is set and in the folder the whole command line names
+  (`RUNTIME_CLI_PARSE`, `ENGINE_RUN_SETUP`).
   `event_time` is the row's last activity, the segment's end by the time its WAV closes. It is only the fallback for a
   row with no start (a `--playfiles` row, whose stamp is on the file's clock, so the open time is not compared with it),
   and decode time comes after that; `dsd_rdio_recording_start()` is the rule, which the recording journal's `start`
@@ -3563,9 +3684,10 @@ suite runs under this compiler.
   so nothing more is written to it and it is published as usual at its close; static and raw handles log each short
   write as before (so does a segment past the table's 16 slots, reported once per run). A failed `sf_close()` keeps the
   temp name. Open, write, close and publish failures are counted per decoder run (`<dsd-neo/core/wav_recording.h>`,
-  reset by `dsd_engine_run_common_setup()`), each kind logged once per run. A slot whose reopen failed (at a call end or
-  an EDACS analog grant) is marked in `opts->wav_out_reopen` and opens again at its next call end
-  (`watchdog_event_rotate_wav_if_needed()`). `<dsd-neo/app_control/recording_view.h>` is the frontends' view
+  reset when a bootstrap starts and by `dsd_engine_run_common_setup()`), each kind logged once per run. A slot whose
+  reopen failed (at a call end or an EDACS analog grant) is marked in `opts->wav_out_reopen` and opens again at its
+  next call end (`watchdog_event_rotate_wav_if_needed()`); the mark is the run's own (Engine, "Session outputs").
+  `<dsd-neo/app_control/recording_view.h>` is the frontends' view
   (`dsd_app_recording_view_get()`, any thread, readable after the session stops): mode, open slot files, the counts and
   last error kind, and the last recording command's state. The queue counts recording commands as it admits them and as
   they leave it (applied, failed, refused while Signal search runs, dropped), a config apply among them when it carries
@@ -3594,14 +3716,16 @@ suite runs under this compiler.
   for each per-call WAV it publishes, discards or fails to keep, and for each recording a history row later claims;
   the app's call recording store reads it to tie recordings to History rows and to tell the files it manages from the
   rest. Writer: `src/core/file/wav_journal.c` (private writers in `wav_journal.h`, open, close and state in
-  `<dsd-neo/core/wav_journal.h>`). One journal per process: `dsd_engine_run_common_setup()` opens it (or turns it
-  off) before the run's first recording, `dsd_engine_cleanup()` closes it after the last close (`ENGINE_RUN_SETUP`
-  pins both ends through a real run). It is appended
+  `<dsd-neo/core/wav_journal.h>`). One journal per process: `engine_activate_outputs()` opens it (or turns it off) when
+  the run starts, after the folders and before the run's first recording, and `dsd_engine_cleanup()` closes it after
+  the last close (`ENGINE_RUN_SETUP` pins both ends through a real run). Before that, `dsd_wav_journal_session_reset()`
+  (no I/O) turns an earlier run's FAILED back to OFF when no journal is open, at every bootstrap and in the run's
+  set-up, so a frontend's first publish shows a clean status (issue #1023). It is appended
   through file_compat (`dsd_fopen_private(path, "a+b")`), each record built whole and written with one `fwrite()`
   plus `fflush()`, under the journal's own lock (taken last; the event layer writes under the call-state lock). No
   fsync. A journal whose last byte is not `\n` gets one at open, so a line torn by a crash never swallows the next
   record. A failed open, write or flush turns the journal off for the rest of the run (`DSD_WAV_JOURNAL_FAILED`, one
-  LOG_ERROR, the recording view's `journal_state` FAILED until the next run opens one); recording itself goes on.
+  LOG_ERROR, the recording view's `journal_state` FAILED until the next session's reset); recording itself goes on.
   - Publication: `wav_close_and_publish()` (`dsd_file.c`) journals every close that has options: `publish` after the
     rename (and the rdio export), `discard` for a 44-byte WAV once `wav_close_discard()` has removed it (or found it
     already gone, `ENOENT`), `error` for a close (`sf_close()`) or rename failure that keeps the temp file, and `error`
@@ -5816,8 +5940,11 @@ suite runs under this compiler.
   (`<dsd-neo/io/udp_socket_connect.h>`): one lookup of the host, then both sockets, digital and analog (port + 2,
   so a port above 65533 is refused), are made before the old ones close, and a refusal changes nothing; on success the
   local device streams close and a trunked EDACS session turns `-8` off as at startup. It is refused while the M17
-  UDP/IP frame receiver runs (`svc_m17_ip_receiver_runs()`), which reads its frames from `udp_sockfd`. The ensure
-  helpers are idempotent, decoder thread only; a failure is logged once and leaves that family silent.
+  UDP/IP frame receiver runs (`svc_m17_ip_receiver_runs()`): the UDP output cannot be retargeted while `-fU` runs
+  (switching to a local device through `svc_set_pulse_output()` is not refused). The receiver binds a socket of its
+  own (`m17_ip_rx_sock`) and keeps each frame's source address to itself (`m17_socket_receiver()`), so the output's
+  `udp_sockfd` and destination are never the receiver's. The ensure helpers are idempotent, decoder thread only; a
+  failure is logged once and leaves that family silent.
   `DSD_APP_CMD_DECODE_MODE_SET` and the RadioReference import (both through `decode_mode_apply_value()`) call them,
   and so does `DSD_APP_CMD_CONFIG_APPLY` when its `[mode]` moves the session between the analog and digital families
   or lands on a digital mode that writes raw audio (an EDACS session, `-8`). Input Monitor turned on
@@ -8468,8 +8595,9 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
     follow keeps the new input and fails with its own toast); one that kept the input resets nothing; a UDP restart or
     loss runs `ui_input_left()`. A path payload that does not fit, or that the queue cut short, is refused rather than
     truncated. Stop replay acts on a WAV or symbol playback only and switches to the configured Pulse input. Replay last
-    replays `dsd_opts::symbol_capture_last`, which `closeSymbolOutFile()` sets for every capture it closes (a stop, a new
-    capture, a rotation), so `SYMCAP_STOP` no longer writes `audio_in_dev`. The RTL-SDR row opens
+    replays `dsd_opts::symbol_capture_last`, which `closeSymbolOutFile()` sets for every capture it closes cleanly (a
+    stop, a new capture, a rotation; Core, "symbol capture output"), so `SYMCAP_STOP` no longer writes
+    `audio_in_dev`. The RTL-SDR row opens
     `svc_rtl_row_destination()` (the first radio spec that is no Airspy one: the running spec, then the one a PCM switch
     kept; else `rtl`; the rule is `dsd_app_radio_row_destination()` in the radio-source view, which the terminal row's
     label names too), and is checked against it before anything changes; once the radio runs, the PCM input it
@@ -9965,6 +10093,16 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
   recovery, CQPSK helpers
   (matched/RRC), and SIMD helpers; exposes runtime-tunable parameters consumed by the UI
 - Build files: `src/dsp/CMakeLists.txt`
+- Symbol capture input (`-i file.bin`, `dsd_symbol.c`): `dsd_symbol_replay_check_header()` (`<dsd-neo/dsp/symbol.h>`)
+  is the one header probe. It reads a `DSDNSYM2` header or finds a headerless capture once per opened stream, keeping
+  the result in `dsd_state::symbol_replay_format` (`symbol_replay_header_checked`, cleared by every open), and refuses
+  an unsupported version or record size, a header cut short, a header read error or a headerless capture it cannot
+  rewind: a diagnostic, a file input failure, the stream closed. The engine's setup calls it on the capture it opened,
+  before the run starts, and a refusal fails the start (issue #1023); the symbol reader calls it for a capture a debug
+  pass reopened or an input switch installed, and ends the session on a refusal, with the exit status such an end
+  always had (0): only the set-up's refusal before the start exits 1. Tests: `DSP_SYMBOL_REPLAY` (a header
+  read from a stream opened for writing only, which fails, and a rewind refused by a seek test double,
+  `dsd_symbol_test_set_replay_probe_seek()`), `ENGINE_SYMBOL_CAPTURE_HEADER`.
 - FSK discriminator output (`<dsd-neo/dsp/fsk_modem.h>`, `fsk_modem.c`): every FSK protocol on an RTL-family, Soapy,
   Airspy or I/Q replay input reads the discriminator's instantaneous frequency off the carrier, slowly centred, on a
   fixed scale of `DSD_FSK_DISCRIMINATOR_COUNTS_PER_HZ` (5) counts a hertz at any complex rate; the PCM range (+/-32767)
@@ -12951,6 +13089,33 @@ Key public headers:
     `rtl_device_test_soapy_device()`; internal failures, restart counters, refused reader creation and competing
     grace verdicts included). Timeout, overflow and diagnostic counters reset before every reader start. Bench:
     `dsd-neo_bench_soapy_ingest`.
+  - Start readiness (issue #1023): the engine's session start (`live_scanner_start_rtl_if_needed()`, live decoder and
+    M17 STR) calls `rtl_stream_wait_ready()` after `rtl_stream_start_gated()` and before the audio output open, the
+    trunk scan, the frontends' start hook and M17 STR's first frames (the session's outputs open after the hook, Engine
+    "Session outputs"; the stream's own `--iq-capture` writer aside, issue #1059); menu restarts do not wait, so a later
+    reader failure stays a runtime outcome. Each device start has a one-shot `start_result`, PENDING then READY or
+    FAILED, each one compare-and-swap from PENDING: READY at once for rtl_tcp (its receive buffer is allocated by the
+    start, `rtl_tcp_start_reader()`), I/Q replay (its read buffers likewise, `replay_alloc_read_buffers()`), Airspy, I/Q
+    streams and IF audio; for SoapySDR READY once the reader set the stream up, activated it and allocated its buffers;
+    for USB READY at librtlsdr's first callback (progress past `start_progress`, settled when the wait or a failure
+    looks: librtlsdr gives no other sign its transfers run). A reader's failure (`soapy_reader_finished()`,
+    `rtl_usb_reader_finished()` for -ENOMEM and an MSVC exception, `rtl_device_end_for_receiver()`) reports the failure,
+    raises the exit flag and sets FAILED last. `rtl_device_wait_started()` polls every 2 ms until the result leaves
+    PENDING or the exit flag is raised, and answers by one rule: a raised exit flag is STOPPED (1) whatever the device
+    says, else READY (0) or FAILED (-1). The engine goes on for READY; FAILED fails the run with status 1 before the
+    start hook; STOPPED releases the stream and unwinds the run as a stop: no `rtl_started`, no audio output, no start
+    hook, no M17 STR frame. Limit: a reader failure raises the exit flag, so it reads as a stop too; its run then exits
+    as the input failure says (`engine_input_failure_fails_run()`: a device failure exits 1). A USB callback after the
+    flag may still settle READY internally, but the wait answers stopped all the same; a device stop without the flag
+    settles nothing, so a stop that must end the wait raises the exit flag. A host that takes a stop before the run
+    clears the exit flag on entry latches it (`dsd_host_stop_latch()`, Android's Stop, which raises the flag too, after
+    a user Stop's `dsd_rdio_upload_cancel()`), and the run's reset (`dsd_exitflag_reset_for_run()`) raises the flag
+    again when it finds the latch; the four accesses are sequentially consistent, so a stop that races the reset is
+    never lost. Ready means set up, not data: a silent receiver, a connected silent rtl_tcp server or an I/Q stream with
+    no data is ready. An rtl_tcp or replay start that allocated its reader's buffers takes back the open failure an
+    earlier start of the device latched for want of them, unless a stop or exit latched. Tests: `ENGINE_RUN_SETUP`,
+    `RUNTIME_SHUTDOWN`, `IO_SOAPY_STREAM_LOSS`, `IO_RTL_READER_EXIT`, `IO_RTL_TCP_RECONNECT`,
+    `IO_RTL_REPLAY_EOF_AND_CF32`, `IO_NET_IQ_STREAM`, `IO_RTL_STREAM_ORCHESTRATOR`.
   - SoapySDR CS16 full scale (issue #828): SoapySDR hands CS16 over as the driver's integers. A driver whose native
     format is CS16 reports their full scale (`getNativeStreamFormat()`: PlutoSDR and bladeRF 2048, 12-bit LSB
     aligned; Airspy, LMS7 and SDRplay 32767; UHD 32768); CS16 that is not native is converted at 32768, as SoapySDR's
@@ -15136,6 +15301,24 @@ Build files: `src/io/CMakeLists.txt` (defines radio/audio/control subtargets)
 
 Notes:
 
+- M17 sessions that run their own loop set up before the engine's lifecycle start (issue #1023): the stream encoder
+  `m17_str_prepare()` (an input it reads: Pulse, stdin with its handle, TCP, UDP, a radio only with `USE_RADIO`; with
+  `USE_CODEC2`, the selected Codec2 encoder present with a frame of 160 or 320 samples, while a build without it logs
+  one warning, prepares 160-sample frames and sends zero-filled voice payloads, which receivers may play as noise;
+  then the `-o m17udp` socket), the packet encoder `m17_pkt_prepare()` (the socket) and the IP receiver
+  `m17_ip_receiver_open()` (its own `m17_ip_rx_sock`, bound with its receive timeout, both checked by `UDPBind()`). A
+  refusal returns -1 with nothing open. All fallible set-up finishes before the lifecycle start; an input or receive
+  error can still end the run right after it (the IP receiver's first receive can fail: `m17_ip_receiver_run()`
+  returns -1 with no frame decoded). The engine runs neither half after a Stop during the start, and leaves the
+  sockets in `dsd_opts` for `dsd_engine_cleanup_close_net()`. `encodeM17STR()`, `encodeM17PKT()` and `processM17IPF()`
+  are prepare, run and release (`m17_tx_release()`, `m17_ip_receiver_close()`). The releases and the engine cleanup
+  close the M17 sockets through the M17 UDP hook table's `close`, so a socket goes back to the backend that opened it;
+  with no `close` installed nothing is closed (like the other entries without a backend), and the engine's installer
+  sets `dsd_socket_close()`. The table holds no record of which backend opened a socket, so it must not be replaced
+  while sockets the previous table opened are still open: the engine installs it once per run, before any M17 socket
+  opens. The session's outputs open after the start hook, as in a live run (Engine, "Session outputs"), so a
+  refused set-up touches none. The stream encoder's two voice frames are fixed arrays of `M17_STR_MAX_SAMPLES`. The RF
+  and IP voice decoders play nothing when the state's Codec2 decoder is missing.
 - P25 identifier tables (issue #794): `p25_iden_entry_t::flags` carries `P25_IDEN_F_UNTYPED` (LCW 0x58/0x59 or
   CSV empty type), `P25_IDEN_F_OFF_SPACING` (offset in channel spacings, otherwise 250 kHz), and
   `P25_IDEN_F_SEEDED` (user band plan). Whole-entry snapshot/share copies preserve these flags; OTA writers assign
@@ -20546,8 +20729,11 @@ Build files: `src/protocol/CMakeLists.txt` and per‑protocol `src/protocol/<nam
     at fixed widths and status words in rooms that stay; configuration-only rows (toggles, keys, paths, External RTL
     Tuning, M17 UDP, Reverse Mute) keep wrapping. `FRQ:` is the tuned frequency through `dsd_freq_hz_mhz_text()` in
     eleven places (` FRQ: %11s MHz;`, `-` in the same room at 0), so a SoapySDR row's `Args:` after it holds its column
-    across retunes; that row leads with `| Soapy;` so `FRQ:` fits ahead of the 80-column cut (issue #670). Tests:
-    `UI_ROW` (real `newterm`), `UI_NCURSES_PRINTER_HELPERS` (+ `_RADIO`), `UI_DSP_DISPLAY_RENDER`.
+    across retunes; that row leads with `| Soapy;` so `FRQ:` fits ahead of the 80-column cut (issue #670). The
+    `Decoded WAV Output` row shows only while the static WAV is open (`wav_out_f`, not per-call mode), and the MBE
+    folder row only once the run made or found the `-d` folder (`mbe_out_dir_ready`), never from the paths alone
+    (issue #1023). Tests: `UI_ROW` (real `newterm`), `UI_NCURSES_PRINTER_HELPERS` (+ `_RADIO`),
+    `UI_DSP_DISPLAY_RENDER`.
   - Ctrl+Z / `fg` belongs to the UI thread (`ui_async.c`): ncurses' SIGTSTP handler calls `endwin()`, stops, and at the
     resume calls `doupdate()`, and every `doupdate()` sets SIGTSTP to `SIG_IGN` for its length and then restores the
     action it saved in one static. The kernel hands the signal to any thread that does not block it, so a handler run
@@ -20556,9 +20742,31 @@ Build files: `src/protocol/CMakeLists.txt` and per‑protocol `src/protocol/<nam
     `dsd_cli_frontend_run()` blocks it on the session thread before the run opens anything when the terminal frontend
     runs (every thread that thread or a library starts from it inherits the block; it stays blocked past `ui_stop()`,
     so the run's tail takes no stop), `dsd_thread_create()` starts every thread with it blocked (a thread the UI thread
-    starts, the RadioReference client's worker, too), and `ui_thread_main()` unblocks it for itself before
-    `initscr()`. Without the terminal frontend the main thread keeps it. POSIX only. Tests:
+    starts, the RadioReference client's worker, too), and `ui_thread_main()` unblocks it for itself before the
+    terminal opens (`dsd_terminal_open()`). Without the terminal frontend the main thread keeps it. POSIX only. Tests:
     `PLATFORM_THREAD_STOP_SIGNAL`, `RUNTIME_CLI_FRONTEND_TERMINAL`, `UI_ASYNC_LIFECYCLE`.
+  - Terminal start (issue #1023): `dsd_terminal_open()` (`ncurses_init.c`) asks `setupterm()` whether curses knows the
+    terminal `TERM` names (ncurses' `newterm()` leaks the screen it prepared when it does not; a hard-copy type such as
+    `lpr` is refused with err 1 and its description left installed, which the probe releases with `del_curterm()`; err
+    0 is a missing entry or a generic one such as `unknown`; each refusal has its own reason), then opens the screen
+    with `newterm(NULL, stdout, stdin)` and `set_term()`, never `initscr()`, which ends the process from the UI thread
+    on an unknown terminal and skips the engine's cleanup. It returns `dsd_terminal_open_result` (OPENED or FAILED, with
+    a LOG_ERROR saying why; NONE is `ui_async.c`'s answer for a session with no terminal) and keeps the `SCREEN*` for
+    `dsd_terminal_close()`, which after `endwin()` frees it with `delscreen()` on the same thread; a duplicate open or
+    close changes nothing, and a reopened terminal is a new screen, configured again at its first frame
+    (`g_ui_curses_cfg_done` reset by the close). The colour pairs go with the freed screen, so state set once per
+    screen follows `dsd_terminal_screen_generation()` (moved at each new screen): the constellation and eye plots set
+    their pairs again on a reopened one (`UI_NCURSES_VISUALIZERS_HELPERS`). `ui_start()` waits for the UI thread's
+    report, made right after the open (a mutex and condition from `ui_start()` to the join). On FAILED the UI thread
+    runs no frame and closes nothing but still wipes its snapshot key copies; `ui_start()` stops the app-control
+    runtime, joins the thread, drops `g_ui_opts` and returns -1, so the frontends' start hook fails, the run exits 1
+    before it decodes anything or opens an output; a later start works. PDCurses (Windows) implements `newterm()` with
+    `initscr()`, which can still end the process on a console it cannot set up: in the frontend's start, before the run
+    decodes anything, but past the engine's cleanup (a documented limit). Tests: `UI_ASYNC_LIFECYCLE` (fake thread that
+    runs the entry at creation; start failure, restart, duplicate start), `UI_NCURSES_INIT` (the probe, the screen's
+    lifetime, repeated opens and closes, stderr suppression), `UI_MOUSE_PTY` (a reopened screen),
+    `CLI_TERMINAL_START_FAILURE` (an unknown `TERM`, terminal builds other than Windows), `CLI_TERMINAL_HIDDEN_ERRORS`
+    (a short run's start errors shown after the close, on a pty).
   - Data-driven, nonblocking menu overlay implemented under `src/ui/terminal/` (`menu_*.c`, `menus/menu_defs.c`)
   - Terminal key path (issue #672, B9): the terminal key and render paths read only the frame's published snapshot pair,
     never `dsd_opts`/`dsd_state` themselves. `ui_frame_acquire()` (`ui_async.c`) calls
@@ -20802,8 +21010,9 @@ Build files: `src/protocol/CMakeLists.txt` and per‑protocol `src/protocol/<nam
     flag; the next `ui_mouse_capture_set()` that finds it while `isendwin()` is false (the resume has run, on the UI
     thread, the one thread that takes SIGTSTP) sends the capture's state once more. Steady frames read the flag and write nothing.
     `ui_mouse_capture_close()` before `dsd_terminal_close()` turns the capture off, on ncurses with `mousemask(0)`,
-    which releases the mask so `endwin()` and a reopened terminal's first refresh (a second `initscr()` keeps the
-    screen, so it resumes) leave tracking off, and forgets the terminal. Each accepted notch posts `DSD_APP_CMD_CHANNEL_CYCLE_PREV` (up) or
+    which releases the mask so `endwin()` and a reopened terminal's first refresh (a new screen: the close freed the old
+    one with `delscreen()`) leave tracking off, and forgets the terminal. Each accepted notch posts
+    `DSD_APP_CMD_CHANNEL_CYCLE_PREV` (up) or
     `DSD_APP_CMD_CHANNEL_CYCLE` (down) through `dsd_app_command_action()`, at most one per 150 ms on
     `dsd_realtime_mono_ns()` (later notches dropped, so a flick cannot flood the 128-slot queue, which drops its oldest
     command). Decided limits: a hard crash leaves an ncurses terminal in mouse mode; after `fg` tracking is on until the
@@ -27368,8 +27577,9 @@ The bootstrap only adds to what it finds (a `-C` map appends at `lcn_freq_count`
 clears the ones a later argv leaves out) and a run clears `engine_fresh`, so `nativeConfigure()` calls
 `prepare_for_configure()` under `g_lock`, with `g_running` false, before its bootstrap. The first configure after
 `create()` takes the objects as `nativeInit()` made them; every later one, whatever the earlier attempt did (ran,
-failed, exited, was discarded or was configured and left), closes the output files still open
-(`dsd_engine_release_outputs()`), then resets both in place: `freeState()`, both structures erased
+failed, exited, was discarded or was configured and left), gives that session up (`dsd_engine_release_outputs()`:
+its output requests dropped and any stream still open closed; a bootstrap opens no output, issue #1023), then resets
+both in place: `freeState()`, both structures erased
 (`DSD_SECURE_ZERO`, so no key outlives its session), `initOpts()`, `initState()`. The allocations are kept, so
 `g_session.opts()`/`state()` and Kotlin's `initialized` stay valid. A reset whose `initState()` sets `init_failed`
 fails that configure; the objects stay marked used, so the next configure resets them again, and `g_configured`, cleared
@@ -27643,8 +27853,8 @@ a host diagnostic, before it touches `newestAttempt`; that also keeps such a STA
 follows. It then rejects a retired or superseded attempt and logs it; one retired while STARTING latches
 `cancelRequested`, which is checked under the service lock with the STARTING→RUNNING publication after
 `nativeConfigure()`, so no worker starts, `nativeDiscardConfigured()` clears `g_configured` and the run record's
-receiver (`RunStatus::discard_configured()`), closes the output files the bootstrap opened
-(`dsd_engine_release_outputs()`), and the session ends cancelled. `retireAttempts()` answers whether the
+receiver (`RunStatus::discard_configured()`), drops the session's output requests (`dsd_engine_release_outputs()`;
+the bootstrap opened no output, issue #1023), and the session ends cancelled. `retireAttempts()` answers whether the
 attempt was already taken past that point (it runs, or ended on its own). The record publishes `attemptId` and
 `failureKind`, a wire value for a failure of the attempt before its configure that `attempt_failure_from_wire()` maps.
 The start grace is `kStartGraceMs` (2 s) of `dsd_realtime_mono_ms()` from the request, not a count of polls; at its

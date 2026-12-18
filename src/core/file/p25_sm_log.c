@@ -5,6 +5,7 @@
 
 #include <dsd-neo/core/file_io.h>
 #include <dsd-neo/core/opts.h>
+#include <dsd-neo/core/staged_text.h>
 #include <dsd-neo/core/time_format.h>
 #include <dsd-neo/platform/atomic_compat.h>
 #include <dsd-neo/platform/file_compat.h>
@@ -13,9 +14,11 @@
 #include <limits.h>
 #include <stdarg.h>
 #include <stdio.h>
+#include <string.h>
 #include <time.h>
 #include "dsd-neo/core/opts_fwd.h"
 #include "dsd-neo/core/safe_api.h"
+#include "staged_text_internal.h"
 
 static int
 p25_sm_log_setvbuf_size_sanitize(size_t requested_size, size_t* out_size) {
@@ -77,7 +80,7 @@ p25_sm_log_ensure_open(dsd_opts* opts) {
         return 0;
     }
     opts->p25_sm_log_open_error_reported = 0;
-    p25_sm_log_configure_stream_buffer(opts->p25_sm_log_f, _IOLBF, (size_t)BUFSIZ);
+    p25_sm_log_configure_stream_buffer(opts->p25_sm_log_f, dsd_text_log_buffer_mode(), (size_t)BUFSIZ);
     /* Never 0, which stands for no stream. */
     opts->p25_sm_log_generation = ((unsigned int)atomic_fetch_add(&g_p25_sm_log_generation, 1) & 0x7FFFFFFFU) + 1U;
     return 1;
@@ -103,12 +106,42 @@ dsd_p25_sm_log_close(dsd_opts* opts) {
     opts->p25_sm_log_f = NULL;
 }
 
+static void
+p25_sm_log_write_failed(dsd_opts* opts) {
+    if (!opts->p25_sm_log_write_error_reported) {
+        LOG_ERROR("Failed writing P25 SM log file: %s\n", opts->p25_sm_log_file);
+        opts->p25_sm_log_write_error_reported = 1;
+    }
+    dsd_p25_sm_log_close(opts);
+}
+
+int
+dsd_p25_sm_log_write_record(dsd_opts* opts, const char* record, size_t len) {
+    if (!record || !p25_sm_log_ensure_open(opts)) {
+        return -1;
+    }
+    if (fwrite(record, 1, len, opts->p25_sm_log_f) != len) {
+        p25_sm_log_write_failed(opts);
+        return -1;
+    }
+    return 0;
+}
+
+void
+dsd_p25_sm_log_flush_checked(dsd_opts* opts) {
+    if (!opts || opts->p25_sm_log_f == NULL) {
+        return;
+    }
+    if (fflush(opts->p25_sm_log_f) != 0 || ferror(opts->p25_sm_log_f)) {
+        p25_sm_log_write_failed(opts);
+        return;
+    }
+    opts->p25_sm_log_write_error_reported = 0;
+}
+
 void
 dsd_p25_sm_logf(dsd_opts* opts, const char* format, ...) {
     if (!format || !dsd_p25_sm_log_enabled(opts)) {
-        return;
-    }
-    if (!p25_sm_log_ensure_open(opts)) {
         return;
     }
 
@@ -119,19 +152,20 @@ dsd_p25_sm_logf(dsd_opts* opts, const char* format, ...) {
     va_end(args);
     p25_sm_log_sanitize_line(line);
 
+    /* Stamped when logged, also when the record waits in the staging queue until the run's outputs open. */
     time_t now = dsd_decode_time();
     char timestr[9];
     char datestr[11];
     (void)dsd_format_local_datetime(now, DSD_LOCAL_DATETIME_TIME_COLON, timestr, sizeof timestr);
     (void)dsd_format_local_datetime(now, DSD_LOCAL_DATETIME_DATE_HYPHEN, datestr, sizeof datestr);
 
-    if (DSD_FPRINTF(opts->p25_sm_log_f, "%s %s %s\n", datestr, timestr, line) < 0) {
-        if (!opts->p25_sm_log_write_error_reported) {
-            LOG_ERROR("Failed writing P25 SM log file: %s\n", opts->p25_sm_log_file);
-            opts->p25_sm_log_write_error_reported = 1;
-        }
-        dsd_p25_sm_log_close(opts);
+    char record[sizeof line + sizeof datestr + sizeof timestr + 3];
+    DSD_SNPRINTF(record, sizeof record, "%s %s %s\n", datestr, timestr, line);
+    if (dsd_staged_text_is_staging()) {
+        dsd_staged_text_append(DSD_STAGED_TEXT_P25_SM_LOG, record, strlen(record));
         return;
     }
-    opts->p25_sm_log_write_error_reported = 0;
+    if (dsd_p25_sm_log_write_record(opts, record, strlen(record)) == 0) {
+        opts->p25_sm_log_write_error_reported = 0;
+    }
 }

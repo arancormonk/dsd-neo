@@ -2,7 +2,8 @@
 #
 # A dsd-neo run that stops before decoding leaves no per-call recording behind (#782 gate r2 H3). The -P option once
 # opened each slot's WAV under a TEMP_ name while the options were parsed, and only the engine's cleanup closed it; it
-# now opens them at the run's start (issue #708), and the CLI still releases what a stopped parse opened. MODE names
+# now opens them when the run starts (issue #708, issue #1023: no option opens an output while it is parsed; see
+# cli_outputs_untouched_check.cmake for the other outputs). MODE names
 # how the run stops before the engine: PARSE_ERROR (a value the parser refuses after -P, -U's port; an unknown option
 # is refused by the structural check, and a number the value pass checks, such as -s, by that pass, both before -P is
 # read, issue #1037), AIRSPY_LIST (--airspy-list, which

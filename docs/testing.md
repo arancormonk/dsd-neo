@@ -3015,6 +3015,32 @@ A diagnostic never starts on the end of a half-printed stderr line, and every ot
   or stream, or a count that does not match, makes it exit 1, and its counts are parsed strictly. It builds on trees
   with and without the line state, so one run of each compares them.
 
+### Session outputs (issue #1023)
+
+A run opens and creates its outputs only once it has passed every start step (`docs/code_map.md`, Engine, "Session
+outputs"). The checks:
+
+- `CLI_OUTPUTS_UNTOUCHED_{STATIC,PER_CALL,RUN,TERM}` (`tests/cli_outputs_untouched_check.cmake`) run the CLI in a fresh
+  folder per case, with no config (`HOME` and the config folders pointing at the case), stdin from an empty file and
+  every option before any operand, and compare each fixture's bytes before and after, with no new file or folder
+  allowed. `STATIC` puts `-c`, `-6`, `-w`, `-d`, `-Q`, the three text logs and `--p25-bandplan-export` ahead of each way
+  a start can end before decoding (a refused option, the one-shots, a refused config, `--rtl-list`, a missing input, a
+  symbol capture with a header the reader cannot use, four `-r` files that do not play); `PER_CALL` does the same with
+  `-P -7` and a journal, since `-w` and `-P` exclude each other. `RUN` holds the positive controls (a live run on a
+  short WAV and a playback run make everything), folder nesting both ways and in mixed spellings, each open failure
+  said once with no success notice, a repeated `-d`, and the band plan export of a processed run. `TERM` (POSIX
+  terminal builds) starts on a `TERM` with no terminfo entry. Each case checks its own exit status and message.
+- `ENGINE_OUTPUT_ACTIVATION` drives `dsd_engine_run_with_lifecycle()` with start hooks that create and sync a call and
+  post a system notice, then stop or fail: the logs keep their bytes, no folder or slot file appears and the activation
+  count (`dsd_engine_test_outputs_activations()`) does not move; the same hook going on is the control. It also covers
+  stale per-call retry bits, a journal failure in one run and the next session's first publish, a `-c` request that a
+  run never reached, a socket-layer failure, and playback opening the outputs at the first file that plays.
+  `ENGINE_RUN_SETUP` and `ENGINE_REPLAY_DECODE_CLOCK` look at the outputs from the activation observer
+  (`dsd_engine_test_set_outputs_observer()`), after the start hook.
+- `CORE_STAGED_TEXT` (the queue: order across logs and on a shared file, overflow and its markers),
+  `ENGINE_BANDPLAN_EXPORT_GATE`, `ENGINE_SYMBOL_CAPTURE_HEADER`, `ENGINE_M17_PREPARE`, `APP_CONTROL_SYMBOL_CAPTURE`,
+  `CLI_TERMINAL_START_FAILURE` and `UI_ASYNC_LIFECYCLE` (the terminal start handshake) hold the rest.
+
 ### Digital voice chain checks (issue #653)
 
 Every decoded voice frame runs once through its slot's voice chain (high-pass, then gain) before anything consumes it,
@@ -5098,7 +5124,7 @@ so the test can show that rows naming the same file share one check.
 
 `UI_MOUSE_PTY` (`tests/ui/test_ui_mouse_pty.c`, every host but Windows) runs the terminal's frame loop
 (`ui_async.c`) with the real mouse capture (`ui_mouse.c`) and key read (`ui_read_key.c`) on the host's ncurses,
-through a pseudo-terminal: `posix_openpt()`, the slave dup'ed onto stdout (as `initscr()` writes there, and `putp()`
+through a pseudo-terminal: `posix_openpt()`, the slave dup'ed onto stdout (as `newterm()` writes there, and `putp()`
 always does) and `newterm("xterm-256color", stdout, slave)`. The test writes SGR mouse reports into the master and
 polls the slave until they are queued, then runs frames. It covers a class that stubs cannot show: ncurses' `wgetch()`
 loops into a blocking read when a queued report does not match the parse mask, so a capture switched off with
@@ -5111,7 +5137,10 @@ terminal (`ESC [?1006;1000h` / `l`) and that wheel notches step with the capture
 ncurses' SIGTSTP handler runs it, without the stop: `endwin()`, `raise(SIGCONT)` and the resume's `doupdate()` (or a
 frame, whose refresh resumes): the resume turns tracking on, the next frame must leave it as the capture is (off, or
 on), and idle frames after it must write nothing. A closed terminal's `endwin()` and a reopened one's first
-`doupdate()` must not turn tracking on. The admission reads `TERM` and
+`doupdate()` must not turn tracking on. The test's open and close doubles keep the real screen lifetime (`newterm()`
+and `set_term()` at the open, `endwin()` and `delscreen()` at the close, issue #1023), so the reopen case checks that
+the old screen was freed and steps a frame on the new one, which the UI configures again at its first frame (a
+reopened screen's first `getch()` blocked before). The admission reads `TERM` and
 `NCURSES_GPM_TERMS` through session overrides, so the host's environment does not matter. It exits 77 (skipped) with
 no pty, no `xterm-256color` terminfo, or an ncurses without button 5.
 
@@ -5176,6 +5205,14 @@ toggle) and then exports a new value calls `dsd_env_clear_layer(DSD_ENV_LAYER_SE
 itself with `dsd_env_set()`. To prove that a path writes nothing, compare `environ` before and after, as
 `RUNTIME_ENV_NO_PROCESS_WRITES` does: neither ASan nor TSan intercepts `setenv()`/`getenv()`, so a sanitizer run cannot
 see the race itself.
+
+A test that bootstraps or runs the decoder must not see the developer's settings: an exported `DSD_NEO_CONFIG` is
+loaded and then autosaved over, and `DSD_NEO_DMR_T3_CALC_CSV`, the API variables and the DSP overrides change what the
+run does. A C test calls `dsd_test_isolate_env(home)` first (`test_env.h`: every `DSD_NEO_*` variable removed, in any
+case on Windows, whose C library reads names that way, and `HOME`, `XDG_CONFIG_HOME` and `APPDATA` at a folder of the
+test's) and runs nothing when it fails; a CMake script or Python test that starts `dsd-neo` drops
+every `DSD_NEO_*` variable from the child's environment and points those three at its work folder
+(`tests/cli_terminal_start_failure_check.cmake`, `tests/cli_terminal_hidden_errors_check.py`).
 
 ### Temporary files and directories
 
