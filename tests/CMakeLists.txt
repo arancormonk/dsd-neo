@@ -11324,9 +11324,10 @@ if(DSD_ENABLE_TERMINAL_UI AND NOT WIN32)
 endif()
 
 # Issue #1023: a second SIGINT ends the process while a run's output open waits (a -c FIFO with no reader). Linux only:
-# that open waits for a reader there, while macOS refuses it at once, so no open is left to interrupt. The handler's
-# logic itself is ENGINE_SIGNAL_STOP's, on every platform.
-if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+# that open waits for a reader there, while macOS refuses it at once, so no open is left to interrupt. Not under
+# ThreadSanitizer: it runs a handler only once the interrupted call returns, and the open that waits never returns,
+# so neither SIGINT can act. The handler's logic itself is ENGINE_SIGNAL_STOP's, on every platform and build.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT DSD_ENABLE_TSAN)
     find_package(Python3 QUIET COMPONENTS Interpreter)
     if(Python3_Interpreter_FOUND)
         add_test(
