@@ -15299,7 +15299,6 @@ profile_boot(const char* ini, const char* const* args, int nargs, int env_ini, p
     g_boot_config_env_ini = 0;
     DSD_SNPRINTF(run->out, sizeof run->out, "%s", printed);
     run->autosave = state->config_autosave_enabled;
-    close_parse_outputs(opts);
     freeState(state);
     free(opts);
     free(state);
@@ -15522,7 +15521,6 @@ test_bootstrap_profile_load_failures_said(void) {
             DSD_FPRINTF(stderr, "--list-profiles of a name holding an escape: exit %d\n%s\n%s\n", exit_rc, out, err);
             rc = 1;
         }
-        close_parse_outputs(opts);
         freeState(state);
         free(opts);
         free(state);
@@ -15634,7 +15632,6 @@ test_bootstrap_one_shots_read_the_loaded_files(void) {
                         boot, exit_rc, left_on, out != NULL ? out : "", err);
             rc = 1;
         }
-        close_parse_outputs(opts);
         freeState(state);
         free(opts);
         free(state);
@@ -15719,7 +15716,6 @@ test_bootstrap_profile_lists_say_what_they_leave_out(void) {
             DSD_FPRINTF(stderr, "profile list case %zu: boot %d exit %d\n%s\n%s\n", i, boot, exit_rc, out, err);
             rc = 1;
         }
-        close_parse_outputs(opts);
         freeState(state);
         free(opts);
         free(state);
