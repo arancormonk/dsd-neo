@@ -533,11 +533,15 @@ free_both(dsd_state* state, dsd_opts* opts) {
     free(opts);
 }
 
+/* The history the LICH's symbols are committed into: static, since the state keeps a pointer to it. */
+static float g_lich_history[LICH_LEN];
+
 /* The LICH's eight symbols committed after the symbol clock stood at @p from, into a history that holds them. */
 static void
-commit_lich(dsd_state* state, uint64_t from, float* history) {
+commit_lich(dsd_state* state, uint64_t from) {
+    DSD_MEMSET(g_lich_history, 0, sizeof g_lich_history);
     state->symbol_clock = from + LICH_LEN;
-    state->symbol_history = history;
+    state->symbol_history = g_lich_history;
     state->symbol_history_count = LICH_LEN;
 }
 
@@ -554,9 +558,8 @@ test_settle_a_queued_move(void) {
     assert(dsd_symbol_anchor_test_nxdn_move(state, NULL) == 0);
     free_both(state, opts);
 
-    float history[LICH_LEN] = {0};
     state = queued_state(&opts);
-    commit_lich(state, 0, history);
+    commit_lich(state, 0);
     assert(dsd_symbol_settle_nxdn_sync_anchor(state, 1) == 0);
     assert(dsd_symbol_anchor_test_nxdn_move(state, NULL) == 0);
     /* Cancelled whatever the LICH said: the frame was not read on it, and nothing takes it after the LICH. */
@@ -603,9 +606,8 @@ test_settle_after_a_stream_change(void) {
         assert(dsd_symbol_anchor_test_nxdn_move(state, NULL) == 0);
         free_both(state, opts);
 
-        float history[LICH_LEN] = {0};
         state = taken_state(&opts);
-        commit_lich(state, state->symbol_clock, history);
+        commit_lich(state, state->symbol_clock);
         change_stream(state, how);
         assert(dsd_symbol_settle_nxdn_sync_anchor(state, 1) == 0);
         free_both(state, opts);
@@ -617,11 +619,10 @@ test_settle_after_a_stream_change(void) {
    them: the frame then sets the slicer from them. Each condition, broken alone, says no; and the ticket ends. */
 static void
 test_settle_reports_a_lich_read_on_the_moved_grid(void) {
-    float history[LICH_LEN] = {0};
     for (int broken = 0; broken <= 5; broken++) {
         dsd_opts* opts = NULL;
         dsd_state* state = taken_state(&opts);
-        commit_lich(state, state->symbol_clock, history);
+        commit_lich(state, state->symbol_clock);
         switch (broken) {
             case 1: state->symbol_clock--; break;
             case 2: state->symbol_clock++; break;
@@ -649,9 +650,8 @@ test_settle_without_a_ticket(void) {
     free_state(bare);
 
     dsd_opts* opts = NULL;
-    float history[LICH_LEN] = {0};
     dsd_state* state = taken_state(&opts);
-    commit_lich(state, state->symbol_clock, history);
+    commit_lich(state, state->symbol_clock);
     assert(dsd_symbol_settle_nxdn_sync_anchor(state, 1) == 1);
     assert(dsd_symbol_settle_nxdn_sync_anchor(state, 0) == 0);
     assert(!dsd_symbol_anchor_slip_from_raw(anchor_of(state)));

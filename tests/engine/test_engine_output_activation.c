@@ -315,7 +315,9 @@ start_hook_case(int how) {
         return;
     }
     const unsigned opened_before = dsd_engine_test_outputs_activations();
-    int opened = 0;
+    /* Static: the observer keeps the context in the engine's file scope until it is cleared below. */
+    static int opened;
+    opened = 0;
     g_wav_closes = 0;
     dsd_wav_test_set_io(NULL, count_wav_close);
     dsd_engine_test_set_outputs_observer(stop_once_open, &opened);
@@ -578,7 +580,8 @@ test_playback_opens_outputs_at_the_first_file_that_plays(void) {
         if (s.opts == NULL) {
             break;
         }
-        playback_probe probe;
+        /* Static: the observer keeps the context in the engine's file scope until it is cleared below. */
+        static playback_probe probe;
         DSD_MEMSET(&probe, 0, sizeof probe);
         const unsigned opened_before = dsd_engine_test_outputs_activations();
         dsd_engine_test_set_outputs_observer(playback_opened, &probe);
@@ -720,7 +723,8 @@ test_outputs_that_did_not_open_are_named_in_one_toast(void) {
         return;
     }
     check("fixtures", write_silent_wav("in.wav", 480U) == 0 && write_text("blocker", "a file, not a folder\n") == 0);
-    toast_seen seen;
+    /* Static: the outputs observer keeps it in the engine's file scope while each run lasts. */
+    static toast_seen seen;
     uint32_t seq = 0U;
 
     static const char* const two[] = {"-6", "blocker/raw.wav", "-c", "blocker/c.bin", NULL};
@@ -808,7 +812,9 @@ test_event_log_that_cannot_open_is_said_once_a_session(void) {
         if (s.opts == NULL) {
             break;
         }
-        int opened = 0;
+        /* Static: the observer keeps the context in the engine's file scope until it is cleared below. */
+        static int opened;
+        opened = 0;
         dsd_engine_test_set_outputs_observer(stop_once_open, &opened);
         check("event log: the run ends cleanly", dsd_engine_run_with_lifecycle(s.opts, s.state, NULL) == 0);
         dsd_engine_test_set_outputs_observer(NULL, NULL);
@@ -861,7 +867,9 @@ run_stopped_while_opening(const char* name, const char* stop_on, const char* con
         return -1;
     }
     const unsigned opened_before = dsd_engine_test_outputs_activations();
-    open_seen seen = {0, 0};
+    /* Static: the observer keeps the context in the engine's file scope until it is cleared below. */
+    static open_seen seen;
+    DSD_MEMSET(&seen, 0, sizeof seen);
     dsd_engine_test_set_outputs_observer(note_open, &seen);
     g_stops_by_line = 0;
     g_stop_on = stop_on;

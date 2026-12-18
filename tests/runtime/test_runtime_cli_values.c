@@ -2231,7 +2231,8 @@ static int
 test_bootstrap_judges_the_published_config_path(void) {
     char dir[DSD_TEST_PATH_MAX];
     char ini_a[DSD_TEST_PATH_MAX];
-    char ini_b[DSD_TEST_PATH_MAX];
+    /* Static: the after-read hook keeps it as its context in a global until it is disarmed. */
+    static char ini_b[DSD_TEST_PATH_MAX];
     if (!dsd_test_mkdtemp(dir, sizeof dir, "runtime_cli_values_moved")
         || dsd_test_path_join(ini_a, sizeof ini_a, dir, "A.ini")
         || dsd_test_path_join(ini_b, sizeof ini_b, dir, "B.ini")) {
