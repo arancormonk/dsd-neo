@@ -737,6 +737,17 @@ dsd_wav_journal_open(const char* path) {
 }
 
 void
+dsd_wav_journal_session_reset(void) {
+    wav_journal_lock();
+    if (!s_fp) {
+        wav_journal_pending_clear_locked();
+        s_path[0] = '\0';
+        atomic_store(&s_state, DSD_WAV_JOURNAL_OFF);
+    }
+    wav_journal_unlock();
+}
+
+void
 dsd_wav_journal_close(void) {
     dsd_wav_journal_unlink_pending();
     wav_journal_lock();

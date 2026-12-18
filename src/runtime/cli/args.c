@@ -1753,7 +1753,8 @@ static const char k_if_settings_need_if[] =
     "-i ifaudio\n";
 
 /* --if-* with neither --iq-replay-if nor an IF audio input the command line will run, refused before any short option
-   runs: one that opens an output (-6, -c, -w) would otherwise touch the file first. 0, or -1 with the reason logged. */
+   runs, so a one-shot among the short options (`--if-channel left -h`) is refused too rather than run, and a build
+   without radio support says why. 0, or -1 with the reason logged. */
 static int
 cli_refuse_if_settings_before_short_opts(const dsd_opts* opts, const cli_real_if_args* a, int argc, char** argv) {
     if (cli_real_if_settings_word(a) == NULL || a->iq_replay_if || cli_input_will_be_if_audio(opts, argc, argv)) {
@@ -4240,14 +4241,9 @@ cli_report_short_opt_error(int c, int argc, char** argv) {
             if (!cli_path_fits("-Q", optarg, sizeof dsp_filename, out_exit_rc)) {                                      \
                 return DSD_PARSE_ERROR;                                                                                \
             }                                                                                                          \
+            /* The folder is created when the run starts (engine_activate_outputs(); issue #1023). */                 \
             DSD_SNPRINTF(wav_file_directory, sizeof wav_file_directory, "%s", "./DSP");                                \
             wav_file_directory[1023] = '\0';                                                                           \
-            if (dsd_stat_path(wav_file_directory, &st) == -1) {                                                        \
-                LOG_INFO("NOTICE: -Q %s DSP file directory does not exist\n", wav_file_directory);                     \
-                LOG_INFO("NOTICE: Creating directory %s to save DSP Structured or M17 Binary Stream files\n",          \
-                         wav_file_directory);                                                                          \
-                dsd_mkdir(wav_file_directory, 0700);                                                                   \
-            }                                                                                                          \
             DSD_STRNCPY(dsp_filename, optarg, 1023);                                                                   \
             DSD_SNPRINTF(opts->dsp_out_file, sizeof opts->dsp_out_file, "%s/%s", wav_file_directory, dsp_filename);    \
             LOG_INFO("NOTICE: Saving DSP Structured or M17 Float Stream Output to %s\n", opts->dsp_out_file);          \
@@ -4416,13 +4412,9 @@ cli_report_short_opt_error(int c, int argc, char** argv) {
                 cli_set_exit_rc(out_exit_rc, 1);                                                                       \
                 return DSD_PARSE_ERROR;                                                                                \
             }                                                                                                          \
+            /* Only the last -d counts, and its folder is created when the run starts (issue #1023). */              \
             DSD_STRNCPY(opts->mbe_out_dir, optarg, 1023);                                                              \
             opts->mbe_out_dir[1023] = '\0';                                                                            \
-            if (dsd_stat_path(opts->mbe_out_dir, &st) == -1) {                                                         \
-                LOG_INFO("NOTICE: %s directory does not exist\n", opts->mbe_out_dir);                                  \
-                LOG_INFO("NOTICE: Creating directory %s to save mbe+ processed files\n", opts->mbe_out_dir);           \
-                dsd_mkdir(opts->mbe_out_dir, 0700);                                                                    \
-            }                                                                                                          \
             break;                                                                                                     \
         case '6':                                                                                                      \
             /* Output raw 48k/1 audio WAV file */                                                                      \
@@ -4430,9 +4422,7 @@ cli_report_short_opt_error(int c, int argc, char** argv) {
                 return DSD_PARSE_ERROR;                                                                                \
             }                                                                                                          \
             DSD_STRNCPY(opts->wav_out_file_raw, optarg, sizeof opts->wav_out_file_raw - 1);                            \
-            opts->wav_out_file_raw[sizeof opts->wav_out_file_raw - 1] = '\0';                                          \
-            openWavOutFileRaw(opts, state);                                                                            \
-            LOG_INFO("NOTICE: Raw audio WAV output: %s\n", opts->wav_out_file_raw);                                    \
+            opts->wav_out_file_raw[sizeof opts->wav_out_file_raw - 1] = '\0'; /* opened when the run starts */        \
             break;                                                                                                     \
         case 'c':                                                                                                      \
             /* Symbol capture (dibit) output file */                                                                   \
@@ -4442,8 +4432,8 @@ cli_report_short_opt_error(int c, int argc, char** argv) {
             DSD_STRNCPY(opts->symbol_out_file, optarg, sizeof opts->symbol_out_file - 1);                              \
             opts->symbol_out_file[sizeof opts->symbol_out_file - 1] = '\0';                                            \
             opts->symbol_out_file_is_auto = 0;                                                                         \
-            openSymbolOutFile(opts, state);                                                                            \
-            LOG_INFO("NOTICE: Saving symbol capture to %s\n", opts->symbol_out_file);                                  \
+            /* A request for this session's run, which opens it when it starts (issue #1023). */                     \
+            opts->symbol_out_open_at_start = 1;                                                                        \
             break;                                                                                                     \
         case 'g':                                                                                                      \
             if (!cli_apply_digital_gain(optarg, opts, out_exit_rc)) {                                                  \
@@ -4470,14 +4460,12 @@ cli_report_short_opt_error(int c, int argc, char** argv) {
             if (!cli_path_fits("-w", optarg, sizeof opts->wav_out_file, out_exit_rc)) {                                \
                 return DSD_PARSE_ERROR;                                                                                \
             }                                                                                                          \
-            /* Overrides config-derived per-call WAV settings (files not opened yet). */                               \
+            /* Overrides config-derived per-call WAV settings; the file opens when the run starts (issue #1023). */   \
             DSD_STRNCPY(opts->wav_out_file, optarg, 1023);                                                             \
             opts->wav_out_file[1023] = '\0';                                                                           \
             opts->dmr_stereo_wav = 0;                                                                                  \
             opts->static_wav_file = 1;                                                                                 \
             cli_wav_mode = CLI_WAV_MODE_STATIC;                                                              \
-            openWavOutFileLR(opts, state);                                                                             \
-            LOG_INFO("NOTICE: Static WAV output: %s\n", opts->wav_out_file);                                           \
             break;                                                                                                     \
         case 'C': {                                                                                                    \
             /* Import channel map CSV (channum,freq) */                                                                \
@@ -5122,7 +5110,6 @@ dsd_parse_short_opts(int argc, char** argv, dsd_opts* opts, dsd_state* state, in
                      int* out_chan_csv_cli_seen, unsigned int* out_force_choices) {
 
     int c;
-    dsd_stat_t st = {0};
     char wav_file_directory[1024] = {0};
     char dsp_filename[1024] = {0};
 

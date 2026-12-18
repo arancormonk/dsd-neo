@@ -109,6 +109,25 @@ void playMbeFiles(dsd_opts* opts, dsd_state* state, int argc, char** argv);
  */
 int dsd_mbe_play_files(dsd_opts* opts, dsd_state* state, int argc, char** argv);
 
+/** A playlist's readiness answer (dsd_mbe_play_files_when_ready()). */
+typedef enum {
+    DSD_MBE_PLAY_PROCEED = 0, /**< the run is ready: the file commits and plays */
+    DSD_MBE_PLAY_STOPPED = 1, /**< the run stops: the file ends stopped, before it commits */
+} dsd_mbe_play_readiness;
+
+/** Asked by the playlist at the first file that plays, before it commits; @p context is the caller's. */
+typedef dsd_mbe_play_readiness (*dsd_mbe_play_ready_fn)(dsd_opts* opts, dsd_state* state, void* context);
+
+/**
+ * dsd_mbe_play_files(), with @p ready (NULL: none) asked once, by the first file a reader accepts, at its commit
+ * boundary: after the file is read and checked, before it becomes the run's, is announced or ends the earlier file's
+ * call. DSD_MBE_PLAY_STOPPED ends that file stopped (no failure) with nothing of it committed, and the list ends;
+ * after DSD_MBE_PLAY_PROCEED it is not asked again. A file refused, unreadable or stopped before its commit boundary
+ * does not ask it. The engine opens a playback run's outputs here (issue #1023).
+ */
+int dsd_mbe_play_files_when_ready(dsd_opts* opts, dsd_state* state, int argc, char** argv, dsd_mbe_play_ready_fn ready,
+                                  void* context);
+
 /**
  * mbelib-neo's float PCM is int16 / 7: mbe_floattoshort() multiplies by 7. The synthesized-voice buffers hold
  * int16-scale samples, which the output gain, auto-gain and WAV stages expect, so each frame mbelib-neo

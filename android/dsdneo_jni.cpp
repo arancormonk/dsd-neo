@@ -683,8 +683,8 @@ Java_io_github_arancormonk_dsdneo_DsdNative_nativeConfigure(JNIEnv* env, jclass 
     if (!g_session.exists() || g_running.load()) {
         return kStatusBadState;
     }
-    /* The app's teardown has begun (issue #979): no new session is configured. Refused before the bootstrap, whose
-     * side effects (output files opened, an existing capture truncated) a run nativeRun would refuse must not have. */
+    /* The app's teardown has begun (issue #979): no new session is configured. Refused before the bootstrap, which a
+     * run nativeRun would refuse need not get as far as (it opens no output: only a run's start does, issue #1023). */
     if (g_teardown.load()) {
         return kStatusBadState;
     }
@@ -715,9 +715,8 @@ Java_io_github_arancormonk_dsdneo_DsdNative_nativeConfigure(JNIEnv* env, jclass 
     /* This attempt ends any configuration an earlier one left: no run takes that from here. */
     g_configured = false;
     /* #786 B1: a start can reach the service instance, and so the objects, an earlier attempt configured or ran on, and
-     * the bootstrap only adds to what it finds. Every configure after the first therefore closes the output files a
-     * configured session that never ran still holds (-c, -w, -6; #782), which this one would open its own over, and
-     * resets both objects in place to what nativeInit made, so a replay after a live run gets a fresh decode clock. A
+     * the bootstrap only adds to what it finds. Every configure after the first therefore gives up a configured session
+     * that never ran (its output requests, #782; it opened no output, issue #1023), and resets both objects in place to what nativeInit made, so a replay after a live run gets a fresh decode clock. A
      * reset that cannot allocate fails the start; the next configure retries it. */
     if (!g_session.prepare_for_configure()) {
         /* The record begun above ends with the failure, as a bootstrap failure's does. */
@@ -744,7 +743,7 @@ Java_io_github_arancormonk_dsdneo_DsdNative_nativeConfigure(JNIEnv* env, jclass 
     }
 
     g_configured = false;
-    /* What the bootstrap opened before it failed or exited, as a parse error after -c leaves (#782). */
+    /* A configure that failed or exited gives its session up (#782); the bootstrap opened no output (issue #1023). */
     g_session.release_outputs();
     if (rc != DSD_BOOTSTRAP_EXIT || exit_rc != 0) {
         dsd_input_failure_report(DSD_INPUT_FAILURE_CONFIGURATION, exit_rc);
@@ -759,7 +758,7 @@ Java_io_github_arancormonk_dsdneo_DsdNative_nativeConfigure(JNIEnv* env, jclass 
  * @brief Give up a configured session that will never run (#782): DecoderService cancelled its start attempt.
  *
  * Clears the configuration and the run record's receiver, so neither nativeRun nor a USB detach takes the session for
- * one that owns its receiver, and closes the output files its bootstrap opened; the record ends cancelled. g_running
+ * one that owns its receiver, and drops its output requests (it opened no output); the record ends cancelled. g_running
  * stays false: a run already under way is refused.
  */
 JNIEXPORT jint JNICALL
@@ -772,8 +771,8 @@ Java_io_github_arancormonk_dsdneo_DsdNative_nativeDiscardConfigured(JNIEnv* env,
         return kStatusBadState;
     }
     g_configured = false;
-    /* No nativeRun, so no dsd_engine_cleanup(): close the output files the bootstrap opened here (#782). The next
-     * configure resets the objects (#786 B1). */
+    /* No nativeRun, so no dsd_engine_cleanup(): the session is given up here (#782); it opened no output, as only a
+     * run's start does (issue #1023). The next configure resets the objects (#786 B1). */
     g_session.release_outputs();
     std::lock_guard<std::mutex> status_guard(g_lifecycle_lock);
     g_run_status.discard_configured();
@@ -901,7 +900,7 @@ Java_io_github_arancormonk_dsdneo_DsdNative_nativeDestroy(JNIEnv* env, jclass cl
     }
     g_initialized.store(false);
     const bool configured = g_configured;
-    /* Closes the output files a session configured and never run still holds (#782), then frees both objects. */
+    /* Gives up a session configured and never run (#782), then frees both objects. */
     g_session.destroy();
     g_configured = false;
     /* A session configured and never run ends here: its record no longer says a session owns a local receiver (issue

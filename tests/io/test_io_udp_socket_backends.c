@@ -633,6 +633,8 @@ test_udp_bind_paths(void) {
     assert(g_recv_timeout_count == 1);
     assert(g_close_count == 1);
     assert(g_closed[0] == 11);
+    assert(g_log_error_count == 1
+           && strstr(g_last_error, "ERROR setting the UDP receive timeout (socket error ") == g_last_error);
 
     reset_stubs();
     assert(UDPBind(NULL, 17005) == 11);

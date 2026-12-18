@@ -688,7 +688,7 @@ def teardown_receiver_contract(jni):
             "under g_lifecycle_lock)"
         )
     # nativeConfigure refuses a new session once the flag is set, under g_lock, before the record begins and before
-    # the bootstrap's side effects (output files opened, a capture truncated). Its early errors end the record begun
+    # the bootstrap. Its early errors end the record begun
     # for them as failed, as a bootstrap failure does.
     configure = squashed(c_function(jni, r"DsdNative_nativeConfigure\("))
     if not in_order(
@@ -919,8 +919,8 @@ def native_lifecycle_contract():
     init = re.search(r"DsdNative_nativeInit\(.*?\n\}", jni, re.S)
     if not init or "dsd_android::install_receiver_policy();" not in init.group(0):
         return "android/dsdneo_jni.cpp: nativeInit must call dsd_android::install_receiver_policy()"
-    # #782 gate r2 H3: only a run's dsd_engine_cleanup() closes the files the bootstrap opens (-c, -w, -6; -P opens its
-    # per-call WAVs only at the run's start), so every way a configured session ends without nativeRun() closes them:
+    # #782 gate r2 H3: every way a configured session ends without nativeRun() gives it up (its output requests; the
+    # bootstrap opens no output, a run's start does, issue #1023):
     # a discard, a failed or exiting configure, the next configure over one never run
     # (SessionObjects::prepare_for_configure() releases before its reset), and nativeDestroy()
     # (SessionObjects::destroy() releases before it frees the objects).

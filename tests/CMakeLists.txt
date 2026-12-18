@@ -10506,6 +10506,60 @@ else()
 endif()
 add_test(NAME CORE_FRAME_LOG COMMAND dsd-neo_test_core_frame_log)
 
+# The text logs' staging queue (issue #1023)
+add_executable(dsd-neo_test_core_staged_text core/test_core_staged_text.c)
+target_include_directories(
+    dsd-neo_test_core_staged_text
+    PRIVATE ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/src/core/file
+)
+if(NOT APPLE AND (CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang"))
+    target_link_libraries(
+        dsd-neo_test_core_staged_text
+        PRIVATE
+            "-Wl,--start-group"
+            ${_DSD_RUNTIME_CLI_PARSE_LIBS}
+            "-Wl,--end-group"
+            ${LIBS}
+            dsd-neo_test_support
+    )
+else()
+    target_link_libraries(
+        dsd-neo_test_core_staged_text
+        PRIVATE ${_DSD_RUNTIME_CLI_PARSE_LIBS} ${LIBS} dsd-neo_test_support
+    )
+endif()
+add_test(NAME CORE_STAGED_TEXT COMMAND dsd-neo_test_core_staged_text)
+
+# An event log that cannot open is said once per destination per session (issue #1023)
+add_executable(
+    dsd-neo_test_core_event_log_open_failure
+    core/test_core_event_log_open_failure.c
+)
+target_include_directories(
+    dsd-neo_test_core_event_log_open_failure
+    PRIVATE ${PROJECT_SOURCE_DIR}/include
+)
+if(NOT APPLE AND (CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang"))
+    target_link_libraries(
+        dsd-neo_test_core_event_log_open_failure
+        PRIVATE
+            "-Wl,--start-group"
+            ${_DSD_RUNTIME_CLI_PARSE_LIBS}
+            "-Wl,--end-group"
+            ${LIBS}
+            dsd-neo_test_support
+    )
+else()
+    target_link_libraries(
+        dsd-neo_test_core_event_log_open_failure
+        PRIVATE ${_DSD_RUNTIME_CLI_PARSE_LIBS} ${LIBS} dsd-neo_test_support
+    )
+endif()
+add_test(
+    NAME CORE_EVENT_LOG_OPEN_FAILURE
+    COMMAND dsd-neo_test_core_event_log_open_failure
+)
+
 add_executable(dsd-neo_test_core_mbe_file_io core/test_core_mbe_file_io.c)
 target_include_directories(
     dsd-neo_test_core_mbe_file_io
@@ -11171,8 +11225,8 @@ if(DSD_HAS_RADIO AND NOT APPLE AND (CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang"))
     )
 endif()
 
-# A configured session that never runs (the Android host's discard, a failed configure) closes the output files the
-# bootstrap opened (#782 gate r2 H3).
+# A configured session that never runs (the Android host's discard, a failed configure) opens no output, and its release
+# closes any stream the options hold (#782 gate r2 H3, issue #1023).
 add_executable(
     dsd-neo_test_engine_release_outputs
     engine/test_engine_release_outputs.c
@@ -11213,6 +11267,24 @@ foreach(_mode PARSE_ERROR AIRSPY_LIST RTL_LIST)
     )
 endforeach()
 
+# Issue #1023: a start that ends before its run starts decoding leaves every output it names as it was; a run that
+# starts opens and creates them, each failure said once.
+set(_cli_outputs_untouched_modes STATIC PER_CALL RUN)
+if(DSD_ENABLE_TERMINAL_UI AND NOT WIN32)
+    list(APPEND _cli_outputs_untouched_modes TERM)
+endif()
+foreach(_mode ${_cli_outputs_untouched_modes})
+    add_test(
+        NAME CLI_OUTPUTS_UNTOUCHED_${_mode}
+        COMMAND
+            ${CMAKE_COMMAND} "-DDSD_BIN=$<TARGET_FILE:dsd-neo>"
+            "-DMODE=${_mode}"
+            "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/cli_outputs_untouched/${_mode}"
+            "-DEXAMPLES_DIR=${PROJECT_SOURCE_DIR}/examples" -P
+            "${CMAKE_CURRENT_SOURCE_DIR}/cli_outputs_untouched_check.cmake"
+    )
+endforeach()
+
 # Issue #1023 (B11): a terminal that cannot open fails the frontend's start hook instead of ending the process from the
 # UI thread. PDCurses (Windows) still ends the process on a console it cannot set up.
 if(DSD_ENABLE_TERMINAL_UI AND NOT WIN32)
@@ -11249,10 +11321,27 @@ if(DSD_ENABLE_TERMINAL_UI AND NOT WIN32)
     endif()
 endif()
 
+# Issue #1023: a second SIGINT ends the process while a run's output open waits (a -c FIFO with no reader). Linux only:
+# that open waits for a reader there, while macOS refuses it at once, so no open is left to interrupt. The handler's
+# logic itself is ENGINE_SIGNAL_STOP's, on every platform.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    find_package(Python3 QUIET COMPONENTS Interpreter)
+    if(Python3_Interpreter_FOUND)
+        add_test(
+            NAME CLI_SECOND_INTERRUPT
+            COMMAND
+                ${Python3_EXECUTABLE}
+                ${CMAKE_CURRENT_SOURCE_DIR}/cli_second_interrupt_check.py
+                $<TARGET_FILE:dsd-neo>
+        )
+        set_tests_properties(CLI_SECOND_INTERRUPT PROPERTIES TIMEOUT 90)
+    endif()
+endif()
+
 add_executable(dsd-neo_test_engine_run_setup engine/test_engine_run_setup.c)
 target_include_directories(
     dsd-neo_test_engine_run_setup
-    PRIVATE ${PROJECT_SOURCE_DIR}/include
+    PRIVATE ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/src/engine
 )
 if(NOT APPLE AND (CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang"))
     target_compile_definitions(
@@ -11422,7 +11511,7 @@ if(DSD_HAS_RADIO)
     )
     target_include_directories(
         dsd-neo_test_engine_replay_decode_clock
-        PRIVATE ${PROJECT_SOURCE_DIR}/include
+        PRIVATE ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/src/engine
     )
     target_compile_definitions(
         dsd-neo_test_engine_replay_decode_clock
@@ -11896,6 +11985,78 @@ target_link_libraries(
 add_test(
     NAME ENGINE_BANDPLAN_EXPORT_GATE
     COMMAND dsd-neo_test_engine_bandplan_export_gate
+)
+
+# Issue #1023: the engine's interrupt-signal handler; a second SIGINT/SIGTERM/SIGHUP while a stop is pending ends the
+# process, only while a run owns the handlers (called through the engine's test seam, no signal sent). The socket
+# layer's start is wrapped (GNU-style linkers) to send a signal before the run's reset of the exit flag.
+add_executable(dsd-neo_test_engine_signal_stop engine/test_engine_signal_stop.c)
+target_include_directories(
+    dsd-neo_test_engine_signal_stop
+    PRIVATE ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/src/engine
+)
+if(NOT APPLE AND (CMAKE_C_COMPILER_ID MATCHES "GNU|Clang"))
+    target_compile_definitions(
+        dsd-neo_test_engine_signal_stop
+        PRIVATE DSD_NEO_TEST_SOCKET_INIT_WRAP=1
+    )
+    target_link_libraries(
+        dsd-neo_test_engine_signal_stop
+        PRIVATE
+            "-Wl,--start-group"
+            dsd-neo_engine
+            dsd-neo_app_control
+            "-Wl,--end-group"
+            "-Wl,--wrap=dsd_socket_init"
+            ${LIBS}
+            dsd-neo_test_support
+    )
+else()
+    target_link_libraries(
+        dsd-neo_test_engine_signal_stop
+        PRIVATE dsd-neo_engine dsd-neo_app_control ${LIBS} dsd-neo_test_support
+    )
+endif()
+add_test(NAME ENGINE_SIGNAL_STOP COMMAND dsd-neo_test_engine_signal_stop)
+
+# Issue #1023: a session's outputs open only when its run starts, after a start hook that neither failed nor asked the
+# run to stop; what a stopped or failed start leaves untouched, and what is not carried into the next session.
+add_executable(
+    dsd-neo_test_engine_output_activation
+    engine/test_engine_output_activation.c
+)
+target_include_directories(
+    dsd-neo_test_engine_output_activation
+    PRIVATE
+        ${PROJECT_SOURCE_DIR}/include
+        ${PROJECT_SOURCE_DIR}/src/engine
+        ${PROJECT_SOURCE_DIR}/src/core/file
+)
+if(NOT APPLE AND (CMAKE_C_COMPILER_ID MATCHES "GNU|Clang"))
+    target_compile_definitions(
+        dsd-neo_test_engine_output_activation
+        PRIVATE DSD_NEO_TEST_SOCKET_INIT_WRAP=1
+    )
+    target_link_libraries(
+        dsd-neo_test_engine_output_activation
+        PRIVATE
+            "-Wl,--start-group"
+            dsd-neo_engine
+            dsd-neo_app_control
+            "-Wl,--end-group"
+            "-Wl,--wrap=dsd_socket_init"
+            ${LIBS}
+            dsd-neo_test_support
+    )
+else()
+    target_link_libraries(
+        dsd-neo_test_engine_output_activation
+        PRIVATE dsd-neo_engine dsd-neo_app_control ${LIBS} dsd-neo_test_support
+    )
+endif()
+add_test(
+    NAME ENGINE_OUTPUT_ACTIVATION
+    COMMAND dsd-neo_test_engine_output_activation
 )
 
 # A symbol capture input whose DSDNSYM2 header the reader cannot use refuses the run's start, before the start hook
@@ -12871,6 +13032,33 @@ if(NOT APPLE AND NOT WIN32 AND (CMAKE_C_COMPILER_ID MATCHES "GNU|Clang"))
     )
 endif()
 add_test(NAME APP_CONTROL_RECORDING COMMAND dsd-neo_test_app_control_recording)
+
+# Issue #1023: a symbol capture that cannot be written, through the real command queue (built in with its test hooks,
+# for the result of the last command), the core opener and the rotation, on the test decode clock.
+add_executable(
+    dsd-neo_test_app_control_symbol_capture
+    ui/test_app_control_symbol_capture.c
+    ${PROJECT_SOURCE_DIR}/src/app_control/app_command_queue.c
+)
+target_include_directories(
+    dsd-neo_test_app_control_symbol_capture
+    PRIVATE
+        ${PROJECT_SOURCE_DIR}/include
+        ${PROJECT_SOURCE_DIR}/src/app_control
+        ${PROJECT_SOURCE_DIR}/src/core/file
+)
+target_compile_definitions(
+    dsd-neo_test_app_control_symbol_capture
+    PRIVATE DSD_NEO_TEST_HOOKS
+)
+target_link_libraries(
+    dsd-neo_test_app_control_symbol_capture
+    PRIVATE dsd-neo_app_control dsd-neo_engine ${LIBS} dsd-neo_test_support
+)
+add_test(
+    NAME APP_CONTROL_SYMBOL_CAPTURE
+    COMMAND dsd-neo_test_app_control_symbol_capture
+)
 
 # Issue #708: the recording journal through the real queue, event layer, writers and trunk scan coordinator (compiled
 # here with its test clock, as the scan gate tests do).

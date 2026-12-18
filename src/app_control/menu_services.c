@@ -441,8 +441,8 @@ svc_open_symbol_out(dsd_opts* opts, dsd_state* state, const char* filename) {
         return -1;
     }
     DSD_SNPRINTF(opts->symbol_out_file, sizeof opts->symbol_out_file, "%s", filename);
-    openSymbolOutFile(opts, state);
-    return (opts->symbol_out_f != NULL) ? 0 : -1;
+    /* A manual capture: it leaves automatic mode, so the hourly rotation never replaces it (issue #1023). */
+    return openSymbolOutFile(opts, state) == 0 ? 0 : -1;
 }
 
 #ifdef USE_RADIO

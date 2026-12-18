@@ -11,6 +11,15 @@ For CLI flags and inputs/outputs, see `docs/cli.md`.
 - Quit: `q` (takes effect at once, also while the decoder waits on a receiver that stopped delivering samples or an
   rtl_tcp server it is reconnecting to)
 - Open the menu overlay: `Enter`
+- A terminal the UI cannot open (a `TERM` with no terminfo entry, or none set) fails the start with exit status 1 and a
+  line saying why, before the session's outputs open (`-w`, `-6`, `-c`, the folders, the journal, the logs); set `TERM`
+  to your terminal's type, or run with `--frontend none`. A radio stream's `--iq-capture` and `DSD_NEO_RTL_PERF_CSV`
+  files open as the stream starts, before the UI does, so they can already have been written (issue #1059; see
+  Recording & Files in `docs/cli.md`).
+- While the UI runs it hides the console (stderr), unless stderr is redirected. The errors logged meanwhile are printed
+  once more when the UI closes, under `NOTICE: Messages written while the terminal UI hid the console:`.
+- Outputs that did not open when decoding started (`-w`, `-6`, `-c`, per-call recording, the journal, a folder) are
+  named in one message: `Failed: Output open -> raw.wav; decoding goes on without it (see log)`.
 
 Tip: Many screens print a short hotkey hint line in the footer while you’re running.
 
@@ -712,7 +721,9 @@ RTL-SDR row then reopens what an earlier switch to a PCM input remembered, or el
 row starts `| Soapy;` and ends with its arguments (`Args: driver=...;`), so at 80 columns `FRQ:` still fits ahead of
 the cut. Auto PPM and `External RTL Tuning on UDP` are rows of their own. Rows whose text changes only with
 configuration or with a scan target wrap as before, so a key or a file path is never hidden: the trunking and EDACS
-toggles, TG HOLD, key rows, file outputs, External RTL Tuning, M17 UDP and Reverse Mute.
+toggles, TG HOLD, key rows, file outputs, External RTL Tuning, M17 UDP and Reverse Mute. The decoded WAV row shows
+only while that file is open, and the MBE folder row only once the folder is there, not when either was only asked
+for.
 
 ## DSP Status
 
@@ -1038,6 +1049,12 @@ expires independently of **Save user TG lockouts**. See [Skip lifetimes](cli.md#
 | `s` | Stop a file or symbol playback and switch to the configured Pulse input; with no playback running it does nothing, and if Pulse does not open the playback runs on |
 | `[` / `]` | Event history previous/next |
 | `\\` | Toggle event history slot (or toggle M17 TX in encoder mode) |
+
+`R` names its capture from the date and time and starts a new file every hour; it never writes over a file. A save
+that cannot open its file (a name an earlier capture holds, a full disk) leaves capture off with `Failed: Symbol capture
+save -> <name> (see log)`, and an hourly file that cannot open stops the capture with `Failed: Symbol capture rotation
+-> <name>; capture stopped (see log)`; `Space` then replays the capture that was closed. A capture opened by name from
+the menu (Record symbols...) is never replaced by the hourly rotation.
 
 ### Scan lists
 

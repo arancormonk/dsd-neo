@@ -3015,6 +3015,32 @@ A diagnostic never starts on the end of a half-printed stderr line, and every ot
   or stream, or a count that does not match, makes it exit 1, and its counts are parsed strictly. It builds on trees
   with and without the line state, so one run of each compares them.
 
+### Session outputs (issue #1023)
+
+A run opens and creates its outputs only once it has passed every start step (`docs/code_map.md`, Engine, "Session
+outputs"). The checks:
+
+- `CLI_OUTPUTS_UNTOUCHED_{STATIC,PER_CALL,RUN,TERM}` (`tests/cli_outputs_untouched_check.cmake`) run the CLI in a fresh
+  folder per case, with no config (`HOME` and the config folders pointing at the case), stdin from an empty file and
+  every option before any operand, and compare each fixture's bytes before and after, with no new file or folder
+  allowed. `STATIC` puts `-c`, `-6`, `-w`, `-d`, `-Q`, the three text logs and `--p25-bandplan-export` ahead of each way
+  a start can end before decoding (a refused option, the one-shots, a refused config, `--rtl-list`, a missing input, a
+  symbol capture with a header the reader cannot use, four `-r` files that do not play); `PER_CALL` does the same with
+  `-P -7` and a journal, since `-w` and `-P` exclude each other. `RUN` holds the positive controls (a live run on a
+  short WAV and a playback run make everything), folder nesting both ways and in mixed spellings, each open failure
+  said once with no success notice, a repeated `-d`, and the band plan export of a processed run. `TERM` (POSIX
+  terminal builds) starts on a `TERM` with no terminfo entry. Each case checks its own exit status and message.
+- `ENGINE_OUTPUT_ACTIVATION` drives `dsd_engine_run_with_lifecycle()` with start hooks that create and sync a call and
+  post a system notice, then stop or fail: the logs keep their bytes, no folder or slot file appears and the activation
+  count (`dsd_engine_test_outputs_activations()`) does not move; the same hook going on is the control. It also covers
+  stale per-call retry bits, a journal failure in one run and the next session's first publish, a `-c` request that a
+  run never reached, a socket-layer failure, and playback opening the outputs at the first file that plays.
+  `ENGINE_RUN_SETUP` and `ENGINE_REPLAY_DECODE_CLOCK` look at the outputs from the activation observer
+  (`dsd_engine_test_set_outputs_observer()`), after the start hook.
+- `CORE_STAGED_TEXT` (the queue: order across logs and on a shared file, overflow and its markers),
+  `ENGINE_BANDPLAN_EXPORT_GATE`, `ENGINE_SYMBOL_CAPTURE_HEADER`, `ENGINE_M17_PREPARE`, `APP_CONTROL_SYMBOL_CAPTURE`,
+  `CLI_TERMINAL_START_FAILURE` and `UI_ASYNC_LIFECYCLE` (the terminal start handshake) hold the rest.
+
 ### Digital voice chain checks (issue #653)
 
 Every decoded voice frame runs once through its slot's voice chain (high-pass, then gain) before anything consumes it,

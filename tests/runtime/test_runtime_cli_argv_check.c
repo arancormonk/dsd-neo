@@ -881,9 +881,9 @@ fill_args(const char* const* refused, const char* ini, const char* dir, const ch
     args[n] = NULL;
 }
 
-/* A refused argv loads no config (a valid one carrying a marker), prints no load notice, makes no folder (-d makes
-   one as it is parsed), prints no help and runs no one-shot, and says why on stderr; the same argv without its fault
-   does each of those (the positive controls). */
+/* A refused argv loads no config (a valid one carrying a marker), prints no load notice, makes no folder (no parse
+   does: -d is the run's, issue #1023), prints no help and runs no one-shot, and says why on stderr; the same argv
+   without its fault does each of those but the folder (the positive controls). */
 static int
 test_refusal_comes_before_any_side_effect(void) {
     char ini[DSD_TEST_PATH_MAX];
@@ -941,13 +941,21 @@ test_refusal_comes_before_any_side_effect(void) {
         DSD_FPRINTF(stderr, "control: -h printed no help (boot %d exit %d)\n", run->boot, run->exit_rc);
         rc = 1;
     }
+    /* -d is taken as the run's folder; the run creates it when it starts (issue #1023), so an accepted start makes
+       none either, and the refusals below are checked against no folder by that. */
     static const char* const makes[] = {"-d", "{dir}", "--frontend", "none", NULL};
     fill_args(makes, ini, made, args);
     dsd_stat_t st;
-    if (bootstrap_args(args, run, &system_id) != 0 || run->boot != DSD_BOOTSTRAP_CONTINUE
-        || dsd_stat_path(made, &st) != 0) {
-        DSD_FPRINTF(stderr, "control: -d made no folder (boot %d)\n", run->boot);
+    boot_session made_session;
+    if (boot_session_open(&made_session) != 0) {
         rc = 1;
+    } else {
+        if (bootstrap_args_in(&made_session, args, run) != 0 || run->boot != DSD_BOOTSTRAP_CONTINUE
+            || strcmp(made_session.opts->mbe_out_dir, made) != 0 || dsd_stat_path(made, &st) == 0) {
+            DSD_FPRINTF(stderr, "control: -d was not taken, or made its folder at the parse (boot %d)\n", run->boot);
+            rc = 1;
+        }
+        boot_session_close(&made_session);
     }
     (void)dsd_test_rmdir(made);
 
@@ -1443,7 +1451,8 @@ test_refusal_runs_no_one_shot(void) {
         rc = 1;
     }
 
-    /* -w opens its WAV as it is parsed: a refused value after it leaves an existing file as it was and makes none. */
+    /* -w only names its WAV, which the run opens when it starts (issue #1023): a parse leaves an existing file as it was
+       and makes none, whether it is accepted or refused. */
     char wav[DSD_TEST_PATH_MAX];
     const int wav_fd = dsd_test_mkstemp(wav, sizeof wav, "runtime_cli_argv_check_wav");
     if (wav_fd < 0) {
@@ -1454,13 +1463,29 @@ test_refusal_runs_no_one_shot(void) {
     dsd_close(wav_fd);
     char absent[DSD_TEST_PATH_MAX + 8];
     DSD_SNPRINTF(absent, sizeof absent, "%s.new", wav);
-    /* The control: parsed with a good -o, -w tries the file (not a WAV, so the open fails and says so) and notes it. */
-    const char* const w_good[] = {"-w", wav, "-o", "null", NULL};
-    const int good_rc = parse_capturing(w_good, &exit_rc, out, sizeof out, err, sizeof err);
-    if (good_rc != DSD_PARSE_CONTINUE || strstr(err, "could not open") == NULL
-        || strstr(err, "Static WAV output") == NULL) {
-        DSD_FPRINTF(stderr, "control: -w FILE -o null made no open attempt (rc %d)\n%s\n", good_rc, err);
-        rc = 1;
+    /* Parsed with a good -o, -w keeps the path for the run and opens nothing: no handle, no open attempt (the file is
+       not a WAV, so one would fail and say so), no notice, the file as it was. The open's failure is the run's
+       (CLI_OUTPUTS_UNTOUCHED). */
+    {
+        dsd_opts* w_opts = (dsd_opts*)calloc(1, sizeof(dsd_opts));
+        dsd_state* w_state = (dsd_state*)calloc(1, sizeof(dsd_state));
+        if (!w_opts || !w_state) {
+            free(w_opts);
+            free(w_state);
+            return 1;
+        }
+        const char* const w_good[] = {"-w", wav, "-o", "null", NULL};
+        const int good_rc = parse_capturing_in(w_good, w_opts, w_state, &exit_rc, out, sizeof out, err, sizeof err);
+        if (good_rc != DSD_PARSE_CONTINUE || strcmp(w_opts->wav_out_file, wav) != 0 || w_opts->static_wav_file != 1
+            || w_opts->wav_out_f != NULL || !file_holds(wav, k_kept) || strstr(err, "could not open") != NULL
+            || strstr(err, "Static WAV output") != NULL) {
+            DSD_FPRINTF(stderr, "-w FILE -o null: rc %d, path kept %d, opened %d\n%s\n", good_rc,
+                        strcmp(w_opts->wav_out_file, wav) == 0, w_opts->wav_out_f != NULL, err);
+            rc = 1;
+        }
+        freeState(w_state);
+        free(w_opts);
+        free(w_state);
     }
     const char* const wavs[2] = {wav, absent};
     for (int k = 0; k < 2; k++) {
