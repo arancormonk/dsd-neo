@@ -513,7 +513,7 @@ test_list_profiles(void) {
 
     const char* names[16];
     char names_buf[256];
-    int count = dsd_user_config_list_profiles(path, names, names_buf, sizeof(names_buf), 16);
+    int count = dsd_user_config_list_profiles(path, names, names_buf, sizeof(names_buf), 16, nullptr);
 
     int result = 0;
     if (count != 3) {
@@ -556,7 +556,7 @@ test_list_profiles_empty(void) {
 
     const char* names[16];
     char names_buf[256];
-    int count = dsd_user_config_list_profiles(path, names, names_buf, sizeof(names_buf), 16);
+    int count = dsd_user_config_list_profiles(path, names, names_buf, sizeof(names_buf), 16, nullptr);
 
     int result = 0;
     if (count != 0) {

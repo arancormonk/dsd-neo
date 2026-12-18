@@ -3190,6 +3190,59 @@ test_diagnostics_print_shows_no_control_bytes(void) {
     return 0;
 }
 
+/* Issue #1043: validation composes at most 64 profiles (each composition reopens the file) and fails, never OK, when the
+   file has more; a profile spelled twice by case is composed once, so its warning is reported once. */
+static int
+test_validation_profile_bound_and_folds(void) {
+    int rc = 0;
+    std::string many;
+    for (int i = 1; i <= 66; i++) {
+        char header[32];
+        DSD_SNPRINTF(header, sizeof header, "[profile.p%02d]\n", i);
+        many += header;
+    }
+    many += "[profile.p67]\nmode.dmr_lrrp_ports = \"99999999\"\n";
+    char path[DSD_TEST_PATH_MAX];
+    if (write_temp_config(many.c_str(), path, sizeof path) != 0) {
+        return 1;
+    }
+    dsdcfg_diagnostics_t diags;
+    DSD_MEMSET(&diags, 0, sizeof diags);
+    (void)dsd_user_config_validate(path, &diags);
+    (void)remove(path);
+    int bound = 0;
+    for (int i = 0; i < diags.count; i++) {
+        bound |=
+            diags.items[i].level == DSDCFG_DIAG_ERROR
+            && strcmp(diags.items[i].message, "3 profile sections not checked: validation checks at most 64 profiles")
+                   == 0;
+    }
+    if (!bound || diags.error_count < 1) {
+        DSD_FPRINTF(stderr, "FAIL: 67 profiles validated without saying 3 were not checked (%d errors)\n",
+                    diags.error_count);
+        rc = 1;
+    }
+    dsdcfg_diags_free(&diags);
+
+    static const char k_dup[] = "[profile.n]\nmode.dmr_lrrp_ports = \"99999999\"\n[profile.N]\nmode.decode = \"dmr\"\n";
+    if (write_temp_config(k_dup, path, sizeof path) != 0) {
+        return 1;
+    }
+    DSD_MEMSET(&diags, 0, sizeof diags);
+    (void)dsd_user_config_validate(path, &diags);
+    (void)remove(path);
+    int composed = 0;
+    for (int i = 0; i < diags.count; i++) {
+        composed += diags.items[i].line_number == 0 && strstr(diags.items[i].key, "dmr_lrrp_ports") != nullptr;
+    }
+    if (composed != 1) {
+        DSD_FPRINTF(stderr, "FAIL: a profile spelled twice by case was composed %d times\n", composed);
+        rc = 1;
+    }
+    dsdcfg_diags_free(&diags);
+    return rc;
+}
+
 int
 main(void) {
     int rc = 0;
@@ -3197,6 +3250,7 @@ main(void) {
     rc |= test_schema_accessors_and_type_names();
     rc |= test_diagnostics_direct_api_and_print_formats();
     rc |= test_diagnostics_print_shows_no_control_bytes();
+    rc |= test_validation_profile_bound_and_folds();
     rc |= test_valid_config();
     rc |= test_out_of_range_message_in_a_comma_locale();
     rc |= test_soapy_text_capacity();

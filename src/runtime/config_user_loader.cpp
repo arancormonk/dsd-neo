@@ -8,6 +8,7 @@
  */
 
 #include <algorithm>
+#include <climits>
 #include <dsd-neo/core/analog_tone.h>
 #include <dsd-neo/core/opts.h>
 #include <dsd-neo/core/parse.h>
@@ -2545,9 +2546,65 @@ append_profile_name_to_buffer(const char* profile_name, const char** names, int*
     return 1;
 }
 
+/* Whether @p a and @p b are one profile name to the loader, which folds ASCII letters only, whatever the locale. */
+static int
+profile_names_fold_equal(const char* a, const char* b) {
+    for (; *a != '\0' && *b != '\0'; a++, b++) {
+        const char ca = (*a >= 'A' && *a <= 'Z') ? (char)(*a - 'A' + 'a') : *a;
+        const char cb = (*b >= 'A' && *b <= 'Z') ? (char)(*b - 'A' + 'a') : *b;
+        if (ca != cb) {
+            return 0;
+        }
+    }
+    return *a == *b;
+}
+
+/* Whether @p name folds to one of the @p count names listed. */
+static int
+profile_name_listed(const char* name, const char* const* names, int count) {
+    for (int i = 0; i < count; i++) {
+        if (profile_names_fold_equal(name, names[i])) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+namespace {
+/* What a profile list holds while its stream is read. */
+struct profile_list_state {
+    const char** names;
+    int count;
+    int max_names;
+    char* names_buf;
+    size_t names_buf_size;
+    size_t buf_used;
+    int omitted;
+    int overflow;
+};
+} // namespace
+
+/* Take the section @p profile_name into @p st (issue #1043): a name a listed one folds to is that profile again (the
+   loader applies every section of it), neither listed nor counted twice; past the list, a section is counted whatever
+   its name, as nothing holds the names seen there. */
+static void
+profile_list_take(profile_list_state* st, const char* profile_name) {
+    if (profile_name_listed(profile_name, st->names, st->count)) {
+        return;
+    }
+    if (!append_profile_name_to_buffer(profile_name, st->names, &st->count, st->max_names, st->names_buf,
+                                       st->names_buf_size, &st->buf_used)) {
+        st->overflow |= st->omitted == INT_MAX;
+        st->omitted += st->omitted < INT_MAX ? 1 : 0;
+    }
+}
+
 int
 dsd_user_config_list_profiles_stream(FILE* stream, const char** names, char* names_buf, size_t names_buf_size,
-                                     int max_names) {
+                                     int max_names, int* out_omitted) {
+    if (out_omitted != NULL) {
+        *out_omitted = 0;
+    }
     if (!stream || !names || !names_buf || names_buf_size == 0 || max_names <= 0) {
         return -1;
     }
@@ -2556,30 +2613,35 @@ dsd_user_config_list_profiles_stream(FILE* stream, const char** names, char* nam
         return -1;
     }
 
-    int count = 0;
-    size_t buf_used = 0;
+    profile_list_state st = {names, 0, max_names, names_buf, names_buf_size, 0U, 0, 0};
     user_config_line_buffer line_buffer;
     char* const line = line_buffer.text;
 
-    /* Read to the end even once the output is full: a read error after it still fails the list (issue #931). */
+    /* Read to the end even once the output is full: a read error after it still fails the list (issue #931), and the
+       sections past it are counted (issue #1043). */
     int got = 0;
-    int full = 0;
     while ((got = user_config_read_line(stream, line, sizeof line_buffer.text, NULL)) > 0) {
         const char* profile_name = NULL;
-        if (full || !extract_profile_section_name(line, &profile_name)) {
-            continue;
+        if (extract_profile_section_name(line, &profile_name)) {
+            profile_list_take(&st, profile_name);
         }
-        full = count >= max_names
-               || !append_profile_name_to_buffer(profile_name, names, &count, max_names, names_buf, names_buf_size,
-                                                 &buf_used);
     }
 
-    return got < 0 ? -1 : count; /* a read error lists nothing */
+    if (got < 0 || st.overflow) {
+        return -1; /* a read error lists nothing, nor does a count that does not fit */
+    }
+    if (out_omitted != NULL) {
+        *out_omitted = st.omitted;
+    }
+    return st.count;
 }
 
 int
 dsd_user_config_list_profiles(const char* path, const char** names, char* names_buf, size_t names_buf_size,
-                              int max_names) {
+                              int max_names, int* out_omitted) {
+    if (out_omitted != NULL) {
+        *out_omitted = 0;
+    }
     if (!path || !names || !names_buf || names_buf_size == 0 || max_names <= 0) {
         return -1;
     }
@@ -2590,7 +2652,7 @@ dsd_user_config_list_profiles(const char* path, const char** names, char* names_
         return -1;
     }
 
-    int count = dsd_user_config_list_profiles_stream(fp, names, names_buf, names_buf_size, max_names);
+    int count = dsd_user_config_list_profiles_stream(fp, names, names_buf, names_buf_size, max_names, out_omitted);
     fclose(fp);
     if (count < 0) {
         LOG_WARN("Config: a read error in %s; no profiles listed\n", opened_path);

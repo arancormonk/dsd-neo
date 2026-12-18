@@ -48,11 +48,12 @@ int dsd_app_config_load_profile_submit(const char* path, const char* profile);
 /**
  * @brief The `[profile.NAME]` sections of the config file @p path, as dsd_user_config_list_profiles() lists them:
  * @p names point into @p names_buf. A file that does not read counts as a load that went no further: it holds the exit
- * autosave as a refused load does (issue #1024).
+ * autosave as a refused load does (issue #1024). *@p out_omitted (may be NULL) is how many profile sections the list
+ * left out for want of room (issue #1043), 0 on every failure.
  * @return the number of names (0 for none), or -1 when the file was not read.
  */
 int dsd_app_config_list_profiles(const char* path, const char** names, char* names_buf, size_t names_buf_size,
-                                 int max_names);
+                                 int max_names, int* out_omitted);
 
 /**
  * @brief Whether the default config file (dsd_user_config_default_path()) is still to be written: the menu's hint to

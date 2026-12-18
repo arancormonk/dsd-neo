@@ -750,6 +750,59 @@ test_save_profile_end_in_any_locale(void) {
    header lists and loads under its trimmed name; an over-long one, a UTF-8 name included, is neither listed nor loaded,
    its lines go to no section (not the one before it), the validator says so, and the save keeps it byte for byte. A
    63-byte name holding a two-byte character is listed whole. */
+/* Issue #1043: a profile list says how many sections it left out for want of room, lists each profile once by the
+   loader's ASCII fold (first spelling), never counts a listed profile's other sections, and counts a section past
+   the list whatever its name. */
+static int
+test_profile_list_counts_what_it_leaves_out(void) {
+    struct list_case {
+        std::string ini;
+        int max_names;
+        size_t buf_size;
+        int want_count;
+        int want_omitted;
+        const char* first;
+    };
+
+    std::string forty;
+    for (int i = 1; i <= 40; i++) {
+        char header[32];
+        DSD_SNPRINTF(header, sizeof header, "[profile.p%02d]\n", i);
+        forty += header;
+    }
+    std::string long_names;
+    for (int i = 1; i <= 20; i++) {
+        char header[96];
+        DSD_SNPRINTF(header, sizeof header, "[profile.%s%02d]\n", std::string(50U, 'q').c_str(), i);
+        long_names += header;
+    }
+    const list_case cases[] = {
+        {forty, 32, 1024U, 32, 8, "p01"},
+        {long_names, 32, 1024U, 19, 1, nullptr}, /* the bytes run out first */
+        {"[profile.A]\n[profile.a]\n[profile.B]\n[profile.b]\n[ PROFILE.A ]\n", 1, 256U, 1, 2, "A"},
+        {"[profile.night]\n[ PROFILE.Night ]\n[profile.day]\n", 8, 256U, 2, 0, "night"}, /* a fold, within room */
+    };
+    int rc = 0;
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        char path[DSD_TEST_PATH_MAX];
+        if (write_temp_bytes(cases[i].ini.data(), cases[i].ini.size(), path, sizeof path) != 0) {
+            return 1;
+        }
+        const char* names[64] = {nullptr};
+        char names_buf[1024];
+        int omitted = -1;
+        const int count =
+            dsd_user_config_list_profiles(path, names, names_buf, cases[i].buf_size, cases[i].max_names, &omitted);
+        if (count != cases[i].want_count || omitted != cases[i].want_omitted
+            || (cases[i].first != nullptr && (names[0] == nullptr || strcmp(names[0], cases[i].first) != 0))) {
+            DSD_FPRINTF(stderr, "FAIL: profile list case %zu: %d listed, %d left out\n", i, count, omitted);
+            rc = 1;
+        }
+        (void)remove(path);
+    }
+    return rc;
+}
+
 static int
 test_listed_profiles_load(void) {
     const std::string over = "[profile." + std::string(54U, 'n') + "\xC3\xA9]"; /* 64 bytes trimmed */
@@ -766,7 +819,7 @@ test_listed_profiles_load(void) {
     int rc = 0;
     const char* names[8] = {nullptr};
     char names_buf[512];
-    const int count = dsd_user_config_list_profiles(path, names, names_buf, sizeof names_buf, 8);
+    const int count = dsd_user_config_list_profiles(path, names, names_buf, sizeof names_buf, 8, nullptr);
     const std::string want[] = {"night", "other", fits.substr(8)};
     static const int k_ids[] = {9, 8, 7};
     if (count != 3) {
@@ -861,8 +914,8 @@ test_save_keeps_profiles_under_any_locale(void) {
     const char* names[4] = {nullptr};
     char names_buf[256];
     if (rc == 0
-        && (dsd_user_config_list_profiles(path, names, names_buf, sizeof names_buf, 4) != 1 || names[0] == nullptr
-            || strcmp(names[0], "NIGHT") != 0)) {
+        && (dsd_user_config_list_profiles(path, names, names_buf, sizeof names_buf, 4, nullptr) != 1
+            || names[0] == nullptr || strcmp(names[0], "NIGHT") != 0)) {
         DSD_FPRINTF(stderr, "FAIL: a [PROFILE.NIGHT ] header under tr_TR is not listed as NIGHT\n");
         rc = 1;
     }
@@ -8040,10 +8093,11 @@ test_config_read_error_mid_line(void) {
     const char* names[4] = {nullptr};
     char names_buf[256];
     fault_arm("[profile.a]\nx = 1\n[profile.b]\n", 1);
-    const int listed = dsd_user_config_list_profiles("faulted.ini", names, names_buf, sizeof names_buf, 1);
+    int omitted = 99;
+    const int listed = dsd_user_config_list_profiles("faulted.ini", names, names_buf, sizeof names_buf, 1, &omitted);
     g_fault_reads = 0;
-    if (listed != -1) {
-        DSD_FPRINTF(stderr, "FAIL: a read error after a full profile list listed %d\n", listed);
+    if (listed != -1 || omitted != 0) { /* issue #1043: a failed list leaves out nothing it could count */
+        DSD_FPRINTF(stderr, "FAIL: a read error after a full profile list listed %d, %d left out\n", listed, omitted);
         rc |= 1;
     }
 
@@ -10349,6 +10403,7 @@ main(void) {
     rc |= test_save_keeps_profiles_under_any_locale();
     rc |= test_squelch_rounding_warning_in_a_comma_locale();
     rc |= test_listed_profiles_load();
+    rc |= test_profile_list_counts_what_it_leaves_out();
     rc |= test_section_name_rule_edges();
     rc |= test_save_profile_end_in_any_locale();
 #if !DSD_PLATFORM_WIN_NATIVE

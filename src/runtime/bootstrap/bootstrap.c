@@ -17,6 +17,7 @@
 #include <dsd-neo/io/iq_net_spec.h>
 #include <dsd-neo/platform/audio.h>
 #include <dsd-neo/platform/c_numeric.h>
+#include <dsd-neo/platform/console_line.h>
 #include <dsd-neo/platform/env.h>
 #include <dsd-neo/platform/posix_compat.h>
 #include <dsd-neo/runtime/analog_channel.h>
@@ -730,6 +731,32 @@ bootstrap_handle_dump_template(const bootstrap_cli_args* args, int* out_exit_rc)
     return DSD_BOOTSTRAP_EXIT;
 }
 
+/* --validate-config's output for the validation of @p vpath (@p rc, @p diags), and its exit code: 0, 1 for errors, 2 for
+   warnings under @p strict. OK only for a validation that passed with nothing to say (issue #1043): one whose
+   diagnostics could not all be kept, or that failed with none, says so instead. */
+static int
+bootstrap_report_validation(const dsdcfg_diagnostics_t* diags, const char* vpath, int rc, int strict) {
+    const int said = diags->count > 0 || diags->error_count > 0 || diags->warning_count > 0;
+    if (said) {
+        dsdcfg_diags_print(diags, stderr, vpath);
+    }
+    if (diags->dropped > 0) {
+        /* Said with no allocation, whatever the path's length: memory just ran out (the path written as it is). */
+        char tail[96];
+        const int n = DSD_SNPRINTF(tail, sizeof tail,
+                                   ": validation incomplete: %d diagnostic%s could not be kept (out of memory)\n",
+                                   diags->dropped, diags->dropped == 1 ? "" : "s");
+        (void)dsd_console_write(DSD_CONSOLE_DIAGNOSTIC, vpath, strlen(vpath));
+        (void)dsd_console_write(DSD_CONSOLE_CONTINUATION, tail, n > 0 ? (size_t)n : 0U);
+    } else if (!said) {
+        DSD_FPRINTF(stderr, rc == 0 ? "%s: OK\n" : "%s: validation failed\n", vpath);
+    }
+    if (rc != 0 || diags->error_count > 0 || diags->dropped > 0) {
+        return 1;
+    }
+    return (strict && diags->warning_count > 0) ? 2 : 0;
+}
+
 static int
 bootstrap_handle_validate_config(const bootstrap_cli_args* args, const char* config_env, int* out_exit_rc) {
     if (!args->validate_config_cli) {
@@ -769,19 +796,7 @@ bootstrap_handle_validate_config(const bootstrap_cli_args* args, const char* con
         rc = dsd_user_config_validate(default_vpath, &diags);
     }
 
-    if (diags.count > 0) {
-        dsdcfg_diags_print(&diags, stderr, vpath);
-    } else {
-        DSD_FPRINTF(stderr, "%s: OK\n", vpath);
-    }
-
-    int exit_code = 0;
-    if (rc != 0 || diags.error_count > 0) {
-        exit_code = 1;
-    } else if (args->strict_config_cli && diags.warning_count > 0) {
-        exit_code = 2;
-    }
-
+    const int exit_code = bootstrap_report_validation(&diags, vpath, rc, args->strict_config_cli);
     dsdcfg_diags_free(&diags);
     bootstrap_set_exit_rc(out_exit_rc, exit_code);
     return DSD_BOOTSTRAP_EXIT;
@@ -796,8 +811,9 @@ bootstrap_handle_list_profiles(const bootstrap_cli_args* args, const char* confi
     char resolved_lpath[DSD_BOOTSTRAP_PATH_MAX];
     const char* lpath = NULL;
     const char* names[32];
-    char names_buf[1024];
+    char names_buf[32 * 56]; /* room for 32 names of the most a profile name holds (55 bytes) */
     int count = -1;
+    int omitted = 0;
     if (explicit_lpath) {
         FILE* list_stream = NULL;
         if (!bootstrap_open_existing_config_path_for_stderr(explicit_lpath, resolved_lpath, sizeof resolved_lpath,
@@ -805,7 +821,7 @@ bootstrap_handle_list_profiles(const bootstrap_cli_args* args, const char* confi
             return DSD_BOOTSTRAP_EXIT;
         }
         lpath = resolved_lpath;
-        count = dsd_user_config_list_profiles_stream(list_stream, names, names_buf, sizeof names_buf, 32);
+        count = dsd_user_config_list_profiles_stream(list_stream, names, names_buf, sizeof names_buf, 32, &omitted);
         fclose(list_stream);
     } else {
         const char* default_lpath = dsd_user_config_default_path();
@@ -815,7 +831,7 @@ bootstrap_handle_list_profiles(const bootstrap_cli_args* args, const char* confi
             return DSD_BOOTSTRAP_EXIT;
         }
         lpath = default_lpath;
-        count = dsd_user_config_list_profiles(default_lpath, names, names_buf, sizeof names_buf, 32);
+        count = dsd_user_config_list_profiles(default_lpath, names, names_buf, sizeof names_buf, 32, &omitted);
     }
 
     if (count < 0) {
@@ -832,6 +848,9 @@ bootstrap_handle_list_profiles(const bootstrap_cli_args* args, const char* confi
             char shown[64];
             dsd_text_copy_for_display(shown, sizeof shown, names[i]); /* a section name the file holds (#1043) */
             printf("  %s\n", shown);
+        }
+        if (omitted > 0) { /* the list's room, said (issue #1043) */
+            printf("  (%d more not shown: this list holds 32 at most)\n", omitted);
         }
     }
     bootstrap_set_exit_rc(out_exit_rc, 0);

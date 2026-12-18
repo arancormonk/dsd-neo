@@ -255,10 +255,10 @@ test_profile_refusals(void) {
     const char* names[4];
     char names_buf[256];
     rc |= expect_true("profile list: none in the file, nothing held",
-                      dsd_app_config_list_profiles(session, names, names_buf, sizeof names_buf, 4) == 0
+                      dsd_app_config_list_profiles(session, names, names_buf, sizeof names_buf, 4, NULL) == 0
                           && !dsd_config_load_guard_held());
     rc |= expect_true("profile list: a file that does not read",
-                      dsd_app_config_list_profiles(missing, names, names_buf, sizeof names_buf, 4) < 0);
+                      dsd_app_config_list_profiles(missing, names, names_buf, sizeof names_buf, 4, NULL) < 0);
     rc |= expect_true("profile list: held", dsd_config_load_guard_held());
     session_end();
     rc |= expect_true("profile list: the file is left", file_is(session, k_applies));

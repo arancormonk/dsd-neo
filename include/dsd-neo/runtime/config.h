@@ -1480,17 +1480,22 @@ int dsd_user_config_load_profile(const char* path, const char* profile_name, dsd
 /**
  * @brief List available profile names in a config file.
  *
- * Scans the INI file for [profile.NAME] sections and returns the names.
+ * Scans the INI file for [profile.NAME] sections and returns the names, each profile once: a section whose name folds
+ * (ASCII letters, as the loader matches them) to a listed one is that profile again, and keeps the first spelling
+ * (issue #1043).
  *
  * @param path Path to INI file.
  * @param names Output array of profile name pointers (caller provides).
  * @param names_buf Buffer to store profile name strings.
  * @param names_buf_size Size of names buffer.
  * @param max_names Maximum number of names to return.
- * @return Number of profiles found, or -1 on error.
+ * @param out_omitted [out] (may be NULL) How many `[profile.NAME]` sections the list left out for want of room, a
+ *        listed profile's other sections not counted; a section past the list is counted whatever its name. 0 on
+ *        every failure.
+ * @return Number of profiles listed, or -1 on error (a read error, or more left-out sections than an int counts).
  */
 int dsd_user_config_list_profiles(const char* path, const char** names, char* names_buf, size_t names_buf_size,
-                                  int max_names);
+                                  int max_names, int* out_omitted);
 
 /**
  * @brief List available profile names from an already-open config stream.
@@ -1502,10 +1507,11 @@ int dsd_user_config_list_profiles(const char* path, const char** names, char* na
  * @param names_buf Buffer to store profile name strings.
  * @param names_buf_size Size of names buffer.
  * @param max_names Maximum number of names to return.
- * @return Number of profiles found, or -1 on error.
+ * @param out_omitted [out] (may be NULL) As for dsd_user_config_list_profiles().
+ * @return Number of profiles listed, or -1 on error, as dsd_user_config_list_profiles().
  */
 int dsd_user_config_list_profiles_stream(FILE* stream, const char** names, char* names_buf, size_t names_buf_size,
-                                         int max_names);
+                                         int max_names, int* out_omitted);
 
 /**
  * @brief Validate a config file and collect diagnostics.

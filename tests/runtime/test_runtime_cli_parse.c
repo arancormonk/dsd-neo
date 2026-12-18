@@ -15299,7 +15299,6 @@ profile_boot(const char* ini, const char* const* args, int nargs, int env_ini, p
     g_boot_config_env_ini = 0;
     DSD_SNPRINTF(run->out, sizeof run->out, "%s", printed);
     run->autosave = state->config_autosave_enabled;
-    close_parse_outputs(opts);
     freeState(state);
     free(opts);
     free(state);
@@ -15522,7 +15521,6 @@ test_bootstrap_profile_load_failures_said(void) {
             DSD_FPRINTF(stderr, "--list-profiles of a name holding an escape: exit %d\n%s\n%s\n", exit_rc, out, err);
             rc = 1;
         }
-        close_parse_outputs(opts);
         freeState(state);
         free(opts);
         free(state);
@@ -15634,7 +15632,6 @@ test_bootstrap_one_shots_read_the_loaded_files(void) {
                         boot, exit_rc, left_on, out != NULL ? out : "", err);
             rc = 1;
         }
-        close_parse_outputs(opts);
         freeState(state);
         free(opts);
         free(state);
@@ -15643,6 +15640,86 @@ test_bootstrap_one_shots_read_the_loaded_files(void) {
     (void)dsd_test_unsetenv("DSD_NEO_P25P1_ERR_HOLD_PCT");
     static const char* const names[] = {"a.ini", "a67.ini", "root.ini", "base.ini", "base67.ini", NULL};
     rc |= dsd_test_remove_temp_dir(dir, names) == 0 ? 0 : 1;
+    return rc;
+}
+
+/* Issue #1043: --list-profiles says how many profile sections it left out for want of room (40 profiles: 32 listed,
+   "8 more"), exit 0; --validate-config of 67 profiles fails, exit 1, never OK with three left unchecked. */
+static int
+test_bootstrap_profile_lists_say_what_they_leave_out(void) {
+    static char forty[2048];
+    static char sixty_seven[4096];
+    size_t used = 0;
+    for (int i = 1; i <= 40; i++) {
+        used += (size_t)DSD_SNPRINTF(forty + used, sizeof forty - used, "[profile.p%02d]\n", i);
+    }
+    static char longest[4096]; /* 32 names of 55 bytes: all listed, nothing said to be left out */
+    used = 0;
+    for (int i = 1; i <= 32; i++) {
+        used += (size_t)DSD_SNPRINTF(longest + used, sizeof longest - used, "[profile.%02d%s]\n", i,
+                                     "nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn");
+    }
+    used = 0;
+    for (int i = 1; i <= 67; i++) {
+        used += (size_t)DSD_SNPRINTF(sixty_seven + used, sizeof sixty_seven - used, "[profile.p%02d]\n", i);
+    }
+
+    static const struct {
+        const char* ini;
+        const char* args[3];
+        int nargs;
+        int want_exit;
+        const char* want_out;
+        const char* want_err;
+    } cases[] = {
+        {forty,
+         {"--config", "{ini}", "--list-profiles"},
+         3,
+         0,
+         "  p32\n  (8 more not shown: this list holds 32 at most)\n",
+         ""},
+        {sixty_seven,
+         {"--validate-config", "{ini}", "--strict-config"},
+         3,
+         1,
+         "",
+         "3 profile sections not checked: validation checks at most 64 profiles"},
+        {longest,
+         {"--config", "{ini}", "--list-profiles"},
+         3,
+         0,
+         "  32nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn\n",
+         ""},
+    };
+
+    int rc = 0;
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(dsd_opts));
+        dsd_state* state = (dsd_state*)calloc(1, sizeof(dsd_state));
+        if (!opts || !state) {
+            free(opts);
+            free(state);
+            return 1;
+        }
+        initOpts(opts);
+        initState(state);
+        int exit_rc = -1;
+        const char* out = NULL;
+        static char err[8192];
+        g_boot_ini_override = cases[i].ini;
+        const int boot =
+            bootstrap_with_ini_out(cases[i].args, cases[i].nargs, &exit_rc, &out, err, sizeof err, opts, state);
+        g_boot_ini_override = NULL;
+        if (boot < 0 || exit_rc != cases[i].want_exit || strstr(out, cases[i].want_out) == NULL
+            || strstr(err, cases[i].want_err) == NULL || strstr(out, "\n  p33\n") != NULL || strstr(err, ": OK") != NULL
+            || (cases[i].ini == longest && strstr(out, "more not shown") != NULL)) {
+            DSD_FPRINTF(stderr, "profile list case %zu: boot %d exit %d\n%s\n%s\n", i, boot, exit_rc, out, err);
+            rc = 1;
+        }
+        freeState(state);
+        free(opts);
+        free(state);
+    }
     return rc;
 }
 
@@ -17956,6 +18033,7 @@ main(void) {
     rc |= test_bootstrap_profile_validates_its_own_config();
     rc |= test_bootstrap_profile_load_failures_said();
     rc |= test_bootstrap_one_shots_read_the_loaded_files();
+    rc |= test_bootstrap_profile_lists_say_what_they_leave_out();
     rc |= test_bootstrap_refused_device_name_stops_the_start();
     rc |= test_bootstrap_config_if_audio_refusals();
     rc |= test_print_config_checks_the_if_input();

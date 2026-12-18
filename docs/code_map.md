@@ -9648,7 +9648,8 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
   `dsd_app_config_load_submit()` reads a file and submits it as a loaded file's apply (autosave on, to that file),
   `dsd_app_config_load_profile_submit()` reads the base config with `[profile.NAME]` on top (autosave off), each taking
   a load ticket first and logging a load that went no further (issue #1024), `dsd_app_config_list_profiles()` lists the
-  profiles (a file that does not read counts as a refused load), `dsd_app_config_save()` writes the config a snapshot
+  profiles, each once by the loader's ASCII fold, with how many sections it left out for want of room (issue #1043;
+  a file that does not read counts as a refused load), `dsd_app_config_save()` writes the config a snapshot
   pair holds (`dsd_snapshot_opts_to_user_config()`, atomic save, which keeps the file's `[profile.NAME]` sections
   verbatim, found by the loader's own line and header rules (`user_config_line_section_kind()`; the header rule every
   reader shares is `user_config_parse_section_header()`: trimmed, and a name over 63 bytes is no section, ignored with

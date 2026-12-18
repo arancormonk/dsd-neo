@@ -21,11 +21,13 @@
 #include <dsd-neo/runtime/bootstrap.h>
 #include <dsd-neo/runtime/cli.h>
 #include <dsd-neo/runtime/config.h>
+#include <dsd-neo/runtime/config_schema.h>
 #include <dsd-neo/runtime/fp_mode.h>
 #include <dsd-neo/runtime/log.h>
 #include <dsd-neo/runtime/path_policy.h>
 #include <errno.h>
 #include <fenv.h>
+#include <limits.h>
 #include <locale.h>
 #include <math.h>
 #include <stdio.h>
@@ -2295,6 +2297,130 @@ test_bootstrap_judges_the_published_config_path(void) {
     return rc;
 }
 
+/* Issue #1043: a diagnostic that cannot be kept (its array cannot grow) still counts, and is counted as dropped, so a
+   validation never passes for want of room to say why it did not, and --validate-config never prints OK over it. */
+static int
+test_dropped_diagnostics_fail_validation(void) {
+    int rc = 0;
+    dsdcfg_diagnostics_t diags;
+    dsdcfg_diags_init(&diags);
+    dsdcfg_test_fail_diag_growth(0, 1);
+    dsdcfg_diags_add(&diags, DSDCFG_DIAG_ERROR, 3, "mode", "decode", "first");
+    dsdcfg_diags_add(&diags, DSDCFG_DIAG_WARNING, 4, "mode", "decode", "second");
+    if (diags.count != 1 || diags.error_count != 1 || diags.warning_count != 1 || diags.dropped != 1
+        || strcmp(diags.items[0].message, "second") != 0) {
+        DSD_FPRINTF(stderr, "a first growth that fails: count %d errors %d warnings %d dropped %d\n", diags.count,
+                    diags.error_count, diags.warning_count, diags.dropped);
+        rc = 1;
+    }
+    dsdcfg_diags_free(&diags);
+    dsdcfg_test_fail_diag_growth(1, 1); /* the second growth, at the ninth diagnostic */
+    for (int i = 0; i < 9; i++) {
+        dsdcfg_diags_add(&diags, DSDCFG_DIAG_WARNING, i + 1, "", "", "w");
+    }
+    if (diags.count != 8 || diags.warning_count != 9 || diags.dropped != 1) {
+        DSD_FPRINTF(stderr, "a later growth that fails: count %d warnings %d dropped %d\n", diags.count,
+                    diags.warning_count, diags.dropped);
+        rc = 1;
+    }
+    dsdcfg_diags_free(&diags);
+    dsdcfg_test_fail_diag_growth(0, 0);
+    /* The counts stop at INT_MAX, positive, a dropped one included. */
+    dsdcfg_diags_init(&diags);
+    diags.error_count = INT_MAX;
+    diags.warning_count = INT_MAX;
+    diags.dropped = INT_MAX;
+    dsdcfg_test_fail_diag_growth(0, 3);
+    dsdcfg_diags_add(&diags, DSDCFG_DIAG_ERROR, 1, "", "", "e");
+    dsdcfg_diags_add(&diags, DSDCFG_DIAG_WARNING, 2, "", "", "w");
+    dsdcfg_test_fail_diag_growth(0, 0);
+    if (diags.error_count != INT_MAX || diags.warning_count != INT_MAX || diags.dropped != INT_MAX) {
+        DSD_FPRINTF(stderr, "the counts passed INT_MAX: %d %d %d\n", diags.error_count, diags.warning_count,
+                    diags.dropped);
+        rc = 1;
+    }
+    dsdcfg_diags_free(&diags);
+
+    /* The validator and --validate-config: a file whose only diagnostic is a warning (OK before, with nowhere to keep
+       it); every growth fails. */
+    char path[DSD_TEST_PATH_MAX];
+    const int fd = dsd_test_mkstemp(path, sizeof path, "runtime_cli_values_dropped");
+    FILE* fp = fd >= 0 ? dsd_test_fdopen(fd, "wb") : NULL;
+    if (fp == NULL) {
+        return 1;
+    }
+    (void)fputs("[mode]\ndmr_lrrp_ports = \"99999999\"\n", fp);
+    (void)fclose(fp);
+    dsdcfg_diagnostics_t validated;
+    dsdcfg_diags_init(&validated);
+    dsdcfg_test_fail_diag_growth(0, 1000);
+    const int validated_rc = dsd_user_config_validate(path, &validated);
+    dsdcfg_test_fail_diag_growth(0, 0);
+    if (validated_rc == 0 || validated.dropped < 1 || validated.warning_count < 1 || validated.count != 0) {
+        DSD_FPRINTF(stderr, "a validation that kept nothing: rc %d dropped %d warnings %d\n", validated_rc,
+                    validated.dropped, validated.warning_count);
+        rc = 1;
+    }
+    dsdcfg_diags_free(&validated);
+    /* Only a later warning dropped (the second growth fails): the validation fails all the same. */
+    char many_path[DSD_TEST_PATH_MAX];
+    const int many_fd = dsd_test_mkstemp(many_path, sizeof many_path, "runtime_cli_values_dropped_many");
+    FILE* many_fp = many_fd >= 0 ? dsd_test_fdopen(many_fd, "wb") : NULL;
+    if (many_fp == NULL) {
+        (void)remove(path);
+        return 1;
+    }
+    for (int i = 0; i < 12; i++) {
+        (void)DSD_FPRINTF(many_fp, "[profile.p%d]\nmode.dmr_lrrp_ports = \"99999999\"\n", i);
+    }
+    (void)fclose(many_fp);
+    dsdcfg_diags_init(&validated);
+    dsdcfg_test_fail_diag_growth(1, 1000);
+    const int later_rc = dsd_user_config_validate(many_path, &validated);
+    dsdcfg_test_fail_diag_growth(0, 0);
+    if (later_rc == 0 || validated.dropped < 1 || validated.count != 8) {
+        DSD_FPRINTF(stderr, "a validation that dropped a later warning: rc %d dropped %d kept %d\n", later_rc,
+                    validated.dropped, validated.count);
+        rc = 1;
+    }
+    dsdcfg_diags_free(&validated);
+    (void)remove(many_path);
+
+    (void)dsd_test_unsetenv("DSD_NEO_CONFIG");
+    (void)dsd_test_setenv("DSD_NEO_NO_BOOTSTRAP", "1", 1);
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(dsd_opts));
+    dsd_state* state = (dsd_state*)calloc(1, sizeof(dsd_state));
+    cli_capture cap;
+    if (!opts || !state || cli_capture_begin(&cap) != 0) {
+        free(opts);
+        free(state);
+        (void)remove(path);
+        return 1;
+    }
+    initOpts(opts);
+    initState(state);
+    char arg0[] = "dsd-neo";
+    char validate[] = "--validate-config";
+    char* argv[] = {arg0, validate, path, NULL};
+    int argc_effective = 0;
+    int exit_rc = -1;
+    dsdcfg_test_fail_diag_growth(0, 1000);
+    (void)dsd_runtime_bootstrap(3, argv, opts, state, &argc_effective, &exit_rc);
+    dsdcfg_test_fail_diag_growth(0, 0);
+    rc |= cli_capture_end(&cap) == 0 ? 0 : 1;
+    if (exit_rc != 1 || strstr(cap.err, ": OK") != NULL || strstr(cap.err, "validation incomplete") == NULL) {
+        DSD_FPRINTF(stderr, "--validate-config that kept nothing: exit %d\n%s\n", exit_rc, cap.err);
+        rc = 1;
+    }
+    freeState(state);
+    free(opts);
+    free(state);
+    dsd_env_clear_layer(DSD_ENV_LAYER_SESSION);
+    (void)dsd_test_unsetenv("DSD_NEO_NO_BOOTSTRAP");
+    (void)remove(path);
+    return rc;
+}
+
 /* Gate r2: once the calculator has printed its map, nothing that can fail runs: its settings were published before it
    ran, so a refresh of the environment after it that fails does not turn a printed map into exit 1. The third
    refresh of the parse (its start, the calculator's, the end) fails here. Other one-shots still publish at the end. */
@@ -2592,6 +2718,7 @@ main(void) {
     rc |= test_config_save_fails_without_a_number();
     rc |= test_config_save_refuses_non_finite();
     rc |= test_bootstrap_needs_a_published_config();
+    rc |= test_dropped_diagnostics_fail_validation();
     rc |= test_bootstrap_judges_the_published_config_path();
     rc |= test_long_config_env_refused_whole();
     rc |= test_bootstrap_reads_one_config_snapshot();

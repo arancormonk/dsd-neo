@@ -77,8 +77,11 @@ typedef struct {
     dsdcfg_diagnostic_t* items; /**< Array of diagnostics (heap-allocated) */
     int count;                  /**< Number of diagnostics */
     int capacity;               /**< Allocated capacity */
-    int error_count;            /**< Number of error-level diagnostics */
-    int warning_count;          /**< Number of warning-level diagnostics */
+    int error_count;            /**< Number of error-level diagnostics, kept or dropped */
+    int warning_count;          /**< Number of warning-level diagnostics, kept or dropped */
+    int dropped;                /**< Diagnostics that could not be kept (out of memory, issue #1043): counted in
+                                     error_count / warning_count all the same, so a check never passes for want of
+                                     room to say why it did not */
 } dsdcfg_diagnostics_t;
 
 /**
@@ -124,6 +127,11 @@ void dsdcfg_diags_init(dsdcfg_diagnostics_t* diags);
  */
 void dsdcfg_diags_add(dsdcfg_diagnostics_t* diags, dsdcfg_diag_level_t level, int line, const char* section,
                       const char* key, const char* message);
+
+#ifdef DSD_NEO_TEST_HOOKS
+/** Make the growths of a diagnostics array after the next @p skip ones fail @p count times (0 disarms). */
+void dsdcfg_test_fail_diag_growth(int skip, int count);
+#endif
 
 /**
  * @brief Free resources in a diagnostics collection.

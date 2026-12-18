@@ -1504,8 +1504,9 @@ validate_composed_config_path(const char* path, dsdcfg_diagnostics_t* diags) {
 
     const char* names[DSD_CONFIG_VALIDATE_MAX_PROFILES];
     char names_buf[DSD_CONFIG_VALIDATE_PROFILE_BUF_SIZE];
-    int count =
-        dsd_user_config_list_profiles(path, names, names_buf, sizeof names_buf, DSD_CONFIG_VALIDATE_MAX_PROFILES);
+    int omitted = 0;
+    int count = dsd_user_config_list_profiles(path, names, names_buf, sizeof names_buf,
+                                              DSD_CONFIG_VALIDATE_MAX_PROFILES, &omitted);
     if (count < 0) {
         /* Never OK with every profile's composed check skipped (issue #931). */
         dsdcfg_diags_add(diags, DSDCFG_DIAG_ERROR, 0, "", "", "Read error; the profiles could not be listed");
@@ -1520,6 +1521,13 @@ validate_composed_config_path(const char* path, dsdcfg_diagnostics_t* diags) {
             return;
         }
         validate_composed_profile_config(names[i], &cfg, root_if_refused, diags);
+    }
+    /* Each composition reopens the file, so the check is bounded; never OK with a profile it did not check (#1043). */
+    if (omitted > 0) {
+        char msg[128];
+        DSD_SNPRINTF(msg, sizeof msg, "%d profile section%s not checked: validation checks at most %d profiles",
+                     omitted, omitted == 1 ? "" : "s", DSD_CONFIG_VALIDATE_MAX_PROFILES);
+        dsdcfg_diags_add(diags, DSDCFG_DIAG_ERROR, 0, "", "", msg);
     }
 }
 
@@ -1779,7 +1787,8 @@ dsd_user_config_validate(const char* path, dsdcfg_diagnostics_t* diags) {
     if (rc == 0) {
         validate_composed_config_path(path, diags);
     }
-    return diags->error_count > 0 ? -1 : rc;
+    /* A diagnostic that could not be kept fails the validation, whatever its level (issue #1043). */
+    return (diags->error_count > 0 || diags->dropped > 0) ? -1 : rc;
 }
 
 int
