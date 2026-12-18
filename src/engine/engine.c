@@ -74,6 +74,7 @@
 #include <dsd-neo/platform/audio.h>
 #include <dsd-neo/platform/file_compat.h>
 #include <dsd-neo/platform/input_backlog.h>
+#include <dsd-neo/platform/platform.h>
 #include <dsd-neo/platform/posix_compat.h>
 #include <dsd-neo/platform/sockets.h>
 #include <dsd-neo/platform/threading.h>
@@ -882,7 +883,12 @@ static atomic_int s_signal_stops;
    run (a host that ran one and goes on), and in a run with the handlers turned off, the handlers an earlier run
    installed stay in place but only raise the exit flag. */
 static atomic_int s_signal_run_owns;
+#if DSD_PLATFORM_POSIX
+/* A POSIX handler interrupts whatever the thread was doing, so the latch must never take a lock. The Windows C runtime
+   runs SIGINT/SIGBREAK handlers on a console control thread of their own, where the atomics' cross-thread guarantee
+   is what matters (MSVC's C11 atomics do not report ATOMIC_INT_LOCK_FREE as 2). */
 _Static_assert(ATOMIC_INT_LOCK_FREE == 2, "the interrupt latch is exchanged in a signal handler");
+#endif
 
 /* The handler's raise of the exit flag: a sequentially consistent store, as the host's stop latch makes
    (shutdown.c), so it is ordered against the run's reset of the flag (engine_signal_restore_stop()).
