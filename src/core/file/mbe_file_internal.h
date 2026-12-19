@@ -61,9 +61,22 @@ dsd_mbe_read_status dsd_mbe_file_read_record(FILE* f, dsd_mbe_record_format form
 /** A whole IMBE record's frame into @p imbe_d (88 bits) and its error counts into state, printed under -Z and written to
  *  the frame log as readImbe4400Data() always has. */
 void dsd_mbe_file_take_imbe(dsd_opts* opts, dsd_state* state, const dsd_mbe_file_record* rec, char* imbe_d);
+
+/** What a record keeps of its frame's decode beside the frame: what -r hands back to mbelib-neo with it. */
+typedef struct {
+    int total;        /**< bit errors in all the frame's code words */
+    int c0;           /**< those of the first code word, when @c c0_valid */
+    uint8_t c0_valid; /**< the record keeps the C0 count (an .amb error byte behind DSD_MBE_AMB_ERR_FLAG) */
+    uint8_t marked;   /**< the record carries the decoder's marks (DSD_MBE_AMB_TAIL_MARKED); else the two below are 0 */
+    uint8_t soft;     /**< decoded from soft decisions */
+    uint8_t rejected; /**< the frame decoder did not trust the frame's code words: it played as a lost frame */
+} dsd_mbe_record_context;
+
 /** A whole AMBE record's frame into @p ambe_d (49 bits), its error counts (and C0, DSD_MBE_AMB_ERR_FLAG) into state,
- *  printed under -Z and written to the frame log as readAmbe2450Data() always has. */
-void dsd_mbe_file_take_ambe(dsd_opts* opts, dsd_state* state, const dsd_mbe_file_record* rec, char* ambe_d);
+ *  printed under -Z and written to the frame log as readAmbe2450Data() always has; into @p context (NULL: not wanted)
+ *  what the record keeps of the decode, the marks of its last byte among it. */
+void dsd_mbe_file_take_ambe(dsd_opts* opts, dsd_state* state, const dsd_mbe_file_record* rec, char* ambe_d,
+                            dsd_mbe_record_context* context);
 
 /** What opening a file and reading its cookie found. */
 typedef enum {

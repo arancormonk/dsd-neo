@@ -71,8 +71,9 @@ typedef struct {
 
 /**
  * @brief The media of a frame mbelib-neo synthesized: NONE when @p ret is negative (the frame failed to decode), TONE
- * when @p flags has MBE_PROCESS_FLAG_TONE, CONCEALED when it has ERASURE, REPEAT, MUTE, SILENCE or C0_UNCORRECTABLE,
- * else SPEECH.
+ * when @p flags has MBE_PROCESS_FLAG_TONE, CONCEALED when it has ERASURE, REPEAT, MUTE, SILENCE, or a frame decoder's
+ * verdict that the frame is not to be trusted (C0_UNCORRECTABLE of the hard D-STAR decoder, SOFT_REJECTED of the soft
+ * AMBE decoders), else SPEECH.
  */
 dsd_voice_media dsd_voice_media_of_mbe(int ret, unsigned int flags);
 

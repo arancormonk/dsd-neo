@@ -5621,11 +5621,13 @@ typedef struct {
     int errs;
     int errs2;
     char err_str[96];
+    unsigned tail_marks;
 } dstar_frame_run;
 
 /* One D-STAR frame through processMbeFrame (hard_fr) or processMbeFrameSoft (soft_fr) from fresh vocoder state,
  * decoded twice with the second kept, as run_provoice_frame() does. The 49 decoded parameter bits come back from the
- * MBE capture: each 8-byte record is the error count, 48 bits MSB first, then the last bit in a byte of its own. */
+ * MBE capture: each 8-byte record is the error count, 48 bits MSB first, then the last bit in the low bit of a byte
+ * of its own, under the marks of the frame's decode (DSD_MBE_AMB_TAIL_MARKED), which come back in tail_marks. */
 static int
 run_dstar_frame(char hard_fr[4][24], dsd_vocoder_soft_bit soft_fr[4][24], dstar_frame_run* run) {
     static dsd_opts opts;
@@ -5671,7 +5673,8 @@ run_dstar_frame(char hard_fr[4][24], dsd_vocoder_soft_bit soft_fr[4][24], dstar_
     for (int k = 0; k < 48; k++) {
         run->params[k] = (char)((record[9 + (k / 8)] >> (7 - (k % 8))) & 1U);
     }
-    run->params[48] = (char)record[15];
+    run->params[48] = (char)(record[15] & DSD_MBE_AMB_TAIL_BIT);
+    run->tail_marks = record[15] & (unsigned)~DSD_MBE_AMB_TAIL_BIT;
     DSD_MEMCPY(run->audio, state.audio_out_temp_buf, sizeof(run->audio));
     run->errs = state.errs;
     run->errs2 = state.errs2;
@@ -5701,11 +5704,10 @@ static int
 test_process_mbe_frame_soft_dstar_matches_hard(void) {
     int rc = 0;
     char clean[4][24];
-    char arbitrary[4][24];
+    char damaged[4][24];
     dsd_vocoder_soft_bit soft[4][24];
     dstar_frame_run hard_run;
     dstar_frame_run soft_run;
-    uint32_t rng = 0x1599U;
 
     /* Nothing to correct: the soft decode matches the hard one whatever the reliabilities say. */
     rc |= expect_eq_int("soft-dstar clean fixture", build_dstar_voice_frame(1, clean), 0);
@@ -5721,15 +5723,44 @@ test_process_mbe_frame_soft_dstar_matches_hard(void) {
     rc |= expect_eq_int("soft-dstar clean frame needs no correction", hard_run.errs2, 0);
     rc |= expect_eq_int("soft-dstar clean frame is not silence", audio_frames_differ(hard_run.audio, silence), 1);
     rc |= expect_dstar_runs_equal("soft-dstar clean", &soft_run, &hard_run);
+    /* Each record says how its frame was decoded, and that neither decoder rejected it. */
+    rc |= expect_eq_int("soft-dstar clean hard record marks", (int)hard_run.tail_marks, (int)DSD_MBE_AMB_TAIL_MARKED);
+    rc |= expect_eq_int("soft-dstar clean soft record marks", (int)soft_run.tail_marks,
+                        (int)(DSD_MBE_AMB_TAIL_MARKED | DSD_MBE_AMB_TAIL_SOFT));
 
-    /* Every bit at full confidence: soft maximum likelihood is minimum distance, which for the perfect Golay code is
-     * the hard decode, corrections included. */
-    fill_random_dstar_frame(&rng, arbitrary, soft);
-    dstar_soft_from_hard(arbitrary, soft, 255U);
-    rc |= run_dstar_frame(arbitrary, NULL, &hard_run);
+    /* Every bit at full confidence: soft maximum likelihood is minimum distance, which for the Golay code is the hard
+     * decode, corrections included. Two errors in each code word: both decoders correct them, count them alike and
+     * play the frame. */
+    DSD_MEMCPY(damaged, clean, sizeof(damaged));
+    damaged[0][7] ^= 1;
+    damaged[0][15] ^= 1;
+    damaged[1][3] ^= 1;
+    damaged[1][17] ^= 1;
+    dstar_soft_from_hard(damaged, soft, 255U);
+    rc |= run_dstar_frame(damaged, NULL, &hard_run);
     rc |= run_dstar_frame(NULL, soft, &soft_run);
-    rc |= expect_eq_int("soft-dstar arbitrary frame has corrections", hard_run.errs2 > 0, 1);
+    rc |= expect_eq_int("soft-dstar corrected frame has corrections", hard_run.errs2, 4);
+    rc |= expect_eq_int("soft-dstar corrected frame plays", strchr(hard_run.err_str, 'R') == NULL, 1);
     rc |= expect_dstar_runs_equal("soft-dstar uniform", &soft_run, &hard_run);
+
+    /* Three in each, still within what the code corrects: the words decode to the same parameters, but so far from
+     * what was received at full confidence that the soft decoder does not trust them (mbelib-neo 2.6.16's verdict,
+     * MBE_PROCESS_FLAG_SOFT_REJECTED). The hard decoder has no such verdict and plays the frame; the soft frame plays
+     * as a lost one, and its record says so. */
+    damaged[0][20] ^= 1;
+    damaged[1][9] ^= 1;
+    dstar_soft_from_hard(damaged, soft, 255U);
+    rc |= run_dstar_frame(damaged, NULL, &hard_run);
+    rc |= run_dstar_frame(NULL, soft, &soft_run);
+    rc |= expect_eq_mem("soft-dstar rejected frame decodes the same bits", soft_run.params, hard_run.params,
+                        sizeof(hard_run.params));
+    rc |= expect_eq_int("soft-dstar rejected frame counts the same", soft_run.errs2, hard_run.errs2);
+    rc |= expect_eq_int("soft-dstar hard plays six corrections", strchr(hard_run.err_str, 'R') == NULL, 1);
+    rc |= expect_eq_int("soft-dstar soft repeats them", strchr(soft_run.err_str, 'R') != NULL, 1);
+    rc |=
+        expect_eq_int("soft-dstar hard record is not rejected", (int)hard_run.tail_marks, (int)DSD_MBE_AMB_TAIL_MARKED);
+    rc |= expect_eq_int("soft-dstar soft record is rejected", (int)soft_run.tail_marks,
+                        (int)(DSD_MBE_AMB_TAIL_MARKED | DSD_MBE_AMB_TAIL_SOFT | DSD_MBE_AMB_TAIL_REJECTED));
 
     return rc;
 }
@@ -5805,18 +5836,30 @@ test_process_mbe_frame_soft_dstar_erasures_recover_hard_miscorrection(void) {
     return rc;
 }
 
-/* The live path must give exactly what mbelib's own D-STAR frame API gives, frame after frame, through repeats and
- * into muting. An uncorrectable C0 word makes even a recovered tone frame play as lost. A parallel reference with
- * the decode context cleared plays the tone and must differ there, or this comparison could not catch the context
- * being dropped. On the soft path the damaged tone bits have low confidence: its weighted correction count is zero,
- * so the uncorrectable-C0 verdict must reach synthesis independently of the count.
+/* The live path must give exactly what mbelib's own D-STAR frame API gives, frame after frame: through frames the
+ * frame decoder does not trust, which play as lost ones, into the mute their run ends in, and out of it on the good
+ * frames that follow. The decoder's verdict travels in the result's context flags, apart from its error counts
+ * (MBE_PROCESS_FLAG_C0_UNCORRECTABLE of the hard decoder, four errors in C0; MBE_PROCESS_FLAG_SOFT_REJECTED of the
+ * soft one, on what the soft cells say). A parallel reference with those flags cleared plays such a frame as decoded
+ * and must differ there, or this comparison could not catch the verdict being dropped on the way to synthesis.
  *
- * The sequence is a clean frame, random frames at random confidence, that tone frame, then frames carrying three
- * C0 parity errors plus the extended parity error: each C0 word is uncorrectable, and four repeats reach muting. */
+ * The sequence: a clean frame; random frames at random confidence; a tone frame with four C0 errors in weak cells; six
+ * frames with C0 cells 0, 2, 4 and 5 wrong; two clean frames; one with C0 cells 0 to 3 wrong; clean frames.
+ * - The tone frame: the hard decoder calls its C0 word uncorrectable and the tone plays as lost. The soft decoder
+ *   recovers it at no counted cost and trusts it: the tone plays.
+ * - Cells 0, 2, 4 and 5 are four of the eight in which a C0 word differs from the word whose data differ in the top
+ *   bit alone: at one confidence in every cell the received word is as near the one as the other, and C1 cannot choose
+ *   between them. Both decoders reject the frame; four in a row reach the mute.
+ * - Cells 0 to 3 hold two of those eight: uncorrectable for the hard decoder, recovered and trusted by the soft one,
+ *   which counts the four corrections. */
 enum {
     DSTAR_PARITY_RANDOM_FRAMES = 6,
     DSTAR_PARITY_TONE_FRAME = DSTAR_PARITY_RANDOM_FRAMES + 1,
-    DSTAR_PARITY_FRAMES = 20,
+    DSTAR_PARITY_REJECTED_FIRST = DSTAR_PARITY_TONE_FRAME + 1,
+    DSTAR_PARITY_REJECTED_FRAMES = 6,
+    DSTAR_PARITY_RECOVERED_FRAME = DSTAR_PARITY_REJECTED_FIRST + DSTAR_PARITY_REJECTED_FRAMES,
+    DSTAR_PARITY_ACCEPTED_FRAME = DSTAR_PARITY_RECOVERED_FRAME + 2,
+    DSTAR_PARITY_FRAMES = DSTAR_PARITY_ACCEPTED_FRAME + 3,
 };
 
 /* A tone frame: b0 is the tone pattern (ambe_d[0..5] set), and ambe_d[6..11], [42] and [43] give tone index 18. */
@@ -5844,6 +5887,40 @@ add_uncorrectable_dstar_c0_errors(char frame[4][24]) {
     }
 }
 
+/* Four of the eight cells in which a C0 word differs from its neighbour through the top data bit (cells 0, 2, 4, 5,
+ * 6, 10, 11 and 23, in either AMBE codec): at distance four from both, so the hard D-STAR decoder calls the word
+ * uncorrectable, and with one confidence in every cell the soft decoders, which cannot tell the two words apart,
+ * reject the frame whatever that confidence is. */
+static void
+add_tied_ambe_c0_errors(char frame[4][24]) {
+    static const int cells[4] = {0, 2, 4, 5};
+    for (int i = 0; i < 4; i++) {
+        frame[0][cells[i]] ^= 1;
+    }
+}
+
+/* What the voice chain was handed for the last frame, before it changed anything: the samples the vocoder made and
+ * what it said they are. The chain's own stages (its limit at the top of the scale among them) come after. */
+typedef struct {
+    int frames;
+    float samples[160];
+    int media;
+} vocoder_tap;
+
+static void
+vocoder_tap_observe(void* ctx, int slot, const float* frame, const dsd_voice_frame_info* info) {
+    vocoder_tap* tap = (vocoder_tap*)ctx;
+    (void)slot;
+    tap->frames++;
+    DSD_MEMCPY(tap->samples, frame, sizeof(tap->samples));
+    tap->media = info != NULL ? (int)info->media : -1;
+}
+
+/* The five flags a synthesis reports of what it did with a frame. */
+#define MBE_SYNTHESIS_STATUS_FLAGS                                                                                     \
+    (MBE_PROCESS_FLAG_TONE | MBE_PROCESS_FLAG_ERASURE | MBE_PROCESS_FLAG_REPEAT | MBE_PROCESS_FLAG_MUTE                \
+     | MBE_PROCESS_FLAG_SILENCE)
+
 static int
 run_dstar_library_parity(int soft_path, int synctype) {
     static dsd_opts opts;
@@ -5860,21 +5937,23 @@ run_dstar_library_parity(int soft_path, int synctype) {
     static mbe_parms bare_cur;
     static mbe_parms bare_prev;
     static mbe_parms bare_prev_enhanced;
+    static vocoder_tap tap;
     char tag[64];
     char label[128];
     uint32_t rng = 0x5990U;
     int muted = 0;
     int rc = 0;
+    const unsigned verdict = soft_path ? MBE_PROCESS_FLAG_SOFT_REJECTED : MBE_PROCESS_FLAG_C0_UNCORRECTABLE;
 
     DSD_SNPRINTF(tag, sizeof(tag), "dstar-parity %s synctype %d", soft_path ? "soft" : "hard", synctype);
     DSD_MEMSET(&opts, 0, sizeof(opts));
     pass_through_voice_chain(&opts);
     opts.floating_point = 1;
-    opts.audio_gain = 1.0f;
-    opts.audio_gainR = 1.0f;
     init_mbe_state(&state, &cur, &prev, &prev_enhanced, &cur2, &prev2, &prev_enhanced2);
     mbe_initMbeParms(&lib_cur, &lib_prev, &lib_prev_enhanced);
     mbe_initMbeParms(&bare_cur, &bare_prev, &bare_prev_enhanced);
+    DSD_MEMSET(&tap, 0, sizeof(tap));
+    dsd_voice_chain_set_observer_for_test(vocoder_tap_observe, &tap);
 
     for (int frame = 0; frame < DSTAR_PARITY_FRAMES; frame++) {
         char hard[4][24];
@@ -5889,6 +5968,8 @@ run_dstar_library_parity(int soft_path, int synctype) {
         mbe_process_result lib_result;
         mbe_process_result bare_result;
         const uint32_t seed = 0x5990U + (uint32_t)frame;
+        const int rejected_frame =
+            frame >= DSTAR_PARITY_REJECTED_FIRST && frame < DSTAR_PARITY_REJECTED_FIRST + DSTAR_PARITY_REJECTED_FRAMES;
 
         if (frame > 0 && frame <= DSTAR_PARITY_RANDOM_FRAMES) {
             fill_random_dstar_frame(&rng, hard, soft);
@@ -5901,7 +5982,9 @@ run_dstar_library_parity(int soft_path, int synctype) {
             }
         } else {
             rc |= expect_eq_int("dstar-parity clean fixture", build_dstar_voice_frame(frame, hard), 0);
-            if (frame > DSTAR_PARITY_TONE_FRAME) {
+            if (rejected_frame) {
+                add_tied_ambe_c0_errors(hard);
+            } else if (frame == DSTAR_PARITY_ACCEPTED_FRAME) {
                 add_uncorrectable_dstar_c0_errors(hard);
             }
             dstar_soft_from_hard(hard, soft, 200U);
@@ -5933,6 +6016,7 @@ run_dstar_library_parity(int soft_path, int synctype) {
 
         mbe_setThreadRngSeed(seed);
         state.synctype = synctype;
+        tap.frames = 0;
         if (soft_path) {
             processMbeFrameSoft(&opts, &state, owner_of(state.synctype), NULL, soft, NULL);
         } else {
@@ -5941,8 +6025,12 @@ run_dstar_library_parity(int soft_path, int synctype) {
 
         DSD_SNPRINTF(label, sizeof(label), "%s frame %d library call", tag, frame);
         rc |= expect_eq_int(label, lib_ret >= 0 && bare_ret >= 0, 1);
+        DSD_SNPRINTF(label, sizeof(label), "%s frame %d reached the voice chain", tag, frame);
+        rc |= expect_eq_int(label, tap.frames, 1);
         DSD_SNPRINTF(label, sizeof(label), "%s frame %d audio", tag, frame);
-        rc |= expect_eq_mem(label, state.audio_out_temp_buf, lib_audio, sizeof(lib_audio));
+        rc |= expect_eq_mem(label, tap.samples, lib_audio, sizeof(lib_audio));
+        DSD_SNPRINTF(label, sizeof(label), "%s frame %d media", tag, frame);
+        rc |= expect_eq_int(label, tap.media, (int)dsd_voice_media_of_mbe(lib_ret, lib_result.flags));
         DSD_SNPRINTF(label, sizeof(label), "%s frame %d errs", tag, frame);
         rc |= expect_eq_int(label, state.errs, expected_errs);
         DSD_SNPRINTF(label, sizeof(label), "%s frame %d errs2", tag, frame);
@@ -5952,20 +6040,47 @@ run_dstar_library_parity(int soft_path, int synctype) {
         if (frame == DSTAR_PARITY_TONE_FRAME) {
             DSD_SNPRINTF(label, sizeof(label), "%s tone frame C0 correction cost", tag);
             rc |= expect_eq_int(label, state.errs, soft_path ? 0 : 4);
-            DSD_SNPRINTF(label, sizeof(label), "%s tone frame repeats", tag);
+            DSD_SNPRINTF(label, sizeof(label), "%s tone frame verdict", tag);
+            rc |= expect_flag(label, lib_result.flags, verdict, soft_path ? 0 : 1);
+            DSD_SNPRINTF(label, sizeof(label), "%s tone frame is a tone", tag);
+            rc |= expect_flag(label, lib_result.flags, MBE_PROCESS_FLAG_TONE, 1);
+            DSD_SNPRINTF(label, sizeof(label), "%s tone frame repeats only when rejected", tag);
+            rc |= expect_flag(label, lib_result.flags, MBE_PROCESS_FLAG_REPEAT, soft_path ? 0 : 1);
+        }
+        if (rejected_frame) {
+            DSD_SNPRINTF(label, sizeof(label), "%s frame %d is rejected", tag, frame);
+            rc |= expect_flag(label, lib_result.flags, verdict, 1);
+            DSD_SNPRINTF(label, sizeof(label), "%s frame %d plays as lost", tag, frame);
             rc |= expect_flag(label, lib_result.flags, MBE_PROCESS_FLAG_REPEAT, 1);
-            DSD_SNPRINTF(label, sizeof(label), "%s tone frame plays without the C0 context", tag);
+            DSD_SNPRINTF(label, sizeof(label), "%s frame %d is concealed", tag, frame);
+            rc |= expect_eq_int(label, tap.media, (int)DSD_VOICE_MEDIA_CONCEALED);
+        }
+        if (frame == DSTAR_PARITY_REJECTED_FIRST) {
+            DSD_SNPRINTF(label, sizeof(label), "%s first rejected frame plays without the verdict", tag);
             rc |= expect_flag(label, bare_result.flags, MBE_PROCESS_FLAG_REPEAT, 0);
-            DSD_SNPRINTF(label, sizeof(label), "%s tone frame differs without the C0 context", tag);
+            DSD_SNPRINTF(label, sizeof(label), "%s first rejected frame differs without the verdict", tag);
             rc |= expect_eq_int(label, audio_frames_differ(bare_audio, lib_audio), 1);
+        }
+        if (frame == DSTAR_PARITY_RECOVERED_FRAME) {
+            DSD_SNPRINTF(label, sizeof(label), "%s the run of rejected frames reached the mute", tag);
+            rc |= expect_eq_int(label, muted > 0, 1);
+            DSD_SNPRINTF(label, sizeof(label), "%s the good frame after the mute plays", tag);
+            rc |= expect_eq_int(label, (int)(lib_result.flags & MBE_SYNTHESIS_STATUS_FLAGS), 0);
+            DSD_SNPRINTF(label, sizeof(label), "%s the good frame after the mute is speech", tag);
+            rc |= expect_eq_int(label, tap.media, (int)DSD_VOICE_MEDIA_SPEECH);
+        }
+        if (frame == DSTAR_PARITY_ACCEPTED_FRAME) {
+            DSD_SNPRINTF(label, sizeof(label), "%s four C0 errors outside the tie: verdict", tag);
+            rc |= expect_flag(label, lib_result.flags, verdict, soft_path ? 0 : 1);
+            DSD_SNPRINTF(label, sizeof(label), "%s four C0 errors outside the tie: repeat", tag);
+            rc |= expect_flag(label, lib_result.flags, MBE_PROCESS_FLAG_REPEAT, soft_path ? 0 : 1);
         }
         if (lib_ret >= 0 && (lib_result.flags & MBE_PROCESS_FLAG_MUTE) != 0U) {
             muted++;
         }
     }
 
-    DSD_SNPRINTF(label, sizeof(label), "%s reached a muted frame", tag);
-    rc |= expect_eq_int(label, muted > 0, 1);
+    dsd_voice_chain_set_observer_for_test(NULL, NULL);
     dsd_state_ext_free_all(&state);
     return rc;
 }

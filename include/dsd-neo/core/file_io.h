@@ -28,14 +28,31 @@
 extern "C" {
 #endif
 
+struct mbe_process_result;
+
 void saveImbe4400Data(dsd_opts* opts, const dsd_state* state, const char* imbe_d);
 /* AMBE 2450 records (.amb): the error byte packs the frame's C0 and total error counts behind DSD_MBE_AMB_ERR_FLAG,
-   which -r replay restores as C0 context and error rate. A byte without the flag is a total alone (older captures,
-   other tools). */
+   which -r replay restores as C0 context and error rate. A byte without the flag is a total alone: a frame that was
+   decoded without C0 context (YSF V/D type 2), older captures, other tools. */
 #define DSD_MBE_AMB_ERR_FLAG      0x80U
 #define DSD_MBE_AMB_ERR_C0_SHIFT  4
 #define DSD_MBE_AMB_ERR_C0_MAX    7
 #define DSD_MBE_AMB_ERR_TOTAL_MAX 15
+/* The last byte of an AMBE record (.amb and .dmb) holds the frame's 49th bit in bit 0, which is all any reader takes
+   of it (DSD, dsd-fme and this one mask the rest). A record the capture writes (dsd_mbe_out_write_result()) says more
+   in the bits above: DSD_MBE_AMB_TAIL_MARKED, that the two marks beside it are the frame's; DSD_MBE_AMB_TAIL_SOFT,
+   that it was decoded from soft decisions; DSD_MBE_AMB_TAIL_REJECTED, that the frame decoder did not trust its code
+   words (mbelib-neo's MBE_PROCESS_FLAG_SOFT_REJECTED, or MBE_PROCESS_FLAG_C0_UNCORRECTABLE of a hard D-STAR decode),
+   so the frame played as a lost one. -r replay hands them back to mbelib-neo, which the counts alone cannot tell: a
+   rejected frame repeats as it did live, and a D-STAR frame mutes on its error level only if it was decoded hard.
+   Bits 4 to 1 are written 0 and not read. A record without DSD_MBE_AMB_TAIL_MARKED (older captures, other tools,
+   saveAmbe2450Data()) replays as it always has: its other bits are not read, and a .dmb frame plays as soft input. */
+#define DSD_MBE_AMB_TAIL_BIT      0x01U
+#define DSD_MBE_AMB_TAIL_MARKED   0x80U
+#define DSD_MBE_AMB_TAIL_SOFT     0x40U
+#define DSD_MBE_AMB_TAIL_REJECTED 0x20U
+/* One legacy .amb record from state's counts (slot 1: errs, errs2; slot 2: errsR, errs2R), its C0 count always behind
+   DSD_MBE_AMB_ERR_FLAG and its last byte unmarked. The capture writes its records with dsd_mbe_out_write_result(). */
 void saveAmbe2450Data(dsd_opts* opts, const dsd_state* state, const char* ambe_d);
 void saveAmbe2450DataR(dsd_opts* opts, const dsd_state* state, const char* ambe_d);
 int dsd_frame_log_enabled(const dsd_opts* opts);
@@ -124,6 +141,17 @@ void dsd_mbe_out_write(dsd_opts* opts, dsd_state* state, int slot, dsd_mbe_out_f
  * (issue #637): X2-TDMA records both of its slots in the one slot-1 file. */
 void dsd_mbe_out_write_rx(dsd_opts* opts, dsd_state* state, int slot, int rx_slot, dsd_mbe_out_format format,
                           const char* bits);
+/**
+ * dsd_mbe_out_write_rx() of a frame with the result it was synthesized with (issue #1127): @p result as the
+ * mbe_process*Dataf() call that played @p bits left it, so its counts and context flags are the ones mbelib-neo
+ * judged the frame by, whatever slot it came from and whatever state->errs holds by now. The record keeps what a
+ * replay has to hand back: the total; for an .amb record the C0 count behind DSD_MBE_AMB_ERR_FLAG when the synthesis
+ * had C0 context (the plain total when it had none); and the marks of DSD_MBE_AMB_TAIL_MARKED in the last byte of an
+ * AMBE record. dsd_mbe_out_write() and dsd_mbe_out_write_rx() are for a caller with counts alone: they read
+ * state->errs/errs2 (slot 2: errsR/errs2R) and leave the record unmarked.
+ */
+void dsd_mbe_out_write_result(dsd_opts* opts, dsd_state* state, int slot, int rx_slot, dsd_mbe_out_format format,
+                              const char* bits, const struct mbe_process_result* result);
 /** Close the captures in slot_mask that belong to synctype's owner, or that a caller attached (owner 0). */
 void dsd_mbe_out_close_protocol(dsd_opts* opts, dsd_state* state, int slot_mask, int synctype);
 void openWavOutFileLR(dsd_opts* opts, dsd_state* state);

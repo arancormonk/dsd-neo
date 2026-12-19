@@ -10284,6 +10284,34 @@ add_test(
     COMMAND dsd-neo_test_core_mbe_transform_context
 )
 
+# Issue #1127: a capture record keeps what mbelib-neo judged its frame by, so -r replays it as it was decoded.
+add_executable(
+    dsd-neo_test_core_mbe_record_replay
+    core/test_core_mbe_record_replay.c
+)
+target_include_directories(
+    dsd-neo_test_core_mbe_record_replay
+    PRIVATE
+        ${PROJECT_SOURCE_DIR}/include
+        ${PROJECT_SOURCE_DIR}/src
+        ${PROJECT_SOURCE_DIR}/src/core
+        ${_PUBLIC_INCLUDES}
+)
+target_link_libraries(
+    dsd-neo_test_core_mbe_record_replay
+    PRIVATE
+        dsd-neo_core
+        dsd-neo_proto_nxdn
+        dsd-neo_proto_dmr
+        dsd-neo_feature_codec2
+        dsd-neo_test_support
+        ${LIBS}
+)
+add_test(
+    NAME CORE_MBE_RECORD_REPLAY
+    COMMAND dsd-neo_test_core_mbe_record_replay
+)
+
 # Issue #656: crypto transforms stay with the protocol that owns the voice; keystream reads stay in the keystream.
 add_executable(
     dsd-neo_test_core_mbe_crypto_scope

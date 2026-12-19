@@ -2214,7 +2214,10 @@ test_process_ysf_faded_call_takes_no_other_callers_terminator(void) {
 
 #ifndef DSD_YSF_TEST_REAL_VOCODER
 /* V/D2 decodes straight through mbelib: each block is captured after the vocoder settled its error counts (0 for a
-   block mbelib refused), in the record format -r reads back. */
+   block mbelib refused), in the record format -r reads back. The synthesis is given a total alone, no C0 context, so
+   the record keeps the total alone too, below DSD_MBE_AMB_ERR_FLAG: a replay then judges the block by the rule the
+   live decode judged it by (issue #1127; a count behind the flag would be replayed as the errors of the first code
+   word). Its last byte carries the marks of a hard-decision decode. */
 static void
 test_process_ysf_vd_type2_captures_each_block(void) {
     static dsd_opts opts;
@@ -2242,16 +2245,14 @@ test_process_ysf_vd_type2_captures_each_block(void) {
     assert(memcmp(bytes, ".amb", 4) == 0);
     for (int block = 0; block < 5; block++) {
         const unsigned char* rec = &bytes[4 + (block * 8)];
-        /* The record packs the C0 and total counts (DSD_MBE_AMB_ERR_FLAG); without C0 context both are the total. */
         const unsigned total = block == 3 ? 0U : (unsigned)(4 + block);
-        const unsigned c0 = total > (unsigned)DSD_MBE_AMB_ERR_C0_MAX ? (unsigned)DSD_MBE_AMB_ERR_C0_MAX : total;
-        assert(rec[0] == (unsigned char)(DSD_MBE_AMB_ERR_FLAG | (c0 << DSD_MBE_AMB_ERR_C0_SHIFT) | total));
+        assert(rec[0] == (unsigned char)total);
         unsigned char want[7];
         DSD_MEMSET(want, 0, sizeof want);
         for (int i = 0; i < 48; i++) {
             want[i / 8] = (unsigned char)((want[i / 8] << 1) | (unsigned char)(g_mbe_ambe[block][i] & 1));
         }
-        want[6] = (unsigned char)g_mbe_ambe[block][48];
+        want[6] = (unsigned char)(((unsigned)g_mbe_ambe[block][48] & DSD_MBE_AMB_TAIL_BIT) | DSD_MBE_AMB_TAIL_MARKED);
         assert(memcmp(&rec[1], want, sizeof want) == 0);
     }
     capture_dir_end();

@@ -371,27 +371,60 @@ decrypt_ambe_with_pr_key(const dsd_state* state, char ambe_d[49]) {
     (void)dmr_basic_privacy_apply_frame49(state->K, ambe_d);
 }
 
-/* Decode and synthesize one .amb/.dmb record into audio_out_temp_buf; returns what the synthesis made. */
+/* The context flags an .amb record's marks give back to mbelib-neo's AMBE 2450 data API: soft input, and its soft
+   decoder's verdict for a rejected frame, which then plays as a lost frame whatever its counts are (issue #1127). The
+   hard decoder at this rate has no verdict of its own (its four C0 errors are in the count), so a rejected mark on a
+   record that says hard is given the same way: a frame marked rejected is never played as decoded. */
+static unsigned
+ambe2450_record_flags(const dsd_mbe_record_context* record) {
+    unsigned flags = 0U;
+    if (record->soft) {
+        flags |= MBE_PROCESS_FLAG_SOFT_INPUT;
+    }
+    if (record->rejected) {
+        flags |= MBE_PROCESS_FLAG_SOFT_REJECTED;
+    }
+    return flags;
+}
+
+/* The same for a .dmb record and the AMBE 2400 data API. A marked record says how its frame was decoded: hard, which
+   mutes on the error level, with MBE_PROCESS_FLAG_C0_UNCORRECTABLE for a rejected frame; or soft, with
+   MBE_PROCESS_FLAG_SOFT_REJECTED for one. A record without the marks (older captures, other tools) plays as soft
+   input with no verdict, as it always has: D-STAR voice is decoded with soft decisions (processMbeFrameSoft()). */
+static unsigned
+ambe2400_record_flags(const dsd_mbe_record_context* record) {
+    if (!record->marked) {
+        return MBE_PROCESS_FLAG_SOFT_INPUT;
+    }
+    if (record->soft) {
+        return MBE_PROCESS_FLAG_SOFT_INPUT | (record->rejected ? MBE_PROCESS_FLAG_SOFT_REJECTED : 0U);
+    }
+    return record->rejected ? MBE_PROCESS_FLAG_C0_UNCORRECTABLE : 0U;
+}
+
+/* Decode and synthesize one .amb/.dmb record into audio_out_temp_buf, with what @p record keeps of its live decode;
+   returns what the synthesis made. */
 static dsd_voice_media
-decode_ambe_file_frame(dsd_state* state, char ambe_d[49], char file_err_str[260]) {
+decode_ambe_file_frame(dsd_state* state, char ambe_d[49], const dsd_mbe_record_context* record,
+                       char file_err_str[260]) {
     mbe_process_result result;
-    init_mbe_file_result(&result, state->errs2);
+    init_mbe_file_result(&result, record->total);
     int ret = MBE_STATUS_INVALID_ARGUMENT;
     if (state->mbe_file_type == 1) {
-        /* A record saveAmbe2450Data() packed carries the frame's C0 count: replay it as C0 context, so the frame
-           repeats as it did live. A total alone (older captures) keeps mbelib's no-context rule. */
-        if (state->mbe_file_c0_valid && state->errs <= state->errs2) {
+        /* A record with the frame's C0 count behind DSD_MBE_AMB_ERR_FLAG replays it as C0 context, so the frame
+           repeats as it did live. A total alone (a frame decoded without C0 context, older captures) keeps mbelib's
+           no-context rule. */
+        if (record->c0_valid && record->c0 <= record->total) {
             result.flags |= MBE_PROCESS_FLAG_C0_VALID;
-            result.c0_errors = state->errs;
-            result.protected_errors = state->errs2 - state->errs;
+            result.c0_errors = record->c0;
+            result.protected_errors = record->total - record->c0;
         }
+        result.flags |= ambe2450_record_flags(record);
         file_err_str[0] = '\0';
         ret = mbe_processAmbe2450Dataf(state->audio_out_temp_buf, &result, ambe_d, state->cur_mp, state->prev_mp,
                                        state->prev_mp_enhanced);
     } else if (state->mbe_file_type == 2) {
-        /* D-STAR voice is decoded with soft decisions (processMbeFrameSoft()), which keeps mbelib from muting AMBE 2400
-           on its error rate; a .dmb record replays the same way. */
-        result.flags |= MBE_PROCESS_FLAG_SOFT_INPUT;
+        result.flags |= ambe2400_record_flags(record);
         file_err_str[0] = '\0';
         ret = mbe_processAmbe2400Dataf(state->audio_out_temp_buf, &result, ambe_d, state->cur_mp, state->prev_mp,
                                        state->prev_mp_enhanced);
@@ -408,12 +441,13 @@ static void
 play_ambe_file_frame(dsd_opts* opts, dsd_state* state, const dsd_mbe_file_record* rec, char file_err_str[260],
                      int want_static_wav) {
     char ambe_d[49];
-    dsd_mbe_file_take_ambe(opts, state, rec, ambe_d);
+    dsd_mbe_record_context record;
+    dsd_mbe_file_take_ambe(opts, state, rec, ambe_d, &record);
     // DMR basic privacy is an AMBE+2 transform: D-STAR's AMBE 2400 (.dmb) frames never carry it (issue #656).
     if (state->mbe_file_type == 1) {
         decrypt_ambe_with_pr_key(state, ambe_d);
     }
-    const dsd_voice_media media = decode_ambe_file_frame(state, ambe_d, file_err_str);
+    const dsd_voice_media media = decode_ambe_file_frame(state, ambe_d, &record, file_err_str);
     play_mbe_output_frame(opts, state, want_static_wav, media);
 }
 
@@ -456,6 +490,9 @@ typedef struct {
     /* What the synthesis made (dsd_voice_media_of_mbe() of its result), for the voice chain: NONE until a decode site
        synthesizes the frame, so a decode failure and a P25 tail erasure stay NONE. */
     dsd_voice_media media;
+    /* The result the frame was synthesized with, for its capture record (dsd_mbe_out_write_result()): the frame's own
+       counts and context flags, whichever slot it came from and whatever a later frame leaves in state->errs. */
+    mbe_process_result result;
 } mbe_frame_ctx_t;
 
 /* Key selection by the signalled ALG ID / KEY ID belongs to the protocols that signal them to the vocoder. NXDN voice
@@ -502,6 +539,7 @@ mbe_prepare_frame_state(dsd_state* state, mbe_frame_ctx_t* frame_ctx, const dsd_
     frame_ctx->synth = NULL;
     frame_ctx->synth_slot = 0;
     frame_ctx->media = DSD_VOICE_MEDIA_NONE;
+    mbe_initProcessResult(&frame_ctx->result);
 
     if (protocol == DSD_VOICE_PROTOCOL_DMR) {
         (void)dsd_dmr_apply_forced_algid(state);
@@ -517,10 +555,12 @@ mbe_prepare_frame_state(dsd_state* state, mbe_frame_ctx_t* frame_ctx, const dsd_
     DSD_MEMSET(frame_ctx->ambe_d, 0, sizeof(frame_ctx->ambe_d));
 }
 
-/* Keep what the frame's synthesis (@p ret and @p result of an mbe_process*Dataf() call) made, for the voice chain. */
+/* Keep what the frame's synthesis (@p ret and @p result of an mbe_process*Dataf() call) made, for the voice chain,
+   and the result itself for the frame's capture record. */
 static void
 mbe_note_synthesis(mbe_frame_ctx_t* frame_ctx, int ret, const mbe_process_result* result) {
     frame_ctx->media = dsd_voice_media_of_mbe(ret, result->flags);
+    frame_ctx->result = dsd_mbe_record_result(ret, result);
 }
 
 static void
@@ -995,8 +1035,9 @@ mbe_process_provoice(dsd_opts* opts, dsd_state* state, char imbe7100_fr[7][24],
 static void
 mbe_process_dstar(dsd_opts* opts, dsd_state* state, char ambe_fr[4][24], dsd_vocoder_soft_bit ambe_soft_fr[4][24],
                   mbe_frame_ctx_t* frame_ctx) {
-    /* The decode's result goes to the 2400 data API unchanged, soft-input flag included: its C0 error count is what
-     * decides whether a tone frame is played or replaced with comfort noise. */
+    /* The decode's result goes to the 2400 data API unchanged: the soft-input flag, which keeps the error level from
+     * muting, and the frame decoder's verdict (MBE_PROCESS_FLAG_SOFT_REJECTED of the soft decoder, or
+     * MBE_PROCESS_FLAG_C0_UNCORRECTABLE of the hard one), with which the frame plays as a lost one. */
     mbe_process_result result;
     if (!decode_ambe2400_frame(state, ambe_fr, ambe_soft_fr, frame_ctx->ambe_d, &result)) {
         store_process_result(MBE_STATUS_INVALID_BITS, state->audio_out_temp_buf, &state->errs, &state->errs2,
@@ -1016,19 +1057,11 @@ mbe_process_dstar(dsd_opts* opts, dsd_state* state, char ambe_fr[4][24], dsd_voc
 }
 
 static void
-mbe_save_x2_frame(dsd_opts* opts, dsd_state* state, const char* ambe_d) {
-    /* X2 records both timeslots in one interleaved .amb stream, each record with its own slot's error counts. */
-    int saved_errs = state->errs;
-    int saved_errs2 = state->errs2;
-
-    if (state->currentslot == 1) {
-        state->errs = state->errsR;
-        state->errs2 = state->errs2R;
-    }
-    /* Judged by the slot it was received on, written to the one file. */
-    dsd_mbe_out_write_rx(opts, state, 0, state->currentslot == 1 ? 1 : 0, DSD_MBE_OUT_FORMAT_AMBE, ambe_d);
-    state->errs = saved_errs;
-    state->errs2 = saved_errs2;
+mbe_save_x2_frame(dsd_opts* opts, dsd_state* state, const mbe_frame_ctx_t* frame_ctx) {
+    /* X2 records both timeslots in one interleaved .amb stream, each record from its own frame's result. Judged by the
+       slot it was received on, written to the one file. */
+    dsd_mbe_out_write_result(opts, state, 0, state->currentslot == 1 ? 1 : 0, DSD_MBE_OUT_FORMAT_AMBE,
+                             frame_ctx->ambe_d, &frame_ctx->result);
 }
 
 static void
@@ -2466,12 +2499,12 @@ mbe_capture_fdma_frame(dsd_opts* opts, dsd_state* state, const mbe_frame_ctx_t* 
     }
     if (frame_ctx->capture == MBE_CAPTURE_P25P1) {
         if (mbe_capture_slot_verdict_allows(state, state->currentslot)) {
-            dsd_mbe_out_write(opts, state, 0, DSD_MBE_OUT_FORMAT_IMBE, frame_ctx->imbe_d);
+            dsd_mbe_out_write_result(opts, state, 0, 0, DSD_MBE_OUT_FORMAT_IMBE, frame_ctx->imbe_d, &frame_ctx->result);
         }
     } else if (frame_ctx->capture == MBE_CAPTURE_PROVOICE) {
-        dsd_mbe_out_write(opts, state, 0, DSD_MBE_OUT_FORMAT_IMBE, frame_ctx->imbe_d);
+        dsd_mbe_out_write_result(opts, state, 0, 0, DSD_MBE_OUT_FORMAT_IMBE, frame_ctx->imbe_d, &frame_ctx->result);
     } else {
-        dsd_mbe_out_write(opts, state, 0, DSD_MBE_OUT_FORMAT_DSTAR, frame_ctx->ambe_d);
+        dsd_mbe_out_write_result(opts, state, 0, 0, DSD_MBE_OUT_FORMAT_DSTAR, frame_ctx->ambe_d, &frame_ctx->result);
     }
 }
 
@@ -2485,7 +2518,7 @@ mbe_capture_verdict_frame(dsd_opts* opts, dsd_state* state, const mbe_frame_ctx_
     }
     if (frame_ctx->capture == MBE_CAPTURE_NXDN) {
         if (mbe_capture_slot_verdict_allows(state, state->currentslot) && mbe_record_policy_allows(opts, state, 0)) {
-            dsd_mbe_out_write(opts, state, 0, DSD_MBE_OUT_FORMAT_AMBE, frame_ctx->ambe_d);
+            dsd_mbe_out_write_result(opts, state, 0, 0, DSD_MBE_OUT_FORMAT_AMBE, frame_ctx->ambe_d, &frame_ctx->result);
         }
         return;
     }
@@ -2493,7 +2526,8 @@ mbe_capture_verdict_frame(dsd_opts* opts, dsd_state* state, const mbe_frame_ctx_
     const int policy_slot = (slot == 1 && !DSD_SYNC_IS_YSF(state->synctype)) ? 1 : 0;
     if (mbe_dmr_output_slot_enabled(opts, state, slot) && mbe_capture_slot_verdict_allows(state, slot)
         && mbe_record_policy_allows(opts, state, policy_slot)) {
-        dsd_mbe_out_write(opts, state, slot, DSD_MBE_OUT_FORMAT_AMBE, frame_ctx->ambe_d);
+        dsd_mbe_out_write_result(opts, state, slot, slot, DSD_MBE_OUT_FORMAT_AMBE, frame_ctx->ambe_d,
+                                 &frame_ctx->result);
     }
 }
 
@@ -2508,7 +2542,7 @@ mbe_capture_frame(dsd_opts* opts, dsd_state* state, const mbe_frame_ctx_t* frame
         case MBE_CAPTURE_X2:
             if (dsd_mbe_out_enabled(opts, 0) && mbe_capture_slot_verdict_allows(state, state->currentslot)
                 && mbe_record_policy_allows(opts, state, state->currentslot == 1 ? 1 : 0)) {
-                mbe_save_x2_frame(opts, state, frame_ctx->ambe_d);
+                mbe_save_x2_frame(opts, state, frame_ctx);
             }
             break;
         case MBE_CAPTURE_NXDN:

@@ -643,10 +643,10 @@ ysf_write_bypassed_call_wav(const dsd_opts* opts, dsd_state* state) {
 // V/D2's MBE capture (-d), for the same reason and under the same record policy as its per-call WAV: the frame never
 // reaches the vocoder's capture stage (issue #661).
 static void
-ysf_capture_bypassed_frame(dsd_opts* opts, dsd_state* state, const char ambe_d[49]) {
+ysf_capture_bypassed_frame(dsd_opts* opts, dsd_state* state, const char ambe_d[49], const mbe_process_result* result) {
     int allow = 0;
     if (dsd_mbe_out_enabled(opts, 0) && dsd_audio_record_policy_gate_slot(opts, state, 0, &allow) == 0 && allow) {
-        dsd_mbe_out_write(opts, state, 0, DSD_MBE_OUT_FORMAT_AMBE, ambe_d);
+        dsd_mbe_out_write_result(opts, state, 0, 0, DSD_MBE_OUT_FORMAT_AMBE, ambe_d, result);
     }
 }
 
@@ -983,6 +983,8 @@ ysf_handle_vd_type2(dsd_opts* opts, dsd_state* state, const ysf_fich_info* info)
             state->errs = 0;
             state->errs2 = 0;
             state->err_str[0] = '\0';
+            /* A synthesis that failed judged nothing: the frame's record keeps no count either. */
+            mbe_initProcessResult(&result);
         } else {
             dsd_mbe_float_to_pcm16_scale(state->audio_out_temp_buf);
             state->errs = ((result.flags & MBE_PROCESS_FLAG_C0_VALID) != 0u) ? result.c0_errors : result.total_errors;
@@ -1000,8 +1002,9 @@ ysf_handle_vd_type2(dsd_opts* opts, dsd_state* state, const ysf_fich_info* info)
             PrintAMBEData(opts, state, ambe_d);
         }
 
-        ysf_capture_bypassed_frame(opts, state, ambe_d);
-        ysf_emit_audio_from_temp(opts, state, true, dsd_voice_media_of_mbe(ret, result.flags));
+        const dsd_voice_media media = dsd_voice_media_of_mbe(ret, result.flags);
+        ysf_capture_bypassed_frame(opts, state, ambe_d, &result);
+        ysf_emit_audio_from_temp(opts, state, true, media);
     }
     if (ysf_carrier_left(state, info)) {
         return;

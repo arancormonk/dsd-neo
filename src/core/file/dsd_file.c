@@ -109,9 +109,11 @@ saveImbe4400Data(dsd_opts* opts, const dsd_state* state, const char* imbe_d) {
     }
 }
 
-/* One AMBE record: the error byte, six packed bytes, then the final bit. */
+/* One AMBE record: the error byte, six packed bytes, then the final bit in a byte of its own. @p tail_marks (the
+   DSD_MBE_AMB_TAIL_* marks, DSD_MBE_AMB_TAIL_MARKED among them) go in that byte above the bit; 0 writes the byte as
+   it always was, the frame's last cell whole. */
 static void
-save_ambe_record(FILE* f, int errors, const char* ambe_d) {
+save_ambe_record(FILE* f, int errors, const char* ambe_d, unsigned tail_marks) {
     fputc((unsigned char)(errors < 0 ? 0 : errors), f);
     int k = 0;
     for (int i = 0; i < 6; i++) {
@@ -122,7 +124,11 @@ save_ambe_record(FILE* f, int errors, const char* ambe_d) {
         }
         fputc(b, f);
     }
-    fputc((unsigned char)ambe_d[48], f);
+    if (tail_marks != 0U) {
+        fputc((unsigned char)(((unsigned)ambe_d[48] & DSD_MBE_AMB_TAIL_BIT) | tail_marks), f);
+    } else {
+        fputc((unsigned char)ambe_d[48], f);
+    }
 }
 
 static int
@@ -130,11 +136,13 @@ clamp_count(int count, int max) {
     return count < 0 ? 0 : (count > max ? max : count);
 }
 
-/* An AMBE 2450 record's error byte packs the frame's C0 error count (state->errs) and total (state->errs2) behind
-   DSD_MBE_AMB_ERR_FLAG: replay restores the C0 count as C0 context, so a frame repeats as it did live (4,
-   uncorrectable), and the total for mbelib's error rate, which mutes a long noisy stream as it did live. mbelib-neo
-   2.5's totals count parity bits; replaying one alone through mbelib's no-context rule (more than 3) would repeat
-   frames the channel decoder corrected. A byte without the flag is a total (older captures, other tools). */
+/* An AMBE 2450 record's error byte packs the frame's C0 error count and total behind DSD_MBE_AMB_ERR_FLAG: replay
+   restores the C0 count as C0 context, so a frame repeats as it did live (4, uncorrectable), and the total for
+   mbelib's error rate, which mutes a long noisy stream as it did live. mbelib-neo's totals count parity bits;
+   replaying one alone through mbelib's no-context rule (more than 3) would repeat frames the channel decoder
+   corrected. A byte without the flag is a total: a frame decoded without C0 context, older captures, other tools.
+   The counts are not all a replay needs: a soft-decision frame can be rejected with nothing counted against it, which
+   the record's last byte says (DSD_MBE_AMB_TAIL_REJECTED, ambe_tail_marks()). */
 static int
 pack_ambe_errors(int c0, int total) {
     return (int)(DSD_MBE_AMB_ERR_FLAG | ((unsigned)clamp_count(c0, DSD_MBE_AMB_ERR_C0_MAX) << DSD_MBE_AMB_ERR_C0_SHIFT)
@@ -143,12 +151,38 @@ pack_ambe_errors(int c0, int total) {
 
 void
 saveAmbe2450Data(dsd_opts* opts, const dsd_state* state, const char* ambe_d) {
-    save_ambe_record(opts->mbe_out_f, pack_ambe_errors(state->errs, state->errs2), ambe_d);
+    save_ambe_record(opts->mbe_out_f, pack_ambe_errors(state->errs, state->errs2), ambe_d, 0U);
 }
 
 void
 saveAmbe2450DataR(dsd_opts* opts, const dsd_state* state, const char* ambe_d) {
-    save_ambe_record(opts->mbe_out_fR, pack_ambe_errors(state->errsR, state->errs2R), ambe_d);
+    save_ambe_record(opts->mbe_out_fR, pack_ambe_errors(state->errsR, state->errs2R), ambe_d, 0U);
+}
+
+/* The marks an AMBE record's last byte carries for a frame synthesized with @p result: read from the decoder's
+   context flags, which the synthesis keeps, never from what it then did (a repeat or a mute follows from them and
+   from the decoder's history, which a replay rebuilds). */
+static unsigned
+ambe_tail_marks(const mbe_process_result* result) {
+    unsigned marks = DSD_MBE_AMB_TAIL_MARKED;
+    if ((result->flags & MBE_PROCESS_FLAG_SOFT_INPUT) != 0U) {
+        marks |= DSD_MBE_AMB_TAIL_SOFT;
+    }
+    if ((result->flags & (MBE_PROCESS_FLAG_SOFT_REJECTED | MBE_PROCESS_FLAG_C0_UNCORRECTABLE)) != 0U) {
+        marks |= DSD_MBE_AMB_TAIL_REJECTED;
+    }
+    return marks;
+}
+
+/* An AMBE 2450 record's error byte for a frame synthesized with @p result: packed as pack_ambe_errors() has it when
+   the synthesis had C0 context; the total alone, below the flag, when it had none (YSF V/D type 2), so the replay
+   gives mbelib-neo none either. */
+static int
+ambe_result_error_byte(const mbe_process_result* result) {
+    if ((result->flags & MBE_PROCESS_FLAG_C0_VALID) != 0U) {
+        return pack_ambe_errors(result->c0_errors, result->total_errors);
+    }
+    return clamp_count(result->total_errors, (int)DSD_MBE_AMB_ERR_FLAG - 1);
 }
 
 static int
@@ -452,7 +486,8 @@ dsd_mbe_file_take_imbe(dsd_opts* opts, dsd_state* state, const dsd_mbe_file_reco
 }
 
 void
-dsd_mbe_file_take_ambe(dsd_opts* opts, dsd_state* state, const dsd_mbe_file_record* rec, char* ambe_d) {
+dsd_mbe_file_take_ambe(dsd_opts* opts, dsd_state* state, const dsd_mbe_file_record* rec, char* ambe_d,
+                       dsd_mbe_record_context* context) {
     const unsigned c = rec->bytes[0];
     if ((c & DSD_MBE_AMB_ERR_FLAG) != 0U) {
         state->errs = (int)((c >> DSD_MBE_AMB_ERR_C0_SHIFT) & (unsigned)DSD_MBE_AMB_ERR_C0_MAX);
@@ -470,7 +505,18 @@ dsd_mbe_file_take_ambe(dsd_opts* opts, dsd_state* state, const dsd_mbe_file_reco
     if (opts->payload == 1) {
         DSD_FPRINTF(stderr, " err = [%X] [%X] ", state->errs, state->errs2);
     }
-    ambe_d[48] = (char)(rec->bytes[7] & 1U);
+    const unsigned tail = rec->bytes[7];
+    ambe_d[48] = (char)(tail & DSD_MBE_AMB_TAIL_BIT);
+    if (context != NULL) {
+        /* The marks count only behind DSD_MBE_AMB_TAIL_MARKED: a record without it says nothing of the decode. */
+        const int marked = (tail & DSD_MBE_AMB_TAIL_MARKED) != 0U;
+        context->total = state->errs2;
+        context->c0 = state->errs;
+        context->c0_valid = (uint8_t)(state->mbe_file_c0_valid != 0);
+        context->marked = (uint8_t)marked;
+        context->soft = (uint8_t)(marked && (tail & DSD_MBE_AMB_TAIL_SOFT) != 0U);
+        context->rejected = (uint8_t)(marked && (tail & DSD_MBE_AMB_TAIL_REJECTED) != 0U);
+    }
     if (dsd_frame_log_enabled(opts)) {
         unsigned long long ambe = convert_bits_into_output((uint8_t*)ambe_d, 49);
         ambe = ambe << 7;
@@ -495,7 +541,7 @@ readAmbe2450Data(dsd_opts* opts, dsd_state* state, char* ambe_d) {
     if (dsd_mbe_file_read_record(opts->mbe_in_f, DSD_MBE_RECORD_AMBE_2450, &rec) != DSD_MBE_READ_OK) {
         return 1;
     }
-    dsd_mbe_file_take_ambe(opts, state, &rec, ambe_d);
+    dsd_mbe_file_take_ambe(opts, state, &rec, ambe_d, NULL);
     return 0;
 }
 
@@ -929,9 +975,41 @@ dsd_mbe_out_write(dsd_opts* opts, dsd_state* state, int slot, dsd_mbe_out_format
     dsd_mbe_out_write_rx(opts, state, slot, slot, format, bits);
 }
 
+/* One record of @p format for @p bits into slot's open capture: from @p result when the caller has the frame's (its
+   counts, context and marks), else from state's counts, unmarked. */
+static void
+mbe_out_save_record(dsd_opts* opts, const dsd_state* state, int slot, dsd_mbe_out_format format, const char* bits,
+                    const mbe_process_result* result) {
+    FILE* const f = slot == 1 ? opts->mbe_out_fR : opts->mbe_out_f;
+    if (format == DSD_MBE_OUT_FORMAT_IMBE) {
+        saveImbe4400Data(opts, state, bits);
+    } else if (format == DSD_MBE_OUT_FORMAT_DSTAR) {
+        /* AMBE 2400's error level takes the total, so a .dmb record keeps it: below DSD_MBE_AMB_ERR_FLAG, which the
+           reader takes for an .amb record's packed counts in either file type. */
+        if (result != NULL) {
+            save_ambe_record(f, clamp_count(result->total_errors, (int)DSD_MBE_AMB_ERR_FLAG - 1), bits,
+                             ambe_tail_marks(result));
+        } else {
+            save_ambe_record(f, slot == 1 ? state->errs2R : state->errs2, bits, 0U);
+        }
+    } else if (result != NULL) {
+        save_ambe_record(f, ambe_result_error_byte(result), bits, ambe_tail_marks(result));
+    } else if (slot == 1) {
+        saveAmbe2450DataR(opts, state, bits);
+    } else {
+        saveAmbe2450Data(opts, state, bits);
+    }
+}
+
 void
 dsd_mbe_out_write_rx(dsd_opts* opts, dsd_state* state, int slot, int rx_slot, dsd_mbe_out_format format,
                      const char* bits) {
+    dsd_mbe_out_write_result(opts, state, slot, rx_slot, format, bits, NULL);
+}
+
+void
+dsd_mbe_out_write_result(dsd_opts* opts, dsd_state* state, int slot, int rx_slot, dsd_mbe_out_format format,
+                         const char* bits, const struct mbe_process_result* result) {
     if (!dsd_receive_current_allows(opts, state, rx_slot)) {
         return;
     }
@@ -942,17 +1020,7 @@ dsd_mbe_out_write_rx(dsd_opts* opts, dsd_state* state, int slot, int rx_slot, ds
     if (owner == 0 || !mbe_out_slot_ready(opts, state, slot, owner, format)) {
         return;
     }
-    if (format == DSD_MBE_OUT_FORMAT_IMBE) {
-        saveImbe4400Data(opts, state, bits);
-    } else if (format == DSD_MBE_OUT_FORMAT_DSTAR) {
-        /* D-STAR's AMBE 2400 replay reads the total too (its tone rule), so a .dmb record keeps it. */
-        save_ambe_record(slot == 1 ? opts->mbe_out_fR : opts->mbe_out_f, slot == 1 ? state->errs2R : state->errs2,
-                         bits);
-    } else if (slot == 1) {
-        saveAmbe2450DataR(opts, state, bits);
-    } else {
-        saveAmbe2450Data(opts, state, bits);
-    }
+    mbe_out_save_record(opts, state, slot, format, bits, result);
 }
 
 void
@@ -2540,7 +2608,8 @@ ambe2_str_to_decode(dsd_opts* opts, dsd_state* state, const char* ambe_str, cons
 
     if (decode_audio_is_allowed(is_enc, ks_available)) {
         if (dsd_mbe_out_enabled(opts, 0) && sdrtrunk_json_record_allowed(opts, state)) {
-            dsd_mbe_out_write(opts, state, 0, DSD_MBE_OUT_FORMAT_AMBE, ambe_d);
+            const mbe_process_result kept = dsd_mbe_record_result(process_ret, &result);
+            dsd_mbe_out_write_result(opts, state, 0, 0, DSD_MBE_OUT_FORMAT_AMBE, ambe_d, &kept);
         }
         run_decode_audio_output_path(opts, state);
     }
@@ -2600,7 +2669,8 @@ imbe_str_to_decode(dsd_opts* opts, dsd_state* state, const char* imbe_str, const
 
     if (decode_audio_is_allowed(is_enc, ks_available)) {
         if (dsd_mbe_out_enabled(opts, 0) && sdrtrunk_json_record_allowed(opts, state)) {
-            dsd_mbe_out_write(opts, state, 0, DSD_MBE_OUT_FORMAT_IMBE, imbe_d);
+            const mbe_process_result kept = dsd_mbe_record_result(process_ret, &result);
+            dsd_mbe_out_write_result(opts, state, 0, 0, DSD_MBE_OUT_FORMAT_IMBE, imbe_d, &kept);
         }
         run_decode_audio_output_path(opts, state);
     }

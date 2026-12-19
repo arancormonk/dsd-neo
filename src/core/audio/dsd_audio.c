@@ -1146,7 +1146,8 @@ dsd_voice_media_of_mbe(int ret, unsigned int flags) {
         return DSD_VOICE_MEDIA_TONE;
     }
     const unsigned int concealed = MBE_PROCESS_FLAG_ERASURE | MBE_PROCESS_FLAG_REPEAT | MBE_PROCESS_FLAG_MUTE
-                                   | MBE_PROCESS_FLAG_SILENCE | MBE_PROCESS_FLAG_C0_UNCORRECTABLE;
+                                   | MBE_PROCESS_FLAG_SILENCE | MBE_PROCESS_FLAG_C0_UNCORRECTABLE
+                                   | MBE_PROCESS_FLAG_SOFT_REJECTED;
     return (flags & concealed) != 0U ? DSD_VOICE_MEDIA_CONCEALED : DSD_VOICE_MEDIA_SPEECH;
 }
 
