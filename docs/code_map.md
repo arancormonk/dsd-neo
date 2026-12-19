@@ -3206,6 +3206,31 @@ suite runs under this compiler.
   boundary, not equal across coordinate systems. TETRA's LLR magnitudes still come from the adaptive ideals (its decoder
   reads `cqpsk_soft_symbol_to_viterbi_cost()`, not these LLRs; only a `-c` capture records them). Tests:
   `DIBIT_RELIABILITY_SLICER`, `DIBIT_RTL_FSK_RELIABILITY`, `DECODE_P25P2_FLOAT_SYMBOL_AMBE_ERRORS`.
+- Invariant (one confidence per voice bit, issue #1123; `<dsd-neo/core/ambe_soft.h>`): every reader of four-level
+  voice hands the vocoder each bit's own confidence, the magnitude of the dibit's `llr[0]` for its high bit (the sign
+  of the level) and of `llr[1]` for its low bit (inner or outer), never the dibit's one `reliability`, which is the
+  lower of the two and marks the surer bit of an outer symbol down. DMR (both readers), dPMR, YSF V/D type 1 and
+  X2-TDMA keep a `uint8_t conf[4][24]` beside each hard `ambe_fr[4][24]` (`dsd_ambe_2450_put_dibit()`) and join the two
+  at the `processMbeFrameSoft()` call (`dsd_ambe_2450_join_soft()`); YSF full rate takes a confidence for each of its
+  144 raw bits through the interleave and row layout the bits take (`dsd_ysf_unpack_full_rate_imbe_soft()`); NXDN keeps
+  `bit_reliab[182][2]` for voice beside `dbuf_reliab[182]`, which its control channels still read (one shared value a
+  dibit). What changes a bit before the FEC changes the hard frame alone (DMR's TYT and CSI keystreams, polarity
+  inversion, NXDN's PN descrambler), so the bit keeps the confidence it was received with. A confidence of 0 is an
+  erasure the reader measured or stood in (a YSF dibit after a stream change); only a dibit with no soft source at all
+  weighs `DSD_SOFT_CONFIDENCE_HARD` (255). Dibits read back from before a sync word take the confidences the sync's
+  re-read made for them (DMR: the soft history beside the payload buffer, `frame_sync_dmr_refresh_readback_soft()`;
+  X2-TDMA: `dsd_x2tdma_reread`), so a decision and its confidence come from one slice. Still decoded hard, on purpose:
+  the held-burst `-Z` print (`dsd_mbe_log_held_ambe_frame()`), the DMR polarity probe (`dmr_data.c`), the late-entry
+  MI fragments, and YSF V/D type 2, whose 27 voted bits are no code word of the vocoder's. Decided limits: an input
+  without confidences (a legacy `-c` symbol capture) decodes soft at 255 in every cell, which is not the hard decode:
+  the soft decoder plays a frame as lost when its words contradict too much of what was received (for example three
+  changed cells in each word), which the hard decoder played; under a symbol-capture replay X2-TDMA's re-read cells
+  weigh 255, and DMR's re-read rebuilds only entries below the buffer's clear floor. The error counts these modes show
+  and save are reliability-weighted, as NXDN's and P25 Phase 2's are (IMBE's stay corrected bits), and the DMR RC4
+  step decides from the frame's result, not the count (`mbe_ambe_frame_plays_lost()`). Tests: `CORE_AMBE_SOFT`,
+  `DMR_BS_SYNC_TIMES`, `DMR_MS_DATA`, `DMR_MS_DIGITIZED_POLARITY`, `DPMR_VOICE_BRIDGE`, `YSF_FRAME`, `YSF_DCH_DECODE`,
+  `NXDN_VOICE_MAPPING`, `NXDN_FRAME_ROUTING`, `X2TDMA_READBACK_REREAD`, `FRAME_SYNC_DMR_REREAD_SOFT`,
+  `CORE_MBE_TRANSFORM_CONTEXT`.
 - API note (transmission): `dsd_call_snapshot::transmission_epoch` names the logical transmission an epoch belongs to:
   its own epoch, or for an epoch that reacquired a recoverably-ended one (`call_state_seed_reacquired_snapshot()`),
   that epoch's. `dsd_call_snapshot_transmission()` reads it (falling back to `epoch`). State bound to one call keys on
