@@ -13,6 +13,7 @@
 #include <dsd-neo/runtime/tuner_owner.h>
 
 #include <dsd-neo/core/ambe_interleave.h>
+#include <dsd-neo/core/ambe_soft.h>
 #include <dsd-neo/core/audio.h>
 #include <dsd-neo/core/call_state.h>
 #include <dsd-neo/core/constants.h>
@@ -467,11 +468,14 @@ ysf_conv_fich(const uint8_t input[100], uint8_t dest[32], uint32_t* v_error_out)
     return err;
 }
 
+/* Decodes VCHs @p start to @p stop of @p dbuf soft: each dibit's bits with their confidences @p conf ([0] the high
+   bit's, [1] the low bit's), through the AMBE 2450 interleave. */
 static void
-ysf_ehr(dsd_opts* opts, dsd_state* state, uint8_t dbuf[180], int start, int stop) {
-    int i;
+ysf_ehr(dsd_opts* opts, dsd_state* state, uint8_t dbuf[180], uint8_t conf[180][2], int start, int stop) {
     char ambe_fr[4][24];
+    uint8_t ambe_conf[4][24];
     DSD_MEMSET(ambe_fr, 0, sizeof(ambe_fr));
+    DSD_MEMSET(ambe_conf, 0, sizeof(ambe_conf));
 
     int st = state->synctype;
     state->synctype = DSD_SYNC_NXDN_POS;
@@ -482,21 +486,14 @@ ysf_ehr(dsd_opts* opts, dsd_state* state, uint8_t dbuf[180], int start, int stop
         //debug
         // DSD_FPRINTF(stderr, " DBUF = ");
 
-        for (i = 0; i < DSD_AMBE_2450_DIBITS; i++) {
-            const dsd_ambe_2450_dibit_map_entry* map = &dsd_ambe_2450_dibit_map[i];
-
-            //debug
-            // DSD_FPRINTF(stderr, "%d", dbuf[(start*36)+i]);
-
-            uint8_t b1 = dbuf[(start * 36) + i] >> 1;
-            uint8_t b2 = dbuf[(start * 36) + i] & 1;
-
-            //should all be loaded back to back
-            ambe_fr[map->high_row][map->high_col] = (char)b1;
-            ambe_fr[map->low_row][map->low_col] = (char)b2;
+        for (int i = 0; i < DSD_AMBE_2450_DIBITS; i++) {
+            const int at = (start * 36) + i;
+            dsd_ambe_2450_put_dibit(ambe_fr, ambe_conf, i, dbuf[at], conf[at][0], conf[at][1]);
         }
 
-        processMbeFrame(opts, state, DSD_VOICE_PROTOCOL_YSF, NULL, ambe_fr, NULL);
+        dsd_vocoder_soft_bit soft[4][24];
+        dsd_ambe_2450_join_soft(ambe_fr, ambe_conf, soft);
+        processMbeFrameSoft(opts, state, DSD_VOICE_PROTOCOL_YSF, NULL, soft, NULL);
 
         // The vocoder already wrote this frame's per-call WAV block behind its record gate.
         dsd_play_synthesized_voice(opts, state);
@@ -625,6 +622,25 @@ ysf_payload_dibit(dsd_opts* opts, dsd_state* state, const ysf_fich_info* info) {
         return 0;
     }
     return get_dibit_and_analog_signal(opts, state, NULL);
+}
+
+int
+ysf_read_payload_dibit_soft(dsd_opts* opts, dsd_state* state, bool stream_left, uint8_t conf[2]) {
+    if (stream_left) {
+        conf[0] = 0U;
+        conf[1] = 0U;
+        return 0;
+    }
+    dsd_dibit_soft_t soft;
+    const int dibit = getDibitSoft(opts, state, &soft);
+    dsd_dibit_bit_confidences(&soft, conf);
+    return dibit;
+}
+
+/* ysf_payload_dibit() with the dibit's two confidences: a dibit stood in for, read from no stream, is an erasure. */
+static int
+ysf_payload_dibit_soft(dsd_opts* opts, dsd_state* state, const ysf_fich_info* info, uint8_t conf[2]) {
+    return ysf_read_payload_dibit_soft(opts, state, ysf_fallback_stream_left(state, info), conf);
 }
 
 // V/D2 decodes straight through mbelib, so its frames never reach the vocoder's
@@ -887,22 +903,24 @@ static void
 ysf_handle_vd_type1(dsd_opts* opts, dsd_state* state, const ysf_fich_info* info) {
     uint8_t dbuf[190];
     uint8_t vbuf[190];
+    uint8_t vconf[190][2]; /* each vbuf dibit's two confidences */
     DSD_MEMSET(dbuf, 0, sizeof(dbuf));
     DSD_MEMSET(vbuf, 0, sizeof(vbuf));
+    DSD_MEMSET(vconf, 0, sizeof(vconf));
 
     for (int i = 0; i < YSF_VD1_CHANNEL_PAIRS; i++) {
         for (int j = 0; j < 36; j++) {
             dbuf[(i * 36) + j] = ysf_payload_dibit(opts, state, info);
         }
         for (int j = 0; j < 36; j++) {
-            vbuf[(i * 36) + j] = ysf_payload_dibit(opts, state, info);
+            vbuf[(i * 36) + j] = (uint8_t)ysf_payload_dibit_soft(opts, state, info, vconf[(i * 36) + j]);
         }
     }
     if (ysf_carrier_left(state, info)) {
         return;
     }
 
-    ysf_ehr(opts, state, vbuf, 0, YSF_VD1_CHANNEL_PAIRS);
+    ysf_ehr(opts, state, vbuf, vconf, 0, YSF_VD1_CHANNEL_PAIRS);
     ysf_conv_dch(opts, state, ysf_vd_type1_dch_field(info->fn), info->bt, info->fn, info->ft, info->cm, dbuf);
 }
 
@@ -1031,35 +1049,40 @@ ysf_collect_full_rate_csd3_dch(dsd_opts* opts, dsd_state* state, const ysf_fich_
     }
 }
 
+/* A full-rate voice slot's 144 raw bits in the order received, each with its confidence @p raw_conf (the high bit of
+   dibit j at 2j with llr[0]'s, the low bit at 2j + 1 with llr[1]'s). */
 static void
-ysf_read_full_rate_imbe_raw(dsd_opts* opts, dsd_state* state, const ysf_fich_info* info, uint8_t imbe_raw[144]) {
+ysf_read_full_rate_imbe_raw(dsd_opts* opts, dsd_state* state, const ysf_fich_info* info, uint8_t imbe_raw[144],
+                            uint8_t raw_conf[144]) {
     for (int j = 0; j < 72; j++) {
-        int dibit = ysf_payload_dibit(opts, state, info);
+        uint8_t conf[2];
+        int dibit = ysf_payload_dibit_soft(opts, state, info, conf);
         imbe_raw[(j * 2) + 0] = (uint8_t)((dibit >> 1) & 1);
         imbe_raw[(j * 2) + 1] = (uint8_t)(dibit & 1);
+        raw_conf[(j * 2) + 0] = conf[0];
+        raw_conf[(j * 2) + 1] = conf[1];
     }
 }
 
 static bool
 ysf_decode_full_rate_voice_slot(dsd_opts* opts, dsd_state* state, const ysf_fich_info* info) {
     uint8_t imbe_raw[144];
-    uint8_t imbe_vch[144];
-    char imbe_fr[8][23];
+    uint8_t raw_conf[144];
+    dsd_vocoder_soft_bit imbe_soft[8][23];
     int synctype = state->synctype;
 
     DSD_MEMSET(imbe_raw, 0, sizeof(imbe_raw));
-    DSD_MEMSET(imbe_vch, 0, sizeof(imbe_vch));
-    DSD_MEMSET(imbe_fr, 0, sizeof(imbe_fr));
+    DSD_MEMSET(raw_conf, 0, sizeof(raw_conf));
 
-    ysf_read_full_rate_imbe_raw(opts, state, info, imbe_raw);
+    ysf_read_full_rate_imbe_raw(opts, state, info, imbe_raw, raw_conf);
     /* A voice slot read across the carrier boundary is dropped with the rest of the frame, as V/D1 drops it. */
     if (ysf_carrier_left(state, info)) {
         return false;
     }
-    dsd_ysf_unpack_full_rate_imbe(imbe_raw, imbe_vch, imbe_fr);
+    dsd_ysf_unpack_full_rate_imbe_soft(imbe_raw, raw_conf, imbe_soft);
 
     state->synctype = DSD_SYNC_P25P1_POS;
-    processMbeFrame(opts, state, DSD_VOICE_PROTOCOL_YSF, imbe_fr, NULL, NULL);
+    processMbeFrameSoft(opts, state, DSD_VOICE_PROTOCOL_YSF, imbe_soft, NULL, NULL);
     state->synctype = synctype;
 
     // The media is unused here: the vocoder told the chain about this frame.

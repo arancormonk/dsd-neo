@@ -10,6 +10,7 @@
 
 #include <assert.h>
 #include <dsd-neo/core/ambe_interleave.h>
+#include <dsd-neo/core/ambe_soft.h>
 #include <dsd-neo/core/call_state.h>
 #include <dsd-neo/core/events.h>
 #include <dsd-neo/core/file_io.h>
@@ -61,13 +62,23 @@ int __wrap_get_dibit_and_analog_signal(dsd_opts* opts, dsd_state* state,
                                        int* out_analog_signal); // NOLINT(misc-use-internal-linkage)
 void __wrap_processMbeFrame(dsd_opts* opts, dsd_state* state, dsd_voice_protocol protocol, char imbe_fr[8][23],
                             char ambe_fr[4][24], char imbe7100_fr[7][24]); // NOLINT(misc-use-internal-linkage)
+int __wrap_getDibitSoft(dsd_opts* opts, dsd_state* state,
+                        dsd_dibit_soft_t* out_soft); // NOLINT(misc-use-internal-linkage)
+void __wrap_processMbeFrameSoft(dsd_opts* opts, dsd_state* state, dsd_voice_protocol protocol,
+                                dsd_vocoder_soft_bit imbe_fr[8][23], dsd_vocoder_soft_bit ambe_fr[4][24],
+                                dsd_vocoder_soft_bit imbe7100_fr[7][24]); // NOLINT(misc-use-internal-linkage)
 int __wrap_mbe_processAmbe2450Dataf(float* aout_buf, mbe_process_result* result, const char ambe_d[49],
                                     mbe_parms* cur_mp, mbe_parms* prev_mp,
                                     mbe_parms* prev_mp_enhanced); // NOLINT(misc-use-internal-linkage)
 
 static uint8_t g_dibit_stream[4096];
+/* The magnitude of each stream dibit's two LLRs ([0] the high bit's, [1] the low bit's), signed by its bits when read
+   soft; 255 unless a case sets its own. */
+static int16_t g_llr_magnitude[4096][2];
 static size_t g_dibit_stream_len;
 static size_t g_dibit_stream_pos;
+/* The dibits read with their confidences (getDibitSoft()). */
+static size_t g_soft_dibit_reads;
 /* The read that adopts a retune its capture recorded, where the carrier boundary moves the carrier count
    (dsd_engine_carrier_boundary(), issue #575); SIZE_MAX for none. */
 static size_t g_boundary_at = SIZE_MAX;
@@ -77,6 +88,12 @@ static size_t g_boundary_at = SIZE_MAX;
 static size_t g_interrupt_at = SIZE_MAX;
 static int g_mbe_call_count;
 static int g_process_mbe_call_count;
+/* The frames the vocoder took by entry point: hard (bits alone) or soft (each bit with its confidence), the soft ones
+   kept whole. g_process_mbe_call_count counts both. */
+static int g_process_mbe_hard_count;
+static int g_process_mbe_soft_count;
+static dsd_vocoder_soft_bit g_process_mbe_soft_ambe[5][4][24];
+static dsd_vocoder_soft_bit g_process_mbe_soft_imbe[5][8][23];
 static int g_process_mbe_synctype[5];
 static dsd_voice_protocol g_process_mbe_protocol[5];
 static int g_process_mbe_ambe_nonnull[5];
@@ -170,6 +187,54 @@ __wrap_processMbeFrame(dsd_opts* opts, dsd_state* state, dsd_voice_protocol prot
     if (ambe_fr != NULL) {
         DSD_MEMCPY(g_process_mbe_ambe[g_process_mbe_call_count], ambe_fr, sizeof(g_process_mbe_ambe[0]));
     }
+    g_process_mbe_hard_count++;
+    g_process_mbe_call_count++;
+}
+
+/* The same stream with each dibit's confidences (g_llr_magnitude), past its end a full-weight 0. */
+int
+// NOLINTNEXTLINE(bugprone-reserved-identifier, cert-dcl37-c, cert-dcl51-cpp, misc-use-internal-linkage)
+__wrap_getDibitSoft(dsd_opts* opts, dsd_state* state, dsd_dibit_soft_t* out_soft) {
+    const size_t pos = g_dibit_stream_pos;
+    const int has = pos < g_dibit_stream_len;
+    const int dibit = __wrap_get_dibit_and_analog_signal(opts, state, NULL);
+    g_soft_dibit_reads++;
+    if (out_soft != NULL) {
+        const int16_t high = has ? g_llr_magnitude[pos][0] : (int16_t)255;
+        const int16_t low = has ? g_llr_magnitude[pos][1] : (int16_t)255;
+        out_soft->llr[0] = (int16_t)((dibit & 2) ? high : -high);
+        out_soft->llr[1] = (int16_t)((dibit & 1) ? low : -low);
+        const int high_conf = high > 255 ? 255 : high;
+        const int low_conf = low > 255 ? 255 : low;
+        out_soft->reliability = (uint8_t)(high_conf < low_conf ? high_conf : low_conf);
+    }
+    return dibit;
+}
+
+void
+// NOLINTNEXTLINE(bugprone-reserved-identifier, cert-dcl37-c, cert-dcl51-cpp, misc-use-internal-linkage)
+__wrap_processMbeFrameSoft(dsd_opts* opts, dsd_state* state, dsd_voice_protocol protocol,
+                           dsd_vocoder_soft_bit imbe_fr[8][23], dsd_vocoder_soft_bit ambe_fr[4][24],
+                           dsd_vocoder_soft_bit imbe7100_fr[7][24]) {
+    (void)opts;
+    assert(imbe7100_fr == NULL);
+    assert(g_process_mbe_call_count < 5);
+    const int n = g_process_mbe_call_count;
+    g_process_mbe_synctype[n] = state->synctype;
+    g_process_mbe_protocol[n] = protocol;
+    g_process_mbe_ambe_nonnull[n] = (ambe_fr != NULL);
+    if (ambe_fr != NULL) {
+        DSD_MEMCPY(g_process_mbe_soft_ambe[n], ambe_fr, sizeof(g_process_mbe_soft_ambe[0]));
+        for (int row = 0; row < 4; row++) {
+            for (int col = 0; col < 24; col++) {
+                g_process_mbe_ambe[n][row][col] = (char)ambe_fr[row][col].bit;
+            }
+        }
+    }
+    if (imbe_fr != NULL) {
+        DSD_MEMCPY(g_process_mbe_soft_imbe[n], imbe_fr, sizeof(g_process_mbe_soft_imbe[0]));
+    }
+    g_process_mbe_soft_count++;
     g_process_mbe_call_count++;
 }
 
@@ -476,6 +541,10 @@ static void
 append_dibits_to_stream(const uint8_t* dibits, size_t count) {
     assert(g_dibit_stream_len + count <= sizeof(g_dibit_stream));
     DSD_MEMCPY(&g_dibit_stream[g_dibit_stream_len], dibits, count);
+    for (size_t i = 0; i < count; i++) {
+        g_llr_magnitude[g_dibit_stream_len + i][0] = 255;
+        g_llr_magnitude[g_dibit_stream_len + i][1] = 255;
+    }
     g_dibit_stream_len += count;
 }
 
@@ -1010,6 +1079,204 @@ test_process_ysf_vd_type1_routes_ehr_voice_and_dch_state(void) {
     const dsd_call_snapshot call = get_test_ysf_call(&state);
     assert(strcmp(call.target_text, "VD1DST0001") == 0);
     assert(strcmp(call.source_text, "VD1SRC0002") == 0);
+}
+
+/* The LLR magnitude a V/D1 case gives bit @p low (0 the high bit, 1 the low bit) of dibit @p i of VCH @p block: every
+   bit of a VCH its own, every VCH its own range, one erasure (0) and one past 255. */
+static int16_t
+vd_type1_voice_magnitude(size_t block, size_t i, int low) {
+    if (block == 1U && i == 4U && low) {
+        return 0;
+    }
+    if (block == 3U && i == 9U && !low) {
+        return 400;
+    }
+    return (int16_t)(1U + (block * 40U) + (i * 2U) + (unsigned)low);
+}
+
+/* Where dibit @p i of VCH @p block sits in a V/D1 frame's stream: after the 100-dibit FICH, each VCH behind its DCH. */
+static size_t
+vd_type1_voice_position(size_t block, size_t i) {
+    return 100U + (block * 72U) + 36U + i;
+}
+
+/* Issue #1123: each of the five VCHs reaches the vocoder soft, every bit in its AMBE 2450 interleave cell with its own
+   dibit's confidence for that bit (the high bit's from llr[0], the low bit's from llr[1], 255 from there up), the cells
+   the interleave never reaches bit 0 at confidence 0; the DCH stays hard. */
+static void
+test_process_ysf_vd_type1_voice_reaches_the_vocoder_soft(void) {
+    static dsd_opts opts;
+    static dsd_state state;
+    uint8_t fich_bits[48];
+    uint8_t fich_input[100];
+    uint8_t dch[180];
+
+    InitAllFecFunction();
+    DSD_MEMSET(&opts, 0, sizeof(opts));
+    DSD_MEMSET(&state, 0, sizeof(state));
+    DSD_MEMSET(g_dibit_stream, 0, sizeof(g_dibit_stream));
+    DSD_MEMSET(g_process_mbe_soft_ambe, 0xA5, sizeof(g_process_mbe_soft_ambe));
+    g_dibit_stream_len = 0;
+    g_dibit_stream_pos = 0;
+    g_process_mbe_call_count = 0;
+    g_process_mbe_hard_count = 0;
+    g_process_mbe_soft_count = 0;
+    g_soft_dibit_reads = 0;
+
+    make_fich_bits_for_vd_type1(fich_bits);
+    encode_fich_input(fich_bits, 0, 0, fich_input);
+    encode_dch_payload_to_input("VD1DST0001VD1SRC0002", 20U, dch, 176U, 9U, 0);
+    append_dibits_to_stream(fich_input, 100U);
+    append_vd_type1_blocks(dch, 2U);
+    for (size_t block = 0; block < 5U; block++) {
+        for (size_t i = 0; i < DSD_AMBE_2450_DIBITS; i++) {
+            const size_t pos = vd_type1_voice_position(block, i);
+            assert(g_dibit_stream[pos] == vd_type1_voice_dibit(2U, block, i));
+            g_llr_magnitude[pos][0] = vd_type1_voice_magnitude(block, i, 0);
+            g_llr_magnitude[pos][1] = vd_type1_voice_magnitude(block, i, 1);
+        }
+    }
+
+    processYSF(&opts, &state);
+
+    assert(g_dibit_stream_pos == g_dibit_stream_len);
+    assert(g_process_mbe_hard_count == 0);
+    assert(g_process_mbe_soft_count == 5);
+    assert(g_soft_dibit_reads == 5U * DSD_AMBE_2450_DIBITS);
+    for (size_t call = 0; call < 5U; call++) {
+        assert(g_process_mbe_protocol[call] == DSD_VOICE_PROTOCOL_YSF);
+        assert(g_process_mbe_synctype[call] == DSD_SYNC_NXDN_POS);
+        dsd_vocoder_soft_bit want[4][24];
+        DSD_MEMSET(want, 0, sizeof(want));
+        for (size_t i = 0; i < DSD_AMBE_2450_DIBITS; i++) {
+            const dsd_ambe_2450_dibit_map_entry* map = &dsd_ambe_2450_dibit_map[i];
+            const uint8_t dibit = vd_type1_voice_dibit(2U, call, i);
+            const int16_t high = vd_type1_voice_magnitude(call, i, 0);
+            const int16_t low = vd_type1_voice_magnitude(call, i, 1);
+            want[map->high_row][map->high_col].bit = (uint8_t)(dibit >> 1U);
+            want[map->high_row][map->high_col].reliability = (uint8_t)(high > 255 ? 255 : high);
+            want[map->low_row][map->low_col].bit = (uint8_t)(dibit & 1U);
+            want[map->low_row][map->low_col].reliability = (uint8_t)(low > 255 ? 255 : low);
+        }
+        for (int row = 0; row < 4; row++) {
+            for (int col = 0; col < 24; col++) {
+                assert(g_process_mbe_soft_ambe[call][row][col].bit == want[row][col].bit);
+                assert(g_process_mbe_soft_ambe[call][row][col].reliability == want[row][col].reliability);
+            }
+        }
+    }
+    const dsd_call_snapshot call = get_test_ysf_call(&state);
+    assert(strcmp(call.target_text, "VD1DST0001") == 0);
+    assert(strcmp(call.source_text, "VD1SRC0002") == 0);
+}
+
+/* Issue #1123: a payload dibit read soft carries its two bits' confidences; one the fallback layout stands in for after
+   the stream changed (issue #1056) is read from nothing and is an erasure, both bits at confidence 0. */
+static void
+test_ysf_payload_dibit_stand_in_is_an_erasure(void) {
+    static dsd_opts opts;
+    static dsd_state state;
+    DSD_MEMSET(&opts, 0, sizeof(opts));
+    DSD_MEMSET(&state, 0, sizeof(state));
+    g_dibit_stream_len = 0;
+    g_dibit_stream_pos = 0;
+    g_soft_dibit_reads = 0;
+    const uint8_t dibits[2] = {2U, 3U};
+    append_dibits_to_stream(dibits, 2U);
+    g_llr_magnitude[0][0] = 17;
+    g_llr_magnitude[0][1] = 300;
+
+    uint8_t conf[2] = {0x77U, 0x77U};
+    assert(ysf_read_payload_dibit_soft(&opts, &state, true, conf) == 0);
+    assert(conf[0] == 0U && conf[1] == 0U);
+    assert(g_dibit_stream_pos == 0U && g_soft_dibit_reads == 0U);
+
+    assert(ysf_read_payload_dibit_soft(&opts, &state, false, conf) == 2);
+    assert(conf[0] == 17U && conf[1] == 255U);
+    assert(g_dibit_stream_pos == 1U && g_soft_dibit_reads == 1U);
+}
+
+static void prepare_gain_stage(dsd_state* state);
+
+/* The LLR magnitude a full-rate case gives bit @p low of dibit @p d of voice slot @p slot: every bit of a slot its
+   own, every slot its own range, one erasure (0) and one past 255. */
+static int16_t
+full_rate_voice_magnitude(size_t slot, size_t d, int low) {
+    if (slot == 2U && d == 40U && !low) {
+        return 0;
+    }
+    if (slot == 4U && d == 11U && low) {
+        return 500;
+    }
+    return (int16_t)(1U + (slot * 20U) + (d * 2U) + (unsigned)low);
+}
+
+/* Issue #1123: each full-rate voice slot reaches the vocoder soft under the borrowed P25 Phase 1 synctype, every raw
+   bit with its own dibit's confidence for that bit, taken through the full-rate interleave and rows with the bit
+   (dsd_ysf_unpack_full_rate_imbe_soft(), whose layout YSF_FRAME states on its own). */
+static void
+test_process_ysf_full_rate_voice_reaches_the_vocoder_soft(void) {
+    static dsd_opts opts;
+    static dsd_state state;
+    uint8_t fich_bits[48];
+    uint8_t fich_input[100];
+
+    InitAllFecFunction();
+    DSD_MEMSET(&opts, 0, sizeof(opts));
+    DSD_MEMSET(&state, 0, sizeof(state));
+    opts.floating_point = 1;
+    prepare_gain_stage(&state);
+    DSD_MEMSET(g_dibit_stream, 0, sizeof(g_dibit_stream));
+    DSD_MEMSET(g_process_mbe_soft_imbe, 0xA5, sizeof(g_process_mbe_soft_imbe));
+    g_dibit_stream_len = 0;
+    g_dibit_stream_pos = 0;
+    g_process_mbe_call_count = 0;
+    g_process_mbe_hard_count = 0;
+    g_process_mbe_soft_count = 0;
+    g_soft_dibit_reads = 0;
+
+    make_fich_bits_for_full_rate_voice(fich_bits);
+    encode_fich_input(fich_bits, 0, 0, fich_input);
+    append_dibits_to_stream(fich_input, 100U);
+    for (size_t slot = 0; slot < 5U; slot++) {
+        uint8_t voice[72];
+        for (size_t d = 0; d < sizeof(voice); d++) {
+            voice[d] = (uint8_t)(((slot * 3U) + (d * 7U) + (d / 5U)) & 3U);
+        }
+        const size_t at = g_dibit_stream_len;
+        append_dibits_to_stream(voice, sizeof(voice));
+        for (size_t d = 0; d < sizeof(voice); d++) {
+            g_llr_magnitude[at + d][0] = full_rate_voice_magnitude(slot, d, 0);
+            g_llr_magnitude[at + d][1] = full_rate_voice_magnitude(slot, d, 1);
+        }
+    }
+
+    processYSF(&opts, &state);
+
+    assert(g_dibit_stream_pos == g_dibit_stream_len);
+    assert(g_process_mbe_hard_count == 0);
+    assert(g_process_mbe_soft_count == 5);
+    assert(g_soft_dibit_reads == 5U * 72U);
+    for (size_t slot = 0; slot < 5U; slot++) {
+        assert(g_process_mbe_protocol[slot] == DSD_VOICE_PROTOCOL_YSF);
+        assert(g_process_mbe_synctype[slot] == DSD_SYNC_P25P1_POS);
+        uint8_t raw[144];
+        uint8_t conf[144];
+        for (size_t d = 0; d < 72U; d++) {
+            const uint8_t dibit = g_dibit_stream[100U + (slot * 72U) + d];
+            const int16_t high = full_rate_voice_magnitude(slot, d, 0);
+            const int16_t low = full_rate_voice_magnitude(slot, d, 1);
+            raw[2U * d] = (uint8_t)(dibit >> 1U);
+            raw[(2U * d) + 1U] = (uint8_t)(dibit & 1U);
+            conf[2U * d] = (uint8_t)(high > 255 ? 255 : high);
+            conf[(2U * d) + 1U] = (uint8_t)(low > 255 ? 255 : low);
+        }
+        dsd_vocoder_soft_bit want[8][23];
+        dsd_ysf_unpack_full_rate_imbe_soft(raw, conf, want);
+        assert(memcmp(g_process_mbe_soft_imbe[slot], want, sizeof(want)) == 0);
+    }
+    assert(state.synctype == 0);
+    dsd_state_ext_free_all(&state);
 }
 
 /* Issue #575: the carrier boundary moved the carrier count while the V/D type 1 payload was read (a replay read adopting
@@ -2421,6 +2688,9 @@ test_process_ysf_voice_split_by_a_carrier_boundary_drops_the_rest(void) {
 /* Built with the real vocoder (YSF_MBE_CAPTURE): the frames YSF hands the borrowed NXDN and P25 Phase 1 decoders are
    captured, V/D1 in AMBE records and full rate in IMBE records. Driven through processYSF(), which knows no dispatch,
    as on the revision before issue #661, where nothing of either was captured. */
+/* A V/D1 frame whose five VCHs are clean AMBE 3600x2450 code words, each of its own parameters: a soft decode at full
+   confidence corrects nothing and rejects none (issue #1123; random VCH bits are no code words, which the soft decoder
+   rejects). */
 static void
 append_vd_type1_frame(void) {
     uint8_t fich_bits[48];
@@ -2430,7 +2700,21 @@ append_vd_type1_frame(void) {
     encode_fich_input(fich_bits, 0, 0, fich_input);
     encode_dch_payload_to_input("VD1DST0001VD1SRC0002", 20U, dch, 176U, 9U, 0);
     append_dibits_to_stream(fich_input, 100U);
-    append_vd_type1_blocks(dch, 1U);
+    for (size_t block = 0; block < 5U; block++) {
+        char ambe_d[49];
+        char ambe_fr[4][24];
+        for (size_t k = 0; k < sizeof(ambe_d); k++) {
+            ambe_d[k] = (char)(((block * 7U) + (k * 3U)) % 5U == 0U);
+        }
+        assert(mbe_encodeAmbe3600x2450Frame(ambe_d, ambe_fr) == 0);
+        uint8_t voice[DSD_AMBE_2450_DIBITS];
+        for (size_t i = 0; i < DSD_AMBE_2450_DIBITS; i++) {
+            const dsd_ambe_2450_dibit_map_entry* map = &dsd_ambe_2450_dibit_map[i];
+            voice[i] = (uint8_t)((ambe_fr[map->high_row][map->high_col] << 1) | ambe_fr[map->low_row][map->low_col]);
+        }
+        append_dibits_to_stream(&dch[block * 36U], 36U);
+        append_dibits_to_stream(voice, sizeof(voice));
+    }
 }
 
 static void
@@ -2497,13 +2781,13 @@ test_process_ysf_borrowed_decoder_frames_are_captured(void) {
         for (size_t i = 0; i < 5U; i++) {
             const unsigned char* rec = &bytes[4U + (i * record)];
             if (full_rate) {
-                /* A hard-decision decode with its C0 and C4 context, and no ProVoice frame. */
+                /* A soft-decision decode (issue #1123) with its C0 and C4 context, and no ProVoice frame. */
                 assert((rec[12] & (DSD_MBE_IMC_CONTEXT | DSD_MBE_IMC_SOFT | DSD_MBE_IMC_PROVOICE))
-                       == DSD_MBE_IMC_CONTEXT);
+                       == (DSD_MBE_IMC_CONTEXT | DSD_MBE_IMC_SOFT));
             } else {
-                /* A hard-decision decode with its C0 count, which the decoder did not reject. */
+                /* A soft-decision decode (issue #1123) with its C0 count, which the decoder did not reject. */
                 assert((rec[0] & DSD_MBE_AMB_ERR_FLAG) != 0U);
-                assert((rec[7] & ~DSD_MBE_AMB_TAIL_BIT) == DSD_MBE_AMB_TAIL_MARKED);
+                assert((rec[7] & ~DSD_MBE_AMB_TAIL_BIT) == (DSD_MBE_AMB_TAIL_MARKED | DSD_MBE_AMB_TAIL_SOFT));
             }
         }
         if (!full_rate) {
@@ -2548,6 +2832,107 @@ test_process_ysf_borrowed_frames_belong_to_ysf(void) {
     assert(opts.mbe_out_format == DSD_MBE_OUT_FORMAT_IMBE);
     closeMbeOutFile(&opts, &state);
     assert(capture_dir_count(NULL, 0) == 2);
+    capture_dir_end();
+    dsd_state_ext_free_all(&state);
+}
+
+/* A P25 Phase 1 call's teardown frame in IMBE 7200x4400 rows (test_core_mbe_transform_context.c): the FEC yields
+   FC000... with ten corrections, which a clear P25 call mutes as its tail. */
+static const uint32_t k_full_rate_tail_shaped_rows[8] = {
+    0x0A313EU, 0x20C3CFU, 0x44347CU, 0x1FA29DU, 0x235500U, 0x208200U, 0x3C2200U, 0x000000U,
+};
+
+/* The 72 dibits of full-rate voice slot that carry IMBE frame @p rows: the full-rate layout run backwards. Bit j of the
+   de-interleaved order fills row cells 23, 23, 23, 23, 15, 15, 15, 7 long, each from its top column, and comes from
+   raw bit 12 * (c / 2) + r (even c) or 12 * (c / 2) + 6 + (r ^ 1) (odd c) of the 6x24 table at row j / 24, column
+   j % 24. */
+static void
+full_rate_slot_dibits(const uint32_t rows[8], uint8_t dibits[72]) {
+    static const int k_lengths[8] = {23, 23, 23, 23, 15, 15, 15, 7};
+    uint8_t raw[144];
+    int j = 0;
+    for (int row = 0; row < 8; row++) {
+        for (int col = k_lengths[row] - 1; col >= 0; col--) {
+            const int r = j / 24;
+            const int c = j % 24;
+            const int p = (c % 2 == 0) ? (12 * (c / 2)) + r : (12 * (c / 2)) + 6 + (r ^ 1);
+            raw[p] = (uint8_t)((rows[row] >> (22 - col)) & 1U);
+            j++;
+        }
+    }
+    for (int d = 0; d < 72; d++) {
+        dibits[d] = (uint8_t)((raw[2 * d] << 1) | raw[(2 * d) + 1]);
+    }
+}
+
+/* Issue #1123 (B4): YSF full rate borrows the P25 Phase 1 decoder, not P25's rules. A full-rate frame of five slots
+   shaped like a P25 call's tail (FC000..., ten corrections), under the dispatch of a verified FICH with the P25 crypto
+   state clear, is YSF voice: each slot reaches synthesis and the YSF capture, an .imc record of a soft decode with its
+   ten corrections and context, and no P25 Phase 1 counter or error history entry moves. */
+static void
+test_process_ysf_full_rate_tail_shaped_frames_are_ysf_voice(void) {
+    static dsd_opts opts;
+    static dsd_state state;
+    InitAllFecFunction();
+    begin_real_vocoder_test(&opts, &state);
+    capture_dir_begin(&opts, "dsdneo_ysf_full_rate_tail");
+    state.synctype = DSD_SYNC_YSF_POS;
+    state.frame_dispatch_active = 1;
+    state.frame_dispatch_synctype = DSD_SYNC_YSF_POS;
+    state.frame_dispatch_carrier_seq = state.carrier_seq;
+    state.p25_crypto_state[0] = DSD_P25_CRYPTO_CLEAR;
+    state.p25_p1_accepted_frames = 7U;
+    state.p25_p1_accepted_corrections = 11U;
+    state.p25_p1_clean_frames = 1U;
+    state.p25_p1_corrected_frames = 2U;
+    state.p25_p1_concealed_frames = 4U;
+    state.p25_p1_suppressed_tail_frames = 3U;
+    state.p25_p1_excluded_tail_corrections = 5U;
+    state.p25_p1_voice_err_hist_len = 4;
+
+    reset_ysf_stream();
+    uint8_t fich_bits[48];
+    uint8_t fich_input[100];
+    make_fich_bits_for_full_rate_voice(fich_bits);
+    encode_fich_input(fich_bits, 0, 0, fich_input);
+    append_dibits_to_stream(fich_input, 100U);
+    uint8_t slot_dibits[72];
+    full_rate_slot_dibits(k_full_rate_tail_shaped_rows, slot_dibits);
+    for (int slot = 0; slot < 5; slot++) {
+        append_dibits_to_stream(slot_dibits, sizeof slot_dibits);
+    }
+    processYSF(&opts, &state);
+    closeMbeOutFile(&opts, &state);
+    assert(g_dibit_stream_pos == g_dibit_stream_len);
+
+    char name[256];
+    assert(capture_dir_count(name, sizeof name) == 1);
+    unsigned char bytes[128];
+    const size_t n = read_capture_file(name, bytes, sizeof bytes);
+    assert(n == 4U + (5U * 13U));
+    assert(memcmp(bytes, ".imc", 4) == 0);
+    for (size_t i = 0; i < 5U; i++) {
+        const unsigned char* rec = &bytes[4U + (i * 13U)];
+        assert(rec[0] == 10U);
+        assert(rec[1] == 0xFCU);
+        assert((rec[12] & (DSD_MBE_IMC_CONTEXT | DSD_MBE_IMC_SOFT | DSD_MBE_IMC_PROVOICE))
+               == (DSD_MBE_IMC_CONTEXT | DSD_MBE_IMC_SOFT));
+    }
+    assert(state.p25_p1_accepted_frames == 7U);
+    assert(state.p25_p1_accepted_corrections == 11U);
+    assert(state.p25_p1_clean_frames == 1U);
+    assert(state.p25_p1_corrected_frames == 2U);
+    assert(state.p25_p1_concealed_frames == 4U);
+    assert(state.p25_p1_suppressed_tail_frames == 3U);
+    assert(state.p25_p1_excluded_tail_corrections == 5U);
+    /* The YSF call's start clears the window (call_state_reset_voice_errors()); no frame wrote to it after. */
+    uint8_t hist_cleared[sizeof(state.p25_p1_voice_err_hist)];
+    DSD_MEMSET(hist_cleared, 0, sizeof(hist_cleared));
+    assert(state.p25_p1_voice_err_hist_len == 4);
+    assert(state.p25_p1_voice_err_hist_count == 0);
+    assert(state.p25_p1_voice_err_hist_pos == 0);
+    assert(state.p25_p1_voice_err_hist_sum == 0U);
+    assert(memcmp(state.p25_p1_voice_err_hist, hist_cleared, sizeof(hist_cleared)) == 0);
     capture_dir_end();
     dsd_state_ext_free_all(&state);
 }
@@ -2703,6 +3088,7 @@ main(void) {
     test_process_ysf_borrowed_decoder_frames_are_captured();
     test_process_ysf_borrowed_frames_belong_to_ysf();
     test_process_ysf_vd_type1_records_five_frames_to_call_wav();
+    test_process_ysf_full_rate_tail_shaped_frames_are_ysf_voice();
     return 0;
 #else
     test_dch_csd1_tracks_destination_and_source();
@@ -2719,6 +3105,9 @@ main(void) {
     test_process_ysf_header_search_evidence_follows_the_callsigns();
     test_process_ysf_full_rate_data_routes_fich_and_dch_state();
     test_process_ysf_vd_type1_routes_ehr_voice_and_dch_state();
+    test_process_ysf_vd_type1_voice_reaches_the_vocoder_soft();
+    test_ysf_payload_dibit_stand_in_is_an_erasure();
+    test_process_ysf_full_rate_voice_reaches_the_vocoder_soft();
     test_process_ysf_vd_type1_split_by_a_carrier_boundary_publishes_nothing();
     test_process_ysf_frame_cut_by_an_input_interruption_publishes_nothing();
     test_process_ysf_bad_fich_fallback_reopens_ysf_epoch();

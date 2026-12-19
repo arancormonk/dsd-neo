@@ -10,6 +10,7 @@
 #include <dsd-neo/core/opts_fwd.h>
 #include <dsd-neo/core/state_fwd.h>
 
+#include <stdbool.h>
 #include <stdint.h>
 
 #ifdef __cplusplus
@@ -30,6 +31,10 @@ int ysf_conv_dch(const dsd_opts* opts, dsd_state* state, uint8_t field, uint8_t 
 int ysf_conv_dch2(const dsd_opts* opts, dsd_state* state, uint8_t bn, uint8_t bt, uint8_t fn, uint8_t ft, uint8_t cm,
                   uint8_t input[100]);
 void ysf_build_type2_ambe(const uint8_t vech_bits[104], uint8_t temp[512], char ambe_d[49]);
+/* One payload dibit read soft, @p conf[0] its high bit's confidence and @p conf[1] its low bit's. When the stream the
+   frame was read on has gone (@p stream_left, issue #1056) nothing is read: the dibit stands in as 0 with both
+   confidences 0, an erasure. */
+int ysf_read_payload_dibit_soft(dsd_opts* opts, dsd_state* state, bool stream_left, uint8_t conf[2]);
 
 #ifdef __cplusplus
 }

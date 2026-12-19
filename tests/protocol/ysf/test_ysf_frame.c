@@ -7,6 +7,7 @@
 #include <dsd-neo/core/state.h>
 #include <dsd-neo/core/sync_patterns.h>
 #include <dsd-neo/core/synctype_ids.h>
+#include <dsd-neo/core/vocoder.h>
 #include <stdint.h>
 #include <string.h>
 #include "dsd-neo/core/safe_api.h"
@@ -303,6 +304,71 @@ test_ysf_full_rate_imbe_unpack_consumes_144_bits(void) {
     assert((uint8_t)imbe_fr[7][7] == 0x55U);
 }
 
+/* The full-rate layout stated on its own: de-interleaved bit j sits at row j / 24, column j % 24 of the 6x24 table,
+   which holds raw bit 12 * (c / 2) + r in an even column c and 12 * (c / 2) + 6 + (r ^ 1) in an odd one. */
+static int
+full_rate_raw_of(int j) {
+    const int r = j / 24;
+    const int c = j % 24;
+    return (c % 2 == 0) ? (12 * (c / 2)) + r : (12 * (c / 2)) + 6 + (r ^ 1);
+}
+
+/* The IMBE cell de-interleaved bit j fills: rows of 23, 23, 23, 23, 15, 15, 15 and 7 bits, each from its top column. */
+static void
+full_rate_cell_of(int j, int* row, int* col) {
+    static const int k_lengths[8] = {23, 23, 23, 23, 15, 15, 15, 7};
+    int r = 0;
+    while (j >= k_lengths[r]) {
+        j -= k_lengths[r];
+        r++;
+    }
+    *row = r;
+    *col = k_lengths[r] - 1 - j;
+}
+
+/* Issue #1123: the soft unpack takes each raw bit's confidence through the same interleave and rows as the bit: every
+   one of the 144 raw positions with its own value lands with its bit in the cell the layout names, the hard unpack's
+   bit is there, and the cells no bit reaches are bit 0 at confidence 0. */
+static void
+test_ysf_full_rate_imbe_soft_unpack_carries_each_confidence(void) {
+    uint8_t imbe_raw[144];
+    uint8_t raw_conf[144];
+    uint8_t imbe_vch[144];
+    char imbe_fr[8][23];
+    dsd_vocoder_soft_bit soft[8][23];
+    uint8_t reached[8][23];
+
+    for (int p = 0; p < 144; p++) {
+        imbe_raw[p] = (uint8_t)(((p * 5) + (p / 7)) & 1);
+        raw_conf[p] = (uint8_t)(p + 1); /* 1..144, each its own */
+    }
+    DSD_MEMSET(imbe_fr, 0, sizeof(imbe_fr));
+    DSD_MEMSET(soft, 0xA5, sizeof(soft));
+    DSD_MEMSET(reached, 0, sizeof(reached));
+
+    dsd_ysf_unpack_full_rate_imbe(imbe_raw, imbe_vch, imbe_fr);
+    dsd_ysf_unpack_full_rate_imbe_soft(imbe_raw, raw_conf, soft);
+
+    for (int j = 0; j < 144; j++) {
+        int row = 0;
+        int col = 0;
+        full_rate_cell_of(j, &row, &col);
+        const int p = full_rate_raw_of(j);
+        assert(soft[row][col].bit == imbe_raw[p]);
+        assert(soft[row][col].reliability == raw_conf[p]);
+        assert((uint8_t)imbe_fr[row][col] == soft[row][col].bit);
+        assert(reached[row][col] == 0U);
+        reached[row][col] = 1U;
+    }
+    for (int row = 0; row < 8; row++) {
+        for (int col = 0; col < 23; col++) {
+            if (!reached[row][col]) {
+                assert(soft[row][col].bit == 0U && soft[row][col].reliability == 0U);
+            }
+        }
+    }
+}
+
 static void
 test_ysf_fich_sql_code_69_is_a_real_code(void) {
     char text[32];
@@ -341,6 +407,7 @@ main(void) {
     test_ysf_event_text_print_guard();
     test_ysf_sync_constants_and_synctypes();
     test_ysf_full_rate_imbe_unpack_consumes_144_bits();
+    test_ysf_full_rate_imbe_soft_unpack_carries_each_confidence();
     test_ysf_fich_sql_code_69_is_a_real_code();
     return 0;
 }

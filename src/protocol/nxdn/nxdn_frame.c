@@ -27,6 +27,7 @@
 #include <dsd-neo/core/key_presence.h>
 #include <dsd-neo/core/nxdn_channel_access.h>
 
+#include <dsd-neo/core/ambe_soft.h>
 #include <dsd-neo/core/constants.h>
 #include <dsd-neo/core/dibit.h>
 #include <dsd-neo/core/file_io.h>
@@ -63,6 +64,9 @@
 typedef struct {
     uint8_t dbuf[182];
     uint8_t dbuf_reliab[182];
+    /* Each dibit's two confidences, [0] its high bit's and [1] its low bit's: the voice frames take them (issue #1123);
+       the control channels take dbuf_reliab, the lower of the two. */
+    uint8_t bit_reliab[182][2];
 
     uint8_t lich;
     uint8_t lich_full;
@@ -233,6 +237,7 @@ static void
 nxdn_frame_ctx_init(nxdn_frame_ctx* ctx) {
     DSD_MEMSET(ctx, 0, sizeof(*ctx));
     DSD_MEMSET(ctx->dbuf_reliab, 255, sizeof(ctx->dbuf_reliab));
+    DSD_MEMSET(ctx->bit_reliab, 255, sizeof(ctx->bit_reliab));
     DSD_MEMSET(ctx->sacch_reliab, 255, sizeof(ctx->sacch_reliab));
     DSD_MEMSET(ctx->facch_reliab_a, 255, sizeof(ctx->facch_reliab_a));
     DSD_MEMSET(ctx->facch_reliab_b, 255, sizeof(ctx->facch_reliab_b));
@@ -254,6 +259,7 @@ nxdn_collect_lich(dsd_opts* opts, dsd_state* state, nxdn_frame_ctx* ctx) {
         dsd_dibit_soft_t soft = {.reliability = 255};
         ctx->lich_dibits[i] = ctx->dbuf[i] = (uint8_t)getDibitSoft(opts, state, &soft);
         ctx->dbuf_reliab[i] = soft.reliability;
+        dsd_dibit_bit_confidences(&soft, ctx->bit_reliab[i]);
     }
 
     nxdn_descramble_with_seed(ctx->lich_dibits, 8, state->nxdn_pn95_seed);
@@ -952,7 +958,7 @@ nxdn_process_voice_and_mbe(dsd_opts* opts, dsd_state* state, const nxdn_frame_ct
         if (state->M == 1 && dsd_key_scalar_present(state, 0)) {
             nxdn_cipher_force(state, 0x1);
         }
-        nxdn_voice(opts, state, ctx->voice, (uint8_t*)ctx->dbuf, (uint8_t*)ctx->dbuf_reliab);
+        nxdn_voice(opts, state, ctx->voice, (uint8_t*)ctx->dbuf, ctx->bit_reliab);
         return;
     }
     nxdn_step_withheld_voice(state, ctx);
@@ -1174,6 +1180,7 @@ nxdn_frame(dsd_opts* opts, dsd_state* state) {
         dsd_dibit_soft_t soft = {.reliability = 255};
         ctx.dbuf[i + 8] = (uint8_t)getDibitSoft(opts, state, &soft);
         ctx.dbuf_reliab[i + 8] = soft.reliability;
+        dsd_dibit_bit_confidences(&soft, ctx.bit_reliab[i + 8]);
     }
     /* The frame was read whole: the next one's FSW starts at the next symbol (nxdn_note_fsw_anchor()). */
     dsd_symbol_arm_hunt_sync_anchor(state);

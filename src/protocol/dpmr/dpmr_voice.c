@@ -20,6 +20,7 @@
 #include <dsd-neo/core/key_presence.h>
 
 #include <dsd-neo/core/ambe_interleave.h>
+#include <dsd-neo/core/ambe_soft.h>
 #include <dsd-neo/core/audio.h>
 #include <dsd-neo/core/call_state.h>
 #include <dsd-neo/core/constants.h>
@@ -57,6 +58,7 @@ typedef struct {
     uint8_t CCHDataCRCComputed[NB_OF_DPMR_VOICE_FRAME_TO_DECODE];
     uint8_t CC[NB_OF_DPMR_VOICE_FRAME_TO_DECODE / 2][24];
     char ambe_fr[NB_OF_DPMR_VOICE_FRAME_TO_DECODE * 4][4][24];
+    uint8_t ambe_conf[NB_OF_DPMR_VOICE_FRAME_TO_DECODE * 4][4][24]; /* each ambe_fr bit's confidence (ambe_soft.h) */
     bool HammingCorrectable[NB_OF_DPMR_VOICE_FRAME_TO_DECODE][6];
     uint32_t CrcOk[NB_OF_DPMR_VOICE_FRAME_TO_DECODE];
     uint32_t HammingOk[NB_OF_DPMR_VOICE_FRAME_TO_DECODE];
@@ -78,6 +80,19 @@ dpmr_read_dibit(dsd_opts* opts, dsd_state* state) {
     return dibit;
 }
 
+/* A voice dibit and its two bits' confidences, @p conf[0] the high bit's and @p conf[1] the low bit's. Inversion
+ * flips the high bit, not how sure the slicer was of it. */
+static uint32_t
+dpmr_read_voice_dibit(dsd_opts* opts, dsd_state* state, uint8_t conf[2]) {
+    dsd_dibit_soft_t soft;
+    uint32_t dibit = (uint32_t)getDibitSoft(opts, state, &soft);
+    if (opts->inverted_dpmr == 1) {
+        dibit ^= 2U;
+    }
+    dsd_dibit_bit_confidences(&soft, conf);
+    return dibit;
+}
+
 /*
  * Mark processdPMRvoice helper roots used by the public decoder entrypoint.
  * CodeQL's manual C/C++ database can miss this local call chain.
@@ -96,10 +111,10 @@ dpmr_read_tch_group(dsd_opts* opts, dsd_state* state, dpmr_voice_ctx_t* ctx, uin
     for (uint32_t j = 0; j < 4; j++) {
         uint32_t k = 0;
         for (uint32_t i = 0; i < DSD_AMBE_2450_DIBITS; i++) {
-            const dsd_ambe_2450_dibit_map_entry* map = &dsd_ambe_2450_dibit_map[i];
-            uint32_t dibit = dpmr_read_dibit(opts, state);
-            ctx->ambe_fr[frame_base + j][map->high_row][map->high_col] = (char)(1U & (dibit >> 1)); // bit 1
-            ctx->ambe_fr[frame_base + j][map->low_row][map->low_col] = (char)(1U & dibit);          // bit 0
+            uint8_t conf[2];
+            uint32_t dibit = dpmr_read_voice_dibit(opts, state, conf);
+            dsd_ambe_2450_put_dibit(ctx->ambe_fr[frame_base + j], ctx->ambe_conf[frame_base + j], (int)i,
+                                    (int)(dibit & 3U), conf[0], conf[1]);
             state->dPMRVoiceFS2Frame.RawVoiceBit[frame_base + j][k] = (uint8_t)(1U & (dibit >> 1));
             state->dPMRVoiceFS2Frame.RawVoiceBit[frame_base + j][k + 1] = (uint8_t)(1U & dibit);
             k += 2;
@@ -602,7 +617,8 @@ dpmr_place_scrambler(dsd_state* state) {
 }
 
 static void
-dpmr_play_half(dsd_opts* opts, dsd_state* state, char ambe_fr[NB_OF_DPMR_VOICE_FRAME_TO_DECODE * 4][4][24], short o) {
+dpmr_play_half(dsd_opts* opts, dsd_state* state, char ambe_fr[NB_OF_DPMR_VOICE_FRAME_TO_DECODE * 4][4][24],
+               uint8_t ambe_conf[NB_OF_DPMR_VOICE_FRAME_TO_DECODE * 4][4][24], short o) {
     const int realsynctype = state->synctype;
     /* Each half is scrambled or clear on its own (issue #655): a scrambled half decodes through the NXDN scrambler, and
      * the verdict the vocoder and mixers take from nxdn_cipher_type follows it half by half. */
@@ -620,7 +636,9 @@ dpmr_play_half(dsd_opts* opts, dsd_state* state, char ambe_fr[NB_OF_DPMR_VOICE_F
     const dsd_receive_context receive = dsd_receive_context_begin(state, DSD_SYNC_DPMR_FS2_POS);
     const uint32_t start = o == 0 ? 0U : 4U;
     for (uint32_t i = start; i < start + 4U; i++) {
-        processMbeFrame(opts, state, DSD_VOICE_PROTOCOL_DPMR, NULL, ambe_fr[i], NULL);
+        dsd_vocoder_soft_bit soft[4][24];
+        dsd_ambe_2450_join_soft(ambe_fr[i], ambe_conf[i], soft);
+        processMbeFrameSoft(opts, state, DSD_VOICE_PROTOCOL_DPMR, NULL, soft, NULL);
         playSynthesizedVoiceMS(opts, state);
     }
     dsd_receive_context_end(state, receive);
@@ -648,11 +666,12 @@ dpmr_half_advance_place(dsd_state* state) {
 
 /* The frame's halves in order, each at its place: a confirmed transmission plays the halves that play. */
 void
-dpmr_play_voice_frames(dsd_opts* opts, dsd_state* state, char ambe_fr[NB_OF_DPMR_VOICE_FRAME_TO_DECODE * 4][4][24]) {
+dpmr_play_voice_frames(dsd_opts* opts, dsd_state* state, char ambe_fr[NB_OF_DPMR_VOICE_FRAME_TO_DECODE * 4][4][24],
+                       uint8_t ambe_conf[NB_OF_DPMR_VOICE_FRAME_TO_DECODE * 4][4][24]) {
     for (short o = 0; o < 2; o++) {
         dpmr_half_learn_place(state, o);
         if (dpmr_half_plays(state, o)) {
-            dpmr_play_half(opts, state, ambe_fr, o);
+            dpmr_play_half(opts, state, ambe_fr, ambe_conf, o);
         }
         dpmr_half_advance_place(state);
     }
@@ -723,7 +742,7 @@ processdPMRvoice(dsd_opts* opts, dsd_state* state) {
     dpmr_print_scrambler_state(opts, state);
     dpmr_report_frame_scan_activity(opts, state);
     if (dpmr_confirm_is_confirmed(state)) {
-        dpmr_play_voice_frames(opts, state, ctx.ambe_fr);
+        dpmr_play_voice_frames(opts, state, ctx.ambe_fr, ctx.ambe_conf);
     } else {
         /* Nothing plays before the transmission is confirmed, but the frame keeps its place in the scrambler. */
         dpmr_track_voice_frames(state);

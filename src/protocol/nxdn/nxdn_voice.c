@@ -31,7 +31,7 @@
 #include "dsd-neo/core/state_fwd.h"
 
 void
-nxdn_voice(dsd_opts* opts, dsd_state* state, int voice, uint8_t dbuf[182], const uint8_t* dbuf_reliab) {
+nxdn_voice(dsd_opts* opts, dsd_state* state, int voice, uint8_t dbuf[182], const uint8_t (*bit_reliab)[2]) {
     int i;
     int start = 0, stop = 0;
     char ambe_fr[4][24];
@@ -64,14 +64,15 @@ nxdn_voice(dsd_opts* opts, dsd_state* state, int voice, uint8_t dbuf[182], const
             ambe_fr[map->high_row][map->high_col] = dbuf[buf_idx] >> 1;
             ambe_fr[map->low_row][map->low_col] = dbuf[buf_idx] & 1;
 
-            if (dbuf_reliab != NULL) {
+            if (bit_reliab != NULL) {
+                /* Each bit its own confidence: the high bit's is the dibit's first, the low bit's its second. */
                 ambe_soft_fr[map->high_row][map->high_col].bit = (uint8_t)(ambe_fr[map->high_row][map->high_col] & 1);
-                ambe_soft_fr[map->high_row][map->high_col].reliability = dbuf_reliab[buf_idx];
+                ambe_soft_fr[map->high_row][map->high_col].reliability = bit_reliab[buf_idx][0];
                 ambe_soft_fr[map->low_row][map->low_col].bit = (uint8_t)(ambe_fr[map->low_row][map->low_col] & 1);
-                ambe_soft_fr[map->low_row][map->low_col].reliability = dbuf_reliab[buf_idx];
+                ambe_soft_fr[map->low_row][map->low_col].reliability = bit_reliab[buf_idx][1];
             }
         }
-        if (dbuf_reliab != NULL) {
+        if (bit_reliab != NULL) {
             processMbeFrameSoft(opts, state, DSD_VOICE_PROTOCOL_NXDN, NULL, ambe_soft_fr, NULL);
         } else {
             processMbeFrame(opts, state, DSD_VOICE_PROTOCOL_NXDN, NULL, ambe_fr, NULL);

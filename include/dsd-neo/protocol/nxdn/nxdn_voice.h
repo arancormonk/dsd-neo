@@ -22,7 +22,14 @@
 extern "C" {
 #endif
 
-void nxdn_voice(dsd_opts* opts, dsd_state* state, int voice, uint8_t dbuf[182], const uint8_t* dbuf_reliab);
+/**
+ * @brief Decodes the voice frames of an NXDN frame body @p dbuf (182 dibits) that LICH voice mode @p voice names
+ * (1 the first half, 2 the second, 3 both; 0 none).
+ *
+ * @p bit_reliab holds 182 rows, one a dibit: [0] the confidence of its high bit, [1] of its low bit. With it each
+ * frame decodes soft; NULL decodes hard.
+ */
+void nxdn_voice(dsd_opts* opts, dsd_state* state, int voice, uint8_t dbuf[182], const uint8_t (*bit_reliab)[2]);
 
 #ifdef __cplusplus
 }
