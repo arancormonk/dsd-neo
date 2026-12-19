@@ -781,7 +781,7 @@ nxdn_frame_resolve_lich48(nxdn_frame_ctx* ctx) {
  *   shared value with none of these, as a composite channel's frames give on late entry, keeps the Type-C layout's
  *   full IDs.
  * - A 0x48 LICH, conventional FACCH2 by the standard and DCR by observation, is read by which of the two passes its
- *   check (nxdn_frame_resolve_lich48()).
+ *   check, and when both do, by which decode changed the smaller share of its sent bits (nxdn_frame_resolve_lich48()).
  */
 static void
 nxdn_frame_classify(const dsd_opts* opts, const dsd_state* state, nxdn_frame_ctx* ctx) {

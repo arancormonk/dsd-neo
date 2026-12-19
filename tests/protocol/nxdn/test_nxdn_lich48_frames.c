@@ -342,6 +342,108 @@ test_dcr_reading_commits_no_facch2_failure(dsd_opts* opts, dsd_state* state) {
     return rc;
 }
 
+/* A PICH/TCH half (144 bits) carrying the 80 element bits @p elements: CRC-12, four tail bits, coded, punctured to 144
+   (one of every four) and permuted. */
+static void
+tch_encode(uint8_t out[144], const uint8_t elements[80]) {
+    uint8_t trellis[96];
+    uint8_t coded[192];
+    uint8_t punctured[144];
+    DSD_MEMSET(trellis, 0, sizeof(trellis));
+    DSD_MEMCPY(trellis, elements, 80U);
+    put_bits(trellis, 80U, crc12f(trellis, 80), 12U);
+    conv_encode(trellis, sizeof(trellis), coded);
+    size_t n = 0;
+    for (size_t k = 0; k < 48U; k++) {
+        punctured[n++] = coded[(k * 4U) + 0U];
+        punctured[n++] = coded[(k * 4U) + 2U];
+        punctured[n++] = coded[(k * 4U) + 3U];
+    }
+    for (size_t i = 0; i < 144U; i++) {
+        out[i] = punctured[PERM_16_9[i]];
+    }
+}
+
+/* Read one 0x48 frame of @p field through the whole decoder; what it printed into @p out. */
+static int
+read_lich48_frame(dsd_opts* opts, dsd_state* state, const uint8_t field[348], char* out, size_t out_len) {
+    dsd_test_capture_stderr cap;
+    if (dsd_test_capture_stderr_begin(&cap, "dsdneo_lich48_reading") != 0) {
+        return -1;
+    }
+    build_frame(0x48U, field);
+    (void)nxdn_frame(opts, state);
+    if (dsd_test_capture_stderr_end(&cap) != 0 || dsd_test_capture_stderr_read(&cap, out, out_len) != 0) {
+        return -1;
+    }
+    return 0;
+}
+
+/* A clean DCR 0x48 frame (SACCH2 first block, part 2, message type 2; both PICH/TCH halves carrying the same elements)
+   whose 348 bits also decode to a FACCH2 that passes its CRC-15, after 37 of them were changed: the DCR reading, all of
+   whose fields check unchanged, is the one taken, read alone and after a checked FACCH2 frame (RAN 9, TX_REL). Both
+   halves commit (source 15744, target 21) and nothing of the FACCH2: no FACCH2 message, no RAN 56. */
+static int
+test_dcr_frame_with_a_false_facch2_reads_dcr(dsd_opts* opts, dsd_state* state) {
+    static const uint8_t tch_bytes[10] = {0x32U, 0x00U, 0x00U, 0x3DU, 0x80U, 0x00U, 0x15U, 0x00U, 0x01U, 0x00U};
+    static char out[8192];
+    uint8_t elements[184];
+    uint8_t tch[80];
+    uint8_t facch2[348];
+    uint8_t dcr[348];
+    DSD_MEMSET(elements, 0, sizeof(elements));
+    put_bits(elements, 2U, 9U, 6U);     /* RAN 9 */
+    put_bits(elements, 10U, 0x08U, 6U); /* TX_REL */
+    facch2_encode(facch2, elements, 0U);
+    for (size_t i = 0; i < sizeof(tch); i++) {
+        tch[i] = (uint8_t)((tch_bytes[i / 8U] >> (7U - (i % 8U))) & 1U);
+    }
+    DSD_MEMSET(dcr, 0, sizeof(dcr));
+    sacch2_encode(dcr, 1U, 2U, 2U);
+    tch_encode(&dcr[60], tch);
+    tch_encode(&dcr[204], tch);
+    int rc = 0;
+    for (int after_facch2 = 0; after_facch2 < 2; after_facch2++) {
+        clear_state(opts, state);
+        if (after_facch2) {
+            build_frame(0x48U, facch2);
+            (void)nxdn_frame(opts, state);
+        }
+        if (read_lich48_frame(opts, state, dcr, out, sizeof(out)) != 0) {
+            return 1;
+        }
+        const char* const tag = after_facch2 ? "dcr after a facch2" : "dcr alone";
+        const char* first = strstr(out, "Source: 15744; Target: 21");
+        rc |= expect_int(tag, first != NULL && strstr(first + 1, "Source: 15744; Target: 21") != NULL, 1);
+        rc |= expect_int(tag, strstr(out, "FACCH2") == NULL, 1);
+        rc |= expect_int(tag, state->nxdn_last_ran != 56U, 1);
+    }
+    return rc;
+}
+
+/* A clean FACCH2 0x48 frame whose first PICH/TCH half, read from the same bits, passes its CRC-12 by chance: the
+   FACCH2 reading, decoded with nothing changed, is the one taken; nothing of the DCR reading commits. */
+static int
+test_facch2_frame_with_a_chance_tch_reads_facch2(dsd_opts* opts, dsd_state* state) {
+    static const char hex[] = "28adc0f85d436e6fdaf0c95992181f8199237f8402d8f9";
+    static char out[8192];
+    uint8_t elements[184];
+    uint8_t field[348];
+    for (size_t i = 0U; i < sizeof(elements); i++) {
+        const char c = hex[i / 4U];
+        const unsigned nibble = (c >= '0' && c <= '9') ? (unsigned)(c - '0') : (unsigned)(c - 'a' + 10);
+        elements[i] = (uint8_t)((nibble >> (3U - (i % 4U))) & 1U);
+    }
+    facch2_encode(field, elements, 0U);
+    clear_state(opts, state);
+    if (read_lich48_frame(opts, state, field, out, sizeof(out)) != 0) {
+        return 1;
+    }
+    int rc = expect_int("chance tch: the facch2 is read", strstr(out, "FACCH2") != NULL, 1);
+    rc |= expect_int("chance tch: no pich/tch commits", strstr(out, "Source:") == NULL, 1);
+    return rc;
+}
+
 /* 348 bits after the LICH: a single-frame DCR SACCH2 "End" whose CRC-6 passes in bits 0-59, then bits no FACCH2 or
    PICH/TCH check passes. */
 static void
@@ -455,6 +557,8 @@ main(void) {
     rc |= test_dcr_superframe_across_frames(opts, state);
     rc |= test_lone_sacch2_check_reads_facch2(opts, state);
     rc |= test_lich48_facch2_breaks_the_sacch_superframe(opts, state);
+    rc |= test_dcr_frame_with_a_false_facch2_reads_dcr(opts, state);
+    rc |= test_facch2_frame_with_a_chance_tch_reads_facch2(opts, state);
     dsd_state_ext_free_all(state);
     free(state);
     free(opts);

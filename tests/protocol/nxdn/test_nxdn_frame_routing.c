@@ -562,14 +562,15 @@ nxdn_lich48_resolve(const nxdn_lich48_fields* fields, nxdn_lich48_probe* probe) 
     g_lich48_resolve_calls++;
     g_lich48_probe = probe;
     DSD_MEMSET(probe, 0, sizeof(*probe));
-    /* Decodes the commits can be told by: a CRC and check of their own, unlike any a field decode gives here. */
+    /* Decodes the commits can be told by: a CRC of their own, unlike any a field decode gives here. Both readings are
+       decoded and every one of them checks, so only the reading decides what commits. */
     probe->facch2.crc = 0x1234U;
-    probe->facch2.check = 0x5678U;
+    probe->facch2.check = 0x1234U;
     probe->sacch2.crc = 0x11U;
-    probe->sacch2.check = 0x22U;
+    probe->sacch2.check = 0x11U;
     for (int half = 0; half < 2; half++) {
         probe->tch[half].crc = (uint16_t)(0x0A0U + (unsigned)half);
-        probe->tch[half].check = (uint16_t)(0x0B0U + (unsigned)half);
+        probe->tch[half].check = (uint16_t)(0x0A0U + (unsigned)half);
     }
     return g_stub_lich48;
 }

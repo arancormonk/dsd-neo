@@ -142,58 +142,139 @@ nxdn_depermute_rel_u8(const uint8_t* input, const uint8_t* reliab, size_t len, c
     }
 }
 
-void
-nxdn_depuncture_12_5_rel(const uint8_t* deperm, const uint8_t* deperm_rel, uint8_t* depunc, uint8_t* depunc_rel) {
-    size_t out = 0;
-    static const uint8_t map[] = {0, 1, 2, 3, 4, 0xFFU, 5, 6, 7, 8, 9, 0xFFU};
+/*
+ * A puncture pattern as one group of coded bits: for each coded bit of the group, the index of its sent bit among the
+ * group's sent bits, or NXDN_PUNCTURED for a coded bit that is not sent. The depuncture (received bits to the decoder's
+ * coded positions) and nxdn_sent_bits_changed() (a decoded field re-encoded to its sent bits) read the same tables.
+ */
+#define NXDN_PUNCTURED 0xFFU
 
-    for (size_t p = 0; p < 60U; p += 10U) {
-        for (size_t i = 0; i < sizeof(map); i++) {
-            if (map[i] == 0xFFU) {
+typedef struct {
+    const uint8_t* map;
+    size_t coded; /* coded bits per group */
+    size_t sent;  /* sent bits per group */
+} nxdn_puncture;
+
+static const uint8_t k_nxdn_puncture_12_5_map[12] = {0, 1, 2, 3, 4, NXDN_PUNCTURED, 5, 6, 7, 8, 9, NXDN_PUNCTURED};
+static const uint8_t k_nxdn_puncture_16_9_map[4] = {0, NXDN_PUNCTURED, 1, 2};
+static const uint8_t k_nxdn_puncture_12_group_map[14] = {
+    0, 1, 2, NXDN_PUNCTURED, 3, 4, 5, 6, 7, 8, 9, NXDN_PUNCTURED, 10, 11,
+};
+/* SACCH and SCCH (60 sent of 72), FACCH1 and PICH/TCH (144 of 192), FACCH2 and UDCH (348 of 406). */
+static const nxdn_puncture k_nxdn_puncture_12_5 = {k_nxdn_puncture_12_5_map, 12U, 10U};
+static const nxdn_puncture k_nxdn_puncture_16_9 = {k_nxdn_puncture_16_9_map, 4U, 3U};
+static const nxdn_puncture k_nxdn_puncture_12_group = {k_nxdn_puncture_12_group_map, 14U, 12U};
+
+static void
+nxdn_depuncture_rel(const uint8_t* deperm, const uint8_t* deperm_rel, size_t groups, const nxdn_puncture* p,
+                    uint8_t* depunc, uint8_t* depunc_rel) {
+    size_t out = 0;
+    for (size_t group = 0; group < groups; group++) {
+        const size_t base = group * p->sent;
+        for (size_t i = 0; i < p->coded; i++) {
+            if (p->map[i] == NXDN_PUNCTURED) {
                 depunc[out] = 0;
                 depunc_rel[out++] = 0;
             } else {
-                depunc[out] = deperm[p + map[i]];
-                depunc_rel[out++] = deperm_rel[p + map[i]];
+                depunc[out] = deperm[base + p->map[i]];
+                depunc_rel[out++] = deperm_rel[base + p->map[i]];
             }
         }
     }
 }
 
 void
-nxdn_depuncture_16_9_rel(const uint8_t* deperm, const uint8_t* deperm_rel, uint8_t* depunc, uint8_t* depunc_rel) {
-    size_t out = 0;
+nxdn_depuncture_12_5_rel(const uint8_t* deperm, const uint8_t* deperm_rel, uint8_t* depunc, uint8_t* depunc_rel) {
+    nxdn_depuncture_rel(deperm, deperm_rel, 6U, &k_nxdn_puncture_12_5, depunc, depunc_rel);
+}
 
-    for (size_t i = 0; i < 144U; i += 3U) {
-        depunc[out] = deperm[i + 0U];
-        depunc_rel[out++] = deperm_rel[i + 0U];
-        depunc[out] = 0;
-        depunc_rel[out++] = 0;
-        depunc[out] = deperm[i + 1U];
-        depunc_rel[out++] = deperm_rel[i + 1U];
-        depunc[out] = deperm[i + 2U];
-        depunc_rel[out++] = deperm_rel[i + 2U];
-    }
+void
+nxdn_depuncture_16_9_rel(const uint8_t* deperm, const uint8_t* deperm_rel, uint8_t* depunc, uint8_t* depunc_rel) {
+    nxdn_depuncture_rel(deperm, deperm_rel, 48U, &k_nxdn_puncture_16_9, depunc, depunc_rel);
 }
 
 void
 nxdn_depuncture_12_group_rel(const uint8_t* deperm, const uint8_t* deperm_rel, size_t groups, uint8_t* depunc,
                              uint8_t* depunc_rel) {
-    size_t out = 0;
-    static const uint8_t map[] = {0, 1, 2, 0xFFU, 3, 4, 5, 6, 7, 8, 9, 0xFFU, 10, 11};
+    nxdn_depuncture_rel(deperm, deperm_rel, groups, &k_nxdn_puncture_12_group, depunc, depunc_rel);
+}
 
+static uint8_t
+nxdn_parity5(unsigned int v) {
+    v ^= v >> 4U;
+    v ^= v >> 2U;
+    v ^= v >> 1U;
+    return (uint8_t)(v & 1U);
+}
+
+/* The rate-1/2 K=5 code CNXDNConvolution_decode() and _decode_soft() decode, from the all-zero register: the register
+   holds the last five input bits, the newest in bit 0; the first output taps bits 4, 3 and 0 (0x19, 1 + D^3 + D^4), the
+   second bits 4, 2, 1 and 0 (0x17, 1 + D + D^2 + D^4). */
+void
+nxdn_conv_encode(const uint8_t* in, size_t n, uint8_t* coded) {
+    unsigned int reg = 0U;
+    for (size_t i = 0; i < n; i++) {
+        reg = ((reg << 1U) | (in[i] & 1U)) & 0x1FU;
+        coded[2U * i] = nxdn_parity5(reg & 0x19U);
+        coded[(2U * i) + 1U] = nxdn_parity5(reg & 0x17U);
+    }
+}
+
+/*
+ * How many of a field's sent bits differ from the re-encoding of its decode: @p decoded holds the @p decoded_bits
+ * input bits the decode gave (the four zero tail bits follow them), @p deperm the received bits after depermutation, in
+ * @p groups groups of puncture @p p. The decode is re-encoded (nxdn_conv_encode()), punctured as sent, and
+ * compared bit by bit. A size that does not fit counts every sent bit as changed.
+ */
+static unsigned int
+nxdn_sent_bits_changed(const uint8_t* decoded, size_t decoded_bits, const uint8_t* deperm, size_t groups,
+                       const nxdn_puncture* p) {
+    uint8_t in[203];
+    uint8_t coded[406];
+    const size_t n_in = decoded_bits + 4U;
+    if (n_in > sizeof(in) || 2U * n_in != groups * p->coded) {
+        return (unsigned int)(groups * p->sent);
+    }
+    DSD_MEMSET(in, 0, sizeof(in));
+    DSD_MEMSET(coded, 0, sizeof(coded));
+    DSD_MEMCPY(in, decoded, decoded_bits);
+    nxdn_conv_encode(in, n_in, coded);
+    unsigned int changed = 0U;
     for (size_t group = 0; group < groups; group++) {
-        const size_t base = group * 12U;
-        for (size_t i = 0; i < sizeof(map); i++) {
-            if (map[i] == 0xFFU) {
-                depunc[out] = 0;
-                depunc_rel[out++] = 0;
-            } else {
-                depunc[out] = deperm[base + map[i]];
-                depunc_rel[out++] = deperm_rel[base + map[i]];
+        for (size_t i = 0; i < p->coded; i++) {
+            if (p->map[i] != NXDN_PUNCTURED) {
+                changed += coded[(group * p->coded) + i] != (deperm[(group * p->sent) + p->map[i]] & 1U);
             }
         }
     }
+    return changed;
+}
+
+unsigned int
+nxdn_facch2_sent_bits_changed(const nxdn_facch2_decode* decode, const uint8_t bits[348]) {
+    uint8_t deperm[348];
+    for (size_t i = 0; i < 348U; i++) {
+        deperm[PERM_12_29[i]] = bits[i];
+    }
+    return nxdn_sent_bits_changed(decode->trellis, 199U, deperm, 29U, &k_nxdn_puncture_12_group);
+}
+
+unsigned int
+nxdn_facch1_sent_bits_changed(const nxdn_facch1_decode* decode, const uint8_t bits[144]) {
+    uint8_t deperm[144];
+    for (size_t i = 0; i < 144U; i++) {
+        deperm[PERM_16_9[i]] = bits[i];
+    }
+    return nxdn_sent_bits_changed(decode->trellis, 92U, deperm, 48U, &k_nxdn_puncture_16_9);
+}
+
+unsigned int
+nxdn_sacch_sent_bits_changed(const nxdn_field_decode* decode, const uint8_t bits[60]) {
+    uint8_t deperm[60];
+    for (size_t i = 0; i < 60U; i++) {
+        deperm[PERM_12_5[i]] = bits[i];
+    }
+    return nxdn_sent_bits_changed(decode->trellis, 32U, deperm, 6U, &k_nxdn_puncture_12_5);
 }
 
 static void
@@ -1632,26 +1713,53 @@ nxdn_deperm_facch2_udch_soft(dsd_opts* opts, dsd_state* state, uint8_t bits[348]
 }
 
 nxdn_lich48_reading
+nxdn_lich48_pick(unsigned int facch2_changed, unsigned int dcr_changed, unsigned int dcr_sent) {
+    /* DCR when dcr_changed / dcr_sent < facch2_changed / 348, in integers; a tie stays FACCH2. */
+    return (uint32_t)dcr_changed * 348U < (uint32_t)facch2_changed * dcr_sent ? NXDN_LICH48_DCR : NXDN_LICH48_FACCH2;
+}
+
+/* Both readings checked, so one of them by chance: the one whose decode changed the smaller share of its sent bits. */
+static nxdn_lich48_reading
+nxdn_lich48_closer_reading(const nxdn_lich48_fields* fields, const nxdn_lich48_probe* probe) {
+    const unsigned int facch2_changed = nxdn_facch2_sent_bits_changed(&probe->facch2, fields->facch2_bits);
+    unsigned int dcr_changed = 0U;
+    unsigned int dcr_sent = 0U;
+    for (int half = 0; half < 2; half++) {
+        if (probe->tch[half].crc == probe->tch[half].check) {
+            dcr_changed += nxdn_facch1_sent_bits_changed(&probe->tch[half], fields->tch_bits[half]);
+            dcr_sent += 144U;
+        }
+    }
+    if (probe->sacch2.crc == probe->sacch2.check) {
+        dcr_changed += nxdn_sacch_sent_bits_changed(&probe->sacch2, fields->sacch2_bits);
+        dcr_sent += 60U;
+    }
+    return nxdn_lich48_pick(facch2_changed, dcr_changed, dcr_sent);
+}
+
+nxdn_lich48_reading
 nxdn_lich48_resolve(const nxdn_lich48_fields* fields, nxdn_lich48_probe* probe) {
     if (fields == NULL || probe == NULL) {
         return NXDN_LICH48_FACCH2;
     }
     DSD_MEMSET(probe, 0, sizeof(*probe));
     /* Every Viterbi decode starts from the encoder's start state (CNXDNConvolution_start()), so each probe decodes as
-       it would alone, whatever was decoded before it. */
+       it would alone, whatever was decoded before it. The SACCH2 has the SACCH's code and CRC-6
+       (nxdn_deperm_sacch2_soft()), a PICH/TCH half the FACCH1 code and CRC-12 (nxdn_deperm_pich_tch_soft()); a DCR
+       reading commits all three. */
     nxdn_facch2_udch_decode_soft(fields->facch2_bits, fields->facch2_reliab, &probe->facch2);
-    if (probe->facch2.crc == probe->facch2.check) {
-        return NXDN_LICH48_FACCH2;
-    }
-    /* The SACCH2 has the SACCH's code and CRC-6 (nxdn_deperm_sacch2_soft()), a PICH/TCH half the FACCH1 code and
-       CRC-12 (nxdn_deperm_pich_tch_soft()); a DCR reading commits all three. */
     probe->sacch2 = nxdn_sacch_decode_soft(fields->sacch2_bits, fields->sacch2_reliab);
     probe->tch[0] = nxdn_facch1_decode_soft(fields->tch_bits[0], fields->tch_reliab[0]);
     probe->tch[1] = nxdn_facch1_decode_soft(fields->tch_bits[1], fields->tch_reliab[1]);
-    if (probe->tch[0].crc == probe->tch[0].check || probe->tch[1].crc == probe->tch[1].check) {
+    const int facch2_checked = probe->facch2.crc == probe->facch2.check;
+    const int tch_checked = probe->tch[0].crc == probe->tch[0].check || probe->tch[1].crc == probe->tch[1].check;
+    if (!tch_checked) {
+        return NXDN_LICH48_FACCH2;
+    }
+    if (!facch2_checked) {
         return NXDN_LICH48_DCR;
     }
-    return NXDN_LICH48_FACCH2;
+    return nxdn_lich48_closer_reading(fields, probe);
 }
 
 /*
