@@ -16,6 +16,7 @@
 
 #include <float.h>
 #include <math.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 
@@ -86,8 +87,9 @@ all_finite(const float* values, int floats) {
 static void
 fill_input(float* in, int n) {
     for (int i = 0; i < n; ++i) {
-        in[2 * i] = (float)(0.3 * cos(0.37 * i) + 0.1 * sin(2.1 * i));
-        in[2 * i + 1] = (float)(0.2 * sin(0.53 * i) - 0.1 * cos(1.3 * i));
+        const size_t k = 2u * (size_t)i;
+        in[k] = (float)(0.3 * cos(0.37 * i) + 0.1 * sin(2.1 * i));
+        in[k + 1] = (float)(0.2 * sin(0.53 * i) - 0.1 * cos(1.3 * i));
     }
 }
 
@@ -111,11 +113,12 @@ reference_dft(const float* in, double* out, int n) {
             const double phase = -2.0 * pi * (double)(((long long)f * t) % n) / (double)n;
             const double c = cos(phase);
             const double s = sin(phase);
-            re += in[2 * t] * c - in[2 * t + 1] * s;
-            im += in[2 * t] * s + in[2 * t + 1] * c;
+            const size_t k = 2u * (size_t)t;
+            re += in[k] * c - in[k + 1] * s;
+            im += in[k] * s + in[k + 1] * c;
         }
-        out[2 * f] = re;
-        out[2 * f + 1] = im;
+        out[2u * (size_t)f] = re;
+        out[2u * (size_t)f + 1u] = im;
     }
 }
 
