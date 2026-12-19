@@ -54,22 +54,56 @@ static uint64_t* m_dp = NULL;
 
 /* Functions ----------------------------------------------------------------*/
 
+/*
+ * Path costs are 16-bit and wrap. Only differences between them matter: a step compares two candidates modulo 65536,
+ * which gives the exact answer while their true difference is below 32768, and nothing else reads a cost
+ * (CNXDNConvolution_chainback() reads decisions only and always starts from state 0; save and restore copy costs).
+ *
+ * Bound. Let B be the largest branch cost one step can charge (each decoder states its own). No path cost ever
+ * decreases, and every state can be reached from every state in four steps (the code's memory). So after any step
+ * every cost lies between the best cost of four steps earlier (or the all-zero costs of CNXDNConvolution_init(), if
+ * fewer steps have passed) and that best cost plus the four steps' branch costs: the costs never spread by more than
+ * 4 * B. The two candidates a step compares differ by at most that spread plus one branch, 5 * B. This holds along
+ * the chain of steps each cost vector was computed by, whatever start(), save and restore did in between, and with
+ * hard and soft steps mixed, as long as each step keeps 5 * B under 32768.
+ */
+static uint32_t
+CNXDNConvolution_in_range(uint8_t observed) {
+    return observed > 2U ? 2U : observed;
+}
+
+/* a >= b for path costs that may have wrapped (see above). */
+static uint8_t
+CNXDNConvolution_at_least(uint16_t a, uint16_t b) {
+    return (uint16_t)(a - b) < 0x8000U ? 1U : 0U;
+}
+
+/*
+ * Hard-decision step. s0, s1: observed values in 0..2 (a value above 2 reads as 2). A branch costs the summed distance
+ * of the two observations from the bits it sends, its complement CNXDNConvolution_M minus that, so B = M = 4 and
+ * 5 * B = 20 (path costs: above). Ties go to the upper predecessor (decision 1).
+ */
 void
 CNXDNConvolution_decode(uint8_t s0, uint8_t s1) {
+    const int o0 = (int)CNXDNConvolution_in_range(s0);
+    const int o1 = (int)CNXDNConvolution_in_range(s1);
+
     *m_dp = 0U;
 
     for (uint8_t i = 0U; i < CNXDNConvolution_NUM_OF_STATES_D2; i++) {
         uint8_t j = i * 2U;
-        uint16_t metric = abs(CNXDNConvolution_BRANCH_TABLE1[i] - s0) + abs(CNXDNConvolution_BRANCH_TABLE2[i] - s1);
+        const uint16_t metric =
+            (uint16_t)(abs(CNXDNConvolution_BRANCH_TABLE1[i] - o0) + abs(CNXDNConvolution_BRANCH_TABLE2[i] - o1));
+        const uint16_t complement = (uint16_t)(CNXDNConvolution_M - metric);
 
-        uint16_t m0 = m_oldMetrics[i] + metric;
-        uint16_t m1 = m_oldMetrics[i + CNXDNConvolution_NUM_OF_STATES_D2] + (CNXDNConvolution_M - metric);
-        uint8_t decision0 = (m0 >= m1) ? 1U : 0U;
+        uint16_t m0 = (uint16_t)(m_oldMetrics[i] + metric);
+        uint16_t m1 = (uint16_t)(m_oldMetrics[i + CNXDNConvolution_NUM_OF_STATES_D2] + complement);
+        uint8_t decision0 = CNXDNConvolution_at_least(m0, m1);
         m_newMetrics[j + 0U] = decision0 != 0U ? m1 : m0;
 
-        m0 = m_oldMetrics[i] + (CNXDNConvolution_M - metric);
-        m1 = m_oldMetrics[i + CNXDNConvolution_NUM_OF_STATES_D2] + metric;
-        uint8_t decision1 = (m0 >= m1) ? 1U : 0U;
+        m0 = (uint16_t)(m_oldMetrics[i] + complement);
+        m1 = (uint16_t)(m_oldMetrics[i + CNXDNConvolution_NUM_OF_STATES_D2] + metric);
+        uint8_t decision1 = CNXDNConvolution_at_least(m0, m1);
         m_newMetrics[j + 1U] = decision1 != 0U ? m1 : m0;
 
         *m_dp |= ((uint64_t)(decision1) << (j + 1U)) | ((uint64_t)(decision0) << (j + 0U));
