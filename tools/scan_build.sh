@@ -168,7 +168,14 @@ dependency_source_dirs() {
   local dependency dir
   for dependency in DSD_PFFFT_SOURCE_DIR DSD_TETRA_CRYPTO_SOURCE_DIR DSD_TEST_DESKTOP_USB_SOURCES; do
     dir=$(sed -n "s/^$dependency:[A-Z]*=//p" "$BUILD_DIR/CMakeCache.txt" 2> /dev/null || true)
-    if [[ -n "$dir" ]]; then
+    if [[ -z "$dir" ]]; then
+      continue
+    fi
+    if [[ "$dependency" == DSD_TEST_DESKTOP_USB_SOURCES ]]; then
+      # The parent of the two checkouts the test build compiles from, which may hold other trees (this one): only
+      # those two are dependencies.
+      printf '%s\n' "${dir%/}/libairspy" "${dir%/}/librtlsdr"
+    else
       printf '%s\n' "$dir"
     fi
   done

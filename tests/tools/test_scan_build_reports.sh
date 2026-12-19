@@ -12,12 +12,17 @@ set -euo pipefail
 ROOT_DIR=$(CDPATH='' cd -- "$(dirname -- "$0")/../.." && pwd)
 # shellcheck source=tools/lib/scan_build_reports.sh
 source "$ROOT_DIR/tools/lib/scan_build_reports.sh"
+# shellcheck source=tests/tools/missing_tool.sh
+source "$(dirname -- "$0")/missing_tool.sh"
+if ! scan_canonical_path / > /dev/null; then
+  missing_tool "neither GNU realpath nor python3 to resolve paths"
+fi
 
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 
 # The files the reports name exist, as they do after a run: the classification resolves them.
-WORK=$(realpath -e -- "$WORK")
+WORK=$(scan_canonical_path "$WORK")
 RESOURCE=$WORK/llvm/lib/clang/99
 DEP=$WORK/build/_deps/fft-src
 OTHER_DEP=$WORK/build/_deps/tea-src

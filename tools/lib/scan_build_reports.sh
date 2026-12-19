@@ -39,18 +39,36 @@ scan_path_is_under() {
   return 1
 }
 
+# Prints @p path with every symlink resolved, and fails when it does not exist: GNU realpath -e, else Python (macOS's
+# realpath has no -e); without either it fails, so the caller counts the report.
+scan_canonical_path() {
+  local path=$1
+  if realpath -e -- / > /dev/null 2>&1; then
+    realpath -e -- "$path" 2> /dev/null
+    return
+  fi
+  if command -v python3 > /dev/null 2>&1; then
+    python3 -c 'import os, sys
+path = sys.argv[1]
+if not os.path.exists(path):
+    sys.exit(1)
+print(os.path.realpath(path))' "$path" 2> /dev/null
+    return
+  fi
+  return 1
+}
+
 # Whether @p file lies inside one of the directories that follow it both as written (scan_path_is_under) and with every
-# symlink resolved, the directories resolved too. A file that does not resolve (gone, or a host without GNU realpath) is
-# in none of them; so is one reached through a symlink that leads out of the directory (a dependency's header that
+# symlink resolved, the directories resolved too (scan_canonical_path). A file that does not resolve is in none of them; so is one reached through a symlink that leads out of the directory (a dependency's header that
 # links to project code).
 scan_file_is_under() {
   local file=$1 resolved dir
   shift
   scan_path_is_under "$file" "$@" || return 1
-  resolved=$(realpath -e -- "$file" 2> /dev/null) || return 1
+  resolved=$(scan_canonical_path "$file") || return 1
   for dir in "$@"; do
     [[ -n "$dir" ]] || continue
-    dir=$(realpath -e -- "$dir" 2> /dev/null) || continue
+    dir=$(scan_canonical_path "$dir") || continue
     if [[ "$resolved" == "$dir/"* ]]; then
       return 0
     fi
