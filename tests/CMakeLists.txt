@@ -7903,6 +7903,19 @@ add_test(
 )
 
 add_executable(
+    dsd-neo_test_runtime_mbe_release
+    runtime/test_runtime_mbe_release.c
+    ${PROJECT_SOURCE_DIR}/src/runtime/bootstrap/mbe_release.c
+)
+target_include_directories(
+    dsd-neo_test_runtime_mbe_release
+    PRIVATE
+        ${PROJECT_SOURCE_DIR}/include
+        ${PROJECT_SOURCE_DIR}/src/runtime/bootstrap
+)
+add_test(NAME RUNTIME_MBE_RELEASE COMMAND dsd-neo_test_runtime_mbe_release)
+
+add_executable(
     dsd-neo_test_runtime_bootstrap_interactive
     runtime/test_runtime_bootstrap_interactive.c
     ${PROJECT_SOURCE_DIR}/src/runtime/bootstrap/interactive.c

@@ -1756,7 +1756,7 @@ jobs:
           url="https://github.com/arancormonk/dsd-neo"
           license=('GPL-3.0-or-later')
           depends=(
-              'mbelib-neo>=2.6'
+              'mbelib-neo>=2.6.16'
               'mbelib-neo<3'
               'libsndfile'
               'openssl'

@@ -10,7 +10,7 @@ DSD-neo uses CMake as its primary build and installation system. Most users do n
 - Required libraries: libsndfile; OpenSSL 3.0 or newer (libcrypto); a curses library (ncursesw, or PDCurses on
   Windows) unless you turn the terminal UI off; and an audio library (PulseAudio by default, PortAudio on Windows,
   AAudio on Android, none with `-DDSD_AUDIO_BACKEND=none`).
-- [mbelib-neo](https://github.com/arancormonk/mbelib-neo) 2.6 or newer, which provides the voice codecs (the
+- [mbelib-neo](https://github.com/arancormonk/mbelib-neo) 2.6.16 or newer, which provides the voice codecs (the
   `mbe-neo` CMake package). See [Build mbelib-neo](#build-mbelib-neo). The Windows and Android builds get it through
   vcpkg (`vcpkg.json` and the `vcpkg-ports/mbe-neo` overlay), so they need no separate install.
 - Qt 6 (Core, Gui, Qml, Quick, QuickControls2, QuickDialogs2), only for the Qt frontend (`-DDSD_ENABLE_QT_UI=ON`).
@@ -63,7 +63,7 @@ Package hints:
 ## Build mbelib-neo
 
 If configure stops because it cannot find the `mbe-neo` package, build and install mbelib-neo first. Releases before
-2.6 are not supported.
+2.6.16 are not supported.
 
 ```sh
 git clone https://github.com/arancormonk/mbelib-neo

@@ -210,7 +210,7 @@ On Linux, the helper script installs everything needed, builds DSD-neo and insta
 tools/install_linux.sh --yes
 ```
 
-To build by hand on Linux or macOS, install [mbelib-neo](https://github.com/arancormonk/mbelib-neo) 2.6 or newer
+To build by hand on Linux or macOS, install [mbelib-neo](https://github.com/arancormonk/mbelib-neo) 2.6.16 or newer
 first (it provides the voice codecs), then:
 
 ```sh

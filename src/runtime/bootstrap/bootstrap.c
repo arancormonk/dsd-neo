@@ -38,6 +38,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "mbe_release.h"
 
 static void
 bootstrap_set_exit_rc(int* out_exit_rc, int rc) {
@@ -1234,6 +1235,11 @@ bootstrap_log_startup_banner(void) {
 
     const char* versionstr = mbe_versionString();
     LOG_INFO("NOTICE: MBElib-neo Version: %s\n", versionstr);
+    if (dsd_mbe_release_older(versionstr, DSD_MBE_MIN_RELEASE)) {
+        LOG_ERROR("The mbelib-neo library that was loaded is %s; this build needs %s or newer. Until it is updated, a "
+                  "saved frame its decoder had rejected plays silent on -r.\n",
+                  versionstr, DSD_MBE_MIN_RELEASE);
+    }
 
 #ifdef USE_CODEC2
     LOG_INFO("NOTICE: CODEC2 Support Enabled\n");
