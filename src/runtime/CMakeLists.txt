@@ -81,6 +81,7 @@ target_sources(
         cli/oneshot_dmr_t3.c
         cli/tyt_bp_install.c
         bootstrap/bootstrap.c
+        bootstrap/mbe_release.c
         bootstrap/system.c
         bootstrap/audio.c
         bootstrap/interactive.c
@@ -206,7 +207,11 @@ target_include_directories(
 
 target_compile_definitions(
     dsd-neo_runtime
-    PRIVATE DSD_RUNTIME_HAS_TERMINAL_UI=$<BOOL:${DSD_ENABLE_TERMINAL_UI}>
+    PRIVATE
+        DSD_RUNTIME_HAS_TERMINAL_UI=$<BOOL:${DSD_ENABLE_TERMINAL_UI}>
+        # The mbelib-neo release configure requires, for the start's check of
+        # the library that was loaded (bootstrap/mbe_release.h).
+        DSD_MBE_MIN_RELEASE="${_DSD_MBE_REQUIRED_VERSION}"
 )
 
 # Link platform abstraction library for threading primitives

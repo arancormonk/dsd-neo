@@ -11,7 +11,7 @@ Required dependencies are:
 - C++ compiler with C++14 support
 - CMake 3.20 or newer
 - OpenSSL 3.x libcrypto
-- `mbe-neo` 2.6+ CMake package from mbelib-neo
+- `mbe-neo` 2.6.16+ CMake package from mbelib-neo
 - libsndfile
 - curses backend: ncursesw/PDCurses. macOS ships no `libncursesw` — its unified
   `libncurses` carries the wide entry points behind `_XOPEN_SOURCE_EXTENDED` —
@@ -254,19 +254,20 @@ for later: `pffft_prefetch_tu.c` (prefetching passes for Intel big cores, from
 2048 points) and `pffft_lines_tu.c` (whole-line stores for Cortex-A53-only
 systems, from 512 points). Without them `pffft.c` runs neither.
 
-mbelib-neo embeds its own pinned pffft-neo (`MBELIB_PFFFT_SHA`, still `fd97fd6`
-with mbelib-neo 2.6.15, while dsd-neo compiles `e8596da`). Shared mbelib builds
+mbelib-neo embeds its own pinned pffft-neo (`MBELIB_PFFFT_SHA`; with mbelib-neo
+2.6.16 the revision dsd-neo compiles, `e8596da`). Shared mbelib builds
 keep their copy private. Android links mbelib statically, and both copies define
 the same names, so the linker takes the first archive's copy for both callers. The
 top-level `CMakeLists.txt` links Android programs to mbelib through
 `dsd-neo_mbe_link`, which puts `dsd-neo_pffft` ahead of mbelib on every link line,
 so the CLI and the app hold the revision dsd-neo pins and its SBOM records. The
-target also requires `pffft_internal_x86_probe`, which dsd-neo's `pffft.c` defines
-and mbelib 2.6.15's lacks, so a link that took mbelib's copy first fails with
-duplicate definitions rather than shipping it. Between these two revisions the public API, the
-setup layout and the symbols each object defines and needs are the same, and
-mbelib's real 256- and 512-point transforms give bit-identical results on arm64
-with either copy.
+target also requires `pffft_internal_x86_probe`, which dsd-neo's `pffft.c` defines.
+A copy that lacks it (mbelib 2.6.15's `fd97fd6`) makes a link that took mbelib's
+copy first fail with duplicate definitions rather than ship it; while both pins
+name one revision, as now, either order links the same code. Before moving one pin
+without the other, compare the public API, the setup layout and the symbols each
+object defines and needs, and mbelib's real 256- and 512-point transforms on arm64
+with either copy (bit-identical between `fd97fd6` and `e8596da`).
 
 For fresh offline builds, extract the pinned archive and configure with
 `-DFETCHCONTENT_SOURCE_DIR_DSD_PFFFT=/absolute/path/to/pffft-neo` and
@@ -326,19 +327,21 @@ their FFT, and moves a recipe written for the PFFFT fork to pffft-neo's archive.
 Both AUR CI jobs use it; recipe-only updates increment `pkgrel`.
 Neither DSD nor mbelib needs a separate PFFFT dependency package.
 
-The mbelib vcpkg overlay pins release 2.6.15, which embeds pffft-neo. It acquires
+The mbelib vcpkg overlay pins release 2.6.16, which embeds pffft-neo. It acquires
 mbelib's FFT through vcpkg's verified download/cache mechanism and passes an
 offline override. Its independent `MBELIB_PFFFT_*` pins are mirrored in
 `vcpkg-ports/mbe-neo/pffft.cmake` by `tools/check_vcpkg_overlay_pins.sh --fix`.
 When changing the mbelib revision, align these with that revision's PFFFT pin.
 From 2.6.12, mbelib installs pffft-neo's notices under `share/doc/mbelib-neo/pffft-neo/`;
-earlier 2.6 releases install the PFFFT fork's under `pffft/`. DSD requires the set
-that the installed `legal/components.json` names (component `pffft-neo` or `pffft`),
-so desktop installs accept either release. Release packages build the pinned mbelib,
-and their notice maps name its `pffft-neo/` files.
+earlier 2.6 releases install the PFFFT fork's under `pffft/`. `cmake/MbelibNotices.cmake`
+still reads both layouts, by the component the installed `legal/components.json` names
+(`pffft-neo` or `pffft`), but a build only configures against 2.6.16 or newer, which
+installs `pffft-neo/`. Release packages build the pinned mbelib, and their notice maps
+name its `pffft-neo/` files.
 
-DSD now requires mbelib-neo 2.6+ for its implementation-provenance remediation
-and installed component records. Keep the library's `share/doc/mbelib-neo/`
+DSD now requires mbelib-neo 2.6.16+: 2.6 for its implementation-provenance remediation
+and installed component records, 2.6.16 for the soft-decision verdict
+(`MBE_PROCESS_FLAG_SOFT_REJECTED`) that live decoding and saved frames carry. Keep the library's `share/doc/mbelib-neo/`
 directory when installing it. CMake locates that directory relative to the
 selected `mbe-neo` config; for a relocated documentation layout, set
 `-DDSD_MBELIB_NOTICE_DIR=/absolute/path/to/share/doc/mbelib-neo` from the same

@@ -28,14 +28,52 @@
 extern "C" {
 #endif
 
+struct mbe_process_result;
+
+/* One legacy .imb record (12 bytes: state->errs2 as the error byte, then the frame's 88 bits) into opts->mbe_out_f:
+   the format of older captures and other tools, which -r still plays. The capture writes .imc records. */
 void saveImbe4400Data(dsd_opts* opts, const dsd_state* state, const char* imbe_d);
+/* IMBE capture records (.imc, issue #1127): 13 bytes, the frame's total error count (a whole byte), its 88 bits, and
+   a context byte that says what else mbelib-neo judged the frame by, so that -r hands the synthesis what the live
+   decode handed it. An .imb record keeps the total alone, and its replay falls back to mbelib-neo's rule for a frame
+   without context (repeat above 5 errors in all), which drops frames the live decode played. The byte:
+   DSD_MBE_IMC_CONTEXT, the synthesis had the C0 and C4 counts (it has none of a frame whose bits a keystream changed,
+   which is judged by its total live too); then bits 3 to 0 the C0 count, to DSD_MBE_IMC_C0_MAX, and DSD_MBE_IMC_C4
+   that C4 had errors (mbelib-neo reads the two only as "C0 of 2 or more" and "C4 not 0"). DSD_MBE_IMC_SOFT, decoded
+   from soft decisions. DSD_MBE_IMC_PROVOICE, a ProVoice (IMBE 7100x4400) frame, which mbelib-neo plays with another
+   pitch grid, without the P25 tone model and with other mute noise (MBE_PROCESS_FLAG_PROVOICE): P25 Phase 1, YSF
+   full rate and ProVoice captures share the format, as they shared .imb. */
+#define DSD_MBE_IMC_CONTEXT       0x80U
+#define DSD_MBE_IMC_SOFT          0x40U
+#define DSD_MBE_IMC_PROVOICE      0x20U
+#define DSD_MBE_IMC_C4            0x10U
+#define DSD_MBE_IMC_C0_MAX        15
+/* The largest total an .imc record holds: the cells of an IMBE frame (8 words of 23), which is also the largest count
+   mbelib-neo takes (it refuses a result with more, and the frame would play silent). The writer bounds the byte, and
+   a record read with more (a damaged file) plays as one with this many and no context, which the library conceals. */
+#define DSD_MBE_IMC_TOTAL_MAX     184
 /* AMBE 2450 records (.amb): the error byte packs the frame's C0 and total error counts behind DSD_MBE_AMB_ERR_FLAG,
-   which -r replay restores as C0 context and error rate. A byte without the flag is a total alone (older captures,
-   other tools). */
+   which -r replay restores as C0 context and error rate. A byte without the flag is a total alone: a frame that was
+   decoded without C0 context (YSF V/D type 2), older captures, other tools. */
 #define DSD_MBE_AMB_ERR_FLAG      0x80U
 #define DSD_MBE_AMB_ERR_C0_SHIFT  4
 #define DSD_MBE_AMB_ERR_C0_MAX    7
 #define DSD_MBE_AMB_ERR_TOTAL_MAX 15
+/* The last byte of an AMBE record (.amb and .dmb) holds the frame's 49th bit in bit 0, which is all any reader takes
+   of it (DSD, dsd-fme and this one mask the rest). A record the capture writes (dsd_mbe_out_write_result()) says more
+   in the bits above: DSD_MBE_AMB_TAIL_MARKED, that the two marks beside it are the frame's; DSD_MBE_AMB_TAIL_SOFT,
+   that it was decoded from soft decisions; DSD_MBE_AMB_TAIL_REJECTED, that the frame decoder did not trust its code
+   words (mbelib-neo's MBE_PROCESS_FLAG_SOFT_REJECTED, or MBE_PROCESS_FLAG_C0_UNCORRECTABLE of a hard D-STAR decode),
+   so the frame played as a lost one. -r replay hands them back to mbelib-neo, which the counts alone cannot tell: a
+   rejected frame repeats as it did live, and a D-STAR frame mutes on its error level only if it was decoded hard.
+   Bits 4 to 1 are written 0 and not read. A record without DSD_MBE_AMB_TAIL_MARKED (older captures, other tools,
+   saveAmbe2450Data()) replays as it always has: its other bits are not read, and a .dmb frame plays as soft input. */
+#define DSD_MBE_AMB_TAIL_BIT      0x01U
+#define DSD_MBE_AMB_TAIL_MARKED   0x80U
+#define DSD_MBE_AMB_TAIL_SOFT     0x40U
+#define DSD_MBE_AMB_TAIL_REJECTED 0x20U
+/* One legacy .amb record from state's counts (slot 1: errs, errs2; slot 2: errsR, errs2R), its C0 count always behind
+   DSD_MBE_AMB_ERR_FLAG and its last byte unmarked. The capture writes its records with dsd_mbe_out_write_result(). */
 void saveAmbe2450Data(dsd_opts* opts, const dsd_state* state, const char* ambe_d);
 void saveAmbe2450DataR(dsd_opts* opts, const dsd_state* state, const char* ambe_d);
 int dsd_frame_log_enabled(const dsd_opts* opts);
@@ -53,9 +91,16 @@ void PrintAMBEData(dsd_opts* opts, const dsd_state* state, const char* ambe_d);
  *  PrintAMBEData()'s -Z layout with @p errs and @p errs2 as its error fields, on a line of its own. */
 void dsd_print_held_ambe_data(const dsd_opts* opts, const char* ambe_d, int errs, int errs2);
 void PrintIMBEData(dsd_opts* opts, const dsd_state* state, const char* imbe_d);
-/** One whole IMBE 4400 record from opts->mbe_in_f, taken as playback takes it (error counts, -Z, the frame log): 0, or
- *  1 when no whole record could be read (the end, a record cut short, a read error), with nothing written. */
+/** One whole .imb record (12 bytes: the total, then the frame) from opts->mbe_in_f, taken as playback takes it (error
+ *  counts, -Z, the frame log): 0, or 1 when no whole record could be read (the end, a record cut short, a read
+ *  error), with nothing written. The reader of a DSD_MBE_FILE_IMB file and of saveImbe4400Data()'s records. */
 int readImbe4400Data(dsd_opts* opts, dsd_state* state, char* imbe_d);
+/** One whole .imc record (13 bytes: the total, the frame, the context byte) from opts->mbe_in_f, as
+ *  readImbe4400Data(): the reader of a DSD_MBE_FILE_IMC file and of the IMBE records the capture writes
+ *  (dsd_mbe_out_write(), dsd_mbe_out_write_result()), a stream a caller attached included. The two record sizes
+ *  differ, so each stream is read with the reader of what was written to it; neither looks at
+ *  state->mbe_file_type. state->errs takes the record's C0 count when it has one, else its total. */
+int readImbeContextData(dsd_opts* opts, dsd_state* state, char* imbe_d);
 /** One whole AMBE 2450 record from opts->mbe_in_f, as readImbe4400Data(). */
 int readAmbe2450Data(dsd_opts* opts, dsd_state* state, char* ambe_d);
 /** Replay an SDRTrunk JSON MBE file from the start of opts->mbe_in_f.
@@ -84,15 +129,28 @@ void read_sdrtrunk_json_format(dsd_opts* opts, dsd_state* state);
 void dsd_mbe_file_end_replayed_call(dsd_opts* opts, dsd_state* state);
 /** The largest SDRTrunk JSON MBE file read_sdrtrunk_json_format() plays: 64 MiB, hours of one call's frames. */
 #define DSD_SDRTRUNK_JSON_MAX_BYTES (64UL * 1024UL * 1024UL)
+
+/** The file types state->mbe_file_type names, by the file's 4-byte cookie. */
+enum {
+    DSD_MBE_FILE_IMB = 0,      /**< .imb: IMBE records with the total alone (older captures, other tools) */
+    DSD_MBE_FILE_AMB = 1,      /**< .amb: AMBE 2450 records */
+    DSD_MBE_FILE_DMB = 2,      /**< .dmb: D-STAR AMBE 2400 frames in AMBE records */
+    DSD_MBE_FILE_SDRTRUNK = 3, /**< an SDRTrunk export (named .mbe) */
+    DSD_MBE_FILE_IMC = 4,      /**< .imc: IMBE records with their decode context */
+};
+
 /** Opens opts->mbe_in_file and reads its cookie: opts->mbe_in_f the stream (NULL when refused) and state->mbe_file_type
- *  its type (-1 first; a cookie cut short keeps an .mbe file open as SDRTrunk, type 3); a refusal is logged with the
- *  file's name. Never reads the exit flag. */
+ *  its type, one of DSD_MBE_FILE_* (-1 first; a cookie cut short keeps an .mbe file open as SDRTrunk); a refusal is
+ *  logged with the file's name. Never reads the exit flag. A caller that reads the records itself takes the reader of
+ *  the type found: readImbe4400Data() for DSD_MBE_FILE_IMB, readImbeContextData() for DSD_MBE_FILE_IMC,
+ *  readAmbe2450Data() for DSD_MBE_FILE_AMB and DSD_MBE_FILE_DMB. */
 void openMbeInFile(dsd_opts* opts, dsd_state* state);
 
 /** Record format of an MBE capture (-d) file; its 4-byte header and its extension name it. */
 typedef enum {
     DSD_MBE_OUT_FORMAT_NONE = 0,
-    DSD_MBE_OUT_FORMAT_IMBE = 1,  /**< .imb: IMBE 4400 records (P25 Phase 1, ProVoice, YSF full rate) */
+    DSD_MBE_OUT_FORMAT_IMBE = 1,  /**< .imc: IMBE 4400 records with their context (P25 Phase 1, ProVoice, YSF full
+                                       rate) */
     DSD_MBE_OUT_FORMAT_AMBE = 2,  /**< .amb: AMBE 2450 records */
     DSD_MBE_OUT_FORMAT_DSTAR = 3, /**< .dmb: D-STAR AMBE 2400 frames in AMBE records */
 } dsd_mbe_out_format;
@@ -124,6 +182,18 @@ void dsd_mbe_out_write(dsd_opts* opts, dsd_state* state, int slot, dsd_mbe_out_f
  * (issue #637): X2-TDMA records both of its slots in the one slot-1 file. */
 void dsd_mbe_out_write_rx(dsd_opts* opts, dsd_state* state, int slot, int rx_slot, dsd_mbe_out_format format,
                           const char* bits);
+/**
+ * dsd_mbe_out_write_rx() of a frame with the result it was synthesized with (issue #1127): @p result as the
+ * mbe_process*Dataf() call that played @p bits left it, so its counts and context flags are the ones mbelib-neo
+ * judged the frame by, whatever slot it came from and whatever state->errs holds by now. The record keeps what a
+ * replay has to hand back: the total; for an .amb record the C0 count behind DSD_MBE_AMB_ERR_FLAG when the synthesis
+ * had C0 context (the plain total when it had none); and the marks of DSD_MBE_AMB_TAIL_MARKED in the last byte of an
+ * AMBE record; and for an .imc record the context byte (DSD_MBE_IMC_CONTEXT). dsd_mbe_out_write() and
+ * dsd_mbe_out_write_rx() are for a caller with counts alone: they read state->errs/errs2 (slot 2: errsR/errs2R),
+ * leave an AMBE record unmarked and give an .imc record no context.
+ */
+void dsd_mbe_out_write_result(dsd_opts* opts, dsd_state* state, int slot, int rx_slot, dsd_mbe_out_format format,
+                              const char* bits, const struct mbe_process_result* result);
 /** Close the captures in slot_mask that belong to synctype's owner, or that a caller attached (owner 0). */
 void dsd_mbe_out_close_protocol(dsd_opts* opts, dsd_state* state, int slot_mask, int synctype);
 void openWavOutFileLR(dsd_opts* opts, dsd_state* state);

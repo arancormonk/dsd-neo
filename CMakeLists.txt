@@ -682,7 +682,7 @@ endif()
 find_package(LibSndFile REQUIRED)
 find_package(OpenSSL 3.0 REQUIRED)
 
-# Require mbelib-neo 2.6+. Its ABI provides the
+# Require mbelib-neo 2.6.16+. Its ABI provides the
 # soft-decision frame decode and result-based processing APIs used by dsd-neo,
 # and 2.2 follows TIA-102.BABA-1 for AMBE 2450 erasures and repeats with
 # deterministic mute noise. 2.3 synthesizes speech at the reference level, so
@@ -691,7 +691,10 @@ find_package(OpenSSL 3.0 REQUIRED)
 # 2.5 adds the TETRA full-rate speech decoder (mbe_tetraDecodeFrame) that
 # plays TETRA voice. 2.6 replaces disputed implementation portions and installs
 # the component notices and unresolved licensing disclosures shipped with DSD.
-set(_DSD_MBE_REQUIRED_VERSION 2.6)
+# 2.6.16 adds the soft-decision frame decoders' verdict
+# (MBE_PROCESS_FLAG_SOFT_REJECTED), which saved frames carry to replay; an
+# older library refuses a result that carries it.
+set(_DSD_MBE_REQUIRED_VERSION 2.6.16)
 find_package(mbe-neo ${_DSD_MBE_REQUIRED_VERSION} CONFIG REQUIRED)
 if(ANDROID AND TARGET mbe_neo::mbe_static)
     # Every shared library an Android app uses has to be bundled into the APK
@@ -702,8 +705,9 @@ if(ANDROID AND TARGET mbe_neo::mbe_static)
     # the first archive that defines a name for every caller. dsd-neo's copy
     # goes ahead of mbe-neo on every link line, so the program holds the
     # revision dsd-neo pins and its SBOM records. Requiring a function that
-    # dsd-neo's pffft.c defines and mbe-neo 2.6.15's lacks turns a link that
-    # took mbe-neo's copy first into a duplicate-definition error.
+    # dsd-neo's pffft.c defines turns a link that took first a mbe-neo copy
+    # without it (2.6.15's) into a duplicate-definition error; mbe-neo 2.6.16
+    # embeds the revision dsd-neo pins, so either order links the same code.
     add_library(dsd-neo_mbe_link INTERFACE)
     target_link_libraries(
         dsd-neo_mbe_link
@@ -778,7 +782,7 @@ int main(void) {
     mbe_initProcessResult(&result);
     result.c0_errors = 0;
     result.total_errors = 0;
-    result.flags = MBE_PROCESS_FLAG_SOFT_INPUT | MBE_PROCESS_FLAG_PROVOICE;
+    result.flags = MBE_PROCESS_FLAG_SOFT_INPUT | MBE_PROCESS_FLAG_PROVOICE | MBE_PROCESS_FLAG_SOFT_REJECTED;
     (void)mbe_decodeImbe7200x4400Frame(imbe_fr, imbe_d, &result);
     (void)mbe_decodeImbe7100x4400Frame(imbe7100_fr, imbe_d, &result);
     (void)mbe_decodeAmbe3600x2450Frame(ambe_fr, ambe_d, &result);
@@ -826,7 +830,7 @@ unset(_DSD_SAVED_CMAKE_REQUIRED_FLAGS)
 if(NOT DSD_HAVE_MBE_NEO_SOFT_API)
     message(
         FATAL_ERROR
-        "mbe-neo 2.6+ with the soft-decision/result and TETRA decoder APIs is required; update mbelib-neo"
+        "mbe-neo 2.6.16+ with the soft-decision/result and TETRA decoder APIs is required; update mbelib-neo"
     )
 endif()
 if(ANDROID AND (DSD_ANDROID_VENDORED_RTLSDR OR DSD_ENABLE_AIRSPY))

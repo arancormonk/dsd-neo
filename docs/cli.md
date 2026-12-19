@@ -424,8 +424,8 @@ Tip: If paths or names contain spaces, wrap them in single quotes.
   prints its usual `| VC*` line, unmarked), so an unmarked line does not mean the burst decoded.
   Each `AMBE <frame> err = [a] [b]` or `IMBE <frame> err = [a] [b]` line gives, in hex, the bit errors the error
   correction reported in the frame's first protected block (`a`) and in all its blocks together (`b`). A frame with
-  no separate first-block count shows its total in both: YSF V/D Type 2 frames, `.amb` records from older captures
-  that kept only the total, and P25 IMBE frames whose bits decryption changed. On every other AMBE line the counts
+  no separate first-block count shows its total in both: YSF V/D Type 2 frames, `.amb` records that keep only the
+  total, `.imb` records, and P25 IMBE frames whose bits decryption changed. On every other AMBE line the counts
   include parity bits, so they run higher than in decoders built on the original mbelib, which counted only the
   corrected data bits, and a frame decoded from soft bits counts each error by how reliable the bit was. IMBE lines
   count changed bits as the original mbelib did. On a DMR AMBE frame a first value of 4 means the first block had
@@ -815,8 +815,8 @@ end, and only by a run that started processing its input (see that option).
   later record changes a talkgroup or radio ID, the row is filed at that record's first frame `time` read after the
   change (on the decode clock when there is none). The SDRTrunk calls that are exported carry no frequency or access
   code, so one with no talkgroup uses `--rdio-unknown-talkgroup` ([Digital calls with no talkgroup in
-  rdio-scanner](#digital-calls-with-no-talkgroup-in-rdio-scanner)). A raw `.imb`, `.amb` or `.dmb` file names no call:
-  one that plays is recorded, one recording per file, and never exported.
+  rdio-scanner](#digital-calls-with-no-talkgroup-in-rdio-scanner)). A raw `.imc`, `.imb`, `.amb` or `.dmb` file names
+  no call: one that plays is recorded, one recording per file, and never exported.
 - `-c <file>` Save symbol captures to a .bin file. It is created, or an existing one emptied, when the run starts. A
   file that cannot be opened, or whose header cannot be written (a full disk), is an error in the log, and decoding
   goes on without the capture.
@@ -837,12 +837,22 @@ end, and only by a run that started processing its input (see that option).
   make a parent another output (`-7`, `-c`) needed; it no longer does. The `-d`, `-7` and `./DSP` folders may still be
   each other's parents, in either order. A capture file is created by the first frame written to it, so a call
   none of whose frames may be recorded leaves no file. Each file holds one protocol's frames in one record format,
-  named by its 4-byte header and extension: `.imb` (IMBE: P25 Phase 1, ProVoice, YSF full rate), `.amb` (AMBE 2450:
+  named by its 4-byte header and extension: `.imc` (IMBE: P25 Phase 1, ProVoice, YSF full rate), `.amb` (AMBE 2450:
   DMR, P25 Phase 2, NXDN, dPMR, X2-TDMA, YSF V/D1 and V/D2) or `.dmb` (D-STAR AMBE 2400); `-r` plays them back.
-  Each record starts with an error byte. An `.amb` record dsd-neo writes packs the frame's C0 and total error counts
-  (high bit set, C0 in bits 6-4, the total in bits 3-0), so `-r` repeats and mutes the frames the live decode did; a
-  byte without the high bit (older captures, other tools) is a total alone and replays as before. `.imb` and `.dmb`
-  records hold the total.
+  A record keeps what the vocoder judged its frame by, beside the frame, so `-r` repeats, mutes and plays the frames
+  the live decode did:
+  - `.amb` and `.dmb` records are 8 bytes: an error byte, six bytes of the frame, and a last byte with the frame's
+    49th bit in bit 0. An `.amb` error byte packs the C0 and total error counts (high bit set, C0 in bits 6-4, the
+    total in bits 3-0); without the high bit it is a total alone (YSF V/D2, older captures, other tools). A `.dmb`
+    error byte is the total. The last byte's upper bits say how the frame was decoded: 0x80 the record carries these
+    marks, 0x40 it was decoded from soft decisions, 0x20 the decoder did not trust the frame and played it as a lost
+    one. Other decoders read bit 0 alone, and a record without 0x80 replays as it did before the marks existed.
+  - `.imc` records are 13 bytes: the total error count, eleven bytes of the frame, and a context byte (0x80 the C0
+    and C4 counts were known, bits 3-0 the C0 count, 0x10 C4 had errors, 0x40 soft decisions, 0x20 a ProVoice frame).
+    Earlier versions wrote IMBE captures as `.imb` files of 12-byte records with the total alone. `-r` still plays
+    those, but not as they were received: a frame with more than 5 errors is repeated whatever the live decode did
+    with it, and a ProVoice frame plays as a P25 one. Older dsd-neo versions and other decoders do not know `.imc`
+    and play nothing of such a file.
   Files are capture segments: a frame of another protocol or format, a call end the protocol signals, a lost
   carrier, a retune and a trunk-scan switch each end the open capture, and the next frame starts another. Two-slot
   protocols write one file per slot (`_S1`, `_S2`); X2-TDMA writes both slots into one. Each frame is saved by its
@@ -1164,8 +1174,8 @@ Which calls get a number:
 - A call heard with no known frequency (an audio input such as PulseAudio, UDP, TCP or a WAV file, or a call of an
   SDRTrunk `.mbe` export played with `-r`) is exported under `--rdio-unknown-talkgroup <n>` when it is set. A trunked
   call followed through rigctl still knows its voice channel's frequency. With neither, the call is recorded but not
-  exported, and the first time that happens in a run one log line says so. Raw `.imb`, `.amb` and `.dmb` files played
-  with `-r` name no call, so they are recorded (one recording per file) and never exported.
+  exported, and the first time that happens in a run one log line says so. Raw `.imc`, `.imb`, `.amb` and `.dmb`
+  files played with `-r` name no call, so they are recorded (one recording per file) and never exported.
 - The number is used only for the export. The call history, the journal, the file name, the app and the talkgroup
   rules (`stream=off` and the rest) still see no talkgroup, so no talkgroup row ever matches the number.
 

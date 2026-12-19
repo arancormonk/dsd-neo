@@ -72,14 +72,14 @@ elseif(_mbe_components_text MATCHES "\"id\"[ \t\r\n]*:[ \t\r\n]*\"pffft\"")
 else()
     message(
         FATAL_ERROR
-        "mbelib-neo's ${_mbe_components} names neither the pffft-neo nor the pffft component; install mbelib-neo 2.6+ including its documentation, or set DSD_MBELIB_NOTICE_DIR to that installation's share/doc/mbelib-neo directory."
+        "mbelib-neo's ${_mbe_components} names neither the pffft-neo nor the pffft component; install mbelib-neo 2.6.16+ including its documentation, or set DSD_MBELIB_NOTICE_DIR to that installation's share/doc/mbelib-neo directory."
     )
 endif()
 foreach(_notice IN LISTS _mbe_required_notices)
     if(NOT EXISTS "${DSD_MBELIB_NOTICE_DIR}/${_notice}")
         message(
             FATAL_ERROR
-            "Missing mbelib-neo notice ${_notice}; install mbelib-neo 2.6+ including its documentation, or set DSD_MBELIB_NOTICE_DIR to that installation's share/doc/mbelib-neo directory."
+            "Missing mbelib-neo notice ${_notice}; install mbelib-neo 2.6.16+ including its documentation, or set DSD_MBELIB_NOTICE_DIR to that installation's share/doc/mbelib-neo directory."
         )
     endif()
 endforeach()

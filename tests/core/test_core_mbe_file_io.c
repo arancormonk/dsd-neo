@@ -2027,6 +2027,79 @@ test_sdrtrunk_json_protocol_token_alone_creates_no_capture(void) {
     return rc;
 }
 
+/* Issue #1127: the SDRTrunk replay writers record each frame from the result it was synthesized with. A clear P25
+   Phase 1 frame's .imc record has the C0 and C4 context of its hard-decision decode; the same frame under an RC4
+   keystream, which changes its bits after the channel decode and so leaves the synthesis no context, has none. A
+   clear DMR frame's .amb record has its C0 count behind the flag and the marks of a hard decode. */
+static int
+test_sdrtrunk_json_capture_records_carry_the_decode(void) {
+    static const char json_p25[] =
+        "{\"version\":\"2\",\"protocol\":\"APCO25-PHASE1\",\"call_type\":\"GROUP\",\"encrypted\":\"false\","
+        "\"hex\":\"000000000000000000000000000000000000\",\"hex\":\"000000000000000000000000000000000000\"}";
+    static const char json_p25_rc4[] =
+        "{\"version\":\"2\",\"protocol\":\"APCO25-PHASE1\",\"call_type\":\"GROUP\",\"to\":\"1\",\"from\":\"2\","
+        "\"encrypted\":\"true\",\"encryption_algorithm\":\"170\",\"encryption_key_id\":\"7\","
+        "\"encryption_mi\":\"0011223344556677\",\"frames\":[{\"hex\":\"000000000000000000000000000000000000\"},"
+        "{\"hex\":\"000000000000000000000000000000000000\"}]}";
+    static const char json_dmr[] =
+        "{\"version\":\"2\",\"protocol\":\"DMR\",\"call_type\":\"GROUP\",\"encrypted\":\"false\","
+        "\"hex\":\"000000000000000000\",\"hex\":\"000000000000000000\"}";
+
+    static const struct {
+        const char* tag;
+        const char* json;
+        size_t record;
+        int keyed;
+    } cases[] = {
+        {"sdrtrunk records: P25 Phase 1", json_p25, 13U, 0},
+        {"sdrtrunk records: P25 Phase 1 RC4", json_p25_rc4, 13U, 1},
+        {"sdrtrunk records: DMR", json_dmr, 8U, 0},
+    };
+
+    int rc = 0;
+    unsigned char clear_p25[2U * 13U];
+    DSD_MEMSET(clear_p25, 0, sizeof clear_p25);
+    for (size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); c++) {
+        unsigned char records[4U * 13U];
+        size_t size = 0;
+        static mbe_parms cur, prev, prev_enhanced;
+        dsd_state* state = (dsd_state*)calloc(1, sizeof(*state));
+        if (state == NULL) {
+            return 1;
+        }
+        /* The frames are synthesized: a record of a synthesis that failed keeps nothing. */
+        mbe_initMbeParms(&cur, &prev, &prev_enhanced);
+        state->cur_mp = &cur;
+        state->prev_mp = &prev;
+        state->prev_mp_enhanced = &prev_enhanced;
+        if (cases[c].keyed) {
+            state->R = 0x0102030405ULL;
+        }
+        rc |= capture_sdrtrunk_replay_records(cases[c].tag, cases[c].json, state, records, sizeof records, &size);
+        rc |= expect_true(cases[c].tag, size == 2U * cases[c].record);
+        for (size_t i = 0; i < 2U && size == 2U * cases[c].record; i++) {
+            const unsigned char* rec = &records[i * cases[c].record];
+            if (cases[c].record == 8U) {
+                rc |= expect_true("sdrtrunk records: amb C0 count kept", (rec[0] & DSD_MBE_AMB_ERR_FLAG) != 0U);
+                rc |= expect_int("sdrtrunk records: amb marks of a hard decode",
+                                 (int)(rec[7] & (unsigned char)~DSD_MBE_AMB_TAIL_BIT), (int)DSD_MBE_AMB_TAIL_MARKED);
+            } else if (!cases[c].keyed) {
+                rc |= expect_int("sdrtrunk records: imc context of a hard decode",
+                                 (int)(rec[12] & (DSD_MBE_IMC_CONTEXT | DSD_MBE_IMC_SOFT | DSD_MBE_IMC_PROVOICE)),
+                                 (int)DSD_MBE_IMC_CONTEXT);
+                DSD_MEMCPY(&clear_p25[i * 13U], rec, 13U);
+            } else {
+                rc |= expect_true("sdrtrunk records: the keystream changed the frame",
+                                  memcmp(rec + 1, &clear_p25[(i * 13U) + 1U], 11U) != 0);
+                rc |= expect_byte("sdrtrunk records: a decrypted frame's record has no context", rec[12], 0x00);
+            }
+        }
+        dsd_state_ext_free_all(state);
+        free(state);
+    }
+    return rc;
+}
+
 /* A second protocol token in one file starts a capture of its own, in its own format, even before any dispatch has
    ever run (the frame's protocol is the token's). */
 static int
@@ -2057,8 +2130,9 @@ test_sdrtrunk_json_second_protocol_gets_its_own_capture(void) {
     state.event_history_s = history;
     rc |= run_sdrtrunk_json(json_formats, &opts, &state);
     rc |= expect_true("sdrtrunk two formats: closed at eof", opts.mbe_out_f == NULL);
-    rc |= expect_int("sdrtrunk two formats: one imb", count_capture_files(dir, ".imb", &size), 1);
-    rc |= expect_true("sdrtrunk two formats: imb holds the imbe record", size == 4 + 12);
+    rc |= expect_int("sdrtrunk two formats: one imc", count_capture_files(dir, ".imc", &size), 1);
+    rc |= expect_true("sdrtrunk two formats: imc holds the imbe record", size == 4 + 13);
+    rc |= expect_int("sdrtrunk two formats: no imb", count_capture_files(dir, ".imb", NULL), 0);
     rc |= expect_int("sdrtrunk two formats: one amb", count_capture_files(dir, ".amb", &size), 1);
     rc |= expect_true("sdrtrunk two formats: amb holds the ambe record", size == 4 + 8);
     remove_dir_tree(dir);
@@ -2630,6 +2704,15 @@ nxdn_replay_test_state(unsigned cipher) {
     return state;
 }
 
+/* Whether the seven payload bytes of an AMBE record a capture wrote (@p payload, the record past its error byte) are
+   the frame @p frame holds as six packed bytes and its 49th bit, behind the marks @p marks a record of its decode
+   carries in the last byte (issue #1127): DSD_MBE_AMB_TAIL_MARKED alone for the hard-decision decodes of SDRTrunk's
+   frames. */
+static int
+ambe_capture_payload_is(const unsigned char* payload, const unsigned char frame[7], unsigned marks) {
+    return memcmp(payload, frame, 6U) == 0 && payload[6] == (unsigned char)((frame[6] & DSD_MBE_AMB_TAIL_BIT) | marks);
+}
+
 static int
 expect_nxdn_tone_records(const unsigned char* records, size_t size, size_t frames) {
     static const unsigned char tone[7] = {0xFE, 0xE2, 0x12, 0x12, 0x12, 0x10, 0x00};
@@ -2638,7 +2721,8 @@ expect_nxdn_tone_records(const unsigned char* records, size_t size, size_t frame
         return rc;
     }
     for (size_t i = 0; i < frames; i++) {
-        rc |= expect_true("NXDN decrypted 1031 Hz tone bits", memcmp(records + i * 8U + 1U, tone, sizeof(tone)) == 0);
+        rc |= expect_true("NXDN decrypted 1031 Hz tone bits",
+                          ambe_capture_payload_is(records + i * 8U + 1U, tone, DSD_MBE_AMB_TAIL_MARKED));
     }
     return rc;
 }
@@ -2785,8 +2869,8 @@ build_lost_frame_json(char* out, size_t cap, const char* head, size_t digits, in
 static int
 lost_frame_case_at(const char* label, const char* head, size_t digits, size_t rec, int dmr_keys, const char* bad,
                    int at) {
-    unsigned char whole[LOST_FRAME_COUNT * 12];
-    unsigned char lost[LOST_FRAME_COUNT * 12];
+    unsigned char whole[LOST_FRAME_COUNT * 13];
+    unsigned char lost[LOST_FRAME_COUNT * 13];
     size_t whole_len = 0;
     size_t lost_len = 0;
     char json[1024];
@@ -2819,7 +2903,10 @@ lost_frame_case_at(const char* label, const char* head, size_t digits, size_t re
     }
     const size_t lost_at = (size_t)at;
     DSD_SNPRINTF(tag, sizeof tag, "lost frame: %s: the frames' keystreams differ", name);
-    rc |= expect_true(tag, memcmp(whole + lost_at * rec, whole + (lost_at + 1U) * rec, rec) != 0);
+    /* The frames' own bits: the bytes after a record's error byte, six of an AMBE record and eleven of an IMBE one,
+       without the byte that says how the frame was decoded. */
+    const size_t frame_bytes = rec == 13U ? 11U : 6U;
+    rc |= expect_true(tag, memcmp(whole + lost_at * rec + 1U, whole + (lost_at + 1U) * rec + 1U, frame_bytes) != 0);
     DSD_SNPRINTF(tag, sizeof tag, "lost frame: %s: the frame before it", name);
     rc |= expect_u8_bits(tag, lost, whole, lost_at * rec);
     DSD_SNPRINTF(tag, sizeof tag, "lost frame: %s: the frames after it, with their own bits", name);
@@ -2853,12 +2940,12 @@ test_sdrtrunk_json_lost_frame_keeps_the_keystream_place(void) {
          "{\"version\":\"2\",\"protocol\":\"APCO25-PHASE1\",\"call_type\":\"GROUP\",\"to\":\"1\",\"from\":\"2\","
          "\"encrypted\":\"true\",\"encryption_algorithm\":\"170\",\"encryption_key_id\":\"7\","
          "\"encryption_mi\":\"0011223344556677\",\"frames\":[",
-         36, 12, 0},
+         36, 13, 0},
         {"P25 Phase 1 v1 RC4",
          "{\"version\":\"1\",\"protocol\":\"APCO25-PHASE1\",\"call_type\":\"GROUP\",\"to\":\"1\",\"from\":\"2\","
          "\"encrypted\":\"true\",\"encryption_algorithm\":\"170\",\"encryption_key_id\":\"7\","
          "\"encryption_mi\":\"0011223344556677\",\"frames\":[",
-         36, 12, 0},
+         36, 13, 0},
         {"P25 Phase 2 RC4",
          "{\"version\":\"2\",\"protocol\":\"APCO25-PHASE2\",\"call_type\":\"GROUP\",\"to\":\"1\",\"from\":\"2\","
          "\"encrypted\":\"true\",\"encryption_algorithm\":\"170\",\"encryption_key_id\":\"7\","
@@ -3308,10 +3395,11 @@ test_sdrtrunk_json_stop_in_a_long_span(void) {
     return rc;
 }
 
-/* An IMBE record as saveImbe4400Data() writes it: the error count and eleven packed bytes, LF, CR and Ctrl-Z among
- * them, as in the AMBE probe. */
-static const unsigned char kBinaryProbeImbe[12] = {0x0A, 0x0D, 0x0A, 0x1A, 0x0A, 0x00,
-                                                   0xFF, 0x01, 0x0D, 0x0A, 0x1A, 0x80};
+/* An IMBE record as the capture writes it for a caller with counts alone: the error count and eleven packed bytes,
+ * LF, CR and Ctrl-Z among them, as in the AMBE probe, then the context byte of an .imc record, which says nothing of a
+ * frame that came with no synthesis result. */
+static const unsigned char kBinaryProbeImbe[13] = {0x0A, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0xFF,
+                                                   0x01, 0x0D, 0x0A, 0x1A, 0x80, 0x00};
 
 static void
 binary_probe_imbe_bits(char* imbe_d) {
@@ -3324,12 +3412,12 @@ binary_probe_imbe_bits(char* imbe_d) {
 
 static int
 expect_imbe_file_bytes(const char* label, const char* path) {
-    unsigned char bytes[16];
+    unsigned char bytes[4 + sizeof kBinaryProbeImbe];
     size_t got = 0;
     if (read_file_exact(path, bytes, sizeof bytes, &got) != 0) {
         return 1;
     }
-    int ok = got == sizeof bytes && memcmp(bytes, ".imb", 4) == 0
+    int ok = got == sizeof bytes && memcmp(bytes, ".imc", 4) == 0
              && memcmp(bytes + 4, kBinaryProbeImbe, sizeof kBinaryProbeImbe) == 0;
     return expect_true(label, ok);
 }
@@ -3344,6 +3432,507 @@ mbe_out_test_reset(dsd_opts* opts, dsd_state* state, const char* dir) {
     state->frame_dispatch_synctype = DSD_SYNC_NONE;
 }
 
+/* A read-write stream on a file of its own in the test's temporary folder (tmpfile() puts its file where the C
+   runtime likes, which an ordinary user cannot always write), and its end: closed and the file removed. */
+typedef struct {
+    FILE* f;
+    char path[DSD_TEST_PATH_MAX];
+} temp_stream;
+
+static FILE*
+temp_stream_open(temp_stream* t, const char* prefix) {
+    t->f = NULL;
+    const int fd = dsd_test_mkstemp(t->path, sizeof(t->path), prefix);
+    if (fd < 0) {
+        return NULL;
+    }
+    t->f = dsd_test_fdopen(fd, "w+b");
+    if (t->f == NULL) {
+        (void)dsd_close(fd);
+        (void)remove(t->path);
+    }
+    return t->f;
+}
+
+static void
+temp_stream_close(temp_stream* t) {
+    if (t->f != NULL) {
+        (void)fclose(t->f);
+        t->f = NULL;
+        (void)remove(t->path);
+    }
+}
+
+/* Issue #1127: a record the capture writes from a frame's synthesis result keeps what mbelib-neo judged the frame by.
+   The error byte: an .amb record's C0 count and total behind DSD_MBE_AMB_ERR_FLAG when the synthesis had C0 context,
+   the total alone below the flag when it had none; a .dmb record's total. The last byte: the frame's 49th bit under
+   the marks of the decode, which come from the decoder's context flags and never from what the synthesis then did.
+   Each record is read back as -r reads it. A caller with counts alone (dsd_mbe_out_write()) still writes the record
+   as it always was. */
+static int
+test_ambe_result_records_carry_the_decode(void) {
+    static const struct {
+        const char* tag;
+        dsd_mbe_out_format format;
+        int c0;
+        int total;
+        unsigned flags;
+        unsigned char want_err;
+        unsigned want_marks;
+        int want_c0_valid;
+        int want_c0;
+        int want_total;
+    } cases[] = {
+        {"amb hard", DSD_MBE_OUT_FORMAT_AMBE, 2, 5, MBE_PROCESS_FLAG_C0_VALID, 0xA5, DSD_MBE_AMB_TAIL_MARKED, 1, 2, 5},
+        {"amb soft", DSD_MBE_OUT_FORMAT_AMBE, 1, 3, MBE_PROCESS_FLAG_C0_VALID | MBE_PROCESS_FLAG_SOFT_INPUT, 0x93,
+         DSD_MBE_AMB_TAIL_MARKED | DSD_MBE_AMB_TAIL_SOFT, 1, 1, 3},
+        {"amb soft rejected", DSD_MBE_OUT_FORMAT_AMBE, 0, 0,
+         MBE_PROCESS_FLAG_C0_VALID | MBE_PROCESS_FLAG_SOFT_INPUT | MBE_PROCESS_FLAG_SOFT_REJECTED
+             | MBE_PROCESS_FLAG_REPEAT,
+         0x80, DSD_MBE_AMB_TAIL_MARKED | DSD_MBE_AMB_TAIL_SOFT | DSD_MBE_AMB_TAIL_REJECTED, 1, 0, 0},
+        /* A repeat or a mute the synthesis made of the counts is no verdict of the frame decoder. */
+        {"amb hard, repeated and muted", DSD_MBE_OUT_FORMAT_AMBE, 4, 7,
+         MBE_PROCESS_FLAG_C0_VALID | MBE_PROCESS_FLAG_REPEAT | MBE_PROCESS_FLAG_MUTE | MBE_PROCESS_FLAG_ERASURE, 0xC7,
+         DSD_MBE_AMB_TAIL_MARKED, 1, 4, 7},
+        /* No C0 context (YSF V/D type 2): the total alone, which the flag never covers. */
+        {"amb total alone", DSD_MBE_OUT_FORMAT_AMBE, 0, 5, 0U, 0x05, DSD_MBE_AMB_TAIL_MARKED, 0, 5, 5},
+        {"amb total alone, large", DSD_MBE_OUT_FORMAT_AMBE, 0, 200, 0U, 0x7F, DSD_MBE_AMB_TAIL_MARKED, 0, 127, 127},
+        {"amb counts past their fields", DSD_MBE_OUT_FORMAT_AMBE, 9, 40, MBE_PROCESS_FLAG_C0_VALID, 0xFF,
+         DSD_MBE_AMB_TAIL_MARKED, 1, 7, 15},
+        {"dmb soft", DSD_MBE_OUT_FORMAT_DSTAR, 2, 6, MBE_PROCESS_FLAG_C0_VALID | MBE_PROCESS_FLAG_SOFT_INPUT, 0x06,
+         DSD_MBE_AMB_TAIL_MARKED | DSD_MBE_AMB_TAIL_SOFT, 0, 6, 6},
+        {"dmb soft rejected", DSD_MBE_OUT_FORMAT_DSTAR, 0, 0,
+         MBE_PROCESS_FLAG_C0_VALID | MBE_PROCESS_FLAG_SOFT_INPUT | MBE_PROCESS_FLAG_SOFT_REJECTED, 0x00,
+         DSD_MBE_AMB_TAIL_MARKED | DSD_MBE_AMB_TAIL_SOFT | DSD_MBE_AMB_TAIL_REJECTED, 0, 0, 0},
+        {"dmb hard uncorrectable", DSD_MBE_OUT_FORMAT_DSTAR, 4, 4,
+         MBE_PROCESS_FLAG_C0_VALID | MBE_PROCESS_FLAG_C0_UNCORRECTABLE, 0x04,
+         DSD_MBE_AMB_TAIL_MARKED | DSD_MBE_AMB_TAIL_REJECTED, 0, 4, 4},
+        {"dmb hard", DSD_MBE_OUT_FORMAT_DSTAR, 1, 3, MBE_PROCESS_FLAG_C0_VALID, 0x03, DSD_MBE_AMB_TAIL_MARKED, 0, 3, 3},
+        /* A byte from DSD_MBE_AMB_ERR_FLAG up reads as packed counts in a .dmb file too: the total stays below. */
+        {"dmb total past its field", DSD_MBE_OUT_FORMAT_DSTAR, 0, 300, MBE_PROCESS_FLAG_SOFT_INPUT, 0x7F,
+         DSD_MBE_AMB_TAIL_MARKED | DSD_MBE_AMB_TAIL_SOFT, 0, 127, 127},
+    };
+
+    const unsigned char payload[6] = {0x12, 0x34, 0x56, 0x78, 0x9A, 0xBC};
+    int rc = 0;
+    static dsd_opts opts;
+    static dsd_state state;
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        for (int last = 0; last < 2; last++) {
+            for (int slot = 0; slot < 2; slot++) {
+                if (slot == 1 && cases[i].format == DSD_MBE_OUT_FORMAT_DSTAR) {
+                    continue; /* D-STAR is FDMA */
+                }
+                char tag[96];
+                DSD_SNPRINTF(tag, sizeof tag, "%s, last bit %d, slot %d", cases[i].tag, last, slot + 1);
+                temp_stream out_stream;
+                FILE* out = temp_stream_open(&out_stream, "mbe_record_bytes");
+                if (!out) {
+                    return 1;
+                }
+                mbe_out_test_reset(&opts, &state, NULL);
+                state.synctype =
+                    cases[i].format == DSD_MBE_OUT_FORMAT_DSTAR ? DSD_SYNC_DSTAR_VOICE_POS : DSD_SYNC_DMR_BS_VOICE_POS;
+                /* The counts in state are another frame's: the record must not read them. */
+                state.errs = 6;
+                state.errs2 = 14;
+                state.errsR = 6;
+                state.errs2R = 14;
+                if (slot == 1) {
+                    opts.mbe_out_fR = out;
+                } else {
+                    opts.mbe_out_f = out;
+                }
+                char bits[49];
+                set_bits_from_bytes(bits, payload, sizeof payload);
+                bits[48] = (char)last;
+                mbe_process_result result;
+                mbe_initProcessResult(&result);
+                result.c0_errors = cases[i].c0;
+                result.total_errors = cases[i].total;
+                result.protected_errors = cases[i].total - cases[i].c0;
+                result.flags = cases[i].flags;
+                dsd_mbe_out_write_result(&opts, &state, slot, slot, cases[i].format, bits, &result);
+                fflush(out);
+                unsigned char bytes[8] = {0};
+                rc |= read_bytes(out, bytes, sizeof bytes);
+                rc |= expect_byte(tag, bytes[0], cases[i].want_err);
+                rc |= expect_true(tag, memcmp(bytes + 1, payload, sizeof payload) == 0);
+                rc |= expect_byte(tag, bytes[7], (unsigned char)((unsigned)last | cases[i].want_marks));
+
+                /* As -r takes it. */
+                dsd_mbe_file_record rec;
+                DSD_MEMSET(&rec, 0, sizeof rec);
+                DSD_MEMCPY(rec.bytes, bytes, sizeof bytes);
+                rec.len = sizeof bytes;
+                char decoded[49];
+                dsd_mbe_record_context context;
+                DSD_MEMSET(&context, 0x55, sizeof context);
+                dsd_mbe_file_take_ambe(&opts, &state, &rec, decoded, &context);
+                rc |= expect_bits(tag, decoded, bits, sizeof decoded);
+                rc |= expect_int(tag, context.marked, 1);
+                rc |= expect_int(tag, context.soft, (cases[i].want_marks & DSD_MBE_AMB_TAIL_SOFT) != 0U);
+                rc |= expect_int(tag, context.rejected, (cases[i].want_marks & DSD_MBE_AMB_TAIL_REJECTED) != 0U);
+                rc |= expect_int(tag, context.c0_valid, cases[i].want_c0_valid);
+                rc |= expect_int(tag, context.c0, cases[i].want_c0);
+                rc |= expect_int(tag, context.total, cases[i].want_total);
+                /* The fields an AMBE record has nothing to say about read 0, whatever the caller's struct held. */
+                rc |= expect_int(tag, context.c4_errors, 0);
+                rc |= expect_int(tag, context.provoice, 0);
+                temp_stream_close(&out_stream);
+                opts.mbe_out_f = NULL;
+                opts.mbe_out_fR = NULL;
+            }
+        }
+    }
+
+    /* Counts alone: the record of a caller that has no result, as it has always been written, and what its last byte
+       says to a reader of the marks: nothing, whatever its other bits hold. */
+    temp_stream out_stream;
+    FILE* out = temp_stream_open(&out_stream, "mbe_record_bytes");
+    if (!out) {
+        return 1;
+    }
+    mbe_out_test_reset(&opts, &state, NULL);
+    state.synctype = DSD_SYNC_DMR_BS_VOICE_POS;
+    state.errs = 2;
+    state.errs2 = 5;
+    opts.mbe_out_f = out;
+    char bits[49];
+    set_bits_from_bytes(bits, payload, sizeof payload);
+    bits[48] = 1;
+    dsd_mbe_out_write(&opts, &state, 0, DSD_MBE_OUT_FORMAT_AMBE, bits);
+    fflush(out);
+    unsigned char bytes[8] = {0};
+    rc |= read_bytes(out, bytes, sizeof bytes);
+    rc |= expect_byte("counts alone: error byte", bytes[0], 0xA5);
+    rc |= expect_byte("counts alone: last byte unmarked", bytes[7], 1);
+    temp_stream_close(&out_stream);
+    opts.mbe_out_f = NULL;
+    static const unsigned char unmarked_tails[] = {0x00, 0x01, 0x21, 0x40, 0x61, 0x7F};
+    for (size_t i = 0; i < sizeof(unmarked_tails); i++) {
+        dsd_mbe_file_record rec;
+        DSD_MEMSET(&rec, 0, sizeof rec);
+        DSD_MEMCPY(rec.bytes, bytes, sizeof bytes);
+        rec.bytes[7] = unmarked_tails[i];
+        rec.len = sizeof bytes;
+        char decoded[49];
+        dsd_mbe_record_context context;
+        DSD_MEMSET(&context, 0x55, sizeof context);
+        dsd_mbe_file_take_ambe(&opts, &state, &rec, decoded, &context);
+        rc |= expect_int("unmarked tail: the frame's last bit", decoded[48], unmarked_tails[i] & 1);
+        rc |= expect_int("unmarked tail: not marked", context.marked, 0);
+        rc |= expect_int("unmarked tail: not soft", context.soft, 0);
+        rc |= expect_int("unmarked tail: not rejected", context.rejected, 0);
+        rc |= expect_int("unmarked tail: C0 count kept", context.c0_valid, 1);
+        rc |= expect_int("unmarked tail: no IMBE field set", context.c4_errors + context.provoice, 0);
+    }
+    return rc;
+}
+
+/* Issue #1127: an IMBE capture record (.imc) is the frame's total, its eleven bytes and a context byte that says what
+   else mbelib-neo judged the frame by: whether the synthesis had the C0 and C4 counts, the C0 count, whether C4 had
+   errors, whether the frame was decoded from soft decisions, and whether it is a ProVoice frame. Each record is read
+   back as -r reads it; a 12-byte .imb record still reads as a total alone. */
+static int
+test_imbe_context_records(void) {
+    const unsigned both = MBE_PROCESS_FLAG_C0_VALID | MBE_PROCESS_FLAG_C4_VALID;
+
+    const struct {
+        const char* tag;
+        int c0;
+        int c4;
+        int total;
+        unsigned flags;
+        unsigned char want_total;
+        unsigned char want_context;
+    } cases[] = {
+        {"hard, clean", 0, 0, 0, both, 0, DSD_MBE_IMC_CONTEXT},
+        {"hard, C0 and C4 errors", 3, 1, 9, both, 9, DSD_MBE_IMC_CONTEXT | DSD_MBE_IMC_C4 | 3U},
+        {"soft", 1, 0, 6, both | MBE_PROCESS_FLAG_SOFT_INPUT, 6, DSD_MBE_IMC_CONTEXT | DSD_MBE_IMC_SOFT | 1U},
+        /* Soft counts are changed bits: a total far past what a hard decode can report is kept whole, a C0 count
+           past its field stays at the field's most, and a C4 count is kept as "not 0". */
+        {"soft, many changed bits", 11, 4, 56, both | MBE_PROCESS_FLAG_SOFT_INPUT, 56,
+         DSD_MBE_IMC_CONTEXT | DSD_MBE_IMC_SOFT | DSD_MBE_IMC_C4 | 11U},
+        {"soft, C0 past its field", 19, 0, 70, both | MBE_PROCESS_FLAG_SOFT_INPUT, 70,
+         DSD_MBE_IMC_CONTEXT | DSD_MBE_IMC_SOFT | (unsigned)DSD_MBE_IMC_C0_MAX},
+        /* A total is bounded by the frame's cells, the largest count mbelib-neo takes. */
+        {"total at its bound", 2, 0, DSD_MBE_IMC_TOTAL_MAX, both, DSD_MBE_IMC_TOTAL_MAX, DSD_MBE_IMC_CONTEXT | 2U},
+        {"total past its bound", 2, 0, 300, both, DSD_MBE_IMC_TOTAL_MAX, DSD_MBE_IMC_CONTEXT | 2U},
+        {"ProVoice, soft", 2, 1, 5, both | MBE_PROCESS_FLAG_SOFT_INPUT | MBE_PROCESS_FLAG_PROVOICE, 5,
+         DSD_MBE_IMC_CONTEXT | DSD_MBE_IMC_SOFT | DSD_MBE_IMC_PROVOICE | DSD_MBE_IMC_C4 | 2U},
+        /* A keystream changed the frame's bits and the context was dropped: the total alone. */
+        {"no context", 0, 0, 7, MBE_PROCESS_FLAG_SOFT_INPUT, 7, DSD_MBE_IMC_SOFT},
+        /* One count without the other is no context the synthesis could have had. */
+        {"C0 context alone", 2, 0, 7, MBE_PROCESS_FLAG_C0_VALID, 7, 0U},
+        /* What the synthesis then did is no part of the record. */
+        {"hard, repeated and muted", 2, 0, 12, both | MBE_PROCESS_FLAG_REPEAT | MBE_PROCESS_FLAG_MUTE, 12,
+         DSD_MBE_IMC_CONTEXT | 2U},
+    };
+
+    const unsigned char payload[11] = {0x12, 0x34, 0x56, 0x78, 0x9A, 0xBC, 0xDE, 0xF0, 0x0D, 0x0A, 0x1A};
+    int rc = 0;
+    static dsd_opts opts;
+    static dsd_state state;
+    char bits[88];
+    set_bits_from_bytes(bits, payload, sizeof payload);
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        temp_stream out_stream;
+        FILE* out = temp_stream_open(&out_stream, "mbe_record_bytes");
+        if (!out) {
+            return 1;
+        }
+        mbe_out_test_reset(&opts, &state, NULL);
+        state.synctype = DSD_SYNC_P25P1_POS;
+        /* The counts in state are another frame's: the record must not read them. */
+        state.errs = 1;
+        state.errs2 = 33;
+        opts.mbe_out_f = out;
+        mbe_process_result result;
+        mbe_initProcessResult(&result);
+        result.c0_errors = cases[i].c0;
+        result.c4_errors = cases[i].c4;
+        result.total_errors = cases[i].total;
+        result.protected_errors = cases[i].total - cases[i].c0;
+        result.flags = cases[i].flags;
+        dsd_mbe_out_write_result(&opts, &state, 0, 0, DSD_MBE_OUT_FORMAT_IMBE, bits, &result);
+        fflush(out);
+        unsigned char bytes[13] = {0};
+        rc |= read_bytes(out, bytes, sizeof bytes);
+        rc |= expect_byte(cases[i].tag, bytes[0], cases[i].want_total);
+        rc |= expect_true(cases[i].tag, memcmp(bytes + 1, payload, sizeof payload) == 0);
+        rc |= expect_byte(cases[i].tag, bytes[12], cases[i].want_context);
+        temp_stream_close(&out_stream);
+        opts.mbe_out_f = NULL;
+
+        /* As -r takes it. */
+        dsd_mbe_file_record rec;
+        DSD_MEMSET(&rec, 0, sizeof rec);
+        DSD_MEMCPY(rec.bytes, bytes, sizeof bytes);
+        rec.len = sizeof bytes;
+        char decoded[88];
+        dsd_mbe_record_context context;
+        DSD_MEMSET(&context, 0x55, sizeof context);
+        dsd_mbe_file_take_imbe(&opts, &state, &rec, decoded, &context);
+        const int has_context = (cases[i].want_context & DSD_MBE_IMC_CONTEXT) != 0U;
+        rc |= expect_bits(cases[i].tag, decoded, bits, sizeof decoded);
+        rc |= expect_int(cases[i].tag, context.total, cases[i].want_total);
+        rc |= expect_int(cases[i].tag, context.c0_valid, has_context);
+        rc |= expect_int(cases[i].tag, context.c0,
+                         has_context ? (int)(cases[i].want_context & (unsigned)DSD_MBE_IMC_C0_MAX)
+                                     : (int)cases[i].want_total);
+        rc |= expect_int(cases[i].tag, context.c4_errors, (cases[i].want_context & DSD_MBE_IMC_C4) != 0U);
+        rc |= expect_int(cases[i].tag, context.soft, (cases[i].want_context & DSD_MBE_IMC_SOFT) != 0U);
+        rc |= expect_int(cases[i].tag, context.provoice, (cases[i].want_context & DSD_MBE_IMC_PROVOICE) != 0U);
+        rc |= expect_int(cases[i].tag, context.rejected, 0);
+        /* The counts a replay shows: the first block's when the record has it, as live; else the total in both. */
+        rc |= expect_int(cases[i].tag, state.errs, context.c0);
+        rc |= expect_int(cases[i].tag, state.errs2, cases[i].want_total);
+    }
+
+    /* A context byte whose counts cannot be one frame's gives no context: the frame is judged by its total. */
+    static const struct {
+        const char* tag;
+        unsigned char total;
+        unsigned char context;
+        int valid;
+    } read_cases[] = {
+        /* A total no frame can have (a damaged record) is read as the largest one, with no context: mbelib-neo
+           refuses a larger count, and the frame would play silent instead of concealed. */
+        {"total at its bound", DSD_MBE_IMC_TOTAL_MAX, DSD_MBE_IMC_CONTEXT | 2U, 1},
+        {"total one past its bound", DSD_MBE_IMC_TOTAL_MAX + 1, DSD_MBE_IMC_CONTEXT | 2U, 0},
+        {"total of 255", 255, DSD_MBE_IMC_CONTEXT | DSD_MBE_IMC_C4 | 2U, 0},
+        {"C0 above the total", 2, DSD_MBE_IMC_CONTEXT | 3U, 0},
+        {"C0 and C4 above the total", 2, DSD_MBE_IMC_CONTEXT | DSD_MBE_IMC_C4 | 2U, 0},
+        {"C4 errors in a frame with none", 0, DSD_MBE_IMC_CONTEXT | DSD_MBE_IMC_C4, 0},
+        {"C0 and C4 make the total", 3, DSD_MBE_IMC_CONTEXT | DSD_MBE_IMC_C4 | 2U, 1},
+        /* The counts mean nothing without DSD_MBE_IMC_CONTEXT. */
+        {"counts without the context bit", 9, DSD_MBE_IMC_C4 | 2U, 0},
+    };
+
+    for (size_t i = 0; i < sizeof(read_cases) / sizeof(read_cases[0]); i++) {
+        dsd_mbe_file_record rec;
+        DSD_MEMSET(&rec, 0, sizeof rec);
+        rec.bytes[0] = read_cases[i].total;
+        rec.bytes[12] = read_cases[i].context;
+        rec.len = 13U;
+        char decoded[88];
+        dsd_mbe_record_context context;
+        mbe_out_test_reset(&opts, &state, NULL);
+        dsd_mbe_file_take_imbe(&opts, &state, &rec, decoded, &context);
+        const int want_total =
+            read_cases[i].total > DSD_MBE_IMC_TOTAL_MAX ? DSD_MBE_IMC_TOTAL_MAX : (int)read_cases[i].total;
+        rc |= expect_int(read_cases[i].tag, context.c0_valid, read_cases[i].valid);
+        rc |= expect_int(read_cases[i].tag, context.total, want_total);
+        rc |= expect_int(read_cases[i].tag, state.errs2, want_total);
+        rc |= expect_int(read_cases[i].tag, context.c4_errors,
+                         read_cases[i].valid && (read_cases[i].context & DSD_MBE_IMC_C4) != 0U);
+    }
+
+    /* A 12-byte .imb record (older captures, other tools, saveImbe4400Data()): the total alone, in both counts. */
+    temp_stream out_stream;
+    FILE* out = temp_stream_open(&out_stream, "mbe_record_bytes");
+    if (!out) {
+        return 1;
+    }
+    mbe_out_test_reset(&opts, &state, NULL);
+    state.errs2 = 9;
+    opts.mbe_out_f = out;
+    saveImbe4400Data(&opts, &state, bits);
+    fflush(out);
+    (void)fseek(out, 0, SEEK_END);
+    rc |= expect_int("legacy imb record: 12 bytes", (int)ftell(out), 12);
+    dsd_mbe_file_record rec;
+    DSD_MEMSET(&rec, 0xFF, sizeof rec);
+    rc |= read_bytes(out, rec.bytes, 12U);
+    rec.len = 12U;
+    temp_stream_close(&out_stream);
+    opts.mbe_out_f = NULL;
+    char decoded[88];
+    dsd_mbe_record_context context;
+    DSD_MEMSET(&context, 0x55, sizeof context);
+    state.errs = 0;
+    state.errs2 = 0;
+    dsd_mbe_file_take_imbe(&opts, &state, &rec, decoded, &context);
+    rc |= expect_bits("legacy imb record: the frame", decoded, bits, sizeof decoded);
+    rc |= expect_int("legacy imb record: total", context.total, 9);
+    rc |= expect_int("legacy imb record: no context", context.c0_valid, 0);
+    rc |= expect_int("legacy imb record: says nothing of the decode", context.marked + context.soft + context.provoice,
+                     0);
+    rc |= expect_int("legacy imb record: the total shows in both counts", state.errs == 9 && state.errs2 == 9, 1);
+
+    /* The public readers, one per record: readImbeContextData() takes an .imc file's 13 bytes, readImbe4400Data()
+       an .imb file's 12; two records in turn, each whole, and no part of a cut one. openMbeInFile() names the file's
+       type for the caller to choose the reader by. */
+    for (int imc = 0; imc <= 1; imc++) {
+        const size_t record = imc ? 13U : 12U;
+        for (size_t cut = 0; cut <= 1; cut++) {
+            char path[DSD_TEST_PATH_MAX];
+            unsigned char two[26];
+            DSD_MEMSET(two, 0, sizeof two);
+            for (size_t r = 0; r < 2U; r++) {
+                two[r * record] = (unsigned char)(3U + r);
+                DSD_MEMCPY(&two[(r * record) + 1U], payload, sizeof payload);
+                two[(r * record) + 1U] ^= (unsigned char)(r << 7);
+                if (imc) {
+                    two[(r * record) + 12U] = (unsigned char)(DSD_MBE_IMC_CONTEXT | (1U + r));
+                }
+            }
+            const int fd = dsd_test_mkstemp(path, sizeof path, "mbe_in_imbe_records");
+            FILE* f = fd >= 0 ? dsd_test_fdopen(fd, "wb") : NULL;
+            if (!f) {
+                if (fd >= 0) {
+                    (void)dsd_close(fd);
+                    (void)remove(path);
+                }
+                return 1;
+            }
+            const size_t body = (2U * record) - cut;
+            const int wrote = fwrite(imc ? ".imc" : ".imb", 1, 4, f) == 4 && fwrite(two, 1, body, f) == body;
+            if (fclose(f) != 0 || !wrote) {
+                (void)remove(path);
+                return 1;
+            }
+            mbe_out_test_reset(&opts, &state, NULL);
+            DSD_SNPRINTF(opts.mbe_in_file, sizeof opts.mbe_in_file, "%s", path);
+            openMbeInFile(&opts, &state);
+            const char* tag = imc ? (cut ? "public reader: imc, cut" : "public reader: imc")
+                                  : (cut ? "public reader: imb, cut" : "public reader: imb");
+            rc |= expect_int(tag, state.mbe_file_type, imc ? DSD_MBE_FILE_IMC : DSD_MBE_FILE_IMB);
+            rc |= expect_true(tag, opts.mbe_in_f != NULL);
+            if (opts.mbe_in_f != NULL) {
+                char first[88];
+                char second[88];
+                int (*const read_record)(dsd_opts*, dsd_state*, char*) = imc ? readImbeContextData : readImbe4400Data;
+                rc |= expect_int(tag, read_record(&opts, &state, first), 0);
+                rc |= expect_int(tag, state.errs2, 3);
+                rc |= expect_int(tag, state.errs, imc ? 1 : 3);
+                rc |= expect_bits(tag, first, bits, sizeof first);
+                /* The second record: whole, or cut one byte short and then not read at all. */
+                state.errs = -1;
+                state.errs2 = -1;
+                rc |= expect_int(tag, read_record(&opts, &state, second), cut ? 1 : 0);
+                if (!cut) {
+                    rc |= expect_int(tag, state.errs2, 4);
+                    rc |= expect_int(tag, state.errs, imc ? 2 : 4);
+                    rc |= expect_int(tag, second[0] != bits[0], 1);
+                    rc |= expect_bits(tag, second + 1, bits + 1, sizeof second - 1U);
+                    rc |= expect_int(tag, read_record(&opts, &state, second), 1);
+                } else {
+                    rc |= expect_int(tag, state.errs2, -1);
+                }
+                fclose(opts.mbe_in_f);
+                opts.mbe_in_f = NULL;
+            }
+            (void)remove(path);
+        }
+    }
+
+    /* A stream a caller attached: what the capture writes to it, three frames with their results, reads back whole
+       with readImbeContextData(), whatever file type an earlier playback left in state. And the old records
+       (saveImbe4400Data()) read back with readImbe4400Data() the same way. */
+    for (int old_records = 0; old_records <= 1; old_records++) {
+        temp_stream attached;
+        FILE* stream = temp_stream_open(&attached, "mbe_attached_stream");
+        if (!stream) {
+            return 1;
+        }
+        mbe_out_test_reset(&opts, &state, NULL);
+        state.synctype = DSD_SYNC_P25P1_POS;
+        opts.mbe_out_f = stream;
+        for (int n = 0; n < 3; n++) {
+            char frame[88];
+            DSD_MEMCPY(frame, bits, sizeof frame);
+            frame[n] = (char)!frame[n];
+            if (old_records) {
+                state.errs2 = 2 + n;
+                saveImbe4400Data(&opts, &state, frame);
+            } else {
+                mbe_process_result result;
+                mbe_initProcessResult(&result);
+                result.flags = both;
+                result.c0_errors = 1;
+                result.total_errors = 2 + n;
+                result.protected_errors = 1 + n;
+                dsd_mbe_out_write_result(&opts, &state, 0, 0, DSD_MBE_OUT_FORMAT_IMBE, frame, &result);
+            }
+        }
+        fflush(stream);
+        rc |= expect_int(old_records ? "attached stream: three imb records" : "attached stream: three imc records",
+                         (int)ftell(stream), old_records ? 36 : 39);
+        rewind(stream);
+        opts.mbe_out_f = NULL;
+        opts.mbe_in_f = stream;
+        /* The type of a file played before is not this stream's. */
+        state.mbe_file_type = old_records ? DSD_MBE_FILE_IMC : DSD_MBE_FILE_IMB;
+        for (int n = 0; n < 3; n++) {
+            char frame[88];
+            char got[88];
+            DSD_MEMCPY(frame, bits, sizeof frame);
+            frame[n] = (char)!frame[n];
+            const int read_rc =
+                old_records ? readImbe4400Data(&opts, &state, got) : readImbeContextData(&opts, &state, got);
+            rc |= expect_int("attached stream: a record is read", read_rc, 0);
+            rc |= expect_bits("attached stream: the frame written", got, frame, sizeof got);
+            rc |= expect_int("attached stream: its total", state.errs2, 2 + n);
+            rc |= expect_int("attached stream: its first count", state.errs, old_records ? 2 + n : 1);
+        }
+        char past[88];
+        rc |= expect_int("attached stream: then the end",
+                         old_records ? readImbe4400Data(&opts, &state, past) : readImbeContextData(&opts, &state, past),
+                         1);
+        temp_stream_close(&attached);
+        opts.mbe_in_f = NULL;
+    }
+
+    /* The record sizes -r reads by file type. */
+    rc |= expect_int("record size: imb", (int)dsd_mbe_record_size(dsd_mbe_file_record_format(DSD_MBE_FILE_IMB)), 12);
+    rc |= expect_int("record size: imc", (int)dsd_mbe_record_size(dsd_mbe_file_record_format(DSD_MBE_FILE_IMC)), 13);
+    rc |= expect_int("record size: amb", (int)dsd_mbe_record_size(dsd_mbe_file_record_format(DSD_MBE_FILE_AMB)), 8);
+    rc |= expect_int("record size: dmb", (int)dsd_mbe_record_size(dsd_mbe_file_record_format(DSD_MBE_FILE_DMB)), 8);
+    return rc;
+}
+
 /* Issue #661: the capture writer creates each slot's file with its first frame, in the folder (-d without a trailing
    separator included), in the frame's record format, and the closers clear what it recorded. */
 static int
@@ -3356,7 +3945,7 @@ test_mbe_out_write_creates_slot_files_and_closes(void) {
         const char* suffix;
         const char* header;
     } slot1_cases[] = {
-        {DSD_SYNC_P25P1_POS, DSD_MBE_OUT_FORMAT_IMBE, "_S1.imb", ".imb"},
+        {DSD_SYNC_P25P1_POS, DSD_MBE_OUT_FORMAT_IMBE, "_S1.imc", ".imc"},
         {DSD_SYNC_DSTAR_VOICE_POS, DSD_MBE_OUT_FORMAT_DSTAR, "_S1.dmb", ".dmb"},
         {DSD_SYNC_DMR_BS_VOICE_POS, DSD_MBE_OUT_FORMAT_AMBE, "_S1.amb", ".amb"},
     };
@@ -3548,7 +4137,7 @@ test_mbe_out_rotates_on_owner_and_format(void) {
     char imbe[88] = {0};
     long size = 0;
 
-    /* YSF V/D2 then full rate: one .amb, one .imb. */
+    /* YSF V/D2 then full rate: one .amb, one .imc. */
     mbe_out_test_reset(&opts, &state, dir);
     state.synctype = DSD_SYNC_YSF_POS;
     state.ysf_fich_confirmed = 1;
@@ -3559,8 +4148,8 @@ test_mbe_out_rotates_on_owner_and_format(void) {
     closeMbeOutFile(&opts, &state);
     rc |= expect_int("format change: one amb", count_capture_files(dir, ".amb", &size), 1);
     rc |= expect_true("format change: amb holds two records", size == 4 + (2 * 8));
-    rc |= expect_int("format change: one imb", count_capture_files(dir, ".imb", &size), 1);
-    rc |= expect_true("format change: imb holds one record", size == 4 + 12);
+    rc |= expect_int("format change: one imc", count_capture_files(dir, ".imc", &size), 1);
+    rc |= expect_true("format change: imc holds one record", size == 4 + 13);
     remove_dir_tree(dir);
     (void)dsd_mkdir(dir, 0700);
 
@@ -3602,11 +4191,11 @@ test_mbe_out_rotates_on_owner_and_format(void) {
     rc |= expect_true("phase change: slot 2 retired", opts.mbe_out_fR == NULL);
     state.synctype = DSD_SYNC_P25P2_POS;
     dsd_mbe_out_write(&opts, &state, 1, DSD_MBE_OUT_FORMAT_AMBE, ambe);
-    rc |= expect_true("phase change: imb retired by the amb burst", opts.mbe_out_f == NULL);
+    rc |= expect_true("phase change: imc retired by the amb burst", opts.mbe_out_f == NULL);
     rc |= expect_true("phase change: fresh slot 2 capture", opts.mbe_out_fR != NULL);
     closeMbeOutFileR(&opts, &state);
     rc |= expect_int("phase change: two amb", count_capture_files(dir, ".amb", NULL), 2);
-    rc |= expect_int("phase change: one imb", count_capture_files(dir, ".imb", NULL), 1);
+    rc |= expect_int("phase change: one imc", count_capture_files(dir, ".imc", NULL), 1);
     remove_dir_tree(dir);
     (void)dsd_mkdir(dir, 0700);
 
@@ -3645,7 +4234,7 @@ test_mbe_out_attached_handle_is_written_as_is(void) {
     rc |= expect_true("attached handle kept", opts.mbe_out_f == out);
     fflush(out);
     (void)fseek(out, 0, SEEK_END);
-    rc |= expect_true("attached handle took both records", ftell(out) == 8 + 12);
+    rc |= expect_true("attached handle took both records", ftell(out) == 8 + 13);
     fclose(out);
     opts.mbe_out_f = NULL;
     return rc;
@@ -3683,7 +4272,7 @@ test_mbe_out_attached_handle_retires_the_other_slot(void) {
     rc |= expect_true("the other protocol's slot 2 capture closed", opts.mbe_out_fR == NULL);
     fflush(out);
     (void)fseek(out, 0, SEEK_END);
-    rc |= expect_true("attached handle took the record", ftell(out) == 12);
+    rc |= expect_true("attached handle took the record", ftell(out) == 13);
     fclose(out);
     opts.mbe_out_f = NULL;
     closeMbeOutFileR(&opts, &state);
@@ -3906,9 +4495,8 @@ test_open_mbe_in_file_classifies_cookies(void) {
         char cookie[4];
         int want_type;
     } cases[] = {
-        {"mbe_in_amb", {'.', 'a', 'm', 'b'}, 1},
-        {"mbe_in_imb", {'.', 'i', 'm', 'b'}, 0},
-        {"mbe_in_dmb", {'.', 'd', 'm', 'b'}, 2},
+        {"mbe_in_amb", {'.', 'a', 'm', 'b'}, 1},  {"mbe_in_imb", {'.', 'i', 'm', 'b'}, 0},
+        {"mbe_in_imc", {'.', 'i', 'm', 'c'}, 4},  {"mbe_in_dmb", {'.', 'd', 'm', 'b'}, 2},
         {"mbe_in_bad", {'n', 'o', 'p', 'e'}, -1},
     };
 
@@ -5066,8 +5654,9 @@ test_sdrtrunk_dmr_capture_and_late_entry(void) {
             rc |= capture_sdrtrunk_replay_records("DMR capture", json, state, records, sizeof(records), &size);
             rc |= expect_true("DMR suppresses pre-context frames", size == sizeof(records));
             for (size_t i = 0; i < 4U && size == sizeof(records); i++) {
-                rc |=
-                    expect_true("DMR capture plaintext", memcmp(records + i * 8U + 1U, cases[c].plaintext[i], 7U) == 0);
+                rc |= expect_true(
+                    "DMR capture plaintext",
+                    ambe_capture_payload_is(records + i * 8U + 1U, cases[c].plaintext[i], DSD_MBE_AMB_TAIL_MARKED));
             }
             if (!legacy && cases[c].alg != 0x21) {
                 // An algorithm arriving after many context-less frames must not index
@@ -5096,8 +5685,9 @@ test_sdrtrunk_dmr_capture_and_late_entry(void) {
                 rc |= capture_sdrtrunk_replay_records("late AES context", json, state, records, sizeof(records), &size);
                 rc |= expect_true("late AES context remains muted until IV", size == sizeof(records));
                 for (size_t i = 0; i < 4U && size == sizeof(records); i++) {
-                    rc |= expect_true("late AES context preserves subsequent plaintext",
-                                      memcmp(records + i * 8U + 1U, cases[c].plaintext[i], 7U) == 0);
+                    rc |= expect_true(
+                        "late AES context preserves subsequent plaintext",
+                        ambe_capture_payload_is(records + i * 8U + 1U, cases[c].plaintext[i], DSD_MBE_AMB_TAIL_MARKED));
                 }
             }
             dsd_state_ext_free_all(state);
@@ -6290,7 +6880,7 @@ typedef struct {
 static int
 pb_capture_entry(const char* name, void* user) {
     pb_capture_ctx* c = (pb_capture_ctx*)user;
-    if (!has_suffix(name, ".amb") && !has_suffix(name, ".imb") && !has_suffix(name, ".dmb")) {
+    if (!has_suffix(name, ".amb") && !has_suffix(name, ".imc") && !has_suffix(name, ".dmb")) {
         return 0;
     }
     char path[DSD_TEST_PATH_MAX * 2];
@@ -6827,12 +7417,12 @@ test_sdrtrunk_json_lost_frame_at_zero(void) {
          "{\"version\":\"2\",\"protocol\":\"APCO25-PHASE1\",\"call_type\":\"GROUP\",\"to\":\"1\",\"from\":\"2\","
          "\"encrypted\":\"true\",\"encryption_algorithm\":\"170\",\"encryption_key_id\":\"7\","
          "\"encryption_mi\":\"0011223344556677\",\"frames\":[",
-         36, 12, 0},
+         36, 13, 0},
         {"P25 Phase 1 v1 RC4",
          "{\"version\":\"1\",\"protocol\":\"APCO25-PHASE1\",\"call_type\":\"GROUP\",\"to\":\"1\",\"from\":\"2\","
          "\"encrypted\":\"true\",\"encryption_algorithm\":\"170\",\"encryption_key_id\":\"7\","
          "\"encryption_mi\":\"0011223344556677\",\"frames\":[",
-         36, 12, 0},
+         36, 13, 0},
         {"DMR RC4",
          "{\"version\":\"2\",\"protocol\":\"DMR\",\"call_type\":\"GROUP\",\"to\":\"1\",\"from\":\"2\","
          "\"encrypted\":\"true\",\"encryption_algorithm\":\"33\",\"encryption_key_id\":\"123\","
@@ -6908,7 +7498,7 @@ test_sdrtrunk_json_lost_frame_at_zero(void) {
     rc |= expect_true("lost frame at zero: DMR AES-128 plays the three after it", size == sizeof aes_records);
     for (size_t i = 0; i < 3U && size == sizeof aes_records; i++) {
         rc |= expect_true("lost frame at zero: DMR AES-128 frames with their own bits",
-                          memcmp(aes_records + i * 8U + 1U, k_plain[i], 7U) == 0);
+                          ambe_capture_payload_is(aes_records + i * 8U + 1U, k_plain[i], DSD_MBE_AMB_TAIL_MARKED));
     }
     dsd_state_ext_free_all(aes);
     free(aes);
@@ -6937,7 +7527,7 @@ test_sdrtrunk_json_capture_waits_for_a_later_protocols_frame(void) {
         closeMbeOutFile(run.opts, run.state);
     }
     rc |= expect_int("later capture: one AMBE capture", count_capture_files(dir, ".amb", NULL), 1);
-    rc |= expect_int("later capture: no IMBE capture", count_capture_files(dir, ".imb", NULL), 0);
+    rc |= expect_int("later capture: no IMBE capture", count_capture_files(dir, ".imc", NULL), 0);
     sdrtrunk_run_close(&run);
     remove_dir_tree(dir);
     return rc;
@@ -6950,9 +7540,12 @@ main(void) {
 
     rc |= test_imbe_save_read_roundtrip();
     rc |= test_ambe_save_read_roundtrip_and_slot2();
+    rc |= test_ambe_result_records_carry_the_decode();
+    rc |= test_imbe_context_records();
     rc |= test_bit_packing_helpers_roundtrip();
     rc |= test_ambe_pack_unpack_49_bits_roundtrip();
     rc |= test_parse_raw_user_string_guards_and_bounds();
+    rc |= test_sdrtrunk_json_capture_records_carry_the_decode();
     rc |= test_sdrtrunk_json_metadata_protocols_and_time();
     rc |= test_sdrtrunk_json_p25_special_source();
     rc |= test_sdrtrunk_json_dmr_has_no_colour_code();

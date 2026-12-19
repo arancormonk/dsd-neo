@@ -416,7 +416,19 @@ test_media_of_mbe(void) {
         {4, MBE_PROCESS_FLAG_REPEAT, DSD_VOICE_MEDIA_CONCEALED},
         {9, MBE_PROCESS_FLAG_MUTE, DSD_VOICE_MEDIA_CONCEALED},
         {0, MBE_PROCESS_FLAG_SILENCE, DSD_VOICE_MEDIA_CONCEALED},
-        {4, MBE_PROCESS_FLAG_C0_UNCORRECTABLE | MBE_PROCESS_FLAG_SOFT_INPUT, DSD_VOICE_MEDIA_CONCEALED},
+        /* A frame decoder's verdict conceals the frame by itself, before the synthesis says it repeated it: the hard
+           D-STAR decoder's uncorrectable C0 word, and the soft AMBE decoders' rejection (mbelib-neo 2.6.16). */
+        {4, MBE_PROCESS_FLAG_C0_UNCORRECTABLE | MBE_PROCESS_FLAG_C0_VALID, DSD_VOICE_MEDIA_CONCEALED},
+        {0, MBE_PROCESS_FLAG_SOFT_REJECTED | MBE_PROCESS_FLAG_SOFT_INPUT | MBE_PROCESS_FLAG_C0_VALID,
+         DSD_VOICE_MEDIA_CONCEALED},
+        {0, MBE_PROCESS_FLAG_SOFT_REJECTED, DSD_VOICE_MEDIA_CONCEALED},
+        /* The tone flag comes first in the classification: a lost D-STAR tone frame carries both, and is tone media
+           whatever the library then synthesized for it (a repeat of the last frame, when there is one). */
+        {4,
+         MBE_PROCESS_FLAG_SOFT_REJECTED | MBE_PROCESS_FLAG_SOFT_INPUT | MBE_PROCESS_FLAG_TONE | MBE_PROCESS_FLAG_ERASURE
+             | MBE_PROCESS_FLAG_REPEAT,
+         DSD_VOICE_MEDIA_TONE},
+        {4, MBE_PROCESS_FLAG_C0_UNCORRECTABLE | MBE_PROCESS_FLAG_TONE, DSD_VOICE_MEDIA_TONE},
     };
 
     int rc = 0;
