@@ -134,10 +134,12 @@ static int
 p25_patch_entry_for_change(dsd_state* state, int sgid) {
     int idx = find_patch_idx(state, (uint16_t)sgid);
     if (idx < 0) {
-        return p25_patch_new_entry(state, (uint16_t)sgid, 1, 1, P25_PATCH_TAKE_LIVE);
+        idx = p25_patch_new_entry(state, (uint16_t)sgid, 1, 1, P25_PATCH_TAKE_LIVE);
+    } else {
+        (void)dsd_p25_patch_expire_stale_members(state, idx);
     }
-    (void)dsd_p25_patch_expire_stale_members(state, idx);
-    return idx;
+    /* Callers index the slot arrays with the result: return only an index inside them. */
+    return (idx >= 0 && idx < DSD_P25_PATCH_MAX) ? idx : -1;
 }
 
 /* A membership message for entry @p idx was accepted: it is active and its row and members are fresh. */

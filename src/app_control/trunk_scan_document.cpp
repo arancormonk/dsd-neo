@@ -410,8 +410,11 @@ inspectDocument(const char* path, const char* base, bool channel, Document& doc,
             ++end;
         }
         Bytes line;
-        line.data.resize(end - begin + 1);
-        std::memcpy(line.data.data(), doc.bytes.data.data() + begin, end - begin);
+        // end <= length, so end + 1 stays within the buffer readBytes() sized with its terminator: the row and one
+        // byte past it come over in a single allocation (Bytes wipes it), and that byte becomes the terminator.
+        const char* bytes = doc.bytes.data.data();
+        line.data.assign(bytes + begin, bytes + end + 1);
+        line.data.back() = '\0';
         if (!channel) {
             // A target row is what the loader reads of the line: an embedded CR ends it there.
             dsd_trunk_scan_csv_line_end(line.data.data());
