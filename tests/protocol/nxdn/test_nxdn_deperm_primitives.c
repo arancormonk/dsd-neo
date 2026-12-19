@@ -1364,6 +1364,36 @@ test_lich48_dcr_probe_decodes_as_the_dcr_route(void) {
     return rc;
 }
 
+/* The path costs an NXDN soft decode leaves are where the next decode on the shared decoder starts, an M17 stream
+   frame's hard decode included (CNXDNConvolution_start()). A checked SACCH, then a clean all-zero 148-step hard decode
+   with a 144-bit chainback (an M17 stream frame's): the hard decode reads all zero, as from a fresh decoder. With
+   the soft costs on a scale 255 times the hard ones, the SACCH's leftover costs outweighed the frame and its first
+   bits read 0xA000. */
+static int
+test_soft_costs_left_for_a_hard_decode(void) {
+    static const char sacch_hex[] = "004010002118062";
+    uint8_t field[60];
+    uint8_t reliab[60];
+    uint8_t out[18];
+    uint8_t zero[18];
+    hex_to_bits(sacch_hex, field, sizeof(field));
+    DSD_MEMSET(reliab, 255, sizeof(reliab));
+    DSD_MEMSET(out, 0xFF, sizeof(out));
+    DSD_MEMSET(zero, 0, sizeof(zero));
+    CNXDNConvolution_init();
+    const nxdn_field_decode sacch = nxdn_sacch_decode_soft(field, reliab);
+    int rc = expect_int("soft-then-hard-sacch-passes", sacch.crc == sacch.check, 1);
+    CNXDNConvolution_start();
+    for (int i = 0; i < 148; i++) {
+        CNXDNConvolution_decode(0U, 0U);
+    }
+    CNXDNConvolution_chainback(out, 144U);
+    for (size_t i = 0U; i < sizeof(out); i++) {
+        rc |= expect_u8_at("soft-then-hard-frame-reads-zero", i, out[i], zero[i]);
+    }
+    return rc;
+}
+
 /* A 0x48 frame no check passes reads as a failed FACCH2 and leaves the path costs a standalone failing FACCH2 decode
    leaves from the same start: the DCR channels it probed after the FACCH2 steer no later decode. */
 static int
@@ -3959,6 +3989,7 @@ main(void) {
     rc |= test_lich48_reading_by_checked_content();
     rc |= test_lich48_dcr_probe_decodes_as_the_dcr_route();
     rc |= test_lich48_failed_reading_leaves_the_facch2_costs();
+    rc |= test_soft_costs_left_for_a_hard_decode();
     rc |= test_dcr_superframe_interruptions();
     rc |= test_data_header_keeps_the_sacch_superframe();
 

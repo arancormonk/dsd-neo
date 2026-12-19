@@ -312,14 +312,16 @@ library_decode_block(const conv_block* blk, int as_hard, uint8_t* out, size_t ou
     CNXDNConvolution_chainback(out, (unsigned int)blk->pairs);
 }
 
-/* The hard step charges each bit its plain distance: the reference's weight 1. */
+/* A hard step charges what a soft step at full weight charges: the reference's weight 255. A hard-only decode is the
+   same at any one weight for every step, so weight 1 gives the decisions of a hard step that charges plain distances
+   (the step before the cost scales were made one). */
 static void
-ref_decode_block(const conv_block* blk, int as_hard, uint8_t* out, size_t out_len) {
+ref_decode_block(const conv_block* blk, int as_hard, uint8_t hard_weight, uint8_t* out, size_t out_len) {
     DSD_MEMSET(out, 0, out_len);
     ref_begin_block();
     for (size_t i = 0U; i < blk->pairs; i++) {
-        const uint8_t w0 = as_hard ? 1U : blk->weights[i * 2U];
-        const uint8_t w1 = as_hard ? 1U : blk->weights[(i * 2U) + 1U];
+        const uint8_t w0 = as_hard ? hard_weight : blk->weights[i * 2U];
+        const uint8_t w1 = as_hard ? hard_weight : blk->weights[(i * 2U) + 1U];
         ref_step(blk->symbols[i * 2U], blk->symbols[(i * 2U) + 1U], w0, w1);
     }
     ref_traceback(out, (unsigned int)blk->pairs);
@@ -351,7 +353,7 @@ test_full_equal_weights_decide_as_hard(void) {
     ref_reset();
     for (size_t b = 0U; b < BLOCK_COUNT; b++) {
         library_decode_block(&g_blocks[b], 0, out, sizeof(out));
-        ref_decode_block(&g_blocks[b], 1, ref, sizeof(ref));
+        ref_decode_block(&g_blocks[b], 1, 1U, ref, sizeof(ref));
         rc |= expect_block("full-weight-reference-is-hard", b, ref, hard_out[b], g_blocks[b].pairs);
         rc |= expect_block("full-weight-soft-is-hard", b, out, hard_out[b], g_blocks[b].pairs);
         steps += g_blocks[b].pairs;
@@ -372,14 +374,15 @@ test_random_weights_decide_as_reference(void) {
     ref_reset();
     for (size_t b = 0U; b < BLOCK_COUNT; b++) {
         library_decode_block(&g_blocks[b], 0, out, sizeof(out));
-        ref_decode_block(&g_blocks[b], 0, ref, sizeof(ref));
+        ref_decode_block(&g_blocks[b], 0, 255U, ref, sizeof(ref));
         rc |= expect_block("random-weight-soft", b, out, ref, g_blocks[b].pairs);
     }
     return rc;
 }
 
 /* Hard and soft blocks on the same decoder (M17 decodes hard, NXDN soft): each block starts from the costs the block
-   before left, whichever decoder left them, and decides as the reference does. */
+   before left, whichever decoder left them, and decides as the reference does with one cost scale (hard = weight
+   255). */
 static int
 test_mixed_hard_soft_blocks_decide_as_reference(void) {
     uint8_t out[BLOCK_MAX_PAIR / 8U];
@@ -390,27 +393,142 @@ test_mixed_hard_soft_blocks_decide_as_reference(void) {
     ref_reset();
     for (size_t b = 0U; b < BLOCK_COUNT; b++) {
         library_decode_block(&g_blocks[b], g_blocks[b].hard, out, sizeof(out));
-        ref_decode_block(&g_blocks[b], g_blocks[b].hard, ref, sizeof(ref));
+        ref_decode_block(&g_blocks[b], g_blocks[b].hard, 255U, ref, sizeof(ref));
         rc |= expect_block(g_blocks[b].hard ? "mixed-hard" : "mixed-soft", b, out, ref, g_blocks[b].pairs);
     }
     return rc;
 }
 
-/* Long runs decoded as M17 decodes its LSF: blocks of 148 steps, each from the path costs the block before left
-   (CNXDNConvolution_start() only), each followed by a 144-bit chainback. Each run lasts until the exact path costs
-   have passed 16 bits. */
+/* One cost scale: from any path costs a decode left, a hard step charges what a soft step at full weight (255, 255)
+   charges, so both leave the same costs and the same decisions. Each case starts from the costs a random soft decode
+   left, then runs the same observations (0..2) through both steps: two steps at a time, comparing the costs and the
+   two-bit chainback after each pair, then one block with a chainback over the whole of it. */
+#define SCALE_CASES 200U
+#define SCALE_PAIRS 64U
+
+static void
+scale_case_start(uint32_t* rng, CNXDNConvolution_costs* start) {
+    const size_t lead = (size_t)2U * (1U + (next_random(rng) % 20U));
+    CNXDNConvolution_init();
+    CNXDNConvolution_start();
+    for (size_t i = 0U; i < lead; i++) {
+        const uint32_t r = next_random(rng);
+        CNXDNConvolution_decode_soft((uint8_t)(r % 3U), (uint8_t)((r >> 2U) % 3U), (uint8_t)(r >> 8U),
+                                     (uint8_t)(r >> 16U));
+    }
+    CNXDNConvolution_save(start);
+}
+
+static void
+scale_case_run(const CNXDNConvolution_costs* start, const uint8_t* symbols, int as_hard,
+               CNXDNConvolution_costs* pair_costs, uint8_t* pair_bits, uint8_t* block_bits) {
+    CNXDNConvolution_restore(start);
+    for (size_t p = 0U; p < SCALE_PAIRS / 2U; p++) {
+        CNXDNConvolution_start();
+        for (size_t k = 0U; k < 2U; k++) {
+            const size_t i = (p * 2U) + k;
+            if (as_hard) {
+                CNXDNConvolution_decode(symbols[i * 2U], symbols[(i * 2U) + 1U]);
+            } else {
+                CNXDNConvolution_decode_soft(symbols[i * 2U], symbols[(i * 2U) + 1U], 255U, 255U);
+            }
+        }
+        uint8_t bits = 0U;
+        CNXDNConvolution_chainback(&bits, 2U);
+        pair_bits[p] = bits;
+        CNXDNConvolution_save(&pair_costs[p]);
+    }
+    CNXDNConvolution_restore(start);
+    CNXDNConvolution_start();
+    for (size_t i = 0U; i < SCALE_PAIRS; i++) {
+        if (as_hard) {
+            CNXDNConvolution_decode(symbols[i * 2U], symbols[(i * 2U) + 1U]);
+        } else {
+            CNXDNConvolution_decode_soft(symbols[i * 2U], symbols[(i * 2U) + 1U], 255U, 255U);
+        }
+    }
+    DSD_MEMSET(block_bits, 0, SCALE_PAIRS / 8U);
+    CNXDNConvolution_chainback(block_bits, SCALE_PAIRS);
+}
+
+static int
+test_hard_step_is_the_full_weight_soft_step(void) {
+    static CNXDNConvolution_costs hard_costs[SCALE_PAIRS / 2U];
+    static CNXDNConvolution_costs soft_costs[SCALE_PAIRS / 2U];
+    uint8_t symbols[SCALE_PAIRS * 2U];
+    uint8_t hard_pairs[SCALE_PAIRS / 2U];
+    uint8_t soft_pairs[SCALE_PAIRS / 2U];
+    uint8_t hard_block[SCALE_PAIRS / 8U];
+    uint8_t soft_block[SCALE_PAIRS / 8U];
+    uint32_t rng = 0x27D4EB2FU;
+    for (size_t c = 0U; c < SCALE_CASES; c++) {
+        CNXDNConvolution_costs start;
+        scale_case_start(&rng, &start);
+        for (size_t i = 0U; i < sizeof(symbols); i++) {
+            symbols[i] = (uint8_t)(next_random(&rng) % 3U);
+        }
+        scale_case_run(&start, symbols, 1, hard_costs, hard_pairs, hard_block);
+        scale_case_run(&start, symbols, 0, soft_costs, soft_pairs, soft_block);
+        if (memcmp(hard_costs, soft_costs, sizeof(hard_costs)) != 0
+            || memcmp(hard_pairs, soft_pairs, sizeof(hard_pairs)) != 0
+            || memcmp(hard_block, soft_block, sizeof(hard_block)) != 0) {
+            DSD_FPRINTF(stderr, "hard-is-full-weight-soft: case %zu: hard and soft steps differ\n", c);
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* The hard step reads an observation above 2 as 2. A fresh decode of (3, 0), (1, 0) with a two-bit chainback gives
+   0x40, the decode of (2, 0), (1, 0). Over random blocks with observations up to 255, every decode is the decode of
+   the same block with each observation above 2 replaced by 2. */
+static int
+test_hard_step_reads_above_2_as_2(void) {
+    static const uint8_t above[] = {3, 0, 1, 0};
+    static const uint8_t in_range[] = {2, 0, 1, 0};
+    static uint8_t raw[40][96];
+    static uint8_t clamped[40][96];
+    uint8_t out[12];
+    uint8_t ref[12];
+    uint32_t rng = 0x165667B1U;
+    decode_hard_symbols(above, 2U, 2U, out, 1U);
+    decode_hard_symbols(in_range, 2U, 2U, ref, 1U);
+    int rc = expect_byte("hard-above-2-in-range", 0U, ref[0], 0x40U);
+    rc |= expect_byte("hard-above-2", 0U, out[0], 0x40U);
+    for (size_t b = 0U; b < 40U; b++) {
+        for (size_t i = 0U; i < 96U; i++) {
+            const uint32_t r = next_random(&rng);
+            raw[b][i] = (uint8_t)((r % 4U) == 0U ? 3U + ((r >> 8U) % 253U) : (r >> 8U) % 3U);
+            clamped[b][i] = raw[b][i] > 2U ? 2U : raw[b][i];
+        }
+    }
+    for (size_t b = 0U; b < 40U; b++) {
+        decode_hard_symbols(raw[b], 48U, 48U, out, sizeof(out));
+        decode_hard_symbols(clamped[b], 48U, 48U, ref, sizeof(ref));
+        if (memcmp(out, ref, 6U) != 0) {
+            DSD_FPRINTF(stderr, "hard-above-2: block %zu decodes unlike its observations read as 2\n", b);
+            rc = 1;
+        }
+    }
+    return rc;
+}
+
+/* Long runs decoded as M17prepareStream() decodes a stream frame: blocks of 148 steps, each from the path costs the
+   block before left (CNXDNConvolution_start() only), each followed by a 144-bit chainback. Each run lasts until the
+   exact path costs have passed 16 bits. A hard-only run is checked at weight 1 (plain distances), a mixed one at
+   weight 255 for its hard blocks. */
 #define LONG_PAIRS 148U
 #define LONG_BITS  144U
 
 enum { LONG_HARD = 0, LONG_SOFT = 1, LONG_MIXED = 2 };
 
 static void
-make_long_block(uint32_t* rng, int hard, uint8_t* symbols, uint8_t* weights) {
+make_long_block(uint32_t* rng, int hard, uint8_t hard_weight, uint8_t* symbols, uint8_t* weights) {
     for (size_t i = 0U; i < (size_t)LONG_PAIRS * 2U; i++) {
         const uint32_t r = next_random(rng);
         if (hard) { /* hard bits as M17 passes them: 0 or 2 */
             symbols[i] = (uint8_t)((r & 1U) * 2U);
-            weights[i] = 1U;
+            weights[i] = hard_weight;
         } else if (((r >> 16U) % 4U) == 0U) { /* punctured */
             symbols[i] = 0U;
             weights[i] = 0U;
@@ -441,7 +559,7 @@ long_run_decides_as_reference(const char* tag, uint32_t seed, size_t blocks, int
     ref_reset();
     for (size_t b = 0U; b < blocks; b++) {
         const int hard = kind == LONG_HARD || (kind == LONG_MIXED && (b % 2U) == 0U);
-        make_long_block(&rng, hard, symbols, weights);
+        make_long_block(&rng, hard, kind == LONG_HARD ? 1U : 255U, symbols, weights);
         DSD_MEMSET(out, 0, sizeof(out));
         DSD_MEMSET(ref, 0, sizeof(ref));
         CNXDNConvolution_start();
@@ -471,7 +589,7 @@ long_run_decides_as_reference(const char* tag, uint32_t seed, size_t blocks, int
     return 0;
 }
 
-/* The path costs pass 16 bits after about 850 such hard blocks of noise. */
+/* At plain distances the path costs pass 16 bits after about 850 such hard blocks of noise. */
 static int
 test_long_runs_decide_as_reference(void) {
     int rc = 0;
@@ -508,6 +626,8 @@ main(void) {
     rc |= test_random_weights_decide_as_reference();
     rc |= test_mixed_hard_soft_blocks_decide_as_reference();
     rc |= test_long_runs_decide_as_reference();
+    rc |= test_hard_step_is_the_full_weight_soft_step();
+    rc |= test_hard_step_reads_above_2_as_2();
     rc |= test_chainback_zero_bits_preserves_output();
 
     if (rc == 0) {

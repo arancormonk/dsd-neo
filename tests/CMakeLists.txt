@@ -16445,10 +16445,20 @@ if(NOT APPLE AND NOT WIN32 AND (CMAKE_C_COMPILER_ID MATCHES "GNU|Clang"))
         PRIVATE
             ${PROJECT_SOURCE_DIR}/include
             ${PROJECT_SOURCE_DIR}/src/protocol/m17
+            ${PROJECT_SOURCE_DIR}/src/protocol/nxdn
     )
+    # The NXDN decoder: an NXDN decode before an M17 stream frame on the shared convolutional decoder.
     target_link_libraries(
         dsd-neo_test_m17_frame_cut
-        PRIVATE dsd-neo_proto_m17 dsd-neo_test_support
+        PRIVATE
+            "-Wl,--start-group"
+            dsd-neo_proto_m17
+            dsd-neo_proto_nxdn
+            dsd-neo_proto_dmr
+            dsd-neo_proto_p25
+            dsd-neo_core
+            "-Wl,--end-group"
+            dsd-neo_test_support
     )
     target_link_options(
         dsd-neo_test_m17_frame_cut

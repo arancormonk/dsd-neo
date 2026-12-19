@@ -24,6 +24,7 @@
 #include <dsd-neo/fec/block_codes.h>
 #include <dsd-neo/protocol/m17/m17.h>
 #include <dsd-neo/protocol/m17/m17_parse.h>
+#include <dsd-neo/protocol/nxdn/nxdn_convolution.h>
 #include <dsd-neo/runtime/exitflag.h>
 #include <dsd-neo/runtime/frame_sync_hooks.h>
 #include <dsd-neo/runtime/scan_mode.h>
@@ -39,6 +40,7 @@
 #include "m17_algorithms.h"
 #include "m17_internal.h"
 #include "m17_state_ext.h"
+#include "nxdn_internal.h"
 #include "scan_activity_capture.h"
 #include "test_support.h"
 
@@ -51,7 +53,6 @@ void codec2_decode(struct CODEC2* codec2_state, short speech[], const unsigned c
 void codec2_encode(struct CODEC2* codec2_state, unsigned char* bits, short speech[]);
 int codec2_samples_per_frame(struct CODEC2* codec2_state);
 #endif
-void LFSRN(const char* BufferIn, char* BufferOut, dsd_state* state);
 int Connect(char* hostname, int portno);
 
 enum {
@@ -118,13 +119,6 @@ codec2_samples_per_frame(struct CODEC2* codec2_state) {
     return 160;
 }
 #endif
-
-void
-LFSRN(const char* BufferIn, char* BufferOut, dsd_state* state) {
-    (void)BufferIn;
-    (void)BufferOut;
-    (void)state;
-}
 
 int
 Connect(char* hostname, int portno) {
@@ -429,6 +423,43 @@ has_call(const dsd_state* state) {
     dsd_call_snapshot call;
     DSD_MEMSET(&call, 0, sizeof(call));
     return dsd_call_state_get(state, 0U, &call) > 0 && call.phase == DSD_CALL_PHASE_ACTIVE;
+}
+
+/* M17 stream frames and NXDN share one convolutional decoder, and a decode starts from the path costs the one before
+   left (CNXDNConvolution_start()); an LSF does not move them (its Viterbi decoder is another). A checked NXDN SACCH
+   decoded soft at full reliability, then a transmission's LSF and its clean first stream frame: frame 0 plays and
+   the call stays. With the soft costs on a scale 255 times the hard ones, the SACCH's leftover costs outweighed the
+   frame, which read as frame 8192 with its end flag and closed the call. */
+static void
+test_stream_frame_after_an_nxdn_soft_decode(void) {
+    static dsd_opts opts;
+    static dsd_state state;
+    static const char sacch_hex[] = "c72806e288bd463";
+    uint8_t field[60];
+    uint8_t reliab[60];
+    for (size_t i = 0U; i < sizeof(field); i++) {
+        const char c = sacch_hex[i / 4U];
+        const unsigned nibble = (c >= '0' && c <= '9') ? (unsigned)(c - '0') : (unsigned)(c - 'a' + 10);
+        field[i] = (uint8_t)((nibble >> (3U - (i % 4U))) & 1U);
+    }
+    DSD_MEMSET(reliab, 255, sizeof(reliab));
+    uint8_t lsf_bits[TEST_M17_LSF_BITS];
+    build_lsf_bits(lsf_bits);
+    prepare(&opts, &state);
+
+    CNXDNConvolution_init();
+    const nxdn_field_decode sacch = nxdn_sacch_decode_soft(field, reliab);
+    assert(sacch.crc == sacch.check);
+
+    state.synctype = DSD_SYNC_M17_LSF_POS;
+    load_lsf_frame(lsf_bits);
+    assert(processM17LSF(&opts, &state) == 1);
+    state.synctype = DSD_SYNC_M17_STR_POS;
+    load_stream_frame(lsf_bits, 0U, 0U);
+    assert(processM17STR(&opts, &state) == 1);
+    assert(stored_frame_number(&state) == 0U);
+    assert(has_call(&state));
+    finish(&state);
 }
 
 /* A stream frame's LICH and payload are interleaved over the whole frame. Cut, the rest of it is stood-in erasures,
@@ -1621,6 +1652,7 @@ main(void) {
     g_state = (dsd_state*)calloc(1U, sizeof(*g_state));
     assert(g_opts != NULL && g_state != NULL);
     test_stream_frame_cut_by_an_input_interruption_is_dropped();
+    test_stream_frame_after_an_nxdn_soft_decode();
     test_lsf_cut_by_an_input_interruption_publishes_nothing();
     test_packet_frame_cut_by_an_input_interruption_decodes_nothing();
     test_packet_cut_early_is_lost();

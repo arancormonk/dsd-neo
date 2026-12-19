@@ -37,11 +37,13 @@ static const uint8_t CNXDNConvolution_BIT_MASK_TABLE[8] = {0x80U, 0x40U, 0x20U, 
                          : (((p)[(i) >> 3]) & ~CNXDNConvolution_BIT_MASK_TABLE[(i) & 7]))
 #define READ_BIT1(p, i) (((p)[(i) >> 3]) & CNXDNConvolution_BIT_MASK_TABLE[(i) & 7])
 
-static const uint8_t CNXDNConvolution_BRANCH_TABLE1[8] = {0U, 0U, 0U, 0U, 2U, 2U, 2U, 2U};
-static const uint8_t CNXDNConvolution_BRANCH_TABLE2[8] = {0U, 2U, 2U, 0U, 0U, 2U, 2U, 0U};
+/* The bits the branch of state pair i sends (first bit * 2 + second bit): 00 01 01 00 10 11 11 10, the generators'
+   outputs that BRANCH_TABLE1 {0,0,0,0,2,2,2,2} and BRANCH_TABLE2 {0,2,2,0,0,2,2,0} gave as 0/2 pairs. */
+static const uint8_t CNXDNConvolution_BRANCH_PAIR[8] = {0U, 1U, 1U, 0U, 2U, 3U, 3U, 2U};
 
 static const unsigned int CNXDNConvolution_NUM_OF_STATES_D2 = 8U;
-static const uint32_t CNXDNConvolution_M = 4U;
+/* The weight of a hard observation: a soft observation's full weight, so that both steps charge on one scale. */
+static const uint32_t CNXDNConvolution_HARD_WEIGHT = 255U;
 static const unsigned int CNXDNConvolution_K = 5U;
 
 //NOTE:
@@ -59,13 +61,20 @@ static uint64_t* m_dp = NULL;
  * which gives the exact answer while their true difference is below 32768, and nothing else reads a cost
  * (CNXDNConvolution_chainback() reads decisions only and always starts from state 0; save and restore copy costs).
  *
- * Bound. Let B be the largest branch cost one step can charge (each decoder states its own). No path cost ever
- * decreases, and every state can be reached from every state in four steps (the code's memory). So after any step
- * every cost lies between the best cost of four steps earlier (or the all-zero costs of CNXDNConvolution_init(), if
- * fewer steps have passed) and that best cost plus the four steps' branch costs: the costs never spread by more than
- * 4 * B. The two candidates a step compares differ by at most that spread plus one branch, 5 * B. This holds along
- * the chain of steps each cost vector was computed by, whatever start(), save and restore did in between, and with
- * hard and soft steps mixed, as long as each step keeps 5 * B under 32768.
+ * One scale. A hard step charges what a soft step charges at full weight (r0 = r1 = 255): a branch costs 0, 255, 510,
+ * 765 or 1020, and costs a decode leaves mean the same to the next one whichever step left them. From
+ * CNXDNConvolution_init() a hard-only decode's costs are exactly 255 times those of a hard step that charges plain
+ * distances (0..4, the step this replaced): both start at zero and each step adds 255 times the other's branch.
+ * Multiplying every compared value by 255 changes no comparison and no tie, so a hard-only decode decides as the
+ * plain-distance step did for as long as that step's costs had not wrapped past 16 bits.
+ *
+ * Bound. A branch and its complement together cost 2 * (r0 + r1), so no branch costs more than B = 1020, hard or soft.
+ * No path cost ever decreases, and every state can be reached from every state in four steps (the code's memory). So
+ * after any step every cost lies between the best cost of four steps earlier (or the all-zero costs of
+ * CNXDNConvolution_init(), if fewer steps have passed) and that best cost plus the four steps' branch costs: the costs
+ * never spread by more than 4 * B. The two candidates a step compares differ by at most that spread plus one branch,
+ * 5 * B = 5100, under 32768. This holds along the chain of steps each cost vector was computed by, whatever start(),
+ * save and restore did in between, with hard and soft steps mixed.
  */
 static uint32_t
 CNXDNConvolution_in_range(uint8_t observed) {
@@ -79,30 +88,34 @@ CNXDNConvolution_at_least(uint16_t a, uint16_t b) {
 }
 
 /*
- * Hard-decision step. s0, s1: observed values in 0..2 (a value above 2 reads as 2). A branch costs the summed distance
- * of the two observations from the bits it sends, its complement CNXDNConvolution_M minus that, so B = M = 4 and
- * 5 * B = 20 (path costs: above). Ties go to the upper predecessor (decision 1).
+ * One step for both decoders. sent0, sent1: what sending 0 (index 0) or 2 (index 1) costs at each position; both: what
+ * a branch and its complement cost together (every bit of one is the other's opposite). Ties go to the upper
+ * predecessor (decision 1).
  */
-void
-CNXDNConvolution_decode(uint8_t s0, uint8_t s1) {
-    const int o0 = (int)CNXDNConvolution_in_range(s0);
-    const int o1 = (int)CNXDNConvolution_in_range(s1);
+static inline void
+CNXDNConvolution_step(const uint16_t* sent0, const uint16_t* sent1, uint16_t both) {
+    const uint16_t branches[4] = {
+        (uint16_t)(sent0[0] + sent1[0]),
+        (uint16_t)(sent0[0] + sent1[1]),
+        (uint16_t)(sent0[1] + sent1[0]),
+        (uint16_t)(sent0[1] + sent1[1]),
+    };
 
     *m_dp = 0U;
 
     for (uint8_t i = 0U; i < CNXDNConvolution_NUM_OF_STATES_D2; i++) {
         uint8_t j = i * 2U;
-        const uint16_t metric =
-            (uint16_t)(abs(CNXDNConvolution_BRANCH_TABLE1[i] - o0) + abs(CNXDNConvolution_BRANCH_TABLE2[i] - o1));
-        const uint16_t complement = (uint16_t)(CNXDNConvolution_M - metric);
 
-        uint16_t m0 = (uint16_t)(m_oldMetrics[i] + metric);
+        const uint16_t branch = branches[CNXDNConvolution_BRANCH_PAIR[i]];
+        const uint16_t complement = (uint16_t)(both - branch);
+
+        uint16_t m0 = (uint16_t)(m_oldMetrics[i] + branch);
         uint16_t m1 = (uint16_t)(m_oldMetrics[i + CNXDNConvolution_NUM_OF_STATES_D2] + complement);
         uint8_t decision0 = CNXDNConvolution_at_least(m0, m1);
         m_newMetrics[j + 0U] = decision0 != 0U ? m1 : m0;
 
         m0 = (uint16_t)(m_oldMetrics[i] + complement);
-        m1 = (uint16_t)(m_oldMetrics[i + CNXDNConvolution_NUM_OF_STATES_D2] + metric);
+        m1 = (uint16_t)(m_oldMetrics[i + CNXDNConvolution_NUM_OF_STATES_D2] + branch);
         uint8_t decision1 = CNXDNConvolution_at_least(m0, m1);
         m_newMetrics[j + 1U] = decision1 != 0U ? m1 : m0;
 
@@ -114,6 +127,25 @@ CNXDNConvolution_decode(uint8_t s0, uint8_t s1) {
     uint16_t* tmp = m_oldMetrics;
     m_oldMetrics = m_newMetrics;
     m_newMetrics = tmp;
+}
+
+/*
+ * Hard-decision step. s0, s1: observed values in 0..2 (a value above 2 reads as 2), each at full weight
+ * (CNXDNConvolution_HARD_WEIGHT): the soft step's costs at r0 = r1 = 255 (one scale, above).
+ */
+void
+CNXDNConvolution_decode(uint8_t s0, uint8_t s1) {
+    const uint32_t o0 = CNXDNConvolution_in_range(s0);
+    const uint32_t o1 = CNXDNConvolution_in_range(s1);
+    const uint16_t sent0[2] = {
+        (uint16_t)(o0 * CNXDNConvolution_HARD_WEIGHT),
+        (uint16_t)((2U - o0) * CNXDNConvolution_HARD_WEIGHT),
+    };
+    const uint16_t sent1[2] = {
+        (uint16_t)(o1 * CNXDNConvolution_HARD_WEIGHT),
+        (uint16_t)((2U - o1) * CNXDNConvolution_HARD_WEIGHT),
+    };
+    CNXDNConvolution_step(sent0, sent1, (uint16_t)(4U * CNXDNConvolution_HARD_WEIGHT));
 }
 
 void
@@ -133,7 +165,8 @@ CNXDNConvolution_chainback(unsigned char* out, unsigned int nBits) {
 
 void
 CNXDNConvolution_start(void) {
-
+    /* The decode starts from the path costs the previous one left, whichever protocol's; fresh costs per decode are
+       a separate change. */
     m_oldMetrics = m_metrics1;
     m_newMetrics = m_metrics2;
     m_dp = m_decisions;
@@ -168,46 +201,17 @@ CNXDNConvolution_init(void) {
  * r0, r1: reliability weights (0..255, higher = more confident; 0 for a punctured position)
  *
  * Each branch costs its own weighted distance from the observation: with d = |sent - observed| per bit, a branch
- * costs d0 * r0 + d1 * r1 and its complement (2 - d0) * r0 + (2 - d1) * r1, in exact integers. A zero weight leaves
- * both branches the same cost, and at equal weights a decode from a fresh decoder decides as the hard one does. Ties
- * go to the upper predecessor (decision 1), as in the hard version. A branch and its complement together cost
- * 2 * (r0 + r1), so B = 2 * (255 + 255) = 1020 and 5 * B = 5100 (path costs: above CNXDNConvolution_decode()).
+ * costs d0 * r0 + d1 * r1 and its complement (2 - d0) * r0 + (2 - d1) * r1, in exact integers. A zero weight takes
+ * only its own position out of both costs; a step costs every branch the same only when both weights are zero. With
+ * one common positive weight at every position of a decode, the decisions are the hard step's (at 255 the costs are
+ * too); zero weights are not that: from a fresh decoder a (0, 0) step chains back 1 at zero weights, 0 as a hard
+ * step. Ties go to the upper predecessor (decision 1), as in the hard version.
  */
 void
 CNXDNConvolution_decode_soft(uint8_t s0, uint8_t s1, uint8_t r0, uint8_t r1) {
-    /* What sending 0 (index 0) or 2 (index 1) costs at each position: every bit of a branch is its complement's
-       opposite, so their distances add up to 2 per position. */
     const uint32_t o0 = CNXDNConvolution_in_range(s0);
     const uint32_t o1 = CNXDNConvolution_in_range(s1);
     const uint16_t sent0[2] = {(uint16_t)(o0 * r0), (uint16_t)((2U - o0) * r0)};
     const uint16_t sent1[2] = {(uint16_t)(o1 * r1), (uint16_t)((2U - o1) * r1)};
-    const uint16_t both = (uint16_t)((2U * (uint32_t)r0) + (2U * (uint32_t)r1));
-
-    *m_dp = 0U;
-
-    for (uint8_t i = 0U; i < CNXDNConvolution_NUM_OF_STATES_D2; i++) {
-        uint8_t j = i * 2U;
-
-        const uint16_t branch =
-            (uint16_t)(sent0[CNXDNConvolution_BRANCH_TABLE1[i] >> 1U] + sent1[CNXDNConvolution_BRANCH_TABLE2[i] >> 1U]);
-        const uint16_t complement = (uint16_t)(both - branch);
-
-        uint16_t m0 = (uint16_t)(m_oldMetrics[i] + branch);
-        uint16_t m1 = (uint16_t)(m_oldMetrics[i + CNXDNConvolution_NUM_OF_STATES_D2] + complement);
-        uint8_t decision0 = CNXDNConvolution_at_least(m0, m1);
-        m_newMetrics[j + 0U] = decision0 != 0U ? m1 : m0;
-
-        m0 = (uint16_t)(m_oldMetrics[i] + complement);
-        m1 = (uint16_t)(m_oldMetrics[i + CNXDNConvolution_NUM_OF_STATES_D2] + branch);
-        uint8_t decision1 = CNXDNConvolution_at_least(m0, m1);
-        m_newMetrics[j + 1U] = decision1 != 0U ? m1 : m0;
-
-        *m_dp |= ((uint64_t)(decision1) << (j + 1U)) | ((uint64_t)(decision0) << (j + 0U));
-    }
-
-    ++m_dp;
-
-    uint16_t* tmp = m_oldMetrics;
-    m_oldMetrics = m_newMetrics;
-    m_newMetrics = tmp;
+    CNXDNConvolution_step(sent0, sent1, (uint16_t)((2U * (uint32_t)r0) + (2U * (uint32_t)r1)));
 }
