@@ -2096,23 +2096,65 @@ test_sent_bits_changed_counts_flips(void) {
         rc |= expect_int("facch2-decodes-through-flips", f2.crc == f2.check, 1);
         rc |= expect_int("facch1-decodes-through-flips", f1.crc == f1.check, 1);
         rc |= expect_int("sacch-decodes-through-flips", sc.crc == sc.check, 1);
-        rc |= expect_int("facch2-changed-bits", (int)nxdn_facch2_sent_bits_changed(&f2, facch2), (int)k);
-        rc |= expect_int("facch1-changed-bits", (int)nxdn_facch1_sent_bits_changed(&f1, facch1), (int)k);
-        rc |= expect_int("sacch-changed-bits", (int)nxdn_sacch_sent_bits_changed(&sc, sacch), (int)k);
+        const nxdn_sent_bits_change c2 = nxdn_facch2_sent_bits_changed(&f2, facch2, reliab);
+        const nxdn_sent_bits_change c1 = nxdn_facch1_sent_bits_changed(&f1, facch1, reliab);
+        const nxdn_sent_bits_change cs = nxdn_sacch_sent_bits_changed(&sc, sacch, reliab);
+        rc |= expect_int("facch2-changed-bits", (int)c2.bits, (int)k);
+        rc |= expect_int("facch1-changed-bits", (int)c1.bits, (int)k);
+        rc |= expect_int("sacch-changed-bits", (int)cs.bits, (int)k);
+        rc |= expect_int("facch2-changed-weight", (int)c2.weight, (int)(255U * k));
+        rc |= expect_int("facch1-changed-weight", (int)c1.weight, (int)(255U * k));
+        rc |= expect_int("sacch-changed-weight", (int)cs.weight, (int)(255U * k));
+        rc |= expect_int("facch2-total-weight", (int)c2.total, 255 * 348);
+        rc |= expect_int("facch1-total-weight", (int)c1.total, 255 * 144);
+        rc |= expect_int("sacch-total-weight", (int)cs.total, 255 * 60);
     }
+    /* A flipped bit received erased (reliability 0) still counts as changed, but weighs nothing, and takes nothing
+       from the evidence of the others. */
+    reliab[flips[0]] = 0U;
+    nxdn_facch2_decode f2;
+    nxdn_facch2_udch_decode_soft(facch2, reliab, &f2);
+    const nxdn_sent_bits_change erased = nxdn_facch2_sent_bits_changed(&f2, facch2, reliab);
+    rc |= expect_int("erased-flip-counts", (int)erased.bits, 3);
+    rc |= expect_int("erased-flip-weighs-nothing", (int)erased.weight, 255 * 2);
+    rc |= expect_int("erased-flip-total", (int)erased.total, 255 * 347);
     return rc;
 }
 
 /* When both readings check, the one whose decodes changed the smaller share of their sent bits; a tie, FACCH2. */
 static int
 test_lich48_pick_compares_shares(void) {
+    /* Every sent bit received at full reliability: the weighted shares are the counted ones. */
+    static const struct {
+        const char* tag;
+        uint32_t facch2_bits;
+        uint32_t facch2_sent;
+        uint32_t dcr_bits;
+        uint32_t dcr_sent;
+        nxdn_lich48_reading want;
+    } cases[] = {
+        {"pick-both-clean-tie", 0U, 348U, 0U, 144U, NXDN_LICH48_FACCH2},
+        {"pick-equal-shares-tie", 6U, 348U, 3U, 174U, NXDN_LICH48_FACCH2},
+        {"pick-dcr-smaller-share", 6U, 348U, 2U, 174U, NXDN_LICH48_DCR},
+        {"pick-facch2-smaller-share", 1U, 348U, 1U, 204U, NXDN_LICH48_FACCH2},
+        {"pick-clean-dcr", 37U, 348U, 0U, 348U, NXDN_LICH48_DCR},
+        {"pick-clean-facch2", 0U, 348U, 30U, 144U, NXDN_LICH48_FACCH2},
+        /* No reliability on any sent bit: no evidence, which cannot beat any; two such tie. */
+        {"pick-no-evidence-both", 0U, 0U, 0U, 0U, NXDN_LICH48_FACCH2},
+        {"pick-no-facch2-evidence", 0U, 0U, 20U, 144U, NXDN_LICH48_DCR},
+        {"pick-no-dcr-evidence", 30U, 348U, 0U, 0U, NXDN_LICH48_FACCH2},
+    };
+
     int rc = 0;
-    rc |= expect_int("pick-both-clean-tie", (int)nxdn_lich48_pick(0U, 0U, 144U), NXDN_LICH48_FACCH2);
-    rc |= expect_int("pick-equal-shares-tie", (int)nxdn_lich48_pick(6U, 3U, 174U), NXDN_LICH48_FACCH2);
-    rc |= expect_int("pick-dcr-smaller-share", (int)nxdn_lich48_pick(6U, 2U, 174U), NXDN_LICH48_DCR);
-    rc |= expect_int("pick-facch2-smaller-share", (int)nxdn_lich48_pick(1U, 1U, 204U), NXDN_LICH48_FACCH2);
-    rc |= expect_int("pick-clean-dcr", (int)nxdn_lich48_pick(37U, 0U, 348U), NXDN_LICH48_DCR);
-    rc |= expect_int("pick-clean-facch2", (int)nxdn_lich48_pick(0U, 30U, 144U), NXDN_LICH48_FACCH2);
+    for (size_t i = 0U; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        const nxdn_sent_bits_change facch2 = {
+            cases[i].facch2_bits,
+            255U * cases[i].facch2_bits,
+            255U * cases[i].facch2_sent,
+        };
+        const nxdn_sent_bits_change dcr = {cases[i].dcr_bits, 255U * cases[i].dcr_bits, 255U * cases[i].dcr_sent};
+        rc |= expect_int(cases[i].tag, (int)nxdn_lich48_pick(facch2, dcr), (int)cases[i].want);
+    }
     return rc;
 }
 
@@ -2181,8 +2223,10 @@ test_lich48_both_readings_check(void) {
     rc |= expect_int("dcr-false-facch2-tch-a", p->tch[0].crc == p->tch[0].check, 1);
     rc |= expect_int("dcr-false-facch2-tch-b", p->tch[1].crc == p->tch[1].check, 1);
     rc |= expect_int("dcr-false-facch2-sacch2", p->sacch2.crc == p->sacch2.check, 1);
-    rc |= expect_int("dcr-false-facch2-changed", (int)nxdn_facch2_sent_bits_changed(&p->facch2, field), 37);
-    rc |= expect_int("dcr-false-facch2-tch-unchanged", (int)nxdn_facch1_sent_bits_changed(&p->tch[0], &field[60]), 0);
+    rc |=
+        expect_int("dcr-false-facch2-changed", (int)nxdn_facch2_sent_bits_changed(&p->facch2, field, reliab).bits, 37);
+    rc |= expect_int("dcr-false-facch2-tch-unchanged",
+                     (int)nxdn_facch1_sent_bits_changed(&p->tch[0], &field[60], &reliab[60]).bits, 0);
     for (size_t i = 0U; i < 3U; i++) {
         field[noise[i]] ^= 1U;
     }
@@ -2193,12 +2237,104 @@ test_lich48_both_readings_check(void) {
         expect_int("facch2-chance-tch-reads-facch2", (int)resolve_overlapping_field(field, reliab), NXDN_LICH48_FACCH2);
     rc |= expect_int("facch2-chance-tch-facch2-passes", p->facch2.crc == p->facch2.check, 1);
     rc |= expect_int("facch2-chance-tch-a-passes", p->tch[0].crc == p->tch[0].check, 1);
-    rc |= expect_int("facch2-chance-tch-facch2-unchanged", (int)nxdn_facch2_sent_bits_changed(&p->facch2, field), 0);
+    rc |= expect_int("facch2-chance-tch-facch2-unchanged",
+                     (int)nxdn_facch2_sent_bits_changed(&p->facch2, field, reliab).bits, 0);
     for (size_t i = 0U; i < 3U; i++) {
         field[noise[i]] ^= 1U;
     }
     rc |=
         expect_int("facch2-with-noise-reads-facch2", (int)resolve_overlapping_field(field, reliab), NXDN_LICH48_FACCH2);
+
+    /* Both readings check, decided by the shares: the chance-half FACCH2 frame with sent bits 0, 13 and 204-231
+       flipped. The FACCH2, half A and the SACCH2 pass, half B fails; the FACCH2 changed 30 of 348 bits, DCR 19 of its
+       204 (half A's 144 and the SACCH2's 60): FACCH2. */
+    make_facch2_chance_tch_field(field);
+    field[0] ^= 1U;
+    field[13] ^= 1U;
+    for (size_t i = 204U; i <= 231U; i++) {
+        field[i] ^= 1U;
+    }
+    const nxdn_lich48_reading shares = resolve_overlapping_field(field, reliab);
+    rc |= expect_int("shares-facch2-passes", p->facch2.crc == p->facch2.check, 1);
+    rc |= expect_int("shares-tch-a-passes", p->tch[0].crc == p->tch[0].check, 1);
+    rc |= expect_int("shares-tch-b-fails", p->tch[1].crc == p->tch[1].check, 0);
+    rc |= expect_int("shares-sacch2-passes", p->sacch2.crc == p->sacch2.check, 1);
+    rc |= expect_int("shares-facch2-changed", (int)nxdn_facch2_sent_bits_changed(&p->facch2, field, reliab).bits, 30);
+    rc |= expect_int("shares-dcr-changed",
+                     (int)(nxdn_facch1_sent_bits_changed(&p->tch[0], &field[60], &reliab[60]).bits
+                           + nxdn_sacch_sent_bits_changed(&p->sacch2, field, reliab).bits),
+                     19);
+    rc |= expect_int("shares-read-facch2", (int)shares, NXDN_LICH48_FACCH2);
+    return rc;
+}
+
+/* An erased bit (received with reliability 0) decides nothing. A TX_REL FACCH2 (RAN 9, source 9824, destination 21,
+   the rest zero) with the low bit of field dibits 34-63 flipped and erased decodes as sent, and its second PICH/TCH
+   half passes its CRC-12 by chance: the FACCH2 departs from its received bits only where they were erased (30 bits,
+   no weight), half B from 12 of its 144 received at full reliability: FACCH2, the release read. Counted without the
+   reliabilities, 30/348 against 12/144 read DCR. */
+static int
+test_lich48_erased_bits_decide_nothing(void) {
+    uint8_t elements[184];
+    uint8_t field[348];
+    uint8_t reliab[348];
+    DSD_MEMSET(elements, 0, sizeof(elements));
+    write_bits_msb(elements, 2U, 6U, 9U);     /* RAN 9 */
+    write_bits_msb(elements, 10U, 6U, 0x08U); /* TX_REL */
+    write_bits_msb(elements, 32U, 16U, 9824U);
+    write_bits_msb(elements, 48U, 16U, 21U);
+    make_facch2_soft_bits(field, elements, 0);
+    DSD_MEMSET(reliab, 255, sizeof(reliab));
+    for (size_t dibit = 34U; dibit <= 63U; dibit++) {
+        field[(2U * dibit) + 1U] ^= 1U;
+        reliab[(2U * dibit) + 1U] = 0U;
+    }
+    int rc = 0;
+    const nxdn_lich48_reading tx_rel = resolve_overlapping_field(field, reliab);
+    const nxdn_lich48_probe* const p = &g_lich48_probe;
+    rc |= expect_int("erased-tx-rel-facch2-passes", p->facch2.crc == p->facch2.check, 1);
+    rc |= expect_int("erased-tx-rel-decodes-as-sent", memcmp(p->facch2.trellis, elements, 184U) == 0, 1);
+    rc |= expect_int("erased-tx-rel-tch-a-fails", p->tch[0].crc == p->tch[0].check, 0);
+    rc |= expect_int("erased-tx-rel-tch-b-passes", p->tch[1].crc == p->tch[1].check, 1);
+    const nxdn_sent_bits_change f = nxdn_facch2_sent_bits_changed(&p->facch2, field, reliab);
+    const nxdn_sent_bits_change b = nxdn_facch1_sent_bits_changed(&p->tch[1], &field[204], &reliab[204]);
+    rc |= expect_int("erased-tx-rel-facch2-changed", (int)f.bits, 30);
+    rc |= expect_int("erased-tx-rel-facch2-weight", (int)f.weight, 0);
+    rc |= expect_int("erased-tx-rel-tch-b-changed", (int)b.bits, 12);
+    rc |= expect_int("erased-tx-rel-reads-facch2", (int)tx_rel, NXDN_LICH48_FACCH2);
+
+    /* The mirror: the clean DCR frame with a false FACCH2 (37 of 348 changed), 19 of the bits the FACCH2 departs from
+       flipped to its values and erased (positions from a seeded search for ones that leave every decode as it was).
+       The FACCH2 now departs from 18 received bits, DCR from the 19 erased ones. Counted, 18/348 against 19/348 read
+       FACCH2; weighed, DCR departs only where it was erased: DCR. */
+    static const uint16_t mirror_bits[19] = {
+        8U, 10U, 44U, 72U, 75U, 93U, 115U, 169U, 186U, 201U, 236U, 263U, 276U, 281U, 307U, 311U, 324U, 337U, 340U,
+    };
+    make_dcr_false_facch2_field(field);
+    DSD_MEMSET(reliab, 255, sizeof(reliab));
+    (void)resolve_overlapping_field(field, reliab);
+    static nxdn_lich48_probe clean;
+    clean = g_lich48_probe;
+    for (size_t i = 0U; i < 19U; i++) {
+        field[mirror_bits[i]] ^= 1U;
+        reliab[mirror_bits[i]] = 0U;
+    }
+    const nxdn_lich48_reading mirror = resolve_overlapping_field(field, reliab);
+    rc |= expect_int("mirror-facch2-passes", p->facch2.crc == p->facch2.check, 1);
+    rc |= expect_int("mirror-decodes-as-clean",
+                     memcmp(&p->facch2, &clean.facch2, sizeof(clean.facch2)) == 0
+                         && memcmp(p->tch, clean.tch, sizeof(clean.tch)) == 0
+                         && memcmp(&p->sacch2, &clean.sacch2, sizeof(clean.sacch2)) == 0,
+                     1);
+    rc |= expect_int("mirror-tch-a-passes", p->tch[0].crc == p->tch[0].check, 1);
+    rc |= expect_int("mirror-tch-b-passes", p->tch[1].crc == p->tch[1].check, 1);
+    rc |= expect_int("mirror-sacch2-passes", p->sacch2.crc == p->sacch2.check, 1);
+    const uint32_t dcr_bits = nxdn_facch1_sent_bits_changed(&p->tch[0], &field[60], &reliab[60]).bits
+                              + nxdn_facch1_sent_bits_changed(&p->tch[1], &field[204], &reliab[204]).bits
+                              + nxdn_sacch_sent_bits_changed(&p->sacch2, field, reliab).bits;
+    rc |= expect_int("mirror-facch2-changed", (int)nxdn_facch2_sent_bits_changed(&p->facch2, field, reliab).bits, 18);
+    rc |= expect_int("mirror-dcr-changed", (int)dcr_bits, 19);
+    rc |= expect_int("mirror-reads-dcr", (int)mirror, NXDN_LICH48_DCR);
     return rc;
 }
 
@@ -4238,6 +4374,7 @@ main(void) {
     rc |= test_sent_bits_changed_counts_flips();
     rc |= test_lich48_pick_compares_shares();
     rc |= test_lich48_both_readings_check();
+    rc |= test_lich48_erased_bits_decide_nothing();
     rc |= test_soft_costs_left_for_a_hard_decode();
     rc |= test_facch2_after_an_odd_length_decode();
     rc |= test_dcr_superframe_interruptions();

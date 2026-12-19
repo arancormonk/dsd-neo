@@ -440,6 +440,28 @@ test_hard_step_is_the_full_weight_soft_step(void) {
     return 0;
 }
 
+/* One cost scale within one decode: a hard step's costs are a soft step's at weight 255, so the two can be mixed.
+   Soft (0, 0) at weights (5, 5), three zero-weight soft steps, then hard (2, 2): its one-bit chainback is the
+   reference's with the hard step at weight 255 (1). Were a hard step charged at weight 1 (plain distances), the soft
+   step's costs would decide it and the bit would be 0. */
+static int
+test_hard_and_soft_steps_share_one_scale(void) {
+    static const uint8_t symbols[10] = {0, 0, 0, 0, 0, 0, 0, 0, 2, 2};
+    static const uint8_t weights[10] = {5, 5, 0, 0, 0, 0, 0, 0, 255, 255};
+    uint8_t out = 0U;
+    uint8_t ref = 0U;
+    CNXDNConvolution_start();
+    for (size_t i = 0U; i < 4U; i++) {
+        CNXDNConvolution_decode_soft(symbols[i * 2U], symbols[(i * 2U) + 1U], weights[i * 2U], weights[(i * 2U) + 1U]);
+    }
+    CNXDNConvolution_decode(symbols[8], symbols[9]);
+    CNXDNConvolution_chainback(&out, 1U);
+    ref_decode_soft_symbols(symbols, weights, 5U, 1U, &ref, sizeof(ref));
+    int rc = expect_byte("mixed-scale-reference", 0U, ref, 0x80U);
+    rc |= expect_byte("mixed-scale", 0U, out, 0x80U);
+    return rc;
+}
+
 /* The hard step reads an observation above 2 as 2: over random blocks with observations up to 255, every decode is
    the decode of the same block with each observation above 2 replaced by 2. */
 static int
@@ -665,6 +687,7 @@ main(void) {
     rc |= test_long_runs_decide_as_reference();
     rc |= test_decodes_do_not_depend_on_the_one_before();
     rc |= test_hard_step_is_the_full_weight_soft_step();
+    rc |= test_hard_and_soft_steps_share_one_scale();
     rc |= test_hard_step_reads_above_2_as_2();
     rc |= test_chainback_zero_bits_preserves_output();
 

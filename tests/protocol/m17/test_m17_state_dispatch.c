@@ -116,7 +116,8 @@ static int g_m17_open_count;
 static int g_m17_close_count;
 static dsd_socket_t g_m17_last_closed;
 static dsd_socket_t g_m17_bind_sock = (dsd_socket_t)17;
-static uint8_t g_conv_first_symbols[8];
+/* Every observation the fake decoder was fed since the last reset, in order (the longest decode, BERT, has 402). */
+static uint8_t g_conv_symbols[M17_BERT_TYPE2_BITS];
 
 enum { TEST_M17_LSF_BITS = M17_LSF_BYTES * 8U };
 
@@ -147,9 +148,9 @@ CNXDNConvolution_start(void) {
 void
 CNXDNConvolution_decode(uint8_t s0, uint8_t s1) {
     const int index = g_conv_decode_calls * 2;
-    if (index + 1 < (int)sizeof(g_conv_first_symbols)) {
-        g_conv_first_symbols[index] = s0;
-        g_conv_first_symbols[index + 1] = s1;
+    if (index + 1 < (int)sizeof(g_conv_symbols)) {
+        g_conv_symbols[index] = s0;
+        g_conv_symbols[index + 1] = s1;
     }
     g_conv_decode_calls++;
 }
@@ -359,7 +360,7 @@ reset_convolution_fake(void) {
     g_conv_decode_calls = 0;
     g_conv_chainback_calls = 0;
     g_conv_chainback_bits = 0U;
-    DSD_MEMSET(g_conv_first_symbols, 0, sizeof(g_conv_first_symbols));
+    DSD_MEMSET(g_conv_symbols, 0, sizeof(g_conv_symbols));
 }
 
 #ifdef USE_CODEC2
@@ -1610,10 +1611,21 @@ test_bert_hard_payload_decode_primitives(void) {
     err |= expect_int("BERT hard decode symbol pairs", g_conv_decode_calls, M17_BERT_TYPE1_FLUSH_BITS);
     err |= expect_int("BERT hard decode chainback calls", g_conv_chainback_calls, 1);
     err |= expect_int("BERT hard decode chainback bits", (int)g_conv_chainback_bits, M17_BERT_PAYLOAD_BITS);
-    m17_depuncture_p2_observations(input_bits, M17_PAYLOAD_BITS, obs, M17_BERT_TYPE2_BITS);
-    for (int i = 0; i < (int)sizeof(g_conv_first_symbols); i++) {
-        err |= expect_u8("BERT hard decode feeds the P2 observations", g_conv_first_symbols[i], obs[i]);
+    /* Every one of the 402 observations the decoder was fed, against the spec's P2: a sent bit as 0 or 2, each
+       punctured position and position 401 (not sent) as the erasure 1. */
+    int bit_in = 0;
+    int erasures = 0;
+    for (int i = 0; i < M17_BERT_TYPE2_BITS; i++) {
+        uint8_t want = 1U;
+        if (p2_spec_keeps(i) && bit_in < M17_PAYLOAD_BITS) {
+            want = (uint8_t)(input_bits[bit_in++] << 1U);
+        } else {
+            erasures++;
+        }
+        err |= expect_u8("BERT hard decode feeds the P2 observations", g_conv_symbols[i], want);
     }
+    err |= expect_int("BERT hard decode feeds 34 erasures", erasures, 34);
+    err |= expect_u8("BERT hard decode erases position 401", g_conv_symbols[401], 1U);
 
     for (size_t i = 0U; i < sizeof(chainback_bytes); i++) {
         chainback_bytes[i] = (uint8_t)(0xA0U + i);

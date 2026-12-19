@@ -16095,10 +16095,12 @@ Call frequency and access-code provenance (issue #575). A call's canonical `freq
   neither half passes its CRC-12; DCR when a half passes and the FACCH2 fails; FACCH2 when all fail, whose failure
   path then runs (the bound data call header dropped). When the FACCH2 and a half both pass, one of them passed by
   chance (a clean DCR frame's bits can decode to a FACCH2 word that passes): the reading is the one whose decode
-  changed the smaller share of the sent bits it rests on, counted against the re-encoded decode
-  (`nxdn_sent_bits_changed()`, the depuncture tables read the other way; `nxdn_lich48_pick()`): the FACCH2's 348,
-  DCR's 144 for each passing half plus the SACCH2's 60 when its CRC-6 passes; a tie reads FACCH2. Only such a frame is
-  re-encoded. The SACCH2's CRC-6 decides nothing alone (noise passes it one time in 64), so a DCR frame whose two
+  departs from the smaller share of the received reliability of the sent bits it rests on: the reliabilities of the
+  sent bits that differ from the re-encoded decode over those of all its sent bits (`nxdn_sent_bits_changed()`, the
+  depuncture tables read the other way; `nxdn_lich48_pick()`, exact 64-bit cross-multiplication), over the FACCH2's
+  348, DCR's 144 for each passing half plus the SACCH2's 60 when its CRC-6 passes. An erased bit (reliability 0)
+  weighs nothing; a reading with no reliability on any sent bit cannot win against one that has some; a tie reads
+  FACCH2. Only such a frame is re-encoded. The SACCH2's CRC-6 decides nothing alone (noise passes it one time in 64), so a DCR frame whose two
   PICH/TCH halves both fail is read as a failed FACCH2 frame: a documented limit.
   A FACCH2 reading breaks the ordinary SACCH superframe being assembled (`nxdn_sacch_break_superframe()`): a
   standalone FACCH2 frame carries no SACCH segment, so segments on either side of it are no one message. The decodes

@@ -275,9 +275,11 @@ load_lsf_frame(const uint8_t lsf_bits[TEST_M17_LSF_BITS]) {
     load_randomized_frame(rnd);
 }
 
-/* Stream frame @p fn (its end flag included) carrying LICH chunk @p lich_cnt of @p lsf_bits. */
+/* Stream frame @p fn (its end flag included) carrying LICH chunk @p lich_cnt of @p lsf_bits, with the type-3 bits at
+   @p flips (its convolutionally coded part, before the LICH is combined in) flipped. */
 static void
-load_stream_frame(const uint8_t lsf_bits[TEST_M17_LSF_BITS], uint8_t lich_cnt, uint16_t fn) {
+load_stream_frame_flipped(const uint8_t lsf_bits[TEST_M17_LSF_BITS], uint8_t lich_cnt, uint16_t fn,
+                          const uint16_t* flips, size_t n_flips) {
     uint8_t lich_content[M17_LICH_CONTENT_BITS];
     uint8_t encoded_bits[M17_LICH_BITS];
     uint8_t payload[M17_STREAM_PAYLOAD_BITS];
@@ -292,9 +294,18 @@ load_stream_frame(const uint8_t lsf_bits[TEST_M17_LSF_BITS], uint8_t lich_cnt, u
     }
     m17_stream_build_type1_bits(fn, payload, type1);
     m17_stream_encode_type1_bits(type1, punctured);
+    for (size_t i = 0U; i < n_flips; i++) {
+        punctured[flips[i]] ^= 1U;
+    }
     m17_stream_combine_frame_bits(encoded_bits, punctured, combined);
     m17_payload_encode_bits(combined, rnd);
     load_randomized_frame(rnd);
+}
+
+/* Stream frame @p fn (its end flag included) carrying LICH chunk @p lich_cnt of @p lsf_bits. */
+static void
+load_stream_frame(const uint8_t lsf_bits[TEST_M17_LSF_BITS], uint8_t lich_cnt, uint16_t fn) {
+    load_stream_frame_flipped(lsf_bits, lich_cnt, fn, NULL, 0U);
 }
 
 /* Packet frame @p index of the SMS @p text; the last carries the end-of-frame flag. Returns the frame count. */
@@ -428,17 +439,22 @@ has_call(const dsd_state* state) {
 /* A transmission's checked LSF and its clean stream frame carrying LICH chunk @p lich_cnt and frame number @p fn, read
    on g_state as it stands: the frame reads @p fn without the end flag and the call stays. */
 static void
-expect_clean_stream_frame(uint8_t lich_cnt, uint16_t fn) {
+expect_stream_frame_with_flips(uint8_t lich_cnt, uint16_t fn, const uint16_t* flips, size_t n_flips) {
     uint8_t lsf_bits[TEST_M17_LSF_BITS];
     build_lsf_bits(lsf_bits);
     g_state->synctype = DSD_SYNC_M17_LSF_POS;
     load_lsf_frame(lsf_bits);
     assert(processM17LSF(g_opts, g_state) == 1);
     g_state->synctype = DSD_SYNC_M17_STR_POS;
-    load_stream_frame(lsf_bits, lich_cnt, fn);
+    load_stream_frame_flipped(lsf_bits, lich_cnt, fn, flips, n_flips);
     assert(processM17STR(g_opts, g_state) == 1);
     assert(stored_frame_number(g_state) == fn);
     assert(has_call(g_state));
+}
+
+static void
+expect_clean_stream_frame(uint8_t lich_cnt, uint16_t fn) {
+    expect_stream_frame_with_flips(lich_cnt, fn, NULL, 0U);
 }
 
 /* M17 stream frames, M17 BERT frames and NXDN fields share one convolutional decoder, and every decode starts from the
@@ -449,7 +465,8 @@ expect_clean_stream_frame(uint8_t lich_cnt, uint16_t fn) {
    flag (SACCH c72806e288bd463), frame 0x0410 as 0x4410 with it (SACCH 400084012800e53), and either closed the
    call. */
 static void
-check_stream_frame_after_nxdn_sacch(const char* sacch_hex, uint8_t lich_cnt, uint16_t fn) {
+check_stream_frame_after_nxdn_sacch(const char* sacch_hex, uint8_t lich_cnt, uint16_t fn, const uint16_t* flips,
+                                    size_t n_flips) {
     uint8_t field[60];
     uint8_t reliab[60];
     for (size_t i = 0U; i < sizeof(field); i++) {
@@ -461,14 +478,18 @@ check_stream_frame_after_nxdn_sacch(const char* sacch_hex, uint8_t lich_cnt, uin
     prepare(g_opts, g_state);
     const nxdn_field_decode sacch = nxdn_sacch_decode_soft(field, reliab);
     assert(sacch.crc == sacch.check);
-    expect_clean_stream_frame(lich_cnt, fn);
+    expect_stream_frame_with_flips(lich_cnt, fn, flips, n_flips);
     finish(g_state);
 }
 
+/* The last case has two type-3 bits of the stream frame flipped (0 and 8), which a decode from the SACCH's costs read
+   as frame 8192 with the end flag. */
 static void
 test_stream_frame_after_an_nxdn_soft_decode(void) {
-    check_stream_frame_after_nxdn_sacch("c72806e288bd463", 0U, 0U);
-    check_stream_frame_after_nxdn_sacch("400084012800e53", 2U, 0x0410U);
+    static const uint16_t flips[] = {0U, 8U};
+    check_stream_frame_after_nxdn_sacch("c72806e288bd463", 0U, 0U, NULL, 0U);
+    check_stream_frame_after_nxdn_sacch("400084012800e53", 2U, 0x0410U, NULL, 0U);
+    check_stream_frame_after_nxdn_sacch("c72806e288bd463", 0U, 0U, flips, sizeof(flips) / sizeof(flips[0]));
 }
 
 /* A BERT frame (PRBS9 from @p lfsr) with the punctured type-3 bits at @p flips flipped before interleaving. */
@@ -506,6 +527,18 @@ test_stream_frame_after_a_bert_decode(void) {
     (void)processM17BRT(g_opts, g_state);
     m17_confirm_reset(g_state);
     expect_clean_stream_frame(0U, 0U);
+    finish(g_state);
+
+    /* The same sequence with type-3 bit 0 of the stream frame flipped: a decode from the BERT decode's costs read it as
+       frame 24576 with the end flag. */
+    static const uint16_t stream_flip[] = {0U};
+    lfsr = 1U;
+    prepare(g_opts, g_state);
+    g_state->synctype = DSD_SYNC_M17_BRT_POS;
+    load_bert_frame_flipped(&lfsr, flips, sizeof(flips) / sizeof(flips[0]));
+    (void)processM17BRT(g_opts, g_state);
+    m17_confirm_reset(g_state);
+    expect_stream_frame_with_flips(0U, 0U, stream_flip, 1U);
     finish(g_state);
 
     static const size_t symbols[] = {147U, 8U, 27U, 49U};
@@ -556,6 +589,12 @@ test_bert_decode_reads_unsent_positions_as_erasures(void) {
     assert(memcmp(bert_bits, type1, M17_BERT_PAYLOAD_BITS) == 0);
     bert_type3_bits(type1, punctured, k_bert_punctured_errors,
                     sizeof(k_bert_punctured_errors) / sizeof(k_bert_punctured_errors[0]));
+    m17_decode_bert_payload_bits(punctured, bert_bits);
+    assert(memcmp(bert_bits, type1, M17_BERT_PAYLOAD_BITS) == 0);
+    /* Three sent-bit errors at the frame's end (sent bits 361, 366 and 367): read as an erasure, position 401 lets
+       the decode correct them; with a full-weight 0 there the payload decoded wrong. */
+    static const uint16_t tail_errors[] = {361U, 366U, 367U};
+    bert_type3_bits(type1, punctured, tail_errors, sizeof(tail_errors) / sizeof(tail_errors[0]));
     m17_decode_bert_payload_bits(punctured, bert_bits);
     assert(memcmp(bert_bits, type1, M17_BERT_PAYLOAD_BITS) == 0);
 

@@ -422,7 +422,8 @@ test_dcr_frame_with_a_false_facch2_reads_dcr(dsd_opts* opts, dsd_state* state) {
 }
 
 /* A clean FACCH2 0x48 frame whose first PICH/TCH half, read from the same bits, passes its CRC-12 by chance: the
-   FACCH2 reading, decoded with nothing changed, is the one taken; nothing of the DCR reading commits. */
+   FACCH2 reading, decoded with nothing changed, is the one taken; nothing of the DCR reading commits (with payload
+   output on, no PICH/TCH payload line). */
 static int
 test_facch2_frame_with_a_chance_tch_reads_facch2(dsd_opts* opts, dsd_state* state) {
     static const char hex[] = "28adc0f85d436e6fdaf0c95992181f8199237f8402d8f9";
@@ -436,11 +437,13 @@ test_facch2_frame_with_a_chance_tch_reads_facch2(dsd_opts* opts, dsd_state* stat
     }
     facch2_encode(field, elements, 0U);
     clear_state(opts, state);
+    opts->payload = 1; /* a committed PICH/TCH half prints its payload line, whatever its message */
     if (read_lich48_frame(opts, state, field, out, sizeof(out)) != 0) {
         return 1;
     }
     int rc = expect_int("chance tch: the facch2 is read", strstr(out, "FACCH2") != NULL, 1);
-    rc |= expect_int("chance tch: no pich/tch commits", strstr(out, "Source:") == NULL, 1);
+    rc |= expect_int("chance tch: no pich/tch commits", strstr(out, " TCH Payload ") == NULL, 1);
+    rc |= expect_int("chance tch: no pich/tch message", strstr(out, "Source:") == NULL, 1);
     return rc;
 }
 

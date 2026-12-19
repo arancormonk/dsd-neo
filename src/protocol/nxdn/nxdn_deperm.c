@@ -221,60 +221,77 @@ nxdn_conv_encode(const uint8_t* in, size_t n, uint8_t* coded) {
 }
 
 /*
- * How many of a field's sent bits differ from the re-encoding of its decode: @p decoded holds the @p decoded_bits
- * input bits the decode gave (the four zero tail bits follow them), @p deperm the received bits after depermutation, in
- * @p groups groups of puncture @p p. The decode is re-encoded (nxdn_conv_encode()), punctured as sent, and
- * compared bit by bit. A size that does not fit counts every sent bit as changed.
+ * How a field's decode departs from its received bits: @p decoded holds the @p decoded_bits input bits the decode gave
+ * (the four zero tail bits follow them), @p deperm and @p deperm_rel the received bits and their reliabilities after
+ * depermutation, in @p groups groups of puncture @p p. The decode is re-encoded (nxdn_conv_encode()), punctured as
+ * sent, and compared bit by bit: the sent bits that differ, the sum of their reliabilities, and the sum of the
+ * reliabilities of all sent bits. A size that does not fit counts every sent bit as changed.
  */
-static unsigned int
-nxdn_sent_bits_changed(const uint8_t* decoded, size_t decoded_bits, const uint8_t* deperm, size_t groups,
-                       const nxdn_puncture* p) {
+static nxdn_sent_bits_change
+nxdn_sent_bits_changed(const uint8_t* decoded, size_t decoded_bits, const uint8_t* deperm, const uint8_t* deperm_rel,
+                       size_t groups, const nxdn_puncture* p) {
+    nxdn_sent_bits_change change = {0U, 0U, 0U};
+    for (size_t i = 0; i < groups * p->sent; i++) {
+        change.total += deperm_rel[i];
+    }
     uint8_t in[203];
     uint8_t coded[406];
     const size_t n_in = decoded_bits + 4U;
     if (n_in > sizeof(in) || 2U * n_in != groups * p->coded) {
-        return (unsigned int)(groups * p->sent);
+        change.bits = (uint32_t)(groups * p->sent);
+        change.weight = change.total;
+        return change;
     }
     DSD_MEMSET(in, 0, sizeof(in));
     DSD_MEMSET(coded, 0, sizeof(coded));
     DSD_MEMCPY(in, decoded, decoded_bits);
     nxdn_conv_encode(in, n_in, coded);
-    unsigned int changed = 0U;
     for (size_t group = 0; group < groups; group++) {
         for (size_t i = 0; i < p->coded; i++) {
-            if (p->map[i] != NXDN_PUNCTURED) {
-                changed += coded[(group * p->coded) + i] != (deperm[(group * p->sent) + p->map[i]] & 1U);
+            if (p->map[i] == NXDN_PUNCTURED) {
+                continue;
+            }
+            const size_t sent = (group * p->sent) + p->map[i];
+            if (coded[(group * p->coded) + i] != (deperm[sent] & 1U)) {
+                change.bits++;
+                change.weight += deperm_rel[sent];
             }
         }
     }
-    return changed;
+    return change;
 }
 
-unsigned int
-nxdn_facch2_sent_bits_changed(const nxdn_facch2_decode* decode, const uint8_t bits[348]) {
+nxdn_sent_bits_change
+nxdn_facch2_sent_bits_changed(const nxdn_facch2_decode* decode, const uint8_t bits[348], const uint8_t reliab[348]) {
     uint8_t deperm[348];
+    uint8_t deperm_rel[348];
     for (size_t i = 0; i < 348U; i++) {
         deperm[PERM_12_29[i]] = bits[i];
+        deperm_rel[PERM_12_29[i]] = reliab[i];
     }
-    return nxdn_sent_bits_changed(decode->trellis, 199U, deperm, 29U, &k_nxdn_puncture_12_group);
+    return nxdn_sent_bits_changed(decode->trellis, 199U, deperm, deperm_rel, 29U, &k_nxdn_puncture_12_group);
 }
 
-unsigned int
-nxdn_facch1_sent_bits_changed(const nxdn_facch1_decode* decode, const uint8_t bits[144]) {
+nxdn_sent_bits_change
+nxdn_facch1_sent_bits_changed(const nxdn_facch1_decode* decode, const uint8_t bits[144], const uint8_t reliab[144]) {
     uint8_t deperm[144];
+    uint8_t deperm_rel[144];
     for (size_t i = 0; i < 144U; i++) {
         deperm[PERM_16_9[i]] = bits[i];
+        deperm_rel[PERM_16_9[i]] = reliab[i];
     }
-    return nxdn_sent_bits_changed(decode->trellis, 92U, deperm, 48U, &k_nxdn_puncture_16_9);
+    return nxdn_sent_bits_changed(decode->trellis, 92U, deperm, deperm_rel, 48U, &k_nxdn_puncture_16_9);
 }
 
-unsigned int
-nxdn_sacch_sent_bits_changed(const nxdn_field_decode* decode, const uint8_t bits[60]) {
+nxdn_sent_bits_change
+nxdn_sacch_sent_bits_changed(const nxdn_field_decode* decode, const uint8_t bits[60], const uint8_t reliab[60]) {
     uint8_t deperm[60];
+    uint8_t deperm_rel[60];
     for (size_t i = 0; i < 60U; i++) {
         deperm[PERM_12_5[i]] = bits[i];
+        deperm_rel[PERM_12_5[i]] = reliab[i];
     }
-    return nxdn_sent_bits_changed(decode->trellis, 32U, deperm, 6U, &k_nxdn_puncture_12_5);
+    return nxdn_sent_bits_changed(decode->trellis, 32U, deperm, deperm_rel, 6U, &k_nxdn_puncture_12_5);
 }
 
 static void
@@ -1713,28 +1730,44 @@ nxdn_deperm_facch2_udch_soft(dsd_opts* opts, dsd_state* state, uint8_t bits[348]
 }
 
 nxdn_lich48_reading
-nxdn_lich48_pick(unsigned int facch2_changed, unsigned int dcr_changed, unsigned int dcr_sent) {
-    /* DCR when dcr_changed / dcr_sent < facch2_changed / 348, in integers; a tie stays FACCH2. */
-    return (uint32_t)dcr_changed * 348U < (uint32_t)facch2_changed * dcr_sent ? NXDN_LICH48_DCR : NXDN_LICH48_FACCH2;
+nxdn_lich48_pick(nxdn_sent_bits_change facch2, nxdn_sent_bits_change dcr) {
+    /* A reading with no measured evidence (no reliability on any of its sent bits) cannot beat one that has some; two
+       such tie. Otherwise DCR when dcr.weight / dcr.total < facch2.weight / facch2.total, cross-multiplied: each total
+       is at most 348 * 255 = 88740, so each product at most 88740 * 88740 < 2^33. A tie stays FACCH2. */
+    if (dcr.total == 0U) {
+        return NXDN_LICH48_FACCH2;
+    }
+    if (facch2.total == 0U) {
+        return NXDN_LICH48_DCR;
+    }
+    return (uint64_t)dcr.weight * facch2.total < (uint64_t)facch2.weight * dcr.total ? NXDN_LICH48_DCR
+                                                                                     : NXDN_LICH48_FACCH2;
 }
 
-/* Both readings checked, so one of them by chance: the one whose decode changed the smaller share of its sent bits. */
+/* Both readings checked, so one of them by chance: the one whose decode departs from the smaller share of the
+   reliability its sent bits were received with. */
 static nxdn_lich48_reading
 nxdn_lich48_closer_reading(const nxdn_lich48_fields* fields, const nxdn_lich48_probe* probe) {
-    const unsigned int facch2_changed = nxdn_facch2_sent_bits_changed(&probe->facch2, fields->facch2_bits);
-    unsigned int dcr_changed = 0U;
-    unsigned int dcr_sent = 0U;
+    const nxdn_sent_bits_change facch2 =
+        nxdn_facch2_sent_bits_changed(&probe->facch2, fields->facch2_bits, fields->facch2_reliab);
+    nxdn_sent_bits_change dcr = {0U, 0U, 0U};
     for (int half = 0; half < 2; half++) {
         if (probe->tch[half].crc == probe->tch[half].check) {
-            dcr_changed += nxdn_facch1_sent_bits_changed(&probe->tch[half], fields->tch_bits[half]);
-            dcr_sent += 144U;
+            const nxdn_sent_bits_change tch =
+                nxdn_facch1_sent_bits_changed(&probe->tch[half], fields->tch_bits[half], fields->tch_reliab[half]);
+            dcr.bits += tch.bits;
+            dcr.weight += tch.weight;
+            dcr.total += tch.total;
         }
     }
     if (probe->sacch2.crc == probe->sacch2.check) {
-        dcr_changed += nxdn_sacch_sent_bits_changed(&probe->sacch2, fields->sacch2_bits);
-        dcr_sent += 60U;
+        const nxdn_sent_bits_change sacch2 =
+            nxdn_sacch_sent_bits_changed(&probe->sacch2, fields->sacch2_bits, fields->sacch2_reliab);
+        dcr.bits += sacch2.bits;
+        dcr.weight += sacch2.weight;
+        dcr.total += sacch2.total;
     }
-    return nxdn_lich48_pick(facch2_changed, dcr_changed, dcr_sent);
+    return nxdn_lich48_pick(facch2, dcr);
 }
 
 nxdn_lich48_reading

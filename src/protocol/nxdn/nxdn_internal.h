@@ -369,9 +369,9 @@ typedef struct {
    PICH/TCH half passes its CRC-12; DCR when a half passes and the FACCH2 fails; FACCH2 when all fail, whose failure path
    the frame then takes. The DCR SACCH2's CRC-6 decides nothing alone: a 6-bit check passes noise one time in 64, so a
    DCR frame whose two halves both fail reads as a failed FACCH2. When the FACCH2 and a half both pass, one passed by
-   chance: the reading is the one whose decode changed the smaller share of the sent bits it rests on
-   (nxdn_lich48_pick(); the FACCH2 its 348, DCR the 144 of each passing half and the SACCH2's 60 when its CRC-6
-   passes), a tie FACCH2. Every Viterbi decode starts from the encoder's start state, so each probe decodes as it would
+   chance: the reading is the one whose decode departs from the smaller share of the received reliability of the sent
+   bits it rests on (nxdn_lich48_pick(); the FACCH2 its 348, DCR the 144 of each passing half and the SACCH2's 60 when
+   its CRC-6 passes), so an erased bit (reliability 0) decides nothing; a tie FACCH2. Every Viterbi decode starts from the encoder's start state, so each probe decodes as it would
    alone, in any order. */
 nxdn_lich48_reading nxdn_lich48_resolve(const nxdn_lich48_fields* fields, nxdn_lich48_probe* probe);
 
@@ -379,15 +379,27 @@ nxdn_lich48_reading nxdn_lich48_resolve(const nxdn_lich48_fields* fields, nxdn_l
    register: 2 * @p n coded bits into @p coded, each input bit's two outputs in order. */
 void nxdn_conv_encode(const uint8_t* in, size_t n, uint8_t* coded);
 
-/* How many sent bits of a field differ from the re-encoding of its decode (the bits it was decoded from, as received):
-   a FACCH2 or UDCH (348 sent), a FACCH1 or PICH/TCH half (144), a SACCH, SCCH or SACCH2 (60). */
-unsigned int nxdn_facch2_sent_bits_changed(const nxdn_facch2_decode* decode, const uint8_t bits[348]);
-unsigned int nxdn_facch1_sent_bits_changed(const nxdn_facch1_decode* decode, const uint8_t bits[144]);
-unsigned int nxdn_sacch_sent_bits_changed(const nxdn_field_decode* decode, const uint8_t bits[60]);
+/* How a field's decode departs from the bits it was decoded from, as received: the sent bits that differ from the
+   re-encoding of the decode, the sum of their received reliabilities, and the sum of the reliabilities of all the
+   field's sent bits. A FACCH2 or UDCH has 348 sent bits, a FACCH1 or PICH/TCH half 144, a SACCH, SCCH or SACCH2 60. */
+typedef struct {
+    uint32_t bits;
+    uint32_t weight;
+    uint32_t total;
+} nxdn_sent_bits_change;
 
-/* Of a 0x48 frame whose FACCH2 and DCR readings both checked: DCR when its decodes changed @p dcr_changed of the
-   @p dcr_sent sent bits they rest on, a smaller share than the FACCH2's @p facch2_changed of 348; else FACCH2. */
-nxdn_lich48_reading nxdn_lich48_pick(unsigned int facch2_changed, unsigned int dcr_changed, unsigned int dcr_sent);
+nxdn_sent_bits_change nxdn_facch2_sent_bits_changed(const nxdn_facch2_decode* decode, const uint8_t bits[348],
+                                                    const uint8_t reliab[348]);
+nxdn_sent_bits_change nxdn_facch1_sent_bits_changed(const nxdn_facch1_decode* decode, const uint8_t bits[144],
+                                                    const uint8_t reliab[144]);
+nxdn_sent_bits_change nxdn_sacch_sent_bits_changed(const nxdn_field_decode* decode, const uint8_t bits[60],
+                                                   const uint8_t reliab[60]);
+
+/* Of a 0x48 frame whose FACCH2 and DCR readings both checked: DCR when its decodes depart from a smaller share of the
+   reliability of the sent bits they rest on (@p dcr: each passing PICH/TCH half's 144, the SACCH2's 60 when its CRC-6
+   passes) than the FACCH2's (@p facch2, its 348); else FACCH2. A reading with no reliability on its sent bits cannot
+   win against one that has some. */
+nxdn_lich48_reading nxdn_lich48_pick(nxdn_sent_bits_change facch2, nxdn_sent_bits_change dcr);
 
 /* The call kind a Call Type (NXDN TS 1-A §6.5.12 Table 6.5-8; Type-D TS 1-E §6.6.21 Table 6.6-15) gives a call: 000
    Broadcast and 001 Conference are group calls; 100 Individual, 110 Interconnect and 111 Speed Dial are private (their
