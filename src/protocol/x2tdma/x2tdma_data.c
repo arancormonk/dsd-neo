@@ -28,10 +28,16 @@
 #include "dsd-neo/core/state_fwd.h"
 #include "x2tdma_frame.h"
 
+/* Where the burst's read-back is read: its position, 0 the oldest of the 90 (x2tdma_frame.h). */
+typedef struct {
+    const dsd_state* state;
+    int pos;
+} x2tdma_data_readback;
+
 static int
-x2tdma_read_dibit(const dsd_opts* opts, int** dibit_p) {
-    int dibit = **dibit_p;
-    (*dibit_p)++;
+x2tdma_read_dibit(const dsd_opts* opts, x2tdma_data_readback* rb) {
+    int dibit = dsd_x2tdma_readback_dibit(rb->state, DSD_X2TDMA_DATA_READBACK, rb->pos, NULL);
+    rb->pos++;
     if (opts->inverted_x2tdma == 1) {
         dibit ^= 2;
     }
@@ -55,9 +61,9 @@ x2tdma_update_slot_light_from_cach(dsd_state* state, int dibit) {
 }
 
 static void
-x2tdma_read_cach(const dsd_opts* opts, dsd_state* state, int** dibit_p, char cachdata[13]) {
+x2tdma_read_cach(const dsd_opts* opts, dsd_state* state, x2tdma_data_readback* rb, char cachdata[13]) {
     for (int i = 0; i < 12; i++) {
-        int dibit = x2tdma_read_dibit(opts, dibit_p);
+        int dibit = x2tdma_read_dibit(opts, rb);
         cachdata[i] = dibit;
         if (i == 2) {
             x2tdma_update_slot_light_from_cach(state, dibit);
@@ -67,20 +73,20 @@ x2tdma_read_cach(const dsd_opts* opts, dsd_state* state, int** dibit_p, char cac
 }
 
 static void
-x2tdma_read_slot_type(const dsd_opts* opts, int** dibit_p, char cc[4], char bursttype[5]) {
-    int dibit = x2tdma_read_dibit(opts, dibit_p);
+x2tdma_read_slot_type(const dsd_opts* opts, x2tdma_data_readback* rb, char cc[4], char bursttype[5]) {
+    int dibit = x2tdma_read_dibit(opts, rb);
     cc[0] = (1 & (dibit >> 1)) + 48; // bit 1
     cc[1] = (1 & dibit) + 48;        // bit 0
 
-    dibit = x2tdma_read_dibit(opts, dibit_p);
+    dibit = x2tdma_read_dibit(opts, rb);
     cc[2] = (1 & (dibit >> 1)) + 48; // bit 1
     (void)(1 & dibit);               // bit 0 (unused)
 
-    dibit = x2tdma_read_dibit(opts, dibit_p);
+    dibit = x2tdma_read_dibit(opts, rb);
     bursttype[0] = (1 & (dibit >> 1)) + 48; // bit 1
     bursttype[1] = (1 & dibit) + 48;        // bit 0
 
-    dibit = x2tdma_read_dibit(opts, dibit_p);
+    dibit = x2tdma_read_dibit(opts, rb);
     bursttype[2] = (1 & (dibit >> 1)) + 48; // bit 1
     bursttype[3] = (1 & dibit) + 48;        // bit 0
 }
@@ -107,9 +113,9 @@ x2tdma_set_fsubtype_from_bursttype(dsd_state* state, const char bursttype[5]) {
 }
 
 static void
-x2tdma_read_sync(const dsd_opts* opts, int** dibit_p, char sync[25], char syncdata[25]) {
+x2tdma_read_sync(const dsd_opts* opts, x2tdma_data_readback* rb, char sync[25], char syncdata[25]) {
     for (int i = 0; i < 24; i++) {
-        int dibit = x2tdma_read_dibit(opts, dibit_p);
+        int dibit = x2tdma_read_dibit(opts, rb);
         syncdata[i] = dibit;
         sync[i] = (dibit | 1) + 48;
     }
@@ -139,9 +145,8 @@ x2tdma_print_burst_type_status(const dsd_opts* opts, const dsd_state* state, con
     }
 }
 
-void
+int
 processX2TDMAdata(dsd_opts* opts, dsd_state* state) {
-    int* dibit_p;
     char sync[25];
     char syncdata[25];
     char cachdata[13];
@@ -152,34 +157,36 @@ processX2TDMAdata(dsd_opts* opts, dsd_state* state) {
 
     cc[3] = 0;
     bursttype[4] = 0;
-    /* The burst decodes from the 90 dibits read back: its CACH first. When some of them are not the stream's
-       (dsd_state_sync_readback_invalid(): noCarrier() cleared the buffer fewer than 90 dibits before), nothing of the
-       burst decodes; the rest of it is read past as a decoded burst's is. */
-    if (dsd_state_sync_readback_invalid(state) != 0U) {
+    /* The burst decodes from the 90 dibits read back: its CACH first, the 66 before the sync word as the accept re-read
+       them from the symbol history, the sync word as the hunt read it (dsd_x2tdma_readback_dibit()). When some of them
+       are not the stream's (dsd_x2tdma_readback_invalid(): the history held fewer, noCarrier() cleared the buffer
+       fewer than 24 dibits before, or no re-read of this accept), nothing of the burst decodes and no slot is named; the
+       rest of it is read past as a decoded burst's is. */
+    if (dsd_x2tdma_readback_invalid(state, DSD_X2TDMA_DATA_READBACK) != 0U) {
         skipDibit(opts, state, 120);
         if (opts->errorbars == 1) {
             DSD_FPRINTF(stderr, "\n");
         }
-        return;
+        return 0;
     }
-    dibit_p = state->dibit_buf_p - 90;
+    x2tdma_data_readback rb = {state, 0};
 
     // CACH
-    x2tdma_read_cach(opts, state, &dibit_p, cachdata);
+    x2tdma_read_cach(opts, state, &rb, cachdata);
 
     // current slot
-    dibit_p += 49;
+    rb.pos += 49;
 
     // slot type
-    x2tdma_read_slot_type(opts, &dibit_p, cc, bursttype);
+    x2tdma_read_slot_type(opts, &rb, cc, bursttype);
 
     // parity bit
-    dibit_p++;
+    rb.pos++;
 
     x2tdma_set_fsubtype_from_bursttype(state, bursttype);
 
     // signaling data or sync
-    x2tdma_read_sync(opts, &dibit_p, sync, syncdata);
+    x2tdma_read_sync(opts, &rb, sync, syncdata);
 
     x2tdma_mark_slot_on_data_sync(state, sync);
 
@@ -191,4 +198,5 @@ processX2TDMAdata(dsd_opts* opts, dsd_state* state) {
     skipDibit(opts, state, 120);
 
     x2tdma_print_burst_type_status(opts, state, bursttype);
+    return 1;
 }

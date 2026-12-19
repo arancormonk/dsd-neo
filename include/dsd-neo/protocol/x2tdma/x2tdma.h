@@ -18,7 +18,9 @@
 extern "C" {
 #endif
 
-void processX2TDMAdata(dsd_opts* opts, dsd_state* state);
+/* Decodes the data burst the frame sync just accepted. Returns 1 when it named the burst's timeslot from its CACH
+   (state->currentslot), 0 when its read-back was not the stream's and nothing of it decoded. */
+int processX2TDMAdata(dsd_opts* opts, dsd_state* state);
 void processX2TDMAvoice(dsd_opts* opts, dsd_state* state);
 
 #ifdef __cplusplus

@@ -733,8 +733,10 @@ test_x2tdma_sync_across_the_exit_is_not_matched(void) {
     free_state_buffers(&state);
 }
 
-/* X2-TDMA has no soft re-read: after noCarrier() cleared dibit_buf, a data sync read whole in the call 28 dibits on
-   reads back 62 dibits that are not the stream's, and a voice sync 120 dibits into a cold start 24 of its 144. */
+/* X2-TDMA re-reads the dibits before its sync word from the soft symbol history, which the clear leaves
+   (dsd_x2tdma_reread): after noCarrier() cleared dibit_buf, a data sync read whole in the call 28 dibits on reads back
+   its whole 90 as the stream's, the 66 before the sync word re-read. A voice sync 120 dibits into a cold start has no
+   history for the oldest 24 of its 144. */
 static void
 test_x2tdma_sync_read_whole_in_the_call_is_matched(void) {
     static dsd_opts opts;
@@ -745,7 +747,8 @@ test_x2tdma_sync_read_whole_in_the_call_is_matched(void) {
     first_sign_call_times_out(&opts, &state);
     assert(hunt_to_end(&opts, &state) == DSD_SYNC_X2TDMA_DATA_POS);
     assert(g_pos == WORD_END + 24);
-    assert(dsd_state_sync_readback_invalid(&state) == 62U);
+    assert(dsd_state_sync_readback_invalid(&state) == 0U);
+    assert(state.x2tdma_reread.span == 66U && state.x2tdma_reread.count == 66U);
     dsd_frame_sync_hooks_set(NULL);
     free_state_buffers(&state);
 }
@@ -761,6 +764,7 @@ test_x2tdma_voice_sync_notes_what_it_cannot_read_back(void) {
     assert(hunt_to_end(&opts, &state) == DSD_SYNC_X2TDMA_VOICE_POS);
     assert(g_pos == 120);
     assert(dsd_state_sync_readback_invalid(&state) == 24U);
+    assert(state.x2tdma_reread.span == 120U && state.x2tdma_reread.count == 96U);
     (void)getSymbol(&opts, &state, 0);
     assert(hunt_to_end(&opts, &state) == DSD_SYNC_X2TDMA_VOICE_POS);
     assert(g_pos == 120 + 288);

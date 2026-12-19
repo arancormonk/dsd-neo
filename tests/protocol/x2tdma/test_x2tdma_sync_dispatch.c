@@ -7,6 +7,7 @@
 #include "dsd-neo/core/state_fwd.h"
 
 #include <assert.h>
+#include <dsd-neo/core/call_state.h>
 #include <dsd-neo/core/file_io.h>
 #include <dsd-neo/core/frame.h>
 #include <dsd-neo/core/opts.h>
@@ -16,6 +17,7 @@
 #include <dsd-neo/core/synctype_ids.h>
 #include <dsd-neo/engine/protocol_dispatch.h>
 #include <dsd-neo/protocol/x2tdma/x2tdma.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -28,6 +30,9 @@ static int data_calls;
 static int open_calls;
 static int print_calls;
 static int voice_calls;
+/* What the data decoder does: whether it names a slot, and which. */
+static int data_names_slot = 1;
+static int data_slot;
 
 static void
 reset_calls(void) {
@@ -37,6 +42,8 @@ reset_calls(void) {
     open_calls = 0;
     print_calls = 0;
     voice_calls = 0;
+    data_names_slot = 1;
+    data_slot = 0;
 }
 
 void
@@ -75,11 +82,14 @@ dsd_mbe_out_close_protocol(dsd_opts* opts, dsd_state* state, int slot_mask, int 
     }
 }
 
-void
+int
 processX2TDMAdata(dsd_opts* opts, dsd_state* state) {
     (void)opts;
-    (void)state;
     data_calls++;
+    if (data_names_slot) {
+        state->currentslot = data_slot;
+    }
+    return data_names_slot;
 }
 
 void
@@ -167,12 +177,47 @@ test_data_dispatch(void) {
     }
 }
 
+/* B7: a data burst ends the active voice call on the timeslot its CACH names. One whose read-back was not the stream's
+   names none, so the call on the timeslot left current from before goes on. */
+static void
+test_data_burst_ends_only_the_call_on_its_slot(void) {
+    for (int names = 0; names <= 1; names++) {
+        static dsd_opts opts;
+        static dsd_state state;
+        DSD_MEMSET(&opts, 0, sizeof(opts));
+        DSD_MEMSET(&state, 0, sizeof(state));
+        reset_calls();
+        for (uint8_t slot = 0; slot < 2U; slot++) {
+            const dsd_call_observation voice = {
+                .protocol = DSD_SYNC_X2TDMA_VOICE_POS,
+                .slot = slot,
+                .kind = DSD_CALL_KIND_VOICE,
+            };
+            assert(dsd_call_state_observe(&state, &voice, DSD_CALL_BOUNDARY_CONTINUE) > 0);
+        }
+        state.synctype = DSD_SYNC_X2TDMA_DATA_POS;
+        state.currentslot = 1;
+        data_names_slot = names;
+        data_slot = 0;
+
+        dsd_dispatch_handle_x2tdma(&opts, &state);
+
+        assert(data_calls == 1);
+        dsd_call_snapshot call;
+        const int slot0_active = dsd_call_state_get(&state, 0, &call) > 0 && call.phase == DSD_CALL_PHASE_ACTIVE;
+        const int slot1_active = dsd_call_state_get(&state, 1, &call) > 0 && call.phase == DSD_CALL_PHASE_ACTIVE;
+        assert(slot1_active);
+        assert(slot0_active == !names);
+    }
+}
+
 int
 main(void) {
     test_sync_pattern_lengths();
     test_synctype_helpers();
     test_voice_dispatch();
     test_data_dispatch();
+    test_data_burst_ends_only_the_call_on_its_slot();
     printf("X2TDMA_SYNC_DISPATCH: OK\n");
     return 0;
 }

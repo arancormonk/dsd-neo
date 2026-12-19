@@ -58,6 +58,30 @@ dmr_digitize_symbol(const dsd_state* state, float symbol) {
     }
 }
 
+int
+dmr_resample_before_sync(const dsd_state* state, int sync_sample_offset, int count, int* out_dibits) {
+    if (state == NULL || state->symbol_history == NULL || out_dibits == NULL || count < 0) {
+        return -1;
+    }
+    if (state->symbol_history_count < DMR_SYNC_SYMBOLS + count - sync_sample_offset) {
+        return -1;
+    }
+
+    /* The sync pattern is at symbols [-24..-1] from the current position (less @p sync_sample_offset, relative to the
+     * current head, typically 0); the @p count symbols before it, oldest first, at
+     * [-(24 + count)..-25]. */
+    int start_offset = sync_sample_offset - DMR_SYNC_SYMBOLS - count + 1;
+
+    for (int i = 0; i < count; i++) {
+        /* Get symbol from history */
+        float symbol = dsd_symbol_history_get_back(state, -(start_offset + i));
+
+        /* Re-digitize with corrected thresholds */
+        out_dibits[i] = dmr_digitize_symbol(state, symbol);
+    }
+    return 0;
+}
+
 void
 dmr_resample_cach(dsd_opts* opts, dsd_state* state, int sync_sample_offset) {
     (void)opts; /* Currently unused */
@@ -76,30 +100,15 @@ dmr_resample_cach(dsd_opts* opts, dsd_state* state, int sync_sample_offset) {
     }
 
     /* Re-digitize 66 symbols before the sync pattern (CACH + message prefix).
-     * The sync pattern is at symbols [-24..-1] from current position.
-     * CACH + prefix is at symbols [-90..-25] from current position.
      *
-     * Note: sync_sample_offset is relative to current head, typically 0.
-     */
-    int start_offset = sync_sample_offset - DMR_SYNC_SYMBOLS - DMR_RESAMPLE_SYMBOLS + 1;
-
-    /* The DMR payload buffer is a rolling append-only buffer; dmr_payload_p points
+     * The DMR payload buffer is a rolling append-only buffer; dmr_payload_p points
      * one past the most recently written dibit. At sync detection time, the
      * current (last) sync symbol is at (dmr_payload_p - 1). Therefore, the 66
      * symbols preceding the sync pattern map to:
      *   [dmr_payload_p - (DMR_SYNC_SYMBOLS + DMR_RESAMPLE_SYMBOLS) .. dmr_payload_p - DMR_SYNC_SYMBOLS - 1]
      */
     int* out_dibits = state->dmr_payload_p - (DMR_SYNC_SYMBOLS + DMR_RESAMPLE_SYMBOLS);
-
-    for (int i = 0; i < DMR_RESAMPLE_SYMBOLS; i++) {
-        /* Get symbol from history */
-        float symbol = dsd_symbol_history_get_back(state, -(start_offset + i));
-
-        /* Re-digitize with corrected thresholds */
-        int dibit = dmr_digitize_symbol(state, symbol);
-
-        out_dibits[i] = dibit;
-    }
+    (void)dmr_resample_before_sync(state, sync_sample_offset, DMR_RESAMPLE_SYMBOLS, out_dibits);
 }
 
 /* ─────────────────────────────────────────────────────────────────────────────

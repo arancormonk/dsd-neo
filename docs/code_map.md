@@ -2199,8 +2199,9 @@ Tests: `tests/engine/test_engine_trunk_scan.c` (`ENGINE_TRUNK_SCAN`) and
   than 20 symbols before it was lost. An NXDN96 FSW straddling the exit is read on its carried levels, so it counts as
   clear only when its 20 bits are, and acquisition still needs two clear FSWs a frame apart;
   `frame_sync_nxdn96_fsw_bit_errors()` reads a window with fewer than ten levels as not clear (only a test's sign-only
-  window keeps the sign match). DMR and X2-TDMA decode their burst back from the rolling dibit buffers (`dmr_payload_p`,
-  `dibit_buf_p`), which the no-carrier reset clears, so they match only on a 24-symbol window the call read itself
+  window keeps the sign match). DMR and X2-TDMA decode their burst back from the rolling dibit buffers (`dmr_payload_p`;
+  X2-TDMA its sync word from `dibit_buf_p`), which the no-carrier reset clears, so they match only on a 24-symbol window
+  the call read itself
   (`frame_sync_match_window_own()`), as before the carry, or one a dropped P25p1 candidate's carry brought
   (`dsd_frame_sync_history_carry::own_symbols`: the hunt wrote its word's dibits there and the NID read its NID's; a
   no-sync exit's carry brings none, since the no-carrier reset after the exit clears them), counted no further back than
@@ -2219,21 +2220,32 @@ Tests: `tests/engine/test_engine_trunk_scan.c` (`ENGINE_TRUNK_SCAN`) and
   `frame_sync_dmr_resample_on_sync()` gives the 66 their symbols' soft metrics on the same thresholds too (on live
   input all of them, per bit, `dsd_dibit_soft_from_symbol()`; under a symbol-capture replay only those below the
   floor, as before: an entry a frame reader wrote keeps the capture's recorded metric, one the hunt wrote the value it
-  computed from the replayed symbol), in place of the clear's zero reliabilities. So DMR notes dibits only after a cold start or an acquisition reset (no soft history), and
-  X2-TDMA (no re-read) within 90 (data) or 144 (voice) dibits of any clear. The decoders then decode and publish nothing
-  from them: `dmr_data_sync()`, `dmrMSData()` and `processX2TDMAdata()` nothing of the burst (CACH, slot type and
-  payload are all read back) and read its live half past; `dmrBSBootstrap()` nothing of burst A, since the CACH names
+  computed from the replayed symbol), in place of the clear's zero reliabilities. X2-TDMA's decoders read the 66 (data)
+  or 120 (voice) dibits before the sync word from a re-read of their own, never from `dibit_buf`, where the hunt wrote
+  only each symbol's sign and a two-level reader (D-STAR) or a reset may have moved `dibit_buf_p` alone:
+  `frame_sync_accept_x2tdma()` slices them again from the history once the sync word set the thresholds
+  (`dmr_resample_before_sync()`, which `dmr_resample_cach()` shares), each with its symbol's soft metric on live input
+  (`dsd_dibit_soft_from_symbol()`, per bit) and a hard decision's 255 under a symbol-capture replay, into
+  `dsd_state::x2tdma_reread`, which the decoders take only for the accept they decode (`dsd_state_x2tdma_reread()`,
+  `dsd_x2tdma_readback_dibit()`); the oldest the history cannot give are not the stream's
+  (`dsd_x2tdma_readback_invalid()`), nor is the whole read-back when the clear came inside the sync word. So DMR and
+  X2-TDMA note dibits only after a cold start or an acquisition reset (no soft history). The decoders then decode and
+  publish nothing from them: `dmr_data_sync()`, `dmrMSData()` and `processX2TDMAdata()` nothing of the burst (CACH,
+  slot type and payload are all read back) and read its live half past, `processX2TDMAdata()` naming no slot, so its
+  dispatcher ends no call; `dmrBSBootstrap()` nothing of burst A, since the CACH names
   its slot, before its loop takes the next burst at the slot that burst's own TACT names (no slot to alternate from);
   `dmrMSBootstrap()` no AMBE frame with a dibit among them (silence in its place), nor the burst's late-entry fragments,
   debug dump or DSP output line; `dmrRC()` nothing when they reach its last 36 dibits; and `processX2TDMAvoice()`
   nothing of its first slot when they reach its CACH. Tests: `DMR_DATA_SYNC`, `DMR_MS_DATA`, `DMR_BS_SYNC_TIMES`,
-  `DMR_RC_BURST`, `X2TDMA_DATA`, `X2TDMA_VOICE_HELPERS`, `FRAME_SYNC_HISTORY_CARRY`. What the carry does not restore is
+  `DMR_RC_BURST`, `X2TDMA_DATA`, `X2TDMA_VOICE_HELPERS`, `X2TDMA_READBACK_REREAD`, `FRAME_SYNC_HISTORY_CARRY`. What
+  the carry does not restore is
   either continuous across the exit (the soft symbol history `dsd_state::symbol_history`, which TETRA's soft capture and
   every warm start read, and `sbuf`) or sync evidence that noCarrier resets (the NXDN96 hits and lock, the M17 preamble
   run, candidate, polarity and join hits, `lastsynctype`, the ProVoice and M17 confirms), after which a matcher needs
   more evidence, not less. A sync, an input interruption, a signal-search yield and shutdown drop it too. Test:
-  `FRAME_SYNC_HISTORY_CARRY` (NXDN96 FSWs, a DMR and an X2-TDMA sync straddling the exit, DMR and X2-TDMA syncs short of
-  their read-back after a clear, and a carried pass a first-read flush restarts whole, among them).
+  `FRAME_SYNC_HISTORY_CARRY` (NXDN96 FSWs, a DMR and an X2-TDMA sync straddling the exit, DMR and X2-TDMA syncs read
+  back whole after a clear and short of their read-back on a cold start, and a carried pass a first-read flush restarts
+  whole, among them).
 - DSP `dsd_frame_sync_reset_acquisition()` drops outgoing profile proof, modulation votes, symbol history, hunt budgets,
   the two-slot TDMA verdict (`tdma_carrier`) and slicer windows at committed row boundaries, and at an input boundary
   (issue #634). Conventional rows also discard learned P25 modulation; trunk targets retain their own learned

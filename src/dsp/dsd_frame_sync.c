@@ -1154,20 +1154,62 @@ frame_sync_try_p25p1(frame_sync_match_ctx* ctx) {
 #endif
 }
 
+/* The X2-TDMA re-read (dsd_x2tdma_reread): the @p span dibits before the sync word just accepted, sliced again from
+ * the symbol history on the thresholds the sync word set (dmr_resample_before_sync(), at the polarity received), as many
+ * of the newest as the history holds, each with its symbol's soft metric for its new dibit on those thresholds
+ * (dsd_dibit_soft_from_symbol()); under a symbol-capture replay a hard decision's 255, the weight a replayed dibit
+ * with no recorded metric carries. Returns how many it re-read. */
+static int
+frame_sync_x2tdma_reread(const dsd_opts* opts, dsd_state* state, int span) {
+    dsd_x2tdma_reread* reread = &state->x2tdma_reread;
+    reread->span = (uint16_t)span;
+    reread->count = 0U;
+    reread->clock = state->symbol_clock;
+    reread->epoch = state->symbol_clock_epoch;
+    if (state->symbol_history == NULL || state->symbol_history_count <= DMR_SYNC_SYMBOLS) {
+        return 0;
+    }
+    int count = state->symbol_history_count - DMR_SYNC_SYMBOLS;
+    if (count > span) {
+        count = span;
+    }
+    int dibits[DSD_X2TDMA_REREAD_MAX];
+    if (dmr_resample_before_sync(state, 0, count, dibits) != 0) {
+        return 0;
+    }
+    const int first = span - count;
+    for (int i = 0; i < count; i++) {
+        const int d = dibits[i] & 3;
+        dsd_dibit_soft_t* soft = &reread->soft[first + i];
+        reread->dibit[first + i] = (uint8_t)d;
+        if (opts->audio_in_type == AUDIO_IN_SYMBOL_BIN) {
+            soft->reliability = 255U;
+            soft->llr[0] = (int16_t)((d & 2) ? 255 : -255);
+            soft->llr[1] = (int16_t)((d & 1) ? 255 : -255);
+        } else {
+            const float symbol = dsd_symbol_history_get_back(state, DMR_SYNC_SYMBOLS + count - 1 - i);
+            dsd_dibit_soft_from_symbol(state, symbol, d, DSD_DIBIT_SLICER_ADAPTIVE, soft);
+        }
+    }
+    reread->count = (uint16_t)count;
+    return count;
+}
+
 static int
 frame_sync_accept_x2tdma(frame_sync_match_ctx* ctx, int synctype, const char* label, int marks_first_frame) {
     const dsd_opts* opts = ctx->opts;
     dsd_state* state = ctx->state;
-    /* A voice burst's decoder reads 144 dibits back from dibit_buf_p, a data burst's 90. noCarrier() clears the buffer
-       (DSD_ROLLING_DIBIT_FLOOR), and what of them was not written since is the clear's zeros: the decoder decodes and
-       publishes nothing from it (dsd_state_note_sync_readback()). */
+    /* A voice burst's decoder reads 144 dibits back, a data burst's 90: the sync word from dibit_buf_p, where the hunt
+       wrote it, and the 120 or 66 before it from the re-read the accept makes once the sync word set the thresholds
+       (frame_sync_x2tdma_reread()). What the history could not give is not the stream's, nor is the read-back when
+       noCarrier() cleared the buffer (DSD_ROLLING_DIBIT_FLOOR) fewer than 24 dibits before, inside the sync word: the
+       decoder decodes and publishes nothing from it (dsd_state_note_sync_readback()). */
     const int voice = synctype == DSD_SYNC_X2TDMA_VOICE_POS || synctype == DSD_SYNC_X2TDMA_VOICE_NEG;
     const uint64_t lookback = voice ? 144U : 90U;
     if (frame_sync_burst_settling(ctx, lookback)) {
         return DSD_SYNC_NONE;
     }
     const long written = dsd_state_rolling_dibits(state->dibit_buf, state->dibit_buf_p);
-    dsd_state_note_sync_readback(state, written < (long)lookback ? (long)lookback - written : 0);
     frame_sync_set_basic_lock(ctx);
     DSD_SNPRINTF(state->ftype, sizeof(state->ftype), "X2-TDMA");
     if (opts->errorbars == 1) {
@@ -1178,13 +1220,19 @@ frame_sync_accept_x2tdma(frame_sync_match_ctx* ctx, int synctype, const char* la
     }
     state->lastsynctype = synctype;
     dsd_sync_warm_start_thresholds_outer_only(opts, state, 24);
+    const int span = (int)lookback - DMR_SYNC_SYMBOLS;
+    long invalid = span - frame_sync_x2tdma_reread(opts, state, span);
+    if (written < DMR_SYNC_SYMBOLS && (long)lookback - written > invalid) {
+        invalid = (long)lookback - written;
+    }
+    dsd_state_note_sync_readback(state, invalid);
     return synctype;
 }
 
 static int
 frame_sync_try_x2tdma(frame_sync_match_ctx* ctx) {
     const dsd_opts* opts = ctx->opts;
-    /* The burst is decoded back from dibit_buf_p (frame_sync_accept_x2tdma()). */
+    /* The burst's sync word is decoded back from dibit_buf_p (frame_sync_accept_x2tdma()). */
     if (!frame_sync_x2tdma_enabled(ctx) || !frame_sync_match_window_own(ctx, 24)) {
         return DSD_SYNC_NONE;
     }

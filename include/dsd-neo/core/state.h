@@ -217,7 +217,28 @@ typedef struct {
  * an NXDN reset) and every wrap puts the write pointer: the buffer plus this many entries. What lies before it is the
  * clear's zeros or the dibits a wrap left, none of them the stream's latest, so a decoder that reads back from the
  * pointer has real dibits only for what was written since (dsd_state_rolling_dibits()). */
-#define DSD_ROLLING_DIBIT_FLOOR             200
+#define DSD_ROLLING_DIBIT_FLOOR 200
+
+/* The most dibits an X2-TDMA burst reads back before its sync word: a voice burst's 120 (the other timeslot's half,
+ * the CACH, a frame and a half); a data burst's are 66 (the CACH, the payload's first half, the slot type). */
+#define DSD_X2TDMA_REREAD_MAX   120
+
+/* The X2-TDMA re-read (dsd_state::x2tdma_reread). The hunt writes only the sign of each symbol into dibit_buf, and a
+ * two-level reader (D-STAR) or a reset moves dibit_buf_p alone, so what lies before an X2-TDMA sync word there need
+ * not be the burst's four-level dibits. At an accepted X2-TDMA sync the frame sync slices the @p span dibits before
+ * the sync word again from the symbol history, which every symbol read feeds, on the thresholds the sync word set and
+ * at the polarity received, each with its soft metric (frame_sync_accept_x2tdma()). */
+typedef struct {
+    uint8_t dibit[DSD_X2TDMA_REREAD_MAX];
+    dsd_dibit_soft_t soft[DSD_X2TDMA_REREAD_MAX];
+    /* The dibits before the sync word the burst reads back: 120 for a voice sync, 66 for a data sync. */
+    uint16_t span;
+    /* How many of them, the newest, were re-read: dibit[span - count] .. dibit[span - 1]; the history held no more. */
+    uint16_t count;
+    /* The symbol clock and epoch of the accept that made it. */
+    uint64_t clock;
+    uint32_t epoch;
+} dsd_x2tdma_reread;
 
 /* Dibits of frame-sync history a getFrameSync() call hands the next (dsd_frame_sync_history_carry). */
 #define DSD_FRAME_SYNC_HISTORY_CARRY_DIBITS 128
@@ -4015,6 +4036,10 @@ struct dsd_state {
     uint16_t sync_readback_invalid;
     uint64_t sync_readback_clock;
     uint32_t sync_readback_epoch;
+    /* The dibits before the X2-TDMA sync word the frame sync accepted last, re-read from the symbol history
+     * (dsd_x2tdma_reread). The X2-TDMA decoders read their burst's read-back from it, the sync word from dibit_buf,
+     * and only while no symbol was read since that accept (dsd_state_x2tdma_reread()). */
+    dsd_x2tdma_reread x2tdma_reread;
 
     /* 1 from initState() until an engine run starts on this state, which clears it (dsd_engine_run_with_lifecycle()).
      * A state an earlier run used keeps that run's decode-domain stamps, which no rebase reaches, so a run moves the
@@ -4331,6 +4356,19 @@ dsd_state_note_sync_readback(dsd_state* state, long invalid) {
     state->sync_readback_invalid = (uint16_t)(invalid > 0 ? (invalid < 0xFFFF ? invalid : 0xFFFF) : 0);
     state->sync_readback_clock = state->symbol_clock;
     state->sync_readback_epoch = state->symbol_clock_epoch;
+}
+
+/* The X2-TDMA re-read of the burst the frame sync just accepted, @p span dibits before its sync word (120 voice, 66
+ * data): NULL when the last X2-TDMA accept re-read another span, or a symbol was read since it (no decoder further on
+ * takes it), so no entry another accept wrote is read. */
+static inline const dsd_x2tdma_reread*
+dsd_state_x2tdma_reread(const dsd_state* state, int span) {
+    const dsd_x2tdma_reread* reread = &state->x2tdma_reread;
+    if (span <= 0 || span > DSD_X2TDMA_REREAD_MAX || reread->span != (uint16_t)span || reread->count > reread->span
+        || reread->clock != state->symbol_clock || reread->epoch != state->symbol_clock_epoch) {
+        return NULL;
+    }
+    return reread;
 }
 
 /* For a decoder about to decode the burst the frame sync accepted, before it reads any symbol: how many of the oldest
