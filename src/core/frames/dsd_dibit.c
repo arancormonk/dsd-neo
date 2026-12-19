@@ -697,6 +697,12 @@ compute_dibit_soft_metric(const dsd_state* state, float symbol, int dibit, int i
     out->reliability = (uint8_t)clamp_u8_int(rel_from_llr);
 }
 
+void
+dsd_dibit_soft_from_symbol(const dsd_state* state, float symbol, int dibit, dsd_dibit_slicer slicer,
+                           dsd_dibit_soft_t* out) {
+    compute_dibit_soft_metric(state, symbol, dibit, 0, slicer, out);
+}
+
 static void DSD_ATTR_USED
 wrap_soft_buffer(dsd_state* state) {
     if (state && state->dmr_soft_buf && state->dmr_soft_p > state->dmr_soft_buf + 900000) {

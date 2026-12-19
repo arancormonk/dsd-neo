@@ -2103,6 +2103,18 @@ dsd_neo_add_public_header_smoke_test(
   dsd-neo/core/ambe_interleave.h
   C
 )
+dsd_neo_add_public_header_smoke_test(
+  dsd-neo_test_headers_public_core_ambe_soft
+  HEADERS_PUBLIC_CORE_AMBE_SOFT
+  dsd-neo/core/ambe_soft.h
+  C
+)
+dsd_neo_add_public_header_smoke_test(
+  dsd-neo_test_headers_public_core_ambe_soft_cxx
+  HEADERS_PUBLIC_CORE_AMBE_SOFT_CXX
+  dsd-neo/core/ambe_soft.h
+  CXX
+)
 
 # The backup envelope; the Qt frontend calls it from C++ (issue #580).
 dsd_neo_add_public_header_smoke_test(
@@ -2153,6 +2165,13 @@ target_include_directories(
     PRIVATE ${PROJECT_SOURCE_DIR}/include
 )
 add_test(NAME CORE_AMBE_INTERLEAVE COMMAND dsd-neo_test_core_ambe_interleave)
+
+add_executable(dsd-neo_test_core_ambe_soft core/test_core_ambe_soft.c)
+target_include_directories(
+    dsd-neo_test_core_ambe_soft
+    PRIVATE ${PROJECT_SOURCE_DIR}/include
+)
+add_test(NAME CORE_AMBE_SOFT COMMAND dsd-neo_test_core_ambe_soft)
 
 add_executable(dsd-neo_test_aes_ofb crypto/test_aes_ofb.c)
 target_include_directories(

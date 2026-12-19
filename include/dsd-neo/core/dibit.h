@@ -66,6 +66,15 @@ void write_symbol_capture_record(dsd_opts* opts, dsd_state* state, int dibit, fl
  * file, PCM audio) reads 0 against them, so its caller passes DSD_DIBIT_SLICER_ADAPTIVE whatever rf_mod is.
  */
 uint8_t dmr_compute_reliability(const dsd_state* st, float sym, dsd_dibit_slicer slicer);
+/**
+ * \brief The soft metric digitize() stores for a four-level symbol it slices, for a reader that slices a symbol again
+ * later (the re-read of the dibits before a DMR or X2-TDMA sync word): both LLRs and their lower magnitude, of @p dibit
+ * as cut from @p symbol at the polarity received, on the thresholds @p state holds now, in @p slicer's coordinates.
+ * The decision and its confidence then come from the same symbol on the same thresholds. A NULL @p state, or a
+ * @p dibit outside 0..3, gives a hard decision's full weight; a NULL @p out stores nothing.
+ */
+void dsd_dibit_soft_from_symbol(const dsd_state* state, float symbol, int dibit, dsd_dibit_slicer slicer,
+                                dsd_dibit_soft_t* out);
 void soft_symbol_frame_begin(dsd_state* state);
 uint16_t soft_symbol_to_viterbi_cost(float symbol, const dsd_state* state, int bit_position);
 /**
