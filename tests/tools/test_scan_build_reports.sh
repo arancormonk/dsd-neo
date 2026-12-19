@@ -16,9 +16,14 @@ source "$ROOT_DIR/tools/lib/scan_build_reports.sh"
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 
-RESOURCE=/opt/llvm/lib/clang/99
-DEP=/build/_deps/fft-src
-OTHER_DEP=/build/_deps/tea-src
+# The files the reports name exist, as they do after a run: the classification resolves them.
+WORK=$(realpath -e -- "$WORK")
+RESOURCE=$WORK/llvm/lib/clang/99
+DEP=$WORK/build/_deps/fft-src
+OTHER_DEP=$WORK/build/_deps/tea-src
+mkdir -p "$RESOURCE/include" "$DEP/src" "$OTHER_DEP" "$WORK/repo/src/dsp" "$WORK/build/_deps/fft"
+touch "$RESOURCE/include/avxintrin.h" "$DEP/src/impl.h" "$DEP/src/wide_impl.h" "$WORK/repo/src/dsp/kernel.c" \
+  "$WORK/repo/src/caller.h"
 failures=0
 
 # report NAME BUGFILE FUNCTION BUGTYPE [PATH FILE...]: a report whose path visits the given files.
@@ -58,11 +63,24 @@ expect dropped scan_report_is_dependency_only dep_only "$OTHER_DEP" "$DEP/"
 expect counted scan_report_is_dependency_only dep_only "$OTHER_DEP"
 expect counted scan_report_is_dependency_only dep_only
 # A directory that only shares a prefix with the dependency's is not it.
-expect counted scan_report_is_dependency_only dep_only "/build/_deps/fft"
+expect counted scan_report_is_dependency_only dep_only "$WORK/build/_deps/fft"
+# A dependency header that is a symlink to project code is project code.
+ln -s "$WORK/repo/src/caller.h" "$DEP/src/export.h"
+report symlinked "$RESOURCE/include/avxintrin.h" _mm256_broadcast_ss "Assigned value is uninitialized" \
+  "$DEP/src/export.h" "$DEP/src/impl.h" "$RESOURCE/include/avxintrin.h"
+expect counted scan_report_is_dependency_only symlinked "$DEP"
+# So is a file that no longer exists: it cannot be resolved.
+report missing "$RESOURCE/include/avxintrin.h" _mm256_broadcast_ss "Assigned value is uninitialized" \
+  "$DEP/src/gone.h" "$RESOURCE/include/avxintrin.h"
+expect counted scan_report_is_dependency_only missing "$DEP"
+# The directory must be named as the report names its files (the build's CMakeCache and the analyzer agree), not
+# only resolve to the same place.
+ln -s "$DEP" "$WORK/fft-link"
+expect counted scan_report_is_dependency_only dep_only "$WORK/fft-link"
 
 # Project code on the path counts, wherever the bug ends.
 report project_step "$RESOURCE/include/avxintrin.h" _mm256_loadu_ps "Dereference of null pointer" \
-  /repo/src/dsp/kernel.c "$DEP/src/impl.h" "$RESOURCE/include/avxintrin.h"
+  "$WORK/repo/src/dsp/kernel.c" "$DEP/src/impl.h" "$RESOURCE/include/avxintrin.h"
 expect counted scan_report_is_dependency_only project_step "$DEP"
 # A path in Clang's headers alone, with no dependency step, counts.
 report header_only "$RESOURCE/include/avxintrin.h" _mm256_loadu_ps "Dereference of null pointer" \
@@ -70,7 +88,7 @@ report header_only "$RESOURCE/include/avxintrin.h" _mm256_loadu_ps "Dereference 
 expect counted scan_report_is_dependency_only header_only "$DEP"
 # A project header reached from a dependency directory through ".." is not dependency code.
 report dotdot "$RESOURCE/include/avxintrin.h" _mm256_broadcast_ss "Assigned value is uninitialized" \
-  "$DEP/src/impl.h" "$DEP/../../repo/src/caller.h" "$RESOURCE/include/avxintrin.h"
+  "$DEP/src/impl.h" "$DEP/../../../repo/src/caller.h" "$RESOURCE/include/avxintrin.h"
 expect counted scan_report_is_dependency_only dotdot "$DEP"
 report dot "$RESOURCE/include/avxintrin.h" _mm256_broadcast_ss "Assigned value is uninitialized" \
   "$DEP/./src/impl.h" "$RESOURCE/include/avxintrin.h"

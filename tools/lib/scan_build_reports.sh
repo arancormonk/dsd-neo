@@ -39,6 +39,25 @@ scan_path_is_under() {
   return 1
 }
 
+# Whether @p file lies inside one of the directories that follow it both as written (scan_path_is_under) and with every
+# symlink resolved, the directories resolved too. A file that does not resolve (gone, or a host without GNU realpath) is
+# in none of them; so is one reached through a symlink that leads out of the directory (a dependency's header that
+# links to project code).
+scan_file_is_under() {
+  local file=$1 resolved dir
+  shift
+  scan_path_is_under "$file" "$@" || return 1
+  resolved=$(realpath -e -- "$file" 2> /dev/null) || return 1
+  for dir in "$@"; do
+    [[ -n "$dir" ]] || continue
+    dir=$(realpath -e -- "$dir" 2> /dev/null) || continue
+    if [[ "$resolved" == "$dir/"* ]]; then
+      return 0
+    fi
+  done
+  return 1
+}
+
 # A report that ends in Clang's own headers and whose every step lies in an excluded dependency source or in those
 # headers, with at least one in a dependency: dependency code reaching an intrinsic. A report with any step in another
 # file, or whose path names no file (a single-file report), counts. Arguments: the report, Clang's resource
@@ -49,14 +68,14 @@ scan_report_is_dependency_only() {
   local -a files
   [[ -n "$resource_dir" ]] || return 1
   bug_file=$(sed -n 's/^<!-- BUGFILE \(.*\) -->$/\1/p' "$report" | head -n 1)
-  scan_path_is_under "$bug_file" "$resource_dir/include" || return 1
+  scan_file_is_under "$bug_file" "$resource_dir/include" || return 1
   mapfile -t files < <(grep -o '<h4 class=FileName>[^<]*' "$report" | sed 's/^<h4 class=FileName>//')
   [[ ${#files[@]} -gt 0 ]] || return 1
   for file in "${files[@]}"; do
-    if scan_path_is_under "$file" "$resource_dir/include"; then
+    if scan_file_is_under "$file" "$resource_dir/include"; then
       continue
     fi
-    if scan_path_is_under "$file" "$@"; then
+    if scan_file_is_under "$file" "$@"; then
       in_dependency=1
       continue
     fi
