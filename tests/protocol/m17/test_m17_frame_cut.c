@@ -425,16 +425,15 @@ has_call(const dsd_state* state) {
     return dsd_call_state_get(state, 0U, &call) > 0 && call.phase == DSD_CALL_PHASE_ACTIVE;
 }
 
-/* M17 stream frames and NXDN share one convolutional decoder, and a decode starts from the path costs the one before
-   left (CNXDNConvolution_start()); an LSF does not move them (its Viterbi decoder is another). A checked NXDN SACCH
-   decoded soft at full reliability, then a transmission's LSF and its clean first stream frame: frame 0 plays and
-   the call stays. With the soft costs on a scale 255 times the hard ones, the SACCH's leftover costs outweighed the
-   frame, which read as frame 8192 with its end flag and closed the call. */
+/* M17 stream frames and NXDN share one convolutional decoder. Each protocol's decodes start from the path costs its
+   own previous decode left (CNXDNConvolution_start_m17() for M17); an LSF does not move them (its Viterbi decoder is
+   another). A checked NXDN SACCH decoded soft at full reliability, then a transmission's LSF and its clean first
+   stream frame carrying LICH chunk @p lich_cnt and frame number @p fn: the frame reads @p fn and the call stays, as
+   from a fresh decoder. Costs the SACCH left that carried into the stream frame's decode changed its result: frame
+   0 read as 8192 with its end flag (SACCH c72806e288bd463), frame 0x0410 as 0x4410 with it (SACCH 400084012800e53),
+   and either closed the call. */
 static void
-test_stream_frame_after_an_nxdn_soft_decode(void) {
-    static dsd_opts opts;
-    static dsd_state state;
-    static const char sacch_hex[] = "c72806e288bd463";
+check_stream_frame_after_nxdn_sacch(const char* sacch_hex, uint8_t lich_cnt, uint16_t fn) {
     uint8_t field[60];
     uint8_t reliab[60];
     for (size_t i = 0U; i < sizeof(field); i++) {
@@ -445,21 +444,27 @@ test_stream_frame_after_an_nxdn_soft_decode(void) {
     DSD_MEMSET(reliab, 255, sizeof(reliab));
     uint8_t lsf_bits[TEST_M17_LSF_BITS];
     build_lsf_bits(lsf_bits);
-    prepare(&opts, &state);
+    prepare(g_opts, g_state);
 
     CNXDNConvolution_init();
     const nxdn_field_decode sacch = nxdn_sacch_decode_soft(field, reliab);
     assert(sacch.crc == sacch.check);
 
-    state.synctype = DSD_SYNC_M17_LSF_POS;
+    g_state->synctype = DSD_SYNC_M17_LSF_POS;
     load_lsf_frame(lsf_bits);
-    assert(processM17LSF(&opts, &state) == 1);
-    state.synctype = DSD_SYNC_M17_STR_POS;
-    load_stream_frame(lsf_bits, 0U, 0U);
-    assert(processM17STR(&opts, &state) == 1);
-    assert(stored_frame_number(&state) == 0U);
-    assert(has_call(&state));
-    finish(&state);
+    assert(processM17LSF(g_opts, g_state) == 1);
+    g_state->synctype = DSD_SYNC_M17_STR_POS;
+    load_stream_frame(lsf_bits, lich_cnt, fn);
+    assert(processM17STR(g_opts, g_state) == 1);
+    assert(stored_frame_number(g_state) == fn);
+    assert(has_call(g_state));
+    finish(g_state);
+}
+
+static void
+test_stream_frame_after_an_nxdn_soft_decode(void) {
+    check_stream_frame_after_nxdn_sacch("c72806e288bd463", 0U, 0U);
+    check_stream_frame_after_nxdn_sacch("400084012800e53", 2U, 0x0410U);
 }
 
 /* A stream frame's LICH and payload are interleaved over the whole frame. Cut, the rest of it is stood-in erasures,

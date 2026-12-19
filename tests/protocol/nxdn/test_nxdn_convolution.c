@@ -38,7 +38,8 @@ expect_buffer(const char* tag, const uint8_t* got, const uint8_t* want, size_t l
  * its position times the distance of the observation from it, an observation above 2 reading as 2. Costs are kept
  * exact (64-bit, never normalized). Of two equally costly paths into a state the survivor comes from the predecessor
  * whose oldest bit is 1. The traceback starts at state 0 and gives, for each step, the oldest bit of the survivor's
- * predecessor, the last step in the last output bit (MSB first).
+ * predecessor, the last step in the last output bit (MSB first). It keeps one set of costs per protocol (REF_BANK_*):
+ * a block continues from the final costs of the last block in its bank, whatever that block's step count.
  */
 #define REF_MAX_STEPS 512U
 
@@ -49,6 +50,11 @@ typedef struct {
 } ref_viterbi;
 
 static ref_viterbi g_ref;
+
+enum { REF_BANK_NXDN = 0, REF_BANK_M17 = 1 };
+
+static uint64_t g_ref_bank_cost[2][16];
+static int g_ref_bank;
 
 static unsigned
 ref_parity(unsigned v) {
@@ -71,10 +77,17 @@ ref_bit_cost(unsigned sent_bit, uint8_t observed, uint8_t weight) {
 static void
 ref_reset(void) {
     DSD_MEMSET(&g_ref, 0, sizeof(g_ref));
+    DSD_MEMSET(g_ref_bank_cost, 0, sizeof(g_ref_bank_cost));
+    g_ref_bank = REF_BANK_NXDN;
 }
 
 static void
-ref_begin_block(void) {
+ref_begin_block_in(int bank) {
+    if (bank != g_ref_bank) {
+        DSD_MEMCPY(g_ref_bank_cost[g_ref_bank], g_ref.cost, sizeof(g_ref.cost));
+        DSD_MEMCPY(g_ref.cost, g_ref_bank_cost[bank], sizeof(g_ref.cost));
+        g_ref_bank = bank;
+    }
     g_ref.steps = 0U;
 }
 
@@ -254,9 +267,10 @@ test_one_reliable_bit_decides(void) {
     return rc;
 }
 
-/* Blocks of steps decoded one after another as the callers decode them: each from the path costs the one before left
-   (CNXDNConvolution_start() only), each followed by a chainback over the whole block. Block lengths are even, so a
-   block's final costs are the ones the next block starts from. */
+/* Blocks of steps decoded one after another as the callers decode them: hard blocks as M17 decodes
+   (CNXDNConvolution_start_m17()), soft ones as NXDN does (CNXDNConvolution_start()), each from the final path costs
+   of the last block of its protocol, each followed by a chainback over the whole block. Block lengths are odd and
+   even: an odd one leaves its final costs in the other of the decoder's two arrays. */
 #define BLOCK_COUNT    80U
 #define BLOCK_MAX_PAIR 96U
 
@@ -276,7 +290,7 @@ make_blocks(uint32_t seed, int kind) {
     uint32_t rng = seed;
     for (size_t b = 0U; b < BLOCK_COUNT; b++) {
         conv_block* blk = &g_blocks[b];
-        blk->pairs = (size_t)2U * (1U + (next_random(&rng) % (BLOCK_MAX_PAIR / 2U)));
+        blk->pairs = 1U + (next_random(&rng) % BLOCK_MAX_PAIR);
         blk->hard = (uint8_t)(kind == BLOCKS_MIXED && (b % 2U) == 0U);
         for (size_t i = 0U; i < blk->pairs * 2U; i++) {
             const uint32_t r = next_random(&rng);
@@ -299,7 +313,11 @@ make_blocks(uint32_t seed, int kind) {
 static void
 library_decode_block(const conv_block* blk, int as_hard, uint8_t* out, size_t out_len) {
     DSD_MEMSET(out, 0, out_len);
-    CNXDNConvolution_start();
+    if (as_hard) {
+        CNXDNConvolution_start_m17();
+    } else {
+        CNXDNConvolution_start();
+    }
     for (size_t i = 0U; i < blk->pairs; i++) {
         const uint8_t s0 = blk->symbols[i * 2U];
         const uint8_t s1 = blk->symbols[(i * 2U) + 1U];
@@ -318,7 +336,7 @@ library_decode_block(const conv_block* blk, int as_hard, uint8_t* out, size_t ou
 static void
 ref_decode_block(const conv_block* blk, int as_hard, uint8_t hard_weight, uint8_t* out, size_t out_len) {
     DSD_MEMSET(out, 0, out_len);
-    ref_begin_block();
+    ref_begin_block_in(as_hard ? REF_BANK_M17 : REF_BANK_NXDN);
     for (size_t i = 0U; i < blk->pairs; i++) {
         const uint8_t w0 = as_hard ? hard_weight : blk->weights[i * 2U];
         const uint8_t w1 = as_hard ? hard_weight : blk->weights[(i * 2U) + 1U];
@@ -380,9 +398,8 @@ test_random_weights_decide_as_reference(void) {
     return rc;
 }
 
-/* Hard and soft blocks on the same decoder (M17 decodes hard, NXDN soft): each block starts from the costs the block
-   before left, whichever decoder left them, and decides as the reference does with one cost scale (hard = weight
-   255). */
+/* Hard (M17) and soft (NXDN) blocks in turn on the one decoder: each block starts from the final costs of the last
+   block of its own protocol, and decides as the reference does (hard = weight 255). */
 static int
 test_mixed_hard_soft_blocks_decide_as_reference(void) {
     uint8_t out[BLOCK_MAX_PAIR / 8U];
@@ -513,18 +530,28 @@ test_hard_step_reads_above_2_as_2(void) {
     return rc;
 }
 
-/* Long runs decoded as M17prepareStream() decodes a stream frame: blocks of 148 steps, each from the path costs the
-   block before left (CNXDNConvolution_start() only), each followed by a 144-bit chainback. Each run lasts until the
-   exact path costs have passed 16 bits. A hard-only run is checked at weight 1 (plain distances), a mixed one at
-   weight 255 for its hard blocks. */
-#define LONG_PAIRS 148U
-#define LONG_BITS  144U
+/* Long runs decoded as the callers decode: M17's hard blocks the size of M17prepareStream()'s stream-frame decode
+   (148 steps, a 144-bit chainback) or of its BERT decode (201 steps, 197 bits), NXDN's soft blocks the size of a
+   FACCH1 half (96 steps, 92 bits) or of a FACCH2 (203 steps, 199 bits). Each block starts from the final path costs
+   of the last block of its protocol (start() only). Each run lasts until the exact path costs have passed 16 bits. A
+   hard-only run is checked at weight 1 (plain distances), a mixed one at weight 255 for its hard blocks. */
+#define LONG_MAX_PAIRS 203U
+
+typedef struct {
+    size_t pairs;
+    unsigned int bits;
+} long_size;
+
+static const long_size LONG_STREAM = {148U, 144U};
+static const long_size LONG_BERT = {201U, 197U};
+static const long_size LONG_FACCH1 = {96U, 92U};
+static const long_size LONG_FACCH2 = {203U, 199U};
 
 enum { LONG_HARD = 0, LONG_SOFT = 1, LONG_MIXED = 2 };
 
 static void
-make_long_block(uint32_t* rng, int hard, uint8_t hard_weight, uint8_t* symbols, uint8_t* weights) {
-    for (size_t i = 0U; i < (size_t)LONG_PAIRS * 2U; i++) {
+make_long_block(uint32_t* rng, size_t pairs, int hard, uint8_t hard_weight, uint8_t* symbols, uint8_t* weights) {
+    for (size_t i = 0U; i < pairs * 2U; i++) {
         const uint32_t r = next_random(rng);
         if (hard) { /* hard bits as M17 passes them: 0 or 2 */
             symbols[i] = (uint8_t)((r & 1U) * 2U);
@@ -548,35 +575,47 @@ ref_min_cost(void) {
     return min;
 }
 
+/* One block through the library (in the protocol's bank) and through the reference; 0 when they decode alike. */
 static int
-long_run_decides_as_reference(const char* tag, uint32_t seed, size_t blocks, int kind) {
-    uint8_t symbols[LONG_PAIRS * 2U];
-    uint8_t weights[LONG_PAIRS * 2U];
-    uint8_t out[LONG_BITS / 8U];
-    uint8_t ref[LONG_BITS / 8U];
+long_block_decides_as_reference(const uint8_t* symbols, const uint8_t* weights, long_size size, int hard) {
+    uint8_t out[(LONG_MAX_PAIRS + 7U) / 8U];
+    uint8_t ref[(LONG_MAX_PAIRS + 7U) / 8U];
+    DSD_MEMSET(out, 0, sizeof(out));
+    DSD_MEMSET(ref, 0, sizeof(ref));
+    if (hard) {
+        CNXDNConvolution_start_m17();
+    } else {
+        CNXDNConvolution_start();
+    }
+    ref_begin_block_in(hard ? REF_BANK_M17 : REF_BANK_NXDN);
+    for (size_t i = 0U; i < size.pairs; i++) {
+        const uint8_t s0 = symbols[i * 2U];
+        const uint8_t s1 = symbols[(i * 2U) + 1U];
+        if (hard) {
+            CNXDNConvolution_decode(s0, s1);
+        } else {
+            CNXDNConvolution_decode_soft(s0, s1, weights[i * 2U], weights[(i * 2U) + 1U]);
+        }
+        ref_step(s0, s1, weights[i * 2U], weights[(i * 2U) + 1U]);
+    }
+    CNXDNConvolution_chainback(out, size.bits);
+    ref_traceback(ref, size.bits);
+    return memcmp(out, ref, sizeof(out)) != 0;
+}
+
+static int
+long_run_decides_as_reference(const char* tag, uint32_t seed, size_t blocks, int kind, long_size hard_size,
+                              long_size soft_size) {
+    uint8_t symbols[LONG_MAX_PAIRS * 2U];
+    uint8_t weights[LONG_MAX_PAIRS * 2U];
     uint32_t rng = seed;
     CNXDNConvolution_init();
     ref_reset();
     for (size_t b = 0U; b < blocks; b++) {
         const int hard = kind == LONG_HARD || (kind == LONG_MIXED && (b % 2U) == 0U);
-        make_long_block(&rng, hard, kind == LONG_HARD ? 1U : 255U, symbols, weights);
-        DSD_MEMSET(out, 0, sizeof(out));
-        DSD_MEMSET(ref, 0, sizeof(ref));
-        CNXDNConvolution_start();
-        ref_begin_block();
-        for (size_t i = 0U; i < LONG_PAIRS; i++) {
-            const uint8_t s0 = symbols[i * 2U];
-            const uint8_t s1 = symbols[(i * 2U) + 1U];
-            if (hard) {
-                CNXDNConvolution_decode(s0, s1);
-            } else {
-                CNXDNConvolution_decode_soft(s0, s1, weights[i * 2U], weights[(i * 2U) + 1U]);
-            }
-            ref_step(s0, s1, weights[i * 2U], weights[(i * 2U) + 1U]);
-        }
-        CNXDNConvolution_chainback(out, LONG_BITS);
-        ref_traceback(ref, LONG_BITS);
-        if (memcmp(out, ref, sizeof(out)) != 0) {
+        const long_size size = hard ? hard_size : soft_size;
+        make_long_block(&rng, size.pairs, hard, kind == LONG_HARD ? 1U : 255U, symbols, weights);
+        if (long_block_decides_as_reference(symbols, weights, size, hard) != 0) {
             DSD_FPRINTF(stderr, "%s: block %zu decodes differently (exact best path cost %llu)\n", tag, b,
                         (unsigned long long)ref_min_cost());
             return 1;
@@ -589,14 +628,114 @@ long_run_decides_as_reference(const char* tag, uint32_t seed, size_t blocks, int
     return 0;
 }
 
-/* At plain distances the path costs pass 16 bits after about 850 such hard blocks of noise. */
+/* At plain distances the path costs pass 16 bits after about 850 stream-frame-sized hard blocks of noise. */
 static int
 test_long_runs_decide_as_reference(void) {
     int rc = 0;
-    rc |= long_run_decides_as_reference("long-hard", 7U, 1100U, LONG_HARD);
-    rc |= long_run_decides_as_reference("long-soft", 0x85EBCA6BU, 200U, LONG_SOFT);
-    rc |= long_run_decides_as_reference("long-mixed", 0xC2B2AE35U, 400U, LONG_MIXED);
+    rc |= long_run_decides_as_reference("long-hard", 7U, 1100U, LONG_HARD, LONG_STREAM, LONG_STREAM);
+    rc |= long_run_decides_as_reference("long-hard-odd", 11U, 800U, LONG_HARD, LONG_BERT, LONG_BERT);
+    rc |= long_run_decides_as_reference("long-soft", 0x85EBCA6BU, 200U, LONG_SOFT, LONG_FACCH1, LONG_FACCH1);
+    rc |= long_run_decides_as_reference("long-soft-odd", 0x1B873593U, 200U, LONG_SOFT, LONG_FACCH2, LONG_FACCH2);
+    rc |= long_run_decides_as_reference("long-mixed", 0xC2B2AE35U, 400U, LONG_MIXED, LONG_STREAM, LONG_FACCH1);
+    rc |= long_run_decides_as_reference("long-mixed-odd", 0xCC9E2D51U, 400U, LONG_MIXED, LONG_BERT, LONG_FACCH2);
     return rc;
+}
+
+/* NXDN and M17 decodes keep separate path costs. An NXDN soft decode between two M17 hard decodes changes nothing in
+   the second, neither its decisions nor the costs it leaves (read through the decisions of a third), and an M17 hard
+   decode between two NXDN soft decodes changes nothing in the second, neither its decisions nor its saved costs. The
+   blocks are noise, so costs that carried into a decode would change its result. */
+typedef struct {
+    uint8_t symbols[LONG_MAX_PAIRS * 2U];
+    uint8_t weights[LONG_MAX_PAIRS * 2U];
+    long_size size;
+    int hard;
+} bank_block;
+
+static void
+bank_block_decode(const bank_block* blk, uint8_t* out) {
+    DSD_MEMSET(out, 0, (LONG_MAX_PAIRS + 7U) / 8U);
+    if (blk->hard) {
+        CNXDNConvolution_start_m17();
+    } else {
+        CNXDNConvolution_start();
+    }
+    for (size_t i = 0U; i < blk->size.pairs; i++) {
+        if (blk->hard) {
+            CNXDNConvolution_decode(blk->symbols[i * 2U], blk->symbols[(i * 2U) + 1U]);
+        } else {
+            CNXDNConvolution_decode_soft(blk->symbols[i * 2U], blk->symbols[(i * 2U) + 1U], blk->weights[i * 2U],
+                                         blk->weights[(i * 2U) + 1U]);
+        }
+    }
+    CNXDNConvolution_chainback(out, blk->size.bits);
+}
+
+static void
+bank_block_make(bank_block* blk, uint32_t* rng, int hard) {
+    blk->hard = hard;
+    const int longer = (next_random(rng) & 1U) != 0U;
+    if (hard) {
+        blk->size = longer ? LONG_BERT : LONG_STREAM;
+    } else {
+        blk->size = longer ? LONG_FACCH2 : LONG_FACCH1;
+    }
+    make_long_block(rng, blk->size.pairs, hard, 255U, blk->symbols, blk->weights);
+}
+
+static int
+test_protocols_keep_their_own_costs(void) {
+    static bank_block m17[3];
+    static bank_block nxdn[2];
+    uint8_t alone[3][(LONG_MAX_PAIRS + 7U) / 8U];
+    uint8_t between[3][(LONG_MAX_PAIRS + 7U) / 8U];
+    uint32_t rng = 0x68E31DA4U;
+    int nxdn_between = 0;
+    int m17_between = 0;
+    for (size_t trial = 0U; trial < 60U; trial++) {
+        for (size_t k = 0U; k < 3U; k++) {
+            bank_block_make(&m17[k], &rng, 1);
+        }
+        bank_block_make(&nxdn[0], &rng, 0);
+        bank_block_make(&nxdn[1], &rng, 0);
+
+        CNXDNConvolution_init();
+        bank_block_decode(&m17[0], alone[0]);
+        bank_block_decode(&m17[1], alone[1]);
+        bank_block_decode(&m17[2], alone[2]);
+        CNXDNConvolution_init();
+        bank_block_decode(&m17[0], between[0]);
+        bank_block_decode(&nxdn[0], between[2]);
+        bank_block_decode(&m17[1], between[1]);
+        bank_block_decode(&m17[2], between[2]);
+        if (nxdn_between == 0
+            && (memcmp(alone[1], between[1], sizeof(alone[1])) != 0
+                || memcmp(alone[2], between[2], sizeof(alone[2])) != 0)) {
+            DSD_FPRINTF(stderr, "nxdn-between-m17: trial %zu: the NXDN decode changed the result of the M17 decodes\n",
+                        trial);
+            nxdn_between = 1;
+        }
+
+        CNXDNConvolution_costs costs_alone;
+        CNXDNConvolution_costs costs_between;
+        CNXDNConvolution_init();
+        bank_block_decode(&nxdn[0], alone[0]);
+        bank_block_decode(&nxdn[1], alone[1]);
+        CNXDNConvolution_save(&costs_alone);
+        CNXDNConvolution_init();
+        bank_block_decode(&nxdn[0], between[0]);
+        bank_block_decode(&m17[0], between[2]);
+        bank_block_decode(&nxdn[1], between[1]);
+        CNXDNConvolution_save(&costs_between);
+        if (m17_between == 0
+            && (memcmp(alone[1], between[1], sizeof(alone[1])) != 0
+                || memcmp(&costs_alone, &costs_between, sizeof(costs_alone)) != 0)) {
+            DSD_FPRINTF(stderr, "m17-between-nxdn: trial %zu: the M17 decode changed the result of the NXDN decode\n",
+                        trial);
+            m17_between = 1;
+        }
+    }
+    return nxdn_between | m17_between;
 }
 
 static int
@@ -626,6 +765,7 @@ main(void) {
     rc |= test_random_weights_decide_as_reference();
     rc |= test_mixed_hard_soft_blocks_decide_as_reference();
     rc |= test_long_runs_decide_as_reference();
+    rc |= test_protocols_keep_their_own_costs();
     rc |= test_hard_step_is_the_full_weight_soft_step();
     rc |= test_hard_step_reads_above_2_as_2();
     rc |= test_chainback_zero_bits_preserves_output();

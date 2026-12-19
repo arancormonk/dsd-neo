@@ -26,8 +26,8 @@
 /* Include ------------------------------------------------------------------*/
 
 #include <dsd-neo/protocol/nxdn/nxdn_convolution.h>
+#include <stddef.h>
 #include <stdint.h>
-#include <stdlib.h>
 #include "dsd-neo/core/safe_api.h"
 
 static const uint8_t CNXDNConvolution_BIT_MASK_TABLE[8] = {0x80U, 0x40U, 0x20U, 0x10U, 0x08U, 0x04U, 0x02U, 0x01U};
@@ -46,9 +46,21 @@ static const unsigned int CNXDNConvolution_NUM_OF_STATES_D2 = 8U;
 static const uint32_t CNXDNConvolution_HARD_WEIGHT = 255U;
 static const unsigned int CNXDNConvolution_K = 5U;
 
-//NOTE:
-static uint16_t m_metrics1[16];
-static uint16_t m_metrics2[16];
+/*
+ * Retained path costs, one bank per protocol. NXDN's decodes (CNXDNConvolution_start()) and M17's
+ * (CNXDNConvolution_start_m17()) each start from the costs the previous decode of their own protocol left, so neither
+ * protocol's decodes carry into the other's. A bank's steps alternate between its two arrays; latest says which one
+ * holds its last decode's final costs. For the bank in use that is m_oldMetrics, written back at the next start().
+ */
+typedef struct {
+    uint16_t metrics[2][16];
+    uint8_t latest;
+} CNXDNConvolution_bank;
+
+enum { CNXDNConvolution_BANK_NXDN = 0, CNXDNConvolution_BANK_M17 = 1 };
+
+static CNXDNConvolution_bank m_banks[2];
+static CNXDNConvolution_bank* m_bank = NULL; /* the bank the steps since the last start work on */
 static uint64_t m_decisions[8 * 300];
 static uint16_t* m_oldMetrics = NULL;
 static uint16_t* m_newMetrics = NULL;
@@ -163,36 +175,65 @@ CNXDNConvolution_chainback(unsigned char* out, unsigned int nBits) {
     }
 }
 
-void
-CNXDNConvolution_start(void) {
-    /* The decode starts from the path costs the previous one left, whichever protocol's; fresh costs per decode are
-       a separate change. */
-    m_oldMetrics = m_metrics1;
-    m_newMetrics = m_metrics2;
+/* The array that holds the latest costs of bank @p id. */
+static uint16_t*
+CNXDNConvolution_latest(unsigned int id) {
+    if (&m_banks[id] == m_bank && m_oldMetrics != NULL) {
+        return m_oldMetrics;
+    }
+    return m_banks[id].metrics[m_banks[id].latest];
+}
+
+/*
+ * A decode starts from the final costs of the previous decode in @p bank, whatever its step count. (Before the banks,
+ * start() always took the first array, which after an odd number of steps held the costs of the second-to-last step.)
+ * Fresh costs per decode are a separate change.
+ */
+static void
+CNXDNConvolution_start_bank(CNXDNConvolution_bank* bank) {
+    if (m_bank != NULL && m_oldMetrics != NULL) {
+        m_bank->latest = m_oldMetrics == m_bank->metrics[1] ? 1U : 0U;
+    }
+    m_bank = bank;
+    m_oldMetrics = bank->metrics[bank->latest];
+    m_newMetrics = bank->metrics[bank->latest ^ 1U];
     m_dp = m_decisions;
 }
 
-_Static_assert(sizeof(CNXDNConvolution_costs) == sizeof(m_metrics1), "the saved costs hold every state's path cost");
+void
+CNXDNConvolution_start(void) {
+    CNXDNConvolution_start_bank(&m_banks[CNXDNConvolution_BANK_NXDN]);
+}
+
+void
+CNXDNConvolution_start_m17(void) {
+    CNXDNConvolution_start_bank(&m_banks[CNXDNConvolution_BANK_M17]);
+}
+
+_Static_assert(sizeof(CNXDNConvolution_costs) == sizeof(m_banks[0].metrics[0]),
+               "the saved costs hold every state's path cost");
 
 void
 CNXDNConvolution_save(CNXDNConvolution_costs* out) {
     if (out != NULL) {
-        DSD_MEMCPY(out->metrics, m_metrics1, sizeof(out->metrics));
+        DSD_MEMCPY(out->metrics, CNXDNConvolution_latest(CNXDNConvolution_BANK_NXDN), sizeof(out->metrics));
     }
 }
 
 void
 CNXDNConvolution_restore(const CNXDNConvolution_costs* saved) {
     if (saved != NULL) {
-        DSD_MEMCPY(m_metrics1, saved->metrics, sizeof(m_metrics1));
+        DSD_MEMCPY(CNXDNConvolution_latest(CNXDNConvolution_BANK_NXDN), saved->metrics, sizeof(saved->metrics));
     }
 }
 
 void
 CNXDNConvolution_init(void) {
-    DSD_MEMSET(m_metrics1, 0x0, sizeof(m_metrics1));
-    DSD_MEMSET(m_metrics2, 0x0, sizeof(m_metrics2));
+    DSD_MEMSET(m_banks, 0x0, sizeof(m_banks));
     DSD_MEMSET(m_decisions, 0x0, sizeof(m_decisions));
+    m_bank = NULL;
+    m_oldMetrics = NULL;
+    m_newMetrics = NULL;
 }
 
 /*

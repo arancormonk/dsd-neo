@@ -1364,11 +1364,36 @@ test_lich48_dcr_probe_decodes_as_the_dcr_route(void) {
     return rc;
 }
 
-/* The path costs an NXDN soft decode leaves are where the next decode on the shared decoder starts, an M17 stream
-   frame's hard decode included (CNXDNConvolution_start()). A checked SACCH, then a clean all-zero 148-step hard decode
-   with a 144-bit chainback (an M17 stream frame's): the hard decode reads all zero, as from a fresh decoder. With
-   the soft costs on a scale 255 times the hard ones, the SACCH's leftover costs outweighed the frame and its first
-   bits read 0xA000. */
+/* A FACCH2 decode is 203 steps, an odd count: the next decode starts from its final path costs, not from those of
+   its second-to-last step. A clean FACCH2 (RAN 9, message type 0x08) at full reliability, then the same field with
+   bit 203 flipped: both pass their CRC-15 (0x455B). Started from the second-to-last step's costs, the second read
+   0x2C92 against 0x4830. */
+static int
+test_facch2_after_an_odd_length_decode(void) {
+    uint8_t trellis[208];
+    uint8_t field[348];
+    uint8_t reliab[348];
+    make_facch2_trellis(trellis, 0U, 9U, 8U);
+    make_facch2_soft_bits(field, trellis, 0);
+    DSD_MEMSET(reliab, 255, sizeof(reliab));
+    CNXDNConvolution_init();
+    nxdn_facch2_decode first;
+    nxdn_facch2_udch_decode_soft(field, reliab, &first);
+    int rc = expect_u16("odd-length-first-facch2-crc", first.crc, 0x455BU);
+    rc |= expect_u16("odd-length-first-facch2-check", first.check, 0x455BU);
+    field[203] ^= 1U;
+    nxdn_facch2_decode second;
+    nxdn_facch2_udch_decode_soft(field, reliab, &second);
+    rc |= expect_u16("odd-length-second-facch2-crc", second.crc, 0x455BU);
+    rc |= expect_u16("odd-length-second-facch2-check", second.check, 0x455BU);
+    return rc;
+}
+
+/* The path costs an NXDN soft decode leaves do not carry into an M17 decode (CNXDNConvolution_start_m17()): each
+   protocol starts from its own. A checked SACCH, then a clean all-zero 148-step hard decode with a 144-bit chainback
+   started as M17prepareStream() starts its stream-frame decode: it reads all zero, as from a fresh decoder. When the
+   SACCH's costs carried into it on a scale 255 times the hard ones, they changed its result: its first bits read
+   0xA000. */
 static int
 test_soft_costs_left_for_a_hard_decode(void) {
     static const char sacch_hex[] = "004010002118062";
@@ -1383,7 +1408,7 @@ test_soft_costs_left_for_a_hard_decode(void) {
     CNXDNConvolution_init();
     const nxdn_field_decode sacch = nxdn_sacch_decode_soft(field, reliab);
     int rc = expect_int("soft-then-hard-sacch-passes", sacch.crc == sacch.check, 1);
-    CNXDNConvolution_start();
+    CNXDNConvolution_start_m17();
     for (int i = 0; i < 148; i++) {
         CNXDNConvolution_decode(0U, 0U);
     }
@@ -3990,6 +4015,7 @@ main(void) {
     rc |= test_lich48_dcr_probe_decodes_as_the_dcr_route();
     rc |= test_lich48_failed_reading_leaves_the_facch2_costs();
     rc |= test_soft_costs_left_for_a_hard_decode();
+    rc |= test_facch2_after_an_odd_length_decode();
     rc |= test_dcr_superframe_interruptions();
     rc |= test_data_header_keeps_the_sacch_superframe();
 
