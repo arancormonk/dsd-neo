@@ -1880,44 +1880,14 @@ m17_apply_lsf_result(dsd_state* state, const struct m17_lsf_result* res) {
 static void
 M17prepareStream(const dsd_opts* opts, dsd_state* state, const uint8_t* m17_bits) {
 
-    int i, k, x;
-    uint8_t m17_punc[275]; //25 * 11 = 275
-    DSD_MEMSET(m17_punc, 0, sizeof(m17_punc));
-    for (i = 0; i < 272; i++) {
-        m17_punc[i] = m17_bits[i + 96];
-    }
-
-    //depuncture the bits
-    uint8_t m17_depunc[300]; //25 * 12 = 300
-    DSD_MEMSET(m17_depunc, 0, sizeof(m17_depunc));
-    k = 0;
-    x = 0;
-    for (i = 0; i < 25; i++) {
-        m17_depunc[k++] = m17_punc[x++];
-        m17_depunc[k++] = m17_punc[x++];
-        m17_depunc[k++] = m17_punc[x++];
-        m17_depunc[k++] = m17_punc[x++];
-        m17_depunc[k++] = m17_punc[x++];
-        m17_depunc[k++] = m17_punc[x++];
-        m17_depunc[k++] = m17_punc[x++];
-        m17_depunc[k++] = m17_punc[x++];
-        m17_depunc[k++] = m17_punc[x++];
-        m17_depunc[k++] = m17_punc[x++];
-        m17_depunc[k++] = m17_punc[x++];
-        m17_depunc[k++] = 0;
-    }
-
-    //setup the convolutional decoder
-    uint8_t temp[300];
+    int i;
+    /* The 272 punctured bits after the LICH, depunctured to the 296 coded bits (24 of them erasures). */
+    uint8_t temp[M17_STREAM_TYPE2_BITS];
     uint8_t m_data[28];
     uint8_t trellis_buf[144];
     DSD_MEMSET(trellis_buf, 0, sizeof(trellis_buf));
-    DSD_MEMSET(temp, 0, sizeof(temp));
     DSD_MEMSET(m_data, 0, sizeof(m_data));
-
-    for (i = 0; i < 296; i++) {
-        temp[i] = m17_depunc[i] << 1;
-    }
+    m17_depuncture_p2_observations(&m17_bits[96], M17_STREAM_PUNCTURED_BITS, temp, M17_STREAM_TYPE2_BITS);
 
     CNXDNConvolution_start();
     for (i = 0; i < 148; i++) {
@@ -2115,16 +2085,16 @@ m17_read_payload_randomized_bits(dsd_opts* opts, dsd_state* state, uint8_t* out_
 }
 
 void
-m17_depuncture_p2_hard(const uint8_t* punctured, uint8_t* depunc, int depunc_bits) {
-    if (punctured == NULL || depunc == NULL || depunc_bits < 0) {
+m17_depuncture_p2_observations(const uint8_t* sent, int sent_bits, uint8_t* obs, int coded_bits) {
+    if (sent == NULL || obs == NULL || sent_bits < 0 || coded_bits < 0) {
         return;
     }
     int bit_in = 0;
-    for (int i = 0; i < depunc_bits; i++) {
-        if (m17_puncture_pattern_2[i % M17_PUNCTURE_P2_LEN] == 1U && bit_in < M17_PAYLOAD_BITS) {
-            depunc[i] = punctured[bit_in++];
+    for (int i = 0; i < coded_bits; i++) {
+        if (m17_puncture_pattern_2[i % M17_PUNCTURE_P2_LEN] == 1U && bit_in < sent_bits) {
+            obs[i] = (uint8_t)((sent[bit_in++] & 1U) << 1U);
         } else {
-            depunc[i] = 0U;
+            obs[i] = 1U; /* not sent: an erasure */
         }
     }
 }
@@ -2134,20 +2104,15 @@ m17_decode_bert_payload_bits(const uint8_t* m17_bits, uint8_t* bert_bits) {
     if (m17_bits == NULL || bert_bits == NULL) {
         return;
     }
-    uint8_t depunc[M17_BERT_TYPE2_BITS];
+    /* The 368 sent bits, depunctured to the 402 coded bits: 33 punctured positions and position 401 (P2 keeps 369 and
+       the last is not sent) are erasures. */
     uint8_t temp[M17_BERT_TYPE2_BITS];
     uint8_t m_data[25];
     uint8_t decoded_bits[200];
-    DSD_MEMSET(depunc, 0, sizeof(depunc));
-    DSD_MEMSET(temp, 0, sizeof(temp));
     DSD_MEMSET(m_data, 0, sizeof(m_data));
     DSD_MEMSET(decoded_bits, 0, sizeof(decoded_bits));
     DSD_MEMSET(bert_bits, 0, M17_BERT_PAYLOAD_BITS);
-
-    m17_depuncture_p2_hard(m17_bits, depunc, M17_BERT_TYPE2_BITS);
-    for (int i = 0; i < M17_BERT_TYPE2_BITS; i++) {
-        temp[i] = depunc[i] << 1U;
-    }
+    m17_depuncture_p2_observations(m17_bits, M17_PAYLOAD_BITS, temp, M17_BERT_TYPE2_BITS);
 
     CNXDNConvolution_start();
     for (int i = 0; i < (M17_BERT_PAYLOAD_BITS + M17_BERT_FLUSH_BITS); i++) {
