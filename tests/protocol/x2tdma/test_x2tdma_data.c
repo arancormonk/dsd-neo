@@ -70,9 +70,10 @@ set_bursttype(int dibits[90], const char bursttype[5], int inverted) {
 /* The frame sync accepted the data sync after its call read the newest @p own of the 66 dibits before the sync word
    (and the sync word): those as its re-read gives them (dsd_state::x2tdma_reread, @p dibits' values, each a hard
    decision), while dibit_buf holds what the hunt wrote there, the sign of each symbol only (1 or 3): what @p dibits
-   says with its low bit set. The older ones are dibit_buf's as @p dibits has them. */
+   says with its low bit set, or with @p offset, a receiver's that reads the levels at half gain about +0.8, where only
+   -3 reads below zero (the rest read 1). The older ones are dibit_buf's as @p dibits has them. */
 static void
-use_reread(dsd_state* state, int dibits[90], int own) {
+use_reread(dsd_state* state, int dibits[90], int own, int offset) {
     dsd_x2tdma_reread* rr = &state->x2tdma_reread;
     DSD_MEMSET(rr, 0, sizeof(*rr));
     rr->count = (uint16_t)own;
@@ -84,7 +85,7 @@ use_reread(dsd_state* state, int dibits[90], int own) {
         rr->soft[i].reliability = 255U;
         rr->soft[i].llr[0] = (int16_t)((dibits[pos] & 2) ? 255 : -255);
         rr->soft[i].llr[1] = (int16_t)((dibits[pos] & 1) ? 255 : -255);
-        dibits[pos] |= 1;
+        dibits[pos] = offset ? (dibits[pos] == 3 ? 3 : 1) : (dibits[pos] | 1);
     }
 }
 
@@ -185,18 +186,21 @@ test_burst_not_read_back_whole_decodes_nothing(void) {
    where a PI header (0000) reads as 0101 (MBC); the slot from the re-read CACH too, the sync word from dibit_buf. When
    the call read only the slot type's last dibits and the sync word, the older dibits (the CACH, the slot type's
    colour code) are dibit_buf's, as the reader before wrote them, and only the newest are re-read. A re-read another
-   accept made (a symbol was read since) is not read: the burst type is then dibit_buf's sign-only 0101. */
+   accept made (a symbol was read since) is not read: the burst type is then dibit_buf's sign-only 0101. On an offset
+   receiver the CACH's slot bit is the re-read's too: dibit_buf's sign reads that -1 symbol as 1, slot 0. */
 static void
 test_burst_type_comes_from_the_reread(void) {
     static const struct {
         int own;
         int stale;
+        int offset;
         int slot;
         const char* fsubtype;
     } cases[] = {
-        {66, 0, 1, " PI Header    "},
-        {3, 0, 1, " PI Header    "},
-        {66, 1, 1, " MBC          "},
+        {66, 0, 0, 1, " PI Header    "},
+        {3, 0, 0, 1, " PI Header    "},
+        {66, 1, 0, 1, " MBC          "},
+        {66, 0, 1, 1, " PI Header    "},
     };
 
     for (size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); c++) {
@@ -209,9 +213,9 @@ test_burst_type_comes_from_the_reread(void) {
         set_slot_from_cach(dibits, 1, 0);
         set_bursttype(dibits, "0000", 0);
         set_sync(dibits, X2TDMA_BS_DATA_SYNC, 0);
-        use_reread(state, dibits, cases[c].own);
+        use_reread(state, dibits, cases[c].own, cases[c].offset);
         assert(dibits[63] == 1 && dibits[64] == 1);
-        assert(cases[c].own == 66 ? dibits[2] == 3 : dibits[2] == 2);
+        assert(cases[c].own == 66 ? dibits[2] == (cases[c].offset ? 1 : 3) : dibits[2] == 2);
         if (cases[c].stale) {
             state->symbol_clock = state->x2tdma_reread.clock + 1U;
         }

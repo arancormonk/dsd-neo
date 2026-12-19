@@ -1156,11 +1156,11 @@ frame_sync_try_p25p1(frame_sync_match_ctx* ctx) {
 
 static int frame_sync_symbols_read(const frame_sync_match_ctx* ctx);
 
-/* The X2-TDMA re-read (dsd_x2tdma_reread) at an accept whose call read @p own symbols itself (the sync word's 24
- * among them), the hunt writing only their signs into dibit_buf: as many of the newest of the @p span dibits before the
- * sync word as the call read, sliced again from the symbol history on the thresholds the sync word set, at the polarity
- * received (dmr_resample_before_sync()), each with its own symbol's soft metric for its new dibit on them
- * (dsd_dibit_soft_from_symbol()), whatever the input. */
+/* The X2-TDMA re-read (dsd_x2tdma_reread) at an accept whose call's newest @p own reads (the sync word's 24 among
+ * them) the hunt wrote into dibit_buf as signs only (frame_sync_symbols_read()): as many of the newest of the @p span
+ * dibits before the sync word as those, sliced again from the symbol history on the thresholds the sync word set, at
+ * the polarity received (dmr_resample_before_sync()), each with its own symbol's soft metric for its new dibit on them
+ * (dsd_dibit_soft_from_symbol()), whatever the input. A four-level decision the CQPSK hunt stored stays dibit_buf's. */
 static void
 frame_sync_x2tdma_reread(dsd_state* state, int own, int span) {
     dsd_x2tdma_reread* reread = &state->x2tdma_reread;
@@ -1215,7 +1215,7 @@ frame_sync_accept_x2tdma(frame_sync_match_ctx* ctx, int synctype, const char* la
     }
     state->lastsynctype = synctype;
     dsd_sync_warm_start_thresholds_outer_only(opts, state, 24);
-    /* What of the read-back before the sync word this call read itself holds only the hunt's signs: sliced again. */
+    /* What of the read-back before the sync word this call read itself and stored as signs only: sliced again. */
     frame_sync_x2tdma_reread(state, frame_sync_symbols_read(ctx), (int)lookback - DMR_SYNC_SYMBOLS);
     return synctype;
 }
@@ -3902,8 +3902,10 @@ frame_sync_store_dmr_payload_symbol(dsd_state* state, float symbol, int cqpsk_4l
     state->dmr_payload_p++;
 }
 
+/* Stores @p symbol's dibit in dibit_buf and the DMR payload buffers; *@p four_level is 1 when dibit_buf took a
+ * four-level decision (the CQPSK hunt's), 0 when it took a sign. */
 static int
-frame_sync_process_dibit_and_payload(dsd_opts* opts, dsd_state* state, float symbol) {
+frame_sync_process_dibit_and_payload(dsd_opts* opts, dsd_state* state, float symbol, int* four_level) {
     if (state->dibit_buf_p > state->dibit_buf + 900000) {
         state->dibit_buf_p = state->dibit_buf + 200;
     }
@@ -3913,13 +3915,15 @@ frame_sync_process_dibit_and_payload(dsd_opts* opts, dsd_state* state, float sym
     frame_sync_capture_symbol(opts, state, dibit, symbol, cqpsk_4level);
     frame_sync_reset_dmr_payload_ptrs(state);
     frame_sync_store_dmr_payload_symbol(state, symbol, cqpsk_4level);
+    *four_level = cqpsk_4level;
     return dibit;
 }
 
 #ifdef DSD_NEO_TEST_HOOKS
 int
 dsd_frame_sync_test_process_dibit_and_payload(dsd_opts* opts, dsd_state* state, float symbol) {
-    return frame_sync_process_dibit_and_payload(opts, state, symbol);
+    int four_level = 0;
+    return frame_sync_process_dibit_and_payload(opts, state, symbol, &four_level);
 }
 #endif
 
@@ -3937,9 +3941,10 @@ typedef struct frame_sync_runtime_ctx {
        itself, after any a dropped P25p1 candidate's carry brought that the buffers still hold
        (frame_sync_history_resume()); the rest were carried from the last call. */
     int own_count;
-    /* The symbol clock before the first symbol this call read in the current epoch: those since are its own reads,
-       whose dibits the hunt wrote into dibit_buf as signs (frame_sync_symbols_read()). A taken-up history's are not;
-       a read that met an epoch change starts them over from its own symbol (frame_sync_history_confirm()). */
+    /* The symbol clock before the first symbol of the trailing run this call read in the current epoch and the hunt
+       wrote into dibit_buf as signs (frame_sync_symbols_read()). A taken-up history's are not among them; a read that
+       met an epoch change starts them over from its own symbol (frame_sync_history_confirm()), and one the CQPSK hunt
+       stored as a four-level decision from the next (frame_sync_note_hunt_store()). */
     uint64_t read_from_clock;
     /* 1 for a test's sign-only window, which has no levels to read (dsd_frame_sync_test_try_protocol_matches()). */
     int sign_only;
@@ -4100,10 +4105,15 @@ frame_sync_runtime_restart(frame_sync_runtime_ctx* rt, const dsd_opts* opts, con
     const frame_sync_cc_stamps cc_stamp_at_entry = rt->cc_stamp_at_entry;
     const int quiet_live = rt->quiet_live;
     const uint64_t read_from_clock = rt->read_from_clock;
+    const uint32_t read_epoch = rt->window_epoch;
     frame_sync_runtime_init(rt, opts, state);
     rt->cc_stamp_at_entry = cc_stamp_at_entry;
     rt->quiet_live = quiet_live;
-    rt->read_from_clock = read_from_clock;
+    /* The call's reads count on in the epoch they were read in; one that moved since (a tune reconciled at a handback)
+       starts them over from here (frame_sync_runtime_init()). */
+    if (read_epoch == state->symbol_clock_epoch) {
+        rt->read_from_clock = read_from_clock;
+    }
 }
 
 static int
@@ -4398,8 +4408,19 @@ frame_sync_history_push(frame_sync_runtime_ctx* rt, char symbol) {
     }
 }
 
-/* How many symbols the call matching @p ctx read itself in the current epoch, the newest of the symbol history
- * (frame_sync_runtime_ctx::read_from_clock), up to what an int holds. */
+/* The symbol just read was stored as a four-level decision (@p four_level, the CQPSK hunt's on its fixed boundaries):
+ * the X2-TDMA re-read takes none of the call's reads up to it, which dibit_buf holds as decided
+ * (frame_sync_runtime_ctx::read_from_clock). The hunt can change its storing within a call (a modulation step, the RTL
+ * CQPSK timing's status), so this runs at every read. */
+static void
+frame_sync_note_hunt_store(frame_sync_runtime_ctx* rt, const dsd_state* state, int four_level) {
+    if (four_level) {
+        rt->read_from_clock = state->symbol_clock;
+    }
+}
+
+/* How many symbols the call matching @p ctx read itself in the current epoch and stored as signs, the newest of the
+ * symbol history (frame_sync_runtime_ctx::read_from_clock), up to what an int holds. */
 static int
 frame_sync_symbols_read(const frame_sync_match_ctx* ctx) {
     if (ctx->history == NULL || ctx->state->symbol_clock < ctx->history->read_from_clock) {
@@ -6546,7 +6567,9 @@ getFrameSync(dsd_opts* opts, dsd_state* state) {
         frame_sync_history_confirm(&rt, state);
         frame_sync_update_symbol_ring(opts, state, rt.symbol, rt.lbuf, &rt.lidx, &rt.level_count, rt.t_max);
         frame_sync_maybe_auto_switch_modulation(opts, state, rt.t_max, &rt.lastt);
-        rt.dibit = frame_sync_process_dibit_and_payload(opts, state, rt.symbol);
+        int four_level = 0;
+        rt.dibit = frame_sync_process_dibit_and_payload(opts, state, rt.symbol, &four_level);
+        frame_sync_note_hunt_store(&rt, state, four_level);
         frame_sync_history_push(&rt, (char)('0' + (rt.dibit & 0x3)));
 
         if (rt.history_count >= 8) {

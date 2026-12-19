@@ -26,6 +26,7 @@
 #include <dsd-neo/core/sync_patterns.h>
 #include <dsd-neo/core/synctype_ids.h>
 #include <dsd-neo/dsp/frame_sync.h>
+#include <dsd-neo/dsp/symbol_levels.h>
 #include <dsd-neo/dsp/sync_calibration.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -148,6 +149,20 @@ push_history(rig* r, const char* sync, int count) {
     const int total = (int)(sizeof(symbols) / sizeof(symbols[0]));
     for (int i = total - count; i < total; i++) {
         dsd_symbol_history_push(r->state, symbols[i]);
+        r->state->symbol_clock++;
+    }
+}
+
+/* Pushes a legacy capture's replay into the history, oldest first: the dibits seed_payload() seeds, then the sync word,
+   each at the level the capture's reader gives its dibit (dsd_symbol_level_from_dibit()). */
+static void
+push_legacy_history(rig* r, const char* sync) {
+    for (int i = 0; i < SEEDED - SYNC; i++) {
+        dsd_symbol_history_push(r->state, dsd_symbol_level_from_dibit((uint8_t)((i * 3 + 1) & 3)));
+        r->state->symbol_clock++;
+    }
+    for (int i = 0; i < SYNC; i++) {
+        dsd_symbol_history_push(r->state, dsd_symbol_level_from_dibit(sync[i] == '1' ? 1U : 3U));
         r->state->symbol_clock++;
     }
 }
@@ -458,7 +473,7 @@ recorded_soft(int i) {
     return s;
 }
 
-/* Erasures: the capture had no confidence in them, which no re-read may give them. */
+/* Erasures: the capture had no confidence in them; the re-read measures its own symbols for them as for any other. */
 static dsd_dibit_soft_t
 erased_soft(int i) {
     (void)i;
@@ -482,11 +497,13 @@ recorded_for_seeded_soft(int i) {
     return s;
 }
 
-/* A symbol-capture replay rebuilds every one of the 66 entries from its own re-read symbol as live input does,
-   whatever the capture recorded there: the re-read sliced their decisions again on the sync word's thresholds, and a
-   recorded metric describes the decision the capture made, which need not be the new one. */
+/* A symbol-capture replay of @p format rebuilds every one of the 66 entries from its own re-read symbol as live input
+   does, whatever the capture recorded there: the re-read sliced their decisions again on the sync word's thresholds,
+   and a recorded metric describes the decision the capture made, which need not be the new one. A legacy capture's
+   symbols are its dibits' levels (push_legacy_history()), whose metrics on the thresholds the sync word sets are not a
+   hard decision's 255 either. */
 static int
-run_replay_accept(const char* what, dsd_dibit_soft_t (*soft_of)(int i)) {
+run_replay_accept(const char* what, uint8_t format, dsd_dibit_soft_t (*soft_of)(int i)) {
     rig r;
     int rc = 0;
     if (!rig_init(&r, AUDIO_IN_SYMBOL_BIN)) {
@@ -494,8 +511,12 @@ run_replay_accept(const char* what, dsd_dibit_soft_t (*soft_of)(int i)) {
         rig_free(&r);
         return 1;
     }
-    r.state->symbol_replay_format = DSD_SYMBOL_REPLAY_FORMAT_SOFT;
-    push_history(&r, DMR_BS_VOICE_SYNC, READBACK + 10);
+    r.state->symbol_replay_format = format;
+    if (format == DSD_SYMBOL_REPLAY_FORMAT_LEGACY) {
+        push_legacy_history(&r, DMR_BS_VOICE_SYNC);
+    } else {
+        push_history(&r, DMR_BS_VOICE_SYNC, READBACK + 10);
+    }
     seed_payload(&r, SEEDED + 5, soft_of);
     if (dsd_frame_sync_test_try_protocol_matches(r.opts, r.state, DMR_BS_VOICE_SYNC, SYNC)
         != DSD_SYNC_DMR_BS_VOICE_POS) {
@@ -523,10 +544,11 @@ run_replay_accept(const char* what, dsd_dibit_soft_t (*soft_of)(int i)) {
 static int
 test_replay_accept_rebuilds_every_reread_metric(void) {
     int rc = 0;
-    rc |= run_replay_accept("legacy capture", legacy_soft);
-    rc |= run_replay_accept("recorded capture", recorded_soft);
-    rc |= run_replay_accept("recorded for the decision before the re-read", recorded_for_seeded_soft);
-    rc |= run_replay_accept("erasures", erased_soft);
+    rc |= run_replay_accept("legacy capture", DSD_SYMBOL_REPLAY_FORMAT_LEGACY, legacy_soft);
+    rc |= run_replay_accept("recorded capture", DSD_SYMBOL_REPLAY_FORMAT_SOFT, recorded_soft);
+    rc |= run_replay_accept("recorded for the decision before the re-read", DSD_SYMBOL_REPLAY_FORMAT_SOFT,
+                            recorded_for_seeded_soft);
+    rc |= run_replay_accept("erasures", DSD_SYMBOL_REPLAY_FORMAT_SOFT, erased_soft);
     return rc;
 }
 

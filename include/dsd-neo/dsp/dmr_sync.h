@@ -44,7 +44,8 @@ struct dsd_state;
  * Slices the @p count symbols before the sync word, the newest DMR_SYNC_SYMBOLS of the symbol history when
  * @p sync_sample_offset is 0, on the four-level thresholds the state holds now, at the polarity received (+3 1, +1 0, -1 2, -3 3), into
  * @p out_dibits, oldest first. DMR re-reads its CACH and message prefix with it (dmr_resample_cach()), X2-TDMA the
- * dibits a burst reads back before its sync word.
+ * newest of the dibits a burst reads back before its sync word, those the accepting call read itself and stored as
+ * signs only.
  *
  * @param state Decoder state with thresholds and symbol history
  * @param sync_sample_offset Sample offset where sync was detected, relative to the history's head; typically 0

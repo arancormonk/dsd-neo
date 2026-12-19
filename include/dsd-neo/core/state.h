@@ -230,9 +230,10 @@ typedef struct {
 
 /* The X2-TDMA re-read (dsd_state::x2tdma_reread). An X2-TDMA decoder reads its burst's dibits before the sync word back
  * from dibit_buf, where a frame reader wrote them four-level, except those the frame sync call that accepted the sync
- * read itself: the hunt wrote only their signs there. At the accept those, the newest before the sync word, are sliced
- * again from the symbol history on the thresholds the sync word set, at the polarity received, each with its symbol's
- * soft metric on them (frame_sync_accept_x2tdma()). */
+ * read itself and stored as signs only (the hunt off the RTL CQPSK path; the CQPSK hunt's are four-level decisions,
+ * which stand). At the accept those, the newest before the sync word, are sliced again from the symbol history on the
+ * thresholds the sync word set, at the polarity received, each with its symbol's soft metric on them
+ * (frame_sync_accept_x2tdma()). */
 typedef struct {
     /* Oldest first: dibit[count - 1] is the one just before the sync word. */
     uint8_t dibit[DSD_X2TDMA_REREAD_MAX];

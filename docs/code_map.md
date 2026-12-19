@@ -2224,13 +2224,19 @@ Tests: `tests/engine/test_engine_trunk_scan.c` (`ENGINE_TRUNK_SCAN`) and
   their burst's read-back from `dibit_buf` as before, the 120 (voice) or 66 (data) dibits before the sync word as the
   reader before (the last superframe's `skipDibit()`, say) wrote them four-level, at a hard decision's 255, except
   those the frame sync call accepting the sync read itself, of which the hunt wrote only the signs: those, as many of
-  the newest as the call read in the current epoch before the sync word (`frame_sync_symbols_read()`,
-  `frame_sync_runtime_ctx::read_from_clock`: none of a history taken up from the last call, and only those since an
-  epoch change the call's read met), `frame_sync_accept_x2tdma()` slices again from the history once the sync word set
-  the thresholds (`dmr_resample_before_sync()`, which `dmr_resample_cach()` shares), each with its own symbol's soft
-  metric on them, whatever the input, into `dsd_state::x2tdma_reread`, which the decoders take only for the accept
-  they decode (`dsd_state_x2tdma_reread()`, `dsd_x2tdma_readback_dibit()`). A level change at the sync word thus
-  leaves the decisions the reader before made on the thresholds that fitted them. So DMR notes dibits only after a
+  the newest as the call read in the current epoch and stored as signs before the sync word
+  (`frame_sync_symbols_read()`, `frame_sync_runtime_ctx::read_from_clock`: none of a history taken up from the last
+  call, only those since an epoch change the call's read met, which a restart of the call's window keeps only within
+  the epoch it was read in, and only those since the last symbol the RTL CQPSK hunt stored four-level),
+  `frame_sync_accept_x2tdma()` slices again from the history once the sync word set the thresholds
+  (`dmr_resample_before_sync()`, which `dmr_resample_cach()` shares), each with its own symbol's soft metric on them,
+  whatever the input, into `dsd_state::x2tdma_reread`, which the decoders take only for the accept they decode
+  (`dsd_state_x2tdma_reread()`, `dsd_x2tdma_readback_dibit()`). A level change at the sync word thus
+  leaves the decisions the reader before made on the thresholds that fitted them. With RTL CQPSK timing active
+  (`frame_sync_cqpsk_4level_enabled()`) the hunt stores four-level decisions on its fixed +-2 boundaries
+  (`frame_sync_symbol_to_dibit()`), and those stand: a call that stored them throughout re-reads none (the decoders take
+  `dibit_buf` at 255 in every cell), and one whose storing changed within it (a modulation step, the CQPSK timing's
+  status) re-reads only the trailing run of signs (`frame_sync_note_hunt_store()`). So DMR notes dibits only after a
   cold start or an acquisition reset (no soft history), and X2-TDMA within 90 (data) or 144 (voice) dibits of any
   clear. The decoders then decode and publish nothing from them: `dmr_data_sync()`, `dmrMSData()` and
   `processX2TDMAdata()` nothing of the burst (CACH, slot type and payload are all read back) and read its live half
@@ -3224,8 +3230,9 @@ suite runs under this compiler.
   erasure the reader measured or stood in (a YSF dibit after a stream change); only a dibit with no soft source at all
   weighs `DSD_SOFT_CONFIDENCE_HARD` (255). A decision and its confidence always come from one slice: dibits a sync's
   re-read sliced again take the confidences of that slice (DMR: all 66 before the sync word, in the soft history
-  beside the payload buffer, `frame_sync_dmr_refresh_readback_soft()`; X2-TDMA: those the accepting call read itself,
-  `dsd_x2tdma_reread`), and X2-TDMA's other read-back cells, which a reader before wrote into `dibit_buf`, weigh 255
+  beside the payload buffer, `frame_sync_dmr_refresh_readback_soft()`; X2-TDMA: those the accepting call read itself
+  and stored as signs, `dsd_x2tdma_reread`), and X2-TDMA's other read-back cells, which a reader before or a CQPSK
+  hunt wrote into `dibit_buf`, weigh 255
   (no recorded or cached metric is looked up for them). Still decoded hard, on purpose:
   the held-burst `-Z` print (`dsd_mbe_log_held_ambe_frame()`), the DMR polarity probe (`dmr_data.c`), the late-entry
   MI fragments, and YSF V/D type 2, whose 27 voted bits are no code word of the vocoder's. Decided limits: an input

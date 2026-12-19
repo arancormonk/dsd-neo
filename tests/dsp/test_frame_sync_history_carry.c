@@ -33,6 +33,7 @@
 #include <dsd-neo/core/synctype_ids.h>
 #include <dsd-neo/dsp/frame_sync.h>
 #include <dsd-neo/dsp/sync_calibration.h>
+#include <dsd-neo/platform/input_backlog.h>
 #include <dsd-neo/runtime/frame_sync_hooks.h>
 #include <dsd-neo/runtime/trunk_scan_hooks.h>
 #include <dsd-neo/runtime/trunk_tuning_hooks.h>
@@ -44,6 +45,7 @@
 #include "dsd-neo/core/state_fwd.h"
 #include "frame_sync_internal.h"
 #include "frame_sync_state_buffers.h"
+#include "frame_sync_test_support.h"
 
 #if defined(__GNUC__) && !defined(__cplusplus)
 #pragma GCC diagnostic push
@@ -71,6 +73,11 @@ static int g_flush_at_pos = -1;
 /* 1: a tune off the decoder thread (the watchdog's) is noted while the next read runs, after the call reconciled the
    ones pending at its start (dsd_frame_sync_apply_off_thread_tunes()). */
 static int g_off_thread_tune_on_next_read = 0;
+/* The stream position whose read is followed by a tune off the decoder thread (-1: none), noted while that read runs,
+   and with it, when g_notice_moves_epoch is 1, its unflushed retune: one that moved a radio no retune flushes, which
+   the decoder thread takes as a stream flush when it reconciles the tune (dsd_frame_sync_apply_off_thread_tunes()). */
+static int g_notice_at_pos = -1;
+static int g_notice_moves_epoch = 0;
 static char g_block1[CB_HALF];
 
 /* The CQPSK slicer's levels for each dibit (frame_sync_slice_cqpsk_dibit(): 1 at +3, 0 at +1, 2 at -1, 3 at -3). */
@@ -126,6 +133,14 @@ getSymbol(dsd_opts* opts, dsd_state* state, int have_sync) { // NOLINT(misc-use-
     if (g_flush_on_next_read) {
         g_flush_on_next_read = 0;
         state->symbol_clock_epoch++;
+    }
+    if (g_pos - 1 == g_notice_at_pos) {
+        if (g_notice_moves_epoch) {
+            dsd_input_cut cut;
+            dsd_input_backlog_mark(&cut);
+            dsd_frame_sync_note_off_thread_unflushed_retune(&cut);
+        }
+        g_off_thread_tune_on_next_read = 1;
     }
     if (g_off_thread_tune_on_next_read) {
         g_off_thread_tune_on_next_read = 0;
@@ -780,44 +795,108 @@ test_x2tdma_voice_sync_notes_what_it_cannot_read_back(void) {
 
 /* The dibits before an X2-TDMA sync word the call re-reads are the ones it read itself in the current epoch: after a
    stream flush the call's read found (an RTL reader's after a retune), only the symbols read since, 50 of them here,
-   though the history and dibit_buf hold the stream's from before it too, which the decoder takes from dibit_buf. */
+   though the history and dibit_buf hold the stream's from before it too, which the decoder takes from dibit_buf. The
+   record is the decoder's for that accept, in that epoch: a move of the epoch alone takes it away. */
 static void
 test_x2tdma_rereads_only_what_the_call_read_since_a_flush(void) {
-    static dsd_opts opts;
-    static dsd_state state;
-    init_sign_session(&opts, &state, DSD_FRAME_SYNC_SPS_PROFILE_6000_4, 0);
-    opts.frame_x2tdma = 1;
+    dsd_opts* opts = (dsd_opts*)calloc(1U, sizeof(*opts));
+    dsd_state* state = (dsd_state*)calloc(1U, sizeof(*state));
+    assert(opts != NULL && state != NULL);
+    init_sign_session(opts, state, DSD_FRAME_SYNC_SPS_PROFILE_6000_4, 0);
+    opts->frame_x2tdma = 1;
     sign_stream_put_word(X2TDMA_BS_VOICE_SYNC, 24, 400);
     g_flush_at_pos = 400 - 24 - 50;
-    assert(hunt_to_end(&opts, &state) == DSD_SYNC_X2TDMA_VOICE_POS);
+    assert(hunt_to_end(opts, state) == DSD_SYNC_X2TDMA_VOICE_POS);
     g_flush_at_pos = -1;
     assert(g_pos == 400);
-    assert(state.symbol_clock_epoch == 1U);
-    assert(dsd_state_sync_readback_invalid(&state) == 0U);
-    assert(state.x2tdma_reread.count == 50U);
+    assert(state->symbol_clock_epoch == 1U);
+    assert(dsd_state_sync_readback_invalid(state) == 0U);
+    assert(state->x2tdma_reread.count == 50U);
+    assert(dsd_state_x2tdma_reread(state) == &state->x2tdma_reread);
+    state->symbol_clock_epoch++;
+    assert(dsd_state_x2tdma_reread(state) == NULL);
     dsd_frame_sync_hooks_set(NULL);
-    free_state_buffers(&state);
+    free_state_buffers(state);
+    free(state);
+    free(opts);
 }
 
 /* A call that took up the history the last one kept re-reads none of it: the X2-TDMA data sync ends 30 symbols into
-   the call, so 6 of the 66 before it are the call's own reads, though the history holds 130 symbols. */
+   the call, so 6 of the 66 before it are the call's own reads, though the history holds 130 symbols and the rolling
+   buffers the hunt's dibits of all of them, so the carry is taken up with its 57. */
 static void
 test_x2tdma_rereads_none_of_a_taken_up_history(void) {
-    static dsd_opts opts;
-    static dsd_state state;
-    init_sign_session(&opts, &state, DSD_FRAME_SYNC_SPS_PROFILE_6000_4, 0);
-    opts.frame_x2tdma = 1;
+    dsd_opts* opts = (dsd_opts*)calloc(1U, sizeof(*opts));
+    dsd_state* state = (dsd_state*)calloc(1U, sizeof(*state));
+    assert(opts != NULL && state != NULL);
+    init_sign_session(opts, state, DSD_FRAME_SYNC_SPS_PROFILE_4800_4, 0);
+    opts->frame_x2tdma = 1;
     sign_stream_put_word(X2TDMA_BS_DATA_SYNC, 24, 130);
     for (int i = 0; i < 100; i++) {
-        (void)getSymbol(&opts, &state, 1);
+        (void)dsd_frame_sync_test_process_dibit_and_payload(opts, state, getSymbol(opts, state, 1));
     }
-    frame_sync_history_carry_symbols(&state, 57, 0);
-    assert(state.frame_sync_carry.valid == 1);
-    assert(getFrameSync(&opts, &state) == DSD_SYNC_X2TDMA_DATA_POS);
+    frame_sync_history_carry_symbols(state, 57, 0);
+    assert(state->frame_sync_carry.valid == 1);
+    assert(getFrameSync(opts, state) == DSD_SYNC_X2TDMA_DATA_POS);
     assert(g_pos == 130);
-    assert(state.x2tdma_reread.count == 6U);
+    if (state->x2tdma_reread.count != 6U) {
+        DSD_FPRINTF(stderr, "FAIL: X2-TDMA re-read after a taken-up history: %u dibits, want 6\n",
+                    (unsigned)state->x2tdma_reread.count);
+    }
+    assert(state->x2tdma_reread.count == 6U);
     dsd_frame_sync_hooks_set(NULL);
-    free_state_buffers(&state);
+    free_state_buffers(state);
+    free(state);
+    free(opts);
+}
+
+/* A CQPSK trial's handback at half its dwell (frame_sync_p25p1_cqpsk_trial_half_dwell()) after the call's 40th read
+   rebuilds the window in place, the call going on. Tunes made off the decoder thread noted during that read are
+   reconciled there; when one moved a radio no retune flushes, that is a stream flush and the epoch moves. The X2-TDMA
+   voice sync then ends 90 symbols into the call: of the 66 before its sync word in the history, the call read all in
+   the epoch the sync is in when the epoch stayed, and 26 when it moved at the handback. */
+static void
+run_x2tdma_reread_across_a_handback(int epoch_moves, unsigned want_count) {
+    enum { HANDBACK_AT = 40, SYNC_END = 90 };
+
+    dsd_opts* opts = (dsd_opts*)calloc(1U, sizeof(*opts));
+    dsd_state* state = (dsd_state*)calloc(1U, sizeof(*state));
+    assert(opts != NULL && state != NULL);
+    init_sign_session(opts, state, DSD_FRAME_SYNC_SPS_PROFILE_4800_4, 0);
+    dsd_frame_sync_off_thread_tunes_reset(state);
+    opts->frame_x2tdma = 1;
+    opts->frame_p25p1 = 1; /* the CQPSK trial's: its votes hold the trial's modulation */
+    opts->frame_dmr = 1;   /* a trial that hands back at half its dwell: another protocol on its profile */
+    opts->mod_cli_lock = 0;
+    state->rf_mod = 1;
+    state->p25_p1_mod_probe_active = 1;
+    const int dwell = 3 * DSD_FRAME_SYNC_NO_SYNC_PASS_SYMBOLS;
+    state->sps_hunt_counter = dwell / 2 - HANDBACK_AT;
+    sign_stream_put_word(X2TDMA_BS_VOICE_SYNC, 24, SYNC_END);
+    g_notice_at_pos = HANDBACK_AT - 1;
+    g_notice_moves_epoch = epoch_moves;
+    const int sync = getFrameSync(opts, state);
+    g_notice_at_pos = -1;
+    g_notice_moves_epoch = 0;
+    assert(sync == DSD_SYNC_X2TDMA_VOICE_POS);
+    assert(g_pos == SYNC_END);
+    assert(state->p25_p1_mod_probe_active == 0);
+    assert(state->symbol_clock_epoch == (epoch_moves ? 1U : 0U));
+    if (state->x2tdma_reread.count != want_count) {
+        DSD_FPRINTF(stderr, "FAIL: X2-TDMA re-read across a handback (epoch %s): %u dibits, want %u\n",
+                    epoch_moves ? "moved" : "kept", (unsigned)state->x2tdma_reread.count, want_count);
+    }
+    assert(state->x2tdma_reread.count == want_count);
+    dsd_frame_sync_hooks_set(NULL);
+    free_state_buffers(state);
+    free(state);
+    free(opts);
+}
+
+static void
+test_x2tdma_reread_across_a_handback_counts_the_epochs_reads(void) {
+    run_x2tdma_reread_across_a_handback(0, 66U);
+    run_x2tdma_reread_across_a_handback(1, 26U);
 }
 
 /* A carried history resumes the pass it came from (dsd_frame_sync_history_carry::pass_symbols): a dropped P25p1
@@ -933,6 +1012,7 @@ main(void) {
     test_x2tdma_voice_sync_notes_what_it_cannot_read_back();
     test_x2tdma_rereads_only_what_the_call_read_since_a_flush();
     test_x2tdma_rereads_none_of_a_taken_up_history();
+    test_x2tdma_reread_across_a_handback_counts_the_epochs_reads();
     test_dstar_word_handed_back_is_matched_where_it_ends();
     printf("FRAME_SYNC_HISTORY_CARRY: OK\n");
     return 0;

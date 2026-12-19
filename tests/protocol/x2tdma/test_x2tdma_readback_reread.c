@@ -9,17 +9,18 @@
  *
  * An X2-TDMA burst is decoded partly from before its sync word: a voice burst's first slot from the 120 dibits before
  * it (the other timeslot's half, the CACH, the first frame and half of the second), a data burst's CACH, payload half
- * and slot type from the 66 before it. The hunt writes only the sign of each symbol into dibit_buf, so after a hunt
- * longer than the sync word those dibits read with every low bit 1, and a two-level reader (D-STAR) leaves sign-only
- * dibits there too. At an accepted X2-TDMA sync the dibits before the sync word are sliced again from the symbol
- * history on the thresholds the sync word set, each with its two confidences, and the decoders read them from there
- * (the sync word itself from dibit_buf, as the hunt read it).
+ * and slot type from the 66 before it. The hunt writes only the sign of each symbol into dibit_buf (off the RTL CQPSK
+ * path), so after a hunt longer than the sync word those dibits read with every low bit 1. At an accepted X2-TDMA sync
+ * the newest of the dibits before the sync word, as many as the accepting call read itself and stored as signs, are
+ * sliced again from the symbol history on the thresholds the sync word set, each with its two confidences, and the
+ * decoders read them from there. Every other read-back dibit (older ones another reader wrote, a CQPSK hunt's
+ * four-level decisions, the sync word itself) they read from dibit_buf, as it was written, at a hard decision's 255.
  *
  * The rig feeds symbols through a getSymbol() of its own (the soft symbol history, the symbol count and the symbol
  * clock, as dsd_symbol.c leaves them), slices hunted symbols with the hunt's writer
  * (dsd_frame_sync_test_process_dibit_and_payload()) and accepts with the real matchers
- * (dsd_frame_sync_test_try_protocol_matches()); the decoders read the stream through the real digitize(). The vocoder
- * entry points are spies that log every frame, its bits and, for soft frames, each bit's confidence.
+ * (dsd_frame_sync_test_try_protocol_matches()), or hunts through the real getFrameSync(); the decoders read the stream
+ * through the real digitize(). The vocoder entry points are spies that log every frame, its bits and, for soft frames, each bit's confidence.
  */
 
 #include <dsd-neo/core/ambe_interleave.h>
@@ -39,6 +40,7 @@
 #include <dsd-neo/dsp/sync_calibration.h>
 #include <dsd-neo/engine/protocol_dispatch.h>
 #include <dsd-neo/protocol/x2tdma/x2tdma.h>
+#include <dsd-neo/runtime/rtl_stream_metrics_hooks.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -964,6 +966,93 @@ test_data_after_a_hunt_reads_its_burst_type(void) {
     return rc;
 }
 
+#ifdef USE_RADIO
+/* The RTL CQPSK timing (dsd_rtl_stream_metrics_hook_cqpsk_status()) runs for the symbols at stream positions before
+   g_cqpsk_until: the hunt stores those as four-level decisions on its fixed +-2 boundaries
+   (frame_sync_symbol_to_dibit()), the rest as signs. */
+static int g_cqpsk_until;
+
+static int
+cqpsk_status_until(int* out_cqpsk_enable, int* out_cqpsk_timing_active) {
+    /* Asked while the symbol at g_pos - 1, the one last read, is sliced. */
+    const int on = g_pos <= g_cqpsk_until;
+    if (out_cqpsk_enable != NULL) {
+        *out_cqpsk_enable = on;
+    }
+    if (out_cqpsk_timing_active != NULL) {
+        *out_cqpsk_timing_active = on;
+    }
+    return 0;
+}
+
+/* A data burst carrying a PI header (0000) on slot 1, hunted by getFrameSync() on an RTL QPSK session with P25p1 on
+   (-fa -mq), the CQPSK timing on until @p sign_only symbols before the sync word's end and its burst type's two +1
+   symbols read at @p bursttype_level. The re-read covers only the trailing run of the call's reads the hunt stored as
+   signs, @p want_count of the 66; the rest the decoder takes from dibit_buf at the hunt's decisions. */
+static int
+run_cqpsk_data(const char* what, int sign_only, float bursttype_level, unsigned want_count) {
+    rig r;
+    if (!rig_open(&r, AUDIO_IN_RTL)) {
+        rig_close(&r);
+        return 1;
+    }
+    r.opts->frame_p25p1 = 1;
+    r.opts->mod_qpsk = 1;
+    r.opts->mod_cli_lock = 1;
+    r.opts->ssize = 128; /* the hunt's symbol ring (dsd_state::sbuf) */
+    r.state->rf_mod = 1;
+    r.state->lastsynctype = DSD_SYNC_X2TDMA_DATA_POS;
+    dsd_rtl_stream_metrics_hooks hooks;
+    DSD_MEMSET(&hooks, 0, sizeof(hooks));
+    hooks.cqpsk_status = cqpsk_status_until;
+    dsd_rtl_stream_metrics_hooks_set(&hooks);
+    push_filler(HUNT_LEAD);
+    const int at = g_len;
+    push_data_burst(1, "0000");
+    g_symbols[at + 63] = bursttype_level;
+    g_symbols[at + 64] = bursttype_level;
+    const int sync_end = at + DATA_PREFIX + SYNC;
+    g_cqpsk_until = sync_end - sign_only;
+    int rc = 0;
+    int sync = DSD_SYNC_NONE;
+    while (sync <= DSD_SYNC_NONE && g_pos < sync_end) {
+        sync = getFrameSync(r.opts, r.state);
+    }
+    if (sync != DSD_SYNC_X2TDMA_DATA_POS || g_pos != sync_end) {
+        DSD_FPRINTF(stderr, "%s: sync %d at %d, want X2-TDMA data at %d\n", what, sync, g_pos, sync_end);
+        rc = 1;
+    } else {
+        if (r.state->x2tdma_reread.count != want_count) {
+            DSD_FPRINTF(stderr, "%s: %u dibits re-read, want %u\n", what, (unsigned)r.state->x2tdma_reread.count,
+                        want_count);
+            rc = 1;
+        }
+        r.state->synctype = sync;
+        (void)dsd_dispatch_handle_x2tdma(r.opts, r.state);
+        if (strcmp(r.state->fsubtype, " PI Header    ") != 0 || r.state->currentslot != 1) {
+            DSD_FPRINTF(stderr, "%s: burst type '%s' on slot %d, sent a PI header on slot 1\n", what, r.state->fsubtype,
+                        r.state->currentslot);
+            rc = 1;
+        }
+    }
+    dsd_rtl_stream_metrics_hooks_set(NULL);
+    rig_close(&r);
+    return rc;
+}
+
+/* The CQPSK hunt's four-level decisions stand: two burst-type symbols at +1.90, below the hunt's +2 boundary and above
+   the sync word's adaptive one (+1.875 from its +-3), stay the PI header's 0000. A hunt that switched to signs part
+   way re-reads only what it read as signs; one that read signs throughout re-reads all 66 (B2). */
+static int
+test_cqpsk_hunt_keeps_its_four_level_decisions(void) {
+    int rc = 0;
+    rc |= run_cqpsk_data("CQPSK hunt", 0, 1.90f, 0U);
+    rc |= run_cqpsk_data("CQPSK hunt, signs for the last 40", 40, 1.0f, 16U);
+    rc |= run_cqpsk_data("sign-only hunt", HUNT_LEAD + DATA_PREFIX + SYNC, 1.0f, 66U);
+    return rc;
+}
+#endif
+
 /* B7: a data burst whose read-back is not the stream's (a cold start 60 symbols before its sync's end) names no
    timeslot, so the call active on the timeslot left current from before goes on; one read back whole (a cold start 90
    symbols before, or an acquisition reset that left the history 89 or 90, dibit_buf holding the rest) ends the call
@@ -1118,6 +1207,9 @@ main(void) {
     rc |= test_hunt_rereads_only_the_symbols_it_read();
     rc |= test_short_history_decodes_nothing_it_cannot_rebuild();
     rc |= test_data_after_a_hunt_reads_its_burst_type();
+#ifdef USE_RADIO
+    rc |= test_cqpsk_hunt_keeps_its_four_level_decisions();
+#endif
     rc |= test_data_burst_ends_only_the_call_on_its_slot();
     rc |= test_float_file_unusable_symbol_rereads_like_any_other();
     rc |= test_soft_replay_chained_superframe_reads_the_readers_decisions();

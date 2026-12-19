@@ -930,6 +930,8 @@ test_float_symbol_replay_eof_sets_exitflag(void) {
     assert(state.symbolcnt == 1);
     assert(g_cleanup_calls == 0);
     assert(exitflag == 1);
+    /* No symbol was read: the 0 given in its place is an erasure, not a level the readers may measure. */
+    assert(state.symbol_replay_fixup == 1U);
 
     fclose(opts.symbolfile);
     opts.symbolfile = NULL;

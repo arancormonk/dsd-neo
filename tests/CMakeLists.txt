@@ -2872,9 +2872,9 @@ target_include_directories(
 )
 add_test(NAME X2TDMA_VOICE_HELPERS COMMAND dsd-neo_test_x2tdma_voice_helpers)
 
-# X2-TDMA bursts decoded back from the frame sync's accept: the hunt's own writes, the real accept (its re-read of the
-# dibits before the sync word from the symbol history) and the real dibit reader, with spies for the vocoder and the
-# call state.
+# X2-TDMA bursts decoded back from the frame sync's accept: the hunt's own writes, the real accept (its re-read from the
+# symbol history of the dibits before the sync word that the accepting call read and stored as signs) and the real
+# dibit reader, with spies for the vocoder and the call state.
 add_executable(
     dsd-neo_test_x2tdma_readback_reread
     protocol/x2tdma/test_x2tdma_readback_reread.c
@@ -20774,8 +20774,8 @@ add_test(
 )
 
 # The soft metrics of the dibits a DMR decoder reads back: each of the 66 a sync accept re-reads carries its own
-# symbol's metric on the thresholds the sync set, per bit, on live input; under a symbol-capture replay only the
-# entries below the clear floor are rebuilt, as before.
+# symbol's metric on the thresholds the sync set, per bit, whatever the input (live, a float symbol file or a
+# symbol-capture replay, across a clear too).
 add_executable(
     dsd-neo_test_frame_sync_dmr_reread_soft
     dsp/test_frame_sync_dmr_reread_soft.c
