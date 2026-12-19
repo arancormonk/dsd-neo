@@ -29,6 +29,7 @@
 #include <dsd-neo/dsp/symbol.h>
 #include <dsd-neo/dsp/symbol_anchor.h>
 #include <dsd-neo/fec/block_codes.h>
+#include <dsd-neo/platform/file_compat.h>
 #include <dsd-neo/protocol/dmr/dmr.h>
 #include <dsd-neo/protocol/dmr/dmr_trunk_sm.h>
 #include <dsd-neo/runtime/config.h>
@@ -45,6 +46,7 @@
 #include "dsd-neo/core/opts_fwd.h"
 #include "dsd-neo/core/safe_api.h"
 #include "dsd-neo/core/state_fwd.h"
+#include "test_support.h"
 
 enum {
     SYMBOLS = 2048,
@@ -349,12 +351,19 @@ dmr_debug_dump_burst(const dsd_opts* opts, const dsd_state* state, uint8_t slot_
     (void)burst_type;
 }
 
+/* The burst payload burst A's debug line (-z, dmr_ms_dump_bootstrap_debug_burst()) was formatted from, and how many
+   times one was. */
+static int g_debug_format_calls;
+static int g_debug_payload[144];
+
 size_t
 dmr_debug_format_burst_payload(char* out, size_t out_size, const int payload[144], uint8_t slot_index,
                                uint8_t burst_type) {
-    (void)payload;
     (void)slot_index;
     (void)burst_type;
+    assert(payload != NULL);
+    DSD_MEMCPY(g_debug_payload, payload, sizeof(g_debug_payload));
+    g_debug_format_calls++;
     if (out_size > 0U) {
         out[0] = '\0';
     }
@@ -523,10 +532,79 @@ expect_signalling_words(void) {
     }
 }
 
+/* The DSP output file (-Q) the reader appends a line to for each voice burst (dmr_ms_dump_dsp_output()). */
+static char g_dsp_out_path[DSD_TEST_PATH_MAX];
+
+static void
+use_dsp_output(dsd_opts* opts) {
+    const int fd = dsd_test_mkstemp(g_dsp_out_path, sizeof(g_dsp_out_path), "dmr_ms_polarity_dsp_out");
+    assert(fd >= 0);
+    (void)dsd_close(fd);
+    opts->use_dsp_output = 1;
+    DSD_SNPRINTF(opts->dsp_out_file, sizeof(opts->dsp_out_file), "%s", g_dsp_out_path);
+}
+
+/* Every burst of the superframe in the DSP output file as transmitted, burst A's too: one line each, slot 1, voice
+   (0x10), then positions 12-143 as 66 hex nibbles, each two dibits at the polarity decoded. Every burst carries the
+   same dibits at the same positions (sent_dibit()). The file is removed. */
+static void
+expect_dsp_output(void) {
+    char expected[80];
+    int n = DSD_SNPRINTF(expected, sizeof(expected), "%s", "1 10 ");
+    assert(n == 5);
+    for (size_t i = 6U; i < 72U; i++) {
+        const int nibble = (sent_dibit(i * 2U) << 2) | sent_dibit((i * 2U) + 1U);
+        n += DSD_SNPRINTF(expected + n, sizeof(expected) - (size_t)n, "%X", (unsigned int)nibble);
+    }
+    assert(n == 71);
+
+    FILE* f = dsd_fopen_private(g_dsp_out_path, "rb");
+    assert(f != NULL);
+    char text[1024];
+    const size_t len = fread(text, 1U, sizeof(text) - 1U, f);
+    (void)fclose(f);
+    (void)dsd_remove_file(g_dsp_out_path);
+    text[len] = '\0';
+
+    /* Each burst's line starts with a newline. */
+    int lines = 0;
+    char* line = text;
+    while (*line != '\0') {
+        assert(*line == '\n');
+        line++;
+        char* end = strchr(line, '\n');
+        if (end != NULL) {
+            *end = '\0';
+        }
+        if (strcmp(line, expected) != 0) {
+            DSD_FPRINTF(stderr, "DSP output line %d:\n  got      %s\n  expected %s\n", lines, line, expected);
+        }
+        assert(strcmp(line, expected) == 0);
+        lines++;
+        if (end == NULL) {
+            break;
+        }
+        *end = '\n';
+        line = end;
+    }
+    assert(lines == 6);
+}
+
+/* Burst A's debug burst line formatted once, from its positions 12-143 as transmitted (the polarity decoded); the
+   format leaves out the CACH. */
+static void
+expect_debug_burst(void) {
+    assert(g_debug_format_calls == 1);
+    for (size_t i = 12U; i < 144U; i++) {
+        assert(g_debug_payload[i] == sent_dibit(i));
+    }
+}
+
 /* Burst A received at inverted polarity (@p inverted) and accepted by the hunt as @p synctype: its first 90 dibits as
    the hunt stored them (the polarity received, each with a soft metric), its last 54 as symbols the digitizer reads,
    then the rest of the superframe, through @p input. Runs the single-slot reader and checks burst A's three frames:
-   every bit is the transmitted one, read back or live, at the confidence stored for it. */
+   every bit is the transmitted one, read back or live, at the confidence stored for it; and the burst the DSP output
+   file and the debug burst line print: every position the transmitted dibit. */
 static void
 run_burst_a(input_kind input, int inverted, int synctype) {
     dsd_opts* opts = calloc(1, sizeof(*opts));
@@ -541,6 +619,10 @@ run_burst_a(input_kind input, int inverted, int synctype) {
     DSD_MEMSET(g_is_soft, 0, sizeof(g_is_soft));
 
     opts->inverted_dmr = inverted;
+    use_dsp_output(opts);
+    opts->dmr_debug_burst = 1;
+    g_debug_format_calls = 0;
+    DSD_MEMSET(g_debug_payload, 0, sizeof(g_debug_payload));
     if (input != INPUT_LIVE) {
         opts->audio_in_type = AUDIO_IN_SYMBOL_BIN;
         state->symbol_replay_format =
@@ -584,6 +666,8 @@ run_burst_a(input_kind input, int inverted, int synctype) {
 
     expect_burst_a_frames(state, live_floor);
     expect_signalling_words();
+    expect_dsp_output();
+    expect_debug_burst();
     free_rolling_buffers(state);
     free(state);
     free(opts);

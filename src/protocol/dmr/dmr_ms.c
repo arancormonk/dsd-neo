@@ -147,16 +147,14 @@ dmr_ms_fill_ambe_from_stream(dsd_opts* opts, dsd_state* state, char ambe_fr[4][2
 }
 
 /* Dibits @p payload_offset.. of the read-back (dmr_ms_prepare_bootstrap_payload()), with the confidences
-   @p readback_conf holds for them. */
+   @p readback_conf holds for them, each written back at the polarity decoded. */
 static void
 dmr_ms_fill_ambe_from_payload(const dsd_opts* opts, dsd_state* state, char ambe_fr[4][24], uint8_t conf[4][24],
-                              uint8_t readback_conf[90][2], int payload_offset, int dibit_count, int interleave_offset,
-                              int write_back) {
+                              uint8_t readback_conf[90][2], int payload_offset, int dibit_count,
+                              int interleave_offset) {
     for (int i = 0; i < dibit_count; i++) {
         int dibit = dmr_ms_apply_inversion(opts, state->dmr_stereo_payload[payload_offset + i], 1);
-        if (write_back != 0) {
-            state->dmr_stereo_payload[payload_offset + i] = dibit;
-        }
+        state->dmr_stereo_payload[payload_offset + i] = dibit;
         const uint8_t* bit_conf = readback_conf[payload_offset + i];
         dsd_ambe_2450_put_dibit(ambe_fr, conf, interleave_offset + i, dibit, bit_conf[0], bit_conf[1]);
     }
@@ -517,11 +515,18 @@ dmr_ms_collect_bootstrap_cach(const dsd_opts* opts, const dsd_state* state, char
     }
 }
 
+/* Burst A's three frames: the read-back's, then the live dibits'. Afterwards the payload holds positions 12-143 at the
+   polarity decoded, the read-back sync (66-89) too, so that the DSP output file and the debug burst line print one
+   consistent burst; the CACH (0-11) stays at the polarity it was read back at (dmr_ms_collect_bootstrap_cach() reads
+   it), and neither prints it. */
 static void
 dmr_ms_decode_bootstrap_voice(dsd_opts* opts, dsd_state* state, dmr_ms_voice_frames* frames,
                               uint8_t readback_conf[90][2]) {
-    dmr_ms_fill_ambe_from_payload(opts, state, frames->ambe_fr, frames->conf[0], readback_conf, 12, 36, 0, 1);
-    dmr_ms_fill_ambe_from_payload(opts, state, frames->ambe_fr2, frames->conf[1], readback_conf, 48, 18, 0, 0);
+    dmr_ms_fill_ambe_from_payload(opts, state, frames->ambe_fr, frames->conf[0], readback_conf, 12, 36, 0);
+    dmr_ms_fill_ambe_from_payload(opts, state, frames->ambe_fr2, frames->conf[1], readback_conf, 48, 18, 0);
+    for (int i = 66; i < 90; i++) {
+        state->dmr_stereo_payload[i] = dmr_ms_apply_inversion(opts, state->dmr_stereo_payload[i], 1);
+    }
     dmr_ms_fill_ambe_from_stream(opts, state, frames->ambe_fr2, frames->conf[1], 90, 18, 18);
     dmr_ms_fill_ambe_from_stream(opts, state, frames->ambe_fr3, frames->conf[2], 108, 36, 0);
 }
@@ -532,14 +537,9 @@ dmr_ms_dump_bootstrap_debug_burst(const dsd_opts* opts, const dsd_state* state) 
         return;
     }
 
-    int debug_payload[144];
-    DSD_MEMCPY(debug_payload, state->dmr_stereo_payload, sizeof(debug_payload));
-    for (int i = 48; i < 90; i++) {
-        debug_payload[i] = dmr_ms_apply_inversion(opts, debug_payload[i], 1);
-    }
-
     char line[192];
-    if (dmr_debug_format_burst_payload(line, sizeof(line), debug_payload, (uint8_t)state->currentslot, 0x10) == 0U) {
+    if (dmr_debug_format_burst_payload(line, sizeof(line), state->dmr_stereo_payload, (uint8_t)state->currentslot, 0x10)
+        == 0U) {
         return;
     }
     DSD_FPRINTF(stderr, "%s\n", line);
