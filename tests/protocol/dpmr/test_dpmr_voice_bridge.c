@@ -9,6 +9,7 @@
 
 #include <assert.h>
 #include <dsd-neo/core/access_code.h>
+#include <dsd-neo/core/ambe_interleave.h>
 #include <dsd-neo/core/ambe_soft.h>
 #include <dsd-neo/core/audio.h>
 #include <dsd-neo/core/call_state.h>

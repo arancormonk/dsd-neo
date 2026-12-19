@@ -1726,8 +1726,9 @@ seed_cached_soft_bits(void) {
 
 static void
 test_ms_voice_frames_carry_each_bits_confidence(void) {
-    static dsd_opts opts;
-    static dsd_state state;
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(*opts));
+    dsd_state* state = (dsd_state*)calloc(1, sizeof(*state));
+    assert(opts != NULL && state != NULL);
     static const uint8_t cc11[8] = {11, 11, 11, 11, 11, 11, 11, 11};
 
     /* Normal polarity; inverted on an MS sync, which the digitizer leaves as received, so the reader flips every high
@@ -1745,17 +1746,17 @@ test_ms_voice_frames_carry_each_bits_confidence(void) {
     for (size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); c++) {
         for (int keyed = 0; keyed < 2; keyed++) {
             reset_fixture();
-            DSD_MEMSET(&opts, 0, sizeof(opts));
-            DSD_MEMSET(&state, 0, sizeof(state));
+            DSD_MEMSET(opts, 0, sizeof(*opts));
+            DSD_MEMSET(state, 0, sizeof(*state));
             load_aperiodic_voice_payload();
-            opts.inverted_dmr = cases[c].inverted;
-            state.synctype = cases[c].synctype;
-            state.tyt_bp = keyed;
+            opts->inverted_dmr = cases[c].inverted;
+            state->synctype = cases[c].synctype;
+            state->tyt_bp = keyed;
             g_tyt_flips = keyed;
-            open_voice_gate(&state, 11U);
+            open_voice_gate(state, 11U);
             script_embs(cc11, sizeof(cc11));
 
-            dmrMS(&opts, &state);
+            dmrMS(opts, state);
 
             assert(g_mbe_hard_calls == 0);
             assert(g_mbe_soft_calls == 15);
@@ -1768,6 +1769,8 @@ test_ms_voice_frames_carry_each_bits_confidence(void) {
             }
         }
     }
+    free(state);
+    free(opts);
 }
 
 /* Burst A: frame 1 and the first half of frame 2 read back, each bit at its own entry's confidences, the rest read
@@ -1776,8 +1779,9 @@ test_ms_voice_frames_carry_each_bits_confidence(void) {
    confidences stay. */
 static void
 test_ms_bootstrap_frames_carry_each_bits_confidence(void) {
-    static dsd_opts opts;
-    static dsd_state state;
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(*opts));
+    dsd_state* state = (dsd_state*)calloc(1, sizeof(*state));
+    assert(opts != NULL && state != NULL);
     static int payload[90];
 
     static const struct {
@@ -1788,22 +1792,22 @@ test_ms_bootstrap_frames_carry_each_bits_confidence(void) {
     for (int inverted = 0; inverted < 2; inverted++) {
         for (size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); c++) {
             reset_fixture();
-            DSD_MEMSET(&opts, 0, sizeof(opts));
-            prepare_state(&state, payload);
+            DSD_MEMSET(opts, 0, sizeof(*opts));
+            prepare_state(state, payload);
             for (size_t i = 0; i < 90U; i++) {
                 payload[i] = (int)((i * 5U + i / 3U) & 3U);
             }
             seed_cached_soft_bits();
             load_aperiodic_voice_payload();
-            opts.inverted_dmr = inverted;
-            state.synctype = DSD_SYNC_DMR_MS_VOICE;
-            state.dmr_color_code = 5;
-            open_voice_gate(&state, 1U);
+            opts->inverted_dmr = inverted;
+            state->synctype = DSD_SYNC_DMR_MS_VOICE;
+            state->dmr_color_code = 5;
+            open_voice_gate(state, 1U);
             if (cases[c].invalid != 0U) {
-                dsd_state_note_sync_readback(&state, (long)cases[c].invalid);
+                dsd_state_note_sync_readback(state, (long)cases[c].invalid);
             }
 
-            dmrMSBootstrap(&opts, &state);
+            dmrMSBootstrap(opts, state);
 
             assert(g_mbe_hard_calls == 0);
             assert(g_mbe_soft_calls == g_process_mbe_calls);
@@ -1815,31 +1819,34 @@ test_ms_bootstrap_frames_carry_each_bits_confidence(void) {
             }
         }
     }
+    free(state);
+    free(opts);
 }
 
 /* No soft history behind the read-back, or fewer than its 90 dibits: the read-back cells weigh 255 each, a hard
    decision's weight; the live ones keep theirs. */
 static void
 test_ms_bootstrap_without_soft_history_weighs_full(void) {
-    static dsd_opts opts;
-    static dsd_state state;
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(*opts));
+    dsd_state* state = (dsd_state*)calloc(1, sizeof(*state));
+    assert(opts != NULL && state != NULL);
     static int payload[90];
     for (int short_history = 0; short_history < 2; short_history++) {
         reset_fixture();
-        DSD_MEMSET(&opts, 0, sizeof(opts));
-        prepare_state(&state, payload);
+        DSD_MEMSET(opts, 0, sizeof(*opts));
+        prepare_state(state, payload);
         seed_cached_soft_bits();
         if (short_history) {
-            state.dmr_soft_p = g_cached_soft + 89;
+            state->dmr_soft_p = g_cached_soft + 89;
         } else {
-            state.dmr_soft_buf = NULL;
-            state.dmr_soft_p = NULL;
+            state->dmr_soft_buf = NULL;
+            state->dmr_soft_p = NULL;
         }
         load_aperiodic_voice_payload();
-        state.synctype = DSD_SYNC_DMR_MS_VOICE;
-        open_voice_gate(&state, 1U);
+        state->synctype = DSD_SYNC_DMR_MS_VOICE;
+        open_voice_gate(state, 1U);
 
-        dmrMSBootstrap(&opts, &state);
+        dmrMSBootstrap(opts, state);
 
         assert(g_mbe_hard_calls == 0 && g_mbe_soft_calls >= 3);
         for (int f = 0; f < 3; f++) {
@@ -1848,6 +1855,8 @@ test_ms_bootstrap_without_soft_history_weighs_full(void) {
             expect_soft_frame(f, &src, 0);
         }
     }
+    free(state);
+    free(opts);
 }
 
 int

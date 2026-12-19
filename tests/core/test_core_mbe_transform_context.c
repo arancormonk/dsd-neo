@@ -1306,65 +1306,69 @@ typedef struct {
    @p soft or hard, the capture attached. Returns nonzero when the run could not be set up. */
 static int
 run_tail_shaped_frame(int ysf, int soft, tail_run_result* out) {
-    static dsd_opts opts;
-    static dsd_state state;
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(*opts));
+    dsd_state* state = (dsd_state*)calloc(1, sizeof(*state));
     static mbe_parms cur, prev, prev_enhanced, cur2, prev2, prev_enhanced2;
     char path[1024];
-    const int fd = dsd_test_mkstemp(path, sizeof(path), "ysf_full_rate_tail");
+    const int fd = opts != NULL && state != NULL ? dsd_test_mkstemp(path, sizeof(path), "ysf_full_rate_tail") : -1;
     FILE* capture = fd >= 0 ? dsd_test_fdopen(fd, "w+b") : NULL;
     if (capture == NULL) {
         if (fd >= 0) {
             dsd_close(fd);
             (void)remove(path);
         }
+        free(state);
+        free(opts);
         return 1;
     }
-    DSD_MEMSET(&opts, 0, sizeof(opts));
-    pass_through_voice_chain(&opts);
-    opts.floating_point = 1;
-    opts.audio_gain = 1.0f;
-    opts.audio_gainR = 1.0f;
-    opts.mbe_out_f = capture;
-    init_mbe_state(&state, &cur, &prev, &prev_enhanced, &cur2, &prev2, &prev_enhanced2);
+    DSD_MEMSET(opts, 0, sizeof(*opts));
+    pass_through_voice_chain(opts);
+    opts->floating_point = 1;
+    opts->audio_gain = 1.0f;
+    opts->audio_gainR = 1.0f;
+    opts->mbe_out_f = capture;
+    init_mbe_state(state, &cur, &prev, &prev_enhanced, &cur2, &prev2, &prev_enhanced2);
     /* As ysf_decode_full_rate_voice_slot() hands it over: P25 Phase 1's synctype, the frame YSF's, judged as YSF's
        under the dispatch of a verified FICH. */
-    state.synctype = DSD_SYNC_P25P1_POS;
-    state.p25_crypto_state[0] = DSD_P25_CRYPTO_CLEAR;
-    state.p25vc = 6;
+    state->synctype = DSD_SYNC_P25P1_POS;
+    state->p25_crypto_state[0] = DSD_P25_CRYPTO_CLEAR;
+    state->p25vc = 6;
     if (ysf) {
-        state.frame_dispatch_active = 1;
-        state.frame_dispatch_synctype = DSD_SYNC_YSF_POS;
-        state.frame_dispatch_carrier_seq = state.carrier_seq;
-        state.ysf_fich_confirmed = 1U;
+        state->frame_dispatch_active = 1;
+        state->frame_dispatch_synctype = DSD_SYNC_YSF_POS;
+        state->frame_dispatch_carrier_seq = state->carrier_seq;
+        state->ysf_fich_confirmed = 1U;
     }
     dsd_call_observation call = {0};
     call.protocol = ysf ? DSD_SYNC_YSF_POS : DSD_SYNC_P25P1_POS;
     call.kind = DSD_CALL_KIND_VOICE;
-    (void)dsd_call_state_observe(&state, &call, DSD_CALL_BOUNDARY_BEGIN);
-    seed_p25p1_accounting(&state);
-    take_p25p1_accounting(&state, &out->before);
+    (void)dsd_call_state_observe(state, &call, DSD_CALL_BOUNDARY_BEGIN);
+    seed_p25p1_accounting(state);
+    take_p25p1_accounting(state, &out->before);
 
     const dsd_voice_protocol owner = ysf ? DSD_VOICE_PROTOCOL_YSF : DSD_VOICE_PROTOCOL_P25P1;
     if (soft) {
         dsd_vocoder_soft_bit imbe_soft[8][23];
         load_imbe7200_soft_rows(k_p25p1_tail_erasure_rows, imbe_soft);
-        processMbeFrameSoft(&opts, &state, owner, imbe_soft, NULL, NULL);
+        processMbeFrameSoft(opts, state, owner, imbe_soft, NULL, NULL);
     } else {
         char imbe_fr[8][23];
         load_imbe7200_rows(k_p25p1_tail_erasure_rows, imbe_fr);
-        processMbeFrame(&opts, &state, owner, imbe_fr, NULL, NULL);
+        processMbeFrame(opts, state, owner, imbe_fr, NULL, NULL);
     }
 
-    take_p25p1_accounting(&state, &out->after);
-    out->after.p25vc = state.p25vc;
-    out->after.errs2 = state.errs2;
+    take_p25p1_accounting(state, &out->after);
+    out->after.p25vc = state->p25vc;
+    out->after.errs2 = state->errs2;
     (void)fflush(capture);
     (void)fseek(capture, 0, SEEK_SET);
     out->rec_len = fread(out->rec, 1U, sizeof(out->rec), capture);
     fclose(capture);
-    opts.mbe_out_f = NULL;
+    opts->mbe_out_f = NULL;
     (void)remove(path);
-    dsd_state_ext_free_all(&state);
+    dsd_state_ext_free_all(state);
+    free(state);
+    free(opts);
     return 0;
 }
 
@@ -3362,7 +3366,7 @@ expect_rc4_gate_records(const char* tag, FILE* out, char want[RC4_GATE_FRAMES][4
     fclose(out);
     DSD_SNPRINTF(label, sizeof(label), "%s records", tag);
     rc |= expect_eq_int(label, (int)got, 8 * count);
-    for (int f = 0; f < count && (size_t)(8 * f + 8) <= got; f++) {
+    for (int f = 0; f < count && ((size_t)f * 8U) + 8U <= got; f++) {
         char bits[49];
         for (int k = 0; k < 48; k++) {
             bits[k] = (char)((record[8 * f + 1 + (k / 8)] >> (7 - (k % 8))) & 1U);
@@ -3379,8 +3383,8 @@ expect_rc4_gate_records(const char* tag, FILE* out, char want[RC4_GATE_FRAMES][4
    after it. */
 static int
 run_rc4_gate(const char* tag, int slot, int pos, int drop, rc4_gate_frame* frames, int count) {
-    static dsd_opts opts;
-    static dsd_state state;
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(*opts));
+    dsd_state* state = (dsd_state*)calloc(1, sizeof(*state));
     static mbe_parms cur;
     static mbe_parms prev;
     static mbe_parms prev_enhanced;
@@ -3390,13 +3394,15 @@ run_rc4_gate(const char* tag, int slot, int pos, int drop, rc4_gate_frame* frame
     char label[128];
     int rc = 0;
     char path[1024];
-    const int fd = dsd_test_mkstemp(path, sizeof(path), "dmr_rc4_gate");
+    const int fd = opts != NULL && state != NULL ? dsd_test_mkstemp(path, sizeof(path), "dmr_rc4_gate") : -1;
     FILE* out = fd >= 0 ? dsd_test_fdopen(fd, "w+b") : NULL;
     if (out == NULL) {
         if (fd >= 0) {
             dsd_close(fd);
             (void)remove(path);
         }
+        free(state);
+        free(opts);
         return expect_eq_int("rc4-gate capture file", 0, 1);
     }
 
@@ -3405,25 +3411,25 @@ run_rc4_gate(const char* tag, int slot, int pos, int drop, rc4_gate_frame* frame
     uint8_t rckey[9];
     rc4_gate_key(key, mi, rckey);
 
-    DSD_MEMSET(&opts, 0, sizeof(opts));
-    pass_through_voice_chain(&opts);
-    opts.floating_point = 1;
-    opts.dmr_stereo = 1;
-    init_mbe_state(&state, &cur, &prev, &prev_enhanced, &cur2, &prev2, &prev_enhanced2);
-    state.synctype = DSD_SYNC_DMR_BS_VOICE_POS;
-    state.currentslot = slot;
+    DSD_MEMSET(opts, 0, sizeof(*opts));
+    pass_through_voice_chain(opts);
+    opts->floating_point = 1;
+    opts->dmr_stereo = 1;
+    init_mbe_state(state, &cur, &prev, &prev_enhanced, &cur2, &prev2, &prev_enhanced2);
+    state->synctype = DSD_SYNC_DMR_BS_VOICE_POS;
+    state->currentslot = slot;
     if (slot) {
-        opts.mbe_out_fR = out;
-        state.payload_algidR = 0x21;
-        state.RR = key;
-        state.payload_miR = mi;
-        state.dropR = drop;
+        opts->mbe_out_fR = out;
+        state->payload_algidR = 0x21;
+        state->RR = key;
+        state->payload_miR = mi;
+        state->dropR = drop;
     } else {
-        opts.mbe_out_f = out;
-        state.payload_algid = 0x21;
-        state.R = key;
-        state.payload_mi = mi;
-        state.dropL = drop;
+        opts->mbe_out_f = out;
+        state->payload_algid = 0x21;
+        state->R = key;
+        state->payload_mi = mi;
+        state->dropL = drop;
     }
 
     char want[RC4_GATE_FRAMES][49];
@@ -3438,7 +3444,7 @@ run_rc4_gate(const char* tag, int slot, int pos, int drop, rc4_gate_frame* frame
         rc |= expect_eq_int(label, dmr_ambe49_should_skip_crypto(params), 0);
         if (pos >= 0) {
             keystream_at = 256 + 7 * (pos + f);
-            state.dmr_voice_ks_pos[slot] = pos + f + 1;
+            state->dmr_voice_ks_pos[slot] = pos + f + 1;
         }
         if (lost) {
             DSD_MEMCPY(want[f], params, sizeof(want[f]));
@@ -3449,19 +3455,21 @@ run_rc4_gate(const char* tag, int slot, int pos, int drop, rc4_gate_frame* frame
         want_drop[f] = keystream_at;
 
         if (frames[f].soft) {
-            processMbeFrameSoft(&opts, &state, DSD_VOICE_PROTOCOL_DMR, NULL, frames[f].soft_fr, NULL);
+            processMbeFrameSoft(opts, state, DSD_VOICE_PROTOCOL_DMR, NULL, frames[f].soft_fr, NULL);
         } else {
-            processMbeFrame(&opts, &state, DSD_VOICE_PROTOCOL_DMR, NULL, frames[f].hard, NULL);
+            processMbeFrame(opts, state, DSD_VOICE_PROTOCOL_DMR, NULL, frames[f].hard, NULL);
         }
         DSD_SNPRINTF(label, sizeof(label), "%s frame %d keystream offset", tag, f);
-        rc |= expect_eq_int(label, slot ? state.dropR : state.dropL, want_drop[f]);
+        rc |= expect_eq_int(label, slot ? state->dropR : state->dropL, want_drop[f]);
     }
 
     rc |= expect_rc4_gate_records(tag, out, want, count);
-    opts.mbe_out_f = NULL;
-    opts.mbe_out_fR = NULL;
+    opts->mbe_out_f = NULL;
+    opts->mbe_out_fR = NULL;
     (void)remove(path);
-    dsd_state_ext_free_all(&state);
+    dsd_state_ext_free_all(state);
+    free(state);
+    free(opts);
     return rc;
 }
 

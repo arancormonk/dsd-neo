@@ -10,8 +10,8 @@
 
 #include <assert.h>
 #include <dsd-neo/core/ambe_interleave.h>
-#include <dsd-neo/core/ambe_soft.h>
 #include <dsd-neo/core/call_state.h>
+#include <dsd-neo/core/dibit.h>
 #include <dsd-neo/core/events.h>
 #include <dsd-neo/core/file_io.h>
 #include <dsd-neo/core/opts.h>
@@ -35,6 +35,7 @@
 #include <math.h>
 #include <mbelib-neo/mbelib.h>
 #include <sndfile.h>
+#include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -1105,15 +1106,16 @@ vd_type1_voice_position(size_t block, size_t i) {
    the interleave never reaches bit 0 at confidence 0; the DCH stays hard. */
 static void
 test_process_ysf_vd_type1_voice_reaches_the_vocoder_soft(void) {
-    static dsd_opts opts;
-    static dsd_state state;
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(*opts));
+    dsd_state* state = (dsd_state*)calloc(1, sizeof(*state));
+    assert(opts != NULL && state != NULL);
     uint8_t fich_bits[48];
     uint8_t fich_input[100];
     uint8_t dch[180];
 
     InitAllFecFunction();
-    DSD_MEMSET(&opts, 0, sizeof(opts));
-    DSD_MEMSET(&state, 0, sizeof(state));
+    DSD_MEMSET(opts, 0, sizeof(*opts));
+    DSD_MEMSET(state, 0, sizeof(*state));
     DSD_MEMSET(g_dibit_stream, 0, sizeof(g_dibit_stream));
     DSD_MEMSET(g_process_mbe_soft_ambe, 0xA5, sizeof(g_process_mbe_soft_ambe));
     g_dibit_stream_len = 0;
@@ -1137,7 +1139,7 @@ test_process_ysf_vd_type1_voice_reaches_the_vocoder_soft(void) {
         }
     }
 
-    processYSF(&opts, &state);
+    processYSF(opts, state);
 
     assert(g_dibit_stream_pos == g_dibit_stream_len);
     assert(g_process_mbe_hard_count == 0);
@@ -1165,19 +1167,23 @@ test_process_ysf_vd_type1_voice_reaches_the_vocoder_soft(void) {
             }
         }
     }
-    const dsd_call_snapshot call = get_test_ysf_call(&state);
+    const dsd_call_snapshot call = get_test_ysf_call(state);
     assert(strcmp(call.target_text, "VD1DST0001") == 0);
     assert(strcmp(call.source_text, "VD1SRC0002") == 0);
+    dsd_state_ext_free_all(state);
+    free(state);
+    free(opts);
 }
 
 /* Issue #1123: a payload dibit read soft carries its two bits' confidences; one the fallback layout stands in for after
    the stream changed (issue #1056) is read from nothing and is an erasure, both bits at confidence 0. */
 static void
 test_ysf_payload_dibit_stand_in_is_an_erasure(void) {
-    static dsd_opts opts;
-    static dsd_state state;
-    DSD_MEMSET(&opts, 0, sizeof(opts));
-    DSD_MEMSET(&state, 0, sizeof(state));
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(*opts));
+    dsd_state* state = (dsd_state*)calloc(1, sizeof(*state));
+    assert(opts != NULL && state != NULL);
+    DSD_MEMSET(opts, 0, sizeof(*opts));
+    DSD_MEMSET(state, 0, sizeof(*state));
     g_dibit_stream_len = 0;
     g_dibit_stream_pos = 0;
     g_soft_dibit_reads = 0;
@@ -1187,13 +1193,16 @@ test_ysf_payload_dibit_stand_in_is_an_erasure(void) {
     g_llr_magnitude[0][1] = 300;
 
     uint8_t conf[2] = {0x77U, 0x77U};
-    assert(ysf_read_payload_dibit_soft(&opts, &state, true, conf) == 0);
+    assert(ysf_read_payload_dibit_soft(opts, state, true, conf) == 0);
     assert(conf[0] == 0U && conf[1] == 0U);
     assert(g_dibit_stream_pos == 0U && g_soft_dibit_reads == 0U);
 
-    assert(ysf_read_payload_dibit_soft(&opts, &state, false, conf) == 2);
+    assert(ysf_read_payload_dibit_soft(opts, state, false, conf) == 2);
     assert(conf[0] == 17U && conf[1] == 255U);
     assert(g_dibit_stream_pos == 1U && g_soft_dibit_reads == 1U);
+    dsd_state_ext_free_all(state);
+    free(state);
+    free(opts);
 }
 
 static void prepare_gain_stage(dsd_state* state);
@@ -1216,16 +1225,17 @@ full_rate_voice_magnitude(size_t slot, size_t d, int low) {
    (dsd_ysf_unpack_full_rate_imbe_soft(), whose layout YSF_FRAME states on its own). */
 static void
 test_process_ysf_full_rate_voice_reaches_the_vocoder_soft(void) {
-    static dsd_opts opts;
-    static dsd_state state;
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(*opts));
+    dsd_state* state = (dsd_state*)calloc(1, sizeof(*state));
+    assert(opts != NULL && state != NULL);
     uint8_t fich_bits[48];
     uint8_t fich_input[100];
 
     InitAllFecFunction();
-    DSD_MEMSET(&opts, 0, sizeof(opts));
-    DSD_MEMSET(&state, 0, sizeof(state));
-    opts.floating_point = 1;
-    prepare_gain_stage(&state);
+    DSD_MEMSET(opts, 0, sizeof(*opts));
+    DSD_MEMSET(state, 0, sizeof(*state));
+    opts->floating_point = 1;
+    prepare_gain_stage(state);
     DSD_MEMSET(g_dibit_stream, 0, sizeof(g_dibit_stream));
     DSD_MEMSET(g_process_mbe_soft_imbe, 0xA5, sizeof(g_process_mbe_soft_imbe));
     g_dibit_stream_len = 0;
@@ -1251,7 +1261,7 @@ test_process_ysf_full_rate_voice_reaches_the_vocoder_soft(void) {
         }
     }
 
-    processYSF(&opts, &state);
+    processYSF(opts, state);
 
     assert(g_dibit_stream_pos == g_dibit_stream_len);
     assert(g_process_mbe_hard_count == 0);
@@ -1260,23 +1270,25 @@ test_process_ysf_full_rate_voice_reaches_the_vocoder_soft(void) {
     for (size_t slot = 0; slot < 5U; slot++) {
         assert(g_process_mbe_protocol[slot] == DSD_VOICE_PROTOCOL_YSF);
         assert(g_process_mbe_synctype[slot] == DSD_SYNC_P25P1_POS);
-        uint8_t raw[144];
-        uint8_t conf[144];
+        uint8_t imbe_raw[144];
+        uint8_t raw_conf[144];
         for (size_t d = 0; d < 72U; d++) {
             const uint8_t dibit = g_dibit_stream[100U + (slot * 72U) + d];
             const int16_t high = full_rate_voice_magnitude(slot, d, 0);
             const int16_t low = full_rate_voice_magnitude(slot, d, 1);
-            raw[2U * d] = (uint8_t)(dibit >> 1U);
-            raw[(2U * d) + 1U] = (uint8_t)(dibit & 1U);
-            conf[2U * d] = (uint8_t)(high > 255 ? 255 : high);
-            conf[(2U * d) + 1U] = (uint8_t)(low > 255 ? 255 : low);
+            imbe_raw[2U * d] = (uint8_t)(dibit >> 1U);
+            imbe_raw[(2U * d) + 1U] = (uint8_t)(dibit & 1U);
+            raw_conf[2U * d] = (uint8_t)(high > 255 ? 255 : high);
+            raw_conf[(2U * d) + 1U] = (uint8_t)(low > 255 ? 255 : low);
         }
         dsd_vocoder_soft_bit want[8][23];
-        dsd_ysf_unpack_full_rate_imbe_soft(raw, conf, want);
+        dsd_ysf_unpack_full_rate_imbe_soft(imbe_raw, raw_conf, want);
         assert(memcmp(g_process_mbe_soft_imbe[slot], want, sizeof(want)) == 0);
     }
-    assert(state.synctype == 0);
-    dsd_state_ext_free_all(&state);
+    assert(state->synctype == 0);
+    dsd_state_ext_free_all(state);
+    free(state);
+    free(opts);
 }
 
 /* Issue #575: the carrier boundary moved the carrier count while the V/D type 1 payload was read (a replay read adopting
@@ -2871,24 +2883,25 @@ full_rate_slot_dibits(const uint32_t rows[8], uint8_t dibits[72]) {
    ten corrections and context, and no P25 Phase 1 counter or error history entry moves. */
 static void
 test_process_ysf_full_rate_tail_shaped_frames_are_ysf_voice(void) {
-    static dsd_opts opts;
-    static dsd_state state;
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(*opts));
+    dsd_state* state = (dsd_state*)calloc(1, sizeof(*state));
+    assert(opts != NULL && state != NULL);
     InitAllFecFunction();
-    begin_real_vocoder_test(&opts, &state);
-    capture_dir_begin(&opts, "dsdneo_ysf_full_rate_tail");
-    state.synctype = DSD_SYNC_YSF_POS;
-    state.frame_dispatch_active = 1;
-    state.frame_dispatch_synctype = DSD_SYNC_YSF_POS;
-    state.frame_dispatch_carrier_seq = state.carrier_seq;
-    state.p25_crypto_state[0] = DSD_P25_CRYPTO_CLEAR;
-    state.p25_p1_accepted_frames = 7U;
-    state.p25_p1_accepted_corrections = 11U;
-    state.p25_p1_clean_frames = 1U;
-    state.p25_p1_corrected_frames = 2U;
-    state.p25_p1_concealed_frames = 4U;
-    state.p25_p1_suppressed_tail_frames = 3U;
-    state.p25_p1_excluded_tail_corrections = 5U;
-    state.p25_p1_voice_err_hist_len = 4;
+    begin_real_vocoder_test(opts, state);
+    capture_dir_begin(opts, "dsdneo_ysf_full_rate_tail");
+    state->synctype = DSD_SYNC_YSF_POS;
+    state->frame_dispatch_active = 1;
+    state->frame_dispatch_synctype = DSD_SYNC_YSF_POS;
+    state->frame_dispatch_carrier_seq = state->carrier_seq;
+    state->p25_crypto_state[0] = DSD_P25_CRYPTO_CLEAR;
+    state->p25_p1_accepted_frames = 7U;
+    state->p25_p1_accepted_corrections = 11U;
+    state->p25_p1_clean_frames = 1U;
+    state->p25_p1_corrected_frames = 2U;
+    state->p25_p1_concealed_frames = 4U;
+    state->p25_p1_suppressed_tail_frames = 3U;
+    state->p25_p1_excluded_tail_corrections = 5U;
+    state->p25_p1_voice_err_hist_len = 4;
 
     reset_ysf_stream();
     uint8_t fich_bits[48];
@@ -2901,8 +2914,8 @@ test_process_ysf_full_rate_tail_shaped_frames_are_ysf_voice(void) {
     for (int slot = 0; slot < 5; slot++) {
         append_dibits_to_stream(slot_dibits, sizeof slot_dibits);
     }
-    processYSF(&opts, &state);
-    closeMbeOutFile(&opts, &state);
+    processYSF(opts, state);
+    closeMbeOutFile(opts, state);
     assert(g_dibit_stream_pos == g_dibit_stream_len);
 
     char name[256];
@@ -2918,23 +2931,25 @@ test_process_ysf_full_rate_tail_shaped_frames_are_ysf_voice(void) {
         assert((rec[12] & (DSD_MBE_IMC_CONTEXT | DSD_MBE_IMC_SOFT | DSD_MBE_IMC_PROVOICE))
                == (DSD_MBE_IMC_CONTEXT | DSD_MBE_IMC_SOFT));
     }
-    assert(state.p25_p1_accepted_frames == 7U);
-    assert(state.p25_p1_accepted_corrections == 11U);
-    assert(state.p25_p1_clean_frames == 1U);
-    assert(state.p25_p1_corrected_frames == 2U);
-    assert(state.p25_p1_concealed_frames == 4U);
-    assert(state.p25_p1_suppressed_tail_frames == 3U);
-    assert(state.p25_p1_excluded_tail_corrections == 5U);
+    assert(state->p25_p1_accepted_frames == 7U);
+    assert(state->p25_p1_accepted_corrections == 11U);
+    assert(state->p25_p1_clean_frames == 1U);
+    assert(state->p25_p1_corrected_frames == 2U);
+    assert(state->p25_p1_concealed_frames == 4U);
+    assert(state->p25_p1_suppressed_tail_frames == 3U);
+    assert(state->p25_p1_excluded_tail_corrections == 5U);
     /* The YSF call's start clears the window (call_state_reset_voice_errors()); no frame wrote to it after. */
-    uint8_t hist_cleared[sizeof(state.p25_p1_voice_err_hist)];
+    uint8_t hist_cleared[sizeof(state->p25_p1_voice_err_hist)];
     DSD_MEMSET(hist_cleared, 0, sizeof(hist_cleared));
-    assert(state.p25_p1_voice_err_hist_len == 4);
-    assert(state.p25_p1_voice_err_hist_count == 0);
-    assert(state.p25_p1_voice_err_hist_pos == 0);
-    assert(state.p25_p1_voice_err_hist_sum == 0U);
-    assert(memcmp(state.p25_p1_voice_err_hist, hist_cleared, sizeof(hist_cleared)) == 0);
+    assert(state->p25_p1_voice_err_hist_len == 4);
+    assert(state->p25_p1_voice_err_hist_count == 0);
+    assert(state->p25_p1_voice_err_hist_pos == 0);
+    assert(state->p25_p1_voice_err_hist_sum == 0U);
+    assert(memcmp(state->p25_p1_voice_err_hist, hist_cleared, sizeof(hist_cleared)) == 0);
     capture_dir_end();
-    dsd_state_ext_free_all(&state);
+    dsd_state_ext_free_all(state);
+    free(state);
+    free(opts);
 }
 
 /* Issue #660: a V/D1 frame is 100 ms of voice, so its five VCHs write five 160-sample blocks to the per-call WAV (-P)

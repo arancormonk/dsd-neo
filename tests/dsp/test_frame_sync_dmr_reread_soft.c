@@ -137,7 +137,7 @@ prefix_symbol(int i) {
 #define NO_GAP (-1)
 
 /* Pushes @p count symbols into the history, oldest first: filler, then the 66 before the sync word, then the word
-   itself at its levels, the symbol clock ticking for each as getSymbol() ticks it. Fewer than READBACK + filler symbols
+   itself at its levels, the symbol clock ticking for each as getSymbol() ticks it (dsd_state_note_symbol_epoch()). Fewer than READBACK + filler symbols
    drop the oldest. The @p gap_count symbols from @p gap_newest_back back of the newest on are also read through the
    two-level path, as a D-STAR decoder reads them (digitize() on a D-STAR sync type), which writes no DMR soft entry.
    The epoch moves on before the symbol @p epoch_back back of the newest (NO_GAP: never). */
@@ -163,6 +163,7 @@ push_history_with_gap(rig* r, const char* sync, int count, int gap_newest_back, 
         }
         dsd_symbol_history_push(st, symbols[i]);
         st->symbol_clock++;
+        dsd_state_note_symbol_epoch(st);
         if (gap_count > 0 && back >= gap_newest_back && back < gap_newest_back + gap_count) {
             st->synctype = DSD_SYNC_DSTAR_VOICE_POS;
             (void)digitize(r->opts, st, symbols[i]);
@@ -350,6 +351,68 @@ test_float_symbol_file_accept_rebuilds_every_reread_metric(void) {
     rc |= check_reread_entries("float symbol file", &r, &uneven);
     rc |= check_outside_reread_unchanged("float symbol file", &r);
     rig_free(&r);
+    return rc;
+}
+
+/* A float symbol file whose reader found the symbol @p unusable_back back of the newest unusable (NaN) and stood 0 in
+   for it (dsd_state::symbol_replay_unusable_clock): the history does not say which symbols were, so the re-read gives
+   that symbol's entry and every older one no confidence, both LLRs and the reliability 0, at the dibit re-sliced; the
+   newer ones keep their measurements. */
+static int
+run_float_symbol_file_unusable(const char* what, int unusable_back) {
+    rig r;
+    int rc = 0;
+    if (!rig_init(&r, AUDIO_IN_SYMBOL_FLT)) {
+        DSD_FPRINTF(stderr, "allocation failed\n");
+        rig_free(&r);
+        return 1;
+    }
+    push_history(&r, DMR_BS_VOICE_SYNC, READBACK + 10);
+    r.state->symbol_replay_unusable_clock = r.state->symbol_clock - (uint64_t)unusable_back;
+    seed_payload(&r, SEEDED + 5, NULL);
+    if (dsd_frame_sync_test_try_protocol_matches(r.opts, r.state, DMR_BS_VOICE_SYNC, SYNC)
+        != DSD_SYNC_DMR_BS_VOICE_POS) {
+        DSD_FPRINTF(stderr, "%s: no BS voice sync\n", what);
+        rig_free(&r);
+        return 1;
+    }
+    const dsd_state* st = r.state;
+    const int* dibits = st->dmr_payload_p - READBACK;
+    const dsd_dibit_soft_t* soft = st->dmr_soft_p - READBACK;
+    int erased = 0;
+    for (int i = 0; i < REREAD; i++) {
+        const int back = READBACK - 1 - i;
+        const float symbol = dsd_symbol_history_get_back(st, back);
+        const int want_dibit = slice_adaptive(st, symbol);
+        dsd_dibit_soft_t want;
+        dsd_dibit_soft_from_symbol(st, symbol, want_dibit, DSD_DIBIT_SLICER_ADAPTIVE, &want);
+        if (back >= unusable_back) {
+            want.reliability = 0U;
+            want.llr[0] = 0;
+            want.llr[1] = 0;
+            erased++;
+        }
+        if (dibits[i] != want_dibit || !soft_equal(soft[i], want)) {
+            DSD_FPRINTF(stderr, "%s: re-read %d (%d back): dibit %d rel %u llr %d/%d, want %d rel %u llr %d/%d\n", what,
+                        i, back, dibits[i], soft[i].reliability, soft[i].llr[0], soft[i].llr[1], want_dibit,
+                        want.reliability, want.llr[0], want.llr[1]);
+            rc = 1;
+        }
+    }
+    rc |= check_outside_reread_unchanged(what, &r);
+    if (rc != 0) {
+        DSD_FPRINTF(stderr, "%s: %d of the 66 re-read entries should carry no confidence\n", what, erased);
+    }
+    rig_free(&r);
+    return rc;
+}
+
+static int
+test_float_symbol_file_unusable_symbol_erases_the_reread(void) {
+    int rc = 0;
+    rc |= run_float_symbol_file_unusable("unusable symbol inside the re-read", 50);
+    rc |= run_float_symbol_file_unusable("unusable symbol inside the sync word", 10);
+    rc |= run_float_symbol_file_unusable("unusable symbol before the read-back", READBACK + 3);
     return rc;
 }
 
@@ -547,10 +610,11 @@ test_replay_accept_across_a_clear_rebuilds_only_below_the_floor(void) {
 }
 
 /* A replay whose history holds symbols read with no soft entry written for them, the newest of them @p gap_back back
-   of the newest symbol (NO_GAP: none), or an epoch change @p epoch_back back: each of the 66 re-read entries at or
-   older than that symbol, or all of them after an epoch change, gets one computed value for both bits from its
-   re-read symbol, as an entry below the floor does; the newer ones keep the capture's metrics, the sync word's and
-   the older entries are not touched. */
+   of the newest symbol (NO_GAP: none), or an epoch change before the symbol @p epoch_back back, the first of the new
+   epoch, whose entries pair with the symbols read in it: each of the 66 re-read entries at or older than the gap's
+   newest symbol, or older than the epoch's first, gets one computed value for both bits from its re-read symbol, as an
+   entry below the floor does; the newer ones keep the capture's metrics, the sync word's and the older entries are
+   not touched. A gap noted in an earlier epoch counts for nothing. */
 static int
 run_replay_gap(const char* what, int gap_back, int gap_count, int epoch_back) {
     rig r;
@@ -576,7 +640,7 @@ run_replay_gap(const char* what, int gap_back, int gap_count, int epoch_back) {
         const int back = READBACK - 1 - i;
         const float symbol = dsd_symbol_history_get_back(st, back);
         dsd_dibit_soft_t want = r.seeded_soft[SEEDED - READBACK + i];
-        const int stale = (gap_back != NO_GAP && back >= gap_back) || epoch_back != NO_GAP;
+        const int stale = epoch_back != NO_GAP ? back > epoch_back : (gap_back != NO_GAP && back >= gap_back);
         if (stale) {
             const uint8_t rel = dmr_compute_reliability(st, symbol, DSD_DIBIT_SLICER_ADAPTIVE);
             want.reliability = rel;
@@ -611,9 +675,16 @@ test_replay_accept_rebuilds_entries_out_of_step_with_the_history(void) {
     rc |= run_replay_gap("gap before the re-read", READBACK, 3, NO_GAP);
     /* Inside the sync word: all 66 are rebuilt, the sync word's entries stay as they are. */
     rc |= run_replay_gap("gap inside the sync word", 10, 1, NO_GAP);
-    /* A gap long before the re-read in an earlier epoch: the clock is no measure across the change, so all 66 are
-       rebuilt. */
+    /* An epoch change since a gap long before the re-read: the symbol before the epoch's first is the gap, and the
+       clock is no measure across the change. The 41 symbols of the new epoch pair with their entries: 49 of the 66 are
+       rebuilt, the 17 newest keep the capture's. */
     rc |= run_replay_gap("epoch change since the gap", 98, 1, 40);
+    /* The same with 90 symbols in the new epoch, as many as the read-back: every entry pairs, none is rebuilt. With
+       one fewer the oldest re-read entry is. Neither needs a gap noted in the new epoch: a replay notes its first
+       before the first symbol moves the epoch (the input opened), and none after. */
+    rc |= run_replay_gap("epoch change at the read-back's oldest symbol", 98, 1, READBACK - 1);
+    rc |= run_replay_gap("epoch change one symbol into the read-back", 98, 1, READBACK - 2);
+    rc |= run_replay_gap("epoch change in the re-read, no gap", NO_GAP, 0, 60);
     return rc;
 }
 
@@ -638,6 +709,7 @@ run_wrap(const char* what, int hunt) {
         const float symbol = received_level((i & 1) ? 3.0f : -1.0f);
         dsd_symbol_history_push(st, symbol);
         st->symbol_clock++;
+        dsd_state_note_symbol_epoch(st);
         if (hunt) {
             (void)dsd_frame_sync_test_process_dibit_and_payload(r.opts, st, symbol);
         } else {
@@ -675,6 +747,7 @@ main(void) {
     int rc = 0;
     rc |= test_live_bs_and_ms_accepts_rebuild_every_reread_metric();
     rc |= test_float_symbol_file_accept_rebuilds_every_reread_metric();
+    rc |= test_float_symbol_file_unusable_symbol_erases_the_reread();
     rc |= test_short_history_rebuilds_nothing();
     rc |= test_live_accept_across_a_clear_rebuilds_every_reread_metric();
     rc |= test_replay_accept_keeps_the_captures_metrics();

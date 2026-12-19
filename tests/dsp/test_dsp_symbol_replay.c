@@ -323,6 +323,8 @@ test_soft_symbol_replay_record(void) {
     assert(state.symbol_replay_soft_records == 1U);
     assert(state.symbolcnt == 1);
     assert(g_cleanup_calls == 0);
+    /* The dibit reader takes the record's dibit and metric in place of digitize()'s. */
+    assert(state.symbol_replay_fixup == 1U);
 
     fclose(opts.symbolfile);
     opts.symbolfile = NULL;
@@ -1067,6 +1069,13 @@ test_float_symbol_replay_bounds_stored_symbols(void) {
                         (unsigned)stored_float_bits(&symbol), state.symbol_replay_symbol_unusable, (unsigned)want,
                         marked);
             assert(0);
+        }
+        /* The dibit reader erases an unusable symbol's dibit, and the re-reads at a sync know its clock. */
+        assert(state.symbol_replay_fixup == (uint8_t)marked);
+        if (marked) {
+            assert(state.symbol_replay_unusable_clock == state.symbol_clock);
+        } else {
+            assert(state.symbol_replay_unusable_clock + 1U == state.symbol_clock);
         }
     }
     assert(state.symbolcnt == 2U * bad_count + 3U);

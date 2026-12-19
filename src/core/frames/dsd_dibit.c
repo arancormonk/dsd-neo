@@ -766,6 +766,27 @@ replace_symbol_bin_soft_metric(const dsd_opts* opts, dsd_state* state, int dibit
     replace_previous_dibit_soft(state, &soft);
 }
 
+/* What a symbol-file reader asked of the dibit digitize() just sliced from the symbol it gave
+   (dsd_state::symbol_replay_fixup): a symbol capture's recorded dibit and metric in its place, paced; a float symbol
+   file's unusable symbol, which stands in as 0, an erasure in both bits (with centred thresholds 0 would read as an
+   inner level at full confidence). Any other input meets a value a replay left before the session switched to it, and
+   clears it. */
+static void DSD_ATTR_USED
+apply_symbol_replay_fixup(const dsd_opts* opts, dsd_state* state, int* dibit) {
+    if (opts->audio_in_type == AUDIO_IN_SYMBOL_BIN) {
+        *dibit = state->symbolc;
+        replace_symbol_bin_soft_metric(opts, state, *dibit);
+        throttle_symbol_bin_replay(opts, state);
+        return;
+    }
+    if (opts->audio_in_type == AUDIO_IN_SYMBOL_FLT) {
+        const dsd_dibit_soft_t erasure = {0U, {0, 0}};
+        replace_previous_dibit_soft(state, &erasure);
+        return;
+    }
+    state->symbol_replay_fixup = 0U;
+}
+
 static void
 write_le_i16(unsigned char* out, int16_t value) {
     uint16_t u = (uint16_t)value;
@@ -1065,11 +1086,9 @@ get_dibit_and_analog_signal(dsd_opts* opts, dsd_state* state, int* out_analog_si
 
     dibit = digitize(opts, state, symbol);
 
-    if (opts->audio_in_type == AUDIO_IN_SYMBOL_BIN) {
-        //assign dibit from last symbol/dibit read from capture bin
-        dibit = state->symbolc;
-        replace_symbol_bin_soft_metric(opts, state, dibit);
-        throttle_symbol_bin_replay(opts, state);
+    /* A symbol capture's recorded dibit, or a float symbol file's erasure; one test a dibit on live input. */
+    if (state->symbol_replay_fixup != 0U) {
+        apply_symbol_replay_fixup(opts, state, &dibit);
     }
 
     dsd_dibit_soft_t capture_soft;
@@ -1117,10 +1136,8 @@ getDibitAndSoftSymbol(dsd_opts* opts, dsd_state* state, float* out_soft_symbol) 
     use_symbol(opts, state, symbol);
     dibit = digitize(opts, state, symbol);
 
-    if (opts->audio_in_type == AUDIO_IN_SYMBOL_BIN) {
-        dibit = state->symbolc;
-        replace_symbol_bin_soft_metric(opts, state, dibit);
-        throttle_symbol_bin_replay(opts, state);
+    if (state->symbol_replay_fixup != 0U) {
+        apply_symbol_replay_fixup(opts, state, &dibit);
     }
 
     dsd_dibit_soft_t capture_soft;

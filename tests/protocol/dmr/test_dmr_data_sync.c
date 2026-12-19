@@ -839,34 +839,37 @@ test_live_second_half_reliability_and_debug_output(void) {
    last slot-type dibit (65) and the sync's (66..89) included, not the one before it. */
 static void
 test_read_back_confidences_stay_with_their_dibits(void) {
-    static dsd_opts opts;
-    static dsd_state state;
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(*opts));
+    dsd_state* state = (dsd_state*)calloc(1, sizeof(*state));
+    assert(opts != NULL && state != NULL);
     static int payload[90];
     static dsd_dibit_soft_t reliab[90];
-    DSD_MEMSET(&opts, 0, sizeof(opts));
-    prepare_state(&state, payload, reliab);
+    DSD_MEMSET(opts, 0, sizeof(*opts));
+    prepare_state(state, payload, reliab);
     reset_fixture();
-    state.dmr_stereo = 0;
-    state.min = 0;
-    state.lmid = 10;
-    state.center = 20;
-    state.umid = 30;
-    state.max = 40;
+    state->dmr_stereo = 0;
+    state->min = 0;
+    state->lmid = 10;
+    state->center = 20;
+    state->umid = 30;
+    state->max = 40;
     prepare_live_symbols(173U, 3);
 
-    dmr_data_sync(&opts, &state);
+    dmr_data_sync(opts, state);
 
     assert(g_handler_calls == 1);
     for (size_t i = 0; i < 90U; i++) {
-        if (state.dmr_stereo_reliab[i] != reliab[i].reliability) {
+        if (state->dmr_stereo_reliab[i] != reliab[i].reliability) {
             DSD_FPRINTF(stderr, "read-back position %zu cached confidence %u, its own entry %u\n", i,
-                        state.dmr_stereo_reliab[i], reliab[i].reliability);
+                        state->dmr_stereo_reliab[i], reliab[i].reliability);
         }
-        assert(state.dmr_stereo_reliab[i] == reliab[i].reliability);
+        assert(state->dmr_stereo_reliab[i] == reliab[i].reliability);
     }
-    assert(state.dmr_stereo_reliab[65] == 105U);
-    assert(state.dmr_stereo_reliab[66] == 106U);
-    assert(state.dmr_stereo_reliab[89] == 129U);
+    assert(state->dmr_stereo_reliab[65] == 105U);
+    assert(state->dmr_stereo_reliab[66] == 106U);
+    assert(state->dmr_stereo_reliab[89] == 129U);
+    free(state);
+    free(opts);
 }
 
 /* Issue #575: the carrier boundary moved the carrier count while the burst's live half was read (a replay read adopting

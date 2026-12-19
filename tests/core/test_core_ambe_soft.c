@@ -8,8 +8,11 @@
  * from the map under test. */
 
 #include <assert.h>
+#include <dsd-neo/core/ambe_interleave.h>
 #include <dsd-neo/core/ambe_soft.h>
+#include <dsd-neo/core/dibit.h>
 #include <dsd-neo/core/safe_api.h>
+#include <dsd-neo/core/vocoder.h>
 #include <limits.h>
 #include <stdint.h>
 #include <string.h>

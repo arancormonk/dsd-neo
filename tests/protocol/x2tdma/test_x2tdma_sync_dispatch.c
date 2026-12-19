@@ -19,6 +19,7 @@
 #include <dsd-neo/protocol/x2tdma/x2tdma.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 int dsd_dispatch_matches_x2tdma(int synctype);
@@ -182,10 +183,9 @@ test_data_dispatch(void) {
 static void
 test_data_burst_ends_only_the_call_on_its_slot(void) {
     for (int names = 0; names <= 1; names++) {
-        static dsd_opts opts;
-        static dsd_state state;
-        DSD_MEMSET(&opts, 0, sizeof(opts));
-        DSD_MEMSET(&state, 0, sizeof(state));
+        dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(*opts));
+        dsd_state* state = (dsd_state*)calloc(1, sizeof(*state));
+        assert(opts != NULL && state != NULL);
         reset_calls();
         for (uint8_t slot = 0; slot < 2U; slot++) {
             const dsd_call_observation voice = {
@@ -193,21 +193,23 @@ test_data_burst_ends_only_the_call_on_its_slot(void) {
                 .slot = slot,
                 .kind = DSD_CALL_KIND_VOICE,
             };
-            assert(dsd_call_state_observe(&state, &voice, DSD_CALL_BOUNDARY_CONTINUE) > 0);
+            assert(dsd_call_state_observe(state, &voice, DSD_CALL_BOUNDARY_CONTINUE) > 0);
         }
-        state.synctype = DSD_SYNC_X2TDMA_DATA_POS;
-        state.currentslot = 1;
+        state->synctype = DSD_SYNC_X2TDMA_DATA_POS;
+        state->currentslot = 1;
         data_names_slot = names;
         data_slot = 0;
 
-        dsd_dispatch_handle_x2tdma(&opts, &state);
+        dsd_dispatch_handle_x2tdma(opts, state);
 
         assert(data_calls == 1);
         dsd_call_snapshot call;
-        const int slot0_active = dsd_call_state_get(&state, 0, &call) > 0 && call.phase == DSD_CALL_PHASE_ACTIVE;
-        const int slot1_active = dsd_call_state_get(&state, 1, &call) > 0 && call.phase == DSD_CALL_PHASE_ACTIVE;
+        const int slot0_active = dsd_call_state_get(state, 0, &call) > 0 && call.phase == DSD_CALL_PHASE_ACTIVE;
+        const int slot1_active = dsd_call_state_get(state, 1, &call) > 0 && call.phase == DSD_CALL_PHASE_ACTIVE;
         assert(slot1_active);
         assert(slot0_active == !names);
+        free(state);
+        free(opts);
     }
 }
 

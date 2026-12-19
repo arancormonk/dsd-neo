@@ -75,21 +75,16 @@ dmr_ms_apply_inversion(const dsd_opts* opts, int dibit, int mask_after_xor) {
     return dibit;
 }
 
-/* Whether the dibits the reader gets are already corrected for polarity: digitize() inverts those of the sync types
-   it reads at inverted polarity (a BS sync received inverted, which this reader takes with trunking off and mono on
-   or stereo off), and returns the others (MS and direct mode) as received. A symbol-capture replay hands the reader
-   the recorded dibit instead (get_dibit_and_analog_signal()): a soft-format record holds the one digitize() returned
-   when it was made, corrected the same way; a headerless legacy capture's dibit is taken as received, so the reader
-   inverts it itself. */
+/* Whether the dibits the reader gets are already corrected for polarity: on live input digitize() inverts those of
+   the sync types it reads at inverted polarity (a BS sync received inverted, which this reader takes with trunking off
+   and mono on or stereo off), and returns the others (MS and direct mode) as received. A symbol-capture replay hands
+   the reader the recorded dibit instead (get_dibit_and_analog_signal()), and a capture's dibits may be at either
+   polarity: a soft-format record made live holds the corrected one, one re-recorded from a legacy replay the received
+   one (state->symbolc), and nothing in the capture says which. So every replay keeps the reader's historical
+   inversion: a capture of an inverted BS call this reader made live replays as it did before. */
 static int
 dmr_ms_digitizer_inverts(const dsd_opts* opts, const dsd_state* state) {
-    if (!DSD_SYNC_IS_INVERTED(state->synctype)) {
-        return 0;
-    }
-    if (opts->audio_in_type == AUDIO_IN_SYMBOL_BIN && state->symbol_replay_format != DSD_SYMBOL_REPLAY_FORMAT_SOFT) {
-        return 0;
-    }
-    return 1;
+    return DSD_SYNC_IS_INVERTED(state->synctype) && opts->audio_in_type != AUDIO_IN_SYMBOL_BIN;
 }
 
 /* A dibit read live, at the polarity decoded: inverted here only where the digitizer did not invert it already; a

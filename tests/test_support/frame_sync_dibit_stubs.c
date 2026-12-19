@@ -6,6 +6,7 @@
 /* Dibit-capture and soft-metric stubs for frame-sync tests that do not source-list src/core/frames/dsd_dibit.c. */
 
 #include <dsd-neo/core/dibit.h>
+#include <stddef.h>
 #include <stdint.h>
 #include "dsd-neo/core/opts_fwd.h"
 #include "dsd-neo/core/state_fwd.h"

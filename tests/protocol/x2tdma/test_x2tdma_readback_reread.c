@@ -39,7 +39,6 @@
 #include <dsd-neo/dsp/sync_calibration.h>
 #include <dsd-neo/engine/protocol_dispatch.h>
 #include <dsd-neo/protocol/x2tdma/x2tdma.h>
-#include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -128,8 +127,23 @@ push_zeros(int count) {
     }
 }
 
-/* What dsd_symbol.c's read leaves behind: the soft symbol history, the symbol count and the stream's symbol clock;
-   under a symbol-capture replay, the capture's dibit. */
+/* The per-bit metric a soft-format capture records for the symbol at stream position @p pos: two magnitudes of their
+   own, at the signs of its dibit. */
+static dsd_dibit_soft_t
+recorded_soft(int pos) {
+    const int dibit = g_dibits[pos];
+    const int high = 60 + ((pos * 7) % 150);
+    const int low = 30 + ((pos * 11) % 200);
+    dsd_dibit_soft_t soft;
+    soft.reliability = (uint8_t)(high < low ? high : low);
+    soft.llr[0] = (int16_t)((dibit & 2) ? high : -high);
+    soft.llr[1] = (int16_t)((dibit & 1) ? low : -low);
+    return soft;
+}
+
+/* What dsd_symbol.c's read leaves behind: the soft symbol history, the symbol count and the stream's symbol clock
+   with its epoch's start; under a symbol-capture replay, the capture's dibit, and for a soft-format capture its
+   recorded metric (read_soft_symbol_record()). */
 float
 getSymbol(dsd_opts* opts, dsd_state* state, int have_sync) {
     (void)have_sync;
@@ -137,7 +151,12 @@ getSymbol(dsd_opts* opts, dsd_state* state, int have_sync) {
     if (g_pos < g_len) {
         symbol = g_symbols[g_pos];
         if (opts->audio_in_type == AUDIO_IN_SYMBOL_BIN) {
+            state->symbol_replay_fixup = 1U;
             state->symbolc = g_dibits[g_pos];
+            if (state->symbol_replay_format == DSD_SYMBOL_REPLAY_FORMAT_SOFT) {
+                state->symbol_replay_soft = recorded_soft(g_pos);
+                state->symbol_replay_has_soft = 1;
+            }
         }
     } else {
         DSD_FPRINTF(stderr, "read past the stream\n");
@@ -147,6 +166,7 @@ getSymbol(dsd_opts* opts, dsd_state* state, int have_sync) {
     dsd_symbol_history_push(state, symbol);
     state->symbolcnt++;
     state->symbol_clock++;
+    dsd_state_note_symbol_epoch(state);
     return symbol;
 }
 
@@ -462,15 +482,27 @@ expect_frame_bits(const int dibits[36], char bits[4][24]) {
     }
 }
 
+/* How a symbol-capture replay's read-back cells must weigh (expect_readback_conf()): 255 each, or for a soft-format
+   capture the per-bit metric of the soft entry at the same distance back, which the history and the soft buffer must
+   both still hold in step (an entry a frame reader wrote holds the capture's recorded metric). */
+typedef enum { REPLAY_CONF_HARD = 0, REPLAY_CONF_ENTRIES = 1 } replay_conf;
+
+static replay_conf g_replay_conf = REPLAY_CONF_HARD;
+
 /* The confidences the read-back cells must carry: for each of the @p count dibits before the sync word, oldest first
-   (stream position @p at), its own symbol's on the thresholds the accept left, for its dibit at the polarity received
-   (or 255 each under a symbol-capture replay). Read right after the accept. */
+   (stream position @p at), its own symbol's on the thresholds the accept left, for its dibit at the polarity received;
+   under a symbol-capture replay as g_replay_conf says. Read right after the accept. */
 static void
 expect_readback_conf(const dsd_opts* opts, const dsd_state* state, int at, int count, uint8_t conf[][2]) {
     for (int i = 0; i < count; i++) {
         if (opts->audio_in_type == AUDIO_IN_SYMBOL_BIN) {
-            conf[i][0] = 255U;
-            conf[i][1] = 255U;
+            const int back = g_pos - 1 - (at + i);
+            if (g_replay_conf == REPLAY_CONF_ENTRIES) {
+                dsd_dibit_bit_confidences(state->dmr_soft_p - 1 - back, conf[i]);
+            } else {
+                conf[i][0] = 255U;
+                conf[i][1] = 255U;
+            }
             continue;
         }
         dsd_dibit_soft_t soft;
@@ -745,9 +777,11 @@ test_back_to_back_superframes_decode_the_same(void) {
 }
 
 /* How the symbols before the sync word were read: from a cold start, @p history of them (reception began there:
-   dibit_buf and the history both hold just those), or after an acquisition reset @p history before the sync word
-   (dsd_frame_sync_reset_acquisition() empties the history and leaves dibit_buf as the hunt wrote it). */
-typedef enum { START_COLD = 0, START_HISTORY_RESET = 1 } start_kind;
+   dibit_buf and the history both hold just those), after an acquisition reset @p history before the sync word
+   (dsd_frame_sync_reset_acquisition() empties the history and leaves dibit_buf as the hunt wrote it), or after an
+   epoch change @p history before it (a flush, a looped replay starting over, an input switch: the history and
+   dibit_buf keep what was read before it, here the stream's own symbols, which are still no part of the burst). */
+typedef enum { START_COLD = 0, START_HISTORY_RESET = 1, START_EPOCH_CHANGE = 2 } start_kind;
 
 static int
 hunt_from_start(rig* r, start_kind start, int sync_end, int history) {
@@ -761,6 +795,8 @@ hunt_from_start(rig* r, start_kind start, int sync_end, int history) {
     if (start == START_HISTORY_RESET) {
         r->state->symbol_history_count = 0;
         r->state->symbol_history_head = 0;
+    } else if (start == START_EPOCH_CHANGE) {
+        r->state->symbol_clock_epoch++;
     }
     return hunt(r->opts, r->state, history);
 }
@@ -768,7 +804,8 @@ hunt_from_start(rig* r, start_kind start, int sync_end, int history) {
 /* A history shorter than the read-back: what it cannot rebuild is not the stream's. With 90 symbols, the sync word and
    the 66 before it, the first slot's CACH and frames are all rebuilt and decode (only the other timeslot's half, which
    is read past, is missing); with 89 the CACH is not, and nothing of the first slot decodes (15 frames). After an
-   acquisition reset the same holds, whatever dibit_buf holds. */
+   acquisition reset the same holds, whatever dibit_buf holds, and after an epoch change, counting only the symbols
+   read since, whatever the history holds from before it. */
 static int
 run_short_history(const char* what, start_kind start, int history, int want_frames) {
     rig r;
@@ -812,6 +849,9 @@ test_short_history_decodes_nothing_it_cannot_rebuild(void) {
     rc |= run_short_history("cold start, CACH not rebuilt", START_COLD, 89, 15);
     rc |= run_short_history("history reset, CACH rebuilt", START_HISTORY_RESET, 90, 18);
     rc |= run_short_history("history reset, CACH not rebuilt", START_HISTORY_RESET, 89, 15);
+    rc |= run_short_history("epoch change, CACH rebuilt", START_EPOCH_CHANGE, 90, 18);
+    rc |= run_short_history("epoch change, CACH not rebuilt", START_EPOCH_CHANGE, 89, 15);
+    rc |= run_short_history("epoch change, sync word alone", START_EPOCH_CHANGE, SYNC, 15);
     return rc;
 }
 
@@ -864,8 +904,8 @@ test_data_after_a_hunt_reads_its_burst_type(void) {
     return rc;
 }
 
-/* B7: a data burst whose read-back is not the stream's (a cold start 60 symbols before its sync's end, or an
-   acquisition reset that left 89 symbols of history) names no timeslot, so the call active on the timeslot left
+/* B7: a data burst whose read-back is not the stream's (a cold start 60 symbols before its sync's end, an acquisition
+   reset that left 89 symbols of history, or an epoch change 89 symbols before it) names no timeslot, so the call active on the timeslot left
    current from before goes on; one read back whole ends the call on the timeslot its CACH names, and only that one. */
 static int
 run_data_call_end(const char* what, start_kind start, int history, int want_end0, int want_end1) {
@@ -907,6 +947,169 @@ test_data_burst_ends_only_the_call_on_its_slot(void) {
     rc |= run_data_call_end("history reset, data burst not read back whole", START_HISTORY_RESET, 89, 0, 0);
     rc |= run_data_call_end("cold start, data burst read back whole", START_COLD, 90, 1, 0);
     rc |= run_data_call_end("history reset, data burst read back whole", START_HISTORY_RESET, 90, 1, 0);
+    rc |= run_data_call_end("epoch change, data burst not read back whole", START_EPOCH_CHANGE, 89, 0, 0);
+    rc |= run_data_call_end("epoch change, sync word alone", START_EPOCH_CHANGE, SYNC, 0, 0);
+    rc |= run_data_call_end("epoch change, data burst read back whole", START_EPOCH_CHANGE, 90, 1, 0);
+    return rc;
+}
+
+/* A float symbol file whose reader found the symbol at read-back cell 100 (in the first frame) unusable and stood 0 in
+   for it (dsd_state::symbol_replay_unusable_clock): the history does not say which symbols were, so that cell and
+   every older one carry no confidence; the newer ones keep their own measurements. The dibits are re-sliced as ever. */
+static int
+test_float_file_unusable_symbol_erases_the_reread(void) {
+    rig r;
+    if (!rig_open(&r, AUDIO_IN_SYMBOL_FLT)) {
+        rig_close(&r);
+        return 1;
+    }
+
+    enum { UNUSABLE_CELL = 100 };
+
+    burst_frames b;
+    make_burst_frames(&b, 1);
+    push_filler(HUNT_LEAD);
+    const int at = push_voice_readback(&b, 0, X2TDMA_BS_VOICE_SYNC);
+    push_voice_rest(&b, 0);
+    int rc = 0;
+    /* The reader marks the symbol as it reads it, at the clock its tick gives it: the stream's symbol n ticks the
+       clock from n to n + 1. */
+    r.state->symbol_replay_unusable_clock = (uint64_t)(at + UNUSABLE_CELL) + 1U;
+    if (hunt(r.opts, r.state, at + VOICE_PREFIX + SYNC - g_pos) != DSD_SYNC_X2TDMA_VOICE_POS) {
+        DSD_FPRINTF(stderr, "float file unusable symbol: no X2-TDMA voice sync\n");
+        rig_close(&r);
+        return 1;
+    }
+    uint8_t conf[VOICE_PREFIX][2];
+    expect_readback_conf(r.opts, r.state, at, VOICE_PREFIX, conf);
+    for (int i = 0; i <= UNUSABLE_CELL; i++) {
+        conf[i][0] = 0U;
+        conf[i][1] = 0U;
+    }
+    processX2TDMAvoice(r.opts, r.state);
+    rc |= check_first_burst("float file unusable symbol", &b, 0, conf, 0);
+    rig_close(&r);
+    return rc;
+}
+
+/* A soft-format replay of superframes back to back: the first superframe's decoder reads the second's read-back
+   prefix live (its last 120 dibits), each dibit with the capture's recorded metric, which the soft buffer keeps beside
+   the symbol history. The second's first burst decodes from the re-read with those per-bit confidences, not 255. */
+static int
+test_soft_replay_chained_superframe_keeps_the_recorded_metrics(void) {
+    rig r;
+    if (!rig_open(&r, AUDIO_IN_SYMBOL_BIN)) {
+        rig_close(&r);
+        return 1;
+    }
+    r.state->symbol_replay_format = DSD_SYMBOL_REPLAY_FORMAT_SOFT;
+    r.state->symbol_replay_header_checked = 1;
+    burst_frames first;
+    burst_frames second;
+    make_burst_frames(&first, 1);
+    make_burst_frames(&second, 3);
+    push_filler(HUNT_LEAD);
+    const int first_at = push_voice_readback(&first, 0, X2TDMA_BS_VOICE_SYNC);
+    const int at = push_voice_rest_with(&first, 0, X2TDMA_BS_DATA_SYNC, &second);
+    push_word(X2TDMA_BS_VOICE_SYNC);
+    (void)push_voice_rest_with(&second, 0, NULL, NULL);
+
+    int rc = 0;
+    if (hunt(r.opts, r.state, first_at + VOICE_PREFIX + SYNC - g_pos) != DSD_SYNC_X2TDMA_VOICE_POS) {
+        DSD_FPRINTF(stderr, "soft replay: no first X2-TDMA voice sync\n");
+        rig_close(&r);
+        return 1;
+    }
+    /* The first superframe's read-back was hunted: its cells weigh what the hunt's entries hold. */
+    g_replay_conf = REPLAY_CONF_ENTRIES;
+    uint8_t first_conf[VOICE_PREFIX][2];
+    expect_readback_conf(r.opts, r.state, first_at, VOICE_PREFIX, first_conf);
+    processX2TDMAvoice(r.opts, r.state);
+    rc |= check_first_burst("soft replay, first superframe", &first, 0, first_conf, 0);
+
+    g_log_count = 0;
+    g_hard_calls = 0;
+    g_soft_calls = 0;
+    if (hunt(r.opts, r.state, SYNC) != DSD_SYNC_X2TDMA_VOICE_POS) {
+        DSD_FPRINTF(stderr, "soft replay: no second X2-TDMA voice sync\n");
+        g_replay_conf = REPLAY_CONF_HARD;
+        rig_close(&r);
+        return 1;
+    }
+    /* The second's prefix was read live: every cell weighs the capture's recorded metric for its dibit. */
+    uint8_t conf[VOICE_PREFIX][2];
+    for (int i = 0; i < VOICE_PREFIX; i++) {
+        const dsd_dibit_soft_t soft = recorded_soft(at + i);
+        dsd_dibit_bit_confidences(&soft, conf[i]);
+    }
+    processX2TDMAvoice(r.opts, r.state);
+    rc |= check_first_burst("soft replay, second superframe", &second, 0, conf, 1);
+    g_replay_conf = REPLAY_CONF_HARD;
+    rig_close(&r);
+    return rc;
+}
+
+/* A soft-format replay whose read-back entries no longer pair with the symbol history: a D-STAR reader read the prefix
+   (no entry written), or the hunt's soft pointer wrapped at the sync word's first symbol. Every re-read cell weighs a
+   hard decision's 255. */
+static int
+run_soft_replay_out_of_step(const char* what, int wrap) {
+    rig r;
+    if (!rig_open(&r, AUDIO_IN_SYMBOL_BIN)) {
+        rig_close(&r);
+        return 1;
+    }
+    r.state->symbol_replay_format = DSD_SYMBOL_REPLAY_FORMAT_SOFT;
+    r.state->symbol_replay_header_checked = 1;
+    burst_frames b;
+    make_burst_frames(&b, 2);
+    push_filler(HUNT_LEAD + 100);
+    const int at = push_voice_readback(&b, 0, X2TDMA_BS_VOICE_SYNC);
+    push_voice_rest(&b, 0);
+    int rc = 0;
+    if (wrap) {
+        /* The hunt stores its symbol at sync_at = at + 120 at the place after 900000: it wraps there. */
+        const int sync_at = at + VOICE_PREFIX;
+        r.state->dmr_payload_p = r.state->dmr_payload_buf + 900001 - sync_at;
+        r.state->dmr_soft_p = r.state->dmr_soft_buf + 900001 - sync_at;
+        if (hunt(r.opts, r.state, sync_at + SYNC) != DSD_SYNC_X2TDMA_VOICE_POS) {
+            DSD_FPRINTF(stderr, "%s: no X2-TDMA voice sync\n", what);
+            rig_close(&r);
+            return 1;
+        }
+        if (r.state->dmr_soft_p != r.state->dmr_soft_buf + DSD_ROLLING_DIBIT_FLOOR + SYNC) {
+            DSD_FPRINTF(stderr, "%s: the soft pointer did not wrap at the sync word\n", what);
+            rc = 1;
+        }
+    } else {
+        if (hunt(r.opts, r.state, at - 20) != DSD_SYNC_NONE) {
+            DSD_FPRINTF(stderr, "%s: an early sync\n", what);
+            rc = 1;
+        }
+        r.state->synctype = DSD_SYNC_DSTAR_VOICE_POS;
+        for (int i = 0; i < 20 + VOICE_PREFIX; i++) {
+            (void)get_dibit_and_analog_signal(r.opts, r.state, NULL);
+        }
+        r.state->synctype = DSD_SYNC_NONE;
+        if (hunt(r.opts, r.state, SYNC) != DSD_SYNC_X2TDMA_VOICE_POS) {
+            DSD_FPRINTF(stderr, "%s: no X2-TDMA voice sync\n", what);
+            rig_close(&r);
+            return 1;
+        }
+    }
+    uint8_t conf[VOICE_PREFIX][2];
+    expect_readback_conf(r.opts, r.state, at, VOICE_PREFIX, conf);
+    processX2TDMAvoice(r.opts, r.state);
+    rc |= check_first_burst(what, &b, 0, conf, 0);
+    rig_close(&r);
+    return rc;
+}
+
+static int
+test_soft_replay_out_of_step_prefix_weighs_hard(void) {
+    int rc = 0;
+    rc |= run_soft_replay_out_of_step("soft replay, two-level reader before the sync", 0);
+    rc |= run_soft_replay_out_of_step("soft replay, hunt wrap at the sync word", 1);
     return rc;
 }
 
@@ -921,6 +1124,9 @@ main(void) {
     rc |= test_short_history_decodes_nothing_it_cannot_rebuild();
     rc |= test_data_after_a_hunt_reads_its_burst_type();
     rc |= test_data_burst_ends_only_the_call_on_its_slot();
+    rc |= test_float_file_unusable_symbol_erases_the_reread();
+    rc |= test_soft_replay_chained_superframe_keeps_the_recorded_metrics();
+    rc |= test_soft_replay_out_of_step_prefix_weighs_hard();
     if (rc == 0) {
         printf("X2TDMA_READBACK_REREAD: OK\n");
     }

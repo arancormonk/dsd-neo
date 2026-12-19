@@ -8,7 +8,9 @@
 #include <dsd-neo/core/sync_patterns.h>
 #include <stdint.h>
 #include <string.h>
+#include "dsd-neo/core/dibit.h"
 #include "dsd-neo/core/safe_api.h"
+#include "dsd-neo/core/state_fwd.h"
 
 bool
 dsd_x2tdma_sync_is_data(const char* sync) {

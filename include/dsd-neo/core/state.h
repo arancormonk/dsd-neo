@@ -1994,6 +1994,12 @@ struct dsd_state {
        span measured across two epochs is no span. */
     uint32_t symbol_clock_epoch;
     uint32_t symbol_clock_input; /* dsd_opts::pcm_input_generation the last symbol was read under (DSP's) */
+    /* Where the current epoch's symbols begin: the epoch the first symbol read in it belongs to, and the symbol clock
+       just before that symbol's (dsd_state_note_symbol_epoch(), which DSP runs as each symbol ticks the clock). Until
+       a symbol is read in a new epoch, symbol_epoch_start_epoch still names an older one: none is the new epoch's
+       (dsd_state_symbols_in_epoch()). The symbol history and the DMR soft history keep what came before. */
+    uint64_t symbol_epoch_start_clock;
+    uint32_t symbol_epoch_start_epoch;
     /* A rigctl peer confirmed a retune (issue #834): the audio input still holds the frequency left's samples, which
        the decoder thread drops at its next input read (dsd_symbol_apply_input_drop()), as an RTL retune's flush
        drops them. Decoder-thread owned: a tune off it posts a mark instead, which the decoder thread takes at its
@@ -2022,6 +2028,15 @@ struct dsd_state {
     /* The symbol the replay reader (soft capture or float symbol file) just gave had no usable stored amplitude
        (NaN, infinite, out of range, or past the end) and stands in as 0: an erasure, whatever the thresholds. */
     uint8_t symbol_replay_symbol_unusable;
+    /* 1 when the dibit reader must correct what digitize() made of the symbol a symbol-file reader just gave
+       (get_dibit_and_analog_signal()): every symbol of a symbol capture, whose recorded dibit and metric replace
+       digitize()'s, and an unusable symbol of a float symbol file, whose dibit is an erasure. The readers set it at
+       every read, so live input pays one test of it a dibit, the test of the input type it replaces; a value a replay
+       left when the session switched to live input is cleared at the next dibit. */
+    uint8_t symbol_replay_fixup;
+    /* The symbol clock of the newest symbol a float symbol file gave unusable, 0 for none: the re-reads at a DMR or
+       X2-TDMA sync give it, and every symbol before it, no confidence (the symbol history keeps the stand-in 0). */
+    uint64_t symbol_replay_unusable_clock;
     unsigned int symbol_replay_soft_records;
     unsigned int symbol_capture_soft_records;
 
@@ -4364,6 +4379,26 @@ dsd_state_note_sync_readback(dsd_state* state, long invalid) {
     state->sync_readback_epoch = state->symbol_clock_epoch;
 }
 
+/* For the symbol that just ticked the symbol clock, after any epoch change at its read: when it is the first symbol
+ * read in the current epoch, mark where the epoch's symbols begin (dsd_state::symbol_epoch_start_clock). One compare a
+ * symbol. */
+static inline void
+dsd_state_note_symbol_epoch(dsd_state* state) {
+    if (state->symbol_epoch_start_epoch != state->symbol_clock_epoch) {
+        state->symbol_epoch_start_epoch = state->symbol_clock_epoch;
+        state->symbol_epoch_start_clock = state->symbol_clock - 1U;
+    }
+}
+
+/* How many of the newest symbols read belong to the current epoch: 0 until one is read in it. The symbol history may
+ * hold more, from before the epoch changed. */
+static inline uint64_t
+dsd_state_symbols_in_epoch(const dsd_state* state) {
+    return state->symbol_epoch_start_epoch == state->symbol_clock_epoch
+               ? state->symbol_clock - state->symbol_epoch_start_clock
+               : 0U;
+}
+
 /* Note that the symbol at @p clock, in the current epoch, was read with no DMR soft entry written for it
  * (dsd_state::dmr_soft_gap_clock): a two-level reader's symbol, or the last one read before dmr_soft_p was cleared, reset
  * or wrapped. */
@@ -4374,12 +4409,20 @@ dsd_state_note_dmr_soft_gap(dsd_state* state, uint64_t clock) {
 }
 
 /* Whether the DMR soft entry @p back entries before dmr_soft_p (0 the newest) still pairs with the symbol @p back
- * symbols back in the symbol history: no symbol was read since that one without an entry written for it, in the same
- * epoch. The newest symbol in the history is the one at the symbol clock. */
+ * symbols back in the symbol history: that symbol was read in the current epoch, and none since without an entry
+ * written for it. The symbol before the epoch's first stands as a gap (dsd_state::symbol_epoch_start_clock): the
+ * clock is no measure across an epoch change, and a gap noted in an earlier epoch says nothing of this one's. The
+ * newest symbol in the history is the one at the symbol clock. */
 static inline int
 dsd_state_dmr_soft_in_step(const dsd_state* state, int back) {
-    return back >= 0 && state->dmr_soft_gap_epoch == state->symbol_clock_epoch
-           && state->symbol_clock > state->dmr_soft_gap_clock + (uint64_t)back;
+    if (back < 0 || state->symbol_epoch_start_epoch != state->symbol_clock_epoch) {
+        return 0;
+    }
+    uint64_t gap = state->symbol_epoch_start_clock;
+    if (state->dmr_soft_gap_epoch == state->symbol_clock_epoch && state->dmr_soft_gap_clock > gap) {
+        gap = state->dmr_soft_gap_clock;
+    }
+    return state->symbol_clock > gap + (uint64_t)back;
 }
 
 /* The X2-TDMA re-read of the burst the frame sync just accepted, @p span dibits before its sync word (120 voice, 66

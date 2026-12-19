@@ -6,6 +6,7 @@
 #include "ysf_frame.h"
 #include <dsd-neo/core/bit_packing.h>
 #include <dsd-neo/core/state.h>
+#include <dsd-neo/core/vocoder.h>
 #include <dsd-neo/fec/viterbi.h>
 #include "dsd-neo/core/safe_api.h"
 #include "dsd-neo/core/state_fwd.h"

@@ -15,6 +15,7 @@
 #include <dsd-neo/protocol/x2tdma/x2tdma.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 static int g_skip_calls;
@@ -165,34 +166,37 @@ test_unknown_burst_without_data_sync_uses_blank_subtype(void) {
 static void
 test_burst_not_read_back_whole_decodes_nothing(void) {
     for (int c = 0; c < 4; c++) {
-        static dsd_opts opts;
-        static dsd_state state;
+        dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(*opts));
+        dsd_state* state = (dsd_state*)calloc(1, sizeof(*state));
+        assert(opts != NULL && state != NULL);
         static int dibits[90];
 
-        reset_fixture(&opts, &state, dibits);
+        reset_fixture(opts, state, dibits);
         set_slot_from_cach(dibits, 0, 0);
         set_bursttype(dibits, "0110", 0);
         set_sync(dibits, X2TDMA_BS_DATA_SYNC, 0);
-        state.currentslot = 1;
-        DSD_SNPRINTF(state.slot0light, sizeof state.slot0light, "%s", " slot0 ");
-        DSD_SNPRINTF(state.fsubtype, sizeof state.fsubtype, "%s", "    unchanged ");
-        use_readback(&state, dibits);
+        state->currentslot = 1;
+        DSD_SNPRINTF(state->slot0light, sizeof state->slot0light, "%s", " slot0 ");
+        DSD_SNPRINTF(state->fsubtype, sizeof state->fsubtype, "%s", "    unchanged ");
+        use_readback(state, dibits);
         if (c == 0) {
-            dsd_state_note_sync_readback(&state, 60);
+            dsd_state_note_sync_readback(state, 60);
         } else if (c == 1) {
-            state.x2tdma_reread.count = 6U;
+            state->x2tdma_reread.count = 6U;
         } else if (c == 2) {
-            state.x2tdma_reread.span = 120U;
+            state->x2tdma_reread.span = 120U;
         } else {
-            state.symbol_clock = state.x2tdma_reread.clock + 1U;
+            state->symbol_clock = state->x2tdma_reread.clock + 1U;
         }
 
-        assert(processX2TDMAdata(&opts, &state) == 0);
+        assert(processX2TDMAdata(opts, state) == 0);
 
-        assert(state.currentslot == 1);
-        assert(strcmp(state.slot0light, " slot0 ") == 0);
-        assert(strcmp(state.fsubtype, "    unchanged ") == 0);
+        assert(state->currentslot == 1);
+        assert(strcmp(state->slot0light, " slot0 ") == 0);
+        assert(strcmp(state->fsubtype, "    unchanged ") == 0);
         assert_common_skip();
+        free(state);
+        free(opts);
     }
 }
 
