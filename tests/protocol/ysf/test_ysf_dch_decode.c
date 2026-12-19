@@ -1144,7 +1144,7 @@ test_process_ysf_vd_type1_voice_reaches_the_vocoder_soft(void) {
     assert(g_dibit_stream_pos == g_dibit_stream_len);
     assert(g_process_mbe_hard_count == 0);
     assert(g_process_mbe_soft_count == 5);
-    assert(g_soft_dibit_reads == 5U * DSD_AMBE_2450_DIBITS);
+    assert(g_soft_dibit_reads == (size_t)5U * DSD_AMBE_2450_DIBITS);
     for (size_t call = 0; call < 5U; call++) {
         assert(g_process_mbe_protocol[call] == DSD_VOICE_PROTOCOL_YSF);
         assert(g_process_mbe_synctype[call] == DSD_SYNC_NXDN_POS);
@@ -1266,7 +1266,7 @@ test_process_ysf_full_rate_voice_reaches_the_vocoder_soft(void) {
     assert(g_dibit_stream_pos == g_dibit_stream_len);
     assert(g_process_mbe_hard_count == 0);
     assert(g_process_mbe_soft_count == 5);
-    assert(g_soft_dibit_reads == 5U * 72U);
+    assert(g_soft_dibit_reads == (size_t)5U * 72U);
     for (size_t slot = 0; slot < 5U; slot++) {
         assert(g_process_mbe_protocol[slot] == DSD_VOICE_PROTOCOL_YSF);
         assert(g_process_mbe_synctype[slot] == DSD_SYNC_P25P1_POS);
@@ -2873,7 +2873,7 @@ full_rate_slot_dibits(const uint32_t rows[8], uint8_t dibits[72]) {
         }
     }
     for (int d = 0; d < 72; d++) {
-        dibits[d] = (uint8_t)((raw[2 * d] << 1) | raw[(2 * d) + 1]);
+        dibits[d] = (uint8_t)((raw[(size_t)d * 2] << 1) | raw[((size_t)d * 2) + 1]);
     }
 }
 

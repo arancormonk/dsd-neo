@@ -10,7 +10,6 @@
  * 2022-12 DSD-FME Florida Man Edition
  *-----------------------------------------------------------------------------*/
 
-#include <dsd-neo/core/ambe_interleave.h>
 #include <dsd-neo/core/ambe_soft.h>
 #include <dsd-neo/core/audio.h>
 #include <dsd-neo/core/dibit.h>
@@ -159,24 +158,17 @@ read_dmr_bs_stream_dibit(dsd_opts* opts, dsd_state* state, int payload_index, ui
     return dibit;
 }
 
-/* Dibits @p interleave_offset.. of an AMBE frame, read live, into @p frame and their confidences into @p conf; a NULL
-   @p conf reads the bits alone. */
+/* Dibits @p interleave_offset.. of an AMBE frame, read live, into @p frame and their confidences into @p conf. */
 static void
 read_dmr_bs_ambe_segment_stream(dsd_opts* opts, dsd_state* state, char frame[4][24], uint8_t conf[4][24],
                                 int payload_offset, int dibit_count, int interleave_offset, char* redundancy_out) {
     for (int i = 0; i < dibit_count; i++) {
-        const dsd_ambe_2450_dibit_map_entry* map = &dsd_ambe_2450_dibit_map[interleave_offset + i];
         uint8_t bit_conf[2];
         int dibit = read_dmr_bs_stream_dibit(opts, state, payload_offset + i, bit_conf);
         if (redundancy_out != NULL) {
             redundancy_out[i] = (char)dibit;
         }
-        if (conf != NULL) {
-            dsd_ambe_2450_put_dibit(frame, conf, interleave_offset + i, dibit, bit_conf[0], bit_conf[1]);
-        } else {
-            frame[map->high_row][map->high_col] = (char)(1 & (dibit >> 1));
-            frame[map->low_row][map->low_col] = (char)(1 & dibit);
-        }
+        dsd_ambe_2450_put_dibit(frame, conf, interleave_offset + i, dibit, bit_conf[0], bit_conf[1]);
     }
 }
 
@@ -1152,9 +1144,10 @@ dmrBS(dsd_opts* opts, dsd_state* state) {
 static void
 dmr_bs_bootstrap_past_unread_burst(dsd_opts* opts, dsd_state* state) {
     char frame[4][24];
+    uint8_t conf[4][24];
     const uint32_t carrier_seq = state->carrier_seq;
-    read_dmr_bs_ambe_segment_stream(opts, state, frame, NULL, 90, 18, 18, NULL);
-    read_dmr_bs_ambe_segment_stream(opts, state, frame, NULL, 108, 36, 0, NULL);
+    read_dmr_bs_ambe_segment_stream(opts, state, frame, conf, 90, 18, 18, NULL);
+    read_dmr_bs_ambe_segment_stream(opts, state, frame, conf, 108, 36, 0, NULL);
     if (dsd_state_frame_read_lost(state, carrier_seq)) {
         drop_dmr_bs_carrier_left(opts, state);
         dmr_confidence_reset(state);

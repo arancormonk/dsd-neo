@@ -38,7 +38,6 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
-#include <string.h>
 #include <time.h>
 #include "dmr_cach.h"
 #include "dmr_vcrypt.h"

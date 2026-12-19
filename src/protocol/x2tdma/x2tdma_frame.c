@@ -4,7 +4,9 @@
  */
 
 #include "x2tdma_frame.h"
+#include <dsd-neo/core/dibit.h>
 #include <dsd-neo/core/state.h>
+#include <dsd-neo/core/state_fwd.h>
 #include <dsd-neo/core/sync_patterns.h>
 #include <stdint.h>
 #include <string.h>

@@ -20,6 +20,7 @@
 #include <dsd-neo/core/dibit.h>
 #include <dsd-neo/core/vocoder.h>
 
+#include <stddef.h>
 #include <stdint.h>
 
 #ifdef __cplusplus

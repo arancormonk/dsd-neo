@@ -2323,8 +2323,8 @@ expect_pattern_raw_bits(const char* tag, const dsd_state* state) {
     for (int f = 0; f < 8; f++) {
         for (int i = 0; i < DSD_AMBE_2450_DIBITS; i++) {
             const int dibit = pattern_dibit(f, i);
-            if (state->dPMRVoiceFS2Frame.RawVoiceBit[f][2 * i] != ((dibit >> 1) & 1)
-                || state->dPMRVoiceFS2Frame.RawVoiceBit[f][(2 * i) + 1] != (dibit & 1)) {
+            if (state->dPMRVoiceFS2Frame.RawVoiceBit[f][(size_t)i * 2] != ((dibit >> 1) & 1)
+                || state->dPMRVoiceFS2Frame.RawVoiceBit[f][((size_t)i * 2) + 1] != (dibit & 1)) {
                 DSD_FPRINTF(stderr, "%s: frame %d dibit %d raw bits differ\n", tag, f, i);
                 rc = 1;
             }

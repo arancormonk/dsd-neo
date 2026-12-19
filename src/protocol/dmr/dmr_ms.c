@@ -11,7 +11,6 @@
  * 2022-12 DSD-FME Florida Man Edition
  *-----------------------------------------------------------------------------*/
 
-#include <dsd-neo/core/ambe_interleave.h>
 #include <dsd-neo/core/ambe_soft.h>
 #include <dsd-neo/core/audio.h>
 #include <dsd-neo/core/dibit.h>
@@ -260,6 +259,15 @@ dmr_ms_apply_keystream(dsd_state* state, dmr_ms_voice_frames* frames) {
     }
 }
 
+/* A burst's frames before they decode: copied for the late-entry MI as received, then keystreamed. The callers run
+   this on their own frames, before the decode helpers, so that the NULL tests of the safe copies only ever see the
+   address of a local. */
+static void
+dmr_ms_prepare_frames(dsd_state* state, dmr_ms_voice_frames* frames) {
+    dmr_ms_copy_frames_for_late_entry(frames);
+    dmr_ms_apply_keystream(state, frames);
+}
+
 /* A frame to the vocoder: its bits, after any keystream changed them, each at the confidence it was received with. */
 static void
 dmr_ms_process_single_mbe(dsd_opts* opts, dsd_state* state, char ambe_fr[4][24], uint8_t conf[4][24],
@@ -407,12 +415,11 @@ dmr_ms_gate_burst(dsd_state* state, dmr_confidence_result emb) {
     return DMR_MS_BURST_HOLD;
 }
 
-/* A burst B to F of the call (the voice gate open): its frames, and at F the embedded LC and the reverse channel. */
+/* A burst B to F of the call (the voice gate open): its frames (dmr_ms_prepare_frames() run), and at F the embedded
+   LC and the reverse channel. */
 static void
 dmr_ms_decode_voice_burst(dsd_opts* opts, dsd_state* state, dmr_ms_voice_frames* frames, uint8_t vc, uint8_t power,
                           uint8_t dummy_bits[196]) {
-    dmr_ms_copy_frames_for_late_entry(frames);
-    dmr_ms_apply_keystream(state, frames);
     dmr_ms_process_audio_frames(opts, state, frames, vc);
     dmr_ms_play_voice(opts, state);
 
@@ -569,11 +576,10 @@ dmr_ms_log_held_bootstrap_frames(const dsd_opts* opts, dmr_ms_voice_frames* fram
     }
 }
 
-/* Burst A's frames, read back with @p invalid dibits not the stream's (dmr_ms_process_audio_frames_after()). */
+/* Burst A's frames (dmr_ms_prepare_frames() run), read back with @p invalid dibits not the stream's
+   (dmr_ms_process_audio_frames_after()). */
 static void
 dmr_ms_decode_bootstrap_frames(dsd_opts* opts, dsd_state* state, dmr_ms_voice_frames* frames, unsigned int invalid) {
-    dmr_ms_copy_frames_for_late_entry(frames);
-    dmr_ms_apply_keystream(state, frames);
     if (invalid == 0U) {
         dmr_ms_process_audio_frames(opts, state, frames, 1U);
     } else {
@@ -661,6 +667,7 @@ dmrMS(dsd_opts* opts, dsd_state* state) {
             break;
         }
         if (verdict == DMR_MS_BURST_DECODE) {
+            dmr_ms_prepare_frames(state, &frames);
             dmr_ms_decode_voice_burst(opts, state, &frames, vc, power, dummy_bits);
         } else if (opts->payload == 1) {
             dmr_ms_log_held_burst(opts, state, &frames, vc);
@@ -731,6 +738,7 @@ dmrMSBootstrap(dsd_opts* opts, dsd_state* state) {
     dmr_confidence_note_voice_sync(state, 0U);
     state->dmr_emb_err[0] = 0U;
     if (open) {
+        dmr_ms_prepare_frames(state, &frames);
         dmr_ms_decode_bootstrap_frames(opts, state, &frames, invalid);
     } else if (log_held) {
         dmr_ms_log_held_bootstrap_frames(opts, &frames, first_frame);

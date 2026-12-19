@@ -529,8 +529,8 @@ test_reference_frames_reach_the_vocoder_soft(void) {
             want[map->high_row][map->high_col].reliability = body_confidence(pos, 0);
             want[map->low_row][map->low_col].bit = (uint8_t)(dibit & 1);
             want[map->low_row][map->low_col].reliability = body_confidence(pos, 1);
-            expect_int("soft-ref-raw-high", state->dPMRVoiceFS2Frame.RawVoiceBit[f][2 * i], (dibit >> 1) & 1);
-            expect_int("soft-ref-raw-low", state->dPMRVoiceFS2Frame.RawVoiceBit[f][(2 * i) + 1], dibit & 1);
+            expect_int("soft-ref-raw-high", state->dPMRVoiceFS2Frame.RawVoiceBit[f][(size_t)i * 2], (dibit >> 1) & 1);
+            expect_int("soft-ref-raw-low", state->dPMRVoiceFS2Frame.RawVoiceBit[f][((size_t)i * 2) + 1], dibit & 1);
         }
         for (int row = 0; row < 4; row++) {
             for (int col = 0; col < 24; col++) {
