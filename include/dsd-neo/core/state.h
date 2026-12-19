@@ -1630,6 +1630,12 @@ struct dsd_state {
     // Per-dibit signed soft metrics. Aligned with dmr_payload_buf.
     dsd_dibit_soft_t* dmr_soft_buf;
     dsd_dibit_soft_t* dmr_soft_p;
+    /* The symbol clock and epoch of the newest symbol read with no entry written for it just before dmr_soft_p: one a
+     * two-level reader sliced, or the last one read before a clear, reset or wrap moved the pointer
+     * (dsd_state_note_dmr_soft_gap()). The entries at and before its place pair with older symbols than the history
+     * holds there; the ones after it pair with the symbols read after it. */
+    uint64_t dmr_soft_gap_clock;
+    uint32_t dmr_soft_gap_epoch;
     int repeat;
     short* audio_out_buf;
     short* audio_out_buf_p;
@@ -4356,6 +4362,24 @@ dsd_state_note_sync_readback(dsd_state* state, long invalid) {
     state->sync_readback_invalid = (uint16_t)(invalid > 0 ? (invalid < 0xFFFF ? invalid : 0xFFFF) : 0);
     state->sync_readback_clock = state->symbol_clock;
     state->sync_readback_epoch = state->symbol_clock_epoch;
+}
+
+/* Note that the symbol at @p clock, in the current epoch, was read with no DMR soft entry written for it
+ * (dsd_state::dmr_soft_gap_clock): a two-level reader's symbol, or the last one read before dmr_soft_p was cleared, reset
+ * or wrapped. */
+static inline void
+dsd_state_note_dmr_soft_gap(dsd_state* state, uint64_t clock) {
+    state->dmr_soft_gap_clock = clock;
+    state->dmr_soft_gap_epoch = state->symbol_clock_epoch;
+}
+
+/* Whether the DMR soft entry @p back entries before dmr_soft_p (0 the newest) still pairs with the symbol @p back
+ * symbols back in the symbol history: no symbol was read since that one without an entry written for it, in the same
+ * epoch. The newest symbol in the history is the one at the symbol clock. */
+static inline int
+dsd_state_dmr_soft_in_step(const dsd_state* state, int back) {
+    return back >= 0 && state->dmr_soft_gap_epoch == state->symbol_clock_epoch
+           && state->symbol_clock > state->dmr_soft_gap_clock + (uint64_t)back;
 }
 
 /* The X2-TDMA re-read of the burst the frame sync just accepted, @p span dibits before its sync word (120 voice, 66

@@ -10,9 +10,11 @@
  * the symbol history (dmr_resample_on_sync()). On live input each of the 66 then carries the soft metric of its own
  * symbol on those thresholds, both LLRs and their lower magnitude, as digitize() gives the dibits it slices
  * (dsd_dibit_soft_from_symbol()); the sync word's 24 and anything older stay as they were. A symbol-capture replay
- * rebuilds only the entries below the buffer's clear floor, as before: the rest keep what they hold, the capture's
- * recorded metrics where a frame reader wrote them (the symbol history does not keep them) and the hunt's own values
- * where it wrote them.
+ * rebuilds only the entries below the buffer's clear floor, as before, and those no longer in step with the symbol
+ * history: a symbol read with no soft entry written for it (a two-level read, a pointer reset or wrap) leaves every
+ * older entry paired with an older symbol, and an epoch change since it leaves none to compare. The rest keep what
+ * they hold, the capture's recorded metrics where a frame reader wrote them (the symbol history does not keep them)
+ * and the hunt's own values where it wrote them.
  *
  * Driven through the real matchers (dsd_frame_sync_test_try_protocol_matches()) with the real dibit slicer.
  */
@@ -131,10 +133,16 @@ prefix_symbol(int i) {
     return received_level(k_levels[i % 4] * scale);
 }
 
+/* No symbol read through the two-level path, no epoch change (push_history_with_gap()). */
+#define NO_GAP (-1)
+
 /* Pushes @p count symbols into the history, oldest first: filler, then the 66 before the sync word, then the word
-   itself at its levels. Fewer than READBACK + filler symbols drop the oldest. */
+   itself at its levels, the symbol clock ticking for each as getSymbol() ticks it. Fewer than READBACK + filler symbols
+   drop the oldest. The @p gap_count symbols from @p gap_newest_back back of the newest on are also read through the
+   two-level path, as a D-STAR decoder reads them (digitize() on a D-STAR sync type), which writes no DMR soft entry.
+   The epoch moves on before the symbol @p epoch_back back of the newest (NO_GAP: never). */
 static void
-push_history(rig* r, const char* sync, int count) {
+push_history_with_gap(rig* r, const char* sync, int count, int gap_newest_back, int gap_count, int epoch_back) {
     float symbols[READBACK + 10];
     for (int i = 0; i < 10; i++) {
         symbols[i] = received_level((i & 1) ? 1.0f : -1.0f);
@@ -146,9 +154,26 @@ push_history(rig* r, const char* sync, int count) {
         symbols[10 + REREAD + i] = received_level(sync[i] == '1' ? 3.0f : -3.0f);
     }
     const int total = (int)(sizeof(symbols) / sizeof(symbols[0]));
+    dsd_state* st = r->state;
+    const int synctype = st->synctype;
     for (int i = total - count; i < total; i++) {
-        dsd_symbol_history_push(r->state, symbols[i]);
+        const int back = total - 1 - i;
+        if (back == epoch_back) {
+            st->symbol_clock_epoch++;
+        }
+        dsd_symbol_history_push(st, symbols[i]);
+        st->symbol_clock++;
+        if (gap_count > 0 && back >= gap_newest_back && back < gap_newest_back + gap_count) {
+            st->synctype = DSD_SYNC_DSTAR_VOICE_POS;
+            (void)digitize(r->opts, st, symbols[i]);
+            st->synctype = synctype;
+        }
     }
+}
+
+static void
+push_history(rig* r, const char* sync, int count) {
+    push_history_with_gap(r, sync, count, NO_GAP, 0, NO_GAP);
 }
 
 /* A stale, recognisable metric for seeded entry @p i: the two LLRs of different magnitudes. */
@@ -521,6 +546,130 @@ test_replay_accept_across_a_clear_rebuilds_only_below_the_floor(void) {
     return rc;
 }
 
+/* A replay whose history holds symbols read with no soft entry written for them, the newest of them @p gap_back back
+   of the newest symbol (NO_GAP: none), or an epoch change @p epoch_back back: each of the 66 re-read entries at or
+   older than that symbol, or all of them after an epoch change, gets one computed value for both bits from its
+   re-read symbol, as an entry below the floor does; the newer ones keep the capture's metrics, the sync word's and
+   the older entries are not touched. */
+static int
+run_replay_gap(const char* what, int gap_back, int gap_count, int epoch_back) {
+    rig r;
+    int rc = 0;
+    if (!rig_init(&r, AUDIO_IN_SYMBOL_BIN)) {
+        DSD_FPRINTF(stderr, "allocation failed\n");
+        rig_free(&r);
+        return 1;
+    }
+    push_history_with_gap(&r, DMR_BS_VOICE_SYNC, READBACK + 10, gap_back, gap_count, epoch_back);
+    seed_payload(&r, SEEDED + 5, recorded_soft);
+    if (dsd_frame_sync_test_try_protocol_matches(r.opts, r.state, DMR_BS_VOICE_SYNC, SYNC)
+        != DSD_SYNC_DMR_BS_VOICE_POS) {
+        DSD_FPRINTF(stderr, "%s: no BS voice sync\n", what);
+        rig_free(&r);
+        return 1;
+    }
+    const dsd_state* st = r.state;
+    const int* dibits = st->dmr_payload_p - READBACK;
+    const dsd_dibit_soft_t* soft = st->dmr_soft_p - READBACK;
+    int rebuilt = 0;
+    for (int i = 0; i < REREAD; i++) {
+        const int back = READBACK - 1 - i;
+        const float symbol = dsd_symbol_history_get_back(st, back);
+        dsd_dibit_soft_t want = r.seeded_soft[SEEDED - READBACK + i];
+        const int stale = (gap_back != NO_GAP && back >= gap_back) || epoch_back != NO_GAP;
+        if (stale) {
+            const uint8_t rel = dmr_compute_reliability(st, symbol, DSD_DIBIT_SLICER_ADAPTIVE);
+            want.reliability = rel;
+            want.llr[0] = (int16_t)((dibits[i] & 2) ? rel : -(int)rel);
+            want.llr[1] = (int16_t)((dibits[i] & 1) ? rel : -(int)rel);
+            rebuilt++;
+        }
+        if (dibits[i] != slice_adaptive(st, symbol) || !soft_equal(soft[i], want)) {
+            DSD_FPRINTF(stderr, "%s: re-read %d (%d back): dibit %d rel %u llr %d/%d, want %d rel %u llr %d/%d\n", what,
+                        i, back, dibits[i], soft[i].reliability, soft[i].llr[0], soft[i].llr[1],
+                        slice_adaptive(st, symbol), want.reliability, want.llr[0], want.llr[1]);
+            rc = 1;
+        }
+    }
+    rc |= check_outside_reread_unchanged(what, &r);
+    if (rc != 0) {
+        DSD_FPRINTF(stderr, "%s: %d of the 66 re-read entries should be rebuilt\n", what, rebuilt);
+    }
+    rig_free(&r);
+    return rc;
+}
+
+static int
+test_replay_accept_rebuilds_entries_out_of_step_with_the_history(void) {
+    int rc = 0;
+    /* Five symbols read by a D-STAR decoder in the middle of the 66: the 40 entries at and before the newest of them
+       are rebuilt, the 26 after it keep the capture's. */
+    rc |= run_replay_gap("two-level reads inside the re-read", 50, 5, NO_GAP);
+    /* The newest such symbol is the oldest re-read one: only its entry is rebuilt. */
+    rc |= run_replay_gap("gap at the oldest re-read symbol", READBACK - 1, 3, NO_GAP);
+    /* Just before the re-read: nothing in it is out of step. */
+    rc |= run_replay_gap("gap before the re-read", READBACK, 3, NO_GAP);
+    /* Inside the sync word: all 66 are rebuilt, the sync word's entries stay as they are. */
+    rc |= run_replay_gap("gap inside the sync word", 10, 1, NO_GAP);
+    /* A gap long before the re-read in an earlier epoch: the clock is no measure across the change, so all 66 are
+       rebuilt. */
+    rc |= run_replay_gap("epoch change since the gap", 98, 1, 40);
+    return rc;
+}
+
+/* A wrap of the soft pointer, by the hunt's store (@p hunt) or digitize()'s: the symbol being stored is the first one
+   written at the new place, so it and every later one is in step with the history, and nothing before it. */
+static int
+run_wrap(const char* what, int hunt) {
+    rig r;
+    int rc = 0;
+    if (!rig_init(&r, AUDIO_IN_SYMBOL_BIN)) {
+        DSD_FPRINTF(stderr, "allocation failed\n");
+        rig_free(&r);
+        return 1;
+    }
+    dsd_state* st = r.state;
+    st->dmr_payload_p = st->dmr_payload_buf + 900001;
+    st->dmr_soft_p = st->dmr_soft_buf + 900001;
+    st->synctype = DSD_SYNC_DMR_BS_VOICE_POS;
+    /* Symbols read before, all with their entries. */
+    st->symbol_clock = 1000U;
+    for (int i = 0; i < 3; i++) {
+        const float symbol = received_level((i & 1) ? 3.0f : -1.0f);
+        dsd_symbol_history_push(st, symbol);
+        st->symbol_clock++;
+        if (hunt) {
+            (void)dsd_frame_sync_test_process_dibit_and_payload(r.opts, st, symbol);
+        } else {
+            (void)digitize(r.opts, st, symbol);
+        }
+    }
+    if (st->dmr_soft_p != st->dmr_soft_buf + FLOOR + 3) {
+        DSD_FPRINTF(stderr, "%s: the soft pointer did not wrap\n", what);
+        rc = 1;
+    }
+    for (int back = 0; back < 3; back++) {
+        if (!dsd_state_dmr_soft_in_step(st, back)) {
+            DSD_FPRINTF(stderr, "%s: the entry %d back, written after the wrap, is not in step\n", what, back);
+            rc = 1;
+        }
+    }
+    if (dsd_state_dmr_soft_in_step(st, 3)) {
+        DSD_FPRINTF(stderr, "%s: the entry before the wrap's place is in step\n", what);
+        rc = 1;
+    }
+    rig_free(&r);
+    return rc;
+}
+
+static int
+test_soft_pointer_wraps_break_the_step(void) {
+    int rc = 0;
+    rc |= run_wrap("hunt wrap", 1);
+    rc |= run_wrap("digitizer wrap", 0);
+    return rc;
+}
+
 int
 main(void) {
     int rc = 0;
@@ -530,6 +679,8 @@ main(void) {
     rc |= test_live_accept_across_a_clear_rebuilds_every_reread_metric();
     rc |= test_replay_accept_keeps_the_captures_metrics();
     rc |= test_replay_accept_across_a_clear_rebuilds_only_below_the_floor();
+    rc |= test_replay_accept_rebuilds_entries_out_of_step_with_the_history();
+    rc |= test_soft_pointer_wraps_break_the_step();
     if (rc == 0) {
         DSD_FPRINTF(stdout, "FRAME_SYNC_DMR_REREAD_SOFT: OK\n");
     }

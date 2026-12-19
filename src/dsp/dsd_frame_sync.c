@@ -2285,16 +2285,22 @@ frame_sync_try_m17(frame_sync_match_ctx* ctx) {
 }
 
 /* Under a symbol-capture replay the re-read rebuilds only the entries below the payload buffer's clear floor (the
- * clear's zeros, or stale entries after a wrap), with one computed value for both bits, as before. The rest keep what
- * they hold: an entry a frame reader wrote the capture's recorded metric, which the symbol history does not keep; an
- * entry the hunt wrote the value it computed from the replayed symbol. */
+ * clear's zeros, or stale entries after a wrap) and those no longer in step with the symbol history (a symbol read
+ * since with no entry written for it: dsd_state_dmr_soft_in_step()), with one computed value for both bits, as before.
+ * The rest keep what they hold: an entry a frame reader wrote the capture's recorded metric, which the symbol history
+ * does not keep; an entry the hunt wrote the value it computed from the replayed symbol. */
 static void
 frame_sync_dmr_refresh_replay_soft(dsd_state* state, int readback) {
     const int* dibits = state->dmr_payload_p - readback;
     dsd_dibit_soft_t* soft = state->dmr_soft_p - readback;
     const int* clear_floor = state->dmr_payload_buf + DSD_ROLLING_DIBIT_FLOOR;
-    for (int i = 0; i < DMR_RESAMPLE_SYMBOLS && dibits + i < clear_floor; i++) {
-        const float symbol = dsd_symbol_history_get_back(state, readback - 1 - i);
+    for (int i = 0; i < DMR_RESAMPLE_SYMBOLS; i++) {
+        const int back = readback - 1 - i;
+        if (dibits + i >= clear_floor && dsd_state_dmr_soft_in_step(state, back)) {
+            /* The entries are oldest first: every later one is in step too. */
+            break;
+        }
+        const float symbol = dsd_symbol_history_get_back(state, back);
         const int d = dibits[i] & 3;
         /* dmr_resample_cach() re-slices them on the adaptive thresholds, whatever the modulation. */
         const uint8_t rel = dmr_compute_reliability(state, symbol, DSD_DIBIT_SLICER_ADAPTIVE);
@@ -3902,6 +3908,8 @@ frame_sync_reset_dmr_payload_ptrs(dsd_state* state) {
     }
     if (state->dmr_soft_p && state->dmr_soft_p > state->dmr_soft_buf + 900000) {
         state->dmr_soft_p = state->dmr_soft_buf + 200;
+        /* The symbol the hunt is about to store, read already, is the first one written at the new place. */
+        dsd_state_note_dmr_soft_gap(state, state->symbol_clock > 0U ? state->symbol_clock - 1U : 0U);
     }
 }
 

@@ -642,6 +642,7 @@ init_state_rolling_buffers(dsd_state* state) {
     if (state->dmr_soft_buf) {
         state->dmr_soft_p = state->dmr_soft_buf + 200;
         DSD_MEMSET(state->dmr_soft_buf, 0, sizeof(dsd_dibit_soft_t) * 200);
+        dsd_state_note_dmr_soft_gap(state, state->symbol_clock);
     }
 }
 

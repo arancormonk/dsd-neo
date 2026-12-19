@@ -2219,8 +2219,12 @@ Tests: `tests/engine/test_engine_trunk_scan.c` (`ENGINE_TRUNK_SCAN`) and
   `dmr_resample_cach()` re-reads from the soft symbol history, which the clear leaves;
   `frame_sync_dmr_resample_on_sync()` gives the 66 their symbols' soft metrics on the same thresholds too (on live
   input all of them, per bit, `dsd_dibit_soft_from_symbol()`; under a symbol-capture replay only those below the
-  floor, as before: an entry a frame reader wrote keeps the capture's recorded metric, one the hunt wrote the value it
-  computed from the replayed symbol), in place of the clear's zero reliabilities. X2-TDMA's decoders read the 66 (data)
+  floor, as before, and those no longer in step with the symbol history: a symbol read with no soft entry written for
+  it (a two-level reader's, or the last one before a clear, reset or wrap moved `dmr_soft_p`,
+  `dsd_state::dmr_soft_gap_clock`) leaves every older entry paired with an older symbol, and after an epoch change no
+  entry counts as in step (`dsd_state_dmr_soft_in_step()`). The rest keep what they hold: an entry a frame reader wrote
+  the capture's recorded metric, one the hunt wrote the value it computed from the replayed symbol), in place of the
+  clear's zero reliabilities. X2-TDMA's decoders read the 66 (data)
   or 120 (voice) dibits before the sync word from a re-read of their own, never from `dibit_buf`, where the hunt wrote
   only each symbol's sign and a two-level reader (D-STAR) or a reset may have moved `dibit_buf_p` alone:
   `frame_sync_accept_x2tdma()` slices them again from the history once the sync word set the thresholds
@@ -2756,8 +2760,10 @@ suite runs under this compiler.
   the NXDN scrambler (signalled or forced `M == 1`) and cipher 2/3. YSF, D-STAR, X2-TDMA, ProVoice: none. The
   keyloader's ALG ID / KEY ID activation (`mbe_activate_keyloader_slot()`) runs for DMR and P25 only: NXDN voice loads
   its keys from its VCALL, and the others signal none. The manual `-S` keystream stays on the slot path for every owner.
-  DMR RC4 (ALG ID 0x21) decrypts a frame whose C0 the vocoder corrected (fewer than 4 C0 errors as mbelib-neo 2.5
-  counts them, TIA-102.BABA-1 5.5) and leaves an uncorrectable one as received; its drop position advances either way.
+  DMR RC4 (ALG ID 0x21) leaves a frame as received when the vocoder plays it as lost (`mbe_ambe_frame_plays_lost()`):
+  the soft decoder rejected it, whatever its count, or its C0 count is 4 or more (C0 errors as mbelib-neo 2.5 counts
+  them, TIA-102.BABA-1 5.5; the total when no C0 count is given). Any other frame decrypts. Its keystream position
+  advances by one frame in every case.
   A keystream or scrambler that changes AMBE 2450 parameter bits leaves the decode's context in place
   (`src/core/mbe_result_context.h`), the C0 count and the soft decoder's verdict: mbelib-neo repeats such a frame only
   at 4 C0 errors or when its decoder rejected it, as it does clear voice, rather than by its no-context fallback (more
@@ -3222,12 +3228,16 @@ suite runs under this compiler.
   X2-TDMA: `dsd_x2tdma_reread`), so a decision and its confidence come from one slice. Still decoded hard, on purpose:
   the held-burst `-Z` print (`dsd_mbe_log_held_ambe_frame()`), the DMR polarity probe (`dmr_data.c`), the late-entry
   MI fragments, and YSF V/D type 2, whose 27 voted bits are no code word of the vocoder's. Decided limits: an input
-  without confidences (a legacy `-c` symbol capture) decodes soft at 255 in every cell, which is not the hard decode:
+  without confidences (a legacy `-c` symbol capture) decodes soft at 255 in every cell it reads live or from an
+  X2-TDMA re-read; DMR's read-back cells carry the values the hunt computed from the replayed symbols, or the re-read
+  rebuilt (see "the 66 before the sync" above), which need not be 255. Either way it is not the hard decode:
   the soft decoder plays a frame as lost when its words contradict too much of what was received (for example three
   changed cells in each word), which the hard decoder played; under a symbol-capture replay X2-TDMA's re-read cells
-  weigh 255, and DMR's re-read rebuilds only entries below the buffer's clear floor. The error counts these modes show
-  and save are reliability-weighted, as NXDN's and P25 Phase 2's are (IMBE's stay corrected bits), and the DMR RC4
-  step decides from the frame's result, not the count (`mbe_ambe_frame_plays_lost()`). Tests: `CORE_AMBE_SOFT`,
+  weigh 255, and DMR's re-read rebuilds only entries below the buffer's clear floor or no longer in step with the
+  symbol history. The error counts these modes show and save are reliability-weighted, as NXDN's and P25 Phase 2's
+  are (IMBE's stay corrected bits). The DMR RC4 step leaves a frame as received when the soft decoder rejected it,
+  whatever its count, or its C0 count is 4 or more, and decrypts any other; the keystream position advances by one
+  frame in every case (`mbe_ambe_frame_plays_lost()`). Tests: `CORE_AMBE_SOFT`,
   `DMR_BS_SYNC_TIMES`, `DMR_MS_DATA`, `DMR_MS_DIGITIZED_POLARITY`, `DPMR_VOICE_BRIDGE`, `YSF_FRAME`, `YSF_DCH_DECODE`,
   `NXDN_VOICE_MAPPING`, `NXDN_FRAME_ROUTING`, `X2TDMA_READBACK_REREAD`, `FRAME_SYNC_DMR_REREAD_SOFT`,
   `CORE_MBE_TRANSFORM_CONTEXT`.
