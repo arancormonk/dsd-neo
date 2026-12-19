@@ -18324,6 +18324,33 @@ target_include_directories(
 target_link_libraries(dsd-neo_test_dmr_ms_data PRIVATE dsd-neo_test_support)
 add_test(NAME DMR_MS_DATA COMMAND dsd-neo_test_dmr_ms_data)
 
+# The single-slot reader fed by the real digitizer (dsd_dibit.c) from float symbols: inverted BS voice is corrected once,
+# by the digitizer for the live half and by the reader for the read-back half.
+add_executable(
+    dsd-neo_test_dmr_ms_digitized_polarity
+    protocol/dmr/test_dmr_ms_digitized_polarity.c
+    ${PROJECT_SOURCE_DIR}/src/core/frames/dsd_dibit.c
+    ${PROJECT_SOURCE_DIR}/src/core/util/received_identity.c
+    ${PROJECT_SOURCE_DIR}/src/core/util/received_identity_site.c
+    ${PROJECT_SOURCE_DIR}/src/protocol/dmr/dmr_ms.c
+    ${PROJECT_SOURCE_DIR}/src/protocol/dmr/dmr_confidence.c
+    ${PROJECT_SOURCE_DIR}/src/protocol/dmr/dmr_ras.c
+    ${PROJECT_SOURCE_DIR}/src/protocol/dmr/dmr_cach.c
+    ${PROJECT_SOURCE_DIR}/src/runtime/frame_sync_hooks.c
+)
+target_include_directories(
+    dsd-neo_test_dmr_ms_digitized_polarity
+    PRIVATE ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/src/protocol/dmr
+)
+target_link_libraries(
+    dsd-neo_test_dmr_ms_digitized_polarity
+    PRIVATE dsd-neo_test_support ${DSD_NEO_TEST_MATH_LIB}
+)
+add_test(
+    NAME DMR_MS_DIGITIZED_POLARITY
+    COMMAND dsd-neo_test_dmr_ms_digitized_polarity
+)
+
 add_executable(
     dsd-neo_test_dmr_confirmed_crc9
     protocol/dmr/test_dmr_confirmed_crc9.c

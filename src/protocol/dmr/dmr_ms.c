@@ -20,6 +20,7 @@
 #include <dsd-neo/core/opts.h>
 #include <dsd-neo/core/state.h>
 #include <dsd-neo/core/sync_patterns.h>
+#include <dsd-neo/core/synctype_ids.h>
 #include <dsd-neo/core/time_format.h>
 #include <dsd-neo/core/vocoder.h>
 #include <dsd-neo/crypto/dmr_keystream.h>
@@ -74,11 +75,23 @@ dmr_ms_apply_inversion(const dsd_opts* opts, int dibit, int mask_after_xor) {
     return dibit;
 }
 
-/* A dibit read live, at the polarity decoded. With @p soft, the dibit is read with its soft metric (getDibitSoft());
-   an inversion changes the high bit's value, not its confidence. */
+/* Whether digitize() already corrected the polarity of the dibits it returns: it inverts those of the sync types it
+   reads at inverted polarity (a BS sync received inverted, which this reader takes with trunking off and mono on or
+   stereo off), and returns the others (MS and direct mode) as received. */
+static int
+dmr_ms_digitizer_inverts(const dsd_state* state) {
+    return DSD_SYNC_IS_INVERTED(state->synctype) ? 1 : 0;
+}
+
+/* A dibit read live, at the polarity decoded: inverted here only where the digitizer did not invert it already; a
+   second inversion put an inverted BS call's live dibits back at the received polarity. With @p soft, the dibit is
+   read with its soft metric (getDibitSoft()); an inversion changes the high bit's value, not its confidence. */
 static int
 dmr_ms_read_dibit(dsd_opts* opts, dsd_state* state, int mask_after_xor, dsd_dibit_soft_t* soft) {
     int dibit = soft != NULL ? getDibitSoft(opts, state, soft) : get_dibit_and_analog_signal(opts, state, NULL);
+    if (dmr_ms_digitizer_inverts(state)) {
+        return dibit;
+    }
     return dmr_ms_apply_inversion(opts, dibit, mask_after_xor);
 }
 

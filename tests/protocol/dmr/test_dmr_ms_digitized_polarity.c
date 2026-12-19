@@ -1,0 +1,503 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+/*
+ * Copyright (C) 2026 by arancormonk <180709949+arancormonk@users.noreply.github.com>
+ */
+
+/*
+ * The single-slot DMR reader (dmrMSBootstrap(), dmrMS()) fed by the real digitizer: float symbols through digitize(),
+ * which stores every dibit at the polarity received and returns it corrected for the sync types it inverts (a BS sync
+ * at inverted polarity), and returns it as received for the others (MS and direct mode). The reader takes burst A's
+ * first half back from the stored dibits and flips their high bits at inverted polarity; it flips a live dibit only
+ * where the digitizer did not. Inverted BS voice reaches this reader with trunking off and mono on (or stereo off).
+ * Every other decoder seam is a stub; the vocoder's two entry points record the frames they get.
+ */
+
+#include <assert.h>
+#include <dsd-neo/core/ambe_interleave.h>
+#include <dsd-neo/core/audio.h>
+#include <dsd-neo/core/call_state.h>
+#include <dsd-neo/core/dibit.h>
+#include <dsd-neo/core/dsd_time.h>
+#include <dsd-neo/core/events.h>
+#include <dsd-neo/core/opts.h>
+#include <dsd-neo/core/state.h>
+#include <dsd-neo/core/synctype_ids.h>
+#include <dsd-neo/core/time_format.h>
+#include <dsd-neo/core/vocoder.h>
+#include <dsd-neo/crypto/dmr_keystream.h>
+#include <dsd-neo/dsp/simd_stats.h>
+#include <dsd-neo/dsp/symbol.h>
+#include <dsd-neo/dsp/symbol_anchor.h>
+#include <dsd-neo/fec/block_codes.h>
+#include <dsd-neo/protocol/dmr/dmr.h>
+#include <dsd-neo/protocol/dmr/dmr_trunk_sm.h>
+#include <dsd-neo/runtime/config.h>
+#include <dsd-neo/runtime/signal_search_hooks.h>
+#include <dsd-neo/runtime/telemetry.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include "dmr_vcrypt.h"
+#include "dsd-neo/core/opts_fwd.h"
+#include "dsd-neo/core/safe_api.h"
+#include "dsd-neo/core/state_fwd.h"
+
+enum {
+    SYMBOLS = 2048,
+    ROLLING = 1000001, /* the rolling buffers' size, as dsd_init.c allocates them */
+    FLOOR = 200,       /* where they start */
+};
+
+/* The symbols getSymbol() hands the digitizer, in order; 0 past the end. */
+static float g_symbols[SYMBOLS];
+static size_t g_symbol_index;
+
+/* The frames the vocoder got through either entry point, in order: their bits, and for processMbeFrameSoft()'s the
+   confidence of each. */
+static int g_hard_calls;
+static int g_soft_calls;
+static int g_frames;
+static char g_bits[24][4][24];
+static uint8_t g_conf[24][4][24];
+static int g_is_soft[24];
+
+float
+getSymbol(dsd_opts* opts, dsd_state* state, int have_sync) {
+    (void)opts;
+    (void)have_sync;
+    if (state != NULL) {
+        state->symbol_clock++;
+    }
+    return g_symbol_index < SYMBOLS ? g_symbols[g_symbol_index++] : 0.0f;
+}
+
+void
+processMbeFrame(dsd_opts* opts, dsd_state* state, dsd_voice_protocol protocol, char imbe_fr[8][23], char ambe_fr[4][24],
+                char imbe7100_fr[7][24]) {
+    (void)opts;
+    (void)state;
+    (void)imbe_fr;
+    (void)imbe7100_fr;
+    assert(protocol == DSD_VOICE_PROTOCOL_DMR && ambe_fr != NULL);
+    if (g_frames < 24) {
+        DSD_MEMCPY(g_bits[g_frames], ambe_fr, sizeof(g_bits[0]));
+    }
+    g_hard_calls++;
+    g_frames++;
+}
+
+void
+processMbeFrameSoft(dsd_opts* opts, dsd_state* state, dsd_voice_protocol protocol, dsd_vocoder_soft_bit imbe_fr[8][23],
+                    dsd_vocoder_soft_bit ambe_fr[4][24], dsd_vocoder_soft_bit imbe7100_fr[7][24]) {
+    (void)opts;
+    (void)state;
+    assert(protocol == DSD_VOICE_PROTOCOL_DMR && imbe_fr == NULL && imbe7100_fr == NULL && ambe_fr != NULL);
+    if (g_frames < 24) {
+        for (int row = 0; row < 4; row++) {
+            for (int col = 0; col < 24; col++) {
+                g_bits[g_frames][row][col] = (char)ambe_fr[row][col].bit;
+                g_conf[g_frames][row][col] = ambe_fr[row][col].reliability;
+            }
+        }
+        g_is_soft[g_frames] = 1;
+    }
+    g_soft_calls++;
+    g_frames++;
+}
+
+/* ---- the reader's other seams, which this test does not look at ---- */
+
+/* The digitizer's: the level tracking it runs only on QPSK and P25 Phase 1 symbols, its runtime configuration (all
+   defaults) and the datascope's call lookup. */
+void
+dsd_simd_extrema_avg2(const float* samples, size_t count, float* out_min, float* out_max) {
+    (void)samples;
+    (void)count;
+    *out_min = -3.0f;
+    *out_max = 3.0f;
+}
+
+void
+dsd_neo_config_init(void) {}
+
+const dsdneoRuntimeConfig*
+dsd_neo_get_config(void) {
+    static dsdneoRuntimeConfig cfg;
+    return &cfg;
+}
+
+int
+dsd_call_state_get(const dsd_state* state, uint8_t slot, dsd_call_snapshot* out) {
+    (void)state;
+    (void)slot;
+    (void)out;
+    return 0;
+}
+
+int
+dsd_format_local_datetime(time_t timestamp, dsd_local_datetime_format format, char* out, size_t out_size) {
+    (void)timestamp;
+    (void)format;
+    DSD_SNPRINTF(out, out_size, "%s", "00:00:00");
+    return 1;
+}
+
+void
+dmr_note_burst_lane(const dsd_opts* opts, dsd_state* state) {
+    (void)opts;
+    (void)state;
+}
+
+void
+dmr_note_unread_burst(const dsd_opts* opts, dsd_state* state) {
+    (void)opts;
+    (void)state;
+}
+
+void
+dsd_symbol_arm_hunt_sync_anchor(dsd_state* state) {
+    (void)state;
+}
+
+void
+dsd_symbol_note_sync_anchor(const dsd_state* state, const char* sync_dibits, int count) {
+    (void)state;
+    (void)sync_dibits;
+    (void)count;
+}
+
+void
+dmr_data_sync(dsd_opts* opts, dsd_state* state) {
+    (void)opts;
+    (void)state;
+}
+
+bool
+Hamming_7_4_decode(unsigned char* rx_bits) {
+    (void)rx_bits;
+    return true;
+}
+
+/* Every EMB decodes, to the colour code the gate locked on (open_voice_gate()). */
+bool
+QR_16_7_6_decode(unsigned char* rx_bits) {
+    for (int i = 0; i < 4; i++) {
+        rx_bits[i] = (unsigned char)((1U >> (3 - i)) & 1U);
+    }
+    return true;
+}
+
+void
+dsd_signal_search_note_evidence(const dsd_state* state, const char* protocol, uint32_t target, uint32_t source,
+                                const char* access) {
+    (void)state;
+    (void)protocol;
+    (void)target;
+    (void)source;
+    (void)access;
+}
+
+void
+dsd_mark_vc_sync(dsd_state* state) {
+    (void)state;
+}
+
+void
+dmr_vcrypt_superframe_start(dsd_state* state, uint8_t slot) {
+    (void)state;
+    (void)slot;
+}
+
+void
+dmr_vcrypt_superframe_end(dsd_state* state, uint8_t slot) {
+    (void)state;
+    (void)slot;
+}
+
+void
+dmr_vcrypt_set_frame(dsd_state* state, uint8_t slot, uint8_t vc, uint8_t frame) {
+    (void)state;
+    (void)slot;
+    (void)vc;
+    (void)frame;
+}
+
+void
+dmr_vcrypt_clear_frame(dsd_state* state, uint8_t slot) {
+    (void)state;
+    (void)slot;
+}
+
+void
+dsd_mbe_log_held_ambe_frame(const dsd_opts* opts, char ambe_fr[4][24]) {
+    (void)opts;
+    (void)ambe_fr;
+}
+
+void
+playSynthesizedVoiceSS3(dsd_opts* opts, dsd_state* state) {
+    (void)opts;
+    (void)state;
+}
+
+void
+dsd_dmr_mix_store_frame(dsd_state* state, int slot, int frame) {
+    (void)state;
+    (void)slot;
+    (void)frame;
+}
+
+int
+dsd_telemetry_is_active(void) {
+    return 0;
+}
+
+void
+dsd_telemetry_publish_both_and_redraw(const dsd_opts* opts, const dsd_state* state) {
+    (void)opts;
+    (void)state;
+}
+
+void
+dsd_event_sync_slot(dsd_opts* opts, dsd_state* state, uint8_t slot) {
+    (void)opts;
+    (void)state;
+    (void)slot;
+}
+
+void
+tyt16_ambe2_codeword_keystream(const dsd_state* state, char ambe_fr[4][24], int fnum) {
+    (void)state;
+    (void)ambe_fr;
+    (void)fnum;
+}
+
+void
+csi72_ambe2_codeword_keystream(dsd_state* state, char ambe_fr[4][24]) {
+    (void)state;
+    (void)ambe_fr;
+}
+
+void
+dmr_data_burst_handler(dsd_opts* opts, dsd_state* state, uint8_t info[196], uint8_t databurst,
+                       const uint8_t* reliab98) {
+    (void)opts;
+    (void)state;
+    (void)info;
+    (void)databurst;
+    (void)reliab98;
+}
+
+void
+dmr_debug_dump_burst(const dsd_opts* opts, const dsd_state* state, uint8_t slot_index, uint8_t burst_type) {
+    (void)opts;
+    (void)state;
+    (void)slot_index;
+    (void)burst_type;
+}
+
+size_t
+dmr_debug_format_burst_payload(char* out, size_t out_size, const int payload[144], uint8_t slot_index,
+                               uint8_t burst_type) {
+    (void)payload;
+    (void)slot_index;
+    (void)burst_type;
+    if (out_size > 0U) {
+        out[0] = '\0';
+    }
+    return 0U;
+}
+
+void
+dmr_alg_refresh(dsd_opts* opts, dsd_state* state) {
+    (void)opts;
+    (void)state;
+}
+
+void
+hytera_enhanced_alg_refresh(dsd_state* state) {
+    (void)state;
+}
+
+void
+dmr_late_entry_mi_fragment(dsd_opts* opts, dsd_state* state, uint8_t vc, uint8_t ambe_fr[4][24],
+                           uint8_t ambe_fr2[4][24], uint8_t ambe_fr3[4][24]) {
+    (void)opts;
+    (void)state;
+    (void)vc;
+    (void)ambe_fr;
+    (void)ambe_fr2;
+    (void)ambe_fr3;
+}
+
+void
+dmr_sbrc(dsd_opts* opts, dsd_state* state, uint8_t power) {
+    (void)opts;
+    (void)state;
+    (void)power;
+}
+
+void
+dmr_sm_emit_voice_sync(dsd_opts* opts, dsd_state* state, int slot) {
+    (void)opts;
+    (void)state;
+    (void)slot;
+}
+
+dmr_sm_ctx_t*
+dmr_sm_get_ctx(void) {
+    static dmr_sm_ctx_t ctx;
+    return &ctx;
+}
+
+void
+dmr_sm_tick_ctx(dmr_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* state) {
+    (void)ctx;
+    (void)opts;
+    (void)state;
+}
+
+/* ---- the test ---- */
+
+/* The transmitted level of each dibit (TS 102 361-1 Table 10.3: 01 +3, 00 +1, 10 -1, 11 -3). */
+static float
+dibit_level(int dibit) {
+    static const float k_levels[4] = {1.0f, 3.0f, -1.0f, -3.0f};
+    return k_levels[dibit & 3];
+}
+
+/* The transmitted dibit at burst position @p i (0-143 from the CACH): no short period. */
+static int
+sent_dibit(size_t i) {
+    return (int)((i * 7U + i / 5U + 1U) & 3U);
+}
+
+/* A call already under way on colour code 1: the colour-code gate locked and slot 1's voice gate open. */
+static void
+open_voice_gate(dsd_state* state) {
+    state->dmr_confidence_locked = 1U;
+    state->dmr_confidence_color_code = 1U;
+    state->dmr_confidence_candidate_cc = 16U;
+    state->dmr_confidence_voice_sync_seen[0] = 1U;
+    state->dmr_confidence_voice_open[0] = 1U;
+    state->dmr_confidence_voice_count[0] = 2U;
+}
+
+static void
+init_rolling_buffers(dsd_state* state) {
+    state->dibit_buf = calloc(ROLLING, sizeof(int));
+    state->dmr_payload_buf = calloc(ROLLING, sizeof(int));
+    state->dmr_soft_buf = calloc(ROLLING, sizeof(dsd_dibit_soft_t));
+    assert(state->dibit_buf != NULL && state->dmr_payload_buf != NULL && state->dmr_soft_buf != NULL);
+    state->dibit_buf_p = state->dibit_buf + FLOOR;
+    state->dmr_payload_p = state->dmr_payload_buf + FLOOR;
+    state->dmr_soft_p = state->dmr_soft_buf + FLOOR;
+}
+
+static void
+free_rolling_buffers(dsd_state* state) {
+    free(state->dibit_buf);
+    free(state->dmr_payload_buf);
+    free(state->dmr_soft_buf);
+}
+
+/* Burst A's three frames as the vocoder got them: every bit the transmitted one, read back or live; in a soft frame,
+   the read-back bits at the confidences the hunt stored and the live ones at those the digitizer stored from
+   @p live_floor on. */
+static void
+expect_burst_a_frames(const dsd_state* state, long live_floor) {
+    assert(g_frames >= 3);
+    for (int f = 0; f < 3; f++) {
+        for (int k = 0; k < 36; k++) {
+            size_t pos;
+            if (f == 0) {
+                pos = 12U + (size_t)k;
+            } else if (f == 1) {
+                pos = k < 18 ? 48U + (size_t)k : 90U + (size_t)(k - 18);
+            } else {
+                pos = 108U + (size_t)k;
+            }
+            const dsd_ambe_2450_dibit_map_entry* map = &dsd_ambe_2450_dibit_map[k];
+            const int dibit = sent_dibit(pos);
+            assert(g_bits[f][map->high_row][map->high_col] == ((dibit >> 1) & 1));
+            assert(g_bits[f][map->low_row][map->low_col] == (dibit & 1));
+            if (g_is_soft[f] && pos < 90U) {
+                assert(g_conf[f][map->high_row][map->high_col] == 180U);
+                assert(g_conf[f][map->low_row][map->low_col] == 140U);
+            } else if (g_is_soft[f]) {
+                const dsd_dibit_soft_t* soft = &state->dmr_soft_buf[live_floor + (long)(pos - 90U)];
+                const int high = soft->llr[0] < 0 ? -soft->llr[0] : soft->llr[0];
+                const int low = soft->llr[1] < 0 ? -soft->llr[1] : soft->llr[1];
+                assert(g_conf[f][map->high_row][map->high_col] == (high > 255 ? 255 : high));
+                assert(g_conf[f][map->low_row][map->low_col] == (low > 255 ? 255 : low));
+            }
+        }
+    }
+}
+
+/* Burst A received at inverted polarity (@p inverted) and accepted by the hunt as @p synctype: its first 90 dibits as
+   the hunt stored them (the polarity received, each with a soft metric), its last 54 as symbols the digitizer reads,
+   then the rest of the superframe. Runs the single-slot reader and checks burst A's three frames: every bit is the
+   transmitted one, read back or live; and a soft frame's live bits carry the digitizer's confidences. */
+static void
+run_burst_a(int inverted, int synctype) {
+    dsd_opts* opts = calloc(1, sizeof(*opts));
+    dsd_state* state = calloc(1, sizeof(*state));
+    assert(opts != NULL && state != NULL);
+    init_rolling_buffers(state);
+    g_hard_calls = 0;
+    g_soft_calls = 0;
+    g_frames = 0;
+    DSD_MEMSET(g_bits, 0, sizeof(g_bits));
+    DSD_MEMSET(g_conf, 0, sizeof(g_conf));
+    DSD_MEMSET(g_is_soft, 0, sizeof(g_is_soft));
+
+    opts->inverted_dmr = inverted;
+    state->synctype = synctype;
+    state->lastsynctype = synctype;
+    state->center = 0.0f;
+    state->min = -3.0f;
+    state->max = 3.0f;
+    state->lmid = -2.0f;
+    state->umid = 2.0f;
+    state->dmr_color_code = 1;
+    open_voice_gate(state);
+
+    const int received_flip = inverted ? 2 : 0;
+    for (size_t i = 0; i < 90U; i++) {
+        *state->dmr_payload_p++ = sent_dibit(i) ^ received_flip;
+        state->dmr_soft_p->reliability = 200U;
+        state->dmr_soft_p->llr[0] = 180;
+        state->dmr_soft_p->llr[1] = 140;
+        state->dmr_soft_p++;
+    }
+    const long live_floor = (long)(state->dmr_soft_p - state->dmr_soft_buf);
+    for (size_t i = 0; i < SYMBOLS; i++) {
+        const float level = dibit_level(sent_dibit((90U + i) % 144U));
+        g_symbols[i] = inverted ? -level : level;
+    }
+    g_symbol_index = 0;
+
+    dmrMSBootstrap(opts, state);
+
+    expect_burst_a_frames(state, live_floor);
+    free_rolling_buffers(state);
+    free(state);
+    free(opts);
+}
+
+int
+main(void) {
+    /* Inverted BS voice on the single-slot reader: the digitizer corrects the live half, the reader the read-back. */
+    run_burst_a(1, DSD_SYNC_DMR_BS_VOICE_NEG);
+    /* Inverted MS voice: the digitizer leaves both halves as received, and the reader flips both. */
+    run_burst_a(1, DSD_SYNC_DMR_MS_VOICE);
+    /* Normal polarity, on each sync. */
+    run_burst_a(0, DSD_SYNC_DMR_BS_VOICE_POS);
+    run_burst_a(0, DSD_SYNC_DMR_MS_VOICE);
+    DSD_FPRINTF(stdout, "DMR_MS_DIGITIZED_POLARITY: OK\n");
+    return 0;
+}
