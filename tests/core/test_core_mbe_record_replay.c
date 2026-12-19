@@ -1268,7 +1268,7 @@ test_x2tdma_records_are_each_frames_own(void) {
                               : "X2-TDMA: slot 1's record has slot 1's counts",
                          rec[0], want_err);
         rc |= expect_int("X2-TDMA: the record carries the marks of a hard decode",
-                         rec[7] & (unsigned char)~DSD_MBE_AMB_TAIL_BIT, (int)DSD_MBE_AMB_TAIL_MARKED);
+                         (int)(rec[7] & ~DSD_MBE_AMB_TAIL_BIT), (int)DSD_MBE_AMB_TAIL_MARKED);
     }
     return rc;
 }
