@@ -422,7 +422,8 @@ test_media_of_mbe(void) {
         {0, MBE_PROCESS_FLAG_SOFT_REJECTED | MBE_PROCESS_FLAG_SOFT_INPUT | MBE_PROCESS_FLAG_C0_VALID,
          DSD_VOICE_MEDIA_CONCEALED},
         {0, MBE_PROCESS_FLAG_SOFT_REJECTED, DSD_VOICE_MEDIA_CONCEALED},
-        /* A tone comes first: a lost D-STAR tone frame is both, and plays as a tone. */
+        /* The tone flag comes first in the classification: a lost D-STAR tone frame carries both, and is tone media
+           whatever the library then synthesized for it (a repeat of the last frame, when there is one). */
         {4,
          MBE_PROCESS_FLAG_SOFT_REJECTED | MBE_PROCESS_FLAG_SOFT_INPUT | MBE_PROCESS_FLAG_TONE | MBE_PROCESS_FLAG_ERASURE
              | MBE_PROCESS_FLAG_REPEAT,

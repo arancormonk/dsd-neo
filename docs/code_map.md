@@ -2711,9 +2711,11 @@ suite runs under this compiler.
   `dsd_symbol_capture_test_set_open()`, the open). Tests:
   `APP_CONTROL_SYMBOL_CAPTURE`, `CORE_MBE_FILE_IO`, `UI_MENU_SERVICES`, `CLI_OUTPUTS_UNTOUCHED_RUN`.
 - Invariant (MBE capture, `-d`, issue #661; `<dsd-neo/core/file_io.h>`): decoders write capture frames only through
-  `dsd_mbe_out_write()`, which creates a slot's capture file (exclusively, `"wbx"`, retrying a taken name with another
-  nonce) with the first frame written to it, in the folder whether or not it ends in a separator; there are no
-  openers. A capture is owned by `dsd_mbe_out_owner_of()` of the frame's protocol, `dsd_mbe_out_frame_protocol()`: the
+  `dsd_mbe_out_write_result()`, with the result the frame was synthesized with (issue #1127, below;
+  `dsd_mbe_out_write()` and `dsd_mbe_out_write_rx()` are the same writer for a caller with counts alone, and their
+  records say nothing of the decode). It creates a slot's capture file (exclusively, `"wbx"`, retrying a taken name
+  with another nonce) with the first frame written to it, in the folder whether or not it ends in a separator; there
+  are no openers. A capture is owned by `dsd_mbe_out_owner_of()` of the frame's protocol, `dsd_mbe_out_frame_protocol()`: the
   synctype `processFrame()` dispatched (`dsd_state::frame_dispatch_*`, set around `handle_frame`), else
   `state->synctype` (SDRTrunk JSON playback, tests), so YSF and scrambled dPMR frames decoded under a borrowed NXDN or
   P25 Phase 1 synctype stay YSF's and dPMR's. P25 Phase 1 and 2 share an owner (their formats keep them apart), as
@@ -2791,7 +2793,10 @@ suite runs under this compiler.
     ProVoice frame with another pitch grid, no P25 tone model and other mute noise. A context byte whose counts
     exceed the total gives no context, and a total above `DSD_MBE_IMC_TOTAL_MAX` (an IMBE frame's 184 cells, the most
     mbelib-neo takes) reads as that many with no context, so a damaged record is concealed and not refused
-    (`imbe_record_context()`). `readImbe4400Data()` reads the record of the file `openMbeInFile()` found.
+    (`imbe_record_context()`). The public readers are one per record: `readImbe4400Data()` the 12 bytes of an `.imb`
+    record, `readImbeContextData()` the 13 of an `.imc` one (a stream the capture wrote, attached ones included);
+    `openMbeInFile()` leaves the file's type (`DSD_MBE_FILE_*`) in `dsd_state::mbe_file_type` for the caller to choose
+    by, and neither reader looks at it.
   - `.imb` (12 bytes, the total alone) is still read and no longer written: its replay falls back to mbelib's rule
     for a frame without context (repeat above 5 errors in all), which repeats frames the live decode played, and it
     cannot say that a frame is ProVoice's. `saveImbe4400Data()` and `saveAmbe2450Data()` write the old records.
@@ -30189,8 +30194,8 @@ passbands. The scan-list, Home and Monitor QML cases run in `UI_QT_QML_CALL_LIST
   (`dsd_signal_search_note_evidence_at()`). P25 Phase 1 HDU/LDU/TDULC and Phase 2 voice stamp `last_vc_sync_time` only
   for admitted traffic. Trunk scan's no-carrier pass keeps a target's DMR confidence lock but forgets the published
   codes (`dsd_engine_forget_carrier_code_values()`), so the next transmission proves its own. X2-TDMA MBE capture judges
-  each frame by its received slot (`dsd_mbe_out_write_rx()`). Under `-nm` a standalone burst the single-slot output
-  folds onto lane 0 is judged by its own CACH slot (`dmr_data_collect_cach()`), and a standalone burst the policy does
+  each frame by its received slot (`dsd_mbe_out_write_result()`'s `rx_slot`). Under `-nm` a standalone burst the
+  single-slot output folds onto lane 0 is judged by its own CACH slot (`dmr_data_collect_cach()`), and a standalone burst the policy does
   not admit leaves nothing in its lane's position cache (`dmr_lrrp_gps`). `dsd_engine_trunk_receive_release_due()` lets
   the frame loops hand a trunk voice channel only rejected traffic holds to noCarrier()'s control-channel return (it
   needs a REJECTED verdict: traffic still Checking is left to the P25/DMR trunk state machine's acquisition window, or
