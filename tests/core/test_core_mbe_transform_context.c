@@ -3087,6 +3087,297 @@ test_process_mbe_frame_dmr_rc4_transforms_left_and_right_slots(void) {
     return rc;
 }
 
+/* Issue #1123 D5: the DMR RC4 step (ALG 0x21) decrypts a frame unless the vocoder plays it as lost, by the frame's own
+   decode result: a soft frame the decoder rejected (MBE_PROCESS_FLAG_SOFT_REJECTED), whatever its reliability-weighted
+   C0 count, or one with a C0 count of 4 or more, which a hard frame's verdict alone always was. A frame left as
+   received still takes its 7 bytes of keystream, so the trusted frame after it decrypts at its own place. The bits are
+   read back from the slot's MBE capture, which records the parameters synthesis got. The parameter vector is no
+   silence pattern and has bit 24 set, so the silence and zero-tail test (dmr_ambe49_should_skip_crypto()) lets every
+   frame reach the RC4 step. */
+enum { RC4_GATE_FRAMES = 2 };
+
+typedef struct {
+    int soft;
+    char hard[4][24];
+    dsd_vocoder_soft_bit soft_fr[4][24];
+} rc4_gate_frame;
+
+/* RC4 written out here, apart from the decoder's: @p drop keystream bytes dropped, then 7 XORed over the 49 bits
+   packed MSB first (the last bit in the top of the seventh byte). */
+static void
+rc4_gate_reference_xor(int drop, const uint8_t key[9], const char in[49], char out[49]) {
+    uint8_t s[256];
+    for (int i = 0; i < 256; i++) {
+        s[i] = (uint8_t)i;
+    }
+    for (int i = 0, j = 0; i < 256; i++) {
+        j = (j + s[i] + key[i % 9]) & 0xFF;
+        const uint8_t t = s[i];
+        s[i] = s[j];
+        s[j] = t;
+    }
+    uint8_t ks[7] = {0};
+    for (int n = 0, i = 0, j = 0; n < drop + 7; n++) {
+        i = (i + 1) & 0xFF;
+        j = (j + s[i]) & 0xFF;
+        const uint8_t t = s[i];
+        s[i] = s[j];
+        s[j] = t;
+        if (n >= drop) {
+            ks[n - drop] = s[(s[i] + s[j]) & 0xFF];
+        }
+    }
+    for (int k = 0; k < 49; k++) {
+        out[k] = (char)((in[k] & 1) ^ ((ks[k / 8] >> (7 - (k % 8))) & 1));
+    }
+}
+
+static void
+rc4_gate_key(uint64_t key, uint32_t mi, uint8_t out[9]) {
+    for (int i = 0; i < 5; i++) {
+        out[i] = (uint8_t)((key >> (8 * (4 - i))) & 0xFFU);
+    }
+    for (int i = 0; i < 4; i++) {
+        out[5 + i] = (uint8_t)((mi >> (8 * (3 - i))) & 0xFFU);
+    }
+}
+
+static void
+rc4_gate_to_mbelib(dsd_vocoder_soft_bit src[4][24], mbe_soft_bit dst[4][24]) {
+    for (int row = 0; row < 4; row++) {
+        for (int bit = 0; bit < 24; bit++) {
+            dst[row][bit].bit = src[row][bit].bit;
+            dst[row][bit].reliability = src[row][bit].reliability;
+        }
+    }
+}
+
+/* The parameters a frame decodes to and whether the vocoder plays it as lost, from mbelib's own decoders. */
+static int
+rc4_gate_decode(rc4_gate_frame* frame, char params[49], int* lost) {
+    mbe_process_result result;
+    int ret;
+    if (frame->soft) {
+        mbe_soft_bit fr[4][24];
+        rc4_gate_to_mbelib(frame->soft_fr, fr);
+        ret = mbe_decodeAmbe3600x2450SoftFrame((const mbe_soft_bit(*)[24])fr, params, &result);
+    } else {
+        ret = mbe_decodeAmbe3600x2450Frame((const char (*)[24])frame->hard, params, &result);
+    }
+    *lost = (result.flags & MBE_PROCESS_FLAG_SOFT_REJECTED) != 0U || result.c0_errors >= 4;
+    return ret;
+}
+
+/* The @p count records of the slot's MBE capture @p out (closed here) hold the bits @p want says, frame by frame. */
+static int
+expect_rc4_gate_records(const char* tag, FILE* out, char want[RC4_GATE_FRAMES][49], int count) {
+    char label[128];
+    int rc = 0;
+    uint8_t record[8 * RC4_GATE_FRAMES] = {0};
+    size_t got = 0U;
+    if (fflush(out) == 0 && fseek(out, 0, SEEK_SET) == 0) {
+        got = fread(record, 1U, sizeof(record), out);
+    }
+    fclose(out);
+    DSD_SNPRINTF(label, sizeof(label), "%s records", tag);
+    rc |= expect_eq_int(label, (int)got, 8 * count);
+    for (int f = 0; f < count && (size_t)(8 * f + 8) <= got; f++) {
+        char bits[49];
+        for (int k = 0; k < 48; k++) {
+            bits[k] = (char)((record[8 * f + 1 + (k / 8)] >> (7 - (k % 8))) & 1U);
+        }
+        bits[48] = (char)(record[8 * f + 7] & DSD_MBE_AMB_TAIL_BIT);
+        DSD_SNPRINTF(label, sizeof(label), "%s frame %d recorded bits", tag, f);
+        rc |= expect_eq_mem(label, bits, want[f], sizeof(bits));
+    }
+    return rc;
+}
+
+/* Runs @p frames through slot @p slot's RC4 step, positioned from @p pos (positions pos, pos + 1, ...) or, with @p pos
+   below 0, sequentially from the slot's keystream offset @p drop; checks each frame's recorded bits and the offset
+   after it. */
+static int
+run_rc4_gate(const char* tag, int slot, int pos, int drop, rc4_gate_frame* frames, int count) {
+    static dsd_opts opts;
+    static dsd_state state;
+    static mbe_parms cur;
+    static mbe_parms prev;
+    static mbe_parms prev_enhanced;
+    static mbe_parms cur2;
+    static mbe_parms prev2;
+    static mbe_parms prev_enhanced2;
+    char label[128];
+    int rc = 0;
+    FILE* out = tmpfile();
+    if (out == NULL) {
+        return expect_eq_int("rc4-gate capture file", 0, 1);
+    }
+
+    const uint64_t key = slot ? 0x0A0B0C0D0EULL : 0x0102030405ULL;
+    const uint32_t mi = slot ? 0x55667788U : 0xA1B2C3D4U;
+    uint8_t rckey[9];
+    rc4_gate_key(key, mi, rckey);
+
+    DSD_MEMSET(&opts, 0, sizeof(opts));
+    pass_through_voice_chain(&opts);
+    opts.floating_point = 1;
+    opts.dmr_stereo = 1;
+    init_mbe_state(&state, &cur, &prev, &prev_enhanced, &cur2, &prev2, &prev_enhanced2);
+    state.synctype = DSD_SYNC_DMR_BS_VOICE_POS;
+    state.currentslot = slot;
+    if (slot) {
+        opts.mbe_out_fR = out;
+        state.payload_algidR = 0x21;
+        state.RR = key;
+        state.payload_miR = mi;
+        state.dropR = drop;
+    } else {
+        opts.mbe_out_f = out;
+        state.payload_algid = 0x21;
+        state.R = key;
+        state.payload_mi = mi;
+        state.dropL = drop;
+    }
+
+    char want[RC4_GATE_FRAMES][49];
+    int want_drop[RC4_GATE_FRAMES];
+    int keystream_at = drop;
+    for (int f = 0; f < count && f < RC4_GATE_FRAMES; f++) {
+        char params[49];
+        int lost = 0;
+        DSD_SNPRINTF(label, sizeof(label), "%s frame %d decodes", tag, f);
+        rc |= expect_eq_int(label, rc4_gate_decode(&frames[f], params, &lost) >= 0, 1);
+        DSD_SNPRINTF(label, sizeof(label), "%s frame %d reaches the RC4 step", tag, f);
+        rc |= expect_eq_int(label, dmr_ambe49_should_skip_crypto(params), 0);
+        if (pos >= 0) {
+            keystream_at = 256 + 7 * (pos + f);
+            state.dmr_voice_ks_pos[slot] = pos + f + 1;
+        }
+        if (lost) {
+            DSD_MEMCPY(want[f], params, sizeof(want[f]));
+        } else {
+            rc4_gate_reference_xor(keystream_at, rckey, params, want[f]);
+        }
+        keystream_at += 7;
+        want_drop[f] = keystream_at;
+
+        if (frames[f].soft) {
+            processMbeFrameSoft(&opts, &state, DSD_VOICE_PROTOCOL_DMR, NULL, frames[f].soft_fr, NULL);
+        } else {
+            processMbeFrame(&opts, &state, DSD_VOICE_PROTOCOL_DMR, NULL, frames[f].hard, NULL);
+        }
+        DSD_SNPRINTF(label, sizeof(label), "%s frame %d keystream offset", tag, f);
+        rc |= expect_eq_int(label, slot ? state.dropR : state.dropL, want_drop[f]);
+    }
+
+    rc |= expect_rc4_gate_records(tag, out, want, count);
+    opts.mbe_out_f = NULL;
+    opts.mbe_out_fR = NULL;
+    dsd_state_ext_free_all(&state);
+    return rc;
+}
+
+static void
+rc4_gate_soft_frame(rc4_gate_frame* frame, char fr[4][24], uint8_t reliability) {
+    frame->soft = 1;
+    for (int row = 0; row < 4; row++) {
+        for (int bit = 0; bit < 24; bit++) {
+            frame->soft_fr[row][bit].bit = (uint8_t)(fr[row][bit] & 1);
+            frame->soft_fr[row][bit].reliability = reliability;
+        }
+    }
+}
+
+static void
+rc4_gate_hard_frame(rc4_gate_frame* frame, char fr[4][24]) {
+    frame->soft = 0;
+    DSD_MEMCPY(frame->hard, fr, sizeof(frame->hard));
+}
+
+static int
+test_process_mbe_frame_dmr_rc4_gate_follows_the_frames_verdict(void) {
+    int rc = 0;
+    char params[49] = {0};
+    for (int i = 0; i < 49; i++) {
+        params[i] = (char)((i * 7 + 3) % 5 == 0);
+    }
+    params[2] = 1;
+    params[8] = 1;
+    params[24] = 1;
+    char clean[4][24] = {{0}};
+    char next_clean[4][24] = {{0}};
+    rc |= expect_eq_int("rc4-gate encodes", mbe_encodeAmbe3600x2450Frame(params, clean) >= 0, 1);
+    params[30] ^= 1;
+    rc |= expect_eq_int("rc4-gate encodes the next", mbe_encodeAmbe3600x2450Frame(params, next_clean) >= 0, 1);
+
+    /* (a) Three C0 and three C1 cells changed at full confidence: both words decode, C0 counts 3, and the soft decoder
+       rejects the frame. (b) Four C0 cells changed at 230: the soft decode recovers the frame and counts 4, with no
+       verdict against it. (d) The hard frames with three and four C0 errors. */
+    static const int c0_three[3] = {1, 3, 7};
+    static const int c1_three[3] = {1, 3, 7};
+    static const int c0_four[4] = {1, 3, 7, 8};
+    char damaged[4][24];
+    rc4_gate_frame frames[RC4_GATE_FRAMES];
+    rc4_gate_soft_frame(&frames[1], next_clean, 255U);
+
+    struct {
+        const char* tag;
+        int kind;
+        int lost;
+    } cases[] = {
+        {"rc4-gate rejected soft", 0, 1},
+        {"rc4-gate soft c0 four", 1, 1},
+        {"rc4-gate hard c0 three", 2, 0},
+        {"rc4-gate hard c0 four", 3, 1},
+    };
+
+    for (size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); c++) {
+        DSD_MEMCPY(damaged, clean, sizeof(damaged));
+        if (cases[c].kind == 0) {
+            for (int i = 0; i < 3; i++) {
+                damaged[0][c0_three[i]] ^= 1;
+                damaged[1][c1_three[i]] ^= 1;
+            }
+            rc4_gate_soft_frame(&frames[0], damaged, 255U);
+        } else if (cases[c].kind == 1) {
+            rc4_gate_soft_frame(&frames[0], clean, 255U);
+            for (int i = 0; i < 4; i++) {
+                frames[0].soft_fr[0][c0_four[i]].bit ^= 1U;
+                frames[0].soft_fr[0][c0_four[i]].reliability = 230U;
+            }
+        } else {
+            const int n = cases[c].kind == 2 ? 3 : 4;
+            for (int i = 0; i < n; i++) {
+                damaged[0][c0_four[i]] ^= 1;
+            }
+            rc4_gate_hard_frame(&frames[0], damaged);
+        }
+
+        /* The fixture is what it says: the frame's verdict, from mbelib's decoder. */
+        char decoded[49];
+        int lost = -1;
+        (void)rc4_gate_decode(&frames[0], decoded, &lost);
+        char label[128];
+        DSD_SNPRINTF(label, sizeof(label), "%s fixture verdict", cases[c].tag);
+        rc |= expect_eq_int(label, lost, cases[c].lost);
+        if (cases[c].kind == 0) {
+            mbe_soft_bit fr[4][24];
+            mbe_process_result result;
+            rc4_gate_to_mbelib(frames[0].soft_fr, fr);
+            (void)mbe_decodeAmbe3600x2450SoftFrame((const mbe_soft_bit(*)[24])fr, decoded, &result);
+            rc |= expect_eq_int("rc4-gate rejected soft counts C0 under 4", result.c0_errors < 4, 1);
+        }
+
+        for (int slot = 0; slot < 2; slot++) {
+            DSD_SNPRINTF(label, sizeof(label), "%s slot %d positioned", cases[c].tag, slot + 1);
+            rc |= run_rc4_gate(label, slot, 4, 0, frames, RC4_GATE_FRAMES);
+            DSD_SNPRINTF(label, sizeof(label), "%s slot %d sequential", cases[c].tag, slot + 1);
+            rc |= run_rc4_gate(label, slot, -1, 11 + slot, frames, RC4_GATE_FRAMES);
+        }
+    }
+    return rc;
+}
+
 /* Ordinary BP follows signalling; forced BP also transforms frames marked clear.
  * Exercise the production voice path in both slots with the same decoded fixture. */
 static int
@@ -7912,6 +8203,7 @@ main(void) {
     rc |= test_process_mbe_frame_p25p2_mono_path_records_slot2_wav();
     rc |= test_process_mbe_frame_p25p2_short_staging_provenance();
     rc |= test_process_mbe_frame_dmr_rc4_transforms_left_and_right_slots();
+    rc |= test_process_mbe_frame_dmr_rc4_gate_follows_the_frames_verdict();
     rc |= test_process_mbe_frame_mixed_clear_and_bp();
     rc |= test_process_mbe_frame_dmr_reverse_mute_preserves_p25_override();
     rc |= test_process_mbe_frame_dmr_missing_alg_key_unmutes_slots();

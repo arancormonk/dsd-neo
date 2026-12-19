@@ -1812,8 +1812,20 @@ mbeslot_right_apply_aes_and_streams(dsd_opts* opts, dsd_state* state, mbe_frame_
     return 1;
 }
 
+/* Whether the vocoder plays a frame decoded with @p result as lost (mbelib-neo 2.6.16): a soft frame the decoder did
+   not trust (MBE_PROCESS_FLAG_SOFT_REJECTED), whatever its counts, or a C0 count of 4 or more, uncorrectable as
+   TIA-102.BABA-1 5.5 counts it (the plain total for a result without C0 context, as the slot's errs holds it). */
+static int
+mbe_ambe_frame_plays_lost(const mbe_process_result* result) {
+    if ((result->flags & MBE_PROCESS_FLAG_SOFT_REJECTED) != 0U) {
+        return 1;
+    }
+    const int c0 = (result->flags & MBE_PROCESS_FLAG_C0_VALID) != 0U ? result->c0_errors : result->total_errors;
+    return c0 >= 4;
+}
+
 static void
-mbeslot_left_apply_rc4(dsd_state* state, mbe_frame_ctx_t* frame_ctx) {
+mbeslot_left_apply_rc4(dsd_state* state, mbe_frame_ctx_t* frame_ctx, const mbe_process_result* ambe_result) {
     if (!(mbe_slot_algid_allowed(frame_ctx->protocol, state->payload_algid) && state->payload_algid == 0x21
           && dsd_key_scalar_present(state, 0))) {
         return;
@@ -1844,9 +1856,11 @@ mbeslot_left_apply_rc4(dsd_state* state, mbe_frame_ctx_t* frame_ctx) {
     }
 
     pack_ambe(frame_ctx->ambe_d, cipher, 49);
-    /* C0 errors as TIA-102.BABA-1 5.5 counts them (mbelib-neo 2.5): up to 3 are corrected, so the frame's parameters
-       are its own and decrypt; 4 is uncorrectable and stays as received. */
-    if (state->errs < 4) {
+    /* A frame the vocoder plays as lost stays as received (its -Z line and capture record hold what was received),
+       and its keystream is passed over all the same; any other frame's parameters are its own and decrypt. With soft
+       decisions the C0 count is reliability-weighted, and the decoder's verdict, not the count, says the frame is
+       lost (mbe_ambe_frame_plays_lost()). */
+    if (!mbe_ambe_frame_plays_lost(ambe_result)) {
         rc4_voice_decrypt(state->dropL, 9, 7, rckey, cipher, plain);
     } else {
         DSD_MEMCPY(plain, cipher, sizeof(plain));
@@ -1857,7 +1871,7 @@ mbeslot_left_apply_rc4(dsd_state* state, mbe_frame_ctx_t* frame_ctx) {
 }
 
 static void
-mbeslot_right_apply_rc4(dsd_state* state, mbe_frame_ctx_t* frame_ctx) {
+mbeslot_right_apply_rc4(dsd_state* state, mbe_frame_ctx_t* frame_ctx, const mbe_process_result* ambe_result) {
     if (!(mbe_slot_algid_allowed(frame_ctx->protocol, state->payload_algidR) && state->payload_algidR == 0x21
           && dsd_key_scalar_present(state, 1))) {
         return;
@@ -1888,9 +1902,11 @@ mbeslot_right_apply_rc4(dsd_state* state, mbe_frame_ctx_t* frame_ctx) {
     }
 
     pack_ambe(frame_ctx->ambe_d, cipher, 49);
-    /* C0 errors as TIA-102.BABA-1 5.5 counts them (mbelib-neo 2.5): up to 3 are corrected, so the frame's parameters
-       are its own and decrypt; 4 is uncorrectable and stays as received. */
-    if (state->errsR < 4) {
+    /* A frame the vocoder plays as lost stays as received (its -Z line and capture record hold what was received),
+       and its keystream is passed over all the same; any other frame's parameters are its own and decrypt. With soft
+       decisions the C0 count is reliability-weighted, and the decoder's verdict, not the count, says the frame is
+       lost (mbe_ambe_frame_plays_lost()). */
+    if (!mbe_ambe_frame_plays_lost(ambe_result)) {
         rc4_voice_decrypt(state->dropR, 9, 7, rckey, cipher, plain);
     } else {
         DSD_MEMCPY(plain, cipher, sizeof(plain));
@@ -2023,7 +2039,7 @@ mbeslot_process_left(dsd_opts* opts, dsd_state* state, char ambe_fr[4][24], dsd_
         mbe_mute_exhausted_frame(opts, state, 0, frame_ctx);
         return;
     }
-    mbeslot_left_apply_rc4(state, frame_ctx);
+    mbeslot_left_apply_rc4(state, frame_ctx, &ambe_result);
     mbeslot_left_apply_p25p2_rc4(state, frame_ctx);
     if (dmr_owned) {
         mbe_apply_vendor_overlays(state, frame_ctx->ambe_d);
@@ -2063,7 +2079,7 @@ mbeslot_process_right(dsd_opts* opts, dsd_state* state, char ambe_fr[4][24], dsd
         mbe_mute_exhausted_frame(opts, state, 1, frame_ctx);
         return;
     }
-    mbeslot_right_apply_rc4(state, frame_ctx);
+    mbeslot_right_apply_rc4(state, frame_ctx, &ambe_result);
     mbeslot_right_apply_p25p2_rc4(state, frame_ctx);
     if (dmr_owned) {
         mbe_apply_vendor_overlays(state, frame_ctx->ambe_d);
