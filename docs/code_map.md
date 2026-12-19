@@ -2742,15 +2742,10 @@ suite runs under this compiler.
   its keys from its VCALL, and the others signal none. The manual `-S` keystream stays on the slot path for every owner.
   DMR RC4 (ALG ID 0x21) decrypts a frame whose C0 the vocoder corrected (fewer than 4 C0 errors as mbelib-neo 2.5
   counts them, TIA-102.BABA-1 5.5) and leaves an uncorrectable one as received; its drop position advances either way.
-  A keystream or scrambler that changes AMBE 2450 parameter bits leaves the decode's C0 context in place
-  (`src/core/mbe_result_context.h`): mbelib-neo repeats such a frame only at 4 C0 errors, as it does clear voice,
-  rather than by its no-context fallback (more than 3 errors in all). IMBE transforms still drop the C0/C4 context.
-  `.amb` capture records pack the C0 and total error counts behind `DSD_MBE_AMB_ERR_FLAG` (`saveAmbe2450Data()`,
-  `<dsd-neo/core/file_io.h>`); `-r` replay restores the C0 count as C0 context and the total for mbelib's error rate
-  (`readAmbe2450Data()`, `dsd_state::mbe_file_c0_valid`, `decode_ambe_file_frame()`). A byte without the flag (older
-  captures, other tools) is a total and replays with no C0 context, as before. `.imb` and `.dmb` records keep the total;
-  a `.dmb` record replays as soft input, as live D-STAR voice decodes, so mbelib does not mute AMBE 2400 on its error
-  rate where the live decode played.
+  A keystream or scrambler that changes AMBE 2450 parameter bits leaves the decode's context in place
+  (`src/core/mbe_result_context.h`), the C0 count and the soft decoder's verdict: mbelib-neo repeats such a frame only
+  at 4 C0 errors or when its decoder rejected it, as it does clear voice, rather than by its no-context fallback (more
+  than 3 errors in all). IMBE transforms still drop the C0/C4 context.
   Keystream reads are bounded by what was generated: P25 Phase 1 by ALG ID (DES/TDEA 224 octets, DES-XL 213, AES 15
   blocks = 240; a superframe reads up to octet 228), the slot path by `dmr_voice_stream_apply_frame49()`'s
   `ks_bit_count` and the DES helper (DES and AES 1152 bits, Hytera Enhanced 1080, Kirisun 1008). A frame past the end is
@@ -2765,6 +2760,52 @@ suite runs under this compiler.
   follows (cipher 0x01 or a forced key, with a key), and steps no DES/AES keystream. Raw `.dmb` (D-STAR AMBE
   2400) playback never applies `-b`.
   Tests: `CORE_MBE_CRYPTO_SCOPE`, `P25_P1_LDU_HELPERS`.
+- Invariant (a saved frame replays as it was decoded, issue #1127; `<dsd-neo/core/file_io.h>`,
+  `src/core/file/mbe_file_internal.h`): mbelib-neo judges a frame by more than its parameter bits, and a capture
+  record keeps all of it, so `-r` hands the synthesis what the live decode handed it. Each record is written from the
+  `mbe_process_result` its frame was synthesized with (`mbe_frame_ctx_t::result`, kept by `mbe_note_synthesis()`,
+  passed to `dsd_mbe_out_write_result()`), never from `dsd_state::errs`, which is the last frame's of whatever slot:
+  both TDMA slots, X2-TDMA's shared file, frames a keystream or scrambler changed, YSF V/D2's bypass and the SDRTrunk
+  replay writers. `dsd_mbe_out_write()` and `dsd_mbe_out_write_rx()` remain for a caller with counts alone and write
+  a record that says nothing of the decode.
+  - `.amb` (AMBE 2450): the error byte packs the C0 and total counts behind `DSD_MBE_AMB_ERR_FLAG` when the synthesis
+    had C0 context, and is the total alone when it had none (YSF V/D2; older captures, other tools); replay restores
+    the C0 count as C0 context and the total for mbelib's error rate (`decode_ambe_file_frame()`).
+  - `.dmb` (D-STAR AMBE 2400): the error byte is the total, kept below `DSD_MBE_AMB_ERR_FLAG` (the reader unpacks a
+    byte from the flag up in either file type).
+  - Both: the last byte holds the frame's 49th bit in bit 0, all that DSD, dsd-fme and dsd-neo read of it, and above
+    it `DSD_MBE_AMB_TAIL_MARKED` (0x80, the record carries the marks), `DSD_MBE_AMB_TAIL_SOFT` (0x40, decoded from soft
+    decisions) and `DSD_MBE_AMB_TAIL_REJECTED` (0x20, the frame decoder did not trust the frame:
+    `MBE_PROCESS_FLAG_SOFT_REJECTED` of mbelib-neo 2.6.16's soft AMBE decoders, or `MBE_PROCESS_FLAG_C0_UNCORRECTABLE`
+    of a hard D-STAR decode). The marks come from the decoder's context flags, not from the repeat or mute the
+    synthesis then made. A soft frame can be rejected with no error counted, so the counts cannot stand in for the
+    mark. Replay gives them back (`ambe2450_record_flags()`, `ambe2400_record_flags()`): a rejected frame plays as a
+    lost one, and a `.dmb` frame mutes on its error level only when it was decoded hard. A record without 0x80 replays
+    exactly as before the marks existed: its other bits are not read, and a `.dmb` frame plays as soft input with no
+    verdict. Bits 4 to 1 are written 0 and not read.
+  - `.imc` (IMBE: P25 Phase 1, YSF full rate, ProVoice): 13-byte records, the total as a whole byte (a soft total
+    counts changed bits and reaches 56), the frame's eleven bytes, and a context byte: `DSD_MBE_IMC_CONTEXT` (the
+    synthesis had the C0 and C4 counts; a frame whose bits a keystream changed has none, live and on replay), bits 3 to
+    0 the C0 count, `DSD_MBE_IMC_C4` (C4 had errors), `DSD_MBE_IMC_SOFT`, `DSD_MBE_IMC_PROVOICE`. mbelib-neo reads the
+    counts as "C0 of 2 or more" (TIA-102.BABA's repeat rule) and "C4 not 0" (adaptive smoothing), and plays a
+    ProVoice frame with another pitch grid, no P25 tone model and other mute noise. A context byte whose counts
+    exceed the total gives no context, and a total above `DSD_MBE_IMC_TOTAL_MAX` (an IMBE frame's 184 cells, the most
+    mbelib-neo takes) reads as that many with no context, so a damaged record is concealed and not refused
+    (`imbe_record_context()`). `readImbe4400Data()` reads the record of the file `openMbeInFile()` found.
+  - `.imb` (12 bytes, the total alone) is still read and no longer written: its replay falls back to mbelib's rule
+    for a frame without context (repeat above 5 errors in all), which repeats frames the live decode played, and it
+    cannot say that a frame is ProVoice's. `saveImbe4400Data()` and `saveAmbe2450Data()` write the old records.
+  - What a replay cannot give back: it equals the live decode for the same sequence of synthesized frames from the
+    same decoder history and noise-generator state. A capture that starts after the decoder has history, a
+    synthesized frame the record or receive policy kept out of the file, a decoder reset inside a segment, and the
+    mute noise of two slots drawing from one generator each make it differ; X2-TDMA's two slots in one file replay
+    through one history (#1125).
+  Tests: `CORE_MBE_RECORD_REPLAY` (live decode with a capture against its replay, frame by frame: soft and hard
+  D-STAR and NXDN, a scrambled NXDN call, both P25 Phase 2 slots, P25 Phase 1, YSF full rate, ProVoice; the same
+  records without their marks, or as `.imb`, must differ, except where the live decode had no more than they keep:
+  hard NXDN and P25 Phase 1 under RC4; X2-TDMA's records per slot), `CORE_MBE_FILE_IO` (each record's bytes as
+  written and as read, the public readers, the SDRTrunk writers), `YSF_DCH_DECODE` (V/D2's record),
+  `DECODE_IQ_MBE_CAPTURE_*`.
 - Invariant (keyring presence and width, `<dsd-neo/core/keyring.h>`, `src/core/vocoder/keyring.c`): a keyring cell
   is present by its import flag (`rkey_array_loaded`), whatever its value, or by a non-zero value for material stored
   without the flag (`keyring_kid_scalar_present()`), so an imported all-zero DES, RC4 or AES key decrypts as the same
@@ -3806,7 +3847,8 @@ suite runs under this compiler.
     once it is read, its shape checked and a frame it plays found (issue #1037 part 2), so a file that plays nothing, or
     a Stop before then, leaves the previous call as it was)
     runs the flush too (issue #888): a raw
-    `.imb`/`.amb`/`.dmb` file plays with no call, so its audio would otherwise join the next file's, and an SDRTrunk
+    `.imb`/`.imc`/`.amb`/`.dmb` file plays with no call, so its audio would otherwise join the next file's, and an
+    SDRTrunk
     export's named call would commit and export it as its own; each file is a recording of its own (the last file's
     no-call audio closes at the run's no-carrier pass). Where the receiver is comes from `dsd_engine_receiver_hz()`
     before the tune, the reading `dsd_engine_receiver_frequency()` gives every judge of a move: on a rigctl peer, the
@@ -18968,12 +19010,17 @@ Private per-protocol modules worth knowing about:
   `dsd_vocoder_soft_bit` frame to `processMbeFrameSoft()`; the 24 cells the interleave never reaches are bit 0 at
   reliability 0, which the decoder never reads. `mbe_process_dstar()` passes the soft frame's bits through unchanged,
   so an invalid cell fails as on the hard decode, and hands the decode's `mbe_process_result` to
-  `mbe_processAmbe2400Dataf()` unchanged: mbelib 2.6.5's uncorrectable-C0 flag makes a frame play as lost even when
-  soft decisions recover its parameters with a correction cost rounded to zero. Correction counts include parity
+  `mbe_processAmbe2400Dataf()` unchanged: the frame decoder's verdict travels in its context flags, apart from the
+  counts. From mbelib-neo 2.6.16 the soft decoder judges a frame on its soft cells (`MBE_PROCESS_FLAG_SOFT_REJECTED`:
+  the decoded words contradict too much of what was received, or C0's word is level with its neighbour) and no longer
+  on C0's hard decisions, so a frame it recovers from weak cells plays, and one it does not trust plays as lost and
+  commits nothing to the prediction history; the hard decoder still marks four C0 errors
+  (`MBE_PROCESS_FLAG_C0_UNCORRECTABLE`). Correction counts include parity
   and soft counts weight each correction by reliability. `CORE_MBE_TRANSFORM_CONTEXT` pins the live path, hard and
-  soft, to mbelib's own D-STAR frame API through an uncorrectable tone frame, repeats and muting; a reference that
-  drops the decode context must play the tone instead. `DSTAR_PROCESS` pins each cell's bit and
-  reliability through the reader. `dstar_confirm` never reads vocoder output, so soft decoding leaves it unchanged.
+  soft, to mbelib's own D-STAR frame API through a recovered weak tone, rejected frames, the mute their run ends in
+  and the good frames after it; a reference that drops the verdict must play a rejected frame instead.
+  `DSTAR_PROCESS` pins each cell's bit and reliability through the reader. `dstar_confirm` never reads vocoder
+  output, so soft decoding leaves it unchanged.
 - `src/protocol/dpmr/dpmr_confirm.{c,h}` — the same shape for dPMR, gating both audio and the hunt (issue #407). The
   check is the CCH CRC-7, which was there all along: it covers the 41 payload bits behind all six Hamming(12,8)
   blocks, so a passing half means the half decoded. What it replaced was `dpmr_ids_are_strong()`, which accepted a
@@ -27282,7 +27329,8 @@ Optional feature interface targets (compile definitions + include paths; stubbed
 External dependencies (resolved via CMake):
 
 - Required: OpenSSL 3.x libcrypto; LibSndFile; an audio backend (PulseAudio by default, PortAudio on Windows); MBE
-  vocoder (`mbe-neo` 2.6.16+).
+  vocoder (`mbe-neo` 2.6.16+; the shared library keeps its SONAME through 2.x, so the start-up banner says when an
+  older one was loaded, `src/runtime/bootstrap/mbe_release.{c,h}`, `RUNTIME_MBE_RELEASE`).
 - Terminal frontend: curses (ncursesw/PDCurses), enabled by default with `DSD_ENABLE_TERMINAL_UI=ON`.
 - Optional: RTL‑SDR, SoapySDR >= 0.8.1, CODEC2, libcurl >= 7.56.0.
 

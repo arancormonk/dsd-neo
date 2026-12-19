@@ -3113,7 +3113,19 @@ override plays it, and YSF full rate on the P25 decoder decodable; P25 Phase 2 d
 (a talkgroup-muted slot stays decodable); NXDN by its cipher class; X2-TDMA by its own timeslot's encryption (not
 while unknown); D-STAR and ProVoice decodable. `CORE_MBE_FILE_IO` plays `.amb` (speech, tone, silence, a recorded C0
 count that repeats), `.dmb` and `.imb` records and SDRTrunk JSON (clear and encrypted with no key, speech, silence
-and a repeat). `YSF_DCH_DECODE` checks
+and a repeat). `CORE_MBE_RECORD_REPLAY` (issue #1127) decodes damaged sequences live with an attached capture, plays
+the capture back and compares, at the voice chain's observer, each frame's samples, media and status with the live
+decode's: soft and hard D-STAR and NXDN, a scrambled NXDN call, both P25 Phase 2 slots, P25 Phase 1 (soft, hard,
+RC4), YSF full rate and ProVoice. Both runs seed mbelib-neo's noise generator per frame (`mbe_setThreadRngSeed()`),
+since a mute draws from it. Each trip also replays the records as an older capture holds them (the marks cleared, or
+as `.imb`) and requires that to differ, so a sequence in which every frame simply plays cannot pass for coverage.
+Two trips require the older form to replay the same, as controls: hard-decision NXDN, whose decode is all in its
+counts, and P25 Phase 1 under RC4, where the keystream leaves the live decode no context either. X2-TDMA (each
+slot's record its own frame's), a C4 error (the samples with and without the mark), a total past an IMBE frame's
+cells, cut `.imc` files and the SDRTrunk writers (`CORE_MBE_FILE_IO`) have cases of their own.
+When a test needs a frame the soft AMBE decoders reject, flip C0 cells 0, 2, 4 and 5 at one confidence in every cell
+(the word is then level with its neighbour through the top data bit); cells 0 to 3 are the control they accept.
+`YSF_DCH_DECODE` checks
 V/D2's frames from stubbed mbelib results. `test_process_ysf_repeater_call_is_one_row_that_takes_the_fallback` plays a
 V/D1 call through a repeater (header, frame 0 with CSD1, frame 1 with the repeaters' CSD2, terminator), syncing the
 history after each frame as the frame sync does, on heap fixtures: one epoch and one row, the caller's, which takes
