@@ -51,9 +51,21 @@ enum {
     FLOOR = 200,       /* where they start */
 };
 
-/* The symbols getSymbol() hands the digitizer, in order; 0 past the end. */
+/* How the symbols reach the reader: live, through digitize() alone, or replayed from a symbol capture
+   (AUDIO_IN_SYMBOL_BIN), whose recorded dibit replaces digitize()'s (get_dibit_and_analog_signal()). A headerless
+   legacy capture holds the dibit at the polarity received and replays it as its ideal level; a soft-format capture
+   holds the dibit digitize() returned, with the measured symbol and its soft metric. */
+typedef enum { INPUT_LIVE, INPUT_LEGACY_CAPTURE, INPUT_SOFT_CAPTURE } input_kind;
+
+/* The symbols getSymbol() hands the digitizer, in order; 0 past the end. Under replay, the dibit each one's record
+   holds, as getSymbol() leaves it in dsd_state::symbolc. */
 static float g_symbols[SYMBOLS];
+static int g_recorded_dibits[SYMBOLS];
 static size_t g_symbol_index;
+static input_kind g_input;
+
+/* The soft metric a soft-format record carries for each replayed symbol. */
+static const dsd_dibit_soft_t k_recorded_soft = {150U, {170, -130}};
 
 /* The frames the vocoder got through either entry point, in order: their bits, and for processMbeFrameSoft()'s the
    confidence of each. */
@@ -71,7 +83,16 @@ getSymbol(dsd_opts* opts, dsd_state* state, int have_sync) {
     if (state != NULL) {
         state->symbol_clock++;
     }
-    return g_symbol_index < SYMBOLS ? g_symbols[g_symbol_index++] : 0.0f;
+    if (g_symbol_index >= SYMBOLS) {
+        return 0.0f;
+    }
+    const size_t i = g_symbol_index++;
+    if (state != NULL && g_input != INPUT_LIVE) {
+        state->symbolc = g_recorded_dibits[i];
+        state->symbol_replay_has_soft = g_input == INPUT_SOFT_CAPTURE ? 1 : 0;
+        state->symbol_replay_soft = k_recorded_soft;
+    }
+    return g_symbols[i];
 }
 
 void
@@ -404,12 +425,18 @@ free_rolling_buffers(dsd_state* state) {
     free(state->dmr_soft_buf);
 }
 
-/* Burst A's three frames as the vocoder got them: every bit the transmitted one, read back or live; in a soft frame,
-   the read-back bits at the confidences the hunt stored and the live ones at those the digitizer stored from
-   @p live_floor on. */
+/* Burst A's three frames as the vocoder got them: every frame the reader decoded went to the soft entry point and
+   none to the hard one; every bit the transmitted one, read back or live; the read-back bits at the confidences the
+   hunt stored and the live ones at those stored for them from @p live_floor on (the digitizer's, or a replayed
+   record's). */
 static void
 expect_burst_a_frames(const dsd_state* state, long live_floor) {
     assert(g_frames >= 3);
+    assert(g_hard_calls == 0);
+    assert(g_soft_calls == g_frames);
+    for (int f = 0; f < g_frames && f < 24; f++) {
+        assert(g_is_soft[f] == 1);
+    }
     for (int f = 0; f < 3; f++) {
         for (int k = 0; k < 36; k++) {
             size_t pos;
@@ -424,10 +451,10 @@ expect_burst_a_frames(const dsd_state* state, long live_floor) {
             const int dibit = sent_dibit(pos);
             assert(g_bits[f][map->high_row][map->high_col] == ((dibit >> 1) & 1));
             assert(g_bits[f][map->low_row][map->low_col] == (dibit & 1));
-            if (g_is_soft[f] && pos < 90U) {
+            if (pos < 90U) {
                 assert(g_conf[f][map->high_row][map->high_col] == 180U);
                 assert(g_conf[f][map->low_row][map->low_col] == 140U);
-            } else if (g_is_soft[f]) {
+            } else {
                 const dsd_dibit_soft_t* soft = &state->dmr_soft_buf[live_floor + (long)(pos - 90U)];
                 const int high = soft->llr[0] < 0 ? -soft->llr[0] : soft->llr[0];
                 const int low = soft->llr[1] < 0 ? -soft->llr[1] : soft->llr[1];
@@ -440,10 +467,10 @@ expect_burst_a_frames(const dsd_state* state, long live_floor) {
 
 /* Burst A received at inverted polarity (@p inverted) and accepted by the hunt as @p synctype: its first 90 dibits as
    the hunt stored them (the polarity received, each with a soft metric), its last 54 as symbols the digitizer reads,
-   then the rest of the superframe. Runs the single-slot reader and checks burst A's three frames: every bit is the
-   transmitted one, read back or live; and a soft frame's live bits carry the digitizer's confidences. */
+   then the rest of the superframe, through @p input. Runs the single-slot reader and checks burst A's three frames:
+   every bit is the transmitted one, read back or live, at the confidence stored for it. */
 static void
-run_burst_a(int inverted, int synctype) {
+run_burst_a(input_kind input, int inverted, int synctype) {
     dsd_opts* opts = calloc(1, sizeof(*opts));
     dsd_state* state = calloc(1, sizeof(*state));
     assert(opts != NULL && state != NULL);
@@ -456,6 +483,12 @@ run_burst_a(int inverted, int synctype) {
     DSD_MEMSET(g_is_soft, 0, sizeof(g_is_soft));
 
     opts->inverted_dmr = inverted;
+    if (input != INPUT_LIVE) {
+        opts->audio_in_type = AUDIO_IN_SYMBOL_BIN;
+        state->symbol_replay_format =
+            input == INPUT_SOFT_CAPTURE ? DSD_SYMBOL_REPLAY_FORMAT_SOFT : DSD_SYMBOL_REPLAY_FORMAT_LEGACY;
+        state->symbol_replay_header_checked = 1;
+    }
     state->synctype = synctype;
     state->lastsynctype = synctype;
     state->center = 0.0f;
@@ -475,11 +508,23 @@ run_burst_a(int inverted, int synctype) {
         state->dmr_soft_p++;
     }
     const long live_floor = (long)(state->dmr_soft_p - state->dmr_soft_buf);
+    /* The dibit digitize() returns for a symbol: corrected for the sync types it inverts, as received otherwise. */
+    const int digitizer_flip = DSD_SYNC_IS_INVERTED(synctype) ? 0 : received_flip;
     for (size_t i = 0; i < SYMBOLS; i++) {
-        const float level = dibit_level(sent_dibit((90U + i) % 144U));
-        g_symbols[i] = inverted ? -level : level;
+        const int sent = sent_dibit((90U + i) % 144U);
+        const int received = sent ^ received_flip;
+        if (input == INPUT_LEGACY_CAPTURE) {
+            /* The recorded dibit at the polarity received, replayed as its ideal level. */
+            g_recorded_dibits[i] = received;
+            g_symbols[i] = dibit_level(received);
+        } else {
+            const float level = dibit_level(sent);
+            g_recorded_dibits[i] = sent ^ digitizer_flip;
+            g_symbols[i] = inverted ? -level : level;
+        }
     }
     g_symbol_index = 0;
+    g_input = input;
 
     dmrMSBootstrap(opts, state);
 
@@ -491,13 +536,18 @@ run_burst_a(int inverted, int synctype) {
 
 int
 main(void) {
-    /* Inverted BS voice on the single-slot reader: the digitizer corrects the live half, the reader the read-back. */
-    run_burst_a(1, DSD_SYNC_DMR_BS_VOICE_NEG);
-    /* Inverted MS voice: the digitizer leaves both halves as received, and the reader flips both. */
-    run_burst_a(1, DSD_SYNC_DMR_MS_VOICE);
-    /* Normal polarity, on each sync. */
-    run_burst_a(0, DSD_SYNC_DMR_BS_VOICE_POS);
-    run_burst_a(0, DSD_SYNC_DMR_MS_VOICE);
+    static const input_kind k_inputs[3] = {INPUT_LIVE, INPUT_LEGACY_CAPTURE, INPUT_SOFT_CAPTURE};
+    for (size_t k = 0; k < 3U; k++) {
+        /* Inverted BS voice on the single-slot reader: live and from a soft capture, the digitizer (or the record
+           of what it returned) corrects the live half and the reader the read-back; a legacy capture replays the
+           live half as received, and the reader flips both halves. */
+        run_burst_a(k_inputs[k], 1, DSD_SYNC_DMR_BS_VOICE_NEG);
+        /* Inverted MS voice: the digitizer leaves both halves as received, and the reader flips both. */
+        run_burst_a(k_inputs[k], 1, DSD_SYNC_DMR_MS_VOICE);
+        /* Normal polarity, on each sync. */
+        run_burst_a(k_inputs[k], 0, DSD_SYNC_DMR_BS_VOICE_POS);
+        run_burst_a(k_inputs[k], 0, DSD_SYNC_DMR_MS_VOICE);
+    }
     DSD_FPRINTF(stdout, "DMR_MS_DIGITIZED_POLARITY: OK\n");
     return 0;
 }

@@ -75,12 +75,21 @@ dmr_ms_apply_inversion(const dsd_opts* opts, int dibit, int mask_after_xor) {
     return dibit;
 }
 
-/* Whether digitize() already corrected the polarity of the dibits it returns: it inverts those of the sync types it
-   reads at inverted polarity (a BS sync received inverted, which this reader takes with trunking off and mono on or
-   stereo off), and returns the others (MS and direct mode) as received. */
+/* Whether the dibits the reader gets are already corrected for polarity: digitize() inverts those of the sync types
+   it reads at inverted polarity (a BS sync received inverted, which this reader takes with trunking off and mono on
+   or stereo off), and returns the others (MS and direct mode) as received. A symbol-capture replay hands the reader
+   the recorded dibit instead (get_dibit_and_analog_signal()): a soft-format record holds the one digitize() returned
+   when it was made, corrected the same way; a headerless legacy capture's dibit is taken as received, so the reader
+   inverts it itself. */
 static int
-dmr_ms_digitizer_inverts(const dsd_state* state) {
-    return DSD_SYNC_IS_INVERTED(state->synctype) ? 1 : 0;
+dmr_ms_digitizer_inverts(const dsd_opts* opts, const dsd_state* state) {
+    if (!DSD_SYNC_IS_INVERTED(state->synctype)) {
+        return 0;
+    }
+    if (opts->audio_in_type == AUDIO_IN_SYMBOL_BIN && state->symbol_replay_format != DSD_SYMBOL_REPLAY_FORMAT_SOFT) {
+        return 0;
+    }
+    return 1;
 }
 
 /* A dibit read live, at the polarity decoded: inverted here only where the digitizer did not invert it already; a
@@ -89,7 +98,7 @@ dmr_ms_digitizer_inverts(const dsd_state* state) {
 static int
 dmr_ms_read_dibit(dsd_opts* opts, dsd_state* state, int mask_after_xor, dsd_dibit_soft_t* soft) {
     int dibit = soft != NULL ? getDibitSoft(opts, state, soft) : get_dibit_and_analog_signal(opts, state, NULL);
-    if (dmr_ms_digitizer_inverts(state)) {
+    if (dmr_ms_digitizer_inverts(opts, state)) {
         return dibit;
     }
     return dmr_ms_apply_inversion(opts, dibit, mask_after_xor);
