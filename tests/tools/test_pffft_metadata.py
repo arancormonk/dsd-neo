@@ -161,17 +161,54 @@ class PinTests(unittest.TestCase):
             with self.assertRaisesRegex(OSError, "HTTP 302"):
                 updater.download_archive(sha)
 
-    def test_update_and_download_failure(self):
-        sha = "1" * 40
+    @staticmethod
+    def archive(sha, bodies=None):
+        """An archive of exactly the files cmake/Pffft.cmake requires (empty unless bodies gives them text), plus any
+        other file bodies names."""
+        bodies = dict(bodies or {})
+        bodies.setdefault(updater.LICENSEREF_MEMBER, b"Retained notices v2\r\n")
         data = io.BytesIO()
         with tarfile.open(fileobj=data, mode="w:gz") as archive:
-            # Exactly the files cmake/Pffft.cmake requires.
-            for path in updater.required_files():
+            for path in dict.fromkeys(updater.required_files() + list(bodies)):
                 entry = tarfile.TarInfo(f"pffft-neo-{sha}/{path}")
-                body = b"Retained notices v2\r\n" if path == updater.LICENSEREF_MEMBER else b""
+                body = bodies.get(path, b"")
                 entry.size = len(body)
                 archive.addfile(entry, io.BytesIO(body))
-        payload = data.getvalue()
+        return data.getvalue()
+
+    def test_include_closure_must_be_listed(self):
+        sha = "1" * 40
+        listed = updater.required_files()
+        self.assertIn("src/pffft_v3_tu.c", listed)
+
+        def closure(bodies):
+            with tarfile.open(fileobj=io.BytesIO(self.archive(sha, bodies)), mode="r:gz") as source:
+                read = updater.archive_reader(source, f"pffft-neo-{sha}")
+                updater.check_closure(read)
+                return updater.include_closure(read, [name for name in listed if name.endswith(".c")])
+        # Quoted includes resolve beside the including file first, then in include/pffft, as the target compiles.
+        reached = closure({"src/pffft_v3_tu.c": b'#include "pffft_impl.h"\n',
+                           "src/pffft_impl.h": b'  #  include "pffft.h"\n#include "simd/pf_float.h"\n#include <math.h>\n',
+                           "src/simd/pf_float.h": b'#include "pf_sse1_float.h"\n'})
+        self.assertTrue({"include/pffft/pffft.h", "src/simd/pf_sse1_float.h"} <= reached)
+        # A nested header that the archive holds but the list lacks is refused by name.
+        nested = {"src/pffft.c": b'#include "pffft_impl.h"\n', "src/pffft_impl.h": b'#include "simd/pf_float.h"\n',
+                  "src/simd/pf_float.h": b'#include "../pffft_new_select.h"\n',
+                  "src/pffft_new_select.h": b""}
+        with self.assertRaisesRegex(ValueError, r"must list src/pffft_new_select\.h"):
+            closure(nested)
+        # So is an include the tree cannot resolve.
+        with self.assertRaisesRegex(ValueError, "includes pffft_gone.h"):
+            closure({"src/pffft_common.c": b'#include "pffft_gone.h"\n'})
+
+    @unittest.skipUnless(os.environ.get("DSD_PFFFT_SOURCE_DIR"), "the configured PFFFT source (set by CTest)")
+    def test_configured_source_closure_is_listed(self):
+        # The pinned source this build compiles reaches only files cmake/Pffft.cmake lists.
+        updater.check_closure(updater.tree_reader(os.environ["DSD_PFFFT_SOURCE_DIR"]))
+
+    def test_update_and_download_failure(self):
+        sha = "1" * 40
+        payload = self.archive(sha)
 
         def without(name):
             # The same archive without one file the build requires.
@@ -207,6 +244,12 @@ class PinTests(unittest.TestCase):
                     with self.assertRaisesRegex(KeyError, name):
                         updater.update_pins(sha, root)
                 self.assertEqual([path.read_bytes() for path in (pins, licenseref, inventory)], before)
+            # An archive whose sources include a file the list lacks moves nothing.
+            unlisted = self.archive(sha, {"src/pffft.c": b'#include "pffft_unlisted.h"\n', "src/pffft_unlisted.h": b""})
+            with patch.object(updater, "download_archive", return_value=unlisted):
+                with self.assertRaisesRegex(ValueError, "pffft_unlisted.h"):
+                    updater.update_pins(sha, root)
+            self.assertEqual([path.read_bytes() for path in (pins, licenseref, inventory)], before)
             with patch.object(updater, "download_archive", side_effect=OSError("offline")):
                 with self.assertRaises(OSError):
                     updater.update_pins("2" * 40, root)

@@ -58,12 +58,15 @@ set(PFFFT_SOURCES
     "${DSD_PFFFT_SOURCE_DIR}/src/pffft_common.c"
 )
 set(PFFFT_INCLUDE_DIR "${DSD_PFFFT_SOURCE_DIR}/include/pffft")
-# Every file pffft.c, pffft_common.c and pffft_wide_tu.c compile from, so an
-# incomplete offline source fails here rather than mid-build.
+# Every file pffft.c, pffft_common.c, pffft_wide_tu.c and pffft_v3_tu.c
+# compile from, so an incomplete offline source fails here rather than
+# mid-build. tools/update_pffft.py checks a new pin's include closure
+# against this list.
 set(_pffft_sources
     src/pffft.c
     src/pffft_common.c
     src/pffft_wide_tu.c
+    src/pffft_v3_tu.c
     src/pffft_impl.h
     src/pffft_internal.h
     src/pffft_setup.h
@@ -73,6 +76,12 @@ set(_pffft_sources
     src/pffft_cplx_impl.h
     src/pffft_real_impl.h
     src/pffft_cpu_x86.h
+    src/pffft_cpu_arm.h
+    src/pffft_split_select.h
+    src/pffft_isa_marker.h
+    src/pffft_pass_names.h
+    src/pffft_pass_names_end.h
+    src/pffft_v3_impl.h
     src/pffft_wide_config.h
     src/pffft_wide_impl.h
     src/pffft_wide_select.h
@@ -130,6 +139,21 @@ if(DSD_PFFFT_ENABLE_SIMD)
     # with /arch:AVX2 (pffft-neo's src/pffft_wide_tu.c). pffft.c only calls
     # it after its CPU check; /GL- keeps link-time code generation from
     # inlining AVX2 code into code that runs first.
+    #
+    # The 4-lane transforms compiled again for AVX2 and FMA
+    # (src/pffft_v3_tu.c), which pffft.c picks after the same check where
+    # they beat the baseline and 8-lane code. As in pffft-neo's own build,
+    # the unit stays out of link-time optimization (-fno-lto, /GL-) so no
+    # AVX2 code moves into code that runs first. GCC and Clang compile it
+    # with pffft.c's flags and target pragmas; it holds no code on other
+    # architectures or with PFFFT_DISABLE_FMA (Debug). MSVC compiles it with
+    # /arch:AVX2 on x64 only; its ARM64 and x86 builds leave it out.
+    # PFFFT_V3_TU is a target definition so pffft.c and the unit agree.
+    #
+    # Left out on purpose: pffft_prefetch_tu.c (prefetching passes for Intel
+    # big cores from 2048 points) and pffft_lines_tu.c (whole-line stores on
+    # Cortex-A53-only systems from 512 points). Without their *_TU
+    # definitions pffft.c runs neither.
     if(MSVC AND NOT CMAKE_C_COMPILER_ID STREQUAL "Clang")
         include(CheckCSourceCompiles)
         check_c_source_compiles(
@@ -152,7 +176,21 @@ if(DSD_PFFFT_ENABLE_SIMD)
             )
             target_compile_definitions(dsd-neo_pffft PRIVATE PFFFT_WIDE_TU=1)
             unset(_dsd_pffft_wide_tu)
+            set(_dsd_pffft_v3_options "/arch:AVX2;/GL-")
         endif()
+    else()
+        set(_dsd_pffft_v3_options "-fno-lto")
+    endif()
+    if(DEFINED _dsd_pffft_v3_options)
+        set(_dsd_pffft_v3_tu "${DSD_PFFFT_SOURCE_DIR}/src/pffft_v3_tu.c")
+        target_sources(dsd-neo_pffft PRIVATE "${_dsd_pffft_v3_tu}")
+        set_source_files_properties(
+            "${_dsd_pffft_v3_tu}"
+            PROPERTIES COMPILE_OPTIONS "${_dsd_pffft_v3_options}"
+        )
+        target_compile_definitions(dsd-neo_pffft PRIVATE PFFFT_V3_TU=1)
+        unset(_dsd_pffft_v3_tu)
+        unset(_dsd_pffft_v3_options)
     endif()
 else()
     target_compile_definitions(dsd-neo_pffft PRIVATE PFFFT_SIMD_DISABLE)

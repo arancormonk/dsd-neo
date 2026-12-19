@@ -20308,7 +20308,7 @@ Build files: `src/protocol/CMakeLists.txt` and per‑protocol `src/protocol/<nam
 
 - Paths:
   - `src/third_party/ezpwd` — Target: `dsd-neo_ezpwd` (INTERFACE; headers included via `src/third_party` path)
-  - `cmake/Pffft.cmake` — Target: `dsd-neo_pffft` (STATIC; pinned pffft-neo sources for spectrum/diagnostics; accessed only through `src/io/radio/rtl_fft_cache.h`)
+  - `cmake/Pffft.cmake` — Target: `dsd-neo_pffft` (STATIC; pinned pffft-neo sources for spectrum/diagnostics, with its runtime-selected 4-lane AVX2/FMA unit and MSVC's 8-lane unit; production code reaches it only through `src/io/radio/rtl_fft_cache.h`; the `IO_PFFFT_V3` test reads pffft-neo's internal test API on purpose)
   - `cmake/TetraCrypto.cmake` — Target: `dsd-neo_tetra_crypto` (STATIC; pinned TETRA_crypto TEA1/2/3 keystream generators, linked privately into `dsd-neo_crypto`; accessed only through `src/crypto/tetra_tea.c`)
 - Build files: `src/third_party/CMakeLists.txt` and subdirectory `CMakeLists.txt` files
 

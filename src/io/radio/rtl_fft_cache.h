@@ -44,9 +44,11 @@ namespace dsd_io {
  * worker frees both buffers with release().
  *
  * The transform is a method rather than a setup handed back to the caller, so
- * this header is the one place in the project that names pffft — which is what
- * the no-direct-third-party-include rule asks for, and it kept the exception
- * list from growing a line per spectrum producer.
+ * this header is the one place in production code that names pffft — which is
+ * what the no-direct-third-party-include rule asks for, and it kept the
+ * exception list from growing a line per spectrum producer. (The IO_PFFFT_V3
+ * test includes pffft directly on purpose, to check which transforms the build
+ * holds.)
  */
 class FftSetupCache {
   public:

@@ -233,12 +233,40 @@ Native Airspy R2/Mini support is optional (`DSD_ENABLE_AIRSPY`, `DSD_REQUIRE_AIR
 
 `cmake/Pffft.cmake` uses CMake 3.20-compatible FetchContent to acquire the fixed
 commit archive of <https://github.com/arancormonk/pffft-neo> with TLS and SHA-256
-verification. Only `pffft.c` and `pffft_common.c` are compiled (with MSVC on x64
-also `pffft_wide_tu.c`, pffft-neo's 8-lane AVX2 backend as a translation unit of
-its own, built with `/arch:AVX2 /GL-` and run only after its CPU check; GCC and
-Clang build that backend inside `pffft.c`); pffft-neo's own CMake project, tests
-and benchmarks are not built. The first configure needs HTTPS access to
-codeload.github.com. The FFT stays embedded, with no additional runtime package.
+verification. Only `pffft.c`, `pffft_common.c` and, in SIMD builds, two
+translation units of pffft-neo's runtime-selected x86-64 code are compiled;
+pffft-neo's own CMake project, tests and benchmarks are not built. The first
+configure needs HTTPS access to codeload.github.com. The FFT stays embedded, with
+no additional runtime package.
+
+- `pffft_wide_tu.c`, the 8-lane AVX2 backend, with MSVC on x64 only (`/arch:AVX2
+  /GL-`); GCC and Clang build that backend inside `pffft.c`.
+- `pffft_v3_tu.c`, the 4-lane transforms compiled again for AVX2 and FMA, which
+  `pffft.c` picks where they beat its baseline and 8-lane code (portable x86-64
+  builds on Intel and AMD CPUs, mostly complex transforms of 64 to 1024 points).
+  GCC and Clang compile it with `-fno-lto`, MSVC on x64 with `/arch:AVX2 /GL-`, so
+  link-time optimization cannot move AVX2 code into code that runs before the CPU
+  check; on other targets and in Debug builds it holds no code. MSVC on ARM64 and
+  x86 leaves it out.
+
+Both run only after `pffft.c`'s CPU check. Left out on purpose, as measurements
+for later: `pffft_prefetch_tu.c` (prefetching passes for Intel big cores, from
+2048 points) and `pffft_lines_tu.c` (whole-line stores for Cortex-A53-only
+systems, from 512 points). Without them `pffft.c` runs neither.
+
+mbelib-neo embeds its own pinned pffft-neo (`MBELIB_PFFFT_SHA`, still `fd97fd6`
+with mbelib-neo 2.6.15, while dsd-neo compiles `e8596da`). Shared mbelib builds
+keep their copy private. Android links mbelib statically, and both copies define
+the same names, so the linker takes the first archive's copy for both callers. The
+top-level `CMakeLists.txt` links Android programs to mbelib through
+`dsd-neo_mbe_link`, which puts `dsd-neo_pffft` ahead of mbelib on every link line,
+so the CLI and the app hold the revision dsd-neo pins and its SBOM records. The
+target also requires `pffft_internal_x86_probe`, which dsd-neo's `pffft.c` defines
+and mbelib 2.6.15's lacks, so a link that took mbelib's copy first fails with
+duplicate definitions rather than shipping it. Between these two revisions the public API, the
+setup layout and the symbols each object defines and needs are the same, and
+mbelib's real 256- and 512-point transforms give bit-identical results on arm64
+with either copy.
 
 For fresh offline builds, extract the pinned archive and configure with
 `-DFETCHCONTENT_SOURCE_DIR_DSD_PFFFT=/absolute/path/to/pffft-neo` and
@@ -255,13 +283,18 @@ Debug builds disable explicit FMA and floating-point contraction in the FFT.
 
 To update, run `python3 tools/update_pffft.py FULL_COMMIT_SHA`. Review the pffft-neo
 changes, both updated pins and any change to `LICENSES/LicenseRef-PFFFT.txt` (the
-helper rewrites it and its `legal/components.json` hash), then run FFT/spectrum and
+helper rewrites it and its `legal/components.json` hash; it refuses a revision
+whose compiled files include a file `cmake/Pffft.cmake` does not list, and
+`TOOLS_PFFFT_METADATA` checks the configured source the same way), then run FFT/spectrum and
 I/Q replay tests, sanitizers, acquisition checks, and quality preflight. Roll back by
 restoring those files and reconfiguring. No patches are applied to downloaded sources.
 `tests/tools/test_pffft_acquisition.py` exercises network, cached/offline, invalid
 source-layout, missing-path and checksum-error cases, including source archives.
 
 The only project header that includes PFFFT is `src/io/radio/rtl_fft_cache.h`.
+`IO_PFFFT_V3` (`tests/io/test_io_pffft_v3.c`) also reads pffft-neo's internal test
+API, to check that the 4-lane FMA transforms are built and correct; the x86-64-v3
+CI jobs set `DSD_TEST_REQUIRE_PFFFT_V3=1`, so it cannot skip them there.
 Analyzers exclude the resolved dependency location, including a source override.
 For cppcheck without a configured DSD build, set `DSD_PFFFT_SOURCE_DIR` to the
 pinned pffft-neo checkout; the CI cppcheck job acquires it with the pinned-Git helper.

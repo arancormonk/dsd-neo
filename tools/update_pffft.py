@@ -7,6 +7,7 @@ import hashlib
 import io
 import os
 from pathlib import Path
+import posixpath
 import re
 import tarfile
 import tempfile
@@ -17,6 +18,10 @@ PINS = Path(__file__).resolve().with_name("ci-dependency-pins.env")
 PFFFT_CMAKE = Path(__file__).resolve().parents[1] / "cmake" / "Pffft.cmake"
 ROOT = Path(__file__).resolve().parents[1]
 LICENSEREF_MEMBER = "third_party/pffft/LicenseRef-PFFFT.txt"
+# The quoted includes of a source file; a commented-out include counts too, which only errs on the strict side.
+QUOTED_INCLUDE = re.compile(r'^[ \t]*#[ \t]*include[ \t]*"([^"\n]+)"', re.MULTILINE)
+# Where cmake/Pffft.cmake's target finds a quoted include besides the including file's directory.
+INCLUDE_DIRS = ("include/pffft",)
 
 
 def required_files(cmake=PFFFT_CMAKE):
@@ -29,6 +34,59 @@ def required_files(cmake=PFFFT_CMAKE):
             raise ValueError(f"{cmake} has no _pffft_{group} list")
         names += block.group(1).split()
     return names
+
+
+def include_closure(read, roots):
+    """Every file the given source files reach through quoted includes, resolved as the compiler does: the including
+    file's directory first, then INCLUDE_DIRS. read(path) returns a file's text, or None if the tree lacks it. A quoted
+    include that resolves nowhere in the tree is an error: it would be a file the list cannot name."""
+    seen = set()
+    pending = list(roots)
+    while pending:
+        path = pending.pop()
+        if path in seen:
+            continue
+        seen.add(path)
+        text = read(path)
+        if text is None:
+            raise ValueError(f"PFFFT source is missing {path}")
+        parent = posixpath.dirname(path)
+        for name in QUOTED_INCLUDE.findall(text):
+            candidates = [posixpath.normpath(posixpath.join(directory, name)) for directory in (parent,) + INCLUDE_DIRS]
+            found = next((candidate for candidate in candidates if read(candidate) is not None), None)
+            if found is None:
+                raise ValueError(f"PFFFT source {path} includes {name}, which is not in the source tree")
+            pending.append(found)
+    return seen
+
+
+def check_closure(read, cmake=PFFFT_CMAKE):
+    """Refuse a PFFFT source whose compiled files reach a file cmake/Pffft.cmake does not list, so an incomplete
+    offline source cannot pass configure and then fail mid-build."""
+    listed = required_files(cmake)
+    sources = [name for name in listed if name.endswith(".c")]
+    missing = sorted(include_closure(read, sources) - set(listed))
+    if missing:
+        raise ValueError(f"{cmake} must list {', '.join(missing)} in _pffft_sources")
+
+
+def tree_reader(root):
+    """read() for check_closure over a directory."""
+    def read(path):
+        file = Path(root) / path
+        return file.read_text(encoding="utf-8", errors="replace") if file.is_file() else None
+    return read
+
+
+def archive_reader(source, prefix):
+    """read() for check_closure over an open tar archive whose members sit under prefix."""
+    def read(path):
+        try:
+            member = source.getmember(f"{prefix}/{path}")
+        except KeyError:
+            return None
+        return source.extractfile(member).read().decode("utf-8", errors="replace") if member.isfile() else None
+    return read
 
 
 def download_archive(sha):
@@ -79,6 +137,7 @@ def update_pins(sha, root=ROOT):
         for name in required_files():
             if not source.getmember(f"pffft-neo-{sha}/{name}").isfile():
                 raise ValueError(f"PFFFT archive is missing {name}")
+        check_closure(archive_reader(source, f"pffft-neo-{sha}"))
         notice = source.extractfile(f"pffft-neo-{sha}/{LICENSEREF_MEMBER}").read()
     digest = hashlib.sha256(archive).hexdigest()
     # The tracked LicenseRef text and its inventory hash (over LF line endings) follow the pin.
