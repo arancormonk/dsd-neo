@@ -299,7 +299,10 @@ Analyzers exclude the resolved dependency location, including a source override.
 For cppcheck without a configured DSD build, set `DSD_PFFFT_SOURCE_DIR` to the
 pinned pffft-neo checkout; the CI cppcheck job acquires it with the pinned-Git helper.
 OSV scans the pinned commit explicitly; release SBOMs record its repository,
-revision and checksum before upload and attestation. Installed, Qt, Android and
+revision and checksum before upload and attestation. While mbelib-neo embeds another
+revision (`MBELIB_PFFFT_SHA`), OSV scans both, and desktop SBOMs record mbelib's copy as
+a second pffft-neo package (`tools/pffft_metadata.py`); Android SBOMs record dsd-neo's
+revision only (`--platform android`), the one its programs link. Installed, Qt, Android and
 portable packages carry `pffft-neo-README.md` (pffft-neo's copyright notice and
 GPL-2.0-or-later grant), `pffft-neo-LICENSE.txt` (its GPL text) and `pffft-LICENSE.txt`
 (the inherited PFFFT and FFTPACK license), copied from the pinned source's `README.md`,

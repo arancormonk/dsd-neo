@@ -18,9 +18,10 @@ PINS = Path(__file__).resolve().with_name("ci-dependency-pins.env")
 PFFFT_CMAKE = Path(__file__).resolve().parents[1] / "cmake" / "Pffft.cmake"
 ROOT = Path(__file__).resolve().parents[1]
 LICENSEREF_MEMBER = "third_party/pffft/LicenseRef-PFFFT.txt"
-# The quoted includes of a source file; a commented-out include counts too, which only errs on the strict side.
-QUOTED_INCLUDE = re.compile(r'^[ \t]*#[ \t]*include[ \t]*"([^"\n]+)"', re.MULTILINE)
-# Where cmake/Pffft.cmake's target finds a quoted include besides the including file's directory.
+# The includes of a source file, quoted or angle-bracketed; a commented-out include counts too, which only errs on the
+# strict side.
+INCLUDE = re.compile(r'^[ \t]*#[ \t]*include[ \t]*(?:"([^"\n]+)"|<([^>\n]+)>)', re.MULTILINE)
+# The include directories cmake/Pffft.cmake gives the target inside the PFFFT tree, searched for both forms.
 INCLUDE_DIRS = ("include/pffft",)
 
 
@@ -37,9 +38,11 @@ def required_files(cmake=PFFFT_CMAKE):
 
 
 def include_closure(read, roots):
-    """Every file the given source files reach through quoted includes, resolved as the compiler does: the including
-    file's directory first, then INCLUDE_DIRS. read(path) returns a file's text, or None if the tree lacks it. A quoted
-    include that resolves nowhere in the tree is an error: it would be a file the list cannot name."""
+    """Every file the given source files reach through their includes, resolved as the compiler does: a quoted include
+    in the including file's directory first, then in INCLUDE_DIRS; an angle-bracket include in INCLUDE_DIRS only.
+    read(path) returns a file's text, or None if the tree lacks it. A quoted include that resolves nowhere in the tree
+    is an error: it would be a file the list cannot name. An angle-bracket include found nowhere in the tree is a
+    system header."""
     seen = set()
     pending = list(roots)
     while pending:
@@ -51,12 +54,17 @@ def include_closure(read, roots):
         if text is None:
             raise ValueError(f"PFFFT source is missing {path}")
         parent = posixpath.dirname(path)
-        for name in QUOTED_INCLUDE.findall(text):
-            candidates = [posixpath.normpath(posixpath.join(directory, name)) for directory in (parent,) + INCLUDE_DIRS]
-            found = next((candidate for candidate in candidates if read(candidate) is not None), None)
-            if found is None:
+        for quoted, angled in INCLUDE.findall(text):
+            name = quoted or angled
+            directories = ((parent,) if quoted else ()) + INCLUDE_DIRS
+            candidates = [posixpath.normpath(posixpath.join(directory, name)) for directory in directories]
+            # A path that leaves the tree is not in it.
+            found = next((candidate for candidate in candidates
+                          if candidate != ".." and not candidate.startswith("../") and read(candidate) is not None), None)
+            if found is not None:
+                pending.append(found)
+            elif quoted:
                 raise ValueError(f"PFFFT source {path} includes {name}, which is not in the source tree")
-            pending.append(found)
     return seen
 
 

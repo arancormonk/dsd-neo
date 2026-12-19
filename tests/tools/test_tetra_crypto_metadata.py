@@ -51,8 +51,11 @@ class PinTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             metadata.add_spdx(sbom, pins)
         # Both embedded sources can enrich the same SBOM.
-        pffft_metadata.add_spdx(sbom, pffft_metadata.read_pins())
-        self.assertEqual(len({package["SPDXID"] for package in sbom["packages"]}), 2)
+        pffft_metadata.add_spdx(sbom, pffft_metadata.read_pins(mbe=True))
+        ids = [package["SPDXID"] for package in sbom["packages"]]
+        self.assertEqual(len(set(ids)), len(ids))
+        self.assertIn(package["SPDXID"], ids)
+        self.assertIn(pffft_metadata.PACKAGE_ID, ids)
         json.dumps(sbom)
 
     def test_pins_reject_the_old_tarball_form(self):

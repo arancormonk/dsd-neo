@@ -68,8 +68,46 @@ class PinTests(unittest.TestCase):
             self.assertIn(str(tea), arguments)
             self.assertIn(f"--suppress=*:{tea}/*", arguments)
 
+    def test_shipped_revisions(self):
+        dsd, mbe = "1" * 40, "2" * 40
+        pins = {"PFFFT_SHA": dsd, "PFFFT_ARCHIVE_SHA256": "3" * 64, "MBELIB_PFFFT_SHA": mbe,
+                "MBELIB_PFFFT_TARBALL_SHA512": "4" * 128}
+        # Desktop packages ship the shared mbe-neo with its own copy; Android links only dsd-neo's.
+        for platform in (None, "linux", "macos", "windows"):
+            self.assertEqual(metadata.shipped_revisions(pins, platform), [dsd, mbe])
+            sbom = metadata.add_spdx({"SPDXID": "SPDXRef-DOCUMENT", "packages": []}, pins, platform)
+            self.assertEqual([package["versionInfo"] for package in sbom["packages"]], [dsd, mbe])
+            embedded = sbom["packages"][1]
+            self.assertEqual(embedded["SPDXID"], metadata.MBE_PACKAGE_ID)
+            self.assertEqual(embedded["checksums"], [{"algorithm": "SHA512", "checksumValue": "4" * 128}])
+            self.assertIn("mbe-neo", embedded["sourceInfo"])
+            self.assertEqual([record["relatedSpdxElement"] for record in sbom["relationships"]],
+                             [metadata.PACKAGE_ID, metadata.MBE_PACKAGE_ID])
+        self.assertEqual(metadata.shipped_revisions(pins, "android"), [dsd])
+        sbom = metadata.add_spdx({"SPDXID": "SPDXRef-DOCUMENT", "packages": []}, pins, "android")
+        self.assertEqual([package["versionInfo"] for package in sbom["packages"]], [dsd])
+        # One revision for both copies: one record.
+        same = dict(pins, MBELIB_PFFFT_SHA=dsd)
+        self.assertEqual(metadata.shipped_revisions(same), [dsd])
+        # The pins of mbe-neo's copy are required, not taken as absent.
+        with self.assertRaises(KeyError):
+            metadata.shipped_revisions({"PFFFT_SHA": dsd})
+        real = metadata.read_pins(mbe=True)
+        self.assertEqual(set(real), {"PFFFT_SHA", "PFFFT_ARCHIVE_SHA256", "MBELIB_PFFFT_SHA",
+                                     "MBELIB_PFFFT_TARBALL_SHA512"})
+
+    def test_osv_lists_every_shipped_revision(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "osv.json"
+            for extra, expected in (([], metadata.shipped_revisions(metadata.read_pins(mbe=True))),
+                                    (["--platform", "android"], [metadata.read_pins()["PFFFT_SHA"]])):
+                subprocess.run([sys.executable, str(ROOT / "tools/pffft_metadata.py"), "--osv", str(output)] + extra,
+                               check=True)
+                packages = json.loads(output.read_text())["results"][0]["packages"]
+                self.assertEqual([entry["package"]["commit"] for entry in packages], expected)
+
     def test_sbom_records_exact_source(self):
-        pins = metadata.read_pins()
+        pins = metadata.read_pins(mbe=True)
         sbom = metadata.add_spdx({"SPDXID": "SPDXRef-DOCUMENT", "packages": []}, pins)
         package = sbom["packages"][0]
         self.assertEqual(package["versionInfo"], pins["PFFFT_SHA"])
@@ -200,6 +238,15 @@ class PinTests(unittest.TestCase):
         # So is an include the tree cannot resolve.
         with self.assertRaisesRegex(ValueError, "includes pffft_gone.h"):
             closure({"src/pffft_common.c": b'#include "pffft_gone.h"\n'})
+        # An angle-bracket include resolves in include/pffft, as the compiler searches it; one the tree lacks is a
+        # system header.
+        angled = {"src/pffft_common.c": b'#include <pffft.h>\n#include <stdint.h>\n',
+                  "include/pffft/pffft.h": b'#  include <pffft_detail.h>\n', "include/pffft/pffft_detail.h": b""}
+        with self.assertRaisesRegex(ValueError, r"must list include/pffft/pffft_detail\.h"):
+            closure(angled)
+        # A quoted include that leaves the tree is not found in it.
+        with self.assertRaisesRegex(ValueError, "includes ../../outside.h"):
+            closure({"src/pffft_common.c": b'#include "../../outside.h"\n'})
 
     @unittest.skipUnless(os.environ.get("DSD_PFFFT_SOURCE_DIR"), "the configured PFFFT source (set by CTest)")
     def test_configured_source_closure_is_listed(self):
