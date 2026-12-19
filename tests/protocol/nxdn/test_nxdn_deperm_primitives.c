@@ -1279,9 +1279,10 @@ test_lich48_reading_by_checked_content(void) {
 
 /* A 0x48 frame's 348 bits after the LICH (MSB first): its FACCH2 fails its CRC-15, and its first PICH/TCH half (bits
    60-203) passes its CRC-12 when its DCR channels decode as a DCR frame decodes them from a fresh decoder (SACCH2,
-   bits 0-59, then each half, each from the path costs the one before left), but not decoded on its own from there. */
+   bits 0-59, then each half, each from the path costs the one before left), but not decoded on its own from there.
+   Its SACCH2 decodes differently from the path costs the failed FACCH2 leaves than from those the frame began with. */
 static const char k_lich48_overlap_field_hex[] =
-    "860104272194c110ed46d19bb5ffbcd1e873b89317e4ba0ebc9c0206030180406000080c0e04018040c0701";
+    "8601040721d0c110ed46d19bb5ffbcd9e873b89317e4ba0ebc9c0206030180406000080c0e04018040c0701";
 
 static void
 hex_to_bits(const char* hex, uint8_t* bits, size_t nbits) {
@@ -1305,7 +1306,8 @@ same_costs(const CNXDNConvolution_costs* a, const CNXDNConvolution_costs* b) {
 /* A Viterbi decode starts from the path costs the decode before it left (CNXDNConvolution_start()). The 0x48 reading
    decodes a DCR frame's channels exactly as the DCR route does, from the costs the frame began with: the failed FACCH2
    probe before them steers none of them, and a DCR reading leaves the costs its last half left. The field shows why the
-   order matters: its first half passes its CRC-12 decoded as the DCR route decodes it, and fails decoded alone. */
+   order matters: its first half passes its CRC-12 decoded as the DCR route decodes it, and fails decoded alone; its
+   SACCH2 decoded after the FACCH2 probe is not the route's. */
 static int
 test_lich48_dcr_probe_decodes_as_the_dcr_route(void) {
     uint8_t field[348];
@@ -1334,6 +1336,16 @@ test_lich48_dcr_probe_decodes_as_the_dcr_route(void) {
     CNXDNConvolution_init();
     const nxdn_facch1_decode out_of_order = nxdn_facch1_decode_soft(&field[60], &reliab[60]);
     rc |= expect_int("lich48-out-of-order-tch-a-fails", out_of_order.crc == out_of_order.check, 0);
+
+    /* Nor is the SACCH2 the route's when it starts from the costs the failed FACCH2 leaves. */
+    CNXDNConvolution_init();
+    nxdn_facch2_decode probe_first;
+    nxdn_facch2_udch_decode_soft(field, reliab, &probe_first);
+    const nxdn_field_decode after_probe = nxdn_sacch_decode_soft(field, reliab);
+    rc |= expect_int("lich48-sacch2-after-the-facch2-probe-differs",
+                     after_probe.crc == route_sacch2.crc && after_probe.check == route_sacch2.check
+                         && memcmp(after_probe.trellis, route_sacch2.trellis, sizeof(route_sacch2.trellis)) == 0,
+                     0);
 
     CNXDNConvolution_init();
     rc |= expect_int("lich48-overlap-reads-dcr", (int)nxdn_lich48_resolve(&fields, &g_lich48_probe),

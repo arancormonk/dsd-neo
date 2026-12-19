@@ -164,44 +164,43 @@ CNXDNConvolution_init(void) {
 
 /*
  * Soft-decision variant of CNXDNConvolution_decode.
- * s0, s1: observed soft values (0..2 range, as in hard version)
- * r0, r1: reliability weights (0..255, higher = more confident)
+ * s0, s1: observed values in 0..2 as in the hard version (a value above 2 reads as 2)
+ * r0, r1: reliability weights (0..255, higher = more confident; 0 for a punctured position)
  *
- * The branch metric is scaled by reliability. Low reliability reduces
- * the penalty for mismatches, allowing the Viterbi to favor paths
- * through more reliable symbols.
+ * Each branch costs its own weighted distance from the observation: with d = |sent - observed| per bit, a branch
+ * costs d0 * r0 + d1 * r1 and its complement (2 - d0) * r0 + (2 - d1) * r1, in exact integers. A zero weight leaves
+ * both branches the same cost, and at equal weights a decode from a fresh decoder decides as the hard one does. Ties
+ * go to the upper predecessor (decision 1), as in the hard version. A branch and its complement together cost
+ * 2 * (r0 + r1), so B = 2 * (255 + 255) = 1020 and 5 * B = 5100 (path costs: above CNXDNConvolution_decode()).
  */
 void
 CNXDNConvolution_decode_soft(uint8_t s0, uint8_t s1, uint8_t r0, uint8_t r1) {
-    /* Scale factor: hard metric uses 0,2 range, scale reliability from 0-255 to 0-128 */
-    const uint32_t scale = 128;
-    const uint32_t full_metric = (CNXDNConvolution_M * 256U) / scale; /* 8 with current constants */
+    /* What sending 0 (index 0) or 2 (index 1) costs at each position: every bit of a branch is its complement's
+       opposite, so their distances add up to 2 per position. */
+    const uint32_t o0 = CNXDNConvolution_in_range(s0);
+    const uint32_t o1 = CNXDNConvolution_in_range(s1);
+    const uint16_t sent0[2] = {(uint16_t)(o0 * r0), (uint16_t)((2U - o0) * r0)};
+    const uint16_t sent1[2] = {(uint16_t)(o1 * r1), (uint16_t)((2U - o1) * r1)};
+    const uint16_t both = (uint16_t)((2U * (uint32_t)r0) + (2U * (uint32_t)r1));
 
     *m_dp = 0U;
 
     for (uint8_t i = 0U; i < CNXDNConvolution_NUM_OF_STATES_D2; i++) {
         uint8_t j = i * 2U;
 
-        /* Weighted branch metric: difference * reliability / scale */
-        uint32_t diff0 = (uint32_t)abs((int)CNXDNConvolution_BRANCH_TABLE1[i] - (int)s0);
-        uint32_t diff1 = (uint32_t)abs((int)CNXDNConvolution_BRANCH_TABLE2[i] - (int)s1);
-        uint32_t metric = ((diff0 * r0) + (diff1 * r1)) / scale;
+        const uint16_t branch =
+            (uint16_t)(sent0[CNXDNConvolution_BRANCH_TABLE1[i] >> 1U] + sent1[CNXDNConvolution_BRANCH_TABLE2[i] >> 1U]);
+        const uint16_t complement = (uint16_t)(both - branch);
 
-        /* Keep branch metric within the decoder's expected [0..M] domain.
-         * This also prevents unsigned underflow in the complementary metric. */
-        if (metric > full_metric) {
-            metric = full_metric;
-        }
+        uint16_t m0 = (uint16_t)(m_oldMetrics[i] + branch);
+        uint16_t m1 = (uint16_t)(m_oldMetrics[i + CNXDNConvolution_NUM_OF_STATES_D2] + complement);
+        uint8_t decision0 = CNXDNConvolution_at_least(m0, m1);
+        m_newMetrics[j + 0U] = decision0 != 0U ? m1 : m0;
 
-        uint32_t m0 = m_oldMetrics[i] + metric;
-        uint32_t m1 = m_oldMetrics[i + CNXDNConvolution_NUM_OF_STATES_D2] + (full_metric - metric);
-        uint8_t decision0 = (m0 >= m1) ? 1U : 0U;
-        m_newMetrics[j + 0U] = (uint16_t)(decision0 != 0U ? m1 : m0);
-
-        m0 = m_oldMetrics[i] + (full_metric - metric);
-        m1 = m_oldMetrics[i + CNXDNConvolution_NUM_OF_STATES_D2] + metric;
-        uint8_t decision1 = (m0 >= m1) ? 1U : 0U;
-        m_newMetrics[j + 1U] = (uint16_t)(decision1 != 0U ? m1 : m0);
+        m0 = (uint16_t)(m_oldMetrics[i] + complement);
+        m1 = (uint16_t)(m_oldMetrics[i + CNXDNConvolution_NUM_OF_STATES_D2] + branch);
+        uint8_t decision1 = CNXDNConvolution_at_least(m0, m1);
+        m_newMetrics[j + 1U] = decision1 != 0U ? m1 : m0;
 
         *m_dp |= ((uint64_t)(decision1) << (j + 1U)) | ((uint64_t)(decision0) << (j + 0U));
     }

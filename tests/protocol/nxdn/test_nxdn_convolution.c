@@ -184,11 +184,16 @@ test_soft_decode_vector(void) {
         255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
         255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
     };
-    static const uint8_t expected[] = {0x03U, 0x00U};
+    /* At full confidence the soft decode is the hard one (test_hard_decode_vector(), same symbols). */
+    static const uint8_t expected[] = {0x88U, 0xE0U};
 
     uint8_t out[sizeof(expected)];
+    uint8_t ref[sizeof(expected)];
     decode_soft_symbols(symbols, reliabilities, sizeof(symbols) / 2U, 12U, out, sizeof(out));
-    return expect_buffer("soft-decode", out, expected, sizeof(expected));
+    ref_decode_soft_symbols(symbols, reliabilities, sizeof(symbols) / 2U, 12U, ref, sizeof(ref));
+    int rc = expect_buffer("soft-decode-reference", ref, expected, sizeof(expected));
+    rc |= expect_buffer("soft-decode", out, expected, sizeof(expected));
+    return rc;
 }
 
 static int
@@ -198,11 +203,197 @@ test_soft_decode_clamps_large_metrics(void) {
         255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
         255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
     };
-    static const uint8_t expected[] = {0xD3U, 0x00U};
+    /* The (9, 9) pair reads as (2, 2): the hard decode of that pair in its place. */
+    static const uint8_t in_range[sizeof(symbols)] = {
+        2, 2, 2, 0, 0, 2, 2, 2, 0, 0, 2, 0, 0, 2, 2, 2, 0, 0, 0, 2, 2, 0, 0, 0,
+    };
+    static const uint8_t expected[] = {0x67U, 0x00U};
 
     uint8_t out[sizeof(expected)];
+    uint8_t ref[sizeof(expected)];
+    uint8_t hard[sizeof(expected)];
+    decode_hard_symbols(in_range, sizeof(in_range) / 2U, 12U, hard, sizeof(hard));
     decode_soft_symbols(symbols, reliabilities, sizeof(symbols) / 2U, 12U, out, sizeof(out));
-    return expect_buffer("soft-clamp", out, expected, sizeof(expected));
+    ref_decode_soft_symbols(symbols, reliabilities, sizeof(symbols) / 2U, 12U, ref, sizeof(ref));
+    int rc = expect_buffer("soft-clamp-reference", ref, expected, sizeof(expected));
+    rc |= expect_buffer("soft-clamp-hard-in-range", hard, expected, sizeof(expected));
+    rc |= expect_buffer("soft-clamp", out, expected, sizeof(expected));
+    return rc;
+}
+
+/* Tie rule, shared by the hard and soft steps: when both paths into a state cost the same, the survivor comes from the
+   predecessor whose oldest bit is 1, so a one-bit chainback after a single tied step gives 1. Zero weights make both
+   branches of a soft step cost the same, as an erased hard pair (1, 1) does. */
+static int
+test_zero_weight_step_is_a_tie(void) {
+    static const uint8_t symbols[] = {0, 0};
+    static const uint8_t no_weight[] = {0, 0};
+    static const uint8_t erased[] = {1, 1};
+    uint8_t soft[1];
+    uint8_t hard[1];
+    decode_soft_symbols(symbols, no_weight, 1U, 1U, soft, sizeof(soft));
+    decode_hard_symbols(erased, 1U, 1U, hard, sizeof(hard));
+    int rc = expect_byte("tie-hard-erased", 0U, hard[0], 0x80U);
+    rc |= expect_byte("tie-soft-zero-weight", 0U, soft[0], 0x80U);
+    return rc;
+}
+
+/* Observation (2, 0) with only one bit reliable: the decision follows that bit. Branch 00 against 11 from state 0:
+   with weights (255, 0) the reliable 2 says 11; with (0, 255) the reliable 0 says 00. */
+static int
+test_one_reliable_bit_decides(void) {
+    static const uint8_t symbols[] = {2, 0};
+    static const uint8_t first[] = {255, 0};
+    static const uint8_t second[] = {0, 255};
+    uint8_t out[1];
+    int rc = 0;
+    decode_soft_symbols(symbols, first, 1U, 1U, out, sizeof(out));
+    rc |= expect_byte("reliable-first-bit", 0U, out[0], 0x80U);
+    decode_soft_symbols(symbols, second, 1U, 1U, out, sizeof(out));
+    rc |= expect_byte("reliable-second-bit", 0U, out[0], 0x00U);
+    return rc;
+}
+
+/* Blocks of steps decoded one after another as the callers decode them: each from the path costs the one before left
+   (CNXDNConvolution_start() only), each followed by a chainback over the whole block. Block lengths are even, so a
+   block's final costs are the ones the next block starts from. */
+#define BLOCK_COUNT    80U
+#define BLOCK_MAX_PAIR 96U
+
+typedef struct {
+    uint8_t symbols[BLOCK_MAX_PAIR * 2U];
+    uint8_t weights[BLOCK_MAX_PAIR * 2U];
+    uint8_t hard; /* decode this block with CNXDNConvolution_decode() */
+    size_t pairs;
+} conv_block;
+
+static conv_block g_blocks[BLOCK_COUNT];
+
+enum { BLOCKS_FULL_WEIGHT = 0, BLOCKS_RANDOM_WEIGHT = 1, BLOCKS_MIXED = 2 };
+
+static void
+make_blocks(uint32_t seed, int kind) {
+    uint32_t rng = seed;
+    for (size_t b = 0U; b < BLOCK_COUNT; b++) {
+        conv_block* blk = &g_blocks[b];
+        blk->pairs = (size_t)2U * (1U + (next_random(&rng) % (BLOCK_MAX_PAIR / 2U)));
+        blk->hard = (uint8_t)(kind == BLOCKS_MIXED && (b % 2U) == 0U);
+        for (size_t i = 0U; i < blk->pairs * 2U; i++) {
+            const uint32_t r = next_random(&rng);
+            blk->symbols[i] = (uint8_t)(r % 3U);
+            blk->weights[i] = 255U;
+            if (kind == BLOCKS_FULL_WEIGHT || blk->hard) {
+                continue;
+            }
+            blk->weights[i] = (uint8_t)(r >> 8U);
+            if (((r >> 16U) % 4U) == 0U) { /* punctured: no observation, no weight */
+                blk->symbols[i] = 0U;
+                blk->weights[i] = 0U;
+            } else if (((r >> 18U) % 16U) == 0U) { /* out of the 0..2 range */
+                blk->symbols[i] = (uint8_t)(3U + ((r >> 22U) % 253U));
+            }
+        }
+    }
+}
+
+static void
+library_decode_block(const conv_block* blk, int as_hard, uint8_t* out, size_t out_len) {
+    DSD_MEMSET(out, 0, out_len);
+    CNXDNConvolution_start();
+    for (size_t i = 0U; i < blk->pairs; i++) {
+        const uint8_t s0 = blk->symbols[i * 2U];
+        const uint8_t s1 = blk->symbols[(i * 2U) + 1U];
+        if (as_hard) {
+            CNXDNConvolution_decode(s0, s1);
+        } else {
+            CNXDNConvolution_decode_soft(s0, s1, blk->weights[i * 2U], blk->weights[(i * 2U) + 1U]);
+        }
+    }
+    CNXDNConvolution_chainback(out, (unsigned int)blk->pairs);
+}
+
+/* The hard step charges each bit its plain distance: the reference's weight 1. */
+static void
+ref_decode_block(const conv_block* blk, int as_hard, uint8_t* out, size_t out_len) {
+    DSD_MEMSET(out, 0, out_len);
+    ref_begin_block();
+    for (size_t i = 0U; i < blk->pairs; i++) {
+        const uint8_t w0 = as_hard ? 1U : blk->weights[i * 2U];
+        const uint8_t w1 = as_hard ? 1U : blk->weights[(i * 2U) + 1U];
+        ref_step(blk->symbols[i * 2U], blk->symbols[(i * 2U) + 1U], w0, w1);
+    }
+    ref_traceback(out, (unsigned int)blk->pairs);
+}
+
+static int
+expect_block(const char* tag, size_t block, const uint8_t* got, const uint8_t* want, size_t pairs) {
+    if (memcmp(got, want, (pairs + 7U) / 8U) != 0) {
+        DSD_FPRINTF(stderr, "%s: block %zu (%zu steps) decodes differently\n", tag, block, pairs);
+        return 1;
+    }
+    return 0;
+}
+
+/* Equal full weights: every decision of the soft decoder is the hard decoder's, over a few thousand random steps. */
+static int
+test_full_equal_weights_decide_as_hard(void) {
+    static uint8_t hard_out[BLOCK_COUNT][BLOCK_MAX_PAIR / 8U];
+    uint8_t out[BLOCK_MAX_PAIR / 8U];
+    uint8_t ref[BLOCK_MAX_PAIR / 8U];
+    size_t steps = 0U;
+    int rc = 0;
+    make_blocks(0x2545F491U, BLOCKS_FULL_WEIGHT);
+    CNXDNConvolution_init();
+    for (size_t b = 0U; b < BLOCK_COUNT; b++) {
+        library_decode_block(&g_blocks[b], 1, hard_out[b], sizeof(hard_out[b]));
+    }
+    CNXDNConvolution_init();
+    ref_reset();
+    for (size_t b = 0U; b < BLOCK_COUNT; b++) {
+        library_decode_block(&g_blocks[b], 0, out, sizeof(out));
+        ref_decode_block(&g_blocks[b], 1, ref, sizeof(ref));
+        rc |= expect_block("full-weight-reference-is-hard", b, ref, hard_out[b], g_blocks[b].pairs);
+        rc |= expect_block("full-weight-soft-is-hard", b, out, hard_out[b], g_blocks[b].pairs);
+        steps += g_blocks[b].pairs;
+    }
+    rc |= expect_byte("full-weight-enough-steps", 0U, (uint8_t)(steps >= 3000U), 1U);
+    return rc;
+}
+
+/* Random weights, punctured positions and out-of-range observations, over enough steps that the path costs pass 16
+   bits: the soft decoder decides as the reference does. */
+static int
+test_random_weights_decide_as_reference(void) {
+    uint8_t out[BLOCK_MAX_PAIR / 8U];
+    uint8_t ref[BLOCK_MAX_PAIR / 8U];
+    int rc = 0;
+    make_blocks(0x9E3779B9U, BLOCKS_RANDOM_WEIGHT);
+    CNXDNConvolution_init();
+    ref_reset();
+    for (size_t b = 0U; b < BLOCK_COUNT; b++) {
+        library_decode_block(&g_blocks[b], 0, out, sizeof(out));
+        ref_decode_block(&g_blocks[b], 0, ref, sizeof(ref));
+        rc |= expect_block("random-weight-soft", b, out, ref, g_blocks[b].pairs);
+    }
+    return rc;
+}
+
+/* Hard and soft blocks on the same decoder (M17 decodes hard, NXDN soft): each block starts from the costs the block
+   before left, whichever decoder left them, and decides as the reference does. */
+static int
+test_mixed_hard_soft_blocks_decide_as_reference(void) {
+    uint8_t out[BLOCK_MAX_PAIR / 8U];
+    uint8_t ref[BLOCK_MAX_PAIR / 8U];
+    int rc = 0;
+    make_blocks(0x6C078965U, BLOCKS_MIXED);
+    CNXDNConvolution_init();
+    ref_reset();
+    for (size_t b = 0U; b < BLOCK_COUNT; b++) {
+        library_decode_block(&g_blocks[b], g_blocks[b].hard, out, sizeof(out));
+        ref_decode_block(&g_blocks[b], g_blocks[b].hard, ref, sizeof(ref));
+        rc |= expect_block(g_blocks[b].hard ? "mixed-hard" : "mixed-soft", b, out, ref, g_blocks[b].pairs);
+    }
+    return rc;
 }
 
 /* Long runs decoded as M17 decodes its LSF: blocks of 148 steps, each from the path costs the block before left
@@ -285,6 +476,8 @@ static int
 test_long_runs_decide_as_reference(void) {
     int rc = 0;
     rc |= long_run_decides_as_reference("long-hard", 7U, 1100U, LONG_HARD);
+    rc |= long_run_decides_as_reference("long-soft", 0x85EBCA6BU, 200U, LONG_SOFT);
+    rc |= long_run_decides_as_reference("long-mixed", 0xC2B2AE35U, 400U, LONG_MIXED);
     return rc;
 }
 
@@ -309,6 +502,11 @@ main(void) {
     rc |= test_hard_decode_vector();
     rc |= test_soft_decode_vector();
     rc |= test_soft_decode_clamps_large_metrics();
+    rc |= test_zero_weight_step_is_a_tie();
+    rc |= test_one_reliable_bit_decides();
+    rc |= test_full_equal_weights_decide_as_hard();
+    rc |= test_random_weights_decide_as_reference();
+    rc |= test_mixed_hard_soft_blocks_decide_as_reference();
     rc |= test_long_runs_decide_as_reference();
     rc |= test_chainback_zero_bits_preserves_output();
 
