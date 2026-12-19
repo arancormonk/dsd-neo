@@ -22,13 +22,9 @@
 #define DSD_NEO_SRC_IO_RADIO_RTL_FFT_CACHE_H_
 
 #include <cstddef>
+#include <cstdint>
 #include <dsd-neo/dsp/firdes.h>
 #include <pffft.h>
-
-/* pffft's transforms take 16-byte aligned buffers: its SSE code loads them aligned, and its Debug builds assert it.
- * Callers keep them in alignas(16) members of heap-allocated objects and in std::vector storage, which C++14's
- * allocation functions align to 16 bytes on the 64-bit targets dsd-neo builds, but not on every 32-bit one. */
-static_assert(sizeof(void*) == 8, "FFT buffers rely on the 16-byte alignment of a 64-bit target's allocator");
 
 namespace dsd_io {
 
@@ -92,13 +88,20 @@ class FftSetupCache {
      *
      * @param n Transform size in complex points.
      * @param inout 2*n interleaved floats, 16-byte aligned; overwritten with the
-     *              ordered spectrum. Untouched when the size is rejected.
-     * @return false when pffft has no setup for @p n.
+     *              ordered spectrum. Untouched when the size or the buffer is
+     *              rejected.
+     * @return false when pffft has no setup for @p n, or @p inout is not
+     *         16-byte aligned: pffft's SIMD code loads it aligned and its Debug
+     *         builds assert it, and the heap and std::vector storage callers
+     *         use is that aligned on 64-bit targets but not on every 32-bit one.
      */
     bool
     forward(int n, float* inout) {
+        if (inout == nullptr || (reinterpret_cast<std::uintptr_t>(inout) & 15u) != 0) {
+            return false;
+        }
         const PFFFT_Setup* setup = get(n);
-        if (setup == nullptr || inout == nullptr) {
+        if (setup == nullptr) {
             return false;
         }
         pffft_transform_ordered(setup, inout, inout, m_work, PFFFT_FORWARD);

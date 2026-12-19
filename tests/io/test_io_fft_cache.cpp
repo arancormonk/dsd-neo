@@ -182,11 +182,30 @@ test_allocation_retry(int failure) {
 } // namespace
 #endif
 
+namespace {
+// pffft's SIMD code loads 16-byte aligned buffers, and its Debug builds assert it: a buffer that is not is refused
+// before pffft sees it, and left as it was.
+void
+test_misaligned() {
+    alignas(64) float data[2 * 64 + 4];
+    alignas(64) float original[2 * 64 + 4];
+    fill(data + 1, 64);
+    std::memcpy(original, data, sizeof(data));
+    assert(!cache.forward(64, data + 1));
+    assert(!cache.forward(64, data + 2));
+    assert(same_bits(original, data, 2 * 64 + 4));
+    assert(!cache.forward(64, nullptr));
+    fill(data, 64);
+    assert(cache.forward(64, data));
+}
+} // namespace
+
 int
 main() {
     test_dft();
     test_sizes();
     test_small_stack();
+    test_misaligned();
 #ifdef DSD_TEST_FFT_ALLOC_WRAP
     test_allocation_retry(1);
     // Force a different cached size before exercising the twiddle and work buffer allocations.
