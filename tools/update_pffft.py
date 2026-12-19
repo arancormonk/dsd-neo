@@ -18,9 +18,11 @@ PINS = Path(__file__).resolve().with_name("ci-dependency-pins.env")
 PFFFT_CMAKE = Path(__file__).resolve().parents[1] / "cmake" / "Pffft.cmake"
 ROOT = Path(__file__).resolve().parents[1]
 LICENSEREF_MEMBER = "third_party/pffft/LicenseRef-PFFFT.txt"
-# The includes of a source file, quoted or angle-bracketed; a commented-out include counts too, which only errs on the
-# strict side.
-INCLUDE = re.compile(r'^[ \t]*#[ \t]*include[ \t]*(?:"([^"\n]+)"|<([^>\n]+)>)', re.MULTILINE)
+# Every include directive of a source file; a commented-out one counts too, which only errs on the strict side.
+DIRECTIVE = re.compile(r'^[ \t]*#[ \t]*include\b(.*)$', re.MULTILINE)
+# The forms the closure check resolves: a quoted or angle-bracket name, then at most a comment. Any other form (a
+# macro, a comment before the name, a continued line) is refused rather than skipped.
+INCLUDE_FORM = re.compile(r'[ \t]*(?:"([^"\n]+)"|<([^>\n]+)>)[ \t]*(?:(?://|/\*).*)?')
 # The include directories cmake/Pffft.cmake gives the target inside the PFFFT tree, searched for both forms.
 INCLUDE_DIRS = ("include/pffft",)
 
@@ -42,7 +44,7 @@ def include_closure(read, roots):
     in the including file's directory first, then in INCLUDE_DIRS; an angle-bracket include in INCLUDE_DIRS only.
     read(path) returns a file's text, or None if the tree lacks it. A quoted include that resolves nowhere in the tree
     is an error: it would be a file the list cannot name. An angle-bracket include found nowhere in the tree is a
-    system header."""
+    system header. An include of another form, an absolute name, or a name that leaves the tree is an error."""
     seen = set()
     pending = list(roots)
     while pending:
@@ -54,13 +56,17 @@ def include_closure(read, roots):
         if text is None:
             raise ValueError(f"PFFFT source is missing {path}")
         parent = posixpath.dirname(path)
-        for quoted, angled in INCLUDE.findall(text):
+        for rest in DIRECTIVE.findall(text):
+            form = INCLUDE_FORM.fullmatch(rest)
+            if form is None:
+                raise ValueError(f"PFFFT source {path} has an include the check cannot resolve: #include{rest}")
+            quoted, angled = form.groups()
             name = quoted or angled
             directories = ((parent,) if quoted else ()) + INCLUDE_DIRS
             candidates = [posixpath.normpath(posixpath.join(directory, name)) for directory in directories]
-            # A path that leaves the tree is not in it.
-            found = next((candidate for candidate in candidates
-                          if candidate != ".." and not candidate.startswith("../") and read(candidate) is not None), None)
+            if posixpath.isabs(name) or any(candidate == ".." or candidate.startswith("../") for candidate in candidates):
+                raise ValueError(f"PFFFT source {path} includes {name}, which leaves the source tree")
+            found = next((candidate for candidate in candidates if read(candidate) is not None), None)
             if found is not None:
                 pending.append(found)
             elif quoted:

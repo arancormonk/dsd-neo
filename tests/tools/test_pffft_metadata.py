@@ -244,9 +244,16 @@ class PinTests(unittest.TestCase):
                   "include/pffft/pffft.h": b'#  include <pffft_detail.h>\n', "include/pffft/pffft_detail.h": b""}
         with self.assertRaisesRegex(ValueError, r"must list include/pffft/pffft_detail\.h"):
             closure(angled)
-        # A quoted include that leaves the tree is not found in it.
-        with self.assertRaisesRegex(ValueError, "includes ../../outside.h"):
-            closure({"src/pffft_common.c": b'#include "../../outside.h"\n'})
+        # A name that leaves the tree, or an absolute one, is refused in either form, not taken for a system header.
+        for line in (b'#include "../../outside.h"\n', b'#include <../../../outside.h>\n', b'#include </usr/include/x.h>\n'):
+            with self.assertRaisesRegex(ValueError, "leaves the source tree"):
+                closure({"src/pffft_common.c": line})
+        # A form the check cannot resolve is refused, not skipped; a comment after the name is fine.
+        for line in (b'#define EXTRA "pffft_extra.h"\n#include EXTRA\n', b'#include /* local */ "pffft_extra.h"\n',
+                     b'#include \\\n "pffft_extra.h"\n'):
+            with self.assertRaisesRegex(ValueError, "cannot resolve"):
+                closure({"src/pffft_common.c": line, "src/pffft_extra.h": b""})
+        closure({"src/pffft_common.c": b'#include "pffft.h" /* the API */\n#include <stdint.h> // C99\n'})
 
     @unittest.skipUnless(os.environ.get("DSD_PFFFT_SOURCE_DIR"), "the configured PFFFT source (set by CTest)")
     def test_configured_source_closure_is_listed(self):
