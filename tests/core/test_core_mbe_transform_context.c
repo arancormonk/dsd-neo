@@ -3389,8 +3389,14 @@ run_rc4_gate(const char* tag, int slot, int pos, int drop, rc4_gate_frame* frame
     static mbe_parms prev_enhanced2;
     char label[128];
     int rc = 0;
-    FILE* out = tmpfile();
+    char path[1024];
+    const int fd = dsd_test_mkstemp(path, sizeof(path), "dmr_rc4_gate");
+    FILE* out = fd >= 0 ? dsd_test_fdopen(fd, "w+b") : NULL;
     if (out == NULL) {
+        if (fd >= 0) {
+            dsd_close(fd);
+            (void)remove(path);
+        }
         return expect_eq_int("rc4-gate capture file", 0, 1);
     }
 
@@ -3454,6 +3460,7 @@ run_rc4_gate(const char* tag, int slot, int pos, int drop, rc4_gate_frame* frame
     rc |= expect_rc4_gate_records(tag, out, want, count);
     opts.mbe_out_f = NULL;
     opts.mbe_out_fR = NULL;
+    (void)remove(path);
     dsd_state_ext_free_all(&state);
     return rc;
 }

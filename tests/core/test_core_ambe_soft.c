@@ -9,6 +9,7 @@
 
 #include <assert.h>
 #include <dsd-neo/core/ambe_soft.h>
+#include <dsd-neo/core/safe_api.h>
 #include <limits.h>
 #include <stdint.h>
 #include <string.h>
@@ -100,8 +101,8 @@ test_put_dibit_follows_annex_h(void) {
     for (int dibit = 0; dibit < 4; dibit++) {
         char fr[4][24];
         uint8_t conf[4][24];
-        memset(fr, 0x55, sizeof fr);
-        memset(conf, 0xAA, sizeof conf);
+        DSD_MEMSET(fr, 0x55, sizeof fr);
+        DSD_MEMSET(conf, 0xAA, sizeof conf);
         for (int s = 0; s < DSD_AMBE_2450_DIBITS; s++) {
             /* A value of its own for every bit of the frame: 1..36 on high bits, 101..136 on low ones. */
             dsd_ambe_2450_put_dibit(fr, conf, s, dibit, (uint8_t)(1 + s), (uint8_t)(101 + s));
@@ -133,10 +134,10 @@ test_put_dibit_ignores_indices_outside_the_frame(void) {
     uint8_t conf[4][24];
     char fr_before[4][24];
     uint8_t conf_before[4][24];
-    memset(fr, 0, sizeof fr);
-    memset(conf, 9, sizeof conf);
-    memcpy(fr_before, fr, sizeof fr);
-    memcpy(conf_before, conf, sizeof conf);
+    DSD_MEMSET(fr, 0, sizeof fr);
+    DSD_MEMSET(conf, 9, sizeof conf);
+    DSD_MEMCPY(fr_before, fr, sizeof fr);
+    DSD_MEMCPY(conf_before, conf, sizeof conf);
     dsd_ambe_2450_put_dibit(fr, conf, -1, 3, 200U, 200U);
     dsd_ambe_2450_put_dibit(fr, conf, DSD_AMBE_2450_DIBITS, 3, 200U, 200U);
     dsd_ambe_2450_put_dibit(fr, conf, INT_MAX, 3, 200U, 200U);
@@ -149,7 +150,7 @@ test_join_soft_carries_every_cell(void) {
     char fr[4][24];
     uint8_t conf[4][24];
     dsd_vocoder_soft_bit soft[4][24];
-    memset(soft, 0xFF, sizeof soft);
+    DSD_MEMSET(soft, 0xFF, sizeof soft);
     for (int row = 0; row < 4; row++) {
         for (int col = 0; col < 24; col++) {
             fr[row][col] = (char)((row + col) & 1);

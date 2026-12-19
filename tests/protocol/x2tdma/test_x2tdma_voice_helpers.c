@@ -36,6 +36,9 @@ static dsd_vocoder_soft_bit g_mbe_frames[32][4][24];
 /* The soft metric getDibitSoft() gives each stream dibit, by queue position; unset ones weigh 255. */
 static dsd_dibit_soft_t g_get_soft[2048];
 static int g_get_soft_set;
+/* The queue position of each dibit getDibitSoft() gave, in the order it gave them. */
+static int g_soft_read_pos[2048];
+static int g_soft_reads;
 static int g_play_calls[2];
 /* The read that adopts a retune its capture recorded, where the carrier boundary moves the carrier count
    (dsd_engine_carrier_boundary(), issue #575); -1 for none. */
@@ -51,6 +54,8 @@ reset_stubs(void) {
     DSD_MEMSET(g_mbe_frames, 0, sizeof(g_mbe_frames));
     DSD_MEMSET(g_get_soft, 0, sizeof(g_get_soft));
     g_get_soft_set = 0;
+    DSD_MEMSET(g_soft_read_pos, 0, sizeof(g_soft_read_pos));
+    g_soft_reads = 0;
     g_hard_calls = 0;
     DSD_MEMSET(g_play_calls, 0, sizeof(g_play_calls));
     g_get_len = 0;
@@ -109,6 +114,9 @@ int
 getDibitSoft(dsd_opts* opts, dsd_state* state, dsd_dibit_soft_t* out_soft) {
     const int pos = g_get_pos;
     const int dibit = get_dibit_and_analog_signal(opts, state, NULL);
+    if (g_soft_reads < (int)(sizeof(g_soft_read_pos) / sizeof(g_soft_read_pos[0]))) {
+        g_soft_read_pos[g_soft_reads++] = pos;
+    }
     if (out_soft != NULL) {
         if (g_get_soft_set) {
             *out_soft = g_get_soft[pos];
@@ -620,9 +628,80 @@ frame_dibit_is(int n, int index, int dibit, int conf_high, int conf_low) {
     return 1;
 }
 
+/* Frame @p n's dibit @p index is the stream's dibit that getDibitSoft() gave as its @p read'th, at the confidences of
+   its soft metric: the high bit's from the first LLR, the low bit's from the second. */
+static int
+frame_dibit_is_stream_read(int n, int index, int read) {
+    if (read >= g_soft_reads) {
+        DSD_FPRINTF(stderr, "frame %d dibit %d: getDibitSoft() gave only %d dibits\n", n + 1, index, g_soft_reads);
+        return 0;
+    }
+    const int pos = g_soft_read_pos[read];
+    const dsd_dibit_soft_t soft = stream_soft(pos, g_get_queue[pos]);
+    const int hi = soft.llr[0] < 0 ? -soft.llr[0] : soft.llr[0];
+    const int lo = soft.llr[1] < 0 ? -soft.llr[1] : soft.llr[1];
+    return frame_dibit_is(n, index, g_get_queue[pos], hi, lo);
+}
+
+/* The first burst's frames as the vocoder got them: the read-back dibits @p dibits[66..119] (the first frame and half
+   of the second) at the re-read's confidences, inverted in the high bit under -xx (@p inverted), then the stream's
+   (the second half of the second, the third) at getDibitSoft()'s. */
+static int
+first_burst_bits_carry_their_confidences(const int dibits[144], int inverted) {
+    int ok = 1;
+    for (int i = 0; i < 54; i++) {
+        const int received = dibits[66 + i];
+        const dsd_dibit_soft_t soft = reread_soft(66 + i, received);
+        const int want = inverted ? (received ^ 2) : received;
+        const int hi = soft.llr[0] < 0 ? -soft.llr[0] : soft.llr[0];
+        const int lo = soft.llr[1] < 0 ? -soft.llr[1] : soft.llr[1];
+        ok &= frame_dibit_is(i < 36 ? 0 : 1, i < 36 ? i : i - 36, want, hi, lo);
+    }
+    for (int i = 0; i < 54; i++) {
+        ok &= frame_dibit_is_stream_read(i < 18 ? 1 : 2, i < 18 ? 18 + i : i - 18, i);
+    }
+    return ok;
+}
+
+/* The second burst's frames, all read from the stream: its first frame (frame 4) and the first half of its second
+   (frame 5) through the slot reader, the 55th to 108th dibits getDibitSoft() gave; the second half of frame 5 and frame
+   6 after them. Every dibit of the 15 later frames, like the first burst's stream half, came through getDibitSoft(). */
+static int
+second_burst_bits_carry_their_confidences(void) {
+    int ok = 1;
+    for (int i = 0; i < 36; i++) {
+        ok &= frame_dibit_is_stream_read(3, i, 54 + i);
+        ok &= frame_dibit_is_stream_read(4, i, 54 + 36 + i);
+        ok &= frame_dibit_is_stream_read(5, i, 54 + 54 + 18 + i);
+    }
+    if (g_soft_reads != 54 + (5 * 108)) {
+        DSD_FPRINTF(stderr, "getDibitSoft() gave %d dibits, want %d\n", g_soft_reads, 54 + (5 * 108));
+        ok = 0;
+    }
+    return ok;
+}
+
+/* The 24 cells of each of the first burst's frames the interleave never reaches: bit 0 with no confidence. */
+static int
+first_burst_unmapped_cells_are_empty(void) {
+    int ok = 1;
+    for (int n = 0; n < 3; n++) {
+        int unmapped = 0;
+        for (int r = 0; r < 4; r++) {
+            for (int c = 0; c < 24; c++) {
+                unmapped += g_mbe_frames[n][r][c].bit == 0U && g_mbe_frames[n][r][c].reliability == 0U;
+            }
+        }
+        ok &= unmapped >= 24;
+    }
+    return ok;
+}
+
 /* Each bit of the first burst's frames carries its own confidence: the read-back's from the accept's re-read (the
    first frame and half of the second), the stream's from getDibitSoft() (the second half of the second, the third),
-   the high bit's from the first LLR, the low bit's from the second. Under -xx the read-back dibits are inverted in the
+   the high bit's from the first LLR, the low bit's from the second. So does each bit of a later burst's, all read
+   from the stream: its first frame and the first half of its second through the slot reader (each the stream's next
+   dibit, x2tdma_read_slot_dibit()), the rest as the first burst's are. Under -xx the read-back dibits are inverted in the
    high bit only (the stream's digitize() corrected already), their confidences staying with their bits. Frames go to
    the vocoder as soft decisions only, the 24 cells the interleave never reaches at bit 0 with no confidence. */
 static void
@@ -658,31 +737,9 @@ test_first_burst_carries_each_bits_confidence(void) {
         processX2TDMAvoice(&opts, &state);
         assert(g_hard_calls == 0);
         assert(g_mbe_calls == 18);
-        int ok = 1;
-        for (int i = 0; i < 54; i++) {
-            const int received = dibits[66 + i];
-            const dsd_dibit_soft_t soft = reread_soft(66 + i, received);
-            const int want = inverted ? (received ^ 2) : received;
-            const int hi = soft.llr[0] < 0 ? -soft.llr[0] : soft.llr[0];
-            const int lo = soft.llr[1] < 0 ? -soft.llr[1] : soft.llr[1];
-            ok &= frame_dibit_is(i < 36 ? 0 : 1, i < 36 ? i : i - 36, want, hi, lo);
-        }
-        for (int i = 0; i < 54; i++) {
-            const dsd_dibit_soft_t soft = stream_soft(i, g_get_queue[i]);
-            const int hi = soft.llr[0] < 0 ? -soft.llr[0] : soft.llr[0];
-            const int lo = soft.llr[1] < 0 ? -soft.llr[1] : soft.llr[1];
-            ok &= frame_dibit_is(i < 18 ? 1 : 2, i < 18 ? 18 + i : i - 18, g_get_queue[i], hi, lo);
-        }
-        /* The cells no dibit reaches. */
-        for (int n = 0; n < 3; n++) {
-            int unmapped = 0;
-            for (int r = 0; r < 4; r++) {
-                for (int c = 0; c < 24; c++) {
-                    unmapped += g_mbe_frames[n][r][c].bit == 0U && g_mbe_frames[n][r][c].reliability == 0U;
-                }
-            }
-            ok &= unmapped >= 24;
-        }
+        int ok = first_burst_bits_carry_their_confidences(dibits, inverted);
+        ok &= second_burst_bits_carry_their_confidences();
+        ok &= first_burst_unmapped_cells_are_empty();
         assert(ok);
     }
 }

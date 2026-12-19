@@ -379,11 +379,10 @@ make_burst_frames(burst_frames* b, int seed) {
     }
 }
 
-/* The read-back half of a voice superframe's first slot: the other timeslot's half, a CACH naming @p slot, the first
-   frame and half of the second, and the voice sync word. Returns where the first of them is in the stream. */
-static int
-push_voice_readback(const burst_frames* b, int slot, const char* sync) {
-    const int at = g_len;
+/* The 120 dibits before a voice superframe's first sync word: the other timeslot's half, a CACH naming @p slot, the
+   first frame and half of the second. */
+static void
+push_voice_prefix(const burst_frames* b, int slot) {
     push_filler(54);
     for (int i = 0; i < 12; i++) {
         push_dibit(i == 2 ? (slot ? 2 : 0) : ((i * 3) & 3));
@@ -394,14 +393,35 @@ push_voice_readback(const burst_frames* b, int slot, const char* sync) {
     for (int i = 0; i < 18; i++) {
         push_dibit(b->f2[i]);
     }
+}
+
+/* The read-back half of a voice superframe's first slot: its 120 dibits before the sync word (push_voice_prefix()),
+   and the voice sync word. Returns where the first of them is in the stream. */
+static int
+push_voice_readback(const burst_frames* b, int slot, const char* sync) {
+    const int at = g_len;
+    push_voice_prefix(b, slot);
     push_word(sync);
     return at;
 }
 
-/* The rest of the superframe, read from the stream: the first slot's live half, then five more slots on @p slot whose
-   embedded signalling says clear, each with the other timeslot's data sync word between, and the superframe's end. */
+/* The other timeslot's sync word between two bursts: @p sync, or none (NULL: direct mode, whose other timeslot carries
+   no sync word). */
 static void
-push_voice_rest(const burst_frames* b, int slot) {
+push_other_sync(const char* sync) {
+    if (sync != NULL) {
+        push_word(sync);
+    } else {
+        push_zeros(SYNC);
+    }
+}
+
+/* The rest of the superframe, read from the stream: the first slot's live half, then five more slots on @p slot whose
+   embedded signalling says clear, each with @p other_sync between (push_other_sync()), and the superframe's last 120
+   dibits: the next superframe's read-back prefix when @p next is not NULL (push_voice_prefix(), on @p slot), else
+   zeros. Returns where those 120 begin. */
+static int
+push_voice_rest_with(const burst_frames* b, int slot, const char* other_sync, const burst_frames* next) {
     for (int i = 18; i < 36; i++) {
         push_dibit(b->f2[i]);
     }
@@ -409,7 +429,7 @@ push_voice_rest(const burst_frames* b, int slot) {
         push_dibit(b->f3[i]);
     }
     push_zeros(12 + 54);
-    push_word(X2TDMA_BS_DATA_SYNC);
+    push_other_sync(other_sync);
     for (int j = 1; j < 6; j++) {
         push_filler(54);
         for (int i = 0; i < 12; i++) {
@@ -417,9 +437,20 @@ push_voice_rest(const burst_frames* b, int slot) {
         }
         push_zeros(36 + 18 + 24 + 18 + 36);
         push_zeros(12 + 54);
-        push_word(X2TDMA_BS_DATA_SYNC);
+        push_other_sync(other_sync);
     }
-    push_zeros(54 + 12 + 54);
+    const int tail = g_len;
+    if (next != NULL) {
+        push_voice_prefix(next, slot);
+    } else {
+        push_zeros(54 + 12 + 54);
+    }
+    return tail;
+}
+
+static void
+push_voice_rest(const burst_frames* b, int slot) {
+    (void)push_voice_rest_with(b, slot, X2TDMA_BS_DATA_SYNC, NULL);
 }
 
 static void
@@ -504,6 +535,11 @@ check_first_burst(const char* what, const burst_frames* b, int slot, uint8_t con
     }
     if (g_hard_calls != 0) {
         DSD_FPRINTF(stderr, "%s: %d frames reached the hard decoder\n", what, g_hard_calls);
+        rc = 1;
+    }
+    /* A whole superframe: its six bursts' 18 frames, every one to the soft decoder. */
+    if (g_soft_calls != 18 || g_log_count != 18) {
+        DSD_FPRINTF(stderr, "%s: %d soft calls, %d frames decoded, want 18 of each\n", what, g_soft_calls, g_log_count);
         rc = 1;
     }
     rc |= check_frame(what, 0, b->f1, 36, conf + 66);
@@ -637,8 +673,12 @@ test_two_level_reader_before_the_sync_leaks_nothing(void) {
     return rc;
 }
 
-/* Steady state: superframes back to back, the next sync word read right after the last superframe ended, so the 120
-   dibits before it are what the decoder itself read; every frame of both first bursts decodes as sent. */
+/* Steady state: superframes back to back. The last 120 dibits of the first superframe are the second one's read-back
+   prefix, which the first superframe's decoder reads past as its end; the hunt then reads the second's sync word, 24
+   symbols after the first superframe ended, and the second superframe follows it with no hunt gap. The second carries
+   no other sync word (direct mode) and the transmission is not taken as corroborated before it: it plays only because
+   it follows a whole superframe. Every frame of both first bursts decodes as sent, the second's read-back as the
+   decoder itself read it. */
 static int
 test_back_to_back_superframes_decode_the_same(void) {
     rig r;
@@ -646,29 +686,58 @@ test_back_to_back_superframes_decode_the_same(void) {
         rig_close(&r);
         return 1;
     }
-    int rc = run_voice("first superframe", &r, HUNT_LEAD, 0, 0);
-    burst_frames b;
-    make_burst_frames(&b, 3);
-    const int at = push_voice_readback(&b, 0, X2TDMA_BS_VOICE_SYNC);
-    push_voice_rest(&b, 0);
-    /* The decoder read the first 120 of them as the end of the last superframe; the hunt reads the sync word. */
-    for (int i = 0; i < VOICE_PREFIX; i++) {
-        (void)get_dibit_and_analog_signal(r.opts, r.state, NULL);
+    burst_frames first;
+    burst_frames second;
+    make_burst_frames(&first, 1);
+    make_burst_frames(&second, 3);
+    push_filler(HUNT_LEAD);
+    const int first_at = push_voice_readback(&first, 0, X2TDMA_BS_VOICE_SYNC);
+    const int at = push_voice_rest_with(&first, 0, X2TDMA_BS_DATA_SYNC, &second);
+    push_word(X2TDMA_BS_VOICE_SYNC);
+    (void)push_voice_rest_with(&second, 0, NULL, NULL);
+
+    int rc = 0;
+    if (hunt(r.opts, r.state, first_at + VOICE_PREFIX + SYNC - g_pos) != DSD_SYNC_X2TDMA_VOICE_POS) {
+        DSD_FPRINTF(stderr, "first superframe: no X2-TDMA voice sync\n");
+        rig_close(&r);
+        return 1;
     }
+    uint8_t first_conf[VOICE_PREFIX][2];
+    expect_readback_conf(r.opts, r.state, first_at, VOICE_PREFIX, first_conf);
+    processX2TDMAvoice(r.opts, r.state);
+    rc |= check_first_burst("first superframe", &first, 0, first_conf, 0);
+    if (g_pos != at + VOICE_PREFIX) {
+        DSD_FPRINTF(stderr, "first superframe: read to %d, the second's sync word begins at %d\n", g_pos,
+                    at + VOICE_PREFIX);
+        rc = 1;
+    }
+
     g_log_count = 0;
     g_hard_calls = 0;
+    g_soft_calls = 0;
+    r.state->x2tdma_corroborated = 0U;
     const int sync = hunt(r.opts, r.state, SYNC);
     if (sync != DSD_SYNC_X2TDMA_VOICE_POS) {
         DSD_FPRINTF(stderr, "second superframe: sync %d\n", sync);
         rig_close(&r);
         return 1;
     }
+    if (r.state->x2tdma_superframe_valid == 0U
+        || (uint32_t)(r.state->symbolcnt - r.state->x2tdma_superframe_end_symbol) != (uint32_t)SYNC) {
+        DSD_FPRINTF(stderr, "second superframe: sync word not right after the first superframe's end (%u symbols)\n",
+                    (unsigned)(r.state->symbolcnt - r.state->x2tdma_superframe_end_symbol));
+        rc = 1;
+    }
     uint8_t conf[VOICE_PREFIX][2];
     expect_readback_conf(r.opts, r.state, at, VOICE_PREFIX, conf);
     processX2TDMAvoice(r.opts, r.state);
-    rc |= check_first_burst("second superframe", &b, 0, conf, 0);
-    if (g_log_count != 18) {
-        DSD_FPRINTF(stderr, "second superframe: %d frames decoded, want 18\n", g_log_count);
+    rc |= check_first_burst("second superframe", &second, 0, conf, 0);
+    if (r.state->x2tdma_corroborated == 0U) {
+        DSD_FPRINTF(stderr, "second superframe: following a whole superframe did not corroborate it\n");
+        rc = 1;
+    }
+    if (g_pos != g_len) {
+        DSD_FPRINTF(stderr, "second superframe: read %d of %d symbols\n", g_pos, g_len);
         rc = 1;
     }
     rig_close(&r);
