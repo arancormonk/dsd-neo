@@ -835,6 +835,40 @@ test_live_second_half_reliability_and_debug_output(void) {
     assert(g_cach_calls == 1);
 }
 
+/* The read-back half, read from the payload buffer: every cached position takes the confidence of its own dibit, the
+   last slot-type dibit (65) and the sync's (66..89) included, not the one before it. */
+static void
+test_read_back_confidences_stay_with_their_dibits(void) {
+    static dsd_opts opts;
+    static dsd_state state;
+    static int payload[90];
+    static dsd_dibit_soft_t reliab[90];
+    DSD_MEMSET(&opts, 0, sizeof(opts));
+    prepare_state(&state, payload, reliab);
+    reset_fixture();
+    state.dmr_stereo = 0;
+    state.min = 0;
+    state.lmid = 10;
+    state.center = 20;
+    state.umid = 30;
+    state.max = 40;
+    prepare_live_symbols(173U, 3);
+
+    dmr_data_sync(&opts, &state);
+
+    assert(g_handler_calls == 1);
+    for (size_t i = 0; i < 90U; i++) {
+        if (state.dmr_stereo_reliab[i] != reliab[i].reliability) {
+            DSD_FPRINTF(stderr, "read-back position %zu cached confidence %u, its own entry %u\n", i,
+                        state.dmr_stereo_reliab[i], reliab[i].reliability);
+        }
+        assert(state.dmr_stereo_reliab[i] == reliab[i].reliability);
+    }
+    assert(state.dmr_stereo_reliab[65] == 105U);
+    assert(state.dmr_stereo_reliab[66] == 106U);
+    assert(state.dmr_stereo_reliab[89] == 129U);
+}
+
 /* Issue #575: the carrier boundary moved the carrier count while the burst's live half was read (a replay read adopting
    a recorded retune). The CACH read before it may complete a short LC of the carrier left, which would then decode
    after the boundary ended that carrier's calls: nothing in the burst dispatches, the blocks and CACH fragments gathered
@@ -1196,6 +1230,7 @@ main(void) {
     test_golay_failure_resets_and_skips_live_tail();
     test_burst_not_read_back_whole_decodes_nothing();
     test_live_second_half_reliability_and_debug_output();
+    test_read_back_confidences_stay_with_their_dibits();
     test_live_half_split_by_a_carrier_boundary_is_dropped();
     test_live_half_cut_by_an_input_interruption_is_dropped();
     test_slot_type_split_by_a_carrier_boundary_notes_nothing();
