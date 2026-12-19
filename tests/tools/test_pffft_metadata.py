@@ -190,7 +190,7 @@ class PinTests(unittest.TestCase):
         reached = closure({"src/pffft_v3_tu.c": b'#include "pffft_impl.h"\n',
                            "src/pffft_impl.h": b'  #  include "pffft.h"\n#include "simd/pf_float.h"\n#include <math.h>\n',
                            "src/simd/pf_float.h": b'#include "pf_sse1_float.h"\n'})
-        self.assertTrue({"include/pffft/pffft.h", "src/simd/pf_sse1_float.h"} <= reached)
+        self.assertLessEqual({"include/pffft/pffft.h", "src/simd/pf_sse1_float.h"}, reached)
         # A nested header that the archive holds but the list lacks is refused by name.
         nested = {"src/pffft.c": b'#include "pffft_impl.h"\n', "src/pffft_impl.h": b'#include "simd/pf_float.h"\n',
                   "src/simd/pf_float.h": b'#include "../pffft_new_select.h"\n',
