@@ -34,16 +34,7 @@ typedef enum {
 /** The most bytes a raw record holds. */
 #define DSD_MBE_RECORD_MAX_BYTES 13U
 
-/** The file types dsd_mbe_open::type and dsd_state::mbe_file_type name. */
-enum {
-    DSD_MBE_FILE_IMB = 0,      /**< .imb: IMBE records with the total alone (older captures, other tools) */
-    DSD_MBE_FILE_AMB = 1,      /**< .amb: AMBE 2450 records */
-    DSD_MBE_FILE_DMB = 2,      /**< .dmb: D-STAR AMBE 2400 frames in AMBE records */
-    DSD_MBE_FILE_SDRTRUNK = 3, /**< an SDRTrunk export (named .mbe) */
-    DSD_MBE_FILE_IMC = 4,      /**< .imc: IMBE records with their decode context */
-};
-
-/** The record layout of a raw file of @p type (one of the DSD_MBE_FILE_* raw types). */
+/** The record layout of a raw file of @p type (one of the DSD_MBE_FILE_* raw types, <dsd-neo/core/file_io.h>). */
 dsd_mbe_record_format dsd_mbe_file_record_format(int type);
 
 /** What one record read found (dsd_mbe_file_read_record()). */

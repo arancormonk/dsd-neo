@@ -91,11 +91,16 @@ void PrintAMBEData(dsd_opts* opts, const dsd_state* state, const char* ambe_d);
  *  PrintAMBEData()'s -Z layout with @p errs and @p errs2 as its error fields, on a line of its own. */
 void dsd_print_held_ambe_data(const dsd_opts* opts, const char* ambe_d, int errs, int errs2);
 void PrintIMBEData(dsd_opts* opts, const dsd_state* state, const char* imbe_d);
-/** One whole IMBE 4400 record from opts->mbe_in_f, taken as playback takes it (error counts, -Z, the frame log): 0, or
- *  1 when no whole record could be read (the end, a record cut short, a read error), with nothing written. The record
- *  is the file's: 13 bytes when state->mbe_file_type says openMbeInFile() found an .imc file, else the 12 of an .imb
- *  file (and of a stream a caller attached without opening it). */
+/** One whole .imb record (12 bytes: the total, then the frame) from opts->mbe_in_f, taken as playback takes it (error
+ *  counts, -Z, the frame log): 0, or 1 when no whole record could be read (the end, a record cut short, a read
+ *  error), with nothing written. The reader of a DSD_MBE_FILE_IMB file and of saveImbe4400Data()'s records. */
 int readImbe4400Data(dsd_opts* opts, dsd_state* state, char* imbe_d);
+/** One whole .imc record (13 bytes: the total, the frame, the context byte) from opts->mbe_in_f, as
+ *  readImbe4400Data(): the reader of a DSD_MBE_FILE_IMC file and of the IMBE records the capture writes
+ *  (dsd_mbe_out_write(), dsd_mbe_out_write_result()), a stream a caller attached included. The two record sizes
+ *  differ, so each stream is read with the reader of what was written to it; neither looks at
+ *  state->mbe_file_type. state->errs takes the record's C0 count when it has one, else its total. */
+int readImbeContextData(dsd_opts* opts, dsd_state* state, char* imbe_d);
 /** One whole AMBE 2450 record from opts->mbe_in_f, as readImbe4400Data(). */
 int readAmbe2450Data(dsd_opts* opts, dsd_state* state, char* ambe_d);
 /** Replay an SDRTrunk JSON MBE file from the start of opts->mbe_in_f.
@@ -124,9 +129,21 @@ void read_sdrtrunk_json_format(dsd_opts* opts, dsd_state* state);
 void dsd_mbe_file_end_replayed_call(dsd_opts* opts, dsd_state* state);
 /** The largest SDRTrunk JSON MBE file read_sdrtrunk_json_format() plays: 64 MiB, hours of one call's frames. */
 #define DSD_SDRTRUNK_JSON_MAX_BYTES (64UL * 1024UL * 1024UL)
+
+/** The file types state->mbe_file_type names, by the file's 4-byte cookie. */
+enum {
+    DSD_MBE_FILE_IMB = 0,      /**< .imb: IMBE records with the total alone (older captures, other tools) */
+    DSD_MBE_FILE_AMB = 1,      /**< .amb: AMBE 2450 records */
+    DSD_MBE_FILE_DMB = 2,      /**< .dmb: D-STAR AMBE 2400 frames in AMBE records */
+    DSD_MBE_FILE_SDRTRUNK = 3, /**< an SDRTrunk export (named .mbe) */
+    DSD_MBE_FILE_IMC = 4,      /**< .imc: IMBE records with their decode context */
+};
+
 /** Opens opts->mbe_in_file and reads its cookie: opts->mbe_in_f the stream (NULL when refused) and state->mbe_file_type
- *  its type (-1 first; a cookie cut short keeps an .mbe file open as SDRTrunk, type 3); a refusal is logged with the
- *  file's name. Never reads the exit flag. */
+ *  its type, one of DSD_MBE_FILE_* (-1 first; a cookie cut short keeps an .mbe file open as SDRTrunk); a refusal is
+ *  logged with the file's name. Never reads the exit flag. A caller that reads the records itself takes the reader of
+ *  the type found: readImbe4400Data() for DSD_MBE_FILE_IMB, readImbeContextData() for DSD_MBE_FILE_IMC,
+ *  readAmbe2450Data() for DSD_MBE_FILE_AMB and DSD_MBE_FILE_DMB. */
 void openMbeInFile(dsd_opts* opts, dsd_state* state);
 
 /** Record format of an MBE capture (-d) file; its 4-byte header and its extension name it. */

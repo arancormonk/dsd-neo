@@ -9,7 +9,8 @@
  *
  * The shared library keeps one SONAME through its 2.x releases, so a build made against the release it needs can
  * load an older one. That library refuses a result with a flag it does not know (MBE_PROCESS_FLAG_SOFT_REJECTED,
- * from 2.6.16), and the frame plays silent. The start says so once.
+ * from 2.6.16), so a saved frame marked as rejected by a soft-decision decoder plays silent on replay (one a hard
+ * D-STAR decode rejected carries a flag older releases know, and repeats). The start says so once.
  */
 
 #ifndef DSD_NEO_RUNTIME_BOOTSTRAP_MBE_RELEASE_H

@@ -1237,7 +1237,7 @@ bootstrap_log_startup_banner(void) {
     LOG_INFO("NOTICE: MBElib-neo Version: %s\n", versionstr);
     if (dsd_mbe_release_older(versionstr, DSD_MBE_MIN_RELEASE)) {
         LOG_ERROR("The mbelib-neo library that was loaded is %s; this build needs %s or newer. Until it is updated, a "
-                  "saved frame its decoder had rejected plays silent on -r.\n",
+                  "saved frame that a soft-decision decoder had rejected plays silent on -r.\n",
                   versionstr, DSD_MBE_MIN_RELEASE);
     }
 

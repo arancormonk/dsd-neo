@@ -620,10 +620,17 @@ dsd_mbe_file_take_ambe(dsd_opts* opts, dsd_state* state, const dsd_mbe_file_reco
 int
 readImbe4400Data(dsd_opts* opts, dsd_state* state, char* imbe_d) {
     dsd_mbe_file_record rec;
-    /* The file's record: an .imc file's has its context byte behind the frame. */
-    const dsd_mbe_record_format format =
-        state->mbe_file_type == DSD_MBE_FILE_IMC ? DSD_MBE_RECORD_IMBE_CONTEXT : DSD_MBE_RECORD_IMBE_4400;
-    if (dsd_mbe_file_read_record(opts->mbe_in_f, format, &rec) != DSD_MBE_READ_OK) {
+    if (dsd_mbe_file_read_record(opts->mbe_in_f, DSD_MBE_RECORD_IMBE_4400, &rec) != DSD_MBE_READ_OK) {
+        return 1;
+    }
+    dsd_mbe_file_take_imbe(opts, state, &rec, imbe_d, NULL);
+    return 0;
+}
+
+int
+readImbeContextData(dsd_opts* opts, dsd_state* state, char* imbe_d) {
+    dsd_mbe_file_record rec;
+    if (dsd_mbe_file_read_record(opts->mbe_in_f, DSD_MBE_RECORD_IMBE_CONTEXT, &rec) != DSD_MBE_READ_OK) {
         return 1;
     }
     dsd_mbe_file_take_imbe(opts, state, &rec, imbe_d, NULL);

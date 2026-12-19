@@ -14,8 +14,11 @@
  * Each round trip here decodes a sequence of frames live with an attached capture, plays the capture back with -r's
  * own code, and compares the two frame by frame at the point where the vocoder hands its samples to the voice chain:
  * the samples, what the vocoder said they are, and its status marks. The sequences hold frames the decoders reject and
- * runs of them long enough to mute, and each trip is run once more with the records' marks taken away, which must
- * then differ: without that, a round trip of frames that all simply play would prove nothing.
+ * runs of them long enough to mute, and each trip is run once more with the records as an older capture holds them
+ * (the marks taken away, or as .imb), which must then differ: without that, a round trip of frames that all simply
+ * play would prove nothing. Two trips are controls the other way, where the older record already held all the live
+ * decode had, and must replay the same: hard-decision NXDN (its decode is all in its counts) and P25 Phase 1 under
+ * RC4 (the keystream leaves the synthesis no context).
  */
 
 #include <dsd-neo/core/file_io.h>
@@ -41,6 +44,37 @@ enum {
     TRACE_MAX = 320,      /* the most frames one trace holds */
     AMBE_RECORD_BYTES = 8 /* the error byte, six of the frame, its last bit under the marks */
 };
+
+/* A read-write stream on a file of its own in the test's temporary folder (tmpfile() puts its file where the C
+   runtime likes, which an ordinary user cannot always write), and its end: closed and the file removed. */
+typedef struct {
+    FILE* f;
+    char path[DSD_TEST_PATH_MAX];
+} temp_stream;
+
+static FILE*
+temp_stream_open(temp_stream* t, const char* prefix) {
+    t->f = NULL;
+    const int fd = dsd_test_mkstemp(t->path, sizeof(t->path), prefix);
+    if (fd < 0) {
+        return NULL;
+    }
+    t->f = dsd_test_fdopen(fd, "w+b");
+    if (t->f == NULL) {
+        (void)dsd_close(fd);
+        (void)remove(t->path);
+    }
+    return t->f;
+}
+
+static void
+temp_stream_close(temp_stream* t) {
+    if (t->f != NULL) {
+        (void)fclose(t->f);
+        t->f = NULL;
+        (void)remove(t->path);
+    }
+}
 
 static int
 expect_int(const char* tag, long got, long want) {
@@ -372,8 +406,12 @@ frame_seed(int slot, int index) {
 
 static int
 live_decode(const trip_case* c, voice_trace live[2], capture_bytes caps[2]) {
-    FILE* out[2] = {tmpfile(), c->slots == 2 ? tmpfile() : NULL};
+    temp_stream streams[2] = {{NULL, {0}}, {NULL, {0}}};
+    FILE* out[2] = {temp_stream_open(&streams[0], "mbe_capture_slot1"),
+                    c->slots == 2 ? temp_stream_open(&streams[1], "mbe_capture_slot2") : NULL};
     if (!out[0] || (c->slots == 2 && !out[1])) {
+        temp_stream_close(&streams[0]);
+        temp_stream_close(&streams[1]);
         return 1;
     }
     DSD_MEMSET(&g_opts, 0, sizeof(g_opts));
@@ -429,7 +467,7 @@ live_decode(const trip_case* c, voice_trace live[2], capture_bytes caps[2]) {
         if (fflush(out[slot]) == 0 && fseek(out[slot], 0, SEEK_SET) == 0) {
             caps[slot].len = fread(caps[slot].bytes, 1U, sizeof(caps[slot].bytes), out[slot]);
         }
-        fclose(out[slot]);
+        temp_stream_close(&streams[slot]);
     }
     g_opts.mbe_out_f = NULL;
     g_opts.mbe_out_fR = NULL;
@@ -869,7 +907,8 @@ imbe_sequence_frame(imbe_frame* f, const imbe_trip_case* c, int index, uint32_t*
 
 static int
 live_decode_imbe(const imbe_trip_case* c, voice_trace* live, unsigned char* cap, size_t cap_size, size_t* cap_len) {
-    FILE* out = tmpfile();
+    temp_stream stream;
+    FILE* out = temp_stream_open(&stream, "mbe_capture_imbe");
     if (!out) {
         return 1;
     }
@@ -919,7 +958,7 @@ live_decode_imbe(const imbe_trip_case* c, voice_trace* live, unsigned char* cap,
     if (fflush(out) == 0 && fseek(out, 0, SEEK_SET) == 0) {
         *cap_len = fread(cap, 1U, cap_size, out);
     }
-    fclose(out);
+    temp_stream_close(&stream);
     g_opts.mbe_out_f = NULL;
     dsd_state_ext_free_all(&g_state);
     return rc;
@@ -1177,7 +1216,8 @@ test_imc_total_out_of_range_is_concealed(void) {
    dsd_state. Slot 1 carries clean frames, slot 2 frames with two C0 errors. */
 static int
 test_x2tdma_records_are_each_frames_own(void) {
-    FILE* out = tmpfile();
+    temp_stream stream;
+    FILE* out = temp_stream_open(&stream, "mbe_capture_x2");
     if (!out) {
         return 1;
     }
@@ -1213,7 +1253,7 @@ test_x2tdma_records_are_each_frames_own(void) {
     if (fflush(out) == 0 && fseek(out, 0, SEEK_SET) == 0) {
         len = fread(cap, 1U, sizeof(cap), out);
     }
-    fclose(out);
+    temp_stream_close(&stream);
     g_opts.mbe_out_f = NULL;
     dsd_state_ext_free_all(&g_state);
     rc |= expect_int("X2-TDMA: every frame of both slots was captured", (long)len, (long)sizeof(cap));

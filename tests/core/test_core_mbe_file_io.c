@@ -3432,6 +3432,37 @@ mbe_out_test_reset(dsd_opts* opts, dsd_state* state, const char* dir) {
     state->frame_dispatch_synctype = DSD_SYNC_NONE;
 }
 
+/* A read-write stream on a file of its own in the test's temporary folder (tmpfile() puts its file where the C
+   runtime likes, which an ordinary user cannot always write), and its end: closed and the file removed. */
+typedef struct {
+    FILE* f;
+    char path[DSD_TEST_PATH_MAX];
+} temp_stream;
+
+static FILE*
+temp_stream_open(temp_stream* t, const char* prefix) {
+    t->f = NULL;
+    const int fd = dsd_test_mkstemp(t->path, sizeof(t->path), prefix);
+    if (fd < 0) {
+        return NULL;
+    }
+    t->f = dsd_test_fdopen(fd, "w+b");
+    if (t->f == NULL) {
+        (void)dsd_close(fd);
+        (void)remove(t->path);
+    }
+    return t->f;
+}
+
+static void
+temp_stream_close(temp_stream* t) {
+    if (t->f != NULL) {
+        (void)fclose(t->f);
+        t->f = NULL;
+        (void)remove(t->path);
+    }
+}
+
 /* Issue #1127: a record the capture writes from a frame's synthesis result keeps what mbelib-neo judged the frame by.
    The error byte: an .amb record's C0 count and total behind DSD_MBE_AMB_ERR_FLAG when the synthesis had C0 context,
    the total alone below the flag when it had none; a .dmb record's total. The last byte: the frame's 49th bit under
@@ -3494,7 +3525,8 @@ test_ambe_result_records_carry_the_decode(void) {
                 }
                 char tag[96];
                 DSD_SNPRINTF(tag, sizeof tag, "%s, last bit %d, slot %d", cases[i].tag, last, slot + 1);
-                FILE* out = tmpfile();
+                temp_stream out_stream;
+                FILE* out = temp_stream_open(&out_stream, "mbe_record_bytes");
                 if (!out) {
                     return 1;
                 }
@@ -3547,7 +3579,7 @@ test_ambe_result_records_carry_the_decode(void) {
                 /* The fields an AMBE record has nothing to say about read 0, whatever the caller's struct held. */
                 rc |= expect_int(tag, context.c4_errors, 0);
                 rc |= expect_int(tag, context.provoice, 0);
-                fclose(out);
+                temp_stream_close(&out_stream);
                 opts.mbe_out_f = NULL;
                 opts.mbe_out_fR = NULL;
             }
@@ -3556,7 +3588,8 @@ test_ambe_result_records_carry_the_decode(void) {
 
     /* Counts alone: the record of a caller that has no result, as it has always been written, and what its last byte
        says to a reader of the marks: nothing, whatever its other bits hold. */
-    FILE* out = tmpfile();
+    temp_stream out_stream;
+    FILE* out = temp_stream_open(&out_stream, "mbe_record_bytes");
     if (!out) {
         return 1;
     }
@@ -3574,7 +3607,7 @@ test_ambe_result_records_carry_the_decode(void) {
     rc |= read_bytes(out, bytes, sizeof bytes);
     rc |= expect_byte("counts alone: error byte", bytes[0], 0xA5);
     rc |= expect_byte("counts alone: last byte unmarked", bytes[7], 1);
-    fclose(out);
+    temp_stream_close(&out_stream);
     opts.mbe_out_f = NULL;
     static const unsigned char unmarked_tails[] = {0x00, 0x01, 0x21, 0x40, 0x61, 0x7F};
     for (size_t i = 0; i < sizeof(unmarked_tails); i++) {
@@ -3644,7 +3677,8 @@ test_imbe_context_records(void) {
     char bits[88];
     set_bits_from_bytes(bits, payload, sizeof payload);
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
-        FILE* out = tmpfile();
+        temp_stream out_stream;
+        FILE* out = temp_stream_open(&out_stream, "mbe_record_bytes");
         if (!out) {
             return 1;
         }
@@ -3668,7 +3702,7 @@ test_imbe_context_records(void) {
         rc |= expect_byte(cases[i].tag, bytes[0], cases[i].want_total);
         rc |= expect_true(cases[i].tag, memcmp(bytes + 1, payload, sizeof payload) == 0);
         rc |= expect_byte(cases[i].tag, bytes[12], cases[i].want_context);
-        fclose(out);
+        temp_stream_close(&out_stream);
         opts.mbe_out_f = NULL;
 
         /* As -r takes it. */
@@ -3736,7 +3770,8 @@ test_imbe_context_records(void) {
     }
 
     /* A 12-byte .imb record (older captures, other tools, saveImbe4400Data()): the total alone, in both counts. */
-    FILE* out = tmpfile();
+    temp_stream out_stream;
+    FILE* out = temp_stream_open(&out_stream, "mbe_record_bytes");
     if (!out) {
         return 1;
     }
@@ -3751,7 +3786,7 @@ test_imbe_context_records(void) {
     DSD_MEMSET(&rec, 0xFF, sizeof rec);
     rc |= read_bytes(out, rec.bytes, 12U);
     rec.len = 12U;
-    fclose(out);
+    temp_stream_close(&out_stream);
     opts.mbe_out_f = NULL;
     char decoded[88];
     dsd_mbe_record_context context;
@@ -3766,8 +3801,9 @@ test_imbe_context_records(void) {
                      0);
     rc |= expect_int("legacy imb record: the total shows in both counts", state.errs == 9 && state.errs2 == 9, 1);
 
-    /* The public reader takes the file's record: two .imc records in turn, each whole, and no part of a cut one. An
-       .imb file still reads 12 bytes a record. */
+    /* The public readers, one per record: readImbeContextData() takes an .imc file's 13 bytes, readImbe4400Data()
+       an .imb file's 12; two records in turn, each whole, and no part of a cut one. openMbeInFile() names the file's
+       type for the caller to choose the reader by. */
     for (int imc = 0; imc <= 1; imc++) {
         const size_t record = imc ? 13U : 12U;
         for (size_t cut = 0; cut <= 1; cut++) {
@@ -3807,20 +3843,21 @@ test_imbe_context_records(void) {
             if (opts.mbe_in_f != NULL) {
                 char first[88];
                 char second[88];
-                rc |= expect_int(tag, readImbe4400Data(&opts, &state, first), 0);
+                int (*const read_record)(dsd_opts*, dsd_state*, char*) = imc ? readImbeContextData : readImbe4400Data;
+                rc |= expect_int(tag, read_record(&opts, &state, first), 0);
                 rc |= expect_int(tag, state.errs2, 3);
                 rc |= expect_int(tag, state.errs, imc ? 1 : 3);
                 rc |= expect_bits(tag, first, bits, sizeof first);
                 /* The second record: whole, or cut one byte short and then not read at all. */
                 state.errs = -1;
                 state.errs2 = -1;
-                rc |= expect_int(tag, readImbe4400Data(&opts, &state, second), cut ? 1 : 0);
+                rc |= expect_int(tag, read_record(&opts, &state, second), cut ? 1 : 0);
                 if (!cut) {
                     rc |= expect_int(tag, state.errs2, 4);
                     rc |= expect_int(tag, state.errs, imc ? 2 : 4);
                     rc |= expect_int(tag, second[0] != bits[0], 1);
                     rc |= expect_bits(tag, second + 1, bits + 1, sizeof second - 1U);
-                    rc |= expect_int(tag, readImbe4400Data(&opts, &state, second), 1);
+                    rc |= expect_int(tag, read_record(&opts, &state, second), 1);
                 } else {
                     rc |= expect_int(tag, state.errs2, -1);
                 }
@@ -3829,6 +3866,63 @@ test_imbe_context_records(void) {
             }
             (void)remove(path);
         }
+    }
+
+    /* A stream a caller attached: what the capture writes to it, three frames with their results, reads back whole
+       with readImbeContextData(), whatever file type an earlier playback left in state. And the old records
+       (saveImbe4400Data()) read back with readImbe4400Data() the same way. */
+    for (int old_records = 0; old_records <= 1; old_records++) {
+        temp_stream attached;
+        FILE* stream = temp_stream_open(&attached, "mbe_attached_stream");
+        if (!stream) {
+            return 1;
+        }
+        mbe_out_test_reset(&opts, &state, NULL);
+        state.synctype = DSD_SYNC_P25P1_POS;
+        opts.mbe_out_f = stream;
+        for (int n = 0; n < 3; n++) {
+            char frame[88];
+            DSD_MEMCPY(frame, bits, sizeof frame);
+            frame[n] = (char)!frame[n];
+            if (old_records) {
+                state.errs2 = 2 + n;
+                saveImbe4400Data(&opts, &state, frame);
+            } else {
+                mbe_process_result result;
+                mbe_initProcessResult(&result);
+                result.flags = both;
+                result.c0_errors = 1;
+                result.total_errors = 2 + n;
+                result.protected_errors = 1 + n;
+                dsd_mbe_out_write_result(&opts, &state, 0, 0, DSD_MBE_OUT_FORMAT_IMBE, frame, &result);
+            }
+        }
+        fflush(stream);
+        rc |= expect_int(old_records ? "attached stream: three imb records" : "attached stream: three imc records",
+                         (int)ftell(stream), old_records ? 36 : 39);
+        rewind(stream);
+        opts.mbe_out_f = NULL;
+        opts.mbe_in_f = stream;
+        /* The type of a file played before is not this stream's. */
+        state.mbe_file_type = old_records ? DSD_MBE_FILE_IMC : DSD_MBE_FILE_IMB;
+        for (int n = 0; n < 3; n++) {
+            char frame[88];
+            char got[88];
+            DSD_MEMCPY(frame, bits, sizeof frame);
+            frame[n] = (char)!frame[n];
+            const int read_rc =
+                old_records ? readImbe4400Data(&opts, &state, got) : readImbeContextData(&opts, &state, got);
+            rc |= expect_int("attached stream: a record is read", read_rc, 0);
+            rc |= expect_bits("attached stream: the frame written", got, frame, sizeof got);
+            rc |= expect_int("attached stream: its total", state.errs2, 2 + n);
+            rc |= expect_int("attached stream: its first count", state.errs, old_records ? 2 + n : 1);
+        }
+        char past[88];
+        rc |= expect_int("attached stream: then the end",
+                         old_records ? readImbe4400Data(&opts, &state, past) : readImbeContextData(&opts, &state, past),
+                         1);
+        temp_stream_close(&attached);
+        opts.mbe_in_f = NULL;
     }
 
     /* The record sizes -r reads by file type. */
