@@ -187,8 +187,8 @@ namespace {
 // before pffft sees it, and left as it was.
 void
 test_misaligned() {
-    alignas(64) float data[2 * 64 + 4];
-    alignas(64) float original[2 * 64 + 4];
+    alignas(64) float data[2 * 64 + 4] = {};
+    alignas(64) float original[2 * 64 + 4] = {};
     fill(data + 1, 64);
     std::memcpy(original, data, sizeof(data));
     assert(!cache.forward(64, data + 1));
