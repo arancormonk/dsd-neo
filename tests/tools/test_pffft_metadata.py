@@ -255,6 +255,10 @@ class PinTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "cannot resolve"):
                 closure({"src/pffft_common.c": line, "src/pffft_extra.h": b""})
         closure({"src/pffft_common.c": b'#include "pffft.h" /* the API */\n#include <stdint.h> // C99\n'})
+        # The scan for hidden directives stays linear on runs of comments (a backtracking pattern would not end).
+        self.assertFalse(updater.names_include("#/*" + "*//*" * 50000))
+        self.assertTrue(updater.names_include("#/*" + "*//*" * 50000 + "*/ include"))
+        self.assertFalse(updater.names_include("#include_next <a.h>"))
 
     @unittest.skipUnless(os.environ.get("DSD_PFFFT_SOURCE_DIR"), "the configured PFFFT source (set by CTest)")
     def test_configured_source_closure_is_listed(self):
