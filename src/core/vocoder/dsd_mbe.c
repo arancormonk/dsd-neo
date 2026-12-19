@@ -342,15 +342,33 @@ init_mbe_file_result(mbe_process_result* result, int stored_errors) {
     result->protected_errors = result->total_errors;
 }
 
-/* One whole record @p rec of the committed .imb file, taken (-Z, the frame log) and played. */
+/* One whole record @p rec of the committed .imb or .imc file, taken (-Z, the frame log) and played. An .imc record
+   gives the synthesis back what the live decode gave it (issue #1127): the C0 and C4 context, without which mbelib
+   repeats every frame with more than 5 errors in all, and the ProVoice mark. An .imb record has the total alone and
+   plays as it always has. */
 static void
 play_imbe_file_frame(dsd_opts* opts, dsd_state* state, const dsd_mbe_file_record* rec, char file_err_str[260],
                      int want_static_wav) {
     char imbe_d[88];
-    dsd_mbe_file_take_imbe(opts, state, rec, imbe_d);
+    dsd_mbe_record_context record;
+    dsd_mbe_file_take_imbe(opts, state, rec, imbe_d, &record);
     file_err_str[0] = '\0';
     mbe_process_result result;
-    init_mbe_file_result(&result, state->errs2);
+    init_mbe_file_result(&result, record.total);
+    if (record.c0_valid) {
+        /* mbelib-neo reads the two counts as "C0 of 2 or more" and "C4 not 0"; the record keeps C0 and whether C4
+           had errors. */
+        result.flags |= MBE_PROCESS_FLAG_C0_VALID | MBE_PROCESS_FLAG_C4_VALID;
+        result.c0_errors = record.c0;
+        result.c4_errors = record.c4_errors;
+        result.protected_errors = record.total - record.c0;
+    }
+    if (record.soft) {
+        result.flags |= MBE_PROCESS_FLAG_SOFT_INPUT;
+    }
+    if (record.provoice) {
+        result.flags |= MBE_PROCESS_FLAG_PROVOICE;
+    }
     int ret = mbe_processImbe4400Dataf(state->audio_out_temp_buf, &result, imbe_d, state->cur_mp, state->prev_mp,
                                        state->prev_mp_enhanced);
     (void)store_process_result(ret, state->audio_out_temp_buf, &state->errs, &state->errs2, file_err_str,
@@ -410,7 +428,7 @@ decode_ambe_file_frame(dsd_state* state, char ambe_d[49], const dsd_mbe_record_c
     mbe_process_result result;
     init_mbe_file_result(&result, record->total);
     int ret = MBE_STATUS_INVALID_ARGUMENT;
-    if (state->mbe_file_type == 1) {
+    if (state->mbe_file_type == DSD_MBE_FILE_AMB) {
         /* A record with the frame's C0 count behind DSD_MBE_AMB_ERR_FLAG replays it as C0 context, so the frame
            repeats as it did live. A total alone (a frame decoded without C0 context, older captures) keeps mbelib's
            no-context rule. */
@@ -423,7 +441,7 @@ decode_ambe_file_frame(dsd_state* state, char ambe_d[49], const dsd_mbe_record_c
         file_err_str[0] = '\0';
         ret = mbe_processAmbe2450Dataf(state->audio_out_temp_buf, &result, ambe_d, state->cur_mp, state->prev_mp,
                                        state->prev_mp_enhanced);
-    } else if (state->mbe_file_type == 2) {
+    } else if (state->mbe_file_type == DSD_MBE_FILE_DMB) {
         result.flags |= ambe2400_record_flags(record);
         file_err_str[0] = '\0';
         ret = mbe_processAmbe2400Dataf(state->audio_out_temp_buf, &result, ambe_d, state->cur_mp, state->prev_mp,
@@ -444,7 +462,7 @@ play_ambe_file_frame(dsd_opts* opts, dsd_state* state, const dsd_mbe_file_record
     dsd_mbe_record_context record;
     dsd_mbe_file_take_ambe(opts, state, rec, ambe_d, &record);
     // DMR basic privacy is an AMBE+2 transform: D-STAR's AMBE 2400 (.dmb) frames never carry it (issue #656).
-    if (state->mbe_file_type == 1) {
+    if (state->mbe_file_type == DSD_MBE_FILE_AMB) {
         decrypt_ambe_with_pr_key(state, ambe_d);
     }
     const dsd_voice_media media = decode_ambe_file_frame(state, ambe_d, &record, file_err_str);
@@ -2643,7 +2661,7 @@ raw_file_tail(dsd_mbe_read_status st, const dsd_mbe_file_record* rec, size_t rec
     return DSD_MBE_FILE_UNREADABLE;
 }
 
-/* Plays the raw .imb/.amb/.dmb candidate @p cand (its cookie read) named @p name. Staged: its first record is read with
+/* Plays the raw .imb/.imc/.amb/.dmb candidate @p cand (its cookie read) named @p name. Staged: its first record is read with
    nothing changed, and a file with no whole record, a failed read, a Stop before then or a run that @p gate's
    readiness stops changes nothing. The commit (the first whole record read, the run ready) makes the file the run's,
    announces it and ends the earlier file's call; then every whole record plays, Stop looked at after each (issue
@@ -2652,7 +2670,7 @@ static dsd_mbe_file_result
 play_raw_mbe_file(dsd_opts* opts, dsd_state* state, const dsd_mbe_open* cand, const char* name,
                   dsd_mbe_play_gate* gate) {
     dsd_mbe_file_result result = {DSD_MBE_FILE_NO_CONTENT, 0U, -1, cand->type};
-    const dsd_mbe_record_format format = cand->type == 0 ? DSD_MBE_RECORD_IMBE_4400 : DSD_MBE_RECORD_AMBE_2450;
+    const dsd_mbe_record_format format = dsd_mbe_file_record_format(cand->type);
     dsd_mbe_file_record rec;
     dsd_mbe_read_status st = dsd_mbe_file_read_record(cand->f, format, &rec);
     /* The exit flag is sampled as the first read returns, before what it found is judged: a Stop that came during it
@@ -2690,7 +2708,7 @@ play_raw_mbe_file(dsd_opts* opts, dsd_state* state, const dsd_mbe_open* cand, co
     result.first_offset = 4;
     char file_err_str[260];
     while (st == DSD_MBE_READ_OK) {
-        if (format == DSD_MBE_RECORD_IMBE_4400) {
+        if (format != DSD_MBE_RECORD_AMBE_2450) {
             play_imbe_file_frame(opts, state, &rec, file_err_str, want_static_wav);
         } else {
             play_ambe_file_frame(opts, state, &rec, file_err_str, want_static_wav);

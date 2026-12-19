@@ -18,7 +18,6 @@
  * then differ: without that, a round trip of frames that all simply play would prove nothing.
  */
 
-#include <dsd-neo/core/audio.h>
 #include <dsd-neo/core/file_io.h>
 #include <dsd-neo/core/opts.h>
 #include <dsd-neo/core/safe_api.h>
@@ -27,16 +26,15 @@
 #include <dsd-neo/core/synctype_ids.h>
 #include <dsd-neo/core/vocoder.h>
 #include <dsd-neo/core/voice_chain.h>
-#include <dsd-neo/platform/posix_compat.h>
 #include <mbelib-neo/mbelib.h>
 #include <stdint.h>
 #include <stdio.h>
-#include <stdlib.h>
 #include <string.h>
 
 #include "core/audio/voice_chain_internal.h"
 #include "dsd-neo/core/opts_fwd.h"
 #include "dsd-neo/core/state_fwd.h"
+#include "dsd-neo/platform/file_compat.h"
 #include "test_support.h"
 
 enum {
@@ -67,7 +65,7 @@ typedef struct {
     int frames;
     float samples[TRACE_MAX][160];
     int media[TRACE_MAX];
-    char status[TRACE_MAX][32];
+    char status[TRACE_MAX][96];
 } voice_trace;
 
 typedef struct {
@@ -93,6 +91,13 @@ trace_observe(void* ctx, int slot, const float* frame, const dsd_voice_frame_inf
     if (tap->reseed) {
         mbe_setThreadRngSeed(tap->seed + (uint32_t)t->frames);
     }
+}
+
+/* Whether two frames of samples are the same, bit for bit: a replay calls the same synthesis with the same inputs
+   as the live decode did, so it is the frame's own bytes that are compared, not values within a tolerance. */
+static int
+same_samples(const void* a, const void* b) {
+    return memcmp(a, b, 160U * sizeof(float)) == 0;
 }
 
 static int
@@ -123,7 +128,7 @@ trace_frames_differing(const voice_trace* a, const voice_trace* b) {
     }
     int n = 0;
     for (int i = 0; i < a->frames; i++) {
-        n += memcmp(a->samples[i], b->samples[i], sizeof(a->samples[0])) != 0 || a->media[i] != b->media[i]
+        n += !same_samples(a->samples[i], b->samples[i]) || a->media[i] != b->media[i]
              || strcmp(a->status[i], b->status[i]) != 0;
     }
     return n;
@@ -148,7 +153,7 @@ expect_traces_equal(const char* tag, const voice_trace* got, const voice_trace* 
             DSD_FPRINTF(stderr, "%s: frame %d media replayed %d, live %d\n", tag, i, got->media[i], want->media[i]);
             rc = 1;
         }
-        if (memcmp(got->samples[i], want->samples[i], sizeof(got->samples[0])) != 0) {
+        if (!same_samples(got->samples[i], want->samples[i])) {
             DSD_FPRINTF(stderr, "%s: frame %d samples differ from the live decode\n", tag, i);
             rc = 1;
         }
@@ -356,6 +361,8 @@ typedef struct {
 static dsd_opts g_opts;
 static dsd_state g_state;
 static vocoder_storage g_storage;
+/* The observer's context: file-scope, since the voice chain keeps its address until the observer is removed. */
+static trace_tap g_tap;
 
 /* The seed of the noise generator for frame @p index of @p slot, the same live and on replay. */
 static uint32_t
@@ -398,15 +405,15 @@ live_decode(const trip_case* c, voice_trace live[2], capture_bytes caps[2]) {
 
     int rc = 0;
     uint32_t rng[2] = {0x5990U, 0x1127U};
-    trace_tap tap = {NULL, &g_state, 0, 0, 0U};
-    dsd_voice_chain_set_observer_for_test(trace_observe, &tap);
+    g_tap = (trace_tap){NULL, &g_state, 0, 0, 0U};
+    dsd_voice_chain_set_observer_for_test(trace_observe, &g_tap);
     for (int index = 0; index < SEQ_FRAMES; index++) {
         for (int slot = 0; slot < c->slots; slot++) {
             ambe_frame f;
             rc |= sequence_frame(&f, c->dstar, 1 + (slot * 5), index, &rng[slot]);
             g_state.currentslot = slot;
-            tap.trace = &live[slot];
-            tap.status_slot = slot;
+            g_tap.trace = &live[slot];
+            g_tap.status_slot = slot;
             mbe_setThreadRngSeed(frame_seed(slot, index));
             if (c->soft) {
                 processMbeFrameSoft(&g_opts, &g_state, c->protocol, NULL, f.soft, NULL);
@@ -433,12 +440,8 @@ live_decode(const trip_case* c, voice_trace live[2], capture_bytes caps[2]) {
 /* Plays @p len bytes of records behind @p cookie with -r's code into @p replayed, seeded as @p slot was live. */
 static int
 replay_records(const char* cookie, const unsigned char* records, size_t len, int slot, voice_trace* replayed) {
-    char path[256];
-    const int n = DSD_SNPRINTF(path, sizeof(path), "./mbe_record_replay_XXXXXX");
-    if (n < 0 || (size_t)n >= sizeof(path)) {
-        return 1;
-    }
-    const int fd = dsd_mkstemp(path);
+    char path[DSD_TEST_PATH_MAX];
+    const int fd = dsd_test_mkstemp(path, sizeof(path), "mbe_record_replay");
     if (fd < 0) {
         return 1;
     }
@@ -458,8 +461,8 @@ replay_records(const char* cookie, const unsigned char* records, size_t len, int
     init_vocoder_state(&g_state, &g_storage);
     g_state.optind = 1;
     DSD_MEMSET(replayed, 0, sizeof(*replayed));
-    trace_tap tap = {replayed, &g_state, 0, 1, frame_seed(slot, 0)};
-    dsd_voice_chain_set_observer_for_test(trace_observe, &tap);
+    g_tap = (trace_tap){replayed, &g_state, 0, 1, frame_seed(slot, 0)};
+    dsd_voice_chain_set_observer_for_test(trace_observe, &g_tap);
     mbe_setThreadRngSeed(frame_seed(slot, 0));
     char program[] = "dsd-neo";
     char* argv[] = {program, path};
@@ -706,10 +709,540 @@ test_rejected_frame_with_no_counted_error(void) {
     return rc;
 }
 
+/* ---- IMBE: P25 Phase 1, YSF full rate and ProVoice -------------------------------------------------------------- */
+
+enum {
+    IMBE_RECORD_BYTES = 13, /* the total, eleven of the frame, the context byte */
+    IMBE_SEQ_FRAMES = 30
+};
+
+/* One frame of either IMBE framing: P25's 8 words of 23 cells, or ProVoice's 7 of 24. */
+typedef struct {
+    char p25[8][23];
+    dsd_vocoder_soft_bit p25_soft[8][23];
+    char pv[7][24];
+    dsd_vocoder_soft_bit pv_soft[7][24];
+} imbe_frame;
+
+static void
+imbe_confidence(imbe_frame* f, uint8_t reliability) {
+    for (int row = 0; row < 8; row++) {
+        for (int bit = 0; bit < 23; bit++) {
+            f->p25_soft[row][bit].bit = (uint8_t)f->p25[row][bit];
+            f->p25_soft[row][bit].reliability = reliability;
+        }
+    }
+    for (int row = 0; row < 7; row++) {
+        for (int bit = 0; bit < 24; bit++) {
+            f->pv_soft[row][bit].bit = (uint8_t)f->pv[row][bit];
+            f->pv_soft[row][bit].reliability = reliability;
+        }
+    }
+}
+
+/* A clean P25 voice frame: parameter bits of a pitch in range, through mbelib-neo's own frame encoder. */
+static int
+imbe_p25_voice(imbe_frame* f, int variant) {
+    char imbe_d[88];
+    uint32_t rng = 0x4400U + (uint32_t)variant;
+    for (int i = 0; i < 88; i++) {
+        imbe_d[i] = (char)((lcg_next(&rng) >> 30) & 1U);
+    }
+    imbe_d[0] = 0;
+    DSD_MEMSET(f, 0, sizeof(*f));
+    const int ret = mbe_encodeImbe7200x4400Frame(imbe_d, f->p25);
+    imbe_confidence(f, 200U);
+    return ret < 0;
+}
+
+/* A clean ProVoice frame (issue #588): with C0 zero the PN sequence is fixed and the demodulator is an XOR with it, so
+   mbelib-neo's own demodulator applied to the wanted code words gives the frame to send. C1 to C3 carry the all-ones
+   Golay word, and the uncoded last word a pattern that @p variant moves. */
+static int
+imbe_provoice_voice(imbe_frame* f, int variant) {
+    DSD_MEMSET(f, 0, sizeof(*f));
+    for (int bit = 1; bit < 24; bit++) {
+        f->pv[1][bit] = 1;
+    }
+    for (int row = 2; row < 4; row++) {
+        for (int bit = 0; bit < 23; bit++) {
+            f->pv[row][bit] = 1;
+        }
+    }
+    const int ret = mbe_demodulateImbe7100x4400Data(f->pv);
+    for (int bit = 0; bit < 23; bit++) {
+        f->pv[6][bit] = (char)(((bit + variant) % 3) == 1);
+    }
+    imbe_confidence(f, 200U);
+    return ret < 0;
+}
+
+/* @p count cells of word @p row changed, from cell @p first on, in either framing. */
+static void
+imbe_flip(imbe_frame* f, int row, int first, int count) {
+    for (int i = 0; i < count; i++) {
+        f->p25[row][first + i] ^= 1;
+        f->p25_soft[row][first + i].bit ^= 1U;
+        if (row < 7) {
+            f->pv[row][first + i] ^= 1;
+            f->pv_soft[row][first + i].bit ^= 1U;
+        }
+    }
+}
+
+/* A P25 frame of zero parameters with 56 data cells changed at a confidence of 2 beside parity cells at 254: eleven in
+   each of the four Golay words and four in each of the three Hamming words. The soft decoder gives the frame back
+   whole and counts every changed bit, 11 of them in C0: a total no hard decode reaches, which a record has to keep
+   whole for the error rate that mutes. */
+static int
+imbe_p25_many_weak_cells(imbe_frame* f) {
+    char zero[88] = {0};
+    DSD_MEMSET(f, 0, sizeof(*f));
+    /* Zero parameters are all-zero code words, so the encoder's frame is the modulation sequence itself. */
+    const int ret = mbe_encodeImbe7200x4400Frame(zero, f->p25);
+    imbe_confidence(f, 254U);
+    for (int row = 0; row < 7; row++) {
+        const int first = row < 4 ? 11 : 0;
+        const int count = row < 4 ? 11 : 4;
+        for (int i = 0; i < count; i++) {
+            f->p25[row][first + i] ^= 1;
+            f->p25_soft[row][first + i].bit ^= 1U;
+            f->p25_soft[row][first + i].reliability = 2U;
+        }
+    }
+    return ret < 0;
+}
+
+typedef struct {
+    const char* tag;
+    int synctype;
+    dsd_voice_protocol protocol;
+    int provoice; /* IMBE 7100x4400 frames */
+    int soft;
+    int rc4; /* P25 RC4 with a key: the keystream changes the frame's bits after the channel decode */
+} imbe_trip_case;
+
+/* Frame @p index of the IMBE sequence. Frames 1 to 4: two errors in each of three words, six in all and none in C0,
+   which the live decode plays and a replay by the total alone repeats. 5 and 6: noise. 9 to 14: three errors in C0 and
+   eight more, which repeat by TIA-102.BABA's rule and reach the mute. 18: an error in C4, which only the context
+   tells from one elsewhere. 21 to 26, P25 soft: the 56 weak cells; otherwise the repeated frames again. */
+static int
+imbe_sequence_frame(imbe_frame* f, const imbe_trip_case* c, int index, uint32_t* rng) {
+    if (index == 5 || index == 6) {
+        DSD_MEMSET(f, 0, sizeof(*f));
+        for (int i = 0; i < 8 * 23; i++) {
+            const uint32_t r = lcg_next(rng);
+            f->p25[i / 23][i % 23] = (char)((r >> 31) & 1U);
+            f->p25_soft[i / 23][i % 23].bit = (uint8_t)f->p25[i / 23][i % 23];
+            f->p25_soft[i / 23][i % 23].reliability = (uint8_t)(1U + ((r >> 8) % 255U));
+        }
+        for (int i = 0; i < 7 * 24; i++) {
+            const uint32_t r = lcg_next(rng);
+            f->pv[i / 24][i % 24] = (char)((r >> 31) & 1U);
+            f->pv_soft[i / 24][i % 24].bit = (uint8_t)f->pv[i / 24][i % 24];
+            f->pv_soft[i / 24][i % 24].reliability = (uint8_t)(1U + ((r >> 8) % 255U));
+        }
+        return 0;
+    }
+    const int weak_run = index >= 21 && index <= 26;
+    if (weak_run && c->soft && !c->provoice) {
+        return imbe_p25_many_weak_cells(f);
+    }
+    const int rc = c->provoice ? imbe_provoice_voice(f, index) : imbe_p25_voice(f, index);
+    /* Cells 11 and up of a Golay word are its data bits, the ones the decoders count. */
+    if (index >= 1 && index <= 4) {
+        imbe_flip(f, 1, 12, 2);
+        imbe_flip(f, 2, 15, 2);
+        imbe_flip(f, 3, 18, 2);
+    } else if ((index >= 9 && index <= 14) || weak_run) {
+        imbe_flip(f, 0, 12, 3);
+        imbe_flip(f, 1, 14, 3);
+        imbe_flip(f, 2, 17, 3);
+        imbe_flip(f, 3, 20, 2);
+    } else if (index == 18) {
+        imbe_flip(f, 4, 6, 1);
+        imbe_flip(f, 1, 12, 2);
+        imbe_flip(f, 2, 15, 2);
+    }
+    return rc;
+}
+
+static int
+live_decode_imbe(const imbe_trip_case* c, voice_trace* live, unsigned char* cap, size_t cap_size, size_t* cap_len) {
+    FILE* out = tmpfile();
+    if (!out) {
+        return 1;
+    }
+    DSD_MEMSET(&g_opts, 0, sizeof(g_opts));
+    pass_through_voice_chain(&g_opts);
+    g_opts.floating_point = 1;
+    g_opts.slot1_on = 1;
+    g_opts.slot2_on = 1;
+    g_opts.dmr_mute_encL = 1;
+    g_opts.dmr_mute_encR = 1;
+    g_opts.mbe_out_f = out;
+    init_vocoder_state(&g_state, &g_storage);
+    g_state.synctype = c->synctype;
+    g_state.lastsynctype = c->synctype;
+    g_state.p25_crypto_state[0] = DSD_P25_CRYPTO_CLEAR;
+    if (c->rc4) {
+        g_state.payload_algid = 0xAA;
+        g_state.R = 0x0102030405ULL;
+        g_state.payload_miP = 0x1122334455667788ULL;
+        g_state.p25_crypto_state[0] = DSD_P25_CRYPTO_DECRYPTABLE;
+    }
+
+    int rc = 0;
+    uint32_t rng = 0x7100U;
+    g_tap = (trace_tap){live, &g_state, 0, 0, 0U};
+    dsd_voice_chain_set_observer_for_test(trace_observe, &g_tap);
+    for (int index = 0; index < IMBE_SEQ_FRAMES; index++) {
+        static imbe_frame f;
+        rc |= imbe_sequence_frame(&f, c, index, &rng);
+        /* YSF full rate decodes each frame through the P25 Phase 1 decoder, as ysf.c sets it. */
+        g_state.synctype = c->synctype;
+        mbe_setThreadRngSeed(frame_seed(0, index));
+        if (c->provoice) {
+            if (c->soft) {
+                processMbeFrameSoft(&g_opts, &g_state, c->protocol, NULL, NULL, f.pv_soft);
+            } else {
+                processMbeFrame(&g_opts, &g_state, c->protocol, NULL, NULL, f.pv);
+            }
+        } else if (c->soft) {
+            processMbeFrameSoft(&g_opts, &g_state, c->protocol, f.p25_soft, NULL, NULL);
+        } else {
+            processMbeFrame(&g_opts, &g_state, c->protocol, f.p25, NULL, NULL);
+        }
+    }
+    dsd_voice_chain_set_observer_for_test(NULL, NULL);
+    *cap_len = 0U;
+    if (fflush(out) == 0 && fseek(out, 0, SEEK_SET) == 0) {
+        *cap_len = fread(cap, 1U, cap_size, out);
+    }
+    fclose(out);
+    g_opts.mbe_out_f = NULL;
+    dsd_state_ext_free_all(&g_state);
+    return rc;
+}
+
+/* Record @p index of a capture's bytes. */
+static const unsigned char*
+imbe_record_at(const unsigned char* cap, size_t index) {
+    return cap + (index * (size_t)IMBE_RECORD_BYTES);
+}
+
+static int
+count_context(const unsigned char* cap, size_t len, unsigned bit) {
+    int n = 0;
+    for (size_t i = 0; (i + 1U) * IMBE_RECORD_BYTES <= len; i++) {
+        n += (cap[(i * IMBE_RECORD_BYTES) + 12U] & bit) != 0U;
+    }
+    return n;
+}
+
+static int
+run_imbe_trip(const imbe_trip_case* c) {
+    static voice_trace live;
+    static voice_trace replayed;
+    static unsigned char cap[IMBE_SEQ_FRAMES * IMBE_RECORD_BYTES];
+    static unsigned char legacy[IMBE_SEQ_FRAMES * 12];
+    size_t len = 0U;
+    char label[160];
+    DSD_MEMSET(&live, 0, sizeof(live));
+    int rc = live_decode_imbe(c, &live, cap, sizeof(cap), &len);
+    DSD_SNPRINTF(label, sizeof(label), "%s: fixtures", c->tag);
+    rc |= expect_int(label, rc, 0);
+    DSD_SNPRINTF(label, sizeof(label), "%s: every frame reached the voice chain", c->tag);
+    rc |= expect_int(label, live.frames, IMBE_SEQ_FRAMES);
+    DSD_SNPRINTF(label, sizeof(label), "%s: every frame was captured", c->tag);
+    rc |= expect_int(label, (long)len, (long)IMBE_SEQ_FRAMES * IMBE_RECORD_BYTES);
+    DSD_SNPRINTF(label, sizeof(label), "%s: the first frame is speech", c->tag);
+    rc |= expect_int(label, live.media[0], (int)DSD_VOICE_MEDIA_SPEECH);
+
+    /* What the records say of the decode. A keystream that changed a frame's bits left the synthesis no context, and
+       the record says so. */
+    DSD_SNPRINTF(label, sizeof(label), "%s: records say how they were decoded", c->tag);
+    rc |= expect_int(label, count_context(cap, len, DSD_MBE_IMC_SOFT), c->soft ? IMBE_SEQ_FRAMES : 0);
+    DSD_SNPRINTF(label, sizeof(label), "%s: records say what the frame is", c->tag);
+    rc |= expect_int(label, count_context(cap, len, DSD_MBE_IMC_PROVOICE), c->provoice ? IMBE_SEQ_FRAMES : 0);
+    DSD_SNPRINTF(label, sizeof(label), "%s: records keep the context the synthesis had", c->tag);
+    rc |= expect_int(label, count_context(cap, len, DSD_MBE_IMC_CONTEXT), c->rc4 ? 0 : IMBE_SEQ_FRAMES);
+    if (!c->rc4) {
+        DSD_SNPRINTF(label, sizeof(label), "%s: the frame with a C4 error says so", c->tag);
+        rc |= expect_true(label, (imbe_record_at(cap, 18U)[12] & DSD_MBE_IMC_C4) != 0U);
+        DSD_SNPRINTF(label, sizeof(label), "%s: a clean frame has none", c->tag);
+        rc |= expect_true(label, (imbe_record_at(cap, 19U)[12] & DSD_MBE_IMC_C4) == 0U);
+        DSD_SNPRINTF(label, sizeof(label), "%s: the live decode repeated frames", c->tag);
+        rc |= expect_true(label, trace_count_status(&live, 'R') >= 3);
+        DSD_SNPRINTF(label, sizeof(label), "%s: three errors in C0 and eleven in all repeat (%s)", c->tag,
+                     live.status[9]);
+        rc |= expect_true(label, strchr(live.status[9], 'R') != NULL);
+        DSD_SNPRINTF(label, sizeof(label), "%s: six errors outside C0 play (%s)", c->tag, live.status[2]);
+        rc |= expect_true(label, strchr(live.status[2], 'R') == NULL);
+    }
+    if (c->soft && !c->provoice && !c->rc4) {
+        DSD_SNPRINTF(label, sizeof(label), "%s: the weak-cell frame's total is kept whole", c->tag);
+        rc |= expect_int(label, imbe_record_at(cap, 21U)[0], 56);
+        DSD_SNPRINTF(label, sizeof(label), "%s: and its C0 count", c->tag);
+        rc |= expect_int(label, imbe_record_at(cap, 21U)[12] & DSD_MBE_IMC_C0_MAX, 11);
+        /* Six such frames carry the error rate past the level that mutes. */
+        DSD_SNPRINTF(label, sizeof(label), "%s: the live decode reached a mute", c->tag);
+        rc |= expect_true(label, trace_count_status(&live, 'M') >= 1);
+    }
+
+    /* The replay is the live decode. */
+    rc |= replay_records(".imc", cap, len, 0, &replayed);
+    rc |= expect_traces_equal(c->tag, &replayed, &live);
+
+    /* The same frames as an .imb file holds them, the total alone, play as P25 frames by mbelib-neo's rule for a frame
+       without context. That is the live decode only where the live decode had no context either. */
+    size_t legacy_len = 0U;
+    for (size_t i = 0; (i + 1U) * IMBE_RECORD_BYTES <= len; i++) {
+        DSD_MEMCPY(&legacy[legacy_len], &cap[i * IMBE_RECORD_BYTES], 12U);
+        legacy_len += 12U;
+    }
+    rc |= replay_records(".imb", legacy, legacy_len, 0, &replayed);
+    const int differing = trace_frames_differing(&replayed, &live);
+    DSD_SNPRINTF(label, sizeof(label), "%s: as an .imb file %d frames differ", c->tag, differing);
+    if (c->rc4) {
+        rc |= expect_int(label, differing, 0);
+    } else if (c->provoice) {
+        rc |= expect_true(label, differing >= IMBE_SEQ_FRAMES - 2);
+    } else {
+        rc |= expect_true(label, differing >= 4);
+        DSD_SNPRINTF(label, sizeof(label), "%s: as an .imb file six errors outside C0 repeat (%s)", c->tag,
+                     replayed.status[2]);
+        rc |= expect_true(label, strchr(replayed.status[2], 'R') != NULL);
+    }
+    return rc;
+}
+
+static int
+test_imbe_round_trips(void) {
+    static const imbe_trip_case cases[] = {
+        {"P25 Phase 1 soft", DSD_SYNC_P25P1_POS, DSD_VOICE_PROTOCOL_P25P1, 0, 1, 0},
+        {"P25 Phase 1 hard", DSD_SYNC_P25P1_POS, DSD_VOICE_PROTOCOL_P25P1, 0, 0, 0},
+        {"P25 Phase 1 soft, RC4", DSD_SYNC_P25P1_POS, DSD_VOICE_PROTOCOL_P25P1, 0, 1, 1},
+        {"YSF full rate", DSD_SYNC_P25P1_POS, DSD_VOICE_PROTOCOL_YSF, 0, 0, 0},
+        {"ProVoice soft", DSD_SYNC_PROVOICE_POS, DSD_VOICE_PROTOCOL_PROVOICE, 1, 1, 0},
+        {"ProVoice hard", DSD_SYNC_PROVOICE_POS, DSD_VOICE_PROTOCOL_PROVOICE, 1, 0, 0},
+    };
+    int rc = 0;
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        rc |= run_imbe_trip(&cases[i]);
+    }
+    return rc;
+}
+
+/* The weak-cell frame is what its comment says: the decoder gives back the zero frame and counts 56 changed bits. */
+static int
+test_weak_cell_frame_counts(void) {
+    static imbe_frame f;
+    mbe_soft_bit soft[8][23];
+    char imbe_d[88];
+    mbe_process_result result;
+    int rc = expect_int("weak-cell frame builds", imbe_p25_many_weak_cells(&f), 0);
+    for (int row = 0; row < 8; row++) {
+        for (int bit = 0; bit < 23; bit++) {
+            soft[row][bit].bit = f.p25_soft[row][bit].bit;
+            soft[row][bit].reliability = f.p25_soft[row][bit].reliability;
+        }
+    }
+    rc |= expect_true("weak-cell frame decodes",
+                      mbe_decodeImbe7200x4400SoftFrame((const mbe_soft_bit(*)[23])soft, imbe_d, &result) >= 0);
+    int ones = 0;
+    for (int i = 0; i < 88; i++) {
+        ones += imbe_d[i] != 0;
+    }
+    rc |= expect_int("weak-cell frame decodes to the zero frame", ones, 0);
+    rc |= expect_int("weak-cell frame total", result.total_errors, 56);
+    rc |= expect_int("weak-cell frame C0 count", result.c0_errors, 11);
+    return rc;
+}
+
+/* An .imc record of @p imbe_d with @p total errors behind @p context. */
+static void
+pack_imbe_record(unsigned char rec[IMBE_RECORD_BYTES], unsigned char total, const char imbe_d[88], unsigned context) {
+    DSD_MEMSET(rec, 0, IMBE_RECORD_BYTES);
+    rec[0] = total;
+    for (int i = 0; i < 88; i++) {
+        rec[1 + (i / 8)] |= (unsigned char)((imbe_d[i] & 1) << (7 - (i % 8)));
+    }
+    rec[12] = (unsigned char)context;
+}
+
+/* A file cut inside its first record plays nothing, whatever its record size; one cut inside a later record plays the
+   whole ones before it. */
+static int
+test_cut_imc_files(void) {
+    static voice_trace t;
+    static imbe_frame f;
+    unsigned char rec[2 * IMBE_RECORD_BYTES];
+    int rc = expect_int("cut file: fixture", imbe_p25_voice(&f, 3), 0);
+    char imbe_d[88];
+    mbe_process_result result;
+    rc |= expect_true("cut file: fixture decodes",
+                      mbe_decodeImbe7200x4400Frame((const char (*)[23])f.p25, imbe_d, &result) >= 0);
+    pack_imbe_record(rec, 0U, imbe_d, DSD_MBE_IMC_CONTEXT);
+    pack_imbe_record(rec + IMBE_RECORD_BYTES, 0U, imbe_d, DSD_MBE_IMC_CONTEXT);
+    /* Twelve bytes are a whole .imb record and no .imc record. */
+    rc |= replay_records(".imc", rec, 12U, 0, &t);
+    rc |= expect_int("an .imc file of 12 bytes plays nothing", t.frames, 0);
+    rc |= replay_records(".imb", rec, 12U, 0, &t);
+    rc |= expect_int("an .imb file of 12 bytes plays its frame", t.frames, 1);
+    rc |= replay_records(".imc", rec, IMBE_RECORD_BYTES, 0, &t);
+    rc |= expect_int("an .imc file of 13 bytes plays its frame", t.frames, 1);
+    rc |= replay_records(".imc", rec, IMBE_RECORD_BYTES + 12U, 0, &t);
+    rc |= expect_int("an .imc file cut in its second record plays the first", t.frames, 1);
+    rc |= replay_records(".imc", rec, sizeof(rec), 0, &t);
+    rc |= expect_int("an .imc file of two records plays both", t.frames, 2);
+    return rc;
+}
+
+/* Whether the C4 word had errors is something only the record's context says, and it changes what plays: mbelib-neo's
+   adaptive smoothing spares a frame at a low error rate only when C4 was clean. One frame with five errors in all and
+   none in C0, replayed with and without the C4 mark, against mbelib-neo's own synthesis of each. */
+static int
+test_c4_mark_reaches_the_synthesis(void) {
+    static const unsigned char payload[11] = {0x06, 0x39, 0xCE, 0x5F, 0x78, 0x2A, 0x49, 0x70, 0x1C, 0x7F, 0x9C};
+    static voice_trace replayed[2];
+    static mbe_parms cur, prev, prev_enhanced;
+    char imbe_d[88];
+    for (int i = 0; i < 88; i++) {
+        imbe_d[i] = (char)((payload[i / 8] >> (7 - (i % 8))) & 1U);
+    }
+    int rc = 0;
+    for (int c4 = 0; c4 <= 1; c4++) {
+        unsigned char rec[IMBE_RECORD_BYTES];
+        pack_imbe_record(rec, 5U, imbe_d, DSD_MBE_IMC_CONTEXT | (c4 ? DSD_MBE_IMC_C4 : 0U));
+        rc |= replay_records(".imc", rec, sizeof(rec), 0, &replayed[c4]);
+        rc |= expect_int("C4 mark: the frame plays", replayed[c4].frames, 1);
+
+        float want[160];
+        mbe_process_result result;
+        mbe_initProcessResult(&result);
+        result.flags = MBE_PROCESS_FLAG_C0_VALID | MBE_PROCESS_FLAG_C4_VALID;
+        result.c4_errors = c4;
+        result.total_errors = 5;
+        result.protected_errors = 5;
+        mbe_initMbeParms(&cur, &prev, &prev_enhanced);
+        mbe_setThreadRngSeed(frame_seed(0, 0));
+        rc |= expect_true("C4 mark: the library synthesizes the frame",
+                          mbe_processImbe4400Dataf(want, &result, imbe_d, &cur, &prev, &prev_enhanced) >= 0);
+        dsd_mbe_float_to_pcm16_scale(want);
+        rc |= expect_true(c4 ? "C4 mark: a record with it replays as a frame with C4 errors"
+                             : "C4 mark: a record without it replays as a frame with a clean C4",
+                          same_samples(replayed[c4].samples[0], want));
+    }
+    rc |= expect_true("C4 mark: the two frames sound different",
+                      !same_samples(replayed[0].samples[0], replayed[1].samples[0]));
+    return rc;
+}
+
+/* A total no frame can have, in a damaged .imc record: mbelib-neo refuses a count above an IMBE frame's 184 cells,
+   and the frame would play as silence that was never judged. It is read as a frame with every cell wrong, which the
+   library conceals. The largest total a frame can have goes to the synthesis as it is. */
+static int
+test_imc_total_out_of_range_is_concealed(void) {
+    static voice_trace t;
+    static imbe_frame f;
+    char imbe_d[88];
+    mbe_process_result result;
+    int rc = expect_int("imc total: fixture", imbe_p25_voice(&f, 3), 0);
+    rc |= expect_true("imc total: fixture decodes",
+                      mbe_decodeImbe7200x4400Frame((const char (*)[23])f.p25, imbe_d, &result) >= 0);
+    static const unsigned char totals[] = {DSD_MBE_IMC_TOTAL_MAX, DSD_MBE_IMC_TOTAL_MAX + 1, 255};
+    for (size_t i = 0; i < sizeof(totals); i++) {
+        unsigned char recs[2 * IMBE_RECORD_BYTES];
+        /* A good frame first, so a concealed one has something to repeat. */
+        pack_imbe_record(recs, 0U, imbe_d, DSD_MBE_IMC_CONTEXT);
+        pack_imbe_record(recs + IMBE_RECORD_BYTES, totals[i], imbe_d, DSD_MBE_IMC_CONTEXT);
+        rc |= replay_records(".imc", recs, sizeof(recs), 0, &t);
+        rc |= expect_int("imc total: both frames play", t.frames, 2);
+        rc |= expect_int("imc total: the good frame is speech", t.media[0], (int)DSD_VOICE_MEDIA_SPEECH);
+        if (totals[i] > DSD_MBE_IMC_TOTAL_MAX) {
+            rc |= expect_int("imc total: a frame past the bound is concealed, not refused", t.media[1],
+                             (int)DSD_VOICE_MEDIA_CONCEALED);
+        } else {
+            /* With its context (no C0 error) the library judges it as it would live. */
+            rc |=
+                expect_true("imc total: a frame at the bound is synthesized", t.media[1] != (int)DSD_VOICE_MEDIA_NONE);
+        }
+    }
+    return rc;
+}
+
+/* X2-TDMA writes both timeslots into one file (issue #1125 is that they then replay through one history). Each record
+   is its own frame's: slot 2's counts and marks come from slot 2's synthesis, not from whatever slot 1 left in
+   dsd_state. Slot 1 carries clean frames, slot 2 frames with two C0 errors. */
+static int
+test_x2tdma_records_are_each_frames_own(void) {
+    FILE* out = tmpfile();
+    if (!out) {
+        return 1;
+    }
+    DSD_MEMSET(&g_opts, 0, sizeof(g_opts));
+    pass_through_voice_chain(&g_opts);
+    g_opts.floating_point = 1;
+    g_opts.slot1_on = 1;
+    g_opts.slot2_on = 1;
+    g_opts.mbe_out_f = out;
+    init_vocoder_state(&g_state, &g_storage);
+    g_state.synctype = DSD_SYNC_X2TDMA_VOICE_POS;
+    g_state.lastsynctype = DSD_SYNC_X2TDMA_VOICE_POS;
+    g_state.x2tdma_slot_crypto[0] = DSD_X2TDMA_CRYPTO_CLEAR;
+    g_state.x2tdma_slot_crypto[1] = DSD_X2TDMA_CRYPTO_CLEAR;
+    int rc = 0;
+
+    enum { X2_FRAMES = 3 };
+
+    for (int index = 0; index < X2_FRAMES; index++) {
+        for (int slot = 0; slot < 2; slot++) {
+            ambe_frame f;
+            rc |= frame_voice(&f, 0, 1 + index + (slot * 7));
+            if (slot == 1) {
+                f.hard[0][7] ^= 1;
+                f.hard[0][15] ^= 1;
+            }
+            g_state.currentslot = slot;
+            processMbeFrame(&g_opts, &g_state, DSD_VOICE_PROTOCOL_X2TDMA, NULL, f.hard, NULL);
+        }
+    }
+    unsigned char cap[2 * X2_FRAMES * AMBE_RECORD_BYTES];
+    size_t len = 0U;
+    if (fflush(out) == 0 && fseek(out, 0, SEEK_SET) == 0) {
+        len = fread(cap, 1U, sizeof(cap), out);
+    }
+    fclose(out);
+    g_opts.mbe_out_f = NULL;
+    dsd_state_ext_free_all(&g_state);
+    rc |= expect_int("X2-TDMA: every frame of both slots was captured", (long)len, (long)sizeof(cap));
+    for (size_t i = 0; (i + 1U) * AMBE_RECORD_BYTES <= len; i++) {
+        const unsigned char* rec = &cap[i * AMBE_RECORD_BYTES];
+        const int slot = (int)(i % 2U);
+        /* C0 and total behind the flag: 0 and 0 on slot 1, 2 and 2 on slot 2. */
+        const unsigned char want_err =
+            slot ? (unsigned char)(DSD_MBE_AMB_ERR_FLAG | (2U << DSD_MBE_AMB_ERR_C0_SHIFT) | 2U)
+                 : (unsigned char)DSD_MBE_AMB_ERR_FLAG;
+        rc |= expect_int(slot ? "X2-TDMA: slot 2's record has slot 2's counts"
+                              : "X2-TDMA: slot 1's record has slot 1's counts",
+                         rec[0], want_err);
+        rc |= expect_int("X2-TDMA: the record carries the marks of a hard decode",
+                         rec[7] & (unsigned char)~DSD_MBE_AMB_TAIL_BIT, (int)DSD_MBE_AMB_TAIL_MARKED);
+    }
+    return rc;
+}
+
 int
 main(void) {
     int rc = 0;
     rc |= test_round_trips();
+    rc |= test_weak_cell_frame_counts();
+    rc |= test_imbe_round_trips();
+    rc |= test_cut_imc_files();
+    rc |= test_c4_mark_reaches_the_synthesis();
+    rc |= test_imc_total_out_of_range_is_concealed();
+    rc |= test_x2tdma_records_are_each_frames_own();
     rc |= test_tail_marks_on_replay();
     rc |= test_dmb_error_level_follows_the_mark();
     rc |= test_rejected_frame_with_no_counted_error();

@@ -26,12 +26,25 @@ extern "C" {
 
 /** A raw file's record layout. */
 typedef enum {
-    DSD_MBE_RECORD_IMBE_4400 = 0, /**< 12 bytes: the error byte and 11 of the frame (.imb) */
-    DSD_MBE_RECORD_AMBE_2450 = 1, /**< 8 bytes: the error byte, 6 of the frame and its last bit (.amb, .dmb) */
+    DSD_MBE_RECORD_IMBE_4400 = 0,    /**< 12 bytes: the error byte and 11 of the frame (.imb) */
+    DSD_MBE_RECORD_AMBE_2450 = 1,    /**< 8 bytes: the error byte, 6 of the frame and its last bit (.amb, .dmb) */
+    DSD_MBE_RECORD_IMBE_CONTEXT = 2, /**< 13 bytes: the error byte, 11 of the frame and the context byte (.imc) */
 } dsd_mbe_record_format;
 
 /** The most bytes a raw record holds. */
-#define DSD_MBE_RECORD_MAX_BYTES 12U
+#define DSD_MBE_RECORD_MAX_BYTES 13U
+
+/** The file types dsd_mbe_open::type and dsd_state::mbe_file_type name. */
+enum {
+    DSD_MBE_FILE_IMB = 0,      /**< .imb: IMBE records with the total alone (older captures, other tools) */
+    DSD_MBE_FILE_AMB = 1,      /**< .amb: AMBE 2450 records */
+    DSD_MBE_FILE_DMB = 2,      /**< .dmb: D-STAR AMBE 2400 frames in AMBE records */
+    DSD_MBE_FILE_SDRTRUNK = 3, /**< an SDRTrunk export (named .mbe) */
+    DSD_MBE_FILE_IMC = 4,      /**< .imc: IMBE records with their decode context */
+};
+
+/** The record layout of a raw file of @p type (one of the DSD_MBE_FILE_* raw types). */
+dsd_mbe_record_format dsd_mbe_file_record_format(int type);
 
 /** What one record read found (dsd_mbe_file_read_record()). */
 typedef enum {
@@ -48,7 +61,7 @@ typedef struct {
     int err;
 } dsd_mbe_file_record;
 
-/** The record size of @p format: 12 or 8 bytes. */
+/** The record size of @p format: 12, 8 or 13 bytes. */
 size_t dsd_mbe_record_size(dsd_mbe_record_format format);
 
 /**
@@ -58,19 +71,26 @@ size_t dsd_mbe_record_size(dsd_mbe_record_format format);
  */
 dsd_mbe_read_status dsd_mbe_file_read_record(FILE* f, dsd_mbe_record_format format, dsd_mbe_file_record* rec);
 
-/** A whole IMBE record's frame into @p imbe_d (88 bits) and its error counts into state, printed under -Z and written to
- *  the frame log as readImbe4400Data() always has. */
-void dsd_mbe_file_take_imbe(dsd_opts* opts, dsd_state* state, const dsd_mbe_file_record* rec, char* imbe_d);
-
 /** What a record keeps of its frame's decode beside the frame: what -r hands back to mbelib-neo with it. */
 typedef struct {
-    int total;        /**< bit errors in all the frame's code words */
-    int c0;           /**< those of the first code word, when @c c0_valid */
-    uint8_t c0_valid; /**< the record keeps the C0 count (an .amb error byte behind DSD_MBE_AMB_ERR_FLAG) */
-    uint8_t marked;   /**< the record carries the decoder's marks (DSD_MBE_AMB_TAIL_MARKED); else the two below are 0 */
-    uint8_t soft;     /**< decoded from soft decisions */
-    uint8_t rejected; /**< the frame decoder did not trust the frame's code words: it played as a lost frame */
+    int total;         /**< bit errors in all the frame's code words */
+    int c0;            /**< those of the first code word, when @c c0_valid */
+    uint8_t c0_valid;  /**< the record keeps the C0 count: an .amb error byte behind DSD_MBE_AMB_ERR_FLAG, or an .imc
+                            record whose synthesis had C0 and C4 context (DSD_MBE_IMC_CONTEXT) */
+    uint8_t c4_errors; /**< .imc with @c c0_valid: 1 when the frame's C4 word had errors, else 0 */
+    uint8_t marked;    /**< the record says how its frame was decoded (DSD_MBE_AMB_TAIL_MARKED; every .imc record);
+                            else the three below are 0 */
+    uint8_t soft;      /**< decoded from soft decisions */
+    uint8_t rejected;  /**< AMBE: the frame decoder did not trust the frame's code words, it played as a lost frame */
+    uint8_t provoice;  /**< .imc: a ProVoice (IMBE 7100x4400) frame */
 } dsd_mbe_record_context;
+
+/** A whole IMBE record's frame into @p imbe_d (88 bits) and its error counts into state, printed under -Z and written to
+ *  the frame log as readImbe4400Data() always has; into @p context (NULL: not wanted) what the record keeps of the
+ *  decode: the total alone of a 12-byte .imb record, the context byte of a 13-byte .imc one (rec->len tells them
+ *  apart), whose C0 count then shows as the first error count as it did live. */
+void dsd_mbe_file_take_imbe(dsd_opts* opts, dsd_state* state, const dsd_mbe_file_record* rec, char* imbe_d,
+                            dsd_mbe_record_context* context);
 
 /** A whole AMBE record's frame into @p ambe_d (49 bits), its error counts (and C0, DSD_MBE_AMB_ERR_FLAG) into state,
  *  printed under -Z and written to the frame log as readAmbe2450Data() always has; into @p context (NULL: not wanted)
@@ -95,7 +115,7 @@ typedef enum {
 } dsd_mbe_stop_policy;
 
 /** A file opened and its cookie read. @c f is non-NULL only with DSD_MBE_OPEN_OK: a refused or failed candidate is
- *  closed inside. @c type: 0 .imb, 1 .amb, 2 .dmb, 3 SDRTrunk (-1 when not OK). @c err: errno saved right after the
+ *  closed inside. @c type: a DSD_MBE_FILE_* value (-1 when not OK). @c err: errno saved right after the
  *  failing call. */
 typedef struct {
     FILE* f;

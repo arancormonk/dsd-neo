@@ -9,7 +9,7 @@
 # created by its first frame. Nothing named caps* may appear beside the folder.
 #
 # Expected -D inputs: DSD_BIN, MODE, FIXTURE, EXPECTED, WORK_DIR.
-# Optional: EXT (".amb", ".imb" or ".dmb": every file's), RECORD (record bytes, 8 or 12), FILES (exact file count),
+# Optional: EXT (".amb", ".imc" or ".dmb": every file's), RECORD (record bytes, 8 or 13), FILES (exact file count),
 # MIN_FILES, MIN_FRAMES (records over all files).
 foreach(
     _var
@@ -103,8 +103,12 @@ foreach(_file IN LISTS _files)
         "${_file}: expected a ${EXT} capture"
         )
     endif()
+    # .imc: IMBE records with their context byte (the capture's format); .imb:
+    # the older IMBE record, which the capture no longer writes.
     set(_record 8)
-    if("${_ext}" STREQUAL ".imb")
+    if("${_ext}" STREQUAL ".imc")
+        set(_record 13)
+    elseif("${_ext}" STREQUAL ".imb")
         set(_record 12)
     endif()
     if(DEFINED RECORD AND NOT "${RECORD}" STREQUAL "")

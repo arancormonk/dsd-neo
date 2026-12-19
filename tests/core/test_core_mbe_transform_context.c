@@ -5277,6 +5277,7 @@ typedef struct {
     float audio[160];
     int errs;
     int errs2;
+    unsigned context; /* the second record's context byte (DSD_MBE_IMC_*) */
 } provoice_frame_run;
 
 /* Audio that must differ is compared by value: bit-exact equality is what expect_eq_mem() checks, and a difference
@@ -5293,7 +5294,8 @@ provoice_audio_differs(const float* a, const float* b) {
 
 /* One ProVoice frame through processMbeFrame (hard_fr) or processMbeFrameSoft (soft_fr) from fresh vocoder state.
  * The first frame after a reset synthesizes silence, so the frame is decoded twice and the second is kept. The 88
- * decoded parameter bits come back from the MBE capture, packed as it records them. */
+ * decoded parameter bits come back from the MBE capture, packed as it records them: two 13-byte records, each the
+ * error count, the frame's eleven bytes and the byte that says how it was decoded. */
 static int
 run_provoice_frame(char hard_fr[7][24], dsd_vocoder_soft_bit soft_fr[7][24], provoice_frame_run* run) {
     static dsd_opts opts;
@@ -5304,7 +5306,7 @@ run_provoice_frame(char hard_fr[7][24], dsd_vocoder_soft_bit soft_fr[7][24], pro
     static mbe_parms cur2;
     static mbe_parms prev2;
     static mbe_parms prev_enhanced2;
-    uint8_t record[24] = {0};
+    uint8_t record[26] = {0};
 
     /* Cleared before the early return below, so a caller never compares an unfilled run. */
     DSD_MEMSET(run, 0, sizeof(*run));
@@ -5336,7 +5338,8 @@ run_provoice_frame(char hard_fr[7][24], dsd_vocoder_soft_bit soft_fr[7][24], pro
     }
     fclose(out);
     opts.mbe_out_f = NULL;
-    DSD_MEMCPY(run->params, &record[13], sizeof(run->params));
+    DSD_MEMCPY(run->params, &record[14], sizeof(run->params));
+    run->context = record[25];
     DSD_MEMCPY(run->audio, state.audio_out_temp_buf, sizeof(run->audio));
     run->errs = state.errs;
     run->errs2 = state.errs2;
@@ -5383,6 +5386,12 @@ test_process_mbe_frame_soft_provoice_matches_hard(void) {
     rc |= expect_eq_int("soft-provoice clean frame needs no correction", hard_run.errs2, 0);
     rc |= expect_eq_int("soft-provoice clean frame is not silence", provoice_audio_differs(hard_run.audio, silence), 1);
     rc |= expect_provoice_runs_equal("soft-provoice clean", &soft_run, &hard_run);
+    /* Each record says what the frame is and how it was decoded: a ProVoice frame with its C0 and C4 context, from
+       hard decisions or from soft ones. */
+    rc |= expect_eq_int("soft-provoice clean hard record context", (int)hard_run.context,
+                        (int)(DSD_MBE_IMC_CONTEXT | DSD_MBE_IMC_PROVOICE));
+    rc |= expect_eq_int("soft-provoice clean soft record context", (int)soft_run.context,
+                        (int)(DSD_MBE_IMC_CONTEXT | DSD_MBE_IMC_PROVOICE | DSD_MBE_IMC_SOFT));
 
     /* Every bit at full confidence: soft maximum likelihood is minimum distance, which for the perfect Golay and
      * Hamming codes is the hard decode, corrections included. */

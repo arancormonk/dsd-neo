@@ -2488,11 +2488,24 @@ test_process_ysf_borrowed_decoder_frames_are_captured(void) {
         assert(capture_dir_count(name, sizeof name) == 1);
         unsigned char bytes[128];
         const size_t n = read_capture_file(name, bytes, sizeof bytes);
-        const size_t record = full_rate ? 12U : 8U;
-        assert(memcmp(bytes, full_rate ? ".imb" : ".amb", 4) == 0);
+        /* Full rate: IMBE records with their context byte (.imc, issue #1127). */
+        const size_t record = full_rate ? 13U : 8U;
+        assert(memcmp(bytes, full_rate ? ".imc" : ".amb", 4) == 0);
         assert(n > 4U && ((n - 4U) % record) == 0U);
         /* Five frames a YSF frame in both: V/D1 lost its fifth VCH before issue #660. */
         assert((n - 4U) / record == 5U);
+        for (size_t i = 0; i < 5U; i++) {
+            const unsigned char* rec = &bytes[4U + (i * record)];
+            if (full_rate) {
+                /* A hard-decision decode with its C0 and C4 context, and no ProVoice frame. */
+                assert((rec[12] & (DSD_MBE_IMC_CONTEXT | DSD_MBE_IMC_SOFT | DSD_MBE_IMC_PROVOICE))
+                       == DSD_MBE_IMC_CONTEXT);
+            } else {
+                /* A hard-decision decode with its C0 count, which the decoder did not reject. */
+                assert((rec[0] & DSD_MBE_AMB_ERR_FLAG) != 0U);
+                assert((rec[7] & (unsigned char)~DSD_MBE_AMB_TAIL_BIT) == DSD_MBE_AMB_TAIL_MARKED);
+            }
+        }
         if (!full_rate) {
             assert(g_mbe_call_count == 5);
         }

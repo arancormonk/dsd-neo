@@ -27964,7 +27964,7 @@ if(DSD_HAS_RADIO)
         p25p1_c4fm_vc
         -f1
         "Group Voice Channel User"
-        EXT .imb
+        EXT .imc
         MIN_FILES 1
         MIN_FRAMES 60
     )
@@ -27973,7 +27973,7 @@ if(DSD_HAS_RADIO)
         provoice
         "-fp -Z"
         "IMBE [0-9A-F]+ err = "
-        EXT .imb
+        EXT .imc
         MIN_FILES 1
         MIN_FRAMES 128
     )

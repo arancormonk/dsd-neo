@@ -109,6 +109,51 @@ saveImbe4400Data(dsd_opts* opts, const dsd_state* state, const char* imbe_d) {
     }
 }
 
+static int
+clamp_count(int count, int max) {
+    return count < 0 ? 0 : (count > max ? max : count);
+}
+
+/* The context byte of an .imc record for a frame synthesized with @p result. The C0 and C4 counts are kept only when
+   the synthesis had both (a keystream that changed the frame's bits strips them, dsd_mbe_strip_imbe_context_if_changed(),
+   and the frame is judged by its total); a C0 count past its field stays "2 or more", which is all mbelib-neo asks. */
+static unsigned
+imbe_context_byte(const mbe_process_result* result) {
+    unsigned c = 0U;
+    if ((result->flags & MBE_PROCESS_FLAG_SOFT_INPUT) != 0U) {
+        c |= DSD_MBE_IMC_SOFT;
+    }
+    if ((result->flags & MBE_PROCESS_FLAG_PROVOICE) != 0U) {
+        c |= DSD_MBE_IMC_PROVOICE;
+    }
+    const unsigned context = MBE_PROCESS_FLAG_C0_VALID | MBE_PROCESS_FLAG_C4_VALID;
+    if ((result->flags & context) == context) {
+        c |= DSD_MBE_IMC_CONTEXT | (unsigned)clamp_count(result->c0_errors, DSD_MBE_IMC_C0_MAX);
+        if (result->c4_errors != 0) {
+            c |= DSD_MBE_IMC_C4;
+        }
+    }
+    return c;
+}
+
+/* One .imc record: the total, the frame's eleven bytes, the context byte. From @p result when the caller has the
+   frame's; else state's total and no context. */
+static void
+save_imbe_context_record(FILE* f, const dsd_state* state, const char* imbe_d, const mbe_process_result* result) {
+    const int total = clamp_count(result != NULL ? result->total_errors : state->errs2, DSD_MBE_IMC_TOTAL_MAX);
+    fputc((unsigned char)total, f);
+    int k = 0;
+    for (int i = 0; i < 11; i++) {
+        unsigned char b = 0;
+        for (int j = 0; j < 8; j++) {
+            b = (unsigned char)((b << 1) + imbe_d[k]);
+            k++;
+        }
+        fputc(b, f);
+    }
+    fputc((unsigned char)(result != NULL ? imbe_context_byte(result) : 0U), f);
+}
+
 /* One AMBE record: the error byte, six packed bytes, then the final bit in a byte of its own. @p tail_marks (the
    DSD_MBE_AMB_TAIL_* marks, DSD_MBE_AMB_TAIL_MARKED among them) go in that byte above the bit; 0 writes the byte as
    it always was, the frame's last cell whole. */
@@ -129,11 +174,6 @@ save_ambe_record(FILE* f, int errors, const char* ambe_d, unsigned tail_marks) {
     } else {
         fputc((unsigned char)ambe_d[48], f);
     }
-}
-
-static int
-clamp_count(int count, int max) {
-    return count < 0 ? 0 : (count > max ? max : count);
 }
 
 /* An AMBE 2450 record's error byte packs the frame's C0 error count and total behind DSD_MBE_AMB_ERR_FLAG: replay
@@ -425,7 +465,21 @@ mbe_input_name(const char* name) {
 
 size_t
 dsd_mbe_record_size(dsd_mbe_record_format format) {
-    return format == DSD_MBE_RECORD_IMBE_4400 ? 12U : 8U;
+    switch (format) {
+        case DSD_MBE_RECORD_IMBE_4400: return 12U;
+        case DSD_MBE_RECORD_IMBE_CONTEXT: return 13U;
+        case DSD_MBE_RECORD_AMBE_2450:
+        default: return 8U;
+    }
+}
+
+dsd_mbe_record_format
+dsd_mbe_file_record_format(int type) {
+    switch (type) {
+        case DSD_MBE_FILE_IMB: return DSD_MBE_RECORD_IMBE_4400;
+        case DSD_MBE_FILE_IMC: return DSD_MBE_RECORD_IMBE_CONTEXT;
+        default: return DSD_MBE_RECORD_AMBE_2450;
+    }
 }
 
 dsd_mbe_read_status
@@ -457,10 +511,47 @@ mbe_record_take_bits(const dsd_opts* opts, const unsigned char* bytes, size_t n,
     }
 }
 
+/* What an IMBE record keeps of its decode: the total alone of a 12-byte .imb record; of a 13-byte .imc one what its
+   context byte says. A context byte whose counts cannot be a frame's (more C0 and C4 errors than errors in all) gives
+   no context: the frame is judged by its total, as a record without one is. */
+static void
+imbe_record_context(const dsd_mbe_file_record* rec, dsd_mbe_record_context* context) {
+    DSD_MEMSET(context, 0, sizeof(*context));
+    context->total = rec->bytes[0];
+    context->c0 = context->total;
+    if (rec->len != dsd_mbe_record_size(DSD_MBE_RECORD_IMBE_CONTEXT)) {
+        return;
+    }
+    const unsigned c = rec->bytes[12];
+    context->marked = 1U;
+    context->soft = (uint8_t)((c & DSD_MBE_IMC_SOFT) != 0U);
+    context->provoice = (uint8_t)((c & DSD_MBE_IMC_PROVOICE) != 0U);
+    if (context->total > DSD_MBE_IMC_TOTAL_MAX) {
+        /* More errors than a frame has cells: a damaged record. mbelib-neo would refuse the count and the frame
+           would play silent; it plays as a frame with every cell wrong and no context, which the library conceals. */
+        context->total = DSD_MBE_IMC_TOTAL_MAX;
+        context->c0 = context->total;
+        return;
+    }
+    const int c0 = (int)(c & (unsigned)DSD_MBE_IMC_C0_MAX);
+    const int c4 = (c & DSD_MBE_IMC_C4) != 0U ? 1 : 0;
+    if ((c & DSD_MBE_IMC_CONTEXT) != 0U && c0 + c4 <= context->total) {
+        context->c0_valid = 1U;
+        context->c0 = c0;
+        context->c4_errors = (uint8_t)c4;
+    }
+}
+
 void
-dsd_mbe_file_take_imbe(dsd_opts* opts, dsd_state* state, const dsd_mbe_file_record* rec, char* imbe_d) {
-    state->errs2 = rec->bytes[0];
-    state->errs = state->errs2;
+dsd_mbe_file_take_imbe(dsd_opts* opts, dsd_state* state, const dsd_mbe_file_record* rec, char* imbe_d,
+                       dsd_mbe_record_context* context) {
+    dsd_mbe_record_context kept;
+    imbe_record_context(rec, &kept);
+    if (context != NULL) {
+        *context = kept;
+    }
+    state->errs2 = kept.total;
+    state->errs = kept.c0;
     if (opts->payload == 1) {
         DSD_FPRINTF(stderr, "\n IMBE ");
     }
@@ -510,6 +601,7 @@ dsd_mbe_file_take_ambe(dsd_opts* opts, dsd_state* state, const dsd_mbe_file_reco
     if (context != NULL) {
         /* The marks count only behind DSD_MBE_AMB_TAIL_MARKED: a record without it says nothing of the decode. */
         const int marked = (tail & DSD_MBE_AMB_TAIL_MARKED) != 0U;
+        DSD_MEMSET(context, 0, sizeof(*context));
         context->total = state->errs2;
         context->c0 = state->errs;
         context->c0_valid = (uint8_t)(state->mbe_file_c0_valid != 0);
@@ -528,10 +620,13 @@ dsd_mbe_file_take_ambe(dsd_opts* opts, dsd_state* state, const dsd_mbe_file_reco
 int
 readImbe4400Data(dsd_opts* opts, dsd_state* state, char* imbe_d) {
     dsd_mbe_file_record rec;
-    if (dsd_mbe_file_read_record(opts->mbe_in_f, DSD_MBE_RECORD_IMBE_4400, &rec) != DSD_MBE_READ_OK) {
+    /* The file's record: an .imc file's has its context byte behind the frame. */
+    const dsd_mbe_record_format format =
+        state->mbe_file_type == DSD_MBE_FILE_IMC ? DSD_MBE_RECORD_IMBE_CONTEXT : DSD_MBE_RECORD_IMBE_4400;
+    if (dsd_mbe_file_read_record(opts->mbe_in_f, format, &rec) != DSD_MBE_READ_OK) {
         return 1;
     }
-    dsd_mbe_file_take_imbe(opts, state, &rec, imbe_d);
+    dsd_mbe_file_take_imbe(opts, state, &rec, imbe_d, NULL);
     return 0;
 }
 
@@ -579,20 +674,24 @@ mbe_open_refuse(dsd_mbe_open* o, dsd_mbe_open_status status) {
     o->status = status;
 }
 
-/* The type a whole cookie names: 0 .imb, 1 .amb, 2 .dmb, 3 an SDRTrunk export (named .mbe); -1 none. */
+/* The type a whole cookie names (DSD_MBE_FILE_*): .imb, .amb, .dmb, .imc, or an SDRTrunk export, which its name
+   tells (.mbe); -1 none. */
 static int
 mbe_cookie_type(const char cookie[5], const char ext[5]) {
     if (strstr(cookie, ".amb") != NULL) { //ambe+2
-        return 1;
+        return DSD_MBE_FILE_AMB;
     }
-    if (strstr(cookie, ".imb") != NULL) { //p1 and pv
-        return 0;
+    if (strstr(cookie, ".imb") != NULL) { //p1 and pv, the total alone
+        return DSD_MBE_FILE_IMB;
     }
     if (strstr(cookie, ".dmb") != NULL) { //d-star ambe
-        return 2;
+        return DSD_MBE_FILE_DMB;
+    }
+    if (strstr(cookie, ".imc") != NULL) { //p1, ysf full rate and pv with their decode context
+        return DSD_MBE_FILE_IMC;
     }
     if (strncmp(".mbe", ext, 4) == 0) { //sdrtrunk formated mbe json file
-        return 3;
+        return DSD_MBE_FILE_SDRTRUNK;
     }
     return -1;
 }
@@ -641,7 +740,7 @@ dsd_mbe_file_open_checked(const char* path, dsd_mbe_stop_policy stop) {
         mbe_open_refuse(&o, DSD_MBE_OPEN_NO_CONTENT);
         return o;
     }
-    o.type = got < 4U ? 3 : mbe_cookie_type(cookie, ext);
+    o.type = got < 4U ? DSD_MBE_FILE_SDRTRUNK : mbe_cookie_type(cookie, ext);
     if (o.type < 0) {
         LOG_ERROR("Error - unrecognized file type: %s\n", name);
         mbe_open_refuse(&o, DSD_MBE_OPEN_NO_CONTENT);
@@ -785,7 +884,7 @@ mbe_out_protocol_confirmed(const dsd_state* state, int protocol) {
 static const char*
 mbe_out_format_ext(dsd_mbe_out_format format) {
     switch (format) {
-        case DSD_MBE_OUT_FORMAT_IMBE: return ".imb";
+        case DSD_MBE_OUT_FORMAT_IMBE: return ".imc";
         case DSD_MBE_OUT_FORMAT_AMBE: return ".amb";
         case DSD_MBE_OUT_FORMAT_DSTAR: return ".dmb";
         case DSD_MBE_OUT_FORMAT_NONE:
@@ -982,7 +1081,7 @@ mbe_out_save_record(dsd_opts* opts, const dsd_state* state, int slot, dsd_mbe_ou
                     const mbe_process_result* result) {
     FILE* const f = slot == 1 ? opts->mbe_out_fR : opts->mbe_out_f;
     if (format == DSD_MBE_OUT_FORMAT_IMBE) {
-        saveImbe4400Data(opts, state, bits);
+        save_imbe_context_record(f, state, bits, result);
     } else if (format == DSD_MBE_OUT_FORMAT_DSTAR) {
         /* AMBE 2400's error level takes the total, so a .dmb record keeps it: below DSD_MBE_AMB_ERR_FLAG, which the
            reader takes for an .amb record's packed counts in either file type. */
