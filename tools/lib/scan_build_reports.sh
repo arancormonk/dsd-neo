@@ -21,10 +21,15 @@ scan_report_is_cet_header_false_positive() {
     grep -q -E -x "<!-- FUNCTIONNAME _rdssp(d_i32|q_i64) -->" "$report"
 }
 
-# Whether @p file lies inside one of the directories that follow it.
+# Whether @p file lies inside one of the directories that follow it. A path with a "." or ".." component (a unit
+# including "../project/caller.h" from a dependency directory) is in none of them: it is not resolved here, so it
+# cannot be told apart from project code.
 scan_path_is_under() {
   local file=$1 dir
   shift
+  case "/$file/" in
+    */./* | */../*) return 1 ;;
+  esac
   for dir in "$@"; do
     dir=${dir%/}
     if [[ -n "$dir" && "$file" == "$dir/"* ]]; then

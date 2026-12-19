@@ -68,6 +68,13 @@ expect counted scan_report_is_dependency_only project_step "$DEP"
 report header_only "$RESOURCE/include/avxintrin.h" _mm256_loadu_ps "Dereference of null pointer" \
   "$RESOURCE/include/avxintrin.h"
 expect counted scan_report_is_dependency_only header_only "$DEP"
+# A project header reached from a dependency directory through ".." is not dependency code.
+report dotdot "$RESOURCE/include/avxintrin.h" _mm256_broadcast_ss "Assigned value is uninitialized" \
+  "$DEP/src/impl.h" "$DEP/../../repo/src/caller.h" "$RESOURCE/include/avxintrin.h"
+expect counted scan_report_is_dependency_only dotdot "$DEP"
+report dot "$RESOURCE/include/avxintrin.h" _mm256_broadcast_ss "Assigned value is uninitialized" \
+  "$DEP/./src/impl.h" "$RESOURCE/include/avxintrin.h"
+expect counted scan_report_is_dependency_only dot "$DEP"
 # A report that names no path file counts.
 report no_path "$RESOURCE/include/avxintrin.h" _mm256_loadu_ps "Dereference of null pointer"
 expect counted scan_report_is_dependency_only no_path "$DEP"
