@@ -1637,18 +1637,12 @@ nxdn_lich48_resolve(const nxdn_lich48_fields* fields, nxdn_lich48_probe* probe) 
         return NXDN_LICH48_FACCH2;
     }
     DSD_MEMSET(probe, 0, sizeof(*probe));
-    /* A Viterbi decode starts from the path costs the one before it left (CNXDNConvolution_start()). The DCR channels
-       are decoded as a DCR frame decodes them, from the costs the frame began with, not from those the failed FACCH2
-       probe left; the reading that wins leaves its own decodes' costs. */
-    CNXDNConvolution_costs frame_costs;
-    CNXDNConvolution_save(&frame_costs);
+    /* Every Viterbi decode starts from the encoder's start state (CNXDNConvolution_start()), so each probe decodes as
+       it would alone, whatever was decoded before it. */
     nxdn_facch2_udch_decode_soft(fields->facch2_bits, fields->facch2_reliab, &probe->facch2);
     if (probe->facch2.crc == probe->facch2.check) {
         return NXDN_LICH48_FACCH2;
     }
-    CNXDNConvolution_costs facch2_costs;
-    CNXDNConvolution_save(&facch2_costs);
-    CNXDNConvolution_restore(&frame_costs);
     /* The SACCH2 has the SACCH's code and CRC-6 (nxdn_deperm_sacch2_soft()), a PICH/TCH half the FACCH1 code and
        CRC-12 (nxdn_deperm_pich_tch_soft()); a DCR reading commits all three. */
     probe->sacch2 = nxdn_sacch_decode_soft(fields->sacch2_bits, fields->sacch2_reliab);
@@ -1657,7 +1651,6 @@ nxdn_lich48_resolve(const nxdn_lich48_fields* fields, nxdn_lich48_probe* probe) 
     if (probe->tch[0].crc == probe->tch[0].check || probe->tch[1].crc == probe->tch[1].check) {
         return NXDN_LICH48_DCR;
     }
-    CNXDNConvolution_restore(&facch2_costs);
     return NXDN_LICH48_FACCH2;
 }
 

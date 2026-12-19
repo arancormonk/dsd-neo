@@ -1277,12 +1277,12 @@ test_lich48_reading_by_checked_content(void) {
     return rc;
 }
 
-/* A 0x48 frame's 348 bits after the LICH (MSB first): its FACCH2 fails its CRC-15, and its first PICH/TCH half (bits
-   60-203) passes its CRC-12 when its DCR channels decode as a DCR frame decodes them from a fresh decoder (SACCH2,
-   bits 0-59, then each half, each from the path costs the one before left), but not decoded on its own from there.
-   Its SACCH2 decodes differently from the path costs the failed FACCH2 leaves than from those the frame began with. */
-static const char k_lich48_overlap_field_hex[] =
-    "8601040721d0c110ed46d19bb5ffbcd9e873b89317e4ba0ebc9c0206030180406000080c0e04018040c0701";
+/* Two 0x48 fields (348 bits after the LICH, MSB first) whose first PICH/TCH half's CRC-12 once depended on the field
+   decoded before it, when a Viterbi decode started from the costs the previous one left. */
+static const char* const k_lich48_order_fields_hex[] = {
+    "860104272194c110ed46d19bb5ffbcd1e873b89317e4ba0ebc9c0206030180406000080c0e04018040c0701",
+    "8601040721d0c110ed46d19bb5ffbcd9e873b89317e4ba0ebc9c0206030180406000080c0e04018040c0701",
+};
 
 static void
 hex_to_bits(const char* hex, uint8_t* bits, size_t nbits) {
@@ -1299,75 +1299,139 @@ same_facch1_decode(const nxdn_facch1_decode* a, const nxdn_facch1_decode* b) {
 }
 
 static int
-same_costs(const CNXDNConvolution_costs* a, const CNXDNConvolution_costs* b) {
-    return memcmp(a->metrics, b->metrics, sizeof(a->metrics)) == 0;
+same_field_decode(const nxdn_field_decode* a, const nxdn_field_decode* b) {
+    return a->crc == b->crc && a->check == b->check && memcmp(a->trellis, b->trellis, sizeof(a->trellis)) == 0;
 }
 
-/* A Viterbi decode starts from the path costs the decode before it left (CNXDNConvolution_start()). The 0x48 reading
-   decodes a DCR frame's channels exactly as the DCR route does, from the costs the frame began with: the failed FACCH2
-   probe before them steers none of them, and a DCR reading leaves the costs its last half left. The field shows why the
-   order matters: its first half passes its CRC-12 decoded as the DCR route decodes it, and fails decoded alone; its
-   SACCH2 decoded after the FACCH2 probe is not the route's. */
 static int
-test_lich48_dcr_probe_decodes_as_the_dcr_route(void) {
-    uint8_t field[348];
-    uint8_t reliab[348];
-    hex_to_bits(k_lich48_overlap_field_hex, field, sizeof(field));
-    DSD_MEMSET(reliab, 255, sizeof(reliab));
-    const nxdn_lich48_fields fields = {
-        .facch2_bits = field,
-        .facch2_reliab = reliab,
-        .sacch2_bits = field,
-        .sacch2_reliab = reliab,
-        .tch_bits = {&field[60], &field[204]},
-        .tch_reliab = {&reliab[60], &reliab[204]},
+same_facch2_decode(const nxdn_facch2_decode* a, const nxdn_facch2_decode* b) {
+    return a->crc == b->crc && a->check == b->check && memcmp(a->trellis, b->trellis, sizeof(a->trellis)) == 0;
+}
+
+/* Decode probe @p which (0 FACCH2, 1 SACCH2, 2 and 3 the PICH/TCH halves) of @p f into @p out. */
+static void
+decode_lich48_probe(const nxdn_lich48_fields* f, int which, nxdn_lich48_probe* out) {
+    if (which == 0) {
+        nxdn_facch2_udch_decode_soft(f->facch2_bits, f->facch2_reliab, &out->facch2);
+    } else if (which == 1) {
+        out->sacch2 = nxdn_sacch_decode_soft(f->sacch2_bits, f->sacch2_reliab);
+    } else {
+        out->tch[which - 2] = nxdn_facch1_decode_soft(f->tch_bits[which - 2], f->tch_reliab[which - 2]);
+    }
+}
+
+static int
+same_lich48_probe(const nxdn_lich48_probe* a, const nxdn_lich48_probe* b) {
+    return same_facch2_decode(&a->facch2, &b->facch2) && same_field_decode(&a->sacch2, &b->sacch2)
+           && same_facch1_decode(&a->tch[0], &b->tch[0]) && same_facch1_decode(&a->tch[1], &b->tch[1]);
+}
+
+/* An unrelated decode: 201 hard steps (an M17 BERT frame's) of noise. */
+static void
+decode_unrelated_hard_block(uint32_t seed) {
+    uint8_t out[26];
+    uint32_t x = seed;
+    CNXDNConvolution_start();
+    for (int i = 0; i < 201; i++) {
+        x = (x * 1664525U) + 1013904223U;
+        CNXDNConvolution_decode((uint8_t)((x >> 24U) & 2U), (uint8_t)((x >> 25U) & 2U));
+    }
+    CNXDNConvolution_chainback(out, 197U);
+}
+
+/* Every Viterbi decode starts from the encoder's start state, so the order of the decodes changes no field's result.
+   For each 0x48 field: each probe (FACCH2, SACCH2, both PICH/TCH halves) decoded alone is what it is decoded in each of
+   the 24 orders and after an unrelated hard decode, and the reading takes exactly those decodes (FACCH2 when its CRC-15
+   passes, else DCR when either half passes, else FACCH2). */
+static int
+check_lich48_order_independent(const char* tag, const nxdn_lich48_fields* f) {
+    static const int orders[24][4] = {
+        {0, 1, 2, 3}, {0, 1, 3, 2}, {0, 2, 1, 3}, {0, 2, 3, 1}, {0, 3, 1, 2}, {0, 3, 2, 1}, {1, 0, 2, 3}, {1, 0, 3, 2},
+        {1, 2, 0, 3}, {1, 2, 3, 0}, {1, 3, 0, 2}, {1, 3, 2, 0}, {2, 0, 1, 3}, {2, 0, 3, 1}, {2, 1, 0, 3}, {2, 1, 3, 0},
+        {2, 3, 0, 1}, {2, 3, 1, 0}, {3, 0, 1, 2}, {3, 0, 2, 1}, {3, 1, 0, 2}, {3, 1, 2, 0}, {3, 2, 0, 1}, {3, 2, 1, 0},
     };
+    static nxdn_lich48_probe alone;
+    static nxdn_lich48_probe ordered;
+    DSD_MEMSET(&alone, 0, sizeof(alone));
+    for (int which = 0; which < 4; which++) {
+        decode_lich48_probe(f, which, &alone);
+    }
     int rc = 0;
-    /* The DCR route's decodes, in its order, from a fresh decoder. */
-    CNXDNConvolution_init();
-    const nxdn_field_decode route_sacch2 = nxdn_sacch_decode_soft(field, reliab);
-    const nxdn_facch1_decode route_a = nxdn_facch1_decode_soft(&field[60], &reliab[60]);
-    const nxdn_facch1_decode route_b = nxdn_facch1_decode_soft(&field[204], &reliab[204]);
-    CNXDNConvolution_costs route_costs;
-    CNXDNConvolution_save(&route_costs);
-    rc |= expect_u16("lich48-route-tch-a-check", route_a.crc, route_a.check);
-
-    /* Out of that order, from the same fresh decoder but without the SACCH2 before it, the half is lost. */
-    CNXDNConvolution_init();
-    const nxdn_facch1_decode out_of_order = nxdn_facch1_decode_soft(&field[60], &reliab[60]);
-    rc |= expect_int("lich48-out-of-order-tch-a-fails", out_of_order.crc == out_of_order.check, 0);
-
-    /* Nor is the SACCH2 the route's when it starts from the costs the failed FACCH2 leaves. */
-    CNXDNConvolution_init();
-    nxdn_facch2_decode probe_first;
-    nxdn_facch2_udch_decode_soft(field, reliab, &probe_first);
-    const nxdn_field_decode after_probe = nxdn_sacch_decode_soft(field, reliab);
-    rc |= expect_int("lich48-sacch2-after-the-facch2-probe-differs",
-                     after_probe.crc == route_sacch2.crc && after_probe.check == route_sacch2.check
-                         && memcmp(after_probe.trellis, route_sacch2.trellis, sizeof(route_sacch2.trellis)) == 0,
-                     0);
-
-    CNXDNConvolution_init();
-    rc |= expect_int("lich48-overlap-reads-dcr", (int)nxdn_lich48_resolve(&fields, &g_lich48_probe),
-                     (int)NXDN_LICH48_DCR);
-    rc |= expect_int("lich48-overlap-facch2-probe-fails", g_lich48_probe.facch2.crc == g_lich48_probe.facch2.check, 0);
-    rc |= expect_int("lich48-overlap-sacch2-as-the-route",
-                     g_lich48_probe.sacch2.crc == route_sacch2.crc && g_lich48_probe.sacch2.check == route_sacch2.check
-                         && memcmp(g_lich48_probe.sacch2.trellis, route_sacch2.trellis, sizeof(route_sacch2.trellis))
-                                == 0,
-                     1);
-    rc |= expect_int("lich48-overlap-tch-a-as-the-route", same_facch1_decode(&g_lich48_probe.tch[0], &route_a), 1);
-    rc |= expect_int("lich48-overlap-tch-b-as-the-route", same_facch1_decode(&g_lich48_probe.tch[1], &route_b), 1);
-    CNXDNConvolution_costs left;
-    CNXDNConvolution_save(&left);
-    rc |= expect_int("lich48-overlap-leaves-the-route-costs", same_costs(&left, &route_costs), 1);
+    for (size_t o = 0U; o < 24U; o++) {
+        DSD_MEMSET(&ordered, 0, sizeof(ordered));
+        decode_unrelated_hard_block((uint32_t)o);
+        for (int k = 0; k < 4; k++) {
+            decode_lich48_probe(f, orders[o][k], &ordered);
+        }
+        if (!same_lich48_probe(&alone, &ordered)) {
+            DSD_FPRINTF(stderr, "%s: decoded in order %zu, a probe differs from its decode alone\n", tag, o);
+            rc = 1;
+        }
+    }
+    const int facch2_ok = alone.facch2.crc == alone.facch2.check;
+    const int tch_ok = alone.tch[0].crc == alone.tch[0].check || alone.tch[1].crc == alone.tch[1].check;
+    const nxdn_lich48_reading want = (!facch2_ok && tch_ok) ? NXDN_LICH48_DCR : NXDN_LICH48_FACCH2;
+    decode_unrelated_hard_block(99U);
+    const nxdn_lich48_reading got = nxdn_lich48_resolve(f, &g_lich48_probe);
+    rc |= expect_int(tag, (int)got, (int)want);
+    rc |= expect_int(tag, same_facch2_decode(&g_lich48_probe.facch2, &alone.facch2), 1);
+    if (!facch2_ok) {
+        rc |= expect_int(tag, same_field_decode(&g_lich48_probe.sacch2, &alone.sacch2), 1);
+        rc |= expect_int(tag, same_facch1_decode(&g_lich48_probe.tch[0], &alone.tch[0]), 1);
+        rc |= expect_int(tag, same_facch1_decode(&g_lich48_probe.tch[1], &alone.tch[1]), 1);
+    }
     return rc;
 }
 
-/* A FACCH2 decode is 203 steps, an odd count: the next decode starts from its final path costs, not from those of
-   its second-to-last step. A clean FACCH2 (RAN 9, message type 0x08) at full reliability, then the same field with
-   bit 203 flipped: both pass their CRC-15 (0x455B). Started from the second-to-last step's costs, the second read
-   0x2C92 against 0x4830. */
+static int
+test_lich48_probes_decode_in_any_order(void) {
+    static lich48_frame f;
+    uint8_t field[348];
+    uint8_t reliab[348];
+    DSD_MEMSET(reliab, 255, sizeof(reliab));
+    int rc = 0;
+    for (size_t i = 0U; i < sizeof(k_lich48_order_fields_hex) / sizeof(k_lich48_order_fields_hex[0]); i++) {
+        hex_to_bits(k_lich48_order_fields_hex[i], field, sizeof(field));
+        const nxdn_lich48_fields fields = {
+            .facch2_bits = field,
+            .facch2_reliab = reliab,
+            .sacch2_bits = field,
+            .sacch2_reliab = reliab,
+            .tch_bits = {&field[60], &field[204]},
+            .tch_reliab = {&reliab[60], &reliab[204]},
+        };
+        rc |= check_lich48_order_independent(i == 0U ? "lich48-order-field-0" : "lich48-order-field-1", &fields);
+    }
+    static const int kinds[4][3] = {
+        {1, 0, 0},
+        {0, 1, 0},
+        {0, 0, 1},
+        {0, 0, 0},
+    };
+    static const char* const tags[4] = {
+        "lich48-order-facch2",
+        "lich48-order-tch-a",
+        "lich48-order-tch-b",
+        "lich48-order-none",
+    };
+    for (size_t k = 0U; k < 4U; k++) {
+        make_lich48_frame(&f, kinds[k][0], kinds[k][1], kinds[k][2]);
+        const nxdn_lich48_fields fields = {
+            .facch2_bits = f.facch2,
+            .facch2_reliab = f.reliab,
+            .sacch2_bits = f.sacch2,
+            .sacch2_reliab = f.reliab,
+            .tch_bits = {f.tch[0], f.tch[1]},
+            .tch_reliab = {f.reliab, f.reliab},
+        };
+        rc |= check_lich48_order_independent(tags[k], &fields);
+    }
+    return rc;
+}
+
+/* A FACCH2 decode (203 steps) carries nothing into the next decode. A clean FACCH2 (RAN 9, message type 0x08) at full
+   reliability, then the same field with bit 203 flipped: both pass their CRC-15 (0x455B). When the next decode
+   started from the costs of the FACCH2's second-to-last step, the second read 0x2C92 against 0x4830. */
 static int
 test_facch2_after_an_odd_length_decode(void) {
     uint8_t trellis[208];
@@ -1376,7 +1440,6 @@ test_facch2_after_an_odd_length_decode(void) {
     make_facch2_trellis(trellis, 0U, 9U, 8U);
     make_facch2_soft_bits(field, trellis, 0);
     DSD_MEMSET(reliab, 255, sizeof(reliab));
-    CNXDNConvolution_init();
     nxdn_facch2_decode first;
     nxdn_facch2_udch_decode_soft(field, reliab, &first);
     int rc = expect_u16("odd-length-first-facch2-crc", first.crc, 0x455BU);
@@ -1389,10 +1452,9 @@ test_facch2_after_an_odd_length_decode(void) {
     return rc;
 }
 
-/* The path costs an NXDN soft decode leaves do not carry into an M17 decode (CNXDNConvolution_start_m17()): each
-   protocol starts from its own. A checked SACCH, then a clean all-zero 148-step hard decode with a 144-bit chainback
-   started as M17prepareStream() starts its stream-frame decode: it reads all zero, as from a fresh decoder. When the
-   SACCH's costs carried into it on a scale 255 times the hard ones, they changed its result: its first bits read
+/* An NXDN soft decode carries nothing into an M17 decode on the same decoder. A checked SACCH, then a clean all-zero
+   148-step hard decode with a 144-bit chainback (M17prepareStream()'s stream-frame decode): it reads all zero. When
+   the SACCH's costs carried into it on a scale 255 times the hard ones, they changed its result: its first bits read
    0xA000. */
 static int
 test_soft_costs_left_for_a_hard_decode(void) {
@@ -1405,10 +1467,9 @@ test_soft_costs_left_for_a_hard_decode(void) {
     DSD_MEMSET(reliab, 255, sizeof(reliab));
     DSD_MEMSET(out, 0xFF, sizeof(out));
     DSD_MEMSET(zero, 0, sizeof(zero));
-    CNXDNConvolution_init();
     const nxdn_field_decode sacch = nxdn_sacch_decode_soft(field, reliab);
     int rc = expect_int("soft-then-hard-sacch-passes", sacch.crc == sacch.check, 1);
-    CNXDNConvolution_start_m17();
+    CNXDNConvolution_start();
     for (int i = 0; i < 148; i++) {
         CNXDNConvolution_decode(0U, 0U);
     }
@@ -1416,26 +1477,6 @@ test_soft_costs_left_for_a_hard_decode(void) {
     for (size_t i = 0U; i < sizeof(out); i++) {
         rc |= expect_u8_at("soft-then-hard-frame-reads-zero", i, out[i], zero[i]);
     }
-    return rc;
-}
-
-/* A 0x48 frame no check passes reads as a failed FACCH2 and leaves the path costs a standalone failing FACCH2 decode
-   leaves from the same start: the DCR channels it probed after the FACCH2 steer no later decode. */
-static int
-test_lich48_failed_reading_leaves_the_facch2_costs(void) {
-    static lich48_frame f;
-    make_lich48_frame(&f, 0, 0, 0);
-    CNXDNConvolution_init();
-    nxdn_facch2_decode facch2;
-    nxdn_facch2_udch_decode_soft(f.facch2, f.reliab, &facch2);
-    CNXDNConvolution_costs standalone;
-    CNXDNConvolution_save(&standalone);
-    int rc = expect_int("lich48-failed-facch2-fails", facch2.crc == facch2.check, 0);
-    CNXDNConvolution_init();
-    rc |= expect_int("lich48-failed-reads-facch2", (int)resolve_lich48_frame(&f), (int)NXDN_LICH48_FACCH2);
-    CNXDNConvolution_costs left;
-    CNXDNConvolution_save(&left);
-    rc |= expect_int("lich48-failed-leaves-the-facch2-costs", same_costs(&left, &standalone), 1);
     return rc;
 }
 
@@ -4012,8 +4053,7 @@ main(void) {
     rc |= test_reacquired_dcr_call_keeps_its_crypto();
     rc |= test_dcr_key_availability_follows_the_applied_cipher();
     rc |= test_lich48_reading_by_checked_content();
-    rc |= test_lich48_dcr_probe_decodes_as_the_dcr_route();
-    rc |= test_lich48_failed_reading_leaves_the_facch2_costs();
+    rc |= test_lich48_probes_decode_in_any_order();
     rc |= test_soft_costs_left_for_a_hard_decode();
     rc |= test_facch2_after_an_odd_length_decode();
     rc |= test_dcr_superframe_interruptions();

@@ -363,13 +363,11 @@ typedef struct {
     nxdn_facch1_decode tch[2];
 } nxdn_lich48_probe;
 
-/* Read a 0x48 frame by its checked content before any of it is committed, with no effect on the decoder state but its
-   Viterbi path costs, keeping the decodes in @p probe (which this initialises): FACCH2 when its CRC-15 passes; else DCR
-   when either PICH/TCH half passes its CRC-12; else FACCH2, whose failure path the frame then takes. The DCR SACCH2's
-   CRC-6 decides nothing: a 6-bit check passes noise one time in 64. So a DCR frame whose two halves both fail reads as
-   a failed FACCH2. Each reading decodes and leaves the path costs as its frame always has: a FACCH2 reading as a
-   FACCH2 frame, a DCR reading as a DCR frame (SACCH2, then each half, each from the costs the one before left), from
-   the costs the frame began with, so the failed FACCH2 probe steers no DCR decode. */
+/* Read a 0x48 frame by its checked content before any of it is committed, with no effect on the decoder state, keeping
+   the decodes in @p probe (which this initialises): FACCH2 when its CRC-15 passes; else DCR when either PICH/TCH half
+   passes its CRC-12; else FACCH2, whose failure path the frame then takes. The DCR SACCH2's CRC-6 decides nothing: a
+   6-bit check passes noise one time in 64. So a DCR frame whose two halves both fail reads as a failed FACCH2. Every
+   Viterbi decode starts from the encoder's start state, so each probe decodes as it would alone, in any order. */
 nxdn_lich48_reading nxdn_lich48_resolve(const nxdn_lich48_fields* fields, nxdn_lich48_probe* probe);
 
 /* The call kind a Call Type (NXDN TS 1-A §6.5.12 Table 6.5-8; Type-D TS 1-E §6.6.21 Table 6.6-15) gives a call: 000

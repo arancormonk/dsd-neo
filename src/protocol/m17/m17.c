@@ -1919,7 +1919,7 @@ M17prepareStream(const dsd_opts* opts, dsd_state* state, const uint8_t* m17_bits
         temp[i] = m17_depunc[i] << 1;
     }
 
-    CNXDNConvolution_start_m17();
+    CNXDNConvolution_start();
     for (i = 0; i < 148; i++) {
         const uint8_t s0 = temp[((size_t)2 * i)];
         const uint8_t s1 = temp[((size_t)2 * i) + 1];
@@ -2149,7 +2149,7 @@ m17_decode_bert_payload_bits(const uint8_t* m17_bits, uint8_t* bert_bits) {
         temp[i] = depunc[i] << 1U;
     }
 
-    CNXDNConvolution_start_m17();
+    CNXDNConvolution_start();
     for (int i = 0; i < (M17_BERT_PAYLOAD_BITS + M17_BERT_FLUSH_BITS); i++) {
         const uint8_t s0 = temp[((size_t)2 * i)];
         const uint8_t s1 = temp[((size_t)2 * i) + 1];

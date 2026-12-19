@@ -28,7 +28,6 @@
 #include <dsd-neo/protocol/nxdn/nxdn_convolution.h>
 #include <stddef.h>
 #include <stdint.h>
-#include "dsd-neo/core/safe_api.h"
 
 static const uint8_t CNXDNConvolution_BIT_MASK_TABLE[8] = {0x80U, 0x40U, 0x20U, 0x10U, 0x08U, 0x04U, 0x02U, 0x01U};
 
@@ -46,47 +45,45 @@ static const unsigned int CNXDNConvolution_NUM_OF_STATES_D2 = 8U;
 static const uint32_t CNXDNConvolution_HARD_WEIGHT = 255U;
 static const unsigned int CNXDNConvolution_K = 5U;
 
-/*
- * Retained path costs, one bank per protocol. NXDN's decodes (CNXDNConvolution_start()) and M17's
- * (CNXDNConvolution_start_m17()) each start from the costs the previous decode of their own protocol left, so neither
- * protocol's decodes carry into the other's. A bank's steps alternate between its two arrays; latest says which one
- * holds its last decode's final costs. For the bank in use that is m_oldMetrics, written back at the next start().
- */
-typedef struct {
-    uint16_t metrics[2][16];
-    uint8_t latest;
-} CNXDNConvolution_bank;
-
-enum { CNXDNConvolution_BANK_NXDN = 0, CNXDNConvolution_BANK_M17 = 1 };
-
-static CNXDNConvolution_bank m_banks[2];
-static CNXDNConvolution_bank* m_bank = NULL; /* the bank the steps since the last start work on */
+static uint16_t m_metrics1[16];
+static uint16_t m_metrics2[16];
 static uint64_t m_decisions[8 * 300];
 static uint16_t* m_oldMetrics = NULL;
 static uint16_t* m_newMetrics = NULL;
 static uint64_t* m_dp = NULL;
+
+/* What a path from a state other than 0 starts at (CNXDNConvolution_start()): more than four steps' largest branch
+   costs (4 * 1020 = 4080), so no such path is ever chosen, and little enough that the first steps' comparisons stay
+   exact (bound below). */
+static const uint16_t CNXDNConvolution_START_ELSEWHERE = 0x2000U;
 
 /* Functions ----------------------------------------------------------------*/
 
 /*
  * Path costs are 16-bit and wrap. Only differences between them matter: a step compares two candidates modulo 65536,
  * which gives the exact answer while their true difference is below 32768, and nothing else reads a cost
- * (CNXDNConvolution_chainback() reads decisions only and always starts from state 0; save and restore copy costs).
+ * (CNXDNConvolution_chainback() reads decisions only and always starts from state 0).
+ *
+ * Fresh start. Every encoder starts from the all-zero register, so every decode starts there:
+ * CNXDNConvolution_start() puts state 0 at cost 0 and every other state at P = CNXDNConvolution_START_ELSEWHERE. No
+ * decode's costs carry into the next, so the order in which fields are decoded changes no field's result.
  *
  * One scale. A hard step charges what a soft step charges at full weight (r0 = r1 = 255): a branch costs 0, 255, 510,
- * 765 or 1020, and costs a decode leaves mean the same to the next one whichever step left them. From
- * CNXDNConvolution_init() a hard-only decode's costs are exactly 255 times those of a hard step that charges plain
- * distances (0..4, the step this replaced): both start at zero and each step adds 255 times the other's branch.
- * Multiplying every compared value by 255 changes no comparison and no tie, so a hard-only decode decides as the
- * plain-distance step did for as long as that step's costs had not wrapped past 16 bits.
+ * 765 or 1020. A hard decode decides as a decoder charging plain distances (0..4) from state 0 alone: in both only
+ * state-0 paths survive (below), and along them the costs here are exactly 255 times the plain ones, so every
+ * comparison and tie between them comes out the same.
  *
- * Bound. A branch and its complement together cost 2 * (r0 + r1), so no branch costs more than B = 1020, hard or soft.
- * No path cost ever decreases, and every state can be reached from every state in four steps (the code's memory). So
- * after any step every cost lies between the best cost of four steps earlier (or the all-zero costs of
- * CNXDNConvolution_init(), if fewer steps have passed) and that best cost plus the four steps' branch costs: the costs
- * never spread by more than 4 * B. The two candidates a step compares differ by at most that spread plus one branch,
- * 5 * B = 5100, under 32768. This holds along the chain of steps each cost vector was computed by, whatever start(),
- * save and restore did in between, with hard and soft steps mixed.
+ * Bound. A branch and its complement together cost 2 * (r0 + r1), so no branch costs more than B = 1020, hard or soft,
+ * and no path cost ever decreases. Within its first t < 4 steps a path from state 0 costs at most t * B and a path from
+ * elsewhere between P and P + t * B, so the costs spread by at most P + t * B and the candidates a step compares differ
+ * by at most P + 4 * B = 12272. From the fourth step on every state can be reached from every state in four steps (the
+ * code's memory), so every cost lies between the best cost of four steps earlier and that best cost plus the four
+ * steps' branch costs: the spread is at most 4 * B, the candidates differ by at most 5 * B = 5100. Both are under 32768.
+ *
+ * Only state-0 paths survive. A path from another start state p, at any step t >= 4, is beaten by the path that goes
+ * from state 0 to where p is at step 4 (at most 4 * B) and then follows p: it costs at most p's own cost (without P)
+ * plus 4 * B, under p's P plus its own cost since P > 4 * B. Before step 4 a state reachable from state 0 has a state-0
+ * path of at most 3 * B < P. The chainback starts from state 0, which state 0 always reaches.
  */
 static uint32_t
 CNXDNConvolution_in_range(uint8_t observed) {
@@ -175,65 +172,16 @@ CNXDNConvolution_chainback(unsigned char* out, unsigned int nBits) {
     }
 }
 
-/* The array that holds the latest costs of bank @p id. */
-static uint16_t*
-CNXDNConvolution_latest(unsigned int id) {
-    if (&m_banks[id] == m_bank && m_oldMetrics != NULL) {
-        return m_oldMetrics;
-    }
-    return m_banks[id].metrics[m_banks[id].latest];
-}
-
-/*
- * A decode starts from the final costs of the previous decode in @p bank, whatever its step count. (Before the banks,
- * start() always took the first array, which after an odd number of steps held the costs of the second-to-last step.)
- * Fresh costs per decode are a separate change.
- */
-static void
-CNXDNConvolution_start_bank(CNXDNConvolution_bank* bank) {
-    if (m_bank != NULL && m_oldMetrics != NULL) {
-        m_bank->latest = m_oldMetrics == m_bank->metrics[1] ? 1U : 0U;
-    }
-    m_bank = bank;
-    m_oldMetrics = bank->metrics[bank->latest];
-    m_newMetrics = bank->metrics[bank->latest ^ 1U];
-    m_dp = m_decisions;
-}
-
 void
 CNXDNConvolution_start(void) {
-    CNXDNConvolution_start_bank(&m_banks[CNXDNConvolution_BANK_NXDN]);
-}
-
-void
-CNXDNConvolution_start_m17(void) {
-    CNXDNConvolution_start_bank(&m_banks[CNXDNConvolution_BANK_M17]);
-}
-
-_Static_assert(sizeof(CNXDNConvolution_costs) == sizeof(m_banks[0].metrics[0]),
-               "the saved costs hold every state's path cost");
-
-void
-CNXDNConvolution_save(CNXDNConvolution_costs* out) {
-    if (out != NULL) {
-        DSD_MEMCPY(out->metrics, CNXDNConvolution_latest(CNXDNConvolution_BANK_NXDN), sizeof(out->metrics));
+    m_metrics1[0] = 0U;
+    for (size_t i = 1U; i < sizeof(m_metrics1) / sizeof(m_metrics1[0]); i++) {
+        m_metrics1[i] = CNXDNConvolution_START_ELSEWHERE;
     }
-}
-
-void
-CNXDNConvolution_restore(const CNXDNConvolution_costs* saved) {
-    if (saved != NULL) {
-        DSD_MEMCPY(CNXDNConvolution_latest(CNXDNConvolution_BANK_NXDN), saved->metrics, sizeof(saved->metrics));
-    }
-}
-
-void
-CNXDNConvolution_init(void) {
-    DSD_MEMSET(m_banks, 0x0, sizeof(m_banks));
-    DSD_MEMSET(m_decisions, 0x0, sizeof(m_decisions));
-    m_bank = NULL;
-    m_oldMetrics = NULL;
-    m_newMetrics = NULL;
+    /* Each step writes all of m_newMetrics, and the chainback reads only this decode's decisions. */
+    m_oldMetrics = m_metrics1;
+    m_newMetrics = m_metrics2;
+    m_dp = m_decisions;
 }
 
 /*

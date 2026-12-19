@@ -122,7 +122,7 @@ static uint8_t g_conv_first_symbols[8];
 enum { TEST_M17_LSF_BITS = M17_LSF_BYTES * 8U };
 
 // NOLINTNEXTLINE(misc-use-internal-linkage)
-void CNXDNConvolution_start_m17(void);
+void CNXDNConvolution_start(void);
 // NOLINTNEXTLINE(misc-use-internal-linkage)
 void CNXDNConvolution_decode(uint8_t s0, uint8_t s1);
 // NOLINTNEXTLINE(misc-use-internal-linkage)
@@ -141,7 +141,7 @@ void LFSRN(const char* BufferIn, char* BufferOut, dsd_state* state);
 int Connect(char* hostname, int portno);
 
 void
-CNXDNConvolution_start_m17(void) {
+CNXDNConvolution_start(void) {
     g_conv_start_calls++;
 }
 

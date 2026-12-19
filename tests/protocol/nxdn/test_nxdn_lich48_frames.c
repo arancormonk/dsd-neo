@@ -20,7 +20,6 @@
 #include <dsd-neo/dsp/frame_sync.h>
 #include <dsd-neo/protocol/nxdn/nxdn.h>
 #include <dsd-neo/protocol/nxdn/nxdn_const.h>
-#include <dsd-neo/protocol/nxdn/nxdn_convolution.h>
 #include <dsd-neo/protocol/nxdn/nxdn_deperm.h>
 #include <dsd-neo/runtime/decode_clock.h>
 #include <stddef.h>
@@ -321,7 +320,7 @@ test_dcr_superframe_across_frames(dsd_opts* opts, dsd_state* state) {
 
 /*
  * A 0x48 frame whose FACCH2 fails its CRC-15 and whose first PICH/TCH half passes its CRC-12 decoded as a DCR frame
- * decodes it (SACCH2, then each half, from a fresh decoder's path costs) reads as DCR through the whole decoder: the
+ * decodes it (SACCH2, then each half, each from the encoder's start state) reads as DCR through the whole decoder: the
  * failed FACCH2 probe commits nothing, so the bound data call header stays and the conventional call goes on.
  */
 static int
@@ -335,7 +334,6 @@ test_dcr_reading_commits_no_facch2_failure(dsd_opts* opts, dsd_state* state) {
     }
     clear_state(opts, state);
     open_conventional_call(state);
-    CNXDNConvolution_init();
     build_frame(0x48U, field);
     (void)nxdn_frame(opts, state);
     int rc = 0;
@@ -369,11 +367,9 @@ test_lone_sacch2_check_reads_facch2(dsd_opts* opts, dsd_state* state) {
     lone_sacch2_end_field(field);
     DSD_MEMSET(reliab, 255, sizeof(reliab));
     int rc = 0;
-    /* What each check gives on its own, from a fresh decoder, as the reading decodes them. */
-    CNXDNConvolution_init();
+    /* What each check gives on its own, as the reading decodes them. */
     nxdn_facch2_decode facch2;
     nxdn_facch2_udch_decode_soft(field, reliab, &facch2);
-    CNXDNConvolution_init();
     const nxdn_field_decode sacch2 = nxdn_sacch_decode_soft(field, reliab);
     const nxdn_facch1_decode tch_a = nxdn_facch1_decode_soft(&field[60], &reliab[60]);
     const nxdn_facch1_decode tch_b = nxdn_facch1_decode_soft(&field[204], &reliab[204]);
@@ -383,7 +379,6 @@ test_lone_sacch2_check_reads_facch2(dsd_opts* opts, dsd_state* state) {
 
     clear_state(opts, state);
     open_conventional_call(state);
-    CNXDNConvolution_init();
     build_frame(0x48U, field);
     (void)nxdn_frame(opts, state);
     rc |= expect_int("lone sacch2: the call goes on", call_is_active(state), 1);

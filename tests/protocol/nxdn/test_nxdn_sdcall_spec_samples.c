@@ -22,7 +22,6 @@
 #include <dsd-neo/core/synctype_ids.h>
 #include <dsd-neo/dsp/frame_sync.h>
 #include <dsd-neo/protocol/nxdn/nxdn.h>
-#include <dsd-neo/protocol/nxdn/nxdn_convolution.h>
 #include <dsd-neo/runtime/decode_clock.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -188,7 +187,6 @@ check_sample_set(dsd_opts* opts, dsd_state* state, const char* label, const char
                  int cipher) {
     static char out[65536];
     clear_state(opts, state, cipher);
-    CNXDNConvolution_init();
     dsd_test_capture_stderr cap;
     if (dsd_test_capture_stderr_begin(&cap, "dsdneo_nxdn_sdcall") != 0) {
         DSD_FPRINTF(stderr, "%s: stderr capture failed\n", label);
