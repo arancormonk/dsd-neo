@@ -23,6 +23,11 @@ DIRECTIVE = re.compile(r'^[ \t]*#[ \t]*include\b(.*)$', re.MULTILINE)
 # The forms the closure check resolves: a quoted or angle-bracket name, then at most a comment. Any other form (a
 # macro, a comment before the name, a continued line) is refused rather than skipped.
 INCLUDE_FORM = re.compile(r'[ \t]*(?:"([^"\n]+)"|<([^>\n]+)>)[ \t]*(?:(?://|/\*).*)?')
+# A '#' followed, through spaces or comments, by "include" anywhere on a line. Such a line that is not a directive at
+# the line's start (a comment before the '#', "#/**/include") is refused, as the other unresolved forms are. Limit: a
+# directive split by a line splice inside "include" itself is not seen.
+HIDDEN_DIRECTIVE = re.compile(r'#(?:[ \t]|/\*.*?\*/)*include\b')
+LINE_DIRECTIVE = re.compile(r'[ \t]*#[ \t]*include\b')
 # The include directories cmake/Pffft.cmake gives the target inside the PFFFT tree, searched for both forms.
 INCLUDE_DIRS = ("include/pffft",)
 
@@ -56,6 +61,9 @@ def include_closure(read, roots):
         if text is None:
             raise ValueError(f"PFFFT source is missing {path}")
         parent = posixpath.dirname(path)
+        for line in text.splitlines():
+            if HIDDEN_DIRECTIVE.search(line) and not LINE_DIRECTIVE.match(line):
+                raise ValueError(f"PFFFT source {path} has an include the check cannot resolve: {line.strip()}")
         for rest in DIRECTIVE.findall(text):
             form = INCLUDE_FORM.fullmatch(rest)
             if form is None:

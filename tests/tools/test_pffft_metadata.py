@@ -250,7 +250,8 @@ class PinTests(unittest.TestCase):
                 closure({"src/pffft_common.c": line})
         # A form the check cannot resolve is refused, not skipped; a comment after the name is fine.
         for line in (b'#define EXTRA "pffft_extra.h"\n#include EXTRA\n', b'#include /* local */ "pffft_extra.h"\n',
-                     b'#include \\\n "pffft_extra.h"\n'):
+                     b'#include \\\n "pffft_extra.h"\n', b'/* local */ #include "pffft_extra.h"\n',
+                     b'#/**/include "pffft_extra.h"\n'):
             with self.assertRaisesRegex(ValueError, "cannot resolve"):
                 closure({"src/pffft_common.c": line, "src/pffft_extra.h": b""})
         closure({"src/pffft_common.c": b'#include "pffft.h" /* the API */\n#include <stdint.h> // C99\n'})
