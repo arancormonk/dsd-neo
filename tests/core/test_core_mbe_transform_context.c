@@ -1241,6 +1241,187 @@ test_process_mbe_frame_p25p1_suppresses_tail_erasure_soft(void) {
     return rc;
 }
 
+/* The P25 Phase 1 accounting a frame may move: every counter and the error history (the P25 trunking hold reads it). */
+typedef struct {
+    uint64_t accepted;
+    uint64_t accepted_corrections;
+    uint64_t clean;
+    uint64_t corrected;
+    uint64_t concealed;
+    uint64_t suppressed;
+    uint64_t excluded;
+    int hist_count;
+    int hist_len;
+    int hist_pos;
+    uint32_t hist_sum;
+    uint8_t hist[64];
+    int p25vc; /* not P25 accounting: run_tail_shaped_frame() reports them here */
+    int errs2;
+} p25p1_accounting;
+
+static void
+take_p25p1_accounting(const dsd_state* state, p25p1_accounting* out) {
+    DSD_MEMSET(out, 0, sizeof(*out));
+    out->accepted = state->p25_p1_accepted_frames;
+    out->accepted_corrections = state->p25_p1_accepted_corrections;
+    out->clean = state->p25_p1_clean_frames;
+    out->corrected = state->p25_p1_corrected_frames;
+    out->concealed = state->p25_p1_concealed_frames;
+    out->suppressed = state->p25_p1_suppressed_tail_frames;
+    out->excluded = state->p25_p1_excluded_tail_corrections;
+    out->hist_count = state->p25_p1_voice_err_hist_count;
+    out->hist_len = state->p25_p1_voice_err_hist_len;
+    out->hist_pos = state->p25_p1_voice_err_hist_pos;
+    out->hist_sum = (uint32_t)state->p25_p1_voice_err_hist_sum;
+    DSD_MEMCPY(out->hist, state->p25_p1_voice_err_hist, sizeof(out->hist));
+}
+
+/* Counters and an error history a frame must leave alone or move by one, each its own value. */
+static void
+seed_p25p1_accounting(dsd_state* state) {
+    state->p25_p1_accepted_frames = 7U;
+    state->p25_p1_accepted_corrections = 11U;
+    state->p25_p1_clean_frames = 1U;
+    state->p25_p1_corrected_frames = 2U;
+    state->p25_p1_concealed_frames = 4U;
+    state->p25_p1_suppressed_tail_frames = 3U;
+    state->p25_p1_excluded_tail_corrections = 5U;
+    state->p25_p1_voice_err_hist_count = 2;
+    state->p25_p1_voice_err_hist_len = 4;
+    state->p25_p1_voice_err_hist_pos = 2;
+    state->p25_p1_voice_err_hist_sum = 7U;
+    state->p25_p1_voice_err_hist[0] = 3U;
+    state->p25_p1_voice_err_hist[1] = 4U;
+}
+
+/* What one run of the tail-shaped frame left: the accounting before and after, and the capture's bytes. */
+typedef struct {
+    p25p1_accounting before;
+    p25p1_accounting after;
+    unsigned char rec[32];
+    size_t rec_len;
+} tail_run_result;
+
+/* One run of the sparse FC frame (ten corrections, clear crypto state) through the vocoder as @p ysf's (else P25's),
+   @p soft or hard, the capture attached. Returns nonzero when the run could not be set up. */
+static int
+run_tail_shaped_frame(int ysf, int soft, tail_run_result* out) {
+    static dsd_opts opts;
+    static dsd_state state;
+    static mbe_parms cur, prev, prev_enhanced, cur2, prev2, prev_enhanced2;
+    char path[1024];
+    const int fd = dsd_test_mkstemp(path, sizeof(path), "ysf_full_rate_tail");
+    FILE* capture = fd >= 0 ? dsd_test_fdopen(fd, "w+b") : NULL;
+    if (capture == NULL) {
+        if (fd >= 0) {
+            dsd_close(fd);
+            (void)remove(path);
+        }
+        return 1;
+    }
+    DSD_MEMSET(&opts, 0, sizeof(opts));
+    pass_through_voice_chain(&opts);
+    opts.floating_point = 1;
+    opts.audio_gain = 1.0f;
+    opts.audio_gainR = 1.0f;
+    opts.mbe_out_f = capture;
+    init_mbe_state(&state, &cur, &prev, &prev_enhanced, &cur2, &prev2, &prev_enhanced2);
+    /* As ysf_decode_full_rate_voice_slot() hands it over: P25 Phase 1's synctype, the frame YSF's, judged as YSF's
+       under the dispatch of a verified FICH. */
+    state.synctype = DSD_SYNC_P25P1_POS;
+    state.p25_crypto_state[0] = DSD_P25_CRYPTO_CLEAR;
+    state.p25vc = 6;
+    if (ysf) {
+        state.frame_dispatch_active = 1;
+        state.frame_dispatch_synctype = DSD_SYNC_YSF_POS;
+        state.frame_dispatch_carrier_seq = state.carrier_seq;
+        state.ysf_fich_confirmed = 1U;
+    }
+    dsd_call_observation call = {0};
+    call.protocol = ysf ? DSD_SYNC_YSF_POS : DSD_SYNC_P25P1_POS;
+    call.kind = DSD_CALL_KIND_VOICE;
+    (void)dsd_call_state_observe(&state, &call, DSD_CALL_BOUNDARY_BEGIN);
+    seed_p25p1_accounting(&state);
+    take_p25p1_accounting(&state, &out->before);
+
+    const dsd_voice_protocol owner = ysf ? DSD_VOICE_PROTOCOL_YSF : DSD_VOICE_PROTOCOL_P25P1;
+    if (soft) {
+        dsd_vocoder_soft_bit imbe_soft[8][23];
+        load_imbe7200_soft_rows(k_p25p1_tail_erasure_rows, imbe_soft);
+        processMbeFrameSoft(&opts, &state, owner, imbe_soft, NULL, NULL);
+    } else {
+        char imbe_fr[8][23];
+        load_imbe7200_rows(k_p25p1_tail_erasure_rows, imbe_fr);
+        processMbeFrame(&opts, &state, owner, imbe_fr, NULL, NULL);
+    }
+
+    take_p25p1_accounting(&state, &out->after);
+    out->after.p25vc = state.p25vc;
+    out->after.errs2 = state.errs2;
+    (void)fflush(capture);
+    (void)fseek(capture, 0, SEEK_SET);
+    out->rec_len = fread(out->rec, 1U, sizeof(out->rec), capture);
+    fclose(capture);
+    opts.mbe_out_f = NULL;
+    (void)remove(path);
+    dsd_state_ext_free_all(&state);
+    return 0;
+}
+
+/* Issue #1123 (B4): YSF full rate borrows the P25 Phase 1 decoder, but P25's tail-erasure rule and its accounting are
+ * P25's. The sparse FC frame with ten corrections, clear crypto state, is muted and counted as a P25 call's tail; as a
+ * YSF frame it reaches synthesis (which repeats it: the FC pitch is invalid) and its capture, an .imc record with its
+ * total and context, and moves no P25 counter and no entry of the error history. Hard and soft input alike. */
+static int
+test_process_mbe_frame_ysf_full_rate_is_no_p25_tail(void) {
+    int rc = 0;
+    for (int run = 0; run < 4; run++) {
+        const int soft = run & 1;
+        const int ysf = run < 2;
+        char tag[96];
+        tail_run_result r;
+        if (run_tail_shaped_frame(ysf, soft, &r) != 0) {
+            return 1;
+        }
+        const char* who = ysf ? "ysf" : "p25";
+        const char* how = soft ? "soft" : "hard";
+        const int p25vc = r.after.p25vc;
+        const int errs2 = r.after.errs2;
+        r.after.p25vc = r.before.p25vc;
+        r.after.errs2 = r.before.errs2;
+        if (ysf) {
+            DSD_SNPRINTF(tag, sizeof(tag), "%s-%s full-rate tail: P25 accounting untouched", who, how);
+            rc |= expect_eq_mem(tag, &r.after, &r.before, sizeof(r.after));
+            DSD_SNPRINTF(tag, sizeof(tag), "%s-%s full-rate tail: synthesized with its corrections", who, how);
+            rc |= expect_eq_int(tag, errs2, 10);
+            DSD_SNPRINTF(tag, sizeof(tag), "%s-%s full-rate tail: one .imc record", who, how);
+            rc |= expect_eq_int(tag, (int)r.rec_len, 13);
+            DSD_SNPRINTF(tag, sizeof(tag), "%s-%s full-rate tail: record total", who, how);
+            rc |= expect_eq_int(tag, r.rec_len >= 13U ? r.rec[0] : -1, 10);
+            DSD_SNPRINTF(tag, sizeof(tag), "%s-%s full-rate tail: record context", who, how);
+            rc |=
+                expect_eq_int(tag, r.rec_len >= 13U ? (int)(r.rec[12] & (DSD_MBE_IMC_CONTEXT | DSD_MBE_IMC_SOFT)) : -1,
+                              (int)(DSD_MBE_IMC_CONTEXT | (soft ? DSD_MBE_IMC_SOFT : 0U)));
+            DSD_SNPRINTF(tag, sizeof(tag), "%s-%s full-rate tail: P25 voice count untouched", who, how);
+            rc |= expect_eq_int(tag, p25vc, 6);
+        } else {
+            DSD_SNPRINTF(tag, sizeof(tag), "%s-%s tail: suppressed", who, how);
+            rc |= expect_eq_int(tag, (int)r.after.suppressed, 4);
+            DSD_SNPRINTF(tag, sizeof(tag), "%s-%s tail: corrections excluded", who, how);
+            rc |= expect_eq_int(tag, (int)r.after.excluded, 15);
+            DSD_SNPRINTF(tag, sizeof(tag), "%s-%s tail: not accepted", who, how);
+            rc |= expect_eq_int(tag, (int)r.after.accepted, 7);
+            DSD_SNPRINTF(tag, sizeof(tag), "%s-%s tail: history untouched", who, how);
+            rc |= expect_eq_mem(tag, r.after.hist, r.before.hist, sizeof(r.after.hist));
+            DSD_SNPRINTF(tag, sizeof(tag), "%s-%s tail: not recorded", who, how);
+            rc |= expect_eq_int(tag, (int)r.rec_len, 0);
+            DSD_SNPRINTF(tag, sizeof(tag), "%s-%s tail: keystream position advanced", who, how);
+            rc |= expect_eq_int(tag, p25vc, 7);
+        }
+    }
+    return rc;
+}
+
 static int
 test_process_mbe_frame_p25p1_tail_erasure_requires_exact_clear_state(void) {
     int rc = 0;
@@ -8177,6 +8358,7 @@ main(void) {
     rc |= test_process_mbe_frame_p25p1_suppresses_tail_erasure_hard();
     rc |= test_process_mbe_frame_p25p1_suppresses_tail_erasure_soft();
     rc |= test_process_mbe_frame_p25p1_tail_erasure_requires_exact_clear_state();
+    rc |= test_process_mbe_frame_ysf_full_rate_is_no_p25_tail();
     rc |= test_process_mbe_frame_p25p1_normalized_metrics_and_nonmatches();
     rc |= test_process_mbe_frame_soft_p25p1_copies_soft_imbe_audio();
     rc |= test_process_mbe_frame_soft_nxdn_copies_soft_ambe_audio();

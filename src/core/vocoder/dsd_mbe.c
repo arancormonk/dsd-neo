@@ -965,7 +965,8 @@ mbe_process_p25p1(dsd_opts* opts, dsd_state* state, char imbe_fr[8][23], dsd_voc
     }
 
     const int decoded_corrections = imbe_result.total_errors;
-    if (mbe_p25p1_is_tail_erasure(state, frame_ctx->imbe_d, decoded_corrections)) {
+    /* The tail-erasure rule and the Phase 1 accounting (which the P25 trunking hold reads) are P25's own. */
+    if (p25_owned && mbe_p25p1_is_tail_erasure(state, frame_ctx->imbe_d, decoded_corrections)) {
         if (dsd_frame_detail_enabled(opts)) {
             PrintIMBEData(opts, state, frame_ctx->imbe_d);
         }
@@ -975,9 +976,7 @@ mbe_process_p25p1(dsd_opts* opts, dsd_state* state, char imbe_fr[8][23], dsd_voc
         state->p25_p1_suppressed_tail_frames++;
         state->p25_p1_excluded_tail_corrections += (uint64_t)decoded_corrections;
         clear_mbe_status(&state->errs, &state->errs2, state->err_str, sizeof(state->err_str));
-        if (p25_owned) {
-            mbe_p25p1_advance_keystream(state);
-        }
+        mbe_p25p1_advance_keystream(state);
         return;
     }
 
@@ -1005,8 +1004,10 @@ mbe_process_p25p1(dsd_opts* opts, dsd_state* state, char imbe_fr[8][23], dsd_voc
     (void)store_process_result(process_ret, state->audio_out_temp_buf, &state->errs, &state->errs2, state->err_str,
                                sizeof(state->err_str), &imbe_result);
     mbe_note_synthesis(frame_ctx, process_ret, &imbe_result);
-    mbe_p25p1_record_accepted_frame(state, decoded_corrections, imbe_result.flags);
-    update_p25_p1_voice_err_hist(state);
+    if (p25_owned) {
+        mbe_p25p1_record_accepted_frame(state, decoded_corrections, imbe_result.flags);
+        update_p25_p1_voice_err_hist(state);
+    }
 
     if (dsd_frame_detail_enabled(opts)) {
         PrintIMBEData(opts, state, frame_ctx->imbe_d);
