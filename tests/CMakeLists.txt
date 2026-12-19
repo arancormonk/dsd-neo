@@ -25006,6 +25006,7 @@ set(_DSD_NEO_DECODE_CLOCK_TEST_TARGETS
     dsd-neo_test_dmr_lrrp_token_alignment
     dsd-neo_test_dmr_lrrp_wrapped_document
     dsd-neo_test_dmr_ms_data
+    dsd-neo_test_dmr_ms_digitized_polarity
     dsd-neo_test_dmr_pdu_utf16_text
     dsd-neo_test_dmr_tms_utf16le
     dsd-neo_test_dmr_udp_comp_header
