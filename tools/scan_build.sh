@@ -9,6 +9,11 @@ set -euo pipefail
 ROOT_DIR=$(git rev-parse --show-toplevel 2> /dev/null || pwd)
 cd "$ROOT_DIR"
 
+# A compiler launcher (CMAKE_C_COMPILER_LAUNCHER=ccache, from the environment or a host default) wraps scan-build's
+# compiler wrapper: a cache hit replays the analyzer's warnings without running it, so no report is written and the
+# strict count reads a unit with findings as clean. Every unit is analyzed afresh.
+export CCACHE_DISABLE=1
+
 usage() {
   cat << 'USAGE'
 Usage: tools/scan_build.sh [--strict] [--jobs N] [--build-dir DIR] [--output-dir DIR] [--target NAME]... [--reuse-build-dir] [--reuse-output-dir] [--cmake-arg ARG]...
@@ -154,31 +159,54 @@ if [[ $STRICT -eq 1 ]]; then
   )
 fi
 
-# -analyze-headers also analyzes every function in Clang's own intrinsic headers. cetintrin.h's _rdsspd_i32() and
-# _rdsspq_i64() pass an uninitialized value to their builtin on purpose (the header silences -Wuninitialized for it), so
-# every file that includes <immintrin.h> reports those two functions as "Uninitialized argument value". scan-build's
-# --exclude matches whole directories only, and excluding Clang's include directory would also hide real bugs that end
-# there (a bad pointer reaching _mm256_loadu_ps()). So exactly these reports are left out of the strict count, matched
-# by file, function and bug type (they stay in the HTML output); any other report, in that header or elsewhere, still
-# fails the run. Only the run directories this invocation added are counted (see previous_runs), as --status-bugs
-# did. Prints how many reports are left.
+# shellcheck source=tools/lib/scan_build_reports.sh
+source "$ROOT_DIR/tools/lib/scan_build_reports.sh"
+
+# The fetched third-party sources: pffft and the TETRA crypto (FetchContent, cached INTERNAL) and the patched desktop
+# libairspy and librtlsdr a test build may name (DSD_TEST_DESKTOP_USB_SOURCES, cached PATH).
+dependency_source_dirs() {
+  local dependency dir
+  for dependency in DSD_PFFFT_SOURCE_DIR DSD_TETRA_CRYPTO_SOURCE_DIR DSD_TEST_DESKTOP_USB_SOURCES; do
+    dir=$(sed -n "s/^$dependency:[A-Z]*=//p" "$BUILD_DIR/CMakeCache.txt" 2> /dev/null || true)
+    if [[ -z "$dir" ]]; then
+      continue
+    fi
+    if [[ "$dependency" == DSD_TEST_DESKTOP_USB_SOURCES ]]; then
+      # The parent of the two checkouts the test build compiles from, which may hold other trees (this one): only
+      # those two are dependencies.
+      printf '%s\n' "${dir%/}/libairspy" "${dir%/}/librtlsdr"
+    else
+      printf '%s\n' "$dir"
+    fi
+  done
+}
+
+# -analyze-headers also analyzes every function in Clang's own intrinsic headers, and --exclude keeps the excluded
+# sources in the analysis. Two kinds of report are left out of the strict count (tools/lib/scan_build_reports.sh):
+# cetintrin.h's two deliberate uninitialized builtin arguments, and a report that ends in Clang's headers with every
+# step in an excluded dependency source or those headers. Any other report fails the run. Only the run directories
+# this invocation added are counted (see previous_runs), as --status-bugs did. Prints how many reports are left.
 count_reports_but_clang_header_false_positives() {
   local analyzer_clang resource_dir run report left=0
+  local -a dependency_dirs
   analyzer_clang="$(dirname "$(command -v scan-build)")/clang"
   if [[ ! -x "$analyzer_clang" ]]; then
     analyzer_clang=clang
   fi
   resource_dir=$("$analyzer_clang" -print-resource-dir 2> /dev/null || true)
+  mapfile -t dependency_dirs < <(dependency_source_dirs)
+  dependency_dirs+=("$ROOT_DIR/src/third_party" "$ROOT_DIR/android/third_party")
   while IFS= read -r -d '' run; do
     if grep -q -F -x -- "$run" <<< "$previous_runs"; then
       continue
     fi
     while IFS= read -r -d '' report; do
-      if [[ -n "$resource_dir" ]] &&
-        grep -q -F -x "<!-- BUGFILE $resource_dir/include/cetintrin.h -->" "$report" &&
-        grep -q -F -x "<!-- BUGTYPE Uninitialized argument value -->" "$report" &&
-        grep -q -E -x "<!-- FUNCTIONNAME _rdssp(d_i32|q_i64) -->" "$report"; then
+      if scan_report_is_cet_header_false_positive "$report" "$resource_dir"; then
         echo "Not counting Clang header false positive: $report" >&2
+        continue
+      fi
+      if scan_report_is_dependency_only "$report" "$resource_dir" "${dependency_dirs[@]}"; then
+        echo "Not counting dependency code reaching a Clang header: $report" >&2
         continue
       fi
       left=$((left + 1))
@@ -231,14 +259,10 @@ set +e
     -DCMAKE_BUILD_TYPE=Debug \
     -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
     "${CMAKE_ARGS[@]}" || exit $?
-  # Fetched third-party sources: pffft and the TETRA crypto (FetchContent, cached INTERNAL) and the patched desktop
-  # libairspy and librtlsdr a test build may name (DSD_TEST_DESKTOP_USB_SOURCES, cached PATH).
-  for dependency in DSD_PFFFT_SOURCE_DIR DSD_TETRA_CRYPTO_SOURCE_DIR DSD_TEST_DESKTOP_USB_SOURCES; do
-    dependency_source_dir=$(sed -n "s/^$dependency:[A-Z]*=//p" "$BUILD_DIR/CMakeCache.txt")
-    if [[ -n "$dependency_source_dir" ]]; then
-      SCAN_ARGS+=(--exclude "$dependency_source_dir")
-    fi
-  done
+  # The fetched third-party sources (dependency_source_dirs) are excluded too.
+  while IFS= read -r dependency_source_dir; do
+    SCAN_ARGS+=(--exclude "$dependency_source_dir")
+  done < <(dependency_source_dirs)
   echo ""
   echo "Building under scan-build ..."
   scan-build "${SCAN_ARGS[@]}" "${BUILD_CMD[@]}"

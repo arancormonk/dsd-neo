@@ -22,6 +22,7 @@
 #define DSD_NEO_SRC_IO_RADIO_RTL_FFT_CACHE_H_
 
 #include <cstddef>
+#include <cstdint>
 #include <dsd-neo/dsp/firdes.h>
 #include <pffft.h>
 
@@ -44,9 +45,11 @@ namespace dsd_io {
  * worker frees both buffers with release().
  *
  * The transform is a method rather than a setup handed back to the caller, so
- * this header is the one place in the project that names pffft — which is what
- * the no-direct-third-party-include rule asks for, and it kept the exception
- * list from growing a line per spectrum producer.
+ * this header is the one place in production code that names pffft — which is
+ * what the no-direct-third-party-include rule asks for, and it kept the
+ * exception list from growing a line per spectrum producer. (The IO_PFFFT_V3
+ * test includes pffft directly on purpose, to check which transforms the build
+ * holds.)
  */
 class FftSetupCache {
   public:
@@ -85,13 +88,20 @@ class FftSetupCache {
      *
      * @param n Transform size in complex points.
      * @param inout 2*n interleaved floats, 16-byte aligned; overwritten with the
-     *              ordered spectrum. Untouched when the size is rejected.
-     * @return false when pffft has no setup for @p n.
+     *              ordered spectrum. Untouched when the size or the buffer is
+     *              rejected.
+     * @return false when pffft has no setup for @p n, or @p inout is not
+     *         16-byte aligned: pffft's SIMD code loads it aligned and its Debug
+     *         builds assert it, and the heap and std::vector storage callers
+     *         use is that aligned on 64-bit targets but not on every 32-bit one.
      */
     bool
     forward(int n, float* inout) {
+        if (inout == nullptr || (reinterpret_cast<std::uintptr_t>(inout) & 15u) != 0) {
+            return false;
+        }
         const PFFFT_Setup* setup = get(n);
-        if (setup == nullptr || inout == nullptr) {
+        if (setup == nullptr) {
             return false;
         }
         pffft_transform_ordered(setup, inout, inout, m_work, PFFFT_FORWARD);

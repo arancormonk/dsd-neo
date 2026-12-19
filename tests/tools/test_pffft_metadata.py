@@ -68,8 +68,46 @@ class PinTests(unittest.TestCase):
             self.assertIn(str(tea), arguments)
             self.assertIn(f"--suppress=*:{tea}/*", arguments)
 
+    def test_shipped_revisions(self):
+        dsd, mbe = "1" * 40, "2" * 40
+        pins = {"PFFFT_SHA": dsd, "PFFFT_ARCHIVE_SHA256": "3" * 64, "MBELIB_PFFFT_SHA": mbe,
+                "MBELIB_PFFFT_TARBALL_SHA512": "4" * 128}
+        # Desktop packages ship the shared mbe-neo with its own copy; Android links only dsd-neo's.
+        for platform in (None, "linux", "macos", "windows"):
+            self.assertEqual(metadata.shipped_revisions(pins, platform), [dsd, mbe])
+            sbom = metadata.add_spdx({"SPDXID": "SPDXRef-DOCUMENT", "packages": []}, pins, platform)
+            self.assertEqual([package["versionInfo"] for package in sbom["packages"]], [dsd, mbe])
+            embedded = sbom["packages"][1]
+            self.assertEqual(embedded["SPDXID"], metadata.MBE_PACKAGE_ID)
+            self.assertEqual(embedded["checksums"], [{"algorithm": "SHA512", "checksumValue": "4" * 128}])
+            self.assertIn("mbe-neo", embedded["sourceInfo"])
+            self.assertEqual([record["relatedSpdxElement"] for record in sbom["relationships"]],
+                             [metadata.PACKAGE_ID, metadata.MBE_PACKAGE_ID])
+        self.assertEqual(metadata.shipped_revisions(pins, "android"), [dsd])
+        sbom = metadata.add_spdx({"SPDXID": "SPDXRef-DOCUMENT", "packages": []}, pins, "android")
+        self.assertEqual([package["versionInfo"] for package in sbom["packages"]], [dsd])
+        # One revision for both copies: one record.
+        same = dict(pins, MBELIB_PFFFT_SHA=dsd)
+        self.assertEqual(metadata.shipped_revisions(same), [dsd])
+        # The pins of mbe-neo's copy are required, not taken as absent.
+        with self.assertRaises(KeyError):
+            metadata.shipped_revisions({"PFFFT_SHA": dsd})
+        real = metadata.read_pins(mbe=True)
+        self.assertEqual(set(real), {"PFFFT_SHA", "PFFFT_ARCHIVE_SHA256", "MBELIB_PFFFT_SHA",
+                                     "MBELIB_PFFFT_TARBALL_SHA512"})
+
+    def test_osv_lists_every_shipped_revision(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "osv.json"
+            for extra, expected in (([], metadata.shipped_revisions(metadata.read_pins(mbe=True))),
+                                    (["--platform", "android"], [metadata.read_pins()["PFFFT_SHA"]])):
+                subprocess.run([sys.executable, str(ROOT / "tools/pffft_metadata.py"), "--osv", str(output)] + extra,
+                               check=True)
+                packages = json.loads(output.read_text())["results"][0]["packages"]
+                self.assertEqual([entry["package"]["commit"] for entry in packages], expected)
+
     def test_sbom_records_exact_source(self):
-        pins = metadata.read_pins()
+        pins = metadata.read_pins(mbe=True)
         sbom = metadata.add_spdx({"SPDXID": "SPDXRef-DOCUMENT", "packages": []}, pins)
         package = sbom["packages"][0]
         self.assertEqual(package["versionInfo"], pins["PFFFT_SHA"])
@@ -161,17 +199,75 @@ class PinTests(unittest.TestCase):
             with self.assertRaisesRegex(OSError, "HTTP 302"):
                 updater.download_archive(sha)
 
-    def test_update_and_download_failure(self):
-        sha = "1" * 40
+    @staticmethod
+    def archive(sha, bodies=None):
+        """An archive of exactly the files cmake/Pffft.cmake requires (empty unless bodies gives them text), plus any
+        other file bodies names."""
+        bodies = dict(bodies or {})
+        bodies.setdefault(updater.LICENSEREF_MEMBER, b"Retained notices v2\r\n")
         data = io.BytesIO()
         with tarfile.open(fileobj=data, mode="w:gz") as archive:
-            # Exactly the files cmake/Pffft.cmake requires.
-            for path in updater.required_files():
+            for path in dict.fromkeys(updater.required_files() + list(bodies)):
                 entry = tarfile.TarInfo(f"pffft-neo-{sha}/{path}")
-                body = b"Retained notices v2\r\n" if path == updater.LICENSEREF_MEMBER else b""
+                body = bodies.get(path, b"")
                 entry.size = len(body)
                 archive.addfile(entry, io.BytesIO(body))
-        payload = data.getvalue()
+        return data.getvalue()
+
+    def test_include_closure_must_be_listed(self):
+        sha = "1" * 40
+        listed = updater.required_files()
+        self.assertIn("src/pffft_v3_tu.c", listed)
+
+        def closure(bodies):
+            with tarfile.open(fileobj=io.BytesIO(self.archive(sha, bodies)), mode="r:gz") as source:
+                read = updater.archive_reader(source, f"pffft-neo-{sha}")
+                updater.check_closure(read)
+                return updater.include_closure(read, [name for name in listed if name.endswith(".c")])
+        # Quoted includes resolve beside the including file first, then in include/pffft, as the target compiles.
+        reached = closure({"src/pffft_v3_tu.c": b'#include "pffft_impl.h"\n',
+                           "src/pffft_impl.h": b'  #  include "pffft.h"\n#include "simd/pf_float.h"\n#include <math.h>\n',
+                           "src/simd/pf_float.h": b'#include "pf_sse1_float.h"\n'})
+        self.assertLessEqual({"include/pffft/pffft.h", "src/simd/pf_sse1_float.h"}, reached)
+        # A nested header that the archive holds but the list lacks is refused by name.
+        nested = {"src/pffft.c": b'#include "pffft_impl.h"\n', "src/pffft_impl.h": b'#include "simd/pf_float.h"\n',
+                  "src/simd/pf_float.h": b'#include "../pffft_new_select.h"\n',
+                  "src/pffft_new_select.h": b""}
+        with self.assertRaisesRegex(ValueError, r"must list src/pffft_new_select\.h"):
+            closure(nested)
+        # So is an include the tree cannot resolve.
+        with self.assertRaisesRegex(ValueError, "includes pffft_gone.h"):
+            closure({"src/pffft_common.c": b'#include "pffft_gone.h"\n'})
+        # An angle-bracket include resolves in include/pffft, as the compiler searches it; one the tree lacks is a
+        # system header.
+        angled = {"src/pffft_common.c": b'#include <pffft.h>\n#include <stdint.h>\n',
+                  "include/pffft/pffft.h": b'#  include <pffft_detail.h>\n', "include/pffft/pffft_detail.h": b""}
+        with self.assertRaisesRegex(ValueError, r"must list include/pffft/pffft_detail\.h"):
+            closure(angled)
+        # A name that leaves the tree, or an absolute one, is refused in either form, not taken for a system header.
+        for line in (b'#include "../../outside.h"\n', b'#include <../../../outside.h>\n', b'#include </usr/include/x.h>\n'):
+            with self.assertRaisesRegex(ValueError, "leaves the source tree"):
+                closure({"src/pffft_common.c": line})
+        # A form the check cannot resolve is refused, not skipped; a comment after the name is fine.
+        for line in (b'#define EXTRA "pffft_extra.h"\n#include EXTRA\n', b'#include /* local */ "pffft_extra.h"\n',
+                     b'#include \\\n "pffft_extra.h"\n', b'/* local */ #include "pffft_extra.h"\n',
+                     b'#/**/include "pffft_extra.h"\n'):
+            with self.assertRaisesRegex(ValueError, "cannot resolve"):
+                closure({"src/pffft_common.c": line, "src/pffft_extra.h": b""})
+        closure({"src/pffft_common.c": b'#include "pffft.h" /* the API */\n#include <stdint.h> // C99\n'})
+        # The scan for hidden directives stays linear on runs of comments (a backtracking pattern would not end).
+        self.assertFalse(updater.names_include("#/*" + "*//*" * 50000))
+        self.assertTrue(updater.names_include("#/*" + "*//*" * 50000 + "*/ include"))
+        self.assertFalse(updater.names_include("#include_next <a.h>"))
+
+    @unittest.skipUnless(os.environ.get("DSD_PFFFT_SOURCE_DIR"), "the configured PFFFT source (set by CTest)")
+    def test_configured_source_closure_is_listed(self):
+        # The pinned source this build compiles reaches only files cmake/Pffft.cmake lists.
+        updater.check_closure(updater.tree_reader(os.environ["DSD_PFFFT_SOURCE_DIR"]))
+
+    def test_update_and_download_failure(self):
+        sha = "1" * 40
+        payload = self.archive(sha)
 
         def without(name):
             # The same archive without one file the build requires.
@@ -207,6 +303,12 @@ class PinTests(unittest.TestCase):
                     with self.assertRaisesRegex(KeyError, name):
                         updater.update_pins(sha, root)
                 self.assertEqual([path.read_bytes() for path in (pins, licenseref, inventory)], before)
+            # An archive whose sources include a file the list lacks moves nothing.
+            unlisted = self.archive(sha, {"src/pffft.c": b'#include "pffft_unlisted.h"\n', "src/pffft_unlisted.h": b""})
+            with patch.object(updater, "download_archive", return_value=unlisted):
+                with self.assertRaisesRegex(ValueError, "pffft_unlisted.h"):
+                    updater.update_pins(sha, root)
+            self.assertEqual([path.read_bytes() for path in (pins, licenseref, inventory)], before)
             with patch.object(updater, "download_archive", side_effect=OSError("offline")):
                 with self.assertRaises(OSError):
                     updater.update_pins("2" * 40, root)

@@ -696,8 +696,26 @@ find_package(mbe-neo ${_DSD_MBE_REQUIRED_VERSION} CONFIG REQUIRED)
 if(ANDROID AND TARGET mbe_neo::mbe_static)
     # Every shared library an Android app uses has to be bundled into the APK
     # and loaded by name; link mbe-neo statically so there is one less.
-    set(MBE_LINK_TARGET mbe_neo::mbe_static)
+    set(_DSD_MBE_PACKAGE_TARGET mbe_neo::mbe_static)
+    # The static mbe-neo carries its own pffft-neo objects, which define the
+    # names dsd-neo's copy (cmake/Pffft.cmake) defines, and the linker takes
+    # the first archive that defines a name for every caller. dsd-neo's copy
+    # goes ahead of mbe-neo on every link line, so the program holds the
+    # revision dsd-neo pins and its SBOM records. Requiring a function that
+    # dsd-neo's pffft.c defines and mbe-neo 2.6.15's lacks turns a link that
+    # took mbe-neo's copy first into a duplicate-definition error.
+    add_library(dsd-neo_mbe_link INTERFACE)
+    target_link_libraries(
+        dsd-neo_mbe_link
+        INTERFACE dsd-neo_pffft mbe_neo::mbe_static
+    )
+    target_link_options(
+        dsd-neo_mbe_link
+        INTERFACE "LINKER:-u,pffft_internal_x86_probe"
+    )
+    set(MBE_LINK_TARGET dsd-neo_mbe_link)
 elseif(TARGET mbe_neo::mbe_shared)
+    set(_DSD_MBE_PACKAGE_TARGET mbe_neo::mbe_shared)
     set(MBE_LINK_TARGET mbe_neo::mbe_shared)
 else()
     message(
@@ -709,7 +727,7 @@ endif()
 # retain the package include root independently of link propagation.
 get_target_property(
     _MBE_TARGET_INCLUDE_DIRS
-    ${MBE_LINK_TARGET}
+    ${_DSD_MBE_PACKAGE_TARGET}
     INTERFACE_INCLUDE_DIRECTORIES
 )
 if(NOT _MBE_TARGET_INCLUDE_DIRS)

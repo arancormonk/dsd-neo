@@ -559,6 +559,8 @@ jobs:
         env:
           # A test whose tool is missing fails here instead of skipping.
           DSD_NEO_REQUIRE_TEST_TOOLS: "1"
+          # The runner has AVX2 and FMA: IO_PFFFT_V3 must run the embedded FFT's 4-lane FMA transforms, not skip them.
+          DSD_TEST_REQUIRE_PFFFT_V3: "1"
         run: |
           ctest --preset perf-bench -N | tail -n 1
           # The leftover check runs whatever ctest returned; the step fails with the ctest status, else the check status.
@@ -678,6 +680,8 @@ jobs:
 
             # A test whose tool is missing fails here instead of skipping.
             export DSD_NEO_REQUIRE_TEST_TOOLS=1
+            # The runner has AVX2 and FMA: IO_PFFFT_V3 must run the embedded FFT 4-lane FMA transforms, not skip them.
+            export DSD_TEST_REQUIRE_PFFFT_V3=1
             ctest --preset perf-bench -N | tail -n 1
             # The leftover check runs whatever ctest returned; the step fails with the ctest status, else the check status.
             ctest_status=0

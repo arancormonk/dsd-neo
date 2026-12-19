@@ -388,6 +388,13 @@ if(NOT WIN32)
             WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
         )
         add_test(
+            NAME TOOLS_SCAN_BUILD_REPORTS
+            COMMAND
+                ${DSD_NEO_BASH_EXECUTABLE}
+                ${PROJECT_SOURCE_DIR}/tests/tools/test_scan_build_reports.sh
+            WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
+        )
+        add_test(
             NAME TOOLS_INSTALL_LINUX_PACKAGE_FAILURE
             COMMAND
                 ${DSD_NEO_BASH_EXECUTABLE}
@@ -31486,6 +31493,28 @@ if(NOT APPLE AND NOT WIN32 AND CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
 endif()
 add_test(NAME IO_FFT_CACHE COMMAND dsd-neo_test_io_fft_cache)
 
+# The embedded FFT's 4-lane AVX2/FMA transforms (cmake/Pffft.cmake). The test
+# reads pffft-neo's internal test API, so it compiles with the library's own
+# definitions (PFFFT_V3_TU, PFFFT_DISABLE_FMA in Debug) and its src/ headers.
+# No --wrap, so it also runs in LTO builds; its finiteness checks need IEEE
+# semantics.
+add_executable(dsd-neo_test_io_pffft_v3 io/test_io_pffft_v3.c)
+target_include_directories(
+    dsd-neo_test_io_pffft_v3
+    SYSTEM
+    PRIVATE "${DSD_PFFFT_SOURCE_DIR}/src"
+)
+target_compile_definitions(
+    dsd-neo_test_io_pffft_v3
+    PRIVATE $<TARGET_PROPERTY:dsd-neo_pffft,COMPILE_DEFINITIONS>
+)
+target_link_libraries(
+    dsd-neo_test_io_pffft_v3
+    PRIVATE dsd-neo_pffft dsd-neo_warnings ${DSD_NEO_TEST_MATH_LIB}
+)
+dsd_neo_test_ieee_semantics(dsd-neo_test_io_pffft_v3)
+add_test(NAME IO_PFFFT_V3 COMMAND dsd-neo_test_io_pffft_v3)
+
 find_package(Python3 QUIET COMPONENTS Interpreter)
 if(Python3_Interpreter_FOUND)
     add_test(
@@ -31572,6 +31601,11 @@ if(Python3_Interpreter_FOUND)
         COMMAND
             ${Python3_EXECUTABLE}
             ${CMAKE_CURRENT_SOURCE_DIR}/tools/test_pffft_metadata.py
+    )
+    # The configured source's include closure must be what cmake/Pffft.cmake lists.
+    set_tests_properties(
+        TOOLS_PFFFT_METADATA
+        PROPERTIES ENVIRONMENT "DSD_PFFFT_SOURCE_DIR=${DSD_PFFFT_SOURCE_DIR}"
     )
     add_test(
         NAME TOOLS_SARIF_DROP_IGNORED_PATHS

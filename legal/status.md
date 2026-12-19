@@ -3,7 +3,9 @@
 
 Version 2.14.1 carries forward the 2.11.1 findings below. It pins mbelib-neo
 **2.6.15**, commit `ee5c8c3434079a4d8c892751b6ac18758df09eb5`, and pffft-neo
-`fd97fd6368c3fbf392b27671140aee0c95d9f587`, also embedded by that mbelib release.
+`e8596da7ce2b28b325b3224bf95bcf88427aefbb`; that mbelib release embeds the earlier
+pffft-neo `fd97fd6368c3fbf392b27671140aee0c95d9f587`, with the same copyright and
+license notices.
 pffft-neo replaces the PFFFT fork: its contributions are GPL-2.0-or-later and
 it retains the PFFFT and FFTPACK notices, which packages carry.
 The updated dependency notices are packaged; the unresolved findings remain open.
