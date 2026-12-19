@@ -56,8 +56,11 @@ Run the smallest useful set before opening a PR, then broaden it when the change
   - `tools/iwyu.sh` (include hygiene via include-what-you-use; excludes `src/third_party`).
   - `tools/gcc_fanalyzer.sh` (GCC `-fanalyzer` path-sensitive diagnostics; C translation units only, excludes
     `src/third_party`).
-  - `tools/scan_build.sh` (Clang Static Analyzer via `scan-build`, heavier full-build pass; excludes `src/third_party`;
-    supports repeatable `--cmake-arg` passthrough).
+  - `tools/scan_build.sh` (Clang Static Analyzer via `scan-build`, heavier full-build pass; excludes `src/third_party`
+    and the fetched dependency sources; supports repeatable `--cmake-arg` passthrough). scan-build's `--exclude` drops
+    a report only by the file its bug ends in, so `--strict` also leaves out a report that ends in Clang's own headers
+    with every step in an excluded dependency source (`tools/lib/scan_build_reports.sh`, tested by
+    `TOOLS_SCAN_BUILD_REPORTS`); a report with any step in project code still fails the run.
   - `tools/semgrep.sh` (additional SAST and project guardrail rules; use `--strict` to fail on findings; excludes
     `src/third_party`).
   - `tools/shell_lint.sh` (ShellCheck plus `shfmt -d` for shell scripts and hooks).
