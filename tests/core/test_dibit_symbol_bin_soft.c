@@ -815,7 +815,8 @@ check_real_float_symbols(dsd_opts* opts, dsd_state* state, const char* when) {
    it carries no confidence in either bit, for every four-level reader of per-bit confidences (NXDN, DMR, dPMR, YSF,
    X2-TDMA, P25 Phase 2 all read getDibitSoft()). With the thresholds centred on 0 its metric would be llr {0, -255}:
    the fabricated inner level at full confidence. Real symbols, the one at the same place included, keep their
-   measurements before and after it, unequal confidences included. */
+   measurements before and after it, unequal confidences included. M17's reader, getDibitAndSoftSymbol(), stores the
+   same erasure. */
 static int
 test_unusable_float_symbol_reads_as_an_erasure(void) {
     static const int k_synctypes[] = {DSD_SYNC_NXDN_POS,         DSD_SYNC_NXDN_NEG,         DSD_SYNC_DMR_BS_VOICE_POS,
@@ -848,6 +849,33 @@ test_unusable_float_symbol_reads_as_an_erasure(void) {
             rc = 1;
         }
         rc |= check_real_float_symbols(opts, state, "after");
+    }
+    /* M17 reads its dibits through getDibitAndSoftSymbol(), which applies the same erasure to the metric it stores. */
+    static const int k_m17_synctypes[] = {DSD_SYNC_M17_STR_POS, DSD_SYNC_M17_LSF_NEG};
+    for (size_t t = 0; t < sizeof(k_m17_synctypes) / sizeof(k_m17_synctypes[0]); t++) {
+        state->synctype = k_m17_synctypes[t];
+        state->lastsynctype = k_m17_synctypes[t];
+        float soft_symbol = 1.0f;
+        g_flt_unusable = 1;
+        g_flt_symbol = 0.0f;
+        (void)getDibitAndSoftSymbol(opts, state, &soft_symbol);
+        g_flt_unusable = 0;
+        const dsd_dibit_soft_t stored = state->dmr_soft_p[-1];
+        if (stored.reliability != 0U || stored.llr[0] != 0 || stored.llr[1] != 0) {
+            DSD_FPRINTF(stderr,
+                        "sync type %d, getDibitAndSoftSymbol(): unusable float symbol stored rel %u llr %d/%d\n",
+                        k_m17_synctypes[t], stored.reliability, stored.llr[0], stored.llr[1]);
+            rc = 1;
+        }
+        g_flt_symbol = k_real_symbols[2];
+        (void)getDibitAndSoftSymbol(opts, state, &soft_symbol);
+        const dsd_dibit_soft_t real = state->dmr_soft_p[-1];
+        if (soft_magnitude(real.llr[0]) != k_real_magnitudes[2][0]
+            || soft_magnitude(real.llr[1]) != k_real_magnitudes[2][1]) {
+            DSD_FPRINTF(stderr, "sync type %d, getDibitAndSoftSymbol(): real symbol after it stored llr %d/%d\n",
+                        k_m17_synctypes[t], real.llr[0], real.llr[1]);
+            rc = 1;
+        }
     }
     g_flt_input = 0;
     free_state_buffers(state);

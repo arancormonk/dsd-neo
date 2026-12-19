@@ -157,12 +157,11 @@ processX2TDMAdata(dsd_opts* opts, dsd_state* state) {
 
     cc[3] = 0;
     bursttype[4] = 0;
-    /* The burst decodes from the 90 dibits read back: its CACH first, the 66 before the sync word as the accept re-read
-       them from the symbol history, the sync word as the hunt read it (dsd_x2tdma_readback_dibit()). When some of them
-       are not the stream's (dsd_x2tdma_readback_invalid(): the history held fewer, noCarrier() cleared the buffer
-       fewer than 24 dibits before, or no re-read of this accept), nothing of the burst decodes and no slot is named; the
-       rest of it is read past as a decoded burst's is. */
-    if (dsd_x2tdma_readback_invalid(state, DSD_X2TDMA_DATA_READBACK) != 0U) {
+    /* The burst decodes from the 90 dibits read back (dsd_x2tdma_readback_dibit()): its CACH first. When some of them
+       are not the stream's (dsd_state_sync_readback_invalid(): noCarrier() cleared the buffer fewer than 90 dibits
+       before), nothing of the burst decodes and no slot is named; the rest of it is read past as a decoded burst's
+       is. */
+    if (dsd_state_sync_readback_invalid(state) != 0U) {
         skipDibit(opts, state, 120);
         if (opts->errorbars == 1) {
             DSD_FPRINTF(stderr, "\n");

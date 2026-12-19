@@ -75,6 +75,9 @@ static int g_debug_format_calls;
 static int g_alg_refresh_calls;
 static int g_hytera_refresh_calls;
 static int g_late_entry_calls;
+/* The voice burst number and the three frames each late-entry MI call received, for the first ones. */
+static uint8_t g_late_entry_vc[8];
+static uint8_t g_late_entry_frames[8][3][4][24];
 static int g_sbrc_calls;
 static uint8_t g_sbrc_last_power;
 static int g_held_frame_calls;
@@ -131,6 +134,8 @@ reset_fixture(void) {
     g_alg_refresh_calls = 0;
     g_hytera_refresh_calls = 0;
     g_late_entry_calls = 0;
+    DSD_MEMSET(g_late_entry_vc, 0, sizeof(g_late_entry_vc));
+    DSD_MEMSET(g_late_entry_frames, 0, sizeof(g_late_entry_frames));
     g_sbrc_calls = 0;
     g_held_frame_calls = 0;
     DSD_MEMSET(g_held_frames, 0, sizeof(g_held_frames));
@@ -513,10 +518,12 @@ dmr_late_entry_mi_fragment(dsd_opts* opts, dsd_state* state, uint8_t vc, uint8_t
                            uint8_t ambe_fr2[4][24], uint8_t ambe_fr3[4][24]) {
     (void)opts;
     (void)state;
-    (void)vc;
-    (void)ambe_fr;
-    (void)ambe_fr2;
-    (void)ambe_fr3;
+    if (g_late_entry_calls < 8) {
+        g_late_entry_vc[g_late_entry_calls] = vc;
+        DSD_MEMCPY(g_late_entry_frames[g_late_entry_calls][0], ambe_fr, sizeof(g_late_entry_frames[0][0]));
+        DSD_MEMCPY(g_late_entry_frames[g_late_entry_calls][1], ambe_fr2, sizeof(g_late_entry_frames[0][1]));
+        DSD_MEMCPY(g_late_entry_frames[g_late_entry_calls][2], ambe_fr3, sizeof(g_late_entry_frames[0][2]));
+    }
     g_late_entry_calls++;
 }
 
@@ -1773,10 +1780,27 @@ test_ms_voice_frames_carry_each_bits_confidence(void) {
     free(opts);
 }
 
+/* The late-entry MI call for burst A (voice burst 1) got its three frames as received, before any keystream: each
+   frame's 36 dibits at their interleaved places, @p frame_src[f] for frame f. */
+static void
+expect_late_entry_frames_as_received(const frame_source frame_src[3]) {
+    assert(g_late_entry_calls >= 1);
+    assert(g_late_entry_vc[0] == 1U);
+    for (int f = 0; f < 3; f++) {
+        for (int k = 0; k < 36; k++) {
+            const dsd_ambe_2450_dibit_map_entry* map = &dsd_ambe_2450_dibit_map[k];
+            assert(g_late_entry_frames[0][f][map->high_row][map->high_col] == ((frame_src[f].dibit[k] >> 1) & 1));
+            assert(g_late_entry_frames[0][f][map->low_row][map->low_col] == (frame_src[f].dibit[k] & 1));
+        }
+    }
+}
+
 /* Burst A: frame 1 and the first half of frame 2 read back, each bit at its own entry's confidences, the rest read
    live; a read-back whose oldest dibits are not the stream's decodes only the frames after them (12, 13, 48, 49
    invalid dibits). Inverted (an MS sync: the digitizer leaves the live dibits as received) every high bit flips and the
-   confidences stay. */
+   confidences stay. Keyed (a TYT keystream that changes bits), the frames reach the vocoder keystreamed, each bit at
+   the confidence it was received with, and the late-entry MI call, made when every frame was read back (no more than
+   12 invalid dibits), gets them as received. */
 static void
 test_ms_bootstrap_frames_carry_each_bits_confidence(void) {
     dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(*opts));
@@ -1789,33 +1813,45 @@ test_ms_bootstrap_frames_carry_each_bits_confidence(void) {
         int first_frame;
     } cases[] = {{0U, 0}, {12U, 0}, {13U, 1}, {48U, 1}, {49U, 2}};
 
-    for (int inverted = 0; inverted < 2; inverted++) {
-        for (size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); c++) {
-            reset_fixture();
-            DSD_MEMSET(opts, 0, sizeof(*opts));
-            prepare_state(state, payload);
-            for (size_t i = 0; i < 90U; i++) {
-                payload[i] = (int)((i * 5U + i / 3U) & 3U);
-            }
-            seed_cached_soft_bits();
-            load_aperiodic_voice_payload();
-            opts->inverted_dmr = inverted;
-            state->synctype = DSD_SYNC_DMR_MS_VOICE;
-            state->dmr_color_code = 5;
-            open_voice_gate(state, 1U);
-            if (cases[c].invalid != 0U) {
-                dsd_state_note_sync_readback(state, (long)cases[c].invalid);
-            }
+    for (int keyed = 0; keyed < 2; keyed++) {
+        for (int inverted = 0; inverted < 2; inverted++) {
+            for (size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); c++) {
+                reset_fixture();
+                DSD_MEMSET(opts, 0, sizeof(*opts));
+                prepare_state(state, payload);
+                for (size_t i = 0; i < 90U; i++) {
+                    payload[i] = (int)((i * 5U + i / 3U) & 3U);
+                }
+                seed_cached_soft_bits();
+                load_aperiodic_voice_payload();
+                opts->inverted_dmr = inverted;
+                state->synctype = DSD_SYNC_DMR_MS_VOICE;
+                state->dmr_color_code = 5;
+                state->tyt_bp = keyed;
+                g_tyt_flips = keyed;
+                open_voice_gate(state, 1U);
+                if (cases[c].invalid != 0U) {
+                    dsd_state_note_sync_readback(state, (long)cases[c].invalid);
+                }
 
-            dmrMSBootstrap(opts, state);
+                dmrMSBootstrap(opts, state);
 
-            assert(g_mbe_hard_calls == 0);
-            assert(g_mbe_soft_calls == g_process_mbe_calls);
-            assert(g_mbe_soft_calls >= 3 - cases[c].first_frame);
-            for (int f = cases[c].first_frame; f < 3; f++) {
-                frame_source src;
-                bootstrap_frame_source(payload, f, inverted, 0, &src);
-                expect_soft_frame(f - cases[c].first_frame, &src, 0);
+                assert(g_mbe_hard_calls == 0);
+                assert(g_mbe_soft_calls == g_process_mbe_calls);
+                assert(g_mbe_soft_calls >= 3 - cases[c].first_frame);
+                frame_source src[3];
+                for (int f = 0; f < 3; f++) {
+                    bootstrap_frame_source(payload, f, inverted, 0, &src[f]);
+                }
+                for (int f = cases[c].first_frame; f < 3; f++) {
+                    expect_soft_frame(f - cases[c].first_frame, &src[f], keyed);
+                }
+                if (cases[c].invalid <= 12U) {
+                    expect_late_entry_frames_as_received(src);
+                } else {
+                    /* The bursts after A make their own calls, from voice burst 2 on. */
+                    assert(g_late_entry_calls == 0 || g_late_entry_vc[0] != 1U);
+                }
             }
         }
     }

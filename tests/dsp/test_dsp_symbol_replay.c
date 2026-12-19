@@ -1070,13 +1070,8 @@ test_float_symbol_replay_bounds_stored_symbols(void) {
                         marked);
             assert(0);
         }
-        /* The dibit reader erases an unusable symbol's dibit, and the re-reads at a sync know its clock. */
+        /* The dibit reader erases an unusable symbol's dibit. */
         assert(state.symbol_replay_fixup == (uint8_t)marked);
-        if (marked) {
-            assert(state.symbol_replay_unusable_clock == state.symbol_clock);
-        } else {
-            assert(state.symbol_replay_unusable_clock + 1U == state.symbol_clock);
-        }
     }
     assert(state.symbolcnt == 2U * bad_count + 3U);
     assert(g_cleanup_calls == 0);

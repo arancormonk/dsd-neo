@@ -181,29 +181,24 @@ playSynthesizedVoiceSS(dsd_opts* opts, dsd_state* state) {
 
 #include "../../../src/protocol/x2tdma/x2tdma_voice.c"
 
-/* The frame sync accepted a voice sync with the 144 dibits of @p dibits read back: the 120 before the sync word as its
-   re-read gives them (dsd_state::x2tdma_reread, the newest @p reread of them, each a hard decision), the sync word in
-   dibit_buf. */
+/* The frame sync accepted a voice sync after its call read the newest @p own of the 120 dibits before the sync word
+   (and the sync word): those as its re-read gives them (dsd_state::x2tdma_reread, @p dibits' values), each with the
+   soft metric @p soft_of gives it, while dibit_buf holds what the hunt wrote there, the sign of each symbol only (1 or
+   3): what @p dibits says with its low bit set. The older ones are dibit_buf's as @p dibits has them. */
 static void
-use_readback_count(dsd_state* state, int dibits[144], int reread) {
+use_reread(dsd_state* state, int dibits[144], int own, dsd_dibit_soft_t (*soft_of)(int pos, int dibit)) {
     dsd_x2tdma_reread* rr = &state->x2tdma_reread;
     DSD_MEMSET(rr, 0, sizeof(*rr));
-    rr->span = 120U;
-    rr->count = (uint16_t)reread;
+    rr->count = (uint16_t)own;
     rr->clock = state->symbol_clock;
     rr->epoch = state->symbol_clock_epoch;
-    for (int i = 120 - reread; i < 120; i++) {
-        rr->dibit[i] = (uint8_t)(dibits[i] & 3);
-        rr->soft[i].reliability = 255U;
-        rr->soft[i].llr[0] = (int16_t)((dibits[i] & 2) ? 255 : -255);
-        rr->soft[i].llr[1] = (int16_t)((dibits[i] & 1) ? 255 : -255);
+    for (int i = 0; i < own; i++) {
+        const int pos = 120 - own + i;
+        rr->dibit[i] = (uint8_t)(dibits[pos] & 3);
+        rr->soft[i] = soft_of(pos, dibits[pos]);
+        dibits[pos] |= 1;
     }
     state->dibit_buf_p = dibits + 144;
-}
-
-static void
-use_readback(dsd_state* state, int dibits[144]) {
-    use_readback_count(state, dibits, 120);
 }
 
 static void
@@ -396,7 +391,7 @@ test_slot_iteration_voice_and_data_state(void) {
     set_slot_ambe_seed(dibits);
     set_slot_sync(dibits, X2TDMA_BS_VOICE_SYNC, opts.inverted_x2tdma);
     prepare_stream_after_slot(X2TDMA_BS_DATA_SYNC, opts.inverted_x2tdma);
-    use_readback(&state, dibits);
+    state.dibit_buf_p = dibits + 144;
     pos = 0;
 
     ctx.follows_superframe = 1;
@@ -420,7 +415,7 @@ test_slot_iteration_voice_and_data_state(void) {
     set_slot_from_cach(dibits, 1, opts.inverted_x2tdma);
     set_slot_sync(dibits, X2TDMA_MS_DATA_SYNC, opts.inverted_x2tdma);
     prepare_stream_after_slot(X2TDMA_BS_VOICE_SYNC, opts.inverted_x2tdma);
-    use_readback(&state, dibits);
+    state.dibit_buf_p = dibits + 144;
     pos = 0;
 
     x2tdma_process_slot_iteration(&opts, &state, &ctx, 0, &pos);
@@ -490,7 +485,7 @@ test_superframe_mixes_only_synthesized_frames(void) {
 
         reset_stubs();
         prepare_voice_superframe(dibits);
-        use_readback(&state, dibits);
+        state.dibit_buf_p = dibits + 144;
         follow_a_superframe(&state);
         processX2TDMAvoice(&opts, &state);
         assert(g_mbe_calls == 18);
@@ -499,7 +494,7 @@ test_superframe_mixes_only_synthesized_frames(void) {
 
         reset_stubs();
         prepare_superframe(dibits, mixed);
-        use_readback(&state, dibits);
+        state.dibit_buf_p = dibits + 144;
         follow_a_superframe(&state);
         processX2TDMAvoice(&opts, &state);
         assert(g_mbe_calls == 9);
@@ -524,7 +519,7 @@ test_voice_slot_not_read_back_whole_decodes_nothing(void) {
     state.synctype = DSD_SYNC_X2TDMA_VOICE_POS;
     reset_stubs();
     prepare_voice_superframe(dibits);
-    use_readback(&state, dibits);
+    state.dibit_buf_p = dibits + 144;
     follow_a_superframe(&state);
     state.currentslot = 1;
     dsd_state_note_sync_readback(&state, 60);
@@ -536,62 +531,11 @@ test_voice_slot_not_read_back_whole_decodes_nothing(void) {
     state.synctype = DSD_SYNC_X2TDMA_VOICE_POS;
     reset_stubs();
     prepare_voice_superframe(dibits);
-    use_readback(&state, dibits);
+    state.dibit_buf_p = dibits + 144;
     follow_a_superframe(&state);
     dsd_state_note_sync_readback(&state, 54);
     processX2TDMAvoice(&opts, &state);
     assert(g_mbe_calls == 18);
-}
-
-/* What the accept's re-read rebuilt decides the same way (dsd_x2tdma_readback_invalid()): the newest 66 of the 120
-   before the sync word (the CACH, the first frame and half of the second) are all the first slot decodes from, so with
-   them it decodes; with 65 its CACH is not the stream's and nothing of it decodes. A re-read of another accept (a data
-   sync's 66, or one a symbol was read since) is none: nothing of the first slot decodes, whatever dibit_buf holds. */
-static void
-test_voice_slot_decodes_only_what_the_reread_rebuilt(void) {
-    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(*opts));
-    dsd_state* state = (dsd_state*)calloc(1, sizeof(*state));
-    assert(opts != NULL && state != NULL);
-    static int dibits[144];
-
-    static const struct {
-        const char* what;
-        int count;
-        int span;
-        int clock_moved;
-        int want_frames;
-    } k_cases[] = {
-        {"66 re-read", 66, 120, 0, 18},
-        {"65 re-read", 65, 120, 0, 15},
-        {"all re-read", 120, 120, 0, 18},
-        {"a data sync's re-read", 66, 66, 0, 15},
-        {"a re-read a symbol ago", 120, 120, 1, 15},
-    };
-
-    for (size_t c = 0; c < sizeof(k_cases) / sizeof(k_cases[0]); c++) {
-        DSD_MEMSET(opts, 0, sizeof(*opts));
-        DSD_MEMSET(state, 0, sizeof(*state));
-        opts->pulse_digi_out_channels = 2;
-        state->synctype = DSD_SYNC_X2TDMA_VOICE_POS;
-        reset_stubs();
-        prepare_voice_superframe(dibits);
-        use_readback_count(state, dibits, k_cases[c].count);
-        state->x2tdma_reread.span = (uint16_t)k_cases[c].span;
-        if (k_cases[c].clock_moved) {
-            state->symbol_clock = state->x2tdma_reread.clock + 1U;
-            state->sync_readback_clock = state->symbol_clock;
-        }
-        follow_a_superframe(state);
-        processX2TDMAvoice(opts, state);
-        if (g_mbe_calls != k_cases[c].want_frames) {
-            DSD_FPRINTF(stderr, "%s: %d frames decoded, want %d\n", k_cases[c].what, g_mbe_calls,
-                        k_cases[c].want_frames);
-        }
-        assert(g_mbe_calls == k_cases[c].want_frames);
-        assert(g_get_pos == g_get_len);
-    }
-    free(state);
-    free(opts);
 }
 
 /* The soft metric of read-back position @p pos as the accept's re-read gave it: two magnitudes of their own. */
@@ -648,18 +592,21 @@ frame_dibit_is_stream_read(int n, int index, int read) {
     return frame_dibit_is(n, index, g_get_queue[pos], hi, lo);
 }
 
-/* The first burst's frames as the vocoder got them: the read-back dibits @p dibits[66..119] (the first frame and half
-   of the second) at the re-read's confidences, inverted in the high bit under -xx (@p inverted), then the stream's
-   (the second half of the second, the third) at getDibitSoft()'s. */
+/* The first burst's frames as the vocoder got them: the read-back dibits @p received[66..119] (the first frame and
+   half of the second), the newest @p own of the 120 at the re-read's dibits and confidences, the older ones as
+   dibit_buf holds them (@p buffered) at a hard decision's 255, all inverted in the high bit under -xx (@p inverted);
+   then the stream's (the second half of the second, the third) at getDibitSoft()'s. */
 static int
-first_burst_bits_carry_their_confidences(const int dibits[144], int inverted) {
+first_burst_bits_carry_their_confidences(const int received[144], const int buffered[144], int own, int inverted) {
     int ok = 1;
     for (int i = 0; i < 54; i++) {
-        const int received = dibits[66 + i];
-        const dsd_dibit_soft_t soft = reread_soft(66 + i, received);
-        const int want = inverted ? (received ^ 2) : received;
-        const int hi = soft.llr[0] < 0 ? -soft.llr[0] : soft.llr[0];
-        const int lo = soft.llr[1] < 0 ? -soft.llr[1] : soft.llr[1];
+        const int pos = 66 + i;
+        const int reread = pos >= 120 - own;
+        const int got = reread ? received[pos] : buffered[pos];
+        const dsd_dibit_soft_t soft = reread_soft(pos, received[pos]);
+        const int want = inverted ? (got ^ 2) : got;
+        const int hi = !reread ? 255 : (soft.llr[0] < 0 ? -soft.llr[0] : soft.llr[0]);
+        const int lo = !reread ? 255 : (soft.llr[1] < 0 ? -soft.llr[1] : soft.llr[1]);
         ok &= frame_dibit_is(i < 36 ? 0 : 1, i < 36 ? i : i - 36, want, hi, lo);
     }
     for (int i = 0; i < 54; i++) {
@@ -702,51 +649,68 @@ first_burst_unmapped_cells_are_empty(void) {
     return ok;
 }
 
-/* Each bit of the first burst's frames carries its own confidence: the read-back's from the accept's re-read (the
-   first frame and half of the second), the stream's from getDibitSoft() (the second half of the second, the third),
-   the high bit's from the first LLR, the low bit's from the second. So does each bit of a later burst's, all read
-   from the stream: its first frame and the first half of its second through the slot reader (each the stream's next
-   dibit, x2tdma_read_slot_dibit()), the rest as the first burst's are. Under -xx the read-back dibits are inverted in the
-   high bit only (the stream's digitize() corrected already), their confidences staying with their bits. Frames go to
-   the vocoder as soft decisions only, the 24 cells the interleave never reaches at bit 0 with no confidence. */
+/* Each bit of the first burst's frames carries its own confidence. The read-back (the first frame and half of the
+   second): the dibits before the sync word the accepting call read itself from its re-read, with their symbols'
+   confidences; the older ones from dibit_buf, where the reader before wrote them, at a hard decision's 255 (all 120
+   re-read, the newest 30, none; and a re-read another accept made, a symbol ago, which is not read). The stream's
+   (the second half of the second, the third) from getDibitSoft(), the high bit's from the first LLR, the low bit's
+   from the second. So does each bit of a later burst's, all read from the stream: its first frame and the first half
+   of its second through the slot reader (each the stream's next dibit, x2tdma_read_slot_dibit()), the rest as the
+   first burst's are. Under -xx the read-back dibits are inverted in the high bit only (the stream's digitize()
+   corrected already), their confidences staying with their bits. Frames go to the vocoder as soft decisions only,
+   the 24 cells the interleave never reaches at bit 0 with no confidence. */
 static void
 test_first_burst_carries_each_bits_confidence(void) {
     dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(*opts));
     dsd_state* state = (dsd_state*)calloc(1, sizeof(*state));
     assert(opts != NULL && state != NULL);
     static int dibits[144];
+    static int received[144];
 
-    for (int inverted = 0; inverted <= 1; inverted++) {
-        DSD_MEMSET(opts, 0, sizeof(*opts));
-        DSD_MEMSET(state, 0, sizeof(*state));
-        opts->pulse_digi_out_channels = 2;
-        opts->inverted_x2tdma = inverted;
-        state->synctype = inverted ? DSD_SYNC_X2TDMA_VOICE_NEG : DSD_SYNC_X2TDMA_VOICE_POS;
-        reset_stubs();
-        prepare_voice_superframe(dibits);
-        for (int i = 0; i < 54; i++) {
-            dibits[66 + i] = (i * 5 + 1) & 3; /* the first frame and half of the second, received */
+    static const struct {
+        int own;
+        int stale;
+    } cases[] = {{120, 0}, {30, 0}, {0, 0}, {120, 1}};
+
+    for (size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); c++) {
+        for (int inverted = 0; inverted <= 1; inverted++) {
+            DSD_MEMSET(opts, 0, sizeof(*opts));
+            DSD_MEMSET(state, 0, sizeof(*state));
+            opts->pulse_digi_out_channels = 2;
+            opts->inverted_x2tdma = inverted;
+            state->synctype = inverted ? DSD_SYNC_X2TDMA_VOICE_NEG : DSD_SYNC_X2TDMA_VOICE_POS;
+            reset_stubs();
+            prepare_voice_superframe(dibits);
+            for (int i = 0; i < 54; i++) {
+                dibits[66 + i] = (i * 5 + 1) & 3; /* the first frame and half of the second, received */
+            }
+            set_slot_sync(dibits, X2TDMA_BS_VOICE_SYNC, inverted);
+            DSD_MEMCPY(received, dibits, sizeof(received));
+            use_reread(state, dibits, cases[c].own, reread_soft);
+            if (cases[c].stale) {
+                state->symbol_clock = state->x2tdma_reread.clock + 1U;
+            }
+            for (int i = 0; i < 54; i++) {
+                g_get_queue[i] = (i * 3 + 2) & 3; /* the second half of the second frame, then the third */
+            }
+            for (int i = 0; i < g_get_len; i++) {
+                g_get_soft[i] = stream_soft(i, g_get_queue[i]);
+            }
+            g_get_soft_set = 1;
+            follow_a_superframe(state);
+            processX2TDMAvoice(opts, state);
+            assert(g_hard_calls == 0);
+            assert(g_mbe_calls == 18);
+            int ok =
+                first_burst_bits_carry_their_confidences(received, dibits, cases[c].stale ? 0 : cases[c].own, inverted);
+            ok &= second_burst_bits_carry_their_confidences();
+            ok &= first_burst_unmapped_cells_are_empty();
+            if (!ok) {
+                DSD_FPRINTF(stderr, "first burst: %d re-read%s, inverted %d\n", cases[c].own,
+                            cases[c].stale ? " a symbol ago" : "", inverted);
+            }
+            assert(ok);
         }
-        set_slot_sync(dibits, X2TDMA_BS_VOICE_SYNC, inverted);
-        use_readback(state, dibits);
-        for (int i = 0; i < 120; i++) {
-            state->x2tdma_reread.soft[i] = reread_soft(i, dibits[i]);
-        }
-        for (int i = 0; i < 54; i++) {
-            g_get_queue[i] = (i * 3 + 2) & 3; /* the second half of the second frame, then the third */
-        }
-        for (int i = 0; i < g_get_len; i++) {
-            g_get_soft[i] = stream_soft(i, g_get_queue[i]);
-        }
-        g_get_soft_set = 1;
-        follow_a_superframe(state);
-        processX2TDMAvoice(opts, state);
-        assert(g_hard_calls == 0);
-        assert(g_mbe_calls == 18);
-        int ok = first_burst_bits_carry_their_confidences(dibits, inverted);
-        ok &= second_burst_bits_carry_their_confidences();
-        ok &= first_burst_unmapped_cells_are_empty();
-        assert(ok);
     }
     free(state);
     free(opts);
@@ -771,7 +735,7 @@ test_voice_superframe_split_by_a_carrier_boundary_publishes_nothing(void) {
     state.synctype = DSD_SYNC_X2TDMA_VOICE_POS;
     reset_stubs();
     prepare_voice_superframe(dibits);
-    use_readback(&state, dibits);
+    state.dibit_buf_p = dibits + 144;
     follow_a_superframe(&state);
     processX2TDMAvoice(&opts, &state);
     assert(g_mbe_calls == 18);
@@ -782,7 +746,7 @@ test_voice_superframe_split_by_a_carrier_boundary_publishes_nothing(void) {
     state.synctype = DSD_SYNC_X2TDMA_VOICE_POS;
     reset_stubs();
     prepare_voice_superframe(dibits);
-    use_readback(&state, dibits);
+    state.dibit_buf_p = dibits + 144;
     follow_a_superframe(&state);
     /* Inside the sixth slot's second AMBE half: its first frame and its signalling were read before the move. */
     g_boundary_at = 90 + (4 * 234) + 144 + 10;
@@ -810,7 +774,7 @@ test_voice_superframe_cut_by_an_input_interruption_publishes_nothing(void) {
     state.synctype = DSD_SYNC_X2TDMA_VOICE_POS;
     reset_stubs();
     prepare_voice_superframe(dibits);
-    use_readback(&state, dibits);
+    state.dibit_buf_p = dibits + 144;
     follow_a_superframe(&state);
     /* Inside the sixth slot's second AMBE half: its first frame and its signalling were read before the cut. */
     g_interrupt_at = 90 + (4 * 234) + 144 + 10;
@@ -856,7 +820,7 @@ test_corroborated_superframe_marks_two_slot_carrier(void) {
     state.synctype = DSD_SYNC_X2TDMA_VOICE_POS;
     reset_stubs();
     prepare_uncorroborated_superframe(dibits);
-    use_readback(&state, dibits);
+    state.dibit_buf_p = dibits + 144;
     processX2TDMAvoice(&opts, &state);
     assert(g_get_pos == g_get_len);
     assert(state.tdma_carrier == 0U);
@@ -865,7 +829,7 @@ test_corroborated_superframe_marks_two_slot_carrier(void) {
     state.synctype = DSD_SYNC_X2TDMA_VOICE_POS;
     reset_stubs();
     prepare_voice_superframe(dibits);
-    use_readback(&state, dibits);
+    state.dibit_buf_p = dibits + 144;
     processX2TDMAvoice(&opts, &state);
     assert(state.tdma_carrier == 1U);
 
@@ -873,7 +837,7 @@ test_corroborated_superframe_marks_two_slot_carrier(void) {
     state.synctype = DSD_SYNC_X2TDMA_VOICE_POS;
     reset_stubs();
     prepare_voice_superframe(dibits);
-    use_readback(&state, dibits);
+    state.dibit_buf_p = dibits + 144;
     g_boundary_at = 90 + (4 * 234) + 144 + 10;
     processX2TDMAvoice(&opts, &state);
     assert(state.carrier_seq == 1U);
@@ -883,7 +847,7 @@ test_corroborated_superframe_marks_two_slot_carrier(void) {
     state.synctype = DSD_SYNC_X2TDMA_VOICE_POS;
     reset_stubs();
     prepare_voice_superframe(dibits);
-    use_readback(&state, dibits);
+    state.dibit_buf_p = dibits + 144;
     g_interrupt_at = 90 + (4 * 234) + 144 + 10;
     processX2TDMAvoice(&opts, &state);
     assert(state.input_interrupted == 1);
@@ -897,7 +861,7 @@ read_ms_superframe(dsd_opts* opts, dsd_state* state, int* dibits, uint32_t symbo
     state->symbolcnt += symbols_before;
     reset_stubs();
     prepare_lone_sync_superframe(dibits, X2TDMA_MS_VOICE_SYNC);
-    use_readback(state, dibits);
+    state->dibit_buf_p = dibits + 144;
     processX2TDMAvoice(opts, state);
 }
 
@@ -945,7 +909,7 @@ test_back_to_back_direct_mode_superframes_mark_two_slot_carrier(void) {
     state.symbolcnt += 24U;
     reset_stubs();
     prepare_lone_sync_superframe(dibits, X2TDMA_MS_VOICE_SYNC);
-    use_readback(&state, dibits);
+    state.dibit_buf_p = dibits + 144;
     g_interrupt_at = 400;
     processX2TDMAvoice(&opts, &state);
     assert(state.x2tdma_superframe_valid == 0U);
@@ -982,7 +946,7 @@ test_uncorroborated_superframe_plays_nothing(void) {
     state.synctype = DSD_SYNC_X2TDMA_VOICE_POS;
     reset_stubs();
     prepare_uncorroborated_superframe(dibits);
-    use_readback(&state, dibits);
+    state.dibit_buf_p = dibits + 144;
     processX2TDMAvoice(&opts, &state);
     assert(g_mbe_calls == 0);
     assert(total_play_calls() == 0);
@@ -994,7 +958,7 @@ test_uncorroborated_superframe_plays_nothing(void) {
     state.synctype = DSD_SYNC_X2TDMA_VOICE_POS;
     reset_stubs();
     prepare_voice_superframe(dibits);
-    use_readback(&state, dibits);
+    state.dibit_buf_p = dibits + 144;
     processX2TDMAvoice(&opts, &state);
     assert(g_mbe_calls == 15);
     assert(total_play_calls() == g_mbe_calls);
@@ -1027,13 +991,13 @@ test_uncorroborated_superframe_plays_nothing(void) {
     state.synctype = DSD_SYNC_X2TDMA_VOICE_POS;
     reset_stubs();
     prepare_voice_superframe(dibits);
-    use_readback(&state, dibits);
+    state.dibit_buf_p = dibits + 144;
     processX2TDMAvoice(&opts, &state);
     assert(g_mbe_calls == 15 && state.x2tdma_corroborated == 1U);
     state.symbolcnt += 500U;
     reset_stubs();
     prepare_voice_superframe(dibits);
-    use_readback(&state, dibits);
+    state.dibit_buf_p = dibits + 144;
     processX2TDMAvoice(&opts, &state);
     assert(g_mbe_calls == 18);
 }
@@ -1041,7 +1005,6 @@ test_uncorroborated_superframe_plays_nothing(void) {
 int
 main(void) {
     test_voice_slot_not_read_back_whole_decodes_nothing();
-    test_voice_slot_decodes_only_what_the_reread_rebuilt();
     test_first_burst_carries_each_bits_confidence();
     test_slot_light_and_mute_helpers();
     test_signaling_extracts_lc_mi_and_encryption_fields();

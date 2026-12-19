@@ -3516,8 +3516,6 @@ no_carrier_reset_dibit_and_dmr_buffers(dsd_state* state) {
     if (state->dmr_soft_buf) {
         state->dmr_soft_p = state->dmr_soft_buf + 200;
         DSD_MEMSET(state->dmr_soft_buf, 0, 200 * sizeof(dsd_dibit_soft_t));
-        /* No entry before the new place pairs with a symbol read so far. */
-        dsd_state_note_dmr_soft_gap(state, state->symbol_clock);
     }
 }
 

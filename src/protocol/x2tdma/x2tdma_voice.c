@@ -59,7 +59,7 @@ typedef struct {
     /* The carrier count (state->carrier_seq) the superframe began on (issue #575). */
     uint32_t carrier_seq;
     /* How many of the oldest of the 144 dibits the first slot is read back from are not the stream's
-       (dsd_x2tdma_readback_invalid()). */
+       (dsd_state_sync_readback_invalid()). */
     unsigned int readback_invalid;
     /* X2-TDMA sync words read in their places after the one that started the superframe: the other timeslot's bursts,
        and this timeslot's later ones. Nothing else in a superframe can fail a check, so they are what tells it from
@@ -116,9 +116,8 @@ x2tdma_process_voice_frame(dsd_opts* opts, dsd_state* state, char ambe_fr[4][24]
 }
 
 /* The next dibit of slot @p j: from the stream after the first slot, else read-back position *@p readback_pos (0 the
-   oldest of the 144: the accept's re-read before the sync word, the sync word from dibit_buf), which the polarity
-   inversion corrects as digitize() corrects the stream's (the high bit). @p conf (may be NULL) gets its two bits'
-   confidences, as the slicer measured them. */
+   oldest of the 144, dsd_x2tdma_readback_dibit()), which the polarity inversion corrects as digitize() corrects the
+   stream's (the high bit). @p conf (may be NULL) gets its two bits' confidences, as the slicer measured them. */
 static int
 x2tdma_read_slot_dibit(dsd_opts* opts, dsd_state* state, int j, int* readback_pos, uint8_t conf[2]) {
     dsd_dibit_soft_t soft;
@@ -591,7 +590,7 @@ x2tdma_note_corroborating_sync(x2tdma_voice_ctx* ctx, int j) {
     }
 }
 
-/* The first slot read back when the read-back's CACH is not the stream's (dsd_x2tdma_readback_invalid(), of the 144:
+/* The first slot read back when the read-back's CACH is not the stream's (dsd_state_sync_readback_invalid(), of the 144:
    the other slot's half, then the CACH): the CACH names the slot, so nothing of this one decodes, neither its voice
    nor the call it would observe. Its sync is read and its live half read past. */
 static int
@@ -739,9 +738,8 @@ processX2TDMAvoice(dsd_opts* opts, dsd_state* state) {
         state->x2tdma_corroborated != 0U && state->x2tdma_corroborated_carrier_seq == ctx.carrier_seq;
 
     /* Read before any symbol is: how much of the 144 read back is not the stream's. The first slot reads them by
-       position (dsd_x2tdma_readback_dibit()): the 120 before the sync word as the accept re-read them, the sync word
-       from dibit_buf. */
-    ctx.readback_invalid = dsd_x2tdma_readback_invalid(state, DSD_X2TDMA_VOICE_READBACK);
+       position (dsd_x2tdma_readback_dibit()). */
+    ctx.readback_invalid = dsd_state_sync_readback_invalid(state);
     for (j = 0; j < 6; j++) {
         if (!x2tdma_process_slot_iteration(opts, state, &ctx, j, &readback_pos)) {
             break;

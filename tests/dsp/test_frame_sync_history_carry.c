@@ -66,6 +66,8 @@ static int g_pos = 0;
 /* 1: the next read finds a stream flush, as an RTL reader does after a retune (dsd_symbol.c bumps the clock's
    epoch). */
 static int g_flush_on_next_read = 0;
+/* The stream position whose read finds a stream flush (-1: none). */
+static int g_flush_at_pos = -1;
 /* 1: a tune off the decoder thread (the watchdog's) is noted while the next read runs, after the call reconciled the
    ones pending at its start (dsd_frame_sync_apply_off_thread_tunes()). */
 static int g_off_thread_tune_on_next_read = 0;
@@ -117,6 +119,9 @@ getSymbol(dsd_opts* opts, dsd_state* state, int have_sync) { // NOLINT(misc-use-
     (void)opts;
     (void)have_sync;
     const float symbol = g_pos < STREAM_LEN ? g_levels[g_pos] : dibit_level((char)('0' + (g_pos & 3)));
+    if (g_pos == g_flush_at_pos) {
+        g_flush_on_next_read = 1;
+    }
     g_pos++;
     if (g_flush_on_next_read) {
         g_flush_on_next_read = 0;
@@ -733,10 +738,10 @@ test_x2tdma_sync_across_the_exit_is_not_matched(void) {
     free_state_buffers(&state);
 }
 
-/* X2-TDMA re-reads the dibits before its sync word from the soft symbol history, which the clear leaves
-   (dsd_x2tdma_reread): after noCarrier() cleared dibit_buf, a data sync read whole in the call 28 dibits on reads back
-   its whole 90 as the stream's, the 66 before the sync word re-read. A voice sync 120 dibits into a cold start has no
-   history for the oldest 24 of its 144. */
+/* X2-TDMA has no soft re-read of what the call did not read: after noCarrier() cleared dibit_buf, a data sync read whole
+   in the call 28 dibits on reads back 62 dibits that are not the stream's, and a voice sync 120 dibits into a cold
+   start 24 of its 144. Of the dibits before the sync word, those the call read itself (the hunt wrote only their signs
+   into dibit_buf) are sliced again from the symbol history (dsd_state::x2tdma_reread): 4 and 96 here. */
 static void
 test_x2tdma_sync_read_whole_in_the_call_is_matched(void) {
     static dsd_opts opts;
@@ -747,8 +752,8 @@ test_x2tdma_sync_read_whole_in_the_call_is_matched(void) {
     first_sign_call_times_out(&opts, &state);
     assert(hunt_to_end(&opts, &state) == DSD_SYNC_X2TDMA_DATA_POS);
     assert(g_pos == WORD_END + 24);
-    assert(dsd_state_sync_readback_invalid(&state) == 0U);
-    assert(state.x2tdma_reread.span == 66U && state.x2tdma_reread.count == 66U);
+    assert(dsd_state_sync_readback_invalid(&state) == 62U);
+    assert(state.x2tdma_reread.count == 4U);
     dsd_frame_sync_hooks_set(NULL);
     free_state_buffers(&state);
 }
@@ -764,11 +769,53 @@ test_x2tdma_voice_sync_notes_what_it_cannot_read_back(void) {
     assert(hunt_to_end(&opts, &state) == DSD_SYNC_X2TDMA_VOICE_POS);
     assert(g_pos == 120);
     assert(dsd_state_sync_readback_invalid(&state) == 24U);
-    assert(state.x2tdma_reread.span == 120U && state.x2tdma_reread.count == 96U);
+    assert(state.x2tdma_reread.count == 96U);
     (void)getSymbol(&opts, &state, 0);
     assert(hunt_to_end(&opts, &state) == DSD_SYNC_X2TDMA_VOICE_POS);
     assert(g_pos == 120 + 288);
     assert(dsd_state_sync_readback_invalid(&state) == 0U);
+    dsd_frame_sync_hooks_set(NULL);
+    free_state_buffers(&state);
+}
+
+/* The dibits before an X2-TDMA sync word the call re-reads are the ones it read itself in the current epoch: after a
+   stream flush the call's read found (an RTL reader's after a retune), only the symbols read since, 50 of them here,
+   though the history and dibit_buf hold the stream's from before it too, which the decoder takes from dibit_buf. */
+static void
+test_x2tdma_rereads_only_what_the_call_read_since_a_flush(void) {
+    static dsd_opts opts;
+    static dsd_state state;
+    init_sign_session(&opts, &state, DSD_FRAME_SYNC_SPS_PROFILE_6000_4, 0);
+    opts.frame_x2tdma = 1;
+    sign_stream_put_word(X2TDMA_BS_VOICE_SYNC, 24, 400);
+    g_flush_at_pos = 400 - 24 - 50;
+    assert(hunt_to_end(&opts, &state) == DSD_SYNC_X2TDMA_VOICE_POS);
+    g_flush_at_pos = -1;
+    assert(g_pos == 400);
+    assert(state.symbol_clock_epoch == 1U);
+    assert(dsd_state_sync_readback_invalid(&state) == 0U);
+    assert(state.x2tdma_reread.count == 50U);
+    dsd_frame_sync_hooks_set(NULL);
+    free_state_buffers(&state);
+}
+
+/* A call that took up the history the last one kept re-reads none of it: the X2-TDMA data sync ends 30 symbols into
+   the call, so 6 of the 66 before it are the call's own reads, though the history holds 130 symbols. */
+static void
+test_x2tdma_rereads_none_of_a_taken_up_history(void) {
+    static dsd_opts opts;
+    static dsd_state state;
+    init_sign_session(&opts, &state, DSD_FRAME_SYNC_SPS_PROFILE_6000_4, 0);
+    opts.frame_x2tdma = 1;
+    sign_stream_put_word(X2TDMA_BS_DATA_SYNC, 24, 130);
+    for (int i = 0; i < 100; i++) {
+        (void)getSymbol(&opts, &state, 1);
+    }
+    frame_sync_history_carry_symbols(&state, 57, 0);
+    assert(state.frame_sync_carry.valid == 1);
+    assert(getFrameSync(&opts, &state) == DSD_SYNC_X2TDMA_DATA_POS);
+    assert(g_pos == 130);
+    assert(state.x2tdma_reread.count == 6U);
     dsd_frame_sync_hooks_set(NULL);
     free_state_buffers(&state);
 }
@@ -884,6 +931,8 @@ main(void) {
     test_x2tdma_sync_across_the_exit_is_not_matched();
     test_x2tdma_sync_read_whole_in_the_call_is_matched();
     test_x2tdma_voice_sync_notes_what_it_cannot_read_back();
+    test_x2tdma_rereads_only_what_the_call_read_since_a_flush();
+    test_x2tdma_rereads_none_of_a_taken_up_history();
     test_dstar_word_handed_back_is_matched_where_it_ends();
     printf("FRAME_SYNC_HISTORY_CARRY: OK\n");
     return 0;

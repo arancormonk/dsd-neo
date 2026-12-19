@@ -707,8 +707,6 @@ static void DSD_ATTR_USED
 wrap_soft_buffer(dsd_state* state) {
     if (state && state->dmr_soft_buf && state->dmr_soft_p > state->dmr_soft_buf + 900000) {
         state->dmr_soft_p = state->dmr_soft_buf + 200;
-        /* The symbol being stored, read already, is the first one written at the new place. */
-        dsd_state_note_dmr_soft_gap(state, state->symbol_clock > 0U ? state->symbol_clock - 1U : 0U);
     }
 }
 
@@ -945,11 +943,8 @@ is_four_level_neg_synctype(int synctype) {
     return 0;
 }
 
-/* A two-level symbol goes to dibit_buf alone: it writes no DMR payload or soft entry, so the DMR entries before it
-   no longer pair with the symbols the history holds at their places (dsd_state_note_dmr_soft_gap()). */
 static int DSD_ATTR_USED
 store_two_level_dibit(dsd_state* state, float symbol, int high_symbol_return) {
-    dsd_state_note_dmr_soft_gap(state, state->symbol_clock);
     if (symbol > state->center) {
         *state->dibit_buf_p = 1;
         state->dibit_buf_p++;

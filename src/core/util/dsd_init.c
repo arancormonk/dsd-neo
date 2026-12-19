@@ -642,7 +642,6 @@ init_state_rolling_buffers(dsd_state* state) {
     if (state->dmr_soft_buf) {
         state->dmr_soft_p = state->dmr_soft_buf + 200;
         DSD_MEMSET(state->dmr_soft_buf, 0, sizeof(dsd_dibit_soft_t) * 200);
-        dsd_state_note_dmr_soft_gap(state, state->symbol_clock);
     }
 }
 
@@ -819,7 +818,6 @@ init_state_sync_and_stream_defaults(dsd_state* state) {
     state->symbol_replay_soft_symbol = 0.0f;
     state->symbol_replay_symbol_unusable = 0;
     state->symbol_replay_fixup = 0;
-    state->symbol_replay_unusable_clock = 0;
     state->symbol_replay_soft_records = 0;
     state->symbol_capture_soft_records = 0;
     state->rf_mod = 0;

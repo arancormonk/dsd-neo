@@ -471,11 +471,8 @@ symbol_work_ctx_init(symbol_work_ctx* work, const dsd_state* state) {
 
 /* One more symbol on the clock DMR measures superframes on (dsd_state::symbol_clock, issue #729). An input switch
    (or reopened file) moves dsd_opts::pcm_input_generation; the epoch follows it here, for one compare a symbol. The
-   RTL readers bump it where they meet a stream flush, the symbol-capture reader where a looped replay starts over, the
-   engine on a scan target change, and DMR compares the carrier count itself. Every symbol is pushed into the history just before
-   this tick, and every epoch change lands before the read of the first symbol it covers or here, so the tick that
-   finds the epoch new is its first symbol's: that one compare marks where the epoch's symbols begin
-   (dsd_state_note_symbol_epoch()). */
+   RTL readers bump it where they meet a stream flush, the engine on a scan target change, and DMR compares the carrier
+   count itself. */
 static inline void
 symbol_clock_tick(const dsd_opts* opts, dsd_state* state) {
     if (opts->pcm_input_generation != state->symbol_clock_input) {
@@ -483,7 +480,6 @@ symbol_clock_tick(const dsd_opts* opts, dsd_state* state) {
         state->symbol_clock_epoch++;
     }
     state->symbol_clock++;
-    dsd_state_note_symbol_epoch(state);
 }
 
 /* No have_sync term: the frame is exactly the window a timing question needs to see,
@@ -3766,17 +3762,6 @@ symbol_process_symbol_bin_input(dsd_opts* opts, dsd_state* state, float* symbol_
     }
 }
 
-/* The symbol a float symbol file reader is about to give has no usable amplitude and stands in as 0: an erasure, for
-   the two-level readers (dsd_two_level_symbol_reliability()), the dibit reader (dsd_state::symbol_replay_fixup) and the
-   re-reads at a sync (dsd_state::symbol_replay_unusable_clock, the clock its tick gives it). Only an unusable symbol
-   runs this. */
-static void
-symbol_flt_input_note_unusable(dsd_state* state) {
-    state->symbol_replay_symbol_unusable = 1;
-    state->symbol_replay_fixup = 1U;
-    state->symbol_replay_unusable_clock = state->symbol_clock + 1U;
-}
-
 static inline int
 symbol_process_symbol_flt_input(dsd_opts* opts, dsd_state* state, float* symbol_out) {
     uint32_t raw_symbol = 0U;
@@ -3784,7 +3769,8 @@ symbol_process_symbol_flt_input(dsd_opts* opts, dsd_state* state, float* symbol_
     if (read_count != 1) {
         dsd_exitflag_store(1);
         *symbol_out = 0.0f;
-        symbol_flt_input_note_unusable(state);
+        state->symbol_replay_symbol_unusable = 1;
+        state->symbol_replay_fixup = 1U;
         return 1;
     }
     if (feof(opts->symbolfile)) {
@@ -3797,7 +3783,8 @@ symbol_process_symbol_flt_input(dsd_opts* opts, dsd_state* state, float* symbol_
     state->symbol_replay_fixup = 0U;
     if (!symbol_file_bits_in_range(raw_symbol, SYMBOL_FILE_FLT_LIMIT_BITS)) {
         raw_symbol = 0U;
-        symbol_flt_input_note_unusable(state);
+        state->symbol_replay_symbol_unusable = 1;
+        state->symbol_replay_fixup = 1U;
     }
     float float_symbol = 0.0f;
     DSD_MEMCPY(&float_symbol, &raw_symbol, sizeof(float_symbol));

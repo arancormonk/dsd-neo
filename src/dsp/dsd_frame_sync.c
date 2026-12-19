@@ -1154,121 +1154,57 @@ frame_sync_try_p25p1(frame_sync_match_ctx* ctx) {
 #endif
 }
 
-/* Under a symbol-capture replay, the soft metric of re-read dibit @p d, @p back symbols back in the history: the
- * magnitudes of the DMR soft entry at the same distance back, at @p d's signs, when the capture records metrics (soft
- * format) and that entry is the buffer's since its last clear and still pairs with the symbol
- * (dsd_state_dmr_soft_in_step()). An entry a frame reader wrote holds the capture's recorded metric for the symbol (a
- * superframe's decoder reads the next one's prefix), one the hunt wrote its value from the replayed symbol. Else a
- * hard decision's 255, the weight a replayed dibit with no recorded metric carries. */
-/* How far back of the newest symbol in the history the newest symbol a float symbol file gave unusable lies
- * (dsd_state::symbol_replay_unusable_clock), INT_MAX for none or out of reach: the history keeps its stand-in 0 and
- * not that it was one, so a re-read gives it and every older symbol no confidence (frame_sync_erase_soft()). */
-static int
-frame_sync_unusable_back(const dsd_state* state) {
-    const uint64_t at = state->symbol_replay_unusable_clock;
-    if (at == 0U || at > state->symbol_clock || state->symbol_clock - at > (uint64_t)DSD_SYMBOL_HISTORY_SIZE) {
-        return INT_MAX;
-    }
-    return (int)(state->symbol_clock - at);
-}
+static int frame_sync_symbols_read(const frame_sync_match_ctx* ctx);
 
+/* The X2-TDMA re-read (dsd_x2tdma_reread) at an accept whose call read @p own symbols itself (the sync word's 24
+ * among them), the hunt writing only their signs into dibit_buf: as many of the newest of the @p span dibits before the
+ * sync word as the call read, sliced again from the symbol history on the thresholds the sync word set, at the polarity
+ * received (dmr_resample_before_sync()), each with its own symbol's soft metric for its new dibit on them
+ * (dsd_dibit_soft_from_symbol()), whatever the input. */
 static void
-frame_sync_erase_soft(dsd_dibit_soft_t* soft) {
-    soft->reliability = 0U;
-    soft->llr[0] = 0;
-    soft->llr[1] = 0;
-}
-
-static int
-frame_sync_llr_magnitude(int16_t llr) {
-    const int magnitude = llr < 0 ? -(int)llr : (int)llr;
-    return magnitude > 255 ? 255 : magnitude;
-}
-
-static void
-frame_sync_x2tdma_replay_soft(const dsd_state* state, int back, int d, dsd_dibit_soft_t* soft) {
-    int high = 255;
-    int low = 255;
-    int reliability = 255;
-    if (state->symbol_replay_format == DSD_SYMBOL_REPLAY_FORMAT_SOFT && state->dmr_soft_buf != NULL
-        && state->dmr_soft_p != NULL && state->dmr_soft_p - (state->dmr_soft_buf + DSD_ROLLING_DIBIT_FLOOR) > back
-        && dsd_state_dmr_soft_in_step(state, back)) {
-        const dsd_dibit_soft_t* entry = state->dmr_soft_p - 1 - back;
-        high = frame_sync_llr_magnitude(entry->llr[0]);
-        low = frame_sync_llr_magnitude(entry->llr[1]);
-        reliability = entry->reliability;
-    }
-    soft->reliability = (uint8_t)reliability;
-    soft->llr[0] = (int16_t)((d & 2) ? high : -high);
-    soft->llr[1] = (int16_t)((d & 1) ? low : -low);
-}
-
-/* The X2-TDMA re-read (dsd_x2tdma_reread): the @p span dibits before the sync word just accepted, sliced again from
- * the symbol history on the thresholds the sync word set (dmr_resample_before_sync(), at the polarity received), as many
- * of the newest as the history holds from the current epoch (dsd_state_symbols_in_epoch()), each with its symbol's
- * soft metric for its new dibit on those thresholds (dsd_dibit_soft_from_symbol()), none for a float symbol file's
- * unusable symbol and those before it (frame_sync_unusable_back()); under a symbol-capture replay the metric the soft
- * buffer holds for it, or 255 (frame_sync_x2tdma_replay_soft()). Returns how many it re-read. */
-static int
-frame_sync_x2tdma_reread(const dsd_opts* opts, dsd_state* state, int span) {
+frame_sync_x2tdma_reread(dsd_state* state, int own, int span) {
     dsd_x2tdma_reread* reread = &state->x2tdma_reread;
-    reread->span = (uint16_t)span;
     reread->count = 0U;
     reread->clock = state->symbol_clock;
     reread->epoch = state->symbol_clock_epoch;
-    /* Only symbols of the current epoch: those the history holds from before a flush, a looped replay's restart or an
-       input switch are no part of this burst. */
-    const uint64_t in_epoch = dsd_state_symbols_in_epoch(state);
-    if (state->symbol_history == NULL || state->symbol_history_count <= DMR_SYNC_SYMBOLS
-        || in_epoch <= (uint64_t)DMR_SYNC_SYMBOLS) {
-        return 0;
-    }
-    int count = state->symbol_history_count - DMR_SYNC_SYMBOLS;
-    if ((uint64_t)count > in_epoch - (uint64_t)DMR_SYNC_SYMBOLS) {
-        count = (int)(in_epoch - (uint64_t)DMR_SYNC_SYMBOLS);
-    }
+    const int history = state->symbol_history != NULL ? state->symbol_history_count - DMR_SYNC_SYMBOLS : 0;
+    int count = own - DMR_SYNC_SYMBOLS;
     if (count > span) {
         count = span;
     }
+    if (count > history) {
+        count = history;
+    }
+    if (count <= 0 || count > DSD_X2TDMA_REREAD_MAX) {
+        return;
+    }
     int dibits[DSD_X2TDMA_REREAD_MAX];
     if (dmr_resample_before_sync(state, 0, count, dibits) != 0) {
-        return 0;
+        return;
     }
-    const int first = span - count;
-    const int unusable_back = frame_sync_unusable_back(state);
     for (int i = 0; i < count; i++) {
         const int d = dibits[i] & 3;
-        const int back = DMR_SYNC_SYMBOLS + count - 1 - i;
-        dsd_dibit_soft_t* soft = &reread->soft[first + i];
-        reread->dibit[first + i] = (uint8_t)d;
-        if (opts->audio_in_type == AUDIO_IN_SYMBOL_BIN) {
-            frame_sync_x2tdma_replay_soft(state, back, d, soft);
-        } else if (back >= unusable_back) {
-            frame_sync_erase_soft(soft);
-        } else {
-            dsd_dibit_soft_from_symbol(state, dsd_symbol_history_get_back(state, back), d, DSD_DIBIT_SLICER_ADAPTIVE,
-                                       soft);
-        }
+        reread->dibit[i] = (uint8_t)d;
+        dsd_dibit_soft_from_symbol(state, dsd_symbol_history_get_back(state, DMR_SYNC_SYMBOLS + count - 1 - i), d,
+                                   DSD_DIBIT_SLICER_ADAPTIVE, &reread->soft[i]);
     }
     reread->count = (uint16_t)count;
-    return count;
 }
 
 static int
 frame_sync_accept_x2tdma(frame_sync_match_ctx* ctx, int synctype, const char* label, int marks_first_frame) {
     const dsd_opts* opts = ctx->opts;
     dsd_state* state = ctx->state;
-    /* A voice burst's decoder reads 144 dibits back, a data burst's 90: the sync word from dibit_buf_p, where the hunt
-       wrote it, and the 120 or 66 before it from the re-read the accept makes once the sync word set the thresholds
-       (frame_sync_x2tdma_reread()). What the history could not give is not the stream's, nor is the read-back when
-       noCarrier() cleared the buffer (DSD_ROLLING_DIBIT_FLOOR) fewer than 24 dibits before, inside the sync word: the
-       decoder decodes and publishes nothing from it (dsd_state_note_sync_readback()). */
+    /* A voice burst's decoder reads 144 dibits back from dibit_buf_p, a data burst's 90. noCarrier() clears the buffer
+       (DSD_ROLLING_DIBIT_FLOOR), and what of them was not written since is the clear's zeros: the decoder decodes and
+       publishes nothing from it (dsd_state_note_sync_readback()). */
     const int voice = synctype == DSD_SYNC_X2TDMA_VOICE_POS || synctype == DSD_SYNC_X2TDMA_VOICE_NEG;
     const uint64_t lookback = voice ? 144U : 90U;
     if (frame_sync_burst_settling(ctx, lookback)) {
         return DSD_SYNC_NONE;
     }
     const long written = dsd_state_rolling_dibits(state->dibit_buf, state->dibit_buf_p);
+    dsd_state_note_sync_readback(state, written < (long)lookback ? (long)lookback - written : 0);
     frame_sync_set_basic_lock(ctx);
     DSD_SNPRINTF(state->ftype, sizeof(state->ftype), "X2-TDMA");
     if (opts->errorbars == 1) {
@@ -1279,19 +1215,15 @@ frame_sync_accept_x2tdma(frame_sync_match_ctx* ctx, int synctype, const char* la
     }
     state->lastsynctype = synctype;
     dsd_sync_warm_start_thresholds_outer_only(opts, state, 24);
-    const int span = (int)lookback - DMR_SYNC_SYMBOLS;
-    long invalid = span - frame_sync_x2tdma_reread(opts, state, span);
-    if (written < DMR_SYNC_SYMBOLS && (long)lookback - written > invalid) {
-        invalid = (long)lookback - written;
-    }
-    dsd_state_note_sync_readback(state, invalid);
+    /* What of the read-back before the sync word this call read itself holds only the hunt's signs: sliced again. */
+    frame_sync_x2tdma_reread(state, frame_sync_symbols_read(ctx), (int)lookback - DMR_SYNC_SYMBOLS);
     return synctype;
 }
 
 static int
 frame_sync_try_x2tdma(frame_sync_match_ctx* ctx) {
     const dsd_opts* opts = ctx->opts;
-    /* The burst's sync word is decoded back from dibit_buf_p (frame_sync_accept_x2tdma()). */
+    /* The burst is decoded back from dibit_buf_p (frame_sync_accept_x2tdma()). */
     if (!frame_sync_x2tdma_enabled(ctx) || !frame_sync_match_window_own(ctx, 24)) {
         return DSD_SYNC_NONE;
     }
@@ -2343,71 +2275,34 @@ frame_sync_try_m17(frame_sync_match_ctx* ctx) {
     return frame_sync_try_m17_join(ctx, sync_type, word, is_inverted);
 }
 
-/* Under a symbol-capture replay the re-read rebuilds only the entries below the payload buffer's clear floor (the
- * clear's zeros, or stale entries after a wrap) and those no longer in step with the symbol history (a symbol read
- * since with no entry written for it: dsd_state_dmr_soft_in_step()), with one computed value for both bits, as before.
- * The rest keep what they hold: an entry a frame reader wrote the capture's recorded metric, which the symbol history
- * does not keep; an entry the hunt wrote the value it computed from the replayed symbol. */
-static void
-frame_sync_dmr_refresh_replay_soft(dsd_state* state, int readback) {
-    const int* dibits = state->dmr_payload_p - readback;
-    dsd_dibit_soft_t* soft = state->dmr_soft_p - readback;
-    const int* clear_floor = state->dmr_payload_buf + DSD_ROLLING_DIBIT_FLOOR;
-    for (int i = 0; i < DMR_RESAMPLE_SYMBOLS; i++) {
-        const int back = readback - 1 - i;
-        if (dibits + i >= clear_floor && dsd_state_dmr_soft_in_step(state, back)) {
-            /* The entries are oldest first: every later one is in step too. */
-            break;
-        }
-        const float symbol = dsd_symbol_history_get_back(state, back);
-        const int d = dibits[i] & 3;
-        /* dmr_resample_cach() re-slices them on the adaptive thresholds, whatever the modulation. */
-        const uint8_t rel = dmr_compute_reliability(state, symbol, DSD_DIBIT_SLICER_ADAPTIVE);
-        soft[i].reliability = rel;
-        soft[i].llr[0] = (int16_t)(((d >> 1) & 1) ? rel : -(int)rel);
-        soft[i].llr[1] = (int16_t)((d & 1) ? rel : -(int)rel);
-    }
-}
-
 /* The soft metrics of the 66 dibits before the sync word that dmr_resample_cach() just re-sliced from the symbol
- * history on the thresholds the sync word set (frame_sync_dmr_resample_on_sync()), @p readback (the 90 read back)
- * from dmr_payload_p. On live input (anything but a symbol-capture replay: float symbol files, PCM and WAV included)
- * every one of them gets its own symbol's metric for its new dibit on those thresholds, both LLRs and their lower
- * magnitude, as digitize() gives the dibits it slices (dsd_dibit_soft_from_symbol()): a decision and its confidence
- * then come from the same slice; a float symbol file's unusable symbol and those before it get none
- * (frame_sync_unusable_back()). The sync word's entries and anything older are not touched. */
+ * history on the thresholds the sync word set (frame_sync_dmr_resample_on_sync()), @p readback (the 90 read back) from
+ * dmr_payload_p: every one of them gets its own symbol's metric for its new dibit on those thresholds, both LLRs and
+ * their lower magnitude, as digitize() gives the dibits it slices (dsd_dibit_soft_from_symbol()), whatever the input,
+ * so a decision and its confidence come from the same slice. The sync word's entries and anything older are not
+ * touched. */
 static void
-frame_sync_dmr_refresh_readback_soft(const dsd_opts* opts, dsd_state* state, int readback) {
+frame_sync_dmr_refresh_readback_soft(dsd_state* state, int readback) {
     if (state->dmr_soft_buf == NULL || state->dmr_soft_p == NULL
         || state->dmr_soft_p - state->dmr_soft_buf != state->dmr_payload_p - state->dmr_payload_buf
         || state->dmr_payload_p - state->dmr_payload_buf < readback || state->symbol_history == NULL
         || state->symbol_history_count < readback) {
         return;
     }
-    if (opts->audio_in_type == AUDIO_IN_SYMBOL_BIN) {
-        frame_sync_dmr_refresh_replay_soft(state, readback);
-        return;
-    }
     const int* dibits = state->dmr_payload_p - readback;
     dsd_dibit_soft_t* soft = state->dmr_soft_p - readback;
-    const int unusable_back = frame_sync_unusable_back(state);
     for (int i = 0; i < DMR_RESAMPLE_SYMBOLS; i++) {
-        const int back = readback - 1 - i;
-        if (back >= unusable_back) {
-            frame_sync_erase_soft(&soft[i]);
-            continue;
-        }
         /* dmr_resample_cach() re-slices them on the adaptive thresholds, at the polarity received, whatever the
            modulation. */
-        dsd_dibit_soft_from_symbol(state, dsd_symbol_history_get_back(state, back), dibits[i] & 3,
+        dsd_dibit_soft_from_symbol(state, dsd_symbol_history_get_back(state, readback - 1 - i), dibits[i] & 3,
                                    DSD_DIBIT_SLICER_ADAPTIVE, &soft[i]);
     }
 }
 
 #ifdef DSD_NEO_TEST_HOOKS
 void
-dsd_frame_sync_test_dmr_refresh_readback_soft(const dsd_opts* opts, dsd_state* state, int readback) {
-    frame_sync_dmr_refresh_readback_soft(opts, state, readback);
+dsd_frame_sync_test_dmr_refresh_readback_soft(dsd_state* state, int readback) {
+    frame_sync_dmr_refresh_readback_soft(state, readback);
 }
 #endif
 
@@ -2415,10 +2310,9 @@ dsd_frame_sync_test_dmr_refresh_readback_soft(const dsd_opts* opts, dsd_state* s
  * half of its payload, its slot type's first half or EMB, and the sync) is the stream's, for its decoder
  * (dsd_state_note_sync_readback()). noCarrier() clears the buffer (DSD_ROLLING_DIBIT_FLOOR), and the clear's zeros pass
  * Golay and Hamming as codewords. The dibits written since are the stream's; so are the 66 before the sync that
- * dmr_resample_cach() re-reads from the soft symbol history, which the clear leaves, when it holds them. The re-read
- * dibits get their soft metrics from the same symbols on the same thresholds (frame_sync_dmr_refresh_readback_soft()):
- * all 66 on live input; under a symbol-capture replay only those below the floor, the rest keeping what they hold. What
- * is neither (a cold start, an acquisition reset) stays as it is, and its decoder decodes nothing from it. */
+ * dmr_resample_cach() re-reads from the soft symbol history, which the clear leaves, when it holds them. All 66 re-read
+ * dibits get their soft metrics from the same symbols on the same thresholds (frame_sync_dmr_refresh_readback_soft()).
+ * What is neither (a cold start, an acquisition reset) stays as it is, and its decoder decodes nothing from it. */
 static void
 frame_sync_dmr_resample_on_sync(dsd_opts* opts, dsd_state* state) {
     enum { READBACK = DMR_SYNC_SYMBOLS + DMR_RESAMPLE_SYMBOLS };
@@ -2434,7 +2328,7 @@ frame_sync_dmr_resample_on_sync(dsd_opts* opts, dsd_state* state) {
     dsd_state_note_sync_readback(state, invalid);
     if (resampled) {
         /* The 66 dibits dmr_resample_cach() just re-sliced: their soft metrics go with their new decisions. */
-        frame_sync_dmr_refresh_readback_soft(opts, state, READBACK);
+        frame_sync_dmr_refresh_readback_soft(state, READBACK);
     }
 }
 
@@ -3974,8 +3868,6 @@ frame_sync_reset_dmr_payload_ptrs(dsd_state* state) {
     }
     if (state->dmr_soft_p && state->dmr_soft_p > state->dmr_soft_buf + 900000) {
         state->dmr_soft_p = state->dmr_soft_buf + 200;
-        /* The symbol the hunt is about to store, read already, is the first one written at the new place. */
-        dsd_state_note_dmr_soft_gap(state, state->symbol_clock > 0U ? state->symbol_clock - 1U : 0U);
     }
 }
 
@@ -4045,6 +3937,10 @@ typedef struct frame_sync_runtime_ctx {
        itself, after any a dropped P25p1 candidate's carry brought that the buffers still hold
        (frame_sync_history_resume()); the rest were carried from the last call. */
     int own_count;
+    /* The symbol clock before the first symbol this call read in the current epoch: those since are its own reads,
+       whose dibits the hunt wrote into dibit_buf as signs (frame_sync_symbols_read()). A taken-up history's are not;
+       a read that met an epoch change starts them over from its own symbol (frame_sync_history_confirm()). */
+    uint64_t read_from_clock;
     /* 1 for a test's sign-only window, which has no levels to read (dsd_frame_sync_test_try_protocol_matches()). */
     int sign_only;
     /* The SPS hunt profile and modulation the history was read under (the window's build): an exit that steps either
@@ -4182,6 +4078,7 @@ frame_sync_runtime_init(frame_sync_runtime_ctx* rt, const dsd_opts* opts, const 
     rt->history_tune_gen = dsd_trunk_tuning_generation();
     rt->cc_stamp_at_entry = frame_sync_cc_stamps_take(state);
     rt->window_epoch = state->symbol_clock_epoch;
+    rt->read_from_clock = state->symbol_clock;
     rt->synctest[24] = 0;
     rt->synctest12[12] = 0;
     rt->synctest10[10] = 0;
@@ -4202,9 +4099,11 @@ static void
 frame_sync_runtime_restart(frame_sync_runtime_ctx* rt, const dsd_opts* opts, const dsd_state* state) {
     const frame_sync_cc_stamps cc_stamp_at_entry = rt->cc_stamp_at_entry;
     const int quiet_live = rt->quiet_live;
+    const uint64_t read_from_clock = rt->read_from_clock;
     frame_sync_runtime_init(rt, opts, state);
     rt->cc_stamp_at_entry = cc_stamp_at_entry;
     rt->quiet_live = quiet_live;
+    rt->read_from_clock = read_from_clock;
 }
 
 static int
@@ -4470,6 +4369,7 @@ frame_sync_history_confirm(frame_sync_runtime_ctx* rt, const dsd_state* state) {
         if (state->symbol_clock_epoch != rt->window_epoch) {
             rt->window_epoch = state->symbol_clock_epoch;
             frame_sync_history_window_drop(rt);
+            rt->read_from_clock = state->symbol_clock - 1U;
         }
         return;
     }
@@ -4481,6 +4381,7 @@ frame_sync_history_confirm(frame_sync_runtime_ctx* rt, const dsd_state* state) {
         && dsd_trunk_tuning_generation() == rt->history_tune_gen && !dsd_frame_sync_off_thread_tune_pending();
     if (!unbroken) {
         frame_sync_history_window_drop(rt);
+        rt->read_from_clock = state->symbol_clock - 1U;
     }
 }
 
@@ -4495,6 +4396,17 @@ frame_sync_history_push(frame_sync_runtime_ctx* rt, char symbol) {
     if (rt->own_count < FRAME_SYNC_HISTORY_CAPACITY) {
         rt->own_count++;
     }
+}
+
+/* How many symbols the call matching @p ctx read itself in the current epoch, the newest of the symbol history
+ * (frame_sync_runtime_ctx::read_from_clock), up to what an int holds. */
+static int
+frame_sync_symbols_read(const frame_sync_match_ctx* ctx) {
+    if (ctx->history == NULL || ctx->state->symbol_clock < ctx->history->read_from_clock) {
+        return 0;
+    }
+    const uint64_t read = ctx->state->symbol_clock - ctx->history->read_from_clock;
+    return read < (uint64_t)INT_MAX ? (int)read : INT_MAX;
 }
 
 static int
@@ -4960,6 +4872,9 @@ dsd_frame_sync_test_try_protocol_matches(dsd_opts* opts, dsd_state* state, const
     for (int i = 0; i < symbol_count; i++) {
         frame_sync_history_push(&rt, symbols[i]);
     }
+    /* The window's symbols are the call's own reads, the newest on the symbol clock. */
+    rt.read_from_clock =
+        state->symbol_clock > (uint64_t)symbol_count ? state->symbol_clock - (uint64_t)symbol_count : 0U;
     frame_sync_materialize_ready_windows(&rt);
     frame_sync_match_ctx match_ctx = {
         .opts = opts,

@@ -396,7 +396,7 @@ test_dmr_resample_refresh_uses_adaptive_thresholds(void) {
             dibits[i] = i % 4;
             soft[i] = (dsd_dibit_soft_t){0};
         }
-        dsd_frame_sync_test_dmr_refresh_readback_soft(r.opts, r.state, READBACK);
+        dsd_frame_sync_test_dmr_refresh_readback_soft(r.state, READBACK);
         /* The refresh takes each LLR's sign from the dibit this test wrote, so check_signs() cannot fail on a sign
            here; what it asserts is that both LLRs and the reliability measured in the symbols' units are nonzero, and
            that each is the adaptive slicer's metric of its own symbol. */

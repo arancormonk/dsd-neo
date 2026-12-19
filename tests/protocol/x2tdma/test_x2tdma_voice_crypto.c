@@ -14,8 +14,7 @@
  * X2-TDMA (one sync word on noise is no call), so its opening frames reach no output at all.
  *
  * The decoder reads its dibits through GNU ld --wrap seams (get_dibit_and_analog_signal, getDibitSoft, skipDibit), like
- * the YSF vocoder tests, so the real core library links unchanged; the first burst's read-back as the frame sync's
- * accept left it (its re-read of the 120 dibits before the sync word, the sync word in dibit_buf).
+ * the YSF vocoder tests, so the real core library links unchanged.
  */
 
 #include <dsd-neo/core/ambe_interleave.h>
@@ -100,25 +99,6 @@ __wrap_skipDibit(dsd_opts* opts, dsd_state* state, int count) {
 }
 
 // NOLINTEND(bugprone-reserved-identifier,cert-dcl37-c,cert-dcl51-cpp,misc-use-internal-linkage)
-
-/* The frame sync accepted the superframe's voice sync with g_readback read back: the 120 dibits before the sync word as
-   its re-read gives them (dsd_state::x2tdma_reread, hard decisions), the sync word in dibit_buf. */
-static void
-use_readback(dsd_state* state) {
-    dsd_x2tdma_reread* rr = &state->x2tdma_reread;
-    DSD_MEMSET(rr, 0, sizeof(*rr));
-    rr->span = 120U;
-    rr->count = 120U;
-    rr->clock = state->symbol_clock;
-    rr->epoch = state->symbol_clock_epoch;
-    for (int i = 0; i < 120; i++) {
-        rr->dibit[i] = (uint8_t)(g_readback[i] & 3);
-        rr->soft[i].reliability = 255U;
-        rr->soft[i].llr[0] = (int16_t)((g_readback[i] & 2) ? 255 : -255);
-        rr->soft[i].llr[1] = (int16_t)((g_readback[i] & 1) ? 255 : -255);
-    }
-    state->dibit_buf_p = g_readback + 144;
-}
 
 static char g_ambe_fr[4][24];
 
@@ -583,7 +563,7 @@ run_superframe(const char* tag, const rig_config* cfg, const superframe_step* st
     build_superframe(step->slot, step->sig);
     g_seen_count = 0;
     g_stream_overrun = 0;
-    use_readback(state);
+    state->dibit_buf_p = g_readback + 144;
     /* Until a superframe on the carrier is corroborated, its first burst is read past: the chain runs the rest. */
     const int corroborated =
         state->x2tdma_corroborated != 0U && state->x2tdma_corroborated_carrier_seq == state->carrier_seq;
@@ -781,7 +761,7 @@ test_direct_mode_call_keeps_the_first_superframe_verdict(void) {
             build_superframe(0, SF_CLEAR);
             g_seen_count = 0;
             g_stream_overrun = 0;
-            use_readback(state);
+            state->dibit_buf_p = g_readback + 144;
             processX2TDMAvoice(g_rig.opts, state);
             if (g_seen_count <= SF_FRAMES) {
                 g_seen[g_seen_count].before = sample_outputs();
@@ -832,7 +812,7 @@ test_direct_mode_verdict_stays_with_its_timeslot(void) {
             build_superframe(k_steps[sf].slot, k_steps[sf].sig);
             g_seen_count = 0;
             g_stream_overrun = 0;
-            use_readback(state);
+            state->dibit_buf_p = g_readback + 144;
             processX2TDMAvoice(g_rig.opts, state);
             if (g_seen_count <= SF_FRAMES) {
                 g_seen[g_seen_count].before = sample_outputs();

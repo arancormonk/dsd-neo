@@ -2199,9 +2199,8 @@ Tests: `tests/engine/test_engine_trunk_scan.c` (`ENGINE_TRUNK_SCAN`) and
   than 20 symbols before it was lost. An NXDN96 FSW straddling the exit is read on its carried levels, so it counts as
   clear only when its 20 bits are, and acquisition still needs two clear FSWs a frame apart;
   `frame_sync_nxdn96_fsw_bit_errors()` reads a window with fewer than ten levels as not clear (only a test's sign-only
-  window keeps the sign match). DMR and X2-TDMA decode their burst back from the rolling dibit buffers (`dmr_payload_p`;
-  X2-TDMA its sync word from `dibit_buf_p`), which the no-carrier reset clears, so they match only on a 24-symbol window
-  the call read itself
+  window keeps the sign match). DMR and X2-TDMA decode their burst back from the rolling dibit buffers (`dmr_payload_p`,
+  `dibit_buf_p`), which the no-carrier reset clears, so they match only on a 24-symbol window the call read itself
   (`frame_sync_match_window_own()`), as before the carry, or one a dropped P25p1 candidate's carry brought
   (`dsd_frame_sync_history_carry::own_symbols`: the hunt wrote its word's dibits there and the NID read its NID's; a
   no-sync exit's carry brings none, since the no-carrier reset after the exit clears them), counted no further back than
@@ -2217,35 +2216,26 @@ Tests: `tests/engine/test_engine_trunk_scan.c` (`ENGINE_TRUNK_SCAN`) and
   decoder before it reads a symbol through `dsd_state_sync_readback_invalid()`, which answers 0 once a symbol was read).
   For DMR the 90 dibits written since the clear are the stream's, and so are the 66 before the sync that
   `dmr_resample_cach()` re-reads from the soft symbol history, which the clear leaves;
-  `frame_sync_dmr_resample_on_sync()` gives the 66 their symbols' soft metrics on the same thresholds too (on live
-  input all of them, per bit, `dsd_dibit_soft_from_symbol()`, except that a float symbol file's unusable symbol and
-  every symbol before it get none, since the history keeps only its stand-in 0, `dsd_state::symbol_replay_unusable_clock`;
-  under a symbol-capture replay only those below the floor, as before, and those no longer in step with the symbol
-  history: a symbol read with no soft entry written for it (a two-level reader's, or the last one before a clear,
-  reset or wrap moved `dmr_soft_p`, `dsd_state::dmr_soft_gap_clock`) leaves every older entry paired with an older
-  symbol, and so does the symbol before the current epoch's first, whenever the noted gap belongs to an earlier epoch
-  (`dsd_state::symbol_epoch_start_clock`, which DSP marks with one compare a symbol as the epoch's first symbol ticks
-  the clock; `dsd_state_dmr_soft_in_step()`). The rest keep what they hold: an entry a frame reader wrote
-  the capture's recorded metric, one the hunt wrote the value it computed from the replayed symbol), in place of the
-  clear's zero reliabilities. X2-TDMA's decoders read the 66 (data)
-  or 120 (voice) dibits before the sync word from a re-read of their own, never from `dibit_buf`, where the hunt wrote
-  only each symbol's sign and a two-level reader (D-STAR) or a reset may have moved `dibit_buf_p` alone:
-  `frame_sync_accept_x2tdma()` slices them again from the history once the sync word set the thresholds
-  (`dmr_resample_before_sync()`, which `dmr_resample_cach()` shares), taking only symbols read in the current epoch
-  (`dsd_state_symbols_in_epoch()`: the history keeps what came before a flush, a looped replay's restart or an input
-  switch, which is no part of the burst), each with its symbol's soft metric on live input
-  (`dsd_dibit_soft_from_symbol()`, per bit; none for a float symbol file's unusable symbol and those before it, as for
-  DMR), and under a symbol-capture replay the per-bit magnitudes of the DMR soft entry at the same distance back when
-  the capture is soft-format and that entry is in step and since the buffer's last clear (an entry a frame reader wrote
-  holds the capture's recorded metric, as for a chained superframe's prefix, which the previous superframe's decoder
-  read; one the hunt wrote its own value), else a hard decision's 255, into
-  `dsd_state::x2tdma_reread`, which the decoders take only for the accept they decode (`dsd_state_x2tdma_reread()`,
-  `dsd_x2tdma_readback_dibit()`); the oldest the history cannot give are not the stream's
-  (`dsd_x2tdma_readback_invalid()`), nor is the whole read-back when the clear came inside the sync word. So DMR and
-  X2-TDMA note dibits only after a cold start or an acquisition reset (no soft history). The decoders then decode and
-  publish nothing from them: `dmr_data_sync()`, `dmrMSData()` and `processX2TDMAdata()` nothing of the burst (CACH,
-  slot type and payload are all read back) and read its live half past, `processX2TDMAdata()` naming no slot, so its
-  dispatcher ends no call; `dmrBSBootstrap()` nothing of burst A, since the CACH names
+  `frame_sync_dmr_resample_on_sync()` gives all 66 their own symbols' soft metrics on the same thresholds too, per bit
+  (`frame_sync_dmr_refresh_readback_soft()`, `dsd_dibit_soft_from_symbol()`), whatever the input, so each re-sliced
+  decision carries the confidence of its own slice: a float symbol file's stand-in 0 for an unusable symbol is measured
+  like any other symbol, and under a symbol-capture replay the re-read cells take confidences computed from the
+  replayed symbols, not the recorded metrics, which describe the decisions the capture made. X2-TDMA's decoders read
+  their burst's read-back from `dibit_buf` as before, the 120 (voice) or 66 (data) dibits before the sync word as the
+  reader before (the last superframe's `skipDibit()`, say) wrote them four-level, at a hard decision's 255, except
+  those the frame sync call accepting the sync read itself, of which the hunt wrote only the signs: those, as many of
+  the newest as the call read in the current epoch before the sync word (`frame_sync_symbols_read()`,
+  `frame_sync_runtime_ctx::read_from_clock`: none of a history taken up from the last call, and only those since an
+  epoch change the call's read met), `frame_sync_accept_x2tdma()` slices again from the history once the sync word set
+  the thresholds (`dmr_resample_before_sync()`, which `dmr_resample_cach()` shares), each with its own symbol's soft
+  metric on them, whatever the input, into `dsd_state::x2tdma_reread`, which the decoders take only for the accept
+  they decode (`dsd_state_x2tdma_reread()`, `dsd_x2tdma_readback_dibit()`). A level change at the sync word thus
+  leaves the decisions the reader before made on the thresholds that fitted them. So DMR notes dibits only after a
+  cold start or an acquisition reset (no soft history), and X2-TDMA within 90 (data) or 144 (voice) dibits of any
+  clear. The decoders then decode and publish nothing from them: `dmr_data_sync()`, `dmrMSData()` and
+  `processX2TDMAdata()` nothing of the burst (CACH, slot type and payload are all read back) and read its live half
+  past, `processX2TDMAdata()` naming no slot, so its dispatcher ends no call; `dmrBSBootstrap()` nothing of burst A,
+  since the CACH names
   its slot, before its loop takes the next burst at the slot that burst's own TACT names (no slot to alternate from);
   `dmrMSBootstrap()` no AMBE frame with a dibit among them (silence in its place), nor the burst's late-entry fragments,
   debug dump or DSP output line; `dmrRC()` nothing when they reach its last 36 dibits; and `processX2TDMAvoice()`
@@ -3232,21 +3222,23 @@ suite runs under this compiler.
   dibit). What changes a bit before the FEC changes the hard frame alone (DMR's TYT and CSI keystreams, polarity
   inversion, NXDN's PN descrambler), so the bit keeps the confidence it was received with. A confidence of 0 is an
   erasure the reader measured or stood in (a YSF dibit after a stream change); only a dibit with no soft source at all
-  weighs `DSD_SOFT_CONFIDENCE_HARD` (255). Dibits read back from before a sync word take the confidences the sync's
-  re-read made for them (DMR: the soft history beside the payload buffer, `frame_sync_dmr_refresh_readback_soft()`;
-  X2-TDMA: `dsd_x2tdma_reread`), so a decision and its confidence come from one slice. Still decoded hard, on purpose:
+  weighs `DSD_SOFT_CONFIDENCE_HARD` (255). A decision and its confidence always come from one slice: dibits a sync's
+  re-read sliced again take the confidences of that slice (DMR: all 66 before the sync word, in the soft history
+  beside the payload buffer, `frame_sync_dmr_refresh_readback_soft()`; X2-TDMA: those the accepting call read itself,
+  `dsd_x2tdma_reread`), and X2-TDMA's other read-back cells, which a reader before wrote into `dibit_buf`, weigh 255
+  (no recorded or cached metric is looked up for them). Still decoded hard, on purpose:
   the held-burst `-Z` print (`dsd_mbe_log_held_ambe_frame()`), the DMR polarity probe (`dmr_data.c`), the late-entry
   MI fragments, and YSF V/D type 2, whose 27 voted bits are no code word of the vocoder's. Decided limits: an input
-  without confidences (a legacy `-c` symbol capture) decodes soft at 255 in every cell it reads live or from an
-  X2-TDMA re-read; DMR's read-back cells carry the values the hunt computed from the replayed symbols, or the re-read
-  rebuilt (see "the 66 before the sync" above), which need not be 255. Either way it is not the hard decode:
+  without confidences (a legacy `-c` symbol capture) decodes soft at 255 in every cell it reads live; its read-back
+  cells a re-read sliced (DMR's 66, X2-TDMA's the call read) take confidences computed from the replayed symbols, as
+  do a soft-format capture's, not the recorded ones, so they need not be 255. Either way it is not the hard decode:
   the soft decoder plays a frame as lost when its words contradict too much of what was received (for example three
-  changed cells in each word), which the hard decoder played; under a symbol-capture replay X2-TDMA's re-read cells
-  weigh 255 unless a soft-format capture's in-step entry gives them its metrics, and DMR's re-read rebuilds only
-  entries below the buffer's clear floor or no longer in step with the symbol history. A float symbol file's unusable
-  symbol (NaN, infinite, out of range) stands in as 0 and its dibit is an erasure, 0 in both bits, for every per-bit
-  reader (`dsd_state::symbol_replay_fixup`, which the readers set and `get_dibit_and_analog_signal()` tests in place
-  of the input type). The single-slot DMR reader (`dmr_ms.c`) takes the digitizer's polarity correction of an inverted
+  changed cells in each word), which the hard decoder played. X2-TDMA read-back cells the previous reader wrote weigh
+  a hard decision's 255, whatever that reader measured. A float symbol file's unusable symbol (NaN, infinite, out of
+  range) stands in as 0 and the dibit a reader takes from it is an erasure, 0 in both bits, for every per-bit reader
+  (`dsd_state::symbol_replay_fixup`, which the readers set and `get_dibit_and_analog_signal()` and
+  `getDibitAndSoftSymbol()` test in place of the input type); a re-read at a sync treats the stand-in 0 like any other
+  symbol and measures it. The single-slot DMR reader (`dmr_ms.c`) takes the digitizer's polarity correction of an inverted
   BS sync on live input only: under any symbol-capture replay it inverts as it always did, since a capture's dibits may
   be at either polarity (one made live holds the corrected dibit, one re-recorded from a legacy replay the received
   one) and the capture does not say which; so a capture of an inverted BS call this reader made live replays as it did

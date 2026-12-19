@@ -25,9 +25,8 @@ int dsd_frame_sync_test_capture_tetra_soft(const dsd_state* state, float* dst, i
    the dibit as the history character ('0'..'3'). */
 int dsd_frame_sync_test_process_dibit_and_payload(dsd_opts* opts, dsd_state* state, float symbol);
 /* frame_sync_dmr_refresh_readback_soft(): the soft metrics of the 66 dibits a DMR sync re-read from the symbol history,
-   @p readback from dmr_payload_p: all of them on live input, those below the payload buffer's floor under a
-   symbol-capture replay. */
-void dsd_frame_sync_test_dmr_refresh_readback_soft(const dsd_opts* opts, dsd_state* state, int readback);
+   @p readback from dmr_payload_p, from their own symbols. */
+void dsd_frame_sync_test_dmr_refresh_readback_soft(dsd_state* state, int readback);
 void dsd_frame_sync_test_set_recent_hamming(int ham_c4fm, int ham_qpsk, int ham_gfsk);
 void dsd_frame_sync_test_get_mod_votes(int* out_c4fm, int* out_qpsk, int* out_gfsk);
 /** @brief Whether the 2 s QPSK dwell is currently armed. */

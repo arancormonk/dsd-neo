@@ -15,7 +15,10 @@ against the frame sent:
 - the same with a 48-symbol hunt gap after the fourth: still 7 x 18, the transmission being corroborated already, and
   every frame as sent. The first burst after the gap is decoded partly from before its sync word, from the dibits the
   frame sync re-read from the symbol history at the sync: the hunt keeps only each symbol's sign, so read from where
-  it wrote them, the first frame and half of the second decoded wrong.
+  it wrote them, the first frame and half of the second decoded wrong;
+- the chain again with the level halved from the third superframe's sync word on (a fade or an AGC step): the dibits
+  before that sync word were read by the second superframe's decoder on the thresholds that fitted them, and decode as
+  it read them. Sliced again on the thresholds the half-level sync word sets, inner symbols read as outer.
 """
 import random
 import re
@@ -94,14 +97,19 @@ def decode(binary, directory, name, stream):
     return syncs, decoded
 
 
-def case(binary, directory, name, superframes, gap_after=None, gap=0):
+def case(binary, directory, name, superframes, gap_after=None, gap=0, step_at=None):
     stream = Stream(7)
     stream.noise(3000)
+    step = None
     for i in range(superframes):
         if gap_after is not None and i == gap_after:
             stream.noise(gap)
+        if step_at is not None and i == step_at:
+            step = len(stream.symbols) + 12 + 54  # the superframe's first sync word, after its CACH and 54 dibits
         stream.superframe()
     stream.noise(3000)
+    if step is not None:
+        stream.symbols[step:] = [0.5 * level for level in stream.symbols[step:]]
     syncs, decoded = decode(binary, directory, name, stream)
     return syncs, len(decoded), decoded
 
@@ -114,8 +122,9 @@ def main():
         assert syncs == 1 and frames == 0, f"lone superframe: {syncs} syncs, {frames} frames"
         # Every superframe but the first plays whole: frames 18 to 143 of the file, in order.
         sent = [voice_hex(n) for n in range(FRAMES_PER_SUPERFRAME, 8 * FRAMES_PER_SUPERFRAME)]
-        for name, gap_after, gap in (("chained", None, 0), ("gap", 4, 48)):
-            syncs, frames, decoded = case(binary, directory, name, 8, gap_after=gap_after, gap=gap)
+        for name, gap_after, gap, step_at in (("chained", None, 0, None), ("gap", 4, 48, None),
+                                              ("level step", None, 0, 2)):
+            syncs, frames, decoded = case(binary, directory, name, 8, gap_after=gap_after, gap=gap, step_at=step_at)
             assert syncs == 8 and frames == 7 * FRAMES_PER_SUPERFRAME, f"{name}: {syncs} syncs, {frames} frames"
             wrong = [(n + FRAMES_PER_SUPERFRAME, got, want) for n, (got, want) in enumerate(zip(decoded, sent))
                      if got != want]
