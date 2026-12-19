@@ -2503,7 +2503,7 @@ test_process_ysf_borrowed_decoder_frames_are_captured(void) {
             } else {
                 /* A hard-decision decode with its C0 count, which the decoder did not reject. */
                 assert((rec[0] & DSD_MBE_AMB_ERR_FLAG) != 0U);
-                assert((rec[7] & (unsigned char)~DSD_MBE_AMB_TAIL_BIT) == DSD_MBE_AMB_TAIL_MARKED);
+                assert((rec[7] & ~DSD_MBE_AMB_TAIL_BIT) == DSD_MBE_AMB_TAIL_MARKED);
             }
         }
         if (!full_rate) {
