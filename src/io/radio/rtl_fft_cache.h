@@ -25,6 +25,11 @@
 #include <dsd-neo/dsp/firdes.h>
 #include <pffft.h>
 
+/* pffft's transforms take 16-byte aligned buffers: its SSE code loads them aligned, and its Debug builds assert it.
+ * Callers keep them in alignas(16) members of heap-allocated objects and in std::vector storage, which C++14's
+ * allocation functions align to 16 bytes on the 64-bit targets dsd-neo builds, but not on every 32-bit one. */
+static_assert(sizeof(void*) == 8, "FFT buffers rely on the 16-byte alignment of a 64-bit target's allocator");
+
 namespace dsd_io {
 
 /**
