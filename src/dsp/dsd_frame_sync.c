@@ -2236,15 +2236,12 @@ frame_sync_try_m17(frame_sync_match_ctx* ctx) {
     return frame_sync_try_m17_join(ctx, sync_type, word, is_inverted);
 }
 
-/* The soft metrics of the dibits dmr_resample_cach() just re-read below the payload buffer's floor
- * (frame_sync_dmr_resample_on_sync()). */
+/* Under a symbol-capture replay the re-read rebuilds only the entries below the payload buffer's clear floor (the
+ * clear's zeros, or stale entries after a wrap), with one computed value for both bits, as before. The rest keep what
+ * they hold: an entry a frame reader wrote the capture's recorded metric, which the symbol history does not keep; an
+ * entry the hunt wrote the value it computed from the replayed symbol. */
 static void
-frame_sync_dmr_refresh_cleared_soft(dsd_state* state, int readback) {
-    if (state->dmr_soft_buf == NULL || state->dmr_soft_p == NULL
-        || state->dmr_soft_p - state->dmr_soft_buf != state->dmr_payload_p - state->dmr_payload_buf
-        || state->dmr_payload_p - state->dmr_payload_buf < readback) {
-        return;
-    }
+frame_sync_dmr_refresh_replay_soft(dsd_state* state, int readback) {
     const int* dibits = state->dmr_payload_p - readback;
     dsd_dibit_soft_t* soft = state->dmr_soft_p - readback;
     const int* clear_floor = state->dmr_payload_buf + DSD_ROLLING_DIBIT_FLOOR;
@@ -2259,10 +2256,38 @@ frame_sync_dmr_refresh_cleared_soft(dsd_state* state, int readback) {
     }
 }
 
+/* The soft metrics of the 66 dibits before the sync word that dmr_resample_cach() just re-sliced from the symbol
+ * history on the thresholds the sync word set (frame_sync_dmr_resample_on_sync()), @p readback (the 90 read back)
+ * from dmr_payload_p. On live input (anything but a symbol-capture replay: float symbol files, PCM and WAV included)
+ * every one of them gets its own symbol's metric for its new dibit on those thresholds, both LLRs and their lower
+ * magnitude, as digitize() gives the dibits it slices (dsd_dibit_soft_from_symbol()): a decision and its confidence
+ * then come from the same slice. The sync word's entries and anything older are not touched. */
+static void
+frame_sync_dmr_refresh_readback_soft(const dsd_opts* opts, dsd_state* state, int readback) {
+    if (state->dmr_soft_buf == NULL || state->dmr_soft_p == NULL
+        || state->dmr_soft_p - state->dmr_soft_buf != state->dmr_payload_p - state->dmr_payload_buf
+        || state->dmr_payload_p - state->dmr_payload_buf < readback || state->symbol_history == NULL
+        || state->symbol_history_count < readback) {
+        return;
+    }
+    if (opts->audio_in_type == AUDIO_IN_SYMBOL_BIN) {
+        frame_sync_dmr_refresh_replay_soft(state, readback);
+        return;
+    }
+    const int* dibits = state->dmr_payload_p - readback;
+    dsd_dibit_soft_t* soft = state->dmr_soft_p - readback;
+    for (int i = 0; i < DMR_RESAMPLE_SYMBOLS; i++) {
+        const float symbol = dsd_symbol_history_get_back(state, readback - 1 - i);
+        /* dmr_resample_cach() re-slices them on the adaptive thresholds, at the polarity received, whatever the
+           modulation. */
+        dsd_dibit_soft_from_symbol(state, symbol, dibits[i] & 3, DSD_DIBIT_SLICER_ADAPTIVE, &soft[i]);
+    }
+}
+
 #ifdef DSD_NEO_TEST_HOOKS
 void
-dsd_frame_sync_test_dmr_refresh_cleared_soft(dsd_state* state, int readback) {
-    frame_sync_dmr_refresh_cleared_soft(state, readback);
+dsd_frame_sync_test_dmr_refresh_readback_soft(const dsd_opts* opts, dsd_state* state, int readback) {
+    frame_sync_dmr_refresh_readback_soft(opts, state, readback);
 }
 #endif
 
@@ -2270,10 +2295,10 @@ dsd_frame_sync_test_dmr_refresh_cleared_soft(dsd_state* state, int readback) {
  * half of its payload, its slot type's first half or EMB, and the sync) is the stream's, for its decoder
  * (dsd_state_note_sync_readback()). noCarrier() clears the buffer (DSD_ROLLING_DIBIT_FLOOR), and the clear's zeros pass
  * Golay and Hamming as codewords. The dibits written since are the stream's; so are the 66 before the sync that
- * dmr_resample_cach() re-reads from the soft symbol history, which the clear leaves, when it holds them. Their soft
- * metrics below the floor are the clear's zeros or stale ones, so they get the re-read symbols' too, as
- * frame_sync_store_dmr_payload_symbol() gives a dibit it writes; metrics written since stay as they were. What is
- * neither (a cold start, an acquisition reset) stays as it is, and its decoder decodes nothing from it. */
+ * dmr_resample_cach() re-reads from the soft symbol history, which the clear leaves, when it holds them. The re-read
+ * dibits get their soft metrics from the same symbols on the same thresholds (frame_sync_dmr_refresh_readback_soft()):
+ * all 66 on live input; under a symbol-capture replay only those below the floor, the rest keeping what they hold. What
+ * is neither (a cold start, an acquisition reset) stays as it is, and its decoder decodes nothing from it. */
 static void
 frame_sync_dmr_resample_on_sync(dsd_opts* opts, dsd_state* state) {
     enum { READBACK = DMR_SYNC_SYMBOLS + DMR_RESAMPLE_SYMBOLS };
@@ -2288,7 +2313,8 @@ frame_sync_dmr_resample_on_sync(dsd_opts* opts, dsd_state* state) {
     }
     dsd_state_note_sync_readback(state, invalid);
     if (resampled) {
-        frame_sync_dmr_refresh_cleared_soft(state, READBACK);
+        /* The 66 dibits dmr_resample_cach() just re-sliced: their soft metrics go with their new decisions. */
+        frame_sync_dmr_refresh_readback_soft(opts, state, READBACK);
     }
 }
 

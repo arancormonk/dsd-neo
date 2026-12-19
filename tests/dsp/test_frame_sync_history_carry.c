@@ -666,9 +666,10 @@ dmr_dibit_of_level(float level) {
 }
 
 /* Read whole in the call, 28 dibits after noCarrier() cleared the payload buffer: the 66 dibits before the sync are
-   re-read from the soft symbol history, which the clear leaves (dmr_resample_cach()), and so are the soft metrics of
-   those the clear zeroed, so the burst is decoded from the stream's dibits and their own reliabilities, all of them
-   the stream's (dsd_state_sync_readback_invalid()). */
+   re-read from the soft symbol history, which the clear leaves (dmr_resample_cach()), and each gets its soft metric
+   from its own re-read symbol, those the clear zeroed included (live input), so the burst is decoded from the
+   stream's dibits and their own reliabilities, all of them the stream's (dsd_state_sync_readback_invalid()). The
+   values themselves are checked against the real slicer in FRAME_SYNC_DMR_REREAD_SOFT; this one links its stub. */
 static void
 test_dmr_sync_read_whole_in_the_call_is_matched(void) {
     static dsd_opts opts;

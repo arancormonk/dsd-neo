@@ -20699,6 +20699,39 @@ add_test(
     COMMAND dsd-neo_test_dibit_reliability_slicer
 )
 
+# The soft metrics of the dibits a DMR decoder reads back: each of the 66 a sync accept re-reads carries its own
+# symbol's metric on the thresholds the sync set, per bit, on live input; under a symbol-capture replay only the
+# entries below the clear floor are rebuilt, as before.
+add_executable(
+    dsd-neo_test_frame_sync_dmr_reread_soft
+    dsp/test_frame_sync_dmr_reread_soft.c
+    ${PROJECT_SOURCE_DIR}/src/core/frames/dsd_dibit.c
+    test_support/frame_sync_dsp_stubs.c
+)
+if(DSD_HAS_RADIO)
+    target_compile_definitions(
+        dsd-neo_test_frame_sync_dmr_reread_soft
+        PRIVATE USE_RADIO
+    )
+endif()
+target_include_directories(
+    dsd-neo_test_frame_sync_dmr_reread_soft
+    PRIVATE ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/src/dsp
+)
+target_link_libraries(
+    dsd-neo_test_frame_sync_dmr_reread_soft
+    PRIVATE
+        dsd-neo_dsp_private_test_support
+        dsd-neo_test_audio_activity
+        dsd-neo_test_audio_sink
+        ${DSD_NEO_TEST_MATH_LIB}
+        ${LIBSNDFILE_LIBRARIES}
+)
+add_test(
+    NAME FRAME_SYNC_DMR_REREAD_SOFT
+    COMMAND dsd-neo_test_frame_sync_dmr_reread_soft
+)
+
 # These standalone slicer tests supply their own clock/config/radio stubs.
 # Pull only the statistics objects from the DSP archive without adding the
 # full DSP test support or inheriting its radio feature definitions.

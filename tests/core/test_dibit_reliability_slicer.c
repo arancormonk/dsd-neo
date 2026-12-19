@@ -351,9 +351,14 @@ test_hunt_tetra_measures_about_zero(void) {
     return rc;
 }
 
+static int
+soft_equal(dsd_dibit_soft_t a, dsd_dibit_soft_t b) {
+    return a.reliability == b.reliability && a.llr[0] == b.llr[0] && a.llr[1] == b.llr[1];
+}
+
 /* A DMR sync re-reads the 66 dibits before it from the symbol history on the adaptive thresholds
-   (dmr_resample_cach()); those below the cleared buffer's floor get their soft metrics from the same thresholds, on
-   C4FM and on a QPSK session's scaled symbols alike. */
+   (dmr_resample_cach()); on live input each gets its soft metric from the same thresholds, per bit, on C4FM and on a
+   QPSK session's scaled symbols alike: the adaptive slicer's, not the CQPSK phase levels', whatever rf_mod is. */
 static int
 test_dmr_resample_refresh_uses_adaptive_thresholds(void) {
     enum { READBACK = 90, WRITTEN = 24, HISTORY = 128 };
@@ -391,12 +396,22 @@ test_dmr_resample_refresh_uses_adaptive_thresholds(void) {
             dibits[i] = i % 4;
             soft[i] = (dsd_dibit_soft_t){0};
         }
-        dsd_frame_sync_test_dmr_refresh_cleared_soft(r.state, READBACK);
+        dsd_frame_sync_test_dmr_refresh_readback_soft(r.opts, r.state, READBACK);
         /* The refresh takes each LLR's sign from the dibit this test wrote, so check_signs() cannot fail on a sign
-           here; what it asserts is that both LLRs and the reliability measured in the symbols' units are nonzero. */
+           here; what it asserts is that both LLRs and the reliability measured in the symbols' units are nonzero, and
+           that each is the adaptive slicer's metric of its own symbol. */
         for (int i = 0; i < READBACK - WRITTEN; i++) {
             sliced s = {.dibit = dibits[i], .soft = soft[i]};
             rc |= check_signs(mod ? "DMR re-read, QPSK" : "DMR re-read, C4FM", r.state->symbol_history[i], s);
+            dsd_dibit_soft_t want;
+            dsd_dibit_soft_from_symbol(r.state, r.state->symbol_history[i], dibits[i], DSD_DIBIT_SLICER_ADAPTIVE,
+                                       &want);
+            if (!soft_equal(soft[i], want)) {
+                DSD_FPRINTF(stderr, "DMR re-read rf_mod %d: entry %d rel %u llr %d/%d, want rel %u llr %d/%d\n", mod, i,
+                            soft[i].reliability, soft[i].llr[0], soft[i].llr[1], want.reliability, want.llr[0],
+                            want.llr[1]);
+                rc = 1;
+            }
         }
         /* Nearer the centre, less sure: the +1 symbol at its level (dibit 0) and at 0.8 of it (dibit 4). */
         if (soft[0].reliability <= soft[4].reliability) {
@@ -405,6 +420,76 @@ test_dmr_resample_refresh_uses_adaptive_thresholds(void) {
             rc = 1;
         }
     }
+    rig_free(&r);
+    return rc;
+}
+
+/* dsd_dibit_soft_from_symbol() gives a symbol sliced again later the metric digitize() stored for it: the same symbol
+   on the same thresholds under a non-inverted four-level sync type gives the same LLRs and reliability, for inner and
+   outer levels, symbols a hair either side of each threshold and symbols past the outer levels. */
+static int
+test_soft_from_symbol_matches_digitize(void) {
+    rig r;
+    int rc = 0;
+    if (!rig_init(&r)) {
+        DSD_FPRINTF(stderr, "allocation failed\n");
+        rig_free(&r);
+        return 1;
+    }
+    r.opts->audio_in_type = AUDIO_IN_WAV;
+    r.state->rf_mod = 0;
+    const int synctypes[] = {DSD_SYNC_DMR_BS_DATA_POS, DSD_SYNC_P25P1_POS};
+    const float scale = 1.4f;
+    const float bias = 0.5f;
+    set_adaptive_levels(r.state, scale, bias);
+    const dsd_state* st = r.state;
+    const float eps = 0.01f * scale;
+    const float symbols[] = {
+        bias + scale,          bias - scale,          bias + (3.0f * scale), bias - (3.0f * scale),
+        bias + (2.2f * scale), bias - (0.6f * scale), st->umid + eps,        st->umid - eps,
+        st->center + eps,      st->center - eps,      st->lmid + eps,        st->lmid - eps,
+        bias + (6.0f * scale), bias - (7.5f * scale), bias + (0.1f * scale), bias - (2.9f * scale),
+    };
+    for (size_t t = 0; t < sizeof(synctypes) / sizeof(synctypes[0]); t++) {
+        r.state->synctype = synctypes[t];
+        r.state->lastsynctype = synctypes[t];
+        for (size_t i = 0; i < sizeof(symbols) / sizeof(symbols[0]); i++) {
+            const sliced s = digitize_one(&r, symbols[i]);
+            dsd_dibit_soft_t got;
+            DSD_MEMSET(&got, 0xA5, sizeof(got));
+            dsd_dibit_soft_from_symbol(r.state, symbols[i], s.dibit, DSD_DIBIT_SLICER_ADAPTIVE, &got);
+            if (!soft_equal(got, s.soft)) {
+                DSD_FPRINTF(stderr,
+                            "soft from symbol %.4f (sync type %d): rel %u llr %d/%d, digitize rel %u llr %d/%d\n",
+                            (double)symbols[i], synctypes[t], got.reliability, got.llr[0], got.llr[1],
+                            s.soft.reliability, s.soft.llr[0], s.soft.llr[1]);
+                rc = 1;
+            }
+        }
+    }
+
+    /* No state, or a dibit outside 0..3: a hard decision's full weight, the signs those of the dibit's two low bits. */
+    dsd_dibit_soft_t got;
+    dsd_dibit_soft_from_symbol(NULL, 1.0f, 2, DSD_DIBIT_SLICER_ADAPTIVE, &got);
+    const dsd_dibit_soft_t want_null = {.reliability = 255U, .llr = {255, -255}};
+    const dsd_dibit_soft_t want_five = {.reliability = 255U, .llr = {-255, 255}};
+    const dsd_dibit_soft_t want_minus_one = {.reliability = 255U, .llr = {255, 255}};
+    if (!soft_equal(got, want_null)) {
+        DSD_FPRINTF(stderr, "soft from symbol, no state: rel %u llr %d/%d\n", got.reliability, got.llr[0], got.llr[1]);
+        rc = 1;
+    }
+    dsd_dibit_soft_from_symbol(r.state, 1.0f, 5, DSD_DIBIT_SLICER_ADAPTIVE, &got);
+    if (!soft_equal(got, want_five)) {
+        DSD_FPRINTF(stderr, "soft from symbol, dibit 5: rel %u llr %d/%d\n", got.reliability, got.llr[0], got.llr[1]);
+        rc = 1;
+    }
+    dsd_dibit_soft_from_symbol(r.state, 1.0f, -1, DSD_DIBIT_SLICER_ADAPTIVE, &got);
+    if (!soft_equal(got, want_minus_one)) {
+        DSD_FPRINTF(stderr, "soft from symbol, dibit -1: rel %u llr %d/%d\n", got.reliability, got.llr[0], got.llr[1]);
+        rc = 1;
+    }
+    /* No output: nothing stored, nothing read. */
+    dsd_dibit_soft_from_symbol(r.state, 1.0f, 0, DSD_DIBIT_SLICER_ADAPTIVE, NULL);
     rig_free(&r);
     return rc;
 }
@@ -503,6 +588,7 @@ main(void) {
     rc |= test_hunt_scaled_qpsk_symbols_use_adaptive_thresholds();
     rc |= test_hunt_tetra_measures_about_zero();
     rc |= test_dmr_resample_refresh_uses_adaptive_thresholds();
+    rc |= test_soft_from_symbol_matches_digitize();
 #ifdef USE_RADIO
     rc |= test_cqpsk_phase_domain_unchanged();
 #endif

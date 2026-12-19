@@ -2216,8 +2216,10 @@ Tests: `tests/engine/test_engine_trunk_scan.c` (`ENGINE_TRUNK_SCAN`) and
   decoder before it reads a symbol through `dsd_state_sync_readback_invalid()`, which answers 0 once a symbol was read).
   For DMR the 90 dibits written since the clear are the stream's, and so are the 66 before the sync that
   `dmr_resample_cach()` re-reads from the soft symbol history, which the clear leaves;
-  `frame_sync_dmr_resample_on_sync()` gives those below the floor their symbols' soft metrics too, in place of the
-  clear's zero reliabilities. So DMR notes dibits only after a cold start or an acquisition reset (no soft history), and
+  `frame_sync_dmr_resample_on_sync()` gives the 66 their symbols' soft metrics on the same thresholds too (on live
+  input all of them, per bit, `dsd_dibit_soft_from_symbol()`; under a symbol-capture replay only those below the
+  floor, as before: an entry a frame reader wrote keeps the capture's recorded metric, one the hunt wrote the value it
+  computed from the replayed symbol), in place of the clear's zero reliabilities. So DMR notes dibits only after a cold start or an acquisition reset (no soft history), and
   X2-TDMA (no re-read) within 90 (data) or 144 (voice) dibits of any clear. The decoders then decode and publish nothing
   from them: `dmr_data_sync()`, `dmrMSData()` and `processX2TDMAdata()` nothing of the burst (CACH, slot type and
   payload are all read back) and read its live half past; `dmrBSBootstrap()` nothing of burst A, since the CACH names
@@ -3187,7 +3189,7 @@ suite runs under this compiler.
   file, scaled by 10000, or by PCM audio is cut on the adaptive thresholds and measured there. Measured against the
   fixed levels, as `rf_mod` once chose, its reliabilities and both LLRs `compute_dibit_soft_metric()` scales by them
   would read 0 and zero every soft consumer (AMBE error counts, the P2 soft DUID rescue, ESS/FACCH/SACCH erasure
-  ranking). DMR's CACH re-read (`dmr_resample_cach()`, `frame_sync_dmr_refresh_cleared_soft()`) slices on the adaptive
+  ranking). DMR's CACH re-read (`dmr_resample_cach()`, `frame_sync_dmr_refresh_readback_soft()`) slices on the adaptive
   thresholds and measures there. The claim is per slicer: reliabilities are nonzero and fall toward its decision
   boundary, not equal across coordinate systems. TETRA's LLR magnitudes still come from the adaptive ideals (its decoder
   reads `cqpsk_soft_symbol_to_viterbi_cost()`, not these LLRs; only a `-c` capture records them). Tests:
