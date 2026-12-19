@@ -16093,12 +16093,16 @@ Call frequency and access-code provenance (issue #575). A call's canonical `freq
   its checked content before anything of it is committed, with no effect from the probes. Both readings are decoded
   (the FACCH2 with the hard-decision retry, the SACCH2 and both PICH/TCH halves): FACCH2 when its CRC-15 passes and
   neither half passes its CRC-12; DCR when a half passes and the FACCH2 fails; FACCH2 when all fail, whose failure
-  path then runs (the bound data call header dropped). When the FACCH2 and a half both pass, one of them passed by
+  path then runs (the bound data call header dropped). A checked FACCH2 (on either decode) is contested only by a half
+  whose CRC-12 checked on its soft decode: a hard-decision retry reads raw bits without their reliabilities, so an
+  erased bit could make it pass; with no soft-checked half the frame reads FACCH2. When the FACCH2 and a soft-checked
+  half both pass, one of them passed by
   chance (a clean DCR frame's bits can decode to a FACCH2 word that passes): the reading is the one whose decode
   departs from the smaller share of the received reliability of the sent bits it rests on: the reliabilities of the
   sent bits that differ from the re-encoded decode over those of all its sent bits (`nxdn_sent_bits_changed()`, the
   depuncture tables read the other way; `nxdn_lich48_pick()`, exact 64-bit cross-multiplication), over the FACCH2's
-  348, DCR's 144 for each passing half plus the SACCH2's 60 when its CRC-6 passes. An erased bit (reliability 0)
+  348, DCR's 144 for each soft-checked half plus the SACCH2's 60 when its CRC-6 checked on its soft decode. An erased
+  bit (reliability 0)
   weighs nothing; a reading with no reliability on any sent bit cannot win against one that has some; a tie reads
   FACCH2. Only such a frame is re-encoded. The SACCH2's CRC-6 decides nothing alone (noise passes it one time in 64), so a DCR frame whose two
   PICH/TCH halves both fail is read as a failed FACCH2 frame: a documented limit.

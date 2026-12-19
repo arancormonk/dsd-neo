@@ -274,21 +274,25 @@ void nxdn_handle_facch2_udch(dsd_opts* opts, dsd_state* state, const uint8_t* tr
 
 /* A frame's 60-bit SCCH or SACCH field (both take the same place and code), depermuted and Viterbi-decoded as one or
    the other: its 32 trellis bits, the decoded bytes the payload log prints, and its CRC (an SCCH's CRC-7, a SACCH's
-   CRC-6) as computed and as received. Nothing has acted on it. */
+   CRC-6) as computed and as received, and whether it checked on the soft decode (1) rather than only on the
+   hard-decision retry or not at all (0). Nothing has acted on it. */
 typedef struct nxdn_field_decode {
     uint8_t trellis[32];
     uint8_t m_data[5];
     uint8_t crc;
     uint8_t check;
+    uint8_t soft_checked;
 } nxdn_field_decode;
 
 /* A FACCH1 half, depermuted and Viterbi-decoded: its 96 trellis bits (80 element bits, the CRC-12 and the tail), the
-   decoded bytes the payload log prints, and its CRC-12 as computed and as received. Nothing has acted on it. */
+   decoded bytes the payload log prints, its CRC-12 as computed and as received, and whether it checked on the soft
+   decode (1) rather than only on the hard-decision retry or not at all (0). Nothing has acted on it. */
 typedef struct nxdn_facch1_decode {
     uint8_t trellis[96];
     uint8_t m_data[12];
     uint16_t crc;
     uint16_t check;
+    uint16_t soft_checked; /* 16 bits wide, so the struct has no padding */
 } nxdn_facch1_decode;
 
 /* Decode a FACCH1 half (FEC and CRC-12) without acting on it: nxdn_frame() reads both halves of a frame before either
@@ -368,10 +372,13 @@ typedef struct {
    the decodes of both readings in @p probe (which this initialises). FACCH2 when its CRC-15 passes and neither
    PICH/TCH half passes its CRC-12; DCR when a half passes and the FACCH2 fails; FACCH2 when all fail, whose failure path
    the frame then takes. The DCR SACCH2's CRC-6 decides nothing alone: a 6-bit check passes noise one time in 64, so a
-   DCR frame whose two halves both fail reads as a failed FACCH2. When the FACCH2 and a half both pass, one passed by
-   chance: the reading is the one whose decode departs from the smaller share of the received reliability of the sent
-   bits it rests on (nxdn_lich48_pick(); the FACCH2 its 348, DCR the 144 of each passing half and the SACCH2's 60 when
-   its CRC-6 passes), so an erased bit (reliability 0) decides nothing; a tie FACCH2. Every Viterbi decode starts from the encoder's start state, so each probe decodes as it would
+   DCR frame whose two halves both fail reads as a failed FACCH2. A checked FACCH2 (on either of its decodes) is
+   contested only by a half that checked on its soft decode: with none, the frame reads FACCH2 (a half that checked
+   only on its hard retry, which reads raw bits without their reliabilities, still reads DCR against a failed FACCH2).
+   When the FACCH2 and a soft-checked half both pass, one passed by chance: the reading is the one whose decode departs
+   from the smaller share of the received reliability of the sent bits it rests on (nxdn_lich48_pick(); the FACCH2 its
+   348, DCR the 144 of each soft-checked half and the SACCH2's 60 when its CRC-6 checked on its soft decode), so an
+   erased bit (reliability 0) decides nothing; a tie FACCH2. Every Viterbi decode starts from the encoder's start state, so each probe decodes as it would
    alone, in any order. */
 nxdn_lich48_reading nxdn_lich48_resolve(const nxdn_lich48_fields* fields, nxdn_lich48_probe* probe);
 
@@ -396,8 +403,8 @@ nxdn_sent_bits_change nxdn_sacch_sent_bits_changed(const nxdn_field_decode* deco
                                                    const uint8_t reliab[60]);
 
 /* Of a 0x48 frame whose FACCH2 and DCR readings both checked: DCR when its decodes depart from a smaller share of the
-   reliability of the sent bits they rest on (@p dcr: each passing PICH/TCH half's 144, the SACCH2's 60 when its CRC-6
-   passes) than the FACCH2's (@p facch2, its 348); else FACCH2. A reading with no reliability on its sent bits cannot
+   reliability of the sent bits they rest on (@p dcr: each soft-checked PICH/TCH half's 144, the SACCH2's 60 when its
+   CRC-6 checked on its soft decode) than the FACCH2's (@p facch2, its 348); else FACCH2. A reading with no reliability on its sent bits cannot
    win against one that has some. */
 nxdn_lich48_reading nxdn_lich48_pick(nxdn_sent_bits_change facch2, nxdn_sent_bits_change dcr);
 

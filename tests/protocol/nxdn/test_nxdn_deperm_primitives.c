@@ -2143,6 +2143,8 @@ test_lich48_pick_compares_shares(void) {
         {"pick-no-evidence-both", 0U, 0U, 0U, 0U, NXDN_LICH48_FACCH2},
         {"pick-no-facch2-evidence", 0U, 0U, 20U, 144U, NXDN_LICH48_DCR},
         {"pick-no-dcr-evidence", 30U, 348U, 0U, 0U, NXDN_LICH48_FACCH2},
+        /* The products need 64 bits: 190 * 255 * 348 * 255 = 4299453000 passes 2^32. */
+        {"pick-64-bit-products", 190U, 348U, 189U, 348U, NXDN_LICH48_DCR},
     };
 
     int rc = 0;
@@ -2265,6 +2267,91 @@ test_lich48_both_readings_check(void) {
                            + nxdn_sacch_sent_bits_changed(&p->sacch2, field, reliab).bits),
                      19);
     rc |= expect_int("shares-read-facch2", (int)shares, NXDN_LICH48_FACCH2);
+    rc |= expect_int("shares-tch-a-soft", p->tch[0].soft_checked, 1);
+    rc |= expect_int("shares-sacch2-soft", p->sacch2.soft_checked, 1);
+
+    /* The same frame with the DCR fields' reliabilities lowered, each reading weighed by its own: the SACCH2's 60 at
+       128 makes DCR's share 3956/44400 against the FACCH2's 7396/81120 (DCR); TCH A's 144 at 200 instead makes it
+       4185/44100 against 7650/80820 (FACCH2). Counted without the DCR side's reliabilities, each would read the
+       other. */
+    for (int variant = 0; variant < 2; variant++) {
+        for (size_t i = 0U; i < 348U; i++) {
+            reliab[i] = 255U;
+        }
+        if (variant == 0) {
+            DSD_MEMSET(reliab, 128, 60U);
+        } else {
+            DSD_MEMSET(&reliab[60], 200, 144U);
+        }
+        const nxdn_lich48_reading weighed = resolve_overlapping_field(field, reliab);
+        const char* const tag = variant == 0 ? "sacch2-at-128" : "tch-a-at-200";
+        rc |= expect_int(tag, p->facch2.crc == p->facch2.check, 1);
+        rc |= expect_int(tag, p->tch[0].soft_checked, 1);
+        rc |= expect_int(tag, p->tch[1].crc == p->tch[1].check, 0);
+        rc |= expect_int(tag, p->sacch2.soft_checked, 1);
+        rc |= expect_int(tag, (int)weighed, variant == 0 ? NXDN_LICH48_DCR : NXDN_LICH48_FACCH2);
+    }
+    DSD_MEMSET(reliab, 255, sizeof(reliab));
+    return rc;
+}
+
+/* Only DCR fields that checked on their soft decode contest a checked FACCH2; a hard-decision retry reads raw bits
+   without their reliabilities. */
+static int
+test_lich48_soft_checked_fields_contest(void) {
+    uint8_t elements[184];
+    uint8_t field[348];
+    uint8_t reliab[348];
+    int rc = 0;
+    const nxdn_lich48_probe* const p = &g_lich48_probe;
+
+    /* The TX_REL of test_lich48_erased_bits_decide_nothing() received at full reliability: the FACCH2 checks, TCH A
+       and the SACCH2 fail, TCH B checks on its soft decode. TCH B contests, and its share (12 changed bits of 144,
+       3060/36720) is smaller than the FACCH2's (30 of 348, 7650/88740): DCR, by the rule. Only passing DCR fields
+       enter the comparison: counting the failed TCH A or the failed SACCH2 in it, or leaving TCH B out, would read
+       FACCH2. */
+    DSD_MEMSET(elements, 0, sizeof(elements));
+    write_bits_msb(elements, 2U, 6U, 9U);
+    write_bits_msb(elements, 10U, 6U, 0x08U);
+    write_bits_msb(elements, 32U, 16U, 9824U);
+    write_bits_msb(elements, 48U, 16U, 21U);
+    make_facch2_soft_bits(field, elements, 0);
+    DSD_MEMSET(reliab, 255, sizeof(reliab));
+    for (size_t dibit = 34U; dibit <= 63U; dibit++) {
+        field[(2U * dibit) + 1U] ^= 1U;
+    }
+    const nxdn_lich48_reading full = resolve_overlapping_field(field, reliab);
+    rc |= expect_int("full-tx-rel-facch2-passes", p->facch2.crc == p->facch2.check, 1);
+    rc |= expect_int("full-tx-rel-tch-a-fails", p->tch[0].crc == p->tch[0].check, 0);
+    rc |= expect_int("full-tx-rel-tch-b-soft", p->tch[1].soft_checked, 1);
+    rc |= expect_int("full-tx-rel-sacch2-fails", p->sacch2.crc == p->sacch2.check, 0);
+    rc |= expect_int("full-tx-rel-reads-dcr", (int)full, NXDN_LICH48_DCR);
+
+    /* A half that checks only on its hard retry, against a failed FACCH2, still reads DCR. The clean DCR frame of
+       make_dcr_false_facch2_field() with TCH A's bit 115 flipped at full reliability and the rest of TCH A at 34 (its
+       soft decode follows the flip and fails; the hard retry corrects it), and TCH B's bits 204 + 12k (k = 0-11)
+       flipped. */
+    make_dcr_false_facch2_field(field);
+    DSD_MEMSET(reliab, 255, sizeof(reliab));
+    DSD_MEMSET(&reliab[60], 34, 144U);
+    field[115] ^= 1U;
+    reliab[115] = 255U;
+    for (size_t k = 0U; k < 12U; k++) {
+        field[204U + (12U * k)] ^= 1U;
+    }
+    const nxdn_lich48_reading retry = resolve_overlapping_field(field, reliab);
+    rc |= expect_int("retry-half-facch2-fails", p->facch2.crc == p->facch2.check, 0);
+    rc |= expect_int("retry-half-tch-a-passes", p->tch[0].crc == p->tch[0].check, 1);
+    rc |= expect_int("retry-half-tch-a-not-soft", p->tch[0].soft_checked, 0);
+    rc |= expect_int("retry-half-tch-b-fails", p->tch[1].crc == p->tch[1].check, 0);
+    rc |= expect_int("retry-half-reads-dcr", (int)retry, NXDN_LICH48_DCR);
+
+    /* Soft-checked halves still contest: the clean DCR frame with a false FACCH2 reads DCR. */
+    make_dcr_false_facch2_field(field);
+    DSD_MEMSET(reliab, 255, sizeof(reliab));
+    const nxdn_lich48_reading clean = resolve_overlapping_field(field, reliab);
+    rc |= expect_int("clean-dcr-soft-halves", p->tch[0].soft_checked && p->tch[1].soft_checked, 1);
+    rc |= expect_int("clean-dcr-reads-dcr", (int)clean, NXDN_LICH48_DCR);
     return rc;
 }
 
@@ -4375,6 +4462,7 @@ main(void) {
     rc |= test_lich48_pick_compares_shares();
     rc |= test_lich48_both_readings_check();
     rc |= test_lich48_erased_bits_decide_nothing();
+    rc |= test_lich48_soft_checked_fields_contest();
     rc |= test_soft_costs_left_for_a_hard_decode();
     rc |= test_facch2_after_an_odd_length_decode();
     rc |= test_dcr_superframe_interruptions();

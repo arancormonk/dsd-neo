@@ -36,6 +36,8 @@
 
 /* The frame the dibit reader hands nxdn_frame(), already scrambled as on the air. */
 static uint8_t g_frame[182];
+/* Each dibit's reliability as the reader hands it over (build_frame() sets them all to 255). */
+static uint8_t g_frame_reliab[182];
 static size_t g_frame_pos;
 
 int
@@ -44,12 +46,14 @@ getDibitSoft(dsd_opts* opts, dsd_state* state, dsd_dibit_soft_t* out_soft) {
     (void)opts;
     (void)state;
     uint8_t dibit = 0U;
+    uint8_t reliability = 255U;
     if (g_frame_pos < sizeof(g_frame)) {
+        reliability = g_frame_reliab[g_frame_pos];
         dibit = g_frame[g_frame_pos++];
     }
     if (out_soft != NULL) {
         DSD_MEMSET(out_soft, 0, sizeof(*out_soft));
-        out_soft->reliability = 255U;
+        out_soft->reliability = reliability;
     }
     return dibit;
 }
@@ -170,7 +174,17 @@ build_frame(uint8_t lich, const uint8_t field[348]) {
         g_frame[i] = (uint8_t)((bits[2U * i] << 1U) | bits[(2U * i) + 1U]);
     }
     nxdn_descramble_with_seed(g_frame, 182, 0U);
+    DSD_MEMSET(g_frame_reliab, 255, sizeof(g_frame_reliab));
     g_frame_pos = 0U;
+}
+
+/* Set the reliability of the dibits carrying field bits @p first to @p last (the 348 bits after the LICH; the two bits
+   of a dibit share it). */
+static void
+set_field_reliability(size_t first, size_t last, uint8_t reliability) {
+    for (size_t bit = first; bit <= last; bit++) {
+        g_frame_reliab[8U + (bit / 2U)] = reliability;
+    }
 }
 
 static void
@@ -447,6 +461,43 @@ test_facch2_frame_with_a_chance_tch_reads_facch2(dsd_opts* opts, dsd_state* stat
     return rc;
 }
 
+/*
+ * A TX_REL on a 0x48 frame (RAN 9, source 6556, target 21) with field bit 0 flipped, its bits 204-279 and 306-347
+ * received at reliability 1 and 206-207 erased: the FACCH2 checks, and the second PICH/TCH half checks only on its
+ * hard-decision retry, which reads the raw bits without their reliabilities. A half that checked only on its retry
+ * does not contest a checked FACCH2, so the release is read and ends the call, with the erased bit 206 as received
+ * and flipped alike. Taken as a contest, the retry-checked half read the frame as DCR in one of the two.
+ */
+static int
+test_tx_release_with_a_retry_checked_half(dsd_opts* opts, dsd_state* state) {
+    uint8_t elements[184];
+    uint8_t field[348];
+    DSD_MEMSET(elements, 0, sizeof(elements));
+    put_bits(elements, 2U, 9U, 6U);     /* RAN 9 */
+    put_bits(elements, 10U, 0x08U, 6U); /* TX_REL */
+    put_bits(elements, 32U, 6556U, 16U);
+    put_bits(elements, 48U, 21U, 16U);
+    int rc = 0;
+    for (int flip_206 = 0; flip_206 < 2; flip_206++) {
+        clear_state(opts, state);
+        open_conventional_call(state);
+        facch2_encode(field, elements, 0U);
+        field[0] ^= 1U;
+        if (flip_206) {
+            field[206] ^= 1U;
+        }
+        build_frame(0x48U, field);
+        set_field_reliability(204U, 279U, 1U);
+        set_field_reliability(306U, 347U, 1U);
+        set_field_reliability(206U, 207U, 0U);
+        (void)nxdn_frame(opts, state);
+        const char* const tag = flip_206 ? "retry half, bit 206 flipped" : "retry half";
+        rc |= expect_int(tag, call_is_active(state), 0);
+        rc |= expect_int(tag, state->data_header_valid[0], 0);
+    }
+    return rc;
+}
+
 /* 348 bits after the LICH: a single-frame DCR SACCH2 "End" whose CRC-6 passes in bits 0-59, then bits no FACCH2 or
    PICH/TCH check passes. */
 static void
@@ -562,6 +613,7 @@ main(void) {
     rc |= test_lich48_facch2_breaks_the_sacch_superframe(opts, state);
     rc |= test_dcr_frame_with_a_false_facch2_reads_dcr(opts, state);
     rc |= test_facch2_frame_with_a_chance_tch_reads_facch2(opts, state);
+    rc |= test_tx_release_with_a_retry_checked_half(opts, state);
     dsd_state_ext_free_all(state);
     free(state);
     free(opts);

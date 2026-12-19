@@ -1490,6 +1490,7 @@ nxdn_facch1_decode_soft(const uint8_t bits[144], const uint8_t reliab[144]) {
     DSD_UNPACK_ARRAY_TO_BITS(m_data, out.trellis, 12);
     out.crc = nxdn_facch_crc12_payload_from_trellis(out.trellis);
     out.check = nxdn_facch_crc12_check_from_trellis(out.trellis);
+    out.soft_checked = out.crc == out.check;
 
     // Fallback to hard-decision if soft decode fails
     if (out.crc != out.check) {
@@ -1549,6 +1550,7 @@ nxdn_sacch_decode_soft(const uint8_t bits[60], const uint8_t reliab[60]) {
     nxdn_field_decode_soft(bits, reliab, &out, depunc);
     out.crc = crc6(out.trellis, 26);
     out.check = (uint8_t)convert_bits_into_output(out.trellis + 26, 6U);
+    out.soft_checked = out.crc == out.check;
     if (out.crc != out.check) {
         nxdn_hard_fallback_decode(out.trellis, sizeof(out.trellis), out.m_data, 4U, depunc, 32);
         out.crc = crc6(out.trellis, 26);
@@ -1745,14 +1747,16 @@ nxdn_lich48_pick(nxdn_sent_bits_change facch2, nxdn_sent_bits_change dcr) {
 }
 
 /* Both readings checked, so one of them by chance: the one whose decode departs from the smaller share of the
-   reliability its sent bits were received with. */
+   reliability its sent bits were received with. Only DCR fields that checked on their soft decode take part: a hard
+   retry reads raw bits without their reliabilities (nxdn_hard_fallback_decode()), so an erased bit could make it
+   check. */
 static nxdn_lich48_reading
 nxdn_lich48_closer_reading(const nxdn_lich48_fields* fields, const nxdn_lich48_probe* probe) {
     const nxdn_sent_bits_change facch2 =
         nxdn_facch2_sent_bits_changed(&probe->facch2, fields->facch2_bits, fields->facch2_reliab);
     nxdn_sent_bits_change dcr = {0U, 0U, 0U};
     for (int half = 0; half < 2; half++) {
-        if (probe->tch[half].crc == probe->tch[half].check) {
+        if (probe->tch[half].soft_checked) {
             const nxdn_sent_bits_change tch =
                 nxdn_facch1_sent_bits_changed(&probe->tch[half], fields->tch_bits[half], fields->tch_reliab[half]);
             dcr.bits += tch.bits;
@@ -1760,7 +1764,7 @@ nxdn_lich48_closer_reading(const nxdn_lich48_fields* fields, const nxdn_lich48_p
             dcr.total += tch.total;
         }
     }
-    if (probe->sacch2.crc == probe->sacch2.check) {
+    if (probe->sacch2.soft_checked) {
         const nxdn_sent_bits_change sacch2 =
             nxdn_sacch_sent_bits_changed(&probe->sacch2, fields->sacch2_bits, fields->sacch2_reliab);
         dcr.bits += sacch2.bits;
@@ -1792,6 +1796,11 @@ nxdn_lich48_resolve(const nxdn_lich48_fields* fields, nxdn_lich48_probe* probe) 
     if (!facch2_checked) {
         return NXDN_LICH48_DCR;
     }
+    /* A checked FACCH2 is contested only by a half that checked on its soft decode (fail closed: a half that checked
+       only on its hard retry decides nothing here). */
+    if (!probe->tch[0].soft_checked && !probe->tch[1].soft_checked) {
+        return NXDN_LICH48_FACCH2;
+    }
     return nxdn_lich48_closer_reading(fields, probe);
 }
 
@@ -1806,6 +1815,7 @@ nxdn_scch_decode_soft(const uint8_t bits[60], const uint8_t reliab[60]) {
     nxdn_field_decode_soft(bits, reliab, &out, depunc);
     out.crc = crc7_scch(out.trellis, 25);
     out.check = nxdn_scch_crc7_check_from_trellis(out.trellis);
+    out.soft_checked = out.crc == out.check;
     if (out.crc != out.check) {
         nxdn_hard_fallback_decode(out.trellis, sizeof(out.trellis), out.m_data, 4U, depunc, 32);
         out.crc = crc7_scch(out.trellis, 25);
