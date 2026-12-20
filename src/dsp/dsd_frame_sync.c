@@ -3291,6 +3291,22 @@ frame_sync_try_protocol_matches_inner(frame_sync_match_ctx* ctx) {
     return DSD_SYNC_NONE;
 }
 
+/* The P25 words taken within a tolerance, in their order: the Phase 1 anchor's, the C4FM hunt-wide one, and (on the RTL
+   path) the Phase 2 anchor's. */
+static int
+frame_sync_try_tolerant_p25(frame_sync_match_ctx* ctx) {
+    int tolerant = frame_sync_try_tolerant_p25p1(ctx);
+    if (tolerant == DSD_SYNC_NONE) {
+        tolerant = frame_sync_try_acquisition_p25p1(ctx);
+    }
+#ifdef USE_RADIO
+    if (tolerant == DSD_SYNC_NONE) {
+        tolerant = frame_sync_try_tolerant_p25p2(ctx);
+    }
+#endif
+    return tolerant;
+}
+
 /* Every accept the sync hunt makes passes through here, which is where the symbol-timing
  * diagnostic measures the phase the grid settled on. The template is the trailing
  * DSD_SYMBOL_TIMING_TEMPLATE_SYMS decided dibits rather than the matched sync word: those
@@ -3315,15 +3331,7 @@ frame_sync_try_protocol_matches_any(frame_sync_match_ctx* ctx) {
        anchor, and after it the C4FM hunt-wide try, score on the C4FM chain whatever the input (live radio, I/Q replay,
        discriminator PCM, symbol captures) and in every build; the CQPSK chain and the P25p2 anchor are the RTL path's. */
     if (sync_type == DSD_SYNC_NONE) {
-        int tolerant = frame_sync_try_tolerant_p25p1(ctx);
-        if (tolerant == DSD_SYNC_NONE) {
-            tolerant = frame_sync_try_acquisition_p25p1(ctx);
-        }
-#ifdef USE_RADIO
-        if (tolerant == DSD_SYNC_NONE) {
-            tolerant = frame_sync_try_tolerant_p25p2(ctx);
-        }
-#endif
+        int tolerant = frame_sync_try_tolerant_p25(ctx);
         if (tolerant == DSD_SYNC_NONE && frame_sync_ysf_near_miss(ctx)) {
             tolerant = frame_sync_try_tolerant_ysf(ctx);
         }
@@ -4396,6 +4404,21 @@ frame_sync_history_rebuild_sign_bits(frame_sync_runtime_ctx* rt) {
     }
 }
 
+/* The D-STAR word a taken-up history was handed back with (dsd_frame_sync_hand_back_dstar_slot()): so many symbols on
+   as the clock says, 1 to 23. */
+static void
+frame_sync_dstar_expected_take_up(frame_sync_runtime_ctx* rt, const dsd_state* state,
+                                  const dsd_frame_sync_history_carry* carry) {
+    if (carry->dstar_word_clock <= state->symbol_clock || carry->dstar_word_clock - state->symbol_clock >= 24U) {
+        return;
+    }
+    rt->dstar_reads_left = (int)(carry->dstar_word_clock - state->symbol_clock);
+    rt->dstar_word_clock = carry->dstar_word_clock;
+    rt->dstar_tx_seq = carry->dstar_tx_seq;
+    rt->dstar_inverted = carry->dstar_inverted;
+    rt->dstar_coast = carry->dstar_coast;
+}
+
 /* A call's start: take up the history the last call kept when the stream went on from there unbroken, and drop it
  * either way, so it is taken up once. An off-thread tune noted after this call applied the pending ones
  * (dsd_frame_sync_apply_off_thread_tunes()) and not applied yet counts as a retune too. */
@@ -4417,14 +4440,8 @@ frame_sync_history_resume(frame_sync_runtime_ctx* rt, dsd_state* state) {
         return;
     }
     rt->score_on_resume = score;
-    /* The D-STAR word the history was handed back with: so many symbols on as the clock says (1 to 23). */
-    if (dstar_expected && carry->dstar_word_clock > state->symbol_clock
-        && carry->dstar_word_clock - state->symbol_clock < 24U) {
-        rt->dstar_reads_left = (int)(carry->dstar_word_clock - state->symbol_clock);
-        rt->dstar_word_clock = carry->dstar_word_clock;
-        rt->dstar_tx_seq = carry->dstar_tx_seq;
-        rt->dstar_inverted = carry->dstar_inverted;
-        rt->dstar_coast = carry->dstar_coast;
+    if (dstar_expected) {
+        frame_sync_dstar_expected_take_up(rt, state, carry);
     }
     DSD_MEMCPY(rt->symbol_history, carry->dibits, sizeof(rt->symbol_history));
     rt->history_head = carry->head;
@@ -4506,8 +4523,9 @@ frame_sync_history_push(frame_sync_runtime_ctx* rt, char symbol) {
 static inline void
 frame_sync_dstar_expected_step(frame_sync_runtime_ctx* rt) {
     rt->dstar_due = 0;
-    if (rt->dstar_reads_left > 0 && --rt->dstar_reads_left == 0) {
-        rt->dstar_due = 1;
+    if (rt->dstar_reads_left > 0) {
+        rt->dstar_reads_left--;
+        rt->dstar_due = rt->dstar_reads_left == 0;
     }
 }
 
@@ -4523,26 +4541,44 @@ frame_sync_dstar_expected_step(frame_sync_runtime_ctx* rt) {
  * symbols, or no word, is no reference (as the P25 tolerant accepts skip their refit), so neither the warm start nor
  * frame_sync_set_basic_lock()'s blend of the extremes runs. Outside the symbol-timing diagnostic for the same reason.
  */
+/* The stream and the transmission are the ones the expectation was set on, every symbol since the hand-back
+   committed: the clock stands on the word's last symbol, the transmission has not moved, the input still runs. */
+static int
+frame_sync_dstar_expected_stream_holds(const frame_sync_match_ctx* ctx, const frame_sync_runtime_ctx* rt) {
+    const dsd_state* state = ctx->state;
+    return rt->dstar_due && state->symbol_clock == rt->dstar_word_clock && state->dstar_tx_seq == rt->dstar_tx_seq
+           && !state->input_fallback_pending && frame_sync_match_window_ready(ctx, 24)
+           && !dsd_state_carrier_settling(state, 24U) && !dsd_frame_sync_off_thread_tune_pending();
+}
+
+/* Demodulated input (a symbol capture replays as it was decoded) with D-STAR the only protocol whose matcher runs at
+   the symbol. */
+static int
+frame_sync_dstar_expected_input_holds(const frame_sync_match_ctx* ctx) {
+    const dsd_opts* opts = ctx->opts;
+    return opts->audio_in_type != AUDIO_IN_SYMBOL_BIN && opts->audio_in_type != AUDIO_IN_SYMBOL_FLT
+           && frame_sync_dstar_enabled(ctx) && !frame_sync_other_matcher_enabled(ctx, frame_sync_try_dstar);
+}
+
+/* The window is the two-level hunt's signs (the CQPSK hunt's four-level decisions are none) and does not end in the
+   start of an exact D-STAR word. */
+static int
+frame_sync_dstar_expected_window_holds(const frame_sync_match_ctx* ctx) {
+    for (int i = 0; i < 24; i++) {
+        if (ctx->synctest[i] != '1' && ctx->synctest[i] != '3') {
+            return 0;
+        }
+    }
+    return !frame_sync_window_ends_in_exact_head(ctx, ctx->synctest, 24, DSD_DSTAR_RESYNC_NO_STEAL_SHIFTS);
+}
+
 static int
 frame_sync_try_expected_dstar(frame_sync_match_ctx* ctx) {
     const dsd_opts* opts = ctx->opts;
     dsd_state* state = ctx->state;
     const frame_sync_runtime_ctx* rt = ctx->history;
-    if (rt == NULL || !rt->dstar_due || state->symbol_clock != rt->dstar_word_clock
-        || state->dstar_tx_seq != rt->dstar_tx_seq || state->input_fallback_pending
-        || opts->audio_in_type == AUDIO_IN_SYMBOL_BIN || opts->audio_in_type == AUDIO_IN_SYMBOL_FLT
-        || !frame_sync_dstar_enabled(ctx) || frame_sync_other_matcher_enabled(ctx, frame_sync_try_dstar)
-        || !frame_sync_match_window_ready(ctx, 24) || dsd_state_carrier_settling(state, 24U)
-        || dsd_frame_sync_off_thread_tune_pending()) {
-        return DSD_SYNC_NONE;
-    }
-    /* The two-level hunt stores signs; the CQPSK hunt's four-level decisions are none. */
-    for (int i = 0; i < 24; i++) {
-        if (ctx->synctest[i] != '1' && ctx->synctest[i] != '3') {
-            return DSD_SYNC_NONE;
-        }
-    }
-    if (frame_sync_window_ends_in_exact_head(ctx, ctx->synctest, 24, DSD_DSTAR_RESYNC_NO_STEAL_SHIFTS)) {
+    if (rt == NULL || !frame_sync_dstar_expected_stream_holds(ctx, rt) || !frame_sync_dstar_expected_input_holds(ctx)
+        || !frame_sync_dstar_expected_window_holds(ctx)) {
         return DSD_SYNC_NONE;
     }
     const int inverted = rt->dstar_inverted;
@@ -4560,13 +4596,11 @@ frame_sync_try_expected_dstar(frame_sync_match_ctx* ctx) {
                        ctx->modulation);
     }
     state->lastsynctype = synctype;
+    state->dstar_resync_kind = (uint8_t)(tolerant ? DSD_DSTAR_RESYNC_TOLERANT : DSD_DSTAR_RESYNC_MISSED);
+    state->dstar_resync_bit_errors = (uint8_t)errors;
     if (tolerant) {
-        state->dstar_resync_kind = (uint8_t)DSD_DSTAR_RESYNC_TOLERANT;
-        state->dstar_resync_bit_errors = (uint8_t)errors;
         state->dstar_resync_tolerant_syncs++;
     } else {
-        state->dstar_resync_kind = (uint8_t)DSD_DSTAR_RESYNC_MISSED;
-        state->dstar_resync_bit_errors = (uint8_t)errors;
         state->dstar_resync_coasts++;
     }
     /* A non-P25 accept, as frame_sync_try_protocol_matches_inner() does for an exact one. */

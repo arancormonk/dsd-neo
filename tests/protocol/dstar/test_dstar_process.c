@@ -1320,6 +1320,7 @@ test_coasted_superframe_plays_and_proves_nothing(void) {
             assert(quiet_notes == 1 && quiet_level == DSD_CONTENT_EVIDENCE_PARTIAL);
         }
         quiet_notes_install(0);
+        dsd_state_ext_free_all(&state);
     }
 
     /* An end in the coasted superframe's last voice frame, after its last data frame (MMDVM's placement), decodes no

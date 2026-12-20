@@ -20,7 +20,6 @@
  */
 
 #include <assert.h>
-#include <dsd-neo/core/dibit.h>
 #include <dsd-neo/core/opts.h>
 #include <dsd-neo/core/state.h>
 #include <dsd-neo/core/sync_patterns.h>
@@ -28,18 +27,14 @@
 #include <dsd-neo/dsp/frame_sync.h>
 #include <dsd-neo/dsp/sync_calibration.h>
 #include <dsd-neo/runtime/frame_sync_hooks.h>
-#include <dsd-neo/runtime/trunk_scan_hooks.h>
-#include <dsd-neo/runtime/trunk_tuning_hooks.h>
+#include <math.h>
 #include <stdint.h>
 #include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
 #include "dsd-neo/core/opts_fwd.h"
 #include "dsd-neo/core/safe_api.h"
 #include "dsd-neo/core/state_fwd.h"
 #include "frame_sync_internal.h"
 #include "frame_sync_state_buffers.h"
-#include "frame_sync_test_support.h"
 
 #if defined(__GNUC__) && !defined(__cplusplus)
 #pragma GCC diagnostic push
@@ -131,6 +126,12 @@ stream_filler(void) {
     g_gate_closed_at_pos = -1;
 }
 
+/* A slicer level the accept left as it was. */
+static int
+same_level(float now, float before) {
+    return fabsf(now - before) < 1e-6f;
+}
+
 /* The signs of @p word ('1' at +3, '3' at -3) from stream position @p at. */
 static void
 stream_put(const char* word, int len, int at) {
@@ -192,7 +193,7 @@ decoder_hands_back(dsd_opts* opts, dsd_state* state, int read, int inverted, int
    call kept, the expectation is the carry's no longer. */
 static int
 hunt(dsd_opts* opts, dsd_state* state) {
-    while (g_pos < PLACE + DSD_FRAME_SYNC_NO_SYNC_PASS_SYMBOLS && g_pos < STREAM_LEN - 8) {
+    while (g_pos < PLACE + DSD_FRAME_SYNC_NO_SYNC_PASS_SYMBOLS) {
         const int sync = getFrameSync(opts, state);
         assert(state->frame_sync_carry.dstar_expected == 0);
         if (sync > DSD_SYNC_NONE) {
@@ -239,7 +240,7 @@ test_word_within_three_bits_at_the_place_is_accepted(void) {
                 assert(state.dstar_resync_tolerant_syncs == 1U && state.dstar_resync_coasts == 0U);
                 assert(state.lastsynctype == sync && state.carrier == 1);
                 /* No warm start and no blend of the extremes: a word with wrong symbols is no level reference. */
-                assert(state.max == max && state.min == min && state.center == center);
+                assert(same_level(state.max, max) && same_level(state.min, min) && same_level(state.center, center));
             } else {
                 assert(sync == DSD_SYNC_NONE);
                 assert(state.dstar_resync_kind == KIND_UNSET);
@@ -318,7 +319,7 @@ test_missed_word_is_coasted_only_where_allowed(void) {
                 assert(g_pos == PLACE);
                 assert(state.dstar_resync_kind == DSD_DSTAR_RESYNC_MISSED);
                 assert(state.dstar_resync_coasts == 1U && state.dstar_resync_tolerant_syncs == 0U);
-                assert(state.max == max && state.min == min);
+                assert(same_level(state.max, max) && same_level(state.min, min));
             } else {
                 assert(sync == DSD_SYNC_NONE);
                 assert(state.dstar_resync_kind == KIND_UNSET);

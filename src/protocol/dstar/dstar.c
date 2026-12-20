@@ -282,6 +282,21 @@ dstar_frame_done(dsd_opts* opts, dsd_state* state) {
  * symbol on the read stops at once when the hunt's reading of the last 24 symbols is an exact D-STAR sync word, and
  * hands it back to be scored where it ends (dsd_frame_sync_hand_back_word()).
  */
+/* The @p n symbols read of the data frame go back to the hunt, with where the word is due when its place is known and
+   still ahead (the comment above dstar_read_resync_slot()). */
+static void
+dstar_hand_slot_back(const dsd_opts* opts, dsd_state* state, int n, const dstar_superframe* sf) {
+    const int confirmed = dstar_confirm_is_confirmed(state);
+    const int place_known = confirmed || sf->behind_exact_word;
+    if (n >= DSTAR_DATA_SYMBOLS || !place_known || dstar_input_is_symbol_capture(opts)
+        || state->input_fallback_pending) {
+        dsd_frame_sync_hand_back_symbols(state, n);
+        return;
+    }
+    dsd_frame_sync_hand_back_dstar_slot(state, n, DSTAR_DATA_SYMBOLS - n, dstar_reads_inverted(state),
+                                        confirmed && state->dstar_resync_missed == 0U);
+}
+
 static dstar_read_outcome
 dstar_read_resync_slot(dsd_opts* opts, dsd_state* state, dstar_end_window* w, const dstar_superframe* sf) {
     const int capture = dstar_input_is_symbol_capture(opts);
@@ -300,14 +315,7 @@ dstar_read_resync_slot(dsd_opts* opts, dsd_state* state, dstar_end_window* w, co
             return DSTAR_READ_ON;
         }
         if (!ends_on_slot && !ends_after_slot) {
-            const int confirmed = dstar_confirm_is_confirmed(state);
-            if (n < DSTAR_DATA_SYMBOLS && !capture && !state->input_fallback_pending
-                && (confirmed || sf->behind_exact_word)) {
-                dsd_frame_sync_hand_back_dstar_slot(state, n, DSTAR_DATA_SYMBOLS - n, dstar_reads_inverted(state),
-                                                    confirmed && state->dstar_resync_missed == 0U);
-            } else {
-                dsd_frame_sync_hand_back_symbols(state, n);
-            }
+            dstar_hand_slot_back(opts, state, n, sf);
             return DSTAR_READ_ON;
         }
     }
