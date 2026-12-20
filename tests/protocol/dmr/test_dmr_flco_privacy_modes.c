@@ -1630,6 +1630,66 @@ test_protected_td_lc_shape_does_not_wipe_data_session(void) {
     dsd_state_ext_free_all(&state);
 }
 
+// TD_LC is FLCO 0x30 under the standard FID 0x00 (TS 102 361-3 Table 7.1). A terminator of another FID with FLCO 0x30
+// (Motorola 0x10, FID 0x08, Hytera 0x68, a Kenwood scrambler LC) is that vendor's LC, not a data terminator: it leaves
+// the slot's data session and packet buffer alone, is not named a TD_LC, and names no party (its FLCO is no voice
+// channel user of any vendor). Like a TD_LC it ends no voice call: the end-of-call reset would clear the lane's packet
+// buffer under an armed assembly (issue #1077).
+static void
+test_vendor_flco_0x30_terminator_is_no_td_lc(void) {
+    static const struct {
+        uint8_t fid;
+        uint8_t pf;
+        uint8_t so;
+    } shapes[] = {{0x10U, 0U, 0x00U}, {0x08U, 0U, 0x00U}, {0x68U, 0U, 0x00U}, {0x20U, 1U, 0x40U}};
+
+    for (size_t i = 0; i < sizeof shapes / sizeof shapes[0]; i++) {
+        static dsd_opts opts;
+        static dsd_state state;
+        uint8_t bits[80];
+        uint32_t irr = 0;
+        dsd_call_snapshot call;
+
+        seed_td_lc_slot(&opts, &state, 0U);
+        state.data_header_format[0] = 2;
+        state.data_header_sap[0] = 4;
+        state.data_header_valid[0] = 1;
+        dsd_position_origin_capture(NULL, &state, &state.dmr_data_origin[0]);
+        state.data_conf_data[0] = 1;
+        state.data_block_poc[0] = 3;
+        state.data_byte_ctr[0] = 42;
+        state.data_ks_start[0] = 5;
+        build_regular_flco(bits, 0x30U, shapes[i].fid, shapes[i].so, 3003U, 4004U);
+        bits[0] = shapes[i].pf;
+        s_scan_activity_calls = 0;
+        dsd_trunk_scan_hooks hooks = {0};
+        hooks.dmr_conventional_activity = capture_scan_dmr_conventional_activity;
+        dsd_trunk_scan_hooks_set(&hooks);
+        dsd_test_capture_stderr cap;
+        assert(dsd_test_capture_stderr_begin(&cap, "dmr_vendor_0x30") == 0);
+        dmr_flco(&opts, &state, bits, 1U, &irr, 2U);
+        assert(dsd_test_capture_stderr_end(&cap) == 0);
+        clear_scan_hooks();
+        char out[4096];
+        assert(read_file_to_buffer(cap.path, out, sizeof out) == 0);
+        (void)remove(cap.path);
+
+        assert(strstr(out, "Data Terminator (TD_LC)") == NULL);
+        // No voice channel user: no party is printed and none reaches the conventional scan.
+        assert(strstr(out, "TGT=") == NULL && strstr(out, "SRC=") == NULL);
+        assert(s_scan_activity_calls == 0);
+        assert(state.data_header_format[0] == 2);
+        assert(state.data_header_valid[0] == 1);
+        assert(state.data_conf_data[0] == 1);
+        assert(state.data_byte_ctr[0] == 42);
+        assert(state.dmr_pdu_sf[0][0] == 0x5A && state.dmr_pdu_sf[0][sizeof state.dmr_pdu_sf[0] - 1U] == 0x5A);
+        assert(dsd_call_state_get(&state, 0U, &call) > 0);
+        assert(call.phase == DSD_CALL_PHASE_ACTIVE);
+        assert(call.ota_target_id == 1001U && call.ota_source_id == 2002U);
+        dsd_state_ext_free_all(&state);
+    }
+}
+
 // A voice burst mis-typed as a terminator clears the slot's live crypto before
 // the identity-less media mark reopens the epoch, but the terminator handler
 // stashed the live fields first. The heal restores them so the encrypted
@@ -4637,6 +4697,7 @@ main(void) {
     test_terminator_ends_call_despite_unreadable_lc();
     test_data_terminator_does_not_end_voice_call();
     test_protected_td_lc_shape_does_not_wipe_data_session();
+    test_vendor_flco_0x30_terminator_is_no_td_lc();
     test_reacquired_epoch_restores_cleared_slot_crypto();
     test_heal_restores_live_mi_and_basic_privacy_fid();
     test_heal_keeps_a_voice_hold();
