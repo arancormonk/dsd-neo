@@ -414,61 +414,85 @@ test_remaining_preset_modes(void) {
 }
 
 /* Issue #1027: a preset applied before the input opens starts on its own timing. One with a single symbol rate sets
-   its base values, in 48 kHz units, also the presets whose own code writes none, and marks them as base values for the
-   open to convert; a multi-rate or analog preset has none and leaves the timing, and so does any preset once a manual
-   selector chose it. */
+   its base values, in 48 kHz units, also the presets whose own code writes none, over whatever a selector before it
+   left (another preset's, or -m2's), and marks them as base values for the open to convert. AUTO and TDMA have none
+   of their own: they keep base timing one of their decoders runs at (the start profile chosen before them) and take
+   the 4800 default when none does, which a modulation lock would otherwise hold the hunt to; live timing, on a state
+   an earlier session used, they leave. The analog presets leave everything. */
 static int
 test_start_symbol_timing(void) {
     static const struct {
         dsdneoUserDecodeMode mode;
-        int own_rate;
-        int sps;
+        unsigned origin;
+        int sps; /* the timing in force before */
         int center;
-    } k_modes[] = {
-        {DSDCFG_MODE_DMR, 1, 10, 4},   {DSDCFG_MODE_DMR_MONO, 1, 10, 4}, {DSDCFG_MODE_P25P1, 1, 10, 4},
-        {DSDCFG_MODE_P25P2, 1, 8, 3},  {DSDCFG_MODE_NXDN48, 1, 20, 9},   {DSDCFG_MODE_NXDN96, 1, 10, 4},
-        {DSDCFG_MODE_DPMR, 1, 20, 9},  {DSDCFG_MODE_DSTAR, 1, 10, 4},    {DSDCFG_MODE_YSF, 1, 10, 4},
-        {DSDCFG_MODE_M17, 1, 10, 4},   {DSDCFG_MODE_X2TDMA, 1, 10, 4},   {DSDCFG_MODE_EDACS_PV, 1, 5, 2},
-        {DSDCFG_MODE_TETRA, 1, 3, 1},  {DSDCFG_MODE_AUTO, 0, 0, 0},      {DSDCFG_MODE_TDMA, 0, 0, 0},
-        {DSDCFG_MODE_ANALOG, 0, 0, 0}, {DSDCFG_MODE_AM, 0, 0, 0},        {DSDCFG_MODE_UNSET, 0, 0, 0},
+        int want_set;
+        int want_sps;
+        int want_center;
+        unsigned want_origin;
+    } k_rows[] = {
+        {DSDCFG_MODE_DMR, DSD_SYMBOL_TIMING_BASE, 20, 9, 1, 10, 4, DSD_SYMBOL_TIMING_BASE},
+        {DSDCFG_MODE_DMR, DSD_SYMBOL_TIMING_LIVE, 40, 18, 1, 10, 4, DSD_SYMBOL_TIMING_BASE},
+        {DSDCFG_MODE_DMR, DSD_SYMBOL_TIMING_BASE, 8, 3, 1, 10, 4, DSD_SYMBOL_TIMING_BASE}, /* after -m2 */
+        {DSDCFG_MODE_DMR_MONO, DSD_SYMBOL_TIMING_BASE, 20, 9, 1, 10, 4, DSD_SYMBOL_TIMING_BASE},
+        {DSDCFG_MODE_P25P1, DSD_SYMBOL_TIMING_BASE, 20, 9, 1, 10, 4, DSD_SYMBOL_TIMING_BASE},
+        {DSDCFG_MODE_P25P2, DSD_SYMBOL_TIMING_BASE, 10, 4, 1, 8, 3, DSD_SYMBOL_TIMING_BASE},
+        {DSDCFG_MODE_NXDN48, DSD_SYMBOL_TIMING_BASE, 10, 4, 1, 20, 9, DSD_SYMBOL_TIMING_BASE},
+        {DSDCFG_MODE_NXDN96, DSD_SYMBOL_TIMING_BASE, 20, 9, 1, 10, 4, DSD_SYMBOL_TIMING_BASE},
+        {DSDCFG_MODE_DPMR, DSD_SYMBOL_TIMING_BASE, 10, 4, 1, 20, 9, DSD_SYMBOL_TIMING_BASE},
+        {DSDCFG_MODE_DSTAR, DSD_SYMBOL_TIMING_BASE, 20, 9, 1, 10, 4, DSD_SYMBOL_TIMING_BASE},
+        {DSDCFG_MODE_YSF, DSD_SYMBOL_TIMING_BASE, 20, 9, 1, 10, 4, DSD_SYMBOL_TIMING_BASE},
+        {DSDCFG_MODE_M17, DSD_SYMBOL_TIMING_BASE, 20, 9, 1, 10, 4, DSD_SYMBOL_TIMING_BASE},
+        {DSDCFG_MODE_X2TDMA, DSD_SYMBOL_TIMING_BASE, 20, 9, 1, 10, 4, DSD_SYMBOL_TIMING_BASE},
+        {DSDCFG_MODE_EDACS_PV, DSD_SYMBOL_TIMING_BASE, 10, 4, 1, 5, 2, DSD_SYMBOL_TIMING_BASE},
+        {DSDCFG_MODE_TETRA, DSD_SYMBOL_TIMING_BASE, 10, 4, 1, 3, 1, DSD_SYMBOL_TIMING_BASE},
+        /* AUTO decodes at 4800, 6000, 2400 and 9600 symbols/s; not at TETRA's rate */
+        {DSDCFG_MODE_AUTO, DSD_SYMBOL_TIMING_BASE, 10, 4, 0, 10, 4, DSD_SYMBOL_TIMING_BASE},
+        {DSDCFG_MODE_AUTO, DSD_SYMBOL_TIMING_BASE, 8, 3, 0, 8, 3, DSD_SYMBOL_TIMING_BASE},
+        {DSDCFG_MODE_AUTO, DSD_SYMBOL_TIMING_BASE, 20, 9, 0, 20, 9, DSD_SYMBOL_TIMING_BASE},
+        {DSDCFG_MODE_AUTO, DSD_SYMBOL_TIMING_BASE, 5, 2, 0, 5, 2, DSD_SYMBOL_TIMING_BASE},
+        {DSDCFG_MODE_AUTO, DSD_SYMBOL_TIMING_BASE, 3, 1, 1, 10, 4, DSD_SYMBOL_TIMING_BASE},
+        {DSDCFG_MODE_AUTO, DSD_SYMBOL_TIMING_LIVE, 3, 1, 0, 3, 1, DSD_SYMBOL_TIMING_LIVE},
+        /* TDMA decodes at 4800 and 6000 */
+        {DSDCFG_MODE_TDMA, DSD_SYMBOL_TIMING_BASE, 10, 4, 0, 10, 4, DSD_SYMBOL_TIMING_BASE},
+        {DSDCFG_MODE_TDMA, DSD_SYMBOL_TIMING_BASE, 8, 3, 0, 8, 3, DSD_SYMBOL_TIMING_BASE},
+        {DSDCFG_MODE_TDMA, DSD_SYMBOL_TIMING_BASE, 20, 9, 1, 10, 4, DSD_SYMBOL_TIMING_BASE},
+        {DSDCFG_MODE_TDMA, DSD_SYMBOL_TIMING_BASE, 5, 2, 1, 10, 4, DSD_SYMBOL_TIMING_BASE},
+        {DSDCFG_MODE_TDMA, DSD_SYMBOL_TIMING_LIVE, 40, 18, 0, 40, 18, DSD_SYMBOL_TIMING_LIVE},
+        {DSDCFG_MODE_ANALOG, DSD_SYMBOL_TIMING_BASE, 20, 9, 0, 20, 9, DSD_SYMBOL_TIMING_BASE},
+        {DSDCFG_MODE_AM, DSD_SYMBOL_TIMING_BASE, 3, 1, 0, 3, 1, DSD_SYMBOL_TIMING_BASE},
     };
 
     int rc = 0;
+    static dsd_opts opts;
     static dsd_state state;
-    for (size_t i = 0; i < sizeof k_modes / sizeof k_modes[0]; i++) {
-        if (dsd_decode_mode_has_own_symbol_rate(k_modes[i].mode) != k_modes[i].own_rate) {
-            DSD_FPRINTF(stderr, "mode %d: own symbol rate should be %d\n", (int)k_modes[i].mode, k_modes[i].own_rate);
+    for (size_t i = 0; i < sizeof k_rows / sizeof k_rows[0]; i++) {
+        const int own_rate = k_rows[i].mode != DSDCFG_MODE_AUTO && k_rows[i].mode != DSDCFG_MODE_TDMA
+                             && k_rows[i].mode != DSDCFG_MODE_ANALOG && k_rows[i].mode != DSDCFG_MODE_AM;
+        if (dsd_decode_mode_has_own_symbol_rate(k_rows[i].mode) != own_rate) {
+            DSD_FPRINTF(stderr, "mode %d: own symbol rate should be %d\n", (int)k_rows[i].mode, own_rate);
             rc = 1;
         }
-        /* Over the timing a preset before it left (7/2 stands for any), on a state an earlier session left live. */
+        DSD_MEMSET(&opts, 0, sizeof opts);
         DSD_MEMSET(&state, 0, sizeof state);
-        state.samplesPerSymbol = 7;
-        state.symbolCenter = 2;
-        state.symbol_timing_origin = DSD_SYMBOL_TIMING_LIVE;
-        const int set = dsd_decode_mode_set_start_symbol_timing(k_modes[i].mode, &state);
-        const int want_sps = k_modes[i].own_rate ? k_modes[i].sps : 7;
-        const int want_center = k_modes[i].own_rate ? k_modes[i].center : 2;
-        const unsigned want_origin = k_modes[i].own_rate ? DSD_SYMBOL_TIMING_BASE : DSD_SYMBOL_TIMING_LIVE;
-        if (set != k_modes[i].own_rate || state.samplesPerSymbol != want_sps || state.symbolCenter != want_center
-            || state.symbol_timing_origin != want_origin) {
-            DSD_FPRINTF(stderr, "mode %d: start timing set=%d %d/%d origin=%u, want %d %d/%d origin=%u\n",
-                        (int)k_modes[i].mode, set, state.samplesPerSymbol, state.symbolCenter,
-                        (unsigned)state.symbol_timing_origin, k_modes[i].own_rate, want_sps, want_center, want_origin);
-            rc = 1;
-        }
-        /* A manual selector's timing (-m2's 8/3 here) stands against every preset. */
-        state.samplesPerSymbol = 8;
-        state.symbolCenter = 3;
-        state.symbol_timing_origin = DSD_SYMBOL_TIMING_BASE_MANUAL;
-        if (dsd_decode_mode_set_start_symbol_timing(k_modes[i].mode, &state) != 0 || state.samplesPerSymbol != 8
-            || state.symbolCenter != 3 || state.symbol_timing_origin != DSD_SYMBOL_TIMING_BASE_MANUAL) {
-            DSD_FPRINTF(stderr, "mode %d replaced a manual selector's timing: %d/%d origin=%u\n", (int)k_modes[i].mode,
-                        state.samplesPerSymbol, state.symbolCenter, (unsigned)state.symbol_timing_origin);
+        (void)dsd_apply_decode_mode_preset(k_rows[i].mode, DSD_DECODE_PRESET_PROFILE_CLI, &opts, &state);
+        state.samplesPerSymbol = k_rows[i].sps;
+        state.symbolCenter = k_rows[i].center;
+        state.symbol_timing_origin = (uint8_t)k_rows[i].origin;
+        const int set = dsd_decode_mode_set_start_symbol_timing(k_rows[i].mode, &opts, &state);
+        if (set != k_rows[i].want_set || state.samplesPerSymbol != k_rows[i].want_sps
+            || state.symbolCenter != k_rows[i].want_center || state.symbol_timing_origin != k_rows[i].want_origin) {
+            DSD_FPRINTF(stderr, "row %zu, mode %d over %d/%d: set=%d %d/%d origin=%u, want %d %d/%d origin=%u\n", i,
+                        (int)k_rows[i].mode, k_rows[i].sps, k_rows[i].center, set, state.samplesPerSymbol,
+                        state.symbolCenter, (unsigned)state.symbol_timing_origin, k_rows[i].want_set,
+                        k_rows[i].want_sps, k_rows[i].want_center, k_rows[i].want_origin);
             rc = 1;
         }
     }
-    if (dsd_decode_mode_set_start_symbol_timing(DSDCFG_MODE_DMR, NULL) != 0) {
-        DSD_FPRINTF(stderr, "start timing without a state should do nothing\n");
+    if (dsd_decode_mode_has_own_symbol_rate(DSDCFG_MODE_UNSET) != 0
+        || dsd_decode_mode_set_start_symbol_timing(DSDCFG_MODE_DMR, &opts, NULL) != 0
+        || dsd_decode_mode_set_start_symbol_timing(DSDCFG_MODE_DMR, NULL, &state) != 0) {
+        DSD_FPRINTF(stderr, "start timing without a mode, options or a state should do nothing\n");
         rc = 1;
     }
     return rc;

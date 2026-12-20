@@ -10868,7 +10868,7 @@ test_start_symbol_timing_follows_the_input(void) {
          4},
         {"-s on an rtl_tcp input",
          NULL,
-         {"-i", "rtltcp:127.0.0.1:1234", "-s", "96000", "-f2"},
+         {"-i", "rtltcp:127.0.0.1:1234", "-f2", "-s", "96000"},
          START_TIMING_NO_FILE,
          0,
          8,
@@ -10939,7 +10939,6 @@ test_start_symbol_timing_follows_the_input(void) {
         {"-fi -fx", NULL, {"-fi", "-fx", "-i", "{in}"}, START_TIMING_PCM, 0, 10, 4},
         {"-fi -fd", NULL, {"-fi", "-fd", "-i", "{in}"}, START_TIMING_PCM, 0, 10, 4},
         {"-fi -fs on Pulse", NULL, {"-i", "pulse", "-fi", "-fs"}, START_TIMING_NO_FILE, 0, 10, 4},
-        {"-fi -fs at 96 kHz", NULL, {"-fi", "-fs", "-s", "96000", "-i", "{in}"}, START_TIMING_PCM, 0, 20, 8},
         {"a config's NXDN48 and -fs", "[mode]\ndecode = \"nxdn48\"\n", {"-fs"}, START_TIMING_NO_FILE, 0, 10, 4},
         {"a config's NXDN48 and -fs on a file",
          "[mode]\ndecode = \"nxdn48\"\n",
@@ -10966,9 +10965,19 @@ test_start_symbol_timing_follows_the_input(void) {
          0,
          10,
          4},
-        /* A manual selector's timing is the same at every rate (at 96 kHz the later preset's used to replace it). */
+        /* AUTO and TDMA keep a start timing one of their decoders runs at, at every rate (at 96 kHz they used to
+           replace -m2's with the 4800 default), and take the default when none does (they kept NXDN48's, TETRA's or
+           ProVoice's at 48 kHz, which a modulation lock then held the hunt to). */
         {"-m2 -fa at 96 kHz", NULL, {"-m2", "-fa", "-s", "96000", "-i", "{in}"}, START_TIMING_PCM, 0, 16, 6},
         {"-m2 -ft at 96 kHz", NULL, {"-m2", "-ft", "-s", "96000", "-i", "{in}"}, START_TIMING_PCM, 0, 16, 6},
+        {"-fi -ft", NULL, {"-fi", "-ft", "-mc", "-i", "{in}"}, START_TIMING_PCM, 0, 10, 4},
+        {"-fp -ft", NULL, {"-fp", "-ft", "-i", "{in}"}, START_TIMING_PCM, 0, 10, 4},
+        {"-fT -fa", NULL, {"-fT", "-fa", "-mc", "-i", "{in}"}, START_TIMING_PCM, 0, 10, 4},
+        /* The last timing selector wins at 48 kHz as it did at every other rate: a preset after a manual selector, or
+           after a preset that replaced one, sets its own (they kept -m2's 8/3 and NXDN48's 20/9). */
+        {"-m2 -fs", NULL, {"-m2", "-fs", "-i", "{in}"}, START_TIMING_PCM, 0, 10, 4},
+        {"-m2 -f1", NULL, {"-m2", "-f1", "-i", "{in}"}, START_TIMING_PCM, 0, 10, 4},
+        {"-m3 -fi -fs", NULL, {"-m3", "-fi", "-fs", "-i", "{in}"}, START_TIMING_PCM, 0, 10, 4},
         /* Each -s only replaces the rate: two of them used to rescale the timing twice (10, 2, then 9). */
         {"-s 11025 then 48000 on a file",
          NULL,
@@ -11000,7 +11009,7 @@ test_start_symbol_timing_controls(void) {
         {"-f2 -m3", NULL, {"-f2", "-m3", "-i", "{in}"}, START_TIMING_PCM, 0, 10, 4},
         {"-m2 -fa", NULL, {"-m2", "-fa", "-i", "{in}"}, START_TIMING_PCM, 0, 8, 3},
         {"-m2 -ft", NULL, {"-m2", "-ft", "-i", "{in}"}, START_TIMING_PCM, 0, 8, 3},
-        {"-m2 -fs", NULL, {"-m2", "-fs", "-i", "{in}"}, START_TIMING_PCM, 0, 8, 3},
+        {"-m3 -fs", NULL, {"-m3", "-fs", "-i", "{in}"}, START_TIMING_PCM, 0, 10, 4},
         {"-m2 at 11025 Hz", NULL, {"-m2", "-s", "11025", "-i", "{in}"}, START_TIMING_PCM, 0, 2, 0},
         {"-m3 at 96 kHz", NULL, {"-m3", "-s", "96000", "-i", "{in}"}, START_TIMING_PCM, 0, 20, 8},
         {"-f2 -m3 at 96 kHz", NULL, {"-f2", "-m3", "-s", "96000", "-i", "{in}"}, START_TIMING_PCM, 0, 20, 8},
@@ -11011,6 +11020,12 @@ test_start_symbol_timing_controls(void) {
         {"-fi -fa -mc", NULL, {"-fi", "-fa", "-mc", "-i", "{in}"}, START_TIMING_PCM, 0, 20, 9},
         {"-fi -fa", NULL, {"-fi", "-fa", "-i", "{in}"}, START_TIMING_PCM, 0, 20, 9},
         {"-fa", NULL, {"-fa", "-i", "{in}"}, START_TIMING_PCM, 0, 10, 4},
+        /* At a rate other than 48 kHz these gave the last preset's timing already. */
+        {"-fi -fs at 96 kHz", NULL, {"-fi", "-fs", "-s", "96000", "-i", "{in}"}, START_TIMING_PCM, 0, 20, 8},
+        {"-fi -ft -mg at 96 kHz", NULL, {"-fi", "-ft", "-mg", "-s", "96000", "-i", "{in}"}, START_TIMING_PCM, 0, 20, 8},
+        {"-fT -fa -mc at 96 kHz", NULL, {"-fT", "-fa", "-mc", "-s", "96000", "-i", "{in}"}, START_TIMING_PCM, 0, 20, 8},
+        {"-m3 -fi -fs at 96 kHz", NULL, {"-m3", "-fi", "-fs", "-s", "96000", "-i", "{in}"}, START_TIMING_PCM, 0, 20, 8},
+        {"-m2 -fs at 96 kHz", NULL, {"-m2", "-fs", "-s", "96000", "-i", "{in}"}, START_TIMING_PCM, 0, 20, 8},
     };
     return start_timing_check(k_cases, sizeof k_cases / sizeof k_cases[0]);
 }
@@ -11071,7 +11086,8 @@ test_start_symbol_timing_under_a_replay_request(void) {
 
 /* An embedding host may run again on the state of its last session, or start a new session on it. A run that only
    opens the input again finds the timing at the configured rate and converts nothing twice; a new start whose preset
-   sets base timing has it converted once more; one that sets none keeps what the last session left. */
+   sets base timing has it converted once more; one that sets none keeps the timing the last session left, which
+   follows a new -s as it always has. */
 static int
 test_start_symbol_timing_on_a_reused_state(void) {
     char in_path[1024];
@@ -11093,8 +11109,12 @@ test_start_symbol_timing_on_a_reused_state(void) {
         {"dsd-neo", "-fs", "-s", "96000", "-i", "{in}", NULL}, /* the first session */
         {NULL},                                                /* the same options run again: no new parse */
         {"dsd-neo", "-fs", "-s", "96000", "-i", "{in}", NULL}, /* a new start that sets DMR's timing again */
-        {"dsd-neo", "-s", "96000", "-i", "{in}", NULL},        /* a new start with no preset */
+        {"dsd-neo", "-s", "96000", "-i", "{in}", NULL},        /* a new start with no preset, at the same rate */
+        {"dsd-neo", "-s", "48000", "-i", "{in}", NULL},        /* ... at another rate */
+        {"dsd-neo", "-s", "96000", "-fs", "-i", "{in}", NULL}, /* -s on the live timing, then a preset's base timing */
+        {"dsd-neo", "-f2", "-s", "48000", "-i", "{in}", NULL}, /* a preset's base timing, which -s leaves */
     };
+    static const int k_want[][2] = {{20, 8}, {20, 8}, {20, 8}, {20, 8}, {10, 4}, {20, 8}, {8, 3}};
     int rc = 0;
     for (size_t r = 0; r < sizeof k_runs / sizeof k_runs[0]; r++) {
         static char storage[7][1100];
@@ -11113,9 +11133,9 @@ test_start_symbol_timing_on_a_reused_state(void) {
         }
         const int opened = openAudioInDevice(opts, state);
         closeAudioInDevice(opts);
-        if (opened != 0 || state->samplesPerSymbol != 20 || state->symbolCenter != 8) {
-            DSD_FPRINTF(stderr, "FAIL: start timing on a reused state, run %zu: open=%d %d/%d, want 20/8\n", r, opened,
-                        state->samplesPerSymbol, state->symbolCenter);
+        if (opened != 0 || state->samplesPerSymbol != k_want[r][0] || state->symbolCenter != k_want[r][1]) {
+            DSD_FPRINTF(stderr, "FAIL: start timing on a reused state, run %zu: open=%d %d/%d, want %d/%d\n", r, opened,
+                        state->samplesPerSymbol, state->symbolCenter, k_want[r][0], k_want[r][1]);
             rc = 1;
         }
     }

@@ -1235,6 +1235,7 @@ test_apply_file_input_rescales_symbol_timing(void) {
     state.samplesPerSymbol = 10;
     state.symbolCenter = 4;
     state.jitter = 3;
+    state.symbol_timing_origin = DSD_SYMBOL_TIMING_BASE; /* as initState() leaves a session's state */
 
     dsd_apply_user_config_to_opts(&cfg, &opts, &state);
 
@@ -1262,27 +1263,36 @@ test_apply_file_input_rescales_symbol_timing(void) {
         rc |= 1;
     }
 
-    /* The live stage of the same config, over a session at 48 kHz: the timing follows the rate. */
-    reset_opts_and_state(opts, state);
-    opts.wav_decimator = 48000;
-    opts.wav_sample_rate = 48000;
-    state.samplesPerSymbol = 10;
-    state.symbolCenter = 4;
-    state.jitter = 3;
-    dsd_stage_user_config_to_opts(&cfg, &opts, &state);
-    if (dsd_opts_effective_input_rate(&opts) != 44100 || state.samplesPerSymbol != 9 || state.symbolCenter != 4
-        || state.jitter != -1) {
-        DSD_FPRINTF(stderr, "a staged file config's timing rescale mismatch: rate=%d sps=%d center=%d jitter=%d\n",
-                    dsd_opts_effective_input_rate(&opts), state.samplesPerSymbol, state.symbolCenter, state.jitter);
-        rc |= 1;
+    /* The live stage of the same config, over a session at 48 kHz: the timing follows the rate. So does a startup
+       apply on a state whose timing an earlier session left live (an embedding host's next session), as before. */
+    for (int staged = 0; staged <= 1; staged++) {
+        reset_opts_and_state(opts, state);
+        opts.wav_decimator = 48000;
+        opts.wav_sample_rate = 48000;
+        state.samplesPerSymbol = 10;
+        state.symbolCenter = 4;
+        state.jitter = 3;
+        state.symbol_timing_origin = DSD_SYMBOL_TIMING_LIVE;
+        if (staged) {
+            dsd_stage_user_config_to_opts(&cfg, &opts, &state);
+        } else {
+            dsd_apply_user_config_to_opts(&cfg, &opts, &state);
+        }
+        if (dsd_opts_effective_input_rate(&opts) != 44100 || state.samplesPerSymbol != 9 || state.symbolCenter != 4
+            || state.jitter != -1) {
+            DSD_FPRINTF(
+                stderr, "live timing (staged=%d) did not follow the file rate: rate=%d sps=%d center=%d jitter=%d\n",
+                staged, dsd_opts_effective_input_rate(&opts), state.samplesPerSymbol, state.symbolCenter, state.jitter);
+            rc |= 1;
+        }
     }
 
     return rc;
 }
 
 /* Issue #1027: a startup config's preset starts on its own timing when it has one symbol rate, whatever timing the
-   state held (DMR's writes none of its own, and kept the last preset's); a multi-rate preset leaves the timing, and so
-   does any preset once a manual selector chose it. Both the pre-CLI apply and the immediate one. */
+   state held (DMR's writes none of its own, and kept the last preset's); AUTO and TDMA keep base timing one of their
+   decoders runs at and take the 4800 default otherwise. Both the pre-CLI apply and the immediate one. */
 static int
 test_startup_config_preset_sets_its_timing(void) {
     static const struct {
@@ -1296,9 +1306,9 @@ test_startup_config_preset_sets_its_timing(void) {
         {DSDCFG_MODE_DMR, DSD_SYMBOL_TIMING_LIVE, 10, 4, DSD_SYMBOL_TIMING_BASE}, /* a state an earlier session used */
         {DSDCFG_MODE_NXDN96, DSD_SYMBOL_TIMING_BASE, 10, 4, DSD_SYMBOL_TIMING_BASE},
         {DSDCFG_MODE_P25P2, DSD_SYMBOL_TIMING_BASE, 8, 3, DSD_SYMBOL_TIMING_BASE},
-        {DSDCFG_MODE_AUTO, DSD_SYMBOL_TIMING_BASE, 20, 9, DSD_SYMBOL_TIMING_BASE},
+        {DSDCFG_MODE_AUTO, DSD_SYMBOL_TIMING_BASE, 20, 9, DSD_SYMBOL_TIMING_BASE}, /* NXDN48 is one of AUTO's */
+        {DSDCFG_MODE_TDMA, DSD_SYMBOL_TIMING_BASE, 10, 4, DSD_SYMBOL_TIMING_BASE}, /* no TDMA decoder runs at 2400 */
         {DSDCFG_MODE_TDMA, DSD_SYMBOL_TIMING_LIVE, 20, 9, DSD_SYMBOL_TIMING_LIVE},
-        {DSDCFG_MODE_DMR, DSD_SYMBOL_TIMING_BASE_MANUAL, 20, 9, DSD_SYMBOL_TIMING_BASE_MANUAL},
     };
 
     int rc = 0;
@@ -1356,6 +1366,7 @@ test_apply_file_input_without_decode_keeps_session_timing(void) {
     opts.wav_sample_rate = 48000;
     state.samplesPerSymbol = 8;
     state.symbolCenter = 3;
+    state.symbol_timing_origin = DSD_SYMBOL_TIMING_BASE; /* as initState() leaves a session's state */
 
     dsd_apply_user_config_to_opts(&cfg, &opts, &state);
 

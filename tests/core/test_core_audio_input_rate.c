@@ -1498,7 +1498,6 @@ test_first_open_converts_base_timing(void) {
         {"headerless at 8000, brought to 48 kHz", "j.pcm", 0, 8000, 5, 2, DSD_SYMBOL_TIMING_BASE, 48000, 5, 2},
         {"a float symbol capture at 96 kHz", "k.sym", 0, 96000, 10, 4, DSD_SYMBOL_TIMING_BASE, 96000, 20, 8},
         {"a dibit symbol capture at 96 kHz", "l.bin", 0, 96000, 20, 9, DSD_SYMBOL_TIMING_BASE, 96000, 40, 18},
-        {"a manual selector's timing", "m.pcm", 0, 96000, 8, 3, DSD_SYMBOL_TIMING_BASE_MANUAL, 96000, 16, 6},
         /* A state its last session left at the configured rate is converted only for a rate the open replaces. */
         {"live timing, headerless", "n.pcm", 0, 96000, 20, 8, DSD_SYMBOL_TIMING_LIVE, 96000, 20, 8},
         {"live timing, 48 kHz header", "o.wav", 48000, 96000, 20, 8, DSD_SYMBOL_TIMING_LIVE, 48000, 10, 4},

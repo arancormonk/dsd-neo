@@ -179,14 +179,39 @@ dsd_decode_mode_has_own_symbol_rate(dsdneoUserDecodeMode mode) {
     }
 }
 
+/* Whether a decoder @p o enables runs at the symbol rate @p sps48 samples per symbol at 48 kHz stand for: the base
+   timings of decode_mode_base_symbol_timing(), by decoder. */
+static int
+decode_mode_enabled_decoder_starts_at(const dsd_opts* o, int sps48) {
+    switch (sps48) {
+        case 10:
+            return o->frame_p25p1 || o->frame_dmr || o->frame_ysf || o->frame_m17 || o->frame_dstar || o->frame_x2tdma
+                   || o->frame_nxdn96;
+        case 8: return o->frame_p25p2 != 0;
+        case 20: return o->frame_nxdn48 || o->frame_dpmr;
+        case 5: return o->frame_provoice != 0;
+        default: return 0;
+    }
+}
+
 int
-dsd_decode_mode_set_start_symbol_timing(dsdneoUserDecodeMode mode, dsd_state* state) {
-    if (!state || !dsd_decode_mode_has_own_symbol_rate(mode)
-        || state->symbol_timing_origin == DSD_SYMBOL_TIMING_BASE_MANUAL) {
+dsd_decode_mode_set_start_symbol_timing(dsdneoUserDecodeMode mode, const dsd_opts* opts, dsd_state* state) {
+    if (!opts || !state) {
         return 0;
     }
-    (void)dsd_apply_decode_mode_symbol_timing(mode, 48000, state);
-    state->symbol_timing_origin = DSD_SYMBOL_TIMING_BASE;
+    if (dsd_decode_mode_has_own_symbol_rate(mode)) {
+        (void)dsd_apply_decode_mode_symbol_timing(mode, 48000, state);
+        state->symbol_timing_origin = DSD_SYMBOL_TIMING_BASE;
+        return 1;
+    }
+    /* A multi-rate preset keeps a start profile one of its decoders runs at, and only base values say which that is:
+       a reused state's live timing is at its last input's rate and stays the hunt's, as before. */
+    if ((mode != DSDCFG_MODE_AUTO && mode != DSDCFG_MODE_TDMA) || state->symbol_timing_origin != DSD_SYMBOL_TIMING_BASE
+        || decode_mode_enabled_decoder_starts_at(opts, state->samplesPerSymbol)) {
+        return 0;
+    }
+    state->samplesPerSymbol = 10;
+    state->symbolCenter = 4;
     return 1;
 }
 

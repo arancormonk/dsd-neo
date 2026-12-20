@@ -109,7 +109,8 @@ static int g_start_timing_found_sps;
 static int g_start_timing_found_center;
 
 int
-dsd_decode_mode_set_start_symbol_timing(dsdneoUserDecodeMode mode, dsd_state* state) {
+dsd_decode_mode_set_start_symbol_timing(dsdneoUserDecodeMode mode, const dsd_opts* opts, dsd_state* state) {
+    (void)opts;
     ++g_start_timing_calls;
     g_start_timing_mode = mode;
     g_start_timing_found_sps = state->samplesPerSymbol;
@@ -888,6 +889,7 @@ test_file_rate_leaves_the_timing_to_the_open(void) {
     opts.staged_file_sample_rate = 11025; /* a loaded config's file_sample_rate */
     state.samplesPerSymbol = 20;          /* -fi on the command line, before the wizard */
     state.symbolCenter = 9;
+    state.symbol_timing_origin = DSD_SYMBOL_TIMING_BASE; /* as initState() and the command line leave it */
 
     rc |= with_stdin_text(input, dsd_bootstrap_interactive, &opts, &state);
     rc |= expect_str("file-rate: input", opts.audio_in_dev, "capture.pcm");
@@ -902,6 +904,20 @@ test_file_rate_leaves_the_timing_to_the_open(void) {
     rc |= expect_int("file-rate: timing not scaled for the rate (centre)", g_start_timing_found_center, 9);
     rc |= expect_int("file-rate: nor after the preset (sps)", state.samplesPerSymbol, 20);
     rc |= expect_int("file-rate: nor after the preset (centre)", state.symbolCenter, 9);
+
+    /* On a state whose timing an earlier session left live (an embedding host's next session), the timing follows
+       the rate entered, as before. */
+    reset_harness();
+    DSD_MEMSET(&opts, 0, sizeof opts);
+    DSD_MEMSET(&state, 0, sizeof state);
+    opts.wav_sample_rate = 48000;
+    opts.wav_decimator = 48000;
+    state.samplesPerSymbol = 10;
+    state.symbolCenter = 4;
+    state.symbol_timing_origin = DSD_SYMBOL_TIMING_LIVE;
+    rc |= with_stdin_text(input, dsd_bootstrap_interactive, &opts, &state);
+    rc |= expect_int("file-rate: live timing follows the rate (sps)", g_start_timing_found_sps, 20);
+    rc |= expect_int("file-rate: live timing follows the rate (centre)", g_start_timing_found_center, 8);
     return rc;
 }
 

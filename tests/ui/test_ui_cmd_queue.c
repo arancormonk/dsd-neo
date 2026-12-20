@@ -4946,17 +4946,17 @@ test_config_without_decode_keeps_file_timing(void) {
 /* Issue #1027: a config that names a decode mode and no file input, applied to a session on a PCM input or a symbol
    capture, leaves the symbol timing right for the rate that runs. The stage runs the preset, which writes 48 kHz
    values or none: restating NXDN48 or P25 Phase 2 over a 96 kHz input halved its timing, and a mode-only change to one
-   of them started it on half the samples per symbol. A mode the config leaves as it was keeps the session's timing
-   exactly (a tuned call's too); a new mode with one symbol rate starts on its own at the running rate; a new multi-rate
-   mode keeps the session's. */
+   of them started it on half the samples per symbol. A mode the config leaves as it was, on a session timed for it,
+   keeps the session's timing exactly; any other mode with one symbol rate starts on its own at the running rate; a
+   multi-rate mode keeps the session's (a tuned call's too). */
 static int
 test_mode_only_config_times_the_mode_for_the_rate(void) {
     static const struct {
         const char* tag;
-        dsdneoUserDecodeMode session_mode;
+        int session_mode; /* dsdneoUserDecodeMode, as an int so the rows read in order without padding */
         int sps;
         int center;
-        dsdneoUserDecodeMode config_mode;
+        int config_mode;
         int want_sps;
         int want_center;
         int want_jitter; /* 5: the session's timing was put back whole; -1: a preset's was set */
@@ -4969,6 +4969,9 @@ test_mode_only_config_times_the_mode_for_the_rate(void) {
         {"DMR to P25p2", DSDCFG_MODE_DMR, 20, 8, DSDCFG_MODE_P25P2, 16, 6, -1},
         {"DMR to NXDN96", DSDCFG_MODE_DMR, 20, 9, DSDCFG_MODE_NXDN96, 20, 8, -1},
         {"NXDN48 to DMR", DSDCFG_MODE_NXDN48, 40, 18, DSDCFG_MODE_DMR, 20, 8, -1},
+        /* a mode restated over a timing that is not its own (-m3's under P25 Phase 2, which a config's demod key
+           may release) takes its own, at the running rate; it took the preset's 48 kHz value */
+        {"P25p2 restated over another timing", DSDCFG_MODE_P25P2, 20, 8, DSDCFG_MODE_P25P2, 16, 6, -1},
         /* controls: these kept the timing before, and do */
         {"DMR restated", DSDCFG_MODE_DMR, 20, 9, DSDCFG_MODE_DMR, 20, 9, 5},
         {"AUTO restated on a tuned TDMA call", DSDCFG_MODE_AUTO, 16, 6, DSDCFG_MODE_AUTO, 16, 6, 5},
@@ -4998,18 +5001,19 @@ test_mode_only_config_times_the_mode_for_the_rate(void) {
                 opts.audio_in_type = AUDIO_IN_SYMBOL_BIN;
                 DSD_SNPRINTF(opts.audio_in_dev, sizeof opts.audio_in_dev, "%s", "capture.bin");
             }
-            (void)dsd_apply_decode_mode_preset(k_rows[i].session_mode, DSD_DECODE_PRESET_PROFILE_CLI, &opts, &state);
+            (void)dsd_apply_decode_mode_preset((dsdneoUserDecodeMode)k_rows[i].session_mode,
+                                               DSD_DECODE_PRESET_PROFILE_CLI, &opts, &state);
             state.samplesPerSymbol = k_rows[i].sps;
             state.symbolCenter = k_rows[i].center;
             state.jitter = 5;
 
             DSD_MEMSET(&cfg, 0, sizeof cfg);
             cfg.has_mode = 1;
-            cfg.decode_mode = k_rows[i].config_mode;
+            cfg.decode_mode = (dsdneoUserDecodeMode)k_rows[i].config_mode;
             rc |= expect_true(tag, dsd_app_command_apply_config(&cfg) > 0);
             rc |= expect_int(tag, dsd_app_drain_cmds(&opts, &state), 1);
             rc |= expect_int(tag, dsd_app_command_test_last_failed(), 0);
-            rc |= expect_int(tag, (int)dsd_infer_decode_mode_preset_exact(&opts), (int)k_rows[i].config_mode);
+            rc |= expect_int(tag, (int)dsd_infer_decode_mode_preset_exact(&opts), k_rows[i].config_mode);
             rc |= expect_int(tag, dsd_opts_current_input_timing_rate(&opts), 96000);
             if (state.samplesPerSymbol != k_rows[i].want_sps || state.symbolCenter != k_rows[i].want_center
                 || state.jitter != k_rows[i].want_jitter) {

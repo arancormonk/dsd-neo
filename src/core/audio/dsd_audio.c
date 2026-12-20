@@ -1871,11 +1871,14 @@ dsd_audio_open_extension_input(dsd_opts* opts, dsd_state* state, const char* ext
 /* The opened input's part of the one conversion of base symbol timing (issue #1027). An input that runs at the
    configured rate (a PCM file, a pipe, stdin, TCP or UDP audio, and a symbol capture, whose pacing and rate readout
    use the same timing) has its 48 kHz values carried to that rate; a file whose own rate replaced the configured one
-   (@p rate_replaced: a WAV header's, a .rrc file's) was carried there as the rate was applied. Pulse runs at 48 kHz,
-   and a radio input times itself from its output rate. Whatever opened, the timing is the running input's from here
-   on. */
+   (@p rate_replaced: a WAV header's, a .rrc file's) was carried there as the rate was applied. Pulse runs at 48 kHz.
+   For these the timing is the running input's from here on. A radio input's output rate is known only once its
+   stream has started: the engine converts there, and the mark stays until then. */
 static void
 dsd_audio_convert_base_symbol_timing(const dsd_opts* opts, dsd_state* state, int timing_is_base, int rate_replaced) {
+    if (opts->audio_in_type == AUDIO_IN_RTL) {
+        return;
+    }
     state->symbol_timing_origin = DSD_SYMBOL_TIMING_LIVE;
     if (!timing_is_base || rate_replaced) {
         return;

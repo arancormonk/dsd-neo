@@ -123,8 +123,7 @@ int dsd_apply_decode_mode_symbol_timing(dsdneoUserDecodeMode mode, int effective
  * @brief Whether @p mode decodes at one symbol rate of its own.
  *
  * Every preset does except the ones that span several rates or none: AUTO, TDMA (P25 Phase 1, Phase 2 and DMR) and
- * the analog monitors. Those have no starting timing of their own and leave the session's as it is, so a start
- * profile chosen before them (`-f2 -fa -mq`) stays.
+ * the analog monitors.
  *
  * @return 1 for a preset with one symbol rate; 0 for a multi-rate or analog preset and for a mode no preset
  *         implements.
@@ -134,16 +133,21 @@ int dsd_decode_mode_has_own_symbol_rate(dsdneoUserDecodeMode mode);
 /**
  * @brief Give a preset applied before the input opens its starting symbol timing (issue #1027).
  *
- * For the command line, a config loaded at startup and the setup wizard, after dsd_apply_decode_mode_preset(): a
- * preset with one symbol rate (dsd_decode_mode_has_own_symbol_rate()) sets its base timing, in 48 kHz units, also the
- * presets whose own code writes none (DMR, P25 Phase 1, D-STAR, YSF, M17, X2-TDMA), so none starts on the timing of
- * the preset before it. The timing is marked as base values (dsd_state::symbol_timing_origin), which the input's open
- * converts to the rate it runs at. Nothing changes for a multi-rate preset, or once a manual selector (-m2, -m3, -m4)
- * chose the timing.
+ * For the command line, a config loaded at startup and the setup wizard, after dsd_apply_decode_mode_preset(), which
+ * left @p opts with the preset's decoders:
+ * - A preset with one symbol rate (dsd_decode_mode_has_own_symbol_rate()) sets its base timing, in 48 kHz units, also
+ *   the presets whose own code writes none (DMR, P25 Phase 1, D-STAR, YSF, M17, X2-TDMA), so none starts on the timing
+ *   of the selector before it. The timing is marked as base values (dsd_state::symbol_timing_origin), which the
+ *   input's open converts to the rate it runs at.
+ * - AUTO and TDMA span several symbol rates and have no starting timing of their own. They keep the base timing in
+ *   force when one of the decoders they enable runs at it (`-f2 -fa -mq` starts the hunt on the 6000 profile), and
+ *   take the 4800 default (10/4) when none does (`-fi -ft`, `-fT -fa`: a modulation lock would hold the hunt to a
+ *   timing no enabled decoder has). Live timing, on a state an earlier session used, is left as it is.
+ * - The analog presets have no symbol timing; nothing changes.
  *
- * @return 1 when the timing was set, else 0.
+ * @return 1 when the timing was set, else 0 (also for a NULL @p opts or @p state).
  */
-int dsd_decode_mode_set_start_symbol_timing(dsdneoUserDecodeMode mode, dsd_state* state);
+int dsd_decode_mode_set_start_symbol_timing(dsdneoUserDecodeMode mode, const dsd_opts* opts, dsd_state* state);
 
 /**
  * @brief The symbol profile a decode mode runs on.

@@ -3227,13 +3227,18 @@ apply_analog_config(const dsdneoUserConfig* cfg, dsd_opts* opts) {
     }
 }
 
-/* A config applied before the input opens (the pre-CLI and the immediate apply): its preset, when it has one symbol
-   rate, starts on its own base timing, and nothing is scaled for the file rate, which the input's open does once
-   (issue #1027). */
+/* A config applied before the input opens (the pre-CLI and the immediate apply): its preset starts on its own base
+   timing (dsd_decode_mode_set_start_symbol_timing()), and base timing is not scaled for the file rate, which the
+   input's open does once (issue #1027). Live timing, on a state an embedding host uses for another session, follows
+   the rate as it always has. */
 static void
-apply_startup_symbol_timing(const dsdneoUserConfig* cfg, dsd_state* state) {
+apply_startup_symbol_timing(const dsdneoUserConfig* cfg, const dsd_opts* opts, dsd_state* state,
+                            int old_effective_input_rate) {
+    if (state->symbol_timing_origin == DSD_SYMBOL_TIMING_LIVE) {
+        dsd_state_rescale_symbol_timing(state, old_effective_input_rate, dsd_opts_effective_input_rate(opts));
+    }
     if (cfg->has_mode) {
-        (void)dsd_decode_mode_set_start_symbol_timing(cfg->decode_mode, state);
+        (void)dsd_decode_mode_set_start_symbol_timing(cfg->decode_mode, opts, state);
     }
 }
 
@@ -3284,7 +3289,7 @@ dsd_apply_user_config_to_opts_impl(const dsdneoUserConfig* cfg, dsd_opts* opts, 
     if (stage_mode) {
         apply_file_input_symbol_timing(cfg, opts, state, old_effective_input_rate, apply_file_input_rate_now);
     } else {
-        apply_startup_symbol_timing(cfg, state);
+        apply_startup_symbol_timing(cfg, opts, state, old_effective_input_rate);
     }
 }
 
@@ -3315,11 +3320,16 @@ dsd_finalize_user_config_file_input_after_cli(const dsdneoUserConfig* cfg, dsd_o
         return;
     }
 
-    /* The rate only: the symbol timing stays in 48 kHz units until the file opens (issue #1027). */
+    /* The rate only: base symbol timing stays in 48 kHz units until the file opens (issue #1027). Live timing, on a
+       state an embedding host uses for another session, follows the rate as it always has. */
     int configured_rate = (cfg->file_sample_rate > 0) ? cfg->file_sample_rate : 48000;
     opts->staged_file_sample_rate = configured_rate;
+    const int old_effective_input_rate = dsd_opts_effective_input_rate(opts);
     if (opts->wav_sample_rate != configured_rate) {
         dsd_opts_apply_input_sample_rate(opts, configured_rate);
+    }
+    if (state->symbol_timing_origin == DSD_SYMBOL_TIMING_LIVE) {
+        dsd_state_rescale_symbol_timing(state, old_effective_input_rate, dsd_opts_effective_input_rate(opts));
     }
 }
 

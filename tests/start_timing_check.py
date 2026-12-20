@@ -1,15 +1,16 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""A decode preset and -s start an audio file on the symbol timing it runs at (issue #1027).
+"""A decode preset and -s start an input on the symbol timing it runs at (issue #1027).
 
 The symbol timing is kept in 48 kHz units until the input opens, and a preset with one symbol rate starts on its own.
 Each command below decoded nothing before:
 
 - `-fi -fs`, `-f2 -fs`, `-fn -fs`: DMR inherited the timing of the preset before it (20 or 8 samples per symbol);
 - `-fs -s 11025` on a 48 kHz WAV: the timing was scaled to 11025 Hz, then back from the header's rate, as 9;
-- `-fn`: NXDN96 started on NXDN48's 20 samples per symbol.
+- `-fn`: NXDN96 started on NXDN48's 20 samples per symbol;
+- Auto on a replay whose output runs at 24 kHz: the 48 kHz starting value, read at 24 kHz, named the 2400 profile.
 
-The captures' discriminator audio (-6, from --iq-replay) is decoded with the plain preset and with each of those, and
-the decoded protocol lines must be the same.
+The captures' discriminator audio (-6, from --iq-replay) is decoded with the plain preset and with each of the first
+three, and the decoded protocol lines must be the same; the replay at 24 kHz must decode as it does with `-fs`.
 """
 import argparse
 from pathlib import Path
@@ -42,11 +43,13 @@ def decoder_environment(cwd):
     return environment
 
 
-def decoded(binary, options, source, cwd, pattern):
-    result = subprocess.run([binary, "--frontend", "none", *options, "-o", "null", "-i", source], cwd=cwd,
+def decoded(binary, arguments, cwd, pattern):
+    """The decoded lines matching @p pattern, time stamps and colors removed; the decoder must end with status 0."""
+    result = subprocess.run([binary, "--frontend", "none", *arguments, "-o", "null"], cwd=cwd,
                             env=decoder_environment(cwd), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                             timeout=120, check=False)
     text = result.stdout.decode(errors="replace")
+    assert result.returncode == 0, f"{' '.join(arguments)}: exit status {result.returncode}\n{text}"
     assert not SANITIZER.search(text), text
     return [STAMP.sub("T", COLOR.sub("", line)) for line in text.splitlines() if pattern.search(COLOR.sub("", line))]
 
@@ -65,17 +68,31 @@ def main():
                                    str(fixtures / (fixture + ".iq.json")), "-o", "null", "-6", str(raw)],
                                   cwd=temporary, env=decoder_environment(temporary), capture_output=True, timeout=120,
                                   check=False)
-            assert made.returncode == 0 and raw.exists(), made.stdout + made.stderr
+            made_text = (made.stdout + made.stderr).decode(errors="replace")
+            assert made.returncode == 0 and raw.exists(), made_text
+            assert not SANITIZER.search(made_text), made_text
             with wave.open(str(raw)) as recording:
                 assert recording.getframerate() == 48000 and recording.getnchannels() == 1
-            want = decoded(binary, plain, str(raw), temporary, pattern)
+            want = decoded(binary, [*plain, "-i", str(raw)], temporary, pattern)
             assert len(want) >= least, f"{fixture}: {' '.join(plain)} decoded too little:\n" + "\n".join(want)
             for options in others:
-                got = decoded(binary, options, str(raw), temporary, pattern)
+                got = decoded(binary, [*options, "-i", str(raw)], temporary, pattern)
                 assert got == want, (f"{fixture}: {' '.join(options)} decodes {len(got)} lines, "
                                      f"{' '.join(plain)} {len(want)}")
             print(fixture, "OK", len(want), "lines,", len(others), "option sets")
-    print("PCM START TIMING OK")
+        # The same DMR capture replayed through a receiver set to a 24 kHz bandwidth, whose output runs at 24 kHz.
+        config = Path(temporary) / "narrow.ini"
+        config.write_text('[input]\nsource = "rtl"\nrtl_bw_khz = 24\nrtl_freq = "851.375M"\n', encoding="utf-8")
+        replay = ["--config", str(config), "--iq-replay", str(fixtures / "dmr_voice.iq.json")]
+        pattern = CASES[0][1]
+        want = decoded(binary, [*replay, "-fs"], temporary, pattern)
+        assert len(want) >= 40, "the 24 kHz replay decoded too little with -fs:\n" + "\n".join(want)
+        for options in (["-fa"], ["-mc", "-fa"], ["-fn", "-fa", "-mc"]):
+            got = decoded(binary, [*replay, *options], temporary, pattern)
+            assert len(got) >= len(want) - 4, (f"the 24 kHz replay with {' '.join(options)} decodes {len(got)} lines, "
+                                               f"-fs {len(want)}")
+        print("replay at 24 kHz OK", len(want), "lines")
+    print("START TIMING OK")
 
 
 if __name__ == "__main__":

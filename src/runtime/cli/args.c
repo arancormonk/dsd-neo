@@ -4563,8 +4563,8 @@ cli_report_short_opt_error(int c, int argc, char** argv) {
                 && dsd_apply_decode_mode_preset(core_mode, DSD_DECODE_PRESET_PROFILE_CLI, opts, state) == 0) {         \
                 cli_decode_timing_mode = core_mode;                                                                    \
                 cli_decode_timing_seen = 1;                                                                            \
-                /* A preset with one symbol rate starts on its own timing, never the last preset's (issue #1027). */   \
-                (void)dsd_decode_mode_set_start_symbol_timing(core_mode, state);                                       \
+                /* On its own timing, or for AUTO and TDMA one a decoder of theirs runs at (issue #1027). */           \
+                (void)dsd_decode_mode_set_start_symbol_timing(core_mode, opts, state);                                 \
                 switch (optarg[0]) {                                                                                   \
                     case 'a': LOG_INFO("NOTICE: Decoding AUTO: all digital modes with multi-rate SPS hunting\n");      \
                         break;                                                                                         \
@@ -4884,7 +4884,7 @@ cli_report_short_opt_error(int c, int argc, char** argv) {
                 state->rf_mod = 1;                                                                                     \
                 state->samplesPerSymbol = 8;                                                                           \
                 state->symbolCenter = 3;                                                                               \
-                state->symbol_timing_origin = DSD_SYMBOL_TIMING_BASE_MANUAL;                                           \
+                cli_note_base_symbol_timing(state);                                                                    \
                 state->sps_hunt_idx = DSD_FRAME_SYNC_SPS_PROFILE_6000_4;                                               \
                 opts->mod_p25p2_profile_lock = 1;                                                                      \
                 opts->mod_cli_lock = 1;                                                                                \
@@ -4897,7 +4897,7 @@ cli_report_short_opt_error(int c, int argc, char** argv) {
                 state->rf_mod = 0;                                                                                     \
                 state->samplesPerSymbol = 10;                                                                          \
                 state->symbolCenter = 4;                                                                               \
-                state->symbol_timing_origin = DSD_SYMBOL_TIMING_BASE_MANUAL;                                           \
+                cli_note_base_symbol_timing(state);                                                                    \
                 state->sps_hunt_idx = DSD_FRAME_SYNC_SPS_PROFILE_4800_4;                                               \
                 opts->mod_p25p2_c4fm = 1;                                                                              \
                 opts->mod_cli_lock = 1;                                                                                \
@@ -4910,7 +4910,7 @@ cli_report_short_opt_error(int c, int argc, char** argv) {
                 state->rf_mod = 0;                                                                                     \
                 state->samplesPerSymbol = 8;                                                                           \
                 state->symbolCenter = 3;                                                                               \
-                state->symbol_timing_origin = DSD_SYMBOL_TIMING_BASE_MANUAL;                                           \
+                cli_note_base_symbol_timing(state);                                                                    \
                 state->sps_hunt_idx = DSD_FRAME_SYNC_SPS_PROFILE_6000_4;                                               \
                 opts->mod_cli_lock = 0;                                                                                \
                 cli_decode_timing_seen = 1;                                                                            \
@@ -4926,8 +4926,10 @@ cli_report_short_opt_error(int c, int argc, char** argv) {
             }                                                                                                          \
             const int sr = (int)parsed_sr;                                                                             \
             opts->input_rate_cli_seen = 1; /* bootstrap keeps this rate over a config's file rate (issue #931) */      \
+            const int old_effective_rate = dsd_opts_effective_input_rate(opts);                                        \
             dsd_opts_clear_staged_file_sample_rate(opts);                                                              \
             dsd_opts_apply_input_sample_rate(opts, sr);                                                                \
+            cli_rescale_live_symbol_timing(state, old_effective_rate, dsd_opts_effective_input_rate(opts));            \
             LOG_INFO("NOTICE: WAV input sample rate: %d Hz (interp=%d)\n", opts->wav_sample_rate,                      \
                      opts->wav_interpolator);                                                                          \
             break;                                                                                                     \
@@ -5095,13 +5097,20 @@ cli_seed_manual_p25_identity(dsd_state* state, int seen) {
     }
 }
 
-/* A selector that writes its own base timing (the EDACS and ProVoice ones) on a state whose timing an earlier session
-   left at its input's rate: the values are 48 kHz units again, for the open to convert (issue #1027). A manual
-   selector's mark stays. */
+/* A selector that writes its own starting timing (the EDACS and ProVoice ones, and -m2, -m3, -m4): base values, in
+   48 kHz units, for the input's open to convert (issue #1027), also on a state whose timing an earlier session left at
+   its input's rate. */
 static void
 cli_note_base_symbol_timing(dsd_state* state) {
+    state->symbol_timing_origin = DSD_SYMBOL_TIMING_BASE;
+}
+
+/* -s on a state whose timing is live: an embedding host's next session on the state of its last, which no selector has
+   given base timing yet. The timing follows the rate as it always has; base timing is left for the open. */
+static void
+cli_rescale_live_symbol_timing(dsd_state* state, int old_effective_rate_hz, int new_effective_rate_hz) {
     if (state->symbol_timing_origin == DSD_SYMBOL_TIMING_LIVE) {
-        state->symbol_timing_origin = DSD_SYMBOL_TIMING_BASE;
+        dsd_state_rescale_symbol_timing(state, old_effective_rate_hz, new_effective_rate_hz);
     }
 }
 

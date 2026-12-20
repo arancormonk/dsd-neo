@@ -4090,12 +4090,14 @@ struct dsd_state {
      * A state an earlier run used keeps that run's decode-domain stamps, which no rebase reaches, so a run moves the
      * decode clock onto an I/Q replay's capture clock only on a fresh one (dsd_engine_decode_clock_enter_replay()). */
     uint8_t engine_fresh;
-    /* What rate samplesPerSymbol and symbolCenter are expressed at (issue #1027). Until the engine opens the input
+    /* What rate samplesPerSymbol and symbolCenter are expressed at (issue #1027). Until the session's input opens
        they are base values, in 48 kHz units: what initState(), a decode preset or a manual selector (-m2, -m3, -m4)
-       wrote. No option scales them for a rate (-s, a config's file rate and the setup wizard only set the rate);
-       openAudioInDevice() converts them once to the rate the opened input runs at and marks them live. Every startup
-       writer of base timing arms the mark again, so a state an embedding host starts a second session on is converted
-       once more, and one it only runs again is not. Scan snapshots carry the timing, never this. */
+       wrote. No option scales them for a rate (-s, a config's file rate and the setup wizard only set the rate). The
+       open converts them once to the rate the input runs at and marks them live: openAudioInDevice() for a PCM input
+       or a symbol capture, the radio stream's start for a radio input (its output rate is known then). Every startup
+       writer of base timing arms the mark again. A state an embedding host uses for another session keeps live
+       timing at its last input's rate until one does, and the options treat it as they always have (-s rescales it).
+       Scan snapshots carry the timing, never this. */
     uint8_t symbol_timing_origin; /* DSD_SYMBOL_TIMING_* */
     /* 1 when initState() could not allocate a buffer decoding needs (the rolling dibit and DMR payload buffers, the
      * audio output buffers, the vocoder parameters): the state is safe to freeState() but not to run, and every
@@ -5013,11 +5015,9 @@ dsd_state_push_minmax_window(dsd_state* state, int requested_window, float min_v
 }
 
 /** @brief dsd_state::symbol_timing_origin: the timing is at the rate of the input that runs. */
-#define DSD_SYMBOL_TIMING_LIVE        0U
-/** @brief The timing is a base value in 48 kHz units, from initState() or a decode preset. */
-#define DSD_SYMBOL_TIMING_BASE        1U
-/** @brief The timing is a base value a manual selector (-m2, -m3, -m4) chose: a later preset leaves it. */
-#define DSD_SYMBOL_TIMING_BASE_MANUAL 2U
+#define DSD_SYMBOL_TIMING_LIVE 0U
+/** @brief The timing is a base value in 48 kHz units, from initState(), a decode preset or a manual selector. */
+#define DSD_SYMBOL_TIMING_BASE 1U
 
 /**
  * @brief Rescale symbol timing state between two effective PCM rates.

@@ -4862,6 +4862,24 @@ live_scanner_release_rtl(dsd_opts* opts, dsd_state* state) {
     opts->rtl_needs_restart = 0;
 }
 
+/* A radio session's starting symbol timing, base values in 48 kHz units until here (issue #1027), carried once to the
+   output rate its stream started on, before frame sync first reads it: the hunt picks its first profile by matching
+   the timing against that rate, so 10 samples per symbol read at a 24 kHz output named the 2400 profile, and AUTO
+   started there instead of on 4800. The slicer's own rescale starts from the rate noted here. Nothing changes at a
+   48 kHz output, or for a stream that starts later in a session. */
+static void
+live_scanner_convert_base_symbol_timing(dsd_state* state) {
+    if (state->symbol_timing_origin == DSD_SYMBOL_TIMING_LIVE) {
+        return;
+    }
+    state->symbol_timing_origin = DSD_SYMBOL_TIMING_LIVE;
+    const int rate_hz = (int)rtl_stream_output_rate(state->rtl_ctx);
+    if (rate_hz > 0 && rate_hz != 48000) {
+        dsd_state_rescale_symbol_timing(state, 48000, rate_hz);
+        dsd_symbol_note_timing_rate(rate_hz);
+    }
+}
+
 /* Open and start the radio stream of an RTL input: 0 started and ready, 1 a stop came while its receiver set up (the
    stream is released and the run unwinds as a stop), -1 it failed. */
 static int
@@ -4902,6 +4920,7 @@ live_scanner_start_rtl_if_needed(dsd_opts* opts, dsd_state* state) {
         }
         opts->rtl_started = 1;
         opts->rtl_needs_restart = 0;
+        live_scanner_convert_base_symbol_timing(state);
         /* The decoder writes its gate at its first settle: a channel the open ran closed (a tune of its own was
            outstanding) opens then (issue #899). */
         dsd_engine_receiver_gate_due();
