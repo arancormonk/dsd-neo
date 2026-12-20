@@ -775,12 +775,13 @@ rules:
   # which either states the symbol rate or says that the write is not a timing
   # (a direct output's per-symbol span, the centre nudge). Matched by field
   # name on any struct, also inside a macro body: a struct that saves a copy of
-  # the pair names its fields otherwise.
+  # the pair names its fields otherwise. Taking a field's address is matched
+  # too, since an output parameter is a write.
   - id: dsd-neo.symbol-timing-through-setters
     languages: [c, cpp]
     severity: ERROR
     message: >-
-      Direct write to samplesPerSymbol or symbolCenter. Store a timing with dsd_state_set_symbol_timing(), which also
+      Direct write to samplesPerSymbol or symbolCenter, or its address taken. Store a timing with dsd_state_set_symbol_timing(), which also
       records the symbol rate it stands for (dsd_state::symbol_timing_symbol_rate_hz, issue #1027); a per-symbol span
       of a radio direct output with dsd_state_set_symbol_span(); a moved centre with dsd_state_set_symbol_center().
       All three are in <dsd-neo/core/state.h>.
@@ -798,6 +799,9 @@ rules:
     pattern-either:
       - patterns:
           - pattern-either:
+              # Handing a field's address out lets the callee write it.
+              - pattern: '&$S->$F'
+              - pattern: '&$S.$F'
               - pattern: '$S->$F = $V'
               - pattern: '$S->$F += $V'
               - pattern: '$S->$F -= $V'
@@ -831,10 +835,9 @@ rules:
           - metavariable-regex:
               metavariable: $F
               regex: ^(samplesPerSymbol|symbolCenter)$
-      # A macro body is only parsed when it reads as statements, so macro lines (a #define line, and a line continued
-      # with a backslash) are matched as text.
-      - pattern-regex: '^[ \t]*#[ \t]*define\b[^\n]*(?:(?:->|\.)\s*(?:samplesPerSymbol|symbolCenter)\s*(?:(?:[-+*/%&|^]|<<|>>)?=(?!=)|\+\+|--)|(?:\+\+|--)\s*[\w.>\-\[\]()]*(?:->|\.)\s*(?:samplesPerSymbol|symbolCenter)\b)'
-      - pattern-regex: '^[^\n]*(?:(?:->|\.)\s*(?:samplesPerSymbol|symbolCenter)\s*(?:(?:[-+*/%&|^]|<<|>>)?=(?!=)|\+\+|--)|(?:\+\+|--)\s*[\w.>\-\[\]()]*(?:->|\.)\s*(?:samplesPerSymbol|symbolCenter)\b)[^\n]*\\[ \t]*$'
+      # A macro body is only parsed when it reads as statements, so a macro's lines are matched as text: the #define
+      # line, and every line that follows a line continued with a backslash (the body's last line has none itself).
+      - pattern-regex: '(?:^[ \t]*#[ \t]*define\b[^\n]*|\\[ \t]*\n[^\n]*)(?:(?:->|\.)\s*(?:samplesPerSymbol|symbolCenter)\s*(?:(?:[-+*/%&|^]|<<|>>)?=(?!=)|\+\+|--)|(?:\+\+|--)\s*[\w.>\-\[\]()]*(?:->|\.)\s*(?:samplesPerSymbol|symbolCenter)\b)'
 
   # Every clock read names its domain. The decode clock (dsd_decode_*) serves
   # decode decisions and decoded-output timestamps and follows the capture

@@ -246,11 +246,16 @@ struct symbol_timing_fixture {
 // A macro body is matched too (the command line's selectors write from one). The annotation has to sit on its own
 // line above the match, so these bodies are one line each; a body's continuation lines are matched the same way.
 // ruleid: dsd-neo.symbol-timing-through-setters
-#define SYMBOL_TIMING_FIXTURE_SPS(s)    ((s)->samplesPerSymbol = 5)
+#define SYMBOL_TIMING_FIXTURE_SPS(s)         ((s)->samplesPerSymbol = 5)
 // ruleid: dsd-neo.symbol-timing-through-setters
-#define SYMBOL_TIMING_FIXTURE_CENTRE(s) ((s)->symbolCenter = 2)
+#define SYMBOL_TIMING_FIXTURE_CENTRE(s)      ((s)->symbolCenter = 2)
 // ok: dsd-neo.symbol-timing-through-setters
-#define SYMBOL_TIMING_FIXTURE_SET(s)    dsd_state_set_symbol_timing((s), 5, 2, 9600)
+#define SYMBOL_TIMING_FIXTURE_SET(s)         dsd_state_set_symbol_timing((s), 5, 2, 9600)
+// A body on continuation lines: the write on its last line, which ends in no backslash, and on a middle line.
+// ruleid: dsd-neo.symbol-timing-through-setters
+#define SYMBOL_TIMING_FIXTURE_LAST_LINE(s)   ((s)->symbolCenter = 2)
+// ruleid: dsd-neo.symbol-timing-through-setters
+#define SYMBOL_TIMING_FIXTURE_MIDDLE_LINE(s) ((s)->samplesPerSymbol += 1), (void)(s)
 
 void
 c_symbol_timing_writes(struct symbol_timing_fixture* s, struct symbol_timing_fixture v) {
@@ -276,6 +281,11 @@ c_symbol_timing_writes(struct symbol_timing_fixture* s, struct symbol_timing_fix
     v.symbolCenter--;
     // ruleid: dsd-neo.symbol-timing-through-setters
     ++v.samplesPerSymbol;
+    // An output parameter writes the field: its address may not be handed out.
+    // ruleid: dsd-neo.symbol-timing-through-setters
+    fixture_base_timing(&s->samplesPerSymbol, NULL);
+    // ruleid: dsd-neo.symbol-timing-through-setters
+    fixture_base_timing(NULL, &v.symbolCenter);
     // Reads, comparisons, a saved copy under its own names and the setters are fine.
     // ok: dsd-neo.symbol-timing-through-setters
     int sps = s->samplesPerSymbol;

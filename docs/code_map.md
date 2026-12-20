@@ -7500,7 +7500,8 @@ suite runs under this compiler.
     the rate of the timing before it. The structs that save a pair save the record with it and restore both:
     `dsd_scan_settings` (`state_symbol_timing_symbol_rate_hz`, left out of `dsd_scan_settings_equal()` so the record
     alone never restages a tune), the trunk-scan target snapshot, the P25 grant snapshot, the P25 CQPSK retry and the
-    config apply's `cfg_timing_before`. Nothing reads the record yet; the changes of sample rate under a running
+    config apply's `cfg_timing_before`. The frontends' snapshot copies it with the pair
+    (`ui_snapshot_copy_render_state()`), so a snapshot's configured settings name it too. Nothing reads the record yet; the changes of sample rate under a running
     session are the readers to come. Tests: `CORE_STATE_SYMBOL_TIMING`, and the record asserted after each writer in
     that writer's own test (`RUNTIME_CLI_PARSE`, `RUNTIME_DECODE_MODE`, `RUNTIME_SCAN_MODE`,
     `FRAME_SYNC_INTERNAL_HELPERS`, `RTL_SYMBOL_CACHE_GENERATION`, `APP_COMMAND_QUEUE`, `APP_CONTROL_ACTIONS_RTL`,
