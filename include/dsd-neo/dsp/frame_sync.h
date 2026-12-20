@@ -374,6 +374,55 @@ int getFrameSync(dsd_opts* opts, dsd_state* state);
 void dsd_frame_sync_hand_back_symbols(dsd_state* state, int symbols);
 
 /**
+ * @brief Wrong bits (of its 24) a D-STAR resynchronization word may have at the place the decoder expects it and still
+ * be the word (issue #1124).
+ *
+ * JARL STD 6.0 defines the word (section 4.1.2 (d)) and no tolerance for it. MMDVM, DStarRepeater and DSDcc take 2
+ * while they follow a transmission, MMDVM_HS 3. A window within 3 bits of the word cannot end in the first 10 symbols
+ * or more of an exact D-STAR word of either polarity or of a header's (a word that starts 1 to 14 symbols late: at
+ * least 4 bits off); the shorter heads, down to 8 symbols, are refused where the window is scored
+ * (dsd_frame_sync_hand_back_dstar_slot()). Noise passes the one window at 2325 / 2^24, about 1.4e-4.
+ */
+#define DSD_DSTAR_RESYNC_MAX_BIT_ERRORS  3
+
+/**
+ * @brief The slips (in symbols) after the expected place an exact D-STAR word or header is never pre-empted over: a
+ * window there that ends in the first 8 to 23 symbols of one (a word that starts 1 to 16 symbols late) is neither a
+ * tolerant word nor a coast. The first 8 symbols of the voice word and of the inverted header are bit synchronization,
+ * so the bit synchronization a new transmission opens with is refused too. Random bits end in such a head once in 98
+ * windows; of the voice word's 2324 readings with one to three wrong bits, one does.
+ */
+#define DSD_DSTAR_RESYNC_NO_STEAL_SHIFTS 16
+
+/** How the hunt entered a D-STAR frame (dsd_state::dstar_resync_kind). */
+enum {
+    DSD_DSTAR_RESYNC_EXACT = 0,    /**< behind an exact sync word, wherever the hunt found it */
+    DSD_DSTAR_RESYNC_TOLERANT = 1, /**< behind a resynchronization word within the tolerance at its expected place */
+    DSD_DSTAR_RESYNC_MISSED = 2,   /**< at the expected place, with no word there: the superframe is coasted */
+};
+
+/**
+ * @brief As dsd_frame_sync_hand_back_symbols(), from the D-STAR decoder at the data frame after a superframe it read
+ * whole: the resynchronization word of that transmission is due to end @p word_ends_in symbols on (1 to 23), in the
+ * polarity the frames were read in (@p inverted).
+ *
+ * The next getFrameSync() call, and only it, scores the window that ends there once every exact matcher has failed
+ * on it: within DSD_DSTAR_RESYNC_MAX_BIT_ERRORS of the word it returns the D-STAR voice sync
+ * (DSD_DSTAR_RESYNC_TOLERANT); otherwise, with @p coast, it returns it too (DSD_DSTAR_RESYNC_MISSED), for a superframe
+ * read on the grid behind a word that was not received. Everywhere else the hunt matches exactly, as before.
+ *
+ * The window counts only while all of this holds, and is otherwise the exact hunt's alone: the call took the handed
+ * back history up unbroken and read every symbol since from the same stream, each one committed (the symbol clock
+ * stands where the word ends); the transmission is the one that set the expectation (dsd_state::dstar_tx_seq); the
+ * input is demodulated (a symbol capture stores what a hunt read as signs, and replays as it was decoded) and still
+ * running; D-STAR is the only protocol whose matcher runs at that symbol, on a two-level hunt; no carrier change is
+ * settling and no tune awaits reconciling; and the window does not end in the first 8 symbols or more of an exact
+ * D-STAR word (a word or header up to 16 symbols late, or the bit synchronization before one, is matched where it
+ * is). Any exit of that call ends the expectation, whatever it kept of the history. Decoder thread.
+ */
+void dsd_frame_sync_hand_back_dstar_slot(dsd_state* state, int symbols, int word_ends_in, int inverted, int coast);
+
+/**
  * @brief As dsd_frame_sync_hand_back_symbols(), for symbols that may end with a whole sync word: the next
  * getFrameSync() call scores the window ending on the last of them once, before it reads a symbol
  * (dsd_frame_sync_history_carry::score_on_resume). M17 hands back the word after its end-of-transmission marker this

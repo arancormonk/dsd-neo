@@ -26,6 +26,8 @@ dstar_confirm_reset(dsd_state* state) {
     state->dstar_confirmed = 0;
     state->dstar_confirm_weak_streak = 0;
     state->dstar_confirm_frame_evidence = 0;
+    /* Nor does a missed resynchronization word of it count against the next (issue #1124). */
+    state->dstar_resync_missed = 0;
     /* What slow data was assembling belongs to the transmission being forgotten. */
     dstar_tx_begin(state);
 }

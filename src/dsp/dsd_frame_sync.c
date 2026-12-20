@@ -390,6 +390,9 @@ typedef struct {
     uint32_t history_drops;
     /* The hunt's last signs, one bit a symbol, the newest lowest (frame_sync_runtime_ctx::sign_bits). */
     uint32_t sign_bits;
+    /* This symbol ends the window a D-STAR decoder expects its resynchronization word in
+       (frame_sync_runtime_ctx::dstar_due, frame_sync_try_expected_dstar()). */
+    int dstar_due;
 } frame_sync_match_ctx;
 
 static unsigned int
@@ -2702,6 +2705,13 @@ frame_sync_try_provoice(frame_sync_match_ctx* ctx) {
     return DSD_SYNC_NONE;
 }
 
+/* An exact D-STAR word, a header's included: how the frame behind it was entered (dsd_state::dstar_resync_kind). */
+static void
+frame_sync_dstar_note_exact(dsd_state* state) {
+    state->dstar_resync_kind = (uint8_t)DSD_DSTAR_RESYNC_EXACT;
+    state->dstar_resync_bit_errors = 0U;
+}
+
 static int
 frame_sync_try_dstar(frame_sync_match_ctx* ctx) {
     const dsd_opts* opts = ctx->opts;
@@ -2717,6 +2727,7 @@ frame_sync_try_dstar(frame_sync_match_ctx* ctx) {
             printFrameSync(opts, state, "+DSTAR VOICE ", ctx->synctest_pos + 1, ctx->modulation);
         }
         state->lastsynctype = DSD_SYNC_DSTAR_VOICE_POS;
+        frame_sync_dstar_note_exact(state);
         dsd_sync_warm_start_thresholds_outer_only(opts, state, 24);
         return DSD_SYNC_DSTAR_VOICE_POS;
     }
@@ -2728,6 +2739,7 @@ frame_sync_try_dstar(frame_sync_match_ctx* ctx) {
             printFrameSync(opts, state, "-DSTAR VOICE ", ctx->synctest_pos + 1, ctx->modulation);
         }
         state->lastsynctype = DSD_SYNC_DSTAR_VOICE_NEG;
+        frame_sync_dstar_note_exact(state);
         dsd_sync_warm_start_thresholds_outer_only(opts, state, 24);
         return DSD_SYNC_DSTAR_VOICE_NEG;
     }
@@ -2739,6 +2751,7 @@ frame_sync_try_dstar(frame_sync_match_ctx* ctx) {
             printFrameSync(opts, state, "+DSTAR HEADER", ctx->synctest_pos + 1, ctx->modulation);
         }
         state->lastsynctype = DSD_SYNC_DSTAR_HD_POS;
+        frame_sync_dstar_note_exact(state);
         dsd_sync_warm_start_thresholds_outer_only(opts, state, 24);
         return DSD_SYNC_DSTAR_HD_POS;
     }
@@ -2750,6 +2763,7 @@ frame_sync_try_dstar(frame_sync_match_ctx* ctx) {
             printFrameSync(opts, state, "-DSTAR HEADER", ctx->synctest_pos + 1, ctx->modulation);
         }
         state->lastsynctype = DSD_SYNC_DSTAR_HD_NEG;
+        frame_sync_dstar_note_exact(state);
         dsd_sync_warm_start_thresholds_outer_only(opts, state, 24);
         return DSD_SYNC_DSTAR_HD_NEG;
     }
@@ -3238,6 +3252,22 @@ dsd_frame_sync_test_try_enabled(dsd_opts* opts, dsd_state* state, size_t index) 
 }
 #endif
 
+/* The window the D-STAR decoder expects its next resynchronization word in (frame_sync_try_expected_dstar(), after
+   frame_sync_runtime_ctx). */
+static int frame_sync_try_expected_dstar(frame_sync_match_ctx* ctx);
+
+/* Whether a matcher other than @p own runs at this position (each by its enable predicate): a window a protocol's
+   tolerance takes must be no other protocol's to read. */
+static int
+frame_sync_other_matcher_enabled(const frame_sync_match_ctx* ctx, frame_sync_try_fn own) {
+    for (size_t d = 0U; d < sizeof(k_frame_sync_exact_words) / sizeof(k_frame_sync_exact_words[0]); d++) {
+        if (k_frame_sync_exact_words[d].try_match != own && k_frame_sync_exact_words[d].enabled(ctx)) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
 static int
 frame_sync_try_protocol_matches_inner(frame_sync_match_ctx* ctx) {
     for (size_t i = 0U; i < sizeof(k_frame_sync_tries) / sizeof(k_frame_sync_tries[0]); i++) {
@@ -3296,6 +3326,11 @@ frame_sync_try_protocol_matches_any(frame_sync_match_ctx* ctx) {
 #endif
         if (tolerant == DSD_SYNC_NONE && frame_sync_ysf_near_miss(ctx)) {
             tolerant = frame_sync_try_tolerant_ysf(ctx);
+        }
+        /* The window a D-STAR decoder expects its next resynchronization word in (issue #1124): one integer test a
+           symbol while none is due. */
+        if (tolerant == DSD_SYNC_NONE && ctx->dstar_due) {
+            tolerant = frame_sync_try_expected_dstar(ctx);
         }
         if (tolerant != DSD_SYNC_NONE) {
             frame_sync_p25p1_anchor_note_accept(ctx->state, tolerant);
@@ -3979,6 +4014,15 @@ typedef struct frame_sync_runtime_ctx {
     int resumed;
     /* The taken-up history's last window is scored before the first read (dsd_frame_sync_history_carry). */
     int score_on_resume;
+    /* The D-STAR resynchronization word the taken-up history came with (dsd_frame_sync_hand_back_dstar_slot()):
+       dstar_reads_left symbols to read until the one its window ends on (0: none expected), where dstar_due stands
+       for that symbol's evaluation alone (frame_sync_dstar_expected_step()). A dropped window ends it. */
+    int dstar_reads_left;
+    int dstar_due;
+    int dstar_inverted;
+    int dstar_coast;
+    uint32_t dstar_tx_seq;
+    uint64_t dstar_word_clock;
     uint64_t resume_clock;
     uint32_t resume_epoch;
     /* The symbol clock's epoch the window was read on: a read that moves it (a stream flush, a CQPSK reacquisition,
@@ -4220,6 +4264,7 @@ frame_sync_history_keep(const frame_sync_runtime_ctx* rt, dsd_state* state) {
     /* The no-carrier reset after the exit clears the rolling dibit buffers: none of the history is in them. */
     carry->own_symbols = 0;
     carry->score_on_resume = 0;
+    carry->dstar_expected = 0U;
     carry->valid = 1;
 }
 
@@ -4265,6 +4310,7 @@ frame_sync_history_carry_symbols(dsd_state* state, int symbols, int pass_symbols
        symbols were read, leaves fewer). */
     carry->own_symbols = count;
     carry->score_on_resume = 0;
+    carry->dstar_expected = 0U;
     carry->valid = 1;
 }
 
@@ -4277,6 +4323,24 @@ dsd_frame_sync_hand_back_symbols(dsd_state* state, int symbols) {
     frame_sync_history_carry_symbols(state, symbols, 0);
     /* The decoder's slicer wrote its own dibits for them, and no DMR payload: nothing decodes a burst back from them. */
     state->frame_sync_carry.own_symbols = 0;
+}
+
+void
+dsd_frame_sync_hand_back_dstar_slot(dsd_state* state, int symbols, int word_ends_in, int inverted, int coast) {
+    if (state == NULL || symbols <= 0) {
+        return;
+    }
+    dsd_frame_sync_hand_back_symbols(state, symbols);
+    dsd_frame_sync_history_carry* carry = &state->frame_sync_carry;
+    /* Nothing handed back expects nothing; nor a word that ends on a symbol already read or past its data frame. */
+    if (!carry->valid || word_ends_in < 1 || word_ends_in > 23) {
+        return;
+    }
+    carry->dstar_word_clock = state->symbol_clock + (uint64_t)word_ends_in;
+    carry->dstar_tx_seq = state->dstar_tx_seq;
+    carry->dstar_inverted = inverted ? 1U : 0U;
+    carry->dstar_coast = coast ? 1U : 0U;
+    carry->dstar_expected = 1U;
 }
 
 void
@@ -4347,10 +4411,21 @@ frame_sync_history_resume(frame_sync_runtime_ctx* rt, dsd_state* state) {
     carry->valid = 0;
     const uint8_t score = carry->score_on_resume;
     carry->score_on_resume = 0;
+    const uint8_t dstar_expected = carry->dstar_expected;
+    carry->dstar_expected = 0U;
     if (!unbroken) {
         return;
     }
     rt->score_on_resume = score;
+    /* The D-STAR word the history was handed back with: so many symbols on as the clock says (1 to 23). */
+    if (dstar_expected && carry->dstar_word_clock > state->symbol_clock
+        && carry->dstar_word_clock - state->symbol_clock < 24U) {
+        rt->dstar_reads_left = (int)(carry->dstar_word_clock - state->symbol_clock);
+        rt->dstar_word_clock = carry->dstar_word_clock;
+        rt->dstar_tx_seq = carry->dstar_tx_seq;
+        rt->dstar_inverted = carry->dstar_inverted;
+        rt->dstar_coast = carry->dstar_coast;
+    }
     DSD_MEMCPY(rt->symbol_history, carry->dibits, sizeof(rt->symbol_history));
     rt->history_head = carry->head;
     rt->history_count = carry->count;
@@ -4384,6 +4459,9 @@ frame_sync_history_window_drop(frame_sync_runtime_ctx* rt) {
     rt->level_count = 0;
     rt->synctest_pos = 0;
     rt->own_count = 0;
+    /* Nor is a D-STAR word expected in a window that is not the one handed back. */
+    rt->dstar_reads_left = 0;
+    rt->dstar_due = 0;
 }
 
 static void
@@ -4421,6 +4499,79 @@ frame_sync_history_push(frame_sync_runtime_ctx* rt, char symbol) {
     if (rt->own_count < FRAME_SYNC_HISTORY_CAPACITY) {
         rt->own_count++;
     }
+}
+
+/* One symbol pushed: the expected D-STAR word's window ends on this one (dstar_due, for this symbol's evaluation
+   alone, whether a gate skips it or not) or is one symbol nearer. Two integer tests a symbol while none is expected. */
+static inline void
+frame_sync_dstar_expected_step(frame_sync_runtime_ctx* rt) {
+    rt->dstar_due = 0;
+    if (rt->dstar_reads_left > 0 && --rt->dstar_reads_left == 0) {
+        rt->dstar_due = 1;
+    }
+}
+
+/*
+ * Issue #1124. The one window a D-STAR decoder expects its next resynchronization word in
+ * (dsd_frame_sync_hand_back_dstar_slot()), scored once every exact matcher of every protocol failed on it: within
+ * DSD_DSTAR_RESYNC_MAX_BIT_ERRORS of the word it is the word; else, where the decoder allowed a coast, the voice sync
+ * is returned for a superframe read on the grid behind a word that was not received. Under the conditions the header
+ * lists, each of which leaves the window to the exact hunt: the transmission and the stream are the ones the
+ * expectation was set on, every symbol since the hand-back committed; demodulated input; D-STAR alone on a two-level
+ * hunt; and no exact D-STAR word starting in the window (frame_sync_window_ends_in_exact_head(): a head of 8 symbols or
+ * more; a window within the tolerance cannot hold one of 10 or more). The accept writes no level: a word with wrong
+ * symbols, or no word, is no reference (as the P25 tolerant accepts skip their refit), so neither the warm start nor
+ * frame_sync_set_basic_lock()'s blend of the extremes runs. Outside the symbol-timing diagnostic for the same reason.
+ */
+static int
+frame_sync_try_expected_dstar(frame_sync_match_ctx* ctx) {
+    const dsd_opts* opts = ctx->opts;
+    dsd_state* state = ctx->state;
+    const frame_sync_runtime_ctx* rt = ctx->history;
+    if (rt == NULL || !rt->dstar_due || state->symbol_clock != rt->dstar_word_clock
+        || state->dstar_tx_seq != rt->dstar_tx_seq || state->input_fallback_pending
+        || opts->audio_in_type == AUDIO_IN_SYMBOL_BIN || opts->audio_in_type == AUDIO_IN_SYMBOL_FLT
+        || !frame_sync_dstar_enabled(ctx) || frame_sync_other_matcher_enabled(ctx, frame_sync_try_dstar)
+        || !frame_sync_match_window_ready(ctx, 24) || dsd_state_carrier_settling(state, 24U)
+        || dsd_frame_sync_off_thread_tune_pending()) {
+        return DSD_SYNC_NONE;
+    }
+    /* The two-level hunt stores signs; the CQPSK hunt's four-level decisions are none. */
+    for (int i = 0; i < 24; i++) {
+        if (ctx->synctest[i] != '1' && ctx->synctest[i] != '3') {
+            return DSD_SYNC_NONE;
+        }
+    }
+    if (frame_sync_window_ends_in_exact_head(ctx, ctx->synctest, 24, DSD_DSTAR_RESYNC_NO_STEAL_SHIFTS)) {
+        return DSD_SYNC_NONE;
+    }
+    const int inverted = rt->dstar_inverted;
+    const int errors = dsd_sync_hamming_distance(ctx->synctest, inverted ? INV_DSTAR_SYNC : DSTAR_SYNC, 24);
+    const int tolerant = errors <= DSD_DSTAR_RESYNC_MAX_BIT_ERRORS;
+    if (!tolerant && !rt->dstar_coast) {
+        return DSD_SYNC_NONE;
+    }
+    const int synctype = inverted ? DSD_SYNC_DSTAR_VOICE_NEG : DSD_SYNC_DSTAR_VOICE_POS;
+    state->carrier = 1;
+    state->offset = ctx->synctest_pos;
+    DSD_SNPRINTF(state->ftype, sizeof(state->ftype), "DSTAR ");
+    if (opts->errorbars == 1) {
+        printFrameSync(opts, state, inverted ? "-DSTAR VOICE " : "+DSTAR VOICE ", ctx->synctest_pos + 1,
+                       ctx->modulation);
+    }
+    state->lastsynctype = synctype;
+    if (tolerant) {
+        state->dstar_resync_kind = (uint8_t)DSD_DSTAR_RESYNC_TOLERANT;
+        state->dstar_resync_bit_errors = (uint8_t)errors;
+        state->dstar_resync_tolerant_syncs++;
+    } else {
+        state->dstar_resync_kind = (uint8_t)DSD_DSTAR_RESYNC_MISSED;
+        state->dstar_resync_bit_errors = (uint8_t)errors;
+        state->dstar_resync_coasts++;
+    }
+    /* A non-P25 accept, as frame_sync_try_protocol_matches_inner() does for an exact one. */
+    dsd_rtl_stream_metrics_hook_forget_p25_proof();
+    return synctype;
 }
 
 /* The symbol just read was stored as a four-level decision (@p four_level, the CQPSK hunt's on its fixed boundaries):
@@ -4875,6 +5026,7 @@ frame_sync_eval_window(dsd_opts* opts, dsd_state* state, frame_sync_runtime_ctx*
         .history = rt,
         .sign_bits = rt->sign_bits,
         .history_drops = state->frame_sync_carry.drops,
+        .dstar_due = rt->dstar_due,
     };
     return frame_sync_try_protocol_matches(&match_ctx);
 }
@@ -6586,6 +6738,7 @@ getFrameSync(dsd_opts* opts, dsd_state* state) {
         rt.dibit = frame_sync_process_dibit_and_payload(opts, state, rt.symbol, &four_level);
         frame_sync_note_hunt_store(&rt, state, four_level);
         frame_sync_history_push(&rt, (char)('0' + (rt.dibit & 0x3)));
+        frame_sync_dstar_expected_step(&rt);
 
         if (rt.history_count >= 8) {
             int sync_type = frame_sync_eval_window(opts, state, &rt, now, nowm);

@@ -8,20 +8,25 @@
 #include <dsd-neo/core/dibit.h>
 #include <dsd-neo/core/events.h>
 #include <dsd-neo/core/file_io.h>
+#include <dsd-neo/core/opts.h>
 #include <dsd-neo/core/state.h>
+#include <dsd-neo/core/sync_patterns.h>
 #include <dsd-neo/core/synctype_ids.h>
 #include <dsd-neo/core/vocoder.h>
 #include <dsd-neo/dsp/frame_sync.h>
+#include <dsd-neo/platform/posix_compat.h>
 #include <dsd-neo/protocol/dstar/dstar.h>
 #include <dsd-neo/protocol/dstar/dstar_const.h>
 #include <dsd-neo/protocol/dstar/dstar_header.h>
 #include <dsd-neo/runtime/telemetry.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <string.h>
 #include "dsd-neo/core/opts_fwd.h"
 #include "dsd-neo/core/safe_api.h"
 #include "dsd-neo/core/state_fwd.h"
 #include "dstar_confirm.h"
+#include "dstar_sd_state.h"
 
 /*
  * The voice stream behind a sync (JARL STD 6.0 section 4.1.2): frames of 72 voice symbols and 24 data symbols, one bit
@@ -37,22 +42,31 @@ enum {
 };
 
 /* JARL STD 6.0 section 4.1.2 (d): 10 bits of bit synchronization and the 7-bit M-sequence "1101000" twice. */
-#define DSTAR_RESYNC_WORD 0xAAB468U
+#define DSTAR_RESYNC_WORD        0xAAB468U
 /* JARL STD 6.0 section 4.1.2 (g)-(h): 32 bits of bit synchronization, "000100110101111" and a 0. DSDcc's termination
    sequence and MMDVM's END_SYNC_DATA are the same 48 bits (55 55 55 55 C8 7A in the bit order of the air). */
-#define DSTAR_END_PATTERN UINT64_C(0xAAAAAAAA135E)
-#define DSTAR_END_MASK    UINT64_C(0xFFFFFFFFFFFF)
+#define DSTAR_END_PATTERN        UINT64_C(0xAAAAAAAA135E)
+#define DSTAR_END_MASK           UINT64_C(0xFFFFFFFFFFFF)
+/* Wrong bits (of its 48) the end pattern may have and still end the transmission (issue #1124). No code protects the
+   pattern, and it is sent once: at 3 % bit errors three ends in four arrive with a bit wrong, and the call then goes on
+   into whatever follows. JARL STD 6.0 defines no tolerance; MMDVM takes its last 32 bits within 1, MMDVM_HS all 48
+   within 1, DStarRepeater's sound-card modem 32 within 3, each at any bit. Here on the 24-symbol grid only, where 48
+   fair bits pass at 18473 / 2^48, about 6.6e-11 a step; bit synchronization, the slow-data filler, the scrambler
+   sequence and the silence frame of section 6.6 are 10 bits or more away. */
+#define DSTAR_END_MAX_BIT_ERRORS 3
 
 /*
  * The last bits read of the transmission's frames, for the end pattern: newest in bit 0, @c count of them (at most
- * 48) read since the header or the sync the frames follow.
+ * 48) read since the header or the sync the frames follow; @c max_errors, the wrong bits a match may have
+ * (DSTAR_END_MAX_BIT_ERRORS; 0 for a symbol capture, which replays as it was decoded: dstar_end_window_init()).
  *
- * The pattern is matched exactly, on the 48 bits that end on a boundary of the frames' 24-symbol grid (a voice frame is
- * three such steps, a data frame one). Transmitters do not agree on where in the grid it starts: JARL puts it on the
- * last data frame (section 4.1.2 (g)), as the capture behind DECODE_IQ_DSTAR has it; MMDVM sends it after the last
- * data frame, where a voice frame would start (DStarTX.cpp); MMDVMHost's end frame ends it with a data frame
- * (DSTAR_END_PATTERN_BYTES). MMDVM's receiver (DStarRX.cpp) and DSDcc (dstar.cpp) look for it at any symbol. Matching
- * it only on the grid, and only whole, keeps a 2^-48 chance per step of reading voice or slow data as an end.
+ * The pattern is matched within that many bits, on the 48 bits that end on a boundary of the frames' 24-symbol grid (a
+ * voice frame is three such steps, a data frame one). Transmitters do not agree on where in the grid it starts: JARL
+ * puts it on the last data frame (section 4.1.2 (g)), as the capture behind DECODE_IQ_DSTAR has it; MMDVM sends it
+ * after the last data frame, where a voice frame would start (DStarTX.cpp); MMDVMHost's end frame ends it with a data
+ * frame (DSTAR_END_PATTERN_BYTES). MMDVM's receiver (DStarRX.cpp) and DSDcc (dstar.cpp) look for it at any symbol.
+ * Matching it only on the grid, and only whole, keeps the chance of reading voice or slow data as an end at
+ * DSTAR_END_MAX_BIT_ERRORS's figure per step.
  *
  * A limit: in MMDVMHost's placement the pattern's first half is the last 24 symbols of a voice frame, which is read
  * whole and played before the data frame after it completes the match, so that frame (20 ms of bit synchronization
@@ -61,7 +75,23 @@ enum {
 typedef struct {
     uint64_t bits;
     int count;
+    int max_errors;
 } dstar_end_window;
+
+/* Whether the input replays symbols a capture stored. What its hunt read it stored as signs, which an in-frame reader
+   takes back as its dibits (apply_symbol_replay_fixup()), and a superframe that hunt searched through cannot be read
+   from them: a capture decodes as it did when it was made, with the exact end pattern, the slot read as it was and no
+   expected word (issue #1124). */
+static int
+dstar_input_is_symbol_capture(const dsd_opts* opts) {
+    return opts->audio_in_type == AUDIO_IN_SYMBOL_BIN || opts->audio_in_type == AUDIO_IN_SYMBOL_FLT;
+}
+
+static void
+dstar_end_window_init(const dsd_opts* opts, dstar_end_window* w) {
+    DSD_MEMSET(w, 0, sizeof(*w));
+    w->max_errors = dstar_input_is_symbol_capture(opts) ? 0 : DSTAR_END_MAX_BIT_ERRORS;
+}
 
 static void
 dstar_end_window_push(dstar_end_window* w, int dibit) {
@@ -71,14 +101,16 @@ dstar_end_window_push(dstar_end_window* w, int dibit) {
     }
 }
 
-/* Whether the last @p len bits read are the end pattern's first @p len (0 < len <= 48). */
+/* Whether the last @p len bits read are the end pattern's first @p len (0 < len <= 48) within the window's wrong
+   bits: with a tolerance, any 1 to 3 bits are. */
 static int
 dstar_end_window_starts_pattern(const dstar_end_window* w, int len) {
     if (len <= 0 || len > DSTAR_END_BITS || w->count < len) {
         return 0;
     }
     const uint64_t mask = (UINT64_C(1) << (unsigned)len) - 1U;
-    return (w->bits & mask) == (DSTAR_END_PATTERN >> (unsigned)(DSTAR_END_BITS - len));
+    const uint64_t wrong = (w->bits ^ (DSTAR_END_PATTERN >> (unsigned)(DSTAR_END_BITS - len))) & mask;
+    return dsd_popcount64(wrong) <= w->max_errors;
 }
 
 static int
@@ -89,9 +121,52 @@ dstar_end_window_is_end(const dstar_end_window* w) {
 /* How a run of frames ended. */
 typedef enum {
     DSTAR_READ_ON = 0, /* read whole: the stream goes on */
-    DSTAR_READ_LOST,   /* a carrier boundary or an input interruption cut it: dropped, as on a sync loss */
+    DSTAR_READ_LOST,   /* a carrier boundary, an input interruption or a break in the stream cut it: dropped, as on a
+                          sync loss */
     DSTAR_READ_END,    /* the end pattern ended it, and the transmission */
 } dstar_read_outcome;
+
+/* The stream a D-STAR read began on: the carrier count (issue #575), and the symbol clock's epoch and input (issue
+ * #1124). The epoch moves when the stream a read is taking symbols from skips with no carrier boundary and no
+ * interruption to say so (a TCP PCM input that reconnected, an I/Q replay loop that restarted on the same centre, an
+ * RTL stream flush inside a read); the input, when another one took over. What is read after either is no
+ * continuation of the frames before it. */
+typedef struct {
+    uint32_t carrier_seq;
+    uint32_t epoch;
+    uint32_t input;
+} dstar_read_start;
+
+static dstar_read_start
+dstar_read_begin(const dsd_state* state) {
+    const dstar_read_start start = {state->carrier_seq, state->symbol_clock_epoch, state->symbol_clock_input};
+    return start;
+}
+
+/* The stream skipped or was replaced since the read began, with the carrier count unmoved. */
+static int
+dstar_read_stream_broke(const dsd_state* state, const dstar_read_start* start) {
+    return state->symbol_clock_epoch != start->epoch || state->symbol_clock_input != start->input;
+}
+
+/* A carrier boundary, an input interruption (dsd_state_frame_read_lost()) or a break in the stream cut the read. */
+static int
+dstar_read_lost(const dsd_state* state, const dstar_read_start* start) {
+    return dsd_state_frame_read_lost(state, start->carrier_seq) || dstar_read_stream_broke(state, start);
+}
+
+/* A break in the stream alone cut a read: no carrier boundary follows to end the transmission (the engine's boundary
+ * pass resets it for a carrier change), so it ends here. What it had confirmed, its weak streak and what slow data it
+ * was assembling are the stream left's: a word of the new stream completes no streak the old one began, and plays
+ * nothing on its confirmation. 1 when it did. */
+static int
+dstar_retire_on_stream_break(dsd_state* state, const dstar_read_start* start) {
+    if (!dstar_read_stream_broke(state, start)) {
+        return 0;
+    }
+    dstar_confirm_reset(state);
+    return 1;
+}
 
 /* One voice frame, 24 symbols at a time: its 72 symbols land on the interleave schedule, each cell with its symbol's
  * bit and the confidence in it (issue #599); the 24 cells the schedule never reaches stay bit 0 at reliability 0,
@@ -126,21 +201,53 @@ dstar_read_data_frame(dsd_opts* opts, dsd_state* state, uint8_t* out, dstar_end_
     return dstar_end_window_is_end(w);
 }
 
-/* Whether a data frame as read is the resynchronization word. Matched exactly, as the hunt matches it. */
+/* The bits of a data frame as read that differ from the resynchronization word's (0 to 24). */
 static int
-dstar_is_resync_word(const uint8_t* data) {
+dstar_resync_word_errors(const uint8_t* data) {
     uint32_t word = 0U;
     for (int i = 0; i < DSTAR_DATA_SYMBOLS; i++) {
         word = (word << 1) | (uint32_t)(data[i] & 1U);
     }
-    return word == DSTAR_RESYNC_WORD;
+    return dsd_popcount64((uint64_t)(word ^ DSTAR_RESYNC_WORD));
 }
 
-/* An end read whole on the carrier it began on ends the transmission; one the read lost is no end. */
+/* An end read whole on the stream it began on ends the transmission; one the read lost is no end. */
 static dstar_read_outcome
-dstar_end_or_lost(const dsd_state* state, uint32_t carrier_seq) {
-    return dsd_state_frame_read_lost(state, carrier_seq) ? DSTAR_READ_LOST : DSTAR_READ_END;
+dstar_end_or_lost(const dsd_state* state, const dstar_read_start* start) {
+    return dstar_read_lost(state, start) ? DSTAR_READ_LOST : DSTAR_READ_END;
 }
+
+/* Whether the frames are read at inverted polarity (the sync's, voice or header). */
+static int
+dstar_reads_inverted(const dsd_state* state) {
+    return state->synctype == DSD_SYNC_DSTAR_VOICE_NEG || state->synctype == DSD_SYNC_DSTAR_HD_NEG;
+}
+
+/* Whether the last 24 symbols, as the hunt reads them (the sign of each: dsd_frame_sync_symbol_sign_back()), are an
+   exact D-STAR sync word: the resynchronization word or a header's, in either polarity. */
+static int
+dstar_hunt_reads_sync_word(const dsd_state* state) {
+    static const char* const words[] = {DSTAR_SYNC, INV_DSTAR_SYNC, DSTAR_HD, INV_DSTAR_HD};
+    char window[DSTAR_DATA_SYMBOLS];
+    for (int i = 0; i < DSTAR_DATA_SYMBOLS; i++) {
+        window[i] = dsd_frame_sync_symbol_sign_back(state, DSTAR_DATA_SYMBOLS - 1 - i);
+    }
+    for (size_t k = 0U; k < sizeof(words) / sizeof(words[0]); k++) {
+        if (memcmp(window, words[k], DSTAR_DATA_SYMBOLS) == 0) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* What the superframe being read is, for the data frame that follows it (dstar_read_resync_slot()) and its slow
+   data. */
+typedef struct {
+    dstar_read_start start; /* the stream the read began on, the header's behind an RF header */
+    int plays_voice;        /* the transmission stood confirmed when the superframe began */
+    int behind_exact_word;  /* the frames follow an exact resynchronization word */
+    int coasted;            /* the frames follow the place of a word the hunt did not receive (issue #1124) */
+} dstar_superframe;
 
 static void
 dstar_frame_done(dsd_opts* opts, dsd_state* state) {
@@ -156,15 +263,31 @@ dstar_frame_done(dsd_opts* opts, dsd_state* state) {
  * The data frame after the superframe's last voice frame: the next resynchronization word, which the hunt matches, or
  * the end pattern, which only the decoder can read. The 48 bits that could make an end there end on that frame
  * (the last voice frame's last 24 bits and it) or 24 symbols after it (it and the next voice frame's first 24). Read
- * one symbol at a time while either can still be the pattern: what was read when neither can goes back to the hunt
- * (dsd_frame_sync_hand_back_symbols()), so a resynchronization word, whose 12th bit is no end pattern's, is matched
- * where it ends, as before, and the symbols after a 24-bit prefix that the rest does not complete are the hunt's too.
+ * one symbol at a time while either can still be the pattern, within the window's wrong bits: what was read when
+ * neither can goes back to the hunt, so a resynchronization word, whose bits part from the pattern's within its
+ * first 23 (15 for an exact word, 12 to 23 with one to three wrong), is matched where it ends, and the symbols
+ * after a 24-bit prefix that the rest does not complete are the hunt's too.
+ *
+ * Issue #1124. With them goes where the word is due (dsd_frame_sync_hand_back_dstar_slot()): the place is known once
+ * the superframe was read whole behind an exact word, or on a transmission that stands confirmed, and the hunt then
+ * takes a word within a few wrong bits there. A transmission that stands confirmed may also be read on behind a word
+ * that is not there at all, once: not when the superframe just read stood behind a missed word itself
+ * (dsd_state::dstar_resync_missed: a coasted one, or the one behind an RF header whose frame-zero word was not
+ * there), so a second missed word in a row ends the reading as before. Not on a symbol capture, and not when the input ended while the
+ * superframe was read (its last symbols are the reader's zeros).
+ *
+ * A slot that reads as the pattern's start through its 24th symbol is read on, and expects nothing if no end comes
+ * of it. Reading on must lose no sync word the hunt would have matched in those symbols (a new transmission's header
+ * behind its bit synchronization, or a word the two-level slicer and the hunt's signs read differently): from the 24th
+ * symbol on the read stops at once when the hunt's reading of the last 24 symbols is an exact D-STAR sync word, and
+ * hands it back to be scored where it ends (dsd_frame_sync_hand_back_word()).
  */
 static dstar_read_outcome
-dstar_read_resync_slot(dsd_opts* opts, dsd_state* state, dstar_end_window* w, uint32_t carrier_seq) {
+dstar_read_resync_slot(dsd_opts* opts, dsd_state* state, dstar_end_window* w, const dstar_superframe* sf) {
+    const int capture = dstar_input_is_symbol_capture(opts);
     for (int n = 1; n <= DSTAR_END_BITS; n++) {
         dstar_end_window_push(w, get_dibit_and_analog_signal(opts, state, NULL));
-        if (dsd_state_frame_read_lost(state, carrier_seq)) {
+        if (dstar_read_lost(state, &sf->start)) {
             return DSTAR_READ_LOST;
         }
         const int ends_on_slot = n <= DSTAR_DATA_SYMBOLS && dstar_end_window_starts_pattern(w, DSTAR_DATA_SYMBOLS + n);
@@ -172,19 +295,29 @@ dstar_read_resync_slot(dsd_opts* opts, dsd_state* state, dstar_end_window* w, ui
         if ((n == DSTAR_DATA_SYMBOLS && ends_on_slot) || (n == DSTAR_END_BITS && ends_after_slot)) {
             return DSTAR_READ_END;
         }
+        if (n >= DSTAR_DATA_SYMBOLS && !capture && dstar_hunt_reads_sync_word(state)) {
+            dsd_frame_sync_hand_back_word(state, DSTAR_DATA_SYMBOLS);
+            return DSTAR_READ_ON;
+        }
         if (!ends_on_slot && !ends_after_slot) {
-            dsd_frame_sync_hand_back_symbols(state, n);
+            const int confirmed = dstar_confirm_is_confirmed(state);
+            if (n < DSTAR_DATA_SYMBOLS && !capture && !state->input_fallback_pending
+                && (confirmed || sf->behind_exact_word)) {
+                dsd_frame_sync_hand_back_dstar_slot(state, n, DSTAR_DATA_SYMBOLS - n, dstar_reads_inverted(state),
+                                                    confirmed && state->dstar_resync_missed == 0U);
+            } else {
+                dsd_frame_sync_hand_back_symbols(state, n);
+            }
             return DSTAR_READ_ON;
         }
     }
-    return DSTAR_READ_ON; /* not reached: at n == 48 one of the two returns above holds */
+    return DSTAR_READ_ON; /* not reached: at n == 48 one of the returns above holds */
 }
 
 /* The superframe behind its resynchronization word: voice frames 1-20, each followed by its data frame, then voice frame
- * 0 of the next superframe and its data frame, the next word. @p carrier_seq: the carrier count when the read began,
- * the header's behind an RF header (one count for the whole read the header leads). */
+ * 0 of the next superframe and its data frame, the next word. @p sf: what the superframe is (dstar_superframe). */
 static dstar_read_outcome
-dstar_read_superframe(dsd_opts* opts, dsd_state* state, dstar_end_window* w, int plays_voice, uint32_t carrier_seq) {
+dstar_read_superframe(dsd_opts* opts, dsd_state* state, dstar_end_window* w, const dstar_superframe* sf) {
     uint8_t sd[480];
     DSD_MEMSET(sd, 0, sizeof(sd));
     dsd_vocoder_soft_bit ambe_fr[4][24];
@@ -193,41 +326,46 @@ dstar_read_superframe(dsd_opts* opts, dsd_state* state, dstar_end_window* w, int
        adopting a recorded retune) would publish the carrier left's station after the boundary ended its call. From the
        voice frame read across or after the move, the superframe is dropped, slow data and all, as on a sync loss. So it
        is from the voice frame an input interruption cut (a Signal search leaving the superframe): the rest is erasures
-       getSymbol() stood in, which the vocoder must not play. */
+       getSymbol() stood in, which the vocoder must not play. And from the one a break in the stream cut
+       (dstar_read_start).
+       A coasted superframe's slow data is not decoded at all (issue #1124): no word placed its grid, a slow-data text
+       block has no check of its own, and what a lost end is followed by must not reach the call's record. */
     for (int j = 0; j < DSTAR_SUPERFRAME_FRAMES; j++) {
         const int end = dstar_read_voice_frame(opts, state, ambe_fr, w);
-        if (dsd_state_frame_read_lost(state, carrier_seq)) {
+        if (dstar_read_lost(state, &sf->start)) {
             return DSTAR_READ_LOST;
         }
         if (end) {
             /* The end began in voice frame 0 of the next superframe, after the last data frame (MMDVM's placement):
                the slow data is whole, read on this carrier, and decodes (a header, message or position in it is the
                transmission's last). An end that holds a data frame leaves it partial, and it is dropped. */
-            if (j == DSTAR_SUPERFRAME_FRAMES - 1 && end >= 2) {
+            if (j == DSTAR_SUPERFRAME_FRAMES - 1 && end >= 2 && !sf->coasted) {
                 processDSTAR_SD(opts, state, sd);
             }
             return DSTAR_READ_END;
         }
-        if (plays_voice) {
+        if (sf->plays_voice) {
             processMbeFrameSoft(opts, state, DSD_VOICE_PROTOCOL_DSTAR, NULL, ambe_fr, NULL);
             dsd_play_synthesized_voice(opts, state);
         }
         if (j == DSTAR_SUPERFRAME_FRAMES - 1) {
-            processDSTAR_SD(opts, state, sd);
+            if (!sf->coasted) {
+                processDSTAR_SD(opts, state, sd);
+            }
             dstar_frame_done(opts, state);
             break;
         }
         if (dstar_read_data_frame(opts, state, sd + ((size_t)j * DSTAR_DATA_SYMBOLS), w)) {
-            return dstar_end_or_lost(state, carrier_seq);
+            return dstar_end_or_lost(state, &sf->start);
         }
         /* A cut inside the data frame drops the superframe here: the next voice frame would be read from the new
            carrier (or from erasures), and a sync in it would be lost to the hunt. */
-        if (dsd_state_frame_read_lost(state, carrier_seq)) {
+        if (dstar_read_lost(state, &sf->start)) {
             return DSTAR_READ_LOST;
         }
         dstar_frame_done(opts, state);
     }
-    return dstar_read_resync_slot(opts, state, w, carrier_seq);
+    return dstar_read_resync_slot(opts, state, w, sf);
 }
 
 /* The end pattern closed the transmission (JARL STD 6.0 section 4.1.2 (g)-(h)): its D-STAR call ends on it, as on a
@@ -248,38 +386,55 @@ dstar_transmission_ended(dsd_opts* opts, dsd_state* state) {
     dstar_confirm_reset(state);
 }
 
-/* A superframe and its accounting (dstar_confirm.h). @p behind_resync: the frames follow an exact resynchronization
- * word, the only thing about them that can be checked from here. @p carrier_seq: as dstar_read_superframe().
- * @p checked (may be NULL): 1 when a CRC in this superframe's slow data proved the transmission (strong evidence: a
- * header rebroadcast or a D-PRS record), never for its resynchronization words alone. Returns whether the transmission
- * stands confirmed as the superframe ends. */
+/* A superframe and its accounting (dstar_confirm.h). @p behind_resync: the frames follow a resynchronization word
+ * the hunt matched, exactly or within its tolerance at the expected place, the only thing about them that can be
+ * checked from here; @p behind_exact_word, an exact one; @p coasted, the place of a word the hunt did not receive
+ * (then neither of the other two). @p start: the stream the read began on, the header's behind an RF header (one for the
+ * whole read the header leads). @p checked (may be NULL): 1 when a CRC in this superframe's slow data proved the
+ * transmission (strong evidence: a header rebroadcast or a D-PRS record), never for its resynchronization words
+ * alone. Returns whether the transmission stands confirmed as the superframe ends. */
 static int
-dstar_voice_superframe(dsd_opts* opts, dsd_state* state, dstar_end_window* w, int behind_resync, uint32_t carrier_seq,
-                       int* checked) {
+dstar_voice_superframe(dsd_opts* opts, dsd_state* state, dstar_end_window* w, int behind_resync, int behind_exact_word,
+                       int coasted, const dstar_read_start* start, int* checked) {
     /* A CRC-16 in the slow data below may yet prove the transmission outright. The word on its own is weak, so it has
      * to repeat -- see dstar_confirm.h. */
     dstar_confirm_begin_frame(state);
     if (behind_resync) {
         dstar_confirm_note_evidence(opts, state, DSTAR_EVIDENCE_WEAK);
     }
+    if (coasted) {
+        /* What slow data was being assembled ends at the gap: a text message or a D-PRS record is not joined across
+           frames that were not decoded. */
+        dstar_sd_state_clear(state);
+    }
     /* Its voice reaches the vocoder, the speaker and the call record only from a confirmed transmission: a header whose
        CRC passed, or the superframe before this one (dstar_confirm.h). One sync word on its own is no call: under Auto
        the 4800/2 hunt matched one on receiver noise three times in four hours, and the superframe behind it played
        noise as a call with no callsigns. A late-entry call loses its first superframe (420 ms), as the hunt's credit
        already did. */
-    const int plays_voice = dstar_confirm_is_confirmed(state);
-    const dstar_read_outcome outcome = dstar_read_superframe(opts, state, w, plays_voice, carrier_seq);
+    const dstar_superframe sf = {*start, dstar_confirm_is_confirmed(state), behind_exact_word, coasted};
+    const dstar_read_outcome outcome = dstar_read_superframe(opts, state, w, &sf);
 
     DSD_FPRINTF(stderr, "\n");
 
-    dstar_confirm_end_frame(opts, state);
+    /* A coasted superframe is no evidence and no lack of it (issue #1124): the weak streak stands as the last word
+       left it, and nothing of it is reported, so the next word counts as it would have without the gap. */
+    if (!coasted) {
+        dstar_confirm_end_frame(opts, state);
+    }
     /* The superframe's verdict is the transmission's as it was read, whatever its end clears after. */
-    const int confirmed = dstar_confirm_is_confirmed(state);
+    int confirmed = dstar_confirm_is_confirmed(state);
     if (checked != NULL) {
         *checked = state->dstar_confirm_frame_evidence == (uint8_t)DSTAR_EVIDENCE_STRONG;
     }
     if (outcome == DSTAR_READ_END) {
         dstar_transmission_ended(opts, state);
+    } else if (outcome == DSTAR_READ_LOST && dstar_retire_on_stream_break(state, start)) {
+        /* Frames of two streams are no verdict on either. */
+        confirmed = 0;
+        if (checked != NULL) {
+            *checked = 0;
+        }
     }
     return confirmed;
 }
@@ -288,19 +443,26 @@ dstar_voice_superframe(dsd_opts* opts, dsd_state* state, dstar_end_window* w, in
 int
 processDSTAR(dsd_opts* opts, dsd_state* state) {
     dstar_end_window w;
-    DSD_MEMSET(&w, 0, sizeof(w));
-    /* The hunt matched the resynchronization word exactly (strcmp, no error budget). */
-    return dstar_voice_superframe(opts, state, &w, 1, state->carrier_seq, NULL);
+    dstar_end_window_init(opts, &w);
+    const dstar_read_start start = dstar_read_begin(state);
+    /* How the hunt entered the frame (dsd_state::dstar_resync_kind): behind the resynchronization word, exact
+       (strcmp, no error budget) or within its tolerance where the superframe before expected it, or at that place with
+       no word there. */
+    const int coasted = state->dstar_resync_kind == (uint8_t)DSD_DSTAR_RESYNC_MISSED;
+    const int exact = state->dstar_resync_kind == (uint8_t)DSD_DSTAR_RESYNC_EXACT;
+    state->dstar_resync_missed = coasted ? 1U : 0U;
+    return dstar_voice_superframe(opts, state, &w, !coasted, exact, coasted, &start, NULL);
 }
 
 /* Voice frame 0 behind an RF header and its data frame, which is the resynchronization word (JARL STD 6.0 section 4.1.2
- * (c)), then the superframe behind it. Returns DSTAR_READ_ON once the word's frame is read whole on the header's carrier
- * (@p carrier_seq, the count when the header's read began). */
+ * (c)), then the superframe behind it. Returns DSTAR_READ_ON once the word's frame is read whole on the header's stream
+ * (@p start, as it stood when the header's read began), with the wrong bits of the word as read in @p word_errors. */
 static dstar_read_outcome
-dstar_read_frame_zero(dsd_opts* opts, dsd_state* state, dstar_end_window* w, uint32_t carrier_seq, int* behind_resync) {
+dstar_read_frame_zero(dsd_opts* opts, dsd_state* state, dstar_end_window* w, const dstar_read_start* start,
+                      int* word_errors) {
     dsd_vocoder_soft_bit ambe_fr[4][24];
     const int end = dstar_read_voice_frame(opts, state, ambe_fr, w);
-    if (dsd_state_frame_read_lost(state, carrier_seq)) {
+    if (dstar_read_lost(state, start)) {
         return DSTAR_READ_LOST;
     }
     if (end) {
@@ -313,17 +475,15 @@ dstar_read_frame_zero(dsd_opts* opts, dsd_state* state, dstar_end_window* w, uin
     }
     uint8_t resync[DSTAR_DATA_SYMBOLS];
     if (dstar_read_data_frame(opts, state, resync, w)) {
-        return dstar_end_or_lost(state, carrier_seq);
+        return dstar_end_or_lost(state, start);
     }
-    /* A carrier boundary or an input interruption inside the word's frame: what follows is not the header's
-       transmission, and its confirmation must not play or publish it. */
-    if (dsd_state_frame_read_lost(state, carrier_seq)) {
+    /* A carrier boundary, an input interruption or a break in the stream inside the word's frame: what follows is not
+       the header's transmission, and its confirmation must not play or publish it. */
+    if (dstar_read_lost(state, start)) {
         return DSTAR_READ_LOST;
     }
     dstar_frame_done(opts, state);
-    /* The superframe behind it counts the word only when it was there: the header's own sync proves the header was
-       seen, not the word. */
-    *behind_resync = dstar_is_resync_word(resync);
+    *word_errors = dstar_resync_word_errors(resync);
     return DSTAR_READ_ON;
 }
 
@@ -332,7 +492,7 @@ processDSTAR_HD(dsd_opts* opts, dsd_state* state) {
 
     int i;
     float soft_symbols[660];
-    const uint32_t carrier_seq = state->carrier_seq;
+    const dstar_read_start start = dstar_read_begin(state);
 
     // Capture soft symbols for soft-decision decoding
     for (i = 0; i < 660; i++) {
@@ -342,10 +502,14 @@ processDSTAR_HD(dsd_opts* opts, dsd_state* state) {
        is not this one's, and whose transmission it is stays unknown (the call it leaves ACTIVE, its terminator missed,
        may be another radio's) until a checked header names a callsign (dstar_header_observe()). */
     dstar_tx_begin(state);
-    /* A carrier boundary split the header (issue #575), or an input interruption cut it (a Signal search left it): the
-       rest of it belongs to another carrier or is erasures the reader stood in, which the soft Viterbi decode reads as
-       confident symbols. It decodes nothing, and the superframe behind it is not read. */
-    if (dsd_state_frame_read_lost(state, carrier_seq)) {
+    /* The header's own word was exact, and no word is missed yet behind it. */
+    state->dstar_resync_missed = 0U;
+    /* A carrier boundary split the header (issue #575), an input interruption cut it (a Signal search left it), or the
+       stream broke inside it (issue #1124): the rest of it belongs to another carrier or stream, or is erasures the
+       reader stood in, which the soft Viterbi decode reads as confident symbols. It decodes nothing, and the superframe
+       behind it is not read. */
+    if (dstar_read_lost(state, &start)) {
+        (void)dstar_retire_on_stream_break(state, &start);
         return 0;
     }
 
@@ -364,20 +528,32 @@ processDSTAR_HD(dsd_opts* opts, dsd_state* state) {
        frame 1 with its slow data aligned, as behind a resynchronization word the hunt matched: its first data frame is
        slow data, not the word (a header rebroadcast or a message in it is read whole). */
     dstar_end_window w;
-    DSD_MEMSET(&w, 0, sizeof(w));
-    int behind_resync = 0;
-    const dstar_read_outcome outcome = dstar_read_frame_zero(opts, state, &w, carrier_seq, &behind_resync);
+    dstar_end_window_init(opts, &w);
+    int word_errors = 0;
+    const dstar_read_outcome outcome = dstar_read_frame_zero(opts, state, &w, &start, &word_errors);
     if (outcome == DSTAR_READ_ON) {
+        /* The superframe behind it counts the word only when it was there, exactly: the header's own sync proves the
+           header was seen, not the word. A word that is not there even within the hunt's tolerance is the one missed
+           word a transmission is read on behind (issue #1124): the next missed one is not coasted. */
+        const int behind_resync = word_errors == 0;
+        state->dstar_resync_missed = word_errors > DSD_DSTAR_RESYNC_MAX_BIT_ERRORS ? 1U : 0U;
         /* A header that failed its CRC is no verdict on the read when the superframe behind it proved itself: a header
            rebroadcast or D-PRS record whose CRC passed makes it productive, as it would behind a resynchronization word
            the hunt matched. The word alone, or a weak streak, never does. */
         int checked = 0;
-        (void)dstar_voice_superframe(opts, state, &w, behind_resync, carrier_seq, &checked);
+        (void)dstar_voice_superframe(opts, state, &w, behind_resync, behind_resync, 0, &start, &checked);
+        /* A read the stream broke in validated nothing on either stream, whatever its header's CRC said before the
+           break (as the dispatcher settles a frame a carrier boundary split). */
+        if (dstar_read_stream_broke(state, &start)) {
+            return 0;
+        }
         return header_ok || checked;
     }
     DSD_FPRINTF(stderr, "\n");
     if (outcome == DSTAR_READ_END) {
         dstar_transmission_ended(opts, state);
+    } else if (dstar_retire_on_stream_break(state, &start)) {
+        return 0;
     }
     return header_ok;
 }
