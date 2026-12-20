@@ -15666,6 +15666,10 @@ are the decoder's own:
   drop prints nothing. The channels a site broadcast names beside the one it announces use the same lookup: CH-R of the explicit
   forms (LC 0x66/0x67, MAC 0xE9/0xFC/0xFE, the bridged 0x69) and the secondary control channel handlers' own lookups
   for the scan-list fallback. Grants, RFSS and network status and every other caller print as before.
+- A resolved secondary control channel is stored as one row per frequency of its site (`p25_secondary_cc_store()`): a
+  row matches an announcement naming its channel or its frequency, takes it, and every other matching row goes, so
+  after a remap neither the channel's old row nor another channel's row on its new frequency stays beside it. The old
+  frequency stays in the control channel candidate list, which has no removal, until the candidates are reset.
 
 Limits. With trunking off there is no tick: an entry goes at the next retry pass or when it is announced again after
 its time, and with neither it stays, silent, until 32 newer ones evict it; a scan target that is not active has no
@@ -15680,7 +15684,7 @@ An announcement heard once whose identifier arrives after the 5 minutes has to b
 identity includes its System ID in every form that carries one: the TSBK Adjacent Status Broadcast (0x3C, decoded as
 the bridged 0x7C) carries it after the C/F/V/A flags (TIA-102.AABC-D Fig. 6.2.2-1), so neighbors of two known systems with
 one RFSS and site stay apart (the neighbor table still takes a System ID of 0 for an unknown one and merges it); the bridged 0x7E is still read without one. Tests: `P25_PENDING_ANNOUNCEMENTS`,
-`P25_P2_VPDU_CORE`, `P25_CC_BLOCK_PHASE`.
+`P25_P2_VPDU_CORE`, `P25_CC_BLOCK_PHASE`, `P25_LCW_SITE_BROADCASTS`.
 
 P25 link control that did not pass a hard RS decode. Link control (LDU1, TDULC) has RS(24,12,13) and an inner Hamming
 or Golay code but no CRC, and the soft-erasure retry that recovers a failed decode passes about a quarter of random

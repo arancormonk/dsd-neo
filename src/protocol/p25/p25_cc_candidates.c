@@ -616,6 +616,27 @@ p25_secondary_cc_same_identity(const p25_secondary_cc_entry_t* entry, long freq,
     return entry->channel == channel || entry->freq == freq;
 }
 
+/* A site's secondary control channels are one row per frequency, and a row matches an announcement that names its
+   channel or its frequency. Once row @p keep of the @p count rows holds an announcement, any other row that matches it
+   goes (issue #1136): after a remap the channel's old row, or another channel's row on its new frequency, would
+   otherwise stay beside it. */
+static void
+p25_secondary_cc_drop_matches(dsd_state* state, int keep, int count) {
+    const p25_secondary_cc_entry_t kept = state->p25_secondary_cc_entries[keep];
+    int w = 0;
+    for (int i = 0; i < count; i++) {
+        const p25_secondary_cc_entry_t entry = state->p25_secondary_cc_entries[i];
+        if (i != keep && p25_secondary_cc_same_identity(&entry, kept.freq, kept.channel, kept.rfss, kept.site)) {
+            continue;
+        }
+        state->p25_secondary_cc_entries[w++] = entry;
+    }
+    for (int i = w; i < count; i++) {
+        DSD_MEMSET(&state->p25_secondary_cc_entries[i], 0, sizeof(state->p25_secondary_cc_entries[i]));
+    }
+    state->p25_secondary_cc_count = w;
+}
+
 static int
 p25_secondary_cc_store(dsd_state* state, long freq, uint16_t channel, uint8_t rfss, uint8_t site, uint8_t ssc) {
     if (!state || freq <= 0 || !p25_pending_channel_valid(channel)) {
@@ -636,6 +657,7 @@ p25_secondary_cc_store(dsd_state* state, long freq, uint16_t channel, uint8_t rf
             entry->channel = channel;
             entry->ssc = ssc;
             entry->last_seen = now;
+            p25_secondary_cc_drop_matches(state, i, count);
             return 1;
         }
     }
