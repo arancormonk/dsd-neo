@@ -227,8 +227,7 @@ test_mbt_bridge_resolves_deferred_with_the_stored_type(void) {
 }
 
 /* A parked secondary announced again inside a checked FDMA block, once both IDEN tables are there: it resolves in that
-   block's phase like any live announcement (not with the stored type, as a deferred retry would), its parked copy is
-   withdrawn, and a later retry outside any block has nothing left to put in its place. */
+   block's phase like any live announcement, not with the stored type as a deferred retry would. */
 static void
 test_parked_announcement_heard_again_resolves_in_the_block_phase(void) {
     reset();
@@ -243,11 +242,6 @@ test_parked_announcement_heard_again_resolves_in_the_block_phase(void) {
     p25_block_phase_leave(outer);
     check(g_s->p25_secondary_cc_count == 1 && g_s->p25_secondary_cc_entries[0].freq == DUAL_FDMA_HZ,
           "live: in the FDMA block's phase, over the stored TDMA type");
-    check(g_s->p25_pending_announcement_count == 0, "live: the parked copy is withdrawn");
-
-    p25_resolve_pending_announcements(g_o, g_s);
-    check(g_s->p25_secondary_cc_count == 1 && g_s->p25_secondary_cc_entries[0].freq == DUAL_FDMA_HZ,
-          "live: a later retry replaces nothing");
 }
 
 /* A Phase 1 LCW proves the phase of the voice carrier it is heard on, not of the control channel it advertises: an LCW

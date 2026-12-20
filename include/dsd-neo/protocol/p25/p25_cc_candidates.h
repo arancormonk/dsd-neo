@@ -90,8 +90,7 @@ typedef struct {
     uint16_t sysid;     /**< System ID associated with neighbor records. */
     uint16_t channel;   /**< Raw P25 channel ID (IDEN + channel number). */
     uint32_t wacn;      /**< Optional WACN associated with neighbor records. */
-    /** When it was last announced, in decode-monotonic milliseconds (dsd_decode_now_mono_ms()): its expiry. The
-        list itself is kept in that order, oldest first. */
+    /** When it was last announced, in decode-monotonic milliseconds (dsd_decode_now_mono_ms()): expiry and LRU. */
     uint64_t last_seen_ms;
 } p25_pending_announcement_t;
 
@@ -185,9 +184,7 @@ size_t p25_format_adjacent_cfva(uint8_t cfva, char* out, size_t out_len);
  * @brief Resolve or defer a P25 adjacent-site channel announcement with explicit metadata validity.
  *
  * The channel's failure to resolve is printed once, when the announcement is first deferred, not each time it comes
- * again. One that resolves withdraws its own deferred copy and the deferred announcements of the same RFSS and site
- * that carry no System ID or WACN other than its own, whatever channel they named: an older channel does not replace
- * the newer one once its identifier arrives.
+ * again.
  */
 int p25_announce_neighbor_channel(const dsd_opts* opts, dsd_state* state,
                                   const p25_neighbor_channel_announcement_t* announcement);

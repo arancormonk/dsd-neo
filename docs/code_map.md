@@ -15659,29 +15659,16 @@ are the decoder's own:
   included). The channels a site broadcast names beside the one it announces use the same lookup: CH-R of the explicit
   forms (LC 0x66/0x67, MAC 0xE9/0xFC/0xFE, the bridged 0x69) and the secondary control channel handlers' own lookups
   for the scan-list fallback. Grants, RFSS and network status and every other caller print as before.
-- An announcement that resolves withdraws what it supersedes: its own parked copy, and for a neighbor every parked
-  neighbor of the same RFSS and site, whatever channel that one named, that knows nothing about its site the
-  announcement does not say too (a System ID or WACN the parked one carries must be the announcement's). So a parked
-  copy's older service class or flags do not come back on a later retry, a site's older channel does not replace its
-  newer frequency when its identifier arrives, and an announcement that names less than a parked one, or another
-  system or network, takes nothing of it.
-- An announcement without a WACN has the identity of a parked one that differs only by carrying one. With one such
-  entry it is that entry's repeat. With entries of two networks it refreshes the one that carries no WACN, if any,
-  and otherwise neither (it does not say which network it means), and resolved it withdraws neither.
-- The list is kept in the order of the last announcements, oldest first: a repeat moves its entry to the end, a
-  removal closes the gap without reordering, and a full list gives up its first entry (a list restored with holes
-  or a count past its end is closed up first). The retry pass applies the
-  entries in that order, so of two parked announcements for one site the one announced last stands.
 
 Limits. With trunking off there is no tick: an entry goes at the next retry pass or when it is announced again after
 its time, and with neither it stays, silent, until 32 newer ones evict it; a scan target that is not active has no
 tick either, and its time away counts. A channel made resolvable by anything but an Identifier Update or a band-plan
 import (a channel-map adoption, band-plan rows seeded at first identification, a scan peer's identifier) is picked up
-when the announcement comes again. A parked channel can still resolve over a newer frequency of its site if its
-identifier arrives between two announcements of that site, or if it carries a System ID or WACN that the site's later
-announcements leave out (they then withdraw nothing of it); the next announcement puts the frequency right. A sparse
-announcement that resolves withdraws its own richer parked copy (a WACN, flags), which the richer form brings back
-when it is announced again.
+when the announcement comes again. A parked entry is not withdrawn when its
+announcement resolves another way or a newer announcement of its site resolves: it is retried without a word and can
+still resolve over the newer frequency, service class or flags, which the site's next announcement puts right; it
+does so for at most 5 minutes after it was last announced, where before it could at any later time. Two parked
+neighbors that differ only in WACN, followed by an announcement without one, refresh the first match.
 An announcement heard once whose identifier arrives after the 5 minutes has to be announced again. A neighbor's
 identity includes its System ID in every form that carries one: the TSBK Adjacent Status Broadcast (0x3C, decoded as
 the bridged 0x7C) carries it after the C/F/V/A flags (TIA-102.AABC-D Fig. 6.2.2-1), so two systems' neighbors with
