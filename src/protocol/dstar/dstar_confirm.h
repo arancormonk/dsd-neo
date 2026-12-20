@@ -22,13 +22,22 @@
  *
  * A superframe that carries only filler proves none of that, so it counts as weak evidence
  * and has to repeat. That is a real check rather than a guess about quality: two counted
- * frames in a row mean a second exact 24-symbol sync word was matched -- strcmp, no error
- * budget -- within the matchless pass that would otherwise have torn the carrier down, since
- * getFrameSync() runs the no-carrier hook after DSD_FRAME_SYNC_NO_SYNC_PASS_SYMBOLS symbols
- * and that hook resets this module. Against noise that is roughly 4 patterns x 1800 symbols
- * x 2^-24, about four in ten thousand per false match, and a false confirmation still dies at
- * the next matchless pass. A real call pays at most one superframe of withheld credit, and
- * none at all when it opens with a decodable RF header.
+ * frames in a row mean a second 24-symbol sync word was matched. Either exactly -- strcmp, no
+ * error budget -- within the matchless pass that would otherwise have torn the carrier down,
+ * since getFrameSync() runs the no-carrier hook after DSD_FRAME_SYNC_NO_SYNC_PASS_SYMBOLS
+ * symbols and that hook resets this module: against noise roughly 4 patterns x 1800 symbols
+ * x 2^-24, about four in ten thousand per false match. Or, behind a superframe read whole
+ * behind an exact word, within DSD_DSTAR_RESYNC_MAX_BIT_ERRORS bits at the one place that
+ * superframe says the next word ends (issue #1124, dsd_frame_sync_hand_back_dstar_slot()):
+ * 2323 of 2^24 windows of noise, about one in ten thousand more. A false confirmation still
+ * dies at the next matchless pass, or one superframe later when its next word's place is
+ * coasted. A real call pays at most one superframe of withheld credit, and none at all when
+ * it opens with a decodable RF header.
+ *
+ * A superframe read on the grid behind a word that was not received (a coast: only on a
+ * transmission this module has confirmed, and not twice in a row) is neither kind of
+ * evidence nor a lack of it: its caller does not close the frame's accounting, so the weak
+ * streak stands as the last word left it and nothing is reported for it.
  *
  * Sibling of src/protocol/provoice/provoice_confirm.{c,h}, src/protocol/nxdn/nxdn_confirm.{c,h},
  * src/protocol/m17/m17_confirm.{c,h} and src/protocol/dmr/dmr_confidence.{c,h}, which do the

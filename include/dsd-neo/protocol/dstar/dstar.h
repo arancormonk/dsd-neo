@@ -25,7 +25,8 @@ extern "C" {
  *
  * @return 1 once this transmission has proved itself -- a CRC-16/X.25 on the RF header or
  *         on the header rebroadcast in slow data, or a second superframe arriving behind
- *         its own exact sync word -- and 0 until then. The 1992 symbols a superframe
+ *         its own sync word (exact, or within 3 bits where the superframe before expected
+ *         it, issue #1124) -- and 0 until then. The 1992 symbols a superframe
  *         consumes are the largest block any handler takes, and on the 4800/2 hunt profile
  *         D-STAR is the only candidate, so an unproved one must not buy dwell (#391, #421).
  *         The evidence lives in dsd_state::dstar_confirmed and clears with the carrier.

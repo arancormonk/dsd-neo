@@ -3532,7 +3532,8 @@ struct dsd_state {
      * commits 1992 symbols, and nothing inside them is checkable on its own: the AMBE error
      * counts are soft corrections, not a verdict. A CRC-16/X.25 -- the RF header, or the
      * header rebroadcast in slow data -- proves the transmission; a superframe that carries
-     * only filler has to repeat instead (issues #391, #421).
+     * only filler has to repeat instead (issues #391, #421): behind a second sync word, exact
+     * or within a few bits at the place the superframe before it expected (issue #1124).
      *
      * dstar_confirmed: this transmission has produced verified content.
      * dstar_confirm_weak_streak: consecutive superframes carrying no check of their own.

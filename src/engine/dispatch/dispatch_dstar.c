@@ -28,7 +28,8 @@ dsd_dispatch_handle_dstar(dsd_opts* opts, dsd_state* state) {
         /* 1992 symbols, the largest block any handler consumes, on the profile where D-STAR
          * is the only candidate. processDSTAR() reports whether this transmission has proved
          * itself: a CRC-16/X.25 on the RF header or the slow-data header rebroadcast, or a
-         * second superframe behind its own exact sync word. Until one of those lands the
+         * second superframe behind its own sync word (exact, or within 3 bits at its expected
+         * place). Until one of those lands the
          * symbols bought nothing, and the SPS hunt is told so (#421). */
         return processDSTAR(opts, state) != 0 ? DSD_FRAME_VERDICT_PRODUCTIVE : DSD_FRAME_VERDICT_UNPRODUCTIVE;
     }

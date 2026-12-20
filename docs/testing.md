@@ -1089,6 +1089,20 @@ then the transmission's own header and four voice superframes, 99 of whose 105 f
 `-Z` prints for the first frame of the first voice superframe. The hard and soft decoders give the same payload for
 every frame of the transmission; they differ only in the superframe behind the header matched in noise.
 
+`dstar_resync_synth` (249 kB, `DSTAR_RESYNC_NAME` in `tools/build_iq_fixtures.py`, issue #1124) is a generated D-STAR
+transmission entered without its header: GMSK under seeded noise 30 dB below the carrier, 127 voice frames that are
+valid AMBE 3600x2400 code words whose decoded bits carry a mark and the frame's own number, so `-Z` prints
+`AMBE 5A3` and the number in three hex digits and a case can name the frames it wants (the generator's encoder was
+checked against mbelib-neo's `mbe_encodeAmbe3600x2400Frame()` on random frames). Two exact resynchronization words
+confirm it; then word 2 has one wrong bit, word 4 four (none of which makes it read as an end pattern's start or as
+bit synchronization) and the end pattern three. `DECODE_IQ_DSTAR_RESYNC_WRONG_BIT` wants frames 43-63 behind the
+damaged word and 64-84 behind the intact word after it, each once with no correction: the two groups of 21 an exact
+hunt lost to one wrong bit, the second to the no-carrier pass that reset the confirmation. `_MISSED_WORD` wants
+frames 85-105, read on the grid behind the unreadable word, and 106-126 behind the next. `_END` wants the call ended
+on the pattern after exactly 105 frames (22-126). Before the fix the fixture decoded frames 22-42 and no end. Being
+generated, it reproduces under `--verify`; the same bytes decode to the same lines built by gcc and clang, debug and
+release.
+
 `dpmr_synth` is the exception to all of that: it is modulated from the CCH
 reference vectors in `tests/protocol/dpmr/fixtures`, the same vectors
 `DPMR_REFERENCE_VECTORS` decodes, as continuous-phase 4FSK at 2400 baud with
