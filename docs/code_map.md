@@ -311,7 +311,13 @@ Generated (do not edit/commit):
     protection, services, LRA and network-active broadcasts; `p25_site_snapshot.h`), and `search_restore_site()` puts
     it back whole right after the carrier boundary in `search_queue_tune()` and `search_close_reception()`, whether or
     not the code changed (an IDEN update a visit took before its network status is stamped with the code in force), so
-    a hand-set `-X` code or an imported channel map comes back and nothing a visit learned reaches the next. The proof
+    a hand-set `-X` code or an imported channel map comes back and nothing a visit learned reaches the next. The
+    announcements waiting for an IDEN then go again in `search_queue_tune()` (`search_leave_parked_announcements()`,
+    issue #1136): the carrier tuned next starts with none, and only a return to the session (a Stop, a pause or a
+    failure) brings the session's back, since a visit holding them would resolve them with the visited system's IDEN
+    update and publish a neighbour or control channel candidate at that system's frequency. Limit: the neighbour table
+    (`p25_nb_entries`), the control channel candidate list and the CC cache latch are not part of the site, so what a
+    visit's own adjacent-site and secondary control channel broadcasts publish there stays after it. The proof
     (`p2_cc_verified`) is never restored: the boundary cleared it, and a code proven on another carrier proves nothing
     here. A channel map that moved gets a new `trunk_chan_map_seq`. Start also saves the DMR Tier III provenance of the
     map rows (`dmr_t3_chan_save()`: origins, trust, the rows the air holds, the network baseline, the missing-channel
