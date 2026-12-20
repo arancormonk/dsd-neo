@@ -604,6 +604,257 @@ test_lcw_0x6b_reserved(void) {
     return rc;
 }
 
+/* --- A link control that did not pass a hard RS decode stores nothing (issue #1136) ---
+ *
+ * Link control has no CRC, and the soft-erasure RS retry passes about a quarter of random input. Each site or system
+ * broadcast below carries values that differ from the stored ones. Decoded hard, it changes the state (so the vector
+ * means something); recovered by the soft retry, or handed over as uncorrectable, it still prints its fields, says it
+ * was not applied, and leaves every byte of the state as it was. */
+
+static void
+fill_iden_update(uint8_t* bits) {
+    build_lcw(bits, 0x58);
+    put_bits(bits, 8, 4, 1);
+    put_bits(bits, 30, 10, 50);
+    put_bits(bits, 40, 32, 852000000UL / 5UL);
+}
+
+static void
+fill_iden_update_vu(uint8_t* bits) {
+    build_lcw(bits, 0x59);
+    put_bits(bits, 8, 4, 4);
+    put_bits(bits, 12, 4, 5);
+    put_bits(bits, 30, 10, 100);
+    put_bits(bits, 40, 32, 155000000UL / 5UL);
+}
+
+static void
+fill_system_service(uint8_t* bits) {
+    build_lcw(bits, 0x60);
+    put_bits(bits, 20, 4, 0x0A);
+    put_bits(bits, 24, 24, 0x123456);
+    put_bits(bits, 48, 24, 0xFEDCBA);
+}
+
+static void
+fill_secondary_cc(uint8_t* bits) {
+    build_lcw(bits, 0x61);
+    put_bits(bits, 8, 8, 2);
+    put_bits(bits, 16, 8, 3);
+    put_bits(bits, 24, 16, 0x100A);
+    put_bits(bits, 40, 8, 0x31);
+}
+
+static void
+fill_adjacent(uint8_t* bits) {
+    build_lcw(bits, 0x62);
+    put_bits(bits, 8, 8, 0x44);
+    put_bits(bits, 16, 4, 0x0B);
+    put_bits(bits, 20, 12, 0x123);
+    put_bits(bits, 32, 8, 7);
+    put_bits(bits, 40, 8, 8);
+    put_bits(bits, 48, 16, 0x1010);
+    put_bits(bits, 64, 8, 0x70);
+}
+
+/* The kind of message the report shows: an adjacent site on an identifier the system never defines, which was parked. */
+static void
+fill_adjacent_unknown_iden(uint8_t* bits) {
+    build_lcw(bits, 0x62);
+    put_bits(bits, 20, 12, 0x123);
+    put_bits(bits, 32, 8, 9);
+    put_bits(bits, 40, 8, 40);
+    put_bits(bits, 48, 16, 0x56B4);
+    put_bits(bits, 64, 8, 0xF0);
+}
+
+static void
+fill_rfss_status(uint8_t* bits) {
+    build_lcw(bits, 0x63);
+    put_bits(bits, 8, 8, 0x66);
+    put_bits(bits, 20, 12, 0xABC);
+    put_bits(bits, 32, 8, 21);
+    put_bits(bits, 40, 8, 22);
+    put_bits(bits, 48, 16, 0x1011);
+    put_bits(bits, 64, 8, 0x70);
+}
+
+static void
+fill_network_status(uint8_t* bits) {
+    build_lcw(bits, 0x64);
+    put_bits(bits, 16, 20, 0xABCDE);
+    put_bits(bits, 36, 12, 0x456);
+    put_bits(bits, 48, 16, 0x1012);
+    put_bits(bits, 64, 8, 0x55);
+}
+
+static void
+fill_protection(uint8_t* bits) {
+    build_lcw(bits, 0x65);
+    put_bits(bits, 24, 8, 0x84);
+    put_bits(bits, 32, 16, 0x1234);
+    put_bits(bits, 48, 24, 0x010203);
+}
+
+static void
+fill_secondary_cc_explicit(uint8_t* bits) {
+    build_lcw(bits, 0x66);
+    put_bits(bits, 8, 8, 2);
+    put_bits(bits, 16, 8, 3);
+    put_bits(bits, 24, 16, 0x1002);
+    put_bits(bits, 40, 16, 0x1003);
+    put_bits(bits, 56, 8, 0x81);
+}
+
+static void
+fill_adjacent_explicit(uint8_t* bits) {
+    build_lcw(bits, 0x67);
+    put_bits(bits, 8, 8, 0x45);
+    put_bits(bits, 16, 16, 0x1013);
+    put_bits(bits, 32, 8, 9);
+    put_bits(bits, 40, 8, 10);
+    put_bits(bits, 48, 16, 0x1014);
+    put_bits(bits, 64, 4, 0x09);
+}
+
+static void
+fill_rfss_status_explicit(uint8_t* bits) {
+    build_lcw(bits, 0x68);
+    put_bits(bits, 8, 8, 0x33);
+    put_bits(bits, 16, 16, 0x1015);
+    put_bits(bits, 32, 8, 11);
+    put_bits(bits, 40, 8, 12);
+    put_bits(bits, 48, 16, 0x1016);
+    put_bits(bits, 64, 8, 0x88);
+}
+
+static void
+fill_network_status_explicit(uint8_t* bits) {
+    build_lcw(bits, 0x69);
+    put_bits(bits, 8, 20, 0xABCDE);
+    put_bits(bits, 28, 12, 0x456);
+    put_bits(bits, 40, 16, 0x1017);
+    put_bits(bits, 56, 16, 0x1018);
+}
+
+typedef struct {
+    const char* name; /* in failure messages */
+    void (*fill)(uint8_t* bits);
+    const char* label;       /* a fragment of the line its fields still print */
+    int voice_tuned_hardset; /* the other baseline: voice-tuned on another control channel, with a hand-set seed */
+} unchecked_case;
+
+static const unchecked_case k_unchecked_cases[] = {
+    {"0x58 identifier update", fill_iden_update, "Channel Identifier Update; Iden: 1", 0},
+    {"0x59 identifier update VU", fill_iden_update_vu, "Channel Identifier Update VU; Iden: 4", 0},
+    {"0x60 system service", fill_system_service, "SSA [123456]", 0},
+    {"0x61 secondary CC", fill_secondary_cc, "CH A 100A", 0},
+    {"0x62 adjacent site", fill_adjacent, "RFSS 7 Site 8 CH 1010", 0},
+    {"0x62 adjacent site, unknown identifier", fill_adjacent_unknown_iden, "RFSS 9 Site 40 CH 56B4", 0},
+    {"0x63 RFSS status", fill_rfss_status, "SYS ABC RFSS 21 Site 22", 0},
+    {"0x64 network status", fill_network_status, "WACN ABCDE SYS 456", 0},
+    {"0x64 network status, voice-tuned", fill_network_status, "WACN ABCDE SYS 456", 1},
+    {"0x65 protection parameter", fill_protection, "KID [1234]", 0},
+    {"0x66 secondary CC explicit", fill_secondary_cc_explicit, "CH-T 1002 CH-R 1003", 0},
+    {"0x67 adjacent site explicit", fill_adjacent_explicit, "CH-T 1013 CH-R 1014", 0},
+    {"0x68 RFSS status explicit", fill_rfss_status_explicit, "RFSS 11 Site 12", 0},
+    {"0x69 network status explicit", fill_network_status_explicit, "WACN ABCDE SYS 456", 0},
+    {"0x69 network status explicit, voice-tuned", fill_network_status_explicit, "WACN ABCDE SYS 456", 1},
+};
+
+/* A site the decoder knows: system BEE00.123, RFSS 2 site 3, its control channel, identifier 1, and a patch table that
+   belongs to it. @p voice_tuned_hardset: following a call away from that control channel, with a hand-set seed (the
+   state in which a network status changes neither the control channel nor the seed). */
+static void
+unchecked_baseline(dsd_opts* opts, dsd_state* state, int voice_tuned_hardset) {
+    DSD_MEMSET(opts, 0, sizeof(*opts));
+    DSD_MEMSET(state, 0, sizeof(*state));
+    seed_fdma_iden(state, 1, 851000000L, 100);
+    state->p2_wacn = 0xBEE00;
+    state->p2_sysid = 0x123;
+    state->p2_rfssid = 2;
+    state->p2_siteid = 3;
+    state->p25_site_lra = 0x11;
+    state->p25_site_lra_valid = 1;
+    state->p25_site_network_active = 1;
+    state->p25_site_network_active_valid = 1;
+    state->p25_cc_freq = 851000000L;
+    state->trunk_cc_freq = 851000000L;
+    (void)dsd_p25_patch_note_system(state, 0xBEE00, 0x123);
+    if (voice_tuned_hardset) {
+        opts->trunk_is_tuned = 1;
+        state->p2_hardset = 1;
+    }
+}
+
+/* Decode the case's link control: @p kind 0 hard, 1 recovered by the soft-erasure retry, 2 uncorrectable. Returns
+   whether any byte of the state changed, with the output in g_lcw_out. */
+static int
+unchecked_run(const unchecked_case* c, int kind, int* changed) {
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(*opts));
+    dsd_state* state = (dsd_state*)calloc(1, sizeof(*state));
+    dsd_state* before = (dsd_state*)calloc(1, sizeof(*before));
+    if (!opts || !state || !before) {
+        free(opts);
+        free(state);
+        free(before);
+        return 1;
+    }
+    uint8_t bits[96];
+    unchecked_baseline(opts, state, c->voice_tuned_hardset);
+    c->fill(bits);
+    state->p25_p1_lcw_soft = (uint8_t)(kind == 1);
+    DSD_MEMCPY(before, state, sizeof(*state));
+
+    int rc = 0;
+    dsd_test_capture_stderr cap;
+    if (dsd_test_capture_stderr_begin(&cap, "p25_lcw_unchecked") != 0) {
+        DSD_FPRINTF(stderr, "capture failed: %s\n", strerror(errno));
+        rc = 1;
+    } else {
+        p25_lcw(opts, state, bits, (uint8_t)(kind == 2));
+        dsd_test_capture_stderr_end(&cap);
+        rc = dsd_test_capture_stderr_read(&cap, g_lcw_out, sizeof g_lcw_out) != 0;
+    }
+    *changed = memcmp(before, state, sizeof(*state)) != 0;
+    dsd_state_ext_free_all(state);
+    free(before);
+    free(state);
+    free(opts);
+    return rc;
+}
+
+static int
+test_lcw_unchecked_broadcasts_store_nothing(void) {
+    int rc = 0;
+    char tag[160];
+    for (size_t i = 0; i < sizeof(k_unchecked_cases) / sizeof(k_unchecked_cases[0]); i++) {
+        const unchecked_case* c = &k_unchecked_cases[i];
+        int changed = 0;
+
+        rc |= unchecked_run(c, 0, &changed);
+        DSD_SNPRINTF(tag, sizeof tag, "%s: a hard decode is applied", c->name);
+        rc |= expect_eq_int(tag, changed, 1);
+        DSD_SNPRINTF(tag, sizeof tag, "%s: a hard decode says nothing of it", c->name);
+        rc |= expect_out(tag, "not applied", 0);
+
+        rc |= unchecked_run(c, 1, &changed);
+        DSD_SNPRINTF(tag, sizeof tag, "%s: a soft decode changes nothing", c->name);
+        rc |= expect_eq_int(tag, changed, 0);
+        DSD_SNPRINTF(tag, sizeof tag, "%s: a soft decode still prints its fields", c->name);
+        rc |= expect_out(tag, c->label, 1);
+        DSD_SNPRINTF(tag, sizeof tag, "%s: a soft decode says it was not applied", c->name);
+        rc |= expect_out(tag, " (soft decode; not applied)", 1);
+
+        rc |= unchecked_run(c, 2, &changed);
+        DSD_SNPRINTF(tag, sizeof tag, "%s: an uncorrectable word changes nothing", c->name);
+        rc |= expect_eq_int(tag, changed, 0);
+        DSD_SNPRINTF(tag, sizeof tag, "%s: an uncorrectable word says it was not applied", c->name);
+        rc |= expect_out(tag, " (FEC failed; not applied)", 1);
+    }
+    return rc;
+}
+
 int
 main(void) {
     int rc = 0;
@@ -620,6 +871,7 @@ main(void) {
     rc |= test_lcw_rfss_status_implicit_and_explicit();
     rc |= test_lcw_network_status_primary_cc_and_voice_guard();
     rc |= test_lcw_protection_parameter_still_updates_call_protection();
+    rc |= test_lcw_unchecked_broadcasts_store_nothing();
 
     if (rc == 0) {
         DSD_FPRINTF(stderr, "\nAll test_p25_lcw_site_broadcasts tests PASSED\n");

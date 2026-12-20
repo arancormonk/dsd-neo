@@ -130,6 +130,20 @@ typedef struct p25_lcw_ctx {
     dsd_p25p1_sidext_request sidext;       /* the Source ID Extension request this LC took (issue #1062) */
 } p25_lcw_ctx;
 
+/* Whether a site or system broadcast, or a unit message, in this link control is applied: only one that passed a hard
+   RS decode is (the CRC/FEC rule; link control has no CRC of its own). One recovered by the soft-erasure retry, which
+   passes about a quarter of random input, still prints its fields, and says after them that nothing was kept: no
+   neighbor or parked announcement (issue #1136), site, system, identifier, channel map row, service or activity row.
+   Call it after the fields are printed and before the first lookup or store. */
+static int
+p25_lcw_checked(const p25_lcw_ctx* ctx) {
+    if (ctx->lc_hard) {
+        return 1;
+    }
+    DSD_FPRINTF(stderr, " (%s; not applied)", ctx->state->p25_p1_lcw_soft ? "soft decode" : "FEC failed");
+    return 0;
+}
+
 typedef void (*p25_lcw_handler_fn)(p25_lcw_ctx* ctx);
 
 typedef struct p25_lcw_handler_entry {
@@ -993,12 +1007,16 @@ p25_lcw_handle_format_54(p25_lcw_ctx* ctx) {
    The extension form's Source ID is qualified by the Source ID Extension (LCO 9) that follows it: it is no local
    address, and with no home system yet the row keeps it nonlocal (never named from the local lists). */
 static void
-p25_lcw_print_message_update(const dsd_opts* opts, dsd_state* state, const uint8_t* bits, uint8_t source_nonlocal) {
+p25_lcw_print_message_update(const p25_lcw_ctx* ctx, uint8_t source_nonlocal) {
+    const dsd_opts* opts = ctx->opts;
+    dsd_state* state = ctx->state;
+    const uint8_t* bits = ctx->bits;
     uint16_t message = (uint16_t)convert_bits_into_output(&bits[8], 16);
     uint32_t target = (uint32_t)convert_bits_into_output(&bits[24], 24);
     uint32_t source = (uint32_t)convert_bits_into_output(&bits[48], 24);
     DSD_FPRINTF(stderr, " - MSG %04X TGT %u SRC %u", message, target, source);
-    const p25_ua_origin origin = {opts, state, 0U, 0U, 1U};
+    /* Only a hard decode makes a row, as a message whose CRC failed makes none. */
+    const p25_ua_origin origin = {opts, state, 0U, 0U, (uint8_t)p25_lcw_checked(ctx)};
     const p25_ua_unit reporter = {source, {0U, 0U, 0U, 0U}, 0U, source_nonlocal};
     const p25_ua_unit recipient = {target, {0U, 0U, 0U, 0U}, 0U, 0U};
     p25_ua_message_update(&origin, message, &recipient, &reporter);
@@ -1007,13 +1025,13 @@ p25_lcw_print_message_update(const dsd_opts* opts, dsd_state* state, const uint8
 static void
 p25_lcw_handle_format_55(p25_lcw_ctx* ctx) {
     DSD_FPRINTF(stderr, " Message Update");
-    p25_lcw_print_message_update(ctx->opts, ctx->state, &ctx->bits[0], 0U);
+    p25_lcw_print_message_update(ctx, 0U);
 }
 
 static void
 p25_lcw_handle_format_5b(p25_lcw_ctx* ctx) {
     DSD_FPRINTF(stderr, " Message Update %s Source ID Extension Required", dsd_unicode_or_ascii("–", "-"));
-    p25_lcw_print_message_update(ctx->opts, ctx->state, &ctx->bits[0], 1U);
+    p25_lcw_print_message_update(ctx, 1U);
 }
 
 static void
@@ -1039,6 +1057,9 @@ p25_lcw_handle_format_58(p25_lcw_ctx* ctx) {
     int trans_off = p25_lcw_signed_offset_units(sign, tx_raw);
     DSD_FPRINTF(stderr, " Channel Identifier Update; Iden: %X; BW: %X; TX Offset: %d; Spacing: %X; Base: %lld;", iden,
                 bw, trans_off, chan_spac, (long long)base * 5LL);
+    if (!p25_lcw_checked(ctx)) {
+        return;
+    }
     p25_lcw_store_fdma_iden(ctx->opts, ctx->state, iden, (long int)base, chan_spac, trans_off, 0, 0);
 }
 
@@ -1053,6 +1074,9 @@ p25_lcw_handle_format_59(p25_lcw_ctx* ctx) {
     int trans_off = p25_lcw_signed_offset_units(sign, tx_raw);
     DSD_FPRINTF(stderr, " Channel Identifier Update VU; Iden: %X; BW: %X; TX Offset: %d; Spacing: %X; Base: %lld;",
                 iden, bw_vu, trans_off, chan_spac, (long long)base * 5LL);
+    if (!p25_lcw_checked(ctx)) {
+        return;
+    }
     p25_lcw_store_fdma_iden(ctx->opts, ctx->state, iden, (long int)base, chan_spac, trans_off, bw_vu,
                             P25_IDEN_F_OFF_SPACING);
 }
@@ -1076,6 +1100,9 @@ p25_lcw_handle_format_60(p25_lcw_ctx* ctx) {
     uint32_t available = (uint32_t)convert_bits_into_output(&ctx->bits[24], 24);
     uint32_t supported = (uint32_t)convert_bits_into_output(&ctx->bits[48], 24);
     DSD_FPRINTF(stderr, " RPL [%X] SSA [%06X] SSS [%06X]", request_priority, available, supported);
+    if (!p25_lcw_checked(ctx)) {
+        return;
+    }
     p25_store_system_service_broadcast(ctx->state, available, supported, request_priority);
 }
 
@@ -1091,7 +1118,7 @@ p25_lcw_handle_format_61(p25_lcw_ctx* ctx) {
     DSD_FPRINTF(stderr, " - RFSS %d Site %d CH A %04X SSC %02X CH B %04X SSC %02X", rfssid, siteid, channel_a, ssc_a,
                 channel_b, ssc_b);
     /* A secondary control channel is a hunt candidate: only a hard RS decode names one (the CRC/FEC rule). */
-    if (!ctx->lc_hard) {
+    if (!p25_lcw_checked(ctx)) {
         return;
     }
     p25_note_sccb_site(ctx->state, rfssid, siteid);
@@ -1117,6 +1144,9 @@ p25_lcw_handle_format_62(p25_lcw_ctx* ctx) {
     uint8_t ssc = (uint8_t)convert_bits_into_output(&ctx->bits[64], 8);
     DSD_FPRINTF(stderr, " - LRA %02X SYS %03X RFSS %d Site %d CH %04X SSC %02X", lra, sysid, rfssid, siteid, channel,
                 ssc);
+    if (!p25_lcw_checked(ctx)) {
+        return;
+    }
     const p25_neighbor_channel_announcement_t announcement = {
         .channel = channel,
         .sysid = sysid,
@@ -1142,6 +1172,9 @@ p25_lcw_handle_format_63(p25_lcw_ctx* ctx) {
     uint8_t ssc = (uint8_t)convert_bits_into_output(&ctx->bits[64], 8);
     DSD_FPRINTF(stderr, " - LRA %02X SYS %03X RFSS %d Site %d CH %04X SSC %02X", lra, sysid, rfssid, siteid, channel,
                 ssc);
+    if (!p25_lcw_checked(ctx)) {
+        return;
+    }
     (void)process_channel_to_freq(ctx->opts, ctx->state, channel);
     p25_lcw_store_current_site_status(ctx, lra, rfssid, siteid);
 }
@@ -1154,6 +1187,9 @@ p25_lcw_handle_format_64(p25_lcw_ctx* ctx) {
     uint16_t channel = (uint16_t)convert_bits_into_output(&ctx->bits[48], 16);
     uint8_t ssc = (uint8_t)convert_bits_into_output(&ctx->bits[64], 8);
     DSD_FPRINTF(stderr, " - WACN %05X SYS %03X CH %04X SSC %02X", wacn, sysid, channel, ssc);
+    if (!p25_lcw_checked(ctx)) {
+        return;
+    }
     p25_lcw_update_primary_control_channel(ctx, wacn, sysid, channel, 1, "P25 LCW NET_STS");
 }
 
@@ -1171,6 +1207,9 @@ p25_lcw_handle_format_65(p25_lcw_ctx* ctx) {
         DSD_FPRINTF(stderr, " (%s)", alg_name);
     }
     DSD_FPRINTF(stderr, " KID [%04X] Target [%d]", kid, target);
+    if (!p25_lcw_checked(ctx)) {
+        return;
+    }
 
     ctx->state->p25_prot_algid = algid;
     ctx->state->p25_prot_kid = kid;
@@ -1186,8 +1225,8 @@ p25_lcw_handle_format_66(p25_lcw_ctx* ctx) {
     uint16_t channelr = (uint16_t)convert_bits_into_output(&ctx->bits[40], 16);
     uint8_t ssc = (uint8_t)convert_bits_into_output(&ctx->bits[56], 8);
     DSD_FPRINTF(stderr, " - RFSS %d Site %d CH-T %04X CH-R %04X SSC %02X", rfssid, siteid, channelt, channelr, ssc);
-    if (ctx->lc_hard) { // as LCSCB's (format 0x61): nothing of a soft decode is learned, CH-R's channel map row included
-        (void)process_channel_to_freq(ctx->opts, ctx->state, channelr);
+    if (p25_lcw_checked(ctx)) { // as LCSCB's (format 0x61): nothing of a soft decode is learned, CH-R's row included
+        (void)p25_broadcast_channel_freq(ctx->opts, ctx->state, channelr, 1); // CH-T's line speaks for the broadcast
         (void)p25_announce_secondary_cc_channel(ctx->opts, ctx->state, channelt, rfssid, siteid, ssc);
     }
 }
@@ -1207,8 +1246,11 @@ p25_lcw_handle_format_67(p25_lcw_ctx* ctx) {
     if (p25_format_adjacent_cfva(cfva, cfva_text, sizeof cfva_text) > 0U) {
         DSD_FPRINTF(stderr, " %s", cfva_text);
     }
-    (void)process_channel_to_freq(ctx->opts, ctx->state, channelr);
-    uint16_t sysid = ctx->state ? (uint16_t)ctx->state->p2_sysid : 0U;
+    if (!p25_lcw_checked(ctx)) {
+        return;
+    }
+    (void)p25_broadcast_channel_freq(ctx->opts, ctx->state, channelr, 1); // CH-T's line speaks for the broadcast
+    uint16_t sysid = (uint16_t)ctx->state->p2_sysid;
     const p25_neighbor_channel_announcement_t announcement = {
         .channel = channelt,
         .sysid = sysid,
@@ -1217,7 +1259,7 @@ p25_lcw_handle_format_67(p25_lcw_ctx* ctx) {
         .lra = lra,
         .cfva = cfva,
         .lra_valid = 1U,
-        .cfva_valid = ctx->lc_hard ? 1U : 0U, /* a soft decode's flags are printed, never stored over checked ones */
+        .cfva_valid = 1U,
     };
     (void)p25_announce_neighbor_channel(ctx->opts, ctx->state, &announcement);
 }
@@ -1233,6 +1275,9 @@ p25_lcw_handle_format_68(p25_lcw_ctx* ctx) {
     uint8_t ssc = (uint8_t)convert_bits_into_output(&ctx->bits[64], 8);
     DSD_FPRINTF(stderr, " - LRA %02X RFSS %d Site %d CH-T %04X CH-R %04X SSC %02X", lra, rfssid, siteid, channelt,
                 channelr, ssc);
+    if (!p25_lcw_checked(ctx)) {
+        return;
+    }
     (void)process_channel_to_freq(ctx->opts, ctx->state, channelt);
     (void)process_channel_to_freq(ctx->opts, ctx->state, channelr);
     p25_lcw_store_current_site_status(ctx, lra, rfssid, siteid);
@@ -1246,6 +1291,9 @@ p25_lcw_handle_format_69(p25_lcw_ctx* ctx) {
     uint16_t channelt = (uint16_t)convert_bits_into_output(&ctx->bits[40], 16);
     uint16_t channelr = (uint16_t)convert_bits_into_output(&ctx->bits[56], 16);
     DSD_FPRINTF(stderr, " - WACN %05X SYS %03X CH-T %04X CH-R %04X", wacn, sysid, channelt, channelr);
+    if (!p25_lcw_checked(ctx)) {
+        return;
+    }
     (void)process_channel_to_freq(ctx->opts, ctx->state, channelr);
     p25_lcw_update_primary_control_channel(ctx, wacn, sysid, channelt, 1, "P25 LCW NET_STS-EX");
 }
