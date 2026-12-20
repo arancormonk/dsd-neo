@@ -536,7 +536,9 @@ static int
 p25_lcw_accept_group_voice_user(p25_lcw_ctx* ctx, uint16_t group, uint32_t source, int source_local, int regroup) {
     ctx->state->dmr_so = ctx->lc_svcopt;
 
-    if (source != 0 && group != 0 && ctx->lc_hard) {
+    /* A local radio's affiliation: not from a soft decode, and not for a source that names no local radio (one a
+       Source ID Extension qualifies is another system's unit). */
+    if (source != 0 && group != 0 && ctx->lc_hard && source_local) {
         p25_ga_add(ctx->state, (uint32_t)source, (uint16_t)group);
     }
 

@@ -901,6 +901,44 @@ test_hard_sourceless_voice_user_notes_no_unchecked_talker(void) {
     return rc;
 }
 
+/* A hard voice user whose source needs a Source ID Extension (the S bit) names no local radio: the number is another
+   system's unit, so it is no affiliation of a local radio, on a conventional channel or a followed call. */
+static int
+test_nonlocal_voice_user_notes_no_affiliation(void) {
+    int rc = 0;
+    const uint32_t talker = LCGRGR_SRC + 2U;
+    for (int trunked = 0; trunked < 2; trunked++) {
+        for (int m = 0; m < 2; m++) {
+            const int mfid = m ? 0x90 : 0x00;
+            dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(*opts));
+            dsd_state* state = (dsd_state*)calloc(1, sizeof(*state));
+            if (!opts || !state) {
+                free(opts);
+                free(state);
+                return 1;
+            }
+            char tag[128];
+            if (trunked) {
+                rc |= expect_eq_int("nonlocal fixture", init_retained_p1_call(opts, state, LCGRGR_SG, LCGRGR_SRC), 1);
+            } else {
+                state->lastsynctype = DSD_SYNC_P25P1_POS;
+                p25_sm_init_ctx(p25_sm_get_ctx(), opts, state);
+            }
+            uint8_t lcw[72];
+            build_group_voice_user_lcw(lcw, mfid, 0x00, LCGRGR_SG, (int)talker);
+            lcw[31] = 1U; /* Source ID Extension required */
+            p25_lcw(opts, state, lcw, 0);
+            DSD_SNPRINTF(tag, sizeof tag, "%s nonlocal voice user MFID %02X group affiliation",
+                         trunked ? "followed" : "conventional", mfid);
+            rc |= expect_eq_int(tag, ga_recorded(state, talker, LCGRGR_SG), 0);
+            dsd_state_ext_free_all(state);
+            free(state);
+            free(opts);
+        }
+    }
+    return rc;
+}
+
 /* Preservation: KEY=0 on the active patch is a clear classification, so an encrypted LCGRGR keeps the gate open. */
 static int
 test_lcgrgr_key0_keeps_clear_gate(void) {
@@ -2155,6 +2193,7 @@ main(void) {
     rc |= test_voice_user_identity_checked_follows_hard_decode();
     rc |= test_soft_voice_user_learns_no_affiliation();
     rc |= test_hard_sourceless_voice_user_notes_no_unchecked_talker();
+    rc |= test_nonlocal_voice_user_notes_no_affiliation();
     rc |= test_soft_sourceless_voice_user_refreshes_no_affiliation();
     rc |= test_lcgrgr_key0_keeps_clear_gate();
     rc |= test_lcgrgr_from_tdulc_records_without_voice_start();

@@ -5296,9 +5296,13 @@ p25_voice_start_names_unjudged_talker(const p25_sm_slot_ctx_t* slot_ctx, const p
    checked start, are judged as before. */
 static p25_grant_eval_mode_e
 p25_voice_start_eval_mode(const p25_sm_event_t* input, const p25_sm_event_t* call_ev) {
+    /* The message: its own check, and a source that a Source ID Extension qualifies names no local radio. One that
+       names no talker at all (source 0, a special address) is judged by the talker the call inherits. The talker: as
+       p25_sm_event_verdicts() gives it, where a source that names no local radio is never checked. */
     const int message_unchecked =
-        input->identity_valid && (input->identity_checked & P25_SM_IDENTITY_CHECKED_SOURCE) == 0U;
-    const int talker_unchecked = (call_ev->identity_checked & P25_SM_IDENTITY_CHECKED_SOURCE) == 0U;
+        input->identity_valid
+        && ((input->identity_checked & P25_SM_IDENTITY_CHECKED_SOURCE) == 0U || input->source_nonlocal);
+    const int talker_unchecked = (p25_sm_event_verdicts(call_ev) & P25_SM_IDENTITY_CHECKED_SOURCE) == 0U;
     return (message_unchecked || talker_unchecked) ? P25_GRANT_EVAL_UNCHECKED_VOICE_START : P25_GRANT_EVAL_RECHECK;
 }
 
