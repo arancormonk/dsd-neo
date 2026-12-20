@@ -1814,32 +1814,44 @@ test_impossible_padding_gives_no_position(dsd_opts* opts, dsd_state* state) {
 
 /* Issue #800, fail closed: the LRRP summary is the packet's notice text, so it carries the speed and heading of an
  * admitted report only. A report whose packet failed its CRC32 (decoded under -F) shows neither, with -Z or without;
- * the explicit payload diagnostics keep them under -Z. */
+ * the explicit payload diagnostics keep them under -Z. The speed is shown as the record keeps it, in 0.1 km/h steps:
+ * 3/128 m/s (0.084 km/h) reads 0.1 km/h, not 0.10. */
 static int
 test_lrrp_summary_motion(dsd_opts* opts, dsd_state* state) {
-    // POINT_2D (11.25, 45), speed 10 m/s (36 km/h), direction 45 x 2 degrees.
-    static const uint8_t lrrp_doc[] = {0x07, 16, 0x22, 0, 0x66, 0x10, 0, 0, 0, 0x20, 0, 0, 0, 0x6C, 0x0A, 0, 0x56, 45};
+    // POINT_2D (11.25, 45), speed 10 m/s (36 km/h) or 3/128 m/s, direction 45 x 2 degrees.
+    static const struct {
+        uint8_t speed_whole;
+        uint8_t speed_frac;
+        const char* shown;
+    } speeds[] = {{0x0A, 0, " 36.0 km/h"}, {0x00, 3, " 0.1 km/h"}};
+
     opts->aggressive_framesync = 0;
     opts->dmr_crc_relaxed_default = 1;
     state->currentslot = 0;
     int rc = 0;
-    for (int corrupt = 0; corrupt <= 1; ++corrupt) {
-        for (int payload = 0; payload <= 1; ++payload) {
-            opts->payload = payload;
-            uint8_t user[32] = {0x00, 0x20, 0x00, 0x3F, 0x00, 0x0F, 0xA1};
-            DSD_MEMCPY(user + 7, lrrp_doc, sizeof lrrp_doc);
-            const uint64_t before = state->event_history_s[0].push_seq;
-            send_sap3(opts, state, user, 7U + sizeof lrrp_doc, 3, !corrupt);
-            const Event_History* notice = newest_row(state, 0);
-            const int motion = strstr(notice->event_string, "km/h") != NULL
-                               || strstr(state->dmr_lrrp_gps[0], "km/h") != NULL
-                               || strstr(state->dmr_lrrp_gps[0], " 90") != NULL;
-            const int want = !corrupt;
-            if (state->event_history_s[0].push_seq != before + 1U || motion != want
-                || (want && strstr(notice->event_string, "36.00 km/h") == NULL)) {
-                DSD_FPRINTF(stderr, "\nLRRP summary, %s, -Z %d: motion %d (want %d): '%s'\n",
-                            corrupt ? "CRC ERR" : "clean", payload, motion, want, notice->event_string);
-                rc = 1;
+    for (size_t sp = 0; sp < sizeof speeds / sizeof speeds[0]; ++sp) {
+        const uint8_t lrrp_doc[] = {
+            0x07, 16, 0x22, 0, 0x66, 0x10, 0, 0, 0, 0x20, 0, 0, 0, 0x6C, speeds[sp].speed_whole, speeds[sp].speed_frac,
+            0x56, 45};
+        for (int corrupt = 0; corrupt <= 1; ++corrupt) {
+            for (int payload = 0; payload <= 1; ++payload) {
+                opts->payload = payload;
+                uint8_t user[32] = {0x00, 0x20, 0x00, 0x3F, 0x00, 0x0F, 0xA1};
+                DSD_MEMCPY(user + 7, lrrp_doc, sizeof lrrp_doc);
+                const uint64_t before = state->event_history_s[0].push_seq;
+                send_sap3(opts, state, user, 7U + sizeof lrrp_doc, 3, !corrupt);
+                const Event_History* notice = newest_row(state, 0);
+                const int motion = strstr(notice->event_string, "km/h") != NULL
+                                   || strstr(state->dmr_lrrp_gps[0], "km/h") != NULL
+                                   || strstr(state->dmr_lrrp_gps[0], " 90") != NULL;
+                const int want = !corrupt;
+                if (state->event_history_s[0].push_seq != before + 1U || motion != want
+                    || (want && strstr(notice->event_string, speeds[sp].shown) == NULL)) {
+                    DSD_FPRINTF(stderr, "\nLRRP summary, %s, -Z %d: motion %d (want %d, '%s'): '%s'\n",
+                                corrupt ? "CRC ERR" : "clean", payload, motion, want, speeds[sp].shown,
+                                notice->event_string);
+                    rc = 1;
+                }
             }
         }
     }
