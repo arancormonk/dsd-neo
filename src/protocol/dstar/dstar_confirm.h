@@ -120,8 +120,9 @@ int dstar_confirm_is_confirmed(const dsd_state* state);
  * counted for it).
  *
  * An RF header begins another transmission and leaves the confirmation standing (issue #890: the voice behind a
- * header whose CRC failed still plays on it). That is not this transmission's proof: until it earns its own, the
- * decoder tells the hunt no place for its next resynchronization word and coasts no missed one (issue #1124).
+ * header whose CRC failed still plays on it). That is not this transmission's proof: on it alone the decoder tells
+ * the hunt no place for the next resynchronization word and coasts no damaged one (issue #1124). An exact word tells
+ * the place of the next on its own, confirmed or not; a coast always wants this transmission's own confirmation.
  */
 int dstar_confirm_holds_for_tx(const dsd_state* state);
 

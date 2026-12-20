@@ -1804,7 +1804,9 @@ Notes
   ProVoice, which noise does not supply twice in a row. The words are matched exactly, except a D-STAR word at the
   place the superframe before it expects the next one: there up to 3 of its 24 bits may be wrong, and once a
   transmission is confirmed one such word in a row may have up to 7 wrong bits (its superframe still plays; a second
-  ends the reading). The D-STAR end pattern ends the call with up to 3 of its 48 bits wrong. A real call therefore pays at most one frame of withheld
+  ends the reading). The D-STAR end pattern ends the call with up to 3 of its 48 bits wrong. A symbol capture
+  (`-i capture.bin`) is matched exactly throughout, so it can play fewer frames than the run that wrote it. A real
+  call therefore pays at most one frame of withheld
   credit at the very start, and none at all when it opens with a decodable header, while an isolated false match on
   either profile buys nothing.
 - NXDN announces nothing until a frame's content checks out. Its 10-symbol sync word and one-parity-bit LICH are weak

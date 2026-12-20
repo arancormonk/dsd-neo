@@ -18,6 +18,7 @@
 #include <dsd-neo/protocol/dstar/dstar.h>
 #include <dsd-neo/protocol/dstar/dstar_const.h>
 #include <dsd-neo/protocol/dstar/dstar_header.h>
+#include <dsd-neo/runtime/exitflag.h>
 #include <dsd-neo/runtime/telemetry.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -63,7 +64,7 @@ enum {
 /*
  * The last bits read of the transmission's frames, for the end pattern: newest in bit 0, @c count of them (at most
  * 48) read since the header or the sync the frames follow; @c max_errors, the wrong bits a match may have
- * (DSTAR_END_MAX_BIT_ERRORS; 0 for a symbol capture, which replays as it was decoded: dstar_end_window_init()).
+ * (DSTAR_END_MAX_BIT_ERRORS; 0 for a symbol capture, which is matched exactly as before: dstar_end_window_init()).
  * @c clock and @c read: the symbol clock when the frames' read began and the symbols read since, for the reads that
  * committed none (dstar_read_lost()).
  *
@@ -89,8 +90,9 @@ typedef struct {
 
 /* Whether the input replays symbols a capture stored. What its hunt read it stored as signs, which an in-frame reader
    takes back as its dibits (apply_symbol_replay_fixup()), and a superframe that hunt searched through cannot be read
-   from them: a capture decodes as it did when it was made, with the exact end pattern, the slot read as it was and no
-   expected word (issue #1124). */
+   from them: a capture is decoded as captures were before, with the exact end pattern, the slot read as it was and no
+   expected word (issue #1124). One written by a run that took a tolerant word, a coast or a damaged end therefore
+   plays less than that run did. */
 static int
 dstar_input_is_symbol_capture(const dsd_opts* opts) {
     return opts->audio_in_type == AUDIO_IN_SYMBOL_BIN || opts->audio_in_type == AUDIO_IN_SYMBOL_FLT;
@@ -160,12 +162,23 @@ dstar_read_stream_broke(const dsd_state* state, const dstar_read_start* start) {
     return state->symbol_clock_epoch != start->epoch || state->symbol_clock_input != start->input;
 }
 
-/* The input ended under the frames' reads (@p w, NULL before any): a fallback is pending, or a read committed no
- * symbol (dstar_read_lost()). A frame's read stops on the first such symbol: nothing more is asked of an input that is
- * over, and the symbol capture (-c) records no more of what the reader stands in. */
+/* The input ended under the frames' reads (@p w, NULL before any): a fallback is pending, a read committed no symbol,
+ * or the reader asked the run to stop (a symbol file commits the erasure it stands in for its missing last symbol
+ * and raises the exit flag, as dsd_state_note_input_end() takes it for other decoders). A frame's read stops on the
+ * first such symbol: nothing more is asked of an input that is over, and the symbol capture (-c) records no more of
+ * what the reader stands in. */
 static int
 dstar_input_is_over(const dsd_state* state, const dstar_end_window* w) {
-    return state->input_fallback_pending || (w != NULL && state->symbol_clock - w->clock != w->read);
+    return state->input_fallback_pending || dsd_exitflag_load() == 1
+           || (w != NULL && state->symbol_clock - w->clock != w->read);
+}
+
+/* A frame's read goes no further (dstar_read_lost() holds for its caller): the input is over, or the stream changed
+ * under it. What a changed stream sends next is the new stream's, and reading the frame out would take an exact word
+ * of it from the hunt. */
+static int
+dstar_frame_read_stops(const dsd_state* state, const dstar_read_start* start, const dstar_end_window* w) {
+    return dstar_input_is_over(state, w) || dstar_read_stream_broke(state, start);
 }
 
 /* A carrier boundary, an input interruption (dsd_state_frame_read_lost()) or a break in the stream cut the read; or
@@ -247,14 +260,24 @@ dstar_read_ended_on_stream(dsd_state* state, const dstar_read_start* start, int 
    (dstar_coast_meets_sync_word()), which the caller hands back to the hunt. */
 enum { DSTAR_FRAME_MEETS_WORD = -1 };
 
-/* Whether the last 24 symbols, as the hunt reads them (the sign of each: dsd_frame_sync_symbol_sign_back()), are an
-   exact D-STAR sync word: the resynchronization word or a header's, in either polarity. */
+/* Whether the frames are read at inverted polarity (the sync's, voice or header). */
 static int
-dstar_hunt_reads_sync_word(const dsd_state* state) {
+dstar_reads_inverted(const dsd_state* state) {
+    return state->synctype == DSD_SYNC_DSTAR_VOICE_NEG || state->synctype == DSD_SYNC_DSTAR_HD_NEG;
+}
+
+/* Whether the last 24 symbols, as the hunt reads them (the sign of each: dsd_frame_sync_symbol_sign_back()), are an
+   exact D-STAR sync word: the resynchronization word or a header's, in either polarity; with @p own_word_only, only
+   the resynchronization word in the polarity the frames are read in. */
+static int
+dstar_hunt_reads_sync_word(const dsd_state* state, int own_word_only) {
     static const char* const words[] = {DSTAR_SYNC, INV_DSTAR_SYNC, DSTAR_HD, INV_DSTAR_HD};
     char window[DSTAR_DATA_SYMBOLS];
     for (int i = 0; i < DSTAR_DATA_SYMBOLS; i++) {
         window[i] = dsd_frame_sync_symbol_sign_back(state, DSTAR_DATA_SYMBOLS - 1 - i);
+    }
+    if (own_word_only) {
+        return memcmp(window, words[dstar_reads_inverted(state) ? 1 : 0], DSTAR_DATA_SYMBOLS) == 0;
     }
     for (size_t k = 0U; k < sizeof(words) / sizeof(words[0]); k++) {
         if (memcmp(window, words[k], DSTAR_DATA_SYMBOLS) == 0) {
@@ -271,7 +294,7 @@ dstar_hunt_reads_sync_word(const dsd_state* state) {
  * the hunt (issue #1124). A coast is never taken on a symbol capture. */
 static int
 dstar_coast_meets_sync_word(const dsd_state* state, int coasted) {
-    return coasted && dstar_hunt_reads_sync_word(state);
+    return coasted && dstar_hunt_reads_sync_word(state, 0);
 }
 
 /* One voice frame, 24 symbols at a time: its 72 symbols land on the interleave schedule, each cell with its symbol's
@@ -279,11 +302,12 @@ dstar_coast_meets_sync_word(const dsd_state* state, int coasted) {
  * which the decoder never reads. Returns the step (1-3, each 24 symbols) at whose end the 48 bits read are the end
  * pattern, as soon as they are, or 0: the rest of the frame is not read, it is no part of this transmission. A match on
  * step 1 holds the data frame before the voice frame; one on step 2 or 3 holds none. The read also stops, with 0, on
- * the first symbol the ended input did not supply (dstar_input_is_over(): the caller's dstar_read_lost() holds), and,
- * in a coasted superframe (@p coasted), with DSTAR_FRAME_MEETS_WORD on an exact sync word. */
+ * the first symbol an ended input did not supply or a changed stream sent (dstar_frame_read_stops(), @p start the
+ * stream the read began on: the caller's dstar_read_lost() holds), and, in a coasted superframe (@p coasted), with
+ * DSTAR_FRAME_MEETS_WORD on an exact sync word. */
 static int
 dstar_read_voice_frame(dsd_opts* opts, dsd_state* state, dsd_vocoder_soft_bit ambe_fr[4][24], dstar_end_window* w,
-                       int coasted) {
+                       const dstar_read_start* start, int coasted) {
     DSD_MEMSET(ambe_fr, 0, sizeof(dsd_vocoder_soft_bit) * 4U * 24U);
     for (int i = 0; i < DSTAR_VOICE_SYMBOLS; i++) {
         float symbol = 0.0f;
@@ -292,7 +316,7 @@ dstar_read_voice_frame(dsd_opts* opts, dsd_state* state, dsd_vocoder_soft_bit am
         cell->bit = (uint8_t)(dibit & 1);
         cell->reliability = dsd_two_level_symbol_reliability(opts, state, symbol);
         dstar_end_window_push(w, dibit);
-        if (dstar_input_is_over(state, w)) {
+        if (dstar_frame_read_stops(state, start, w)) {
             return 0;
         }
         if ((i % DSTAR_DATA_SYMBOLS) == DSTAR_DATA_SYMBOLS - 1 && dstar_end_window_is_end(w)) {
@@ -306,15 +330,16 @@ dstar_read_voice_frame(dsd_opts* opts, dsd_state* state, dsd_vocoder_soft_bit am
 }
 
 /* One data frame's 24 hard symbols into @p out; 1 when the 48 bits ending with it are the end pattern. The read
- * stops as a voice frame's does: with 0 on the first symbol an ended input did not supply, and in a coasted
- * superframe with DSTAR_FRAME_MEETS_WORD on an exact sync word. */
+ * stops as a voice frame's does: with 0 on the first symbol an ended input did not supply or a changed stream sent,
+ * and in a coasted superframe with DSTAR_FRAME_MEETS_WORD on an exact sync word. */
 static int
-dstar_read_data_frame(dsd_opts* opts, dsd_state* state, uint8_t* out, dstar_end_window* w, int coasted) {
+dstar_read_data_frame(dsd_opts* opts, dsd_state* state, uint8_t* out, dstar_end_window* w,
+                      const dstar_read_start* start, int coasted) {
     for (int i = 0; i < DSTAR_DATA_SYMBOLS; i++) {
         const int dibit = get_dibit_and_analog_signal(opts, state, NULL);
         out[i] = (uint8_t)dibit;
         dstar_end_window_push(w, dibit);
-        if (dstar_input_is_over(state, w)) {
+        if (dstar_frame_read_stops(state, start, w)) {
             return 0;
         }
         if (i < DSTAR_DATA_SYMBOLS - 1 && dstar_coast_meets_sync_word(state, coasted)) {
@@ -341,12 +366,6 @@ dstar_resync_word_errors(const uint8_t* data) {
 static dstar_read_outcome
 dstar_end_or_lost(const dsd_state* state, const dstar_read_start* start, const dstar_end_window* w) {
     return dstar_read_lost(state, start, w) ? DSTAR_READ_LOST : DSTAR_READ_END;
-}
-
-/* Whether the frames are read at inverted polarity (the sync's, voice or header). */
-static int
-dstar_reads_inverted(const dsd_state* state) {
-    return state->synctype == DSD_SYNC_DSTAR_VOICE_NEG || state->synctype == DSD_SYNC_DSTAR_HD_NEG;
 }
 
 /* What the superframe being read is, for the data frame that follows it (dstar_read_resync_slot()) and its slow
@@ -397,8 +416,8 @@ dstar_frame_done(dsd_opts* opts, dsd_state* state) {
    still ahead (the comment above dstar_read_resync_slot()). */
 static void
 dstar_hand_slot_back(const dsd_opts* opts, dsd_state* state, int n, const dstar_superframe* sf) {
-    /* A symbol capture replays as it was decoded, and a read past the data frame has no word left ahead of it: the
-       symbols read, as before. */
+    /* A symbol capture is decoded as captures were before, and a read past the data frame has no word left ahead of
+       it: the symbols read, as before. */
     if (n >= DSTAR_DATA_SYMBOLS || dstar_input_is_symbol_capture(opts)) {
         dsd_frame_sync_hand_back_symbols(state, n);
         return;
@@ -428,10 +447,16 @@ dstar_read_resync_slot(dsd_opts* opts, dsd_state* state, dstar_end_window* w, co
         if ((n == DSTAR_DATA_SYMBOLS && ends_on_slot) || (n == DSTAR_END_BITS && ends_after_slot)) {
             return DSTAR_READ_END;
         }
-        /* Not while an end that began before the slot can still complete on it: only a header's sync 13 symbols early
-           is within three bits of that end where the word ends, and the old exact hunt could not see a word that begins
-           before the slot, so reading that end out loses nothing it found. */
-        if (!capture && !ends_on_slot && dstar_hunt_reads_sync_word(state)) {
+        /* A word that ends inside the data frame began in the voice frame before it, where the exact hunt before
+           never looked: only this transmission's own word slipped early is taken there, in the polarity it is read
+           in. Any other match (a header's sync, the other polarity) would be the voice frame's last bits and the
+           frame's first by chance, and would cost a clean signal two superframes. From the 24th symbol on, the 24
+           symbols are the data frame's and what follows it, where the hunt always looked: any D-STAR sync word.
+           And not while an end that began before the data frame can still complete on it. Where the slicer and the
+           hunt's signs read the symbols alike, no resynchronization word at any shift leaves such an end within its
+           three bits; where they differ, the end is read out and a word passed, which the hunt before never saw. */
+        const int own_word_only = n < DSTAR_DATA_SYMBOLS;
+        if (!capture && !ends_on_slot && dstar_hunt_reads_sync_word(state, own_word_only)) {
             dsd_frame_sync_hand_back_word(state, DSTAR_DATA_SYMBOLS);
             return DSTAR_READ_ON;
         }
@@ -469,7 +494,7 @@ dstar_read_superframe(dsd_opts* opts, dsd_state* state, dstar_end_window* w, con
        A coasted superframe's slow data is not decoded at all (issue #1124): no word placed its grid, a slow-data text
        block has no check of its own, and what a lost end is followed by must not reach the call's record. */
     for (int j = 0; j < DSTAR_SUPERFRAME_FRAMES; j++) {
-        const int end = dstar_read_voice_frame(opts, state, ambe_fr, w, sf->coasted);
+        const int end = dstar_read_voice_frame(opts, state, ambe_fr, w, &sf->start, sf->coasted);
         if (dstar_read_lost(state, &sf->start, w)) {
             return DSTAR_READ_LOST;
         }
@@ -496,7 +521,8 @@ dstar_read_superframe(dsd_opts* opts, dsd_state* state, dstar_end_window* w, con
             dstar_frame_done(opts, state);
             break;
         }
-        const int data_end = dstar_read_data_frame(opts, state, sd + ((size_t)j * DSTAR_DATA_SYMBOLS), w, sf->coasted);
+        const int data_end =
+            dstar_read_data_frame(opts, state, sd + ((size_t)j * DSTAR_DATA_SYMBOLS), w, &sf->start, sf->coasted);
         if (data_end > 0) {
             return dstar_end_or_lost(state, &sf->start, w);
         }
@@ -609,7 +635,7 @@ static dstar_read_outcome
 dstar_read_frame_zero(dsd_opts* opts, dsd_state* state, dstar_end_window* w, const dstar_read_start* start,
                       int* word_errors) {
     dsd_vocoder_soft_bit ambe_fr[4][24];
-    const int end = dstar_read_voice_frame(opts, state, ambe_fr, w, 0);
+    const int end = dstar_read_voice_frame(opts, state, ambe_fr, w, start, 0);
     if (dstar_read_lost(state, start, w)) {
         return DSTAR_READ_LOST;
     }
@@ -622,7 +648,7 @@ dstar_read_frame_zero(dsd_opts* opts, dsd_state* state, dstar_end_window* w, con
         dsd_play_synthesized_voice(opts, state);
     }
     uint8_t resync[DSTAR_DATA_SYMBOLS];
-    if (dstar_read_data_frame(opts, state, resync, w, 0)) {
+    if (dstar_read_data_frame(opts, state, resync, w, start, 0)) {
         return dstar_end_or_lost(state, start, w);
     }
     /* A carrier boundary, an input interruption or a break in the stream inside the word's frame: what follows is not

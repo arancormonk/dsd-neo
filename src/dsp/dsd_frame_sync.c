@@ -4554,7 +4554,7 @@ frame_sync_dstar_expected_stream_holds(const frame_sync_match_ctx* ctx, const fr
            && !dsd_state_carrier_settling(state, 24U) && !dsd_frame_sync_off_thread_tune_pending();
 }
 
-/* Demodulated input (a symbol capture replays as it was decoded) with D-STAR the only protocol whose matcher runs at
+/* Demodulated input (a symbol capture is matched exactly, as before) with D-STAR the only protocol whose matcher runs at
    the symbol. */
 static int
 frame_sync_dstar_expected_input_holds(const frame_sync_match_ctx* ctx) {

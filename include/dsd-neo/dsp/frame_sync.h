@@ -430,7 +430,7 @@ enum {
  * The window counts only while all of this holds, and is otherwise the exact hunt's alone: the call took the handed
  * back history up unbroken and read every symbol since from the same stream, each one committed (the symbol clock
  * stands where the word ends); the transmission is the one that set the expectation (dsd_state::dstar_tx_seq); the
- * input is demodulated (a symbol capture stores what a hunt read as signs, and replays as it was decoded) and still
+ * input is demodulated (a symbol capture stores what a hunt read as signs, and is matched exactly as before, whichever build wrote it) and still
  * running; D-STAR is the only protocol whose matcher runs at that symbol, and every symbol the call read was stored as
  * a sign (the CQPSK hunt's four-level decisions are none); no carrier change is
  * settling and no tune awaits reconciling; and the window does not end in the first 8 symbols or more of an exact

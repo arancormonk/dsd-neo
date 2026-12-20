@@ -19093,12 +19093,18 @@ Private per-protocol modules worth knowing about:
   coasts none. With the symbols read of the data frame go the 23 before it (`DSTAR_SLOT_LEAD_SYMBOLS`), so a word that
   arrives up to 23 symbols early and ends behind the symbols read is in the hunt's window where it ends and is
   matched exactly before its expected place can be coasted; one that ends inside the symbols read (its last bits can
-  pass for the end pattern's start) stops the read on its last symbol, as any exact D-STAR sync word in the hunt's
-  reading does at any symbol of that read, and is handed back as a word (`dsd_frame_sync_hand_back_word()`). Not
-  while an end that began 24 symbols before the data frame can still complete on it: only a header's sync 13 symbols
-  early is within three bits of that end where the word ends, and the exact hunt before never saw a word that begins
-  before the data frame, so reading that end out loses nothing it found. One more than 23 symbols early is not seen
-  there. `processDSTAR()` reads how the hunt entered the frame
+  pass for the end pattern's start) stops the read on its last symbol and is handed back as a word
+  (`dsd_frame_sync_hand_back_word()`). Inside the data frame that is this transmission's own word only, in the
+  polarity it is read in: any other match there (a header's sync, the other polarity) would be the voice frame's last
+  bits and the frame's first by chance, where the exact hunt before never looked, and would cost a clean signal two
+  superframes. From the frame's 24th symbol on, the 24 symbols are the data frame's and what follows it, and any exact
+  D-STAR sync word in the hunt's reading stops the read (a new transmission's header behind its bit synchronization,
+  which the tolerant end would read past; an end pattern whose wrong bits 21, 25 and 26 make its bits 11 to 34 that
+  header word is taken for the header, as the exact hunt took it). Not while an end that began 24 symbols before the
+  data frame can still complete on it: where the slicer and the hunt's signs read the symbols alike, no
+  resynchronization word at any shift leaves that end within its three bits; where they differ, the end is read out
+  and the word passed, which the hunt before never saw. One more than 23 symbols early is not seen there.
+  `processDSTAR()` reads how the hunt entered the frame
   (`dsd_state::dstar_resync_kind`): a tolerant word is weak evidence as an exact one; a coasted superframe plays on the
   confirmation the transmission holds, decodes no slow data at either place a superframe decodes it and drops what
   was being assembled (`dstar_sd_state_clear()`: no word placed its grid, a text block has no check, and a message or
@@ -19111,7 +19117,9 @@ Private per-protocol modules worth knowing about:
   exact again and the matchless pass ends the call as before. A coast is a frame read like any other: on a streaming
   PCM input that falls silent it waits for its samples, where a hunt would have given way to commands and scan
   timers. Symbol captures get none of it (`dstar_input_is_symbol_capture()`: a capture
-  stores what its hunt read as signs, which an in-frame reader would take back as dibits) and decode as they did.
+  stores what its hunt read as signs, which an in-frame reader would take back as dibits) and are decoded with exact
+  matching as before, whichever build wrote them: one written by a run that took a tolerant word, a coast or a damaged
+  end plays less than that run did.
   Every D-STAR read (the header's 660 symbols, voice frame 0 and its word, the superframe, the data frame after it)
   also counts a break in the stream as a cut (`dstar_read_start`: the symbol clock's epoch or input moved with no
   carrier boundary and no interruption, as when a TCP PCM input reconnects or an I/Q replay loop restarts on the same
@@ -19129,9 +19137,13 @@ Private per-protocol modules worth knowing about:
   the transmission standing. And a frame read from an input that has ended is dropped like a cut frame
   (`dstar_read_lost()`): one any of whose reads committed no symbol (the symbol clock did not advance by the symbols
   read: a headless input returns without one) or was read with `dsd_state::input_fallback_pending` standing (a file
-  or TCP input that falls back to another goes on committing zeros until the frame ends). A voice or data frame's
-  read stops on the first such symbol (`dstar_input_is_over()`), so no more is asked of the input and a symbol
-  capture (`-c`) records no more of what the reader stands in. Nothing is decoded from an input that is over, in a
+  or TCP input that falls back to another goes on committing zeros until the frame ends), or with the exit flag
+  raised (a symbol file commits the erasure it stands in for its missing last symbol and asks the run to stop, which
+  `dsd_state_note_input_end()` takes the same way for other decoders). A voice or data frame's read stops on the first
+  such symbol, and on the first symbol a changed stream sent (`dstar_frame_read_stops()`), so no more is asked of an
+  input that is over, a symbol capture (`-c`) records no more of what the reader stands in, and an exact word of the
+  new stream is left to the hunt. A replay loop too short to hold three words never plays again after its first
+  pass: each restart is a stream change, which retires the transmission. Nothing is decoded from an input that is over, in a
   coasted superframe or any other (`DSTAR_PROCESS`).
   `processDSTAR_HD()` decodes the RF header, then reads voice frame 0 and the word in its data frame (JARL STD 6.0
   4.1.2 (c)), then the same superframe, so the first superframe's slow data is aligned (a header rebroadcast in it is

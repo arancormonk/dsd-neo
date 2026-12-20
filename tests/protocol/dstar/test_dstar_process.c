@@ -123,6 +123,10 @@ static int uncommitted_from = -1;
 /* The stream position whose read finds a file or TCP input ended, with a fallback input to switch to: from there the
    reader commits zeros until the frame ends and dsd_state::input_fallback_pending stands; -1 for none. */
 static int fallback_from = -1;
+/* The stream position whose read finds a symbol file ended: the reader commits the erasure it stands in and asks the
+   run to stop (the exit flag); -1 for none. */
+static int exit_from = -1;
+volatile uint8_t exitflag = 0;
 /* What a scan quiet check heard through the content-evidence hook: how many notes, and the last one's level. */
 static int quiet_notes;
 static int quiet_level;
@@ -215,6 +219,9 @@ note_read(dsd_state* state) {
     if (state != NULL && fallback_from >= 0 && stream_pos >= fallback_from) {
         state->input_fallback_pending = 1;
     }
+    if (exit_from >= 0 && stream_pos >= exit_from) {
+        exitflag = 1;
+    }
     /* What dsd_symbol.c's read leaves behind for a symbol it committed. */
     if (state != NULL && (uncommitted_from < 0 || stream_pos < uncommitted_from)) {
         state->symbol_clock++;
@@ -255,6 +262,8 @@ reset_counters(void) {
     stream_break_at = -1;
     uncommitted_from = -1;
     fallback_from = -1;
+    exit_from = -1;
+    exitflag = 0;
     quiet_notes = 0;
     quiet_level = 0;
     call_end_calls = 0;
@@ -1034,12 +1043,14 @@ test_end_pattern_within_three_bits_ends_the_call(void) {
         }
     }
     /* Every single wrong bit ends it, at each of the three places a pattern can start on the grid. */
-    static const int starts[3] = {
+    static const int starts[4] = {
         (4 * DSTAR_FRAME_DIBITS) + DSTAR_VOICE_DIBITS_PER_FRAME,
         5 * DSTAR_FRAME_DIBITS,
         (5 * DSTAR_FRAME_DIBITS) + 24,
+        /* From a voice frame's last 24 symbols through its data frame: the end the data frame's read completes. */
+        (5 * DSTAR_FRAME_DIBITS) + 48,
     };
-    for (int c = 0; c < 3; c++) {
+    for (int c = 0; c < 4; c++) {
         for (int bit = 0; bit < 48; bit++) {
             dsd_opts* const opts = fixture_opts();
             dsd_state* const state = fixture_state();
@@ -1568,6 +1579,7 @@ test_slot_read_past_its_frame_stops_on_a_sync_word(void) {
         state->dstar_confirmed = 1;
         script_bits(slot - early, RESYNC_WORD, 24);
         if (inverted) {
+            state->synctype = DSD_SYNC_DSTAR_VOICE_NEG;
             script_hunt_word(slot - early, INV_DSTAR_SYNC);
         }
         /* The symbol the read stops on with no word seen: the first by which neither an end begun in the slot nor
@@ -1603,8 +1615,26 @@ test_slot_read_past_its_frame_stops_on_a_sync_word(void) {
     }
     assert(stopped_on_word >= 10 && left_to_hunt >= 10);
 
-    /* A symbol capture replays as it was decoded: an exact word that ends on the slot's first symbol stops nothing,
-       and that symbol goes back as before. */
+    /* Only this transmission's own word, in the polarity it is read in, is taken where it ends inside the data
+       frame: a header's sync word or the other polarity's word there is the voice frame's last bits and the frame's
+       first by chance (a clean signal would lose two superframes to it), and the read goes on as if it were not
+       there. */
+    static const char* const chance_words[3] = {INV_DSTAR_HD, DSTAR_HD, INV_DSTAR_SYNC};
+    for (int k = 0; k < 3; k++) {
+        for (int ends = 1; ends <= 23; ends += 11) {
+            DSD_MEMSET(state, 0, sizeof(*state));
+            reset_counters();
+            state->dstar_confirmed = 1;
+            script_bits(slot, RESYNC_WORD, 24);
+            script_hunt_word(slot + ends - 24, chance_words[k]);
+            assert(processDSTAR(opts, state) == 1);
+            assert(word_back_calls == 0 && hand_back_calls == 1 && expect_calls == 1);
+            assert(handed_back == 15 + DSTAR_SLOT_LEAD && hand_back_pos == slot + 15);
+        }
+    }
+
+    /* A symbol capture is matched as captures were before: an exact word that ends on the slot's first symbol stops
+       nothing, and that symbol goes back as before. */
     DSD_MEMSET(opts, 0, sizeof(*opts));
     DSD_MEMSET(state, 0, sizeof(*state));
     opts->audio_in_type = AUDIO_IN_SYMBOL_BIN;
@@ -1671,6 +1701,8 @@ test_read_across_a_stream_break_is_dropped_and_retires_the_transmission(void) {
             assert(processDSTAR(opts, state) == 0);
 
             assert(state->carrier_seq == 0U && state->input_interrupted == 0);
+            /* The read stops on the first symbol of the new stream: what follows it is the hunt's. */
+            assert(stream_pos == breaks[b] + 1);
             assert(mbe_frame_calls == (confirmed ? played[b] : 0));
             /* The slow data was whole before a break in the slot, and decoded. */
             assert(slow_data_calls == (b == 3 ? 1 : 0));
@@ -1962,11 +1994,13 @@ test_frames_read_past_the_inputs_end_are_dropped(void) {
         DSTAR_SUPERFRAME_DIBITS + 2,
     };
     static const int played[4] = {5, 6, 20, 21};
-    for (int kind = DSD_DSTAR_RESYNC_EXACT; kind <= 2 * DSD_DSTAR_RESYNC_MISSED + 1; kind++) {
-        /* Each way of entering the superframe, with a headless input (no symbol committed past its end) and with one
-           that has a fallback (zeros committed, the fallback pending). */
-        const int fallback = kind > DSD_DSTAR_RESYNC_MISSED;
-        const int entered = fallback ? kind - DSD_DSTAR_RESYNC_MISSED - 1 : kind;
+    for (int kind = DSD_DSTAR_RESYNC_EXACT; kind <= 3 * DSD_DSTAR_RESYNC_MISSED + 2; kind++) {
+        /* Each way of entering the superframe, with a headless input (no symbol committed past its end), with one
+           that has a fallback (zeros committed, the fallback pending) and with a symbol file (an erasure committed,
+           the exit flag raised). */
+        const int how = kind / (DSD_DSTAR_RESYNC_MISSED + 1);
+        const int fallback = how == 1;
+        const int entered = kind % (DSD_DSTAR_RESYNC_MISSED + 1);
         for (int e = 0; e < 4; e++) {
             DSD_MEMSET(opts, 0, sizeof(*opts));
             DSD_MEMSET(state, 0, sizeof(*state));
@@ -1978,6 +2012,8 @@ test_frames_read_past_the_inputs_end_are_dropped(void) {
             script_bits(DSTAR_SUPERFRAME_DIBITS, RESYNC_WORD, 24);
             if (fallback) {
                 fallback_from = ends[e];
+            } else if (how == 2) {
+                exit_from = ends[e];
             } else {
                 uncommitted_from = ends[e];
             }

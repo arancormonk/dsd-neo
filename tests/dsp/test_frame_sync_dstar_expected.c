@@ -297,6 +297,8 @@ test_word_within_three_bits_at_the_place_is_accepted(void) {
                 stream_flip(SLOT + k_flips[i]);
             }
             decoder_hands_back(opts, state, 15, inverted, 0);
+            /* The count of tolerant accepts goes on from what it held. */
+            state->dstar_resync_tolerant_syncs = 5U;
             const float max = state->max;
             const float min = state->min;
             const float center = state->center;
@@ -306,14 +308,14 @@ test_word_within_three_bits_at_the_place_is_accepted(void) {
                 assert(g_pos == PLACE);
                 assert(state->dstar_resync_kind == DSD_DSTAR_RESYNC_TOLERANT);
                 assert(state->dstar_resync_bit_errors == wrong);
-                assert(state->dstar_resync_tolerant_syncs == 1U && state->dstar_resync_coasts == 0U);
+                assert(state->dstar_resync_tolerant_syncs == 6U && state->dstar_resync_coasts == 0U);
                 assert(state->lastsynctype == sync && state->carrier == 1);
                 /* No warm start and no blend of the extremes: a word with wrong symbols is no level reference. */
                 assert(same_level(state->max, max) && same_level(state->min, min) && same_level(state->center, center));
             } else {
                 assert(sync == DSD_SYNC_NONE);
                 assert(state->dstar_resync_kind == KIND_UNSET);
-                assert(state->dstar_resync_tolerant_syncs == 0U);
+                assert(state->dstar_resync_tolerant_syncs == 5U);
             }
             end_session(state);
         }
@@ -387,17 +389,22 @@ test_missed_word_is_coasted_only_where_allowed(void) {
                 decoder_hands_back(opts, state, 4, inverted, coast);
                 const float max = state->max;
                 const float min = state->min;
+                /* The diagnostics count on from what they held. */
+                state->dstar_resync_coasts = 9U;
+                state->dstar_resync_tolerant_syncs = 5U;
                 const int sync = hunt(opts, state);
-                if (coast && errors <= DSD_DSTAR_RESYNC_COAST_MAX_BIT_ERRORS) {
+                /* Seven wrong bits are coasted and eight are not, whatever the header's constant says. */
+                if (coast && wrong <= 7) {
                     assert(sync == (inverted ? DSD_SYNC_DSTAR_VOICE_NEG : DSD_SYNC_DSTAR_VOICE_POS));
                     assert(g_pos == PLACE);
                     assert(state->dstar_resync_kind == DSD_DSTAR_RESYNC_MISSED);
                     assert(state->dstar_resync_bit_errors == errors);
-                    assert(state->dstar_resync_coasts == 1U && state->dstar_resync_tolerant_syncs == 0U);
+                    assert(state->dstar_resync_coasts == 10U && state->dstar_resync_tolerant_syncs == 5U);
                     assert(same_level(state->max, max) && same_level(state->min, min));
                 } else {
                     assert(sync == DSD_SYNC_NONE);
-                    assert(state->dstar_resync_kind == KIND_UNSET && state->dstar_resync_coasts == 0U);
+                    assert(state->dstar_resync_kind == KIND_UNSET);
+                    assert(state->dstar_resync_coasts == 9U && state->dstar_resync_tolerant_syncs == 5U);
                 }
                 end_session(state);
             }
@@ -425,7 +432,13 @@ test_late_exact_word_is_not_pre_empted(void) {
             stream_put(words[w], 1, SLOT + late - 1);
             const int errors = place_errors(0);
             decoder_hands_back(opts, state, 1, 0, 1);
+            /* An exact accept clears the wrong bits of the accept before it and leaves the two counts alone. */
+            state->dstar_resync_bit_errors = 3U;
+            state->dstar_resync_tolerant_syncs = 5U;
+            state->dstar_resync_coasts = 9U;
             const int sync = hunt(opts, state);
+            assert(state->dstar_resync_bit_errors == 0U);
+            assert(state->dstar_resync_tolerant_syncs == 5U);
             /* Past the guard's 16 symbols only the coast's own limit keeps the place from being taken. */
             assert(late <= 16 || errors > DSD_DSTAR_RESYNC_COAST_MAX_BIT_ERRORS);
             if (sync != types[w] || g_pos != PLACE + late) {
@@ -433,10 +446,23 @@ test_late_exact_word_is_not_pre_empted(void) {
             }
             assert(sync == types[w]);
             assert(g_pos == PLACE + late);
-            assert(state->dstar_resync_kind == DSD_DSTAR_RESYNC_EXACT && state->dstar_resync_coasts == 0U);
+            assert(state->dstar_resync_kind == DSD_DSTAR_RESYNC_EXACT && state->dstar_resync_coasts == 9U);
             end_session(state);
         }
     }
+
+    /* The guard at its last shift, where the coast's own limit would not refuse the place: the voice word's first 16
+       symbols and then a header's word make a window five bits from the voice word, which ends in the header word's
+       first eight symbols. The header is matched where it is. */
+    init_session(opts, state);
+    stream_put(DSTAR_SYNC, 16, SLOT);
+    stream_put(DSTAR_HD, 24, SLOT + 16);
+    assert(place_errors(0) > 3 && place_errors(0) <= 7);
+    decoder_hands_back(opts, state, 1, 0, 1);
+    assert(hunt(opts, state) == DSD_SYNC_DSTAR_HD_POS);
+    assert(g_pos == PLACE + 16 && state->dstar_resync_kind == DSD_DSTAR_RESYNC_EXACT);
+    assert(state->dstar_resync_tolerant_syncs == 0U && state->dstar_resync_coasts == 0U);
+    end_session(state);
 
     /* The window three bits from the word that ends in the first nine symbols of a header's word, which completes 15
        symbols later: the header's. */
