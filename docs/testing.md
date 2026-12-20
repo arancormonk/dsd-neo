@@ -118,6 +118,19 @@ second extension, a block before the announced extension, an encryption header a
 the slot or one the decoder missed, a new symbol timeline or carrier) drop the packet and must give no notice; an armed
 SACK that announced no extension is dropped by it and gives only the response header's notice.
 
+`DMR_BLOCK_ECB_COVERAGE` sends zero-MI AES-128 and AES-256 (ECB) MNIS LRRP packets behind a Motorola encryption
+header through the burst handler, in strict mode and with `-F`, and checks the history row, the position feed, the
+slot string and the `-L` file. A packet whose last ECB block read holds the octet Motorola's CRC32 leaves out and a
+CRC32 octet, and one whose document runs into a block never received whole (one rate-3/4 block), give the
+encrypted-packet notice and no position; a document that ends with a block inside the CRC32 span, and the straddling
+block in a confirmed packet whose every CRC-9 passed, decode and publish; the confirmed packet with one failed or
+RAS-accepted CRC-9 gives nothing in strict mode and the encrypted-packet notice with `-F`. BP and RC4 on the same
+shapes decode as before. Defined short data whose header declares 32 bits of padding after one encrypted block of text
+pins the decided limit: the read range is the checked length, which reaches into a block never received whole, so it
+gives the encrypted-packet notice in both modes. `DMR_BLOCK_CRYPTO` pins the rule at the decrypter: whole covered
+blocks only, the CRC32 span and the CRC-9 octets together, an empty cover or read range decrypting nothing and
+leaving the payload as received.
+
 `DMR_RAS_SIGNATURE` pins the RAS signature (`dmr_ras_signature()`) per burst layout (eligible types, any nonzero
 reserved value, the distance gate of 4, a failed standard check, the Hytera 0x68 exclusion only where byte 1 is a
 FID or MFID, PI with FID 0x10 only) and runs BPTC-encoded bursts with chosen deinterleaved bit errors through the

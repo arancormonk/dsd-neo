@@ -1455,17 +1455,6 @@ dmr_udt_decoder(dsd_opts* opts, dsd_state* state, const uint8_t* block_bytes, ui
     state->event_crc_invalid[slot] = saved_crc_invalid;
 }
 
-static void DSD_ATTR_USED
-dmr_block_type1_decrypt_pdu(const dsd_opts* opts, dsd_state* state, uint8_t slot, uint16_t received_octets,
-                            uint8_t* decrypted_pdu) {
-    dmr_block_crypto_ctx ctx;
-
-    dmr_block_crypto_load_ctx(state, slot, received_octets, &ctx);
-    dmr_block_crypto_print_info(&ctx, opts ? opts->show_keys : 0);
-
-    *decrypted_pdu = dmr_block_crypto_decrypt_payload(state, slot, &ctx, opts ? opts->show_keys : 0);
-}
-
 //assemble the blocks as they come in, shuffle them into the unified dmr_pdu_sf
 typedef struct {
     dsd_opts* opts;
@@ -1483,6 +1472,9 @@ typedef struct {
     uint32_t crc_computed;
     uint32_t crc_extracted;
     uint32_t irrecoverable_errors;
+    /* Type 1: the first octet the packet CRC32 covers in dmr_pdu_sf (dmr_block_type1_update_crc()): 3 for Motorola's
+       compressed MNIS span, else 0. */
+    uint16_t crc_start;
     /* Type 1: the end (exclusive) of the octets the packet CRC32 covers in dmr_pdu_sf (dmr_block_type1_update_crc()),
        0 when none was computed. No payload decoder reads past it (issue #800, fail closed). */
     uint16_t crc_end;
@@ -1617,6 +1609,7 @@ dmr_block_type1_update_crc(dmr_block_assembler_ctx* ctx, uint16_t ctr) {
         return;
     }
     const uint16_t crc_bytes = (uint16_t)(ctr - overhead);
+    ctx->crc_start = skip;
     ctx->crc_end = (uint16_t)(skip + crc_bytes);
     ctx->crc_extracted = dmr_block_type1_extract_crc32(ctx->state, slot_idx, ctr);
     dmr_block_type1_pack_crc_bits(pdu + skip, crc_bytes, ctx->dmr_pdu_sf_bits);
@@ -2013,6 +2006,53 @@ dmr_block_type1_ras_header_exception(const dmr_block_assembler_ctx* ctx, uint8_t
                      && crc_invalid == DSD_CRC_RAS_UNVERIFIED);
 }
 
+/* The first octet of the document the payload decoders read: an MNIS payload's starts after the MNIS header's seven
+   octets, its service fields (octets 4-6) read before it (dmr_block_type1_handle_mnis()); any other SAP's starts at
+   the first octet (dmr_block_type1_handle_sap()). */
+static uint16_t
+dmr_block_type1_document_start(const dmr_block_assembler_ctx* ctx) {
+    return (ctx->state->data_p_head[ctx->slot] == 1U) ? 7U : 0U;
+}
+
+/* What a zero-MI AES (ECB) packet's checks cover, and how far its payload decoders read (dmr_block_crypto_ecb_cover):
+   they read from the keystream start to the end of the checked document (dmr_block_type1_checked_len()), and the
+   packet CRC32 covers its span (dmr_block_type1_update_crc()), which for Motorola's compressed MNIS data leaves out the
+   octet just before the CRC32. In TS 102 361-1 a confirmed block's CRC-9 covers its data octets, and the last block's
+   takes in the message CRC32, so a confirmed packet whose every block CRC-9 passed by the standard computation covers
+   every octet its blocks carried as well; an MNIS header's ten octets come before them, inside the CRC32 span. A
+   RAS-accepted or failed CRC-9 covers nothing, and an unconfirmed packet has none (dmr_block_type1_block_crc_flags()
+   is 0 for it too). */
+static void
+dmr_block_type1_ecb_cover(const dmr_block_assembler_ctx* ctx, dmr_block_crypto_ecb_cover* cover) {
+    const dsd_state* state = ctx->state;
+    const uint8_t slot = ctx->slot;
+    const uint16_t doc = dmr_block_type1_document_start(ctx);
+    cover->read_end = (int)doc + (int)dmr_block_type1_checked_len(ctx, doc, state->data_block_poc[slot]);
+    cover->crc32_start = ctx->crc_start;
+    cover->crc32_end = ctx->crc_end;
+    cover->crc9_start = 0;
+    cover->crc9_end = 0;
+    if (state->data_conf_data[slot] && dmr_block_type1_block_crc_flags(state, slot) == 0U) {
+        cover->crc9_start = (state->data_p_head[slot] == 1U) ? 10 : 0;
+        cover->crc9_end = (int)dmr_block_type1_received_octets(ctx);
+    }
+}
+
+/* Decrypts the packet's payload in place: 1 when it was, 0 when it stays encrypted. An ECB packet decrypts only where
+   its checks cover every octet read (dmr_block_type1_ecb_cover()); its cover is worked out for it alone. */
+static uint8_t DSD_ATTR_USED
+dmr_block_type1_decrypt_pdu(const dmr_block_assembler_ctx* ctx) {
+    dmr_block_crypto_ctx crypto;
+    const int show_keys = ctx->opts ? ctx->opts->show_keys : 0;
+
+    dmr_block_crypto_load_ctx(ctx->state, ctx->slot, dmr_block_type1_received_octets(ctx), &crypto);
+    if (dmr_block_crypto_is_ecb(&crypto)) {
+        dmr_block_type1_ecb_cover(ctx, &crypto.ecb);
+    }
+    dmr_block_crypto_print_info(&crypto, show_keys);
+    return dmr_block_crypto_decrypt_payload(ctx->state, ctx->slot, &crypto, show_keys);
+}
+
 static void
 dmr_block_type1_process_payload(dmr_block_assembler_ctx* ctx) {
     const uint8_t crc_invalid =
@@ -2027,8 +2067,7 @@ dmr_block_type1_process_payload(dmr_block_assembler_ctx* ctx) {
     uint8_t decrypted_pdu = enc_check ? 0 : 1;
 
     if (enc_check) {
-        dmr_block_type1_decrypt_pdu(ctx->opts, ctx->state, ctx->slot, dmr_block_type1_received_octets(ctx),
-                                    &decrypted_pdu);
+        decrypted_pdu = dmr_block_type1_decrypt_pdu(ctx);
     }
     // Decided after decryption, which it requires of a BP packet; the CRC32 verdict was taken before it, on what was
     // received.

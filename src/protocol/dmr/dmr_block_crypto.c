@@ -282,19 +282,41 @@ dmr_block_crypto_apply_aes_ofb(dsd_state* state, uint8_t slot, const dmr_block_c
     return 1;
 }
 
+int
+dmr_block_crypto_is_ecb(const dmr_block_crypto_ctx* ctx) {
+    return ctx != NULL && (ctx->alg == 4 || ctx->alg == 5) && ctx->mi == 0ULL;
+}
+
+/* Whether every octet of [@p from, @p to) lies inside a span the packet's checks cover (@p cover). */
+static int
+dmr_block_crypto_ecb_covered(const dmr_block_crypto_ecb_cover* cover, int from, int to) {
+    for (int o = from; o < to; o++) {
+        const int crc32 = o >= cover->crc32_start && o < cover->crc32_end;
+        const int crc9 = o >= cover->crc9_start && o < cover->crc9_end;
+        if (!crc32 && !crc9) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+/* ECB decrypts the 16-octet blocks from ctx->start that hold the octets the payload decoders read, up to
+   ctx->ecb.read_end, and only when each was received whole and lies inside what the packet's checks cover
+   (dmr_block_crypto_ecb_cover). Otherwise nothing is decrypted: a block reaching past the received octets would be
+   decrypted from octets that never arrived, and one holding an unchecked octet gives sixteen unverified ones. Blocks
+   after the read range stay as received. */
 static uint8_t
 dmr_block_crypto_apply_aes_ecb(const dsd_state* state, uint8_t* slot_payload, uint8_t slot,
                                const dmr_block_crypto_ctx* ctx) {
     const int cap = (int)(sizeof(state->dmr_pdu_sf[slot]) / sizeof(state->dmr_pdu_sf[slot][0]));
-    const int available = (ctx->start < cap) ? (cap - ctx->start) : 0;
-    // Whole cipher blocks of what was received from `start` on; a block reaching past the received
-    // octets would be decrypted from bytes that never arrived.
-    const int received =
-        ((int)state->data_byte_ctr[slot] > ctx->start) ? (int)state->data_byte_ctr[slot] - ctx->start : 0;
-    const int reference_blocks = received / DMR_AES_BLOCK_BYTES;
-    const int nblocks =
-        (reference_blocks < (available / DMR_AES_BLOCK_BYTES)) ? reference_blocks : (available / DMR_AES_BLOCK_BYTES);
-    if (nblocks <= 0) {
+    const int received = ((int)state->data_byte_ctr[slot] < cap) ? (int)state->data_byte_ctr[slot] : cap;
+    const int read_end = ctx->ecb.read_end;
+    if (read_end <= ctx->start || read_end > received) {
+        return 0;
+    }
+    const int nblocks = (read_end - ctx->start + (DMR_AES_BLOCK_BYTES - 1)) / DMR_AES_BLOCK_BYTES;
+    const int end = ctx->start + (nblocks * DMR_AES_BLOCK_BYTES);
+    if (end > received || !dmr_block_crypto_ecb_covered(&ctx->ecb, ctx->start, end)) {
         return 0;
     }
 
@@ -358,7 +380,7 @@ dmr_block_crypto_decrypt_payload(dsd_state* state, uint8_t slot, const dmr_block
         if (ctx->aes_key_loaded != 1) {
             return 0;
         }
-        if (ctx->mi == 0ULL) {
+        if (dmr_block_crypto_is_ecb(ctx)) {
             /*
              * Zero-MI DMR payloads use ECB, so skip unused IV/LFSR work and
              * normalize the AlgID directly.

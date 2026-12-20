@@ -18102,6 +18102,25 @@ target_link_libraries(
 )
 add_test(NAME DMR_EVENT_CRC COMMAND dsd-neo_test_dmr_event_crc)
 
+# DMR packet data: a zero-MI AES (ECB) packet decrypts only where its checks cover every octet read
+add_executable(
+    dsd-neo_test_dmr_block_ecb_coverage
+    protocol/dmr/test_dmr_block_ecb_coverage.c
+    test_support/dmr_bptc_test_encoder.c
+)
+target_include_directories(
+    dsd-neo_test_dmr_block_ecb_coverage
+    PRIVATE ${PROJECT_SOURCE_DIR}/include
+)
+target_link_libraries(
+    dsd-neo_test_dmr_block_ecb_coverage
+    PRIVATE dsd-neo_proto_dmr dsd-neo_test_support
+)
+add_test(
+    NAME DMR_BLOCK_ECB_COVERAGE
+    COMMAND dsd-neo_test_dmr_block_ecb_coverage
+)
+
 # DMR packet data: which bursts may join the packet a data header armed
 add_executable(
     dsd-neo_test_dmr_packet_assembly

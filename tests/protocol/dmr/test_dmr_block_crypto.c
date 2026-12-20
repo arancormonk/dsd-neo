@@ -124,6 +124,17 @@ xor_stream_into_payload(dsd_state* state, uint8_t slot, int start, const uint8_t
     }
 }
 
+/* The ECB cover a caller gives: decoders read [ctx->start, read_end); the CRC32 covers [crc32_start, crc32_end); no
+   confirmed blocks. */
+static void
+set_ecb_cover(dmr_block_crypto_ctx* ctx, int read_end, int crc32_start, int crc32_end) {
+    ctx->ecb.read_end = read_end;
+    ctx->ecb.crc32_start = crc32_start;
+    ctx->ecb.crc32_end = crc32_end;
+    ctx->ecb.crc9_start = 0;
+    ctx->ecb.crc9_end = 0;
+}
+
 static int
 test_print_info_reveals_full_aes128_key(void) {
     static dsd_state state;
@@ -196,7 +207,7 @@ test_print_info_starts_on_its_own_line(void) {
 }
 
 static int
-test_aes128_zero_mi_uses_reference_ecb_block_count(void) {
+test_aes128_zero_mi_ecb_decrypts_the_blocks_read(void) {
     static const uint8_t ciphertext[16] = {0x69, 0xC4, 0xE0, 0xD8, 0x6A, 0x7B, 0x04, 0x30,
                                            0xD8, 0xCD, 0xB7, 0x80, 0x70, 0xB4, 0xC5, 0x5A};
     static const uint8_t plaintext[16] = {0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77,
@@ -228,6 +239,9 @@ test_aes128_zero_mi_uses_reference_ecb_block_count(void) {
     rc |= expect_int("aes128 ctx start", ctx.start, start);
     rc |= expect_int("aes128 ctx end", ctx.end, 38);
     rc |= expect_int("aes128 key loaded", ctx.aes_key_loaded, 1);
+    rc |= expect_int("aes128 is ecb", dmr_block_crypto_is_ecb(&ctx), 1);
+    // The decoders read to octet 41, in the third block; the CRC32 covers all three.
+    set_ecb_cover(&ctx, start + 38, start, start + 48);
     rc |= expect_int("aes128 decrypt result", dmr_block_crypto_decrypt_payload(&state, slot, &ctx, 0), 1);
     rc |= expect_int("aes128 alg normalized", state.payload_algid, 0x24);
     rc |= expect_u8("aes128 prefix byte 0", state.dmr_pdu_sf[slot][0], 0xE0);
@@ -241,7 +255,7 @@ test_aes128_zero_mi_uses_reference_ecb_block_count(void) {
 }
 
 static int
-test_aes256_zero_mi_uses_reference_ecb_block_count_and_manual_key_fallback(void) {
+test_aes256_zero_mi_ecb_decrypts_the_blocks_read_with_manual_key_fallback(void) {
     static const uint8_t ciphertext[16] = {0x8E, 0xA2, 0xB7, 0xCA, 0x51, 0x67, 0x45, 0xBF,
                                            0xEA, 0xFC, 0x49, 0x90, 0x4B, 0x49, 0x60, 0x89};
     static const uint8_t plaintext[16] = {0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77,
@@ -268,6 +282,10 @@ test_aes256_zero_mi_uses_reference_ecb_block_count_and_manual_key_fallback(void)
 
     dmr_block_crypto_load_ctx(&state, slot, state.data_byte_ctr[slot], &ctx);
     rc |= expect_int("aes256 manual key loaded", ctx.aes_key_loaded, 1);
+    // Covered by passing CRC-9s instead: the blocks' octets from the start.
+    set_ecb_cover(&ctx, start + 38, 0, 0);
+    ctx.ecb.crc9_start = 0;
+    ctx.ecb.crc9_end = start + 48;
     rc |= expect_int("aes256 decrypt result", dmr_block_crypto_decrypt_payload(&state, slot, &ctx, 0), 1);
     rc |= expect_int("aes256 alg normalized", state.payload_algidR, 0x25);
     rc |= expect_bytes("aes256 block 0", state.dmr_pdu_sf[slot] + start, plaintext, sizeof(plaintext));
@@ -277,37 +295,109 @@ test_aes256_zero_mi_uses_reference_ecb_block_count_and_manual_key_fallback(void)
     return rc;
 }
 
-// The ECB path decrypts whole cipher blocks of what was received from the keystream offset on. With 48
-// octets received from offset 3, the third block would reach three octets that never arrived, so it
-// stays as received.
+/* A zero-MI AES packet seeded from @p start: three ciphertext blocks of the AES-128 test vector under key KID 0x22, 48
+   octets received (the third block lacks its last three), the rest of the buffer a pattern; @p before keeps a copy. */
+static void
+seed_ecb_packet(dsd_state* state, dmr_block_crypto_ctx* ctx, uint8_t start, const uint8_t ciphertext[16],
+                uint8_t* before, size_t before_len) {
+    const uint8_t slot = 0;
+    const int kid = 0x22;
+    seed_window(state, slot, start, 0);
+    state->payload_algid = 4;
+    state->payload_keyid = kid;
+    state->payload_mi = 0;
+    seed_key_array(state, kid, 0x0001020304050607ULL, 0x08090A0B0C0D0E0FULL, 0, 0);
+    fill_pattern(state->dmr_pdu_sf[slot], sizeof(state->dmr_pdu_sf[slot]), 0x4DU);
+    DSD_MEMCPY(state->dmr_pdu_sf[slot] + start, ciphertext, 16U);
+    DSD_MEMCPY(state->dmr_pdu_sf[slot] + start + 16, ciphertext, 16U);
+    DSD_MEMCPY(state->dmr_pdu_sf[slot] + start + 32, ciphertext, 16U);
+    DSD_MEMCPY(before, state->dmr_pdu_sf[slot], before_len);
+    dmr_block_crypto_load_ctx(state, slot, state->data_byte_ctr[slot], ctx);
+}
+
+// ECB decrypts the whole blocks holding the octets read, and only when each was received whole and its every octet is
+// covered by a check; otherwise nothing is decrypted and the payload stays as received. With 48 octets received from
+// offset 3, the third block lacks three octets that never arrived.
 static int
-test_aes128_zero_mi_ecb_stops_at_received_octets(void) {
+test_aes128_zero_mi_ecb_needs_whole_covered_blocks(void) {
     static const uint8_t ciphertext[16] = {0x69, 0xC4, 0xE0, 0xD8, 0x6A, 0x7B, 0x04, 0x30,
                                            0xD8, 0xCD, 0xB7, 0x80, 0x70, 0xB4, 0xC5, 0x5A};
     static const uint8_t plaintext[16] = {0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77,
                                           0x88, 0x99, 0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF};
     static dsd_state state;
+    static uint8_t before[sizeof(state.dmr_pdu_sf[0])];
     dmr_block_crypto_ctx ctx;
     const uint8_t slot = 0;
     const uint8_t start = 3;
-    const int kid = 0x22;
     int rc = 0;
 
-    seed_window(&state, slot, start, 0);
-    state.payload_algid = 4;
-    state.payload_keyid = kid;
-    state.payload_mi = 0;
-    seed_key_array(&state, kid, 0x0001020304050607ULL, 0x08090A0B0C0D0E0FULL, 0, 0);
-    DSD_MEMCPY(state.dmr_pdu_sf[slot] + start, ciphertext, sizeof(ciphertext));
-    DSD_MEMCPY(state.dmr_pdu_sf[slot] + start + 16, ciphertext, sizeof(ciphertext));
-    DSD_MEMCPY(state.dmr_pdu_sf[slot] + start + 32, ciphertext, sizeof(ciphertext));
+    // Read range ending with the second block, all of it covered: two blocks decrypt, the third stays as received.
+    seed_ecb_packet(&state, &ctx, start, ciphertext, before, sizeof before);
+    set_ecb_cover(&ctx, start + 32, start, 44);
+    rc |= expect_int("ecb two blocks decrypt", dmr_block_crypto_decrypt_payload(&state, slot, &ctx, 0), 1);
+    rc |= expect_bytes("ecb two blocks: block 0", state.dmr_pdu_sf[slot] + start, plaintext, sizeof(plaintext));
+    rc |= expect_bytes("ecb two blocks: block 1", state.dmr_pdu_sf[slot] + start + 16, plaintext, sizeof(plaintext));
+    rc |= expect_bytes("ecb two blocks: the rest as received", state.dmr_pdu_sf[slot] + start + 32, before + start + 32,
+                       sizeof(before) - start - 32U);
 
-    dmr_block_crypto_load_ctx(&state, slot, state.data_byte_ctr[slot], &ctx);
-    rc |= expect_int("ecb bound decrypt result", dmr_block_crypto_decrypt_payload(&state, slot, &ctx, 0), 1);
-    rc |= expect_bytes("ecb bound block 0", state.dmr_pdu_sf[slot] + start, plaintext, sizeof(plaintext));
-    rc |= expect_bytes("ecb bound block 1", state.dmr_pdu_sf[slot] + start + 16, plaintext, sizeof(plaintext));
-    rc |= expect_bytes("ecb bound block 2 untouched", state.dmr_pdu_sf[slot] + start + 32, ciphertext,
-                       sizeof(ciphertext));
+    // One octet more read: the third block was not received whole.
+    seed_ecb_packet(&state, &ctx, start, ciphertext, before, sizeof before);
+    set_ecb_cover(&ctx, start + 33, start, 48);
+    rc |= expect_int("ecb incomplete block refused", dmr_block_crypto_decrypt_payload(&state, slot, &ctx, 0), 0);
+    rc |= expect_bytes("ecb incomplete block: nothing decrypted", state.dmr_pdu_sf[slot], before, sizeof(before));
+
+    // Read range inside the CRC32 span, but its second block holds an octet past it.
+    seed_ecb_packet(&state, &ctx, start, ciphertext, before, sizeof before);
+    set_ecb_cover(&ctx, start + 30, start, start + 31);
+    rc |= expect_int("ecb uncovered octet refused", dmr_block_crypto_decrypt_payload(&state, slot, &ctx, 0), 0);
+    rc |= expect_bytes("ecb uncovered octet: nothing decrypted", state.dmr_pdu_sf[slot], before, sizeof(before));
+
+    // The same octet covered by passing CRC-9s: the two spans together cover the block.
+    seed_ecb_packet(&state, &ctx, start, ciphertext, before, sizeof before);
+    set_ecb_cover(&ctx, start + 30, start, start + 31);
+    ctx.ecb.crc9_start = 10;
+    ctx.ecb.crc9_end = 48;
+    rc |= expect_int("ecb octet covered by crc9", dmr_block_crypto_decrypt_payload(&state, slot, &ctx, 0), 1);
+    rc |= expect_bytes("ecb crc9 cover: block 1", state.dmr_pdu_sf[slot] + start + 16, plaintext, sizeof(plaintext));
+
+    // The CRC32 span starting after the keystream start leaves the first block's first octet uncovered.
+    seed_ecb_packet(&state, &ctx, start, ciphertext, before, sizeof before);
+    set_ecb_cover(&ctx, start + 16, start + 1, 48);
+    rc |= expect_int("ecb span after the start refused", dmr_block_crypto_decrypt_payload(&state, slot, &ctx, 0), 0);
+    rc |= expect_bytes("ecb span after the start: nothing decrypted", state.dmr_pdu_sf[slot], before, sizeof(before));
+
+    // The cover dmr_block_crypto_load_ctx() leaves is empty: nothing decrypts until the caller gives one.
+    seed_ecb_packet(&state, &ctx, start, ciphertext, before, sizeof before);
+    rc |= expect_int("ecb empty cover refused", dmr_block_crypto_decrypt_payload(&state, slot, &ctx, 0), 0);
+    rc |= expect_bytes("ecb empty cover: nothing decrypted", state.dmr_pdu_sf[slot], before, sizeof(before));
+
+    // No octet read: nothing to decrypt, and the packet stays encrypted.
+    seed_ecb_packet(&state, &ctx, start, ciphertext, before, sizeof before);
+    set_ecb_cover(&ctx, start, start, 48);
+    rc |= expect_int("ecb empty read range refused", dmr_block_crypto_decrypt_payload(&state, slot, &ctx, 0), 0);
+    rc |= expect_bytes("ecb empty read range: nothing decrypted", state.dmr_pdu_sf[slot], before, sizeof(before));
+    return rc;
+}
+
+// A nonzero MI is OFB, not ECB: its cover is never read.
+static int
+test_ecb_only_for_zero_mi_aes(void) {
+    static dsd_state state;
+    dmr_block_crypto_ctx ctx;
+    int rc = 0;
+    static const int algs[5] = {0, 1, 2, 4, 5};
+    for (int i = 0; i < 5; i++) {
+        for (int mi = 0; mi <= 1; mi++) {
+            seed_window(&state, 0, 0, 0);
+            state.payload_algid = algs[i];
+            state.payload_mi = (unsigned long long)mi;
+            dmr_block_crypto_load_ctx(&state, 0, 48U, &ctx);
+            char tag[48];
+            DSD_SNPRINTF(tag, sizeof tag, "alg %d mi %d is ecb", algs[i], mi);
+            rc |= expect_int(tag, dmr_block_crypto_is_ecb(&ctx), (algs[i] >= 4 && mi == 0) ? 1 : 0);
+        }
+    }
+    rc |= expect_int("no ctx is no ecb", dmr_block_crypto_is_ecb(NULL), 0);
     return rc;
 }
 
@@ -626,10 +716,11 @@ test_malformed_window_decrypt_rejects_without_mutating_payload(void) {
 int
 main(void) {
     int rc = 0;
-    rc |= test_aes128_zero_mi_uses_reference_ecb_block_count();
-    rc |= test_aes128_zero_mi_ecb_stops_at_received_octets();
+    rc |= test_aes128_zero_mi_ecb_decrypts_the_blocks_read();
+    rc |= test_aes128_zero_mi_ecb_needs_whole_covered_blocks();
+    rc |= test_ecb_only_for_zero_mi_aes();
     rc |= test_negative_window_is_empty();
-    rc |= test_aes256_zero_mi_uses_reference_ecb_block_count_and_manual_key_fallback();
+    rc |= test_aes256_zero_mi_ecb_decrypts_the_blocks_read_with_manual_key_fallback();
     rc |= test_aes_nonzero_mi_keeps_ofb_path();
     rc |= test_print_info_reveals_full_aes128_key();
     rc |= test_print_info_reveals_full_aes256_key_when_first_segment_zero();
