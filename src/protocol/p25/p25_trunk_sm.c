@@ -1645,7 +1645,9 @@ typedef enum {
     P25_GRANT_EVAL_RECHECK = 0,     // policy-only re-evaluations
     P25_GRANT_EVAL_ASSIGNMENT = 1,  // an assignment being processed: plans the clear-bit release
     P25_GRANT_EVAL_PROSPECTIVE = 2, // read-only: what an assignment would decide, writing nothing
-    P25_GRANT_EVAL_VOICE_START = 3, // a voice start's re-evaluation: as RECHECK, and see p25_grant_track_src_tg()
+    // A voice start whose own message named a call without checking its talker: as RECHECK, but it records no
+    // affiliation (p25_grant_track_src_tg(), p25_voice_start_eval_mode()).
+    P25_GRANT_EVAL_UNCHECKED_VOICE_START = 3,
 } p25_grant_eval_mode_e;
 
 static void
@@ -1800,10 +1802,10 @@ p25_grant_track_src_tg(dsd_state* state, const p25_sm_event_t* ev, const p25_gra
     if (!state || !ev || !eval_ctx) {
         return;
     }
-    // A voice start's talker is learned only from a message whose own check passed: a Phase 1 link control that only
-    // the soft-erasure RS retry recovered starts the voice but proves no affiliation (issue #1136). An assignment keeps
-    // the rule it has (an -F grant's pair is recorded on purpose).
-    if (mode == P25_GRANT_EVAL_VOICE_START && (ev->identity_checked & P25_SM_IDENTITY_CHECKED_SOURCE) == 0U) {
+    // A voice start whose own message did not check its talker proves no affiliation (issue #1136), whatever talker
+    // the call it is judged as carries: one it inherited from the assignment keeps the assignment's verdict for the
+    // call's handling, not for this. An assignment keeps the rule it has (an -F grant's pair is recorded on purpose).
+    if (mode == P25_GRANT_EVAL_UNCHECKED_VOICE_START) {
         return;
     }
     // Track RID<->TG mapping for accepted group grants only: a private grant's eval_ctx->tg is its destination, a radio,
@@ -5284,13 +5286,28 @@ p25_voice_start_names_unjudged_talker(const p25_sm_slot_ctx_t* slot_ctx, const p
  * #1041: a Phase 2 MAC_ACTIVE whose voice user the VPDU pass already moved onto the slot): judge it as the voice start
  * does, and nothing more. A rejection that is not only a radio's releases the slot; otherwise the followed-call ledger
  * takes the call with that talker. No crypto, grant timing, media or epoch change. 0 when released. */
+/* How a voice start is judged (grant_allowed()): one whose own message names a call identity without having checked
+   its talker, such as a Phase 1 link control that only the soft-erasure RS retry recovered, is judged as any voice
+   start but notes no affiliation, even when the talker it judges is one the call inherited from the assignment
+   (p25_voice_start_preserve_assignment_source()): that message proves nothing of it (issue #1136). The verdict is
+   the message's own, read before any inheritance. A start that names no identity of its own (an activity mark) and a
+   checked one are judged as before. */
+static p25_grant_eval_mode_e
+p25_voice_start_eval_mode(const p25_sm_event_t* input) {
+    if (input->identity_valid && (input->identity_checked & P25_SM_IDENTITY_CHECKED_SOURCE) == 0U) {
+        return P25_GRANT_EVAL_UNCHECKED_VOICE_START;
+    }
+    return P25_GRANT_EVAL_RECHECK;
+}
+
 static int
 p25_voice_start_recheck_named_talker(p25_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* state, int slot,
                                      const p25_sm_event_t* call_ev, double now_m) {
     dsd_tg_policy_decision decision;
     DSD_MEMSET(&decision, 0, sizeof(decision));
     p25_grant_eval_ctx_t eval_ctx;
-    const int admitted = grant_allowed(ctx, opts, state, call_ev, &decision, &eval_ctx, P25_GRANT_EVAL_VOICE_START);
+    // Only a talker its own checked message names reaches this (p25_voice_start_names_unjudged_talker()).
+    const int admitted = grant_allowed(ctx, opts, state, call_ev, &decision, &eval_ctx, P25_GRANT_EVAL_RECHECK);
     if (!admitted && !dsd_tg_policy_decision_only_radio_blocks(&decision)) {
         p25_voice_start_release_rejected(ctx, opts, state, slot, now_m);
         return 0;
@@ -5372,7 +5389,8 @@ p25_voice_start_apply_identity(p25_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* sta
     // Voice on the carrier the machine follows that names a radio the radio list blocks keeps its call (never released
     // mid-call for a radio rule): its identity is committed, and the per-frame media gates mute it and stop recording
     // it. Any other rejection releases the slot as before; the companion slot is untouched either way.
-    const int admitted = grant_allowed(ctx, opts, state, &call_ev, &decision, &eval_ctx, P25_GRANT_EVAL_VOICE_START);
+    const int admitted =
+        grant_allowed(ctx, opts, state, &call_ev, &decision, &eval_ctx, p25_voice_start_eval_mode(input));
     if (!admitted && !dsd_tg_policy_decision_only_radio_blocks(&decision)) {
         p25_voice_start_release_rejected(ctx, opts, state, slot, now_m);
         return 0;

@@ -802,6 +802,67 @@ test_soft_voice_user_learns_no_affiliation(void) {
     return rc;
 }
 
+/* When the affiliation of @p rid to @p tg was last noted, or -1 for none. */
+static long
+ga_last_seen(const dsd_state* state, uint32_t rid, uint16_t tg) {
+    for (size_t i = 0; i < sizeof(state->p25_ga_rid) / sizeof(state->p25_ga_rid[0]); i++) {
+        if (state->p25_ga_rid[i] == rid && state->p25_ga_tg[i] == tg) {
+            return (long)state->p25_ga_last_seen[i];
+        }
+    }
+    return -1L;
+}
+
+/* A voice user that names no talker of its own (source 0, or a special address) on a followed call whose talker was
+   checked inherits that talker for the call, with the talker's verdict. Recovered only by the soft-erasure RS retry, its
+   own decode proves nothing, so it does not refresh the talker's affiliation: before, the trunk state machine judged
+   the inherited, checked talker and noted the affiliation again. A hard one still does. The call goes on either way.
+   On the test decode clock: the checked voice user at 100 s, the next one, with other service options so the voice
+   start is judged again, at 101 s. */
+static int
+test_soft_sourceless_voice_user_refreshes_no_affiliation(void) {
+    static const struct {
+        int mfid;
+        uint32_t source;
+    } forms[] = {{0x00, 0U}, {0x90, 0xFFFFFDU}};
+
+    int rc = 0;
+    for (size_t f = 0; f < sizeof(forms) / sizeof(forms[0]); f++) {
+        for (int soft = 0; soft < 2; soft++) {
+            dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(*opts));
+            dsd_state* state = (dsd_state*)calloc(1, sizeof(*state));
+            if (!opts || !state) {
+                free(opts);
+                free(state);
+                return 1;
+            }
+            char tag[128];
+            dsd_decode_clock_use_test(UINT64_C(100000000000));
+            rc |= expect_eq_int("sourceless fixture", init_retained_p1_call(opts, state, LCGRGR_SG, LCGRGR_SRC), 1);
+            uint8_t lcw[72];
+            build_group_voice_user_lcw(lcw, forms[f].mfid, 0x00, LCGRGR_SG, LCGRGR_SRC);
+            p25_lcw(opts, state, lcw, 0);
+            dsd_decode_clock_test_set_ns(UINT64_C(101000000000));
+            build_group_voice_user_lcw(lcw, forms[f].mfid, 0x01, LCGRGR_SG, (int)forms[f].source);
+            state->p25_p1_lcw_soft = (uint8_t)soft;
+            p25_lcw(opts, state, lcw, 0);
+            state->p25_p1_lcw_soft = 0U;
+            const p25_sm_slot_ctx_t* slot = &p25_sm_get_ctx()->slots[0];
+            DSD_SNPRINTF(tag, sizeof tag, "MFID %02X %s source %06X keeps the call", forms[f].mfid,
+                         soft ? "soft" : "hard", forms[f].source);
+            rc |= expect_eq_int(tag, slot->voice_active && slot->src == LCGRGR_SRC, 1);
+            DSD_SNPRINTF(tag, sizeof tag, "MFID %02X %s source %06X affiliation noted at", forms[f].mfid,
+                         soft ? "soft" : "hard", forms[f].source);
+            rc |= expect_eq_int(tag, (int)ga_last_seen(state, LCGRGR_SRC, LCGRGR_SG), soft ? 100 : 101);
+            dsd_state_ext_free_all(state);
+            free(state);
+            free(opts);
+        }
+    }
+    dsd_decode_clock_use_system();
+    return rc;
+}
+
 /* Preservation: KEY=0 on the active patch is a clear classification, so an encrypted LCGRGR keeps the gate open. */
 static int
 test_lcgrgr_key0_keeps_clear_gate(void) {
@@ -2055,6 +2116,7 @@ main(void) {
     rc |= test_foreign_suid_withdraws_learning();
     rc |= test_voice_user_identity_checked_follows_hard_decode();
     rc |= test_soft_voice_user_learns_no_affiliation();
+    rc |= test_soft_sourceless_voice_user_refreshes_no_affiliation();
     rc |= test_lcgrgr_key0_keeps_clear_gate();
     rc |= test_lcgrgr_from_tdulc_records_without_voice_start();
     rc |= test_lcw_identities_go_only_to_the_p25_call();
