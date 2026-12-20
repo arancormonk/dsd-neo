@@ -669,6 +669,14 @@ dmr_dheader_response_arms(const dmr_dheader_fields* f) {
     return (uint8_t)(f->r_class == 2 && f->r_type == 0 && rdata >= 1 && rdata <= 2);
 }
 
+/* One of the packet formats TS 102 361-1 table 9.30 defines with its addresses in the header: UDT 0, response 1,
+   unconfirmed 2, confirmed 3, defined short data 13, raw or status short data 14. The reserved formats (4-12) are
+   read by no decoder, so their target and source are no party's. */
+static int
+dmr_dheader_format_defined(uint8_t dpf) {
+    return dpf <= 3U || dpf == 13U || dpf == 14U;
+}
+
 // A proprietary header (dpf 15) is a second header, and a response header with nothing to
 // follow (an ACK or NACK) is complete in itself; arming the assembler for either would hand
 // the next stray continuation block to a payload parser.
@@ -934,6 +942,48 @@ dmr_dheader_is_moto_bp_header(const dmr_dheader_fields* f, const uint8_t dheader
    the next one after it (dmr_data_packet_continuity_refusal()), so any other burst there, decoded or missed, voice or
    signalling, drops the packet and the sequence with it (dmr_data_packet_drop()). These are the sequences of the
    captured MNIS packets (lwvmobile/dsd-fme#283; discussion #980). */
+/* The addresses a standard header names for its packet. A reserved format names no party: it stores none, so a
+   proprietary header after it inherits none. */
+static void
+dmr_dheader_store_identity(dsd_state* state, uint8_t slot, const dmr_dheader_fields* f, uint8_t crc_flags) {
+    const int defined = dmr_dheader_format_defined(f->dpf);
+    state->dmr_lrrp_source[slot] = defined ? f->source : 0U;
+    state->dmr_lrrp_target[slot] = defined ? f->target : 0U;
+    state->dmr_data_target_is_group[slot] = (uint8_t)(defined && f->gi == 1);
+    // The qualifier is a checked one only when this header's own check passed (a RAS or failed header under -F
+    // says nothing a position may rely on).
+    state->dmr_data_checked_group[slot] = (uint8_t)(defined && crc_flags == 0U && f->gi == 1);
+}
+
+/* A header that carries a fresh identity: the slot's data call line and, when its check passed, conventional scan
+   activity. */
+static void
+dmr_dheader_note_activity(const dsd_opts* opts, dsd_state* state, uint8_t slot, const dmr_dheader_fields* f,
+                          uint8_t crc_flags) {
+    // Data traffic keeps a parked conventional DMR scan target, the same way dmr_flco() reports voice. Only these
+    // formats carry a fresh identity: a response header (dpf 1) is an ACK for an earlier PDU, a proprietary header
+    // (dpf 15) deliberately inherits the previous transmission's addresses, and a reserved one (dpf 4-12) has no
+    // party, so it also clears the summary an earlier transmission left on the slot.
+    if (!dmr_dheader_format_defined(f->dpf)) {
+        state->dmr_lrrp_gps[slot][0] = '\0';
+        return;
+    }
+    if (f->dpf == 1) {
+        return;
+    }
+    DSD_SNPRINTF(state->dmr_lrrp_gps[slot], sizeof(state->dmr_lrrp_gps[slot]), "Data Call - %s TGT: %d SRC: %d ",
+                 f->sap_string, f->target, f->source);
+    if (f->a == 1) {
+        dsd_append(state->dmr_lrrp_gps[slot], sizeof state->dmr_lrrp_gps[slot], "- RSP REQ ");
+    }
+    // The explicit CRC test matters because the header gate also admits headers under the relaxed-CRC options, and an
+    // unverified identity would park the coordinator on noise; the standard header carries no encryption field, so the
+    // encrypted flag is 0 (the MFID-specific ENC bit lives in the dpf 15 header excluded here).
+    if (crc_flags == 0U) {
+        dsd_trunk_scan_hook_dmr_conventional_activity(opts, state, f->target, f->source, (f->gi == 0) ? 1 : 0, 0, 1);
+    }
+}
+
 static void
 dmr_dheader_note_mnis_seq(dsd_state* state, uint8_t slot, const dmr_dheader_fields* f, const uint8_t dheader_bits[]) {
     const uint8_t seq = state->dmr_mnis_header_seq[slot & 1U];
@@ -994,12 +1044,7 @@ dmr_dheader_classified(dsd_opts* opts, dsd_state* state, uint8_t* dheader, uint8
     state->data_block_poc[slot] = 0;
     // Acceptance under relaxed CRC must not turn the header into a verified one.
     state->data_header_crc_invalid[slot] = crc_flags;
-    state->dmr_lrrp_source[slot] = f.source;
-    state->dmr_lrrp_target[slot] = f.target;
-    state->dmr_data_target_is_group[slot] = (uint8_t)(f.gi == 1);
-    // The qualifier is a checked one only when this header's own check passed (a RAS or failed header under -F
-    // says nothing a position may rely on).
-    state->dmr_data_checked_group[slot] = (uint8_t)(crc_flags == 0U && f.gi == 1);
+    dmr_dheader_store_identity(state, slot, &f, crc_flags);
     // The assembly's first fragment: where a position report it carries was heard (spec 2.3 step 3), and the
     // burst its blocks must share (dmr_data_header_binds()).
     dsd_position_origin_capture(opts, state, &state->dmr_data_origin[slot & 1U]);
@@ -1025,23 +1070,7 @@ dmr_dheader_classified(dsd_opts* opts, dsd_state* state, uint8_t* dheader, uint8
     dmr_dheader_sanitize_blocks(state, slot);
     dmr_dheader_set_armed(state, slot, &f);
     dmr_dheader_note_mnis_seq(state, slot, &f, dheader_bits);
-    if (f.dpf != 1) {
-        DSD_SNPRINTF(state->dmr_lrrp_gps[slot], sizeof(state->dmr_lrrp_gps[slot]), "Data Call - %s TGT: %d SRC: %d ",
-                     f.sap_string, f.target, f.source);
-        if (f.a == 1) {
-            dsd_append(state->dmr_lrrp_gps[slot], sizeof state->dmr_lrrp_gps[slot], "- RSP REQ ");
-        }
-        // Data traffic keeps a parked conventional DMR scan target, the same way dmr_flco()
-        // reports voice. Only these formats carry a fresh identity: a response header (dpf 1) is
-        // an ACK for an earlier PDU, and a proprietary header (dpf 15) deliberately inherits the
-        // previous transmission's addresses. The explicit CRC test matters because the gate above
-        // also admits headers under the relaxed-CRC options, and an unverified identity would
-        // park the coordinator on noise; the standard header carries no encryption field, so the
-        // encrypted flag is 0 (the MFID-specific ENC bit lives in the dpf 15 header excluded here).
-        if (crc_flags == 0U) {
-            dsd_trunk_scan_hook_dmr_conventional_activity(opts, state, f.target, f.source, (f.gi == 0) ? 1 : 0, 0, 1);
-        }
-    }
+    dmr_dheader_note_activity(opts, state, slot, &f, crc_flags);
     state->event_crc_invalid[slot] = saved_crc_invalid;
     DSD_FPRINTF(stderr, "%s", KNRM);
 }

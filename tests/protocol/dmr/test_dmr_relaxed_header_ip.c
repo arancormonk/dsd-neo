@@ -1709,6 +1709,8 @@ run_dmr_data_header_scan_activity_case(const char* tag, uint8_t dpf, uint8_t gi,
     set_bits(bits, 40, source, 24);
     set_bits(bits, 65, 2U, 7); // blocks to follow
 
+    // An earlier transmission's summary on the slot, which a header naming no party must not leave standing.
+    DSD_SNPRINTF(state.dmr_lrrp_gps[0], sizeof state.dmr_lrrp_gps[0], "%s", "LRRP SRC: 7; (11.25, 45.0)");
     state.symbol_clock += 288U; // each burst is the slot's next, a TDMA frame on
     dmr_dheader(&opts, &state, dheader, bits, crc_correct, /*IrrecoverableErrors=*/0);
 
@@ -1732,6 +1734,16 @@ run_dmr_data_header_scan_activity_case(const char* tag, uint8_t dpf, uint8_t gi,
         }
     }
 
+    // A reserved format stores no data identity either, so a proprietary header after it inherits none.
+    if (dpf >= 4U && dpf <= 12U
+        && (state.dmr_lrrp_source[0] != 0U || state.dmr_lrrp_target[0] != 0U || state.dmr_data_target_is_group[0] != 0U
+            || state.dmr_data_checked_group[0] != 0U || state.dmr_lrrp_gps[0][0] != '\0')) {
+        DSD_FPRINTF(stderr, "%s: reserved format stored src=%llu tgt=%llu group=%u checked=%u '%s'\n", tag,
+                    state.dmr_lrrp_source[0], state.dmr_lrrp_target[0], state.dmr_data_target_is_group[0],
+                    state.dmr_data_checked_group[0], state.dmr_lrrp_gps[0]);
+        rc = 1;
+    }
+
     dsd_trunk_scan_hooks_set(NULL);
     return rc;
 }
@@ -1752,6 +1764,9 @@ test_data_header_reports_conventional_scan_activity(void) {
     rc |= run_dmr_data_header_scan_activity_case("dmr-dheader-proprietary", 15U, 1U, 0x000456U, 0x000123U, 1U, 0, 0, 0);
     /* Relaxed CRC still prints the header, but an unverified identity must not park the scan. */
     rc |= run_dmr_data_header_scan_activity_case("dmr-dheader-relaxed-crc", 2U, 1U, 0x000456U, 0x000123U, 0U, 1, 0, 0);
+    /* A reserved format (DPF 4-12) is no format any reader interprets: its checked header names no party. */
+    rc |= run_dmr_data_header_scan_activity_case("dmr-dheader-reserved-4", 4U, 1U, 0x000456U, 0x000123U, 1U, 0, 0, 0);
+    rc |= run_dmr_data_header_scan_activity_case("dmr-dheader-reserved-12", 12U, 0U, 0x000456U, 0x000123U, 1U, 0, 0, 0);
 
     return rc;
 }
