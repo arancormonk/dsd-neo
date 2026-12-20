@@ -33,6 +33,7 @@
 #include <math.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include "dsd-neo/core/opts_fwd.h"
 #include "dsd-neo/core/safe_api.h"
 #include "dsd-neo/core/state_fwd.h"
@@ -225,6 +226,37 @@ end_session(dsd_state* state) {
     free_state_buffers(state);
 }
 
+/* The decoder options and state every case runs on: megabytes each, so one pair on the heap for all of them
+   (init_session() zeroes both). */
+static dsd_opts* fixture_opts_mem;
+static dsd_state* fixture_state_mem;
+
+static dsd_opts*
+fixture_opts(void) {
+    if (fixture_opts_mem == NULL) {
+        fixture_opts_mem = (dsd_opts*)calloc(1, sizeof(dsd_opts));
+        assert(fixture_opts_mem != NULL);
+    }
+    return fixture_opts_mem;
+}
+
+static dsd_state*
+fixture_state(void) {
+    if (fixture_state_mem == NULL) {
+        fixture_state_mem = (dsd_state*)calloc(1, sizeof(dsd_state));
+        assert(fixture_state_mem != NULL);
+    }
+    return fixture_state_mem;
+}
+
+static void
+fixture_free(void) {
+    free(fixture_state_mem);
+    free(fixture_opts_mem);
+    fixture_state_mem = NULL;
+    fixture_opts_mem = NULL;
+}
+
 /* Wrong bits that leave the voice word's last eight symbols no bit synchronization (the one reading within three bits
    the late-word guard refuses flips 16, 17 and 22). */
 static const int k_flips[4] = {3, 11, 19, 13};
@@ -233,44 +265,44 @@ static const int k_flips[4] = {3, 11, 19, 13};
    says so with the count; the slicer's levels stand as the hunt left them. With four it is no word. */
 static void
 test_word_within_three_bits_at_the_place_is_accepted(void) {
-    static dsd_opts opts;
-    static dsd_state state;
+    dsd_opts* const opts = fixture_opts();
+    dsd_state* const state = fixture_state();
     for (int inverted = 0; inverted <= 1; inverted++) {
         for (int wrong = 1; wrong <= 4; wrong++) {
-            init_session(&opts, &state);
+            init_session(opts, state);
             stream_put(inverted ? INV_DSTAR_SYNC : DSTAR_SYNC, 24, SLOT);
             for (int i = 0; i < wrong; i++) {
                 stream_flip(SLOT + k_flips[i]);
             }
-            decoder_hands_back(&opts, &state, 15, inverted, 0);
-            const float max = state.max;
-            const float min = state.min;
-            const float center = state.center;
-            const int sync = hunt(&opts, &state);
+            decoder_hands_back(opts, state, 15, inverted, 0);
+            const float max = state->max;
+            const float min = state->min;
+            const float center = state->center;
+            const int sync = hunt(opts, state);
             if (wrong <= 3) {
                 assert(sync == (inverted ? DSD_SYNC_DSTAR_VOICE_NEG : DSD_SYNC_DSTAR_VOICE_POS));
                 assert(g_pos == PLACE);
-                assert(state.dstar_resync_kind == DSD_DSTAR_RESYNC_TOLERANT);
-                assert(state.dstar_resync_bit_errors == wrong);
-                assert(state.dstar_resync_tolerant_syncs == 1U && state.dstar_resync_coasts == 0U);
-                assert(state.lastsynctype == sync && state.carrier == 1);
+                assert(state->dstar_resync_kind == DSD_DSTAR_RESYNC_TOLERANT);
+                assert(state->dstar_resync_bit_errors == wrong);
+                assert(state->dstar_resync_tolerant_syncs == 1U && state->dstar_resync_coasts == 0U);
+                assert(state->lastsynctype == sync && state->carrier == 1);
                 /* No warm start and no blend of the extremes: a word with wrong symbols is no level reference. */
-                assert(same_level(state.max, max) && same_level(state.min, min) && same_level(state.center, center));
+                assert(same_level(state->max, max) && same_level(state->min, min) && same_level(state->center, center));
             } else {
                 assert(sync == DSD_SYNC_NONE);
-                assert(state.dstar_resync_kind == KIND_UNSET);
-                assert(state.dstar_resync_tolerant_syncs == 0U);
+                assert(state->dstar_resync_kind == KIND_UNSET);
+                assert(state->dstar_resync_tolerant_syncs == 0U);
             }
-            end_session(&state);
+            end_session(state);
         }
     }
     /* The word of the other polarity at the place is not the word expected: exact, it is the exact hunt's. */
-    init_session(&opts, &state);
+    init_session(opts, state);
     stream_put(INV_DSTAR_SYNC, 24, SLOT);
     stream_flip(SLOT + 3);
-    decoder_hands_back(&opts, &state, 15, 0, 0);
-    assert(hunt(&opts, &state) == DSD_SYNC_NONE);
-    end_session(&state);
+    decoder_hands_back(opts, state, 15, 0, 0);
+    assert(hunt(opts, state) == DSD_SYNC_NONE);
+    end_session(state);
 }
 
 /* However few or many of the data frame's symbols the decoder read (4 for a slot that is no pattern's start, 15 for an
@@ -278,67 +310,67 @@ test_word_within_three_bits_at_the_place_is_accepted(void) {
 static void
 test_place_follows_the_symbols_handed_back(void) {
     static const int reads[5] = {1, 4, 12, 15, 23};
-    static dsd_opts opts;
-    static dsd_state state;
+    dsd_opts* const opts = fixture_opts();
+    dsd_state* const state = fixture_state();
     for (int r = 0; r < 5; r++) {
-        init_session(&opts, &state);
+        init_session(opts, state);
         stream_put(DSTAR_SYNC, 24, SLOT);
         stream_flip(SLOT + 3);
-        decoder_hands_back(&opts, &state, reads[r], 0, 0);
-        assert(hunt(&opts, &state) == DSD_SYNC_DSTAR_VOICE_POS);
+        decoder_hands_back(opts, state, reads[r], 0, 0);
+        assert(hunt(opts, state) == DSD_SYNC_DSTAR_VOICE_POS);
         assert(g_pos == PLACE);
-        assert(state.dstar_resync_kind == DSD_DSTAR_RESYNC_TOLERANT && state.dstar_resync_bit_errors == 1);
-        end_session(&state);
+        assert(state->dstar_resync_kind == DSD_DSTAR_RESYNC_TOLERANT && state->dstar_resync_bit_errors == 1);
+        end_session(state);
     }
     /* An exact word is still the exact matcher's, with its warm start, and says so. */
-    init_session(&opts, &state);
+    init_session(opts, state);
     stream_put(DSTAR_SYNC, 24, SLOT);
-    decoder_hands_back(&opts, &state, 15, 0, 1);
-    assert(hunt(&opts, &state) == DSD_SYNC_DSTAR_VOICE_POS);
-    assert(g_pos == PLACE && state.dstar_resync_kind == DSD_DSTAR_RESYNC_EXACT);
-    assert(state.dstar_resync_tolerant_syncs == 0U && state.dstar_resync_coasts == 0U);
-    end_session(&state);
+    decoder_hands_back(opts, state, 15, 0, 1);
+    assert(hunt(opts, state) == DSD_SYNC_DSTAR_VOICE_POS);
+    assert(g_pos == PLACE && state->dstar_resync_kind == DSD_DSTAR_RESYNC_EXACT);
+    assert(state->dstar_resync_tolerant_syncs == 0U && state->dstar_resync_coasts == 0U);
+    end_session(state);
     /* A word that would end on a symbol already read, or past its data frame, is no expectation; nor one handed back
        with nothing. */
-    init_session(&opts, &state);
+    init_session(opts, state);
     while (g_pos < SLOT + 12) {
-        (void)getSymbol(&opts, &state, 1);
+        (void)getSymbol(opts, state, 1);
     }
-    dsd_frame_sync_hand_back_dstar_slot(&state, 12, 0, 0, 1);
-    assert(state.frame_sync_carry.valid == 1 && state.frame_sync_carry.dstar_expected == 0);
-    dsd_frame_sync_hand_back_dstar_slot(&state, 12, 24, 0, 1);
-    assert(state.frame_sync_carry.dstar_expected == 0);
-    dsd_frame_sync_hand_back_dstar_slot(&state, 0, 12, 0, 1);
-    assert(state.frame_sync_carry.dstar_expected == 0);
+    dsd_frame_sync_hand_back_dstar_slot(state, 12, 0, 0, 1);
+    assert(state->frame_sync_carry.valid == 1 && state->frame_sync_carry.dstar_expected == 0);
+    dsd_frame_sync_hand_back_dstar_slot(state, 12, 24, 0, 1);
+    assert(state->frame_sync_carry.dstar_expected == 0);
+    dsd_frame_sync_hand_back_dstar_slot(state, 0, 12, 0, 1);
+    assert(state->frame_sync_carry.dstar_expected == 0);
     dsd_frame_sync_hand_back_dstar_slot(NULL, 12, 12, 0, 1);
-    end_session(&state);
+    end_session(state);
 }
 
 /* With a coast allowed, a place that holds no word returns the sync all the same, for a superframe read on the grid;
    without one it does not. */
 static void
 test_missed_word_is_coasted_only_where_allowed(void) {
-    static dsd_opts opts;
-    static dsd_state state;
+    dsd_opts* const opts = fixture_opts();
+    dsd_state* const state = fixture_state();
     for (int coast = 0; coast <= 1; coast++) {
         for (int inverted = 0; inverted <= 1; inverted++) {
-            init_session(&opts, &state);
+            init_session(opts, state);
             /* The filler's signs at the place: 12 bits from the word. */
-            decoder_hands_back(&opts, &state, 4, inverted, coast);
-            const float max = state.max;
-            const float min = state.min;
-            const int sync = hunt(&opts, &state);
+            decoder_hands_back(opts, state, 4, inverted, coast);
+            const float max = state->max;
+            const float min = state->min;
+            const int sync = hunt(opts, state);
             if (coast) {
                 assert(sync == (inverted ? DSD_SYNC_DSTAR_VOICE_NEG : DSD_SYNC_DSTAR_VOICE_POS));
                 assert(g_pos == PLACE);
-                assert(state.dstar_resync_kind == DSD_DSTAR_RESYNC_MISSED);
-                assert(state.dstar_resync_coasts == 1U && state.dstar_resync_tolerant_syncs == 0U);
-                assert(same_level(state.max, max) && same_level(state.min, min));
+                assert(state->dstar_resync_kind == DSD_DSTAR_RESYNC_MISSED);
+                assert(state->dstar_resync_coasts == 1U && state->dstar_resync_tolerant_syncs == 0U);
+                assert(same_level(state->max, max) && same_level(state->min, min));
             } else {
                 assert(sync == DSD_SYNC_NONE);
-                assert(state.dstar_resync_kind == KIND_UNSET);
+                assert(state->dstar_resync_kind == KIND_UNSET);
             }
-            end_session(&state);
+            end_session(state);
         }
     }
 }
@@ -351,53 +383,53 @@ test_late_exact_word_is_not_pre_empted(void) {
     static const char* const words[4] = {DSTAR_SYNC, INV_DSTAR_SYNC, DSTAR_HD, INV_DSTAR_HD};
     static const int types[4] = {DSD_SYNC_DSTAR_VOICE_POS, DSD_SYNC_DSTAR_VOICE_NEG, DSD_SYNC_DSTAR_HD_POS,
                                  DSD_SYNC_DSTAR_HD_NEG};
-    static dsd_opts opts;
-    static dsd_state state;
+    dsd_opts* const opts = fixture_opts();
+    dsd_state* const state = fixture_state();
     for (int w = 0; w < 4; w++) {
         for (int late = 1; late <= 17; late++) {
-            init_session(&opts, &state);
+            init_session(opts, state);
             stream_put(words[w], 24, SLOT + late);
             /* The symbol before the word repeats its first sign, so the bit synchronization it opens with is no longer
                than its own. */
             stream_put(words[w], 1, SLOT + late - 1);
-            decoder_hands_back(&opts, &state, 1, 0, 1);
-            const int sync = hunt(&opts, &state);
+            decoder_hands_back(opts, state, 1, 0, 1);
+            const int sync = hunt(opts, state);
             if (late <= 16) {
                 if (sync != types[w] || g_pos != PLACE + late) {
                     DSD_FPRINTF(stderr, "FAIL: word %d, %d symbols late: sync %d at %d\n", w, late, sync, g_pos);
                 }
                 assert(sync == types[w]);
                 assert(g_pos == PLACE + late);
-                assert(state.dstar_resync_kind == DSD_DSTAR_RESYNC_EXACT && state.dstar_resync_coasts == 0U);
+                assert(state->dstar_resync_kind == DSD_DSTAR_RESYNC_EXACT && state->dstar_resync_coasts == 0U);
             } else {
                 assert(sync == DSD_SYNC_DSTAR_VOICE_POS && g_pos == PLACE);
-                assert(state.dstar_resync_kind == DSD_DSTAR_RESYNC_MISSED);
+                assert(state->dstar_resync_kind == DSD_DSTAR_RESYNC_MISSED);
             }
-            end_session(&state);
+            end_session(state);
         }
     }
 
     /* The window three bits from the word that ends in the first nine symbols of a header's word, which completes 15
        symbols later: the header's. */
-    init_session(&opts, &state);
+    init_session(opts, state);
     stream_put("313131313133131131313131", 24, SLOT);
     stream_put(DSTAR_HD, 24, SLOT + 15);
-    decoder_hands_back(&opts, &state, 15, 0, 1);
-    assert(hunt(&opts, &state) == DSD_SYNC_DSTAR_HD_POS);
-    assert(g_pos == PLACE + 15 && state.dstar_resync_kind == DSD_DSTAR_RESYNC_EXACT);
-    assert(state.dstar_resync_tolerant_syncs == 0U && state.dstar_resync_coasts == 0U);
-    end_session(&state);
+    decoder_hands_back(opts, state, 15, 0, 1);
+    assert(hunt(opts, state) == DSD_SYNC_DSTAR_HD_POS);
+    assert(g_pos == PLACE + 15 && state->dstar_resync_kind == DSD_DSTAR_RESYNC_EXACT);
+    assert(state->dstar_resync_tolerant_syncs == 0U && state->dstar_resync_coasts == 0U);
+    end_session(state);
 
     /* Bit synchronization at the place (a lost end, or the next transmission keying up): never coasted, in either
        phase. */
     for (int phase = 0; phase <= 1; phase++) {
-        init_session(&opts, &state);
+        init_session(opts, state);
         stream_put(phase ? "131313131313131313131313" : "313131313131313131313131", 24, SLOT);
         /* What follows is no word: the filler. */
-        decoder_hands_back(&opts, &state, 15, 0, 1);
-        assert(hunt(&opts, &state) == DSD_SYNC_NONE);
-        assert(state.dstar_resync_kind == KIND_UNSET && state.dstar_resync_coasts == 0U);
-        end_session(&state);
+        decoder_hands_back(opts, state, 15, 0, 1);
+        assert(hunt(opts, state) == DSD_SYNC_NONE);
+        assert(state->dstar_resync_kind == KIND_UNSET && state->dstar_resync_coasts == 0U);
+        end_session(state);
     }
 }
 
@@ -407,25 +439,25 @@ test_late_exact_word_is_not_pre_empted(void) {
    would read a superframe off the grid. */
 static void
 test_early_exact_word_is_matched_before_the_place(void) {
-    static dsd_opts opts;
-    static dsd_state state;
+    dsd_opts* const opts = fixture_opts();
+    dsd_state* const state = fixture_state();
     /* Every shift whose word ends behind the four symbols read; one that ends within them the decoder stops on itself
        (DSTAR_PROCESS). */
     for (int early = 1; early <= 19; early++) {
         for (int lead = 0; lead <= LEAD; lead += LEAD) {
-            init_session(&opts, &state);
+            init_session(opts, state);
             stream_put(DSTAR_SYNC, 24, SLOT - early);
             /* The decoder read four symbols of the data frame before none of them could begin an end pattern. */
-            decoder_hands_back_with_lead(&opts, &state, 4, lead, 0, 1);
-            const int sync = hunt(&opts, &state);
+            decoder_hands_back_with_lead(opts, state, 4, lead, 0, 1);
+            const int sync = hunt(opts, state);
             assert(sync == DSD_SYNC_DSTAR_VOICE_POS);
             if (lead) {
                 assert(g_pos == PLACE - early);
-                assert(state.dstar_resync_kind == DSD_DSTAR_RESYNC_EXACT && state.dstar_resync_coasts == 0U);
+                assert(state->dstar_resync_kind == DSD_DSTAR_RESYNC_EXACT && state->dstar_resync_coasts == 0U);
             } else {
-                assert(g_pos == PLACE && state.dstar_resync_kind == DSD_DSTAR_RESYNC_MISSED);
+                assert(g_pos == PLACE && state->dstar_resync_kind == DSD_DSTAR_RESYNC_MISSED);
             }
-            end_session(&state);
+            end_session(state);
         }
     }
 }
@@ -449,17 +481,17 @@ fake_cqpsk_status(int* out_cqpsk, int* out_timing) {
    as: a symbol read that way ends the expectation, though the window at the place holds nothing else. */
 static void
 test_four_level_hunt_reads_end_the_expectation(void) {
-    static dsd_opts opts;
-    static dsd_state state;
+    dsd_opts* const opts = fixture_opts();
+    dsd_state* const state = fixture_state();
     for (int four_level = 0; four_level <= 1; four_level++) {
         for (int coast = 0; coast <= 1; coast++) {
-            init_session(&opts, &state);
-            opts.audio_in_type = AUDIO_IN_RTL;
-            opts.rtl_pwr = 100.0;
-            opts.frame_p25p1 = 1;
-            opts.mod_gfsk = 0;
-            opts.mod_qpsk = 1;
-            state.rf_mod = 1;
+            init_session(opts, state);
+            opts->audio_in_type = AUDIO_IN_RTL;
+            opts->rtl_pwr = 100.0;
+            opts->frame_p25p1 = 1;
+            opts->mod_gfsk = 0;
+            opts->mod_qpsk = 1;
+            state->rf_mod = 1;
             g_cqpsk_active = four_level;
             dsd_rtl_stream_metrics_hooks metrics_hooks = {
                 .cqpsk_status = fake_cqpsk_status,
@@ -469,16 +501,16 @@ test_four_level_hunt_reads_end_the_expectation(void) {
                 stream_put(DSTAR_SYNC, 24, SLOT);
                 stream_flip(SLOT + 3);
             }
-            decoder_hands_back(&opts, &state, 15, 0, coast);
-            const int sync = hunt(&opts, &state);
+            decoder_hands_back(opts, state, 15, 0, coast);
+            const int sync = hunt(opts, state);
             dsd_rtl_stream_metrics_hooks_set(NULL);
             if (four_level) {
                 assert(sync == DSD_SYNC_NONE);
-                assert(state.dstar_resync_tolerant_syncs == 0U && state.dstar_resync_coasts == 0U);
+                assert(state->dstar_resync_tolerant_syncs == 0U && state->dstar_resync_coasts == 0U);
             } else {
                 assert(sync == DSD_SYNC_DSTAR_VOICE_POS && g_pos == PLACE);
             }
-            end_session(&state);
+            end_session(state);
         }
     }
 }
@@ -547,18 +579,18 @@ apply_between(int what, dsd_opts* opts, dsd_state* state) {
    is matched as ever. */
 static void
 test_expectation_ends_with_anything_between(void) {
-    static dsd_opts opts;
-    static dsd_state state;
+    dsd_opts* const opts = fixture_opts();
+    dsd_state* const state = fixture_state();
     for (int what = BETWEEN_NOTHING; what < BETWEEN_COUNT; what++) {
         for (int coast = 0; coast <= 1; coast++) {
-            init_session(&opts, &state);
+            init_session(opts, state);
             if (!coast) {
                 stream_put(DSTAR_SYNC, 24, SLOT);
                 stream_flip(SLOT + 3);
             }
-            decoder_hands_back(&opts, &state, 15, 0, coast);
-            apply_between(what, &opts, &state);
-            const int sync = hunt(&opts, &state);
+            decoder_hands_back(opts, state, 15, 0, coast);
+            apply_between(what, opts, state);
+            const int sync = hunt(opts, state);
             if (what == BETWEEN_NOTHING) {
                 assert(sync == DSD_SYNC_DSTAR_VOICE_POS && g_pos == PLACE);
             } else {
@@ -566,36 +598,36 @@ test_expectation_ends_with_anything_between(void) {
                     DSD_FPRINTF(stderr, "FAIL: case %d, coast %d: sync %d at %d\n", what, coast, sync, g_pos);
                 }
                 assert(sync == DSD_SYNC_NONE);
-                assert(state.dstar_resync_kind == KIND_UNSET);
-                assert(state.dstar_resync_tolerant_syncs == 0U && state.dstar_resync_coasts == 0U);
+                assert(state->dstar_resync_kind == KIND_UNSET);
+                assert(state->dstar_resync_tolerant_syncs == 0U && state->dstar_resync_coasts == 0U);
             }
-            end_session(&state);
+            end_session(state);
         }
     }
 
     /* The gate closed on an earlier symbol only skips that symbol: on RTL input with the squelch open at the place, the
        word is taken there. */
-    init_session(&opts, &state);
+    init_session(opts, state);
     stream_put(DSTAR_SYNC, 24, SLOT);
     stream_flip(SLOT + 3);
-    decoder_hands_back(&opts, &state, 15, 0, 0);
-    apply_between(BETWEEN_GATE_CLOSED_AT_PLACE, &opts, &state);
+    decoder_hands_back(opts, state, 15, 0, 0);
+    apply_between(BETWEEN_GATE_CLOSED_AT_PLACE, opts, state);
     g_gate_closed_at_pos = PLACE - 4;
-    assert(hunt(&opts, &state) == DSD_SYNC_DSTAR_VOICE_POS);
-    assert(g_pos == PLACE && state.dstar_resync_kind == DSD_DSTAR_RESYNC_TOLERANT);
-    end_session(&state);
+    assert(hunt(opts, state) == DSD_SYNC_DSTAR_VOICE_POS);
+    assert(g_pos == PLACE && state->dstar_resync_kind == DSD_DSTAR_RESYNC_TOLERANT);
+    end_session(state);
 
     /* A refusal leaves the hunt's history to the exact matchers: with the transmission moved, on a symbol capture and
        with the input ended, an exact word at the place is still matched there. */
     static const int exact_still[3] = {BETWEEN_TX_MOVED, BETWEEN_SYMBOL_CAPTURE, BETWEEN_INPUT_ENDED};
     for (int i = 0; i < 3; i++) {
-        init_session(&opts, &state);
+        init_session(opts, state);
         stream_put(DSTAR_SYNC, 24, SLOT);
-        decoder_hands_back(&opts, &state, 15, 0, 1);
-        apply_between(exact_still[i], &opts, &state);
-        assert(hunt(&opts, &state) == DSD_SYNC_DSTAR_VOICE_POS);
-        assert(g_pos == PLACE && state.dstar_resync_kind == DSD_DSTAR_RESYNC_EXACT);
-        end_session(&state);
+        decoder_hands_back(opts, state, 15, 0, 1);
+        apply_between(exact_still[i], opts, state);
+        assert(hunt(opts, state) == DSD_SYNC_DSTAR_VOICE_POS);
+        assert(g_pos == PLACE && state->dstar_resync_kind == DSD_DSTAR_RESYNC_EXACT);
+        end_session(state);
     }
 }
 
@@ -604,17 +636,17 @@ test_expectation_ends_with_anything_between(void) {
    without it, and neither with it; an exact word is matched either way. */
 static void
 test_another_matcher_at_the_symbol_leaves_the_window_exact(void) {
-    static dsd_opts opts;
-    static dsd_state state;
+    dsd_opts* const opts = fixture_opts();
+    dsd_state* const state = fixture_state();
     for (int phase2 = 0; phase2 <= 1; phase2++) {
         for (int kind = 0; kind <= 2; kind++) { /* a word with a wrong bit, no word and a coast, an exact word */
-            init_session(&opts, &state);
-            opts.mod_gfsk = 0;
-            opts.mod_c4fm = 1;
-            state.rf_mod = 0;
+            init_session(opts, state);
+            opts->mod_gfsk = 0;
+            opts->mod_c4fm = 1;
+            state->rf_mod = 0;
             if (phase2) {
-                opts.frame_p25p2 = 1;
-                opts.mod_p25p2_c4fm = 1;
+                opts->frame_p25p2 = 1;
+                opts->mod_p25p2_c4fm = 1;
             }
             if (kind != 1) {
                 stream_put(DSTAR_SYNC, 24, SLOT);
@@ -622,15 +654,15 @@ test_another_matcher_at_the_symbol_leaves_the_window_exact(void) {
             if (kind == 0) {
                 stream_flip(SLOT + 3);
             }
-            decoder_hands_back(&opts, &state, 15, 0, kind == 1);
-            const int sync = hunt(&opts, &state);
+            decoder_hands_back(opts, state, 15, 0, kind == 1);
+            const int sync = hunt(opts, state);
             if (kind == 2 || !phase2) {
                 assert(sync == DSD_SYNC_DSTAR_VOICE_POS && g_pos == PLACE);
             } else {
                 assert(sync == DSD_SYNC_NONE);
-                assert(state.dstar_resync_tolerant_syncs == 0U && state.dstar_resync_coasts == 0U);
+                assert(state->dstar_resync_tolerant_syncs == 0U && state->dstar_resync_coasts == 0U);
             }
-            end_session(&state);
+            end_session(state);
         }
     }
 }
@@ -709,6 +741,7 @@ main(void) {
     test_expectation_ends_with_anything_between();
     test_another_matcher_at_the_symbol_leaves_the_window_exact();
     test_tolerance_and_guard_arithmetic();
+    fixture_free();
     printf("FRAME_SYNC_DSTAR_EXPECTED: OK\n");
     return 0;
 }
