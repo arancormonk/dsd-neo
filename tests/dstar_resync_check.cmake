@@ -34,8 +34,7 @@ foreach(_var DSD_BIN FIXTURE)
 endforeach()
 
 execute_process(
-    COMMAND
-        "${DSD_BIN}" --frontend none -fd -Z --iq-replay "${FIXTURE}" -o null
+    COMMAND "${DSD_BIN}" --frontend none -fd -Z --iq-replay "${FIXTURE}" -o null
     RESULT_VARIABLE _rc
     OUTPUT_VARIABLE _out
     ERROR_VARIABLE _err
@@ -63,7 +62,8 @@ endif()
 # corrected, <BAD> any other voice frame, <SD> a superframe's slow data, <END>
 # the end pattern. The marks hold no list separator or bracket.
 string(
-    REGEX REPLACE "AMBE 5A3([0-9A-F][0-9A-F][0-9A-F])[08]0000000 err = \\[0\\] \\[0\\]"
+    REGEX REPLACE
+        "AMBE 5A3([0-9A-F][0-9A-F][0-9A-F])[08]0000000 err = \\[0\\] \\[0\\]"
     "<\\1>"
     _marked
     "${_all}"
