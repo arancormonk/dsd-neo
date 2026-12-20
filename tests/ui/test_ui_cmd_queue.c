@@ -19099,6 +19099,33 @@ test_replay_patch_leaving_an_unstartable_input(void) {
                                       DSDCFG_INPUT_PULSE);
     freeState(state);
 
+    /* The merged-input check itself answering (cfg_check_merged_input()), past the file, stream and IF checks: a
+       sourceless patch over a saved TCP input that carries a value a config could not hold whole (a C caller's
+       snapshot of a host name longer than its field). The merge takes the mark, so the saved [input] could not be
+       written, and the patch is refused whole with the reason. */
+    dsd_user_config_init(&held);
+    held.has_input = 1;
+    held.input_source = DSDCFG_INPUT_TCP;
+    DSD_SNPRINTF(held.tcp_host, sizeof held.tcp_host, "%s", "127.0.0.1");
+    held.tcp_port = 7355;
+    init_replay_holding(opts, state, fake_ctx, &held);
+    dsd_user_config_init(&cfg);
+    cfg.has_input = 1;
+    cfg.input_unholdable = DSD_USER_CONFIG_UNHOLDABLE_TCP_HOST;
+    cfg.has_mode = 1;
+    cfg.decode_mode = DSDCFG_MODE_YSF;
+    rc |= submit_config(opts, state, &cfg, "replay unholdable tcp host");
+    rc |= expect_replay_patch_refused("replay unholdable tcp host", opts, state,
+                                      "is longer than a config can hold (see log)", DSDCFG_INPUT_TCP);
+    rc |= expect_contains("replay unholdable tcp host: the toast names the [input]", state->ui_msg,
+                          "Config not applied: [input] ");
+    DSD_MEMSET(&saved, 0, sizeof saved);
+    (void)dsd_user_config_retained_input(state, &saved);
+    rc |=
+        expect_true("replay unholdable tcp host: the saved [input] holds no such mark",
+                    saved.input_unholdable == 0U && strcmp(saved.tcp_host, "127.0.0.1") == 0 && saved.tcp_port == 7355);
+    freeState(state);
+
     /* B26: a saved file input holding a refused rtl_serial beside an RTL-SDR frequency; source = "rtl" alone. */
     dsd_user_config_init(&held);
     held.has_input = 1;
