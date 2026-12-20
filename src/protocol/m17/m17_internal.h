@@ -45,7 +45,10 @@ int m17_dispatch_stream_payload(const dsd_opts* opts, dsd_state* state, const ui
 void m17_stream_end_of_stream(const dsd_opts* opts, dsd_state* state);
 
 void m17_process_bert_payload(const dsd_opts* opts, dsd_state* state, const uint8_t* bert_bits);
-void m17_depuncture_p2_hard(const uint8_t* punctured, uint8_t* depunc, int depunc_bits);
+/* The observations the hard Viterbi step (CNXDNConvolution_decode()) reads for @p coded_bits P2-punctured coded bits,
+   of which @p sent_bits were sent (@p sent): a sent bit is 0 or 2, and a position the pattern punctures or the frame does
+   not carry is 1, an erasure that costs both of its bit values the same. */
+void m17_depuncture_p2_observations(const uint8_t* sent, int sent_bits, uint8_t* obs, int coded_bits);
 void m17_decode_bert_payload_bits(const uint8_t* m17_bits, uint8_t* bert_bits);
 
 void m17_dibits_to_symbols(const uint8_t* output_dibits, int* output_symbols);

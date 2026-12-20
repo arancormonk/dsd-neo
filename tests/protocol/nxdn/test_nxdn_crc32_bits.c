@@ -61,20 +61,6 @@ CNXDNConvolution_chainback(unsigned char* out, unsigned int nBits) {
 }
 
 void
-// NOLINTNEXTLINE(misc-use-internal-linkage)
-CNXDNConvolution_save(CNXDNConvolution_costs* out) {
-    if (out != NULL) {
-        DSD_MEMSET(out, 0, sizeof(*out));
-    }
-}
-
-void
-// NOLINTNEXTLINE(misc-use-internal-linkage)
-CNXDNConvolution_restore(const CNXDNConvolution_costs* saved) {
-    (void)saved;
-}
-
-void
 NXDN_Elements_Content_decode(dsd_opts* opts, dsd_state* state, const uint8_t* ElementsContent, size_t elements_bits) {
     (void)opts;
     (void)state;

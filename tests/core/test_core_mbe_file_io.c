@@ -2081,8 +2081,8 @@ test_sdrtrunk_json_capture_records_carry_the_decode(void) {
             const unsigned char* rec = &records[i * cases[c].record];
             if (cases[c].record == 8U) {
                 rc |= expect_true("sdrtrunk records: amb C0 count kept", (rec[0] & DSD_MBE_AMB_ERR_FLAG) != 0U);
-                rc |= expect_int("sdrtrunk records: amb marks of a hard decode",
-                                 (int)(rec[7] & (unsigned char)~DSD_MBE_AMB_TAIL_BIT), (int)DSD_MBE_AMB_TAIL_MARKED);
+                rc |= expect_int("sdrtrunk records: amb marks of a hard decode", (int)(rec[7] & ~DSD_MBE_AMB_TAIL_BIT),
+                                 (int)DSD_MBE_AMB_TAIL_MARKED);
             } else if (!cases[c].keyed) {
                 rc |= expect_int("sdrtrunk records: imc context of a hard decode",
                                  (int)(rec[12] & (DSD_MBE_IMC_CONTEXT | DSD_MBE_IMC_SOFT | DSD_MBE_IMC_PROVOICE)),

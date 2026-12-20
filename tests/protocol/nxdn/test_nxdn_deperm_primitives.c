@@ -1277,11 +1277,12 @@ test_lich48_reading_by_checked_content(void) {
     return rc;
 }
 
-/* A 0x48 frame's 348 bits after the LICH (MSB first): its FACCH2 fails its CRC-15, and its first PICH/TCH half (bits
-   60-203) passes its CRC-12 when its DCR channels decode as a DCR frame decodes them from a fresh decoder (SACCH2,
-   bits 0-59, then each half, each from the path costs the one before left), but not decoded on its own from there. */
-static const char k_lich48_overlap_field_hex[] =
-    "860104272194c110ed46d19bb5ffbcd1e873b89317e4ba0ebc9c0206030180406000080c0e04018040c0701";
+/* Two 0x48 fields (348 bits after the LICH, MSB first) whose first PICH/TCH half's CRC-12 once depended on the field
+   decoded before it, when a Viterbi decode started from the costs the previous one left. */
+static const char* const k_lich48_order_fields_hex[] = {
+    "860104272194c110ed46d19bb5ffbcd1e873b89317e4ba0ebc9c0206030180406000080c0e04018040c0701",
+    "8601040721d0c110ed46d19bb5ffbcd9e873b89317e4ba0ebc9c0206030180406000080c0e04018040c0701",
+};
 
 static void
 hex_to_bits(const char* hex, uint8_t* bits, size_t nbits) {
@@ -1298,77 +1299,184 @@ same_facch1_decode(const nxdn_facch1_decode* a, const nxdn_facch1_decode* b) {
 }
 
 static int
-same_costs(const CNXDNConvolution_costs* a, const CNXDNConvolution_costs* b) {
-    return memcmp(a->metrics, b->metrics, sizeof(a->metrics)) == 0;
+same_field_decode(const nxdn_field_decode* a, const nxdn_field_decode* b) {
+    return a->crc == b->crc && a->check == b->check && memcmp(a->trellis, b->trellis, sizeof(a->trellis)) == 0;
 }
 
-/* A Viterbi decode starts from the path costs the decode before it left (CNXDNConvolution_start()). The 0x48 reading
-   decodes a DCR frame's channels exactly as the DCR route does, from the costs the frame began with: the failed FACCH2
-   probe before them steers none of them, and a DCR reading leaves the costs its last half left. The field shows why the
-   order matters: its first half passes its CRC-12 decoded as the DCR route decodes it, and fails decoded alone. */
 static int
-test_lich48_dcr_probe_decodes_as_the_dcr_route(void) {
-    uint8_t field[348];
-    uint8_t reliab[348];
-    hex_to_bits(k_lich48_overlap_field_hex, field, sizeof(field));
-    DSD_MEMSET(reliab, 255, sizeof(reliab));
-    const nxdn_lich48_fields fields = {
-        .facch2_bits = field,
-        .facch2_reliab = reliab,
-        .sacch2_bits = field,
-        .sacch2_reliab = reliab,
-        .tch_bits = {&field[60], &field[204]},
-        .tch_reliab = {&reliab[60], &reliab[204]},
+same_facch2_decode(const nxdn_facch2_decode* a, const nxdn_facch2_decode* b) {
+    return a->crc == b->crc && a->check == b->check && memcmp(a->trellis, b->trellis, sizeof(a->trellis)) == 0;
+}
+
+/* Decode probe @p which (0 FACCH2, 1 SACCH2, 2 and 3 the PICH/TCH halves) of @p f into @p out. */
+static void
+decode_lich48_probe(const nxdn_lich48_fields* f, int which, nxdn_lich48_probe* out) {
+    if (which == 0) {
+        nxdn_facch2_udch_decode_soft(f->facch2_bits, f->facch2_reliab, &out->facch2);
+    } else if (which == 1) {
+        out->sacch2 = nxdn_sacch_decode_soft(f->sacch2_bits, f->sacch2_reliab);
+    } else {
+        out->tch[which - 2] = nxdn_facch1_decode_soft(f->tch_bits[which - 2], f->tch_reliab[which - 2]);
+    }
+}
+
+static int
+same_lich48_probe(const nxdn_lich48_probe* a, const nxdn_lich48_probe* b) {
+    return same_facch2_decode(&a->facch2, &b->facch2) && same_field_decode(&a->sacch2, &b->sacch2)
+           && same_facch1_decode(&a->tch[0], &b->tch[0]) && same_facch1_decode(&a->tch[1], &b->tch[1]);
+}
+
+/* An unrelated decode: 201 hard steps (an M17 BERT frame's) of noise. */
+static void
+decode_unrelated_hard_block(uint32_t seed) {
+    uint8_t out[26];
+    uint32_t x = seed;
+    CNXDNConvolution_start();
+    for (int i = 0; i < 201; i++) {
+        x = (x * 1664525U) + 1013904223U;
+        CNXDNConvolution_decode((uint8_t)((x >> 24U) & 2U), (uint8_t)((x >> 25U) & 2U));
+    }
+    CNXDNConvolution_chainback(out, 197U);
+}
+
+/* Every Viterbi decode starts from the encoder's start state, so the order of the decodes changes no field's result.
+   For each 0x48 field: each probe (FACCH2, SACCH2, both PICH/TCH halves) decoded alone is what it is decoded in each of
+   the 24 orders and after an unrelated hard decode, and the reading takes exactly those decodes (FACCH2 when its CRC-15
+   passes, else DCR when either half passes, else FACCH2). */
+static int
+check_lich48_order_independent(const char* tag, const nxdn_lich48_fields* f) {
+    static const int orders[24][4] = {
+        {0, 1, 2, 3}, {0, 1, 3, 2}, {0, 2, 1, 3}, {0, 2, 3, 1}, {0, 3, 1, 2}, {0, 3, 2, 1}, {1, 0, 2, 3}, {1, 0, 3, 2},
+        {1, 2, 0, 3}, {1, 2, 3, 0}, {1, 3, 0, 2}, {1, 3, 2, 0}, {2, 0, 1, 3}, {2, 0, 3, 1}, {2, 1, 0, 3}, {2, 1, 3, 0},
+        {2, 3, 0, 1}, {2, 3, 1, 0}, {3, 0, 1, 2}, {3, 0, 2, 1}, {3, 1, 0, 2}, {3, 1, 2, 0}, {3, 2, 0, 1}, {3, 2, 1, 0},
     };
+    static nxdn_lich48_probe alone;
+    static nxdn_lich48_probe ordered;
+    DSD_MEMSET(&alone, 0, sizeof(alone));
+    for (int which = 0; which < 4; which++) {
+        decode_lich48_probe(f, which, &alone);
+    }
     int rc = 0;
-    /* The DCR route's decodes, in its order, from a fresh decoder. */
-    CNXDNConvolution_init();
-    const nxdn_field_decode route_sacch2 = nxdn_sacch_decode_soft(field, reliab);
-    const nxdn_facch1_decode route_a = nxdn_facch1_decode_soft(&field[60], &reliab[60]);
-    const nxdn_facch1_decode route_b = nxdn_facch1_decode_soft(&field[204], &reliab[204]);
-    CNXDNConvolution_costs route_costs;
-    CNXDNConvolution_save(&route_costs);
-    rc |= expect_u16("lich48-route-tch-a-check", route_a.crc, route_a.check);
-
-    /* Out of that order, from the same fresh decoder but without the SACCH2 before it, the half is lost. */
-    CNXDNConvolution_init();
-    const nxdn_facch1_decode out_of_order = nxdn_facch1_decode_soft(&field[60], &reliab[60]);
-    rc |= expect_int("lich48-out-of-order-tch-a-fails", out_of_order.crc == out_of_order.check, 0);
-
-    CNXDNConvolution_init();
-    rc |= expect_int("lich48-overlap-reads-dcr", (int)nxdn_lich48_resolve(&fields, &g_lich48_probe),
-                     (int)NXDN_LICH48_DCR);
-    rc |= expect_int("lich48-overlap-facch2-probe-fails", g_lich48_probe.facch2.crc == g_lich48_probe.facch2.check, 0);
-    rc |= expect_int("lich48-overlap-sacch2-as-the-route",
-                     g_lich48_probe.sacch2.crc == route_sacch2.crc && g_lich48_probe.sacch2.check == route_sacch2.check
-                         && memcmp(g_lich48_probe.sacch2.trellis, route_sacch2.trellis, sizeof(route_sacch2.trellis))
-                                == 0,
-                     1);
-    rc |= expect_int("lich48-overlap-tch-a-as-the-route", same_facch1_decode(&g_lich48_probe.tch[0], &route_a), 1);
-    rc |= expect_int("lich48-overlap-tch-b-as-the-route", same_facch1_decode(&g_lich48_probe.tch[1], &route_b), 1);
-    CNXDNConvolution_costs left;
-    CNXDNConvolution_save(&left);
-    rc |= expect_int("lich48-overlap-leaves-the-route-costs", same_costs(&left, &route_costs), 1);
+    for (size_t o = 0U; o < 24U; o++) {
+        DSD_MEMSET(&ordered, 0, sizeof(ordered));
+        decode_unrelated_hard_block((uint32_t)o);
+        for (int k = 0; k < 4; k++) {
+            decode_lich48_probe(f, orders[o][k], &ordered);
+        }
+        if (!same_lich48_probe(&alone, &ordered)) {
+            DSD_FPRINTF(stderr, "%s: decoded in order %zu, a probe differs from its decode alone\n", tag, o);
+            rc = 1;
+        }
+    }
+    const int facch2_ok = alone.facch2.crc == alone.facch2.check;
+    const int tch_ok = alone.tch[0].crc == alone.tch[0].check || alone.tch[1].crc == alone.tch[1].check;
+    const nxdn_lich48_reading want = (!facch2_ok && tch_ok) ? NXDN_LICH48_DCR : NXDN_LICH48_FACCH2;
+    decode_unrelated_hard_block(99U);
+    const nxdn_lich48_reading got = nxdn_lich48_resolve(f, &g_lich48_probe);
+    rc |= expect_int(tag, (int)got, (int)want);
+    rc |= expect_int(tag, same_facch2_decode(&g_lich48_probe.facch2, &alone.facch2), 1);
+    if (!facch2_ok) {
+        rc |= expect_int(tag, same_field_decode(&g_lich48_probe.sacch2, &alone.sacch2), 1);
+        rc |= expect_int(tag, same_facch1_decode(&g_lich48_probe.tch[0], &alone.tch[0]), 1);
+        rc |= expect_int(tag, same_facch1_decode(&g_lich48_probe.tch[1], &alone.tch[1]), 1);
+    }
     return rc;
 }
 
-/* A 0x48 frame no check passes reads as a failed FACCH2 and leaves the path costs a standalone failing FACCH2 decode
-   leaves from the same start: the DCR channels it probed after the FACCH2 steer no later decode. */
 static int
-test_lich48_failed_reading_leaves_the_facch2_costs(void) {
+test_lich48_probes_decode_in_any_order(void) {
     static lich48_frame f;
-    make_lich48_frame(&f, 0, 0, 0);
-    CNXDNConvolution_init();
-    nxdn_facch2_decode facch2;
-    nxdn_facch2_udch_decode_soft(f.facch2, f.reliab, &facch2);
-    CNXDNConvolution_costs standalone;
-    CNXDNConvolution_save(&standalone);
-    int rc = expect_int("lich48-failed-facch2-fails", facch2.crc == facch2.check, 0);
-    CNXDNConvolution_init();
-    rc |= expect_int("lich48-failed-reads-facch2", (int)resolve_lich48_frame(&f), (int)NXDN_LICH48_FACCH2);
-    CNXDNConvolution_costs left;
-    CNXDNConvolution_save(&left);
-    rc |= expect_int("lich48-failed-leaves-the-facch2-costs", same_costs(&left, &standalone), 1);
+    uint8_t field[348];
+    uint8_t reliab[348];
+    DSD_MEMSET(reliab, 255, sizeof(reliab));
+    int rc = 0;
+    for (size_t i = 0U; i < sizeof(k_lich48_order_fields_hex) / sizeof(k_lich48_order_fields_hex[0]); i++) {
+        hex_to_bits(k_lich48_order_fields_hex[i], field, sizeof(field));
+        const nxdn_lich48_fields fields = {
+            .facch2_bits = field,
+            .facch2_reliab = reliab,
+            .sacch2_bits = field,
+            .sacch2_reliab = reliab,
+            .tch_bits = {&field[60], &field[204]},
+            .tch_reliab = {&reliab[60], &reliab[204]},
+        };
+        rc |= check_lich48_order_independent(i == 0U ? "lich48-order-field-0" : "lich48-order-field-1", &fields);
+    }
+    static const int kinds[4][3] = {
+        {1, 0, 0},
+        {0, 1, 0},
+        {0, 0, 1},
+        {0, 0, 0},
+    };
+    static const char* const tags[4] = {
+        "lich48-order-facch2",
+        "lich48-order-tch-a",
+        "lich48-order-tch-b",
+        "lich48-order-none",
+    };
+    for (size_t k = 0U; k < 4U; k++) {
+        make_lich48_frame(&f, kinds[k][0], kinds[k][1], kinds[k][2]);
+        const nxdn_lich48_fields fields = {
+            .facch2_bits = f.facch2,
+            .facch2_reliab = f.reliab,
+            .sacch2_bits = f.sacch2,
+            .sacch2_reliab = f.reliab,
+            .tch_bits = {f.tch[0], f.tch[1]},
+            .tch_reliab = {f.reliab, f.reliab},
+        };
+        rc |= check_lich48_order_independent(tags[k], &fields);
+    }
+    return rc;
+}
+
+/* A FACCH2 decode (203 steps) carries nothing into the next decode. A clean FACCH2 (RAN 9, message type 0x08) at full
+   reliability, then the same field with bit 203 flipped: both pass their CRC-15 (0x455B). When the next decode
+   started from the costs of the FACCH2's second-to-last step, the second read 0x2C92 against 0x4830. */
+static int
+test_facch2_after_an_odd_length_decode(void) {
+    uint8_t trellis[208];
+    uint8_t field[348];
+    uint8_t reliab[348];
+    make_facch2_trellis(trellis, 0U, 9U, 8U);
+    make_facch2_soft_bits(field, trellis, 0);
+    DSD_MEMSET(reliab, 255, sizeof(reliab));
+    nxdn_facch2_decode first;
+    nxdn_facch2_udch_decode_soft(field, reliab, &first);
+    int rc = expect_u16("odd-length-first-facch2-crc", first.crc, 0x455BU);
+    rc |= expect_u16("odd-length-first-facch2-check", first.check, 0x455BU);
+    field[203] ^= 1U;
+    nxdn_facch2_decode second;
+    nxdn_facch2_udch_decode_soft(field, reliab, &second);
+    rc |= expect_u16("odd-length-second-facch2-crc", second.crc, 0x455BU);
+    rc |= expect_u16("odd-length-second-facch2-check", second.check, 0x455BU);
+    return rc;
+}
+
+/* An NXDN soft decode carries nothing into an M17 decode on the same decoder. A checked SACCH, then a clean all-zero
+   148-step hard decode with a 144-bit chainback (M17prepareStream()'s stream-frame decode): it reads all zero. When
+   the SACCH's costs carried into it on a scale 255 times the hard ones, they changed its result: its first bits read
+   0xA000. */
+static int
+test_soft_costs_left_for_a_hard_decode(void) {
+    static const char sacch_hex[] = "004010002118062";
+    uint8_t field[60];
+    uint8_t reliab[60];
+    uint8_t out[18];
+    uint8_t zero[18];
+    hex_to_bits(sacch_hex, field, sizeof(field));
+    DSD_MEMSET(reliab, 255, sizeof(reliab));
+    DSD_MEMSET(out, 0xFF, sizeof(out));
+    DSD_MEMSET(zero, 0, sizeof(zero));
+    const nxdn_field_decode sacch = nxdn_sacch_decode_soft(field, reliab);
+    int rc = expect_int("soft-then-hard-sacch-passes", sacch.crc == sacch.check, 1);
+    CNXDNConvolution_start();
+    for (int i = 0; i < 148; i++) {
+        CNXDNConvolution_decode(0U, 0U);
+    }
+    CNXDNConvolution_chainback(out, 144U);
+    for (size_t i = 0U; i < sizeof(out); i++) {
+        rc |= expect_u8_at("soft-then-hard-frame-reads-zero", i, out[i], zero[i]);
+    }
     return rc;
 }
 
@@ -1912,6 +2020,409 @@ encode_field_soft_bits(uint8_t bits[60], const uint8_t trellis[36]) {
     for (size_t i = 0U; i < 60U; i++) {
         bits[i] = deperm[PERM_12_5[i]];
     }
+}
+
+/* The re-encoding a 0x48 reading's tie-break counts with (nxdn_conv_encode()): it is this file's own encoder
+   (conv_encode()), and the decoder inverts it. Random inputs ending in four zero tail bits, of each field's length
+   (SACCH 36, FACCH1 96, FACCH2 203 input bits): the coded bits are conv_encode()'s, and a hard decode of them from the
+   start state chains back to the input bits. */
+static int
+test_nxdn_conv_encode_round_trips(void) {
+    static const size_t lengths[3] = {36U, 96U, 203U};
+    uint8_t in[203];
+    uint8_t coded[406];
+    uint8_t want[406];
+    uint8_t out[26];
+    uint32_t x = 0x2468ACE1U;
+    int rc = 0;
+    for (size_t t = 0U; t < 60U; t++) {
+        const size_t n = lengths[t % 3U];
+        for (size_t i = 0U; i < n; i++) {
+            x = (x * 1664525U) + 1013904223U;
+            in[i] = (uint8_t)(i + 4U < n ? (x >> 24U) & 1U : 0U);
+        }
+        nxdn_conv_encode(in, n, coded);
+        conv_encode(in, n, want);
+        rc |= expect_int("conv-encode-matches-the-test-encoder", memcmp(coded, want, 2U * n) == 0, 1);
+        CNXDNConvolution_start();
+        for (size_t i = 0U; i < n; i++) {
+            CNXDNConvolution_decode((uint8_t)(coded[2U * i] << 1U), (uint8_t)(coded[(2U * i) + 1U] << 1U));
+        }
+        DSD_MEMSET(out, 0, sizeof(out));
+        CNXDNConvolution_chainback(out, (unsigned int)(n - 4U));
+        int same = 1;
+        for (size_t i = 0U; i + 4U < n; i++) {
+            same = same && ((out[i / 8U] >> (7U - (i % 8U))) & 1U) == in[i];
+        }
+        rc |= expect_int("conv-encode-decodes-back", same, 1);
+    }
+    return rc;
+}
+
+/* The changed-bit count of each field kind: 0 for a clean field the test encoders built, k after k of its sent bits
+   are flipped (k = 1..3, far enough apart that the decode corrects them all). */
+static int
+test_sent_bits_changed_counts_flips(void) {
+    static const size_t flips[3] = {7U, 61U, 130U};
+    uint8_t reliab[348];
+    uint8_t facch2_trellis[208];
+    uint8_t facch2[348];
+    uint8_t payload[80];
+    uint8_t facch1[144];
+    uint8_t sacch_trellis[36];
+    uint8_t sacch[60];
+    DSD_MEMSET(reliab, 255, sizeof(reliab));
+    make_facch2_trellis(facch2_trellis, 0U, 9U, 8U);
+    make_facch2_soft_bits(facch2, facch2_trellis, 0);
+    for (size_t i = 0U; i < sizeof(payload); i++) {
+        payload[i] = (uint8_t)(((i * 3U) + 1U) % 5U == 0U);
+    }
+    make_facch1_soft_bits(facch1, payload, 0);
+    DSD_MEMSET(sacch_trellis, 0, sizeof(sacch_trellis));
+    make_sacch2_trellis(sacch_trellis, 1U, 2U, 2U);
+    write_bits_msb(sacch_trellis, 26U, 6U, crc6(sacch_trellis, 26));
+    encode_field_soft_bits(sacch, sacch_trellis);
+    int rc = 0;
+    for (size_t k = 0U; k <= 3U; k++) {
+        if (k > 0U) {
+            facch2[flips[k - 1U]] ^= 1U;
+            facch1[flips[k - 1U]] ^= 1U;
+            sacch[(flips[k - 1U] * 7U) % 60U] ^= 1U;
+        }
+        nxdn_facch2_decode f2;
+        nxdn_facch2_udch_decode_soft(facch2, reliab, &f2);
+        const nxdn_facch1_decode f1 = nxdn_facch1_decode_soft(facch1, reliab);
+        const nxdn_field_decode sc = nxdn_sacch_decode_soft(sacch, reliab);
+        rc |= expect_int("facch2-decodes-through-flips", f2.crc == f2.check, 1);
+        rc |= expect_int("facch1-decodes-through-flips", f1.crc == f1.check, 1);
+        rc |= expect_int("sacch-decodes-through-flips", sc.crc == sc.check, 1);
+        const nxdn_sent_bits_change c2 = nxdn_facch2_sent_bits_changed(&f2, facch2, reliab);
+        const nxdn_sent_bits_change c1 = nxdn_facch1_sent_bits_changed(&f1, facch1, reliab);
+        const nxdn_sent_bits_change cs = nxdn_sacch_sent_bits_changed(&sc, sacch, reliab);
+        rc |= expect_int("facch2-changed-bits", (int)c2.bits, (int)k);
+        rc |= expect_int("facch1-changed-bits", (int)c1.bits, (int)k);
+        rc |= expect_int("sacch-changed-bits", (int)cs.bits, (int)k);
+        rc |= expect_int("facch2-changed-weight", (int)c2.weight, (int)(255U * k));
+        rc |= expect_int("facch1-changed-weight", (int)c1.weight, (int)(255U * k));
+        rc |= expect_int("sacch-changed-weight", (int)cs.weight, (int)(255U * k));
+        rc |= expect_int("facch2-total-weight", (int)c2.total, 255 * 348);
+        rc |= expect_int("facch1-total-weight", (int)c1.total, 255 * 144);
+        rc |= expect_int("sacch-total-weight", (int)cs.total, 255 * 60);
+    }
+    /* A flipped bit received erased (reliability 0) still counts as changed, but weighs nothing, and takes nothing
+       from the evidence of the others. */
+    reliab[flips[0]] = 0U;
+    nxdn_facch2_decode f2;
+    nxdn_facch2_udch_decode_soft(facch2, reliab, &f2);
+    const nxdn_sent_bits_change erased = nxdn_facch2_sent_bits_changed(&f2, facch2, reliab);
+    rc |= expect_int("erased-flip-counts", (int)erased.bits, 3);
+    rc |= expect_int("erased-flip-weighs-nothing", (int)erased.weight, 255 * 2);
+    rc |= expect_int("erased-flip-total", (int)erased.total, 255 * 347);
+    return rc;
+}
+
+/* When both readings check, the one whose decodes changed the smaller share of their sent bits; a tie, FACCH2. */
+static int
+test_lich48_pick_compares_shares(void) {
+    /* Every sent bit received at full reliability: the weighted shares are the counted ones. */
+    static const struct {
+        const char* tag;
+        uint32_t facch2_bits;
+        uint32_t facch2_sent;
+        uint32_t dcr_bits;
+        uint32_t dcr_sent;
+        nxdn_lich48_reading want;
+    } cases[] = {
+        {"pick-both-clean-tie", 0U, 348U, 0U, 144U, NXDN_LICH48_FACCH2},
+        {"pick-equal-shares-tie", 6U, 348U, 3U, 174U, NXDN_LICH48_FACCH2},
+        {"pick-dcr-smaller-share", 6U, 348U, 2U, 174U, NXDN_LICH48_DCR},
+        {"pick-facch2-smaller-share", 1U, 348U, 1U, 204U, NXDN_LICH48_FACCH2},
+        {"pick-clean-dcr", 37U, 348U, 0U, 348U, NXDN_LICH48_DCR},
+        {"pick-clean-facch2", 0U, 348U, 30U, 144U, NXDN_LICH48_FACCH2},
+        /* No reliability on any sent bit: no evidence, which cannot beat any; two such tie. */
+        {"pick-no-evidence-both", 0U, 0U, 0U, 0U, NXDN_LICH48_FACCH2},
+        {"pick-no-facch2-evidence", 0U, 0U, 20U, 144U, NXDN_LICH48_DCR},
+        {"pick-no-dcr-evidence", 30U, 348U, 0U, 0U, NXDN_LICH48_FACCH2},
+        /* The products need 64 bits: 190 * 255 * 348 * 255 = 4299453000 passes 2^32. */
+        {"pick-64-bit-products", 190U, 348U, 189U, 348U, NXDN_LICH48_DCR},
+    };
+
+    int rc = 0;
+    for (size_t i = 0U; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        const nxdn_sent_bits_change facch2 = {
+            cases[i].facch2_bits,
+            255U * cases[i].facch2_bits,
+            255U * cases[i].facch2_sent,
+        };
+        const nxdn_sent_bits_change dcr = {cases[i].dcr_bits, 255U * cases[i].dcr_bits, 255U * cases[i].dcr_sent};
+        rc |= expect_int(cases[i].tag, (int)nxdn_lich48_pick(facch2, dcr), (int)cases[i].want);
+    }
+    return rc;
+}
+
+/* A clean DCR 0x48 frame whose 348 bits also decode to a FACCH2 that passes its CRC-15: SACCH2 (first block, part 2,
+   message type 2) in bits 0-59 and two PICH/TCH halves carrying the elements 3200003D800015000100. */
+static void
+make_dcr_false_facch2_field(uint8_t field[348]) {
+    static const uint8_t tch_bytes[10] = {0x32U, 0x00U, 0x00U, 0x3DU, 0x80U, 0x00U, 0x15U, 0x00U, 0x01U, 0x00U};
+    uint8_t sacch2[36];
+    uint8_t tch[80];
+    DSD_MEMSET(sacch2, 0, sizeof(sacch2));
+    make_sacch2_trellis(sacch2, 1U, 2U, 2U);
+    write_bits_msb(sacch2, 26U, 6U, crc6(sacch2, 26));
+    encode_field_soft_bits(field, sacch2);
+    for (size_t i = 0U; i < sizeof(tch); i++) {
+        tch[i] = (uint8_t)((tch_bytes[i / 8U] >> (7U - (i % 8U))) & 1U);
+    }
+    make_facch1_soft_bits(&field[60], tch, 0);
+    make_facch1_soft_bits(&field[204], tch, 0);
+}
+
+/* A FACCH2 field (elements 28adc0f85d436e6fdaf0c95992181f8199237f8402d8f9) whose first PICH/TCH half, read from the
+   same bits, passes its CRC-12 by chance. */
+static void
+make_facch2_chance_tch_field(uint8_t field[348]) {
+    static const char hex[] = "28adc0f85d436e6fdaf0c95992181f8199237f8402d8f9";
+    uint8_t elements[184];
+    hex_to_bits(hex, elements, sizeof(elements));
+    make_facch2_soft_bits(field, elements, 0);
+}
+
+static nxdn_lich48_reading
+resolve_overlapping_field(const uint8_t field[348], const uint8_t reliab[348]) {
+    const nxdn_lich48_fields fields = {
+        .facch2_bits = field,
+        .facch2_reliab = reliab,
+        .sacch2_bits = field,
+        .sacch2_reliab = reliab,
+        .tch_bits = {&field[60], &field[204]},
+        .tch_reliab = {&reliab[60], &reliab[204]},
+    };
+    return nxdn_lich48_resolve(&fields, &g_lich48_probe);
+}
+
+/* A 0x48 frame whose FACCH2 and a PICH/TCH half both check: one passed by chance, and the reading is the one whose
+   decode changed the smaller share of its sent bits. The clean DCR frame with a false FACCH2 (37 of 348 changed
+   against 0 of 348) reads DCR, also with three sent bits flipped; the clean FACCH2 frame with a chance PICH/TCH half
+   reads FACCH2, also with three sent bits flipped. */
+static int
+test_lich48_both_readings_check(void) {
+    static const size_t noise[3] = {17U, 151U, 290U};
+    uint8_t field[348];
+    uint8_t reliab[348];
+    DSD_MEMSET(reliab, 255, sizeof(reliab));
+    int rc = 0;
+
+    make_dcr_false_facch2_field(field);
+    /* The same field NXDN_LICH48_FRAMES builds with its own encoders. */
+    uint8_t want[348];
+    hex_to_bits("8e6290e7009c651110ac4329840a44149a4c228a0728c488956110ac4329840a44149a4c228a0728c488956", want,
+                sizeof(want));
+    rc |= expect_int("dcr-false-facch2-field", memcmp(field, want, sizeof(want)) == 0, 1);
+    rc |= expect_int("dcr-false-facch2-reads-dcr", (int)resolve_overlapping_field(field, reliab), NXDN_LICH48_DCR);
+    const nxdn_lich48_probe* const p = &g_lich48_probe;
+    rc |= expect_int("dcr-false-facch2-crc15-passes", p->facch2.crc == p->facch2.check, 1);
+    rc |= expect_int("dcr-false-facch2-tch-a", p->tch[0].crc == p->tch[0].check, 1);
+    rc |= expect_int("dcr-false-facch2-tch-b", p->tch[1].crc == p->tch[1].check, 1);
+    rc |= expect_int("dcr-false-facch2-sacch2", p->sacch2.crc == p->sacch2.check, 1);
+    rc |=
+        expect_int("dcr-false-facch2-changed", (int)nxdn_facch2_sent_bits_changed(&p->facch2, field, reliab).bits, 37);
+    rc |= expect_int("dcr-false-facch2-tch-unchanged",
+                     (int)nxdn_facch1_sent_bits_changed(&p->tch[0], &field[60], &reliab[60]).bits, 0);
+    for (size_t i = 0U; i < 3U; i++) {
+        field[noise[i]] ^= 1U;
+    }
+    rc |= expect_int("dcr-with-noise-reads-dcr", (int)resolve_overlapping_field(field, reliab), NXDN_LICH48_DCR);
+
+    make_facch2_chance_tch_field(field);
+    rc |=
+        expect_int("facch2-chance-tch-reads-facch2", (int)resolve_overlapping_field(field, reliab), NXDN_LICH48_FACCH2);
+    rc |= expect_int("facch2-chance-tch-facch2-passes", p->facch2.crc == p->facch2.check, 1);
+    rc |= expect_int("facch2-chance-tch-a-passes", p->tch[0].crc == p->tch[0].check, 1);
+    rc |= expect_int("facch2-chance-tch-facch2-unchanged",
+                     (int)nxdn_facch2_sent_bits_changed(&p->facch2, field, reliab).bits, 0);
+    for (size_t i = 0U; i < 3U; i++) {
+        field[noise[i]] ^= 1U;
+    }
+    rc |=
+        expect_int("facch2-with-noise-reads-facch2", (int)resolve_overlapping_field(field, reliab), NXDN_LICH48_FACCH2);
+
+    /* Both readings check, decided by the shares: the chance-half FACCH2 frame with sent bits 0, 13 and 204-231
+       flipped. The FACCH2, half A and the SACCH2 pass, half B fails; the FACCH2 changed 30 of 348 bits, DCR 19 of its
+       204 (half A's 144 and the SACCH2's 60): FACCH2. */
+    make_facch2_chance_tch_field(field);
+    field[0] ^= 1U;
+    field[13] ^= 1U;
+    for (size_t i = 204U; i <= 231U; i++) {
+        field[i] ^= 1U;
+    }
+    const nxdn_lich48_reading shares = resolve_overlapping_field(field, reliab);
+    rc |= expect_int("shares-facch2-passes", p->facch2.crc == p->facch2.check, 1);
+    rc |= expect_int("shares-tch-a-passes", p->tch[0].crc == p->tch[0].check, 1);
+    rc |= expect_int("shares-tch-b-fails", p->tch[1].crc == p->tch[1].check, 0);
+    rc |= expect_int("shares-sacch2-passes", p->sacch2.crc == p->sacch2.check, 1);
+    rc |= expect_int("shares-facch2-changed", (int)nxdn_facch2_sent_bits_changed(&p->facch2, field, reliab).bits, 30);
+    rc |= expect_int("shares-dcr-changed",
+                     (int)(nxdn_facch1_sent_bits_changed(&p->tch[0], &field[60], &reliab[60]).bits
+                           + nxdn_sacch_sent_bits_changed(&p->sacch2, field, reliab).bits),
+                     19);
+    rc |= expect_int("shares-read-facch2", (int)shares, NXDN_LICH48_FACCH2);
+    rc |= expect_int("shares-tch-a-soft", p->tch[0].soft_checked, 1);
+    rc |= expect_int("shares-sacch2-soft", p->sacch2.soft_checked, 1);
+
+    /* The same frame with the DCR fields' reliabilities lowered, each reading weighed by its own: the SACCH2's 60 at
+       128 makes DCR's share 3956/44400 against the FACCH2's 7396/81120 (DCR); TCH A's 144 at 200 instead makes it
+       4185/44100 against 7650/80820 (FACCH2). Counted without the DCR side's reliabilities, each would read the
+       other. */
+    for (int variant = 0; variant < 2; variant++) {
+        for (size_t i = 0U; i < 348U; i++) {
+            reliab[i] = 255U;
+        }
+        if (variant == 0) {
+            DSD_MEMSET(reliab, 128, 60U);
+        } else {
+            DSD_MEMSET(&reliab[60], 200, 144U);
+        }
+        const nxdn_lich48_reading weighed = resolve_overlapping_field(field, reliab);
+        const char* const tag = variant == 0 ? "sacch2-at-128" : "tch-a-at-200";
+        rc |= expect_int(tag, p->facch2.crc == p->facch2.check, 1);
+        rc |= expect_int(tag, p->tch[0].soft_checked, 1);
+        rc |= expect_int(tag, p->tch[1].crc == p->tch[1].check, 0);
+        rc |= expect_int(tag, p->sacch2.soft_checked, 1);
+        rc |= expect_int(tag, (int)weighed, variant == 0 ? NXDN_LICH48_DCR : NXDN_LICH48_FACCH2);
+    }
+    DSD_MEMSET(reliab, 255, sizeof(reliab));
+    return rc;
+}
+
+/* Only DCR fields that checked on their soft decode contest a checked FACCH2; a hard-decision retry reads raw bits
+   without their reliabilities. */
+static int
+test_lich48_soft_checked_fields_contest(void) {
+    uint8_t elements[184];
+    uint8_t field[348];
+    uint8_t reliab[348];
+    int rc = 0;
+    const nxdn_lich48_probe* const p = &g_lich48_probe;
+
+    /* The TX_REL of test_lich48_erased_bits_decide_nothing() received at full reliability: the FACCH2 checks, TCH A
+       and the SACCH2 fail, TCH B checks on its soft decode. TCH B contests, and its share (12 changed bits of 144,
+       3060/36720) is smaller than the FACCH2's (30 of 348, 7650/88740): DCR, by the rule. Only passing DCR fields
+       enter the comparison: counting the failed TCH A or the failed SACCH2 in it, or leaving TCH B out, would read
+       FACCH2. */
+    DSD_MEMSET(elements, 0, sizeof(elements));
+    write_bits_msb(elements, 2U, 6U, 9U);
+    write_bits_msb(elements, 10U, 6U, 0x08U);
+    write_bits_msb(elements, 32U, 16U, 9824U);
+    write_bits_msb(elements, 48U, 16U, 21U);
+    make_facch2_soft_bits(field, elements, 0);
+    DSD_MEMSET(reliab, 255, sizeof(reliab));
+    for (size_t dibit = 34U; dibit <= 63U; dibit++) {
+        field[(2U * dibit) + 1U] ^= 1U;
+    }
+    const nxdn_lich48_reading full = resolve_overlapping_field(field, reliab);
+    rc |= expect_int("full-tx-rel-facch2-passes", p->facch2.crc == p->facch2.check, 1);
+    rc |= expect_int("full-tx-rel-tch-a-fails", p->tch[0].crc == p->tch[0].check, 0);
+    rc |= expect_int("full-tx-rel-tch-b-soft", p->tch[1].soft_checked, 1);
+    rc |= expect_int("full-tx-rel-sacch2-fails", p->sacch2.crc == p->sacch2.check, 0);
+    rc |= expect_int("full-tx-rel-reads-dcr", (int)full, NXDN_LICH48_DCR);
+
+    /* A half that checks only on its hard retry, against a failed FACCH2, still reads DCR. The clean DCR frame of
+       make_dcr_false_facch2_field() with TCH A's bit 115 flipped at full reliability and the rest of TCH A at 34 (its
+       soft decode follows the flip and fails; the hard retry corrects it), and TCH B's bits 204 + 12k (k = 0-11)
+       flipped. */
+    make_dcr_false_facch2_field(field);
+    DSD_MEMSET(reliab, 255, sizeof(reliab));
+    DSD_MEMSET(&reliab[60], 34, 144U);
+    field[115] ^= 1U;
+    reliab[115] = 255U;
+    for (size_t k = 0U; k < 12U; k++) {
+        field[204U + (12U * k)] ^= 1U;
+    }
+    const nxdn_lich48_reading retry = resolve_overlapping_field(field, reliab);
+    rc |= expect_int("retry-half-facch2-fails", p->facch2.crc == p->facch2.check, 0);
+    rc |= expect_int("retry-half-tch-a-passes", p->tch[0].crc == p->tch[0].check, 1);
+    rc |= expect_int("retry-half-tch-a-not-soft", p->tch[0].soft_checked, 0);
+    rc |= expect_int("retry-half-tch-b-fails", p->tch[1].crc == p->tch[1].check, 0);
+    rc |= expect_int("retry-half-reads-dcr", (int)retry, NXDN_LICH48_DCR);
+
+    /* Soft-checked halves still contest: the clean DCR frame with a false FACCH2 reads DCR. */
+    make_dcr_false_facch2_field(field);
+    DSD_MEMSET(reliab, 255, sizeof(reliab));
+    const nxdn_lich48_reading clean = resolve_overlapping_field(field, reliab);
+    rc |= expect_int("clean-dcr-soft-halves", p->tch[0].soft_checked && p->tch[1].soft_checked, 1);
+    rc |= expect_int("clean-dcr-reads-dcr", (int)clean, NXDN_LICH48_DCR);
+    return rc;
+}
+
+/* An erased bit (received with reliability 0) decides nothing. A TX_REL FACCH2 (RAN 9, source 9824, destination 21,
+   the rest zero) with the low bit of field dibits 34-63 flipped and erased decodes as sent, and its second PICH/TCH
+   half passes its CRC-12 by chance: the FACCH2 departs from its received bits only where they were erased (30 bits,
+   no weight), half B from 12 of its 144 received at full reliability: FACCH2, the release read. Counted without the
+   reliabilities, 30/348 against 12/144 read DCR. */
+static int
+test_lich48_erased_bits_decide_nothing(void) {
+    uint8_t elements[184];
+    uint8_t field[348];
+    uint8_t reliab[348];
+    DSD_MEMSET(elements, 0, sizeof(elements));
+    write_bits_msb(elements, 2U, 6U, 9U);     /* RAN 9 */
+    write_bits_msb(elements, 10U, 6U, 0x08U); /* TX_REL */
+    write_bits_msb(elements, 32U, 16U, 9824U);
+    write_bits_msb(elements, 48U, 16U, 21U);
+    make_facch2_soft_bits(field, elements, 0);
+    DSD_MEMSET(reliab, 255, sizeof(reliab));
+    for (size_t dibit = 34U; dibit <= 63U; dibit++) {
+        field[(2U * dibit) + 1U] ^= 1U;
+        reliab[(2U * dibit) + 1U] = 0U;
+    }
+    int rc = 0;
+    const nxdn_lich48_reading tx_rel = resolve_overlapping_field(field, reliab);
+    const nxdn_lich48_probe* const p = &g_lich48_probe;
+    rc |= expect_int("erased-tx-rel-facch2-passes", p->facch2.crc == p->facch2.check, 1);
+    rc |= expect_int("erased-tx-rel-decodes-as-sent", memcmp(p->facch2.trellis, elements, 184U) == 0, 1);
+    rc |= expect_int("erased-tx-rel-tch-a-fails", p->tch[0].crc == p->tch[0].check, 0);
+    rc |= expect_int("erased-tx-rel-tch-b-passes", p->tch[1].crc == p->tch[1].check, 1);
+    const nxdn_sent_bits_change f = nxdn_facch2_sent_bits_changed(&p->facch2, field, reliab);
+    const nxdn_sent_bits_change b = nxdn_facch1_sent_bits_changed(&p->tch[1], &field[204], &reliab[204]);
+    rc |= expect_int("erased-tx-rel-facch2-changed", (int)f.bits, 30);
+    rc |= expect_int("erased-tx-rel-facch2-weight", (int)f.weight, 0);
+    rc |= expect_int("erased-tx-rel-tch-b-changed", (int)b.bits, 12);
+    rc |= expect_int("erased-tx-rel-reads-facch2", (int)tx_rel, NXDN_LICH48_FACCH2);
+
+    /* The mirror: the clean DCR frame with a false FACCH2 (37 of 348 changed), 19 of the bits the FACCH2 departs from
+       flipped to its values and erased (positions from a seeded search for ones that leave every decode as it was).
+       The FACCH2 now departs from 18 received bits, DCR from the 19 erased ones. Counted, 18/348 against 19/348 read
+       FACCH2; weighed, DCR departs only where it was erased: DCR. */
+    static const uint16_t mirror_bits[19] = {
+        8U, 10U, 44U, 72U, 75U, 93U, 115U, 169U, 186U, 201U, 236U, 263U, 276U, 281U, 307U, 311U, 324U, 337U, 340U,
+    };
+    make_dcr_false_facch2_field(field);
+    DSD_MEMSET(reliab, 255, sizeof(reliab));
+    (void)resolve_overlapping_field(field, reliab);
+    static nxdn_lich48_probe clean;
+    clean = g_lich48_probe;
+    for (size_t i = 0U; i < 19U; i++) {
+        field[mirror_bits[i]] ^= 1U;
+        reliab[mirror_bits[i]] = 0U;
+    }
+    const nxdn_lich48_reading mirror = resolve_overlapping_field(field, reliab);
+    rc |= expect_int("mirror-facch2-passes", p->facch2.crc == p->facch2.check, 1);
+    rc |= expect_int("mirror-decodes-as-clean",
+                     memcmp(&p->facch2, &clean.facch2, sizeof(clean.facch2)) == 0
+                         && memcmp(p->tch, clean.tch, sizeof(clean.tch)) == 0
+                         && memcmp(&p->sacch2, &clean.sacch2, sizeof(clean.sacch2)) == 0,
+                     1);
+    rc |= expect_int("mirror-tch-a-passes", p->tch[0].crc == p->tch[0].check, 1);
+    rc |= expect_int("mirror-tch-b-passes", p->tch[1].crc == p->tch[1].check, 1);
+    rc |= expect_int("mirror-sacch2-passes", p->sacch2.crc == p->sacch2.check, 1);
+    const uint32_t dcr_bits = nxdn_facch1_sent_bits_changed(&p->tch[0], &field[60], &reliab[60]).bits
+                              + nxdn_facch1_sent_bits_changed(&p->tch[1], &field[204], &reliab[204]).bits
+                              + nxdn_sacch_sent_bits_changed(&p->sacch2, field, reliab).bits;
+    rc |= expect_int("mirror-facch2-changed", (int)nxdn_facch2_sent_bits_changed(&p->facch2, field, reliab).bits, 18);
+    rc |= expect_int("mirror-dcr-changed", (int)dcr_bits, 19);
+    rc |= expect_int("mirror-reads-dcr", (int)mirror, NXDN_LICH48_DCR);
+    return rc;
 }
 
 /* The 60 soft bits of an SCCH carrying @p payload's 25 bits: CRC-7 over them where the decoder reads its check (bits
@@ -3945,8 +4456,15 @@ main(void) {
     rc |= test_reacquired_dcr_call_keeps_its_crypto();
     rc |= test_dcr_key_availability_follows_the_applied_cipher();
     rc |= test_lich48_reading_by_checked_content();
-    rc |= test_lich48_dcr_probe_decodes_as_the_dcr_route();
-    rc |= test_lich48_failed_reading_leaves_the_facch2_costs();
+    rc |= test_lich48_probes_decode_in_any_order();
+    rc |= test_nxdn_conv_encode_round_trips();
+    rc |= test_sent_bits_changed_counts_flips();
+    rc |= test_lich48_pick_compares_shares();
+    rc |= test_lich48_both_readings_check();
+    rc |= test_lich48_erased_bits_decide_nothing();
+    rc |= test_lich48_soft_checked_fields_contest();
+    rc |= test_soft_costs_left_for_a_hard_decode();
+    rc |= test_facch2_after_an_odd_length_decode();
     rc |= test_dcr_superframe_interruptions();
     rc |= test_data_header_keeps_the_sacch_superframe();
 

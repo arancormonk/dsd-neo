@@ -20,7 +20,6 @@
 #include <dsd-neo/dsp/frame_sync.h>
 #include <dsd-neo/protocol/nxdn/nxdn.h>
 #include <dsd-neo/protocol/nxdn/nxdn_const.h>
-#include <dsd-neo/protocol/nxdn/nxdn_convolution.h>
 #include <dsd-neo/protocol/nxdn/nxdn_deperm.h>
 #include <dsd-neo/runtime/decode_clock.h>
 #include <stddef.h>
@@ -37,6 +36,8 @@
 
 /* The frame the dibit reader hands nxdn_frame(), already scrambled as on the air. */
 static uint8_t g_frame[182];
+/* Each dibit's reliability as the reader hands it over (build_frame() sets them all to 255). */
+static uint8_t g_frame_reliab[182];
 static size_t g_frame_pos;
 
 int
@@ -45,12 +46,14 @@ getDibitSoft(dsd_opts* opts, dsd_state* state, dsd_dibit_soft_t* out_soft) {
     (void)opts;
     (void)state;
     uint8_t dibit = 0U;
+    uint8_t reliability = 255U;
     if (g_frame_pos < sizeof(g_frame)) {
+        reliability = g_frame_reliab[g_frame_pos];
         dibit = g_frame[g_frame_pos++];
     }
     if (out_soft != NULL) {
         DSD_MEMSET(out_soft, 0, sizeof(*out_soft));
-        out_soft->reliability = 255U;
+        out_soft->reliability = reliability;
     }
     return dibit;
 }
@@ -171,7 +174,17 @@ build_frame(uint8_t lich, const uint8_t field[348]) {
         g_frame[i] = (uint8_t)((bits[2U * i] << 1U) | bits[(2U * i) + 1U]);
     }
     nxdn_descramble_with_seed(g_frame, 182, 0U);
+    DSD_MEMSET(g_frame_reliab, 255, sizeof(g_frame_reliab));
     g_frame_pos = 0U;
+}
+
+/* Set the reliability of the dibits carrying field bits @p first to @p last (the 348 bits after the LICH; the two bits
+   of a dibit share it). */
+static void
+set_field_reliability(size_t first, size_t last, uint8_t reliability) {
+    for (size_t bit = first; bit <= last; bit++) {
+        g_frame_reliab[8U + (bit / 2U)] = reliability;
+    }
 }
 
 static void
@@ -321,7 +334,7 @@ test_dcr_superframe_across_frames(dsd_opts* opts, dsd_state* state) {
 
 /*
  * A 0x48 frame whose FACCH2 fails its CRC-15 and whose first PICH/TCH half passes its CRC-12 decoded as a DCR frame
- * decodes it (SACCH2, then each half, from a fresh decoder's path costs) reads as DCR through the whole decoder: the
+ * decodes it (SACCH2, then each half, each from the encoder's start state) reads as DCR through the whole decoder: the
  * failed FACCH2 probe commits nothing, so the bound data call header stays and the conventional call goes on.
  */
 static int
@@ -335,12 +348,153 @@ test_dcr_reading_commits_no_facch2_failure(dsd_opts* opts, dsd_state* state) {
     }
     clear_state(opts, state);
     open_conventional_call(state);
-    CNXDNConvolution_init();
     build_frame(0x48U, field);
     (void)nxdn_frame(opts, state);
     int rc = 0;
     rc |= expect_int("dcr reading keeps the data header", state->data_header_valid[0], 1);
     rc |= expect_int("dcr reading ends no call", call_is_active(state), 1);
+    return rc;
+}
+
+/* A PICH/TCH half (144 bits) carrying the 80 element bits @p elements: CRC-12, four tail bits, coded, punctured to 144
+   (one of every four) and permuted. */
+static void
+tch_encode(uint8_t out[144], const uint8_t elements[80]) {
+    uint8_t trellis[96];
+    uint8_t coded[192];
+    uint8_t punctured[144];
+    DSD_MEMSET(trellis, 0, sizeof(trellis));
+    DSD_MEMCPY(trellis, elements, 80U);
+    put_bits(trellis, 80U, crc12f(trellis, 80), 12U);
+    conv_encode(trellis, sizeof(trellis), coded);
+    size_t n = 0;
+    for (size_t k = 0; k < 48U; k++) {
+        punctured[n++] = coded[(k * 4U) + 0U];
+        punctured[n++] = coded[(k * 4U) + 2U];
+        punctured[n++] = coded[(k * 4U) + 3U];
+    }
+    for (size_t i = 0; i < 144U; i++) {
+        out[i] = punctured[PERM_16_9[i]];
+    }
+}
+
+/* Read one 0x48 frame of @p field through the whole decoder; what it printed into @p out. */
+static int
+read_lich48_frame(dsd_opts* opts, dsd_state* state, const uint8_t field[348], char* out, size_t out_len) {
+    dsd_test_capture_stderr cap;
+    if (dsd_test_capture_stderr_begin(&cap, "dsdneo_lich48_reading") != 0) {
+        return -1;
+    }
+    build_frame(0x48U, field);
+    (void)nxdn_frame(opts, state);
+    if (dsd_test_capture_stderr_end(&cap) != 0 || dsd_test_capture_stderr_read(&cap, out, out_len) != 0) {
+        return -1;
+    }
+    return 0;
+}
+
+/* A clean DCR 0x48 frame (SACCH2 first block, part 2, message type 2; both PICH/TCH halves carrying the same elements)
+   whose 348 bits also decode to a FACCH2 that passes its CRC-15, after 37 of them were changed: the DCR reading, all of
+   whose fields check unchanged, is the one taken, read alone and after a checked FACCH2 frame (RAN 9, TX_REL). Both
+   halves commit (source 15744, target 21) and nothing of the FACCH2: no FACCH2 message, no RAN 56. */
+static int
+test_dcr_frame_with_a_false_facch2_reads_dcr(dsd_opts* opts, dsd_state* state) {
+    static const uint8_t tch_bytes[10] = {0x32U, 0x00U, 0x00U, 0x3DU, 0x80U, 0x00U, 0x15U, 0x00U, 0x01U, 0x00U};
+    static char out[8192];
+    uint8_t elements[184];
+    uint8_t tch[80];
+    uint8_t facch2[348];
+    uint8_t dcr[348];
+    DSD_MEMSET(elements, 0, sizeof(elements));
+    put_bits(elements, 2U, 9U, 6U);     /* RAN 9 */
+    put_bits(elements, 10U, 0x08U, 6U); /* TX_REL */
+    facch2_encode(facch2, elements, 0U);
+    for (size_t i = 0; i < sizeof(tch); i++) {
+        tch[i] = (uint8_t)((tch_bytes[i / 8U] >> (7U - (i % 8U))) & 1U);
+    }
+    DSD_MEMSET(dcr, 0, sizeof(dcr));
+    sacch2_encode(dcr, 1U, 2U, 2U);
+    tch_encode(&dcr[60], tch);
+    tch_encode(&dcr[204], tch);
+    int rc = 0;
+    for (int after_facch2 = 0; after_facch2 < 2; after_facch2++) {
+        clear_state(opts, state);
+        if (after_facch2) {
+            build_frame(0x48U, facch2);
+            (void)nxdn_frame(opts, state);
+        }
+        if (read_lich48_frame(opts, state, dcr, out, sizeof(out)) != 0) {
+            return 1;
+        }
+        const char* const tag = after_facch2 ? "dcr after a facch2" : "dcr alone";
+        const char* first = strstr(out, "Source: 15744; Target: 21");
+        rc |= expect_int(tag, first != NULL && strstr(first + 1, "Source: 15744; Target: 21") != NULL, 1);
+        rc |= expect_int(tag, strstr(out, "FACCH2") == NULL, 1);
+        rc |= expect_int(tag, state->nxdn_last_ran != 56U, 1);
+    }
+    return rc;
+}
+
+/* A clean FACCH2 0x48 frame whose first PICH/TCH half, read from the same bits, passes its CRC-12 by chance: the
+   FACCH2 reading, decoded with nothing changed, is the one taken; nothing of the DCR reading commits (with payload
+   output on, no PICH/TCH payload line). */
+static int
+test_facch2_frame_with_a_chance_tch_reads_facch2(dsd_opts* opts, dsd_state* state) {
+    static const char hex[] = "28adc0f85d436e6fdaf0c95992181f8199237f8402d8f9";
+    static char out[8192];
+    uint8_t elements[184];
+    uint8_t field[348];
+    for (size_t i = 0U; i < sizeof(elements); i++) {
+        const char c = hex[i / 4U];
+        const unsigned nibble = (c >= '0' && c <= '9') ? (unsigned)(c - '0') : (unsigned)(c - 'a' + 10);
+        elements[i] = (uint8_t)((nibble >> (3U - (i % 4U))) & 1U);
+    }
+    facch2_encode(field, elements, 0U);
+    clear_state(opts, state);
+    opts->payload = 1; /* a committed PICH/TCH half prints its payload line, whatever its message */
+    if (read_lich48_frame(opts, state, field, out, sizeof(out)) != 0) {
+        return 1;
+    }
+    int rc = expect_int("chance tch: the facch2 is read", strstr(out, "FACCH2") != NULL, 1);
+    rc |= expect_int("chance tch: no pich/tch commits", strstr(out, " TCH Payload ") == NULL, 1);
+    rc |= expect_int("chance tch: no pich/tch message", strstr(out, "Source:") == NULL, 1);
+    return rc;
+}
+
+/*
+ * A TX_REL on a 0x48 frame (RAN 9, source 6556, target 21) with field bit 0 flipped, its bits 204-279 and 306-347
+ * received at reliability 1 and 206-207 erased: the FACCH2 checks, and the second PICH/TCH half checks only on its
+ * hard-decision retry, which reads the raw bits without their reliabilities. A half that checked only on its retry
+ * does not contest a checked FACCH2, so the release is read and ends the call, with the erased bit 206 as received
+ * and flipped alike. Taken as a contest, the retry-checked half read the frame as DCR in one of the two.
+ */
+static int
+test_tx_release_with_a_retry_checked_half(dsd_opts* opts, dsd_state* state) {
+    uint8_t elements[184];
+    uint8_t field[348];
+    DSD_MEMSET(elements, 0, sizeof(elements));
+    put_bits(elements, 2U, 9U, 6U);     /* RAN 9 */
+    put_bits(elements, 10U, 0x08U, 6U); /* TX_REL */
+    put_bits(elements, 32U, 6556U, 16U);
+    put_bits(elements, 48U, 21U, 16U);
+    int rc = 0;
+    for (int flip_206 = 0; flip_206 < 2; flip_206++) {
+        clear_state(opts, state);
+        open_conventional_call(state);
+        facch2_encode(field, elements, 0U);
+        field[0] ^= 1U;
+        if (flip_206) {
+            field[206] ^= 1U;
+        }
+        build_frame(0x48U, field);
+        set_field_reliability(204U, 279U, 1U);
+        set_field_reliability(306U, 347U, 1U);
+        set_field_reliability(206U, 207U, 0U);
+        (void)nxdn_frame(opts, state);
+        const char* const tag = flip_206 ? "retry half, bit 206 flipped" : "retry half";
+        rc |= expect_int(tag, call_is_active(state), 0);
+        rc |= expect_int(tag, state->data_header_valid[0], 0);
+    }
     return rc;
 }
 
@@ -369,11 +523,9 @@ test_lone_sacch2_check_reads_facch2(dsd_opts* opts, dsd_state* state) {
     lone_sacch2_end_field(field);
     DSD_MEMSET(reliab, 255, sizeof(reliab));
     int rc = 0;
-    /* What each check gives on its own, from a fresh decoder, as the reading decodes them. */
-    CNXDNConvolution_init();
+    /* What each check gives on its own, as the reading decodes them. */
     nxdn_facch2_decode facch2;
     nxdn_facch2_udch_decode_soft(field, reliab, &facch2);
-    CNXDNConvolution_init();
     const nxdn_field_decode sacch2 = nxdn_sacch_decode_soft(field, reliab);
     const nxdn_facch1_decode tch_a = nxdn_facch1_decode_soft(&field[60], &reliab[60]);
     const nxdn_facch1_decode tch_b = nxdn_facch1_decode_soft(&field[204], &reliab[204]);
@@ -383,7 +535,6 @@ test_lone_sacch2_check_reads_facch2(dsd_opts* opts, dsd_state* state) {
 
     clear_state(opts, state);
     open_conventional_call(state);
-    CNXDNConvolution_init();
     build_frame(0x48U, field);
     (void)nxdn_frame(opts, state);
     rc |= expect_int("lone sacch2: the call goes on", call_is_active(state), 1);
@@ -460,6 +611,9 @@ main(void) {
     rc |= test_dcr_superframe_across_frames(opts, state);
     rc |= test_lone_sacch2_check_reads_facch2(opts, state);
     rc |= test_lich48_facch2_breaks_the_sacch_superframe(opts, state);
+    rc |= test_dcr_frame_with_a_false_facch2_reads_dcr(opts, state);
+    rc |= test_facch2_frame_with_a_chance_tch_reads_facch2(opts, state);
+    rc |= test_tx_release_with_a_retry_checked_half(opts, state);
     dsd_state_ext_free_all(state);
     free(state);
     free(opts);
