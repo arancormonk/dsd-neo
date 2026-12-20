@@ -459,13 +459,19 @@ dstar_read_resync_slot(dsd_opts* opts, dsd_state* state, dstar_end_window* w, co
         /* A word that ends inside the data frame began in the voice frame before it, where the exact hunt before
            never looked: only this transmission's own word slipped early is taken there, in the polarity it is read
            in. Any other match (a header's sync, the other polarity) would be the voice frame's last bits and the
-           frame's first by chance, and would cost a clean signal two superframes. From the 24th symbol on, the 24
+           frame's first by chance, and would cost a clean signal two superframes. Behind a coasted superframe the
+           exact hunt would have been reading that voice frame, so any D-STAR sync word is taken there as it is
+           through the superframe (dstar_coast_meets_sync_word()): the header of a transmission that began behind a
+           lost end can end on the data frame's first symbols. From the 24th symbol on, the 24
            symbols are the data frame's and what follows it, where the hunt always looked: any D-STAR sync word.
-           And not while an end that began before the data frame can still complete on it. Where the slicer and the
-           hunt's signs read the symbols alike, no resynchronization word at any shift leaves such an end within its
-           three bits; where they differ, the end is read out and a word passed, which the hunt before never saw. */
-        const int own_word_only = n < DSTAR_DATA_SYMBOLS;
-        if (!capture && !ends_on_slot && dstar_hunt_reads_sync_word(state, own_word_only)) {
+           And not while an end that began before the data frame can still complete on it, unless the superframe
+           was coasted, where the exact word wins as it did for the exact hunt (a header's sync word 13 symbols
+           early, behind its bit synchronization, is within that end's three bits). Where the slicer and the hunt's
+           signs read the symbols alike, no resynchronization word at any shift leaves such an end within its three
+           bits; where they differ, the end is read out and a word passed, which the hunt before never saw. */
+        const int own_word_only = n < DSTAR_DATA_SYMBOLS && !sf->coasted;
+        const int end_pending = ends_on_slot && !sf->coasted;
+        if (!capture && !end_pending && dstar_hunt_reads_sync_word(state, own_word_only)) {
             dsd_frame_sync_hand_back_word(state, DSTAR_DATA_SYMBOLS);
             return DSTAR_READ_ON;
         }

@@ -19098,7 +19098,10 @@ Private per-protocol modules worth knowing about:
   (`dsd_frame_sync_hand_back_word()`). Inside the data frame that is this transmission's own word only, in the
   polarity it is read in: any other match there (a header's sync, the other polarity) would be the voice frame's last
   bits and the frame's first by chance, where the exact hunt before never looked, and would cost a clean signal two
-  superframes. From the frame's 24th symbol on, the 24 symbols are the data frame's and what follows it, and any exact
+  superframes. Behind a coasted superframe the exact hunt would have been reading that voice frame, so any D-STAR
+  sync word is taken there, and an end that can still complete does not hold it back: the header of a transmission
+  that began behind a lost end is matched wherever its sync word ends. From the frame's 24th symbol on, the 24
+  symbols are the data frame's and what follows it, and any exact
   D-STAR sync word in the hunt's reading stops the read (a new transmission's header behind its bit synchronization,
   which the tolerant end would read past; an end pattern whose wrong bits 21, 25 and 26 make its bits 11 to 34 that
   header word is taken for the header, as the exact hunt took it). Not while an end that began 24 symbols before the

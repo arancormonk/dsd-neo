@@ -190,6 +190,14 @@ fixture_state(void) {
     return fixture_state_mem;
 }
 
+/* A state a case used goes back to zero: what the decoder attached to it (the D-STAR state extension, which every
+   D-STAR read creates) is freed first, since zeroing the state would drop the only pointer to it. */
+static void
+state_reset(dsd_state* state) {
+    dsd_state_ext_free_all(state);
+    DSD_MEMSET(state, 0, sizeof(*state));
+}
+
 static void
 fixture_free(void) {
     if (fixture_state_mem != NULL) {
@@ -562,7 +570,7 @@ test_voice_process_without_telemetry(void) {
     static dsd_opts opts;
     static dsd_state state;
     DSD_MEMSET(&opts, 0, sizeof(opts));
-    DSD_MEMSET(&state, 0, sizeof(state));
+    state_reset(&state);
     opts.floating_point = 1;
     opts.pulse_digi_out_channels = 1;
     reset_counters();
@@ -589,7 +597,7 @@ test_voice_process_with_telemetry_attached(void) {
     static dsd_opts opts;
     static dsd_state state;
     DSD_MEMSET(&opts, 0, sizeof(opts));
-    DSD_MEMSET(&state, 0, sizeof(state));
+    state_reset(&state);
     opts.floating_point = 0;
     opts.pulse_digi_out_channels = 2;
     reset_counters();
@@ -607,7 +615,7 @@ test_header_process_captures_header_then_voice(void) {
     static dsd_opts opts;
     static dsd_state state;
     DSD_MEMSET(&opts, 0, sizeof(opts));
-    DSD_MEMSET(&state, 0, sizeof(state));
+    state_reset(&state);
     opts.floating_point = 1;
     opts.pulse_digi_out_channels = 1;
     reset_counters();
@@ -635,7 +643,7 @@ test_header_process_reports_the_header_crc_verdict(void) {
     static dsd_opts opts;
     static dsd_state state;
     DSD_MEMSET(&opts, 0, sizeof(opts));
-    DSD_MEMSET(&state, 0, sizeof(state));
+    state_reset(&state);
     opts.floating_point = 1;
     opts.pulse_digi_out_channels = 1;
     reset_counters();
@@ -659,7 +667,7 @@ test_voice_process_confirms_on_the_second_superframe(void) {
     static dsd_opts opts;
     static dsd_state state;
     DSD_MEMSET(&opts, 0, sizeof(opts));
-    DSD_MEMSET(&state, 0, sizeof(state));
+    state_reset(&state);
     opts.floating_point = 1;
     opts.pulse_digi_out_channels = 1;
 
@@ -689,7 +697,7 @@ test_passing_header_confirms_the_voice_frame_behind_it(void) {
     static dsd_opts opts;
     static dsd_state state;
     DSD_MEMSET(&opts, 0, sizeof(opts));
-    DSD_MEMSET(&state, 0, sizeof(state));
+    state_reset(&state);
     opts.floating_point = 1;
     opts.pulse_digi_out_channels = 1;
     reset_counters();
@@ -715,7 +723,7 @@ test_failed_header_leaves_the_transmission_pending(void) {
         static dsd_opts opts;
         static dsd_state state;
         DSD_MEMSET(&opts, 0, sizeof(opts));
-        DSD_MEMSET(&state, 0, sizeof(state));
+        state_reset(&state);
         opts.floating_point = 1;
         opts.pulse_digi_out_channels = 1;
         reset_counters();
@@ -752,7 +760,7 @@ test_voice_superframe_split_by_a_carrier_boundary_is_dropped(void) {
         static dsd_opts opts;
         static dsd_state state;
         DSD_MEMSET(&opts, 0, sizeof(opts));
-        DSD_MEMSET(&state, 0, sizeof(state));
+        state_reset(&state);
         opts.floating_point = 1;
         opts.pulse_digi_out_channels = 1;
         reset_counters();
@@ -788,7 +796,7 @@ test_voice_superframe_cut_by_an_input_interruption_is_dropped(void) {
         static dsd_opts opts;
         static dsd_state state;
         DSD_MEMSET(&opts, 0, sizeof(opts));
-        DSD_MEMSET(&state, 0, sizeof(state));
+        state_reset(&state);
         opts.floating_point = 1;
         opts.pulse_digi_out_channels = 1;
         reset_counters();
@@ -815,7 +823,7 @@ test_header_cut_by_an_input_interruption_decodes_nothing(void) {
     static dsd_opts opts;
     static dsd_state state;
     DSD_MEMSET(&opts, 0, sizeof(opts));
-    DSD_MEMSET(&state, 0, sizeof(state));
+    state_reset(&state);
     opts.floating_point = 1;
     opts.pulse_digi_out_channels = 1;
     reset_counters();
@@ -842,7 +850,7 @@ test_header_split_by_a_carrier_boundary_decodes_nothing(void) {
     static dsd_opts opts;
     static dsd_state state;
     DSD_MEMSET(&opts, 0, sizeof(opts));
-    DSD_MEMSET(&state, 0, sizeof(state));
+    state_reset(&state);
     opts.floating_point = 1;
     opts.pulse_digi_out_channels = 1;
     reset_counters();
@@ -875,7 +883,7 @@ test_every_header_forgets_a_half_collected_dprs_record(void) {
     static dsd_state state;
     for (int verified = 0; verified <= 1; verified++) {
         DSD_MEMSET(&opts, 0, sizeof(opts));
-        DSD_MEMSET(&state, 0, sizeof(state));
+        state_reset(&state);
         opts.floating_point = 1;
         opts.pulse_digi_out_channels = 1;
         reset_counters();
@@ -913,7 +921,7 @@ test_header_entry_reads_voice_zero_and_the_word_first(void) {
     static dsd_opts opts;
     static dsd_state state;
     DSD_MEMSET(&opts, 0, sizeof(opts));
-    DSD_MEMSET(&state, 0, sizeof(state));
+    state_reset(&state);
     opts.floating_point = 1;
     opts.pulse_digi_out_channels = 1;
     reset_counters();
@@ -965,7 +973,7 @@ test_end_pattern_ends_the_call_at_an_ordinary_position(void) {
         static dsd_opts opts;
         static dsd_state state;
         DSD_MEMSET(&opts, 0, sizeof(opts));
-        DSD_MEMSET(&state, 0, sizeof(state));
+        state_reset(&state);
         opts.floating_point = 1;
         opts.pulse_digi_out_channels = 1;
         reset_counters();
@@ -990,7 +998,7 @@ test_end_pattern_ends_the_call_at_an_ordinary_position(void) {
     static dsd_opts opts;
     static dsd_state state;
     DSD_MEMSET(&opts, 0, sizeof(opts));
-    DSD_MEMSET(&state, 0, sizeof(state));
+    state_reset(&state);
     reset_counters();
     script_end_pattern(starts[0], -1);
     assert(processDSTAR(&opts, &state) == 0);
@@ -1001,7 +1009,7 @@ test_end_pattern_ends_the_call_at_an_ordinary_position(void) {
 
     /* Another protocol's call on the slot (a DMR call left open) is not D-STAR's to end. */
     reset_counters();
-    DSD_MEMSET(&state, 0, sizeof(state));
+    state_reset(&state);
     call_protocol = DSD_SYNC_DMR_BS_VOICE_POS;
     script_end_pattern(starts[0], -1);
     (void)processDSTAR(&opts, &state);
@@ -1022,7 +1030,7 @@ test_end_pattern_within_three_bits_ends_the_call(void) {
         dsd_opts* const opts = fixture_opts();
         dsd_state* const state = fixture_state();
         DSD_MEMSET(opts, 0, sizeof(*opts));
-        DSD_MEMSET(state, 0, sizeof(*state));
+        state_reset(state);
         opts->floating_point = 1;
         opts->pulse_digi_out_channels = 1;
         reset_counters();
@@ -1056,7 +1064,7 @@ test_end_pattern_within_three_bits_ends_the_call(void) {
             dsd_opts* const opts = fixture_opts();
             dsd_state* const state = fixture_state();
             DSD_MEMSET(opts, 0, sizeof(*opts));
-            DSD_MEMSET(state, 0, sizeof(*state));
+            state_reset(state);
             reset_counters();
             capture_close_calls = 0;
             state->dstar_confirmed = 1;
@@ -1070,7 +1078,7 @@ test_end_pattern_within_three_bits_ends_the_call(void) {
         dsd_opts* const opts = fixture_opts();
         dsd_state* const state = fixture_state();
         DSD_MEMSET(opts, 0, sizeof(*opts));
-        DSD_MEMSET(state, 0, sizeof(*state));
+        state_reset(state);
         opts->audio_in_type = AUDIO_IN_SYMBOL_BIN;
         reset_counters();
         state->dstar_confirmed = 1;
@@ -1098,7 +1106,7 @@ test_end_pattern_ends_the_call_behind_a_header(void) {
         static dsd_opts opts;
         static dsd_state state;
         DSD_MEMSET(&opts, 0, sizeof(opts));
-        DSD_MEMSET(&state, 0, sizeof(state));
+        state_reset(&state);
         opts.floating_point = 1;
         opts.pulse_digi_out_channels = 1;
         reset_counters();
@@ -1135,7 +1143,7 @@ test_end_pattern_at_the_hand_back_position(void) {
 
     /* The word: matched by the hunt where it ends. */
     DSD_MEMSET(&opts, 0, sizeof(opts));
-    DSD_MEMSET(&state, 0, sizeof(state));
+    state_reset(&state);
     reset_counters();
     state.dstar_confirmed = 1;
     script_bits(slot, RESYNC_WORD, 24);
@@ -1149,7 +1157,7 @@ test_end_pattern_at_the_hand_back_position(void) {
     /* Ending on the frame: the last voice frame's last 24 bits and the frame. The superframe was whole: its slow data
        decodes before the call ends. */
     for (int after = 0; after <= 1; after++) {
-        DSD_MEMSET(&state, 0, sizeof(state));
+        state_reset(&state);
         reset_counters();
         capture_close_calls = 0;
         state.dstar_confirmed = 1;
@@ -1174,7 +1182,7 @@ test_end_pattern_at_the_hand_back_position(void) {
         while (count < 4 && on_slot_flips[f][count] >= 0) {
             count++;
         }
-        DSD_MEMSET(&state, 0, sizeof(state));
+        state_reset(&state);
         reset_counters();
         capture_close_calls = 0;
         state.dstar_confirmed = 1;
@@ -1184,7 +1192,7 @@ test_end_pattern_at_the_hand_back_position(void) {
     }
     static const int on_slot_four[3][4] = {{1, 7, 13, 19}, {26, 31, 38, 45}, {4, 20, 30, 46}};
     for (int f = 0; f < 3; f++) {
-        DSD_MEMSET(&state, 0, sizeof(state));
+        state_reset(&state);
         reset_counters();
         state.dstar_confirmed = 1;
         script_end_pattern_with_flips(slot - 24, on_slot_four[f], 4);
@@ -1198,7 +1206,7 @@ test_end_pattern_at_the_hand_back_position(void) {
     static const int flips[2][4] = {{44, 45, 46, 47}, {26, 27, 28, 29}};
     static const int back[2] = {48, 30};
     for (int f = 0; f < 2; f++) {
-        DSD_MEMSET(&state, 0, sizeof(state));
+        state_reset(&state);
         reset_counters();
         state.dstar_confirmed = 1;
         script_end_pattern_with_flips(slot, flips[f], 4);
@@ -1226,7 +1234,7 @@ test_header_led_read_split_by_a_carrier_boundary_drops_what_follows(void) {
         static dsd_opts opts;
         static dsd_state state;
         DSD_MEMSET(&opts, 0, sizeof(opts));
-        DSD_MEMSET(&state, 0, sizeof(state));
+        state_reset(&state);
         opts.floating_point = 1;
         opts.pulse_digi_out_channels = 1;
         reset_counters();
@@ -1259,7 +1267,7 @@ test_end_pattern_within_three_bits_ends_the_call_behind_a_header(void) {
         dsd_opts* const opts = fixture_opts();
         dsd_state* const state = fixture_state();
         DSD_MEMSET(opts, 0, sizeof(*opts));
-        DSD_MEMSET(state, 0, sizeof(*state));
+        state_reset(state);
         opts->floating_point = 1;
         opts->pulse_digi_out_channels = 1;
         reset_counters();
@@ -1286,7 +1294,7 @@ test_end_pattern_within_three_bits_ends_the_call_behind_a_header(void) {
 static int
 run_superframe(dsd_opts* opts, dsd_state* state, int confirmed, int streak, int kind) {
     DSD_MEMSET(opts, 0, sizeof(*opts));
-    DSD_MEMSET(state, 0, sizeof(*state));
+    state_reset(state);
     opts->floating_point = 1;
     opts->pulse_digi_out_channels = 1;
     reset_counters();
@@ -1323,7 +1331,7 @@ test_slot_read_says_where_the_next_word_ends(void) {
 
     /* Inverted polarity is the frames'. */
     DSD_MEMSET(opts, 0, sizeof(*opts));
-    DSD_MEMSET(state, 0, sizeof(*state));
+    state_reset(state);
     reset_counters();
     state->dstar_confirmed = 1;
     state->synctype = DSD_SYNC_DSTAR_VOICE_NEG;
@@ -1344,7 +1352,7 @@ test_slot_read_says_where_the_next_word_ends(void) {
                 }
                 const int flips[3] = {a, c, b};
                 const int count = a == c ? 1 : (a == b ? 2 : 3);
-                DSD_MEMSET(state, 0, sizeof(*state));
+                state_reset(state);
                 reset_counters();
                 state->dstar_confirmed = 1;
                 script_word_with_flips(DSTAR_SUPERFRAME_DIBITS, RESYNC_WORD, flips, count);
@@ -1371,7 +1379,7 @@ test_coasted_superframe_plays_and_proves_nothing(void) {
     dsd_state* const state = fixture_state();
     for (int streak = 0; streak <= 2; streak++) {
         DSD_MEMSET(opts, 0, sizeof(*opts));
-        DSD_MEMSET(state, 0, sizeof(*state));
+        state_reset(state);
         opts->floating_point = 1;
         opts->pulse_digi_out_channels = 1;
         opts->scan_skip_silent = 1;
@@ -1430,7 +1438,7 @@ test_coasted_superframe_plays_and_proves_nothing(void) {
        slow data either, and ends the call. */
     for (int coasted = 0; coasted <= 1; coasted++) {
         DSD_MEMSET(opts, 0, sizeof(*opts));
-        DSD_MEMSET(state, 0, sizeof(*state));
+        state_reset(state);
         reset_counters();
         capture_close_calls = 0;
         state->dstar_confirmed = 1;
@@ -1454,7 +1462,7 @@ test_frame_zero_word_missed_behind_a_header_allows_no_coast(void) {
         dsd_opts* const opts = fixture_opts();
         dsd_state* const state = fixture_state();
         DSD_MEMSET(opts, 0, sizeof(*opts));
-        DSD_MEMSET(state, 0, sizeof(*state));
+        state_reset(state);
         opts->floating_point = 1;
         opts->pulse_digi_out_channels = 1;
         reset_counters();
@@ -1478,7 +1486,7 @@ test_frame_zero_word_missed_behind_a_header_allows_no_coast(void) {
         dsd_opts* const opts = fixture_opts();
         dsd_state* const state = fixture_state();
         DSD_MEMSET(opts, 0, sizeof(*opts));
-        DSD_MEMSET(state, 0, sizeof(*state));
+        state_reset(state);
         reset_counters();
         header_decode_soft_result = 0;
         slow_data_proves = proves;
@@ -1488,7 +1496,7 @@ test_frame_zero_word_missed_behind_a_header_allows_no_coast(void) {
         assert(hand_back_calls == 1 && handed_back == 15 + DSTAR_SLOT_LEAD);
         assert(expect_calls == proves);
         /* With an exact frame-zero word the superframe stands behind an exact word, as behind the hunt's. */
-        DSD_MEMSET(state, 0, sizeof(*state));
+        state_reset(state);
         reset_counters();
         slow_data_proves = 0;
         script_bits(word_at, RESYNC_WORD, 24);
@@ -1512,7 +1520,7 @@ test_slot_read_past_its_frame_stops_on_a_sync_word(void) {
     /* Bit synchronization in the slot and no end behind it (the default stream follows): read on to the fourth wrong
        bit, all of it handed back, no word expected and none coasted. */
     DSD_MEMSET(opts, 0, sizeof(*opts));
-    DSD_MEMSET(state, 0, sizeof(*state));
+    state_reset(state);
     reset_counters();
     state->dstar_confirmed = 1;
     script_bits(slot, END_FIRST_24, 24);
@@ -1524,7 +1532,7 @@ test_slot_read_past_its_frame_stops_on_a_sync_word(void) {
     /* A new transmission behind a lost end: eleven symbols of its bit synchronization, then its header's sync word,
        which ends 35 symbols into the slot. The read stops there and hands the word back. */
     static const char bit_sync[12] = "31313131313";
-    DSD_MEMSET(state, 0, sizeof(*state));
+    state_reset(state);
     reset_counters();
     state->dstar_confirmed = 1;
     for (int i = 0; i < 11; i++) {
@@ -1539,7 +1547,7 @@ test_slot_read_past_its_frame_stops_on_a_sync_word(void) {
     assert(expect_calls == 0);
 
     /* The same on an inverted transmission: the hunt reads the inverted header's signs. */
-    DSD_MEMSET(state, 0, sizeof(*state));
+    state_reset(state);
     reset_counters();
     state->dstar_confirmed = 1;
     for (int i = 0; i < 11; i++) {
@@ -1555,7 +1563,7 @@ test_slot_read_past_its_frame_stops_on_a_sync_word(void) {
     /* The hunt reads the exact word in the slot where the decoder's slicer reads four of its symbols the other way,
        towards the pattern's start (a centre off zero): stopped at the 24th symbol, handed back as the word. */
     static const int towards_bit_sync[4] = {12, 14, 16, 22};
-    DSD_MEMSET(state, 0, sizeof(*state));
+    state_reset(state);
     reset_counters();
     state->dstar_confirmed = 1;
     script_word_with_flips(slot, RESYNC_WORD, towards_bit_sync, 4);
@@ -1575,7 +1583,7 @@ test_slot_read_past_its_frame_stops_on_a_sync_word(void) {
         const int inverted = shift > 23;
         const int early = inverted ? shift - 23 : shift;
         const int ends = 24 - early;
-        DSD_MEMSET(state, 0, sizeof(*state));
+        state_reset(state);
         reset_counters();
         state->dstar_confirmed = 1;
         script_bits(slot - early, RESYNC_WORD, 24);
@@ -1623,7 +1631,7 @@ test_slot_read_past_its_frame_stops_on_a_sync_word(void) {
     static const char* const chance_words[3] = {INV_DSTAR_HD, DSTAR_HD, INV_DSTAR_SYNC};
     for (int k = 0; k < 3; k++) {
         for (int ends = 1; ends <= 23; ends += 11) {
-            DSD_MEMSET(state, 0, sizeof(*state));
+            state_reset(state);
             reset_counters();
             state->dstar_confirmed = 1;
             script_bits(slot, RESYNC_WORD, 24);
@@ -1637,7 +1645,7 @@ test_slot_read_past_its_frame_stops_on_a_sync_word(void) {
     /* A symbol capture is matched as captures were before: an exact word that ends on the slot's first symbol stops
        nothing, and that symbol goes back as before. */
     DSD_MEMSET(opts, 0, sizeof(*opts));
-    DSD_MEMSET(state, 0, sizeof(*state));
+    state_reset(state);
     opts->audio_in_type = AUDIO_IN_SYMBOL_BIN;
     reset_counters();
     state->dstar_confirmed = 1;
@@ -1650,7 +1658,7 @@ test_slot_read_past_its_frame_stops_on_a_sync_word(void) {
        of where the word ends (behind the bit synchronization that precedes a header). The end is read out; when
        it does not complete, the word is behind the read, as it was for the exact hunt before, which never saw a
        word that begins before the slot. */
-    DSD_MEMSET(state, 0, sizeof(*state));
+    state_reset(state);
     reset_counters();
     state->dstar_confirmed = 1;
     script_bits(slot - 24, END_FIRST_24, 24);
@@ -1661,7 +1669,7 @@ test_slot_read_past_its_frame_stops_on_a_sync_word(void) {
     assert(call_end_calls == 0 && word_back_calls == 0 && hand_back_calls == 1);
 
     /* Without the hunt's exact word there, that slot is read on and expects nothing. */
-    DSD_MEMSET(state, 0, sizeof(*state));
+    state_reset(state);
     reset_counters();
     state->dstar_confirmed = 1;
     script_word_with_flips(slot, RESYNC_WORD, towards_bit_sync, 4);
@@ -1689,7 +1697,7 @@ test_read_across_a_stream_break_is_dropped_and_retires_the_transmission(void) {
     for (int confirmed = 0; confirmed <= 1; confirmed++) {
         for (int b = 0; b < 4; b++) {
             DSD_MEMSET(opts, 0, sizeof(*opts));
-            DSD_MEMSET(state, 0, sizeof(*state));
+            state_reset(state);
             opts->floating_point = 1;
             opts->pulse_digi_out_channels = 1;
             reset_counters();
@@ -1733,7 +1741,7 @@ test_read_across_a_stream_break_is_dropped_and_retires_the_transmission(void) {
     static const int header_played[4] = {0, 0, 1, 4};
     for (int b = 0; b < 4; b++) {
         DSD_MEMSET(opts, 0, sizeof(*opts));
-        DSD_MEMSET(state, 0, sizeof(*state));
+        state_reset(state);
         opts->floating_point = 1;
         opts->pulse_digi_out_channels = 1;
         reset_counters();
@@ -1849,7 +1857,7 @@ test_coasted_superframe_stops_on_an_exact_sync_word(void) {
         for (int k = 0; k < 4; k++) {
             for (int e = 0; e < 4; e++) {
                 DSD_MEMSET(opts, 0, sizeof(*opts));
-                DSD_MEMSET(state, 0, sizeof(*state));
+                state_reset(state);
                 opts->floating_point = 1;
                 opts->pulse_digi_out_channels = 1;
                 reset_counters();
@@ -1872,6 +1880,54 @@ test_coasted_superframe_stops_on_an_exact_sync_word(void) {
             }
         }
     }
+
+    /* The same in the data frame behind the coasted superframe, where the next word is due: a word that ends on its
+       first symbols began in the last voice frame, which the exact hunt would have been reading. Any of the four is
+       taken there (behind a word, only the transmission's own: test_slot_read_past_its_frame_stops_on_a_sync_word()).
+       The frame's symbols are bit synchronization where the word ends late in it, so the read gets that far. */
+    const int slot = DSTAR_SUPERFRAME_DIBITS;
+    static const int slot_ends[4] = {1, 3, 12, 23};
+    for (int k = 0; k < 4; k++) {
+        for (int e = 0; e < 4; e++) {
+            state_reset(state);
+            reset_counters();
+            state->dstar_confirmed = 1;
+            state->dstar_resync_kind = (uint8_t)DSD_DSTAR_RESYNC_MISSED;
+            if (slot_ends[e] > 3) {
+                script_bits(slot, END_FIRST_24, 24);
+            }
+            script_hunt_word(slot + slot_ends[e] - 24, words[k]);
+
+            assert(processDSTAR(opts, state) == 1);
+
+            assert(call_end_calls == 0 && mbe_frame_calls == DSTAR_VOICE_FRAMES && slow_data_calls == 0);
+            assert(word_back_calls == 1 && hand_back_calls == 1 && handed_back == 24 && expect_calls == 0);
+            assert(hand_back_pos == slot + slot_ends[e] && stream_pos == slot + slot_ends[e]);
+        }
+    }
+
+    /* A header's sync word 13 symbols early, behind its bit synchronization, is within three bits of an end that
+       began 24 symbols before the data frame. Behind a word that end is read out; behind a coasted superframe the
+       exact word wins, as it did for the exact hunt. */
+    for (int coasted = 0; coasted <= 1; coasted++) {
+        state_reset(state);
+        reset_counters();
+        state->dstar_confirmed = 1;
+        state->dstar_resync_kind = (uint8_t)(coasted ? DSD_DSTAR_RESYNC_MISSED : DSD_DSTAR_RESYNC_EXACT);
+        script_bits(slot - 24, END_FIRST_24, 24);
+        for (int i = 0; i < 24; i++) {
+            stream_script[slot - 13 + i] = (int8_t)(DSTAR_HD[i] == '3');
+        }
+
+        assert(processDSTAR(opts, state) == 1);
+
+        assert(call_end_calls == 0 && hand_back_calls == 1);
+        if (coasted) {
+            assert(word_back_calls == 1 && handed_back == 24 && hand_back_pos == slot + 11);
+        } else {
+            assert(word_back_calls == 0);
+        }
+    }
 }
 
 /* Issue #1124: a transmission entered late earns its place and its coast with words of its own, on a transmission
@@ -1882,7 +1938,7 @@ test_late_entry_earns_the_coast_with_its_own_words(void) {
     dsd_opts* const opts = fixture_opts();
     dsd_state* const state = fixture_state();
     DSD_MEMSET(opts, 0, sizeof(*opts));
-    DSD_MEMSET(state, 0, sizeof(*state));
+    state_reset(state);
     opts->floating_point = 1;
     opts->pulse_digi_out_channels = 1;
     state->dstar_tx_seq = 7U;
@@ -1960,7 +2016,7 @@ test_stream_break_with_an_interruption_is_left_to_the_engine_first(void) {
     /* Behind a header whose CRC passed, in voice frame 0: the read validated nothing on either stream, whatever the
        header's CRC said, and the transmission the header opened is retired by the next read. */
     DSD_MEMSET(opts, 0, sizeof(*opts));
-    DSD_MEMSET(state, 0, sizeof(*state));
+    state_reset(state);
     opts->floating_point = 1;
     opts->pulse_digi_out_channels = 1;
     reset_counters();
@@ -2004,7 +2060,7 @@ test_frames_read_past_the_inputs_end_are_dropped(void) {
         const int entered = kind % (DSD_DSTAR_RESYNC_MISSED + 1);
         for (int e = 0; e < 4; e++) {
             DSD_MEMSET(opts, 0, sizeof(*opts));
-            DSD_MEMSET(state, 0, sizeof(*state));
+            state_reset(state);
             opts->floating_point = 1;
             opts->pulse_digi_out_channels = 1;
             reset_counters();
@@ -2034,7 +2090,7 @@ test_frames_read_past_the_inputs_end_are_dropped(void) {
 
     /* The whole of a coasted superframe after the input's end: nothing of it is played, either way. */
     for (int fallback = 0; fallback <= 1; fallback++) {
-        DSD_MEMSET(state, 0, sizeof(*state));
+        state_reset(state);
         reset_counters();
         state->dstar_confirmed = 1;
         state->dstar_resync_kind = (uint8_t)DSD_DSTAR_RESYNC_MISSED;
@@ -2057,7 +2113,7 @@ test_frames_read_past_the_inputs_end_are_dropped(void) {
     static const int header_played[3] = {0, 0, 1};
     for (int fallback = 0; fallback <= 1; fallback++) {
         for (int e = 0; e < 3; e++) {
-            DSD_MEMSET(state, 0, sizeof(*state));
+            state_reset(state);
             reset_counters();
             header_decode_soft_result = 1;
             if (fallback) {
@@ -2085,7 +2141,7 @@ test_confirmation_of_the_transmission_before_places_and_coasts_nothing(void) {
     const int slot = word_at + DSTAR_SLOW_DATA_DIBITS_PER_FRAME + DSTAR_SUPERFRAME_DIBITS;
     for (int exact = 0; exact <= 1; exact++) {
         DSD_MEMSET(opts, 0, sizeof(*opts));
-        DSD_MEMSET(state, 0, sizeof(*state));
+        state_reset(state);
         opts->floating_point = 1;
         opts->pulse_digi_out_channels = 1;
         reset_counters();
@@ -2136,7 +2192,7 @@ test_end_pattern_clears_the_transmission_confirmation(void) {
     static dsd_opts opts;
     static dsd_state state;
     DSD_MEMSET(&opts, 0, sizeof(opts));
-    DSD_MEMSET(&state, 0, sizeof(state));
+    state_reset(&state);
     opts.floating_point = 1;
     opts.pulse_digi_out_channels = 1;
     reset_counters();
@@ -2152,7 +2208,7 @@ test_end_pattern_clears_the_transmission_confirmation(void) {
     assert(state.dstar_confirm_weak_streak == 1);
 
     /* An end right behind a header (voice frame 0, then the pattern on the word's frame) clears it as well. */
-    DSD_MEMSET(&state, 0, sizeof(state));
+    state_reset(&state);
     reset_counters();
     header_decode_soft_result = 1;
     script_end_pattern(DSTAR_HEADER_DIBITS + DSTAR_VOICE_DIBITS_PER_FRAME, -1);
@@ -2181,7 +2237,7 @@ test_end_after_the_last_data_frame_decodes_the_slow_data(void) {
         static dsd_opts opts;
         static dsd_state state;
         DSD_MEMSET(&opts, 0, sizeof(opts));
-        DSD_MEMSET(&state, 0, sizeof(state));
+        state_reset(&state);
         opts.floating_point = 1;
         opts.pulse_digi_out_channels = 1;
         reset_counters();
@@ -2214,7 +2270,7 @@ test_header_led_superframe_split_in_a_data_frame_stops_there(void) {
         static dsd_opts opts;
         static dsd_state state;
         DSD_MEMSET(&opts, 0, sizeof(opts));
-        DSD_MEMSET(&state, 0, sizeof(state));
+        state_reset(&state);
         opts.floating_point = 1;
         opts.pulse_digi_out_channels = 1;
         reset_counters();
@@ -2243,7 +2299,7 @@ test_failed_header_read_is_productive_on_checked_slow_data_only(void) {
         static dsd_opts opts;
         static dsd_state state;
         DSD_MEMSET(&opts, 0, sizeof(opts));
-        DSD_MEMSET(&state, 0, sizeof(state));
+        state_reset(&state);
         opts.floating_point = 1;
         opts.pulse_digi_out_channels = 1;
         reset_counters();
@@ -2272,7 +2328,7 @@ test_only_a_checked_header_reports_to_trunk_scan(void) {
     static dsd_opts opts;
     static dsd_state state;
     DSD_MEMSET(&opts, 0, sizeof(opts));
-    DSD_MEMSET(&state, 0, sizeof(state));
+    state_reset(&state);
     opts.floating_point = 1;
     opts.pulse_digi_out_channels = 1;
     reset_counters();
