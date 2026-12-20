@@ -40,7 +40,8 @@ int processDSTAR(dsd_opts* opts, dsd_state* state);
  * @return 1 when the header's CRC-16/X.25 matched, or when a CRC in the superframe's own slow data (a header
  *         rebroadcast or a D-PRS record) proved the transmission; 0 otherwise. A header opens a transmission, so
  *         this never rides evidence an earlier frame supplied, nor the resynchronization word or a weak streak
- *         (#391, #421, #890).
+ *         (#391, #421, #890). 0 as well, whatever the header's CRC said, when the stream broke anywhere in the
+ *         read (the symbol clock's epoch or input moved, issue #1124): frames of two streams validate neither.
  */
 int processDSTAR_HD(dsd_opts* opts, dsd_state* state);
 void processDSTAR_SD(const dsd_opts* opts, dsd_state* state, uint8_t* sd);

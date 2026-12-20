@@ -2216,7 +2216,9 @@ Tests: `tests/engine/test_engine_trunk_scan.c` (`ENGINE_TRUNK_SCAN`) and
   window within `DSD_DSTAR_RESYNC_MAX_BIT_ERRORS` (3) of the word, or, with a coast allowed, returns the voice sync
   for a window that is no word. Only while the symbol clock stands on that symbol (every read since the hand-back
   committed), the transmission is the one that set it, the input is demodulated and running, D-STAR is the only
-  matcher enabled there on a two-level hunt, no carrier change is settling, no tune is pending, and the window does
+  matcher enabled there, every symbol the call read was stored as a sign (a read the CQPSK hunt stored as a four-level
+  decision ends the expectation, `frame_sync_note_hunt_store()`), no carrier change is settling, no tune is pending, and
+  the window does
   not end in the first 8 to 23 symbols of an exact D-STAR word (`DSD_DSTAR_RESYNC_NO_STEAL_SHIFTS`: a word or header
   up to 16 symbols late, or bit synchronization, is the exact hunt's). Every other writer of the carry clears the
   expectation and any exit of the call ends it, so it outlives no retune, scan step, reset or interruption. The accept
@@ -19021,7 +19023,8 @@ Private per-protocol modules worth knowing about:
   `dsd_state::errs`/`errs2` are soft corrections, not verdicts. D-STAR confirms on a CRC-16/X.25 — the RF header via
   `processDSTAR_HD()`, the header rebroadcast in `dstar_slow_data.c`, or a whole D-PRS (GPS-A) record whose `$$CRCxxxx`
   matches its text (issue #800; the `$$CRC` literal alone proves nothing) — and both confirm on a second frame arriving
-  behind its own exact sync word before the carrier drops. `processDSTAR()` and `processProVoice()` return the answer,
+  behind its own sync word before the carrier drops: an exact one for ProVoice; for D-STAR an exact one, or one
+  within 3 bits at the place the superframe behind an exact word expects it (issue #1124). `processDSTAR()` and `processProVoice()` return the answer,
   the dispatch handlers map it to `dsd_frame_verdict`, and the engine clears it with the carrier through the exported
   `dstar_confirm_reset()`/`provoice_confirm_reset()`.
 - YSF has no confirm module: its confirmation is the FICH's (`dsd_state::ysf_fich_confirmed`, set as soon as a FICH
@@ -19079,7 +19082,12 @@ Private per-protocol modules worth knowing about:
   that does not yet (a late entry is confirmed by an exact word and then one within 3 bits at its place); a missed
   word may be coasted only on a confirmed transmission whose superframe just read stood behind no missed word itself
   (`dsd_state::dstar_resync_missed`: a coasted one, or the one behind a header whose frame-zero word was more than 3
-  bits off), and never when the input ended. `processDSTAR()` reads how the hunt entered the frame
+  bits off), and never when the input ended. The confirmation counts for both only when this transmission earned it
+  (`dstar_confirm_holds_for_tx()`, `dsd_state::dstar_confirmed_tx_seq`): the one a header whose CRC failed leaves
+  standing (issue #890) plays the voice behind it but places no word and coasts none. With the symbols read of the
+  data frame go the 23 before it (`DSTAR_SLOT_LEAD_SYMBOLS`), so a word that arrives up to 23 symbols early is in the
+  hunt's window where it ends and is matched exactly before its expected place can be coasted. `processDSTAR()` reads
+  how the hunt entered the frame
   (`dsd_state::dstar_resync_kind`): a tolerant word is weak evidence as an exact one; a coasted superframe plays on the
   confirmation the transmission holds, decodes no slow data at either place a superframe decodes it and drops what
   was being assembled (`dstar_sd_state_clear()`: no word placed its grid, a text block has no check, and a message or
@@ -19091,12 +19099,20 @@ Private per-protocol modules worth knowing about:
   also counts a break in the stream as a cut (`dstar_read_start`: the symbol clock's epoch or input moved with no
   carrier boundary and no interruption, as when a TCP PCM input reconnects or an I/Q replay loop restarts on the same
   centre): the read is dropped from the frame it cut, reported unproductive, and the transmission retired there
-  (`dstar_retire_on_stream_break()`, since no carrier boundary follows to do it), so a word of the new stream completes
-  no streak the old one began (`DSTAR_PROCESS`).
+  (`dstar_retire_transmission()`, since no carrier boundary follows to do it: the confirmation, the streak and the
+  assemblies go, the D-STAR call on the slot ends as on a teardown, `DSD_CALL_END_EXPLICIT`, which the next call does
+  not resume, and its capture closes), so a word of the new stream completes no streak the old one began and its
+  voice is put on neither. A break while the hunt read is seen by the next D-STAR read
+  (`dstar_read_begin_on_stream()`: `dsd_state::dstar_stream_epoch` and `dstar_stream_input`, the stream the last read
+  ended on), which retires the transmission before it accounts anything. And a frame any of whose reads committed no
+  symbol (`dstar_read_lost()`: the symbol clock did not advance by the symbols read, as when a file or headless input
+  has ended and the reader returns without one) is dropped like a cut frame: nothing is decoded from an input that is
+  over, in a coasted superframe or any other (`DSTAR_PROCESS`).
   `processDSTAR_HD()` decodes the RF header, then reads voice frame 0 and the word in its data frame (JARL STD 6.0
   4.1.2 (c)), then the same superframe, so the first superframe's slow data is aligned (a header rebroadcast in it is
   read whole) and no 20 ms is dropped (issue #890, B11); the superframe behind a header counts as weak evidence only
-  when that word was there, and `processDSTAR_HD()` reports the read productive when the header's CRC passed or a CRC
+  when that word was there exactly, and `processDSTAR_HD()` reports the read productive (unless the stream broke in it,
+  whatever the header's CRC said before the break) when the header's CRC passed or a CRC
   in that superframe's slow data did (a header rebroadcast or a D-PRS record; never the word or a weak streak). A cut
   in any frame, a data frame included, drops the read at that frame's end. Neither changes `state->synctype`, so the voice frames behind a header reach the vocoder as
   `DSD_SYNC_DSTAR_HD_*`. The end pattern (4.1.2 (g)-(h), `0xAAAAAAAA135E`) is matched within 3 wrong bits

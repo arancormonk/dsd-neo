@@ -1040,6 +1040,48 @@ test_missed_first_block_starts_a_new_message(void) {
     rig_close(&r);
 }
 
+/* Issue #1124: a superframe read on the grid behind a resynchronization word that was not received decodes no slow
+ * data, and what was being assembled ends there (processDSTAR() empties the assemblies, dstar_sd_state_clear()). With
+ * the same transmission, call and visit on either side of it, a D-PRS record whose halves lie either side is no
+ * record (joined, its CRC would pass and place a position), and a text message's later blocks are a new message's,
+ * shown without the blocks heard before the gap and kept off the call's row, which keeps what it held. */
+static void
+test_assemblies_end_at_a_superframe_that_was_not_decoded(void) {
+    for (int gap = 0; gap <= 1; gap++) {
+        rig r;
+        rig_open(&r);
+        send_slow_data_header(&r, "N0TEXT");
+        dsd_event_sync_slot(r.opts, r.state, 0U);
+        const size_t half = 25U;
+        char record[128];
+        record_from(record, sizeof(record), "N0TEXT");
+        send_gps(&r, record, half, 0);
+        expect_int("the record's first half is being collected", dprs_collecting(&r), 1);
+        if (gap) {
+            dstar_sd_state_clear(r.state);
+        }
+        send_gps(&r, record + half, strlen(record) - half, 0);
+        dsd_position_fix f[2];
+        expect_int("a record's halves either side of the gap", feed_records(&r, f, 2U), gap ? 0 : 1);
+        expect_int("and the row's position", open_row(&r)->pos.valid, gap ? 0 : 1);
+        rig_close(&r);
+
+        rig_open(&r);
+        send_slow_data_header(&r, "N0TEXT");
+        dsd_event_sync_slot(r.opts, r.state, 0U);
+        send_text(&r, 0U, "FIRST MESSAGE TEXT  ", 4U);
+        expect_str("the whole message on the row", open_row(&r)->text_message, "FIRST MESSAGE TEXT");
+        send_text(&r, 0U, "OLDER", 1U);
+        if (gap) {
+            dstar_sd_state_clear(r.state);
+        }
+        send_text(&r, 1U, "NEWER", 1U);
+        expect_str("a message's blocks either side of the gap", r.state->dstar_txt, gap ? "     NEWER" : "OLDERNEWER");
+        expect_str("and on the row", open_row(&r)->text_message, gap ? "OLDER" : "OLDERNEWER");
+        rig_close(&r);
+    }
+}
+
 /* Issue #890 D4: a slow-data header and a D-PRS record whose CRC passed report the transmission to trunk scan's policy
    table, with the header's DATA flag; a record is no call of its own, known non-data presence of its DV
    transmission, named call or not. A record whose CRC failed reports nothing, and so
@@ -1129,6 +1171,7 @@ main(void) {
     test_text_block_after_a_header();
     test_missed_first_block_starts_a_new_message();
     test_header_blocks_are_never_text_or_gps();
+    test_assemblies_end_at_a_superframe_that_was_not_decoded();
     test_checked_slow_data_reports_to_trunk_scan();
     if (g_failures != 0) {
         DSD_FPRINTF(stderr, "DSTAR_DPRS: %d failure(s)\n", g_failures);

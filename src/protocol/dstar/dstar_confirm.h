@@ -114,6 +114,16 @@ void dstar_confirm_end_frame(const dsd_opts* opts, dsd_state* state);
 int dstar_confirm_is_confirmed(const dsd_state* state);
 
 /**
+ * @brief Whether the confirmation was earned in the transmission being read (dsd_state::dstar_tx_seq as it stands): a
+ * CRC of its own, or a weak streak that reached its count in it.
+ *
+ * An RF header begins another transmission and leaves the confirmation standing (issue #890: the voice behind a
+ * header whose CRC failed still plays on it). That is not this transmission's proof: until it earns its own, the
+ * decoder tells the hunt no place for its next resynchronization word and coasts no missed one (issue #1124).
+ */
+int dstar_confirm_holds_for_tx(const dsd_state* state);
+
+/**
  * @brief Report the transmission a D-STAR CRC proved to trunk scan's policy table (issue #890, D4): an RF header, a
  * slow-data header or a D-PRS record, the only D-STAR content a scan hold opens or renews on (the resynchronization
  * words carry no CRC, so their streak never reports). @p data_known and @p data: whether the transmission is known to

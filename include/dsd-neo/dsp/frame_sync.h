@@ -404,7 +404,9 @@ enum {
 /**
  * @brief As dsd_frame_sync_hand_back_symbols(), from the D-STAR decoder at the data frame after a superframe it read
  * whole: the resynchronization word of that transmission is due to end @p word_ends_in symbols on (1 to 23), in the
- * polarity the frames were read in (@p inverted).
+ * polarity the frames were read in (@p inverted). @p symbols may reach back before the data frame: with the last
+ * symbols of the voice frame before it in the history, the exact matcher finds a word that arrives a few symbols early
+ * where it ends.
  *
  * The next getFrameSync() call, and only it, scores the window that ends there once every exact matcher has failed
  * on it: within DSD_DSTAR_RESYNC_MAX_BIT_ERRORS of the word it returns the D-STAR voice sync
@@ -415,7 +417,8 @@ enum {
  * back history up unbroken and read every symbol since from the same stream, each one committed (the symbol clock
  * stands where the word ends); the transmission is the one that set the expectation (dsd_state::dstar_tx_seq); the
  * input is demodulated (a symbol capture stores what a hunt read as signs, and replays as it was decoded) and still
- * running; D-STAR is the only protocol whose matcher runs at that symbol, on a two-level hunt; no carrier change is
+ * running; D-STAR is the only protocol whose matcher runs at that symbol, and every symbol the call read was stored as
+ * a sign (the CQPSK hunt's four-level decisions are none); no carrier change is
  * settling and no tune awaits reconciling; and the window does not end in the first 8 symbols or more of an exact
  * D-STAR word (a word or header up to 16 symbols late, or the bit synchronization before one, is matched where it
  * is). Any exit of that call ends the expectation, whatever it kept of the history. Decoder thread.

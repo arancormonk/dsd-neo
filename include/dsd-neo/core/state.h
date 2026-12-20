@@ -3551,6 +3551,16 @@ struct dsd_state {
     uint8_t dstar_resync_kind;
     uint8_t dstar_resync_bit_errors;
     uint8_t dstar_resync_missed;
+    /* dstar_confirmed_tx_seq: dstar_tx_seq when dstar_confirmed was last earned (a CRC, or a weak streak that
+     * reached its count): the confirmation a transmission holds over from the one before it (an RF header whose CRC
+     * failed, issue #890) plays its voice but places no word and coasts none (dstar_confirm_holds_for_tx()).
+     * dstar_stream_epoch / dstar_stream_input / dstar_stream_seen: the stream the last D-STAR read ended on
+     * (dsd_state::symbol_clock_epoch and symbol_clock_input): a read that begins on another one retires the
+     * transmission first (dstar.c). */
+    uint32_t dstar_confirmed_tx_seq;
+    uint32_t dstar_stream_epoch;
+    uint32_t dstar_stream_input;
+    uint8_t dstar_stream_seen;
     uint32_t dstar_resync_tolerant_syncs;
     uint32_t dstar_resync_coasts;
     /* The D-STAR transmission (issue #800). dstar_tx_seq advances at every transmission boundary: an RF header, decoded

@@ -4518,9 +4518,12 @@ frame_sync_history_push(frame_sync_runtime_ctx* rt, char symbol) {
 }
 
 /* One symbol pushed: the expected D-STAR word's window ends on this one (dstar_due, for this symbol's evaluation
-   alone, whether a gate skips it or not) or is one symbol nearer. Two integer tests a symbol while none is expected. */
+   alone, whether a gate skips it or not) or is one symbol nearer. One integer test a symbol while none is expected. */
 static inline void
 frame_sync_dstar_expected_step(frame_sync_runtime_ctx* rt) {
+    if ((rt->dstar_reads_left | rt->dstar_due) == 0) {
+        return;
+    }
     rt->dstar_due = 0;
     if (rt->dstar_reads_left > 0) {
         rt->dstar_reads_left--;
@@ -4615,6 +4618,9 @@ static void
 frame_sync_note_hunt_store(frame_sync_runtime_ctx* rt, const dsd_state* state, int four_level) {
     if (four_level) {
         rt->read_from_clock = state->symbol_clock;
+        /* Nor is a D-STAR word expected on such a read: a four-level decision is no sign, though its outer levels are
+           stored as a sign's are. */
+        rt->dstar_reads_left = 0;
     }
 }
 

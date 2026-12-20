@@ -71,6 +71,7 @@ dstar_confirm_note_evidence(const dsd_opts* opts, dsd_state* state, dstar_eviden
         state->dstar_confirm_frame_evidence = (uint8_t)DSTAR_EVIDENCE_STRONG;
         state->dstar_confirm_weak_streak = 0;
         state->dstar_confirmed = 1;
+        state->dstar_confirmed_tx_seq = state->dstar_tx_seq;
         dsd_signal_search_note_evidence(state, "D-STAR", 0, 0, NULL);
         dsd_signal_search_note_call(state, 0U);
         dsd_frame_sync_hook_content_evidence(opts, state, DSD_CONTENT_EVIDENCE_PROVEN, 0U);
@@ -86,6 +87,7 @@ dstar_confirm_note_evidence(const dsd_opts* opts, dsd_state* state, dstar_eviden
     }
     if (state->dstar_confirm_weak_streak >= DSTAR_CONFIRM_WEAK_OBSERVES) {
         state->dstar_confirmed = 1;
+        state->dstar_confirmed_tx_seq = state->dstar_tx_seq;
         /* A Signal search still names the detection D-STAR from the streak: identifying a protocol on a frequency is
            not a scan hold, and the search's own evidence rules decide what it keeps. */
         dsd_signal_search_note_evidence(state, "D-STAR", 0, 0, NULL);
@@ -117,6 +119,11 @@ dstar_confirm_end_frame(const dsd_opts* opts, dsd_state* state) {
 int
 dstar_confirm_is_confirmed(const dsd_state* state) {
     return state && state->dstar_confirmed != 0;
+}
+
+int
+dstar_confirm_holds_for_tx(const dsd_state* state) {
+    return dstar_confirm_is_confirmed(state) && state->dstar_confirmed_tx_seq == state->dstar_tx_seq;
 }
 
 void

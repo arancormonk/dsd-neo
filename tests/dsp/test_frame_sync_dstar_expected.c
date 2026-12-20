@@ -27,6 +27,9 @@
 #include <dsd-neo/dsp/frame_sync.h>
 #include <dsd-neo/dsp/sync_calibration.h>
 #include <dsd-neo/runtime/frame_sync_hooks.h>
+#ifdef USE_RADIO
+#include <dsd-neo/runtime/rtl_stream_metrics_hooks.h>
+#endif
 #include <math.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -48,6 +51,9 @@ enum {
     PLACE = SLOT + 24,
     /* What dsd_state::dstar_resync_kind holds before a call, so an accept that wrote it shows. */
     KIND_UNSET = 9,
+    /* The symbols before the data frame the decoder hands back with the ones it read of it (dstar.c), so that a word
+       a few symbols early is in the hunt's window where it ends. */
+    LEAD = 23,
 };
 
 static float g_levels[STREAM_LEN];
@@ -161,12 +167,14 @@ init_session(dsd_opts* opts, dsd_state* state) {
     opts->ssize = 128;
     state->rf_mod = 2;
     state->p25_p2_active_slot = -1;
-    state->min = -3.0f;
-    state->max = 3.0f;
-    state->lmid = -2.0f;
-    state->umid = 2.0f;
-    state->minref = -2.4f;
-    state->maxref = 2.4f;
+    /* Not the stream's own +/-3: an accept that refits the levels, or blends the window's extremes in, moves them. */
+    state->min = -2.0f;
+    state->max = 2.5f;
+    state->center = 0.25f;
+    state->lmid = -1.25f;
+    state->umid = 1.5f;
+    state->minref = -1.6f;
+    state->maxref = 2.0f;
     state->sps_hunt_idx = DSD_FRAME_SYNC_SPS_PROFILE_4800_2;
     state->samplesPerSymbol = 10;
     state->symbolCenter = 4;
@@ -179,14 +187,21 @@ init_session(dsd_opts* opts, dsd_state* state) {
 }
 
 /* The decoder's part: the superframe's symbols and the first @p read of the data frame, read as a frame's are, then
-   the hand-back with the word expected to end where the data frame does. */
+   the hand-back (with @p lead symbols before the data frame) with the word expected to end where the data frame
+   does. */
 static void
-decoder_hands_back(dsd_opts* opts, dsd_state* state, int read, int inverted, int coast) {
+decoder_hands_back_with_lead(dsd_opts* opts, dsd_state* state, int read, int lead, int inverted, int coast) {
     while (g_pos < SLOT + read) {
         (void)getSymbol(opts, state, 1);
     }
-    dsd_frame_sync_hand_back_dstar_slot(state, read, 24 - read, inverted, coast);
+    dsd_frame_sync_hand_back_dstar_slot(state, read + lead, 24 - read, inverted, coast);
     assert(state->frame_sync_carry.valid == 1 && state->frame_sync_carry.dstar_expected == 1);
+    assert(state->frame_sync_carry.count == read + lead);
+}
+
+static void
+decoder_hands_back(dsd_opts* opts, dsd_state* state, int read, int inverted, int coast) {
+    decoder_hands_back_with_lead(opts, state, read, LEAD, inverted, coast);
 }
 
 /* The hunt until a sync or the end of the matchless pass that began at the hand-back; returns the sync. Whatever a
@@ -270,7 +285,6 @@ test_place_follows_the_symbols_handed_back(void) {
         stream_put(DSTAR_SYNC, 24, SLOT);
         stream_flip(SLOT + 3);
         decoder_hands_back(&opts, &state, reads[r], 0, 0);
-        assert(state.frame_sync_carry.count == reads[r]);
         assert(hunt(&opts, &state) == DSD_SYNC_DSTAR_VOICE_POS);
         assert(g_pos == PLACE);
         assert(state.dstar_resync_kind == DSD_DSTAR_RESYNC_TOLERANT && state.dstar_resync_bit_errors == 1);
@@ -386,6 +400,87 @@ test_late_exact_word_is_not_pre_empted(void) {
         end_session(&state);
     }
 }
+
+/* A word that arrives a few symbols early is matched exactly where it ends, before the place it was expected at can
+   be coasted: the decoder hands back the symbols before the data frame too, so the word's first symbols, which it read
+   as the last of a voice frame, are in the hunt's window. Without them the hunt cannot see the word, and the coast
+   would read a superframe off the grid. */
+static void
+test_early_exact_word_is_matched_before_the_place(void) {
+    static dsd_opts opts;
+    static dsd_state state;
+    for (int early = 1; early <= 12; early++) {
+        for (int lead = 0; lead <= LEAD; lead += LEAD) {
+            init_session(&opts, &state);
+            stream_put(DSTAR_SYNC, 24, SLOT - early);
+            /* The decoder read four symbols of the data frame before none of them could begin an end pattern. */
+            decoder_hands_back_with_lead(&opts, &state, 4, lead, 0, 1);
+            const int sync = hunt(&opts, &state);
+            assert(sync == DSD_SYNC_DSTAR_VOICE_POS);
+            if (lead) {
+                assert(g_pos == PLACE - early);
+                assert(state.dstar_resync_kind == DSD_DSTAR_RESYNC_EXACT && state.dstar_resync_coasts == 0U);
+            } else {
+                assert(g_pos == PLACE && state.dstar_resync_kind == DSD_DSTAR_RESYNC_MISSED);
+            }
+            end_session(&state);
+        }
+    }
+}
+
+#ifdef USE_RADIO
+static int g_cqpsk_active = 0;
+
+static int
+fake_cqpsk_status(int* out_cqpsk, int* out_timing) {
+    if (out_cqpsk) {
+        *out_cqpsk = g_cqpsk_active;
+    }
+    if (out_timing) {
+        *out_timing = g_cqpsk_active;
+    }
+    return 0;
+}
+
+/* The expectation is for a hunt that stores signs. On the RTL path with the CQPSK timing loop running and a P25
+   decoder on, the hunt stores four-level decisions, whose outer levels are the same two characters a sign is stored
+   as: a symbol read that way ends the expectation, though the window at the place holds nothing else. */
+static void
+test_four_level_hunt_reads_end_the_expectation(void) {
+    static dsd_opts opts;
+    static dsd_state state;
+    for (int four_level = 0; four_level <= 1; four_level++) {
+        for (int coast = 0; coast <= 1; coast++) {
+            init_session(&opts, &state);
+            opts.audio_in_type = AUDIO_IN_RTL;
+            opts.rtl_pwr = 100.0;
+            opts.frame_p25p1 = 1;
+            opts.mod_gfsk = 0;
+            opts.mod_qpsk = 1;
+            state.rf_mod = 1;
+            g_cqpsk_active = four_level;
+            dsd_rtl_stream_metrics_hooks metrics_hooks = {
+                .cqpsk_status = fake_cqpsk_status,
+            };
+            dsd_rtl_stream_metrics_hooks_set(&metrics_hooks);
+            if (!coast) {
+                stream_put(DSTAR_SYNC, 24, SLOT);
+                stream_flip(SLOT + 3);
+            }
+            decoder_hands_back(&opts, &state, 15, 0, coast);
+            const int sync = hunt(&opts, &state);
+            dsd_rtl_stream_metrics_hooks_set(NULL);
+            if (four_level) {
+                assert(sync == DSD_SYNC_NONE);
+                assert(state.dstar_resync_tolerant_syncs == 0U && state.dstar_resync_coasts == 0U);
+            } else {
+                assert(sync == DSD_SYNC_DSTAR_VOICE_POS && g_pos == PLACE);
+            }
+            end_session(&state);
+        }
+    }
+}
+#endif
 
 /* One expectation, one case of what can come between the hand-back and the place: 0 nothing (the control). */
 enum {
@@ -605,6 +700,10 @@ main(void) {
     test_place_follows_the_symbols_handed_back();
     test_missed_word_is_coasted_only_where_allowed();
     test_late_exact_word_is_not_pre_empted();
+    test_early_exact_word_is_matched_before_the_place();
+#ifdef USE_RADIO
+    test_four_level_hunt_reads_end_the_expectation();
+#endif
     test_expectation_ends_with_anything_between();
     test_another_matcher_at_the_symbol_leaves_the_window_exact();
     test_tolerance_and_guard_arithmetic();
