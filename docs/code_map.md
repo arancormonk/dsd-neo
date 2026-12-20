@@ -19123,7 +19123,7 @@ Private per-protocol modules worth knowing about:
   timers. Symbol captures get none of it (`dstar_input_is_symbol_capture()`: a capture
   stores what its hunt read as signs, which an in-frame reader would take back as dibits) and are decoded with exact
   matching as before, whichever build wrote them: one written by a run that took a tolerant word, a coast or a damaged
-  end plays less than that run did.
+  end can play other frames than that run did (usually fewer; more where an end that run took is read through).
   Every D-STAR read (the header's 660 symbols, voice frame 0 and its word, the superframe, the data frame after it)
   also counts a break in the stream as a cut (`dstar_read_start`: the symbol clock's epoch or input moved with no
   carrier boundary and no interruption, as when a TCP PCM input reconnects or an I/Q replay loop restarts on the same
@@ -19147,8 +19147,10 @@ Private per-protocol modules worth knowing about:
   `dsd_state_note_input_end()` takes the same way for other decoders). A voice or data frame's read stops on the first
   such symbol, and on the first symbol a changed stream sent (`dstar_frame_read_stops()`), so no more is asked of an
   input that is over, a symbol capture (`-c`) records no more of what the reader stands in, and an exact word of the
-  new stream is left to the hunt. A replay loop too short to hold three words never plays again after its first
-  pass: each restart is a stream change, which retires the transmission. Nothing is decoded from an input that is over, in a
+  new stream is left to the hunt. Each restart of a replay loop is a stream change, which retires the transmission:
+  a pass plays what follows the confirmation it earned itself (a header's CRC, or its second word), and a loop too
+  short to hold that and a whole voice frame behind it never plays again after its first pass. Nothing is decoded
+  from an input that is over, in a
   coasted superframe or any other (`DSTAR_PROCESS`).
   `processDSTAR_HD()` decodes the RF header, then reads voice frame 0 and the word in its data frame (JARL STD 6.0
   4.1.2 (c)), then the same superframe, so the first superframe's slow data is aligned (a header rebroadcast in it is

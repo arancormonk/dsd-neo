@@ -91,8 +91,9 @@ typedef struct {
 /* Whether the input replays symbols a capture stored. What its hunt read it stored as signs, which an in-frame reader
    takes back as its dibits (apply_symbol_replay_fixup()), and a superframe that hunt searched through cannot be read
    from them: a capture is decoded as captures were before, with the exact end pattern, the slot read as it was and no
-   expected word (issue #1124). One written by a run that took a tolerant word, a coast or a damaged end therefore
-   plays less than that run did. */
+   expected word (issue #1124). One written by a run that took a tolerant word, a coast or a damaged end can
+   therefore play other frames than that run did: usually fewer, and more where an end that run took is read
+   through. */
 static int
 dstar_input_is_symbol_capture(const dsd_opts* opts) {
     return opts->audio_in_type == AUDIO_IN_SYMBOL_BIN || opts->audio_in_type == AUDIO_IN_SYMBOL_FLT;
@@ -256,6 +257,13 @@ dstar_read_ended_on_stream(dsd_state* state, const dstar_read_start* start, int 
     dstar_sd_state* sd = dstar_sd_st(state);
     if (sd == NULL) {
         return;
+    }
+    /* The extension could not be created when the read began and can be now: the mark is the stream the read began
+       on, as dstar_read_begin_on_stream() would have left it. */
+    if (!sd->stream.seen) {
+        sd->stream.seen = 1U;
+        sd->stream.epoch = start->epoch;
+        sd->stream.input = start->input;
     }
     sd->stream.tx_seq = state->dstar_tx_seq;
     if (!retired && dstar_read_stream_broke(state, start)) {

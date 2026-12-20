@@ -1640,6 +1640,18 @@ test_slot_read_past_its_frame_stops_on_a_sync_word(void) {
             assert(word_back_calls == 0 && hand_back_calls == 1 && expect_calls == 1);
             assert(handed_back == 15 + DSTAR_SLOT_LEAD && hand_back_pos == slot + 15);
         }
+        /* The same where the read gets as far as the chance word's last symbol: the frame holds bit synchronization
+           as the decoder reads it, so it is read through to the fourth wrong bit behind it. */
+        for (int ends = 1; ends <= 23; ends++) {
+            state_reset(state);
+            reset_counters();
+            state->dstar_confirmed = 1;
+            script_bits(slot, END_FIRST_24, 24);
+            script_hunt_word(slot + ends - 24, chance_words[k]);
+            assert(processDSTAR(opts, state) == 1);
+            assert(call_end_calls == 0 && word_back_calls == 0 && hand_back_calls == 1 && expect_calls == 0);
+            assert(handed_back == 28 && hand_back_pos == slot + 28);
+        }
     }
 
     /* A symbol capture is matched as captures were before: an exact word that ends on the slot's first symbol stops
