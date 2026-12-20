@@ -29,7 +29,6 @@
 #include <dsd-neo/core/string_utils.h>
 #include <dsd-neo/core/talkgroup_policy.h>
 #include <dsd-neo/dsp/real_if.h>
-#include <dsd-neo/dsp/symbol.h>
 #include <dsd-neo/engine/analog_call.h>
 #include <dsd-neo/engine/channel_scan.h>
 #include <dsd-neo/engine/engine.h>
@@ -2233,10 +2232,6 @@ svc_rtl_start_locked(dsd_opts* opts, dsd_state* state) {
     opts->rtl_started = 1;
     opts->rtl_needs_restart = 0;
     ++g_svc_rtl_starts;
-    /* A stream started during the session (a restart for a new bandwidth, a radio row over a PCM input) may run at
-       another output rate than the timing is at: carried there before frame sync next reads it (issue #1027). A scan
-       row's own profile, published after the start, replaces it. */
-    dsd_symbol_follow_stream_rate(state, (int)rtl_stream_output_rate(state->rtl_ctx));
     svc_apply_scan_autogain(opts, state);
     /* A stream on another source than the one before it is another carrier (issue #575): every start comes here, so a
        command that changes the source and restarts needs no boundary of its own. Callers hold the P25 SM tick guard. A

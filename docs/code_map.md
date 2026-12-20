@@ -7474,10 +7474,13 @@ suite runs under this compiler.
     The open carries the timing from the recorded rate to the one the input runs at: `openAudioInDevice()`, the one
     open before a session runs, for a PCM input, Pulse or a symbol capture (the configured rate for a headerless
     file, stdin, TCP, UDP and a symbol capture; a WAV header's; 48 kHz for a `.rrc` file and for Pulse), and the
-    radio stream's start for a radio input (`dsd_symbol_follow_stream_rate()`, called by the engine's start and by
-    every later start in the session, `svc_rtl_start_locked()`, once the stream's output rate is known and before
-    frame sync matches the timing against it to pick a hunt profile; it also tells the slicer's rescale that rate,
-    `dsd_symbol_note_timing_rate()`, whose record outlives a session). So the result
+    radio stream's start for a radio input (`dsd_symbol_follow_stream_rate()`, called by the engine's start of a
+    session once the stream's output rate is known and before frame sync matches the timing against it to pick the
+    hunt's first profile; it also tells the slicer's rescale that rate, `dsd_symbol_note_timing_rate()`, whose record
+    outlives a session). A stream that starts again during the session (`svc_rtl_start_locked()`) is not carried, as
+    before: the slicer's per-span timing and the one sample a symbol of symbol output are no timing at a rate to
+    rescale, so a bandwidth change issued before the first frame sync, on a radio whose output is not 48 kHz, starts
+    the hunt on the timing of the first stream's rate. So the result
     does not depend on option order or on which input was named while parsing, and a rate the open replaces is
     rounded once. `dsd_state_rescale_symbol_timing()` and `dsd_apply_decode_mode_symbol_timing()` record the rate
     they leave the timing at, so every rate change keeps the record current, a caller that sets a rate through them
@@ -7495,7 +7498,7 @@ suite runs under this compiler.
     and a multi-rate mode keeps the session's. Tests: `RUNTIME_CLI_PARSE` (`test_start_symbol_timing_*`),
     `CORE_AUDIO_INPUT_RATE` (`test_first_open_converts_base_timing`, `test_rate_helpers_record_the_timing_rate`),
     `ENGINE_RUN_SETUP` (`test_rtl_run_carries_the_start_timing_to_the_output_rate`), `RTL_SYMBOL_CACHE_GENERATION`
-    (`test_stream_start_tells_the_rescale_its_rate`), `UI_MENU_SERVICES`,
+    (`test_stream_start_tells_the_rescale_its_rate`),
     `RUNTIME_DECODE_MODE` (`test_start_symbol_timing`), `RUNTIME_CONFIG_USER`, `RUNTIME_BOOTSTRAP_INTERACTIVE`,
     `APP_COMMAND_QUEUE` (`test_mode_only_config_times_the_mode_for_the_rate`), `DECODE_START_TIMING`.
   - Decode presets (`include/dsd-neo/runtime/decode_mode.h`, `src/runtime/decode_mode.c`): the `-f` selector map is
