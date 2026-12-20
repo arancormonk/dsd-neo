@@ -19093,7 +19093,9 @@ Private per-protocol modules worth knowing about:
   The one a header whose CRC failed leaves standing (issue #890) plays the voice behind it but places no word and
   coasts none. With the symbols read of the data frame go the 23 before it (`DSTAR_SLOT_LEAD_SYMBOLS`), so a word that
   arrives up to 23 symbols early and ends behind the symbols read is in the hunt's window where it ends and is
-  matched exactly before its expected place can be coasted; one that ends inside the symbols read (its last bits can
+  matched exactly before its expected place can be coasted (the hunt matches any D-STAR sync word in the symbols
+  handed back, so one of another kind made by chance of the voice frame's last bits and the data frame's first is
+  taken there: a decided limit); one that ends inside the symbols read (its last bits can
   pass for the end pattern's start) stops the read on its last symbol and is handed back as a word
   (`dsd_frame_sync_hand_back_word()`). Inside the data frame that is this transmission's own word only, in the
   polarity it is read in: any other match there (a header's sync, the other polarity) would be the voice frame's last
@@ -19147,7 +19149,9 @@ Private per-protocol modules worth knowing about:
   `dsd_state_note_input_end()` takes the same way for other decoders). A voice or data frame's read stops on the first
   such symbol, and on the first symbol a changed stream sent (`dstar_frame_read_stops()`), so no more is asked of an
   input that is over, a symbol capture (`-c`) records no more of what the reader stands in, and an exact word of the
-  new stream is left to the hunt. Each restart of a replay loop is a stream change, which retires the transmission:
+  new stream is left to the hunt. The read has committed the first symbol the changed stream sent, and that symbol
+  does not go back: a word that begins on that very symbol is missed (a decided limit). Each restart of a replay loop
+  is a stream change, which retires the transmission:
   a pass plays what follows the confirmation it earned itself (a header's CRC, or its second word), and a loop too
   short to hold that and a whole voice frame behind it never plays again after its first pass. Nothing is decoded
   from an input that is over, in a
@@ -19158,7 +19162,8 @@ Private per-protocol modules worth knowing about:
   when that word was there exactly, and `processDSTAR_HD()` reports the read productive (unless the stream broke in it,
   whatever the header's CRC said before the break) when the header's CRC passed or a CRC
   in that superframe's slow data did (a header rebroadcast or a D-PRS record; never the word or a weak streak). A cut
-  in any frame, a data frame included, drops the read at that frame's end. Neither changes `state->synctype`, so the voice frames behind a header reach the vocoder as
+  in any frame, a data frame included, drops the read at that frame's end. Neither changes `state->synctype`, so the
+  voice frames behind a header reach the vocoder as
   `DSD_SYNC_DSTAR_HD_*`. The end pattern (4.1.2 (g)-(h), `0xAAAAAAAA135E`) is matched within 3 wrong bits
   (`DSTAR_END_MAX_BIT_ERRORS`, issue #1124: no code protects it and it is sent once, so in noise it was usually lost and
   the call ran on into what followed; exactly on a symbol capture) on the 48 bits ending on
