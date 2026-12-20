@@ -17372,8 +17372,8 @@ Private per-protocol modules worth knowing about:
   CSBK, MBC header, data header, confirmed rate-1/2 block, USBD; never the MBC continuation, rate 3/4, rate 1 or idle)
   and not Hytera (byte 1 0x68 where it is a FID or MFID: CSBK, MBC header, voice LC header and terminator, proprietary
   DPF 15 data header; never USBD or an ordinary data header). The context's `ras_signature` is computed with or
-  without `-F`. A signature whose keyed check matches the default access key (`ras_verified`, `dmr_ras_mac_verifies()`,
-  CSBK, Motorola PI and voice LC header only) sets `crc_correct` before `crc_original_validity` is saved: the burst's one
+  without `-F`. A signature whose keyed check matches the default access key (`ras_verified`, `dmr_ras_mac_verifies()`:
+  CSBK, Motorola PI, voice LC header, FID 0x00 terminator LC and data headers of the six defined formats only) sets `crc_correct` before `crc_original_validity` is saved: the burst's one
   integrity verdict is "standard check passed or keyed check matched", and every later use (dispatch, header validity,
   TDMA and scan evidence, event flags) reads it, with or without `-F`; it still counts as a signature for the
   carrier's RAS evidence. `is_ras` (accept, `crc_correct = 1`, `-RAS`, `DSD_CRC_RAS_UNVERIFIED`,
@@ -17404,11 +17404,13 @@ Private per-protocol modules worth knowing about:
   under the one default access key Capacity Max systems have been seen to use (`DMR_RAS_MAC_DEFAULT_KEY`; where it
   comes from, and whether every Capacity Max system or any other RAS system uses it, is not known). The key's top
   octets follow the payload to make 13 octets, whose 104 bits are reordered by a permutation the key selects (a const
-  table, `dmr_ras_mac_default_order`); type 0 is CRC-CCITT of those bits (CSBK, Motorola PI header), type 1 the
-  RS(16,13) parity of them (`rs_12_9_shortened_parity()`, voice LC header). `dmr_ras_mac_verifies()` covers only
-  those three layouts, the ones confirmed on air, and only on Motorola's PI and standard or Motorola (FID 0x00, 0x10)
-  CSBKs and voice LCs; data header, MBC header, USBD and terminator LC may use the same
-  scheme but are not checked, and the 5-bit embedded LC check is too short. Stateless: no learned or session key, so a
+  table, `dmr_ras_mac_default_order`); type 0 is CRC-CCITT of those bits (CSBK, Motorola PI header, data header), type 1
+  the RS(16,13) parity of them (`rs_12_9_shortened_parity()`, voice LC header, terminator LC). `dmr_ras_mac_verifies()`
+  covers only those five layouts, the ones confirmed on air (the data header and terminator on a Capacity Max system's
+  IPv4 LRRP traffic, issue #1139), and only on Motorola's PI, standard or Motorola (FID 0x00, 0x10) CSBKs and voice LC
+  headers, standard (FID 0x00) terminators, and data headers of the six formats TS 102 361-1 defines (DPF 0-3, 13, 14;
+  never a reserved or proprietary one); MBC header, USBD and confirmed rate-1/2 blocks may use the same scheme but are
+  not checked, and the 5-bit embedded LC check is too short. Stateless: no learned or session key, so a
   later system with its own key is never locked out. Tests: `DMR_RAS_MAC`.
 - Voice crypto continuity (`dmr_vcrypt.c`, issue #729). Every DMR voice cipher keys a frame by its superframe's IV/MI
   and its position 0..17. Per slot, `dmr_vc_ref_*` holds the symbol-clock position of the voice sync of the superframe

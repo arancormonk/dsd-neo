@@ -137,8 +137,11 @@ as received is a checked CSBK in strict mode, under `-F` and with the relaxed de
 site noted in the received identity record, still one RAS signature), and with one check bit changed it takes the old
 RAS path in each; channel errors to distance 4 still verify, while a payload bit changed before encoding, distance 5
 and R = 0 never do. Every excluded layout is sent with the check the default key would give it (a non-Motorola PI, a
-Hytera CSBK and voice LC, a CSBK and voice LC of FID 0x08, the terminator under both masks, MBC and data headers,
-USBD) and stays unverified; so does a keyed C_ALOHA under an outer failed scope, which decodes but notes no site. Made-up PI
+Hytera CSBK and voice LC, a CSBK and voice LC of FID 0x08, a terminator of FID 0x10 or 0x08 or under the voice header's
+mask, MBC headers, data headers of a reserved (4, 12) or the proprietary (15) format, USBD) and stays unverified;
+so does a keyed C_ALOHA under an outer failed scope, which decodes but notes no site. A keyed confirmed data header and
+data terminator (TD_LC) are checked in both modes, and a FID 0x00 voice terminator ends its call with the final reason
+and proves the group the open call names, no other (issue #1139). Made-up PI
 and voice LC headers with keyed checks (computed by an independent reference implementation of the check) give a
 trusted PI and a published, unmarked call whose encrypted form drives the encryption lockout. `DMR_RAS_MAC` unit-tests
 the check itself: the permutation derived again from the key, the eight distinct CSBKs of a Capacity Max control
@@ -209,7 +212,9 @@ decoder's reading) fail the standard check, so marking them as failures would le
 packet's own CRC32 behind such headers can still match, as it does in the captured MNIS packet; the decoder recomputes
 it for every packet. `DMR_EVENT_CRC` pins the one position taken from a packet whose CRC32 matched, an MNIS LRRP report
 admitted anonymous under a strict header sequence and document layout, and every case around it that stays withheld
-(discussion #980).
+(discussion #980), in strict mode as well. It also pins issue #1139's IPv4 LRRP report behind a data header and
+terminator keyed under the default access key: credited to its radio in both modes, anonymous when the IPv4 source is
+another radio, `Position suppressed (RAS)` behind another key's header, withheld on a failed CRC-9 or CRC-32.
 
 ### Known-key MBE playback
 

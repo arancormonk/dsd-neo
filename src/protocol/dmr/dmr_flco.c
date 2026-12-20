@@ -1701,11 +1701,11 @@ dmr_flco_ensure_heal_hook(void) {
 // The end reason tracks how much of the terminator could be read. A terminator whose LC came
 // through FEC-clean, unprotected, and CRC-verified is trustworthy end evidence and ends the
 // call with the final TERMINATOR reason. Anything less ends it with the recoverable
-// unverified-terminator reason: on RAS systems under the aggressive default every LC fails the
-// masked CRC (gating the end on the CRC would leave RAS calls active forever); a garbled LC can
-// pass the 16-bit CRC by chance while its FEC reports irrecoverable errors; and a protected LC
-// hides its own FLCO, so it cannot rule out being a TD_LC that terminates a data session rather
-// than the slot's voice call. In every unverified shape a voice burst mis-typed as a terminator
+// unverified-terminator reason: on a RAS system whose key is not the default access key, under the
+// aggressive default, every LC fails the masked CRC (gating the end on the CRC would leave RAS
+// calls active forever); a garbled LC can pass the 16-bit CRC by chance while its FEC reports
+// irrecoverable errors; and a protected LC hides its own FLCO, so it cannot rule out being a
+// TD_LC that terminates a data session rather than the slot's voice call. In every unverified shape a voice burst mis-typed as a terminator
 // mid-call is healed by the next identity-less media mark reacquiring the epoch instead of
 // splitting the transmission in two, while a same-identity header inside the gap still opens
 // the next transmission's own epoch. The canonical layer owns what a repeat means on an epoch

@@ -62,13 +62,29 @@ dmr_ras_mac_type1(const uint8_t* lc) {
     return ((uint32_t)parity[0] << 16) | ((uint32_t)parity[1] << 8) | (uint32_t)parity[2];
 }
 
+/* A data header of one of the six packet formats TS 102 361-1 defines (DPF, octet 0 bits 0..3): UDT 0, response 1,
+   unconfirmed 2, confirmed 3, defined short data 13, raw or status short data 14. Not a reserved format (4..12), whose
+   fields no reader interprets, nor a proprietary one (15), whose layout is the vendor's. */
+static int
+dmr_ras_mac_defined_data_format(uint8_t octet0) {
+    switch (octet0 & 0x0FU) {
+        case 0x00U:
+        case 0x01U:
+        case 0x02U:
+        case 0x03U:
+        case 0x0DU:
+        case 0x0EU: return 1;
+        default: return 0;
+    }
+}
+
 int
 dmr_ras_mac_verifies(uint8_t databurst, const uint8_t* payload, uint32_t received_check) {
     if (payload == NULL) {
         return 0;
     }
-    // Octet 1 is the PI header's MFID and the CSBK's or LC's FID: the check is known on Motorola's PI and on standard
-    // and Motorola CSBKs and voice LCs only.
+    // Octet 1 is the PI header's MFID and the CSBK's or LC's FID: the check is known on Motorola's PI, on standard
+    // and Motorola CSBKs and voice LC headers, and on standard terminator LCs only.
     const uint8_t fid = payload[1];
     switch (databurst) {
         case 0x00: // Motorola PI header
@@ -77,6 +93,11 @@ dmr_ras_mac_verifies(uint8_t databurst, const uint8_t* payload, uint32_t receive
             return (fid == 0x00 || fid == 0x10) && received_check == (uint32_t)dmr_ras_mac_type0(payload);
         case 0x01: // voice LC header
             return (fid == 0x00 || fid == 0x10) && received_check == dmr_ras_mac_type1(payload);
+        case 0x02: // terminator LC: the standard FID only
+            return fid == 0x00 && received_check == dmr_ras_mac_type1(payload);
+        case 0x06: // data header: the defined formats only
+            return dmr_ras_mac_defined_data_format(payload[0])
+                   && received_check == (uint32_t)dmr_ras_mac_type0(payload);
         default: return 0;
     }
 }

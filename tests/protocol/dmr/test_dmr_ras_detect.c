@@ -656,25 +656,53 @@ test_verified_signatures_bring_no_advice(void) {
     return failed;
 }
 
-/* A data header is a layout the keyed check does not cover: its signature is an unverified observation even when the
-   default key's check would match, so with a verified CSBK it confirms RAS with the advice. */
+/* An MBC header is a layout the keyed check does not cover: its signature is an unverified observation even when the
+   default key's check would match, so with a verified CSBK it confirms RAS with the advice. A keyed data header and
+   data terminator (issue #1139) are covered: with the verified CSBK they confirm RAS without it. */
 static int
 test_excluded_layout_counts_as_unverified(void) {
     int failed = 0;
-    uint8_t header[12] = {0x02, 0x50, 0x00, 0x00, 0x2A, 0x00, 0x00, 0x18, 0x81, 0x00, 0, 0};
-    const uint16_t keyed = (uint16_t)(dmr_ras_mac_type0(header) ^ 0xCCCCU);
-    header[10] = (uint8_t)(keyed >> 8);
-    header[11] = (uint8_t)keyed;
+    uint8_t mbc[12] = {0x31, 0x00, 0x00, 0x00, 0x2A, 0x00, 0x00, 0x18, 0x81, 0x00, 0, 0};
+    const uint16_t keyed = (uint16_t)(dmr_ras_mac_type0(mbc) ^ 0xAAAAU);
+    mbc[10] = (uint8_t)(keyed >> 8);
+    mbc[11] = (uint8_t)keyed;
     burst_rig rig;
     if (rig_open(&rig, 0) != 0) {
         return 1;
     }
-    if (rig_send_type(&rig, header, k_r_ras, NULL, 0U, 0x06) != 0 || send_keyed(&rig) != 0) {
+    if (rig_send_type(&rig, mbc, k_r_ras, NULL, 0U, 0x04) != 0 || send_keyed(&rig) != 0) {
         rig_close(&rig);
         return 1;
     }
-    CHECK("data header then keyed CSBK", has_ras_part(rig.state) && has_unverified_part(rig.state));
-    CHECK("data header then keyed CSBK: the notice", count(rig.out, k_notice) == 1U);
+    CHECK("MBC header then keyed CSBK", has_ras_part(rig.state) && has_unverified_part(rig.state));
+    CHECK("MBC header then keyed CSBK: the notice", count(rig.out, k_notice) == 1U);
+    rig_close(&rig);
+
+    // Made up (2002 to 1001), keyed by an independent reference implementation of the check.
+    static const uint8_t k_header[12] = {0x43, 0x40, 0x00, 0x03, 0xE9, 0x00, 0x07, 0xD2, 0x83, 0x58, 0xC7, 0x97};
+    static const uint8_t k_td_lc[12] = {0x30, 0x00, 0x00, 0x03, 0xE9, 0x00, 0x07, 0xD2, 0x08, 0x43, 0xB4, 0x95};
+    char out[16384];
+    if (rig_open(&rig, 0) != 0) {
+        return 1;
+    }
+    if (rig_send_type(&rig, k_header, k_r_ras, NULL, 0U, 0x06) != 0) {
+        rig_close(&rig);
+        return 1;
+    }
+    DSD_SNPRINTF(out, sizeof out, "%s", rig.out);
+    if (rig_send_type(&rig, k_td_lc, k_r_ras, NULL, 0U, 0x02) != 0) {
+        rig_close(&rig);
+        return 1;
+    }
+    DSD_SNPRINTF(out + strlen(out), sizeof out - strlen(out), "%s", rig.out);
+    if (send_keyed(&rig) != 0) {
+        rig_close(&rig);
+        return 1;
+    }
+    DSD_SNPRINTF(out + strlen(out), sizeof out - strlen(out), "%s", rig.out);
+    CHECK("keyed header, terminator and CSBK", dmr_ras_confirmed(rig.state) && has_ras_part(rig.state));
+    CHECK("keyed header, terminator and CSBK", !has_unverified_part(rig.state) && !unverified_latched(rig.state));
+    CHECK("keyed header, terminator and CSBK: no notice", count(out, k_notice) == 0U && count(out, "-RAS") == 0U);
     rig_close(&rig);
     return failed;
 }

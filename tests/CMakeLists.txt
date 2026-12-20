@@ -18301,7 +18301,7 @@ target_link_libraries(
 add_test(NAME DMR_RAS_SIGNATURE COMMAND dsd-neo_test_dmr_ras_signature)
 
 # The RAS keyed check under the default access key: the permutation, a Capacity Max control channel's CSBKs, and
-# made-up PI and voice LC header vectors.
+# made-up PI, voice LC header, data header and terminator LC vectors.
 add_executable(dsd-neo_test_dmr_ras_mac protocol/dmr/test_dmr_ras_mac.c)
 target_include_directories(
     dsd-neo_test_dmr_ras_mac
