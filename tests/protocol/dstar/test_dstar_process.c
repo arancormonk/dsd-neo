@@ -119,6 +119,9 @@ static int stream_break_at = -1;
 /* The stream position from which the reads commit no symbol (the input ended: the reader returns with the symbol
    clock where it was, and no interruption); -1 for none. */
 static int uncommitted_from = -1;
+/* The stream position whose read finds a file or TCP input ended, with a fallback input to switch to: from there the
+   reader commits zeros until the frame ends and dsd_state::input_fallback_pending stands; -1 for none. */
+static int fallback_from = -1;
 /* What a scan quiet check heard through the content-evidence hook: how many notes, and the last one's level. */
 static int quiet_notes;
 static int quiet_level;
@@ -171,6 +174,9 @@ note_read(dsd_state* state) {
     if (stream_pos == stream_break_at && state != NULL) {
         state->symbol_clock_epoch++;
     }
+    if (state != NULL && fallback_from >= 0 && stream_pos >= fallback_from) {
+        state->input_fallback_pending = 1;
+    }
     /* What dsd_symbol.c's read leaves behind for a symbol it committed. */
     if (state != NULL && (uncommitted_from < 0 || stream_pos < uncommitted_from)) {
         state->symbol_clock++;
@@ -210,6 +216,7 @@ reset_counters(void) {
     DSD_MEMSET(hunt_script, 0, sizeof(hunt_script));
     stream_break_at = -1;
     uncommitted_from = -1;
+    fallback_from = -1;
     quiet_notes = 0;
     quiet_level = 0;
     call_end_calls = 0;
@@ -1103,6 +1110,36 @@ test_end_pattern_at_the_hand_back_position(void) {
         assert_ended_at(&state, after ? slot + 48 : slot + 24, 0U);
     }
 
+    /* Ending on the frame with wrong bits (issue #1124): up to three anywhere in the 48, in the voice frame's half, the
+       frame's half or both, end the call there. A fourth leaves no end on the frame: nothing ends at its 24th
+       symbol. */
+    static const int on_slot_flips[6][4] = {
+        {5, -1, -1, -1}, {40, -1, -1, -1}, {2, 23, -1, -1}, {24, 47, -1, -1}, {0, 11, 22, -1}, {3, 25, 44, -1},
+    };
+    for (int f = 0; f < 6; f++) {
+        int count = 0;
+        while (count < 4 && on_slot_flips[f][count] >= 0) {
+            count++;
+        }
+        DSD_MEMSET(&state, 0, sizeof(state));
+        reset_counters();
+        capture_close_calls = 0;
+        state.dstar_confirmed = 1;
+        script_end_pattern_with_flips(slot - 24, on_slot_flips[f], count);
+        assert(processDSTAR(&opts, &state) == 1);
+        assert_ended_at(&state, slot + 24, 0U);
+    }
+    static const int on_slot_four[3][4] = {{1, 7, 13, 19}, {26, 31, 38, 45}, {4, 20, 30, 46}};
+    for (int f = 0; f < 3; f++) {
+        DSD_MEMSET(&state, 0, sizeof(state));
+        reset_counters();
+        state.dstar_confirmed = 1;
+        script_end_pattern_with_flips(slot - 24, on_slot_four[f], 4);
+        assert(processDSTAR(&opts, &state) == 1);
+        assert(call_end_calls == 0);
+        assert(stream_pos != slot + 24 || hand_back_calls == 1);
+    }
+
     /* The first half, then a second half with four bits wrong, the fourth its last: all 48 read go back. The fourth
        earlier, at its 6th bit: 30. A slot read that far expects no word: its place is behind what was read. */
     static const int flips[2][4] = {{44, 45, 46, 47}, {26, 27, 28, 29}};
@@ -1236,15 +1273,6 @@ test_slot_read_says_where_the_next_word_ends(void) {
     script_bits(DSTAR_SUPERFRAME_DIBITS, RESYNC_WORD, 24);
     assert(processDSTAR(&opts, &state) == 1);
     assert(expect_calls == 1 && expect_inverted == 1);
-
-    /* The input ended while the superframe was read (its last symbols are the reader's zeros): nothing expected. */
-    DSD_MEMSET(&state, 0, sizeof(state));
-    reset_counters();
-    state.dstar_confirmed = 1;
-    state.input_fallback_pending = 1;
-    script_bits(DSTAR_SUPERFRAME_DIBITS, RESYNC_WORD, 24);
-    assert(processDSTAR(&opts, &state) == 1);
-    assert(hand_back_calls == 1 && handed_back == 15 + DSTAR_SLOT_LEAD && expect_calls == 0);
 
     /* A word with one, two or three wrong bits is handed back before its 24th symbol whatever the bits, so its place
        is always ahead of the hunt: every such word (24, 276 and 2024 of them). */
@@ -1464,6 +1492,51 @@ test_slot_read_past_its_frame_stops_on_a_sync_word(void) {
     assert(processDSTAR(&opts, &state) == 1);
     assert(hand_back_calls == 1 && word_back_calls == 1 && handed_back == 24 && hand_back_pos == slot + 24);
 
+    /* A resynchronization word that arrived early ends inside the slot, where its last bits can pass for the end
+       pattern's start (16 symbols early they are three bits from it): the read stops on the symbol the word ends on,
+       however few were read, and hands it back as the word. One the read stopped short of is the hunt's to find in
+       the symbols handed back: all of them, with the 23 before the slot. */
+    int stopped_on_word = 0;
+    int left_to_hunt = 0;
+    for (int early = 1; early <= 23; early++) {
+        const int ends = 24 - early;
+        DSD_MEMSET(&state, 0, sizeof(state));
+        reset_counters();
+        state.dstar_confirmed = 1;
+        script_bits(slot - early, RESYNC_WORD, 24);
+        /* The symbol the read stops on with no word seen: the first by which neither an end begun in the slot nor
+           one begun 24 symbols before it has fewer than four wrong bits; 0 when the word ends first. */
+        int probe = 0;
+        for (int n = 1; n < ends && probe == 0; n++) {
+            int wrong_in_slot = 0;
+            int wrong_before = 0;
+            for (int i = 0; i < 24 + n; i++) {
+                const int end_bit = i < 24 ? (int)((END_FIRST_24 >> (unsigned)(23 - i)) & 1U)
+                                           : (int)((END_SECOND_24 >> (unsigned)(47 - i)) & 1U);
+                wrong_before += (stream_value(slot - 24 + i) & 1) != end_bit;
+                if (i < n) {
+                    wrong_in_slot += (stream_value(slot + i) & 1) != end_bit;
+                }
+            }
+            if (wrong_in_slot > 3 && wrong_before > 3) {
+                probe = n;
+            }
+        }
+        assert(processDSTAR(&opts, &state) == 1);
+        assert(call_end_calls == 0 && hand_back_calls == 1);
+        if (probe == 0) {
+            assert(word_back_calls == 1 && handed_back == 24 && hand_back_pos == slot + ends && expect_calls == 0);
+            stopped_on_word++;
+        } else {
+            assert(word_back_calls == 0 && handed_back == probe + DSTAR_SLOT_LEAD && hand_back_pos == slot + probe);
+            assert(expect_calls == 1);
+            left_to_hunt++;
+        }
+        assert(early != 16 || probe == 0);
+        assert(early < 20 || probe == 0);
+    }
+    assert(stopped_on_word >= 5 && left_to_hunt >= 5);
+
     /* Without the hunt's exact word there, that slot is read on and expects nothing. */
     DSD_MEMSET(&state, 0, sizeof(state));
     reset_counters();
@@ -1602,8 +1675,79 @@ test_read_that_begins_on_another_stream_retires_the_transmission(void) {
         script_bits(DSTAR_SUPERFRAME_DIBITS, RESYNC_WORD, 24);
         assert(processDSTAR(&opts, &state) == 0);
         assert(call_end_calls == 1 && mbe_frame_calls == 0);
+
+        /* A gap the engine acted on (its stream-gap boundary ends the calls as on a sync loss, which the same call
+           resumes inside the healing window, forgets the confirmation and moves the epoch) is the engine's: the read
+           behind it ends no call and closes no capture. */
+        state.dstar_confirmed = 1;
+        state.dstar_confirmed_tx_seq = state.dstar_tx_seq;
+        reset_counters();
+        script_bits(DSTAR_SUPERFRAME_DIBITS, RESYNC_WORD, 24);
+        assert(processDSTAR(&opts, &state) == 1);
+        dstar_confirm_reset(&state);
+        state.symbol_clock_epoch++;
+        reset_counters();
+        capture_close_calls = 0;
+        header_decode_soft_result = 0;
+        if (header) {
+            script_bits(DSTAR_HEADER_DIBITS + DSTAR_VOICE_DIBITS_PER_FRAME, RESYNC_WORD, 24);
+            script_bits(DSTAR_HEADER_DIBITS + DSTAR_FRAME_DIBITS + DSTAR_SUPERFRAME_DIBITS, RESYNC_WORD, 24);
+            (void)processDSTAR_HD(&opts, &state);
+        } else {
+            script_bits(DSTAR_SUPERFRAME_DIBITS, RESYNC_WORD, 24);
+            (void)processDSTAR(&opts, &state);
+        }
+        assert(call_end_calls == 0 && capture_close_calls == 0);
     }
     header_decode_soft_result = 1;
+}
+
+/* A break in the stream that comes with an input interruption is the engine's to act on first: the read is dropped
+ * and ends nothing. If the engine's pass forgot the transmission (a stream gap: the calls ended as on a sync loss),
+ * the next read ends nothing either; if it left the transmission standing, the next read retires it, though the read
+ * itself begins and ends on the new stream. */
+static void
+test_stream_break_with_an_interruption_is_left_to_the_engine_first(void) {
+    static dsd_opts opts;
+    static dsd_state state;
+    for (int engine_forgot = 0; engine_forgot <= 1; engine_forgot++) {
+        (void)run_superframe(&opts, &state, 1, 2, DSD_DSTAR_RESYNC_EXACT);
+        state.dstar_confirmed_tx_seq = state.dstar_tx_seq;
+        const uint32_t tx = state.dstar_tx_seq;
+
+        reset_counters();
+        capture_close_calls = 0;
+        script_bits(DSTAR_SUPERFRAME_DIBITS, RESYNC_WORD, 24);
+        stream_break_at = (5 * DSTAR_FRAME_DIBITS) + 30;
+        interrupt_at = stream_break_at;
+        assert(processDSTAR(&opts, &state) == 0);
+        assert(mbe_frame_calls == 5 && hand_back_calls == 0);
+        assert(call_end_calls == 0 && capture_close_calls == 0);
+        assert(state.dstar_confirmed == 1 && state.dstar_tx_seq == tx);
+
+        /* The engine loop takes the interruption up. */
+        state.input_interrupted = 0;
+        if (engine_forgot) {
+            dstar_confirm_reset(&state);
+        }
+        reset_counters();
+        capture_close_calls = 0;
+        script_bits(DSTAR_SUPERFRAME_DIBITS, RESYNC_WORD, 24);
+        assert(processDSTAR(&opts, &state) == 0);
+        if (engine_forgot) {
+            assert(call_end_calls == 0 && capture_close_calls == 0);
+        } else {
+            assert(call_end_calls == 1 && call_end_reason == (int)DSD_CALL_END_EXPLICIT);
+            assert(capture_close_calls == 1 && mbe_frame_calls == 0);
+        }
+        assert(state.dstar_confirmed == 0);
+
+        /* And the one after it reads on the stream that is now the transmission's. */
+        reset_counters();
+        script_bits(DSTAR_SUPERFRAME_DIBITS, RESYNC_WORD, 24);
+        (void)processDSTAR(&opts, &state);
+        assert(call_end_calls == 0);
+    }
 }
 
 /* Issue #1124: a reader whose input has ended returns with no symbol committed and no interruption raised. A frame
@@ -1622,7 +1766,11 @@ test_frames_read_past_the_inputs_end_are_dropped(void) {
         DSTAR_SUPERFRAME_DIBITS + 2,
     };
     static const int played[4] = {5, 6, 20, 21};
-    for (int kind = DSD_DSTAR_RESYNC_EXACT; kind <= DSD_DSTAR_RESYNC_MISSED; kind++) {
+    for (int kind = DSD_DSTAR_RESYNC_EXACT; kind <= 2 * DSD_DSTAR_RESYNC_MISSED + 1; kind++) {
+        /* Each way of entering the superframe, with a headless input (no symbol committed past its end) and with one
+           that has a fallback (zeros committed, the fallback pending). */
+        const int fallback = kind > DSD_DSTAR_RESYNC_MISSED;
+        const int entered = fallback ? kind - DSD_DSTAR_RESYNC_MISSED - 1 : kind;
         for (int e = 0; e < 4; e++) {
             DSD_MEMSET(&opts, 0, sizeof(opts));
             DSD_MEMSET(&state, 0, sizeof(state));
@@ -1630,29 +1778,39 @@ test_frames_read_past_the_inputs_end_are_dropped(void) {
             opts.pulse_digi_out_channels = 1;
             reset_counters();
             state.dstar_confirmed = 1;
-            state.dstar_resync_kind = (uint8_t)kind;
+            state.dstar_resync_kind = (uint8_t)entered;
             script_bits(DSTAR_SUPERFRAME_DIBITS, RESYNC_WORD, 24);
-            uncommitted_from = ends[e];
+            if (fallback) {
+                fallback_from = ends[e];
+            } else {
+                uncommitted_from = ends[e];
+            }
 
             assert(processDSTAR(&opts, &state) == 1);
 
             assert(mbe_frame_calls == played[e] && voice_play_calls == played[e]);
             /* The slow data was whole when the input ended in the data frame behind the superframe; a coasted
                superframe decodes none either way. */
-            assert(slow_data_calls == ((e == 3 && kind != DSD_DSTAR_RESYNC_MISSED) ? 1 : 0));
+            assert(slow_data_calls == ((e == 3 && entered != DSD_DSTAR_RESYNC_MISSED) ? 1 : 0));
             assert(hand_back_calls == 0 && expect_calls == 0);
             assert(call_end_calls == 0 && state.dstar_confirmed == 1);
         }
     }
 
-    /* The whole of a coasted superframe after the input's end: nothing of it is played. */
-    DSD_MEMSET(&state, 0, sizeof(state));
-    reset_counters();
-    state.dstar_confirmed = 1;
-    state.dstar_resync_kind = (uint8_t)DSD_DSTAR_RESYNC_MISSED;
-    uncommitted_from = 0;
-    assert(processDSTAR(&opts, &state) == 1);
-    assert(mbe_frame_calls == 0 && slow_data_calls == 0 && hand_back_calls == 0);
+    /* The whole of a coasted superframe after the input's end: nothing of it is played, either way. */
+    for (int fallback = 0; fallback <= 1; fallback++) {
+        DSD_MEMSET(&state, 0, sizeof(state));
+        reset_counters();
+        state.dstar_confirmed = 1;
+        state.dstar_resync_kind = (uint8_t)DSD_DSTAR_RESYNC_MISSED;
+        if (fallback) {
+            fallback_from = 0;
+        } else {
+            uncommitted_from = 0;
+        }
+        assert(processDSTAR(&opts, &state) == 1);
+        assert(mbe_frame_calls == 0 && slow_data_calls == 0 && hand_back_calls == 0);
+    }
 
     /* Behind a header: an end inside the header decodes nothing; one in voice frame 0 or its word's data frame plays
        no more than was read whole. */
@@ -1690,9 +1848,12 @@ test_confirmation_of_the_transmission_before_places_and_coasts_nothing(void) {
         opts.floating_point = 1;
         opts.pulse_digi_out_channels = 1;
         reset_counters();
-        /* A transmission whose end was lost stands confirmed. */
+        /* A transmission whose end was lost stands confirmed, by its words: its streak runs on across the header
+           (issue #890), and is not the next transmission's. */
         state.dstar_confirmed = 1;
         state.dstar_confirmed_tx_seq = state.dstar_tx_seq;
+        state.dstar_confirm_weak_streak = 2;
+        state.dstar_tx_weak_words = 2;
         assert(dstar_confirm_holds_for_tx(&state) == 1);
         header_decode_soft_result = 0;
         script_word_with_flips(word_at, RESYNC_WORD, one_wrong, exact ? 0 : 1);
@@ -1711,14 +1872,16 @@ test_confirmation_of_the_transmission_before_places_and_coasts_nothing(void) {
             assert(expect_calls == 0);
         }
 
-        /* Its own words earn it: the streak that reaches its count in this transmission is its confirmation. */
-        reset_counters();
-        state.dstar_resync_kind = (uint8_t)DSD_DSTAR_RESYNC_EXACT;
-        state.dstar_confirm_weak_streak = 1;
-        script_bits(DSTAR_SUPERFRAME_DIBITS, RESYNC_WORD, 24);
-        assert(processDSTAR(&opts, &state) == 1);
-        assert(dstar_confirm_holds_for_tx(&state) == 1);
-        assert(expect_calls == 1 && expect_coast == 1);
+        /* Its own words earn it: two in a row of this transmission. Behind the exact frame-zero word the superframe
+           above was the first; behind the damaged one the streak broke, and two more are wanted. */
+        for (int more = exact ? 1 : 2; more > 0; more--) {
+            reset_counters();
+            state.dstar_resync_kind = (uint8_t)DSD_DSTAR_RESYNC_EXACT;
+            script_bits(DSTAR_SUPERFRAME_DIBITS, RESYNC_WORD, 24);
+            assert(processDSTAR(&opts, &state) == 1);
+            assert(dstar_confirm_holds_for_tx(&state) == (more == 1 ? 1 : 0));
+            assert(expect_calls == 1 && expect_coast == (more == 1 ? 1 : 0));
+        }
     }
     header_decode_soft_result = 1;
 }
@@ -1930,6 +2093,7 @@ main(void) {
     test_slot_read_past_its_frame_stops_on_a_sync_word();
     test_read_across_a_stream_break_is_dropped_and_retires_the_transmission();
     test_read_that_begins_on_another_stream_retires_the_transmission();
+    test_stream_break_with_an_interruption_is_left_to_the_engine_first();
     test_frames_read_past_the_inputs_end_are_dropped();
     test_confirmation_of_the_transmission_before_places_and_coasts_nothing();
     test_end_pattern_clears_the_transmission_confirmation();

@@ -161,13 +161,15 @@ dstar_read_stream_broke(const dsd_state* state, const dstar_read_start* start) {
 }
 
 /* A carrier boundary, an input interruption (dsd_state_frame_read_lost()) or a break in the stream cut the read; or
- * one of the frames' reads so far (@p w, NULL before any) committed no symbol: the reader returns without one, and
- * without an interruption, once a file or headless input has ended, and what it stands in is no part of the
- * transmission (issue #1124: a coasted superframe would otherwise be decoded whole from an input that is over). */
+ * the input ended under it, and what the reader stands in is no part of the transmission (issue #1124: a coasted
+ * superframe would otherwise be decoded whole from an input that is over). An ended input shows in one of two ways,
+ * neither an interruption: a file or TCP input that falls back to another (dsd_state::input_fallback_pending) goes on
+ * committing zeros until the frame ends; a headless one returns with no symbol committed, so the clock falls behind
+ * the frames' reads (@p w, NULL before any). */
 static int
 dstar_read_lost(const dsd_state* state, const dstar_read_start* start, const dstar_end_window* w) {
     return dsd_state_frame_read_lost(state, start->carrier_seq) || dstar_read_stream_broke(state, start)
-           || (w != NULL && state->symbol_clock - w->clock != w->read);
+           || state->input_fallback_pending || (w != NULL && state->symbol_clock - w->clock != w->read);
 }
 
 /* The transmission ends on a stream that broke under it, where no carrier boundary follows to end it (the engine's
@@ -186,10 +188,13 @@ dstar_retire_transmission(dsd_opts* opts, dsd_state* state) {
     dstar_confirm_reset(state);
 }
 
-/* A break in the stream alone cut a read (dstar_retire_transmission()). 1 when it did. */
+/* A break in the stream alone cut a read (dstar_retire_transmission()): not one that came with a carrier boundary or
+ * an interruption, which the engine acts on first (a stream gap ends the calls as on a sync loss, which the same call
+ * may resume); what the engine then leaves standing, the next D-STAR read retires (dstar_read_ended_on_stream()).
+ * 1 when it did. */
 static int
 dstar_retire_on_stream_break(dsd_opts* opts, dsd_state* state, const dstar_read_start* start) {
-    if (!dstar_read_stream_broke(state, start)) {
+    if (!dstar_read_stream_broke(state, start) || dsd_state_frame_read_lost(state, start->carrier_seq)) {
         return 0;
     }
     dstar_retire_transmission(opts, state);
@@ -199,23 +204,33 @@ dstar_retire_on_stream_break(dsd_opts* opts, dsd_state* state, const dstar_read_
 /* A D-STAR read begins: the stream it begins on, after the transmission was retired if that is not the stream the
  * last D-STAR read ended on (the break came while the hunt read: a TCP input that reconnected or a replay loop that
  * restarted between two superframes), so nothing the old stream confirmed plays, places or coasts anything on the
- * new one. */
+ * new one. Only a transmission that still stands as that read left it: one the engine ended meanwhile (a carrier
+ * boundary, a stream gap, a no-carrier pass: each moves dsd_state::dstar_tx_seq) is the engine's, and its call ends
+ * as the engine ended it. */
 static dstar_read_start
 dstar_read_begin_on_stream(dsd_opts* opts, dsd_state* state) {
-    if (state->dstar_stream_seen
-        && (state->dstar_stream_epoch != state->symbol_clock_epoch
-            || state->dstar_stream_input != state->symbol_clock_input)) {
+    const int other_stream = state->dstar_stream_epoch != state->symbol_clock_epoch
+                             || state->dstar_stream_input != state->symbol_clock_input;
+    if (state->dstar_stream_seen && other_stream && state->dstar_stream_tx_seq == state->dstar_tx_seq) {
         dstar_retire_transmission(opts, state);
     }
     state->dstar_stream_seen = 1U;
     state->dstar_stream_epoch = state->symbol_clock_epoch;
     state->dstar_stream_input = state->symbol_clock_input;
+    state->dstar_stream_tx_seq = state->dstar_tx_seq;
     return dstar_read_begin(state);
 }
 
-/* A D-STAR read ended: the stream it ended on (dstar_read_begin_on_stream()). */
+/* A D-STAR read ended: the stream it ended on and the transmission it ended in (dstar_read_begin_on_stream()). A
+ * read the stream broke under whose transmission was not retired there (@p retired 0: a carrier boundary or an
+ * interruption came with the break) leaves the stream it began on, so the next read sees the break and retires the
+ * transmission if the engine has not ended it by then. */
 static void
-dstar_read_ended_on_stream(dsd_state* state) {
+dstar_read_ended_on_stream(dsd_state* state, const dstar_read_start* start, int retired) {
+    state->dstar_stream_tx_seq = state->dstar_tx_seq;
+    if (!retired && dstar_read_stream_broke(state, start)) {
+        return;
+    }
     state->dstar_stream_epoch = state->symbol_clock_epoch;
     state->dstar_stream_input = state->symbol_clock_input;
 }
@@ -325,14 +340,16 @@ dstar_frame_done(dsd_opts* opts, dsd_state* state) {
  * takes a word within a few wrong bits there. A transmission that stands confirmed may also be read on behind a word
  * that is not there at all, once: not when the superframe just read stood behind a missed word itself
  * (dsd_state::dstar_resync_missed: a coasted one, or the one behind an RF header whose frame-zero word was not
- * there), so a second missed word in a row ends the reading as before. Not on a symbol capture, and not when the input ended while the
- * superframe was read (its last symbols are the reader's zeros).
+ * there), so a second missed word in a row ends the reading as before. Not on a symbol capture.
  *
  * A slot that reads as the pattern's start through its 24th symbol is read on, and expects nothing if no end comes
- * of it. Reading on must lose no sync word the hunt would have matched in those symbols (a new transmission's header
- * behind its bit synchronization, or a word the two-level slicer and the hunt's signs read differently): from the 24th
- * symbol on the read stops at once when the hunt's reading of the last 24 symbols is an exact D-STAR sync word, and
- * hands it back to be scored where it ends (dsd_frame_sync_hand_back_word()).
+ * of it. No symbol read here may cost a sync word the hunt would have matched where it ends: a resynchronization word
+ * that arrived early and ends inside the symbols read (its last bits can pass for the pattern's start), a new
+ * transmission's header behind its bit synchronization, or a word the two-level slicer and the hunt's signs read
+ * differently. So the read stops at once, at any symbol, when the hunt's reading of the last 24 symbols is an exact
+ * D-STAR sync word, and hands it back to be scored where it ends (dsd_frame_sync_hand_back_word()). A word that ends
+ * after the read stopped is the hunt's to find, in the symbols handed back before the data frame
+ * (DSTAR_SLOT_LEAD_SYMBOLS).
  */
 /* The @p n symbols read of the data frame go back to the hunt, with where the word is due when its place is known and
    still ahead (the comment above dstar_read_resync_slot()). */
@@ -348,7 +365,7 @@ dstar_hand_slot_back(const dsd_opts* opts, dsd_state* state, int n, const dstar_
        failed left standing places no word and coasts none. */
     const int confirmed = dstar_confirm_holds_for_tx(state);
     const int place_known = confirmed || sf->behind_exact_word;
-    if (!place_known || state->input_fallback_pending) {
+    if (!place_known) {
         dsd_frame_sync_hand_back_symbols(state, n + DSTAR_SLOT_LEAD_SYMBOLS);
         return;
     }
@@ -369,7 +386,7 @@ dstar_read_resync_slot(dsd_opts* opts, dsd_state* state, dstar_end_window* w, co
         if ((n == DSTAR_DATA_SYMBOLS && ends_on_slot) || (n == DSTAR_END_BITS && ends_after_slot)) {
             return DSTAR_READ_END;
         }
-        if (n >= DSTAR_DATA_SYMBOLS && !capture && dstar_hunt_reads_sync_word(state)) {
+        if (!capture && dstar_hunt_reads_sync_word(state)) {
             dsd_frame_sync_hand_back_word(state, DSTAR_DATA_SYMBOLS);
             return DSTAR_READ_ON;
         }
@@ -494,16 +511,18 @@ dstar_voice_superframe(dsd_opts* opts, dsd_state* state, dstar_end_window* w, in
     if (checked != NULL) {
         *checked = state->dstar_confirm_frame_evidence == (uint8_t)DSTAR_EVIDENCE_STRONG;
     }
+    int retired = 0;
     if (outcome == DSTAR_READ_END) {
         dstar_transmission_ended(opts, state);
-    } else if (outcome == DSTAR_READ_LOST && dstar_retire_on_stream_break(opts, state, start)) {
-        /* Frames of two streams are no verdict on either. */
+    } else if (outcome == DSTAR_READ_LOST && dstar_read_stream_broke(state, start)) {
+        /* Frames of two streams are no verdict on either, whoever ends the transmission. */
+        retired = dstar_retire_on_stream_break(opts, state, start);
         confirmed = 0;
         if (checked != NULL) {
             *checked = 0;
         }
     }
-    dstar_read_ended_on_stream(state);
+    dstar_read_ended_on_stream(state, start, retired);
     return confirmed;
 }
 
@@ -578,8 +597,7 @@ processDSTAR_HD(dsd_opts* opts, dsd_state* state) {
        rest of it belongs to another carrier or stream, or is what the reader stood in, which the soft Viterbi decode
        reads as confident symbols. It decodes nothing, and the superframe behind it is not read. */
     if (dstar_read_lost(state, &start, NULL) || state->symbol_clock - header_clock != (uint64_t)DSTAR_HEADER_SYMBOLS) {
-        (void)dstar_retire_on_stream_break(opts, state, &start);
-        dstar_read_ended_on_stream(state);
+        dstar_read_ended_on_stream(state, &start, dstar_retire_on_stream_break(opts, state, &start));
         return 0;
     }
 
@@ -621,11 +639,14 @@ processDSTAR_HD(dsd_opts* opts, dsd_state* state) {
     }
     DSD_FPRINTF(stderr, "\n");
     int verdict = header_ok;
+    int retired = 0;
     if (outcome == DSTAR_READ_END) {
         dstar_transmission_ended(opts, state);
     } else if (dstar_retire_on_stream_break(opts, state, &start)) {
+        retired = 1;
         verdict = 0;
     }
-    dstar_read_ended_on_stream(state);
-    return verdict;
+    dstar_read_ended_on_stream(state, &start, retired);
+    /* A read the stream broke in validated nothing on either stream, whoever ends the transmission. */
+    return dstar_read_stream_broke(state, &start) ? 0 : verdict;
 }

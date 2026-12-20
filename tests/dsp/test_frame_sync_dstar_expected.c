@@ -409,7 +409,9 @@ static void
 test_early_exact_word_is_matched_before_the_place(void) {
     static dsd_opts opts;
     static dsd_state state;
-    for (int early = 1; early <= 12; early++) {
+    /* Every shift whose word ends behind the four symbols read; one that ends within them the decoder stops on itself
+       (DSTAR_PROCESS). */
+    for (int early = 1; early <= 19; early++) {
         for (int lead = 0; lead <= LEAD; lead += LEAD) {
             init_session(&opts, &state);
             stream_put(DSTAR_SYNC, 24, SLOT - early);

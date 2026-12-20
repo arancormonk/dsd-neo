@@ -115,7 +115,9 @@ int dstar_confirm_is_confirmed(const dsd_state* state);
 
 /**
  * @brief Whether the confirmation was earned in the transmission being read (dsd_state::dstar_tx_seq as it stands): a
- * CRC of its own, or a weak streak that reached its count in it.
+ * CRC of its own, or DSTAR_CONFIRM_WEAK_OBSERVES frames of weak evidence in a row of its own
+ * (dsd_state::dstar_tx_weak_words: a streak the transmission before began, which runs on across an RF header, is not
+ * counted for it).
  *
  * An RF header begins another transmission and leaves the confirmation standing (issue #890: the voice behind a
  * header whose CRC failed still plays on it). That is not this transmission's proof: until it earns its own, the

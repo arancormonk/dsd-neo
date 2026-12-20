@@ -1087,7 +1087,8 @@ pattern, then a call behind its own header, which the fixture ends inside. Under
 voice frames, none needing correction: the reply's 7 and the call's first 100. The frame the capture ends in and
 the rest of that superframe are not decoded (issue #1124): the reader has nothing to commit once the capture is over,
 and a frame of which any symbol was not committed is no frame of the call (five frames of all-one bits were played
-there before).
+there before). `DECODE_IQ_MBE_CAPTURE_DSTAR` bounds its count from above as well (`MAX_FRAMES`), since no build can
+find more whole frames in the fixture.
 `DECODE_IQ_DSTAR` asserts the source callsign from the slow data, and `DECODE_IQ_DSTAR_AMBE` (issue #599) asserts what
 `-Z` prints for the first frame of the first voice superframe. The hard and soft decoders give the same payload for
 every frame of the transmission; they differ only in the superframe behind the header matched in noise.
