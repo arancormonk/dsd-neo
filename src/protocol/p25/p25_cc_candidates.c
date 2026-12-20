@@ -670,12 +670,6 @@ p25_pending_count(const dsd_state* state) {
     return count;
 }
 
-/* Not announced for P25_PENDING_ANNOUNCEMENT_TTL_MS. A stamp ahead of @p now_ms (a test clock set back) is not old. */
-static int
-p25_pending_expired(const p25_pending_announcement_t* entry, uint64_t now_ms) {
-    return now_ms > entry->last_seen_ms && (now_ms - entry->last_seen_ms) > P25_PENDING_ANNOUNCEMENT_TTL_MS;
-}
-
 static int
 p25_pending_same_identity(const p25_pending_announcement_t* entry, const p25_pending_update_t* update) {
     const p25_neighbor_channel_announcement_t* announcement = &update->announcement;
@@ -690,16 +684,32 @@ p25_pending_same_identity(const p25_pending_announcement_t* entry, const p25_pen
     return 1;
 }
 
+/* Not announced for P25_PENDING_ANNOUNCEMENT_TTL_MS. A stamp ahead of @p now_ms (a test clock set back) is not old. */
+static int
+p25_pending_expired(const p25_pending_announcement_t* entry, uint64_t now_ms) {
+    return now_ms > entry->last_seen_ms && (now_ms - entry->last_seen_ms) > P25_PENDING_ANNOUNCEMENT_TTL_MS;
+}
+
+/* The parked entry of @p update's identity: the first one still within its time, else the first one past it (whose
+   slot the announcement then takes as a new one). An announcement without a WACN has the identity of entries that
+   differ only by carrying one, so more than one can match: a live one is never passed over for an expired one. */
 static p25_pending_announcement_t*
-p25_pending_find(dsd_state* state, const p25_pending_update_t* update) {
+p25_pending_find(dsd_state* state, const p25_pending_update_t* update, uint64_t now_ms) {
     const int count = p25_pending_count(state);
+    p25_pending_announcement_t* expired = NULL;
     for (int i = 0; i < count; i++) {
         p25_pending_announcement_t* entry = &state->p25_pending_announcements[i];
-        if (p25_pending_same_identity(entry, update)) {
+        if (!p25_pending_same_identity(entry, update)) {
+            continue;
+        }
+        if (!p25_pending_expired(entry, now_ms)) {
             return entry;
         }
+        if (!expired) {
+            expired = entry;
+        }
     }
-    return NULL;
+    return expired;
 }
 
 static p25_pending_announcement_t*
@@ -808,7 +818,7 @@ p25_announce_neighbor_channel(const dsd_opts* opts, dsd_state* state,
         .announcement = *announcement,
     };
     const uint64_t now_ms = dsd_decode_now_mono_ms();
-    p25_pending_announcement_t* parked = p25_pending_find(state, &pending);
+    p25_pending_announcement_t* parked = p25_pending_find(state, &pending, now_ms);
     long freq = p25_announced_channel_freq(opts, state, announcement->channel, p25_pending_live(parked, now_ms));
     if (freq > 0) {
         const p25_neighbor_record_update_t update = {.freq = freq, .announcement = *announcement};
@@ -842,7 +852,7 @@ p25_announce_secondary_cc_channel(const dsd_opts* opts, dsd_state* state, uint16
             },
     };
     const uint64_t now_ms = dsd_decode_now_mono_ms();
-    p25_pending_announcement_t* parked = p25_pending_find(state, &pending);
+    p25_pending_announcement_t* parked = p25_pending_find(state, &pending, now_ms);
     long freq = p25_announced_channel_freq(opts, state, channel, p25_pending_live(parked, now_ms));
     if (freq > 0) {
         return p25_promote_secondary_cc_freq(opts, state, freq, channel, rfss, site, ssc);

@@ -342,6 +342,41 @@ test_trunking_tick_ages_the_list(void) {
     check(parked() == 0, "trunking tick: dropped by the tick alone");
 }
 
+/* A tick that only handles a forced release ages the list as well. */
+static void
+test_forced_release_tick_ages_the_list(void) {
+    reset();
+    g_neighbor = (p25_neighbor_channel_announcement_t){.channel = 0x56B4, .sysid = 0x123, .rfss = 9, .site = 40};
+    capturing(step_announce_neighbor);
+    clock_at(301);
+    g_state->p25_sm_force_release = 1;
+    capturing(step_trunking_tick);
+    check(parked() == 0, "forced release: the tick that handles it still drops the expired entry");
+}
+
+/* Two parked neighbors that differ only in WACN, the first past its time and the second not: an announcement without
+   a WACN is the live one's repeat. It does not take the expired one's slot as a new entry beside it. */
+static void
+test_repeat_prefers_a_live_entry_to_an_expired_one(void) {
+    reset();
+    g_neighbor = (p25_neighbor_channel_announcement_t){
+        .channel = 0x5001, .wacn = 0xAAAAA, .sysid = 0x123, .rfss = 4, .site = 5, .wacn_valid = 1U};
+    capturing(step_announce_neighbor);
+    clock_at(150);
+    g_neighbor.wacn = 0xBBBBB;
+    capturing(step_announce_neighbor);
+
+    clock_at(301); /* the first is past its time, the second is not; no retry pass or tick has run */
+    g_neighbor = (p25_neighbor_channel_announcement_t){.channel = 0x5001, .sysid = 0x123, .rfss = 4, .site = 5};
+    capturing(step_announce_neighbor);
+    check(count_of(MISSING_IDEN) == 0, "live first: the repeat is the live entry's, and silent");
+    check(g_state->p25_pending_announcements[0].wacn == 0xAAAAA && g_state->p25_pending_announcements[0].wacn_valid,
+          "live first: the expired entry's slot is not taken as a new one");
+    capturing(step_retry_once);
+    check(parked() == 1 && g_state->p25_pending_announcements[0].wacn == 0xBBBBB,
+          "live first: one entry is left, the live network's");
+}
+
 /* A full list with expired, resolvable, unresolved and wrong-site entries mixed: one pass sorts them out. */
 static void
 test_retry_pass_sorts_a_full_list(void) {
@@ -478,6 +513,8 @@ main(void) {
     test_secondary_cc_expires_the_same_way();
     test_tick_drops_only_the_expired();
     test_trunking_tick_ages_the_list();
+    test_forced_release_tick_ages_the_list();
+    test_repeat_prefers_a_live_entry_to_an_expired_one();
     test_retry_pass_sorts_a_full_list();
     test_parked_copy_of_a_resolved_announcement_stays_quiet();
     test_full_list_evicts_the_least_recently_announced();

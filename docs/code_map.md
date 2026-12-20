@@ -15654,9 +15654,10 @@ are the decoder's own:
   It is dropped when the same announcement comes again after its time (which then parks as a new one), by the retry
   pass, and by the trunking tick (`p25_pending_tick()` beside `p25_nb_tick()`).
 - The channel's failure is printed once, by the ordinary lookup, when the announcement is first parked. A parked one
-  that is announced again, a retry, and a drop print nothing (`p25_broadcast_channel_freq()`, which is
-  `process_channel_to_freq()` without the lines for a channel that does not resolve, the unknown-TDMA fallback note
-  included). The channels a site broadcast names beside the one it announces use the same lookup: CH-R of the explicit
+  that is announced again and a retry print nothing while the channel still does not resolve
+  (`p25_broadcast_channel_freq()`, which is `process_channel_to_freq()` without the lines for a channel that does
+  not resolve, the unknown-TDMA fallback note included; one that resolves prints its frequency line as ever), and a
+  drop prints nothing. The channels a site broadcast names beside the one it announces use the same lookup: CH-R of the explicit
   forms (LC 0x66/0x67, MAC 0xE9/0xFC/0xFE, the bridged 0x69) and the secondary control channel handlers' own lookups
   for the scan-list fallback. Grants, RFSS and network status and every other caller print as before.
 
@@ -15665,14 +15666,14 @@ its time, and with neither it stays, silent, until 32 newer ones evict it; a sca
 tick either, and its time away counts. A channel made resolvable by anything but an Identifier Update or a band-plan
 import (a channel-map adoption, band-plan rows seeded at first identification, a scan peer's identifier) is picked up
 when the announcement comes again. A parked entry is not withdrawn when its
-announcement resolves another way or a newer announcement of its site resolves: it is retried without a word and can
+announcement resolves another way or a newer announcement of its site resolves: it is retried, without a failure line, and can
 still resolve over the newer frequency, service class or flags, which the site's next announcement puts right; it
 does so for at most 5 minutes after it was last announced, where before it could at any later time. Two parked
 neighbors that differ only in WACN, followed by an announcement without one, refresh the first match.
 An announcement heard once whose identifier arrives after the 5 minutes has to be announced again. A neighbor's
 identity includes its System ID in every form that carries one: the TSBK Adjacent Status Broadcast (0x3C, decoded as
-the bridged 0x7C) carries it after the C/F/V/A flags (TIA-102.AABC-D Fig. 6.2.2-1), so two systems' neighbors with
-one RFSS and site stay apart; the bridged 0x7E is still read without one. Tests: `P25_PENDING_ANNOUNCEMENTS`,
+the bridged 0x7C) carries it after the C/F/V/A flags (TIA-102.AABC-D Fig. 6.2.2-1), so neighbors of two known systems with
+one RFSS and site stay apart (the neighbor table still takes a System ID of 0 for an unknown one and merges it); the bridged 0x7E is still read without one. Tests: `P25_PENDING_ANNOUNCEMENTS`,
 `P25_P2_VPDU_CORE`, `P25_CC_BLOCK_PHASE`.
 
 P25 link control that did not pass a hard RS decode. Link control (LDU1, TDULC) has RS(24,12,13) and an inner Hamming
@@ -16696,8 +16697,8 @@ Call frequency and access-code provenance (issue #575). A call's canonical `freq
   pending announcements they resolve, the secondary control channel broadcasts (0xE9/0x79: site fill-in,
   candidates, pending announcements, scan-list fallback; 0x69 is decoded only for a Phase 1 TSBK), the adjacent-status neighbours, the system service broadcast
   (0x78), the time and date announcement (0x75) and the protection parameters (bridged 0x7F); so it proves no NAC
-  either. Nor do those broadcasts teach the channel map a row (a grant in the same PDU still learns its channel, on
-  purpose). Their lookups that run ahead of that gate, for the print, resolve
+  either. Nor do those broadcasts teach the channel map a row (a voice grant in the same PDU still learns its channel, on
+  purpose; a data grant's is resolved without learning). Their lookups that run ahead of that gate, for the print, resolve
   without learning (`p25p2_vpdu_channel_freq()` for the RFSS and network status channels,
   `p25p2_vpdu_broadcast_freq()` for the implicit secondary control channel's two channels and for CH-R of 0xE9, 0xFC
   and 0xFE); a channel announced through the gated helper (CH-T of 0xE9, 0xFC and 0xFE, the 0x7C channel) is not

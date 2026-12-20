@@ -263,16 +263,27 @@ test_lcw_net_status_resolves_with_the_stored_type(void) {
         g_s->synctype = g_s->lastsynctype = DSD_SYNC_P25P1_POS; /* the FDMA voice carrier the LCW rides on */
         g_o->trunk_is_tuned = 0;
         g_s->p25_p1_lcw_soft = (uint8_t)(kind == 2);
+        char out[1024] = "";
+        dsd_test_capture_stderr cap;
+        const int captured = dsd_test_capture_stderr_begin(&cap, "p25_cc_block_phase_lcw") == 0;
         p25_lcw(g_o, g_s, lcw, (uint8_t)(kind == 1));
+        if (captured) {
+            dsd_test_capture_stderr_end(&cap);
+            (void)dsd_test_capture_stderr_read(&cap, out, sizeof out);
+        }
+        check(captured, "lcw: output captured");
         g_s->p25_p1_lcw_soft = 0U;
         if (kind == 0) {
             check(g_s->p25_cc_freq == DUAL_TDMA_HZ, "lcw: a checked LCW resolves to the stored type's TDMA entry");
+            check(strstr(out, "P25 FREQ") != NULL, "lcw: and its lookup prints");
             check(g_s->p25_cc_is_tdma == 0, "lcw: the LCW writer then writes FDMA on the unassigned visit, as before");
         } else {
             check(g_s->p25_cc_freq == 0, kind == 1 ? "lcw: an uncorrectable LCW names no control channel"
                                                    : "lcw: a soft-recovered LCW names no control channel");
             check(g_s->p25_cc_is_tdma == 1, "lcw: an unchecked LCW leaves the stored type");
-            check(g_s->trunk_chan_map[DUAL_CHANNEL] == 0, "lcw: an unchecked LCW learns no channel row");
+            /* A channel on an identifier with both tables is never cached, so the lookup shows only in what it
+               prints: an unchecked word looks nothing up. */
+            check(strstr(out, "P25 FREQ") == NULL, "lcw: an unchecked LCW looks no channel up");
         }
         check(p25_block_phase() == DSD_P25_CC_PHASE_NONE, "lcw: no phase after the dispatch");
     }

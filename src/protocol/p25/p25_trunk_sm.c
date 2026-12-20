@@ -8373,6 +8373,8 @@ p25_sm_tick_ctx(p25_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* state) {
     }
 
     if (p25_sm_tick_handle_forced_release(ctx, opts, state)) {
+        /* The tables age on this tick too: a release that keeps being deferred would otherwise hold them. */
+        p25_sm_tick_age_tables(state);
         return;
     }
 
