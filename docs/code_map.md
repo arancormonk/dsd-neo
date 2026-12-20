@@ -2238,7 +2238,10 @@ Tests: `tests/engine/test_engine_trunk_scan.c` (`ENGINE_TRUNK_SCAN`) and
   `dibit_buf` at 255 in every cell), and one whose storing changed within it (a modulation step, the CQPSK timing's
   status) re-reads only the trailing run of signs (`frame_sync_note_hunt_store()`). So DMR notes dibits only after a
   cold start or an acquisition reset (no soft history), and X2-TDMA within 90 (data) or 144 (voice) dibits of any
-  clear. The decoders then decode and publish nothing from them: `dmr_data_sync()`, `dmrMSData()` and
+  clear. Both also note every read-back dibit read before the current epoch began (`dsd_state_readback_before_epoch()`
+  on `dsd_state::symbol_clock_epoch_start`, which `dsd_state_begin_symbol_epoch()` sets at every epoch move; the symbol
+  whose read moved it is the epoch's first): a stream flush leaves the buffers and the soft symbol history as they
+  were, so for DMR this holds whether or not the 66 were re-read. The decoders then decode and publish nothing from them: `dmr_data_sync()`, `dmrMSData()` and
   `processX2TDMAdata()` nothing of the burst (CACH, slot type and payload are all read back) and read its live half
   past, `processX2TDMAdata()` naming no slot, so its dispatcher ends no call; `dmrBSBootstrap()` nothing of burst A,
   since the CACH names

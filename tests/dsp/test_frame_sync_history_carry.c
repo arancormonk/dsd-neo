@@ -132,7 +132,7 @@ getSymbol(dsd_opts* opts, dsd_state* state, int have_sync) { // NOLINT(misc-use-
     g_pos++;
     if (g_flush_on_next_read) {
         g_flush_on_next_read = 0;
-        state->symbol_clock_epoch++;
+        dsd_state_begin_symbol_epoch(state);
     }
     if (g_pos - 1 == g_notice_at_pos) {
         if (g_notice_moves_epoch) {
@@ -795,7 +795,8 @@ test_x2tdma_voice_sync_notes_what_it_cannot_read_back(void) {
 
 /* The dibits before an X2-TDMA sync word the call re-reads are the ones it read itself in the current epoch: after a
    stream flush the call's read found (an RTL reader's after a retune), only the symbols read since, 50 of them here,
-   though the history and dibit_buf hold the stream's from before it too, which the decoder takes from dibit_buf. The
+   though the history and dibit_buf hold what was read before it too. That is not the stream's now: of the 144 dibits
+   the voice decoder reads back, the 70 read before the flush are noted as such, and it decodes nothing from them. The
    record is the decoder's for that accept, in that epoch: a move of the epoch alone takes it away. */
 static void
 test_x2tdma_rereads_only_what_the_call_read_since_a_flush(void) {
@@ -810,10 +811,10 @@ test_x2tdma_rereads_only_what_the_call_read_since_a_flush(void) {
     g_flush_at_pos = -1;
     assert(g_pos == 400);
     assert(state->symbol_clock_epoch == 1U);
-    assert(dsd_state_sync_readback_invalid(state) == 0U);
+    assert(dsd_state_sync_readback_invalid(state) == 70U);
     assert(state->x2tdma_reread.count == 50U);
     assert(dsd_state_x2tdma_reread(state) == &state->x2tdma_reread);
-    state->symbol_clock_epoch++;
+    dsd_state_begin_symbol_epoch(state);
     assert(dsd_state_x2tdma_reread(state) == NULL);
     dsd_frame_sync_hooks_set(NULL);
     free_state_buffers(state);

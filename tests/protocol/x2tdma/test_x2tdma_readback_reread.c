@@ -71,6 +71,9 @@ static int g_dibits[STREAM_MAX];
 static unsigned char g_unusable[STREAM_MAX];
 static int g_len;
 static int g_pos;
+/* The stream position whose read finds a stream flush, as dsd_symbol.c's readers note one before they count the
+   symbol they read (dsd_state_begin_symbol_epoch()): that symbol is the new epoch's first. -1: none. */
+static int g_flush_at;
 
 /* The four nominal levels of a dibit (+3 01, +1 00, -1 10, -3 11). */
 static float
@@ -152,6 +155,9 @@ float
 getSymbol(dsd_opts* opts, dsd_state* state, int have_sync) {
     (void)have_sync;
     float symbol = 0.0f;
+    if (g_pos == g_flush_at) {
+        dsd_state_begin_symbol_epoch(state);
+    }
     if (g_pos < g_len) {
         symbol = g_symbols[g_pos];
         if (opts->audio_in_type == AUDIO_IN_SYMBOL_FLT) {
@@ -377,6 +383,7 @@ rig_open(rig* r, int audio_in_type) {
     state->x2tdma_corroborated_carrier_seq = state->carrier_seq;
     g_len = 0;
     g_pos = 0;
+    g_flush_at = -1;
     DSD_MEMSET(g_unusable, 0, sizeof(g_unusable));
     g_gain = 1.0f;
     g_offset = 0.0f;
@@ -1100,6 +1107,133 @@ test_data_burst_ends_only_the_call_on_its_slot(void) {
     return rc;
 }
 
+/* getFrameSync() calls, as the engine makes them, until a sync or @p sync_end: the sync accepted there, else none. */
+static int
+frame_sync_to(rig* r, int sync_end) {
+    r->opts->ssize = 128; /* the hunt's symbol ring (dsd_state::sbuf) */
+    int sync = DSD_SYNC_NONE;
+    while (sync <= DSD_SYNC_NONE && g_pos < sync_end) {
+        sync = getFrameSync(r->opts, r->state);
+    }
+    if (g_pos != sync_end) {
+        return DSD_SYNC_NONE;
+    }
+    r->state->synctype = sync;
+    return sync;
+}
+
+/* A stream flush whose read is @p in_epoch symbols before an X2-TDMA data sync word ends (-1: none), hunted by
+   getFrameSync(). The flush leaves dibit_buf as it was, and the re-read takes only the call's reads in the epoch, so
+   the oldest of the 90 read back are dibit_buf's from before it: not the stream's. A burst whose CACH is among them
+   names no timeslot and ends no call, also when no clear left the buffer short; one read back whole in the epoch ends
+   the call on the timeslot its CACH names. */
+static int
+run_data_flush(const char* what, int in_epoch, unsigned want_invalid, int want_reread, int want_end0) {
+    rig r;
+    if (!rig_open(&r, AUDIO_IN_WAV)) {
+        rig_close(&r);
+        return 1;
+    }
+    r.state->lastsynctype = DSD_SYNC_X2TDMA_DATA_POS;
+    push_filler(200);
+    push_data_burst(0, "0110");
+    const int sync_end = 200 + DATA_PREFIX + SYNC;
+    g_flush_at = in_epoch >= 0 ? sync_end - in_epoch : -1;
+    int rc = 0;
+    if (frame_sync_to(&r, sync_end) != DSD_SYNC_X2TDMA_DATA_POS) {
+        DSD_FPRINTF(stderr, "%s: no X2-TDMA data sync at %d (read to %d)\n", what, sync_end, g_pos);
+        rig_close(&r);
+        return 1;
+    }
+    if (dsd_state_sync_readback_invalid(r.state) != want_invalid) {
+        DSD_FPRINTF(stderr, "%s: %u read-back dibits not the stream's, want %u\n", what,
+                    dsd_state_sync_readback_invalid(r.state), want_invalid);
+        rc = 1;
+    }
+    if (want_reread >= 0 && r.state->x2tdma_reread.count != (unsigned)want_reread) {
+        DSD_FPRINTF(stderr, "%s: %u dibits re-read, want %d\n", what, (unsigned)r.state->x2tdma_reread.count,
+                    want_reread);
+        rc = 1;
+    }
+    open_call(0);
+    open_call(1);
+    r.state->currentslot = 1;
+    (void)dsd_dispatch_handle_x2tdma(r.opts, r.state);
+    if (g_call_ends[0] != want_end0 || g_call_ends[1] != 0) {
+        DSD_FPRINTF(stderr, "%s: calls ended on slot 1 %d, slot 2 %d; want %d, 0\n", what, g_call_ends[0],
+                    g_call_ends[1], want_end0);
+        rc = 1;
+    }
+    if (g_pos != g_len) {
+        DSD_FPRINTF(stderr, "%s: read %d of %d symbols\n", what, g_pos, g_len);
+        rc = 1;
+    }
+    rig_close(&r);
+    return rc;
+}
+
+static int
+test_data_burst_read_back_across_a_flush_names_no_slot(void) {
+    int rc = 0;
+    rc |= run_data_flush("data, no flush", -1, 0U, -1, 1);
+    rc |= run_data_flush("data, flush 74 before the sync's end", 74, 16U, 50, 0);
+    rc |= run_data_flush("data, flush 90 before the sync's end", 90, 0U, 66, 1);
+    rc |= run_data_flush("data, flush 89 before the sync's end", 89, 1U, 65, 0);
+    return rc;
+}
+
+/* The same for a voice superframe, whose first burst is read 144 back: the read-back's oldest @p want_invalid are from
+   before the flush. Up to the 54 of the other timeslot's half (read past) the first slot decodes, its CACH and frames
+   being the epoch's; one more and its CACH is not, so nothing of the first slot decodes (15 frames). */
+static int
+run_voice_flush(const char* what, int in_epoch, unsigned want_invalid, int want_frames) {
+    rig r;
+    if (!rig_open(&r, AUDIO_IN_WAV)) {
+        rig_close(&r);
+        return 1;
+    }
+    burst_frames b;
+    make_burst_frames(&b, 2);
+    push_filler(200);
+    const int at = push_voice_readback(&b, 0, X2TDMA_BS_VOICE_SYNC);
+    push_voice_rest(&b, 0);
+    const int sync_end = at + VOICE_PREFIX + SYNC;
+    g_flush_at = in_epoch >= 0 ? sync_end - in_epoch : -1;
+    int rc = 0;
+    if (frame_sync_to(&r, sync_end) != DSD_SYNC_X2TDMA_VOICE_POS) {
+        DSD_FPRINTF(stderr, "%s: no X2-TDMA voice sync at %d (read to %d)\n", what, sync_end, g_pos);
+        rig_close(&r);
+        return 1;
+    }
+    if (dsd_state_sync_readback_invalid(r.state) != want_invalid) {
+        DSD_FPRINTF(stderr, "%s: %u read-back dibits not the stream's, want %u\n", what,
+                    dsd_state_sync_readback_invalid(r.state), want_invalid);
+        rc = 1;
+    }
+    processX2TDMAvoice(r.opts, r.state);
+    if (g_log_count != want_frames) {
+        DSD_FPRINTF(stderr, "%s: %d frames decoded, want %d\n", what, g_log_count, want_frames);
+        rc = 1;
+    }
+    if (g_pos != g_len) {
+        DSD_FPRINTF(stderr, "%s: read %d of %d symbols\n", what, g_pos, g_len);
+        rc = 1;
+    }
+    rig_close(&r);
+    return rc;
+}
+
+static int
+test_voice_read_back_across_a_flush_decodes_only_the_epochs(void) {
+    int rc = 0;
+    rc |= run_voice_flush("voice, no flush", -1, 0U, 18);
+    rc |= run_voice_flush("voice, flush 144 before the sync's end", 144, 0U, 18);
+    rc |= run_voice_flush("voice, flush 143 before the sync's end", 143, 1U, 18);
+    rc |= run_voice_flush("voice, flush 90 before the sync's end", 90, 54U, 18);
+    rc |= run_voice_flush("voice, flush 89 before the sync's end", 89, 55U, 15);
+    return rc;
+}
+
 /* The dibit of @p symbol on the thresholds @p state holds, at the polarity received (dmr_resample_before_sync()). */
 static int
 slice_adaptive(const dsd_state* state, float symbol) {
@@ -1211,6 +1345,8 @@ main(void) {
     rc |= test_cqpsk_hunt_keeps_its_four_level_decisions();
 #endif
     rc |= test_data_burst_ends_only_the_call_on_its_slot();
+    rc |= test_data_burst_read_back_across_a_flush_names_no_slot();
+    rc |= test_voice_read_back_across_a_flush_decodes_only_the_epochs();
     rc |= test_float_file_unusable_symbol_rereads_like_any_other();
     rc |= test_soft_replay_chained_superframe_reads_the_readers_decisions();
     if (rc == 0) {

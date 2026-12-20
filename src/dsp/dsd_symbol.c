@@ -477,7 +477,7 @@ static inline void
 symbol_clock_tick(const dsd_opts* opts, dsd_state* state) {
     if (opts->pcm_input_generation != state->symbol_clock_input) {
         state->symbol_clock_input = opts->pcm_input_generation;
-        state->symbol_clock_epoch++;
+        dsd_state_begin_symbol_epoch(state);
     }
     state->symbol_clock++;
 }
@@ -1270,7 +1270,7 @@ rtl_symbol_cache_profile(dsd_state* state, int output_kind, int channel_profile,
         rtl_symbol_cache_reset_pending(state);
         /* The samples cached for the old stream or profile are dropped: symbols are no measure across the seam, also
            when a flush lands between reads and this refresh, ahead of any take, is the first to meet it (issue #729). */
-        state->symbol_clock_epoch++;
+        dsd_state_begin_symbol_epoch(state);
         state->rtl_symbol_cache_output_kind = output_kind;
         state->rtl_symbol_cache_channel_profile = channel_profile;
         state->rtl_symbol_cache_symbol_rate_hz = symbol_rate_hz;
@@ -3022,7 +3022,7 @@ symbol_read_cached_rtl_sample(dsd_opts* opts, dsd_state* state, float* sample_ou
             return 0;
         }
         work->rtl_span_restart = 1;
-        state->symbol_clock_epoch++; /* the stream flushed: symbols are no measure across it */
+        dsd_state_begin_symbol_epoch(state); /* the stream flushed: symbols are no measure across it */
         symbol_refresh_rtl_profile_after_take(state, work, cache_status);
         if (!work->rtl_fsk_discriminator_output) {
             return 0;
@@ -3591,7 +3591,7 @@ symbol_try_rtl_symbol_rate_fast_path(dsd_opts* opts, dsd_state* state, symbol_wo
             return -1;
         }
 
-        state->symbol_clock_epoch++; /* the stream flushed: symbols are no measure across it */
+        dsd_state_begin_symbol_epoch(state); /* the stream flushed: symbols are no measure across it */
         symbol_refresh_rtl_profile_after_take(state, work, cache_status);
         if (!work->rtl_symbol_rate_output) {
             break;
@@ -3745,7 +3745,7 @@ symbol_process_symbol_bin_input(dsd_opts* opts, dsd_state* state, float* symbol_
                 return 1;
             }
             /* The capture starts over: its symbols do not follow the last pass's (issue #729). */
-            state->symbol_clock_epoch++;
+            dsd_state_begin_symbol_epoch(state);
             if (replay_retry_count++ == 0) {
                 continue;
             }

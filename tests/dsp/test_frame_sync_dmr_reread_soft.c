@@ -133,9 +133,10 @@ prefix_symbol(int i) {
 
 /* Pushes @p count symbols into the history, oldest first: filler, then the 66 before the sync word, then the word
    itself at its levels, the symbol clock ticking for each as getSymbol() ticks it. Fewer than READBACK + filler
-   symbols drop the oldest. */
+   symbols drop the oldest. The read of the symbol @p in_epoch before the word's end (-1: none) finds a stream flush,
+   which dsd_symbol.c's readers note before they count the symbol (dsd_state_begin_symbol_epoch()). */
 static void
-push_history(rig* r, const char* sync, int count) {
+push_history_flushed(rig* r, const char* sync, int count, int in_epoch) {
     float symbols[READBACK + 10];
     for (int i = 0; i < 10; i++) {
         symbols[i] = received_level((i & 1) ? 1.0f : -1.0f);
@@ -148,9 +149,17 @@ push_history(rig* r, const char* sync, int count) {
     }
     const int total = (int)(sizeof(symbols) / sizeof(symbols[0]));
     for (int i = total - count; i < total; i++) {
+        if (total - i == in_epoch) {
+            dsd_state_begin_symbol_epoch(r->state);
+        }
         dsd_symbol_history_push(r->state, symbols[i]);
         r->state->symbol_clock++;
     }
+}
+
+static void
+push_history(rig* r, const char* sync, int count) {
+    push_history_flushed(r, sync, count, -1);
 }
 
 /* Pushes a legacy capture's replay into the history, oldest first: the dibits seed_payload() seeds, then the sync word,
@@ -584,6 +593,64 @@ test_replay_accept_across_a_clear_rebuilds_every_reread_metric(void) {
     return rc;
 }
 
+/* A stream flush @p in_epoch symbols before the sync word's end (-1: none), on a stream that ran long before the
+   @p history symbols the history holds: READBACK + 10, so the 66 before the sync are re-read, or fewer than READBACK,
+   so none is (an acquisition reset emptied the history since). The flush leaves the payload buffer and the history as
+   they were, so the oldest 90 - @p in_epoch of the 90 read back are from before it, re-read or not: not the stream's,
+   though no clear left the buffer short. The re-read itself is as without the flush. */
+static int
+run_flush_accept(const char* what, int history, int in_epoch, unsigned want_invalid) {
+    rig r;
+    int rc = 0;
+    if (!rig_init(&r, AUDIO_IN_WAV)) {
+        DSD_FPRINTF(stderr, "allocation failed\n");
+        rig_free(&r);
+        return 1;
+    }
+    r.state->symbol_clock = 1000U;
+    push_history_flushed(&r, DMR_BS_VOICE_SYNC, history, in_epoch);
+    seed_payload(&r, SEEDED + 5, NULL);
+    if (dsd_frame_sync_test_try_protocol_matches(r.opts, r.state, DMR_BS_VOICE_SYNC, SYNC)
+        != DSD_SYNC_DMR_BS_VOICE_POS) {
+        DSD_FPRINTF(stderr, "%s: no BS voice sync\n", what);
+        rig_free(&r);
+        return 1;
+    }
+    if (dsd_state_sync_readback_invalid(r.state) != want_invalid) {
+        DSD_FPRINTF(stderr, "%s: %u read-back dibits not the stream's, want %u\n", what,
+                    dsd_state_sync_readback_invalid(r.state), want_invalid);
+        rc = 1;
+    }
+    if (history >= READBACK) {
+        int uneven = 0;
+        rc |= check_reread_entries(what, &r, &uneven);
+        rc |= check_outside_reread_unchanged(what, &r);
+    } else {
+        const int* dibits = r.state->dmr_payload_p - SEEDED;
+        for (int i = 0; i < SEEDED; i++) {
+            if (dibits[i] != r.seeded_dibits[i]) {
+                DSD_FPRINTF(stderr, "%s: entry %d back changed\n", what, SEEDED - i);
+                rc = 1;
+            }
+        }
+    }
+    rig_free(&r);
+    return rc;
+}
+
+static int
+test_readback_from_before_a_flush_is_not_the_streams(void) {
+    int rc = 0;
+    rc |= run_flush_accept("re-read, no flush", READBACK + 10, -1, 0U);
+    rc |= run_flush_accept("re-read, flush 60 before the sync's end", READBACK + 10, 60, 30U);
+    rc |= run_flush_accept("re-read, flush 90 before the sync's end", READBACK + 10, 90, 0U);
+    rc |= run_flush_accept("re-read, flush 89 before the sync's end", READBACK + 10, 89, 1U);
+    rc |= run_flush_accept("not re-read, no flush", READBACK - 10, -1, 0U);
+    rc |= run_flush_accept("not re-read, flush 60 before the sync's end", READBACK - 10, 60, 30U);
+    rc |= run_flush_accept("not re-read, flush 24 before the sync's end", READBACK - 10, 24, 66U);
+    return rc;
+}
+
 int
 main(void) {
     int rc = 0;
@@ -594,6 +661,7 @@ main(void) {
     rc |= test_live_accept_across_a_clear_rebuilds_every_reread_metric();
     rc |= test_replay_accept_rebuilds_every_reread_metric();
     rc |= test_replay_accept_across_a_clear_rebuilds_every_reread_metric();
+    rc |= test_readback_from_before_a_flush_is_not_the_streams();
     if (rc == 0) {
         DSD_FPRINTF(stdout, "FRAME_SYNC_DMR_REREAD_SOFT: OK\n");
     }

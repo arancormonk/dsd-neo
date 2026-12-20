@@ -1984,8 +1984,12 @@ struct dsd_state {
     uint8_t symbol_read_active;
     /* Bumped whenever symbol_clock stops describing one continuous received stream: an RTL stream flush or an input
        switch (DSP bumps it) or a scan target change (the engine does). Carrier changes are compared on carrier_seq. A
-       span measured across two epochs is no span. */
+       span measured across two epochs is no span. Moved only through dsd_state_begin_symbol_epoch(). */
     uint32_t symbol_clock_epoch;
+    /* symbol_clock when the epoch last moved: the symbol counted next, or the one being read when a read moved it, is
+       the epoch's first (dsd_state_symbols_in_epoch()). What a rolling buffer or the symbol history holds from before
+       it is not the stream's now (dsd_state_readback_before_epoch()). */
+    uint64_t symbol_clock_epoch_start;
     uint32_t symbol_clock_input; /* dsd_opts::pcm_input_generation the last symbol was read under (DSP's) */
     /* A rigctl peer confirmed a retune (issue #834): the audio input still holds the frequency left's samples, which
        the decoder thread drops at its next input read (dsd_symbol_apply_input_drop()), as an RTL retune's flush
@@ -4035,9 +4039,12 @@ struct dsd_state {
 
     /* The oldest dibits of the read-back the burst the frame sync just accepted is decoded from that are not the
      * stream's (DSD_ROLLING_DIBIT_FLOOR): DMR's 90 back from dmr_payload_p, X2-TDMA's 90 (data) or 144 (voice) back
-     * from dibit_buf_p. Set at every DMR and X2-TDMA accept, for the symbol clock and epoch it was accepted on; a decoder
-     * reads it before reading any symbol (dsd_state_sync_readback_invalid()) and decodes and publishes nothing from
-     * those dibits. 0 when the whole read-back is the stream's. */
+     * from dibit_buf_p: those a clear left (its zeros) and those read before the current epoch began
+     * (dsd_state_readback_before_epoch(): a stream flush leaves the buffers and the symbol history as they were, and
+     * what they hold from before it is not the stream's now, re-read or not). Set at every DMR and X2-TDMA accept,
+     * for the symbol clock and epoch it was accepted on; a decoder reads it before reading any symbol
+     * (dsd_state_sync_readback_invalid()) and decodes and publishes nothing from those dibits. 0 when the whole
+     * read-back is the stream's. */
     uint16_t sync_readback_invalid;
     uint64_t sync_readback_clock;
     uint32_t sync_readback_epoch;
@@ -4352,6 +4359,31 @@ dsd_state_rolling_dibits(const int* buf, const int* p) {
         return 0;
     }
     return (long)(p - (buf + DSD_ROLLING_DIBIT_FLOOR));
+}
+
+/* The stream flushed, or symbol_clock otherwise stopped describing one continuous received stream: a new epoch
+ * (dsd_state::symbol_clock_epoch), which begins with the next symbol counted (dsd_state::symbol_clock_epoch_start). A
+ * read that moves it before it counts its symbol counts that symbol in the new epoch. */
+static inline void
+dsd_state_begin_symbol_epoch(dsd_state* state) {
+    state->symbol_clock_epoch++;
+    state->symbol_clock_epoch_start = state->symbol_clock;
+}
+
+/* Symbols counted since the epoch began (0 for a clock set back below the epoch's start). */
+static inline uint64_t
+dsd_state_symbols_in_epoch(const dsd_state* state) {
+    const uint64_t start = state->symbol_clock_epoch_start;
+    return state->symbol_clock >= start ? state->symbol_clock - start : 0U;
+}
+
+/* Of the @p lookback dibits a decoder reads back from the newest symbol counted, how many of the oldest were read before
+ * the epoch began: they are not the stream's (dsd_state::sync_readback_invalid), whatever the rolling buffers and the
+ * symbol history still hold of them. */
+static inline long
+dsd_state_readback_before_epoch(const dsd_state* state, long lookback) {
+    const uint64_t in_epoch = dsd_state_symbols_in_epoch(state);
+    return (lookback > 0 && in_epoch < (uint64_t)lookback) ? lookback - (long)in_epoch : 0;
 }
 
 /* Note @p invalid oldest dibits of the read-back of the burst the frame sync accepts now (dsd_state::sync_readback_invalid).

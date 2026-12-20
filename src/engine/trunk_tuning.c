@@ -224,7 +224,7 @@ dsd_engine_note_rigctl_retune(const dsd_opts* opts, dsd_state* state, uint32_t s
         dsd_frame_sync_note_off_thread_unflushed_retune(mark);
         return;
     }
-    state->symbol_clock_epoch++;
+    dsd_state_begin_symbol_epoch(state);
     /* The input still holds the frequency left's samples: the decoder thread drops them at its next input read
        (dsd_symbol_apply_input_drop()), outside this tune, up to where the input stood before the leg asked the peer
        to move. This thread took no other mark since (a take of a watchdog post runs before a leg, never inside one),

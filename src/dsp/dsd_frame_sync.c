@@ -1196,15 +1196,20 @@ frame_sync_accept_x2tdma(frame_sync_match_ctx* ctx, int synctype, const char* la
     const dsd_opts* opts = ctx->opts;
     dsd_state* state = ctx->state;
     /* A voice burst's decoder reads 144 dibits back from dibit_buf_p, a data burst's 90. noCarrier() clears the buffer
-       (DSD_ROLLING_DIBIT_FLOOR), and what of them was not written since is the clear's zeros: the decoder decodes and
-       publishes nothing from it (dsd_state_note_sync_readback()). */
+       (DSD_ROLLING_DIBIT_FLOOR), and what of them was not written since is the clear's zeros; a stream flush leaves the
+       buffer as it was, and what of them was read before the epoch began is not the stream's either
+       (dsd_state_readback_before_epoch()), whether the re-read below covers it or not (it never does: it takes only
+       the call's reads in the epoch). The decoder decodes and publishes nothing from the larger of the two
+       (dsd_state_note_sync_readback()). */
     const int voice = synctype == DSD_SYNC_X2TDMA_VOICE_POS || synctype == DSD_SYNC_X2TDMA_VOICE_NEG;
     const uint64_t lookback = voice ? 144U : 90U;
     if (frame_sync_burst_settling(ctx, lookback)) {
         return DSD_SYNC_NONE;
     }
     const long written = dsd_state_rolling_dibits(state->dibit_buf, state->dibit_buf_p);
-    dsd_state_note_sync_readback(state, written < (long)lookback ? (long)lookback - written : 0);
+    const long invalid = written < (long)lookback ? (long)lookback - written : 0;
+    const long before_epoch = dsd_state_readback_before_epoch(state, (long)lookback);
+    dsd_state_note_sync_readback(state, before_epoch > invalid ? before_epoch : invalid);
     frame_sync_set_basic_lock(ctx);
     DSD_SNPRINTF(state->ftype, sizeof(state->ftype), "X2-TDMA");
     if (opts->errorbars == 1) {
@@ -2312,7 +2317,9 @@ dsd_frame_sync_test_dmr_refresh_readback_soft(dsd_state* state, int readback) {
  * Golay and Hamming as codewords. The dibits written since are the stream's; so are the 66 before the sync that
  * dmr_resample_cach() re-reads from the soft symbol history, which the clear leaves, when it holds them. All 66 re-read
  * dibits get their soft metrics from the same symbols on the same thresholds (frame_sync_dmr_refresh_readback_soft()).
- * What is neither (a cold start, an acquisition reset) stays as it is, and its decoder decodes nothing from it. */
+ * What is neither (a cold start, an acquisition reset) stays as it is, and its decoder decodes nothing from it. Nor
+ * from what was read before the epoch began (dsd_state_readback_before_epoch()): a stream flush leaves the buffer and
+ * the symbol history as they were, and neither is the stream's from before it, re-read or not. */
 static void
 frame_sync_dmr_resample_on_sync(dsd_opts* opts, dsd_state* state) {
     enum { READBACK = DMR_SYNC_SYMBOLS + DMR_RESAMPLE_SYMBOLS };
@@ -2325,7 +2332,8 @@ frame_sync_dmr_resample_on_sync(dsd_opts* opts, dsd_state* state) {
     if (written < READBACK) {
         invalid = (resampled && written >= DMR_SYNC_SYMBOLS) ? 0 : READBACK - written;
     }
-    dsd_state_note_sync_readback(state, invalid);
+    const long before_epoch = dsd_state_readback_before_epoch(state, READBACK);
+    dsd_state_note_sync_readback(state, before_epoch > invalid ? before_epoch : invalid);
     if (resampled) {
         /* The 66 dibits dmr_resample_cach() just re-sliced: their soft metrics go with their new decisions. */
         frame_sync_dmr_refresh_readback_soft(state, READBACK);
