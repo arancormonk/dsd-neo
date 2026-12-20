@@ -226,6 +226,30 @@ test_mbt_bridge_resolves_deferred_with_the_stored_type(void) {
     check(bridge_resolves(0) == DUAL_FDMA_HZ, "bridge: the stored FDMA type");
 }
 
+/* A parked secondary announced again inside a checked FDMA block, once both IDEN tables are there: it resolves in that
+   block's phase like any live announcement (not with the stored type, as a deferred retry would), its parked copy is
+   withdrawn, and a later retry outside any block has nothing left to put in its place. */
+static void
+test_parked_announcement_heard_again_resolves_in_the_block_phase(void) {
+    reset();
+    g_s->p25_cc_is_tdma = 1;
+    check(p25_announce_secondary_cc_channel(g_o, g_s, DUAL_CHANNEL, 1, 2, 0x31) == 0, "live: parked without an IDEN");
+    check(g_s->p25_pending_announcement_count == 1, "live: one parked");
+
+    seed_dual_iden();
+    const int outer = p25_block_phase_enter(DSD_P25_CC_PHASE_FDMA);
+    check(p25_announce_secondary_cc_channel(g_o, g_s, DUAL_CHANNEL, 1, 2, 0x31) == 1,
+          "live: resolved when heard again");
+    p25_block_phase_leave(outer);
+    check(g_s->p25_secondary_cc_count == 1 && g_s->p25_secondary_cc_entries[0].freq == DUAL_FDMA_HZ,
+          "live: in the FDMA block's phase, over the stored TDMA type");
+    check(g_s->p25_pending_announcement_count == 0, "live: the parked copy is withdrawn");
+
+    p25_resolve_pending_announcements(g_o, g_s);
+    check(g_s->p25_secondary_cc_count == 1 && g_s->p25_secondary_cc_entries[0].freq == DUAL_FDMA_HZ,
+          "live: a later retry replaces nothing");
+}
+
 /* A Phase 1 LCW proves the phase of the voice carrier it is heard on, not of the control channel it advertises: an LCW
    network status heard on an unassigned FDMA voice carrier, with both IDEN entries and the stored type TDMA, resolves
    to the TDMA entry as before (the stored type decides), and names no block phase. One that did not pass a hard RS
@@ -1105,6 +1129,7 @@ main(void) {
     test_lookup_reads_the_block_phase_first();
     test_mbt_net_status_installs_the_fdma_frequency();
     test_mbt_bridge_resolves_deferred_with_the_stored_type();
+    test_parked_announcement_heard_again_resolves_in_the_block_phase();
     test_lcw_net_status_resolves_with_the_stored_type();
     test_lcch_resolves_tdma();
     test_lcch_nsb_guard();

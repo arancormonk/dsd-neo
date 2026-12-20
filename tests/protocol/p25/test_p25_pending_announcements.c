@@ -465,6 +465,11 @@ test_withdrawal_respects_the_wacn(void) {
     capturing(step_announce_neighbor);
     check(parked() == 2, "wacn: two networks' sites parked apart");
 
+    /* An announcement without a WACN does not say which network's site it means: both stay. */
+    g_neighbor = (p25_neighbor_channel_announcement_t){.channel = 0x100B, .sysid = 0x123, .rfss = 4, .site = 5};
+    capturing(step_announce_neighbor);
+    check(g_announce_result == 1 && parked() == 2, "wacn: an announcement without one withdraws neither");
+
     g_neighbor = (p25_neighbor_channel_announcement_t){
         .channel = 0x100A, .wacn = 0xAAAAA, .sysid = 0x123, .rfss = 4, .site = 5, .wacn_valid = 1U};
     capturing(step_announce_neighbor);
@@ -488,6 +493,135 @@ test_withdrawal_without_a_site_is_exact(void) {
     capturing(step_announce_neighbor);
     check(g_announce_result == 1 && parked() == 1 && g_state->p25_pending_announcements[0].channel == 0x6001,
           "no site: its own parked copy goes when it resolves");
+}
+
+/* The list keeps the order of the last announcements, so a retry that resolves two parked announcements of one site
+   applies the newer last. Withdrawing another entry in between must not reorder them. */
+static void
+test_retry_applies_the_newer_announcement_last(void) {
+    reset();
+    /* An unrelated neighbor first, then site 4/5 twice: the older without a System ID and "site failure", the newer
+       with one and "current, network active". */
+    g_neighbor = (p25_neighbor_channel_announcement_t){.channel = 0x7001, .sysid = 0x123, .rfss = 9, .site = 40};
+    capturing(step_announce_neighbor);
+    g_neighbor = (p25_neighbor_channel_announcement_t){
+        .channel = 0x5001, .sysid = 0, .rfss = 4, .site = 5, .cfva = 0x4, .cfva_valid = 1U};
+    capturing(step_announce_neighbor);
+    g_neighbor = (p25_neighbor_channel_announcement_t){
+        .channel = 0x5001, .sysid = 0x123, .rfss = 4, .site = 5, .cfva = 0x3, .cfva_valid = 1U};
+    capturing(step_announce_neighbor);
+    check(parked() == 3, "order: three parked");
+
+    /* The unrelated one resolves and leaves the list. */
+    dsd_state_set_trunk_chan_freq(g_state, 0x7001, 857000000L);
+    g_neighbor = (p25_neighbor_channel_announcement_t){.channel = 0x7001, .sysid = 0x123, .rfss = 9, .site = 40};
+    capturing(step_announce_neighbor);
+    check(parked() == 2, "order: the unrelated neighbor left");
+
+    seed_fdma_iden(5, 852000000L, 100);
+    capturing(step_retry_once);
+    const p25_nb_entry_t* nb = neighbor_of(4, 5);
+    check(parked() == 0 && nb != NULL && nb->cfva == 0x3, "order: the newer announcement's flags stand");
+}
+
+/* The same with two channels of one site, and with the older one announced again: the last announced wins. */
+static void
+test_retry_follows_the_last_announcement(void) {
+    reset();
+    g_neighbor = (p25_neighbor_channel_announcement_t){.channel = 0x7001, .sysid = 0x123, .rfss = 9, .site = 40};
+    capturing(step_announce_neighbor);
+    g_neighbor = (p25_neighbor_channel_announcement_t){.channel = 0x5001, .sysid = 0x123, .rfss = 4, .site = 5};
+    capturing(step_announce_neighbor);
+    g_neighbor.channel = 0x5002;
+    capturing(step_announce_neighbor);
+    dsd_state_set_trunk_chan_freq(g_state, 0x7001, 857000000L);
+    g_neighbor = (p25_neighbor_channel_announcement_t){.channel = 0x7001, .sysid = 0x123, .rfss = 9, .site = 40};
+    capturing(step_announce_neighbor);
+
+    seed_fdma_iden(5, 852000000L, 100);
+    capturing(step_retry_once);
+    const p25_nb_entry_t* nb = neighbor_of(4, 5);
+    check(nb != NULL && nb->freq == 852025000L, "last announced: the later channel stands");
+
+    reset();
+    g_neighbor = (p25_neighbor_channel_announcement_t){.channel = 0x5001, .sysid = 0x123, .rfss = 4, .site = 5};
+    capturing(step_announce_neighbor);
+    g_neighbor.channel = 0x5002;
+    capturing(step_announce_neighbor);
+    g_neighbor.channel = 0x5001; /* the site names the first channel again */
+    capturing(step_announce_neighbor);
+    check(parked() == 2 && g_state->p25_pending_announcements[1].channel == 0x5001,
+          "last announced: a repeat moves its entry to the end");
+    seed_fdma_iden(5, 852000000L, 100);
+    capturing(step_retry_once);
+    nb = neighbor_of(4, 5);
+    check(nb != NULL && nb->freq == 852012500L, "last announced: the channel announced last stands");
+}
+
+/* A full list gives up the entry announced longest ago, not the one parked first. */
+static void
+test_full_list_evicts_the_least_recently_announced(void) {
+    reset();
+    for (int i = 0; i < P25_PENDING_ANNOUNCEMENT_MAX; i++) {
+        const p25_neighbor_channel_announcement_t nb = {
+            .channel = (uint16_t)(0x5000 + i), .sysid = 0x123, .rfss = 3, .site = (uint8_t)(10 + i)};
+        (void)p25_announce_neighbor_channel(g_opts, g_state, &nb);
+    }
+    /* The first one parked is announced again, so the second is now the oldest. */
+    g_neighbor = (p25_neighbor_channel_announcement_t){.channel = 0x5000, .sysid = 0x123, .rfss = 3, .site = 10};
+    capturing(step_announce_neighbor);
+    g_neighbor = (p25_neighbor_channel_announcement_t){.channel = 0x5F00, .sysid = 0x123, .rfss = 3, .site = 99};
+    capturing(step_announce_neighbor);
+    check(parked() == P25_PENDING_ANNOUNCEMENT_MAX, "evict: still full");
+    int has_first = 0;
+    int has_second = 0;
+    int has_new = 0;
+    for (int i = 0; i < parked(); i++) {
+        const uint16_t ch = g_state->p25_pending_announcements[i].channel;
+        has_first |= ch == 0x5000;
+        has_second |= ch == 0x5001;
+        has_new |= ch == 0x5F00;
+    }
+    check(has_first && !has_second && has_new, "evict: the least recently announced entry made room");
+}
+
+/* An announcement that names less than a parked one withdraws nothing of it: a broadcast without a System ID that
+   resolves does not take another system's parked neighbor of the same RFSS and site with it. */
+static void
+test_sparse_announcement_keeps_a_known_systems_parked_neighbor(void) {
+    reset();
+    /* System 123's site 4/5 is a recorded neighbor; system 456's site 4/5 is parked. */
+    g_neighbor = (p25_neighbor_channel_announcement_t){.channel = 0x100A, .sysid = 0x123, .rfss = 4, .site = 5};
+    capturing(step_announce_neighbor);
+    g_neighbor = (p25_neighbor_channel_announcement_t){.channel = 0x5001, .sysid = 0x456, .rfss = 4, .site = 5};
+    capturing(step_announce_neighbor);
+    /* A broadcast without a System ID refreshes the recorded one. */
+    g_neighbor = (p25_neighbor_channel_announcement_t){.channel = 0x100B, .sysid = 0, .rfss = 4, .site = 5};
+    capturing(step_announce_neighbor);
+    check(g_announce_result == 1 && parked() == 1, "sparse: the parked neighbor of system 456 stays");
+
+    seed_fdma_iden(5, 852000000L, 100);
+    capturing(step_retry_once);
+    check(parked() == 0 && g_state->p25_nb_count == 2, "sparse: and is recorded when its identifier arrives");
+}
+
+/* With no RFSS, two parked neighbors on one channel that differ only in WACN: an announcement without a WACN that
+   resolves withdraws its own parked copy (the first match) and leaves the other network's. */
+static void
+test_withdrawal_without_a_site_takes_one_copy(void) {
+    reset();
+    g_neighbor = (p25_neighbor_channel_announcement_t){
+        .channel = 0x5001, .wacn = 0xAAAAA, .sysid = 0x123, .site = 5, .wacn_valid = 1U};
+    capturing(step_announce_neighbor);
+    g_neighbor.wacn = 0xBBBBB;
+    capturing(step_announce_neighbor);
+    check(parked() == 2, "one copy: two networks parked");
+
+    dsd_state_set_trunk_chan_freq(g_state, 0x5001, 853000000L);
+    g_neighbor = (p25_neighbor_channel_announcement_t){.channel = 0x5001, .sysid = 0x123, .site = 5};
+    capturing(step_announce_neighbor);
+    check(g_announce_result == 1 && parked() == 1, "one copy: only its own parked copy goes");
+    check(g_state->p25_pending_announcements[0].wacn == 0xBBBBB, "one copy: the other network's stays");
 }
 
 static long g_lookup;
@@ -539,6 +673,11 @@ main(void) {
     test_withdrawal_matches_an_unknown_system_id();
     test_withdrawal_respects_the_wacn();
     test_withdrawal_without_a_site_is_exact();
+    test_retry_applies_the_newer_announcement_last();
+    test_retry_follows_the_last_announcement();
+    test_full_list_evicts_the_least_recently_announced();
+    test_sparse_announcement_keeps_a_known_systems_parked_neighbor();
+    test_withdrawal_without_a_site_takes_one_copy();
     test_broadcast_lookup_is_silent_on_failure();
     if (g_state) {
         dsd_state_ext_free_all(g_state);

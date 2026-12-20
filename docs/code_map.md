@@ -15659,19 +15659,25 @@ are the decoder's own:
   included). The channels a site broadcast names beside the one it announces use the same lookup: CH-R of the explicit
   forms (LC 0x66/0x67, MAC 0xE9/0xFC/0xFE, the bridged 0x69) and the secondary control channel handlers' own lookups
   for the scan-list fallback. Grants, RFSS and network status and every other caller print as before.
-- An announcement that resolves withdraws what it supersedes: a secondary control channel its own parked copy, a
-  neighbor every parked neighbor of the same site by the neighbor table's rule (the same RFSS and site, a System ID
-  equal or unknown on either side, no contradicting WACN), whatever channel that one named; a neighbor with no RFSS
-  or site, its own parked copy only. So a parked copy's older service class or flags do not come back on a later
-  retry, and a site's older channel does not replace its newer frequency when its identifier arrives.
+- An announcement that resolves withdraws what it supersedes: its own parked copy, and for a neighbor every parked
+  neighbor of the same RFSS and site, whatever channel that one named, that knows nothing about its site the
+  announcement does not say too (a System ID or WACN the parked one carries must be the announcement's). So a parked
+  copy's older service class or flags do not come back on a later retry, a site's older channel does not replace its
+  newer frequency when its identifier arrives, and an announcement that names less than a parked one, or another
+  system or network, takes nothing of it.
+- The list is kept in the order of the last announcements, oldest first: a repeat moves its entry to the end, a
+  removal closes the gap without reordering, and a full list gives up its first entry. The retry pass applies the
+  entries in that order, so of two parked announcements for one site the one announced last stands.
 
 Limits. With trunking off there is no tick: an entry goes at the next retry pass or when it is announced again after
 its time, and with neither it stays, silent, until 32 newer ones evict it; a scan target that is not active has no
 tick either, and its time away counts. A channel made resolvable by anything but an Identifier Update or a band-plan
 import (a channel-map adoption, band-plan rows seeded at first identification, a scan peer's identifier) is picked up
 when the announcement comes again. A parked channel can still resolve over a newer frequency of its site if its
-identifier arrives between two announcements of that site; the next one puts it right. A sparse announcement that
-resolves withdraws a richer parked one (a WACN, flags), which the richer form brings back when it is announced again.
+identifier arrives between two announcements of that site, or if it carries a System ID or WACN that the site's later
+announcements leave out (they then withdraw nothing of it); the next announcement puts the frequency right. A sparse
+announcement that resolves withdraws its own richer parked copy (a WACN, flags), which the richer form brings back
+when it is announced again.
 An announcement heard once whose identifier arrives after the 5 minutes has to be announced again. A neighbor's
 identity includes its System ID in every form that carries one: the TSBK Adjacent Status Broadcast (0x3C, decoded as
 the bridged 0x7C) carries it after the C/F/V/A flags (TIA-102.AABC-D Fig. 6.2.2-1), so two systems' neighbors with
@@ -16699,8 +16705,11 @@ Call frequency and access-code provenance (issue #575). A call's canonical `freq
   pending announcements they resolve, the secondary control channel broadcasts (0xE9/0x79: site fill-in,
   candidates, pending announcements, scan-list fallback; 0x69 is decoded only for a Phase 1 TSBK), the adjacent-status neighbours, the system service broadcast
   (0x78), the time and date announcement (0x75) and the protection parameters (bridged 0x7F); so it proves no NAC
-  either. The channels those broadcasts name are resolved ahead of that gate, for the print, and teach the channel map
-  no row either (`p25p2_vpdu_channel_freq()`, `p25p2_vpdu_broadcast_freq()`). Nor does it change the unit and group tables (`p25p2_vpdu_network_table_writable()`): no patch (the Motorola
+  either. Nor does it teach the channel map a row. The lookups that run ahead of that gate, for the print, resolve
+  without learning (`p25p2_vpdu_channel_freq()` for the RFSS and network status channels,
+  `p25p2_vpdu_broadcast_freq()` for the implicit secondary control channel's two channels and for CH-R of 0xE9, 0xFC
+  and 0xFE); a channel announced through the gated helper (CH-T of 0xE9, 0xFC and 0xFE, the 0x7C channel) is not
+  looked up at all. Nor does it change the unit and group tables (`p25p2_vpdu_network_table_writable()`): no patch (the Motorola
   regroup Add/Delete 0x81/0x89 and Extended Function create/cancel 0x84, the Harris regroup with its KEY context 0xB0,
   the supergroup voice and regroup grant refreshes MFID90 0x80/0xA0/0xA3/0xA4/0xA5/0x83 and standard 0x90), no radio
   registration or deregistration (unit and location registration responses 0xEC/0x6C/0x6B, deregistration

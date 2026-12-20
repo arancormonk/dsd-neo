@@ -676,7 +676,9 @@ p25_pending_expired(const p25_pending_announcement_t* entry, uint64_t now_ms) {
     return now_ms > entry->last_seen_ms && (now_ms - entry->last_seen_ms) > P25_PENDING_ANNOUNCEMENT_TTL_MS;
 }
 
-/* The list keeps no order (the LRU reads the stamps), so the last entry fills the gap. */
+/* The list is kept in the order its entries were last announced, oldest first (p25_pending_store()): the retry pass
+   applies them in that order, so of two parked announcements for one site the newer is applied last and stands. A
+   removal therefore closes the gap without reordering the rest. */
 static void
 p25_pending_remove_at(dsd_state* state, int idx) {
     const int count = p25_pending_count(state);
@@ -684,8 +686,8 @@ p25_pending_remove_at(dsd_state* state, int idx) {
         return;
     }
     const int last = count - 1;
-    if (idx != last) {
-        state->p25_pending_announcements[idx] = state->p25_pending_announcements[last];
+    for (int i = idx; i < last; i++) {
+        state->p25_pending_announcements[i] = state->p25_pending_announcements[i + 1];
     }
     DSD_MEMSET(&state->p25_pending_announcements[last], 0, sizeof(state->p25_pending_announcements[last]));
     state->p25_pending_announcement_count = last;
@@ -723,25 +725,6 @@ p25_pending_find_live(dsd_state* state, const p25_pending_update_t* update, uint
     return NULL;
 }
 
-static p25_pending_announcement_t*
-p25_pending_select_slot(dsd_state* state) {
-    const int count = p25_pending_count(state);
-    if (count < P25_PENDING_ANNOUNCEMENT_MAX) {
-        state->p25_pending_announcement_count = count + 1;
-        return &state->p25_pending_announcements[count];
-    }
-
-    int repl = 0;
-    uint64_t oldest = state->p25_pending_announcements[0].last_seen_ms;
-    for (int i = 1; i < P25_PENDING_ANNOUNCEMENT_MAX; i++) {
-        if (state->p25_pending_announcements[i].last_seen_ms < oldest) {
-            oldest = state->p25_pending_announcements[i].last_seen_ms;
-            repl = i;
-        }
-    }
-    return &state->p25_pending_announcements[repl];
-}
-
 static void
 p25_pending_apply_update(p25_pending_announcement_t* entry, const p25_pending_update_t* update, uint64_t now_ms) {
     const p25_neighbor_channel_announcement_t* announcement = &update->announcement;
@@ -767,40 +750,58 @@ p25_pending_apply_update(p25_pending_announcement_t* entry, const p25_pending_up
     entry->last_seen_ms = now_ms;
 }
 
-/* Park @p update, or refresh @p entry, the live entry p25_pending_find_live() gave for it (NULL: none). */
+/* Park @p update, or refresh @p entry, the live entry p25_pending_find_live() gave for it (NULL: none). Either way it
+   becomes the newest: it goes to the end of the list, and a full list gives up its first entry, the one announced
+   longest ago. */
 static void
-p25_pending_store(dsd_state* state, p25_pending_announcement_t* entry, const p25_pending_update_t* update,
+p25_pending_store(dsd_state* state, const p25_pending_announcement_t* entry, const p25_pending_update_t* update,
                   uint64_t now_ms) {
-    if (!entry) {
-        entry = p25_pending_select_slot(state);
-        DSD_MEMSET(entry, 0, sizeof(*entry));
+    p25_pending_announcement_t newest;
+    DSD_MEMSET(&newest, 0, sizeof(newest));
+    if (entry) {
+        newest = *entry;
+        p25_pending_remove_at(state, (int)(entry - state->p25_pending_announcements));
+    } else if (p25_pending_count(state) >= P25_PENDING_ANNOUNCEMENT_MAX) {
+        p25_pending_remove_at(state, 0);
     }
-    p25_pending_apply_update(entry, update, now_ms);
+    p25_pending_apply_update(&newest, update, now_ms);
+    const int count = p25_pending_count(state);
+    state->p25_pending_announcements[count] = newest;
+    state->p25_pending_announcement_count = count + 1;
 }
 
-/* Whether a neighbor announcement that resolved takes the place of the parked @p entry: the same site by the neighbor
-   table's rule (p25_nb_same_site_identity()), whatever channel the parked one named, so an older channel cannot
-   replace the newer frequency once its identifier arrives. An announcement with no RFSS or site names no site: it
-   withdraws its own parked copy only. */
+/* Whether a neighbor announcement that resolved takes the place of the parked @p entry: a parked neighbor of the same
+   RFSS and site, whatever channel it named, that knows nothing about its site the announcement does not say too (a
+   System ID or a WACN the parked one carries must be the announcement's). So an older channel cannot replace the
+   newer frequency once its identifier arrives, and an announcement that names less than a parked one does, or names
+   another system or network, withdraws nothing of it. An entry with no RFSS or site names no site. */
 static int
 p25_pending_neighbor_superseded(const p25_pending_announcement_t* entry,
                                 const p25_neighbor_channel_announcement_t* announcement) {
     if (!entry->populated || entry->kind != P25_PENDING_ANNOUNCEMENT_NEIGHBOR) {
         return 0;
     }
-    if (entry->wacn_valid && announcement->wacn_valid && entry->wacn != p25_neighbor_wacn20(announcement)) {
+    if (entry->rfss == 0 || entry->site == 0 || entry->rfss != announcement->rfss
+        || entry->site != announcement->site) {
         return 0;
     }
-    if (entry->rfss == 0 || entry->site == 0 || announcement->rfss == 0 || announcement->site == 0) {
-        return entry->channel == announcement->channel && entry->sysid == announcement->sysid
-               && entry->rfss == announcement->rfss && entry->site == announcement->site;
+    if (entry->sysid != 0 && entry->sysid != announcement->sysid) {
+        return 0;
     }
-    return entry->rfss == announcement->rfss && entry->site == announcement->site
-           && p25_nb_sysid_matches(entry->sysid, announcement->sysid);
+    if (entry->wacn_valid && (!announcement->wacn_valid || entry->wacn != p25_neighbor_wacn20(announcement))) {
+        return 0;
+    }
+    return 1;
 }
 
+/* A neighbor announcement resolved: its own parked copy @p parked goes (NULL: it had none), and with it the parked
+   neighbors it supersedes. */
 static void
-p25_pending_withdraw_neighbor(dsd_state* state, const p25_neighbor_channel_announcement_t* announcement) {
+p25_pending_withdraw_neighbor(dsd_state* state, const p25_pending_announcement_t* parked,
+                              const p25_neighbor_channel_announcement_t* announcement) {
+    if (parked) {
+        p25_pending_remove_at(state, (int)(parked - state->p25_pending_announcements));
+    }
     int i = 0;
     while (i < p25_pending_count(state)) {
         if (p25_pending_neighbor_superseded(&state->p25_pending_announcements[i], announcement)) {
@@ -856,7 +857,7 @@ p25_announce_neighbor_channel(const dsd_opts* opts, dsd_state* state,
     if (freq > 0) {
         const p25_neighbor_record_update_t update = {.freq = freq, .announcement = *announcement};
         p25_nb_record_update(state, &update);
-        p25_pending_withdraw_neighbor(state, announcement);
+        p25_pending_withdraw_neighbor(state, parked, announcement);
         return 1;
     }
 

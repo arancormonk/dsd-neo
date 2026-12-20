@@ -855,6 +855,50 @@ test_lcw_unchecked_broadcasts_store_nothing(void) {
     return rc;
 }
 
+/* The explicit forms name a receive channel beside the one they announce. On a hard decode whose CH-T resolves and
+   whose CH-R is on an identifier the system has not defined, nothing is printed for CH-R: the broadcast repeats, and
+   the old lookup printed "missing iden" on every reception (issue #1136). CH-T is still stored. */
+static int
+test_lcw_explicit_forms_say_nothing_of_an_unresolved_chr(void) {
+    int rc = 0;
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(*opts));
+    dsd_state* state = (dsd_state*)calloc(1, sizeof(*state));
+    if (!opts || !state) {
+        free(opts);
+        free(state);
+        return 1;
+    }
+    uint8_t bits[96];
+    seed_fdma_iden(state, 1, 851000000L, 100);
+    state->p2_sysid = 0x123;
+
+    build_lcw(bits, 0x66);
+    put_bits(bits, 8, 8, 2);
+    put_bits(bits, 16, 8, 3);
+    put_bits(bits, 24, 16, 0x1002);
+    put_bits(bits, 40, 16, 0x5003);
+    put_bits(bits, 56, 8, 0x81);
+    rc |= expect_eq_int("0x66 decoded", lcw_capturing(opts, state, bits), 0);
+    rc |= expect_out("0x66 unresolved CH-R prints nothing", "missing iden", 0);
+    rc |= expect_eq_int("0x66 CH-T stored", state->p25_secondary_cc_count, 1);
+
+    build_lcw(bits, 0x67);
+    put_bits(bits, 8, 8, 0x45);
+    put_bits(bits, 16, 16, 0x1013);
+    put_bits(bits, 32, 8, 9);
+    put_bits(bits, 40, 8, 10);
+    put_bits(bits, 48, 16, 0x5004);
+    put_bits(bits, 64, 4, 0x09);
+    rc |= expect_eq_int("0x67 decoded", lcw_capturing(opts, state, bits), 0);
+    rc |= expect_out("0x67 unresolved CH-R prints nothing", "missing iden", 0);
+    rc |= expect_eq_int("0x67 CH-T stored", find_neighbor(state, 9, 10) != NULL, 1);
+
+    dsd_state_ext_free_all(state);
+    free(state);
+    free(opts);
+    return rc;
+}
+
 int
 main(void) {
     int rc = 0;
@@ -872,6 +916,7 @@ main(void) {
     rc |= test_lcw_network_status_primary_cc_and_voice_guard();
     rc |= test_lcw_protection_parameter_still_updates_call_protection();
     rc |= test_lcw_unchecked_broadcasts_store_nothing();
+    rc |= test_lcw_explicit_forms_say_nothing_of_an_unresolved_chr();
 
     if (rc == 0) {
         DSD_FPRINTF(stderr, "\nAll test_p25_lcw_site_broadcasts tests PASSED\n");
