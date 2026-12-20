@@ -7484,6 +7484,27 @@ suite runs under this compiler.
     `FRAME_SYNC_INTERNAL_HELPERS`); the M17 encoders (`-fZ/-fB/-fP/-fU`) run their own loops, `-fZ` on the fixed WIDE
     front end (`IO_RTL_DEMOD_CONFIG`); signal search applies Auto itself, and scan rows and trunk-scan targets restore
     the set they captured.
+  - The symbol timing's symbol rate (issue #1027). `dsd_state::symbol_timing_symbol_rate_hz` records the symbol
+    rate, in symbols per second, that `samplesPerSymbol` and `symbolCenter` are a timing for: 4800, 6000 (P25
+    Phase 2), 2400 (NXDN48, dPMR), 9600 (ProVoice, EDACS), 18000 (TETRA), or 0 when it is not known (an empty
+    trunk-scan target snapshot; a host's own timing). The two integers alone do not say it: they are valid at one
+    sample rate, 4800 and 6000 symbols/s round to the same pair at 15 and 16 kHz, and a rescale of the rounded pair
+    does not compose (7 samples per symbol at 32 kHz comes back as 11 at 48 kHz). The record describes the timing
+    only. The hunt's profile index (`sps_hunt_idx`) is the hunt's own and names another rate on purpose under `-m3`
+    (4800 timing for P25 Phase 2). Production code writes the pair only through three inline setters in
+    `<dsd-neo/core/state.h>`: `dsd_state_set_symbol_timing()` stores a pair with the symbol rate the writer computed it
+    for; `dsd_state_set_symbol_span()` stores the per-symbol span of a radio direct output (the FSK discriminator's
+    floor/ceiling sequence, CQPSK's one sample per symbol) and `dsd_state_set_symbol_center()` the slicer's centre
+    nudge, both leaving the record, as `dsd_state_rescale_symbol_timing()` does. Semgrep rule
+    `dsd-neo.symbol-timing-through-setters` rejects any other write, so a new writer cannot leave the record naming
+    the rate of the timing before it. The structs that save a pair save the record with it and restore both:
+    `dsd_scan_settings` (`state_symbol_timing_symbol_rate_hz`, left out of `dsd_scan_settings_equal()` so the record
+    alone never restages a tune), the trunk-scan target snapshot, the P25 grant snapshot, the P25 CQPSK retry and the
+    config apply's `cfg_timing_before`. Nothing reads the record yet; the changes of sample rate under a running
+    session are the readers to come. Tests: `CORE_STATE_SYMBOL_TIMING`, and the record asserted after each writer in
+    that writer's own test (`RUNTIME_CLI_PARSE`, `RUNTIME_DECODE_MODE`, `RUNTIME_SCAN_MODE`,
+    `FRAME_SYNC_INTERNAL_HELPERS`, `RTL_SYMBOL_CACHE_GENERATION`, `APP_COMMAND_QUEUE`, `APP_CONTROL_ACTIONS_RTL`,
+    `ENGINE_TRUNK_SCAN`, `P25_SM_CORE` and the rest of their groups).
   - Starting symbol timing (issue #1027). `dsd_state::symbol_timing_rate_hz` records the rate
     `samplesPerSymbol` and `symbolCenter` are expressed at (0 reads as 48000,
     `dsd_state_symbol_timing_rate()`). `initState()`, a preset and a manual selector (`-m2`, `-m3`, `-m4`) write base
