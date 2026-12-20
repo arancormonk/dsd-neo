@@ -3557,16 +3557,8 @@ struct dsd_state {
      * reached its count): the confirmation a transmission holds over from the one before it (an RF header whose CRC
      * failed, issue #890) plays its voice but places no word and coasts none (dstar_confirm_holds_for_tx()).
      * dstar_tx_weak_words: the weak evidence in a row noted since dstar_tx_seq last moved, at most the streak: a
-     * streak the transmission before began is not this one's corroboration.
-     * dstar_stream_epoch / dstar_stream_input / dstar_stream_tx_seq / dstar_stream_seen: the stream the last D-STAR
-     * read ended on (dsd_state::symbol_clock_epoch and symbol_clock_input) and the transmission it ended in: a read
-     * that begins on another stream with that transmission still standing retires it first (dstar.c); one the engine
-     * already ended (a carrier boundary or a no-carrier pass moved dstar_tx_seq) is left to it. */
+     * streak the transmission before began is not this one's corroboration. */
     uint32_t dstar_confirmed_tx_seq;
-    uint32_t dstar_stream_epoch;
-    uint32_t dstar_stream_input;
-    uint32_t dstar_stream_tx_seq;
-    uint8_t dstar_stream_seen;
     uint8_t dstar_tx_weak_words;
     uint32_t dstar_resync_tolerant_syncs;
     uint32_t dstar_resync_coasts;

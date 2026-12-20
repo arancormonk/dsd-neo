@@ -112,8 +112,8 @@ typedef enum DSD_ATTR_PACKED dsd_state_ext_id {
     /* P25 Phase 2 scrambling code recovery: the candidate waiting for its confirmation
      * (src/protocol/p25/phase2/p25p2_seed_recover.c). Decoder-thread private. */
     DSD_STATE_EXT_PROTO_P25P2_SEED_RECOVER = 29,
-    /* D-STAR slow-data assemblies: the D-PRS record and the text message being collected
-     * (src/protocol/dstar/dstar_sd_state.h, issue #800). Decoder-thread private. */
+    /* D-STAR slow-data assemblies: the D-PRS record and the text message being collected, and the stream the last
+     * D-STAR read ended on (src/protocol/dstar/dstar_sd_state.h, issues #800 and #1124). Decoder-thread private. */
     DSD_STATE_EXT_PROTO_DSTAR_SLOW_DATA = 30,
     /* M17 decoder state no frontend reads (src/protocol/m17/m17_state_ext.h m17_state_ext): the GNSS META repeat rule's
      * last admitted report's transmission and the network frames that carried it (issue #800), the network streams

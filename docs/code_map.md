@@ -4361,7 +4361,8 @@ suite runs under this compiler.
   Tier III channel record they carry (discussion #900, below); the NXDN module owns 19, also from the ui range since the
   protocol range is full: `DSD_STATE_EXT_PROTO_NXDN_DATA_CALL`, the bound data call header's Type-D prefixes (issue
   #903, `src/protocol/nxdn/nxdn_data_call.c`); protocols own 24-31, among them 30,
-  `DSD_STATE_EXT_PROTO_DSTAR_SLOW_DATA`, the D-STAR slow-data assemblies (`src/protocol/dstar/dstar_sd_state.h`), and
+  `DSD_STATE_EXT_PROTO_DSTAR_SLOW_DATA`, the D-STAR slow-data assemblies and the stream the last D-STAR read ended on
+  (`src/protocol/dstar/dstar_sd_state.h`), and
   31, `DSD_STATE_EXT_PROTO_M17_GNSS`, the M17 decoder state no frontend reads (`src/protocol/m17/m17_state_ext.h`
   `m17_state_ext`: the GNSS META repeat state; since issue #890 also the ended network streams, the streams admission
   opened, and the 1600 bit/s arbitrary data and the text META being assembled), both slots issue #800's.
@@ -19128,8 +19129,9 @@ Private per-protocol modules worth knowing about:
   assemblies go, the D-STAR call on the slot ends as on a teardown, `DSD_CALL_END_EXPLICIT`, which the next call does
   not resume, and its capture closes), so a word of the new stream completes no streak the old one began and its
   voice is put on neither. A break while the hunt read is seen by the next D-STAR read
-  (`dstar_read_begin_on_stream()`: `dsd_state::dstar_stream_epoch` and `dstar_stream_input`, the stream the last read
-  ended on, and `dstar_stream_tx_seq`, the transmission it ended in), which retires the transmission before it
+  (`dstar_read_begin_on_stream()`: `dstar_stream_mark` in the D-STAR state extension, the stream the last read
+  ended on and the transmission it ended in, which `dstar_sd_state_clear()` leaves), which retires the transmission
+  before it
   accounts anything. The engine comes first where it acts: a gap it handled (its stream-gap boundary ends the calls
   as on a sync loss, which the same call resumes inside the healing window, and forgets the confirmation, which moves
   `dstar_tx_seq`) leaves nothing for the next read to retire, and a break that comes with a carrier boundary or an

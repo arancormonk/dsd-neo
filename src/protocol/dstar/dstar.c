@@ -227,18 +227,23 @@ dstar_retire_on_stream_break(dsd_opts* opts, dsd_state* state, const dstar_read_
  * restarted between two superframes), so nothing the old stream confirmed plays, places or coasts anything on the
  * new one. Only a transmission that still stands as that read left it: one the engine ended meanwhile (a carrier
  * boundary, a stream gap, a no-carrier pass: each moves dsd_state::dstar_tx_seq) is the engine's, and its call ends
- * as the engine ended it. */
+ * as the engine ended it. The mark lives in the D-STAR state extension (dstar_stream_mark); a state that could not
+ * create it marks no stream, and only a break under a read ends a transmission there. */
 static dstar_read_start
 dstar_read_begin_on_stream(dsd_opts* opts, dsd_state* state) {
-    const int other_stream = state->dstar_stream_epoch != state->symbol_clock_epoch
-                             || state->dstar_stream_input != state->symbol_clock_input;
-    if (state->dstar_stream_seen && other_stream && state->dstar_stream_tx_seq == state->dstar_tx_seq) {
+    dstar_sd_state* sd = dstar_sd_st(state);
+    if (sd == NULL) {
+        return dstar_read_begin(state);
+    }
+    dstar_stream_mark* mark = &sd->stream;
+    const int other_stream = mark->epoch != state->symbol_clock_epoch || mark->input != state->symbol_clock_input;
+    if (mark->seen && other_stream && mark->tx_seq == state->dstar_tx_seq) {
         dstar_retire_transmission(opts, state);
     }
-    state->dstar_stream_seen = 1U;
-    state->dstar_stream_epoch = state->symbol_clock_epoch;
-    state->dstar_stream_input = state->symbol_clock_input;
-    state->dstar_stream_tx_seq = state->dstar_tx_seq;
+    mark->seen = 1U;
+    mark->epoch = state->symbol_clock_epoch;
+    mark->input = state->symbol_clock_input;
+    mark->tx_seq = state->dstar_tx_seq;
     return dstar_read_begin(state);
 }
 
@@ -248,12 +253,16 @@ dstar_read_begin_on_stream(dsd_opts* opts, dsd_state* state) {
  * transmission if the engine has not ended it by then. */
 static void
 dstar_read_ended_on_stream(dsd_state* state, const dstar_read_start* start, int retired) {
-    state->dstar_stream_tx_seq = state->dstar_tx_seq;
+    dstar_sd_state* sd = dstar_sd_st(state);
+    if (sd == NULL) {
+        return;
+    }
+    sd->stream.tx_seq = state->dstar_tx_seq;
     if (!retired && dstar_read_stream_broke(state, start)) {
         return;
     }
-    state->dstar_stream_epoch = state->symbol_clock_epoch;
-    state->dstar_stream_input = state->symbol_clock_input;
+    sd->stream.epoch = state->symbol_clock_epoch;
+    sd->stream.input = state->symbol_clock_input;
 }
 
 /* What a frame's read returns besides the end pattern's place: the read stopped on an exact sync word
@@ -647,7 +656,7 @@ dstar_read_frame_zero(dsd_opts* opts, dsd_state* state, dstar_end_window* w, con
         processMbeFrameSoft(opts, state, DSD_VOICE_PROTOCOL_DSTAR, NULL, ambe_fr, NULL);
         dsd_play_synthesized_voice(opts, state);
     }
-    uint8_t resync[DSTAR_DATA_SYMBOLS];
+    uint8_t resync[DSTAR_DATA_SYMBOLS] = {0};
     if (dstar_read_data_frame(opts, state, resync, w, start, 0)) {
         return dstar_end_or_lost(state, start, w);
     }

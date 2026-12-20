@@ -1536,7 +1536,6 @@ init_state_string_and_m17_defaults(dsd_state* state) {
     state->dstar_resync_missed = 0;
     state->dstar_confirmed_tx_seq = 0;
     state->dstar_tx_weak_words = 0;
-    state->dstar_stream_seen = 0;
     /* As dstar_tx_begin() does: the next transmission is another one. The slow-data assemblies (the D-STAR protocol's
        state extension) are bound to the transmission, so nothing they assembled survives its next use. */
     state->dstar_tx_seq++;

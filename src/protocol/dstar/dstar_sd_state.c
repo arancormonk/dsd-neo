@@ -41,6 +41,7 @@ dstar_sd_state_clear(const dsd_state* state) {
     /* The extension is the module's own storage: emptying it changes nothing of dsd_state itself. */
     dstar_sd_state* sd = (dstar_sd_state*)dsd_state_ext_get(state, DSD_STATE_EXT_PROTO_DSTAR_SLOW_DATA);
     if (sd) {
-        DSD_MEMSET(sd, 0, sizeof(*sd));
+        DSD_MEMSET(&sd->dprs, 0, sizeof(sd->dprs));
+        DSD_MEMSET(&sd->text, 0, sizeof(sd->text));
     }
 }
