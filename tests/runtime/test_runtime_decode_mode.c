@@ -1243,6 +1243,135 @@ test_refused_mode_keeps_tetra(void) {
     return rc;
 }
 
+/* Issue #1027: the presets whose own code writes a timing record the symbol rate it stands for, right after the
+   preset, from a state that records another. */
+static int
+test_preset_bodies_record_their_symbol_rate(void) {
+    static const struct {
+        dsdneoUserDecodeMode mode;
+        dsdDecodePresetProfile profile;
+        int want_symbol_rate_hz;
+    } k_rows[] = {
+        {DSDCFG_MODE_P25P2, DSD_DECODE_PRESET_PROFILE_CLI, 6000},
+        {DSDCFG_MODE_NXDN48, DSD_DECODE_PRESET_PROFILE_INTERACTIVE, 2400},
+        {DSDCFG_MODE_NXDN96, DSD_DECODE_PRESET_PROFILE_INTERACTIVE, 4800},
+        {DSDCFG_MODE_EDACS_PV, DSD_DECODE_PRESET_PROFILE_CLI, 9600},
+        {DSDCFG_MODE_DPMR, DSD_DECODE_PRESET_PROFILE_CLI, 2400},
+        {DSDCFG_MODE_TETRA, DSD_DECODE_PRESET_PROFILE_CLI, 18000},
+    };
+
+    int rc = 0;
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(dsd_opts));
+    dsd_state* state = (dsd_state*)calloc(1, sizeof(dsd_state));
+    if (!opts || !state) {
+        free(opts);
+        free(state);
+        return 1;
+    }
+    for (size_t i = 0; i < sizeof k_rows / sizeof k_rows[0]; i++) {
+        DSD_MEMSET(opts, 0, sizeof *opts);
+        DSD_MEMSET(state, 0, sizeof *state);
+        state->samplesPerSymbol = 7;
+        state->symbolCenter = 3;
+        state->symbol_timing_symbol_rate_hz = 1234;
+        if (dsd_apply_decode_mode_preset(k_rows[i].mode, k_rows[i].profile, opts, state) != 0
+            || state->symbol_timing_symbol_rate_hz != k_rows[i].want_symbol_rate_hz) {
+            DSD_FPRINTF(stderr, "preset %d records %d symbols/s at %d/%d, want %d\n", (int)k_rows[i].mode,
+                        state->symbol_timing_symbol_rate_hz, state->samplesPerSymbol, state->symbolCenter,
+                        k_rows[i].want_symbol_rate_hz);
+            rc = 1;
+        }
+        dsd_state_ext_free_all(state);
+    }
+    free(opts);
+    free(state);
+    return rc;
+}
+
+/* Issue #1027: the preset timing (dsd_apply_decode_mode_symbol_timing()) records the mode's symbol rate, kept through
+   its rescale; the start timing records the rate of the 48 kHz values it keeps or falls back to, and leaves the record
+   where it writes nothing. Each from a state that records another. */
+static int
+test_start_symbol_timing_records_the_symbol_rate(void) {
+    static const struct {
+        dsdneoUserDecodeMode mode;
+        int rate_hz;
+        int want_symbol_rate_hz;
+    } k_preset_rows[] = {
+        {DSDCFG_MODE_DMR, 48000, 4800},    {DSDCFG_MODE_DMR, 96000, 4800},      {DSDCFG_MODE_P25P1, 96000, 4800},
+        {DSDCFG_MODE_P25P2, 96000, 6000},  {DSDCFG_MODE_NXDN48, 96000, 2400},   {DSDCFG_MODE_NXDN96, 96000, 4800},
+        {DSDCFG_MODE_DPMR, 44100, 2400},   {DSDCFG_MODE_EDACS_PV, 96000, 9600}, {DSDCFG_MODE_DSTAR, 96000, 4800},
+        {DSDCFG_MODE_YSF, 96000, 4800},    {DSDCFG_MODE_M17, 96000, 4800},      {DSDCFG_MODE_X2TDMA, 96000, 4800},
+        {DSDCFG_MODE_TETRA, 48000, 18000}, {DSDCFG_MODE_DMR_MONO, 96000, 4800},
+    };
+
+    static const struct {
+        dsdneoUserDecodeMode mode;
+        int rate_hz;
+        int sps;
+        int center;
+        int want_symbol_rate_hz;
+    } k_start_rows[] = {
+        /* the four kept values, from an earlier session's rate */
+        {DSDCFG_MODE_AUTO, 96000, 10, 4, 9600},
+        {DSDCFG_MODE_TDMA, 96000, 16, 6, 6000},
+        {DSDCFG_MODE_TDMA, 96000, 20, 8, 4800},
+        {DSDCFG_MODE_AUTO, 96000, 40, 18, 2400},
+        /* the fallback */
+        {DSDCFG_MODE_AUTO, 48000, 3, 1, 4800},
+        {DSDCFG_MODE_TDMA, 48000, 20, 9, 4800},
+        /* the early return: a timing one of the decoders runs at, already at 48 kHz */
+        {DSDCFG_MODE_AUTO, 48000, 8, 3, 1234},
+        {DSDCFG_MODE_TDMA, 48000, 10, 4, 1234},
+        /* a mode with its own symbol rate */
+        {DSDCFG_MODE_P25P2, 48000, 10, 4, 6000},
+        {DSDCFG_MODE_TETRA, 48000, 10, 4, 18000},
+        /* no timing of its own */
+        {DSDCFG_MODE_ANALOG, 48000, 20, 9, 1234},
+    };
+
+    int rc = 0;
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(dsd_opts));
+    dsd_state* state = (dsd_state*)calloc(1, sizeof(dsd_state));
+    if (!opts || !state) {
+        free(opts);
+        free(state);
+        return 1;
+    }
+    for (size_t i = 0; i < sizeof k_preset_rows / sizeof k_preset_rows[0]; i++) {
+        DSD_MEMSET(state, 0, sizeof *state);
+        state->symbol_timing_symbol_rate_hz = 1234;
+        if (dsd_apply_decode_mode_symbol_timing(k_preset_rows[i].mode, k_preset_rows[i].rate_hz, state) != 0
+            || state->symbol_timing_symbol_rate_hz != k_preset_rows[i].want_symbol_rate_hz) {
+            DSD_FPRINTF(stderr, "preset timing, mode %d at %d: records %d symbols/s, want %d\n",
+                        (int)k_preset_rows[i].mode, k_preset_rows[i].rate_hz, state->symbol_timing_symbol_rate_hz,
+                        k_preset_rows[i].want_symbol_rate_hz);
+            rc = 1;
+        }
+    }
+    for (size_t i = 0; i < sizeof k_start_rows / sizeof k_start_rows[0]; i++) {
+        DSD_MEMSET(opts, 0, sizeof *opts);
+        DSD_MEMSET(state, 0, sizeof *state);
+        (void)dsd_apply_decode_mode_preset(k_start_rows[i].mode, DSD_DECODE_PRESET_PROFILE_CLI, opts, state);
+        state->samplesPerSymbol = k_start_rows[i].sps;
+        state->symbolCenter = k_start_rows[i].center;
+        state->symbol_timing_rate_hz = k_start_rows[i].rate_hz;
+        state->symbol_timing_symbol_rate_hz = 1234;
+        (void)dsd_decode_mode_set_start_symbol_timing(k_start_rows[i].mode, opts, state);
+        if (state->symbol_timing_symbol_rate_hz != k_start_rows[i].want_symbol_rate_hz) {
+            DSD_FPRINTF(stderr, "start timing, mode %d over %d/%d at %d: records %d symbols/s at %d/%d, want %d\n",
+                        (int)k_start_rows[i].mode, k_start_rows[i].sps, k_start_rows[i].center, k_start_rows[i].rate_hz,
+                        state->symbol_timing_symbol_rate_hz, state->samplesPerSymbol, state->symbolCenter,
+                        k_start_rows[i].want_symbol_rate_hz);
+            rc = 1;
+        }
+        dsd_state_ext_free_all(state);
+    }
+    free(opts);
+    free(state);
+    return rc;
+}
+
 int
 main(void) {
     int rc = 0;
@@ -1258,6 +1387,8 @@ main(void) {
     rc |= test_cli_preset_mapping_and_guards();
     rc |= test_remaining_preset_modes();
     rc |= test_start_symbol_timing();
+    rc |= test_preset_bodies_record_their_symbol_rate();
+    rc |= test_start_symbol_timing_records_the_symbol_rate();
     rc |= test_symbol_timing_and_inference();
     rc |= test_analog_monitor_is_not_a_one_way_door();
     rc |= test_analog_demod_follows_the_preset();

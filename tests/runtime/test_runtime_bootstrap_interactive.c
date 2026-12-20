@@ -107,6 +107,7 @@ static int g_start_timing_calls;
 static dsdneoUserDecodeMode g_start_timing_mode;
 static int g_start_timing_found_sps;
 static int g_start_timing_found_center;
+static int g_start_timing_found_symbol_rate_hz; /* the recorded symbol rate the stub was given, and keeps */
 
 int
 dsd_decode_mode_set_start_symbol_timing(dsdneoUserDecodeMode mode, const dsd_opts* opts, dsd_state* state) {
@@ -115,6 +116,7 @@ dsd_decode_mode_set_start_symbol_timing(dsdneoUserDecodeMode mode, const dsd_opt
     g_start_timing_mode = mode;
     g_start_timing_found_sps = state->samplesPerSymbol;
     g_start_timing_found_center = state->symbolCenter;
+    g_start_timing_found_symbol_rate_hz = state->symbol_timing_symbol_rate_hz;
     return 1;
 }
 
@@ -225,6 +227,7 @@ reset_harness(void) {
     g_start_timing_mode = DSDCFG_MODE_UNSET;
     g_start_timing_found_sps = 0;
     g_start_timing_found_center = 0;
+    g_start_timing_found_symbol_rate_hz = 0;
     g_audio_input_calls = 0;
     g_audio_output_calls = 0;
     g_state_at_output_chooser = -1;
@@ -849,6 +852,7 @@ test_file_input_applies_clamped_low_sample_rate(void) {
     DSD_MEMSET(&state, 0, sizeof state);
     state.samplesPerSymbol = 10;
     state.symbolCenter = 4;
+    state.symbol_timing_symbol_rate_hz = 1234;
 
     rc |= with_stdin_text(input, dsd_bootstrap_interactive, &opts, &state);
     rc |= expect_str("file-audio-in", opts.audio_in_dev, "capture.raw");
@@ -856,6 +860,7 @@ test_file_input_applies_clamped_low_sample_rate(void) {
     rc |= expect_int("file-effective-sample-rate", dsd_opts_effective_input_rate(&opts), 48000);
     rc |= expect_int("file-samples-per-symbol", state.samplesPerSymbol, 10);
     rc |= expect_int("file-symbol-center", state.symbolCenter, 4);
+    rc |= expect_int("file-recorded-symbol-rate", state.symbol_timing_symbol_rate_hz, 1234);
     rc |= expect_int("file-decode-mode", g_last_decode_mode, DSDCFG_MODE_ANALOG);
     rc |= expect_str("file-output-left-empty", opts.audio_out_dev, "");
     rc |= expect_int("file-ncurses-disabled", opts.frontend_kind, DSD_FRONTEND_NONE);
@@ -895,6 +900,7 @@ test_file_rate_leaves_the_timing_to_the_open(void) {
     state->samplesPerSymbol = 20;          /* -fi on the command line, before the wizard */
     state->symbolCenter = 9;
     state->symbol_timing_rate_hz = 48000; /* as initState() and the command line leave it */
+    state->symbol_timing_symbol_rate_hz = 1234;
 
     rc |= with_stdin_text(input, dsd_bootstrap_interactive, opts, state);
     rc |= expect_str("file-rate: input", opts->audio_in_dev, "capture.pcm");
@@ -906,9 +912,13 @@ test_file_rate_leaves_the_timing_to_the_open(void) {
     rc |= expect_int("file-rate: for the preset chosen", g_start_timing_mode, DSDCFG_MODE_DMR);
     rc |= expect_int("file-rate: timing not scaled for the rate (sps)", g_start_timing_found_sps, 20);
     rc |= expect_int("file-rate: timing not scaled for the rate (centre)", g_start_timing_found_center, 9);
+    rc |= expect_int("file-rate: the preset's timing is given the recorded symbol rate",
+                     g_start_timing_found_symbol_rate_hz, 1234);
     rc |= expect_int("file-rate: nor after the preset (sps)", state->samplesPerSymbol, 20);
     rc |= expect_int("file-rate: nor after the preset (centre)", state->symbolCenter, 9);
     rc |= expect_int("file-rate: the timing is still recorded at 48 kHz", state->symbol_timing_rate_hz, 48000);
+    rc |=
+        expect_int("file-rate: the wizard leaves the recorded symbol rate", state->symbol_timing_symbol_rate_hz, 1234);
 
     free(opts);
     free(state);

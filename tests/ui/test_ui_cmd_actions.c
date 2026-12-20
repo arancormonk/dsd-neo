@@ -826,7 +826,9 @@ test_radio_actions(void) {
     rc |= expect_int("invert m17", opts.inverted_m17, 1);
 
     cmd.id = DSD_APP_CMD_MOD_TOGGLE;
+    state.symbol_timing_symbol_rate_hz = 1234;
     dispatch_one(dsd_app_actions_radio, &opts, &state, &cmd);
+    rc |= expect_int("mod toggle records the profile's symbol rate", state.symbol_timing_symbol_rate_hz, 4800);
     rc |= expect_int("mod toggle selects qpsk", opts.mod_qpsk, 1);
     rc |= expect_int("mod toggle clears c4fm", opts.mod_c4fm, 0);
     rc |= expect_int("mod toggle updates rf_mod", state.rf_mod, 1);
@@ -871,8 +873,10 @@ test_radio_actions(void) {
     DSD_MEMSET(&state, 0, sizeof(state));
     state.sps_hunt_idx = DSD_FRAME_SYNC_SPS_PROFILE_4800_4;
     state.sps_hunt_counter = 11;
+    state.symbol_timing_symbol_rate_hz = 4800;
     cmd.id = DSD_APP_CMD_MOD_P2_TOGGLE;
     dispatch_one(dsd_app_actions_radio, &opts, &state, &cmd);
+    rc |= expect_int("mod p2 toggle to qpsk records 6000", state.symbol_timing_symbol_rate_hz, 6000);
     rc |= expect_int("mod p2 toggle selects qpsk", opts.mod_qpsk, 1);
     rc |= expect_int("mod p2 toggle sets rf_mod", state.rf_mod, 1);
     rc |= expect_int("mod p2 toggle locks explicit qpsk", opts.mod_cli_lock, 1);
@@ -882,7 +886,9 @@ test_radio_actions(void) {
     rc |= expect_int("mod p2 toggle selects profile", state.sps_hunt_idx, DSD_FRAME_SYNC_SPS_PROFILE_6000_4);
     rc |= expect_int("mod p2 toggle resets profile dwell", state.sps_hunt_counter, 0);
     opts.mod_cli_lock = 0;
+    state.symbol_timing_symbol_rate_hz = 4800;
     dispatch_one(dsd_app_actions_radio, &opts, &state, &cmd);
+    rc |= expect_int("mod p2 toggle to c4fm records 6000", state.symbol_timing_symbol_rate_hz, 6000);
     rc |= expect_int("mod p2 toggle returns c4fm", opts.mod_c4fm, 1);
     rc |= expect_int("mod p2 toggle locks explicit c4fm", opts.mod_cli_lock, 1);
     rc |= expect_int("mod p2 toggle p25p2 sps", state.samplesPerSymbol, 8);
@@ -910,6 +916,7 @@ test_radio_actions(void) {
     dispatch_one(dsd_app_actions_radio, &opts, &state, &cmd);
     cmd.id = DSD_APP_CMD_MOD_TOGGLE;
     dispatch_one(dsd_app_actions_radio, &opts, &state, &cmd);
+    rc |= expect_int("generic toggle leaves the helper's 6000 for 4800", state.symbol_timing_symbol_rate_hz, 4800);
     rc |= expect_int("generic toggle exits p25p2 helper lock", opts.mod_cli_lock, 0);
     rc |= expect_int("generic toggle exits p25p2 helper profile lock", opts.mod_p25p2_profile_lock, 0);
     rc |= expect_int("generic toggle exits p25p2 c4fm helper", opts.mod_p25p2_c4fm, 0);

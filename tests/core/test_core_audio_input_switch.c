@@ -252,6 +252,7 @@ static int
 test_wav_switch_replaces_the_file_and_rescales_timing(void) {
     int rc = 0;
     session_init(&g_opts, &g_state);
+    g_state.symbol_timing_symbol_rate_hz = 1234; /* a rescale keeps the symbol rate, whatever it is */
     rc |= expect_int_eq("to a wav", switch_to(&g_opts, &g_state, DSD_AUDIO_INPUT_PCM_FILE, "a.wav"),
                         DSD_AUDIO_INPUT_SWITCHED);
     rc |= expect_int_eq("wav input type", g_opts.audio_in_type, AUDIO_IN_WAV);
@@ -270,6 +271,7 @@ test_wav_switch_replaces_the_file_and_rescales_timing(void) {
     rc |= expect_int_eq("header rate", g_opts.wav_sample_rate, 96000);
     rc |= expect_int_eq("raw rate kept aside", g_opts.wav_header_replaced_rate, 48000);
     rc |= expect_int_eq("timing follows the header rate", g_state.samplesPerSymbol, 20);
+    rc |= expect_int_eq("the rescales keep the symbol rate", g_state.symbol_timing_symbol_rate_hz, 1234);
     rc |= expect_true("a new stream", g_opts.pcm_input_generation != stream);
     return rc;
 }
@@ -645,9 +647,11 @@ test_leaving_rtl_rederives_timing_and_keeps_the_spec(void) {
     DSD_SNPRINTF(g_opts.audio_in_dev, sizeof g_opts.audio_in_dev, "%s", "rtl:0:851.0125M:22:0:24");
     g_state.samplesPerSymbol = 1; /* symbol-rate output */
     g_state.symbolCenter = 0;
+    g_state.symbol_timing_symbol_rate_hz = 1234;
     rc |= expect_int_eq("rtl to a wav", switch_to(&g_opts, &g_state, DSD_AUDIO_INPUT_PCM_FILE, "a.wav"),
                         DSD_AUDIO_INPUT_SWITCHED);
     rc |= expect_int_eq("timing set from the 4800 profile", g_state.samplesPerSymbol, 10);
+    rc |= expect_int_eq("it records the 4800 symbols/s", g_state.symbol_timing_symbol_rate_hz, 4800);
     rc |= expect_str_eq("the radio spec kept", g_opts.radio_in_dev, "rtl:0:851.0125M:22:0:24");
     rc |= expect_int_eq("a pcm switch keeps the kept spec",
                         switch_to(&g_opts, &g_state, DSD_AUDIO_INPUT_PCM_FILE, "b.wav"), DSD_AUDIO_INPUT_SWITCHED);

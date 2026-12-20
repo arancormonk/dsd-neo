@@ -1236,10 +1236,16 @@ test_apply_file_input_rescales_symbol_timing(void) {
     state.symbolCenter = 4;
     state.jitter = 3;
     state.symbol_timing_rate_hz = 48000; /* as initState() leaves a session's state */
+    state.symbol_timing_symbol_rate_hz = 1234;
 
     dsd_apply_user_config_to_opts(&cfg, &opts, &state);
 
     int rc = 0;
+    if (state.symbol_timing_symbol_rate_hz != 1234) {
+        DSD_FPRINTF(stderr, "a startup file config changed the recorded symbol rate: %d\n",
+                    state.symbol_timing_symbol_rate_hz);
+        rc |= 1;
+    }
     if (strcmp(opts.audio_in_dev, "/tmp/input.wav") != 0) {
         DSD_FPRINTF(stderr, "file input path not applied correctly: \"%s\"\n", opts.audio_in_dev);
         rc |= 1;
@@ -1271,7 +1277,13 @@ test_apply_file_input_rescales_symbol_timing(void) {
     state.symbolCenter = 4;
     state.jitter = 3;
     state.symbol_timing_rate_hz = 48000;
+    state.symbol_timing_symbol_rate_hz = 1234;
     dsd_stage_user_config_to_opts(&cfg, &opts, &state);
+    if (state.symbol_timing_symbol_rate_hz != 1234) {
+        DSD_FPRINTF(stderr, "a staged file config's rescale changed the recorded symbol rate: %d\n",
+                    state.symbol_timing_symbol_rate_hz);
+        rc |= 1;
+    }
     if (dsd_opts_effective_input_rate(&opts) != 44100 || state.samplesPerSymbol != 9 || state.symbolCenter != 4
         || state.jitter != -1 || state.symbol_timing_rate_hz != 44100) {
         DSD_FPRINTF(stderr,
@@ -1295,13 +1307,14 @@ test_startup_config_preset_sets_its_timing(void) {
         int want_sps;
         int want_center;
         int want_rate_hz;
+        int want_symbol_rate_hz; /* from a state that records 1234 (issue #1027) */
     } k_rows[] = {
-        {DSDCFG_MODE_DMR, 48000, 10, 4, 48000},
-        {DSDCFG_MODE_DMR, 96000, 10, 4, 48000}, /* a state an earlier session left at 96 kHz */
-        {DSDCFG_MODE_NXDN96, 48000, 10, 4, 48000},
-        {DSDCFG_MODE_P25P2, 48000, 8, 3, 48000},
-        {DSDCFG_MODE_AUTO, 48000, 20, 9, 48000}, /* NXDN48 is one of AUTO's */
-        {DSDCFG_MODE_TDMA, 48000, 10, 4, 48000}, /* no TDMA decoder runs at 2400 */
+        {DSDCFG_MODE_DMR, 48000, 10, 4, 48000, 4800},
+        {DSDCFG_MODE_DMR, 96000, 10, 4, 48000, 4800}, /* a state an earlier session left at 96 kHz */
+        {DSDCFG_MODE_NXDN96, 48000, 10, 4, 48000, 4800},
+        {DSDCFG_MODE_P25P2, 48000, 8, 3, 48000, 6000},
+        {DSDCFG_MODE_AUTO, 48000, 20, 9, 48000, 1234}, /* NXDN48 is one of AUTO's: the timing stands */
+        {DSDCFG_MODE_TDMA, 48000, 10, 4, 48000, 4800}, /* no TDMA decoder runs at 2400 */
     };
 
     int rc = 0;
@@ -1319,6 +1332,7 @@ test_startup_config_preset_sets_its_timing(void) {
             state.samplesPerSymbol = 20 * scale; /* NXDN48's */
             state.symbolCenter = 9 * scale;
             state.symbol_timing_rate_hz = row.rate_hz;
+            state.symbol_timing_symbol_rate_hz = 1234;
             if (pre_cli) {
                 dsd_apply_user_config_to_opts_pre_cli(&cfg, &opts, &state);
             } else {
@@ -1332,9 +1346,49 @@ test_startup_config_preset_sets_its_timing(void) {
                             row.want_rate_hz);
                 rc |= 1;
             }
+            if (state.symbol_timing_symbol_rate_hz != row.want_symbol_rate_hz) {
+                DSD_FPRINTF(stderr, "FAIL: startup config mode %d (pre_cli=%d, at %d): records %d symbols/s, want %d\n",
+                            static_cast<int>(row.mode), pre_cli, row.rate_hz, state.symbol_timing_symbol_rate_hz,
+                            row.want_symbol_rate_hz);
+                rc |= 1;
+            }
         }
     }
     return rc;
+}
+
+/* Issue #1027: a live apply's stage of a file config with a decode mode retimes for the file rate from the mode's
+   preset timing, which records the mode's symbol rate. DMR's preset writes no timing of its own. */
+static int
+test_staged_file_config_records_the_mode_symbol_rate(void) {
+    dsdneoUserConfig cfg = {};
+    cfg.has_mode = 1;
+    cfg.decode_mode = DSDCFG_MODE_DMR;
+    cfg.has_input = 1;
+    cfg.input_source = DSDCFG_INPUT_FILE;
+    cfg.file_sample_rate = 44100;
+    DSD_SNPRINTF(cfg.file_path, sizeof cfg.file_path, "%s", "/tmp/input.wav");
+    cfg.file_path[sizeof cfg.file_path - 1] = '\0';
+
+    auto opts_storage = std::unique_ptr<dsd_opts>(new dsd_opts{});
+    auto state_storage = std::unique_ptr<dsd_state>(new dsd_state{});
+    dsd_opts& opts = *opts_storage;
+    dsd_state& state = *state_storage;
+    reset_opts_and_state(opts, state);
+    opts.wav_decimator = 48000;
+    opts.wav_sample_rate = 48000;
+    state.samplesPerSymbol = 20;
+    state.symbolCenter = 9;
+    state.symbol_timing_rate_hz = 48000;
+    state.symbol_timing_symbol_rate_hz = 1234;
+    dsd_stage_user_config_to_opts(&cfg, &opts, &state);
+    if (dsd_opts_effective_input_rate(&opts) != 44100 || state.symbol_timing_symbol_rate_hz != 4800) {
+        DSD_FPRINTF(stderr, "FAIL: a staged DMR file config: rate=%d, %d/%d records %d symbols/s, want 4800\n",
+                    dsd_opts_effective_input_rate(&opts), state.samplesPerSymbol, state.symbolCenter,
+                    state.symbol_timing_symbol_rate_hz);
+        return 1;
+    }
+    return 0;
 }
 
 /* A [mode] without a decode key runs no preset, so the session's own symbol timing stands (here 8 samples a symbol at
@@ -1376,7 +1430,13 @@ test_apply_file_input_without_decode_keeps_session_timing(void) {
     opts.wav_sample_rate = 48000;
     state.samplesPerSymbol = 8;
     state.symbolCenter = 3;
+    state.symbol_timing_symbol_rate_hz = 1234;
     dsd_stage_user_config_to_opts(&cfg, &opts, &state);
+    if (state.symbol_timing_symbol_rate_hz != 1234) {
+        DSD_FPRINTF(stderr, "FAIL: a staged [mode] without a decode key changed the recorded symbol rate: %d\n",
+                    state.symbol_timing_symbol_rate_hz);
+        rc |= 1;
+    }
     if (dsd_opts_effective_input_rate(&opts) != 44100 || state.samplesPerSymbol != 7) {
         DSD_FPRINTF(stderr,
                     "FAIL: a staged [mode] without a decode key retimed the session: rate=%d sps=%d center=%d\n",
@@ -10506,6 +10566,7 @@ main(void) {
     rc |= test_recording_rdio_system_by_frequency_roundtrip();
     rc |= test_apply_file_input_rescales_symbol_timing();
     rc |= test_startup_config_preset_sets_its_timing();
+    rc |= test_staged_file_config_records_the_mode_symbol_rate();
     rc |= test_apply_file_input_without_decode_keeps_session_timing();
     rc |= test_decode_mode_and_load_guards();
     rc |= test_persisted_v1_load_boundary();

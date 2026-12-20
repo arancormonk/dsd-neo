@@ -567,6 +567,9 @@ main(void) {
     state->vertex_ks_active_idx[0] = 0;
     state->vertex_ks_counter[0] = 4;
     state->vertex_ks_warned[0] = 1U;
+    state->samplesPerSymbol = 20;
+    state->symbolCenter = 9;
+    state->symbol_timing_symbol_rate_hz = 1234;
     initState(state);
 
     if (state->rc2_context != NULL) {
@@ -576,6 +579,14 @@ main(void) {
         freeState(state);
         free(state);
         return 2;
+    }
+    /* Issue #1027: the base 10/4 timing records the 4800 symbols/s it stands for. */
+    if (state->samplesPerSymbol != 10 || state->symbolCenter != 4 || state->symbol_timing_symbol_rate_hz != 4800) {
+        DSD_FPRINTF(stderr, "initState symbol timing mismatch: sps=%d center=%d symbol rate=%d\n",
+                    state->samplesPerSymbol, state->symbolCenter, state->symbol_timing_symbol_rate_hz);
+        freeState(state);
+        free(state);
+        return 32;
     }
     if (state->K != 0 || state->R != 0ULL || state->RR != 0ULL || state->H != 0ULL || state->K1 != 0ULL
         || state->K2 != 0ULL || state->K3 != 0ULL || state->K4 != 0ULL || state->hytera_key_segments != 0U

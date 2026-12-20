@@ -435,13 +435,15 @@ level_is(double got, double want) {
 
 /* Every captured field matches. dsd_scan_settings_equal() covers acquisition and timing but
  * leaves out the leading row-option block, so that block is checked here as well: the squelch
- * double with a tolerance, and its integer and group-file fields byte for byte. */
+ * double with a tolerance, and its integer and group-file fields byte for byte. It leaves out the
+ * symbol rate the timing records too (issue #1027), compared here. */
 static int
 settings_identical(const dsd_scan_settings* a, const dsd_scan_settings* b) {
     const size_t row_begin = offsetof(dsd_scan_settings, force_key);
     const size_t row_end = offsetof(dsd_scan_settings, frame_dstar);
     return dsd_scan_settings_equal(a, b, 1) && level_is(a->rtl_squelch_level, b->rtl_squelch_level)
-           && memcmp((const char*)a + row_begin, (const char*)b + row_begin, row_end - row_begin) == 0;
+           && memcmp((const char*)a + row_begin, (const char*)b + row_begin, row_end - row_begin) == 0
+           && a->state_symbol_timing_symbol_rate_hz == b->state_symbol_timing_symbol_rate_hz;
 }
 
 /* The auto squelch (issue #518 follow-up) travels the same way as a row level: a row's auto[+N] replaces the configured
@@ -856,6 +858,7 @@ nfm_fixture(dsd_opts* o, dsd_state* s) {
     assert(dsd_apply_decode_mode_preset(DSDCFG_MODE_DMR, DSD_DECODE_PRESET_PROFILE_CLI, o, s) == 0);
     o->analog_nfm_bandwidth_hz = 0;
     o->analog_am_bandwidth_hz = 7000;
+    s->symbol_timing_symbol_rate_hz = 1234; /* no row records it: a leave must put it back */
 }
 
 /* An NFM row runs the analog FM monitor on a digital session and puts the digital decoders back
@@ -884,6 +887,7 @@ test_nfm_class_enters_analog_monitor(void) {
     assert(dsd_scan_mode_enter(o, s, DSD_SCAN_MODE_DMR) == 0);
     assert(dsd_scan_mode_options(o, s, NULL) == 0);
     assert(o->analog_only == 0 && o->monitor_input_audio == 0 && o->frame_dmr == 1);
+    assert(s->symbol_timing_symbol_rate_hz == 4800); /* the DMR row's timing records its symbol rate */
     assert(dsd_scan_mode_enter(o, s, DSD_SCAN_MODE_NFM) == 0);
     assert(dsd_scan_mode_options(o, s, NULL) == 0);
     dsd_scan_mode_leave(o, s);
@@ -947,6 +951,11 @@ test_nfm_row_width_scope(void) {
     digital_b.analog_nfm_bandwidth_hz = 8000;
     digital_b.analog_am_bandwidth_hz = 5000;
     assert(digital_a.analog_only == 0 && dsd_scan_settings_equal(&digital_a, &digital_b, 1));
+    /* The symbol rate the timing records is no acquisition setting either (issue #1027). */
+    digital_b = digital_a;
+    digital_b.state_symbol_timing_symbol_rate_hz = digital_a.state_symbol_timing_symbol_rate_hz + 1234;
+    assert(dsd_scan_settings_equal(&digital_a, &digital_b, 0) && dsd_scan_settings_equal(&digital_a, &digital_b, 1));
+    assert(!settings_identical(&digital_a, &digital_b));
 
     /* Suspended, dsd_opts holds the configured width; resume puts the row's back, and an edit
      * the row shadows is no acquisition change. */
@@ -1947,6 +1956,40 @@ test_trim_is_ascii_in_any_locale(void) {
     }
 }
 
+/* Issue #1027: the settings carry the symbol rate the timing records with the pair, a row's timing records its row's
+   symbol rate, and the leave puts the session's back. */
+static void
+test_settings_carry_the_recorded_symbol_rate(void) {
+    dsd_opts* o = (dsd_opts*)calloc(1, sizeof(*o));
+    dsd_state* s = (dsd_state*)calloc(1, sizeof(*s));
+    assert(o && s);
+    nfm_fixture(o, s);
+    s->samplesPerSymbol = 20;
+    s->symbolCenter = 9;
+    s->symbol_timing_symbol_rate_hz = 2400;
+    dsd_scan_settings saved;
+    dsd_scan_settings_capture(o, s, &saved);
+    assert(saved.state_samplesPerSymbol == 20 && saved.state_symbol_timing_symbol_rate_hz == 2400);
+    s->samplesPerSymbol = 8;
+    s->symbolCenter = 3;
+    s->symbol_timing_symbol_rate_hz = 6000;
+    dsd_scan_settings_restore(&saved, o, s);
+    assert(s->samplesPerSymbol == 20 && s->symbolCenter == 9 && s->symbol_timing_symbol_rate_hz == 2400);
+
+    s->symbol_timing_symbol_rate_hz = 1234;
+    assert(dsd_scan_mode_enter(o, s, DSD_SCAN_MODE_NXDN48) == 0);
+    assert(dsd_scan_mode_options(o, s, NULL) == 0);
+    assert(s->symbol_timing_symbol_rate_hz == 2400);
+    assert(dsd_scan_mode_enter(o, s, DSD_SCAN_MODE_P25) == 0);
+    assert(dsd_scan_mode_options(o, s, NULL) == 0);
+    assert(s->symbol_timing_symbol_rate_hz == 4800);
+    dsd_scan_mode_leave(o, s);
+    assert(s->samplesPerSymbol == 20 && s->symbolCenter == 9 && s->symbol_timing_symbol_rate_hz == 1234);
+    dsd_state_ext_free_all(s);
+    free(s);
+    free(o);
+}
+
 int
 main(void) {
     test_trim_is_ascii_in_any_locale();
@@ -1961,6 +2004,7 @@ main(void) {
     test_configured_am_width_edit();
     test_idle_analog_width_is_no_acquisition_change();
     test_nfm_class_enters_analog_monitor();
+    test_settings_carry_the_recorded_symbol_rate();
     test_nfm_row_width_scope();
     test_nfm_class_on_analog_session();
     test_nfm_class_on_am_session();

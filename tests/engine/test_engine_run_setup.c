@@ -94,6 +94,9 @@ static int g_followed_stream_rate_hz = 0;
 static int g_start_sps = 0;
 static int g_start_center = 0;
 static int g_start_timing_rate_hz = 0;
+/* The symbol rate the start hook found recorded, and the one a case seeds before the run (0: none, issue #1027). */
+static int g_start_symbol_rate_hz = 0;
+static int g_seed_symbol_rate_hz = 0;
 /* The options the stream was created with, and the replay centre they held then (issue #575). */
 static dsd_opts* g_rtl_create_opts = NULL;
 static uint32_t g_rtl_create_replay_center = 0U;
@@ -198,6 +201,7 @@ reset_rtl_start_fakes(int create_result, int start_result) {
     g_start_sps = 0;
     g_start_center = 0;
     g_start_timing_rate_hz = 0;
+    g_start_symbol_rate_hz = 0;
 }
 #endif
 
@@ -904,6 +908,7 @@ count_radio_start_and_stop(dsd_opts* opts, dsd_state* state, void* context) {
     g_start_sps = state->samplesPerSymbol;
     g_start_center = state->symbolCenter;
     g_start_timing_rate_hz = state->symbol_timing_rate_hz;
+    g_start_symbol_rate_hz = state->symbol_timing_symbol_rate_hz;
 #else
     (void)state;
 #endif
@@ -932,6 +937,11 @@ run_radio_with_host_stop(int wait_result, int m17, int host_stopped, int* out_st
     opts->m17encoder = m17;
     DSD_SNPRINTF(opts->audio_in_dev, sizeof opts->audio_in_dev, "%s", "rtltcp:127.0.0.1:1234");
     reset_rtl_start_fakes(0, 0);
+#ifdef DSD_NEO_TEST_RTL_START_WRAP
+    if (g_seed_symbol_rate_hz != 0) {
+        state->symbol_timing_symbol_rate_hz = g_seed_symbol_rate_hz;
+    }
+#endif
     g_rtl_wait_result = wait_result;
     /* What the M17 stream encoder sends is also written to a symbol capture, which counts its records: a -c request
        pending as the run begins (the run's start opens it), over a file holding earlier bytes. */
@@ -1038,6 +1048,8 @@ test_rtl_run_carries_the_start_timing_to_the_output_rate(void) {
     } k_rows[] = {{24000U, 5, 2}, {48000U, 10, 4}, {96000U, 20, 8}, {12000U, 3, 1}, {48000U, 10, 4}};
 
     int test_rc = 0;
+    /* The carry moves the sample rate only: the symbol rate the state records stays (issue #1027). */
+    g_seed_symbol_rate_hz = 1234;
     for (size_t i = 0; i < sizeof k_rows / sizeof k_rows[0]; i++) {
         int starts = 0;
         int waits_at_start = 0;
@@ -1045,6 +1057,11 @@ test_rtl_run_carries_the_start_timing_to_the_output_rate(void) {
         int ctx_left = 0;
         g_rtl_output_rate_hz = k_rows[i].rate_hz;
         const int rc = run_radio_with_setup_result(0, 0, &starts, &waits_at_start, &rtl_started, &ctx_left);
+        if (g_start_symbol_rate_hz != 1234) {
+            DSD_FPRINTF(stderr, "FAIL: start timing at a %u Hz output records %d symbols/s, want the kept 1234\n",
+                        k_rows[i].rate_hz, g_start_symbol_rate_hz);
+            test_rc = 1;
+        }
         /* Each run is a fresh state after the run before it: a 48 kHz start after a 24 kHz one is carried too (the
            slicer's record of the last rate outlives a session; RTL_SYMBOL_CACHE_GENERATION has that side). */
         if (rc != 0 || starts != 1 || g_start_sps != k_rows[i].want_sps || g_start_center != k_rows[i].want_center
@@ -1057,6 +1074,7 @@ test_rtl_run_carries_the_start_timing_to_the_output_rate(void) {
             test_rc = 1;
         }
     }
+    g_seed_symbol_rate_hz = 0;
     g_rtl_output_rate_hz = 48000U;
     reset_rtl_start_fakes(0, 0);
     return test_rc;

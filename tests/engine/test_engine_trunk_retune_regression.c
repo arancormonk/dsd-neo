@@ -3460,6 +3460,7 @@ test_picked_cc_tune_carries_its_rate(dsd_opts* opts, dsd_state* state) {
     state->p25_cc_freq = 0;
     state->samplesPerSymbol = 4; // what the 6000 sym/s voice channel left
     state->symbolCenter = 1;
+    state->symbol_timing_symbol_rate_hz = 6000;
     const int sps_4800 = dsd_opts_compute_sps_rate(opts, 4800, dsd_opts_current_input_timing_rate(opts));
     int outer = dsd_trunk_tuning_p25_cc_phase_push(DSD_P25_CC_PHASE_FDMA);
     assert(dsd_engine_cc_tune_is_tdma(state) == 0);
@@ -3467,6 +3468,7 @@ test_picked_cc_tune_carries_its_rate(dsd_opts* opts, dsd_state* state) {
     dsd_trunk_tuning_p25_cc_phase_pop(outer);
     assert(state->sps_hunt_idx == DSD_FRAME_SYNC_SPS_PROFILE_4800_4);
     assert(state->samplesPerSymbol == sps_4800);
+    assert(state->symbol_timing_symbol_rate_hz == 4800); // the picked rate is recorded (issue #1027)
     assert(state->symbolCenter == dsd_opts_symbol_center(sps_4800));
     assert(state->p25_cc_freq == 0);
     assert(dsd_engine_cc_tune_is_tdma(state) == 1); // outside the tune the stored type again
@@ -3478,11 +3480,13 @@ test_picked_cc_tune_carries_its_rate(dsd_opts* opts, dsd_state* state) {
     state->p25_cc_is_tdma = 1;
     state->p25_cc_freq = 452000000;
     opts->trunk_is_tuned = 1;
+    state->symbol_timing_symbol_rate_hz = 6000;
     outer = dsd_trunk_tuning_p25_cc_phase_push(DSD_P25_CC_PHASE_FDMA);
     assert(dsd_engine_return_to_cc_request(opts, state, 0U) == DSD_TRUNK_TUNE_RESULT_OK);
     dsd_trunk_tuning_p25_cc_phase_pop(outer);
     assert(state->sps_hunt_idx == DSD_FRAME_SYNC_SPS_PROFILE_4800_4);
     assert(state->samplesPerSymbol == sps_4800);
+    assert(state->symbol_timing_symbol_rate_hz == 4800);
 
     // No pick: the stored TDMA type decides, as before.
     auto_probe_session(opts, state);
@@ -3491,9 +3495,11 @@ test_picked_cc_tune_carries_its_rate(dsd_opts* opts, dsd_state* state) {
     state->p25_cc_is_tdma = 1;
     state->p25_cc_freq = 452000000;
     opts->trunk_is_tuned = 1;
+    state->symbol_timing_symbol_rate_hz = 4800;
     assert(dsd_engine_return_to_cc_request(opts, state, 0U) == DSD_TRUNK_TUNE_RESULT_OK);
     assert(state->sps_hunt_idx == DSD_FRAME_SYNC_SPS_PROFILE_6000_4);
     assert(state->samplesPerSymbol == dsd_opts_compute_sps_rate(opts, 6000, dsd_opts_current_input_timing_rate(opts)));
+    assert(state->symbol_timing_symbol_rate_hz == 6000);
 
     // A parked trunk-scan target's own machine hunting in place is timed for its pick like any probe.
     auto_probe_session(opts, state);
@@ -3503,10 +3509,12 @@ test_picked_cc_tune_carries_its_rate(dsd_opts* opts, dsd_state* state) {
     state->trunk_recovery_protocol = DSD_TRUNK_RECOVERY_P25;
     state->p25_cc_is_tdma = 1;
     state->samplesPerSymbol = 4;
+    state->symbol_timing_symbol_rate_hz = 6000;
     outer = dsd_trunk_tuning_p25_cc_phase_push(DSD_P25_CC_PHASE_FDMA);
     assert(dsd_engine_trunk_tune_to_cc_request(opts, state, 452000000, sps_4800, 0U) == DSD_TRUNK_TUNE_RESULT_OK);
     dsd_trunk_tuning_p25_cc_phase_pop(outer);
     assert(state->samplesPerSymbol == sps_4800);
+    assert(state->symbol_timing_symbol_rate_hz == 4800);
     opts->trunk_scan_enabled = 0;
     g_trunk_scan_target_count = 0;
     g_trunk_scan_active_p25_class = 0;
@@ -3521,21 +3529,25 @@ test_picked_cc_tune_carries_its_rate(dsd_opts* opts, dsd_state* state) {
     state->p25_cc_freq = 0;
     state->trunk_cc_freq = 452000000;
     state->samplesPerSymbol = 4;
+    state->symbol_timing_symbol_rate_hz = 6000;
     opts->trunk_is_tuned = 1;
     outer = dsd_trunk_tuning_p25_cc_phase_push(DSD_P25_CC_PHASE_FDMA);
     assert(dsd_engine_return_to_cc_request(opts, state, 0U) == DSD_TRUNK_TUNE_RESULT_OK);
     dsd_trunk_tuning_p25_cc_phase_pop(outer);
     assert(state->samplesPerSymbol == sps_4800);
     assert(state->sps_hunt_idx == DSD_FRAME_SYNC_SPS_PROFILE_4800_4);
+    assert(state->symbol_timing_symbol_rate_hz == 4800);
     auto_probe_session(opts, state);
     state->trunk_recovery_protocol = DSD_TRUNK_RECOVERY_P25;
     state->p25_cc_freq = 0;
     state->trunk_cc_freq = 452000000;
     state->samplesPerSymbol = 4;
+    state->symbol_timing_symbol_rate_hz = 1234;
     opts->trunk_is_tuned = 1;
     assert(dsd_engine_return_to_cc_request(opts, state, 0U) == DSD_TRUNK_TUNE_RESULT_OK);
     assert(state->samplesPerSymbol == 4);
     assert(state->sps_hunt_idx == DSD_FRAME_SYNC_SPS_PROFILE_2400_4);
+    assert(state->symbol_timing_symbol_rate_hz == 1234); // nothing timed, nothing recorded
 
 #ifdef USE_RADIO
     // On an RTL front end the chain the probe queues runs the picked rate.

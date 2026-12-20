@@ -1986,7 +1986,9 @@ test_typed_scan_digital_row_after_nfm_timed_for_digital(void) {
     rc |= expect_true("family timing nfm row", state->lcn_freq_roll == 1 && g_rtl_analog_family == 1);
 
     state->last_cc_sync_time -= 11;
+    state->symbol_timing_symbol_rate_hz = 1234;
     noCarrier(opts, state);
+    rc |= expect_true("dmr row records its symbol rate", state->symbol_timing_symbol_rate_hz == 4800);
     rc |= expect_true("dmr row after nfm lands digital",
                       state->lcn_freq_roll == 2 && g_rtl_analog_family == 0 && g_rtl_symbol_rate_hz == 4800);
     rc |= expect_true("dmr row after nfm timed for 24 kHz", state->samplesPerSymbol == 5 && g_rtl_ted_sps == 5);
@@ -1999,7 +2001,9 @@ test_typed_scan_digital_row_after_nfm_timed_for_digital(void) {
     rc |= expect_true("family timing second nfm row", state->lcn_freq_roll == 3 && g_rtl_analog_family == 1);
 
     state->last_cc_sync_time -= 11;
+    state->symbol_timing_symbol_rate_hz = 1234;
     noCarrier(opts, state);
+    rc |= expect_true("nxdn48 row records its symbol rate", state->symbol_timing_symbol_rate_hz == 2400);
     rc |= expect_true("nxdn48 row after nfm lands digital",
                       state->lcn_freq_roll == 4 && g_rtl_analog_family == 0 && g_rtl_symbol_rate_hz == 2400);
     rc |= expect_true("nxdn48 row after nfm timed for 24 kHz", state->samplesPerSymbol == 10 && g_rtl_ted_sps == 10);
@@ -2086,10 +2090,13 @@ test_scoped_mode_change_on_nfm_row_times_the_baseline_for_digital(void) {
     state->symbolCenter = dsd_opts_symbol_center(state->samplesPerSymbol);
     state->sps_hunt_idx = (int)dmr.sps_profile_index;
     rc |= expect_true("the command timed dmr at the monitor's rate", state->samplesPerSymbol == 10);
+    state->symbol_timing_symbol_rate_hz = 1234; /* the resume's retime records DMR's rate over it */
     (void)dsd_scan_mode_resume(opts, state);
     const dsd_scan_settings* configured = dsd_scan_mode_configured_view(state);
     rc |= expect_true("configured dmr timed for the digital family",
                       configured != NULL && configured->state_samplesPerSymbol == 5);
+    rc |= expect_true("configured dmr records its symbol rate",
+                      configured != NULL && configured->state_symbol_timing_symbol_rate_hz == 4800);
     rc |= expect_true("the nfm row stays on its monitor", g_rtl_analog_family == 1 && opts->analog_only == 1);
 
     state->last_cc_sync_time -= 11;

@@ -18297,6 +18297,66 @@ test_api_token_file_read_error_names_the_path(void) {
     return rc;
 }
 
+/* Issue #1027: every selector that writes a timing records the symbol rate it is a timing for, from a state that
+   records another. Auto and TDMA keep a base pair already at 48 kHz, and the analog monitors write no timing, so
+   those leave the record as it was. TETRA runs on a symbol capture. */
+static int
+test_cli_selectors_record_their_symbol_rate(void) {
+    static const struct {
+        const char* arg;
+        const char* input; /* -i, or NULL */
+        int want_symbol_rate_hz;
+    } k_cases[] = {
+        {"-fa", NULL, 1234}, {"-fA", NULL, 1234}, {"-fd", NULL, 4800},           {"-fx", NULL, 4800},
+        {"-ft", NULL, 1234}, {"-f1", NULL, 4800}, {"-f2", NULL, 6000},           {"-fs", NULL, 4800},
+        {"-fr", NULL, 4800}, {"-fi", NULL, 2400}, {"-fn", NULL, 4800},           {"-fy", NULL, 4800},
+        {"-fm", NULL, 2400}, {"-fz", NULL, 4800}, {"-fp", NULL, 9600},           {"-fh", NULL, 9600},
+        {"-fH", NULL, 9600}, {"-fe", NULL, 9600}, {"-fE", NULL, 9600},           {"-m2", NULL, 6000},
+        {"-m3", NULL, 4800}, {"-m4", NULL, 6000}, {"-fT", "capture.sym", 18000},
+    };
+
+    int rc = 0;
+    for (size_t i = 0; i < sizeof k_cases / sizeof k_cases[0]; i++) {
+        dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(dsd_opts));
+        dsd_state* state = (dsd_state*)calloc(1, sizeof(dsd_state));
+        if (!opts || !state) {
+            free(opts);
+            free(state);
+            DSD_FPRINTF(stderr, "out of memory\n");
+            return 1;
+        }
+        initOpts(opts);
+        initState(state);
+        state->symbol_timing_symbol_rate_hz = 1234;
+
+        char arg0[] = "dsd-neo";
+        char arg1[8];
+        DSD_SNPRINTF(arg1, sizeof arg1, "%s", k_cases[i].arg);
+        char arg2[] = "-i";
+        char arg3[32];
+        DSD_SNPRINTF(arg3, sizeof arg3, "%s", k_cases[i].input != NULL ? k_cases[i].input : "");
+        char* argv[] = {arg0, arg1, NULL, NULL, NULL};
+        int argc = 2;
+        if (k_cases[i].input != NULL) {
+            argv[argc++] = arg2;
+            argv[argc++] = arg3;
+        }
+        int argc_effective = 0;
+        int exit_rc = -1;
+        const int parsed = dsd_parse_args(argc, argv, opts, state, &argc_effective, &exit_rc);
+        if (parsed != DSD_PARSE_CONTINUE || state->symbol_timing_symbol_rate_hz != k_cases[i].want_symbol_rate_hz) {
+            DSD_FPRINTF(stderr, "FAIL: %s: rc=%d, records %d symbols/s at %d/%d, want %d\n", k_cases[i].arg, parsed,
+                        state->symbol_timing_symbol_rate_hz, state->samplesPerSymbol, state->symbolCenter,
+                        k_cases[i].want_symbol_rate_hz);
+            rc = 1;
+        }
+        freeState(state);
+        free(opts);
+        free(state);
+    }
+    return rc;
+}
+
 int
 main(void) {
     int rc = 0;
@@ -18570,6 +18630,7 @@ main(void) {
     rc |= test_s_8000_keeps_valid_symbol_timing_for_provoice();
     rc |= test_m2_low_rate_preserves_p25p2_profile();
     rc |= test_standalone_m3_marks_manual_p25p2_c4fm_path();
+    rc |= test_cli_selectors_record_their_symbol_rate();
     rc |= test_m3_override_survives_file_rate_rescale_after_f2();
     rc |= test_start_symbol_timing_follows_the_input();
     rc |= test_start_symbol_timing_controls();

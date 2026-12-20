@@ -1037,6 +1037,7 @@ main(void) {
        drains first, under the user's switches, and the return to the control channel below leaves them as set (issue
        #657: it used to turn both slots back on). */
     stage_p25p2_frame(opts, state);
+    state->symbol_timing_symbol_rate_hz = 1234;
 
     noCarrier(opts, state);
 
@@ -1067,6 +1068,7 @@ main(void) {
     rc |= expect_true("p25-rtl-nocarrier-cc-profile-ted", g_rtl_ted_sps == 20 && g_rtl_ted_sps_override == 0);
     rc |= expect_true("p25-rtl-nocarrier-dynamic-symbol-timing",
                       state->samplesPerSymbol == 20 && state->symbolCenter == 9);
+    rc |= expect_true("p25-rtl-nocarrier-records-cc-symbol-rate", state->symbol_timing_symbol_rate_hz == 4800);
     rc |= expect_true("p25-rtl-nocarrier-selects-four-level-profile",
                       state->sps_hunt_idx == DSD_FRAME_SYNC_SPS_PROFILE_4800_4 && state->sps_hunt_counter == 0);
     rc |= expect_true("p25-rtl-nocarrier-keeps-slot-switches", opts->slot1_on == 0 && opts->slot2_on == 0);
@@ -1252,6 +1254,49 @@ main(void) {
     rc |= expect_true("p25-rtl-nocarrier-mixed-no-identity-sync",
                       state->p25_cc_freq == 769868750 && state->trunk_cc_freq == 769868750);
     rc |= expect_true("p25-rtl-nocarrier-mixed-no-identity-clears-tuned", opts->trunk_is_tuned == 0);
+
+    /* Issue #1027: a P25 trunk return on PCM input, where the helper's return has no tuner to move (it fails, not
+       deferred): the direct return takes the control channel and times the decoder for its stored type there
+       (no_carrier_apply_p25_cc_symbolrate()), recording the symbol rate it stands for. */
+    for (int tdma = 0; tdma <= 1; tdma++) {
+        free_test_runtime(opts, state);
+        if (init_test_runtime(&opts, &state) != 0) {
+            return 1;
+        }
+        opts->audio_in_type = AUDIO_IN_PULSE;
+        opts->use_rigctl = 0;
+        opts->trunk_enable = 1;
+        opts->trunk_is_tuned = 1;
+        opts->frame_p25p1 = 1;
+        opts->frame_p25p2 = 1;
+        state->p25_cc_freq = 851012500;
+        state->trunk_cc_freq = 851012500;
+        state->p25_cc_is_tdma = tdma;
+        state->lastsynctype = DSD_SYNC_P25P1_POS;
+        state->last_cc_sync_time = time(NULL) - 11;
+        state->last_vc_sync_time = time(NULL) - 11;
+        state->p25_vc_freq[0] = 852012500;
+        state->trunk_vc_freq[0] = 852012500;
+        state->samplesPerSymbol = 7;
+        state->symbolCenter = 3;
+        state->symbol_timing_symbol_rate_hz = 1234;
+        const int sym_rate = tdma ? 6000 : 4800;
+        const int want_sps = dsd_opts_compute_sps_rate(opts, sym_rate, dsd_opts_current_input_timing_rate(opts));
+
+        noCarrier(opts, state);
+
+        rc |= expect_true("p25-pcm-direct-return-leaves-the-voice-channel", opts->trunk_is_tuned == 0);
+        rc |=
+            expect_true("p25-pcm-direct-return-times-the-cc",
+                        state->samplesPerSymbol == want_sps && state->symbolCenter == dsd_opts_symbol_center(want_sps));
+        rc |= expect_true("p25-pcm-direct-return-records-the-cc-symbol-rate",
+                          state->symbol_timing_symbol_rate_hz == sym_rate);
+        if (state->samplesPerSymbol != want_sps || state->symbol_timing_symbol_rate_hz != sym_rate) {
+            DSD_FPRINTF(stderr, "  p25 pcm direct return (tdma %d): %d/%d at %d symbols/s, want %d at %d\n", tdma,
+                        state->samplesPerSymbol, state->symbolCenter, state->symbol_timing_symbol_rate_hz, want_sps,
+                        sym_rate);
+        }
+    }
 
     free_test_runtime(opts, state);
     if (init_test_runtime(&opts, &state) != 0) {

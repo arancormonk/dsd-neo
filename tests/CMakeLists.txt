@@ -10962,6 +10962,23 @@ endif()
 add_test(NAME CORE_INIT_STATE COMMAND dsd-neo_test_core_init_state)
 
 add_executable(
+    dsd-neo_test_core_state_symbol_timing
+    core/test_core_state_symbol_timing.c
+)
+target_include_directories(
+    dsd-neo_test_core_state_symbol_timing
+    PRIVATE ${PROJECT_SOURCE_DIR}/include
+)
+target_link_libraries(
+    dsd-neo_test_core_state_symbol_timing
+    PRIVATE dsd-neo_core
+)
+add_test(
+    NAME CORE_STATE_SYMBOL_TIMING
+    COMMAND dsd-neo_test_core_state_symbol_timing
+)
+
+add_executable(
     dsd-neo_test_engine_protocol_dispatch
     engine/test_engine_protocol_dispatch.c
     ${PROJECT_SOURCE_DIR}/src/engine/dispatch/protocol_dispatch.c
