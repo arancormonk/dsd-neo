@@ -504,12 +504,12 @@ dsd_call_state_protocol_voice_is_anonymous(int protocol) {
 // one", because the event layer's media-plus-terminator vouch deletes an audible identity-less
 // reception whenever the answer is no.
 //
-// D-STAR has no over-the-air end signaling the decoder parses at all -- a transmission just
-// stops and the carrier fades -- so its epochs only ever end by sync loss or an engine teardown.
-// M17, YSF and NXDN do define one, but each sends it exactly once, in the burst most likely to
-// be the one the fade ate, and behind a check that drops it when the burst is damaged: an M17
-// EOT only ends the call with a valid CRC, a YSF tail only with err == 0 on the FICH, and an
-// NXDN release rides a single SACCH. A transmitter that drops carrier a frame early, or one
+// D-STAR's end pattern is sent once, with no check to protect it: the decoder ends the call on it
+// when it arrives within a few wrong bits (dstar.c), and otherwise the epoch ends by sync loss or
+// an engine teardown. M17, YSF and NXDN define an end too, but each sends it exactly once, in the
+// burst most likely to be the one the fade ate, and behind a check that drops it when the burst is
+// damaged: an M17 EOT only ends the call with a valid CRC, a YSF tail only with err == 0 on the
+// FICH, and an NXDN release rides a single SACCH. A transmitter that drops carrier a frame early, or one
 // damaged tail burst, leaves a perfectly audible reception with no end marker to show. DMR and
 // P25 stay on the strict side: their end signaling repeats across the hangtime, so a missed
 // terminator is a decode failure rather than the normal case, and dPMR's FS3 end frame is a

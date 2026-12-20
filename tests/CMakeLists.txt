@@ -20998,6 +20998,38 @@ add_test(
 )
 set_tests_properties(FRAME_SYNC_HISTORY_CARRY PROPERTIES LABELS "tetra")
 
+# The D-STAR resynchronization word the decoder expects behind the symbols it hands back (issue #1124): within three
+# bits at its place it is the word, a missed one is coasted where the decoder allows it, a late exact word or header
+# is matched where it is, and the expectation ends with the hunt call that took the symbols up.
+add_executable(
+    dsd-neo_test_frame_sync_dstar_expected
+    dsp/test_frame_sync_dstar_expected.c
+    test_support/frame_sync_dsp_stubs.c
+    test_support/frame_sync_dibit_stubs.c
+)
+if(DSD_HAS_RADIO)
+    target_compile_definitions(
+        dsd-neo_test_frame_sync_dstar_expected
+        PRIVATE USE_RADIO
+    )
+endif()
+target_include_directories(
+    dsd-neo_test_frame_sync_dstar_expected
+    PRIVATE ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/src/dsp
+)
+target_link_libraries(
+    dsd-neo_test_frame_sync_dstar_expected
+    PRIVATE
+        dsd-neo_dsp_private_test_support
+        dsd-neo_test_support
+        ${DSD_NEO_TEST_MATH_LIB}
+        ${LIBSNDFILE_LIBRARIES}
+)
+add_test(
+    NAME FRAME_SYNC_DSTAR_EXPECTED
+    COMMAND dsd-neo_test_frame_sync_dstar_expected
+)
+
 # dPMR headers and end frames read inside the hunt (issue #890): checked before they are accepted, in both polarities,
 # with no frame of another protocol lost to a rejected candidate.
 add_executable(
@@ -27412,6 +27444,24 @@ if(DSD_HAS_RADIO)
     )
     dsd_neo_add_iq_decode_test(DECODE_IQ_DSTAR dstar -fd "SRC: KB7WUK")
 
+    # Issue #1124: dstar_resync_synth (tools/build_iq_fixtures.py) is a transmission entered without its header whose
+    # voice frames carry their own number (-Z prints it), with three places damaged once two exact resynchronization
+    # words confirmed it: a word with one wrong bit, a word that is not there, and an end pattern with three wrong
+    # bits. The case wants the whole run in order (tests/dstar_resync_check.cmake): every frame from 22 to 126 once
+    # with no bit corrected, slow data decoded behind every word but the one that was not there, the call ended on the
+    # pattern and nothing after it. An exact hunt decoded frames 22-42 of it and no end.
+    add_test(
+        NAME DECODE_IQ_DSTAR_RESYNC
+        COMMAND
+            ${CMAKE_COMMAND} "-DDSD_BIN=$<TARGET_FILE:dsd-neo>"
+            "-DFIXTURE=${_DSD_NEO_IQ_FIXTURE_DIR}/dstar_resync_synth.iq.json" -P
+            "${CMAKE_CURRENT_SOURCE_DIR}/dstar_resync_check.cmake"
+    )
+    set_tests_properties(
+        DECODE_IQ_DSTAR_RESYNC
+        PROPERTIES LABELS "iq-decode" TIMEOUT 120
+    )
+
     # The -o - audio output (issue #659): a reader that goes away costs stdout audio one logged error, never the
     # process or the -w recording; the analog monitor writes stdout in the analog-only modes, the -8 source monitor
     # during digital decoding does not. POSIX only: the pipe case needs true(1) and a SIGPIPE to survive.
@@ -28031,11 +28081,12 @@ if(DSD_HAS_RADIO)
     # trailing separator) and checks the files it leaves: inside the folder, each headed by its own extension and
     # holding whole records, at least one, as a capture created by its first frame does. Frame counts are lower bounds:
     # the frames a replay captures are fixed for a build, not across them (docs/testing.md "Replay determinism").
+    # MAX_FRAMES is for a fixture that holds no more whole frames than that in any build.
     function(dsd_neo_add_iq_mbe_capture_test test_name fixture mode expected)
         cmake_parse_arguments(
             _cap
             ""
-            "EXT;FILES;MIN_FILES;MIN_FRAMES"
+            "EXT;FILES;MIN_FILES;MIN_FRAMES;MAX_FRAMES"
             ""
             ${ARGN}
         )
@@ -28049,7 +28100,8 @@ if(DSD_HAS_RADIO)
                 "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/mbe_capture/${test_name}"
                 "-DEXT=${_cap_EXT}" "-DFILES=${_cap_FILES}"
                 "-DMIN_FILES=${_cap_MIN_FILES}"
-                "-DMIN_FRAMES=${_cap_MIN_FRAMES}" -P
+                "-DMIN_FRAMES=${_cap_MIN_FRAMES}"
+                "-DMAX_FRAMES=${_cap_MAX_FRAMES}" -P
                 "${CMAKE_CURRENT_SOURCE_DIR}/iq_mbe_capture_check.cmake"
         )
         set_tests_properties(
@@ -28077,7 +28129,11 @@ if(DSD_HAS_RADIO)
     )
     # Voice plays and is captured only from a confirmed transmission. The capture holds two, each behind an RF header
     # whose CRC passes (both are +headers, read on the slicer's polarity): the repeater's 7-frame reply, which its end
-    # pattern closes, and the call after it, voice frame 0 behind its header included: one capture each, 113 frames.
+    # pattern closes, and the call after it, voice frame 0 behind its header included: one capture each, 107 frames.
+    # The fixture ends inside the call: the frame it ends in and the rest of that superframe, which the reader stood
+    # in for after the capture was over (five frames of all-one bits), are no frames of the call and are neither
+    # played nor captured (issue #1124; 113 with them). The fixture holds no more whole frames behind its two headers,
+    # so 107 is the most any build may capture.
     dsd_neo_add_iq_mbe_capture_test(
         DECODE_IQ_MBE_CAPTURE_DSTAR
         dstar
@@ -28085,7 +28141,8 @@ if(DSD_HAS_RADIO)
         "SRC: KB7WUK"
         EXT .dmb
         FILES 2
-        MIN_FRAMES 113
+        MIN_FRAMES 107
+        MAX_FRAMES 107
     )
     dsd_neo_add_iq_mbe_capture_test(
         DECODE_IQ_MBE_CAPTURE_NXDN48

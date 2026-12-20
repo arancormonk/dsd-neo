@@ -1082,12 +1082,31 @@ assert on what `-Z` prints: the 64-bit header field after the LID, the same in 3
 or two off, since nothing protects it). `DECODE_IQ_PROVOICE_IMBE` asserts a voice frame that decoded with no correction. With ±45 counts of added
 noise the header still matches 21-25 times, and no other preset prints a ProVoice line from it.
 
-`dstar` is the sigidwiki D-STAR clip, 4 s of one transmission. Under `-fd` it decodes six superframes, 126 AMBE
-3600x2400 voice frames: first a header matched in the noise before the carrier, whose 21 frames are mostly corrupt,
-then the transmission's own header and four voice superframes, 99 of whose 105 frames need no correction.
+`dstar` is the sigidwiki D-STAR clip, its first 4 s: a repeater's 7-frame reply behind its header, closed by its end
+pattern, then a call behind its own header, which the fixture ends inside. Under `-fd` it decodes 107 AMBE 3600x2400
+voice frames, none needing correction: the reply's 7 and the call's first 100. The frame the capture ends in and
+the rest of that superframe are not decoded (issue #1124): the reader has nothing to commit once the capture is over,
+and a frame of which any symbol was not committed is no frame of the call (five frames of all-one bits were played
+there before). `DECODE_IQ_MBE_CAPTURE_DSTAR` bounds its count from above as well (`MAX_FRAMES`), since no build can
+find more whole frames in the fixture.
 `DECODE_IQ_DSTAR` asserts the source callsign from the slow data, and `DECODE_IQ_DSTAR_AMBE` (issue #599) asserts what
 `-Z` prints for the first frame of the first voice superframe. The hard and soft decoders give the same payload for
 every frame of the transmission; they differ only in the superframe behind the header matched in noise.
+
+`dstar_resync_synth` (249 kB, `DSTAR_RESYNC_NAME` in `tools/build_iq_fixtures.py`, issue #1124) is a generated D-STAR
+transmission entered without its header: GMSK under seeded noise 30 dB below the carrier, 127 voice frames that are
+valid AMBE 3600x2400 code words whose decoded bits carry a mark and the frame's own number, so `-Z` prints
+`AMBE 5A3` and the number in three hex digits and a case can name the frames it wants (the generator's encoder was
+checked against mbelib-neo's `mbe_encodeAmbe3600x2400Frame()` on random frames). Two exact resynchronization words
+confirm it; then word 2 has one wrong bit, word 4 four (none of which makes it read as an end pattern's start or as
+bit synchronization) and the end pattern three. `DECODE_IQ_DSTAR_RESYNC` (`tests/dstar_resync_check.cmake`) wants the
+whole run in order: every frame from 22 to 126 once with no correction; the slow data line of each superframe but
+the one read behind the unreadable word (frames 85-105), which is what tells a word taken within the tolerance from
+a coast; the end on the pattern; nothing after it. Frames 43-63 behind the damaged word and 64-84 behind the intact
+word after it are the two groups of 21 an exact hunt lost to one wrong bit, the second to the no-carrier pass that
+reset the confirmation. Before the fix the fixture decoded frames 22-42 and no end; with the tolerance alone turned
+off it fails on the missing slow data. Being generated, it reproduces under `--verify`; the same bytes decode to the
+same lines built by gcc and clang, debug and release.
 
 `dpmr_synth` is the exception to all of that: it is modulated from the CCH
 reference vectors in `tests/protocol/dpmr/fixtures`, the same vectors

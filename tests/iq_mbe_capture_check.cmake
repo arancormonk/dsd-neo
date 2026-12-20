@@ -10,7 +10,7 @@
 #
 # Expected -D inputs: DSD_BIN, MODE, FIXTURE, EXPECTED, WORK_DIR.
 # Optional: EXT (".amb", ".imc" or ".dmb": every file's), RECORD (record bytes, 8 or 13), FILES (exact file count),
-# MIN_FILES, MIN_FRAMES (records over all files).
+# MIN_FILES, MIN_FRAMES and MAX_FRAMES (records over all files).
 foreach(
     _var
     DSD_BIN
@@ -145,6 +145,15 @@ if(
 )
     _capture_fail(
         "${_frames} captured frames (expected at least ${MIN_FRAMES})\n${_all}"
+    )
+endif()
+if(
+    DEFINED MAX_FRAMES
+    AND NOT "${MAX_FRAMES}" STREQUAL ""
+    AND _frames GREATER MAX_FRAMES
+)
+    _capture_fail(
+        "${_frames} captured frames (expected at most ${MAX_FRAMES})\n${_all}"
     )
 endif()
 message(STATUS "iq_mbe_capture_check: ${_count} files, ${_frames} frames")

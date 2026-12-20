@@ -84,7 +84,7 @@ typedef struct {
  * that noise does not pass), so the channel is active. PARTIAL: the frame left evidence only a later frame can
  * complete (a short CRC whose weak streak needs a second frame, a colour code seen once), so the check waits for the
  * verdict for up to the protocol's hold. SYNC_ONLY (issue #890): the protocol confirmed the transmission from its sync
- * words alone (D-STAR's two exact resync words in a row), with no CRC or FEC behind any content: enough to play its
+ * words alone (D-STAR's two resync words in a row), with no CRC or FEC behind any content: enough to play its
  * audio, never content or activity to any scan. A quiet check waits on it as on PARTIAL, for up to the hold given, so
  * a quiet result is never handed back while such frames keep coming; it never ends the check. The -Y step stores
  * nothing for it. */

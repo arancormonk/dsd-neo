@@ -296,6 +296,17 @@ typedef struct {
        frame handler read and handed back (dsd_frame_sync_hand_back_word(), the word after an M17 end-of-transmission
        marker) may end with a whole sync word. */
     uint8_t score_on_resume;
+    /* A D-STAR resynchronization word the decoder expects behind the symbols it handed back (issue #1124,
+       dsd_frame_sync_hand_back_dstar_slot()): the next call alone scores the one window that ends on
+       dstar_word_clock within DSD_DSTAR_RESYNC_MAX_BIT_ERRORS of the word of that polarity, while the transmission is
+       still dstar_tx_seq, and with dstar_coast returns the sync for a window within
+       DSD_DSTAR_RESYNC_COAST_MAX_BIT_ERRORS of it too. Every other
+       writer of the carry clears dstar_expected, and the call that takes the history up clears it whatever it finds. */
+    uint64_t dstar_word_clock; /* dsd_state::symbol_clock at the word's last symbol */
+    uint32_t dstar_tx_seq;     /* dsd_state::dstar_tx_seq when the decoder set it */
+    uint8_t dstar_expected;
+    uint8_t dstar_inverted;
+    uint8_t dstar_coast;
 } dsd_frame_sync_history_carry;
 
 /* The dPMR frames the frame sync reads inside the hunt before it accepts them (src/dsp/frame_sync_dpmr.c, ETSI TS 102
@@ -3522,7 +3533,8 @@ struct dsd_state {
      * commits 1992 symbols, and nothing inside them is checkable on its own: the AMBE error
      * counts are soft corrections, not a verdict. A CRC-16/X.25 -- the RF header, or the
      * header rebroadcast in slow data -- proves the transmission; a superframe that carries
-     * only filler has to repeat instead (issues #391, #421).
+     * only filler has to repeat instead (issues #391, #421): behind a second sync word, exact
+     * or within a few bits at the place the superframe before it expected (issue #1124).
      *
      * dstar_confirmed: this transmission has produced verified content.
      * dstar_confirm_weak_streak: consecutive superframes carrying no check of their own.
@@ -3530,6 +3542,26 @@ struct dsd_state {
     uint8_t dstar_confirmed;
     uint8_t dstar_confirm_weak_streak;
     uint8_t dstar_confirm_frame_evidence;
+    /* How the hunt entered the D-STAR frame being read (issue #1124, <dsd-neo/dsp/frame_sync.h>): behind an exact word
+     * (DSD_DSTAR_RESYNC_EXACT, a header's sync included), behind a resynchronization word within the tolerance at the
+     * place the decoder expected it (DSD_DSTAR_RESYNC_TOLERANT, dstar_resync_bit_errors of its 24 wrong), or at that
+     * place behind a word too damaged to count (DSD_DSTAR_RESYNC_MISSED, a coast: 4 to
+     * DSD_DSTAR_RESYNC_COAST_MAX_BIT_ERRORS of its bits wrong). Written by the frame sync at every D-STAR accept.
+     * dstar_resync_missed: the superframe being read, or the one just read, stands behind a missed word (the
+     * decoder's; a second miss in a row is not coasted; dstar_confirm_reset() clears it). The two counts are
+     * diagnostics, never reset. */
+    uint8_t dstar_resync_kind;
+    uint8_t dstar_resync_bit_errors;
+    uint8_t dstar_resync_missed;
+    /* dstar_confirmed_tx_seq: dstar_tx_seq when dstar_confirmed was last earned (a CRC, or a weak streak that
+     * reached its count): the confirmation a transmission holds over from the one before it (an RF header whose CRC
+     * failed, issue #890) plays its voice but places no word and coasts none (dstar_confirm_holds_for_tx()).
+     * dstar_tx_weak_words: the weak evidence in a row noted since dstar_tx_seq last moved, at most the streak: a
+     * streak the transmission before began is not this one's corroboration. */
+    uint32_t dstar_confirmed_tx_seq;
+    uint8_t dstar_tx_weak_words;
+    uint32_t dstar_resync_tolerant_syncs;
+    uint32_t dstar_resync_coasts;
     /* The D-STAR transmission (issue #800). dstar_tx_seq advances at every transmission boundary: an RF header, decoded
      * or not, and the carrier's end (dstar_confirm_reset(), noCarrier()); the slow-data assemblies, in their protocol
      * extension (src/protocol/dstar/dstar_sd_state.h), are bound to it and reset when it moves. dstar_tx_call_epoch is the slot 0 call a header of this

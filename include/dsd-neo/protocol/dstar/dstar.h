@@ -25,7 +25,8 @@ extern "C" {
  *
  * @return 1 once this transmission has proved itself -- a CRC-16/X.25 on the RF header or
  *         on the header rebroadcast in slow data, or a second superframe arriving behind
- *         its own exact sync word -- and 0 until then. The 1992 symbols a superframe
+ *         its own sync word (exact, or within 3 bits where the superframe before expected
+ *         it, issue #1124) -- and 0 until then. The 1992 symbols a superframe
  *         consumes are the largest block any handler takes, and on the 4800/2 hunt profile
  *         D-STAR is the only candidate, so an unproved one must not buy dwell (#391, #421).
  *         The evidence lives in dsd_state::dstar_confirmed and clears with the carrier.
@@ -39,7 +40,8 @@ int processDSTAR(dsd_opts* opts, dsd_state* state);
  * @return 1 when the header's CRC-16/X.25 matched, or when a CRC in the superframe's own slow data (a header
  *         rebroadcast or a D-PRS record) proved the transmission; 0 otherwise. A header opens a transmission, so
  *         this never rides evidence an earlier frame supplied, nor the resynchronization word or a weak streak
- *         (#391, #421, #890).
+ *         (#391, #421, #890). 0 as well, whatever the header's CRC said, when the stream broke anywhere in the
+ *         read (the symbol clock's epoch or input moved, issue #1124): frames of two streams validate neither.
  */
 int processDSTAR_HD(dsd_opts* opts, dsd_state* state);
 void processDSTAR_SD(const dsd_opts* opts, dsd_state* state, uint8_t* sd);

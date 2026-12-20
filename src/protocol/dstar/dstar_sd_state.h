@@ -5,8 +5,9 @@
 
 /**
  * @file
- * @brief The D-STAR slow-data assemblies (the D-PRS record and the text message being collected), held in the D-STAR
- * slow-data state extension slot (DSD_STATE_EXT_PROTO_DSTAR_SLOW_DATA, issue #800).
+ * @brief The D-STAR slow-data assemblies (the D-PRS record and the text message being collected) and the stream the
+ * last D-STAR read ended on, held in the D-STAR slow-data state extension slot (DSD_STATE_EXT_PROTO_DSTAR_SLOW_DATA,
+ * issue #800).
  *
  * Decoder-thread private: no frontend or snapshot reads it (the text being shown is dsd_state::dstar_txt, an admitted
  * position dsd_state::dstar_gps). The transmission they are bound to (dsd_state::dstar_tx_seq) and the call a checked
@@ -67,19 +68,34 @@ typedef struct dstar_text_assembly {
     dstar_sd_binding bind;
 } dstar_text_assembly;
 
+/**
+ * The stream the last D-STAR read ended on (dsd_state::symbol_clock_epoch and symbol_clock_input) and the transmission
+ * it ended in (dsd_state::dstar_tx_seq), once a read has been seen (issue #1124, dstar.c): a read that begins on
+ * another stream with that transmission still standing retires it first; one the engine already ended (a carrier
+ * boundary or a no-carrier pass moved dstar_tx_seq) is left to it. No assembly: dstar_sd_state_clear() leaves it.
+ */
+typedef struct dstar_stream_mark {
+    uint32_t epoch;
+    uint32_t input;
+    uint32_t tx_seq;
+    uint8_t seen;
+} dstar_stream_mark;
+
 /** The D-STAR slow-data state extension. */
 typedef struct dstar_sd_state {
     dstar_dprs_assembly dprs;
     dstar_text_assembly text;
+    dstar_stream_mark stream;
 } dstar_sd_state;
 
 /**
- * @brief The state's slow-data assemblies, created empty on first use.
- * @return NULL when @p state is NULL or the extension could not be created: the caller then assembles nothing.
+ * @brief The state's slow-data assemblies and stream mark, created empty on first use.
+ * @return NULL when @p state is NULL or the extension could not be created: the caller then assembles nothing and
+ * marks no stream.
  */
 dstar_sd_state* dstar_sd_st(dsd_state* state);
 
-/** @brief Empty both assemblies, when the extension exists (never creates it). */
+/** @brief Empty both assemblies, when the extension exists (never creates it). The stream mark stays. */
 void dstar_sd_state_clear(const dsd_state* state);
 
 #ifdef __cplusplus
