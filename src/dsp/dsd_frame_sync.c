@@ -4404,12 +4404,13 @@ frame_sync_history_rebuild_sign_bits(frame_sync_runtime_ctx* rt) {
     }
 }
 
-/* The D-STAR word a taken-up history was handed back with (dsd_frame_sync_hand_back_dstar_slot()): so many symbols on
-   as the clock says, 1 to 23. */
+/* The D-STAR word a taken-up history was handed back with (@p expected, dsd_frame_sync_hand_back_dstar_slot()): so
+   many symbols on as the clock says, 1 to 23. */
 static void
 frame_sync_dstar_expected_take_up(frame_sync_runtime_ctx* rt, const dsd_state* state,
-                                  const dsd_frame_sync_history_carry* carry) {
-    if (carry->dstar_word_clock <= state->symbol_clock || carry->dstar_word_clock - state->symbol_clock >= 24U) {
+                                  const dsd_frame_sync_history_carry* carry, int expected) {
+    if (!expected || carry->dstar_word_clock <= state->symbol_clock
+        || carry->dstar_word_clock - state->symbol_clock >= 24U) {
         return;
     }
     rt->dstar_reads_left = (int)(carry->dstar_word_clock - state->symbol_clock);
@@ -4440,9 +4441,7 @@ frame_sync_history_resume(frame_sync_runtime_ctx* rt, dsd_state* state) {
         return;
     }
     rt->score_on_resume = score;
-    if (dstar_expected) {
-        frame_sync_dstar_expected_take_up(rt, state, carry);
-    }
+    frame_sync_dstar_expected_take_up(rt, state, carry, dstar_expected);
     DSD_MEMCPY(rt->symbol_history, carry->dibits, sizeof(rt->symbol_history));
     rt->history_head = carry->head;
     rt->history_count = carry->count;
