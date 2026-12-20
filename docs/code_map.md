@@ -7466,31 +7466,33 @@ suite runs under this compiler.
     `FRAME_SYNC_INTERNAL_HELPERS`); the M17 encoders (`-fZ/-fB/-fP/-fU`) run their own loops, `-fZ` on the fixed WIDE
     front end (`IO_RTL_DEMOD_CONFIG`); signal search applies Auto itself, and scan rows and trunk-scan targets restore
     the set they captured.
-  - Starting symbol timing (issue #1027). Until a session's input opens, `dsd_state::samplesPerSymbol` and
-    `symbolCenter` are base values in 48 kHz units (`dsd_state::symbol_timing_origin` says so): what `initState()`, a
-    preset or a manual selector (`-m2`, `-m3`, `-m4`) wrote. Nothing that reads options scales base values for a
-    rate: `-s`, a config's `file_sample_rate` (`dsd_finalize_user_config_file_input_after_cli()`) and the setup
-    wizard set the rate only. The open converts them once to the rate the input runs at and marks them live:
-    `openAudioInDevice()`, the one open before a session runs, for a PCM input or a symbol capture (the configured
-    rate for a headerless file, stdin, TCP, UDP and a symbol capture; a WAV header's; 48 kHz for a `.rrc` file;
-    Pulse runs them as they are), and the radio stream's start for a radio input
-    (`live_scanner_convert_base_symbol_timing()`, once the stream's output rate is known and before frame sync
-    matches the timing against it to pick the hunt's first profile). So the result does not depend on option order
-    or on which input was named while parsing, and a rate the open replaces is rounded once.
-    `dsd_decode_mode_set_start_symbol_timing()` gives a preset applied before the open its timing (the `-f` handler, a
-    startup config, the wizard): a preset with one symbol rate sets its own base values, also the presets whose own
-    code writes none, and also after a manual selector (the last timing choice wins); AUTO and TDMA keep base timing
-    one of the decoders they enable runs at and take the 4800 default otherwise; the analog presets leave it. Every
-    startup writer of base timing arms the mark and the open clears it. A state an embedding host uses for another
-    session keeps live timing until one does: a bare rerun converts nothing twice, and `-s`, the config's file rate
-    and the wizard rescale live timing as they always have. A live config apply settles the timing after its input
-    has settled (`cfg_settle_symbol_timing()`): a file-input config's follows the file's rate; for any other config
-    naming a preset, on a PCM input or a symbol capture, a single-rate mode the apply left as it was on a session
-    timed for it keeps the session's timing, any other single-rate mode gets its own at the running rate, and a
-    multi-rate mode keeps the session's. Tests: `RUNTIME_CLI_PARSE` (`test_start_symbol_timing_*`),
-    `CORE_AUDIO_INPUT_RATE` (`test_first_open_converts_base_timing`), `RUNTIME_DECODE_MODE`
-    (`test_start_symbol_timing`), `RUNTIME_CONFIG_USER`, `RUNTIME_BOOTSTRAP_INTERACTIVE`, `APP_COMMAND_QUEUE`
-    (`test_mode_only_config_times_the_mode_for_the_rate`), `DECODE_START_TIMING`.
+  - Starting symbol timing (issue #1027). `dsd_state::symbol_timing_rate_hz` records the rate
+    `samplesPerSymbol` and `symbolCenter` are expressed at (0 reads as 48000,
+    `dsd_state_symbol_timing_rate()`). `initState()`, a preset and a manual selector (`-m2`, `-m3`, `-m4`) write base
+    values, in 48 kHz units, and nothing that reads options scales them for a rate: `-s`, a config's
+    `file_sample_rate` (`dsd_finalize_user_config_file_input_after_cli()`) and the setup wizard set the rate only.
+    The open carries the timing from the recorded rate to the one the input runs at: `openAudioInDevice()`, the one
+    open before a session runs, for a PCM input, Pulse or a symbol capture (the configured rate for a headerless
+    file, stdin, TCP, UDP and a symbol capture; a WAV header's; 48 kHz for a `.rrc` file and for Pulse), and the
+    radio stream's start for a radio input (`live_scanner_convert_symbol_timing()`, once the stream's output rate is
+    known and before frame sync matches the timing against it to pick the hunt's first profile; it also tells the
+    slicer's rescale that rate, `dsd_symbol_note_timing_rate()`, whose record outlives a session). So the result
+    does not depend on option order or on which input was named while parsing, and a rate the open replaces is
+    rounded once. `dsd_state_rescale_symbol_timing()` and `dsd_apply_decode_mode_symbol_timing()` record the rate
+    they leave the timing at, so every rate change keeps the record current, a caller that sets a rate through them
+    before the open is not converted twice, and a state an embedding host uses for another session is converted
+    from where its last session left it. `dsd_decode_mode_set_start_symbol_timing()` gives a preset applied before
+    the open its timing (the `-f` handler, a startup config, the wizard): a preset with one symbol rate sets its own
+    base values, also the presets whose own code writes none, and also after a manual selector (the last timing
+    choice wins); AUTO and TDMA keep timing one of the decoders they enable runs at, read at the recorded rate, and
+    take the 4800 default otherwise; the analog presets leave it. A live config apply settles the timing after its
+    input has settled (`cfg_settle_symbol_timing()`): a file-input config's follows the file's rate; for any other
+    config naming a preset, on a PCM input or a symbol capture, a single-rate mode the apply left as it was on a
+    session timed for it keeps the session's timing, any other single-rate mode gets its own at the running rate,
+    and a multi-rate mode keeps the session's. Tests: `RUNTIME_CLI_PARSE` (`test_start_symbol_timing_*`),
+    `CORE_AUDIO_INPUT_RATE` (`test_first_open_converts_base_timing`, `test_rate_helpers_record_the_timing_rate`),
+    `RUNTIME_DECODE_MODE` (`test_start_symbol_timing`), `RUNTIME_CONFIG_USER`, `RUNTIME_BOOTSTRAP_INTERACTIVE`,
+    `APP_COMMAND_QUEUE` (`test_mode_only_config_times_the_mode_for_the_rate`), `DECODE_START_TIMING`.
   - Decode presets (`include/dsd-neo/runtime/decode_mode.h`, `src/runtime/decode_mode.c`): the `-f` selector map is
     a table (`k_cli_presets`), and so are the presets (`k_decode_mode_presets`): `dsd_apply_decode_mode_preset()` looks
     the mode up before it changes anything, so a mode no preset implements (`DSDCFG_MODE_UNSET`, which a config's

@@ -159,6 +159,7 @@ dsd_apply_decode_mode_symbol_timing(dsdneoUserDecodeMode mode, int effective_inp
     decode_mode_base_symbol_timing(mode, &base_sps, &base_center);
     state->samplesPerSymbol = base_sps;
     state->symbolCenter = base_center;
+    state->symbol_timing_rate_hz = 48000;
 
     if (effective_input_rate_hz <= 0 || effective_input_rate_hz == 48000) {
         return 0;
@@ -201,17 +202,21 @@ dsd_decode_mode_set_start_symbol_timing(dsdneoUserDecodeMode mode, const dsd_opt
     }
     if (dsd_decode_mode_has_own_symbol_rate(mode)) {
         (void)dsd_apply_decode_mode_symbol_timing(mode, 48000, state);
-        state->symbol_timing_origin = DSD_SYMBOL_TIMING_BASE;
         return 1;
     }
-    /* A multi-rate preset keeps a start profile one of its decoders runs at, and only base values say which that is:
-       a reused state's live timing is at its last input's rate and stays the hunt's, as before. */
-    if ((mode != DSDCFG_MODE_AUTO && mode != DSDCFG_MODE_TDMA) || state->symbol_timing_origin != DSD_SYMBOL_TIMING_BASE
-        || decode_mode_enabled_decoder_starts_at(opts, state->samplesPerSymbol)) {
+    if (mode != DSDCFG_MODE_AUTO && mode != DSDCFG_MODE_TDMA) {
+        return 0;
+    }
+    /* A multi-rate preset keeps a start profile one of its decoders runs at. The timing in force is read at the rate
+       it is in: base values at 48 kHz, or on a state an earlier session used, that session's rate. */
+    const int rate_hz = dsd_state_symbol_timing_rate(state);
+    const int sps48 = (int)(((long long)state->samplesPerSymbol * 48000LL + (rate_hz / 2)) / rate_hz);
+    if (decode_mode_enabled_decoder_starts_at(opts, sps48)) {
         return 0;
     }
     state->samplesPerSymbol = 10;
     state->symbolCenter = 4;
+    state->symbol_timing_rate_hz = 48000;
     return 1;
 }
 

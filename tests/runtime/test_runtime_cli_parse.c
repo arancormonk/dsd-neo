@@ -10798,13 +10798,15 @@ start_timing_run(const start_timing_case* c, int* sps, int* center) {
         ok = openAudioInDevice(opts, state) == 0;
         if (!ok) {
             DSD_FPRINTF(stderr, "FAIL: start timing, %s: the input did not open\n", c->label);
-        } else if (state->symbol_timing_origin != DSD_SYMBOL_TIMING_LIVE) {
-            DSD_FPRINTF(stderr, "FAIL: start timing, %s: the open left the timing marked as base values\n", c->label);
+        } else if (state->symbol_timing_rate_hz != dsd_opts_current_input_timing_rate(opts)) {
+            DSD_FPRINTF(stderr, "FAIL: start timing, %s: the open recorded the timing at %d, the input runs at %d\n",
+                        c->label, state->symbol_timing_rate_hz, dsd_opts_current_input_timing_rate(opts));
             ok = 0;
         }
         closeAudioInDevice(opts);
-    } else if (state->symbol_timing_origin == DSD_SYMBOL_TIMING_LIVE) {
-        DSD_FPRINTF(stderr, "FAIL: start timing, %s: the parse marked the timing as converted\n", c->label);
+    } else if (state->symbol_timing_rate_hz != 48000) {
+        DSD_FPRINTF(stderr, "FAIL: start timing, %s: the parse left the timing recorded at %d\n", c->label,
+                    state->symbol_timing_rate_hz);
         ok = 0;
     }
     *sps = state->samplesPerSymbol;
@@ -11084,10 +11086,11 @@ test_start_symbol_timing_under_a_replay_request(void) {
     return rc;
 }
 
-/* An embedding host may run again on the state of its last session, or start a new session on it. A run that only
-   opens the input again finds the timing at the configured rate and converts nothing twice; a new start whose preset
-   sets base timing has it converted once more; one that sets none keeps the timing the last session left, which
-   follows a new -s as it always has. */
+/* An embedding host may run again on the state of its last session, or start a new session on it. The state records
+   the rate its timing is at, and each open converts from there: a run that only opens the input again converts
+   nothing twice; a new start whose preset sets base timing starts from 48 kHz again; one that sets none carries the
+   timing the last session left to the new input's rate, whatever -s said in between and also across a Pulse
+   session, whose rate -s never was. */
 static int
 test_start_symbol_timing_on_a_reused_state(void) {
     char in_path[1024];
@@ -11105,23 +11108,34 @@ test_start_symbol_timing_on_a_reused_state(void) {
     }
     initOpts(opts);
     initState(state);
-    static const char* const k_runs[][7] = {
-        {"dsd-neo", "-fs", "-s", "96000", "-i", "{in}", NULL}, /* the first session */
-        {NULL},                                                /* the same options run again: no new parse */
-        {"dsd-neo", "-fs", "-s", "96000", "-i", "{in}", NULL}, /* a new start that sets DMR's timing again */
-        {"dsd-neo", "-s", "96000", "-i", "{in}", NULL},        /* a new start with no preset, at the same rate */
-        {"dsd-neo", "-s", "48000", "-i", "{in}", NULL},        /* ... at another rate */
-        {"dsd-neo", "-s", "96000", "-fs", "-i", "{in}", NULL}, /* -s on the live timing, then a preset's base timing */
-        {"dsd-neo", "-f2", "-s", "48000", "-i", "{in}", NULL}, /* a preset's base timing, which -s leaves */
+
+    static const struct {
+        const char* args[8]; /* NULL first: the same options run again, with no new parse */
+        int want_sps;
+        int want_center;
+    } k_runs[] = {
+        {{"dsd-neo", "-fs", "-s", "96000", "-i", "{in}"}, 20, 8},  /* the first session */
+        {{NULL}, 20, 8},                                           /* run again as it is */
+        {{"dsd-neo", "-fs", "-s", "96000", "-i", "{in}"}, 20, 8},  /* a new start that sets DMR's timing again */
+        {{"dsd-neo", "-s", "96000", "-i", "{in}"}, 20, 8},         /* a new start with no preset, at the same rate */
+        {{"dsd-neo", "-s", "48000", "-i", "{in}"}, 10, 4},         /* ... at another rate */
+        {{"dsd-neo", "-s", "96000", "-fs", "-i", "{in}"}, 20, 8},  /* -s, then a preset's base timing */
+        {{"dsd-neo", "-f2", "-s", "48000", "-i", "{in}"}, 8, 3},   /* a preset's base timing, which -s leaves */
+        {{"dsd-neo", "-fs", "-s", "96000", "-i", "pulse"}, 10, 4}, /* Pulse: 48 kHz whatever -s says */
+        {{"dsd-neo", "-i", "{in}"}, 20, 8},                        /* then the 96 kHz file, no preset */
+        {{"dsd-neo", "-fs", "-s", "96000", "-i", "pulse"}, 10, 4},
+        {{"dsd-neo", "-s", "48000", "-i", "{in}"}, 10, 4},         /* then a 48 kHz file */
+        {{"dsd-neo", "-fi", "-s", "96000", "-i", "{in}"}, 40, 18}, /* NXDN48 at 96 kHz */
+        {{"dsd-neo", "-ft", "-mc", "-i", "{in}"}, 20, 8},          /* then TDMA: no decoder of its runs at 2400 */
     };
-    static const int k_want[][2] = {{20, 8}, {20, 8}, {20, 8}, {20, 8}, {10, 4}, {20, 8}, {8, 3}};
+
     int rc = 0;
     for (size_t r = 0; r < sizeof k_runs / sizeof k_runs[0]; r++) {
-        static char storage[7][1100];
-        char* argv[7] = {NULL};
+        static char storage[8][1100];
+        char* argv[9] = {NULL};
         int argc = 0;
-        for (; argc < 6 && k_runs[r][argc] != NULL; argc++) {
-            start_timing_fill(k_runs[r][argc], in_path, storage[argc], sizeof storage[argc]);
+        for (; argc < 8 && k_runs[r].args[argc] != NULL; argc++) {
+            start_timing_fill(k_runs[r].args[argc], in_path, storage[argc], sizeof storage[argc]);
             argv[argc] = storage[argc];
         }
         int argc_effective = 0;
@@ -11133,9 +11147,10 @@ test_start_symbol_timing_on_a_reused_state(void) {
         }
         const int opened = openAudioInDevice(opts, state);
         closeAudioInDevice(opts);
-        if (opened != 0 || state->samplesPerSymbol != k_want[r][0] || state->symbolCenter != k_want[r][1]) {
+        if (opened != 0 || state->samplesPerSymbol != k_runs[r].want_sps
+            || state->symbolCenter != k_runs[r].want_center) {
             DSD_FPRINTF(stderr, "FAIL: start timing on a reused state, run %zu: open=%d %d/%d, want %d/%d\n", r, opened,
-                        state->samplesPerSymbol, state->symbolCenter, k_want[r][0], k_want[r][1]);
+                        state->samplesPerSymbol, state->symbolCenter, k_runs[r].want_sps, k_runs[r].want_center);
             rc = 1;
         }
     }

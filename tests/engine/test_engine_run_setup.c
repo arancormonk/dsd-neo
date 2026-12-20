@@ -85,6 +85,12 @@ static int g_m17_capture_kept_at_start = -1;
 static int g_m17_capture_kept_after = 0;
 static long long g_m17_capture_bytes = 0;
 static int g_fake_rtl_context = 0;
+/* The output rate the started stream reports (issue #1027), and the symbol timing the start hook found: the run
+   carries its starting timing to that rate before the session starts. */
+static unsigned int g_rtl_output_rate_hz = 48000U;
+static int g_start_sps = 0;
+static int g_start_center = 0;
+static int g_start_timing_rate_hz = 0;
 /* The options the stream was created with, and the replay centre they held then (issue #575). */
 static dsd_opts* g_rtl_create_opts = NULL;
 static uint32_t g_rtl_create_replay_center = 0U;
@@ -100,6 +106,11 @@ __wrap_rtl_stream_create(dsd_opts* opts, RtlSdrContext** out_ctx) {
     g_rtl_create_calls++;
     *out_ctx = g_rtl_create_result == 0 ? (RtlSdrContext*)&g_fake_rtl_context : NULL;
     return g_rtl_create_result;
+}
+
+unsigned int
+__wrap_dsd_rtl_stream_output_rate(void) {
+    return g_rtl_output_rate_hz;
 }
 
 int
@@ -173,6 +184,9 @@ reset_rtl_start_fakes(int create_result, int start_result) {
     g_rtl_create_opts = NULL;
     g_rtl_create_replay_center = 0U;
     g_rtl_start_replay_center = 0U;
+    g_start_sps = 0;
+    g_start_center = 0;
+    g_start_timing_rate_hz = 0;
 }
 #endif
 
@@ -873,9 +887,15 @@ typedef struct {
 static int
 count_radio_start_and_stop(dsd_opts* opts, dsd_state* state, void* context) {
     (void)opts;
-    (void)state;
     radio_start_probe* probe = (radio_start_probe*)context;
     probe->starts++;
+#ifdef DSD_NEO_TEST_RTL_START_WRAP
+    g_start_sps = state->samplesPerSymbol;
+    g_start_center = state->symbolCenter;
+    g_start_timing_rate_hz = state->symbol_timing_rate_hz;
+#else
+    (void)state;
+#endif
     probe->waits_at_start = g_rtl_wait_calls;
     if (probe->capture != NULL) {
         g_m17_capture_kept_at_start = capture_keeps_earlier_bytes(probe->capture);
@@ -990,6 +1010,39 @@ test_rtl_run_honours_a_host_stop_before_the_wait(void) {
         }
         test_rc |= expect_true("the run releases its stream", ctx_left == 0);
     }
+    reset_rtl_start_fakes(0, 0);
+    return test_rc;
+}
+
+/* Issue #1027: a radio run carries its starting symbol timing, base values in 48 kHz units, to the output rate its
+   stream started on, before the session starts: frame sync picks the hunt's first profile by matching the timing
+   against that rate, and 10 samples per symbol read at a 24 kHz output named the 2400 profile, so AUTO started there.
+   At a 48 kHz output nothing moves. The state records the rate either way. */
+static int
+test_rtl_run_carries_the_start_timing_to_the_output_rate(void) {
+    static const struct {
+        unsigned int rate_hz;
+        int want_sps;
+        int want_center;
+    } k_rows[] = {{48000U, 10, 4}, {24000U, 5, 2}, {96000U, 20, 8}, {12000U, 3, 1}};
+
+    int test_rc = 0;
+    for (size_t i = 0; i < sizeof k_rows / sizeof k_rows[0]; i++) {
+        int starts = 0;
+        int waits_at_start = 0;
+        int rtl_started = 0;
+        int ctx_left = 0;
+        g_rtl_output_rate_hz = k_rows[i].rate_hz;
+        const int rc = run_radio_with_setup_result(0, 0, &starts, &waits_at_start, &rtl_started, &ctx_left);
+        if (rc != 0 || starts != 1 || g_start_sps != k_rows[i].want_sps || g_start_center != k_rows[i].want_center
+            || g_start_timing_rate_hz != (int)k_rows[i].rate_hz) {
+            DSD_FPRINTF(stderr, "FAIL: start timing at a %u Hz output: rc=%d starts=%d %d/%d at %d, want %d/%d\n",
+                        k_rows[i].rate_hz, rc, starts, g_start_sps, g_start_center, g_start_timing_rate_hz,
+                        k_rows[i].want_sps, k_rows[i].want_center);
+            test_rc = 1;
+        }
+    }
+    g_rtl_output_rate_hz = 48000U;
     reset_rtl_start_fakes(0, 0);
     return test_rc;
 }
@@ -3223,6 +3276,7 @@ main(void) {
     rc |= test_m17_stream_encoder_propagates_rtl_start_failures();
     rc |= test_rtl_run_clears_a_stale_replay_centre();
     rc |= test_rtl_run_waits_for_the_receiver_set_up();
+    rc |= test_rtl_run_carries_the_start_timing_to_the_output_rate();
     rc |= test_rtl_run_honours_a_host_stop_before_the_wait();
     rc |= test_if_audio_run_is_a_radio_input();
 #endif

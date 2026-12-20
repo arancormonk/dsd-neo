@@ -5441,14 +5441,17 @@ cfg_settle_symbol_timing(dsd_opts* opts, dsd_state* state, const dsdneoUserConfi
                          int old_symbol_center, int old_jitter) {
     apply_cfg_file_runtime_rate(opts, state, cfg, old_runtime_input_rate, old_samples_per_symbol, old_symbol_center,
                                 old_jitter);
-    if (!cfg->has_mode || !dsd_decode_mode_has_preset(cfg->decode_mode)
-        || cfg_file_runtime_should_apply(opts, state, cfg) || old_input_type == AUDIO_IN_RTL
-        || opts->audio_in_type == AUDIO_IN_RTL) {
+    if (old_input_type == AUDIO_IN_RTL || opts->audio_in_type == AUDIO_IN_RTL) {
         return;
     }
     int rate_hz = dsd_opts_current_input_timing_rate(opts);
     if (rate_hz <= 0) {
         rate_hz = 48000;
+    }
+    if (!cfg->has_mode || !dsd_decode_mode_has_preset(cfg->decode_mode)
+        || cfg_file_runtime_should_apply(opts, state, cfg)) {
+        state->symbol_timing_rate_hz = rate_hz; /* whatever the steps above did, the timing is the running input's */
+        return;
     }
     const dsdneoUserDecodeMode mode = dsd_infer_decode_mode_preset_exact(opts);
     if (dsd_decode_mode_has_own_symbol_rate(mode)) {
@@ -5460,9 +5463,8 @@ cfg_settle_symbol_timing(dsd_opts* opts, dsd_state* state, const dsdneoUserConfi
         }
     }
     restore_symbol_timing_snapshot(state, old_samples_per_symbol, old_symbol_center, old_jitter);
-    if (old_runtime_input_rate > 0 && old_runtime_input_rate != rate_hz) {
-        dsd_state_rescale_symbol_timing(state, old_runtime_input_rate, rate_hz);
-    }
+    /* The session's timing, at the rate it ran at: carried to the running rate, which the state records. */
+    dsd_state_rescale_symbol_timing(state, old_runtime_input_rate > 0 ? old_runtime_input_rate : rate_hz, rate_hz);
 }
 
 /* A running file input that a config moves to a symbol capture (.bin, .raw, .sym): opened by the input switch

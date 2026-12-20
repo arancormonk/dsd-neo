@@ -1427,13 +1427,12 @@ test_startup_rrc_runs_at_48k(void) {
     dsd_opts* opts = alloc_opts();
     dsd_state* state = alloc_state();
     if (rc == 0 && opts && state) {
-        /* A state whose timing is at the configured rate already (DSD_SYMBOL_TIMING_LIVE: a host running again on the
-           state of its last session, issue #1027). A session's first open, on base timing, is
-           test_first_open_converts_base_timing()'s. */
+        /* A state whose timing is at the configured rate already (a host running again on the state of its last
+           session, issue #1027). A session's first open, on base timing, is test_first_open_converts_base_timing()'s. */
         dsd_opts_apply_input_sample_rate(opts, 96000);
         state->samplesPerSymbol = 20;
         state->symbolCenter = 9;
-        state->symbol_timing_origin = DSD_SYMBOL_TIMING_LIVE;
+        state->symbol_timing_rate_hz = 96000;
         DSD_SNPRINTF(opts->audio_in_dev, sizeof opts->audio_in_dev, "%s", "capture.rrc");
         rc |= expect_int_eq("the .rrc opens", openAudioInDevice(opts, state), 0);
         rc |= expect_true("read at 48 kHz",
@@ -1449,7 +1448,7 @@ test_startup_rrc_runs_at_48k(void) {
         opts->audio_in_type = AUDIO_IN_PULSE;
         state->samplesPerSymbol = 20;
         state->symbolCenter = 9;
-        state->symbol_timing_origin = DSD_SYMBOL_TIMING_LIVE;
+        state->symbol_timing_rate_hz = 96000;
         DSD_SNPRINTF(opts->audio_in_dev, sizeof opts->audio_in_dev, "%s", "header.wav");
         rc |= expect_int_eq("the WAV opens", openAudioInDevice(opts, state), 0);
         rc |= expect_int_eq("at its header's rate", opts->wav_sample_rate, 48000);
@@ -1465,42 +1464,47 @@ test_startup_rrc_runs_at_48k(void) {
     return rc;
 }
 
-/* Issue #1027: a session's first open finds the symbol timing in 48 kHz units (base values: no option scales them for
-   a rate) and carries it once to the rate the opened input runs at: the configured rate for a headerless file and a
-   symbol capture, the header's for a WAV, 48 kHz for a .rrc file. The timing used to be scaled for the configured rate
-   while the options were read and again at the open, so a rate the open replaced was rounded twice: 10 samples per
-   symbol went to 2 at 11025 Hz and came back from a 48 kHz header as 9. Whatever opens, the timing is marked as the
-   running input's. */
+/* Issue #1027: the open carries the symbol timing from the rate the state records to the rate the opened input runs
+   at. A session's first open finds 48 kHz units (base values: no option scales them for a rate) and converts once: to
+   the configured rate for a headerless file and a symbol capture, the header's for a WAV, 48 kHz for a .rrc file and
+   for Pulse. The timing used to be scaled for the configured rate while the options were read and again at the open,
+   so a rate the open replaced was rounded twice: 10 samples per symbol went to 2 at 11025 Hz and came back from a
+   48 kHz header as 9. A state an earlier session left at another rate is converted from that rate, whatever the
+   options say now, and one already at the input's rate is left. */
 static int
 test_first_open_converts_base_timing(void) {
     static const struct {
         const char* label;
-        const char* name;   /* the file, made as its suffix says */
+        const char* name;   /* the file, made as its suffix says; "pulse" is the Pulse input */
         int header_rate_hz; /* a .wav's */
         int configured_hz;  /* -s */
-        int base_sps;
-        int base_center;
-        unsigned origin;
+        int sps;
+        int center;
+        int timing_rate_hz; /* the rate the state records for them: 48000 on a session's first open */
         int want_rate_hz;
         int want_sps;
         int want_center;
     } k_rows[] = {
-        {"11025 configured, 48 kHz header", "a.wav", 48000, 11025, 10, 4, DSD_SYMBOL_TIMING_BASE, 48000, 10, 4},
-        {"22050 configured, 96 kHz header, NXDN48", "b.wav", 96000, 22050, 20, 9, DSD_SYMBOL_TIMING_BASE, 96000, 40,
-         18},
-        {"32000 header", "c.wav", 32000, 48000, 10, 4, DSD_SYMBOL_TIMING_BASE, 32000, 7, 3},
-        {"48 kHz header and rate", "d.wav", 48000, 48000, 8, 3, DSD_SYMBOL_TIMING_BASE, 48000, 8, 3},
-        {"96 kHz header and rate", "e.wav", 96000, 96000, 10, 4, DSD_SYMBOL_TIMING_BASE, 96000, 20, 8},
-        {"11025 configured, .rrc", "f.rrc", 0, 11025, 10, 4, DSD_SYMBOL_TIMING_BASE, 48000, 10, 4},
-        {"96000 configured, .rrc", "g.rrc", 0, 96000, 10, 4, DSD_SYMBOL_TIMING_BASE, 48000, 10, 4},
-        {"headerless at 96 kHz", "h.pcm", 0, 96000, 10, 4, DSD_SYMBOL_TIMING_BASE, 96000, 20, 8},
-        {"headerless at 44100", "i.pcm", 0, 44100, 8, 3, DSD_SYMBOL_TIMING_BASE, 44100, 7, 3},
-        {"headerless at 8000, brought to 48 kHz", "j.pcm", 0, 8000, 5, 2, DSD_SYMBOL_TIMING_BASE, 48000, 5, 2},
-        {"a float symbol capture at 96 kHz", "k.sym", 0, 96000, 10, 4, DSD_SYMBOL_TIMING_BASE, 96000, 20, 8},
-        {"a dibit symbol capture at 96 kHz", "l.bin", 0, 96000, 20, 9, DSD_SYMBOL_TIMING_BASE, 96000, 40, 18},
-        /* A state its last session left at the configured rate is converted only for a rate the open replaces. */
-        {"live timing, headerless", "n.pcm", 0, 96000, 20, 8, DSD_SYMBOL_TIMING_LIVE, 96000, 20, 8},
-        {"live timing, 48 kHz header", "o.wav", 48000, 96000, 20, 8, DSD_SYMBOL_TIMING_LIVE, 48000, 10, 4},
+        {"11025 configured, 48 kHz header", "a.wav", 48000, 11025, 10, 4, 48000, 48000, 10, 4},
+        {"22050 configured, 96 kHz header, NXDN48", "b.wav", 96000, 22050, 20, 9, 48000, 96000, 40, 18},
+        {"32000 header", "c.wav", 32000, 48000, 10, 4, 48000, 32000, 7, 3},
+        {"48 kHz header and rate", "d.wav", 48000, 48000, 8, 3, 48000, 48000, 8, 3},
+        {"96 kHz header and rate", "e.wav", 96000, 96000, 10, 4, 48000, 96000, 20, 8},
+        {"11025 configured, .rrc", "f.rrc", 0, 11025, 10, 4, 48000, 48000, 10, 4},
+        {"96000 configured, .rrc", "g.rrc", 0, 96000, 10, 4, 48000, 48000, 10, 4},
+        {"headerless at 96 kHz", "h.pcm", 0, 96000, 10, 4, 48000, 96000, 20, 8},
+        {"headerless at 44100", "i.pcm", 0, 44100, 8, 3, 48000, 44100, 7, 3},
+        {"headerless at 8000, brought to 48 kHz", "j.pcm", 0, 8000, 5, 2, 48000, 48000, 5, 2},
+        {"a float symbol capture at 96 kHz", "k.sym", 0, 96000, 10, 4, 48000, 96000, 20, 8},
+        {"a dibit symbol capture at 96 kHz", "l.bin", 0, 96000, 20, 9, 48000, 96000, 40, 18},
+        {"Pulse with 96000 configured", "pulse", 0, 96000, 10, 4, 48000, 48000, 10, 4},
+        {"a state that records no rate", "m.pcm", 0, 96000, 10, 4, 0, 96000, 20, 8},
+        /* a state an earlier session used */
+        {"timing at 96 kHz, headerless at 96 kHz", "n.pcm", 0, 96000, 20, 8, 96000, 96000, 20, 8},
+        {"timing at 96 kHz, 48 kHz header", "o.wav", 48000, 96000, 20, 8, 96000, 48000, 10, 4},
+        {"timing at 96 kHz, headerless at 48 kHz", "p.pcm", 0, 48000, 20, 8, 96000, 48000, 10, 4},
+        {"timing at 96 kHz, then Pulse", "pulse", 0, 96000, 20, 8, 96000, 48000, 10, 4},
+        {"Pulse's timing, then a 96 kHz file", "q.pcm", 0, 96000, 10, 4, 48000, 96000, 20, 8},
     };
 
     dsd_test_temp_cwd cwd;
@@ -1511,28 +1515,32 @@ test_first_open_converts_base_timing(void) {
     int rc = 0;
     for (size_t i = 0; i < sizeof k_rows / sizeof k_rows[0]; i++) {
         const char* suffix = strrchr(k_rows[i].name, '.');
-        const int made = strcmp(suffix, ".wav") == 0 ? write_test_wav(k_rows[i].name, 1, k_rows[i].header_rate_hz,
-                                                                      SF_FORMAT_WAV | SF_FORMAT_PCM_16, 0)
-                                                     : write_private_bytes(k_rows[i].name, k_raw, sizeof k_raw);
+        int made = 0;
+        if (suffix != NULL && strcmp(suffix, ".wav") == 0) {
+            made = write_test_wav(k_rows[i].name, 1, k_rows[i].header_rate_hz, SF_FORMAT_WAV | SF_FORMAT_PCM_16, 0);
+        } else if (suffix != NULL) {
+            made = write_private_bytes(k_rows[i].name, k_raw, sizeof k_raw);
+        }
         dsd_opts* opts = alloc_opts();
         dsd_state* state = alloc_state();
         if (made != 0 || !opts || !state) {
             DSD_FPRINTF(stderr, "FAIL: first open, %s: setup\n", k_rows[i].label);
             rc = 1;
         } else {
+            opts->pulse_digi_rate_in = 48000;
             dsd_opts_apply_input_sample_rate(opts, k_rows[i].configured_hz);
             opts->audio_in_type = AUDIO_IN_PULSE; /* as the options are before the first open */
-            state->samplesPerSymbol = k_rows[i].base_sps;
-            state->symbolCenter = k_rows[i].base_center;
-            state->symbol_timing_origin = (uint8_t)k_rows[i].origin;
+            state->samplesPerSymbol = k_rows[i].sps;
+            state->symbolCenter = k_rows[i].center;
+            state->symbol_timing_rate_hz = k_rows[i].timing_rate_hz;
             DSD_SNPRINTF(opts->audio_in_dev, sizeof opts->audio_in_dev, "%s", k_rows[i].name);
             const int opened = openAudioInDevice(opts, state);
             if (opened != 0 || dsd_opts_current_input_timing_rate(opts) != k_rows[i].want_rate_hz
                 || state->samplesPerSymbol != k_rows[i].want_sps || state->symbolCenter != k_rows[i].want_center
-                || state->symbol_timing_origin != DSD_SYMBOL_TIMING_LIVE) {
-                DSD_FPRINTF(stderr, "FAIL: first open, %s: open=%d rate=%d %d/%d origin=%u, want rate=%d %d/%d live\n",
+                || state->symbol_timing_rate_hz != k_rows[i].want_rate_hz) {
+                DSD_FPRINTF(stderr, "FAIL: first open, %s: open=%d rate=%d %d/%d recorded=%d, want rate=%d %d/%d\n",
                             k_rows[i].label, opened, dsd_opts_current_input_timing_rate(opts), state->samplesPerSymbol,
-                            state->symbolCenter, (unsigned)state->symbol_timing_origin, k_rows[i].want_rate_hz,
+                            state->symbolCenter, state->symbol_timing_rate_hz, k_rows[i].want_rate_hz,
                             k_rows[i].want_sps, k_rows[i].want_center);
                 rc = 1;
             }
@@ -1540,9 +1548,55 @@ test_first_open_converts_base_timing(void) {
         }
         free_opts(opts);
         free(state);
-        (void)remove(k_rows[i].name);
+        if (suffix != NULL) {
+            (void)remove(k_rows[i].name);
+        }
     }
     rc |= expect_int_eq("first open temp directory removed", dsd_test_temp_cwd_leave(&cwd), 0);
+    return rc;
+}
+
+/* The shared rescale and the preset timing record the rate they leave the timing at, so a caller that sets a rate
+   through them before the open (dsd_audio_apply_input_sample_rate(), dsd_apply_decode_mode_symbol_timing()) is not
+   converted a second time by it (issue #1027). */
+static int
+test_rate_helpers_record_the_timing_rate(void) {
+    dsd_test_temp_cwd cwd;
+    if (dsd_test_temp_cwd_enter(&cwd, "dsdneo_rate_record") != 0) {
+        return 1;
+    }
+    static const short k_raw[64] = {0};
+    int rc = write_private_bytes("in.pcm", k_raw, sizeof k_raw);
+    dsd_opts* opts = alloc_opts();
+    dsd_state* state = alloc_state();
+    if (rc == 0 && opts && state) {
+        opts->wav_decimator = 48000;
+        dsd_opts_apply_input_sample_rate(opts, 48000);
+        state->samplesPerSymbol = 10;
+        state->symbolCenter = 4;
+        state->symbol_timing_rate_hz = 48000;
+        dsd_audio_apply_input_sample_rate(opts, state, 48000, 96000);
+        rc |= expect_int_eq("the helper scales the timing", state->samplesPerSymbol, 20);
+        rc |= expect_int_eq("and records its rate", state->symbol_timing_rate_hz, 96000);
+        opts->audio_in_type = AUDIO_IN_PULSE;
+        DSD_SNPRINTF(opts->audio_in_dev, sizeof opts->audio_in_dev, "%s", "in.pcm");
+        rc |= expect_int_eq("the 96 kHz file opens", openAudioInDevice(opts, state), 0);
+        rc |= expect_int_eq("on the timing the helper set", state->samplesPerSymbol, 20);
+        rc |= expect_int_eq("its centre", state->symbolCenter, 8);
+        closeAudioInDevice(opts);
+        dsd_state_rescale_symbol_timing(state, 96000, 96000);
+        rc |= expect_int_eq("a rescale to the same rate records it", state->symbol_timing_rate_hz, 96000);
+        dsd_state_rescale_symbol_timing(state, 96000, 48000);
+        rc |= expect_int_eq("a rescale records the new rate", state->symbol_timing_rate_hz, 48000);
+        rc |= expect_int_eq("and scales", state->samplesPerSymbol, 10);
+        rc |= expect_int_eq("no state reads as 48 kHz", dsd_state_symbol_timing_rate(NULL), 48000);
+    } else {
+        rc = 1;
+    }
+    free_opts(opts);
+    free(state);
+    (void)remove("in.pcm");
+    rc |= expect_int_eq("rate record temp directory removed", dsd_test_temp_cwd_leave(&cwd), 0);
     return rc;
 }
 
@@ -1850,6 +1904,7 @@ main(void) {
     rc |= test_extensionless_headerless_file_opens_raw();
     rc |= test_startup_rrc_runs_at_48k();
     rc |= test_first_open_converts_base_timing();
+    rc |= test_rate_helpers_record_the_timing_rate();
 #if !DSD_PLATFORM_WIN_NATIVE
     rc |= test_a_device_named_directly_opens_headless();
 #endif

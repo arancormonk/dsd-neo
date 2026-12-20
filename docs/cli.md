@@ -1537,8 +1537,9 @@ Android session whose saved extra arguments carry one refuses to start the same 
   own symbol timing whatever came before it: `-fi -fs` is DMR on DMR's timing (it used to keep NXDN48's 20 samples
   per symbol at 48 kHz, where DMR never synchronized). Auto and `-ft` span several symbol rates and have no starting
   timing of their own. They keep the one chosen before them when one of their decoders runs at it: `-f2 -fa -mq`
-  starts the hunt on the 6000 profile and `-fi -fa` on the 2400 one, at every input rate. When none does (`-fi -ft`,
-  `-fT -fa`) they start on the 4800 default. NXDN96 runs at 4800 symbols/s and starts there like DMR (10 samples per
+  starts the hunt on the 6000 profile and `-fi -fa` on the 2400 one, at any input rate at which the profiles differ
+  in whole samples per symbol (at a 12 kHz output 4800 and 6000 symbols/s both come to 2 or 3 samples, and the hunt
+  starts on 4800). When none does (`-fi -ft`, `-fT -fa`) they start on the 4800 default. NXDN96 runs at 4800 symbols/s and starts there like DMR (10 samples per
   symbol at 48 kHz); it used to start on NXDN48's timing, where `-fn` on an audio file never synchronized. `-fn -fa`
   therefore starts Auto on the 4800 profile; use `-fi -fa` for the 2400 one.
   With `-T` on an NXDN Type-C system (NXDN48 or NXDN96), the decoder keeps to the site whose control channel it chose:

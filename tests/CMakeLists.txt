@@ -11477,6 +11477,7 @@ if(NOT APPLE AND (CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang"))
             "-Wl,--wrap=rtl_stream_read_ex"
             "-Wl,--wrap=rtl_stream_stop"
             "-Wl,--wrap=rtl_stream_destroy"
+            "-Wl,--wrap=dsd_rtl_stream_output_rate"
             "-Wl,--wrap=Connect"
             "-Wl,--wrap=RigctlRebindPeer"
             "-Wl,--wrap=SetScanRowModulation"

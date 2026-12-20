@@ -1868,30 +1868,28 @@ dsd_audio_open_extension_input(dsd_opts* opts, dsd_state* state, const char* ext
     return dsd_audio_open_fallback_file_input(opts, state, old_effective_input_rate);
 }
 
-/* The opened input's part of the one conversion of base symbol timing (issue #1027). An input that runs at the
-   configured rate (a PCM file, a pipe, stdin, TCP or UDP audio, and a symbol capture, whose pacing and rate readout
-   use the same timing) has its 48 kHz values carried to that rate; a file whose own rate replaced the configured one
-   (@p rate_replaced: a WAV header's, a .rrc file's) was carried there as the rate was applied. Pulse runs at 48 kHz.
-   For these the timing is the running input's from here on. A radio input's output rate is known only once its
-   stream has started: the engine converts there, and the mark stays until then. */
+/* The symbol timing carried to the rate the opened input runs at, from the rate it is recorded at (issue #1027): base
+   values, in 48 kHz units, on a session's first open, or what an earlier session on the same state left. The
+   configured rate for an input that runs at it (a PCM file, a pipe, stdin, TCP or UDP audio, and a symbol capture,
+   whose pacing and rate readout use the same timing), and Pulse's capture rate. A file whose own rate replaced the
+   configured one (a WAV header's, a .rrc file's) was carried there as that rate was applied, so nothing is left to do
+   for it. A radio input's output rate is known only once its stream has started: the engine converts there. */
 static void
-dsd_audio_convert_base_symbol_timing(const dsd_opts* opts, dsd_state* state, int timing_is_base, int rate_replaced) {
-    if (opts->audio_in_type == AUDIO_IN_RTL) {
-        return;
-    }
-    state->symbol_timing_origin = DSD_SYMBOL_TIMING_LIVE;
-    if (!timing_is_base || rate_replaced) {
-        return;
-    }
+dsd_audio_convert_symbol_timing(const dsd_opts* opts, dsd_state* state) {
     switch (opts->audio_in_type) {
+        case AUDIO_IN_PULSE:
         case AUDIO_IN_WAV:
         case AUDIO_IN_STDIN:
         case AUDIO_IN_UDP:
         case AUDIO_IN_TCP:
         case AUDIO_IN_SYMBOL_BIN:
-        case AUDIO_IN_SYMBOL_FLT:
-            dsd_state_rescale_symbol_timing(state, 48000, dsd_opts_effective_input_rate(opts));
+        case AUDIO_IN_SYMBOL_FLT: {
+            const int rate_hz = dsd_opts_current_input_timing_rate(opts);
+            if (rate_hz > 0) {
+                dsd_state_rescale_symbol_timing(state, dsd_state_symbol_timing_rate(state), rate_hz);
+            }
             break;
+        }
         default: break;
     }
 }
@@ -1901,14 +1899,11 @@ openAudioInDevice(dsd_opts* opts, dsd_state* state) {
     if (opts == NULL || state == NULL) {
         return -1;
     }
-    /* The rate the symbol timing is in when the input opens (issue #1027). A session's first open finds base values,
-       in 48 kHz units: no option scaled them for a rate (-s, a config's file rate and the setup wizard only set the
-       rate), so a rate the open replaces (a WAV header's, a .rrc file's 48 kHz) costs no second rounding. A state an
-       embedding host runs again without a new start holds the timing its last session left, at the configured rate,
-       as before. */
-    const int timing_is_base = state->symbol_timing_origin != DSD_SYMBOL_TIMING_LIVE;
-    int old_effective_input_rate = timing_is_base ? 48000 : dsd_opts_effective_input_rate(opts);
-    const int raw_rate_at_entry = opts->wav_sample_rate;
+    /* The rate the symbol timing is in when the input opens (issue #1027): the rate the state records. A session's
+       first open finds base values, in 48 kHz units: no option scaled them for a rate (-s, a config's file rate and
+       the setup wizard only set the rate), so a rate the open replaces (a WAV header's, a .rrc file's 48 kHz) costs no
+       second rounding. On a state an embedding host uses again it is the rate its last session left the timing at. */
+    int old_effective_input_rate = dsd_state_symbol_timing_rate(state);
     int named_input_status;
 
     dsd_audio_release_input_sources(opts);
@@ -1926,7 +1921,7 @@ openAudioInDevice(dsd_opts* opts, dsd_state* state) {
         }
     }
 
-    dsd_audio_convert_base_symbol_timing(opts, state, timing_is_base, opts->wav_sample_rate != raw_rate_at_entry);
+    dsd_audio_convert_symbol_timing(opts, state);
 
     if (opts->split == 1) {
         DSD_FPRINTF(stderr, "Audio In Device: %s\n", opts->audio_in_dev);

@@ -4926,10 +4926,8 @@ cli_report_short_opt_error(int c, int argc, char** argv) {
             }                                                                                                          \
             const int sr = (int)parsed_sr;                                                                             \
             opts->input_rate_cli_seen = 1; /* bootstrap keeps this rate over a config's file rate (issue #931) */      \
-            const int old_effective_rate = dsd_opts_effective_input_rate(opts);                                        \
             dsd_opts_clear_staged_file_sample_rate(opts);                                                              \
             dsd_opts_apply_input_sample_rate(opts, sr);                                                                \
-            cli_rescale_live_symbol_timing(state, old_effective_rate, dsd_opts_effective_input_rate(opts));            \
             LOG_INFO("NOTICE: WAV input sample rate: %d Hz (interp=%d)\n", opts->wav_sample_rate,                      \
                      opts->wav_interpolator);                                                                          \
             break;                                                                                                     \
@@ -5102,16 +5100,7 @@ cli_seed_manual_p25_identity(dsd_state* state, int seen) {
    its input's rate. */
 static void
 cli_note_base_symbol_timing(dsd_state* state) {
-    state->symbol_timing_origin = DSD_SYMBOL_TIMING_BASE;
-}
-
-/* -s on a state whose timing is live: an embedding host's next session on the state of its last, which no selector has
-   given base timing yet. The timing follows the rate as it always has; base timing is left for the open. */
-static void
-cli_rescale_live_symbol_timing(dsd_state* state, int old_effective_rate_hz, int new_effective_rate_hz) {
-    if (state->symbol_timing_origin == DSD_SYMBOL_TIMING_LIVE) {
-        dsd_state_rescale_symbol_timing(state, old_effective_rate_hz, new_effective_rate_hz);
-    }
+    state->symbol_timing_rate_hz = 48000;
 }
 
 static int
