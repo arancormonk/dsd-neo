@@ -208,3 +208,16 @@ cpp_environment_access(const char* name) {
     dsd_qt::applyQmlGcPolicy();
     consume(a, b, c, d, e, f, g);
 }
+
+void
+cpp_symbol_timing_writes(dsd_state* state, dsd_state& ref) {
+    // ruleid: dsd-neo.symbol-timing-through-setters
+    state->samplesPerSymbol = 10;
+    // ruleid: dsd-neo.symbol-timing-through-setters
+    ref.symbolCenter = 4;
+    // ok: dsd-neo.symbol-timing-through-setters
+    dsd_state_set_symbol_timing(state, 10, 4, 4800);
+    // ok: dsd-neo.symbol-timing-through-setters
+    const int centre = ref.symbolCenter;
+    (void)centre;
+}

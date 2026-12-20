@@ -767,6 +767,75 @@ rules:
       - pattern: '#include "tea3.h"'
       - pattern: '#include <tea3.h>'
 
+  # The symbol timing (dsd_state::samplesPerSymbol and symbolCenter) is a timing
+  # for one symbol rate, which dsd_state::symbol_timing_symbol_rate_hz records.
+  # A writer that assigns the pair itself leaves that record naming the rate of
+  # the timing before, so a later change of sample rate would re-derive the
+  # wrong timing. Every write goes through a setter in <dsd-neo/core/state.h>,
+  # which either states the symbol rate or says that the write is not a timing
+  # (a direct output's per-symbol span, the centre nudge). Matched by field
+  # name on any struct, also inside a macro body: a struct that saves a copy of
+  # the pair names its fields otherwise.
+  - id: dsd-neo.symbol-timing-through-setters
+    languages: [c, cpp]
+    severity: ERROR
+    message: >-
+      Direct write to samplesPerSymbol or symbolCenter. Store a timing with dsd_state_set_symbol_timing(), which also
+      records the symbol rate it stands for (dsd_state::symbol_timing_symbol_rate_hz, issue #1027); a per-symbol span
+      of a radio direct output with dsd_state_set_symbol_span(); a moved centre with dsd_state_set_symbol_center().
+      All three are in <dsd-neo/core/state.h>.
+    paths:
+      include:
+        - /android/**
+        - /apps/**
+        - /include/**
+        - /src/**
+      exclude:
+        - /android/third_party/**
+        - /src/third_party/**
+        # The setters and the rescale.
+        - /include/dsd-neo/core/state.h
+    pattern-either:
+      - patterns:
+          - pattern-either:
+              - pattern: '$S->$F = $V'
+              - pattern: '$S->$F += $V'
+              - pattern: '$S->$F -= $V'
+              - pattern: '$S->$F *= $V'
+              - pattern: '$S->$F /= $V'
+              - pattern: '$S->$F %= $V'
+              - pattern: '$S->$F <<= $V'
+              - pattern: '$S->$F >>= $V'
+              - pattern: '$S->$F &= $V'
+              - pattern: '$S->$F |= $V'
+              - pattern: '$S->$F ^= $V'
+              - pattern: '$S->$F++'
+              - pattern: '$S->$F--'
+              - pattern: '++$S->$F'
+              - pattern: '--$S->$F'
+              - pattern: '$S.$F = $V'
+              - pattern: '$S.$F += $V'
+              - pattern: '$S.$F -= $V'
+              - pattern: '$S.$F *= $V'
+              - pattern: '$S.$F /= $V'
+              - pattern: '$S.$F %= $V'
+              - pattern: '$S.$F <<= $V'
+              - pattern: '$S.$F >>= $V'
+              - pattern: '$S.$F &= $V'
+              - pattern: '$S.$F |= $V'
+              - pattern: '$S.$F ^= $V'
+              - pattern: '$S.$F++'
+              - pattern: '$S.$F--'
+              - pattern: '++$S.$F'
+              - pattern: '--$S.$F'
+          - metavariable-regex:
+              metavariable: $F
+              regex: ^(samplesPerSymbol|symbolCenter)$
+      # A macro body is only parsed when it reads as statements, so macro lines (a #define line, and a line continued
+      # with a backslash) are matched as text.
+      - pattern-regex: '^[ \t]*#[ \t]*define\b[^\n]*(?:(?:->|\.)\s*(?:samplesPerSymbol|symbolCenter)\s*(?:(?:[-+*/%&|^]|<<|>>)?=(?!=)|\+\+|--)|(?:\+\+|--)\s*[\w.>\-\[\]()]*(?:->|\.)\s*(?:samplesPerSymbol|symbolCenter)\b)'
+      - pattern-regex: '^[^\n]*(?:(?:->|\.)\s*(?:samplesPerSymbol|symbolCenter)\s*(?:(?:[-+*/%&|^]|<<|>>)?=(?!=)|\+\+|--)|(?:\+\+|--)\s*[\w.>\-\[\]()]*(?:->|\.)\s*(?:samplesPerSymbol|symbolCenter)\b)[^\n]*\\[ \t]*$'
+
   # Every clock read names its domain. The decode clock (dsd_decode_*) serves
   # decode decisions and decoded-output timestamps and follows the capture
   # during an I/Q replay; dsd_realtime_* serves waits, timeouts, pacing, UI
