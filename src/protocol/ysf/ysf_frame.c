@@ -6,6 +6,7 @@
 #include "ysf_frame.h"
 #include <dsd-neo/core/bit_packing.h>
 #include <dsd-neo/core/state.h>
+#include <dsd-neo/core/vocoder.h>
 #include <dsd-neo/fec/viterbi.h>
 #include "dsd-neo/core/safe_api.h"
 #include "dsd-neo/core/state_fwd.h"
@@ -152,29 +153,54 @@ dsd_ysf_format_fich_sql(int fich_err, uint8_t sql_type, uint8_t sql_code, char* 
     return (size_t)len;
 }
 
+/* The IMBE cell that bit @p k (0..143) of the de-interleaved order fills: four 23-bit rows, three 15-bit rows and one
+   7-bit row, each filled from its top column down. */
+static void
+ysf_full_rate_imbe_cell(int k, int* row, int* col) {
+    if (k < 92) {
+        *row = k / 23;
+        *col = 22 - (k % 23);
+        return;
+    }
+    k -= 92;
+    if (k < 45) {
+        *row = 4 + (k / 15);
+        *col = 14 - (k % 15);
+        return;
+    }
+    *row = 7;
+    *col = 6 - (k - 45);
+}
+
 void
 dsd_ysf_unpack_full_rate_imbe(const uint8_t imbe_raw[144], uint8_t imbe_vch[144], char imbe_fr[8][23]) {
-    int k = 0;
-
     if (imbe_raw == NULL || imbe_vch == NULL || imbe_fr == NULL) {
         return;
     }
 
     for (int j = 0; j < 144; j++) {
+        int row = 0;
+        int col = 0;
         imbe_vch[j] = imbe_raw[DSD_YSF_FR_INTERLEAVE[j]];
+        ysf_full_rate_imbe_cell(j, &row, &col);
+        imbe_fr[row][col] = (char)imbe_vch[j];
+    }
+}
+
+void
+dsd_ysf_unpack_full_rate_imbe_soft(const uint8_t imbe_raw[144], const uint8_t raw_conf[144],
+                                   dsd_vocoder_soft_bit imbe_fr[8][23]) {
+    if (imbe_raw == NULL || raw_conf == NULL || imbe_fr == NULL) {
+        return;
     }
 
-    for (int n = 0; n < 4; n++) {
-        for (int m = 22; m >= 0; m--) {
-            imbe_fr[n][m] = (char)imbe_vch[k++];
-        }
-    }
-    for (int n = 4; n < 7; n++) {
-        for (int m = 14; m >= 0; m--) {
-            imbe_fr[n][m] = (char)imbe_vch[k++];
-        }
-    }
-    for (int m = 6; m >= 0; m--) {
-        imbe_fr[7][m] = (char)imbe_vch[k++];
+    DSD_MEMSET(imbe_fr, 0, sizeof(dsd_vocoder_soft_bit) * 8U * 23U);
+    for (int j = 0; j < 144; j++) {
+        int row = 0;
+        int col = 0;
+        const uint8_t from = DSD_YSF_FR_INTERLEAVE[j];
+        ysf_full_rate_imbe_cell(j, &row, &col);
+        imbe_fr[row][col].bit = (uint8_t)(imbe_raw[from] & 1U);
+        imbe_fr[row][col].reliability = raw_conf[from];
     }
 }

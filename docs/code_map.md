@@ -2216,22 +2216,49 @@ Tests: `tests/engine/test_engine_trunk_scan.c` (`ENGINE_TRUNK_SCAN`) and
   decoder before it reads a symbol through `dsd_state_sync_readback_invalid()`, which answers 0 once a symbol was read).
   For DMR the 90 dibits written since the clear are the stream's, and so are the 66 before the sync that
   `dmr_resample_cach()` re-reads from the soft symbol history, which the clear leaves;
-  `frame_sync_dmr_resample_on_sync()` gives those below the floor their symbols' soft metrics too, in place of the
-  clear's zero reliabilities. So DMR notes dibits only after a cold start or an acquisition reset (no soft history), and
-  X2-TDMA (no re-read) within 90 (data) or 144 (voice) dibits of any clear. The decoders then decode and publish nothing
-  from them: `dmr_data_sync()`, `dmrMSData()` and `processX2TDMAdata()` nothing of the burst (CACH, slot type and
-  payload are all read back) and read its live half past; `dmrBSBootstrap()` nothing of burst A, since the CACH names
+  `frame_sync_dmr_resample_on_sync()` gives all 66 their own symbols' soft metrics on the same thresholds too, per bit
+  (`frame_sync_dmr_refresh_readback_soft()`, `dsd_dibit_soft_from_symbol()`), whatever the input, so each re-sliced
+  decision carries the confidence of its own slice: a float symbol file's stand-in 0 for an unusable symbol is measured
+  like any other symbol, and under a symbol-capture replay the re-read cells take confidences computed from the
+  replayed symbols, not the recorded metrics, which describe the decisions the capture made. X2-TDMA's decoders read
+  their burst's read-back from `dibit_buf` as before, the 120 (voice) or 66 (data) dibits before the sync word as the
+  reader before (the last superframe's `skipDibit()`, say) wrote them four-level, at a hard decision's 255, except
+  those the frame sync call accepting the sync read itself, of which the hunt wrote only the signs: those, as many of
+  the newest as the call read in the current epoch and stored as signs before the sync word
+  (`frame_sync_symbols_read()`, `frame_sync_runtime_ctx::read_from_clock`: none of a history taken up from the last
+  call, only those since an epoch change the call's read met, which a restart of the call's window keeps only within
+  the epoch it was read in, and only those since the last symbol the RTL CQPSK hunt stored four-level),
+  `frame_sync_accept_x2tdma()` slices again from the history once the sync word set the thresholds (only then: a
+  warm start that set none, degenerate, without history or off by policy, re-reads nothing)
+  (`dmr_resample_before_sync()`, which `dmr_resample_cach()` shares), each with its own symbol's soft metric on them,
+  whatever the input, into `dsd_state::x2tdma_reread`, which the decoders take only for the accept they decode
+  (`dsd_state_x2tdma_reread()`, `dsd_x2tdma_readback_dibit()`). A level change at the sync word thus
+  leaves the decisions the reader before made on the thresholds that fitted them. With RTL CQPSK timing active
+  (`frame_sync_cqpsk_4level_enabled()`) the hunt stores four-level decisions on its fixed +-2 boundaries
+  (`frame_sync_symbol_to_dibit()`), and those stand: a call that stored them throughout re-reads none (the decoders take
+  `dibit_buf` at 255 in every cell), and one whose storing changed within it (a modulation step, the CQPSK timing's
+  status) re-reads only the trailing run of signs (`frame_sync_note_hunt_store()`). So DMR notes dibits only after a
+  cold start or an acquisition reset (no soft history), and X2-TDMA within 90 (data) or 144 (voice) dibits of any
+  clear. Both also note every read-back dibit read before the current epoch began (`dsd_state_readback_before_epoch()`
+  on `dsd_state::symbol_clock_epoch_start`, which `dsd_state_begin_symbol_epoch()` sets at every epoch move; the symbol
+  whose read moved it is the epoch's first): a stream flush leaves the buffers and the soft symbol history as they
+  were, so for DMR this holds whether or not the 66 were re-read. The decoders then decode and publish nothing from them: `dmr_data_sync()`, `dmrMSData()` and
+  `processX2TDMAdata()` nothing of the burst (CACH, slot type and payload are all read back) and read its live half
+  past, `processX2TDMAdata()` naming no slot, so its dispatcher ends no call; `dmrBSBootstrap()` nothing of burst A,
+  since the CACH names
   its slot, before its loop takes the next burst at the slot that burst's own TACT names (no slot to alternate from);
   `dmrMSBootstrap()` no AMBE frame with a dibit among them (silence in its place), nor the burst's late-entry fragments,
   debug dump or DSP output line; `dmrRC()` nothing when they reach its last 36 dibits; and `processX2TDMAvoice()`
   nothing of its first slot when they reach its CACH. Tests: `DMR_DATA_SYNC`, `DMR_MS_DATA`, `DMR_BS_SYNC_TIMES`,
-  `DMR_RC_BURST`, `X2TDMA_DATA`, `X2TDMA_VOICE_HELPERS`, `FRAME_SYNC_HISTORY_CARRY`. What the carry does not restore is
+  `DMR_RC_BURST`, `X2TDMA_DATA`, `X2TDMA_VOICE_HELPERS`, `X2TDMA_READBACK_REREAD`, `FRAME_SYNC_HISTORY_CARRY`. What
+  the carry does not restore is
   either continuous across the exit (the soft symbol history `dsd_state::symbol_history`, which TETRA's soft capture and
   every warm start read, and `sbuf`) or sync evidence that noCarrier resets (the NXDN96 hits and lock, the M17 preamble
   run, candidate, polarity and join hits, `lastsynctype`, the ProVoice and M17 confirms), after which a matcher needs
   more evidence, not less. A sync, an input interruption, a signal-search yield and shutdown drop it too. Test:
-  `FRAME_SYNC_HISTORY_CARRY` (NXDN96 FSWs, a DMR and an X2-TDMA sync straddling the exit, DMR and X2-TDMA syncs short of
-  their read-back after a clear, and a carried pass a first-read flush restarts whole, among them).
+  `FRAME_SYNC_HISTORY_CARRY` (NXDN96 FSWs, a DMR and an X2-TDMA sync straddling the exit, DMR and X2-TDMA syncs read
+  back whole after a clear and short of their read-back on a cold start, and a carried pass a first-read flush restarts
+  whole, among them).
 - DSP `dsd_frame_sync_reset_acquisition()` drops outgoing profile proof, modulation votes, symbol history, hunt budgets,
   the two-slot TDMA verdict (`tdma_carrier`) and slicer windows at committed row boundaries, and at an input boundary
   (issue #634). Conventional rows also discard learned P25 modulation; trunk targets retain their own learned
@@ -2742,8 +2769,10 @@ suite runs under this compiler.
   the NXDN scrambler (signalled or forced `M == 1`) and cipher 2/3. YSF, D-STAR, X2-TDMA, ProVoice: none. The
   keyloader's ALG ID / KEY ID activation (`mbe_activate_keyloader_slot()`) runs for DMR and P25 only: NXDN voice loads
   its keys from its VCALL, and the others signal none. The manual `-S` keystream stays on the slot path for every owner.
-  DMR RC4 (ALG ID 0x21) decrypts a frame whose C0 the vocoder corrected (fewer than 4 C0 errors as mbelib-neo 2.5
-  counts them, TIA-102.BABA-1 5.5) and leaves an uncorrectable one as received; its drop position advances either way.
+  DMR RC4 (ALG ID 0x21) leaves a frame as received when the vocoder plays it as lost (`mbe_ambe_frame_plays_lost()`):
+  the soft decoder rejected it, whatever its count, or its C0 count is 4 or more (C0 errors as mbelib-neo 2.5 counts
+  them, TIA-102.BABA-1 5.5; the total when no C0 count is given). Any other frame decrypts. Its keystream position
+  advances by one frame in every case.
   A keystream or scrambler that changes AMBE 2450 parameter bits leaves the decode's context in place
   (`src/core/mbe_result_context.h`), the C0 count and the soft decoder's verdict: mbelib-neo repeats such a frame only
   at 4 C0 errors or when its decoder rejected it, as it does clear voice, rather than by its no-context fallback (more
@@ -3187,11 +3216,50 @@ suite runs under this compiler.
   file, scaled by 10000, or by PCM audio is cut on the adaptive thresholds and measured there. Measured against the
   fixed levels, as `rf_mod` once chose, its reliabilities and both LLRs `compute_dibit_soft_metric()` scales by them
   would read 0 and zero every soft consumer (AMBE error counts, the P2 soft DUID rescue, ESS/FACCH/SACCH erasure
-  ranking). DMR's CACH re-read (`dmr_resample_cach()`, `frame_sync_dmr_refresh_cleared_soft()`) slices on the adaptive
+  ranking). DMR's CACH re-read (`dmr_resample_cach()`, `frame_sync_dmr_refresh_readback_soft()`) slices on the adaptive
   thresholds and measures there. The claim is per slicer: reliabilities are nonzero and fall toward its decision
   boundary, not equal across coordinate systems. TETRA's LLR magnitudes still come from the adaptive ideals (its decoder
   reads `cqpsk_soft_symbol_to_viterbi_cost()`, not these LLRs; only a `-c` capture records them). Tests:
   `DIBIT_RELIABILITY_SLICER`, `DIBIT_RTL_FSK_RELIABILITY`, `DECODE_P25P2_FLOAT_SYMBOL_AMBE_ERRORS`.
+- Invariant (one confidence per voice bit, issue #1123; `<dsd-neo/core/ambe_soft.h>`): every reader of four-level
+  voice hands the vocoder each bit's own confidence, the magnitude of the dibit's `llr[0]` for its high bit (the sign
+  of the level) and of `llr[1]` for its low bit (inner or outer), never the dibit's one `reliability`, which is the
+  lower of the two and marks the surer bit of an outer symbol down. DMR (both readers), dPMR, YSF V/D type 1 and
+  X2-TDMA keep a `uint8_t conf[4][24]` beside each hard `ambe_fr[4][24]` (`dsd_ambe_2450_put_dibit()`) and join the two
+  at the `processMbeFrameSoft()` call (`dsd_ambe_2450_join_soft()`); YSF full rate takes a confidence for each of its
+  144 raw bits through the interleave and row layout the bits take (`dsd_ysf_unpack_full_rate_imbe_soft()`); NXDN keeps
+  `bit_reliab[182][2]` for voice beside `dbuf_reliab[182]`, which its control channels still read (one shared value a
+  dibit). What changes a bit before the FEC changes the hard frame alone (DMR's TYT and CSI keystreams, polarity
+  inversion, NXDN's PN descrambler), so the bit keeps the confidence it was received with. A confidence of 0 is an
+  erasure the reader measured or stood in (a YSF dibit after a stream change); only a dibit with no soft source at all
+  weighs `DSD_SOFT_CONFIDENCE_HARD` (255). A decision and its confidence always come from one slice: dibits a sync's
+  re-read sliced again take the confidences of that slice (DMR: all 66 before the sync word, in the soft history
+  beside the payload buffer, `frame_sync_dmr_refresh_readback_soft()`; X2-TDMA: those the accepting call read itself
+  and stored as signs, `dsd_x2tdma_reread`), and X2-TDMA's other read-back cells, which a reader before or a CQPSK
+  hunt wrote into `dibit_buf`, weigh 255
+  (no recorded or cached metric is looked up for them). Still decoded hard, on purpose:
+  the held-burst `-Z` print (`dsd_mbe_log_held_ambe_frame()`), the DMR polarity probe (`dmr_data.c`), the late-entry
+  MI fragments, and YSF V/D type 2, whose 27 voted bits are no code word of the vocoder's. Decided limits: an input
+  without confidences (a legacy `-c` symbol capture) decodes soft at 255 in every cell it reads live; its read-back
+  cells a re-read sliced (DMR's 66, X2-TDMA's the call read) take confidences computed from the replayed symbols, as
+  do a soft-format capture's, not the recorded ones, so they need not be 255. Either way it is not the hard decode:
+  the soft decoder plays a frame as lost when its words contradict too much of what was received (for example three
+  changed cells in each word), which the hard decoder played. X2-TDMA read-back cells the previous reader wrote weigh
+  a hard decision's 255, whatever that reader measured. A float symbol file's unusable symbol (NaN, infinite, out of
+  range) stands in as 0 and the dibit a reader takes from it is an erasure, 0 in both bits, for every per-bit reader
+  (`dsd_state::symbol_replay_fixup`, which the readers set and `get_dibit_and_analog_signal()` and
+  `getDibitAndSoftSymbol()` test in place of the input type); a re-read at a sync treats the stand-in 0 like any other
+  symbol and measures it. The single-slot DMR reader (`dmr_ms.c`) takes the digitizer's polarity correction of an inverted
+  BS sync on live input only: under any symbol-capture replay it inverts as it always did, since a capture's dibits may
+  be at either polarity (one made live holds the corrected dibit, one re-recorded from a legacy replay the received
+  one) and the capture does not say which; so a capture of an inverted BS call this reader made live replays as it did
+  before the fix. The error counts these modes show and save are reliability-weighted, as NXDN's and P25 Phase 2's
+  are (IMBE's stay corrected bits). The DMR RC4 step leaves a frame as received when the soft decoder rejected it,
+  whatever its count, or its C0 count is 4 or more, and decrypts any other; the keystream position advances by one
+  frame in every case (`mbe_ambe_frame_plays_lost()`). Tests: `CORE_AMBE_SOFT`,
+  `DMR_BS_SYNC_TIMES`, `DMR_MS_DATA`, `DMR_MS_DIGITIZED_POLARITY`, `DPMR_VOICE_BRIDGE`, `YSF_FRAME`, `YSF_DCH_DECODE`,
+  `NXDN_VOICE_MAPPING`, `NXDN_FRAME_ROUTING`, `X2TDMA_READBACK_REREAD`, `FRAME_SYNC_DMR_REREAD_SOFT`,
+  `CORE_MBE_TRANSFORM_CONTEXT`.
 - API note (transmission): `dsd_call_snapshot::transmission_epoch` names the logical transmission an epoch belongs to:
   its own epoch, or for an epoch that reacquired a recoverably-ended one (`call_state_seed_reacquired_snapshot()`),
   that epoch's. `dsd_call_snapshot_transmission()` reads it (falling back to `epoch`). State bound to one call keys on

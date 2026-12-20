@@ -20,6 +20,7 @@
  */
 
 #include <assert.h>
+#include <dsd-neo/core/ambe_interleave.h>
 #include <dsd-neo/core/audio.h>
 #include <dsd-neo/core/call_state.h>
 #include <dsd-neo/core/dibit.h>
@@ -91,6 +92,38 @@ get_dibit_and_analog_signal(dsd_opts* opts, dsd_state* state, int* out_analog_si
     return (int)g_dibits[g_dibit_pos++];
 }
 
+/* Nonzero: each dibit of the body carries its own two confidences (body_confidence()); else both bits weigh 255. */
+static int g_soft_pattern;
+static size_t g_soft_reads;
+
+/* The confidence of bit @p low (0 the high bit, 1 the low bit) of body dibit @p pos: within any 36 dibits running
+   every bit its own value. */
+static uint8_t
+body_confidence(size_t pos, int low) {
+    return (uint8_t)(1U + ((pos % 127U) * 2U) + (unsigned)low);
+}
+
+int
+getDibitSoft(dsd_opts* opts, dsd_state* state, dsd_dibit_soft_t* out_soft) {
+    const size_t pos = g_dibit_pos;
+    const int dibit = get_dibit_and_analog_signal(opts, state, NULL);
+    g_soft_reads++;
+    if (out_soft != NULL) {
+        const int high_mag = g_soft_pattern ? body_confidence(pos, 0) : 255;
+        const int low_mag = g_soft_pattern ? body_confidence(pos, 1) : 255;
+        out_soft->llr[0] = (int16_t)((dibit & 2) ? high_mag : -high_mag);
+        out_soft->llr[1] = (int16_t)((dibit & 1) ? low_mag : -low_mag);
+        out_soft->reliability = (uint8_t)(high_mag < low_mag ? high_mag : low_mag);
+    }
+    return dibit;
+}
+
+/* The frames the vocoder took, by entry point: hard (bits alone) or soft (each bit with its confidence), the soft ones
+   kept whole in the order they came. */
+static size_t g_hard_mbe_calls;
+static size_t g_soft_mbe_calls;
+static dsd_vocoder_soft_bit g_soft_frames[8][4][24];
+
 void
 processMbeFrame(dsd_opts* opts, dsd_state* state, dsd_voice_protocol protocol, char imbe_fr[8][23], char ambe_fr[4][24],
                 char imbe7100_fr[7][24]) {
@@ -100,6 +133,21 @@ processMbeFrame(dsd_opts* opts, dsd_state* state, dsd_voice_protocol protocol, c
     (void)imbe_fr;
     (void)ambe_fr;
     (void)imbe7100_fr;
+    g_hard_mbe_calls++;
+    g_mbe_calls++;
+}
+
+void
+processMbeFrameSoft(dsd_opts* opts, dsd_state* state, dsd_voice_protocol protocol, dsd_vocoder_soft_bit imbe_fr[8][23],
+                    dsd_vocoder_soft_bit ambe_fr[4][24], dsd_vocoder_soft_bit imbe7100_fr[7][24]) {
+    assert(protocol == DSD_VOICE_PROTOCOL_DPMR);
+    assert(imbe_fr == NULL && imbe7100_fr == NULL && ambe_fr != NULL);
+    (void)opts;
+    (void)state;
+    if (g_soft_mbe_calls < 8U) {
+        DSD_MEMCPY(g_soft_frames[g_soft_mbe_calls], ambe_fr, sizeof(g_soft_frames[0]));
+    }
+    g_soft_mbe_calls++;
     g_mbe_calls++;
 }
 
@@ -437,7 +485,63 @@ run_frame(dsd_opts* opts, dsd_state* state, const uint8_t* body, size_t count) {
     g_dibit_count = count;
     g_dibit_pos = 0;
     g_mbe_calls = 0;
+    g_hard_mbe_calls = 0;
+    g_soft_mbe_calls = 0;
+    g_soft_reads = 0;
+    DSD_MEMSET(g_soft_frames, 0, sizeof(g_soft_frames));
     processdPMRvoice(opts, state);
+}
+
+/* Where AMBE frame @p frame (0..7) begins in a frame body: CCH 36, TCH 144, CC 12, CCH 36, TCH 144 (TS 102 658 Figure
+   4.8). */
+static size_t
+voice_frame_start(int frame) {
+    return frame < 4 ? 36U + (36U * (size_t)frame) : 228U + (36U * (size_t)(frame - 4));
+}
+
+/* Issue #1123: each of the eight AMBE frames of a reference frame reaches the vocoder soft, every bit in its
+   interleave cell (TIA-102.BABA-1 Annex H, the order the hard reader used) with its own dibit's confidence for that
+   bit, the unreached cells bit 0 at confidence 0; no frame goes hard, and only the 288 voice dibits are read soft. */
+static void
+test_reference_frames_reach_the_vocoder_soft(void) {
+    dsd_opts* opts = g_opts;
+    dsd_state* state = g_state;
+    DSD_MEMSET(opts, 0, sizeof(*opts));
+    reset_state(state);
+    state->synctype = DSD_SYNC_DPMR_FS2_POS;
+    g_soft_pattern = 1;
+
+    const dpmr_ref_frame* frame = &DPMR_REF_FRAMES[0];
+    run_frame(opts, state, frame->body_dibits, sizeof(frame->body_dibits));
+    g_soft_pattern = 0;
+
+    expect_int("soft-ref-hard-frames", (long)g_hard_mbe_calls, 0);
+    expect_int("soft-ref-soft-frames", (long)g_soft_mbe_calls, 8);
+    expect_int("soft-ref-soft-reads", (long)g_soft_reads, 288);
+    for (int f = 0; f < 8 && (size_t)f < g_soft_mbe_calls; f++) {
+        dsd_vocoder_soft_bit want[4][24];
+        DSD_MEMSET(want, 0, sizeof(want));
+        for (int i = 0; i < DSD_AMBE_2450_DIBITS; i++) {
+            const size_t pos = voice_frame_start(f) + (size_t)i;
+            const int dibit = frame->body_dibits[pos];
+            const dsd_ambe_2450_dibit_map_entry* map = &dsd_ambe_2450_dibit_map[i];
+            want[map->high_row][map->high_col].bit = (uint8_t)((dibit >> 1) & 1);
+            want[map->high_row][map->high_col].reliability = body_confidence(pos, 0);
+            want[map->low_row][map->low_col].bit = (uint8_t)(dibit & 1);
+            want[map->low_row][map->low_col].reliability = body_confidence(pos, 1);
+            expect_int("soft-ref-raw-high", state->dPMRVoiceFS2Frame.RawVoiceBit[f][(size_t)i * 2], (dibit >> 1) & 1);
+            expect_int("soft-ref-raw-low", state->dPMRVoiceFS2Frame.RawVoiceBit[f][((size_t)i * 2) + 1], dibit & 1);
+        }
+        for (int row = 0; row < 4; row++) {
+            for (int col = 0; col < 24; col++) {
+                char tag[64];
+                DSD_SNPRINTF(tag, sizeof(tag), "soft-ref-frame-%d-cell-%d-%d-bit", f, row, col);
+                expect_int(tag, g_soft_frames[f][row][col].bit, want[row][col].bit);
+                DSD_SNPRINTF(tag, sizeof(tag), "soft-ref-frame-%d-cell-%d-%d-confidence", f, row, col);
+                expect_int(tag, g_soft_frames[f][row][col].reliability, want[row][col].reliability);
+            }
+        }
+    }
 }
 
 static void
@@ -806,6 +910,7 @@ main(void) {
     test_crc7_matches_the_reference_vectors();
     test_cch_stages_decode_the_reference_frames();
     test_reference_frames_decode_through_process_dpmr_voice();
+    test_reference_frames_reach_the_vocoder_soft();
     test_a_corrected_bit_error_still_passes_and_two_do_not();
     test_checked_frames_and_headers_report_to_trunk_scan();
     test_stations_come_only_from_the_calls_header();

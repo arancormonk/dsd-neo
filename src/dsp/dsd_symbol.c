@@ -477,7 +477,7 @@ static inline void
 symbol_clock_tick(const dsd_opts* opts, dsd_state* state) {
     if (opts->pcm_input_generation != state->symbol_clock_input) {
         state->symbol_clock_input = opts->pcm_input_generation;
-        state->symbol_clock_epoch++;
+        dsd_state_begin_symbol_epoch(state);
     }
     state->symbol_clock++;
 }
@@ -1270,7 +1270,7 @@ rtl_symbol_cache_profile(dsd_state* state, int output_kind, int channel_profile,
         rtl_symbol_cache_reset_pending(state);
         /* The samples cached for the old stream or profile are dropped: symbols are no measure across the seam, also
            when a flush lands between reads and this refresh, ahead of any take, is the first to meet it (issue #729). */
-        state->symbol_clock_epoch++;
+        dsd_state_begin_symbol_epoch(state);
         state->rtl_symbol_cache_output_kind = output_kind;
         state->rtl_symbol_cache_channel_profile = channel_profile;
         state->rtl_symbol_cache_symbol_rate_hz = symbol_rate_hz;
@@ -3022,7 +3022,7 @@ symbol_read_cached_rtl_sample(dsd_opts* opts, dsd_state* state, float* sample_ou
             return 0;
         }
         work->rtl_span_restart = 1;
-        state->symbol_clock_epoch++; /* the stream flushed: symbols are no measure across it */
+        dsd_state_begin_symbol_epoch(state); /* the stream flushed: symbols are no measure across it */
         symbol_refresh_rtl_profile_after_take(state, work, cache_status);
         if (!work->rtl_fsk_discriminator_output) {
             return 0;
@@ -3591,7 +3591,7 @@ symbol_try_rtl_symbol_rate_fast_path(dsd_opts* opts, dsd_state* state, symbol_wo
             return -1;
         }
 
-        state->symbol_clock_epoch++; /* the stream flushed: symbols are no measure across it */
+        dsd_state_begin_symbol_epoch(state); /* the stream flushed: symbols are no measure across it */
         symbol_refresh_rtl_profile_after_take(state, work, cache_status);
         if (!work->rtl_symbol_rate_output) {
             break;
@@ -3692,6 +3692,8 @@ symbol_bin_input_ended(dsd_state* state, int hunting, float* symbol_out) {
 
 static inline int
 symbol_process_symbol_bin_input(dsd_opts* opts, dsd_state* state, float* symbol_out, int hunting) {
+    /* The dibit reader takes the record's dibit and metric for every symbol of a capture. */
+    state->symbol_replay_fixup = 1U;
     if (opts->symbolfile == NULL) {
         if (state->input_fallback_pending) {
             return symbol_bin_input_ended(state, hunting, symbol_out);
@@ -3743,7 +3745,7 @@ symbol_process_symbol_bin_input(dsd_opts* opts, dsd_state* state, float* symbol_
                 return 1;
             }
             /* The capture starts over: its symbols do not follow the last pass's (issue #729). */
-            state->symbol_clock_epoch++;
+            dsd_state_begin_symbol_epoch(state);
             if (replay_retry_count++ == 0) {
                 continue;
             }
@@ -3768,6 +3770,7 @@ symbol_process_symbol_flt_input(dsd_opts* opts, dsd_state* state, float* symbol_
         dsd_exitflag_store(1);
         *symbol_out = 0.0f;
         state->symbol_replay_symbol_unusable = 1;
+        state->symbol_replay_fixup = 1U;
         return 1;
     }
     if (feof(opts->symbolfile)) {
@@ -3775,11 +3778,13 @@ symbol_process_symbol_flt_input(dsd_opts* opts, dsd_state* state, float* symbol_
     }
     /* An unusable symbol reads as 0, the symbol this reader gives when it has none, and in its place, so the symbols
        after it keep their positions. It is marked as an erasure: 0 is no confidence only when the thresholds centre
-       on it. */
+       on it, and then only for the high bit. */
     state->symbol_replay_symbol_unusable = 0;
+    state->symbol_replay_fixup = 0U;
     if (!symbol_file_bits_in_range(raw_symbol, SYMBOL_FILE_FLT_LIMIT_BITS)) {
         raw_symbol = 0U;
         state->symbol_replay_symbol_unusable = 1;
+        state->symbol_replay_fixup = 1U;
     }
     float float_symbol = 0.0f;
     DSD_MEMCPY(&float_symbol, &raw_symbol, sizeof(float_symbol));

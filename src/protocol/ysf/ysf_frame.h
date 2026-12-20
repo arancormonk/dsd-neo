@@ -7,6 +7,7 @@
 #define DSD_NEO_SRC_PROTOCOL_YSF_YSF_FRAME_H_
 
 #include <dsd-neo/core/state_fwd.h>
+#include <dsd-neo/core/vocoder.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -36,6 +37,12 @@ bool dsd_ysf_event_text_should_print(const dsd_state* state);
 size_t dsd_ysf_format_fich_sql(int fich_err, uint8_t sql_type, uint8_t sql_code, char* out, size_t out_size);
 
 void dsd_ysf_unpack_full_rate_imbe(const uint8_t imbe_raw[144], uint8_t imbe_vch[144], char imbe_fr[8][23]);
+/**
+ * @brief The soft twin of dsd_ysf_unpack_full_rate_imbe(): each raw bit with its confidence @p raw_conf (same index),
+ * through the same interleave and rows, into @p imbe_fr. The cells no bit reaches are bit 0 at confidence 0.
+ */
+void dsd_ysf_unpack_full_rate_imbe_soft(const uint8_t imbe_raw[144], const uint8_t raw_conf[144],
+                                        dsd_vocoder_soft_bit imbe_fr[8][23]);
 
 #ifdef __cplusplus
 }

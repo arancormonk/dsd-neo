@@ -19,8 +19,10 @@ typedef struct {
     bool hamming_ok[2][2];
 } dpmr_superframe_part;
 
-void dpmr_play_voice_frames(dsd_opts* opts, dsd_state* state,
-                            char ambe_fr[NB_OF_DPMR_VOICE_FRAME_TO_DECODE * 4][4][24]);
+/* Plays the frame's halves that play, each AMBE frame soft: its bits @p ambe_fr with their confidences @p ambe_conf
+   (the same cells, ambe_soft.h). */
+void dpmr_play_voice_frames(dsd_opts* opts, dsd_state* state, char ambe_fr[NB_OF_DPMR_VOICE_FRAME_TO_DECODE * 4][4][24],
+                            uint8_t ambe_conf[NB_OF_DPMR_VOICE_FRAME_TO_DECODE * 4][4][24]);
 /* A frame no half of which may play (its transmission is not confirmed yet): its halves' place in the scrambler is
    learned (dsd_state::dpmr_scramble_place) and nothing else is written. */
 void dpmr_track_voice_frames(dsd_state* state);

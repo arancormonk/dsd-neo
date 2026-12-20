@@ -8,6 +8,7 @@
 
 #include <assert.h>
 #include <dsd-neo/core/access_code.h>
+#include <dsd-neo/core/ambe_interleave.h>
 #include <dsd-neo/core/audio.h>
 #include <dsd-neo/core/dibit.h>
 #include <dsd-neo/core/dsd_time.h>
@@ -48,9 +49,20 @@ static int g_data_sync_ms_mode;
 static int g_data_sync_directmode;
 static int g_data_sync_payload[144];
 static uint8_t g_data_sync_reliability[144];
-static dsd_dibit_soft_t g_cached_soft[90];
+/* The soft history parallel to the read-back payload: its 90 entries, then room for the live dibits the soft reader
+   appends, as digitize() appends them (getDibitSoft()). */
+static dsd_dibit_soft_t g_cached_soft[90 + 2048];
 static int g_mark_vc_sync_calls;
 static int g_process_mbe_calls;
+/* The voice frames the vocoder got, through either entry point: their bits in order (the first 24), and, for those
+   processMbeFrameSoft() got, each bit's confidence. */
+static int g_mbe_hard_calls;
+static int g_mbe_soft_calls;
+static char g_mbe_bits[24][4][24];
+static uint8_t g_mbe_conf[24][4][24];
+static int g_mbe_is_soft[24];
+/* Whether the TYT keystream stub flips the cells tyt_flip_cell() names, as a keystream that changes bits does. */
+static int g_tyt_flips;
 static int g_play_ss3_calls;
 static int g_ui_calls;
 static int g_watchdog_history_calls;
@@ -63,6 +75,9 @@ static int g_debug_format_calls;
 static int g_alg_refresh_calls;
 static int g_hytera_refresh_calls;
 static int g_late_entry_calls;
+/* The voice burst number and the three frames each late-entry MI call received, for the first ones. */
+static uint8_t g_late_entry_vc[8];
+static uint8_t g_late_entry_frames[8][3][4][24];
 static int g_sbrc_calls;
 static uint8_t g_sbrc_last_power;
 static int g_held_frame_calls;
@@ -101,6 +116,12 @@ reset_fixture(void) {
     g_data_sync_directmode = 0;
     g_mark_vc_sync_calls = 0;
     g_process_mbe_calls = 0;
+    g_mbe_hard_calls = 0;
+    g_mbe_soft_calls = 0;
+    DSD_MEMSET(g_mbe_bits, 0, sizeof(g_mbe_bits));
+    DSD_MEMSET(g_mbe_conf, 0, sizeof(g_mbe_conf));
+    DSD_MEMSET(g_mbe_is_soft, 0, sizeof(g_mbe_is_soft));
+    g_tyt_flips = 0;
     g_play_ss3_calls = 0;
     g_ui_calls = 0;
     g_watchdog_history_calls = 0;
@@ -113,6 +134,8 @@ reset_fixture(void) {
     g_alg_refresh_calls = 0;
     g_hytera_refresh_calls = 0;
     g_late_entry_calls = 0;
+    DSD_MEMSET(g_late_entry_vc, 0, sizeof(g_late_entry_vc));
+    DSD_MEMSET(g_late_entry_frames, 0, sizeof(g_late_entry_frames));
     g_sbrc_calls = 0;
     g_held_frame_calls = 0;
     DSD_MEMSET(g_held_frames, 0, sizeof(g_held_frames));
@@ -152,15 +175,35 @@ get_dibit_and_analog_signal(dsd_opts* opts, dsd_state* state, int* out_analog_si
     return g_stream[g_stream_index++] & 3;
 }
 
+/* The confidences the soft reader gives the two bits of the dibit at stream index @p i: never equal, and both move
+   with the index. */
+static uint8_t
+stream_conf_high(size_t i) {
+    return (uint8_t)(10U + (i % 200U));
+}
+
+static uint8_t
+stream_conf_low(size_t i) {
+    return (uint8_t)(245U - (i % 200U));
+}
+
 int
 // NOLINTNEXTLINE(misc-use-internal-linkage)
 getDibitSoft(dsd_opts* opts, dsd_state* state, dsd_dibit_soft_t* out_soft) {
     const size_t index = g_stream_index;
     int dibit = get_dibit_and_analog_signal(opts, state, NULL);
+    dsd_dibit_soft_t soft;
+    soft.reliability = (uint8_t)(150U + (index % 80U));
+    soft.llr[0] = (int16_t)((index & 1U) != 0U ? stream_conf_high(index) : -(int)stream_conf_high(index));
+    soft.llr[1] = (int16_t)((index & 2U) != 0U ? -(int)stream_conf_low(index) : stream_conf_low(index));
+    /* As digitize() does: the soft history moves on with every dibit read. */
+    if (state != NULL && state->dmr_soft_buf == g_cached_soft && state->dmr_soft_p != NULL
+        && state->dmr_soft_p < g_cached_soft + (sizeof(g_cached_soft) / sizeof(g_cached_soft[0]))) {
+        *state->dmr_soft_p = soft;
+        state->dmr_soft_p++;
+    }
     if (out_soft != NULL) {
-        out_soft->reliability = (uint8_t)(150U + (index % 80U));
-        out_soft->llr[0] = (int16_t)out_soft->reliability;
-        out_soft->llr[1] = (int16_t)out_soft->reliability;
+        *out_soft = soft;
     }
     return dibit;
 }
@@ -311,8 +354,32 @@ processMbeFrame(dsd_opts* opts, dsd_state* state, dsd_voice_protocol protocol, c
     (void)opts;
     (void)state;
     (void)imbe_fr;
-    (void)ambe_fr;
     (void)imbe7100_fr;
+    assert(ambe_fr != NULL);
+    if (g_process_mbe_calls < 24) {
+        DSD_MEMCPY(g_mbe_bits[g_process_mbe_calls], ambe_fr, sizeof(g_mbe_bits[0]));
+    }
+    g_mbe_hard_calls++;
+    g_process_mbe_calls++;
+}
+
+void
+processMbeFrameSoft(dsd_opts* opts, dsd_state* state, dsd_voice_protocol protocol, dsd_vocoder_soft_bit imbe_fr[8][23],
+                    dsd_vocoder_soft_bit ambe_fr[4][24], dsd_vocoder_soft_bit imbe7100_fr[7][24]) {
+    assert(protocol == DSD_VOICE_PROTOCOL_DMR);
+    (void)opts;
+    (void)state;
+    assert(imbe_fr == NULL && imbe7100_fr == NULL && ambe_fr != NULL);
+    if (g_process_mbe_calls < 24) {
+        for (int row = 0; row < 4; row++) {
+            for (int col = 0; col < 24; col++) {
+                g_mbe_bits[g_process_mbe_calls][row][col] = (char)ambe_fr[row][col].bit;
+                g_mbe_conf[g_process_mbe_calls][row][col] = ambe_fr[row][col].reliability;
+            }
+        }
+        g_mbe_is_soft[g_process_mbe_calls] = 1;
+    }
+    g_mbe_soft_calls++;
     g_process_mbe_calls++;
 }
 
@@ -369,8 +436,17 @@ void
 // NOLINTNEXTLINE(misc-use-internal-linkage)
 tyt16_ambe2_codeword_keystream(const dsd_state* state, char ambe_fr[4][24], int fnum) {
     (void)state;
-    (void)ambe_fr;
     (void)fnum;
+    if (g_tyt_flips) {
+        for (int k = 0; k < 36; k += 7) {
+            const dsd_ambe_2450_dibit_map_entry* map = &dsd_ambe_2450_dibit_map[k];
+            if ((k & 1) != 0) {
+                ambe_fr[map->low_row][map->low_col] ^= 1;
+            } else {
+                ambe_fr[map->high_row][map->high_col] ^= 1;
+            }
+        }
+    }
     g_tyt_keystream_calls++;
 }
 
@@ -442,10 +518,12 @@ dmr_late_entry_mi_fragment(dsd_opts* opts, dsd_state* state, uint8_t vc, uint8_t
                            uint8_t ambe_fr2[4][24], uint8_t ambe_fr3[4][24]) {
     (void)opts;
     (void)state;
-    (void)vc;
-    (void)ambe_fr;
-    (void)ambe_fr2;
-    (void)ambe_fr3;
+    if (g_late_entry_calls < 8) {
+        g_late_entry_vc[g_late_entry_calls] = vc;
+        DSD_MEMCPY(g_late_entry_frames[g_late_entry_calls][0], ambe_fr, sizeof(g_late_entry_frames[0][0]));
+        DSD_MEMCPY(g_late_entry_frames[g_late_entry_calls][1], ambe_fr2, sizeof(g_late_entry_frames[0][1]));
+        DSD_MEMCPY(g_late_entry_frames[g_late_entry_calls][2], ambe_fr3, sizeof(g_late_entry_frames[0][2]));
+    }
     g_late_entry_calls++;
 }
 
@@ -1529,6 +1607,294 @@ test_ms_burst_f_with_a_rejected_colour_code_hands_sbrc_no_power(void) {
     free(opts);
 }
 
+/* ---- Issue #1123: every voice frame reaches the vocoder soft, each bit with its own confidence ---- */
+
+/* Where each of a frame's 36 dibits came from: its dibit (as the reader should decode it) and its two bits'
+   confidences. */
+typedef struct {
+    int dibit[36];
+    uint8_t high[36];
+    uint8_t low[36];
+} frame_source;
+
+/* The magnitude of an LLR as a confidence, written out apart from the reader's helper: 255 from there up. */
+static uint8_t
+llr_conf(int16_t llr) {
+    const int m = llr < 0 ? -(int)llr : (int)llr;
+    return (uint8_t)(m > 255 ? 255 : m);
+}
+
+/* Frame @p frame (0-2) of the burst whose CACH starts at stream index @p start, read live, with every high bit
+   flipped when @p flip. */
+static void
+live_frame_source(size_t start, int frame, int flip, frame_source* src) {
+    for (int k = 0; k < 36; k++) {
+        size_t idx;
+        if (frame == 0) {
+            idx = start + 12U + (size_t)k;
+        } else if (frame == 1) {
+            idx = k < 18 ? start + 48U + (size_t)k : start + 90U + (size_t)(k - 18);
+        } else {
+            idx = start + 108U + (size_t)k;
+        }
+        src->dibit[k] = (g_stream[idx] & 3) ^ (flip ? 2 : 0);
+        src->high[k] = stream_conf_high(idx);
+        src->low[k] = stream_conf_low(idx);
+    }
+}
+
+/* Read-back dibit @p entry (0-89 of @p payload) into position @p k of @p src, its confidences from g_cached_soft or,
+   with @p no_soft, at full weight. */
+static void
+readback_cell(frame_source* src, int k, const int* payload, size_t entry, int flip, int no_soft) {
+    src->dibit[k] = (payload[entry] & 3) ^ (flip ? 2 : 0);
+    src->high[k] = no_soft ? 255U : llr_conf(g_cached_soft[entry].llr[0]);
+    src->low[k] = no_soft ? 255U : llr_conf(g_cached_soft[entry].llr[1]);
+}
+
+/* The bootstrap burst's frame @p frame: frame 0 and the first half of frame 1 read back from @p payload, the rest read
+   live from stream index 0. */
+static void
+bootstrap_frame_source(const int* payload, int frame, int flip, int no_soft, frame_source* src) {
+    for (int k = 0; k < 36; k++) {
+        if (frame == 0) {
+            readback_cell(src, k, payload, 12U + (size_t)k, flip, no_soft);
+        } else if (frame == 1 && k < 18) {
+            readback_cell(src, k, payload, 48U + (size_t)k, flip, no_soft);
+        } else {
+            const size_t idx = frame == 1 ? (size_t)(k - 18) : 18U + (size_t)k;
+            src->dibit[k] = (g_stream[idx] & 3) ^ (flip ? 2 : 0);
+            src->high[k] = stream_conf_high(idx);
+            src->low[k] = stream_conf_low(idx);
+        }
+    }
+}
+
+/* Whether the keystream stub flipped dibit @p k's high (@p low 0) or low bit. */
+static int
+tyt_stub_flips(int k, int low) {
+    return k % 7 == 0 && ((k & 1) != 0) == (low != 0);
+}
+
+/* The vocoder's frame @p call is @p src's, soft, cell by cell; the 24 cells the interleave never reaches are bit 0 at
+   confidence 0. With @p keyed, the bits the keystream stub flipped are flipped and keep their confidences. */
+static void
+expect_soft_frame(int call, const frame_source* src, int keyed) {
+    assert(call >= 0 && call < 24 && call < g_process_mbe_calls);
+    assert(g_mbe_is_soft[call] == 1);
+    uint8_t mapped[4][24];
+    DSD_MEMSET(mapped, 0, sizeof(mapped));
+    for (int k = 0; k < 36; k++) {
+        const dsd_ambe_2450_dibit_map_entry* map = &dsd_ambe_2450_dibit_map[k];
+        const int high = ((src->dibit[k] >> 1) & 1) ^ (keyed && tyt_stub_flips(k, 0) ? 1 : 0);
+        const int low = (src->dibit[k] & 1) ^ (keyed && tyt_stub_flips(k, 1) ? 1 : 0);
+        assert(g_mbe_bits[call][map->high_row][map->high_col] == high);
+        assert(g_mbe_bits[call][map->low_row][map->low_col] == low);
+        assert(g_mbe_conf[call][map->high_row][map->high_col] == src->high[k]);
+        assert(g_mbe_conf[call][map->low_row][map->low_col] == src->low[k]);
+        mapped[map->high_row][map->high_col] = 1U;
+        mapped[map->low_row][map->low_col] = 1U;
+    }
+    for (int row = 0; row < 4; row++) {
+        for (int col = 0; col < 24; col++) {
+            if (mapped[row][col] == 0U) {
+                assert(g_mbe_bits[call][row][col] == 0 && g_mbe_conf[call][row][col] == 0U);
+            }
+        }
+    }
+}
+
+/* Payload dibits without a short period in every burst of the stream, CACH and sync fields left as
+   load_voice_stream() has them (colour code 11 in every EMB). */
+static void
+load_aperiodic_voice_payload(void) {
+    load_voice_stream();
+    for (size_t start = 0; start + 288U <= (sizeof(g_stream) / sizeof(g_stream[0])); start += 288U) {
+        for (size_t i = 12U; i < 144U; i++) {
+            if (i < 66U || i >= 90U) {
+                g_stream[start + i] = (int)(((start + i) * 7U + (start + i) / 5U) & 3U);
+            }
+        }
+    }
+}
+
+/* Every entry of the read-back's soft history with two different confidences, one of them 0 (an erasure, which
+   stays 0), one beyond 255 and one at INT16_MIN (both 255). */
+static void
+seed_cached_soft_bits(void) {
+    for (size_t i = 0; i < 90U; i++) {
+        g_cached_soft[i].llr[0] = (int16_t)((i & 1U) != 0U ? -(int)(20U + i) : (int)(20U + i));
+        g_cached_soft[i].llr[1] = (int16_t)((i & 2U) != 0U ? (int)(250U - i) : -(int)(250U - i));
+    }
+    g_cached_soft[20].llr[0] = 0;
+    g_cached_soft[31].llr[1] = 300;
+    g_cached_soft[50].llr[0] = INT16_MIN;
+}
+
+static void
+test_ms_voice_frames_carry_each_bits_confidence(void) {
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(*opts));
+    dsd_state* state = (dsd_state*)calloc(1, sizeof(*state));
+    assert(opts != NULL && state != NULL);
+    static const uint8_t cc11[8] = {11, 11, 11, 11, 11, 11, 11, 11};
+
+    /* Normal polarity; inverted on an MS sync, which the digitizer leaves as received, so the reader flips every high
+       bit; inverted on a BS sync the single-slot reader took, which the digitizer already corrected (B6). */
+    static const struct {
+        int inverted;
+        int synctype;
+        int flip;
+    } cases[] = {
+        {0, DSD_SYNC_DMR_MS_VOICE, 0},
+        {1, DSD_SYNC_DMR_MS_VOICE, 1},
+        {1, DSD_SYNC_DMR_BS_VOICE_NEG, 0},
+    };
+
+    for (size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); c++) {
+        for (int keyed = 0; keyed < 2; keyed++) {
+            reset_fixture();
+            DSD_MEMSET(opts, 0, sizeof(*opts));
+            DSD_MEMSET(state, 0, sizeof(*state));
+            load_aperiodic_voice_payload();
+            opts->inverted_dmr = cases[c].inverted;
+            state->synctype = cases[c].synctype;
+            state->tyt_bp = keyed;
+            g_tyt_flips = keyed;
+            open_voice_gate(state, 11U);
+            script_embs(cc11, sizeof(cc11));
+
+            dmrMS(opts, state);
+
+            assert(g_mbe_hard_calls == 0);
+            assert(g_mbe_soft_calls == 15);
+            for (int burst = 0; burst < 2; burst++) {
+                for (int f = 0; f < 3; f++) {
+                    frame_source src;
+                    live_frame_source((size_t)burst * 288U, f, cases[c].flip, &src);
+                    expect_soft_frame(burst * 3 + f, &src, keyed);
+                }
+            }
+        }
+    }
+    free(state);
+    free(opts);
+}
+
+/* The late-entry MI call for burst A (voice burst 1) got its three frames as received, before any keystream: each
+   frame's 36 dibits at their interleaved places, @p frame_src[f] for frame f. */
+static void
+expect_late_entry_frames_as_received(const frame_source frame_src[3]) {
+    assert(g_late_entry_calls >= 1);
+    assert(g_late_entry_vc[0] == 1U);
+    for (int f = 0; f < 3; f++) {
+        for (int k = 0; k < 36; k++) {
+            const dsd_ambe_2450_dibit_map_entry* map = &dsd_ambe_2450_dibit_map[k];
+            assert(g_late_entry_frames[0][f][map->high_row][map->high_col] == ((frame_src[f].dibit[k] >> 1) & 1));
+            assert(g_late_entry_frames[0][f][map->low_row][map->low_col] == (frame_src[f].dibit[k] & 1));
+        }
+    }
+}
+
+/* Burst A: frame 1 and the first half of frame 2 read back, each bit at its own entry's confidences, the rest read
+   live; a read-back whose oldest dibits are not the stream's decodes only the frames after them (12, 13, 48, 49
+   invalid dibits). Inverted (an MS sync: the digitizer leaves the live dibits as received) every high bit flips and the
+   confidences stay. Keyed (a TYT keystream that changes bits), the frames reach the vocoder keystreamed, each bit at
+   the confidence it was received with, and the late-entry MI call, made when every frame was read back (no more than
+   12 invalid dibits), gets them as received. */
+static void
+test_ms_bootstrap_frames_carry_each_bits_confidence(void) {
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(*opts));
+    dsd_state* state = (dsd_state*)calloc(1, sizeof(*state));
+    assert(opts != NULL && state != NULL);
+    static int payload[90];
+
+    static const struct {
+        unsigned int invalid;
+        int first_frame;
+    } cases[] = {{0U, 0}, {12U, 0}, {13U, 1}, {48U, 1}, {49U, 2}};
+
+    for (int keyed = 0; keyed < 2; keyed++) {
+        for (int inverted = 0; inverted < 2; inverted++) {
+            for (size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); c++) {
+                reset_fixture();
+                DSD_MEMSET(opts, 0, sizeof(*opts));
+                prepare_state(state, payload);
+                for (size_t i = 0; i < 90U; i++) {
+                    payload[i] = (int)((i * 5U + i / 3U) & 3U);
+                }
+                seed_cached_soft_bits();
+                load_aperiodic_voice_payload();
+                opts->inverted_dmr = inverted;
+                state->synctype = DSD_SYNC_DMR_MS_VOICE;
+                state->dmr_color_code = 5;
+                state->tyt_bp = keyed;
+                g_tyt_flips = keyed;
+                open_voice_gate(state, 1U);
+                if (cases[c].invalid != 0U) {
+                    dsd_state_note_sync_readback(state, (long)cases[c].invalid);
+                }
+
+                dmrMSBootstrap(opts, state);
+
+                assert(g_mbe_hard_calls == 0);
+                assert(g_mbe_soft_calls == g_process_mbe_calls);
+                assert(g_mbe_soft_calls >= 3 - cases[c].first_frame);
+                frame_source src[3];
+                for (int f = 0; f < 3; f++) {
+                    bootstrap_frame_source(payload, f, inverted, 0, &src[f]);
+                }
+                for (int f = cases[c].first_frame; f < 3; f++) {
+                    expect_soft_frame(f - cases[c].first_frame, &src[f], keyed);
+                }
+                if (cases[c].invalid <= 12U) {
+                    expect_late_entry_frames_as_received(src);
+                } else {
+                    /* The bursts after A make their own calls, from voice burst 2 on. */
+                    assert(g_late_entry_calls == 0 || g_late_entry_vc[0] != 1U);
+                }
+            }
+        }
+    }
+    free(state);
+    free(opts);
+}
+
+/* No soft history behind the read-back, or fewer than its 90 dibits: the read-back cells weigh 255 each, a hard
+   decision's weight; the live ones keep theirs. */
+static void
+test_ms_bootstrap_without_soft_history_weighs_full(void) {
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(*opts));
+    dsd_state* state = (dsd_state*)calloc(1, sizeof(*state));
+    assert(opts != NULL && state != NULL);
+    static int payload[90];
+    for (int short_history = 0; short_history < 2; short_history++) {
+        reset_fixture();
+        DSD_MEMSET(opts, 0, sizeof(*opts));
+        prepare_state(state, payload);
+        seed_cached_soft_bits();
+        if (short_history) {
+            state->dmr_soft_p = g_cached_soft + 89;
+        } else {
+            state->dmr_soft_buf = NULL;
+            state->dmr_soft_p = NULL;
+        }
+        load_aperiodic_voice_payload();
+        state->synctype = DSD_SYNC_DMR_MS_VOICE;
+        open_voice_gate(state, 1U);
+
+        dmrMSBootstrap(opts, state);
+
+        assert(g_mbe_hard_calls == 0 && g_mbe_soft_calls >= 3);
+        for (int f = 0; f < 3; f++) {
+            frame_source src;
+            bootstrap_frame_source(payload, f, 0, 1, &src);
+            expect_soft_frame(f, &src, 0);
+        }
+    }
+    free(state);
+    free(opts);
+}
+
 int
 main(void) {
     test_ms_data_collects_payload_and_cleans_state();
@@ -1560,6 +1926,9 @@ main(void) {
     test_ms_held_bootstrap_logs_only_the_frames_read_back();
     test_ms_burst_f_line_ends_between_the_embedded_lc_and_the_sbrc();
     test_ms_burst_f_with_a_rejected_colour_code_hands_sbrc_no_power();
+    test_ms_voice_frames_carry_each_bits_confidence();
+    test_ms_bootstrap_frames_carry_each_bits_confidence();
+    test_ms_bootstrap_without_soft_history_weighs_full();
     DSD_FPRINTF(stdout, "DMR_MS_DATA: OK\n");
     return 0;
 }

@@ -13,12 +13,13 @@
  * carrier reads its first burst past without decoding it, until a later sync word corroborates the superframe as
  * X2-TDMA (one sync word on noise is no call), so its opening frames reach no output at all.
  *
- * The decoder reads its dibits through GNU ld --wrap seams (get_dibit_and_analog_signal, skipDibit), like the YSF
- * vocoder tests, so the real core library links unchanged.
+ * The decoder reads its dibits through GNU ld --wrap seams (get_dibit_and_analog_signal, getDibitSoft, skipDibit), like
+ * the YSF vocoder tests, so the real core library links unchanged.
  */
 
 #include <dsd-neo/core/ambe_interleave.h>
 #include <dsd-neo/core/call_state.h>
+#include <dsd-neo/core/dibit.h>
 #include <dsd-neo/core/init.h>
 #include <dsd-neo/core/opts.h>
 #include <dsd-neo/core/safe_api.h>
@@ -61,6 +62,7 @@ static int g_stream_overrun;
 // GNU ld --wrap requires these exact external symbol names.
 // NOLINTBEGIN(bugprone-reserved-identifier,cert-dcl37-c,cert-dcl51-cpp,misc-use-internal-linkage)
 int __wrap_get_dibit_and_analog_signal(dsd_opts* opts, dsd_state* state, int* out_analog_signal);
+int __wrap_getDibitSoft(dsd_opts* opts, dsd_state* state, dsd_dibit_soft_t* out_soft);
 void __wrap_skipDibit(dsd_opts* opts, dsd_state* state, int count);
 
 int
@@ -75,6 +77,18 @@ __wrap_get_dibit_and_analog_signal(dsd_opts* opts, dsd_state* state, int* out_an
         return 0;
     }
     return g_stream[g_stream_pos++];
+}
+
+/* A stream dibit read with its soft metric: a clean signal's, a hard decision at full weight. */
+int
+__wrap_getDibitSoft(dsd_opts* opts, dsd_state* state, dsd_dibit_soft_t* out_soft) {
+    const int dibit = __wrap_get_dibit_and_analog_signal(opts, state, NULL);
+    if (out_soft != NULL) {
+        out_soft->reliability = 255U;
+        out_soft->llr[0] = (int16_t)((dibit & 2) ? 255 : -255);
+        out_soft->llr[1] = (int16_t)((dibit & 1) ? 255 : -255);
+    }
+    return dibit;
 }
 
 void

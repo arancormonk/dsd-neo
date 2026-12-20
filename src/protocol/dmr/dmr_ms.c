@@ -11,7 +11,7 @@
  * 2022-12 DSD-FME Florida Man Edition
  *-----------------------------------------------------------------------------*/
 
-#include <dsd-neo/core/ambe_interleave.h>
+#include <dsd-neo/core/ambe_soft.h>
 #include <dsd-neo/core/audio.h>
 #include <dsd-neo/core/dibit.h>
 #include <dsd-neo/core/dsd_time.h>
@@ -19,6 +19,7 @@
 #include <dsd-neo/core/opts.h>
 #include <dsd-neo/core/state.h>
 #include <dsd-neo/core/sync_patterns.h>
+#include <dsd-neo/core/synctype_ids.h>
 #include <dsd-neo/core/time_format.h>
 #include <dsd-neo/core/vocoder.h>
 #include <dsd-neo/crypto/dmr_keystream.h>
@@ -45,6 +46,9 @@ typedef struct dmr_ms_voice_frames {
     char ambe_fr[4][24];
     char ambe_fr2[4][24];
     char ambe_fr3[4][24];
+    /* The confidence of each bit of ambe_fr, ambe_fr2 and ambe_fr3, in the same cells (<dsd-neo/core/ambe_soft.h>):
+       the keystreams change the hard bits alone, and the two are joined at the vocoder. */
+    uint8_t conf[3][4][24];
     char ambe_fr4[4][24];
     uint8_t m1[4][24];
     uint8_t m2[4][24];
@@ -70,17 +74,28 @@ dmr_ms_apply_inversion(const dsd_opts* opts, int dibit, int mask_after_xor) {
     return dibit;
 }
 
+/* Whether the dibits the reader gets are already corrected for polarity: on live input digitize() inverts those of
+   the sync types it reads at inverted polarity (a BS sync received inverted, which this reader takes with trunking off
+   and mono on or stereo off), and returns the others (MS and direct mode) as received. A symbol-capture replay hands
+   the reader the recorded dibit instead (get_dibit_and_analog_signal()), and a capture's dibits may be at either
+   polarity: a soft-format record made live holds the corrected one, one re-recorded from a legacy replay the received
+   one (state->symbolc), and nothing in the capture says which. So every replay keeps the reader's historical
+   inversion: a capture of an inverted BS call this reader made live replays as it did before. */
 static int
-dmr_ms_read_dibit(dsd_opts* opts, dsd_state* state, int mask_after_xor) {
-    int dibit = get_dibit_and_analog_signal(opts, state, NULL);
-    return dmr_ms_apply_inversion(opts, dibit, mask_after_xor);
+dmr_ms_digitizer_inverts(const dsd_opts* opts, const dsd_state* state) {
+    return DSD_SYNC_IS_INVERTED(state->synctype) && opts->audio_in_type != AUDIO_IN_SYMBOL_BIN;
 }
 
-static void
-dmr_ms_store_ambe_dibit(char ambe_fr[4][24], int index, int dibit) {
-    const dsd_ambe_2450_dibit_map_entry* map = &dsd_ambe_2450_dibit_map[index];
-    ambe_fr[map->high_row][map->high_col] = (1 & (dibit >> 1)); // bit 1
-    ambe_fr[map->low_row][map->low_col] = (1 & dibit);          // bit 0
+/* A dibit read live, at the polarity decoded: inverted here only where the digitizer did not invert it already; a
+   second inversion put an inverted BS call's live dibits back at the received polarity. With @p soft, the dibit is
+   read with its soft metric (getDibitSoft()); an inversion changes the high bit's value, not its confidence. */
+static int
+dmr_ms_read_dibit(dsd_opts* opts, dsd_state* state, int mask_after_xor, dsd_dibit_soft_t* soft) {
+    int dibit = soft != NULL ? getDibitSoft(opts, state, soft) : get_dibit_and_analog_signal(opts, state, NULL);
+    if (dmr_ms_digitizer_inverts(opts, state)) {
+        return dibit;
+    }
+    return dmr_ms_apply_inversion(opts, dibit, mask_after_xor);
 }
 
 static void
@@ -88,12 +103,13 @@ dmr_ms_init_voice_frames(dmr_ms_voice_frames* frames) {
     DSD_MEMSET(frames->ambe_fr, 0, sizeof(frames->ambe_fr));
     DSD_MEMSET(frames->ambe_fr2, 0, sizeof(frames->ambe_fr2));
     DSD_MEMSET(frames->ambe_fr3, 0, sizeof(frames->ambe_fr3));
+    DSD_MEMSET(frames->conf, 0, sizeof(frames->conf));
 }
 
 static void
 dmr_ms_read_cach(dsd_opts* opts, dsd_state* state, char cachdata[25]) {
     for (int i = 0; i < 12; i++) {
-        int dibit = dmr_ms_read_dibit(opts, state, 1);
+        int dibit = dmr_ms_read_dibit(opts, state, 1, NULL);
         cachdata[i] = (char)dibit;
         state->dmr_stereo_payload[i] = dibit;
     }
@@ -118,31 +134,36 @@ dmr_ms_note_rx_slot(dsd_state* state, const char cach[25]) {
 }
 
 static void
-dmr_ms_fill_ambe_from_stream(dsd_opts* opts, dsd_state* state, char ambe_fr[4][24], int payload_offset, int dibit_count,
-                             int interleave_offset) {
+dmr_ms_fill_ambe_from_stream(dsd_opts* opts, dsd_state* state, char ambe_fr[4][24], uint8_t conf[4][24],
+                             int payload_offset, int dibit_count, int interleave_offset) {
     for (int i = 0; i < dibit_count; i++) {
-        int dibit = dmr_ms_read_dibit(opts, state, 1);
+        dsd_dibit_soft_t soft;
+        uint8_t bit_conf[2];
+        int dibit = dmr_ms_read_dibit(opts, state, 1, &soft);
+        dsd_dibit_bit_confidences(&soft, bit_conf);
         state->dmr_stereo_payload[payload_offset + i] = dibit;
-        dmr_ms_store_ambe_dibit(ambe_fr, interleave_offset + i, dibit);
+        dsd_ambe_2450_put_dibit(ambe_fr, conf, interleave_offset + i, dibit, bit_conf[0], bit_conf[1]);
     }
 }
 
+/* Dibits @p payload_offset.. of the read-back (dmr_ms_prepare_bootstrap_payload()), with the confidences
+   @p readback_conf holds for them, each written back at the polarity decoded. */
 static void
-dmr_ms_fill_ambe_from_payload(const dsd_opts* opts, dsd_state* state, char ambe_fr[4][24], int payload_offset,
-                              int dibit_count, int interleave_offset, int write_back) {
+dmr_ms_fill_ambe_from_payload(const dsd_opts* opts, dsd_state* state, char ambe_fr[4][24], uint8_t conf[4][24],
+                              uint8_t readback_conf[90][2], int payload_offset, int dibit_count,
+                              int interleave_offset) {
     for (int i = 0; i < dibit_count; i++) {
         int dibit = dmr_ms_apply_inversion(opts, state->dmr_stereo_payload[payload_offset + i], 1);
-        if (write_back != 0) {
-            state->dmr_stereo_payload[payload_offset + i] = dibit;
-        }
-        dmr_ms_store_ambe_dibit(ambe_fr, interleave_offset + i, dibit);
+        state->dmr_stereo_payload[payload_offset + i] = dibit;
+        const uint8_t* bit_conf = readback_conf[payload_offset + i];
+        dsd_ambe_2450_put_dibit(ambe_fr, conf, interleave_offset + i, dibit, bit_conf[0], bit_conf[1]);
     }
 }
 
 static void
 dmr_ms_collect_sync_bits(dsd_opts* opts, dsd_state* state, uint8_t syncdata[48], uint8_t vc, uint8_t internalslot) {
     for (int i = 0; i < 24; i++) {
-        int dibit = dmr_ms_read_dibit(opts, state, 0);
+        int dibit = dmr_ms_read_dibit(opts, state, 0, NULL);
         state->dmr_stereo_payload[i + 66] = dibit;
         syncdata[((size_t)2 * i)] = (1 & (dibit >> 1)); // bit 1
         syncdata[((size_t)2 * i) + 1] = (1 & dibit);    // bit 0
@@ -236,9 +257,22 @@ dmr_ms_apply_keystream(dsd_state* state, dmr_ms_voice_frames* frames) {
     }
 }
 
+/* A burst's frames before they decode: copied for the late-entry MI as received, then keystreamed. The callers run
+   this on their own frames, before the decode helpers, so that the NULL tests of the safe copies only ever see the
+   address of a local. */
 static void
-dmr_ms_process_single_mbe(dsd_opts* opts, dsd_state* state, char ambe_fr[4][24], size_t frame_idx) {
-    processMbeFrame(opts, state, DSD_VOICE_PROTOCOL_DMR, NULL, ambe_fr, NULL);
+dmr_ms_prepare_frames(dsd_state* state, dmr_ms_voice_frames* frames) {
+    dmr_ms_copy_frames_for_late_entry(frames);
+    dmr_ms_apply_keystream(state, frames);
+}
+
+/* A frame to the vocoder: its bits, after any keystream changed them, each at the confidence it was received with. */
+static void
+dmr_ms_process_single_mbe(dsd_opts* opts, dsd_state* state, char ambe_fr[4][24], uint8_t conf[4][24],
+                          size_t frame_idx) {
+    dsd_vocoder_soft_bit soft[4][24];
+    dsd_ambe_2450_join_soft(ambe_fr, conf, soft);
+    processMbeFrameSoft(opts, state, DSD_VOICE_PROTOCOL_DMR, NULL, soft, NULL);
     dsd_dmr_mix_store_frame(state, 0, (int)frame_idx);
 }
 
@@ -246,11 +280,11 @@ dmr_ms_process_single_mbe(dsd_opts* opts, dsd_state* state, char ambe_fr[4][24],
 static void
 dmr_ms_process_audio_frames(dsd_opts* opts, dsd_state* state, dmr_ms_voice_frames* frames, uint8_t vc) {
     dmr_vcrypt_set_frame(state, 0U, vc, 0);
-    dmr_ms_process_single_mbe(opts, state, frames->ambe_fr, 0);
+    dmr_ms_process_single_mbe(opts, state, frames->ambe_fr, frames->conf[0], 0);
     dmr_vcrypt_set_frame(state, 0U, vc, 1);
-    dmr_ms_process_single_mbe(opts, state, frames->ambe_fr2, 1);
+    dmr_ms_process_single_mbe(opts, state, frames->ambe_fr2, frames->conf[1], 1);
     dmr_vcrypt_set_frame(state, 0U, vc, 2);
-    dmr_ms_process_single_mbe(opts, state, frames->ambe_fr3, 2);
+    dmr_ms_process_single_mbe(opts, state, frames->ambe_fr3, frames->conf[2], 2);
     dmr_vcrypt_clear_frame(state, 0U);
 }
 
@@ -284,7 +318,7 @@ dmr_ms_process_audio_frames_after(dsd_opts* opts, dsd_state* state, dmr_ms_voice
             continue;
         }
         dmr_vcrypt_set_frame(state, 0U, 1U, i);
-        dmr_ms_process_single_mbe(opts, state, frame[i], i);
+        dmr_ms_process_single_mbe(opts, state, frame[i], frames->conf[i], i);
     }
     dmr_vcrypt_clear_frame(state, 0U);
 }
@@ -379,12 +413,11 @@ dmr_ms_gate_burst(dsd_state* state, dmr_confidence_result emb) {
     return DMR_MS_BURST_HOLD;
 }
 
-/* A burst B to F of the call (the voice gate open): its frames, and at F the embedded LC and the reverse channel. */
+/* A burst B to F of the call (the voice gate open): its frames (dmr_ms_prepare_frames() run), and at F the embedded
+   LC and the reverse channel. */
 static void
 dmr_ms_decode_voice_burst(dsd_opts* opts, dsd_state* state, dmr_ms_voice_frames* frames, uint8_t vc, uint8_t power,
                           uint8_t dummy_bits[196]) {
-    dmr_ms_copy_frames_for_late_entry(frames);
-    dmr_ms_apply_keystream(state, frames);
     dmr_ms_process_audio_frames(opts, state, frames, vc);
     dmr_ms_play_voice(opts, state);
 
@@ -424,7 +457,7 @@ dmr_ms_prime_next_payload(dsd_opts* opts, dsd_state* state) {
                such sync lapses after 64 symbols, taking any hold with it. */
             dsd_symbol_arm_hunt_sync_anchor(state);
         }
-        state->dmr_stereo_payload[i] = dmr_ms_read_dibit(opts, state, 1);
+        state->dmr_stereo_payload[i] = dmr_ms_read_dibit(opts, state, 1, NULL);
     }
 }
 
@@ -456,12 +489,21 @@ dmr_ms_clear_mode_flags(dsd_state* state) {
     state->directmode = 0;
 }
 
+/* The burst's first 90 dibits, read back from dmr_payload_p, and the confidences of their bits in @p readback_conf
+   from the soft history beside them, before any live dibit moves either pointer: full weight (a hard decision's)
+   without a soft history that reaches that far back. The two buffers are written together, a dibit and its metric, so
+   the entries the same distance back are the same symbols'. */
 static void
-dmr_ms_prepare_bootstrap_payload(dsd_state* state) {
+dmr_ms_prepare_bootstrap_payload(dsd_state* state, uint8_t readback_conf[90][2]) {
     const int* dibit_p = state->dmr_payload_p - 90;
+    const dsd_dibit_soft_t* soft_p = NULL;
+    if (state->dmr_soft_buf != NULL && state->dmr_soft_p != NULL && state->dmr_soft_p - state->dmr_soft_buf >= 90) {
+        soft_p = state->dmr_soft_p - 90;
+    }
     for (int i = 0; i < 90; i++) {
         state->dmr_stereo_payload[i] = *dibit_p;
         dibit_p++;
+        dsd_dibit_bit_confidences(soft_p != NULL ? &soft_p[i] : NULL, readback_conf[i]);
     }
 }
 
@@ -473,12 +515,20 @@ dmr_ms_collect_bootstrap_cach(const dsd_opts* opts, const dsd_state* state, char
     }
 }
 
+/* Burst A's three frames: the read-back's, then the live dibits'. Afterwards the payload holds positions 12-143 at the
+   polarity decoded, the read-back sync (66-89) too, so that the DSP output file and the debug burst line print one
+   consistent burst; the CACH (0-11) stays at the polarity it was read back at (dmr_ms_collect_bootstrap_cach() reads
+   it), and neither prints it. */
 static void
-dmr_ms_decode_bootstrap_voice(dsd_opts* opts, dsd_state* state, dmr_ms_voice_frames* frames) {
-    dmr_ms_fill_ambe_from_payload(opts, state, frames->ambe_fr, 12, 36, 0, 1);
-    dmr_ms_fill_ambe_from_payload(opts, state, frames->ambe_fr2, 48, 18, 0, 0);
-    dmr_ms_fill_ambe_from_stream(opts, state, frames->ambe_fr2, 90, 18, 18);
-    dmr_ms_fill_ambe_from_stream(opts, state, frames->ambe_fr3, 108, 36, 0);
+dmr_ms_decode_bootstrap_voice(dsd_opts* opts, dsd_state* state, dmr_ms_voice_frames* frames,
+                              uint8_t readback_conf[90][2]) {
+    dmr_ms_fill_ambe_from_payload(opts, state, frames->ambe_fr, frames->conf[0], readback_conf, 12, 36, 0);
+    dmr_ms_fill_ambe_from_payload(opts, state, frames->ambe_fr2, frames->conf[1], readback_conf, 48, 18, 0);
+    for (int i = 66; i < 90; i++) {
+        state->dmr_stereo_payload[i] = dmr_ms_apply_inversion(opts, state->dmr_stereo_payload[i], 1);
+    }
+    dmr_ms_fill_ambe_from_stream(opts, state, frames->ambe_fr2, frames->conf[1], 90, 18, 18);
+    dmr_ms_fill_ambe_from_stream(opts, state, frames->ambe_fr3, frames->conf[2], 108, 36, 0);
 }
 
 static void
@@ -487,14 +537,9 @@ dmr_ms_dump_bootstrap_debug_burst(const dsd_opts* opts, const dsd_state* state) 
         return;
     }
 
-    int debug_payload[144];
-    DSD_MEMCPY(debug_payload, state->dmr_stereo_payload, sizeof(debug_payload));
-    for (int i = 48; i < 90; i++) {
-        debug_payload[i] = dmr_ms_apply_inversion(opts, debug_payload[i], 1);
-    }
-
     char line[192];
-    if (dmr_debug_format_burst_payload(line, sizeof(line), debug_payload, (uint8_t)state->currentslot, 0x10) == 0U) {
+    if (dmr_debug_format_burst_payload(line, sizeof(line), state->dmr_stereo_payload, (uint8_t)state->currentslot, 0x10)
+        == 0U) {
         return;
     }
     DSD_FPRINTF(stderr, "%s\n", line);
@@ -531,11 +576,10 @@ dmr_ms_log_held_bootstrap_frames(const dsd_opts* opts, dmr_ms_voice_frames* fram
     }
 }
 
-/* Burst A's frames, read back with @p invalid dibits not the stream's (dmr_ms_process_audio_frames_after()). */
+/* Burst A's frames (dmr_ms_prepare_frames() run), read back with @p invalid dibits not the stream's
+   (dmr_ms_process_audio_frames_after()). */
 static void
 dmr_ms_decode_bootstrap_frames(dsd_opts* opts, dsd_state* state, dmr_ms_voice_frames* frames, unsigned int invalid) {
-    dmr_ms_copy_frames_for_late_entry(frames);
-    dmr_ms_apply_keystream(state, frames);
     if (invalid == 0U) {
         dmr_ms_process_audio_frames(opts, state, frames, 1U);
     } else {
@@ -589,8 +633,8 @@ dmrMS(dsd_opts* opts, dsd_state* state) {
             dmr_ms_note_rx_slot(state, cachdata);
         }
 
-        dmr_ms_fill_ambe_from_stream(opts, state, frames.ambe_fr, 12, 36, 0);
-        dmr_ms_fill_ambe_from_stream(opts, state, frames.ambe_fr2, 48, 18, 0);
+        dmr_ms_fill_ambe_from_stream(opts, state, frames.ambe_fr, frames.conf[0], 12, 36, 0);
+        dmr_ms_fill_ambe_from_stream(opts, state, frames.ambe_fr2, frames.conf[1], 48, 18, 0);
         dmr_ms_collect_sync_bits(opts, state, syncdata, vc, internalslot);
         if (dsd_state_frame_read_lost(state, carrier_seq)) {
             break;
@@ -604,8 +648,8 @@ dmrMS(dsd_opts* opts, dsd_state* state) {
                 timestr, KYEL, opts->inverted_dmr ? "inverted" : "normal", KNRM);
             break;
         }
-        dmr_ms_fill_ambe_from_stream(opts, state, frames.ambe_fr2, 90, 18, 18);
-        dmr_ms_fill_ambe_from_stream(opts, state, frames.ambe_fr3, 108, 36, 0);
+        dmr_ms_fill_ambe_from_stream(opts, state, frames.ambe_fr2, frames.conf[1], 90, 18, 18);
+        dmr_ms_fill_ambe_from_stream(opts, state, frames.ambe_fr3, frames.conf[2], 108, 36, 0);
         /* The EMB decodes only once the burst is read whole: one an input interruption cut is erasures, and all-zero
            bits are a valid QR(16,7,6) codeword, so it would publish colour code 0; one the carrier boundary split is
            half another carrier's, and its colour code would be noted as the new carrier's. */
@@ -623,6 +667,7 @@ dmrMS(dsd_opts* opts, dsd_state* state) {
             break;
         }
         if (verdict == DMR_MS_BURST_DECODE) {
+            dmr_ms_prepare_frames(state, &frames);
             dmr_ms_decode_voice_burst(opts, state, &frames, vc, power, dummy_bits);
         } else if (opts->payload == 1) {
             dmr_ms_log_held_burst(opts, state, &frames, vc);
@@ -648,6 +693,7 @@ dmrMSBootstrap(dsd_opts* opts, dsd_state* state) {
 
     dmr_ms_voice_frames frames;
     char cachdata[25];
+    uint8_t readback_conf[90][2];
 
     dmr_ms_note_hunt_sync_anchor(state);
     dmr_ms_reset_ks_counter(state);
@@ -663,7 +709,7 @@ dmrMSBootstrap(dsd_opts* opts, dsd_state* state) {
 
     /* Read before any symbol is: how much of the read-back is not the stream's. */
     const unsigned int invalid = dsd_state_sync_readback_invalid(state);
-    dmr_ms_prepare_bootstrap_payload(state);
+    dmr_ms_prepare_bootstrap_payload(state, readback_conf);
     /* The voice sync the hunt accepted is burst A: the superframe starts here, and the MI catches up over any the
        hunt spent between this one and the last (issue #729). */
     dmr_vcrypt_superframe_start(state, 0U);
@@ -672,7 +718,7 @@ dmrMSBootstrap(dsd_opts* opts, dsd_state* state) {
        the slot is proven from the voice cycle's own bursts (dmrMS()), and forgotten at a carrier boundary. */
     dmr_mono_slot_begin(state);
     const uint32_t carrier_seq = state->carrier_seq;
-    dmr_ms_decode_bootstrap_voice(opts, state, &frames);
+    dmr_ms_decode_bootstrap_voice(opts, state, &frames, readback_conf);
     if (dsd_state_frame_read_lost(state, carrier_seq)) {
         /* The burst's live half came after the carrier boundary (issue #575), or an input interruption cut it: it is
            dropped, as on a sync loss, and the voice cycle does not start on it. */
@@ -692,6 +738,7 @@ dmrMSBootstrap(dsd_opts* opts, dsd_state* state) {
     dmr_confidence_note_voice_sync(state, 0U);
     state->dmr_emb_err[0] = 0U;
     if (open) {
+        dmr_ms_prepare_frames(state, &frames);
         dmr_ms_decode_bootstrap_frames(opts, state, &frames, invalid);
     } else if (log_held) {
         dmr_ms_log_held_bootstrap_frames(opts, &frames, first_frame);

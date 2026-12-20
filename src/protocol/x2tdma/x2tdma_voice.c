@@ -16,7 +16,7 @@
  * PERFORMANCE OF THIS SOFTWARE.
  */
 
-#include <dsd-neo/core/ambe_interleave.h>
+#include <dsd-neo/core/ambe_soft.h>
 #include <dsd-neo/core/audio.h>
 #include <dsd-neo/core/call_state.h>
 #include <dsd-neo/core/dibit.h>
@@ -37,9 +37,14 @@
 #include "x2tdma_frame.h"
 
 typedef struct {
+    /* The burst's three AMBE frames, and beside each the confidence of each of its bits (ambe_soft.h): both cleared
+       whole with the context, filled together, and joined only when a frame goes to the vocoder. */
     char ambe_fr[4][24];
     char ambe_fr2[4][24];
     char ambe_fr3[4][24];
+    uint8_t conf[4][24];
+    uint8_t conf2[4][24];
+    uint8_t conf3[4][24];
     char sync[25];
     char syncdata[25];
     char lcformat[9];
@@ -101,22 +106,37 @@ x2tdma_superframe_corroborated(const x2tdma_voice_ctx* ctx) {
     return ctx->transmission_corroborated || x2tdma_superframe_proves_itself(ctx);
 }
 
+/* A frame and its bits' confidences go to the vocoder as soft decisions. */
 static void
-x2tdma_process_voice_frame(dsd_opts* opts, dsd_state* state, char ambe_fr[4][24]) {
-    processMbeFrame(opts, state, DSD_VOICE_PROTOCOL_X2TDMA, NULL, ambe_fr, NULL);
+x2tdma_process_voice_frame(dsd_opts* opts, dsd_state* state, char ambe_fr[4][24], uint8_t conf[4][24]) {
+    dsd_vocoder_soft_bit soft[4][24];
+    dsd_ambe_2450_join_soft(ambe_fr, conf, soft);
+    processMbeFrameSoft(opts, state, DSD_VOICE_PROTOCOL_X2TDMA, NULL, soft, NULL);
     dsd_play_synthesized_voice(opts, state);
 }
 
+/* The next dibit of slot @p j: from the stream after the first slot, else read-back position *@p readback_pos (0 the
+   oldest of the 144, dsd_x2tdma_readback_dibit()), which the polarity inversion corrects as digitize() corrects the
+   stream's (the high bit). @p conf (may be NULL) gets its two bits' confidences, as the slicer measured them. */
 static int
-x2tdma_read_slot_dibit(dsd_opts* opts, dsd_state* state, int j, int** dibit_p) {
+x2tdma_read_slot_dibit(dsd_opts* opts, dsd_state* state, int j, int* readback_pos, uint8_t conf[2]) {
+    dsd_dibit_soft_t soft;
     int dibit;
 
     if (j > 0) {
-        return get_dibit_and_analog_signal(opts, state, NULL);
+        if (conf == NULL) {
+            return get_dibit_and_analog_signal(opts, state, NULL);
+        }
+        dibit = getDibitSoft(opts, state, &soft);
+        dsd_dibit_bit_confidences(&soft, conf);
+        return dibit;
     }
 
-    dibit = **dibit_p;
-    (*dibit_p)++;
+    dibit = dsd_x2tdma_readback_dibit(state, DSD_X2TDMA_VOICE_READBACK, *readback_pos, &soft);
+    (*readback_pos)++;
+    if (conf != NULL) {
+        dsd_dibit_bit_confidences(&soft, conf);
+    }
     if (opts->inverted_x2tdma == 1) {
         dibit = (dibit ^ 2);
     }
@@ -124,14 +144,14 @@ x2tdma_read_slot_dibit(dsd_opts* opts, dsd_state* state, int j, int** dibit_p) {
 }
 
 static void
-x2tdma_skip_prev_half(dsd_opts* opts, dsd_state* state, int j, int** dibit_p) {
+x2tdma_skip_prev_half(dsd_opts* opts, dsd_state* state, int j, int* readback_pos) {
     int i;
 
     for (i = 0; i < 54; i++) {
         if (j > 0) {
             (void)get_dibit_and_analog_signal(opts, state, NULL);
         } else {
-            (*dibit_p)++;
+            (*readback_pos)++;
         }
     }
 }
@@ -153,11 +173,11 @@ x2tdma_update_currentslot_from_cach(dsd_state* state, int dibit) {
 }
 
 static void
-x2tdma_read_cach_from_slot(dsd_opts* opts, dsd_state* state, int j, int** dibit_p, char cachdata[13], int blind) {
+x2tdma_read_cach_from_slot(dsd_opts* opts, dsd_state* state, int j, int* readback_pos, char cachdata[13], int blind) {
     int i;
 
     for (i = 0; i < 12; i++) {
-        cachdata[i] = x2tdma_read_slot_dibit(opts, state, j, dibit_p);
+        cachdata[i] = x2tdma_read_slot_dibit(opts, state, j, readback_pos, NULL);
         if (i == 2 && !blind) {
             x2tdma_update_currentslot_from_cach(state, cachdata[i]);
         }
@@ -176,36 +196,32 @@ x2tdma_read_cach_from_stream(dsd_opts* opts, dsd_state* state, char cachdata[13]
 }
 
 static void
-x2tdma_fill_ambe_from_slot(dsd_opts* opts, dsd_state* state, int j, int** dibit_p, char frame[4][24], int start,
-                           int count) {
-    int i;
-    int dibit;
-
-    for (i = 0; i < count; i++) {
-        const dsd_ambe_2450_dibit_map_entry* map = &dsd_ambe_2450_dibit_map[start + i];
-        dibit = x2tdma_read_slot_dibit(opts, state, j, dibit_p);
-        frame[map->high_row][map->high_col] = (1 & (dibit >> 1)); // bit 1
-        frame[map->low_row][map->low_col] = (1 & dibit);          // bit 0
+x2tdma_fill_ambe_from_slot(dsd_opts* opts, dsd_state* state, int j, int* readback_pos, char frame[4][24],
+                           uint8_t conf[4][24], int start, int count) {
+    for (int i = 0; i < count; i++) {
+        uint8_t bit_conf[2];
+        const int dibit = x2tdma_read_slot_dibit(opts, state, j, readback_pos, bit_conf);
+        dsd_ambe_2450_put_dibit(frame, conf, start + i, dibit, bit_conf[0], bit_conf[1]);
     }
 }
 
 static void
-x2tdma_fill_ambe_from_stream(dsd_opts* opts, dsd_state* state, char frame[4][24], int start, int count) {
-    int i;
-    int dibit;
-
-    for (i = 0; i < count; i++) {
-        const dsd_ambe_2450_dibit_map_entry* map = &dsd_ambe_2450_dibit_map[start + i];
-        dibit = get_dibit_and_analog_signal(opts, state, NULL);
-        frame[map->high_row][map->high_col] = (1 & (dibit >> 1)); // bit 1
-        frame[map->low_row][map->low_col] = (1 & dibit);          // bit 0
+x2tdma_fill_ambe_from_stream(dsd_opts* opts, dsd_state* state, char frame[4][24], uint8_t conf[4][24], int start,
+                             int count) {
+    for (int i = 0; i < count; i++) {
+        dsd_dibit_soft_t soft;
+        uint8_t bit_conf[2];
+        const int dibit = getDibitSoft(opts, state, &soft);
+        dsd_dibit_bit_confidences(&soft, bit_conf);
+        dsd_ambe_2450_put_dibit(frame, conf, start + i, dibit, bit_conf[0], bit_conf[1]);
     }
 }
 
 static void
-x2tdma_read_sync_from_slot(dsd_opts* opts, dsd_state* state, int j, int** dibit_p, char sync[25], char syncdata[25]) {
+x2tdma_read_sync_from_slot(dsd_opts* opts, dsd_state* state, int j, int* readback_pos, char sync[25],
+                           char syncdata[25]) {
     for (int i = 0; i < 24; i++) {
-        int dibit = x2tdma_read_slot_dibit(opts, state, j, dibit_p);
+        int dibit = x2tdma_read_slot_dibit(opts, state, j, readback_pos, NULL);
         syncdata[i] = dibit;
         sync[i] = (dibit | 1) + 48;
     }
@@ -521,7 +537,7 @@ x2tdma_note_slot_crypto(x2tdma_voice_ctx* ctx, dsd_state* state, int j) {
 
 static void
 x2tdma_process_voice_frames(dsd_opts* opts, dsd_state* state, x2tdma_voice_ctx* ctx) {
-    x2tdma_fill_ambe_from_stream(opts, state, ctx->ambe_fr2, 18, 18);
+    x2tdma_fill_ambe_from_stream(opts, state, ctx->ambe_fr2, ctx->conf2, 18, 18);
     if (x2tdma_carrier_left(ctx, state)) {
         return;
     }
@@ -532,19 +548,19 @@ x2tdma_process_voice_frames(dsd_opts* opts, dsd_state* state, x2tdma_voice_ctx* 
             // We don't know if anything before first sync after no carrier is valid.
             state->firstframe = 0;
         } else if (plays) {
-            x2tdma_process_voice_frame(opts, state, ctx->ambe_fr);
-            x2tdma_process_voice_frame(opts, state, ctx->ambe_fr2);
+            x2tdma_process_voice_frame(opts, state, ctx->ambe_fr, ctx->conf);
+            x2tdma_process_voice_frame(opts, state, ctx->ambe_fr2, ctx->conf2);
         }
     }
 
-    x2tdma_fill_ambe_from_stream(opts, state, ctx->ambe_fr3, 0, 36);
+    x2tdma_fill_ambe_from_stream(opts, state, ctx->ambe_fr3, ctx->conf3, 0, 36);
     if (x2tdma_carrier_left(ctx, state)) {
         return;
     }
     /* A data or idle timeslot mixes nothing: every voice frame of either timeslot was mixed right after it was
        decoded, so nothing is pending (issue #654). */
     if (plays) {
-        x2tdma_process_voice_frame(opts, state, ctx->ambe_fr3);
+        x2tdma_process_voice_frame(opts, state, ctx->ambe_fr3, ctx->conf3);
     }
 }
 
@@ -578,27 +594,27 @@ x2tdma_note_corroborating_sync(x2tdma_voice_ctx* ctx, int j) {
    the other slot's half, then the CACH): the CACH names the slot, so nothing of this one decodes, neither its voice
    nor the call it would observe. Its sync is read and its live half read past. */
 static int
-x2tdma_process_blind_slot(dsd_opts* opts, dsd_state* state, x2tdma_voice_ctx* ctx, int** dibit_p) {
-    x2tdma_fill_ambe_from_slot(opts, state, 0, dibit_p, ctx->ambe_fr, 0, 36);
-    x2tdma_fill_ambe_from_slot(opts, state, 0, dibit_p, ctx->ambe_fr2, 0, 18);
-    x2tdma_read_sync_from_slot(opts, state, 0, dibit_p, ctx->sync, ctx->syncdata);
+x2tdma_process_blind_slot(dsd_opts* opts, dsd_state* state, x2tdma_voice_ctx* ctx, int* readback_pos) {
+    x2tdma_fill_ambe_from_slot(opts, state, 0, readback_pos, ctx->ambe_fr, ctx->conf, 0, 36);
+    x2tdma_fill_ambe_from_slot(opts, state, 0, readback_pos, ctx->ambe_fr2, ctx->conf2, 0, 18);
+    x2tdma_read_sync_from_slot(opts, state, 0, readback_pos, ctx->sync, ctx->syncdata);
     x2tdma_update_ms_mode(ctx);
     if (dsd_x2tdma_sync_is_voice(ctx->sync)) {
         /* The frames before the first sync after no carrier are the ones the next burst need not skip: these were. */
         state->firstframe = 0;
     }
-    x2tdma_fill_ambe_from_stream(opts, state, ctx->ambe_fr2, 18, 18);
-    x2tdma_fill_ambe_from_stream(opts, state, ctx->ambe_fr3, 0, 36);
+    x2tdma_fill_ambe_from_stream(opts, state, ctx->ambe_fr2, ctx->conf2, 18, 18);
+    x2tdma_fill_ambe_from_stream(opts, state, ctx->ambe_fr3, ctx->conf3, 0, 36);
     return !x2tdma_carrier_left(ctx, state);
 }
 
 /* One slot of the superframe; 0 once the carrier boundary moved the carrier count since the superframe began. */
 static int
-x2tdma_process_slot_iteration(dsd_opts* opts, dsd_state* state, x2tdma_voice_ctx* ctx, int j, int** dibit_p) {
+x2tdma_process_slot_iteration(dsd_opts* opts, dsd_state* state, x2tdma_voice_ctx* ctx, int j, int* readback_pos) {
     const int blind = j == 0 && ctx->readback_invalid > 54U;
-    x2tdma_skip_prev_half(opts, state, j, dibit_p);
-    x2tdma_read_cach_from_slot(opts, state, j, dibit_p, ctx->cachdata, blind);
-    if (blind && !x2tdma_process_blind_slot(opts, state, ctx, dibit_p)) {
+    x2tdma_skip_prev_half(opts, state, j, readback_pos);
+    x2tdma_read_cach_from_slot(opts, state, j, readback_pos, ctx->cachdata, blind);
+    if (blind && !x2tdma_process_blind_slot(opts, state, ctx, readback_pos)) {
         return 0;
     }
     if (blind) {
@@ -609,10 +625,10 @@ x2tdma_process_slot_iteration(dsd_opts* opts, dsd_state* state, x2tdma_voice_ctx
         return 1;
     }
 
-    x2tdma_fill_ambe_from_slot(opts, state, j, dibit_p, ctx->ambe_fr, 0, 36);
-    x2tdma_fill_ambe_from_slot(opts, state, j, dibit_p, ctx->ambe_fr2, 0, 18);
+    x2tdma_fill_ambe_from_slot(opts, state, j, readback_pos, ctx->ambe_fr, ctx->conf, 0, 36);
+    x2tdma_fill_ambe_from_slot(opts, state, j, readback_pos, ctx->ambe_fr2, ctx->conf2, 0, 18);
 
-    x2tdma_read_sync_from_slot(opts, state, j, dibit_p, ctx->sync, ctx->syncdata);
+    x2tdma_read_sync_from_slot(opts, state, j, readback_pos, ctx->sync, ctx->syncdata);
     if (x2tdma_carrier_left(ctx, state)) {
         return 0;
     }
@@ -700,7 +716,7 @@ void
 processX2TDMAvoice(dsd_opts* opts, dsd_state* state) {
     // extracts AMBE frames from X2TDMA frame
     int j;
-    int* dibit_p;
+    int readback_pos = 0;
     x2tdma_voice_ctx ctx;
 
     DSD_MEMSET(&ctx, 0, sizeof(ctx));
@@ -721,11 +737,11 @@ processX2TDMAvoice(dsd_opts* opts, dsd_state* state) {
     ctx.transmission_corroborated =
         state->x2tdma_corroborated != 0U && state->x2tdma_corroborated_carrier_seq == ctx.carrier_seq;
 
-    /* Read before any symbol is: how much of the 144 read back is not the stream's. */
+    /* Read before any symbol is: how much of the 144 read back is not the stream's. The first slot reads them by
+       position (dsd_x2tdma_readback_dibit()). */
     ctx.readback_invalid = dsd_state_sync_readback_invalid(state);
-    dibit_p = state->dibit_buf_p - 144;
     for (j = 0; j < 6; j++) {
-        if (!x2tdma_process_slot_iteration(opts, state, &ctx, j, &dibit_p)) {
+        if (!x2tdma_process_slot_iteration(opts, state, &ctx, j, &readback_pos)) {
             break;
         }
     }

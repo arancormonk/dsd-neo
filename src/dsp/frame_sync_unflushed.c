@@ -43,7 +43,7 @@ frame_sync_take_unflushed_retunes_now(const dsd_opts* opts, dsd_state* state, ui
        A post the decoder thread's own retune marked after moves neither: that retune moved the epoch, no symbol was
        read between them (this take runs at every read), and its cutoff is the newer. */
     if (dsd_frame_sync_request_input_drop(opts, state, &cut)) {
-        state->symbol_clock_epoch++;
+        dsd_state_begin_symbol_epoch(state);
     }
 }
 

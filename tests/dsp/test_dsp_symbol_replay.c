@@ -323,6 +323,8 @@ test_soft_symbol_replay_record(void) {
     assert(state.symbol_replay_soft_records == 1U);
     assert(state.symbolcnt == 1);
     assert(g_cleanup_calls == 0);
+    /* The dibit reader takes the record's dibit and metric in place of digitize()'s. */
+    assert(state.symbol_replay_fixup == 1U);
 
     fclose(opts.symbolfile);
     opts.symbolfile = NULL;
@@ -928,6 +930,8 @@ test_float_symbol_replay_eof_sets_exitflag(void) {
     assert(state.symbolcnt == 1);
     assert(g_cleanup_calls == 0);
     assert(exitflag == 1);
+    /* No symbol was read: the 0 given in its place is an erasure, not a level the readers may measure. */
+    assert(state.symbol_replay_fixup == 1U);
 
     fclose(opts.symbolfile);
     opts.symbolfile = NULL;
@@ -1068,6 +1072,8 @@ test_float_symbol_replay_bounds_stored_symbols(void) {
                         marked);
             assert(0);
         }
+        /* The dibit reader erases an unusable symbol's dibit. */
+        assert(state.symbol_replay_fixup == (uint8_t)marked);
     }
     assert(state.symbolcnt == 2U * bad_count + 3U);
     assert(g_cleanup_calls == 0);

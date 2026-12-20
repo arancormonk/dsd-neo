@@ -1241,6 +1241,191 @@ test_process_mbe_frame_p25p1_suppresses_tail_erasure_soft(void) {
     return rc;
 }
 
+/* The P25 Phase 1 accounting a frame may move: every counter and the error history (the P25 trunking hold reads it). */
+typedef struct {
+    uint64_t accepted;
+    uint64_t accepted_corrections;
+    uint64_t clean;
+    uint64_t corrected;
+    uint64_t concealed;
+    uint64_t suppressed;
+    uint64_t excluded;
+    int hist_count;
+    int hist_len;
+    int hist_pos;
+    uint32_t hist_sum;
+    uint8_t hist[64];
+    int p25vc; /* not P25 accounting: run_tail_shaped_frame() reports them here */
+    int errs2;
+} p25p1_accounting;
+
+static void
+take_p25p1_accounting(const dsd_state* state, p25p1_accounting* out) {
+    DSD_MEMSET(out, 0, sizeof(*out));
+    out->accepted = state->p25_p1_accepted_frames;
+    out->accepted_corrections = state->p25_p1_accepted_corrections;
+    out->clean = state->p25_p1_clean_frames;
+    out->corrected = state->p25_p1_corrected_frames;
+    out->concealed = state->p25_p1_concealed_frames;
+    out->suppressed = state->p25_p1_suppressed_tail_frames;
+    out->excluded = state->p25_p1_excluded_tail_corrections;
+    out->hist_count = state->p25_p1_voice_err_hist_count;
+    out->hist_len = state->p25_p1_voice_err_hist_len;
+    out->hist_pos = state->p25_p1_voice_err_hist_pos;
+    out->hist_sum = (uint32_t)state->p25_p1_voice_err_hist_sum;
+    DSD_MEMCPY(out->hist, state->p25_p1_voice_err_hist, sizeof(out->hist));
+}
+
+/* Counters and an error history a frame must leave alone or move by one, each its own value. */
+static void
+seed_p25p1_accounting(dsd_state* state) {
+    state->p25_p1_accepted_frames = 7U;
+    state->p25_p1_accepted_corrections = 11U;
+    state->p25_p1_clean_frames = 1U;
+    state->p25_p1_corrected_frames = 2U;
+    state->p25_p1_concealed_frames = 4U;
+    state->p25_p1_suppressed_tail_frames = 3U;
+    state->p25_p1_excluded_tail_corrections = 5U;
+    state->p25_p1_voice_err_hist_count = 2;
+    state->p25_p1_voice_err_hist_len = 4;
+    state->p25_p1_voice_err_hist_pos = 2;
+    state->p25_p1_voice_err_hist_sum = 7U;
+    state->p25_p1_voice_err_hist[0] = 3U;
+    state->p25_p1_voice_err_hist[1] = 4U;
+}
+
+/* What one run of the tail-shaped frame left: the accounting before and after, and the capture's bytes. */
+typedef struct {
+    p25p1_accounting before;
+    p25p1_accounting after;
+    unsigned char rec[32];
+    size_t rec_len;
+} tail_run_result;
+
+/* One run of the sparse FC frame (ten corrections, clear crypto state) through the vocoder as @p ysf's (else P25's),
+   @p soft or hard, the capture attached. Returns nonzero when the run could not be set up. */
+static int
+run_tail_shaped_frame(int ysf, int soft, tail_run_result* out) {
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(*opts));
+    dsd_state* state = (dsd_state*)calloc(1, sizeof(*state));
+    static mbe_parms cur, prev, prev_enhanced, cur2, prev2, prev_enhanced2;
+    char path[1024];
+    const int fd = opts != NULL && state != NULL ? dsd_test_mkstemp(path, sizeof(path), "ysf_full_rate_tail") : -1;
+    FILE* capture = fd >= 0 ? dsd_test_fdopen(fd, "w+b") : NULL;
+    if (capture == NULL) {
+        if (fd >= 0) {
+            dsd_close(fd);
+            (void)remove(path);
+        }
+        free(state);
+        free(opts);
+        return 1;
+    }
+    DSD_MEMSET(opts, 0, sizeof(*opts));
+    pass_through_voice_chain(opts);
+    opts->floating_point = 1;
+    opts->audio_gain = 1.0f;
+    opts->audio_gainR = 1.0f;
+    opts->mbe_out_f = capture;
+    init_mbe_state(state, &cur, &prev, &prev_enhanced, &cur2, &prev2, &prev_enhanced2);
+    /* As ysf_decode_full_rate_voice_slot() hands it over: P25 Phase 1's synctype, the frame YSF's, judged as YSF's
+       under the dispatch of a verified FICH. */
+    state->synctype = DSD_SYNC_P25P1_POS;
+    state->p25_crypto_state[0] = DSD_P25_CRYPTO_CLEAR;
+    state->p25vc = 6;
+    if (ysf) {
+        state->frame_dispatch_active = 1;
+        state->frame_dispatch_synctype = DSD_SYNC_YSF_POS;
+        state->frame_dispatch_carrier_seq = state->carrier_seq;
+        state->ysf_fich_confirmed = 1U;
+    }
+    dsd_call_observation call = {0};
+    call.protocol = ysf ? DSD_SYNC_YSF_POS : DSD_SYNC_P25P1_POS;
+    call.kind = DSD_CALL_KIND_VOICE;
+    (void)dsd_call_state_observe(state, &call, DSD_CALL_BOUNDARY_BEGIN);
+    seed_p25p1_accounting(state);
+    take_p25p1_accounting(state, &out->before);
+
+    const dsd_voice_protocol owner = ysf ? DSD_VOICE_PROTOCOL_YSF : DSD_VOICE_PROTOCOL_P25P1;
+    if (soft) {
+        dsd_vocoder_soft_bit imbe_soft[8][23];
+        load_imbe7200_soft_rows(k_p25p1_tail_erasure_rows, imbe_soft);
+        processMbeFrameSoft(opts, state, owner, imbe_soft, NULL, NULL);
+    } else {
+        char imbe_fr[8][23];
+        load_imbe7200_rows(k_p25p1_tail_erasure_rows, imbe_fr);
+        processMbeFrame(opts, state, owner, imbe_fr, NULL, NULL);
+    }
+
+    take_p25p1_accounting(state, &out->after);
+    out->after.p25vc = state->p25vc;
+    out->after.errs2 = state->errs2;
+    (void)fflush(capture);
+    (void)fseek(capture, 0, SEEK_SET);
+    out->rec_len = fread(out->rec, 1U, sizeof(out->rec), capture);
+    fclose(capture);
+    opts->mbe_out_f = NULL;
+    (void)remove(path);
+    dsd_state_ext_free_all(state);
+    free(state);
+    free(opts);
+    return 0;
+}
+
+/* Issue #1123 (B4): YSF full rate borrows the P25 Phase 1 decoder, but P25's tail-erasure rule and its accounting are
+ * P25's. The sparse FC frame with ten corrections, clear crypto state, is muted and counted as a P25 call's tail; as a
+ * YSF frame it reaches synthesis (which repeats it: the FC pitch is invalid) and its capture, an .imc record with its
+ * total and context, and moves no P25 counter and no entry of the error history. Hard and soft input alike. */
+static int
+test_process_mbe_frame_ysf_full_rate_is_no_p25_tail(void) {
+    int rc = 0;
+    for (int run = 0; run < 4; run++) {
+        const int soft = run & 1;
+        const int ysf = run < 2;
+        char tag[96];
+        tail_run_result r;
+        if (run_tail_shaped_frame(ysf, soft, &r) != 0) {
+            return 1;
+        }
+        const char* who = ysf ? "ysf" : "p25";
+        const char* how = soft ? "soft" : "hard";
+        const int p25vc = r.after.p25vc;
+        const int errs2 = r.after.errs2;
+        r.after.p25vc = r.before.p25vc;
+        r.after.errs2 = r.before.errs2;
+        if (ysf) {
+            DSD_SNPRINTF(tag, sizeof(tag), "%s-%s full-rate tail: P25 accounting untouched", who, how);
+            rc |= expect_eq_mem(tag, &r.after, &r.before, sizeof(r.after));
+            DSD_SNPRINTF(tag, sizeof(tag), "%s-%s full-rate tail: synthesized with its corrections", who, how);
+            rc |= expect_eq_int(tag, errs2, 10);
+            DSD_SNPRINTF(tag, sizeof(tag), "%s-%s full-rate tail: one .imc record", who, how);
+            rc |= expect_eq_int(tag, (int)r.rec_len, 13);
+            DSD_SNPRINTF(tag, sizeof(tag), "%s-%s full-rate tail: record total", who, how);
+            rc |= expect_eq_int(tag, r.rec_len >= 13U ? r.rec[0] : -1, 10);
+            DSD_SNPRINTF(tag, sizeof(tag), "%s-%s full-rate tail: record context", who, how);
+            rc |=
+                expect_eq_int(tag, r.rec_len >= 13U ? (int)(r.rec[12] & (DSD_MBE_IMC_CONTEXT | DSD_MBE_IMC_SOFT)) : -1,
+                              (int)(DSD_MBE_IMC_CONTEXT | (soft ? DSD_MBE_IMC_SOFT : 0U)));
+            DSD_SNPRINTF(tag, sizeof(tag), "%s-%s full-rate tail: P25 voice count untouched", who, how);
+            rc |= expect_eq_int(tag, p25vc, 6);
+        } else {
+            DSD_SNPRINTF(tag, sizeof(tag), "%s-%s tail: suppressed", who, how);
+            rc |= expect_eq_int(tag, (int)r.after.suppressed, 4);
+            DSD_SNPRINTF(tag, sizeof(tag), "%s-%s tail: corrections excluded", who, how);
+            rc |= expect_eq_int(tag, (int)r.after.excluded, 15);
+            DSD_SNPRINTF(tag, sizeof(tag), "%s-%s tail: not accepted", who, how);
+            rc |= expect_eq_int(tag, (int)r.after.accepted, 7);
+            DSD_SNPRINTF(tag, sizeof(tag), "%s-%s tail: history untouched", who, how);
+            rc |= expect_eq_mem(tag, r.after.hist, r.before.hist, sizeof(r.after.hist));
+            DSD_SNPRINTF(tag, sizeof(tag), "%s-%s tail: not recorded", who, how);
+            rc |= expect_eq_int(tag, (int)r.rec_len, 0);
+            DSD_SNPRINTF(tag, sizeof(tag), "%s-%s tail: keystream position advanced", who, how);
+            rc |= expect_eq_int(tag, p25vc, 7);
+        }
+    }
+    return rc;
+}
+
 static int
 test_process_mbe_frame_p25p1_tail_erasure_requires_exact_clear_state(void) {
     int rc = 0;
@@ -3084,6 +3269,308 @@ test_process_mbe_frame_dmr_rc4_transforms_left_and_right_slots(void) {
     rc |= expect_eq_int("dmr-rc4-right decryptable", state.mbe_slot_muted[1], 0);
     rc |= expect_eq_mem("dmr-rc4-right temp audio", state.audio_out_temp_bufR, expected_audio, sizeof(expected_audio));
 
+    return rc;
+}
+
+/* Issue #1123 D5: the DMR RC4 step (ALG 0x21) decrypts a frame unless the vocoder plays it as lost, by the frame's own
+   decode result: a soft frame the decoder rejected (MBE_PROCESS_FLAG_SOFT_REJECTED), whatever its reliability-weighted
+   C0 count, or one with a C0 count of 4 or more, which a hard frame's verdict alone always was. A frame left as
+   received still takes its 7 bytes of keystream, so the trusted frame after it decrypts at its own place. The bits are
+   read back from the slot's MBE capture, which records the parameters synthesis got. The parameter vector is no
+   silence pattern and has bit 24 set, so the silence and zero-tail test (dmr_ambe49_should_skip_crypto()) lets every
+   frame reach the RC4 step. */
+enum { RC4_GATE_FRAMES = 2 };
+
+typedef struct {
+    int soft;
+    char hard[4][24];
+    dsd_vocoder_soft_bit soft_fr[4][24];
+} rc4_gate_frame;
+
+/* RC4 written out here, apart from the decoder's: @p drop keystream bytes dropped, then 7 XORed over the 49 bits
+   packed MSB first (the last bit in the top of the seventh byte). */
+static void
+rc4_gate_reference_xor(int drop, const uint8_t key[9], const char in[49], char out[49]) {
+    uint8_t s[256];
+    for (int i = 0; i < 256; i++) {
+        s[i] = (uint8_t)i;
+    }
+    for (int i = 0, j = 0; i < 256; i++) {
+        j = (j + s[i] + key[i % 9]) & 0xFF;
+        const uint8_t t = s[i];
+        s[i] = s[j];
+        s[j] = t;
+    }
+    uint8_t ks[7] = {0};
+    for (int n = 0, i = 0, j = 0; n < drop + 7; n++) {
+        i = (i + 1) & 0xFF;
+        j = (j + s[i]) & 0xFF;
+        const uint8_t t = s[i];
+        s[i] = s[j];
+        s[j] = t;
+        if (n >= drop) {
+            ks[n - drop] = s[(s[i] + s[j]) & 0xFF];
+        }
+    }
+    for (int k = 0; k < 49; k++) {
+        out[k] = (char)((in[k] & 1) ^ ((ks[k / 8] >> (7 - (k % 8))) & 1));
+    }
+}
+
+static void
+rc4_gate_key(uint64_t key, uint32_t mi, uint8_t out[9]) {
+    for (int i = 0; i < 5; i++) {
+        out[i] = (uint8_t)((key >> (8 * (4 - i))) & 0xFFU);
+    }
+    for (int i = 0; i < 4; i++) {
+        out[5 + i] = (uint8_t)((mi >> (8 * (3 - i))) & 0xFFU);
+    }
+}
+
+static void
+rc4_gate_to_mbelib(dsd_vocoder_soft_bit src[4][24], mbe_soft_bit dst[4][24]) {
+    for (int row = 0; row < 4; row++) {
+        for (int bit = 0; bit < 24; bit++) {
+            dst[row][bit].bit = src[row][bit].bit;
+            dst[row][bit].reliability = src[row][bit].reliability;
+        }
+    }
+}
+
+/* The parameters a frame decodes to and whether the vocoder plays it as lost, from mbelib's own decoders. */
+static int
+rc4_gate_decode(rc4_gate_frame* frame, char params[49], int* lost) {
+    mbe_process_result result;
+    int ret;
+    if (frame->soft) {
+        mbe_soft_bit fr[4][24];
+        rc4_gate_to_mbelib(frame->soft_fr, fr);
+        ret = mbe_decodeAmbe3600x2450SoftFrame((const mbe_soft_bit(*)[24])fr, params, &result);
+    } else {
+        ret = mbe_decodeAmbe3600x2450Frame((const char (*)[24])frame->hard, params, &result);
+    }
+    *lost = (result.flags & MBE_PROCESS_FLAG_SOFT_REJECTED) != 0U || result.c0_errors >= 4;
+    return ret;
+}
+
+/* The @p count records of the slot's MBE capture @p out (closed here) hold the bits @p want says, frame by frame. */
+static int
+expect_rc4_gate_records(const char* tag, FILE* out, char want[RC4_GATE_FRAMES][49], int count) {
+    char label[128];
+    int rc = 0;
+    uint8_t record[8 * RC4_GATE_FRAMES] = {0};
+    size_t got = 0U;
+    if (fflush(out) == 0 && fseek(out, 0, SEEK_SET) == 0) {
+        got = fread(record, 1U, sizeof(record), out);
+    }
+    fclose(out);
+    DSD_SNPRINTF(label, sizeof(label), "%s records", tag);
+    rc |= expect_eq_int(label, (int)got, 8 * count);
+    for (int f = 0; f < count && ((size_t)f * 8U) + 8U <= got; f++) {
+        char bits[49];
+        for (int k = 0; k < 48; k++) {
+            bits[k] = (char)((record[8 * f + 1 + (k / 8)] >> (7 - (k % 8))) & 1U);
+        }
+        bits[48] = (char)(record[8 * f + 7] & DSD_MBE_AMB_TAIL_BIT);
+        DSD_SNPRINTF(label, sizeof(label), "%s frame %d recorded bits", tag, f);
+        rc |= expect_eq_mem(label, bits, want[f], sizeof(bits));
+    }
+    return rc;
+}
+
+/* Runs @p frames through slot @p slot's RC4 step, positioned from @p pos (positions pos, pos + 1, ...) or, with @p pos
+   below 0, sequentially from the slot's keystream offset @p drop; checks each frame's recorded bits and the offset
+   after it. */
+static int
+run_rc4_gate(const char* tag, int slot, int pos, int drop, rc4_gate_frame* frames, int count) {
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(*opts));
+    dsd_state* state = (dsd_state*)calloc(1, sizeof(*state));
+    static mbe_parms cur;
+    static mbe_parms prev;
+    static mbe_parms prev_enhanced;
+    static mbe_parms cur2;
+    static mbe_parms prev2;
+    static mbe_parms prev_enhanced2;
+    char label[128];
+    int rc = 0;
+    char path[1024];
+    const int fd = opts != NULL && state != NULL ? dsd_test_mkstemp(path, sizeof(path), "dmr_rc4_gate") : -1;
+    FILE* out = fd >= 0 ? dsd_test_fdopen(fd, "w+b") : NULL;
+    if (out == NULL) {
+        if (fd >= 0) {
+            dsd_close(fd);
+            (void)remove(path);
+        }
+        free(state);
+        free(opts);
+        return expect_eq_int("rc4-gate capture file", 0, 1);
+    }
+
+    const uint64_t key = slot ? 0x0A0B0C0D0EULL : 0x0102030405ULL;
+    const uint32_t mi = slot ? 0x55667788U : 0xA1B2C3D4U;
+    uint8_t rckey[9];
+    rc4_gate_key(key, mi, rckey);
+
+    DSD_MEMSET(opts, 0, sizeof(*opts));
+    pass_through_voice_chain(opts);
+    opts->floating_point = 1;
+    opts->dmr_stereo = 1;
+    init_mbe_state(state, &cur, &prev, &prev_enhanced, &cur2, &prev2, &prev_enhanced2);
+    state->synctype = DSD_SYNC_DMR_BS_VOICE_POS;
+    state->currentslot = slot;
+    if (slot) {
+        opts->mbe_out_fR = out;
+        state->payload_algidR = 0x21;
+        state->RR = key;
+        state->payload_miR = mi;
+        state->dropR = drop;
+    } else {
+        opts->mbe_out_f = out;
+        state->payload_algid = 0x21;
+        state->R = key;
+        state->payload_mi = mi;
+        state->dropL = drop;
+    }
+
+    char want[RC4_GATE_FRAMES][49];
+    int want_drop[RC4_GATE_FRAMES];
+    int keystream_at = drop;
+    for (int f = 0; f < count && f < RC4_GATE_FRAMES; f++) {
+        char params[49];
+        int lost = 0;
+        DSD_SNPRINTF(label, sizeof(label), "%s frame %d decodes", tag, f);
+        rc |= expect_eq_int(label, rc4_gate_decode(&frames[f], params, &lost) >= 0, 1);
+        DSD_SNPRINTF(label, sizeof(label), "%s frame %d reaches the RC4 step", tag, f);
+        rc |= expect_eq_int(label, dmr_ambe49_should_skip_crypto(params), 0);
+        if (pos >= 0) {
+            keystream_at = 256 + 7 * (pos + f);
+            state->dmr_voice_ks_pos[slot] = pos + f + 1;
+        }
+        if (lost) {
+            DSD_MEMCPY(want[f], params, sizeof(want[f]));
+        } else {
+            rc4_gate_reference_xor(keystream_at, rckey, params, want[f]);
+        }
+        keystream_at += 7;
+        want_drop[f] = keystream_at;
+
+        if (frames[f].soft) {
+            processMbeFrameSoft(opts, state, DSD_VOICE_PROTOCOL_DMR, NULL, frames[f].soft_fr, NULL);
+        } else {
+            processMbeFrame(opts, state, DSD_VOICE_PROTOCOL_DMR, NULL, frames[f].hard, NULL);
+        }
+        DSD_SNPRINTF(label, sizeof(label), "%s frame %d keystream offset", tag, f);
+        rc |= expect_eq_int(label, slot ? state->dropR : state->dropL, want_drop[f]);
+    }
+
+    rc |= expect_rc4_gate_records(tag, out, want, count);
+    opts->mbe_out_f = NULL;
+    opts->mbe_out_fR = NULL;
+    (void)remove(path);
+    dsd_state_ext_free_all(state);
+    free(state);
+    free(opts);
+    return rc;
+}
+
+static void
+rc4_gate_soft_frame(rc4_gate_frame* frame, char fr[4][24], uint8_t reliability) {
+    frame->soft = 1;
+    for (int row = 0; row < 4; row++) {
+        for (int bit = 0; bit < 24; bit++) {
+            frame->soft_fr[row][bit].bit = (uint8_t)(fr[row][bit] & 1);
+            frame->soft_fr[row][bit].reliability = reliability;
+        }
+    }
+}
+
+static void
+rc4_gate_hard_frame(rc4_gate_frame* frame, char fr[4][24]) {
+    frame->soft = 0;
+    DSD_MEMCPY(frame->hard, fr, sizeof(frame->hard));
+}
+
+static int
+test_process_mbe_frame_dmr_rc4_gate_follows_the_frames_verdict(void) {
+    int rc = 0;
+    char params[49] = {0};
+    for (int i = 0; i < 49; i++) {
+        params[i] = (char)((i * 7 + 3) % 5 == 0);
+    }
+    params[2] = 1;
+    params[8] = 1;
+    params[24] = 1;
+    char clean[4][24] = {{0}};
+    char next_clean[4][24] = {{0}};
+    rc |= expect_eq_int("rc4-gate encodes", mbe_encodeAmbe3600x2450Frame(params, clean) >= 0, 1);
+    params[30] ^= 1;
+    rc |= expect_eq_int("rc4-gate encodes the next", mbe_encodeAmbe3600x2450Frame(params, next_clean) >= 0, 1);
+
+    /* (a) Three C0 and three C1 cells changed at full confidence: both words decode, C0 counts 3, and the soft decoder
+       rejects the frame. (b) Four C0 cells changed at 230: the soft decode recovers the frame and counts 4, with no
+       verdict against it. (d) The hard frames with three and four C0 errors. */
+    static const int c0_three[3] = {1, 3, 7};
+    static const int c1_three[3] = {1, 3, 7};
+    static const int c0_four[4] = {1, 3, 7, 8};
+    char damaged[4][24];
+    rc4_gate_frame frames[RC4_GATE_FRAMES];
+    rc4_gate_soft_frame(&frames[1], next_clean, 255U);
+
+    struct {
+        const char* tag;
+        int kind;
+        int lost;
+    } cases[] = {
+        {"rc4-gate rejected soft", 0, 1},
+        {"rc4-gate soft c0 four", 1, 1},
+        {"rc4-gate hard c0 three", 2, 0},
+        {"rc4-gate hard c0 four", 3, 1},
+    };
+
+    for (size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); c++) {
+        DSD_MEMCPY(damaged, clean, sizeof(damaged));
+        if (cases[c].kind == 0) {
+            for (int i = 0; i < 3; i++) {
+                damaged[0][c0_three[i]] ^= 1;
+                damaged[1][c1_three[i]] ^= 1;
+            }
+            rc4_gate_soft_frame(&frames[0], damaged, 255U);
+        } else if (cases[c].kind == 1) {
+            rc4_gate_soft_frame(&frames[0], clean, 255U);
+            for (int i = 0; i < 4; i++) {
+                frames[0].soft_fr[0][c0_four[i]].bit ^= 1U;
+                frames[0].soft_fr[0][c0_four[i]].reliability = 230U;
+            }
+        } else {
+            const int n = cases[c].kind == 2 ? 3 : 4;
+            for (int i = 0; i < n; i++) {
+                damaged[0][c0_four[i]] ^= 1;
+            }
+            rc4_gate_hard_frame(&frames[0], damaged);
+        }
+
+        /* The fixture is what it says: the frame's verdict, from mbelib's decoder. */
+        char decoded[49];
+        int lost = -1;
+        (void)rc4_gate_decode(&frames[0], decoded, &lost);
+        char label[128];
+        DSD_SNPRINTF(label, sizeof(label), "%s fixture verdict", cases[c].tag);
+        rc |= expect_eq_int(label, lost, cases[c].lost);
+        if (cases[c].kind == 0) {
+            mbe_soft_bit fr[4][24];
+            mbe_process_result result;
+            rc4_gate_to_mbelib(frames[0].soft_fr, fr);
+            (void)mbe_decodeAmbe3600x2450SoftFrame((const mbe_soft_bit(*)[24])fr, decoded, &result);
+            rc |= expect_eq_int("rc4-gate rejected soft counts C0 under 4", result.c0_errors < 4, 1);
+        }
+
+        for (int slot = 0; slot < 2; slot++) {
+            DSD_SNPRINTF(label, sizeof(label), "%s slot %d positioned", cases[c].tag, slot + 1);
+            rc |= run_rc4_gate(label, slot, 4, 0, frames, RC4_GATE_FRAMES);
+            DSD_SNPRINTF(label, sizeof(label), "%s slot %d sequential", cases[c].tag, slot + 1);
+            rc |= run_rc4_gate(label, slot, -1, 11 + slot, frames, RC4_GATE_FRAMES);
+        }
+    }
     return rc;
 }
 
@@ -7886,6 +8373,7 @@ main(void) {
     rc |= test_process_mbe_frame_p25p1_suppresses_tail_erasure_hard();
     rc |= test_process_mbe_frame_p25p1_suppresses_tail_erasure_soft();
     rc |= test_process_mbe_frame_p25p1_tail_erasure_requires_exact_clear_state();
+    rc |= test_process_mbe_frame_ysf_full_rate_is_no_p25_tail();
     rc |= test_process_mbe_frame_p25p1_normalized_metrics_and_nonmatches();
     rc |= test_process_mbe_frame_soft_p25p1_copies_soft_imbe_audio();
     rc |= test_process_mbe_frame_soft_nxdn_copies_soft_ambe_audio();
@@ -7912,6 +8400,7 @@ main(void) {
     rc |= test_process_mbe_frame_p25p2_mono_path_records_slot2_wav();
     rc |= test_process_mbe_frame_p25p2_short_staging_provenance();
     rc |= test_process_mbe_frame_dmr_rc4_transforms_left_and_right_slots();
+    rc |= test_process_mbe_frame_dmr_rc4_gate_follows_the_frames_verdict();
     rc |= test_process_mbe_frame_mixed_clear_and_bp();
     rc |= test_process_mbe_frame_dmr_reverse_mute_preserves_p25_override();
     rc |= test_process_mbe_frame_dmr_missing_alg_key_unmutes_slots();

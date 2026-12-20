@@ -224,6 +224,27 @@ typedef struct {
 /* Raw levels it hands on with them: the call's level window, at most this many. */
 #define DSD_FRAME_SYNC_HISTORY_CARRY_LEVELS 48
 
+/* The most dibits an X2-TDMA burst reads back before its sync word: a voice burst's 120 (the other timeslot's half,
+ * the CACH, a frame and a half); a data burst's are 66 (the CACH, the payload's first half, the slot type). */
+#define DSD_X2TDMA_REREAD_MAX               120
+
+/* The X2-TDMA re-read (dsd_state::x2tdma_reread). An X2-TDMA decoder reads its burst's dibits before the sync word back
+ * from dibit_buf, where a frame reader wrote them four-level, except those the frame sync call that accepted the sync
+ * read itself and stored as signs only (the hunt off the RTL CQPSK path; the CQPSK hunt's are four-level decisions,
+ * which stand). At the accept those, the newest before the sync word, are sliced again from the symbol history on the
+ * thresholds the sync word set, at the polarity received, each with its symbol's soft metric on them
+ * (frame_sync_accept_x2tdma()). A sync word that set none (degenerate levels, no history, warm start off by policy)
+ * re-reads nothing: count 0, and the decoders take dibit_buf. */
+typedef struct {
+    /* Oldest first: dibit[count - 1] is the one just before the sync word. */
+    uint8_t dibit[DSD_X2TDMA_REREAD_MAX];
+    dsd_dibit_soft_t soft[DSD_X2TDMA_REREAD_MAX];
+    uint16_t count;
+    /* The symbol clock and epoch of the accept that made it. */
+    uint64_t clock;
+    uint32_t epoch;
+} dsd_x2tdma_reread;
+
 /* The dibit history the frame sync's windows are built from, and the raw levels of its last symbols (the call's
  * level window, which the window's level estimate and the NXDN96 FSW's four-level reading read), as a getFrameSync()
  * call left them on a no-sync exit, the timeout after a matchless pass or the hunt budget's, with where the stream
@@ -1964,8 +1985,12 @@ struct dsd_state {
     uint8_t symbol_read_active;
     /* Bumped whenever symbol_clock stops describing one continuous received stream: an RTL stream flush or an input
        switch (DSP bumps it) or a scan target change (the engine does). Carrier changes are compared on carrier_seq. A
-       span measured across two epochs is no span. */
+       span measured across two epochs is no span. Moved only through dsd_state_begin_symbol_epoch(). */
     uint32_t symbol_clock_epoch;
+    /* symbol_clock when the epoch last moved: the symbol counted next, or the one being read when a read moved it, is
+       the epoch's first (dsd_state_symbols_in_epoch()). What a rolling buffer or the symbol history holds from before
+       it is not the stream's now (dsd_state_readback_before_epoch()). */
+    uint64_t symbol_clock_epoch_start;
     uint32_t symbol_clock_input; /* dsd_opts::pcm_input_generation the last symbol was read under (DSP's) */
     /* A rigctl peer confirmed a retune (issue #834): the audio input still holds the frequency left's samples, which
        the decoder thread drops at its next input read (dsd_symbol_apply_input_drop()), as an RTL retune's flush
@@ -1995,6 +2020,12 @@ struct dsd_state {
     /* The symbol the replay reader (soft capture or float symbol file) just gave had no usable stored amplitude
        (NaN, infinite, out of range, or past the end) and stands in as 0: an erasure, whatever the thresholds. */
     uint8_t symbol_replay_symbol_unusable;
+    /* 1 when the dibit reader must correct what digitize() made of the symbol a symbol-file reader just gave
+       (get_dibit_and_analog_signal()): every symbol of a symbol capture, whose recorded dibit and metric replace
+       digitize()'s, and an unusable symbol of a float symbol file, whose dibit is an erasure. The readers set it at
+       every read, so live input pays one test of it a dibit, the test of the input type it replaces; a value a replay
+       left when the session switched to live input is cleared at the next dibit. */
+    uint8_t symbol_replay_fixup;
     unsigned int symbol_replay_soft_records;
     unsigned int symbol_capture_soft_records;
 
@@ -4009,12 +4040,19 @@ struct dsd_state {
 
     /* The oldest dibits of the read-back the burst the frame sync just accepted is decoded from that are not the
      * stream's (DSD_ROLLING_DIBIT_FLOOR): DMR's 90 back from dmr_payload_p, X2-TDMA's 90 (data) or 144 (voice) back
-     * from dibit_buf_p. Set at every DMR and X2-TDMA accept, for the symbol clock and epoch it was accepted on; a decoder
-     * reads it before reading any symbol (dsd_state_sync_readback_invalid()) and decodes and publishes nothing from
-     * those dibits. 0 when the whole read-back is the stream's. */
+     * from dibit_buf_p: those a clear left (its zeros) and those read before the current epoch began
+     * (dsd_state_readback_before_epoch(): a stream flush leaves the buffers and the symbol history as they were, and
+     * what they hold from before it is not the stream's now, re-read or not). Set at every DMR and X2-TDMA accept,
+     * for the symbol clock and epoch it was accepted on; a decoder reads it before reading any symbol
+     * (dsd_state_sync_readback_invalid()) and decodes and publishes nothing from those dibits. 0 when the whole
+     * read-back is the stream's. */
     uint16_t sync_readback_invalid;
     uint64_t sync_readback_clock;
     uint32_t sync_readback_epoch;
+    /* The dibits before the X2-TDMA sync word the frame sync accepted last that it re-read from the symbol history
+     * (dsd_x2tdma_reread). The X2-TDMA decoders read those from it, the rest of the read-back from dibit_buf, and
+     * only while no symbol was read since that accept (dsd_state_x2tdma_reread()). */
+    dsd_x2tdma_reread x2tdma_reread;
 
     /* 1 from initState() until an engine run starts on this state, which clears it (dsd_engine_run_with_lifecycle()).
      * A state an earlier run used keeps that run's decode-domain stamps, which no rebase reaches, so a run moves the
@@ -4324,6 +4362,31 @@ dsd_state_rolling_dibits(const int* buf, const int* p) {
     return (long)(p - (buf + DSD_ROLLING_DIBIT_FLOOR));
 }
 
+/* The stream flushed, or symbol_clock otherwise stopped describing one continuous received stream: a new epoch
+ * (dsd_state::symbol_clock_epoch), which begins with the next symbol counted (dsd_state::symbol_clock_epoch_start). A
+ * read that moves it before it counts its symbol counts that symbol in the new epoch. */
+static inline void
+dsd_state_begin_symbol_epoch(dsd_state* state) {
+    state->symbol_clock_epoch++;
+    state->symbol_clock_epoch_start = state->symbol_clock;
+}
+
+/* Symbols counted since the epoch began (0 for a clock set back below the epoch's start). */
+static inline uint64_t
+dsd_state_symbols_in_epoch(const dsd_state* state) {
+    const uint64_t start = state->symbol_clock_epoch_start;
+    return state->symbol_clock >= start ? state->symbol_clock - start : 0U;
+}
+
+/* Of the @p lookback dibits a decoder reads back from the newest symbol counted, how many of the oldest were read before
+ * the epoch began: they are not the stream's (dsd_state::sync_readback_invalid), whatever the rolling buffers and the
+ * symbol history still hold of them. */
+static inline long
+dsd_state_readback_before_epoch(const dsd_state* state, long lookback) {
+    const uint64_t in_epoch = dsd_state_symbols_in_epoch(state);
+    return (lookback > 0 && in_epoch < (uint64_t)lookback) ? lookback - (long)in_epoch : 0;
+}
+
 /* Note @p invalid oldest dibits of the read-back of the burst the frame sync accepts now (dsd_state::sync_readback_invalid).
  */
 static inline void
@@ -4331,6 +4394,18 @@ dsd_state_note_sync_readback(dsd_state* state, long invalid) {
     state->sync_readback_invalid = (uint16_t)(invalid > 0 ? (invalid < 0xFFFF ? invalid : 0xFFFF) : 0);
     state->sync_readback_clock = state->symbol_clock;
     state->sync_readback_epoch = state->symbol_clock_epoch;
+}
+
+/* The X2-TDMA re-read of the burst the frame sync just accepted (dsd_x2tdma_reread): NULL once a symbol was read since
+ * that accept (no decoder further on takes it), so no entry another accept wrote is read. */
+static inline const dsd_x2tdma_reread*
+dsd_state_x2tdma_reread(const dsd_state* state) {
+    const dsd_x2tdma_reread* reread = &state->x2tdma_reread;
+    if (reread->count > DSD_X2TDMA_REREAD_MAX || reread->clock != state->symbol_clock
+        || reread->epoch != state->symbol_clock_epoch) {
+        return NULL;
+    }
+    return reread;
 }
 
 /* For a decoder about to decode the burst the frame sync accepted, before it reads any symbol: how many of the oldest

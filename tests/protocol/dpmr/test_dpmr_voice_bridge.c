@@ -9,6 +9,8 @@
 
 #include <assert.h>
 #include <dsd-neo/core/access_code.h>
+#include <dsd-neo/core/ambe_interleave.h>
+#include <dsd-neo/core/ambe_soft.h>
 #include <dsd-neo/core/audio.h>
 #include <dsd-neo/core/call_state.h>
 #include <dsd-neo/core/dibit.h>
@@ -87,6 +89,20 @@ static int g_version3;
 static int g_frames_two_three;
 /* The Scramble steps the bridge took for frames it did not play (dsd_mbe_nxdn_scramble_skip_voice_frame()). */
 static int g_skip_calls;
+/* Nonzero: the voice dibits carry the pattern below, each with its own two confidences, instead of zeros. */
+static int g_voice_pattern;
+/* Nonzero: the stream arrives inverted (every dibit's high bit flipped), as opts->inverted_dpmr undoes. */
+static int g_invert_stream;
+/* The reads that asked for the dibit's confidences (getDibitSoft()). */
+static int g_soft_reads;
+/* The CCH half (0 or 1) that reads Communications Mode 010 (data, TS 102 658 Table 5.55), its CRC-7 computed over it,
+   so that half is not played; -1 for none. */
+static int g_data_half = -1;
+/* The frames the vocoder took, by entry point: a hard frame (bits alone) or a soft one (each bit with its confidence),
+   the soft ones kept whole in the order they came. */
+static int g_hard_mbe_calls;
+static int g_soft_mbe_calls;
+static dsd_vocoder_soft_bit g_soft_frames[8][4][24];
 
 static void
 reset_capture(void) {
@@ -108,6 +124,13 @@ reset_capture(void) {
     g_version3 = 0;
     g_frames_two_three = 0;
     g_skip_calls = 0;
+    g_voice_pattern = 0;
+    g_invert_stream = 0;
+    g_soft_reads = 0;
+    g_data_half = -1;
+    g_hard_mbe_calls = 0;
+    g_soft_mbe_calls = 0;
+    DSD_MEMSET(g_soft_frames, 0, sizeof(g_soft_frames));
 }
 
 /* The 49 Scramble steps the vocoder takes for an AMBE frame the NXDN decoder decodes (mbe_process_nxdn(): cipher 0x01,
@@ -166,6 +189,53 @@ dsd_mbe_out_close_protocol(dsd_opts* opts, dsd_state* state, int slot_mask, int 
     g_capture_closes++;
 }
 
+/* Where dibit @p pos of the frame body (0..371) sits in the voice: AMBE frame @p frame (0..7) and dibit @p dibit
+   (0..35, in the order sent). The body is CCH 36, TCH 144, CC 12, CCH 36, TCH 144 (TS 102 658 Figure 4.8). */
+static int
+voice_slot(int pos, int* frame, int* dibit) {
+    if (pos >= 36 && pos < 180) {
+        *frame = (pos - 36) / 36;
+        *dibit = (pos - 36) % 36;
+        return 1;
+    }
+    if (pos >= 228 && pos < 372) {
+        *frame = 4 + ((pos - 228) / 36);
+        *dibit = (pos - 228) % 36;
+        return 1;
+    }
+    return 0;
+}
+
+/* The pattern's dibit @p dibit of AMBE frame @p frame, as sent (before any inversion). */
+static int
+pattern_dibit(int frame, int dibit) {
+    return ((frame * 7) + (dibit * 5) + 1) & 3;
+}
+
+/* The confidence the pattern gives bit @p low (0 the high bit, 1 the low bit) of dibit @p dibit of AMBE frame @p frame:
+   every bit of a frame its own value, every frame its own range, one erasure (0) and one LLR past 255 (clamped). */
+static uint8_t
+pattern_confidence(int frame, int dibit, int low) {
+    if (frame == 2 && dibit == 3 && low) {
+        return 0U;
+    }
+    if (frame == 5 && dibit == 7 && !low) {
+        return 255U;
+    }
+    return (uint8_t)(1 + (frame * 24) + (dibit * 2) + low);
+}
+
+/* The LLR the slicer gives bit @p low of the pattern's dibit, signed by the bit as received (positive favours 1). */
+static int16_t
+pattern_llr(int frame, int dibit, int low, int received) {
+    const int bit = low ? (received & 1) : ((received >> 1) & 1);
+    int magnitude = pattern_confidence(frame, dibit, low);
+    if (frame == 5 && dibit == 7 && !low) {
+        magnitude = 300;
+    }
+    return (int16_t)(bit ? magnitude : -magnitude);
+}
+
 int
 get_dibit_and_analog_signal(dsd_opts* opts, dsd_state* state, int* out_analog_signal) {
     (void)opts;
@@ -176,12 +246,42 @@ get_dibit_and_analog_signal(dsd_opts* opts, dsd_state* state, int* out_analog_si
     if (g_dibit_calls == g_interrupt_at && state != NULL) {
         state->input_interrupted = 1;
     }
+    const int pos = g_dibit_calls;
     const int cc_dibit = g_dibit_calls - DPMR_TEST_FIRST_CC_DIBIT;
+    const int flip = g_invert_stream ? 2 : 0;
     g_dibit_calls++;
-    if (cc_dibit >= 0 && cc_dibit < DPMR_TEST_CC_DIBITS) {
-        return (int)((g_channel_code >> (22U - (2U * (uint32_t)cc_dibit))) & 3U);
+    int frame = 0;
+    int dibit = 0;
+    if (g_voice_pattern && voice_slot(pos, &frame, &dibit)) {
+        return pattern_dibit(frame, dibit) ^ flip;
     }
-    return 0;
+    if (cc_dibit >= 0 && cc_dibit < DPMR_TEST_CC_DIBITS) {
+        return (int)((g_channel_code >> (22U - (2U * (uint32_t)cc_dibit))) & 3U) ^ flip;
+    }
+    return flip;
+}
+
+/* The same stream with each dibit's confidences: a pattern voice dibit's own, every other dibit's full. */
+int
+getDibitSoft(dsd_opts* opts, dsd_state* state, dsd_dibit_soft_t* out_soft) {
+    const int pos = g_dibit_calls;
+    const int received = get_dibit_and_analog_signal(opts, state, NULL);
+    g_soft_reads++;
+    if (out_soft != NULL) {
+        int frame = 0;
+        int dibit = 0;
+        if (g_voice_pattern && voice_slot(pos, &frame, &dibit)) {
+            out_soft->llr[0] = pattern_llr(frame, dibit, 0, received);
+            out_soft->llr[1] = pattern_llr(frame, dibit, 1, received);
+        } else {
+            out_soft->llr[0] = (int16_t)((received & 2) ? 255 : -255);
+            out_soft->llr[1] = (int16_t)((received & 1) ? 255 : -255);
+        }
+        const uint8_t high = dsd_soft_llr_confidence(out_soft->llr[0]);
+        const uint8_t low = dsd_soft_llr_confidence(out_soft->llr[1]);
+        out_soft->reliability = high < low ? high : low;
+    }
+    return received;
 }
 
 /* The 48 bits CCH half @p half decodes to under the knobs above: its 41 payload bits (frame number first, Version at
@@ -194,6 +294,9 @@ stub_half_bits(int half, unsigned char bits[48]) {
     if (g_version3) {
         bits[17] = 1U;
         bits[18] = 1U;
+    }
+    if (half == g_data_half) {
+        bits[15] = 1U; /* Communications Mode at bits 14..16: 010 */
     }
     const uint8_t crc = dpmr_crc7(bits, 41U);
     for (int b = 0; b < 7; b++) {
@@ -220,6 +323,8 @@ Hamming_12_8_decode(unsigned char* rxBits, unsigned char* decodedBits, int nbCod
     return true;
 }
 
+static void record_mbe_call(dsd_state* state);
+
 void
 processMbeFrame(dsd_opts* opts, dsd_state* state, dsd_voice_protocol protocol, char imbe_fr[8][23], char ambe_fr[4][24],
                 char imbe7100_fr[7][24]) {
@@ -228,6 +333,25 @@ processMbeFrame(dsd_opts* opts, dsd_state* state, dsd_voice_protocol protocol, c
     (void)imbe_fr;
     (void)ambe_fr;
     (void)imbe7100_fr;
+    g_hard_mbe_calls++;
+    record_mbe_call(state);
+}
+
+void
+processMbeFrameSoft(dsd_opts* opts, dsd_state* state, dsd_voice_protocol protocol, dsd_vocoder_soft_bit imbe_fr[8][23],
+                    dsd_vocoder_soft_bit ambe_fr[4][24], dsd_vocoder_soft_bit imbe7100_fr[7][24]) {
+    assert(protocol == DSD_VOICE_PROTOCOL_DPMR);
+    assert(imbe_fr == NULL && imbe7100_fr == NULL && ambe_fr != NULL);
+    (void)opts;
+    if (g_soft_mbe_calls < 8) {
+        DSD_MEMCPY(g_soft_frames[g_soft_mbe_calls], ambe_fr, sizeof(g_soft_frames[0]));
+    }
+    g_soft_mbe_calls++;
+    record_mbe_call(state);
+}
+
+static void
+record_mbe_call(dsd_state* state) {
     if (g_mbe_calls < (sizeof(g_mbe_synctype) / sizeof(g_mbe_synctype[0]))) {
         g_mbe_synctype[g_mbe_calls] = state->synctype;
         g_mbe_cipher[g_mbe_calls] = (int)state->nxdn_cipher_type;
@@ -314,9 +438,11 @@ test_first_group_scrambler_bridge_mutes_without_key(void) {
     dsd_opts* opts = g_opts;
     dsd_state* state = g_state;
     char ambe_fr[NB_OF_DPMR_VOICE_FRAME_TO_DECODE * 4][4][24];
+    uint8_t ambe_conf[NB_OF_DPMR_VOICE_FRAME_TO_DECODE * 4][4][24];
     DSD_MEMSET(opts, 0, sizeof(*opts));
     DSD_MEMSET(state, 0, sizeof(*state));
     DSD_MEMSET(ambe_fr, 0, sizeof(ambe_fr));
+    DSD_MEMSET(ambe_conf, 0, sizeof(ambe_conf));
     reset_capture();
 
     state->synctype = DSD_SYNC_DPMR_FS2_POS;
@@ -332,7 +458,7 @@ test_first_group_scrambler_bridge_mutes_without_key(void) {
     state->dPMRVoiceFS2Frame.Version[1] = 3;
 
     dpmr_resolve_half_scrambling(state);
-    dpmr_play_voice_frames(opts, state, ambe_fr);
+    dpmr_play_voice_frames(opts, state, ambe_fr, ambe_conf);
 
     int rc = 0;
     rc |= expect_int("first-group-mbe-calls", (int)g_mbe_calls, 4);
@@ -353,9 +479,11 @@ test_second_group_scrambler_bridge_unmutes_with_key(void) {
     dsd_opts* opts = g_opts;
     dsd_state* state = g_state;
     char ambe_fr[NB_OF_DPMR_VOICE_FRAME_TO_DECODE * 4][4][24];
+    uint8_t ambe_conf[NB_OF_DPMR_VOICE_FRAME_TO_DECODE * 4][4][24];
     DSD_MEMSET(opts, 0, sizeof(*opts));
     DSD_MEMSET(state, 0, sizeof(*state));
     DSD_MEMSET(ambe_fr, 0, sizeof(ambe_fr));
+    DSD_MEMSET(ambe_conf, 0, sizeof(ambe_conf));
     reset_capture();
 
     opts->floating_point = 1;
@@ -371,7 +499,7 @@ test_second_group_scrambler_bridge_unmutes_with_key(void) {
     state->dPMRVoiceFS2Frame.CCHDataCrcOk[1] = 1;
 
     dpmr_resolve_half_scrambling(state);
-    dpmr_play_voice_frames(opts, state, ambe_fr);
+    dpmr_play_voice_frames(opts, state, ambe_fr, ambe_conf);
 
     int rc = 0;
     rc |= expect_int("second-group-mbe-calls", (int)g_mbe_calls, 4);
@@ -398,9 +526,11 @@ attached_data_run(unsigned sld1, unsigned crc1) {
     dsd_opts* opts = g_opts;
     dsd_state* state = g_state;
     char ambe_fr[NB_OF_DPMR_VOICE_FRAME_TO_DECODE * 4][4][24];
+    uint8_t ambe_conf[NB_OF_DPMR_VOICE_FRAME_TO_DECODE * 4][4][24];
     DSD_MEMSET(opts, 0, sizeof(*opts));
     DSD_MEMSET(state, 0, sizeof(*state));
     DSD_MEMSET(ambe_fr, 0, sizeof(ambe_fr));
+    DSD_MEMSET(ambe_conf, 0, sizeof(ambe_conf));
     reset_capture();
     state->synctype = DSD_SYNC_DPMR_FS2_POS;
     for (int o = 0; o < 2; o++) {
@@ -413,7 +543,7 @@ attached_data_run(unsigned sld1, unsigned crc1) {
     state->dPMRVoiceFS2Frame.CCHDataCrcOk[1] = crc1;
     state->dPMRVoiceFS2Frame.SlowData[1] = sld1;
     dpmr_resolve_half_scrambling(state);
-    dpmr_play_voice_frames(opts, state, ambe_fr);
+    dpmr_play_voice_frames(opts, state, ambe_fr, ambe_conf);
     return (int)g_mbe_calls;
 }
 
@@ -443,9 +573,11 @@ test_attached_data_frames_are_no_voice(void) {
         dsd_opts* opts = g_opts;
         dsd_state* state = g_state;
         char ambe_fr[NB_OF_DPMR_VOICE_FRAME_TO_DECODE * 4][4][24];
+        uint8_t ambe_conf[NB_OF_DPMR_VOICE_FRAME_TO_DECODE * 4][4][24];
         DSD_MEMSET(opts, 0, sizeof(*opts));
         DSD_MEMSET(state, 0, sizeof(*state));
         DSD_MEMSET(ambe_fr, 0, sizeof(ambe_fr));
+        DSD_MEMSET(ambe_conf, 0, sizeof(ambe_conf));
         reset_capture();
         state->synctype = DSD_SYNC_DPMR_FS2_POS;
         state->dPMRVoiceFS2Frame.FrameNumbering[0] = 2U;
@@ -456,7 +588,7 @@ test_attached_data_frames_are_no_voice(void) {
         state->dPMRVoiceFS2Frame.CommunicationMode[1] = k_by_checked[c].damaged_bits;
         state->dPMRVoiceFS2Frame.CCHDataCrcOk[1] = 0U;
         dpmr_resolve_half_scrambling(state);
-        dpmr_play_voice_frames(opts, state, ambe_fr);
+        dpmr_play_voice_frames(opts, state, ambe_fr, ambe_conf);
         rc |= expect_int(k_by_checked[c].tag, (int)g_mbe_calls, k_by_checked[c].want);
     }
     return rc;
@@ -471,8 +603,10 @@ static int
 bridge_run(dsd_state* state, unsigned v0, unsigned crc0, unsigned v1, unsigned crc1) {
     dsd_opts* opts = g_opts;
     char ambe_fr[NB_OF_DPMR_VOICE_FRAME_TO_DECODE * 4][4][24];
+    uint8_t ambe_conf[NB_OF_DPMR_VOICE_FRAME_TO_DECODE * 4][4][24];
     DSD_MEMSET(opts, 0, sizeof(*opts));
     DSD_MEMSET(ambe_fr, 0, sizeof(ambe_fr));
+    DSD_MEMSET(ambe_conf, 0, sizeof(ambe_conf));
     reset_capture();
     state->synctype = DSD_SYNC_DPMR_FS2_POS;
     state->dPMRVoiceFS2Frame.FrameNumbering[0] = 1;
@@ -484,7 +618,7 @@ bridge_run(dsd_state* state, unsigned v0, unsigned crc0, unsigned v1, unsigned c
     state->dPMRVoiceFS2Frame.CCHDataCrcOk[0] = crc0;
     state->dPMRVoiceFS2Frame.CCHDataCrcOk[1] = crc1;
     dpmr_resolve_half_scrambling(state);
-    dpmr_play_voice_frames(opts, state, ambe_fr);
+    dpmr_play_voice_frames(opts, state, ambe_fr, ambe_conf);
     return (int)g_mbe_calls;
 }
 
@@ -869,11 +1003,13 @@ set_half(dsd_state* state, int o, unsigned crc_ok, unsigned fn, unsigned mode, u
 static int
 play_set_frame(dsd_opts* opts, dsd_state* state) {
     char ambe_fr[NB_OF_DPMR_VOICE_FRAME_TO_DECODE * 4][4][24];
+    uint8_t ambe_conf[NB_OF_DPMR_VOICE_FRAME_TO_DECODE * 4][4][24];
     DSD_MEMSET(ambe_fr, 0, sizeof(ambe_fr));
+    DSD_MEMSET(ambe_conf, 0, sizeof(ambe_conf));
     reset_capture();
     state->synctype = DSD_SYNC_DPMR_FS2_POS;
     dpmr_resolve_half_scrambling(state);
-    dpmr_play_voice_frames(opts, state, ambe_fr);
+    dpmr_play_voice_frames(opts, state, ambe_fr, ambe_conf);
     return (int)g_mbe_calls;
 }
 
@@ -1023,12 +1159,14 @@ test_scrambler_reloads_only_at_a_checked_frame_zero(void) {
     dsd_opts* opts = g_opts;
     dsd_state* state = g_state;
     char ambe_fr[NB_OF_DPMR_VOICE_FRAME_TO_DECODE * 4][4][24];
+    uint8_t ambe_conf[NB_OF_DPMR_VOICE_FRAME_TO_DECODE * 4][4][24];
     int rc = 0;
 
     for (int second = 1; second <= 3; second += 2) {
         DSD_MEMSET(opts, 0, sizeof(*opts));
         DSD_MEMSET(state, 0, sizeof(*state));
         DSD_MEMSET(ambe_fr, 0, sizeof(ambe_fr));
+        DSD_MEMSET(ambe_conf, 0, sizeof(ambe_conf));
         reset_capture();
         state->synctype = DSD_SYNC_DPMR_FS2_POS;
         state->dpmr_scrambled = 2U; /* a scrambled transmission, learned from an earlier verified half */
@@ -1040,7 +1178,7 @@ test_scrambler_reloads_only_at_a_checked_frame_zero(void) {
         state->dPMRVoiceFS2Frame.CCHDataCrcOk[1] = 1U;
         state->dPMRVoiceFS2Frame.Version[1] = 3U;
         dpmr_resolve_half_scrambling(state);
-        dpmr_play_voice_frames(opts, state, ambe_fr);
+        dpmr_play_voice_frames(opts, state, ambe_fr, ambe_conf);
         rc |= expect_int("bad-frame0-plays", (int)g_mbe_calls, 8);
         const unsigned long long want = scramble_register_at(0x12345ULL, second == 1 ? 0 : 8);
         rc |= expect_u64(second == 1 ? "checked-pair-frame0-reloads" : "bad-frame0-is-frame-2", g_mbe_mi[0], want);
@@ -1758,7 +1896,9 @@ typedef struct {
 static void
 bridge_play(dsd_opts* opts, dsd_state* state, const bridge_frame* frame) {
     char ambe_fr[NB_OF_DPMR_VOICE_FRAME_TO_DECODE * 4][4][24];
+    uint8_t ambe_conf[NB_OF_DPMR_VOICE_FRAME_TO_DECODE * 4][4][24];
     DSD_MEMSET(ambe_fr, 0, sizeof(ambe_fr));
+    DSD_MEMSET(ambe_conf, 0, sizeof(ambe_conf));
     for (int o = 0; o < 2; o++) {
         state->dPMRVoiceFS2Frame.CCHDataCrcOk[o] = frame->crc[o];
         state->dPMRVoiceFS2Frame.FrameNumbering[o] = frame->fn[o];
@@ -1767,7 +1907,7 @@ bridge_play(dsd_opts* opts, dsd_state* state, const bridge_frame* frame) {
         state->dPMRVoiceFS2Frame.SlowData[o] = frame->sld[o];
     }
     dpmr_resolve_half_scrambling(state);
-    dpmr_play_voice_frames(opts, state, ambe_fr);
+    dpmr_play_voice_frames(opts, state, ambe_fr, ambe_conf);
 }
 
 /* Issue #903: the place a frame whose halves both fail takes in its superframe's Scramble is the cadence's, so it holds
@@ -2147,6 +2287,112 @@ test_frame_after_a_checked_end_must_reconfirm(void) {
     return rc;
 }
 
+/* Whether soft frame @p got carries AMBE frame @p frame of the pattern: each of its 72 bits in its interleave cell with
+   its own confidence, the 24 cells the interleave never reaches bit 0 at confidence 0. */
+static int
+expect_pattern_frame(const char* tag, const dsd_vocoder_soft_bit got[4][24], int frame) {
+    dsd_vocoder_soft_bit want[4][24];
+    DSD_MEMSET(want, 0, sizeof(want));
+    for (int i = 0; i < DSD_AMBE_2450_DIBITS; i++) {
+        const dsd_ambe_2450_dibit_map_entry* map = &dsd_ambe_2450_dibit_map[i];
+        const int dibit = pattern_dibit(frame, i);
+        want[map->high_row][map->high_col].bit = (uint8_t)((dibit >> 1) & 1);
+        want[map->high_row][map->high_col].reliability = pattern_confidence(frame, i, 0);
+        want[map->low_row][map->low_col].bit = (uint8_t)(dibit & 1);
+        want[map->low_row][map->low_col].reliability = pattern_confidence(frame, i, 1);
+    }
+    int rc = 0;
+    for (int row = 0; row < 4; row++) {
+        for (int col = 0; col < 24; col++) {
+            if (got[row][col].bit != want[row][col].bit || got[row][col].reliability != want[row][col].reliability) {
+                DSD_FPRINTF(stderr, "%s: frame %d cell [%d][%d] got bit %u conf %u, want bit %u conf %u\n", tag, frame,
+                            row, col, got[row][col].bit, got[row][col].reliability, want[row][col].bit,
+                            want[row][col].reliability);
+                rc = 1;
+            }
+        }
+    }
+    return rc;
+}
+
+/* The raw voice bits each frame keeps (dPMRVoiceFS2Frame_t::RawVoiceBit): the pattern's, in the order sent, whatever
+   plays. */
+static int
+expect_pattern_raw_bits(const char* tag, const dsd_state* state) {
+    int rc = 0;
+    for (int f = 0; f < 8; f++) {
+        for (int i = 0; i < DSD_AMBE_2450_DIBITS; i++) {
+            const int dibit = pattern_dibit(f, i);
+            if (state->dPMRVoiceFS2Frame.RawVoiceBit[f][(size_t)i * 2] != ((dibit >> 1) & 1)
+                || state->dPMRVoiceFS2Frame.RawVoiceBit[f][((size_t)i * 2) + 1] != (dibit & 1)) {
+                DSD_FPRINTF(stderr, "%s: frame %d dibit %d raw bits differ\n", tag, f, i);
+                rc = 1;
+            }
+        }
+    }
+    return rc;
+}
+
+/* A frame of pattern voice through processdPMRvoice(): @p invert sends it inverted (opts->inverted_dpmr), @p scrambled
+   reads both halves scrambled, @p data_half (0 or 1; -1 none) is a checked data half that does not play. */
+static int
+run_pattern_frame(const char* tag, int invert, int scrambled, int data_half) {
+    dsd_opts* opts = g_opts;
+    dsd_state* state = g_state;
+    DSD_MEMSET(opts, 0, sizeof(*opts));
+    DSD_MEMSET(state, 0, sizeof(*state));
+    state->synctype = DSD_SYNC_DPMR_FS1_POS;
+    state->dPMRVoiceFS2Frame.ColorCode[0] = (unsigned int)(-1);
+    reset_capture();
+    g_voice_pattern = 1;
+    g_invert_stream = invert;
+    opts->inverted_dpmr = invert;
+    g_version3 = scrambled;
+    g_data_half = data_half;
+
+    processdPMRvoice(opts, state);
+
+    const int want_frames = data_half >= 0 ? 4 : 8;
+    const int first_frame = data_half == 0 ? 4 : 0; /* the first frame of the first half that plays */
+    char t[96];
+    int rc = 0;
+    DSD_SNPRINTF(t, sizeof(t), "%s-dibits", tag);
+    rc |= expect_int(t, g_dibit_calls, 372);
+    DSD_SNPRINTF(t, sizeof(t), "%s-voice-dibits-read-soft", tag); /* the CCH and CC reads stay hard */
+    rc |= expect_int(t, g_soft_reads, 288);
+    DSD_SNPRINTF(t, sizeof(t), "%s-hard-frames", tag);
+    rc |= expect_int(t, g_hard_mbe_calls, 0);
+    DSD_SNPRINTF(t, sizeof(t), "%s-soft-frames", tag);
+    rc |= expect_int(t, g_soft_mbe_calls, want_frames);
+    for (int k = 0; k < want_frames && k < g_soft_mbe_calls; k++) {
+        DSD_SNPRINTF(t, sizeof(t), "%s-frame-%d", tag, k);
+        rc |= expect_pattern_frame(t, (const dsd_vocoder_soft_bit(*)[24])g_soft_frames[k], first_frame + k);
+        DSD_SNPRINTF(t, sizeof(t), "%s-synctype-%d", tag, k);
+        rc |= expect_int(t, g_mbe_synctype[k], scrambled ? DSD_SYNC_NXDN_POS : DSD_SYNC_DPMR_FS1_POS);
+        DSD_SNPRINTF(t, sizeof(t), "%s-cipher-%d", tag, k);
+        rc |= expect_int(t, g_mbe_cipher[k], scrambled ? 1 : 0);
+    }
+    DSD_SNPRINTF(t, sizeof(t), "%s-raw-bits", tag);
+    rc |= expect_pattern_raw_bits(t, state);
+    return rc;
+}
+
+/* Issue #1123: every AMBE frame reaches the vocoder with each bit's own confidence from the slicer (the high bit's
+   from llr[0], the low bit's from llr[1]), the bits as the hard reader placed them. Inversion flips the high bit, not
+   its confidence; a scrambled half goes as received (its scrambling is undone after the FEC); a half that does not
+   play sends nothing. */
+static int
+test_process_dpmr_voice_frames_reach_the_vocoder_soft(void) {
+    int rc = 0;
+    rc |= run_pattern_frame("soft-clear", 0, 0, -1);
+    rc |= run_pattern_frame("soft-inverted", 1, 0, -1);
+    rc |= run_pattern_frame("soft-scrambled", 0, 1, -1);
+    rc |= run_pattern_frame("soft-half0-skipped", 0, 0, 0);
+    rc |= run_pattern_frame("soft-half1-skipped", 0, 0, 1);
+    rc |= run_pattern_frame("soft-scrambled-inverted-half0-skipped", 1, 1, 0);
+    return rc;
+}
+
 int
 main(void) {
     g_opts = (dsd_opts*)calloc(1U, sizeof(*g_opts));
@@ -2197,6 +2443,7 @@ main(void) {
     rc |= test_process_dpmr_voice_split_by_a_carrier_boundary_publishes_nothing();
     rc |= test_process_dpmr_voice_search_evidence_follows_the_published_call();
     rc |= test_process_dpmr_voice_cut_by_an_input_interruption_publishes_nothing();
+    rc |= test_process_dpmr_voice_frames_reach_the_vocoder_soft();
 
     free(g_state);
     free(g_opts);

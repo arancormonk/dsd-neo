@@ -22,6 +22,10 @@
 #endif
 
 static int g_next_dibit;
+/* A float symbol file's symbol (g_flt_input): its value, and whether the reader found it unusable and stood 0 in. */
+static int g_flt_input;
+static float g_flt_symbol;
+static int g_flt_unusable;
 static int g_get_symbol_calls;
 static uint64_t g_now_ns;
 static int g_sleep_ms_calls;
@@ -31,9 +35,18 @@ static uint64_t g_last_sleep_ns;
 float
 // NOLINTNEXTLINE(misc-use-internal-linkage)
 getSymbol(dsd_opts* opts, dsd_state* state, int have_sync) {
-    (void)opts;
     (void)have_sync;
     g_get_symbol_calls++;
+    if (g_flt_input) {
+        /* As symbol_process_symbol_flt_input() leaves a read. */
+        state->symbol_replay_symbol_unusable = (uint8_t)g_flt_unusable;
+        state->symbol_replay_fixup = (uint8_t)g_flt_unusable;
+        return g_flt_unusable ? 0.0f : g_flt_symbol;
+    }
+    /* A symbol capture's record: its dibit replaces digitize()'s (symbol_process_symbol_bin_input()). */
+    if (opts->audio_in_type == AUDIO_IN_SYMBOL_BIN) {
+        state->symbol_replay_fixup = 1U;
+    }
     state->symbolc = g_next_dibit;
     switch (g_next_dibit & 3) {
         case 0: return 1.0f;
@@ -757,6 +770,120 @@ test_skip_dibit_consumes_requested_symbols(void) {
     return rc;
 }
 
+/* Reads one float symbol file symbol through getDibitSoft(): @p symbol, or with @p unusable one the reader found unusable
+   (NaN, Inf, out of range) and stood 0 in for. */
+static dsd_dibit_soft_t
+read_float_file_dibit(dsd_opts* opts, dsd_state* state, float symbol, int unusable) {
+    dsd_dibit_soft_t soft;
+    DSD_MEMSET(&soft, 0x55, sizeof(soft));
+    g_flt_unusable = unusable;
+    g_flt_symbol = symbol;
+    (void)getDibitSoft(opts, state, &soft);
+    g_flt_unusable = 0;
+    return soft;
+}
+
+static int
+soft_magnitude(int16_t llr) {
+    return llr < 0 ? -(int)llr : (int)llr;
+}
+
+/* Real symbols on centred thresholds, and their measurements pinned as magnitudes high bit / low bit: 0/255 at the
+   centre (the high bit unsure, the low bit sure), 255/0 on the inner-outer threshold, 255/153 near the outer level. */
+static const float k_real_symbols[3] = {0.0f, 2.0f, 2.6f};
+static const int k_real_magnitudes[3][2] = {{0, 255}, {255, 0}, {255, 153}};
+
+static int
+check_real_float_symbols(dsd_opts* opts, dsd_state* state, const char* when) {
+    int rc = 0;
+    for (size_t k = 0; k < 3U; k++) {
+        const dsd_dibit_soft_t soft = read_float_file_dibit(opts, state, k_real_symbols[k], 0);
+        const int high = soft_magnitude(soft.llr[0]);
+        const int low = soft_magnitude(soft.llr[1]);
+        const int lower = high < low ? high : low;
+        if (high != k_real_magnitudes[k][0] || low != k_real_magnitudes[k][1] || soft.reliability != lower) {
+            DSD_FPRINTF(stderr, "sync type %d, %s: real symbol %.1f measured rel %u %d/%d, want %d/%d\n",
+                        state->synctype, when, (double)k_real_symbols[k], soft.reliability, high, low,
+                        k_real_magnitudes[k][0], k_real_magnitudes[k][1]);
+            rc = 1;
+        }
+    }
+    return rc;
+}
+
+/* A float symbol file's unusable symbol (NaN, Inf, out of range) stands in as 0 and is marked so: the dibit sliced from
+   it carries no confidence in either bit, for every four-level reader of per-bit confidences (NXDN, DMR, dPMR, YSF,
+   X2-TDMA, P25 Phase 2 all read getDibitSoft()). With the thresholds centred on 0 its metric would be llr {0, -255}:
+   the fabricated inner level at full confidence. Real symbols, the one at the same place included, keep their
+   measurements before and after it, unequal confidences included. M17's reader, getDibitAndSoftSymbol(), stores the
+   same erasure. */
+static int
+test_unusable_float_symbol_reads_as_an_erasure(void) {
+    static const int k_synctypes[] = {DSD_SYNC_NXDN_POS,         DSD_SYNC_NXDN_NEG,         DSD_SYNC_DMR_BS_VOICE_POS,
+                                      DSD_SYNC_DMR_BS_VOICE_NEG, DSD_SYNC_DMR_MS_VOICE,     DSD_SYNC_YSF_POS,
+                                      DSD_SYNC_DPMR_FS1_POS,     DSD_SYNC_X2TDMA_VOICE_POS, DSD_SYNC_P25P2_POS};
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(*opts));
+    dsd_state* state = (dsd_state*)calloc(1, sizeof(*state));
+    int rc = 0;
+    if (opts == NULL || state == NULL || !init_state_buffers(state)) {
+        DSD_FPRINTF(stderr, "failed to allocate state\n");
+        free(state);
+        free(opts);
+        return 1;
+    }
+    opts->audio_in_type = AUDIO_IN_SYMBOL_FLT;
+    set_standard_thresholds(state);
+    g_flt_input = 1;
+    for (size_t t = 0; t < sizeof(k_synctypes) / sizeof(k_synctypes[0]); t++) {
+        state->synctype = k_synctypes[t];
+        state->lastsynctype = k_synctypes[t];
+        rc |= check_real_float_symbols(opts, state, "before");
+        const dsd_dibit_soft_t soft = read_float_file_dibit(opts, state, 0.0f, 1);
+        const dsd_dibit_soft_t stored = state->dmr_soft_p[-1];
+        if (soft.reliability != 0U || soft.llr[0] != 0 || soft.llr[1] != 0 || stored.reliability != 0U
+            || stored.llr[0] != 0 || stored.llr[1] != 0) {
+            DSD_FPRINTF(stderr,
+                        "sync type %d: unusable float symbol rel %u llr %d/%d (stored %u %d/%d), want an erasure\n",
+                        k_synctypes[t], soft.reliability, soft.llr[0], soft.llr[1], stored.reliability, stored.llr[0],
+                        stored.llr[1]);
+            rc = 1;
+        }
+        rc |= check_real_float_symbols(opts, state, "after");
+    }
+    /* M17 reads its dibits through getDibitAndSoftSymbol(), which applies the same erasure to the metric it stores. */
+    static const int k_m17_synctypes[] = {DSD_SYNC_M17_STR_POS, DSD_SYNC_M17_LSF_NEG};
+    for (size_t t = 0; t < sizeof(k_m17_synctypes) / sizeof(k_m17_synctypes[0]); t++) {
+        state->synctype = k_m17_synctypes[t];
+        state->lastsynctype = k_m17_synctypes[t];
+        float soft_symbol = 1.0f;
+        g_flt_unusable = 1;
+        g_flt_symbol = 0.0f;
+        (void)getDibitAndSoftSymbol(opts, state, &soft_symbol);
+        g_flt_unusable = 0;
+        const dsd_dibit_soft_t stored = state->dmr_soft_p[-1];
+        if (stored.reliability != 0U || stored.llr[0] != 0 || stored.llr[1] != 0) {
+            DSD_FPRINTF(stderr,
+                        "sync type %d, getDibitAndSoftSymbol(): unusable float symbol stored rel %u llr %d/%d\n",
+                        k_m17_synctypes[t], stored.reliability, stored.llr[0], stored.llr[1]);
+            rc = 1;
+        }
+        g_flt_symbol = k_real_symbols[2];
+        (void)getDibitAndSoftSymbol(opts, state, &soft_symbol);
+        const dsd_dibit_soft_t real = state->dmr_soft_p[-1];
+        if (soft_magnitude(real.llr[0]) != k_real_magnitudes[2][0]
+            || soft_magnitude(real.llr[1]) != k_real_magnitudes[2][1]) {
+            DSD_FPRINTF(stderr, "sync type %d, getDibitAndSoftSymbol(): real symbol after it stored llr %d/%d\n",
+                        k_m17_synctypes[t], real.llr[0], real.llr[1]);
+            rc = 1;
+        }
+    }
+    g_flt_input = 0;
+    free_state_buffers(state);
+    free(state);
+    free(opts);
+    return rc;
+}
+
 int
 main(void) {
     int rc = 0;
@@ -775,6 +902,7 @@ main(void) {
     rc |= test_reader_apis_and_soft_symbol_ring();
     rc |= test_viterbi_metric_public_edges();
     rc |= test_skip_dibit_consumes_requested_symbols();
+    rc |= test_unusable_float_symbol_reads_as_an_erasure();
     return rc;
 }
 

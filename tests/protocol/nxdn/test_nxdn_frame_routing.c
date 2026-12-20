@@ -59,6 +59,12 @@ static int g_voice_calls;
 static int g_last_voice;
 static uint8_t g_dibit_stream[182];
 static uint8_t g_dibit_reliab_stream[182];
+/* The magnitudes of each stream dibit's two LLRs ([0] the high bit's, [1] the low bit's), signed by its bits. Set apart
+   from g_dibit_reliab_stream, the dibit's shared value, so what reaches a decoder names which one it took. */
+static int16_t g_dibit_llr_stream[182][2];
+/* The per-bit confidences the last nxdn_voice() call was handed, and whether it was handed any. */
+static uint8_t g_voice_bit_reliab[182][2];
+static int g_voice_bit_reliab_given;
 static size_t g_dibit_stream_pos;
 /* The read that adopts a retune its capture recorded, where the carrier boundary moves the carrier count
    (dsd_engine_carrier_boundary(), issue #575); SIZE_MAX for none. */
@@ -328,6 +334,11 @@ getDibitSoft(dsd_opts* opts, dsd_state* state, dsd_dibit_soft_t* out_soft) {
     if (out_soft != NULL) {
         DSD_MEMSET(out_soft, 0, sizeof(*out_soft));
         out_soft->reliability = reliab;
+        if (g_dibit_stream_pos > 0U && g_dibit_stream_pos <= (sizeof(g_dibit_stream) / sizeof(g_dibit_stream[0]))) {
+            const size_t at = g_dibit_stream_pos - 1U;
+            out_soft->llr[0] = (int16_t)((dibit & 2U) ? g_dibit_llr_stream[at][0] : -g_dibit_llr_stream[at][0]);
+            out_soft->llr[1] = (int16_t)((dibit & 1U) ? g_dibit_llr_stream[at][1] : -g_dibit_llr_stream[at][1]);
+        }
     }
     return dibit;
 }
@@ -651,11 +662,14 @@ dsd_rxid_forget_nxdn_type_d(dsd_state* state) {
 }
 
 void
-nxdn_voice(dsd_opts* opts, dsd_state* state, int voice, uint8_t dbuf[182], const uint8_t* dbuf_reliab) {
+nxdn_voice(dsd_opts* opts, dsd_state* state, int voice, uint8_t dbuf[182], const uint8_t (*bit_reliab)[2]) {
     (void)opts;
     (void)state;
     (void)dbuf;
-    (void)dbuf_reliab;
+    g_voice_bit_reliab_given = bit_reliab != NULL;
+    if (bit_reliab != NULL) {
+        DSD_MEMCPY(g_voice_bit_reliab, bit_reliab, sizeof(g_voice_bit_reliab));
+    }
     g_voice_calls++;
     g_last_voice = voice;
 }
@@ -682,6 +696,8 @@ prepare_frame_stream(uint8_t lich, int force_bad_parity) {
             g_dibit_stream[i] = (uint8_t)((((i * 3U) + 1U) & 0x3U));
         }
         g_dibit_reliab_stream[i] = (uint8_t)(240U - (i % 120U));
+        g_dibit_llr_stream[i][0] = (int16_t)(1U + (i % 60U));  /* 1..60 */
+        g_dibit_llr_stream[i][1] = (int16_t)(61U + (i % 60U)); /* 61..120, below every shared value (121..240) */
     }
     g_dibit_stream_pos = 0U;
 }
@@ -749,6 +765,29 @@ test_control_channel_routes_and_reliability(void) {
     rc |= expect_int("pich both routes", g_pich_tch_commits, 2);
     rc |= expect_int("dcr 0x48 no facch2", g_facch2_calls + g_facch2_commits, 0);
 
+    return rc;
+}
+
+/* Issue #1123: the frame reader hands the voice decoder both confidences of every dibit, each bit's own (the LICH's
+   from their read, the body's from theirs), while the control channels keep the dibit's shared value. */
+static int
+test_voice_takes_each_bit_confidence(void) {
+    int rc = 0;
+    reset_state();
+    DSD_MEMSET(g_voice_bit_reliab, 0, sizeof(g_voice_bit_reliab));
+    g_voice_bit_reliab_given = 0;
+    rc |= expect_int("per-bit voice frame accepted", route_frame(0x32U), 1);
+    rc |= expect_int("per-bit voice route", g_voice_calls, 1);
+    rc |= expect_int("per-bit voice given confidences", g_voice_bit_reliab_given, 1);
+    for (size_t i = 0; i < 182U; i++) {
+        char label[64];
+        DSD_SNPRINTF(label, sizeof(label), "dibit %zu high-bit confidence", i);
+        rc |= expect_int(label, g_voice_bit_reliab[i][0], g_dibit_llr_stream[i][0]);
+        DSD_SNPRINTF(label, sizeof(label), "dibit %zu low-bit confidence", i);
+        rc |= expect_int(label, g_voice_bit_reliab[i][1], g_dibit_llr_stream[i][1]);
+    }
+    rc |= expect_int("sacch keeps the shared value", g_last_sacch_reliab, g_dibit_reliab_stream[8]);
+    rc |= expect_int("facch keeps the shared value", g_last_facch_reliab, g_dibit_reliab_stream[38]);
     return rc;
 }
 
@@ -1984,6 +2023,7 @@ main(void) {
     /* Decode time, in whole seconds past the stamps the cases seed (1000 s). */
     dsd_decode_clock_use_test(1042000000000ULL);
     rc |= test_control_channel_routes_and_reliability();
+    rc |= test_voice_takes_each_bit_confidence();
     rc |= test_lich48_reads_by_its_checked_content();
     rc |= test_bad_frame_and_filter_gates();
     rc |= test_public_frame_entry_lich_collection();

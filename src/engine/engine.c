@@ -4347,7 +4347,7 @@ dsd_engine_forget_carrier_decoding(dsd_opts* opts, dsd_state* state) {
     tetra_forget_carrier(state);
     // Nor a span measured on the symbol clock: the symbols the old target produced are not time elapsed on the new one
     // (a DMR slot's missed superframes, issue #729).
-    state->symbol_clock_epoch++;
+    dsd_state_begin_symbol_epoch(state);
     // Nor the proof that the carrier was P25, which the CQPSK timing loop's post-lock gain follows: the next validated
     // frame gives it again, after a stream gap too.
     dsd_rtl_stream_metrics_hook_forget_p25_proof();

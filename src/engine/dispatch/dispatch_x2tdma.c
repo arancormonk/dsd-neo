@@ -25,7 +25,7 @@ dsd_dispatch_matches_x2tdma(int synctype) {
 
 /*
  * Always productive. Neither processX2TDMAvoice() nor processX2TDMAdata() reports a
- * decode verdict (#391).
+ * decode verdict (#391); processX2TDMAdata() reports only whether it named a timeslot.
  */
 dsd_frame_verdict
 dsd_dispatch_handle_x2tdma(dsd_opts* opts, dsd_state* state) {
@@ -42,7 +42,11 @@ dsd_dispatch_handle_x2tdma(dsd_opts* opts, dsd_state* state) {
 
     dsd_mbe_out_close_protocol(opts, state, DSD_MBE_OUT_SLOT1, DSD_SYNC_X2TDMA_DATA_POS);
     state->err_str[0] = 0;
-    processX2TDMAdata(opts, state);
+    /* A data burst ends the voice call on its timeslot, which only its CACH names: a burst whose read-back was not the
+       stream's named none, and the slot left current from before is not its. */
+    if (processX2TDMAdata(opts, state) == 0) {
+        return DSD_FRAME_VERDICT_PRODUCTIVE;
+    }
     const uint8_t slot = (uint8_t)(state->currentslot == 1 ? 1 : 0);
     dsd_call_snapshot call;
     if (dsd_call_state_get(state, slot, &call) > 0 && call.phase == DSD_CALL_PHASE_ACTIVE

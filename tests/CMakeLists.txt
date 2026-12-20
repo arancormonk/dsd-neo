@@ -2103,6 +2103,18 @@ dsd_neo_add_public_header_smoke_test(
   dsd-neo/core/ambe_interleave.h
   C
 )
+dsd_neo_add_public_header_smoke_test(
+  dsd-neo_test_headers_public_core_ambe_soft
+  HEADERS_PUBLIC_CORE_AMBE_SOFT
+  dsd-neo/core/ambe_soft.h
+  C
+)
+dsd_neo_add_public_header_smoke_test(
+  dsd-neo_test_headers_public_core_ambe_soft_cxx
+  HEADERS_PUBLIC_CORE_AMBE_SOFT_CXX
+  dsd-neo/core/ambe_soft.h
+  CXX
+)
 
 # The backup envelope; the Qt frontend calls it from C++ (issue #580).
 dsd_neo_add_public_header_smoke_test(
@@ -2153,6 +2165,13 @@ target_include_directories(
     PRIVATE ${PROJECT_SOURCE_DIR}/include
 )
 add_test(NAME CORE_AMBE_INTERLEAVE COMMAND dsd-neo_test_core_ambe_interleave)
+
+add_executable(dsd-neo_test_core_ambe_soft core/test_core_ambe_soft.c)
+target_include_directories(
+    dsd-neo_test_core_ambe_soft
+    PRIVATE ${PROJECT_SOURCE_DIR}/include
+)
+add_test(NAME CORE_AMBE_SOFT COMMAND dsd-neo_test_core_ambe_soft)
 
 add_executable(dsd-neo_test_aes_ofb crypto/test_aes_ofb.c)
 target_include_directories(
@@ -2739,7 +2758,9 @@ if(NOT APPLE AND NOT WIN32 AND (CMAKE_C_COMPILER_ID MATCHES "GNU|Clang"))
         dsd-neo_test_ysf_dch_decode
         PRIVATE
             -Wl,--wrap=get_dibit_and_analog_signal
+            -Wl,--wrap=getDibitSoft
             -Wl,--wrap=processMbeFrame
+            -Wl,--wrap=processMbeFrameSoft
             -Wl,--wrap=mbe_processAmbe2450Dataf
             -Wl,--wrap=dsd_symbol_note_walked_sync_anchor
     )
@@ -2775,6 +2796,7 @@ if(NOT APPLE AND NOT WIN32 AND (CMAKE_C_COMPILER_ID MATCHES "GNU|Clang"))
         dsd-neo_test_ysf_mbe_capture
         PRIVATE
             -Wl,--wrap=get_dibit_and_analog_signal
+            -Wl,--wrap=getDibitSoft
             -Wl,--wrap=mbe_processAmbe2450Dataf
             -Wl,--wrap=dsd_symbol_note_walked_sync_anchor
     )
@@ -2850,6 +2872,47 @@ target_include_directories(
 )
 add_test(NAME X2TDMA_VOICE_HELPERS COMMAND dsd-neo_test_x2tdma_voice_helpers)
 
+# X2-TDMA bursts decoded back from the frame sync's accept: the hunt's own writes, the real accept (its re-read from the
+# symbol history of the dibits before the sync word that the accepting call read and stored as signs) and the real
+# dibit reader, with spies for the vocoder and the call state.
+add_executable(
+    dsd-neo_test_x2tdma_readback_reread
+    protocol/x2tdma/test_x2tdma_readback_reread.c
+    ${PROJECT_SOURCE_DIR}/src/core/frames/dsd_dibit.c
+    ${PROJECT_SOURCE_DIR}/src/engine/dispatch/dispatch_x2tdma.c
+    ${PROJECT_SOURCE_DIR}/src/protocol/x2tdma/x2tdma_data.c
+    ${PROJECT_SOURCE_DIR}/src/protocol/x2tdma/x2tdma_frame.c
+    ${PROJECT_SOURCE_DIR}/src/protocol/x2tdma/x2tdma_voice.c
+    test_support/frame_sync_dsp_stubs.c
+)
+if(DSD_HAS_RADIO)
+    target_compile_definitions(
+        dsd-neo_test_x2tdma_readback_reread
+        PRIVATE USE_RADIO
+    )
+endif()
+target_include_directories(
+    dsd-neo_test_x2tdma_readback_reread
+    PRIVATE
+        ${PROJECT_SOURCE_DIR}/include
+        ${PROJECT_SOURCE_DIR}/src/dsp
+        ${PROJECT_SOURCE_DIR}/src/protocol/x2tdma
+)
+target_link_libraries(
+    dsd-neo_test_x2tdma_readback_reread
+    PRIVATE
+        dsd-neo_dsp_private_test_support
+        dsd-neo_test_audio_activity
+        dsd-neo_test_audio_sink
+        dsd-neo_test_support
+        ${DSD_NEO_TEST_MATH_LIB}
+        ${LIBSNDFILE_LIBRARIES}
+)
+add_test(
+    NAME X2TDMA_READBACK_REREAD
+    COMMAND dsd-neo_test_x2tdma_readback_reread
+)
+
 # X2-TDMA voice superframes signalling encryption, through the real vocoder and mixers: encrypted voice reaches no
 # output, and a superframe's opening frames take the previous superframe's verdict. The decoder reads its dibits
 # through GNU ld --wrap seams, like the YSF vocoder tests.
@@ -2876,7 +2939,10 @@ if(NOT APPLE AND NOT WIN32 AND (CMAKE_C_COMPILER_ID MATCHES "GNU|Clang"))
     )
     target_link_options(
         dsd-neo_test_x2tdma_voice_crypto
-        PRIVATE -Wl,--wrap=get_dibit_and_analog_signal -Wl,--wrap=skipDibit
+        PRIVATE
+            -Wl,--wrap=get_dibit_and_analog_signal
+            -Wl,--wrap=getDibitSoft
+            -Wl,--wrap=skipDibit
     )
     add_test(NAME X2TDMA_VOICE_CRYPTO COMMAND dsd-neo_test_x2tdma_voice_crypto)
 endif()
@@ -18315,6 +18381,33 @@ target_include_directories(
 target_link_libraries(dsd-neo_test_dmr_ms_data PRIVATE dsd-neo_test_support)
 add_test(NAME DMR_MS_DATA COMMAND dsd-neo_test_dmr_ms_data)
 
+# The single-slot reader fed by the real digitizer (dsd_dibit.c) from float symbols: inverted BS voice is corrected once,
+# by the digitizer for the live half and by the reader for the read-back half.
+add_executable(
+    dsd-neo_test_dmr_ms_digitized_polarity
+    protocol/dmr/test_dmr_ms_digitized_polarity.c
+    ${PROJECT_SOURCE_DIR}/src/core/frames/dsd_dibit.c
+    ${PROJECT_SOURCE_DIR}/src/core/util/received_identity.c
+    ${PROJECT_SOURCE_DIR}/src/core/util/received_identity_site.c
+    ${PROJECT_SOURCE_DIR}/src/protocol/dmr/dmr_ms.c
+    ${PROJECT_SOURCE_DIR}/src/protocol/dmr/dmr_confidence.c
+    ${PROJECT_SOURCE_DIR}/src/protocol/dmr/dmr_ras.c
+    ${PROJECT_SOURCE_DIR}/src/protocol/dmr/dmr_cach.c
+    ${PROJECT_SOURCE_DIR}/src/runtime/frame_sync_hooks.c
+)
+target_include_directories(
+    dsd-neo_test_dmr_ms_digitized_polarity
+    PRIVATE ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/src/protocol/dmr
+)
+target_link_libraries(
+    dsd-neo_test_dmr_ms_digitized_polarity
+    PRIVATE dsd-neo_test_support ${DSD_NEO_TEST_MATH_LIB}
+)
+add_test(
+    NAME DMR_MS_DIGITIZED_POLARITY
+    COMMAND dsd-neo_test_dmr_ms_digitized_polarity
+)
+
 add_executable(
     dsd-neo_test_dmr_confirmed_crc9
     protocol/dmr/test_dmr_confirmed_crc9.c
@@ -20688,6 +20781,39 @@ target_link_libraries(
 add_test(
     NAME DIBIT_RELIABILITY_SLICER
     COMMAND dsd-neo_test_dibit_reliability_slicer
+)
+
+# The soft metrics of the dibits a DMR decoder reads back: each of the 66 a sync accept re-reads carries its own
+# symbol's metric on the thresholds the sync set, per bit, whatever the input (live, a float symbol file or a
+# symbol-capture replay, across a clear too).
+add_executable(
+    dsd-neo_test_frame_sync_dmr_reread_soft
+    dsp/test_frame_sync_dmr_reread_soft.c
+    ${PROJECT_SOURCE_DIR}/src/core/frames/dsd_dibit.c
+    test_support/frame_sync_dsp_stubs.c
+)
+if(DSD_HAS_RADIO)
+    target_compile_definitions(
+        dsd-neo_test_frame_sync_dmr_reread_soft
+        PRIVATE USE_RADIO
+    )
+endif()
+target_include_directories(
+    dsd-neo_test_frame_sync_dmr_reread_soft
+    PRIVATE ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/src/dsp
+)
+target_link_libraries(
+    dsd-neo_test_frame_sync_dmr_reread_soft
+    PRIVATE
+        dsd-neo_dsp_private_test_support
+        dsd-neo_test_audio_activity
+        dsd-neo_test_audio_sink
+        ${DSD_NEO_TEST_MATH_LIB}
+        ${LIBSNDFILE_LIBRARIES}
+)
+add_test(
+    NAME FRAME_SYNC_DMR_REREAD_SOFT
+    COMMAND dsd-neo_test_frame_sync_dmr_reread_soft
 )
 
 # These standalone slicer tests supply their own clock/config/radio stubs.
@@ -24964,6 +25090,7 @@ set(_DSD_NEO_DECODE_CLOCK_TEST_TARGETS
     dsd-neo_test_dmr_lrrp_token_alignment
     dsd-neo_test_dmr_lrrp_wrapped_document
     dsd-neo_test_dmr_ms_data
+    dsd-neo_test_dmr_ms_digitized_polarity
     dsd-neo_test_dmr_pdu_utf16_text
     dsd-neo_test_dmr_tms_utf16le
     dsd-neo_test_dmr_udp_comp_header

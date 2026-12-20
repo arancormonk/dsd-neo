@@ -96,9 +96,10 @@ dmr_data_carrier_left(const dmr_data_sync_ctx* ctx) {
     return dsd_state_frame_read_lost(ctx->state, ctx->carrier_seq);
 }
 
+/* One dibit of the burst's read-back half and its confidence, from the payload buffer (each dibit with its own soft
+   entry, the two pointers kept in step) or the two-slot decoder's cache. */
 static int
-dmr_data_read_cached_dibit(dmr_data_sync_ctx* ctx, int stereo_idx, int advance_rel, uint8_t* rel_value,
-                           uint8_t rel_default) {
+dmr_data_read_cached_dibit(dmr_data_sync_ctx* ctx, int stereo_idx, uint8_t* rel_value, uint8_t rel_default) {
     int dibit;
     uint8_t reliability = rel_default;
 
@@ -108,7 +109,7 @@ dmr_data_read_cached_dibit(dmr_data_sync_ctx* ctx, int stereo_idx, int advance_r
     } else {
         dibit = *ctx->dibit_p;
         ctx->dibit_p++;
-        if (advance_rel != 0 && ctx->soft_p != NULL) {
+        if (ctx->soft_p != NULL) {
             reliability = ctx->soft_p->reliability;
             ctx->soft_p++;
         }
@@ -116,11 +117,9 @@ dmr_data_read_cached_dibit(dmr_data_sync_ctx* ctx, int stereo_idx, int advance_r
             dibit ^= 2;
         }
         ctx->state->dmr_stereo_payload[stereo_idx] = dibit;
-        if (advance_rel != 0) {
-            ctx->state->dmr_stereo_reliab[stereo_idx] = reliability;
-        }
+        ctx->state->dmr_stereo_reliab[stereo_idx] = reliability;
     }
-    if (advance_rel != 0 && rel_value != NULL) {
+    if (rel_value != NULL) {
         *rel_value = reliability;
     }
     return dibit;
@@ -153,7 +152,7 @@ dmr_data_collect_cach(dmr_data_sync_ctx* ctx) {
     int dibit;
 
     for (i = 0; i < 12; i++) {
-        dibit = dmr_data_read_cached_dibit(ctx, i, 1, NULL, 0);
+        dibit = dmr_data_read_cached_dibit(ctx, i, NULL, 0);
         ctx->cachdata[dmr_cach_interleave[((size_t)i * 2)]] = (uint8_t)(1 & (dibit >> 1));
         ctx->cachdata[dmr_cach_interleave[((size_t)i * 2) + 1]] = (uint8_t)(1 & dibit);
     }
@@ -196,7 +195,7 @@ dmr_data_collect_first_half(dmr_data_sync_ctx* ctx) {
     int i;
     int dibit;
     for (i = 0; i < 49; i++) {
-        dibit = dmr_data_read_cached_dibit(ctx, i + 12, 1, &ctx->rel98[i], 200);
+        dibit = dmr_data_read_cached_dibit(ctx, i + 12, &ctx->rel98[i], 200);
         ctx->info[((size_t)2) * i] = (uint8_t)(1 & (dibit >> 1));
         ctx->info[((size_t)2 * i) + 1] = (uint8_t)(1 & dibit);
     }
@@ -205,23 +204,23 @@ dmr_data_collect_first_half(dmr_data_sync_ctx* ctx) {
 static void
 dmr_data_collect_slot_type_prefix(dmr_data_sync_ctx* ctx) {
     int dibit;
-    dibit = dmr_data_read_cached_dibit(ctx, 61, 1, NULL, 0);
+    dibit = dmr_data_read_cached_dibit(ctx, 61, NULL, 0);
     ctx->SlotType[0] = (unsigned char)(1 & (dibit >> 1));
     ctx->SlotType[1] = (unsigned char)(1 & dibit);
 
-    dibit = dmr_data_read_cached_dibit(ctx, 62, 1, NULL, 0);
+    dibit = dmr_data_read_cached_dibit(ctx, 62, NULL, 0);
     ctx->SlotType[2] = (unsigned char)(1 & (dibit >> 1));
     ctx->SlotType[3] = (unsigned char)(1 & dibit);
 
-    dibit = dmr_data_read_cached_dibit(ctx, 63, 1, NULL, 0);
+    dibit = dmr_data_read_cached_dibit(ctx, 63, NULL, 0);
     ctx->SlotType[4] = (unsigned char)(1 & (dibit >> 1));
     ctx->SlotType[5] = (unsigned char)(1 & dibit);
 
-    dibit = dmr_data_read_cached_dibit(ctx, 64, 1, NULL, 0);
+    dibit = dmr_data_read_cached_dibit(ctx, 64, NULL, 0);
     ctx->SlotType[6] = (unsigned char)(1 & (dibit >> 1));
     ctx->SlotType[7] = (unsigned char)(1 & dibit);
 
-    dibit = dmr_data_read_cached_dibit(ctx, 65, 0, NULL, 0);
+    dibit = dmr_data_read_cached_dibit(ctx, 65, NULL, 0);
     ctx->SlotType[8] = (unsigned char)(1 & (dibit >> 1));
     ctx->SlotType[9] = (unsigned char)(1 & dibit);
 }
@@ -250,7 +249,7 @@ dmr_data_collect_sync(dmr_data_sync_ctx* ctx) {
     int i;
     int dibit;
     for (i = 0; i < 24; i++) {
-        dibit = dmr_data_read_cached_dibit(ctx, i + 66, 1, NULL, 0);
+        dibit = dmr_data_read_cached_dibit(ctx, i + 66, NULL, 0);
         ctx->syncdata[((size_t)2) * i] = (char)(1 & (dibit >> 1));
         ctx->syncdata[((size_t)2 * i) + 1] = (char)(1 & dibit);
         ctx->sync[i] = (char)((dibit | 1) + 48);
