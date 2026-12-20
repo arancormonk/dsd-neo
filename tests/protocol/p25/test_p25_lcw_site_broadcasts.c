@@ -20,6 +20,7 @@
 #include <dsd-neo/core/state_ext.h>
 #include <dsd-neo/protocol/p25/p25_cc_candidates.h>
 #include <dsd-neo/protocol/p25/p25_lcw.h>
+#include <dsd-neo/protocol/p25/p25_trunk_sm.h>
 #include <dsd-neo/runtime/trunk_cc_candidates.h>
 #include <errno.h>
 #include <stdint.h>
@@ -742,6 +743,30 @@ fill_network_status_explicit(uint8_t* bits) {
     put_bits(bits, 56, 16, 0x1018);
 }
 
+/* The patch the baseline holds: supergroup 1111 with member 257. */
+enum { BASELINE_SG = 1111, BASELINE_MEMBER = 257 };
+
+/* Motorola Group Regroup Add (MFID 0x90, opcode 0x03): two more members for the baseline's supergroup. */
+static void
+fill_regroup_add(uint8_t* bits) {
+    build_lcw(bits, 0x03);
+    put_bits(bits, 8, 8, 0x90);
+    put_bits(bits, 16, 16, BASELINE_SG);
+    put_bits(bits, 32, 16, 258);
+    put_bits(bits, 48, 16, 259);
+}
+
+/* Motorola Group Regroup Delete (MFID 0x90, opcode 0x04) naming the supergroup itself, which ends the whole patch,
+   and its member. */
+static void
+fill_regroup_delete(uint8_t* bits) {
+    build_lcw(bits, 0x04);
+    put_bits(bits, 8, 8, 0x90);
+    put_bits(bits, 16, 16, BASELINE_SG);
+    put_bits(bits, 32, 16, BASELINE_SG);
+    put_bits(bits, 48, 16, BASELINE_MEMBER);
+}
+
 typedef struct {
     const char* name; /* in failure messages */
     void (*fill)(uint8_t* bits);
@@ -765,10 +790,12 @@ static const unchecked_case k_unchecked_cases[] = {
     {"0x68 RFSS status explicit", fill_rfss_status_explicit, "RFSS 11 Site 12", 0},
     {"0x69 network status explicit", fill_network_status_explicit, "WACN ABCDE SYS 456", 0},
     {"0x69 network status explicit, voice-tuned", fill_network_status_explicit, "WACN ABCDE SYS 456", 1},
+    {"MFID90 regroup add", fill_regroup_add, "Group Regroup Add SG: 1111; GA1: 258; GA2: 259;", 0},
+    {"MFID90 regroup delete", fill_regroup_delete, "Group Regroup Delete SG: 1111; GA1: 1111; GA2: 257;", 0},
 };
 
 /* A site the decoder knows: system BEE00.123, RFSS 2 site 3, its control channel, identifier 1, and a patch table that
-   belongs to it. @p voice_tuned_hardset: following a call away from that control channel, with a hand-set seed (the
+   belongs to it, holding one patch. @p voice_tuned_hardset: following a call away from that control channel, with a hand-set seed (the
    state in which a network status changes neither the control channel nor the seed). */
 static void
 unchecked_baseline(dsd_opts* opts, dsd_state* state, int voice_tuned_hardset) {
@@ -786,6 +813,8 @@ unchecked_baseline(dsd_opts* opts, dsd_state* state, int voice_tuned_hardset) {
     state->p25_cc_freq = 851000000L;
     state->trunk_cc_freq = 851000000L;
     (void)dsd_p25_patch_note_system(state, 0xBEE00, 0x123);
+    p25_patch_update(state, BASELINE_SG, 1, 1);
+    p25_patch_add_wgid(state, BASELINE_SG, BASELINE_MEMBER);
     if (voice_tuned_hardset) {
         opts->trunk_is_tuned = 1;
         state->p2_hardset = 1;

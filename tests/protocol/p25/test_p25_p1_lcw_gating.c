@@ -711,6 +711,97 @@ test_voice_user_identity_checked_follows_hard_decode(void) {
     return rc;
 }
 
+/* Whether the patch table holds supergroup @p sg. */
+static int
+patch_recorded(const dsd_state* state, int sg) {
+    for (int i = 0; i < state->p25_patch_count && i < DSD_P25_PATCH_MAX; i++) {
+        if (state->p25_patch_sgid[i] == (uint16_t)sg) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* One group voice user (@p mfid 0x00 standard, 0x90 LCGRGR naming the supergroup), @p soft as the soft-erasure RS retry
+   recovers it, from a new talker on the group: on a followed assignment (@p trunked, the retained-call fixture), or on a
+   conventional channel. Records whether its voice started with that talker, and whether it learned the talker's group
+   affiliation and the supergroup. */
+typedef struct {
+    int voice_started;
+    int affiliation;
+    int supergroup;
+} soft_voice_user_result;
+
+static int
+run_voice_user_decode(int trunked, int mfid, int soft, soft_voice_user_result* out) {
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(*opts));
+    dsd_state* state = (dsd_state*)calloc(1, sizeof(*state));
+    int rc = 0;
+    DSD_MEMSET(out, 0, sizeof(*out));
+    if (!opts || !state) {
+        free(opts);
+        free(state);
+        return 1;
+    }
+    const uint32_t talker = LCGRGR_SRC + 1U;
+    if (trunked) {
+        rc |=
+            expect_eq_int("voice user retained fixture", init_retained_p1_call(opts, state, LCGRGR_SG, LCGRGR_SRC), 1);
+    } else {
+        state->lastsynctype = DSD_SYNC_P25P1_POS;
+        p25_sm_init_ctx(p25_sm_get_ctx(), opts, state);
+    }
+    uint8_t lcw[72];
+    build_group_voice_user_lcw(lcw, mfid, 0x00, LCGRGR_SG, (int)talker);
+    state->p25_p1_lcw_soft = (uint8_t)soft;
+    p25_lcw(opts, state, lcw, 0);
+    state->p25_p1_lcw_soft = 0U;
+
+    dsd_call_snapshot call;
+    DSD_MEMSET(&call, 0, sizeof call);
+    const int open = dsd_call_state_get(state, 0U, &call) > 0 && call.phase == DSD_CALL_PHASE_ACTIVE;
+    const p25_sm_slot_ctx_t* slot = &p25_sm_get_ctx()->slots[0];
+    out->voice_started = trunked ? (slot->voice_active && slot->src == (int)talker)
+                                 : (open && call.ota_source_id == talker && call.ota_target_id == LCGRGR_SG);
+    out->affiliation = ga_recorded(state, talker, LCGRGR_SG);
+    out->supergroup = patch_recorded(state, LCGRGR_SG);
+    dsd_state_ext_free_all(state);
+    free(state);
+    free(opts);
+    return rc;
+}
+
+/* A group voice user that only the soft-erasure RS retry recovered still starts its voice (a soft voice start is kept on
+   purpose), but its talker and group are unchecked, so it learns no group affiliation: neither the link control's own
+   write nor the trunk state machine's recheck of the voice start it makes on a followed assignment, which judges it as
+   a grant and used to record the pair as an accepted grant does. Nor does a soft LCGRGR add or refresh its supergroup in
+   the patch table. A hard decode learns both. */
+static int
+test_soft_voice_user_learns_no_affiliation(void) {
+    int rc = 0;
+    for (int trunked = 0; trunked < 2; trunked++) {
+        for (int m = 0; m < 2; m++) {
+            const int mfid = m ? 0x90 : 0x00;
+            for (int soft = 0; soft < 2; soft++) {
+                soft_voice_user_result r;
+                char tag[128];
+                rc |= run_voice_user_decode(trunked, mfid, soft, &r);
+                const char* where = trunked ? "followed" : "conventional";
+                const char* how = soft ? "soft" : "hard";
+                DSD_SNPRINTF(tag, sizeof tag, "%s %s voice user MFID %02X starts its voice", where, how, mfid);
+                rc |= expect_eq_int(tag, r.voice_started, 1);
+                DSD_SNPRINTF(tag, sizeof tag, "%s %s voice user MFID %02X group affiliation", where, how, mfid);
+                rc |= expect_eq_int(tag, r.affiliation, soft ? 0 : 1);
+                if (mfid == 0x90) {
+                    DSD_SNPRINTF(tag, sizeof tag, "%s %s LCGRGR supergroup in the patch table", where, how);
+                    rc |= expect_eq_int(tag, r.supergroup, soft ? 0 : 1);
+                }
+            }
+        }
+    }
+    return rc;
+}
+
 /* Preservation: KEY=0 on the active patch is a clear classification, so an encrypted LCGRGR keeps the gate open. */
 static int
 test_lcgrgr_key0_keeps_clear_gate(void) {
@@ -1963,6 +2054,7 @@ main(void) {
     rc |= test_voice_user_keeps_its_calls_alias();
     rc |= test_foreign_suid_withdraws_learning();
     rc |= test_voice_user_identity_checked_follows_hard_decode();
+    rc |= test_soft_voice_user_learns_no_affiliation();
     rc |= test_lcgrgr_key0_keeps_clear_gate();
     rc |= test_lcgrgr_from_tdulc_records_without_voice_start();
     rc |= test_lcw_identities_go_only_to_the_p25_call();

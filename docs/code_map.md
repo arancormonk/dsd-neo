@@ -15689,10 +15689,20 @@ its trust, channel map row, service mask, protection field or activity row. The 
 printed and before the first lookup, since a network status offers the patch table its system and resolves its
 channels ahead of the tuning gate. Data heard once, weakly, is not kept: a conventional or voice-only listener waits
 for the next hard decode. Unchanged on purpose: a soft voice start, a soft grant update's preemption and call
-termination. No plausibility filter is applied to a hard-decoded adjacent site (a neighbor in another system is
-legal, TIA-102.AABC-D 6.2.2): a miscorrected word can still name one, which goes 5 minutes after it was last heard
-when its channel does not resolve and otherwise follows the neighbor table's rules. Tests: `P25_LCW_SITE_BROADCASTS`,
-`P25_UNIT_ACTIVITY`, `P25_CC_BLOCK_PHASE`.
+termination. The unit and group data a link control carries follows the same rule. A soft group voice user (0x00, the
+Motorola LCGRGR) still starts its voice, with its alias, talker-doubt, Source ID Extension and crypto handling, but
+notes no group affiliation: not through `p25_ga_add()`, and not through the trunk state machine's re-evaluation of the
+voice start it makes (`P25_GRANT_EVAL_VOICE_START`, under which `p25_grant_track_src_tg()` records the pair only for a
+checked source; an assignment keeps its rule, the `-F` grant included); a soft LCGRGR names no supergroup to the patch
+table. A Motorola regroup Add or Delete (MFID 0x90 opcodes 0x03, 0x04) prints its members, then the note, and changes no
+patch (a soft Delete naming the supergroup used to end it). A Tait talker alias (MFID 0xD8 format 0x00) prints its text
+and the note and is neither learned nor put on the call; a Harris alias block (MFID 0xA4 0x32-0x35) prints the note and
+drops the alias being assembled, so a later hard block cannot join an older header. The Tait FQ-SUID (0xD8 0x01) and the
+Motorola alias, which has its own CRC, are unchanged. No plausibility filter is applied to a hard-decoded adjacent
+site (a neighbor in another system is legal, TIA-102.AABC-D 6.2.2): a miscorrected word can still name one, which goes
+5 minutes after it was last heard when its channel does not resolve and otherwise follows the neighbor table's rules.
+Tests: `P25_LCW_SITE_BROADCASTS`,
+`P25_UNIT_ACTIVITY`, `P25_CC_BLOCK_PHASE`, `P25_P1_LCW_GATING`, `CORE_SCOPED_ALIAS`.
 
 Startup control-channel hunt (issue #703). A single-system trunked session whose start frequency yields no validated
 control within the CC grace walks its channel map with the ordinary hunts.
