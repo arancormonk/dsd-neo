@@ -4563,7 +4563,8 @@ cli_report_short_opt_error(int c, int argc, char** argv) {
                 && dsd_apply_decode_mode_preset(core_mode, DSD_DECODE_PRESET_PROFILE_CLI, opts, state) == 0) {         \
                 cli_decode_timing_mode = core_mode;                                                                    \
                 cli_decode_timing_seen = 1;                                                                            \
-                cli_decode_timing_source = CLI_TIMING_SOURCE_PRESET;                                                   \
+                /* A preset with one symbol rate starts on its own timing, never the last preset's (issue #1027). */   \
+                (void)dsd_decode_mode_set_start_symbol_timing(core_mode, state);                                       \
                 switch (optarg[0]) {                                                                                   \
                     case 'a': LOG_INFO("NOTICE: Decoding AUTO: all digital modes with multi-rate SPS hunting\n");      \
                         break;                                                                                         \
@@ -4616,6 +4617,7 @@ cli_report_short_opt_error(int c, int argc, char** argv) {
                 state->esk_mask = 0;                                                                                   \
                 state->samplesPerSymbol = 5;                                                                           \
                 state->symbolCenter = 2;                                                                               \
+                cli_note_base_symbol_timing(state);                                                                    \
                 cli_preset_modulation(opts, state, 2);                                                                 \
                 opts->pulse_digi_rate_out = 8000;                                                                      \
                 opts->pulse_digi_out_channels = 1;                                                                     \
@@ -4629,7 +4631,6 @@ cli_report_short_opt_error(int c, int argc, char** argv) {
                 dsd_opts_set_rtl_dsp_bw(opts, 24, DSD_RTL_DSP_BW_SOURCE_PRESET); \
                 cli_decode_timing_mode = DSDCFG_MODE_EDACS_PV;                                                         \
                 cli_decode_timing_seen = 1;                                                                            \
-                cli_decode_timing_source = CLI_TIMING_SOURCE_PRESET;                                                   \
             } else if (optarg[0] == 'h') {                                                                             \
                 if (optarg[1] != 0) {                                                                                  \
                     /* Each digit is only read once the one before it proved the                                       \
@@ -4661,6 +4662,7 @@ cli_report_short_opt_error(int c, int argc, char** argv) {
                 opts->frame_m17 = 0;                                                                                   \
                 state->samplesPerSymbol = 5;                                                                           \
                 state->symbolCenter = 2;                                                                               \
+                cli_note_base_symbol_timing(state);                                                                    \
                 cli_preset_modulation(opts, state, 2);                                                                 \
                 opts->pulse_digi_rate_out = 8000;                                                                      \
                 opts->pulse_digi_out_channels = 1;                                                                     \
@@ -4684,7 +4686,6 @@ cli_report_short_opt_error(int c, int argc, char** argv) {
                 dsd_opts_set_rtl_dsp_bw(opts, 24, DSD_RTL_DSP_BW_SOURCE_PRESET); \
                 cli_decode_timing_mode = DSDCFG_MODE_EDACS_PV;                                                         \
                 cli_decode_timing_seen = 1;                                                                            \
-                cli_decode_timing_source = CLI_TIMING_SOURCE_PRESET;                                                   \
             } else if (optarg[0] == 'H') {                                                                             \
                 if (optarg[1] != 0) {                                                                                  \
                     /* Each digit is only read once the one before it proved the                                       \
@@ -4716,6 +4717,7 @@ cli_report_short_opt_error(int c, int argc, char** argv) {
                 opts->frame_m17 = 0;                                                                                   \
                 state->samplesPerSymbol = 5;                                                                           \
                 state->symbolCenter = 2;                                                                               \
+                cli_note_base_symbol_timing(state);                                                                    \
                 cli_preset_modulation(opts, state, 2);                                                                 \
                 opts->pulse_digi_rate_out = 8000;                                                                      \
                 opts->pulse_digi_out_channels = 1;                                                                     \
@@ -4739,7 +4741,6 @@ cli_report_short_opt_error(int c, int argc, char** argv) {
                 dsd_opts_set_rtl_dsp_bw(opts, 24, DSD_RTL_DSP_BW_SOURCE_PRESET); \
                 cli_decode_timing_mode = DSDCFG_MODE_EDACS_PV;                                                         \
                 cli_decode_timing_seen = 1;                                                                            \
-                cli_decode_timing_source = CLI_TIMING_SOURCE_PRESET;                                                   \
             } else if (optarg[0] == 'e') {                                                                             \
                 opts->frame_dstar = 0;                                                                                 \
                 opts->frame_x2tdma = 0;                                                                                \
@@ -4756,6 +4757,7 @@ cli_report_short_opt_error(int c, int argc, char** argv) {
                 opts->frame_m17 = 0;                                                                                   \
                 state->samplesPerSymbol = 5;                                                                           \
                 state->symbolCenter = 2;                                                                               \
+                cli_note_base_symbol_timing(state);                                                                    \
                 cli_preset_modulation(opts, state, 2);                                                                 \
                 opts->pulse_digi_rate_out = 8000;                                                                      \
                 opts->pulse_digi_out_channels = 1;                                                                     \
@@ -4769,7 +4771,6 @@ cli_report_short_opt_error(int c, int argc, char** argv) {
                 dsd_opts_set_rtl_dsp_bw(opts, 24, DSD_RTL_DSP_BW_SOURCE_PRESET); \
                 cli_decode_timing_mode = DSDCFG_MODE_EDACS_PV;                                                         \
                 cli_decode_timing_seen = 1;                                                                            \
-                cli_decode_timing_source = CLI_TIMING_SOURCE_PRESET;                                                   \
             } else if (optarg[0] == 'E') {                                                                             \
                 opts->frame_dstar = 0;                                                                                 \
                 opts->frame_x2tdma = 0;                                                                                \
@@ -4786,6 +4787,7 @@ cli_report_short_opt_error(int c, int argc, char** argv) {
                 opts->frame_m17 = 0;                                                                                   \
                 state->samplesPerSymbol = 5;                                                                           \
                 state->symbolCenter = 2;                                                                               \
+                cli_note_base_symbol_timing(state);                                                                    \
                 cli_preset_modulation(opts, state, 2);                                                                 \
                 opts->pulse_digi_rate_out = 8000;                                                                      \
                 opts->pulse_digi_out_channels = 1;                                                                     \
@@ -4799,7 +4801,6 @@ cli_report_short_opt_error(int c, int argc, char** argv) {
                 dsd_opts_set_rtl_dsp_bw(opts, 24, DSD_RTL_DSP_BW_SOURCE_PRESET); \
                 cli_decode_timing_mode = DSDCFG_MODE_EDACS_PV;                                                         \
                 cli_decode_timing_seen = 1;                                                                            \
-                cli_decode_timing_source = CLI_TIMING_SOURCE_PRESET;                                                   \
             } else if (optarg[0] == 'Z') {                                                                             \
                 opts->m17encoder = 1;                                                                                  \
                 /* The digital stream plays the decoded 8 kHz voice monitor; -8's baseband goes to the raw stream. */  \
@@ -4811,21 +4812,18 @@ cli_report_short_opt_error(int c, int argc, char** argv) {
                 opts->dmr_stereo = 0;                                                                                  \
                 DSD_SNPRINTF(opts->output_name, sizeof opts->output_name, "%s", "M17 Encoder");                        \
                 cli_decode_timing_seen = 0;                                                                            \
-                cli_decode_timing_source = CLI_TIMING_SOURCE_NONE;                                                     \
             } else if (optarg[0] == 'B') {                                                                             \
                 opts->m17encoderbrt = 1;                                                                               \
                 opts->pulse_digi_rate_out = 48000;                                                                     \
                 opts->pulse_digi_out_channels = 1;                                                                     \
                 DSD_SNPRINTF(opts->output_name, sizeof opts->output_name, "%s", "M17 BERT");                           \
                 cli_decode_timing_seen = 0;                                                                            \
-                cli_decode_timing_source = CLI_TIMING_SOURCE_NONE;                                                     \
             } else if (optarg[0] == 'P') {                                                                             \
                 opts->m17encoderpkt = 1;                                                                               \
                 opts->pulse_digi_rate_out = 48000;                                                                     \
                 opts->pulse_digi_out_channels = 1;                                                                     \
                 DSD_SNPRINTF(opts->output_name, sizeof opts->output_name, "%s", "M17 Packet");                         \
                 cli_decode_timing_seen = 0;                                                                            \
-                cli_decode_timing_source = CLI_TIMING_SOURCE_NONE;                                                     \
             } else if (optarg[0] == 'U') {                                                                             \
                 opts->m17decoderip = 1;                                                                                \
                 opts->pulse_digi_rate_out = 8000;                                                                      \
@@ -4833,7 +4831,6 @@ cli_report_short_opt_error(int c, int argc, char** argv) {
                 DSD_SNPRINTF(opts->output_name, sizeof opts->output_name, "%s", "M17 IP Frame");                       \
                 LOG_INFO("NOTICE: Decoding M17 UDP/IP Frames.\n");                                                     \
                 cli_decode_timing_seen = 0;                                                                            \
-                cli_decode_timing_source = CLI_TIMING_SOURCE_NONE;                                                     \
             } else {                                                                                                   \
                 /* Refused, not ignored (issue #794): `-f3` used to leave the session in Auto silently. */             \
                 if (dsd_cli_value_is_printable(optarg)) {                                                              \
@@ -4887,13 +4884,11 @@ cli_report_short_opt_error(int c, int argc, char** argv) {
                 state->rf_mod = 1;                                                                                     \
                 state->samplesPerSymbol = 8;                                                                           \
                 state->symbolCenter = 3;                                                                               \
+                state->symbol_timing_origin = DSD_SYMBOL_TIMING_BASE_MANUAL;                                           \
                 state->sps_hunt_idx = DSD_FRAME_SYNC_SPS_PROFILE_6000_4;                                               \
                 opts->mod_p25p2_profile_lock = 1;                                                                      \
                 opts->mod_cli_lock = 1;                                                                                \
                 cli_decode_timing_seen = 1;                                                                            \
-                cli_decode_timing_source = CLI_TIMING_SOURCE_MANUAL;                                                   \
-                cli_manual_timing_sps = 8;                                                                             \
-                cli_manual_timing_center = 3;                                                                          \
                 LOG_INFO("NOTICE: Enabling 6000 sps P25p2 QPSK.\n");                                                   \
             } else if (optarg[0] == '3') {                                                                             \
                 opts->mod_c4fm = 1;                                                                                    \
@@ -4902,13 +4897,11 @@ cli_report_short_opt_error(int c, int argc, char** argv) {
                 state->rf_mod = 0;                                                                                     \
                 state->samplesPerSymbol = 10;                                                                          \
                 state->symbolCenter = 4;                                                                               \
+                state->symbol_timing_origin = DSD_SYMBOL_TIMING_BASE_MANUAL;                                           \
                 state->sps_hunt_idx = DSD_FRAME_SYNC_SPS_PROFILE_4800_4;                                               \
                 opts->mod_p25p2_c4fm = 1;                                                                              \
                 opts->mod_cli_lock = 1;                                                                                \
                 cli_decode_timing_seen = 1;                                                                            \
-                cli_decode_timing_source = CLI_TIMING_SOURCE_MANUAL;                                                   \
-                cli_manual_timing_sps = 10;                                                                            \
-                cli_manual_timing_center = 4;                                                                          \
                 LOG_INFO("NOTICE: C4FM demodulator with P25p2 sync, 10 samples per symbol at 48 kHz.\n"); \
             } else if (optarg[0] == '4') {                                                                             \
                 opts->mod_c4fm = 1;                                                                                    \
@@ -4917,27 +4910,24 @@ cli_report_short_opt_error(int c, int argc, char** argv) {
                 state->rf_mod = 0;                                                                                     \
                 state->samplesPerSymbol = 8;                                                                           \
                 state->symbolCenter = 3;                                                                               \
+                state->symbol_timing_origin = DSD_SYMBOL_TIMING_BASE_MANUAL;                                           \
                 state->sps_hunt_idx = DSD_FRAME_SYNC_SPS_PROFILE_6000_4;                                               \
                 opts->mod_cli_lock = 0;                                                                                \
                 cli_decode_timing_seen = 1;                                                                            \
-                cli_decode_timing_source = CLI_TIMING_SOURCE_MANUAL;                                                   \
-                cli_manual_timing_sps = 8;                                                                             \
-                cli_manual_timing_center = 3;                                                                          \
                 LOG_INFO("NOTICE: Enabling 6000 sps P25p2 all optimizations.\n");                                      \
             }                                                                                                          \
             break;                                                                                                     \
         case 's': {                                                                                                    \
-            /* Sample rate for WAV/RAW input files */                                                                  \
+            /* The rate of file, stdin, TCP and UDP audio. It sets the rate only: the symbol timing stays in 48 kHz    \
+               units until the input opens, so it never moves for Pulse or a radio input (issue #1027). */             \
             double parsed_sr = 0.0;                                                                                    \
             if (!cli_number_value("-s", 0, optarg, &parsed_sr, out_exit_rc)) {                                         \
                 return DSD_PARSE_ERROR;                                                                                \
             }                                                                                                          \
             const int sr = (int)parsed_sr;                                                                             \
             opts->input_rate_cli_seen = 1; /* bootstrap keeps this rate over a config's file rate (issue #931) */      \
-            int old_effective_rate = dsd_opts_effective_input_rate(opts);                                              \
             dsd_opts_clear_staged_file_sample_rate(opts);                                                              \
             dsd_opts_apply_input_sample_rate(opts, sr);                                                                \
-            dsd_state_rescale_symbol_timing(state, old_effective_rate, dsd_opts_effective_input_rate(opts));           \
             LOG_INFO("NOTICE: WAV input sample rate: %d Hz (interp=%d)\n", opts->wav_sample_rate,                      \
                      opts->wav_interpolator);                                                                          \
             break;                                                                                                     \
@@ -5105,6 +5095,16 @@ cli_seed_manual_p25_identity(dsd_state* state, int seen) {
     }
 }
 
+/* A selector that writes its own base timing (the EDACS and ProVoice ones) on a state whose timing an earlier session
+   left at its input's rate: the values are 48 kHz units again, for the open to convert (issue #1027). A manual
+   selector's mark stays. */
+static void
+cli_note_base_symbol_timing(dsd_state* state) {
+    if (state->symbol_timing_origin == DSD_SYMBOL_TIMING_LIVE) {
+        state->symbol_timing_origin = DSD_SYMBOL_TIMING_BASE;
+    }
+}
+
 static int
 dsd_parse_short_opts(int argc, char** argv, dsd_opts* opts, dsd_state* state, int* out_exit_rc,
                      int* out_chan_csv_cli_seen, unsigned int* out_force_choices) {
@@ -5113,17 +5113,8 @@ dsd_parse_short_opts(int argc, char** argv, dsd_opts* opts, dsd_state* state, in
     char wav_file_directory[1024] = {0};
     char dsp_filename[1024] = {0};
 
-    enum {
-        CLI_TIMING_SOURCE_NONE = 0,
-        CLI_TIMING_SOURCE_PRESET = 1,
-        CLI_TIMING_SOURCE_MANUAL = 2,
-    };
-
     int cli_decode_timing_seen = 0;
-    int cli_decode_timing_source = CLI_TIMING_SOURCE_NONE;
     dsdneoUserDecodeMode cli_decode_timing_mode = DSDCFG_MODE_AUTO;
-    int cli_manual_timing_sps = 0;
-    int cli_manual_timing_center = 0;
     int cli_dmr_mono_override_seen = 0;
     int cli_source_monitor_seen = 0;
     int cli_p2_identity_seen = 0;
@@ -5140,19 +5131,8 @@ dsd_parse_short_opts(int argc, char** argv, dsd_opts* opts, dsd_state* state, in
     if (cli_source_monitor_seen) {
         opts->monitor_input_audio = 1;
     }
-    if (cli_decode_timing_seen && dsd_opts_source_uses_effective_input_rate(opts)) {
-        int timing_rate_hz = dsd_opts_effective_input_rate(opts);
-        if (cli_decode_timing_source == CLI_TIMING_SOURCE_PRESET && timing_rate_hz != 48000) {
-            (void)dsd_apply_decode_mode_symbol_timing(cli_decode_timing_mode, timing_rate_hz, state);
-        } else if (cli_decode_timing_source == CLI_TIMING_SOURCE_MANUAL && cli_manual_timing_sps > 0) {
-            state->samplesPerSymbol = cli_manual_timing_sps;
-            state->symbolCenter = cli_manual_timing_center;
-            state->jitter = -1;
-            if (timing_rate_hz != 48000) {
-                dsd_state_rescale_symbol_timing(state, 48000, timing_rate_hz);
-            }
-        }
-    }
+    /* The symbol timing stays in 48 kHz units here, whatever -s and -i say: the input's open converts it once to the
+       rate it runs at (openAudioInDevice(), issue #1027). */
     if (cli_check_preset_input(opts, state, cli_decode_timing_seen ? cli_decode_timing_mode : DSDCFG_MODE_UNSET,
                                out_exit_rc)
         != 0) {

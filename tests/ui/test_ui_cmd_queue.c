@@ -4943,6 +4943,94 @@ test_config_without_decode_keeps_file_timing(void) {
     return rc;
 }
 
+/* Issue #1027: a config that names a decode mode and no file input, applied to a session on a PCM input or a symbol
+   capture, leaves the symbol timing right for the rate that runs. The stage runs the preset, which writes 48 kHz
+   values or none: restating NXDN48 or P25 Phase 2 over a 96 kHz input halved its timing, and a mode-only change to one
+   of them started it on half the samples per symbol. A mode the config leaves as it was keeps the session's timing
+   exactly (a tuned call's too); a new mode with one symbol rate starts on its own at the running rate; a new multi-rate
+   mode keeps the session's. */
+static int
+test_mode_only_config_times_the_mode_for_the_rate(void) {
+    static const struct {
+        const char* tag;
+        dsdneoUserDecodeMode session_mode;
+        int sps;
+        int center;
+        dsdneoUserDecodeMode config_mode;
+        int want_sps;
+        int want_center;
+        int want_jitter; /* 5: the session's timing was put back whole; -1: a preset's was set */
+    } k_rows[] = {
+        /* each of these left a 48 kHz value on the 96 kHz input */
+        {"NXDN48 restated", DSDCFG_MODE_NXDN48, 40, 17, DSDCFG_MODE_NXDN48, 40, 17, 5},
+        {"P25p2 restated", DSDCFG_MODE_P25P2, 16, 7, DSDCFG_MODE_P25P2, 16, 7, 5},
+        {"dPMR restated", DSDCFG_MODE_DPMR, 40, 18, DSDCFG_MODE_DPMR, 40, 18, 5},
+        {"DMR to NXDN48", DSDCFG_MODE_DMR, 20, 8, DSDCFG_MODE_NXDN48, 40, 18, -1},
+        {"DMR to P25p2", DSDCFG_MODE_DMR, 20, 8, DSDCFG_MODE_P25P2, 16, 6, -1},
+        {"DMR to NXDN96", DSDCFG_MODE_DMR, 20, 9, DSDCFG_MODE_NXDN96, 20, 8, -1},
+        {"NXDN48 to DMR", DSDCFG_MODE_NXDN48, 40, 18, DSDCFG_MODE_DMR, 20, 8, -1},
+        /* controls: these kept the timing before, and do */
+        {"DMR restated", DSDCFG_MODE_DMR, 20, 9, DSDCFG_MODE_DMR, 20, 9, 5},
+        {"AUTO restated on a tuned TDMA call", DSDCFG_MODE_AUTO, 16, 6, DSDCFG_MODE_AUTO, 16, 6, 5},
+        {"NXDN48 to AUTO", DSDCFG_MODE_NXDN48, 40, 18, DSDCFG_MODE_AUTO, 40, 18, 5},
+    };
+
+    int rc = 0;
+    static dsd_opts opts;
+    static dsd_state state;
+    static dsdneoUserConfig cfg;
+    dsd_test_temp_cwd cwd;
+    if (dsd_test_temp_cwd_enter(&cwd, "dsdneo_ui_config_mode_timing") != 0) {
+        return expect_true("mode timing temp directory", 0);
+    }
+    rc |= write_pcm16_wav("voice.wav", 96000U, 8U);
+    for (int capture = 0; capture <= 1; capture++) {
+        for (size_t i = 0; i < sizeof k_rows / sizeof k_rows[0]; i++) {
+            char tag[128];
+            DSD_SNPRINTF(tag, sizeof tag, "mode timing, %s%s", k_rows[i].tag, capture ? " (symbol capture)" : "");
+            init_test_context(&opts, &state);
+            (void)post_string(DSD_APP_CMD_INPUT_WAV_SET, "voice.wav");
+            rc |= expect_int(tag, dsd_app_drain_cmds(&opts, &state), 1);
+            rc |= expect_int(tag, dsd_opts_effective_input_rate(&opts), 96000);
+            if (capture) {
+                /* A paced .bin capture runs at the same configured rate; its pace is the timing over that rate. */
+                closeAudioInDevice(&opts);
+                opts.audio_in_type = AUDIO_IN_SYMBOL_BIN;
+                DSD_SNPRINTF(opts.audio_in_dev, sizeof opts.audio_in_dev, "%s", "capture.bin");
+            }
+            (void)dsd_apply_decode_mode_preset(k_rows[i].session_mode, DSD_DECODE_PRESET_PROFILE_CLI, &opts, &state);
+            state.samplesPerSymbol = k_rows[i].sps;
+            state.symbolCenter = k_rows[i].center;
+            state.jitter = 5;
+
+            DSD_MEMSET(&cfg, 0, sizeof cfg);
+            cfg.has_mode = 1;
+            cfg.decode_mode = k_rows[i].config_mode;
+            rc |= expect_true(tag, dsd_app_command_apply_config(&cfg) > 0);
+            rc |= expect_int(tag, dsd_app_drain_cmds(&opts, &state), 1);
+            rc |= expect_int(tag, dsd_app_command_test_last_failed(), 0);
+            rc |= expect_int(tag, (int)dsd_infer_decode_mode_preset_exact(&opts), (int)k_rows[i].config_mode);
+            rc |= expect_int(tag, dsd_opts_current_input_timing_rate(&opts), 96000);
+            if (state.samplesPerSymbol != k_rows[i].want_sps || state.symbolCenter != k_rows[i].want_center
+                || state.jitter != k_rows[i].want_jitter) {
+                DSD_FPRINTF(stderr, "FAIL: %s: %d/%d jitter %d, want %d/%d jitter %d\n", tag, state.samplesPerSymbol,
+                            state.symbolCenter, state.jitter, k_rows[i].want_sps, k_rows[i].want_center,
+                            k_rows[i].want_jitter);
+                rc |= 1;
+            }
+            if (capture) {
+                opts.audio_in_type = AUDIO_IN_PULSE;
+            } else {
+                closeAudioInDevice(&opts);
+            }
+            freeState(&state);
+        }
+    }
+    (void)remove("voice.wav");
+    rc |= expect_int("mode timing temp directory removed", dsd_test_temp_cwd_leave(&cwd), 0);
+    return rc;
+}
+
 #ifdef DSD_NEO_TEST_IO_CONTROL_WRAP
 /* An output that cannot follow the new input's policy fails the command with its own toast, and the input that opened
    stays (issue #634): it is the input now, whatever the output does. */
@@ -39185,6 +39273,7 @@ cmd_queue_behaviour_cases(void) {
     rc |= test_config_dash_file_path_refused();
     rc |= test_config_stereo_wav_says_why();
     rc |= test_config_without_decode_keeps_file_timing();
+    rc |= test_mode_only_config_times_the_mode_for_the_rate();
 #ifdef DSD_NEO_TEST_IO_CONTROL_WRAP
     rc |= test_config_apply_pulse_device_is_a_new_stream();
     rc |= test_pulse_device_names_whole();

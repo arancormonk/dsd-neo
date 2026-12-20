@@ -1868,15 +1868,44 @@ dsd_audio_open_extension_input(dsd_opts* opts, dsd_state* state, const char* ext
     return dsd_audio_open_fallback_file_input(opts, state, old_effective_input_rate);
 }
 
+/* The opened input's part of the one conversion of base symbol timing (issue #1027). An input that runs at the
+   configured rate (a PCM file, a pipe, stdin, TCP or UDP audio, and a symbol capture, whose pacing and rate readout
+   use the same timing) has its 48 kHz values carried to that rate; a file whose own rate replaced the configured one
+   (@p rate_replaced: a WAV header's, a .rrc file's) was carried there as the rate was applied. Pulse runs at 48 kHz,
+   and a radio input times itself from its output rate. Whatever opened, the timing is the running input's from here
+   on. */
+static void
+dsd_audio_convert_base_symbol_timing(const dsd_opts* opts, dsd_state* state, int timing_is_base, int rate_replaced) {
+    state->symbol_timing_origin = DSD_SYMBOL_TIMING_LIVE;
+    if (!timing_is_base || rate_replaced) {
+        return;
+    }
+    switch (opts->audio_in_type) {
+        case AUDIO_IN_WAV:
+        case AUDIO_IN_STDIN:
+        case AUDIO_IN_UDP:
+        case AUDIO_IN_TCP:
+        case AUDIO_IN_SYMBOL_BIN:
+        case AUDIO_IN_SYMBOL_FLT:
+            dsd_state_rescale_symbol_timing(state, 48000, dsd_opts_effective_input_rate(opts));
+            break;
+        default: break;
+    }
+}
+
 int
 openAudioInDevice(dsd_opts* opts, dsd_state* state) {
     if (opts == NULL || state == NULL) {
         return -1;
     }
-    /* The rate the symbol timing is in units of when a file input opens: the configured PCM rate, which `-s` and a
-       config's file rate rescaled it to, whatever input type the options held before (Pulse at startup). A file whose
-       own rate replaces it (a WAV header's, a .rrc file's 48 kHz) rescales from it. */
-    int old_effective_input_rate = dsd_opts_effective_input_rate(opts);
+    /* The rate the symbol timing is in when the input opens (issue #1027). A session's first open finds base values,
+       in 48 kHz units: no option scaled them for a rate (-s, a config's file rate and the setup wizard only set the
+       rate), so a rate the open replaces (a WAV header's, a .rrc file's 48 kHz) costs no second rounding. A state an
+       embedding host runs again without a new start holds the timing its last session left, at the configured rate,
+       as before. */
+    const int timing_is_base = state->symbol_timing_origin != DSD_SYMBOL_TIMING_LIVE;
+    int old_effective_input_rate = timing_is_base ? 48000 : dsd_opts_effective_input_rate(opts);
+    const int raw_rate_at_entry = opts->wav_sample_rate;
     int named_input_status;
 
     dsd_audio_release_input_sources(opts);
@@ -1893,6 +1922,8 @@ openAudioInDevice(dsd_opts* opts, dsd_state* state) {
             return -1;
         }
     }
+
+    dsd_audio_convert_base_symbol_timing(opts, state, timing_is_base, opts->wav_sample_rate != raw_rate_at_entry);
 
     if (opts->split == 1) {
         DSD_FPRINTF(stderr, "Audio In Device: %s\n", opts->audio_in_dev);

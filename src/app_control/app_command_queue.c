@@ -5424,6 +5424,38 @@ apply_cfg_file_runtime_rate(dsd_opts* opts, dsd_state* state, const dsdneoUserCo
                                       old_symbol_center, old_jitter);
 }
 
+/* The symbol timing after a config whose [mode] names a preset but whose [input] is no file input (that one is
+   apply_cfg_file_runtime_rate()'s), on a PCM input or a symbol capture (issue #1027). The stage ran the preset, which
+   writes 48 kHz values or none, whatever rate the session runs at. A mode the apply left as it was keeps the
+   session's timing, carried to the rate that runs now if the apply changed the input: restating NXDN48 over a 96 kHz
+   input no longer halves its timing, and restating AUTO leaves a tuned call's alone. A new mode with one symbol rate
+   starts on its own timing at that rate; a new multi-rate mode (AUTO, TDMA) keeps the session's, as its preset
+   always has. A radio session is left as it is: its output times itself from the profile the receive-family code
+   publishes. */
+static void
+cfg_settle_mode_symbol_timing(const dsd_opts* opts, dsd_state* state, const dsdneoUserConfig* cfg, int old_input_type,
+                              dsdneoUserDecodeMode old_decode_mode, int old_runtime_input_rate,
+                              int old_samples_per_symbol, int old_symbol_center, int old_jitter) {
+    if (!cfg->has_mode || !dsd_decode_mode_has_preset(cfg->decode_mode)
+        || cfg_file_runtime_should_apply(opts, state, cfg) || old_input_type == AUDIO_IN_RTL
+        || opts->audio_in_type == AUDIO_IN_RTL) {
+        return;
+    }
+    int rate_hz = dsd_opts_current_input_timing_rate(opts);
+    if (rate_hz <= 0) {
+        rate_hz = 48000;
+    }
+    const dsdneoUserDecodeMode mode = dsd_infer_decode_mode_preset_exact(opts);
+    if (mode != old_decode_mode && dsd_decode_mode_has_own_symbol_rate(mode)) {
+        (void)dsd_apply_decode_mode_symbol_timing(mode, rate_hz, state);
+        return;
+    }
+    restore_symbol_timing_snapshot(state, old_samples_per_symbol, old_symbol_center, old_jitter);
+    if (old_runtime_input_rate > 0 && old_runtime_input_rate != rate_hz) {
+        dsd_state_rescale_symbol_timing(state, old_runtime_input_rate, rate_hz);
+    }
+}
+
 /* A running file input that a config moves to a symbol capture (.bin, .raw, .sym): opened by the input switch
    (dsd_audio_switch_input()), as a switch to it opens it, read as symbols. One that does not open leaves the running
    file, the config's input options put back (rollback_cfg_file_hot_restart()). */
@@ -12287,6 +12319,8 @@ cfg_apply(dsd_opts* opts, dsd_state* state, const struct dsd_app_command* c, int
     restore_live_pcm_rate_after_staged_file_apply(opts, &cfg, old_wav_sample_rate, *input_outcome);
     apply_cfg_file_runtime_rate(opts, state, &cfg, old_runtime_input_rate, old_samples_per_symbol, old_symbol_center,
                                 old_jitter);
+    cfg_settle_mode_symbol_timing(opts, state, &cfg, old_audio_in_type, old_decode_mode, old_runtime_input_rate,
+                                  old_samples_per_symbol, old_symbol_center, old_jitter);
     cfg_forget_rx_tone_on_boundary(opts, state, old_audio_in_type, old_audio_in_dev, old_decode_mode);
     int reconfigure_rc = output_rc | ui_reconfigure_output_for_input_policy(opts, state);
     /* A width the front end refused after the check (put back, with a toast) fails the apply like a reconfigure. */

@@ -999,6 +999,11 @@ int dsd_user_config_apply_key(dsdneoUserConfig* cfg, const char* section, const 
 /**
  * @brief Apply config-derived defaults to opts/state before env + CLI precedence.
  *
+ * For a config applied before the input opens. A file input's rate is applied to the options at once; the symbol
+ * timing is left in 48 kHz units, on the preset's own base values when the config names one with one symbol rate
+ * (dsd_decode_mode_set_start_symbol_timing()), for the input's open to convert (issue #1027). Only
+ * dsd_stage_user_config_to_opts(), which applies to a running session, scales the timing for a file rate.
+ *
  * @param cfg User config to apply.
  * @param opts Decoder options to mutate.
  * @param state Decoder state to mutate.
@@ -1213,7 +1218,8 @@ void dsd_apply_user_config_to_opts_pre_cli(const dsdneoUserConfig* cfg, dsd_opts
  * @brief Finalize config-file input sample-rate defaults after CLI parsing.
  *
  * Applies the configured file sample rate only when the config-file input
- * still survived CLI parsing for this run.
+ * still survived CLI parsing for this run. The rate only: the symbol timing
+ * is not scaled for it (the input's open does that once, issue #1027).
  *
  * @param cfg User config to finalize.
  * @param opts Decoder options to mutate.

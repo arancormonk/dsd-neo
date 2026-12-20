@@ -25252,6 +25252,19 @@ if(DSD_HAS_RADIO)
                 DECODE_PCM_INPUT_PATHS
                 PROPERTIES LABELS "iq-decode" TIMEOUT 180
             )
+            # A preset and -s start an audio file on the symbol timing it runs at (issue #1027): DMR after another
+            # preset, a rate the WAV header replaces, and NXDN96 on its own, each of which decoded nothing.
+            add_test(
+                NAME DECODE_PCM_START_TIMING
+                COMMAND
+                    ${Python3_EXECUTABLE}
+                    ${CMAKE_CURRENT_SOURCE_DIR}/pcm_start_timing_check.py
+                    $<TARGET_FILE:dsd-neo> ${_DSD_NEO_IQ_FIXTURE_DIR}
+            )
+            set_tests_properties(
+                DECODE_PCM_START_TIMING
+                PROPERTIES LABELS "iq-decode" TIMEOUT 180
+            )
             # A replay with -T -U sends its rigctl peer no retune (issue #743 B12): a fake peer logs every command.
             add_test(
                 NAME DECODE_IQ_REPLAY_RIGCTL

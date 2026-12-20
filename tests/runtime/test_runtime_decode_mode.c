@@ -325,7 +325,8 @@ test_remaining_preset_modes(void) {
         int pulse_channels;
     } cases[] = {
         {DSDCFG_MODE_P25P1, DSD_DECODE_PRESET_PROFILE_CLI, "P25p1", 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1},
-        {DSDCFG_MODE_NXDN96, DSD_DECODE_PRESET_PROFILE_INTERACTIVE, "NXDN96", 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 20, 9, 0,
+        /* 10 samples per symbol: NXDN96 runs at 4800 symbols/s (it started on NXDN48's 20, issue #1027). */
+        {DSDCFG_MODE_NXDN96, DSD_DECODE_PRESET_PROFILE_INTERACTIVE, "NXDN96", 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 10, 4, 0,
          1},
         /* GFSK, like the other two-level mode below it: D-STAR is GMSK, its symbol
            profile is 4800/2, and frame_sync_apply_sps_hunt_profile() normalises
@@ -412,6 +413,67 @@ test_remaining_preset_modes(void) {
     return 0;
 }
 
+/* Issue #1027: a preset applied before the input opens starts on its own timing. One with a single symbol rate sets
+   its base values, in 48 kHz units, also the presets whose own code writes none, and marks them as base values for the
+   open to convert; a multi-rate or analog preset has none and leaves the timing, and so does any preset once a manual
+   selector chose it. */
+static int
+test_start_symbol_timing(void) {
+    static const struct {
+        dsdneoUserDecodeMode mode;
+        int own_rate;
+        int sps;
+        int center;
+    } k_modes[] = {
+        {DSDCFG_MODE_DMR, 1, 10, 4},   {DSDCFG_MODE_DMR_MONO, 1, 10, 4}, {DSDCFG_MODE_P25P1, 1, 10, 4},
+        {DSDCFG_MODE_P25P2, 1, 8, 3},  {DSDCFG_MODE_NXDN48, 1, 20, 9},   {DSDCFG_MODE_NXDN96, 1, 10, 4},
+        {DSDCFG_MODE_DPMR, 1, 20, 9},  {DSDCFG_MODE_DSTAR, 1, 10, 4},    {DSDCFG_MODE_YSF, 1, 10, 4},
+        {DSDCFG_MODE_M17, 1, 10, 4},   {DSDCFG_MODE_X2TDMA, 1, 10, 4},   {DSDCFG_MODE_EDACS_PV, 1, 5, 2},
+        {DSDCFG_MODE_TETRA, 1, 3, 1},  {DSDCFG_MODE_AUTO, 0, 0, 0},      {DSDCFG_MODE_TDMA, 0, 0, 0},
+        {DSDCFG_MODE_ANALOG, 0, 0, 0}, {DSDCFG_MODE_AM, 0, 0, 0},        {DSDCFG_MODE_UNSET, 0, 0, 0},
+    };
+
+    int rc = 0;
+    static dsd_state state;
+    for (size_t i = 0; i < sizeof k_modes / sizeof k_modes[0]; i++) {
+        if (dsd_decode_mode_has_own_symbol_rate(k_modes[i].mode) != k_modes[i].own_rate) {
+            DSD_FPRINTF(stderr, "mode %d: own symbol rate should be %d\n", (int)k_modes[i].mode, k_modes[i].own_rate);
+            rc = 1;
+        }
+        /* Over the timing a preset before it left (7/2 stands for any), on a state an earlier session left live. */
+        DSD_MEMSET(&state, 0, sizeof state);
+        state.samplesPerSymbol = 7;
+        state.symbolCenter = 2;
+        state.symbol_timing_origin = DSD_SYMBOL_TIMING_LIVE;
+        const int set = dsd_decode_mode_set_start_symbol_timing(k_modes[i].mode, &state);
+        const int want_sps = k_modes[i].own_rate ? k_modes[i].sps : 7;
+        const int want_center = k_modes[i].own_rate ? k_modes[i].center : 2;
+        const unsigned want_origin = k_modes[i].own_rate ? DSD_SYMBOL_TIMING_BASE : DSD_SYMBOL_TIMING_LIVE;
+        if (set != k_modes[i].own_rate || state.samplesPerSymbol != want_sps || state.symbolCenter != want_center
+            || state.symbol_timing_origin != want_origin) {
+            DSD_FPRINTF(stderr, "mode %d: start timing set=%d %d/%d origin=%u, want %d %d/%d origin=%u\n",
+                        (int)k_modes[i].mode, set, state.samplesPerSymbol, state.symbolCenter,
+                        (unsigned)state.symbol_timing_origin, k_modes[i].own_rate, want_sps, want_center, want_origin);
+            rc = 1;
+        }
+        /* A manual selector's timing (-m2's 8/3 here) stands against every preset. */
+        state.samplesPerSymbol = 8;
+        state.symbolCenter = 3;
+        state.symbol_timing_origin = DSD_SYMBOL_TIMING_BASE_MANUAL;
+        if (dsd_decode_mode_set_start_symbol_timing(k_modes[i].mode, &state) != 0 || state.samplesPerSymbol != 8
+            || state.symbolCenter != 3 || state.symbol_timing_origin != DSD_SYMBOL_TIMING_BASE_MANUAL) {
+            DSD_FPRINTF(stderr, "mode %d replaced a manual selector's timing: %d/%d origin=%u\n", (int)k_modes[i].mode,
+                        state.samplesPerSymbol, state.symbolCenter, (unsigned)state.symbol_timing_origin);
+            rc = 1;
+        }
+    }
+    if (dsd_decode_mode_set_start_symbol_timing(DSDCFG_MODE_DMR, NULL) != 0) {
+        DSD_FPRINTF(stderr, "start timing without a state should do nothing\n");
+        rc = 1;
+    }
+    return rc;
+}
+
 static int
 test_symbol_timing_and_inference(void) {
     static const struct {
@@ -421,6 +483,7 @@ test_symbol_timing_and_inference(void) {
     } timing_cases[] = {
         {DSDCFG_MODE_P25P2, 16, 6},    {DSDCFG_MODE_NXDN48, 40, 18}, {DSDCFG_MODE_DPMR, 40, 18},
         {DSDCFG_MODE_EDACS_PV, 10, 4}, {DSDCFG_MODE_DMR, 20, 8},     {DSDCFG_MODE_DMR_MONO, 20, 8},
+        {DSDCFG_MODE_NXDN96, 20, 8}, /* 4800 symbols/s, like DMR (issue #1027) */
     };
 
     static const struct {
@@ -1150,6 +1213,7 @@ main(void) {
     rc |= test_interactive_x2_and_ysf_behavior();
     rc |= test_cli_preset_mapping_and_guards();
     rc |= test_remaining_preset_modes();
+    rc |= test_start_symbol_timing();
     rc |= test_symbol_timing_and_inference();
     rc |= test_analog_monitor_is_not_a_one_way_door();
     rc |= test_analog_demod_follows_the_preset();

@@ -117,10 +117,10 @@ static const decode_mode_preset* decode_mode_preset_find(dsdneoUserDecodeMode mo
 /**
  * @brief The symbol timing a preset starts a mode off on, at 48 kHz.
  *
- * Not the same question as dsd_decode_mode_profile_for(): this is where the
- * preset puts the slicer before any sync, and NXDN96 has historically started at
- * 20 (2400 sym/s) even though it decodes at 4800. The hunt corrects it, so the
- * value is left alone here rather than changed underneath the CLI.
+ * Each is 48000 over the mode's symbol rate (dsd_decode_mode_profile_for()), rounded for TETRA. NXDN96 runs at
+ * 4800 symbols/s (NXDN TS 1-A table 2.3-1: 9600 bit/s over four levels), so it starts at 10 like every other
+ * 4800 mode. It used to start at 20, the 2400 timing: on an audio input a single-profile hunt never retimes, so
+ * `-fn` never synchronized there (issue #1027).
  */
 static void
 decode_mode_base_symbol_timing(dsdneoUserDecodeMode mode, int* out_sps, int* out_center) {
@@ -129,7 +129,6 @@ decode_mode_base_symbol_timing(dsdneoUserDecodeMode mode, int* out_sps, int* out
     switch (mode) {
         case DSDCFG_MODE_P25P2: sps = 8; break;
         case DSDCFG_MODE_NXDN48:
-        case DSDCFG_MODE_NXDN96:
         case DSDCFG_MODE_DPMR: sps = 20; break;
         case DSDCFG_MODE_EDACS_PV: sps = 5; break;
         case DSDCFG_MODE_TETRA: sps = 3; break;
@@ -167,6 +166,28 @@ dsd_apply_decode_mode_symbol_timing(dsdneoUserDecodeMode mode, int effective_inp
 
     dsd_state_rescale_symbol_timing(state, 48000, effective_input_rate_hz);
     return 0;
+}
+
+int
+dsd_decode_mode_has_own_symbol_rate(dsdneoUserDecodeMode mode) {
+    switch (mode) {
+        case DSDCFG_MODE_AUTO:
+        case DSDCFG_MODE_TDMA:
+        case DSDCFG_MODE_ANALOG:
+        case DSDCFG_MODE_AM: return 0;
+        default: return decode_mode_preset_find(mode) != NULL ? 1 : 0;
+    }
+}
+
+int
+dsd_decode_mode_set_start_symbol_timing(dsdneoUserDecodeMode mode, dsd_state* state) {
+    if (!state || !dsd_decode_mode_has_own_symbol_rate(mode)
+        || state->symbol_timing_origin == DSD_SYMBOL_TIMING_BASE_MANUAL) {
+        return 0;
+    }
+    (void)dsd_apply_decode_mode_symbol_timing(mode, 48000, state);
+    state->symbol_timing_origin = DSD_SYMBOL_TIMING_BASE;
+    return 1;
 }
 
 /* A preset's own modulation, unless a -m lock already names one. The lock is the operator naming the demodulator, "no
@@ -358,8 +379,8 @@ decode_mode_apply_nxdn96(dsdDecodePresetProfile p, dsd_opts* o, dsd_state* s) {
     o->frame_provoice = 0;
     o->frame_ysf = 0;
     o->frame_m17 = 0;
-    s->samplesPerSymbol = 20;
-    s->symbolCenter = 9;
+    s->samplesPerSymbol = 10; /* 4800 symbols/s: decode_mode_base_symbol_timing() */
+    s->symbolCenter = 4;
     decode_mode_preset_modulation(o, s, 0);
     o->dmr_stereo = 0;
     if (p != DSD_DECODE_PRESET_PROFILE_CONFIG) {

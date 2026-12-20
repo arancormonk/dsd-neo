@@ -1121,15 +1121,17 @@ test_numbers_reach_the_runtime_config(void) {
         rc |= num_check(what, ok, &run);
         cli_free(&run);
     }
-    /* Each -s applies where getopt reaches it (control): 10 samples per symbol at 48 kHz, 2 at 11025, then 9. */
+    /* Each -s applies where getopt reaches it (control), and sets the rate alone: the symbol timing stays 10 samples
+       per symbol, in 48 kHz units, until the input opens (it used to be rescaled twice, to 2 and then 9; issue
+       #1027). */
     {
         const char* const args[] = {"dsd-neo", "-s", "11025", "-s", "48000", NULL};
         cli_run run;
         if (cli_parse(args, NULL, &run) != 0) {
             return 1;
         }
-        rc |= num_check("each -s rescales the timing",
-                        run.rc == DSD_PARSE_CONTINUE && run.state->samplesPerSymbol == 9
+        rc |= num_check("each -s sets the rate and leaves the timing",
+                        run.rc == DSD_PARSE_CONTINUE && run.state->samplesPerSymbol == 10
                             && run.opts->wav_sample_rate == 48000,
                         &run);
         cli_free(&run);
