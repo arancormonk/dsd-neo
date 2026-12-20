@@ -15706,11 +15706,13 @@ for the next hard decode. Unchanged on purpose: a soft voice start, a soft grant
 termination. The unit and group data a link control carries follows the same rule. A soft group voice user (0x00, the
 Motorola LCGRGR) still starts its voice, with its alias, talker-doubt, Source ID Extension and crypto handling, but
 notes no group affiliation: not through `p25_ga_add()`, and not through the trunk state machine's re-evaluation of the
-voice start it makes (`p25_voice_start_eval_mode()`: a start whose own message named a call without checking its
-talker is judged under `P25_GRANT_EVAL_UNCHECKED_VOICE_START`, and `p25_grant_track_src_tg()` records nothing for it,
-even for a talker the call inherited with a checked verdict from the assignment, so a soft voice user naming source 0
-or a special address does not refresh that talker's affiliation; an activity mark with no identity of its own and an
-assignment keep their rule, the `-F` grant included); a soft LCGRGR names no supergroup to the patch table. A Motorola regroup Add or Delete (MFID 0x90 opcodes 0x03, 0x04) prints its members, then the note, and changes no
+voice start it makes (`p25_voice_start_eval_mode()`: a start notes an affiliation only when its own message and the
+talker the call is judged with were both checked; otherwise it is judged under
+`P25_GRANT_EVAL_UNCHECKED_VOICE_START` and `p25_grant_track_src_tg()` records nothing for it. So a soft voice user
+naming source 0 or a special address does not refresh the affiliation of a checked talker the call inherited from the
+assignment, and a hard voice user that names no talker does not note the one a soft start put on the call; an
+activity mark with no identity of its own on a checked talker and an assignment keep their rule, the `-F` grant
+included); a soft LCGRGR names no supergroup to the patch table. A Motorola regroup Add or Delete (MFID 0x90 opcodes 0x03, 0x04) prints its members, then the note, and changes no
 patch (a soft Delete naming the supergroup used to end it). A Tait talker alias (MFID 0xD8 format 0x00) prints its text
 and the note and is neither learned nor put on the call; a Harris alias block (MFID 0xA4 0x32-0x35) prints the note and
 drops the alias being assembled, so a later hard block cannot join an older header. The Tait FQ-SUID (0xD8 0x01) and the

@@ -864,6 +864,43 @@ test_soft_sourceless_voice_user_refreshes_no_affiliation(void) {
     return rc;
 }
 
+/* The other way round: a soft voice user puts a talker on the followed call that nothing checked, and notes no
+   affiliation. A hard voice user that names no talker of its own then inherits that talker with its unchecked
+   verdict: its own decode is checked, but it says nothing about who is talking, so it notes no affiliation for the
+   inherited talker either. */
+static int
+test_hard_sourceless_voice_user_notes_no_unchecked_talker(void) {
+    int rc = 0;
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(*opts));
+    dsd_state* state = (dsd_state*)calloc(1, sizeof(*state));
+    if (!opts || !state) {
+        free(opts);
+        free(state);
+        return 1;
+    }
+    const uint32_t talker = LCGRGR_SRC + 1U;
+    rc |= expect_eq_int("unchecked talker fixture", init_retained_p1_call(opts, state, LCGRGR_SG, LCGRGR_SRC), 1);
+    uint8_t lcw[72];
+    build_group_voice_user_lcw(lcw, 0x00, 0x00, LCGRGR_SG, (int)talker);
+    state->p25_p1_lcw_soft = 1U;
+    p25_lcw(opts, state, lcw, 0);
+    state->p25_p1_lcw_soft = 0U;
+    const p25_sm_slot_ctx_t* slot = &p25_sm_get_ctx()->slots[0];
+    rc |= expect_eq_int("soft voice user is the call's talker", slot->voice_active && slot->src == (int)talker, 1);
+    rc |= expect_eq_int("soft voice user notes no affiliation", ga_recorded(state, talker, LCGRGR_SG), 0);
+
+    build_group_voice_user_lcw(lcw, 0x00, 0x01, LCGRGR_SG, 0);
+    p25_lcw(opts, state, lcw, 0);
+    rc |=
+        expect_eq_int("hard sourceless voice user keeps the talker", slot->voice_active && slot->src == (int)talker, 1);
+    rc |=
+        expect_eq_int("hard sourceless voice user notes no unchecked talker", ga_recorded(state, talker, LCGRGR_SG), 0);
+    dsd_state_ext_free_all(state);
+    free(state);
+    free(opts);
+    return rc;
+}
+
 /* Preservation: KEY=0 on the active patch is a clear classification, so an encrypted LCGRGR keeps the gate open. */
 static int
 test_lcgrgr_key0_keeps_clear_gate(void) {
@@ -2117,6 +2154,7 @@ main(void) {
     rc |= test_foreign_suid_withdraws_learning();
     rc |= test_voice_user_identity_checked_follows_hard_decode();
     rc |= test_soft_voice_user_learns_no_affiliation();
+    rc |= test_hard_sourceless_voice_user_notes_no_unchecked_talker();
     rc |= test_soft_sourceless_voice_user_refreshes_no_affiliation();
     rc |= test_lcgrgr_key0_keeps_clear_gate();
     rc |= test_lcgrgr_from_tdulc_records_without_voice_start();
