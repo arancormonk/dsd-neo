@@ -734,6 +734,53 @@ P25_NO_HDU_SYNTH_LEAD_SYMBOLS = 5
 P25_NO_HDU_SYNTH_RAMP_S = 0.001
 P25_NO_HDU_SYNTH_SEED = 3801
 
+# dstar_resync_synth (issue #1124): a D-STAR voice transmission entered without its header, GMSK (BT 0.5, 4800 bit/s,
+# +/-1200 Hz), under seeded receiver noise 30 dB below the carrier. 64 bits of bit synchronization, then 127 frames of
+# 72 voice bits and 24 data bits (JARL STD 6.0 section 4.1.2): the data frame of every 21st, from the first, is the
+# resynchronization word, the others the slow-data filler (16 29 F5 as sent), and the end pattern follows the last
+# voice frame, on its data frame. Voice frame k is a valid AMBE 3600x2400 code word (the Golay (23,12) code words C0,
+# with its parity, and C1 under C0's scrambling sequence, the rest unprotected, on D-STAR's interleave) whose 49 decoded
+# bits are 5A3 hex, then k in 12 bits, then zeros: -Z prints them (AMBE 5A3kkk...), so a test reads which frames
+# reached the vocoder. Bit 24 of the 49 is the code's own (C1's scrambled parity) and prints as it comes.
+# Three places are damaged, each after the transmission stands confirmed by words 0 and 1:
+#   word 2 (behind frame 42), one wrong bit: within the tolerance at its place, so frames 43-63 behind it decode, and
+#     frames 64-84 behind the intact word 3 with them. An exact hunt lost both groups: the first behind the missed
+#     word, the second to the no-carrier pass that followed it, which reset the transmission's confirmation.
+#   word 4 (behind frame 84), four wrong bits, none of which makes it read as an end pattern's start or as bit
+#     synchronization: no word at its place, and the superframe behind it (frames 85-105) is read on the grid anyway;
+#     word 5 is intact and frames 106-126 follow.
+#   the end pattern, three wrong bits of its 48 (two in its first half, on the data frame of frame 126): it ends
+#     the call.
+# 0.1 s of the noise alone follows.
+DSTAR_RESYNC_NAME = "dstar_resync_synth"
+DSTAR_RESYNC_FRAMES = 127
+DSTAR_RESYNC_LEAD_BITS = 64
+DSTAR_RESYNC_TAIL_S = 0.1
+DSTAR_RESYNC_CNR_DB = 30.0
+DSTAR_RESYNC_NOISE_SEED = 1124
+DSTAR_RESYNC_DEVIATION_HZ = 1200.0
+DSTAR_RESYNC_BT = 0.5
+DSTAR_RESYNC_FRAME_MARK = 0x5A3
+DSTAR_RESYNC_WORD = "101010101011010001101000"
+DSTAR_RESYNC_END_PATTERN = "10" * 16 + "000100110101111" + "0"
+DSTAR_RESYNC_FILLER = (0x16, 0x29, 0xF5)  # each octet sent least significant bit first
+# word (its number: the data frame of voice frame 21 * number) -> its wrong bits
+DSTAR_RESYNC_WRONG_WORD_BITS = {2: (3,), 4: (3, 11, 13, 19)}
+DSTAR_RESYNC_WRONG_END_BITS = (5, 20, 40)
+DSTAR_GOLAY_23_12_ROWS = (0x63A, 0x31D, 0x7B4, 0x3DA, 0x1ED, 0x6CC, 0x366, 0x1B3, 0x6E3, 0x54B, 0x49F, 0x475)
+# The place of each of a voice frame's 72 bits, in the order sent, in the 4 x 24 code-word rows (row, column):
+# dstar_interleave_w and dstar_interleave_x of include/dsd-neo/protocol/dstar/dstar_const.h.
+DSTAR_INTERLEAVE_ROW = (
+    0, 0, 3, 2, 1, 1, 0, 0, 1, 1, 0, 0, 3, 2, 1, 1, 3, 2, 1, 1, 0, 0, 3, 2,
+    0, 0, 3, 2, 1, 1, 0, 0, 1, 1, 0, 0, 3, 2, 1, 1, 3, 2, 1, 1, 0, 0, 3, 2,
+    0, 0, 3, 2, 1, 1, 0, 0, 1, 1, 0, 0, 3, 2, 1, 1, 3, 3, 2, 1, 0, 0, 3, 3,
+)  # fmt: skip
+DSTAR_INTERLEAVE_COLUMN = (
+    10, 22, 11, 9, 10, 22, 11, 23, 8, 20, 9, 21, 10, 8, 9, 21, 8, 6, 7, 19, 8, 20, 9, 7,
+    6, 18, 7, 5, 6, 18, 7, 19, 4, 16, 5, 17, 6, 4, 5, 17, 4, 2, 3, 15, 4, 16, 5, 3,
+    2, 14, 3, 1, 2, 14, 3, 15, 0, 12, 1, 13, 2, 0, 1, 13, 0, 12, 10, 11, 0, 12, 1, 13,
+)  # fmt: skip
+
 #
 # ysf_acquire_synth (issue #938) is five clean V/D mode 2 frames of the same generator, payload seed 901, with 50 ms
 # of unmodulated carrier either side (the first and last I/Q sample repeated, so 0 Hz deviation) under seeded receiver
@@ -2360,6 +2407,96 @@ def p25_no_hdu_synth_samples():
         envelope[-ramp:] = np.arange(ramp)[::-1] / ramp
         pieces += [call * envelope, gap]
     return SLICER_SYNTH_AMPLITUDE * np.concatenate(pieces)
+
+
+def dstar_golay_23_12(data):
+    """The Golay (23,12) code word of 12 data bits (first bit most significant): 23 bits, data in 22 down to 11,
+    checks in 10 down to 0."""
+    word = [0] * 23
+    checks = 0
+    for i, bit in enumerate(data):
+        word[22 - i] = bit
+        if bit:
+            checks ^= DSTAR_GOLAY_23_12_ROWS[i]
+    for j in range(11):
+        word[j] = (checks >> j) & 1
+    return word
+
+
+def dstar_ambe_voice_bits(decoded):
+    """The 72 bits of a D-STAR voice frame, in the order sent, that decode to the 49 bits in decoded (AMBE
+    3600x2400: decoded[24] is replaced by C1's scrambled parity)."""
+    rows = [[0] * 24 for _ in range(4)]
+    rows[0][1:24] = dstar_golay_23_12(decoded[0:12])
+    rows[0][0] = sum(rows[0][1:24]) & 1
+    # C1's scrambling sequence, seeded from C0's 12 data bits.
+    seed = 0
+    for i in range(23, 11, -1):
+        seed = (seed << 1) | rows[0][i]
+    sequence = [16 * seed]
+    for _ in range(24):
+        sequence.append((173 * sequence[-1] + 13849) % 65536)
+    c1 = dstar_golay_23_12(decoded[12:24])
+    for j in range(23):
+        rows[1][j] = c1[j] ^ (sequence[23 - j] >> 15)
+    for j in range(11):
+        rows[2][j] = decoded[24 + (10 - j)]
+    for j in range(14):
+        rows[3][j] = decoded[35 + (13 - j)]
+    rows[2][10] = ((sum(c1) & 1) ^ (sequence[24] >> 15)) & 1
+    return [rows[DSTAR_INTERLEAVE_ROW[i]][DSTAR_INTERLEAVE_COLUMN[i]] for i in range(72)]
+
+
+def dstar_resync_bits():
+    """dstar_resync_synth's bits, in the order sent (see DSTAR_RESYNC_NAME)."""
+    word = [int(c) for c in DSTAR_RESYNC_WORD]
+    filler = [(octet >> i) & 1 for octet in DSTAR_RESYNC_FILLER for i in range(8)]
+    bits = [1, 0] * (DSTAR_RESYNC_LEAD_BITS // 2)
+    for frame in range(DSTAR_RESYNC_FRAMES):
+        decoded = msb_bits(DSTAR_RESYNC_FRAME_MARK, 12) + msb_bits(frame, 12) + [0] * 25
+        bits += dstar_ambe_voice_bits(decoded)
+        if frame == DSTAR_RESYNC_FRAMES - 1:
+            break
+        if frame % 21 == 0:
+            data = list(word)
+            for wrong in DSTAR_RESYNC_WRONG_WORD_BITS.get(frame // 21, ()):
+                data[wrong] ^= 1
+            bits += data
+        else:
+            bits += filler
+    end = [int(c) for c in DSTAR_RESYNC_END_PATTERN]
+    for wrong in DSTAR_RESYNC_WRONG_END_BITS:
+        end[wrong] ^= 1
+    return bits + end
+
+
+def gmsk_from_bits(bits, bit_rate, bt, deviation_hz):
+    """GMSK baseband at unit amplitude: a 1 is sent below the carrier, as D-STAR's are received here; each bit a
+    rectangle through a Gaussian filter of bandwidth bt times the bit rate, four bits long."""
+    sps = SAMPLE_RATE_HZ // bit_rate
+    levels = np.repeat(1.0 - 2.0 * np.asarray(bits, dtype=float), sps)
+    t = np.arange(-2 * sps, 2 * sps + 1) / sps
+    taps = np.exp(-2.0 * (math.pi * bt * t) ** 2 / math.log(2.0))
+    freq_hz = np.convolve(levels, taps / taps.sum(), mode="same") * deviation_hz
+    return np.exp(2j * math.pi * np.cumsum(freq_hz) / SAMPLE_RATE_HZ)
+
+
+def dstar_resync_samples():
+    """dstar_resync_synth's baseband (see DSTAR_RESYNC_NAME)."""
+    carrier = SLICER_SYNTH_AMPLITUDE * gmsk_from_bits(
+        dstar_resync_bits(), 4800, DSTAR_RESYNC_BT, DSTAR_RESYNC_DEVIATION_HZ
+    )
+    samples = np.concatenate([carrier, np.zeros(int(DSTAR_RESYNC_TAIL_S * SAMPLE_RATE_HZ), dtype=complex)])
+    sigma = SLICER_SYNTH_AMPLITUDE * 10 ** (-DSTAR_RESYNC_CNR_DB / 20.0) / math.sqrt(2.0)
+    rng = np.random.default_rng(DSTAR_RESYNC_NOISE_SEED)
+    return samples + sigma * (rng.standard_normal(len(samples)) + 1j * rng.standard_normal(len(samples)))
+
+
+def build_dstar_resync_synth(out_dir):
+    """Write the D-STAR transmission with damaged resynchronization words (see DSTAR_RESYNC_NAME)."""
+    written = write_fixture(out_dir, DSTAR_RESYNC_NAME, dstar_resync_samples(), normalize=False)
+    print(f"{DSTAR_RESYNC_NAME:28s} synth   {written // 1024:6d} KiB")
+    return written
 
 
 def build_p25_no_hdu_synth(out_dir):
@@ -4031,6 +4168,7 @@ def derived_fixture_names():
         + [YSF_REACQUIRE_NAME, YSF_HEADER_NAME]
         + [NXDN48_REACQUIRE_NAME, NXDN48_RESET_NAME]
         + [P25_NO_HDU_SYNTH_NAME]
+        + [DSTAR_RESYNC_NAME]
         + [entry[0] for entry in NFM_SYNTH]
         + [entry[0] for entry in AM_SYNTH]
         + [entry[0] for entry in ANALOG_CTCSS_SYNTH]
@@ -4095,6 +4233,7 @@ def build_all_derived(out_dir, dmr_synth_gen, speech_synth_gen, cache):
     total += build_nxdn48_reacquire_synth(out_dir)
     total += build_nxdn48_reset_synth(out_dir)
     total += build_p25_no_hdu_synth(out_dir)
+    total += build_dstar_resync_synth(out_dir)
     total += build_tetra_synth(out_dir)
     total += build_tetra_gap(out_dir)
     total += build_tetra_stress(out_dir)

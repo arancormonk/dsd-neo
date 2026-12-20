@@ -27444,6 +27444,58 @@ if(DSD_HAS_RADIO)
     )
     dsd_neo_add_iq_decode_test(DECODE_IQ_DSTAR dstar -fd "SRC: KB7WUK")
 
+    # Issue #1124: dstar_resync_synth (tools/build_iq_fixtures.py) is a transmission entered without its header whose
+    # voice frames carry their own number (-Z prints AMBE 5A3 and the number in three hex digits), with three places
+    # damaged once two exact resynchronization words confirmed it. Each case names a group of frames by number and
+    # wants every one of them once, decoded with no error.
+    #   word 2, one wrong bit: frames 43-63 (02B-03F) behind it and 64-84 (040-054) behind the intact word after it.
+    #     The exact hunt lost both: the first group behind the missed word, the second to the no-carrier pass that
+    #     followed it and reset the transmission's confirmation.
+    #   word 4, four wrong bits (no word at its place): frames 85-105 (055-069), read on the grid behind it, and
+    #     106-126 (06A-07E) behind word 5.
+    #   the end pattern, three wrong bits: the call ends on it, 105 frames (22-126) and no more.
+    function(dsd_neo_add_dstar_resync_test test_name first second)
+        add_test(
+            NAME ${test_name}
+            COMMAND
+                ${CMAKE_COMMAND} "-DDSD_BIN=$<TARGET_FILE:dsd-neo>"
+                "-DMODE=-fd -Z"
+                "-DFIXTURE=${_DSD_NEO_IQ_FIXTURE_DIR}/dstar_resync_synth.iq.json"
+                "-DEXPECTED=AMBE 5A3${first}[08]0000000 err = \\[0\\] \\[0\\]"
+                -DMIN_MATCHES=21 -DMAX_MATCHES=21
+                "-DEXPECTED2=AMBE 5A3${second}[08]0000000 err = \\[0\\] \\[0\\]"
+                -DMIN_MATCHES2=21 -DMAX_MATCHES2=21 -P
+                "${CMAKE_CURRENT_SOURCE_DIR}/iq_decode_check.cmake"
+        )
+        set_tests_properties(
+            ${test_name}
+            PROPERTIES LABELS "iq-decode" TIMEOUT 120
+        )
+    endfunction()
+    dsd_neo_add_dstar_resync_test(
+        DECODE_IQ_DSTAR_RESYNC_WRONG_BIT
+        "0(2[B-F]|3[0-9A-F])"
+        "0(4[0-9A-F]|5[0-4])"
+    )
+    dsd_neo_add_dstar_resync_test(
+        DECODE_IQ_DSTAR_RESYNC_MISSED_WORD
+        "0(5[5-9A-F]|6[0-9])"
+        "0(6[A-F]|7[0-9A-E])"
+    )
+    add_test(
+        NAME DECODE_IQ_DSTAR_RESYNC_END
+        COMMAND
+            ${CMAKE_COMMAND} "-DDSD_BIN=$<TARGET_FILE:dsd-neo>" "-DMODE=-fd -Z"
+            "-DFIXTURE=${_DSD_NEO_IQ_FIXTURE_DIR}/dstar_resync_synth.iq.json"
+            "-DEXPECTED= END" -DMIN_MATCHES=1 -DMAX_MATCHES=1
+            "-DEXPECTED2=AMBE 5A3" -DMIN_MATCHES2=105 -DMAX_MATCHES2=105 -P
+            "${CMAKE_CURRENT_SOURCE_DIR}/iq_decode_check.cmake"
+    )
+    set_tests_properties(
+        DECODE_IQ_DSTAR_RESYNC_END
+        PROPERTIES LABELS "iq-decode" TIMEOUT 120
+    )
+
     # The -o - audio output (issue #659): a reader that goes away costs stdout audio one logged error, never the
     # process or the -w recording; the analog monitor writes stdout in the analog-only modes, the -8 source monitor
     # during digital decoding does not. POSIX only: the pipe case needs true(1) and a SIGPIPE to survive.
