@@ -1310,11 +1310,11 @@ test_data_after_a_level_drop_rereads_only_on_its_own_thresholds(void) {
     return rc;
 }
 
-/* Warm start off by runtime policy (DSD_NEO_SYNC_WARMSTART=0): the thresholds are the adaptive tracker's, which every
-   reader uses then, and the hunt's sign-only reads before the sync word are re-read on them, a PI header on slot 1
-   reading as one. */
+/* Warm start off by runtime policy (DSD_NEO_SYNC_WARMSTART=0): the sync word sets no thresholds, and the tracker's
+   are refreshed only after the frame sync returns, so the ones in force are the transmission before's. Nothing is
+   re-read on them: the burst is read from the hunt's signs, which name its slot. */
 static int
-test_data_with_warm_start_off_rereads_on_the_trackers_thresholds(void) {
+test_data_with_warm_start_off_rereads_nothing(void) {
     if (dsd_test_setenv("DSD_NEO_SYNC_WARMSTART", "0", 1) != 0) {
         DSD_FPRINTF(stderr, "warm start off: setenv failed\n");
         return 1;
@@ -1335,15 +1335,15 @@ test_data_with_warm_start_off_rereads_on_the_trackers_thresholds(void) {
             DSD_FPRINTF(stderr, "warm start off: no X2-TDMA data sync at %d (read to %d)\n", sync_end, g_pos);
             rc = 1;
         } else {
-            if (r.state->x2tdma_reread.count != (unsigned)DATA_PREFIX) {
-                DSD_FPRINTF(stderr, "warm start off: %u dibits re-read, want %d\n",
-                            (unsigned)r.state->x2tdma_reread.count, DATA_PREFIX);
+            if (r.state->x2tdma_reread.count != 0U || r.state->x2tdma_reread.clock != r.state->symbol_clock) {
+                DSD_FPRINTF(stderr, "warm start off: %u dibits re-read at clock %llu, want 0 at %llu\n",
+                            (unsigned)r.state->x2tdma_reread.count, (unsigned long long)r.state->x2tdma_reread.clock,
+                            (unsigned long long)r.state->symbol_clock);
                 rc = 1;
             }
             (void)dsd_dispatch_handle_x2tdma(r.opts, r.state);
-            if (strcmp(r.state->fsubtype, " PI Header    ") != 0 || r.state->currentslot != 1) {
-                DSD_FPRINTF(stderr, "warm start off: burst type '%s' on slot %d, sent a PI header on slot 1\n",
-                            r.state->fsubtype, r.state->currentslot);
+            if (r.state->currentslot != 1) {
+                DSD_FPRINTF(stderr, "warm start off: burst on slot %d, sent on slot 1\n", r.state->currentslot);
                 rc = 1;
             }
         }
@@ -1468,7 +1468,7 @@ main(void) {
     rc |= test_data_burst_read_back_across_a_flush_names_no_slot();
     rc |= test_voice_read_back_across_a_flush_decodes_only_the_epochs();
     rc |= test_data_after_a_level_drop_rereads_only_on_its_own_thresholds();
-    rc |= test_data_with_warm_start_off_rereads_on_the_trackers_thresholds();
+    rc |= test_data_with_warm_start_off_rereads_nothing();
     rc |= test_float_file_unusable_symbol_rereads_like_any_other();
     rc |= test_soft_replay_chained_superframe_reads_the_readers_decisions();
     if (rc == 0) {

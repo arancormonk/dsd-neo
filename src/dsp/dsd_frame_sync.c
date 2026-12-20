@@ -1222,11 +1222,11 @@ frame_sync_accept_x2tdma(frame_sync_match_ctx* ctx, int synctype, const char* la
     state->lastsynctype = synctype;
     const dsd_warm_start_result_t warm = dsd_sync_warm_start_thresholds_outer_only(opts, state, 24);
     /* What of the read-back before the sync word this call read itself and stored as signs only: sliced again, but
-       only on the thresholds the sync word set (or, with warm start off by policy, the adaptive tracker's, which every
-       reader then uses). A warm start that set none (degenerate levels, no history) leaves the transmission before's,
-       which can turn a right sign the hunt stored, the CACH's slot bit among them: then nothing is re-read and the
-       decoders take dibit_buf as the hunt wrote it. */
-    const int thresholds_in_force = warm == DSD_WARM_START_OK || warm == DSD_WARM_START_DISABLED;
+       only on the thresholds the sync word set. A warm start that set none (degenerate levels, no history, or off by
+       runtime policy, when the tracker's are refreshed only after this call returns) leaves the transmission
+       before's, which can turn a right sign the hunt stored, the CACH's slot bit among them: then nothing is re-read
+       and the decoders take dibit_buf as the hunt wrote it. */
+    const int thresholds_in_force = warm == DSD_WARM_START_OK;
     frame_sync_x2tdma_reread(state, thresholds_in_force ? frame_sync_symbols_read(ctx) : 0,
                              (int)lookback - DMR_SYNC_SYMBOLS);
     return synctype;
