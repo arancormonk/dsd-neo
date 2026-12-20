@@ -355,7 +355,7 @@ typedef struct {
     dstar_read_start start; /* the stream the read began on, the header's behind an RF header */
     int plays_voice;        /* the transmission stood confirmed when the superframe began */
     int behind_exact_word;  /* the frames follow an exact resynchronization word */
-    int coasted;            /* the frames follow the place of a word the hunt did not receive (issue #1124) */
+    int coasted;            /* the frames follow a word too damaged to count (issue #1124) */
 } dstar_superframe;
 
 static void
@@ -533,7 +533,7 @@ dstar_transmission_ended(dsd_opts* opts, dsd_state* state) {
 
 /* A superframe and its accounting (dstar_confirm.h). @p behind_resync: the frames follow a resynchronization word
  * the hunt matched, exactly or within its tolerance at the expected place, the only thing about them that can be
- * checked from here; @p behind_exact_word, an exact one; @p coasted, the place of a word the hunt did not receive
+ * checked from here; @p behind_exact_word, an exact one; @p coasted, a word too damaged to count
  * (then neither of the other two). @p start: the stream the read began on, the header's behind an RF header (one for the
  * whole read the header leads). @p checked (may be NULL): 1 when a CRC in this superframe's slow data proved the
  * transmission (strong evidence: a header rebroadcast or a D-PRS record), never for its resynchronization words

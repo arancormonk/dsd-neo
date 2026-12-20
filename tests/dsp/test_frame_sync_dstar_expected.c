@@ -261,6 +261,28 @@ fixture_free(void) {
    the late-word guard refuses flips 16, 17 and 22). */
 static const int k_flips[4] = {3, 11, 19, 13};
 
+/* The voice word at the place, in the polarity the decoder reads (@p inverted), with @p wrong of its bits wrong (0 to
+   8): up to three it is the word, four to seven a damaged word that may be coasted, eight no word. */
+static void
+stream_put_damaged_word(int inverted, int wrong) {
+    static const int flips[8] = {3, 11, 19, 13, 1, 6, 9, 14};
+    stream_put(inverted ? INV_DSTAR_SYNC : DSTAR_SYNC, 24, SLOT);
+    for (int i = 0; i < wrong; i++) {
+        stream_flip(SLOT + flips[i]);
+    }
+}
+
+/* The bits by which the 24 symbols at the place differ from the voice word. */
+static int
+place_errors(int inverted) {
+    const char* word = inverted ? INV_DSTAR_SYNC : DSTAR_SYNC;
+    int errors = 0;
+    for (int i = 0; i < 24; i++) {
+        errors += (g_levels[SLOT + i] > 0.0f) != (word[i] == '1');
+    }
+    return errors;
+}
+
 /* A word with one, two or three wrong bits at the expected place is the word, in either polarity; the frame's entry
    says so with the count; the slicer's levels stand as the hunt left them. With four it is no word. */
 static void
@@ -346,38 +368,47 @@ test_place_follows_the_symbols_handed_back(void) {
     end_session(state);
 }
 
-/* With a coast allowed, a place that holds no word returns the sync all the same, for a superframe read on the grid;
-   without one it does not. */
+/* With a coast allowed, a place that holds a damaged word (four to seven of its bits wrong) returns the sync all the
+   same, for a superframe read on the grid, and says how many; without one it does not. A place that holds no word
+   (eight wrong bits, or the filler's twelve: what follows a transmission that has ended) is never coasted. */
 static void
 test_missed_word_is_coasted_only_where_allowed(void) {
     dsd_opts* const opts = fixture_opts();
     dsd_state* const state = fixture_state();
     for (int coast = 0; coast <= 1; coast++) {
         for (int inverted = 0; inverted <= 1; inverted++) {
-            init_session(opts, state);
-            /* The filler's signs at the place: 12 bits from the word. */
-            decoder_hands_back(opts, state, 4, inverted, coast);
-            const float max = state->max;
-            const float min = state->min;
-            const int sync = hunt(opts, state);
-            if (coast) {
-                assert(sync == (inverted ? DSD_SYNC_DSTAR_VOICE_NEG : DSD_SYNC_DSTAR_VOICE_POS));
-                assert(g_pos == PLACE);
-                assert(state->dstar_resync_kind == DSD_DSTAR_RESYNC_MISSED);
-                assert(state->dstar_resync_coasts == 1U && state->dstar_resync_tolerant_syncs == 0U);
-                assert(same_level(state->max, max) && same_level(state->min, min));
-            } else {
-                assert(sync == DSD_SYNC_NONE);
-                assert(state->dstar_resync_kind == KIND_UNSET);
+            for (int wrong = 4; wrong <= 9; wrong++) {
+                init_session(opts, state);
+                if (wrong <= 8) {
+                    stream_put_damaged_word(inverted, wrong);
+                }
+                const int errors = place_errors(inverted);
+                assert(wrong <= 8 ? errors == wrong : errors > 8);
+                decoder_hands_back(opts, state, 4, inverted, coast);
+                const float max = state->max;
+                const float min = state->min;
+                const int sync = hunt(opts, state);
+                if (coast && errors <= DSD_DSTAR_RESYNC_COAST_MAX_BIT_ERRORS) {
+                    assert(sync == (inverted ? DSD_SYNC_DSTAR_VOICE_NEG : DSD_SYNC_DSTAR_VOICE_POS));
+                    assert(g_pos == PLACE);
+                    assert(state->dstar_resync_kind == DSD_DSTAR_RESYNC_MISSED);
+                    assert(state->dstar_resync_bit_errors == errors);
+                    assert(state->dstar_resync_coasts == 1U && state->dstar_resync_tolerant_syncs == 0U);
+                    assert(same_level(state->max, max) && same_level(state->min, min));
+                } else {
+                    assert(sync == DSD_SYNC_NONE);
+                    assert(state->dstar_resync_kind == KIND_UNSET && state->dstar_resync_coasts == 0U);
+                }
+                end_session(state);
             }
-            end_session(state);
         }
     }
 }
 
 /* An exact word or header that starts 1 to 16 symbols after the word was due is matched where it is: the window at
    the place, which ends in its first 23 to 8 symbols, is neither a tolerant word nor a coast. From 17 symbols late the
-   window holds seven of its symbols or fewer and a coast takes it (the documented limit). */
+   window holds seven of its symbols or fewer, and is coasted only if it is within seven bits of the word all the
+   same; here it is not, and the word is matched where it is. */
 static void
 test_late_exact_word_is_not_pre_empted(void) {
     static const char* const words[4] = {DSTAR_SYNC, INV_DSTAR_SYNC, DSTAR_HD, INV_DSTAR_HD};
@@ -386,25 +417,23 @@ test_late_exact_word_is_not_pre_empted(void) {
     dsd_opts* const opts = fixture_opts();
     dsd_state* const state = fixture_state();
     for (int w = 0; w < 4; w++) {
-        for (int late = 1; late <= 17; late++) {
+        for (int late = 1; late <= 23; late++) {
             init_session(opts, state);
             stream_put(words[w], 24, SLOT + late);
             /* The symbol before the word repeats its first sign, so the bit synchronization it opens with is no longer
                than its own. */
             stream_put(words[w], 1, SLOT + late - 1);
+            const int errors = place_errors(0);
             decoder_hands_back(opts, state, 1, 0, 1);
             const int sync = hunt(opts, state);
-            if (late <= 16) {
-                if (sync != types[w] || g_pos != PLACE + late) {
-                    DSD_FPRINTF(stderr, "FAIL: word %d, %d symbols late: sync %d at %d\n", w, late, sync, g_pos);
-                }
-                assert(sync == types[w]);
-                assert(g_pos == PLACE + late);
-                assert(state->dstar_resync_kind == DSD_DSTAR_RESYNC_EXACT && state->dstar_resync_coasts == 0U);
-            } else {
-                assert(sync == DSD_SYNC_DSTAR_VOICE_POS && g_pos == PLACE);
-                assert(state->dstar_resync_kind == DSD_DSTAR_RESYNC_MISSED);
+            /* Past the guard's 16 symbols only the coast's own limit keeps the place from being taken. */
+            assert(late <= 16 || errors > DSD_DSTAR_RESYNC_COAST_MAX_BIT_ERRORS);
+            if (sync != types[w] || g_pos != PLACE + late) {
+                DSD_FPRINTF(stderr, "FAIL: word %d, %d symbols late: sync %d at %d\n", w, late, sync, g_pos);
             }
+            assert(sync == types[w]);
+            assert(g_pos == PLACE + late);
+            assert(state->dstar_resync_kind == DSD_DSTAR_RESYNC_EXACT && state->dstar_resync_coasts == 0U);
             end_session(state);
         }
     }
@@ -450,12 +479,15 @@ test_early_exact_word_is_matched_before_the_place(void) {
             /* The decoder read four symbols of the data frame before none of them could begin an end pattern. */
             decoder_hands_back_with_lead(opts, state, 4, lead, 0, 1);
             const int sync = hunt(opts, state);
-            assert(sync == DSD_SYNC_DSTAR_VOICE_POS);
             if (lead) {
-                assert(g_pos == PLACE - early);
+                assert(sync == DSD_SYNC_DSTAR_VOICE_POS && g_pos == PLACE - early);
                 assert(state->dstar_resync_kind == DSD_DSTAR_RESYNC_EXACT && state->dstar_resync_coasts == 0U);
             } else {
-                assert(g_pos == PLACE && state->dstar_resync_kind == DSD_DSTAR_RESYNC_MISSED);
+                /* Never the word where it ends: a coast at the place if what stands there is within seven bits of
+                   the word, nothing otherwise. */
+                assert(state->dstar_resync_kind != DSD_DSTAR_RESYNC_EXACT);
+                assert(sync == DSD_SYNC_NONE
+                       || (g_pos == PLACE && state->dstar_resync_kind == DSD_DSTAR_RESYNC_MISSED));
             }
             end_session(state);
         }
@@ -497,10 +529,8 @@ test_four_level_hunt_reads_end_the_expectation(void) {
                 .cqpsk_status = fake_cqpsk_status,
             };
             dsd_rtl_stream_metrics_hooks_set(&metrics_hooks);
-            if (!coast) {
-                stream_put(DSTAR_SYNC, 24, SLOT);
-                stream_flip(SLOT + 3);
-            }
+            /* A word with one wrong bit, or with four and a coast allowed. */
+            stream_put_damaged_word(0, coast ? 4 : 1);
             decoder_hands_back(opts, state, 15, 0, coast);
             const int sync = hunt(opts, state);
             dsd_rtl_stream_metrics_hooks_set(NULL);
@@ -584,10 +614,8 @@ test_expectation_ends_with_anything_between(void) {
     for (int what = BETWEEN_NOTHING; what < BETWEEN_COUNT; what++) {
         for (int coast = 0; coast <= 1; coast++) {
             init_session(opts, state);
-            if (!coast) {
-                stream_put(DSTAR_SYNC, 24, SLOT);
-                stream_flip(SLOT + 3);
-            }
+            /* A word with one wrong bit, or with four and a coast allowed. */
+            stream_put_damaged_word(0, coast ? 4 : 1);
             decoder_hands_back(opts, state, 15, 0, coast);
             apply_between(what, opts, state);
             const int sync = hunt(opts, state);
@@ -639,7 +667,7 @@ test_another_matcher_at_the_symbol_leaves_the_window_exact(void) {
     dsd_opts* const opts = fixture_opts();
     dsd_state* const state = fixture_state();
     for (int phase2 = 0; phase2 <= 1; phase2++) {
-        for (int kind = 0; kind <= 2; kind++) { /* a word with a wrong bit, no word and a coast, an exact word */
+        for (int kind = 0; kind <= 2; kind++) { /* a word with a wrong bit, with four and a coast, an exact word */
             init_session(opts, state);
             opts->mod_gfsk = 0;
             opts->mod_c4fm = 1;
@@ -648,12 +676,7 @@ test_another_matcher_at_the_symbol_leaves_the_window_exact(void) {
                 opts->frame_p25p2 = 1;
                 opts->mod_p25p2_c4fm = 1;
             }
-            if (kind != 1) {
-                stream_put(DSTAR_SYNC, 24, SLOT);
-            }
-            if (kind == 0) {
-                stream_flip(SLOT + 3);
-            }
+            stream_put_damaged_word(0, kind == 0 ? 1 : (kind == 1 ? 4 : 0));
             decoder_hands_back(opts, state, 15, 0, kind == 1);
             const int sync = hunt(opts, state);
             if (kind == 2 || !phase2) {

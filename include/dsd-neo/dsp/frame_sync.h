@@ -383,7 +383,20 @@ void dsd_frame_sync_hand_back_symbols(dsd_state* state, int symbols);
  * least 4 bits off); the shorter heads, down to 8 symbols, are refused where the window is scored
  * (dsd_frame_sync_hand_back_dstar_slot()). Noise passes the one window at 2325 / 2^24, about 1.4e-4.
  */
-#define DSD_DSTAR_RESYNC_MAX_BIT_ERRORS  3
+#define DSD_DSTAR_RESYNC_MAX_BIT_ERRORS       3
+
+/**
+ * @brief The most bits by which the window at the expected place may differ from the word and still be coasted: 4 to 7
+ * wrong bits are a damaged word, read on behind but counted as no evidence; more is no word, and the hunt goes on
+ * exactly (issue #1124).
+ *
+ * A coast reads a superframe on the symbol timing and the grid of the transmission before it, so it must not be taken
+ * where that transmission has ended: what follows a lost end is noise, or the next transmission, whose header a
+ * coast reads past at two or three symbol phases in ten. A word of a running transmission is rarely worse than this
+ * (at 5% bit errors it has more than 7 wrong bits once in about 70,000 words, at 8% once in 2,600), while noise is within 7 bits of
+ * the word at 3.2% of places (2^-24 times the sum of C(24, k) for k = 0..7).
+ */
+#define DSD_DSTAR_RESYNC_COAST_MAX_BIT_ERRORS 7
 
 /**
  * @brief The slips (in symbols) after the expected place an exact D-STAR word or header is never pre-empted over: a
@@ -392,13 +405,13 @@ void dsd_frame_sync_hand_back_symbols(dsd_state* state, int symbols);
  * so the bit synchronization a new transmission opens with is refused too. Random bits end in such a head once in 98
  * windows; of the voice word's 2324 readings with one to three wrong bits, one does.
  */
-#define DSD_DSTAR_RESYNC_NO_STEAL_SHIFTS 16
+#define DSD_DSTAR_RESYNC_NO_STEAL_SHIFTS      16
 
 /** How the hunt entered a D-STAR frame (dsd_state::dstar_resync_kind). */
 enum {
     DSD_DSTAR_RESYNC_EXACT = 0,    /**< behind an exact sync word, wherever the hunt found it */
     DSD_DSTAR_RESYNC_TOLERANT = 1, /**< behind a resynchronization word within the tolerance at its expected place */
-    DSD_DSTAR_RESYNC_MISSED = 2,   /**< at the expected place, with no word there: the superframe is coasted */
+    DSD_DSTAR_RESYNC_MISSED = 2, /**< at the expected place, behind a word 4 to 7 bits off: the superframe is coasted */
 };
 
 /**
@@ -410,8 +423,9 @@ enum {
  *
  * The next getFrameSync() call, and only it, scores the window that ends there once every exact matcher has failed
  * on it: within DSD_DSTAR_RESYNC_MAX_BIT_ERRORS of the word it returns the D-STAR voice sync
- * (DSD_DSTAR_RESYNC_TOLERANT); otherwise, with @p coast, it returns it too (DSD_DSTAR_RESYNC_MISSED), for a superframe
- * read on the grid behind a word that was not received. Everywhere else the hunt matches exactly, as before.
+ * (DSD_DSTAR_RESYNC_TOLERANT); within DSD_DSTAR_RESYNC_COAST_MAX_BIT_ERRORS, with @p coast, it returns it too
+ * (DSD_DSTAR_RESYNC_MISSED), for a superframe read on the grid behind a word too damaged to count. Everywhere else the
+ * hunt matches exactly, as before.
  *
  * The window counts only while all of this holds, and is otherwise the exact hunt's alone: the call took the handed
  * back history up unbroken and read every symbol since from the same stream, each one committed (the symbol clock

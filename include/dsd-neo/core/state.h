@@ -299,7 +299,8 @@ typedef struct {
     /* A D-STAR resynchronization word the decoder expects behind the symbols it handed back (issue #1124,
        dsd_frame_sync_hand_back_dstar_slot()): the next call alone scores the one window that ends on
        dstar_word_clock within DSD_DSTAR_RESYNC_MAX_BIT_ERRORS of the word of that polarity, while the transmission is
-       still dstar_tx_seq, and with dstar_coast returns the sync for a window that is not the word either. Every other
+       still dstar_tx_seq, and with dstar_coast returns the sync for a window within
+       DSD_DSTAR_RESYNC_COAST_MAX_BIT_ERRORS of it too. Every other
        writer of the carry clears dstar_expected, and the call that takes the history up clears it whatever it finds. */
     uint64_t dstar_word_clock; /* dsd_state::symbol_clock at the word's last symbol */
     uint32_t dstar_tx_seq;     /* dsd_state::dstar_tx_seq when the decoder set it */
@@ -3544,7 +3545,8 @@ struct dsd_state {
     /* How the hunt entered the D-STAR frame being read (issue #1124, <dsd-neo/dsp/frame_sync.h>): behind an exact word
      * (DSD_DSTAR_RESYNC_EXACT, a header's sync included), behind a resynchronization word within the tolerance at the
      * place the decoder expected it (DSD_DSTAR_RESYNC_TOLERANT, dstar_resync_bit_errors of its 24 wrong), or at that
-     * place with no word there (DSD_DSTAR_RESYNC_MISSED, a coast). Written by the frame sync at every D-STAR accept.
+     * place behind a word too damaged to count (DSD_DSTAR_RESYNC_MISSED, a coast: 4 to
+     * DSD_DSTAR_RESYNC_COAST_MAX_BIT_ERRORS of its bits wrong). Written by the frame sync at every D-STAR accept.
      * dstar_resync_missed: the superframe being read, or the one just read, stands behind a missed word (the
      * decoder's; a second miss in a row is not coasted; dstar_confirm_reset() clears it). The two counts are
      * diagnostics, never reset. */

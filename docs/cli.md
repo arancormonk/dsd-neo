@@ -1803,7 +1803,7 @@ Notes
   arriving before the carrier drops does: each sits behind its own sync word, 24 symbols for D-STAR and 32 for
   ProVoice, which noise does not supply twice in a row. The words are matched exactly, except a D-STAR word at the
   place the superframe before it expects the next one: there up to 3 of its 24 bits may be wrong, and once a
-  transmission is confirmed one such word in a row may be missing altogether (its superframe still plays; a second
+  transmission is confirmed one such word in a row may have up to 7 wrong bits (its superframe still plays; a second
   ends the reading). The D-STAR end pattern ends the call with up to 3 of its 48 bits wrong. A real call therefore pays at most one frame of withheld
   credit at the very start, and none at all when it opens with a decodable header, while an isolated false match on
   either profile buys nothing.

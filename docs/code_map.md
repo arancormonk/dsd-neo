@@ -2214,7 +2214,10 @@ Tests: `tests/engine/test_engine_trunk_scan.c` (`ENGINE_TRUNK_SCAN`) and
   coasted, `dstar_tx_seq`), the call that takes the history up moves it into its runtime context and counts it down a
   symbol at a time, and at that one symbol, after every exact matcher failed, `frame_sync_try_expected_dstar()` takes a
   window within `DSD_DSTAR_RESYNC_MAX_BIT_ERRORS` (3) of the word, or, with a coast allowed, returns the voice sync
-  for a window that is no word. Only while the symbol clock stands on that symbol (every read since the hand-back
+  for a window within `DSD_DSTAR_RESYNC_COAST_MAX_BIT_ERRORS` (7) of it: a damaged word, read on behind and counted as
+  nothing. A window further from the word is none (what follows a transmission that has ended: noise, within 7 bits
+  at 3.2% of places, or the next transmission, whose header a superframe read on the old grid and symbol timing would
+  lose), and the exact hunt goes on. Only while the symbol clock stands on that symbol (every read since the hand-back
   committed), the transmission is the one that set it, the input is demodulated and running, D-STAR is the only
   matcher enabled there, every symbol the call read was stored as a sign (a read the CQPSK hunt stored as a four-level
   decision ends the expectation, `frame_sync_note_hunt_store()`), no carrier change is settling, no tune is pending, and
@@ -19080,7 +19083,8 @@ Private per-protocol modules worth knowing about:
   (`dstar_read_resync_slot()`) now says where the next word ends when it hands its first symbols back
   (`dsd_frame_sync_hand_back_dstar_slot()`): on a transmission that stands confirmed, or behind an exact word on one
   that does not yet (a late entry is confirmed by an exact word and then one within 3 bits at its place); a missed
-  word may be coasted only on a confirmed transmission whose superframe just read stood behind no missed word itself
+  word (4 to 7 of its bits wrong where it was due) may be coasted only on a confirmed transmission whose superframe
+  just read stood behind no missed word itself
   (`dsd_state::dstar_resync_missed`: a coasted one, or the one behind a header whose frame-zero word was more than 3
   bits off), and never when the input ended. The confirmation counts for both only when this transmission earned it
   (`dstar_confirm_holds_for_tx()`, `dsd_state::dstar_confirmed_tx_seq`): by a CRC of its own, or by two frames of

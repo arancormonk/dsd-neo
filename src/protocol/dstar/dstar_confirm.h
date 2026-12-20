@@ -34,7 +34,7 @@
  * coasted. A real call pays at most one superframe of withheld credit, and none at all when
  * it opens with a decodable RF header.
  *
- * A superframe read on the grid behind a word that was not received (a coast: only on a
+ * A superframe read on the grid behind a word too damaged to count (a coast: only on a
  * transmission this module has confirmed, and not twice in a row) is neither kind of
  * evidence nor a lack of it: its caller does not close the frame's accounting, so the weak
  * streak stands as the last word left it and nothing is reported for it.

@@ -4534,8 +4534,9 @@ frame_sync_dstar_expected_step(frame_sync_runtime_ctx* rt) {
 /*
  * Issue #1124. The one window a D-STAR decoder expects its next resynchronization word in
  * (dsd_frame_sync_hand_back_dstar_slot()), scored once every exact matcher of every protocol failed on it: within
- * DSD_DSTAR_RESYNC_MAX_BIT_ERRORS of the word it is the word; else, where the decoder allowed a coast, the voice sync
- * is returned for a superframe read on the grid behind a word that was not received. Under the conditions the header
+ * DSD_DSTAR_RESYNC_MAX_BIT_ERRORS of the word it is the word; else, where the decoder allowed a coast and the window
+ * is within DSD_DSTAR_RESYNC_COAST_MAX_BIT_ERRORS of the word, the voice sync is returned for a superframe read on the
+ * grid behind a word too damaged to count. Under the conditions the header
  * lists, each of which leaves the window to the exact hunt: the transmission and the stream are the ones the
  * expectation was set on, every symbol since the hand-back committed; demodulated input; D-STAR alone on a two-level
  * hunt; and no exact D-STAR word starting in the window (frame_sync_window_ends_in_exact_head(): a head of 8 symbols or
@@ -4586,7 +4587,9 @@ frame_sync_try_expected_dstar(frame_sync_match_ctx* ctx) {
     const int inverted = rt->dstar_inverted;
     const int errors = dsd_sync_hamming_distance(ctx->synctest, inverted ? INV_DSTAR_SYNC : DSTAR_SYNC, 24);
     const int tolerant = errors <= DSD_DSTAR_RESYNC_MAX_BIT_ERRORS;
-    if (!tolerant && !rt->dstar_coast) {
+    /* A coast wants a damaged word at the place, not anything: where the transmission has ended, the place holds noise
+       or the start of the next one, and a superframe read there on the old grid and timing would lose it. */
+    if (!tolerant && (!rt->dstar_coast || errors > DSD_DSTAR_RESYNC_COAST_MAX_BIT_ERRORS)) {
         return DSD_SYNC_NONE;
     }
     const int synctype = inverted ? DSD_SYNC_DSTAR_VOICE_NEG : DSD_SYNC_DSTAR_VOICE_POS;
