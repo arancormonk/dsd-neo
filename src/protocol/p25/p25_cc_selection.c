@@ -56,6 +56,12 @@ p25_sm_forget_selected_site(p25_sm_ctx_t* ctx, dsd_state* state) {
     DSD_MEMSET(state->p25_pending_announcements, 0, sizeof(state->p25_pending_announcements));
 }
 
+/* The symbol rate of a control channel of the stored type. */
+static int
+p25_cc_selection_symbol_rate(int is_tdma) {
+    return is_tdma ? 6000 : 4800;
+}
+
 static int
 p25_cc_selection_sps(const dsd_opts* opts, int is_tdma) {
     int demod_rate = dsd_opts_current_input_timing_rate(opts);
@@ -67,7 +73,7 @@ p25_cc_selection_sps(const dsd_opts* opts, int is_tdma) {
         }
     }
 #endif
-    return dsd_opts_compute_sps_rate(opts, is_tdma ? 6000 : 4800, demod_rate);
+    return dsd_opts_compute_sps_rate(opts, p25_cc_selection_symbol_rate(is_tdma), demod_rate);
 }
 
 dsd_trunk_tune_result
@@ -117,7 +123,7 @@ p25_sm_select_control_channel(p25_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* stat
             state->lcn_freq_roll = 0;
             dsd_state_lcn_nav_reset(state);
         }
-        dsd_state_set_symbol_timing(state, sps, dsd_opts_symbol_center(sps), is_tdma ? 6000 : 4800);
+        dsd_state_set_symbol_timing(state, sps, dsd_opts_symbol_center(sps), p25_cc_selection_symbol_rate(is_tdma));
         state->sps_hunt_idx = is_tdma ? DSD_FRAME_SYNC_SPS_PROFILE_6000_4 : DSD_FRAME_SYNC_SPS_PROFILE_4800_4;
         state->sps_hunt_counter = 0;
         dsd_frame_sync_reset_mod_state();

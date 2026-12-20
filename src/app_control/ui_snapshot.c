@@ -539,6 +539,10 @@ ui_snapshot_copy_render_state(dsd_state* dst, ui_snapshot_marks* marks, const ds
     ui_snapshot_copy_scan_lists(dst, marks, src, src_marks);
     UI_SNAPSHOT_COPY_RANGE(dst, src, m17_pbc_ct, straight_frame_step);
     UI_SNAPSHOT_COPY_RANGE(dst, src, vertex_ks_count, ui_msg);
+    /* The symbol rate the copied samplesPerSymbol and symbolCenter stand for: it sits past the ranges, with the
+     * decoder's other bookkeeping, and a snapshot's configured settings (dsd_app_snapshot_configured_mode()) carry
+     * it with the pair. */
+    dst->symbol_timing_symbol_rate_hz = src->symbol_timing_symbol_rate_hz;
     /* The range carried the source's flag (1 on a live state); a copy here that came out short takes it down, and a
      * later whole copy of a whole source puts it back. */
     dst->scan_avoids_complete =

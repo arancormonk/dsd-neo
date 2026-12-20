@@ -5130,8 +5130,8 @@ dsd_state_rescale_symbol_timing(dsd_state* state, int old_rate_hz, int new_rate_
         }
     }
 
-    state->samplesPerSymbol = new_sps;
-    state->symbolCenter = new_center;
+    /* The same timing at another sample rate: the symbol rate it stands for is as it was. */
+    dsd_state_set_symbol_timing(state, new_sps, new_center, state->symbol_timing_symbol_rate_hz);
     state->jitter = -1;
 }
 #endif /* DSD_NEO_INCLUDE_DSD_NEO_CORE_STATE_H_H */
