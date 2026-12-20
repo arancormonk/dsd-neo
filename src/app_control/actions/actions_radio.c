@@ -125,8 +125,7 @@ ui_apply_modulation(dsd_opts* opts, dsd_state* state, int mod) {
     opts->mod_qpsk = (applied == 1) ? 1 : 0;
     opts->mod_gfsk = (applied == 2) ? 1 : 0;
     state->rf_mod = applied;
-    state->samplesPerSymbol = sps;
-    state->symbolCenter = dsd_opts_symbol_center(sps);
+    dsd_state_set_symbol_timing(state, sps, dsd_opts_symbol_center(sps), profile.symbol_rate_hz);
     /* After rf_mod and the timing, both of which the published profile reads. */
     svc_publish_symbol_profile(opts, state, profile);
     if (leaving_p25p2_helper) {
@@ -206,15 +205,13 @@ ui_handle_mod_p2_toggle(dsd_opts* opts, dsd_state* state, const struct dsd_app_c
         opts->mod_qpsk = 1;
         opts->mod_gfsk = 0;
         state->rf_mod = 1;
-        state->samplesPerSymbol = sps;
-        state->symbolCenter = center;
+        dsd_state_set_symbol_timing(state, sps, center, profile.symbol_rate_hz);
     } else {
         opts->mod_c4fm = 1;
         opts->mod_qpsk = 0;
         opts->mod_gfsk = 0;
         state->rf_mod = 0;
-        state->samplesPerSymbol = sps;
-        state->symbolCenter = center;
+        dsd_state_set_symbol_timing(state, sps, center, profile.symbol_rate_hz);
     }
     svc_publish_symbol_profile(opts, state, profile);
     /* Lock only after the decoder and any RTL backend share the P25p2 profile. */

@@ -148,6 +148,10 @@ typedef struct {
     int state_symbolCenter;
     int state_dmr_stereo;
     int state_sps_hunt_idx;
+    /** dsd_state::symbol_timing_symbol_rate_hz: the symbol rate the saved pair stands for, saved and restored with
+     * it (issue #1027). Not an acquisition field: dsd_scan_settings_equal() leaves it out, so two settings that
+     * differ in it alone are the same tune. */
+    int state_symbol_timing_symbol_rate_hz;
 } dsd_scan_settings;
 
 /** Parse a trimmed, case-insensitive class; empty means inherit. Returns -1 on invalid input. */

@@ -117,8 +117,7 @@ p25_sm_select_control_channel(p25_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* stat
             state->lcn_freq_roll = 0;
             dsd_state_lcn_nav_reset(state);
         }
-        state->samplesPerSymbol = sps;
-        state->symbolCenter = dsd_opts_symbol_center(sps);
+        dsd_state_set_symbol_timing(state, sps, dsd_opts_symbol_center(sps), is_tdma ? 6000 : 4800);
         state->sps_hunt_idx = is_tdma ? DSD_FRAME_SYNC_SPS_PROFILE_6000_4 : DSD_FRAME_SYNC_SPS_PROFILE_4800_4;
         state->sps_hunt_counter = 0;
         dsd_frame_sync_reset_mod_state();

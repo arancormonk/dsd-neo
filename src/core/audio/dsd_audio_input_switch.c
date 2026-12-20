@@ -317,8 +317,8 @@ switch_commit_timing(const dsd_opts* opts, dsd_state* state, int old_type, int o
     }
     if (old_type == AUDIO_IN_RTL) {
         const int symbol_rate_hz = dsd_frame_sync_active_profile_symbol_rate_hz(state);
-        state->samplesPerSymbol = dsd_opts_compute_sps_rate(opts, symbol_rate_hz, new_rate_hz);
-        state->symbolCenter = dsd_opts_symbol_center(state->samplesPerSymbol);
+        const int sps = dsd_opts_compute_sps_rate(opts, symbol_rate_hz, new_rate_hz);
+        dsd_state_set_symbol_timing(state, sps, dsd_opts_symbol_center(sps), symbol_rate_hz);
         state->symbol_timing_rate_hz = new_rate_hz; /* the rate this timing is at (issue #1027) */
         state->jitter = -1;
         init_audio_filters(state, new_rate_hz);

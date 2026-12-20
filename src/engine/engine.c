@@ -3345,8 +3345,8 @@ no_carrier_apply_p25_cc_symbolrate(const dsd_opts* opts, dsd_state* state) {
     } else {
         return;
     }
-    state->samplesPerSymbol = dsd_opts_compute_sps_rate(opts, sym_rate, no_carrier_current_demod_rate(opts, state));
-    state->symbolCenter = dsd_opts_symbol_center(state->samplesPerSymbol);
+    const int sps = dsd_opts_compute_sps_rate(opts, sym_rate, no_carrier_current_demod_rate(opts, state));
+    dsd_state_set_symbol_timing(state, sps, dsd_opts_symbol_center(sps), sym_rate);
     state->sps_hunt_idx = sym_rate == 6000 ? DSD_FRAME_SYNC_SPS_PROFILE_6000_4 : DSD_FRAME_SYNC_SPS_PROFILE_4800_4;
     state->sps_hunt_counter = 0;
 }

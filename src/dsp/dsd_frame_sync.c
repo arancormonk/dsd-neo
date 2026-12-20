@@ -207,8 +207,8 @@ dmr_set_symbol_timing(const dsd_opts* opts, dsd_state* state) {
     }
 
     int demod_rate = frame_sync_current_demod_rate(opts, state);
-    state->samplesPerSymbol = dsd_opts_compute_sps_rate(opts, 4800, demod_rate);
-    state->symbolCenter = dsd_opts_symbol_center(state->samplesPerSymbol);
+    const int sps = dsd_opts_compute_sps_rate(opts, 4800, demod_rate);
+    dsd_state_set_symbol_timing(state, sps, dsd_opts_symbol_center(sps), 4800);
 #ifdef USE_RADIO
     rtl_maybe_apply_active_demod_profile(opts, state);
 #endif
@@ -5331,8 +5331,8 @@ frame_sync_apply_sps_profile_timing(const dsd_opts* opts, dsd_state* state, cons
 
     int demod_rate = frame_sync_current_demod_rate(opts, state);
     int sym_rate = profile->symbol_rate_hz;
-    state->samplesPerSymbol = dsd_opts_compute_sps_rate(opts, sym_rate, demod_rate);
-    state->symbolCenter = dsd_opts_symbol_center(state->samplesPerSymbol);
+    const int sps = dsd_opts_compute_sps_rate(opts, sym_rate, demod_rate);
+    dsd_state_set_symbol_timing(state, sps, dsd_opts_symbol_center(sps), sym_rate);
     if (opts->verbose > 1 && !dsd_frame_sync_suppress_tcp_no_signal_console(opts, state)) {
         DSD_FPRINTF(stderr, "SPS hunt: trying %d sps (sym=%d, demod=%d)\n", state->samplesPerSymbol, sym_rate,
                     demod_rate);

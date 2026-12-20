@@ -254,6 +254,7 @@ dsd_scan_settings_capture(const dsd_opts* opts, const dsd_state* state, dsd_scan
     out->state_symbolCenter = state->symbolCenter;
     out->state_dmr_stereo = state->dmr_stereo;
     out->state_sps_hunt_idx = state->sps_hunt_idx;
+    out->state_symbol_timing_symbol_rate_hz = state->symbol_timing_symbol_rate_hz;
 }
 
 _Static_assert(sizeof(((dsd_scan_option_values*)0)->group_file) == sizeof(((dsd_opts*)0)->group_in_file),
@@ -366,8 +367,8 @@ dsd_scan_settings_restore(const dsd_scan_settings* saved, dsd_opts* opts, dsd_st
     scan_settings_restore_opts(saved, opts);
     state->M = saved->force_key;
     state->rf_mod = saved->state_rf_mod;
-    state->samplesPerSymbol = saved->state_samplesPerSymbol;
-    state->symbolCenter = saved->state_symbolCenter;
+    dsd_state_set_symbol_timing(state, saved->state_samplesPerSymbol, saved->state_symbolCenter,
+                                saved->state_symbol_timing_symbol_rate_hz);
     state->dmr_stereo = saved->state_dmr_stereo;
     state->sps_hunt_idx = saved->state_sps_hunt_idx;
 }
@@ -699,8 +700,8 @@ scan_scope_apply_timing(const dsd_opts* opts, dsd_state* state, const scan_scope
     }
     const int rate_hz = scan_timing_rate_hz(opts, live, scan_configured_digital(opts, scope->configured.analog_only),
                                             clock_hz, landing_cqpsk, cqpsk_explicit);
-    state->samplesPerSymbol = dsd_opts_compute_sps_rate(opts, profile.symbol_rate_hz, rate_hz);
-    state->symbolCenter = dsd_opts_symbol_center(state->samplesPerSymbol);
+    const int sps = dsd_opts_compute_sps_rate(opts, profile.symbol_rate_hz, rate_hz);
+    dsd_state_set_symbol_timing(state, sps, dsd_opts_symbol_center(sps), profile.symbol_rate_hz);
     state->sps_hunt_idx = (int)profile.sps_profile_index;
 }
 
@@ -1205,8 +1206,8 @@ scan_configured_retime(const dsd_opts* opts, dsd_state* state) {
     /* The configured decoder is no target: its switch lands where an open of the mode would. It is no row either, so
        the row's landing decision is left as it is. */
     const int rate_hz = scan_timing_rate_hz(opts, NULL, 1, profile.symbol_rate_hz, state->rf_mod == 1, 0);
-    state->samplesPerSymbol = dsd_opts_compute_sps_rate(opts, profile.symbol_rate_hz, rate_hz);
-    state->symbolCenter = dsd_opts_symbol_center(state->samplesPerSymbol);
+    const int sps = dsd_opts_compute_sps_rate(opts, profile.symbol_rate_hz, rate_hz);
+    dsd_state_set_symbol_timing(state, sps, dsd_opts_symbol_center(sps), profile.symbol_rate_hz);
 }
 
 int
