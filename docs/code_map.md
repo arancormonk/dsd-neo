@@ -15665,8 +15665,12 @@ are the decoder's own:
   copy's older service class or flags do not come back on a later retry, a site's older channel does not replace its
   newer frequency when its identifier arrives, and an announcement that names less than a parked one, or another
   system or network, takes nothing of it.
+- An announcement without a WACN has the identity of a parked one that differs only by carrying one. With one such
+  entry it is that entry's repeat. With entries of two networks it refreshes the one that carries no WACN, if any,
+  and otherwise neither (it does not say which network it means), and resolved it withdraws neither.
 - The list is kept in the order of the last announcements, oldest first: a repeat moves its entry to the end, a
-  removal closes the gap without reordering, and a full list gives up its first entry. The retry pass applies the
+  removal closes the gap without reordering, and a full list gives up its first entry (a list restored with holes
+  or a count past its end is closed up first). The retry pass applies the
   entries in that order, so of two parked announcements for one site the one announced last stands.
 
 Limits. With trunking off there is no tick: an entry goes at the next retry pass or when it is announced again after
@@ -16705,7 +16709,8 @@ Call frequency and access-code provenance (issue #575). A call's canonical `freq
   pending announcements they resolve, the secondary control channel broadcasts (0xE9/0x79: site fill-in,
   candidates, pending announcements, scan-list fallback; 0x69 is decoded only for a Phase 1 TSBK), the adjacent-status neighbours, the system service broadcast
   (0x78), the time and date announcement (0x75) and the protection parameters (bridged 0x7F); so it proves no NAC
-  either. Nor does it teach the channel map a row. The lookups that run ahead of that gate, for the print, resolve
+  either. Nor do those broadcasts teach the channel map a row (a grant in the same PDU still learns its channel, on
+  purpose). Their lookups that run ahead of that gate, for the print, resolve
   without learning (`p25p2_vpdu_channel_freq()` for the RFSS and network status channels,
   `p25p2_vpdu_broadcast_freq()` for the implicit secondary control channel's two channels and for CH-R of 0xE9, 0xFC
   and 0xFE); a channel announced through the gated helper (CH-T of 0xE9, 0xFC and 0xFE, the 0x7C channel) is not

@@ -1007,10 +1007,8 @@ p25_lcw_handle_format_54(p25_lcw_ctx* ctx) {
    The extension form's Source ID is qualified by the Source ID Extension (LCO 9) that follows it: it is no local
    address, and with no home system yet the row keeps it nonlocal (never named from the local lists). */
 static void
-p25_lcw_print_message_update(const p25_lcw_ctx* ctx, uint8_t source_nonlocal) {
-    const dsd_opts* opts = ctx->opts;
-    dsd_state* state = ctx->state;
-    const uint8_t* bits = ctx->bits;
+p25_lcw_print_message_update(const p25_lcw_ctx* ctx, const dsd_opts* opts, dsd_state* state, const uint8_t* bits,
+                             uint8_t source_nonlocal) {
     uint16_t message = (uint16_t)convert_bits_into_output(&bits[8], 16);
     uint32_t target = (uint32_t)convert_bits_into_output(&bits[24], 24);
     uint32_t source = (uint32_t)convert_bits_into_output(&bits[48], 24);
@@ -1025,13 +1023,13 @@ p25_lcw_print_message_update(const p25_lcw_ctx* ctx, uint8_t source_nonlocal) {
 static void
 p25_lcw_handle_format_55(p25_lcw_ctx* ctx) {
     DSD_FPRINTF(stderr, " Message Update");
-    p25_lcw_print_message_update(ctx, 0U);
+    p25_lcw_print_message_update(ctx, ctx->opts, ctx->state, &ctx->bits[0], 0U);
 }
 
 static void
 p25_lcw_handle_format_5b(p25_lcw_ctx* ctx) {
     DSD_FPRINTF(stderr, " Message Update %s Source ID Extension Required", dsd_unicode_or_ascii("–", "-"));
-    p25_lcw_print_message_update(ctx, 1U);
+    p25_lcw_print_message_update(ctx, ctx->opts, ctx->state, &ctx->bits[0], 1U);
 }
 
 static void

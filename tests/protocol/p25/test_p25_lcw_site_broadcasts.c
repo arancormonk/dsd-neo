@@ -15,6 +15,7 @@
 
 #include <dsd-neo/core/gps.h>
 #include <dsd-neo/core/opts.h>
+#include <dsd-neo/core/p25_patch.h>
 #include <dsd-neo/core/state.h>
 #include <dsd-neo/core/state_ext.h>
 #include <dsd-neo/protocol/p25/p25_cc_candidates.h>
@@ -266,6 +267,8 @@ test_lcw_secondary_cc_explicit_resolves(void) {
     rc |= expect_eq_int("sccb explicit rfss", state.p25_secondary_cc_entries[0].rfss, 4);
     rc |= expect_eq_int("sccb explicit site", state.p25_secondary_cc_entries[0].site, 5);
     rc |= expect_eq_int("sccb explicit ssc", state.p25_secondary_cc_entries[0].ssc, 0x81);
+    /* CH-R is looked up too (without a line when it does not resolve) and learned. */
+    rc |= expect_eq_long("sccb explicit learns ch-r", state.trunk_chan_map[0x1003], 851037500L);
     return rc;
 }
 
@@ -367,6 +370,8 @@ test_lcw_adjacent_site_implicit_and_explicit(void) {
         rc |= expect_eq_int("adj explicit cfva", explicit_entry->cfva, 0x09);
         rc |= expect_eq_int("adj explicit cfva valid", explicit_entry->cfva_valid, 1);
     }
+    /* CH-R is looked up too (without a line when it does not resolve) and learned. */
+    rc |= expect_eq_long("adj explicit learns ch-r", state.trunk_chan_map[0x1001], 851012500L);
 
     /* A soft-erasure retry's flags print but never replace checked ones. */
     state.p25_p1_lcw_soft = 1U;
@@ -787,6 +792,20 @@ unchecked_baseline(dsd_opts* opts, dsd_state* state, int voice_tuned_hardset) {
     }
 }
 
+/* Whether two copies of the decoder state differ in any byte. The second is a byte copy of the first taken before the
+   decode, so the padding is the same in both and every byte counts. */
+static int
+state_bytes_differ(const dsd_state* a, const dsd_state* b) {
+    const unsigned char* pa = (const unsigned char*)a;
+    const unsigned char* pb = (const unsigned char*)b;
+    for (size_t i = 0; i < sizeof(*a); i++) {
+        if (pa[i] != pb[i]) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
 /* Decode the case's link control: @p kind 0 hard, 1 recovered by the soft-erasure retry, 2 uncorrectable. Returns
    whether any byte of the state changed, with the output in g_lcw_out. */
 static int
@@ -816,7 +835,7 @@ unchecked_run(const unchecked_case* c, int kind, int* changed) {
         dsd_test_capture_stderr_end(&cap);
         rc = dsd_test_capture_stderr_read(&cap, g_lcw_out, sizeof g_lcw_out) != 0;
     }
-    *changed = memcmp(before, state, sizeof(*state)) != 0;
+    *changed = state_bytes_differ(before, state);
     dsd_state_ext_free_all(state);
     free(before);
     free(state);

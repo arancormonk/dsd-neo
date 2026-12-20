@@ -13,7 +13,6 @@
 #include <dsd-neo/protocol/p25/p25_frequency.h>
 #include <dsd-neo/protocol/p25/p25_trunk_sm.h>
 #include <dsd-neo/runtime/decode_clock.h>
-#include <dsd-neo/runtime/trunk_cc_candidates.h>
 #include <errno.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -51,17 +50,9 @@ clock_at(uint64_t seconds_after_t0) {
 /* A fresh system at T0: identifier 1 defined (851 MHz, 12.5 kHz), every other one not. */
 static void
 reset(void) {
-    if (g_state) {
-        dsd_state_ext_free_all(g_state);
-    }
-    free(g_state);
-    free(g_opts);
-    g_opts = calloc(1, sizeof(*g_opts));
-    g_state = calloc(1, sizeof(*g_state));
-    if (!g_opts || !g_state) {
-        DSD_FPRINTF(stderr, "out of memory\n");
-        exit(1);
-    }
+    dsd_state_ext_free_all(g_state);
+    DSD_MEMSET(g_opts, 0, sizeof(*g_opts));
+    DSD_MEMSET(g_state, 0, sizeof(*g_state));
     g_opts->verbose = 2; /* the decoder's default */
     g_state->p25_iden_fdma[1].base_freq = 851000000L / 5L;
     g_state->p25_iden_fdma[1].chan_type = 1;
@@ -583,6 +574,21 @@ test_full_list_evicts_the_least_recently_announced(void) {
         has_new |= ch == 0x5F00;
     }
     check(has_first && !has_second && has_new, "evict: the least recently announced entry made room");
+    check(g_state->p25_pending_announcements[0].channel == 0x5002, "evict: the next oldest is first now");
+    check(g_state->p25_pending_announcements[P25_PENDING_ANNOUNCEMENT_MAX - 1].channel == 0x5F00,
+          "evict: the new entry is last");
+
+    /* A second new one takes the place of the next oldest, not of the one just parked. */
+    g_neighbor = (p25_neighbor_channel_announcement_t){.channel = 0x5F01, .sysid = 0x123, .rfss = 3, .site = 98};
+    capturing(step_announce_neighbor);
+    int has_third = 0;
+    has_new = 0;
+    for (int i = 0; i < parked(); i++) {
+        const uint16_t ch = g_state->p25_pending_announcements[i].channel;
+        has_third |= ch == 0x5002;
+        has_new |= ch == 0x5F00;
+    }
+    check(!has_third && has_new, "evict: the second eviction takes the next oldest");
 }
 
 /* An announcement that names less than a parked one withdraws nothing of it: a broadcast without a System ID that
@@ -605,8 +611,39 @@ test_sparse_announcement_keeps_a_known_systems_parked_neighbor(void) {
     check(parked() == 0 && g_state->p25_nb_count == 2, "sparse: and is recorded when its identifier arrives");
 }
 
-/* With no RFSS, two parked neighbors on one channel that differ only in WACN: an announcement without a WACN that
-   resolves withdraws its own parked copy (the first match) and leaves the other network's. */
+/* Two parked neighbors on one channel that differ only in WACN, and an announcement without one: it does not say
+   which network it means. Repeated, it refreshes neither (no stamp, no flags), so both still go five minutes after
+   their own last announcement; resolved, it withdraws neither. */
+static void
+test_announcement_between_two_networks_touches_neither(void) {
+    reset();
+    g_neighbor = (p25_neighbor_channel_announcement_t){
+        .channel = 0x5001, .wacn = 0xAAAAA, .sysid = 0x123, .rfss = 4, .site = 5, .wacn_valid = 1U};
+    capturing(step_announce_neighbor);
+    g_neighbor.wacn = 0xBBBBB;
+    capturing(step_announce_neighbor);
+    check(parked() == 2, "two networks: both parked");
+
+    for (uint64_t t = 100; t <= 300; t += 100) {
+        clock_at(t);
+        g_neighbor = (p25_neighbor_channel_announcement_t){
+            .channel = 0x5001, .sysid = 0x123, .rfss = 4, .site = 5, .cfva = 0x3, .cfva_valid = 1U};
+        capturing(step_announce_neighbor);
+        check(g_out[0] == '\0', "two networks: the repeat prints nothing");
+    }
+    check(parked() == 2, "two networks: no third entry");
+    check(g_state->p25_pending_announcements[0].wacn == 0xAAAAA
+              && g_state->p25_pending_announcements[1].wacn == 0xBBBBB,
+          "two networks: neither moved");
+    check(g_state->p25_pending_announcements[0].cfva_valid == 0
+              && g_state->p25_pending_announcements[1].cfva_valid == 0,
+          "two networks: neither took the repeat's flags");
+    clock_at(301);
+    capturing(step_retry_once);
+    check(parked() == 0, "two networks: both gone five minutes after their own announcements");
+}
+
+/* The same when the announcement resolves, here with no RFSS: it withdraws neither network's parked copy. */
 static void
 test_withdrawal_without_a_site_takes_one_copy(void) {
     reset();
@@ -620,8 +657,34 @@ test_withdrawal_without_a_site_takes_one_copy(void) {
     dsd_state_set_trunk_chan_freq(g_state, 0x5001, 853000000L);
     g_neighbor = (p25_neighbor_channel_announcement_t){.channel = 0x5001, .sysid = 0x123, .site = 5};
     capturing(step_announce_neighbor);
-    check(g_announce_result == 1 && parked() == 1, "one copy: only its own parked copy goes");
-    check(g_state->p25_pending_announcements[0].wacn == 0xBBBBB, "one copy: the other network's stays");
+    check(g_announce_result == 1 && parked() == 2, "one copy: neither network's parked copy goes");
+
+    /* One network alone: the announcement without a WACN is that entry's own repeat, and withdraws it. */
+    reset();
+    g_neighbor = (p25_neighbor_channel_announcement_t){
+        .channel = 0x5001, .wacn = 0xAAAAA, .sysid = 0x123, .site = 5, .wacn_valid = 1U};
+    capturing(step_announce_neighbor);
+    dsd_state_set_trunk_chan_freq(g_state, 0x5001, 853000000L);
+    g_neighbor = (p25_neighbor_channel_announcement_t){.channel = 0x5001, .sysid = 0x123, .site = 5};
+    capturing(step_announce_neighbor);
+    check(g_announce_result == 1 && parked() == 0, "one copy: its own parked copy goes");
+}
+
+/* A list restored with a count past its end and holes inside it (a damaged snapshot): parking closes the holes first,
+   so the one live entry is not taken for the oldest of a full list. */
+static void
+test_parking_into_a_damaged_list_keeps_its_entries(void) {
+    reset();
+    g_neighbor = (p25_neighbor_channel_announcement_t){.channel = 0x5001, .sysid = 0x123, .rfss = 4, .site = 5};
+    capturing(step_announce_neighbor);
+    g_state->p25_pending_announcement_count = P25_PENDING_ANNOUNCEMENT_MAX + 1;
+
+    g_neighbor = (p25_neighbor_channel_announcement_t){.channel = 0x5002, .sysid = 0x123, .rfss = 4, .site = 6};
+    capturing(step_announce_neighbor);
+    check(parked() == 2, "damaged list: both entries are there");
+    check(g_state->p25_pending_announcements[0].channel == 0x5001
+              && g_state->p25_pending_announcements[1].channel == 0x5002,
+          "damaged list: in order, with no hole");
 }
 
 static long g_lookup;
@@ -657,6 +720,14 @@ test_broadcast_lookup_is_silent_on_failure(void) {
 
 int
 main(void) {
+    g_opts = calloc(1, sizeof(*g_opts));
+    g_state = calloc(1, sizeof(*g_state));
+    if (!g_opts || !g_state) {
+        DSD_FPRINTF(stderr, "out of memory\n");
+        free(g_opts);
+        free(g_state);
+        return 1;
+    }
     test_unresolved_neighbor_is_reported_once_and_expires();
     test_reannouncement_refreshes_silently();
     test_resolution_before_expiry_records_the_neighbor();
@@ -677,11 +748,11 @@ main(void) {
     test_retry_follows_the_last_announcement();
     test_full_list_evicts_the_least_recently_announced();
     test_sparse_announcement_keeps_a_known_systems_parked_neighbor();
+    test_announcement_between_two_networks_touches_neither();
     test_withdrawal_without_a_site_takes_one_copy();
+    test_parking_into_a_damaged_list_keeps_its_entries();
     test_broadcast_lookup_is_silent_on_failure();
-    if (g_state) {
-        dsd_state_ext_free_all(g_state);
-    }
+    dsd_state_ext_free_all(g_state);
     free(g_state);
     free(g_opts);
     dsd_decode_clock_use_system();

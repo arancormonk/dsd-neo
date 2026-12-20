@@ -707,10 +707,21 @@ p25_pending_same_identity(const p25_pending_announcement_t* entry, const p25_pen
     return 1;
 }
 
-/* The entry @p update refreshes: the first one of its identity still within its time. One past it is no longer the
-   same announcement (issue #1136): it goes, and what arrives now is parked and reported as new. */
-static p25_pending_announcement_t*
+/* What is parked for an announcement: how many live entries have its identity, and the one it refreshes. */
+typedef struct {
+    p25_pending_announcement_t* entry; /* NULL: none, or more than one and none of them its own */
+    int matches;
+} p25_pending_match;
+
+/* The live entries of @p update's identity. One past its time is no longer the same announcement (issue #1136): it
+   goes, and what arrives now is parked and reported as new. An announcement without a WACN has the identity of every
+   parked one that differs from it only by carrying one, so two networks' entries can both match: it then refreshes
+   the entry that carries none, if there is one, and otherwise neither, since it does not say which network it means
+   and must not keep either alive. */
+static p25_pending_match
 p25_pending_find_live(dsd_state* state, const p25_pending_update_t* update, uint64_t now_ms) {
+    p25_pending_match match = {NULL, 0};
+    p25_pending_announcement_t* same_wacn_form = NULL;
     int i = 0;
     while (i < p25_pending_count(state)) {
         p25_pending_announcement_t* entry = &state->p25_pending_announcements[i];
@@ -719,10 +730,41 @@ p25_pending_find_live(dsd_state* state, const p25_pending_update_t* update, uint
         } else if (p25_pending_expired(entry, now_ms)) {
             p25_pending_remove_at(state, i);
         } else {
-            return entry;
+            match.matches++;
+            match.entry = entry;
+            if (!same_wacn_form && (entry->wacn_valid != 0U) == (update->announcement.wacn_valid != 0U)) {
+                same_wacn_form = entry;
+            }
+            i++;
         }
     }
-    return NULL;
+    if (same_wacn_form) {
+        match.entry = same_wacn_form;
+    } else if (match.matches > 1) {
+        match.entry = NULL;
+    }
+    return match;
+}
+
+/* Close the holes of a list that was restored with unpopulated slots inside its count, or a count past its end, so
+   that "full" means 32 live entries. */
+static void
+p25_pending_compact(dsd_state* state) {
+    const int count = p25_pending_count(state);
+    int w = 0;
+    for (int i = 0; i < count; i++) {
+        if (!state->p25_pending_announcements[i].populated) {
+            continue;
+        }
+        if (w != i) {
+            state->p25_pending_announcements[w] = state->p25_pending_announcements[i];
+        }
+        w++;
+    }
+    for (int i = w; i < count; i++) {
+        DSD_MEMSET(&state->p25_pending_announcements[i], 0, sizeof(state->p25_pending_announcements[i]));
+    }
+    state->p25_pending_announcement_count = w;
 }
 
 static void
@@ -750,7 +792,7 @@ p25_pending_apply_update(p25_pending_announcement_t* entry, const p25_pending_up
     entry->last_seen_ms = now_ms;
 }
 
-/* Park @p update, or refresh @p entry, the live entry p25_pending_find_live() gave for it (NULL: none). Either way it
+/* Park @p update, or refresh @p entry, the live entry p25_pending_find_live() gave for it (NULL: park). Either way it
    becomes the newest: it goes to the end of the list, and a full list gives up its first entry, the one announced
    longest ago. */
 static void
@@ -761,11 +803,18 @@ p25_pending_store(dsd_state* state, const p25_pending_announcement_t* entry, con
     if (entry) {
         newest = *entry;
         p25_pending_remove_at(state, (int)(entry - state->p25_pending_announcements));
-    } else if (p25_pending_count(state) >= P25_PENDING_ANNOUNCEMENT_MAX) {
+    }
+    if (p25_pending_count(state) >= P25_PENDING_ANNOUNCEMENT_MAX) {
+        p25_pending_compact(state);
+    }
+    if (p25_pending_count(state) >= P25_PENDING_ANNOUNCEMENT_MAX) {
         p25_pending_remove_at(state, 0);
     }
     p25_pending_apply_update(&newest, update, now_ms);
     const int count = p25_pending_count(state);
+    if (count >= P25_PENDING_ANNOUNCEMENT_MAX) {
+        return; /* not reached: a full list gave up its first entry just above */
+    }
     state->p25_pending_announcements[count] = newest;
     state->p25_pending_announcement_count = count + 1;
 }
@@ -852,16 +901,19 @@ p25_announce_neighbor_channel(const dsd_opts* opts, dsd_state* state,
         .announcement = *announcement,
     };
     const uint64_t now_ms = dsd_decode_now_mono_ms();
-    p25_pending_announcement_t* parked = p25_pending_find_live(state, &pending, now_ms);
-    long freq = p25_announced_channel_freq(opts, state, announcement->channel, parked != NULL);
+    const p25_pending_match parked = p25_pending_find_live(state, &pending, now_ms);
+    long freq = p25_announced_channel_freq(opts, state, announcement->channel, parked.matches > 0);
     if (freq > 0) {
         const p25_neighbor_record_update_t update = {.freq = freq, .announcement = *announcement};
         p25_nb_record_update(state, &update);
-        p25_pending_withdraw_neighbor(state, parked, announcement);
+        p25_pending_withdraw_neighbor(state, parked.entry, announcement);
         return 1;
     }
 
-    p25_pending_store(state, parked, &pending, now_ms);
+    /* Parked already for more than one network, and it names none: neither is refreshed. */
+    if (parked.entry || parked.matches == 0) {
+        p25_pending_store(state, parked.entry, &pending, now_ms);
+    }
     return 0;
 }
 
@@ -887,7 +939,8 @@ p25_announce_secondary_cc_channel(const dsd_opts* opts, dsd_state* state, uint16
             },
     };
     const uint64_t now_ms = dsd_decode_now_mono_ms();
-    p25_pending_announcement_t* parked = p25_pending_find_live(state, &pending, now_ms);
+    /* A secondary's identity carries no WACN, so at most one entry has it. */
+    const p25_pending_announcement_t* parked = p25_pending_find_live(state, &pending, now_ms).entry;
     long freq = p25_announced_channel_freq(opts, state, channel, parked != NULL);
     if (freq > 0) {
         /* The parked copy goes first: its older service class must not come back on a later retry. */

@@ -658,6 +658,9 @@ run_bridged_sccb_explicit_layout_case(void) {
     rc |= expect_eq_long("p1_bridge_sccb_explicit_layout_freq", entry->freq, 851000000 + 10 * 100 * 125);
     rc |= expect_eq_long("p1_bridge_sccb_explicit_layout_channel", entry->channel, 0x100A);
     rc |= expect_eq_long("p1_bridge_sccb_explicit_layout_ssc", entry->ssc, 0x5A);
+    /* CH-R is looked up too (without a line when it does not resolve) and learned. */
+    rc |= expect_eq_long("p1_bridge_sccb_explicit_layout_chr_row", state->trunk_chan_map[0x1005],
+                         851000000 + 5 * 100 * 125);
 
     /* Phase 2 sends SCCB_EXP as 0xE9 only: a 0x69 trailing a nine-octet message in a FACCH PDU is no secondary
        control channel. */
@@ -2637,15 +2640,19 @@ run_site_broadcast_reports_once_cases(void) {
     };
     int rc = 0;
     char tag[128];
-    static dsd_opts opts;
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(*opts));
+    if (!opts) {
+        return 1;
+    }
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
         const report_once_case* c = &cases[i];
         dsd_state* state = (dsd_state*)calloc(1, sizeof(*state));
         if (!state) {
+            free(opts);
             return 1;
         }
-        DSD_MEMSET(&opts, 0, sizeof opts);
-        opts.verbose = 2; /* the decoder's default */
+        DSD_MEMSET(opts, 0, sizeof(*opts));
+        opts->verbose = 2; /* the decoder's default */
         state->p2_is_lcch = 1;
         state->p2_wacn = 0xABCDE;
         state->p2_sysid = 0x123;
@@ -2665,7 +2672,7 @@ run_site_broadcast_reports_once_cases(void) {
                 mac[1 + k] = c->mac[k];
             }
             DSD_SNPRINTF(tag, sizeof tag, "%s: decoded", c->name);
-            rc |= expect_eq_long(tag, decode_capturing(&opts, state, mac, c->bridged), 0);
+            rc |= expect_eq_long(tag, decode_capturing(opts, state, mac, c->bridged), 0);
             lines += count_in_vpdu_out("missing iden 5");
         }
         DSD_SNPRINTF(tag, sizeof tag, "%s: lines for a channel that does not resolve, over three broadcasts", c->name);
@@ -2673,6 +2680,7 @@ run_site_broadcast_reports_once_cases(void) {
         dsd_state_ext_free_all(state);
         free(state);
     }
+    free(opts);
     return rc;
 }
 
@@ -2706,17 +2714,21 @@ run_failed_crc_broadcast_learns_no_row_cases(void) {
     };
     int rc = 0;
     char tag[128];
-    static dsd_opts opts;
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(*opts));
+    if (!opts) {
+        return 1;
+    }
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
         const unlearned_case* c = &cases[i];
         for (int crc_ok = 0; crc_ok < 2; crc_ok++) {
-            dsd_state* state = failed_crc_seed_state(&opts, 1);
+            dsd_state* state = failed_crc_seed_state(opts, 1);
             if (!state) {
+                free(opts);
                 return 1;
             }
             unsigned char mac[24] = {0};
             DSD_MEMCPY(&mac[1], c->mac, sizeof c->mac);
-            failed_crc_process(&opts, state, mac, crc_ok);
+            failed_crc_process(opts, state, mac, crc_ok);
             for (int k = 0; k < 2 && c->channels[k] != 0; k++) {
                 const long row = state->trunk_chan_map[c->channels[k]];
                 if (crc_ok) {
@@ -2734,6 +2746,7 @@ run_failed_crc_broadcast_learns_no_row_cases(void) {
             failed_crc_free_state(state);
         }
     }
+    free(opts);
     return rc;
 }
 

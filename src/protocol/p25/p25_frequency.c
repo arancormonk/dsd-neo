@@ -248,13 +248,35 @@ p25_freq_trace_set_computed(p25_freq_trace_t* trace, const dsd_state* state, int
     }
 }
 
+/* What a channel that does not resolve prints, unless the lookup is a quiet one (P25_FREQ_QUIET). */
+static void
+p25_freq_report_invalid_iden(unsigned int flags, int iden) {
+    if ((flags & P25_FREQ_QUIET) == 0U) {
+        DSD_FPRINTF(stderr, "\n  P25 FREQ: invalid iden %d", iden);
+    }
+}
+
+static void
+p25_freq_report_missing_iden(unsigned int flags, int iden, const p25_iden_entry_t* entry) {
+    if ((flags & P25_FREQ_QUIET) == 0U) {
+        DSD_FPRINTF(stderr, "\n  P25 FREQ: missing iden %d params (populated=%d, base=%ld, spac=%d); refusing tune",
+                    iden, entry->populated, entry->base_freq, entry->chan_spac);
+    }
+}
+
+static void
+p25_freq_report_out_of_range(unsigned int flags, int iden, uint16_t chan16, long long freq_hz) {
+    if ((flags & P25_FREQ_QUIET) == 0U) {
+        DSD_FPRINTF(stderr, "\n  P25 FREQ: iden=%d ch=0x%04X computes %lld Hz, outside 1..%ld Hz; refusing tune", iden,
+                    chan16, freq_hz, DSD_TRUNK_FREQ_MAX_HZ);
+    }
+}
+
 /* @p flags: P25_FREQ_LEARN and P25_FREQ_QUIET. Without P25_FREQ_LEARN it resolves and writes no channel map row
    (process_channel_to_freq_unlearned()). */
 static long int
 p25_channel_to_freq_impl(const dsd_opts* opts, dsd_state* state, int channel, int mode, unsigned int flags,
                          p25_freq_trace_t* trace) {
-    const int learn = (flags & P25_FREQ_LEARN) != 0U;
-    const int report = (flags & P25_FREQ_QUIET) == 0U;
     p25_freq_trace_init(trace, channel);
     if (!state) {
         p25_freq_trace_set_source(trace, "invalid-state");
@@ -287,9 +309,7 @@ p25_channel_to_freq_impl(const dsd_opts* opts, dsd_state* state, int channel, in
     long int freq = 0;
     int iden = (chan16 >> 12) & 0xF;
     if (!p25_iden_valid(iden)) {
-        if (report) {
-            DSD_FPRINTF(stderr, "\n  P25 FREQ: invalid iden %d", iden);
-        }
+        p25_freq_report_invalid_iden(flags, iden);
         p25_freq_trace_set_source(trace, "invalid-iden");
         p25_freq_trace_set_failure(trace, "invalid-iden");
         return 0;
@@ -316,10 +336,7 @@ p25_channel_to_freq_impl(const dsd_opts* opts, dsd_state* state, int channel, in
     }
 
     if (!p25_iden_entry_ready(entry)) {
-        if (report) {
-            DSD_FPRINTF(stderr, "\n  P25 FREQ: missing iden %d params (populated=%d, base=%ld, spac=%d); refusing tune",
-                        iden, entry->populated, entry->base_freq, entry->chan_spac);
-        }
+        p25_freq_report_missing_iden(flags, iden, entry);
         p25_freq_trace_set_source(trace, use_tdma_denom ? "missing-iden-tdma" : "missing-iden-fdma");
         p25_freq_trace_set_failure(trace, "missing-iden-params");
         return 0;
@@ -333,10 +350,7 @@ p25_channel_to_freq_impl(const dsd_opts* opts, dsd_state* state, int channel, in
     const long long spac = entry->chan_spac;
     const long long freq_hz = (base * 5LL) + ((long long)step * spac * 125LL);
     if (base <= 0 || freq_hz <= 0 || freq_hz > DSD_TRUNK_FREQ_MAX_HZ) {
-        if (report) {
-            DSD_FPRINTF(stderr, "\n  P25 FREQ: iden=%d ch=0x%04X computes %lld Hz, outside 1..%ld Hz; refusing tune",
-                        iden, chan16, freq_hz, DSD_TRUNK_FREQ_MAX_HZ);
-        }
+        p25_freq_report_out_of_range(flags, iden, chan16, freq_hz);
         p25_freq_trace_set_computed(trace, state, iden, mode, use_tdma_denom, denom, base, spac, 0);
         p25_freq_trace_set_failure(trace, "freq-out-of-range");
         return 0;
@@ -349,7 +363,7 @@ p25_channel_to_freq_impl(const dsd_opts* opts, dsd_state* state, int channel, in
         DSD_FPRINTF(stderr, " (base5=%lldHz spac125=%lldHz denom=%d step=%d)", base * 5LL, spac * 125LL, denom, step);
     }
     /* freq is in 1..DSD_TRUNK_FREQ_MAX_HZ here (checked above), so only an ambiguous IDEN slot keeps it uncached. */
-    if (!ambiguous && learn) {
+    if (!ambiguous && (flags & P25_FREQ_LEARN) != 0U) {
         dsd_state_set_trunk_chan_freq(state, chan16, freq);
     }
     return freq;
