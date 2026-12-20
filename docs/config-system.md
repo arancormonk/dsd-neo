@@ -593,7 +593,7 @@ the session; they never write the process environment.
 | `soapy_bandwidth_hz` | INT (-1-20000000) | SoapySDR hardware bandwidth (`-1` profile/default, `0` driver auto) | `-1` |
 | `digital_resample` | ENUM | Resample the digital FSK stream to the resampler target (`auto|on|off`; empty, or any other value, is `auto`). Every source supports it, and a save always writes it, for every source, by the name of the policy it runs, `auto` included (`off"#` runs and saves as `auto`). At the start an `[input]` that names none runs `auto`; a config applied while the program runs keeps the running policy then | `auto` |
 | `file_path` | PATH | Input file path (WAV/BIN/RAW/SYM; `-` is stdin, and an `m17udp:` spec from `-i m17udp` is saved here as the input it is) | (empty) |
-| `file_sample_rate` | INT (8000-192000) | File sample rate (WAV/RAW) | `48000` |
+| `file_sample_rate` | INT (8000-192000) | File sample rate (WAV/RAW). A WAV's header rate replaces it for that file, and the decoder's symbol timing is set for the rate the file opens at | `48000` |
 | `tcp_host` | STRING | TCP PCM input host | `127.0.0.1` |
 | `tcp_port` | INT (1-65535) | TCP PCM input port | `7355` |
 | `udp_addr` | STRING | UDP bind address | `127.0.0.1` |

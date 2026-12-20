@@ -7466,6 +7466,25 @@ suite runs under this compiler.
     `FRAME_SYNC_INTERNAL_HELPERS`); the M17 encoders (`-fZ/-fB/-fP/-fU`) run their own loops, `-fZ` on the fixed WIDE
     front end (`IO_RTL_DEMOD_CONFIG`); signal search applies Auto itself, and scan rows and trunk-scan targets restore
     the set they captured.
+  - Starting symbol timing (issue #1027). Until the engine opens the input, `dsd_state::samplesPerSymbol` and
+    `symbolCenter` are base values in 48 kHz units (`dsd_state::symbol_timing_origin` says so): what `initState()`, a
+    preset or a manual selector (`-m2`, `-m3`, `-m4`) wrote. Nothing that reads options scales them for a rate: `-s`,
+    a config's `file_sample_rate` (`dsd_finalize_user_config_file_input_after_cli()`) and the setup wizard set the
+    rate only. `openAudioInDevice()`, the one open before a session runs, converts them once to the rate the opened
+    input runs at (the configured rate for a headerless file, stdin, TCP, UDP and a symbol capture; a WAV header's;
+    48 kHz for a `.rrc` file) and marks them live; Pulse runs them as they are and a radio output times itself. So
+    the result does not depend on option order or on which input was named while parsing, and a rate the open
+    replaces is rounded once. A preset applied before the open that has one symbol rate sets its own base timing
+    (`dsd_decode_mode_set_start_symbol_timing()`: the command line, a startup config, the wizard), also the presets
+    whose own code writes none; a multi-rate preset (`dsd_decode_mode_has_own_symbol_rate()` is 0: AUTO, TDMA, the
+    analog ones) leaves the timing, and so does every preset after a manual selector. Every startup writer of base
+    timing arms the mark again and every successful open clears it, so an embedding host's second session converts
+    once more and a bare rerun does not. A live config apply that names a mode and no file input settles the timing
+    after its input has settled (`cfg_settle_mode_symbol_timing()`): an unchanged mode keeps the session's, a new
+    single-rate mode gets its own at the running rate. Tests: `RUNTIME_CLI_PARSE` (`test_start_symbol_timing_*`),
+    `CORE_AUDIO_INPUT_RATE` (`test_first_open_converts_base_timing`), `RUNTIME_DECODE_MODE`
+    (`test_start_symbol_timing`), `RUNTIME_CONFIG_USER`, `APP_COMMAND_QUEUE`
+    (`test_mode_only_config_times_the_mode_for_the_rate`), `DECODE_PCM_START_TIMING`.
   - Decode presets (`include/dsd-neo/runtime/decode_mode.h`, `src/runtime/decode_mode.c`): the `-f` selector map is
     a table (`k_cli_presets`), and so are the presets (`k_decode_mode_presets`): `dsd_apply_decode_mode_preset()` looks
     the mode up before it changes anything, so a mode no preset implements (`DSDCFG_MODE_UNSET`, which a config's
@@ -7491,9 +7510,9 @@ suite runs under this compiler.
     and the voice channel frequencies, as the first switch found them), while the machine still follows the call
     (`ui_restore_tetra_follow()`; a carrier boundary meanwhile abandoned it), so its next tick does not drop the call as
     one another owner released, the receiver left on its traffic channel. `dsd_apply_decode_mode_symbol_timing()` refuses a mode no preset
-    implements the same way (it has no preset timing), and the config paths that call it for a file input
-    (`apply_file_input_symbol_timing()` in `config_user.cpp`, `cfg_file_runtime_apply_*()` in `app_command_queue.c`)
-    then rescale or keep the session's own timing
+    implements the same way (it has no preset timing), and the live config paths that call it for a file input
+    (`apply_file_input_symbol_timing()` in `config_user.cpp`, which only a live apply's stage runs, and
+    `cfg_file_runtime_apply_*()` in `app_command_queue.c`) then rescale or keep the session's own timing
     (`RUNTIME_DECODE_MODE`, `RUNTIME_CONFIG_USER`, `APP_COMMAND_QUEUE`). AM (`DSDCFG_MODE_AM` = 16, `-fM`, issue #524) is the last preset: the analog monitor
     with `analog_demod` AM, read back as AM by `dsd_infer_decode_mode_preset()`. AM needs an I/Q radio input, one rule
     for two phases: before the engine opens the input, `dsd_decode_mode_input_spec_is_iq()` reads the spec (an rtl,
