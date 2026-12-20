@@ -29,4 +29,8 @@ target_link_libraries(
         dsd-neo_feature_codec2
 )
 
-target_link_libraries(dsd-neo_proto_m17 PRIVATE dsd-neo_dsp dsd-neo_warnings)
+# The stream and BERT frames decode with the convolutional decoder in the NXDN library (nxdn_convolution.h).
+target_link_libraries(
+    dsd-neo_proto_m17
+    PRIVATE dsd-neo_dsp dsd-neo_proto_nxdn dsd-neo_warnings
+)

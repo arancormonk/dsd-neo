@@ -16158,21 +16158,29 @@ Call frequency and access-code provenance (issue #575). A call's canonical `freq
   Tables 5.2-1/5.2-2 define 0x48 as a conventional RDCH frame of UDCH structure carrying FACCH2, inbound (an SU's
   TX_REL ending a data call, STAT_REQ, REM_CON_REQ, HEAD_DLY: TS 1-B 4.2-4.4, 8.2); DCR also sends it, with a SACCH2 and
   two PICH/TCH halves in the same bits (from reporter samples only; ARIB STD-T98 is not at hand). The frame is read by
-  its checked content before anything of it is committed, with no effect from the probes: FACCH2 when its CRC-15
-  passes (with the hard-decision retry); else DCR when either PICH/TCH half passes its CRC-12; else FACCH2, whose
-  failure path then runs (the bound data call header dropped). The SACCH2's CRC-6 decides nothing (noise passes it one
-  time in 64), so a DCR frame whose two PICH/TCH halves both fail is read as a failed FACCH2 frame: a documented limit.
+  its checked content before anything of it is committed, with no effect from the probes. Both readings are decoded
+  (the FACCH2 with the hard-decision retry, the SACCH2 and both PICH/TCH halves): FACCH2 when its CRC-15 passes and
+  neither half passes its CRC-12; DCR when a half passes and the FACCH2 fails; FACCH2 when all fail, whose failure
+  path then runs (the bound data call header dropped). A checked FACCH2 (on either decode) is contested only by a half
+  whose CRC-12 checked on its soft decode: a hard-decision retry reads raw bits without their reliabilities, so an
+  erased bit could make it pass; with no soft-checked half the frame reads FACCH2. When the FACCH2 and a soft-checked
+  half both pass, one of them passed by
+  chance (a clean DCR frame's bits can decode to a FACCH2 word that passes): the reading is the one whose decode
+  departs from the smaller share of the received reliability of the sent bits it rests on: the reliabilities of the
+  sent bits that differ from the re-encoded decode over those of all its sent bits (`nxdn_sent_bits_changed()`, the
+  depuncture tables read the other way; `nxdn_lich48_pick()`, exact 64-bit cross-multiplication), over the FACCH2's
+  348, DCR's 144 for each soft-checked half plus the SACCH2's 60 when its CRC-6 checked on its soft decode. An erased
+  bit (reliability 0)
+  weighs nothing; a reading with no reliability on any sent bit cannot win against one that has some; a tie reads
+  FACCH2. Only such a frame is re-encoded. The SACCH2's CRC-6 decides nothing alone (noise passes it one time in 64), so a DCR frame whose two
+  PICH/TCH halves both fail is read as a failed FACCH2 frame: a documented limit.
   A FACCH2 reading breaks the ordinary SACCH superframe being assembled (`nxdn_sacch_break_superframe()`): a
   standalone FACCH2 frame carries no SACCH segment, so segments on either side of it are no one message. The decodes
   are kept in storage of `nxdn_frame()`'s own (`nxdn_lich48_probe`, outside the per-frame context initialisation,
-  written only by the reading) and the reading's channels commit them, so no field is decoded twice. A 0x48 frame whose
-  FACCH2 passes costs what a 0x49 frame does; any other also decodes the SACCH2 and both PICH/TCH halves, the DCR
-  reading and a noisy frame no check passes alike. A Viterbi decode starts from the path costs the decode before it
-  left (`CNXDNConvolution_start()`), so the reading decodes as each frame kind does: the FACCH2 as a FACCH2 frame; the
-  DCR channels as the DCR route decodes them (SACCH2, then each PICH/TCH half, each from the costs the one before
-  left) from the costs the frame began with (`CNXDNConvolution_save()` / `_restore()`), so the failed FACCH2 probe
-  steers none of them; and the reading that wins leaves its own decodes' costs (a FACCH2 reading, failed or not, those
-  of the FACCH2 decode). The banner prints after the reading ("JPN DCR" only for DCR, NXDN48 only; a frame dropped
+  written only by the reading) and the reading's channels commit them, so no field is decoded twice; the reading not
+  taken commits nothing. Every 0x48 frame decodes all four fields. Every Viterbi decode (`CNXDNConvolution_start()`, shared by
+  NXDN and M17) starts from the encoder's start state, state 0, so each probe decodes as it would alone and the
+  order of the decodes changes no field's result. The banner prints after the reading ("JPN DCR" only for DCR, NXDN48 only; a frame dropped
   before it is read prints the plain NXDN banner).
 - NXDN DCR SACCH2 superframe messages (`nxdn_handle_sacch2()`, `nxdn_dcr_note_part()` in `nxdn_data_call.c`). A
   multi-part message assembles in the packet data call buffer and completes only from parts 3, 2, 1 and 0, each

@@ -88,7 +88,6 @@
 #include <dsd-neo/protocol/m17/m17.h>
 #include <dsd-neo/protocol/nxdn/nxdn.h>
 #include <dsd-neo/protocol/nxdn/nxdn_cc_hunt.h>
-#include <dsd-neo/protocol/nxdn/nxdn_convolution.h>
 #include <dsd-neo/protocol/nxdn/nxdn_trunk_diag.h>
 #include <dsd-neo/protocol/p25/p25_crypto.h>
 #include <dsd-neo/protocol/p25/p25_sm_watchdog.h>
@@ -6401,7 +6400,6 @@ engine_run_session_reset(dsd_state* state) {
     init_rrc_filter_memory();
     dsd_symbol_matched_filter_reset(state);
     InitAllFecFunction();
-    CNXDNConvolution_init();
 }
 
 /* The run's outputs before it starts (issue #1023). From here to the run's start, the text logs' records wait in one
