@@ -963,10 +963,11 @@ mbe_out_creation_failed(const mbe_out_slot* s, const char* what) {
    truncated, so the next nonce is tried. NULL, with the failure recorded, when none can be created. */
 static FILE*
 mbe_out_open_new_file(dsd_opts* opts, const mbe_out_slot* s, const char* ext) {
+    const time_t now = dsd_decode_time();
     char timestr[7];
     char datestr[9];
-    (void)dsd_format_local_datetime(dsd_decode_time(), DSD_LOCAL_DATETIME_TIME_COMPACT, timestr, sizeof timestr);
-    (void)dsd_format_local_datetime(dsd_decode_time(), DSD_LOCAL_DATETIME_DATE_COMPACT, datestr, sizeof datestr);
+    (void)dsd_format_local_datetime(now, DSD_LOCAL_DATETIME_TIME_COMPACT, timestr, sizeof timestr);
+    (void)dsd_format_local_datetime(now, DSD_LOCAL_DATETIME_DATE_COMPACT, datestr, sizeof datestr);
 
     for (int attempt = 0; attempt < MBE_OUT_CREATE_ATTEMPTS; attempt++) {
         //random element of filename, so two files won't overwrite one another
@@ -1271,10 +1272,11 @@ open_wav_file(char* dir, char* temp_filename, size_t temp_filename_size, uint16_
 
     const unsigned long long token = (unsigned long long)wav_temp_token();
     const unsigned long long seq = (unsigned long long)dsd_atomic_u64_fetch_add_relaxed(&s_wav_temp_seq, 1U);
+    const time_t now = dsd_decode_time();
     char datestr[9];
     char timestr[7];
-    (void)dsd_format_local_datetime(dsd_decode_time(), DSD_LOCAL_DATETIME_DATE_COMPACT, datestr, sizeof datestr);
-    (void)dsd_format_local_datetime(dsd_decode_time(), DSD_LOCAL_DATETIME_TIME_COMPACT, timestr, sizeof timestr);
+    (void)dsd_format_local_datetime(now, DSD_LOCAL_DATETIME_DATE_COMPACT, datestr, sizeof datestr);
+    (void)dsd_format_local_datetime(now, DSD_LOCAL_DATETIME_TIME_COMPACT, timestr, sizeof timestr);
 
     int written = 0;
     if (ext == 0) {
@@ -2075,10 +2077,11 @@ openSymbolOutFile(dsd_opts* opts, dsd_state* state) {
 
 int
 open_auto_symbol_out_file(dsd_opts* opts, dsd_state* state) {
+    const time_t now = dsd_decode_time();
     char timestr[7];
     char datestr[9];
-    (void)dsd_format_local_datetime(dsd_decode_time(), DSD_LOCAL_DATETIME_TIME_COMPACT, timestr, sizeof timestr);
-    (void)dsd_format_local_datetime(dsd_decode_time(), DSD_LOCAL_DATETIME_DATE_COMPACT, datestr, sizeof datestr);
+    (void)dsd_format_local_datetime(now, DSD_LOCAL_DATETIME_TIME_COMPACT, timestr, sizeof timestr);
+    (void)dsd_format_local_datetime(now, DSD_LOCAL_DATETIME_DATE_COMPACT, datestr, sizeof datestr);
     DSD_SNPRINTF(opts->symbol_out_file, sizeof(opts->symbol_out_file), "%s_%s_dibit_capture.bin", datestr, timestr);
     return open_symbol_out_file_as(opts, state, 1);
 }

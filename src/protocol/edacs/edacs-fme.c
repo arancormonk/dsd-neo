@@ -42,7 +42,6 @@
 #include <dsd-neo/core/sync_patterns.h>
 #include <dsd-neo/core/synctype_ids.h>
 #include <dsd-neo/core/talkgroup_policy.h>
-#include <dsd-neo/core/time_format.h>
 #include <dsd-neo/dsp/analog_audio.h>
 #include <dsd-neo/dsp/analog_rx.h>
 #include <dsd-neo/dsp/frame_sync.h>
@@ -3267,11 +3266,6 @@ edacs(dsd_opts* opts, dsd_state* state) {
     edacs_init_afs_layout(state);
     int decoded = 0;
 
-    char timestr[7];
-    char datestr[9];
-    (void)dsd_format_local_datetime(dsd_decode_time(), DSD_LOCAL_DATETIME_TIME_COMPACT, timestr, sizeof timestr);
-    (void)dsd_format_local_datetime(dsd_decode_time(), DSD_LOCAL_DATETIME_DATE_COMPACT, datestr, sizeof datestr);
-
     int edacs_bit[241] = {0}; //zero out bit array and collect bits into it.
     const uint32_t carrier_seq = state->carrier_seq;
     edacs_collect_bits(opts, state, edacs_bit);
@@ -3307,9 +3301,6 @@ edacs(dsd_opts* opts, dsd_state* state) {
     }
 
 EDACS_END:
-
-    (void)timestr;
-    (void)datestr;
 
     DSD_FPRINTF(stderr, "\n");
 

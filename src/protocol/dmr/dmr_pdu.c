@@ -32,6 +32,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include <time.h>
 #include "dmr_ars.h"
 #include "dmr_pdu_internal.h"
 #include "dmr_text.h"
@@ -1923,10 +1924,11 @@ dmr_pdu_write_location_row(const dsd_opts* opts, const dsd_position_fix* fix) {
     if (opts->lrrp_file_output != 1) {
         return;
     }
+    const time_t now = dsd_decode_time();
     char timestr[9];
     char datestr[11];
-    (void)dsd_format_local_datetime(dsd_decode_time(), DSD_LOCAL_DATETIME_TIME_COLON, timestr, sizeof timestr);
-    (void)dsd_format_local_datetime(dsd_decode_time(), DSD_LOCAL_DATETIME_DATE_SLASH, datestr, sizeof datestr);
+    (void)dsd_format_local_datetime(now, DSD_LOCAL_DATETIME_TIME_COLON, timestr, sizeof timestr);
+    (void)dsd_format_local_datetime(now, DSD_LOCAL_DATETIME_DATE_SLASH, datestr, sizeof datestr);
     FILE* pFile = dsd_fopen_private(opts->lrrp_out_file, "a");
     if (pFile == NULL) {
         return;

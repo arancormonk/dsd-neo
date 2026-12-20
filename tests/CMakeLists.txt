@@ -10848,6 +10848,40 @@ if(NOT APPLE AND NOT WIN32 AND (CMAKE_C_COMPILER_ID MATCHES "GNU|Clang"))
     )
 endif()
 
+# A location-file row or a file name stamps its date and time from one clock read, so a stamp taken across local
+# midnight never pairs one day's date with the other day's time. GNU ld --wrap gives the decode clock a midnight at
+# every read.
+if(NOT APPLE AND NOT WIN32 AND (CMAKE_C_COMPILER_ID MATCHES "GNU|Clang"))
+    add_executable(
+        dsd-neo_test_core_stamp_one_clock_read
+        core/test_core_stamp_one_clock_read.c
+    )
+    target_include_directories(
+        dsd-neo_test_core_stamp_one_clock_read
+        PRIVATE
+            ${PROJECT_SOURCE_DIR}/include
+            ${PROJECT_SOURCE_DIR}/tests/test_support
+    )
+    target_link_libraries(
+        dsd-neo_test_core_stamp_one_clock_read
+        PRIVATE
+            "-Wl,--start-group"
+            ${_DSD_RUNTIME_CLI_PARSE_LIBS}
+            "-Wl,--end-group"
+            ${LIBS}
+            dsd-neo_fec
+            dsd-neo_test_support
+    )
+    target_link_options(
+        dsd-neo_test_core_stamp_one_clock_read
+        PRIVATE -Wl,--wrap=dsd_decode_time
+    )
+    add_test(
+        NAME CORE_STAMP_ONE_CLOCK_READ
+        COMMAND dsd-neo_test_core_stamp_one_clock_read
+    )
+endif()
+
 add_executable(dsd-neo_test_bit_packing_bounds core/test_bit_packing_bounds.c)
 target_include_directories(
     dsd-neo_test_bit_packing_bounds
