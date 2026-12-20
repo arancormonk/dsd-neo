@@ -15683,7 +15683,11 @@ neighbors that differ only in WACN, followed by an announcement without one, ref
 An announcement heard once whose identifier arrives after the 5 minutes has to be announced again. A neighbor's
 identity includes its System ID in every form that carries one: the TSBK Adjacent Status Broadcast (0x3C, decoded as
 the bridged 0x7C) carries it after the C/F/V/A flags (TIA-102.AABC-D Fig. 6.2.2-1), so neighbors of two known systems with
-one RFSS and site stay apart (the neighbor table still takes a System ID of 0 for an unknown one and merges it); the bridged 0x7E is still read without one. Tests: `P25_PENDING_ANNOUNCEMENTS`,
+one RFSS and site stay apart (the neighbor table still takes a System ID of 0 for an unknown one and merges it); the bridged 0x7E is still read without one. The Phase 2 Adjacent Status Broadcast -
+Extended - Explicit (MAC 0xFE, 15 octets) has a Reserved/Length octet after the opcode (TIA-102.BBAD-A Fig. 55), so its
+LRA is octet 3 and its WACN octets 13-15; it was read one octet early, the Length taken for the LRA. It is the only one
+of the site broadcasts with that octet (0xE9, 0xFA, 0xFB and 0xFC have none; 0xF3 has one and skips it). Tests:
+`P25_PENDING_ANNOUNCEMENTS`,
 `P25_P2_VPDU_CORE`, `P25_CC_BLOCK_PHASE`, `P25_LCW_SITE_BROADCASTS`.
 
 P25 link control that did not pass a hard RS decode. Link control (LDU1, TDULC) has RS(24,12,13) and an inner Hamming

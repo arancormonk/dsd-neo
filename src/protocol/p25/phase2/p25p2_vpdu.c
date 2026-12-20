@@ -4384,15 +4384,16 @@ p25p2_vpdu_iter_block_51(p25p2_vpdu_ctx* ctx) {
     UNUSED4(type, mac_res, len_c, slot);
 
     if (MAC[1 + len_a] == 0xFE) {
-        int lra = MAC[2 + len_a];
-        int cfva = MAC[3 + len_a] >> 4;
-        int lsysid = ((MAC[3 + len_a] & 0xF) << 8) | MAC[4 + len_a];
-        int rfssid = MAC[5 + len_a];
-        int siteid = MAC[6 + len_a];
-        int channelt = (MAC[7 + len_a] << 8) | MAC[8 + len_a];
-        int channelr = (MAC[9 + len_a] << 8) | MAC[10 + len_a];
-        int sysclass = MAC[11 + len_a];
-        int lwacn = (MAC[12 + len_a] << 12) | (MAC[13 + len_a] << 4) | ((MAC[14 + len_a] & 0xF0) >> 4);
+        /* TIA-102.BBAD-A Figure 55: octet 2 is Reserved and Length (15), so the LRA is octet 3 (issue #1136). */
+        int lra = MAC[3 + len_a];
+        int cfva = MAC[4 + len_a] >> 4;
+        int lsysid = ((MAC[4 + len_a] & 0xF) << 8) | MAC[5 + len_a];
+        int rfssid = MAC[6 + len_a];
+        int siteid = MAC[7 + len_a];
+        int channelt = (MAC[8 + len_a] << 8) | MAC[9 + len_a];
+        int channelr = (MAC[10 + len_a] << 8) | MAC[11 + len_a];
+        int sysclass = MAC[12 + len_a];
+        int lwacn = (MAC[13 + len_a] << 12) | (MAC[14 + len_a] << 4) | ((MAC[15 + len_a] & 0xF0) >> 4);
         DSD_FPRINTF(stderr, "\n Adjacent Status Broadcast - Extended Explicit\n");
         DSD_FPRINTF(stderr,
                     "  LRA [%02X] RFSS[%03d] SITE [%03d] SYSID [%03X] CHAN-T [%04X] CHAN-R [%04X] SSC [%02X] WACN "
