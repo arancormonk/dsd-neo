@@ -21,6 +21,7 @@
 #include <dsd-neo/platform/posix_compat.h>
 #include <dsd-neo/platform/sockets.h>
 #include <dsd-neo/runtime/analog_channel.h>
+#include <dsd-neo/runtime/config.h>
 #include <dsd-neo/runtime/rtl_stream_io_hooks.h>
 #include <dsd-neo/runtime/rtl_stream_metrics_hooks.h>
 #include <dsd-neo/runtime/shutdown.h>
@@ -32,6 +33,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include "dsd-neo/core/safe_api.h"
+#include "test_env.h"
 
 static uint32_t g_stream_generation = 1;
 static int g_output_kind = RTL_STREAM_OUTPUT_FSK_DISCRIMINATOR;
@@ -1471,7 +1473,10 @@ test_spans_and_the_nudge_keep_the_recorded_symbol_rate(dsd_opts* opts, dsd_state
     expect_int(label, "the discriminator's span", state->samplesPerSymbol, 10);
     expect_int(label, "after FSK discriminator reads", state->symbol_timing_symbol_rate_hz, 1234);
 
-    /* The monitor output on C4FM with no sync: six reads past the deadband nudge the centre one sample right. */
+    /* The monitor output on C4FM with no sync: a bias held past the deadband nudges the centre one sample right. The
+       nudge is off while the slicer's window is frozen (DSD_NEO_WINDOW_FREEZE), so the caller's setting is set aside. */
+    (void)dsd_test_unsetenv("DSD_NEO_WINDOW_FREEZE");
+    dsd_neo_config_init();
     reset_stream_fixture();
     reset_decoder_fixture(opts, state, rtl_context);
     g_output_kind = RTL_STREAM_OUTPUT_AUDIO_MONITOR;
@@ -1483,7 +1488,9 @@ test_spans_and_the_nudge_keep_the_recorded_symbol_rate(dsd_opts* opts, dsd_state
     state->symbol_timing_symbol_rate_hz = 1234;
     install_metrics_hooks(1);
     g_timing_bias = 2048;
-    for (int i = 0; i < 6; i++) {
+    /* The nudge wants the bias to hold for six reads and waits out a cooldown the slicer keeps across sessions, so
+       read until the centre moves; a second nudge is at least eighteen reads further on. */
+    for (int i = 0; i < 40 && state->symbolCenter == 4; i++) {
         (void)getSymbol(opts, state, 0);
     }
     g_timing_bias = 0;

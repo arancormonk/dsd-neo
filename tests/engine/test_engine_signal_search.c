@@ -3088,6 +3088,7 @@ test_auto_visit_starts_on_4800_c4fm(dsd_opts* o, dsd_state* s, const dsd_signal_
 static struct {
     unsigned int live_hz, fsk_hz, cqpsk_hz;
     int analog, env_cqpsk;
+    dsd_state* reseed; /* when set, a landing-rate query overwrites this state's recorded symbol rate */
 } front_end;
 
 static unsigned int
@@ -3102,6 +3103,10 @@ front_end_family_landing_after_pending(void) {
 
 static unsigned int
 front_end_rate_for_family(int f, int cqpsk_enable, int symbol_rate_hz, int cqpsk_explicit) {
+    if (front_end.reseed) {
+        /* A timing writer asks for its landing rate right before it writes: a record it does not replace shows. */
+        front_end.reseed->symbol_timing_symbol_rate_hz = 777;
+    }
     if (f != DSD_RX_FAMILY_DIGITAL || symbol_rate_hz <= 0) {
         return 0U;
     }
@@ -3194,6 +3199,10 @@ test_typed_visit_timed_for_its_landing(dsd_opts* o, dsd_state* s, const dsd_sign
         put_timing(s, DSD_FRAME_SYNC_SPS_PROFILE_4800_4, 5, 2, 1);
         s->symbol_timing_symbol_rate_hz = 1234;
         start_tag_session(o, s, &one);
+        /* Scan mode times the row as it enters it and the typed visit times it again for its landing, each after
+           asking the front end for that landing's rate: reseeded there, the record shows that the last writer set
+           it. */
+        front_end.reseed = s;
         visit_strongest(o, s);
         assert(status.phase == DSD_SEARCH_IDENTIFYING);
         assert(retune_family.family == DSD_RX_FAMILY_DIGITAL && retune_family.cqpsk_explicit == 1);
@@ -3203,6 +3212,7 @@ test_typed_visit_timed_for_its_landing(dsd_opts* o, dsd_state* s, const dsd_sign
         next_visit(o, s);
         assert(timing_is(s, typed[i][1], typed[i][2], typed[i][3], typed[i][4]));
         assert(s->symbol_timing_symbol_rate_hz == typed_symbol_rate_hz[i]);
+        front_end.reseed = NULL;
         stop_tag_session(o, s);
         assert(timing_is(s, DSD_FRAME_SYNC_SPS_PROFILE_4800_4, 5, 2, 1));
         assert(s->symbol_timing_symbol_rate_hz == 1234);
