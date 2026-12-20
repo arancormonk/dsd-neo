@@ -1223,9 +1223,9 @@ void dsd_apply_user_config_to_opts_pre_cli(const dsdneoUserConfig* cfg, dsd_opts
  *
  * @param cfg User config to finalize.
  * @param opts Decoder options to mutate.
- * @param state Decoder state to mutate.
+ * @param state Decoder state; only required to be there.
  */
-void dsd_finalize_user_config_file_input_after_cli(const dsdneoUserConfig* cfg, dsd_opts* opts, dsd_state* state);
+void dsd_finalize_user_config_file_input_after_cli(const dsdneoUserConfig* cfg, dsd_opts* opts, const dsd_state* state);
 
 /**
  * @brief Snapshot current opts/state into a user config (for save/print).

@@ -4862,22 +4862,6 @@ live_scanner_release_rtl(dsd_opts* opts, dsd_state* state) {
     opts->rtl_needs_restart = 0;
 }
 
-/* A radio stream started: its symbol timing is carried from the rate it is recorded at (base values in 48 kHz units
-   at a session's start, issue #1027) to the stream's output rate, before frame sync first reads it. The hunt picks its
-   first profile by matching the timing against that rate, so 10 samples per symbol read at a 24 kHz output named the
-   2400 profile, and AUTO started there instead of on 4800. The slicer's own rescale starts from the rate noted here,
-   at 48 kHz too: its record outlives a session, and an earlier one may have left another rate. */
-static void
-live_scanner_convert_symbol_timing(dsd_state* state) {
-    /* The rate frame sync reads (frame_sync_current_demod_rate()), through the same hook. */
-    const int rate_hz = (int)dsd_rtl_stream_metrics_hook_output_rate_hz();
-    if (rate_hz <= 0) {
-        return;
-    }
-    dsd_state_rescale_symbol_timing(state, dsd_state_symbol_timing_rate(state), rate_hz);
-    dsd_symbol_note_timing_rate(rate_hz);
-}
-
 /* Open and start the radio stream of an RTL input: 0 started and ready, 1 a stop came while its receiver set up (the
    stream is released and the run unwinds as a stop), -1 it failed. */
 static int
@@ -4918,7 +4902,9 @@ live_scanner_start_rtl_if_needed(dsd_opts* opts, dsd_state* state) {
         }
         opts->rtl_started = 1;
         opts->rtl_needs_restart = 0;
-        live_scanner_convert_symbol_timing(state);
+        /* The starting symbol timing, base values in 48 kHz units, goes to the output rate the stream started on
+           before frame sync first reads it (issue #1027): the rate frame sync reads, through the same hook. */
+        dsd_symbol_follow_stream_rate(state, (int)dsd_rtl_stream_metrics_hook_output_rate_hz());
         /* The decoder writes its gate at its first settle: a channel the open ran closed (a tune of its own was
            outstanding) opens then (issue #899). */
         dsd_engine_receiver_gate_due();

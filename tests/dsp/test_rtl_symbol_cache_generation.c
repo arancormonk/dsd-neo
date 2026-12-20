@@ -784,6 +784,47 @@ test_return_to_radio_rescales_from_the_pcm_rate(dsd_opts* opts, dsd_state* state
     expect_int("radio return", "and only once", g_rescale_calls, 1);
 }
 
+/*
+ * Issue #1027: a radio stream's start carries the symbol timing to its output rate and tells the monitor's rescale that
+ * rate (dsd_symbol_follow_stream_rate()), at 48 kHz too. The rescale's record of the last rate outlives a session: a
+ * 24 kHz session followed, in the same process, by a fresh one at 48 kHz left it at 24000, and the first symbol of the
+ * second session rescaled its 48 kHz timing from there, to twice the samples a symbol.
+ */
+static void
+test_stream_start_tells_the_rescale_its_rate(dsd_opts* opts, dsd_state* state, void* rtl_context) {
+    reset_stream_fixture();
+    reset_decoder_fixture(opts, state, rtl_context);
+    g_output_kind = RTL_STREAM_OUTPUT_AUDIO_MONITOR;
+    state->rf_mod = 0;
+
+    /* The first session: a stream at 24 kHz. */
+    g_output_rate_hz = 24000U;
+    state->samplesPerSymbol = 10;
+    state->symbolCenter = 4;
+    state->symbol_timing_rate_hz = 48000;
+    dsd_symbol_follow_stream_rate(state, 24000);
+    expect_int("stream start", "the timing at the 24 kHz stream's rate", state->samplesPerSymbol, 5);
+    expect_int("stream start", "the state records that rate", state->symbol_timing_rate_hz, 24000);
+    g_rescale_calls = 0;
+    (void)getSymbol(opts, state, 0);
+    expect_int("stream start", "no second rescale on the stream", g_rescale_calls, 0);
+
+    /* The next session, on a fresh state: a stream at 48 kHz. */
+    g_output_rate_hz = 48000U;
+    state->samplesPerSymbol = 10;
+    state->symbolCenter = 4;
+    state->symbol_timing_rate_hz = 48000;
+    dsd_symbol_follow_stream_rate(state, 48000);
+    g_rescale_calls = 0;
+    (void)getSymbol(opts, state, 0);
+    expect_int("stream start", "the 48 kHz session's timing is not rescaled from the last session's rate",
+               g_rescale_calls, 0);
+    expect_int("stream start", "and stays 10 samples a symbol", state->samplesPerSymbol, 10);
+    dsd_symbol_follow_stream_rate(NULL, 48000);
+    dsd_symbol_follow_stream_rate(state, 0);
+    expect_int("stream start", "no rate changes nothing", state->symbol_timing_rate_hz, 48000);
+}
+
 static const char*
 mode_label(int replay) {
     return replay ? "paced replay" : "live";
@@ -1756,6 +1797,7 @@ main(void) {
     test_analog_block_follows_typed_row_leave(&opts, &state, &fake_rtl_context);
     test_digital_decoder_collects_any_monitor(&opts, &state, &fake_rtl_context);
     test_return_to_radio_rescales_from_the_pcm_rate(&opts, &state, &fake_rtl_context);
+    test_stream_start_tells_the_rescale_its_rate(&opts, &state, &fake_rtl_context);
     test_rtl_rate_round_trip_inside_one_symbol(&opts, &state, &fake_rtl_context);
     test_rtl_raw_wav_level(&opts, &state, &fake_rtl_context);
     dsd_udp_audio_hooks_set((dsd_udp_audio_hooks){0});

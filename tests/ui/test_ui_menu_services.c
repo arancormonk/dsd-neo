@@ -30,6 +30,7 @@
 #include <dsd-neo/core/state_ext.h>
 #include <dsd-neo/core/talkgroup_policy.h>
 #include <dsd-neo/dsp/demod_pipeline.h>
+#include <dsd-neo/dsp/symbol.h>
 #include <dsd-neo/engine/analog_call.h>
 #include <dsd-neo/engine/channel_scan.h>
 #include <dsd-neo/engine/frame_processing.h>
@@ -944,6 +945,24 @@ rtl_stream_create(dsd_opts* opts, RtlSdrContext** out_ctx) {
     return g_rtl_create_result;
 }
 
+/* The output rate the started stream reports, and the symbol timing's follow of it (issue #1027): the rate the service
+   handed over at its last start, and how many starts did. */
+static uint32_t g_rtl_output_rate_hz = 48000U;
+static int g_follow_stream_rate_calls;
+static int g_follow_stream_rate_hz;
+
+uint32_t
+rtl_stream_output_rate(const RtlSdrContext* ctx) {
+    return ctx ? g_rtl_output_rate_hz : 0U;
+}
+
+void
+dsd_symbol_follow_stream_rate(dsd_state* state, int rate_hz) {
+    (void)state;
+    g_follow_stream_rate_calls++;
+    g_follow_stream_rate_hz = rate_hz;
+}
+
 int
 rtl_stream_start_gated(RtlSdrContext* ctx, const rtl_stream_start_gate* start_gate) {
     (void)ctx;
@@ -1790,8 +1809,10 @@ test_tune_and_start_run_the_carrier_boundary(void) {
     g_stream_source_notes = 0;
     g_scan_stream_reopened_calls = 0;
     g_scan_stream_reopened_opened = -1;
+    g_follow_stream_rate_calls = 0;
     rc |= expect_int("failed start", svc_rtl_restart(&opts, &state), -1);
     rc |= expect_int("a failed start notes no source", g_stream_source_notes, 0);
+    rc |= expect_int("a failed start carries no timing to a rate", g_follow_stream_rate_calls, 0);
     /* Issue #644: a failed start tells the scans nothing: the recovery a failed change runs next decides, once its
        own start ran (its stream opened, or nothing did). */
     rc |= expect_int("a failed start leaves the scans' note", g_scan_stream_reopened_calls, 0);
@@ -1801,7 +1822,15 @@ test_tune_and_start_run_the_carrier_boundary(void) {
     rc |= expect_int("that nothing opened", g_scan_stream_reopened_opened, 0);
     g_rtl_create_result = 0;
     g_rtl_start_result = 0;
+    /* Issue #1027: a stream that starts during the session, at whatever output rate, has the symbol timing carried
+       to that rate before frame sync reads it (a restart to another bandwidth left it at the old stream's rate, where
+       it named another hunt profile). */
+    g_follow_stream_rate_calls = 0;
+    g_rtl_output_rate_hz = 24000U;
     rc |= expect_int("started stream", svc_rtl_restart(&opts, &state), 0);
+    rc |= expect_int("a start carries the timing to its stream's rate", g_follow_stream_rate_calls, 1);
+    rc |= expect_int("the rate the stream runs at", g_follow_stream_rate_hz, 24000);
+    g_rtl_output_rate_hz = 48000U;
     rc |= expect_int("a start notes its source", g_stream_source_notes, 1);
     rc |= expect_int("under the restart's guard", g_stream_source_guarded, 1);
     /* Issue #644: a restart of a running stream tells the scans before it stops, so they note a pending tune, and once
@@ -1812,6 +1841,8 @@ test_tune_and_start_run_the_carrier_boundary(void) {
     g_scan_stream_reopened_opened = -1;
     const int starts = g_rtl_start_calls;
     rc |= expect_int("restarted stream", svc_rtl_restart(&opts, &state), 0);
+    rc |= expect_int("a restart carries the timing again", g_follow_stream_rate_calls, 2);
+    rc |= expect_int("to the new stream's rate", g_follow_stream_rate_hz, 48000);
     rc |= expect_int("the scans are told before the stop", g_scan_stream_stopping_before_stop, 3);
     rc |= expect_int("and after the start", g_scan_stream_reopened_calls, 3);
     rc |= expect_int("once the stream started", g_scan_stream_reopened_after_starts, starts + 1);

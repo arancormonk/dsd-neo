@@ -91,6 +91,18 @@ void dsd_symbol_analog_block_reset(dsd_state* state);
  */
 void dsd_symbol_note_timing_rate(int rate_hz);
 
+/**
+ * @brief A radio stream started, or started again, at @p rate_hz: carry the symbol timing to it (issue #1027).
+ *
+ * The timing goes from the rate the state records it at (base values in 48 kHz units at a session's start, the last
+ * stream's rate after a restart) to the stream's output rate, before frame sync next reads it: the hunt picks a
+ * profile by matching the timing against the output rate, so timing left at another rate names another profile
+ * (10 samples per symbol read at 24 kHz is the 2400 profile, 5 read at 48 kHz the 9600 one). The slicer's own rescale
+ * starts from the rate noted here (dsd_symbol_note_timing_rate()), whose record outlives a session. Nothing changes
+ * when the rate is the recorded one. A NULL @p state or a rate of 0 does nothing.
+ */
+void dsd_symbol_follow_stream_rate(dsd_state* state, int rate_hz);
+
 #ifdef __cplusplus
 }
 #endif

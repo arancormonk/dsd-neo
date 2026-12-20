@@ -4979,59 +4979,65 @@ test_mode_only_config_times_the_mode_for_the_rate(void) {
     };
 
     int rc = 0;
-    static dsd_opts opts;
-    static dsd_state state;
-    static dsdneoUserConfig cfg;
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(dsd_opts));
+    dsd_state* state = (dsd_state*)calloc(1, sizeof(dsd_state));
+    dsdneoUserConfig* cfg = (dsdneoUserConfig*)calloc(1, sizeof(dsdneoUserConfig));
     dsd_test_temp_cwd cwd;
-    if (dsd_test_temp_cwd_enter(&cwd, "dsdneo_ui_config_mode_timing") != 0) {
-        return expect_true("mode timing temp directory", 0);
+    if (!opts || !state || !cfg || dsd_test_temp_cwd_enter(&cwd, "dsdneo_ui_config_mode_timing") != 0) {
+        free(opts);
+        free(state);
+        free(cfg);
+        return expect_true("mode timing fixture and temp directory", 0);
     }
     rc |= write_pcm16_wav("voice.wav", 96000U, 8U);
     for (int capture = 0; capture <= 1; capture++) {
         for (size_t i = 0; i < sizeof k_rows / sizeof k_rows[0]; i++) {
             char tag[128];
             DSD_SNPRINTF(tag, sizeof tag, "mode timing, %s%s", k_rows[i].tag, capture ? " (symbol capture)" : "");
-            init_test_context(&opts, &state);
+            init_test_context(opts, state);
             (void)post_string(DSD_APP_CMD_INPUT_WAV_SET, "voice.wav");
-            rc |= expect_int(tag, dsd_app_drain_cmds(&opts, &state), 1);
-            rc |= expect_int(tag, dsd_opts_effective_input_rate(&opts), 96000);
+            rc |= expect_int(tag, dsd_app_drain_cmds(opts, state), 1);
+            rc |= expect_int(tag, dsd_opts_effective_input_rate(opts), 96000);
             if (capture) {
                 /* A paced .bin capture runs at the same configured rate; its pace is the timing over that rate. */
-                closeAudioInDevice(&opts);
-                opts.audio_in_type = AUDIO_IN_SYMBOL_BIN;
-                DSD_SNPRINTF(opts.audio_in_dev, sizeof opts.audio_in_dev, "%s", "capture.bin");
+                closeAudioInDevice(opts);
+                opts->audio_in_type = AUDIO_IN_SYMBOL_BIN;
+                DSD_SNPRINTF(opts->audio_in_dev, sizeof opts->audio_in_dev, "%s", "capture.bin");
             }
             (void)dsd_apply_decode_mode_preset((dsdneoUserDecodeMode)k_rows[i].session_mode,
-                                               DSD_DECODE_PRESET_PROFILE_CLI, &opts, &state);
-            state.samplesPerSymbol = k_rows[i].sps;
-            state.symbolCenter = k_rows[i].center;
-            state.jitter = 5;
+                                               DSD_DECODE_PRESET_PROFILE_CLI, opts, state);
+            state->samplesPerSymbol = k_rows[i].sps;
+            state->symbolCenter = k_rows[i].center;
+            state->jitter = 5;
 
-            DSD_MEMSET(&cfg, 0, sizeof cfg);
-            cfg.has_mode = 1;
-            cfg.decode_mode = (dsdneoUserDecodeMode)k_rows[i].config_mode;
-            rc |= expect_true(tag, dsd_app_command_apply_config(&cfg) > 0);
-            rc |= expect_int(tag, dsd_app_drain_cmds(&opts, &state), 1);
+            DSD_MEMSET(cfg, 0, sizeof *cfg);
+            cfg->has_mode = 1;
+            cfg->decode_mode = (dsdneoUserDecodeMode)k_rows[i].config_mode;
+            rc |= expect_true(tag, dsd_app_command_apply_config(cfg) > 0);
+            rc |= expect_int(tag, dsd_app_drain_cmds(opts, state), 1);
             rc |= expect_int(tag, dsd_app_command_test_last_failed(), 0);
-            rc |= expect_int(tag, (int)dsd_infer_decode_mode_preset_exact(&opts), k_rows[i].config_mode);
-            rc |= expect_int(tag, dsd_opts_current_input_timing_rate(&opts), 96000);
-            if (state.samplesPerSymbol != k_rows[i].want_sps || state.symbolCenter != k_rows[i].want_center
-                || state.jitter != k_rows[i].want_jitter) {
-                DSD_FPRINTF(stderr, "FAIL: %s: %d/%d jitter %d, want %d/%d jitter %d\n", tag, state.samplesPerSymbol,
-                            state.symbolCenter, state.jitter, k_rows[i].want_sps, k_rows[i].want_center,
+            rc |= expect_int(tag, (int)dsd_infer_decode_mode_preset_exact(opts), k_rows[i].config_mode);
+            rc |= expect_int(tag, dsd_opts_current_input_timing_rate(opts), 96000);
+            if (state->samplesPerSymbol != k_rows[i].want_sps || state->symbolCenter != k_rows[i].want_center
+                || state->jitter != k_rows[i].want_jitter) {
+                DSD_FPRINTF(stderr, "FAIL: %s: %d/%d jitter %d, want %d/%d jitter %d\n", tag, state->samplesPerSymbol,
+                            state->symbolCenter, state->jitter, k_rows[i].want_sps, k_rows[i].want_center,
                             k_rows[i].want_jitter);
                 rc |= 1;
             }
             if (capture) {
-                opts.audio_in_type = AUDIO_IN_PULSE;
+                opts->audio_in_type = AUDIO_IN_PULSE;
             } else {
-                closeAudioInDevice(&opts);
+                closeAudioInDevice(opts);
             }
-            freeState(&state);
+            freeState(state);
         }
     }
     (void)remove("voice.wav");
     rc |= expect_int("mode timing temp directory removed", dsd_test_temp_cwd_leave(&cwd), 0);
+    free(opts);
+    free(state);
+    free(cfg);
     return rc;
 }
 

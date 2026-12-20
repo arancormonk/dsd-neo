@@ -11127,6 +11127,9 @@ test_start_symbol_timing_on_a_reused_state(void) {
         {{"dsd-neo", "-s", "48000", "-i", "{in}"}, 10, 4},         /* then a 48 kHz file */
         {{"dsd-neo", "-fi", "-s", "96000", "-i", "{in}"}, 40, 18}, /* NXDN48 at 96 kHz */
         {{"dsd-neo", "-ft", "-mc", "-i", "{in}"}, 20, 8},          /* then TDMA: no decoder of its runs at 2400 */
+        {{"dsd-neo", "-fs", "-s", "44100", "-i", "{in}"}, 9, 4},
+        /* then TDMA at another rate keeps DMR's profile as its 48 kHz values: 40, not 9 rounded again to 39 */
+        {{"dsd-neo", "-ft", "-mc", "-s", "192000", "-i", "{in}"}, 40, 16},
     };
 
     int rc = 0;

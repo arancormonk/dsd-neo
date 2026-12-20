@@ -88,6 +88,9 @@ static int g_fake_rtl_context = 0;
 /* The output rate the started stream reports (issue #1027), and the symbol timing the start hook found: the run
    carries its starting timing to that rate before the session starts. */
 static unsigned int g_rtl_output_rate_hz = 48000U;
+/* The rate the run last carried the symbol timing to (dsd_symbol_follow_stream_rate(), which also tells the slicer's
+   rescale): every start does, a 48 kHz one too. */
+static int g_followed_stream_rate_hz = 0;
 static int g_start_sps = 0;
 static int g_start_center = 0;
 static int g_start_timing_rate_hz = 0;
@@ -111,6 +114,14 @@ __wrap_rtl_stream_create(dsd_opts* opts, RtlSdrContext** out_ctx) {
 unsigned int
 __wrap_dsd_rtl_stream_output_rate(void) {
     return g_rtl_output_rate_hz;
+}
+
+void __real_dsd_symbol_follow_stream_rate(dsd_state* state, int rate_hz);
+
+void
+__wrap_dsd_symbol_follow_stream_rate(dsd_state* state, int rate_hz) {
+    g_followed_stream_rate_hz = rate_hz;
+    __real_dsd_symbol_follow_stream_rate(state, rate_hz);
 }
 
 int
@@ -1024,7 +1035,7 @@ test_rtl_run_carries_the_start_timing_to_the_output_rate(void) {
         unsigned int rate_hz;
         int want_sps;
         int want_center;
-    } k_rows[] = {{48000U, 10, 4}, {24000U, 5, 2}, {96000U, 20, 8}, {12000U, 3, 1}};
+    } k_rows[] = {{24000U, 5, 2}, {48000U, 10, 4}, {96000U, 20, 8}, {12000U, 3, 1}, {48000U, 10, 4}};
 
     int test_rc = 0;
     for (size_t i = 0; i < sizeof k_rows / sizeof k_rows[0]; i++) {
@@ -1034,11 +1045,15 @@ test_rtl_run_carries_the_start_timing_to_the_output_rate(void) {
         int ctx_left = 0;
         g_rtl_output_rate_hz = k_rows[i].rate_hz;
         const int rc = run_radio_with_setup_result(0, 0, &starts, &waits_at_start, &rtl_started, &ctx_left);
+        /* Each run is a fresh state after the run before it: a 48 kHz start after a 24 kHz one is carried too (the
+           slicer's record of the last rate outlives a session; RTL_SYMBOL_CACHE_GENERATION has that side). */
         if (rc != 0 || starts != 1 || g_start_sps != k_rows[i].want_sps || g_start_center != k_rows[i].want_center
-            || g_start_timing_rate_hz != (int)k_rows[i].rate_hz) {
-            DSD_FPRINTF(stderr, "FAIL: start timing at a %u Hz output: rc=%d starts=%d %d/%d at %d, want %d/%d\n",
+            || g_start_timing_rate_hz != (int)k_rows[i].rate_hz
+            || g_followed_stream_rate_hz != (int)k_rows[i].rate_hz) {
+            DSD_FPRINTF(stderr,
+                        "FAIL: start timing at a %u Hz output: rc=%d starts=%d %d/%d at %d, followed %d, want %d/%d\n",
                         k_rows[i].rate_hz, rc, starts, g_start_sps, g_start_center, g_start_timing_rate_hz,
-                        k_rows[i].want_sps, k_rows[i].want_center);
+                        g_followed_stream_rate_hz, k_rows[i].want_sps, k_rows[i].want_center);
             test_rc = 1;
         }
     }

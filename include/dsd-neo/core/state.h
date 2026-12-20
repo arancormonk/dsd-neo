@@ -4094,8 +4094,8 @@ struct dsd_state {
        (dsd_state_symbol_timing_rate(), issue #1027). initState(), a decode preset and a manual selector (-m2, -m3,
        -m4) write base values, in 48 kHz units, and no option scales them for a rate: -s, a config's file rate and the
        setup wizard only set the rate. The input's open carries the timing from this rate to the one the input runs
-       at (openAudioInDevice() for a PCM input, Pulse or a symbol capture; the radio stream's start for a radio
-       input), and every rescale keeps it current (dsd_state_rescale_symbol_timing()), so a state an embedding host
+       at (openAudioInDevice() for a PCM input, Pulse or a symbol capture; a radio stream's start,
+       dsd_symbol_follow_stream_rate(), for a radio input), and every rescale keeps it current (dsd_state_rescale_symbol_timing()), so a state an embedding host
        uses for another session is converted from where its last session left it. Scan snapshots carry the timing,
        never this. */
     int symbol_timing_rate_hz;

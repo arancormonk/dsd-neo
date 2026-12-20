@@ -3304,7 +3304,7 @@ dsd_apply_user_config_to_opts_pre_cli(const dsdneoUserConfig* cfg, dsd_opts* opt
 }
 
 void
-dsd_finalize_user_config_file_input_after_cli(const dsdneoUserConfig* cfg, dsd_opts* opts, dsd_state* state) {
+dsd_finalize_user_config_file_input_after_cli(const dsdneoUserConfig* cfg, dsd_opts* opts, const dsd_state* state) {
     if (!cfg || !opts || !state) {
         return;
     }

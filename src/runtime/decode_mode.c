@@ -212,10 +212,16 @@ dsd_decode_mode_set_start_symbol_timing(dsdneoUserDecodeMode mode, const dsd_opt
     const int rate_hz = dsd_state_symbol_timing_rate(state);
     const int sps48 = (int)(((long long)state->samplesPerSymbol * 48000LL + (rate_hz / 2)) / rate_hz);
     if (decode_mode_enabled_decoder_starts_at(opts, sps48)) {
-        return 0;
+        if (rate_hz == 48000) {
+            return 0;
+        }
+        /* Kept, as that profile's own 48 kHz values: the next open rounds them once, not the rounded value again. */
+        state->samplesPerSymbol = sps48;
+        state->symbolCenter = dsd_opts_symbol_center(sps48);
+    } else {
+        state->samplesPerSymbol = 10;
+        state->symbolCenter = 4;
     }
-    state->samplesPerSymbol = 10;
-    state->symbolCenter = 4;
     state->symbol_timing_rate_hz = 48000;
     return 1;
 }

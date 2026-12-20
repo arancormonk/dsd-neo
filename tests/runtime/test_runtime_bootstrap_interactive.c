@@ -870,8 +870,13 @@ test_file_input_applies_clamped_low_sample_rate(void) {
 static int
 test_file_rate_leaves_the_timing_to_the_open(void) {
     int rc = 0;
-    static dsd_opts opts;
-    static dsd_state state;
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(dsd_opts));
+    dsd_state* state = (dsd_state*)calloc(1, sizeof(dsd_state));
+    if (!opts || !state) {
+        free(opts);
+        free(state);
+        return 1;
+    }
     const char* input = "4\n"
                         "capture.pcm\n"
                         "96000\n"
@@ -882,30 +887,31 @@ test_file_rate_leaves_the_timing_to_the_open(void) {
                         "\n";
 
     reset_harness();
-    DSD_MEMSET(&opts, 0, sizeof opts);
-    DSD_MEMSET(&state, 0, sizeof state);
-    opts.wav_sample_rate = 48000;
-    opts.wav_decimator = 48000;
-    opts.staged_file_sample_rate = 11025; /* a loaded config's file_sample_rate */
-    state.samplesPerSymbol = 20;          /* -fi on the command line, before the wizard */
-    state.symbolCenter = 9;
-    state.symbol_timing_rate_hz = 48000; /* as initState() and the command line leave it */
+    DSD_MEMSET(opts, 0, sizeof *opts);
+    DSD_MEMSET(state, 0, sizeof *state);
+    opts->wav_sample_rate = 48000;
+    opts->wav_decimator = 48000;
+    opts->staged_file_sample_rate = 11025; /* a loaded config's file_sample_rate */
+    state->samplesPerSymbol = 20;          /* -fi on the command line, before the wizard */
+    state->symbolCenter = 9;
+    state->symbol_timing_rate_hz = 48000; /* as initState() and the command line leave it */
 
-    rc |= with_stdin_text(input, dsd_bootstrap_interactive, &opts, &state);
-    rc |= expect_str("file-rate: input", opts.audio_in_dev, "capture.pcm");
-    rc |= expect_int("file-rate: the rate entered", opts.wav_sample_rate, 96000);
-    rc |= expect_int("file-rate: the staged config rate gives way", opts.staged_file_sample_rate, 0);
-    rc |=
-        expect_int("file-rate: the file opens at the rate entered", dsd_opts_requested_file_sample_rate(&opts), 96000);
+    rc |= with_stdin_text(input, dsd_bootstrap_interactive, opts, state);
+    rc |= expect_str("file-rate: input", opts->audio_in_dev, "capture.pcm");
+    rc |= expect_int("file-rate: the rate entered", opts->wav_sample_rate, 96000);
+    rc |= expect_int("file-rate: the staged config rate gives way", opts->staged_file_sample_rate, 0);
+    rc |= expect_int("file-rate: the file opens at the rate entered", dsd_opts_requested_file_sample_rate(opts), 96000);
     rc |= expect_int("file-rate: decode mode", g_last_decode_mode, DSDCFG_MODE_DMR);
     rc |= expect_int("file-rate: the preset's timing asked for once", g_start_timing_calls, 1);
     rc |= expect_int("file-rate: for the preset chosen", g_start_timing_mode, DSDCFG_MODE_DMR);
     rc |= expect_int("file-rate: timing not scaled for the rate (sps)", g_start_timing_found_sps, 20);
     rc |= expect_int("file-rate: timing not scaled for the rate (centre)", g_start_timing_found_center, 9);
-    rc |= expect_int("file-rate: nor after the preset (sps)", state.samplesPerSymbol, 20);
-    rc |= expect_int("file-rate: nor after the preset (centre)", state.symbolCenter, 9);
-    rc |= expect_int("file-rate: the timing is still recorded at 48 kHz", state.symbol_timing_rate_hz, 48000);
+    rc |= expect_int("file-rate: nor after the preset (sps)", state->samplesPerSymbol, 20);
+    rc |= expect_int("file-rate: nor after the preset (centre)", state->symbolCenter, 9);
+    rc |= expect_int("file-rate: the timing is still recorded at 48 kHz", state->symbol_timing_rate_hz, 48000);
 
+    free(opts);
+    free(state);
     return rc;
 }
 
