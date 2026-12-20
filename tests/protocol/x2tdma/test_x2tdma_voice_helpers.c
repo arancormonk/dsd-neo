@@ -377,7 +377,8 @@ test_slot_iteration_voice_and_data_state(void) {
     static dsd_opts opts;
     static dsd_state state;
     x2tdma_voice_ctx ctx;
-    int dibits[144];
+    /* Static like the state that keeps a pointer into it (dsd_state::dibit_buf_p), which outlives this call. */
+    static int dibits[144];
     int pos;
 
     DSD_MEMSET(&opts, 0, sizeof(opts));
