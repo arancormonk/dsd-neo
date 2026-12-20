@@ -20998,6 +20998,38 @@ add_test(
 )
 set_tests_properties(FRAME_SYNC_HISTORY_CARRY PROPERTIES LABELS "tetra")
 
+# The D-STAR resynchronization word the decoder expects behind the symbols it hands back (issue #1124): within three
+# bits at its place it is the word, a missed one is coasted where the decoder allows it, a late exact word or header
+# is matched where it is, and the expectation ends with the hunt call that took the symbols up.
+add_executable(
+    dsd-neo_test_frame_sync_dstar_expected
+    dsp/test_frame_sync_dstar_expected.c
+    test_support/frame_sync_dsp_stubs.c
+    test_support/frame_sync_dibit_stubs.c
+)
+if(DSD_HAS_RADIO)
+    target_compile_definitions(
+        dsd-neo_test_frame_sync_dstar_expected
+        PRIVATE USE_RADIO
+    )
+endif()
+target_include_directories(
+    dsd-neo_test_frame_sync_dstar_expected
+    PRIVATE ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/src/dsp
+)
+target_link_libraries(
+    dsd-neo_test_frame_sync_dstar_expected
+    PRIVATE
+        dsd-neo_dsp_private_test_support
+        dsd-neo_test_support
+        ${DSD_NEO_TEST_MATH_LIB}
+        ${LIBSNDFILE_LIBRARIES}
+)
+add_test(
+    NAME FRAME_SYNC_DSTAR_EXPECTED
+    COMMAND dsd-neo_test_frame_sync_dstar_expected
+)
+
 # dPMR headers and end frames read inside the hunt (issue #890): checked before they are accepted, in both polarities,
 # with no frame of another protocol lost to a rejected candidate.
 add_executable(
