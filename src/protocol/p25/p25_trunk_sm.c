@@ -8337,6 +8337,7 @@ p25_sm_tick_age_tables(dsd_state* state) {
     p25_aff_tick(state);
     p25_ga_tick(state);
     p25_nb_tick(state);
+    p25_pending_tick(state);
 }
 
 void

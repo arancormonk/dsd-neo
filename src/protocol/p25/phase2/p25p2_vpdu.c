@@ -893,12 +893,27 @@ p25p2_vpdu_harris_report_ctx(const p25p2_vpdu_ctx* ctx, dsd_gps_report_ctx* out)
     }
 }
 
-/* A data grant's channel frequency. A MAC whose CRC failed (-F) still resolves it for the follow -F documents, but
-   teaches the channel map no row. */
+/* A channel's frequency, with the usual lines. A MAC whose CRC failed (-F) still resolves it, for the follow -F
+   documents and for the print, but teaches the channel map no row: a data grant's channel, and a system broadcast's
+   (RFSS and network status), which names it ahead of the "CRC failed; not applied" gate. */
 static long int
-p25p2_vpdu_data_grant_freq(const p25p2_vpdu_ctx* ctx, int channel) {
+p25p2_vpdu_channel_freq(const p25p2_vpdu_ctx* ctx, int channel) {
     return ctx->crc_ok ? process_channel_to_freq(ctx->opts, ctx->state, channel)
                        : process_channel_to_freq_unlearned(ctx->opts, ctx->state, channel, NULL);
+}
+
+static long int
+p25p2_vpdu_data_grant_freq(const p25p2_vpdu_ctx* ctx, int channel) {
+    return p25p2_vpdu_channel_freq(ctx, channel);
+}
+
+/* A channel a site broadcast names beside the one it announces (CH-R of an explicit form), or looks up itself before
+   announcing it (a secondary control channel, for the LCN fallback): nothing is printed while it does not resolve,
+   since the broadcast repeats and the announcement says so once (issue #1136), and no row is learned from a MAC whose
+   CRC failed. */
+static long int
+p25p2_vpdu_broadcast_freq(const p25p2_vpdu_ctx* ctx, int channel) {
+    return p25_broadcast_channel_freq(ctx->opts, ctx->state, channel, ctx->crc_ok != 0);
 }
 
 /* With trunking off, a data grant naming the target of a call active on this carrier: its data channel's frequency for
@@ -2548,7 +2563,7 @@ p25p2_vpdu_iter_block_22(p25p2_vpdu_ctx* ctx) {
         DSD_FPRINTF(stderr, "\n RFSS Status Broadcast - Implicit \n");
         DSD_FPRINTF(stderr, "  LRA [%02X] SYSID [%03X] RFSS ID [%03d] SITE ID [%03d] CHAN [%04X] SSC [%02X] ", lra,
                     lsysid, rfssid, siteid, channel, sysclass);
-        process_channel_to_freq(opts, state, channel);
+        (void)p25p2_vpdu_channel_freq(ctx, channel);
 
         if (p25p2_vpdu_system_tables_writable(ctx)) {
             p25_store_site_lra(state, (uint8_t)lra);
@@ -2598,8 +2613,8 @@ p25p2_vpdu_iter_block_23(p25p2_vpdu_ctx* ctx) {
             stderr,
             "  LRA [%02X] SYSID [%03X] RFSS ID [%03d] SITE ID [%03d]\n  CHAN-T [%04X] CHAN-R [%02X] SSC [%02X] ", lra,
             lsysid, rfssid, siteid, channelt, channelr, sysclass);
-        process_channel_to_freq(opts, state, channelt);
-        process_channel_to_freq(opts, state, channelr);
+        (void)p25p2_vpdu_channel_freq(ctx, channelt);
+        (void)p25p2_vpdu_channel_freq(ctx, channelr);
 
         if (p25p2_vpdu_system_tables_writable(ctx)) {
             p25_store_site_lra(state, (uint8_t)lra);
@@ -3206,7 +3221,7 @@ p25p2_vpdu_iter_block_33(p25p2_vpdu_ctx* ctx) {
         DSD_FPRINTF(stderr, "  RFSS [%03d] SITE ID [%03d] CHAN-T [%04X] CHAN-R [%04X] SSC [%02X]", rfssid, siteid,
                     channelt, channelr, sysclass);
 
-        (void)process_channel_to_freq(opts, state, channelr);
+        (void)p25p2_vpdu_broadcast_freq(ctx, channelr);
         if (p25p2_vpdu_system_tables_writable(ctx)) {
             (void)p25_announce_secondary_cc_channel(opts, state, (uint16_t)channelt, (uint8_t)rfssid, (uint8_t)siteid,
                                                     (uint8_t)sysclass);
@@ -3255,11 +3270,12 @@ p25p2_vpdu_iter_block_34(p25p2_vpdu_ctx* ctx) {
         DSD_FPRINTF(stderr, "  RFSS[%03d] SITE ID [%03d] CHAN1 [%04X] SSC [%02X] CHAN2 [%04X] SSC [%02X]", rfssid,
                     siteid, channel1, sysclass1, channel2, sysclass2);
 
+        /* For the LCN fallback below; the announcement reports a channel that does not resolve, once. */
         if (channel1_valid) {
-            freq1 = process_channel_to_freq(opts, state, channel1);
+            freq1 = p25p2_vpdu_broadcast_freq(ctx, channel1);
         }
         if (channel2_valid) {
-            freq2 = process_channel_to_freq(opts, state, channel2);
+            freq2 = p25p2_vpdu_broadcast_freq(ctx, channel2);
         }
         if (p25p2_vpdu_system_tables_writable(ctx)) {
             p25_note_sccb_site(state, (uint8_t)rfssid, (uint8_t)siteid);
@@ -4107,7 +4123,7 @@ p25p2_vpdu_iter_block_47(p25p2_vpdu_ctx* ctx) {
         DSD_FPRINTF(stderr, "\n Network Status Broadcast - Abbreviated \n");
         DSD_FPRINTF(stderr, "  LRA [%02X] WACN [%05X] SYSID [%03X] NAC [%03X] CHAN-T [%04X]", lra, lwacn, lsysid,
                     lcolorcode, channel);
-        long int cc_freq = process_channel_to_freq(opts, state, channel);
+        long int cc_freq = p25p2_vpdu_channel_freq(ctx, channel);
         if (p25p2_vpdu_system_tables_writable(ctx)) {
             /* The checked broadcast names the system the patch table belongs to, whatever the seed or the tuning gate
                below. */
@@ -4171,8 +4187,8 @@ p25p2_vpdu_iter_block_48(p25p2_vpdu_ctx* ctx) {
         DSD_FPRINTF(stderr, "\n Network Status Broadcast - Extended \n");
         DSD_FPRINTF(stderr, "  LRA [%02X] WACN [%05X] SYSID [%03X] NAC [%03X] CHAN-T [%04X] CHAN-R [%04X] SSC [%02X]",
                     lra, lwacn, lsysid, lcolorcode, channelt, channelr, sysclass);
-        long int nf1 = process_channel_to_freq(opts, state, channelt);
-        (void)process_channel_to_freq(opts, state, channelr);
+        long int nf1 = p25p2_vpdu_channel_freq(ctx, channelt);
+        (void)p25p2_vpdu_channel_freq(ctx, channelr);
         if (p25p2_vpdu_system_tables_writable(ctx)) {
             /* The checked broadcast names the system the patch table belongs to, whatever the seed or the tuning gate
                below. */
@@ -4231,14 +4247,16 @@ p25p2_vpdu_iter_block_49(p25p2_vpdu_ctx* ctx) {
          * 0x7E) is adjacency/uncoordinated band plan, while bridged 0x3F
          * (0x7F) is Protection Parameter Update. Older AABC-B tables conflict
          * with newer SDRTrunk/observed behavior; change only with current
-         * AABC-E text or captures. Bridged P1 0x3C/0x3E adjacency carries
-         * CFVA/reserved here, not SYSID.
+         * AABC-E text or captures. The Adjacent Status Broadcast itself, the
+         * Phase 2 0x7C and the TSBK 0x3C bridged as 0x7C, carries the
+         * neighbor's System ID after the C/F/V/A flags (TIA-102.AABC-D Fig.
+         * 6.2.2-1, TIA-102.BBAD-A 3.18); the bridged 0x7E is read without one,
+         * as before.
          */
-        int bridged_p1_adj = p25p2_vpdu_is_bridged_p1(ctx);
         int uncoordinated = (MAC[1 + len_a] == 0x7E);
         int lra = MAC[2 + len_a];
         int cfva = MAC[3 + len_a] >> 4;
-        int lsysid = bridged_p1_adj ? 0 : (((MAC[3 + len_a] & 0xF) << 8) | MAC[4 + len_a]);
+        int lsysid = uncoordinated ? 0 : (((MAC[3 + len_a] & 0xF) << 8) | MAC[4 + len_a]);
         int rfssid = MAC[5 + len_a];
         int siteid = MAC[6 + len_a];
         int channelt = (MAC[7 + len_a] << 8) | MAC[8 + len_a];
@@ -4327,7 +4345,7 @@ p25p2_vpdu_iter_block_50(p25p2_vpdu_ctx* ctx) {
         if (cfva & 0x1) {
             DSD_FPRINTF(stderr, " Valid RFSS Connection Active");
         }
-        (void)process_channel_to_freq(opts, state, channelr);
+        (void)p25p2_vpdu_broadcast_freq(ctx, channelr);
         const p25_neighbor_channel_announcement_t announcement = {
             .channel = (uint16_t)channelt,
             .sysid = (uint16_t)lsysid,
@@ -4396,7 +4414,7 @@ p25p2_vpdu_iter_block_51(p25p2_vpdu_ctx* ctx) {
         if (cfva & 0x1) {
             DSD_FPRINTF(stderr, " Valid RFSS Connection Active");
         }
-        (void)process_channel_to_freq(opts, state, channelr);
+        (void)p25p2_vpdu_broadcast_freq(ctx, channelr);
         const p25_neighbor_channel_announcement_t announcement = {
             .channel = (uint16_t)channelt,
             .wacn = (uint32_t)lwacn,
@@ -4514,8 +4532,9 @@ p25p2_vpdu_iter_block_53(p25p2_vpdu_ctx* ctx) {
         DSD_FPRINTF(stderr, "\n Secondary Control Channel Broadcast - Explicit (from P1 TSBK)\n");
         DSD_FPRINTF(stderr, "  RFSS [%03d] SITE ID [%03d] CHAN-T [%04X] CHAN-R [%04X] SSC [%02X]", rfssid, siteid,
                     channelt, channelr, sysclass);
-        long int sccf = process_channel_to_freq(opts, state, channelt);
-        (void)process_channel_to_freq(opts, state, channelr);
+        /* For the LCN fallback below; the announcement reports a channel that does not resolve, once. */
+        long int sccf = p25p2_vpdu_broadcast_freq(ctx, channelt);
+        (void)p25p2_vpdu_broadcast_freq(ctx, channelr);
         if (p25p2_vpdu_system_tables_writable(ctx)) {
             // Add to CC candidate list for hunting
             if (sccf > 0) {

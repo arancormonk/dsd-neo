@@ -659,6 +659,39 @@ typedef struct {
 } p25_pending_update_t;
 
 static int
+p25_pending_count(const dsd_state* state) {
+    int count = state->p25_pending_announcement_count;
+    if (count < 0) {
+        count = 0;
+    }
+    if (count > P25_PENDING_ANNOUNCEMENT_MAX) {
+        count = P25_PENDING_ANNOUNCEMENT_MAX;
+    }
+    return count;
+}
+
+/* Not announced for P25_PENDING_ANNOUNCEMENT_TTL_MS. A stamp ahead of @p now_ms (a test clock set back) is not old. */
+static int
+p25_pending_expired(const p25_pending_announcement_t* entry, uint64_t now_ms) {
+    return now_ms > entry->last_seen_ms && (now_ms - entry->last_seen_ms) > P25_PENDING_ANNOUNCEMENT_TTL_MS;
+}
+
+/* The list keeps no order (the LRU reads the stamps), so the last entry fills the gap. */
+static void
+p25_pending_remove_at(dsd_state* state, int idx) {
+    const int count = p25_pending_count(state);
+    if (idx < 0 || idx >= count) {
+        return;
+    }
+    const int last = count - 1;
+    if (idx != last) {
+        state->p25_pending_announcements[idx] = state->p25_pending_announcements[last];
+    }
+    DSD_MEMSET(&state->p25_pending_announcements[last], 0, sizeof(state->p25_pending_announcements[last]));
+    state->p25_pending_announcement_count = last;
+}
+
+static int
 p25_pending_same_identity(const p25_pending_announcement_t* entry, const p25_pending_update_t* update) {
     const p25_neighbor_channel_announcement_t* announcement = &update->announcement;
     if (!entry->populated || entry->kind != update->kind || entry->channel != announcement->channel
@@ -672,18 +705,18 @@ p25_pending_same_identity(const p25_pending_announcement_t* entry, const p25_pen
     return 1;
 }
 
+/* The entry @p update refreshes: the first one of its identity still within its time. One past it is no longer the
+   same announcement (issue #1136): it goes, and what arrives now is parked and reported as new. */
 static p25_pending_announcement_t*
-p25_pending_find(dsd_state* state, const p25_pending_update_t* update) {
-    int count = state->p25_pending_announcement_count;
-    if (count < 0) {
-        count = 0;
-    }
-    if (count > P25_PENDING_ANNOUNCEMENT_MAX) {
-        count = P25_PENDING_ANNOUNCEMENT_MAX;
-    }
-    for (int i = 0; i < count; i++) {
+p25_pending_find_live(dsd_state* state, const p25_pending_update_t* update, uint64_t now_ms) {
+    int i = 0;
+    while (i < p25_pending_count(state)) {
         p25_pending_announcement_t* entry = &state->p25_pending_announcements[i];
-        if (p25_pending_same_identity(entry, update)) {
+        if (!p25_pending_same_identity(entry, update)) {
+            i++;
+        } else if (p25_pending_expired(entry, now_ms)) {
+            p25_pending_remove_at(state, i);
+        } else {
             return entry;
         }
     }
@@ -692,20 +725,17 @@ p25_pending_find(dsd_state* state, const p25_pending_update_t* update) {
 
 static p25_pending_announcement_t*
 p25_pending_select_slot(dsd_state* state) {
-    int count = state->p25_pending_announcement_count;
-    if (count < 0) {
-        count = 0;
-    }
+    const int count = p25_pending_count(state);
     if (count < P25_PENDING_ANNOUNCEMENT_MAX) {
         state->p25_pending_announcement_count = count + 1;
         return &state->p25_pending_announcements[count];
     }
 
     int repl = 0;
-    time_t oldest = state->p25_pending_announcements[0].last_seen;
+    uint64_t oldest = state->p25_pending_announcements[0].last_seen_ms;
     for (int i = 1; i < P25_PENDING_ANNOUNCEMENT_MAX; i++) {
-        if (state->p25_pending_announcements[i].last_seen < oldest) {
-            oldest = state->p25_pending_announcements[i].last_seen;
+        if (state->p25_pending_announcements[i].last_seen_ms < oldest) {
+            oldest = state->p25_pending_announcements[i].last_seen_ms;
             repl = i;
         }
     }
@@ -713,7 +743,7 @@ p25_pending_select_slot(dsd_state* state) {
 }
 
 static void
-p25_pending_apply_update(p25_pending_announcement_t* entry, const p25_pending_update_t* update, time_t now) {
+p25_pending_apply_update(p25_pending_announcement_t* entry, const p25_pending_update_t* update, uint64_t now_ms) {
     const p25_neighbor_channel_announcement_t* announcement = &update->announcement;
     entry->populated = 1;
     entry->kind = update->kind;
@@ -734,23 +764,51 @@ p25_pending_apply_update(p25_pending_announcement_t* entry, const p25_pending_up
         entry->cfva = announcement->cfva;
         entry->cfva_valid = 1U;
     }
-    entry->last_seen = now;
+    entry->last_seen_ms = now_ms;
 }
 
+/* Park @p update, or refresh @p entry, the live entry p25_pending_find_live() gave for it (NULL: none). */
 static void
-p25_pending_store(dsd_state* state, const p25_pending_update_t* update) {
-    if (!state || !update || !p25_pending_channel_valid(update->announcement.channel)) {
-        return;
-    }
-
-    time_t now = dsd_decode_time();
-    p25_pending_announcement_t* entry = p25_pending_find(state, update);
+p25_pending_store(dsd_state* state, p25_pending_announcement_t* entry, const p25_pending_update_t* update,
+                  uint64_t now_ms) {
     if (!entry) {
         entry = p25_pending_select_slot(state);
         DSD_MEMSET(entry, 0, sizeof(*entry));
     }
+    p25_pending_apply_update(entry, update, now_ms);
+}
 
-    p25_pending_apply_update(entry, update, now);
+/* Whether a neighbor announcement that resolved takes the place of the parked @p entry: the same site by the neighbor
+   table's rule (p25_nb_same_site_identity()), whatever channel the parked one named, so an older channel cannot
+   replace the newer frequency once its identifier arrives. An announcement with no RFSS or site names no site: it
+   withdraws its own parked copy only. */
+static int
+p25_pending_neighbor_superseded(const p25_pending_announcement_t* entry,
+                                const p25_neighbor_channel_announcement_t* announcement) {
+    if (!entry->populated || entry->kind != P25_PENDING_ANNOUNCEMENT_NEIGHBOR) {
+        return 0;
+    }
+    if (entry->wacn_valid && announcement->wacn_valid && entry->wacn != p25_neighbor_wacn20(announcement)) {
+        return 0;
+    }
+    if (entry->rfss == 0 || entry->site == 0 || announcement->rfss == 0 || announcement->site == 0) {
+        return entry->channel == announcement->channel && entry->sysid == announcement->sysid
+               && entry->rfss == announcement->rfss && entry->site == announcement->site;
+    }
+    return entry->rfss == announcement->rfss && entry->site == announcement->site
+           && p25_nb_sysid_matches(entry->sysid, announcement->sysid);
+}
+
+static void
+p25_pending_withdraw_neighbor(dsd_state* state, const p25_neighbor_channel_announcement_t* announcement) {
+    int i = 0;
+    while (i < p25_pending_count(state)) {
+        if (p25_pending_neighbor_superseded(&state->p25_pending_announcements[i], announcement)) {
+            p25_pending_remove_at(state, i);
+        } else {
+            i++;
+        }
+    }
 }
 
 static int
@@ -773,6 +831,14 @@ p25_promote_secondary_cc_freq(const dsd_opts* opts, dsd_state* state, long freq,
     return 1;
 }
 
+/* An announcement's channel: one already parked resolves without a word, since its one line was printed when it was
+   parked (issue #1136); a new one resolves as any channel does. Both in the announcing block's own phase. */
+static long
+p25_announced_channel_freq(const dsd_opts* opts, dsd_state* state, uint16_t channel, int already_parked) {
+    return already_parked ? p25_broadcast_channel_freq(opts, state, channel, 1)
+                          : process_channel_to_freq(opts, state, channel);
+}
+
 int
 p25_announce_neighbor_channel(const dsd_opts* opts, dsd_state* state,
                               const p25_neighbor_channel_announcement_t* announcement) {
@@ -780,18 +846,21 @@ p25_announce_neighbor_channel(const dsd_opts* opts, dsd_state* state,
         return 0;
     }
 
-    long freq = process_channel_to_freq(opts, state, announcement->channel);
-    if (freq > 0) {
-        const p25_neighbor_record_update_t update = {.freq = freq, .announcement = *announcement};
-        p25_nb_record_update(state, &update);
-        return 1;
-    }
-
     const p25_pending_update_t pending = {
         .kind = P25_PENDING_ANNOUNCEMENT_NEIGHBOR,
         .announcement = *announcement,
     };
-    p25_pending_store(state, &pending);
+    const uint64_t now_ms = dsd_decode_now_mono_ms();
+    p25_pending_announcement_t* parked = p25_pending_find_live(state, &pending, now_ms);
+    long freq = p25_announced_channel_freq(opts, state, announcement->channel, parked != NULL);
+    if (freq > 0) {
+        const p25_neighbor_record_update_t update = {.freq = freq, .announcement = *announcement};
+        p25_nb_record_update(state, &update);
+        p25_pending_withdraw_neighbor(state, announcement);
+        return 1;
+    }
+
+    p25_pending_store(state, parked, &pending, now_ms);
     return 0;
 }
 
@@ -806,11 +875,6 @@ p25_announce_secondary_cc_channel(const dsd_opts* opts, dsd_state* state, uint16
     }
     p25_note_sccb_site(state, rfss, site);
 
-    long freq = process_channel_to_freq(opts, state, channel);
-    if (freq > 0) {
-        return p25_promote_secondary_cc_freq(opts, state, freq, channel, rfss, site, ssc);
-    }
-
     const p25_pending_update_t pending = {
         .kind = P25_PENDING_ANNOUNCEMENT_SECONDARY_CC,
         .ssc = ssc,
@@ -821,7 +885,18 @@ p25_announce_secondary_cc_channel(const dsd_opts* opts, dsd_state* state, uint16
                 .site = site,
             },
     };
-    p25_pending_store(state, &pending);
+    const uint64_t now_ms = dsd_decode_now_mono_ms();
+    p25_pending_announcement_t* parked = p25_pending_find_live(state, &pending, now_ms);
+    long freq = p25_announced_channel_freq(opts, state, channel, parked != NULL);
+    if (freq > 0) {
+        /* The parked copy goes first: its older service class must not come back on a later retry. */
+        if (parked) {
+            p25_pending_remove_at(state, (int)(parked - state->p25_pending_announcements));
+        }
+        return p25_promote_secondary_cc_freq(opts, state, freq, channel, rfss, site, ssc);
+    }
+
+    p25_pending_store(state, parked, &pending, now_ms);
     return 0;
 }
 
@@ -854,9 +929,10 @@ p25_pending_try_resolve(const dsd_opts* opts, dsd_state* state, const p25_pendin
     }
 
     /* A deferred lookup resolves with the stored type, whatever checked block is being dispatched now (an MBT's
-       IDEN-to-MAC bridge resolves inside its FDMA dispatch): the announcement's own phase is not kept. */
+       IDEN-to-MAC bridge resolves inside its FDMA dispatch): the announcement's own phase is not kept. It prints
+       nothing while the channel still does not resolve: that was said once, when the announcement was parked. */
     const int outer_block_phase = p25_block_phase_enter(DSD_P25_CC_PHASE_NONE);
-    long freq = process_channel_to_freq(opts, state, pending->channel);
+    long freq = p25_broadcast_channel_freq(opts, state, pending->channel, 1);
     p25_block_phase_leave(outer_block_phase);
     if (freq <= 0) {
         return 0;
@@ -878,26 +954,24 @@ p25_pending_try_resolve(const dsd_opts* opts, dsd_state* state, const p25_pendin
     return 1;
 }
 
-void
-p25_resolve_pending_announcements(const dsd_opts* opts, dsd_state* state) {
-    if (!state) {
+/* One pass over the list: an entry not announced for P25_PENDING_ANNOUNCEMENT_TTL_MS goes, and with @p retry each of
+   the rest is tried again and goes when it resolves. */
+static void
+p25_pending_sweep(const dsd_opts* opts, dsd_state* state, int retry) {
+    const int count = p25_pending_count(state);
+    if (count == 0) {
+        state->p25_pending_announcement_count = 0;
         return;
     }
-    int count = state->p25_pending_announcement_count;
-    if (count < 0) {
-        count = 0;
-    }
-    if (count > P25_PENDING_ANNOUNCEMENT_MAX) {
-        count = P25_PENDING_ANNOUNCEMENT_MAX;
-    }
 
+    const uint64_t now_ms = dsd_decode_now_mono_ms();
     int w = 0;
     for (int i = 0; i < count; i++) {
         p25_pending_announcement_t pending = state->p25_pending_announcements[i];
-        if (!pending.populated) {
+        if (!pending.populated || p25_pending_expired(&pending, now_ms)) {
             continue;
         }
-        if (!p25_pending_try_resolve(opts, state, &pending)) {
+        if (!retry || !p25_pending_try_resolve(opts, state, &pending)) {
             if (w != i) {
                 state->p25_pending_announcements[w] = pending;
             }
@@ -908,4 +982,20 @@ p25_resolve_pending_announcements(const dsd_opts* opts, dsd_state* state) {
         DSD_MEMSET(&state->p25_pending_announcements[i], 0, sizeof(state->p25_pending_announcements[i]));
     }
     state->p25_pending_announcement_count = w;
+}
+
+void
+p25_resolve_pending_announcements(const dsd_opts* opts, dsd_state* state) {
+    if (!state) {
+        return;
+    }
+    p25_pending_sweep(opts, state, 1);
+}
+
+void
+p25_pending_tick(dsd_state* state) {
+    if (!state) {
+        return;
+    }
+    p25_pending_sweep(NULL, state, 0);
 }

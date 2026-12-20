@@ -31,6 +31,8 @@ extern "C" {
 #define P25_SECONDARY_CC_MAX                  16
 /** Maximum unresolved P25 channel announcements retained until IDEN arrives. */
 #define P25_PENDING_ANNOUNCEMENT_MAX          32
+/** How long an unresolved announcement waits after it was last announced, in decode-monotonic milliseconds. */
+#define P25_PENDING_ANNOUNCEMENT_TTL_MS       300000ULL
 
 #define P25_PENDING_ANNOUNCEMENT_NEIGHBOR     1U
 #define P25_PENDING_ANNOUNCEMENT_SECONDARY_CC 2U
@@ -70,6 +72,9 @@ typedef struct {
 
 /**
  * @brief Unresolved P25 channel announcement waiting for IDEN frequency data.
+ *
+ * It waits P25_PENDING_ANNOUNCEMENT_TTL_MS from the last time it was announced (issue #1136): the standard sets no
+ * time, and a site defines the identifiers its own announcements use within its Identifier Update cycle.
  */
 typedef struct {
     uint8_t populated;  /**< 1 when this slot is active. */
@@ -85,7 +90,8 @@ typedef struct {
     uint16_t sysid;     /**< System ID associated with neighbor records. */
     uint16_t channel;   /**< Raw P25 channel ID (IDEN + channel number). */
     uint32_t wacn;      /**< Optional WACN associated with neighbor records. */
-    time_t last_seen;   /**< Last update time for dedupe/LRU eviction. */
+    /** When it was last announced, in decode-monotonic milliseconds (dsd_decode_now_mono_ms()): expiry and LRU. */
+    uint64_t last_seen_ms;
 } p25_pending_announcement_t;
 
 /**
@@ -176,6 +182,11 @@ size_t p25_format_adjacent_cfva(uint8_t cfva, char* out, size_t out_len);
 
 /**
  * @brief Resolve or defer a P25 adjacent-site channel announcement with explicit metadata validity.
+ *
+ * The channel's failure to resolve is printed once, when the announcement is first deferred, not each time it comes
+ * again. One that resolves withdraws the deferred announcements of the same site (the same RFSS and site, a System ID
+ * equal or unknown on either side, no contradicting WACN), whatever channel they named: an older channel never
+ * replaces the newer one once its identifier arrives.
  */
 int p25_announce_neighbor_channel(const dsd_opts* opts, dsd_state* state,
                                   const p25_neighbor_channel_announcement_t* announcement);
@@ -189,8 +200,14 @@ int p25_announce_neighbor_channel(const dsd_opts* opts, dsd_state* state,
 int p25_announce_secondary_cc_channel(const dsd_opts* opts, dsd_state* state, uint16_t channel, uint8_t rfss,
                                       uint8_t site, uint8_t ssc);
 
-/** Retry pending neighbor and secondary CC announcements after IDEN updates. */
+/**
+ * Retry pending neighbor and secondary CC announcements after IDEN updates, dropping those not announced for
+ * P25_PENDING_ANNOUNCEMENT_TTL_MS. A retry that fails prints nothing.
+ */
 void p25_resolve_pending_announcements(const dsd_opts* opts, dsd_state* state);
+
+/** Drop the pending announcements not announced for P25_PENDING_ANNOUNCEMENT_TTL_MS (call periodically). */
+void p25_pending_tick(dsd_state* state);
 
 #ifdef __cplusplus
 }

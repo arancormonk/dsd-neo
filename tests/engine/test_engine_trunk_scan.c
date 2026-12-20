@@ -1837,7 +1837,7 @@ seed_target0_p25_state(dsd_state* state) {
     state->p25_pending_announcements[0].sysid = 0x123;
     state->p25_pending_announcements[0].channel = 0x300A;
     state->p25_pending_announcements[0].wacn = 0xABCDE;
-    state->p25_pending_announcements[0].last_seen = 445;
+    state->p25_pending_announcements[0].last_seen_ms = 445;
     state->p25_src_nid = 0xABCDE;
     seed_p25_patch_freshness(state, 100.0, 10U);
 }
@@ -1910,7 +1910,7 @@ seed_target1_p25_state(dsd_state* state) {
     state->p25_pending_announcements[0].site = 8;
     state->p25_pending_announcements[0].ssc = 9;
     state->p25_pending_announcements[0].channel = 0x400B;
-    state->p25_pending_announcements[0].last_seen = 909;
+    state->p25_pending_announcements[0].last_seen_ms = 909;
     state->p25_src_nid = 0x77777;
     seed_p25_patch_freshness(state, 500.0, 70U);
 }
@@ -1998,7 +1998,7 @@ expect_target0_p25_state(const dsd_state* state) {
         || state->p25_pending_announcements[0].wacn_valid != 1 || state->p25_pending_announcements[0].lra_valid != 1
         || state->p25_pending_announcements[0].cfva_valid != 1 || state->p25_pending_announcements[0].sysid != 0x123
         || state->p25_pending_announcements[0].channel != 0x300A || state->p25_pending_announcements[0].wacn != 0xABCDE
-        || state->p25_pending_announcements[0].last_seen != 445) {
+        || state->p25_pending_announcements[0].last_seen_ms != 445) {
         DSD_FPRINTF(stderr, "P25 pending announcement state leaked across scan targets\n");
         test_rc = 1;
     }
