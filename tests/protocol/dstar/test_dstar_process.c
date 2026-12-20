@@ -1246,7 +1246,8 @@ test_slot_read_says_where_the_next_word_ends(void) {
                 script_bits(DSTAR_SUPERFRAME_DIBITS, RESYNC_WORD, 24);
                 /* A position named twice is flipped back: one or two wrong bits. */
                 for (int i = 0; i < 3; i++) {
-                    stream_script[DSTAR_SUPERFRAME_DIBITS + flips[i]] ^= 1;
+                    const int at = DSTAR_SUPERFRAME_DIBITS + flips[i];
+                    stream_script[at] = (int8_t)(stream_script[at] ^ 1);
                 }
                 assert(processDSTAR(&opts, &state) == 1);
                 assert(call_end_calls == 0);
