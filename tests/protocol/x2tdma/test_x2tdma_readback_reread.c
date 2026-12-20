@@ -40,6 +40,7 @@
 #include <dsd-neo/dsp/sync_calibration.h>
 #include <dsd-neo/engine/protocol_dispatch.h>
 #include <dsd-neo/protocol/x2tdma/x2tdma.h>
+#include <dsd-neo/runtime/config.h>
 #include <dsd-neo/runtime/rtl_stream_metrics_hooks.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -50,6 +51,7 @@
 #include "dsd-neo/core/state_fwd.h"
 #include "frame_sync_state_buffers.h"
 #include "frame_sync_test_support.h"
+#include "test_env.h"
 
 dsd_frame_verdict dsd_dispatch_handle_x2tdma(dsd_opts* opts, dsd_state* state);
 
@@ -1234,6 +1236,124 @@ test_voice_read_back_across_a_flush_decodes_only_the_epochs(void) {
     return rc;
 }
 
+/* Two data bursts on slot 1, hunted by getFrameSync(): the first centred at -0.5 at full level, which sets the
+   thresholds around -0.5; the second centred at zero with outer levels of +-@p second_gain * 3 and @p lead symbols
+   hunted before it. Outer levels closer together than DSD_WARM_START_MIN_SPAN set no thresholds, and the
+   transmission before's would slice the second burst's CACH (its -1 symbol is above -0.5) as slot 0: nothing is
+   re-read on them, and the burst names slot 1 from the hunt's signs, ending the call there and none on slot 0.
+   Levels that calibrate re-read the call's sign-only reads (@p want_reread of them) on the thresholds they set. */
+static int
+run_data_after_a_level_drop(const char* what, float second_gain, int want_reread) {
+    rig r;
+    if (!rig_open(&r, AUDIO_IN_WAV)) {
+        rig_close(&r);
+        return 1;
+    }
+    r.state->lastsynctype = DSD_SYNC_X2TDMA_DATA_POS;
+    g_offset = -0.5f;
+    push_filler(200);
+    push_data_burst(1, "0110");
+    const int first_end = 200 + DATA_PREFIX + SYNC;
+    g_offset = 0.0f;
+    g_gain = second_gain;
+    push_filler(HUNT_LEAD);
+    push_data_burst(1, "0110");
+    const int second_end = g_len - 120;
+    int rc = 0;
+    if (frame_sync_to(&r, first_end) != DSD_SYNC_X2TDMA_DATA_POS) {
+        DSD_FPRINTF(stderr, "%s: no first X2-TDMA data sync at %d (read to %d)\n", what, first_end, g_pos);
+        rig_close(&r);
+        return 1;
+    }
+    (void)dsd_dispatch_handle_x2tdma(r.opts, r.state);
+    if (r.state->currentslot != 1 || r.state->center > -0.4f || r.state->center < -0.6f) {
+        DSD_FPRINTF(stderr, "%s: first burst on slot %d, centre %.3f; want slot 1, centre -0.5\n", what,
+                    r.state->currentslot, (double)r.state->center);
+        rc = 1;
+    }
+    if (frame_sync_to(&r, second_end) != DSD_SYNC_X2TDMA_DATA_POS) {
+        DSD_FPRINTF(stderr, "%s: no second X2-TDMA data sync at %d (read to %d)\n", what, second_end, g_pos);
+        rig_close(&r);
+        return 1;
+    }
+    if (r.state->x2tdma_reread.count != (unsigned)want_reread
+        || r.state->x2tdma_reread.clock != r.state->symbol_clock) {
+        DSD_FPRINTF(stderr, "%s: %u dibits re-read at clock %llu, want %d at %llu\n", what,
+                    (unsigned)r.state->x2tdma_reread.count, (unsigned long long)r.state->x2tdma_reread.clock,
+                    want_reread, (unsigned long long)r.state->symbol_clock);
+        rc = 1;
+    }
+    open_call(0);
+    open_call(1);
+    r.state->currentslot = 0;
+    (void)dsd_dispatch_handle_x2tdma(r.opts, r.state);
+    if (r.state->currentslot != 1 || g_call_ends[0] != 0 || g_call_ends[1] != 1) {
+        DSD_FPRINTF(stderr, "%s: second burst on slot %d, calls ended on slot 1 %d, slot 2 %d; want slot 1, 0, 1\n",
+                    what, r.state->currentslot, g_call_ends[0], g_call_ends[1]);
+        rc = 1;
+    }
+    if (g_pos != g_len) {
+        DSD_FPRINTF(stderr, "%s: read %d of %d symbols\n", what, g_pos, g_len);
+        rc = 1;
+    }
+    rig_close(&r);
+    return rc;
+}
+
+static int
+test_data_after_a_level_drop_rereads_only_on_its_own_thresholds(void) {
+    int rc = 0;
+    /* Outer levels +-0.3: degenerate, the thresholds are the burst before's. */
+    rc |= run_data_after_a_level_drop("level drop, degenerate sync word", 0.1f, 0);
+    /* Outer levels +-1.5: the sync word sets the thresholds, and the hunt's 66 before it are re-read on them. */
+    rc |= run_data_after_a_level_drop("level drop, calibrating sync word", 0.5f, DATA_PREFIX);
+    return rc;
+}
+
+/* Warm start off by runtime policy (DSD_NEO_SYNC_WARMSTART=0): the thresholds are the adaptive tracker's, which every
+   reader uses then, and the hunt's sign-only reads before the sync word are re-read on them, a PI header on slot 1
+   reading as one. */
+static int
+test_data_with_warm_start_off_rereads_on_the_trackers_thresholds(void) {
+    if (dsd_test_setenv("DSD_NEO_SYNC_WARMSTART", "0", 1) != 0) {
+        DSD_FPRINTF(stderr, "warm start off: setenv failed\n");
+        return 1;
+    }
+    dsd_neo_config_init();
+    int rc = 0;
+    rig r;
+    DSD_MEMSET(&r, 0, sizeof(r));
+    if (dsd_sync_warm_start_enabled() || !rig_open(&r, AUDIO_IN_WAV)) {
+        DSD_FPRINTF(stderr, "warm start off: no rig, or warm start still on\n");
+        rc = 1;
+    } else {
+        r.state->lastsynctype = DSD_SYNC_X2TDMA_DATA_POS;
+        push_filler(HUNT_LEAD);
+        push_data_burst(1, "0000");
+        const int sync_end = HUNT_LEAD + DATA_PREFIX + SYNC;
+        if (frame_sync_to(&r, sync_end) != DSD_SYNC_X2TDMA_DATA_POS) {
+            DSD_FPRINTF(stderr, "warm start off: no X2-TDMA data sync at %d (read to %d)\n", sync_end, g_pos);
+            rc = 1;
+        } else {
+            if (r.state->x2tdma_reread.count != (unsigned)DATA_PREFIX) {
+                DSD_FPRINTF(stderr, "warm start off: %u dibits re-read, want %d\n",
+                            (unsigned)r.state->x2tdma_reread.count, DATA_PREFIX);
+                rc = 1;
+            }
+            (void)dsd_dispatch_handle_x2tdma(r.opts, r.state);
+            if (strcmp(r.state->fsubtype, " PI Header    ") != 0 || r.state->currentslot != 1) {
+                DSD_FPRINTF(stderr, "warm start off: burst type '%s' on slot %d, sent a PI header on slot 1\n",
+                            r.state->fsubtype, r.state->currentslot);
+                rc = 1;
+            }
+        }
+    }
+    rig_close(&r);
+    (void)dsd_test_unsetenv("DSD_NEO_SYNC_WARMSTART");
+    dsd_neo_config_init();
+    return rc;
+}
+
 /* The dibit of @p symbol on the thresholds @p state holds, at the polarity received (dmr_resample_before_sync()). */
 static int
 slice_adaptive(const dsd_state* state, float symbol) {
@@ -1347,6 +1467,8 @@ main(void) {
     rc |= test_data_burst_ends_only_the_call_on_its_slot();
     rc |= test_data_burst_read_back_across_a_flush_names_no_slot();
     rc |= test_voice_read_back_across_a_flush_decodes_only_the_epochs();
+    rc |= test_data_after_a_level_drop_rereads_only_on_its_own_thresholds();
+    rc |= test_data_with_warm_start_off_rereads_on_the_trackers_thresholds();
     rc |= test_float_file_unusable_symbol_rereads_like_any_other();
     rc |= test_soft_replay_chained_superframe_reads_the_readers_decisions();
     if (rc == 0) {

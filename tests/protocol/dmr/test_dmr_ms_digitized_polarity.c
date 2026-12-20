@@ -558,7 +558,7 @@ expect_dsp_output(void) {
     }
     assert(n == 71);
 
-    FILE* f = dsd_fopen_private(g_dsp_out_path, "rb");
+    FILE* f = dsd_fopen_private(g_dsp_out_path, "r");
     assert(f != NULL);
     char text[1024];
     const size_t len = fread(text, 1U, sizeof(text) - 1U, f);

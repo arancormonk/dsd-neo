@@ -1157,7 +1157,8 @@ frame_sync_try_p25p1(frame_sync_match_ctx* ctx) {
 static int frame_sync_symbols_read(const frame_sync_match_ctx* ctx);
 
 /* The X2-TDMA re-read (dsd_x2tdma_reread) at an accept whose call's newest @p own reads (the sync word's 24 among
- * them) the hunt wrote into dibit_buf as signs only (frame_sync_symbols_read()): as many of the newest of the @p span
+ * them) the hunt wrote into dibit_buf as signs only (frame_sync_symbols_read(); 0 when the sync word set no
+ * thresholds: none re-read, the record stamped for this accept all the same): as many of the newest of the @p span
  * dibits before the sync word as those, sliced again from the symbol history on the thresholds the sync word set, at
  * the polarity received (dmr_resample_before_sync()), each with its own symbol's soft metric for its new dibit on them
  * (dsd_dibit_soft_from_symbol()), whatever the input. A four-level decision the CQPSK hunt stored stays dibit_buf's. */
@@ -1219,9 +1220,15 @@ frame_sync_accept_x2tdma(frame_sync_match_ctx* ctx, int synctype, const char* la
         state->firstframe = 1;
     }
     state->lastsynctype = synctype;
-    dsd_sync_warm_start_thresholds_outer_only(opts, state, 24);
-    /* What of the read-back before the sync word this call read itself and stored as signs only: sliced again. */
-    frame_sync_x2tdma_reread(state, frame_sync_symbols_read(ctx), (int)lookback - DMR_SYNC_SYMBOLS);
+    const dsd_warm_start_result_t warm = dsd_sync_warm_start_thresholds_outer_only(opts, state, 24);
+    /* What of the read-back before the sync word this call read itself and stored as signs only: sliced again, but
+       only on the thresholds the sync word set (or, with warm start off by policy, the adaptive tracker's, which every
+       reader then uses). A warm start that set none (degenerate levels, no history) leaves the transmission before's,
+       which can turn a right sign the hunt stored, the CACH's slot bit among them: then nothing is re-read and the
+       decoders take dibit_buf as the hunt wrote it. */
+    const int thresholds_in_force = warm == DSD_WARM_START_OK || warm == DSD_WARM_START_DISABLED;
+    frame_sync_x2tdma_reread(state, thresholds_in_force ? frame_sync_symbols_read(ctx) : 0,
+                             (int)lookback - DMR_SYNC_SYMBOLS);
     return synctype;
 }
 

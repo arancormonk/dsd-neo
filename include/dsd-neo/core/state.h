@@ -233,7 +233,8 @@ typedef struct {
  * read itself and stored as signs only (the hunt off the RTL CQPSK path; the CQPSK hunt's are four-level decisions,
  * which stand). At the accept those, the newest before the sync word, are sliced again from the symbol history on the
  * thresholds the sync word set, at the polarity received, each with its symbol's soft metric on them
- * (frame_sync_accept_x2tdma()). */
+ * (frame_sync_accept_x2tdma()); with warm start off by policy, on the adaptive tracker's. A sync word that set none
+ * (degenerate levels, no history) re-reads nothing: count 0, and the decoders take dibit_buf. */
 typedef struct {
     /* Oldest first: dibit[count - 1] is the one just before the sync word. */
     uint8_t dibit[DSD_X2TDMA_REREAD_MAX];

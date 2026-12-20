@@ -2228,7 +2228,8 @@ Tests: `tests/engine/test_engine_trunk_scan.c` (`ENGINE_TRUNK_SCAN`) and
   (`frame_sync_symbols_read()`, `frame_sync_runtime_ctx::read_from_clock`: none of a history taken up from the last
   call, only those since an epoch change the call's read met, which a restart of the call's window keeps only within
   the epoch it was read in, and only those since the last symbol the RTL CQPSK hunt stored four-level),
-  `frame_sync_accept_x2tdma()` slices again from the history once the sync word set the thresholds
+  `frame_sync_accept_x2tdma()` slices again from the history once the sync word set the thresholds (only then, or
+  with warm start off by policy on the tracker's: a warm start that set none re-reads nothing)
   (`dmr_resample_before_sync()`, which `dmr_resample_cach()` shares), each with its own symbol's soft metric on them,
   whatever the input, into `dsd_state::x2tdma_reread`, which the decoders take only for the accept they decode
   (`dsd_state_x2tdma_reread()`, `dsd_x2tdma_readback_dibit()`). A level change at the sync word thus
