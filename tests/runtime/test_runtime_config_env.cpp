@@ -2667,6 +2667,9 @@ test_env_refusals_keep_defaults(void) {
 static int
 test_retired_costas_variables_are_not_read(void) {
     unset_all_runtime_env();
+    /* unset_all_runtime_env() no longer lists them: clear any the shell set, so the baseline runs without them. */
+    unsetenv("DSD_NEO_COSTAS_BW");
+    unsetenv("DSD_NEO_COSTAS_DAMPING");
     int rc = expect(dsd_neo_config_init_checked() == 0, 1707, "baseline config publishes");
     const dsdneoRuntimeConfig* before = dsd_neo_get_config();
     setenv("DSD_NEO_COSTAS_BW", "0.02", 1);

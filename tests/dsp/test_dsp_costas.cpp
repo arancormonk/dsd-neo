@@ -217,9 +217,12 @@ test_cfo_tracking(void) {
     const int out_pairs = s->lp_len / 2;
     const double out_angle =
         (out_pairs > 0) ? atan2((double)out[(size_t)out_pairs * 2 - 1], (double)out[(size_t)out_pairs * 2 - 2]) : 0.0;
-    if (out_pairs < n_syms / 2 || std::fabs(out_angle - M_PI / 4.0) > 3.0 * M_PI / 180.0
-        || std::fabs((double)s->costas_state.phase - want_phase) > 0.05
-        || std::fabs((double)s->costas_state.freq) > 0.002) {
+    /* Each check passes only on a finite value inside its tolerance: a NaN fails. */
+    if (out_pairs < n_syms / 2 || !stored_floats_are_finite(out, (size_t)out_pairs * 2)
+        || !stored_float_is_finite(&s->costas_state.phase) || !stored_float_is_finite(&s->costas_state.freq)
+        || !(std::fabs(out_angle - M_PI / 4.0) <= 3.0 * M_PI / 180.0)
+        || !(std::fabs((double)s->costas_state.phase - want_phase) <= 0.05)
+        || !(std::fabs((double)s->costas_state.freq) <= 0.002)) {
         DSD_FPRINTF(stderr,
                     "CFO: out_pairs=%d out angle %.4f rad (want %.4f) phase %.4f (want %.4f) freq %.6f (want ~0)\n",
                     out_pairs, out_angle, M_PI / 4.0, s->costas_state.phase, want_phase, s->costas_state.freq);
@@ -254,9 +257,21 @@ test_disabled_when_not_cqpsk(void) {
     s->lowpassed = buf;
     s->lp_len = 100;
 
-    /* The blocks' own guards, not run_cqpsk_chain()'s. */
+    /* The blocks' own guards, not run_cqpsk_chain()'s. The Gardner block writes to its own buffer and then makes it
+       the active one, so each block must leave the active buffer, its length and the loops' state alone. */
     op25_gardner_cc(s);
+    if (s->lowpassed != buf || s->lp_len != 100 || s->ted_state.sps != 0 || s->ted_state.twice_sps != 0) {
+        DSD_FPRINTF(stderr, "DISABLED: the Gardner block ran with cqpsk_enable=0 (lp_len=%d)\n", s->lp_len);
+        dsd_neo_aligned_free(s);
+        return 1;
+    }
     op25_costas_loop_cc(s);
+    if (s->lowpassed != buf || s->lp_len != 100 || s->costas_state.initialized != 0) {
+        DSD_FPRINTF(stderr, "DISABLED: the Costas loop ran with cqpsk_enable=0 (lp_len=%d initialized=%d)\n", s->lp_len,
+                    s->costas_state.initialized);
+        dsd_neo_aligned_free(s);
+        return 1;
+    }
 
     /* Buffer should be unchanged when disabled */
     for (int i = 0; i < 100; i++) {
@@ -428,10 +443,16 @@ test_costas_first_update_sets_op25_parameters(void) {
     const double want_freq = beta * error;
     const double want_phase = want_freq + alpha * error;
     int rc = 0;
-    if (!c->initialized || std::fabs((double)c->alpha - alpha) > 1e-7 || std::fabs((double)c->beta - beta) > 1e-9
-        || std::fabs((double)c->max_freq - 1.0) > 1e-9 || std::fabs((double)c->min_freq + 1.0) > 1e-9
-        || !(std::fabs(error) > 1e-3) || std::fabs((double)c->freq - want_freq) > 1e-9
-        || std::fabs((double)c->phase - want_phase) > 1e-7) {
+    /* Each check passes only on a finite value inside its tolerance: a NaN fails. */
+    const float* const fields[] = {&c->alpha, &c->beta, &c->max_freq, &c->min_freq, &c->error, &c->freq, &c->phase};
+    int finite = 1;
+    for (const float* f : fields) {
+        finite &= stored_float_is_finite(f);
+    }
+    if (!c->initialized || !finite || !(std::fabs((double)c->alpha - alpha) <= 1e-7)
+        || !(std::fabs((double)c->beta - beta) <= 1e-9) || !(std::fabs((double)c->max_freq - 1.0) <= 1e-9)
+        || !(std::fabs((double)c->min_freq + 1.0) <= 1e-9) || !(std::fabs(error) > 1e-3)
+        || !(std::fabs((double)c->freq - want_freq) <= 1e-9) || !(std::fabs((double)c->phase - want_phase) <= 1e-7)) {
         DSD_FPRINTF(stderr,
                     "COSTAS INIT: initialized=%d alpha=%.9g beta=%.9g limits=(%g,%g) error=%.9g freq=%.9g phase=%.9g "
                     "want alpha %.9g beta %.9g (-1,1) freq %.9g phase %.9g\n",

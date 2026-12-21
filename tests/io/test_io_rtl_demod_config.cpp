@@ -2221,6 +2221,14 @@ expect_tetra_open_publishes_tetra_width(void) {
     return rc;
 }
 
+/* A float's finiteness read from its stored bits: a fast-math build may fold std::isfinite() to true. */
+static int
+stored_float_is_finite(const float* value) {
+    uint32_t bits = 0;
+    DSD_MEMCPY(&bits, value, sizeof(bits));
+    return (bits & 0x7F800000u) != 0x7F800000u;
+}
+
 /*
  * A stream open starts the Costas loop over, and its first update runs OP25's fixed parameters whatever the state
  * held before and whatever the environment says: DSD_NEO_COSTAS_BW and DSD_NEO_COSTAS_DAMPING are no longer read
@@ -2264,8 +2272,9 @@ expect_open_restarts_costas_at_op25_parameters(void) {
     rc |= expect_int_eq("open: Costas raw error metric cleared", demod.costas_err_raw_avg_q14, 0);
     rc |= expect_int_eq("open: Costas confidence metric cleared", demod.costas_conf_avg_q14, 0);
     rc |= expect_int_eq("open: Costas zero-confidence metric cleared", demod.costas_zero_conf_pct, 0);
-    if (!(fabsf(c->phase) <= 1e-9f && fabsf(c->freq) <= 1e-9f && fabsf(c->error) <= 1e-9f
-          && fabsf(c->error_smooth) <= 1e-9f)) {
+    if (!(stored_float_is_finite(&c->phase) && stored_float_is_finite(&c->freq) && stored_float_is_finite(&c->error)
+          && stored_float_is_finite(&c->error_smooth) && fabsf(c->phase) <= 1e-9f && fabsf(c->freq) <= 1e-9f
+          && fabsf(c->error) <= 1e-9f && fabsf(c->error_smooth) <= 1e-9f)) {
         DSD_FPRINTF(stderr, "open: Costas phase %g freq %g error %g smooth %g, want all 0\n", c->phase, c->freq,
                     c->error, c->error_smooth);
         rc |= 1;
@@ -2286,8 +2295,11 @@ expect_open_restarts_costas_at_op25_parameters(void) {
     const double denom = 1.0 + 2.0 * damping * loop_bw + loop_bw * loop_bw;
     const double alpha = 4.0 * damping * loop_bw / denom;
     const double beta = 4.0 * loop_bw * loop_bw / denom;
-    if (!c->initialized || std::fabs((double)c->alpha - alpha) > 1e-7 || std::fabs((double)c->beta - beta) > 1e-9
-        || std::fabs((double)c->max_freq - 1.0) > 1e-9 || std::fabs((double)c->min_freq + 1.0) > 1e-9) {
+    /* Each check passes only on a finite value inside its tolerance: a NaN fails. */
+    if (!c->initialized || !stored_float_is_finite(&c->alpha) || !stored_float_is_finite(&c->beta)
+        || !stored_float_is_finite(&c->max_freq) || !stored_float_is_finite(&c->min_freq)
+        || !(std::fabs((double)c->alpha - alpha) <= 1e-7) || !(std::fabs((double)c->beta - beta) <= 1e-9)
+        || !(std::fabs((double)c->max_freq - 1.0) <= 1e-9) || !(std::fabs((double)c->min_freq + 1.0) <= 1e-9)) {
         DSD_FPRINTF(stderr,
                     "open: Costas first update initialized=%d alpha=%.9g beta=%.9g limits=(%g,%g), want OP25's %.9g "
                     "%.9g (-1,1)\n",
