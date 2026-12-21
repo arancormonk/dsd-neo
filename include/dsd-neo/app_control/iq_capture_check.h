@@ -15,7 +15,6 @@
 #ifndef DSD_NEO_APP_CONTROL_IQ_CAPTURE_CHECK_H_
 #define DSD_NEO_APP_CONTROL_IQ_CAPTURE_CHECK_H_
 
-#include <stddef.h>
 #include <stdint.h>
 
 #ifdef __cplusplus
