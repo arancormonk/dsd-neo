@@ -194,6 +194,10 @@ Window {
         // #924: the map as it was given (input), never the one the app
         // receiver made of it, so the retry runs on the receiver set now.
         cancelPendingRestart("retry");
+        // Issue #940: Retry replaces a start waiting for USB access at once:
+        // its capture goes now, so a grant before the queued Retry runs
+        // cannot record (Retry itself never does).
+        pendingStartCapture = null;
         pendingRestart = {
             kind: attemptedSource.kind,
             uid: attemptedSource.uid,
@@ -410,6 +414,13 @@ Window {
     // alone: whatever cancels, replaces or refuses the wait drops it with it.
     property var pendingStartCapture: null
     readonly property bool iqRequestCarried: !!(pendingStart && pendingStartCapture)
+    // Whether that wait's permission request was seen pending: its end without access ends the capture.
+    property bool pendingCaptureAsked: false
+    // The receiver saved system @p uid would start on now (the app receiver applied), or "" when it is gone.
+    function savedReceiverIdentity(uid) {
+        var row = savedSystems.rowForUid(uid);
+        return row < 0 ? "" : mainRoot.receiverIdentity(sessionArgs.withAppReceiver(savedSystems.get(row)));
+    }
     /**
      * Issue #940: why saved system @p uid cannot "Start and record I/Q", or
      * empty: a session runs (the capture belongs to a start, and nothing
@@ -2116,12 +2127,18 @@ Window {
                 siteRoaming.noteUsbDenied(denied.roamId);
                 return;
             }
-            // Issue #940: access refused for a start that records ends its
-            // attempt; a later grant starts the system without a capture.
-            if (mainRoot.awaitingUsbAccess && mainRoot.pendingStartCapture && !decoderHost.localDeviceReady
-                && decoderHost.localDeviceFailureKind === mainRoot.usbDevicePermission && !decoderHost.localDeviceRequestPending) {
-                mainRoot.pendingStartCapture = null;
-                iqRecorder.fail(qsTr("USB access was refused, so the capture did not start."));
+            // Issue #940: a permission request that ends without access
+            // (refused, or retired unanswered) ends the attempt of a start
+            // that records; a later grant starts the system without a capture.
+            if (mainRoot.awaitingUsbAccess && mainRoot.pendingStartCapture && !decoderHost.localDeviceReady) {
+                if (decoderHost.localDeviceRequestPending) {
+                    mainRoot.pendingCaptureAsked = true;
+                } else if (mainRoot.pendingCaptureAsked
+                           || decoderHost.localDeviceFailureKind === mainRoot.usbDevicePermission) {
+                    var ended = mainRoot.pendingStartCapture;
+                    mainRoot.pendingStartCapture = null;
+                    iqRecorder.noteStart(ended, {ok: false, errorText: qsTr("The USB permission request ended without access, so the capture did not start.")});
+                }
             }
             if (!mainRoot.awaitingUsbAccess || !decoderHost.localDeviceReady)
                 return;
@@ -2130,6 +2147,7 @@ Window {
             mainRoot.pendingStartRoam = null;
             var capture = mainRoot.pendingStartCapture;
             mainRoot.pendingStartCapture = null;
+            var waitedReceiver = mainRoot.pendingStartReceiver;
             var sys = mainRoot.pendingStart;
             var row = mainRoot.pendingStartRow;
             var scan = mainRoot.pendingScanList;
@@ -2172,7 +2190,13 @@ Window {
                 // B6: a saved system the same way, through its start gate: one
                 // removed, avoided, moved to another row or given another
                 // receiver during the dialog starts as it is saved now, or is
-                // refused. A start that records resumes with its capture (#940).
+                // refused. A start that records resumes with its capture
+                // (#940) only on the receiver it waited for: one the system or
+                // the app receiver changed meanwhile records nothing.
+                if (capture && mainRoot.savedReceiverIdentity(sys.uid || "") !== waitedReceiver) {
+                    iqRecorder.noteStart(capture, {ok: false, errorText: qsTr("The receiver changed while the start waited for USB access, so the capture did not start.")});
+                    capture = null;
+                }
                 mainRoot.startSavedByUid(sys.uid || "", null, capture);
             } else if (sys) {
                 mainRoot.startWithMap(sys, row, scan, options);
@@ -2676,9 +2700,12 @@ Window {
             mainRoot.pendingStartHold = holdTarget;
             mainRoot.pendingStartRoam = roam;
             mainRoot.pendingStartCapture = capture;
+            mainRoot.pendingCaptureAsked = false;
             if (roam)
                 siteRoaming.noteWaitingForUsb(roam.roamId);
             decoderHost.requestLocalDeviceAccessForSource(wantedKind, wantedSerial);
+            if (capture && decoderHost.localDeviceRequestPending)
+                mainRoot.pendingCaptureAsked = true;
             return;
         }
         mainRoot.dismissedFailure = "";

@@ -195,36 +195,77 @@ Item {
 
         // A start waiting for USB access carries the capture to its grant.
         function test_usb_grant_records() {
-            useHost(true);
-            testContext.setDongleStatus(false, 3, "No receiver attached");
-            testContext.setDeviceRequestPends(true);
             var row = addSaved({});
-            app.startRecordingByUid(uidOf(row));
-            tryVerify(function () { return app.awaitingUsbAccess; }, 5000, "the start waits on access");
+            parkRecording(row);
             compare(recorder().phase, "starting");
-            verify(recorder().carried);
-            testContext.setLocalDeviceRecord("usb", false, "usb");
-            testContext.setDongleStatus(true, 0, "Ready");
+            grant();
             compare(decoderHost.sessionState, 1, "the grant starts it");
             verify(captureArg(testContext.lastStartArgs()).length > 0, "with its capture");
         }
 
-        // Another start replaces the wait: the capture goes with it, its folder is let go, and nothing carries it.
-        function test_replaced_wait_drops_the_capture() {
+        // A grant as Android publishes it: the receiver ready and the request answered in one record.
+        function grant() {
+            testContext.setLocalDeviceRecord("usb", true, "usb");
+            testContext.setDongleStatus(true, 0, "Ready");
+            testContext.setLocalDeviceRecord("usb", false, "usb");
+        }
+        function parkRecording(row) {
             useHost(true);
             testContext.setDongleStatus(false, 3, "No receiver attached");
             testContext.setDeviceRequestPends(true);
+            app.startRecordingByUid(uidOf(row));
+            tryVerify(function () { return app.awaitingUsbAccess && recorder().carried; }, 5000, "the start waits on access");
+            return recorder().attempt.id;
+        }
+
+        // A prompt retired unanswered (or refused) ends the attempt; a later grant records nothing.
+        function test_unanswered_prompt_drops_the_capture() {
+            var row = addSaved({});
+            var folder = parkRecording(row);
+            testContext.setLocalDeviceRecord("", false, "");
+            compare(recorder().phase, "idle");
+            compare(recorder().notice, "The USB permission request ended without access, so the capture did not start.");
+            verify(!captures.isProtected(folder), "its folder is let go");
+            grant();
+            compare(decoderHost.sessionState, 1, "the waiting start still starts");
+            compare(captureArg(testContext.lastStartArgs()), "", "without a capture");
+        }
+
+        // A receiver changed while the start waited records nothing on the new one.
+        function test_receiver_changed_during_the_wait() {
+            var row = addSaved({});
+            parkRecording(row);
+            verify(savedSystems.update(row, {sourceType: "rtltcp", host: "receiver.example", port: 1234}));
+            grant();
+            tryCompare(decoderHost, "sessionState", 1, 5000);
+            compare(captureArg(testContext.lastStartArgs()), "", "no capture on the new receiver");
+            compare(recorder().phase, "idle");
+            compare(recorder().notice, "The receiver changed while the start waited for USB access, so the capture did not start.");
+        }
+
+        // Retry replaces the wait at once: a grant before the queued Retry runs records nothing.
+        function test_retry_drops_a_waiting_capture() {
+            var row = addSaved({});
+            parkRecording(row);
+            verify(app.attemptedSource !== null);
+            app.retrySource();
+            verify(app.pendingStartCapture === null, "dropped before the queued Retry runs");
+            grant();
+            tryCompare(decoderHost, "sessionState", 1, 5000);
+            compare(captureArg(testContext.lastStartArgs()), "");
+            tryCompare(recorder(), "phase", "idle");
+        }
+
+        // Another start replaces the wait: the capture goes with it, its folder is let go, and nothing carries it.
+        function test_replaced_wait_drops_the_capture() {
             var row = addSaved({});
             var other = addSaved({name: "Metro", freqMhz: "460.250"});
             var r = recorder();
-            app.startRecordingByUid(uidOf(row));
-            tryVerify(function () { return app.awaitingUsbAccess && r.carried; }, 5000);
-            var folder = r.attempt.id;
+            var folder = parkRecording(row);
             app.startSystem(other);
             tryCompare(r, "phase", "idle");
             verify(folder.length > 0 && !captures.isProtected(folder), "its folder is no longer kept for the start");
-            testContext.setLocalDeviceRecord("usb", false, "usb");
-            testContext.setDongleStatus(true, 0, "Ready");
+            grant();
             compare(decoderHost.sessionState, 1);
             compare(captureArg(testContext.lastStartArgs()), "", "the other start carries no capture");
         }
