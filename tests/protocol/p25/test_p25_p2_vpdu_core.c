@@ -19,6 +19,7 @@
 #include <dsd-neo/protocol/p25/p25_cc_candidates.h>
 #include <dsd-neo/protocol/p25/p25_trunk_sm.h>
 #include <dsd-neo/protocol/p25/p25_vpdu.h>
+#include <dsd-neo/runtime/decode_clock.h>
 #include <dsd-neo/runtime/trunk_cc_candidates.h>
 #include <errno.h>
 #include <stdint.h>
@@ -657,6 +658,9 @@ run_bridged_sccb_explicit_layout_case(void) {
     rc |= expect_eq_long("p1_bridge_sccb_explicit_layout_freq", entry->freq, 851000000 + 10 * 100 * 125);
     rc |= expect_eq_long("p1_bridge_sccb_explicit_layout_channel", entry->channel, 0x100A);
     rc |= expect_eq_long("p1_bridge_sccb_explicit_layout_ssc", entry->ssc, 0x5A);
+    /* CH-R is looked up too (without a line when it does not resolve) and learned. */
+    rc |= expect_eq_long("p1_bridge_sccb_explicit_layout_chr_row", state->trunk_chan_map[0x1005],
+                         851000000 + 5 * 100 * 125);
 
     /* Phase 2 sends SCCB_EXP as 0xE9 only: a 0x69 trailing a nine-octet message in a FACCH PDU is no secondary
        control channel. */
@@ -1032,7 +1036,7 @@ run_deferred_adjacent_wacn_resolution_case(void) {
 }
 
 static int
-run_p1_bridged_adjacent_unknown_sysid_case(void) {
+run_p1_bridged_adjacent_system_id_case(void) {
     int rc = 0;
     static dsd_opts opts;
     dsd_state* state = NULL;
@@ -1053,8 +1057,8 @@ run_p1_bridged_adjacent_unknown_sysid_case(void) {
     MAC[0] = 0x07;
     MAC[1] = 0x7C;
     MAC[2] = 0x02; /* LRA */
-    MAC[3] = 0xAF; /* CFVA=0xA, low nibble must not become SYSID high bits */
-    MAC[4] = 0xEE; /* reserved/SYSID-looking byte */
+    MAC[3] = 0xAF; /* CFVA=0xA, then the System ID's high four bits (TIA-102.AABC-D Fig. 6.2.2-1) */
+    MAC[4] = 0xEE; /* the System ID's low eight bits */
     MAC[5] = 0x04; /* RFSS */
     MAC[6] = 0x05; /* SITE */
     MAC[7] = 0x10;
@@ -1065,7 +1069,8 @@ run_p1_bridged_adjacent_unknown_sysid_case(void) {
     const long want = 851000000L + 10L * 100L * 125L;
     rc |= expect_eq_long("p1_bridge_adjacent_neighbor_count", state->p25_nb_count, 1);
     rc |= expect_eq_long("p1_bridge_adjacent_neighbor_freq", state->p25_nb_entries[0].freq, want);
-    rc |= expect_eq_long("p1_bridge_adjacent_neighbor_sysid_unknown", state->p25_nb_entries[0].sysid, 0);
+    /* The TSBK names the neighbor's system: two neighbors with one RFSS and site in different systems stay apart. */
+    rc |= expect_eq_long("p1_bridge_adjacent_neighbor_sysid", state->p25_nb_entries[0].sysid, 0xFEE);
     rc |= expect_eq_long("p1_bridge_adjacent_neighbor_wacn_invalid", state->p25_nb_entries[0].wacn_valid, 0);
     rc |= expect_eq_long("p1_bridge_adjacent_neighbor_lra", state->p25_nb_entries[0].lra, 0x02);
     rc |= expect_eq_long("p1_bridge_adjacent_neighbor_lra_valid", state->p25_nb_entries[0].lra_valid, 1);
@@ -1221,6 +1226,7 @@ failed_crc_seed_state(dsd_opts* opts, int with_site) {
         pending->rfss = 1;
         pending->site = 1;
         pending->channel = 0x200A;
+        pending->last_seen_ms = dsd_decode_now_mono_ms(); /* announced just now: within its time */
         state->p25_pending_announcement_count = 1;
     }
     return state;
@@ -1502,6 +1508,10 @@ run_failed_crc_system_broadcast_cases(void) {
         failed_crc_process(&opts, state, mac, 1);
         rc |= expect_eq_long("checked iden learns IDEN 2", state->p25_iden_fdma[2].populated, 1);
         rc |= expect_eq_long("checked iden resolves the announcement", state->p25_pending_announcement_count, 0);
+        /* Resolved, not aged out: the secondary control channel is stored with its frequency. */
+        rc |= expect_eq_long("checked iden promotes the announcement", state->p25_secondary_cc_count, 1);
+        rc |= expect_eq_long("checked iden announcement channel", state->p25_secondary_cc_entries[0].channel, 0x200A);
+        rc |= expect_eq_long("checked iden announcement freq", state->p25_secondary_cc_entries[0].freq > 0, 1);
         failed_crc_free_state(state);
     }
     return rc;
@@ -2588,6 +2598,158 @@ expect_lacks(const char* tag, const char* haystack, const char* needle) {
     return 0;
 }
 
+/* --- Site broadcasts: what a channel that does not resolve prints, and what a failed CRC learns (issue #1136) --- */
+
+static int
+count_in_vpdu_out(const char* needle) {
+    int n = 0;
+    const size_t len = strlen(needle);
+    for (const char* p = strstr(g_vpdu_out, needle); p != NULL; p = strstr(p + len, needle)) {
+        n++;
+    }
+    return n;
+}
+
+typedef struct {
+    const char* name;
+    int bridged;           /* a Phase 1 TSBK in MAC form */
+    unsigned char mac[16]; /* from MAC[1], the opcode */
+    int want_lines;        /* "missing iden" lines over three broadcasts */
+} report_once_case;
+
+/* Site 2/3 with identifier 1 defined and identifier 5 not. Each broadcast is sent three times, as a site repeats it:
+   the channel it announces (CH-T, or the implicit form's channel) is reported once, when the announcement is parked,
+   and the channel named beside it (CH-R) never. On main every broadcast printed for each channel, and the secondary
+   control channel forms that look the channel up for the LCN fallback printed twice. */
+static int
+run_site_broadcast_reports_once_cases(void) {
+    static const report_once_case cases[] = {
+        {"implicit secondary CC 0x79", 0, {0x79, 0x02, 0x03, 0x50, 0x01, 0x31, 0x50, 0x02, 0x32}, 2},
+        {"explicit secondary CC 0xE9", 0, {0xE9, 0x02, 0x03, 0x50, 0x03, 0x50, 0x04, 0x31}, 1},
+        {"bridged explicit secondary CC 0x69", 1, {0x69, 0x02, 0x03, 0x50, 0x05, 0x00, 0x50, 0x06, 0x31}, 1},
+        {"adjacent status 0x7C", 0, {0x7C, 0x02, 0xA1, 0x23, 0x04, 0x05, 0x50, 0x07, 0x01}, 1},
+        {"adjacent status extended 0xFC, CH-R only",
+         0,
+         {0xFC, 0x02, 0xA1, 0x23, 0x04, 0x06, 0x10, 0x0A, 0x50, 0x08, 0x01},
+         0},
+        {"adjacent status extended 0xFC", 0, {0xFC, 0x02, 0xA1, 0x23, 0x04, 0x07, 0x50, 0x09, 0x50, 0x0A, 0x01}, 1},
+        {"adjacent status extended explicit 0xFE",
+         0,
+         {0xFE, 0x02, 0xA1, 0x23, 0x04, 0x08, 0x50, 0x0B, 0x50, 0x0C, 0x01, 0xAB, 0xCD, 0xE0},
+         1},
+    };
+    int rc = 0;
+    char tag[128];
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(*opts));
+    if (!opts) {
+        return 1;
+    }
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        const report_once_case* c = &cases[i];
+        dsd_state* state = (dsd_state*)calloc(1, sizeof(*state));
+        if (!state) {
+            free(opts);
+            return 1;
+        }
+        DSD_MEMSET(opts, 0, sizeof(*opts));
+        opts->verbose = 2; /* the decoder's default */
+        state->p2_is_lcch = 1;
+        state->p2_wacn = 0xABCDE;
+        state->p2_sysid = 0x123;
+        state->p2_rfssid = 2;
+        state->p2_siteid = 3;
+        state->p25_iden_fdma[1].chan_type = 1;
+        state->p25_iden_fdma[1].chan_spac = 100;
+        state->p25_iden_fdma[1].base_freq = 851000000 / 5;
+        state->p25_iden_fdma[1].populated = 1;
+        state->p25_chan_tdma_explicit[1] = 1;
+
+        int lines = 0;
+        for (int repeat = 0; repeat < 3; repeat++) {
+            unsigned long long int mac[24] = {0};
+            mac[0] = c->bridged ? 0x07 : 0x00;
+            for (size_t k = 0; k < sizeof c->mac; k++) {
+                mac[1 + k] = c->mac[k];
+            }
+            DSD_SNPRINTF(tag, sizeof tag, "%s: decoded", c->name);
+            rc |= expect_eq_long(tag, decode_capturing(opts, state, mac, c->bridged), 0);
+            lines += count_in_vpdu_out("missing iden 5");
+        }
+        DSD_SNPRINTF(tag, sizeof tag, "%s: lines for a channel that does not resolve, over three broadcasts", c->name);
+        rc |= expect_eq_long(tag, lines, c->want_lines);
+        dsd_state_ext_free_all(state);
+        free(state);
+    }
+    free(opts);
+    return rc;
+}
+
+typedef struct {
+    const char* name;
+    unsigned char mac[16]; /* from MAC[1], the opcode */
+    uint16_t channels[2];  /* the channels it names on identifier 1 (0: one only) */
+} unlearned_case;
+
+/* A system broadcast names its channels ahead of the "CRC failed; not applied" gate. One that failed its CRC (kept
+   under -F) still prints, but the channel map learns no row from it; the same octets with a good CRC learn them. */
+static int
+run_failed_crc_broadcast_learns_no_row_cases(void) {
+    static const unlearned_case cases[] = {
+        {"implicit secondary CC 0x79", {0x79, 0x01, 0x01, 0x10, 0x20, 0x31, 0x10, 0x21, 0x32}, {0x1020, 0x1021}},
+        {"RFSS status 0x7A", {0x7A, 0x05, 0x01, 0x23, 0x01, 0x01, 0x10, 0x22, 0x70}, {0x1022, 0}},
+        {"RFSS status explicit 0xFA",
+         {0xFA, 0x05, 0x01, 0x23, 0x01, 0x01, 0x10, 0x23, 0x10, 0x24, 0x70},
+         {0x1023, 0x1024}},
+        {"explicit secondary CC 0xE9", {0xE9, 0x01, 0x01, 0x10, 0x25, 0x10, 0x26, 0x31}, {0x1025, 0x1026}},
+        {"network status 0x7B", {0x7B, 0x05, 0xAB, 0xCD, 0xE1, 0x23, 0x10, 0x27, 0x70, 0x02, 0x93}, {0x1027, 0}},
+        {"network status extended 0xFB",
+         {0xFB, 0x05, 0xAB, 0xCD, 0xE1, 0x23, 0x10, 0x28, 0x10, 0x29, 0x70, 0x02, 0x93},
+         {0x1028, 0x1029}},
+        {"adjacent status extended 0xFC",
+         {0xFC, 0x02, 0xA1, 0x23, 0x04, 0x05, 0x10, 0x2A, 0x10, 0x2B, 0x01},
+         {0x102A, 0x102B}},
+        {"adjacent status extended explicit 0xFE",
+         {0xFE, 0x02, 0xA1, 0x23, 0x04, 0x05, 0x10, 0x2C, 0x10, 0x2D, 0x01, 0xAB, 0xCD, 0xE0},
+         {0x102C, 0x102D}},
+    };
+    int rc = 0;
+    char tag[128];
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(*opts));
+    if (!opts) {
+        return 1;
+    }
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        const unlearned_case* c = &cases[i];
+        for (int crc_ok = 0; crc_ok < 2; crc_ok++) {
+            dsd_state* state = failed_crc_seed_state(opts, 1);
+            if (!state) {
+                free(opts);
+                return 1;
+            }
+            unsigned char mac[24] = {0};
+            DSD_MEMCPY(&mac[1], c->mac, sizeof c->mac);
+            failed_crc_process(opts, state, mac, crc_ok);
+            for (int k = 0; k < 2 && c->channels[k] != 0; k++) {
+                const long row = state->trunk_chan_map[c->channels[k]];
+                if (crc_ok) {
+                    DSD_SNPRINTF(tag, sizeof tag, "%s: a good CRC learns %04X", c->name, c->channels[k]);
+                    rc |= expect_true(tag, row > 0);
+                } else {
+                    DSD_SNPRINTF(tag, sizeof tag, "%s: a failed CRC learns no row for %04X", c->name, c->channels[k]);
+                    rc |= expect_eq_long(tag, row, 0);
+                }
+            }
+            if (!crc_ok) {
+                DSD_SNPRINTF(tag, sizeof tag, "%s: a failed CRC leaves the channel map empty", c->name);
+                rc |= expect_eq_long(tag, state->trunk_chan_map_used_count, 0);
+            }
+            failed_crc_free_state(state);
+        }
+    }
+    free(opts);
+    return rc;
+}
+
 /* The 16-bit Status field is User Status in its first octet, Unit Status in its second (TIA-102.AABC-D §2.3.29), on
    every Status Update form. The extended LCCH (0xD9) form is pinned in run_standard_mac_multifragment_cases(), the
    MBT in P25_MBT_DECODE, the inbound TSBK in P25_P1_TSBK_HANDLERS. */
@@ -3049,7 +3211,7 @@ run_cases(void) {
         rc |= expect_eq_long("p2_adjacent_not_candidate", count, 0);
     }
 
-    rc |= run_p1_bridged_adjacent_unknown_sysid_case();
+    rc |= run_p1_bridged_adjacent_system_id_case();
 
     // Case 12: native Phase 2 SCCB implicit keeps a resolved second secondary
     // CC in fallback rotation even when the first channel's IDEN is unknown.
@@ -3085,6 +3247,8 @@ run_cases(void) {
     rc |= run_nsb_patch_owner_cases();
     rc |= run_failed_crc_sccb_case();
     rc |= run_failed_crc_status_broadcast_cases();
+    rc |= run_site_broadcast_reports_once_cases();
+    rc |= run_failed_crc_broadcast_learns_no_row_cases();
 
     rc |= test_lcch_voice_user_does_not_reopen_call();
     rc |= test_hangtime_sourced_voice_user_does_not_reopen_call();
