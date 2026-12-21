@@ -656,6 +656,27 @@ class SessionArgsBuilder : public QObject {
      */
     Q_INVOKABLE QVariantMap start(const QVariantMap& system, DecoderHost* host, const QString& kind,
                                   qint64 expectedStopGeneration, qint64 expectedForegroundEpoch) const;
+    /**
+     * @brief As the expectation start(), for Record I/Q (issue #940): the saved system's start with a one-shot capture
+     * into @p capturePath of at most @p maxMb MiB, which only this start carries.
+     *
+     * Refused, before the host is asked, with "error" "iq-capture-route" unless @p kind is "saved" and the start runs on
+     * an RTL-SDR, rtl_tcp or Airspy receiver (the routes a Record replacement rebuilds exactly), and with
+     * "iq-capture-space" (its sentence says why) unless the capture admission (setCaptureAdmission()) takes the path
+     * and limit just before the host starts: without one, every capture is refused.
+     */
+    Q_INVOKABLE QVariantMap startCapture(const QVariantMap& system, DecoderHost* host, const QString& kind,
+                                         qint64 expectedStopGeneration, qint64 expectedForegroundEpoch,
+                                         const QString& capturePath, int maxMb) const;
+
+    /** @brief Issue #940: the last check a capture start runs before the host: "" to start, else the store's code
+     *  ("gone", "space", "unknownSpace"). */
+    using CaptureAdmission = std::function<QString(const QString& path, int maxMb)>;
+
+    void
+    setCaptureAdmission(CaptureAdmission admission) {
+        m_captureAdmission = std::move(admission);
+    }
 
     /** @brief Frequency validity for the wizard's step gating; see session_args_freq_valid(). */
     Q_INVOKABLE bool freqValid(const QString& freqMhz) const;
@@ -793,14 +814,24 @@ class SessionArgsBuilder : public QObject {
     QString prepareDmrChannels(QVariantMap* input) const;
     /* The recording session buildForStart() began ends when the start did not happen and no session runs. */
     void endUnstartedRecording(bool recording, bool started, const DecoderHost* host) const;
+
     /* Both start()s: @p expects says whether the expectations are a roam's. */
+    struct CaptureStart {
+        QString path;
+        int maxMb = 0;
+    };
+
     QVariantMap startSession(const QVariantMap& system, DecoderHost* host, const QString& kind, bool expects,
-                             qint64 expectedStopGeneration, qint64 expectedForegroundEpoch) const;
+                             qint64 expectedStopGeneration, qint64 expectedForegroundEpoch,
+                             const CaptureStart* capture = nullptr) const;
+    /* Why the capture start of @p input as @p kind cannot go to the host, as a refusal result, or empty. */
+    QVariantMap captureRefusal(const QVariantMap& input, const QString& kind, const CaptureStart& capture) const;
     const AppPrefs* m_prefs;
     const SavedSystemsModel* m_systems = nullptr;
     DecryptionProfileProvider* m_profiles = nullptr;
     RecordingSessions* m_recordingSessions = nullptr;
     std::function<QVariantList()> m_searchRanges;
+    CaptureAdmission m_captureAdmission;
 };
 
 } // namespace dsd_qt

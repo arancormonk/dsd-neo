@@ -34,6 +34,7 @@
 #include "call_history_filter.h"
 #include "call_history_model.h"
 #include "call_history_playlist.h"
+#include "capture_store.h"
 #include "command_bridge.h"
 #include "decoder_host.h"
 #include "decryption_profiles_model.h"
@@ -255,6 +256,23 @@ make_history(QQmlApplicationEngine& engine) {
     return history;
 }
 
+// Issue #940: the I/Q capture store, beside the call recordings in the same roots, published as "captures". It follows
+// the host's session reports (an earlier run's reservations are held until the host is known idle), and a capture
+// start asks it last, just before the host, whether the reserved folder and the space are still there.
+static void
+wire_captures(QQmlApplicationEngine& engine, DecoderHost* host, SessionArgsBuilder* sessionArgs) {
+    auto* captures = new CaptureStore(host->recordingRoots(), json_store_root(), &engine);
+    const QPointer<CaptureStore> guarded(captures);
+    sessionArgs->setCaptureAdmission([guarded](const QString& path, int maxMb) {
+        return guarded ? guarded->admit(path, maxMb) : QStringLiteral("gone");
+    });
+    const auto report = [captures, host]() { captures->hostReport(host->sessionStateKnown(), host->sessionActive()); };
+    report();
+    QObject::connect(host, &DecoderHost::sessionStateChanged, captures, report);
+    QObject::connect(host, &DecoderHost::sessionStateKnownChanged, captures, report);
+    engine.rootContext()->setContextProperty(QStringLiteral("captures"), captures);
+}
+
 // Issue #708: the call recording store indexes the recordings, History asks it which rows have one, and the session
 // starters ask it for each session's folder. It follows the host's session reports, holding every journal until the
 // host knows its state (a decoder that kept running while the UI was recreated is only learnt at the first poll), and
@@ -274,6 +292,7 @@ wire_recordings(QQmlApplicationEngine& engine, DecoderHost* host, const AppPrefs
     recording_store_follow_host(recordings, host);
     recording_store_serve_host(recordings, host);
     recordings->start();
+    wire_captures(engine, host, sessionArgs);
     return recordings;
 }
 

@@ -2170,6 +2170,92 @@ test_capture_request_argv(void) {
            session_args_build(sys, prefs, &error).isEmpty() && error == SessionArgsError::IqCaptureRequest);
 }
 
+/* Issue #940: a Record start is the guarded replacement start with the one-shot capture: only for a saved system on a
+ * capturable receiver, admitted by the capture store just before the host, its expectations carried, and nothing the
+ * host is asked when it is refused. */
+void
+test_capture_start(void) {
+    class Host : public dsd_qt::DecoderHost {
+      public:
+        QStringList received;
+        QStringList calls;
+        qint64 generation = 4;
+
+        bool
+        isRunning() const override {
+            return false;
+        }
+
+        QString
+        statusText() const override {
+            return {};
+        }
+
+        bool
+        start(const QStringList& args) override {
+            calls.append(QStringLiteral("start"));
+            received = args;
+            return true;
+        }
+
+        bool
+        startWithStopExpectation(const QStringList& args, qint64 expected, qint64 epoch) override {
+            calls.append(QStringLiteral("expect %1 %2").arg(expected).arg(epoch));
+            received = args;
+            return expected == generation;
+        }
+
+        void
+        stop() override {}
+    } host;
+
+    const QString path = QStringLiteral("/data/I-Q captures/20261220-101500Z-0/dsdneo_20261220_101500Z.iq");
+    dsd_qt::SessionArgsBuilder builder(nullptr);
+    auto sys = usb_system();
+    QVariantMap refused = builder.startCapture(sys, &host, QStringLiteral("saved"), 4, 1, path, 1024);
+    expect("no capture store: refused",
+           !refused.value("ok").toBool() && refused.value("error").toString() == QStringLiteral("iq-capture-space"));
+    expect("before the host is asked", host.calls.isEmpty());
+    QStringList admitted;
+    QString answer = QStringLiteral("space");
+    builder.setCaptureAdmission([&admitted, &answer](const QString& p, int mb) {
+        admitted.append(p + QLatin1Char(' ') + QString::number(mb));
+        return answer;
+    });
+    refused = builder.startCapture(sys, &host, QStringLiteral("saved"), 4, 1, path, 1024);
+    expect("the store's last check refuses, with its sentence",
+           refused.value("error").toString() == QStringLiteral("iq-capture-space")
+               && refused.value("errorText").toString().contains(QStringLiteral("200 MB"))
+               && admitted == QStringList{path + QStringLiteral(" 1024")} && host.calls.isEmpty());
+    answer.clear();
+    const QVariantMap started = builder.startCapture(sys, &host, QStringLiteral("saved"), 4, 1, path, 1024);
+    expect("admitted, it starts with its expectations", started.value("ok").toBool()
+                                                            && started.value("started").toBool()
+                                                            && host.calls == QStringList{QStringLiteral("expect 4 1")});
+    const qsizetype at = host.received.indexOf(QStringLiteral("--iq-capture"));
+    expect("the argv carries the capture",
+           at >= 0 && host.received.value(at + 1) == path && host.received.value(at + 5) == QStringLiteral("1024"));
+    host.calls.clear();
+    const QVariantMap again = builder.start(sys, &host, QStringLiteral("saved"), 4, 1);
+    expect("the next start carries none",
+           again.value("started").toBool() && !host.received.contains(QStringLiteral("--iq-capture")));
+    host.calls.clear();
+    const QVariantMap stale = builder.startCapture(sys, &host, QStringLiteral("saved"), 3, 1, path, 1024);
+    expect("a user stop since supersedes it", !stale.value("started").toBool() && stale.value("ok").toBool());
+    host.calls.clear();
+    for (const auto& [kind, source] : {std::pair<QString, QString>{QStringLiteral("explore"), QStringLiteral("usb")},
+                                       std::pair<QString, QString>{QStringLiteral("saved"), QStringLiteral("udp")},
+                                       std::pair<QString, QString>{QStringLiteral("saved"), QStringLiteral("file")}}) {
+        QVariantMap other = sys;
+        other["sourceType"] = source;
+        other["port"] = 7355;
+        other["filePath"] = QStringLiteral("/x/a.wav");
+        const QVariantMap route = builder.startCapture(other, &host, kind, 4, 1, path, 1024);
+        expect(qPrintable(QStringLiteral("no capture route: %1 %2").arg(kind, source)),
+               route.value("error").toString() == QStringLiteral("iq-capture-route") && host.calls.isEmpty());
+    }
+}
+
 /* Issue #940 (D3): the app owns where a capture goes and how large it gets, so a typed --iq-capture,
  * --iq-capture-format or --iq-capture-max-mb, in either form, refuses the start in every field it can be typed in and in
  * a scan list's; another option's value, a longer option name and typed --iq-replay stay usable. */
@@ -3692,6 +3778,7 @@ main(int argc, char** argv) {
     test_tetra_rate();
     test_every_error_has_text();
     test_capture_request_argv();
+    test_capture_start();
     test_capture_typed_refused();
     test_capture_file_refused();
     test_airspy_bandwidth();

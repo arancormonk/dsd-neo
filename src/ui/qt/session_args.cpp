@@ -3114,8 +3114,60 @@ SessionArgsBuilder::start(const QVariantMap& system, DecoderHost* host, const QS
 }
 
 QVariantMap
+SessionArgsBuilder::startCapture(const QVariantMap& system, DecoderHost* host, const QString& kind,
+                                 qint64 expectedStopGeneration, qint64 expectedForegroundEpoch,
+                                 const QString& capturePath, int maxMb) const {
+    const CaptureStart capture{capturePath, maxMb};
+    return startSession(system, host, kind, true, expectedStopGeneration, expectedForegroundEpoch, &capture);
+}
+
+namespace {
+
+QVariantMap
+capture_refused(const QString& error, const QString& text) {
+    return {{QStringLiteral("ok"), false},
+            {QStringLiteral("error"), error},
+            {QStringLiteral("errorText"), text},
+            {QStringLiteral("started"), false},
+            {QStringLiteral("superseded"), false}};
+}
+
+/* The sentence a capture the store's last check refused (@p code) shows. */
+QString
+capture_space_text(const QString& code) {
+    if (code == QLatin1String("space")) {
+        return QStringLiteral("There is no longer room for this I/Q capture: it needs its limit plus 200 MB free. Free "
+                              "up some storage or choose a smaller limit, then try again.");
+    }
+    if (code == QLatin1String("unknownSpace")) {
+        return QStringLiteral("DSD-neo could not read how much storage is free, so it did not start the I/Q capture. "
+                              "Try again.");
+    }
+    return QStringLiteral("The I/Q capture's folder is no longer there. Try Record I/Q again.");
+}
+
+} // namespace
+
+QVariantMap
+SessionArgsBuilder::captureRefusal(const QVariantMap& input, const QString& kind, const CaptureStart& capture) const {
+    const QString source = input.value(QStringLiteral("sourceType")).toString();
+    const bool route =
+        kind == QLatin1String("saved")
+        && (source == QLatin1String("usb") || source == QLatin1String("rtltcp") || source == QLatin1String("airspy"));
+    if (!route || capture.path.isEmpty()) {
+        return capture_refused(QStringLiteral("iq-capture-route"),
+                               QStringLiteral("Record I/Q works on a saved system on an RTL-SDR, rtl_tcp or Airspy "
+                                              "receiver. Start one, then try again."));
+    }
+    const QString code = m_captureAdmission ? m_captureAdmission(capture.path, capture.maxMb) : QStringLiteral("gone");
+    return code.isEmpty() ? QVariantMap()
+                          : capture_refused(QStringLiteral("iq-capture-space"), capture_space_text(code));
+}
+
+QVariantMap
 SessionArgsBuilder::startSession(const QVariantMap& system, DecoderHost* host, const QString& kind, bool expects,
-                                 qint64 expectedStopGeneration, qint64 expectedForegroundEpoch) const {
+                                 qint64 expectedStopGeneration, qint64 expectedForegroundEpoch,
+                                 const CaptureStart* capture) const {
     if (expects && (expectedStopGeneration < 0 || expectedForegroundEpoch < 0)) {
         // A value that could not be read: guessing "no user stop" could start over the user's Stop, and guessing "still
         // in the foreground" could start while the app is hidden.
@@ -3133,6 +3185,15 @@ SessionArgsBuilder::startSession(const QVariantMap& system, DecoderHost* host, c
     // Issue #924: one prefs snapshot for the whole start: the receiver it runs on, every build and the verdict.
     SessionArgPrefs prefs = session_args_prefs(m_prefs);
     const QVariantMap input = resolved(system, prefs);
+    if (capture != nullptr) {
+        // Issue #940: the one start this capture rides; checked before any build begins a recording session.
+        const QVariantMap refused = captureRefusal(input, kind, *capture);
+        if (!refused.isEmpty()) {
+            return refused;
+        }
+        prefs.iqCapturePath = capture->path;
+        prefs.iqCaptureMaxMb = capture->maxMb;
+    }
     const QStringList args =
         buildForStart(input, &prefs, host, kind, &error, &recording, &channelsUid, &profileError, &fault);
     auto result = verdict(error, input, prefs, profileError, &fault);
