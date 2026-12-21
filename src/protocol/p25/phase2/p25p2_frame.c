@@ -737,7 +737,9 @@ p25p2_process_facch(dsd_opts* opts, dsd_state* state, int scrambled) {
         dsd_rtl_stream_metrics_hook_p25p2_err_update(slot, 1, 0, 0, 0, 0);
 #endif
         state->p2_is_lcch = 0;
+        state->p2_mac_scrambled = (uint8_t)(scrambled != 0);
         process_FACCH_MAC_PDU(opts, state, facch[slot]);
+        state->p2_mac_scrambled = 0U;
     } else {
         state->p25_p2_rs_facch_err++;
         DSD_FPRINTF(stderr, "%s", scrambled ? " R-S ERR Fs" : " R-S ERR Fc");
@@ -762,7 +764,8 @@ p25p2_lcch_stream_break(dsd_state* state, int lch) {
 
 /* A SACCH or LCCH of window timeslot ts_counter (a SACCH's MAC belongs to the other slot). The burst's kind holds for
    its MAC PDU only: p2_is_lcch is set for that PDU and cleared after it, so an LCCH whose decode failed cannot make
-   the next burst of the window an LCCH (issue #804). */
+   the next burst of the window an LCCH (issue #804). Its transport (p2_mac_scrambled) is set and cleared the same way,
+   as for a FACCH. */
 static void
 p25p2_process_sacch(dsd_opts* opts, dsd_state* state, int scrambled, p25p2_acch_kind kind) {
     const int slot = state->currentslot;
@@ -785,7 +788,9 @@ p25p2_process_sacch(dsd_opts* opts, dsd_state* state, int scrambled, p25p2_acch_
 #endif
         state->p2_is_lcch = kind == P25P2_ACCH_LCCH;
         s_ts_lcch_checked = kind == P25P2_ACCH_LCCH && verdict.checksum_ok;
+        state->p2_mac_scrambled = (uint8_t)(scrambled != 0);
         process_SACCH_MAC_PDU(opts, state, sacch[slot]);
+        state->p2_mac_scrambled = 0U;
         state->p2_is_lcch = 0;
     } else {
         state->p25_p2_rs_sacch_err++;

@@ -28,6 +28,7 @@
 #include <dsd-neo/protocol/p25/p25_frequency.h>
 #include <dsd-neo/protocol/p25/p25_sm_ui.h>
 #include <dsd-neo/protocol/p25/p25_trunk_sm.h>
+#include <dsd-neo/protocol/p25/p25p1_nid_verdict.h>
 #include <dsd-neo/runtime/config.h>
 #include <dsd-neo/runtime/decode_clock.h>
 #include <dsd-neo/runtime/p25_optional_hooks.h>
@@ -2755,6 +2756,7 @@ p25_grant_clear_one_slot_state(p25_sm_ctx_t* ctx, int slot) {
     ctx->slots[slot].facch_end_m = 0.0;
     ctx->slots[slot].facch_end_tg = 0;
     ctx->slots[slot].facch_end_src = 0;
+    ctx->slots[slot].facch_end_cc = 0;
     ctx->slots[slot].last_enc_suppress_m = 0.0;
 }
 
@@ -5555,6 +5557,7 @@ p25_voice_start_clear_facch_end_tracking(p25_sm_ctx_t* ctx) {
     ctx->slots[0].facch_end_m = ctx->slots[1].facch_end_m = 0.0;
     ctx->slots[0].facch_end_tg = ctx->slots[1].facch_end_tg = 0;
     ctx->slots[0].facch_end_src = ctx->slots[1].facch_end_src = 0;
+    ctx->slots[0].facch_end_cc = ctx->slots[1].facch_end_cc = 0;
 }
 
 static void
@@ -6152,6 +6155,13 @@ handle_voice_end(p25_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* state, int slot, 
     return 1;
 }
 
+/* Whether an END naming color code @p observed names another system than the recorded END, which named @p recorded: a
+ * usable color code (0x001-0xFFE) other than that one. An END naming none (0x000, 0xFFF) names no other system. */
+static int
+p25_end_names_another_color_code(int recorded, int observed) {
+    return p25p1_nid_nac_usable(observed) && observed != recorded;
+}
+
 static int
 p25_facch_end_identity_matches(const p25_sm_slot_ctx_t* slot_ctx, const p25_sm_event_t* ev) {
     if (!slot_ctx || !ev || slot_ctx->facch_end_m <= 0.0) {
@@ -6186,17 +6196,12 @@ p25_facch_all_slots_inactive(const p25_sm_ctx_t* ctx, const dsd_state* state) {
     return 1;
 }
 
+/* Whether a grant was accepted after the one numbered @p recorded_seq (g_p25_grant_seq when an END was recorded),
+ * whatever became of its assignment since (abandoned by a lockout, released): by the grant sequence, not the stamps,
+ * since a grant and the END before it can share one clock reading. */
 static int
-p25_facch_has_newer_grant(const p25_sm_ctx_t* ctx, double first_end_m) {
-    if (!ctx || first_end_m <= 0.0) {
-        return 0;
-    }
-    for (int slot = 0; slot < 2; slot++) {
-        if (ctx->slots[slot].grant_active && ctx->slots[slot].last_grant_m > first_end_m) {
-            return 1;
-        }
-    }
-    return 0;
+p25_facch_has_newer_grant(uint32_t recorded_seq) {
+    return (int32_t)(g_p25_grant_seq - recorded_seq) > 0;
 }
 
 // Whether the companion slot carries a transmission that encryption lockout is
@@ -6328,10 +6333,13 @@ p25_facch_teardown_end(p25_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* state, cons
     if (counted && elapsed < 0.0) {
         return P25_SM_END_IGNORED;
     }
-    if (!counted || elapsed > 1.0) {
+    // An END naming another system's color code than the counted one is no second END of the same teardown: it is the
+    // first again, so a pair binds to one color code.
+    if (!counted || elapsed > 1.0 || p25_end_names_another_color_code(closed->end_cc, ev->color_code)) {
         closed->ends = 1U;
         closed->end_m = observed_m;
         closed->end_seq = slot_ctx->grant_seq;
+        closed->end_cc = ev->color_code;
         p25_sm_diagf(opts, state, ctx, "teardown_end", "phase=p2 freq=%ld slot=%d tg=%d src=%d", ctx->vc_freq_hz,
                      ev->slot, closed->tg, closed->src);
         return P25_SM_END_IGNORED;
@@ -6352,6 +6360,16 @@ p25_facch_teardown_end(p25_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* state, cons
                                                                                   : P25_SM_END_IGNORED;
 }
 
+/* Whether a FACCH END (@p ev, observed at @p observed_m) falls in the slot's recorded END-first pair while that pair can
+ * still complete: its identity matches, it falls within the pair's second, and nothing was granted since (a grant voids
+ * the pair whatever END comes next). */
+static int
+p25_facch_end_in_open_pair(const p25_sm_slot_ctx_t* slot_ctx, const p25_sm_event_t* ev, double observed_m) {
+    const double elapsed = observed_m - slot_ctx->facch_end_m;
+    return slot_ctx->facch_end_m > 0.0 && elapsed >= 0.0 && elapsed <= 1.0
+           && !p25_facch_has_newer_grant(slot_ctx->facch_end_grant_seq) && p25_facch_end_identity_matches(slot_ctx, ev);
+}
+
 static int
 handle_facch_voice_end(p25_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* state, const p25_sm_event_t* ev) {
     if (!ctx || !ev || ev->slot < 0 || ev->slot > 1) {
@@ -6360,8 +6378,19 @@ handle_facch_voice_end(p25_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* state, cons
     p25_sm_slot_ctx_t* slot_ctx = &ctx->slots[ev->slot];
     const double observed_m = ev->observed_m > 0.0 ? ev->observed_m : dsd_decode_now_mono_s();
     const double elapsed = observed_m - slot_ctx->facch_end_m;
-    if (elapsed >= 0.0 && elapsed <= 1.0 && !p25_facch_has_newer_grant(ctx, slot_ctx->facch_end_m)
-        && p25_facch_end_identity_matches(slot_ctx, ev) && p25_facch_all_slots_inactive(ctx, state)) {
+    const int in_open_pair = p25_facch_end_in_open_pair(slot_ctx, ev, observed_m);
+    // Another system's END, which names another usable color code than the pair's first: it starts the pair anew from
+    // its own time instead of completing it. Written here, not through handle_voice_end(), which refuses an END for the
+    // slot the first END closed.
+    if (in_open_pair && p25_end_names_another_color_code(slot_ctx->facch_end_cc, ev->color_code)) {
+        p25_sm_diagf(opts, state, ctx, "facch_end_other_cc", "phase=p2 freq=%ld slot=%d cc=%03X recorded_cc=%03X",
+                     ctx->vc_freq_hz, ev->slot, ev->color_code, slot_ctx->facch_end_cc);
+        slot_ctx->facch_end_m = observed_m;
+        slot_ctx->facch_end_cc = ev->color_code;
+        slot_ctx->facch_end_grant_seq = g_p25_grant_seq;
+        return P25_SM_END_IGNORED;
+    }
+    if (in_open_pair && p25_facch_all_slots_inactive(ctx, state)) {
         if (p25_facch_companion_enc_suppressed(ctx, state, ev->slot, observed_m)) {
             p25_sm_diagf(opts, state, ctx, "facch_double_end_enc_hold", "phase=p2 freq=%ld slot=%d other=%d gap=%.3f",
                          ctx->vc_freq_hz, ev->slot, ev->slot ^ 1,
@@ -6386,6 +6415,8 @@ handle_facch_voice_end(p25_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* state, cons
     slot_ctx->facch_end_m = observed_m;
     slot_ctx->facch_end_tg = slot_ctx->last_end_tg;
     slot_ctx->facch_end_src = slot_ctx->last_end_src;
+    slot_ctx->facch_end_cc = ev->color_code;
+    slot_ctx->facch_end_grant_seq = g_p25_grant_seq;
     return P25_SM_END_APPLIED;
 }
 
@@ -9503,6 +9534,12 @@ p25_sm_emit_mac_release(dsd_opts* opts, dsd_state* state, int slot, double obser
 
 int
 p25_sm_emit_facch_end_call_at(dsd_opts* opts, dsd_state* state, int slot, int tg, int src, double observed_m) {
+    return p25_sm_emit_facch_end_call_cc_at(opts, state, slot, tg, src, 0, observed_m);
+}
+
+int
+p25_sm_emit_facch_end_call_cc_at(dsd_opts* opts, dsd_state* state, int slot, int tg, int src, int color_code,
+                                 double observed_m) {
     if (slot < 0 || slot > 1) {
         return P25_SM_END_IGNORED;
     }
@@ -9511,6 +9548,7 @@ p25_sm_emit_facch_end_call_at(dsd_opts* opts, dsd_state* state, int slot, int tg
         p25_sm_init_ctx(ctx, opts, state);
     }
     p25_sm_event_t ev = p25_sm_ev_facch_end_call_at(slot, tg, src, observed_m);
+    ev.color_code = color_code;
     const int trunk_assignment_active = ctx->state == P25_SM_TUNED;
     const int result = handle_facch_voice_end(ctx, opts, state, &ev);
     if (!trunk_assignment_active && result != P25_SM_END_IGNORED) {

@@ -2835,6 +2835,10 @@ struct dsd_state {
        the new carrier's first 4V. */
     uint8_t p25_p2_ess_b_stale[2];
     int p2_is_lcch; //flag to tell us when a frame is lcch and not sacch
+    /* 1 while the MAC PDU being dispatched came in a scrambled burst: set by the frame for that PDU and cleared after
+       it. A scrambled burst rejects a co-channel system by itself; an unscrambled one is checked by the color code its
+       MAC_END_PTT or MAC Release names (TIA-102.BBAD-A 4.10). */
+    uint8_t p2_mac_scrambled;
     /* Slots (bit 0: slot 0, bit 1: slot 1) whose call a MAC Release in the MAC PDU being dispatched ended: the PDU's
        later voice users and its MAC_ACTIVE start leave them closed. Cleared at the start of each VPDU pass. */
     uint8_t p25_p2_pdu_released_slots;

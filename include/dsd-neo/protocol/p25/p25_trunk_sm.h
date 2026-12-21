@@ -167,6 +167,7 @@ typedef struct {
     int identity_valid;                                // 1 when PTT/ACTIVE carries a decoded call identity
     int source_absent;                                 // 1 when the message type carries no source by design
     int facch;                                         // 1 when PTT/END was decoded from valid FACCH
+    int color_code;                                    // END: the color code it names (BBAD-A Figure 14), 0 none
     int crypto_new_epoch;                              // 1 when CRYPTO_PENDING must start a fresh deadline
     double observed_m;                                 // Optional monotonic timestamp when the event was observed
     uint8_t ptt_signature[P25_SM_PTT_SIGNATURE_BYTES]; // Optional exact MAC octets 1-17 for PTT
@@ -220,6 +221,7 @@ typedef struct {
     double stop_m;    // When it closed
     double end_m;     // When the counted END was observed
     uint32_t end_seq; // The slot's grant_seq when that END was counted: a grant since voids the count
+    int end_cc;       // The color code that END named: an END naming another usable one counts as a first END again
 } p25_sm_closed_tx_t;
 
 typedef struct {
@@ -283,6 +285,10 @@ typedef struct {
     double facch_end_m;      // Monotonic timestamp of the first qualifying FACCH END_PTT
     int facch_end_tg;        // Identity carried by the qualifying FACCH END_PTT
     int facch_end_src;
+    int facch_end_cc; // Its color code: an END naming another usable one starts the pair anew instead of completing it
+    /* The SM's grant sequence when that END was recorded: any grant since voids the pair, one at the END's own clock
+       reading too, and one whose assignment was abandoned since. */
+    uint32_t facch_end_grant_seq;
     p25_sm_closed_tx_t closed_tx; // The followed transmission its hangtime closed, for the teardown after it
     uint8_t ptt_signature[P25_SM_PTT_SIGNATURE_BYTES]; // Last accepted raw P25P2 MAC_PTT signature
     int ptt_signature_valid;                           // 1 while no accepted call boundary/replacement intervened
@@ -1160,6 +1166,16 @@ enum {
  * inactive. SACCH callers must continue using p25_sm_emit_end_call_at().
  */
 int p25_sm_emit_facch_end_call_at(dsd_opts* opts, dsd_state* state, int slot, int tg, int src, double observed_m);
+
+/**
+ * @brief Emit an identified FACCH END event that names color code @p color_code (0: none read).
+ *
+ * As p25_sm_emit_facch_end_call_at(), and an END pair binds to one color code: with the END-first pair or the teardown
+ * after a hangtime, an END naming another usable color code (0x001-0xFFE) than the recorded END starts the pair anew
+ * instead of completing it (TIA-102.BBAD-A 4.10: the color code tells the system of an interfering voice channel).
+ */
+int p25_sm_emit_facch_end_call_cc_at(dsd_opts* opts, dsd_state* state, int slot, int tg, int src, int color_code,
+                                     double observed_m);
 
 /**
  * @brief Emit IDLE event for a slot.

@@ -1696,6 +1696,68 @@ run_reseeded_superframe(dsd_opts* opts, dsd_state* state, const uint8_t duids[4]
     p25p2_process_duid(opts, state);
 }
 
+/* The transport mark each FACCH and SACCH MAC PDU was dispatched with, in order. */
+static uint8_t g_mac_scrambled_seen[8];
+static int g_mac_scrambled_count = 0;
+
+static void
+record_mac_scrambled(dsd_opts* opts, dsd_state* state) {
+    (void)opts;
+    if (g_mac_scrambled_count < (int)sizeof g_mac_scrambled_seen) {
+        g_mac_scrambled_seen[g_mac_scrambled_count++] = state->p2_mac_scrambled;
+    }
+}
+
+/* Each MAC PDU carries its burst's transport (p2_mac_scrambled): the frame sets it for the FACCH or SACCH MAC PDU it
+   dispatches, 1 for a burst it descrambled and 0 for one it did not, and clears it after the PDU. A window ends on a
+   scrambled SACCH, another on a scrambled FACCH, so each clear is seen once nothing sets the mark again. */
+static int
+test_mac_pdu_transport_mark(void) {
+    printf("Test 32b: each MAC PDU carries its burst's transport... ");
+    dsd_opts* opts = (dsd_opts*)calloc(1U, sizeof(dsd_opts));
+    dsd_state* state = (dsd_state*)calloc(1U, sizeof(dsd_state));
+    if (!opts || !state) {
+        free(opts);
+        free(state);
+        printf("FAIL (alloc)\n");
+        return 1;
+    }
+    /* Unscrambled FACCH (DUID 15), scrambled FACCH (9), unscrambled SACCH (12), scrambled SACCH (3); then the SACCHs
+       first. */
+    static const uint8_t ends_on_sacch[4] = {0xFFU, 0x9AU, 0xC6U, 0x39U};
+    static const uint8_t ends_on_facch[4] = {0xC6U, 0x39U, 0xFFU, 0x9AU};
+    static const uint8_t want[4] = {0U, 1U, 0U, 1U};
+    int rc = 0;
+    for (int window = 0; window < 2; window++) {
+        reset_xcch_stubs();
+        g_mac_scrambled_count = 0;
+        g_facch_mac_hook = record_mac_scrambled;
+        g_sacch_mac_hook = record_mac_scrambled;
+        run_seeded_superframe(opts, state, window == 0 ? ends_on_sacch : ends_on_facch);
+        rc |=
+            expect_int(window == 0 ? "four MAC PDUs dispatched (SACCH last)" : "four MAC PDUs dispatched (FACCH last)",
+                       g_mac_scrambled_count, 4);
+        for (int i = 0; i < 4 && i < g_mac_scrambled_count; i++) {
+            char tag[64];
+            DSD_SNPRINTF(tag, sizeof tag, "window %d, PDU %d: its burst's transport", window, i);
+            rc |= expect_int(tag, g_mac_scrambled_seen[i], want[i]);
+        }
+        rc |= expect_int(window == 0 ? "cleared after the scrambled SACCH's PDU"
+                                     : "cleared after the scrambled FACCH's PDU",
+                         state->p2_mac_scrambled, 0);
+    }
+    reset_xcch_stubs();
+    dsd_state_ext_free_all(state);
+    free(state);
+    free(opts);
+    if (rc == 0) {
+        printf("PASS\n");
+    } else {
+        printf("FAIL\n");
+    }
+    return rc;
+}
+
 /*
  * Issue #575: p2_cc is the NAC a Phase 2 call was heard with only once a burst descrambled with it passed its
  * Reed-Solomon check -- a scrambled FACCH (DUID 9) or SACCH (DUID 3), or an ESS, which bits descrambled with a wrong
@@ -2974,6 +3036,7 @@ main(void) {
     failures += test_retune_inside_dispatch_stops_the_window();
     failures += test_lcch_timeout_reevaluated_after_its_mac_pdu();
     failures += test_seed_proof_needs_a_descrambled_burst();
+    failures += test_mac_pdu_transport_mark();
     failures += test_superframe_split_by_a_carrier_boundary_is_dropped();
     failures += test_window_cut_by_an_input_interruption_is_dropped();
     failures += test_quiet_check_hears_checked_content();

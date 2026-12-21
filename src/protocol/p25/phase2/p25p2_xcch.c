@@ -36,6 +36,7 @@
 #include "dsd-neo/core/secret_redaction.h"
 #include "dsd-neo/core/state_fwd.h"
 #include "dsd-neo/runtime/trunk_tuning_hooks.h"
+#include "p25p2_color_code.h"
 #include "p25p2_frame_internal.h"
 #include "p25p2_voice_home.h"
 
@@ -83,6 +84,24 @@ p25p2_xcch_src_from_mac(const unsigned long long int mac[24]) {
 static int
 p25p2_xcch_tg_from_mac(const unsigned long long int mac[24]) {
     return (int)((mac[16] << 8) | mac[17]);
+}
+
+/* The color code a MAC_END_PTT names (TIA-102.BBAD-A Figure 14: octet 1's low nibble and octet 2). */
+static int
+p25p2_xcch_end_color_code(const unsigned long long int mac[24]) {
+    return (int)(((mac[1] & 0x0FULL) << 8) | (mac[2] & 0xFFULL));
+}
+
+/* Whether the MAC_END_PTT @p mac comes from another system (p25p2_mac_color_code_foreign()): it is refused before it
+   has any effect, and printed so. */
+static int
+p25p2_xcch_end_refused_as_foreign(const dsd_state* state, const unsigned long long int mac[24]) {
+    if (!p25p2_mac_color_code_foreign(state, p25p2_xcch_end_color_code(mac))) {
+        return 0;
+    }
+    DSD_FPRINTF(stderr, "(other system CC %03X) ", p25p2_xcch_end_color_code(mac));
+    DSD_FPRINTF(stderr, "%s", KNRM);
+    return 1;
 }
 
 static void
@@ -559,6 +578,9 @@ p25p2_xcch_handle_sacch_mac_end(dsd_opts* opts, dsd_state* state, uint8_t slot, 
 
     DSD_FPRINTF(stderr, " MAC_END_PTT ");
     DSD_FPRINTF(stderr, "%s", KRED);
+    if (p25p2_xcch_end_refused_as_foreign(state, smac)) {
+        return;
+    }
     // The END closes the slot's transmission whether or not the trunk machine follows it: its ESS-B goes with it.
     p25p2_ess_b_forget_slot(state, slot);
 
@@ -617,9 +639,6 @@ p25p2_xcch_handle_sacch_mac_active(dsd_opts* opts, dsd_state* state, uint8_t slo
 
     DSD_FPRINTF(stderr, " MAC_ACTIVE ");
     DSD_FPRINTF(stderr, "%s", KYEL);
-    /* The transport's message area, read before the VPDU pass clears p2_is_lcch: an LCCH carries fewer message octets
-       than a SACCH, and the voice identity below is parsed within the octets the CRC covered. */
-    const int span = p25p2_mac_span(1, state->p2_is_lcch == 1);
     const p25p2_retune_token token = p25p2_retune_token_now();
     process_MAC_VPDU(opts, state, 1, P25_MAC_PDU_ACTIVE, smac);
     if (p25p2_retune_token_changed(&token)) {
@@ -638,7 +657,7 @@ p25p2_xcch_handle_sacch_mac_active(dsd_opts* opts, dsd_state* state, uint8_t slo
         return;
     }
 
-    if (!p25p2_xcch_emit_active(opts, state, 1, span, slot, smac)) {
+    if (!p25p2_xcch_emit_active(opts, state, 1, p25p2_mac_span(1, 0), slot, smac)) {
         return;
     }
     allow_audio = p25p2_xcch_slot_audio_allowed(opts, state, slot);
@@ -698,10 +717,14 @@ p25p2_xcch_handle_facch_mac_end(dsd_opts* opts, dsd_state* state, uint8_t slot, 
 
     DSD_FPRINTF(stderr, " MAC_END_PTT ");
     DSD_FPRINTF(stderr, "%s", KRED);
+    if (p25p2_xcch_end_refused_as_foreign(state, fmac)) {
+        return;
+    }
     // The END closes the slot's transmission whether or not the trunk machine follows it: its ESS-B goes with it.
     p25p2_ess_b_forget_slot(state, slot);
 
-    const int end_result = p25_sm_emit_facch_end_call_at(opts, state, slot, tg, src, end_observed_m);
+    const int end_result =
+        p25_sm_emit_facch_end_call_cc_at(opts, state, slot, tg, src, p25p2_xcch_end_color_code(fmac), end_observed_m);
     if (end_result == P25_SM_END_IGNORED) {
         DSD_FPRINTF(stderr, "(stale/repeated) ");
         DSD_FPRINTF(stderr, "%s", KNRM);
@@ -793,6 +816,16 @@ p25p2_xcch_handle_facch_mac_hangtime(dsd_opts* opts, dsd_state* state, unsigned 
     DSD_FPRINTF(stderr, "%s", KNRM);
 }
 
+/* A checked LCCH carries MAC_SIGNAL only (TIA-102.BBAD-A: the only PDU defined for the LCCH), so a PDU of another
+   opcode is printed and ignored: no voice channel state comes from a control channel. It is no fragment of the
+   multi-fragment message its logical channel was assembling either, whose fragments come in consecutive bursts of the
+   channel, so that message cannot be completed across it. */
+static void
+p25p2_xcch_ignore_lcch_pdu(dsd_state* state, int opcode) {
+    DSD_FPRINTF(stderr, " LCCH opcode %d ignored ", opcode);
+    DSD_MEMSET(&state->p25_mac_frag[state->currentslot & 1], 0, sizeof(state->p25_mac_frag[0]));
+}
+
 static void
 p25p2_xcch_dispatch_sacch(dsd_opts* opts, dsd_state* state, unsigned long long int smac[24], int opcode, int slot,
                           int mac_offset, int res, int err) {
@@ -849,7 +882,11 @@ process_SACCH_MAC_PDU(dsd_opts* opts, dsd_state* state, int payload[180]) {
     if (checked_lcch) {
         p25_sm_note_validated_cc(opts, state);
     }
-    p25p2_xcch_dispatch_sacch(opts, state, smac, opcode, slot, mac_offset, res, err);
+    if (checked_lcch && opcode != 0x0) {
+        p25p2_xcch_ignore_lcch_pdu(state, opcode);
+    } else {
+        p25p2_xcch_dispatch_sacch(opts, state, smac, opcode, slot, mac_offset, res, err);
+    }
     p25_block_phase_leave(outer_block_phase);
 }
 

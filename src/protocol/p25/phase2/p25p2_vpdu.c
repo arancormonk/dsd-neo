@@ -56,6 +56,7 @@
 #include "dsd-neo/core/opts_fwd.h"
 #include "dsd-neo/core/safe_api.h"
 #include "dsd-neo/core/state_fwd.h"
+#include "p25p2_color_code.h"
 #include "p25p2_frame_internal.h"
 #include "p25p2_voice_home.h"
 
@@ -3944,10 +3945,35 @@ BLOCK_END:
     ctx->iter_idx = i;
 }
 
+/* An own-system MAC Release in a voice channel PDU (p25p2_vpdu_iter_block_44()): slot @p eslot's call ends, and the
+ * carrier is released after the voice channel's grace when the companion slot does not hold it. */
+static void
+p25p2_vpdu_apply_mac_release(const p25p2_vpdu_ctx* ctx, int eslot) {
+    dsd_opts* opts = ctx->opts;
+    dsd_state* state = ctx->state;
+    const double mac_hold = p25p2_vpdu_cfg_mac_hold_s(0.75);
+    const double voice_hold = p25p2_vpdu_cfg_voice_hold_s(0.75);
+    const uint8_t released_slot = (uint8_t)(eslot & 1);
+
+    dsd_p25p2_flush_partial_audio_slot(opts, state, released_slot);
+    p25p2_vpdu_gate_slot_audio(state, eslot);
+    p25_sm_emit_mac_release(opts, state, released_slot, dsd_decode_now_mono_s());
+    // The rest of this PDU (a later voice user, a MAC_ACTIVE's own start) must not reopen the call it ended.
+    state->p25_p2_pdu_released_slots |= (uint8_t)(1U << released_slot);
+    p25_crypto_reset_slot(state, released_slot);
+    p25p2_ess_b_forget_slot(state, released_slot);
+    // The companion holds the carrier by its audio history here, and by what the trunk machine knows of it: its voice,
+    // an assignment it waits on, a classification in flight (its ACTIVE held under lockout, no history meanwhile).
+    const int other_audio = p25p2_vpdu_other_slot_audio_with_history(state, eslot, mac_hold, voice_hold)
+                            || p25_sm_slot_holds_carrier(state, (eslot & 1) ^ 1);
+    if (!other_audio) {
+        (void)p25p2_vpdu_force_release_after_grace(opts, state, released_slot);
+    }
+}
+
 static void
 p25p2_vpdu_iter_block_44(p25p2_vpdu_ctx* ctx) {
-    dsd_opts* opts VPDU_MAYBE_UNUSED = ctx->opts;
-    dsd_state* state VPDU_MAYBE_UNUSED = ctx->state;
+    const dsd_state* state = ctx->state;
     int type = ctx->type;
     const unsigned long long int* MAC = ctx->mac;
     struct p25p2_mac_result mac_res VPDU_MAYBE_UNUSED = *ctx->mac_res;
@@ -3965,11 +3991,6 @@ p25p2_vpdu_iter_block_44(p25p2_vpdu_ctx* ctx) {
         int add = (MAC[3 + len_a] << 16) | (MAC[4 + len_a] << 8) | MAC[5 + len_a];
         int resr2 = MAC[6 + len_a] >> 4;
         int cc = ((MAC[6 + len_a] & 0xF) << 8) | MAC[7 + len_a];
-        int eslot = slot;
-        double mac_hold = p25p2_vpdu_cfg_mac_hold_s(0.75);
-        double voice_hold = p25p2_vpdu_cfg_voice_hold_s(0.75);
-        int other_audio = 0;
-        uint8_t released_slot = (uint8_t)(eslot & 1);
 
         DSD_FPRINTF(stderr, "\n MAC Release:  ");
         DSD_FPRINTF(stderr, uf ? "Forced; " : "Unforced; ");
@@ -3979,19 +4000,15 @@ p25p2_vpdu_iter_block_44(p25p2_vpdu_ctx* ctx) {
         DSD_FPRINTF(stderr, "TGT: %d; ", add);
         DSD_FPRINTF(stderr, "CC: %03X; ", cc);
 
-        dsd_p25p2_flush_partial_audio_slot(opts, state, released_slot);
-        p25p2_vpdu_gate_slot_audio(state, eslot);
-        p25_sm_emit_mac_release(opts, state, released_slot, dsd_decode_now_mono_s());
-        // The rest of this PDU (a later voice user, a MAC_ACTIVE's own start) must not reopen the call it ended.
-        state->p25_p2_pdu_released_slots |= (uint8_t)(1U << released_slot);
-        p25_crypto_reset_slot(state, released_slot);
-        p25p2_ess_b_forget_slot(state, released_slot);
-        // The companion holds the carrier by its audio history here, and by what the trunk machine knows of it: its voice,
-        // an assignment it waits on, a classification in flight (its ACTIVE held under lockout, no history meanwhile).
-        other_audio = p25p2_vpdu_other_slot_audio_with_history(state, eslot, mac_hold, voice_hold)
-                      || p25_sm_slot_holds_carrier(state, (eslot & 1) ^ 1);
-        if (!other_audio) {
-            (void)p25p2_vpdu_force_release_after_grace(opts, state, released_slot);
+        // A MAC Release belongs to a voice channel's MAC_IDLE, MAC_ACTIVE or MAC_HANGTIME (TIA-102.BBAD-A: the outbound
+        // SACCH of a voice channel): one in a MAC_SIGNAL, the LCCH's only PDU included, does nothing. One from another
+        // system (p25p2_mac_color_code_foreign()) does nothing either; the rest of its PDU is judged on its own.
+        if (ctx->pdu_type == P25_MAC_PDU_SIGNAL) {
+            DSD_FPRINTF(stderr, "(not in a voice channel PDU) ");
+        } else if (p25p2_mac_color_code_foreign(state, cc)) {
+            DSD_FPRINTF(stderr, "(other system) ");
+        } else {
+            p25p2_vpdu_apply_mac_release(ctx, slot);
         }
     }
 

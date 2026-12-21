@@ -17,8 +17,10 @@
 #include <dsd-neo/platform/file_compat.h>
 #include <dsd-neo/platform/platform.h>
 #include <dsd-neo/protocol/p25/p25_cc_candidates.h>
+#include <dsd-neo/protocol/p25/p25_crc.h>
 #include <dsd-neo/protocol/p25/p25_trunk_sm.h>
 #include <dsd-neo/protocol/p25/p25_vpdu.h>
+#include <dsd-neo/protocol/p25/p25_xcch.h>
 #include <dsd-neo/runtime/decode_clock.h>
 #include <dsd-neo/runtime/trunk_cc_candidates.h>
 #include <errno.h>
@@ -2654,6 +2656,26 @@ lcch_vpdu(dsd_opts* opts, dsd_state* state, int lch, unsigned long long int* mac
     process_MAC_VPDU(opts, state, 1 /* SACCH layout */, P25_MAC_PDU_SIGNAL, mac);
 }
 
+/* The same LCCH MAC PDU through the real SACCH handler: its 164 bits and their CRC-16, the PDU marked an LCCH for its
+   dispatch, as the frame marks it. */
+static void
+lcch_handler(dsd_opts* opts, dsd_state* state, int lch, const unsigned long long int* mac) {
+    int payload[180] = {0};
+    uint8_t bits[164];
+    for (int i = 0; i < 164; i++) {
+        bits[i] = (uint8_t)((mac[i / 8] >> (7 - (i % 8))) & 1U);
+        payload[i] = bits[i];
+    }
+    const uint16_t crc = ComputeCrcCCITT16b(bits, 164U);
+    for (int i = 0; i < 16; i++) {
+        payload[164 + i] = (crc >> (15 - i)) & 1;
+    }
+    state->p2_is_lcch = 1;
+    state->currentslot = lch;
+    process_SACCH_MAC_PDU(opts, state, payload);
+    state->p2_is_lcch = 0;
+}
+
 /* Status Update - Extended LCCH (TIA-102.BBAD-A §3.41, Figures 93-94): Data Length 25, the continuation Length 11. */
 static void
 init_status_update_fragments(unsigned long long int* base, unsigned long long int* cont) {
@@ -2666,6 +2688,61 @@ init_status_update_fragments(unsigned long long int* base, unsigned long long in
     init_multifragment_continuation(cont, 11);
     put_fqid_tail_ull(cont, 3, 0x0BCDE, 0x234, 0x778899);
     seal_two_fragments(base, cont);
+}
+
+/* A multi-fragment Unit to Unit Voice Channel Grant Update - Extended LCCH (0xC7) through the real LCCH handler: it
+   completes over consecutive bursts of its logical channel (control). A checked LCCH between its fragments whose opcode
+   the LCCH does not carry (MAC_IDLE) is ignored and is no fragment either: the message is not completed across it. */
+static int
+test_lcch_multifragment_grant_through_the_handler(void) {
+    dsd_opts* opts = (dsd_opts*)calloc(1U, sizeof(dsd_opts));
+    dsd_state* state = (dsd_state*)calloc(1U, sizeof(dsd_state));
+    if (!opts || !state) {
+        free(opts);
+        free(state);
+        return 1;
+    }
+    unsigned long long int base[24];
+    unsigned long long int cont[24];
+    unsigned long long int idle[24];
+    int rc = 0;
+    DSD_MEMSET(opts, 0, sizeof(*opts));
+    for (int interrupted = 0; interrupted < 2; interrupted++) {
+        DSD_MEMSET(state, 0, sizeof(*state));
+        init_multifragment_base(base, 0xC7, 24);
+        base[4] = 0x91;
+        base[5] = 0x02;
+        base[6] = 0x03;
+        base[7] = 0x04;
+        put_fqid_tail_ull(base, 8, 0xABCDE, 0x123, 0x112233);
+        base[15] = 0x10;
+        base[16] = 0x0A;
+        base[17] = 0x10;
+        base[18] = 0x05;
+        init_multifragment_continuation(cont, 10);
+        put_u24_ull(cont, 3, 0x445566);
+        put_u24_ull(cont, 6, 0x778899);
+        seal_two_fragments(base, cont);
+        lcch_handler(opts, state, 0, base);
+        rc |= expect_eq_long("lcch handler: the grant's base is collected", state->p25_mac_frag[0].active, 1);
+        if (interrupted) {
+            DSD_MEMSET(idle, 0, sizeof idle);
+            idle[0] = 0x60; // MAC_IDLE
+            lcch_handler(opts, state, 0, idle);
+            rc |= expect_eq_long("lcch handler: an ignored LCCH ends the assembly", state->p25_mac_frag[0].active, 0);
+        }
+        lcch_handler(opts, state, 0, cont);
+        if (interrupted) {
+            rc |= expect_true("lcch handler: the grant is not completed across an ignored LCCH",
+                              recent_notice(state, 0U)[0] == '\0');
+        } else {
+            rc |= expect_contains("lcch handler: the grant completes", recent_notice(state, 0U), "UU-UP-L");
+        }
+        dsd_state_ext_free_all(state);
+    }
+    free(state);
+    free(opts);
+    return rc;
 }
 
 static int
@@ -3536,6 +3613,7 @@ run_cases(void) {
     rc |= run_standard_mac_unit_to_unit_extended_cases();
     rc |= run_group_affiliation_response_extended_case();
     rc |= run_standard_mac_multifragment_cases();
+    rc |= test_lcch_multifragment_grant_through_the_handler();
     rc |= run_vendor_mac_display_only_cases();
 
     return rc;

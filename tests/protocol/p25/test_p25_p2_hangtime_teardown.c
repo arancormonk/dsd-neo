@@ -2217,6 +2217,447 @@ case_signal_voice_user_starts_no_classification(int form) {
     return fail;
 }
 
+/* ---- Another system's END and MAC Release (TIA-102.BBAD-A 4.10) ---- */
+
+/* The site's color code is the seed's NAC (begin_with_timers()); another system on the channel names its own. */
+#define OWN_CC   0x2B4
+#define OTHER_CC 0x456
+
+/* The carrier's color code proven, as a burst descrambled with the seed proves it. */
+static void
+verify_seed(void) {
+    g_state->p2_cc_verified = 1U;
+}
+
+/* The octets of a MAC_END_PTT for talkgroup @p tg from @p src naming color code @p cc (BBAD-A Figure 14: octet 1's low
+   nibble and octet 2). */
+static void
+end_mac(uint8_t mac[21], int tg, int src, int cc) {
+    DSD_MEMSET(mac, 0, 21U);
+    mac[0] = 0x40; // MAC_END_PTT
+    mac[1] = (uint8_t)((cc >> 8) & 0x0F);
+    mac[2] = (uint8_t)(cc & 0xFF);
+    put_be(&mac[13], 3, src);
+    put_be(&mac[16], 2, tg);
+}
+
+/* The octets of a clear MAC_PTT for talkgroup @p tg from @p src. */
+static void
+ptt_mac(uint8_t mac[21], int tg, int src) {
+    DSD_MEMSET(mac, 0, 21U);
+    mac[0] = 0x20;  // MAC_PTT
+    mac[10] = 0x80; // ALGID: clear
+    put_be(&mac[13], 3, src);
+    put_be(&mac[16], 2, tg);
+}
+
+enum { VIA_FACCH = 0, VIA_SACCH = 1 };
+
+/* A MAC PDU's octets @p mac (a FACCH carries the first 18) for voice slot @p slot through the real handler of @p via,
+   its burst scrambled or not (@p scrambled), as the frame marks the PDU it dispatches. */
+static void
+mac_pdu_via(int via, const uint8_t mac[21], int slot, int scrambled) {
+    g_state->p2_mac_scrambled = (uint8_t)(scrambled != 0);
+    if (via == VIA_SACCH) {
+        sacch_pdu(mac, slot);
+    } else {
+        int payload[180];
+        facch_payload(payload, mac);
+        const int saved = g_state->currentslot;
+        g_state->currentslot = slot;
+        process_FACCH_MAC_PDU(g_opts, g_state, payload);
+        g_state->currentslot = saved;
+    }
+    g_state->p2_mac_scrambled = 0U;
+}
+
+static void
+end_via(int via, int slot, int tg, int src, int cc, int scrambled) {
+    uint8_t mac[21];
+    end_mac(mac, tg, src, cc);
+    mac_pdu_via(via, mac, slot, scrambled);
+}
+
+/* Whether slot @p slot's followed call is live: its voice in the machine and its call in the call store. */
+static int
+call_live(int slot) {
+    return sm()->slots[slot].voice_active && call_phase(slot, NULL) == (int)DSD_CALL_PHASE_ACTIVE;
+}
+
+/* Another system's teardown pair (unscrambled FACCH ENDs naming its own color code) after slot 0's hangtime, with the
+   carrier's color code proven: neither END is counted, and the carrier stays. */
+static int
+case_other_system_pair_after_hangtime(void) {
+    int fail = 0;
+    slot0_call_in_hangtime(1);
+    verify_seed();
+    at_ms(1500U);
+    end_via(VIA_FACCH, 0, 1000, NET_ADDRESS, OTHER_CC, 0);
+    fail |= expect("another system's END is not counted", tuned() && record(0) == 0);
+    at_ms(1560U);
+    end_via(VIA_FACCH, 0, 1000, NET_ADDRESS, OTHER_CC, 0);
+    fail |= expect("another system's pair keeps the carrier", tuned() && assigned(0) && record(0) == 0);
+    return fail;
+}
+
+/* Another system's ENDs for slot 0's live call through FACCH or SACCH (@p via), with the carrier's color code proven:
+   the call stays live, and the second END releases nothing (main's END-first pair on FACCH). */
+static int
+case_other_system_ends_on_a_live_call(int via) {
+    int fail = 0;
+    begin();
+    follow_call(0, 1000, 123);
+    verify_seed();
+    at_ms(100U);
+    end_via(via, 0, 1000, NET_ADDRESS, OTHER_CC, 0);
+    fail |= expect(via == VIA_SACCH ? "another system's SACCH END leaves the call live"
+                                    : "another system's FACCH END leaves the call live",
+                   tuned() && call_live(0));
+    at_ms(160U);
+    end_via(via, 0, 1000, NET_ADDRESS, OTHER_CC, 0);
+    fail |= expect(via == VIA_SACCH ? "another system's second SACCH END keeps the call and the carrier"
+                                    : "another system's second FACCH END keeps the call and the carrier",
+                   tuned() && call_live(0));
+    return fail;
+}
+
+/* The octets of a SACCH MAC_ACTIVE carrying a MAC Release (forced, call preemption) naming color code @p cc, alone or
+   (@p after_voice_user) after a Group Voice Channel User for talkgroup @p tg and talker @p src. */
+static void
+active_release_cc_mac(uint8_t mac[21], int cc, int after_voice_user, int tg, int src) {
+    DSD_MEMSET(mac, 0, 21U);
+    mac[0] = 0x80; // MAC_ACTIVE
+    size_t at = 1U;
+    if (after_voice_user) {
+        mac[1] = 0x01; // Group Voice Channel User: service options, group, source
+        put_be(&mac[3], 2, tg);
+        put_be(&mac[5], 3, src);
+        at = 8U;
+    }
+    const uint8_t release[] = {0x31, 0x80, 0x00, 0x00, 0x7B, (uint8_t)((cc >> 8) & 0x0F), (uint8_t)(cc & 0xFF)};
+    for (size_t i = 0; i < sizeof release; i++) {
+        mac[at + i] = release[i];
+    }
+}
+
+enum {
+    RELEASE_OTHER_ALONE = 0,
+    RELEASE_OTHER_AFTER_VOICE_USER = 1,
+    RELEASE_OWN = 2,
+    RELEASE_OTHER_SCRAMBLED = 3,
+    RELEASE_OTHER_SEED_UNVERIFIED = 4,
+    RELEASE_FORMS = 5
+};
+
+/* A SACCH MAC_ACTIVE carrying a MAC Release for slot 0's live call, past the voice channel's grace. Another system's
+   (unscrambled, the carrier's color code proven), alone or after another message: the call stays live and so does the
+   carrier. The controls release the carrier: the site's own color code, a scrambled burst, no proven reference. */
+static int
+case_mac_release_color_code(int form) {
+    static const char* const names[RELEASE_FORMS] = {
+        "another system's MAC Release keeps the call and the carrier",
+        "another system's MAC Release after a voice user keeps the call and the carrier",
+        "the site's own MAC Release releases the carrier",
+        "a scrambled MAC Release releases the carrier",
+        "with no proven reference a MAC Release releases the carrier",
+    };
+    if (form < 0 || form >= RELEASE_FORMS) {
+        return expect("a MAC Release form the case knows", 0);
+    }
+    int fail = 0;
+    begin();
+    follow_call(0, 1000, 123);
+    if (form != RELEASE_OTHER_SEED_UNVERIFIED) {
+        verify_seed();
+    }
+    uint8_t mac[21];
+    active_release_cc_mac(mac, form == RELEASE_OWN ? OWN_CC : OTHER_CC, form == RELEASE_OTHER_AFTER_VOICE_USER, 1000,
+                          123);
+    at_ms(1000U);
+    mac_pdu_via(VIA_SACCH, mac, 0, form == RELEASE_OTHER_SCRAMBLED);
+    fail |= expect(names[form], form <= RELEASE_OTHER_AFTER_VOICE_USER ? tuned() && call_live(0) : released());
+    return fail;
+}
+
+enum {
+    CC_OWN = 0,
+    CC_ZERO = 1,
+    CC_SEED_UNVERIFIED = 2,
+    CC_SEED_UNUSABLE = 3,
+    CC_SCRAMBLED = 4,
+    CC_PROVEN_NAC_SEED_VERIFIED = 5,
+    CC_PROVEN_NAC_SEED_UNVERIFIED = 6,
+    CC_CONDITIONS = 7
+};
+
+/* The teardown pair after slot 0's hangtime under each condition the color code check reads. It releases with the
+   carrier's own color code, with color code 0 (none), with no proven reference (the seed unverified, or verified but
+   unusable: 0x000) and in a scrambled burst. p2_proven_nac is no reference: naming the other system's code, it lets
+   that system's pair through no more while the seed is verified, and refuses it no more while the seed is not. */
+static int
+case_color_code_check_controls(int condition) {
+    static const char* const names[CC_CONDITIONS] = {
+        "the site's own color code: the pair releases",
+        "color code 0: the pair releases",
+        "the seed unverified: the pair releases",
+        "the seed verified but unusable: the pair releases",
+        "scrambled ENDs: the pair releases",
+        "p2_proven_nac naming the other system, the seed verified: the pair is refused",
+        "p2_proven_nac naming the other system, the seed unverified: the pair releases",
+    };
+    if (condition < 0 || condition >= CC_CONDITIONS) {
+        return expect("a condition the case knows", 0);
+    }
+    int fail = 0;
+    slot0_call_in_hangtime(1);
+    int cc = OTHER_CC;
+    int scrambled = 0;
+    if (condition != CC_SEED_UNVERIFIED && condition != CC_PROVEN_NAC_SEED_UNVERIFIED) {
+        verify_seed();
+    }
+    if (condition == CC_OWN) {
+        cc = OWN_CC;
+    } else if (condition == CC_ZERO) {
+        cc = 0;
+    } else if (condition == CC_SEED_UNUSABLE) {
+        g_state->p2_cc = 0x000;
+    } else if (condition == CC_SCRAMBLED) {
+        scrambled = 1;
+    } else if (condition == CC_PROVEN_NAC_SEED_VERIFIED || condition == CC_PROVEN_NAC_SEED_UNVERIFIED) {
+        g_state->p2_proven_nac = OTHER_CC;
+    }
+    at_ms(1500U);
+    end_via(VIA_FACCH, 0, 1000, NET_ADDRESS, cc, scrambled);
+    at_ms(1560U);
+    end_via(VIA_FACCH, 0, 1000, NET_ADDRESS, cc, scrambled);
+    fail |= expect(names[condition], condition == CC_PROVEN_NAC_SEED_VERIFIED ? tuned() && record(0) == 0 : released());
+    return fail;
+}
+
+/* The END sequences a pair binds by: each END's color code (-1: no third END), the second END's talkgroup (0: the
+   call's), when the second and third ENDs come after the first, and whether the carrier is released after the second
+   and after the third END, on main's END-first pair and on the teardown pair. A late B END outside the first's second
+   is refused by the END-first pair, which only an applied END starts, and counted as a first END by the teardown. */
+static const struct {
+    const char* name;
+    int cc[3];
+    int second_tg;
+    uint64_t at_ms[2];
+    int released_after_second[2];
+    int released_after_third[2];
+} k_bindings[] = {
+    {"A-B-B releases on the B pair", {OWN_CC, OTHER_CC, OTHER_CC}, 0, {60U, 120U}, {0, 0}, {1, 1}},
+    {"A-B-A holds", {OWN_CC, OTHER_CC, OWN_CC}, 0, {60U, 120U}, {0, 0}, {0, 0}},
+    {"a late B pair releases from B's own time", {OWN_CC, OTHER_CC, OTHER_CC}, 0, {500U, 1200U}, {0, 0}, {1, 1}},
+    {"an END naming no color code completes the pair", {OWN_CC, 0, -1}, 0, {60U, 0U}, {1, 1}, {1, 1}},
+    {"an END naming a color code after one naming none starts the pair anew",
+     {0, OWN_CC, OWN_CC},
+     0,
+     {60U, 120U},
+     {0, 0},
+     {1, 1}},
+    {"another talkgroup's END starts no pair anew", {OWN_CC, OTHER_CC, OWN_CC}, 2000, {60U, 120U}, {0, 0}, {1, 1}},
+    {"a B END after the first's second starts no END-first pair",
+     {OWN_CC, OTHER_CC, OTHER_CC},
+     0,
+     {1500U, 1560U},
+     {0, 0},
+     {0, 1}},
+};
+
+/* With no proven reference nothing is refused, but a pair binds to one color code: main's END-first pair on slot 0's
+   live call (@p teardown 0), or the teardown pair after its hangtime (1). An END naming another usable color code than
+   the recorded END starts the pair anew from its own time instead of completing it (k_bindings[@p sequence]). */
+static int
+case_pair_binds_to_one_color_code(int teardown, size_t sequence) {
+    if (teardown < 0 || teardown > 1 || sequence >= sizeof k_bindings / sizeof k_bindings[0]) {
+        return expect("a binding sequence the case knows", 0);
+    }
+    int fail = 0;
+    begin_with_hangtime(4.0f);
+    follow_call(0, 1000, 123);
+    uint64_t first = 100U;
+    if (teardown) {
+        hangtime(1000, 0, 100U, UPDATES_SLOT0);
+        first = 1500U;
+    }
+    const int second_tg = k_bindings[sequence].second_tg > 0 ? k_bindings[sequence].second_tg : 1000;
+    char what[192];
+    at_ms(first);
+    end_via(VIA_FACCH, 0, 1000, NET_ADDRESS, k_bindings[sequence].cc[0], 0);
+    at_ms(first + k_bindings[sequence].at_ms[0]);
+    end_via(VIA_FACCH, 0, second_tg, NET_ADDRESS, k_bindings[sequence].cc[1], 0);
+    DSD_SNPRINTF(what, sizeof what, "%s (%s): after the second END", k_bindings[sequence].name,
+                 teardown ? "teardown pair" : "END-first pair");
+    fail |= expect(what, k_bindings[sequence].released_after_second[teardown] ? released() : tuned());
+    if (k_bindings[sequence].cc[2] >= 0) {
+        at_ms(first + k_bindings[sequence].at_ms[1]);
+        end_via(VIA_FACCH, 0, 1000, NET_ADDRESS, k_bindings[sequence].cc[2], 0);
+        DSD_SNPRINTF(what, sizeof what, "%s (%s): after the third END", k_bindings[sequence].name,
+                     teardown ? "teardown pair" : "END-first pair");
+        fail |= expect(what, k_bindings[sequence].released_after_third[teardown] ? released() : tuned());
+    }
+    return fail;
+}
+
+/* A grant since the recorded END voids main's END-first pair whatever END comes next, so another color code's END
+   starts no pair anew after it. Both slots talk; slot 0's first END; slot 1's own grant update, then its MAC_IDLE, so
+   both slots are inactive with a grant newer than slot 0's END: a B pair for slot 0 keeps the carrier, as main does. */
+static int
+case_no_restart_after_a_grant(void) {
+    int fail = 0;
+    begin_with_hangtime(4.0f);
+    follow_call(0, 1000, 123);
+    follow_call(1, 2000, 456);
+    at_ms(100U);
+    end_via(VIA_FACCH, 0, 1000, NET_ADDRESS, OWN_CC, 0);
+    at_ms(120U);
+    update(1, 2000);
+    at_ms(140U);
+    send_idle(1);
+    fail |= expect("both slots inactive, slot 1's grant newer than slot 0's END",
+                   !sm()->slots[0].voice_active && !sm()->slots[1].voice_active
+                       && sm()->slots[1].last_grant_m > sm()->slots[0].facch_end_m);
+    at_ms(160U);
+    end_via(VIA_FACCH, 0, 1000, NET_ADDRESS, OTHER_CC, 0);
+    at_ms(220U);
+    end_via(VIA_FACCH, 0, 1000, NET_ADDRESS, OTHER_CC, 0);
+    fail |= expect("a B pair after a grant since the recorded END keeps the carrier", tuned());
+    return fail;
+}
+
+/* A grant accepted at the first END's own clock reading voids main's END-first pair as a later one does: the
+   receiver decodes bursts in batches, so the grant's stamp cannot tell it from one before the END. Slot 0's END (A),
+   at the same reading slot 1's own grant update, then (@p restart 1) while slot 1 talks an END naming another color
+   code (B), slot 1's MAC_IDLE and a second B END within B's second but past A's; or (0) slot 1's MAC_IDLE at the same
+   reading and a second A END within A's second. The carrier stays either way. */
+static int
+case_end_first_pair_after_a_same_reading_grant(int restart) {
+    int fail = 0;
+    begin_with_hangtime(4.0f);
+    follow_call(0, 1000, 123);
+    follow_call(1, 2000, 456);
+    at_ms(100U);
+    end_via(VIA_FACCH, 0, 1000, NET_ADDRESS, OWN_CC, 0);
+    update(1, 2000);
+    if (restart) {
+        at_ms(700U);
+        end_via(VIA_FACCH, 0, 1000, NET_ADDRESS, OTHER_CC, 0);
+        at_ms(800U);
+        send_idle(1);
+        at_ms(1300U);
+        end_via(VIA_FACCH, 0, 1000, NET_ADDRESS, OTHER_CC, 0);
+    } else {
+        send_idle(1);
+        at_ms(160U);
+        end_via(VIA_FACCH, 0, 1000, NET_ADDRESS, OWN_CC, 0);
+    }
+    fail |= expect(restart ? "a B pair after a grant at the first END's reading keeps the carrier"
+                           : "an END pair across a grant at the first END's reading keeps the carrier",
+                   tuned());
+    return fail;
+}
+
+/* Any grant since the first END voids the END-first pair, whatever became of its assignment: under encryption lockout,
+   slot 0's END (A) while slot 1 is in its hangtime; slot 1's own grant update after it, naming unknown service options,
+   whose classification resolves encrypted, so lockout abandons the assignment; slot 0's END naming another color code
+   (B), slot 1's END ending its suppression, and a second B END within B's second but past A's. The carrier stays. */
+static int
+case_end_first_pair_after_an_abandoned_grant(void) {
+    int fail = 0;
+    begin_with_hangtime(4.0f);
+    follow_call(0, 1000, 123);
+    follow_call(1, 2000, 456);
+    at_ms(50U);
+    send_hangtime(1);
+    at_ms(100U);
+    end_via(VIA_FACCH, 0, 1000, NET_ADDRESS, OWN_CC, 0);
+    at_ms(150U);
+    update(1, 2000);
+    at_ms(300U);
+    (void)p25_crypto_resolve(g_opts, g_state, DSD_P25_CRYPTO_PHASE2, 1, 0x84, 0x026C, UINT64_C(0x1122334455667788),
+                             2000);
+    fail |= expect("slot 1 is locked out, its assignment abandoned", tuned() && !assigned(1));
+    at_ms(700U);
+    end_via(VIA_FACCH, 0, 1000, NET_ADDRESS, OTHER_CC, 0);
+    at_ms(800U);
+    end_via(VIA_FACCH, 1, 2000, NET_ADDRESS, OWN_CC, 0);
+    at_ms(1300U);
+    end_via(VIA_FACCH, 0, 1000, NET_ADDRESS, OTHER_CC, 0);
+    fail |= expect("a B pair after a grant a lockout abandoned keeps the carrier", tuned());
+    return fail;
+}
+
+/* A CRC-16-checked LCCH MAC PDU (@p mac: its 164 bits before the CRC) on logical channel @p lch through the real
+   handler, as the frame dispatches it (p2_is_lcch set for the PDU and cleared after it). */
+static void
+lcch_pdu(const uint8_t mac[21], int lch) {
+    int payload[180] = {0};
+    uint8_t bits[164];
+    for (int i = 0; i < 164; i++) {
+        bits[i] = (uint8_t)((mac[i / 8] >> (7 - (i % 8))) & 1);
+        payload[i] = bits[i];
+    }
+    const uint16_t crc = ComputeCrcCCITT16b(bits, 164U);
+    for (int i = 0; i < 16; i++) {
+        payload[164 + i] = (crc >> (15 - i)) & 1;
+    }
+    const int saved = g_state->currentslot;
+    g_state->currentslot = lch;
+    g_state->p2_is_lcch = 1;
+    process_SACCH_MAC_PDU(g_opts, g_state, payload);
+    g_state->p2_is_lcch = 0;
+    g_state->currentslot = saved;
+}
+
+/* A checked LCCH carries MAC_SIGNAL only (BBAD-A: the LCCH's only PDU); another opcode is printed and ignored. On
+   logical channel 1, which maps to voice slot 0: a MAC_END_PTT (@p opcode 2) for slot 0's live call ends nothing, and
+   a MAC_PTT (1) for slot 0's granted talkgroup starts no voice. */
+static int
+case_lcch_carries_no_voice_state(int opcode) {
+    int fail = 0;
+    begin();
+    uint8_t mac[21];
+    if (opcode == 2) {
+        follow_call(0, 1000, 123);
+        end_mac(mac, 1000, NET_ADDRESS, OWN_CC);
+    } else {
+        send_group_grant(CH_SLOT0, VC_FREQ_HZ, 1000, 123, 0);
+        ptt_mac(mac, 1000, 123);
+    }
+    at_ms(100U);
+    lcch_pdu(mac, 1);
+    fail |= expect(opcode == 2 ? "an LCCH MAC_END_PTT ends nothing" : "an LCCH MAC_PTT starts no voice",
+                   opcode == 2 ? tuned() && call_live(0) : !sm()->slots[0].voice_active && assigned(0));
+    return fail;
+}
+
+/* A MAC Release belongs to a voice channel's MAC_IDLE, MAC_ACTIVE and MAC_HANGTIME: in a MAC_SIGNAL, on an LCCH
+   (@p lcch) or a SACCH, it does nothing. The site's own, past the voice channel's grace: slot 0's live call and the
+   carrier stay. */
+static int
+case_mac_release_in_a_signal(int lcch) {
+    int fail = 0;
+    begin();
+    follow_call(0, 1000, 123);
+    uint8_t mac[21] = {0};
+    mac[0] = 0x00; // MAC_SIGNAL
+    const uint8_t release[] = {0x31, 0x80, 0x00, 0x00, 0x7B, 0x02, 0xB4};
+    for (size_t i = 0; i < sizeof release; i++) {
+        mac[i + 1U] = release[i];
+    }
+    at_ms(1000U);
+    if (lcch) {
+        lcch_pdu(mac, 1);
+    } else {
+        sacch_pdu(mac, 0);
+    }
+    fail |=
+        expect(lcch ? "an LCCH MAC Release releases nothing" : "a MAC Release in a SACCH MAC_SIGNAL releases nothing",
+               tuned() && call_live(0));
+    return fail;
+}
+
 /* ---- The channel_release line names the slot a release started on ---- */
 
 /* A MAC Release on slot 1's FACCH, through the real handlers, while the decoder's active-slot hint names slot 0. */
@@ -2505,6 +2946,28 @@ main(void) {
     for (int form = 0; form < SIGNAL_FORMS; form++) {
         fail |= case_signal_voice_user_starts_no_classification(form);
     }
+    fail |= case_other_system_pair_after_hangtime();
+    fail |= case_other_system_ends_on_a_live_call(VIA_FACCH);
+    fail |= case_other_system_ends_on_a_live_call(VIA_SACCH);
+    for (int form = 0; form < RELEASE_FORMS; form++) {
+        fail |= case_mac_release_color_code(form);
+    }
+    for (int condition = 0; condition < CC_CONDITIONS; condition++) {
+        fail |= case_color_code_check_controls(condition);
+    }
+    for (int teardown = 0; teardown < 2; teardown++) {
+        for (size_t sequence = 0; sequence < sizeof k_bindings / sizeof k_bindings[0]; sequence++) {
+            fail |= case_pair_binds_to_one_color_code(teardown, sequence);
+        }
+    }
+    fail |= case_no_restart_after_a_grant();
+    fail |= case_end_first_pair_after_a_same_reading_grant(1);
+    fail |= case_end_first_pair_after_a_same_reading_grant(0);
+    fail |= case_end_first_pair_after_an_abandoned_grant();
+    fail |= case_lcch_carries_no_voice_state(2);
+    fail |= case_lcch_carries_no_voice_state(1);
+    fail |= case_mac_release_in_a_signal(1);
+    fail |= case_mac_release_in_a_signal(0);
     fail |= case_release_log_names_a_mac_releases_slot();
     fail |= case_release_log_names_a_retried_releases_slot();
     fail |= case_release_log_names_a_locked_out_slot();
