@@ -685,8 +685,6 @@ class SessionArgsBuilder : public QObject {
      * are the caller's (preflightError(), build()).
      */
     Q_INVOKABLE QString captureRefusal(const QVariantMap& system) const;
-    /** @brief session_args_recording_decode_flags(), for the QML test that holds it equal to the mode picker's. */
-    Q_INVOKABLE QStringList recordingDecodeFlags() const;
 
     /** @brief Issue #940: the last check a capture start runs before the host: "" to start, else the store's code
      *  ("gone", "space", "unknownSpace"). */

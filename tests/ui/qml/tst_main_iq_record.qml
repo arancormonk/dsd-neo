@@ -96,12 +96,13 @@ Item {
             testContext.setUsbBrokered(false);
         }
 
-        // The flags a recording start takes are exactly the mode picker's (Util.js DECODE_MODES).
+        // Every flag the mode picker writes (Util.js DECODE_MODES) records; the C++ list is held to these thirteen.
         function test_recording_flags_are_the_pickers() {
-            var picker = [];
-            for (var mode of Util.DECODE_MODES)
-                picker.push(mode.flag);
-            compare(JSON.stringify(sessionArgs.recordingDecodeFlags()), JSON.stringify(picker));
+            compare(Util.DECODE_MODES.length, 13);
+            for (var mode of Util.DECODE_MODES) {
+                var sys = {name: "County", sourceType: "usb", host: "", port: 1234, freqMhz: "460.125", decodeFlag: mode.flag};
+                compare(sessionArgs.captureRefusal(sys), "", "the picker's " + mode.label);
+            }
         }
 
         // Both Radio sheet integration points take Main's recorder; Home's card menu takes its action.

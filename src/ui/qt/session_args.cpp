@@ -3243,7 +3243,8 @@ session_args_capture_route_error(const QVariantMap& system, const SessionArgPref
 
 QStringList
 session_args_recording_decode_flags() {
-    // The mode picker's flags (qml/Util.js DECODE_MODES), compared as saved; a QML test holds the two lists equal.
+    // The mode picker's flags (qml/Util.js DECODE_MODES), compared as saved: a QML test starts recording with each picker
+    // flag, and UI_QT_SESSION_ARGS holds this list to those thirteen.
     static const QStringList kFlags{QString(),
                                     QStringLiteral("-ft"),
                                     QStringLiteral("-mq"),
@@ -3258,11 +3259,6 @@ session_args_recording_decode_flags() {
                                     QStringLiteral("-fA"),
                                     QStringLiteral("-fM")};
     return kFlags;
-}
-
-QStringList
-SessionArgsBuilder::recordingDecodeFlags() const {
-    return session_args_recording_decode_flags();
 }
 
 QVariantMap

@@ -2282,6 +2282,10 @@ test_capture_route(void) {
     appTyped.extraArgs = QStringLiteral("-h");
     expect("the app's extras refuse, naming Settings",
            session_args_capture_route_error(usb_system(), appTyped).contains(QStringLiteral("in Settings")));
+    expect(
+        "the picker's thirteen flags (Util.js DECODE_MODES)",
+        dsd_qt::session_args_recording_decode_flags()
+            == QStringList({"", "-ft", "-mq", "-fs", "-fi", "-fn", "-fm", "-fd", "-fy", "-fz", "-fT", "-fA", "-fM"}));
     for (const auto& flag : dsd_qt::session_args_recording_decode_flags()) {
         QVariantMap sys = usb_system();
         sys["decodeFlag"] = flag;
