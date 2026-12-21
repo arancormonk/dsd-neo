@@ -1466,6 +1466,19 @@ dsd_neo_add_public_header_smoke_test(
   dsd-neo/app_control/scan_avoid_view.h
   CXX
 )
+# Issue #940: what a frontend's capture list says of one I/Q capture.
+dsd_neo_add_public_header_smoke_test(
+  dsd-neo_test_headers_public_app_control_iq_capture_check
+  HEADERS_PUBLIC_APP_CONTROL_IQ_CAPTURE_CHECK
+  dsd-neo/app_control/iq_capture_check.h
+  C
+)
+dsd_neo_add_public_header_smoke_test(
+  dsd-neo_test_headers_public_app_control_iq_capture_check_cxx
+  HEADERS_PUBLIC_APP_CONTROL_IQ_CAPTURE_CHECK_CXX
+  dsd-neo/app_control/iq_capture_check.h
+  CXX
+)
 # Issue #697: the trunk-scan target lists every frontend shows and switches.
 dsd_neo_add_public_header_smoke_test(
   dsd-neo_test_headers_public_app_control_scan_list_view
@@ -13228,6 +13241,25 @@ target_link_libraries(
 add_test(
     NAME APP_CONTROL_SYMBOL_CAPTURE
     COMMAND dsd-neo_test_app_control_symbol_capture
+)
+
+# Issue #940: a frontend's classification of one I/Q capture pair, through the replay reader's strict open.
+add_executable(
+    dsd-neo_test_app_control_iq_capture_check
+    ui/test_app_control_iq_capture_check.c
+    ${PROJECT_SOURCE_DIR}/src/app_control/iq_capture_check.c
+)
+target_include_directories(
+    dsd-neo_test_app_control_iq_capture_check
+    PRIVATE ${PROJECT_SOURCE_DIR}/include
+)
+target_link_libraries(
+    dsd-neo_test_app_control_iq_capture_check
+    PRIVATE dsd-neo_io_iq dsd-neo_platform dsd-neo_test_support
+)
+add_test(
+    NAME APP_CONTROL_IQ_CAPTURE_CHECK
+    COMMAND dsd-neo_test_app_control_iq_capture_check
 )
 
 # Issue #708: the recording journal through the real queue, event layer, writers and trunk scan coordinator (compiled
