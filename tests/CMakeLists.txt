@@ -6658,6 +6658,40 @@ if(DSD_ENABLE_QT_UI)
         COMMAND dsd-neo_test_ui_qt_import_service
     )
 
+    # Issue #940: the I/Q capture store: reserved folders and their serials, the start-space check, every listing
+    # state, protection across a recreated store, Delete and the live progress read.
+    add_executable(
+        dsd-neo_test_ui_qt_capture_store
+        ui/test_ui_qt_capture_store.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/qt/capture_store.cpp
+        ${PROJECT_SOURCE_DIR}/src/app_control/iq_capture_check.c
+    )
+    target_include_directories(
+        dsd-neo_test_ui_qt_capture_store
+        PRIVATE ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/src/ui/qt
+    )
+    target_link_libraries(
+        dsd-neo_test_ui_qt_capture_store
+        PRIVATE
+            Qt6::Core
+            dsd-neo_io_iq
+            dsd-neo_runtime
+            dsd-neo_platform
+            dsd-neo_test_support
+    )
+    target_compile_definitions(
+        dsd-neo_test_ui_qt_capture_store
+        PRIVATE QT_NO_KEYWORDS
+    )
+    set_target_properties(
+        dsd-neo_test_ui_qt_capture_store
+        PROPERTIES AUTOMOC ON
+    )
+    add_test(
+        NAME UI_QT_CAPTURE_STORE
+        COMMAND dsd-neo_test_ui_qt_capture_store
+    )
+
     # Replay captures picked in the wizard (#832): copies on the import worker into replays/ with the free-space
     # budget, progress and cancel, the pending/kept manifest, the startup reclaim and its guards. It links the whole UI
     # library (load_replays() is ui_load()'s), so the deferred engine link below applies.

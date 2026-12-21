@@ -1,0 +1,758 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+/*
+ * Copyright (C) 2026 by arancormonk <180709949+arancormonk@users.noreply.github.com>
+ */
+
+#include "capture_store.h"
+
+#include <QByteArray>
+#include <QDateTime>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QFileInfoList>
+#include <QIODevice>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonValue>
+#include <QLatin1Char>
+#include <QLatin1String>
+#include <QMetaObject>
+#include <QPointer>
+#include <QRegularExpression>
+#include <QRegularExpressionMatch>
+#include <QSaveFile>
+#include <QTimeZone>
+#include <QVariant>
+#include <Qt>
+#include <algorithm>
+#include <dsd-neo/app_control/iq_capture_check.h>
+#include <dsd-neo/platform/file_compat.h>
+#include <dsd-neo/runtime/decode_clock.h>
+#include <utility>
+#include "platform_path.h"
+#include "realtime_clock.h"
+
+namespace dsd_qt {
+
+namespace {
+
+constexpr int kMaxReserveTries = 64;
+
+const QRegularExpression&
+folder_pattern() {
+    static const QRegularExpression pattern(QStringLiteral("^(\\d{8})-(\\d{6})Z-(\\d{1,9})$"));
+    return pattern;
+}
+
+const QRegularExpression&
+data_pattern() {
+    static const QRegularExpression pattern(QStringLiteral("^dsdneo_\\d{8}_\\d{6}Z\\.iq$"));
+    return pattern;
+}
+
+const QRegularExpression&
+sidecar_pattern() {
+    static const QRegularExpression pattern(QStringLiteral("^dsdneo_\\d{8}_\\d{6}Z\\.iq\\.json$"));
+    return pattern;
+}
+
+qint64
+volume_free_bytes(const QString& folder) {
+    return static_cast<qint64>(dsd_path_free_bytes(platform_path(folder).constData()));
+}
+
+QString
+counter_path(const QString& stateDir) {
+    return QDir(stateDir).filePath(QStringLiteral("capture_serial"));
+}
+
+QString
+reservations_path(const QString& stateDir) {
+    return QDir(stateDir).filePath(QStringLiteral("capture_reservations.json"));
+}
+
+/* The root the next capture goes in: the first whose storage is there (its parent folder exists). The last, in the
+   app's own storage, is always usable. "" with no roots. */
+QString
+writable_root(const QStringList& roots) {
+    for (qsizetype i = 0; i < roots.size(); ++i) {
+        const bool last = i + 1 == roots.size();
+        if (last || QFileInfo(roots.at(i)).absoluteDir().exists()) {
+            return roots.at(i);
+        }
+    }
+    return {};
+}
+
+/* Shared storage (any root before the last) is away: its parent folder is not there. */
+bool
+storage_away(const QStringList& roots) {
+    for (qsizetype i = 0; i + 1 < roots.size(); ++i) {
+        if (!QFileInfo(roots.at(i)).absoluteDir().exists()) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/* A real folder (no link, no junction) directly inside @p root, as their canonical paths say. */
+bool
+inside_root(const QFileInfo& entry, const QString& root) {
+    if (entry.isSymLink() || entry.isJunction()) {
+        return false;
+    }
+    const QString canonicalRoot = QFileInfo(root).canonicalFilePath();
+    const QString canonical = entry.canonicalFilePath();
+    return !canonicalRoot.isEmpty() && !canonical.isEmpty() && QFileInfo(canonical).absolutePath() == canonicalRoot;
+}
+
+QFileInfoList
+entries_of(const QString& dir) {
+    return QDir(dir).entryInfoList(QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot, QDir::Name);
+}
+
+/* What a capture folder holds: its capture files, by kind, and whether anything else (or a capture name that is no
+   regular file) is there. */
+struct FolderFiles {
+    QFileInfoList data;
+    QFileInfoList sidecars;
+    bool unsafe = false;
+    bool foreign = false;
+};
+
+FolderFiles
+folder_files(const QString& dir) {
+    FolderFiles files;
+    for (const QFileInfo& entry : entries_of(dir)) {
+        const QString name = entry.fileName();
+        const bool data = data_pattern().match(name).hasMatch();
+        const bool sidecar = sidecar_pattern().match(name).hasMatch();
+        const bool regular = entry.isFile() && !entry.isSymLink() && !entry.isJunction();
+        if (!data && !sidecar) {
+            files.foreign = true;
+        } else if (!regular) {
+            files.unsafe = true;
+        } else {
+            (data ? files.data : files.sidecars).append(entry);
+        }
+    }
+    return files;
+}
+
+qint64
+started_ms(const char* utc, const QString& folderName) {
+    QDateTime at = QDateTime::fromString(QString::fromUtf8(utc), Qt::ISODate);
+    if (!at.isValid()) {
+        const QRegularExpressionMatch match = folder_pattern().match(folderName);
+        at = QDateTime::fromString(match.captured(1) + match.captured(2), QStringLiteral("yyyyMMddHHmmss"));
+        at.setTimeZone(QTimeZone::UTC);
+    }
+    return at.isValid() ? at.toMSecsSinceEpoch() : 0;
+}
+
+QString
+state_name(dsd_app_iq_capture_state state) {
+    switch (state) {
+        case DSD_APP_IQ_CAPTURE_COMPLETE: return QStringLiteral("complete");
+        case DSD_APP_IQ_CAPTURE_INTERRUPTED: return QStringLiteral("interrupted");
+        case DSD_APP_IQ_CAPTURE_MALFORMED:
+        default: return QStringLiteral("malformed");
+    }
+}
+
+/* @p row with what the replay reader found of the pair @p data and @p sidecar. */
+void
+fill_inspected(QVariantMap& row, const QFileInfo& data, const QFileInfo& sidecar) {
+    dsd_app_iq_capture_info info{};
+    const QByteArray name = data.fileName().toUtf8();
+    if (dsd_app_iq_capture_inspect(platform_path(sidecar.filePath()).constData(), name.constData(),
+                                   DSD_APP_IQ_CAPTURE_SIDECAR_MAX_BYTES, &info)
+        != 0) {
+        info.state = DSD_APP_IQ_CAPTURE_MALFORMED;
+    }
+    const bool empty = data.size() == 0 && info.state != DSD_APP_IQ_CAPTURE_COMPLETE;
+    row.insert(QStringLiteral("state"), empty ? QStringLiteral("notStarted") : state_name(info.state));
+    row.insert(QStringLiteral("startedMs"), started_ms(info.started_utc, row.value(QStringLiteral("id")).toString()));
+    row.insert(QStringLiteral("centerHz"), static_cast<qint64>(info.center_frequency_hz));
+    const qint64 samples = info.sample_bytes > 0 ? static_cast<qint64>(info.effective_bytes / info.sample_bytes) : 0;
+    row.insert(QStringLiteral("durationMs"),
+               info.sample_rate_hz > 0 ? samples * 1000 / static_cast<qint64>(info.sample_rate_hz) : qint64{0});
+    row.insert(QStringLiteral("sampleRateHz"), static_cast<qint64>(info.sample_rate_hz));
+    row.insert(QStringLiteral("format"), QString::fromUtf8(info.sample_format));
+    row.insert(QStringLiteral("endReason"), QString::fromUtf8(info.end_reason));
+    row.insert(QStringLiteral("limitReached"), info.size_limit_reached != 0);
+    row.insert(QStringLiteral("drops"), static_cast<qint64>(info.capture_drops + info.input_ring_drops));
+}
+
+/* The row for capture folder @p folder of @p root. */
+QVariantMap
+folder_row(const QString& root, const QFileInfo& folder) {
+    const FolderFiles files = folder_files(folder.filePath());
+    qint64 bytes = 0;
+    for (const QFileInfo& file : files.data + files.sidecars) {
+        bytes += file.size();
+    }
+    QVariantMap row{
+        {QStringLiteral("id"), folder.fileName()}, {QStringLiteral("root"), root},
+        {QStringLiteral("bytes"), bytes},          {QStringLiteral("startedMs"), started_ms("", folder.fileName())},
+        {QStringLiteral("centerHz"), qint64{0}},   {QStringLiteral("durationMs"), qint64{0}},
+        {QStringLiteral("other"), files.foreign}};
+    const bool one = files.data.size() <= 1 && files.sidecars.size() <= 1;
+    if (files.unsafe || !one) {
+        row.insert(QStringLiteral("state"), QStringLiteral("malformed"));
+    } else if (files.data.isEmpty() && files.sidecars.isEmpty()) {
+        row.insert(QStringLiteral("state"), QStringLiteral("notStarted"));
+    } else if (files.data.isEmpty() || files.sidecars.isEmpty()) {
+        const bool emptyData = files.sidecars.isEmpty() && files.data.first().size() == 0;
+        row.insert(QStringLiteral("state"), emptyData ? QStringLiteral("notStarted") : QStringLiteral("partial"));
+    } else if (files.sidecars.first().fileName() != files.data.first().fileName() + QStringLiteral(".json")) {
+        row.insert(QStringLiteral("state"), QStringLiteral("malformed"));
+    } else {
+        fill_inspected(row, files.data.first(), files.sidecars.first());
+    }
+    return row;
+}
+
+/* Every capture folder in @p roots, newest first. */
+QVariantList
+list_rows(const QStringList& roots, qint64* used) {
+    QVariantList rows;
+    *used = 0;
+    for (const QString& root : roots) {
+        for (const QFileInfo& entry : QDir(root).entryInfoList(QDir::Dirs | QDir::Hidden | QDir::NoDotAndDotDot)) {
+            if (!folder_pattern().match(entry.fileName()).hasMatch() || !inside_root(entry, root)) {
+                continue;
+            }
+            const QVariantMap row = folder_row(root, entry);
+            *used += row.value(QStringLiteral("bytes")).toLongLong();
+            rows.append(row);
+        }
+    }
+    std::sort(rows.begin(), rows.end(), [](const QVariant& a, const QVariant& b) {
+        const QVariantMap left = a.toMap();
+        const QVariantMap right = b.toMap();
+        const qint64 l = left.value(QStringLiteral("startedMs")).toLongLong();
+        const qint64 r = right.value(QStringLiteral("startedMs")).toLongLong();
+        return l != r ? l > r
+                      : left.value(QStringLiteral("id")).toString() > right.value(QStringLiteral("id")).toString();
+    });
+    return rows;
+}
+
+/* The highest folder serial any root holds, -1 for none. */
+qint64
+highest_serial(const QStringList& roots) {
+    qint64 highest = -1;
+    for (const QString& root : roots) {
+        for (const QString& name : QDir(root).entryList(QDir::Dirs | QDir::Hidden | QDir::NoDotAndDotDot)) {
+            const QRegularExpressionMatch match = folder_pattern().match(name);
+            if (match.hasMatch()) {
+                highest = std::max(highest, match.captured(3).toLongLong());
+            }
+        }
+    }
+    return highest;
+}
+
+qint64
+read_counter(const QString& stateDir) {
+    QFile file(counter_path(stateDir));
+    if (!file.open(QIODevice::ReadOnly)) {
+        return 0;
+    }
+    bool ok = false;
+    const qint64 value = QString::fromLatin1(file.read(32)).trimmed().toLongLong(&ok);
+    return ok && value >= 0 ? value : 0;
+}
+
+bool
+write_counter(const QString& stateDir, qint64 next) {
+    QDir().mkpath(stateDir);
+    QSaveFile file(counter_path(stateDir));
+    return file.open(QIODevice::WriteOnly) && file.write(QByteArray::number(next)) > 0 && file.commit();
+}
+
+QVariantMap
+reserve_failure(const QString& error) {
+    return {{QStringLiteral("ok"), false}, {QStringLiteral("error"), error}};
+}
+
+/* Make the capture folder: the next serial, written down before its folder is made, so no number is handed out twice
+   even when the folder of a lower one was deleted since. */
+QVariantMap
+make_folder(const QString& root, const QString& stateDir, const QStringList& roots, qint64 nowMs) {
+    const QDateTime at = QDateTime::fromMSecsSinceEpoch(nowMs, QTimeZone::UTC);
+    const QString stamp = at.toString(QStringLiteral("yyyyMMdd-HHmmss"));
+    qint64 serial = std::max(read_counter(stateDir), highest_serial(roots) + 1);
+    for (int tries = 0; tries < kMaxReserveTries; ++tries, ++serial) {
+        const QString id = stamp + QStringLiteral("Z-") + QString::number(serial);
+        if (!write_counter(stateDir, serial + 1)) {
+            return reserve_failure(QStringLiteral("storage"));
+        }
+        if (QDir(root).mkdir(id)) {
+            const QString dir = QDir(root).filePath(id);
+            const QString data = QStringLiteral("dsdneo_%1Z.iq").arg(at.toString(QStringLiteral("yyyyMMdd_HHmmss")));
+            return {{QStringLiteral("ok"), true},
+                    {QStringLiteral("id"), id},
+                    {QStringLiteral("dir"), dir},
+                    {QStringLiteral("path"), QDir(dir).filePath(data)}};
+        }
+        if (!QFileInfo::exists(QDir(root).filePath(id))) {
+            return reserve_failure(QStringLiteral("storage"));
+        }
+    }
+    return reserve_failure(QStringLiteral("storage"));
+}
+
+/* The space check a capture of @p maxMb MiB into @p folder passes: "" or the error. */
+QString
+space_error(const CaptureStore::FreeSpace& freeSpace, const QString& folder, int maxMb, qint64* free, qint64* need) {
+    *need = static_cast<qint64>(maxMb) * CaptureStore::kBytesPerMib + CaptureStore::kSpareBytes;
+    *free = freeSpace(folder);
+    if (*free < 0) {
+        return QStringLiteral("unknownSpace");
+    }
+    return *free < *need ? QStringLiteral("space") : QString();
+}
+
+QVariantMap
+reserve_capture(const QStringList& roots, const QString& stateDir, int maxMb, qint64 nowMs,
+                const CaptureStore::FreeSpace& freeSpace) {
+    const QString root = writable_root(roots);
+    if (root.isEmpty() || maxMb <= 0 || !QDir().mkpath(root)) {
+        return reserve_failure(QStringLiteral("storage"));
+    }
+    qint64 free = -1;
+    qint64 need = 0;
+    const QString refused = space_error(freeSpace, root, maxMb, &free, &need);
+    if (!refused.isEmpty()) {
+        QVariantMap result = reserve_failure(refused);
+        result.insert(QStringLiteral("freeBytes"), free);
+        result.insert(QStringLiteral("neededBytes"), need);
+        return result;
+    }
+    QVariantMap result = make_folder(root, stateDir, roots, nowMs);
+    result.insert(QStringLiteral("maxMb"), maxMb);
+    return result;
+}
+
+/* The root that holds capture folder @p id (a link counts), "" for none. */
+QString
+root_of(const QStringList& roots, const QString& id) {
+    for (const QString& root : roots) {
+        const QFileInfo folder(QDir(root).filePath(id));
+        if (folder.exists() || folder.isSymLink()) {
+            return root;
+        }
+    }
+    return {};
+}
+
+QString
+remove_folder(const QStringList& roots, const QString& id) {
+    const QString root = root_of(roots, id);
+    if (root.isEmpty() || !folder_pattern().match(id).hasMatch()) {
+        return QStringLiteral("missing");
+    }
+    const QFileInfo folder(QDir(root).filePath(id));
+    if (!folder.isDir() || !inside_root(folder, root)) {
+        return QStringLiteral("other");
+    }
+    const FolderFiles files = folder_files(folder.filePath());
+    if (files.foreign || files.unsafe) {
+        return QStringLiteral("other");
+    }
+    // The sidecar first: a data file left alone reads as partial, never as a capture whose description is wrong.
+    for (const QFileInfo& file : files.sidecars + files.data) {
+        if (!QFile::remove(file.filePath())) {
+            return QStringLiteral("failed");
+        }
+    }
+    return QDir(root).rmdir(id) ? QString() : QStringLiteral("failed");
+}
+
+QSet<QString>
+read_reservations(const QString& stateDir) {
+    QFile file(reservations_path(stateDir));
+    QSet<QString> ids;
+    if (!file.open(QIODevice::ReadOnly)) {
+        return ids;
+    }
+    for (const QJsonValue& value : QJsonDocument::fromJson(file.readAll()).array()) {
+        if (folder_pattern().match(value.toString()).hasMatch()) {
+            ids.insert(value.toString());
+        }
+    }
+    return ids;
+}
+
+void
+write_reservations(const QString& stateDir, const QStringList& ids) {
+    QDir().mkpath(stateDir);
+    if (ids.isEmpty()) {
+        QFile::remove(reservations_path(stateDir));
+        return;
+    }
+    QSaveFile file(reservations_path(stateDir));
+    if (file.open(QIODevice::WriteOnly)) {
+        file.write(QJsonDocument(QJsonArray::fromStringList(ids)).toJson(QJsonDocument::Compact));
+        (void)file.commit();
+    }
+}
+
+qint64
+file_size(const QString& path) {
+    const QFileInfo info(path);
+    return info.isFile() && !info.isSymLink() ? info.size() : -1;
+}
+
+} // namespace
+
+QStringList
+CaptureStore::captureRoots(const QStringList& recordingRoots) {
+    QStringList roots;
+    for (const QString& root : recordingRoots) {
+        roots.append(QDir::cleanPath(QFileInfo(root).absolutePath() + QLatin1Char('/') + QLatin1String(kFolder)));
+    }
+    return roots;
+}
+
+CaptureStore::CaptureStore(const QStringList& recordingRoots, const QString& stateDir, QObject* parent)
+    : QObject(parent), m_roots(captureRoots(recordingRoots)), m_stateDir(stateDir), m_freeSpace(volume_free_bytes),
+      m_wall([]() { return realtimeMSecsSinceEpoch(); }),
+      m_mono([]() { return static_cast<qint64>(dsd_realtime_mono_ms()); }), m_worker(new QObject) {
+    m_worker->moveToThread(&m_thread);
+    connect(&m_thread, &QThread::finished, m_worker, &QObject::deleteLater);
+    m_thread.setObjectName(QStringLiteral("capture-store"));
+    m_thread.start();
+    m_liveTimer.setInterval(kProgressIntervalMs);
+    connect(&m_liveTimer, &QTimer::timeout, this, &CaptureStore::pollLive);
+    const QPointer<CaptureStore> self(this);
+    const QString dir = m_stateDir;
+    QMetaObject::invokeMethod(m_worker, [self, dir]() {
+        const QSet<QString> orphans = read_reservations(dir);
+        QMetaObject::invokeMethod(self, [self, orphans]() {
+            if (self) {
+                self->takeOrphans(orphans);
+            }
+        });
+    });
+}
+
+void
+CaptureStore::takeOrphans(const QSet<QString>& orphans) {
+    m_loaded = true;
+    // Known idle already: no attempt of an earlier run is on its way.
+    if (!m_hostIdle) {
+        m_orphans.unite(orphans);
+        m_orphans.subtract(QSet<QString>(m_reserved.keyBegin(), m_reserved.keyEnd()));
+    }
+    writeReservations();
+    startListing();
+}
+
+CaptureStore::~CaptureStore() {
+    m_thread.quit();
+    m_thread.wait();
+}
+
+QVariantList
+CaptureStore::captures() const {
+    QVariantList rows;
+    rows.reserve(m_rows.size());
+    for (const QVariant& row : m_rows) {
+        rows.append(overlaid(row.toMap()));
+    }
+    return rows;
+}
+
+bool
+CaptureStore::listed() const {
+    return m_listed;
+}
+
+qint64
+CaptureStore::usedBytes() const {
+    return m_used;
+}
+
+qint64
+CaptureStore::freeBytes() const {
+    return m_free;
+}
+
+bool
+CaptureStore::storageAway() const {
+    return m_away;
+}
+
+QString
+CaptureStore::rootPath() const {
+    return m_root;
+}
+
+bool
+CaptureStore::watching() const {
+    return m_watching;
+}
+
+void
+CaptureStore::setWatching(bool on) {
+    if (m_watching == on) {
+        return;
+    }
+    m_watching = on;
+    if (on && !m_livePath.isEmpty()) {
+        m_liveTimer.start();
+        pollLive();
+    } else {
+        m_liveTimer.stop();
+    }
+    Q_EMIT watchingChanged();
+}
+
+QString
+CaptureStore::livePath() const {
+    return m_livePath;
+}
+
+void
+CaptureStore::setLivePath(const QString& path) {
+    if (m_livePath == path) {
+        return;
+    }
+    m_livePath = path;
+    m_liveBytes = -1;
+    m_liveSince = m_mono();
+    if (m_watching && !path.isEmpty()) {
+        m_liveTimer.start();
+        pollLive();
+    } else {
+        m_liveTimer.stop();
+    }
+    Q_EMIT liveChanged();
+    // A capture began or ended: its row's state moves, and an ended one is final now or soon.
+    refresh();
+}
+
+qint64
+CaptureStore::liveBytes() const {
+    return m_liveBytes;
+}
+
+qint64
+CaptureStore::liveElapsedMs() const {
+    return m_livePath.isEmpty() ? 0 : std::max<qint64>(0, m_mono() - m_liveSince);
+}
+
+qint64
+CaptureStore::liveLimitBytes() const {
+    return static_cast<qint64>(m_reserved.value(liveId(), 0)) * kBytesPerMib;
+}
+
+void
+CaptureStore::refresh() {
+    startListing();
+}
+
+void
+CaptureStore::startListing() {
+    const quint64 generation = ++m_generation;
+    const QPointer<CaptureStore> self(this);
+    const QStringList roots = m_roots;
+    const FreeSpace freeSpace = m_freeSpace;
+    QMetaObject::invokeMethod(m_worker, [self, generation, roots, freeSpace]() {
+        Listing listing;
+        listing.rows = list_rows(roots, &listing.used);
+        listing.root = writable_root(roots);
+        listing.away = storage_away(roots);
+        listing.free =
+            listing.root.isEmpty()
+                ? -1
+                : freeSpace(QFileInfo::exists(listing.root) ? listing.root : QFileInfo(listing.root).absolutePath());
+        QMetaObject::invokeMethod(self, [self, generation, listing]() {
+            if (self) {
+                self->takeListing(generation, listing);
+            }
+        });
+    });
+}
+
+void
+CaptureStore::takeListing(quint64 generation, const Listing& listing) {
+    if (generation != m_generation) {
+        return; // a later listing is on its way
+    }
+    m_rows = listing.rows;
+    m_used = listing.used;
+    m_free = listing.free;
+    m_away = listing.away;
+    m_root = listing.root;
+    m_listed = true;
+    Q_EMIT capturesChanged();
+}
+
+int
+CaptureStore::reserve(int maxMb) {
+    const int id = ++m_nextRequest;
+    const QPointer<CaptureStore> self(this);
+    const QStringList roots = m_roots;
+    const QString stateDir = m_stateDir;
+    const FreeSpace freeSpace = m_freeSpace;
+    const qint64 now = m_wall();
+    QMetaObject::invokeMethod(m_worker, [self, id, roots, stateDir, maxMb, now, freeSpace]() {
+        const QVariantMap result = reserve_capture(roots, stateDir, maxMb, now, freeSpace);
+        QMetaObject::invokeMethod(self, [self, id, result]() {
+            if (self) {
+                self->takeReservation(id, result);
+            }
+        });
+    });
+    return id;
+}
+
+void
+CaptureStore::takeReservation(int id, const QVariantMap& result) {
+    if (result.value(QStringLiteral("ok")).toBool()) {
+        m_reserved.insert(result.value(QStringLiteral("id")).toString(), result.value(QStringLiteral("maxMb")).toInt());
+        writeReservations();
+        startListing();
+    }
+    Q_EMIT reserveFinished(id, result);
+}
+
+void
+CaptureStore::release(const QString& id) {
+    if (m_reserved.remove(id) == 0 && !m_orphans.remove(id)) {
+        return;
+    }
+    writeReservations();
+    Q_EMIT liveChanged();
+    startListing();
+}
+
+bool
+CaptureStore::isProtected(const QString& id) const {
+    // Until the reservations an earlier run wrote down are read, any folder may be one.
+    return !m_loaded || id == liveId() || m_reserved.contains(id) || m_orphans.contains(id);
+}
+
+int
+CaptureStore::remove(const QString& id) {
+    const int request = ++m_nextRequest;
+    const QPointer<CaptureStore> self(this);
+    if (isProtected(id)) {
+        const QVariantMap refused = reserve_failure(QStringLiteral("protected"));
+        QMetaObject::invokeMethod(
+            this,
+            [self, request, refused]() {
+                if (self) {
+                    Q_EMIT self->removeFinished(request, refused);
+                }
+            },
+            Qt::QueuedConnection);
+        return request;
+    }
+    const QStringList roots = m_roots;
+    QMetaObject::invokeMethod(m_worker, [self, request, roots, id]() {
+        const QString error = remove_folder(roots, id);
+        const QVariantMap result = error.isEmpty() ? QVariantMap{{QStringLiteral("ok"), true}} : reserve_failure(error);
+        QMetaObject::invokeMethod(self, [self, request, result]() {
+            if (self) {
+                self->startListing();
+                Q_EMIT self->removeFinished(request, result);
+            }
+        });
+    });
+    return request;
+}
+
+QString
+CaptureStore::admit(const QString& path, int maxMb) const {
+    const QFileInfo dir(QFileInfo(path).absolutePath());
+    const QString root = dir.absolutePath();
+    const bool known = m_roots.contains(QDir::cleanPath(root)) && m_reserved.contains(dir.fileName());
+    if (!known || !dir.isDir() || !inside_root(dir, root) || !entries_of(dir.filePath()).isEmpty()) {
+        return QStringLiteral("gone");
+    }
+    qint64 free = -1;
+    qint64 need = 0;
+    return space_error(m_freeSpace, dir.filePath(), maxMb, &free, &need);
+}
+
+void
+CaptureStore::hostReport(bool known, bool active) {
+    m_hostIdle = known && !active;
+    if (!m_hostIdle || m_orphans.isEmpty()) {
+        return;
+    }
+    // Idle, as the host knows it: no session an earlier run's attempt reserved a folder for is running or on its way.
+    m_orphans.clear();
+    writeReservations();
+    startListing();
+}
+
+void
+CaptureStore::setFreeSpace(FreeSpace freeSpace) {
+    m_freeSpace = std::move(freeSpace);
+}
+
+void
+CaptureStore::setClocks(WallClock wall, MonoClock mono) {
+    m_wall = std::move(wall);
+    m_mono = std::move(mono);
+}
+
+void
+CaptureStore::pollLive() {
+    const QString path = m_livePath;
+    if (path.isEmpty()) {
+        return;
+    }
+    const QPointer<CaptureStore> self(this);
+    QMetaObject::invokeMethod(m_worker, [self, path]() {
+        const qint64 size = file_size(path);
+        QMetaObject::invokeMethod(self, [self, path, size]() {
+            if (self && self->m_livePath == path) {
+                self->m_liveBytes = size;
+                Q_EMIT self->liveChanged();
+            }
+        });
+    });
+}
+
+void
+CaptureStore::writeReservations() {
+    QStringList ids = m_reserved.keys();
+    ids.append(m_orphans.values());
+    ids.sort();
+    const QString stateDir = m_stateDir;
+    QMetaObject::invokeMethod(m_worker, [stateDir, ids]() { write_reservations(stateDir, ids); });
+}
+
+QString
+CaptureStore::liveId() const {
+    if (m_livePath.isEmpty()) {
+        return {};
+    }
+    const QFileInfo dir(QFileInfo(m_livePath).absolutePath());
+    return m_roots.contains(QDir::cleanPath(dir.absolutePath())) ? dir.fileName() : QString();
+}
+
+QVariantMap
+CaptureStore::overlaid(const QVariantMap& row) const {
+    QVariantMap shown = row;
+    const QString id = row.value(QStringLiteral("id")).toString();
+    const bool live = id == liveId();
+    shown.insert(QStringLiteral("protected"), isProtected(id));
+    if (live) {
+        shown.insert(QStringLiteral("state"), QStringLiteral("recording"));
+        shown.insert(QStringLiteral("bytes"), std::max(row.value(QStringLiteral("bytes")).toLongLong(), m_liveBytes));
+    } else if (m_reserved.contains(id) || m_orphans.contains(id) || !m_loaded) {
+        shown.insert(QStringLiteral("state"), QStringLiteral("pending"));
+    }
+    return shown;
+}
+
+} // namespace dsd_qt

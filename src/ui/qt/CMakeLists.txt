@@ -36,6 +36,7 @@ target_sources(
         backup_typed_paths.cpp
         backup_model.cpp
         backup_stage.cpp
+        capture_store.cpp # Issue #940
         call_history_filter.cpp
         call_history_heard.cpp # Issue #903
         call_history_model.cpp
