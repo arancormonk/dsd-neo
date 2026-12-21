@@ -257,7 +257,7 @@ make_history(QQmlApplicationEngine& engine) {
 }
 
 // Issue #940: the I/Q capture store, beside the call recordings in the same roots, published as "captures". It follows
-// the host's session reports (an earlier run's reservations are held until the host is known idle), and a capture
+// the host's session state (a folder that is not a complete capture cannot be deleted while a session runs), and a capture
 // start asks it last, just before the host, whether the reserved folder and the space are still there.
 static void
 wire_captures(QQmlApplicationEngine& engine, DecoderHost* host, SessionArgsBuilder* sessionArgs) {
@@ -266,7 +266,9 @@ wire_captures(QQmlApplicationEngine& engine, DecoderHost* host, SessionArgsBuild
     sessionArgs->setCaptureAdmission([guarded](const QString& path, int maxMb) {
         return guarded ? guarded->admit(path, maxMb) : QStringLiteral("gone");
     });
-    const auto report = [captures, host]() { captures->hostReport(host->sessionStateKnown(), host->sessionActive()); };
+    const auto report = [captures, host]() {
+        captures->hostReport(host->sessionStateKnown(), static_cast<int>(host->sessionState()));
+    };
     report();
     QObject::connect(host, &DecoderHost::sessionStateChanged, captures, report);
     QObject::connect(host, &DecoderHost::sessionStateKnownChanged, captures, report);

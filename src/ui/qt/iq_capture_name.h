@@ -11,10 +11,10 @@
 #ifndef DSD_NEO_SRC_UI_QT_IQ_CAPTURE_NAME_H_
 #define DSD_NEO_SRC_UI_QT_IQ_CAPTURE_NAME_H_
 
-#include <QLatin1Char>
+#include <QChar>
 #include <QLatin1String>
 #include <QString>
-#include <QtGlobal>
+#include <Qt>
 
 namespace dsd_qt {
 

@@ -13,10 +13,11 @@
  * session writes `dsdneo_<YYYYMMDD>_<HHMMSS>Z.iq` and its `.iq.json` sidecar in it. A capture's identity is its folder's
  * name.
  *
- * Nothing is ever deleted except by Delete, which removes the sidecar, then the data, then the folder, and is refused
- * while the capture is protected: the decoder's options snapshot names it (livePath), or a Record attempt reserved it
- * and has not released it. Reservations are written down, so a recreated Activity still protects them until the host
- * is known to be idle with none of them in use.
+ * Nothing is ever deleted except by Delete, which removes the sidecar, then the data, then the folder. A complete
+ * capture (its sidecar final, and taken by the strict replay check) can always be deleted; any other capture folder
+ * cannot while a session runs, starts or stops (the host's state is not known, or is neither Idle nor Failed), since it
+ * may be the one that session writes into, whatever this window knows of it. Nothing is written down to protect a
+ * folder: a recreated Activity protects what the running session may use by the same rule.
  *
  * A pair is listed as complete only when its files are exact siblings (regular, no link, inside a root) whose sidecar
  * names that data file once, and the replay reader's strict open takes it (dsd_app_iq_capture_inspect()).
@@ -26,12 +27,13 @@
 #define DSD_NEO_SRC_UI_QT_CAPTURE_STORE_H_
 
 #include <QHash>
+#include <QList>
 #include <QObject>
-#include <QSet>
 #include <QString>
 #include <QStringList>
 #include <QThread>
 #include <QTimer>
+#include <QVariant>
 #include <QVariantList>
 #include <QVariantMap>
 #include <QtGlobal>
@@ -45,8 +47,8 @@ class CaptureStore : public QObject {
     Q_PROPERTY(QVariantList captures READ captures NOTIFY capturesChanged)
     /** A listing has finished since the store started. */
     Q_PROPERTY(bool listed READ listed NOTIFY capturesChanged)
-    /** Bytes every listed capture's files hold. */
-    Q_PROPERTY(qint64 usedBytes READ usedBytes NOTIFY capturesChanged)
+    /** Bytes every listed capture's files hold, the live capture's as last measured. */
+    Q_PROPERTY(qint64 usedBytes READ usedBytes NOTIFY usageChanged)
     /** Free bytes where the next capture would go, -1 when unknown. */
     Q_PROPERTY(qint64 freeBytes READ freeBytes NOTIFY capturesChanged)
     /** Shared storage, where captures go first, is not there now: what it holds is not listed. */
@@ -111,30 +113,28 @@ class CaptureStore : public QObject {
     /**
      * @brief Reserve a folder for a capture of at most @p maxMb MiB; answered once by reserveFinished(id, result),
      * queued. ok, id (the folder's name), dir, path (the data file to pass), maxMb; else error: "space" (freeBytes,
-     * neededBytes), "unknownSpace" (free space cannot be read: refused, never guessed) or "storage" (no folder could be
-     * made). The folder stays protected until release().
+     * neededBytes), "unknownSpace" (free space cannot be read: refused, never guessed), "counter" (the serial counter is
+     * there but cannot be read: a serial could be given twice) or "storage" (no folder could be made). The store keeps
+     * the attempt (its limit, whether the snapshot named it) until release(); that protects nothing by itself.
      */
     Q_INVOKABLE int reserve(int maxMb);
-    /** The attempt that reserved folder @p id is over (its session ended, or it never started): no longer protected. */
+    /** The attempt that reserved folder @p id is over (its session ended, or it never started). */
     Q_INVOKABLE void release(const QString& id);
     /**
      * @brief Delete capture @p id: its sidecar, its data, then its folder; answered by removeFinished(request, result),
-     * queued: ok, else error "protected" (recording, or a Record attempt holds it), "missing", "other" (the folder holds
-     * files that are not the capture's) or "failed".
+     * queued: ok, else error "protected" (isProtected()), "missing", "other" (the folder holds files that are not the
+     * capture's), "ambiguous" (more than one capture's files) or "failed".
      */
     Q_INVOKABLE int remove(const QString& id);
-    /** Whether @p id is protected from Delete now. */
+    /** Whether @p id is protected from Delete now: it is not complete, and a session runs, starts or stops. */
     Q_INVOKABLE bool isProtected(const QString& id) const;
     /**
      * @brief The check just before the host starts a capture into @p path with @p maxMb MiB, on the Qt thread: "" when it
      * may, else "gone" (no reserved, empty folder of a root holds it), "space" or "unknownSpace".
      */
     QString admit(const QString& path, int maxMb) const;
-    /**
-     * @brief What the host says of its session (DecoderHost::sessionStateKnown() and sessionActive()). Once it is known
-     * to be idle, reservations only a recreated Activity's earlier attempt held are dropped.
-     */
-    void hostReport(bool known, bool active);
+    /** @brief What the host says of its session: DecoderHost::sessionStateKnown() and sessionState(). */
+    void hostReport(bool known, int state);
 
     /** Tests: replace how free space, the wall clock and the monotonic clock are read. */
     void setFreeSpace(FreeSpace freeSpace);
@@ -144,6 +144,7 @@ class CaptureStore : public QObject {
     void capturesChanged();
     void watchingChanged();
     void liveChanged();
+    void usageChanged();
     void reserveFinished(int id, const QVariantMap& result);
     void removeFinished(int id, const QVariantMap& result);
 
@@ -156,12 +157,16 @@ class CaptureStore : public QObject {
         QString root;
     };
 
-    void takeOrphans(const QSet<QString>& orphans);
+    struct Attempt {
+        int maxMb = 0;
+        bool recorded = false;
+    };
+
+    bool hostBusy() const;
     void startListing();
     void takeListing(quint64 generation, const Listing& listing);
     void takeReservation(int id, const QVariantMap& result);
     void pollLive();
-    void writeReservations();
     QString liveId() const;
     QVariantMap overlaid(const QVariantMap& row) const;
 
@@ -185,14 +190,10 @@ class CaptureStore : public QObject {
     QString m_livePath;
     qint64 m_liveBytes = -1;
     qint64 m_liveSince = 0;
-    /* Folders a Record attempt of this run reserved, by id, with their limit in MiB. */
-    QHash<QString, int> m_reserved;
-    /* Folders an earlier run reserved and never released: protected until the host is known idle. */
-    QSet<QString> m_orphans;
-    /* The written-down reservations have been read. */
-    bool m_loaded = false;
-    /* The host last said it is known to be idle. */
-    bool m_hostIdle = false;
+    /* Folders a Record attempt of this run reserved, by id: their limit in MiB, and whether the snapshot named one. */
+    QHash<QString, Attempt> m_attempts;
+    bool m_hostKnown = false;
+    int m_hostState = 0;
 };
 
 } // namespace dsd_qt

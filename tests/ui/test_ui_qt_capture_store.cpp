@@ -4,31 +4,36 @@
  */
 
 /* Issue #940: the I/Q capture store. Folders reserved exclusively under a never-reused serial, the start-space check,
- * every listing state, protection (the live capture, an attempt's reservation, an earlier run's), Delete, and the live
- * progress read. */
+ * every listing state, protection (anything but a complete capture while a session runs), Delete, and the live progress
+ * read. */
 
+#include <QByteArray>
 #include <QCoreApplication>
-#include <QDateTime>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
 #include <QIODevice>
+#include <QList>
+#include <QMap>
+#include <QObject>
 #include <QString>
 #include <QStringList>
 #include <QTemporaryDir>
 #include <QThread>
-#include <QTimeZone>
 #include <QVariant>
-#include <QVariantList>
 #include <QVariantMap>
 #include <QtGlobal>
+#include <atomic>
 #include <cstdio>
 #include <dsd-neo/core/safe_api.h>
 #include <dsd-neo/io/iq_capture.h>
 #include <dsd-neo/io/iq_types.h>
+#include <dsd-neo/platform/file_compat.h>
 #include <functional>
 #include <memory>
+#include <qeventloop.h>
+#include <utility>
 #include "capture_store.h"
 #include "qt_test_paths.h"
 
@@ -41,7 +46,7 @@ int g_failures = 0;
 void
 expect(const char* what, bool ok) {
     if (!ok) {
-        std::fprintf(stderr, "FAIL: %s\n", what);
+        DSD_FPRINTF(stderr, "FAIL: %s\n", what);
         g_failures++;
     }
 }
@@ -70,8 +75,9 @@ struct Rig {
     QString external;
     QString internal;
     QString state;
-    qint64 free = 8LL * 1024 * 1024 * 1024;
-    qint64 mono = 1000;
+    // Read by the store's worker as the test thread sets it.
+    std::atomic<qint64> free{8LL * 1024 * 1024 * 1024};
+    std::atomic<qint64> mono{1000};
     std::unique_ptr<CaptureStore> store;
     QMap<int, QVariantMap> reserved;
     QMap<int, QVariantMap> removed;
@@ -89,8 +95,9 @@ struct Rig {
     open() {
         store.reset();
         store = std::make_unique<CaptureStore>(QStringList{external, internal}, state);
-        store->setFreeSpace([this](const QString&) { return free; });
-        store->setClocks([]() { return kNowMs; }, [this]() { return mono; });
+        store->setFreeSpace([this](const QString&) { return free.load(); });
+        store->setClocks([]() { return kNowMs; }, [this]() { return mono.load(); });
+        store->hostReport(true, 0); // idle, unless a case says otherwise
         QObject::connect(store.get(), &CaptureStore::reserveFinished,
                          [this](int id, const QVariantMap& result) { reserved.insert(id, result); });
         QObject::connect(store.get(), &CaptureStore::removeFinished,
@@ -142,8 +149,13 @@ struct Rig {
 
 void
 write_file(const QString& path, const QByteArray& bytes) {
-    QFile file(path);
-    expect("a fixture file is written", file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size());
+    FILE* fp = dsd_fopen_private(QFile::encodeName(path).constData(), "wb");
+    expect("a fixture file opens", fp != nullptr);
+    if (fp == nullptr) {
+        return;
+    }
+    const size_t wrote = bytes.isEmpty() ? 0U : fwrite(bytes.constData(), 1U, static_cast<size_t>(bytes.size()), fp);
+    expect("a fixture file is written", fclose(fp) == 0 && wrote == static_cast<size_t>(bytes.size()));
 }
 
 /* Write a capture into reserved folder @p reservation with the real writer: @p bytes cu8 bytes, finalized unless
@@ -319,27 +331,36 @@ test_listing_refuses_links_and_strays() {
     expect("only the store's folders are listed", rig.store->captures().size() == 2);
 }
 
-/* Delete removes the sidecar, the data and the folder; it is refused while the capture is recording or reserved, for
-   a folder with anything else in it, and for one not listed. */
+/* Delete removes the sidecar, the data and the folder. A complete capture can always be deleted; any other folder cannot
+   while a session runs, starts or stops, or while the host's state is not known, whatever this store reserved; idle or
+   failed, it can. A folder with anything else in it is left alone. */
 void
 test_delete_and_protection() {
     Rig rig;
     const QVariantMap capture = rig.reserve();
-    write_capture(capture, 2000U);
+    write_capture(capture, 2000U, false);
     const QString id = capture.value(QStringLiteral("id")).toString();
-    rig.relist();
-    expect("a reserved capture is protected", rig.store->isProtected(id));
-    expect("and listed pending", state_of(rig, id) == QStringLiteral("pending"));
+    const QVariantMap done = rig.reserve();
+    write_capture(done, 2000U);
+    const QString doneId = done.value(QStringLiteral("id")).toString();
+    rig.store->release(id);
+    rig.store->release(doneId);
+    for (const auto& [known, state] : {std::pair<bool, int>{false, 0}, std::pair<bool, int>{true, 1},
+                                       std::pair<bool, int>{true, 2}, std::pair<bool, int>{true, 3}}) {
+        rig.store->hostReport(known, state);
+        rig.relist();
+        expect("an unfinished capture is kept while a session may write it", rig.store->isProtected(id));
+        expect("a complete one never is", !rig.store->isProtected(doneId));
+    }
     expect("its delete is refused",
            rig.remove(id).value(QStringLiteral("error")).toString() == QStringLiteral("protected"));
-    rig.store->setLivePath(capture.value(QStringLiteral("path")).toString());
-    rig.store->release(id);
-    expect("the live capture is protected", rig.store->isProtected(id));
-    expect("and listed recording", state_of(rig, id) == QStringLiteral("recording"));
-    expect("its delete is refused too",
-           rig.remove(id).value(QStringLiteral("error")).toString() == QStringLiteral("protected"));
-    rig.store->setLivePath(QString());
-    expect("no longer protected", !rig.store->isProtected(id));
+    expect("a complete capture deletes while listening",
+           rig.remove(doneId).value(QStringLiteral("ok")).toBool()
+               && !QFileInfo::exists(done.value(QStringLiteral("dir")).toString()));
+    rig.store->hostReport(true, 4);
+    rig.relist();
+    expect("a failed session writes nothing", !rig.store->isProtected(id));
+    rig.store->hostReport(true, 0);
     write_file(QDir(capture.value(QStringLiteral("dir")).toString()).filePath(QStringLiteral("notes.txt")), "mine");
     rig.relist();
     expect("a folder with other files is refused",
@@ -353,25 +374,73 @@ test_delete_and_protection() {
                == QStringLiteral("missing"));
 }
 
-/* A reservation survives the store: a recreated Activity's store protects it until the host is known to be idle, and
-   a host still unknown or active keeps it. */
+/* A folder holding a second capture-named data file, or a sidecar naming another stem, is not one capture: Delete
+   leaves every file. A partial capture (one file) still deletes. */
 void
-test_reservations_survive_recreation() {
+test_delete_refuses_ambiguous_folders() {
     Rig rig;
+    const QVariantMap two = rig.reserve();
+    write_capture(two, 2000U);
+    const QString extra =
+        QDir(two.value(QStringLiteral("dir")).toString()).filePath(QStringLiteral("dsdneo_20261220_101501Z.iq"));
+    write_file(extra, "x");
+    const QVariantMap stray = rig.reserve();
+    const QString strayDir = stray.value(QStringLiteral("dir")).toString();
+    write_file(QDir(strayDir).filePath(QStringLiteral("dsdneo_20261220_101500Z.iq")), "ab");
+    write_file(QDir(strayDir).filePath(QStringLiteral("dsdneo_20261220_101509Z.iq.json")), "{}");
+    const QVariantMap partial = rig.reserve();
+    write_file(partial.value(QStringLiteral("path")).toString(), "abcd");
+    rig.relist();
+    const QString path = two.value(QStringLiteral("path")).toString();
+    expect("two data files: refused",
+           rig.remove(two.value(QStringLiteral("id")).toString()).value(QStringLiteral("error")).toString()
+               == QStringLiteral("ambiguous"));
+    expect("every file stays",
+           QFileInfo::exists(extra) && QFileInfo::exists(path) && QFileInfo::exists(path + QStringLiteral(".json")));
+    expect("a pair that are not siblings: refused",
+           rig.remove(stray.value(QStringLiteral("id")).toString()).value(QStringLiteral("error")).toString()
+               == QStringLiteral("ambiguous"));
+    expect("a partial capture deletes",
+           rig.remove(partial.value(QStringLiteral("id")).toString()).value(QStringLiteral("ok")).toBool());
+}
+
+/* A counter that is there but cannot be read refuses a reservation: a serial handed out before could be given again.
+   A counter that is not there starts from the folders on disk. */
+void
+test_unreadable_counter_refuses() {
+    Rig rig;
+    expect("a first reservation", rig.reserve().value(QStringLiteral("ok")).toBool());
+    const QString counter = QDir(rig.state).filePath(QStringLiteral("capture_serial"));
+    write_file(counter, "garbage");
+    expect("an unreadable counter refuses",
+           rig.reserve().value(QStringLiteral("error")).toString() == QStringLiteral("counter"));
+    QFile::remove(counter);
+    write_file(rig.tmp.filePath(QStringLiteral("elsewhere")), "9");
+    expect("a counter link", QFile::link(rig.tmp.filePath(QStringLiteral("elsewhere")), counter));
+    expect("a link is not a counter",
+           rig.reserve().value(QStringLiteral("error")).toString() == QStringLiteral("counter"));
+    QFile::remove(counter);
+    expect("no counter: from the folders on disk",
+           rig.reserve().value(QStringLiteral("id")).toString() == QStringLiteral("20261220-101500Z-1"));
+}
+
+/* This window's attempt reads pending until the snapshot names it, recording while it does, then ended (kept by the
+   protection rule until the session stops) once the decoder ends it inside the session. */
+void
+test_attempt_states() {
+    Rig rig;
+    rig.store->hostReport(true, 2);
     const QVariantMap capture = rig.reserve();
     const QString id = capture.value(QStringLiteral("id")).toString();
-    rig.open();
-    expect("an earlier run's reservation is protected", rig.store->isProtected(id));
-    rig.store->hostReport(false, false);
-    expect("an unknown host keeps it", rig.store->isProtected(id));
-    rig.store->hostReport(true, true);
-    expect("an active host keeps it", rig.store->isProtected(id));
-    rig.open();
-    expect("still written down", rig.store->isProtected(id));
-    rig.store->hostReport(true, false);
-    expect("an idle host lets it go", !rig.store->isProtected(id));
-    rig.open();
-    expect("for good", !rig.store->isProtected(id));
+    expect("reserved: pending", state_of(rig, id) == QStringLiteral("pending"));
+    write_capture(capture, 2000U, false);
+    rig.store->setLivePath(capture.value(QStringLiteral("path")).toString());
+    expect("named: recording", state_of(rig, id) == QStringLiteral("recording"));
+    rig.store->setLivePath(QString());
+    expect("ended in its session: ended, never pending again", state_of(rig, id) == QStringLiteral("ended"));
+    expect("and kept", rig.store->isProtected(id));
+    rig.store->release(id);
+    expect("released: the listing's state", state_of(rig, id) == QStringLiteral("interrupted"));
 }
 
 /* The check just before the host start: the reserved, still empty folder, and the space again. */
@@ -417,6 +486,55 @@ test_live_progress() {
     expect("no capture, no elapsed", rig.store->liveElapsedMs() == 0);
 }
 
+/* The measured growth reaches the usage total at once, with its own notice, without a new listing. */
+void
+test_live_usage() {
+    Rig rig;
+    const QVariantMap capture = rig.reserve(256);
+    const QString path = capture.value(QStringLiteral("path")).toString();
+    write_file(path, QByteArray(1000, 'x'));
+    rig.relist();
+    const qint64 before = rig.store->usedBytes();
+    int usage = 0;
+    QObject::connect(rig.store.get(), &CaptureStore::usageChanged, [&usage]() { ++usage; });
+    rig.store->setLivePath(path);
+    rig.store->setWatching(true);
+    expect("measured", wait_until([&rig]() { return rig.store->liveBytes() == 1000; }));
+    rig.relist();
+    const qint64 listed = rig.store->usedBytes();
+    usage = 0;
+    write_file(path, QByteArray(6000, 'x'));
+    expect("grown", wait_until([&rig]() { return rig.store->liveBytes() == 6000; }));
+    expect("the total counts the growth", rig.store->usedBytes() == listed + 5000 && listed == before);
+    expect("and says so", usage > 0);
+}
+
+/* What a zero-byte data file beside a sidecar is: did not start only beside the provisional sidecar; beside a broken
+   sidecar it is malformed, beside a finalized one naming bytes it is interrupted. */
+void
+test_zero_length_pairs() {
+    Rig rig;
+    const QVariantMap provisional = rig.reserve();
+    write_capture(provisional, 2000U, false);
+    write_file(provisional.value(QStringLiteral("path")).toString(), QByteArray());
+    const QVariantMap broken = rig.reserve();
+    write_capture(broken, 2000U);
+    write_file(broken.value(QStringLiteral("path")).toString(), QByteArray());
+    write_file(broken.value(QStringLiteral("path")).toString() + QStringLiteral(".json"), "{not json");
+    const QVariantMap truncated = rig.reserve();
+    write_capture(truncated, 2000U);
+    write_file(truncated.value(QStringLiteral("path")).toString(), QByteArray());
+    for (const QVariantMap& r : {provisional, broken, truncated}) {
+        rig.store->release(r.value(QStringLiteral("id")).toString());
+    }
+    expect("provisional: did not start",
+           state_of(rig, provisional.value(QStringLiteral("id")).toString()) == QStringLiteral("notStarted"));
+    expect("broken: malformed",
+           state_of(rig, broken.value(QStringLiteral("id")).toString()) == QStringLiteral("malformed"));
+    expect("truncated: interrupted",
+           state_of(rig, truncated.value(QStringLiteral("id")).toString()) == QStringLiteral("interrupted"));
+}
+
 /* The roots follow the recording roots: "I-Q captures" beside each "Call recordings". */
 void
 test_capture_roots() {
@@ -438,13 +556,17 @@ main(int argc, char** argv) {
     test_listing_states();
     test_listing_refuses_links_and_strays();
     test_delete_and_protection();
-    test_reservations_survive_recreation();
+    test_delete_refuses_ambiguous_folders();
+    test_unreadable_counter_refuses();
+    test_attempt_states();
     test_admit();
     test_live_progress();
+    test_live_usage();
+    test_zero_length_pairs();
     if (g_failures != 0) {
-        std::fprintf(stderr, "UI_QT_CAPTURE_STORE: %d failure(s)\n", g_failures);
+        DSD_FPRINTF(stderr, "UI_QT_CAPTURE_STORE: %d failure(s)\n", g_failures);
         return 1;
     }
-    std::fprintf(stderr, "UI_QT_CAPTURE_STORE: OK\n");
+    DSD_FPRINTF(stderr, "UI_QT_CAPTURE_STORE: OK\n");
     return 0;
 }

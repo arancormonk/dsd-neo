@@ -9169,6 +9169,9 @@ class Setup : public QObject {
         // Issue #940: the I/Q capture store over the test's own data folder, as qt_ui.cpp's wire_captures() makes it.
         auto* captures = new dsd_qt::CaptureStore({dsd_qt::json_store_root() + QStringLiteral("/Call recordings")},
                                                   dsd_qt::json_store_root(), engine);
+        // Room for any capture, whatever the test volume holds; the store's own tests cover low space.
+        captures->setFreeSpace([](const QString&) { return 64LL * 1024 * 1024 * 1024; });
+        captures->hostReport(true, 0);
         session_args->setCaptureAdmission(
             [captures](const QString& path, int maxMb) { return captures->admit(path, maxMb); });
         ctx->setContextProperty(QStringLiteral("captures"), captures);

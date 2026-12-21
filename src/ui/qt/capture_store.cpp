@@ -10,27 +10,28 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
-#include <QFileInfoList>
 #include <QIODevice>
-#include <QJsonArray>
-#include <QJsonDocument>
-#include <QJsonValue>
 #include <QLatin1Char>
 #include <QLatin1String>
-#include <QMetaObject>
+#include <QMap>
 #include <QPointer>
 #include <QRegularExpression>
-#include <QRegularExpressionMatch>
 #include <QSaveFile>
+#include <QString>
+#include <QStringList>
 #include <QTimeZone>
 #include <QVariant>
 #include <Qt>
 #include <algorithm>
+#include <cstdio>
 #include <dsd-neo/app_control/iq_capture_check.h>
 #include <dsd-neo/platform/file_compat.h>
 #include <dsd-neo/runtime/decode_clock.h>
 #include <numeric>
+#include <qflags.h>
+#include <type_traits>
 #include <utility>
+#include "decoder_host.h"
 #include "platform_path.h"
 #include "realtime_clock.h"
 
@@ -66,11 +67,6 @@ volume_free_bytes(const QString& folder) {
 QString
 counter_path(const QString& stateDir) {
     return QDir(stateDir).filePath(QStringLiteral("capture_serial"));
-}
-
-QString
-reservations_path(const QString& stateDir) {
-    return QDir(stateDir).filePath(QStringLiteral("capture_reservations.json"));
 }
 
 /* The root the next capture goes in: the first whose storage is there (its parent folder exists). The last, in the
@@ -172,7 +168,9 @@ fill_inspected(QVariantMap& row, const QFileInfo& data, const QFileInfo& sidecar
         != 0) {
         info.state = DSD_APP_IQ_CAPTURE_MALFORMED;
     }
-    const bool empty = data.size() == 0 && info.state != DSD_APP_IQ_CAPTURE_COMPLETE;
+    // Nothing recorded: a zero-byte data file beside the provisional sidecar the writer opens with. A broken sidecar, or
+    // a finalized one naming bytes the file lacks, keeps the inspector's state.
+    const bool empty = data.size() == 0 && info.state == DSD_APP_IQ_CAPTURE_INTERRUPTED && info.data_bytes == 0;
     row.insert(QStringLiteral("state"), empty ? QStringLiteral("notStarted") : state_name(info.state));
     row.insert(QStringLiteral("startedMs"), started_ms(info.started_utc, row.value(QStringLiteral("id")).toString()));
     row.insert(QStringLiteral("centerHz"), static_cast<qint64>(info.center_frequency_hz));
@@ -183,7 +181,8 @@ fill_inspected(QVariantMap& row, const QFileInfo& data, const QFileInfo& sidecar
     row.insert(QStringLiteral("format"), QString::fromUtf8(info.sample_format));
     row.insert(QStringLiteral("endReason"), QString::fromUtf8(info.end_reason));
     row.insert(QStringLiteral("limitReached"), info.size_limit_reached != 0);
-    row.insert(QStringLiteral("drops"), static_cast<qint64>(info.capture_drops + info.input_ring_drops));
+    row.insert(QStringLiteral("captureDrops"), static_cast<qint64>(info.capture_drops));
+    row.insert(QStringLiteral("ringDrops"), static_cast<qint64>(info.input_ring_drops));
 }
 
 /* What a folder holding @p files is before its sidecar is read, or "" for an exact pair to inspect. */
@@ -265,15 +264,27 @@ highest_serial(const QStringList& roots) {
     return highest;
 }
 
+/* The next serial the counter holds: 0 when there is no counter yet, -1 when one is there but cannot be read (a serial
+   handed out before would be given again). */
 qint64
 read_counter(const QString& stateDir) {
-    QFile file(counter_path(stateDir));
-    if (!file.open(QIODevice::ReadOnly)) {
+    const QString path = counter_path(stateDir);
+    const QByteArray native = platform_path(path);
+    if (dsd_path_exists_nofollow(native.constData()) == 0) {
         return 0;
     }
+    FILE* fp = dsd_fopen_existing_regular_file(native.constData(), "rb");
+    if (fp == nullptr) {
+        return -1;
+    }
+    char text[32] = {0};
+    const size_t got = fread(text, 1U, sizeof text - 1U, fp);
+    const bool closed = fclose(fp) == 0;
     bool ok = false;
-    const qint64 value = QString::fromLatin1(file.read(32)).trimmed().toLongLong(&ok);
-    return ok && value >= 0 ? value : 0;
+    const QString digits = QString::fromLatin1(text, static_cast<qsizetype>(got));
+    const qint64 value = digits.toLongLong(&ok);
+    static const QRegularExpression shape(QStringLiteral("^\\d{1,18}$"));
+    return closed && ok && value >= 0 && shape.match(digits).hasMatch() ? value : -1;
 }
 
 bool
@@ -294,7 +305,11 @@ QVariantMap
 make_folder(const QString& root, const QString& stateDir, const QStringList& roots, qint64 nowMs) {
     const QDateTime at = QDateTime::fromMSecsSinceEpoch(nowMs, QTimeZone::UTC);
     const QString stamp = at.toString(QStringLiteral("yyyyMMdd-HHmmss"));
-    qint64 serial = std::max(read_counter(stateDir), highest_serial(roots) + 1);
+    const qint64 counted = read_counter(stateDir);
+    if (counted < 0) {
+        return reserve_failure(QStringLiteral("counter"));
+    }
+    qint64 serial = std::max(counted, highest_serial(roots) + 1);
     for (int tries = 0; tries < kMaxReserveTries; ++tries, ++serial) {
         const QString id = stamp + QStringLiteral("Z-") + QString::number(serial);
         if (!write_counter(stateDir, serial + 1)) {
@@ -373,41 +388,15 @@ remove_folder(const QStringList& roots, const QString& id) {
     if (files.foreign || files.unsafe) {
         return QStringLiteral("other");
     }
+    // More than one capture's files, or a pair that are not siblings: which two are "the capture" is not known.
+    if (files_state(files) == QLatin1String("malformed")) {
+        return QStringLiteral("ambiguous");
+    }
     // The sidecar first: a data file left alone reads as partial, never as a capture whose description is wrong.
     const QFileInfoList ordered = files.sidecars + files.data;
     const bool kept = std::any_of(ordered.cbegin(), ordered.cend(),
                                   [](const QFileInfo& file) { return !QFile::remove(file.filePath()); });
     return !kept && QDir(root).rmdir(id) ? QString() : QStringLiteral("failed");
-}
-
-QSet<QString>
-read_reservations(const QString& stateDir) {
-    QFile file(reservations_path(stateDir));
-    QSet<QString> ids;
-    if (!file.open(QIODevice::ReadOnly)) {
-        return ids;
-    }
-    const QJsonArray stored = QJsonDocument::fromJson(file.readAll()).array();
-    for (const auto& value : stored) {
-        if (folder_pattern().match(value.toString()).hasMatch()) {
-            ids.insert(value.toString());
-        }
-    }
-    return ids;
-}
-
-void
-write_reservations(const QString& stateDir, const QStringList& ids) {
-    QDir().mkpath(stateDir);
-    if (ids.isEmpty()) {
-        QFile::remove(reservations_path(stateDir));
-        return;
-    }
-    QSaveFile file(reservations_path(stateDir));
-    if (file.open(QIODevice::WriteOnly)) {
-        file.write(QJsonDocument(QJsonArray::fromStringList(ids)).toJson(QJsonDocument::Compact));
-        (void)file.commit();
-    }
 }
 
 qint64
@@ -437,27 +426,6 @@ CaptureStore::CaptureStore(const QStringList& recordingRoots, const QString& sta
     m_thread.start();
     m_liveTimer.setInterval(kProgressIntervalMs);
     connect(&m_liveTimer, &QTimer::timeout, this, &CaptureStore::pollLive);
-    const QPointer<CaptureStore> self(this);
-    const QString dir = m_stateDir;
-    QMetaObject::invokeMethod(m_worker, [self, dir]() {
-        const QSet<QString> orphans = read_reservations(dir);
-        QMetaObject::invokeMethod(self, [self, orphans]() {
-            if (self) {
-                self->takeOrphans(orphans);
-            }
-        });
-    });
-}
-
-void
-CaptureStore::takeOrphans(const QSet<QString>& orphans) {
-    m_loaded = true;
-    // Known idle already: no attempt of an earlier run is on its way.
-    if (!m_hostIdle) {
-        m_orphans.unite(orphans);
-        m_orphans.subtract(QSet<QString>(m_reserved.keyBegin(), m_reserved.keyEnd()));
-    }
-    writeReservations();
     startListing();
 }
 
@@ -483,7 +451,15 @@ CaptureStore::listed() const {
 
 qint64
 CaptureStore::usedBytes() const {
-    return m_used;
+    // The live file as last measured, over its size at the last listing.
+    qint64 listedLive = 0;
+    const QString live = liveId();
+    for (const QVariant& row : m_rows) {
+        if (!live.isEmpty() && row.toMap().value(QStringLiteral("id")).toString() == live) {
+            listedLive = row.toMap().value(QStringLiteral("bytes")).toLongLong();
+        }
+    }
+    return m_used + std::max<qint64>(0, m_liveBytes - listedLive);
 }
 
 qint64
@@ -534,6 +510,10 @@ CaptureStore::setLivePath(const QString& path) {
     m_livePath = path;
     m_liveBytes = -1;
     m_liveSince = m_mono();
+    const auto attempt = m_attempts.find(liveId());
+    if (attempt != m_attempts.end()) {
+        attempt->recorded = true;
+    }
     if (m_watching && !path.isEmpty()) {
         m_liveTimer.start();
         pollLive();
@@ -557,7 +537,7 @@ CaptureStore::liveElapsedMs() const {
 
 qint64
 CaptureStore::liveLimitBytes() const {
-    return static_cast<qint64>(m_reserved.value(liveId(), 0)) * kBytesPerMib;
+    return static_cast<qint64>(m_attempts.value(liveId()).maxMb) * kBytesPerMib;
 }
 
 void
@@ -600,6 +580,7 @@ CaptureStore::takeListing(quint64 generation, const Listing& listing) {
     m_root = listing.root;
     m_listed = true;
     Q_EMIT capturesChanged();
+    Q_EMIT usageChanged();
 }
 
 int
@@ -624,8 +605,8 @@ CaptureStore::reserve(int maxMb) {
 void
 CaptureStore::takeReservation(int id, const QVariantMap& result) {
     if (result.value(QStringLiteral("ok")).toBool()) {
-        m_reserved.insert(result.value(QStringLiteral("id")).toString(), result.value(QStringLiteral("maxMb")).toInt());
-        writeReservations();
+        m_attempts.insert(result.value(QStringLiteral("id")).toString(),
+                          Attempt{result.value(QStringLiteral("maxMb")).toInt(), false});
         startListing();
     }
     Q_EMIT reserveFinished(id, result);
@@ -633,18 +614,29 @@ CaptureStore::takeReservation(int id, const QVariantMap& result) {
 
 void
 CaptureStore::release(const QString& id) {
-    if (m_reserved.remove(id) == 0 && !m_orphans.remove(id)) {
+    if (m_attempts.remove(id) == 0) {
         return;
     }
-    writeReservations();
     Q_EMIT liveChanged();
     startListing();
 }
 
 bool
+CaptureStore::hostBusy() const {
+    return !m_hostKnown || (m_hostState != DecoderHost::Idle && m_hostState != DecoderHost::Failed);
+}
+
+bool
 CaptureStore::isProtected(const QString& id) const {
-    // Until the reservations an earlier run wrote down are read, any folder may be one.
-    return !m_loaded || id == liveId() || m_reserved.contains(id) || m_orphans.contains(id);
+    // A finished capture is never written to again. Anything else may be the folder a session running now (or one
+    // started before this window, which it cannot know about) writes into: kept while any session runs or starts.
+    for (const QVariant& row : m_rows) {
+        const QVariantMap map = row.toMap();
+        if (map.value(QStringLiteral("id")).toString() == id) {
+            return map.value(QStringLiteral("state")).toString() != QLatin1String("complete") && hostBusy();
+        }
+    }
+    return hostBusy();
 }
 
 int
@@ -681,7 +673,7 @@ QString
 CaptureStore::admit(const QString& path, int maxMb) const {
     const QFileInfo dir(QFileInfo(path).absolutePath());
     const QString root = dir.absolutePath();
-    const bool known = m_roots.contains(QDir::cleanPath(root)) && m_reserved.contains(dir.fileName());
+    const bool known = m_roots.contains(QDir::cleanPath(root)) && m_attempts.contains(dir.fileName());
     if (!known || !dir.isDir() || !inside_root(dir, root) || !entries_of(dir.filePath()).isEmpty()) {
         return QStringLiteral("gone");
     }
@@ -691,15 +683,14 @@ CaptureStore::admit(const QString& path, int maxMb) const {
 }
 
 void
-CaptureStore::hostReport(bool known, bool active) {
-    m_hostIdle = known && !active;
-    if (!m_hostIdle || m_orphans.isEmpty()) {
-        return;
+CaptureStore::hostReport(bool known, int state) {
+    const bool wasBusy = hostBusy();
+    m_hostKnown = known;
+    m_hostState = state;
+    if (wasBusy != hostBusy()) {
+        // What can be deleted moved; a session that ended has finalized what it wrote.
+        startListing();
     }
-    // Idle, as the host knows it: no session an earlier run's attempt reserved a folder for is running or on its way.
-    m_orphans.clear();
-    writeReservations();
-    startListing();
 }
 
 void
@@ -726,18 +717,10 @@ CaptureStore::pollLive() {
             if (self && self->m_livePath == path) {
                 self->m_liveBytes = size;
                 Q_EMIT self->liveChanged();
+                Q_EMIT self->usageChanged();
             }
         });
     });
-}
-
-void
-CaptureStore::writeReservations() {
-    QStringList ids = m_reserved.keys();
-    ids.append(m_orphans.values());
-    ids.sort();
-    const QString stateDir = m_stateDir;
-    QMetaObject::invokeMethod(m_worker, [stateDir, ids]() { write_reservations(stateDir, ids); });
 }
 
 QString
@@ -758,8 +741,10 @@ CaptureStore::overlaid(const QVariantMap& row) const {
     if (live) {
         shown.insert(QStringLiteral("state"), QStringLiteral("recording"));
         shown.insert(QStringLiteral("bytes"), std::max(row.value(QStringLiteral("bytes")).toLongLong(), m_liveBytes));
-    } else if (m_reserved.contains(id) || m_orphans.contains(id) || !m_loaded) {
-        shown.insert(QStringLiteral("state"), QStringLiteral("pending"));
+    } else if (m_attempts.contains(id)) {
+        // An attempt of this window: not recording yet, or ended inside its session and finished once it stops.
+        shown.insert(QStringLiteral("state"),
+                     m_attempts.value(id).recorded ? QStringLiteral("ended") : QStringLiteral("pending"));
     }
     return shown;
 }
