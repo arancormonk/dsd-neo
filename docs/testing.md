@@ -1227,6 +1227,24 @@ MMDVMHost's own header encoder produced before the fixture is written. `DECODE_I
 (`tests/ysf_header_check.py`) needs both headers with both callsign blocks, six communications frames, exactly eight
 syncs and no FICH failure. GCC and clang at `-O0` and at `-O2 -ffast-math` read it alike.
 
+`ysf_subsample_synth` (125 kB, `SLICER_SYNTH`), `ysf_drift_synth` (125 kB, `YSF_DRIFT_NAME`) and `ysf_b2b_synth`
+(163 kB, `YSF_B2B_NAME`) are issue #1035's: YSF symbols off the 48 kHz grid by a fraction of a sample and on a
+transmitter clock off the grid's, each with 50 ms of carrier either side under seeded receiver noise 30 dB below the
+carrier. `ysf_subsample_synth` is twelve V/D mode 2 frames half a sample after the grid (the shaping filter's response
+carries the delay); `ysf_drift_synth` twelve frames rendered at each symbol's own time (`ysf_timed_samples()`) on a
+clock 80 ppm slow from a quarter sample after the grid; `ysf_b2b_synth` two transmissions back to back with no gap,
+each a header, six V/D mode 2 frames and a terminator, the first on a clock 60 ppm slow from the grid, the second 60 ppm
+fast from 1.25 samples after where the first ended (its `.dibits` one line per transmission).
+`DECODE_IQ_YSF_SUBSAMPLE_SYNTH_SYMBOLS` and `DECODE_IQ_YSF_DRIFT_SYNTH_SYMBOLS` check every frame after the first two
+(`--skip-frames 2`: read before a held word places an instant), the last included (`--check-last`: carrier follows
+it): with the window, which the anchor moves in whole samples, 3 and 9 of the 10 read clean; at the sub-sample instant,
+every one. `DECODE_IQ_YSF_B2B_SYNTH_SYMBOLS` checks the first transmission's the same way and the second's from its
+header on (`--skip-frames 2,0`, one count per transmission): main reads 8 of the 14 clean, this build 12 (`--min-clean
+0.85`); the hunt, on the window as main's, misses the second's terminator word, main's too, and one of the second's
+frames keeps a symbol error. At 30 dB the drift alone does not fail a frame read
+at the word's instant held all frame long; `DSP_SYMBOL_YSF_SUBSAMPLE` pins the loop that follows it (+-100 ppm, its
+bound failing without the loop). GCC and clang at `-O0` and at `-O2 -ffast-math` read the three alike.
+
 `nxdn48_reacquire_synth` (237 kB, `NXDN48_REACQUIRE_NAME`, issue #1055) is three NXDN48 transmissions of eight RDCH
 voice frames of the NXDN generator (payloads drawn in turn from one generator), after 0.1 s of carrier and 0.15 s apart,
 the whole signal half a sample late and under receiver noise 40 dB below the carrier in the 6.25 kHz channel. The hunt
@@ -3288,7 +3306,7 @@ into the decoded output; a digital output holds only the voice that played.
 | Fixture | Mode | Speech (s) | Speech intervals (s) | Reference gain (dBFS P.56) | Auto (dBFS P.56) | Case |
 | --- | --- | --- | --- | --- | --- | --- |
 | `dstar` | `-fd` | 1.66 | 0.0-1.66 | -17.28 (`-g 1`) | -16.39 | `DECODE_IQ_SPEECH_LEVEL_DSTAR` |
-| `ysf` | `-fy` | 3.25 | 0.05-0.50, 1.25-4.05 | -38.23 | -18.93 | `DECODE_IQ_SPEECH_LEVEL_YSF` |
+| `ysf` | `-fy` | 3.25 | 0.05-0.50, 1.25-4.05 | -37.93 | -19.68 | `DECODE_IQ_SPEECH_LEVEL_YSF` |
 | `m17` | `-fz` | 1.9 | 0.0-1.45, 2.0-2.47 | -21.63 | -17.28 | `DECODE_IQ_SPEECH_LEVEL_M17` (Codec2 builds) |
 | `tetra_call_real_air_72k` | `-fT` | 2.06 | 0.0-1.10 (first talker), 2.0-2.96 (the next, 10.8 dB louder) | -28.53 | -20.93 | `DECODE_IQ_SPEECH_LEVEL_TETRA` |
 | `nxdn96` | `-fn` | 1.25 | 0.20-1.45 | -40.91 | -18.57 | `DECODE_IQ_SPEECH_LEVEL_NXDN96` |
