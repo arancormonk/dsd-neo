@@ -3200,6 +3200,8 @@ Window {
             onOpenLicenses: mainRoot.licensesOpen = true
             onOpenCallRecordings: mainRoot.callRecordingsOpen = true
             onOpenCaptures: mainRoot.openCaptures()
+            captureNotice: capturesScreen.unseenNotice
+            captureNoticeProblem: capturesScreen.unseenProblem
             backupNotice: backupFlow.notice
             backupNoticeProblem: backupFlow.noticeProblem
             backupNoticeAction: backupFlow.noticeAction
@@ -3773,6 +3775,8 @@ Window {
             onOpenLicenses: mainRoot.licensesOpen = true
             onOpenCallRecordings: mainRoot.callRecordingsOpen = true
             onOpenCaptures: mainRoot.openCaptures()
+            captureNotice: capturesScreen.unseenNotice
+            captureNoticeProblem: capturesScreen.unseenProblem
             backupNotice: backupFlow.notice
             backupNoticeProblem: backupFlow.noticeProblem
             backupNoticeAction: backupFlow.noticeAction

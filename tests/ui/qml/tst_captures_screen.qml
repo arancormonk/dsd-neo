@@ -176,6 +176,8 @@ Item {
             fakeHost.recordingExportSupported = true;
             fakeHost.shareSupported = true;
             loader.item.saveSelection = 0;
+            loader.item.saveStarted = false;
+            loader.item.unseenNotice = "";
             loader.item.shareSelection = 0;
             fakeStore.captures = [];
             fakeStore.listed = true;
@@ -551,12 +553,67 @@ Item {
             compare(item("capturesNotice").Accessible.role, data.problem ? Accessible.AlertMessage : Accessible.StaticText);
         }
 
-        // With no save picker the ZIP went to Download/DSD-neo, and says its name.
+        // With no save picker the ZIP went to Download/DSD-neo, and says its
+        // name, read out too: it is said nowhere else.
         function test_save_to_downloads_names_the_file() {
             fakeHost.savedNames = ({"content://media/downloads/9": "dsdneo_20261220_101500Z (1).zip"});
             startSave("content://media/downloads/9", true);
+            var said = loader.item.announcements;
             fakeHost.captureTransferFinished(7, 0);
-            compare(item("capturesNotice").text, "Saved the capture to Download/DSD-neo as dsdneo_20261220_101500Z (1).zip.");
+            var text = "Saved the capture to Download/DSD-neo as dsdneo_20261220_101500Z (1).zip.";
+            compare(item("capturesNotice").text, text);
+            compare(loader.item.announcements, said + 1, "read out once");
+            compare(loader.item.announced, text);
+            verify(!loader.item.noticeProblem);
+        }
+
+        // Any transfer running (here a call recording export) refuses Save
+        // before anything is selected or a picker opens.
+        function test_save_refused_while_another_transfer_runs() {
+            fakeStore.captures = [complete];
+            fakeStore.selectAnswer = selection;
+            fakeHost.recordingTransferActive = true;
+            var before = testContext.lastDocumentRequest().id;
+            item("captureRow0").activate();
+            choose("captureActionSave");
+            compare(item("capturesNotice").text, "Another save or export is running. Try again when it finishes.");
+            compare(fakeStore.selections, [], "nothing is selected");
+            compare(testContext.lastDocumentRequest().id, before, "no picker asks");
+            verify(!item("capturesSaveProgress").visible, "another transfer's progress is not shown as a save");
+        }
+
+        // While the picker asks, a transfer that starts elsewhere is not this
+        // screen's: no progress and no Cancel until the host took its save.
+        function test_progress_and_cancel_are_for_its_own_save_only() {
+            fakeStore.captures = [complete];
+            fakeStore.selectAnswer = selection;
+            item("captureRow0").activate();
+            choose("captureActionSave");
+            verify(item("capturesSavePicker").visible);
+            fakeHost.recordingTransferActive = true; // a call recording export began meanwhile
+            verify(!item("capturesSaveProgress").visible, "not this screen's transfer");
+            fakeHost.recordingTransferActive = false;
+            pick("content://picked/capture.zip");
+            verify(item("capturesSaveProgress").visible, "the host took this screen's save");
+        }
+
+        // A save that ends while the screen is hidden is kept for Settings'
+        // Manage I/Q captures row, then said (and read out) when the screen
+        // shows again.
+        function test_save_ended_while_hidden_is_said_on_return() {
+            startSave("content://picked/capture.zip");
+            loader.item.visible = false;
+            fakeHost.recordingTransferActive = false;
+            fakeHost.captureTransferFinished(7, 6);
+            var text = "The capture changed while it was saved, so nothing was kept. Save it again.";
+            compare(loader.item.unseenNotice, text, "kept while hidden");
+            verify(loader.item.unseenProblem);
+            var said = loader.item.announcements;
+            loader.item.visible = true;
+            compare(item("capturesNotice").text, text, "said on return");
+            compare(loader.item.announced, text);
+            verify(loader.item.announcements > said);
+            compare(loader.item.unseenNotice, "", "and no longer pending");
         }
 
         function test_save_refused_before_the_picker_data() {

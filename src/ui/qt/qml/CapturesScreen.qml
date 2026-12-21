@@ -34,6 +34,13 @@ Item {
     property int saveSelection: 0
     property var saveSelectionMap: ({})
     property string saveReference: ""
+    // The host took this screen's save: only then are its progress and Cancel
+    // this screen's to show (the transfer is shared with call recordings).
+    property bool saveStarted: false
+    // A save that ended while the screen was hidden: said when it shows again,
+    // and meanwhile on Settings' Manage I/Q captures row (Main).
+    property string unseenNotice: ""
+    property bool unseenProblem: false
     // The share this screen asked for, 0 while none.
     property int shareSelection: 0
     property string notice: ""
@@ -56,7 +63,7 @@ Item {
     }
     readonly property bool listed: !!store && store.listed
     readonly property bool empty: rows.length === 0
-    readonly property bool saving: saveSelection > 0 && !!host && host.recordingTransferActive === true
+    readonly property bool saving: saveStarted && saveSelection > 0 && !!host && host.recordingTransferActive === true
     readonly property bool canSave: !!host && host.recordingExportSupported === true
     readonly property bool canShare: !!host && host.shareSupported === true
 
@@ -74,6 +81,11 @@ Item {
             return;
         }
         notice = "";
+        if (unseenNotice.length > 0) {
+            var unseen = unseenNotice;
+            unseenNotice = "";
+            say(unseen, unseenProblem, true);
+        }
         if (store)
             store.refresh();
         Qt.callLater(function () {
@@ -161,11 +173,22 @@ Item {
         var used = Util.iqSizeText(store.usedBytes) + " · " + count;
         return store.freeBytes >= 0 ? Util.fill(qsTr("%1 · %2 free"), [used, Util.iqSizeText(store.freeBytes)]) : used;
     }
-    function say(text, problem) {
+    // A problem is read out, and so is a result that is the only place a fact
+    // is given (@p readOut: where a Download-folder save went).
+    function say(text, problem, readOut) {
         notice = text;
         noticeProblem = problem;
-        if (problem)
+        if (problem || readOut === true)
             Navigation.announce(screen, noticeText, text);
+    }
+    // A save's end: on screen when it shows, else kept until it shows again.
+    function report(text, problem, readOut) {
+        if (visible) {
+            say(text, problem, readOut);
+            return;
+        }
+        unseenNotice = text;
+        unseenProblem = problem;
     }
 
     function deleteText(row, deleting) {
@@ -223,13 +246,16 @@ Item {
         return (name.length > 0 ? name.replace(/\.iq$/, "") : qsTr("I-Q capture")) + ".zip";
     }
     function beginSave(row) {
-        if (saveSelection > 0) {
-            // Only a transfer is a save running; while the picker is still
-            // asking there is nothing to say.
-            if (saving)
-                say(qsTr("A save is running. Save again when it finishes."), true);
+        // Any transfer running, this screen's or a call recording export: one
+        // runs at a time, so the picker is not opened for a save that would be
+        // refused.
+        if (host && host.recordingTransferActive === true) {
+            say(saving ? qsTr("A save is running. Save again when it finishes.") : qsTr("Another save or export is running. Try again when it finishes."), true);
             return;
         }
+        // The picker is still asking for this screen's save.
+        if (saveSelection > 0)
+            return;
         var selection = store.selectForTransfer(row.root, row.id, true);
         if (!selection.selection) {
             say(screen.selectRefusalText(selection.error), true);
@@ -249,7 +275,8 @@ Item {
             return;
         }
         saveReference = reference;
-        host.saveCapture(saveSelectionMap, reference);
+        // Its end comes as captureTransferFinished() either way.
+        saveStarted = host.saveCapture(saveSelectionMap, reference) === true;
     }
     function savePickCancelled() {
         if (saveSelection <= 0)
@@ -265,6 +292,27 @@ Item {
         say(message, true);
     }
     // DecoderHost::RecordingTransferResult for the save this screen began.
+    function saveText(result, saved) {
+        switch (result) {
+        case 0:
+            // The name goes in last, so a % in it is never read as a place marker.
+            return saved.length > 0 ? qsTr("Saved the capture to Download/DSD-neo as %1.").arg(saved) : qsTr("Capture saved.");
+        case 2:
+            return qsTr("Save cancelled.");
+        case 3:
+            return qsTr("One of the capture's files is gone, so nothing was saved.");
+        case 4:
+            return qsTr("Another save or export is running. Try again when it finishes.");
+        case 5:
+            return qsTr("This device can't save captures as a ZIP.");
+        case 6:
+            return qsTr("The capture changed while it was saved, so nothing was kept. Save it again.");
+        case 7:
+            return screen.tooLargeText();
+        default:
+            return qsTr("The capture couldn't be saved. Try another location.");
+        }
+    }
     function saveFinished(selection, result) {
         if (selection !== saveSelection)
             return;
@@ -272,32 +320,10 @@ Item {
         var saved = savePicker.savedToDownloads ? host.savedDocumentName(saveReference) : "";
         saveSelection = 0;
         saveReference = "";
-        switch (result) {
-        case 0:
-            // The name goes in last, so a % in it is never read as a place marker.
-            say(saved.length > 0 ? qsTr("Saved the capture to Download/DSD-neo as %1.").arg(saved) : qsTr("Capture saved."), false);
-            break;
-        case 2:
-            say(qsTr("Save cancelled."), false);
-            break;
-        case 3:
-            say(qsTr("One of the capture's files is gone, so nothing was saved."), true);
-            break;
-        case 4:
-            say(qsTr("Another save or export is running. Try again when it finishes."), true);
-            break;
-        case 5:
-            say(qsTr("This device can't save captures as a ZIP."), true);
-            break;
-        case 6:
-            say(qsTr("The capture changed while it was saved, so nothing was kept. Save it again."), true);
-            break;
-        case 7:
-            say(screen.tooLargeText(), true);
-            break;
-        default:
-            say(qsTr("The capture couldn't be saved. Try another location."), true);
-        }
+        saveStarted = false;
+        // Done and cancelled are no problem; a Download-folder name is read out,
+        // as it is said nowhere else.
+        report(screen.saveText(result, saved), result !== 0 && result !== 2, saved.length > 0);
     }
     function beginShare(row) {
         var selection = store.selectForTransfer(row.root, row.id, false);
