@@ -75,6 +75,12 @@ struct SessionArgPrefs {
     /* The store was asked for a folder and had none (no storage available): an extra -P is refused, since it would
        record outside any folder the app manages. False for a validation-only build, which asks for none. */
     bool recordingUnavailable = false;
+    /* Issue #940: the one-shot I/Q capture a Record start asks for (never a saved preference): with a path, the argv
+       carries --iq-capture <path> --iq-capture-format auto --iq-capture-max-mb <iqCaptureMaxMb>, six elements beside
+       the call recording and before every typed field. A path with no positive limit is refused
+       (SessionArgsError::IqCaptureRequest): an app capture always has one. */
+    QString iqCapturePath;
+    int iqCaptureMaxMb = 0;
     /* Issue #924: the app receiver (AppPrefs::appReceiver()) every radio start runs on while one is set;
        session_args_apply_app_receiver(). */
     AppReceiver appReceiver;
@@ -259,12 +265,21 @@ enum class SessionArgsError {
     /* Issue #1037 B4: an argument a decryption profile generated (its vendor options, its --key-profile-ref) that the
        decoder's check refuses: the profile's to mend, so its sentence is the profile's own (a profileError, in the
        "encryption" category), never the field-relative one an extra option gets. */
-    ProfileArguments
+    ProfileArguments,
+    /* Issue #940 (D3): a typed --iq-capture, --iq-capture-format or --iq-capture-max-mb (either form) in the decode flag,
+       the system's extra options or the app's: the app owns where a capture goes and how large it gets (Record I/Q). */
+    IqCaptureOption,
+    /* Issue #940 (B6): a file system whose recording is a dsd-neo I/Q capture (a name ending ".iq" or ".iq.json", any
+       case), which -i would read as raw audio. */
+    IqCaptureFile,
+    /* Issue #940: a Record start's capture request the app itself got wrong (SessionArgPrefs::iqCapturePath with no
+       positive limit); never a user's to mend. */
+    IqCaptureRequest
 };
 
 /* The last SessionArgsError value. A value added after it takes its place here, and session_args_error_text() then
  * needs its text: a static_assert there holds the text table to this value. */
-constexpr SessionArgsError SessionArgsErrorLast = SessionArgsError::ProfileArguments;
+constexpr SessionArgsError SessionArgsErrorLast = SessionArgsError::IqCaptureRequest;
 
 /** @brief The field a refused argv's fault lies in (issue #1044): what the user typed, or the source's other settings. */
 enum class SessionArgsField {
@@ -347,6 +362,14 @@ QByteArray session_args_dmr_channels_csv(const QVariantMap& system);
  * never read as an option ("-c -7", "--input-level-warn-db -7"), and an option is never read as a value.
  */
 SessionArgsError session_args_recording_extra_error(const QString& tokens, bool recordCalls, bool noStorage = false);
+
+/**
+ * @brief Why the extra options @p tokens take over the app's I/Q capture (issue #940, D3), or None: IqCaptureOption for
+ * --iq-capture, --iq-capture-format or --iq-capture-max-mb in either form, walked as
+ * session_args_recording_extra_error() walks them (another option's value is no option, a "--" that is no value ends
+ * them, and no longer name such as --iq-capturex counts). --iq-replay stays usable.
+ */
+SessionArgsError session_args_capture_extra_error(const QString& tokens);
 
 /**
  * @brief Whether the extra options @p tokens set the analog pause hold themselves (--analog-record-max-gap-ms, issue

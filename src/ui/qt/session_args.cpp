@@ -9,6 +9,7 @@
 #include "decoder_host.h"
 #include "decryption_profile_provider.h"
 #include "freq_mhz.h"
+#include "iq_capture_name.h"
 #include "json_store.h"
 #include "radio_settings.h"
 #include "recording_sessions.h"
@@ -614,6 +615,20 @@ append_recording_args(QStringList& args, const SessionArgPrefs& prefs) {
     }
 }
 
+/**
+ * @brief Append a Record start's one-shot I/Q capture (issue #940): six elements, the path whole, in the backend's
+ * native format and under the app's limit. Nothing without a path.
+ */
+void
+append_capture_args(QStringList& args, const SessionArgPrefs& prefs) {
+    if (prefs.iqCapturePath.isEmpty()) {
+        return;
+    }
+    args << QStringLiteral("--iq-capture") << stored_path_arg(prefs.iqCapturePath)
+         << QStringLiteral("--iq-capture-format") << QStringLiteral("auto") << QStringLiteral("--iq-capture-max-mb")
+         << QString::number(prefs.iqCaptureMaxMb);
+}
+
 /** @brief Append the decode chip, trunking, policy flags, call recording, and extra CLI args; @p runs gets where the
  *         decode flag's and the two extra-option fields' tokens went (issue #1044). */
 void
@@ -642,6 +657,7 @@ append_flag_args(QStringList& args, const QVariantMap& system, const SessionArgP
         args << QStringLiteral("-F");
     }
     append_recording_args(args, prefs);
+    append_capture_args(args, prefs);
     note_typed_run(runs, TypedRunKind::System, args.size(), systemExtra.size());
     args << systemExtra;
     note_typed_run(runs, TypedRunKind::App, args.size(), appExtra.size());
@@ -742,6 +758,17 @@ session_args_recording_extra_error(const QString& tokens, bool recordCalls, bool
     }
     return noStorage && options.contains(QStringLiteral("-P")) ? SessionArgsError::CallRecordingNoStorage
                                                                : SessionArgsError::None;
+}
+
+SessionArgsError
+session_args_capture_extra_error(const QString& tokens) {
+    const QStringList options = option_tokens(tokens);
+    const bool owned = std::any_of(options.cbegin(), options.cend(), [](const QString& token) {
+        return long_option_is(token, QLatin1String("--iq-capture"))
+               || long_option_is(token, QLatin1String("--iq-capture-format"))
+               || long_option_is(token, QLatin1String("--iq-capture-max-mb"));
+    });
+    return owned ? SessionArgsError::IqCaptureOption : SessionArgsError::None;
 }
 
 /* Whether the extra options @p tokens set the long option @p name, in either of its forms. */
@@ -933,6 +960,9 @@ session_args_scan_extras_error(const SessionArgPrefs& prefs) {
     }
     if (session_args_extra_incomplete(typed.extraArgs)) {
         return session_args_error_text(SessionArgsError::ExtraIncomplete);
+    }
+    if (session_args_capture_extra_error(typed.extraArgs) != SessionArgsError::None) {
+        return session_args_error_text(SessionArgsError::IqCaptureOption);
     }
     return session_args_error_text(
         session_args_recording_extra_error(typed.extraArgs, typed.recordCalls, typed.recordingUnavailable));
@@ -1360,6 +1390,13 @@ constexpr SessionArgsErrorText k_error_texts[] = {
      "The decoder refuses these arguments as written: an option where a value belongs, an unknown option, or a word "
      "that is no option. Correct the extra decoder arguments."},
     {SessionArgsError::ProfileArguments, kDecryptionProfileResaveText},
+    {SessionArgsError::IqCaptureOption,
+     "The app decides where I/Q captures are saved and how large they get. Remove --iq-capture, --iq-capture-format "
+     "and --iq-capture-max-mb from the extra decoder arguments, and use Record I/Q on the Radio sheet instead."},
+    {SessionArgsError::IqCaptureFile,
+     "This system's recording is an I/Q capture, which a File source can't play: it would be read as audio. Edit the "
+     "system and choose an audio or symbol recording (.wav, .bin)."},
+    {SessionArgsError::IqCaptureRequest, "The I/Q capture could not be set up. Try Record I/Q again."},
 };
 
 constexpr std::size_t k_error_text_count = sizeof k_error_texts / sizeof k_error_texts[0];
@@ -1772,6 +1809,10 @@ session_args_extra_error(const QVariantMap& system, const QString& tokens, const
     if (extra_fixed_stream_kind(tokens) != DSD_FIXED_STREAM_NONE) {
         return SessionArgsError::FixedStreamInput;
     }
+    const SessionArgsError capture = session_args_capture_extra_error(tokens);
+    if (capture != SessionArgsError::None) {
+        return capture;
+    }
     return session_args_recording_extra_error(tokens, prefs.recordCalls, prefs.recordingUnavailable);
 }
 
@@ -2135,6 +2176,15 @@ fixed_stream_refusal(const QVariantMap& system, const SessionArgPrefs& prefs, QS
     return fixed_stream_file_error(system, message);
 }
 
+/* Issue #940 (B6): a file system whose recording is an I/Q capture, which -i would play as raw audio. */
+SessionArgsError
+capture_file_error(const QVariantMap& system) {
+    return system.value(QStringLiteral("sourceType")).toString() == QLatin1String("file")
+                   && is_iq_capture_name(system.value(QStringLiteral("filePath")).toString())
+               ? SessionArgsError::IqCaptureFile
+               : SessionArgsError::None;
+}
+
 void
 note_typed_run(TypedRuns* runs, TypedRunKind kind, qsizetype at, qsizetype count) {
     if (runs == nullptr) {
@@ -2348,6 +2398,12 @@ build_refusal(const QVariantMap& system, const SessionArgPrefs& prefs, QString* 
     if (fileError != SessionArgsError::None) {
         return fileError;
     }
+    if (capture_file_error(system) != SessionArgsError::None) {
+        return SessionArgsError::IqCaptureFile;
+    }
+    if (!prefs.iqCapturePath.isEmpty() && prefs.iqCaptureMaxMb <= 0) {
+        return SessionArgsError::IqCaptureRequest;
+    }
     if (!radio_settings_valid(system.value(QStringLiteral("radioSettings")))) {
         return SessionArgsError::UnsafeOption;
     }
@@ -2530,7 +2586,13 @@ session_args_preflight_error(const QVariantMap& map, const SessionArgPrefs& pref
         return receiverError;
     }
     const SessionArgsError fixedError = fixed_stream_refusal(system, typed, message);
-    return fixedError != SessionArgsError::None ? fixedError : source_preflight(system, typed, message);
+    if (fixedError != SessionArgsError::None) {
+        return fixedError;
+    }
+    if (capture_file_error(system) != SessionArgsError::None) {
+        return SessionArgsError::IqCaptureFile;
+    }
+    return source_preflight(system, typed, message);
 }
 
 SessionArgsBuilder::SessionArgsBuilder(const AppPrefs* prefs, QObject* parent) : QObject(parent), m_prefs(prefs) {
@@ -2731,6 +2793,9 @@ session_args_error_code(SessionArgsError error) {
         {SessionArgsError::ReceiverArgsAppExtras, "receiver-args"},
         {SessionArgsError::AirspyFrequency, "airspy-frequency"},
         {SessionArgsError::ExtraStructure, "extra-structure"},
+        {SessionArgsError::IqCaptureOption, "iq-capture-option"},
+        {SessionArgsError::IqCaptureFile, "iq-capture-file"},
+        {SessionArgsError::IqCaptureRequest, "iq-capture-request"},
     };
 
     if (error == SessionArgsError::None) {

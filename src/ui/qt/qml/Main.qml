@@ -2430,7 +2430,8 @@ Window {
         if (built.error === "am-needs-radio")
             return qsTr("“%1” decodes AM, which needs a radio source: network and file audio arrives already demodulated. Edit the source to correct it.").arg(name);
         if (["call-recording-option", "call-recording-static-wav", "fixed-stream-input", "extra-incomplete", "rtl-serial",
-             "stop-generation", "extra-structure"].indexOf(built.error) >= 0 || mainRoot.receiverErrors.indexOf(built.error) >= 0)
+             "stop-generation", "extra-structure", "iq-capture-option", "iq-capture-file",
+             "iq-capture-request", "iq-capture-space", "iq-capture-route"].indexOf(built.error) >= 0 || mainRoot.receiverErrors.indexOf(built.error) >= 0)
             return built.errorText;
         if (built.error === "recording-missing")
             return qsTr("The recording for “%1” is missing. Edit the system and choose its recording again.").arg(name);

@@ -2137,6 +2137,118 @@ test_extra_short_options(void) {
     }
 }
 
+/* Issue #940: a Record start's one-shot capture rides the argv as exactly six elements beside the call recording, before
+ * the typed fields (so before any "--" among them), a path with spaces kept whole; a start without one carries none. */
+void
+test_capture_request_argv(void) {
+    auto sys = usb_system();
+    SessionArgPrefs prefs;
+    prefs.recordingFolder = QStringLiteral("/data/rec");
+    prefs.extraArgs = QStringLiteral("-Z");
+    SessionArgsError error = SessionArgsError::None;
+    QStringList args = session_args_build(sys, prefs, &error);
+    expect("no capture asked: no capture option", error == SessionArgsError::None && !args.isEmpty()
+                                                      && !args.join(QLatin1Char(' ')).contains(QStringLiteral("iq-")));
+    prefs.iqCapturePath = QStringLiteral("/data/I-Q captures/20261220-101500Z-7/dsdneo_20261220_101500Z.iq");
+    prefs.iqCaptureMaxMb = 512;
+    sys["extraArgs"] = QStringLiteral("-N");
+    args = session_args_build(sys, prefs, &error);
+    const qsizetype at = args.indexOf(QStringLiteral("--iq-capture"));
+    expect("a capture start builds", error == SessionArgsError::None && at >= 0);
+    expect("its six elements, the path whole",
+           args.mid(at, 6)
+               == QStringList{QStringLiteral("--iq-capture"), prefs.iqCapturePath,
+                              QStringLiteral("--iq-capture-format"), QStringLiteral("auto"),
+                              QStringLiteral("--iq-capture-max-mb"), QStringLiteral("512")});
+    expect("once",
+           args.count(QStringLiteral("--iq-capture")) == 1 && args.count(QStringLiteral("--iq-capture-format")) == 1);
+    expect("after the call recording, before the typed fields", at > args.indexOf(QStringLiteral("-7"))
+                                                                    && at < args.indexOf(QStringLiteral("-N"))
+                                                                    && at < args.indexOf(QStringLiteral("-Z")));
+    prefs.iqCaptureMaxMb = 0;
+    expect("a capture with no limit is refused rather than run unbounded",
+           session_args_build(sys, prefs, &error).isEmpty() && error == SessionArgsError::IqCaptureRequest);
+}
+
+/* Issue #940 (D3): the app owns where a capture goes and how large it gets, so a typed --iq-capture,
+ * --iq-capture-format or --iq-capture-max-mb, in either form, refuses the start in every field it can be typed in and in
+ * a scan list's; another option's value, a longer option name and typed --iq-replay stay usable. */
+void
+test_capture_typed_refused(void) {
+    using dsd_qt::session_args_capture_extra_error;
+    for (const auto& tokens :
+         QStringList{"--iq-capture /x/a.iq", "--iq-capture=/x/a.iq", "--iq-capture-format cf32",
+                     "--iq-capture-format=auto", "--iq-capture-max-mb 8", "--iq-capture-max-mb=8", "-Z --iq-capture a",
+                     "--enc-lockout --iq-capture a", "-o -- --iq-capture a"}) {
+        expect(qPrintable(QStringLiteral("refused: %1").arg(tokens)),
+               session_args_capture_extra_error(tokens) == SessionArgsError::IqCaptureOption);
+    }
+    for (const auto& tokens : QStringList{"", "--iq-replay /x/a.iq.json", "--iq-replay=/x/a.iq", "--iq-loop",
+                                          "--api-token --iq-capture", "--iq-capturex a", "--iq-capture-formats cf32",
+                                          "-Z -- --iq-capture a", "--frame-log --iq-capture-max-mb"}) {
+        expect(qPrintable(QStringLiteral("kept: %1").arg(tokens)),
+               session_args_capture_extra_error(tokens) == SessionArgsError::None);
+    }
+    auto sys = usb_system();
+    SessionArgPrefs prefs;
+    SessionArgsError error = SessionArgsError::None;
+    sys["extraArgs"] = QStringLiteral("--iq-capture /x/a.iq");
+    expect("a system's own extra options",
+           session_args_build(sys, prefs, &error).isEmpty() && error == SessionArgsError::IqCaptureOption);
+    sys.remove("extraArgs");
+    sys["decodeFlag"] = QStringLiteral("-fa --iq-capture-max-mb=4");
+    expect("the decode flag",
+           session_args_build(sys, prefs, &error).isEmpty() && error == SessionArgsError::IqCaptureOption);
+    sys.remove("decodeFlag");
+    prefs.extraArgs = QStringLiteral("--iq-capture-format=cf32");
+    expect("the app-wide extra options",
+           session_args_build(sys, prefs, &error).isEmpty() && error == SessionArgsError::IqCaptureOption);
+    QString scanError;
+    expect("a scan list's extra options",
+           dsd_qt::session_args_scan_build(sys, "851.375", "scan.csv", prefs, &scanError).isEmpty()
+               && scanError == dsd_qt::session_args_error_text(SessionArgsError::IqCaptureOption));
+    expect("the refusal points to Record I/Q",
+           dsd_qt::session_args_error_text(SessionArgsError::IqCaptureOption).contains(QStringLiteral("Record I/Q")));
+    prefs.extraArgs = QStringLiteral("--iq-replay /x/a.iq.json");
+    QVariantMap file{{QStringLiteral("sourceType"), QStringLiteral("file")}};
+    expect("a typed --iq-replay still starts a file system with no file",
+           !session_args_build(file, prefs, &error).isEmpty() && error == SessionArgsError::None);
+    dsd_qt::AppPrefs appPrefs;
+    appPrefs.setExtraArgs(QStringLiteral("--iq-capture a"));
+    const dsd_qt::SessionArgsBuilder builder(&appPrefs);
+    const auto result = builder.build(usb_system());
+    expect("the builder names it, the app's own field to mend",
+           !result.value("ok").toBool() && result.value("error").toString() == QStringLiteral("iq-capture-option")
+               && result.value("category").toString() == QStringLiteral("appExtras"));
+    appPrefs.setExtraArgs(QString());
+}
+
+/* Issue #940 (B6): a file system whose recording is an I/Q capture, its data or its sidecar in any case, is refused with
+ * its own reason instead of being read as raw audio; a name that merely contains ".iq" starts. */
+void
+test_capture_file_refused(void) {
+    SessionArgPrefs prefs;
+    SessionArgsError error = SessionArgsError::None;
+    for (const auto& path : QStringList{"/x/cap.iq", "/x/cap.IQ", "/x/cap.iq.json", "/x/cap.Iq.JSON", "/x/a b.iq"}) {
+        QVariantMap file{{QStringLiteral("sourceType"), QStringLiteral("file")}, {QStringLiteral("filePath"), path}};
+        expect(qPrintable(QStringLiteral("refused: %1").arg(path)),
+               session_args_build(file, prefs, &error).isEmpty() && error == SessionArgsError::IqCaptureFile);
+    }
+    for (const auto& path :
+         QStringList{"/x/cap.iqx", "/x/cap.iq.wav", "/x/iq.bin", "/x/cap.json", "/x/cap.iq.json.bak"}) {
+        QVariantMap file{{QStringLiteral("sourceType"), QStringLiteral("file")}, {QStringLiteral("filePath"), path}};
+        expect(qPrintable(QStringLiteral("kept: %1").arg(path)),
+               !session_args_build(file, prefs, &error).isEmpty() && error == SessionArgsError::None);
+    }
+    expect("the sentence says what the file is",
+           dsd_qt::session_args_error_text(SessionArgsError::IqCaptureFile).contains(QStringLiteral("I/Q capture")));
+    const dsd_qt::SessionArgsBuilder builder(nullptr);
+    const QVariantMap refused = builder.preflightError({{QStringLiteral("sourceType"), QStringLiteral("file")},
+                                                        {QStringLiteral("filePath"), QStringLiteral("/x/c.iq")}});
+    expect("the start's preflight refuses it before anything stops",
+           refused.value("code").toString() == QStringLiteral("iq-capture-file"));
+}
+
 /* Every error value the builder can report has a sentence for the rejection UI (the Qt start error shows it), and
  * None has none: a value without its text would show an empty or generic start error. */
 void
@@ -2149,8 +2261,8 @@ test_every_error_has_text() {
             g_failures++;
         }
     }
-    expect("the last error value is a profile argument the decoder refuses (issue #1037)",
-           dsd_qt::SessionArgsErrorLast == SessionArgsError::ProfileArguments);
+    expect("the last error value is an I/Q capture start's own request (issue #940)",
+           dsd_qt::SessionArgsErrorLast == SessionArgsError::IqCaptureRequest);
     expect("a value past the last one has no text",
            dsd_qt::session_args_error_text(static_cast<SessionArgsError>(last + 1)).isEmpty());
 }
@@ -3579,6 +3691,9 @@ main(int argc, char** argv) {
     test_am_bandwidth();
     test_tetra_rate();
     test_every_error_has_text();
+    test_capture_request_argv();
+    test_capture_typed_refused();
+    test_capture_file_refused();
     test_airspy_bandwidth();
     test_csv_args();
     test_ppm_shapes();
