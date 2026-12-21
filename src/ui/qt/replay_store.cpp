@@ -550,6 +550,23 @@ ReplayStore::reclaim(const SavedSystemsModel& systems, bool systemsLoaded) {
     }
 }
 
+namespace {
+
+/* The cached file saved system @p system replays from, canonical, when it is one to migrate out of @p cache; else "".
+   Issue #940 (B6): an I/Q capture file is no replay: left as it is, so its start is refused by its name. A copy could
+   be renamed past that check ("a.iq (2).json"). */
+QString
+cached_replay_source(const QVariantMap& system, const QString& cache) {
+    const QString filePath = system.value(QStringLiteral("filePath")).toString();
+    const QFileInfo original(filePath);
+    const QString source = original.canonicalFilePath();
+    const bool cached = system.value(QStringLiteral("sourceType")).toString() == QLatin1String("file")
+                        && !source.isEmpty() && source.startsWith(cache + QLatin1Char('/')) && original.isFile();
+    return cached && !is_iq_capture_name(source) && !is_iq_capture_name(filePath) ? source : QString();
+}
+
+} // namespace
+
 void
 ReplayStore::migrateCachedReplays(SavedSystemsModel* systems) {
     const QString cache =
@@ -562,15 +579,8 @@ ReplayStore::migrateCachedReplays(SavedSystemsModel* systems) {
     for (int row = 0; row < systems->count(); row++) {
         const QVariantMap system = systems->get(row);
         const QString filePath = system.value(QStringLiteral("filePath")).toString();
-        const QFileInfo original(filePath);
-        const QString source = original.canonicalFilePath();
-        if (system.value(QStringLiteral("sourceType")).toString() != QLatin1String("file") || source.isEmpty()
-            || !source.startsWith(cache + QLatin1Char('/')) || !original.isFile()) {
-            continue;
-        }
-        // Issue #940 (B6): an I/Q capture file is no replay: left as it is, so its start is refused by its name. A copy
-        // could be renamed past that check ("a.iq (2).json").
-        if (is_iq_capture_name(source) || is_iq_capture_name(filePath)) {
+        const QString source = cached_replay_source(system, cache);
+        if (source.isEmpty()) {
             continue;
         }
         found.append({system.value(QStringLiteral("uid")).toString(), filePath, source});
