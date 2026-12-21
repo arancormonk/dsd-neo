@@ -43,6 +43,11 @@ typedef enum DSD_ATTR_PACKED {
     DSD_IQ_FORMAT_CS16 = 3,
 } dsd_iq_sample_format;
 
+/** The `dsd_opts::iq_capture_format` request `--iq-capture-format auto` sets: the capture takes the active backend's
+ * native format (cu8 on an RTL-SDR or rtl_tcp, cf32 on an Airspy or a Soapy CF32 stream). It is never a sample format:
+ * the stream resolves it before the writer opens, and the sidecar records the concrete format. */
+#define DSD_IQ_CAPTURE_FORMAT_AUTO 0xFFu
+
 typedef enum DSD_ATTR_PACKED {
     DSD_IQ_EVENT_RETUNE = 1,
     DSD_IQ_EVENT_MUTE = 2,

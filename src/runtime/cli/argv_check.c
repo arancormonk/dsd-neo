@@ -380,7 +380,7 @@ static const struct {
     {"--dmr-force-algid", "a hex ALGID value"},
     {"--m17-signature-public-key", "a 64-byte hex P-256 public key"},
     {"--frontend", "a value (none|terminal|native)"},
-    {"--iq-capture-format", "a value (cu8|cf32)"},
+    {"--iq-capture-format", "a value (cu8|cf32|auto)"},
     {"--symbol-capture-format", "a value (soft|legacy)"},
     {"--iq-replay-rate", "a value (fast|realtime)"},
     {"--tetra-net", "mcc,mnc,colour (for example 262,1001,0x19)"},

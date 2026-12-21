@@ -21,7 +21,8 @@ dsd-neo -fT --iq-replay SDRSharp_20261015_123456Z_426700000Hz_IQ.wav
 ## CLI Flags
 
 - `--iq-capture <path>`: enable I/Q capture.
-- `--iq-capture-format <cu8|cf32>`: requested capture format (default `cu8`).
+- `--iq-capture-format <cu8|cf32|auto>`: requested capture format (default `cu8`). `auto` takes the active backend's
+  native format (`cu8` on RTL USB and RTL-TCP, `cf32` on Airspy and Soapy CF32), and the sidecar records it.
 - `--iq-capture-max-mb <n>`: size limit in MiB (`0` means unlimited). Decode continues after capture writer stops.
 - `--iq-replay <path>`: replay a capture file pair, or a two-channel WAV I/Q recording (see
   [Replaying WAV I/Q Recordings From Other SDR Software](#replaying-wav-iq-recordings-from-other-sdr-software)).
@@ -1026,3 +1027,4 @@ dsd-neo -fM --iq-replay tests/fixtures/iq/am_airband_real.iq.json --iq-replay-ra
   (Operational Limits). Live IQ capture still writes only `cu8` and `cf32`, so a `cs16` sidecar is written by hand or
   by another tool, as `tests/fixtures/iq/tetra_scbs_real_air_50k.cs16.json` is for an unmodified upstream capture.
 - If requested capture format does not match the active backend stream format, startup fails with a clear error.
+  `--iq-capture-format auto` never mismatches: it takes whichever of `cu8` and `cf32` the backend streams.

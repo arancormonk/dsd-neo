@@ -1827,6 +1827,69 @@ test_capture_records_gain_mode(void) {
     assert(dsd_test_remove_temp_dir(dir, kFiles) == 0);
 }
 
+/* `--iq-capture-format auto` records the active backend's native format: cu8 on an RTL-SDR, whose sidecar names cu8,
+ * and cf32 on a Soapy CF32 stream. An explicit cf32 on an RTL-SDR is still refused before any file is opened. */
+void
+test_capture_format_auto_takes_native(void) {
+    char dir[DSD_TEST_PATH_MAX];
+    char data_path[DSD_TEST_PATH_MAX];
+    char meta_path[DSD_TEST_PATH_MAX];
+    char soapy_data[DSD_TEST_PATH_MAX];
+    char soapy_meta[DSD_TEST_PATH_MAX];
+    assert(dsd_test_mkdtemp(dir, sizeof dir, "dsdneo_capture_auto") != nullptr);
+    assert(dsd_test_path_join(data_path, sizeof data_path, dir, "auto.iq") == 0);
+    assert(dsd_test_path_join(meta_path, sizeof meta_path, dir, "auto.iq.json") == 0);
+    assert(dsd_test_path_join(soapy_data, sizeof soapy_data, dir, "soapy.iq") == 0);
+    assert(dsd_test_path_join(soapy_meta, sizeof soapy_meta, dir, "soapy.iq.json") == 0);
+
+    rig r;
+    rig_open(r, kTunerR820T);
+    r.opts->rtlsdr_center_freq = kCenterHz;
+    r.opts->iq_capture_requested = 1;
+    r.opts->iq_capture_format = DSD_IQ_FORMAT_CF32;
+    DSD_SNPRINTF(r.opts->iq_capture_path, sizeof r.opts->iq_capture_path, "%s", data_path);
+    assert(rtl_stream_test_capture_session_open_capture(r.opts) == nullptr);
+    r.opts->iq_capture_format = DSD_IQ_CAPTURE_FORMAT_AUTO;
+    char text[4096];
+    dsd_iq_replay_config usb = capture_gain_now(r, data_path, meta_path, text, sizeof text);
+    assert(usb.format == DSD_IQ_FORMAT_CU8);
+    assert(strstr(text, "\"sample_format\": \"cu8\"") != nullptr);
+    dsd_iq_replay_config_clear(&usb);
+    rig_close(r);
+
+    rtl_device_test_soapy_gain_fake fake{};
+    fake.driver_key = "generic";
+    fake.gain_db = 19.7;
+    fake.selected_db = 19.7;
+    fake.cf32_stream = 1;
+    rtl_device* dev = rtl_device_test_soapy_gain_device(&fake, 0);
+    if (dev != nullptr) {
+        dsd_opts* opts = make_rtl_opts();
+        DSD_SNPRINTF(opts->audio_in_dev, sizeof opts->audio_in_dev, "%s", "soapy:driver=generic");
+        opts->rtlsdr_center_freq = kCenterHz;
+        opts->iq_capture_requested = 1;
+        opts->iq_capture_format = DSD_IQ_CAPTURE_FORMAT_AUTO;
+        DSD_SNPRINTF(opts->iq_capture_path, sizeof opts->iq_capture_path, "%s", soapy_data);
+        rtl_stream_test_capture_result start{};
+        assert(rtl_stream_test_capture_session_begin(dev, opts, kCenterHz, &start) == 0);
+        assert(start.rc == 0);
+        assert(rtl_stream_test_capture_session_open_capture(opts) != nullptr);
+        rtl_stream_test_capture_session_close_capture(0U);
+        dsd_iq_replay_config meta{};
+        char err[256] = {0};
+        assert(dsd_iq_replay_read_metadata(soapy_meta, &meta, err, sizeof err) == DSD_IQ_OK);
+        assert(meta.format == DSD_IQ_FORMAT_CF32);
+        dsd_iq_replay_config_clear(&meta);
+        rtl_stream_test_capture_session_end();
+        rtl_device_test_soapy_gain_device_free(dev);
+        free(opts);
+    } else {
+        printf("IO_RTL_CAPTURE_WRITES: no SoapySDR in this build; Soapy auto format case skipped\n");
+    }
+    static const char* const kFiles[] = {"auto.iq", "auto.iq.json", "soapy.iq", "soapy.iq.json", nullptr};
+    assert(dsd_test_remove_temp_dir(dir, kFiles) == 0);
+}
+
 /* B8 on SoapySDR: the gain mode a Soapy device reports is the one that took. A driver without an automatic gain mode
  * refuses the automatic request (the stream's default), so it reports a manual gain live, and its capture records the
  * gain it reads, or no gain when it reports none, never "tuner_gain_auto": true. A driver with the mode records
@@ -2009,6 +2072,7 @@ main(int argc, char** argv) {
         {"capture_records_gain_mode", test_capture_records_gain_mode},
         {"soapy_capture_records_gain_mode", test_soapy_capture_records_gain_mode},
         {"soapy_failed_manual_gain_reads_manual", test_soapy_failed_manual_gain_reads_manual},
+        {"capture_format_auto", test_capture_format_auto_takes_native},
     };
 
     /* An argument runs that case alone. */

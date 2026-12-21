@@ -374,7 +374,7 @@ port and a modern multi-core CPU are required; a USB 2.0 port will not work.
 **Limits.** The driver reports no frequency correction, so `rtl_ppm` and auto-PPM are unavailable and DSD-neo
 disables auto-PPM with a notice at startup. It has no AGC/gain mode and no hardware bandwidth control: set the `RF`
 (attenuator) and `IF` (VGA) stages through `soapy_gains`, and leave `soapy_bandwidth_hz = 0`. The RX stream is
-CF32-only, so `--iq-capture` requires `--iq-capture-format cf32`.
+CF32-only, so `--iq-capture` requires `--iq-capture-format cf32` (or `auto`).
 
 ## 4) Run
 
@@ -404,8 +404,8 @@ dsd-neo -fs -i soapy:driver=airspy:851.375M:22:-2:24:0:2 -T -C connect_plus_chan
 - Requested sample rate/gain may be quantized or clamped by the driver.
 - The current backend expects Soapy RX stream format support for `CF32` or `CS16`; `auto` chooses the native format
   first when it is supported.
-- IQ capture from Soapy requires an active `CF32` stream and `--iq-capture-format cf32`; the CLI default is `cu8`, so a
-  Soapy CF32 capture must request the matching format explicitly. Devices that only expose `CS16` can still be used for
+- IQ capture from Soapy requires an active `CF32` stream and `--iq-capture-format cf32` or `auto`; the CLI default is
+  `cu8`, so a Soapy CF32 capture must request the matching format explicitly. Devices that only expose `CS16` can still be used for
   live decode, but `--iq-capture` is rejected for that stream format.
 
 ## Troubleshooting

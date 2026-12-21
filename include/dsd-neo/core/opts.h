@@ -519,7 +519,7 @@ struct dsd_opts {
     uint8_t iq_replay_loop;       /* 1 if --iq-loop was provided */
     uint8_t iq_replay_active;     /* 1 while replay stream is active */
     uint8_t iq_replay_rate_mode;  /* DSD_IQ_REPLAY_RATE_* */
-    uint8_t iq_capture_format;    /* DSD_IQ_FORMAT_* */
+    uint8_t iq_capture_format;    /* DSD_IQ_FORMAT_*, or DSD_IQ_CAPTURE_FORMAT_AUTO */
     /* During an I/Q replay, the channel centre in Hz the samples being decoded were captured on: the replay batch tag's,
        which a recorded RETUNE moves (issue #575). 0 when none. The decoder thread writes it from the read path, as it
        does rtl_pwr, a live read never does, and every stop of the RTL stream clears it. rtlsdr_center_freq keeps the

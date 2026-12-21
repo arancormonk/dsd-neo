@@ -9551,6 +9551,11 @@ stream_open_validate_capture_writer_request(const dsd_opts* opts, RadioSourceKin
         LOG_ERROR("IQ capture unsupported for active backend format.\n");
         return -1;
     }
+    if (opts->iq_capture_format == DSD_IQ_CAPTURE_FORMAT_AUTO) {
+        /* `auto`: the backend's own format, which the check above has confined to the two a capture writes. */
+        *native_format_out = native_format;
+        return 0;
+    }
     if (source_kind != RADIO_SOURCE_SOAPY && source_kind != RADIO_SOURCE_AIRSPY
         && opts->iq_capture_format == DSD_IQ_FORMAT_CF32) {
         LOG_ERROR("--iq-capture-format cf32 requires a native CF32 source (Airspy or Soapy CF32).\n");

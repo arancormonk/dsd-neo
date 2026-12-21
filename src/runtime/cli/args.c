@@ -2338,7 +2338,7 @@ cli_parse_tetra_net(const char* spec, dsd_opts* opts) {
         }                                                                                                              \
         if (strcmp(argv[i], "--iq-capture-format") == 0) {                                                             \
             if (i + 1 >= argc) {                                                                                       \
-                LOG_ERROR("--iq-capture-format requires a value (cu8|cf32)\n");                                        \
+                LOG_ERROR("--iq-capture-format requires a value (cu8|cf32|auto)\n");                                   \
                 cli_set_exit_rc(out_exit_rc, 1);                                                                       \
                 return DSD_PARSE_ERROR;                                                                                \
             }                                                                                                          \
@@ -3338,8 +3338,10 @@ cli_parse_tetra_net(const char* spec, dsd_opts* opts) {
             opts->iq_capture_format = DSD_IQ_FORMAT_CU8;                                                               \
         } else if (strcmp(iq_capture_format_cli, "cf32") == 0) {                                                       \
             opts->iq_capture_format = DSD_IQ_FORMAT_CF32;                                                              \
+        } else if (strcmp(iq_capture_format_cli, "auto") == 0) {                                                       \
+            opts->iq_capture_format = DSD_IQ_CAPTURE_FORMAT_AUTO;                                                      \
         } else {                                                                                                       \
-            LOG_ERROR("Invalid --iq-capture-format value" CLI_Q " (expected cu8 or cf32)\n",                           \
+            LOG_ERROR("Invalid --iq-capture-format value" CLI_Q " (expected cu8, cf32 or auto)\n",                     \
                       CLI_QA(iq_capture_format_cli));                                                                  \
             cli_set_exit_rc(out_exit_rc, 1);                                                                           \
             return DSD_PARSE_ERROR;                                                                                    \

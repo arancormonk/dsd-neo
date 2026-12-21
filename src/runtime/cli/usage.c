@@ -275,7 +275,7 @@ dsd_cli_usage_section_radio_and_encoder(void) {
     printf("      --api-token-file <p>   Read the API token from this file (one line of 1..255 bytes)\n");
     printf("      --iq-capture <path>    Write I/Q capture data + metadata sidecar\n");
     printf("                             (.iq is added when <path> has no extension)\n");
-    printf("      --iq-capture-format <fmt>  Capture format (cu8|cf32)\n");
+    printf("      --iq-capture-format <fmt>  Capture format (cu8|cf32|auto: the backend's native format)\n");
     printf("      --iq-capture-max-mb <n>  Capture size limit in MiB (0 = unlimited)\n");
     printf("      --iq-replay <capture.json|data|file.wav>\n");
     printf("                             Replay an I/Q capture (sidecar, its data file, or a 2-channel WAV I/Q\n");
