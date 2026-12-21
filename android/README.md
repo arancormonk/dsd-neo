@@ -1289,7 +1289,8 @@ Record back on. Switch Record off again before **Apply** if that talkgroup shoul
 plays on an RTL-SDR, an rtl_tcp server or an Airspy, in the receiver's own sample format (8-bit for an RTL-SDR, 32-bit
 float for an Airspy).
 
-- Turning it on restarts the session with a capture, and turning it off restarts it without one: each capture starts
+- Turning it on restarts the session with a capture, and turning it off restarts it without one, each time with exactly
+  the settings it was started with (a receiver or system edited since waits for its next start): each capture starts
   from the receiver, as a command-line capture does. Stopping the session also ends the capture, and so does any later
   start (Retry, a site switch, another system): only the start Record I/Q asked for records.
 - While it records, the row shows how long it has run, its size and its limit. **Settings → I/Q captures → Capture
@@ -1307,11 +1308,13 @@ float for an Airspy).
 
 **Settings → I/Q captures → Manage I/Q captures** lists each capture with its start, frequency, length, size and state:
 Complete, Recording, Interrupted (listening stopped before the file was finished), Incomplete (one of its two files is
-missing), Did not start, or Unreadable. A capture is deleted from its row, both files at once, and never while it
-records. DSD-neo deletes no capture on its own. Captures are in
+missing), Did not start, or Unreadable. A capture is deleted from its row, both files at once. A complete capture can
+always be deleted; any other can't while listening is on, since it may be the one being written. DSD-neo deletes no
+capture on its own. Captures are in
 `Android/data/io.github.arancormonk.dsdneo/files/I-Q captures/`, a folder each, which a computer reaches over USB as it
 does call recordings (the app's private storage when shared storage is away). The description names the receiver it
-came from: the dongle's serial, or the rtl_tcp server's address. A backup carries the capture limit, never the captures.
+came from: the dongle's serial, or the rtl_tcp server's address. The capture limit stays on this device: a backup carries
+neither it nor the captures.
 
 ## Map
 
