@@ -205,6 +205,21 @@ typedef struct {
  * Per-Slot Activity Context
  * ============================================================================ */
 
+/* The followed transmission of a TDMA slot's group assignment that MAC_HANGTIME closed, kept so that the site's
+ * teardown after the hangtime (FACCH MAC_END_PTT) can be told from an END that speaks for nothing the receiver followed.
+ * It stands until something says the slot moved on: a voice start, a grant that is not a source-less update of the same
+ * call, a lapsed follow, another end, a MAC Release, a cleared assignment. */
+typedef struct {
+    uint8_t valid;    // 1 while the record stands
+    uint8_t ends;     // 1 once a first FACCH teardown END was counted against it
+    uint64_t epoch;   // The call store's epoch of the call whose transmission closed
+    int tg;           // The call's over-the-air talkgroup
+    int src;          // Its talker when it closed, 0 unknown
+    double stop_m;    // When it closed
+    double end_m;     // When the counted END was observed
+    uint32_t end_seq; // The slot's grant_seq when that END was counted: a grant since voids the count
+} p25_sm_closed_tx_t;
+
 typedef struct {
     double last_active_m; // Monotonic timestamp of last activity (PTT/ACTIVE/voice)
     double last_start_m;  // Monotonic timestamp of the last PTT/ACTIVE call-epoch boundary
@@ -261,6 +276,7 @@ typedef struct {
     double facch_end_m;      // Monotonic timestamp of the first qualifying FACCH END_PTT
     int facch_end_tg;        // Identity carried by the qualifying FACCH END_PTT
     int facch_end_src;
+    p25_sm_closed_tx_t closed_tx; // The followed transmission its hangtime closed, for the teardown after it
     uint8_t ptt_signature[P25_SM_PTT_SIGNATURE_BYTES]; // Last accepted raw P25P2 MAC_PTT signature
     int ptt_signature_valid;                           // 1 while no accepted call boundary/replacement intervened
     double ptt_last_seen_m;                            // Last observation of that PTT, including retransmissions
