@@ -894,7 +894,9 @@ audio errors, 25 against 24.
 
 File input under `-r` or audio WAV input (`-i file.wav`) has no capture clock: it decodes on the system clock and is
 unthrottled (only `.bin` symbol-capture replay is paced), so its call gaps, hangtime and staleness windows look shorter
-than they were on air.
+than they were on air. The `.bin` pace is approximate too: it is set per symbol a protocol decoder reads, from the
+decoder's samples per symbol over the configured rate, and the symbols the frame-sync hunt reads are not paced at
+all, so a symbol capture replays faster than it was received (a TETRA capture about twice as fast).
 
 ## Analog Monitor Replay
 
