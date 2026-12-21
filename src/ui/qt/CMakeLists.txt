@@ -151,8 +151,8 @@ qt_add_resources(
         qml/CallRecordingPlayer.qml
         qml/DetectionRecordingsSheet.qml
         qml/CallRecordingsScreen.qml
-        qml/CapturesScreen.qml # Issue #940
-        qml/IqRecorder.qml # Issue #940
+        qml/CapturesScreen.qml
+        qml/IqRecorder.qml
         qml/PlexComboBox.qml
         qml/PlexCheckBox.qml
         qml/PlexInput.qml
