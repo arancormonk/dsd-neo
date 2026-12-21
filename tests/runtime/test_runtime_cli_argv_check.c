@@ -2447,6 +2447,208 @@ test_start_argv_profile_source(void) {
     return rc;
 }
 
+/* Issue #1138: where a value carries a quote mark the shell left in. */
+static int
+test_quote_edge(void) {
+    static const struct {
+        const char* value;
+        int edge;
+    } cases[] = {
+        {NULL, DSD_CLI_QUOTE_NONE},     {"", DSD_CLI_QUOTE_NONE},        {"'", DSD_CLI_QUOTE_LEADING},
+        {"\"", DSD_CLI_QUOTE_LEADING},  {"'a", DSD_CLI_QUOTE_LEADING},   {"'a'", DSD_CLI_QUOTE_LEADING},
+        {"a'", DSD_CLI_QUOTE_TRAILING}, {"a\"", DSD_CLI_QUOTE_TRAILING}, {"it's", DSD_CLI_QUOTE_NONE},
+        {"a\"b", DSD_CLI_QUOTE_NONE},   {"-H'0B", DSD_CLI_QUOTE_NONE},   {"-H'0B'", DSD_CLI_QUOTE_TRAILING},
+    };
+
+    int rc = 0;
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        if (dsd_cli_quote_edge(cases[i].value) != cases[i].edge) {
+            DSD_FPRINTF(stderr, "quote edge case %zu: got %d, want %d\n", i, dsd_cli_quote_edge(cases[i].value),
+                        cases[i].edge);
+            rc = 1;
+        }
+    }
+    return rc;
+}
+
+/* Issue #1138: the note after a refusal when a quote mark reached dsd-neo as text, as Windows cmd passes a single
+   quote on (-H '<hex> <hex>' typed as the help once showed it arrives as several arguments). It follows an unexpected
+   operand, naming the first argument that begins or ends with a quote by its position on the command line as given
+   (long options before it included), and a refused vendor key whose value does, by the option. No other refusal has
+   one, and the note never holds an argument's text. */
+static int
+test_quote_note(void) {
+    static const struct {
+        const char* args[ARGS_MAX];
+        const char* refusal;
+        const char* note; /* "" for none */
+    } cases[] = {
+        /* the reporter's line, with made-up digits */
+        {{"-H", "'1111AAAA22222222", "3333BBBB44444444", "5555CCCC66666666", "7777DDDD88888888'", NULL},
+         "argument 3 is an unexpected file name",
+         "argument 2 begins with a quote mark that reached dsd-neo as text; in Windows cmd, put a value that holds "
+         "spaces in double quotes, or write a hex key as one unbroken run of digits"},
+        {{"--frontend", "none", "-N", "-H", "'1111AAAA22222222", "3333BBBB44444444'", NULL},
+         "argument 6 is an unexpected file name",
+         "argument 5 begins with a quote mark"},
+        {{"-H", "1111AAAA22222222", "3333BBBB44444444'", NULL},
+         "argument 3 is an unexpected file name",
+         "argument 3 ends with a quote mark"},
+        {{"-H", "\"1111AAAA22222222", "3333BBBB44444444\"", NULL},
+         "argument 3 is an unexpected file name",
+         "argument 2 begins with a quote mark"},
+        {{"-H'1111AAAA22222222", "3333BBBB44444444'", NULL},
+         "argument 2 is an unexpected file name",
+         "argument 2 ends with a quote mark"},
+        {{"", "x'", NULL}, "argument 1 is an unexpected file name", "argument 2 ends with a quote mark"},
+        {{"-5", "'1111AAAA222222223333BBBB44444444'", NULL},
+         "-5 (argument 1): must be 32 hex digits",
+         "-5: the value begins with a quote mark that reached dsd-neo as text"},
+        {{"-N5'1111AAAA222222223333BBBB44444444", NULL}, "-5 (argument 1): must be", "-5: the value begins with"},
+        {{"-!", "1111AAAA222222223333BBBB44444444'", NULL}, "-! (argument 1): must be", "-!: the value ends with"},
+        /* no quote mark at an edge, or another refusal: no note */
+        {{"-H", "1111AAAA22222222", "3333BBBB44444444", NULL}, "argument 3 is an unexpected file name", ""},
+        {{"stray", "it's", NULL}, "argument 1 is an unexpected file name", ""},
+        {{"-5", "zz", NULL}, "-5 (argument 1): must be", ""},
+        {{"-o", "'bogus'", NULL}, "-o", ""},
+        {{"'x'", "-J", "--frame-log", "log", NULL}, "-J needs a value, but an option follows it", ""},
+    };
+
+    int rc = 0;
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        char* argv[ARGS_MAX + 2];
+        const int argc = build_argv(cases[i].args, storage_for_wording, argv);
+        dsd_cli_argv_check chk;
+        if (argc < 0) {
+            return 1;
+        }
+        if (dsd_cli_check_argv(argc, argv, &chk) == DSD_CLI_ARGV_OK) {
+            (void)dsd_cli_check_values(argc, argv, &chk);
+        }
+        char refusal[256];
+        char note[256];
+        (void)dsd_cli_format_argv_refusal(&chk, refusal, sizeof refusal);
+        const int noted = dsd_cli_format_quote_note(argc, argv, &chk, note, sizeof note);
+        const int want_note = cases[i].note[0] != '\0';
+        if (strstr(refusal, cases[i].refusal) == NULL || noted != want_note
+            || (want_note && strncmp(note, cases[i].note, strlen(cases[i].note)) != 0) || (!want_note && note[0])
+            || strstr(note, "1111") != NULL || strstr(note, "3333") != NULL || strstr(note, "bogus") != NULL) {
+            DSD_FPRINTF(stderr, "quote note case %zu: refusal \"%s\", note %d \"%s\"\n", i, refusal, noted, note);
+            rc = 1;
+        }
+    }
+    return rc;
+}
+
+/* Count of @p needle in @p hay. */
+static int
+count_text(const char* hay, const char* needle) {
+    int n = 0;
+    for (const char* p = strstr(hay, needle); p != NULL; p = strstr(p + 1, needle)) {
+        n++;
+    }
+    return n;
+}
+
+/* The refusal @p says once on stderr, followed by the note @p note once ("" for none: no note at all), and neither on
+   stdout (issue #1138). */
+static int
+boot_refusal_then_note(const boot_run* run, const char* says, const char* note) {
+    const char* says_at = strstr(run->err, says);
+    if (says_at == NULL || count_text(run->err, says) != 1 || strstr(run->out, says) != NULL
+        || strstr(run->out, "quote mark") != NULL) {
+        return 0;
+    }
+    if (note[0] == '\0') {
+        return count_text(run->err, "quote mark") == 0;
+    }
+    const char* note_at = strstr(run->err, note);
+    return note_at != NULL && note_at > says_at && count_text(run->err, "quote mark") == 1;
+}
+
+/* Whether either stream holds one of the @p count fragments of @p secret (NULL ends the list early). */
+static int
+boot_fragments_printed(const boot_run* run, const char* const* secret, size_t count) {
+    for (size_t f = 0; f < count && secret[f] != NULL; f++) {
+        if (strstr(run->err, secret[f]) != NULL || strstr(run->out, secret[f]) != NULL) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* Issue #1138 through the start: the note follows its refusal once, for the structural check, for a vendor key the
+   value pass refuses, and for a key the parser refuses (-H, -1, -b, -R and the long key options are read only there),
+   and neither stream holds any of the case's digits, with --show-keys too. */
+static int
+test_quote_note_through_bootstrap(void) {
+    static const struct {
+        const char* args[ARGS_MAX];
+        const char* says;
+        const char* note;
+        const char* secret[3]; /* each fragment of the value, none of which may be printed */
+    } cases[] = {
+        {{"--show-keys", "-H", "'9A8B7C6D5E4F3A2B", "1C0D9E8F7A6B5C4D'", NULL},
+         "argument 4 is an unexpected file name",
+         "argument 3 begins with a quote mark",
+         {"9A8B7C6D5E4F3A2B", "1C0D9E8F7A6B5C4D", NULL}},
+        {{"--frontend", "none", "-H", "'9A8B7C6D5E'", NULL},
+         "-H expects 10, 32, or 64 hex digits",
+         "-H: the value begins with a quote mark",
+         {"9A8B7C6D5E", NULL, NULL}},
+        {{"-HE1F2A3B4C5'", "--show-keys", NULL},
+         "-H expects 10, 32, or 64 hex digits",
+         "-H: the value ends with",
+         {"E1F2A3B4C5", NULL, NULL}},
+        {{"-1", "'D4C3B2A190'", NULL}, "-1 expects 1..16 hex digits", "-1: the value begins with", {"D4C3B2A190"}},
+        {{"--show-keys", "-b", "'219'", NULL}, "-b expects decimal 0..255", "-b: the value begins with", {"219"}},
+        {{"-R", "29871'", NULL}, "-R expects decimal 0..32767", "-R: the value ends with", {"29871"}},
+        {{"--show-keys", "-5", "'5F4E3D2C1B0A99887766554433221100'", NULL},
+         "-5 (argument 2): must be 32 hex digits",
+         "-5: the value begins with",
+         {"5F4E3D2C1B0A99887766554433221100", "5F4E3D2C", NULL}},
+        {{"-N@", "A1B2C3D4E5F60718293A4B5C6D7E8F90'", NULL},
+         "-@ (argument 1): must be",
+         "-@: the value ends with",
+         {"A1B2C3D4E5F60718293A4B5C6D7E8F90", "A1B2C3D4", NULL}},
+        {{"--m17-aes-key", "'B7A6958473625140B7A6958473625140'", NULL},
+         "--m17-aes-key expects",
+         "--m17-aes-key: the value begins with",
+         {"B7A6958473625140", NULL, NULL}},
+        {{"--m17-scrambler-key", "'C3B2A1'", NULL},
+         "--m17-scrambler-key expects",
+         "--m17-scrambler-key: the value begins with",
+         {"C3B2A1", NULL, NULL}},
+        {{"--tetra-key", "'901,1,F7E6D5C4B3A291807F6E'", NULL},
+         "--tetra-key requires",
+         "--tetra-key: the value",
+         {"F7E6D5C4B3A291807F6E", NULL, NULL}},
+        {{"-H", "9A8B7C6D5Q", NULL}, "-H expects 10, 32, or 64 hex digits", "", {"9A8B7C6D5Q", NULL, NULL}},
+        {{"-5", "zz5F4E3D2C", NULL}, "-5 (argument 1): must be", "", {"zz5F4E3D2C", NULL, NULL}},
+    };
+
+    boot_run* run = (boot_run*)calloc(1, sizeof *run);
+    if (run == NULL) {
+        return 1;
+    }
+    (void)dsd_test_setenv("DSD_NEO_NO_BOOTSTRAP", "1", 1);
+    int rc = 0;
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        int system_id = 0;
+        const int ok = bootstrap_args(cases[i].args, run, &system_id) == 0;
+        const int notes = count_text(run->err, "quote mark");
+        const int leaked = boot_fragments_printed(run, cases[i].secret, 3U);
+        if (!ok || run->boot != DSD_BOOTSTRAP_ERROR || run->exit_rc != 1
+            || !boot_refusal_then_note(run, cases[i].says, cases[i].note) || leaked) {
+            DSD_FPRINTF(stderr, "quote note bootstrap case %zu: boot %d exit %d notes %d leaked %d\n%s\n", i, run->boot,
+                        run->exit_rc, notes, leaked, run->err);
+            rc = 1;
+        }
+    }
+    free(run);
+    return rc;
+}
+
 int
 main(void) {
     /* The calculator's variables, which an exported one would add to every calculator run here, and the warning
@@ -2488,6 +2690,9 @@ main(void) {
     rc |= test_lone_ini_is_checked_as_config();
     rc |= test_profile_name_shown_only_printable();
     rc |= test_iq_capture_json_left_to_the_capture();
+    rc |= test_quote_edge();
+    rc |= test_quote_note();
+    rc |= test_quote_note_through_bootstrap();
     if (rc == 0) {
         printf("RUNTIME_CLI_ARGV_CHECK: OK\n");
     }

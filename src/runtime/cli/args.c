@@ -2498,6 +2498,7 @@ cli_parse_tetra_net(const char* spec, dsd_opts* opts) {
                 LOG_ERROR("--tetra-key requires mcc,mnc,<20 hex digits>[,tea1|tea2|tea3] or a TEA1 reduced key, "      \
                           "mcc,mnc,<8 hex digits>,la=N,cc=N,carrier=N (MCC 0-1023, MNC 0-16383, LA 0-16383, CC 0-63, " \
                           "carrier 0-4095; at most 16 keys)\n");                                                       \
+                dsd_cli_note_quoted_value("--tetra-key", spec);                                                        \
                 cli_set_exit_rc(out_exit_rc, 1);                                                                       \
                 return DSD_PARSE_ERROR;                                                                                \
             }                                                                                                          \
@@ -3259,6 +3260,7 @@ cli_parse_tetra_net(const char* spec, dsd_opts* opts) {
                 || dsd_key_apply_direct(state, DSD_KEY_TYPE_M17_SCRAMBLER, value, DSD_KEY_APPLY_OVERLAY)               \
                        != DSD_KEY_DIRECT_OK) {                                                                         \
                 LOG_ERROR("--m17-scrambler-key expects a nonzero 2/4/6-digit hex seed\n");                             \
+                dsd_cli_note_quoted_value("--m17-scrambler-key", value);                                               \
                 cli_set_exit_rc(out_exit_rc, 1);                                                                       \
                 return DSD_PARSE_ERROR;                                                                                \
             }                                                                                                          \
@@ -3271,6 +3273,7 @@ cli_parse_tetra_net(const char* spec, dsd_opts* opts) {
                 || dsd_key_apply_direct(state, DSD_KEY_TYPE_M17_AES, value, DSD_KEY_APPLY_OVERLAY)                     \
                        != DSD_KEY_DIRECT_OK) {                                                                         \
                 LOG_ERROR("--m17-aes-key expects a nonzero 32/48/64-digit hex key\n");                                 \
+                dsd_cli_note_quoted_value("--m17-aes-key", value);                                                     \
                 cli_set_exit_rc(out_exit_rc, 1);                                                                       \
                 return DSD_PARSE_ERROR;                                                                                \
             }                                                                                                          \
@@ -4161,6 +4164,7 @@ cli_report_short_opt_error(int c, int argc, char** argv) {
         case '1':                                                                                                      \
             if (dsd_key_apply_direct(state, DSD_KEY_TYPE_RC4, optarg, DSD_KEY_APPLY_OVERLAY) != DSD_KEY_DIRECT_OK) {   \
                 LOG_ERROR("-1 expects 1..16 hex digits\n");                                                            \
+                dsd_cli_note_quoted_value("-1", optarg);                                                               \
                 cli_set_exit_rc(out_exit_rc, 1);                                                                       \
                 return DSD_PARSE_ERROR;                                                                                \
             }                                                                                                          \
@@ -4264,6 +4268,7 @@ cli_report_short_opt_error(int c, int argc, char** argv) {
         case 'H':                                                                                                      \
             if (dsd_key_apply_direct(state, DSD_KEY_TYPE_HEX, optarg, DSD_KEY_APPLY_OVERLAY) != DSD_KEY_DIRECT_OK) {   \
                 LOG_ERROR("-H expects 10, 32, or 64 hex digits\n");                                                    \
+                dsd_cli_note_quoted_value("-H", optarg);                                                               \
                 cli_set_exit_rc(out_exit_rc, 1);                                                                       \
                 return DSD_PARSE_ERROR;                                                                                \
             }                                                                                                          \
@@ -4515,6 +4520,7 @@ cli_report_short_opt_error(int c, int argc, char** argv) {
         case 'R':                                                                                                      \
             if (dsd_key_apply_direct(state, DSD_KEY_TYPE_SCRAMBLER, optarg, DSD_KEY_APPLY_OVERLAY) != DSD_KEY_DIRECT_OK) { \
                 LOG_ERROR("-R expects decimal 0..32767\n");                                                            \
+                dsd_cli_note_quoted_value("-R", optarg);                                                               \
                 cli_set_exit_rc(out_exit_rc, 1);                                                                       \
                 return DSD_PARSE_ERROR;                                                                                \
             }                                                                                                          \
@@ -5026,6 +5032,7 @@ cli_report_short_opt_error(int c, int argc, char** argv) {
         case 'b':                                                                                                      \
             if (dsd_key_apply_direct(state, DSD_KEY_TYPE_BASIC, optarg, DSD_KEY_APPLY_OVERLAY) != DSD_KEY_DIRECT_OK) { \
                 LOG_ERROR("-b expects decimal 0..255\n");                                                              \
+                dsd_cli_note_quoted_value("-b", optarg);                                                               \
                 cli_set_exit_rc(out_exit_rc, 1);                                                                       \
                 return DSD_PARSE_ERROR;                                                                                \
             }                                                                                                          \

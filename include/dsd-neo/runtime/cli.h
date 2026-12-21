@@ -175,7 +175,19 @@ typedef struct {
     int index;  /**< argv index of the argument at fault; 0 when OK */
     int detail; /**< what the status needs besides (the -o refusal, the too-long wording, the -S reason); 0 otherwise */
     char option[48]; /**< the option's canonical name ("-J", "--frame-log"), or "" when only the index is safe */
+    int quote_edge;  /**< DSD_CLI_ARGV_BAD_KEY: dsd_cli_quote_edge() of the refused value; 0 otherwise */
 } dsd_cli_argv_check;
+
+/** @brief Where a value carries a quote mark the shell passed on as text (issue #1138). */
+enum {
+    DSD_CLI_QUOTE_NONE = 0,
+    DSD_CLI_QUOTE_LEADING = 1,  /**< it begins with ' or " */
+    DSD_CLI_QUOTE_TRAILING = 2, /**< it ends with one (and does not begin with one) */
+};
+
+/** @brief DSD_CLI_QUOTE_LEADING or DSD_CLI_QUOTE_TRAILING when @p value begins or ends with an ASCII ' or ", else
+ * DSD_CLI_QUOTE_NONE (NULL and "" included). */
+int dsd_cli_quote_edge(const char* value);
 
 /**
  * @brief Check the structure of @p argv as the parser will read it, before anything runs (issue #1037).
@@ -201,6 +213,15 @@ dsd_cli_argv_status dsd_cli_check_argv(int argc, char** argv, dsd_cli_argv_check
  * @return 1 when the parser also prints the usage for it (an unknown option, a missing short value), else 0.
  */
 int dsd_cli_format_argv_refusal(const dsd_cli_argv_check* chk, char* out, size_t out_size);
+
+/**
+ * @brief The line said after the refusal @p chk of @p argv when a quote mark reached dsd-neo as text (issue #1138), as
+ * Windows cmd passes a single quote on: for an unexpected operand, the first argument of @p argv that begins or ends
+ * with one, by its position; for a refused key value (DSD_CLI_ARGV_BAD_KEY) that does, by the option. Never the text.
+ * @p argv is the command line as given, before compaction. Pure.
+ * @return 1 with the note in @p out, else 0 and "" (no note for any other refusal).
+ */
+int dsd_cli_format_quote_note(int argc, char** argv, const dsd_cli_argv_check* chk, char* out, size_t out_size);
 
 /**
  * @brief Check the values of a structurally sound @p argv (dsd_cli_check_argv() first) as far as the argv alone

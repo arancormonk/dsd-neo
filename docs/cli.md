@@ -166,6 +166,15 @@ it refuses ends with exit code 1 and a message that names the option or the argu
   file name is printed in file notices and errors as given, UTF-8 included (`Unable to open channel map file 'été'`):
   the file rule above keeps a swallowed option and a control character out of the name typed. Some options print the
   path as they expand it (`$VAR`, `~`) and others as it was typed; an expanded path is not judged by that rule.
+- A quote mark that reaches dsd-neo as text (issue #1138), as Windows `cmd.exe` passes a single quote on, gets one more
+  line after two refusals: an unexpected file name, naming the first argument that begins or ends with `'` or `"` by
+  its position (`-H '1111AAAA22222222 3333BBBB44444444'` in `cmd.exe` gives `argument 3 is an unexpected file name;
+  use -r for MBE playback` and then `argument 2 begins with a quote mark that reached dsd-neo as text; in Windows cmd,
+  put a value that holds spaces in double quotes, or write a hex key as one unbroken run of digits`), and a refused
+  key value (`-b`, `-H`, `-R`, `-1`, the DMR vendor keys, `--tetra-key`, `--m17-aes-key`, `--m17-scrambler-key`) that
+  begins or ends with one, naming the option (`-H: the value begins with a quote mark ...`). Neither says the text.
+  Nothing is accepted that was refused before, and no quote is taken out: the value is still refused. Other refusals
+  get no note (a quoted `-s '48000'` is refused as a number only).
 
 ## Inputs (`-i`)
 
@@ -552,12 +561,14 @@ Windows console runs:
 - In PowerShell, the equivalent config environment variable is
   `$env:DSD_NEO_CONFIG = "$env:APPDATA\dsd-neo\config.ini"`.
 - Quoting in `cmd.exe`: only double quotes group words, and single quotes are plain text. Put a value that holds
-  spaces in double quotes (`-H "20029736A5D91042 C923EB0697484433"`, `-w "my calls.wav"`), or write a key without
-  its spaces. `^` is `cmd.exe`'s escape character, so write `-^` as `"-^"`. Delayed expansion
+  spaces in double quotes (`-H "20029736A5D91042 C923EB0697484433"`, `-w "my calls.wav"`), or write a hex key as one
+  unbroken run of digits. `^` is `cmd.exe`'s escape character, so write `-^` as `"-^"`. Delayed expansion
   (`cmd /v:on`, or `setlocal enabledelayedexpansion` in a batch file) removes a `!` even inside quotes, so use `-!`
   with it off, as it is by default. In PowerShell either kind of quote groups the words, but inside
   double quotes a `$name` is replaced by that variable, so a path or name that holds a `$` goes in single quotes
-  there.
+  there. When dsd-neo refuses a stray word and a quote mark begins or ends any argument, or refuses the value of
+  one of the key options listed under "How the command line is read" and that value begins or ends with one, the
+  refusal says so.
 
 ## Recording & Files
 
@@ -4229,10 +4240,10 @@ Out-of-range decimal keys are rejected without changing the installed key. A DMR
 its option does not take stops the start before anything runs, and a key loaded before it stays (see "How the command
 line is read").
 
-Spaces inside the hex key of `-H`, `-1`, `-!`, `-@` and `-5` are optional: `-H "736B9A9C5645288B 243AD5CB8701EF8A"`
-and `-H 736B9A9C5645288B243AD5CB8701EF8A` load the same key (the other key options below take their digits in one
-run). Put a key that holds spaces in double quotes, which every shell reads as one argument; Windows `cmd.exe` keeps single quotes as text, so `-H '<hex> <hex>'` reaches dsd-neo as
-several arguments there and is refused.
+Spaces between the digits of an `-H`, `-1`, `-!`, `-@` or `-5` key are optional:
+`-H "736B9A9C5645288B 243AD5CB8701EF8A"` and `-H 736B9A9C5645288B243AD5CB8701EF8A` load the same key. Put a key that
+holds spaces in double quotes, which every shell reads as one argument; Windows `cmd.exe` keeps single quotes as
+text, so `-H '<hex> <hex>'` reaches dsd-neo as several arguments there and is refused.
 
 - Basic Privacy key (decimal, 0–255): `-b <dec>`
 - Hytera 10/32/64‑char BP or AES‑128/256 key (hex, groups of 16): `-H "<hex…>"`

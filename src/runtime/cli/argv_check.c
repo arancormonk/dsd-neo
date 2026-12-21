@@ -308,6 +308,7 @@ dsd_cli_argv_walk(int argc, char** argv, dsd_cli_argv_check* out, dsd_cli_argv_v
     w.out->index = 0;
     w.out->detail = 0;
     w.out->option[0] = '\0';
+    w.out->quote_edge = DSD_CLI_QUOTE_NONE;
     if (argv == NULL) {
         return DSD_CLI_ARGV_OK;
     }
@@ -561,6 +562,62 @@ dsd_cli_format_argv_refusal(const dsd_cli_argv_check* chk, char* out, size_t out
 }
 
 int
+dsd_cli_quote_edge(const char* value) {
+    if (value == NULL || value[0] == '\0') {
+        return DSD_CLI_QUOTE_NONE;
+    }
+    if (value[0] == '\'' || value[0] == '"') {
+        return DSD_CLI_QUOTE_LEADING;
+    }
+    const char last = value[strlen(value) - 1U];
+    return (last == '\'' || last == '"') ? DSD_CLI_QUOTE_TRAILING : DSD_CLI_QUOTE_NONE;
+}
+
+/* What the note says after naming the argument or option (issue #1138). */
+static const char*
+quote_note_text(int edge) {
+    return edge == DSD_CLI_QUOTE_LEADING
+               ? "begins with a quote mark that reached dsd-neo as text; in Windows cmd, put a value that holds "
+                 "spaces in double quotes, or write a hex key as one unbroken run of digits"
+               : "ends with a quote mark that reached dsd-neo as text; in Windows cmd, put a value that holds "
+                 "spaces in double quotes, or write a hex key as one unbroken run of digits";
+}
+
+int
+dsd_cli_format_quote_note(int argc, char** argv, const dsd_cli_argv_check* chk, char* out, size_t out_size) {
+    if (out == NULL || out_size == 0U) {
+        return 0;
+    }
+    out[0] = '\0';
+    if (chk == NULL) {
+        return 0;
+    }
+    if (chk->status == DSD_CLI_ARGV_BAD_KEY && chk->quote_edge != DSD_CLI_QUOTE_NONE && chk->option[0] != '\0') {
+        DSD_SNPRINTF(out, out_size, "%s: the value %s", chk->option, quote_note_text(chk->quote_edge));
+        return 1;
+    }
+    if (chk->status != DSD_CLI_ARGV_OPERAND || argv == NULL) {
+        return 0;
+    }
+    for (int i = 1; i < argc && argv[i] != NULL; i++) {
+        const int edge = dsd_cli_quote_edge(argv[i]);
+        if (edge != DSD_CLI_QUOTE_NONE) {
+            DSD_SNPRINTF(out, out_size, "argument %d %s", i, quote_note_text(edge));
+            return 1;
+        }
+    }
+    return 0;
+}
+
+void
+dsd_cli_note_quoted_value(const char* option, const char* value) {
+    const int edge = dsd_cli_quote_edge(value);
+    if (option != NULL && edge != DSD_CLI_QUOTE_NONE) {
+        LOG_ERROR("%s: the value %s\n", option, quote_note_text(edge));
+    }
+}
+
+int
 dsd_cli_refuse_malformed_argv(int argc, char** argv, int* out_exit_rc) {
     dsd_cli_argv_check chk;
     if (dsd_cli_check_argv(argc, argv, &chk) == DSD_CLI_ARGV_OK
@@ -570,6 +627,9 @@ dsd_cli_refuse_malformed_argv(int argc, char** argv, int* out_exit_rc) {
     char msg[256];
     const int usage = dsd_cli_format_argv_refusal(&chk, msg, sizeof msg);
     LOG_ERROR("%s\n", msg);
+    if (dsd_cli_format_quote_note(argc, argv, &chk, msg, sizeof msg)) {
+        LOG_ERROR("%s\n", msg);
+    }
     if (usage) {
         dsd_cli_usage();
     }

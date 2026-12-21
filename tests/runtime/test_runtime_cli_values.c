@@ -2883,6 +2883,48 @@ test_help_key_examples_are_portable(void) {
     return rc;
 }
 
+/* Issue #1138 through dsd_parse_args() itself: the split key's refusal and its quote note, each once (the parse
+   compacts its argv after the check, so the note's position comes from the line as given). */
+static int
+test_quote_note_through_the_parser(void) {
+    static const struct {
+        const char* args[8];
+        const char* says;
+        const char* note;
+        const char* secret[2]; /* each fragment of the value, none of which may be printed */
+    } cases[] = {
+        {{"dsd-neo", "--frontend", "none", "-H", "'9A8B7C6D5E4F3A2B", "1C0D9E8F7A6B5C4D'", NULL},
+         "argument 5 is an unexpected file name",
+         "argument 4 begins with a quote mark",
+         {"9A8B7C6D5E4F3A2B", "1C0D9E8F7A6B5C4D"}},
+        {{"dsd-neo", "--frontend", "none", "-N", "-H", "'9A8B7C6D5E'", NULL},
+         "-H expects 10, 32, or 64 hex digits",
+         "-H: the value begins with a quote mark",
+         {"9A8B7C6D5E", NULL}},
+    };
+
+    int rc = 0;
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        cli_run run;
+        if (cli_parse(cases[i].args, NULL, &run) != 0) {
+            return 1;
+        }
+        const char* first = strstr(run.cap.err, cases[i].note);
+        int leaked = 0;
+        for (size_t f = 0; f < 2U && cases[i].secret[f] != NULL; f++) {
+            leaked |=
+                strstr(run.cap.err, cases[i].secret[f]) != NULL || strstr(run.cap.out, cases[i].secret[f]) != NULL;
+        }
+        if (cli_refused(cases[i].says, &run, cases[i].says) != 0 || first == NULL
+            || strstr(first + strlen(cases[i].note), "quote mark") != NULL || leaked) {
+            DSD_FPRINTF(stderr, "quote note parser case %zu:\n%s\n", i, run.cap.err);
+            rc = 1;
+        }
+        cli_free(&run);
+    }
+    return rc;
+}
+
 int
 main(void) {
     /* The environment can stop a parse before it reads these options: a calculator CSV makes it a one-shot, and a
@@ -2943,6 +2985,7 @@ main(void) {
     rc |= test_bootstrap_reads_one_config_snapshot();
     rc |= test_calculator_map_is_the_last_word();
     rc |= test_help_key_examples_are_portable();
+    rc |= test_quote_note_through_the_parser();
     if (rc == 0) {
         printf("RUNTIME_CLI_VALUES: OK\n");
     }

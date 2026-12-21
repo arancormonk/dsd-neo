@@ -342,6 +342,7 @@ values_refuse(const dsd_cli_argv_occurrence* occ, dsd_cli_argv_check* out, dsd_c
     out->index = occ->owner_index;
     out->detail = detail;
     DSD_SNPRINTF(out->option, sizeof out->option, "%s", occ->operand ? "" : occ->option);
+    out->quote_edge = status == DSD_CLI_ARGV_BAD_KEY ? dsd_cli_quote_edge(occ->value) : DSD_CLI_QUOTE_NONE;
     return -1;
 }
 
