@@ -50,6 +50,8 @@
 #include "p25_trunk_sm_internal.h"
 
 static int do_release(p25_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* state, const char* reason, int recover_stale_ctx);
+static int do_release_for_slot(p25_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* state, const char* reason,
+                               int recover_stale_ctx, int diag_slot);
 static void p25_sm_diagf(dsd_opts* opts, const dsd_state* state, const p25_sm_ctx_t* ctx, const char* event,
                          const char* format, ...) DSD_ATTR_FORMAT(printf, 5, 6);
 static void p25_voice_clear_slot_grant(p25_sm_ctx_t* ctx, dsd_state* state, int slot);
@@ -6214,7 +6216,8 @@ p25_facch_teardown_end(p25_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* state, cons
     }
     p25_sm_diagf(opts, state, ctx, "facch_release_hint", "phase=p2 freq=%ld slot=%d tg=%d src=%d elapsed=%.3f",
                  ctx->vc_freq_hz, ev->slot, tg, src, elapsed);
-    return do_release(ctx, opts, state, "facch-double-end", 0) ? P25_SM_END_CHANNEL_RELEASED : P25_SM_END_IGNORED;
+    return do_release_for_slot(ctx, opts, state, "facch-double-end", 0, ev->slot) ? P25_SM_END_CHANNEL_RELEASED
+                                                                                  : P25_SM_END_IGNORED;
 }
 
 static int
@@ -6235,8 +6238,8 @@ handle_facch_voice_end(p25_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* state, cons
         } else {
             p25_sm_diagf(opts, state, ctx, "facch_release_hint", "phase=p2 freq=%ld slot=%d tg=%d src=%d elapsed=%.3f",
                          ctx->vc_freq_hz, ev->slot, slot_ctx->facch_end_tg, slot_ctx->facch_end_src, elapsed);
-            return do_release(ctx, opts, state, "facch-double-end", 0) ? P25_SM_END_CHANNEL_RELEASED
-                                                                       : P25_SM_END_IGNORED;
+            return do_release_for_slot(ctx, opts, state, "facch-double-end", 0, ev->slot) ? P25_SM_END_CHANNEL_RELEASED
+                                                                                          : P25_SM_END_IGNORED;
         }
     }
 
@@ -6841,16 +6844,21 @@ p25_release_diag_slot(const p25_sm_ctx_t* ctx, const dsd_state* state) {
     return slot;
 }
 
+/* The channel_release line for logical slot @p slot, the one the release speaks for: its talkgroup, and its talker,
+ * or, once its transmission ended, the talker the transmission its hangtime closed had, else the last END's. */
 static void
-p25_release_log_channel(const p25_sm_ctx_t* ctx, dsd_opts* opts, const dsd_state* state, const char* reason) {
-    const int slot = p25_release_diag_slot(ctx, state);
-    const int src = ctx->slots[slot].src > 0 ? ctx->slots[slot].src : ctx->slots[slot].last_end_src;
+p25_release_log_channel(const p25_sm_ctx_t* ctx, dsd_opts* opts, const dsd_state* state, const char* reason, int slot) {
+    const p25_sm_slot_ctx_t* slot_ctx = &ctx->slots[slot];
+    const int ended_src = slot_ctx->closed_tx.valid ? slot_ctx->closed_tx.src : slot_ctx->last_end_src;
+    const int src = slot_ctx->src > 0 ? slot_ctx->src : ended_src;
     p25_sm_diagf(opts, state, ctx, "channel_release", "phase=%s freq=%ld slot=%d tg=%d src=%d reason=%s",
                  p25_voice_phase_name(ctx), ctx->vc_freq_hz, slot, ctx->slots[slot].target_id, src, reason);
 }
 
+/* Releases the carrier for @p reason. @p diag_slot is the logical slot the release speaks for (0 or 1), or -1 for the
+ * decoder's active slot; either is read before the return to the control channel clears that hint. */
 static int
-p25_release_locked(p25_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* state, const char* reason) {
+p25_release_locked(p25_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* state, const char* reason, int diag_slot) {
     double tune_start_m = 0.0;
     dsd_trunk_tune_result tune_result = DSD_TRUNK_TUNE_RESULT_FAILED;
     uint64_t tune_request_id = 0U;
@@ -6881,6 +6889,7 @@ p25_release_locked(p25_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* state, const ch
     p25_sm_diagf(opts, state, ctx, "release_request", "reason=%s force=%d stale_probe=%d", safe_reason,
                  had_force_release, failed_stale_probe);
     sm_log(opts, state, reason);
+    const int released_slot = (diag_slot >= 0 && diag_slot <= 1) ? diag_slot : p25_release_diag_slot(ctx, state);
 
     // Return to CC. On failure/defer, leave VC state untouched so the watchdog
     // can retry through the same state machine instead of pretending the tuner moved.
@@ -6890,7 +6899,7 @@ p25_release_locked(p25_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* state, const ch
         return 0;
     }
 
-    p25_release_log_channel(ctx, opts, state, safe_reason);
+    p25_release_log_channel(ctx, opts, state, safe_reason, released_slot);
 
     p25_release_log_failed_vc(ctx, opts, state, reason, failed_stale_probe);
 
@@ -6915,6 +6924,13 @@ p25_release_locked(p25_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* state, const ch
 
 static int
 do_release(p25_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* state, const char* reason, int recover_stale_ctx) {
+    return do_release_for_slot(ctx, opts, state, reason, recover_stale_ctx, -1);
+}
+
+/* do_release() for a release that speaks for logical slot @p diag_slot (-1: the decoder's active slot). */
+static int
+do_release_for_slot(p25_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* state, const char* reason, int recover_stale_ctx,
+                    int diag_slot) {
     if (!ctx) {
         return 0;
     }
@@ -6959,7 +6975,7 @@ do_release(p25_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* state, const char* reas
         return 1;
     }
 
-    return p25_release_locked(ctx, opts, state, reason);
+    return p25_release_locked(ctx, opts, state, reason, diag_slot);
 }
 
 /* ============================================================================
@@ -9417,7 +9433,7 @@ p25_sm_abandon_carrier(p25_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* state, cons
     const int had_force_release = p25_release_take_force_request(state);
     p25_sm_diagf(opts, state, ctx, "abandon_carrier", "reason=%s force=%d", safe_reason, had_force_release);
     sm_log(opts, state, safe_reason);
-    p25_release_log_channel(ctx, opts, state, safe_reason);
+    p25_release_log_channel(ctx, opts, state, safe_reason, p25_release_diag_slot(ctx, state));
 
     const double ended_m = dsd_decode_now_mono_s();
     p25_call_end_slot(opts, state, 0, ended_m);

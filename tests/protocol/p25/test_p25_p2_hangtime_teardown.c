@@ -17,10 +17,12 @@
  */
 
 #include <dsd-neo/core/call_state.h>
+#include <dsd-neo/core/file_io.h>
 #include <dsd-neo/core/opts.h>
 #include <dsd-neo/core/state.h>
 #include <dsd-neo/core/state_ext.h>
 #include <dsd-neo/core/synctype_ids.h>
+#include <dsd-neo/platform/file_compat.h>
 #include <dsd-neo/protocol/p25/p25_crc.h>
 #include <dsd-neo/protocol/p25/p25_trunk_sm.h>
 #include <dsd-neo/protocol/p25/p25_xcch.h>
@@ -921,6 +923,77 @@ case_through_the_facch_handlers(void) {
     return fail;
 }
 
+/* The trunk state machine's diagnostic log, in a private temp file for the case that reads it. */
+static char g_sm_log_path[DSD_TEST_PATH_MAX];
+
+static int
+open_sm_log(void) {
+    const int fd = dsd_test_mkstemp(g_sm_log_path, sizeof g_sm_log_path, "p25_teardown_sm_log");
+    if (fd < 0) {
+        return 0;
+    }
+    (void)dsd_close(fd);
+    DSD_SNPRINTF(g_opts.p25_sm_log_file, sizeof g_opts.p25_sm_log_file, "%s", g_sm_log_path);
+    return 1;
+}
+
+static void
+close_sm_log(void) {
+    dsd_p25_sm_log_close(&g_opts);
+    g_opts.p25_sm_log_file[0] = '\0';
+    if (g_sm_log_path[0] != '\0') {
+        (void)remove(g_sm_log_path);
+        g_sm_log_path[0] = '\0';
+    }
+}
+
+/* Whether the log holds one channel_release line, and it names " slot=@p slot tg=@p tg src=@p src ". */
+static int
+logged_release_names(int slot, int tg, int src) {
+    if (g_opts.p25_sm_log_f != NULL) {
+        (void)fflush(g_opts.p25_sm_log_f);
+    }
+    FILE* fp = dsd_fopen_private(g_sm_log_path, "r");
+    if (fp == NULL) {
+        return 0;
+    }
+    char want[96];
+    DSD_SNPRINTF(want, sizeof want, " slot=%d tg=%d src=%d ", slot, tg, src);
+    int releases = 0;
+    int named = 0;
+    char line[4096];
+    while (fgets(line, sizeof line, fp) != NULL) {
+        if (strstr(line, "event=channel_release") != NULL) {
+            releases++;
+            named = strstr(line, want) != NULL;
+        }
+    }
+    (void)fclose(fp);
+    return releases == 1 && named;
+}
+
+/* The channel_release line names the slot whose FACCH END pair released the carrier, its talkgroup and its talker,
+   though the decoder's active-slot hint names the other slot and the return clears it (as the engine's does): after
+   main's END-first pair, and after the teardown that followed a hangtime. */
+static int
+case_release_log_names_the_slot_that_left(int after_hangtime) {
+    int fail = 0;
+    begin();
+    if (!open_sm_log()) {
+        return expect("SM log opened", 0);
+    }
+    follow_call(1, 2000, 456);
+    if (after_hangtime) {
+        hangtime(0, 2000, 100U, UPDATES_SLOT1);
+    }
+    g_state.p25_p2_active_slot = 0;
+    end_pair(1, 2000, after_hangtime ? 1500U : 300U);
+    fail |= expect("slot 1's pair released the carrier", released());
+    fail |= expect("the release names slot 1, its talkgroup and its talker", logged_release_names(1, 2000, 456));
+    close_sm_log();
+    return fail;
+}
+
 int
 main(void) {
     dsd_trunk_tuning_hooks_set((dsd_trunk_tuning_hooks){
@@ -941,6 +1014,7 @@ main(void) {
         fail |= case_hangtime_closed_another_call(flag);
         fail |= case_slot_only_then_the_countdown(flag, 0);
         fail |= case_slot_only_then_the_countdown(flag, 1);
+        fail |= case_release_log_names_the_slot_that_left(flag);
     }
     fail |= case_release_at_one_reading();
     fail |= case_count_restarts_after_update();
