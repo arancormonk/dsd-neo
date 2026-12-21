@@ -102,8 +102,8 @@ make_complete(const pair_paths* p, size_t bytes) {
 static dsd_app_iq_capture_info
 inspect(const pair_paths* p, const char* name) {
     dsd_app_iq_capture_info info;
-    DSD_MEMSET(&info, 0, sizeof info);
-    info.state = (dsd_app_iq_capture_state)99;
+    /* Filled with junk, so every field the inspection leaves unset shows. */
+    DSD_MEMSET(&info, 0xA5, sizeof info);
     expect("inspect answers",
            dsd_app_iq_capture_inspect(p->meta, name, DSD_APP_IQ_CAPTURE_SIDECAR_MAX_BYTES, &info) == 0);
     return info;

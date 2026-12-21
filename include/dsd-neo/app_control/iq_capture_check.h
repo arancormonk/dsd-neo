@@ -26,7 +26,7 @@ extern "C" {
  * @brief The most a capture's sidecar may hold before it is read: a capture holds at most 65,536 events, about 16 MB of
  * JSON at the longest escaped event, and the rest of the sidecar is small. A larger one is malformed, unread.
  */
-#define DSD_APP_IQ_CAPTURE_SIDECAR_MAX_BYTES (17U * 1024U * 1024U)
+#define DSD_APP_IQ_CAPTURE_SIDECAR_MAX_BYTES (17ULL * 1024ULL * 1024ULL)
 
 /** @brief What a capture pair is. */
 typedef enum {

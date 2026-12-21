@@ -3203,7 +3203,7 @@ SessionArgsBuilder::startSession(const QVariantMap& system, DecoderHost* host, c
     SessionArgPrefs prefs = session_args_prefs(m_prefs);
     const QVariantMap input = resolved(system, prefs);
     // Issue #940: the one start this capture rides; checked before any build begins a recording session.
-    const QVariantMap refused = takeCapture(input, kind, capture, &prefs);
+    QVariantMap refused = takeCapture(input, kind, capture, &prefs);
     if (!refused.isEmpty()) {
         return refused;
     }

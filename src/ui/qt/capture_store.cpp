@@ -185,6 +185,23 @@ fill_inspected(QVariantMap& row, const QFileInfo& data, const QFileInfo& sidecar
     row.insert(QStringLiteral("drops"), static_cast<qint64>(info.capture_drops + info.input_ring_drops));
 }
 
+/* What a folder holding @p files is before its sidecar is read, or "" for an exact pair to inspect. */
+QString
+files_state(const FolderFiles& files) {
+    const bool pair = files.data.size() == 1 && files.sidecars.size() == 1;
+    const bool siblings =
+        pair && files.sidecars.first().fileName() == files.data.first().fileName() + QStringLiteral(".json");
+    if (files.unsafe || files.data.size() > 1 || files.sidecars.size() > 1 || (pair && !siblings)) {
+        return QStringLiteral("malformed");
+    }
+    if (pair) {
+        return {};
+    }
+    // One file or none: nothing was written (no files, or an empty data file alone), else a file is missing.
+    const bool nothing = files.sidecars.isEmpty() && (files.data.isEmpty() || files.data.first().size() == 0);
+    return nothing ? QStringLiteral("notStarted") : QStringLiteral("partial");
+}
+
 /* The row for capture folder @p folder of @p root. */
 QVariantMap
 folder_row(const QString& root, const QFileInfo& folder) {
@@ -198,18 +215,11 @@ folder_row(const QString& root, const QFileInfo& folder) {
         {QStringLiteral("bytes"), bytes},          {QStringLiteral("startedMs"), started_ms("", folder.fileName())},
         {QStringLiteral("centerHz"), qint64{0}},   {QStringLiteral("durationMs"), qint64{0}},
         {QStringLiteral("other"), files.foreign}};
-    const bool one = files.data.size() <= 1 && files.sidecars.size() <= 1;
-    if (files.unsafe || !one) {
-        row.insert(QStringLiteral("state"), QStringLiteral("malformed"));
-    } else if (files.data.isEmpty() && files.sidecars.isEmpty()) {
-        row.insert(QStringLiteral("state"), QStringLiteral("notStarted"));
-    } else if (files.data.isEmpty() || files.sidecars.isEmpty()) {
-        const bool emptyData = files.sidecars.isEmpty() && files.data.first().size() == 0;
-        row.insert(QStringLiteral("state"), emptyData ? QStringLiteral("notStarted") : QStringLiteral("partial"));
-    } else if (files.sidecars.first().fileName() != files.data.first().fileName() + QStringLiteral(".json")) {
-        row.insert(QStringLiteral("state"), QStringLiteral("malformed"));
-    } else {
+    const QString state = files_state(files);
+    if (state.isEmpty()) {
         fill_inspected(row, files.data.first(), files.sidecars.first());
+    } else {
+        row.insert(QStringLiteral("state"), state);
     }
     return row;
 }
@@ -379,7 +389,8 @@ read_reservations(const QString& stateDir) {
     if (!file.open(QIODevice::ReadOnly)) {
         return ids;
     }
-    for (const QJsonValue& value : QJsonDocument::fromJson(file.readAll()).array()) {
+    const QJsonArray stored = QJsonDocument::fromJson(file.readAll()).array();
+    for (const auto& value : stored) {
         if (folder_pattern().match(value.toString()).hasMatch()) {
             ids.insert(value.toString());
         }
