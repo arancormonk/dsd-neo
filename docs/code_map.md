@@ -23829,53 +23829,62 @@ Qt Quick frontend (`src/ui/qt`):
   `qml/CapturesScreen.qml`, `iq_capture_name.h`; app-control `<dsd-neo/app_control/iq_capture_check.h>`).
   - Roots: "I-Q captures" beside each `DecoderHost::recordingRoots()` entry (`CaptureStore::captureRoots()`), shared
     storage first; a capture goes to the first root whose storage is there. Each attempt reserves its own folder
-    (`reserve()`, exclusive `mkdir` of `<YYYYMMDD-HHMMSS>Z-<n>` in UTC, `<n>` from `<AppData>/capture_serial`, written
-    before the folder is made and never below a serial already on disk) holding `dsdneo_<YYYYMMDD>_<HHMMSS>Z.iq` and
-    its sidecar. A folder's name is its identity. Every filesystem step runs on the store's worker thread, except
-    `admit()`, the last check `SessionArgsBuilder::startRecording()` runs just before the host (one folder read and one
+    (`reserve()`, on the Qt thread at the tap: exclusive `mkdir` of `<YYYYMMDD-HHMMSS>Z-<n>` in UTC, `<n>` from
+    `<AppData>/capture_serial`, written before the folder is made and never below a serial already on disk; one
+    nine-digit range, `kMaxSerial`, for reading the counter, reserving, listing and deleting, and "exhausted" before a
+    folder past it is made) holding `dsdneo_<YYYYMMDD>_<HHMMSS>Z.iq` and its sidecar. A folder's name is its identity.
+    Every other filesystem step runs on the store's worker thread (a listing a later one replaced is skipped before it
+    scans), except `admit()`, the last check `SessionArgsBuilder::startRecording()` runs just before the host (one folder read and one
     `dsd_path_free_bytes()`): the reserved folder still empty and the limit plus `kSpareBytes` (200 MB) free.
   - Classification: a folder's files must be regular siblings, no link, in a real folder directly inside its root;
     `dsd_app_iq_capture_inspect()` then reads the sidecar up to `DSD_APP_IQ_CAPTURE_SIDECAR_MAX_BYTES`, refuses an
     ambiguous `data_file` (a second key, an escaped key, another name) and asks the replay reader: complete only when
     finalized, sized exactly and taken by the strict `dsd_iq_replay_open()`; interrupted (0 bytes or sizes disagree);
-    malformed. The store adds partial (one file), did not start (nothing written), and overlays recording (the
+    malformed; unchecked (a sidecar over the bound, unread). The replay reader opens the path again, so the sidecar's
+    size, modification time and file identity are compared after it ran: another file there (the writer replaces its
+    sidecar when it finalizes) makes the pair unchecked when the new one is over the bound, else interrupted. The store
+    adds partial (one file), did not start (nothing written), and overlays recording (the
     snapshot's path, `livePath`) and pending (reserved).
   - Protection: nothing is deleted automatically. `remove()` (sidecar, data, folder) is refused for a folder with any
     other file, or with more than one capture's files ("ambiguous"), and, for anything but a complete capture, while
     the host's state is unknown or neither Idle nor Failed (`hostReport()`): a session running then may write that
     folder, whatever this window knows. A reservation of this window that has not recorded yet (`markRecorded()`) is
-    refused until `release()` whatever the host's state, since its start can wait for USB access with no session. A
-    complete capture can always be deleted. Nothing is written down to protect a folder; only the serial counter
+    refused until `release()` whatever the host's state ("starting"). A complete capture can always be deleted. Nothing is written down to protect a folder; only the serial counter
     persists, and a counter that is there but unreadable refuses the next reservation. The store keeps this window's
     attempts in memory (`reserve()` to `release()`) for their limit and for showing pending (not named yet) and ended
     (named, then turned off inside its session). While a screen watches, `pollLive()` samples the live file's size and
-    the next capture's free space together.
+    the next capture's free space together; the usage total adds the data file's growth over its listed data size.
   - Record at start: nothing restarts for a capture. Home's card More offers "Start and record I/Q" (first, beside the
     card's play; `HomeScreen.captureAction`, Main's `captureAction()`) for the site a card plays when its receiver,
     the app receiver applied, is usb, rtltcp or airspy (`captureOffered()`); it is disabled, with the reason, while
     `captureStartRefusal()` refuses: a session runs, an ordinary start's checks (`savedSwitchRefusal()`), or
     `SessionArgsBuilder::captureRefusal()` (`session_args_capture_route_error()`: the effective receiver, a typed
     `--iq-replay` anywhere, and any input the typed fields choose as the argv orders them, the app receiver's -i
-    winning). `startRecordingByUid()` hands the uid to `IqRecorder.recordStart()`, which reserves a folder; on its
-    answer Main checks again and runs `startSavedByUid(uid, null, capture)`. The capture rides that start's request
-    only (`options.capture`, through a USB wait as `pendingStartCapture`, cleared with every dropped wait) to
-    `SessionArgsBuilder::startRecording()`, which takes it as an argument and keeps nothing: Retry, roams, restarts,
-    receiver switches and every later start build without it. A start that drops it unstarted (refused, superseded,
-    a wait cancelled or replaced) fails the attempt after the turn (`carried`) and releases the folder; another
-    accepted start or a session starting while it reserves does too.
+    winning; a replay, `--iq-info`, `--iq-replay-if`, `--iq-replay-freq` and the `--if-*` options read as option
+    tokens), or, on a host that brokers USB, a USB receiver the app does not hold open now (`usbAccessNeeded()`, the
+    start's own wait test): a recording start never waits on a permission prompt. `startRecordingByUid()` runs in one
+    turn: `IqRecorder.recordStart()` reserves the folder at once, and `startSavedByUid(uid, null, capture)` makes the
+    start, so no receiver can change in between and no answer can arrive late. The capture rides that start's request
+    only (`options.capture`) to `SessionArgsBuilder::startRecording()`, which takes it as an argument and keeps
+    nothing: Retry, roams, restarts, receiver switches and every later start build without it. A start that would wait
+    for USB access after all is refused and its folder released (nothing waits with a capture); one refused,
+    superseded or never noted (`startReturned()`) releases it too. Another accepted session clears an earlier
+    attempt's notice.
   - The capture ends when listening stops, at its limit, or when the decoder ends it. The recorder follows
     `metrics.iqCaptureActive`, `iqCapturePath` (kept when the decoder ends the capture) and the store's `liveStalled`
     (no growth for `kStallMs` below the limit), reads an early end's reason from the decoder's capture notice once the
     publication settles (the latest one), and releases every folder a started session got when the host is idle or
-    failed. A capture the snapshot shows that this window did not start (a recreated Activity) is adopted and follows
-    the same states. The limit shown is the snapshot's live one (`metrics.iqCaptureMaxBytes`, kept once the decoder
+    failed. A capture the snapshot names on a session this window did not start (`Main.sessionAdopted`, a recreated
+    Activity) is adopted once the publication settles, recording or, with the path kept and the flag off, ended; a
+    session this window started adopts nothing. The limit shown is the snapshot's live one (`metrics.iqCaptureMaxBytes`, kept once the decoder
     ends the capture), else the attempt's; a recreated window's elapsed time counts from the sidecar's start. The Radio
     sheet's Record I/Q is a status row: how to start a capture, the capture's progress and "Stop listening to finish
     the capture", or why it ended.
   - Typed `--iq-capture*` options are refused at start (`SessionArgsError::IqCaptureOption`); an input that is a
     `.iq`/`.iq.json` file (a File source's, or the -i the typed fields choose without `--iq-replay`, when it is no
     device or stream spec such as `rtl:serial=…`) is refused at
-    preflight and build (`IqCaptureFile`), and at the pick (`ReplayStore`, error "iq_capture").
+    preflight and build (`IqCaptureFile`), at the pick (`ReplayStore`, error "iq_capture"), and never migrated out of
+    the OS cache (`migrateCachedReplays()`).
   - Tests: `UI_QT_CAPTURE_STORE`, `APP_CONTROL_IQ_CAPTURE_CHECK`, `UI_QT_SESSION_ARGS` (`test_capture_*`),
     `UI_QT_REPLAY_STORE` (`test_capture_pick_refused`), `UI_QT_METRICS_MODEL` (`test_iq_capture_snapshot`),
     `UI_QT_PERSISTENCE` (`capture/maxMb`), `UI_QT_QML_IQ_RECORDER`, `UI_QT_QML_RADIO_IQ_RECORD`,

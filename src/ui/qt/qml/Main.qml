@@ -194,10 +194,6 @@ Window {
         // #924: the map as it was given (input), never the one the app
         // receiver made of it, so the retry runs on the receiver set now.
         cancelPendingRestart("retry");
-        // Issue #940: Retry replaces a start waiting for USB access at once:
-        // its capture goes now, so a grant before the queued Retry runs
-        // cannot record (Retry itself never does).
-        pendingStartCapture = null;
         pendingRestart = {
             kind: attemptedSource.kind,
             uid: attemptedSource.uid,
@@ -406,45 +402,49 @@ Window {
             });
     }
     // Issue #940: which accepted session this is, counted up at every start
-    // this window accepts and at an adopted one: a reservation for a start
-    // that another start overtook is given up.
+    // this window accepts and at an adopted one.
     property int sessionSerial: 0
-    // A start waiting for USB access that carries "Start and record I/Q"'s
-    // capture ({id, path, maxMb}), or null. It belongs to that waiting start
-    // alone: whatever cancels, replaces or refuses the wait drops it with it.
-    property var pendingStartCapture: null
-    readonly property bool iqRequestCarried: !!(pendingStart && pendingStartCapture)
-    // Whether that wait's permission request was seen pending: its end without access ends the capture.
-    property bool pendingCaptureAsked: false
-    // The receiver saved system @p uid would start on now (the app receiver applied), or "" when it is gone.
-    function savedReceiverIdentity(uid) {
-        var row = savedSystems.rowForUid(uid);
-        return row < 0 ? "" : mainRoot.receiverIdentity(sessionArgs.withAppReceiver(savedSystems.get(row)));
+    // Whether the running session is one this window did not start (a
+    // recreated Activity found it running): only such a session's capture is
+    // adopted from the snapshot.
+    property bool sessionAdopted: false
+    /**
+     * Whether a start of start map @p sys (on the receiver it runs on, the
+     * app receiver applied) must first wait for USB access: a local RTL-SDR
+     * or Airspy on a host that brokers USB, which does not hold that
+     * receiver open now. A saved serial no spec can carry asks for no device
+     * (the start refuses it with the reason).
+     */
+    function usbAccessNeeded(sys) {
+        var kind = String(sys.sourceType || "");
+        var serial = mainRoot.wantedDeviceSerial(sys);
+        var named = kind !== "usb" || Util.rtlSerialValid(serial);
+        return (kind === "usb" || kind === "airspy") && named && decoderHost.localDeviceBrokered
+            && (!decoderHost.localDeviceReady || decoderHost.localDeviceSource !== kind
+                || (serial.length > 0 && !mainRoot.sameDeviceSerial(kind, decoderHost.localDeviceSerial, serial)));
     }
+    readonly property string captureAccessText: qsTr("Start listening to this system once to give DSD-neo access to its receiver, then start recording.")
     /**
      * Issue #940: why saved system @p uid cannot "Start and record I/Q", or
      * empty: a session runs (the capture belongs to a start, and nothing
      * restarts for one), the checks an ordinary start of it runs before any
-     * USB request (savedSwitchRefusal()), then what a capture needs beyond
-     * them (sessionArgs.captureRefusal(): a local RTL-SDR, rtl_tcp or Airspy
-     * receiver, and no typed input the decoder would open instead).
+     * USB request (savedSwitchRefusal()), what a capture needs beyond them
+     * (sessionArgs.captureRefusal(): a local RTL-SDR, rtl_tcp or Airspy
+     * receiver, and no typed input the decoder would open instead), and, on
+     * a USB receiver, access the app holds already: a recording start never
+     * waits on a permission prompt.
      */
     function captureStartRefusal(uid) {
         if (decoderHost.sessionState !== 0 && decoderHost.sessionState !== 4)
             return qsTr("Stop listening first: a capture begins with its system's start.");
-        if (iqRecorder.busy)
-            return qsTr("A capture is already starting.");
         var refusal = mainRoot.savedSwitchRefusal(uid);
         if (refusal.length)
             return refusal;
-        return sessionArgs.captureRefusal(savedSystems.get(savedSystems.rowForUid(uid)));
-    }
-    // The same checks once the folder is reserved, the recorder's own attempt then under way.
-    function captureStartRefusalNow(uid) {
-        if (decoderHost.sessionState !== 0 && decoderHost.sessionState !== 4)
-            return qsTr("Another session started before the capture could begin.");
-        var refusal = mainRoot.savedSwitchRefusal(uid);
-        return refusal.length ? refusal : sessionArgs.captureRefusal(savedSystems.get(savedSystems.rowForUid(uid)));
+        var saved = savedSystems.get(savedSystems.rowForUid(uid));
+        refusal = sessionArgs.captureRefusal(saved);
+        if (refusal.length)
+            return refusal;
+        return mainRoot.usbAccessNeeded(sessionArgs.withAppReceiver(saved)) ? mainRoot.captureAccessText : "";
     }
     // Whether saved system @p uid is offered "Start and record I/Q": its
     // receiver (the app receiver applied) is a local RTL-SDR, rtl_tcp or Airspy.
@@ -464,17 +464,24 @@ Window {
             description: qsTr("Saves the receiver's raw signal, up to %1, until you stop listening.").arg(Util.iqLimitText(iqRecorder.maxMb))
         };
     }
-    // "Start and record I/Q" on saved system @p uid: refused as
+    // "Start and record I/Q" on saved system @p uid, in one turn: refused as
     // captureStartRefusal() says, on Home's failure card as a start's
-    // refusal is; else a folder is reserved, and the system's ordinary start
-    // carries it (startSavedByUid()).
+    // refusal is; else a folder is reserved at once and the system's
+    // ordinary start carries it (startSavedByUid()). Nothing can come between
+    // the checks, the reservation and the start.
     function startRecordingByUid(uid) {
         var refusal = mainRoot.captureStartRefusal(uid);
         if (refusal.length) {
             mainRoot.refuseRecordingStart(uid, refusal);
             return;
         }
-        iqRecorder.recordStart(uid);
+        var capture = iqRecorder.recordStart(uid);
+        if (!capture) {
+            mainRoot.refuseRecordingStart(uid, iqRecorder.notice);
+            return;
+        }
+        mainRoot.startSavedByUid(uid, null, capture);
+        iqRecorder.startReturned();
     }
     function refuseRecordingStart(uid, text) {
         var row = savedSystems.rowForUid(uid);
@@ -488,23 +495,10 @@ Window {
         host: decoderHost
         maxMb: prefs.iqCaptureMaxMb || 1024
         sessionSerial: mainRoot.sessionSerial
-        carried: mainRoot.iqRequestCarried
+        adoptable: mainRoot.sessionAdopted
         snapshotActive: decoderHost.sessionActive && metrics.iqCaptureActive === true
         snapshotPath: decoderHost.sessionActive ? String(metrics.iqCapturePath || "") : ""
         decoderNotice: metrics.uiMessage || ""
-        // The reservation is in: checked again, then the system's ordinary start with the capture on its request.
-        onStartRequested: function (uid, capture) {
-            var refusal = mainRoot.captureStartRefusalNow(uid);
-            if (refusal.length) {
-                iqRecorder.noteStart(capture, {ok: false, errorText: refusal});
-                mainRoot.refuseRecordingStart(uid, refusal);
-                return;
-            }
-            mainRoot.startSavedByUid(uid, null, capture);
-        }
-        onRefused: function (uid, text) {
-            mainRoot.refuseRecordingStart(uid, text);
-        }
     }
     // What the store measures and shows recording: the capture the snapshot has on, under the decoder's own limit.
     Binding {
@@ -515,7 +509,7 @@ Window {
     Binding {
         target: captures
         property: "snapshotLimitBytes"
-        value: iqRecorder.snapshotActive ? Number(metrics.iqCaptureMaxBytes || 0) : 0
+        value: iqRecorder.snapshotPath.length > 0 ? Number(metrics.iqCaptureMaxBytes || 0) : 0
     }
     // Measured once a second only while a screen shows the capture's size or the
     // storage it fills (the Radio sheet, Captures, Settings' usage line).
@@ -1306,7 +1300,6 @@ Window {
         cancelPendingRestart(reason || "restore");
         siteRoaming.forgetSiteChoice();
         mainRoot.pendingStartRoam = null;
-        mainRoot.pendingStartCapture = null;
         if (mainRoot.pendingStart && mainRoot.pendingStart.signalSearch)
             abandonSignalSearchStart();
         mainRoot.awaitingUsbAccess = false;
@@ -1954,6 +1947,7 @@ Window {
             return;
         mainRoot.sessionStartKind = prefs.acceptedStartKind || "";
         mainRoot.sessionStartUid = prefs.acceptedStartUid || "";
+        mainRoot.sessionAdopted = true;
         mainRoot.sessionSerial += 1;
         mainRoot.sessionStartCompanions = mainRoot.sessionStartKind === "scan" ? prefs.acceptedStartCompanions : [];
         mainRoot.sessionCompanions = mainRoot.scanListsAt(mainRoot.sessionStartCompanions);
@@ -2127,27 +2121,11 @@ Window {
                 siteRoaming.noteUsbDenied(denied.roamId);
                 return;
             }
-            // Issue #940: a permission request that ends without access
-            // (refused, or retired unanswered) ends the attempt of a start
-            // that records; a later grant starts the system without a capture.
-            if (mainRoot.awaitingUsbAccess && mainRoot.pendingStartCapture && !decoderHost.localDeviceReady) {
-                if (decoderHost.localDeviceRequestPending) {
-                    mainRoot.pendingCaptureAsked = true;
-                } else if (mainRoot.pendingCaptureAsked
-                           || decoderHost.localDeviceFailureKind === mainRoot.usbDevicePermission) {
-                    var ended = mainRoot.pendingStartCapture;
-                    mainRoot.pendingStartCapture = null;
-                    iqRecorder.noteStart(ended, {ok: false, errorText: qsTr("The USB permission request ended without access, so the capture did not start.")});
-                }
-            }
             if (!mainRoot.awaitingUsbAccess || !decoderHost.localDeviceReady)
                 return;
             mainRoot.awaitingUsbAccess = false;
             var roam = mainRoot.pendingStartRoam;
             mainRoot.pendingStartRoam = null;
-            var capture = mainRoot.pendingStartCapture;
-            mainRoot.pendingStartCapture = null;
-            var waitedReceiver = mainRoot.pendingStartReceiver;
             var sys = mainRoot.pendingStart;
             var row = mainRoot.pendingStartRow;
             var scan = mainRoot.pendingScanList;
@@ -2190,14 +2168,8 @@ Window {
                 // B6: a saved system the same way, through its start gate: one
                 // removed, avoided, moved to another row or given another
                 // receiver during the dialog starts as it is saved now, or is
-                // refused. A start that records resumes with its capture
-                // (#940) only on the receiver it waited for: one the system or
-                // the app receiver changed meanwhile records nothing.
-                if (capture && mainRoot.savedReceiverIdentity(sys.uid || "") !== waitedReceiver) {
-                    iqRecorder.noteStart(capture, {ok: false, errorText: qsTr("The receiver changed while the start waited for USB access, so the capture did not start.")});
-                    capture = null;
-                }
-                mainRoot.startSavedByUid(sys.uid || "", null, capture);
+                // refused.
+                mainRoot.startSavedByUid(sys.uid || "");
             } else if (sys) {
                 mainRoot.startWithMap(sys, row, scan, options);
             }
@@ -2679,9 +2651,17 @@ Window {
         // A saved serial no spec can carry (an import or a restored backup
         // never passed the editor) asks for no device: the start below
         // refuses it with the reason, rather than wait on a dongle that the
-        // session could never open.
-        var deviceNamed = wantedKind !== "usb" || Util.rtlSerialValid(wantedSerial);
-        if ((wantedKind === "usb" || wantedKind === "airspy") && deviceNamed && decoderHost.localDeviceBrokered && (!decoderHost.localDeviceReady || decoderHost.localDeviceSource !== wantedKind || (wantedSerial.length > 0 && !mainRoot.sameDeviceSerial(wantedKind, decoderHost.localDeviceSerial, wantedSerial)))) {
+        // session could never open (usbAccessNeeded()).
+        var waits = mainRoot.usbAccessNeeded(sys);
+        // Issue #940: a start that records never waits on USB access; one
+        // that would (the access went since the action was offered) is
+        // refused, its folder let go.
+        if (waits && capture) {
+            iqRecorder.noteStart(capture, {ok: false, errorText: mainRoot.captureAccessText});
+            mainRoot.refuseStart(mainRoot.captureAccessText, attemptedSource);
+            return;
+        }
+        if (waits) {
             // Not a silent return: the platform's status line is the only thing
             // that can say why ("USB permission denied", "No RTL-SDR attached"),
             // and it keeps updating as the permission dialog resolves. When the
@@ -2699,13 +2679,9 @@ Window {
             mainRoot.pendingStartRemember = remember;
             mainRoot.pendingStartHold = holdTarget;
             mainRoot.pendingStartRoam = roam;
-            mainRoot.pendingStartCapture = capture;
-            mainRoot.pendingCaptureAsked = false;
             if (roam)
                 siteRoaming.noteWaitingForUsb(roam.roamId);
             decoderHost.requestLocalDeviceAccessForSource(wantedKind, wantedSerial);
-            if (capture && decoderHost.localDeviceRequestPending)
-                mainRoot.pendingCaptureAsked = true;
             return;
         }
         mainRoot.dismissedFailure = "";
@@ -2717,7 +2693,6 @@ Window {
         mainRoot.pendingStartRemember = true;
         mainRoot.pendingStartHold = "";
         mainRoot.pendingStartRoam = null;
-        mainRoot.pendingStartCapture = null;
         // Issue #903: before the host is asked, History reads the old run's
         // last commits, binding its ring to the session ending, and holds its
         // background capture until the new session begins (or the start gives
@@ -2787,6 +2762,7 @@ Window {
         var startExploring = !scan && (row < 0) && !sys.signalSearch;
         mainRoot.sessionStartKind = scan ? "scan" : startExploring ? "explore" : "saved";
         // Issue #940: a new accepted session, then what its capture (if any) does.
+        mainRoot.sessionAdopted = false;
         mainRoot.sessionSerial += 1;
         iqRecorder.noteStart(capture, built);
         mainRoot.sessionStartUid = startExploring ? "" : sys.uid || "";

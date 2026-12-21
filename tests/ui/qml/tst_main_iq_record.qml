@@ -54,8 +54,7 @@ Item {
         function recordAndStart(row) {
             var r = recorder();
             app.startRecordingByUid(uidOf(row));
-            compare(r.phase, "reserving");
-            tryCompare(decoderHost, "sessionState", 1, 5000, "reserved, then the system's start");
+            compare(decoderHost.sessionState, 1, "reserved and started in the same turn");
             compare(r.phase, "starting");
             return captureArg(testContext.lastStartArgs());
         }
@@ -151,8 +150,8 @@ Item {
             compare(menu.actions[0].text, "Start and record I/Q");
             verify(menu.actionEnabled(0));
             menu.triggered(0);
-            compare(recorder().phase, "reserving", "the action starts the attempt");
-            tryCompare(decoderHost, "sessionState", 1, 5000);
+            compare(decoderHost.sessionState, 1, "the action starts the system at once");
+            compare(recorder().phase, "starting");
             verify(captureArg(testContext.lastStartArgs()).length > 0);
         }
 
@@ -166,7 +165,10 @@ Item {
             verify(app.startError.indexOf("choose the input") > 0, app.startError);
             compare(JSON.stringify(testContext.lastStartArgs()), before);
             app.retrySource();
-            compare(captureArg(testContext.lastStartArgs()), "", "Retry is an ordinary start");
+            tryCompare(decoderHost, "sessionState", 1, 5000, "Retry's own start");
+            var args = testContext.lastStartArgs();
+            verify(args.indexOf("/x/audio.wav") > 0, "of the system refused");
+            compare(captureArg(args), "", "Retry is an ordinary start");
         }
 
         // The start carries the capture; the capture ends with listening; no later start carries one.
@@ -193,81 +195,64 @@ Item {
             compare(captureArg(testContext.lastStartArgs()), "", "a later start carries none");
         }
 
-        // A start waiting for USB access carries the capture to its grant.
-        function test_usb_grant_records() {
+        // On a host that brokers USB, the action is offered only while the app
+        // holds the receiver already: a recording start never waits on a
+        // permission prompt. rtl_tcp needs none.
+        function test_usb_access_must_be_held() {
+            useHost(true);
+            testContext.setDongleStatus(false, 3, "No receiver attached");
             var row = addSaved({});
-            parkRecording(row);
-            compare(recorder().phase, "starting");
-            grant();
-            compare(decoderHost.sessionState, 1, "the grant starts it");
+            var tcp = addSaved({name: "Remote", sourceType: "rtltcp", host: "receiver.example", port: 1234});
+            compare(app.captureAction(uidOf(row)).refusal, app.captureAccessText);
+            compare(app.captureAccessText, "Start listening to this system once to give DSD-neo access to its receiver, then start recording.");
+            compare(app.captureAction(uidOf(tcp)).refusal, "", "rtl_tcp asks for nothing");
+            app.startRecordingByUid(uidOf(row));
+            compare(testContext.lastDeviceAccess().count, 0, "no permission is asked for");
+            verify(!app.awaitingUsbAccess);
+            compare(decoderHost.sessionState, 0);
+            compare(app.startError, app.captureAccessText);
+            testContext.setLocalDeviceRecord("usb", false, "usb");
+            testContext.setDongleStatus(true, 0, "Ready");
+            compare(app.captureAction(uidOf(row)).refusal, "", "held now: offered");
+            app.startRecordingByUid(uidOf(row));
+            compare(decoderHost.sessionState, 1, "started at once");
             verify(captureArg(testContext.lastStartArgs()).length > 0, "with its capture");
         }
 
-        // A grant as Android publishes it: the receiver ready and the request answered in one record.
-        function grant() {
-            testContext.setLocalDeviceRecord("usb", true, "usb");
-            testContext.setDongleStatus(true, 0, "Ready");
-            testContext.setLocalDeviceRecord("usb", false, "usb");
-        }
-        function parkRecording(row) {
+        // Access that went between the menu and the start: the start is refused, its folder let go; nothing waits.
+        function test_access_gone_at_the_start_refuses() {
             useHost(true);
+            testContext.setLocalDeviceRecord("usb", false, "usb");
+            testContext.setDongleStatus(true, 0, "Ready");
+            var row = addSaved({});
+            var capture = recorder().recordStart(uidOf(row));
+            verify(capture !== null);
             testContext.setDongleStatus(false, 3, "No receiver attached");
-            testContext.setDeviceRequestPends(true);
-            app.startRecordingByUid(uidOf(row));
-            tryVerify(function () { return app.awaitingUsbAccess && recorder().carried; }, 5000, "the start waits on access");
-            return recorder().attempt.id;
-        }
-
-        // A prompt retired unanswered (or refused) ends the attempt; a later grant records nothing.
-        function test_unanswered_prompt_drops_the_capture() {
-            var row = addSaved({});
-            var folder = parkRecording(row);
-            testContext.setLocalDeviceRecord("", false, "");
+            app.startSavedByUid(uidOf(row), null, capture);
+            recorder().startReturned();
+            verify(!app.awaitingUsbAccess, "no wait");
+            compare(testContext.lastDeviceAccess().count, 0);
+            compare(decoderHost.sessionState, 0);
             compare(recorder().phase, "idle");
-            compare(recorder().notice, "The USB permission request ended without access, so the capture did not start.");
-            verify(!captures.isProtected(folder), "its folder is let go");
-            grant();
-            compare(decoderHost.sessionState, 1, "the waiting start still starts");
-            compare(captureArg(testContext.lastStartArgs()), "", "without a capture");
+            verify(!captures.isProtected(capture.id), "its folder is let go");
+            compare(app.startError, app.captureAccessText);
         }
 
-        // A receiver changed while the start waited records nothing on the new one.
-        function test_receiver_changed_during_the_wait() {
+        // A capture the decoder ended before a recreated window came back
+        // shows as ended; a session this window started adopts nothing.
+        function test_adopted_session_capture_already_ended() {
             var row = addSaved({});
-            parkRecording(row);
-            verify(savedSystems.update(row, {sourceType: "rtltcp", host: "receiver.example", port: 1234}));
-            grant();
-            tryCompare(decoderHost, "sessionState", 1, 5000);
-            compare(captureArg(testContext.lastStartArgs()), "", "no capture on the new receiver");
-            compare(recorder().phase, "idle");
-            compare(recorder().notice, "The receiver changed while the start waited for USB access, so the capture did not start.");
-        }
-
-        // Retry replaces the wait at once: a grant before the queued Retry runs records nothing.
-        function test_retry_drops_a_waiting_capture() {
-            var row = addSaved({});
-            parkRecording(row);
-            verify(app.attemptedSource !== null);
-            app.retrySource();
-            verify(app.pendingStartCapture === null, "dropped before the queued Retry runs");
-            grant();
-            tryCompare(decoderHost, "sessionState", 1, 5000);
-            compare(captureArg(testContext.lastStartArgs()), "");
-            tryCompare(recorder(), "phase", "idle");
-        }
-
-        // Another start replaces the wait: the capture goes with it, its folder is let go, and nothing carries it.
-        function test_replaced_wait_drops_the_capture() {
-            var row = addSaved({});
-            var other = addSaved({name: "Metro", freqMhz: "460.250"});
-            var r = recorder();
-            var folder = parkRecording(row);
-            app.startSystem(other);
-            tryCompare(r, "phase", "idle");
-            verify(folder.length > 0 && !captures.isProtected(folder), "its folder is no longer kept for the start");
-            grant();
-            compare(decoderHost.sessionState, 1);
-            compare(captureArg(testContext.lastStartArgs()), "", "the other start carries no capture");
+            app.startSystem(row);
+            testContext.setLifecyclePhase(2);
+            testContext.setMetrics({optionsKnown: true, radioInput: true, iqCaptureActive: false,
+                iqCapturePath: "/storage/I-Q captures/x/dsdneo_20261220_101500Z.iq"});
+            wait(0);
+            compare(recorder().phase, "idle", "this window's own session");
+            app.sessionAdopted = true;
+            tryCompare(recorder(), "phase", "ended");
+            verify(recorder().adopted);
+            app.sessionAdopted = false;
+            testContext.setMetrics({iqCaptureActive: false, iqCapturePath: ""});
         }
     }
 }

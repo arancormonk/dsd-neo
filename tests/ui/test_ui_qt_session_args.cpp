@@ -2269,8 +2269,11 @@ test_capture_route(void) {
     using dsd_qt::session_args_capture_route_error;
     SessionArgPrefs prefs;
     expect("a USB system records", session_args_capture_route_error(usb_system(), prefs).isEmpty());
-    for (const auto& extra : QStringList{"-i /x/audio.wav", "--iq-replay /x/a.iq.json", "-i udp:0.0.0.0:7355",
-                                         "-i rtltcp:receiver.example:1234", "-r /x/a.mbe"}) {
+    for (const auto& extra :
+         QStringList{"-i /x/audio.wav", "--iq-replay /x/a.iq.json", "-i udp:0.0.0.0:7355",
+                     "-i rtltcp:receiver.example:1234", "-r /x/a.mbe", "--iq-info /x/other.iq", "--iq-info=/x/other.iq",
+                     "--iq-replay-if", "--iq-replay-freq 460125000", "--iq-replay-freq=460125000", "--if-hz 10700000",
+                     "--if-spectrum=normal", "--if-channel left"}) {
         QVariantMap sys = usb_system();
         sys["extraArgs"] = extra;
         expect(qPrintable(QStringLiteral("refused: %1").arg(extra)),
@@ -2296,6 +2299,9 @@ test_capture_route(void) {
     QVariantMap airspy{{QStringLiteral("sourceType"), QStringLiteral("airspy")},
                        {QStringLiteral("freqMhz"), QStringLiteral("460.125")}};
     expect("an Airspy records", session_args_capture_route_error(airspy, prefs).isEmpty());
+    QVariantMap valued = usb_system();
+    valued["extraArgs"] = QStringLiteral("--frame-log /x/--iq-info.log");
+    expect("an option's value is no option", session_args_capture_route_error(valued, prefs).isEmpty());
 }
 
 /* Issue #940 (D3): the app owns where a capture goes and how large it gets, so a typed --iq-capture,

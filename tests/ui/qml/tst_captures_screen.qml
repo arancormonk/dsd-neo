@@ -190,6 +190,20 @@ Item {
             compare(action.text, "Delete (stop listening first)");
         }
 
+        // A reservation whose start is under way (no session to stop yet) says so, here and when a delete is refused.
+        function test_pending_capture_says_its_start_is_under_way() {
+            fakeStore.captures = [{id: "20261220-103000Z-5", startedMs: 1797762600000, centerHz: 0, durationMs: 0,
+                                   bytes: 0, state: "pending", protected: true}];
+            item("captureRow0").activate();
+            var action = menuAction("captureActionDelete");
+            verify(!action.enabled);
+            compare(action.text, "Delete (its start is under way)");
+            item("capturesRowMenu").visible = false;
+            loader.item.removeRequest = 7;
+            fakeStore.removeFinished(7, {ok: false, error: "starting"});
+            compare(loader.item.notice, "That capture's start is still under way. Delete it once listening has started or the start was refused.");
+        }
+
         // Losses the finished sidecar counts are said on the row, apart.
         function test_final_drops_are_said() {
             fakeStore.captures = [Object.assign({}, complete, {captureDrops: 2000000, ringDrops: 3})];

@@ -1294,13 +1294,15 @@ receiver's own sample format (8-bit for an RTL-SDR, 32-bit float for an Airspy).
   start records nothing: Retry, a site switch, GPS roaming, a receiver change and a restart for a setting.
 - The action is greyed out, with the reason, while a session runs (stop listening first), when an ordinary start of
   the system would be refused, and when the system's or the app's extra decoder arguments choose the input themselves
-  (`-i`, `--iq-replay` or another input), which the decoder would open instead of the receiver. It is not offered on
-  a card that asks which of several sites to play.
+  (`-i`, `--iq-replay`, `--iq-info`, a recording's `--iq-replay-*` or `--if-*` settings, or another input), which
+  the decoder would open instead of the receiver. For an RTL-SDR or Airspy on USB it is greyed out until DSD-neo has
+  access to that receiver: start listening to the system once, then start recording. A recording start never waits on
+  a USB permission prompt. It is not offered on a card that asks which of several sites to play.
 - While it records, **Radio → Record I/Q** shows how long it has run, its size and its limit, and that stopping
   listening finishes the capture. **Settings → I/Q captures → Capture limit** sets the limit: 256 MiB, 512 MiB, 1 GiB
   (the default) or 2 GiB. At the limit the capture stops growing and listening goes on; stop listening to finish the
   file. A capture does not start when the phone has less free storage than the limit plus 200 MB, or when the free
-  space cannot be read; Home says so. An RTL-SDR at the default bandwidth writes about 3 MB a second, so 1 GiB lasts
+  space cannot be read; Home says so, and the capture's empty folder lists as Did not start. An RTL-SDR at the default bandwidth writes about 3 MB a second, so 1 GiB lasts
   about 6 minutes; an Airspy writes 20 MB a second or more.
 - A capture the decoder has to end early (a retune that changes the receiver's sample rate, a restart of the receiver)
   says why, and the file is kept. When the file stops growing for 5 seconds below its limit (a full or failing
@@ -1311,9 +1313,10 @@ receiver's own sample format (8-bit for an RTL-SDR, 32-bit float for an Airspy).
 
 **Settings → I/Q captures → Manage I/Q captures** lists each capture with its start, frequency, length, size and state:
 Complete, Recording, Interrupted (listening stopped before the file was finished), Incomplete (one of its two files is
-missing), Did not start, or Unreadable. A capture is deleted from its row, both files at once. A complete capture can
-always be deleted; any other can't while listening is on, since it may be the one being written, nor one reserved
-for a start that has not begun (a USB permission prompt). DSD-neo deletes no
+missing), Did not start, Not checked (its description is longer than DSD-neo reads to check one), or Unreadable. A
+capture is deleted from its row, both files at once. A complete capture can
+always be deleted; any other can't while listening is on, since it may be the one being written, nor one whose start
+is still under way. DSD-neo deletes no
 capture on its own. Captures are in
 `Android/data/io.github.arancormonk.dsdneo/files/I-Q captures/`, a folder each, which a computer reaches over USB as it
 does call recordings (the app's private storage when shared storage is away). The description names the receiver it

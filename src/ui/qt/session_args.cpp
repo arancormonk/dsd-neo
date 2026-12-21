@@ -3222,14 +3222,21 @@ session_args_capture_route_error(const QVariantMap& system, const SessionArgPref
         return QStringLiteral("Record I/Q needs a system on an RTL-SDR, rtl_tcp or Airspy receiver.");
     }
     const QStringList options = option_tokens(typed_input_fields(effective, typed.prefs));
+    // A replay, an inspection (--iq-info, which never opens the receiver) or a recording's own settings, which the
+    // decoder refuses without a replay (cli_check_real_if_needs()), as Android's replayRequested() reads them.
+    static const QLatin1String kValued[] = {QLatin1String("--iq-replay"),      QLatin1String("--iq-info"),
+                                            QLatin1String("--iq-replay-freq"), QLatin1String("--if-hz"),
+                                            QLatin1String("--if-spectrum"),    QLatin1String("--if-channel")};
     const bool replay = std::any_of(options.cbegin(), options.cend(), [](const QString& token) {
-        return long_option_is(token, QLatin1String("--iq-replay"));
+        return token == QLatin1String("--iq-replay-if")
+               || std::any_of(std::begin(kValued), std::end(kValued),
+                              [&token](QLatin1String name) { return long_option_is(token, name); });
     });
-    // A typed --iq-replay refuses even where the app receiver's -i, written last, would win: fail closed.
+    // Each refuses even where the app receiver's -i, written last, would win: fail closed.
     if (replay || typed_input_chosen(effective, typed.prefs)) {
         return QStringLiteral("This system's decode mode or extra decoder arguments (or the app's) choose the input "
-                              "themselves (-i, --iq-replay or another input), so the receiver could not be recorded. "
-                              "Remove that input to record I/Q.");
+                              "themselves (-i, --iq-replay, --iq-info, a recording's --iq-replay-* or --if-* settings, "
+                              "or another input), so the receiver could not be recorded. Remove them to record I/Q.");
     }
     return {};
 }

@@ -131,7 +131,8 @@ Item {
         rowMenu.title = screen.rowTitle(row);
         rowMenu.actions = [{
             text: row.protected !== true ? qsTr("Delete capture")
-                : row.state === "recording" ? qsTr("Delete (recording now)") : qsTr("Delete (stop listening first)"),
+                : row.state === "recording" ? qsTr("Delete (recording now)")
+                : row.state === "pending" ? qsTr("Delete (its start is under way)") : qsTr("Delete (stop listening first)"),
             key: "delete",
             destructive: true,
             objectName: "captureActionDelete",
@@ -159,6 +160,8 @@ Item {
         removeRequest = 0;
         if (result.ok)
             say(qsTr("Capture deleted."), false);
+        else if (result.error === "starting")
+            say(qsTr("That capture's start is still under way. Delete it once listening has started or the start was refused."), true);
         else if (result.error === "protected")
             say(qsTr("That capture isn't finished, and listening is on: it may be the one being written. Stop listening, then delete it."), true);
         else if (result.error === "ambiguous")

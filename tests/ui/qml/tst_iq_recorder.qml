@@ -6,8 +6,8 @@ import QtTest
 import "../../../src/ui/qt/qml" as Ui
 
 // Issue #940: a capture belongs to one start. "Start and record I/Q" reserves
-// a folder and asks for the saved system's ordinary start with the capture on
-// its request; the capture ends with listening, at its limit, or when the
+// a folder at once and hands the capture to the saved system's ordinary start
+// in the same turn; the capture ends with listening, at its limit, or when the
 // decoder ends it. Every way an attempt can end without a capture lets its
 // folder go; a folder a session got is let go once that session is idle or
 // failed.
@@ -29,11 +29,14 @@ Item {
         property var recorded: []
         property int refreshes: 0
         property real liveLimitBytes: 0
-        signal reserveFinished(int id, var result)
+        property string refuse: ""
         function reserve(maxMb) {
+            reserves = reserves.concat([maxMb]);
+            if (refuse.length > 0)
+                return {ok: false, error: refuse};
             nextId += 1;
-            reserves = reserves.concat([{id: nextId, maxMb: maxMb}]);
-            return nextId;
+            var folder = "f-" + nextId;
+            return {ok: true, id: folder, path: "/c/" + folder + "/dsdneo_x.iq", maxMb: maxMb};
         }
         function release(id) {
             released = released.concat([id]);
@@ -43,9 +46,6 @@ Item {
         }
         function refresh() {
             refreshes += 1;
-        }
-        function answer(id, folder) {
-            reserveFinished(id, {ok: true, id: folder, path: "/c/" + folder + "/dsdneo_x.iq"});
         }
     }
 
@@ -58,10 +58,6 @@ Item {
         name: "IqRecorder"
 
         property var recorder: null
-        property var starts: []
-        property var refusals: []
-        // What the fake Main does with a start request: "start" (accepted), "wait" (USB), "refuse", "nothing".
-        property string onStart: "start"
 
         function init() {
             fakeHost.sessionState = 0;
@@ -71,53 +67,40 @@ Item {
             fakeStore.recorded = [];
             fakeStore.refreshes = 0;
             fakeStore.liveLimitBytes = 0;
-            starts = [];
-            refusals = [];
-            onStart = "start";
+            fakeStore.refuse = "";
             recorder = createTemporaryObject(recorderComponent, root, {
                 store: fakeStore,
                 host: fakeHost,
                 maxMb: 512,
                 sessionSerial: 11
             });
-            var self = this;
-            recorder.startRequested.connect(function (uid, capture) {
-                self.starts = self.starts.concat([{uid: uid, capture: capture}]);
-                if (self.onStart === "start") {
-                    fakeHost.sessionState = 1;
-                    recorder.sessionSerial += 1;
-                    recorder.noteStart(capture, {ok: true, started: true});
-                } else if (self.onStart === "wait") {
-                    recorder.carried = true;
-                } else if (self.onStart === "refuse") {
-                    recorder.noteStart(capture, {ok: false, errorText: "The decryption profile is for another protocol."});
-                }
-            });
-            recorder.refused.connect(function (uid, text) {
-                self.refusals = self.refusals.concat([{uid: uid, text: text}]);
-            });
         }
 
-        // Through to recording: reserve, the start with the capture, then the snapshot names it on.
-        function recordToRunning(folder) {
-            verify(recorder.recordStart("sys-1"), "taken");
-            compare(recorder.phase, "reserving");
-            fakeStore.answer(fakeStore.nextId, folder);
-            compare(recorder.phase, "starting", "started, the snapshot not yet naming it");
+        // As Main does in one turn: reserve, the start accepted, the start call over.
+        function startAccepted(uid) {
+            var capture = recorder.recordStart(uid || "sys-1");
+            verify(capture !== null, "reserved at once");
+            compare(recorder.phase, "starting");
+            fakeHost.sessionState = 1;
+            recorder.sessionSerial += 1;
+            recorder.noteStart(capture, {ok: true, started: true});
+            recorder.startReturned();
+            return capture;
+        }
+        function recordToRunning() {
+            var capture = startAccepted();
             fakeHost.sessionState = 2;
-            var start = starts[starts.length - 1];
-            recorder.snapshotPath = start.capture.path;
+            recorder.snapshotPath = capture.path;
             recorder.snapshotActive = true;
             compare(recorder.phase, "recording");
-            return start;
+            return capture;
         }
 
         function test_record_at_start_and_stop_listening() {
-            var start = recordToRunning("f-1");
-            compare(fakeStore.reserves[0].maxMb, 512, "reserved at the limit");
-            compare(start.uid, "sys-1", "the system asked for");
-            compare(start.capture.maxMb, 512);
-            compare(start.capture.id, "f-1");
+            var capture = recordToRunning();
+            compare(fakeStore.reserves, [512], "reserved at the limit");
+            compare(capture.maxMb, 512);
+            compare(capture.id, "f-1");
             compare(fakeStore.recorded, ["f-1"], "the store's row is no longer pending");
             compare(fakeStore.released.length, 0, "the folder stays while its session may write");
             fakeHost.sessionState = 3;
@@ -125,12 +108,11 @@ Item {
             compare(fakeStore.released, ["f-1"], "listening stopped: the ended session's folder goes");
             compare(recorder.phase, "idle");
             verify(fakeStore.refreshes > 0, "the list is read again");
-            compare(starts.length, 1, "nothing restarts");
         }
 
         // The limit shown is the snapshot's live one; without it, the attempt's, never the preference changed since.
         function test_limit_text() {
-            recordToRunning("f-9");
+            recordToRunning();
             compare(recorder.limitText, "512 MiB");
             recorder.maxMb = 256;
             compare(recorder.limitText, "512 MiB", "the running capture keeps its limit");
@@ -144,122 +126,71 @@ Item {
             compare(recorder.limitText, "256 MiB", "the next capture gets the preference");
         }
 
-        function test_refused_space_says_why() {
-            verify(recorder.recordStart("sys-1"));
-            fakeStore.reserveFinished(fakeStore.nextId, {ok: false, error: "space", neededBytes: 736870912, freeBytes: 500000000});
+        function test_refused_reservation_says_why() {
+            fakeStore.refuse = "counter";
+            compare(recorder.recordStart("sys-1"), null, "nothing to start with");
             compare(recorder.phase, "idle");
-            compare(recorder.notice, "Not enough free storage: a capture of up to 512 MiB needs 737\u00a0MB free, and 500\u00a0MB is free.");
-            compare(starts.length, 0, "nothing starts");
-            compare(refusals.length, 1, "Main shows it as the start's refusal");
-            compare(refusals[0].uid, "sys-1");
-            compare(refusals[0].text, recorder.notice);
-            verify(recorder.recordStart("sys-1"));
-            fakeStore.reserveFinished(fakeStore.nextId, {ok: false, error: "unknownSpace"});
-            compare(recorder.notice, "DSD-neo could not read how much storage is free, so it did not record.");
+            compare(recorder.notice, "DSD-neo could not read its capture counter, so it did not record. Check the device's storage, then try again.");
+            fakeStore.refuse = "exhausted";
+            compare(recorder.recordStart("sys-1"), null);
+            compare(recorder.notice, "DSD-neo has no capture numbers left to give, so it did not record.");
+            fakeStore.refuse = "storage";
+            compare(recorder.recordStart("sys-1"), null);
+            compare(recorder.notice, "DSD-neo could not make a folder for the capture. Check the device's storage, then try again.");
+            compare(fakeStore.released.length, 0, "no folder was made");
         }
 
-        function test_overtaken_while_reserving_data() {
-            return [
-                {tag: "a session starts", change: function () { fakeHost.sessionState = 1; }},
-                {tag: "another accepted start", change: function (r) { r.sessionSerial = 13; }}
-            ];
-        }
-        // Another start that came first: a late reservation starts nothing and is let go.
-        function test_overtaken_while_reserving(data) {
-            verify(recorder.recordStart("sys-1"));
-            data.change(recorder);
-            compare(recorder.phase, "idle");
-            verify(recorder.notice.length > 0);
-            fakeStore.answer(fakeStore.nextId, "f-2");
-            compare(fakeStore.released, ["f-2"], "the folder goes at once");
-            compare(starts.length, 0, "nothing starts for it");
-        }
-
-        function test_late_answer_is_let_go() {
-            verify(recorder.recordStart("sys-1"));
-            fakeStore.answer(99, "f-stale");
-            compare(fakeStore.released, ["f-stale"], "an answer to no attempt of now is released");
-            compare(recorder.phase, "reserving");
-            verify(!recorder.recordStart("sys-2"), "one attempt at a time");
+        function test_one_attempt_at_a_time() {
+            verify(recorder.recordStart("sys-1") !== null);
+            compare(recorder.recordStart("sys-2"), null, "busy");
+            compare(fakeStore.reserves.length, 1);
         }
 
         function test_superseded_or_refused_start() {
-            onStart = "nothing";
-            verify(recorder.recordStart("sys-1"));
-            fakeStore.answer(fakeStore.nextId, "f-5");
-            recorder.noteStart(starts[0].capture, {ok: true, started: false, superseded: true});
-            compare(fakeStore.released, ["f-5"]);
+            var capture = recorder.recordStart("sys-1");
+            recorder.noteStart(capture, {ok: true, started: false, superseded: true});
+            compare(fakeStore.released, ["f-1"]);
             compare(recorder.notice, "Listening was stopped, so the capture did not start.");
-            onStart = "refuse";
-            verify(recorder.recordStart("sys-1"));
-            fakeStore.answer(fakeStore.nextId, "f-6");
-            compare(fakeStore.released, ["f-5", "f-6"]);
+            capture = recorder.recordStart("sys-1");
+            recorder.noteStart(capture, {ok: false, errorText: "The decryption profile is for another protocol."});
+            recorder.startReturned();
+            compare(fakeStore.released, ["f-1", "f-2"]);
             compare(recorder.notice, "The decryption profile is for another protocol.");
             compare(recorder.phase, "idle");
         }
 
-        // A start that neither began, nor was refused, nor waits carried nothing: the folder goes.
+        // A start call that returned without a word of its start carried nothing: the folder goes at once.
         function test_start_that_never_came() {
-            onStart = "nothing";
-            verify(recorder.recordStart("sys-1"));
-            fakeStore.answer(fakeStore.nextId, "f-30");
-            compare(recorder.phase, "starting");
-            tryCompare(recorder, "phase", "idle");
-            compare(fakeStore.released, ["f-30"]);
-        }
-
-        // A start waiting for USB access carries the capture; one that drops it
-        // (a cancel, another start, a refusal of access) ends the attempt once
-        // the turn that dropped it is over, and the folder goes.
-        function test_dropped_wait_ends_the_attempt() {
-            onStart = "wait";
-            verify(recorder.recordStart("sys-1"));
-            fakeStore.answer(fakeStore.nextId, "f-20");
-            wait(0);
-            compare(recorder.phase, "starting", "waiting for USB access");
-            fakeHost.sessionState = 4;
-            fakeHost.sessionState = 0;
-            compare(recorder.phase, "starting", "an idle host while it waits ends nothing");
-            compare(fakeStore.released.length, 0);
-            recorder.carried = false;
-            compare(recorder.phase, "starting", "handed on within the turn: nothing ends yet");
-            tryCompare(recorder, "phase", "idle");
-            compare(fakeStore.released, ["f-20"]);
-            compare(recorder.notice, "The start was cancelled, so the capture did not start.");
-        }
-
-        // The grant resumes the start with the capture.
-        function test_granted_wait_records() {
-            onStart = "wait";
-            verify(recorder.recordStart("sys-1"));
-            fakeStore.answer(fakeStore.nextId, "f-21");
-            var capture = starts[0].capture;
-            recorder.carried = false;
-            fakeHost.sessionState = 1;
-            recorder.noteStart(capture, {ok: true, started: true});
-            wait(0);
-            compare(recorder.phase, "starting");
-            fakeHost.sessionState = 2;
-            recorder.snapshotPath = capture.path;
-            recorder.snapshotActive = true;
-            compare(recorder.phase, "recording");
+            verify(recorder.recordStart("sys-1") !== null);
+            recorder.startReturned();
+            compare(recorder.phase, "idle");
+            compare(fakeStore.released, ["f-1"]);
+            compare(recorder.notice, "The capture did not start.");
         }
 
         // A session that fails before or after its capture runs settles the attempt, like idle.
         function test_failed_session_settles_the_attempt() {
-            verify(recorder.recordStart("sys-1"));
-            fakeStore.answer(fakeStore.nextId, "f-7");
+            startAccepted();
             fakeHost.sessionState = 4;
-            compare(fakeStore.released, ["f-7"]);
+            compare(fakeStore.released, ["f-1"]);
             compare(recorder.phase, "idle");
             compare(recorder.notice, "Listening failed, so the capture did not run.");
+        }
+
+        // A failed attempt's notice goes with the next accepted session, whatever it is.
+        function test_next_session_clears_the_notice() {
+            fakeStore.refuse = "storage";
+            recorder.recordStart("sys-1");
+            verify(recorder.notice.length > 0);
+            recorder.sessionSerial = 20;
+            compare(recorder.notice, "", "another accepted session clears it");
         }
 
         // The decoder's notice comes after the snapshot that turned the capture
         // off: the reason is read once that publication settles, and only a
         // capture notice counts. The latest one is the reason.
         function test_decoder_ends_the_capture_early() {
-            recordToRunning("f-8");
+            recordToRunning();
             recorder.decoderNotice = "Applied: gain 30 dB";
             recorder.snapshotActive = false;
             compare(recorder.phase, "ended");
@@ -269,12 +200,12 @@ Item {
             compare(recorder.endedReason, "I/Q capture stopped: a write failed; what was recorded is kept", "the new reason");
             compare(fakeStore.released.length, 0, "the sealed file is final only when its stream stops");
             fakeHost.sessionState = 0;
-            compare(fakeStore.released, ["f-8"]);
+            compare(fakeStore.released, ["f-1"]);
             compare(recorder.endedReason, "");
         }
 
         function test_unrelated_notice_is_no_reason() {
-            recordToRunning("f-10");
+            recordToRunning();
             recorder.decoderNotice = "Applied: gain 30 dB";
             recorder.snapshotActive = false;
             wait(0);
@@ -284,23 +215,23 @@ Item {
         // A capture the decoder ended before any snapshot showed it on: its
         // session's snapshot names the path, off.
         function test_capture_ending_before_its_first_snapshot() {
-            verify(recorder.recordStart("sys-1"));
-            fakeStore.answer(fakeStore.nextId, "f-11");
+            var capture = startAccepted();
             recorder.snapshotActive = false;
-            recorder.snapshotPath = starts[0].capture.path;
+            recorder.snapshotPath = capture.path;
             tryCompare(recorder, "phase", "ended", 1000, "never stuck starting");
             compare(fakeStore.released.length, 0, "the folder stays until the session ends");
         }
 
-        // A capture the snapshot shows that this window did not start (the
-        // Activity was recreated) is shown, keeps its early end and reason
+        // A capture the snapshot shows on a session this window did not start
+        // (the Activity was recreated) is shown, keeps its early end and reason
         // through the snapshot's on-to-off, and ends with its session.
         function test_adopted_capture() {
             fakeHost.sessionState = 2;
             fakeStore.liveLimitBytes = 2048 * 1048576;
+            recorder.adoptable = true;
             recorder.snapshotPath = "/c/adopted/dsdneo_x.iq";
             recorder.snapshotActive = true;
-            compare(recorder.phase, "recording");
+            tryCompare(recorder, "phase", "recording");
             verify(recorder.adopted);
             compare(recorder.limitText, "2 GiB", "the snapshot's live limit");
             recorder.snapshotActive = false;
@@ -311,6 +242,28 @@ Item {
             compare(recorder.limitText, "2 GiB", "the limit it ran under");
             compare(fakeStore.reserves.length, 0, "nothing reserved for it");
             fakeHost.sessionState = 0;
+            compare(recorder.phase, "idle");
+        }
+
+        // One the decoder ended before the window came back: the snapshot keeps the path, off. Adopted as ended.
+        function test_adopted_capture_already_ended() {
+            fakeHost.sessionState = 2;
+            fakeStore.liveLimitBytes = 1024 * 1048576;
+            recorder.decoderNotice = "I/Q capture stopped: the device sample rate changed; what was recorded is kept";
+            recorder.adoptable = true;
+            recorder.snapshotPath = "/c/adopted/dsdneo_x.iq";
+            tryCompare(recorder, "phase", "ended");
+            tryCompare(recorder, "endedReason", "I/Q capture stopped: the device sample rate changed; what was recorded is kept");
+            compare(recorder.limitText, "1 GiB");
+        }
+
+        // A session this window started (with no capture) adopts nothing, whatever an earlier snapshot left.
+        function test_own_session_adopts_nothing() {
+            fakeHost.sessionState = 2;
+            recorder.adoptable = false;
+            recorder.snapshotPath = "/c/earlier/dsdneo_x.iq";
+            recorder.snapshotActive = true;
+            wait(0);
             compare(recorder.phase, "idle");
         }
     }
