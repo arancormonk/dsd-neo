@@ -360,7 +360,7 @@ static const struct {
     {"--iq-capture-max-mb", "a decimal value"},
     {"--iq-replay", "a path value"},
     {"--iq-info", "a path value"},
-    {"--tetra-key", "a key (see --help)"},
+    {"--tetra-key", "a key (see -h)"},
     {"--trunk-scan-dwell-ms", "a millisecond value"},
     {"--trunk-scan-activity-hold-ms", "a millisecond value"},
     {"--scan-skip-silent-ms", "a millisecond value"},

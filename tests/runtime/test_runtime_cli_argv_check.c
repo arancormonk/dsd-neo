@@ -249,6 +249,8 @@ test_missing_value_wording(void) {
         {"--frame-log", "requires a value"},
         {"--m17-aes-key", "expects a nonzero 32/48/64-digit hex key"},
         {"--m17-scrambler-key", "expects a nonzero 2/4/6-digit hex seed"},
+        /* issue #1138: the help is -h; --help is no option and is refused */
+        {"--tetra-key", "requires a key (see -h)"},
     };
 
     int rc = 0;

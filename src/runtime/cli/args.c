@@ -2489,7 +2489,7 @@ cli_parse_tetra_net(const char* spec, dsd_opts* opts) {
             const char* spec = argv[i][11] == '=' ? argv[i] + 12 : NULL;                                               \
             if (spec == NULL) {                                                                                        \
                 if (i + 1 >= argc) {                                                                                   \
-                    LOG_ERROR("--tetra-key requires a key (see --help)\n");                                            \
+                    LOG_ERROR("--tetra-key requires a key (see -h)\n");                                                \
                     cli_set_exit_rc(out_exit_rc, 1);                                                                   \
                     return DSD_PARSE_ERROR;                                                                            \
                 }                                                                                                      \
