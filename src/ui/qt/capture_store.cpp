@@ -29,6 +29,7 @@
 #include <dsd-neo/app_control/iq_capture_check.h>
 #include <dsd-neo/platform/file_compat.h>
 #include <dsd-neo/runtime/decode_clock.h>
+#include <numeric>
 #include <utility>
 #include "platform_path.h"
 #include "realtime_clock.h"
@@ -206,10 +207,9 @@ files_state(const FolderFiles& files) {
 QVariantMap
 folder_row(const QString& root, const QFileInfo& folder) {
     const FolderFiles files = folder_files(folder.filePath());
-    qint64 bytes = 0;
-    for (const QFileInfo& file : files.data + files.sidecars) {
-        bytes += file.size();
-    }
+    const QFileInfoList all = files.data + files.sidecars;
+    const qint64 bytes = std::accumulate(all.cbegin(), all.cend(), qint64{0},
+                                         [](qint64 sum, const QFileInfo& file) { return sum + file.size(); });
     QVariantMap row{
         {QStringLiteral("id"), folder.fileName()}, {QStringLiteral("root"), root},
         {QStringLiteral("bytes"), bytes},          {QStringLiteral("startedMs"), started_ms("", folder.fileName())},
@@ -374,12 +374,10 @@ remove_folder(const QStringList& roots, const QString& id) {
         return QStringLiteral("other");
     }
     // The sidecar first: a data file left alone reads as partial, never as a capture whose description is wrong.
-    for (const QFileInfo& file : files.sidecars + files.data) {
-        if (!QFile::remove(file.filePath())) {
-            return QStringLiteral("failed");
-        }
-    }
-    return QDir(root).rmdir(id) ? QString() : QStringLiteral("failed");
+    const QFileInfoList ordered = files.sidecars + files.data;
+    const bool kept = std::any_of(ordered.cbegin(), ordered.cend(),
+                                  [](const QFileInfo& file) { return !QFile::remove(file.filePath()); });
+    return !kept && QDir(root).rmdir(id) ? QString() : QStringLiteral("failed");
 }
 
 QSet<QString>
