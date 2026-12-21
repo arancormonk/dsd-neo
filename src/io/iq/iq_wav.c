@@ -854,8 +854,8 @@ wav_fmt_layout(const wav_walk* w, uint16_t channels, uint16_t bits, uint16_t val
         }
     } else if (channels == 1U) {
         wav_set_error(err_buf, err_buf_size,
-                      "WAV '%s' has 1 channel: I/Q replay needs 2 (I, then Q); decode an audio WAV with -i '%s'",
-                      w->path, w->path);
+                      "WAV '%s' has 1 channel: I/Q replay needs 2 (I, then Q); decode an audio WAV with -i <file>",
+                      w->path);
         return DSD_IQ_ERR_UNSUPPORTED_FMT;
     }
     if (!w->real_if && channels != 2U) {

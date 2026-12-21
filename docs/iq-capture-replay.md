@@ -222,7 +222,7 @@ dsd-neo -fT --iq-replay SDRSharp_20261015_123456Z_426700000Hz_IQ.wav
 What it reads:
 
 - Exactly two channels: the first is I, the second Q. A one-channel WAV is refused with a pointer to audio input
-  (`WAV 'x.wav' has 1 channel: I/Q replay needs 2 (I, then Q); decode an audio WAV with -i 'x.wav'`); a WAV of more
+  (`WAV 'x.wav' has 1 channel: I/Q replay needs 2 (I, then Q); decode an audio WAV with -i <file>`); a WAV of more
   channels is refused too.
 - 8-bit unsigned PCM, 16-, 24- or 32-bit signed PCM, or 32- or 64-bit IEEE float, in a plain `fmt` chunk or a
   `WAVE_FORMAT_EXTENSIBLE` one whose subformat is PCM or IEEE float (its valid bits may be fewer than the container's).
