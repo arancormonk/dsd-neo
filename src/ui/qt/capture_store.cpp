@@ -938,13 +938,13 @@ CaptureStore::liveLimitReached() const {
 }
 
 QVariantMap
-CaptureStore::overlaid(const QVariantMap& row, bool busy, bool known, const QStringList& heldIds,
+CaptureStore::overlaid(const QVariantMap& row, bool busy, bool known, const QStringList& heldNow,
                        const QString& live) const {
     QVariantMap shown = row;
     const QString id = row.value(QStringLiteral("id")).toString();
     const bool complete = row.value(QStringLiteral("state")).toString() == QLatin1String("complete");
     const bool held = row.value(QStringLiteral("state")).toString() == QLatin1String("held");
-    shown.insert(QStringLiteral("protected"), !known || held || heldIds.contains(id) || (!complete && busy));
+    shown.insert(QStringLiteral("protected"), !known || held || heldNow.contains(id) || (!complete && busy));
     const QString ended = m_endNotices.value(id);
     if (!ended.isEmpty()) {
         shown.insert(QStringLiteral("endNotice"), ended);

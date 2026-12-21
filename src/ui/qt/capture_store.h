@@ -219,7 +219,7 @@ class CaptureStore : public QObject {
     void takeListing(quint64 generation, const Listing& listing);
     void pollLive();
     QString liveId() const;
-    QVariantMap overlaid(const QVariantMap& row, bool busy, bool known, const QStringList& heldIds,
+    QVariantMap overlaid(const QVariantMap& row, bool busy, bool known, const QStringList& heldNow,
                          const QString& live) const;
     void takeLiveSize(qint64 size, qint64 free);
     /* The capture folder @p path is in, when it is one of the roots' folders, else "". */
