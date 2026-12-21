@@ -341,6 +341,15 @@ it refuses ends with exit code 1 and a message that names the option or the argu
   A WAV file's header rate holds for that file only:
   an input switch away from it (Input > Switch source in the terminal UI) opens the next file, UDP or TCP input at the
   `-s` rate again (Pulse opens at its own capture rate, as at startup).
+  Known limits while a session runs: the starting timing is right for the rate the input opens at, but a change of
+  sample rate under a running session can leave the timing off, and restarting the session puts it right.
+  Switching to an audio file or input of another sample rate, or loading a config that reopens one and names no
+  decode mode, rescales a rounded value: DMR under `-fs` taken from a 32 kHz file to a 48 kHz file runs on 11
+  samples per symbol where 10 is right, and a single-protocol session does not recover from that. A config that
+  moves a WAV session to a symbol capture leaves the capture at the WAV's header rate when that differs from the
+  configured one. On a radio input or an I/Q replay, changing the DSP bandwidth is followed by the decoder on its
+  own, except under a manual modulation lock such as `-mc`: the lock keeps the frame-sync hunt from retiming, so
+  DMR under `-mc` after a change from 48 kHz to 24 kHz is read at 2400 symbols/s until the session is restarted.
 - The analog outputs always run at 48 kHz: the analog and source monitor (local audio, the UDP analog stream, and
   `-o -` in the analog monitor modes), the `-6` raw WAV and EDACS analog voice. Audio input at another rate is converted, so it plays at the input's speed.
   8, 9.6, 12, 16 and 24 kHz input reaches the decoder at 48 kHz already. Any other rate from 1 kHz to 768 kHz (44.1,
@@ -3201,6 +3210,9 @@ setting, shown apart from what is received, and it is off by default: then the o
   input's rate when it opens, like a preset's (`-m2 -fa -s 96000` on a 96 kHz file starts on 16 samples per symbol,
   as its 48 kHz form starts on 8). The last timing choice wins: a later preset with one symbol rate sets its own
   (`-m3 -f2` starts on the 6000 timing, `-m2 -fs` on DMR's), while Auto and `-ft` keep the manual one, as above.
+  A known limit: a manual selector keeps its frame-sync profile and its modulation lock when a later option chooses
+  another protocol, so `-m2 -fs` and `-fs -m2 -mc` find no DMR. Give the selector for the protocol that is decoded,
+  or leave it out.
   Each takes exactly one letter: any other value (another letter,
   an empty one, or more than one character) is refused (exit code 1) before it changes a setting, as is a `-x` value
   other than one of `x`, `r`, `d` or `z`.
