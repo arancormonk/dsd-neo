@@ -17,11 +17,12 @@ import java.io.InputStream
  * The strict pair policy of an I/Q capture's Save (#940): its data file and its sidecar, both required, read as the
  * capture store selected them. RecordingExport writes them into one ZIP and asks this at every step.
  *
- * Each file is opened once, never through a link at its name ([RecordingDescriptor.open]), and must be the file
- * selected (size and modification time); its device and inode are taken from the descriptor then. After its entry is
- * copied, the bytes read must be its size, its descriptor must still say so, and its name must still lead to that file.
- * Before the document is kept, and before a Download-folder row is published, both names must still lead to the files
- * read, unchanged. Anything else ([Broken]) fails the whole transfer.
+ * One baseline: [openBoth], at the start of the save, opens both files, never through a link at their names
+ * ([RecordingDescriptor.open]), and takes each one's identity (device, inode, size, modification time) from the very
+ * fstat() of the opened descriptor that was compared with the selection. Every later check compares with exactly that
+ * baseline: after each entry is copied, the bytes read must be its size, its descriptor's fstat() must equal it, and
+ * its name's lstat() must too; before the document is kept, and before a Download-folder row is published, both names
+ * must. Anything else ([Broken]) fails the whole transfer.
  */
 internal class CapturePair(private val paths: List<String>, private val selected: List<RecordingExport.Selected>) {
     /** [path] is gone ([gone]) or is not the file selected and read: the whole transfer is abandoned. */
@@ -31,10 +32,14 @@ internal class CapturePair(private val paths: List<String>, private val selected
     /** A file as one stat saw it: what stays the same while it is the same file, unchanged. */
     private data class Identity(val device: Long, val inode: Long, val size: Long, val seconds: Long, val nanos: Long)
 
-    /** One file opened: its descriptor, as it was at the open, and the bytes read from it. */
+    /** One file opened at the start: its descriptor, its baseline, and the bytes read from it. */
     private class Opened(val fd: FileDescriptor, val identity: Identity) {
         @Volatile
         var read = 0L
+
+        /** The stream [open] handed out owns [fd] and closes it; until then [close] does. */
+        @Volatile
+        var streamed = false
     }
 
     private val opened = arrayOfNulls<Opened>(paths.size)
@@ -50,30 +55,32 @@ internal class CapturePair(private val paths: List<String>, private val selected
             data.parent != null && data.parent == sidecar.parent
     }
 
-    /** Open [path], one of the pair, to read: [Broken] when it is gone or not the file selected. */
+    /**
+     * Open both files before either is read, each the file selected: [Broken] at the first that is gone or is not. The
+     * baseline is the checked fstat() of each, nothing read later.
+     */
+    fun openBoth() {
+        for ((index, path) in paths.withIndex()) {
+            val want = selected[index]
+            when (val result = RecordingDescriptor.open(path, want.size, want.seconds, want.nanos)) {
+                is RecordingDescriptor.Result.Opened -> opened[index] = Opened(result.fd, identityOf(result.stat))
+                RecordingDescriptor.Result.Gone -> throw Broken(path, gone = true)
+                RecordingDescriptor.Result.Changed -> throw Broken(path, gone = false)
+            }
+        }
+    }
+
+    /** [path]'s descriptor [openBoth] opened, to read once. */
     fun open(path: String): InputStream {
-        val index = paths.indexOf(path)
-        check(index >= 0 && opened[index] == null) { "not a file of this pair, or opened twice: $path" }
-        val want = selected[index]
-        val fd = when (val result = RecordingDescriptor.open(path, want.size, want.seconds, want.nanos)) {
-            is RecordingDescriptor.Result.Opened -> result.fd
-            RecordingDescriptor.Result.Gone -> throw Broken(path, gone = true)
-            RecordingDescriptor.Result.Changed -> throw Broken(path, gone = false)
-        }
-        val identity = try {
-            identityOf(Os.fstat(fd))
-        } catch (e: ErrnoException) {
-            RecordingDescriptor.close(fd)
-            throw Broken(path, gone = false)
-        }
-        val entry = Opened(fd, identity)
-        opened[index] = entry
-        return PairInputStream(path, entry)
+        val entry = opened.getOrNull(paths.indexOf(path))
+        check(entry != null && !entry.streamed) { "not a file of this pair, not opened, or read twice: $path" }
+        entry.streamed = true
+        return RecordingExport.pairStream(path, PairInputStream(path, entry))
     }
 
     /**
      * [path]'s entry is written, its stream not closed yet: every byte of the file selected was read, its descriptor
-     * still says so, and its name still leads to it.
+     * still says what the baseline says, and its name still leads to it.
      */
     fun entryDone(path: String) {
         val entry = opened.getOrNull(paths.indexOf(path)) ?: throw Broken(path, gone = false)
@@ -88,7 +95,7 @@ internal class CapturePair(private val paths: List<String>, private val selected
         checkName(path, entry)
     }
 
-    /** Both names still lead to the files read, unchanged: [Broken] at the first that does not. */
+    /** Both names still lead to the baseline's files, unchanged: [Broken] at the first that does not. */
     fun verifyBoth() {
         for ((index, path) in paths.withIndex()) {
             checkName(path, opened[index] ?: throw Broken(path, gone = false))
@@ -101,6 +108,16 @@ internal class CapturePair(private val paths: List<String>, private val selected
         true
     } catch (e: Broken) {
         false
+    }
+
+    /** Close every descriptor no stream took over. */
+    fun close() {
+        for (entry in opened) {
+            if (entry != null && !entry.streamed) {
+                entry.streamed = true
+                RecordingDescriptor.close(entry.fd)
+            }
+        }
     }
 
     private fun checkName(path: String, entry: Opened) {

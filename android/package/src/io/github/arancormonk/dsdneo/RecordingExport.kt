@@ -100,6 +100,10 @@ object RecordingExport {
     @Volatile
     internal var pairRead: (String, Long) -> Unit = { _, _ -> }
 
+    /** What a capture pair's file is read through; a test wraps it to end a read early on an unchanged file. */
+    @Volatile
+    internal var pairStream: (String, InputStream) -> InputStream = { _, input -> input }
+
     /** A capture pair's ZIP reached [pairZipLimit]. */
     private class ZipTooLargeException : IOException("the ZIP would need Zip64")
 
@@ -183,6 +187,7 @@ object RecordingExport {
                 result = settled(resolver, transfer, uriText, result, pair)
             }
         } finally {
+            pair?.close()
             synchronized(lock) {
                 if (current === transfer) current = null
             }
@@ -231,7 +236,10 @@ object RecordingExport {
         result: Int,
         pair: CapturePair?,
     ): Int {
-        val current = { selectionCurrent(transfer.id) && pair?.stands() != false }
+        // A capture pair's cancel is asked last, after its files' checks, right before the row is published.
+        val current = {
+            selectionCurrent(transfer.id) && (pair == null || (pair.stands() && !transfer.signal.isCanceled))
+        }
         val stands = DownloadsSave.settle(resolver, uriText, result == DONE, transfer.signal, current)
         return when {
             result != DONE || stands -> result
@@ -273,6 +281,15 @@ object RecordingExport {
             Log.w(TAG, "call recordings were read again since they were selected; the document is left as it was")
             return CHANGED
         }
+        // A capture's two files are opened, and their baseline taken, before the document is touched: a pair already
+        // gone or changed leaves the document the user picked as it was.
+        try {
+            pair?.openBoth()
+        } catch (e: CapturePair.Broken) {
+            Log.w(TAG, "an I/Q capture file went or changed before it was saved; the document is left as it was", e)
+            missing += e.path
+            return if (e.gone) MISSING else CHANGED
+        }
         val write = try {
             DocumentCopies.beginWrite(resolver, request.uriText, transfer.signal) ?: return FAILED
         } catch (e: Exception) {
@@ -301,8 +318,8 @@ object RecordingExport {
             write.finish(counted.count) {
                 if (!selectionCurrent(transfer.id)) throw SelectionStaleException()
                 if (pair != null) {
-                    steps.check() // a capture's Save cancelled while the document synced keeps nothing
                     pair.verifyBoth()
+                    steps.check() // last before the close: a capture's Save cancelled until here keeps nothing
                 }
             }
             DONE

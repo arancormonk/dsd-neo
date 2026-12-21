@@ -293,9 +293,9 @@ private fun transfer(uri: String, paths: Array<String> = recording(100), id: Lon
     RecordingExport.transfer(rows, id, paths, Array(paths.size) { "a.wav" }, selected(paths), uri, true)[0].toInt()
 
 /**
- * #940: an I/Q capture's Save into a Download-folder row is published only while both files are still the ones read:
- * the data file replaced (same bytes, same time) after the document was kept and before the publication leaves the
- * row unpublished and deleted, and the save is told as changed.
+ * #940: an I/Q capture's Save into a Download-folder row is published only while both files are still the ones read
+ * and no Cancel came: the data file replaced (same bytes, same time), or a Cancel, at the publication's own checks
+ * leaves the row unpublished and deleted.
  */
 private fun aCapturePairChangedBeforePublicationIsNotPublished() {
     val folder = File(scratch, "20261220-101500Z-1").apply { mkdirs() }
@@ -309,27 +309,49 @@ private fun aCapturePairChangedBeforePublicationIsNotPublished() {
     val kept = row("capture.zip")
     check(save(kept)[0].toInt() == RecordingExport.DONE && publishedOnly(kept)) { "a capture pair is saved and published" }
 
-    // The fifth selection check is the one the publication asks, on DownloadsSave's worker: the data file is replaced
-    // just before the pair is checked there.
-    var asked = 0
-    RecordingExport.selectionCurrent = {
-        if (++asked == 5) {
+    // At the publication step itself: the pair's checks there run on DownloadsSave's worker, after the document was
+    // closed. The data file is replaced (same bytes, same time) at the first of them.
+    val worker = DownloadsSave.worker.submit(java.util.concurrent.Callable { Thread.currentThread() }).get(5, TimeUnit.SECONDS)
+    var reached = false
+    Os.lstatHook = { path ->
+        if (Thread.currentThread() === worker && path == data.path && !reached) {
+            reached = true
             val time = Files.getLastModifiedTime(data.toPath())
             val other = File(folder, "replacement")
             other.writeBytes(data.readBytes())
             Files.setLastModifiedTime(other.toPath(), time)
             Files.move(other.toPath(), data.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING, java.nio.file.StandardCopyOption.ATOMIC_MOVE)
         }
-        true
     }
     try {
         val replaced = row("replaced.zip")
         val answer = save(replaced)
-        check(answer[0].toInt() == RecordingExport.CHANGED && asked >= 5) { "a pair changed before its publication: ${answer.toList()}" }
+        check(reached) { "the replacement came at the publication" }
+        check(answer[0].toInt() == RecordingExport.CHANGED) { "a pair changed at its publication: ${answer.toList()}" }
         drainWorker()
         check(deleted(replaced) && "update $replaced" !in rows.callsFor(replaced)) { "and its row is not published" }
     } finally {
-        RecordingExport.selectionCurrent = { true }
+        Os.lstatHook = {}
+    }
+
+    // A Cancel during the publication's pair checks: asked again after them, right before the row is published.
+    var cancelled = false
+    val id = ++nextId
+    Os.lstatHook = { path ->
+        if (Thread.currentThread() === worker && path == data.path && !cancelled) {
+            cancelled = true
+            RecordingExport.cancel(id)
+        }
+    }
+    try {
+        val late = row("late.zip")
+        val answer = RecordingExport.transfer(rows, id, paths, names, selected(paths), late, true, RecordingExport.POLICY_CAPTURE_PAIR)
+        check(cancelled) { "the cancel came at the publication" }
+        check(answer[0].toInt() == RecordingExport.CANCELLED) { "a cancel at the publication cancels: ${answer.toList()}" }
+        drainWorker()
+        check(deleted(late) && "update $late" !in rows.callsFor(late)) { "and its row is not published" }
+    } finally {
+        Os.lstatHook = {}
     }
 }
 

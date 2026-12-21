@@ -86,8 +86,15 @@ object Os {
 
     // The name itself, never a link's target, read with the JDK's basic attributes (every platform's JDK has them):
     // the regular-file mode bit, size and the modification time to the nanosecond where the file system keeps it.
+    // Called with the path before each lstat(); a test acts at a check (cancel, replace a file) through it.
+    @Volatile
+    var lstatHook: (String) -> Unit = {}
+
     @JvmStatic
-    fun lstat(path: String): StructStat = statOf("lstat", path)
+    fun lstat(path: String): StructStat {
+        lstatHook(path)
+        return statOf("lstat", path)
+    }
 
     // Each descriptor open() gave, with its stream (which keeps it open) and the file as it was opened, which fstat()
     // gives: the JDK reads no attributes of a descriptor, and a name replaced after the open leaves these as they were.

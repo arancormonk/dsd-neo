@@ -8,6 +8,7 @@ package io.github.arancormonk.dsdneo
 import android.system.ErrnoException
 import android.system.Os
 import android.system.OsConstants
+import android.system.StructStat
 import java.io.File
 import java.io.FileDescriptor
 
@@ -18,8 +19,8 @@ import java.io.FileDescriptor
 internal object RecordingDescriptor {
     /** What [open] found. */
     sealed class Result {
-        /** The file, open read-only; the caller closes [fd] (see [close]). */
-        class Opened(val fd: FileDescriptor) : Result()
+        /** The file, open read-only, and [stat], the fstat() of it that was checked; the caller closes [fd]. */
+        class Opened(val fd: FileDescriptor, val stat: StructStat) : Result()
 
         /** No file at the name, in a folder that is there. */
         object Gone : Result()
@@ -44,18 +45,18 @@ internal object RecordingDescriptor {
             // I/O error: not the file listed as far as can be told, and the store looks again.
             return if (e.errno == OsConstants.ENOENT && parentIsFolder(path)) Result.Gone else Result.Changed
         }
-        val same = try {
-            val stat = Os.fstat(fd)
-            OsConstants.S_ISREG(stat.st_mode) && stat.st_size == size &&
-                stat.st_mtim.tv_sec == seconds && stat.st_mtim.tv_nsec == nanos
+        val stat = try {
+            Os.fstat(fd)
         } catch (e: ErrnoException) {
-            false
+            null
         }
-        if (!same) {
+        val same = stat != null && OsConstants.S_ISREG(stat.st_mode) && stat.st_size == size &&
+            stat.st_mtim.tv_sec == seconds && stat.st_mtim.tv_nsec == nanos
+        if (!same || stat == null) {
             close(fd)
             return Result.Changed
         }
-        return Result.Opened(fd)
+        return Result.Opened(fd, stat)
     }
 
     /** Close [fd], quietly: a read-only descriptor has nothing to lose. */

@@ -193,6 +193,97 @@ private fun aShortOrLongerEntryFailsTheWholeSave() {
     }
 }
 
+/**
+ * One baseline, taken before either entry is read: the sidecar replaced (same bytes, same time) while the data file is
+ * copied is a new inode under its name, so the save is changed, and what was read is the file selected.
+ */
+private fun aSecondEntryReplacedDuringTheFirstFailsTheWholeSave() {
+    val provider = Provider()
+    val capture = Capture()
+    val uri = provider.add()
+    var replaced = false
+    val answer = whileReading({ path, _ ->
+        if (path == capture.data.path && !replaced) {
+            replaced = true
+            replaceInPlace(capture.sidecar)
+        }
+    }) { save(provider, capture, uri) }
+    check(replaced) { "the sidecar was replaced while the data file was read" }
+    check(answer.toList() == listOf(RecordingExport.CHANGED.toString(), capture.sidecar.path)) {
+        "changed, naming the sidecar: ${answer.toList()}"
+    }
+    checkNothingKept(provider, uri, "a second entry replaced during the first")
+}
+
+/** A read that ends early on a file whose identity never changes: the bytes read are not its size. */
+private fun anEarlyEndOfAnUnchangedFileFailsTheWholeSave() {
+    val provider = Provider()
+    val capture = Capture()
+    val uri = provider.add()
+    RecordingExport.pairStream = { path, input ->
+        if (path != capture.data.path) {
+            input
+        } else {
+            object : java.io.FilterInputStream(input) {
+                private var given = 0
+
+                override fun read(b: ByteArray, off: Int, len: Int): Int {
+                    if (given >= DocumentTransfer.CHUNK_BYTES) return -1
+                    val n = super.read(b, off, minOf(len, DocumentTransfer.CHUNK_BYTES - given))
+                    if (n > 0) given += n
+                    return n
+                }
+            }
+        }
+    }
+    val answer = try {
+        save(provider, capture, uri)
+    } finally {
+        RecordingExport.pairStream = { _, input -> input }
+    }
+    check(answer.toList() == listOf(RecordingExport.CHANGED.toString(), capture.data.path)) {
+        "an early end is changed, naming the file: ${answer.toList()}"
+    }
+    checkNothingKept(provider, uri, "an early end")
+}
+
+/** A cancel during the last pair check before the document is closed keeps nothing. */
+private fun aCancelDuringTheFinalCheckKeepsNothing() {
+    val provider = Provider()
+    val capture = Capture()
+    val uri = provider.add()
+    val id = ++nextId
+    var synced = false
+    var cancelledInCheck = false
+    Os.fsyncHook = { synced = true }
+    Os.lstatHook = { path ->
+        if (synced && path == capture.sidecar.path && !cancelledInCheck) {
+            cancelledInCheck = true
+            RecordingExport.cancel(id)
+        }
+    }
+    val answer = try {
+        save(provider, capture, uri, id = id)
+    } finally {
+        Os.fsyncHook = {}
+        Os.lstatHook = {}
+    }
+    check(cancelledInCheck) { "the cancel came during the check after the sync" }
+    check(result(answer) == RecordingExport.CANCELLED) { "a cancel during the final check cancels: ${answer.toList()}" }
+    checkNothingKept(provider, uri, "a cancel during the final check")
+}
+
+/** A pair already changed when the save starts leaves the document the user picked untouched. */
+private fun aPairChangedBeforeTheStartLeavesTheDocumentAlone() {
+    val provider = Provider()
+    val capture = Capture()
+    capture.sidecar.appendBytes(byteArrayOf(1))
+    val uri = provider.add()
+    val answer = save(provider, capture, uri)
+    check(answer.toList() == listOf(RecordingExport.CHANGED.toString(), capture.sidecar.path)) { "changed: ${answer.toList()}" }
+    check(provider.calls.none { it.endsWith(uri) }) { "the document is never opened" }
+}
+
 /** While the document syncs: a cancel, or a file replaced, keeps nothing. */
 private fun aCancelOrAChangeDuringTheSyncKeepsNothing() {
     val provider = Provider()
@@ -287,6 +378,10 @@ fun main() {
         aFirstEntryReplacedDuringTheSecondFailsTheWholeSave()
         aShortOrLongerEntryFailsTheWholeSave()
         aCancelOrAChangeDuringTheSyncKeepsNothing()
+        aSecondEntryReplacedDuringTheFirstFailsTheWholeSave()
+        anEarlyEndOfAnUnchangedFileFailsTheWholeSave()
+        aCancelDuringTheFinalCheckKeepsNothing()
+        aPairChangedBeforeTheStartLeavesTheDocumentAlone()
         theZipStopsBeforeItWouldNeedZip64()
         aCancelledTransferLeavesTheNextCaptureSaveAlone()
         check(ParcelFileDescriptor.openCount() == 0) { "every descriptor is closed: ${ParcelFileDescriptor.openCount()} open" }

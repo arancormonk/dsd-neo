@@ -63,8 +63,9 @@ private fun aShareOffersBothFilesReadOnlyWithoutACopy() {
     check(chooser.flags and Intent.FLAG_GRANT_READ_URI_PERMISSION != 0) { "the chooser carries the read grant" }
     val send = chooser.extras[Intent.EXTRA_INTENT] as Intent
     check(send.action == Intent.ACTION_SEND_MULTIPLE && send.type == "application/octet-stream") { "both files, as bytes" }
-    @Suppress("UNCHECKED_CAST")
-    val streams = send.extras[Intent.EXTRA_STREAM] as ArrayList<Uri>
+    val list = send.extras[Intent.EXTRA_STREAM] as? ArrayList<*> ?: error("the stream extra is a list")
+    check(list.all { it is Uri }) { "every stream is a URI: $list" }
+    val streams = list.filterIsInstance<Uri>()
     check(streams.map(::offeredFile).map(File::getPath) == paths.toList()) {
         "the stream list names the data file, then the sidecar, themselves, through the captures' provider: $streams"
     }
