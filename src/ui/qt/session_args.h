@@ -18,7 +18,6 @@
 #define DSD_NEO_SRC_UI_QT_SESSION_ARGS_H_
 
 #include <QByteArray>
-#include <QList>
 #include <QObject>
 #include <QString>
 #include <QStringList>
@@ -658,23 +657,16 @@ class SessionArgsBuilder : public QObject {
     Q_INVOKABLE QVariantMap start(const QVariantMap& system, DecoderHost* host, const QString& kind,
                                   qint64 expectedStopGeneration, qint64 expectedForegroundEpoch) const;
     /**
-     * @brief Issue #940: why Record I/Q or its Stop cannot replay the session the accepted start @p argvToken began,
-     * or empty when it can. A saved system's start (start() with kind "saved") keeps the argv it handed the host, with
-     * where a capture's six elements go, and answers its token as "argvToken"; any later start the builder makes that
-     * is not a replay of it forgets it. Refused when @p argvToken is not that start's, when its argv names a capture
-     * option, or when the argv with the capture is one the decoder's checks refuse. Nothing is stopped or written.
+     * @brief Issue #940: arm a one-shot I/Q capture into @p capturePath of at most @p maxMb MiB for the next start()
+     * (Record I/Q's restart). That start consumes it, started or not, whatever its kind: a saved system's start on an
+     * RTL-SDR, rtl_tcp or Airspy receiver carries `--iq-capture <path> --iq-capture-format auto --iq-capture-max-mb
+     * <maxMb>` where the builder puts them, once the capture admission (setCaptureAdmission(); none: every capture is
+     * refused) takes the path just before the host; any other start is refused with "iq-capture-route", and a
+     * refused admission with "iq-capture-space". Never stored with a map or a preference.
      */
-    Q_INVOKABLE QString replayRefusal(qint64 argvToken) const;
-    /**
-     * @brief Start the session of @p argvToken again as the host was given it (Record I/Q's replacement), carrying
-     * the expectations as the roam start() does: with a non-empty @p capturePath, with `--iq-capture <capturePath>
-     * --iq-capture-format auto --iq-capture-max-mb <maxMb>` where the builder puts them; without, the argv alone
-     * (Stop). Refused before the host is asked for replayRefusal()'s reasons ("error" "iq-capture-route"), an
-     * unreadable expectation ("stop-generation"), or a capture the admission (setCaptureAdmission(); none: every one)
-     * refuses ("iq-capture-space"). The result carries the new session's "argvToken" when it started.
-     */
-    Q_INVOKABLE QVariantMap replay(DecoderHost* host, qint64 argvToken, qint64 expectedStopGeneration,
-                                   qint64 expectedForegroundEpoch, const QString& capturePath, int maxMb) const;
+    Q_INVOKABLE void armCapture(const QString& capturePath, int maxMb) const;
+    /** @brief Drop an armed capture no start consumed. */
+    Q_INVOKABLE void disarmCapture() const;
 
     /** @brief Issue #940: the last check a capture start runs before the host: "" to start, else the store's code
      *  ("gone", "space", "unknownSpace"). */
@@ -825,25 +817,16 @@ class SessionArgsBuilder : public QObject {
     /* Both start()s: @p expects says whether the expectations are a roam's. */
     QVariantMap startSession(const QVariantMap& system, DecoderHost* host, const QString& kind, bool expects,
                              qint64 expectedStopGeneration, qint64 expectedForegroundEpoch) const;
-    /* Issue #940: after a start of @p kind that the host took (@p started), keep its argv @p args for a replay (a saved
-       system's, built from @p input with @p prefs) or forget the one kept; @return the token to answer, 0 for none. */
-    qint64 keepForReplay(bool started, const QString& kind, const QStringList& args, const QVariantMap& input,
-                         const SessionArgPrefs& prefs, const QString& profileUid) const;
-    /* The argv kept for @p argvToken with a capture of @p capturePath and @p maxMb inserted (none for an empty path). */
-    QStringList replayArgv(const QString& capturePath, int maxMb) const;
+    /* Issue #940: the armed capture's refusal for a start of @p input as @p kind, or empty with @p prefs given it. */
+    QVariantMap takeArmedCapture(const QVariantMap& input, const QString& kind, SessionArgPrefs* prefs) const;
 
-    /* The session a saved start began, as the host was given it (keepForReplay()). */
-    struct Replayable {
-        qint64 token = 0;
-        QStringList argv;
-        /* Where a capture's six elements go in argv; -1 when the builder could not tell. */
-        qsizetype captureAt = -1;
-        QString sourceType;
-        QString profileUid;
+    struct ArmedCapture {
+        QString path;
+        int maxMb = 0;
     };
 
-    mutable Replayable m_replayable;
-    mutable qint64 m_nextReplayToken = 0;
+    /* The one-shot capture the next start consumes (armCapture()). */
+    mutable ArmedCapture m_armed;
     const AppPrefs* m_prefs;
     const SavedSystemsModel* m_systems = nullptr;
     DecryptionProfileProvider* m_profiles = nullptr;

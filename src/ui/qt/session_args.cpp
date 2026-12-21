@@ -2017,14 +2017,21 @@ namespace {
    no receiver (chooses_other_input(): --iq-replay, -r, -fU, -fB, -fP; gate r5f, r5m). The
    app then judges nothing of the input it does not open: the decoder does, at start, as before the app receiver. A start
    the app receiver replaced runs on the receiver's options, written last. */
+/* The typed fields in the order the argv carries them (append_flag_args()): the decode flag, the system's extra options,
+   then the app's. */
+QString
+typed_input_fields(const QVariantMap& system, const SessionArgPrefs& prefs) {
+    return system.value(QStringLiteral("decodeFlag")).toString() + QLatin1Char(' ')
+           + system.value(QStringLiteral("extraArgs")).toString() + QLatin1Char(' ') + prefs.extraArgs;
+}
+
 bool
 typed_input_chosen(const QVariantMap& system, const SessionArgPrefs& prefs) {
     if (session_args_app_receiver_overridden(system)) {
         return false;
     }
     static const QRegularExpression whitespace(QStringLiteral("\\s+"));
-    const QString typed = system.value(QStringLiteral("decodeFlag")).toString() + QLatin1Char(' ')
-                          + system.value(QStringLiteral("extraArgs")).toString() + QLatin1Char(' ') + prefs.extraArgs;
+    const QString typed = typed_input_fields(system, prefs);
     bool replay = false;
     const QString spec = last_input_spec(typed.split(whitespace, Qt::SkipEmptyParts), &replay);
     // Gate r5f, r5m: the inputs that open no receiver at all, as a replaced start refuses them (-r's MBE files, the M17
@@ -2176,20 +2183,52 @@ fixed_stream_refusal(const QVariantMap& system, const SessionArgPrefs& prefs, QS
     return fixed_stream_file_error(system, message);
 }
 
+/* Whether the -i the typed fields choose, read as the decoder reads its argv (typed_input_fields(), the last -i getopt
+   reads), is an I/Q capture: never when they replay with --iq-replay, which the decoder opens instead, or when the app
+   receiver's options, written after them, choose the input. */
+bool
+typed_capture_input(const QVariantMap& system, const SessionArgPrefs& prefs) {
+    if (session_args_app_receiver_overridden(system)) {
+        return false;
+    }
+    bool replay = false;
+    const QString typed =
+        last_input_spec(typed_input_fields(system, prefs).split(ascii_whitespace(), Qt::SkipEmptyParts), &replay);
+    return !replay && is_iq_capture_name(typed);
+}
+
 /* Issue #940 (B6): a start whose input is an I/Q capture, which -i would play as raw audio: a file system's recording,
-   or the -i the typed fields @p prefs and @p system's extra options and decode flag choose (the last one getopt reads),
-   unless they replay with --iq-replay, which the decoder opens in its place. */
+   or the -i the typed fields choose (typed_capture_input()). */
 SessionArgsError
 capture_file_error(const QVariantMap& system, const SessionArgPrefs& prefs) {
     if (system.value(QStringLiteral("sourceType")).toString() == QLatin1String("file")
-        && is_iq_capture_name(system.value(QStringLiteral("filePath")).toString())) {
+        && is_iq_capture_name(system.value(QStringLiteral("filePath")).toString())
+        && !typed_input_chosen(system, prefs)) {
         return SessionArgsError::IqCaptureFile;
     }
-    const QString tokens = system.value(QStringLiteral("extraArgs")).toString() + QLatin1Char(' ') + prefs.extraArgs
-                           + QLatin1Char(' ') + system.value(QStringLiteral("decodeFlag")).toString();
+    return typed_capture_input(system, prefs) ? SessionArgsError::IqCaptureFile : SessionArgsError::None;
+}
+
+QString capture_input_owner(const QVariantMap& system, const SessionArgPrefs& prefs);
+
+/* IqCaptureFile, with the sentence for the field that chose the capture when that is the app's extra options. */
+SessionArgsError
+capture_file_refusal(const QVariantMap& system, const SessionArgPrefs& prefs, QString* message) {
+    if (message != nullptr && capture_input_owner(system, prefs) == QLatin1String("appExtras")) {
+        *message =
+            QStringLiteral("The Extra decoder arguments in Settings choose an I/Q capture as the input, which -i "
+                           "reads as audio. Remove that -i in Settings, or replay the capture with --iq-replay.");
+    }
+    return SessionArgsError::IqCaptureFile;
+}
+
+/* Who mends an I/Q capture input: the app's extra options when the -i they hold is the one that wins (they come last
+   in the argv), else the source. */
+QString
+capture_input_owner(const QVariantMap& system, const SessionArgPrefs& prefs) {
     bool replay = false;
-    const QString typed = last_input_spec(tokens.split(ascii_whitespace(), Qt::SkipEmptyParts), &replay);
-    return !replay && is_iq_capture_name(typed) ? SessionArgsError::IqCaptureFile : SessionArgsError::None;
+    const QString app = last_input_spec(prefs.extraArgs.split(ascii_whitespace(), Qt::SkipEmptyParts), &replay);
+    return !app.isEmpty() && typed_capture_input(system, prefs) ? QStringLiteral("appExtras") : QStringLiteral("item");
 }
 
 void
@@ -2406,7 +2445,7 @@ build_refusal(const QVariantMap& system, const SessionArgPrefs& prefs, QString* 
         return fileError;
     }
     if (capture_file_error(system, prefs) != SessionArgsError::None) {
-        return SessionArgsError::IqCaptureFile;
+        return capture_file_refusal(system, prefs, message);
     }
     if (!prefs.iqCapturePath.isEmpty() && prefs.iqCaptureMaxMb <= 0) {
         return SessionArgsError::IqCaptureRequest;
@@ -2597,7 +2636,7 @@ session_args_preflight_error(const QVariantMap& map, const SessionArgPrefs& pref
         return fixedError;
     }
     if (capture_file_error(system, typed) != SessionArgsError::None) {
-        return SessionArgsError::IqCaptureFile;
+        return capture_file_refusal(system, typed, message);
     }
     return source_preflight(system, typed, message);
 }
@@ -2840,6 +2879,11 @@ session_args_error_owner(SessionArgsError error, const QVariantMap& system, cons
         case SessionArgsError::ReceiverOptionAppExtras:
         case SessionArgsError::ReceiverArgsAppExtras: return QStringLiteral("appExtras");
         case SessionArgsError::FixedStreamInput: return fixed_stream_owner(system, prefs);
+        case SessionArgsError::IqCaptureFile: {
+            // Issue #940: the field whose -i names the capture (as the argv carries the fields).
+            const TypedInputs typed = typed_inputs(system, prefs);
+            return capture_input_owner(typed.system, typed.prefs);
+        }
         case SessionArgsError::ExtraStructure: {
             // Issue #1044: the field the decoder's check found the fault in.
             SessionArgsError built = SessionArgsError::None;
@@ -3152,107 +3196,41 @@ capture_space_text(const QString& code) {
     return QStringLiteral("The I/Q capture's folder is no longer there. Try Record I/Q again.");
 }
 
-/* A path no capture is ever given: where it lands in a build shows where a capture's elements go. */
-constexpr const char* kCapturePlacement = "/dsd-neo-capture-placement.iq";
-
 } // namespace
 
-qint64
-SessionArgsBuilder::keepForReplay(bool started, const QString& kind, const QStringList& args, const QVariantMap& input,
-                                  const SessionArgPrefs& prefs, const QString& profileUid) const {
-    if (!started) {
-        return 0;
-    }
-    m_replayable = Replayable();
-    if (kind != QLatin1String("saved")) {
-        return 0;
-    }
-    // The same build with a capture: where its elements land, and the argv it leaves without them.
-    SessionArgPrefs placed = prefs;
-    placed.iqCapturePath = QString::fromLatin1(kCapturePlacement);
-    placed.iqCaptureMaxMb = 1;
-    SessionArgsError error = SessionArgsError::None;
-    // The saved channels file the start wrote, as its argv names it.
-    QVariantMap built = input;
-    const qsizetype channels = args.indexOf(QStringLiteral("--dmr-chan-overrides"));
-    if (channels >= 0 && channels + 1 < args.size()) {
-        built.insert(QStringLiteral("dmrChanOverridesPath"), args.at(channels + 1));
-    }
-    QStringList withCapture = buildArgs(built, placed, &error);
-    const qsizetype at = withCapture.indexOf(QStringLiteral("--iq-capture"));
-    if (at >= 0 && at + 6 <= withCapture.size()) {
-        withCapture.remove(at, 6);
-    }
-    m_replayable.token = ++m_nextReplayToken;
-    m_replayable.argv = args;
-    m_replayable.captureAt = at >= 0 && withCapture == args ? at : -1;
-    m_replayable.sourceType = input.value(QStringLiteral("sourceType")).toString();
-    m_replayable.profileUid = profileUid;
-    return m_replayable.token;
+void
+SessionArgsBuilder::armCapture(const QString& capturePath, int maxMb) const {
+    m_armed = ArmedCapture{capturePath, maxMb};
 }
 
-QStringList
-SessionArgsBuilder::replayArgv(const QString& capturePath, int maxMb) const {
-    QStringList args = m_replayable.argv;
-    if (!capturePath.isEmpty()) {
-        SessionArgPrefs prefs;
-        prefs.iqCapturePath = capturePath;
-        prefs.iqCaptureMaxMb = maxMb;
-        QStringList capture;
-        append_capture_args(capture, prefs);
-        for (qsizetype i = 0; i < capture.size(); ++i) {
-            args.insert(m_replayable.captureAt + i, capture.at(i));
-        }
-    }
-    return args;
-}
-
-QString
-SessionArgsBuilder::replayRefusal(qint64 argvToken) const {
-    if (argvToken <= 0 || argvToken != m_replayable.token || m_replayable.argv.isEmpty()) {
-        return QStringLiteral("DSD-neo no longer knows how this session was started, so it can't restart it with a "
-                              "capture. Stop and start it again to record I/Q.");
-    }
-    if (m_replayable.captureAt < 0
-        || session_args_capture_extra_error(m_replayable.argv.join(QLatin1Char(' '))) != SessionArgsError::None
-        || !session_args_argv_sound(replayArgv(QString::fromLatin1(kCapturePlacement), 1))) {
-        return QStringLiteral("This session's arguments can't carry an I/Q capture. Stop and start it again to record "
-                              "I/Q.");
-    }
-    return {};
+void
+SessionArgsBuilder::disarmCapture() const {
+    m_armed = ArmedCapture();
 }
 
 QVariantMap
-SessionArgsBuilder::replay(DecoderHost* host, qint64 argvToken, qint64 expectedStopGeneration,
-                           qint64 expectedForegroundEpoch, const QString& capturePath, int maxMb) const {
-    const QString refusal = replayRefusal(argvToken);
-    if (host == nullptr || !refusal.isEmpty()) {
-        return start_refused(QStringLiteral("iq-capture-route"), refusal);
+SessionArgsBuilder::takeArmedCapture(const QVariantMap& input, const QString& kind, SessionArgPrefs* prefs) const {
+    const ArmedCapture armed = m_armed;
+    m_armed = ArmedCapture(); // one start, started or not
+    if (armed.path.isEmpty()) {
+        return {};
     }
-    if (expectation_unreadable(true, expectedStopGeneration, expectedForegroundEpoch)) {
-        return start_refused(QStringLiteral("stop-generation"), DecoderHost::stopGenerationUnreadableText());
+    const QString source = input.value(QStringLiteral("sourceType")).toString();
+    const bool route =
+        kind == QLatin1String("saved")
+        && (source == QLatin1String("usb") || source == QLatin1String("rtltcp") || source == QLatin1String("airspy"));
+    if (!route || armed.maxMb <= 0) {
+        return start_refused(QStringLiteral("iq-capture-route"),
+                             QStringLiteral("Record I/Q works on a saved system on an RTL-SDR, rtl_tcp or Airspy "
+                                            "receiver. Start one, then try again."));
     }
-    if (!capturePath.isEmpty()) {
-        const QString code = m_captureAdmission ? m_captureAdmission(capturePath, maxMb) : QStringLiteral("gone");
-        if (!code.isEmpty()) {
-            return start_refused(QStringLiteral("iq-capture-space"), capture_space_text(code));
-        }
+    const QString code = m_captureAdmission ? m_captureAdmission(armed.path, armed.maxMb) : QStringLiteral("gone");
+    if (!code.isEmpty()) {
+        return start_refused(QStringLiteral("iq-capture-space"), capture_space_text(code));
     }
-    host->noteStartAttempt(m_replayable.sourceType);
-    const bool started =
-        host->startWithStopExpectation(replayArgv(capturePath, maxMb), expectedStopGeneration, expectedForegroundEpoch);
-    QVariantMap result{{QStringLiteral("ok"), true},
-                       {QStringLiteral("started"), started},
-                       {QStringLiteral("superseded"), !started && host->startSuperseded()}};
-    if (started) {
-        // The same session again: a later Record or Stop replays the same argv, under the new session's token.
-        m_replayable.token = ++m_nextReplayToken;
-        result.insert(QStringLiteral("argvToken"), m_replayable.token);
-        if (host->sessionActive() && m_profiles) {
-            m_profiles->retainForSession(m_replayable.profileUid);
-        }
-    }
-    return result;
+    prefs->iqCapturePath = armed.path;
+    prefs->iqCaptureMaxMb = armed.maxMb;
+    return {};
 }
 
 QVariantMap
@@ -3271,6 +3249,11 @@ SessionArgsBuilder::startSession(const QVariantMap& system, DecoderHost* host, c
     // Issue #924: one prefs snapshot for the whole start: the receiver it runs on, every build and the verdict.
     SessionArgPrefs prefs = session_args_prefs(m_prefs);
     const QVariantMap input = resolved(system, prefs);
+    // Issue #940: the capture Record I/Q armed rides this start only; checked before any build begins a recording.
+    QVariantMap refused = takeArmedCapture(input, kind, &prefs);
+    if (!refused.isEmpty()) {
+        return refused;
+    }
     const QStringList args =
         buildForStart(input, &prefs, host, kind, &error, &recording, &channelsUid, &profileError, &fault);
     auto result = verdict(error, input, prefs, profileError, &fault);
@@ -3290,8 +3273,6 @@ SessionArgsBuilder::startSession(const QVariantMap& system, DecoderHost* host, c
                     : host->start(args));
     endUnstartedRecording(recording, started, host);
     result.insert(QStringLiteral("started"), started);
-    result.insert(QStringLiteral("argvToken"),
-                  keepForReplay(started, kind, args, input, prefs, system.value("decryptionProfileUid").toString()));
     if (expects) {
         // Only the host's answer to this start: a flag left from an earlier one says nothing of a build error.
         result.insert(QStringLiteral("superseded"), asked && !started && host->startSuperseded());

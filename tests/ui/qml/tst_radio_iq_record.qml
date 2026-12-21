@@ -22,6 +22,7 @@ Item {
         property real liveBytes: -1
         property real liveElapsedMs: 0
         property real liveLimitBytes: 0
+        property bool liveStalled: false
     }
 
     QtObject {
@@ -37,6 +38,7 @@ Item {
         property string notice: ""
         property string endedReason: ""
         property string limitText: "1 GiB"
+        property int sessionSerial: 3
         property int records: 0
         property int stops: 0
         function record() {
@@ -72,6 +74,7 @@ Item {
             fakeStore.liveBytes = -1;
             fakeStore.liveElapsedMs = 0;
             fakeStore.liveLimitBytes = 0;
+            fakeStore.liveStalled = false;
             sheet.iqRecorder = fakeRecorder;
             sheet.open();
         }
@@ -98,7 +101,7 @@ Item {
         function test_idle_says_what_it_does_and_records() {
             var r = row();
             verify(r.visible && r.enabled && !r.checked);
-            compare(r.subtitle, "Saves this receiver's raw signal, up to 1 GiB, to replay later. Turning it on or off restarts the session.");
+            compare(r.subtitle, "Saves this receiver's raw signal, up to 1 GiB, to replay later. Turning it on or off restarts the system with its current settings.");
             compare(r.Accessible.role, Accessible.Switch);
             compare(r.Accessible.name, "Record I/Q");
             r.activate();
@@ -175,12 +178,59 @@ Item {
             compare(r.note, "Not enough free storage.");
         }
 
-        function test_adopted_capture_is_shown_not_stopped() {
+        // A capture this window did not start shows its progress, and Stop restarts without it.
+        function test_adopted_capture_shows_progress_and_stops() {
             fakeRecorder.adoptedCapture = true;
             fakeRecorder.canRecord = false;
+            fakeRecorder.canStop = true;
+            fakeStore.liveBytes = 2000000;
+            fakeStore.liveElapsedMs = 5000;
+            fakeStore.liveLimitBytes = 536870912;
             var r = row();
-            verify(r.checked && !r.enabled);
-            compare(r.subtitle, "Recording. It started before DSD-neo reopened: stop listening to end it.");
+            verify(r.checked && r.enabled);
+            compare(r.subtitle, "Recording · 0:05 · 2 MB of 537 MB");
+            r.activate();
+            compare(fakeRecorder.stops, 1);
+        }
+
+        // A file that stopped growing is said to save nothing, aloud too.
+        function test_stalled_capture_says_no_samples_are_saved() {
+            fakeRecorder.phase = "recording";
+            fakeRecorder.recording = true;
+            fakeRecorder.canRecord = false;
+            fakeRecorder.canStop = true;
+            fakeStore.liveBytes = 2000000;
+            fakeStore.liveLimitBytes = 1073741824;
+            fakeStore.liveStalled = true;
+            var r = row();
+            compare(r.subtitle, "No samples are being saved: the file has stopped growing. Turn this off, then check the device's storage.");
+            verify(r.Accessible.description.indexOf("No samples are being saved") === 0);
+        }
+
+        // A Stop press the capture's own end overtakes (the row turns into
+        // Record before the release) is dropped, never turned into Record.
+        function test_overtaken_press_is_dropped() {
+            fakeRecorder.phase = "recording";
+            fakeRecorder.recording = true;
+            fakeRecorder.canRecord = false;
+            fakeRecorder.canStop = true;
+            var r = row();
+            var flick = findChild(sheet, "radioSheetPanel");
+            if (flick && flick.contentY !== undefined)
+                flick.contentY = Math.max(0, r.mapToItem(flick.contentItem, 0, 0).y - 10);
+            wait(0);
+            mousePress(r, r.width / 2, r.height / 2);
+            fakeRecorder.phase = "ended";
+            fakeRecorder.recording = false;
+            fakeRecorder.canRecord = true;
+            fakeRecorder.canStop = false;
+            mouseRelease(r, r.width / 2, r.height / 2);
+            compare(fakeRecorder.records, 0, "no Record from a Stop press");
+            compare(fakeRecorder.stops, 0);
+            // Past the double-click interval, so the next press is a tap of its own.
+            wait(Qt.styleHints.mouseDoubleClickInterval + 50);
+            mouseClick(r, r.width / 2, r.height / 2);
+            compare(fakeRecorder.records, 1, "a press on Record records");
         }
 
         function test_view_captures_link() {

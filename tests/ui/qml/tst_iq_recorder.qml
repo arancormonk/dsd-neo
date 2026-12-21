@@ -6,10 +6,10 @@ import QtTest
 import "../../../src/ui/qt/qml" as Ui
 
 // Issue #940: Record I/Q's one attempt at a time. Record reserves a folder and
-// asks for the replay of the running session with the one-shot capture; Stop
-// asks for it without one. Every way an attempt can end without a capture lets
-// its folder go; a folder a session got is let go once that session is idle or
-// failed; an attempt is bound to the session it was made for.
+// asks for the restart of the running saved system with a one-shot capture;
+// Stop asks for it without one. Every way an attempt can end without a capture
+// lets its folder go; a folder a session got is let go once that session is
+// idle or failed; an attempt is bound to the session it was made for.
 Item {
     id: root
     width: 100
@@ -18,14 +18,6 @@ Item {
     QtObject {
         id: fakeHost
         property int sessionState: 2
-        property int generation: 7
-        property int epoch: 3
-        function userStopGeneration() {
-            return generation;
-        }
-        function foregroundEpoch() {
-            return epoch;
-        }
     }
 
     QtObject {
@@ -61,11 +53,11 @@ Item {
 
         property var recorder: null
         property var requests: []
+        property string preflightAnswer: ""
 
         function init() {
             fakeHost.sessionState = 2;
-            fakeHost.generation = 7;
-            fakeHost.epoch = 3;
+            preflightAnswer = "";
             fakeStore.nextId = 0;
             fakeStore.reserves = [];
             fakeStore.released = [];
@@ -75,9 +67,13 @@ Item {
                 store: fakeStore,
                 host: fakeHost,
                 maxMb: 512,
-                sessionToken: 11
+                sessionUid: "sys-1",
+                sessionSerial: 11
             });
             var self = this;
+            recorder.preflight = function () {
+                return self.preflightAnswer;
+            };
             recorder.replaceRequested.connect(function (request) {
                 self.requests = self.requests.concat([request]);
             });
@@ -91,9 +87,11 @@ Item {
             fakeStore.answer(fakeStore.nextId, folder);
             compare(recorder.phase, "restarting");
             var request = requests[requests.length - 1];
-            recorder.noteStart(request, {ok: true, started: true, argvToken: 12});
+            recorder.carried = true;
+            recorder.sessionSerial = 12;
+            recorder.noteStart(request.capture, {ok: true, started: true});
+            recorder.carried = false;
             compare(recorder.phase, "starting", "started, the snapshot not yet naming it");
-            recorder.sessionToken = 12;
             recorder.snapshotPath = request.capture.path;
             recorder.snapshotActive = true;
             compare(recorder.phase, "recording");
@@ -103,9 +101,8 @@ Item {
         function test_record_and_stop() {
             var request = recordToRunning("f-1");
             compare(fakeStore.reserves[0].maxMb, 512, "reserved at the limit");
-            compare(request.token, 11, "for the session it was made for");
-            compare(request.generation, 7);
-            compare(request.epoch, 3);
+            compare(request.serial, 11, "for the session it was made for");
+            compare(request.uid, "sys-1");
             compare(request.capture.maxMb, 512);
             compare(request.capture.id, "f-1");
             verify(recorder.canStop && !recorder.canRecord);
@@ -113,14 +110,14 @@ Item {
             compare(recorder.phase, "ending");
             var stop = requests[requests.length - 1];
             verify(stop.capture === null, "Stop's replay carries no capture");
-            compare(stop.token, 12, "Stop replays the session that records");
+            compare(stop.serial, 12, "Stop restarts the session that records");
             compare(fakeStore.released.length, 0, "the folder stays while its session may write");
             fakeHost.sessionState = 0;
             compare(fakeStore.released, ["f-1"], "the ended session's folder goes");
             compare(recorder.phase, "idle");
             verify(fakeStore.refreshes > 0, "the list is read again");
-            recorder.noteStart(stop, {ok: true, started: true});
-            compare(recorder.phase, "idle", "the replay without a capture ends nothing more");
+            recorder.noteStart(stop.capture, {ok: true, started: true});
+            compare(recorder.phase, "idle", "the restart without a capture ends nothing more");
         }
 
         // The limit shown is the one the capture was started with, not the preference changed since.
@@ -146,9 +143,9 @@ Item {
 
         function test_session_changed_while_reserving_data() {
             return [
-                {tag: "user stop", change: function () { fakeHost.generation = 8; }},
                 {tag: "left running", change: function () { fakeHost.sessionState = 4; fakeHost.sessionState = 1; fakeHost.sessionState = 2; }},
-                {tag: "another session", change: function (r) { r.sessionToken = 13; }}
+                {tag: "another session", change: function (r) { r.sessionSerial = 13; }},
+                {tag: "another system", change: function (r) { r.sessionUid = "sys-2"; }}
             ];
         }
         // An attempt is bound to its session: once that session failed and
@@ -194,12 +191,12 @@ Item {
         function test_superseded_or_refused_start() {
             verify(recorder.record());
             fakeStore.answer(fakeStore.nextId, "f-5");
-            recorder.noteStart(requests[0], {ok: true, started: false, superseded: true});
+            recorder.noteStart(requests[0].capture, {ok: true, started: false, superseded: true});
             compare(fakeStore.released, ["f-5"]);
             compare(recorder.notice, "Listening was stopped, so the capture did not start.");
             verify(recorder.record());
             fakeStore.answer(fakeStore.nextId, "f-6");
-            recorder.noteStart(requests[1], {ok: false, errorText: "No room."});
+            recorder.noteStart(requests[1].capture, {ok: false, errorText: "No room."});
             compare(fakeStore.released, ["f-5", "f-6"]);
             compare(recorder.notice, "No room.");
         }
@@ -208,7 +205,7 @@ Item {
         function test_failed_session_settles_the_attempt() {
             verify(recorder.record());
             fakeStore.answer(fakeStore.nextId, "f-7");
-            recorder.noteStart(requests[0], {ok: true, started: true});
+            recorder.noteStart(requests[0].capture, {ok: true, started: true});
             fakeHost.sessionState = 1;
             fakeHost.sessionState = 4;
             compare(fakeStore.released, ["f-7"]);
@@ -247,7 +244,7 @@ Item {
         function test_capture_ending_before_its_first_snapshot() {
             verify(recorder.record());
             fakeStore.answer(fakeStore.nextId, "f-11");
-            recorder.noteStart(requests[0], {ok: true, started: true});
+            recorder.noteStart(requests[0].capture, {ok: true, started: true});
             recorder.snapshotActive = false;
             recorder.snapshotPath = requests[0].capture.path;
             tryCompare(recorder, "phase", "ended", 1000, "never stuck starting");
@@ -268,15 +265,40 @@ Item {
             recorder.routeRefusal = "A scan can't be recorded.";
             verify(!recorder.canRecord && !recorder.record(), "a route it cannot replay refuses");
             recorder.routeRefusal = "";
-            fakeHost.generation = -1;
-            verify(!recorder.record(), "an unreadable stop generation refuses");
-            verify(recorder.notice.length > 0);
-            fakeHost.generation = 7;
+            preflightAnswer = "The decryption profile is for another protocol.";
+            verify(!recorder.record(), "the restart's own check refuses before anything is reserved");
+            compare(recorder.notice, "The decryption profile is for another protocol.");
+            preflightAnswer = "";
             recorder.snapshotActive = true;
             recorder.snapshotPath = "/c/adopted/dsdneo_x.iq";
-            verify(recorder.adoptedCapture && !recorder.canRecord && !recorder.canStop,
-                   "a capture no attempt of this window made is shown, never stopped from here");
+            verify(recorder.adoptedCapture && !recorder.canRecord,
+                   "a capture no attempt of this window made is shown, never recorded over");
+            verify(recorder.canStop, "and Stop restarts without it");
+            verify(recorder.stop());
+            verify(requests[requests.length - 1].capture === null);
             compare(fakeStore.reserves.length, 0);
+        }
+
+        // A restart Main dropped on its way (a cancel, another start, a
+        // receiver change) ends the attempt once the turn that dropped it is over.
+        function test_dropped_restart_ends_the_attempt() {
+            verify(recorder.record());
+            fakeStore.answer(fakeStore.nextId, "f-20");
+            recorder.carried = true;
+            recorder.carried = false;
+            compare(recorder.phase, "restarting", "handed on within the turn: nothing ends yet");
+            tryCompare(recorder, "phase", "idle");
+            compare(fakeStore.released, ["f-20"]);
+            compare(recorder.notice, "Record I/Q was cancelled before the capture started.");
+        }
+
+        // A notice an earlier session left goes with the next accepted session.
+        function test_unrelated_start_clears_a_stale_notice() {
+            verify(recorder.record());
+            fakeStore.reserveFinished(fakeStore.nextId, {ok: false, error: "unknownSpace"});
+            verify(recorder.notice.length > 0);
+            recorder.sessionSerial = 20;
+            compare(recorder.notice, "", "another accepted session clears it");
         }
     }
 }

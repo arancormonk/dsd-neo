@@ -19,6 +19,9 @@ Item {
     property string note: ""
     property bool checked: false
     property bool showDivider: false
+    // Issue #940: what a tap would do now (GatedTapHandler.pressKey): a press whose key changed before its release is
+    // dropped, never turned into the opposite toggle. Null: a tap toggles whatever the row shows at the release.
+    property var pressKey: null
     signal toggled(bool checked)
 
     width: parent ? parent.width : 0
@@ -51,6 +54,7 @@ Item {
     }
     FocusFrame {}
     GatedTapHandler {
+        pressKey: row.pressKey
         onAllowedTap: row.activate()
     }
 

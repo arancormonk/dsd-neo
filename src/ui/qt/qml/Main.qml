@@ -341,7 +341,7 @@ Window {
     // request itself is cleared before its start, which ignores
     // autoStartBlocked, so a document from another app waits on both.
     property bool restartStarting: false
-    readonly property bool restartInFlight: pendingRestart !== null || restartStarting || pendingReplay !== null
+    readonly property bool restartInFlight: pendingRestart !== null || restartStarting
     function settleRestartStart() {
         if (restartStarting && decoderHost.sessionState !== 1)
             restartStarting = false;
@@ -361,11 +361,8 @@ Window {
     readonly property var roamCancellingReasons: ["start", "retry", "restore", "close", "dismiss", "failed", "receiver"]
     function cancelPendingRestart(reason) {
         var why = reason || "start";
-        if (roamCancellingReasons.indexOf(why) >= 0) {
+        if (roamCancellingReasons.indexOf(why) >= 0)
             siteRoaming.cancel(why);
-            // Issue #940: a Record I/Q replacement is given up by the same decisions as a roam.
-            abandonReplay(qsTr("Record I/Q was cancelled before the session restarted."));
-        }
         else if (why !== "roamStart" && pendingRestart && pendingRestart.kind === "roam")
             return;
         // A site restart the user asked for, given up: a pick it carried holds nothing.
@@ -404,22 +401,30 @@ Window {
                 expectedForegroundEpoch: plan.expectedForegroundEpoch
             });
     }
-    // Issue #940: Record I/Q's replacement of the running session by itself,
-    // {request, stopping}: the recorder's request ({token, generation, epoch,
-    // capture}) and whether the switch stop has begun. Recorded before the
-    // guarded stop roaming uses (a stop the user did not ask for, which moves
-    // no user stop generation, so the replay can still tell a user Stop since
-    // the tap); replayed once the decoder is idle, given up when the stop is
-    // not taken (the session runs again), when it fails, or when another
-    // start is asked for.
-    property var pendingReplay: null
-    // The running session's argv token from its start (sessionArgs), which
-    // Record and Stop replay; 0 when this window does not know its argv.
-    property real sessionArgvToken: 0
+    // Issue #940: which accepted session this is, counted up at every start
+    // this window accepts and at an adopted one: what a Record attempt is
+    // bound to.
+    property int sessionSerial: 0
+    // A start waiting for USB access that carries Record I/Q's one-shot
+    // capture ({id, path, maxMb}), or null; it counts only beside its
+    // pendingStart, and a refusal of access ends the attempt.
+    property var pendingStartCapture: null
+    readonly property bool iqRequestCarried: !!(pendingRestart && pendingRestart.capture)
+        || !!(pendingStart && pendingStartCapture)
+    /**
+     * Issue #940: Record I/Q and its Stop restart the running saved system
+     * the way restartSite() does: the pending restart, then the decoder's
+     * stop; the start after it (startPendingRestart()) carries @p request's
+     * one-shot capture, or none for Stop, and builds the system with its
+     * current settings, as any restart does. The restart's checks run before
+     * anything stops; a stop the host does not take (the session runs on)
+     * gives the restart up.
+     */
     function replaceForCapture(request) {
-        // Checked before anything stops: a refusal leaves the session running.
         var refusal = mainRoot.iqRouteRefusal;
-        if (refusal.length === 0 && request.token !== mainRoot.sessionArgvToken)
+        if (refusal.length === 0)
+            refusal = mainRoot.iqPreflight();
+        if (refusal.length === 0 && (request.serial !== mainRoot.sessionSerial || request.uid !== mainRoot.sessionStartUid))
             refusal = qsTr("The session changed before the capture could start. Try Record I/Q again.");
         if (refusal.length > 0) {
             iqRecorder.abandon(request, refusal);
@@ -430,84 +435,45 @@ Window {
         pendingStartRow = -1;
         pendingStartRemember = true;
         pendingStartRoam = null;
+        pendingStartCapture = null;
         awaitingUsbAccess = false;
-        pendingReplay = {
-            request: request,
-            stopping: false
+        pendingRestart = {
+            uid: request.uid,
+            iq: true,
+            iqStopping: false,
+            capture: request.capture
         };
-        decoderHost.stopForSwitch();
+        decoderHost.stop();
     }
-    // Give up the replacement waiting, saying @p why on the row.
-    function abandonReplay(why) {
-        if (!pendingReplay)
-            return;
-        var request = pendingReplay.request;
-        pendingReplay = null;
-        iqRecorder.abandon(request, why);
+    // The restart's own checks, before anything stops: the saved system's
+    // start as a switch to it would run (savedSwitchRefusal()).
+    function iqPreflight() {
+        return mainRoot.savedSwitchRefusal(mainRoot.sessionStartUid);
     }
-    // The session stopped: start its argv again, with the capture or without.
-    // A capture its start refuses (the space went meanwhile) brings the session
-    // back as it was rather than leave listening stopped.
-    function dispatchReplay() {
-        if (!pendingReplay || decoderHost.sessionState !== 0)
-            return;
-        var request = pendingReplay.request;
-        pendingReplay = null;
-        callHistory.holdCaptureForStart();
-        uiController.flushHistory();
-        var capture = request.capture;
-        var built = sessionArgs.replay(decoderHost, request.token, request.generation, request.epoch,
-                                       capture ? capture.path : "", capture ? capture.maxMb : 0);
-        if (capture && !built.ok) {
-            var back = sessionArgs.replay(decoderHost, request.token, request.generation, request.epoch, "", 0);
-            mainRoot.noteReplayStarted(back);
-        } else {
-            mainRoot.noteReplayStarted(built);
-        }
-        iqRecorder.noteStart(request, built);
-    }
-    // The same session again: its identity stays, its argv token moves.
-    function noteReplayStarted(built) {
-        if (!built.started) {
-            callHistory.releaseCaptureHold();
-            if (!built.ok && built.superseded !== true)
-                mainRoot.startError = built.errorText || qsTr("Listening could not start again.");
-            return;
-        }
-        mainRoot.sessionArgvToken = built.argvToken || 0;
-        mainRoot.awaitingSessionInitialized = true;
-        mainRoot.sessionReachedRunning = decoderHost.sessionState === 2;
-        siteRoaming.noteSessionStart(mainRoot.sessionStartKind, mainRoot.sessionStartUid, 0);
-    }
+    // A Record I/Q restart whose stop the host does not take (Android's stop
+    // grace ran out and the session runs on) is given up, so a later idle
+    // starts nothing of it.
     Connections {
         target: decoderHost
         function onSessionStateChanged() {
-            var replay = mainRoot.pendingReplay;
-            if (!replay)
+            var restart = mainRoot.pendingRestart;
+            if (!restart || !restart.iq)
                 return;
-            var state = decoderHost.sessionState;
-            if (state === 3) {
-                replay.stopping = true;
-            } else if (state === 2 && replay.stopping) {
-                // Android's stop grace ran out and the session runs on.
-                mainRoot.abandonReplay(qsTr("The session didn't stop, so nothing changed. Try again."));
-            } else if (state === 4) {
-                mainRoot.abandonReplay(qsTr("Listening failed while it restarted, so the capture did not start."));
-            } else if (state === 0) {
-                Qt.callLater(mainRoot.dispatchReplay);
+            if (decoderHost.sessionState === 3) {
+                restart.iqStopping = true;
+            } else if (decoderHost.sessionState === 2 && restart.iqStopping) {
+                mainRoot.pendingRestart = null;
+                iqRecorder.abandon({capture: restart.capture}, qsTr("The session didn't stop, so nothing changed. Try again."));
             }
         }
     }
-    // Set while the session on screen was adopted after the Activity was
-    // recreated: this window does not know the argv it was started with.
-    property bool sessionAdopted: false
     /**
-     * Issue #940: why Record I/Q cannot replace the running session with
-     * itself, or empty when it can. Only a saved system's start in this
-     * window on a live RTL-SDR, rtl_tcp or Airspy input keeps the argv a
-     * replay needs; a scan, Explore, Signal search, a held or hand-tuned
-     * channel (the restart would lose it), a roam on its way or an adopted
-     * session is refused, and so is an argv that cannot carry a capture.
+     * Issue #940: why Record I/Q cannot restart the running session with a
+     * capture, or empty when it can. It is offered on the route that
+     * restart-to-apply restarts: a saved system playing on a live RTL-SDR,
+     * rtl_tcp or Airspy input. A scan, Explore, Signal search, a held or
+     * hand-tuned channel (the restart would lose it), a removed system and a
+     * roam on its way are refused.
      */
     readonly property string iqRouteRefusal: {
         if (decoderHost.sessionState !== 2)
@@ -515,17 +481,17 @@ Window {
         var source = metrics.radioSource ? String(metrics.radioSource.sourceType || "") : "";
         if (metrics.replayInput === true || metrics.tunable !== true || ["usb", "rtltcp", "airspy"].indexOf(source) < 0)
             return qsTr("Record I/Q needs a live RTL-SDR, rtl_tcp or Airspy receiver.");
-        if (mainRoot.sessionAdopted)
-            return qsTr("This session was started before DSD-neo reopened. Stop and start it again to record I/Q.");
         if (mainRoot.sessionScanList || metrics.scanKind)
             return qsTr("A scan can't be recorded: the restart that starts a capture would lose its place.");
         if (mainRoot.exploring || mainRoot.sessionStartKind !== "saved" || (mainRoot.sessionSystem && mainRoot.sessionSystem.signalSearch))
             return qsTr("Record I/Q works on a saved system. Save this one first, then start it.");
+        if (savedSystems.rowForUid(mainRoot.sessionStartUid) < 0)
+            return qsTr("This system was removed, so the session can't be restarted with a capture.");
         if (mainRoot.operatorHolds || metrics.operatorTuned === true || (metrics.heldTg || 0) !== 0)
             return qsTr("Release the held or hand-tuned channel first: the restart that starts a capture would lose it.");
         if (siteRoaming.transactionActive)
             return qsTr("Wait for GPS roaming to finish switching sites.");
-        return sessionArgs.replayRefusal(mainRoot.sessionArgvToken);
+        return "";
     }
     IqRecorder {
         id: iqRecorder
@@ -534,7 +500,12 @@ Window {
         host: decoderHost
         maxMb: prefs.iqCaptureMaxMb || 1024
         routeRefusal: mainRoot.iqRouteRefusal
-        sessionToken: mainRoot.sessionArgvToken
+        sessionUid: mainRoot.sessionStartKind === "saved" ? mainRoot.sessionStartUid : ""
+        sessionSerial: mainRoot.sessionSerial
+        carried: mainRoot.iqRequestCarried
+        preflight: function () {
+            return mainRoot.iqPreflight();
+        }
         snapshotActive: decoderHost.sessionActive && metrics.iqCaptureActive === true
         snapshotPath: decoderHost.sessionActive ? String(metrics.iqCapturePath || "") : ""
         decoderNotice: metrics.uiMessage || ""
@@ -542,11 +513,16 @@ Window {
             mainRoot.replaceForCapture(request);
         }
     }
-    // What the store measures and shows recording: the capture the snapshot has on.
+    // What the store measures and shows recording: the capture the snapshot has on, under the decoder's own limit.
     Binding {
         target: captures
         property: "livePath"
         value: iqRecorder.snapshotActive ? iqRecorder.snapshotPath : ""
+    }
+    Binding {
+        target: captures
+        property: "snapshotLimitBytes"
+        value: iqRecorder.snapshotActive ? Number(metrics.iqCaptureMaxBytes || 0) : 0
     }
     // Measured once a second only while a screen shows the capture's size.
     Binding {
@@ -906,7 +882,7 @@ Window {
         if (request.kind === "scan")
             startScanByUid(request.uid, request.companions || [], request.holdTarget || "");
         else
-            startSavedByUid(request.uid);
+            startSavedByUid(request.uid, null, request.capture || null);
     }
     /** Why saved system @p uid cannot start now, or empty when it can. */
     function savedStartRefusal(uid) {
@@ -1360,7 +1336,7 @@ Window {
         // So does a permission prompt of the host's own, until it is answered or expires (#647),
         // and a close for a restart once it has begun, until the app is gone (#830).
         // #786: so does a GPS roam under way, and a restart the user asked for.
-        value: siteRoaming.transactionActive || mainRoot.pendingRestart !== null || mainRoot.pendingReplay !== null || mainRoot.sessionDestination.length > 0 || mainRoot.wizardOpen || mainRoot.scanListOpen || mainRoot.exploreSetupOpen || mainRoot.signalSearchOpen || mainRoot.diagnosticsOpen || mainRoot.licensesOpen || mainRoot.callRecordingsOpen || mainRoot.capturesOpen || mainRoot.mapOpen || mainRoot.radioReferenceAccountOpen || mainRoot.importsOpen || mainRoot.radioReferenceOpen || mainRoot.spectrumOpen || mainRoot.talkgroupsOpen || mainRoot.awaitingUsbAccess || (!!decoderHost && decoderHost.localDeviceRequestPending === true) || homeScreen.managementSheetOpen || siteChooser.visible || Navigation.modals.length > 0 || backup.flowActive || restartCloser.active || incomingDocument.busy
+        value: siteRoaming.transactionActive || mainRoot.pendingRestart !== null || mainRoot.sessionDestination.length > 0 || mainRoot.wizardOpen || mainRoot.scanListOpen || mainRoot.exploreSetupOpen || mainRoot.signalSearchOpen || mainRoot.diagnosticsOpen || mainRoot.licensesOpen || mainRoot.callRecordingsOpen || mainRoot.capturesOpen || mainRoot.mapOpen || mainRoot.radioReferenceAccountOpen || mainRoot.importsOpen || mainRoot.radioReferenceOpen || mainRoot.spectrumOpen || mainRoot.talkgroupsOpen || mainRoot.awaitingUsbAccess || (!!decoderHost && decoderHost.localDeviceRequestPending === true) || homeScreen.managementSheetOpen || siteChooser.visible || Navigation.modals.length > 0 || backup.flowActive || restartCloser.active || incomingDocument.busy
     }
     Connections {
         target: uiController
@@ -1982,8 +1958,7 @@ Window {
             return;
         mainRoot.sessionStartKind = prefs.acceptedStartKind || "";
         mainRoot.sessionStartUid = prefs.acceptedStartUid || "";
-        mainRoot.sessionAdopted = true;
-        mainRoot.sessionArgvToken = 0;
+        mainRoot.sessionSerial += 1;
         mainRoot.sessionStartCompanions = mainRoot.sessionStartKind === "scan" ? prefs.acceptedStartCompanions : [];
         mainRoot.sessionCompanions = mainRoot.scanListsAt(mainRoot.sessionStartCompanions);
         // Issue #924: the receiver it was accepted on, never the app
@@ -2156,11 +2131,20 @@ Window {
                 siteRoaming.noteUsbDenied(denied.roamId);
                 return;
             }
+            // Issue #940: access refused for a Record I/Q restart ends its
+            // attempt; a later grant starts the system without a capture.
+            if (mainRoot.awaitingUsbAccess && mainRoot.pendingStartCapture && !decoderHost.localDeviceReady
+                && decoderHost.localDeviceFailureKind === mainRoot.usbDevicePermission && !decoderHost.localDeviceRequestPending) {
+                mainRoot.pendingStartCapture = null;
+                iqRecorder.fail(qsTr("USB access was refused, so the capture did not start."));
+            }
             if (!mainRoot.awaitingUsbAccess || !decoderHost.localDeviceReady)
                 return;
             mainRoot.awaitingUsbAccess = false;
             var roam = mainRoot.pendingStartRoam;
             mainRoot.pendingStartRoam = null;
+            var capture = mainRoot.pendingStartCapture;
+            mainRoot.pendingStartCapture = null;
             var sys = mainRoot.pendingStart;
             var row = mainRoot.pendingStartRow;
             var scan = mainRoot.pendingScanList;
@@ -2203,8 +2187,8 @@ Window {
                 // B6: a saved system the same way, through its start gate: one
                 // removed, avoided, moved to another row or given another
                 // receiver during the dialog starts as it is saved now, or is
-                // refused.
-                mainRoot.startSavedByUid(sys.uid || "");
+                // refused. A Record I/Q restart's capture resumes with it (#940).
+                mainRoot.startSavedByUid(sys.uid || "", null, capture);
             } else if (sys) {
                 mainRoot.startWithMap(sys, row, scan, options);
             }
@@ -2284,11 +2268,15 @@ Window {
      * expectedForegroundEpoch}) is the GPS roam the start belongs to (#786),
      * absent for any other.
      */
-    function startSavedByUid(uid, roam) {
+    // Issue #940: @p capture is the one-shot capture Record I/Q's restart
+    // carries to this start only ({id, path, maxMb}), or null.
+    function startSavedByUid(uid, roam, capture) {
         // Refused before cancelling, as restartSite() is: a USB attachment
         // while a handoff stops must not drop it.
-        if (decoderHost.sessionState !== 0 && decoderHost.sessionState !== 4)
+        if (decoderHost.sessionState !== 0 && decoderHost.sessionState !== 4) {
+            iqRecorder.noteStart(capture || null, {ok: false, errorText: qsTr("The session was still running, so the capture did not start.")});
             return;
+        }
         var row = savedSystems.rowForUid(uid);
         var refusal = savedStartRefusal(uid);
         if (refusal.length) {
@@ -2297,6 +2285,7 @@ Window {
                     ok: false,
                     started: false
                 });
+            iqRecorder.noteStart(capture || null, {ok: false, errorText: refusal});
             // The refused system is the attempt Home's failure card names:
             // Retry asks again, and Edit opens that system, or (A-B5) for a
             // site the site list, where its avoid is cleared.
@@ -2312,6 +2301,8 @@ Window {
         cancelPendingRestart(roam ? "roamStart" : "start");
         mainRoot.startWithMap(savedSystems.get(row), row, false, roam ? {
             roam: roam
+        } : capture ? {
+            capture: capture
         } : undefined);
     }
     // Home's site chooser for the system at @a row, as its card's sites button
@@ -2615,6 +2606,8 @@ Window {
     // startWithMap()'s body.
     function startSession(map, row, scan, options) {
         var roam = !scan && options && options.roam ? options.roam : null;
+        // Issue #940: Record I/Q's one-shot capture, a saved system's start only.
+        var capture = !scan && !roam && row >= 0 && options && options.capture ? options.capture : null;
         cancelPendingRestart(roam ? "roamStart" : "start");
         mainRoot.awaitingSessionInitialized = false;
         mainRoot.sessionReachedRunning = false;
@@ -2659,6 +2652,7 @@ Window {
             if (sys.signalSearch)
                 mainRoot.abandonSignalSearchStart();
             var refusedText = scan ? refusal.error : mainRoot.startErrorText(refusal, map.name);
+            iqRecorder.noteStart(capture, {ok: false, errorText: refusedText});
             mainRoot.refuseStart(refusedText, Object.assign({}, attemptedSource, {
                 category: refusal.category,
                 repairUid: refusal.uid,
@@ -2696,6 +2690,7 @@ Window {
             mainRoot.pendingStartRemember = remember;
             mainRoot.pendingStartHold = holdTarget;
             mainRoot.pendingStartRoam = roam;
+            mainRoot.pendingStartCapture = capture;
             if (roam)
                 siteRoaming.noteWaitingForUsb(roam.roamId);
             decoderHost.requestLocalDeviceAccessForSource(wantedKind, wantedSerial);
@@ -2710,6 +2705,7 @@ Window {
         mainRoot.pendingStartRemember = true;
         mainRoot.pendingStartHold = "";
         mainRoot.pendingStartRoam = null;
+        mainRoot.pendingStartCapture = null;
         // Issue #903: before the host is asked, History reads the old run's
         // last commits, binding its ring to the session ending, and holds its
         // background capture until the new session begins (or the start gives
@@ -2718,12 +2714,18 @@ Window {
         uiController.flushHistory();
         // What the start is, said here and not read off the map: an edited Explore start can carry a saved
         // system's uid, and must not record into that system's call recordings.
+        // Issue #940: armed for this start only; the builder consumes it, started or not.
+        if (capture)
+            sessionArgs.armCapture(capture.path, capture.maxMb);
         var built = scan ? scanListStarter.startLists([sys].concat(companions), decoderHost, holdTarget)
             : roam ? sessionArgs.start(sys, decoderHost, "saved", roam.expectedStopGeneration,
                                        roam.expectedForegroundEpoch)
             : sessionArgs.start(sys, decoderHost, row >= 0 ? "saved" : sys.signalSearch ? "search" : "explore");
+        sessionArgs.disarmCapture();
         if (roam)
             siteRoaming.noteStartResult(roam.roamId, built);
+        if (!built.ok || !built.started)
+            iqRecorder.noteStart(capture, built);
         // A start that does not happen carries no site choice to a later one.
         if (!built.ok || !built.started) {
             siteRoaming.forgetSiteChoice();
@@ -2774,9 +2776,9 @@ Window {
         mainRoot.sessionScanList = !!scan;
         var startExploring = !scan && (row < 0) && !sys.signalSearch;
         mainRoot.sessionStartKind = scan ? "scan" : startExploring ? "explore" : "saved";
-        mainRoot.sessionAdopted = false;
-        // Issue #940: the argv Record I/Q replays, kept by a saved system's start only.
-        mainRoot.sessionArgvToken = !scan && built.argvToken ? built.argvToken : 0;
+        // Issue #940: a new accepted session, then what its capture (if any) does.
+        mainRoot.sessionSerial += 1;
+        iqRecorder.noteStart(capture, built);
         mainRoot.sessionStartUid = startExploring ? "" : sys.uid || "";
         mainRoot.sessionStartCompanions = companionUids;
         mainRoot.sessionCompanions = companions;
