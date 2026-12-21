@@ -23917,10 +23917,13 @@ Qt Quick frontend (`src/ui/qt`):
     the OS cache (`migrateCachedReplays()`).
   - Save and Share (`capture_zip.h`, `DecoderHost::saveCapture()`/`shareCapture()`; Android `CapturePair.kt`,
     `CaptureShare.kt`). `CaptureStore::selectForTransfer(root, id, zip)` takes only a pair of that root shown
-    complete and unprotected (not live, pending, ended, unchecked or any other state; `isProtected()`), both files read
+    complete and unprotected by its own row (not live, pending, ended, unchecked or any other state, and never refused
+    by another root's row of that name), never one whose Delete is queued ("deleting", marked when `remove()` admits
+    it, cleared when the worker answers), both files read
     again (`FileIdentity`, `dsd_path_file_identity()`) and equal to the identities the listing took before and after
     the replay reader's check; it holds the capture from Delete ("busy") until `releaseTransfer()`, which
-    `qt_ui.cpp` calls at `captureTransferFinished`/`captureShareFinished`, and the host checks the hold
+    `qt_ui.cpp` calls at `captureShareFinished` and through `transferEnded()` at `captureTransferFinished` (which lists
+    again after Missing or Changed), and the host checks the hold
     (`setCaptureSelectionCheck()` → `transferHeld()`). For Save it refuses "tooLarge" when `capture_zip_bytes()` (both
     headers with an extra field, descriptors, central directory, end record, 5 bytes per started 16 KiB stored block
     plus one, twice what zlib's level 0 writes) reaches `kCaptureZipLimitBytes` (0xFFFFFFFF, where ZipOutputStream
@@ -23929,12 +23932,18 @@ Qt Quick frontend (`src/ui/qt`):
     capture save and a call recording export never run at once (Busy), under `TransferPolicyCapturePair`: the Android
     worker fails it before RecordingExport when either file is gone or changed (`inputsRefusal()`), the policy crosses
     JNI as an int, and the end is `captureTransferFinished`, never `recordingTransferFinished` or
-    `recordingFilesMissing`. `RecordingExport.transfer(..., policy)` with `CapturePair`: each file opened once by
-    descriptor (`RecordingDescriptor.open()`), device and inode taken from `fstat()`; after its entry the bytes read
-    equal its size, `fstat()` is unchanged and `lstat()` of its name is the same file; both names are checked again
-    before `finish()`, after the sync (a cancel there keeps nothing) and in `DownloadsSave.settle()`'s `stillWanted`
-    before a row is published. Any break is MISSING or CHANGED for the whole save, and the document is failed. The
-    counting stream stops the ZIP before it reaches `pairZipLimit` (`ZIP64_BYTES`): TOO_LARGE.
+    `recordingFilesMissing`. `RecordingExport.transfer(..., policy)` with `CapturePair`, one baseline:
+    `openBoth()`, before the document is opened, opens both files (`RecordingDescriptor.open()`) and keeps each one's
+    device, inode, size and time from the very `fstat()` compared with the selection; after each entry the bytes read
+    equal its size and both `fstat()` and the name's `lstat()` equal the baseline; both names are checked again before
+    `finish()`, after the sync and in `DownloadsSave.settle()`'s `stillWanted`, and the cancel is asked after those
+    checks, last before the close and before a row is published. Any break is MISSING or CHANGED for the whole save,
+    and the document is failed. The counting stream stops the ZIP before it reaches `pairZipLimit` (`ZIP64_BYTES`):
+    TOO_LARGE.
+  - Captures screen: Save is refused before the selection and the picker while any transfer runs; progress and Cancel
+    follow `saveStarted` (the host took this screen's save); a result that lands while the screen is hidden is kept
+    (`unseenNotice`), shown on Settings' Manage I/Q captures row, and said and read out when the screen shows; a
+    Download-folder name is read out.
   - Share: `CaptureShare.offer()` on the Android main thread (`platformShareCapture()`, answered through a QFuture
     continuation) checks the pair again (names, regular files, no links, a capture folder directly inside a capture
     root, the selected size and time) and sends `ACTION_SEND_MULTIPLE` with both URIs in `EXTRA_STREAM` and the

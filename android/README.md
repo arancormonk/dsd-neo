@@ -1334,7 +1334,9 @@ A complete capture's row also offers:
   `Download/DSD-neo` when no picker can ask), with its progress and **Cancel save** on the screen. Unzip it on a
   computer and replay the `.iq` file with `dsd-neo --iq-replay`. Both files are checked while they are copied and
   again before the ZIP is kept: if either is gone, changed or cut short, nothing is kept. A capture whose ZIP would be
-  4 GB or more is not saved (share its files instead). One save or export runs at a time, call recordings' included.
+  4 GB or more is not saved (share its files instead). One save or export runs at a time, call recordings' included:
+  Save says so instead of asking where. A save that ends while the screen is closed is said on Settings → Manage I/Q
+  captures until you open the screen again.
 - **Share…**: both files to another app, read-only, straight from the capture's folder with no copy. The capture can
   still be deleted afterwards; an app that opens a file after that gets an error.
 
