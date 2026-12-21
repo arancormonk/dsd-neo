@@ -607,9 +607,10 @@ class ImportOnlyHost : public dsd_qt::DecoderHost {
     bool
     beginRecordingTransfer(const QStringList& paths, const QStringList& names,
                            const QList<dsd_file_identity_t>& expected, const QString& reference, bool zip,
-                           const RecordingSelectionToken& token, int policy) override {
+                           const RecordingSelectionToken& token, int policy, const QList<qint64>& fileIds) override {
         return holdTransfers
-               || dsd_qt::DecoderHost::beginRecordingTransfer(paths, names, expected, reference, zip, token, policy);
+               || dsd_qt::DecoderHost::beginRecordingTransfer(paths, names, expected, reference, zip, token, policy,
+                                                              fileIds);
     }
 
     /* The project's LICENSE and the index naming it and a file the package lacks, compiled in by tests/CMakeLists.txt;

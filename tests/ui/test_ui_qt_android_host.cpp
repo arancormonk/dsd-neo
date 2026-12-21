@@ -27,6 +27,7 @@
 #include <QtGlobal>
 #include <atomic>
 #include <cstdio>
+#include <filesystem>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -41,6 +42,7 @@
 #include "../../android/run_status.h"
 #include "../../android/session_state_map.h"
 #include "../../android/start_status.h"
+#include "capture_file_ids.h"
 #include "capture_zip.h"
 #include "decoder_host.h"
 #include "decoder_host_test_hooks.h"
@@ -136,6 +138,8 @@ struct PlatformRecordings {
     QList<dsd_file_identity_t> expected;
     QString reference;
     int policy = -1;
+    QList<qint64> fileIds;
+    QList<qint64> captureFileIds;
     QStringList answer = {QStringLiteral("0")};
     // #940: the capture shares the host asked for (GUI thread), with what each named, and the answers not yet given.
     QStringList capturePaths;
@@ -755,11 +759,12 @@ DecoderHostAndroid::platformPlaybackStatus() {
 QStringList
 DecoderHostAndroid::platformTransferRecordings(qint64 id, const QStringList& paths, const QStringList& names,
                                                const QList<dsd_file_identity_t>& expected, const QString& reference,
-                                               bool zip, int policy) {
+                                               bool zip, int policy, const QList<qint64>& fileIds) {
     PlatformRecordings& r = recordings();
     {
         const std::lock_guard<std::mutex> lock(r.mutex);
         r.policy = policy;
+        r.fileIds = fileIds;
         r.paths = paths;
         r.names = names;
         r.expected = expected;
@@ -817,11 +822,13 @@ DecoderHostAndroid::platformShareRecording(const QString& path, const QString& t
 
 bool
 DecoderHostAndroid::platformShareCapture(const QStringList& paths, const QList<dsd_file_identity_t>& expected,
-                                         const QString& title, QObject*, std::function<void(bool)> done) {
+                                         const QList<qint64>& fileIds, const QString& title, QObject*,
+                                         std::function<void(bool)> done) {
     PlatformRecordings& r = recordings();
     ++r.captureShares;
     r.capturePaths = paths;
     r.captureExpected = expected;
+    r.captureFileIds = fileIds;
     r.captureTitle = title;
     if (r.captureShareAsked) {
         r.captureAnswers.append(std::move(done));
@@ -3822,9 +3829,39 @@ check_recording_transfers() {
 static QVariantMap
 capture_selection(const QTemporaryDir& dir, int selection) {
     const QString data = dir.filePath(QStringLiteral("dsdneo_20261220_101500Z.iq"));
-    return selected({{"selection", selection},
-                     {"paths", QStringList({data, data + QStringLiteral(".json")})},
-                     {"names", QStringList({"dsdneo_20261220_101500Z.iq", "dsdneo_20261220_101500Z.iq.json"})}});
+    QVariantMap made =
+        selected({{"selection", selection},
+                  {"paths", QStringList({data, data + QStringLiteral(".json")})},
+                  {"names", QStringList({"dsdneo_20261220_101500Z.iq", "dsdneo_20261220_101500Z.iq.json"})}});
+    // The device and inode the capture store inspected, as it hands them on.
+    QVariantList devices;
+    QVariantList inodes;
+    for (const QString& path : made.value(QStringLiteral("paths")).toStringList()) {
+        dsd_qt::CaptureFileIds ids;
+        (void)dsd_qt::capture_file_ids(path, &ids);
+        devices.append(ids.device);
+        inodes.append(ids.inode);
+    }
+    made.insert(QStringLiteral("devices"), devices);
+    made.insert(QStringLiteral("inodes"), inodes);
+    return made;
+}
+
+/* @p path replaced by a new file with the same bytes and the same modification time, to the nanosecond: another inode,
+ * nothing else. */
+static void
+replace_in_place(const QString& path) {
+    const QString other = path + QStringLiteral(".new");
+    write_file(other, read_file(path));
+    std::error_code error;
+    const std::filesystem::path from(path.toStdString());
+    const std::filesystem::path to(other.toStdString());
+    std::filesystem::last_write_time(to, std::filesystem::last_write_time(from, error), error);
+    check(!error, "the replacement keeps the time");
+    std::filesystem::rename(to, from, error);
+    check(!error, "the file is replaced");
+    dsd_file_identity_t now{};
+    check(dsd_path_file_identity(path.toUtf8().constData(), &now) == 0, "and is there");
 }
 
 /* #940: a capture's Save is the one transfer call recordings use too, under the capture pair policy: refused unless
@@ -3898,9 +3935,10 @@ check_capture_transfers() {
     check(r.entered.tryAcquire(1, 5000), "it reaches the platform");
     check(with_transfer([&](const PlatformRecordings& seen) {
               return seen.paths == QStringList({data, meta}) && seen.names == names && seen.zip
-                     && seen.policy == DecoderHost::TransferPolicyCapturePair && seen.onWorker;
+                     && seen.policy == DecoderHost::TransferPolicyCapturePair && seen.onWorker
+                     && seen.fileIds.size() == 4;
           }),
-          "both files under their names, as one ZIP, under the pair policy, on the worker");
+          "both files under their names, as one ZIP, under the pair policy, on the worker, with their inspected ids");
     check(host.recordingTransferActive() && wait_for([&host]() { return host.recordingTransferTotalBytes() == 4008; }),
           "it is the running transfer, counting both files");
     check(!host.saveCapture(capture_selection(dir, 26), document) && ended(26, DecoderHost::TransferBusy),
@@ -3945,6 +3983,12 @@ check_capture_transfers() {
     check(host.saveCapture(again, document) && ended(30, DecoderHost::TransferChanged)
               && r.transfers.load() == beforeMissing,
           "a data file changed before the platform fails the save as changed");
+    // Replaced in place after the store inspected it: the same size and time, another inode.
+    const QVariantMap inspected = capture_selection(dir, 35);
+    replace_in_place(meta);
+    check(host.saveCapture(inspected, document) && ended(35, DecoderHost::TransferChanged)
+              && r.transfers.load() == beforeMissing,
+          "a sidecar replaced in place since its inspection fails the save before the platform");
 }
 
 /* #940: a capture's Share asks the platform with both files as selected and answers once, when the platform does;
@@ -3973,8 +4017,9 @@ check_capture_share() {
     });
     check(host.shareCapture(capture_selection(dir, 32), QStringLiteral("I/Q capture")), "a share is asked");
     check(r.captureShares == 1 && r.capturePaths == QStringList({data, meta}) && r.captureExpected.size() == 2
-              && r.captureExpected.at(0).size == 4000 && r.captureTitle == QStringLiteral("I/Q capture"),
-          "with both files as selected");
+              && r.captureExpected.at(0).size == 4000 && r.captureFileIds.size() == 4
+              && r.captureTitle == QStringLiteral("I/Q capture"),
+          "with both files as selected, their inspected devices and inodes too");
     QCoreApplication::processEvents();
     check(shares.isEmpty(), "no answer before the platform's");
     r.captureAnswers.takeFirst()(true);

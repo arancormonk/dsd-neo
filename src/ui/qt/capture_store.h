@@ -114,8 +114,21 @@ class CaptureStore : public QObject {
     using MonoClock = std::function<qint64()>;
     /** Tests: called on the worker before each pair a listing would inspect. */
     using BeforeInspect = std::function<void()>;
-    /** dsd_path_file_identity() of a capture's file; called on the worker and the Qt thread. */
-    using FileIdentity = std::function<int(const QString& path, dsd_file_identity_t* out)>;
+
+    /**
+     * A capture file as one read saw it: dsd_path_file_identity()'s size and modification time (never through a link),
+     * and the device and inode stat() gives it, which tell a file replaced in place with the same size and time.
+     */
+    struct FileId {
+        dsd_file_identity_t file{};
+        qint64 device = 0;
+        qint64 inode = 0;
+    };
+
+    /** How a capture file's FileId is read (readFileId()); called on the worker and the Qt thread. A test swaps it. */
+    using FileIdentity = std::function<int(const QString& path, FileId* out)>;
+    /** The FileId of the regular file at @p path: 0, or -1 when it is no regular file or cannot be read. */
+    static int readFileId(const QString& path, FileId* out);
 
     /**
      * @p recordingRoots: DecoderHost::recordingRoots(); each root's sibling "IQ-captures" is a capture root, in the
@@ -185,7 +198,8 @@ class CaptureStore : public QObject {
     /**
      * @brief Select capture @p id of storage root @p root (its row's `root`) for Save (@p zip) or Share, on the Qt
      * thread: both files read again and compared with the listing. selection (held from Delete until
-     * releaseTransfer()), id, root, paths and names (data, then sidecar), sizes, mtimeSecs, mtimeNanos, bytes and
+     * releaseTransfer()), id, root, paths and names (data, then sidecar), sizes, mtimeSecs, mtimeNanos, devices and
+     * inodes (the files that passed the listing's inspection, carried to the platform so a replacement is refused), bytes and
      * zipBytes (capture_zip_bytes()); else error: "missing" (not listed in that root), "deleting" (a Delete of it is
      * on its way), "protected" (that row's own protection: ownership unknown, a reservation or the session's capture,
      * held, or unfinished while a session runs; never another root's row of that name), "state" (not
@@ -199,7 +213,8 @@ class CaptureStore : public QObject {
     Q_INVOKABLE void releaseTransfer(int selection);
     /**
      * @brief The transfer of @p selection ended with @p result (a DecoderHost::RecordingTransferResult): let it go,
-     * and list again when a file was found gone or changed, so the list stops offering what is not there.
+     * list again when a file was found gone or changed, so the list stops offering what is not there, and read the free
+     * space again after a save that ended well.
      */
     void transferEnded(int selection, int result);
     /** @brief Whether @p selection holds exactly the files @p paths, in that order. */
@@ -281,6 +296,8 @@ class CaptureStore : public QObject {
     void takeLiveSize(qint64 size, qint64 free);
     /* The capture at @p path left the snapshot: measure its data file once against @p limit (limitReachedFor()). */
     void measureEnded(const QString& path, qint64 limit);
+    /* Read the free space where the next capture goes again, on the worker, and publish it. */
+    void sampleFree();
     /* The capture folder @p path is in, when it is one of the roots' folders, else "". */
     QString folderIdOf(const QString& path) const;
     /* The folders no listing inspects now: this window's reservations and the session's capture. */

@@ -226,6 +226,8 @@ class DecoderHost : public QObject {
      * Changed: a file it named is not the one selected any more (another size or modification time, a link, no file),
      * or the store read its storage again since the selection was made; nothing was kept, and the user exports again.
      * TooLarge (an I/Q capture's ZIP, issue #940): it would reach kCaptureZipLimitBytes, so it would need Zip64.
+     * Incomplete (an I/Q capture's ZIP): the save failed after the document was written to, and its removal could not
+     * be confirmed (the provider would not delete it), so a partial file may be left where the user picked.
      */
     enum RecordingTransferResult {
         TransferDone = 0,
@@ -235,7 +237,8 @@ class DecoderHost : public QObject {
         TransferBusy = 4,
         TransferUnsupported = 5,
         TransferChanged = 6,
-        TransferTooLarge = 7
+        TransferTooLarge = 7,
+        TransferIncomplete = 8
     };
     Q_ENUM(RecordingTransferResult)
 
@@ -1674,12 +1677,14 @@ class DecoderHost : public QObject {
      * reports its end once, with the files it found gone, through finishRecordingTransfer(), on the GUI thread.
      *
      * The base host saves a single file synchronously through copyFileToDocument(), and has no zip. @p policy (a
-     * RecordingTransferPolicy) says whether a file may be left out.
+     * RecordingTransferPolicy) says whether a file may be left out. @p fileIds, for an I/Q capture pair, holds each
+     * file's device and inode as the capture store inspected it (two numbers a file; empty otherwise): a file replaced
+     * since, with the same size and time, is refused.
      * @return false when it could not begin (finished as TransferFailed).
      */
     virtual bool beginRecordingTransfer(const QStringList& paths, const QStringList& names,
                                         const QList<dsd_file_identity_t>& expected, const QString& reference, bool zip,
-                                        const RecordingSelectionToken& token, int policy);
+                                        const RecordingSelectionToken& token, int policy, const QList<qint64>& fileIds);
 
     /** @brief What is at a selected recording's path now: the file selected (a regular file, never a link, with the
      * size and modification time it had), nothing (missing), or anything else, an unreadable name included. */
@@ -1706,16 +1711,18 @@ class DecoderHost : public QObject {
     }
 
     /**
-     * @brief Offer capture @p selection's files @p paths, as selected (@p expected), to another app, and later call
+     * @brief Offer capture @p selection's files @p paths, as selected (@p expected, and @p fileIds: each file's device
+     * and inode as inspected), to another app, and later call
      * finishCaptureShare() for it once. False when the platform could not be asked (nothing follows); the base host
      * cannot.
      */
     virtual bool
     shareCaptureFiles(int selection, const QStringList& paths, const QList<dsd_file_identity_t>& expected,
-                      const QString& title) {
+                      const QList<qint64>& fileIds, const QString& title) {
         (void)selection;
         (void)paths;
         (void)expected;
+        (void)fileIds;
         (void)title;
         return false;
     }
@@ -1790,7 +1797,7 @@ class DecoderHost : public QObject {
     void announceCaptureShareEnd(int selection, bool shared);
     /* The capture pair @p selection names, checked and held by the capture store; false when it is not. */
     bool capturePair(const QVariantMap& selection, QStringList* paths, QStringList* names,
-                     QList<dsd_file_identity_t>* expected) const;
+                     QList<dsd_file_identity_t>* expected, QList<qint64>* fileIds) const;
     /* A new request id, answered documentPickUnavailable(id, "unsupported"), queued. */
     qint64 refuseDocumentRequest();
 

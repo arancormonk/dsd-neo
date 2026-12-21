@@ -636,7 +636,7 @@ DecoderHost::beginTransfer(const QVariantMap& selection, const QString& referenc
     m_transferTotalBytes = selection.value(QStringLiteral("bytes")).toLongLong();
     Q_EMIT recordingTransferChanged();
     if (!beginRecordingTransfer(paths, zip ? names : QStringList(), expected, reference, zip, token,
-                                TransferPolicyRecordings)) {
+                                TransferPolicyRecordings, {})) {
         discardPendingDownload(reference);
         finishRecordingTransfer(TransferFailed, {});
         return false;
@@ -661,7 +661,8 @@ DecoderHost::saveCapture(const QVariantMap& selection, const QString& reference)
     QStringList paths;
     QStringList names;
     QList<dsd_file_identity_t> expected;
-    if (reference.isEmpty() || !capturePair(selection, &paths, &names, &expected)) {
+    QList<qint64> fileIds;
+    if (reference.isEmpty() || !capturePair(selection, &paths, &names, &expected, &fileIds)) {
         return refuse(TransferFailed);
     }
     if (!capture_zip_fits(names, {expected.at(0).size, expected.at(1).size})) {
@@ -675,7 +676,7 @@ DecoderHost::saveCapture(const QVariantMap& selection, const QString& reference)
     // No store token: the pair's own identities are what the transfer checks, before and after each file and both
     // together before the document is kept.
     if (!beginRecordingTransfer(paths, names, expected, reference, true, RecordingSelectionToken(),
-                                TransferPolicyCapturePair)) {
+                                TransferPolicyCapturePair, fileIds)) {
         discardPendingDownload(reference);
         finishRecordingTransfer(TransferFailed, {});
         return false;
@@ -689,8 +690,9 @@ DecoderHost::shareCapture(const QVariantMap& selection, const QString& title) {
     QStringList paths;
     QStringList names;
     QList<dsd_file_identity_t> expected;
-    if (!shareSupported() || documentTransfersAborted() || !capturePair(selection, &paths, &names, &expected)
-        || !shareCaptureFiles(id, paths, expected, title)) {
+    QList<qint64> fileIds;
+    if (!shareSupported() || documentTransfersAborted() || !capturePair(selection, &paths, &names, &expected, &fileIds)
+        || !shareCaptureFiles(id, paths, expected, fileIds, title)) {
         announceCaptureShareEnd(id, false);
         return false;
     }
@@ -704,7 +706,7 @@ DecoderHost::setCaptureSelectionCheck(std::function<bool(int, const QStringList&
 
 bool
 DecoderHost::capturePair(const QVariantMap& selection, QStringList* paths, QStringList* names,
-                         QList<dsd_file_identity_t>* expected) const {
+                         QList<dsd_file_identity_t>* expected, QList<qint64>* fileIds) const {
     const int id = selection.value(QStringLiteral("selection")).toInt();
     *paths = selection.value(QStringLiteral("paths")).toStringList();
     *names = selection.value(QStringLiteral("names")).toStringList();
@@ -713,7 +715,16 @@ DecoderHost::capturePair(const QVariantMap& selection, QStringList* paths, QStri
                       && names->at(1) == names->at(0) + QStringLiteral(".json")
                       && names->at(1) == QFileInfo(paths->at(1)).fileName()
                       && QFileInfo(paths->at(0)).absolutePath() == QFileInfo(paths->at(1)).absolutePath();
-    return id > 0 && pair && selected_files(selection, 2, expected) && m_captureHeld && m_captureHeld(id, *paths);
+    // Each file's device and inode as the store inspected it: two numbers a file.
+    const QVariantList devices = selection.value(QStringLiteral("devices")).toList();
+    const QVariantList inodes = selection.value(QStringLiteral("inodes")).toList();
+    fileIds->clear();
+    for (qsizetype i = 0; i < devices.size() && devices.size() == 2 && inodes.size() == 2; ++i) {
+        fileIds->append(devices.at(i).toLongLong());
+        fileIds->append(inodes.at(i).toLongLong());
+    }
+    return id > 0 && pair && fileIds->size() == 4 && selected_files(selection, 2, expected) && m_captureHeld
+           && m_captureHeld(id, *paths);
 }
 
 void
@@ -736,8 +747,9 @@ DecoderHost::announceCaptureShareEnd(int selection, bool shared) {
 bool
 DecoderHost::beginRecordingTransfer(const QStringList& paths, const QStringList& names,
                                     const QList<dsd_file_identity_t>& expected, const QString& reference, bool zip,
-                                    const RecordingSelectionToken& token, int policy) {
+                                    const RecordingSelectionToken& token, int policy, const QList<qint64>& fileIds) {
     (void)names;
+    (void)fileIds;
     if (zip || policy != TransferPolicyRecordings || paths.size() != 1 || expected.size() != 1) {
         return false;
     }

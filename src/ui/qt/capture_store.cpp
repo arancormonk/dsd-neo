@@ -34,6 +34,7 @@
 #include <stdint.h>
 #include <type_traits>
 #include <utility>
+#include "capture_file_ids.h"
 #include "capture_zip.h"
 #include "decoder_host.h"
 #include "platform_path.h"
@@ -78,16 +79,16 @@ volume_free_bytes(const QString& folder) {
 }
 
 int
-path_identity(const QString& path, dsd_file_identity_t* out) {
-    return dsd_path_file_identity(platform_path(path).constData(), out);
+path_identity(const QString& path, CaptureStore::FileId* out) {
+    return CaptureStore::readFileId(path, out);
 }
 
 /* Both of @p paths' identities, as @p identity reads them: false when either is no regular file. */
 bool
-read_pair(const CaptureStore::FileIdentity& identity, const QStringList& paths, QList<dsd_file_identity_t>* out) {
+read_pair(const CaptureStore::FileIdentity& identity, const QStringList& paths, QList<CaptureStore::FileId>* out) {
     out->clear();
     for (const QString& path : paths) {
-        dsd_file_identity_t file{};
+        CaptureStore::FileId file;
         if (identity(path, &file) != 0) {
             return false;
         }
@@ -97,40 +98,42 @@ read_pair(const CaptureStore::FileIdentity& identity, const QStringList& paths, 
 }
 
 bool
-same_pair(const QList<dsd_file_identity_t>& a, const QList<dsd_file_identity_t>& b) {
+same_pair(const QList<CaptureStore::FileId>& a, const QList<CaptureStore::FileId>& b) {
     return a.size() == b.size()
-           && std::equal(a.cbegin(), a.cend(), b.cbegin(),
-                         [](const dsd_file_identity_t& x, const dsd_file_identity_t& y) {
-                             return dsd_file_identity_equal(&x, &y) != 0;
-                         });
+           && std::equal(
+               a.cbegin(), a.cend(), b.cbegin(), [](const CaptureStore::FileId& x, const CaptureStore::FileId& y) {
+                   return dsd_file_identity_equal(&x.file, &y.file) != 0 && x.device == y.device && x.inode == y.inode;
+               });
 }
 
 QVariantList
-identity_list(const QList<dsd_file_identity_t>& files) {
+identity_list(const QList<CaptureStore::FileId>& files) {
     QVariantList list;
-    for (const dsd_file_identity_t& file : files) {
+    for (const CaptureStore::FileId& id : files) {
         // One item each: append() of a list would add its items.
-        list.append(QVariant(QVariantList{static_cast<qint64>(file.size), static_cast<qint64>(file.mtime_s),
-                                          static_cast<int>(file.mtime_ns)}));
+        list.append(QVariant(QVariantList{static_cast<qint64>(id.file.size), static_cast<qint64>(id.file.mtime_s),
+                                          static_cast<int>(id.file.mtime_ns), id.device, id.inode}));
     }
     return list;
 }
 
-/* @p files (identity_list()) as identities, or empty when one is not three numbers. */
-QList<dsd_file_identity_t>
+/* @p files (identity_list()) as identities, or empty when one is not five numbers. */
+QList<CaptureStore::FileId>
 identities_of(const QVariantList& files) {
-    QList<dsd_file_identity_t> out;
+    QList<CaptureStore::FileId> out;
     for (const QVariant& value : files) {
         const QVariantList fields = value.toList();
-        if (fields.size() != 3) {
+        if (fields.size() != 5) {
             return {};
         }
-        dsd_file_identity_t file{};
-        file.kind = 1;
-        file.size = fields.at(0).toLongLong();
-        file.mtime_s = fields.at(1).toLongLong();
-        file.mtime_ns = static_cast<int32_t>(fields.at(2).toInt());
-        out.append(file);
+        CaptureStore::FileId id;
+        id.file.kind = 1;
+        id.file.size = fields.at(0).toLongLong();
+        id.file.mtime_s = fields.at(1).toLongLong();
+        id.file.mtime_ns = static_cast<int32_t>(fields.at(2).toInt());
+        id.device = fields.at(3).toLongLong();
+        id.inode = fields.at(4).toLongLong();
+        out.append(id);
     }
     return out;
 }
@@ -316,8 +319,8 @@ void
 fill_inspected_pair(QVariantMap& row, const QFileInfo& data, const QFileInfo& sidecar,
                     const CaptureStore::FileIdentity& identity) {
     const QStringList paths{data.filePath(), sidecar.filePath()};
-    QList<dsd_file_identity_t> before;
-    QList<dsd_file_identity_t> after;
+    QList<CaptureStore::FileId> before;
+    QList<CaptureStore::FileId> after;
     const bool read = read_pair(identity, paths, &before);
     fill_inspected(row, data, sidecar);
     if (read && row.value(QStringLiteral("state")).toString() == QLatin1String("complete")
@@ -964,6 +967,22 @@ CaptureStore::setClocks(WallClock wall, MonoClock mono) {
     m_mono = std::move(mono);
 }
 
+int
+CaptureStore::readFileId(const QString& path, FileId* out) {
+    *out = FileId{};
+    const QByteArray native = platform_path(path);
+    if (dsd_path_file_identity(native.constData(), &out->file) != 0) {
+        return -1;
+    }
+    CaptureFileIds ids;
+    if (capture_file_ids(path, &ids) != 0) {
+        return -1;
+    }
+    out->device = ids.device;
+    out->inode = ids.inode;
+    return 0;
+}
+
 void
 CaptureStore::setFileIdentity(FileIdentity identity) {
     m_identity = std::move(identity);
@@ -1011,14 +1030,14 @@ CaptureStore::selectForTransfer(const QString& root, const QString& id, bool zip
         return reserve_failure(QStringLiteral("state"));
     }
     const QStringList paths = row.value(QStringLiteral("pairPaths")).toStringList();
-    const QList<dsd_file_identity_t> asListed = identities_of(row.value(QStringLiteral("pairFiles")).toList());
-    QList<dsd_file_identity_t> now;
+    const QList<FileId> asListed = identities_of(row.value(QStringLiteral("pairFiles")).toList());
+    QList<FileId> now;
     if (paths.size() != 2 || asListed.size() != 2 || !read_pair(m_identity, paths, &now) || !same_pair(asListed, now)) {
         refresh(); // what the list shows is not what is there now
         return reserve_failure(QStringLiteral("changed"));
     }
     const QStringList names{QFileInfo(paths.at(0)).fileName(), QFileInfo(paths.at(1)).fileName()};
-    const QList<qint64> sizes{now.at(0).size, now.at(1).size};
+    const QList<qint64> sizes{now.at(0).file.size, now.at(1).file.size};
     const qint64 zipBytes = capture_zip_bytes(names, sizes);
     if (zip && !capture_zip_fits(names, sizes)) {
         QVariantMap refused = reserve_failure(QStringLiteral("tooLarge"));
@@ -1035,9 +1054,11 @@ CaptureStore::selectForTransfer(const QString& root, const QString& id, bool zip
             {QStringLiteral("names"), names},
             {QStringLiteral("sizes"), QVariantList{sizes.at(0), sizes.at(1)}},
             {QStringLiteral("mtimeSecs"),
-             QVariantList{static_cast<qint64>(now.at(0).mtime_s), static_cast<qint64>(now.at(1).mtime_s)}},
+             QVariantList{static_cast<qint64>(now.at(0).file.mtime_s), static_cast<qint64>(now.at(1).file.mtime_s)}},
             {QStringLiteral("mtimeNanos"),
-             QVariantList{static_cast<int>(now.at(0).mtime_ns), static_cast<int>(now.at(1).mtime_ns)}},
+             QVariantList{static_cast<int>(now.at(0).file.mtime_ns), static_cast<int>(now.at(1).file.mtime_ns)}},
+            {QStringLiteral("devices"), QVariantList{now.at(0).device, now.at(1).device}},
+            {QStringLiteral("inodes"), QVariantList{now.at(0).inode, now.at(1).inode}},
             {QStringLiteral("bytes"), sizes.at(0) + sizes.at(1)},
             {QStringLiteral("zipBytes"), zipBytes}};
 }
@@ -1064,7 +1085,26 @@ CaptureStore::transferEnded(int selection, int result) {
     releaseTransfer(selection);
     if (result == DecoderHost::TransferMissing || result == DecoderHost::TransferChanged) {
         refresh();
+    } else if (result == DecoderHost::TransferDone) {
+        sampleFree(); // a ZIP saved on this volume took its space: the figure shown moves, with no listing
     }
+}
+
+void
+CaptureStore::sampleFree() {
+    const QPointer<CaptureStore> self(this);
+    const FreeSpace freeSpace = m_freeSpace;
+    const QString root = m_root;
+    QMetaObject::invokeMethod(m_worker, [self, root, freeSpace]() {
+        const qint64 free =
+            root.isEmpty() ? -1 : freeSpace(QFileInfo::exists(root) ? root : QFileInfo(root).absolutePath());
+        QMetaObject::invokeMethod(self, [self, free]() {
+            if (self) {
+                self->m_free = free;
+                Q_EMIT self->usageChanged();
+            }
+        });
+    });
 }
 
 bool

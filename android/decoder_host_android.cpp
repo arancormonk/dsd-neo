@@ -117,17 +117,25 @@ to_java_string_array(QJniEnvironment& env, const QStringList& values) {
 
 /**
  * @brief @p files as a Java long[] of three per file, size, whole seconds and nanoseconds of the modification time
- * (RecordingExport.transfer()'s `selected`), as a local ref the caller deletes; nullptr, with no exception left
- * pending, when it could not be made.
+ * (RecordingExport.transfer()'s `selected`), then device and inode from @p fileIds when it holds two per file (an I/Q
+ * capture pair: five per file), as a local ref the caller deletes; nullptr, with no exception left pending, when it
+ * could not be made.
  */
 jlongArray
-to_java_file_array(QJniEnvironment& env, const QList<dsd_file_identity_t>& files) {
+to_java_file_array(QJniEnvironment& env, const QList<dsd_file_identity_t>& files, const QList<qint64>& fileIds = {}) {
+    // An I/Q capture pair's files also carry the device and inode the capture store inspected: five numbers each.
+    const bool ids = fileIds.size() == 2 * files.size() && !fileIds.isEmpty();
     QList<jlong> values;
-    values.reserve(files.size() * 3);
-    for (const dsd_file_identity_t& file : files) {
+    values.reserve(files.size() * (ids ? 5 : 3));
+    for (qsizetype i = 0; i < files.size(); ++i) {
+        const dsd_file_identity_t& file = files.at(i);
         values.append(static_cast<jlong>(file.size));
         values.append(static_cast<jlong>(file.mtime_s));
         values.append(static_cast<jlong>(file.mtime_ns));
+        if (ids) {
+            values.append(static_cast<jlong>(fileIds.at(2 * i)));
+            values.append(static_cast<jlong>(fileIds.at(2 * i + 1)));
+        }
     }
     jlongArray array = env->NewLongArray(static_cast<jsize>(values.size()));
     if (env.checkAndClearExceptions() || array == nullptr) {
@@ -1127,14 +1135,14 @@ DecoderHostAndroid::platformTakeRecordingRecheck() {
 QStringList
 DecoderHostAndroid::platformTransferRecordings(qint64 id, const QStringList& paths, const QStringList& names,
                                                const QList<dsd_file_identity_t>& expected, const QString& reference,
-                                               bool zip, int policy) {
+                                               bool zip, int policy, const QList<qint64>& fileIds) {
     const jobject resolver = g_content_resolver.load();
     if (resolver == nullptr || expected.size() != paths.size()) {
         return {};
     }
     /* This worker thread has no Java frame to reclaim local references, so each one goes by hand. */
     QJniEnvironment env;
-    jlongArray selected = to_java_file_array(env, expected);
+    jlongArray selected = to_java_file_array(env, expected, fileIds);
     jobjectArray files = selected == nullptr ? nullptr : to_java_string_array(env, paths);
     jobjectArray entries = files == nullptr ? nullptr : to_java_string_array(env, names);
     if (entries == nullptr) {
@@ -1218,15 +1226,17 @@ DecoderHostAndroid::platformShareRecording(const QString& path, const QString& t
 
 bool
 DecoderHostAndroid::platformShareCapture(const QStringList& paths, const QList<dsd_file_identity_t>& expected,
-                                         const QString& title, QObject* context, std::function<void(bool)> done) {
+                                         const QList<qint64>& fileIds, const QString& title, QObject* context,
+                                         std::function<void(bool)> done) {
     const QJniObject android = android_context();
     if (!android.isValid()) {
         return false;
     }
     /* The context goes along (a global reference), so the offer always runs and always answers. */
-    QNativeInterface::QAndroidApplication::runOnAndroidMainThread([android, paths, expected, title]() -> QVariant {
+    QNativeInterface::QAndroidApplication::runOnAndroidMainThread([android, paths, expected, fileIds,
+                                                                   title]() -> QVariant {
         QJniEnvironment env;
-        jlongArray selected = to_java_file_array(env, expected);
+        jlongArray selected = to_java_file_array(env, expected, fileIds);
         jobjectArray files = selected == nullptr ? nullptr : to_java_string_array(env, paths);
         bool shared = false;
         if (files != nullptr) {

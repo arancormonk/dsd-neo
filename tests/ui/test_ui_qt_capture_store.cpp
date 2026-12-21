@@ -1261,10 +1261,10 @@ test_select_for_transfer() {
     // Changed since it was listed (the identity seam reports a later modification time, whatever the file system's
     // time resolution): refused, and the store lists again.
     std::atomic<int> later{0};
-    rig.store->setFileIdentity([&later, data](const QString& path, dsd_file_identity_t* out) {
-        const int rc = dsd_path_file_identity(QFile::encodeName(path).constData(), out);
+    rig.store->setFileIdentity([&later, data](const QString& path, CaptureStore::FileId* out) {
+        const int rc = CaptureStore::readFileId(path, out);
         if (rc == 0 && path == data) {
-            out->mtime_s += later.load();
+            out->file.mtime_s += later.load();
         }
         return rc;
     });
@@ -1273,9 +1273,8 @@ test_select_for_transfer() {
            error_of(rig.store->selectForTransfer(root, id, true)) == QStringLiteral("changed"));
     rig.relist();
     later = 0;
-    rig.store->setFileIdentity([](const QString& path, dsd_file_identity_t* out) {
-        return dsd_path_file_identity(QFile::encodeName(path).constData(), out);
-    });
+    rig.store->setFileIdentity(
+        [](const QString& path, CaptureStore::FileId* out) { return CaptureStore::readFileId(path, out); });
     rig.relist();
     QFile::remove(meta);
     expect("a sidecar gone since the listing",
@@ -1341,10 +1340,10 @@ test_select_refuses_zip64() {
     expect("the boundary is just below 4 GiB",
            fits > (qint64{4} << 30) - (qint64{2} << 20) && fits < (qint64{4} << 30));
     std::atomic<qint64> reported{fits};
-    rig.store->setFileIdentity([&reported, data](const QString& path, dsd_file_identity_t* out) {
-        const int rc = dsd_path_file_identity(QFile::encodeName(path).constData(), out);
+    rig.store->setFileIdentity([&reported, data](const QString& path, CaptureStore::FileId* out) {
+        const int rc = CaptureStore::readFileId(path, out);
         if (rc == 0 && path == data) {
-            out->size = reported.load();
+            out->file.size = reported.load();
         }
         return rc;
     });
@@ -1427,20 +1426,22 @@ test_transfer_end_lists_again_after_a_change() {
     for (const int result : {static_cast<int>(dsd_qt::DecoderHost::TransferMissing),
                              static_cast<int>(dsd_qt::DecoderHost::TransferChanged),
                              static_cast<int>(dsd_qt::DecoderHost::TransferDone)}) {
-        const int held = rig.store->selectForTransfer(rig.root(), id, false).value(QStringLiteral("selection")).toInt();
-        int listings = 0;
-        const auto counting =
-            QObject::connect(rig.store.get(), &CaptureStore::capturesChanged, [&listings]() { ++listings; });
+        const QVariantMap selection = rig.store->selectForTransfer(rig.root(), id, false);
+        const int held = selection.value(QStringLiteral("selection")).toInt();
+        const QStringList paths = selection.value(QStringLiteral("paths")).toStringList();
+        // A save that ended well took space on the volume: the free space is read again, nothing else.
+        rig.free = 5LL * 1024 * 1024 * 1024 + result;
+        const quint64 before = rig.store->listingGeneration();
         rig.store->transferEnded(held, result);
-        const bool again = wait_until([&listings]() { return listings >= 2; });
-        QObject::disconnect(counting);
-        expect("the pair is let go",
-               !rig.store->transferHeld(
-                   held,
-                   rig.store->selectForTransfer(rig.root(), id, false).value(QStringLiteral("paths")).toStringList()));
-        expect(result == dsd_qt::DecoderHost::TransferDone ? "a save that ended well reads nothing again"
-                                                           : "a file gone or changed lists again",
-               again == (result != dsd_qt::DecoderHost::TransferDone));
+        const bool listed = rig.store->listingGeneration() != before;
+        expect("the pair is let go", !rig.store->transferHeld(held, paths));
+        if (result == dsd_qt::DecoderHost::TransferDone) {
+            expect("a save that ended well lists nothing again", !listed);
+            expect("and reads the free space again",
+                   wait_until([&rig]() { return rig.store->freeBytes() == rig.free.load(); }));
+        } else {
+            expect("a file gone or changed lists again", listed);
+        }
         rig.relist();
     }
 }
@@ -1476,6 +1477,38 @@ test_markers_are_per_root() {
     expect("and not the other root's", other.value(QStringLiteral("selection")).toInt() > 0);
     rig.store->releaseTransfer(other.value(QStringLiteral("selection")).toInt());
     expect("the delete is answered", wait_until([&rig, request]() { return rig.removed.contains(request); }));
+}
+
+/* A file replaced in place after the listing (same size, same time, another inode) is not the one inspected: refused.
+   The selection carries the inspected device and inode on to the platform. */
+void
+test_select_refuses_a_file_replaced_in_place() {
+    Rig rig;
+    const QVariantMap capture = rig.reserve();
+    write_capture(capture, 2000U);
+    const QString id = capture.value(QStringLiteral("id")).toString();
+    const QString meta = capture.value(QStringLiteral("path")).toString() + QStringLiteral(".json");
+    rig.store->release(id);
+    rig.relist();
+    const QVariantMap selection = rig.store->selectForTransfer(rig.root(), id, false);
+    CaptureStore::FileId sidecar;
+    expect("the sidecar reads", CaptureStore::readFileId(meta, &sidecar) == 0);
+    const QVariantList inodes = selection.value(QStringLiteral("inodes")).toList();
+    const QVariantList devices = selection.value(QStringLiteral("devices")).toList();
+    expect("the selection carries both files' devices and inodes", inodes.size() == 2 && devices.size() == 2
+                                                                       && inodes.at(1).toLongLong() == sidecar.inode
+                                                                       && devices.at(1).toLongLong() == sidecar.device);
+    rig.store->releaseTransfer(selection.value(QStringLiteral("selection")).toInt());
+    std::atomic<bool> replaced{true};
+    rig.store->setFileIdentity([&replaced, meta](const QString& path, CaptureStore::FileId* out) {
+        const int rc = CaptureStore::readFileId(path, out);
+        if (rc == 0 && replaced.load() && path == meta) {
+            out->inode += 1; // the same size and time, another file
+        }
+        return rc;
+    });
+    expect("a sidecar replaced in place is refused",
+           error_of(rig.store->selectForTransfer(rig.root(), id, false)) == QStringLiteral("changed"));
 }
 
 /* The roots follow the recording roots: "IQ-captures" beside each "Call recordings" (and the earlier name). */
@@ -1543,6 +1576,7 @@ main(int argc, char** argv) {
     test_select_uses_the_selected_rows_protection();
     test_transfer_end_lists_again_after_a_change();
     test_markers_are_per_root();
+    test_select_refuses_a_file_replaced_in_place();
     if (g_failures != 0) {
         DSD_FPRINTF(stderr, "UI_QT_CAPTURE_STORE: %d failure(s)\n", g_failures);
         return 1;

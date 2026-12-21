@@ -510,7 +510,8 @@ class DecoderHostAndroid : public dsd_qt::DecoderHost {
      */
     bool beginRecordingTransfer(const QStringList& paths, const QStringList& names,
                                 const QList<dsd_file_identity_t>& expected, const QString& reference, bool zip,
-                                const RecordingSelectionToken& token, int policy) override;
+                                const RecordingSelectionToken& token, int policy,
+                                const QList<qint64>& fileIds) override;
 
     /**
      * @brief RecordingShare: only a .wav inside a recording root is offered, read-only, through the app's chooser, as a
@@ -525,7 +526,7 @@ class DecoderHostAndroid : public dsd_qt::DecoderHost {
      * waited for; its answer comes back to the GUI thread as finishCaptureShare().
      */
     bool shareCaptureFiles(int selection, const QStringList& paths, const QList<dsd_file_identity_t>& expected,
-                           const QString& title) override;
+                           const QList<qint64>& fileIds, const QString& title) override;
 
     /** @brief IncomingDocuments.take() (#831): a document that reached it since refresh() last polled. */
     QString newerIncomingDocument() override;
@@ -614,7 +615,7 @@ class DecoderHostAndroid : public dsd_qt::DecoderHost {
                                               const QList<dsd_file_identity_t>& expected, bool zip);
     /** @brief The result a transfer that never reaches its document ends with, or -1 when it goes on: a file changed,
      * nothing there, or under the capture pair @p policy any of the @p named files not there (both are required). */
-    static int inputsRefusal(TransferInputs& inputs, qsizetype named, int policy);
+    static int inputsRefusal(TransferInputs& inputs, qsizetype named, int policy, const QList<qint64>& fileIds);
     /** @brief The one-thread pool transfers run on. */
     static std::unique_ptr<QThreadPool> newTransferWorker();
     /**
@@ -625,7 +626,7 @@ class DecoderHostAndroid : public dsd_qt::DecoderHost {
     static void runRecordingTransfer(const std::shared_ptr<TransferLink>& link, qint64 id, const QStringList& paths,
                                      const QStringList& names, const QList<dsd_file_identity_t>& expected,
                                      const QString& reference, bool zip, const RecordingSelectionToken& token,
-                                     int policy);
+                                     int policy, const QList<qint64>& fileIds);
     /**
      * @brief RecordingExport's transfer of @p paths into the platform document @p reference, each checked against
      * @p expected right before it is read, and @p token before the first is read and before the document is kept
@@ -634,7 +635,8 @@ class DecoderHostAndroid : public dsd_qt::DecoderHost {
      */
     static int transferToDocument(qint64 id, const QStringList& paths, const QStringList& names,
                                   const QList<dsd_file_identity_t>& expected, const QString& reference, bool zip,
-                                  const RecordingSelectionToken& token, int policy, QStringList& missing);
+                                  const RecordingSelectionToken& token, int policy, const QList<qint64>& fileIds,
+                                  QStringList& missing);
     void noteRecordingTransferTotal(qint64 id, qint64 total);
     void endRecordingTransfer(qint64 id, int result, const QStringList& missing);
     /**
@@ -740,7 +742,7 @@ class DecoderHostAndroid : public dsd_qt::DecoderHost {
      */
     static QStringList platformTransferRecordings(qint64 id, const QStringList& paths, const QStringList& names,
                                                   const QList<dsd_file_identity_t>& expected, const QString& reference,
-                                                  bool zip, int policy);
+                                                  bool zip, int policy, const QList<qint64>& fileIds);
     /** @brief RecordingExport.progress(): the source bytes written, -1 when transfer @p id is not running. */
     static qint64 platformRecordingTransferProgress(qint64 id);
     static void platformCancelRecordingTransfer(qint64 id);
@@ -764,7 +766,8 @@ class DecoderHostAndroid : public dsd_qt::DecoderHost {
      * and then @p done is never called.
      */
     static bool platformShareCapture(const QStringList& paths, const QList<dsd_file_identity_t>& expected,
-                                     const QString& title, QObject* context, std::function<void(bool)> done);
+                                     const QList<qint64>& fileIds, const QString& title, QObject* context,
+                                     std::function<void(bool)> done);
     /** @brief RecordingShare.takeFailure(): the oldest share that failed after canShare(), or empty. */
     static QString platformTakeRecordingShareFailure();
     /**
