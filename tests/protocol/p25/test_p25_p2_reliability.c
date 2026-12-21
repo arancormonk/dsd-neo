@@ -2174,6 +2174,73 @@ test_duid_lcch_release_tears_down_after_vc_grace(void) {
     return rc;
 }
 
+/* The DUID fallback release judges a slot idle by its audio gate and its MAC signalling. A slot whose crypto
+   classification is in flight holds the carrier too (encryption lockout withholds its voice start, and its MAC stamps
+   can be old): the fallback leaves it (@p classifying 1). With no classification (0) it releases, as before. */
+static int
+test_duid_fallback_keeps_a_classifying_slot(void) {
+    printf("Test 30b: the DUID fallback keeps a classifying slot's carrier... ");
+    int rc = 0;
+    for (int classifying = 1; classifying >= 0; classifying--) {
+        dsd_opts* opts = (dsd_opts*)calloc(1U, sizeof(dsd_opts));
+        dsd_state* state = (dsd_state*)calloc(1U, sizeof(dsd_state));
+        if (!opts || !state) {
+            free(opts);
+            free(state);
+            printf("FAIL (alloc)\n");
+            return 1;
+        }
+        reset_xcch_stubs();
+        reset_playback_stub();
+        p25_p2_frame_reset();
+        for (int i = 0; i < 4; i++) {
+            seed_duid_bits(i, 0xC6U);
+            seed_xcch_opcode(i, 0);
+        }
+        const time_t now = dsd_decode_time();
+        opts->floating_point = 0;
+        opts->pulse_digi_rate_out = 8000;
+        opts->trunk_enable = 1;
+        opts->trunk_is_tuned = 1;
+        opts->trunk_hangtime = 1;
+        opts->trunk_tune_enc_calls = 0;
+        state->currentslot = 0;
+        state->last_vc_sync_time = now - 10;
+        state->p25_last_vc_tune_time = now - 10;
+        state->p25_cc_freq = 851000000;
+        set_p25_vc_grace("0.25");
+        p25_sm_ctx_t* sm = p25_sm_get_ctx();
+        p25_sm_init_ctx(sm, opts, state);
+        sm->state = P25_SM_TUNED;
+        sm->vc_is_tdma = 1;
+        sm->vc_freq_hz = 852000000;
+        sm->slots[1].grant_active = 1;
+        sm->slots[1].freq_hz = sm->vc_freq_hz;
+        sm->slots[1].channel = 0x2001;
+        sm->slots[1].target_id = 5678;
+        sm->slots[1].ota_tg = 5678;
+        sm->slots[1].is_group = 1;
+        if (classifying) {
+            state->p25_crypto_state[1] = DSD_P25_CRYPTO_ENCRYPTED_PENDING;
+            sm->slots[1].crypto_attempt_m = dsd_decode_now_mono_s();
+        }
+
+        p25p2_process_duid(opts, state);
+        set_p25_vc_grace(NULL);
+
+        rc |= expect_int(classifying ? "a classifying slot keeps the carrier"
+                                     : "with no classification the fallback releases",
+                         opts->trunk_is_tuned, classifying ? 1 : 0);
+        p25_sm_init_ctx(sm, opts, state);
+        reset_xcch_stubs();
+        dsd_state_ext_free_all(state);
+        free(state);
+        free(opts);
+    }
+    printf(rc == 0 ? "PASS\n" : "FAIL\n");
+    return rc;
+}
+
 /* A grant accepted inside a burst's MAC PDU retunes: the engine runs p25_p2_frame_reset() for a TDMA voice channel,
    which here the hook does once. */
 static int g_retune_hook_fired = 0;
@@ -2858,6 +2925,7 @@ main(void) {
     failures += test_duid_abort_resolves_staged_rekey();
     failures += test_duid_lcch_release_defers_during_vc_grace();
     failures += test_duid_lcch_release_tears_down_after_vc_grace();
+    failures += test_duid_fallback_keeps_a_classifying_slot();
     failures += test_retune_inside_dispatch_stops_the_window();
     failures += test_lcch_timeout_reevaluated_after_its_mac_pdu();
     failures += test_seed_proof_needs_a_descrambled_burst();

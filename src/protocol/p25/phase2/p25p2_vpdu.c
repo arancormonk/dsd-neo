@@ -319,6 +319,10 @@ p25p2_vpdu_heard_voice_user(const p25p2_vpdu_ctx* ctx, int slot, dsd_call_kind k
     p25p2_heard_tg_voice_user(ctx->state, (uint8_t)slot, (uint32_t)target, regroup);
 }
 
+/* What p25p2_vpdu_observe_voice() made of a voice user: nothing, the slot's call (observed, or tracked by a PDU type that
+ * drives no epoch), or a repeat of the slot's recent end, which describes the ended call and is tracked only. */
+enum { P25P2_VPDU_VOICE_NONE = 0, P25P2_VPDU_VOICE_TRACKED = 1, P25P2_VPDU_VOICE_REPEAT = 2 };
+
 /* A voice user observes the slot's canonical call itself; the MAC's CRC verdict (@p ctx crc_ok) is the provenance of
  * the identity it names (spec 2.19, p25_sm_note_call_identity()). @p source is the message's working source address, a
  * local address in the extended forms too. @p home is an extended form's Source SUID (NULL for the other forms): the
@@ -334,7 +338,7 @@ p25p2_vpdu_observe_voice(const p25p2_vpdu_ctx* ctx, int slot, dsd_call_kind kind
     dsd_opts* opts = ctx->opts;
     dsd_state* state = ctx->state;
     if (!p25p2_vpdu_voice_observable(opts, state, slot, kind, target)) {
-        return 0;
+        return P25P2_VPDU_VOICE_NONE;
     }
     if (!p25p2_vpdu_pdu_type_is_live_voice(ctx->pdu_type)) {
         // Track the slot -- the caller's liveness timer and service options,
@@ -346,11 +350,11 @@ p25p2_vpdu_observe_voice(const p25p2_vpdu_ctx* ctx, int slot, dsd_call_kind kind
         // liveness hold lapse during hangtime.
         p25p2_vpdu_update_voice_crypto(state, slot, service_options, 0,
                                        p25p2_vpdu_is_encrypted_probe(opts, service_options));
-        return 1;
+        return P25P2_VPDU_VOICE_TRACKED;
     }
     const uint64_t subscriber_source = p25_source_id_is_subscriber(source) ? source : 0U;
     if (p25p2_vpdu_voice_repeats_recent_end(opts, state, slot, target, subscriber_source, service_options)) {
-        return 1;
+        return P25P2_VPDU_VOICE_REPEAT;
     }
     const uint16_t svc = service_options >= 0 ? (uint16_t)service_options : 0U;
     dsd_call_snapshot before = {0};
@@ -386,7 +390,18 @@ p25p2_vpdu_observe_voice(const p25p2_vpdu_ctx* ctx, int slot, dsd_call_kind kind
     if (began >= 0) {
         dsd_signal_search_note_call(state, (uint8_t)slot);
     }
-    return began >= 0;
+    return began >= 0 ? P25P2_VPDU_VOICE_TRACKED : P25P2_VPDU_VOICE_NONE;
+}
+
+/* Whether a voice user's encrypted service options start the slot's crypto classification under encryption lockout: a
+ * live voice user of the slot's call. A repeat of the slot's recent end describes the ended call: no new voice, so no
+ * classification (one would hold the carrier the ended call left). */
+static int
+p25p2_vpdu_voice_enc_fallback_due(const p25p2_vpdu_ctx* ctx, int tracked_voice, int svc) {
+    const dsd_opts* opts = ctx->opts;
+    return tracked_voice == P25P2_VPDU_VOICE_TRACKED && p25p2_vpdu_pdu_type_is_live_voice(ctx->pdu_type)
+           && (svc & 0x40) != 0 && opts->trunk_enable == 1 && opts->trunk_is_tuned == 1
+           && opts->trunk_tune_enc_calls == 0;
 }
 
 static int
@@ -3334,8 +3349,7 @@ p25p2_vpdu_iter_block_35(p25p2_vpdu_ctx* ctx) {
             p25_patch_update(state, gr, /*is_patch*/ 1, /*active*/ 1);
         }
 
-        if (tracked_voice && p25p2_vpdu_pdu_type_is_live_voice(ctx->pdu_type) && (svc & 0x40) && opts->trunk_enable == 1
-            && opts->trunk_is_tuned == 1 && opts->trunk_tune_enc_calls == 0) {
+        if (p25p2_vpdu_voice_enc_fallback_due(ctx, tracked_voice, svc)) {
             p25p2_vpdu_handle_group_voice_enc_fallback(opts, state, slot, gr);
         }
     }
@@ -3429,8 +3443,7 @@ p25p2_vpdu_handle_moto_regroup_ext(p25p2_vpdu_ctx* ctx) {
     if (ctx->crc_ok && src != 0 && gr != 0) {
         p25_ga_add(state, (uint32_t)src, (uint16_t)gr);
     }
-    if (tracked_voice && p25p2_vpdu_pdu_type_is_live_voice(ctx->pdu_type) && (svc & 0x40) && opts->trunk_enable == 1
-        && opts->trunk_is_tuned == 1 && opts->trunk_tune_enc_calls == 0) {
+    if (p25p2_vpdu_voice_enc_fallback_due(ctx, tracked_voice, svc)) {
         p25p2_vpdu_handle_group_voice_enc_fallback(opts, state, slot, gr);
     }
 }
@@ -3904,7 +3917,10 @@ p25p2_vpdu_iter_block_44(p25p2_vpdu_ctx* ctx) {
         p25p2_vpdu_gate_slot_audio(state, eslot);
         p25_sm_emit_mac_release(opts, state, released_slot, dsd_decode_now_mono_s());
         p25_crypto_reset_slot(state, released_slot);
-        other_audio = p25p2_vpdu_other_slot_audio_with_history(state, eslot, mac_hold, voice_hold);
+        // The companion holds the carrier by its audio history here, and by what the trunk machine knows of it: its voice,
+        // an assignment it waits on, a classification in flight (its ACTIVE held under lockout, no history meanwhile).
+        other_audio = p25p2_vpdu_other_slot_audio_with_history(state, eslot, mac_hold, voice_hold)
+                      || p25_sm_slot_holds_carrier(state, (eslot & 1) ^ 1);
         if (!other_audio) {
             (void)p25p2_vpdu_force_release_after_grace(opts, state);
         }
@@ -3959,8 +3975,7 @@ p25p2_vpdu_iter_block_45(p25p2_vpdu_ctx* ctx) {
         }
         DSD_FPRINTF(stderr, (MAC[1 + len_a] == 0x21) ? " - Extended " : " - Abbreviated ");
 
-        if (tracked_voice && p25p2_vpdu_pdu_type_is_live_voice(ctx->pdu_type) && (svc & 0x40) && opts->trunk_enable == 1
-            && opts->trunk_is_tuned == 1 && opts->trunk_tune_enc_calls == 0) {
+        if (p25p2_vpdu_voice_enc_fallback_due(ctx, tracked_voice, svc)) {
             p25p2_vpdu_handle_group_voice_enc_fallback(opts, state, slot, gr);
         }
     }
@@ -4013,8 +4028,7 @@ p25p2_vpdu_iter_block_46(p25p2_vpdu_ctx* ctx) {
             p25p2_vpdu_store_slot_svc(state, slot, svc);
         }
 
-        if (tracked_voice && p25p2_vpdu_pdu_type_is_live_voice(ctx->pdu_type) && (svc & 0x40) && opts->trunk_enable == 1
-            && opts->trunk_is_tuned == 1 && opts->trunk_tune_enc_calls == 0) {
+        if (p25p2_vpdu_voice_enc_fallback_due(ctx, tracked_voice, svc)) {
             p25_sm_emit_crypto_pending(opts, state, slot & 1);
         }
     }

@@ -26,6 +26,7 @@
 #include <dsd-neo/protocol/p25/p25_crc.h>
 #include <dsd-neo/protocol/p25/p25_crypto.h>
 #include <dsd-neo/protocol/p25/p25_trunk_sm.h>
+#include <dsd-neo/protocol/p25/p25_vpdu.h>
 #include <dsd-neo/protocol/p25/p25_xcch.h>
 #include <dsd-neo/runtime/decode_clock.h>
 #include <dsd-neo/runtime/receive_policy.h>
@@ -986,12 +987,14 @@ end_pdu(int payload[180], int tg) {
     facch_payload(payload, mac);
 }
 
-/* A MAC_ACTIVE whose message is a Group Voice Channel User for talkgroup @p tg and talker @p src. */
+/* A MAC_ACTIVE whose message is a Group Voice Channel User for talkgroup @p tg and talker @p src, with service options
+   @p svc. */
 static void
-active_voice_user_pdu(int payload[180], int tg, int src) {
+active_voice_user_pdu(int payload[180], int tg, int src, int svc) {
     uint8_t mac[18] = {0};
     mac[0] = 0x80; // MAC_ACTIVE
     mac[1] = 0x01; // Group Voice Channel User: service options, group, source
+    mac[2] = (uint8_t)svc;
     mac[3] = (uint8_t)(tg >> 8);
     mac[4] = (uint8_t)(tg & 0xFF);
     mac[5] = (uint8_t)(src >> 16);
@@ -1571,11 +1574,343 @@ case_voice_user_after_a_whole_transmission_in_the_tail(void) {
     const uint64_t closed_epoch = call_phase(0, &call) == (int)DSD_CALL_PHASE_ENDED ? call.epoch : 0U;
     fail |= expect("the later transmission closed", closed_epoch != 0U);
     int payload[180];
-    active_voice_user_pdu(payload, 1000, 123);
+    active_voice_user_pdu(payload, 1000, 123, 0);
     at_ms(800U);
     process_FACCH_MAC_PDU(g_opts, g_state, payload);
     fail |= expect("the voice user opens the next transmission's call",
                    call_phase(0, &call) == (int)DSD_CALL_PHASE_ACTIVE && call.epoch != closed_epoch);
+    return fail;
+}
+
+/* ---- A slot whose crypto classification is in flight holds the carrier ---- */
+
+/* Slot @p slot's crypto classification begins now from a voice burst with encrypted service options, without a voice
+   start the machine sees (under encryption lockout the burst's ACTIVE waits for the classification, as when its
+   MAC_PTT was lost). */
+static void
+classification_begins(int slot) {
+    if (slot) {
+        g_state->dmr_soR = 0x40;
+    } else {
+        g_state->dmr_so = 0x40;
+    }
+    p25_sm_emit_crypto_pending(g_opts, g_state, slot);
+}
+
+/* Whether slot @p slot is being classified: assigned, encrypted pending, an attempt stamped. */
+static int
+classifying(int slot) {
+    return assigned(slot) && g_state->p25_crypto_state[slot] == DSD_P25_CRYPTO_ENCRYPTED_PENDING
+           && sm()->slots[slot].crypto_attempt_m > 0.0;
+}
+
+/* An own-system MAC Release (forced, call preemption, the site's color code) for @p slot in a checked FACCH MAC_ACTIVE,
+   straight through the VPDU. */
+static void
+mac_release_through_the_vpdu(int slot) {
+    unsigned long long int mac[24] = {0};
+    const uint8_t release[] = {0x31, 0x80, 0x00, 0x00, 0x7B, 0x02, 0xB4};
+    for (size_t i = 0; i < sizeof release; i++) {
+        mac[i + 1U] = release[i];
+    }
+    const int saved = g_state->currentslot;
+    g_state->currentslot = slot;
+    process_MAC_VPDU_crc(g_opts, g_state, 0, P25_MAC_PDU_ACTIVE, mac, 1);
+    g_state->currentslot = saved;
+}
+
+/* Main's END-first pair of slot 0 waits while slot 1's next transmission is classified (encryption lockout, slot 1's
+   MAC_PTT lost after its hangtime). Once the classification resolves blocked, slot 1 is locked out; slot 0's hangtime
+   keeps the carrier as main's lockout rule does, and its hang countdown then releases it: the hold ends with the
+   classification. */
+static int
+case_end_first_waits_for_a_classifying_companion(void) {
+    int fail = 0;
+    begin();
+    follow_call(0, 1000, 123);
+    follow_call(1, 2000, 456);
+    at_ms(100U);
+    send_hangtime(1);
+    at_ms(900U);
+    classification_begins(1);
+    fail |= expect("slot 1 is classifying", classifying(1));
+    end_pair(0, 1000, 1000U);
+    fail |= expect("slot 0's END-first pair waits for the classification", tuned() && assigned(1));
+    at_ms(1100U);
+    (void)p25_crypto_resolve(g_opts, g_state, DSD_P25_CRYPTO_PHASE2, 1, 0x84, 0x026C, UINT64_C(0x1122334455667788),
+                             2000);
+    fail |= expect("slot 1 is locked out and slot 0's hangtime keeps the carrier", tuned() && !assigned(1));
+    for (uint64_t ms = 1200U; ms <= 3200U; ms += 100U) {
+        at_ms(ms);
+        tick();
+    }
+    fail |= expect("slot 0's hang countdown releases the carrier", released());
+    return fail;
+}
+
+/* The END's own slot: after slot 0's first END a new transmission on slot 0 is classified (its MAC_PTT lost under
+   lockout); the old call's next END inside the pair's second must not release that transmission's carrier. */
+static int
+case_end_first_waits_for_its_own_slots_classification(void) {
+    int fail = 0;
+    begin();
+    follow_call(0, 1000, 123);
+    at_ms(1000U);
+    facch_end(0, 1000, NET_ADDRESS);
+    at_ms(1020U);
+    classification_begins(0);
+    fail |= expect("slot 0's next transmission is classifying", classifying(0));
+    at_ms(1060U);
+    facch_end(0, 1000, NET_ADDRESS);
+    fail |= expect("the old call's second END keeps the classifying transmission's carrier", tuned() && assigned(0));
+    return fail;
+}
+
+/* Follow mode: slot 1's classification began with its voice start, and a MAC_IDLE carrying slot 1's own grant update
+   closed that transmission (the grant kept). The classification of a transmission closed since holds nothing, so slot
+   0's END-first pair releases as on main. */
+static int
+case_end_first_after_a_closed_classification(void) {
+    int fail = 0;
+    begin();
+    g_opts->trunk_tune_enc_calls = 1;
+    follow_call(0, 1000, 123);
+    at_ms(50U);
+    send_group_grant(CH_SLOT1, VC_FREQ_HZ, 2000, 456, 0x40);
+    send_ptt_call(1, 2000, 0, 456, 1, 0x40);
+    fail |= expect("slot 1's encrypted call is being classified", classifying(1));
+    at_ms(300U);
+    const uint32_t seq = p25_sm_slot_grant_seq(1);
+    update_svc(1, 2000, 0x40);
+    p25_sm_emit_idle_at(g_opts, g_state, 1, dsd_decode_now_mono_s(), seq);
+    fail |= expect("the IDLE closed slot 1 and kept its grant", assigned(1) && !sm()->slots[1].voice_active);
+    end_pair(0, 1000, 1000U);
+    fail |= expect("slot 0's END-first pair releases", released());
+    return fail;
+}
+
+/* The teardown's companion check reads the same rule: slot 1's classification began with its voice start and a MAC_IDLE
+   carrying its own update closed that transmission (follow mode). Past slot 1's hangtime gap but inside the old
+   classification's budget, slot 0's teardown releases the carrier instead of giving up only its slot. */
+static int
+case_teardown_after_a_closed_classification(void) {
+    int fail = 0;
+    begin();
+    g_opts->trunk_tune_enc_calls = 1;
+    follow_call(0, 1000, 123);
+    at_ms(50U);
+    send_group_grant(CH_SLOT1, VC_FREQ_HZ, 2000, 456, 0x40);
+    send_ptt_call(1, 2000, 0, 456, 1, 0x40);
+    at_ms(300U);
+    const uint32_t seq = p25_sm_slot_grant_seq(1);
+    update_svc(1, 2000, 0x40);
+    p25_sm_emit_idle_at(g_opts, g_state, 1, dsd_decode_now_mono_s(), seq);
+    voice_activity(0, 400U, 2400U);
+    hangtime(1000, 0, 2450U, UPDATES_SLOT0);
+    fail |= expect("slot 1's old classification is still in its budget", classifying(1));
+    end_pair(0, 1000, 2600U);
+    fail |= expect("slot 0's teardown releases the carrier", released());
+    return fail;
+}
+
+/* Under lockout: after slot 0's first END, a voice user repeating the ended call with encrypted service options (through
+   the real FACCH handler) starts no classification, so the second END releases. */
+static int
+case_end_first_after_a_repeat_naming_encryption(void) {
+    int fail = 0;
+    begin();
+    g_state->currentslot = 0;
+    follow_call(0, 1000, 123);
+    at_ms(1000U);
+    facch_end(0, 1000, NET_ADDRESS);
+    int payload[180];
+    active_voice_user_pdu(payload, 1000, 123, 0x40);
+    at_ms(1030U);
+    process_FACCH_MAC_PDU(g_opts, g_state, payload);
+    at_ms(1060U);
+    facch_end(0, 1000, NET_ADDRESS);
+    fail |= expect("the repeat of the ended call holds nothing: the pair releases", released());
+    return fail;
+}
+
+/* An own-system MAC Release on slot 0, past its grace, while slot 1 is classified under lockout with its MAC and voice
+   history aged out: slot 1 still holds the carrier. */
+static int
+case_mac_release_keeps_a_classifying_companion(void) {
+    int fail = 0;
+    begin();
+    follow_call(0, 1000, 123);
+    follow_call(1, 2000, 456);
+    at_ms(100U);
+    send_hangtime(1);
+    at_ms(900U);
+    classification_begins(1);
+    at_ms(2000U);
+    mac_release_through_the_vpdu(0);
+    fail |= expect("the MAC Release leaves the classifying companion's carrier", tuned() && assigned(1));
+    return fail;
+}
+
+/* Slot 0's classification runs out while slot 1's, begun after its hangtime, is still in budget (its ACTIVE held under
+   lockout): the expiry gives up slot 0 and keeps the carrier for slot 1. */
+static int
+case_expiry_keeps_a_classifying_companion(void) {
+    int fail = 0;
+    begin();
+    follow_call(1, 2000, 456);
+    at_ms(100U);
+    send_hangtime(1);
+    at_ms(200U);
+    send_group_grant(CH_SLOT0, VC_FREQ_HZ, 1000, 123, 0);
+    send_active_call(0, 1000, 0, 123, 1, 0x40);
+    classification_begins(0);
+    fail |= expect("slot 0 is classifying", classifying(0));
+    for (uint64_t ms = 300U; ms <= 3400U; ms += 100U) {
+        at_ms(ms);
+        if (ms == 2500U) {
+            classification_begins(1);
+        }
+        tick();
+    }
+    fail |= expect("slot 0's classification ran out", !assigned(0));
+    fail |= expect("the carrier stays for slot 1's classification", tuned() && classifying(1));
+    return fail;
+}
+
+/* A stop and the classification after it can share one clock reading (I/Q replay decodes bursts in batches). Slot 1's
+   MAC_HANGTIME closes its transmission and the next one's classification begins at the same reading
+   (@p classification_after 1): the classification holds the carrier, so slot 0's END-first pair leaves it. In the
+   other order (0) the classification belonged to the transmission the stop closed, and holds nothing: the pair
+   releases. */
+static int
+case_classification_and_stop_at_one_reading(int classification_after) {
+    int fail = 0;
+    begin();
+    follow_call(0, 1000, 123);
+    follow_call(1, 2000, 456);
+    at_ms(100U);
+    if (classification_after) {
+        send_hangtime(1);
+        classification_begins(1);
+    } else {
+        classification_begins(1);
+        send_hangtime(1);
+    }
+    fail |=
+        expect(classification_after ? "slot 1 classifying, its transmission closed" : "slot 1's transmission closed",
+               !sm()->slots[1].voice_active && (!classification_after || classifying(1)));
+    end_pair(0, 1000, 200U);
+    fail |= expect(classification_after ? "a classification begun at its stop's reading keeps the carrier"
+                                        : "a classification begun before its stop at one reading holds nothing",
+                   classification_after ? tuned() && assigned(1) : released());
+    return fail;
+}
+
+/* A grant that never carried voice, whose wait its own MAC Release ended, holds nothing: slot 1 is granted with no
+   voice and released while slot 0 talks; slot 0's MAC Release past the voice channel's grace then releases the
+   carrier, as on the stacked base. */
+static int
+case_mac_release_after_the_companions_released_grant(void) {
+    int fail = 0;
+    begin();
+    follow_call(0, 1000, 123);
+    send_group_grant(CH_SLOT1, VC_FREQ_HZ, 2000, 456, 0);
+    at_ms(1000U);
+    mac_release_through_the_vpdu(1);
+    fail |= expect("slot 1's MAC Release ended its wait; slot 0 keeps the carrier",
+                   tuned() && assigned(1) && sm()->slots[1].acquire_ended == 1);
+    at_ms(2000U);
+    mac_release_through_the_vpdu(0);
+    fail |= expect("slot 0's MAC Release then releases the carrier", released());
+    return fail;
+}
+
+enum { NEXT_BY_GRANT = 0, NEXT_BY_ACTIVE = 1 };
+
+/* A stop and a classification its slot's grant path begins can share one clock reading too: under encryption lockout,
+   slot 1's MAC_HANGTIME closes its transmission, and at the same reading the next transmission's classification
+   begins, by the grant of another call there naming unknown service options (@p how NEXT_BY_GRANT) or by an
+   identity-less MAC_ACTIVE naming them (NEXT_BY_ACTIVE, its voice start held for the classification). The classification holds the
+   carrier: the trunk machine says so for the slot (as the frame's DUID fallback and a MAC Release ask), and slot 0's
+   END-first pair leaves it. */
+static int
+case_grant_classification_after_a_stop(int how) {
+    int fail = 0;
+    const char* by = how == NEXT_BY_GRANT ? "grant" : "ACTIVE";
+    char tag[128];
+    begin();
+    follow_call(0, 1000, 123);
+    follow_call(1, 2000, 456);
+    at_ms(100U);
+    send_hangtime(1);
+    if (how == NEXT_BY_GRANT) {
+        send_group_grant(CH_SLOT1, VC_FREQ_HZ, 2001, 789, P25_SM_SVC_UNKNOWN);
+    } else {
+        send_active_call(1, 2000, 0, 0, 1, P25_SM_SVC_UNKNOWN);
+    }
+    DSD_SNPRINTF(tag, sizeof tag, "%s: slot 1's classification begins at its stop's reading, no voice started", by);
+    fail |= expect(tag, classifying(1) && !sm()->slots[1].voice_active);
+    DSD_SNPRINTF(tag, sizeof tag, "%s: the trunk machine says that classification holds the carrier", by);
+    fail |= expect(tag, p25_sm_slot_classification_holds_carrier(g_state, 1) == 1);
+    end_pair(0, 1000, 200U);
+    DSD_SNPRINTF(tag, sizeof tag, "%s: that classification keeps the carrier", by);
+    fail |= expect(tag, tuned() && assigned(1));
+    return fail;
+}
+
+/* Follow mode: slot 1's classification began with its voice start, and a MAC_IDLE carrying its own grant update closed
+   that transmission (the grant kept, its crypto still pending). The next transmission's encrypted voice, with no MAC_PTT
+   heard, begins a classification of its own: it holds the carrier, so slot 0's END-first pair leaves it. */
+static int
+case_classification_after_a_closed_one(void) {
+    int fail = 0;
+    begin();
+    g_opts->trunk_tune_enc_calls = 1;
+    follow_call(0, 1000, 123);
+    at_ms(50U);
+    send_group_grant(CH_SLOT1, VC_FREQ_HZ, 2000, 456, 0x40);
+    send_ptt_call(1, 2000, 0, 456, 1, 0x40);
+    fail |= expect("slot 1 is being classified", classifying(1));
+    const double first_attempt_m = sm()->slots[1].crypto_attempt_m;
+    at_ms(300U);
+    const uint32_t seq = p25_sm_slot_grant_seq(1);
+    update_svc(1, 2000, 0x40);
+    p25_sm_emit_idle_at(g_opts, g_state, 1, dsd_decode_now_mono_s(), seq);
+    fail |= expect("the IDLE closed slot 1 and kept its grant, its crypto pending",
+                   assigned(1) && !sm()->slots[1].voice_active && classifying(1));
+    at_ms(900U);
+    classification_begins(1);
+    fail |= expect("the next transmission's classification begins anew",
+                   classifying(1) && sm()->slots[1].crypto_attempt_m > first_attempt_m);
+    end_pair(0, 1000, 1000U);
+    fail |= expect("that classification keeps the carrier", tuned() && assigned(1));
+    return fail;
+}
+
+/* A lockout resolving on slot 0 (its call granted with unknown service options, so classified meanwhile) while slot 1,
+   after its hangtime, is being classified: slot 1 holds the carrier. */
+static int
+case_resolved_lockout_keeps_a_classifying_companion(void) {
+    int fail = 0;
+    begin();
+    follow_call(1, 2000, 456);
+    at_ms(50U);
+    send_group_grant(CH_SLOT0, VC_FREQ_HZ, 1000, 123, P25_SM_SVC_UNKNOWN);
+    send_ptt_call(0, 1000, 0, 123, 1, P25_SM_SVC_UNKNOWN);
+    at_ms(100U);
+    send_hangtime(1);
+    for (uint64_t ms = 200U; ms <= 2400U; ms += 100U) {
+        at_ms(ms);
+        tick();
+    }
+    fail |= expect("slot 0 is being classified and slot 1 kept", classifying(0) && assigned(1));
+    at_ms(2450U);
+    classification_begins(1);
+    at_ms(2500U);
+    (void)p25_crypto_resolve(g_opts, g_state, DSD_P25_CRYPTO_PHASE2, 0, 0x84, 0x026C, UINT64_C(0x1122334455667788),
+                             1000);
+    fail |= expect("slot 0 is locked out", !assigned(0));
+    fail |= expect("the carrier stays for slot 1's classification", tuned() && classifying(1));
     return fail;
 }
 
@@ -1690,6 +2025,20 @@ main(void) {
     fail |= case_voice_after_a_whole_transmission_in_the_tail(0);
     fail |= case_voice_after_a_whole_transmission_in_the_tail(1);
     fail |= case_voice_user_after_a_whole_transmission_in_the_tail();
+    fail |= case_end_first_waits_for_a_classifying_companion();
+    fail |= case_end_first_waits_for_its_own_slots_classification();
+    fail |= case_end_first_after_a_closed_classification();
+    fail |= case_end_first_after_a_repeat_naming_encryption();
+    fail |= case_teardown_after_a_closed_classification();
+    fail |= case_mac_release_keeps_a_classifying_companion();
+    fail |= case_expiry_keeps_a_classifying_companion();
+    fail |= case_classification_and_stop_at_one_reading(1);
+    fail |= case_classification_and_stop_at_one_reading(0);
+    fail |= case_mac_release_after_the_companions_released_grant();
+    fail |= case_grant_classification_after_a_stop(NEXT_BY_GRANT);
+    fail |= case_grant_classification_after_a_stop(NEXT_BY_ACTIVE);
+    fail |= case_classification_after_a_closed_one();
+    fail |= case_resolved_lockout_keeps_a_classifying_companion();
     dsd_decode_clock_use_system();
     dsd_state_ext_free_all(g_state);
     free(g_opts);

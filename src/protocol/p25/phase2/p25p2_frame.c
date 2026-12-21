@@ -1854,18 +1854,20 @@ p25p2_duid_post_timeslot(dsd_opts* opts, dsd_state* state, int timeslot_index, i
     }
 }
 
-// A slot still occupies the carrier when its gate is open or its MAC signaling
-// is fresh inside the hold window. The audio gate
+// A slot still occupies the carrier when its gate is open, its MAC signaling
+// is fresh inside the hold window, or the trunk machine holds it for a crypto
+// classification in flight. The audio gate
 // alone cannot say "idle": an encryption-lockout-suppressed transmission
 // keeps its gate closed for its whole life while MAC_PTT/ACTIVE repeats prove
 // the site is still transmitting on the slot -- the same signals the LCCH
 // pending-release check consumes. Latching p25_sm_force_release on a slot the
 // SM is deliberately holding (classification in flight, companion bridging)
 // would bypass every guard the SM applies, because the forced-release tick
-// runs unguarded.
+// runs unguarded. A classifying slot's MAC stamps can be old (its MAC PDU was a
+// MAC Release, or none arrived), so the machine is asked.
 static int
 p25p2_frame_slot_recently_occupied(const dsd_state* state, int slot, double mac_hold_s) {
-    if (state->p25_p2_audio_allowed[slot]) {
+    if (state->p25_p2_audio_allowed[slot] || p25_sm_slot_classification_holds_carrier(state, slot)) {
         return 1;
     }
     return (state->p25_p2_last_mac_active_m[slot] > 0.0)

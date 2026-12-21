@@ -226,6 +226,8 @@ typedef struct {
     double last_active_m; // Monotonic timestamp of last activity (PTT/ACTIVE/voice)
     double last_start_m;  // Monotonic timestamp of the last PTT/ACTIVE call-epoch boundary
     double last_stop_m;   // Monotonic timestamp when the last followed epoch transitioned inactive
+    uint32_t stops;       // How many times the slot's transmission stopped: orders a stop against a classification
+                          // that begins at the same clock reading (attempt_stops)
     // Monotonic timestamp this slot last carried traffic the SM was following,
     // 0 when it has carried none on the current carrier. The hangtime deadline
     // is derived from these two per-slot stamps rather than armed
@@ -272,6 +274,7 @@ typedef struct {
                              // after voice restarts it. Bounds how long a voiceless assignment holds the slot against
                              // preemption.
     double crypto_attempt_m; // Monotonic start of the current crypto classification attempt
+    uint32_t attempt_stops;  // stops when that attempt began: one since means its transmission closed
     double last_end_m;       // Monotonic timestamp of the last accepted MAC_END_PTT
     int last_end_tg;         // Talkgroup carried by the last accepted MAC_END_PTT
     int last_end_src;        // Source RID carried by the last accepted MAC_END_PTT
@@ -892,6 +895,26 @@ int p25_sm_vc_reacquire_hold_active(const p25_sm_ctx_t* ctx, const dsd_opts* opt
  * @return 1 if the global state machine accepted an active grant for the slot since then, 0 otherwise.
  */
 int p25_sm_slot_grant_since(int slot, uint32_t grant_seq);
+
+/**
+ * @brief Whether a TDMA slot still holds the carrier the global state machine follows: its voice, an assignment it
+ * waits on, its open audio gate, or a crypto classification in flight for its current transmission. An assignment that
+ * never carried voice holds nothing once something ended its wait (its own MAC Release, an IDLE). The release paths
+ * outside the machine (a MAC Release) ask it before leaving the carrier for the other slot.
+ *
+ * @param state Decoder state.
+ * @param slot Slot index (0 or 1).
+ * @return 1 when the slot holds the carrier, 0 otherwise (also when the machine follows no TDMA carrier).
+ */
+int p25_sm_slot_holds_carrier(const dsd_state* state, int slot);
+
+/**
+ * @brief Whether TDMA slot @p slot's crypto classification holds the carrier.
+ *
+ * A classification in flight for the transmission the slot carries since its last stop (encryption lockout withholds
+ * its voice start until it resolves): the slot may still carry a followable call. 0 while not tuned to a TDMA carrier.
+ */
+int p25_sm_slot_classification_holds_carrier(const dsd_state* state, int slot);
 
 /**
  * @brief The slot's grant sequence in the global state machine, for p25_sm_slot_grant_since()
