@@ -14108,6 +14108,24 @@ Key public headers:
 - UDP/TCP PCM input: `include/dsd-neo/io/udp_input.h`, `include/dsd-neo/io/tcp_input.h`
 - I/Q capture/replay: `include/dsd-neo/io/iq_capture.h`, `include/dsd-neo/io/iq_replay.h`,
   `include/dsd-neo/io/iq_types.h`, `include/dsd-neo/io/iq_wav.h`
+  - Capture format request (issue #940): `dsd_opts::iq_capture_format` holds a request, not always a sample format:
+    a `DSD_IQ_FORMAT_*` (`cu8`, `cf32`), or `DSD_IQ_CAPTURE_FORMAT_AUTO` (`iq_types.h`), which is no format and never
+    reaches a writer or a sidecar. The stream open resolves it (`stream_open_validate_capture_writer_request()` in
+    `rtl_sdr_fm.cpp`) before the writer opens. A SoapySDR capture is always cf32 (`auto` and `cf32` give cf32, `cu8` is
+    refused), without consulting the device's cached stream format, which a driver may change at the rate the stream
+    runs; the driver must list CF32 at the programmed rate (`rtl_device_soapy_lists_stream_format()` in the private
+    `src/io/radio/rtl_soapy_formats.h`, read-only under the driver lock), or the capture is refused before the writer
+    opens. Other backends resolve against their native format (`rtl_device_get_native_sample_format()`): `auto` takes
+    it when it is `cu8` or `cf32`, an explicit format must equal it, and anything else refuses the capture. The
+    writer's `dsd_iq_capture_config::format` is always the resolved format (`dsd_iq_capture_format()` reads it back).
+    While a writer is attached, every SoapySDR stream format selection (`soapy_select_stream_format_locked()`) takes the
+    writer's format whatever the driver prefers or `soapy_stream_format` asks, and fails the stream setup when the
+    driver does not list it (`soapy_capture_stream_format()`), so a capture only ever receives samples of its own
+    format; without a writer the selection is the request's. A start refused there has already opened, and so emptied,
+    the capture file (issue #1059). Tests: `RUNTIME_CLI_PARSE`, `IO_IQ_CAPTURE_WRITER`, `IO_RTL_CAPTURE_WRITES`
+    (`capture_format_auto`; `soapy_capture_runs_cf32`, `cf32` and `auto` on a Soapy fake that caches CS16 and prefers
+    it, with and without `soapy_stream_format = cs16`, and on one listing only CS16, whose refusal leaves an existing
+    recording as it was).
   - Producer gaps (issue #806 X12): samples a producer lost before the input ring (an Airspy or SoapySDR driver
     overflow, a full ring dropping the rest of an RTL/rtl_tcp transfer or a SoapySDR read) leave a gap mark there
     (`input_ring_note_gap()`; a retune's mute and reconfigure hold, and a purge's stale writes, are not gaps). The
