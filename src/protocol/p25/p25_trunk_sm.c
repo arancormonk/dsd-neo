@@ -5669,8 +5669,10 @@ p25_voice_slot_assignment_pending(const p25_sm_slot_ctx_t* slot_ctx) {
     if (!slot_ctx || !slot_ctx->grant_active || slot_ctx->voice_active) {
         return 0;
     }
+    // The wait's own flag covers a grant accepted at the clock reading of the stop before it, which the stamps cannot
+    // order: the receiver decodes bursts in batches (issue #747).
     return slot_ctx->data_call || slot_ctx->last_start_m <= 0.0 || slot_ctx->last_start_m > slot_ctx->last_stop_m
-           || slot_ctx->last_grant_m > slot_ctx->last_stop_m;
+           || slot_ctx->last_grant_m > slot_ctx->last_stop_m || p25_slot_awaiting_voice(slot_ctx);
 }
 
 static int
