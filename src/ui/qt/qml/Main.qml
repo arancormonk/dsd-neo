@@ -3404,7 +3404,9 @@ Window {
         anchors.fill: safeArea
         active: false
         sourceComponent: spectrumScreen
-        opacity: mainRoot.monitorMode && mainRoot.spectrumOpen && !mainRoot.wizardOpen ? 1.0 : 0.0
+        // Issue #940: hidden while Captures (opened from its Radio sheet) covers it, so its visibility handler stops a
+        // sweep; Back from Captures shows it again.
+        opacity: mainRoot.monitorMode && mainRoot.spectrumOpen && !mainRoot.wizardOpen && !mainRoot.capturesOpen ? 1.0 : 0.0
         visible: opacity > 0.0
         // The wizard can now open over a running session ("Save as a system"), and
         // TapHandlers never take exclusive grabs — without this, a tap meant for a

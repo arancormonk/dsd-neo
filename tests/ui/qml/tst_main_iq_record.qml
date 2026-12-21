@@ -98,6 +98,20 @@ Item {
             testContext.setUsbBrokered(false);
         }
 
+        // Captures opened over the Spectrum hides it (its sweep stops with it), and Back shows it again.
+        function test_captures_hide_the_spectrum() {
+            app.startSystem(addSaved({}));
+            testContext.setLifecyclePhase(2);
+            app.spectrumOpen = true;
+            var spectrum = findChild(app, "spectrumLoader");
+            tryVerify(function () { return spectrum.visible; }, 5000, "the Spectrum shows");
+            app.openCaptures();
+            verify(!spectrum.visible, "hidden under Captures");
+            app.capturesOpen = false;
+            verify(spectrum.visible && app.spectrumOpen, "back to the Spectrum");
+            app.spectrumOpen = false;
+        }
+
         // Every flag the mode picker writes (Util.js DECODE_MODES) records; the C++ list is held to these thirteen.
         function test_recording_flags_are_the_pickers() {
             compare(Util.DECODE_MODES.length, 13);
@@ -193,7 +207,9 @@ Item {
             var row = addSaved({});
             var path = recordAndStart(row);
             var args = testContext.lastStartArgs();
-            verify(path.indexOf("/IQ-captures/") > 0 && /dsdneo_\d{8}_\d{6}Z\.iq$/.test(path) && !/\s/.test(path), path);
+            // The components the app names carry no whitespace (the test's own temporary parent may).
+            var generated = path.substring(path.indexOf("/IQ-captures/") + 1);
+            verify(path.indexOf("/IQ-captures/") > 0 && /dsdneo_\d{8}_\d{6}Z\.iq$/.test(path) && !/\s/.test(generated), path);
             compare(args[args.indexOf("--iq-capture-format") + 1], "auto");
             compare(args[args.indexOf("--iq-capture-max-mb") + 1], String(prefs.iqCaptureMaxMb));
             compare(app.sessionRow, row);

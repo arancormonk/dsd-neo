@@ -138,14 +138,17 @@ Item {
     function openRow(row) {
         subject = row;
         rowMenu.title = screen.rowTitle(row);
+        // One Delete at a time: the next waits for the last one's answer, so none is lost.
+        var deleting = screen.removeRequest !== 0;
         rowMenu.actions = [{
-            text: row.protected !== true ? qsTr("Delete capture")
+            text: deleting && row.protected !== true ? qsTr("Delete (another delete is under way)")
+                : row.protected !== true ? qsTr("Delete capture")
                 : row.state === "recording" ? qsTr("Delete (recording now)")
                 : row.state === "pending" ? qsTr("Delete (its start is under way)") : qsTr("Delete (stop listening first)"),
             key: "delete",
             destructive: true,
             objectName: "captureActionDelete",
-            enabled: row.protected !== true
+            enabled: row.protected !== true && !deleting
         }];
         rowMenu.open();
     }
@@ -157,10 +160,11 @@ Item {
         confirmDelete.open();
     }
     function deleteConfirmed() {
-        if (!subject || !store)
+        if (!subject || !store || removeRequest !== 0)
             return;
         say("", false);
-        removeRequest = store.remove(subject.id);
+        // The row's own root: a folder of that name in another root is never the one deleted.
+        removeRequest = store.remove(subject.id, String(subject.root || ""));
         subject = null;
     }
     function removeFinished(id, result) {

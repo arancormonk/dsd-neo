@@ -114,6 +114,8 @@ Item {
             fakeStore.liveBytes = 2000000;
             fakeStore.liveElapsedMs = 5000;
             compare(status().text, "Recording · 0:05 · 2 MB of 2 GiB");
+            fakeStore.liveElapsedMs = -1;
+            compare(status().text, "Recording · 2 MB of 2 GiB", "an adopted capture's unknown start: no time");
             fakeStore.liveBytes = 1073741824;
             verify(note().text.indexOf("limit") < 0, "below the live limit (the store's own test)");
         }

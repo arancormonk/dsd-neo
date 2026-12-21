@@ -23837,7 +23837,8 @@ Qt Quick frontend (`src/ui/qt`):
     folder past it is made; the tap enumerates no folder: the persisted counter, raised to the highest serial a worker
     listing saw, and with no counter and no listing yet in this run it refuses "notReady") holding `dsdneo_<YYYYMMDD>_<HHMMSS>Z.iq` and its sidecar. A folder's name is its identity.
     Every other filesystem step runs on the store's worker thread (a listing a later one replaced is skipped before it
-    scans), except `admit()`, the last check `SessionArgsBuilder::startRecording()` runs just before the host (one folder read and one
+    scans), except `admit()`, the last check `SessionArgsBuilder::startRecording()` runs on the finished argv just before the host (the
+    route is checked before the build; a refusal ends the unstarted recording session the build began) (one folder read and one
     `dsd_path_free_bytes()`): the reserved folder still empty and the limit plus `kSpareBytes` (200 MB) free.
   - Classification: a folder's files must be regular siblings, no link, in a real folder directly inside its root;
     `dsd_app_iq_capture_inspect()` then reads the sidecar up to `DSD_APP_IQ_CAPTURE_SIDECAR_MAX_BYTES`, refuses an
@@ -23846,8 +23847,12 @@ Qt Quick frontend (`src/ui/qt`):
     malformed; unchecked (a sidecar over the bound: a plain size check before the replay reader runs, metadata left
     empty). Nothing is inspected until ownership is known (`ownershipKnown()`: the host's state, and while a session runs,
     `snapshotKnown`, Main's `metrics.optionsKnown`); listings before that count serials only, which a recreated window's
-    first listing obeys, and every listing checks it is still the latest before each pair it inspects. Delete and the
-    row's protection read ownership and every unreleased reservation now, before the cached state. No folder a session
+    first listing obeys, and every listing checks it is still the latest before each pair and again just before
+    inspecting it (a reservation invalidates every listing before its mkdir; teardown does too, so the destructor's wait
+    is bounded by one pair's inspection, a sidecar of at most `DSD_APP_IQ_CAPTURE_SIDECAR_MAX_BYTES`). Delete and the
+    row's protection read ownership and every unreleased reservation now, before the cached state (`captures()` reads
+    them once per call). `remove(id, root)` deletes only in the row's root ("missing" when that folder went), one Delete
+    at a time from the screen. No folder a session
     may still write is inspected (`heldIds()`: this window's reservations and
     `sessionCapturePath`, the snapshot's path on or off, a recreated window's included), so nothing replaces a sidecar
     under the inspection; such a folder lists as recording, ended or pending ("held" rows) until the session settles.
@@ -23864,7 +23869,8 @@ Qt Quick frontend (`src/ui/qt`):
     the next capture's free space together (an unreadable figure shows as unknown); the usage total adds the data file's
     growth over its listed data size. At the limit (`liveLimitReached`) no length is shown, nor a centre or length on any
     row not yet inspected: the finished sidecar gives them. The recorder's in-session end reason is kept per capture for
-    the process's lifetime (`noteEndReason()`, the row's `endNotice`); after an app restart a row shows only what its
+    the process's lifetime (`noteEndReason()`, the row's `endNotice`); an adopted capture shows no elapsed time
+    (`liveElapsedMs` -1: its writer's start is in the unread sidecar), and the Spectrum hides under Captures; after an app restart a row shows only what its
     sidecar records. The Captures screen reads its rows only while it is visible. Folder times parse as UTC from their
     fields.
   - Record at start: nothing restarts for a capture. Home's card More offers "Start and record I/Q" (first, beside the

@@ -63,8 +63,10 @@ ModalSheet {
             return Util.fill(qsTr("Limit reached · %1"), [Util.sizeText(sheet.iqStore.liveBytes)]);
         if (r.recording) {
             var size = sheet.iqStore && sheet.iqStore.liveBytes >= 0 ? Util.sizeText(sheet.iqStore.liveBytes) : qsTr("0 kB");
-            return Util.fill(qsTr("Recording · %1 · %2 of %3"), [Util.playbackTimeText(sheet.iqStore ? sheet.iqStore.liveElapsedMs : 0),
-                                                                 size, r.limitText]);
+            // An adopted capture's start is not known (-1): no time rather than a guess.
+            var elapsed = sheet.iqStore ? sheet.iqStore.liveElapsedMs : -1;
+            return elapsed >= 0 ? Util.fill(qsTr("Recording · %1 · %2 of %3"), [Util.playbackTimeText(elapsed), size, r.limitText])
+                                : Util.fill(qsTr("Recording · %1 of %2"), [size, r.limitText]);
         }
         if (r.phase === "starting")
             return qsTr("Starting the capture.");

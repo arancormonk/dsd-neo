@@ -32,8 +32,10 @@ Item {
         function refresh() {
             refreshes += 1;
         }
-        function remove(id) {
+        property var removeRoots: []
+        function remove(id, root) {
             removes = removes.concat([id]);
+            removeRoots = removeRoots.concat([root]);
             return removes.length;
         }
     }
@@ -75,6 +77,8 @@ Item {
             fakeStore.freeBytes = -1;
             fakeStore.storageAway = false;
             fakeStore.removes = [];
+            fakeStore.removeRoots = [];
+            loader.item.removeRequest = 0;
             fakeStore.liveBytes = -1;
             fakeStore.liveElapsedMs = 0;
             fakeStore.liveLimitBytes = 0;
@@ -126,8 +130,20 @@ Item {
             compare(findChild(confirm, "confirmMessage").text, "Both of its files, the samples and their description, are deleted from this phone. This can't be undone.");
             findChild(confirm, "confirmActionButton").activate();
             compare(fakeStore.removes, [complete.id]);
+            compare(fakeStore.removeRoots, [complete.root], "the row's own root");
+            // One at a time: the next Delete waits for this one's answer, so none is lost.
+            item("captureRow0").activate();
+            action = menuAction("captureActionDelete");
+            verify(!action.enabled);
+            compare(action.text, "Delete (another delete is under way)");
+            item("capturesRowMenu").visible = false;
+            loader.item.subject = complete;
+            loader.item.deleteConfirmed();
+            compare(fakeStore.removes, [complete.id], "no second request while one is out");
             fakeStore.removeFinished(1, {ok: true});
             compare(item("capturesNotice").text, "Capture deleted.");
+            item("captureRow0").activate();
+            verify(menuAction("captureActionDelete").enabled, "offered again once answered");
         }
 
         function test_recording_capture_cannot_be_deleted() {
