@@ -65,7 +65,8 @@ class CaptureStore : public QObject {
     Q_PROPERTY(QString livePath READ livePath WRITE setLivePath NOTIFY liveChanged)
     /** The live data file's size as last measured, -1 before a measure. */
     Q_PROPERTY(qint64 liveBytes READ liveBytes NOTIFY liveChanged)
-    /** How long the snapshot has named livePath, in ms of monotonic real time. */
+    /** How long this window's capture at livePath has run, in ms of monotonic real time; -1 for one it did not start
+        (an adopted capture: its writer's start is not read while it records). */
     Q_PROPERTY(qint64 liveElapsedMs READ liveElapsedMs NOTIFY liveChanged)
     /** The live capture's limit in bytes: the snapshot's, else the attempt's that reserved it, else 0. */
     Q_PROPERTY(qint64 liveLimitBytes READ liveLimitBytes NOTIFY liveChanged)
@@ -162,12 +163,13 @@ class CaptureStore : public QObject {
     /** The snapshot named attempt @p id's capture, on or already off: it is no longer pending. */
     Q_INVOKABLE void markRecorded(const QString& id);
     /**
-     * @brief Delete capture @p id: its sidecar, its data, then its folder; answered by removeFinished(request, result),
-     * queued: ok, else error "starting" (this window's reservation, not recorded yet), "protected" (isProtected()),
-     * "missing", "other" (the folder holds files that are not the
-     * capture's), "ambiguous" (more than one capture's files, or the name in more than one storage root) or "failed".
+     * @brief Delete capture @p id in root @p root (the row's): its sidecar, its data, then its folder; answered by
+     * removeFinished(request, result), queued: ok, else error "starting" (this window's reservation, not recorded yet),
+     * "protected" (isProtected()), "missing" (that root's folder is gone, whatever another root holds), "other" (the
+     * folder holds files that are not the capture's), "ambiguous" (more than one capture's files, or the name in more
+     * than one storage root) or "failed".
      */
-    Q_INVOKABLE int remove(const QString& id);
+    Q_INVOKABLE int remove(const QString& id, const QString& root);
     /** Whether @p id is protected from Delete now: it is not complete, and a session runs, starts or stops. */
     Q_INVOKABLE bool isProtected(const QString& id) const;
     /**
@@ -182,6 +184,8 @@ class CaptureStore : public QObject {
     void setFreeSpace(FreeSpace freeSpace);
     void setClocks(WallClock wall, MonoClock mono);
     void setBeforeInspect(BeforeInspect before);
+    /** Tests: how many listings have landed (inspecting or counting serials only), to wait on the worker. */
+    quint64 listingsLanded() const;
 
   Q_SIGNALS:
     void capturesChanged();
@@ -215,7 +219,8 @@ class CaptureStore : public QObject {
     void takeListing(quint64 generation, const Listing& listing);
     void pollLive();
     QString liveId() const;
-    QVariantMap overlaid(const QVariantMap& row, bool busy, const QString& live) const;
+    QVariantMap overlaid(const QVariantMap& row, bool busy, bool known, const QStringList& heldIds,
+                         const QString& live) const;
     void takeLiveSize(qint64 size, qint64 free);
     /* The capture folder @p path is in, when it is one of the roots' folders, else "". */
     QString folderIdOf(const QString& path) const;
@@ -250,6 +255,7 @@ class CaptureStore : public QObject {
     bool m_snapshotKnown = false;
     /* A listing (inspecting or not) has counted the serials on disk. */
     bool m_serialsCounted = false;
+    quint64 m_landed = 0;
     QHash<QString, QString> m_endNotices;
     BeforeInspect m_beforeInspect;
     QString m_sessionCapturePath;

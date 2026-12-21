@@ -41,6 +41,7 @@
 #include <qeventloop.h>
 #include <qsystemdetection.h>
 #include <qtenvironmentvariables.h>
+#include <thread>
 #include "capture_store.h"
 #include "qt_test_paths.h"
 
@@ -122,8 +123,14 @@ struct Rig {
     }
 
     QVariantMap
-    remove(const QString& id) {
-        const int request = store->remove(id);
+    remove(const QString& id, QString root = QString()) {
+        // The row's own root, as the screen passes it; the shared root for a folder not listed.
+        for (const QVariant& entry : store->captures()) {
+            if (root.isEmpty() && entry.toMap().value(QStringLiteral("id")).toString() == id) {
+                root = entry.toMap().value(QStringLiteral("root")).toString();
+            }
+        }
+        const int request = store->remove(id, root.isEmpty() ? this->root() : root);
         expect("a delete is answered later", !removed.contains(request));
         expect("a delete is answered", wait_until([this, request]() { return removed.contains(request); }));
         return removed.value(request);
@@ -730,23 +737,110 @@ test_first_listing_waits_for_ownership() {
     write_capture(capture, 2000U);
     const QString id = capture.value(QStringLiteral("id")).toString();
     rig.store->release(id);
-    int inspected = 0;
+    QFile::remove(QDir(rig.state).filePath(QStringLiteral("capture_serial"))); // only a listing can count the serials
+    std::atomic<int> inspected{0};
     CaptureStore fresh(QStringList{rig.external, rig.internal}, rig.state);
-    fresh.setBeforeInspect([&inspected]() { ++inspected; });
     fresh.setClocks([]() { return kNowMs; }, []() { return qint64{0}; });
-    QThread::msleep(50);
-    QCoreApplication::processEvents(QEventLoop::AllEvents, 50);
-    expect("unknown host: nothing listed, nothing inspected", !fresh.listed() && fresh.captures().isEmpty());
+    fresh.setBeforeInspect([&inspected]() { ++inspected; });
+    // A listing after the hook is in (it replaces the constructor's, whose result is dropped): host not known.
+    fresh.refresh();
+    expect("the listing lands", wait_until([&fresh]() { return fresh.listingsLanded() == 1; }));
+    expect("unknown host: nothing listed, nothing inspected",
+           !fresh.listed() && fresh.captures().isEmpty() && inspected.load() == 0);
     expect("a delete is refused meanwhile", fresh.isProtected(id));
     fresh.hostReport(true, 2);
-    QThread::msleep(50);
-    QCoreApplication::processEvents(QEventLoop::AllEvents, 50);
-    expect("running, snapshot not read: still nothing", !fresh.listed() && inspected == 0);
-    expect("the serials are counted all the same",
+    fresh.refresh();
+    expect("lands again", wait_until([&fresh]() { return fresh.listingsLanded() == 2; }));
+    expect("running, snapshot not read: still nothing", !fresh.listed() && inspected.load() == 0);
+    expect("the serials are counted from the folders all the same",
            fresh.reserve(256).value(QStringLiteral("id")).toString() == QStringLiteral("20261220-101500Z-1"));
     fresh.setSnapshotKnown(true);
     expect("then it lists", wait_until([&fresh]() { return fresh.listed(); }));
-    expect("and inspects", inspected > 0);
+    expect("and inspects", inspected.load() > 0);
+}
+
+/* A reservation makes its folder only after invalidating every listing under way: one paused after listing a pair's
+   files, just before inspecting them, stops there. */
+void
+test_reserve_stops_listings_first() {
+    Rig rig;
+    for (int i = 0; i < 2; ++i) {
+        const QVariantMap done = rig.reserve();
+        write_capture(done, 2000U);
+        rig.store->release(done.value(QStringLiteral("id")).toString());
+    }
+    rig.relist();
+    std::atomic<int> calls{0};
+    std::atomic<bool> go{false};
+    rig.store->setBeforeInspect([&calls, &go]() {
+        if (calls.fetch_add(1) == 1) { // the check just before the first pair's inspection, its files listed
+            while (!go.load()) {
+                QThread::msleep(1);
+            }
+        }
+    });
+    rig.store->refresh();
+    expect("the walk listed a pair's files", wait_until([&calls]() { return calls.load() == 2; }));
+    rig.store->setBeforeInspect(nullptr);
+    int landed = 0;
+    const auto connection =
+        QObject::connect(rig.store.get(), &CaptureStore::capturesChanged, [&landed]() { ++landed; });
+    expect("reserved meanwhile", rig.reserve().value(QStringLiteral("ok")).toBool());
+    go = true;
+    expect("the listing after it lands", wait_until([&landed]() { return landed > 0; }));
+    QObject::disconnect(connection);
+    expect("the paused walk inspected nothing", calls.load() == 2);
+}
+
+/* Delete goes to the row's own root: with that folder gone (its storage away) it is missing, and a folder of the same
+   name in another root stays. */
+void
+test_delete_names_its_root() {
+    Rig rig;
+    const QVariantMap capture = rig.reserve();
+    write_capture(capture, 2000U);
+    const QString id = capture.value(QStringLiteral("id")).toString();
+    rig.store->release(id);
+    const QString other = rig.root(false) + QLatin1Char('/') + id;
+    QDir().mkpath(other);
+    write_file(other + QStringLiteral("/dsdneo_20261220_101500Z.iq"), "ab");
+    QDir(capture.value(QStringLiteral("dir")).toString()).removeRecursively(); // the shared root's folder went
+    expect("the named root's folder is missing",
+           rig.remove(id, rig.root()).value(QStringLiteral("error")).toString() == QStringLiteral("missing"));
+    expect("the other root's stays", QFileInfo::exists(other));
+    expect("deleted from its own root",
+           rig.remove(id, rig.root(false)).value(QStringLiteral("ok")).toBool() && !QFileInfo::exists(other));
+}
+
+/* The store's teardown stops a listing under way at its next pair: the wait is one pair's inspection, not the walk. */
+void
+test_teardown_stops_the_walk() {
+    Rig rig;
+    for (int i = 0; i < 3; ++i) {
+        const QVariantMap done = rig.reserve();
+        write_capture(done, 2000U);
+        rig.store->release(done.value(QStringLiteral("id")).toString());
+    }
+    std::atomic<int> calls{0};
+    std::atomic<bool> go{false};
+    auto doomed = std::make_unique<CaptureStore>(QStringList{rig.external, rig.internal}, rig.state);
+    doomed->hostReport(true, 0);
+    doomed->setBeforeInspect([&calls, &go]() {
+        if (calls.fetch_add(1) == 0) {
+            while (!go.load()) {
+                QThread::msleep(1);
+            }
+        }
+    });
+    doomed->refresh();
+    expect("the walk reached a pair", wait_until([&calls]() { return calls.load() == 1; }));
+    std::thread release([&go]() {
+        QThread::msleep(20);
+        go = true;
+    });
+    doomed.reset();
+    release.join();
+    expect("it stopped there", calls.load() == 1);
 }
 
 /* The listing checks it is still the latest before each pair it inspects, not only before its walk: one a reservation
@@ -797,6 +891,13 @@ test_delete_reads_ownership_now() {
     rig.store->hostReport(true, 2);
     rig.store->setSessionCapturePath(capture.value(QStringLiteral("path")).toString());
     expect("kept at once", rig.store->isProtected(id));
+    bool shown = false;
+    for (const QVariant& entry : rig.store->captures()) {
+        shown = shown
+                || (entry.toMap().value(QStringLiteral("id")).toString() == id
+                    && entry.toMap().value(QStringLiteral("protected")).toBool());
+    }
+    expect("and its row shows it kept before any new listing", shown);
     const QVariantMap refused = rig.remove(id);
     expect("its delete is refused", refused.value(QStringLiteral("error")).toString() == QStringLiteral("protected")
                                         && QFileInfo::exists(capture.value(QStringLiteral("dir")).toString()));
@@ -815,9 +916,11 @@ test_earlier_folder_name_listed() {
     expect("listed from the earlier folder",
            old.value(QStringLiteral("state")).toString() == QStringLiteral("partial"));
     const QVariantMap next = rig.reserve();
+    // The components the store names carry no whitespace (the test's temporary parent may).
+    const QString path = next.value(QStringLiteral("path")).toString();
+    const QString generated = path.mid(path.indexOf(QStringLiteral("/IQ-captures/")) + 1);
     expect("a new capture goes to the new folder",
-           next.value(QStringLiteral("dir")).toString().contains(QStringLiteral("/IQ-captures/"))
-               && !next.value(QStringLiteral("path")).toString().contains(QLatin1Char(' ')));
+           path.contains(QStringLiteral("/IQ-captures/")) && !generated.contains(QLatin1Char(' ')));
     expect("numbered past the earlier one", next.value(QStringLiteral("id")).toString().endsWith(QStringLiteral("-8")));
     expect("the earlier one deletes",
            rig.remove(QStringLiteral("20261219-080000Z-7")).value(QStringLiteral("ok")).toBool()
@@ -849,7 +952,8 @@ test_folder_time_is_utc() {
                             == QDateTime(QDate(2026, 3, 8), QTime(2, 30), QTimeZone::UTC).toMSecsSinceEpoch());
 }
 
-/* A capture this window did not start counts its time from the start its sidecar records. */
+/* A capture this window did not start has no elapsed time: its writer's start is in a sidecar not read while it records,
+   and the folder's time is only the reservation's. */
 void
 test_adopted_elapsed() {
     Rig rig;
@@ -859,11 +963,7 @@ test_adopted_elapsed() {
     rig.open(); // a recreated Activity: no attempt of its own
     rig.store->setLivePath(path);
     rig.relist();
-    const qint64 started =
-        rig.row(capture.value(QStringLiteral("id")).toString()).value(QStringLiteral("startedMs")).toLongLong();
-    expect("its start is known", started > 0);
-    rig.wall = started + 4321;
-    expect("elapsed from it", rig.store->liveElapsedMs() == 4321);
+    expect("unknown, never guessed", rig.store->liveElapsedMs() == -1);
 }
 
 /* The roots follow the recording roots: "IQ-captures" beside each "Call recordings" (and the earlier name). */
@@ -901,6 +1001,9 @@ main(int argc, char** argv) {
     test_reserve_without_counter_waits_for_a_listing();
     test_limit_reached();
     test_first_listing_waits_for_ownership();
+    test_reserve_stops_listings_first();
+    test_delete_names_its_root();
+    test_teardown_stops_the_walk();
     test_stale_listing_stops_before_each_pair();
     test_delete_reads_ownership_now();
     test_earlier_folder_name_listed();

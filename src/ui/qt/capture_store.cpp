@@ -212,7 +212,7 @@ files_state(const FolderFiles& files) {
 /* The row for capture folder @p folder of @p root; a @p held folder (one a session may still write) is not inspected:
    its state is the store's overlay. */
 QVariantMap
-folder_row(const QString& root, const QFileInfo& folder, bool held) {
+folder_row(const QString& root, const QFileInfo& folder, bool held, const std::function<bool()>& current) {
     const FolderFiles files = folder_files(folder.filePath());
     const QFileInfoList all = files.data + files.sidecars;
     const qint64 bytes = std::accumulate(all.cbegin(), all.cend(), qint64{0},
@@ -227,6 +227,10 @@ folder_row(const QString& root, const QFileInfo& folder, bool held) {
                     {QStringLiteral("other"), files.foreign}};
     const QString state = held ? QStringLiteral("held") : files_state(files);
     if (state.isEmpty()) {
+        // Enumerating its files took time: a reservation may have replaced this listing since.
+        if (!current()) {
+            return {};
+        }
         fill_inspected(row, files.data.first(), files.sidecars.first());
     } else {
         row.insert(QStringLiteral("state"), state);
@@ -258,7 +262,10 @@ list_rows(const QStringList& roots, const QStringList& held, bool inspect, const
             if (!current()) {
                 return {}; // a later listing replaced this one, with what it holds since
             }
-            const QVariantMap row = folder_row(root, entry, held.contains(entry.fileName()));
+            const QVariantMap row = folder_row(root, entry, held.contains(entry.fileName()), current);
+            if (row.isEmpty()) {
+                return {};
+            }
             *used += row.value(QStringLiteral("bytes")).toLongLong();
             rows.append(row);
         }
@@ -389,14 +396,18 @@ root_of(const QStringList& roots, const QString& id, bool* twice) {
 }
 
 QString
-remove_folder(const QStringList& roots, const QString& id) {
+remove_folder(const QStringList& roots, const QString& id, const QString& chosen) {
     bool twice = false;
-    const QString root = root_of(roots, id, &twice);
-    if (root.isEmpty() || !folder_pattern().match(id).hasMatch()) {
-        return QStringLiteral("missing");
-    }
+    const QString found = root_of(roots, id, &twice);
     if (twice) {
         return QStringLiteral("ambiguous");
+    }
+    // Only the folder the row named: one that went (its storage away) is missing, never another root's of that name.
+    const QString root = QDir::cleanPath(chosen);
+    const QFileInfo named(QDir(root).filePath(id));
+    if (found.isEmpty() || QDir::cleanPath(found) != root || !roots.contains(root)
+        || !folder_pattern().match(id).hasMatch() || !(named.exists() || named.isSymLink())) {
+        return QStringLiteral("missing");
     }
     const QFileInfo folder(QDir(root).filePath(id));
     if (!folder.isDir() || !inside_root(folder, root)) {
@@ -450,19 +461,25 @@ CaptureStore::CaptureStore(const QStringList& recordingRoots, const QString& sta
 }
 
 CaptureStore::~CaptureStore() {
+    // A listing under way stops at its next pair (list_rows() checks the generation before each one), so the wait is
+    // bounded by one pair's inspection: one sidecar of at most DSD_APP_IQ_CAPTURE_SIDECAR_MAX_BYTES and its replay
+    // open. A queued one does not start.
+    m_latestListing->store(++m_generation);
     m_thread.quit();
     m_thread.wait();
 }
 
 QVariantList
 CaptureStore::captures() const {
-    // One pass: each row's protection comes from its own state, never another scan of the listing.
+    // One pass: ownership and the held folders are read once, and each row's protection comes from its own state.
     const bool busy = hostBusy();
+    const bool known = ownershipKnown();
     const QString live = liveId();
+    const QStringList held = heldIds();
     QVariantList rows;
     rows.reserve(m_rows.size());
     for (const QVariant& row : m_rows) {
-        rows.append(overlaid(row.toMap(), busy, live));
+        rows.append(overlaid(row.toMap(), busy, known, held, live));
     }
     return rows;
 }
@@ -568,15 +585,9 @@ CaptureStore::liveElapsedMs() const {
     if (m_attempts.contains(liveId())) {
         return std::max<qint64>(0, m_mono() - m_liveSince);
     }
-    // A capture this window did not start (the Activity was recreated): from the start its sidecar records.
-    for (const QVariant& row : m_rows) {
-        const QVariantMap map = row.toMap();
-        const qint64 started = map.value(QStringLiteral("startedMs")).toLongLong();
-        if (map.value(QStringLiteral("id")).toString() == liveId() && started > 0) {
-            return std::max<qint64>(0, m_wall() - started);
-        }
-    }
-    return std::max<qint64>(0, m_mono() - m_liveSince);
+    // A capture this window did not start (the Activity was recreated): its writer's start is in a sidecar that is not
+    // read while the session may write it, and the folder's time is only its reservation. Unknown, never a guess.
+    return -1;
 }
 
 bool
@@ -658,6 +669,7 @@ CaptureStore::takeListing(quint64 generation, const Listing& listing) {
     }
     m_highestSerial = std::max(m_highestSerial, listing.highest);
     m_serialsCounted = true;
+    ++m_landed;
     if (!listing.inspected) {
         return; // serials only: the rows wait for the session's ownership
     }
@@ -673,12 +685,14 @@ CaptureStore::takeListing(quint64 generation, const Listing& listing) {
 
 QVariantMap
 CaptureStore::reserve(int maxMb) {
+    // No listing begun before this folder exists may inspect it: each checks the generation before a pair.
+    m_latestListing->store(++m_generation);
     const QVariantMap result = reserve_capture(m_roots, m_stateDir, maxMb, m_highestSerial, m_serialsCounted, m_wall());
     if (result.value(QStringLiteral("ok")).toBool()) {
         m_highestSerial = std::max(m_highestSerial, result.value(QStringLiteral("serial")).toLongLong());
         m_attempts.insert(result.value(QStringLiteral("id")).toString(), Attempt{maxMb, false});
-        startListing();
     }
+    startListing(); // the one the invalidation replaced, with this folder held
     return result;
 }
 
@@ -732,7 +746,7 @@ CaptureStore::isProtected(const QString& id) const {
 }
 
 int
-CaptureStore::remove(const QString& id) {
+CaptureStore::remove(const QString& id, const QString& root) {
     const int request = ++m_nextRequest;
     const QPointer<CaptureStore> self(this);
     if (isProtected(id)) {
@@ -749,8 +763,8 @@ CaptureStore::remove(const QString& id) {
         return request;
     }
     const QStringList roots = m_listRoots;
-    QMetaObject::invokeMethod(m_worker, [self, request, roots, id]() {
-        const QString error = remove_folder(roots, id);
+    QMetaObject::invokeMethod(m_worker, [self, request, roots, id, root]() {
+        const QString error = remove_folder(roots, id, root);
         const QVariantMap result = error.isEmpty() ? QVariantMap{{QStringLiteral("ok"), true}} : reserve_failure(error);
         QMetaObject::invokeMethod(self, [self, request, result]() {
             if (self) {
@@ -896,6 +910,11 @@ CaptureStore::setBeforeInspect(BeforeInspect before) {
     m_beforeInspect = std::move(before);
 }
 
+quint64
+CaptureStore::listingsLanded() const {
+    return m_landed;
+}
+
 QString
 CaptureStore::sessionCapturePath() const {
     return m_sessionCapturePath;
@@ -919,12 +938,13 @@ CaptureStore::liveLimitReached() const {
 }
 
 QVariantMap
-CaptureStore::overlaid(const QVariantMap& row, bool busy, const QString& live) const {
+CaptureStore::overlaid(const QVariantMap& row, bool busy, bool known, const QStringList& heldIds,
+                       const QString& live) const {
     QVariantMap shown = row;
     const QString id = row.value(QStringLiteral("id")).toString();
     const bool complete = row.value(QStringLiteral("state")).toString() == QLatin1String("complete");
     const bool held = row.value(QStringLiteral("state")).toString() == QLatin1String("held");
-    shown.insert(QStringLiteral("protected"), isProtected(id) || held || (!complete && busy));
+    shown.insert(QStringLiteral("protected"), !known || held || heldIds.contains(id) || (!complete && busy));
     const QString ended = m_endNotices.value(id);
     if (!ended.isEmpty()) {
         shown.insert(QStringLiteral("endNotice"), ended);
