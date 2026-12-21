@@ -18550,16 +18550,19 @@ Private per-protocol modules worth knowing about:
   it when nothing is live on the slot, the call store still holds that call ended, and the END names its talkgroup
   and the network address, no talker or its own talker, observed no earlier than the slot's last grant, activity or
   start. The second within 1 s with no grant for the slot in between (by `grant_seq`) is the teardown: the carrier is
-  released, or, while the companion slot still holds it (live, awaited or audible voice, a live call in the call
-  store, a crypto classification inside its budget, encryption-lockout suppression, or, for an assignment it still
-  holds and has followed traffic on, its last stop inside the hangtime, all judged at the decision), the slot alone is
-  vacated (`p25_slot_vacate()`, as for a call that moved to another slot; the decoder's active-slot hint moves to the
+  released, or, while the companion slot still holds it (live or audible voice, an open epoch, a voice assignment
+  whose wait for voice is outstanding within the grant timeout from its start or a data assignment granted within it,
+  as for preemption, a live call in the call store, a crypto classification inside its budget, encryption-lockout
+  suppression, or, for an assignment it still holds and has followed traffic on, its last stop inside the hangtime,
+  all judged at the decision), the slot alone is vacated (`p25_slot_vacate()`, as for a call that moved to another slot; the decoder's active-slot hint moves to the
   companion) and the companion's own end or the hang countdown from the last followed traffic leaves the carrier
   later. A companion whose MAC_IDLE kept its own call's grant from the IDLE's payload holds nothing once its hangtime
   is over, as for the hang countdown (issue #747). The first END changes nothing but the count and the teardown path
-  arms no stale re-grant guard. The record goes with any voice start the receive policy does not refuse, any applied
-  end, an assignment-form or source-bearing repeat, a repeat after both the conversation's hangtime and the wait its
-  last grant began have run out, a lapsed follow, a MAC Release and a cleared assignment. A slot counts as awaiting voice while its wait's own flag says so, so a grant accepted at the clock
+  arms no stale re-grant guard. The record goes with any voice start the receive policy does not refuse, voice whose
+  start is withheld while its crypto classifies (`handle_crypto_pending()`), any applied end, an assignment-form or
+  source-bearing repeat, a repeat after a lapse of a whole hangtime or grant timeout (the longer) since the slot's
+  previous grant, a lapsed follow, a MAC Release and a cleared assignment. `channel_release` names, for a slot whose
+  hangtime closed its transmission, that transmission's talkgroup and talker. A slot counts as awaiting voice while its wait's own flag says so, so a grant accepted at the clock
   reading of the stop before it still holds the carrier (`p25_voice_slot_assignment_pending()`). Phase 1: a Call
   Termination link control releases (`lcw-network-release`) when it names 0, $FFFFFD or $FFFFFF, and
   (`lcw-call-termination`, `p25_sm_release_on_call_termination()`) when it comes in the TDULC that ended the followed

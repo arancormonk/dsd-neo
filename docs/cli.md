@@ -3753,12 +3753,14 @@ channel is delayed.
     calls are matched by their source/target identity because their MI and KID fields do not delimit a call; encrypted
     calls retain exact crypto and identity matching. A later copy or any intervening accepted boundary still opens a
     genuine follow-up epoch.
-  - P25 returns at once when the site ends the call: on Phase 2, two FACCH MAC_END_PTT for the followed call within
-    1 s, sent when the talker stops or after the site's hangtime; on Phase 1, a Call Termination naming the network,
-    or naming the talker of the call the terminator just ended. While the other Phase 2 slot still carries a call
-    the receiver stays: after a teardown that followed a hangtime the ended slot is given up, and its next call is
-    followed from the grant that names it; when the END pair came while the transmission was live, the ended slot
-    keeps its assignment. It also returns at once for an explicit network/channel release, a policy or encryption
+  - P25 returns at once when the site ends the call. On Phase 2: two FACCH MAC_END_PTT for the followed call within
+    1 s, sent while its transmission is live, or, for a group call, after the site's MAC_HANGTIME closed its
+    transmission, with no grant for the slot between them. On Phase 1: a Call Termination naming the network, or a
+    Call Termination in the terminator that ended the followed call, read without the soft error-recovery retry and
+    naming that call's checked talker, while no other call is awaited on the channel. While the other Phase 2 slot
+    still carries a call the receiver stays: after a teardown that followed a hangtime the ended slot is given up, and
+    its next call is followed from the grant that names it; when the END pair came while the transmission was live,
+    the ended slot keeps its assignment. It also returns at once for an explicit network/channel release, a policy or encryption
     rejection, and a manual release. A lost carrier is left once the configured hang time has passed
     since the last voice-channel sync (later while a recovery or an awaited call's acquisition is still allowed).
     Otherwise the configured hang time expires before control-channel return.

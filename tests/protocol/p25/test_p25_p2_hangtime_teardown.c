@@ -84,16 +84,17 @@ at_ms(uint64_t ms) {
     dsd_decode_clock_test_set_ns(TEST_DECODE_T0_NS + (ms * 1000000ULL));
 }
 
-/* A fresh machine on the control channel, with a hangtime (-t) of @p hang_s seconds and one TDMA voice frequency
-   whose channel 0x1234 is slot 0 and 0x1235 slot 1. */
+/* A fresh machine on the control channel, with a hangtime (-t) of @p hang_s seconds, a grant timeout of @p grant_s
+   seconds (0: the default) and one TDMA voice frequency whose channel 0x1234 is slot 0 and 0x1235 slot 1. */
 static void
-begin_with_hangtime(float hang_s) {
+begin_with_timers(float hang_s, double grant_s) {
     dsd_state_ext_free_all(g_state);
     DSD_MEMSET(g_opts, 0, sizeof(*g_opts));
     DSD_MEMSET(g_state, 0, sizeof(*g_state));
     g_return_requests = 0;
     g_opts->trunk_enable = 1;
     g_opts->trunk_hangtime = hang_s;
+    g_opts->p25_grant_voice_to_s = grant_s;
     g_opts->trunk_tune_group_calls = 1;
     g_state->p25_cc_freq = 851000000;
     // The SM defers TDMA grants until the descrambler seed (WACN/SYSID/NAC) is known.
@@ -106,6 +107,11 @@ begin_with_hangtime(float hang_s) {
     g_state->synctype = g_state->lastsynctype = DSD_SYNC_P25P2_POS;
     at_ms(0U);
     p25_sm_init_ctx(sm(), g_opts, g_state);
+}
+
+static void
+begin_with_hangtime(float hang_s) {
+    begin_with_timers(hang_s, 0.0);
 }
 
 static void
@@ -1046,6 +1052,58 @@ case_update_after_the_conversation(void) {
     return fail;
 }
 
+/* A grant on the companion that a MAC Release ended before any voice came: no call is waited on there, so slot 0's
+   teardown releases the carrier. */
+static int
+case_mac_released_grant_on_the_companion(void) {
+    int fail = 0;
+    begin();
+    follow_call(0, 1000, 123);
+    at_ms(50U);
+    deliver(p25_sm_ev_group_grant(CH_SLOT1, VC_FREQ_HZ, 2000, 456, 0));
+    at_ms(100U);
+    p25_sm_emit_mac_release(g_opts, g_state, 1, dsd_decode_now_mono_s());
+    fail |= expect("the companion's grant stands, its wait ended", assigned(1) && sm()->slots[1].acquire_ended == 1);
+    hangtime(1000, 0, 200U, UPDATES_SLOT0);
+    end_pair(0, 1000, 1500U);
+    return fail | expect("a companion grant a MAC Release ended does not hold the teardown", released());
+}
+
+/* With a short hangtime and grant timeout (-t 1, a 1 s grant timeout), the site repeats the call's update every 120 ms
+   through a 1.5 s hangtime: a repeat without a lapse keeps the record past both timers, and the teardown releases. */
+static int
+case_continuous_updates_past_both_timers(void) {
+    int fail = 0;
+    begin_with_timers(1.0f, 1.0);
+    follow_call(0, 1000, 123);
+    at_ms(100U);
+    deliver(p25_sm_ev_hangtime(0));
+    for (uint64_t ms = 100U; ms <= 1600U; ms += 120U) {
+        at_ms(ms);
+        deliver(p25_sm_ev_hangtime(0));
+        update(0, 1000);
+    }
+    fail |= expect("the record outlives both timers through continuous updates", record(0) == 0);
+    end_pair(0, 1000, 1700U);
+    return fail | expect("the teardown after them releases", released());
+}
+
+/* Voice between the two ENDs whose start is withheld while its crypto classifies (encryption lockout on): it is the
+   slot's next transmission, so the second END completes no pair with the first. */
+static int
+case_classifying_voice_between_the_ends(void) {
+    int fail = 0;
+    slot0_call_in_hangtime(1);
+    at_ms(1500U);
+    facch_end(0, 1000, NET_ADDRESS);
+    at_ms(1520U);
+    p25_sm_emit_crypto_pending(g_opts, g_state, 0);
+    fail |= expect("classifying voice clears the record", record(0) == -1);
+    at_ms(1560U);
+    facch_end(0, 1000, NET_ADDRESS);
+    return fail | expect("the second END keeps the carrier and the assignment", tuned() && assigned(0));
+}
+
 /* Through the real FACCH handlers: a MAC_HANGTIME whose message is the call's own implicit grant update, then the
    site's two MAC_END_PTT. The first prints as an END that ends nothing and leaves the ended call as it was; the second
    releases the channel. */
@@ -1097,6 +1155,10 @@ case_release_log_names_the_slot_that_left(int after_hangtime) {
         hangtime(0, 2000, 100U, UPDATES_SLOT1);
     }
     g_state->p25_p2_active_slot = 0;
+    if (after_hangtime) {
+        // As a patch re-resolution does on a repeat in the hangtime: the policy target moves to another member.
+        sm()->slots[1].target_id = 2001;
+    }
     end_pair(1, 2000, after_hangtime ? 1500U : 300U);
     fail |= expect("slot 1's pair released the carrier", released());
     fail |= expect("the release names slot 1, its talkgroup and its talker", logged_release_names(1, 2000, 456));
@@ -1138,6 +1200,9 @@ main(void) {
     fail |= case_companion_classifying();
     fail |= case_mac_release_on_an_unassigned_companion();
     fail |= case_update_after_the_conversation();
+    fail |= case_mac_released_grant_on_the_companion();
+    fail |= case_continuous_updates_past_both_timers();
+    fail |= case_classifying_voice_between_the_ends();
     fail |= case_release_at_one_reading();
     fail |= case_count_restarts_after_update();
     fail |= case_count_restarts_after_update_at_its_reading();
