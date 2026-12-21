@@ -13,8 +13,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/stat.h>
-#include "iq_capture_check_internal.h"
 
 /* What the sidecar's own text says of its data file: how many object keys name it, and whether the one value is a
    string with no escape equal to the expected name. A key written with an escape (which may spell the name) or a string
@@ -103,23 +101,24 @@ scan_data_file(const char* text, size_t len, const char* want) {
 }
 
 /* The sidecar's text, NUL-terminated, when it is a regular file of at most @p max_bytes; NULL otherwise, with
-   @p too_large set when it is a regular file over the bound. @p st is the file as it was read. */
+   @p too_large set when it is a regular file over the bound. */
 static char*
-read_bounded(const char* path, uint64_t max_bytes, size_t* out_len, int* too_large, dsd_stat_t* st) {
+read_bounded(const char* path, uint64_t max_bytes, size_t* out_len, int* too_large) {
     FILE* fp = dsd_fopen_existing_regular_file(path, "rb");
     if (fp == NULL) {
         return NULL;
     }
-    if (dsd_fstat(dsd_fileno(fp), st) != 0) {
+    dsd_stat_t st;
+    if (dsd_fstat(dsd_fileno(fp), &st) != 0) {
         (void)fclose(fp);
         return NULL; // an I/O failure: not known to be large
     }
-    if (st->st_size < 0 || (uint64_t)st->st_size > max_bytes) {
-        *too_large = st->st_size >= 0;
+    if (st.st_size < 0 || (uint64_t)st.st_size > max_bytes) {
+        *too_large = st.st_size >= 0;
         (void)fclose(fp);
         return NULL;
     }
-    const size_t size = (size_t)st->st_size;
+    const size_t size = (size_t)st.st_size;
     char* text = (char*)malloc(size + 1U);
     if (text == NULL) {
         (void)fclose(fp);
@@ -137,12 +136,11 @@ read_bounded(const char* path, uint64_t max_bytes, size_t* out_len, int* too_lar
 }
 
 /* Whether the sidecar's text names @p data_name as its one data file; @p too_large is set for a sidecar over
-   @p max_bytes, which is not read, and @p st to the file as it was read. */
+   @p max_bytes, which is not read. */
 static int
-sidecar_names_only(const char* sidecar_path, const char* data_name, uint64_t max_bytes, int* too_large,
-                   dsd_stat_t* st) {
+sidecar_names_only(const char* sidecar_path, const char* data_name, uint64_t max_bytes, int* too_large) {
     size_t len = 0U;
-    char* text = read_bounded(sidecar_path, max_bytes, &len, too_large, st);
+    char* text = read_bounded(sidecar_path, max_bytes, &len, too_large);
     if (text == NULL) {
         return 0;
     }
@@ -177,19 +175,6 @@ fill_from_config(const dsd_iq_replay_config* cfg, dsd_app_iq_capture_info* out) 
     DSD_SNPRINTF(out->started_utc, sizeof out->started_utc, "%s", cfg->capture_started_utc);
     DSD_SNPRINTF(out->end_reason, sizeof out->end_reason, "%s", cfg->capture_end_reason);
     DSD_SNPRINTF(out->source_backend, sizeof out->source_backend, "%s", cfg->source_backend);
-}
-
-/* Whether the sidecar at @p path is no longer the file @p checked describes (another file, size or modification time,
-   or gone); @p too_large is set when the file there now is over @p max_bytes. */
-static int
-sidecar_changed(const char* path, const dsd_stat_t* checked, uint64_t max_bytes, int* too_large) {
-    dsd_stat_t now;
-    if (dsd_stat_path(path, &now) != 0) {
-        return 1;
-    }
-    *too_large = now.st_size >= 0 && (uint64_t)now.st_size > max_bytes;
-    return now.st_size != checked->st_size || now.st_mtime != checked->st_mtime || now.st_ino != checked->st_ino
-           || now.st_dev != checked->st_dev;
 }
 
 /* The data file's size, or -1 when it is no regular file. */
@@ -239,28 +224,19 @@ classify(const char* sidecar_path, const dsd_iq_replay_config* cfg, uint64_t fil
 int
 dsd_app_iq_capture_inspect(const char* sidecar_path, const char* data_name, uint64_t max_sidecar_bytes,
                            dsd_app_iq_capture_info* out) {
-    return dsd_app_iq_capture_inspect_between(sidecar_path, data_name, max_sidecar_bytes, out, NULL, NULL);
-}
-
-int
-dsd_app_iq_capture_inspect_between(const char* sidecar_path, const char* data_name, uint64_t max_sidecar_bytes,
-                                   dsd_app_iq_capture_info* out, dsd_app_iq_capture_between_fn between, void* ctx) {
     if (sidecar_path == NULL || sidecar_path[0] == '\0' || data_name == NULL || data_name[0] == '\0' || out == NULL) {
         return -1;
     }
     DSD_MEMSET(out, 0, sizeof *out);
     out->state = DSD_APP_IQ_CAPTURE_MALFORMED;
     int too_large = 0;
-    dsd_stat_t checked;
-    DSD_MEMSET(&checked, 0, sizeof checked);
-    if (!sidecar_names_only(sidecar_path, data_name, max_sidecar_bytes, &too_large, &checked)) {
+    // A plain size bound before the replay reader runs: the capture store inspects no folder a session may still
+    // write (its own capture, an unreleased reservation), so nothing replaces this sidecar meanwhile.
+    if (!sidecar_names_only(sidecar_path, data_name, max_sidecar_bytes, &too_large)) {
         if (too_large) {
             out->state = DSD_APP_IQ_CAPTURE_UNCHECKED;
         }
         return 0;
-    }
-    if (between != NULL) {
-        between(ctx);
     }
     dsd_iq_replay_config cfg;
     DSD_MEMSET(&cfg, 0, sizeof cfg);
@@ -276,11 +252,5 @@ dsd_app_iq_capture_inspect_between(const char* sidecar_path, const char* data_na
         out->state = classify(sidecar_path, &cfg, out->file_bytes, &out->effective_bytes);
     }
     dsd_iq_replay_config_clear(&cfg);
-    // The replay reader opens the path again: the bound and the name check hold for what it parsed only when the file
-    // is still the one checked (the writer replaces its sidecar when it finalizes).
-    const int changed = sidecar_changed(sidecar_path, &checked, max_sidecar_bytes, &too_large);
-    if (changed) {
-        out->state = too_large ? DSD_APP_IQ_CAPTURE_UNCHECKED : DSD_APP_IQ_CAPTURE_INTERRUPTED;
-    }
     return 0;
 }

@@ -66,12 +66,21 @@ class CaptureStore : public QObject {
     Q_PROPERTY(qint64 liveBytes READ liveBytes NOTIFY liveChanged)
     /** How long the snapshot has named livePath, in ms of monotonic real time. */
     Q_PROPERTY(qint64 liveElapsedMs READ liveElapsedMs NOTIFY liveChanged)
-    /** The live capture's limit in bytes when the attempt that reserved it is known, else 0. */
+    /** The live capture's limit in bytes: the snapshot's, else the attempt's that reserved it, else 0. */
     Q_PROPERTY(qint64 liveLimitBytes READ liveLimitBytes NOTIFY liveChanged)
     /** The decoder's capture limit in bytes as its options snapshot says (dsd_opts::iq_capture_max_bytes), 0 unknown. */
     Q_PROPERTY(qint64 snapshotLimitBytes READ snapshotLimitBytes WRITE setSnapshotLimitBytes NOTIFY liveChanged)
     /** The live file has not grown for kStallMs while being measured, below its limit: no samples are being saved. */
     Q_PROPERTY(bool liveStalled READ liveStalled NOTIFY liveChanged)
+    /** The live file holds its limit: the writer takes no more samples, though the snapshot still names it on. */
+    Q_PROPERTY(bool liveLimitReached READ liveLimitReached NOTIFY liveChanged)
+    /** At the limit, how long the capture recorded: its data file's last write since its folder's start, -1 unknown. */
+    Q_PROPERTY(qint64 liveRecordedMs READ liveRecordedMs NOTIFY liveChanged)
+    /**
+     * The data path the running session's options snapshot names, on or already off, "" for none (no session). That
+     * folder is never inspected while it is named: it lists as recording or ended until the session settles.
+     */
+    Q_PROPERTY(QString sessionCapturePath READ sessionCapturePath WRITE setSessionCapturePath NOTIFY liveChanged)
 
   public:
     /** The folder in each root. */
@@ -118,6 +127,10 @@ class CaptureStore : public QObject {
     qint64 liveElapsedMs() const;
     qint64 liveLimitBytes() const;
     qint64 snapshotLimitBytes() const;
+    bool liveLimitReached() const;
+    qint64 liveRecordedMs() const;
+    QString sessionCapturePath() const;
+    void setSessionCapturePath(const QString& path);
     void setSnapshotLimitBytes(qint64 bytes);
     bool liveStalled() const;
 
@@ -171,6 +184,7 @@ class CaptureStore : public QObject {
         qint64 free = -1;
         bool away = false;
         QString root;
+        qint64 highest = -1;
     };
 
     struct Attempt {
@@ -186,7 +200,11 @@ class CaptureStore : public QObject {
     void pollLive();
     QString liveId() const;
     QVariantMap overlaid(const QVariantMap& row, bool busy, const QString& live) const;
-    void takeLiveSize(qint64 size, qint64 free);
+    void takeLiveSize(qint64 size, qint64 modifiedMs, qint64 free);
+    /* The capture folder @p path is in, when it is one of the roots' folders, else "". */
+    QString folderIdOf(const QString& path) const;
+    /* The folders no listing inspects now: this window's reservations and the session's capture. */
+    QStringList heldIds() const;
 
     QStringList m_roots;
     QString m_stateDir;
@@ -211,6 +229,10 @@ class CaptureStore : public QObject {
     qint64 m_liveBytes = -1;
     qint64 m_liveSince = 0;
     qint64 m_liveGrewAt = 0;
+    qint64 m_liveModifiedMs = -1;
+    QString m_sessionCapturePath;
+    /* The highest folder serial a listing (or a reservation) of this run saw, -1 for none. */
+    qint64 m_highestSerial = -1;
     bool m_liveStalled = false;
     qint64 m_snapshotLimit = 0;
     /* Folders a Record attempt of this run reserved, by id: their limit in MiB, and whether the snapshot named one. */

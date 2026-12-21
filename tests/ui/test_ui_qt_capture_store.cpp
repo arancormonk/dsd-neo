@@ -10,6 +10,7 @@
 #include <QByteArray>
 #include <QChar>
 #include <QCoreApplication>
+#include <QDateTime>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
@@ -22,6 +23,7 @@
 #include <QStringList>
 #include <QTemporaryDir>
 #include <QThread>
+#include <QTimeZone>
 #include <QVariant>
 #include <QVariantMap>
 #include <QtGlobal>
@@ -560,6 +562,8 @@ test_live_usage() {
     rig.free = 3LL * 1024 * 1024 * 1024;
     expect("the free space is sampled with the size",
            wait_until([&rig]() { return rig.store->freeBytes() == 3LL * 1024 * 1024 * 1024; }));
+    rig.free = -1;
+    expect("an unreadable figure is shown as unknown", wait_until([&rig]() { return rig.store->freeBytes() == -1; }));
 }
 
 /* What a zero-byte data file beside a sidecar is: did not start only beside the provisional sidecar; beside a broken
@@ -631,7 +635,7 @@ test_live_stall() {
 }
 
 /* A capture the snapshot named only off (it ended before any snapshot showed it on) is no longer pending; one its
-   session finalized reads complete, deletable, while the session runs on. */
+   session finalized is still not inspected until the attempt is let go and the session settled, then complete. */
 void
 test_attempt_named_off_and_finalized() {
     Rig rig;
@@ -642,8 +646,75 @@ test_attempt_named_off_and_finalized() {
     rig.store->markRecorded(id);
     expect("ended, not pending", state_of(rig, id) == QStringLiteral("ended"));
     write_capture(capture, 2000U);
-    expect("finalized inside its session: complete", state_of(rig, id) == QStringLiteral("complete"));
+    expect("finalized inside its session: not inspected while it is the session's",
+           state_of(rig, id) == QStringLiteral("ended") && rig.row(id).value(QStringLiteral("protected")).toBool());
+    rig.store->release(id);
+    rig.store->hostReport(true, 0);
+    expect("its session settled: complete", state_of(rig, id) == QStringLiteral("complete"));
     expect("and deletable", !rig.row(id).value(QStringLiteral("protected")).toBool());
+}
+
+/* The session's own capture (the snapshot's path, on or already off, a recreated window's included) is never inspected
+   while it is named: an adopted one the decoder ended lists as ended, not interrupted, until the session lets it go. */
+void
+test_session_capture_not_inspected() {
+    Rig rig;
+    const QVariantMap capture = rig.reserve();
+    write_capture(capture, 2000U, false); // the writer's provisional sidecar: interrupted when inspected
+    const QString id = capture.value(QStringLiteral("id")).toString();
+    const QString path = capture.value(QStringLiteral("path")).toString();
+    rig.store->hostReport(true, 2);
+    rig.open(); // a recreated window: no attempt of its own
+    rig.store->hostReport(true, 2);
+    rig.store->setSessionCapturePath(path);
+    expect("named, off: ended", state_of(rig, id) == QStringLiteral("ended"));
+    expect("kept", rig.row(id).value(QStringLiteral("protected")).toBool());
+    expect("uninspected: no centre read", rig.row(id).value(QStringLiteral("centerHz")).toLongLong() == 0);
+    rig.store->setLivePath(path);
+    expect("named, on: recording", state_of(rig, id) == QStringLiteral("recording"));
+    rig.store->setLivePath(QString());
+    rig.store->setSessionCapturePath(QString());
+    rig.store->hostReport(true, 0);
+    expect("let go: inspected", state_of(rig, id) == QStringLiteral("interrupted"));
+}
+
+/* A reservation reads no folder: with no counter and no listing finished yet in this run it waits ("notReady"); a
+   listing then counts the folders on disk, and the next serial follows the highest. */
+void
+test_reserve_without_counter_waits_for_a_listing() {
+    Rig rig;
+    QDir().mkpath(QDir(rig.root()).filePath(QStringLiteral("20261219-080000Z-41")));
+    QFile::remove(QDir(rig.state).filePath(QStringLiteral("capture_serial")));
+    CaptureStore early(QStringList{rig.external, rig.internal}, rig.state);
+    early.setClocks([]() { return kNowMs; }, []() { return qint64{0}; });
+    expect("before any listing: wait",
+           early.reserve(256).value(QStringLiteral("error")).toString() == QStringLiteral("notReady"));
+    expect("the listing lands", wait_until([&early]() { return early.listed(); }));
+    expect("then the next serial after the highest on disk",
+           early.reserve(256).value(QStringLiteral("id")).toString() == QStringLiteral("20261220-101500Z-42"));
+}
+
+/* At its limit the capture's recorded length is its data file's last write since its folder's start, not a timer. */
+void
+test_limit_reached_recorded_length() {
+    Rig rig;
+    const QVariantMap capture = rig.reserve(256);
+    const QString path = capture.value(QStringLiteral("path")).toString();
+    write_file(path, QByteArray(1000, 'x'));
+    QFile data(path);
+    expect("the data file opens", data.open(QIODevice::ReadWrite));
+    expect("its last write is set", data.setFileTime(QDateTime::fromMSecsSinceEpoch(kNowMs + 3000, QTimeZone::UTC),
+                                                     QFileDevice::FileModificationTime));
+    data.close();
+    rig.store->setSnapshotLimitBytes(1000);
+    rig.store->setLivePath(path);
+    rig.store->setWatching(true);
+    expect("measured", wait_until([&rig]() { return rig.store->liveBytes() == 1000; }));
+    expect("at the limit", rig.store->liveLimitReached());
+    expect("recorded for 3 s", rig.store->liveRecordedMs() == 3000);
+    rig.store->setSnapshotLimitBytes(2000);
+    expect("below a larger limit: not reached, no length",
+           !rig.store->liveLimitReached() && rig.store->liveRecordedMs() == -1);
 }
 
 /* A capture this window did not start counts its time from the start its sidecar records. */
@@ -689,6 +760,9 @@ main(int argc, char** argv) {
     test_unreadable_counter_refuses();
     test_attempt_states();
     test_pending_reservation_protected();
+    test_session_capture_not_inspected();
+    test_reserve_without_counter_waits_for_a_listing();
+    test_limit_reached_recorded_length();
     test_large_sidecar_unchecked();
     test_admit();
     test_live_progress();
