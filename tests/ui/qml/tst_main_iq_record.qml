@@ -3,6 +3,7 @@
 
 import QtQuick
 import QtTest
+import "../../../src/ui/qt/qml/Util.js" as Util
 
 // Issue #940: Main's "Start and record I/Q". It is offered for a saved system
 // on a local RTL-SDR, rtl_tcp or Airspy receiver and refused, before anything
@@ -36,7 +37,7 @@ Item {
         }
         function addSaved(fields) {
             verify(savedSystems.add(Object.assign({name: "County", sourceType: "usb", host: "", port: 1234,
-                freqMhz: "460.125", decodeFlag: "-fp"}, fields)));
+                freqMhz: "460.125", decodeFlag: "-ft"}, fields)));
             return savedSystems.count - 1;
         }
         function uidOf(row) {
@@ -95,6 +96,14 @@ Item {
             testContext.setUsbBrokered(false);
         }
 
+        // The flags a recording start takes are exactly the mode picker's (Util.js DECODE_MODES).
+        function test_recording_flags_are_the_pickers() {
+            var picker = [];
+            for (var mode of Util.DECODE_MODES)
+                picker.push(mode.flag);
+            compare(JSON.stringify(sessionArgs.recordingDecodeFlags()), JSON.stringify(picker));
+        }
+
         // Both Radio sheet integration points take Main's recorder; Home's card menu takes its action.
         function test_wiring() {
             var sheet = findChild(app, "radioSheet");
@@ -119,9 +128,14 @@ Item {
             verify(action.description.indexOf("until you stop listening") > 0, action.description);
             compare(app.captureAction(uidOf(udp)), null, "not offered off a local receiver");
             compare(app.captureAction(uidOf(tcp)).refusal, "", "rtl_tcp records");
-            verify(app.captureAction(uidOf(typed)).refusal.indexOf("choose the input") > 0);
-            verify(app.captureAction(uidOf(replay)).refusal.indexOf("choose the input") > 0);
+            verify(app.captureAction(uidOf(typed)).refusal.indexOf("Extra decoder arguments") > 0);
+            verify(app.captureAction(uidOf(replay)).refusal.indexOf("Extra decoder arguments") > 0);
             verify(app.captureAction(uidOf(avoided)).refusal.indexOf("avoided") > 0, "an ordinary start's check");
+            var custom = addSaved({name: "Custom", decodeFlag: "-fp"});
+            verify(app.captureAction(uidOf(custom)).refusal.indexOf("decode modes") > 0, "a mode the picker does not write");
+            prefs.extraArgs = "-Z";
+            verify(app.captureAction(uidOf(usb)).refusal.indexOf("in Settings") > 0, "the app's extras: Settings");
+            prefs.extraArgs = "";
             verify(prefs.setAppReceiver({kind: "rtltcp", host: "receiver.example", port: 1234}));
             compare(app.captureAction(uidOf(usb)).refusal, "", "the app receiver it runs on");
             prefs.setAppReceiver({kind: ""});
@@ -141,7 +155,7 @@ Item {
             home.manageCard(uidOf(typed), "Typed", false, false, uidOf(typed));
             compare(menu.actions[0].objectName, "recordSavedSystemButton");
             verify(!menu.actionEnabled(0), "refused: disabled");
-            verify(menu.actionDescription(0).indexOf("choose the input") > 0, menu.actionDescription(0));
+            verify(menu.actionDescription(0).indexOf("Extra decoder arguments") > 0, menu.actionDescription(0));
             menu.visible = false;
             home.manageCard(uidOf(udp), "Net", false, false, uidOf(udp));
             verify(menu.actions.every(function (a) { return a.key !== "record"; }), "not offered off a local receiver");
@@ -162,7 +176,7 @@ Item {
             app.startRecordingByUid(uidOf(typed));
             compare(recorder().phase, "idle");
             compare(decoderHost.sessionState, 0);
-            verify(app.startError.indexOf("choose the input") > 0, app.startError);
+            verify(app.startError.indexOf("Extra decoder arguments") > 0, app.startError);
             compare(JSON.stringify(testContext.lastStartArgs()), before);
             app.retrySource();
             tryCompare(decoderHost, "sessionState", 1, 5000, "Retry's own start");
@@ -251,6 +265,8 @@ Item {
             app.sessionAdopted = true;
             tryCompare(recorder(), "phase", "ended");
             verify(recorder().adopted);
+            compare(captures.sessionCapturePath, "/storage/I-Q captures/x/dsdneo_20261220_101500Z.iq",
+                    "the store keeps the session's capture uninspected, on or off");
             app.sessionAdopted = false;
             testContext.setMetrics({iqCaptureActive: false, iqCapturePath: ""});
         }

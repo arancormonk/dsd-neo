@@ -49,8 +49,8 @@ ModalSheet {
     property var iqRecorder: null
     signal capturesRequested()
     readonly property var iqStore: iqRecorder ? iqRecorder.store : null
-    readonly property bool iqLimitReached: !!iqRecorder && iqRecorder.recording && !!iqStore && iqRecorder.limitBytes > 0
-        && iqStore.liveBytes >= iqRecorder.limitBytes
+    // At its limit the writer takes no more samples while the snapshot still names it on.
+    readonly property bool iqLimitReached: !!iqRecorder && iqRecorder.recording && !!iqStore && iqStore.liveLimitReached === true
     // The Record I/Q status line: how a capture is started (it belongs to a
     // start, so it is never turned on here), what the capture under way is
     // doing, or why it ended.
@@ -58,6 +58,13 @@ ModalSheet {
         var r = sheet.iqRecorder;
         if (!r)
             return "";
+        if (sheet.iqLimitReached) {
+            // What was recorded, never a timer that runs on while listening does.
+            var recorded = sheet.iqStore.liveRecordedMs;
+            return recorded >= 0
+                ? Util.fill(qsTr("Limit reached · %1 · %2"), [Util.playbackTimeText(recorded), Util.sizeText(sheet.iqStore.liveBytes)])
+                : Util.fill(qsTr("Limit reached · %1"), [Util.sizeText(sheet.iqStore.liveBytes)]);
+        }
         if (r.recording) {
             var size = sheet.iqStore && sheet.iqStore.liveBytes >= 0 ? Util.sizeText(sheet.iqStore.liveBytes) : qsTr("0 kB");
             return Util.fill(qsTr("Recording · %1 · %2 of %3"), [Util.playbackTimeText(sheet.iqStore ? sheet.iqStore.liveElapsedMs : 0),
@@ -67,7 +74,7 @@ ModalSheet {
             return qsTr("Starting the capture.");
         if (r.phase === "ended")
             return r.endedReason.length > 0 ? qsTr("The capture stopped early: %1").arg(r.endedReason)
-                                            : qsTr("The decoder stopped the capture early. The file is kept.");
+                                            : qsTr("Ended early. The file is kept, and finished when listening stops.");
         return qsTr("To record a saved system's raw signal, stop listening, then choose Start and record I/Q in its More menu on Home.");
     }
     // What needs attention: the limit, a file that stopped growing, or why the last attempt did not start.
@@ -76,7 +83,7 @@ ModalSheet {
         if (!r)
             return "";
         if (sheet.iqLimitReached)
-            return qsTr("Limit reached (%1). Listening goes on; stop listening to finish the file.").arg(r.limitText);
+            return qsTr("The capture reached its %1 limit and saves no more. Listening goes on; stop listening to finish the file.").arg(r.limitText);
         // The writer can stop with no word from the decoder (a full disk, a
         // failed write): a file that stopped growing is said to save nothing.
         if (r.recording && sheet.iqStore && sheet.iqStore.liveStalled)

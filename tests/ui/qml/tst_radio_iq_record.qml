@@ -23,6 +23,8 @@ Item {
         property real liveBytes: -1
         property real liveElapsedMs: 0
         property bool liveStalled: false
+        property bool liveLimitReached: false
+        property real liveRecordedMs: -1
     }
 
     QtObject {
@@ -54,6 +56,8 @@ Item {
             fakeStore.liveBytes = -1;
             fakeStore.liveElapsedMs = 0;
             fakeStore.liveStalled = false;
+            fakeStore.liveLimitReached = false;
+            fakeStore.liveRecordedMs = -1;
             sheet.iqRecorder = fakeRecorder;
             sheet.open();
         }
@@ -97,7 +101,13 @@ Item {
             verify(note().visible);
             compare(note().text, "Stop listening to finish the capture.");
             fakeStore.liveBytes = 1073741824;
-            compare(note().text, "Limit reached (1 GiB). Listening goes on; stop listening to finish the file.");
+            fakeStore.liveElapsedMs = 600000;
+            fakeStore.liveLimitReached = true;
+            fakeStore.liveRecordedMs = 343000;
+            compare(status().text, "Limit reached · 5:43 · 1.1 GB", "what was recorded, not a running timer");
+            compare(note().text, "The capture reached its 1 GiB limit and saves no more. Listening goes on; stop listening to finish the file.");
+            fakeStore.liveRecordedMs = -1;
+            compare(status().text, "Limit reached · 1.1 GB", "no length it does not know");
         }
 
         // The limit is the recorder's (the snapshot's live one), whatever capture it is.
@@ -110,7 +120,7 @@ Item {
             fakeStore.liveElapsedMs = 5000;
             compare(status().text, "Recording · 0:05 · 2 MB of 2 GiB");
             fakeStore.liveBytes = 1073741824;
-            verify(note().text.indexOf("Limit reached") < 0, "below the live limit");
+            verify(note().text.indexOf("limit") < 0, "below the live limit (the store's own test)");
         }
 
         function test_starting_and_ended_states() {
@@ -120,7 +130,7 @@ Item {
             fakeRecorder.endedReason = "I/Q capture stopped: the device rate changed.";
             compare(status().text, "The capture stopped early: I/Q capture stopped: the device rate changed.");
             fakeRecorder.endedReason = "";
-            compare(status().text, "The decoder stopped the capture early. The file is kept.");
+            compare(status().text, "Ended early. The file is kept, and finished when listening stops.", "no reason invented");
             verify(!note().visible);
             fakeRecorder.phase = "idle";
             fakeRecorder.notice = "Not enough free storage.";

@@ -506,6 +506,12 @@ Window {
         property: "livePath"
         value: iqRecorder.snapshotActive ? iqRecorder.snapshotPath : ""
     }
+    // The session's own capture, on or already off (an adopted one too): never inspected while it is named.
+    Binding {
+        target: captures
+        property: "sessionCapturePath"
+        value: iqRecorder.snapshotPath
+    }
     Binding {
         target: captures
         property: "snapshotLimitBytes"

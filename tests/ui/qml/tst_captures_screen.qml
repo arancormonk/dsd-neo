@@ -23,6 +23,8 @@ Item {
         property real liveBytes: -1
         property real liveElapsedMs: 0
         property real liveLimitBytes: 0
+        property bool liveLimitReached: false
+        property real liveRecordedMs: -1
         property bool liveStalled: false
         readonly property int captureCount: captures.length
         property int refreshes: 0
@@ -77,6 +79,8 @@ Item {
             fakeStore.liveBytes = -1;
             fakeStore.liveElapsedMs = 0;
             fakeStore.liveLimitBytes = 0;
+            fakeStore.liveLimitReached = false;
+            fakeStore.liveRecordedMs = -1;
             fakeStore.liveStalled = false;
             loader.item.notice = "";
         }
@@ -169,13 +173,28 @@ Item {
             fakeStore.liveLimitBytes = 4000000;
             fakeStore.liveBytes = 4000000;
             fakeStore.liveElapsedMs = 600000;
-            compare(row.subtitle, "460.1250 MHz · 0:02 · 4 MB · limit reached · Recording");
+            fakeStore.liveLimitReached = true;
+            fakeStore.liveRecordedMs = 2000;
+            compare(row.subtitle, "460.1250 MHz · 0:02 · 4 MB · Limit reached: listening goes on, the file is finished when it stops");
             fakeStore.liveElapsedMs = 900000;
-            compare(row.subtitle, "460.1250 MHz · 0:02 · 4 MB · limit reached · Recording", "the length stops with the file");
+            compare(row.subtitle, "460.1250 MHz · 0:02 · 4 MB · Limit reached: listening goes on, the file is finished when it stops",
+                    "the recorded length, not a timer");
+            fakeStore.liveLimitReached = false;
+            fakeStore.liveRecordedMs = -1;
             fakeStore.liveBytes = 2000000;
+            fakeStore.liveElapsedMs = 1000;
             fakeStore.liveStalled = true;
             compare(row.subtitle, "460.1250 MHz · 0:01 · 2 MB · No samples are being saved: the file stopped growing");
             compare(row.subtitleColor, Ui.Theme.alert);
+        }
+
+        // A finalized capture that ended before its stream says why.
+        function test_finalized_end_reason_is_said() {
+            fakeStore.captures = [Object.assign({}, complete, {endReason: "rate_changed"})];
+            verify(item("captureRow0").subtitle.indexOf("ended early: the receiver's sample rate changed · Complete") > 0,
+                   item("captureRow0").subtitle);
+            fakeStore.captures = [Object.assign({}, complete, {endReason: "other_reason"})];
+            verify(item("captureRow0").subtitle.indexOf("ended early (other_reason)") > 0);
         }
 
         // A capture the decoder ended inside its session reads ended, kept

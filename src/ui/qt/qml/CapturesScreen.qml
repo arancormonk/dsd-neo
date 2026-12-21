@@ -91,17 +91,22 @@ Item {
         if (row.centerHz > 0)
             parts.push(Util.fmtMhz(row.centerHz));
         var bytes = live && store.liveBytes >= 0 ? store.liveBytes : row.bytes;
-        var atLimit = live && store.liveLimitBytes > 0 && store.liveBytes >= store.liveLimitBytes;
-        // A live capture's length is what its file holds, at its rate: it stops at the limit as the file does.
-        var perSecond = (row.sampleBytes || 0) * (row.sampleRateHz || 0);
-        var duration = !live ? row.durationMs : perSecond > 0 ? Math.floor(bytes * 1000 / perSecond) : store.liveElapsedMs;
+        var atLimit = live && store.liveLimitReached === true;
+        // A live capture's length runs with it until its limit, where it is what was recorded (its file's last
+        // write), never a timer that runs on while listening does.
+        var duration = !live ? row.durationMs : atLimit ? store.liveRecordedMs : store.liveElapsedMs;
         if (duration > 0)
             parts.push(Util.playbackLengthText(duration));
         parts.push(Util.sizeText(bytes));
-        if (row.limitReached === true || atLimit)
+        if (row.limitReached === true && !atLimit)
             parts.push(qsTr("limit reached"));
-        parts.push(live && store.liveStalled && !atLimit ? qsTr("No samples are being saved: the file stopped growing")
-                                                        : screen.stateText(row));
+        // A finalized capture says why it ended before its stream did.
+        if (!live && String(row.endReason || "").length > 0)
+            parts.push(row.endReason === "rate_changed" ? qsTr("ended early: the receiver's sample rate changed")
+                                                        : qsTr("ended early (%1)").arg(row.endReason));
+        parts.push(atLimit ? qsTr("Limit reached: listening goes on, the file is finished when it stops")
+                   : live && store.liveStalled ? qsTr("No samples are being saved: the file stopped growing")
+                   : screen.stateText(row));
         if ((row.captureDrops || 0) > 0)
             parts.push(qsTr("%1 not written").arg(Util.sizeText(row.captureDrops)));
         if ((row.ringDrops || 0) > 0)
